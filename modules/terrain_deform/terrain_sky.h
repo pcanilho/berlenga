@@ -110,6 +110,99 @@ struct Job {
 	static void run(void *p_job, uint32_t p_row) { static_cast<const Job *>(p_job)->row(int(p_row)); }
 };
 
+// A tile of fine nodes on a large world (docs/ideas/steep-ranges.md, "Sky occlusion near the camera"): the same
+// horizons and view factor as Job, with heights from a fine grid round the tile and, past its edge, from a coarser
+// grid over the whole world (the search's steps widen with distance anyway, so far samples lose nothing that the
+// fine grid would add; Timonen and Westerholm 2010 sweep coarser data for farther occluders in the same way).
+struct TileJob {
+	const float *h = nullptr; // fine grid: nx x ny nodes, cell apart
+	int nx = 0, ny = 0;
+	float cell = 1.0f;
+	int x0 = 0, z0 = 0, w = 0; // the tile's nodes in the fine grid
+	const float *fh = nullptr; // coarse grid: fnx x fny nodes, fcell apart
+	int fnx = 0, fny = 0;
+	float fcell = 1.0f;
+	float ox = 0.0f, oz = 0.0f; // the fine grid's first node in the coarse grid's node units
+	float max_r = 0.0f; // fine cells
+	float *vis = nullptr; // w x w
+	uint8_t *horizon = nullptr; // w x w x DIRECTIONS
+	float dx[DIRECTIONS];
+	float dz[DIRECTIONS];
+
+	float height(int p_x, int p_z) const {
+		return h[CLAMP(p_z, 0, ny - 1) * nx + CLAMP(p_x, 0, nx - 1)];
+	}
+
+	// The ground at fine grid coordinates; false past both grids.
+	bool sample(float p_gx, float p_gz, float &r_h) const {
+		if (p_gx >= 0.0f && p_gz >= 0.0f && p_gx <= nx - 1 && p_gz <= ny - 1) {
+			const int x0i = MIN(int(p_gx), nx - 2), z0i = MIN(int(p_gz), ny - 2);
+			const float fx = p_gx - x0i, fz = p_gz - z0i;
+			const float *row0 = h + z0i * nx, *row1 = row0 + nx;
+			r_h = Math::lerp(Math::lerp(row0[x0i], row0[x0i + 1], fx), Math::lerp(row1[x0i], row1[x0i + 1], fx), fz);
+			return true;
+		}
+		const float s = cell / fcell;
+		const float cx = ox + p_gx * s, cz = oz + p_gz * s;
+		if (cx < 0.0f || cz < 0.0f || cx > fnx - 1 || cz > fny - 1) {
+			return false;
+		}
+		const int x0i = MIN(int(cx), fnx - 2), z0i = MIN(int(cz), fny - 2);
+		const float fx = cx - x0i, fz = cz - z0i;
+		const float *row0 = fh + z0i * fnx, *row1 = row0 + fnx;
+		r_h = Math::lerp(Math::lerp(row0[x0i], row0[x0i + 1], fx), Math::lerp(row1[x0i], row1[x0i + 1], fx), fz);
+		return true;
+	}
+
+	void run() const {
+		for (int tz = 0; tz < w; tz++) {
+			const int z = z0 + tz;
+			for (int tx = 0; tx < w; tx++) {
+				const int x = x0 + tx;
+				const float h0 = h[z * nx + x];
+				// Horn (1981) gradient.
+				const float a = height(x - 1, z - 1), b = height(x, z - 1), c = height(x + 1, z - 1);
+				const float d = height(x - 1, z), f = height(x + 1, z);
+				const float g = height(x - 1, z + 1), hh = height(x, z + 1), k = height(x + 1, z + 1);
+				const float dhdx = ((c + 2.0f * f + k) - (a + 2.0f * d + g)) / (8.0f * cell);
+				const float dhdz = ((g + 2.0f * hh + k) - (a + 2.0f * b + c)) / (8.0f * cell);
+				const float inv = 1.0f / Math::sqrt(dhdx * dhdx + dhdz * dhdz + 1.0f);
+				const float nxv = -dhdx * inv, nyv = inv, nzv = -dhdz * inv;
+				float view = 0.0f;
+				for (int j = 0; j < DIRECTIONS; j++) {
+					const float ux = dx[j], uz = dz[j];
+					float best = 0.0f;
+					for (float r = 1.0f; r <= max_r; r += MAX(1.0f, r * 0.08f)) {
+						float hs;
+						if (!sample(x + ux * r, z + uz * r, hs)) {
+							break;
+						}
+						best = MAX(best, (hs - h0) / (r * cell));
+					}
+					const float hz = TerrainDMath::atan(best);
+					horizon[size_t(tz * w + tx) * DIRECTIONS + j] = uint8_t(CLAMP(int(Math::ceil(hz * (255.0f / (float(Math::PI) * 0.5f)))), 0, 255));
+					const float eff = MAX(hz, TerrainDMath::atan(-(nxv * ux + nzv * uz) / nyv));
+					const float de = (float(Math::PI) * 0.5f - eff) / ELEVATIONS;
+					for (int e = 0; e < ELEVATIONS; e++) {
+						const float el = eff + (e + 0.5f) * de;
+						const float ce = TerrainDMath::cos(el);
+						view += MAX(0.0f, ux * ce * nxv + TerrainDMath::sin(el) * nyv + uz * ce * nzv) * ce * de;
+					}
+				}
+				vis[tz * w + tx] = CLAMP(view * (float(Math::TAU) / DIRECTIONS) / float(Math::PI), 0.0f, 1.0f);
+			}
+		}
+	}
+};
+
+inline void set_directions(float *r_dx, float *r_dz) {
+	for (int d = 0; d < DIRECTIONS; d++) {
+		const float a = float(Math::TAU) * d / DIRECTIONS;
+		r_dx[d] = TerrainDMath::sin(a);
+		r_dz[d] = -TerrainDMath::cos(a);
+	}
+}
+
 // p_h: nx x ny heights p_cell apart, row by row along +Z. Horizons are searched out to p_distance metres.
 inline void compute(const float *p_h, int p_nx, int p_ny, float p_cell, float p_distance, float *r_vis, uint8_t *r_horizon) {
 	if (p_nx < 2 || p_ny < 2) {
