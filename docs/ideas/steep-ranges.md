@@ -333,5 +333,6 @@ of thousands. `get_stats()` adds `pages_loaded` and `pages_computed`.
 | on disk | 17,280 pieces, 312 MB (about 1.5 bytes a height) | |
 
 Check (terrain_gen `--landscape-test`): a paged ground built from an empty cache and the same ground built again
-from the cache draw the same triangles. The worst frame is now mesh building as the camera moves (14,000 builds in
+from the cache draw the same triangles. Frames from the basin floor (4 m, paged, 640 x 360) against the ones before
+the cache: raster no pixel off by more than 24 of 255, path traced 0.007%. The worst frame is now mesh building as the camera moves (14,000 builds in
 600 frames); fix 3 and moving the mesh builds off the frame are next.
