@@ -2388,6 +2388,7 @@ bool TerrainGenerator3D::generate() {
 	result_min = float(sea_level + height_offset);
 	result_max = float(sea_level + (hmax - sea_level) * scale + height_offset);
 	heights.resize(n);
+	crest_weight.clear();
 	drainage.resize(n);
 	sediment.resize(n);
 	uplift_field.resize(n);
@@ -2454,6 +2455,8 @@ bool TerrainGenerator3D::generate() {
 	_bake_runoff(sea_mask);
 	// Lakes behind natural dams (they change the ground, so before the geology).
 	_make_lakes(sea_mask);
+	// The ground's grid is final from here (the touch-ups bake it again).
+	_bake_crest_weight();
 	if (!pre_coast.is_empty()) {
 		// Oxbows move with the ground under them. A reach's floodplain runs evenly between the final ground at its two
 		// ends (detail included), so the channel meets the river's course above and below it exactly: the water may
@@ -2627,6 +2630,8 @@ bool TerrainGenerator3D::generate() {
 	stage_done("globals");
 	_erode_tiles();
 	stage_done("droplet tiles");
+	// On demand tiles: the whole-world stages below read the ground without their cut (_droplets_skipped).
+	tile_far_pass = true;
 	_bake_tile_flow_texture();
 	stage_done("tile flow texture");
 	_build_dunes();
@@ -2642,6 +2647,7 @@ bool TerrainGenerator3D::generate() {
 	// After the tiles: the sky is read from the final ground.
 	_bake_sky();
 	stage_done("sky");
+	tile_far_pass = false;
 	_publish_globals();
 	stage_done("globals");
 	// The touch-ups start from this ground and water.
@@ -2660,6 +2666,7 @@ bool TerrainGenerator3D::generate() {
 		_brushes(brushes);
 		if (!brushes.is_empty()) {
 			_touch_up();
+			_bake_crest_weight();
 		}
 	}
 	last_generate_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
@@ -2715,8 +2722,16 @@ void TerrainGenerator3D::clear_result() {
 	tile_input.clear();
 	tile_flow.clear();
 	tile_deposit.clear();
+	tile_lazy = false;
+	tile_lazy_id++;
+	{
+		MutexLock lock(tile_pool_lock);
+		tile_raws.clear();
+		tile_blocks.clear();
+	}
 	tile_flow_texture.unref();
 	heights_generated.clear();
+	crest_weight.clear();
 	receivers_generated.clear();
 	water_body_generated.clear();
 	lakes_generated.clear();
@@ -2850,6 +2865,79 @@ constexpr real_t NOTCH_DROP = 25.0; // m: taller falls keep their face and get a
 constexpr real_t LIP_END = 8.0; // m before the lip and past the foot over which it fades
 } // namespace
 
+// The detail's crest weight at a grid node, from the node heights: low slope coherence (opposite slopes meeting) on
+// convex ground. The quarter gradients' mean length over their mean (Kass and Witkin 1987) as in _ground_detail.
+double TerrainGenerator3D::_crest_raw(int p_x, int p_z) const {
+	const real_t e = result_cell;
+	double nh[3][3];
+	for (int j = 0; j < 3; j++) {
+		const int z = CLAMP(p_z - 1 + j, 0, ny - 1);
+		for (int i = 0; i < 3; i++) {
+			nh[j][i] = double(heights[z * nx + CLAMP(p_x - 1 + i, 0, nx - 1)]);
+		}
+	}
+	double ngx = 0.0;
+	double ngz = 0.0;
+	double nlen = 0.0;
+	for (int b = 0; b < 2; b++) {
+		for (int a = 0; a < 2; a++) {
+			const double qx = (nh[b][a + 1] - nh[b][a] + nh[b + 1][a + 1] - nh[b + 1][a]) / (2.0 * e);
+			const double qz = (nh[b + 1][a] - nh[b][a] + nh[b + 1][a + 1] - nh[b][a + 1]) / (2.0 * e);
+			ngx += 0.25 * qx;
+			ngz += 0.25 * qz;
+			nlen += 0.25 * Math::sqrt(qx * qx + qz * qz);
+		}
+	}
+	const double c = CLAMP(nlen > 1e-9 ? (Math::sqrt(ngx * ngx + ngz * ngz) / nlen - 0.3) / 0.6 : 0.0, 0.0, 1.0);
+	const double convex = -(nh[1][0] + nh[1][2] + nh[0][1] + nh[2][1] - 4.0 * nh[1][1]) / (4.0 * e);
+	const double t = CLAMP(convex / 0.05, 0.0, 1.0);
+	return (1.0 - c * c * (3.0 - 2.0 * c)) * t * t * (3.0 - 2.0 * t);
+}
+
+// The largest raw weight of the node and the nodes round it, so a summit standing between nodes has its full weight
+// on all four.
+double TerrainGenerator3D::_crest_node(int p_x, int p_z) const {
+	double m = 0.0;
+	for (int dz = -1; dz <= 1; dz++) {
+		for (int dx = -1; dx <= 1; dx++) {
+			m = MAX(m, _crest_raw(CLAMP(p_x + dx, 0, nx - 1), CLAMP(p_z + dz, 0, ny - 1)));
+		}
+	}
+	return m;
+}
+
+// The crest weight of every node, once the ground's grid is final: a sample then reads 16 values instead of working
+// out 144 stencils. Exactly _crest_node's values, so the ground is the same either way.
+void TerrainGenerator3D::_bake_crest_weight() {
+	const int n = nx * ny;
+	crest_weight.clear();
+	if (nx < 2 || ny < 2 || heights.size() != uint32_t(n)) {
+		return;
+	}
+	LocalVector<float> raw;
+	raw.resize(n);
+	TerrainClimate::parallel_for(ny, [&](int z) {
+		for (int x = 0; x < nx; x++) {
+			raw[z * nx + x] = float(_crest_raw(x, z));
+		}
+	});
+	LocalVector<float> out;
+	out.resize(n);
+	TerrainClimate::parallel_for(ny, [&](int z) {
+		for (int x = 0; x < nx; x++) {
+			float m = 0.0f;
+			for (int dz = -1; dz <= 1; dz++) {
+				const int zz = CLAMP(z + dz, 0, ny - 1);
+				for (int dx = -1; dx <= 1; dx++) {
+					m = MAX(m, raw[zz * nx + CLAMP(x + dx, 0, nx - 1)]);
+				}
+			}
+			out[z * nx + x] = m;
+		}
+	});
+	crest_weight = std::move(out);
+}
+
 float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_ledge) const {
 	const float base = _sample(heights, p_x, p_z);
 	if (!detail_enabled || detail_octaves <= 0 || detail_depth <= 0.0 || Math::is_nan(base)) {
@@ -2899,13 +2987,35 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 	// its fade target, raised over the flanks' mean by tens of metres in the few metres round a pointed summit
 	// (needle spires on a range's tops): the target fades out with the crest's weight, so a crest meets its flanks,
 	// and the ridged noise below gives it its broken line instead.
-	const double convex = -(hs[1][0] + hs[1][2] + hs[0][1] + hs[2][1] - 4.0 * hs[1][1]) / (4.0 * e);
+	// The weight is taken on the grid nodes, from the node heights themselves, and interpolated between them like the
+	// heights (Catmull-Rom). Measured at the sample, the stencil's curvature and coherence of the cubic surface swing
+	// with the sample's place in its cell, and the fade target (tens of metres) followed them into a comb of teeth
+	// along every crest; linear between the nodes it kinked at each one. Each node takes the largest weight of the
+	// nodes round it, so a summit standing between nodes still has its full weight on all four.
 	double w = 0.0;
 	{
-		const double c = CLAMP(coherence, 0.0, 1.0);
-		const double fade = 1.0 - c * c * (3.0 - 2.0 * c);
-		const double t = CLAMP(convex / 0.05, 0.0, 1.0);
-		w = fade * t * t * (3.0 - 2.0 * t);
+		const real_t fgx = CLAMP((p_x - rect.position.x) / e, real_t(0.0), real_t(nx - 1));
+		const real_t fgz = CLAMP((p_z - rect.position.y) / e, real_t(0.0), real_t(ny - 1));
+		const int ix = MIN(int(Math::floor(fgx)), nx - 2);
+		const int iz = MIN(int(Math::floor(fgz)), ny - 2);
+		const double tx = double(fgx) - ix;
+		const double tz = double(fgz) - iz;
+		auto cr = [](double p0, double p1, double p2, double p3, double t) -> double {
+			return p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
+		};
+		// The baked grid when the ground is final, else the same weights from the heights.
+		const bool baked = crest_weight.size() == heights.size();
+		double rows[4];
+		for (int j = 0; j < 4; j++) {
+			const int z = CLAMP(iz - 1 + j, 0, ny - 1);
+			double d[4];
+			for (int i = 0; i < 4; i++) {
+				const int x = CLAMP(ix - 1 + i, 0, nx - 1);
+				d[i] = baked ? double(crest_weight[z * nx + x]) : double(float(_crest_node(x, z)));
+			}
+			rows[j] = cr(d[0], d[1], d[2], d[3], tx);
+		}
+		w = CLAMP(cr(rows[0], rows[1], rows[2], rows[3], tz), 0.0, 1.0);
 	}
 	ep.fade_scale = 1.0 - w;
 	double off = TerrainErosionFilter::offset(ep, p_x, p_z, base, gx, gz, coherence);
@@ -3231,7 +3341,7 @@ float TerrainGenerator3D::_ground(real_t p_x, real_t p_z) const {
 			g = base + (g - base) * (1.0f - f);
 		}
 	}
-	if (tile_erosion_enabled && !tile_delta.is_empty()) {
+	if (tile_erosion_enabled && _tile_on() && !_droplets_skipped()) {
 		// The tile erosion's gullies belong to the ground before the touch-ups: they fade where a brush moved it.
 		const float keep = touch_mask.is_empty() ? 1.0f : 1.0f - CLAMP(_sample(touch_mask, p_x, p_z), 0.0f, 1.0f);
 		// The droplets ran on the tile grid (tile_cell, 2 m) over the detailed ground sampled at its nodes; the
@@ -3240,12 +3350,12 @@ float TerrainGenerator3D::_ground(real_t p_x, real_t p_z) const {
 		// aggrading surface is smooth (as the alluvium fade in _ground_detail). Added back in full, a filled gully's
 		// sub-grid V came back as a step up to a metre high wherever its floor fell between two nodes (the eroded
 		// surface is the bilinear nodes plus the residual, and a kink in one met a kink off the node in the other).
-		const float td = _tile_sample(tile_delta, p_x, p_z);
+		const float td = _tile_sample(TILE_DELTA, p_x, p_z);
 		float bury = 0.0f;
-		if (td > 0.0f && tile_input.size() == tile_delta.size()) {
+		if (td > 0.0f) {
 			bury = float(Math::smoothstep(0.1, 0.6, double(td)));
 		}
-		const float residual = bury > 0.0f ? g - _tile_sample(tile_input, p_x, p_z) : 0.0f;
+		const float residual = bury > 0.0f ? g - _tile_sample(TILE_INPUT, p_x, p_z) : 0.0f;
 		g += (td - residual * bury - _gully_cut(p_x, p_z)) * _water_fade(p_x, p_z) * keep;
 		if (has_sea) {
 			g = MAX(g, MIN(_sample(heights, p_x, p_z), result_min + 0.15f));
@@ -3405,9 +3515,10 @@ float TerrainGenerator3D::_apply_channels(real_t p_x, real_t p_z, float p_g) con
 	return g;
 }
 
-// Bilinear on the tile erosion grid (its cells are fine: a few metres).
-float TerrainGenerator3D::_tile_sample(const LocalVector<float> &p_grid, real_t p_x, real_t p_z) const {
-	if (p_grid.size() != uint32_t(tile_nx * tile_nz)) {
+// Bilinear on the tile erosion grid (its cells are fine: a few metres); on demand, from the block holding the cell
+// (one block a thread is kept at hand, so steady reads take no lock).
+float TerrainGenerator3D::_tile_sample(int p_channel, real_t p_x, real_t p_z) const {
+	if (!_tile_on()) {
 		return 0.0f;
 	}
 	const real_t gx = CLAMP((p_x - result_rect.position.x) / tile_cell, real_t(0.0), real_t(tile_nx - 1));
@@ -3416,9 +3527,41 @@ float TerrainGenerator3D::_tile_sample(const LocalVector<float> &p_grid, real_t 
 	const int z0 = MIN(int(gz), tile_nz - 2);
 	const real_t fx = gx - x0;
 	const real_t fz = gz - z0;
-	const float *g = p_grid.ptr();
-	const real_t a = Math::lerp(real_t(g[z0 * tile_nx + x0]), real_t(g[z0 * tile_nx + x0 + 1]), fx);
-	const real_t b = Math::lerp(real_t(g[(z0 + 1) * tile_nx + x0]), real_t(g[(z0 + 1) * tile_nx + x0 + 1]), fx);
+	if (!tile_lazy) {
+		const LocalVector<float> &grid = p_channel == TILE_DELTA ? tile_delta : (p_channel == TILE_FLOW ? tile_flow : (p_channel == TILE_DEPOSIT ? tile_deposit : tile_input));
+		const float *g = grid.ptr();
+		const real_t a = Math::lerp(real_t(g[z0 * tile_nx + x0]), real_t(g[z0 * tile_nx + x0 + 1]), fx);
+		const real_t b = Math::lerp(real_t(g[(z0 + 1) * tile_nx + x0]), real_t(g[(z0 + 1) * tile_nx + x0 + 1]), fx);
+		return float(Math::lerp(a, b, fz));
+	}
+	struct Held {
+		const TerrainGenerator3D *gen = nullptr;
+		uint32_t id = 0;
+		uint32_t block = UINT32_MAX;
+		std::shared_ptr<TileSlot> slot;
+	};
+	static thread_local Held held;
+	const int bx = MIN(x0 / tile_core, tile_tiles_x - 1), bz = MIN(z0 / tile_core, tile_tiles_z - 1);
+	const uint32_t block = uint32_t(bz * tile_tiles_x + bx);
+	if (held.gen != this || held.id != tile_lazy_id || held.block != block) {
+		std::shared_ptr<TileSlot> slot = _tile_slot(tile_blocks, block, TILE_POOL_BLOCKS);
+		{
+			MutexLock bl(slot->lock);
+			if (!slot->ready) {
+				_tile_block_build(bx, bz, slot->v);
+				slot->ready = true;
+			}
+		}
+		held.gen = this;
+		held.id = tile_lazy_id;
+		held.block = block;
+		held.slot = slot;
+	}
+	const int bw = MIN((bx + 1) * tile_core, tile_nx - 1) - bx * tile_core + 1;
+	const int lx = x0 - bx * tile_core, lz = z0 - bz * tile_core;
+	const float *g = held.slot->v.ptr() + p_channel;
+	const real_t a = Math::lerp(real_t(g[(lz * bw + lx) * 4]), real_t(g[(lz * bw + lx + 1) * 4]), fx);
+	const real_t b = Math::lerp(real_t(g[((lz + 1) * bw + lx) * 4]), real_t(g[((lz + 1) * bw + lx + 1) * 4]), fx);
 	return float(Math::lerp(a, b, fz));
 }
 
@@ -4981,13 +5124,18 @@ Rect2 TerrainGenerator3D::get_dune_rect() const {
 // depend on threads or on the other tiles.
 void TerrainGenerator3D::_erode_tile(void *p_job, uint32_t p_tile) {
 	TileJob *job = static_cast<TileJob *>(p_job);
-	const TerrainGenerator3D *gen = job->gen;
-	const int tx = int(p_tile) % job->tiles_x;
-	const int tz = int(p_tile) / job->tiles_x;
-	const int x0 = MAX(tx * job->core - job->apron, 0);
-	const int z0 = MAX(tz * job->core - job->apron, 0);
-	const int x1 = MIN((tx + 1) * job->core + job->apron, gen->tile_nx - 1);
-	const int z1 = MIN((tz + 1) * job->core + job->apron, gen->tile_nz - 1);
+	job->gen->_erode_tile_raw(int(p_tile) % job->tiles_x, int(p_tile) / job->tiles_x, (*job->results)[p_tile]);
+}
+
+// One tile's raw result (core plus apron): per node delta, flow, deposit and input, interleaved by 4.
+void TerrainGenerator3D::_erode_tile_raw(int p_tx, int p_tz, LocalVector<float> &r_out) const {
+	const TerrainGenerator3D *gen = this;
+	const int tx = p_tx;
+	const int tz = p_tz;
+	const int x0 = MAX(tx * tile_core - tile_apron, 0);
+	const int z0 = MAX(tz * tile_core - tile_apron, 0);
+	const int x1 = MIN((tx + 1) * tile_core + tile_apron, gen->tile_nx - 1);
+	const int z1 = MIN((tz + 1) * tile_core + tile_apron, gen->tile_nz - 1);
 	TerrainHydraulic::Params hp;
 	hp.nx = x1 - x0 + 1;
 	hp.ny = z1 - z0 + 1;
@@ -5025,7 +5173,7 @@ void TerrainGenerator3D::_erode_tile(void *p_job, uint32_t p_tile) {
 		memcpy(packed.data() + 2 * n, dep.data(), sizeof(float) * n);
 		WorldCache::store("erosion", name, reinterpret_cast<const uint8_t *>(packed.data()), sizeof(float) * packed.size());
 	}
-	LocalVector<float> &r = (*job->results)[p_tile];
+	LocalVector<float> &r = r_out;
 	r.resize(n * 4);
 	for (int i = 0; i < n; i++) {
 		r[i * 4 + 0] = out[i] - in[i];
@@ -5043,6 +5191,13 @@ void TerrainGenerator3D::_erode_tiles() {
 	tile_input.clear();
 	tile_flow.clear();
 	tile_deposit.clear();
+	{
+		MutexLock lock(tile_pool_lock);
+		tile_raws.clear();
+		tile_blocks.clear();
+	}
+	tile_lazy = false;
+	tile_lazy_id++;
 	if (!tile_erosion_enabled || nx < 2) {
 		return;
 	}
@@ -5054,6 +5209,16 @@ void TerrainGenerator3D::_erode_tiles() {
 	const int apron = MAX(int(Math::round(tile_erosion_apron / tile_cell)), 2);
 	const int tiles_x = (tile_nx - 1 + core - 1) / core;
 	const int tiles_z = (tile_nz - 1 + core - 1) / core;
+	tile_core = core;
+	tile_apron = apron;
+	tile_tiles_x = tiles_x;
+	tile_tiles_z = tiles_z;
+	if (tile_nx > tile_erosion_on_demand_side || tile_nz > tile_erosion_on_demand_side) {
+		tile_lazy = true; // eroded where read (_tile_sample)
+		print_verbose(vformat("TerrainGenerator3D: droplet tiles on demand (%d x %d nodes, %d x %d tiles).", tile_nx, tile_nz, tiles_x, tiles_z));
+		last_tile_erosion_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+		return;
+	}
 	LocalVector<LocalVector<float>> results;
 	results.resize(tiles_x * tiles_z);
 	tile_input.resize(tile_nx * tile_nz);
@@ -5120,27 +5285,136 @@ void TerrainGenerator3D::_erode_tiles() {
 	last_tile_erosion_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 }
 
+// A tile's blended core on demand (a block: nodes tx * core to (tx + 1) * core, clipped to the grid): the tiles
+// over it added in the whole-world pass's order with its weights, so each node gets the same bytes.
+void TerrainGenerator3D::_tile_block_build(int p_bx, int p_bz, LocalVector<float> &r_out) const {
+	const int core = tile_core, apron = tile_apron;
+	const int bx0 = p_bx * core, bz0 = p_bz * core;
+	const int bx1 = MIN((p_bx + 1) * core, tile_nx - 1), bz1 = MIN((p_bz + 1) * core, tile_nz - 1);
+	const int bw = bx1 - bx0 + 1, bh = bz1 - bz0 + 1;
+	LocalVector<double> acc;
+	LocalVector<double> wsum;
+	acc.resize_initialized(bw * bh * 3);
+	wsum.resize_initialized(bw * bh);
+	r_out.resize_initialized(bw * bh * 4);
+	const double fade = MAX(apron * 0.5, 1.0);
+	auto ramp = [&](int c, int lo, int hi) -> double {
+		const double d = c < lo ? lo - c : (c > hi ? c - hi : 0);
+		const double t = CLAMP(1.0 - d / fade, 0.0, 1.0);
+		return t * t * (3.0 - 2.0 * t);
+	};
+	const int reach = apron / core + 1; // tiles each side whose apron can reach this core
+	for (int tz = MAX(p_bz - reach, 0); tz <= MIN(p_bz + reach, tile_tiles_z - 1); tz++) {
+		for (int tx = MAX(p_bx - reach, 0); tx <= MIN(p_bx + reach, tile_tiles_x - 1); tx++) {
+			const int x0 = MAX(tx * core - apron, 0);
+			const int z0 = MAX(tz * core - apron, 0);
+			const int x1 = MIN((tx + 1) * core + apron, tile_nx - 1);
+			const int z1 = MIN((tz + 1) * core + apron, tile_nz - 1);
+			if (x1 < bx0 || x0 > bx1 || z1 < bz0 || z0 > bz1) {
+				continue;
+			}
+			const int lo_x = tx == 0 ? 0 : tx * core;
+			const int hi_x = tx == tile_tiles_x - 1 ? tile_nx - 1 : (tx + 1) * core;
+			const int lo_z = tz == 0 ? 0 : tz * core;
+			const int hi_z = tz == tile_tiles_z - 1 ? tile_nz - 1 : (tz + 1) * core;
+			// Any weight inside this block at all?
+			if (ramp(MAX(bx0, MIN(bx1, lo_x)), lo_x, hi_x) <= 0.0 || ramp(MAX(bz0, MIN(bz1, lo_z)), lo_z, hi_z) <= 0.0) {
+				continue;
+			}
+			std::shared_ptr<TileSlot> raw = _tile_slot(tile_raws, uint32_t(tz * tile_tiles_x + tx), TILE_POOL_RAWS);
+			{
+				MutexLock rl(raw->lock);
+				if (!raw->ready) {
+					const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+					_erode_tile_raw(tx, tz, raw->v);
+					raw->ready = true;
+					print_verbose(vformat("TerrainGenerator3D: droplet tile %d, %d eroded on demand in %.0f ms.", tx, tz, double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0));
+				}
+			}
+			const LocalVector<float> &r = raw->v;
+			const int w = x1 - x0 + 1;
+			for (int z = MAX(z0, bz0); z <= MIN(z1, bz1); z++) {
+				const double wz = ramp(z, lo_z, hi_z);
+				if (wz <= 0.0) {
+					continue;
+				}
+				for (int x = MAX(x0, bx0); x <= MIN(x1, bx1); x++) {
+					const double wt = wz * ramp(x, lo_x, hi_x);
+					if (wt <= 0.0) {
+						continue;
+					}
+					const int li = ((z - z0) * w + (x - x0)) * 4;
+					const int bi = (z - bz0) * bw + (x - bx0);
+					acc[bi * 3 + 0] += wt * r[li + 0];
+					acc[bi * 3 + 1] += wt * r[li + 1];
+					acc[bi * 3 + 2] += wt * r[li + 2];
+					wsum[bi] += wt;
+					r_out[bi * 4 + 3] = r[li + 3];
+				}
+			}
+		}
+	}
+	for (int i = 0; i < bw * bh; i++) {
+		const double inv = wsum[i] > 0.0 ? 1.0 / wsum[i] : 0.0;
+		r_out[i * 4 + 0] = float(acc[i * 3 + 0] * inv);
+		r_out[i * 4 + 1] = float(acc[i * 3 + 1] * inv);
+		r_out[i * 4 + 2] = float(acc[i * 3 + 2] * inv);
+	}
+}
+
+// A pool's slot for a key (made empty when missing), the least recently used dropped past p_max (a reader still
+// holding one keeps it alive).
+std::shared_ptr<TerrainGenerator3D::TileSlot> TerrainGenerator3D::_tile_slot(HashMap<uint32_t, std::shared_ptr<TileSlot>> &p_pool, uint32_t p_key, int p_max) const {
+	MutexLock lock(tile_pool_lock);
+	tile_clock++;
+	if (std::shared_ptr<TileSlot> *e = p_pool.getptr(p_key)) {
+		(*e)->used = tile_clock;
+		return *e;
+	}
+	if (int(p_pool.size()) >= p_max) {
+		uint32_t oldest = 0;
+		uint64_t best = UINT64_MAX;
+		for (const KeyValue<uint32_t, std::shared_ptr<TileSlot>> &kv : p_pool) {
+			if (kv.value->used < best) {
+				best = kv.value->used;
+				oldest = kv.key;
+			}
+		}
+		p_pool.erase(oldest);
+	}
+	std::shared_ptr<TileSlot> s = std::make_shared<TileSlot>();
+	s->used = tile_clock;
+	p_pool.insert(p_key, s);
+	return s;
+}
+
+thread_local int TerrainGenerator3D::far_reads = 0;
+
+bool TerrainGenerator3D::_droplets_skipped() const {
+	return tile_lazy && (tile_far_pass || far_reads > 0);
+}
+
 real_t TerrainGenerator3D::get_tile_flow(const Vector3 &p_global_position) const {
-	return _tile_sample(tile_flow, p_global_position.x, p_global_position.z);
+	return _tile_sample(TILE_FLOW, p_global_position.x, p_global_position.z);
 }
 
 // The channel share of the slope-area rule on the droplets' flow (as the shaders' terrain_gully(), which documents it).
 real_t TerrainGenerator3D::_gully_channel(real_t p_x, real_t p_z, real_t p_normal_y) const {
-	const real_t f = _tile_sample(tile_flow, p_x, p_z);
+	const real_t f = _tile_sample(TILE_FLOW, p_x, p_z);
 	const real_t ny = CLAMP(p_normal_y, real_t(0.0), real_t(1.0));
 	const real_t s = Math::sqrt(MAX(1.0f - ny * ny, real_t(0.0))) / MAX(ny, real_t(0.05));
 	const real_t idx = f * tile_cell * tile_cell * s * s;
 	const real_t o = 3.0f * tile_cell;
-	const real_t m = 0.25f * (_tile_sample(tile_flow, p_x + o, p_z) + _tile_sample(tile_flow, p_x - o, p_z) + _tile_sample(tile_flow, p_x, p_z + o) + _tile_sample(tile_flow, p_x, p_z - o));
+	const real_t m = 0.25f * (_tile_sample(TILE_FLOW, p_x + o, p_z) + _tile_sample(TILE_FLOW, p_x - o, p_z) + _tile_sample(TILE_FLOW, p_x, p_z + o) + _tile_sample(TILE_FLOW, p_x, p_z - o));
 	const real_t conc = f / MAX(m, real_t(0.01));
 	return Math::smoothstep(real_t(300.0), real_t(1200.0), idx) * Math::smoothstep(real_t(1.5), real_t(3.0), conc) * (1.0f - Math::smoothstep(real_t(0.97), real_t(0.995), ny));
 }
 
 Vector2 TerrainGenerator3D::get_gully_at(const Vector3 &p_global_position, real_t p_normal_y) const {
-	if (tile_flow.is_empty() || tile_flow_texture.is_null()) {
+	if (!_tile_on() || tile_flow_texture.is_null()) {
 		return Vector2();
 	}
-	return Vector2(_gully_channel(p_global_position.x, p_global_position.z, p_normal_y), _tile_sample(tile_deposit, p_global_position.x, p_global_position.z));
+	return Vector2(_gully_channel(p_global_position.x, p_global_position.z, p_normal_y), _tile_sample(TILE_DEPOSIT, p_global_position.x, p_global_position.z));
 }
 
 // Gullies cut deeper and narrower than the droplets on the 2 m grid can: an incised channel with steep banks along
@@ -5148,7 +5422,7 @@ Vector2 TerrainGenerator3D::get_gully_at(const Vector3 &p_global_position, real_
 // stream power, roughly A^0.5 S: Poesen et al. 2003, Kirkby and Bracken 2009). Depth 0.05 sqrt(A) m up to 2 m, half
 // that in rock; the channel share (smooth across the line) shapes the banks.
 float TerrainGenerator3D::_gully_cut(real_t p_x, real_t p_z) const {
-	if (gully_incision <= 0.0 || tile_flow.is_empty() || nx < 2) {
+	if (gully_incision <= 0.0 || !_tile_on() || nx < 2) {
 		return 0.0f;
 	}
 	const real_t e = result_cell;
@@ -5159,29 +5433,37 @@ float TerrainGenerator3D::_gully_cut(real_t p_x, real_t p_z) const {
 	if (ch <= 0.0) {
 		return 0.0f;
 	}
-	const real_t area = _tile_sample(tile_flow, p_x, p_z) * tile_cell * tile_cell;
+	const real_t area = _tile_sample(TILE_FLOW, p_x, p_z) * tile_cell * tile_cell;
 	const real_t rk = rock.is_empty() ? 0.0f : CLAMP(_sample(rock, p_x, p_z), 0.0f, 1.0f);
 	const real_t d = MIN(0.05f * Math::sqrt(MAX(area, real_t(0.0))), real_t(2.0)) * (1.0f - 0.5f * rk);
 	return float(gully_incision * d * ch);
 }
 
 real_t TerrainGenerator3D::get_tile_deposit(const Vector3 &p_global_position) const {
-	return _tile_sample(tile_deposit, p_global_position.x, p_global_position.z);
+	return _tile_sample(TILE_DEPOSIT, p_global_position.x, p_global_position.z);
 }
 
 void TerrainGenerator3D::_fill_row(void *p_job, uint32_t p_row) {
 	const FillJob *job = static_cast<const FillJob *>(p_job);
+	if (job->far) {
+		far_reads++;
+	}
 	float *row = job->out + size_t(p_row) * job->width;
 	const real_t z = job->z0 + p_row * job->spacing;
 	for (int x = 0; x < job->width; x++) {
 		row[x] = job->gen->_ground(job->x0 + x * job->spacing, z);
+	}
+	if (job->far) {
+		far_reads--;
 	}
 }
 
 // Heights of a regular grid of world points, rows in parallel. Each point is computed on its own, so the result
 // does not depend on the thread count.
 void TerrainGenerator3D::_fill(real_t p_x0, real_t p_z0, real_t p_spacing, int p_width, int p_rows, float *r_out) const {
-	FillJob job{ this, p_x0, p_z0, p_spacing, p_width, r_out };
+	// On-demand droplet tiles: a grid at twice their spacing or coarser cannot carry their cut (it would alias it), and
+	// reading it would erode every tile it spans.
+	FillJob job{ this, p_x0, p_z0, p_spacing, p_width, r_out, tile_lazy && p_spacing >= 2.0 * tile_cell };
 	WorkerThreadPool::GroupID g = WorkerThreadPool::get_singleton()->add_native_group_task(&TerrainGenerator3D::_fill_row, &job, p_rows, -1, true, SNAME("TerrainGenerator3D"));
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(g);
 }
@@ -5432,6 +5714,9 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 	if (heights.size() != uint32_t(nx * ny)) {
 		return out;
 	}
+	// On-demand droplet tiles: the falls read the ground as the spray map's do (before the droplets), so listing
+	// them never erodes the whole world.
+	FarRead far(tile_lazy);
 	const Array rivers = _rivers(p_min_area, true);
 	// The lips by the result cell their origin is in: a fall matches a lip within half a cell, so only the 3 x 3
 	// cells round it are looked at, not every lip (tens of thousands on a large world).
@@ -5466,6 +5751,7 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 	LocalVector<Array> per_river;
 	per_river.resize(rivers.size());
 	TerrainClimate::parallel_for(rivers.size(), [&](int r) {
+		FarRead far_r(tile_lazy);
 		Array &ro = per_river[r];
 		const Dictionary d = rivers[r];
 		const PackedInt32Array cells = d["cells"];
@@ -7535,8 +7821,8 @@ void TerrainGenerator3D::_notification(int p_what) {
 			}
 			if (touch_wait >= 0.0) {
 				touch_wait -= get_process_delta_time();
-				if (touch_wait < 0.0 && apply_touch_ups()) {
-					write_to_terrain();
+				if (touch_wait < 0.0 && apply_touch_ups() && _get_terrain_node()) {
+					write_to_terrain(); // a Landscape3D reads the generator itself
 				}
 			}
 			if (preview_wait < 0.0 && touch_wait < 0.0 && sky_light_source.is_empty() && !sun_shadows && !sky_near) {
@@ -8170,6 +8456,7 @@ static constexpr double PLUNGE_DEPTH = 25.0; // m below the sea the face runs be
 
 void TerrainGenerator3D::_shape_coast(const LocalVector<uint8_t> &p_sea) {
 	const int n = nx * ny;
+	crest_weight.clear();
 	std::vector<uint8_t> land(n);
 	for (int i = 0; i < n; i++) {
 		land[i] = p_sea[i] ? 0 : 1;
@@ -8933,6 +9220,7 @@ Array TerrainGenerator3D::get_inflow_cells() const {
 
 void TerrainGenerator3D::_make_lakes(const LocalVector<uint8_t> &p_sea) {
 	const int n = nx * ny;
+	crest_weight.clear();
 	lake_info.clear();
 	water_body.resize(n);
 	water_depth.clear();
@@ -10668,6 +10956,7 @@ void TerrainGenerator3D::_touch_up() {
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	heights = heights_generated;
+	crest_weight.clear();
 	touch_mask.clear();
 	touch_flat.clear();
 	LocalVector<TerrainBrush3D *> brushes;
@@ -10942,6 +11231,7 @@ bool TerrainGenerator3D::apply_touch_ups() {
 	holes.clear();
 	emit_signal(SNAME("changing"));
 	_touch_up();
+	_bake_crest_weight();
 	emit_signal(SNAME("generated"));
 	if (auto_water.is_valid()) {
 		_auto_water(); // the lakes and rivers re-solved round the touch-ups
@@ -11162,6 +11452,11 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_tile_deposit", "global_position"), &TerrainGenerator3D::get_tile_deposit);
 	ClassDB::bind_method(D_METHOD("get_gully_at", "global_position", "normal_y"), &TerrainGenerator3D::get_gully_at);
 	ClassDB::bind_method(D_METHOD("get_last_tile_erosion_msec"), &TerrainGenerator3D::get_last_tile_erosion_msec);
+	ClassDB::bind_method(D_METHOD("is_tile_erosion_lazy"), &TerrainGenerator3D::is_tile_erosion_lazy);
+	ClassDB::bind_method(D_METHOD("begin_far_reads"), &TerrainGenerator3D::begin_far_reads);
+	ClassDB::bind_method(D_METHOD("end_far_reads"), &TerrainGenerator3D::end_far_reads);
+	ClassDB::bind_method(D_METHOD("set_tile_erosion_on_demand_side", "nodes"), &TerrainGenerator3D::set_tile_erosion_on_demand_side);
+	ClassDB::bind_method(D_METHOD("get_tile_erosion_on_demand_side"), &TerrainGenerator3D::get_tile_erosion_on_demand_side);
 	ClassDB::bind_method(D_METHOD("set_tile_erosion_enabled", "enable"), &TerrainGenerator3D::set_tile_erosion_enabled);
 	ClassDB::bind_method(D_METHOD("is_tile_erosion_enabled"), &TerrainGenerator3D::is_tile_erosion_enabled);
 	ClassDB::bind_method(D_METHOD("set_tile_erosion_spacing", "spacing"), &TerrainGenerator3D::set_tile_erosion_spacing);
@@ -11543,6 +11838,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tile_erosion_max_depth", PROPERTY_HINT_RANGE, "0.1,100,0.1,or_greater,suffix:m"), "set_tile_erosion_max_depth", "get_tile_erosion_max_depth");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gully_incision", PROPERTY_HINT_RANGE, "0,4,0.05,or_greater"), "set_gully_incision", "get_gully_incision");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tile_erosion_rock_hardness", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_tile_erosion_rock_hardness", "get_tile_erosion_rock_hardness");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "tile_erosion_on_demand_side", PROPERTY_HINT_RANGE, "2,65536,1,or_greater"), "set_tile_erosion_on_demand_side", "get_tile_erosion_on_demand_side");
 
 	ADD_GROUP("Geology", "");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "soil_production", PROPERTY_HINT_RANGE, "0.001,10,0.001,or_greater,suffix:mm/yr"), "set_soil_production", "get_soil_production");

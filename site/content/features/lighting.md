@@ -19,4 +19,5 @@ summary: "4096 path-traced lights (upstream 64); emissive surfaces count as ligh
 
 - **Flickering lights** (`Light3D.flicker_mode`): a light-style pattern or a failing lamp with seeded faults, with its emissive material following.
 - Shadow-only casters bounce light.
+- **Cached far sun shadows** (`rendering/lights_and_shadows/directional_shadow/far_cascades_cached`, Forward+; `far_cascades_every_other_frame`, off by default): the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.
 - Lit raster transparents and rain (`rendering/pathtracing/max_transparency_layers` 0), still traced in reflections.

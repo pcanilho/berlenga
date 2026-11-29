@@ -2279,7 +2279,11 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	cull.shadows[p_shadow_index].cascade_count = splits;
 	cull.shadows[p_shadow_index].drawn_cascade_count = splits;
 	cull.shadows[p_shadow_index].light_instance = light->instance;
+	cull.shadows[p_shadow_index].light_data = light;
 	cull.shadows[p_shadow_index].caster_mask = RSG::light_storage->light_get_shadow_caster_mask(p_instance->base);
+	for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; i++) {
+		cull.shadows[p_shadow_index].cascades[i].cached = false;
+	}
 
 	for (int i = 0; i < splits; i++) {
 		RENDER_TIMESTAMP("Cull DirectionalLight3D, Split " + itos(i));
@@ -2467,9 +2471,13 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			cull.shadows[p_shadow_index].drawn_cascade_count = from;
 		}
 	}
+	// The far cascades kept in two parts (docs/ideas/far-ring-occlusion-streaming.md, step 2): their still casters
+	// drawn into a copy of their own only when those change, what moves drawn over the copy each frame.
+	const bool far_cached = from > 0 && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/far_cascades_cached") && scene_render->supports_cached_shadows();
 	for (int i = 0; i < splits; i++) {
 		InstanceLightData::KeptCascade &k = light->kept_cascades[i];
 		Cull::Shadow::Cascade &cascade = cull.shadows[p_shadow_index].cascades[i];
+		cascade.cached = far_cached && i >= from;
 		if ((uint32_t)i < cull.shadows[p_shadow_index].drawn_cascade_count) {
 			k.projection = cascade.projection;
 			k.transform = cascade.transform;
@@ -2498,11 +2506,20 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 // A caster into a cached positional shadow: among the moving ones if it changed lately, is
 // skinned or morphed, is particles or has an animated material; else among the still ones.
 // The moving set's signature tells when one starts or stops moving.
+bool RendererSceneCull::_shadow_caster_moving(const Instance *p_instance, uint64_t p_frame) {
+	const InstanceGeometryData *geom = static_cast<const InstanceGeometryData *>(p_instance->base_data);
+	return p_frame - p_instance->shadow_moved_frame < SHADOW_MOVING_FRAMES || geom->material_is_animated ||
+			p_instance->base_type == RSE::INSTANCE_PARTICLES || p_instance->mesh_instance.is_valid();
+}
+
 void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature) {
 	const InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
-	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
-	const bool moving = frame - p_instance->shadow_moved_frame < SHADOW_MOVING_FRAMES || geom->material_is_animated ||
-			p_instance->base_type == RSE::INSTANCE_PARTICLES || p_instance->mesh_instance.is_valid();
+	// A renderer that draws no cached shadow gets every caster as one set.
+	if (!scene_render->supports_cached_shadows()) {
+		p_shadow_data.instances.push_back(geom->geometry_instance);
+		return;
+	}
+	const bool moving = _shadow_caster_moving(p_instance, Engine::get_singleton()->get_frames_drawn());
 	if (moving) {
 		p_shadow_data.dynamic_instances.push_back(geom->geometry_instance);
 		// a sum, so the order the culling meets them in (it changes as they move) does not count
@@ -3066,6 +3083,7 @@ void RendererSceneCull::_scene_cull_threaded(uint32_t p_thread, CullData *cull_d
 
 void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to) {
 	uint64_t frame_number = RSG::rasterizer->get_frame_number();
+	const uint64_t frames_drawn = Engine::get_singleton()->get_frames_drawn(); // as Instance::shadow_moved_frame counts
 	float lightmap_probe_update_speed = RSG::light_storage->lightmap_get_probe_capture_update_speed() * RSG::rasterizer->get_frame_delta_time();
 
 	uint32_t sdfgi_last_light_index = 0xFFFFFFFF;
@@ -3416,7 +3434,18 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 
 						const bool is_inactive_particle = (base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(idata.base_rid);
 						if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cull_data.cull->shadows[j].caster_mask) && !is_inactive_particle) {
-							cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
+							if (cull_data.cull->shadows[j].cascades[k].cached) {
+								const uint64_t h = hash_murmur3_one_64((uint64_t)idata.instance);
+								if (_shadow_caster_moving(idata.instance, frames_drawn)) {
+									cull_result.directional_shadows[j].cascade_dynamic_instances[k].push_back(idata.instance_geometry);
+									cull_result.directional_shadows[j].cascade_moving_signature[k] += h;
+								} else {
+									cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
+									cull_result.directional_shadows[j].cascade_still_signature[k] += h;
+								}
+							} else {
+								cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
+							}
 							mesh_visible = true;
 						}
 					}
@@ -3832,6 +3861,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		// Directional Shadows
 
 		for (uint32_t i = 0; i < cull.shadow_count; i++) {
+			InstanceLightData *light = cull.shadows[i].light_data;
+			bool cached_drawn = false;
 			for (uint32_t j = 0; j < cull.shadows[i].cascade_count; j++) {
 				const Cull::Shadow::Cascade &c = cull.shadows[i].cascades[j];
 				//			print_line("shadow " + itos(i) + " cascade " + itos(j) + " elements: " + itos(c.cull_result.size()));
@@ -3839,10 +3870,39 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				if (max_shadows_used == MAX_UPDATE_SHADOWS || j >= cull.shadows[i].drawn_cascade_count) {
 					continue;
 				}
-				render_shadow_data[max_shadows_used].light = cull.shadows[i].light_instance;
-				render_shadow_data[max_shadows_used].pass = j;
-				render_shadow_data[max_shadows_used].instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
+				RendererSceneRender::RenderShadowData &rsd = render_shadow_data[max_shadows_used];
+				rsd.light = cull.shadows[i].light_instance;
+				rsd.pass = j;
+				rsd.instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
+				if (c.cached && light) {
+					// The still part is drawn again when the cascade's window or the light turned, the set of still
+					// or moving casters changed, the light changed, or the camera went more than 1% of the
+					// cascade's reach from where it was drawn (the casters' mesh LODs follow the camera).
+					InstanceLightData::CachedCascade &cc = light->cached_cascades[j];
+					const Vector3 direction = c.transform.basis.get_column(2);
+					const uint64_t still = scene_cull_result.directional_shadows[i].cascade_still_signature[j];
+					const uint64_t moving = scene_cull_result.directional_shadows[i].cascade_moving_signature[j];
+					const bool redraw = !cc.valid || light->static_shadow_dirty || cc.transform != c.transform || cc.projection != c.projection ||
+							cc.direction != direction || cc.still_signature != still || cc.moving_signature != moving ||
+							cc.camera.distance_to(camera_position) > c.split * 0.01;
+					rsd.cached = true;
+					rsd.static_redraw = redraw;
+					rsd.dynamic_instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_dynamic_instances[j]);
+					if (redraw) {
+						cc.valid = true;
+						cc.transform = c.transform;
+						cc.projection = c.projection;
+						cc.direction = direction;
+						cc.camera = camera_position;
+						cc.still_signature = still;
+						cc.moving_signature = moving;
+					}
+					cached_drawn = true;
+				}
 				max_shadows_used++;
+			}
+			if (cached_drawn && light) {
+				light->static_shadow_dirty = false;
 			}
 		}
 

@@ -595,3 +595,25 @@ orange-brown varnish sits low on the face, in the band the talus and soil keep m
   not scale with the recipe's precipitation, only with `ClimateRecipe.wet_fraction`. At the default 0.12 a windward wall
   in a 60 mm climate still got 367 mm (no varnish); real deserts rain on about 2% of hours, and at 0.02 it gets 110 mm
   (full varnish). Landscape bench: `--precip=60 --wet-fraction=0.02`; `--varnish-probe` logs the climate at `--look`.
+
+## Multi-planar texturing on faces (29 Nov, scene: stretched smears on a steep face)
+
+The scans were laid on faces past 35 degrees by biplanar projection (Quilez 2020: the normal's two dominant axis
+planes). A plane stretches a scan by 1 / cos of the angle between the face and the plane: on a 45 degree slope the top
+and side planes both stretch it 1.4 times along the fall line, at a diagonal aspect up to 1.7, and the two stretched
+copies blended into smears down the fall line (the storm frame's near face).
+
+Technique: more projection planes than the three axes, at fixed orientations, blended round the normal (triplanar
+generalised; Geiss 2007 GPU Gems 3 ch. 1 for triplanar, Golus 2017 "Normal Mapping for a Triplanar Shader" for each
+plane's tangent frame). Planes tilted 50 and 90 degrees (130 and 180 under overhangs) in eight aspects 45 degrees
+apart; the two tilts and two aspects round the normal blend by smoothsteps over the middle of each interval, so most
+pixels take one plane, some two, a few four (each sample still hex-tiled). At full weight a face is at most about 20
+degrees off its plane (1.06), 1.3 at worst between 35 and 50 degrees where it fades in from the top plane, which is the
+gentle ground's own XZ (no seam at 35 degrees). Planes are fixed, so coordinates do not swirl as the normal turns
+(a plane aligned to each pixel's normal would shear the texture by its world position). Each plane carries its
+tangent, bitangent and normal: normal maps perturb along them, footprints for the hex samples' mips project onto them,
+and the lichen rosettes take the plane's depth.
+
+- Setting: `TerrainMaterial3D.face_multiplanar` (on); off is the biplanar before frame.
+- Check: landscape bench `--layout=valley --hanging --view=cliff --cam=54,175,-1654 --look=112,140,-1792 --rocks=off
+  --mat-pair=off.png --mat-pair-prop=face_multiplanar:false`.

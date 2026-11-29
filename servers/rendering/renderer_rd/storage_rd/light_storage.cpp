@@ -635,10 +635,11 @@ RID LightStorage::light_instance_create(RID p_light) {
 	return li;
 }
 
-bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube) {
+bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers) {
 	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL_V(li, false);
-	if (li->shadow_cache.is_valid() && RD::get_singleton()->texture_is_valid(li->shadow_cache) && li->shadow_cache_size == p_size && li->shadow_cache_format == p_format && li->shadow_cache_cube == p_cube) {
+	const int layers = p_cube ? 6 : CLAMP(p_layers, 1, 6);
+	if (li->shadow_cache.is_valid() && RD::get_singleton()->texture_is_valid(li->shadow_cache) && li->shadow_cache_size == p_size && li->shadow_cache_format == p_format && li->shadow_cache_cube == p_cube && li->shadow_cache_layers == layers) {
 		return false;
 	}
 	light_instance_free_shadow_cache(p_light_instance);
@@ -646,13 +647,13 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 	tf.format = p_format;
 	tf.width = p_size.x;
 	tf.height = p_size.y;
-	tf.texture_type = p_cube ? RD::TEXTURE_TYPE_CUBE : RD::TEXTURE_TYPE_2D;
-	tf.array_layers = p_cube ? 6 : 1;
+	tf.texture_type = p_cube ? RD::TEXTURE_TYPE_CUBE : (layers > 1 ? RD::TEXTURE_TYPE_2D_ARRAY : RD::TEXTURE_TYPE_2D);
+	tf.array_layers = layers;
 	tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
 	li->shadow_cache = RD::get_singleton()->texture_create(tf, RD::TextureView());
 	RD::get_singleton()->set_resource_name(li->shadow_cache, "Shadow Still Casters Cache");
-	for (int i = 0; i < (p_cube ? 6 : 1); i++) {
-		RID side = p_cube ? RD::get_singleton()->texture_create_shared_from_slice(RD::TextureView(), li->shadow_cache, i, 0) : li->shadow_cache;
+	for (int i = 0; i < layers; i++) {
+		RID side = layers > 1 ? RD::get_singleton()->texture_create_shared_from_slice(RD::TextureView(), li->shadow_cache, i, 0) : li->shadow_cache;
 		Vector<RID> fbtex;
 		fbtex.push_back(side);
 		li->shadow_cache_fb[i] = RD::get_singleton()->framebuffer_create(fbtex);
@@ -660,6 +661,7 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 	li->shadow_cache_size = p_size;
 	li->shadow_cache_format = p_format;
 	li->shadow_cache_cube = p_cube;
+	li->shadow_cache_layers = layers;
 	return true;
 }
 

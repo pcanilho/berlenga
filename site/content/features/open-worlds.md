@@ -2,19 +2,41 @@
 title: "Open worlds"
 weight: 100
 group: "Engine"
-summary: "Camera-relative tracing, persistent instances, culling, mesh LOD."
+summary: "Streamed ground, plants and rocks, far forms, culling and path tracing at scale."
 ---
 
-Target: tens of thousands of objects over kilometres, mostly static.
+Kilometres of world with tens of thousands of objects: streamed, drawn coarser with distance, and traced only where it shows.
 
-- **Camera-relative tracing** (`rendering/pathtracing/relative_origin_grid`): the trace origin follows the camera on a grid, so shadows, reflections and thin refractive detail near the camera stay exact far from the world origin.
-- **Persistent instances** (`rendering/pathtracing/persistent_instances`): unchanged objects and MultiMeshes cost no per-frame work.
+## Ground
+
+- **Ground LOD tree** (`Landscape3D.lod_tree`, `lod_error`): far ground draws as a few large tiles, within a pixel of full detail.
+- **Streamed heights** (`Landscape3D.stream_heights`): heights load per piece as the camera needs them, on worker threads.
+- **Batched ground** (`Landscape3D.batch_quads`): ground pieces at the same resolution share one draw.
+- **Ground as occluder** (`Landscape3D.terrain_occluder`): ridges and hills hide what lies behind them.
+- **Erosion on demand** (`TerrainGenerator3D.tile_erosion_on_demand_side`): on large worlds the ground erodes tile by tile where it is read, with the same result.
+- **World cache** (`world/cache/enabled`): generated ground is stored and reloaded on the next launch.
+
+## Plants, rocks and props
+
+- **Streamed placement** (`VegetationField3D.streaming`, `stream_radius`): plants, grass and rocks are placed in cells round the camera on worker threads.
+- **Far forms** (`VegetationField3D.far_shell`, `far_volume`; `GrassField3D.far_bake`; `RockField3D.far_thinning`): past their range, plants keep a porous volume, grass a baked colour and rocks only the larger stones.
+- **Stone clusters** (`RockField3D.lod_clusters`): stones pick their level of detail in small clusters.
+- **Far stand-ins** (`HLOD3D`: `cell_size`, `error_pixels`, `hull_shadows`): static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out.
+
+## Rendering
+
+- **Cached far sun shadows** (`rendering/lights_and_shadows/directional_shadow/far_cascades_cached`): still casters redraw only when they change.
+- **Texture streaming** (`rendering/textures/streaming/enabled`): mip levels stream in by what is on screen, within a memory budget.
+- **Physics streaming** (`physics/physx_3d/streaming/statics_per_step`): static bodies enter over a few frames, nearest first.
+
+## Path tracing
+
+- **Camera-relative tracing** (`rendering/pathtracing/relative_origin_grid`): shadows, reflections and fine detail stay exact far from the world origin.
+- **Persistent instances** (`rendering/pathtracing/persistent_instances`): unchanged objects cost no per-frame work.
 - **Off-screen culling** (`rendering/pathtracing/cull_max_distance`, `cull_min_size`): small or distant unseen objects leave the trace.
 - **Opacity micromaps** (`rendering/pathtracing/opacity_micromaps`): cut-out foliage traced without any-hit shaders.
 - **Mesh LOD in the path tracer** (`rendering/pathtracing/mesh_lod`).
-- **Compacted ray tracing structures** (`rendering/rendering_device/acceleration_structure/compaction`): static acceleration structures shrink in video memory after they are built.
-- **Ground as occluder** (`Landscape3D.terrain_occluder`): with occlusion culling on, ridges and hills hide what lies behind them from the camera.
-- **Texture streaming** (`rendering/textures/streaming/enabled`): mip levels stream in by what is on screen within a memory budget, and path traced reflections and bounces keep the mips they need.
+- **Compacted ray tracing structures** (`rendering/rendering_device/acceleration_structure/compaction`): static structures shrink in video memory.
 
 Settings for a large world, in `project.godot`:
 

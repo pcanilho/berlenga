@@ -26,6 +26,12 @@
 				[method generate] then [method write_to_terrain]. Returns the number of vertices written.
 			</description>
 		</method>
+		<method name="begin_far_reads" qualifiers="const">
+			<return type="void" />
+			<description>
+				Until [method end_far_reads], reads on the calling thread see the ground without the on-demand droplet tiles' cut (see [member tile_erosion_on_demand_side]): for scripts that read a large world coarsely, which would otherwise erode every tile they cross. Does nothing to worlds whose tiles are eroded in [method generate].
+			</description>
+		</method>
 		<method name="build_river_paths">
 			<return type="Array" />
 			<param index="0" name="parent" type="Node" />
@@ -51,6 +57,12 @@
 			<return type="void" />
 			<description>
 				Frees the generated grids.
+			</description>
+		</method>
+		<method name="end_far_reads" qualifiers="const">
+			<return type="void" />
+			<description>
+				Ends a [method begin_far_reads].
 			</description>
 		</method>
 		<method name="generate">
@@ -658,6 +670,12 @@
 				Whether the ground at [param global_position]'s x and z lies inside a hole.
 			</description>
 		</method>
+		<method name="is_tile_erosion_lazy" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the last [method generate] left the droplet tiles to be eroded on demand (see [member tile_erosion_on_demand_side]).
+			</description>
+		</method>
 		<method name="is_sky_window_used" qualifiers="const">
 			<return type="bool" />
 			<description>
@@ -766,7 +784,7 @@
 		<member name="detail_assumed_slope" type="float" setter="set_detail_assumed_slope" getter="get_detail_assumed_slope" default="0.6">
 			Slope the simulated ground is treated as having when steering the first gullies. Near the typical slope of the result.
 		</member>
-		<member name="detail_crest" type="float" setter="set_detail_crest" getter="get_detail_crest" default="1.0">
+		<member name="detail_crest" type="float" setter="set_detail_crest" getter="get_detail_crest" default="2.0">
 			Ridged noise on crests, as a share of twice the gully amplitude. Where opposite slopes meet (crests), the gullies fade to a share so they do not notch the crest into a regular comb, and this noise gives the crest irregular pinnacles and cols instead. 0 leaves crests to the gullies alone.
 		</member>
 		<member name="detail_depth" type="float" setter="set_detail_depth" getter="get_detail_depth" default="0.08">
@@ -1080,6 +1098,9 @@
 		</member>
 		<member name="tile_erosion_max_depth" type="float" setter="set_tile_erosion_max_depth" getter="get_tile_erosion_max_depth" default="15.0">
 			Deepest cut and highest fill against the ground before tile erosion; erosion slows to nothing as a cut nears it, so channels cannot run away.
+		</member>
+		<member name="tile_erosion_on_demand_side" type="int" setter="set_tile_erosion_on_demand_side" getter="get_tile_erosion_on_demand_side" default="16384">
+			Past this many tile grid nodes a side, [method generate] keeps no droplet tile results: a tile is eroded the first time a point it blends into is read, and its blended core is kept in a small pool, with the same values the whole-world pass gives. The rill and gully texture is not made then (as past 16384 nodes already). The generator's own whole-world stages after the tiles (dunes, springs, the sky's far grid), and a [Landscape3D]'s 4 m grid, read the ground without the droplets' cut, which is at most [member tile_erosion_max_depth] and mostly under a metre.
 		</member>
 		<member name="tile_erosion_rock_hardness" type="float" setter="set_tile_erosion_rock_hardness" getter="get_tile_erosion_rock_hardness" default="0.25">
 			How fast bedrock erodes against loose cover (soil and scree from the geology maps, and settled sediment).

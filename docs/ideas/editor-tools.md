@@ -123,3 +123,39 @@ layer's offset less the nodes' interpolated sum). Layers stack in tree order; tu
   raster and path-traced pair of a painted or placed result at 100% crop.
 - Editor work runs on worker threads within the same budgets as in the game.
 - Each tool gets a site line when it lands.
+
+## Preview speed (29 Nov)
+
+Bench: `docs/bench/editor/iterate.gd` builds the systems as in a level (generator, Landscape3D, data map, plants
+streaming round the view, grass, stones) and times each edit until every system has settled, with the longest single
+frame (the freeze a designer feels). Cloud, 4 cores, headless.
+
+| edit | 1 km, 16 m cells | 56 km, 128 m cells (area passes off) |
+| --- | --- | --- |
+| open the level | 20 s (6 s worst frame) | 159 s (124 s frame) |
+| density mask set / paint stroke | 0.7 s / 0.1 s | 17 ms / 31 ms |
+| keep-out box added / moved | 0.5 s / 0.08 s | 0.5 s / 0.08 s |
+| sculpt stroke (3 m bump, 8 m wide) | 10.7 s (8.9 s frame) | 78 s (31 s frame; touch-up pass 21 s) |
+| generator setting, Generate | 3 s | 181 s (125 s frame) |
+
+Painting and keep-out areas are already incremental (tiles in the changed rect). The ground is not: a touch-up
+re-solves the whole world's water, re-bakes the whole data map and rebuilds every Landscape3D chunk, and Landscape3D
+first waits for its previous rebuild's cliff surfaces to finish (`_on_source_changing`), which is the 9 s freeze at
+1 km. With the area passes on (sky, detail filter, droplet erosion) the 56 km Generate takes 3 to over 7 minutes
+(steep-ranges.md).
+
+Fixed on the way: a sculpt stroke could crash while stones were being placed on workers (RockField3D now stops its
+placement jobs on the generator's `changing`, as Landscape3D does).
+
+How other tools keep it fast:
+
+- Unreal PCG generation modes: "Generation modes split the generation domain of a PCG Component into a grid, with
+  each cell containing its own local PCG component"; hierarchical grid sizes per node; "Treat Editor Viewport as
+  Generation Source" generates round the editor camera; editor work is budgeted (`pcg.EditorFrameTime`, 50 ms a
+  frame). (dev.epicgames.com, using-pcg-generation-modes-in-unreal-engine)
+- Unreal Landscape edit layers: a brush stroke merges only the components it touches (edit layers docs).
+- Ghost Recon Wildlands (80.lv): terraforming ran on the render farm, "within a few minutes they would have the
+  result ready to stamp on the terrain"; settlement cooking was cached to disk and computed "in smaller clusters at a
+  time"; the instancer allowed "final tweaks to the town without having to re-cook it completely".
+- Horizon Zero Dawn (Guerrilla, GDC 2017): placement is evaluated on the GPU at run time, so the editor shows the same
+  result with no bake step.

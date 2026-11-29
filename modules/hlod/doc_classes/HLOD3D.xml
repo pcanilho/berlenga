@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="HLOD3D" inherits="Node3D" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Far stand-ins per cell for the static meshes under it.
+	</brief_description>
+	<description>
+		[method bake] reads the static [MeshInstance3D] and [MultiMeshInstance3D] nodes under this node and builds, per cell of [member cell_size], one stand-in per material: their triangles merged and simplified to under [member error_pixels] at the switch distance. The originals keep their materials and are hidden past [member distance] through [member GeometryInstance3D.visibility_parent], so every pass, path tracing included, sees the same switch. Further levels nest cells of twice the size from [member level_scale] times the distance. From [member shadow_hull_distance] the stand-ins cast their shadow through the convex hulls of the meshes they hold.
+		Skinned meshes, meshes with blend shapes, shadow-only nodes and nodes that already have a visibility parent are left as they are.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="bake">
+			<return type="Dictionary" />
+			<description>
+				Builds the stand-ins (replacing any earlier bake) and returns its stats: sources, cells and triangles per level.
+			</description>
+		</method>
+		<method name="clear">
+			<return type="void" />
+			<description>
+				Removes the stand-ins and clears the visibility parents [method bake] set.
+			</description>
+		</method>
+		<method name="error_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="distance" type="float" />
+			<description>
+				The geometric error in metres a stand-in may have at [param distance]: [member error_pixels] pixels at 2160 lines through a 60 degree view.
+			</description>
+		</method>
+		<method name="get_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				The stats of the last [method bake].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="cell_size" type="float" setter="set_cell_size" getter="get_cell_size" default="128.0">
+			Size of a first-level cell in metres. Each further level doubles it.
+		</member>
+		<member name="distance" type="float" setter="set_distance" getter="get_distance" default="800.0">
+			Distance from which the first level replaces the originals.
+		</member>
+		<member name="error_pixels" type="float" setter="set_error_pixels" getter="get_error_pixels" default="1.0">
+			Simplification error allowed at each level's switch distance, in pixels at a 2160 line, 60 degree view.
+		</member>
+		<member name="hull_shadows" type="bool" setter="set_hull_shadows" getter="is_hull_shadows" default="true">
+			From [member shadow_hull_distance] the stand-ins cast shadows through the convex hulls of their meshes instead of their own triangles. Alpha-tested, transparent and shader-material meshes keep their own.
+		</member>
+		<member name="keep_instanced" type="int" setter="set_keep_instanced" getter="get_keep_instanced" default="16">
+			A mesh placed by at least this many [MeshInstance3D] nodes is left out of the first level, since the renderer already draws its copies together; it joins from the second level. 0 merges everything from the first level.
+		</member>
+		<member name="level_scale" type="float" setter="set_level_scale" getter="get_level_scale" default="4.0">
+			Each level starts at this many times the previous level's distance.
+		</member>
+		<member name="levels" type="int" setter="set_levels" getter="get_levels" default="2">
+			Number of nested levels.
+		</member>
+		<member name="margin" type="float" setter="set_margin" getter="get_margin" default="0.1">
+			Hysteresis of each switch, as a fraction of its distance. Switches never fade.
+		</member>
+		<member name="shadow_hull_distance" type="float" setter="set_shadow_hull_distance" getter="get_shadow_hull_distance" default="1100.0">
+			Distance from which shadows are cast by hulls when [member hull_shadows] is on.
+		</member>
+	</members>
+</class>

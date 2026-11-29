@@ -157,7 +157,8 @@ private:
 	// The plant cover on soil and alluvium through the dry season where the climate cures it (WorldContracts::
 	// cured_share_for_precipitation): senescent grassland, Munsell 2.5Y 5/4.
 	Color cured_cover_color = Color(0.52, 0.45, 0.30);
-	Color tundra_cover_color = Color(0.33, 0.31, 0.22); // the cover on cold ground: a mat of mosses, lichens and cushion plants
+	Color tundra_cover_color = WorldContracts::tundra_cover_color(); // the cover on cold ground: a mat of mosses, lichens and cushion plants (the shared colour)
+	bool face_multiplanar = true; // faces textured on planes tilted 50 and 90 degrees in eight aspects (false: biplanar)
 	bool far_blend_enabled = true;
 	float far_start = 300.0;
 	bool far_start_from_vegetation = true;
@@ -262,6 +263,8 @@ public:
 	Color get_cured_cover_color() const { return cured_cover_color; }
 	void set_tundra_cover_color(const Color &p_color);
 	Color get_tundra_cover_color() const { return tundra_cover_color; }
+	void set_face_multiplanar(bool p_enabled);
+	bool is_face_multiplanar() const { return face_multiplanar; }
 	void set_ground_deform_enabled(bool p_enabled);
 	bool is_ground_deform_enabled() const { return ground_deform_enabled; }
 

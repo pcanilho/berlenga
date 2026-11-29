@@ -763,6 +763,17 @@ public:
 			Vector3 camera;
 			Vector3 direction;
 		} kept_cascades[4];
+		// A far cascade kept in two parts (far_cascades_cached): its still casters' part as last drawn, valid
+		// while its window and the light's direction are unchanged, the camera is near and its casters the same.
+		struct CachedCascade {
+			bool valid = false;
+			Transform3D transform;
+			Projection projection;
+			Vector3 direction;
+			Vector3 camera;
+			uint64_t still_signature = 0;
+			uint64_t moving_signature = 0;
+		} cached_cascades[4];
 		void detect_light_intersects_multiple_cameras(uint32_t p_frame_id) {
 			// We need to detect the case where shadow updates are occurring
 			// more than once per frame. In this case, we need to turn off
@@ -947,6 +958,11 @@ public:
 
 		struct DirectionalShadow {
 			PagedArray<RenderGeometryInstance *> cascade_geometry_instances[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
+			// A cached cascade's moving casters (cascade_geometry_instances then holds its still ones), and
+			// signatures (sums, so the order does not count) of the two sets.
+			PagedArray<RenderGeometryInstance *> cascade_dynamic_instances[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
+			uint64_t cascade_still_signature[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+			uint64_t cascade_moving_signature[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
 		} directional_shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS];
 
 		PagedArray<RenderGeometryInstance *> sdfgi_region_geometry_instances[SDFGI_MAX_CASCADES * SDFGI_MAX_REGIONS_PER_CASCADE];
@@ -968,6 +984,9 @@ public:
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_geometry_instances[j].clear();
+					directional_shadows[i].cascade_dynamic_instances[j].clear();
+					directional_shadows[i].cascade_still_signature[j] = 0;
+					directional_shadows[i].cascade_moving_signature[j] = 0;
 				}
 			}
 
@@ -996,6 +1015,7 @@ public:
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_geometry_instances[j].reset();
+					directional_shadows[i].cascade_dynamic_instances[j].reset();
 				}
 			}
 
@@ -1025,6 +1045,9 @@ public:
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_geometry_instances[j].merge_unordered(p_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
+					directional_shadows[i].cascade_dynamic_instances[j].merge_unordered(p_cull_result.directional_shadows[i].cascade_dynamic_instances[j]);
+					directional_shadows[i].cascade_still_signature[j] += p_cull_result.directional_shadows[i].cascade_still_signature[j];
+					directional_shadows[i].cascade_moving_signature[j] += p_cull_result.directional_shadows[i].cascade_moving_signature[j];
 				}
 			}
 
@@ -1053,6 +1076,7 @@ public:
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_geometry_instances[j].set_page_pool(p_geometry_instance_pool);
+					directional_shadows[i].cascade_dynamic_instances[j].set_page_pool(p_geometry_instance_pool);
 				}
 			}
 
@@ -1076,6 +1100,7 @@ public:
 	static constexpr uint64_t SHADOW_PLACED_FRAMES = 10;
 	// Lamps nearer than this redraw their movers' shadow every frame; further, every 2nd to 4th.
 	static constexpr real_t SHADOW_NEAR_M = 30.0;
+	static bool _shadow_caster_moving(const Instance *p_instance, uint64_t p_frame);
 	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature);
 	uint32_t max_shadows_used = 0;
 
@@ -1166,6 +1191,7 @@ public:
 	struct Cull {
 		struct Shadow {
 			RID light_instance;
+			InstanceLightData *light_data = nullptr;
 			uint32_t caster_mask;
 			struct Cascade {
 				Frustum frustum;
@@ -1178,6 +1204,8 @@ public:
 				real_t bias_scale;
 				real_t range_begin;
 				Vector2 uv_scale;
+				// Kept in two parts (far_cascades_cached): its still casters culled apart from those that move.
+				bool cached = false;
 
 			} cascades[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES]; //max 4 cascades
 			uint32_t cascade_count;

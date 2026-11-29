@@ -19,12 +19,15 @@ extends Node3D
 #   --landscape       the 1 m Landscape3D over the whole world: rebuild time, chunks, memory
 #   --spacing=M       its vertex spacing (1)
 #   --tree=0          with --landscape: the quadtree off (chunks only), for before/after
+#   --batch=0         with --landscape: same-resolution neighbours drawn alone, not batched (default 32 quads a side)
 #   --fly=N           with --landscape: N frames flying from the basin's centre towards the north face at --speed
 #                     m/s (200), per-frame level update times
 #   --view            a still: --cam=x,y,z --look=x,y,z (default: from the basin floor looking north at the face),
 #                     --out=path.png, --pt [--spp=N], --res=WxH, --sun=elev,azimuth
 #                     --occlusion=1 culls with the occlusion buffer (the ground as occluder unless --terrain-occluder=0),
 #                     --props=N boxes scattered over the world for it to cull; the log gives objects and primitives drawn
+#                     --far-cached=0 the far shadow cascades drawn whole each frame (far_cascades_cached off), --moving=N
+#                     boxes moving every frame 4 to 12 km out, --shadow-max=M (20000); the log gives shadow pass counts
 #   --sky-check       sky occlusion on a large world: the whole world at 8 m (as small worlds bake it) against the
 #                     32 m whole-world grid plus the 8 m window round --focus=x,z (0,-17000 by default): times, memory
 #                     and the view factor's difference inside the window
@@ -236,6 +239,7 @@ func _report() -> void:
 	var s75 := 0
 	var top := -1e9
 	var top_at := Vector3.ZERO
+	gen.begin_far_reads() # whole-band statistics at the cell size: no need to erode every droplet tile
 	var x := r.position.x + cs
 	while x < r.end.x - cs:
 		var z := r.position.y + cs
@@ -267,6 +271,7 @@ func _report() -> void:
 			row += " %.0f" % gen.get_height(Vector3(p.x, 0, p.y))
 			d += band / 8.0
 		_log("profile %3.0f deg from %.0f km, every %.0f m:%s" % [bearing, (ring - band) / 1000.0, band / 8.0, row])
+	gen.end_far_reads()
 	var t := Time.get_ticks_msec()
 	var springs: Array = gen.get_contact_springs()
 	var ts := Time.get_ticks_msec() - t
@@ -302,6 +307,7 @@ func _map(path: String) -> void:
 	var img := Image.create(w, w, false, Image.FORMAT_RGB8)
 	var lo := floor_h - 200.0
 	var hi := floor_h + float(args.get("peak", "4000"))
+	gen.begin_far_reads() # a whole-world relief map: no need to erode every droplet tile
 	for j in w:
 		for i in w:
 			var x := r.position.x + (i + 0.5) * px
@@ -314,6 +320,7 @@ func _map(path: String) -> void:
 			var e := clampf((h - lo) / (hi - lo), 0.0, 1.0)
 			var c := Color(0.35, 0.42, 0.25).lerp(Color(0.55, 0.5, 0.45), smoothstep(0.1, 0.5, e)).lerp(Color(0.95, 0.95, 0.97), smoothstep(0.65, 0.8, e))
 			img.set_pixel(i, j, c * (0.35 + 0.75 * shade))
+	gen.end_far_reads()
 	for f in gen.get_waterfalls(float(args.get("min-area", "100000")), 5.0):
 		var tp: Vector3 = f["top"]
 		var i := int((tp.x - r.position.x) / px)
@@ -329,6 +336,10 @@ func _map(path: String) -> void:
 # --- Ground ---------------------------------------------------------------------------------------------------------
 
 func _landscape() -> void:
+	# The levels are picked for the view's height in pixels: headless the window is 100 px unless set, which made
+	# every headless run draw far too coarse a ground.
+	var vres: PackedStringArray = args.get("res", "1280x720").split("x")
+	get_window().size = Vector2i(int(vres[0]), int(vres[1]))
 	cam = Camera3D.new()
 	cam.far = 80000.0
 	cam.near = 0.5
@@ -342,6 +353,7 @@ func _landscape() -> void:
 	landscape.lod_error = float(args.get("lod-error", "2"))
 	landscape.collision_enabled = false
 	landscape.lod_tree = args.get("tree", "1") != "0"
+	landscape.batch_quads = int(args.get("batch", "32"))
 	add_child(landscape)
 	landscape.camera = landscape.get_path_to(cam)
 	if args.has("view"):
@@ -356,13 +368,21 @@ func _landscape() -> void:
 	# The first frames: until the camera's fine chunks are read and their meshes are built.
 	t = Time.get_ticks_msec()
 	var frames := 0
+	var still := 0
+	var last_builds := -1
 	while frames < 600:
 		await get_tree().process_frame
 		frames += 1
 		st = landscape.get_stats()
-		if frames > 4 and int(st["mesh_builds"]) > 0 and int(st["update_usec"]) < 2000:
+		# Settled: nothing being read or built for 10 frames (update_usec is the last pick's, kept while the camera
+		# stands still, so it cannot tell on its own).
+		still = still + 1 if not bool(st.get("busy", false)) and int(st["mesh_builds"]) == last_builds else 0
+		last_builds = int(st["mesh_builds"])
+		if still >= 10:
 			break
-	_log("settled after %d frames, %d ms: triangles %d, instances %d (tiles %d, tree depth %d), levels %s, streamed %d, update %d us, %s" % [frames, Time.get_ticks_msec() - t, st["triangles"], st["instances"], st["tiles"], st["tree_depth"], st["chunks_per_level"], st["chunks_streamed"], st["update_usec"], _mem()])
+		if args.has("settle-log") and frames % 50 == 0:
+			_log("  frame %d: update %d us, streamed %d, unread %d, pages %d, busy %s, builds %d" % [frames, st["update_usec"], st["chunks_streamed"], st["unread_chunks"], st.get("pages", 0), st.get("busy", false), st["mesh_builds"]])
+	_log("settled after %d frames, %d ms: triangles %d, instances %d (tiles %d, batches %d, tree depth %d), levels %s, streamed %d, update %d us, %s" % [frames, Time.get_ticks_msec() - t, st["triangles"], st["instances"], st["tiles"], st["batches"], st["tree_depth"], st["chunks_per_level"], st["chunks_streamed"], st["update_usec"], _mem()])
 
 
 func _place_camera() -> void:
@@ -401,7 +421,7 @@ func _fly(n: int) -> void:
 		worst = maxi(worst, us)
 		sum += us
 	var st: Dictionary = landscape.get_stats()
-	_log("fly %d frames at %.0f m/s: mean %.1f ms, worst %.1f ms, update %d us, apply %d us, instances %d (tiles %d), triangles %d, streamed %d, builds %d, %s" % [n, speed, sum / 1000.0 / n, worst / 1000.0, st["update_usec"], st["apply_usec"], st["instances"], st["tiles"], st["triangles"], st["chunks_streamed"], st["mesh_builds"], _mem()])
+	_log("fly %d frames at %.0f m/s: mean %.1f ms, worst %.1f ms, update %d us, apply %d us, instances %d (tiles %d, batches %d), triangles %d, streamed %d, builds %d, %s" % [n, speed, sum / 1000.0 / n, worst / 1000.0, st["update_usec"], st["apply_usec"], st["instances"], st["tiles"], st["batches"], st["triangles"], st["chunks_streamed"], st["mesh_builds"], _mem()])
 
 
 # --- Snow -----------------------------------------------------------------------------------------------------------
@@ -461,6 +481,9 @@ func _view() -> void:
 	get_viewport().use_occlusion_culling = args.get("occlusion", "0") != "0"
 	landscape.terrain_occluder = args.get("terrain-occluder", "1") != "0"
 	_props(int(args.get("props", "0")))
+	# Far cascades kept in two parts (on by default); --moving=N boxes that move every frame, among them.
+	ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/far_cascades_cached", args.get("far-cached", "1") != "0")
+	_movers(int(args.get("moving", "0")))
 	var w := 0
 	while args.has("pt") and RenderingServer.has_method("is_pathtracing_ready") and w < 400 and not RenderingServer.call("is_pathtracing_ready"):
 		await get_tree().process_frame
@@ -476,6 +499,33 @@ func _view() -> void:
 	get_viewport().get_texture().get_image().save_png(out)
 	var vp := get_viewport().get_viewport_rid()
 	_log("saved %s: occlusion %s, occluder %d triangles, objects %d, primitives %d, draw calls %d" % [out, get_viewport().use_occlusion_culling, landscape.get_occluder_triangles(), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)])
+	_log("shadow passes: objects %d, primitives %d, draw calls %d (shadow-max %s)" % [RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME), args.get("shadow-max", "20000")])
+
+
+var movers: Array[MeshInstance3D] = []
+
+
+# Boxes that slide back and forth over the basin floor 4 to 12 km out, by frame count (the same in every run).
+func _movers(n: int) -> void:
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(40, 80, 40)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	for i in n:
+		var a := rng.randf_range(-1.2, 1.2) - PI * 0.5
+		var r := rng.randf_range(4000.0, 12000.0)
+		var m := MeshInstance3D.new()
+		m.mesh = mesh
+		m.position = cam.position + Vector3(cos(a) * r, 0.0, sin(a) * r)
+		m.position.y = gen.get_height(m.position) + 40.0
+		add_child(m)
+		movers.append(m)
+
+
+func _process(_delta: float) -> void:
+	var f := Engine.get_process_frames()
+	for i in movers.size():
+		movers[i].position.x += 6.0 * sin(f * 0.05 + i)
 
 
 # Boxes on the ground on a seeded scatter over the bowl and band, one instance each (occlusion culls per instance).
