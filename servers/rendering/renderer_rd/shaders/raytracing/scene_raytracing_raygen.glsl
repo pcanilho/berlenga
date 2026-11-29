@@ -4025,6 +4025,12 @@ void main() {
 					}
 				}
 				m.albedo *= g.b;
+				// A deep rut's subsoil (material.cpp ground_mud_subsoil(), mud detail step 6).
+				if (gmud > 0.0) {
+					float stop = 0.18 + 0.06 * (ground_ripple_vn(gpos.xz / 0.4, 43u) - 0.5);
+					float sk = smoothstep(stop - 0.04, stop + 0.04, g.r) * gmud * mix(1.0, 0.5, smoothstep(0.85, 0.95, h.geometry_normal.y));
+					m.albedo = min(m.albedo * mix(vec3(1.0), vec3(1.6, 1.4, 1.0), sk), vec3(0.9));
+				}
 				// The field's millimetre relief, finer than the patch's vertices carry (the bed's runoff roughness, a
 				// swash mark's lip): the material.cpp unsharp mask on the field's heights a texel and a half round, as
 				// raster draws it. Traced, the vertices smoothed it away and grazing sand read flat beside raster.

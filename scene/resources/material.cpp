@@ -3489,6 +3489,7 @@ void fragment() {)";
 	{
 		vec2 gd_tint = ground_mud_rim_tint(ground_deform_tint((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz), ground_rim);
 		ALBEDO *= gd_tint.x;
+		ALBEDO = min(ALBEDO * ground_mud_subsoil((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y, ground_rim.y), vec3(0.9)); // a deep rut's subsoil
 		// The field's millimetre relief (a swash mark's lip, a print's rim) is finer than the shadow map can shade:
 		// raster only, as SSAO is, its curvature lightens what stands up and darkens the foot of it, the depth
 		// buffer's unsharp mask (Luft, Colditz and Deussen 2006) on the field's own heights a texel and a half
@@ -6755,6 +6756,20 @@ vec3 ground_tyre_smear(vec3 p_world, float p_ny, float p_fp) {
 	// Grooves half a millimetre deep over 4 mm: the slope across is d(n) * 0.0005 / 0.004.
 	vec2 sl = across * dn * 0.125 * w * k1;
 	return vec3(sl, mix(1.0, 0.5 + 0.5 * n0 + 0.5 * n2, w));
+}
+// Subsoil in deep ruts (mud detail step 6): soil is layered, a dark topsoil (the A horizon, rich in organic matter,
+// some 15 to 25 cm, about Munsell 10YR 3/2) over a lighter, warmer subsoil (the B horizon, about 10YR 5/6, its iron
+// oxidised). A rut cut past the topsoil shows the subsoil on its walls, banded by depth, and its churned floor a mix
+// of the two. On mud (p_mud), from the field's depression (R); the horizon's depth wanders a few centimetres. Returns
+// the albedo factor. The path tracer applies the same lines.
+vec3 ground_mud_subsoil(vec3 p_world, float p_ny, float p_mud) {
+	if (!ground_deform_patch || ground_deform_rect.z <= 0.0 || p_mud <= 0.0) {
+		return vec3(1.0);
+	}
+	float dent = ground_deform_sample(p_world.xz).r;
+	float top = 0.18 + 0.06 * (ground_ripple_vn(p_world.xz / 0.4, 43u) - 0.5);
+	float k = smoothstep(top - 0.04, top + 0.04, dent) * p_mud * mix(1.0, 0.5, smoothstep(0.85, 0.95, p_ny));
+	return mix(vec3(1.0), vec3(1.6, 1.4, 1.0), k);
 }
 // The clay the standing water carries at a world position, kg/m3 (mud round 3; the map's A under muddy water).
 float ground_deform_water_mud(vec3 p_world) {
