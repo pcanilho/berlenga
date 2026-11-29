@@ -5684,6 +5684,17 @@
    "topic": "Ground"
   },
   {
+   "name": "Erosion on demand",
+   "settings": [
+    "TerrainGenerator3D.tile_erosion_on_demand_side"
+   ],
+   "note": "",
+   "what": "on large worlds the ground erodes tile by tile where it is read, with the same result.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
    "name": "World cache",
    "settings": [
     "world/cache/enabled"
