@@ -218,7 +218,8 @@ layout(set = 0, binding = 15, std140) uniform Params {
 	float temporal_blend;
 
 	vec2 sky_border_size;
-	vec2 pad;
+	bool ground_ambient;
+	float pad;
 
 	mat3x4 cam_rotation;
 	mat4 to_prev_view;
@@ -504,6 +505,18 @@ void main() {
 				isotropic = textureLod(sampler2D(sky_texture, linear_sampler_with_mipmaps), vec3_to_oct_with_border(vec3(0.0, 1.0, 0.0), params.sky_border_size), mip_bias).rgb;
 				anisotropic = textureLod(sampler2D(sky_texture, linear_sampler_with_mipmaps), vec3_to_oct_with_border(scatter_direction, params.sky_border_size), mip_bias).rgb;
 #endif //USE_RADIANCE_OCTMAP_ARRAY
+				if (params.ground_ambient) {
+					// The ground's light too (Environment.volumetric_fog_ground_ambient): the isotropic share of the
+					// in-scatter is the mean radiance over the whole sphere, the sky's lower hemisphere half of it. The
+					// zenith alone counts a sky over the ground as well, too bright over dark ground and far too dark
+					// over sunlit snow, against a path traced medium, which sees the ground it bounces off.
+#ifdef USE_RADIANCE_OCTMAP_ARRAY
+					vec3 lower = texture(sampler2DArray(sky_texture, linear_sampler_with_mipmaps), vec3(vec3_to_oct_with_border(vec3(0.0, -1.0, 0.0), params.sky_border_size), mip_bias)).rgb;
+#else
+					vec3 lower = textureLod(sampler2D(sky_texture, linear_sampler_with_mipmaps), vec3_to_oct_with_border(vec3(0.0, -1.0, 0.0), params.sky_border_size), mip_bias).rgb;
+#endif //USE_RADIANCE_OCTMAP_ARRAY
+					isotropic = 0.5 * (isotropic + lower);
+				}
 			}
 
 			total_light += mix(params.ambient_color, mix(isotropic, anisotropic, abs(params.phase_g)), params.sky_contribution) * params.ambient_inject;

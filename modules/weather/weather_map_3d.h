@@ -567,6 +567,7 @@ private:
 		float volumetric_length = 64.0f;
 		float volumetric_ambient_inject = 0.0f;
 		float volumetric_anisotropy = 0.2f;
+		bool volumetric_ground_ambient = false;
 	} fog_base;
 	Ref<Environment> fog_environment;
 	float applied_haze = -1.0f;
