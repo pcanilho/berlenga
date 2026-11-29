@@ -2899,13 +2899,67 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 	// its fade target, raised over the flanks' mean by tens of metres in the few metres round a pointed summit
 	// (needle spires on a range's tops): the target fades out with the crest's weight, so a crest meets its flanks,
 	// and the ridged noise below gives it its broken line instead.
-	const double convex = -(hs[1][0] + hs[1][2] + hs[0][1] + hs[2][1] - 4.0 * hs[1][1]) / (4.0 * e);
+	// The weight is taken on the grid nodes, from the node heights themselves, and interpolated between them like the
+	// heights (Catmull-Rom). Measured at the sample, the stencil's curvature and coherence of the cubic surface swing
+	// with the sample's place in its cell, and the fade target (tens of metres) followed them into a comb of teeth
+	// along every crest; linear between the nodes it kinked at each one. Each node takes the largest weight of the
+	// nodes round it, so a summit standing between nodes still has its full weight on all four.
 	double w = 0.0;
 	{
-		const double c = CLAMP(coherence, 0.0, 1.0);
-		const double fade = 1.0 - c * c * (3.0 - 2.0 * c);
-		const double t = CLAMP(convex / 0.05, 0.0, 1.0);
-		w = fade * t * t * (3.0 - 2.0 * t);
+		const real_t fgx = CLAMP((p_x - rect.position.x) / e, real_t(0.0), real_t(nx - 1));
+		const real_t fgz = CLAMP((p_z - rect.position.y) / e, real_t(0.0), real_t(ny - 1));
+		const int ix = MIN(int(Math::floor(fgx)), nx - 2);
+		const int iz = MIN(int(Math::floor(fgz)), ny - 2);
+		const double tx = double(fgx) - ix;
+		const double tz = double(fgz) - iz;
+		// 8 x 8 node heights round the cell: raw weights on the inner 6 x 6, the largest of each 3 x 3 on the 4 x 4
+		// the cubic reads.
+		double nh[8][8];
+		for (int j = 0; j < 8; j++) {
+			const int z = CLAMP(iz - 3 + j, 0, ny - 1);
+			for (int i = 0; i < 8; i++) {
+				nh[j][i] = double(heights[z * nx + CLAMP(ix - 3 + i, 0, nx - 1)]);
+			}
+		}
+		double raw[6][6];
+		for (int j = 0; j < 6; j++) {
+			for (int i = 0; i < 6; i++) {
+				double ngx = 0.0;
+				double ngz = 0.0;
+				double nlen = 0.0;
+				for (int b = 0; b < 2; b++) {
+					for (int a = 0; a < 2; a++) {
+						const double qx = (nh[j + b][i + a + 1] - nh[j + b][i + a] + nh[j + b + 1][i + a + 1] - nh[j + b + 1][i + a]) / (2.0 * e);
+						const double qz = (nh[j + b + 1][i + a] - nh[j + b][i + a] + nh[j + b + 1][i + a + 1] - nh[j + b][i + a + 1]) / (2.0 * e);
+						ngx += 0.25 * qx;
+						ngz += 0.25 * qz;
+						nlen += 0.25 * Math::sqrt(qx * qx + qz * qz);
+					}
+				}
+				const double c = CLAMP(nlen > 1e-9 ? (Math::sqrt(ngx * ngx + ngz * ngz) / nlen - 0.3) / 0.6 : 0.0, 0.0, 1.0);
+				const double convex = -(nh[j + 1][i] + nh[j + 1][i + 2] + nh[j][i + 1] + nh[j + 2][i + 1] - 4.0 * nh[j + 1][i + 1]) / (4.0 * e);
+				const double t = CLAMP(convex / 0.05, 0.0, 1.0);
+				raw[j][i] = (1.0 - c * c * (3.0 - 2.0 * c)) * t * t * (3.0 - 2.0 * t);
+			}
+		}
+		auto cr = [](double p0, double p1, double p2, double p3, double t) -> double {
+			return p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
+		};
+		double rows[4];
+		for (int j = 0; j < 4; j++) {
+			double d[4];
+			for (int i = 0; i < 4; i++) {
+				double m = 0.0;
+				for (int b = 0; b < 3; b++) {
+					for (int a = 0; a < 3; a++) {
+						m = MAX(m, raw[j + b][i + a]);
+					}
+				}
+				d[i] = m;
+			}
+			rows[j] = cr(d[0], d[1], d[2], d[3], tx);
+		}
+		w = CLAMP(cr(rows[0], rows[1], rows[2], rows[3], tz), 0.0, 1.0);
 	}
 	ep.fade_scale = 1.0 - w;
 	double off = TerrainErosionFilter::offset(ep, p_x, p_z, base, gx, gz, coherence);
