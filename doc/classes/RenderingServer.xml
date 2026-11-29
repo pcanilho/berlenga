@@ -1591,6 +1591,14 @@
 				Enables filtering of the volumetric fog scattering buffer. This results in much smoother volumes with very few under-sampling artifacts.
 			</description>
 		</method>
+		<method name="environment_set_volumetric_fog_ground_ambient">
+			<return type="void" />
+			<param index="0" name="env" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				Sets whether the sky's ambient light on the volumetric fog takes the sky's lower hemisphere (the ground) as well as its upper one. Equivalent to [member Environment.volumetric_fog_ground_ambient].
+			</description>
+		</method>
 		<method name="environment_set_volumetric_fog_sampling">
 			<return type="void" />
 			<param index="0" name="sampling" type="int" enum="RenderingServer.EnvironmentVolumetricFogSampling" />

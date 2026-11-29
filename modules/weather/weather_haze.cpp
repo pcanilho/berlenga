@@ -164,6 +164,7 @@ void WeatherMap3D::_restore_fog() {
 		fog_environment->set_volumetric_fog_length(fog_base.volumetric_length);
 		fog_environment->set_volumetric_fog_ambient_inject(fog_base.volumetric_ambient_inject);
 		fog_environment->set_volumetric_fog_anisotropy(fog_base.volumetric_anisotropy);
+		fog_environment->set_volumetric_fog_ground_ambient(fog_base.volumetric_ground_ambient);
 	}
 	fog_base.saved = false;
 	fog_environment.unref();
@@ -230,6 +231,7 @@ void WeatherMap3D::_apply_haze() {
 		fog_base.volumetric_length = env->get_volumetric_fog_length();
 		fog_base.volumetric_ambient_inject = env->get_volumetric_fog_ambient_inject();
 		fog_base.volumetric_anisotropy = env->get_volumetric_fog_anisotropy();
+		fog_base.volumetric_ground_ambient = env->is_volumetric_fog_ground_ambient();
 		fog_base.saved = true;
 	}
 
@@ -295,6 +297,11 @@ void WeatherMap3D::_apply_haze() {
 	if (fog_base.volumetric_ambient_inject <= 0.0f) {
 		env->set_volumetric_fog_ambient_inject(layers ? 1.0f : 0.0f);
 	}
+	// And the ground's light under them (the sky's lower hemisphere, which this map's sky draws as the ground near it,
+	// atmo_near_ground): the haze over sunlit snow is lit from below as much as from above, as the traced medium is.
+	if (!env->is_volumetric_fog_ground_ambient()) {
+		env->set_volumetric_fog_ground_ambient(true);
+	}
 
 	// Each layer near the ground: a FogVolume over its area (or the map), density falling as
 	// exp(-(y - ground) / H). FogMaterial falls as exp2(-falloff y), so falloff = 1 / (H ln 2).
@@ -329,12 +336,19 @@ void WeatherMap3D::_apply_haze() {
 		h.material->set_density(h.sigma);
 		h.material->set_albedo(Color(h.albedo, h.albedo, h.albedo));
 		h.material->set_height_falloff(1.0f / (h.height_scale * Math::LN2));
-		h.material->set_edge_fade(0.25f);
-		const float width = h.radius > 0.0f ? 2.0f * h.radius : extent;
+		// FogMaterial's edge fade is pow(clamp(-2 SDF / smallest side, 0, 1), edge_fade): a ramp across the whole
+		// half-box, not a band at its edge. A local source keeps it (its soft round fall-off). A map-wide layer is
+		// uniform across the map (get_precipitation_extinction_at()) and its box follows the camera, so the ramp only
+		// thinned the air with distance: a quarter less at the froxels' 1.5 km reach in a 4 km box, and the raster
+		// haze scattered a fifth less sunlight than the traced medium (which follows the contract). Its box now
+		// reaches past four times the froxels' reach, so its edge is never in view, with a fade of 1% at the reach.
+		const bool local = h.radius > 0.0f;
+		h.material->set_edge_fade(local ? 0.25f : 0.01f);
+		const float width = local ? 2.0f * h.radius : MAX(extent, 4.0f * env->get_volumetric_fog_length());
 		// The box is centred on its origin, which sets the fall-off's base (_haze_base()), so it
 		// reaches 8 H above the ground and as far below, where nothing is seen.
 		const float height = 16.0f * h.height_scale;
-		const Vector3 centre = h.radius > 0.0f ? h.centre : at;
+		const Vector3 centre = local ? h.centre : at;
 		h.volume->set_size(Vector3(width, height, width));
 		h.volume->set_global_position(Vector3(centre.x, _haze_base(h), centre.z));
 	}

@@ -2242,9 +2242,17 @@ bool TerrainGenerator3D::generate() {
 		}
 		// The rock at the surface everywhere (the bands as they crop out, on hillslopes too).
 		hardness.resize(n);
+		strata_shift.resize(n);
 		for (int i = 0; i < n; i++) {
 			hardness[i] = float(strata_weight(h[i] - up[i] * strata_time + strata_offset[i]));
+			strata_shift[i] = float(strata_offset[i] - up[i] * strata_time);
 		}
+	} else {
+		strata_shift.clear();
+	}
+	{
+		MutexLock lock(spring_mutex);
+		spring_cache_valid = false;
 	}
 	// Abandoned slots on the fans: the single-direction rivers switch cells from step to step on a depositing
 	// surface and each leaves a one-cell trench in the toe (a channel the river has since left). Real fans backfill
@@ -5307,7 +5315,387 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 			k = e;
 		}
 	}
+	if (spring_lines) {
+		_spring_falls(out, p_min_height);
+	}
 	return out;
+}
+
+// Contact springs (docs/ideas/steep-ranges.md, "Falls that start on the face: spring lines"). Each hard band is a
+// perched aquifer on the soft rock under it: water that soaks in where the band crops out runs down the band's base
+// (Dupuit-Forchheimer: on a thin aquifer over a dipping aquitard the base's slope drives the flow; routed D8 down it,
+// as the structural first-order model; Toth 1963, Freeze and Cherry 1979) and leaves where the base crops out on the
+// ground: a spring line, the water gathered at the base's lows (Ford and Williams 2007, ch. 7). Each spring drains its
+// share of the band as a linear reservoir, Q = S / k (Maillet 1905), month by month to the periodic state.
+void TerrainGenerator3D::_build_springs() const {
+	spring_cache.clear();
+	const int n = nx * ny;
+	if (!spring_lines || !strata_enabled || n <= 0 || heights.size() != uint32_t(n) || strata_shift.size() != uint32_t(n)) {
+		return;
+	}
+	const double S = MAX(double(strata_spacing), 1.0);
+	const double f = CLAMP(double(strata_hard_fraction), 0.0, 1.0);
+	const double area = double(result_cell) * double(result_cell);
+	const double infil = CLAMP(double(spring_infiltration), 0.0, 1.0);
+	if (infil <= 0.0 || f <= 0.0) {
+		return;
+	}
+	// Each cell's band at the surface, and the bands that crop out anywhere.
+	LocalVector<int> top_band;
+	top_band.resize(n);
+	int lmin = INT_MAX, lmax = INT_MIN;
+	for (int i = 0; i < n; i++) {
+		const double q = double(heights[i]) + double(strata_shift[i]);
+		top_band[i] = Math::is_finite(q) ? int(Math::floor(q / S)) : INT_MIN;
+		if (top_band[i] != INT_MIN) {
+			lmin = MIN(lmin, top_band[i]);
+			lmax = MAX(lmax, top_band[i]);
+		}
+	}
+	if (lmin > lmax) {
+		return;
+	}
+	// The month's water yield per cell (mm): the climate's runoff, or river_runoff spread over the year.
+	LocalVector<float> yield;
+	yield.resize(n * 12);
+	for (int i = 0; i < n; i++) {
+		const Vector3 c = _cell_position(i);
+		for (int m = 0; m < 12; m++) {
+			yield[i * 12 + m] = runoff_n > 0 ? MAX(_runoff_sample(m, c.x, c.z), 0.0f) : float(double(river_runoff) * TerrainRunoff::DAYS[m] / 365.0);
+		}
+	}
+	static const int DX[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
+	static const int DZ[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+	LocalVector<double> yc;
+	LocalVector<double> acc;
+	LocalVector<double> rarea;
+	LocalVector<int> order;
+	yc.resize(n);
+	acc.resize(n * 12);
+	rarea.resize(n);
+	HashMap<int64_t, int> exit_slot; // (band, cell) -> spring
+	for (int L = lmin; L <= lmax; L++) {
+		const double base = double(L) * S;
+		order.clear();
+		bool any_recharge = false;
+		for (int i = 0; i < n; i++) {
+			yc[i] = base - double(strata_shift[i]);
+			rarea[i] = 0.0;
+			for (int m = 0; m < 12; m++) {
+				acc[i * 12 + m] = 0.0;
+			}
+			if (top_band[i] < L) {
+				continue; // the band's base is above the ground here: eroded away
+			}
+			order.push_back(i);
+			// Recharge where the band's hard rock is the ground (the soft rock over it is the aquitard of the next).
+			if (top_band[i] == L) {
+				const double phase = (double(heights[i]) + double(strata_shift[i]) - base) / S;
+				if (phase < f) {
+					rarea[i] = area;
+					for (int m = 0; m < 12; m++) {
+						acc[i * 12 + m] = infil * double(yield[i * 12 + m]) * 1.0e-3 * area / (TerrainRunoff::DAYS[m] * 86400.0);
+					}
+					any_recharge = true;
+				}
+			}
+		}
+		if (!any_recharge) {
+			continue;
+		}
+		// Down the base from its highest point: each cell hands its water to the steepest descent of the base.
+		std::sort(order.ptr(), order.ptr() + order.size(), [&](int a, int b) { return yc[a] > yc[b] || (yc[a] == yc[b] && a < b); });
+		for (const int i : order) {
+			bool wet = false;
+			for (int m = 0; m < 12; m++) {
+				wet = wet || acc[i * 12 + m] > 0.0;
+			}
+			if (!wet) {
+				continue;
+			}
+			const int x = i % nx, z = i / nx;
+			int best = -1;
+			double best_s = 0.0;
+			for (int d = 0; d < 8; d++) {
+				const int xx = x + DX[d], zz = z + DZ[d];
+				if (xx < 0 || zz < 0 || xx >= nx || zz >= ny) {
+					continue;
+				}
+				const int j = zz * nx + xx;
+				const double run = (d < 4 ? 1.0 : Math::SQRT2) * double(result_cell);
+				const double sl = (yc[i] - (top_band[j] >= L ? yc[j] : base - double(strata_shift[j]))) / run;
+				if (sl > best_s) {
+					best_s = sl;
+					best = j;
+				}
+			}
+			if (best < 0) {
+				continue; // a low in the base, or the map's edge: the water leaks to depth
+			}
+			if (top_band[best] >= L) {
+				for (int m = 0; m < 12; m++) {
+					acc[best * 12 + m] += acc[i * 12 + m];
+				}
+				rarea[best] += rarea[i];
+				continue;
+			}
+			// The base crops out between i and best: a spring on the ground where it meets the base.
+			const int64_t key = (int64_t(L) << 32) | int64_t(uint32_t(i));
+			int slot;
+			if (const int *sp = exit_slot.getptr(key)) {
+				slot = *sp;
+			} else {
+				slot = int(spring_cache.size());
+				exit_slot.insert(key, slot);
+				ContactSpring c;
+				c.band = L;
+				c.cell = i;
+				const Vector3 a = _cell_position(i), b = _cell_position(best);
+				const double ga = double(heights[i]) - yc[i];
+				const double gb = double(heights[best]) - (base - double(strata_shift[best]));
+				const double t = CLAMP(ga / MAX(ga - gb, 1e-6), 0.0, 1.0);
+				const real_t px = Math::lerp(a.x, b.x, real_t(t)), pz = Math::lerp(a.z, b.z, real_t(t));
+				c.position = Vector3(px, _ground(px, pz), pz);
+				c.direction = Vector2(b.x - a.x, b.z - a.z).normalized();
+				spring_cache.push_back(c);
+			}
+			ContactSpring &c = spring_cache[slot];
+			for (int m = 0; m < 12; m++) {
+				c.months[m] += float(acc[i * 12 + m]); // recharge for now; the reservoir below turns it into flow
+			}
+			c.recharge_area += float(rarea[i]);
+		}
+	}
+	// Springs a cell or two apart along one outcrop are one spring line's neighbours: the water gathers at the larger
+	// (the base's lowest point), so the smaller give their water to it.
+	LocalVector<int> ids;
+	for (uint32_t k = 0; k < spring_cache.size(); k++) {
+		double y = 0.0;
+		for (int m = 0; m < 12; m++) {
+			y += spring_cache[k].months[m];
+		}
+		spring_cache[k].mean = float(y / 12.0);
+		ids.push_back(int(k));
+	}
+	std::sort(ids.ptr(), ids.ptr() + ids.size(), [&](int a, int b) { return spring_cache[a].mean > spring_cache[b].mean || (spring_cache[a].mean == spring_cache[b].mean && a < b); });
+	LocalVector<uint8_t> gone;
+	gone.resize(spring_cache.size());
+	memset(gone.ptr(), 0, gone.size());
+	const real_t merge = 2.5f * result_cell;
+	for (uint32_t a = 0; a < ids.size(); a++) {
+		if (gone[ids[a]]) {
+			continue;
+		}
+		ContactSpring &big = spring_cache[ids[a]];
+		for (uint32_t b = a + 1; b < ids.size(); b++) {
+			ContactSpring &small = spring_cache[ids[b]];
+			if (gone[ids[b]] || small.band != big.band || Vector2(small.position.x - big.position.x, small.position.z - big.position.z).length() > merge) {
+				continue;
+			}
+			for (int m = 0; m < 12; m++) {
+				big.months[m] += small.months[m];
+			}
+			big.recharge_area += small.recharge_area;
+			gone[ids[b]] = 1;
+		}
+	}
+	// The aquifer as a linear reservoir per spring: storage S drains at S / k. Within a month of constant recharge R,
+	// S(t) = R k + (S0 - R k) e^(-t / k); the month's mean flow is R less the storage gained over the month. Six years
+	// from empty reach the periodic state for k up to a year.
+	const double k = MAX(double(spring_recession), 1.0) * 86400.0;
+	LocalVector<ContactSpring> kept;
+	for (uint32_t s = 0; s < spring_cache.size(); s++) {
+		if (gone[s]) {
+			continue;
+		}
+		ContactSpring c = spring_cache[s];
+		double store = 0.0;
+		double q[12] = {};
+		for (int year = 0; year < 6; year++) {
+			for (int m = 0; m < 12; m++) {
+				const double dt = TerrainRunoff::DAYS[m] * 86400.0;
+				const double r = c.months[m];
+				const double end = r * k + (store - r * k) * Math::exp(-dt / k);
+				q[m] = MAX(r - (end - store) / dt, 0.0);
+				store = end;
+			}
+		}
+		double y = 0.0;
+		for (int m = 0; m < 12; m++) {
+			c.months[m] = float(q[m]);
+			y += q[m] * TerrainRunoff::DAYS[m];
+		}
+		c.mean = float(y / 365.0);
+		if (c.mean >= float(spring_min_discharge)) {
+			// The way the water leaves: down the ground's fall line at the mouth (the routing's last step only says
+			// which side of the outcrop the cell lay).
+			const real_t e = MAX(real_t(2.0), real_t(0.25) * result_cell);
+			const Vector2 down(_ground(c.position.x - e, c.position.z) - _ground(c.position.x + e, c.position.z), _ground(c.position.x, c.position.z - e) - _ground(c.position.x, c.position.z + e));
+			if (down.length() > 1e-4f) {
+				c.direction = down.normalized();
+			}
+			kept.push_back(c);
+		}
+	}
+	spring_cache = kept;
+}
+
+Array TerrainGenerator3D::get_contact_springs(real_t p_min_discharge) const {
+	MutexLock lock(spring_mutex);
+	if (!spring_cache_valid) {
+		_build_springs();
+		spring_cache_valid = true;
+	}
+	Array out;
+	for (uint32_t s = 0; s < spring_cache.size(); s++) {
+		const ContactSpring &c = spring_cache[s];
+		if (c.mean < p_min_discharge) {
+			continue;
+		}
+		Dictionary d;
+		d["position"] = c.position;
+		d["direction"] = Vector3(c.direction.x, 0, c.direction.y);
+		d["band"] = c.band;
+		PackedFloat32Array months;
+		for (int m = 0; m < 12; m++) {
+			months.push_back(c.months[m]);
+		}
+		d["discharge_months"] = months;
+		d["mean"] = c.mean;
+		d["discharge"] = river_month >= 0 && river_month < 12 ? c.months[river_month] : c.mean;
+		d["recharge_area"] = c.recharge_area;
+		d["id"] = vformat("s%d_%d_%d", c.band, int(Math::round(c.position.x)), int(Math::round(c.position.z)));
+		out.push_back(d);
+	}
+	return out;
+}
+
+// Springs whose water leaves down a face: from the mouth down the ground's fall line in 1 m steps to the foot (the
+// first 3 m no steeper than 19 degrees, as a river fall's ledge test), or to standing water. A fall when the drop is at
+// least p_min_height and the way down averages 35 degrees or steeper; the same record as a river's fall
+// (_fall_contract), with source "spring", its id and its flow by month.
+void TerrainGenerator3D::_spring_falls(Array &r_out, real_t p_min_height) const {
+	Array springs = get_contact_springs(spring_min_discharge);
+	for (int s = 0; s < springs.size(); s++) {
+		Dictionary sp = springs[s];
+		sp["source"] = "spring";
+	}
+	// Karst springs (WorldCaves resurgences) whose mouth stands on a face: a cave spring high on a wall pours down it
+	// (Slap Boka, Slovenia, 106 m out of a cave mouth on a cliff). One record per resurgence.
+	if (WorldContracts::caves()->has_provider()) {
+		HashSet<int> seen;
+		const Array rivers = get_rivers(1.0e5, true);
+		for (int r = 0; r < rivers.size(); r++) {
+			const Dictionary d = rivers[r];
+			const int id = d.get("resurgence", -1);
+			if (id < 0 || !d.has("spring_flow_months") || seen.has(id)) {
+				continue;
+			}
+			seen.insert(id);
+			Dictionary sp;
+			sp["position"] = d["spring_position"];
+			sp["direction"] = d["spring_direction"];
+			sp["discharge_months"] = d["spring_flow_months"];
+			sp["discharge"] = d["spring_flow"];
+			sp["mean"] = d["spring_mean"];
+			sp["band"] = -1;
+			sp["id"] = vformat("k%d", id);
+			sp["source"] = "karst";
+			sp["resurgence"] = id;
+			springs.push_back(sp);
+		}
+	}
+	for (int s = 0; s < springs.size(); s++) {
+		const Dictionary sp = springs[s];
+		const Vector3 top = sp["position"];
+		const Vector3 dir3 = sp["direction"];
+		Vector2 dir(dir3.x, dir3.z);
+		// The foot: where the way down has averaged under 19 degrees for WIN metres (a face's ledges, treads a few
+		// metres deep between risers, do not end it), or standing water.
+		constexpr int WIN = 20;
+		LocalVector<Vector3> path;
+		path.push_back(top);
+		Vector3 p = top;
+		const real_t e = 1.0;
+		int foot = -1;
+		for (int i = 1; i <= 4000; i++) {
+			const Vector2 down(_ground(p.x - e, p.z) - _ground(p.x + e, p.z), _ground(p.x, p.z - e) - _ground(p.x, p.z + e));
+			if (down.length() > 1e-4f) {
+				dir = (down.normalized() * 0.8f + dir * 0.2f).normalized();
+			}
+			const Vector3 q(p.x + dir.x, 0, p.z + dir.y);
+			const real_t g = _ground(q.x, q.z);
+			if (!Math::is_finite(g)) {
+				break;
+			}
+			p = Vector3(q.x, g, q.z);
+			path.push_back(p);
+			const real_t wl = get_water_level(p);
+			if (Math::is_finite(wl) && wl > g + 0.1f) {
+				foot = i;
+				break;
+			}
+			if (i >= WIN && path[i - WIN].y - g < 0.35f * WIN) {
+				// The foot is where that gentle stretch began: the last step down it steeper than 19 degrees.
+				foot = i - WIN;
+				for (int j = i - WIN + 1; j <= i; j++) {
+					if (path[j - 1].y - path[j].y > 0.35f) {
+						foot = j;
+					}
+				}
+				break;
+			}
+		}
+		if (foot <= 0) {
+			print_verbose(vformat("TerrainGenerator3D: spring %s: no foot found (%d steps).", String(sp["id"]), int(path.size())));
+			continue;
+		}
+		const Vector3 bottom = path[foot];
+		const real_t run = real_t(foot);
+		print_verbose(vformat("TerrainGenerator3D: spring %s: %.1f m down over %.0f m to %s.", String(sp["id"]), top.y - bottom.y, run, bottom));
+		const real_t height = top.y - bottom.y;
+		if (height < p_min_height || run <= 0.0 || height / run < 0.7f) {
+			continue;
+		}
+		const real_t discharge = sp["discharge"];
+		const real_t width = MAX(real_t(river_width_coefficient) * Math::sqrt(MAX(real_t(sp["mean"]), real_t(0.0))), real_t(0.5));
+		Dictionary w;
+		w["top"] = top;
+		w["bottom"] = bottom;
+		w["height"] = height;
+		w["width"] = width;
+		w["discharge"] = discharge;
+		w["river"] = -1;
+		w["index"] = 0;
+		w["hardness"] = get_rock_hardness(top + Vector3(0, 1, 0));
+		const real_t q = discharge / width;
+		const real_t v = TerrainDMath::pow(9.81f * MAX(q, real_t(0.0)), real_t(1.0 / 3.0));
+		const real_t throw_m = v * Math::sqrt(2.0f * height / 9.81f);
+		const real_t face = Vector2(top.x - bottom.x, top.z - bottom.z).length();
+		w["face_run"] = face;
+		w["jet_throw"] = throw_m;
+		w["free_fall"] = throw_m > face;
+		PackedVector3Array pts;
+		pts.push_back(top);
+		pts.push_back(bottom);
+		PackedInt32Array cells;
+		const int x0 = CLAMP(int(Math::round((top.x - result_rect.position.x) / result_cell)), 0, nx - 1);
+		const int z0 = CLAMP(int(Math::round((top.z - result_rect.position.y) / result_cell)), 0, ny - 1);
+		const int x1 = CLAMP(int(Math::round((bottom.x - result_rect.position.x) / result_cell)), 0, nx - 1);
+		const int z1 = CLAMP(int(Math::round((bottom.z - result_rect.position.y) / result_cell)), 0, ny - 1);
+		cells.push_back(z0 * nx + x0);
+		cells.push_back(z1 * nx + x1);
+		_fall_contract(w, pts, 0, 1, cells, width, v);
+		w["id"] = sp["id"];
+		w["discharge_months"] = sp["discharge_months"];
+		w["source"] = sp["source"];
+		w["spring"] = s;
+		w["band"] = sp["band"];
+		if (sp.has("resurgence")) {
+			w["resurgence"] = sp["resurgence"];
+		}
+		r_out.push_back(w);
+	}
 }
 
 // The rest of a fall's record for the water code (docs/ideas/terrain-generation.md, "Fall data for the water"):
@@ -5544,6 +5932,10 @@ constexpr int RUNOFF_MIN_CELLS = 8;
 // The climate on a coarse grid of the result (about the recipe's sun_cell), the sea as water, then each cell's
 // monthly water balance.
 void TerrainGenerator3D::_bake_runoff(const LocalVector<uint8_t> &p_sea) {
+	{
+		MutexLock lock(spring_mutex);
+		spring_cache_valid = false;
+	}
 	runoff_fields.clear();
 	runoff_n = 0;
 	runoff_mean = 0.0;
@@ -8918,6 +9310,20 @@ PackedVector3Array TerrainGenerator3D::_outfall_path(const Vector3 &p_mouth, con
 	return path;
 }
 
+// A resurgence's mouth and its flow by month on the river records it feeds, so its water can be followed down a face
+// (_spring_falls).
+void TerrainGenerator3D::_spring_record(Dictionary &r_river, const double *p_delivered, const WorldResurgence &p_spring) const {
+	PackedFloat32Array months;
+	months.resize(12);
+	for (int m = 0; m < 12; m++) {
+		months.set(m, float(p_delivered[m]));
+	}
+	r_river["spring_flow_months"] = months;
+	r_river["spring_mean"] = p_delivered[12];
+	r_river["spring_position"] = p_spring.position;
+	r_river["spring_direction"] = p_spring.direction;
+}
+
 Array TerrainGenerator3D::_karst_rivers(const Array &p_raw) const {
 	Array out;
 	const int n = nx * ny;
@@ -9260,6 +9666,7 @@ Array TerrainGenerator3D::_karst_rivers(const Array &p_raw) const {
 		}
 		if (run.spring >= 0) {
 			o["spring_flow"] = springs[run.spring].delivered[mi]; // m3/s out of the resurgence
+			_spring_record(o, springs[run.spring].delivered, rs[run.spring]);
 		}
 		mouth_q.push_back(flow(mouth, mi));
 		joins_of.push_back(run.joins);
@@ -9295,6 +9702,7 @@ Array TerrainGenerator3D::_karst_rivers(const Array &p_raw) const {
 			o["swallet"] = -1;
 			o["resurgence"] = q.id;
 			o["spring_flow"] = dl[mi];
+			_spring_record(o, dl, q);
 			mouth_q.push_back(dl[mi]);
 			joins_of.push_back(sr.joins);
 			out.push_back(o);
@@ -9352,6 +9760,7 @@ Array TerrainGenerator3D::_karst_rivers(const Array &p_raw) const {
 		o["swallet"] = -1;
 		o["resurgence"] = q.id;
 		o["spring_flow"] = springs[sr.spring].delivered[mi];
+		_spring_record(o, springs[sr.spring].delivered, q);
 		mouth_q.push_back(flow(mouth, mi));
 		joins_of.push_back(sr.joins);
 		out.push_back(o);
@@ -10450,6 +10859,15 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_last_slots_filled"), &TerrainGenerator3D::get_last_slots_filled);
 	ClassDB::bind_method(D_METHOD("set_plunge_pools", "enable"), &TerrainGenerator3D::set_plunge_pools);
 	ClassDB::bind_method(D_METHOD("get_plunge_pools"), &TerrainGenerator3D::get_plunge_pools);
+	ClassDB::bind_method(D_METHOD("get_contact_springs", "min_discharge"), &TerrainGenerator3D::get_contact_springs, DEFVAL(0.0));
+	ClassDB::bind_method(D_METHOD("set_spring_lines", "enable"), &TerrainGenerator3D::set_spring_lines);
+	ClassDB::bind_method(D_METHOD("get_spring_lines"), &TerrainGenerator3D::get_spring_lines);
+	ClassDB::bind_method(D_METHOD("set_spring_infiltration", "share"), &TerrainGenerator3D::set_spring_infiltration);
+	ClassDB::bind_method(D_METHOD("get_spring_infiltration"), &TerrainGenerator3D::get_spring_infiltration);
+	ClassDB::bind_method(D_METHOD("set_spring_recession", "days"), &TerrainGenerator3D::set_spring_recession);
+	ClassDB::bind_method(D_METHOD("get_spring_recession"), &TerrainGenerator3D::get_spring_recession);
+	ClassDB::bind_method(D_METHOD("set_spring_min_discharge", "discharge"), &TerrainGenerator3D::set_spring_min_discharge);
+	ClassDB::bind_method(D_METHOD("get_spring_min_discharge"), &TerrainGenerator3D::get_spring_min_discharge);
 	ClassDB::bind_method(D_METHOD("set_fall_lips", "enable"), &TerrainGenerator3D::set_fall_lips);
 	ClassDB::bind_method(D_METHOD("get_fall_lips"), &TerrainGenerator3D::get_fall_lips);
 	ClassDB::bind_method(D_METHOD("set_inflows", "markers"), &TerrainGenerator3D::set_inflows);
@@ -10656,6 +11074,10 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_spacing", PROPERTY_HINT_RANGE, "0,20000,1,or_greater,suffix:m"), "set_lake_spacing", "get_lake_spacing");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_evaporation", PROPERTY_HINT_RANGE, "0,5000,1,or_greater,suffix:mm/yr"), "set_lake_evaporation", "get_lake_evaporation");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "fall_lips"), "set_fall_lips", "get_fall_lips");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "spring_lines"), "set_spring_lines", "get_spring_lines");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "spring_infiltration", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_spring_infiltration", "get_spring_infiltration");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "spring_recession", PROPERTY_HINT_RANGE, "1,1000,1,or_greater,suffix:days"), "set_spring_recession", "get_spring_recession");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "spring_min_discharge", PROPERTY_HINT_RANGE, "0,10,0.0001,or_greater,suffix:m³/s"), "set_spring_min_discharge", "get_spring_min_discharge");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "plunge_pools"), "set_plunge_pools", "get_plunge_pools");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "fan_backfill"), "set_fan_backfill", "get_fan_backfill");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gorge_age", PROPERTY_HINT_RANGE, "0,100000,100,or_greater,suffix:yr"), "set_gorge_age", "get_gorge_age");
@@ -10697,4 +11119,28 @@ void TerrainGenerator3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(OUTLET_POSITIVE_X);
 	BIND_ENUM_CONSTANT(OUTLET_NEGATIVE_Z);
 	BIND_ENUM_CONSTANT(OUTLET_POSITIVE_Z);
+}
+
+void TerrainGenerator3D::set_spring_lines(bool p_enable) {
+	MutexLock lock(spring_mutex);
+	spring_lines = p_enable;
+	spring_cache_valid = false;
+}
+
+void TerrainGenerator3D::set_spring_infiltration(real_t p_value) {
+	MutexLock lock(spring_mutex);
+	spring_infiltration = CLAMP(p_value, real_t(0.0), real_t(1.0));
+	spring_cache_valid = false;
+}
+
+void TerrainGenerator3D::set_spring_recession(real_t p_days) {
+	MutexLock lock(spring_mutex);
+	spring_recession = MAX(p_days, real_t(1.0));
+	spring_cache_valid = false;
+}
+
+void TerrainGenerator3D::set_spring_min_discharge(real_t p_value) {
+	MutexLock lock(spring_mutex);
+	spring_min_discharge = MAX(p_value, real_t(0.0));
+	spring_cache_valid = false;
 }

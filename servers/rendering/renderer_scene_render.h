@@ -186,6 +186,8 @@ public:
 	bool environment_get_volumetric_fog_temporal_reprojection(RID p_env) const;
 	float environment_get_volumetric_fog_temporal_reprojection_amount(RID p_env) const;
 	float environment_get_volumetric_fog_ambient_inject(RID p_env) const;
+	void environment_set_volumetric_fog_ground_ambient(RID p_env, bool p_enable);
+	bool environment_get_volumetric_fog_ground_ambient(RID p_env) const;
 
 	virtual void environment_set_volumetric_fog_volume_size(int p_size, int p_depth) = 0;
 	virtual void environment_set_volumetric_fog_filter_active(bool p_enable) = 0;

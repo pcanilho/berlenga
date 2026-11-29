@@ -18,13 +18,27 @@ extends Node3D
 #   --map=out.png     shaded relief, 1 px per cell, rivers and falls
 #   --landscape       the 1 m Landscape3D over the whole world: rebuild time, chunks, memory
 #   --spacing=M       its vertex spacing (1)
+#   --tree=0          with --landscape: the quadtree off (chunks only), for before/after
 #   --fly=N           with --landscape: N frames flying from the basin's centre towards the north face at --speed
 #                     m/s (200), per-frame level update times
 #   --view            a still: --cam=x,y,z --look=x,y,z (default: from the basin floor looking north at the face),
 #                     --out=path.png, --pt [--spp=N], --res=WxH, --sun=elev,azimuth
 #   --snow            a winter's snow baked over the whole world (SnowCover3D.bake_climate), --climate-res=N (256)
 
+# A karst spring on a face (--face-spring): no stream sinks, only the spring's own base flow, as a cave spring fed from
+# beyond the map would give (WorldCaves, as CaveNetwork3D answers it).
+class FaceSpring extends WorldCaves:
+	var mouth := Vector3()
+	var out := Vector3()
+	var base := 0.0
+	func _get_swallets(_r: Rect2) -> Array:
+		return []
+	func _get_resurgences(r: Rect2) -> Array:
+		return [{"id": 0, "position": mouth, "direction": out, "base_flow": base}] if r.has_point(Vector2(mouth.x, mouth.z)) else []
+
+
 var args := {}
+var caves: FaceSpring
 var gen: TerrainGenerator3D
 var landscape: Landscape3D
 var cam: Camera3D
@@ -63,6 +77,8 @@ func _ready() -> void:
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	_log("start, " + _mem())
 	_generate()
+	if args.has("face-spring"):
+		_face_spring()
 	_report()
 	if args.has("map"):
 		_map(args["map"])
@@ -75,6 +91,8 @@ func _ready() -> void:
 	if args.has("view"):
 		await _view()
 	_log("done, " + _mem())
+	if caves != null:
+		WorldContracts.set_caves(null) # a script stub must not outlive the script language
 	get_tree().quit()
 
 
@@ -166,6 +184,37 @@ func _generate() -> void:
 	floor_h = gen.get_height(Vector3.ZERO)
 
 
+func _face_spring() -> void:
+	# --face-spring=x,z,q: a cave spring of q m3/s on the steepest ground within 400 m of (x, z), at the middle of that
+	# face's height: the fey district's fall, water out of the wall with no stream above it.
+	var v: PackedStringArray = args["face-spring"].split(",")
+	var c := Vector2(float(v[0]), float(v[1]))
+	var best := Vector3()
+	var best_s := -1.0
+	var e := 4.0
+	var x := c.x - 400.0
+	while x <= c.x + 400.0:
+		var z := c.y - 400.0
+		while z <= c.y + 400.0:
+			var gx := (gen.get_height(Vector3(x + e, 0, z)) - gen.get_height(Vector3(x - e, 0, z))) / (2.0 * e)
+			var gz := (gen.get_height(Vector3(x, 0, z + e)) - gen.get_height(Vector3(x, 0, z - e))) / (2.0 * e)
+			var sl := sqrt(gx * gx + gz * gz)
+			if sl > best_s:
+				best_s = sl
+				best = Vector3(x, gen.get_height(Vector3(x, 0, z)), z)
+			z += 8.0
+		x += 8.0
+	var gx2 := (gen.get_height(best + Vector3(e, 0, 0)) - gen.get_height(best - Vector3(e, 0, 0)))
+	var gz2 := (gen.get_height(best + Vector3(0, 0, e)) - gen.get_height(best - Vector3(0, 0, e)))
+	var out := Vector3(-gx2, 0, -gz2).normalized()
+	caves = FaceSpring.new()
+	caves.mouth = best
+	caves.out = out
+	caves.base = float(v[2]) if v.size() > 2 else 1.0
+	WorldContracts.set_caves(caves)
+	_log("face spring %.2f m3/s at %s, ground slope %.0f degrees, facing %s" % [caves.base, str(best), rad_to_deg(atan(best_s)), str(out)])
+
+
 func _report() -> void:
 	# Relief and steepness over the band, on the generator's own cells: the share of the band's ground past 45, 60
 	# and 75 degrees, the highest point over the basin floor, and the inner wall's mean slope.
@@ -210,11 +259,26 @@ func _report() -> void:
 			row += " %.0f" % gen.get_height(Vector3(p.x, 0, p.y))
 			d += band / 8.0
 		_log("profile %3.0f deg from %.0f km, every %.0f m:%s" % [bearing, (ring - band) / 1000.0, band / 8.0, row])
+	var t := Time.get_ticks_msec()
+	var springs: Array = gen.get_contact_springs()
+	var ts := Time.get_ticks_msec() - t
 	var falls: Array = gen.get_waterfalls(float(args.get("min-area", "100000")), 5.0)
 	var tall := 0.0
+	var from_springs: Array = []
 	for f in falls:
 		tall = maxf(tall, float(f["height"]))
-	_log("waterfalls: %d, tallest %.0f m" % [falls.size(), tall])
+		if f.get("source", "") == "spring":
+			from_springs.append(f)
+	_log("waterfalls: %d, tallest %.0f m; contact springs %d (%d ms), %d of the falls start at one" % [falls.size(), tall, springs.size(), ts, from_springs.size()])
+	springs.sort_custom(func(a, b): return float(a["mean"]) > float(b["mean"]))
+	for i in mini(springs.size(), int(args.get("list", "8"))):
+		var c: Dictionary = springs[i]
+		_log("  spring %s: mean %.4f m3/s, recharge %.0f m2, at %s" % [c["id"], c["mean"], c["recharge_area"], str(c["position"])])
+	from_springs.sort_custom(func(a, b): return float(a["height"]) > float(b["height"]))
+	for i in mini(from_springs.size(), int(args.get("list", "8"))):
+		var f: Dictionary = from_springs[i]
+		var mo: PackedFloat32Array = f["discharge_months"]
+		_log("  spring fall %s: %s, %.0f m, %s, %.3f m3/s (months %.3f..%.3f), band %d, top %s" % [f["id"], f["type"], f["height"], "free" if f["free_fall"] else "on the rock", f["discharge"], Array(mo).min(), Array(mo).max(), f["band"], str(f["top"])])
 
 
 func _map(path: String) -> void:
@@ -264,6 +328,7 @@ func _landscape() -> void:
 	landscape.spacing = float(args.get("spacing", "1"))
 	landscape.lod_error = float(args.get("lod-error", "2"))
 	landscape.collision_enabled = false
+	landscape.lod_tree = args.get("tree", "1") != "0"
 	add_child(landscape)
 	landscape.camera = landscape.get_path_to(cam)
 	if args.has("view"):
@@ -284,7 +349,7 @@ func _landscape() -> void:
 		st = landscape.get_stats()
 		if frames > 4 and int(st["mesh_builds"]) > 0 and int(st["update_usec"]) < 2000:
 			break
-	_log("settled after %d frames, %d ms: triangles %d, levels %s, streamed %d, %s" % [frames, Time.get_ticks_msec() - t, st["triangles"], st["chunks_per_level"], st["chunks_streamed"], _mem()])
+	_log("settled after %d frames, %d ms: triangles %d, instances %d (tiles %d, tree depth %d), levels %s, streamed %d, update %d us, %s" % [frames, Time.get_ticks_msec() - t, st["triangles"], st["instances"], st["tiles"], st["tree_depth"], st["chunks_per_level"], st["chunks_streamed"], st["update_usec"], _mem()])
 
 
 func _place_camera() -> void:
@@ -323,7 +388,7 @@ func _fly(n: int) -> void:
 		worst = maxi(worst, us)
 		sum += us
 	var st: Dictionary = landscape.get_stats()
-	_log("fly %d frames at %.0f m/s: mean %.1f ms, worst %.1f ms, update %d us, streamed %d, builds %d, %s" % [n, speed, sum / 1000.0 / n, worst / 1000.0, st["update_usec"], st["chunks_streamed"], st["mesh_builds"], _mem()])
+	_log("fly %d frames at %.0f m/s: mean %.1f ms, worst %.1f ms, update %d us, apply %d us, instances %d (tiles %d), triangles %d, streamed %d, builds %d, %s" % [n, speed, sum / 1000.0 / n, worst / 1000.0, st["update_usec"], st["apply_usec"], st["instances"], st["tiles"], st["triangles"], st["chunks_streamed"], st["mesh_builds"], _mem()])
 
 
 # --- Snow -----------------------------------------------------------------------------------------------------------

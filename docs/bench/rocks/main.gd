@@ -63,6 +63,7 @@ extends Node3D
 #                         period (run with --fixed-fps 60 and --settle=N for N frames of mist)
 #   --no-moss             no moss shells on the close-up stones (the shader's moss tint only; a before frame)
 #   --rt-instanced        RockField3D.rt_instanced_cells on: cell stones path traced as instances (memory A/B)
+#   --no-lod-clusters     RockField3D.lod_clusters off: one MultiMesh per shape per cell, one LOD for it (a before frame)
 #   --mem-report          video memory at the saved frame (with the engine flag --extra-gpu-memory-tracking: by Vulkan object type)
 #   --no-close-up         the near stones keep their base shape (RockField3D.close_up_enabled off; an A/B)
 #   --prim-report         with --out: the rock MultiMeshes ranked by the triangles they draw at their LODs (perf hunts)
@@ -704,6 +705,7 @@ func _world() -> void:
 		rocks.moss_cushions = not args.has("no-moss")
 		rocks.close_up_enabled = not args.has("no-close-up")
 		rocks.rt_instanced_cells = args.has("rt-instanced") # cell stones path traced as instances (memory A/B)
+		rocks.lod_clusters = not args.has("no-lod-clusters")
 		rocks.rockfall_dust = not args.has("no-dust")
 		if args.has("moss"):
 			rocks.moss_cover = float(args["moss"])
@@ -3918,6 +3920,18 @@ func _prim_report(rocks: Node) -> void:
 	for r in rows:
 		tot += r[0]
 	print("prim report: %d rock instances nodes, %d triangles at their LODs (all, not culled)" % [rows.size(), tot])
+	# By the node's footprint (the cell layers: 2, 4 and 8 m ground detail, 32 m scree, 128 m coarse).
+	var by := {}
+	for r in rows:
+		var w: float = max(r[6].x, r[6].z)
+		var c: String = "<3 m" if w < 3.0 else ("<6 m" if w < 6.0 else ("<12 m" if w < 12.0 else ("<48 m" if w < 48.0 else ">=48 m")))
+		if not by.has(c):
+			by[c] = [0, 0, 0]
+		by[c][0] += r[0]
+		by[c][1] += 1
+		by[c][2] += r[1]
+	for c in by:
+		print("  footprint %s: %d triangles, %d nodes, %d stones" % [c, by[c][0], by[c][1], by[c][2]])
 	for i in min(20, rows.size()):
 		var r: Array = rows[i]
 		print("  %12d = %6d x %7d tris, dist %.1f m, lod %s, %s, aabb %s" % r)

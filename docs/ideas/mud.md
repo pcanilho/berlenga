@@ -1537,6 +1537,47 @@ muddy water and fresh mud deposits at any wetness. Ground bench: --view=ruts --m
 crumb, a puddle on turf keeps the turf. The scan is detail only (no baked shading); the mud's darkening, film and water
 stay the patch's. One function, so raster and the path tracer (which runs the material's fragment) agree.
 
+#### Round 26 built (29 Nov)
+
+Picked 29 Nov: both, in order.
+
+**26.1 Frozen bogs and mud carry trucks.** Winter roads cross muskeg once the frost has gone deep enough into the
+peat: the frozen layer is a plate over the soft layer, like an ice cover over water, and is rated the same way, by
+Gold's (1971) bearing law P = A h^2. The Canadian ice-road guidelines put A at 3.5 to 7 kg/cm2 (Barrette 2015, a
+review of them; 3.5 the safe rating, Gold's breakthroughs about twice it); the crust here breaks at A 7, taken per
+wheel as a quarter of a vehicle's load: a car's wheel (3.7 kN) needs 15 cm of frozen peat, a 7 t truck's (17 kN)
+32 cm. Ice's A is the cautious side (frozen peat's fibres reinforce the ice in its pores). The same holds for a
+frozen mud layer over the soft mud under it, until the frost reaches the firm base. The frost goes into a bog
+slowly: saturated peat is some 85% water, all of it to freeze, so Stefan's front runs about two thirds as deep as in
+the soil beside it. A wheel load past the bearing, kept a quarter of a second, breaks through: the plate breaks round
+the tyre, a bog's mat tears (24.2) and the broken cells freeze again from the top. A load left standing creeps it
+towards failure (Gold kept a safe load to two hours, a heavier one less; Barrette's review): a creep-rupture power
+law, the time to break 2 h (P_break / P - 1)^3, summed by Miner's rule in world time. Also fixed: the quick
+rebuild of a cell when its water changes turned frozen, bog and crusted cells back into plain soil. frozen_crusts,
+get_crust_bearing(), break_crust(), get_crust_break_count(). Bench --test=frozenbog: at -20 C, 20.5 cm of frost in
+the bog against 33.8 cm beside it, bearing 7.2 kN a wheel; a car crossed, then parked broke through after 42 min of
+world time; a 7 t truck broke through and dropped 73 cm; on 40 cm it crossed.
+
+**26.2 Dried mud crusts.** Mud dries from the top: once the ground round it is no longer wet, a dry crust grows down
+over the mud still soft under it, at the evaporation over the water the crust gives up (a quarter of its volume),
+slowed as vapour comes up through the dry layer already there (stage-two evaporation, Lehmann, Assouline and Or
+2008): dH/dt = E / 0.25 * h0 / (h0 + H), h0 1 cm. The soft mud under it drains away meanwhile (an e-fold of 4 days),
+so after a week or two of sun the crust meets firm ground and it is dry ground again; rain softens a crust back over
+some hours. Intact, it holds as a frozen crust does; its bearing is Meyerhof and Hanna's (1978) stiff layer over a
+soft one, punching through: q = 5.14 c_2 (1 + 0.2 B / L) + 2 c_a H / B (1 + B / L), for a tyre print B wide and 1.4
+B long, the mud's c_2 3 kPa, the crust's c_1 100 kPa and c_a 0.6 c_1 (their chart for c_2 / c_1 near 0.03). A car's
+wheel rides 3 cm of crust; a 7 t truck's needs 16 and breaks through, the plates pushed into the mud. The crust looks
+as dry as the weather makes the soil; the mud under it is still wet mud. mud_crusts, get_mud_crust_at(). Bench
+--test=mudcrust: half a metre of wet mud, 28 C sun: 5.1 cm of crust in 2 days over 24 cm still soft, bearing 5.5 kN
+under a car's wheel; the car crossed, the truck broke through and sank 23 cm; a day of rain took the crust off.
+Not kept with the ruts yet (lattice state only, like the frost).
+
+**Peat water on the mat (29 Nov fix).** Water standing on the unbroken mat over the table (a rut brimming over, a
+spill, rain) never drained: only torn cells exchanged with the table, and bog infiltration is cut to a thousandth. The
+acrotelm under the mat is as open as a torn rut's walls, so mat cells whose surface stands over the table now drain
+their water down to it at the same rate. --test=peat: 40 l poured into a full rut rose 9 cm over the table and fell
+back to 3 cm, where before it stood at 4.
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with

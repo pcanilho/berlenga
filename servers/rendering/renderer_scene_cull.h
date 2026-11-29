@@ -1364,6 +1364,7 @@ public:
 	PASS1RC(float, environment_get_fog_aerial_perspective, RID)
 	PASS1RC(RSE::EnvironmentFogMode, environment_get_fog_mode, RID)
 
+	PASS2(environment_set_volumetric_fog_ground_ambient, RID, bool)
 	PASS2(environment_set_volumetric_fog_volume_size, int, int)
 	PASS1(environment_set_volumetric_fog_filter_active, bool)
 	PASS1(environment_set_volumetric_fog_sampling, RSE::EnvironmentVolumetricFogSampling)
@@ -1390,6 +1391,7 @@ public:
 	PASS1RC(bool, environment_get_volumetric_fog_temporal_reprojection, RID)
 	PASS1RC(float, environment_get_volumetric_fog_temporal_reprojection_amount, RID)
 	PASS1RC(float, environment_get_volumetric_fog_ambient_inject, RID)
+	PASS1RC(bool, environment_get_volumetric_fog_ground_ambient, RID)
 
 	// Glow
 	PASS13(environment_set_glow, RID, bool, Vector<float>, float, float, float, float, RSE::EnvironmentGlowBlendMode, float, float, float, float, RID)

@@ -264,6 +264,7 @@ func _ready() -> void:
 			_run_icicle_tests()
 			await _run_icicle_attach_tests()
 			await _run_icicle_break_tests()
+			await _run_icicle_print_tests()
 		elif only == "background":
 			await _run_background_tests()
 		elif only == "water":
@@ -495,6 +496,7 @@ func _run_tests() -> void:
 	_run_icicle_tests()
 	await _run_icicle_attach_tests()
 	await _run_icicle_break_tests()
+	await _run_icicle_print_tests()
 	await _run_background_tests()
 	await _run_water_tests()
 	await _run_fire_tests()
@@ -3540,6 +3542,59 @@ func _icicle_debris(ice: SnowIcicles3D) -> Array:
 	return out
 
 
+func _run_icicle_print_tests() -> void:
+	print("Fallen ice marks the snow (round 11):")
+	# Uehara et al. 2003: a 3.6 cm ice ball (an 8 cm length of 1 cm icicle) from 2 m into new and into old snow.
+	var v := sqrt(2.0 * 9.81 * 2.0)
+	var fresh := SnowIcicles3D.impact_pit_depth(0.036, v, 100.0)
+	var old := SnowIcicles3D.impact_pit_depth(0.036, v, 400.0)
+	_check("a piece of icicle from 2 m digs a few cm into new snow, half that into old", fresh > 0.03 and fresh < 0.1 and old < 0.6 * fresh, "%.1f cm new, %.1f cm old" % [fresh * 100.0, old * 100.0])
+	await _setup("flat", 32.0, 128, -8.0)
+	snow.drift_enabled = false
+	snow.wind_transport_enabled = false
+	snow.crust_enabled = false
+	snow.add_snow(60.0, 100.0)
+	var probe := Marker3D.new()
+	probe.name = "Probe"
+	add_child(probe)
+	var sf := SnowSurface3D.new()
+	sf.snow_cover = NodePath("../SnowCover3D")
+	sf.follow_target = NodePath("../Probe")
+	sf.deform_resolution = 512
+	sf.deform_extent = 8.0
+	sf.gpu_simulation = false
+	sf.clumps = false
+	sf.crust_plates = false
+	add_child(sf)
+	for i in 5:
+		await get_tree().physics_frame
+	var top := sf.get_surface_height_at(Vector3.ZERO)
+	var holder := Node3D.new()
+	add_child(holder)
+	holder.position = Vector3(0, top + 2.6, 0)
+	var ice := _grown_icicles(holder)
+	await get_tree().process_frame
+	if not ClassDB.class_exists("PhysXDestructible3D"):
+		print("    (no Blast in this build: skipped)")
+		return
+	var k := _longest_icicle(ice)
+	var root := ice.to_global(ice.get_icicle_position(k))
+	ice.strike(ice.to_global(ice.get_icicle_position(k) + Vector3(0, -0.3 * ice.get_icicle_length(k), 0)), Vector3(0, 0, 3.0))
+	for f in 150:
+		await get_tree().physics_frame
+		if OS.get_cmdline_user_args().has("--verbose") and f % 5 == 0:
+			for d in _icicle_debris(ice):
+				for p in int(d.call("get_piece_count")):
+					print("    f%d piece %d at %s v %s (snow top %.2f)" % [f, p, d.call("get_piece_center", p), d.call("get_piece_linear_velocity", p), top])
+	var deepest := 0.0
+	for xi in 41:
+		for zi in 81:
+			var q := Vector3(root.x - 1.0 + xi * 0.05, 0, root.z - 1.0 + zi * 0.05)
+			deepest = maxf(deepest, sf.get_dent_at(q))
+	_check("the falling pieces leave pits where they land in the snow", ice.get_debris_print_count() > 0 and deepest > 0.01, "%d pits, deepest %.1f cm" % [ice.get_debris_print_count(), deepest * 100.0])
+	holder.queue_free()
+
+
 func _run_icicle_break_tests() -> void:
 	print("Breaking icicles (round 10):")
 	# A finger's flick (0.05 N s) against a walker's knee (70 kg at 1 m/s), 0.1 m below a 1 cm root.
@@ -3569,6 +3624,12 @@ func _run_icicle_break_tests() -> void:
 	var hit := ice.strike(at, Vector3(0, 0, 0.9))
 	var l1 := ice.get_icicle_length(k)
 	_check("a snowball low down snaps the lower part off", hit == k and l1 > 0.2 * l0 and l1 < 0.85 * l0, "%.2f m of %.2f m left" % [l1, l0])
+	var end_r := ice.get_icicle_end_radius(k)
+	_check("what stays ends blunt where it broke", end_r > 0.002, "end %.1f mm across" % (end_r * 2000.0))
+	for d in 3:
+		ice.grow(6.0, -4.0, 0.5, 0.9)
+		ice.grow(18.0, -8.0, 0.5, 0.0)
+	_check("in the cold a new tip grows from the broken end", ice.get_icicle_length(k) > l1 + 0.01 and ice.get_icicle_end_radius(k) < end_r, "%.2f m, end %.1f mm" % [ice.get_icicle_length(k), ice.get_icicle_end_radius(k) * 2000.0])
 	# The same blow high up takes the next longest off at its root.
 	var k2 := _longest_icicle(ice, k)
 	var l2 := ice.get_icicle_length(k2)
@@ -3606,6 +3667,36 @@ func _run_icicle_break_tests() -> void:
 		await get_tree().physics_frame
 	_check("a thrown stone snaps what it meets", ice.get_snapped_count() > before, "%d snapped (%d before)" % [ice.get_snapped_count(), before])
 	stone.queue_free()
+	# A curtain (a dripping stretch, sites 5 cm apart: neighbours fused) bends and breaks as one sheet.
+	var fringe := SnowIcicles3D.new()
+	fringe.spacing = 0.05
+	holder.add_child(fringe)
+	fringe.position = Vector3(0, 0, 1.5)
+	fringe.edge = PackedVector3Array([Vector3(-1, 0, 0), Vector3(1, 0, 0)])
+	for day in 7:
+		fringe.grow(6.0, -4.0, 0.5, 1.0)
+		fringe.grow(18.0, -8.0, 0.5, 0.0)
+	await get_tree().process_frame
+	var wide := Vector2i(-1, -1)
+	for i in fringe.get_icicle_count():
+		var sh := fringe.get_icicle_sheet(i)
+		if sh.y - sh.x > wide.y - wide.x:
+			wide = sh
+	var mid := (wide.x + wide.y) / 2
+	var lm := fringe.get_icicle_length(mid)
+	var sheet_at := fringe.to_global(fringe.get_icicle_position(mid) + Vector3(0, -0.3 * lm, 0))
+	var soft := fringe.strike(sheet_at, Vector3(0, 0, 0.9))
+	# The same snowball on a lone icicle of the same length, for comparison: does it snap?
+	var lone_s := SnowIcicles3D.root_bending_stress(0.9 / 0.01, 0.3 * lm, fringe.get_icicle_radius(mid) * 0.913) / 1.0e6
+	_check("a fused curtain stands a snowball that would snap one of its icicles", wide.y - wide.x >= 2 and soft == -1 and lone_s > 1.7, "%d icicles fused, one alone %.1f MPa" % [wide.y - wide.x + 1, lone_s])
+	var deb0 := fringe.get_debris_count()
+	var hard := fringe.strike(sheet_at, Vector3(0, 0, 40.0))
+	var gone := 0
+	for i in range(wide.x, wide.y + 1):
+		if fringe.get_icicle_length(i) < 0.05 * lm:
+			gone += 1
+	var one_body := fringe.get_debris_count() - deb0
+	_check("a hard blow takes the curtain down as one sheet", hard >= 0 and gone >= 3 and (one_body == 1 or not ClassDB.class_exists("PhysXDestructible3D")), "%d of %d icicles off, %d falling bodies" % [gone, wide.y - wide.x + 1, one_body])
 	# A thaw at +3 C: the roots melt back first and the icicles fall, the long heavy ones before they melt away.
 	var thaw := _grown_icicles(holder)
 	thaw.breakable = true
@@ -4849,11 +4940,31 @@ func _build_icicles(cam: Camera3D) -> void:
 			# waits till they rest, looking down past the broken run to the pieces.
 			var snow_top := snow.get_depth_at(Vector3(mid.x, 0.0, 0.6))
 			floor_body.position.y = snow_top
+			# The deformable snow round the eave, so the pieces leave pits where they land (round 11).
+			var probe := Marker3D.new()
+			probe.name = "Probe"
+			add_child(probe)
+			probe.position = Vector3(mid.x, 0.0, 1.0)
+			var sf := SnowSurface3D.new()
+			sf.snow_cover = NodePath("../SnowCover3D")
+			sf.follow_target = NodePath("../Probe")
+			sf.deform_extent = 8.0
+			sf.deform_resolution = 1024
+			sf.collision_enabled = false # the floor at the snow's top holds the pieces
+			add_child(sf)
+			for f in 3:
+				await get_tree().physics_frame
 			var l0 := ice.get_icicle_length(best)
 			ice.strike(ice.to_global(ice.get_icicle_position(best) + Vector3(0, -0.8 * l0, 0)), Vector3(0, 0, 0.9))
 			for k in [best + 1, best + 3, best - 2, best + 6]:
 				if k >= 0 and k < ice.get_icicle_count() and ice.get_icicle_length(k) > 0.1:
 					ice.strike(ice.to_global(ice.get_icicle_position(k) + Vector3(0, -0.25 * ice.get_icicle_length(k), 0)), Vector3(0, 0, 3.0))
+			# And snowballs low on the lone icicles nearby: their thin lower parts go, blunt stubs stay.
+			for k in range(maxi(best - 12, 0), mini(best + 12, ice.get_icicle_count())):
+				var shk := ice.get_icicle_sheet(k)
+				var lk := ice.get_icicle_length(k)
+				if shk.x == shk.y and lk > 0.2:
+					ice.strike(ice.to_global(ice.get_icicle_position(k) + Vector3(0, -0.85 * lk, 0)), Vector3(0, 0, 0.9))
 			print("ice break: %d snapped, %d falling, snow top %.2f m" % [ice.get_snapped_count(), ice.get_debris_count(), snow_top])
 			for f in 300:
 				await get_tree().physics_frame
@@ -4871,11 +4982,14 @@ func _build_icicles(cam: Camera3D) -> void:
 						for q in int(c.call("get_piece_count")):
 							var pt := Transform3D(c.call("get_piece_transform", q))
 							print("  piece %s up %s" % [pt.origin, pt.basis.y])
-			print("ice break: %d pieces after 5 s" % pieces)
-			cam.position = Vector3(mid.x + 0.3, 1.2, 2.4)
-			cam.look_at(Vector3(mid.x, 1.1, 0.2))
-			cam.fov = 55.0
-			if OS.get_cmdline_user_args().has("--low"):
+			print("ice break: %d pieces after 5 s, %d pits in the snow" % [pieces, ice.get_debris_print_count()])
+			if OS.get_cmdline_user_args().has("--stubs"):
+				pass # --stubs: the hero camera on the broken run (blunt ends where they snapped)
+			elif not OS.get_cmdline_user_args().has("--low"):
+				cam.position = Vector3(mid.x + 0.3, 1.2, 2.4)
+				cam.look_at(Vector3(mid.x, 1.1, 0.2))
+				cam.fov = 55.0
+			else:
 				# --low: down on the pieces in the snow
 				cam.position = Vector3(mid.x + 0.25, snow_top + 0.55, 2.7)
 				cam.look_at(Vector3(mid.x + 0.1, snow_top + 0.02, 1.2))
