@@ -2445,6 +2445,6 @@ eave grows from it with the air there, and a slab sliding off the roof sweeps th
 Settings: SnowIcicles3D.breakable (on), supply_rate (its owner's water, kg/(m h); negative reads the cover),
 SnowBodies3D.eave_icicles (on). Bench: snow --test=icicles; --view=icicles --hero --ice-break [--low].
 
-Engine note: under Godot Physics a Blast piece's mass sits at the asset's origin (shape origins), so every piece rocks
-about that one point; under PhysX each piece's mass is its own. The debris frame is put at the broken part's centre of
-mass so at least the unbroken fall is right on both.
+The debris frame sits at the broken part's centre of mass. Under Godot Physics the Blast pieces used to take their mass at the
+asset's origin and came to rest on end; the destructible now puts each piece's at its own centroid (98e8ef08), and the
+pieces lie flat on both engines.
