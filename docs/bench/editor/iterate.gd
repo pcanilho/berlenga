@@ -127,6 +127,13 @@ func _initialize() -> void:
 		layer.height_map.update(hm)
 		layer.notify_height_map_changed(Rect2(c.x - 4, c.z - 4, 8, 8))
 	)
+	_log("  touch-up stages (ms): %s; area %s; ground refresh %s ms (waiting %s) over %s chunks; relief maps %s ms; data map bake %s ms" % [gen.get_last_touch_up_stages(), gen.get_last_touch_up_rect(), land.get_stats().get("refresh_msec"), land.get_stats().get("refresh_wait_msec"), land.get_stats().get("refresh_chunks"), land.get_stats().get("relief_msec"), dm.get_bake_time_msec()])
+	# The drawn ground follows the stroke: the landscape's height there is the generator's.
+	var worst := 0.0
+	for k in 25:
+		var q := c + Vector3(-6 + (k % 5) * 3, 0, -6 + (k / 5) * 3)
+		worst = maxf(worst, absf(land.get_height(q) - gen.get_height(q)))
+	_log("  landscape against generator over the stroke: worst %.3f m (%s)" % [worst, "ok" if worst < 0.05 else "FAIL"])
 
 	# A: a generator setting, then Generate.
 	await _timed("generator setting changed, Generate", func():

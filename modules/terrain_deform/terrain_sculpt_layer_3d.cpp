@@ -73,7 +73,10 @@ void TerrainSculptLayer3D::set_height_scale(real_t p_scale) {
 }
 
 void TerrainSculptLayer3D::notify_height_map_changed(const Rect2 &p_area) {
-	_read(); // the generator re-applies its touch-ups a moment later
+	// The generator re-applies its touch-ups a moment later, telling the systems on the ground only this area.
+	stroke_area = p_area.has_area() ? p_area.intersection(height_map_rect) : Rect2();
+	_read();
+	stroke_area = Rect2();
 }
 
 float TerrainSculptLayer3D::offset_at(real_t p_x, real_t p_z) const {

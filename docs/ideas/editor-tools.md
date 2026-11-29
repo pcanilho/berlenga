@@ -159,3 +159,43 @@ How other tools keep it fast:
   time"; the instancer allowed "final tweaks to the town without having to re-cook it completely".
 - Horizon Zero Dawn (Guerrilla, GDC 2017): placement is evaluated on the GPU at run time, so the editor shows the same
   result with no bake step.
+
+### Step 1: patch-only touch-ups (29 Nov)
+
+Plan picked: patch-only touch-ups, then no freezes, quick-look Generate, cached stages. Step 1 done; same bench:
+
+| edit | 1 km before | 1 km after | 56 km before | 56 km after |
+| --- | --- | --- | --- | --- |
+| sculpt stroke, settled (includes the 0.4 s brush debounce) | 10.7 s | 0.75 s | 247 s | 1.2 s |
+| sculpt stroke, worst frame | 8.9 s | 0.29 s | 51 s | 0.68 s |
+| open the level | 20 s | 15 s | 221 s | 211 s |
+| Generate | 3 s | 3 s | 442 s | 265 s |
+
+The 56 km columns are the unchanged engine and this one run back to back on the same machine (it ran slower than the
+first table's day: 78 s then for the stroke). Generate is faster because a full Generate no longer waits for the
+last cliff meshes either.
+
+What changed:
+
+- Areas, not the world. A brush or sculpt stroke reports the ground it can reach
+  (`TerrainGenerator3D.touch_up_changed(area)`, `TerrainSculptLayer3D.notify_height_map_changed(area)`); the
+  touch-up grows it to the cells where rivers or lakes moved (`get_last_touch_up_rect`). With the water unchanged:
+  water bodies are not re-solved, only the spray of falls reaching the area is splatted again (the falls are kept from
+  the last full pass; that was 25 s at 56 km), and the falls' lips are kept when no river runs through the area.
+- Landscape3D refreshes only the chunks in the area (`_refresh_area`: the 4 m points and chunk errors in parallel,
+  fine chunks read again) instead of a full rebuild, and redraws only the area of the relief and cliff maps (checked
+  texel for texel against a full redraw: 0 differing). 0.6 s to 36 ms at 1 km.
+- No waiting on stale work. Landscape mesh batches are dropped on a change: jobs not started return at once and cliff
+  builds under way stop at their next check (a cancel waited 250 ms behind them, now under 15 ms; also on a full
+  Generate). RockField3D placement jobs still queued are marked dropped and freed once they run (`detail_orphans`,
+  `coarse_orphans`) instead of being waited for behind other low-priority work (4 s at 1 km); running ones stop early.
+- The stones' cache key read every landscape height after each edit (7 s at 56 km): a streamed Landscape3D now
+  stands for its heights with its generator's result hash, which also gained the sculpt layers' painted maps (they
+  were missing from `hash_result`).
+- TerrainDataMap3D reads a generator's heights and geology directly and on workers (was a script call per texel):
+  250 ms to 85 ms.
+- Fixed on the way: `channel_area` after touch-ups could be left from an earlier pass (now restored from the generated
+  state when the water is unchanged).
+
+Left for step 2 (no freezes): the data map's bake (85 ms), the sky pass at small sizes (45 ms) and the lips pass when
+a river crosses the stroke (185 ms at 56 km) still run on the main thread.

@@ -212,11 +212,24 @@ bool TerrainDataMap3D::_sample_heights(const Rect2 &p_rect, int p_n, LocalVector
 
 	float lowest = Math::INF;
 	bool any = false;
+	// A generator's heights are read directly and on workers (rows in parallel); the other sources go through
+	// script calls or the physics space, on this thread.
+	const TerrainGenerator3D *generator = Object::cast_to<TerrainGenerator3D>(src);
+	if (generator) {
+		TerrainClimate::parallel_for(n, [&](int z) {
+			for (int x = 0; x < n; x++) {
+				const Vector3 p(rect.position.x + (x + 0.5f) * cell, y0, rect.position.y + (z + 0.5f) * cell);
+				r_h[z * n + x] = generator->get_height(p);
+			}
+		});
+	}
 	for (int z = 0; z < n; z++) {
 		for (int x = 0; x < n; x++) {
 			const Vector3 p(rect.position.x + (x + 0.5f) * cell, y0, rect.position.y + (z + 0.5f) * cell);
 			float h = Math::NaN;
-			if (deformer) {
+			if (generator) {
+				h = r_h[z * n + x];
+			} else if (deformer) {
 				h = deformer->get_height(p);
 			} else if (getter) {
 				h = getter->call("get_height", p);
@@ -385,7 +398,19 @@ Error TerrainDataMap3D::bake() {
 		if (gs && (gen || gs->has_method("get_geology_at"))) {
 			// Spray from the falls (TerrainGenerator3D's spray map), so plants keep out of a curtain's wet zone.
 			const bool spray_method = !gen && gs->has_method("get_spray_potential");
-			for (int z = 0; z < n; z++) {
+			if (gen) {
+				TerrainClimate::parallel_for(n, [&](int z) {
+					for (int x = 0; x < n; x++) {
+						const int i = z * n + x;
+						const Vector3 p(rect.position.x + (x + 0.5f) * cell, h[i], rect.position.y + (z + 0.5f) * cell);
+						ch_soil[i] = gen->get_soil_depth(p);
+						ch_rock[i] = gen->get_rock_exposure(p);
+						ch_talus[i] = gen->get_talus(p);
+						ch_spray[i] = gen->get_spray_potential(p);
+					}
+				});
+			}
+			for (int z = 0; z < n && !gen; z++) {
 				for (int x = 0; x < n; x++) {
 					const int i = z * n + x;
 					const Vector3 p(rect.position.x + (x + 0.5f) * cell, h[i], rect.position.y + (z + 0.5f) * cell);

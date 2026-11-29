@@ -387,6 +387,7 @@ private:
 	// Touch-ups: TerrainBrush3D nodes under the generator, applied to the ground generate() made, the water re-solved.
 	LocalVector<float> heights_generated; // the ground as generate() left it, before the touch-ups
 	LocalVector<int32_t> receivers_generated;
+	LocalVector<float> channel_area_generated; // the drainage area before the touch-ups
 	LocalVector<int32_t> water_body_generated;
 	LocalVector<LakeInfo> lakes_generated;
 	LocalVector<Channel> channels_generated; // before the river tails were cut
@@ -402,10 +403,23 @@ private:
 	};
 	LocalVector<SculptFine> sculpt_fine;
 	LocalVector<float> sculpt_nodes;
+	Dictionary touch_stages; // the last touch-up pass, ms a stage
 	int last_touch_cells = 0;
 	int last_touch_lakes = 0;
 	double last_touch_msec = 0.0;
 	double touch_wait = -1.0;
+	// Where the pending touch-ups changed (brush and stroke areas, world x, z); touch_all when not known.
+	Rect2 touch_pending;
+	bool touch_all = false;
+	bool last_touch_water_same = false; // the last pass left the rivers, lakes and sea as they were
+	bool touching_up = false; // inside apply_touch_ups: the ground changes in place, its size and grids stay
+	Rect2 last_touch_rect; // what the last touch-up pass changed (ground and water); empty: everything
+	struct SprayFall {
+		Vector3 top, impact;
+		real_t h, reach, peak, ext;
+		int x0, x1, z0, z1;
+	};
+	LocalVector<SprayFall> spray_falls; // the falls the spray map was baked from, for strokes away from the rivers
 	void _brushes(LocalVector<class TerrainBrush3D *> &r_out, Node *p_node = nullptr) const;
 	void _touch_up();
 	struct InflowPoint {
@@ -531,7 +545,8 @@ private:
 	void _sky_light(const void *p_bins);
 	void _sky_light_poll(double p_delta);
 	void _sky_light_ready(const Ref<Image> &p_pano);
-	void _bake_spray();
+	void _bake_spray(const Rect2 &p_area = Rect2(), bool p_falls_same = false);
+	void _splat_spray(int p_x0, int p_x1, int p_z0, int p_z1);
 	// Tile erosion result on its own grid (tile_nx x tile_nz nodes from result_rect's corner, tile_cell apart).
 	int tile_nx = 0;
 	int tile_nz = 0;
@@ -771,6 +786,17 @@ public:
 		}
 		for (const Hole &h : holes) {
 			p_add(&h.box, sizeof(h.box));
+		}
+		// The sculpt layers' painted maps, finer than the grids (get_height reads them).
+		for (const SculptFine &f : sculpt_fine) {
+			const real_t v[] = { f.rect.position.x, f.rect.position.y, f.rect.size.x, f.rect.size.y, f.scale };
+			p_add(v, sizeof(v));
+			if (f.image.is_valid()) {
+				const int32_t d[] = { f.image->get_width(), f.image->get_height(), int32_t(f.image->get_format()) };
+				p_add(d, sizeof(d));
+				const Vector<uint8_t> data = f.image->get_data();
+				p_add(data.ptr(), data.size());
+			}
 		}
 	}
 
@@ -1202,10 +1228,13 @@ public:
 	// rivers (generate() does this itself). False with no generated ground.
 	bool apply_touch_ups();
 	// A brush under this generator changed: apply_touch_ups() and write_to_terrain() once it has been still for 0.4 s.
-	void touch_up_changed();
+	void touch_up_changed(const Rect2 &p_area = Rect2());
+	bool is_touching_up() const { return touching_up; }
+	Rect2 get_last_touch_up_rect() const { return last_touch_rect; }
 	int get_last_touch_up_cells() const { return last_touch_cells; }
 	int get_last_touch_up_lakes() const { return last_touch_lakes; }
 	double get_last_touch_up_msec() const { return last_touch_msec; }
+	Dictionary get_last_touch_up_stages() const { return touch_stages; }
 	void set_sun_shadows(bool p_enable);
 	bool is_sun_shadows() const { return sun_shadows; }
 	void set_sun_light(const NodePath &p_path);

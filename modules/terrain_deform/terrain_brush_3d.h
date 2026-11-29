@@ -65,6 +65,9 @@ private:
 	bool enabled = true;
 
 protected:
+	// What the last _changed() told the generator the brush covers, and a stroke's own area (a sculpt layer's).
+	Rect2 last_area;
+	Rect2 stroke_area;
 	void _changed();
 
 	void _notification(int p_what);

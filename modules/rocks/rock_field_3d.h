@@ -51,6 +51,8 @@
 #include "scene/resources/multimesh.h"
 #include "scene/resources/image_texture.h"
 
+#include <atomic>
+
 // Rain splash pedestals' column shapes: standing ones (under a stone), then empty ones (their stone toppled off).
 static constexpr int RF_PEDESTAL_STANDING = 4;
 static constexpr int RF_PEDESTAL_SHAPES = 6;
@@ -534,10 +536,14 @@ private:
 		TileSet *new_set = nullptr; // cut by this job
 		bool pending_owner = false; // it put the block in tile_set_pending
 		int stones = 0;
+		std::atomic<int> state{ 0 }; // 0 queued, 1 running, 2 dropped before it ran (it then returns at once)
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 	};
 	HashMap<Vector3i, DetailJob *> detail_jobs;
+	LocalVector<DetailJob *> detail_orphans; // dropped while queued: freed once their task has run (_detail_reap)
+	void _detail_reap(bool p_wait); // also the coarse orphans
 	bool detail_threads = true;
+	std::atomic<bool> detail_abort{ false }; // _detail_cancel: running jobs stop at their next check
 	void _detail_prepare(DetailJob &r_job);
 	void _tile_set_adopt(DetailJob &r_job);
 	void _tile_set_drop(DetailJob &r_job);
@@ -564,9 +570,11 @@ private:
 		LocalVector<CoarseGroup> groups;
 		LocalVector<uint32_t> missing; // shape libraries the placement asked for that are not built
 		LocalVector<Transform3D> holes; // cave holes the placement made, cut on the main thread (_apply_holes)
+		std::atomic<int> state{ 0 }; // 0 queued, 1 running, 2 dropped before it ran (it then returns at once)
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 	};
 	HashMap<Vector3i, CoarseJob *> coarse_jobs;
+	LocalVector<CoarseJob *> coarse_orphans; // dropped while queued: freed once their task has run (_detail_reap)
 	void _apply_holes(const LocalVector<Transform3D> &p_holes);
 	bool cell_threads = true;
 	Mutex library_lock; // libraries: workers look shapes up, the main thread adds them
