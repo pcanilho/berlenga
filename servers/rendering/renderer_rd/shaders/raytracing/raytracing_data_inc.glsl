@@ -304,6 +304,14 @@ bool rt_material_camera_cutout(MaterialData p_mat) {
 	return ((p_mat.subsurface_texture >> 28u) & 1u) != 0u;
 }
 
+// BaseMaterial3D ground_mud_clod: a clod in the ground's tint at its instance and the mud scan (GroundClods3D).
+bool rt_material_ground_clod(MaterialData p_mat) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_GROUND)) {
+		return false;
+	}
+	return ((p_mat.subsurface_texture >> 29u) & 1u) != 0u;
+}
+
 // BaseMaterial3D wetness_standing_water: puddles in the relief; x on, y the relief (mm).
 vec2 rt_material_standing_water(MaterialData p_mat) {
 	return vec2(float((p_mat.hair >> 28u) & 1u), float((p_mat.hair >> 29u) + 1u) * 4.0);

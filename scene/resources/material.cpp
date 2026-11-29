@@ -1940,6 +1940,7 @@ void BaseMaterial3D::_update_shader() {
 		rt.ground_deform_patch = features[FEATURE_GROUND_DEFORM] && ground_deform_patch;
 		rt.ground_deform_terrain = features[FEATURE_GROUND_DEFORM] && !ground_deform_patch;
 		rt.mud = features[FEATURE_MUD];
+		rt.ground_mud_clod = ground_mud_clod;
 		rt.normal_map = features[FEATURE_NORMAL_MAPPING];
 		_material_set_param(shader_names->rt_base_material_state, rt.encode());
 	}
@@ -2548,6 +2549,9 @@ uniform vec3 uv2_offset;
 
 	if (features[FEATURE_GROUND_DEFORM]) {
 		code += _ground_deform_code(false, ground_deform_patch);
+	} else if (ground_mud_clod) {
+		// A clod reads the patch's field and the mud scan at its own spot (its vertices stay as they are).
+		code += _ground_deform_code(false, true);
 	}
 	// The rain's functions (raindrop rings on the patch's standing water, beads on a wet canopy), once.
 	if ((features[FEATURE_GROUND_DEFORM] && ground_deform_patch) || (features[FEATURE_WETNESS] && wetness_from_weather) || glaze) {
@@ -3798,6 +3802,42 @@ void fragment() {)";
 			float gmd_s = (gmd_a >= 0.0 && gmd_a <= 1.0 ? 1.0 - gmd_a : 0.0) * smoothstep(0.5, 0.85, gmd_n.y);
 			ground_mud_detail(gmd_p, gmd_m, max(max(smoothstep(0.00004, 0.0008, ground_deform_water(gmd_p) - ground_mud_relief(gmd_p)), 0.85 * ground_wet.y), gmd_s), ALBEDO, ROUGHNESS, gmd_n);
 			NORMAL = normalize((VIEW_MATRIX * vec4(gmd_n, 0.0)).xyz);
+		}
+	}
+)";
+	}
+	if (ground_mud_clod) {
+		// A clod of the ground it was thrown or turned from (GroundClods3D; docs/ideas/mud.md): the field's tint at the
+		// spot it lies on (ground_deform_tint(), shifted as drying mud's rims are: crests half as dark and glossy) and
+		// the mud scan over its means (ground_mud_detail()'s lines in full: a clod is all mud), mapped triplanar in
+		// world space so its faces carry the same grain the ground does. The path tracer applies the same lines.
+		code += R"(	{
+		vec3 gc_o = MODEL_MATRIX[3].xyz;
+		vec2 gc_t = ground_deform_tint(gc_o);
+		vec4 gc_d = ground_deform_sample(gc_o.xz);
+		float gc_reg = clamp((gc_d.a - 1.0) / 0.02, 0.0, 1.0);
+		float gc_mud = max(smoothstep(0.008, 0.03, abs(gc_d.r)), smoothstep(0.03, 0.15, abs(1.0 - gc_d.b))) * (1.0 - gc_reg) * (gc_d.a >= 0.0 && gc_d.a <= 1.0 ? 1.0 - smoothstep(0.7, 0.92, gc_d.a) : 1.0);
+		float gc_e = ground_deform_relief(gc_o.xz) - 0.25 * (ground_deform_relief(gc_o.xz + vec2(0.08, 0.0)) + ground_deform_relief(gc_o.xz - vec2(0.08, 0.0)) +
+				ground_deform_relief(gc_o.xz + vec2(0.0, 0.08)) + ground_deform_relief(gc_o.xz - vec2(0.0, 0.08)));
+		gc_t = ground_mud_rim_tint(gc_t, vec2(clamp(gc_e / 0.015, -1.0, 1.0), gc_mud));
+		ALBEDO *= gc_t.x;
+		ROUGHNESS = clamp(ROUGHNESS * min(gc_t.y, 1.0), 0.02, 1.0);
+		if (ground_mud_params.w > 0.5) {
+			vec3 gc_p = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz * ground_mud_params.x;
+			vec3 gc_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+			vec3 gc_w = pow(abs(gc_n), vec3(4.0));
+			gc_w /= max(gc_w.x + gc_w.y + gc_w.z, 1e-5);
+			vec3 gc_am = max(textureLod(ground_mud_albedo, vec2(0.5), 14.0).rgb, vec3(1e-3));
+			ALBEDO *= (texture(ground_mud_albedo, gc_p.zy).rgb * gc_w.x + texture(ground_mud_albedo, gc_p.xz).rgb * gc_w.y + texture(ground_mud_albedo, gc_p.xy).rgb * gc_w.z) / gc_am;
+			if (ground_mud_params.z > 0.0) {
+				float gc_r = texture(ground_mud_roughness, gc_p.zy).g * gc_w.x + texture(ground_mud_roughness, gc_p.xz).g * gc_w.y + texture(ground_mud_roughness, gc_p.xy).g * gc_w.z;
+				ROUGHNESS = clamp(ROUGHNESS * gc_r / ground_mud_params.z, 0.02, 1.0);
+			}
+			vec2 gc_nx = texture(ground_mud_normal, gc_p.zy).xy * 2.0 - 1.0;
+			vec2 gc_ny = texture(ground_mud_normal, gc_p.xz).xy * 2.0 - 1.0;
+			vec2 gc_nz = texture(ground_mud_normal, gc_p.xy).xy * 2.0 - 1.0;
+			gc_n = normalize(gc_n + (vec3(0.0, gc_nx.y, gc_nx.x) * gc_w.x + vec3(gc_ny.x, 0.0, gc_ny.y) * gc_w.y + vec3(gc_nz.x, gc_nz.y, 0.0) * gc_w.z) * ground_mud_params.y);
+			NORMAL = normalize((VIEW_MATRIX * vec4(gc_n, 0.0)).xyz);
 		}
 	}
 )";
@@ -5320,6 +5360,18 @@ void BaseMaterial3D::set_ground_deform_patch(bool p_enable) {
 
 bool BaseMaterial3D::is_ground_deform_patch() const {
 	return ground_deform_patch;
+}
+
+void BaseMaterial3D::set_ground_mud_clod(bool p_enable) {
+	if (ground_mud_clod == p_enable) {
+		return;
+	}
+	ground_mud_clod = p_enable;
+	_queue_shader_change();
+}
+
+bool BaseMaterial3D::is_ground_mud_clod() const {
+	return ground_mud_clod;
 }
 
 String BaseMaterial3D::_ground_deform_code(bool p_patch_uniform, bool p_patch) {
@@ -7205,6 +7257,8 @@ void BaseMaterial3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_snow_from_weather", "enable"), &BaseMaterial3D::set_snow_from_weather);
 	ClassDB::bind_method(D_METHOD("set_ground_deform_patch", "enable"), &BaseMaterial3D::set_ground_deform_patch);
 	ClassDB::bind_method(D_METHOD("is_ground_deform_patch"), &BaseMaterial3D::is_ground_deform_patch);
+	ClassDB::bind_method(D_METHOD("set_ground_mud_clod", "enable"), &BaseMaterial3D::set_ground_mud_clod);
+	ClassDB::bind_method(D_METHOD("is_ground_mud_clod"), &BaseMaterial3D::is_ground_mud_clod);
 	ClassDB::bind_static_method("BaseMaterial3D", D_METHOD("get_ground_deform_shader_code"), &BaseMaterial3D::get_ground_deform_shader_code);
 	ClassDB::bind_method(D_METHOD("is_snow_from_weather"), &BaseMaterial3D::is_snow_from_weather);
 	ClassDB::bind_method(D_METHOD("set_snow_on_body", "enable"), &BaseMaterial3D::set_snow_on_body);
@@ -7542,6 +7596,7 @@ void BaseMaterial3D::_bind_methods() {
 	ADD_GROUP("Ground Deform", "ground_deform_");
 	ADD_PROPERTYI(PropertyInfo(Variant::BOOL, "ground_deform_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_feature", "get_feature", FEATURE_GROUND_DEFORM);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_deform_patch"), "set_ground_deform_patch", "is_ground_deform_patch");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_mud_clod"), "set_ground_mud_clod", "is_ground_mud_clod");
 
 	ADD_GROUP("Mud", "mud_");
 	ADD_PROPERTYI(PropertyInfo(Variant::BOOL, "mud_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_feature", "get_feature", FEATURE_MUD);

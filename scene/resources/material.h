@@ -521,6 +521,11 @@ private:
 		if (glaze) {
 			mk.feature_mask |= (1u << 31);
 		}
+		// And ground_mud_clod in the bit under it.
+		static_assert(FEATURE_MAX < 30);
+		if (ground_mud_clod) {
+			mk.feature_mask |= (1u << 30);
+		}
 
 		return mk;
 	}
@@ -678,6 +683,7 @@ private:
 	bool snow_from_weather = true;
 	bool snow_on_body = false;
 	bool ground_deform_patch = false;
+	bool ground_mud_clod = false;
 	float point_size = 0.0f;
 	float alpha_scissor_threshold = 0.0f;
 	float alpha_hash_scale = 0.0f;
@@ -962,6 +968,8 @@ public:
 	// material, which draws the deformed patch; the terrain's own material is lowered under it.
 	void set_ground_deform_patch(bool p_enable);
 	bool is_ground_deform_patch() const;
+	void set_ground_mud_clod(bool p_enable);
+	bool is_ground_mud_clod() const;
 	// The same lines for a ShaderMaterial or a terrain's own shader: globals, a uniform and the functions
 	// ground_deform_vertex(MODEL_MATRIX, VERTEX, NORMAL, TANGENT, BINORMAL) and ground_deform_tint(world).
 	static String get_ground_deform_shader_code();

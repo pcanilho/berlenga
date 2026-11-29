@@ -7613,7 +7613,22 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 			out = Vector3(-gx, 1, -gz).normalized();
 			node->set("kill_y", rf_height(gen, c) - 400.0);
 		}
-		xf.origin += out * (p_grp.reach[p_k] * 1.05f + 0.05f); // clear of the face plane: reach is its farthest surface point
+		// Clear of the face plane by its own extent along the normal (the support of its ellipsoid there), not by its
+		// reach: a kit pillar 20 m tall moved out by its length started 12 m off the wall, inside the far side of a
+		// gully or a neighbouring spur, and the solver threw it out of that at 150 m/s.
+		real_t clear = p_grp.reach[p_k];
+		if (const Library *lib = libraries.getptr(p_grp.library)) {
+			if (p_grp.variant < int(lib->axes.size())) {
+				const Vector3 ax = lib->axes[p_grp.variant];
+				real_t sum = 0.0;
+				for (int i = 0; i < 3; i++) {
+					const real_t e = ax[i] * xf.basis.get_column(i).dot(out);
+					sum += e * e;
+				}
+				clear = MIN(clear, Math::sqrt(sum));
+			}
+		}
+		xf.origin += out * (clear * 1.05f + 0.05f);
 		node->set("dynamic", true);
 		node->set("anchor", 2); // ANCHOR_NONE
 		node->set("impact_strength", mass * 3.0);
