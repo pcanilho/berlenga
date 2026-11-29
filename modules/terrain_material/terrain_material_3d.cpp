@@ -309,7 +309,8 @@ uniform vec4 tm_bare_alluvium_color : source_color = vec4(0.60, 0.55, 0.49, 1.0)
 uniform vec4 tm_bare_cold_color : source_color = vec4(0.47, 0.45, 0.42, 1.0);
 uniform vec4 tm_cured_cover_color : source_color = vec4(0.52, 0.45, 0.30, 1.0);
 // The cover between the bare patches on cold ground (July under about 11 C): no sward but a low mat of mosses, lichens
-// and cushion plants, dull grey-olive (fell-field and tundra cover, Walker et al. 2005), by 1 - smoothstep(3, 11, July).
+// and cushion plants (WorldContracts::tundra_cover_for_july, GLSL wc_climate_tundra; its colour WorldContracts::
+// tundra_cover_color, set from the property).
 uniform vec4 tm_tundra_cover_color : source_color = vec4(0.33, 0.31, 0.22, 1.0);
 )";
 	// The shared bare-soil rule and patches (WorldContracts::climate_bare_shader_code(): wc_climate_bare, wc_bare_patch,
@@ -530,48 +531,156 @@ float tm_gc_grain(vec2 p_world, float s, float cover, out float tone, out vec3 g
 			c += vformat("uniform sampler2D tm_%s_height_tex : hint_default_black, filter_linear_mipmap, repeat_enable;\n", n);
 		}
 	}
-	// World-space texturing: plain XZ on gentle ground, biplanar (Quilez 2020: the two dominant axes, two fetches)
-	// past the cliff slope so steep faces do not stretch.
+	// World-space texturing: plain XZ on gentle ground; on faces past about 35 degrees, multi-planar: planes tilted 50
+	// and 90 degrees (130 and 180 under overhangs) in eight aspects 45 degrees apart, the two tilts and two aspects
+	// round the normal blended (up to four, mostly one or two). Biplanar's axis planes (Quilez 2020) stretched a scan
+	// by 1 / cos of the angle between the face and its plane, up to 1.4 on a 45 degree slope and 1.7 at a diagonal
+	// aspect, and blended two stretched copies into smears down the fall line; here a face is never more than about 20
+	// degrees off a plane at full weight (about 1.06), 1.3 at worst between 35 and 50 degrees. Planes are fixed, so the
+	// coordinates do not swirl with the normal; each carries its tangent, bitangent and normal for normal maps and
+	// footprints.
 	c += R"(
+uniform bool tm_face_multiplanar = true;
+
 struct TmProj {
 	vec2 uv0;
 	vec2 uv1;
-	ivec2 axes0;
-	ivec2 axes1;
+	vec2 uv2;
+	vec2 uv3;
+	vec3 t0;
+	vec3 t1;
+	vec3 t2;
+	vec3 t3;
+	vec3 b0;
+	vec3 b1;
+	vec3 b2;
+	vec3 b3;
+	vec3 d0;
+	vec3 d1;
+	vec3 d2;
+	vec3 d3;
 	float w0;
 	float w1;
+	float w2;
+	float w3;
 };
+
+// One plane: tilt (radians from the vertical normal) toward aspect index k (k * 45 degrees from +X toward +Z).
+void tm_plane(vec3 p, float tilt, int k, float scale, out vec2 uv, out vec3 t, out vec3 b, out vec3 d) {
+	float st = sin(tilt);
+	float ct = cos(tilt);
+	if (abs(st) < 1e-3) {
+		// The top plane (and the bottom one under an overhang): plain XZ, as gentle ground, so there is no seam.
+		t = vec3(1.0, 0.0, 0.0);
+		b = vec3(0.0, 0.0, ct > 0.0 ? 1.0 : -1.0);
+		d = vec3(0.0, ct > 0.0 ? 1.0 : -1.0, 0.0);
+	} else {
+		float a = float(k) * 0.78539816;
+		vec2 h = vec2(cos(a), sin(a));
+		d = vec3(st * h.x, ct, st * h.y);
+		t = vec3(-h.y, 0.0, h.x);
+		b = cross(t, d);
+	}
+	uv = vec2(dot(p, t), dot(p, b)) * scale;
+}
 
 TmProj tm_projection(vec3 p, vec3 n, float scale, bool cliff) {
 	TmProj r;
+	r.uv0 = p.xz * scale;
+	r.t0 = vec3(1.0, 0.0, 0.0);
+	r.b0 = vec3(0.0, 0.0, 1.0);
+	r.d0 = vec3(0.0, 1.0, 0.0);
+	r.uv1 = r.uv0;
+	r.uv2 = r.uv0;
+	r.uv3 = r.uv0;
+	r.t1 = r.t0;
+	r.t2 = r.t0;
+	r.t3 = r.t0;
+	r.b1 = r.b0;
+	r.b2 = r.b0;
+	r.b3 = r.b0;
+	r.d1 = r.d0;
+	r.d2 = r.d0;
+	r.d3 = r.d0;
+	r.w0 = 1.0;
+	r.w1 = 0.0;
+	r.w2 = 0.0;
+	r.w3 = 0.0;
 	if (!cliff) {
-		r.uv0 = p.xz * scale;
-		r.axes0 = ivec2(0, 2);
-		r.uv1 = r.uv0;
-		r.axes1 = r.axes0;
-		r.w0 = 1.0;
-		r.w1 = 0.0;
 		return r;
 	}
-	vec3 a = abs(n);
-	int ma = (a.x > a.y && a.x > a.z) ? 0 : ((a.y > a.z) ? 1 : 2);
-	int mi = (a.x < a.y && a.x < a.z) ? 0 : ((a.y < a.z) ? 1 : 2);
-	int me = 3 - mi - ma;
-	ivec2 ax0 = ivec2((ma + 1) % 3, (ma + 2) % 3);
-	ivec2 ax1 = ivec2((me + 1) % 3, (me + 2) % 3);
-	r.uv0 = vec2(p[ax0.x], p[ax0.y]) * scale;
-	r.uv1 = vec2(p[ax1.x], p[ax1.y]) * scale;
-	r.axes0 = ax0;
-	r.axes1 = ax1;
-	vec2 w = vec2(a[ma], a[me]);
-	w = clamp((w - 0.5773) / (1.0 - 0.5773), 0.0, 1.0);
-	w = w * w * w * w;
-	// The weights sum to 1 whatever their size: on a face whose normal points nearly along a cube diagonal both are
-	// tiny (0.6 gives 1e-5), and the old floor of the sum at 1e-4 left them summing to a tenth, the layer's textures
-	// near black there.
-	float s = w.x + w.y;
-	r.w0 = s > 1e-12 ? w.x / s : 1.0;
-	r.w1 = s > 1e-12 ? w.y / s : 0.0;
+	if (!tm_face_multiplanar) {
+		// Biplanar (the before frame of TerrainMaterial3D.face_multiplanar): the normal's two dominant axis planes.
+		vec3 a = abs(n);
+		int ma = (a.x > a.y && a.x > a.z) ? 0 : ((a.y > a.z) ? 1 : 2);
+		int mi = (a.x < a.y && a.x < a.z) ? 0 : ((a.y < a.z) ? 1 : 2);
+		int me = 3 - mi - ma;
+		vec3 e[3] = vec3[3](vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
+		r.t0 = e[(ma + 1) % 3];
+		r.b0 = e[(ma + 2) % 3];
+		r.d0 = e[ma];
+		r.t1 = e[(me + 1) % 3];
+		r.b1 = e[(me + 2) % 3];
+		r.d1 = e[me];
+		r.uv0 = vec2(dot(p, r.t0), dot(p, r.b0)) * scale;
+		r.uv1 = vec2(dot(p, r.t1), dot(p, r.b1)) * scale;
+		vec2 w = vec2(a[ma], a[me]);
+		w = clamp((w - 0.5773) / (1.0 - 0.5773), 0.0, 1.0);
+		w = w * w * w * w;
+		float sw = w.x + w.y;
+		r.w0 = sw > 1e-12 ? w.x / sw : 1.0;
+		r.w1 = sw > 1e-12 ? w.y / sw : 0.0;
+		return r;
+	}
+	// The normal's tilt from the vertical and its aspect.
+	float s = acos(clamp(n.y, -1.0, 1.0)) * 57.29578;
+	float lo, hi, wu;
+	if (s < 50.0) {
+		// Top until 35 degrees (where faces start; the gentle ground's plain XZ), the 50 degree plane by 50.
+		lo = 0.0;
+		hi = 50.0;
+		wu = smoothstep(35.0, 50.0, s);
+	} else if (s < 90.0) {
+		lo = 50.0;
+		hi = 90.0;
+		wu = smoothstep(60.0, 80.0, s);
+	} else if (s < 130.0) {
+		lo = 90.0;
+		hi = 130.0;
+		wu = smoothstep(100.0, 120.0, s);
+	} else {
+		lo = 130.0;
+		hi = 180.0;
+		wu = smoothstep(145.0, 165.0, s);
+	}
+	float as = atan(n.z, n.x) / 0.78539816;
+	if (length(n.xz) < 1e-4) {
+		as = 0.0;
+	}
+	float af = floor(as);
+	float fa = as - af;
+	int k0 = (int(af) % 8 + 8) % 8;
+	int k1 = (k0 + 1) % 8;
+	float wa = smoothstep(0.25, 0.75, fa);
+	float tl = radians(lo);
+	float th = radians(hi);
+	// A pole (the top or bottom plane) is one plane whatever the aspect: its two aspect weights go to one sample.
+	bool pole_lo = lo < 1.0;
+	bool pole_hi = hi > 179.0;
+	r.w0 = (1.0 - wu) * (pole_lo ? 1.0 : 1.0 - wa);
+	r.w1 = pole_lo ? 0.0 : (1.0 - wu) * wa;
+	r.w2 = wu * (pole_hi ? 1.0 : 1.0 - wa);
+	r.w3 = pole_hi ? 0.0 : wu * wa;
+	tm_plane(p, tl, k0, scale, r.uv0, r.t0, r.b0, r.d0);
+	if (r.w1 > 0.0) {
+		tm_plane(p, tl, k1, scale, r.uv1, r.t1, r.b1, r.d1);
+	}
+	if (r.w2 > 0.0) {
+		tm_plane(p, th, k0, scale, r.uv2, r.t2, r.b2, r.d2);
+	}
+	if (r.w3 > 0.0) {
+		tm_plane(p, th, k1, scale, r.uv3, r.t3, r.b3, r.d3);
+	}
 	return r;
 }
 
@@ -774,11 +883,8 @@ float tm_sg_coat(vec3 p_wp, vec3 p_n, vec3 p_l, vec3 p_v, float p_fp, float p_sh
 
 // A tangent-space normal from a projection plane as a world-space perturbation (whiteout-style: added to the
 // geometric normal along the plane's two axes).
-vec3 tm_perturb(vec2 nt, ivec2 axes) {
-	vec3 d = vec3(0.0);
-	d[axes.x] = nt.x;
-	d[axes.y] = nt.y;
-	return d;
+vec3 tm_perturb(vec2 nt, vec3 t, vec3 b) {
+	return nt.x * t + nt.y * b;
 }
 // Layer textures without visible tiling: hex-tiling (Mikkelsen 2022, "Practical Real-Time Hex-Tiling", after Heitz and
 // Neyret 2018). The plane is cut into a triangle grid; each vertex owns a copy of the texture at its own random offset
@@ -921,23 +1027,32 @@ vec2 tm_terracette(vec3 p, vec2 grad, float width) {
 		if (!(a || nn || r || h)) {
 			return o;
 		}
-		// The pixel's footprint in each projection's texture coordinates, for the hex-tiled samples' mips.
-		o += vformat("\tvec2 dx0 = vec2(dpx[pr.axes0.x], dpx[pr.axes0.y]) * tm_%s_scale, dy0 = vec2(dpy[pr.axes0.x], dpy[pr.axes0.y]) * tm_%s_scale;\n", p_n, p_n);
-		o += vformat("\tvec2 dx1 = vec2(dpx[pr.axes1.x], dpx[pr.axes1.y]) * tm_%s_scale, dy1 = vec2(dpy[pr.axes1.x], dpy[pr.axes1.y]) * tm_%s_scale;\n", p_n, p_n);
+		// Each projection's sample (up to four on faces, tm_projection), its footprint in the plane's coordinates for
+		// the hex-tiled samples' mips.
+		auto each = [](const String &p_pr, const String &p_body) -> String {
+			String r;
+			for (int k = 0; k < 4; k++) {
+				String b = p_body.replace("$K", itos(k)).replace("$P", p_pr);
+				r += vformat("\tif (%s.w%d > 0.0) {\n", p_pr, k) + b + "\t}\n";
+			}
+			return r;
+		};
 		if (a) {
 			// detail_only: the scan gives the detail around the layer's colour (divided by its own mean), so any scan
 			// keeps the colour the geology and the layer set.
-			o += vformat("\tsd = (tm_hex_a(tm_%s_albedo_tex, pr.uv0, dx0, dy0, false).rgb * pr.w0 + (pr.w1 > 0.0 ? tm_hex_a(tm_%s_albedo_tex, pr.uv1, dx1, dy1, false).rgb * pr.w1 : vec3(0.0))) / tm_%s_albedo_mean;\n", p_n, p_n, p_n);
+			o += "\tsd = vec3(0.0);\n";
+			o += each("pr", vformat("\t\tsd += tm_hex_a(tm_%s_albedo_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, false).rgb * $P.w$K;\n", p_n, p_n, p_n));
+			o += vformat("\tsd /= tm_%s_albedo_mean;\n", p_n);
 		}
 		if (r) {
 			// detail_only: around the layer's roughness too (scans' roughness maps follow no common scale: some wet mud
 			// at 0.5, some dry rock at 0.95), so a dry layer is not glossy because its scan's map is.
-			o += vformat("\tsr = (tm_hex_r(tm_%s_roughness_tex, pr.uv0, dx0, dy0, false).g * pr.w0 + (pr.w1 > 0.0 ? tm_hex_r(tm_%s_roughness_tex, pr.uv1, dx1, dy1, false).g * pr.w1 : 0.0)) / tm_%s_roughness_mean;\n", p_n, p_n, p_n);
+			o += "\tsr = 0.0;\n";
+			o += each("pr", vformat("\t\tsr += tm_hex_r(tm_%s_roughness_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, false).g * $P.w$K;\n", p_n, p_n, p_n));
+			o += vformat("\tsr /= tm_%s_roughness_mean;\n", p_n);
 		}
 		if (nn) {
-			o += vformat("\tvec3 n0 = tm_hex_n(tm_%s_normal_tex, pr.uv0, dx0, dy0, true).xyz * 2.0 - 1.0;\n", p_n);
-			o += vformat("\tsdn = tm_perturb(n0.xy * tm_%s_normal, pr.axes0) * pr.w0;\n", p_n);
-			o += vformat("\tif (pr.w1 > 0.0) {\n\t\tvec3 n1 = tm_hex_n(tm_%s_normal_tex, pr.uv1, dx1, dy1, true).xyz * 2.0 - 1.0;\n\t\tsdn += tm_perturb(n1.xy * tm_%s_normal, pr.axes1) * pr.w1;\n\t}\n", p_n, p_n);
+			o += each("pr", vformat("\t\tvec3 nk = tm_hex_n(tm_%s_normal_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, true).xyz * 2.0 - 1.0;\n\t\tsdn += tm_perturb(nk.xy * tm_%s_normal, $P.t$K, $P.b$K) * $P.w$K;\n", p_n, p_n, p_n, p_n));
 		}
 		if (p_macro && (a || nn)) {
 			// The same scan again at six times its size (UE's landscape "macro variation", Far Cry 5's colour and detail
@@ -947,20 +1062,19 @@ vec2 tm_terracette(vec3 p, vec2 grad, float width) {
 			// self-similar over these scales (joints and fractures at every size), loose grains and stones are not (a
 			// scree scan six times over is a field of flat boulders).
 			o += vformat("\tTmProj pm = tm_projection(p, n, tm_%s_scale * 0.1667, cliff);\n", p_n);
-			o += vformat("\tvec2 mx0 = vec2(dpx[pm.axes0.x], dpx[pm.axes0.y]) * tm_%s_scale * 0.1667, my0 = vec2(dpy[pm.axes0.x], dpy[pm.axes0.y]) * tm_%s_scale * 0.1667;\n", p_n, p_n);
-			o += vformat("\tvec2 mx1 = vec2(dpx[pm.axes1.x], dpx[pm.axes1.y]) * tm_%s_scale * 0.1667, my1 = vec2(dpy[pm.axes1.x], dpy[pm.axes1.y]) * tm_%s_scale * 0.1667;\n", p_n, p_n);
 			if (a) {
-				o += vformat("\tvec3 macro_a = (tm_hex_a(tm_%s_albedo_tex, pm.uv0 + 0.37, mx0, my0, false).rgb * pm.w0 + (pm.w1 > 0.0 ? tm_hex_a(tm_%s_albedo_tex, pm.uv1 + 0.37, mx1, my1, false).rgb * pm.w1 : vec3(0.0))) / tm_%s_albedo_mean;\n", p_n, p_n, p_n);
+				o += "\tvec3 macro_a = vec3(0.0);\n";
+				o += each("pm", vformat("\t\tmacro_a += tm_hex_a(tm_%s_albedo_tex, $P.uv$K + 0.37, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale * 0.1667, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale * 0.1667, false).rgb * $P.w$K;\n", p_n, p_n, p_n));
+				o += vformat("\tmacro_a /= tm_%s_albedo_mean;\n", p_n);
 				o += "\tsd *= mix(vec3(1.0), macro_a, 0.6);\n";
 			}
 			if (nn) {
-				o += vformat("\tvec3 mn0 = tm_hex_n(tm_%s_normal_tex, pm.uv0 + 0.37, mx0, my0, true).xyz * 2.0 - 1.0;\n", p_n);
-				o += vformat("\tsdn += tm_perturb(mn0.xy * tm_%s_normal * 0.7, pm.axes0) * pm.w0;\n", p_n);
-				o += vformat("\tif (pm.w1 > 0.0) {\n\t\tvec3 mn1 = tm_hex_n(tm_%s_normal_tex, pm.uv1 + 0.37, mx1, my1, true).xyz * 2.0 - 1.0;\n\t\tsdn += tm_perturb(mn1.xy * tm_%s_normal * 0.7, pm.axes1) * pm.w1;\n\t}\n", p_n, p_n);
+				o += each("pm", vformat("\t\tvec3 mk = tm_hex_n(tm_%s_normal_tex, $P.uv$K + 0.37, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale * 0.1667, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale * 0.1667, true).xyz * 2.0 - 1.0;\n\t\tsdn += tm_perturb(mk.xy * tm_%s_normal * 0.7, $P.t$K, $P.b$K) * $P.w$K;\n", p_n, p_n, p_n, p_n));
 			}
 		}
 		if (h) {
-			o += vformat("\tsh = tm_hex_h(tm_%s_height_tex, pr.uv0, dx0, dy0, false).r * pr.w0 + (pr.w1 > 0.0 ? tm_hex_h(tm_%s_height_tex, pr.uv1, dx1, dy1, false).r * pr.w1 : 0.0);\n", p_n, p_n);
+			o += "\tsh = 0.0;\n";
+			o += each("pr", vformat("\t\tsh += tm_hex_h(tm_%s_height_tex, $P.uv$K, vec2(dot(dpx, $P.t$K), dot(dpx, $P.b$K)) * tm_%s_scale, vec2(dot(dpy, $P.t$K), dot(dpy, $P.b$K)) * tm_%s_scale, false).r * $P.w$K;\n", p_n, p_n, p_n));
 		}
 		return o;
 	};
@@ -2262,7 +2376,7 @@ void fragment() {
 	vec3 tm_bare_soil_rgb = mix(tm_bare_soil_color.rgb, tm_bare_cold_color.rgb, tm_bare_cf);
 	vec3 tm_bare_alluvium_rgb = mix(tm_bare_alluvium_color.rgb, tm_bare_cold_color.rgb, tm_bare_cf);
 	// The cover between them: a green sward where summers are warm, a moss and lichen mat where they are cold.
-	float tm_tundra = tm_bare_on && w[2] + w[3] > 1e-3 ? 1.0 - smoothstep(3.0, 11.0, wc_climate_july(wp)) : 0.0;
+	float tm_tundra = tm_bare_on && w[2] + w[3] > 1e-3 ? wc_climate_tundra(wp) : 0.0;
 	// The bare share of this pixel's ground, for the turf tint and far plant colour below: none over bare soil.
 	float tm_bare_g = tm_bare_k * clamp(w[2] + w[3], 0.0, 1.0);
 	// The cover between the bare patches: the soil layer's colour is a green vegetated topsoil, which in a summer-dry
@@ -2470,9 +2584,15 @@ void fragment() {
 			TmProj fw_pr = tm_projection(wp, tm_pn, 1.0, true);
 			float fw_shift = 0.2 * shade;
 			float fw_yb = 0.3 * (1.0 - shade) * smoothstep(0.45, 0.65, tm_vn(wp * 0.21 + 77.0));
-			vec4 ros = tm_rosettes(fw_pr.uv0, wp[3 - fw_pr.axes0.x - fw_pr.axes0.y], fw_shift, fw_yb, tm_fp0) * fw_pr.w0;
+			vec4 ros = tm_rosettes(fw_pr.uv0, dot(wp, fw_pr.d0), fw_shift, fw_yb, tm_fp0) * fw_pr.w0;
 			if (fw_pr.w1 > 0.0) {
-				ros += tm_rosettes(fw_pr.uv1 + 7.31, wp[3 - fw_pr.axes1.x - fw_pr.axes1.y], fw_shift, fw_yb, tm_fp0) * fw_pr.w1;
+				ros += tm_rosettes(fw_pr.uv1 + 7.31, dot(wp, fw_pr.d1), fw_shift, fw_yb, tm_fp0) * fw_pr.w1;
+			}
+			if (fw_pr.w2 > 0.0) {
+				ros += tm_rosettes(fw_pr.uv2 + 3.17, dot(wp, fw_pr.d2), fw_shift, fw_yb, tm_fp0) * fw_pr.w2;
+			}
+			if (fw_pr.w3 > 0.0) {
+				ros += tm_rosettes(fw_pr.uv3 + 5.53, dot(wp, fw_pr.d3), fw_shift, fw_yb, tm_fp0) * fw_pr.w3;
 			}
 			float lc = ros.x * fw_face * (1.0 - 0.8 * vv); // lichen needs frequent wetting (and its acids etch varnish)
 			float yellow = ros.y;
@@ -3206,6 +3326,7 @@ void TerrainMaterial3D::_update_params() {
 	set_shader_parameter("tm_bare_cold_color", bare_cold_color);
 	set_shader_parameter("tm_cured_cover_color", cured_cover_color);
 	set_shader_parameter("tm_tundra_cover_color", tundra_cover_color);
+	set_shader_parameter("tm_face_multiplanar", face_multiplanar);
 	if (sky_occlusion_enabled) {
 		set_shader_parameter("tm_sky_occlusion", sky_occlusion);
 		set_shader_parameter("tm_far_shadow_start", far_shadow_start);
@@ -3481,6 +3602,7 @@ MAT_SETTER(const Color &, bare_alluvium_color, p_value)
 MAT_SETTER(const Color &, bare_cold_color, p_value)
 MAT_SETTER(const Color &, cured_cover_color, p_value)
 MAT_SETTER(const Color &, tundra_cover_color, p_value)
+MAT_SETTER(bool, face_multiplanar, p_value)
 MAT_SETTER_CODE(const String &, detail_code)
 MAT_SETTER_CODE(bool, grass_tint_enabled)
 // RockField3D's ground detail cover (see the shader's tm_gc_cover): null maps turn it off.
@@ -3601,7 +3723,7 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 	w[LAYER_SAND] = sand;
 	const float bare = climate_bare_soil ? MAX(WorldContracts::climate_bare_share_at(Vector3(p_position.x, y, p_position.z)), 0.0f) /* both shares follow the ground height */ : 0.0f;
 	const float cured = climate_bare_soil ? MAX(WorldContracts::climate_cured_share_at(Vector3(p_position.x, y, p_position.z)), 0.0f) : 0.0f;
-	const float tundra = climate_bare_soil ? 1.0f - Math::smoothstep(3.0f, 11.0f, WorldContracts::climate_july_at(Vector3(p_position.x, y, p_position.z))) : 0.0f;
+	const float tundra = climate_bare_soil ? WorldContracts::tundra_cover_for_july(WorldContracts::climate_july_at(Vector3(p_position.x, y, p_position.z))) : 0.0f;
 	const float bare_cold = bare > 0.0f ? WorldContracts::climate_bare_cold_fraction_at(Vector3(p_position.x, y, p_position.z)) : 0.0f;
 	Color c(0, 0, 0, 0);
 	float total = 0.0f;
@@ -3683,6 +3805,7 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_PROP(Variant::COLOR, bare_cold_color, get_bare_cold_color, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::COLOR, cured_cover_color, get_cured_cover_color, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::COLOR, tundra_cover_color, get_tundra_cover_color, PROPERTY_HINT_NONE, "")
+	BIND_PROP(Variant::BOOL, face_multiplanar, is_face_multiplanar, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::BOOL, ground_deform_enabled, is_ground_deform_enabled, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::BOOL, sky_occlusion_enabled, is_sky_occlusion_enabled, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::FLOAT, sky_occlusion, get_sky_occlusion, PROPERTY_HINT_RANGE, "0,1,0.01")

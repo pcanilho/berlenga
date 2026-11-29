@@ -153,6 +153,9 @@
 		<member name="detail_octaves" type="int" setter="set_detail_octaves" getter="get_detail_octaves" default="4">
 			Octaves of the erosion detail normal. It fades out where a pixel covers it.
 		</member>
+		<member name="face_multiplanar" type="bool" setter="set_face_multiplanar" getter="is_face_multiplanar" default="true">
+			Faces past about 35 degrees take their scans on planes tilted 50 and 90 degrees (130 and 180 under overhangs) in eight aspects, the nearest up to four blended, so a scan stretches by at most about 1.06 at full weight. [code]false[/code]: biplanar axis planes, which stretch a scan up to 1.7 times on 45 degree faces at a diagonal aspect (the before frame).
+		</member>
 		<member name="far_blend_enabled" type="bool" setter="set_far_blend_enabled" getter="is_far_blend_enabled" default="true">
 			If [code]true[/code], far ground takes the plant cover's colour from the cover map a [VegetationField3D] publishes, taking over from the near grass tint between [member far_start] and [member far_start] + [member far_fade]. Without a field publishing the cover map it does nothing.
 		</member>
