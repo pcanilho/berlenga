@@ -32,6 +32,7 @@
 #include "landscape_3d.h"
 
 #include "terrain_generator_3d.h"
+#include "world_cache.h"
 
 #include "modules/world/world_contracts.h"
 
@@ -2543,7 +2544,7 @@ const TerrainGenerator3D *Landscape3D::_stream_generator() const {
 	return stream_source.is_valid() ? Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(stream_source)) : nullptr;
 }
 
-// One row of the 4 m grid (every 4th point), past the valid points repeating the last row and column as the full
+// One row of the 4 m grid (every 4th point, not paged), past the valid points repeating the last row and column as the full
 // read does.
 void Landscape3D::_coarse_task(uint32_t p_row, void *p_userdata) {
 	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
@@ -2551,11 +2552,92 @@ void Landscape3D::_coarse_task(uint32_t p_row, void *p_userdata) {
 	const real_t wz = origin.y + MIN(z, vh - 1) * spacing;
 	for (int x = 0; x < gw; x += 4) {
 		const float h = gen->get_height(Vector3(origin.x + MIN(x, vw - 1) * spacing, 0.0, wz));
-		if (paged) {
-			coarse[size_t(z >> 2) * cgw + (x >> 2)] = Math::is_nan(h) ? 0.0f : h;
-		} else {
-			heights[size_t(z) * gw + x] = Math::is_nan(h) ? 0.0f : h;
+		heights[size_t(z) * gw + x] = Math::is_nan(h) ? 0.0f : h;
+	}
+}
+
+// Paged heights: whole 1/256 m steps (at most 2 mm off), so a piece computed and the same piece read back from the
+// world cache are the same values, and the 4 m grid and the pages agree on the points they share.
+static inline int32_t ls_height_q(float p_h) {
+	return Math::is_nan(p_h) ? 0 : int32_t(Math::round(double(p_h) * 256.0));
+}
+
+// A piece of heights for the world cache: steps as differences along each row (a row's first from the row above's
+// first), which zstd packs to about two bytes a height on smooth ground.
+static void ls_pack_heights(const float *p_h, int p_w, int p_hh, LocalVector<int32_t> &r_out) {
+	r_out.resize(p_w * p_hh);
+	int32_t up = 0;
+	for (int j = 0; j < p_hh; j++) {
+		int32_t prev = up;
+		for (int i = 0; i < p_w; i++) {
+			const int32_t q = int32_t(Math::round(double(p_h[j * p_w + i]) * 256.0));
+			r_out[j * p_w + i] = q - prev;
+			prev = q;
+			if (i == 0) {
+				up = q;
+			}
 		}
+	}
+}
+
+static void ls_unpack_heights(const int32_t *p_in, int p_w, int p_hh, float *r_h) {
+	int32_t up = 0;
+	for (int j = 0; j < p_hh; j++) {
+		int32_t q = up;
+		for (int i = 0; i < p_w; i++) {
+			q += p_in[j * p_w + i];
+			r_h[j * p_w + i] = float(q) / 256.0f;
+			if (i == 0) {
+				up = q;
+			}
+		}
+	}
+}
+
+// The world cache's name for a block of the 4 m grid (p_kind 0) or a chunk's page (1).
+String Landscape3D::_page_name(int p_kind, int p_index) const {
+	WorldCacheKey key("land_heights");
+	const CharString base = page_cache_base.ascii();
+	key.bytes(base.get_data(), base.length());
+	key.value(int32_t(p_kind));
+	key.value(int32_t(p_index));
+	return key.finish();
+}
+
+// One block of the 4 m grid (paged): from the world cache when it holds it, else sampled and stored.
+void Landscape3D::_coarse_block_task(uint32_t p_block, void *p_userdata) {
+	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
+	const int bx_n = (cgw + COARSE_BLOCK - 1) / COARSE_BLOCK;
+	const int cx0 = int(p_block % bx_n) * COARSE_BLOCK, cz0 = int(p_block / bx_n) * COARSE_BLOCK;
+	const int bw = MIN(COARSE_BLOCK, cgw - cx0), bh = MIN(COARSE_BLOCK, cgh - cz0);
+	LocalVector<float> h;
+	h.resize(bw * bh);
+	String name;
+	bool got = false;
+	if (!page_cache_base.is_empty()) {
+		name = _page_name(0, int(p_block));
+		LocalVector<int32_t> q;
+		q.resize(bw * bh);
+		got = WorldCache::load("land_heights", name, reinterpret_cast<uint8_t *>(q.ptr()), sizeof(int32_t) * q.size());
+		if (got) {
+			ls_unpack_heights(q.ptr(), bw, bh, h.ptr());
+		}
+	}
+	if (!got) {
+		for (int j = 0; j < bh; j++) {
+			const real_t wz = origin.y + MIN((cz0 + j) * 4, vh - 1) * spacing;
+			for (int i = 0; i < bw; i++) {
+				h[j * bw + i] = float(ls_height_q(gen->get_height(Vector3(origin.x + MIN((cx0 + i) * 4, vw - 1) * spacing, 0.0, wz)))) / 256.0f;
+			}
+		}
+		if (!name.is_empty()) {
+			LocalVector<int32_t> q;
+			ls_pack_heights(h.ptr(), bw, bh, q);
+			WorldCache::store("land_heights", name, reinterpret_cast<const uint8_t *>(q.ptr()), sizeof(int32_t) * q.size());
+		}
+	}
+	for (int j = 0; j < bh; j++) {
+		memcpy(coarse.ptr() + size_t(cz0 + j) * cgw + cx0, h.ptr() + j * bw, bw * sizeof(float));
 	}
 }
 
@@ -2589,11 +2671,32 @@ void Landscape3D::_height_task(uint32_t p_index, void *p_userdata) {
 	const int x0 = (job.chunk % cw) * chunk_quads;
 	const int z0 = (job.chunk / cw) * chunk_quads;
 	job.h.resize(row * row);
+	// Paged: the page from the world cache when it holds it.
+	String name;
+	if (paged && !page_cache_base.is_empty()) {
+		name = _page_name(1, job.chunk);
+		LocalVector<int32_t> q;
+		q.resize(row * row);
+		if (WorldCache::load("land_heights", name, reinterpret_cast<uint8_t *>(q.ptr()), sizeof(int32_t) * q.size())) {
+			ls_unpack_heights(q.ptr(), row, row, job.h.ptr());
+			pages_loaded.fetch_add(1, std::memory_order_relaxed);
+			_measure(job.h.ptr(), row, job.error, job.min_h, job.max_h);
+			return;
+		}
+	}
 	for (int j = 0; j < row; j++) {
 		const real_t wz = origin.y + MIN(z0 + j, vh - 1) * spacing;
 		for (int i = 0; i < row; i++) {
 			const float h = gen->get_height(Vector3(origin.x + MIN(x0 + i, vw - 1) * spacing, 0.0, wz));
-			job.h[j * row + i] = Math::is_nan(h) ? 0.0f : h;
+			job.h[j * row + i] = paged ? float(ls_height_q(h)) / 256.0f : (Math::is_nan(h) ? 0.0f : h);
+		}
+	}
+	if (paged) {
+		pages_computed.fetch_add(1, std::memory_order_relaxed);
+		if (!name.is_empty()) {
+			LocalVector<int32_t> q;
+			ls_pack_heights(job.h.ptr(), row, row, q);
+			WorldCache::store("land_heights", name, reinterpret_cast<const uint8_t *>(q.ptr()), sizeof(int32_t) * q.size());
 		}
 	}
 	_measure(job.h.ptr(), row, job.error, job.min_h, job.max_h);
@@ -3327,9 +3430,28 @@ bool Landscape3D::rebuild() {
 	const bool streaming = stream_heights && gen && levels > COARSE + 1;
 	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
 	if (streaming) {
-		// The 4 m grid first, the rest interpolated until read.
-		const int rows = (gh - 1) / 4 + 1;
-		WorkerThreadPool::GroupID g = pool->add_template_group_task(this, &Landscape3D::_coarse_task, (void *)gen, rows, -1, true, SNAME("Landscape3D"));
+		// The 4 m grid first, the rest interpolated until read. Paged, in blocks kept in the world cache.
+		page_cache_base = String();
+		pages_loaded.store(0);
+		pages_computed.store(0);
+		if (paged && WorldCache::is_enabled()) {
+			WorldCacheKey key("land_heights_base");
+			if (key.object(gen)) {
+				gen->hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+				const double place[] = { double(origin.x), double(origin.y), double(spacing) };
+				key.bytes(place, sizeof(place));
+				const int32_t dims[] = { vw, vh, gw, gh, chunk_quads, COARSE_BLOCK, 256 };
+				key.bytes(dims, sizeof(dims));
+				page_cache_base = key.finish();
+			}
+		}
+		WorkerThreadPool::GroupID g;
+		if (paged) {
+			const int blocks = ((cgw + COARSE_BLOCK - 1) / COARSE_BLOCK) * ((cgh + COARSE_BLOCK - 1) / COARSE_BLOCK);
+			g = pool->add_template_group_task(this, &Landscape3D::_coarse_block_task, (void *)gen, blocks, -1, true, SNAME("Landscape3D"));
+		} else {
+			g = pool->add_template_group_task(this, &Landscape3D::_coarse_task, (void *)gen, (gh - 1) / 4 + 1, -1, true, SNAME("Landscape3D"));
+		}
 		pool->wait_for_group_task_completion(g);
 		if (!paged) {
 			g = pool->add_template_group_task(this, &Landscape3D::_fill_task, (void *)nullptr, gh, -1, true, SNAME("Landscape3D"));
@@ -3584,6 +3706,8 @@ Dictionary Landscape3D::get_stats() const {
 	d["paged"] = paged;
 	d["pages"] = pages;
 	d["pages_dropped"] = int64_t(pages_dropped);
+	d["pages_loaded"] = int64_t(pages_loaded.load());
+	d["pages_computed"] = int64_t(pages_computed.load());
 	d["height_mb"] = (double(heights.size() + coarse.size()) + double(pages) * (chunk_quads + 1) * (chunk_quads + 1)) * sizeof(float) / (1024.0 * 1024.0);
 	d["tree_depth"] = tree_depth;
 	d["instances"] = chunk_instances + int(tile_draws.size());

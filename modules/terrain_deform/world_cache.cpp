@@ -83,8 +83,26 @@ void resolve() {
 	root = path;
 }
 
+// Pieces in 256 folders by the first two hex digits of their name, so a stage with hundreds of thousands of pieces
+// (the ground's height pages) keeps each folder small.
 String piece_path(const char *p_stage, const String &p_name) {
-	return root.path_join(String(p_stage) + "_" + p_name + ".bin");
+	return root.path_join(p_name.substr(0, 2)).path_join(String(p_stage) + "_" + p_name + ".bin");
+}
+
+SafeFlag shard_made[256];
+
+bool make_shard(const String &p_name) {
+	const int s = p_name.substr(0, 2).hex_to_int();
+	if (s < 0 || s > 255) {
+		return false;
+	}
+	if (!shard_made[s].is_set()) {
+		if (DirAccess::make_dir_recursive_absolute(root.path_join(p_name.substr(0, 2))) != OK) {
+			return false;
+		}
+		shard_made[s].set();
+	}
+	return true;
 }
 
 } // namespace
@@ -202,6 +220,9 @@ void WorldCache::store(const char *p_stage, const String &p_name, const uint8_t 
 	dst.resize(Compression::get_max_compressed_buffer_size(int64_t(p_size), Compression::MODE_ZSTD));
 	const int64_t packed = p_size > 0 ? Compression::compress(dst.ptrw(), p_data, int64_t(p_size), Compression::MODE_ZSTD) : 0;
 	if (packed < 0) {
+		return;
+	}
+	if (!make_shard(p_name)) {
 		return;
 	}
 	// Written beside its name and moved over it, so a reader never sees half a piece.

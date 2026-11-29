@@ -1448,6 +1448,7 @@ func _landscape_checks() -> void:
 	var ps: Dictionary = pg.get_stats()
 	var pool_pages := int(0.125 * 1024 * 1024 / (4 * 33 * 33))
 	check(bool(ps["paged"]) and int(ps["pages"]) > 0, "a grid over its pool is paged (%d pages, %.1f MB of heights for a %.1f MB grid)" % [ps["pages"], ps["height_mb"], pow(pg.get_chunk_grid().x * 32 + 1, 2) * 4.0 / 1048576.0])
+	var first_view := pg.get_drawn_triangles()
 	var pt := Vector3(-304.0, 0.0, 96.0) # a 4 m grid point: exact whether its chunk is read or not
 	print("     paged: %d pages after the first view, %d needed by it" % [ps["pages"], ps["pages"]])
 	check(absf(pg.get_height(pt) - gen.get_height(pt)) < 0.05, "paged heights on the 4 m grid are the generator's (%.3f against %.3f)" % [pg.get_height(pt), gen.get_height(pt)])
@@ -1467,6 +1468,22 @@ func _landscape_checks() -> void:
 	var pbad := _bad_edges(pedges, -2048.0, -2048.0 + pg.get_chunk_grid().x * 32 * 2.0)
 	check(pbad == 0, "paged: no cracks (%d triangles, %d bad edges)" % [ptt.size() / 3, pbad])
 	pg.queue_free()
+	# The same ground again: the 4 m grid and the pages come from the world cache, and the view is the same.
+	if ProjectSettings.get_setting("world/cache/enabled", true):
+		var pc := Landscape3D.new()
+		pc.cliff_relief = 0.0
+		pc.spacing = 2.0
+		pc.chunk_quads = 32
+		pc.lod_levels = 4
+		pc.lod_error = 4.0
+		pc.height_pool_mb = 0.125
+		add_child(pc)
+		pc.source = pc.get_path_to(gen)
+		pc.rebuild()
+		pc.update_lods(peye, proj, 540.0)
+		var cs: Dictionary = pc.get_stats()
+		check(int(cs["pages_loaded"]) > 0 and int(cs["pages_computed"]) == 0 and pc.get_drawn_triangles() == first_view, "paged from the world cache: the same view (%d pages loaded, %d computed, %d triangles)" % [cs["pages_loaded"], cs["pages_computed"], first_view.size() / 3])
+		pc.queue_free()
 	# Full detail at 1 m over a 1 km square: build time and update cost.
 	var big := Landscape3D.new()
 	big.cliff_relief = 0.0 # on by default; this bench measures without it
