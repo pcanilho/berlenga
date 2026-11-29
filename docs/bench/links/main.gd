@@ -3273,9 +3273,8 @@ func _near_ground_scene(off: bool, pt: bool) -> Node3D:
 	block.position = Vector3(0, 2, 0)
 	root.add_child(block)
 	var cam := Camera3D.new()
-	cam.position = Vector3(0, 1.7, 10)
-	cam.look_at(Vector3(0, 3.5, 0))
 	root.add_child(cam)
+	cam.look_at_from_position(Vector3(0, 1.7, 10), Vector3(0, 3.5, 0))
 	cam.current = true
 	root.set_meta("cam", cam)
 	return root
