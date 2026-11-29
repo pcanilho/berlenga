@@ -619,6 +619,17 @@
    "topic": ""
   },
   {
+   "name": "Cached far sun shadows",
+   "settings": [
+    "rendering/lights_and_shadows/directional_shadow/far_cascades_cached"
+   ],
+   "note": "",
+   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
    "name": "Back lighting",
    "settings": [
     "rendering/pathtracing/back_lighting"
