@@ -1939,7 +1939,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 
 		//render directional shadows
 		for (uint32_t i = 0; i < p_render_data->directional_shadows.size(); i++) {
-			_render_shadow_pass(p_render_data->render_shadows[p_render_data->directional_shadows[i]].light, p_render_data->shadow_atlas, p_render_data->render_shadows[p_render_data->directional_shadows[i]].pass, p_render_data->render_shadows[p_render_data->directional_shadows[i]].instances, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, false, i == p_render_data->directional_shadows.size() - 1, true, p_render_data->render_info, viewport_size, p_render_data->scene_data->cam_transform);
+			_render_shadow_pass(p_render_data->render_shadows[p_render_data->directional_shadows[i]].light, p_render_data->shadow_atlas, p_render_data->render_shadows[p_render_data->directional_shadows[i]].pass, p_render_data->render_shadows[p_render_data->directional_shadows[i]].instances, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, false, i == p_render_data->directional_shadows.size() - 1, true, p_render_data->render_info, viewport_size, p_render_data->scene_data->cam_transform, &p_render_data->render_shadows[p_render_data->directional_shadows[i]]);
 		}
 		//render positional shadows
 		for (uint32_t i = 0; i < p_render_data->shadows.size(); i++) {
@@ -3086,13 +3086,14 @@ void RenderForwardClustered::_render_buffers_debug_draw(const RenderDataRD *p_re
 	}
 }
 
-void RenderForwardClustered::_render_shadow_set_copy(RID p_from, RID p_to, const Vector3 &p_to_pos, const Vector3 &p_size, uint32_t p_layer) {
+void RenderForwardClustered::_render_shadow_set_copy(RID p_from, RID p_to, const Vector3 &p_to_pos, const Vector3 &p_size, uint32_t p_layer, int p_from_layer) {
 	SceneState::ShadowPass &pass = scene_state.shadow_passes[scene_state.shadow_passes.size() - 1];
 	pass.copy_from = p_from;
 	pass.copy_to = p_to;
 	pass.copy_to_pos = p_to_pos;
 	pass.copy_size = p_size;
 	pass.copy_layer = p_layer;
+	pass.copy_from_layer = p_from_layer < 0 ? p_layer : uint32_t(p_from_layer);
 }
 
 void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier, float p_screen_mesh_lod_threshold, bool p_open_pass, bool p_close_pass, bool p_clear_region, RenderingServerTypes::RenderInfo *p_render_info, const Size2i &p_viewport_size, const Transform3D &p_main_cam_transform, const RendererSceneRender::RenderShadowData *p_shadow_data) {
@@ -3263,7 +3264,19 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 	}
 
 	const bool cached = p_shadow_data && p_shadow_data->cached;
-	if (render_cubemap && cached) {
+	const bool directional = light_storage->light_get_type(base) == RSE::LIGHT_DIRECTIONAL;
+	if (directional && cached) {
+		// A far cascade (far_cascades_cached): the still casters into the light's own layer for this cascade when
+		// they changed (or it was just made), then that layer copied into the cascade's rect and what moves drawn
+		// over it there.
+		RID directional_texture = light_storage->directional_shadow_get_texture();
+		const bool made = light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, light_storage->directional_shadow_get_depth_format(), false, RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES);
+		if (made || p_shadow_data->static_redraw) {
+			_render_shadow_append(light_storage->light_instance_get_shadow_cache_fb(p_light, p_pass), p_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2i(Point2i(), atlas_rect.size), flip_y, true, p_open_pass, false, p_render_info, p_viewport_size, p_main_cam_transform);
+		}
+		_render_shadow_append(render_fb, p_shadow_data->dynamic_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, atlas_rect, flip_y, false, false, p_close_pass, p_render_info, p_viewport_size, p_main_cam_transform);
+		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache(p_light), directional_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0, p_pass);
+	} else if (render_cubemap && cached) {
 		// The still casters into the light's own cube when they changed (or it was just made),
 		// then that face copied into the shared cube and what moves drawn over it.
 		const int side = RD::get_singleton()->texture_get_format(render_texture).width;
@@ -3293,6 +3306,8 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 			light_storage->light_instance_set_shadow_transform(p_light, Projection(), light_storage->light_instance_get_base_transform(p_light), zfar, 0, 0, 0);
 		}
 
+	} else if (directional && cached) {
+		// drawn above
 	} else if (cached && !using_dual_paraboloid && p_shadow_atlas.is_valid()) {
 		// A spot: the still casters into the light's own square when they changed, then the
 		// square copied into the atlas and what moves drawn over it there.
@@ -3416,7 +3431,7 @@ void RenderForwardClustered::_render_shadow_end() {
 
 	for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
 		if (shadow_pass.copy_from.is_valid()) {
-			RD::get_singleton()->texture_copy(shadow_pass.copy_from, shadow_pass.copy_to, Vector3(), shadow_pass.copy_to_pos, shadow_pass.copy_size, 0, 0, shadow_pass.copy_layer, shadow_pass.copy_layer);
+			RD::get_singleton()->texture_copy(shadow_pass.copy_from, shadow_pass.copy_to, Vector3(), shadow_pass.copy_to_pos, shadow_pass.copy_size, 0, 0, shadow_pass.copy_from_layer, shadow_pass.copy_layer);
 			if (shadow_pass.element_count == 0) {
 				continue;
 			}

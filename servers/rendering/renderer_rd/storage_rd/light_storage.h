@@ -140,6 +140,7 @@ private:
 		Size2i shadow_cache_size;
 		RD::DataFormat shadow_cache_format = RD::DATA_FORMAT_MAX;
 		bool shadow_cache_cube = false;
+		int shadow_cache_layers = 1;
 
 		LightInstance() {}
 	};
@@ -1222,7 +1223,8 @@ public:
 	}
 
 	// Makes (or remakes, at a new size or format) a light's still-casters cache; true when made.
-	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube);
+	// p_layers: a 2D array of that many layers (a directional light's cascades), when not a cube.
+	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers = 1);
 	RID light_instance_get_shadow_cache(RID p_light_instance) const;
 	RID light_instance_get_shadow_cache_fb(RID p_light_instance, int p_face) const;
 	void light_instance_free_shadow_cache(RID p_light_instance);
@@ -1283,6 +1285,8 @@ public:
 	_FORCE_INLINE_ RID directional_shadow_get_texture() {
 		return directional_shadow.depth;
 	}
+
+	RD::DataFormat directional_shadow_get_depth_format() { return get_shadow_atlas_depth_format(directional_shadow.use_16_bits); }
 
 	_FORCE_INLINE_ int directional_shadow_get_size() {
 		return directional_shadow.size;

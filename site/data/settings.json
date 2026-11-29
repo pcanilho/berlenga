@@ -619,6 +619,18 @@
    "topic": ""
   },
   {
+   "name": "Cached far sun shadows",
+   "settings": [
+    "rendering/lights_and_shadows/directional_shadow/far_cascades_cached",
+    "far_cascades_every_other_frame"
+   ],
+   "note": "",
+   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
    "name": "Back lighting",
    "settings": [
     "rendering/pathtracing/back_lighting"
@@ -5627,15 +5639,166 @@
    "topic": ""
   },
   {
+   "name": "Ground LOD tree",
+   "settings": [
+    "Landscape3D.lod_tree",
+    "lod_error"
+   ],
+   "note": "",
+   "what": "far ground draws as a few large tiles, within a pixel of full detail.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "Streamed heights",
+   "settings": [
+    "Landscape3D.stream_heights"
+   ],
+   "note": "",
+   "what": "heights load per piece as the camera needs them, on worker threads.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "Batched ground",
+   "settings": [
+    "Landscape3D.batch_quads"
+   ],
+   "note": "",
+   "what": "ground pieces at the same resolution share one draw.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "Ground as occluder",
+   "settings": [
+    "Landscape3D.terrain_occluder"
+   ],
+   "note": "",
+   "what": "ridges and hills hide what lies behind them.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "Erosion on demand",
+   "settings": [
+    "TerrainGenerator3D.tile_erosion_on_demand_side"
+   ],
+   "note": "",
+   "what": "on large worlds the ground erodes tile by tile where it is read, with the same result.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "World cache",
+   "settings": [
+    "world/cache/enabled"
+   ],
+   "note": "",
+   "what": "generated ground is stored and reloaded on the next launch.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "Streamed placement",
+   "settings": [
+    "VegetationField3D.streaming",
+    "stream_radius"
+   ],
+   "note": "",
+   "what": "plants, grass and rocks are placed in cells round the camera on worker threads.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
+  },
+  {
+   "name": "Far forms",
+   "settings": [
+    "VegetationField3D.far_shell",
+    "far_volume",
+    "GrassField3D.far_bake",
+    "RockField3D.far_thinning"
+   ],
+   "note": "",
+   "what": "past their range, plants keep a porous volume, grass a baked colour and rocks only the larger stones.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
+  },
+  {
+   "name": "Stone clusters",
+   "settings": [
+    "RockField3D.lod_clusters"
+   ],
+   "note": "",
+   "what": "stones pick their level of detail in small clusters.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
+  },
+  {
+   "name": "Far stand-ins",
+   "settings": [
+    "HLOD3D",
+    "cell_size",
+    "error_pixels",
+    "hull_shadows"
+   ],
+   "note": "",
+   "what": "static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
+  },
+  {
+   "name": "Cached far sun shadows",
+   "settings": [
+    "rendering/lights_and_shadows/directional_shadow/far_cascades_cached"
+   ],
+   "note": "",
+   "what": "still casters redraw only when they change.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Texture streaming",
+   "settings": [
+    "rendering/textures/streaming/enabled"
+   ],
+   "note": "",
+   "what": "mip levels stream in by what is on screen, within a memory budget.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Physics streaming",
+   "settings": [
+    "physics/physx_3d/streaming/statics_per_step"
+   ],
+   "note": "",
+   "what": "static bodies enter over a few frames, nearest first.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
    "name": "Camera-relative tracing",
    "settings": [
     "rendering/pathtracing/relative_origin_grid"
    ],
    "note": "",
-   "what": "the trace origin follows the camera on a grid, so shadows, reflections and thin refractive detail near the camera stay exact far from the world origin.",
+   "what": "shadows, reflections and fine detail stay exact far from the world origin.",
    "page": "open-worlds",
    "title": "Open worlds",
-   "topic": ""
+   "topic": "Path tracing"
   },
   {
    "name": "Persistent instances",
@@ -5643,10 +5806,10 @@
     "rendering/pathtracing/persistent_instances"
    ],
    "note": "",
-   "what": "unchanged objects and MultiMeshes cost no per-frame work.",
+   "what": "unchanged objects cost no per-frame work.",
    "page": "open-worlds",
    "title": "Open worlds",
-   "topic": ""
+   "topic": "Path tracing"
   },
   {
    "name": "Off-screen culling",
@@ -5658,7 +5821,7 @@
    "what": "small or distant unseen objects leave the trace.",
    "page": "open-worlds",
    "title": "Open worlds",
-   "topic": ""
+   "topic": "Path tracing"
   },
   {
    "name": "Opacity micromaps",
@@ -5669,7 +5832,7 @@
    "what": "cut-out foliage traced without any-hit shaders.",
    "page": "open-worlds",
    "title": "Open worlds",
-   "topic": ""
+   "topic": "Path tracing"
   },
   {
    "name": "Mesh LOD in the path tracer",
@@ -5680,7 +5843,7 @@
    "what": "",
    "page": "open-worlds",
    "title": "Open worlds",
-   "topic": ""
+   "topic": "Path tracing"
   },
   {
    "name": "Compacted ray tracing structures",
@@ -5688,43 +5851,10 @@
     "rendering/rendering_device/acceleration_structure/compaction"
    ],
    "note": "",
-   "what": "static acceleration structures shrink in video memory after they are built.",
+   "what": "static structures shrink in video memory.",
    "page": "open-worlds",
    "title": "Open worlds",
-   "topic": ""
-  },
-  {
-   "name": "Ground as occluder",
-   "settings": [
-    "Landscape3D.terrain_occluder"
-   ],
-   "note": "",
-   "what": "with occlusion culling on, ridges and hills hide what lies behind them from the camera.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": ""
-  },
-  {
-   "name": "Batched ground",
-   "settings": [
-    "Landscape3D.batch_quads"
-   ],
-   "note": "",
-   "what": "ground pieces at the same resolution share one draw, each keeping its own triangles and seams.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": ""
-  },
-  {
-   "name": "Texture streaming",
-   "settings": [
-    "rendering/textures/streaming/enabled"
-   ],
-   "note": "",
-   "what": "mip levels stream in by what is on screen within a memory budget, and path traced reflections and bounces keep the mips they need.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": ""
+   "topic": "Path tracing"
   },
   {
    "name": "Quality levels",

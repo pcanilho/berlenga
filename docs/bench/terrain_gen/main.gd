@@ -520,11 +520,22 @@ func _run_checks() -> void:
 	for q in crest_pts:
 		before.append(gen.get_height(q))
 	gen.detail_crest = crest_amount
+	# The noise is centred on its mean (raised as a whole it stood as needle spires on pointed summits), so where it
+	# acts it must both raise pinnacles and cut cols, by half a metre or more on average. A mean over every crest
+	# point only counted that old raise.
 	var moved := 0.0
+	var acted := 0
+	var raised := 0
 	for i in crest_pts.size():
-		moved += absf(gen.get_height(crest_pts[i]) - before[i])
-	moved /= maxi(crest_pts.size(), 1)
-	check(moved > 1.0, "crest noise shapes the crests (mean %.1f m at %d crest points)" % [moved, crest_pts.size()])
+		var d := gen.get_height(crest_pts[i]) - before[i]
+		if absf(d) > 0.05:
+			acted += 1
+			moved += absf(d)
+			if d > 0.0:
+				raised += 1
+	moved /= maxi(acted, 1)
+	var up_share := float(raised) / maxi(acted, 1)
+	check(acted >= 20 and moved > 0.5 and up_share > 0.2 and up_share < 0.8, "crest noise shapes the crests (mean %.1f m at %d of %d crest points, %d%% raised)" % [moved, acted, crest_pts.size(), roundi(100.0 * up_share)])
 	# sample_heights gives the same ground as get_height.
 	var tile := gen.sample_heights(Vector2(-300, 200), 2.0, Vector2i(16, 8))
 	var tile_worst := 0.0
@@ -672,6 +683,28 @@ func _run_checks() -> void:
 	gen.generate()
 	var t2 := gen.sample_heights(Vector2(-1500, -1500), 7.0, Vector2i(400, 400))
 	check(t1.get_data() == t2.get_data(), "tile erosion is deterministic")
+	# On demand (tile_erosion_on_demand_side): tiles eroded where read give the whole-world pass's values exactly.
+	var probes := PackedVector3Array()
+	for i in 400:
+		probes.append(Vector3(-1990.0 + fmod(i * 137.31, 3980.0), 0, -1990.0 + fmod(i * 291.73, 3980.0)))
+	var eager := PackedFloat32Array()
+	for q in probes:
+		eager.append_array([gen.get_height(q), gen.get_tile_flow(q), gen.get_tile_deposit(q)])
+	gen.tile_erosion_on_demand_side = 64
+	var lazy_t := Time.get_ticks_msec()
+	gen.generate()
+	lazy_t = Time.get_ticks_msec() - lazy_t
+	var lazy_vals := PackedFloat32Array()
+	for q in probes:
+		lazy_vals.append_array([gen.get_height(q), gen.get_tile_flow(q), gen.get_tile_deposit(q)])
+	var t3 := gen.sample_heights(Vector2(-1500, -1500), 7.0, Vector2i(400, 400))
+	var lazy_on := gen.is_tile_erosion_lazy()
+	gen.tile_erosion_on_demand_side = 16384
+	gen.generate()
+	var mism := 0
+	for i in eager.size():
+		mism += 1 if eager[i] != lazy_vals[i] else 0
+	check(lazy_on and mism == 0 and t3.get_data() == t1.get_data(), "droplet tiles on demand give the same heights, flow and deposit (%d of %d values differ, generate %d ms)" % [mism, eager.size(), lazy_t])
 	var tmax := 0.0
 	var tsum := 0.0
 	var tcount := 0
@@ -1975,14 +2008,24 @@ func _strata_checks() -> void:
 	var falls := gen.get_waterfalls(1.0e5, 8.0)
 	var tall := 0
 	var in_band := 0
+	# The river's own cells above each lip (get_river_sites numbers them as get_waterfalls does).
+	var course := {}
+	for s in gen.get_river_sites(1.0e5, 0.0, 100.0):
+		course[Vector2i(s["river"], s["index"])] = s["position"]
 	for f in falls:
 		if f["height"] >= 15.0:
 			tall += 1
 		# The face cuts a hard band: hard rock within the face or just above the lip (a lip that has just broken
-		# off stands on the soft rock under it for a while).
+		# off stands on the soft rock under it for a while). Above the lip is up the river's own course, its last
+		# three cells: a river that bends round the band's edge leaves it to one side of the face's straight line
+		# back (a 16 m step below a band two cells up the bend read as no band).
 		var hard := 0.0
 		for k in 13:
 			hard = maxf(hard, gen.get_rock_hardness(f["top"].lerp(f["bottom"], -2.0 + k / 4.0)))
+		for k in range(1, 4):
+			var up := Vector2i(f["river"], int(f["index"]) - k)
+			if f["river"] >= 0 and course.has(up):
+				hard = maxf(hard, gen.get_rock_hardness(course[up]))
 		if hard > 0.5:
 			in_band += 1
 	check(tall >= 3, "strata: rivers step down over waterfalls (%d of 8 m or more, %d of 15 m or more)" % [falls.size(), tall])

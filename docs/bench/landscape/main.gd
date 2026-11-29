@@ -2212,6 +2212,8 @@ func _generate() -> void:
 	gen.name = "Generator"
 	gen.size = Vector2(GEN_SIZE, GEN_SIZE)
 	gen.cell_size = float(args.get("cell", "16"))
+	if args.has("detail-crest"):
+		gen.detail_crest = float(args["detail-crest"]) # --detail-crest: the ridged noise on crests (engine default 2)
 	gen.seed = 3
 	gen.uplift = float(args.get("uplift", "3.0"))
 	if args.has("max-height"):

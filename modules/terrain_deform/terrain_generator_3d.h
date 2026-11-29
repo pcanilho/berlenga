@@ -40,6 +40,8 @@
 #include "climate_recipe.h"
 
 #include "core/templates/local_vector.h"
+
+#include <memory>
 #include "core/variant/typed_array.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
@@ -112,7 +114,7 @@ private:
 	real_t detail_reach = 1.0;
 	real_t detail_gully_weight = 0.5;
 	real_t detail_assumed_slope = 0.6;
-	real_t detail_crest = 1.0; // ridged noise on crests, times the gully amplitude
+	real_t detail_crest = 2.0; // ridged noise on crests, times the gully amplitude
 	real_t cliff_ledge_spacing = 0.0; // mean m between rock beds (thicknesses vary) stepped into faces steeper than 40 degrees; 0 = off
 	real_t cliff_ledge_strength = 1.0;
 	real_t cliff_ledge_armour = 0.6;
@@ -234,6 +236,7 @@ private:
 	LocalVector<float> heights;
 	LocalVector<float> drainage;
 	LocalVector<float> sediment;
+	LocalVector<float> crest_weight; // per node: the detail's crest weight (see _crest_node); empty while the ground changes
 	LocalVector<float> alluvium_reach; // alluvium depth (to 0.5 m) carried past the deposit's edge; fades the detail
 	LocalVector<float> uplift_field;
 	LocalVector<float> soil;
@@ -572,7 +575,45 @@ private:
 	};
 	static void _erode_tile(void *p_job, uint32_t p_tile);
 	void _erode_tiles();
-	float _tile_sample(const LocalVector<float> &p_grid, real_t p_x, real_t p_z) const;
+	// The tile grid's channels: eroded minus input, flow, deposit, input.
+	enum TileChannel {
+		TILE_DELTA,
+		TILE_FLOW,
+		TILE_DEPOSIT,
+		TILE_INPUT,
+	};
+	float _tile_sample(int p_channel, real_t p_x, real_t p_z) const;
+	bool _tile_on() const { return tile_lazy || (tile_nx > 1 && tile_delta.size() == uint32_t(tile_nx * tile_nz)); }
+	// Droplet tiles on demand (docs/ideas/steep-ranges.md, "Droplet erosion tiles on a large world"): past
+	// tile_erosion_on_demand_side nodes a side (16384 by default, where the flow texture is skipped as well) generate() keeps no tile results; a
+	// tile is eroded the first time a point it blends into is read, and the blended core of each tile (a block) is
+	// kept in a small pool. The values are the same bytes as the whole-world pass gives. The whole-world stages after
+	// the tiles (dunes to the sky's far grid) and readers inside a FarRead scope read the ground without the droplets'
+	// cut, so they never erode the whole world.
+	int tile_erosion_on_demand_side = 16384;
+	static constexpr int TILE_POOL_BLOCKS = 256;
+	static constexpr int TILE_POOL_RAWS = 64;
+	bool tile_lazy = false;
+	bool tile_far_pass = false;
+	int tile_core = 0;
+	int tile_apron = 0;
+	int tile_tiles_x = 0;
+	int tile_tiles_z = 0;
+	uint32_t tile_lazy_id = 0;
+	struct TileSlot {
+		Mutex lock;
+		bool ready = false;
+		LocalVector<float> v;
+		uint64_t used = 0;
+	};
+	mutable Mutex tile_pool_lock;
+	mutable HashMap<uint32_t, std::shared_ptr<TileSlot>> tile_raws;
+	mutable HashMap<uint32_t, std::shared_ptr<TileSlot>> tile_blocks;
+	mutable uint64_t tile_clock = 0;
+	std::shared_ptr<TileSlot> _tile_slot(HashMap<uint32_t, std::shared_ptr<TileSlot>> &p_pool, uint32_t p_key, int p_max) const;
+	void _erode_tile_raw(int p_tx, int p_tz, LocalVector<float> &r_out) const;
+	void _tile_block_build(int p_bx, int p_bz, LocalVector<float> &r_out) const;
+	bool _droplets_skipped() const;
 	// The dunes' result on their grid (dune_nx x dune_nz nodes from dune_origin, dune_grid_cell apart).
 	int dune_nx = 0;
 	int dune_nz = 0;
@@ -689,6 +730,7 @@ private:
 		real_t spacing;
 		int width;
 		float *out; // width * rows, NaN outside
+		bool far = false; // without on-demand droplet tiles' cut (a grid at twice their spacing or coarser)
 	};
 	static void _fill_row(void *p_job, uint32_t p_row);
 	void _retire_globals();
@@ -709,6 +751,9 @@ private:
 	void _fall_contract(Dictionary &r_fall, const PackedVector3Array &p_pts, int p_k, int p_e, const PackedInt32Array &p_cells, real_t p_width, real_t p_v0) const;
 	void _route_runoff(const LocalVector<int32_t> &p_receivers, const LocalVector<int32_t> &p_order);
 	void _alluvium_reach();
+	double _crest_raw(int p_x, int p_z) const;
+	double _crest_node(int p_x, int p_z) const;
+	void _bake_crest_weight();
 	void _bake_detail_keep();
 	void _fill(real_t p_x0, real_t p_z0, real_t p_spacing, int p_width, int p_rows, float *r_out) const;
 
@@ -731,7 +776,7 @@ public:
 	// the ground and the hole list, so all of those go in too.
 	template <typename F>
 	void hash_result(const F &p_add) const {
-		const int32_t dims[] = { nx, ny };
+		const int32_t dims[] = { nx, ny, tile_lazy ? 1 : 0 }; // on-demand droplet tiles: far reads lack their cut
 		p_add(dims, sizeof(dims));
 		const Rect2 rr = get_result_rect();
 		const double place[] = { double(rr.position.x), double(rr.position.y), double(rr.size.x), double(rr.size.y), double(cell_size) };
@@ -1171,6 +1216,23 @@ public:
 	Vector2 get_gully_at(const Vector3 &p_global_position, real_t p_normal_y) const;
 	real_t get_tile_deposit(const Vector3 &p_global_position) const;
 	double get_last_tile_erosion_msec() const { return last_tile_erosion_msec; }
+	bool is_tile_erosion_lazy() const { return tile_lazy; }
+	void set_tile_erosion_on_demand_side(int p_nodes) { tile_erosion_on_demand_side = MAX(p_nodes, 2); }
+	int get_tile_erosion_on_demand_side() const { return tile_erosion_on_demand_side; }
+	// Reads made inside one (on this thread) see the ground without the on-demand droplet tiles' cut: for
+	// whole-world grids far coarser than the tiles (a Landscape3D's 4 m grid), which would otherwise erode every tile.
+	static thread_local int far_reads;
+	struct FarRead {
+		bool on = true;
+		explicit FarRead(bool p_on = true) :
+				on(p_on) {
+			far_reads += on ? 1 : 0;
+		}
+		~FarRead() { far_reads -= on ? 1 : 0; }
+	};
+	// The same for scripts reading a whole world coarsely (on the calling thread, until end_far_reads).
+	void begin_far_reads() const { far_reads++; }
+	void end_far_reads() const { far_reads = MAX(far_reads - 1, 0); }
 
 	// Geology (soil, rock, talus) and rivers.
 	real_t get_soil_depth(const Vector3 &p_global_position) const;
