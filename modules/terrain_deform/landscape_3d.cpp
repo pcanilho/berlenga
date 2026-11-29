@@ -2870,8 +2870,10 @@ void Landscape3D::_launch_heights() {
 	LocalVector<Candidate> list;
 	// Paged: chunks the view does not need are read ahead, nearest first, only while the pool is under 90% full.
 	const bool room = !paged || double(pages) * sizeof(float) * (chunk_quads + 1) * (chunk_quads + 1) < height_pool_mb * 1024.0 * 1024.0 * 0.9;
-	// Paged: only what the view needs, and while the pool has room the chunks drawn alone (near the camera); not
-	// paged: every chunk, nearest and most needed first.
+	// Paged: only what the view needs, and while the pool has room the chunks drawn alone one step from needing
+	// their page (at the 4 m grid's own level: a closer camera would refine them); not paged: every chunk, nearest
+	// and most needed first. Chunks drawn coarser gain nothing from a page, and reading them all kept the reads and
+	// mesh builds going on every frame of a wide view.
 	LocalVector<int> scan;
 	if (paged) {
 		for (int i : need_list) {
@@ -2879,7 +2881,7 @@ void Landscape3D::_launch_heights() {
 		}
 		if (room) {
 			for (int i : drawn_chunks) {
-				if (uint32_t(i) >= need.size() || need[i] < 2) {
+				if ((uint32_t(i) >= need.size() || need[i] < 2) && uint32_t(i) < raw_l.size() && raw_l[i] <= COARSE) {
 					scan.push_back(i);
 				}
 			}

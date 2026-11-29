@@ -161,6 +161,31 @@ What does not scale, and the established fix for each:
    Surface textures themselves come from the CC0 textures audit and the shared cliff varnish rule
    (WorldContracts::cliff_varnish_shader_code); this item is the streaming and far tier around them.
 
+### Correction: headless ring runs used a 100 px view (29 Nov)
+
+Headless, the window is 100 x 100 unless the bench sets it, and Landscape3D picks levels for the view's height in
+pixels, so every headless ring run above (the quadtree, paged and cache tables) drew far too coarse a ground. The
+optimisation thread's drawn runs showed it (16,000 instances and 5 to 9 ms level updates). The bench now sets the
+window to `--res` (1280 x 720) and counts the ground settled once nothing is read or built for 10 frames (the last
+pick's time is kept while the camera stands still, so it could not tell). The same flags at 720 pixels
+(`--cell=128 --glacial=0 --gset=detail_enabled:false,sky_occlusion:false,sun_shadows:false,tile_erosion_enabled:false`,
+flying 300 frames at 200 m/s):
+
+| | instances | triangles | level update | mean / worst frame |
+| --- | --- | --- | --- | --- |
+| 4 m, chunks only (`--tree=0`) | 47,961 | 1.58 M | 7.6 ms | 15.8 / 71.8 ms |
+| 4 m, quadtree | 16,197 (4,908 tiles) | 0.55 M | 4.9 ms | 16.1 / 54.4 ms |
+| 1 m, quadtree, paged | 24,415 (21,594 tiles) | 0.76 M | 13.3 ms | 79.5 / 140.7 ms |
+
+So the quadtree still cuts instances threefold and triangles nearly threefold at 4 m, but at 720 pixels rugged
+ground keeps most chunks at their coarsest level, each its own instance, and at 1 m most draws are small tiles.
+Also fixed: while the pool had room, paged streaming read ahead every drawn chunk, including the many drawn too
+coarse to use a page, and each new page rebuilt meshes, so a wide view never settled; read-ahead now takes only
+drawn chunks one level from needing their page.
+
+Next for drawing: merge same-resolution neighbours into one draw (a tile drawn at its children's step when all
+four would draw at it: the same vertices, a quarter of the instances), and look at the pick's cost per drawn piece.
+
 ### Large-world fix 3: generator passes that grow with area (29 Nov, measuring first)
 
 Timed on the ring (`--cell=128 --glacial=0`, droplet tiles off), with the stage times now in the verbose log:
