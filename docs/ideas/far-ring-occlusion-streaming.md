@@ -101,6 +101,16 @@ RDR2's forests.
    65% of the shadow objects and 55% of the shadow primitives, more than the whole camera pass (2,301 objects,
    83,598 primitives). Cutting the distance loses the ridges' shadows across the basin, so the fix stays caching:
    the far cascades re-rendered only when the sun or their casters change, or a few frames apart.
+   **Built (29 Nov, `rendering/lights_and_shadows/directional_shadow/far_cascades_cached`, on; cascades from
+   `far_cascades_from`, 2):** the far cascades kept in two parts, as the fork's cached positional shadows (Unreal's
+   virtual shadow map caching splits still and moving casters the same way): still casters drawn into a per-cascade
+   layer of the light's own cache only when the cascade's snapped window or the light's direction changes, a still
+   caster comes, goes or starts moving, or the camera goes 1% of the cascade's reach; moving casters (moved in the
+   last 90 frames, skinned, particles, animated materials) drawn over the copy each frame. Ring bench (220 frames,
+   20 moving boxes 4 to 12 km out): frames byte-identical on and off; shadow passes 1,780 to 542 objects, 187,194
+   to 85,636 primitives, 1,285 to 382 draw calls. Forward+ only; renderers without it now get every caster in one
+   set (the Mobile renderer was dropping moving casters from cached positional shadows).
+   Still open: dropping casters whose shadows fall only where the camera cannot see (Hill-Collin shafts).
 3. **Instances small enough to cull.** Foliage tiles, rock zones and object cells split per cell, so no merged
    multimesh spans a ridge (Decima clusters; Witcher 3 chunks).
 4. **Three plant bands** (Serious Sam 4). Near: today's tiles. Mid: impostor clusters per 128 m cell, placed by the
