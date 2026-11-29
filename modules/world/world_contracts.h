@@ -1117,6 +1117,16 @@ public:
 	// and cushion plants a few centimetres high, erect dwarf shrubs and herbs at 7 to 9 C, a full sward by about 11 C
 	// (Walker et al. 2005; Gould et al. 2003): 0.3 + 0.7 smoothstep(3, 11, July); 1 with no climate (99).
 	static float stature_for_july(float p_july_c);
+	// The share of the plant cover that is a fell-field mat rather than a sward (0..1), for a July mean: below the
+	// erect-shrub subzones the cover between the bare ground is mosses (woolly fringe-moss, Racomitrium lanuginosum),
+	// crustose and fruticose lichens and cushion plants (moss campion, purple saxifrage, mountain avens), a dull
+	// grey-olive mat, not a green sward (CAVM subzones A to C, Walker et al. 2005; alpine fell-field, about a quarter to
+	// half plant cover in cushions and mats: Montana Field Guide, "Alpine Fell-Field"): 1 - smoothstep(3, 11, July), the
+	// same curve as the stature. 0 with no climate (99). GLSL wc_climate_tundra at a point.
+	static float tundra_cover_for_july(float p_july_c);
+	// That mat's mean colour (sRGB), shared by the terrain's cover (TerrainMaterial3D.tundra_cover_color's default) and the
+	// sward's turf (GrassField3D's ground code). GLSL WC_TUNDRA_COVER.
+	static Color tundra_cover_color() { return Color(0.33f, 0.31f, 0.22f); }
 	// On frost-sorted ground (WorldGround.frost_sorted_at's y, the stones' share): the share of cover plants kept, about a
 	// fiftieth on the churned fine centres and on the stones, a fifth on the margins between (D'Amico et al. 2015:
 	// "almost bare centers and better vegetated margins"). GLSL wc_sorted_keep the same.
@@ -1125,6 +1135,12 @@ public:
 	// climate's factor there) and the cold share (bare_share_for_july) together, 1 - (1 - dry)(1 - cold); -1 with no
 	// weather climate.
 	static float climate_bare_share_at(const Vector3 &p_position);
+	// Of that bare ground, the share whose cause is the cold (0..1): cold / (dry + cold), 0 with no weather climate. Bare
+	// ground looks different by its cause: a dry one is a crust of fines that dries and cracks (desert pavement and
+	// crusts, Belnap 2003), a cold one is frost-shattered regolith, angular gravel in silty fines churned by frost
+	// (fell-field and periglacial regolith, Ballantyne 2018; French 2017), without crust or cracks. The terrain draws each
+	// with its own scan (GLSL wc_climate_bare_cold).
+	static float climate_bare_cold_fraction_at(const Vector3 &p_position);
 	// The share of the plant cover on soil that is cured (dry, straw-coloured) through the dry season (0..1): annual and
 	// perennial grasses of semi-arid and Mediterranean climates senesce in the summer drought and stand as straw until
 	// the rains (grassland curing; summer-dry grasslands under about 500 mm a year cure fully, humid ones over about 1000

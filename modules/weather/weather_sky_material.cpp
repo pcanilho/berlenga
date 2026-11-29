@@ -1381,7 +1381,7 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 		if (a < 1e-6) {
 			continue;
 		}
-		float rad = 2.2 * s.z + length(slant) * 0.5 * base;
+		float rad = 2.9 * s.z + length(slant) * 0.5 * base; // room for the rain foot
 		float b = dot(o2, d2);
 		float disc = b * b - a * (dot(o2, o2) - rad * rad);
 		if (disc <= 0.0) {
@@ -1408,14 +1408,18 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 			}
 			// Where the drops at p left the base: upwind by the slant times their fall.
 			vec2 q = p.xz - slant * (base - p.y);
-			vec2 dq = (q - s.xy) / (0.9 * s.z); // the heavy core about 1.8 radii across, under the tower
+			vec2 qn = q - cloud_drift;
+			// The rain foot: the downdraft's outflow spreads the shaft over the lowest few hundred metres (a curved
+			// foot, Fujita's downburst), and its edge wanders by a third in and out, so the shaft is not a cut box.
+			float foot = 1.0 + 0.45 * (1.0 - smoothstep(0.0, 0.35 * base, p.y)) * (1.0 - snow);
+			float edge = 1.0 + 0.35 * (wc_value_noise(qn / 2500.0 + vec2(3.7, float(i) * 2.1)) - 0.5);
+			vec2 dq = (q - s.xy) / (0.9 * s.z * foot * edge); // the heavy core about 1.8 radii across, under the tower
 			float r2 = dot(dq, dq);
-			// A core with an edge (heavy rain falls in shafts a few km across, not a smooth bell).
-			float r = rain * exp(-mix(r2 * r2, r2, snow)); // snow a soft-edged veil
+			// A core with an edge (heavy rain falls in shafts a few km across, not a smooth bell), the edge feathered.
+			float r = rain * exp(-mix(0.5 * (r2 + r2 * r2), r2, snow)); // snow a soft-edged veil
 			if (r < 0.05) {
 				continue;
 			}
-			vec2 qn = q - cloud_drift;
 			// Curtains: three octaves (1.2 km, 400 m, 130 m), thresholded so lighter gaps open between the
 			// heavier sheets; the finest stretched across the view so its streaks stand upright.
 			float curt = 0.5 * wc_value_noise(qn / 1200.0 + vec2(float(i) * 13.7, 3.1)) + 0.3 * wc_value_noise(qn / 400.0 + vec2(7.3, float(i) * 5.9)) + 0.2 * wc_value_noise(qn / 130.0 + vec2(1.9, 8.3));
@@ -1433,11 +1437,12 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 			float g = 0.6;
 			float mu = dot(rd, sun_dir);
 			float hg = (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
-			// Under the shield the sky's light is cut to about two fifths: a heavy shaft stands as a dark grey curtain
+			// Under the shield the sky's light is cut to about a quarter: a heavy shaft stands as a dark grey curtain
 			// against the brighter sky behind it.
 			// Snow is white (flakes scatter nearly all they intercept, many times over in a dense veil): it keeps about
 			// three quarters of the sky's light under the shield and stands as a pale veil, where rain is a dark curtain.
-			vec3 light = ambient_bottom * mix(1.0, mix(0.4, 0.75, snow), shield) + sun_radiance * sun_vis * hg;
+			// Rain's curtain lit at a quarter: the heavy shaft under a mature storm is its darkest part, darker than the base.
+			vec3 light = ambient_bottom * mix(1.0, mix(0.25, 0.75, snow), shield) + sun_radiance * sun_vis * hg;
 			float st = exp(-sigma * dt);
 			float w = tr * (1.0 - st);
 			col += light * w;

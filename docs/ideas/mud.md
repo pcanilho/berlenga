@@ -1578,6 +1578,50 @@ acrotelm under the mat is as open as a torn rut's walls, so mat cells whose surf
 their water down to it at the same rate. --test=peat: 40 l poured into a full rut rose 9 cm over the table and fell
 back to 3 cm, where before it stood at 4.
 
+#### Close-up detail (29 Nov, research page "Mud close-up detail: research")
+
+Six steps, in order: the mud scan on every mud surface; puddles fill the low spots first, with wet rings; wetness
+varies (wet floors, drying rims, the nonlinear darkening); the tyre's smear gloss and tread print; clods that match
+the ground (GroundClods3D, the ground-detail work); subsoil colour in deep ruts.
+
+**Step 1, the mud scan on the plain patch (29 Nov).** The terrain material's mud overlay scan (brown_mud_02 in the
+landscape scan set) showed only where the patch was drawn with a TerrainMaterial3D; the plain BaseMaterial3D patch,
+and the path tracer on it, drew the mud flat. A TerrainMaterial3D with a mud scan now publishes it as globals
+(ground_mud_albedo, _normal, _roughness, _height, ground_mud_params = 1 / tile, normal strength, roughness map mean),
+as the snow grain does, and the plain patch lays it where ground_deform_mud() says mud, with the usual layered-terrain height blend
+(thin mud fills the scan's hollows first). Detail only: the albedo and roughness over their own means (the top mip),
+so the mud's tint and wetness stay the patch's, and the normal is a planar tilt on xz. The relief and roughness fade
+where the surface is smooth, the colour staying: under standing water (ground_water_look()'s gloss), under the wet
+sheen, and where a tyre smeared the floor (the field's fresh sheen, 1 - A): a remoulded face has lost its lumps, so
+the scan's lumps show on the walls, the berms and the old mud, and the smear keeps its gloss (the first raster cut
+laid the full relief on the smears and they went matte). The path tracer reads the same maps through rt_params 100
+to 106 in the plain ground patch's block, at a level from the hit's footprint; the pair matches at 100% crop. --test bench: --view=ruts --ground=mud --scans=<scan set> (--scans-mud=0 for the A/B).
+
+**Step 2, puddles in the mud's hollows with wet rings (29 Nov).** Lagarde (2013, "Water drop 3b: physically based
+wet surfaces") lays puddles from the surface's height map: water fills the map's cavities up to a level, so a
+puddle's edge follows the surface's own relief. The field's standing water has a depth per cell, a few centimetres
+across; under it the mud scan's height map now adds the mud's lumps (ground_mud_relief(): its height about its mean,
+some 1.5 cm hollow to crest, where ground_deform_mud() says mud). The water's depth is less the relief, so a thin
+sheet breaks into pools in the hollows with crests standing out of it, and a puddle's shore is ragged along the
+lumps rather than the cells. A crest just clear of the water stays soaked (the capillary fringe over the water's
+line, a few millimetres in clay): Lagarde's porosity darkening (0.52) and a wet gloss (roughness 0.25) fading over 6
+mm of height, the wet ring round each puddle and each island. Raster and path tracer apply the same lines (g_relief
+in the raygen).
+
+**Step 3, uneven drying (29 Nov).** Drying mud is not evenly wet: its crests and rims, proud of the ground round
+them and open to the air, dry first, while its floors and hollows, where the water drains, stay wet. And soil
+darkens most in its first water: its reflectance falls off exponentially with its water content (Lobell and Asner
+2002, "Moisture effects on soil reflectance"; Lekner and Dorf 1988, "Why some things are darker when wet"), so damp
+soil is most of the way to its wet darkness, where the porous model laid the darkening on linearly.
+ground_mud_rim(), on mud only (ground_deform_mud()): the field's relief over its mean some 8 cm round (berms, rut
+lips) plus the mud scan's lumps (ground_mud_relief()), as -1 (hollow) to 1 (crest) over 1.5 cm. It shifts the mud's
+own wet look, the field's darkening (B) and gloss (A), by half (crests half as dark and glossy, hollows half again:
+ground_mud_rim_tint()); and the pore water's saturation after rain by up to 0.35 at mid drying (scaled by 4 s (1 - s),
+none on fully wet or dry ground), whose look then eases in as (1 - exp(-3 s)) / (1 - exp(-3)) (ground_mud_wetness()).
+Raster and path tracer apply the same lines. Bench: --view=ruts --mud=0.3,0.7: the berm tops and the pit's lip read
+lighter and duller, the floors as before. A first cut shifted only the pore water, which this bench never has
+without rain, and changed nothing.
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with

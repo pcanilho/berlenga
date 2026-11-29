@@ -98,7 +98,9 @@ extends Node3D
 #                         --frost-spot (flat soil: circles) or --frost-spot=stripes (4 to 9 degrees); --no-frost-ground
 #                         keeps the stones but not the material's silt centres and gravel lag (a before frame)
 #                         --rubble-spot: the nearest frost-shattered slope (RockField3D.frost_rubble open, 12 to 25
-#                         degrees, even 6 m round); --no-frost-rubble for its before frame
+#                         degrees, even 6 m round); --no-frost-rubble for its before frame;
+#                         --lobe-spot: the nearest solifluction lobe front (TerrainGenerator3D.solifluction_lobes),
+#                         from downslope (--dist, --lobe-side, --lobe-eye); --no-lobes for its before frame
 #   --trail[=passes]      with --world: a game trail across the spot, 1.5 m before it (WorldStand.set_trails, 0.8 m wide,
 #                         400 passes a year); --rooting[=years] a boar rooting 2 m behind it, that old; --no-wear ignores both
 #   --repetition          with --world: per layer, how often a stone stands next to the same shape, and next to a twin
@@ -189,6 +191,8 @@ var WORLD := 2048.0 # --world-size=m (a smaller world for path traced stills tha
 var args := {}
 var raster := false
 var spp := 16
+var lobe_fall := Vector3.ZERO # --lobe-spot: downslope at the front
+var frost_recipe: Resource # --frost's climate (generator and weather)
 var out := ""
 var plants_ready := false
 var fails := 0
@@ -548,9 +552,22 @@ func _world() -> void:
 	for kv in str(args.get("gen-prop", "")).split(",", false):
 		var p: PackedStringArray = kv.split(":")
 		gen.set(p[0], str_to_var(p[1]))
+	# --frost: the same cold climate for the generator (its solifluction lobes read it) as for the weather below;
+	# --no-lobes: the same climate without the lobes (a before frame).
+	if args.has("frost"):
+		var fm := -4.0 if args["frost"] == "1" else float(args["frost"])
+		frost_recipe = ClassDB.instantiate("ClimateRecipe")
+		frost_recipe.temperature_january = fm - 14.0
+		frost_recipe.temperature_july = fm + 14.0
+		frost_recipe.precipitation = 700.0
+		gen.climate_recipe = frost_recipe
+		if args.has("no-lobes"):
+			gen.solifluction_lobes = 0.0
 	add_child(gen)
 	gen.generate()
 	print("world generated in %d ms" % (Time.get_ticks_msec() - t0))
+	if args.has("frost"):
+		print("solifluction lobes: %d" % gen.get_solifluction_lobe_count())
 	if args.has("geo-at"): # --geo-at=x,z: the generator's geology (beach sand, rock, talus, drainage) on a 2 m grid round x,z, then quit
 		var c: PackedStringArray = str(args["geo-at"]).split(",")
 		for dz in range(-10, 12, 4):
@@ -810,11 +827,7 @@ func _world() -> void:
 	# --frost[=C]: a cold, wet climate (mean annual air C at sea level, -4 by default; 700 mm a year) on a
 	# WeatherMap3D, so the ground sorts into stone circles and stripes (RockField3D.frost_sorting; --no-frost off).
 	if args.has("frost"):
-		var maat := -4.0 if args["frost"] == "1" else float(args["frost"])
-		var cr = ClassDB.instantiate("ClimateRecipe")
-		cr.temperature_january = maat - 14.0
-		cr.temperature_july = maat + 14.0
-		cr.precipitation = 700.0
+		var cr = frost_recipe
 		var fw = ClassDB.instantiate("WeatherMap3D")
 		fw.extent = 256.0
 		fw.resolution = 32
@@ -891,6 +904,55 @@ func _world() -> void:
 		else:
 			spot = found_r
 			print("rubble spot ", spot, " (", tried_r, " points covered), gate %.2f" % rocks.get_frost_rubble_at(spot))
+	if args.has("lobe-spot"):
+		# --lobe-spot (with --frost): the nearest solifluction lobe front (TerrainGenerator3D.get_solifluction_at, the
+		# front at 0.9 or more, under a riser of 0.5 m or more), seen from downslope looking up at it.
+		var best_l := INF
+		var found_l := spot
+		var tried_l := 0
+		for zz in range(-800, 801, 2):
+			for xx in range(-800, 801, 2):
+				var p := Vector3(xx, 0, zz)
+				var lo: Vector3 = gen.get_solifluction_at(p)
+				if lo.y < 0.9:
+					continue
+				tried_l += 1
+				var g := Vector2(gen.get_height(p + Vector3(6, 0, 0)) - gen.get_height(p - Vector3(6, 0, 0)), gen.get_height(p + Vector3(0, 0, 6)) - gen.get_height(p - Vector3(0, 0, 6)))
+				var up3: Vector3 = gen.get_solifluction_at(p - Vector3(g.x, 0, g.y).normalized() * 1.0)
+				if up3.x < 0.5 or rocks.get_frost_rubble_at(p) < 0.3:
+					continue
+				# An open, even hillside round it (no gully or knoll): the ground 12 m out each way within 1.5 m of
+				# the plane through the spot.
+				var h0 := gen.get_height(p)
+				var even := true
+				for k in 8:
+					var o := Vector3(cos(k * PI / 4.0), 0, sin(k * PI / 4.0)) * 12.0
+					if absf(gen.get_height(p + o) - h0 - (g.x * o.x + g.y * o.z) / 12.0) > 1.5 + gen.get_solifluction_at(p + o).x:
+						even = false
+						break
+				if not even:
+					continue
+				var dd := Vector2(xx, zz).length()
+				if dd < best_l:
+					best_l = dd
+					found_l = p
+					lobe_fall = -Vector3(g.x, 0, g.y).normalized()
+		if best_l == INF:
+			print("lobe spot: none (", tried_l, " front points); the view's spot kept")
+		else:
+			spot = found_l
+			print("lobe spot ", spot, " (", tried_l, " front points), lobe %s, fall %s, frost rubble gate %.2f" % [gen.get_solifluction_at(spot), lobe_fall, rocks.get_frost_rubble_at(spot)])
+			# The profile down the fall line through the front: distance, height over the line from 15 m up to 8 m
+			# down, the lobes' thickness, front and tread.
+			var pa := spot - lobe_fall * 15.0
+			var pb := spot + lobe_fall * 8.0
+			var ha := gen.get_height(pa)
+			var hb := gen.get_height(pb)
+			for i in 47:
+				var t := -15.0 + i * 0.5
+				var q := spot + lobe_fall * t
+				var lo: Vector3 = gen.get_solifluction_at(q)
+				print("  lobe profile %+5.1f m: %+6.2f over the line, lobe %.2f m, front %.2f, tread %.2f" % [t, gen.get_height(q) - lerpf(ha, hb, (t + 15.0) / 23.0), lo.x, lo.y, lo.z])
 	if args.has("block-spot"):
 		# --block-spot[=stream] (with --frost): the nearest block field (RockField3D.block_fields) open 6 m round, gentle
 		# (under 8 degrees) or a block stream on 8 to 18 degrees.
@@ -1284,6 +1346,14 @@ func _world() -> void:
 		cam.position.y = gen.get_height(cam.position) + float(args["eye"])
 		look = spot - flat * float(args.get("beyond", "20"))
 		look.y = gen.get_height(look) + 0.2
+	if lobe_fall != Vector3.ZERO and not args.has("eye") and not args.has("top"):
+		# Downslope of the lobe's front and a little to one side, looking up at its riser.
+		var lside := lobe_fall.cross(Vector3.UP) * float(args.get("lobe-side", "0.35"))
+		cam.position = spot + (lobe_fall + lside) * dist
+		cam.position.y = gen.get_height(cam.position) + float(args.get("lobe-eye", "1.7"))
+		look = spot - lobe_fall * 2.0
+		look.y = gen.get_height(look) + 0.3
+		print("lobe camera --cam=%.2f,%.2f,%.2f --look=%.2f,%.2f,%.2f" % [cam.position.x, cam.position.y, cam.position.z, look.x, look.y, look.z])
 	if view == "coast" and args.has("seaward"):
 		# --seaward: from the land side looking out, the form against sea and sky with the cliff behind the camera.
 		var land_dir := Vector3.ZERO
@@ -3290,6 +3360,8 @@ func _test() -> void:
 			if block.is_empty() or float(st["scale"]) > float(block["scale"]):
 				block = st
 		check(not block.is_empty(), "cliff blocks to loose: %d" % cliff.size())
+		if not block.is_empty():
+			print("  loosing family %d, scale %.2f at %s" % [int(block["family"]), float(block["scale"]), block["position"]])
 		if not block.is_empty():
 			var bp: Vector3 = block["position"]
 			var land: Landscape3D = get_node("Landscape")

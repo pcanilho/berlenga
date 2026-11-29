@@ -160,6 +160,13 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_CLOUD_SKY_X 98 // its corner (world x, z); it spans RT_CLOUD_SKY_EXTENT
 #define RT_PARAM_CLOUD_SKY_Z 99
 #define RT_CLOUD_SKY_EXTENT 32768.0 // m, WeatherMap3D::kLightGridExtent
+#define RT_PARAM_GROUND_MUD_ALBEDO 100 // the mud scan (material.cpp ground_mud_detail()): bindless indices, 0 none
+#define RT_PARAM_GROUND_MUD_NORMAL 101
+#define RT_PARAM_GROUND_MUD_ROUGHNESS 102
+#define RT_PARAM_GROUND_MUD_HEIGHT 103
+#define RT_PARAM_GROUND_MUD_SCALE 104 // 1 / tile (1 / m); 0 none
+#define RT_PARAM_GROUND_MUD_NORMAL_STRENGTH 105
+#define RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN 106 // 0: no roughness detail
 
 // ============================================================================
 // PATHTRACING PAYLOAD (32 bytes, fp16/unorm-packed)

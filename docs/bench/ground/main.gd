@@ -71,6 +71,7 @@ extends Node3D
 #   --no-nmap  the bench material without its stand-in noise normal map; --taa: TAA on; --sun-alt=deg (ripples view, 9)
 #   --rain-pits=mm  --view=ripples: then a still shower of that much rain (120 mm/h), pitting the sand
 #   --scour=x,z,r   --view=ripples: then a dust devil's track (GroundSurface3D.add_scour) of radius r at (x, z)
+#   --moisture=x --view=ruts: the ground's moisture in place of the kind's (drying mud)
 #   --water=mm   --view=ruts: then rain that much (20 mm/h, sped up) and let it stand an hour (mud stage 2)
 #   --dry        --view=ruts with --water: then days of sun, so the soaked ruts dry and crack (stage 2b);
 #                  --dry=frames for part of it (600 is all), --dry=0 until the deepest pool starts to crust
@@ -213,6 +214,7 @@ var dry_arg := false
 var dry_frames := 600
 var fails := 0
 var height: Node3D
+var mud_scan_material: TerrainMaterial3D # --scans on the plain patch: publishes the mud scan
 var surface: GroundSurface3D
 var walker: CharacterBody3D
 var walk_t := 0.0
@@ -607,6 +609,13 @@ func _setup(height_kind: String, ground_type: int, moisture: float, litter: floa
 	surface.ruts_time_scale = ruts_scale
 	if OS.get_cmdline_user_args().has("--meadow"):
 		_meadow(surface)
+	else:
+		# --scans=dir on the plain patch: a TerrainMaterial3D drawn nowhere, kept only so it publishes its mud scan
+		# (the ground_mud_* globals the plain patch and the path tracer read), as a level's terrain would.
+		for a in OS.get_cmdline_user_args():
+			if a.begins_with("--scans=") and not OS.get_cmdline_user_args().has("--scans-mud=0"):
+				mud_scan_material = TerrainMaterial3D.new()
+				print("mud scan: %d slots" % mud_scan_material.load_scan_set(a.substr(8), PackedStringArray(["mud"]), ""))
 	surface.ruts_path = "user://bench_ruts"
 	# Everything ships on; each check turns on what it is about (--defaults keeps the shipped settings).
 	if not OS.get_cmdline_user_args().has("--defaults"):
@@ -4769,6 +4778,10 @@ func _build_ruts() -> void:
 		kind = "damp_sand"
 	await _setup("meadow", GroundSurface3D.GROUND_SOIL, 0.2, 0.0)
 	_apply(kind)
+	# --moisture=x: the ground's moisture in place of the kind's (drying mud, mud detail step 3).
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--moisture="):
+			surface.moisture = float(a.substr(11))
 	var mat := _ground_material(kind)
 	if not OS.get_cmdline_user_args().has("--meadow"):
 		surface.material = mat

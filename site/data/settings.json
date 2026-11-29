@@ -1350,6 +1350,17 @@
    "topic": "Ground"
   },
   {
+   "name": "Solifluction lobes",
+   "settings": [
+    "TerrainGenerator3D.solifluction_lobes"
+   ],
+   "note": "",
+   "what": "on cold, wet slopes creeping soil forms tongues in trains, each ending in a steep, stone-banked front.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Terracettes",
    "settings": [
     "Landscape3D.terracette_relief"
@@ -1455,7 +1466,7 @@
     "TerrainMaterial3D.mud_scan"
    ],
    "note": "",
-   "what": "ruts, digs and wallows carry the mud scan where the ground is wet mud.",
+   "what": "ruts, berms, digs, wallows and old mud carry the mud scan, raster and path traced, its relief fading where tyres smear the mud glossy or water stands; shallow water fills the mud's own hollows first, leaving soaked, glossy crests round each puddle, and crests and rut lips dry duller than the floors and hollows.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -5677,6 +5688,17 @@
    ],
    "note": "",
    "what": "static acceleration structures shrink in video memory after they are built.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": ""
+  },
+  {
+   "name": "Ground as occluder",
+   "settings": [
+    "Landscape3D.terrain_occluder"
+   ],
+   "note": "",
+   "what": "with occlusion culling on, ridges and hills hide what lies behind them from the camera.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": ""

@@ -23,6 +23,8 @@ extends Node3D
 #                     m/s (200), per-frame level update times
 #   --view            a still: --cam=x,y,z --look=x,y,z (default: from the basin floor looking north at the face),
 #                     --out=path.png, --pt [--spp=N], --res=WxH, --sun=elev,azimuth
+#                     --occlusion=1 culls with the occlusion buffer (the ground as occluder unless --terrain-occluder=0),
+#                     --props=N boxes scattered over the world for it to cull; the log gives objects and primitives drawn
 #   --snow            a winter's snow baked over the whole world (SnowCover3D.bake_climate), --climate-res=N (256)
 
 # A karst spring on a face (--face-spring): no stream sinks, only the spring's own base flow, as a cave spring fed from
@@ -181,6 +183,7 @@ func _generate() -> void:
 		gen.glacial_ela = float(args.get("ela", str(peak * 0.65)))
 	gen.generate()
 	_log("generate %d ms, grid %s, cell %.0f m, %s" % [Time.get_ticks_msec() - t, gen.get_grid_size(), gen.cell_size, _mem()])
+	_log("  stages (ms): glacial %.0f, runoff %.0f, water %.0f, droplet tiles %.0f, sky %.0f, sky light %.0f, sun horizon %.0f, write %.0f" % [gen.get_last_glacial_msec(), gen.get_last_runoff_msec(), gen.get_last_water_msec(), gen.get_last_tile_erosion_msec(), gen.get_last_sky_msec(), gen.get_last_sky_light_msec(), gen.get_last_sun_horizon_msec(), gen.get_last_write_msec()])
 	floor_h = gen.get_height(Vector3.ZERO)
 
 
@@ -262,7 +265,12 @@ func _report() -> void:
 	var t := Time.get_ticks_msec()
 	var springs: Array = gen.get_contact_springs()
 	var ts := Time.get_ticks_msec() - t
+	var tw := Time.get_ticks_usec()
 	var falls: Array = gen.get_waterfalls(float(args.get("min-area", "100000")), 5.0)
+	_log("  get_waterfalls %.0f ms" % ((Time.get_ticks_usec() - tw) / 1000.0))
+	var spray_img: Image = gen.get_spray_image()
+	if spray_img:
+		_log("  spray map %dx%d, hash %s" % [spray_img.get_width(), spray_img.get_height(), spray_img.get_data().hex_encode().md5_text() if spray_img.get_data().size() < 1 else _hash_bytes(spray_img.get_data())])
 	var tall := 0.0
 	var from_springs: Array = []
 	for f in falls:
@@ -444,6 +452,10 @@ func _view() -> void:
 			ProjectSettings.set_setting("rendering/pathtracing/samples_per_pixel", int(args["spp"]))
 	env.environment = e
 	add_child(env)
+	# Occlusion: the ground as occluder (Landscape3D.terrain_occluder) culls what ridges hide; props give it objects to cull.
+	get_viewport().use_occlusion_culling = args.get("occlusion", "0") != "0"
+	landscape.terrain_occluder = args.get("terrain-occluder", "1") != "0"
+	_props(int(args.get("props", "0")))
 	var w := 0
 	while args.has("pt") and RenderingServer.has_method("is_pathtracing_ready") and w < 400 and not RenderingServer.call("is_pathtracing_ready"):
 		await get_tree().process_frame
@@ -453,4 +465,33 @@ func _view() -> void:
 	await RenderingServer.frame_post_draw
 	var out: String = args.get("out", "ring.png")
 	get_viewport().get_texture().get_image().save_png(out)
-	_log("saved %s" % out)
+	var vp := get_viewport().get_viewport_rid()
+	_log("saved %s: occlusion %s, occluder %d triangles, objects %d, primitives %d, draw calls %d" % [out, get_viewport().use_occlusion_culling, landscape.get_occluder_triangles(), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)])
+
+
+# Boxes on the ground on a seeded scatter over the bowl and band, one instance each (occlusion culls per instance).
+func _props(n: int) -> void:
+	if n <= 0:
+		return
+	var size := float(args.get("size", "56000")) * 0.48
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(12, 24, 12)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.55, 0.42, 0.3)
+	mesh.material = mat
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for i in n:
+		var p := Vector3(rng.randf_range(-size, size), 0.0, rng.randf_range(-size, size))
+		p.y = gen.get_height(p) + 12.0
+		var m := MeshInstance3D.new()
+		m.mesh = mesh
+		m.position = p
+		add_child(m)
+
+
+func _hash_bytes(b: PackedByteArray) -> String:
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_MD5)
+	ctx.update(b)
+	return ctx.finish().hex_encode()

@@ -439,6 +439,22 @@ grey-brown silt 10YR 6/2.
   rock flat. A fresh pack fills a slab's joints and pits before it covers its knobs (snow smooths the ground it lands
   on, depressions first: Veitinger et al. 2014), so rock below about 23 degrees takes the bare patches' flattened
   normal by its share; faces keep the rule and their broken patches.
+- (29 Nov) Bare ground by its cause: the bare share sums a dry term and a cold one, and both drew the dry crust scan,
+  so a periglacial fell-field (valley layout, `--climate-shift=-14`) read as a cracked desert crust. Dry bare soil is a
+  crust of fines that dries and cracks (biological and physical soil crusts, Belnap 2003); cold bare soil is
+  frost-shattered regolith, angular clasts of the local rock in silty fines, sorted and churned by frost, with no
+  crust or desiccation cracks (fell-field and mountain regolith, Ballantyne 2018 "Periglacial Geomorphology"; French
+  2017). `WorldContracts::climate_bare_cold_fraction_at` (GLSL `wc_climate_bare_cold`) gives the cold part of the bare
+  ground, cold / (dry + cold); the bare patches split by it into the dry scan (`bare_soil` / `bare_alluvium`) and a new
+  `bare_cold` overlay (scan rocks_ground_09, 3 m, mask om2.w on soil and alluvium), and their colour moves to
+  `bare_cold_color` (0.47, 0.45, 0.42, grey like the scan's own mean). The CPU albedo follows. No cold scan loaded: the
+  cold patches keep the dry scan, only the colour moves.
+- (29 Nov) The cover between bare patches on cold ground: at 97% cold bare share the few cover islands left drew the
+  lowland sward's green (tm_soil_color), soft green blobs on a fell-field with the plants off. Cover there is no sward
+  but a low mat of mosses, lichens and cushion plants, dull grey-olive (CAVM subzones A to C, Walker et al. 2005), so
+  the cover colour moves to `tundra_cover_color` (0.33, 0.31, 0.22) by 1 - smoothstep(3, 11, July), the same July
+  curve as the cold bare share and the cover's stature; the CPU albedo follows. The cushion plants themselves are
+  vegetation's (they stand on these islands, not on the bare patches).
 
 ### Cured cover in summer-dry climates (24 Nov, the bare-soil scout read green)
 

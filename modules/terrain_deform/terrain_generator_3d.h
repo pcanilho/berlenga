@@ -203,6 +203,7 @@ private:
 	bool sand_sea_compound = true; // large dunes (draa) with ordinary dunes on their flanks
 	Ref<Image> sand_sea_mask; // optional: 0..1 (red) stretched over sand_sea_rect, where the sea's sand may lie
 	real_t nebkha_density = 1.0;
+	real_t solifluction_lobes = 1.0; // cold, wet soil slopes creep into tongues with stony fronts (0: none)
 	int oasis_count = 3; // springs per sand sea, on its lowest interdune floors
 	NodePath oasis_springs; // an OasisSprings3D whose pools the hollows are carved to // vegetated sand mounds on the sea's thin sand and margins (0: none)
 
@@ -579,6 +580,25 @@ private:
 	Vector2 neb_dir; // downwind
 	void _build_nebkhas();
 	float _nebkha_sample(real_t p_x, real_t p_z) const;
+	// Solifluction lobes (docs/ideas/ground-detail.md, "Stony cold slopes and solifluction lobes"): tongues of
+	// creeping soil on cold, wet slopes, each a tread thickening downslope to a steep front, bucketed for get_height.
+	struct Lobe {
+		Vector2 pos; // the front's middle
+		Vector2 fall; // downslope (unit)
+		float height = 0.0f; // m, the front's riser
+		float half = 0.0f; // m, half the width
+		float length = 0.0f; // m, the tread behind the front
+		float bulge = 0.0f; // m the front's middle runs ahead of its sides
+		float run = 0.0f; // m, the riser's run past the front
+	};
+	LocalVector<Lobe> lobes;
+	LocalVector<LocalVector<uint32_t>> lobe_buckets;
+	int lobe_bx = 0;
+	int lobe_bz = 0;
+	Vector2 lobe_origin;
+	void _build_lobes();
+	// x the lobes' added thickness (m), y the front (0..1: the riser, its crest and toe), z the tread (0..1).
+	Vector3 _lobe_sample(real_t p_x, real_t p_z) const;
 	real_t _sea_cubic(real_t p_gx, real_t p_gz) const;
 	// The cliff ledges' state at a point (get_ledge_lips): bed coordinate q (bed units), the bed's boundaries b0 <= q <
 	// b1, the mean spacing (m), the bed's hardness and the ledges' weight there (0..1), the gradient the ledges read.
@@ -958,6 +978,10 @@ public:
 	void set_nebkha_density(real_t p_value) { nebkha_density = MAX(p_value, real_t(0.0)); }
 	real_t get_nebkha_density() const { return nebkha_density; }
 	real_t get_nebkha_height(const Vector3 &p_global_position) const { return _nebkha_sample(p_global_position.x, p_global_position.z); }
+	void set_solifluction_lobes(real_t p_value) { solifluction_lobes = MAX(p_value, real_t(0.0)); }
+	real_t get_solifluction_lobes() const { return solifluction_lobes; }
+	Vector3 get_solifluction_at(const Vector3 &p_global_position) const { return _lobe_sample(p_global_position.x, p_global_position.z); }
+	int get_solifluction_lobe_count() const { return int(lobes.size()); }
 	PackedVector4Array get_nebkhas(const Rect2 &p_rect) const;
 	void set_oasis_count(int p_value) { oasis_count = CLAMP(p_value, 0, 64); }
 	int get_oasis_count() const { return oasis_count; }
