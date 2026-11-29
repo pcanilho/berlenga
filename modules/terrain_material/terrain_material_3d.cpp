@@ -3258,6 +3258,24 @@ void TerrainMaterial3D::_update_params() {
 		const float rm = snow_scan->get_roughness_texture().is_valid() ? snow_scan->get_roughness_mean() : 0.0f;
 		rs->global_shader_parameter_set("snow_grain_params", Vector4(1.0f / snow_scan->get_tile_size(), snow_scan->get_normal_strength(), rm, 1.0f));
 	}
+	// The mud scan for the plain-material ground patch and the path tracer (material.cpp ground_mud_detail()): its
+	// maps and (1 / tile, normal strength, roughness map mean or 0, 1). A material without one leaves them as they are.
+	const Ref<TerrainMaterialLayer> &mud_scan = overlays[OVERLAY_MUD];
+	if (mud_scan.is_valid() && mud_scan->get_albedo_texture().is_valid()) {
+		RenderingServer *rs = RenderingServer::get_singleton();
+		rs->global_shader_parameter_set("ground_mud_albedo", mud_scan->get_albedo_texture()->get_rid());
+		if (mud_scan->get_normal_texture().is_valid()) {
+			rs->global_shader_parameter_set("ground_mud_normal", mud_scan->get_normal_texture()->get_rid());
+		}
+		if (mud_scan->get_roughness_texture().is_valid()) {
+			rs->global_shader_parameter_set("ground_mud_roughness", mud_scan->get_roughness_texture()->get_rid());
+		}
+		if (mud_scan->get_height_texture().is_valid()) {
+			rs->global_shader_parameter_set("ground_mud_height", mud_scan->get_height_texture()->get_rid());
+		}
+		rs->global_shader_parameter_set("ground_mud_params", Vector4(1.0f / mud_scan->get_tile_size(), mud_scan->get_normal_texture().is_valid() ? mud_scan->get_normal_strength() : 0.0f,
+				mud_scan->get_roughness_texture().is_valid() ? mud_scan->get_roughness_mean() : 0.0f, 1.0f));
+	}
 	// Copies of this material (GroundSurface3D's near patch) follow its parameters through this signal.
 	emit_changed();
 }

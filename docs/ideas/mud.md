@@ -1578,6 +1578,25 @@ acrotelm under the mat is as open as a torn rut's walls, so mat cells whose surf
 their water down to it at the same rate. --test=peat: 40 l poured into a full rut rose 9 cm over the table and fell
 back to 3 cm, where before it stood at 4.
 
+#### Close-up detail (29 Nov, research page "Mud close-up detail: research")
+
+Six steps, in order: the mud scan on every mud surface; puddles fill the low spots first, with wet rings; wetness
+varies (wet floors, drying rims, the nonlinear darkening); the tyre's smear gloss and tread print; clods that match
+the ground (GroundClods3D, the ground-detail work); subsoil colour in deep ruts.
+
+**Step 1, the mud scan on the plain patch (29 Nov).** The terrain material's mud overlay scan (brown_mud_02 in the
+landscape scan set) showed only where the patch was drawn with a TerrainMaterial3D; the plain BaseMaterial3D patch,
+and the path tracer on it, drew the mud flat. A TerrainMaterial3D with a mud scan now publishes it as globals
+(ground_mud_albedo, _normal, _roughness, _height, ground_mud_params = 1 / tile, normal strength, roughness map mean),
+as the snow grain does, and the plain patch lays it where ground_deform_mud() says mud, with the usual layered-terrain height blend
+(thin mud fills the scan's hollows first). Detail only: the albedo and roughness over their own means (the top mip),
+so the mud's tint and wetness stay the patch's, and the normal is a planar tilt on xz. The relief and roughness fade
+where the surface is smooth, the colour staying: under standing water (ground_water_look()'s gloss), under the wet
+sheen, and where a tyre smeared the floor (the field's fresh sheen, 1 - A): a remoulded face has lost its lumps, so
+the scan's lumps show on the walls, the berms and the old mud, and the smear keeps its gloss (the first raster cut
+laid the full relief on the smears and they went matte). The path tracer reads the same maps through rt_params 100
+to 106 in the plain ground patch's block, at a level from the hit's footprint; the pair matches at 100% crop. --test bench: --view=ruts --ground=mud --scans=<scan set> (--scans-mud=0 for the A/B).
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with

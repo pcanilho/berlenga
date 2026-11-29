@@ -213,6 +213,7 @@ var dry_arg := false
 var dry_frames := 600
 var fails := 0
 var height: Node3D
+var mud_scan_material: TerrainMaterial3D # --scans on the plain patch: publishes the mud scan
 var surface: GroundSurface3D
 var walker: CharacterBody3D
 var walk_t := 0.0
@@ -607,6 +608,13 @@ func _setup(height_kind: String, ground_type: int, moisture: float, litter: floa
 	surface.ruts_time_scale = ruts_scale
 	if OS.get_cmdline_user_args().has("--meadow"):
 		_meadow(surface)
+	else:
+		# --scans=dir on the plain patch: a TerrainMaterial3D drawn nowhere, kept only so it publishes its mud scan
+		# (the ground_mud_* globals the plain patch and the path tracer read), as a level's terrain would.
+		for a in OS.get_cmdline_user_args():
+			if a.begins_with("--scans=") and not OS.get_cmdline_user_args().has("--scans-mud=0"):
+				mud_scan_material = TerrainMaterial3D.new()
+				print("mud scan: %d slots" % mud_scan_material.load_scan_set(a.substr(8), PackedStringArray(["mud"]), ""))
 	surface.ruts_path = "user://bench_ruts"
 	# Everything ships on; each check turns on what it is about (--defaults keeps the shipped settings).
 	if not OS.get_cmdline_user_args().has("--defaults"):

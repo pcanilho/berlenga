@@ -515,6 +515,35 @@ float snow_cut(vec2 p) {
 	return d.y - d.x;
 }
 
+// A point on a cut's wall moved onto the wall's mid line (where the field is halfway from its floor to its top,
+// looked for along the step's gradient within two steps s), or p itself off a wall: the normal read there is the
+// same all along a straight wall.
+vec2 snow_wall_mid(vec2 p, float s) {
+	vec2 g = vec2(snow_cut(p + vec2(s, 0.0)) - snow_cut(p - vec2(s, 0.0)), snow_cut(p + vec2(0.0, s)) - snow_cut(p - vec2(0.0, s)));
+	float gl = length(g);
+	if (gl < 0.1) {
+		return p;
+	}
+	vec2 dir = g / gl;
+	float fa = snow_cut(p - dir * 2.0 * s);
+	float fb = snow_cut(p + dir * 2.0 * s);
+	if (fb - fa < 0.1) {
+		return p;
+	}
+	float mid = 0.5 * (fa + fb);
+	float lo = -2.0 * s;
+	float hi = 2.0 * s;
+	for (int k = 0; k < 8; k++) {
+		float m = 0.5 * (lo + hi);
+		if (snow_cut(p + dir * m) < mid) {
+			lo = m;
+		} else {
+			hi = m;
+		}
+	}
+	return p + dir * 0.5 * (lo + hi);
+}
+
 void vertex() {
 	vec2 p = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
 	vec2 duv = (p - deform_rect.xy) / max(deform_rect.zw, vec2(1e-4));
@@ -632,6 +661,13 @@ void fragment() {
 		vec3 hw = snow_height_diff(p, ew, true);
 		vec3 nw = normalize(vec3(-hw.y, 2.0 * ew, -hw.z));
 		tri_wall = smoothstep(0.35, 0.6, 1.0 - nw.y);
+		// Read at the wall's mid line, not at the pixel: off the grid each triangle stands a little off the field's
+		// edge, so a pixel's span caught more or less of the step across the triangle and each one shaded from light
+		// to dark, a row of vertical panels along a sunlit wall.
+		if (tri_wall > 0.0) {
+			vec3 hm = snow_height_diff(snow_wall_mid(p, vertex_step), ew, true);
+			nw = normalize(vec3(-hm.y, 2.0 * ew, -hm.z));
+		}
 		nf = normalize(mix(nf, nw, tri_wall));
 		// The normal map is read about the geometry's normal and keeps only its hemisphere (z rebuilt from x and y): a
 		// wall triangle's vertex normals are the flat top's and floor's, so the wall's normal lay at the map's

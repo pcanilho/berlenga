@@ -130,7 +130,7 @@ public:
 	constexpr static uint32_t RT_MAX_RECURSION_DEPTH = 2;
 
 	// Size of the float params buffer, injected into the RT shaders as RT_PARAM_COUNT.
-	static constexpr int RT_PARAM_COUNT = 100;
+	static constexpr int RT_PARAM_COUNT = 108;
 	static_assert(RT_PARAM_COUNT % 4 == 0, "rt_params is a std140 vec4 array.");
 
 	// Pathtracing parameter indices for the params buffer.
@@ -286,6 +286,15 @@ public:
 	static constexpr int RT_PARAM_CLOUD_SKY_MAP = 97;
 	static constexpr int RT_PARAM_CLOUD_SKY_X = 98;
 	static constexpr int RT_PARAM_CLOUD_SKY_Z = 99;
+	// The mud scan for the plain-material ground patch (ground_mud_albedo, _normal, _roughness, _height: bindless
+	// indices, 0 none; ground_mud_params x, y: 1 / tile, normal strength). 106 and 107 free.
+	static constexpr int RT_PARAM_GROUND_MUD_ALBEDO = 100;
+	static constexpr int RT_PARAM_GROUND_MUD_NORMAL = 101;
+	static constexpr int RT_PARAM_GROUND_MUD_ROUGHNESS = 102;
+	static constexpr int RT_PARAM_GROUND_MUD_HEIGHT = 103;
+	static constexpr int RT_PARAM_GROUND_MUD_SCALE = 104;
+	static constexpr int RT_PARAM_GROUND_MUD_NORMAL_STRENGTH = 105;
+	static constexpr int RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN = 106;
 	// With no weather map, the rain RainFall3D falls (weather_rain_fallback.x, mm/h liquid): the rings' rain then.
 	static constexpr int RT_PARAM_RAIN_FALLBACK = 87;
 	// Footsteps and splashes in the ground's standing water (water_impacts, water_impact_info): the impacts' texture

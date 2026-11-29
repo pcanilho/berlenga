@@ -28,10 +28,22 @@
 				How many broken-off parts have fallen as Blast destructibles.
 			</description>
 		</method>
+		<method name="get_debris_pending" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many breaks are still having their pieces built on a worker thread. The ice hangs as it was until they fall.
+			</description>
+		</method>
 		<method name="get_debris_print_count" qualifiers="const">
 			<return type="int" />
 			<description>
 				How many pits falling pieces have pressed into the snow ([SnowSurface3D]) where they landed.
+			</description>
+		</method>
+		<method name="get_hit_checks" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many icicles have been tested against a contact body so far (only those in the runs a body is in).
 			</description>
 		</method>
 		<method name="get_ice_mass" qualifiers="const">
