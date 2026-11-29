@@ -98,6 +98,17 @@ class SnowIcicles3D : public Node3D {
 	bool breakable = true;
 	float supply_rate = -1.0f; // kg/(m h) of water reaching the edge, set by its owner (negative: from the snow cover)
 	AABB drawn_bounds; // local, the icicles as last built
+	// The hit test's index: the icicles in runs of HIT_RUN neighbours along the edge, each with its own box (local),
+	// so a body tests only the icicles of the runs it is in (the edge's whole box held every body near the roof).
+	struct HitRun {
+		int lo = 0;
+		int hi = -1;
+		AABB box;
+	};
+	LocalVector<HitRun> hit_runs;
+	bool hit_runs_dirty = true;
+	uint64_t hit_checks = 0; // icicles tested against a body, all told
+	void _build_hit_runs();
 	int snapped = 0;
 	int thaw_falls = 0;
 	int debris_spawned = 0;
@@ -112,8 +123,8 @@ class SnowIcicles3D : public Node3D {
 	int debris_prints = 0;
 	void _print_step(Debris &r_debris, float p_delta);
 	LocalVector<Debris> debris; // freed once its pieces have had their time
-	float _radius_at(const Icicle &p_ic, float p_z) const; // m, the clear ice's radius p_z below the root
-	float _mass_below(const Icicle &p_ic, float p_z) const; // kg of ice from p_z below the root to the tip
+	static float _radius_at(const Icicle &p_ic, float p_z); // m, the clear ice's radius p_z below the root
+	static float _mass_below(const Icicle &p_ic, float p_z); // kg of ice from p_z below the root to the tip
 	bool _snap(int p_index, float p_z_hit, float p_impulse, const Vector3 &p_velocity);
 	// Curtains (fused neighbours) bend, hang and break as one sheet.
 	static bool _curtain_span(const Icicle &p_a, const Icicle &p_b, float &r_from, float &r_to);
@@ -122,7 +133,33 @@ class SnowIcicles3D : public Node3D {
 	void _sheet(int p_index, int &r_lo, int &r_hi) const;
 	void _drop_sheet(int p_lo, int p_hi, float p_z, const Vector3 &p_velocity, const Vector3 &p_spin);
 	void _spawn_debris(const LocalVector<int> &p_members, float p_z, const Vector3 &p_velocity, const Vector3 &p_spin);
-	Ref<Resource> _debris_asset(const LocalVector<int> &p_members, float p_z, const Vector3 &p_origin) const;
+	// What broke off is built into its Blast asset on a worker thread (the cutting and Blast's authoring took the main
+	// thread long enough to hitch); the ice hangs drawn as it was till the asset is ready, a few ms, then falls.
+	struct DebrisJob {
+		Vector<Icicle> ice; // the run's members as they were (consecutive icicles)
+		LocalVector<int> members; // their indices
+		float z = 0.0f;
+		Vector3 origin; // the centre of mass, in the node's frame
+		Vector3 velocity;
+		Vector3 spin;
+		float mass = 0.0f;
+		int seed = 0;
+		int spawn = 0; // debris_spawned when it broke
+		bool hazy_core = true;
+		bool curtains = true;
+		Ref<Material> material;
+		Ref<Material> core_material;
+		Ref<Resource> asset;
+		uint64_t task = 0;
+		uint64_t usec = 0; // how long the build took (worker)
+	};
+	LocalVector<DebrisJob *> debris_jobs;
+	bool mesh_deferred = false; // a rebuild waits till the pending pieces fall
+	static Ref<Resource> _debris_asset(const DebrisJob &p_job);
+	static void _debris_job(DebrisJob *p_job);
+	void _debris_job_member(DebrisJob *p_job) { _debris_job(p_job); }
+	void _place_debris(DebrisJob *p_job);
+	void _finish_debris_jobs(bool p_wait, bool p_place);
 	void _hit_step();
 
 	void _place();
@@ -200,6 +237,8 @@ public:
 	int get_snapped_count() const { return snapped; }
 	int get_thaw_fall_count() const { return thaw_falls; }
 	int get_debris_count() const { return debris_spawned; }
+	int64_t get_hit_checks() const { return int64_t(hit_checks); }
+	int get_debris_pending() const { return int(debris_jobs.size()); } // breaks whose pieces are still being built
 	int get_debris_print_count() const { return debris_prints; } // pits pressed into snow by falling pieces
 	static float impact_pit_depth(float p_diameter, float p_speed, float p_snow_density); // m
 	float get_icicle_root_radius(int p_index) const;
