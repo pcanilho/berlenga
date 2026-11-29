@@ -202,6 +202,10 @@ uniform vec4 atmo_mie = vec4(3.996e-6, 4.440e-6, 1200.0, 0.8); // scattering, ex
 uniform vec3 atmo_ozone = vec3(0.650e-6, 1.881e-6, 0.085e-6);
 uniform float atmo_rayleigh_height = 8000.0;
 uniform vec3 atmo_ground_albedo = vec3(0.3);
+// The ground round the camera (WorldGround.albedo_at, snow included; WeatherMap3D sets it): its albedo, and in a how far
+// it holds (0: not known, the far albedo everywhere). The sky's lower hemisphere is what raster's ambient takes from
+// below, so a snowfield bounces its light onto walls and undersides as the path tracer's rays find it.
+uniform vec4 atmo_near_ground = vec4(0.3, 0.3, 0.3, 0.0);
 uniform float atmo_far_water : hint_range(0, 1) = 0.0; // how much of the ground past the scene is open water
 // The weather's aerosol haze (WeatherMap3D aerosol_haze), past the froxel fog that draws its nearer part: its
 // scattering and extinction at the ground (1/m), its scale height (m), and the distance along the eye's rays
@@ -503,7 +507,9 @@ vec4 atmo_scatter(float cam_h, vec3 rd, vec3 l0, vec3 e0, vec3 l1, vec3 e1, floa
 			vec2 c = atmo_cloud_transmittance(gp, l0, cam_xz, t_max / float(shadow_steps), t_max, foot);
 			lit = e0 * atmo_light_transmittance(atmo_radii.x + 1.0, g0) * ga0 * max(g0, 0.0) * mix(c.y, c.x, 0.8) + e1 * atmo_light_transmittance(atmo_radii.x + 1.0, g1) * exp(-atmo_aerosol_tau(atmo_radii.x + 1.0, g1)) * max(g1, 0.0);
 		}
-		lum += thr * mix(atmo_ground_albedo, vec3(0.02), atmo_far_water) / PI * lit;
+		float far_share = atmo_near_ground.a > 0.0 ? smoothstep(0.5 * atmo_near_ground.a, atmo_near_ground.a, t_max) : 1.0;
+		vec3 ground_albedo = mix(atmo_near_ground.rgb, atmo_ground_albedo, far_share);
+		lum += thr * mix(ground_albedo, vec3(0.02), atmo_far_water * far_share) / PI * lit;
 	}
 	transmittance_out = thr;
 	return vec4(lum, (thr.r + thr.g + thr.b) / 3.0);

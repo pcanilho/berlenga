@@ -16,6 +16,8 @@ extends Node3D
 #             windward wall running with streaks and its lee wall drier, or the same block dry
 #   godot --path docs/bench/links -- --curtains=out.png [--curtains-off] [--pt]   a downpour's haze across a row of dark
 #             blocks, in curtains carried by the wind, or even (rain_curtains off)
+#   godot --path docs/bench/links -- --near-ground=out.png [--near-off] [--pt]   a grey block on a snowfield, its shaded
+#             wall lit from below by the snow through the sky's lower hemisphere (WorldGround.albedo_at), or the fixed far albedo
 #   godot --path docs/bench/links -- --cutout=out.png [--cutout-off] [--pt]   a figure behind a wall and under a roof seen
 #             from a high camera, the camera cut-out opening a hole to it, or none
 #             after a clear night at -2 C (hoarfrost), or the same night with dew_and_frost off
@@ -253,6 +255,10 @@ func _ready() -> void:
 			await _valley_fog_view(a.substr(13), OS.get_cmdline_user_args().has("--fog-off"), OS.get_cmdline_user_args().has("--pt"))
 			get_tree().quit()
 			return
+		if a.begins_with("--near-ground="):
+			await _near_ground_view(a.substr(14), OS.get_cmdline_user_args().has("--near-off"), OS.get_cmdline_user_args().has("--pt"))
+			get_tree().quit()
+			return
 		if a.begins_with("--cutout="):
 			await _cutout_view(a.substr(9), OS.get_cmdline_user_args().has("--cutout-off"), OS.get_cmdline_user_args().has("--pt"))
 			get_tree().quit()
@@ -334,6 +340,7 @@ func _ready() -> void:
 	await _wall_rain_tests()
 	await _curtain_tests()
 	await _cutout_tests()
+	await _near_ground_tests()
 	await _shadow_budget_tests()
 	await _flicker_tests()
 	_relief_contract_tests()
@@ -3209,6 +3216,117 @@ func _blue_share(img: Image, cam: Camera3D, at: Vector3) -> float:
 				blue += 1
 			n += 1
 	return float(blue) / n
+
+
+# Snow under the whole scene, for the sky's near ground.
+class SnowGround extends WorldGround:
+	func _albedo_at(_p: Vector3) -> Color:
+		return Color(0.85, 0.87, 0.9, 1.0)
+
+
+# A grey block on a snowfield under WeatherSkyMaterial, the sun low behind it; the camera sees its shaded wall and the
+# sky above the horizon. With the ground's albedo (SnowGround) the sky's lower hemisphere is snow-bright.
+func _near_ground_scene(off: bool, pt: bool) -> Node3D:
+	WorldContracts.clear_overrides()
+	if not off:
+		WorldContracts.set_ground(SnowGround.new())
+	var root := Node3D.new()
+	add_child(root)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-20, 180, 0) # from the -z side: the block's +z wall is in shade
+	sun.shadow_enabled = true
+	root.add_child(sun)
+	var w := WeatherMap3D.new()
+	w.cloud_cover = 0.0
+	w.rain_rate = 0.0
+	root.add_child(w)
+	w.sun_light = w.get_path_to(sun)
+	w.snap_to_settings()
+	var env := WorldEnvironment.new()
+	env.environment = Environment.new()
+	var sky := Sky.new()
+	sky.sky_material = WeatherSkyMaterial.new()
+	env.environment.background_mode = Environment.BG_SKY
+	env.environment.sky = sky
+	env.environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.environment.tonemap_mode = Environment.TONE_MAPPER_AGX
+	root.add_child(env)
+	root.set_meta("env", env)
+	var snow := StandardMaterial3D.new()
+	snow.albedo_color = Color(0.85, 0.87, 0.9)
+	snow.roughness = 0.9
+	var ground := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(400, 400)
+	ground.mesh = pm
+	ground.material_override = snow
+	root.add_child(ground)
+	var grey := StandardMaterial3D.new()
+	grey.albedo_color = Color(0.4, 0.4, 0.4)
+	grey.roughness = 0.9
+	var block := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(6, 4, 2)
+	block.mesh = bm
+	block.material_override = grey
+	block.position = Vector3(0, 2, 0)
+	root.add_child(block)
+	var cam := Camera3D.new()
+	cam.position = Vector3(0, 1.7, 10)
+	cam.look_at(Vector3(0, 3.5, 0))
+	root.add_child(cam)
+	cam.current = true
+	root.set_meta("cam", cam)
+	return root
+
+
+func _near_ground_view(path: String, off: bool, pt: bool) -> void:
+	get_viewport().size = Vector2i(640, 360) if pt else Vector2i(1280, 720)
+	var root := _near_ground_scene(off, pt)
+	for i in 40:
+		await RenderingServer.frame_post_draw
+	if pt:
+		root.get_meta("env").environment.pathtracing_enabled = true
+		for i in 60:
+			await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	img.save_png(path)
+	var cam: Camera3D = root.get_meta("cam")
+	print("saved ", path, ": shaded wall %.3f, sky %.3f" % [_spot_luminance(img, cam, Vector3(0, 2.0, 1.0)), _spot_luminance(img, cam, Vector3(-120, 60.0, -100.0))])
+	WorldContracts.clear_overrides()
+
+
+func _spot_luminance(img: Image, cam: Camera3D, at: Vector3) -> float:
+	var c := cam.unproject_position(at)
+	var sx := float(img.get_width()) / float(get_viewport().get_visible_rect().size.x)
+	var sum := 0.0
+	var n := 0
+	for dy in range(-6, 7, 2):
+		for dx in range(-6, 7, 2):
+			sum += img.get_pixel(clampi(int(c.x * sx) + dx, 0, img.get_width() - 1), clampi(int(c.y * sx) + dy, 0, img.get_height() - 1)).get_luminance()
+			n += 1
+	return sum / n
+
+
+func _near_ground_tests() -> void:
+	if DisplayServer.get_name() == "headless":
+		_skip("sky near ground", "needs a rendering device")
+		return
+	var got := []
+	for off in [true, false]:
+		var root := _near_ground_scene(off, false)
+		for i in 40:
+			await RenderingServer.frame_post_draw
+		var img := get_viewport().get_texture().get_image()
+		var cam: Camera3D = root.get_meta("cam")
+		got.append([_spot_luminance(img, cam, Vector3(0, 2.0, 1.0)), _spot_luminance(img, cam, Vector3(-120, 60.0, -100.0))])
+		root.queue_free()
+		await get_tree().process_frame
+	WorldContracts.clear_overrides()
+	_check("sky near ground: snow round the camera (WorldGround.albedo_at) lights a shaded wall from below; the sky above the horizon is unchanged",
+			got[1][0] > got[0][0] * 1.1 and absf(got[1][1] - got[0][1]) < 0.01 + 0.02 * got[0][1],
+			"shaded wall %.3f with the fixed ground, %.3f with the snow; sky %.3f, %.3f" % [got[0][0], got[1][0], got[0][1], got[1][1]])
 
 
 func _cutout_tests() -> void:

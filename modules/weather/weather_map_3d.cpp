@@ -1671,6 +1671,7 @@ void WeatherMap3D::_notification(int p_what) {
 				_start_light_grid_bake();
 			}
 			_apply_light_grid();
+			_apply_near_ground(float(dt));
 			_apply_haze();
 			_update_shafts();
 			_update_contact(wdt);
@@ -4616,6 +4617,57 @@ void WeatherMap3D::_build_cloud_sky_map() {
 		cloud_sky_texture->update(image);
 	}
 	cloud_sky_ground_y = lb.ground_y;
+}
+
+void WeatherMap3D::_apply_near_ground(float p_dt) {
+	near_ground_timer += p_dt;
+	if (near_ground_timer < 1.0f || active != this) {
+		return;
+	}
+	const float waited = near_ground_timer;
+	near_ground_timer = 0.0f;
+	Ref<WeatherSkyMaterial> sky_material = WeatherSkyMaterial::find_for(this);
+	const WorldGround *wg = WorldContracts::ground();
+	if (sky_material.is_null() || !wg) {
+		return;
+	}
+	// The sky is drawn from the camera, not the map's follow target (a world anchor in some scenes).
+	Vector3 c = _follow_position();
+	if (is_inside_tree() && get_viewport()) {
+		if (const Camera3D *cam = get_viewport()->get_camera_3d()) {
+			c = cam->get_global_position();
+		}
+	}
+	// What a point near the ground sees below the horizon, weighted as a cosine lobe weights it: the near ground most,
+	// then rings at 10, 40 and 150 m. Only points whose colour some producer knows count.
+	float sr = 0.0f, sg = 0.0f, sb = 0.0f, sw = 0.0f;
+	auto take = [&](const Vector3 &p_p, float p_w) {
+		const Color a = wg->albedo_at(p_p);
+		if (a.a > 0.0f) {
+			const float w = p_w * MIN(a.a, 1.0f);
+			sr += a.r * w;
+			sg += a.g * w;
+			sb += a.b * w;
+			sw += w;
+		}
+	};
+	take(c, 2.0f);
+	const float radii[3] = { 10.0f, 40.0f, 150.0f };
+	const float weights[3] = { 1.0f, 0.6f, 0.3f };
+	for (int k = 0; k < 3; k++) {
+		for (int j = 0; j < 8; j++) {
+			const float a = float(Math::TAU) * (j + 0.5f * k) / 8.0f;
+			take(c + Vector3(Math::cos(a), 0.0f, Math::sin(a)) * radii[k], weights[k]);
+		}
+	}
+	if (sw <= 0.0f) {
+		return;
+	}
+	const Color now(sr / sw, sg / sw, sb / sw);
+	const float k = near_ground_valid ? 1.0f - Math::exp(-waited / 3.0f) : 1.0f;
+	near_ground_albedo = near_ground_albedo.lerp(now, k);
+	near_ground_valid = true;
+	sky_material->set_near_ground(near_ground_albedo, 3000.0f);
 }
 
 void WeatherMap3D::_apply_light_grid() {

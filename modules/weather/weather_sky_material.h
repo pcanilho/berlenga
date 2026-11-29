@@ -115,6 +115,9 @@ public:
 	// Lightning glowing in the clouds: up to four flashes, each a world position and its energy now.
 	void set_lightning(const Vector4 *p_flashes, int p_count, const Color &p_color);
 
+	// The ground's albedo round the camera, out to p_radius m (0: unknown), for the sky's lower hemisphere.
+	void set_near_ground(const Color &p_albedo, float p_radius);
+
 	// The sky material and environment a node's camera (or its world) draws with.
 	static Ref<WeatherSkyMaterial> find_for(Node *p_node);
 	static Ref<Environment> find_environment(Node *p_node);

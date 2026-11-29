@@ -1,0 +1,1 @@
+- WeatherSkyMaterial: the sky's ground below the horizon within 3 km takes the ground's albedo round the camera (WorldGround.albedo_at, snow included; WeatherMap3D sets it once a second, eased over 3 s), so raster's ambient from below brightens over snow as the path tracer's does. Clouds and the sky above the horizon are unchanged. `set_near_ground(albedo, radius)`.

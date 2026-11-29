@@ -2332,6 +2332,10 @@ void WeatherSkyMaterial::set_lightning(const Vector4 *p_flashes, int p_count, co
 	rs->material_set_param(m, "lightning_color", Vector3(p_color.r, p_color.g, p_color.b));
 }
 
+void WeatherSkyMaterial::set_near_ground(const Color &p_albedo, float p_radius) {
+	RenderingServer::get_singleton()->material_set_param(get_rid(), "atmo_near_ground", Vector4(p_albedo.r, p_albedo.g, p_albedo.b, MAX(p_radius, 0.0f)));
+}
+
 Ref<WeatherSkyMaterial> WeatherSkyMaterial::find_for(Node *p_node) {
 	if (!p_node || !p_node->is_inside_tree()) {
 		return Ref<WeatherSkyMaterial>();
