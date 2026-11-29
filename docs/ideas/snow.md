@@ -2445,6 +2445,40 @@ eave grows from it with the air there, and a slab sliding off the roof sweeps th
 Settings: SnowIcicles3D.breakable (on), supply_rate (its owner's water, kg/(m h); negative reads the cover),
 SnowBodies3D.eave_icicles (on). Bench: snow --test=icicles; --view=icicles --hero --ice-break [--low].
 
-Engine note: under Godot Physics a Blast piece's mass sits at the asset's origin (shape origins), so every piece rocks
-about that one point; under PhysX each piece's mass is its own. The debris frame is put at the broken part's centre of
-mass so at least the unbroken fall is right on both.
+The debris frame sits at the broken part's centre of mass. Under Godot Physics the Blast pieces used to take their mass at the
+asset's origin and came to rest on end; the destructible now puts each piece's at its own centroid (98e8ef08), and the
+pieces lie flat on both engines.
+
+### Icicle curtains that fall as one sheet, and blunt broken ends (round 11, 29 Nov 2026)
+
+Technique: a fused curtain is one beam. Neighbours grown together share their ice (the web between them), so a blow
+on one bends the whole run: the bending stress uses the sum of the members' r^3 at the cut (section modulus adds for
+parallel members joined along their length), and a sheet three wide stands a snowball that would snap any one of them.
+When it does go, the cut runs across the whole curtain at that height and the part below falls as one Blast asset: each
+member's lengths bonded end to end as before, plus the webs, with lateral bonds across them (area = web thickness times
+overlap). In a thaw a curtain's weight is held by all its roots together, so curtains hang on longer than lone icicles
+and then come down whole, as eave curtains do.
+
+Ice breaks flat (brittle fracture across the section), so what stays has a blunt end as wide as the ice was there, not
+a point. Each icicle keeps the length it lost (broken); its profile runs on as if the lost part were there, ends in a
+flat cap, and in the cold new ice grows a fresh tip from the stub (growth eats the lost length first).
+
+Bench: snow --test=icicles (curtain stands a snowball, hard blow drops it as one body; stubs blunt, regrow a tip);
+--view=icicles --hero --ice-break [--stubs].
+
+### Fallen ice marks the snow (round 11, 29 Nov 2026)
+
+Technique: low-speed impact craters in a loose granular bed. Uehara et al. (2003, PRL 90 194301) dropped balls into
+sand and glass beads and found the crater depth d = 0.14 / mu (rho_ball / rho_bed)^(1/2) D^(2/3) H^(1/3), with D the
+ball's diameter, H the total drop and mu the bed's tan of repose; snow is a cohesive granular bed and we take mu = 1
+(45 degrees, our pick). An 8 cm length of 1 cm icicle (a 3.6 cm ball of ice) from 2 m digs about 6 cm into new snow at
+100 kg/m3 and 3 cm into old snow at 400.
+
+Each Blast piece is followed every physics step; when it reaches the snow faster than 1 m/s (it crosses the snow's top
+in a step, or loses most of its fall at the snow), SnowSurface3D.press() sinks a round pit 1.3 times the piece's ball
+diameter across to that depth (the field's own rims and compaction follow). A piece that shatters on landing passes
+its speed to the new pieces, so a shattered icicle leaves a row of pits. Nothing lands on a roof or ledge above the
+snow leaves one.
+
+Getters: SnowIcicles3D.get_debris_print_count(), impact_pit_depth(diameter, speed, snow_density). Bench: snow
+--test=icicles; --view=icicles --hero --ice-break --low.

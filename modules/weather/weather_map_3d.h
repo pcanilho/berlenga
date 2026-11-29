@@ -429,6 +429,12 @@ private:
 	void _finish_light_grid_bake(bool p_discard);
 	void _build_light_grid_texture();
 	void _apply_light_grid();
+	// The ground's albedo round the camera (WorldGround.albedo_at) into the sky's lower hemisphere, once a second,
+	// eased over 3 s.
+	void _apply_near_ground(float p_dt);
+	float near_ground_timer = 1.0f;
+	Color near_ground_albedo;
+	bool near_ground_valid = false;
 
 	// Wind near the ground: canopy and obstacle shelter on a fine square, and gust patches.
 	WeatherShelter shelter;

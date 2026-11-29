@@ -192,16 +192,97 @@ Ref<Image> bake_multiscatter(const Params &p) {
 	return Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, data);
 }
 
+Ref<Image> bake_sky_irradiance(const Params &p, const Ref<Image> &p_multiscatter) {
+	const int n = SKY_IRRADIANCE_N;
+	const int n_theta = 16;
+	const int n_phi = 16;
+	const int steps = 20;
+	const int ms_n = p_multiscatter.is_valid() ? p_multiscatter->get_width() : 0;
+	// The multiscatter table read as the shader reads it (atmo_multiscatter: texel centres, bilinear).
+	auto psi_ms = [&](double p_r, double p_mu_s) -> Vector3 {
+		if (ms_n < 2) {
+			return Vector3();
+		}
+		const double u = CLAMP(p_mu_s * 0.5 + 0.5, 0.0, 1.0) * (ms_n - 1);
+		const double v = CLAMP((p_r - p.bottom_radius) / (p.top_radius - p.bottom_radius), 0.0, 1.0) * (ms_n - 1);
+		const int x0 = MIN(int(u), ms_n - 2);
+		const int y0 = MIN(int(v), ms_n - 2);
+		const float fx = float(u - x0);
+		const float fy = float(v - y0);
+		const Color c00 = p_multiscatter->get_pixel(x0, y0);
+		const Color c10 = p_multiscatter->get_pixel(x0 + 1, y0);
+		const Color c01 = p_multiscatter->get_pixel(x0, y0 + 1);
+		const Color c11 = p_multiscatter->get_pixel(x0 + 1, y0 + 1);
+		const Color c = c00.lerp(c10, fx).lerp(c01.lerp(c11, fx), fy);
+		return Vector3(c.r, c.g, c.b);
+	};
+	const double g = p.mie_g;
+	const double k_mie = 3.0 / (8.0 * Math::PI) * (1.0 - g * g) / (2.0 + g * g);
+	const double r = p.bottom_radius + 1.0;
+	Vector<uint8_t> data;
+	data.resize(n * 4 * sizeof(float));
+	float *w = (float *)data.ptrw();
+	for (int x = 0; x < n; x++) {
+		const double mu_s = double(x) / (n - 1) * 2.0 - 1.0;
+		const Vector3 sun(Math::sqrt(MAX(1.0 - mu_s * mu_s, 0.0)), mu_s, 0.0);
+		Vector3 e;
+		for (int i = 0; i < n_theta; i++) {
+			// Equal steps in cos theta over the upper hemisphere: each direction holds 2 pi / (n_theta n_phi) sr.
+			const double cos_t = (i + 0.5) / n_theta;
+			const double sin_t = Math::sqrt(MAX(1.0 - cos_t * cos_t, 0.0));
+			for (int j = 0; j < n_phi; j++) {
+				const double phi = Math::TAU * (j + 0.5) / n_phi;
+				const Vector3 dir(sin_t * Math::cos(phi), cos_t, sin_t * Math::sin(phi));
+				const double c = dir.dot(sun);
+				const double ph_r = 3.0 / (16.0 * Math::PI) * (1.0 + c * c);
+				const double ph_m = k_mie * (1.0 + c * c) / Math::pow(MAX(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5);
+				const double t_max = MAX(ray_sphere(r, cos_t, p.top_radius, true), 0.0);
+				const double dt = t_max / steps;
+				Vector3 throughput(1, 1, 1);
+				Vector3 lum;
+				for (int k = 0; k < steps; k++) {
+					const double t = (k + 0.5) * dt;
+					const Vector3 pos = Vector3(0, r, 0) + dir * t;
+					const double pr = pos.length();
+					const Media m = media_at(p, pr - p.bottom_radius);
+					const double sun_mu = pos.dot(sun) / pr;
+					const Vector3 t_sun = transmittance(p, pr, sun_mu);
+					const Vector3 step_t = vexp(m.extinction * dt);
+					const Vector3 single = t_sun * (m.rayleigh * ph_r + Vector3(m.mie, m.mie, m.mie) * ph_m);
+					const Vector3 s = single + psi_ms(pr, sun_mu) * m.scattering;
+					for (int ch = 0; ch < 3; ch++) {
+						const double ext = MAX(m.extinction[ch], 1e-12);
+						lum[ch] += throughput[ch] * s[ch] * (1.0 - step_t[ch]) / ext;
+					}
+					throughput = throughput * step_t;
+				}
+				e += lum * (cos_t * Math::TAU / double(n_theta * n_phi));
+			}
+		}
+		float *o = w + x * 4;
+		o[0] = float(e.x);
+		o[1] = float(e.y);
+		o[2] = float(e.z);
+		o[3] = 1.0f;
+	}
+	return Image::create_from_data(n, 1, false, Image::FORMAT_RGBAF, data);
+}
+
 const char *GLSL = R"(
 // Hillaire 2020 atmosphere (modules/weather/atmosphere.cpp), lengths in m.
 uniform sampler2D atmo_transmittance : filter_linear, repeat_disable;
 uniform sampler2D atmo_multiscatter_lut : filter_linear, repeat_disable;
+uniform sampler2D atmo_sky_irradiance_lut : filter_linear, repeat_disable; // the sky's light on level ground, per unit sun illuminance
 uniform vec2 atmo_radii = vec2(6360e3, 6460e3);
 uniform vec3 atmo_rayleigh = vec3(5.802e-6, 13.558e-6, 33.1e-6);
 uniform vec4 atmo_mie = vec4(3.996e-6, 4.440e-6, 1200.0, 0.8); // scattering, extinction, scale height, g
 uniform vec3 atmo_ozone = vec3(0.650e-6, 1.881e-6, 0.085e-6);
 uniform float atmo_rayleigh_height = 8000.0;
 uniform vec3 atmo_ground_albedo = vec3(0.3);
+// The ground round the camera (WorldGround.albedo_at, snow included; WeatherMap3D sets it): its albedo, and in a how far
+// it holds (0: not known, the far albedo everywhere). The sky's lower hemisphere is what raster's ambient takes from
+// below, so a snowfield bounces its light onto walls and undersides as the path tracer's rays find it.
+uniform vec4 atmo_near_ground = vec4(0.3, 0.3, 0.3, 0.0);
 uniform float atmo_far_water : hint_range(0, 1) = 0.0; // how much of the ground past the scene is open water
 // The weather's aerosol haze (WeatherMap3D aerosol_haze), past the froxel fog that draws its nearer part: its
 // scattering and extinction at the ground (1/m), its scale height (m), and the distance along the eye's rays
@@ -261,6 +342,12 @@ vec3 atmo_multiscatter(float r, float mu_s) {
 	uv = clamp(uv, vec2(0.0), vec2(1.0));
 	uv = (uv * 31.0 + 0.5) / 32.0;
 	return textureLod(atmo_multiscatter_lut, uv, 0.0).rgb;
+}
+
+// The sky's irradiance on level ground with the sun at cosine mu_s, per unit sun illuminance (bake_sky_irradiance).
+vec3 atmo_sky_irradiance(float mu_s) {
+	float u = clamp(mu_s * 0.5 + 0.5, 0.0, 1.0);
+	return textureLod(atmo_sky_irradiance_lut, vec2((u * 63.0 + 0.5) / 64.0, 0.5), 0.0).rgb;
 }
 
 // The aerosol's optical depth from radius r toward cosine mu: its column above, by the air mass of an
@@ -496,14 +583,21 @@ vec4 atmo_scatter(float cam_h, vec3 rd, vec3 l0, vec3 e0, vec3 l1, vec3 e1, floa
 		vec3 lit = e0 * atmo_light_transmittance(atmo_radii.x + 1.0, g0) * max(g0, 0.0) + e1 * atmo_light_transmittance(atmo_radii.x + 1.0, g1) * max(g1, 0.0);
 		vec3 ga0 = atmo_sun_aerosol(atmo_radii.x + 1.0, g0);
 		lit = e0 * atmo_light_transmittance(atmo_radii.x + 1.0, g0) * ga0 * max(g0, 0.0) + e1 * atmo_light_transmittance(atmo_radii.x + 1.0, g1) * exp(-atmo_aerosol_tau(atmo_radii.x + 1.0, g1)) * max(g1, 0.0);
+		// And by the sky over it (Bruneton and Neyret 2008's ground irradiance): the blue of the shade on snow, and most of
+		// the light on ground the sun leaves; through the haze and smoke as the scattered sunlight is.
+		vec3 sky_lit = e0 * atmo_sky_irradiance(g0) * atmo_sun_aerosol_diffuse(atmo_radii.x + 1.0, g0) + e1 * atmo_sky_irradiance(g1) * exp(-0.28 * atmo_aerosol_tau(atmo_radii.x + 1.0, g1));
 		if (shadow_steps > 0 && t_max < 200000.0 && g0 > 0.0) {
 			// Under the clouds' shadow too: the sun through them, the sky's light through them diffusely.
 			// One pixel's footprint on the ground there: t times its angle over the sine the ray meets the ground at.
 			float foot = t_max * pixel_angle / max(-dot(rd, up), 0.01);
 			vec2 c = atmo_cloud_transmittance(gp, l0, cam_xz, t_max / float(shadow_steps), t_max, foot);
 			lit = e0 * atmo_light_transmittance(atmo_radii.x + 1.0, g0) * ga0 * max(g0, 0.0) * mix(c.y, c.x, 0.8) + e1 * atmo_light_transmittance(atmo_radii.x + 1.0, g1) * exp(-atmo_aerosol_tau(atmo_radii.x + 1.0, g1)) * max(g1, 0.0);
+			sky_lit *= c.y;
 		}
-		lum += thr * mix(atmo_ground_albedo, vec3(0.02), atmo_far_water) / PI * lit;
+		lit += sky_lit;
+		float far_share = atmo_near_ground.a > 0.0 ? smoothstep(0.5 * atmo_near_ground.a, atmo_near_ground.a, t_max) : 1.0;
+		vec3 ground_albedo = mix(atmo_near_ground.rgb, atmo_ground_albedo, far_share);
+		lum += thr * mix(ground_albedo, vec3(0.02), atmo_far_water * far_share) / PI * lit;
 	}
 	transmittance_out = thr;
 	return vec4(lum, (thr.r + thr.g + thr.b) / 3.0);

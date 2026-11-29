@@ -62,12 +62,17 @@ struct Params {
 constexpr int TRANSMITTANCE_W = 256;
 constexpr int TRANSMITTANCE_H = 64;
 constexpr int MULTISCATTER_N = 32;
+constexpr int SKY_IRRADIANCE_N = 64;
 
 // Transmittance from radius r (m, from the planet's centre) along a ray at cosine mu from the zenith
 // to the top of the atmosphere; 0 where the ray meets the ground.
 Vector3 transmittance(const Params &p_params, double p_r, double p_mu);
 Ref<Image> bake_transmittance(const Params &p_params);
 Ref<Image> bake_multiscatter(const Params &p_params);
+// The sky's irradiance on level ground (Bruneton and Neyret 2008's irradiance table, at the ground only), per unit sun
+// illuminance, by the sun's cosine: single scattering with its phases plus the multiscatter table's every higher order
+// (p_multiscatter, from bake_multiscatter), gathered over the hemisphere by the cosine. SKY_IRRADIANCE_N x 1.
+Ref<Image> bake_sky_irradiance(const Params &p_params, const Ref<Image> &p_multiscatter);
 
 // The GLSL that reads the tables (uniforms and functions, for a sky shader's global scope).
 extern const char *GLSL;

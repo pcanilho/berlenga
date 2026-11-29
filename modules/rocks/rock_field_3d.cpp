@@ -4087,8 +4087,31 @@ Vector2 RockField3D::contract_frost_sorted_at(const Vector3 &p_position) const {
 	if (!gen) {
 		return Vector2();
 	}
+	// Within a placer's batch (WorldFrostSortedBatch) the climate and the blocks' fall lines are read once: the same
+	// values per point (a cover tile asks at each candidate plant), each fall line some four generator heights.
+	struct Batch {
+		uint64_t id = 0;
+		const RockField3D *field = nullptr;
+		const TerrainGenerator3D *gen = nullptr;
+		FrostClimate fc;
+		RFFrostFalls falls;
+	};
+	static thread_local Batch batch;
 	FrostClimate fc;
-	_frost_climate_with(gen, Rect2(p_position.x, p_position.z, 0, 0), fc, false);
+	RFFrostFalls *fall_lines = nullptr;
+	if (const uint64_t id = WorldFrostSortedBatch::current) {
+		if (batch.id != id || batch.field != this || batch.gen != gen) {
+			batch.id = id;
+			batch.field = this;
+			batch.gen = gen;
+			batch.falls.fall.clear();
+			_frost_climate_with(gen, Rect2(p_position.x, p_position.z, 0, 0), batch.fc, false); // (no cell test: the point is not used)
+		}
+		fc = batch.fc;
+		fall_lines = &batch.falls;
+	} else {
+		_frost_climate_with(gen, Rect2(p_position.x, p_position.z, 0, 0), fc, false);
+	}
 	if (!fc.on || fc.wet <= 0.0f) {
 		return Vector2();
 	}
@@ -4098,7 +4121,7 @@ Vector2 RockField3D::contract_frost_sorted_at(const Vector3 &p_position) const {
 		return Vector2();
 	}
 	const float slope = Math::rad_to_deg(Math::acos(CLAMP(float(n.y), -1.0f, 1.0f)));
-	return Vector2(g, rf_frost_share(gen, float(p_position.x), float(p_position.z), slope));
+	return Vector2(g, rf_frost_share(gen, float(p_position.x), float(p_position.z), slope, fall_lines));
 }
 
 // Main thread: the relief over the rect, for the tiles (none is cut over relief: _rest seats each grain on it, a tile's
