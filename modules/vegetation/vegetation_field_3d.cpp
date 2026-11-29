@@ -1689,6 +1689,28 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 	if (ps.sp.is_null()) {
 		return;
 	}
+	{
+		// Flower drifts (flower_drifts): a showy meadow flower with no drift of its own takes its preset's; the species
+		// remembers it was given one (meta drift_auto), so switching flower_drifts off takes it back.
+		PlantSpecies *sp = const_cast<PlantSpecies *>(ps.sp.ptr());
+		const bool autod = sp->has_meta(SNAME("drift_auto"));
+		if (flower_drifts && sp->get_drift_scale() <= 0.0f && sp->get_coupe_rotation() <= 0 && sp->get_patch_ring() <= 0.0f && !sp->is_patch_invert()) {
+			int preset = int(sp->get_meta(SNAME("plant_preset"), -1));
+			const TypedArray<Mesh> pm = sp->get_meshes();
+			if (preset < 0 && !pm.is_empty()) {
+				const Ref<Mesh> m0 = pm[0];
+				preset = m0.is_valid() ? int(m0->get_meta(SNAME("preset"), -1)) : -1;
+			}
+			const float d = preset >= 0 ? PlantGenerator::get_flower_drift(preset) : 0.0f;
+			if (d > 0.0f) {
+				sp->set_drift_scale(d);
+				sp->set_meta(SNAME("drift_auto"), true);
+			}
+		} else if (!flower_drifts && autod) {
+			sp->set_drift_scale(0.0f);
+			sp->remove_meta(SNAME("drift_auto"));
+		}
+	}
 	ps.range = _species_range(ps.sp, pixel);
 	if (streaming && far_shell && !ps.sp->get_meshes().is_empty()) {
 		ps.far_albedo = _mesh_albedo(ps.sp->get_meshes()[0]);
@@ -1704,7 +1726,7 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 	for (int i = 0; i < near.size(); i++) {
 		ps.near_meshes.push_back(near[i]);
 	}
-	ps.pattern = _get_pattern(ps.sp->get_spacing(), s); // A copy: the cache may grow.
+	ps.pattern = _get_pattern(ps.sp->get_spacing() / Math::sqrt(ps.sp->get_drift_gain()), s); // A copy: the cache may grow. Drifts: closer, where they grow.
 	ps.footprint = ps.sp->get_footprint();
 	r_setup.max_footprint = MAX(r_setup.max_footprint, ps.footprint);
 	const float canopy_r = ps.sp->get_canopy_radius();
@@ -2698,7 +2720,7 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 					// Patches (clonal stands), except that a rock's foot is a patch of its own
 					// for species that gather there: the patch weight is lifted towards 1 there.
 					float rock_boost = 1.0f;
-					if (suit > 0.0f && sp->get_patch_scale() > 0.0f) {
+					if (suit > 0.0f && sp->has_patches()) {
 						float pw = sp->get_patch_weight(p3);
 						if (pw < 1.0f && sp->get_rock_foot() > 0.0f && !rocks.is_empty()) {
 							const float reach = 4.0f * PlantSpecies::ROCK_FOOT_REACH;
@@ -7761,6 +7783,8 @@ void VegetationField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_rock_field"), &VegetationField3D::get_rock_field);
 	ClassDB::bind_method(D_METHOD("set_rock_obstacle_min", "size"), &VegetationField3D::set_rock_obstacle_min);
 	ClassDB::bind_method(D_METHOD("set_climate_bare", "enabled"), &VegetationField3D::set_climate_bare);
+	ClassDB::bind_method(D_METHOD("set_flower_drifts", "enabled"), &VegetationField3D::set_flower_drifts);
+	ClassDB::bind_method(D_METHOD("is_flower_drifts"), &VegetationField3D::is_flower_drifts);
 	ClassDB::bind_method(D_METHOD("is_climate_bare"), &VegetationField3D::is_climate_bare);
 	ClassDB::bind_method(D_METHOD("get_rock_obstacle_min"), &VegetationField3D::get_rock_obstacle_min);
 	ClassDB::bind_method(D_METHOD("set_rock_footprint_max", "radius"), &VegetationField3D::set_rock_footprint_max);
@@ -7906,6 +7930,7 @@ void VegetationField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "rock_field", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "RockField3D"), "set_rock_field", "get_rock_field");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "rock_obstacle_min", PROPERTY_HINT_RANGE, "0,4,0.05,suffix:m"), "set_rock_obstacle_min", "get_rock_obstacle_min");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "climate_bare"), "set_climate_bare", "is_climate_bare");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "flower_drifts"), "set_flower_drifts", "is_flower_drifts");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "rock_footprint_max", PROPERTY_HINT_RANGE, "0,128,0.5,suffix:m"), "set_rock_footprint_max", "get_rock_footprint_max");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "paths", PROPERTY_HINT_ARRAY_TYPE, "Dictionary"), "set_paths", "get_paths");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_VECTOR4_ARRAY, "stone_tops"), "set_stone_tops", "get_stone_tops");

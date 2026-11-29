@@ -161,6 +161,8 @@ private:
 	// Drylands (WorldContracts::bare_patch): no cover plants on the climate's bare soil patches, which the terrain
 	// material and GrassField3D draw from the same pattern. Read when a tile is placed.
 	bool climate_bare = true;
+	// Meadow flowers that set no drift_scale take PlantGenerator.get_flower_drift's (drifts within drifts).
+	bool flower_drifts = true;
 	float rock_obstacle_min = 0.25f; // The smallest stone (its size) the plants keep out of.
 	float rock_footprint_max = 32.0f; // The widest stone footprint expected: tiles fetch rocks this far past their reach.
 	VegetationRockCache rock_cache;
@@ -811,6 +813,8 @@ public:
 	void set_rock_obstacle_min(float p_size);
 	float get_rock_obstacle_min() const { return rock_obstacle_min; }
 	void set_climate_bare(bool p_on) { climate_bare = p_on; }
+	void set_flower_drifts(bool p_on) { flower_drifts = p_on; }
+	bool is_flower_drifts() const { return flower_drifts; }
 	bool is_climate_bare() const { return climate_bare; }
 	void set_rock_footprint_max(float p_radius);
 	float get_rock_footprint_max() const { return rock_footprint_max; }

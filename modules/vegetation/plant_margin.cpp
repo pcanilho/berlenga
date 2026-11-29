@@ -492,6 +492,15 @@ TypedArray<Resource> PlantGenerator::make_margin(MarginStand p_stand, int p_vari
 					{ P::PRESET_NETTLE, 0.35f, 0.08f, 0.45f, 0.8f, 1.2f, 5.0f, 0.3f, 40.0f, 0.2f, Vector2(1.4f, 2.8f), 0.6f },
 					{ P::PRESET_KNAPWEED, 0.5f, 0.05f, 0.3f, 0.8f, 1.2f, 4.0f, 0.4f, 35.0f, 0.3f, Vector2(0.5f, 3.0f), 0.6f } });
 			break;
+		case MARGIN_POPPY_FIELD:
+			// A poppy field: corn poppy's seed bank (viable for decades) germinates wherever the soil is turned, and
+			// without herbicide a cereal or a first-year fallow turns red right across, densest in drifts (soil and
+			// the seed bank's old patches), with cornflowers and mayweed among them (Wilson and King 2003, Arable
+			// plants; Kay 1994 for poppies' persistence). Over the whole field, thinning only at the very edge.
+			set = LocalVector<MarginSpec>({ { P::PRESET_CORN_POPPY, 0.2f, 0.05f, 0.85f, 0.8f, 1.25f, 6.0f, 0.55f, 45.0f, 0.3f, Vector2(-100000.0f, 0.6f), 1.0f },
+					{ P::PRESET_CORNFLOWER, 0.4f, 0.04f, 0.4f, 0.8f, 1.2f, 8.0f, 0.35f, 35.0f, 0.3f, Vector2(-100000.0f, 0.6f), 1.0f },
+					{ P::PRESET_MAYWEED, 0.4f, 0.08f, 0.45f, 0.8f, 1.2f, 6.0f, 0.4f, 30.0f, 0.5f, Vector2(-100000.0f, 1.0f), 1.0f } });
+			break;
 		case MARGIN_MAX:
 			break;
 	}

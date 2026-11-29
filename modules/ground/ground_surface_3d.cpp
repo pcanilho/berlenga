@@ -1977,6 +1977,35 @@ void GroundSurface3D::_peat_water_update(double p_delta) {
 		add_water(q, 0.6f * WEAR_CELL, v, v > 0.0f ? 2.0f : 0.0f);
 		peat_water_seeped += v;
 	}
+	// Water over the unbroken mat: the acrotelm under it is as open as a torn rut's walls, so water standing above
+	// the table (rain, a spill, a rut brimming over onto the mat) soaks down and drains away to it the same way. Only
+	// above the table: a bog holds open water only in hollows below it.
+	const int n = ground_n;
+	if (n < 2 || (int)cells.size() != n * n) {
+		return;
+	}
+	for (int i = 0; i < n * n; i++) {
+		const Cell &c = cells[i];
+		if (c.bog <= 0.05f || !c.deformable) {
+			continue;
+		}
+		const Vector3 q((ground_origin.x + i % n) * ground_spacing, 0.0f, (ground_origin.y + i / n) * ground_spacing);
+		if (!r.has_point(Vector2(q.x, q.z)) || _mat_torn_at(q) > 0.5f) {
+			continue; // torn: the loop above
+		}
+		const float water = get_standing_water_at(q);
+		if (water < 1e-4f) {
+			continue;
+		}
+		// The mat's own surface, not a rut's wall or floor beside it (the water there is the rut's, the loop above).
+		const float level = _ground_at(q.x, q.z) - 0.05f;
+		if (get_surface_height_at(q) < level + 0.04f) {
+			continue;
+		}
+		const float v = -water * k_drain * c.bog * ground_spacing * ground_spacing;
+		add_water(q, 0.4f * ground_spacing, v, 0.0f);
+		peat_water_seeped += v;
+	}
 }
 
 void GroundSurface3D::_seal_add(const Vector3 &p_position, float p_radius, float p_amount) {

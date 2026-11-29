@@ -283,7 +283,7 @@ float PlantSpecies::get_suitability(const TerrainDataMap3D *p_map, const Vector3
 			w *= rule_weight(RULE_SEASON_TEMPERATURE, season_temperature(jan, jul));
 		}
 	}
-	if (p_patches && patch_scale > 0.0f && w > 0.0f) {
+	if (p_patches && has_patches() && w > 0.0f) {
 		w *= get_patch_weight(p_pos);
 	}
 	return w;
@@ -426,7 +426,34 @@ float PlantSpecies::get_patch_depth(const Vector3 &p_pos, Vector2 *r_out) const 
 	return gl > 1e-6f ? inside / gl : (inside > 0.0f ? 1e6f : -1e6f);
 }
 
+// The drift layer alone: 0 between drifts, 1 inside, soft over a few metres at the edge.
+float PlantSpecies::get_drift_weight(const Vector3 &p_pos) const {
+	if (drift_scale <= 0.0f) {
+		return 1.0f;
+	}
+	const float x = p_pos.x / drift_scale;
+	const float z = p_pos.z / drift_scale;
+	const int seed = patch_seed + 7919;
+	const float n = 0.7f * patch_value_noise(x, z, seed) + 0.3f * patch_value_noise(x * 2.3f - 11.7f, z * 2.3f + 3.9f, seed + 1);
+	const float threshold = 0.5f + 0.42f * (0.5f - drift_cover) * 2.0f;
+	return Math::smoothstep(threshold - 0.08f, threshold + 0.08f, n);
+}
+
 float PlantSpecies::get_patch_weight(const Vector3 &p_pos) const {
+	if (drift_scale > 0.0f && coupe_rotation <= 0 && patch_ring <= 0.0f && !patch_invert) {
+		// Multilevel: the drift sets how much of the ground the fine clumps take and how dense the plants are there.
+		const float d = get_drift_weight(p_pos);
+		const float level = Math::lerp(drift_floor, 1.0f, d);
+		if (patch_scale <= 0.0f) {
+			return level;
+		}
+		const float cover = Math::lerp(patch_cover * 0.5f, MIN(0.5f + patch_cover, 0.95f), d);
+		const float x = p_pos.x / patch_scale;
+		const float z = p_pos.z / patch_scale;
+		const float n = 0.7f * patch_value_noise(x, z, patch_seed) + 0.3f * patch_value_noise(x * 2.7f + 17.3f, z * 2.7f - 5.1f, patch_seed + 1);
+		const float threshold = 0.5f + 0.42f * (0.5f - cover) * 2.0f;
+		return level * Math::smoothstep(threshold - 0.12f, threshold + 0.12f, n);
+	}
 	if (patch_scale <= 0.0f) {
 		return 1.0f;
 	}
@@ -527,6 +554,13 @@ void PlantSpecies::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_mask_invert", "invert"), &PlantSpecies::set_mask_invert);
 	ClassDB::bind_method(D_METHOD("is_mask_invert"), &PlantSpecies::is_mask_invert);
 	ClassDB::bind_method(D_METHOD("set_patch_invert", "invert"), &PlantSpecies::set_patch_invert);
+	ClassDB::bind_method(D_METHOD("set_drift_scale", "scale"), &PlantSpecies::set_drift_scale);
+	ClassDB::bind_method(D_METHOD("get_drift_scale"), &PlantSpecies::get_drift_scale);
+	ClassDB::bind_method(D_METHOD("set_drift_cover", "cover"), &PlantSpecies::set_drift_cover);
+	ClassDB::bind_method(D_METHOD("get_drift_cover"), &PlantSpecies::get_drift_cover);
+	ClassDB::bind_method(D_METHOD("set_drift_floor", "floor"), &PlantSpecies::set_drift_floor);
+	ClassDB::bind_method(D_METHOD("get_drift_floor"), &PlantSpecies::get_drift_floor);
+	ClassDB::bind_method(D_METHOD("get_drift_weight", "position"), &PlantSpecies::get_drift_weight);
 	ClassDB::bind_method(D_METHOD("is_patch_invert"), &PlantSpecies::is_patch_invert);
 	ClassDB::bind_method(D_METHOD("set_patch_ring", "width"), &PlantSpecies::set_patch_ring);
 	ClassDB::bind_method(D_METHOD("set_coupe_rotation", "years"), &PlantSpecies::set_coupe_rotation);
@@ -613,6 +647,9 @@ void PlantSpecies::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "patch_cover", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_patch_cover", "get_patch_cover");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "patch_seed"), "set_patch_seed", "get_patch_seed");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "patch_invert"), "set_patch_invert", "is_patch_invert");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "drift_scale", PROPERTY_HINT_RANGE, "0,500,0.5,suffix:m"), "set_drift_scale", "get_drift_scale");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "drift_cover", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_drift_cover", "get_drift_cover");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "drift_floor", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_drift_floor", "get_drift_floor");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "patch_ring", PROPERTY_HINT_RANGE, "0,5,0.05,suffix:m"), "set_patch_ring", "get_patch_ring");
 	ADD_GROUP("Coupes", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "coupe_rotation", PROPERTY_HINT_RANGE, "0,40,1,suffix:years"), "set_coupe_rotation", "get_coupe_rotation");

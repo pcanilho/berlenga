@@ -105,6 +105,9 @@ func _ready() -> void:
 		elif a == "--test=grazing":
 			test = true
 			only_graze = true
+		elif a == "--test=drifts":
+			test = true
+			only_drifts = true
 		elif a == "--test=deer":
 			test = true
 			only_deer = true
@@ -343,6 +346,12 @@ func _physics_process(_d: float) -> void:
 		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
 		get_tree().quit(1 if fails > 0 else 0)
 		return
+	if test and only_drifts:
+		await _flower_drift_check()
+		_carpet_check()
+		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
+		get_tree().quit(1 if fails > 0 else 0)
+		return
 	if test and only_graze:
 		await _grazing_stream_check()
 		await _grazing_order_check()
@@ -382,6 +391,8 @@ func _physics_process(_d: float) -> void:
 		await _hay_bale_check()
 		await _grazing_stream_check()
 		await _grazing_order_check()
+		await _flower_drift_check()
+		_carpet_check()
 		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
 	if out.is_empty():
 		get_tree().quit(1 if fails > 0 else 0)
@@ -1931,7 +1942,7 @@ func _trails_check() -> void:
 # Anthills and molehills (PlantGenerator.make_mounds): every species tells the grass its radius, ant hills keep their
 # east crest, molehills slump with age, wood ant nests stand in the wood near its edge only.
 # Leaf drifts (docs/ideas/vegetation.md, "Leaf drifts"): the wind gathers fallen leaves in hollows and at the feet of
-# obstacles, deepest downwind, and sweeps crests; broadleaf floors end with leaf banks placed by that drift.
+# obstacles, deepest downwind, and sweeps crests; broadleaf floors hold leaf banks placed by that drift.
 func _drift_check() -> void:
 	var f := VegetationField3D.new()
 	f.populate_on_ready = false
@@ -1977,11 +1988,14 @@ func _drift_check() -> void:
 			d_hollow > d_crest + 0.1 and lee > away + 0.5 and lee > windward and windward > away, "hollow %.2f (%.2f m) crest %.2f (%.2f m); stone lee %.2f windward %.2f away %.2f" % [d_hollow, hi / 0.6, d_crest, lo / 0.6, lee, windward, away])
 	var floor_set := PlantGenerator.make_floor(PlantGenerator.FLOOR_BEECH, 1, false)
 	var last: PlantSpecies = floor_set[floor_set.size() - 1]
+	for fs in floor_set: # The bank, wherever the floor lists it (the spring carpets come after it).
+		if int((fs as PlantSpecies).get_meta("plant_preset", -1)) == PlantGenerator.PRESET_LEAF_BANK:
+			last = fs
 	var bank_ok: bool = last.get_meta("plant_preset", -1) == PlantGenerator.PRESET_LEAF_BANK and last.get_rule_range(PlantSpecies.RULE_LITTER_DRIFT).x >= 1.3 and last.rule_weight(PlantSpecies.RULE_LITTER_DRIFT, 1.0) == 0.0
 	var bh: float = (last.meshes[0] as Mesh).get_aabb().end.y if bank_ok else 0.0
 	# Only where broadleaf crowns dropped litter (needle crowns add none to get_litter_at).
 	var on_litter: bool = bank_ok and last.rule_weight(PlantSpecies.RULE_LITTER, 0.2) == 0.0
-	_check("leaf drift: broadleaf floors end with leaf banks 8 to 25 cm high where the drift passes 1.35, only on broadleaf litter", bank_ok and on_litter and bh > 0.08 and bh < 0.25, [bank_ok, on_litter, bh])
+	_check("leaf drift: broadleaf floors hold leaf banks 8 to 25 cm high where the drift passes 1.35, only on broadleaf litter", bank_ok and on_litter and bh > 0.08 and bh < 0.25, [bank_ok, on_litter, bh])
 
 # Grazing roughs and dung (docs/ideas/vegetation.md, "Grazing roughs and dung"): the sets' make-up, and deer pellets
 # only on the heavily browsed lawn.
@@ -2094,6 +2108,7 @@ var only_sod := false # --test=sod: the sod lip checks alone
 var only_rocks := false # --test=rocks: the rock_field check alone
 var only_bare := false # --test=bare: the climate_bare check alone
 var only_graze := false # --test=grazing: the streamed pasture check alone
+var only_drifts := false # --test=drifts: the flower drift check alone
 var only_deer := false # --test=deer: the deer bed check alone
 var grass_walk := 0.0 # --grass-walk[=M]: main-thread cost of a GrassField3D (defaults) walked M metres a frame
 
@@ -2320,6 +2335,72 @@ func _grazing_order_check() -> void:
 		await get_tree().process_frame
 	st.clear_browse()
 	_check("grazing: listed before a dense herb layer the pats lie on the sward (about one per 10 m2), listed after it the herbs crowd them out", pats[1] >= 60 and pats[0] < pats[1] / 2, pats)
+
+# Flower drifts (VegetationField3D.flower_drifts, PlantGenerator.get_flower_drift): ox-eye daisies gather into drifts
+# tens of metres across, about as many in all, so whole 10 m squares turn white while others hold a few.
+func _flower_drift_check() -> void:
+	var stats := []
+	for on in [false, true]:
+		var daisy := PlantSpecies.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.04
+		sm.height = 0.08
+		var m := _mesh(sm, 0.3, Color(1, 1, 1))
+		m.set_meta("preset", PlantGenerator.PRESET_OX_EYE_DAISY)
+		daisy.meshes = [m]
+		daisy.spacing = 0.5
+		daisy.density = 0.8
+		daisy.patch_scale = 5.0
+		daisy.patch_cover = 0.4
+		daisy.set_rule_range(PlantSpecies.RULE_WATER_DISTANCE, Vector2(3, 1000000))
+		var b := Biome.new()
+		b.species = [daisy]
+		var f := VegetationField3D.new()
+		f.far_volume = false
+		f.populate_on_ready = false
+		f.bark_detail = false
+		f.flower_drifts = on
+		f.biome = b
+		add_child(f)
+		f.data_map = f.get_path_to(dm)
+		f.populate()
+		var cells := {}
+		var total := 0
+		for p in f.get_placements(0):
+			var k := Vector2i(floori(p.x / 10.0), floori(p.z / 10.0))
+			cells[k] = int(cells.get(k, 0)) + 1
+			total += 1
+		var vals: Array = cells.values()
+		vals.sort()
+		var top: int = vals[int(vals.size() * 0.9)] if not vals.is_empty() else 0
+		var low: int = vals[int(vals.size() * 0.1)] if not vals.is_empty() else 0
+		stats.append([total, low, top, snappedf(daisy.drift_scale, 1.0)])
+		f.queue_free()
+		await get_tree().process_frame
+	# On: the 10 m squares range far wider (the densest tenth over 6 times the sparsest), the count within 40 %.
+	var ok: bool = stats[1][3] > 0.0 and absf(float(stats[1][0]) / float(stats[0][0]) - 1.0) < 0.4 and float(stats[1][2]) > 6.0 * maxf(float(stats[1][1]), 1.0) and float(stats[1][2]) / maxf(float(stats[1][1]), 1.0) > 2.0 * float(stats[0][2]) / maxf(float(stats[0][1]), 1.0)
+	_check("flower drifts: ox-eye daisies in drifts tens of metres across (10 m squares from sparse to white), about as many in all", ok, stats)
+
+# Flower carpets: bluebells and ramsons in the oak wood's floor in spring (flowering, the right heights), gone by
+# high summer; a poppy field set that keeps to the whole field, not only its edge.
+func _carpet_check() -> void:
+	var spring := {"forcing": 300.0, "day_of_year": 125}
+	var summer := {"forcing": 1300.0, "day_of_year": 200}
+	var found := {}
+	for sp in PlantGenerator.make_floor(PlantGenerator.FLOOR_OAK_MIXED, 1, false, 15.0, spring):
+		var pr := int(sp.get_meta("plant_preset", -1))
+		if pr in [PlantGenerator.PRESET_BLUEBELL, PlantGenerator.PRESET_WILD_GARLIC]:
+			var m: Mesh = sp.meshes[0]
+			found[pr] = [snappedf(m.get_aabb().size.y, 0.01), snappedf(sp.density, 0.01), m.get_surface_count(), PlantGenerator.get_flower_drift(pr)]
+	var gone := 0.0
+	for sp in PlantGenerator.make_floor(PlantGenerator.FLOOR_OAK_MIXED, 1, false, 15.0, summer):
+		if int(sp.get_meta("plant_preset", -1)) in [PlantGenerator.PRESET_BLUEBELL, PlantGenerator.PRESET_WILD_GARLIC]:
+			gone += sp.density
+	var bb: Array = found.get(PlantGenerator.PRESET_BLUEBELL, [0, 0, 0, 0])
+	var wg: Array = found.get(PlantGenerator.PRESET_WILD_GARLIC, [0, 0, 0, 0])
+	var poppy := PlantGenerator.make_margin(PlantGenerator.MARGIN_POPPY_FIELD, 1, false)
+	var inside: float = (poppy[0] as PlantSpecies).rule_weight(PlantSpecies.RULE_FIELD_EDGE, -40.0)
+	_check("flower carpets: bluebells (20 to 50 cm, in flower) and ramsons (10 to 45 cm) in the oak floor in spring, drifting, gone by July; poppies right across a poppy field", bb[0] >= 0.15 and bb[0] <= 0.55 and bb[1] > 0.5 and bb[2] >= 3 and wg[0] >= 0.08 and wg[0] <= 0.5 and wg[1] > 0.5 and wg[2] >= 3 and bb[3] > 0.0 and wg[3] > 0.0 and gone == 0.0 and inside > 0.99, [found, gone, inside])
 
 func _climate_bare_check() -> void:
 	var counts := {}

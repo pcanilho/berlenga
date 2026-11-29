@@ -1572,6 +1572,12 @@ as dry as the weather makes the soil; the mud under it is still wet mud. mud_cru
 under a car's wheel; the car crossed, the truck broke through and sank 23 cm; a day of rain took the crust off.
 Not kept with the ruts yet (lattice state only, like the frost).
 
+**Peat water on the mat (29 Nov fix).** Water standing on the unbroken mat over the table (a rut brimming over, a
+spill, rain) never drained: only torn cells exchanged with the table, and bog infiltration is cut to a thousandth. The
+acrotelm under the mat is as open as a torn rut's walls, so mat cells whose surface stands over the table now drain
+their water down to it at the same rate. --test=peat: 40 l poured into a full rut rose 9 cm over the table and fell
+back to 3 cm, where before it stood at 4.
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with

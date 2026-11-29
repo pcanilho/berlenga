@@ -275,6 +275,7 @@ private:
 	real_t layer_radius[LAYER_MAX] = { 600.0, 60.0, 300.0, 120.0, 100.0, 500.0, 900.0, 900.0, 900.0, 20.0, 10.0, 5.0 };
 	// Ground detail (docs/ideas/ground-detail.md): opt-in, an experiment.
 	bool far_thinning = true; // scatter layers thin out over the outer half of their radius (_update_thinning)
+	bool lod_clusters = true; // a cell's big shape groups split into clusters with their own LODs (_coarse_pack)
 	bool rt_instanced_cells = false; // cell stone groups path traced as instances of their shape, not a merged BLAS
 	bool far_widen = true; // thinning's survivors grow (to 1.6x) to keep the stone cover of the records dropped
 	// Far tier (docs/ideas/rocks.md, "Far rocks"): past a layer's radius its big stones and the landmarks are drawn on
@@ -1002,6 +1003,7 @@ public:
 	void set_layer_density(int p_layer, real_t p_density);
 	real_t get_layer_density(int p_layer) const;
 	void set_far_thinning(bool p_enabled) { far_thinning = p_enabled; }
+	void set_lod_clusters(bool p_enabled);
 	void set_ledge_slabs(bool p_enabled);
 	bool is_ledge_slabs() const { return ledge_slabs; }
 	void set_rt_instanced_cells(bool p_enabled);
@@ -1019,6 +1021,7 @@ public:
 	int get_far_stone_count() const;
 	void build_far(); // places the far tier now (stills: streaming off)
 	bool is_far_thinning() const { return far_thinning; }
+	bool is_lod_clusters() const { return lod_clusters; }
 	void set_layer_radius(int p_layer, real_t p_radius);
 	real_t get_layer_radius(int p_layer) const;
 	void set_min_size(real_t p_size);
