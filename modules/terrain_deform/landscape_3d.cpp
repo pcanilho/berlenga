@@ -29,9 +29,6 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-
-
-
 #include "landscape_3d.h"
 
 #include "terrain_generator_3d.h"
@@ -214,11 +211,17 @@ const LocalVector<int> &Landscape3D::_indices(int p_level, int p_mask) {
 // diagonals never cross a block's sides, so the edges shared with neighbours, and the cliff refinement's splits of
 // them, are unchanged.
 void Landscape3D::_crease_indices(int p_cx, int p_cz, int p_level, int p_mask, LocalVector<int> &r) const {
+	_crease_indices_at(p_cx * chunk_quads, p_cz * chunk_quads, 1 << p_level, p_level, p_mask, r);
+}
+
+// The same over any square of the grid from (p_gx, p_gz), p_step points apart, with a level's chunk_quads >> p_level
+// quads a side (a quadtree tile uses its coarsest chunk level's layout at its own step).
+void Landscape3D::_crease_indices_at(int p_gx, int p_gz, int p_step, int p_level, int p_mask, LocalVector<int> &r) const {
 	const int n = chunk_quads >> p_level;
-	const int s = 1 << p_level;
+	const int s = p_step;
 	const int row = n + 1;
 	const int nb = n / 2;
-	const int gx = p_cx * chunk_quads, gz = p_cz * chunk_quads;
+	const int gx = p_gx, gz = p_gz;
 	r.clear();
 	r.reserve(n * n * 6);
 	auto hv = [&](int x, int z) { return _h(gx + x * s, gz + z * s); };
@@ -338,6 +341,471 @@ void Landscape3D::_measure_task(uint32_t p_index, void *p_userdata) {
 
 // Mesh cache keys: the chunk's height generation, chunk index, level (3 bits), edge mask (9 bits: 4 coarser sides,
 // cliff relief on, 4 sides whose neighbour has none).
+/* Quadtree (docs/ideas/steep-ranges.md, "Large-world fix 1"; chunked LOD, Ulrich 2002) */
+
+void Landscape3D::_bump_chunk_gen(int p_chunk) {
+	chunks[p_chunk].gen++;
+	const int cx = p_chunk % cw, cz = p_chunk / cw;
+	for (int d = 1; d <= tree_depth; d++) {
+		tiles[d][(cz >> d) * tile_w[d] + (cx >> d)].gen++;
+	}
+}
+
+Vector3 Landscape3D::_tile_corner(int p_depth, int p_index) const {
+	const real_t size = real_t(chunk_quads << p_depth) * spacing;
+	return Vector3(origin.x + (p_index % tile_w[p_depth]) * size, 0.0, origin.y + (p_index / tile_w[p_depth]) * size);
+}
+
+// The tile's own gap: its level's fan triangles against the reference grid's points under them (every 2^ref_level
+// points: the streamed coarse grid, exact before any chunk is read in full). With the reference level's own error
+// on top (cerr), that bounds the gap to every point (the triangle inequality through the reference surface).
+void Landscape3D::_measure_tile(int p_depth, int p_index) {
+	Tile &t = tiles[p_depth][p_index];
+	if (!t.inside) {
+		return;
+	}
+	const int tl = levels - 1; // the index layout: a coarsest chunk's
+	const int s = 1 << (tl + p_depth); // grid points between the tile's vertices
+	const int r = 1 << ref_level;
+	const int row = (chunk_quads >> tl) + 1;
+	const int gx = (p_index % tile_w[p_depth]) * (chunk_quads << p_depth);
+	const int gz = (p_index / tile_w[p_depth]) * (chunk_quads << p_depth);
+	const LocalVector<int> &idx = indices[tl][0];
+	float err = 0.0f;
+	for (uint32_t k = 0; k + 2 < idx.size(); k += 3) {
+		int px[3], pz[3];
+		float ph[3];
+		for (int v = 0; v < 3; v++) {
+			px[v] = (idx[k + v] % row) * s;
+			pz[v] = (idx[k + v] / row) * s;
+			ph[v] = _h(gx + px[v], gz + pz[v]);
+		}
+		const float den = float(int64_t(pz[1] - pz[2]) * (px[0] - px[2]) + int64_t(px[2] - px[1]) * (pz[0] - pz[2]));
+		if (den == 0.0f) {
+			continue;
+		}
+		const int bx0 = MIN(px[0], MIN(px[1], px[2])), bx1 = MAX(px[0], MAX(px[1], px[2]));
+		const int bz0 = MIN(pz[0], MIN(pz[1], pz[2])), bz1 = MAX(pz[0], MAX(pz[1], pz[2]));
+		for (int z = bz0; z <= bz1; z += r) {
+			for (int x = bx0; x <= bx1; x += r) {
+				const float wa = float(int64_t(pz[1] - pz[2]) * (x - px[2]) + int64_t(px[2] - px[1]) * (z - pz[2])) / den;
+				const float wb = float(int64_t(pz[2] - pz[0]) * (x - px[2]) + int64_t(px[0] - px[2]) * (z - pz[2])) / den;
+				const float wc = 1.0f - wa - wb;
+				if (wa < -1e-5f || wb < -1e-5f || wc < -1e-5f) {
+					continue;
+				}
+				err = MAX(err, Math::abs(wa * ph[0] + wb * ph[1] + wc * ph[2] - _h(gx + x, gz + z)));
+			}
+		}
+	}
+	t.geo = err;
+}
+
+void Landscape3D::_tile_measure_task(uint32_t p_index, void *p_userdata) {
+	const int d = int(reinterpret_cast<intptr_t>(p_userdata));
+	_measure_tile(d, int(p_index));
+}
+
+// Tile depths over the chunk grid, each tile's height range, chunk errors and own gap. Errors only ever grow up the
+// tree (a tile is no better than any tile inside it), so a tile is never drawn where a smaller one would split.
+void Landscape3D::_build_tiles() {
+	for (int d = 0; d <= MAX_TREE_DEPTH; d++) {
+		tiles[d].clear();
+		tile_w[d] = tile_h[d] = 0;
+	}
+	tree_depth = 0;
+	ref_level = MIN(COARSE, levels - 1);
+	if (!lod_tree || levels < 2 || chunks.is_empty()) {
+		return;
+	}
+	while (tree_depth < MAX_TREE_DEPTH && (((cw - 1) >> tree_depth) > 0 || ((ch - 1) >> tree_depth) > 0)) {
+		tree_depth++;
+	}
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	for (int d = 1; d <= tree_depth; d++) {
+		tile_w[d] = ((cw - 1) >> d) + 1;
+		tile_h[d] = ((ch - 1) >> d) + 1;
+		tiles[d].resize(tile_w[d] * tile_h[d]);
+		for (int tz = 0; tz < tile_h[d]; tz++) {
+			for (int tx = 0; tx < tile_w[d]; tx++) {
+				Tile &t = tiles[d][tz * tile_w[d] + tx];
+				t = Tile();
+				t.inside = ((tx + 1) << d) <= cw && ((tz + 1) << d) <= ch;
+			}
+		}
+		WorkerThreadPool::GroupID g = pool->add_template_group_task(this, &Landscape3D::_tile_measure_task, reinterpret_cast<void *>(intptr_t(d)), int(tiles[d].size()), -1, true, SNAME("Landscape3D tiles"));
+		pool->wait_for_group_task_completion(g);
+	}
+	for (int d = 1; d <= tree_depth; d++) {
+		for (int tz = 0; tz < tile_h[d]; tz++) {
+			for (int tx = 0; tx < tile_w[d]; tx++) {
+				Tile &t = tiles[d][tz * tile_w[d] + tx];
+				t.min_h = 1e30f;
+				t.max_h = -1e30f;
+				t.cerr = 0.0f;
+				t.cmax = 0.0f;
+				for (int k = 0; k < 4; k++) {
+					const int cx = 2 * tx + (k & 1), cz = 2 * tz + (k >> 1);
+					if (d == 1) {
+						if (cx < cw && cz < ch) {
+							const Chunk &c = chunks[cz * cw + cx];
+							t.min_h = MIN(t.min_h, c.min_h);
+							t.max_h = MAX(t.max_h, c.max_h);
+							t.cerr = MAX(t.cerr, c.error[ref_level]);
+							t.cmax = MAX(t.cmax, c.error[levels - 1]);
+						}
+					} else if (cx < tile_w[d - 1] && cz < tile_h[d - 1]) {
+						const Tile &c = tiles[d - 1][cz * tile_w[d - 1] + cx];
+						t.min_h = MIN(t.min_h, c.min_h);
+						t.max_h = MAX(t.max_h, c.max_h);
+						t.cerr = MAX(t.cerr, c.cerr);
+						t.cmax = MAX(t.cmax, c.cmax);
+						t.geo = MAX(t.geo, c.geo);
+					}
+				}
+			}
+		}
+	}
+}
+
+// A chunk read in full: its height range and reference error up the tree.
+void Landscape3D::_refresh_tile_stats(int p_chunk) {
+	int cx = p_chunk % cw, cz = p_chunk / cw;
+	for (int d = 1; d <= tree_depth; d++) {
+		cx >>= 1;
+		cz >>= 1;
+		Tile &t = tiles[d][cz * tile_w[d] + cx];
+		t.min_h = 1e30f;
+		t.max_h = -1e30f;
+		t.cerr = 0.0f;
+		t.cmax = 0.0f;
+		for (int k = 0; k < 4; k++) {
+			const int x = 2 * cx + (k & 1), z = 2 * cz + (k >> 1);
+			if (d == 1) {
+				if (x < cw && z < ch) {
+					const Chunk &c = chunks[z * cw + x];
+					t.min_h = MIN(t.min_h, c.min_h);
+					t.max_h = MAX(t.max_h, c.max_h);
+					t.cerr = MAX(t.cerr, c.error[ref_level]);
+					t.cmax = MAX(t.cmax, c.error[levels - 1]);
+				}
+			} else if (x < tile_w[d - 1] && z < tile_h[d - 1]) {
+				const Tile &c = tiles[d - 1][z * tile_w[d - 1] + x];
+				t.min_h = MIN(t.min_h, c.min_h);
+				t.max_h = MAX(t.max_h, c.max_h);
+				t.cerr = MAX(t.cerr, c.cerr);
+				t.cmax = MAX(t.cmax, c.cmax);
+			}
+		}
+	}
+}
+
+uint64_t Landscape3D::_tile_key(int p_depth, int p_index, int p_mask) const {
+	return (uint64_t(1) << 63) | (uint64_t(tiles[p_depth][p_index].gen & 0x7FFFFFFF) << 32) | (uint64_t(p_depth) << 28) | (uint64_t(p_index & 0xFFFFFF) << 4) | uint64_t(p_mask & 15);
+}
+
+// Top-down from the roots: a tile is drawn whole when every chunk under it would be at its coarsest level anyway
+// and the tile's error at its nearest point projects under lod_error (0.7 of it to start drawing one: the chunks'
+// hysteresis); else its four children are tried. Then drawn tiles split until every drawn piece is within one
+// level of its neighbours (a restricted quadtree), so each tile side meets one coarser tile, one of its own size or
+// two finer pieces, and the finer side drops its odd edge vertices as chunk edges do. p_ext: in, each chunk's own
+// level; out, the level of the piece drawing it.
+void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k, LocalVector<int> &r_ext) {
+	const int n = int(chunks.size());
+	covered.resize(n);
+	for (int i = 0; i < n; i++) {
+		covered[i] = UINT32_MAX;
+	}
+	target_tiles.clear();
+	target_tile_masks.clear();
+	if (tree_depth == 0) {
+		return;
+	}
+	// Which tiles could merge: all their chunks at the coarsest level and without holes.
+	LocalVector<uint8_t> ok[MAX_TREE_DEPTH + 1];
+	for (int d = 1; d <= tree_depth; d++) {
+		ok[d].resize(tiles[d].size());
+		for (int ti = 0; ti < int(tiles[d].size()); ti++) {
+			const int tx = ti % tile_w[d], tz = ti / tile_w[d];
+			uint8_t all = tiles[d][ti].inside ? 1 : 0;
+			for (int k = 0; k < 4 && all; k++) {
+				const int x = 2 * tx + (k & 1), z = 2 * tz + (k >> 1);
+				if (d == 1) {
+					const int ci = z * cw + x;
+					all = (r_ext[ci] == levels - 1 && !chunk_holes.has(ci)) ? 1 : 0;
+				} else {
+					all = ok[d - 1][z * tile_w[d - 1] + x];
+				}
+			}
+			ok[d][ti] = all;
+		}
+	}
+	const real_t chunk_size = chunk_quads * spacing;
+	LocalVector<uint32_t> stack;
+	for (int ti = 0; ti < int(tiles[tree_depth].size()); ti++) {
+		stack.push_back((uint32_t(tree_depth) << 24) | uint32_t(ti));
+	}
+	LocalVector<uint32_t> drawn;
+	while (!stack.is_empty()) {
+		const uint32_t id = stack[stack.size() - 1];
+		stack.resize(stack.size() - 1);
+		const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
+		const int tx = ti % tile_w[d], tz = ti / tile_w[d];
+		bool draw = false;
+		if (ok[d][ti]) {
+			const Tile &t = tiles[d][ti];
+			const real_t size = chunk_size * real_t(1 << d);
+			const Vector3 lo(origin.x + tx * size, t.min_h, origin.y + tz * size);
+			const Vector3 hi(lo.x + size, t.max_h, lo.z + size);
+			const real_t dist = (p_eye.clamp(lo, hi) - p_eye).length();
+			const real_t scale = p_ortho ? p_k : p_k / MAX(dist, real_t(0.001));
+			const real_t px = (t.geo + t.cerr) * scale;
+			draw = px <= (tile_draws.has(id) ? lod_error : lod_error * 0.7);
+		}
+		if (draw) {
+			drawn.push_back(id);
+			continue;
+		}
+		if (d == 1) {
+			continue; // its chunks draw themselves
+		}
+		for (int k = 0; k < 4; k++) {
+			const int x = 2 * tx + (k & 1), z = 2 * tz + (k >> 1);
+			if (x < tile_w[d - 1] && z < tile_h[d - 1]) {
+				stack.push_back((uint32_t(d - 1) << 24) | uint32_t(z * tile_w[d - 1] + x));
+			}
+		}
+	}
+	auto cover = [&](uint32_t p_id, uint32_t p_by, int p_level) {
+		const int d = int(p_id >> 24), ti = int(p_id & 0xFFFFFF);
+		const int x0 = (ti % tile_w[d]) << d, z0 = (ti / tile_w[d]) << d;
+		for (int z = z0; z < z0 + (1 << d); z++) {
+			for (int x = x0; x < x0 + (1 << d); x++) {
+				covered[z * cw + x] = p_by;
+				r_ext[z * cw + x] = p_level;
+			}
+		}
+	};
+	for (uint32_t id : drawn) {
+		cover(id, id, levels - 1 + int(id >> 24));
+	}
+	// Restrict: a drawn tile next to a piece more than one level finer splits (its children are drawn: tiles one
+	// level finer, or at depth 1 its chunks at their own level, the coarsest).
+	LocalVector<uint8_t> gone;
+	gone.resize(drawn.size());
+	memset(gone.ptr(), 0, gone.size());
+	bool changed = true;
+	while (changed) {
+		changed = false;
+		for (uint32_t k = 0; k < drawn.size(); k++) {
+			if (gone[k]) {
+				continue;
+			}
+			const uint32_t id = drawn[k];
+			const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
+			const int e = levels - 1 + d;
+			const int x0 = (ti % tile_w[d]) << d, z0 = (ti / tile_w[d]) << d, w = 1 << d;
+			bool split = false;
+			for (int j = 0; j < w && !split; j++) {
+				const int nb[4] = { z0 > 0 ? (z0 - 1) * cw + x0 + j : -1, x0 + w < cw ? (z0 + j) * cw + x0 + w : -1, z0 + w < ch ? (z0 + w) * cw + x0 + j : -1, x0 > 0 ? (z0 + j) * cw + x0 - 1 : -1 };
+				for (int sd = 0; sd < 4; sd++) {
+					if (nb[sd] >= 0 && r_ext[nb[sd]] < e - 1) {
+						split = true;
+						break;
+					}
+				}
+			}
+			if (!split) {
+				continue;
+			}
+			gone[k] = 1;
+			changed = true;
+			const int tx = ti % tile_w[d], tz = ti / tile_w[d];
+			if (d == 1) {
+				for (int c = 0; c < 4; c++) {
+					const int ci = (2 * tz + (c >> 1)) * cw + 2 * tx + (c & 1);
+					covered[ci] = UINT32_MAX;
+					r_ext[ci] = levels - 1;
+				}
+				continue;
+			}
+			for (int c = 0; c < 4; c++) {
+				const uint32_t cid = (uint32_t(d - 1) << 24) | uint32_t((2 * tz + (c >> 1)) * tile_w[d - 1] + 2 * tx + (c & 1));
+				drawn.push_back(cid);
+				gone.push_back(0);
+				cover(cid, cid, e - 1);
+			}
+		}
+	}
+	for (uint32_t k = 0; k < drawn.size(); k++) {
+		if (gone[k]) {
+			continue;
+		}
+		const uint32_t id = drawn[k];
+		const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
+		const int e = levels - 1 + d;
+		const int x0 = (ti % tile_w[d]) << d, z0 = (ti / tile_w[d]) << d, w = 1 << d;
+		// Each side meets one coarser piece or none (the restriction), so its first neighbour tells.
+		int mask = 0;
+		if (z0 > 0 && r_ext[(z0 - 1) * cw + x0] > e) {
+			mask |= 1;
+		}
+		if (x0 + w < cw && r_ext[z0 * cw + x0 + w] > e) {
+			mask |= 2;
+		}
+		if (z0 + w < ch && r_ext[(z0 + w) * cw + x0] > e) {
+			mask |= 4;
+		}
+		if (x0 > 0 && r_ext[z0 * cw + x0 - 1] > e) {
+			mask |= 8;
+		}
+		target_tiles.push_back(id);
+		target_tile_masks.push_back(mask);
+	}
+}
+
+void Landscape3D::_build_tile_surface(MeshJob &r_job) const {
+	const int d = r_job.depth;
+	const int tl = levels - 1;
+	const int s = 1 << (tl + d);
+	const int n = chunk_quads >> tl;
+	const int gx = (r_job.tile % tile_w[d]) * (chunk_quads << d);
+	const int gz = (r_job.tile / tile_w[d]) * (chunk_quads << d);
+	PackedVector3Array verts;
+	PackedVector3Array norms;
+	verts.resize((n + 1) * (n + 1));
+	norms.resize((n + 1) * (n + 1));
+	Vector3 *vw_ = verts.ptrw();
+	Vector3 *nw = norms.ptrw();
+	for (int j = 0; j <= n; j++) {
+		for (int i = 0; i <= n; i++) {
+			const int x = gx + i * s;
+			const int z = gz + j * s;
+			vw_[j * (n + 1) + i] = Vector3(i * s * spacing, _h(x, z), j * s * spacing);
+			nw[j * (n + 1) + i] = _normal(x, z);
+		}
+	}
+	LocalVector<int> idx;
+	_crease_indices_at(gx, gz, s, tl, r_job.mask & 15, idx);
+	PackedInt32Array ia;
+	ia.resize(idx.size());
+	memcpy(ia.ptrw(), idx.ptr(), idx.size() * sizeof(int));
+	Array arrays;
+	arrays.resize(RSE::ARRAY_MAX);
+	arrays[RSE::ARRAY_VERTEX] = verts;
+	arrays[RSE::ARRAY_NORMAL] = norms;
+	arrays[RSE::ARRAY_INDEX] = ia;
+	RS::get_singleton()->mesh_create_surface_data_from_arrays(&r_job.surface, RSE::PRIMITIVE_TRIANGLES, arrays);
+	r_job.triangles = int(ia.size() / 3);
+}
+
+void Landscape3D::_ensure_instance(RID &r_instance, const Vector3 &p_corner) {
+	if (r_instance.is_valid() || !is_inside_tree() || get_world_3d().is_null()) {
+		return;
+	}
+	RS *rs = RS::get_singleton();
+	r_instance = rs->instance_create();
+	rs->instance_set_scenario(r_instance, get_world_3d()->get_scenario());
+	rs->instance_set_visible(r_instance, is_visible_in_tree());
+	rs->instance_set_transform(r_instance, get_global_transform() * Transform3D(Basis(), p_corner));
+	rs->instance_geometry_set_material_override(r_instance, material.is_valid() ? material->get_rid() : RID());
+	rs->instance_geometry_set_cast_shadows_setting(r_instance, cast_shadows ? RSE::SHADOW_CASTING_SETTING_ON : RSE::SHADOW_CASTING_SETTING_OFF);
+}
+
+void Landscape3D::_free_tile_draws() {
+	for (KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
+		if (kv.value.instance.is_valid()) {
+			RS::get_singleton()->free_rid(kv.value.instance);
+		}
+		if (MeshEntry *e = meshes.getptr(kv.value.mesh_key)) {
+			e->users--;
+			e->last_used = frame;
+		}
+	}
+	tile_draws.clear();
+}
+
+// Shows the target: chunks a tile covers drop their instance, the rest show their level; tiles no longer drawn go.
+void Landscape3D::_apply_target() {
+	const bool tree = covered.size() == chunks.size();
+	for (uint32_t i = 0; i < chunks.size(); i++) {
+		Chunk &c = chunks[i];
+		if (tree && covered[i] != UINT32_MAX) {
+			if (c.instance.is_valid()) {
+				RS::get_singleton()->free_rid(c.instance);
+				c.instance = RID();
+			}
+			if (c.mesh_key != UINT64_MAX) {
+				if (MeshEntry *e = meshes.getptr(c.mesh_key)) {
+					e->users--;
+					e->last_used = frame;
+				}
+				c.mesh_key = UINT64_MAX;
+			}
+			c.lod = target_lod[i];
+			continue;
+		}
+		_ensure_instance(c.instance, Vector3(origin.x + (i % cw) * chunk_quads * spacing, 0.0, origin.y + (i / cw) * chunk_quads * spacing));
+		_set_chunk_mesh(i, target_lod[i], target_mask[i]);
+	}
+	HashSet<uint32_t> keep;
+	for (uint32_t k = 0; k < target_tiles.size(); k++) {
+		const uint32_t id = target_tiles[k];
+		const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
+		keep.insert(id);
+		TileDraw &td = tile_draws[id];
+		_ensure_instance(td.instance, _tile_corner(d, ti));
+		const uint64_t key = _tile_key(d, ti, target_tile_masks[k]);
+		if (key == td.mesh_key) {
+			continue;
+		}
+		MeshEntry *e = meshes.getptr(key);
+		if (!e) {
+			MeshJob job;
+			job.key = key;
+			job.tile = ti;
+			job.depth = d;
+			job.mask = target_tile_masks[k];
+			_build_tile_surface(job);
+			MeshEntry entry;
+			entry.mesh = RS::get_singleton()->mesh_create();
+			RS::get_singleton()->mesh_add_surface(entry.mesh, job.surface);
+			entry.triangles = job.triangles;
+			meshes.insert(key, entry);
+			mesh_builds++;
+			e = meshes.getptr(key);
+		}
+		if (MeshEntry *old = meshes.getptr(td.mesh_key)) {
+			old->users--;
+			old->last_used = frame;
+		}
+		e->users++;
+		e->last_used = frame;
+		td.mesh_key = key;
+		td.mask = target_tile_masks[k];
+		if (td.instance.is_valid()) {
+			RS::get_singleton()->instance_set_base(td.instance, e->mesh);
+		}
+	}
+	LocalVector<uint32_t> gone;
+	for (KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
+		if (!keep.has(kv.key)) {
+			gone.push_back(kv.key);
+		}
+	}
+	for (uint32_t id : gone) {
+		TileDraw &td = tile_draws[id];
+		if (td.instance.is_valid()) {
+			RS::get_singleton()->free_rid(td.instance);
+		}
+		if (MeshEntry *e = meshes.getptr(td.mesh_key)) {
+			e->users--;
+			e->last_used = frame;
+		}
+		tile_draws.erase(id);
+	}
+}
+
 uint64_t Landscape3D::_mesh_key(int p_chunk, int p_level, int p_mask) const {
 	return (uint64_t(chunks[p_chunk].gen) << 36) | (uint64_t(p_chunk) << 12) | (uint64_t(p_level) << 9) | uint64_t(p_mask);
 }
@@ -1322,6 +1790,10 @@ void Landscape3D::_build_surface(MeshJob &r_job) const {
 }
 
 void Landscape3D::_mesh_task(uint32_t p_index, void *p_userdata) {
+	if (mesh_jobs[p_index].tile >= 0) {
+		_build_tile_surface(mesh_jobs[p_index]);
+		return;
+	}
 	_build_surface(mesh_jobs[p_index]);
 }
 
@@ -1568,6 +2040,7 @@ void Landscape3D::set_physics_material(const Ref<PhysicsMaterial> &p_material) {
 }
 
 void Landscape3D::_free_instances() {
+	_free_tile_draws();
 	for (Chunk &c : chunks) {
 		if (c.instance.is_valid()) {
 			RS::get_singleton()->free_rid(c.instance);
@@ -1582,9 +2055,10 @@ void Landscape3D::_create_instances() {
 	}
 	RS *rs = RS::get_singleton();
 	const RID scenario = get_world_3d()->get_scenario();
+	const bool tree = covered.size() == chunks.size();
 	for (uint32_t i = 0; i < chunks.size(); i++) {
 		Chunk &c = chunks[i];
-		if (c.instance.is_valid()) {
+		if (c.instance.is_valid() || (tree && covered[i] != UINT32_MAX)) {
 			continue;
 		}
 		c.instance = rs->instance_create();
@@ -1596,6 +2070,7 @@ void Landscape3D::_create_instances() {
 	}
 	_update_transforms();
 	_apply_material();
+	lods_dirty = true; // tiles come back with the next pick
 }
 
 void Landscape3D::_update_transforms() {
@@ -1604,6 +2079,11 @@ void Landscape3D::_update_transforms() {
 		if (chunks[i].instance.is_valid()) {
 			const Vector3 corner(origin.x + (i % cw) * chunk_quads * spacing, 0.0, origin.y + (i / cw) * chunk_quads * spacing);
 			RS::get_singleton()->instance_set_transform(chunks[i].instance, xf * Transform3D(Basis(), corner));
+		}
+	}
+	for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
+		if (kv.value.instance.is_valid()) {
+			RS::get_singleton()->instance_set_transform(kv.value.instance, xf * Transform3D(Basis(), _tile_corner(int(kv.key >> 24), int(kv.key & 0xFFFFFF))));
 		}
 	}
 }
@@ -1615,6 +2095,12 @@ void Landscape3D::_apply_material() {
 		if (c.instance.is_valid()) {
 			rs->instance_geometry_set_material_override(c.instance, mat);
 			rs->instance_geometry_set_cast_shadows_setting(c.instance, cast_shadows ? RSE::SHADOW_CASTING_SETTING_ON : RSE::SHADOW_CASTING_SETTING_OFF);
+		}
+	}
+	for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
+		if (kv.value.instance.is_valid()) {
+			rs->instance_geometry_set_material_override(kv.value.instance, mat);
+			rs->instance_geometry_set_cast_shadows_setting(kv.value.instance, cast_shadows ? RSE::SHADOW_CASTING_SETTING_ON : RSE::SHADOW_CASTING_SETTING_OFF);
 		}
 	}
 }
@@ -1653,9 +2139,71 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	floor_l.resize(n);
 	LocalVector<real_t> scale_of;
 	scale_of.resize(n);
+	// Top-down through the quadtree first: where a tile's worst chunk error at the tile's nearest point is under
+	// the stricter threshold, every chunk in it is at its coarsest level whatever it showed before, so those chunks
+	// skip the pick below (far ground is most of a large world). Only the chunks left are visited one by one.
+	LocalVector<uint8_t> skip;
+	skip.resize(n);
+	memset(skip.ptr(), 0, n);
+	LocalVector<int> active;
+	if (tree_depth > 0 && levels - 1 >= COARSE) {
+		HashSet<uint32_t> holed;
+		for (const KeyValue<int, LocalVector<uint8_t>> &kv : chunk_holes) {
+			for (int d = 1; d <= tree_depth; d++) {
+				holed.insert((uint32_t(d) << 24) | uint32_t(((kv.key / cw) >> d) * tile_w[d] + ((kv.key % cw) >> d)));
+			}
+		}
+		LocalVector<uint32_t> stack;
+		for (int ti = 0; ti < int(tiles[tree_depth].size()); ti++) {
+			stack.push_back((uint32_t(tree_depth) << 24) | uint32_t(ti));
+		}
+		while (!stack.is_empty()) {
+			const uint32_t id = stack[stack.size() - 1];
+			stack.resize(stack.size() - 1);
+			const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
+			const int tx = ti % tile_w[d], tz = ti / tile_w[d];
+			const Tile &t = tiles[d][ti];
+			const real_t tsize = size * real_t(1 << d);
+			const Vector3 lo(origin.x + tx * tsize, t.min_h, origin.y + tz * tsize);
+			const Vector3 hi(lo.x + tsize, t.max_h, lo.z + tsize);
+			const real_t scale = ortho ? k : k / MAX((eye.clamp(lo, hi) - eye).length(), real_t(0.001));
+			if (!holed.has(id) && t.cmax * scale <= lod_error * 0.7) {
+				for (int z = tz << d; z < MIN((tz + 1) << d, ch); z++) {
+					for (int x = tx << d; x < MIN((tx + 1) << d, cw); x++) {
+						skip[z * cw + x] = 1;
+					}
+				}
+				continue;
+			}
+			if (d == 1) {
+				continue;
+			}
+			for (int c = 0; c < 4; c++) {
+				const int x = 2 * tx + (c & 1), z = 2 * tz + (c >> 1);
+				if (x < tile_w[d - 1] && z < tile_h[d - 1]) {
+					stack.push_back((uint32_t(d - 1) << 24) | uint32_t(z * tile_w[d - 1] + x));
+				}
+			}
+		}
+	}
 	for (int i = 0; i < n; i++) {
 		const Chunk &c = chunks[i];
-		const Vector3 lo(origin.x + (i % cw) * size, c.min_h, origin.y + (i / cw) * size);
+		// Chunks not read in full hold their neighbours at most one level finer: COARSE where unread, one under
+		// that next to an unread one.
+		const int x = i % cw, z = i / cw;
+		int fl = c.fine ? 0 : COARSE;
+		if (fl == 0 && ((z > 0 && !chunks[i - cw].fine) || (x < cw - 1 && !chunks[i + 1].fine) || (z < ch - 1 && !chunks[i + cw].fine) || (x > 0 && !chunks[i - 1].fine))) {
+			fl = COARSE - 1;
+		}
+		floor_l[i] = fl;
+		if (skip[i]) {
+			raw[i] = levels - 1;
+			want[i] = levels - 1;
+			scale_of[i] = 0.0;
+			continue;
+		}
+		active.push_back(i);
+		const Vector3 lo(origin.x + x * size, c.min_h, origin.y + z * size);
 		const Vector3 hi(lo.x + size, c.max_h, lo.z + size);
 		const Vector3 d = eye.clamp(lo, hi) - eye;
 		const real_t scale = ortho ? k : k / MAX(d.length(), real_t(0.001));
@@ -1671,47 +2219,29 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			}
 		}
 		raw[i] = loose;
-		floor_l[i] = c.fine ? 0 : COARSE;
 		const int cur = c.mesh_key == UINT64_MAX ? loose : c.lod;
-		want[i] = MAX(loose < cur ? loose : (strict > cur ? strict : cur), floor_l[i]);
-	}
-	// Chunks not read in full hold their neighbours at most one level finer.
-	bool changed = true;
-	while (changed) {
-		changed = false;
-		for (int z = 0; z < ch; z++) {
-			for (int x = 0; x < cw; x++) {
-				int &f = floor_l[z * cw + x];
-				const int nb[4] = { z > 0 ? floor_l[(z - 1) * cw + x] : 0, x < cw - 1 ? floor_l[z * cw + x + 1] : 0, z < ch - 1 ? floor_l[(z + 1) * cw + x] : 0, x > 0 ? floor_l[z * cw + x - 1] : 0 };
-				for (int s = 0; s < 4; s++) {
-					if (f < nb[s] - 1) {
-						f = nb[s] - 1;
-						changed = true;
-					}
-				}
-			}
-		}
-	}
-	for (int i = 0; i < n; i++) {
-		want[i] = MAX(want[i], floor_l[i]);
-		if (chunks[i].fine && chunk_holes.has(i)) {
+		want[i] = MAX(MAX(loose < cur ? loose : (strict > cur ? strict : cur), fl), 0);
+		if (c.fine && chunk_holes.has(i)) {
 			want[i] = 0; // a hole keeps its shape at any distance
 		}
 	}
 	// Neighbours at most one level apart; the finer side wins (never below the floor: a neighbour sits at or above
-	// its own floor, which is at most one under this one's).
-	changed = true;
-	while (changed) {
-		changed = false;
-		for (int z = 0; z < ch; z++) {
-			for (int x = 0; x < cw; x++) {
-				int &l = want[z * cw + x];
-				const int nb[4] = { z > 0 ? want[(z - 1) * cw + x] : INT_MAX, x < cw - 1 ? want[z * cw + x + 1] : INT_MAX, z < ch - 1 ? want[(z + 1) * cw + x] : INT_MAX, x > 0 ? want[z * cw + x - 1] : INT_MAX };
-				for (int s = 0; s < 4; s++) {
-					if (nb[s] != INT_MAX && l > nb[s] + 1) {
-						l = nb[s] + 1;
-						changed = true;
-					}
+	// its own floor, which is at most one under this one's). Spread from the chunks picked one by one (skipped ones
+	// change only where a finer one reaches them).
+	{
+		LocalVector<int> queue;
+		queue.reserve(active.size());
+		for (int i : active) {
+			queue.push_back(i);
+		}
+		for (uint32_t q = 0; q < queue.size(); q++) {
+			const int i = queue[q];
+			const int x = i % cw, z = i / cw;
+			const int nb[4] = { z > 0 ? i - cw : -1, x < cw - 1 ? i + 1 : -1, z < ch - 1 ? i + cw : -1, x > 0 ? i - 1 : -1 };
+			for (int sd = 0; sd < 4; sd++) {
+				if (nb[sd] >= 0 && want[nb[sd]] > want[i] + 1) {
+					want[nb[sd]] = want[i] + 1;
+					queue.push_back(nb[sd]);
 				}
 			}
 		}
@@ -1726,19 +2256,25 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			need[i] = 3;
 		}
 	}
-	for (int z = 0; z < ch; z++) {
-		for (int x = 0; x < cw; x++) {
-			if (raw[z * cw + x] >= 1) {
-				continue;
-			}
-			const int nb[4] = { z > 0 ? (z - 1) * cw + x : -1, x < cw - 1 ? z * cw + x + 1 : -1, z < ch - 1 ? (z + 1) * cw + x : -1, x > 0 ? z * cw + x - 1 : -1 };
-			for (int s = 0; s < 4; s++) {
-				if (nb[s] >= 0 && need[nb[s]] == 1) {
-					need[nb[s]] = 2;
-				}
+	for (int i : active) {
+		if (raw[i] >= 1) {
+			continue;
+		}
+		const int x = i % cw, z = i / cw;
+		const int nb[4] = { z > 0 ? i - cw : -1, x < cw - 1 ? i + 1 : -1, z < ch - 1 ? i + cw : -1, x > 0 ? i - 1 : -1 };
+		for (int sd = 0; sd < 4; sd++) {
+			if (nb[sd] >= 0 && need[nb[sd]] == 1) {
+				need[nb[sd]] = 2;
 			}
 		}
 	}
+	// The quadtree over the coarsest chunks: ext is each chunk's drawn level (its tile's where one covers it).
+	LocalVector<int> ext;
+	ext.resize(n);
+	for (int i = 0; i < n; i++) {
+		ext[i] = want[i];
+	}
+	_pick_tiles(eye, ortho, k, ext);
 	target_mask.resize(n);
 	LocalVector<uint8_t> rel;
 	rel.resize(n);
@@ -1749,17 +2285,21 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	for (int z = 0; z < ch; z++) {
 		for (int x = 0; x < cw; x++) {
 			const int l = want[z * cw + x];
+			if (covered[z * cw + x] != UINT32_MAX) {
+				target_mask[z * cw + x] = 0;
+				continue;
+			}
 			int mask = 0;
-			if (z > 0 && want[(z - 1) * cw + x] > l) {
+			if (z > 0 && ext[(z - 1) * cw + x] > l) {
 				mask |= 1;
 			}
-			if (x < cw - 1 && want[z * cw + x + 1] > l) {
+			if (x < cw - 1 && ext[z * cw + x + 1] > l) {
 				mask |= 2;
 			}
-			if (z < ch - 1 && want[(z + 1) * cw + x] > l) {
+			if (z < ch - 1 && ext[(z + 1) * cw + x] > l) {
 				mask |= 4;
 			}
-			if (x > 0 && want[z * cw + x - 1] > l) {
+			if (x > 0 && ext[z * cw + x - 1] > l) {
 				mask |= 8;
 			}
 			// Cliff relief on the finest chunks where it spans half the pixel error or more; sides next to a chunk
@@ -1779,6 +2319,9 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			}
 		}
 	}
+	for (uint32_t t = 0; t < target_tiles.size() && ready; t++) {
+		ready = meshes.has(_tile_key(int(target_tiles[t] >> 24), int(target_tiles[t] & 0xFFFFFF), target_tile_masks[t]));
+	}
 	return ready;
 }
 
@@ -1789,7 +2332,25 @@ void Landscape3D::_launch_meshes(bool p_wait) {
 	// For the jobs' recess reads (_recessed); the jobs before these are done (mesh_jobs is clear).
 	recess_on = WorldContracts::ground()->has_recess();
 	recess_xform = is_inside_tree() ? get_global_transform() : Transform3D();
+	for (uint32_t t = 0; t < target_tiles.size(); t++) {
+		const int d = int(target_tiles[t] >> 24), ti = int(target_tiles[t] & 0xFFFFFF);
+		const uint64_t key = _tile_key(d, ti, target_tile_masks[t]);
+		if (meshes.has(key) || queued.has(key)) {
+			continue;
+		}
+		queued.insert(key);
+		MeshJob job;
+		job.key = key;
+		job.tile = ti;
+		job.depth = d;
+		job.mask = target_tile_masks[t];
+		mesh_jobs.push_back(job);
+	}
+	const bool tree = covered.size() == chunks.size();
 	for (uint32_t i = 0; i < chunks.size(); i++) {
+		if (tree && covered[i] != UINT32_MAX) {
+			continue;
+		}
 		const uint64_t key = _mesh_key(i, target_lod[i], target_mask[i]);
 		if (meshes.has(key) || queued.has(key)) {
 			continue;
@@ -1803,9 +2364,7 @@ void Landscape3D::_launch_meshes(bool p_wait) {
 		mesh_jobs.push_back(job);
 	}
 	if (mesh_jobs.is_empty()) {
-		for (uint32_t i = 0; i < chunks.size(); i++) {
-			_set_chunk_mesh(i, target_lod[i], target_mask[i]);
-		}
+		_apply_target();
 		return;
 	}
 	mesh_group = WorkerThreadPool::get_singleton()->add_template_group_task(this, &Landscape3D::_mesh_task, (void *)nullptr, int(mesh_jobs.size()), -1, p_wait, SNAME("Landscape3D meshes"));
@@ -1837,9 +2396,7 @@ void Landscape3D::_finish_meshes(bool p_wait) {
 		mesh_builds++;
 	}
 	mesh_jobs.clear();
-	for (uint32_t i = 0; i < chunks.size(); i++) {
-		_set_chunk_mesh(i, target_lod[i], target_mask[i]);
-	}
+	_apply_target();
 	last_apply_usec = double(OS::get_singleton()->get_ticks_usec() - t0);
 }
 
@@ -1985,6 +2542,7 @@ void Landscape3D::_finish_heights(bool p_wait) {
 		memcpy(c.error, job.error, sizeof(c.error));
 		c.min_h = job.min_h;
 		c.max_h = job.max_h;
+		_refresh_tile_stats(job.chunk);
 		c.loading = false;
 		if (!c.fine) {
 			c.fine = true;
@@ -1995,7 +2553,7 @@ void Landscape3D::_finish_heights(bool p_wait) {
 		for (int dz = -1; dz <= 1; dz++) {
 			for (int dx = -1; dx <= 1; dx++) {
 				if (cx + dx >= 0 && cx + dx < cw && cz + dz >= 0 && cz + dz < ch) {
-					chunks[(cz + dz) * cw + cx + dx].gen++;
+					_bump_chunk_gen((cz + dz) * cw + cx + dx);
 				}
 			}
 		}
@@ -2125,6 +2683,19 @@ void Landscape3D::set_chunk_quads(int p_quads) {
 	chunk_quads = q;
 }
 
+void Landscape3D::set_lod_tree(bool p_enable) {
+	if (lod_tree == p_enable) {
+		return;
+	}
+	lod_tree = p_enable;
+	_finish_meshes(true);
+	_build_tiles();
+	covered.clear();
+	target_tiles.clear();
+	target_tile_masks.clear();
+	lods_dirty = true;
+}
+
 void Landscape3D::set_lod_error(real_t p_pixels) {
 	lod_error = MAX(p_pixels, real_t(0.05));
 	lods_dirty = true;
@@ -2137,7 +2708,7 @@ void Landscape3D::set_cliff_relief(real_t p_metres) {
 	cliff_relief = MAX(p_metres, real_t(0.0));
 	// New meshes for every chunk (the cache keys carry the height generation).
 	for (uint32_t i = 0; i < chunks.size(); i++) {
-		chunks[i].gen++;
+		_bump_chunk_gen(i);
 	}
 	lods_dirty = true;
 	_relief_changed(Rect2());
@@ -2149,7 +2720,7 @@ void Landscape3D::set_bank_relief(real_t p_metres) {
 	}
 	bank_relief = MAX(p_metres, real_t(0.0));
 	for (uint32_t i = 0; i < chunks.size(); i++) {
-		chunks[i].gen++;
+		_bump_chunk_gen(i);
 	}
 	lods_dirty = true;
 	_relief_changed(Rect2());
@@ -2209,6 +2780,14 @@ void Landscape3D::clear() {
 	need.clear();
 	target_lod.clear();
 	target_mask.clear();
+	target_tiles.clear();
+	target_tile_masks.clear();
+	covered.clear();
+	for (int d = 0; d <= MAX_TREE_DEPTH; d++) {
+		tiles[d].clear();
+		tile_w[d] = tile_h[d] = 0;
+	}
+	tree_depth = 0;
 	for (int l = 0; l < 8; l++) {
 		for (int m = 0; m < 16; m++) {
 			indices[l][m].clear();
@@ -2261,7 +2840,7 @@ void Landscape3D::_on_recess_changed(const AABB &p_box) {
 		const int cx = int(i) % cw, cz = int(i) / cw;
 		const Rect2 r(origin.x + cx * size, origin.y + cz * size, size, size);
 		if (r.intersects(Rect2(b.position.x, b.position.z, b.size.x, b.size.z), true)) {
-			chunks[i].gen++;
+			_bump_chunk_gen(i);
 		}
 	}
 	lods_dirty = true;
@@ -2340,7 +2919,7 @@ void Landscape3D::_refresh_holes(const Rect2 &p_rect) {
 			} else {
 				chunk_holes.erase(ci);
 			}
-			chunks[ci].gen++;
+			_bump_chunk_gen(ci);
 			if (chunks[ci].body.is_valid()) {
 				_free_collision(ci);
 			}
@@ -2556,6 +3135,7 @@ bool Landscape3D::rebuild() {
 			}
 		}
 	}
+	_build_tiles();
 	const uint64_t t_measure = OS::get_singleton()->get_ticks_usec();
 	_create_instances();
 	Camera3D *cam = _camera();
@@ -2631,6 +3211,35 @@ PackedVector3Array Landscape3D::get_chunk_triangles(const Vector2i &p_chunk) con
 	return out;
 }
 
+// Every drawn triangle (chunks and quadtree tiles, the plain fan layout: edges as drawn, interior diagonals as
+// the unbent fan), in global space: for crack checks.
+PackedVector3Array Landscape3D::get_drawn_triangles() const {
+	PackedVector3Array out;
+	const Transform3D xf = is_inside_tree() ? get_global_transform() : Transform3D();
+	auto emit = [&](int p_gx, int p_gz, int p_step, int p_layout, int p_mask) {
+		const LocalVector<int> &idx = indices[p_layout][p_mask & 15];
+		const int row = (chunk_quads >> p_layout) + 1;
+		for (uint32_t i = 0; i < idx.size(); i++) {
+			const int x = p_gx + (idx[i] % row) * p_step;
+			const int z = p_gz + (idx[i] / row) * p_step;
+			out.push_back(xf.xform(Vector3(origin.x + x * spacing, _h(x, z), origin.y + z * spacing)));
+		}
+	};
+	for (uint32_t i = 0; i < chunks.size(); i++) {
+		const Chunk &c = chunks[i];
+		if (c.mesh_key != UINT64_MAX) {
+			emit((i % cw) * chunk_quads, (i / cw) * chunk_quads, 1 << c.lod, c.lod, c.mask);
+		}
+	}
+	for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
+		const int d = int(kv.key >> 24), ti = int(kv.key & 0xFFFFFF);
+		if (kv.value.mesh_key != UINT64_MAX) {
+			emit((ti % tile_w[d]) * (chunk_quads << d), (ti / tile_w[d]) * (chunk_quads << d), 1 << (levels - 1 + d), levels - 1, kv.value.mask);
+		}
+	}
+	return out;
+}
+
 // Level 0 ground under a global point, bilinear between the grid heights.
 real_t Landscape3D::get_height(const Vector3 &p_position) const {
 	RWLockRead hl(heights_lock);
@@ -2670,6 +3279,20 @@ Dictionary Landscape3D::get_stats() const {
 			per_level.set(c.lod, per_level[c.lod] + 1);
 		}
 	}
+	int tile_tris = 0;
+	for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
+		if (const MeshEntry *e = meshes.getptr(kv.value.mesh_key)) {
+			tile_tris += e->triangles;
+		}
+	}
+	int chunk_instances = 0;
+	for (const Chunk &c : chunks) {
+		chunk_instances += c.instance.is_valid() ? 1 : 0;
+	}
+	tris += tile_tris;
+	d["tiles"] = int(tile_draws.size());
+	d["tree_depth"] = tree_depth;
+	d["instances"] = chunk_instances + int(tile_draws.size());
 	d["chunks"] = int(chunks.size());
 	d["triangles"] = tris;
 	d["chunks_per_level"] = per_level;
@@ -2689,7 +3312,6 @@ Dictionary Landscape3D::get_stats() const {
 	d["collision_usec"] = last_collision_usec;
 	return d;
 }
-
 
 // The stand's ground map (docs/ideas/terrain-material.md, "Trails and rooting"): WorldStand's worn trails and boar
 // rooting, rasterised round the camera for TerrainMaterial3D. Trails: the tread share (trail_at's: flat over the
@@ -3246,6 +3868,11 @@ void Landscape3D::_notification(int p_what) {
 					RS::get_singleton()->instance_set_visible(c.instance, is_visible_in_tree());
 				}
 			}
+			for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
+				if (kv.value.instance.is_valid()) {
+					RS::get_singleton()->instance_set_visible(kv.value.instance, is_visible_in_tree());
+				}
+			}
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			frame++;
@@ -3308,6 +3935,10 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_chunk_quads"), &Landscape3D::get_chunk_quads);
 	ClassDB::bind_method(D_METHOD("set_lod_levels", "levels"), &Landscape3D::set_lod_levels);
 	ClassDB::bind_method(D_METHOD("get_lod_levels"), &Landscape3D::get_lod_levels);
+	ClassDB::bind_method(D_METHOD("set_lod_tree", "enable"), &Landscape3D::set_lod_tree);
+	ClassDB::bind_method(D_METHOD("is_lod_tree"), &Landscape3D::is_lod_tree);
+	ClassDB::bind_method(D_METHOD("get_drawn_tile_count"), &Landscape3D::get_drawn_tile_count);
+	ClassDB::bind_method(D_METHOD("get_drawn_triangles"), &Landscape3D::get_drawn_triangles);
 	ClassDB::bind_method(D_METHOD("set_lod_error", "pixels"), &Landscape3D::set_lod_error);
 	ClassDB::bind_method(D_METHOD("get_lod_error"), &Landscape3D::get_lod_error);
 	ClassDB::bind_method(D_METHOD("set_material", "material"), &Landscape3D::set_material);
@@ -3372,6 +4003,7 @@ void Landscape3D::_bind_methods() {
 	ADD_GROUP("LOD", "lod_");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "lod_levels", PROPERTY_HINT_RANGE, "1,8,1"), "set_lod_levels", "get_lod_levels");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_error", PROPERTY_HINT_RANGE, "0.05,16,0.05,suffix:px"), "set_lod_error", "get_lod_error");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lod_tree"), "set_lod_tree", "is_lod_tree");
 	ADD_GROUP("", "");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial"), "set_material", "get_material");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cliff_relief", PROPERTY_HINT_RANGE, "0,2,0.05,or_greater,suffix:m"), "set_cliff_relief", "get_cliff_relief");

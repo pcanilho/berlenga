@@ -153,3 +153,143 @@ What does not scale, and the established fix for each:
    ground's own horizon as an occluder (a coarse terrain occluder mesh, or GPU Hi-Z culling, Hill and Collin, GPU
    Pro 2 / "Practical, dynamic visibility for games", 2011). The tracer needs the far side anyway (reflections,
    shadows), so this is raster only. Foliage and object streaming belong to the optimisation work.
+6. **Texturing and shading at range (Paulo, 29 Nov: "very important on whatever mountains we create").** At 56 km the
+   faces are seen from 1 to 30 km: material detail must hold up close and not tile far off, within memory. The
+   established ways: virtual texturing of the terrain's final shading (Far Cry 4's adaptive virtual textures, Chen,
+   GDC 2015; id Tech 5 MegaTexture, van Waveren 2009), macro variation maps and distance-blended texture scales so
+   repetition breaks (Frostbite terrain, Andersson 2007; Widmark 2012), and a far colour/normal tier baked per tile.
+   Surface textures themselves come from the CC0 textures audit and the shared cliff varnish rule
+   (WorldContracts::cliff_varnish_shader_code); this item is the streaming and far tier around them.
+
+## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
+
+Where water leaves a wall with no stream above it, it is groundwater: a permeable bed (jointed sandstone,
+limestone, basalt) over an impermeable one (mudstone, shale) holds a perched aquifer, and the water runs along the
+contact down its dip and out where the contact crops out on a slope: a contact spring, a line of them along the
+outcrop (a spring line or spring horizon). Thousand Springs on the Snake River (water out of basalt beds high on a
+canyon wall), the Hanging Gardens of the Colorado Plateau (seeps at the Navajo sandstone / Kayenta contact),
+Vernal-style ribbon falls in Yosemite are snowmelt off small catchments instead.
+
+Established methods:
+
+- Flow along the contact: Dupuit-Forchheimer (horizontal flow in a thin unconfined aquifer, gradient of the water
+  table ~ gradient of its base where it is thin); on a dipping aquitard the base's slope drives the flow, so routing
+  the recharge down the steepest descent of the contact surface is the standard first-order model (Toth 1963 for
+  structural control; Freeze and Cherry 1979 ch. 6). Springs sit where that routing meets the contact's outcrop, and
+  concentrate at the contact's lows (Ford and Williams 2007 ch. 7; spring sapping: Dunne 1980, Lamb et al. 2006).
+- Recharge: the share of the water yield that infiltrates where the permeable bed crops out (the base flow index of
+  sandstone and limestone catchments is 0.6 to 0.9, Gustard et al. 1992, UK Low Flow Studies); none through the
+  aquitard.
+- Seasonality: an aquifer drains as a linear reservoir, Q = S / k (Maillet 1905 recession), so a spring peaks weeks
+  after the melt and keeps running in the dry months. Monthly, with the exact solution for constant recharge in a
+  month, run to the periodic state.
+
+Plan (in the generator, from the strata it already has):
+
+1. Per cell, keep the strata shift (the band coordinate minus the height), so every band's base contact is a height
+   field: y_c = L S - shift.
+2. Per hard band: recharge where it crops out (infiltration share x the month's runoff from the climate), routed D8
+   down y_c over the cells where the band still lies under the ground; where the next cell has the contact above its
+   ground the water leaves as a spring at the outcrop between them. Pits in the contact leak to depth.
+3. Linear reservoir per spring (`spring_recession` days) for the monthly flow.
+4. `get_springs()`: position on the face, direction, band, flow by month, recharge area. `get_waterfalls()` adds
+   the springs on steep faces as falls (`source` "spring"), with the same record as river falls (lip, faces, tiers,
+   form, months), so the water module draws them with no change.
+5. Snowmelt ribbon falls: the river falls with a low `min_area`, checked on the bench.
+
+### Results (29 Nov)
+
+Built as planned, in `TerrainGenerator3D` (`spring_lines`, on by default; `spring_infiltration` 0.35,
+`spring_recession` 60 days, `spring_min_discharge` 0.5 l/s) and `get_contact_springs()` (the oasis `get_springs()`
+already had the name). `get_waterfalls()` adds falls from two sources, each walked down the fall line in 1 m steps
+to the foot (the last 20 m under 19 degrees on average, or standing water), kept if the drop is at least `min_height`
+and at least 0.7 of the run, and built with the river falls' own record:
+
+- contact springs (`source` "spring"): realistic but small. On the bench layouts the hard bands' outcrop catchments
+  are narrow, so springs give 0.5 to a few l/s: seeps and dribbles on the face, the Hanging Gardens kind.
+- karst resurgences from `WorldCaves` (`source` "karst"): the big face falls (Thousand Springs kind). A resurgence
+  set high on a wall leaves straight onto the face.
+
+Landscape bench, `--layout=valley --hanging --karst-stub=face,150,-1250,1.5` (a stub cave system whose resurgence
+sits at the top of the tallest drop near that point): fall k0, horsetail, 329 m, 1.5 m3/s, top (415, 389, -1543),
+foot (378, 60, -1567), drawn by PhysXWaterfalls3D with no change there. On the 8 km mountain ring bench (128 m cells) the faces are too rounded for a fall
+(13 m drop): the walls need item 4 above.
+
+## Large-world fix 1: ground drawn as a quadtree (Paulo, 29 Nov: "All four, ground first")
+
+Which technique: chunked LOD (Ulrich 2002), the scheme Landscape3D already follows inside a chunk (static meshes,
+no vertex morph, so each mesh keeps one BLAS; terrain.md, "Classic LOD schemes"), carried above the chunk: the
+tree Ulrich builds is what is missing. CDLOD and clipmaps move vertices every frame, which costs a BVH refit, so
+they stay out (terrain.md). Unity and Frostbite pick quadtree patches by projected error the same way.
+
+- A node at depth k covers 2^k x 2^k chunks and is drawn as one mesh of chunk_quads x chunk_quads quads, its
+  vertices every 2^k grid points: the same vertices a chunk at LOD level k already uses, so a merged node is
+  exactly its children at level k in one instance. Leaves are today's chunks with today's levels 0 to k.
+- Error per node: the largest gap between its 2^k sampling and the full grid (Ulrich's geometric error), the
+  max over its children's level-k errors, kept with min/max height per node; projected error and hysteresis as now.
+- Selection top-down from the roots: a node splits while its projected error is over `lod_error`; a restricted
+  (2:1) quadtree keeps neighbours within one depth, and the finer side drops its odd edge vertices as chunk edges
+  do now, so the ground stays watertight without skirts.
+- Instances: one per drawn node, so the 56 km test drops from 47,961 instances to the few hundred the view needs;
+  per-frame LOD work walks the tree, not every chunk.
+- Streaming fits: a node deeper than COARSE needs only the every-4th-point read the grid already does first, and
+  the far field never needs more (which is what fix 2 builds on).
+- Kept as is: the chunk meshes, the edge masks, the BLAS per mesh key, holes, cliff and bank relief, collision.
+
+Check: the 56 km ring at 4 m (instances, LOD ms, fly test worst frame) against the table above, and a raster and
+a path-traced shot from the basin floor against today's at 100% crop: no visible change near the camera.
+
+### Results (29 Nov, built)
+
+`Landscape3D.lod_tree` (on by default). Tiles exist where every chunk under them is at its coarsest level and has no
+holes, so the near ground (fine chunks, cliff relief, holes) is unchanged. The tile error is the tile level's gap
+to the streamed 4 m grid plus the chunks' own 4 m error (the triangle inequality through the 4 m surface), so it
+needs no full read. Crack check (terrain_gen `--landscape-test`): every inner edge shared by two triangles from
+high up (28 tiles) and low down.
+
+The pick is top-down too: where a tile's worst chunk error at its nearest point is under the stricter threshold,
+its chunks skip the per-chunk pick, the floors near unread chunks are worked out directly and the one-level rule
+spreads from the chunks left (a work list instead of sweeps over the whole grid).
+
+56 km ring, 4 m spacing, headless, flying 600 frames at 200 m/s (`--landscape --spacing=4 --fly=600 [--tree=0]`):
+
+| | chunks only | quadtree |
+| --- | --- | --- |
+| instances drawn | 47,961 | 1,680 (1,183 tiles, depth 8) |
+| triangles drawn | 1,555,376 | 71,920 |
+| meshes built while flying | 67,630 | 6,523 |
+| mean / worst frame | 25.9 / 77.4 ms | 20.7 / 37.2 ms |
+| rebuild | 2.1 s | 2.1 s |
+
+(Before the top-down pick the chunks-only pick took 5 ms a frame.) The frame time left is mostly reading chunks in
+full and building their meshes as the camera moves, which fix 2 takes on.
+
+## Large-world fix 2: ground heights from disk tiles (research, 29 Nov)
+
+What the shipped engines do:
+
+- Frostbite (Widmark, "Terrain in Battlefield 3", GDC 2012): every quadtree node, not only the leaves, carries a
+  payload (heightfield tile 133 x 133 x 2 bytes, z-compressed), so coarse nodes are the far field and the cost is
+  "mostly independent of terrain size". A node needs its payload when its priority (screen pixels per texel) is over
+  1; closer and larger first. Payloads live in fixed atlases (heights 2048^2); the shipped resident set was 32 MB.
+  Where a fine payload is missing an ancestor's draws (CLOD smooths the switch).
+- Activision ("Large Scale Terrain Rendering", Advances 2023): a virtual height map: 144 pages of 64 x 64 plus a
+  2 px border, a cache of about 1.3 MB with an 8 KB indirection table, pages by distance to the camera, the cache
+  always full. On disk a predictor plus an error stream (43 to 60% of the source), about 1 ms to decode a page.
+- Unreal World Partition and landscape streaming proxies: the same split, regions streamed by distance, a merged
+  coarse proxy for the far field.
+
+For us (56 km at 1 m is 3.1 billion heights, 12.5 GB as floats):
+
+1. The resident set is a page per chunk ((chunk_quads + 1)^2 heights) in a fixed pool, nearest and most needed
+   first (the `need` order the streaming already has), evicted least recently used; a page table per chunk.
+2. The far field never needs pages: the tile tree (fix 1) draws from a coarse pyramid kept whole, one grid per
+   tile depth at its own spacing (at 1 m and 5 levels, 16 m points: 3,500^2 = 49 MB for 56 km, the rest a third
+   of that). Reads of a missing page fall back to the pyramid, as Frostbite draws an ancestor.
+3. Pages come from the generator's `sample_heights` (with fix 3's passes per tile) and are kept in the world cache
+   (world_cache.h, on disk, keyed by the inputs), so a second launch reads them instead of computing; 16-bit
+   heights with a per-page offset and scale (Frostbite's 2 bytes a height) halve the disk and pool.
+4. `_h()` goes through the page table (one lookup), so meshes, normals, relief and collision read the same data.
+
+Check: the 56 km ring at 1 m (refused today) builds, flies with a bounded pool, and a raster and path-traced
+frame from the basin floor match the 4 m run's at 100% crop where both have pages.

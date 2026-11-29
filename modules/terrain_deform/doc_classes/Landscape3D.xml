@@ -68,6 +68,18 @@
 				The triangles [param chunk] draws now, in global space, three points each. For tests.
 			</description>
 		</method>
+		<method name="get_drawn_tile_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Quadtree tiles drawn now (see [member lod_tree]).
+			</description>
+		</method>
+		<method name="get_drawn_triangles" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Every triangle drawn now, chunks and quadtree tiles, in global space, three points each (inner diagonals as the plain layout). For crack tests.
+			</description>
+		</method>
 		<method name="get_height" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
@@ -96,7 +108,7 @@
 		<method name="get_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				[code]chunks[/code], [code]triangles[/code] drawn, [code]chunks_per_level[/code], [code]meshes[/code] kept, total [code]mesh_builds[/code] and [code]lod_switches[/code], [code]build_msec[/code] of the last [method rebuild] (of it [code]source_msec[/code] reading heights and [code]measure_msec[/code] measuring errors), [code]update_usec[/code] of the last level pick (with any synchronous reads), [code]apply_usec[/code] to hand the last built meshes to the renderer, [code]unread_chunks[/code] and [code]chunks_streamed[/code] while streaming, the [code]detail_estimate[/code] added to unread chunks' errors (metres), [code]busy[/code] while worker threads are reading or building, [code]collision_tiles[/code] and the [code]collision_usec[/code] of the last collision update.
+				[code]chunks[/code], [code]triangles[/code] drawn, [code]tiles[/code] (quadtree tiles drawn), [code]tree_depth[/code], [code]instances[/code] (chunks and tiles drawn), [code]chunks_per_level[/code], [code]meshes[/code] kept, total [code]mesh_builds[/code] and [code]lod_switches[/code], [code]build_msec[/code] of the last [method rebuild] (of it [code]source_msec[/code] reading heights and [code]measure_msec[/code] measuring errors), [code]update_usec[/code] of the last level pick (with any synchronous reads), [code]apply_usec[/code] to hand the last built meshes to the renderer, [code]unread_chunks[/code] and [code]chunks_streamed[/code] while streaming, the [code]detail_estimate[/code] added to unread chunks' errors (metres), [code]busy[/code] while worker threads are reading or building, [code]collision_tiles[/code] and the [code]collision_usec[/code] of the last collision update.
 			</description>
 		</method>
 		<method name="has_chunk_collision" qualifiers="const">
@@ -189,6 +201,9 @@
 		</member>
 		<member name="lod_error" type="float" setter="set_lod_error" getter="get_lod_error" default="1.0">
 			The largest height error a level may show, in pixels. 1 keeps the ground within a pixel of full detail.
+		</member>
+		<member name="lod_tree" type="bool" setter="set_lod_tree" getter="is_lod_tree" default="true">
+			A quadtree over the chunks (chunked LOD, Ulrich 2002): where every chunk of a square of 2^d x 2^d is at its coarsest level and the square's error allows, it is drawn as one mesh a level coarser per depth, with as many quads as one coarsest chunk. Far ground is then a few large tiles instead of thousands of chunks. Neighbouring pieces stay within one level and the finer side drops its odd edge vertices, so the ground stays watertight.
 		</member>
 		<member name="lod_levels" type="int" setter="set_lod_levels" getter="get_lod_levels" default="5">
 			Levels in each chunk's chain, full detail included.

@@ -28,6 +28,12 @@
 				How many broken-off parts have fallen as Blast destructibles.
 			</description>
 		</method>
+		<method name="get_debris_print_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many pits falling pieces have pressed into the snow ([SnowSurface3D]) where they landed.
+			</description>
+		</method>
 		<method name="get_ice_mass" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -45,6 +51,13 @@
 			<return type="int" />
 			<description>
 				How many places along the edge can grow an icicle.
+			</description>
+		</method>
+		<method name="get_icicle_end_radius" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Radius in metres at the icicle's lower end: 0 at a grown tip, the ice's thickness where it broke off (until a new tip grows below it).
 			</description>
 		</method>
 		<method name="get_icicle_length" qualifiers="const">
@@ -73,6 +86,13 @@
 			<param index="0" name="index" type="int" />
 			<description>
 				What still holds the icicle at its root, m: its root radius less what a thaw has melted there first.
+			</description>
+		</method>
+		<method name="get_icicle_sheet" qualifiers="const">
+			<return type="Vector2i" />
+			<param index="0" name="index" type="int" />
+			<description>
+				First and last index of the run of icicles fused into one curtain with this one (both [param index] when it stands alone). A sheet breaks and falls as one piece.
 			</description>
 		</method>
 		<method name="get_last_dripped" qualifiers="const">
@@ -114,6 +134,15 @@
 			<param index="4" name="humidity" type="float" default="0.8" />
 			<description>
 				Grows (or, above 0 °C, melts) the icicles over [param hours] with the air at [param celsius] and [param humidity], a wind of [param wind] m/s and [param supply] kg of water an hour reaching each metre of edge.
+			</description>
+		</method>
+		<method name="impact_pit_depth" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="diameter" type="float" />
+			<param index="1" name="speed" type="float" />
+			<param index="2" name="snow_density" type="float" />
+			<description>
+				Depth in metres of the pit a ball of ice [param diameter] across digs landing at [param speed] (m/s) in snow of [param snow_density] (kg/m3), after Uehara et al. (2003).
 			</description>
 		</method>
 		<method name="root_bending_stress" qualifiers="static">

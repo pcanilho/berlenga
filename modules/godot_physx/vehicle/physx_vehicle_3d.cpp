@@ -103,6 +103,10 @@ struct PhysXVehicleSoilWheel {
 	float bite_owed = 0.0f;
 	bool tearing = false; // its load tears a peat bog's root mat (round 24.2)
 	float tear_hold = 0.0f; // s its load has been past the mat's tearing depth
+	// A frozen bog's crust (round 26.1): s its load has been past the crust's bearing, and the creep damage a load
+	// standing on it has done (Miner's sum, 1 breaks it).
+	float crust_hold = 0.0f;
+	float crust_damage = 0.0f;
 	// Clay packed inside the wheel arch (round 25.2): its thickness (m), the rub torque it puts on the tyre (N m, the
 	// last substep's) and the brake response the step's commands gave, which the rub adds to each substep.
 	float arch = 0.0f;
@@ -377,6 +381,44 @@ public:
 			const Vector3 at((real_t)contact.x, (real_t)contact.y, (real_t)contact.z);
 			sw.soil = ground->get_soil(at);
 			sw.soft = sw.soil.soft;
+			// Over a frozen bog or mud (round 26.1) the frozen layer is a plate over the soft layer, rated by Gold's law,
+			// and dried mud's crust (round 26.2) a stiff layer over soft mud, by Meyerhof and Hanna's: a wheel load
+			// past what it bears breaks through (a jolt passes: kept for a quarter of a second). A load left standing
+			// creeps it towards failure (Gold kept a safe load to two hours, a heavier one less): a creep-rupture power
+			// law, the time to break 2 h (P_break / P - 1)^3, two hours at the safe rating (half the break), summed by
+			// Miner's rule in the world's time; rolling on, the load moves to fresh ice.
+			{
+				const float bearing = ground->get_crust_bearing(at, 2.0f * v.wheelParams[i].halfWidth);
+				const float load = v.tireGripStates[i].load;
+				if (bearing > 0.0f && load > 0.0f) {
+					const float speed = Math::abs(v.tireSpeedStates[i].speedStates[PxVehicleTireDirectionModes::eLONGITUDINAL]);
+					if (speed < 0.1f && load < bearing) {
+						float scale = 1.0f;
+						if (const WorldWeather *wm = WorldContracts::weather(); wm && wm->has_provider()) {
+							scale = MAX(float(wm->time_scale()), 0.0f);
+						}
+						const float r = bearing / load - 1.0f;
+						sw.crust_damage += p_dt * scale / MAX(7200.0f * r * r * r, 1e-3f);
+					} else {
+						sw.crust_damage = 0.0f;
+					}
+					if (load > bearing || sw.crust_damage >= 1.0f) {
+						sw.crust_hold += p_dt;
+						if (sw.crust_hold >= 0.25f || sw.crust_damage >= 1.0f) {
+							ground->break_crust(at, v.wheelParams[i].radius + v.wheelParams[i].halfWidth);
+							sw.crust_hold = 0.0f;
+							sw.crust_damage = 0.0f;
+							sw.soil = ground->get_soil(at);
+							sw.soft = sw.soil.soft;
+						}
+					} else {
+						sw.crust_hold = 0.0f;
+					}
+				} else {
+					sw.crust_hold = 0.0f;
+					sw.crust_damage = 0.0f;
+				}
+			}
 			// On a log or branch laid on the ground (round 12): the tyre bears on the wood (its own friction, from the
 			// body's material), which carries the load into the soil along its length and sinks with it.
 			// The wheel bridges the gaps between logs (the road query's ray can pass between them): it rests on the

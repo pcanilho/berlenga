@@ -179,6 +179,8 @@ var fordcar_test := false
 var parked_test := false
 var relief_test := false
 var peat_test := false
+var frozenbog_test := false
+var mudcrust_test := false
 var trails_test := false
 var setup_mud := Vector2.ZERO # mud depth and moisture _setup lays before the node enters the tree
 var offpatch_test := false
@@ -271,6 +273,8 @@ func _ready() -> void:
 		elif a == "--test=parked": parked_test = true
 		elif a == "--test=relief": relief_test = true
 		elif a == "--test=peat": peat_test = true
+		elif a == "--test=frozenbog": frozenbog_test = true
+		elif a == "--test=mudcrust": mudcrust_test = true
 		elif a == "--test=trails": trails_test = true
 		elif a == "--test=offpatch": offpatch_test = true
 		elif a == "--test=puddles": puddle_test = true
@@ -349,7 +353,7 @@ func _ready() -> void:
 		print("RESULT: %d failed" % fails)
 		get_tree().quit(1 if fails > 0 else 0)
 		return
-	if clog_test or treads_test or slides_test or gullies_test or winch_test or flakes_test or pressure_test or subsoil_test or mats_test or debris_test or fans_test or fords_test or camber_test or mudwave_test or wear_test or buried_test or silt_test or offpatch_test or carry_test or trackdust_test or stream_test or fordcar_test or trails_test or parked_test or relief_test or balling_test or peat_test or arches_test:
+	if clog_test or treads_test or slides_test or gullies_test or winch_test or flakes_test or pressure_test or subsoil_test or mats_test or debris_test or fans_test or fords_test or camber_test or mudwave_test or wear_test or buried_test or silt_test or offpatch_test or carry_test or trackdust_test or stream_test or fordcar_test or trails_test or parked_test or relief_test or balling_test or peat_test or frozenbog_test or mudcrust_test or arches_test:
 		if clog_test:
 			await _run_clog_tests()
 		if balling_test or clog_test:
@@ -400,6 +404,10 @@ func _ready() -> void:
 			await _run_relief_tests()
 		if peat_test:
 			await _run_peat_tests()
+		if frozenbog_test:
+			await _run_frozen_bog_tests()
+		if mudcrust_test:
+			await _run_mud_crust_tests()
 		if fordcar_test:
 			await _run_ford_car_tests()
 		if trails_test:
@@ -8061,13 +8069,203 @@ func _run_peat_tests() -> void:
 			"%.0f l, %.1f cm deep, %.1f cm off the table" % [seeped * 1000.0, deepest * 100.0, (top - level) * 100.0])
 	surface.add_water(deep_at, 0.4, 0.04, 0.0)
 	var peak := -10.0
-	for i in 900:
+	# Every torn cell exchanges with the table now (round 26.1 kept the watered ones bog): more of them to settle.
+	for i in 1800:
 		await get_tree().physics_frame
 		peak = maxf(peak, surface.get_surface_height_at(deep_at) + surface.get_standing_water_at(deep_at) - level)
 	var after := surface.get_surface_height_at(deep_at) + surface.get_standing_water_at(deep_at) - level
 	surface.runoff_time_scale = 1.0
 	_check("water poured over the table drains back down to it", peak > after + 0.01 and absf(after) < 0.03,
 			"rose to %.1f cm over the table, back to %.1f cm" % [peak * 100.0, after * 100.0])
+
+
+# Frozen bogs (mud round 26.1): at -20 C the frost goes into a bog's saturated peat slower than into the drained soil
+# round it; the frozen layer is a plate over the peat, rated by Gold's law (breaks at A 7 kg/cm2, a quarter of a
+# vehicle a wheel). At 20 cm a car crosses, but left parked (ten minutes of world time a second) creeps through within
+# two hours, and a 7 t truck breaks through; at 40 cm the truck crosses.
+func _frozen_bog_grow(at: Vector3, depth: float) -> void:
+	surface.runoff_time_scale = 20000.0
+	var frames := 0
+	while frames < 4000 and surface.get_frost_at(at).y < depth:
+		await get_tree().physics_frame
+		frames += 1
+	surface.runoff_time_scale = 1.0
+	for i in 150: # the cells take it (every 2 s)
+		await get_tree().physics_frame
+
+
+func _frozen_bog_drive(at: Vector3, mass: float, torque: float, seconds: float) -> Array:
+	var car := _make_car(mass, torque, at + Vector3(0, 0.45, 0))
+	car.belly_drag = false
+	var breaks0: int = surface.get_crust_break_count()
+	for i in 30:
+		await get_tree().physics_frame
+	var r: Array = await _drive(car, seconds, 0.3)
+	var sink := 0.0
+	for w in 4:
+		sink = maxf(sink, car.get_wheel_sinkage(w))
+	return [car, sink, surface.get_crust_break_count() - breaks0, r[0]]
+
+
+func _frozen_bog_park(wm: WeatherMap3D, truck: PhysXVehicle3D) -> void:
+	# Parked: ten minutes of world time a second; the crust creeps to failure.
+	wm.time_scale = 600.0
+	wm.snap_to_settings()
+	truck.brake = 1.0
+	wm.time_scale = 1.0
+	wm.snap_to_settings()
+	var stop := 0
+	while stop < 900 and truck.get_linear_velocity().length() > 0.03:
+		await get_tree().physics_frame
+		stop += 1
+	wm.time_scale = 600.0
+	wm.snap_to_settings()
+	var under := ""
+	for c in truck.get_children():
+		if c is PhysXVehicleWheel3D:
+			under += " %.1f" % (surface.get_crust_bearing((c as Node3D).global_position) / 1000.0)
+	print("  parked: crust under its wheels kN:%s" % under)
+	var breaks0: int = surface.get_crust_break_count()
+	var frames := 0
+	while frames < 1200 and surface.get_crust_break_count() == breaks0:
+		await get_tree().physics_frame
+		frames += 1
+	var minutes := frames / 60.0 * 600.0 / 60.0
+	print("  parked on it: broke through after %.0f min of world time" % minutes)
+	# Past the safe rating (A 3.5 kg/cm2) it should not stand two hours (Gold).
+	_check("a car parked on 20 cm of frozen bog creeps through it within two hours", frames > 30 and frames < 1200, "%.0f min" % minutes)
+	wm.time_scale = 1.0
+	wm.snap_to_settings()
+	truck.queue_free()
+
+
+func _run_frozen_bog_tests() -> void:
+	await _soil_scene("soil")
+	surface.moisture = 0.92
+	surface.settle(2.0, 0.5)
+	var at := _peat_spot()
+	_check("waterlogged flat ground has a bog to freeze", at != Vector3.INF, str(at))
+	if at == Vector3.INF or not ClassDB.class_exists("PhysXVehicle3D"):
+		return
+	var off := Vector3.INF
+	for z in range(-24, 25, 2):
+		for x in range(-24, 25, 2):
+			var q := Vector3(x, 0, z)
+			if off == Vector3.INF and surface.get_peat_bog_at(q).x == 0.0:
+				off = q
+	# The patch stays on the bog (following a car it would bring in fresh, unfrozen cells).
+	var mark := Node3D.new()
+	add_child(mark)
+	mark.global_position = at
+	surface.follow_target = surface.get_path_to(mark)
+	for i in 30:
+		await get_tree().physics_frame
+	surface.frozen_ground = true
+	surface.needle_ice = false
+	var wm := WeatherMap3D.new()
+	wm.cloud_cover = 0.0
+	wm.rain_rate = 0.0
+	wm.humidity = 0.6
+	wm.temperature = -20.0
+	wm.season_day = 200 # no frost from the climate to start from
+	add_child(wm)
+	wm.snap_to_settings()
+	for i in 6:
+		await get_tree().physics_frame
+	await _frozen_bog_grow(at, 0.2)
+	var bog_frost := surface.get_frost_at(at).y
+	var soil_frost := surface.get_frost_at(off).y if off != Vector3.INF else 0.0
+	var bearing := surface.get_crust_bearing(at)
+	print("  frost: %.1f cm in the bog, %.1f cm in the soil beside it; the crust bears %.1f kN a wheel" % [bog_frost * 100.0, soil_frost * 100.0, bearing / 1000.0])
+	_check("the frost goes slower into saturated peat", soil_frost > 1.3 * bog_frost, "%.1f cm against %.1f cm" % [bog_frost * 100.0, soil_frost * 100.0])
+	_check("20 cm of frozen peat bears a car's wheel, not a truck's (Gold)", bearing > 3700.0 and bearing < 17000.0, "%.1f kN" % (bearing / 1000.0))
+	var car_r: Array = await _frozen_bog_drive(at + Vector3(2, 0, -2.5), 1500.0, 700.0, 3.0)
+	print("  car on 20 cm: sinks %.1f cm, %d breaks, %.2f m in 3 s" % [car_r[1] * 100.0, car_r[2], car_r[3]])
+	_check("a car crosses 20 cm of frozen bog", car_r[2] == 0 and car_r[1] < 0.03, "%.1f cm, %d breaks" % [car_r[1] * 100.0, car_r[2]])
+	await _frozen_bog_park(wm, car_r[0])
+	var truck_r: Array = await _frozen_bog_drive(at + Vector3(-2, 0, -2.5), 7000.0, 3000.0, 3.0)
+	print("  truck on 20 cm: sinks %.1f cm, %d breaks, %.2f m in 3 s" % [truck_r[1] * 100.0, truck_r[2], truck_r[3]])
+	_check("a 7 t truck breaks through 20 cm into the peat", truck_r[2] > 0 and truck_r[1] > 0.2, "%.1f cm, %d breaks" % [truck_r[1] * 100.0, truck_r[2]])
+	(truck_r[0] as Node).queue_free()
+	await _frozen_bog_grow(at + Vector3(2, 0, 2.5), 0.4)
+	var deep := surface.get_frost_at(at + Vector3(2, 0, 2.5)).y
+	var held: Array = await _frozen_bog_drive(at + Vector3(2, 0, 2.5), 7000.0, 3000.0, 2.0)
+	print("  truck on %.0f cm: sinks %.1f cm, %d breaks, %.2f m in 2 s" % [deep * 100.0, held[1] * 100.0, held[2], held[3]])
+	_check("40 cm of frozen bog carries the truck", held[2] == 0 and held[1] < 0.03, "%.1f cm, %d breaks" % [held[1] * 100.0, held[2]])
+	wm.queue_free()
+	(held[0] as Node).queue_free()
+	mark.queue_free()
+
+
+# Dried mud crusts (mud round 26.2): half a metre of wet mud, then hot dry sun: a crust grows down from the top over
+# the mud still soft under it (evaporation through the dry layer). At 5 cm a car rides it and a 7 t truck breaks
+# through into the mud (Meyerhof and Hanna, a stiff layer over a soft one); a day of rain softens it back.
+func _crust_drive(at: Vector3, mass: float, torque: float) -> Array:
+	var car := _make_car(mass, torque, Vector3(at.x, height.get_height(at) + 0.45, at.z))
+	car.belly_drag = false
+	var breaks0: int = surface.get_crust_break_count()
+	for i in 30:
+		await get_tree().physics_frame
+	var r: Array = await _drive(car, 3.0, 0.3)
+	var sink := 0.0
+	for w in 4:
+		sink = maxf(sink, car.get_wheel_sinkage(w))
+	var res := [sink, surface.get_crust_break_count() - breaks0, r[0]]
+	car.queue_free()
+	return res
+
+
+func _run_mud_crust_tests() -> void:
+	await _setup("flat", GroundSurface3D.GROUND_SOIL, 0.2, 0.0)
+	_apply("soil")
+	surface.near_field = false
+	surface.mud_layer = true
+	surface.frozen_ground = false
+	_add_terrain(80.0, 160, _ground_material("soil"))
+	await _paint_mud(0.5, 0.9)
+	var wm := WeatherMap3D.new()
+	wm.cloud_cover = 0.0
+	wm.rain_rate = 0.0
+	wm.humidity = 0.3
+	wm.temperature = 28.0
+	wm.season_day = 200
+	add_child(wm)
+	wm.snap_to_settings()
+	for i in 150: # the cells take the wet mud
+		await get_tree().physics_frame
+	var p := Vector3(0, 0, 0)
+	var wet := surface.get_mud_crust_at(p)
+	surface.moisture = 0.2
+	surface.runoff_time_scale = 20000.0
+	var frames := 0
+	while frames < 3000 and surface.get_mud_crust_at(p).y < 0.05:
+		await get_tree().physics_frame
+		frames += 1
+	surface.runoff_time_scale = 1.0
+	var days := frames / 60.0 * 20000.0 / 86400.0
+	for i in 150:
+		await get_tree().physics_frame
+	var cr := surface.get_mud_crust_at(p)
+	print("  wet: %.2f m of soft mud; after %.1f sunny days a %.1f cm crust over %.2f m still soft" % [wet.x, days, cr.y * 100.0, cr.x - cr.y])
+	_check("wet mud dries to a crust over mud still soft under it", wet.x > 0.3 and cr.y >= 0.045 and cr.x > cr.y + 0.05 and days > 1.0 and days < 10.0, "%.1f cm in %.1f days over %.2f m" % [cr.y * 100.0, days, cr.x - cr.y])
+	var car_b := surface.get_crust_bearing(p, 0.26)
+	var truck_b := surface.get_crust_bearing(p, 0.32)
+	print("  the crust bears %.1f kN under a car's wheel, %.1f kN under a truck's" % [car_b / 1000.0, truck_b / 1000.0])
+	var car := await _crust_drive(Vector3(-5, 0, 0), 1500.0, 700.0)
+	print("  car: sinks %.1f cm, %d breaks, %.2f m in 3 s" % [car[0] * 100.0, car[1], car[2]])
+	_check("a car rides the dried crust", car[1] == 0 and car[0] < 0.03, "%.1f cm, %d breaks" % [car[0] * 100.0, car[1]])
+	var truck := await _crust_drive(Vector3(5, 0, 0), 7000.0, 3000.0)
+	print("  truck: sinks %.1f cm, %d breaks, %.2f m in 3 s" % [truck[0] * 100.0, truck[1], truck[2]])
+	_check("a 7 t truck breaks through the crust into the mud", truck[1] > 0 and truck[0] > 0.1, "%.1f cm, %d breaks" % [truck[0] * 100.0, truck[1]])
+	# A day of rain: the crust softens back.
+	surface.moisture = 0.9
+	surface.runoff_time_scale = 20000.0
+	for i in 300:
+		await get_tree().physics_frame
+	surface.runoff_time_scale = 1.0
+	var soaked := surface.get_mud_crust_at(Vector3(0, 0, 3))
+	_check("a day of rain softens the crust back", soaked.y < 0.003 and soaked.x > 0.3, "%.1f mm crust over %.2f m" % [soaked.y * 1000.0, soaked.x])
+	wm.queue_free()
 
 
 func _run_parked_tests() -> void:
