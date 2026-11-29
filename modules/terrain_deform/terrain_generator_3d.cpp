@@ -2701,6 +2701,7 @@ void TerrainGenerator3D::clear_result() {
 	chan_buckets.clear();
 	channel_of_cell.clear();
 	lips.clear();
+	lips_rivers.clear();
 	lip_buckets.clear();
 	uplift_field.clear();
 	soil.clear();
@@ -8800,7 +8801,7 @@ double TerrainGenerator3D::_marker_face_slope(const Node3D *p_marker) {
 // grid holds a drop over a whole cell at best (16 m: about 58 degrees for 25 m), so each fall the rivers make over
 // hard rock (at least 4 m, rock at the lip at least half hard) is kept here, and _ground holds the lip's height to the
 // middle of the drop and the foot's after it, the step taking LIP_FACE metres.
-void TerrainGenerator3D::_bake_lips() {
+void TerrainGenerator3D::_bake_lips(bool p_same_rivers) {
 	lips.clear();
 	pools.clear();
 	gorges.clear();
@@ -8811,7 +8812,11 @@ void TerrainGenerator3D::_bake_lips() {
 	if (!want_lips && !plunge_pools) {
 		return;
 	}
-	const Array rivers = _rivers(1.0e5, true);
+	// The rivers' cells and widths follow the water alone: kept from the last call while it is unchanged.
+	if (!p_same_rivers || lips_rivers.is_empty()) {
+		lips_rivers = _rivers(1.0e5, true);
+	}
+	const Array rivers = lips_rivers;
 	for (int r = 0; r < rivers.size(); r++) {
 		const Dictionary d = rivers[r];
 		const PackedInt32Array cells = d["cells"];
@@ -11327,7 +11332,7 @@ void TerrainGenerator3D::_touch_up() {
 		}
 	}
 	if (!lips_same) {
-		_bake_lips();
+		_bake_lips(local && last_touch_water_same);
 	}
 	stage("lips");
 	_bake_detail_keep();

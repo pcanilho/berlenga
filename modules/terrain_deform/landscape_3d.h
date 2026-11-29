@@ -342,6 +342,9 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	LocalVector<int> need_list;
 	HashSet<uint32_t> pick_tiles;
 	HashSet<int> page_set; // chunks holding a page
+	// Chunks holding their own heights that a touch-up changed (_refresh_area): read again on workers first of all,
+	// their old heights drawn meanwhile.
+	HashMap<int, Rect2> reread_pending; // and the area (landscape space) that changed in each
 	int _ext_of(int p_chunk) const;
 	int _cell_level(int p_depth, int p_x, int p_z) const;
 	void _touch(int p_chunk);

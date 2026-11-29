@@ -134,6 +134,16 @@ func _initialize() -> void:
 		var q := c + Vector3(-6 + (k % 5) * 3, 0, -6 + (k / 5) * 3)
 		worst = maxf(worst, absf(land.get_height(q) - gen.get_height(q)))
 	_log("  landscape against generator over the stroke: worst %.3f m (%s)" % [worst, "ok" if worst < 0.05 else "FAIL"])
+	# The data map read again only over the stroke: the same as a full bake.
+	var maps := []
+	for ch in TerrainDataMap3D.CHANNEL_MAX:
+		maps.append(dm.get_channel_image(ch).get_data())
+	var partial_ms := dm.get_bake_time_msec()
+	dm.bake()
+	var differ := 0
+	for ch in TerrainDataMap3D.CHANNEL_MAX:
+		differ += 0 if dm.get_channel_image(ch).get_data() == maps[ch] else 1
+	_log("  data map after the stroke against a full bake: %d of %d channels differ (%s); %.0f ms against %.0f ms" % [differ, TerrainDataMap3D.CHANNEL_MAX, "ok" if differ == 0 else "FAIL", partial_ms, dm.get_bake_time_msec()])
 
 	# A: a generator setting, then Generate.
 	await _timed("generator setting changed, Generate", func():
@@ -145,7 +155,7 @@ func _initialize() -> void:
 
 
 func _settled() -> bool:
-	return (not veg.is_inside_tree() or veg.is_stream_idle()) and dm.is_baked() and int(land.get_stats().get("chunks", 0)) > 0
+	return (not veg.is_inside_tree() or veg.is_stream_idle()) and dm.is_baked() and not dm.is_bake_pending() and int(land.get_stats().get("chunks", 0)) > 0 and int(land.get_stats().get("rereads", 0)) == 0
 
 
 # Runs the edit, then frames until every system settled for half a second (or 600 s).

@@ -3068,8 +3068,15 @@ void Landscape3D::_refresh_area() {
 		}
 	});
 	_bump_height_gen();
-	if (!reread.is_empty()) {
-		_read_chunks(reread);
+	// Chunks with their own heights are read again on workers (_launch_heights), drawn as they were until then.
+	for (int ci : reread) {
+		const Rect2 local(lo, hi - lo);
+		Rect2 *had = reread_pending.getptr(ci);
+		if (had) {
+			*had = had->merge(local);
+		} else {
+			reread_pending.insert(ci, local);
+		}
 	}
 	for (int cz = z0; cz <= z1; cz++) {
 		for (int cx = x0; cx <= x1; cx++) {
@@ -3289,7 +3296,22 @@ void Landscape3D::_start_heights(const LocalVector<int> &p_chunks, bool p_wait) 
 
 // The next chunks to read: those the view needs first, then the rest, nearest the camera first.
 void Landscape3D::_launch_heights() {
-	if (coarse_chunks <= 0 || height_group >= 0 || !_stream_generator()) {
+	if (height_group >= 0 || !_stream_generator()) {
+		return;
+	}
+	if (!reread_pending.is_empty()) {
+		LocalVector<int> pick;
+		for (const KeyValue<int, Rect2> &kv : reread_pending) {
+			if (!chunks[kv.key].loading) {
+				pick.push_back(kv.key);
+			}
+		}
+		_start_heights(pick, false);
+		if (height_group >= 0) {
+			return;
+		}
+	}
+	if (coarse_chunks <= 0) {
 		return;
 	}
 	const Vector3 eye = (is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D()).xform(last_camera.origin);
@@ -3368,6 +3390,8 @@ void Landscape3D::_finish_heights(bool p_wait) {
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(height_group);
 	height_group = -1;
 	const int row = chunk_quads + 1;
+	const uint64_t relief_before = _relief_gens();
+	Rect2 relief_area;
 	_bump_height_gen(); // before and after the copies: a normal worked out from a mix of the two is never kept
 	for (HeightJob &job : height_jobs) {
 		Chunk &c = chunks[job.chunk];
@@ -3391,6 +3415,11 @@ void Landscape3D::_finish_heights(bool p_wait) {
 		c.max_h = job.max_h;
 		_refresh_tile_stats(job.chunk);
 		c.loading = false;
+		Rect2 changed; // a chunk read again after a touch-up changed only there; one read for the first time, all of it
+		if (const Rect2 *ra = reread_pending.getptr(job.chunk)) {
+			changed = *ra;
+			reread_pending.erase(job.chunk);
+		}
 		if (!c.fine) {
 			c.fine = true;
 			coarse_chunks--;
@@ -3405,9 +3434,14 @@ void Landscape3D::_finish_heights(bool p_wait) {
 			}
 		}
 		// The relief follows the full-resolution normals: placers on it lay that ground again.
-		if (cliff_relief > 0.0 || bank_relief > 0.0) {
+		{
 			const real_t size = chunk_quads * spacing;
-			_relief_changed(Rect2(origin.x + cx * size, origin.y + cz * size, size, size).grow(spacing));
+			const Rect2 cr = Rect2(origin.x + cx * size, origin.y + cz * size, size, size).grow(spacing);
+			const Rect2 ar = changed.has_area() ? changed.intersection(cr).grow(spacing) : cr;
+			relief_area = relief_area.has_area() ? relief_area.merge(ar) : ar;
+			if (cliff_relief > 0.0 || bank_relief > 0.0) {
+				_relief_changed(cr);
+			}
 		}
 		if (uint32_t(job.chunk) < need.size()) {
 			need[job.chunk] = 0;
@@ -3416,6 +3450,13 @@ void Landscape3D::_finish_heights(bool p_wait) {
 	_bump_height_gen();
 	height_jobs.clear();
 	lods_dirty = true;
+	// The relief maps redraw only these chunks' ground (as after a touch-up), unless more changed since they were drawn.
+	if (relief_before == (relief_dirty.has_area() ? relief_dirty_gens : relief_gens) && relief_area.has_area()) {
+		relief_dirty = relief_dirty.has_area() ? relief_dirty.merge(relief_area) : relief_area;
+		relief_dirty_gens = _relief_gens();
+	} else {
+		relief_dirty = Rect2();
+	}
 	_drop_pages();
 }
 
@@ -3466,6 +3507,7 @@ void Landscape3D::_drop_page(int p_chunk) {
 	pages--;
 	pages_dropped++;
 	page_set.erase(p_chunk);
+	reread_pending.erase(p_chunk); // back on the 4 m grid, which is current
 	c.fine = false;
 	coarse_chunks++;
 	memcpy(c.error, c.coarse_error, sizeof(c.error));
@@ -3739,6 +3781,7 @@ void Landscape3D::clear() {
 	need_list.clear();
 	pick_tiles.clear();
 	page_set.clear();
+	reread_pending.clear();
 	last_scale.clear();
 	for (int d = 0; d <= MAX_TREE_DEPTH; d++) {
 		tiles[d].clear();
@@ -4306,6 +4349,7 @@ Dictionary Landscape3D::get_stats() const {
 	d["refresh_msec"] = last_refresh_msec;
 	d["relief_msec"] = last_relief_msec;
 	d["refresh_wait_msec"] = last_refresh_wait_msec;
+	d["rereads"] = int(reread_pending.size());
 	d["refresh_chunks"] = last_refresh_chunks;
 	int tris = 0;
 	PackedInt32Array per_level;
@@ -5009,8 +5053,13 @@ void Landscape3D::_notification(int p_what) {
 			// when the view or the heights changed, then the next chunks to read.
 			_finish_meshes(false);
 			_finish_heights(false);
+			// Chunks a touch-up changed are read again before any new meshes: until then the old ones stay drawn, and
+			// meshes built from the old heights would only be built again.
+			if (!reread_pending.is_empty()) {
+				_launch_heights();
+			}
 			Camera3D *cam = _camera();
-			if (mesh_group < 0 && cam && cam->get_viewport()) {
+			if (mesh_group < 0 && reread_pending.is_empty() && cam && cam->get_viewport()) {
 				const Transform3D xf = cam->get_global_transform();
 				const Projection pr = cam->get_camera_projection();
 				const real_t vp_h = cam->get_viewport()->get_visible_rect().size.y;

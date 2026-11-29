@@ -347,7 +347,8 @@ private:
 	void _bucket_channels();
 	void _cut_tails();
 	int lip_bx = 0, lip_bz = 0;
-	void _bake_lips();
+	void _bake_lips(bool p_same_rivers = false); // p_same_rivers: the water is as at the last call (touch-ups)
+	Array lips_rivers; // the rivers the last _bake_lips read (cells and widths)
 	float _apply_lips(real_t p_x, real_t p_z, float p_g) const;
 	LocalVector<float> lake_rim_weight; // how firmly the ground holds that level: 1 within a cell, 0 at three
 	LocalVector<int32_t> river_receivers;
