@@ -3143,6 +3143,26 @@ vec4 rt_ground_sample(vec2 p_xz) {
 	return g;
 }
 // The deformation's own relief at p_xz (m, up; material.cpp ground_deform_relief()): what is laid less what is pressed.
+// A ground scan laid as detail on the plain-material patch (material.cpp ground_scan_detail(), the same lines): albedo
+// and roughness over their means, its normal tilting the world normal; p_w its weight, p_smooth how far water or a
+// sheen smooths it. p_alb, p_nrm, p_rgh: bindless indices (0 none); p_scale 1 / tile; p_lod the footprint's mip.
+void rt_ground_scan_detail(uint p_alb, uint p_nrm, uint p_rgh, float p_scale, float p_nstr, float p_rmean, vec2 p_xz, float p_lod, float p_w, float p_smooth,
+		inout vec3 r_albedo, inout float r_roughness, inout vec3 r_normal) {
+	if (p_alb == 0u || p_scale <= 0.0 || p_w <= 0.0) {
+		return;
+	}
+	vec2 uv = p_xz * p_scale;
+	vec3 am = max(textureLod(sampler2D(bindless_textures[nonuniformEXT(p_alb)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), vec2(0.5), 14.0).rgb, vec3(1e-3));
+	r_albedo *= mix(vec3(1.0), textureLod(sampler2D(bindless_textures[nonuniformEXT(p_alb)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), uv, p_lod).rgb / am, p_w);
+	float ws = p_w * (1.0 - clamp(p_smooth, 0.0, 1.0));
+	if (p_rgh != 0u && p_rmean > 0.0) {
+		r_roughness = clamp(r_roughness * mix(1.0, textureLod(sampler2D(bindless_textures[nonuniformEXT(p_rgh)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), uv, p_lod).g / p_rmean, ws), 0.02, 1.0);
+	}
+	if (p_nrm != 0u && p_nstr > 0.0) {
+		vec2 tn = textureLod(sampler2D(bindless_textures[nonuniformEXT(p_nrm)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), uv, p_lod).xy * 2.0 - 1.0;
+		r_normal = normalize(r_normal + vec3(tn.x, 0.0, tn.y) * p_nstr * ws);
+	}
+}
 float rt_ground_relief(vec2 p_xz) {
 	vec4 g = rt_ground_sample(p_xz);
 	return max(g.g, 0.0) - g.r;
@@ -3872,6 +3892,7 @@ void main() {
 	vec4 g_dep = vec4(0.0); // a fresh deposit: cover, linear colour (mud round 13)
 	vec4 g_ice = vec4(0.0); // puddle ice: thickness m, broken share (mud round 7); needle ice: height m, crumbs (round 9)
 	float g_salt = 0.0; // the salt crust round still water in a dry climate, 0 to 1 (salt_crusts)
+	float g_sand = 0.0; // the sand's share, not under litter (material.cpp ground_sand_share())
 	// The terrain round the patch reads the pore water too (the far lattice), with no grains.
 	if (rt_material_ground_deform(mat) || rt_material_ground_terrain(mat)) {
 		uint wmap_g = uint(get_rt_param(RT_PARAM_GROUND_WET_MAP));
@@ -3892,7 +3913,9 @@ void main() {
 			bool gdepb = gts.x > 5 && abs(texelFetch(sampler2D(bindless_textures[nonuniformEXT(wmap_g)], SAMPLER_NEAREST_CLAMP), ivec2(5, gts.y - 1), 0).w - 7.5) < 0.01;
 			// The salt crust last: texel 6's 8.5.
 			bool gsalt = gts.x > 6 && abs(texelFetch(sampler2D(bindless_textures[nonuniformEXT(wmap_g)], SAMPLER_NEAREST_CLAMP), ivec2(6, gts.y - 1), 0).w - 8.5) < 0.01;
-			int gblocks = 1 + (gfar ? 1 : 0) + (gcrk ? 1 : 0) + (gice ? 1 : 0) + (gpmud ? 1 : 0) + (gdepb ? 1 : 0) + (gsalt ? 1 : 0);
+			// The sand share after it: texel 7's 9.5.
+			bool gsandb = gts.x > 7 && abs(texelFetch(sampler2D(bindless_textures[nonuniformEXT(wmap_g)], SAMPLER_NEAREST_CLAMP), ivec2(7, gts.y - 1), 0).w - 9.5) < 0.01;
+			int gblocks = 1 + (gfar ? 1 : 0) + (gcrk ? 1 : 0) + (gice ? 1 : 0) + (gpmud ? 1 : 0) + (gdepb ? 1 : 0) + (gsalt ? 1 : 0) + (gsandb ? 1 : 0);
 			float grows = float((gts.y - 1) / gblocks);
 			vec2 gxz = (h.hit_pos + rt_origin.xyz).xz;
 			if (abs(grect.w - 2.5) < 0.01) {
@@ -3929,15 +3952,22 @@ void main() {
 				if (gdepb) {
 					vec2 guv = (gxz - grect.xy) / max(grect.z, 1e-3);
 					if (all(greaterThanEqual(guv, vec2(0.0))) && all(lessThanEqual(guv, vec2(1.0)))) {
-						float gv = clamp(guv.y * grows, 0.5, grows - 0.5) + float(gblocks - 1 - (gsalt ? 1 : 0)) * grows;
+						float gv = clamp(guv.y * grows, 0.5, grows - 0.5) + float(gblocks - 1 - (gsalt ? 1 : 0) - (gsandb ? 1 : 0)) * grows;
 						g_dep = textureLod(sampler2D(bindless_textures[nonuniformEXT(wmap_g)], SAMPLER_LINEAR_CLAMP), vec2(guv.x, gv / float(gts.y)), 0.0);
 					}
 				}
 				if (gsalt) {
 					vec2 guv = (gxz - grect.xy) / max(grect.z, 1e-3);
 					if (all(greaterThanEqual(guv, vec2(0.0))) && all(lessThanEqual(guv, vec2(1.0)))) {
-						float gv = clamp(guv.y * grows, 0.5, grows - 0.5) + float(gblocks - 1) * grows;
+						float gv = clamp(guv.y * grows, 0.5, grows - 0.5) + float(gblocks - 1 - (gsandb ? 1 : 0)) * grows;
 						g_salt = textureLod(sampler2D(bindless_textures[nonuniformEXT(wmap_g)], SAMPLER_LINEAR_CLAMP), vec2(guv.x, gv / float(gts.y)), 0.0).x;
+					}
+				}
+				if (gsandb && rt_material_ground_deform(mat)) {
+					vec2 guv = (gxz - grect.xy) / max(grect.z, 1e-3);
+					if (all(greaterThanEqual(guv, vec2(0.0))) && all(lessThanEqual(guv, vec2(1.0)))) {
+						float gv = clamp(guv.y * grows, 0.5, grows - 0.5) + float(gblocks - 1) * grows;
+						g_sand = clamp(textureLod(sampler2D(bindless_textures[nonuniformEXT(wmap_g)], SAMPLER_LINEAR_CLAMP), vec2(guv.x, gv / float(gts.y)), 0.0).x, 0.0, 1.0);
 					}
 				}
 				g_grain = clamp(gw.z, 0.0, 1.0);
@@ -3987,6 +4017,8 @@ void main() {
 				float mwal = g.a < 0.0 ? smoothstep(0.0, 0.02, -g.a) : 0.0;
 				float gmud = clamp(max(mwork * mplas, max(mwal, clamp(g_dep.x, 0.0, 1.0))), 0.0, 1.0);
 				float g_a_raw = g.a;
+				float g_h0 = max(g.g, 0.0) - g.r; // the relief here and 8 cm round (+x, -x, +z, -z), read once
+				vec4 g_h4 = vec4(0.0);
 				float mlod = 0.0;
 				if (gmud > 0.0) {
 					// The scan's level from the hit's footprint, and its relief (material.cpp ground_mud_relief()).
@@ -4011,8 +4043,9 @@ void main() {
 					// Drying mud's rims and floors (material.cpp ground_mud_rim(), ground_mud_rim_tint(),
 					// ground_mud_wetness(), mud detail step 3): crests dry first, hollows stay wet.
 					vec2 gxz = gpos.xz;
-					float me = rt_ground_relief(gxz) - 0.25 * (rt_ground_relief(gxz + vec2(0.08, 0.0)) + rt_ground_relief(gxz - vec2(0.08, 0.0)) +
-							rt_ground_relief(gxz + vec2(0.0, 0.08)) + rt_ground_relief(gxz - vec2(0.0, 0.08))) + g_relief;
+					g_h4 = vec4(rt_ground_relief(gxz + vec2(0.08, 0.0)), rt_ground_relief(gxz - vec2(0.08, 0.0)),
+							rt_ground_relief(gxz + vec2(0.0, 0.08)), rt_ground_relief(gxz - vec2(0.0, 0.08)));
+					float me = max(g.g, 0.0) - g.r - 0.25 * dot(g_h4, vec4(1.0)) + g_relief;
 					float mrim = clamp(me / 0.015, -1.0, 1.0);
 					float mdry = 1.0 - 0.5 * mrim * gmud;
 					g.b = 1.0 - (1.0 - g.b) * mdry;
@@ -4089,6 +4122,44 @@ void main() {
 						}
 					}
 				}
+				// The sand scans on the sand (material.cpp ground_sand_detail()): the terrain's sand layer scan, and by its
+				// beach band the beach overlay's, less the mud's share (it has its own scan).
+				{
+					float sw = g_sand * (1.0 - gmud);
+					uint gsa0 = uint(get_rt_param(RT_PARAM_GROUND_SAND_SCAN_ALBEDO));
+					uint gba0 = uint(get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_ALBEDO));
+					float gss = get_rt_param(RT_PARAM_GROUND_SAND_SCAN_SCALE);
+					float gbs = get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_SCALE);
+					bool son = gsa0 != 0u && gss > 0.0;
+					bool bon = gba0 != 0u && gbs > 0.0;
+					if (sw > 0.0 && (son || bon)) {
+						float sfp;
+						if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+							vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
+									scene_data_block.data.inv_view_matrix[2].w);
+							float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
+							sfp = scene_data_block.data.projection_matrix[3][3] != 0.0 ? pix : distance(h.hit_pos, cam) * pix;
+						} else {
+							sfp = exp2(rt_cone_footprint_log2);
+						}
+						float beach = 1.0 - smoothstep(get_rt_param(RT_PARAM_GROUND_BEACH_HEIGHT), get_rt_param(RT_PARAM_GROUND_BEACH_HEIGHT) + 4.0, gpos.y - get_rt_param(RT_PARAM_GROUND_BEACH_SEA_LEVEL));
+						beach = bon ? (son ? beach : 1.0) : 0.0;
+						// Smooth under standing water and the wet sheen (material.cpp: the water's gloss, 0.85 of the sheen).
+						float ssm = max(smoothstep(0.00004, 0.0008, g_water), 0.85 * g_sheen);
+						if (son) {
+							float ssz = float(textureSize(sampler2D(bindless_textures[nonuniformEXT(gsa0)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0).x);
+							rt_ground_scan_detail(gsa0, uint(get_rt_param(RT_PARAM_GROUND_SAND_SCAN_NORMAL)), uint(get_rt_param(RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS)), gss,
+									get_rt_param(RT_PARAM_GROUND_SAND_SCAN_NORMAL_STRENGTH), get_rt_param(RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS_MEAN), gpos.xz,
+									max(log2(max(sfp * gss * ssz, 1e-6)), 0.0), sw * (1.0 - beach), ssm, m.albedo, m.roughness, m.normal);
+						}
+						if (beach > 0.0) {
+							float bsz = float(textureSize(sampler2D(bindless_textures[nonuniformEXT(gba0)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0).x);
+							rt_ground_scan_detail(gba0, uint(get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_NORMAL)), uint(get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS)), gbs,
+									get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_NORMAL_STRENGTH), get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS_MEAN), gpos.xz,
+									max(log2(max(sfp * gbs * bsz, 1e-6)), 0.0), sw * beach, ssm, m.albedo, m.roughness, m.normal);
+						}
+					}
+				}
 				// The tyre's smear in streaks along the rut (material.cpp ground_tyre_smear(), mud detail step 4).
 				{
 					float tsfp;
@@ -4103,19 +4174,23 @@ void main() {
 					float tsm = (g_a_raw >= 0.0 && g_a_raw <= 1.0 ? 1.0 - g_a_raw : 0.0) * smoothstep(0.5, 0.85, h.geometry_normal.y) * (1.0 - smoothstep(0.01, 0.04, tsfp)) * gmud; // on mud only
 					if (tsm > 0.0) {
 						vec2 txz0 = gpos.xz;
-						float th9[9];
-						for (int j = 0; j < 3; j++) {
-							for (int i = 0; i < 3; i++) {
-								th9[j * 3 + i] = rt_ground_relief(txz0 + vec2(float(i - 1), float(j - 1)) * 0.1);
-							}
-						}
+						float th9[9]; // the corners read here, the middle cross is the rim's (material.cpp ground_tyre_smear())
+						th9[0] = rt_ground_relief(txz0 + vec2(-0.08, -0.08));
+						th9[1] = g_h4.w;
+						th9[2] = rt_ground_relief(txz0 + vec2(0.08, -0.08));
+						th9[3] = g_h4.y;
+						th9[4] = g_h0;
+						th9[5] = g_h4.x;
+						th9[6] = rt_ground_relief(txz0 + vec2(-0.08, 0.08));
+						th9[7] = g_h4.z;
+						th9[8] = rt_ground_relief(txz0 + vec2(0.08, 0.08));
 						float txx = 0.0;
 						float txz = 0.0;
 						float tzz = 0.0;
 						for (int j = 0; j < 2; j++) {
 							for (int i = 0; i < 2; i++) {
-								float tgx = (th9[j * 3 + i + 1] + th9[j * 3 + i + 4] - th9[j * 3 + i] - th9[j * 3 + i + 3]) / 0.2;
-								float tgz = (th9[j * 3 + i + 3] + th9[j * 3 + i + 4] - th9[j * 3 + i] - th9[j * 3 + i + 1]) / 0.2;
+								float tgx = (th9[j * 3 + i + 1] + th9[j * 3 + i + 4] - th9[j * 3 + i] - th9[j * 3 + i + 3]) / 0.16;
+								float tgz = (th9[j * 3 + i + 3] + th9[j * 3 + i + 4] - th9[j * 3 + i] - th9[j * 3 + i + 1]) / 0.16;
 								txx += tgx * tgx;
 								txz += tgx * tgz;
 								tzz += tgz * tgz;

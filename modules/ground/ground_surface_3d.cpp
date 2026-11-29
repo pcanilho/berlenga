@@ -5271,7 +5271,15 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 			salt = salt_crust[i] > 0.0f;
 		}
 	}
-	const int blocks = 1 + (far ? 1 : 0) + (cracks ? 1 : 0) + (ice ? 1 : 0) + (pmud ? 1 : 0) + (dep_block ? 1 : 0) + (salt ? 1 : 0);
+	// Then, with sand on the lattice, its share (texel 7's tag 9.5): where the plain patch lays the terrain's sand or
+	// beach scan (material.cpp ground_sand_detail()), so its prints and dents carry the same grain as the dunes round them.
+	bool sand_block = false;
+	if (on && n >= 8) {
+		for (int i = 0; i < n * n && !sand_block; i++) {
+			sand_block = cells[i].deformable && cells[i].sand > 0.0f;
+		}
+	}
+	const int blocks = 1 + (far ? 1 : 0) + (cracks ? 1 : 0) + (ice ? 1 : 0) + (pmud ? 1 : 0) + (dep_block ? 1 : 0) + (salt ? 1 : 0) + (sand_block ? 1 : 0);
 	const int w = on ? n : (wet_texture.is_valid() ? wet_texture->get_width() : 1);
 	const int h = on ? blocks * n + 1 : (wet_texture.is_valid() ? wet_texture->get_height() : 2);
 	Vector<uint8_t> data;
@@ -5310,7 +5318,7 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 		}
 		float *r = d + blocks * n * n * 4;
 		if (pmud) {
-			float *pd = d + (blocks - 1 - (dep_block ? 1 : 0) - (salt ? 1 : 0)) * n * n * 4;
+			float *pd = d + (blocks - 1 - (dep_block ? 1 : 0) - (salt ? 1 : 0) - (sand_block ? 1 : 0)) * n * n * 4;
 			for (int i = 0; i < n * n; i++) {
 				const float wx = (ground_origin.x + i % n) * ground_spacing;
 				const float wz = (ground_origin.y + i / n) * ground_spacing;
@@ -5323,14 +5331,22 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 			r[19] = 6.5f;
 		}
 		if (salt) {
-			float *sd = d + (blocks - 1) * n * n * 4;
+			float *sd = d + (blocks - 1 - (sand_block ? 1 : 0)) * n * n * 4;
 			for (int i = 0; i < n * n; i++) {
 				sd[i * 4 + 0] = salt_crust[i];
 			}
 			r[27] = 8.5f;
 		}
+		if (sand_block) {
+			float *nd = d + (blocks - 1) * n * n * 4;
+			for (int i = 0; i < n * n; i++) {
+				const Cell &c = cells[i];
+				nd[i * 4 + 0] = c.deformable ? c.sand * (1.0f - MIN(c.litter / 0.02f, 1.0f)) : 0.0f; // litter hides it
+			}
+			r[31] = 9.5f;
+		}
 		if (dep_block) {
-			float *dd = d + (blocks - 1 - (salt ? 1 : 0)) * n * n * 4;
+			float *dd = d + (blocks - 1 - (salt ? 1 : 0) - (sand_block ? 1 : 0)) * n * n * 4;
 			for (int i = 0; i < n * n; i++) {
 				if (ground_dep[i] <= 0.0f) {
 					continue;

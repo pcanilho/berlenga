@@ -465,13 +465,14 @@ vec4 grass_ground_mud(vec2 p_xz) {
 		return vec4(0.0);
 	}
 	int blocks = 1;
-	for (int k = 1; k < 7; k++) {
-		blocks += abs(texelFetch(ground_wet_map, ivec2(k, ts.y - 1), 0).w - (2.5 + float(k))) < 0.01 ? 1 : 0;
+	for (int k = 1; k < 8; k++) {
+		blocks += ts.x > k && abs(texelFetch(ground_wet_map, ivec2(k, ts.y - 1), 0).w - (2.5 + float(k))) < 0.01 ? 1 : 0;
 	}
-	// The plant mud block, before a fresh deposit's (texel 5's tag 7.5) and a salt crust's (texel 6's 8.5) when there
-	// are any.
+	// The plant mud block, before a fresh deposit's (texel 5's tag 7.5), a salt crust's (texel 6's 8.5) and the sand
+	// share's (texel 7's 9.5) when there are any.
 	int at = blocks - 1 - (ts.x > 5 && abs(texelFetch(ground_wet_map, ivec2(5, ts.y - 1), 0).w - 7.5) < 0.01 ? 1 : 0)
-			- (ts.x > 6 && abs(texelFetch(ground_wet_map, ivec2(6, ts.y - 1), 0).w - 8.5) < 0.01 ? 1 : 0);
+			- (ts.x > 6 && abs(texelFetch(ground_wet_map, ivec2(6, ts.y - 1), 0).w - 8.5) < 0.01 ? 1 : 0)
+			- (ts.x > 7 && abs(texelFetch(ground_wet_map, ivec2(7, ts.y - 1), 0).w - 9.5) < 0.01 ? 1 : 0);
 	float rows = float((ts.y - 1) / blocks);
 	float v = clamp(uv.y * rows, 0.5, rows - 0.5) + float(at) * rows;
 	return textureLod(ground_wet_map, vec2(uv.x, v / float(ts.y)), 0.0);
