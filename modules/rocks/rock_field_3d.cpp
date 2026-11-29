@@ -3997,6 +3997,25 @@ float RockField3D::_frost_gate(const TerrainGenerator3D *p_gen, const FrostClima
 // 2008), on soil (not bare rock, talus, water, sand or sea) up to 30 to 38 degrees, not where the sorting gathers the
 // stones itself, seen by the cold summer's bareness (a closed sward or forest floor hides most of them) and a little
 // more on thin regolith. r_normal: the hillside's normal over 4 m (the clasts' fabric follows its fall line).
+// The frost rubble's mean footprint over its class's nominal one (the detail cells' per_cover: 0.785 x d1 x d2): its
+// sizes lean to the coarse end of the class (d1 (d2 / d1)^(u^0.6)) and a share p_cobbles are cobbles of 15 to 50 cm,
+// whose area outweighs the rest. The cover maps scale the rubble's share by it, so the ground past the stones' reach
+// carries the cover they lay (a third of it, before: the rubble stopped at a hard edge there).
+static float rf_rubble_area(float p_d1, float p_d2, float p_cobbles) {
+	if (p_d1 <= 0.0f || p_d2 <= 0.0f) {
+		return 1.0f;
+	}
+	float m = 0.0f;
+	for (int i = 0; i < 16; i++) {
+		const float s = p_d1 * Math::pow(p_d2 / p_d1, Math::pow((i + 0.5f) / 16.0f, 0.6f));
+		m += s * s;
+	}
+	m /= 16.0f;
+	const float r = 0.5f / 0.15f;
+	const float cm = 0.15f * 0.15f * (r * r - 1.0f) / (2.0f * Math::log(r));
+	return ((1.0f - p_cobbles) * m + p_cobbles * cm) / (p_d1 * p_d2);
+}
+
 float RockField3D::_rubble_gate(const TerrainGenerator3D *p_gen, const FrostClimate &p_frost, const Vector3 &p_at, Vector3 &r_normal) const {
 	r_normal = Vector3(0, 1, 0);
 	if (!p_frost.on || !p_frost.rubble) {
@@ -10437,9 +10456,11 @@ void RockField3D::_cover_fill(CoverJob *p_job) {
 				const float rg = p_job->field->_rubble_gate(gen, p_job->frost, c, rn);
 				if (rg > 0.0f) {
 					static const float rubble_cover[3] = { 0.22f, 0.14f, 0.08f };
+					// The cobbles' share in the coarse class, as the detail cells draw it (more on a lobe's stony front).
+					const float cobbles = 0.05f + 0.3f * float(gen->get_solifluction_at(c).y);
 					for (int k = 0; k < 3; k++) {
 						if (p_job->sizes[k][1] > p_job->sizes[k][0] * 1.01f) {
-							cover[k] += MIN(rubble_cover[k] * rg, 0.45f);
+							cover[k] += MIN(rubble_cover[k] * rg * rf_rubble_area(p_job->sizes[k][0], p_job->sizes[k][1], k == 0 ? cobbles : 0.0f), 0.45f);
 							any = true;
 						}
 					}
