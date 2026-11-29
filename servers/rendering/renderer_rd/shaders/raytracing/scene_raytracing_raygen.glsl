@@ -3987,6 +3987,8 @@ void main() {
 				float mwal = g.a < 0.0 ? smoothstep(0.0, 0.02, -g.a) : 0.0;
 				float gmud = clamp(max(mwork * mplas, max(mwal, clamp(g_dep.x, 0.0, 1.0))), 0.0, 1.0);
 				float g_a_raw = g.a;
+				float g_h0 = max(g.g, 0.0) - g.r; // the relief here and 8 cm round (+x, -x, +z, -z), read once
+				vec4 g_h4 = vec4(0.0);
 				float mlod = 0.0;
 				if (gmud > 0.0) {
 					// The scan's level from the hit's footprint, and its relief (material.cpp ground_mud_relief()).
@@ -4011,8 +4013,9 @@ void main() {
 					// Drying mud's rims and floors (material.cpp ground_mud_rim(), ground_mud_rim_tint(),
 					// ground_mud_wetness(), mud detail step 3): crests dry first, hollows stay wet.
 					vec2 gxz = gpos.xz;
-					float me = rt_ground_relief(gxz) - 0.25 * (rt_ground_relief(gxz + vec2(0.08, 0.0)) + rt_ground_relief(gxz - vec2(0.08, 0.0)) +
-							rt_ground_relief(gxz + vec2(0.0, 0.08)) + rt_ground_relief(gxz - vec2(0.0, 0.08))) + g_relief;
+					g_h4 = vec4(rt_ground_relief(gxz + vec2(0.08, 0.0)), rt_ground_relief(gxz - vec2(0.08, 0.0)),
+							rt_ground_relief(gxz + vec2(0.0, 0.08)), rt_ground_relief(gxz - vec2(0.0, 0.08)));
+					float me = max(g.g, 0.0) - g.r - 0.25 * dot(g_h4, vec4(1.0)) + g_relief;
 					float mrim = clamp(me / 0.015, -1.0, 1.0);
 					float mdry = 1.0 - 0.5 * mrim * gmud;
 					g.b = 1.0 - (1.0 - g.b) * mdry;
@@ -4103,19 +4106,23 @@ void main() {
 					float tsm = (g_a_raw >= 0.0 && g_a_raw <= 1.0 ? 1.0 - g_a_raw : 0.0) * smoothstep(0.5, 0.85, h.geometry_normal.y) * (1.0 - smoothstep(0.01, 0.04, tsfp)) * gmud; // on mud only
 					if (tsm > 0.0) {
 						vec2 txz0 = gpos.xz;
-						float th9[9];
-						for (int j = 0; j < 3; j++) {
-							for (int i = 0; i < 3; i++) {
-								th9[j * 3 + i] = rt_ground_relief(txz0 + vec2(float(i - 1), float(j - 1)) * 0.1);
-							}
-						}
+						float th9[9]; // the corners read here, the middle cross is the rim's (material.cpp ground_tyre_smear())
+						th9[0] = rt_ground_relief(txz0 + vec2(-0.08, -0.08));
+						th9[1] = g_h4.w;
+						th9[2] = rt_ground_relief(txz0 + vec2(0.08, -0.08));
+						th9[3] = g_h4.y;
+						th9[4] = g_h0;
+						th9[5] = g_h4.x;
+						th9[6] = rt_ground_relief(txz0 + vec2(-0.08, 0.08));
+						th9[7] = g_h4.z;
+						th9[8] = rt_ground_relief(txz0 + vec2(0.08, 0.08));
 						float txx = 0.0;
 						float txz = 0.0;
 						float tzz = 0.0;
 						for (int j = 0; j < 2; j++) {
 							for (int i = 0; i < 2; i++) {
-								float tgx = (th9[j * 3 + i + 1] + th9[j * 3 + i + 4] - th9[j * 3 + i] - th9[j * 3 + i + 3]) / 0.2;
-								float tgz = (th9[j * 3 + i + 3] + th9[j * 3 + i + 4] - th9[j * 3 + i] - th9[j * 3 + i + 1]) / 0.2;
+								float tgx = (th9[j * 3 + i + 1] + th9[j * 3 + i + 4] - th9[j * 3 + i] - th9[j * 3 + i + 3]) / 0.16;
+								float tgz = (th9[j * 3 + i + 3] + th9[j * 3 + i + 4] - th9[j * 3 + i] - th9[j * 3 + i + 1]) / 0.16;
 								txx += tgx * tgx;
 								txz += tgx * tgz;
 								tzz += tgz * tgz;

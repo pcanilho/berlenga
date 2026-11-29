@@ -3485,11 +3485,16 @@ void fragment() {)";
 		code += R"(	vec3 ground_wet = vec3(0.0);
 	float ground_fp = 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
 	ground_fp = PROJECTION_MATRIX[3][3] != 0.0 ? ground_fp : length(VERTEX) * ground_fp;
-	vec2 ground_rim = ground_mud_rim((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz); // drying mud's rims and floors
+	// The ground under the pixel, read once for all the mud's detail (ground_mud_prepare()).
+	vec4 ground_d;
+	vec4 ground_h4;
+	vec3 ground_mud;
+	ground_mud_prepare((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, ground_d, ground_h4, ground_mud);
+	vec2 ground_rim = vec2(ground_mud.z, ground_mud.x); // drying mud's rims and floors
 	{
-		vec2 gd_tint = ground_mud_rim_tint(ground_deform_tint((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz), ground_rim);
+		vec2 gd_tint = ground_mud_rim_tint(vec2(ground_d.b, ground_d.a < 0.0 ? 1.0 : ground_d.a), ground_rim); // ground_deform_tint()
 		ALBEDO *= gd_tint.x;
-		ALBEDO = min(ALBEDO * ground_mud_subsoil((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y, ground_rim.y), vec3(0.9)); // a deep rut's subsoil
+		ALBEDO = min(ALBEDO * ground_mud_subsoil((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz, ground_d.r, (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y, ground_mud.x), vec3(0.9)); // a deep rut's subsoil
 		// The field's millimetre relief (a swash mark's lip, a print's rim) is finer than the shadow map can shade:
 		// raster only, as SSAO is, its curvature lightens what stands up and darkens the foot of it, the depth
 		// buffer's unsharp mask (Luft, Colditz and Deussen 2006) on the field's own heights a texel and a half
@@ -3794,19 +3799,19 @@ void fragment() {)";
 		// The mud scan on its mud (ground_mud_detail()), under any water standing on it.
 		code += R"(	{
 		vec3 gmd_p = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		float gmd_m = ground_mud_params.w > 0.5 ? ground_deform_mud(gmd_p) : 0.0;
+		float gmd_m = ground_mud_params.w > 0.5 ? ground_mud.x : 0.0;
 		if (gmd_m > 0.0) {
 			vec3 gmd_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 			// Smooth where water stands, where the wet sheen is, and where the tyre smeared it (the fresh sheen: the
 			// field's A, which scales the floor's roughness): the remoulded face has lost its lumps.
-			float gmd_a = ground_deform_sample(gmd_p.xz).a;
+			float gmd_a = ground_d.a;
 			float gmd_s = (gmd_a >= 0.0 && gmd_a <= 1.0 ? 1.0 - gmd_a : 0.0) * smoothstep(0.5, 0.85, gmd_n.y);
-			ground_mud_detail(gmd_p, gmd_m, max(max(smoothstep(0.00004, 0.0008, ground_deform_water(gmd_p) - ground_mud_relief(gmd_p)), 0.85 * ground_wet.y), gmd_s), ALBEDO, ROUGHNESS, gmd_n);
+			ground_mud_detail(gmd_p, gmd_m, max(max(smoothstep(0.00004, 0.0008, ground_deform_water(gmd_p) - ground_mud.y), 0.85 * ground_wet.y), gmd_s), ALBEDO, ROUGHNESS, gmd_n);
 			NORMAL = normalize((VIEW_MATRIX * vec4(gmd_n, 0.0)).xyz);
 		}
 		// The tyre's smear in streaks along the rut (ground_tyre_smear()).
-		float gts_m = ground_mud_params.w > 0.5 ? gmd_m : ground_deform_mud(gmd_p); // with or without the scan
-		vec3 gts = gts_m > 0.0 ? ground_tyre_smear(gmd_p, (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y, ground_fp) : vec3(0.0, 0.0, 1.0);
+		float gts_m = ground_mud.x; // with or without the scan
+		vec3 gts = gts_m > 0.0 ? ground_tyre_smear(gmd_p.xz, ground_d, ground_h4, (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y, ground_fp) : vec3(0.0, 0.0, 1.0);
 		if (gts.z != 1.0) { // on mud only
 			ROUGHNESS = clamp(ROUGHNESS * mix(1.0, gts.z, gts_m), 0.02, 1.0);
 			NORMAL = normalize(NORMAL - (VIEW_MATRIX * vec4(gts.x * gts_m, 0.0, gts.y * gts_m, 0.0)).xyz);
@@ -3857,10 +3862,10 @@ void fragment() {)";
 		code += R"(	{
 		float gwd = ground_deform_water((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
 		if (gwd > 0.0) {
-			// The mud's own lumps under it (ground_mud_relief()): the hollows fill first, the crests stand out of
+			// The mud's own lumps under it (ground_mud_prepare()): the hollows fill first, the crests stand out of
 			// it, and a crest just clear of the water is still soaked and glistens (the capillary fringe over the
 			// water's line, some 6 mm in clay): the wet ring round each puddle and each island.
-			float gmr = ground_mud_relief((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
+			float gmr = ground_mud.y;
 			float gring = gmr > gwd ? 1.0 - smoothstep(0.0, 0.006, gmr - gwd) : 0.0;
 			gwd = max(gwd - gmr, 0.0);
 			ALBEDO *= mix(1.0, 0.52, gring * (1.0 - clamp(ground_wet.x, 0.0, 1.0)));
@@ -6609,17 +6614,19 @@ float ground_deform_exposed(vec3 p_world) {
 // ground (the map's A: mud's 0.35 to 0.7 of the roughness, moist soil's 0.6, dry soil none), or the pore water's
 // saturation past half; wallows of muddy water and fresh mud deposits at any wetness. A rut the sward has grown back over
 // is ground again. The scan is detail only: the mud's own wetness, water and tint stay the patch's.
-float ground_deform_mud(vec3 p_world) {
-	if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {
-		return 0.0;
-	}
-	vec4 d = ground_deform_sample(p_world.xz);
+float ground_deform_mud_d(vec3 p_world, vec4 d) { // ground_deform_mud() on the field's sample d, already taken
 	float regrown = clamp((d.a - 1.0) / 0.02, 0.0, 1.0);
 	float worked = max(smoothstep(0.008, 0.03, abs(d.r)), smoothstep(0.03, 0.15, abs(1.0 - d.b))) * (1.0 - regrown);
 	float plastic = max(d.a >= 0.0 && d.a <= 1.0 ? 1.0 - smoothstep(0.7, 0.92, d.a) : 0.0, smoothstep(0.35, 0.55, ground_wet_at(p_world, vec3(0.0, 1.0, 0.0)).x));
 	float wallow = d.a < 0.0 ? smoothstep(0.0, 0.02, -d.a) : 0.0;
 	float laid = clamp(ground_deposit_state(p_world.xz).x, 0.0, 1.0);
 	return clamp(max(worked * plastic, max(wallow, laid)), 0.0, 1.0);
+}
+float ground_deform_mud(vec3 p_world) {
+	if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {
+		return 0.0;
+	}
+	return ground_deform_mud_d(p_world, ground_deform_sample(p_world.xz));
 }
 // The mud scan on the plain-material patch's mud (docs/ideas/mud.md, close-up detail step 1), the terrain material's
 // mud_scan slot on its own patch: where ground_deform_mud() says mud, the scan's grain, smears and pebbles. A height
@@ -6647,42 +6654,41 @@ void ground_mud_detail(vec3 p_world, float p_mud, float p_smooth, inout vec3 r_a
 	vec2 tn = texture(ground_mud_normal, uv).xy * 2.0 - 1.0;
 	r_normal = normalize(r_normal + vec3(tn.x, 0.0, tn.y) * ground_mud_params.y * ws);
 }
-// The mud scan's relief about its mean, m (mud detail step 2): its height map over the scan's lumps, some 1.5 cm
-// from hollow to crest, where ground_deform_mud() says mud. Water standing on the mud fills the scan's hollows first
-// and its crests break the surface (Lagarde 2013's puddles from the height map), so a puddle's edge follows the mud's
-// lumps, not the field's cells. The path tracer applies the same lines.
-float ground_mud_relief(vec3 p_world) {
-	if (ground_mud_params.w < 0.5) {
-		return 0.0;
-	}
-	float m = ground_deform_mud(p_world);
-	if (m <= 0.0) {
-		return 0.0;
-	}
-	float hm = textureLod(ground_mud_height, vec2(0.5), 14.0).r;
-	return 0.015 * (texture(ground_mud_height, p_world.xz * ground_mud_params.x).r - hm) * smoothstep(0.0, 0.5, m);
-}
-// Drying mud is not evenly wet (mud detail step 3): its crests and rims, proud of the ground round them and open to
-// the air, dry first, and its floors and hollows, where the water drains, stay wet. ground_mud_rim() is the ground's
-// rise over its mean some 8 cm round (berms, rut lips) plus the mud scan's lumps (ground_mud_relief()), as -1
-// (hollow) to 1 (crest) over 1.5 cm, and the mud mask (ground_deform_mud()). It shifts the mud's own wet look (the
-// field's darkening B and gloss A, by half: ground_mud_rim_tint()) and the pore water's saturation
-// (ground_mud_wetness()). The path tracer applies the same lines.
-vec2 ground_mud_rim(vec3 p_world) {
+// Everything the mud detail reads of the ground at a point, taken once (each step used to take its own: some twenty
+// reads of the field a mud pixel). r_d: the field's sample (ground_deform_sample()); r_h4: its relief 8 cm to +x, -x,
+// +z and -z (on mud only); r_mud: the mud mask (ground_deform_mud()), the mud scan's relief about its mean, m
+// (step 2), and the rim, -1 (hollow) to 1 (crest) (step 3). Off the patch: an untouched sample and no mud.
+//
+// Step 2, puddles: the scan's relief is its height map over the scan's lumps, some 1.5 cm from hollow to crest, where
+// ground_deform_mud() says mud. Water standing on the mud fills the scan's hollows first and its crests break the
+// surface (Lagarde 2013's puddles from the height map), so a puddle's edge follows the mud's lumps, not the field's
+// cells.
+// Step 3, drying: mud does not dry evenly. Its crests and rims, proud of the ground round them and open to the air, dry
+// first, and its floors and hollows, where the water drains, stay wet. The rim is the ground's rise over its mean 8 cm
+// round (berms, rut lips) plus the scan's lumps, over 1.5 cm. It shifts the mud's own wet look (the field's darkening
+// B and gloss A, by half: ground_mud_rim_tint()) and the pore water's saturation (ground_mud_wetness()).
+// The path tracer applies the same lines.
+void ground_mud_prepare(vec3 p_world, out vec4 r_d, out vec4 r_h4, out vec3 r_mud) {
+	r_d = vec4(0.0, 0.0, 1.0, 1.0);
+	r_h4 = vec4(0.0);
+	r_mud = vec3(0.0);
 	if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {
-		return vec2(0.0);
-	}
-	float m = ground_deform_mud(p_world);
-	if (m <= 0.0) {
-		return vec2(0.0);
+		return;
 	}
 	vec2 xz = p_world.xz;
-	float e = ground_deform_relief(xz) - 0.25 * (ground_deform_relief(xz + vec2(0.08, 0.0)) + ground_deform_relief(xz - vec2(0.08, 0.0)) +
-			ground_deform_relief(xz + vec2(0.0, 0.08)) + ground_deform_relief(xz - vec2(0.0, 0.08)));
-	if (ground_mud_params.w > 0.5) {
-		e += 0.015 * (texture(ground_mud_height, xz * ground_mud_params.x).r - textureLod(ground_mud_height, vec2(0.5), 14.0).r) * smoothstep(0.0, 0.5, m);
+	r_d = ground_deform_sample(xz);
+	float m = ground_deform_mud_d(p_world, r_d);
+	if (m <= 0.0) {
+		return;
 	}
-	return vec2(clamp(e / 0.015, -1.0, 1.0), m);
+	r_h4 = vec4(ground_deform_relief(xz + vec2(0.08, 0.0)), ground_deform_relief(xz - vec2(0.08, 0.0)),
+			ground_deform_relief(xz + vec2(0.0, 0.08)), ground_deform_relief(xz - vec2(0.0, 0.08)));
+	float rel = 0.0;
+	if (ground_mud_params.w > 0.5) {
+		rel = 0.015 * (texture(ground_mud_height, xz * ground_mud_params.x).r - textureLod(ground_mud_height, vec2(0.5), 14.0).r) * smoothstep(0.0, 0.5, m);
+	}
+	float e = max(r_d.g, 0.0) - r_d.r - 0.25 * dot(r_h4, vec4(1.0)) + rel;
+	r_mud = vec3(m, rel, clamp(e / 0.015, -1.0, 1.0));
 }
 // The field's tint (ground_deform_tint(): darkening, gloss) with the rim's shift: crests half as dark and glossy,
 // hollows half again.
@@ -6705,32 +6711,34 @@ float ground_mud_wetness(float p_s, vec2 p_rim) {
 // 1 - A, on floors), and the shear leaves the gloss in streaks along the slip, fine grooves a few millimetres apart
 // drawn out along the rut (soil smearing under wheel slip; the streaks as stretched noise along a flow direction, as
 // Vlachos 2010 stretches ripples along a flow map). The rut's direction is the ground's own: the orientation of the
-// relief's gradient over some 20 cm (a structure tensor on a 3 x 3 of the field's heights, so a rut's two walls
+// relief's gradient over some 16 cm (a structure tensor on a 3 x 3 of the field's heights, its middle cross the rim's, so a rut's two walls
 // agree), whose minor axis runs along the rut. Returns the slope (x, z) of the grooves and the roughness factor (mean
 // 1); faded past a few millimetres a pixel and where the orientation is unsure. The path tracer applies the same lines.
-vec3 ground_tyre_smear(vec3 p_world, float p_ny, float p_fp) {
-	if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {
-		return vec3(0.0, 0.0, 1.0);
-	}
-	vec2 xz = p_world.xz;
-	float a = ground_deform_sample(xz).a;
+vec3 ground_tyre_smear(vec2 p_xz, vec4 p_d, vec4 p_h4, float p_ny, float p_fp) {
+	float a = p_d.a;
 	float sm = (a >= 0.0 && a <= 1.0 ? 1.0 - a : 0.0) * smoothstep(0.5, 0.85, p_ny) * (1.0 - smoothstep(0.01, 0.04, p_fp));
 	if (sm <= 0.0) {
 		return vec3(0.0, 0.0, 1.0);
 	}
+	vec2 xz = p_xz;
+	// The 3 x 3 (x across, z down): the corners read here, the middle cross is ground_mud_prepare()'s.
 	float hh[9];
-	for (int j = 0; j < 3; j++) {
-		for (int i = 0; i < 3; i++) {
-			hh[j * 3 + i] = ground_deform_relief(xz + vec2(float(i - 1), float(j - 1)) * 0.1);
-		}
-	}
+	hh[0] = ground_deform_relief(xz + vec2(-0.08, -0.08));
+	hh[1] = p_h4.w;
+	hh[2] = ground_deform_relief(xz + vec2(0.08, -0.08));
+	hh[3] = p_h4.y;
+	hh[4] = max(p_d.g, 0.0) - p_d.r;
+	hh[5] = p_h4.x;
+	hh[6] = ground_deform_relief(xz + vec2(-0.08, 0.08));
+	hh[7] = p_h4.z;
+	hh[8] = ground_deform_relief(xz + vec2(0.08, 0.08));
 	float txx = 0.0;
 	float txz = 0.0;
 	float tzz = 0.0;
 	for (int j = 0; j < 2; j++) {
 		for (int i = 0; i < 2; i++) {
-			float gx = (hh[j * 3 + i + 1] + hh[j * 3 + i + 4] - hh[j * 3 + i] - hh[j * 3 + i + 3]) / 0.2;
-			float gz = (hh[j * 3 + i + 3] + hh[j * 3 + i + 4] - hh[j * 3 + i] - hh[j * 3 + i + 1]) / 0.2;
+			float gx = (hh[j * 3 + i + 1] + hh[j * 3 + i + 4] - hh[j * 3 + i] - hh[j * 3 + i + 3]) / 0.16;
+			float gz = (hh[j * 3 + i + 3] + hh[j * 3 + i + 4] - hh[j * 3 + i] - hh[j * 3 + i + 1]) / 0.16;
 			txx += gx * gx;
 			txz += gx * gz;
 			tzz += gz * gz;
@@ -6760,15 +6768,14 @@ vec3 ground_tyre_smear(vec3 p_world, float p_ny, float p_fp) {
 // Subsoil in deep ruts (mud detail step 6): soil is layered, a dark topsoil (the A horizon, rich in organic matter,
 // some 15 to 25 cm, about Munsell 10YR 3/2) over a lighter, warmer subsoil (the B horizon, about 10YR 5/6, its iron
 // oxidised). A rut cut past the topsoil shows the subsoil on its walls, banded by depth, and its churned floor a mix
-// of the two. On mud (p_mud), from the field's depression (R); the horizon's depth wanders a few centimetres. Returns
+// of the two. On mud (p_mud), from the field's depression (p_dent, its R); the horizon's depth wanders a few centimetres. Returns
 // the albedo factor. The path tracer applies the same lines.
-vec3 ground_mud_subsoil(vec3 p_world, float p_ny, float p_mud) {
-	if (!ground_deform_patch || ground_deform_rect.z <= 0.0 || p_mud <= 0.0) {
+vec3 ground_mud_subsoil(vec2 p_xz, float p_dent, float p_ny, float p_mud) {
+	if (p_mud <= 0.0) {
 		return vec3(1.0);
 	}
-	float dent = ground_deform_sample(p_world.xz).r;
-	float top = 0.18 + 0.06 * (ground_ripple_vn(p_world.xz / 0.4, 43u) - 0.5);
-	float k = smoothstep(top - 0.04, top + 0.04, dent) * p_mud * mix(1.0, 0.5, smoothstep(0.85, 0.95, p_ny));
+	float top = 0.18 + 0.06 * (ground_ripple_vn(p_xz / 0.4, 43u) - 0.5);
+	float k = smoothstep(top - 0.04, top + 0.04, p_dent) * p_mud * mix(1.0, 0.5, smoothstep(0.85, 0.95, p_ny));
 	return mix(vec3(1.0), vec3(1.6, 1.4, 1.0), k);
 }
 // The clay the standing water carries at a world position, kg/m3 (mud round 3; the map's A under muddy water).
