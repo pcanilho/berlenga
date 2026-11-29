@@ -23,7 +23,8 @@ extends Node3D
 #   --fly=N           with --landscape: N frames flying from the basin's centre towards the north face at --speed
 #                     m/s (200), per-frame level update times
 #   --view            a still: --cam=x,y,z --look=x,y,z (default: from the basin floor looking north at the face),
-#                     --out=path.png, --pt [--spp=N], --res=WxH, --sun=elev,azimuth
+#                     --out=path.png, --pt [--spp=N], --res=WxH, --sun=elev,azimuth, --sun-window=0 (far sun shadows
+#                     without their fine window round the camera)
 #                     --occlusion=1 culls with the occlusion buffer (the ground as occluder unless --terrain-occluder=0),
 #                     --props=N boxes scattered over the world for it to cull; the log gives objects and primitives drawn
 #                     --far-cached=0 the far shadow cascades drawn whole each frame (far_cascades_cached off), --moving=N
@@ -492,6 +493,13 @@ func _view() -> void:
 	var vcam := get_viewport().get_camera_3d()
 	if vcam and gen.is_sky_window_used():
 		gen.update_sky_focus(vcam.global_position, true)
+	# And the far sun shadows' fine window (--sun-window=0 leaves only the whole-world grid).
+	gen.sun_shadow_window = args.get("sun-window", "1") != "0"
+	if vcam and gen.is_sky_window_used() and gen.sun_shadow_window:
+		var sw := 0
+		while sw < 120 and not gen.update_sun_focus(vcam.global_position, true):
+			await get_tree().process_frame
+			sw += 1
 	for i in int(args.get("frames", "64")):
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw

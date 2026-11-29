@@ -339,6 +339,23 @@ reads and draws finer ground (4.3 M triangles against 0.84 M with droplets off).
 basin floor renders as before (its camera stands on the eroded ground, so it is not a pixel match to the earlier
 frames).
 
+#### Far sun shadows near the camera (29 Nov, built)
+
+On a large world the far sun shadows' horizon map used the whole-world sky grid (32 m), so the ground 150 m to a few
+km from the camera got 32 m shadow edges where a small world gets 8 m. The same clipmap as the sky window (Tanner et
+al. 1998) is applied to the horizon map (the horizon-map method: Max 1988; hull march per sun-aligned line, Timonen
+and Westerholm 2010 for the two-level march): an 8 km window round the camera, at `sky_cell` (8 m) in the sun's
+frame. Each window line is marched on the 32 m grid from the world's sun side up to the window, then on fine heights
+across it, so ranges far outside the window still cast into it. It is built on a worker (on the ring 29 ms of
+heights, 19 ms of lines for 1025 x 1025), redone when the camera has moved 2 km or the sun's azimuth changed, and
+faded into the whole-world map over its outer 500 m. `TerrainGenerator3D.sun_shadow_window` (on); ring bench
+`--sun-window=0` for before/after. Raster only (the path tracer traces the hills itself).
+
+Check, ring at 960 x 540 from the north wall's foot (`--cam=0,1100,-17000 --look=0,1500,-21000 --sun=14,40
+--shadow-max=300`): with the window the shadow pockets in the wall's gullies get their edges back
+(1,076 pixels change); path traced the pair is the same frame (mean brightness 84.62 against 84.64, the rest sampling
+noise from a different number of accumulated frames).
+
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
 Where water leaves a wall with no stream above it, it is groundwater: a permeable bed (jointed sandstone,

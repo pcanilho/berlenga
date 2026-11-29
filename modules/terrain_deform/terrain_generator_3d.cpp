@@ -6937,6 +6937,14 @@ void TerrainGenerator3D::_publish_globals() {
 	} else {
 		set_rect("terrain_sun_horizon_size", Vector4());
 	}
+	// Their fine window round the camera on a large world; a zero size switches it off.
+	if (sun_near_texture.is_valid() && sun_shadows && sun_shadow_window && sky_near && sun_near_size.z > 0.0) {
+		set_global("terrain_sun_near_map", sun_near_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
+		set_global("terrain_sun_near_frame", sun_near_frame, RSE::GLOBAL_VAR_TYPE_VEC4);
+		set_rect("terrain_sun_near_size", sun_near_size);
+	} else {
+		set_rect("terrain_sun_near_size", Vector4());
+	}
 }
 
 /* Boulders below cliffs (docs/ideas/terrain-generation.md, "Rocks below cliffs") */
@@ -7168,6 +7176,7 @@ void TerrainGenerator3D::_bake_sky() {
 	}
 	memdelete_notnull(sky_near_job);
 	sky_near_job = nullptr;
+	_sun_near_reset(); // its lines read the whole-world grid
 	for (SkyNearSlot &sl : sky_slots) {
 		sl = SkyNearSlot();
 	}
@@ -7406,6 +7415,7 @@ void TerrainGenerator3D::_sky_light_ready(const Ref<Image> &p_pano) {
 /* The fine sky window on a large world (docs/ideas/steep-ranges.md, "Sky occlusion near the camera") */
 
 TerrainGenerator3D::~TerrainGenerator3D() {
+	_sun_near_finish(true);
 	if (sky_near_group >= 0) {
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sky_near_group);
 	}
@@ -7692,9 +7702,197 @@ bool TerrainGenerator3D::update_sun_horizon(const Vector3 &p_to_sun) {
 	sun_horizon_frame = Vector4(d.x, d.y, s_lo, t_lo);
 	sun_horizon_size = Vector4((ns - 1) * c, (nt - 1) * c, 1.0, 0.0);
 	sun_azimuth_done = az;
+	sun_dir_done = d;
 	last_sun_horizon_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	_publish_globals();
 	return true;
+}
+
+/* Far sun shadows near the camera (docs/ideas/steep-ranges.md, "Far sun shadows near the camera") */
+
+void TerrainGenerator3D::_sun_near_reset() {
+	_sun_near_finish(true);
+	sun_near_texture.unref();
+	sun_near_size = Vector4();
+	sun_near_centre = Vector2(1e30, 1e30);
+	sun_near_azimuth = -1000.0;
+}
+
+// One fine line: the whole-world grid from the world's sun side to the window's, then the fine heights across it.
+void TerrainGenerator3D::_sun_near_lines(void *p_job, uint32_t p_part) {
+	SunNearJob *job = static_cast<SunNearJob *>(p_job);
+	const TerrainGenerator3D *g = job->gen;
+	const float c = float(g->sky_grid_cell), fc = float(g->sky_cell);
+	const float ox = float(g->result_rect.position.x), oz = float(g->result_rect.position.y);
+	const int cnx = g->sky_nx, cnz = g->sky_ny;
+	const float *ch = g->sun_heights.ptr();
+	const float dx = job->d.x, dz = job->d.y, ux = -dz, uz = dx;
+	const float s0 = job->frame.z, t0 = job->frame.w;
+	const float s_win_hi = s0 + (job->ns - 1) * fc;
+	LocalVector<float> hs, hh;
+	hs.resize(job->ns + int(Math::ceil((job->world_s_hi - s_win_hi) / c)) + 4);
+	hh.resize(hs.size());
+	const int per = 16;
+	for (int line = int(p_part) * per; line < MIN(int(p_part + 1) * per, job->nt); line++) {
+		const float t = t0 + line * fc;
+		float *out = job->out.ptrw() + size_t(line) * job->ns * 3;
+		int top = 0;
+		auto push = [&](float sv, float hv) {
+			while (top >= 2 && (hh[top - 2] - hv) * (hs[top - 1] - sv) >= (hh[top - 1] - hv) * (hs[top - 2] - sv)) {
+				top--;
+			}
+			hs[top] = sv;
+			hh[top] = hv;
+			top++;
+		};
+		// The coarse part: the world's ground toward the sun, past the window.
+		for (float sv = float(job->world_s_hi); sv > s_win_hi; sv -= c) {
+			const float gx = (sv * dx + t * ux - ox) / c, gz = (sv * dz + t * uz - oz) / c;
+			if (gx < 0.0f || gz < 0.0f || gx > float(cnx - 1) || gz > float(cnz - 1)) {
+				continue;
+			}
+			const int x0 = MIN(int(gx), cnx - 2), z0 = MIN(int(gz), cnz - 2);
+			const float fx = gx - x0, fz = gz - z0;
+			const float *r0 = ch + z0 * cnx + x0;
+			push(sv, (r0[0] * (1.0f - fx) + r0[1] * fx) * (1.0f - fz) + (r0[cnx] * (1.0f - fx) + r0[cnx + 1] * fx) * fz);
+		}
+		// The window on its fine heights.
+		for (int k = job->ns - 1; k >= 0; k--) {
+			const float sv = s0 + k * fc;
+			const float gx = (sv * dx + t * ux - job->fine_o.x) / fc, gz = (sv * dz + t * uz - job->fine_o.y) / fc;
+			if (gx < 0.0f || gz < 0.0f || gx > float(job->fine_w - 1) || gz > float(job->fine_h - 1)) {
+				out[3 * k] = -1.0f;
+				out[3 * k + 1] = 0.0f;
+				out[3 * k + 2] = 0.0f;
+				continue;
+			}
+			const int x0 = MIN(int(gx), job->fine_w - 2), z0 = MIN(int(gz), job->fine_h - 2);
+			const float fx = gx - x0, fz = gz - z0;
+			const float *r0 = job->fine.ptr() + z0 * job->fine_w + x0;
+			const float hv = (r0[0] * (1.0f - fx) + r0[1] * fx) * (1.0f - fz) + (r0[job->fine_w] * (1.0f - fx) + r0[job->fine_w + 1] * fx) * fz;
+			while (top >= 2 && (hh[top - 2] - hv) * (hs[top - 1] - sv) >= (hh[top - 1] - hv) * (hs[top - 2] - sv)) {
+				top--;
+			}
+			out[3 * k] = top > 0 ? (hh[top - 1] - hv) / (hs[top - 1] - sv) : -1.0f;
+			out[3 * k + 1] = top > 0 ? 1.0f / (hs[top - 1] - sv) : 0.0f;
+			out[3 * k + 2] = hv;
+			hs[top] = sv;
+			hh[top] = hv;
+			top++;
+		}
+	}
+}
+
+void TerrainGenerator3D::_sun_near_run(void *p_job) {
+	SunNearJob *job = static_cast<SunNearJob *>(p_job);
+	const TerrainGenerator3D *g = job->gen;
+	const uint64_t t_start = OS::get_singleton()->get_ticks_usec();
+	const real_t fc = g->sky_cell;
+	const Vector2 d = job->d, u(-d.y, d.x);
+	// The window's corners in the world, and the fine heights over their box (nodes on the world's sky_cell grid).
+	const real_t half = SUN_WINDOW * 0.5;
+	const real_t sc = job->centre.dot(d), tc = job->centre.dot(u);
+	const real_t s0 = Math::floor((sc - half) / fc) * fc, t0 = Math::floor((tc - half) / fc) * fc;
+	job->ns = int(SUN_WINDOW / fc) + 1;
+	job->nt = job->ns;
+	Vector2 lo(1e30, 1e30), hi(-1e30, -1e30);
+	for (int k = 0; k < 4; k++) {
+		const real_t sv = s0 + (k & 1 ? (job->ns - 1) * fc : 0.0), tv = t0 + (k & 2 ? (job->nt - 1) * fc : 0.0);
+		const Vector2 w = d * sv + u * tv;
+		lo = lo.min(w);
+		hi = hi.max(w);
+	}
+	const Vector2 ro = g->result_rect.position, rend = g->result_rect.get_end();
+	lo = lo.max(ro);
+	hi = hi.min(rend);
+	job->fine_o = ro + ((lo - ro) / fc).floor() * fc;
+	job->fine_w = MAX(int(Math::ceil((hi.x - job->fine_o.x) / fc)) + 2, 2);
+	job->fine_h = MAX(int(Math::ceil((hi.y - job->fine_o.y) / fc)) + 2, 2);
+	job->fine.resize(job->fine_w * job->fine_h);
+	g->_fill(job->fine_o.x, job->fine_o.y, fc, job->fine_w, job->fine_h, job->fine.ptr());
+	for (float &v : job->fine) {
+		if (Math::is_nan(v)) {
+			v = float(g->result_min);
+		}
+	}
+	job->frame = Vector4(d.x, d.y, s0, t0);
+	job->size = Vector4((job->ns - 1) * fc, (job->nt - 1) * fc, 1.0, 0.0);
+	job->out.resize(job->ns * job->nt * 3);
+	const uint64_t t_fill = OS::get_singleton()->get_ticks_usec();
+	WorkerThreadPool::GroupID grp = WorkerThreadPool::get_singleton()->add_native_group_task(&TerrainGenerator3D::_sun_near_lines, job, (job->nt + 15) / 16, -1, true, SNAME("TerrainSunNear"));
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(grp);
+	print_verbose(vformat("TerrainGenerator3D: sun shadow window %d x %d round (%.0f, %.0f): heights %.0f ms, lines %.0f ms.", job->ns, job->nt, job->centre.x, job->centre.y, (t_fill - t_start) / 1000.0, (OS::get_singleton()->get_ticks_usec() - t_fill) / 1000.0));
+}
+
+// Starts the window round p_focus when the camera has moved a quarter of it or the sun's azimuth changed.
+void TerrainGenerator3D::_sun_near_update(const Vector3 &p_focus) {
+	_sun_near_finish(false);
+	if (!sun_shadows || !sun_shadow_window || !sky_near || sun_near_task != WorkerThreadPool::INVALID_TASK_ID || sun_azimuth_done < -100.0 || sun_heights.size() != uint32_t(sky_nx * sky_ny)) {
+		return;
+	}
+	const Vector2 f(p_focus.x, p_focus.z);
+	if (sun_near_azimuth == sun_azimuth_done && f.distance_to(sun_near_centre) < SUN_WINDOW * 0.25) {
+		return;
+	}
+	SunNearJob *job = memnew(SunNearJob);
+	job->gen = this;
+	job->d = sun_dir_done;
+	job->az = sun_azimuth_done;
+	job->centre = f;
+	const Vector2 span((sky_nx - 1) * sky_grid_cell, (sky_ny - 1) * sky_grid_cell);
+	real_t s_hi = -1e30;
+	for (int k = 0; k < 4; k++) {
+		s_hi = MAX(s_hi, (result_rect.position + Vector2(k & 1 ? span.x : 0.0, k & 2 ? span.y : 0.0)).dot(job->d));
+	}
+	job->world_s_hi = s_hi;
+	sun_near_job = job;
+	sun_near_task = WorkerThreadPool::get_singleton()->add_native_task(&TerrainGenerator3D::_sun_near_run, job, false, SNAME("TerrainSunNear"));
+}
+
+void TerrainGenerator3D::_sun_near_finish(bool p_wait) {
+	if (sun_near_task == WorkerThreadPool::INVALID_TASK_ID) {
+		return;
+	}
+	if (!p_wait && !WorkerThreadPool::get_singleton()->is_task_completed(sun_near_task)) {
+		return;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(sun_near_task);
+	sun_near_task = WorkerThreadPool::INVALID_TASK_ID;
+	SunNearJob *job = sun_near_job;
+	sun_near_job = nullptr;
+	if (job->out.size() == job->ns * job->nt * 3 && job->ns > 1) {
+		Vector<uint8_t> bytes;
+		bytes.resize(job->out.size() * int(sizeof(float)));
+		memcpy(bytes.ptrw(), job->out.ptr(), bytes.size());
+		Ref<Image> img = Image::create_from_data(job->ns, job->nt, false, Image::FORMAT_RGBF, bytes);
+		if (sun_near_texture.is_valid() && sun_near_texture->get_width() == job->ns && sun_near_texture->get_height() == job->nt) {
+			sun_near_texture->update(img);
+		} else {
+			sun_near_texture = ImageTexture::create_from_image(img);
+		}
+		sun_near_frame = job->frame;
+		sun_near_size = job->size;
+		sun_near_centre = job->centre;
+		sun_near_azimuth = job->az;
+		if (is_inside_tree()) {
+			_publish_globals();
+		}
+	}
+	memdelete(job);
+}
+
+// The window round p_focus now (p_wait: built before returning). Returns true when a window is shown round it.
+bool TerrainGenerator3D::update_sun_focus(const Vector3 &p_focus, bool p_wait) {
+	_sun_near_update(p_focus);
+	_sun_near_finish(p_wait);
+	return sun_near_size.z > 0.0 && Vector2(p_focus.x, p_focus.z).distance_to(sun_near_centre) < SUN_WINDOW * 0.25 && sun_near_azimuth == sun_azimuth_done;
+}
+
+void TerrainGenerator3D::set_sun_shadow_window(bool p_enable) {
+	sun_shadow_window = p_enable;
+	if (is_inside_tree()) {
+		_publish_globals();
+	}
 }
 
 Ref<Image> TerrainGenerator3D::get_sun_horizon_image() const {
@@ -7806,8 +8004,10 @@ void TerrainGenerator3D::_notification(int p_what) {
 				Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
 				if (cam) {
 					update_sky_focus(cam->get_global_position());
+					_sun_near_update(cam->get_global_position());
 				} else {
 					_sky_near_finish(false);
+					_sun_near_finish(false);
 				}
 			}
 			if (!sky_light_source.is_empty()) {
@@ -11454,6 +11654,9 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_last_tile_erosion_msec"), &TerrainGenerator3D::get_last_tile_erosion_msec);
 	ClassDB::bind_method(D_METHOD("is_tile_erosion_lazy"), &TerrainGenerator3D::is_tile_erosion_lazy);
 	ClassDB::bind_method(D_METHOD("begin_far_reads"), &TerrainGenerator3D::begin_far_reads);
+	ClassDB::bind_method(D_METHOD("set_sun_shadow_window", "enable"), &TerrainGenerator3D::set_sun_shadow_window);
+	ClassDB::bind_method(D_METHOD("is_sun_shadow_window"), &TerrainGenerator3D::is_sun_shadow_window);
+	ClassDB::bind_method(D_METHOD("update_sun_focus", "focus", "wait"), &TerrainGenerator3D::update_sun_focus, DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("end_far_reads"), &TerrainGenerator3D::end_far_reads);
 	ClassDB::bind_method(D_METHOD("set_tile_erosion_on_demand_side", "nodes"), &TerrainGenerator3D::set_tile_erosion_on_demand_side);
 	ClassDB::bind_method(D_METHOD("get_tile_erosion_on_demand_side"), &TerrainGenerator3D::get_tile_erosion_on_demand_side);
@@ -11907,6 +12110,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "sand_sea_steps", PROPERTY_HINT_RANGE, "0,5000,1,or_greater"), "set_sand_sea_steps", "get_sand_sea_steps");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sand_sea_edge", PROPERTY_HINT_RANGE, "0,5000,1,or_greater,suffix:m"), "set_sand_sea_edge", "get_sand_sea_edge");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sun_shadows"), "set_sun_shadows", "is_sun_shadows");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sun_shadow_window"), "set_sun_shadow_window", "is_sun_shadow_window");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "sun_light", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "DirectionalLight3D"), "set_sun_light", "get_sun_light");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sand_sea_compound"), "set_sand_sea_compound", "is_sand_sea_compound");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "sand_sea_mask", PROPERTY_HINT_RESOURCE_TYPE, "Image"), "set_sand_sea_mask", "get_sand_sea_mask");

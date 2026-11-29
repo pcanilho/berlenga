@@ -88,6 +88,9 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_sun_horizon_map", "sampler2D" },
 		{ "terrain_sun_horizon_frame", "vec4" },
 		{ "terrain_sun_horizon_size", "vec4" },
+		{ "terrain_sun_near_map", "sampler2D" },
+		{ "terrain_sun_near_frame", "vec4" },
+		{ "terrain_sun_near_size", "vec4" },
 		// The stand's worn trails and fresh rooting (Landscape3D publishes it).
 		{ "terrain_stand_map", "sampler2D" },
 		{ "terrain_stand_rect", "vec4" },

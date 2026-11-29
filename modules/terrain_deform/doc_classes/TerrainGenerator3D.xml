@@ -703,6 +703,14 @@
 				Called by a [TerrainBrush3D] under this generator when it moves or changes: runs [method apply_touch_ups] and [method write_to_terrain] once the brush has been still for 0.4 s.
 			</description>
 		</method>
+		<method name="update_sun_focus">
+			<return type="bool" />
+			<param index="0" name="focus" type="Vector3" />
+			<param index="1" name="wait" type="bool" default="false" />
+			<description>
+				Moves the far sun shadows' fine window (see [member sun_shadow_window]) round [param focus] when the window has fallen a quarter behind or the sun's azimuth changed; with [param wait], builds it before returning. Returns [code]true[/code] when a window round [param focus] is shown. The generator follows the viewport's camera by itself.
+			</description>
+		</method>
 		<method name="write_to_terrain">
 			<return type="int" />
 			<description>
@@ -1074,6 +1082,9 @@
 		</member>
 		<member name="sun_light" type="NodePath" setter="set_sun_light" getter="get_sun_light" default="NodePath(&quot;&quot;)">
 			The DirectionalLight3D whose direction the far sun shadows follow. Empty: the first visible one in the scene.
+		</member>
+		<member name="sun_shadow_window" type="bool" setter="set_sun_shadow_window" getter="is_sun_shadow_window" default="true">
+			On a large world (one whose sky occlusion uses [member sky_far_cell]), the far sun shadows' horizon is kept at [member sky_cell] in an 8 km window round the camera, in the sun's frame. Each line is marched on the whole-world grid from the world's sun side up to the window, then on fine heights across it, so distant ranges still cast into it. The window fades into the whole-world grid over its outer 500 m and is built on a worker thread.
 		</member>
 		<member name="sun_shadows" type="bool" setter="set_sun_shadows" getter="is_sun_shadows" default="true">
 			Far sun shadows for [TerrainMaterial3D] (raster): the ground's horizon toward the sun, rebuilt with [method update_sun_horizon] whenever the sun's azimuth moves, published as the [code]terrain_sun_horizon_map[/code], [code]terrain_sun_horizon_frame[/code] and [code]terrain_sun_horizon_size[/code] shader globals. Exact hill and mountain shadows at any range, where the shadow cascades end. Needs [member sky_occlusion] (it reads the same grid).

@@ -386,6 +386,9 @@ uniform float tm_sky_occlusion = 1.0;
 global uniform sampler2D terrain_sun_horizon_map : filter_linear, repeat_disable;
 global uniform vec4 terrain_sun_horizon_frame;
 global uniform vec4 terrain_sun_horizon_size;
+global uniform sampler2D terrain_sun_near_map : filter_linear, repeat_disable;
+global uniform vec4 terrain_sun_near_frame;
+global uniform vec4 terrain_sun_near_size;
 uniform float tm_far_shadow_start = 150.0;
 
 // Irradiance on n from nine harmonics (Ramamoorthi and Hanrahan 2001), the basis of TerrainSky::sh_basis.
@@ -3164,6 +3167,19 @@ void fragment() {
 				// The tangent moved to the pixel's own height (the grid is 8 m: crests stand above it, hollows under it).
 				vec3 fs_m = textureLod(terrain_sun_horizon_map, (fs_uv * (fs_size - 1.0) + 0.5) / fs_size, 0.0).rgb;
 				float fs_hz = fs_m.r + (fs_m.b - wp.y) * fs_m.g;
+				// A large world's whole-world grid is coarse (32 m): round the camera its fine window (8 m), faded in
+				// over the window's outer 500 m so its edge never shows.
+				if (terrain_sun_near_size.z > 0.0) {
+					vec2 fn_d = terrain_sun_near_frame.xy;
+					vec2 fn_st = vec2(dot(wp.xz, fn_d), dot(wp.xz, vec2(-fn_d.y, fn_d.x))) - terrain_sun_near_frame.zw;
+					vec2 fn_edge = min(fn_st, terrain_sun_near_size.xy - fn_st);
+					float fn_w = clamp(min(fn_edge.x, fn_edge.y) / 500.0, 0.0, 1.0);
+					if (fn_w > 0.0) {
+						vec2 fn_size = vec2(textureSize(terrain_sun_near_map, 0));
+						vec3 fn_m = textureLod(terrain_sun_near_map, (fn_st / terrain_sun_near_size.xy * (fn_size - 1.0) + 0.5) / fn_size, 0.0).rgb;
+						fs_hz = mix(fs_hz, fn_m.r + (fn_m.b - wp.y) * fn_m.g, fn_w);
+					}
+				}
 				float fs_tan = fs_l.y / fs_run;
 				// The sun's disc (0.53 degrees) and the grid's own smoothing widen the edge; a small bias keeps the
 				// ground from shading itself on its own slope.

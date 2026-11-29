@@ -508,6 +508,42 @@ private:
 	double last_sun_horizon_msec = 0.0;
 	static void _sun_horizon_lines(void *p_job, uint32_t p_part);
 	void _sun_poll(double p_delta);
+	// The far sun shadows' fine window on a large world (docs/ideas/steep-ranges.md, "Far sun shadows near the
+	// camera"): SUN_WINDOW m a side round the camera at sky_cell, in the sun's frame. Each line is marched on the
+	// whole-world grid from the world's sun side up to the window, then on fine heights across it (a two-level
+	// horizon, as the sky window's), built on a worker and redone when the camera has moved a quarter of the window
+	// or the sun's azimuth changed.
+	static constexpr real_t SUN_WINDOW = 8192.0;
+	struct SunNearJob {
+		const TerrainGenerator3D *gen = nullptr;
+		Vector2 d; // to the sun in plan
+		Vector2 centre;
+		real_t az = 0.0;
+		real_t world_s_hi = 0.0; // the world's sun-side extent along d
+		Vector4 frame;
+		Vector4 size;
+		int ns = 0;
+		int nt = 0;
+		Vector<float> out;
+		LocalVector<float> fine; // heights over the window's bounding box
+		Vector2 fine_o;
+		int fine_w = 0;
+		int fine_h = 0;
+	};
+	SunNearJob *sun_near_job = nullptr;
+	WorkerThreadPool::TaskID sun_near_task = WorkerThreadPool::INVALID_TASK_ID;
+	Ref<ImageTexture> sun_near_texture;
+	Vector4 sun_near_frame;
+	Vector4 sun_near_size;
+	Vector2 sun_near_centre = Vector2(1e30, 1e30);
+	real_t sun_near_azimuth = -1000.0;
+	Vector2 sun_dir_done; // to the sun in plan, as last built
+	static void _sun_near_run(void *p_job);
+	static void _sun_near_lines(void *p_job, uint32_t p_part);
+	void _sun_near_update(const Vector3 &p_focus);
+	void _sun_near_finish(bool p_wait);
+	void _sun_near_reset();
+	bool sun_shadow_window = true;
 	// The sky light, read back from an environment's sky now and then (sky_light_source).
 	NodePath sky_light_source;
 	// Guide preview: a coarse run (guide_preview_scale times the cell size) a moment after a guide changes.
@@ -1270,6 +1306,9 @@ public:
 	double get_last_touch_up_msec() const { return last_touch_msec; }
 	void set_sun_shadows(bool p_enable);
 	bool is_sun_shadows() const { return sun_shadows; }
+	void set_sun_shadow_window(bool p_enable);
+	bool is_sun_shadow_window() const { return sun_shadow_window; }
+	bool update_sun_focus(const Vector3 &p_focus, bool p_wait = false);
 	void set_sun_light(const NodePath &p_path);
 	NodePath get_sun_light() const { return sun_light; }
 	bool update_sun_horizon(const Vector3 &p_to_sun);
