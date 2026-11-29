@@ -64,6 +64,13 @@
 				How many falling roof pieces have been made, breaks included.
 			</description>
 		</method>
+		<method name="get_eave_icicles" qualifiers="const">
+			<return type="Node" />
+			<param index="0" name="node" type="Node" />
+			<description>
+				The [SnowIcicles3D] along a roof face's eave, or [code]null[/code] when none has grown yet.
+			</description>
+		</method>
 		<method name="get_falling_chunks" qualifiers="const">
 			<return type="int" />
 			<description>
@@ -209,6 +216,9 @@
 		</member>
 		<member name="max_depth" type="float" setter="set_max_depth" getter="get_max_depth" default="0.4">
 			The most snow a body holds, m.
+		</member>
+		<member name="eave_icicles" type="bool" setter="set_eave_icicles" getter="is_eave_icicles_enabled" default="true">
+			If [code]true[/code], a heated roof's bed water that does not freeze into the ice dam drips off the eave and grows icicles there (a [SnowIcicles3D] along the eave, fed through [member SnowIcicles3D.supply_rate]); a slab sliding off the roof sweeps them away.
 		</member>
 		<member name="ice_dams" type="bool" setter="set_ice_dams" getter="is_ice_dams_enabled" default="true">
 			If [code]true[/code], melt water from a heated roof's bed freezes at the eave in the cold (all of it from -4 C; Tobiasson 1988) into an ice dam, drawn along the eave, that melts back in a thaw and holds the snow behind it.

@@ -134,6 +134,7 @@ class BodySnowStub extends WorldSnow:
 #   --sastrugi=M[,deg] trail view: sastrugi of M m relief carved by a wind toward deg (0 = +x, the default)
 #   --slush=MM        trail view: 15 cm of old snow over frozen ground, then MM mm of rain at +8 C: slush in its base
 #   --ice-drop=M      icicles view: the edge M m under the roof (the roots must still join it)
+#   --ice-break       icicles view with --hero: a snowball and hard blows break the run; the pieces shatter on the snow
 #   --spp=N --bounces=N  path tracing samples and bounces (default 16, 3)
 
 const GroundScript := preload("res://ground.gd")
@@ -255,6 +256,7 @@ func _ready() -> void:
 		elif only == "icicles":
 			_run_icicle_tests()
 			await _run_icicle_attach_tests()
+			await _run_icicle_break_tests()
 		elif only == "background":
 			await _run_background_tests()
 		elif only == "water":
@@ -485,6 +487,7 @@ func _run_tests() -> void:
 	await _run_failure_tests()
 	_run_icicle_tests()
 	await _run_icicle_attach_tests()
+	await _run_icicle_break_tests()
 	await _run_background_tests()
 	await _run_water_tests()
 	await _run_fire_tests()
@@ -3501,6 +3504,155 @@ func _run_icicle_attach_tests() -> void:
 	holder.queue_free()
 
 
+# Breaking icicles (round 10): a blow snaps an icicle where its bending stress passes ice's flexural strength
+# (1.7 MPa), a thaw lets one fall when its loosened root no longer holds its weight, and what breaks off falls as Blast
+# pieces that shatter where they land. A warm roof's eave grows its own (SnowBodies3D).
+func _grown_icicles(holder: Node3D) -> SnowIcicles3D:
+	var ice := SnowIcicles3D.new()
+	holder.add_child(ice)
+	ice.edge = PackedVector3Array([Vector3(-1, 0, 0), Vector3(1, 0, 0)])
+	for day in 3:
+		ice.grow(6.0, -4.0, 0.5, 0.9)
+		ice.grow(18.0, -8.0, 0.5, 0.0)
+	return ice
+
+
+func _longest_icicle(ice: SnowIcicles3D, skip: int = -1) -> int:
+	var best := -1
+	for k in ice.get_icicle_count():
+		if k != skip and (best < 0 or ice.get_icicle_length(k) > ice.get_icicle_length(best)):
+			best = k
+	return best
+
+
+func _icicle_debris(ice: SnowIcicles3D) -> Array:
+	var out := []
+	for c in ice.get_children():
+		if String(c.name).begins_with("IcicleDebris"):
+			out.append(c)
+	return out
+
+
+func _run_icicle_break_tests() -> void:
+	print("Breaking icicles (round 10):")
+	# A finger's flick (0.05 N s) against a walker's knee (70 kg at 1 m/s), 0.1 m below a 1 cm root.
+	var tap := SnowIcicles3D.root_bending_stress(0.05 / 0.01, 0.1, 0.01) / 1.0e6
+	var knee := SnowIcicles3D.root_bending_stress(70.0 / 0.01, 0.1, 0.01) / 1.0e6
+	_check("a flick bends a 1 cm icicle short of ice's strength, a walker snaps it", tap < 1.7 and knee > 1.7, "%.2f and %.0f MPa against 1.7" % [tap, knee])
+	var holder := Node3D.new()
+	add_child(holder)
+	holder.position = Vector3(0, 3, 0)
+	var floor_body := StaticBody3D.new()
+	var fs := CollisionShape3D.new()
+	var fb := BoxShape3D.new()
+	fb.size = Vector3(6, 0.2, 6)
+	fs.shape = fb
+	floor_body.add_child(fs)
+	holder.add_child(floor_body)
+	floor_body.position = Vector3(0, -2.1, 0)
+	var ice := _grown_icicles(holder)
+	await get_tree().process_frame
+	var k := _longest_icicle(ice)
+	var l0 := ice.get_icicle_length(k)
+	var root := ice.get_icicle_position(k)
+	var at := ice.to_global(root + Vector3(0, -0.85 * l0, 0))
+	var none := ice.strike(at, Vector3(0, 0, 0.002))
+	_check("a light touch leaves it", none == -1 and ice.get_icicle_length(k) == l0, "%.2f m" % ice.get_icicle_length(k))
+	# A snowball (0.15 kg at 6 m/s) low on the longest: the thin lower part goes, the top stays.
+	var hit := ice.strike(at, Vector3(0, 0, 0.9))
+	var l1 := ice.get_icicle_length(k)
+	_check("a snowball low down snaps the lower part off", hit == k and l1 > 0.2 * l0 and l1 < 0.85 * l0, "%.2f m of %.2f m left" % [l1, l0])
+	# The same blow high up takes the next longest off at its root.
+	var k2 := _longest_icicle(ice, k)
+	var l2 := ice.get_icicle_length(k2)
+	var hit2 := ice.strike(ice.to_global(ice.get_icicle_position(k2) + Vector3(0, -0.3 * l2, 0)), Vector3(0, 0, 3.0))
+	_check("a hard blow high up takes it off at the root", hit2 == k2 and ice.get_icicle_length(k2) < 0.3 * l2, "%.2f m of %.2f m left" % [ice.get_icicle_length(k2), l2])
+	if ClassDB.class_exists("PhysXDestructible3D"):
+		var debris := _icicle_debris(ice)
+		_check("what broke off falls as Blast pieces", debris.size() == 2 and ice.get_debris_count() == 2, "%d destructibles" % debris.size())
+		for f in 120:
+			await get_tree().physics_frame
+		var pieces := 0
+		var lowest := INF
+		for d in debris:
+			pieces += int(d.call("get_piece_count"))
+			for p in int(d.call("get_piece_count")):
+				lowest = minf(lowest, Transform3D(d.call("get_piece_transform", p)).origin.y)
+		_check("they land and shatter", pieces > 2 and lowest < 1.3 and lowest > 0.5, "%d pieces, lowest at %.2f m (floor top 1.0 m)" % [pieces, lowest])
+	# A stone thrown through the curtain (1 kg at 4 m/s, a contact body): it snaps what it meets.
+	var before := ice.get_snapped_count()
+	var k3 := _longest_icicle(ice)
+	var stone := RigidBody3D.new()
+	var ss := CollisionShape3D.new()
+	var sph := SphereShape3D.new()
+	sph.radius = 0.06
+	ss.shape = sph
+	stone.add_child(ss)
+	stone.mass = 1.0
+	stone.gravity_scale = 0.0
+	stone.collision_mask = 0
+	stone.add_to_group("world_contact")
+	holder.add_child(stone)
+	stone.global_position = ice.to_global(ice.get_icicle_position(k3) + Vector3(0, -0.3 * ice.get_icicle_length(k3), -0.6))
+	stone.linear_velocity = Vector3(0, 0, 4)
+	for f in 30:
+		await get_tree().physics_frame
+	_check("a thrown stone snaps what it meets", ice.get_snapped_count() > before, "%d snapped (%d before)" % [ice.get_snapped_count(), before])
+	stone.queue_free()
+	# A thaw at +3 C: the roots melt back first and the icicles fall, the long heavy ones before they melt away.
+	var thaw := _grown_icicles(holder)
+	thaw.breakable = true
+	var fell_long := 0.0
+	var fell_n := 0
+	var hours := 0
+	var start_long := thaw.get_longest()
+	for h in 72:
+		var lens := []
+		for i in thaw.get_icicle_count():
+			lens.append(thaw.get_icicle_length(i))
+		var falls := thaw.get_thaw_fall_count()
+		thaw.grow(1.0, 3.0, 1.0, 0.0)
+		for i in thaw.get_icicle_count():
+			if float(lens[i]) > 0.0 and thaw.get_icicle_length(i) == 0.0:
+				if thaw.get_thaw_fall_count() > falls:
+					fell_long = maxf(fell_long, float(lens[i]))
+		hours = h + 1
+		if thaw.get_longest() == 0.0:
+			break
+	fell_n = thaw.get_thaw_fall_count()
+	print("  thaw at +3 C: %d icicles fell in %d h, longest that fell %.2f m" % [fell_n, hours, fell_long])
+	_check("a thaw drops the long icicles whole", fell_n > 0 and fell_long > 0.8 * start_long, "%d fell, longest %.2f m of %.2f m" % [fell_n, fell_long, start_long])
+	holder.queue_free()
+	# A warm roof just below freezing: what the dam does not freeze drips off the eave, and icicles grow there.
+	await _setup("flat", 64.0, 64, -2.0)
+	snow.drift_enabled = false
+	snow.wind_transport_enabled = false
+	var sb: SnowBodies3D = snow.get_bodies()
+	sb.roof_slab_bodies = false
+	var warm := _roof_face(Vector3(0, 5, 0), 20.0, "metal", 30.0)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	weather.wind_speed = 1.0
+	weather.rain_rate = 2.0
+	weather.cloud_cover = 1.0
+	weather.temperature = -2.0
+	weather.snap_to_settings()
+	weather.advance(1.0)
+	var eave: SnowIcicles3D = null
+	for h in 48:
+		snow.advance(3600.0)
+		for i in 6:
+			sb.step(600.0)
+		eave = sb.get_eave_icicles(warm) as SnowIcicles3D
+		if eave:
+			eave.advance(1.0)
+	weather.rain_rate = 0.0
+	weather.cloud_cover = 0.0
+	weather.snap_to_settings()
+	var eave_long := eave.get_longest() if eave else 0.0
+	_check("a warm roof at -2 C grows icicles along its eave", eave != null and eave_long > 0.05, "longest %.2f m, %.2f kg of ice, dam %.1f cm" % [eave_long, eave.get_ice_mass() if eave else 0.0, sb.get_ice_dam_height(warm) * 100.0])
+
+
 func _run_icicle_tests() -> void:
 	print("Icicles (follow-up 6):")
 	var tip_still := SnowIcicles3D.tip_growth_rate(-10.0, 0.0) * 100.0
@@ -4675,6 +4827,43 @@ func _build_icicles(cam: Camera3D) -> void:
 					cam.position = mid + Vector3(c[0], c[1], c[2])
 		cam.look_at(mid)
 		cam.fov = 26.0
+		if OS.get_cmdline_user_args().has("--ice-break") and best >= 0:
+			# --ice-break (round 10): a snowball low on the hero pair's left, hard blows high on the next few; what
+			# broke off falls as Blast pieces and shatters on the snow (a collider at the snow's top), and the shot
+			# waits till they rest, looking down past the broken run to the pieces.
+			var snow_top := snow.get_depth_at(Vector3(mid.x, 0.0, 0.6))
+			floor_body.position.y = snow_top
+			var l0 := ice.get_icicle_length(best)
+			ice.strike(ice.to_global(ice.get_icicle_position(best) + Vector3(0, -0.8 * l0, 0)), Vector3(0, 0, 0.9))
+			for k in [best + 1, best + 3, best - 2, best + 6]:
+				if k >= 0 and k < ice.get_icicle_count() and ice.get_icicle_length(k) > 0.1:
+					ice.strike(ice.to_global(ice.get_icicle_position(k) + Vector3(0, -0.25 * ice.get_icicle_length(k), 0)), Vector3(0, 0, 3.0))
+			print("ice break: %d snapped, %d falling, snow top %.2f m" % [ice.get_snapped_count(), ice.get_debris_count(), snow_top])
+			for f in 300:
+				await get_tree().physics_frame
+				if OS.get_cmdline_user_args().has("--verbose") and f % 10 == 0:
+					for c in ice.get_children():
+						if String(c.name).begins_with("IcicleDebris"):
+							var pt := Transform3D(c.call("get_piece_transform", 0))
+							print("  f%d %s n%d at %s up %s" % [f, c.name, int(c.call("get_piece_count")), pt.origin, pt.basis.y])
+							break
+			var pieces := 0
+			for c in ice.get_children():
+				if String(c.name).begins_with("IcicleDebris"):
+					pieces += int(c.call("get_piece_count"))
+					if OS.get_cmdline_user_args().has("--verbose"):
+						for q in int(c.call("get_piece_count")):
+							var pt := Transform3D(c.call("get_piece_transform", q))
+							print("  piece %s up %s" % [pt.origin, pt.basis.y])
+			print("ice break: %d pieces after 5 s" % pieces)
+			cam.position = Vector3(mid.x + 0.3, 1.2, 2.4)
+			cam.look_at(Vector3(mid.x, 1.1, 0.2))
+			cam.fov = 55.0
+			if OS.get_cmdline_user_args().has("--low"):
+				# --low: down on the pieces in the snow
+				cam.position = Vector3(mid.x + 0.25, snow_top + 0.55, 2.7)
+				cam.look_at(Vector3(mid.x + 0.1, snow_top + 0.02, 1.2))
+				cam.fov = 38.0
 	elif OS.get_cmdline_user_args().has("--close"):
 		# The longest icicles at 100%: the ripples, the clear sheath and the hazy core.
 		cam.position = Vector3(-0.1, 2.1, 0.75)

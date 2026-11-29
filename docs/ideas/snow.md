@@ -2415,3 +2415,36 @@ water 1.33), so saturated snow is darker and bluish (albedo 0.4-0.6; Warren 1982
 surface unevenly, where the snow's micro-relief dips under it. Now: seeps a few decimetres across (a 0.6 m noise where
 the slush fills more than 85% of the depth), glassy and darker blue-grey; between them wet grains, rougher, keeping
 half the scan's grain; and the water standing in a print is level, a flat mirror of the sky over the bowl.
+
+### Icicles that break, and icicles at a warm roof's eave (round 10, 29 Nov 2026)
+
+Technique: brittle fracture of a tapered cantilever, and adhesion loss at a melting interface. A blow on an icicle bends
+it from its root: at a height z above the hit (lever z_hit - z) the stress in its circular section is
+sigma = 4 F (z_hit - z) / (pi r(z)^3), and ice snaps where that first passes its flexural strength, about 1.7 MPa for
+freshwater ice (Timco and O'Brien 1994). With the 3/4 power profile r^3 falls faster than the lever toward the tip, so
+a blow low down snaps the thin lower part and one high up takes the icicle off at its root, as broken icicles show. The
+force is the blow's momentum across the icicle over a 10 ms brittle contact (our pick); a finger's flick (0.6 MPa on a
+1 cm root) leaves it, a walker or a thrown snowball does not.
+
+In a thaw icicles fall whole rather than melting away. The eave above warms and the roof's melt runs over the root
+first, so the root thins twice as fast as the wall (our pick), and ice's hold on a wet surface falls toward nothing at
+0 C (Jellinek 1959; Andrews and Lockington 1983): an icicle falls once its weight over the root's section passes 20 kPa
+(our pick), the long heavy ones first. Freezing again fills the root's notch before the wall thickens.
+
+What breaks off falls as a Blast destructible (PhysXDestructible3D, built with PhysXBlastAuthoring.build_prefractured):
+the drawn ice and hazy core cut into lengths of 4 to 12 cm, bonded end to end over their cross-section (thin joints
+weaker), tumbling 2 to 5 rad/s about a level axis as it lets go (the crack runs in from one side); it shatters near
+where it lands faster than 1.5 m/s and the pieces go after 30 s. Hits come from the world_contact bodies' collision
+spheres and velocities (WorldContracts.contact_spheres); SnowIcicles3D.strike(position, impulse) and sweep(velocity)
+are there for anything else.
+
+A warm roof's eave now grows its own icicles (SnowBodies3D.eave_icicles, on by default): the bed's melt water that does
+not freeze into the ice dam (all of it from about -4 C) drips off the eave (Tobiasson 1988), a SnowIcicles3D along the
+eave grows from it with the air there, and a slab sliding off the roof sweeps them away.
+
+Settings: SnowIcicles3D.breakable (on), supply_rate (its owner's water, kg/(m h); negative reads the cover),
+SnowBodies3D.eave_icicles (on). Bench: snow --test=icicles; --view=icicles --hero --ice-break [--low].
+
+Engine note: under Godot Physics a Blast piece's mass sits at the asset's origin (shape origins), so every piece rocks
+about that one point; under PhysX each piece's mass is its own. The debris frame is put at the broken part's centre of
+mass so at least the unbroken fall is right on both.

@@ -62,6 +62,7 @@ class SnowIcicles3D : public Node3D {
 		Vector2 own_lean; // the axis's own slope (x, z per metre down), from the film's path down one side
 		Vector<Vector2> bend; // the axis's sideways offset every AXIS_STEP down from the root (local x, z)
 		bool dripping = false; // water left over at the tip in the last step: a pendant drop hangs there
+		float root_loss = 0.0f; // m the root has melted back more than the wall (a thaw loosens it first)
 	};
 	Vector<Icicle> icicles;
 	LocalVector<Vector3> drips; // drip points: m along the edge, mean flow, phase of its wet and dry spells
@@ -88,6 +89,27 @@ class SnowIcicles3D : public Node3D {
 	float drawn_change = 0.0f;
 	float last_supply = 0.0f; // kg/h along the whole edge, last step
 	float last_dripped = 0.0f; // kg/h
+
+	// Breaking (round 10): a hit snaps an icicle where its bending stress first passes ice's flexural strength, a thaw
+	// lets it fall when its loosened root no longer holds its weight; what breaks off falls as a Blast destructible
+	// (PhysXDestructible3D) of short pieces that shatters where it lands.
+	bool breakable = true;
+	float supply_rate = -1.0f; // kg/(m h) of water reaching the edge, set by its owner (negative: from the snow cover)
+	AABB drawn_bounds; // local, the icicles as last built
+	int snapped = 0;
+	int thaw_falls = 0;
+	int debris_spawned = 0;
+	struct Debris {
+		ObjectID id;
+		float age = 0.0f; // s
+	};
+	LocalVector<Debris> debris; // freed once its pieces have had their time
+	float _radius_at(const Icicle &p_ic, float p_z) const; // m, the clear ice's radius p_z below the root
+	float _mass_below(const Icicle &p_ic, float p_z) const; // kg of ice from p_z below the root to the tip
+	bool _snap(int p_index, float p_z_hit, float p_impulse, const Vector3 &p_velocity);
+	void _drop(int p_index, float p_z, const Vector3 &p_velocity, const Vector3 &p_spin);
+	Ref<Resource> _debris_asset(const Icicle &p_ic, float p_z, const Vector3 &p_origin, int p_index) const;
+	void _hit_step();
 
 	void _place();
 	void _ensure_children();
@@ -149,4 +171,20 @@ public:
 	void set_attach_reach(float p_reach);
 	float get_attach_reach() const { return attach_reach; }
 	float get_icicle_attach(int p_index) const; // m its root's column rises to the surface above (0: none found)
+
+	void set_breakable(bool p_enabled);
+	bool get_breakable() const { return breakable; }
+	void set_supply_rate(float p_rate) { supply_rate = p_rate; }
+	float get_supply_rate() const { return supply_rate; }
+	// A blow at p_position (global) carrying p_impulse (N s): the icicle there snaps if the bending stress passes ice's
+	// strength. Returns the icicle's index, or -1 when nothing broke.
+	int strike(const Vector3 &p_position, const Vector3 &p_impulse);
+	// Every icicle breaks off at its root, thrown at p_velocity (global): a roof slab sliding over the eave.
+	int sweep(const Vector3 &p_velocity);
+	// The bending stress (Pa) at its root from p_force N, p_lever m below it, on an icicle of root radius p_radius m.
+	static float root_bending_stress(float p_force, float p_lever, float p_radius);
+	int get_snapped_count() const { return snapped; }
+	int get_thaw_fall_count() const { return thaw_falls; }
+	int get_debris_count() const { return debris_spawned; }
+	float get_icicle_root_radius(int p_index) const; // m, what still holds it (the wall's less what a thaw took)
 };
