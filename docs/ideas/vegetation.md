@@ -2369,6 +2369,30 @@ Sources: [CAVM bioclimate subzones](https://data.arcticatlas.org/geodata/maps/cp
 [Gould et al. 2003, JGR 108(D2) 8167](https://www.geobotany.uaf.edu/library/pubs/GouldWA2003_jgr_108_8167.pdf);
 [D'Amico et al. 2015, Catena](https://iris.unito.it/retrieve/handle/2318/1522811/161168/D'Amico%20et%20al.,%202015%20Catena%20patterned%20ground%20Post%20Print_4aperto.pdf).
 
+## Fell-field mat and the far colour bake (29 Nov)
+
+With the plants off, a cold fell-field's few cover islands drew near-black blobs. Two causes, both the sward's:
+
+- **The far colour bake saw no blades.** The bake stands its blades round its own world's origin, but the blade
+  shader reads the world maps by position: the climate's bare share (`wc_bare_patch`, global), frost-sorted ground,
+  and the field's own burn, grazing, lodging, mowing and snowmelt maps. Over a cold or dry spot at that origin every
+  blade was taken away, and the bake came out near black (RGB 5, 7, 3); the far tint then painted the islands with it.
+  The bake now clears those on its copy of the material (the far colour is of the full sward; the patterns are drawn
+  over it where they lie), and a bake far off the hand-matched colour (under 0.3 or over 3 times its luminance) is
+  refused for the hand-matched colour.
+- **The turf was a sward's.** On cold ground the cover between the bare patches is no sward but a mat of mosses
+  (woolly fringe-moss, *Racomitrium lanuginosum*), lichens and cushion plants (moss campion *Silene acaulis*, purple
+  saxifrage, mountain avens), dull grey-olive (CAVM subzones A to C, Walker et al. 2005; alpine fell-field holds about a
+  quarter to half plant cover, in cushions and mats: Montana Field Guide). The turf and the far tint move to that mat
+  by `WorldContracts::tundra_cover_for_july` (`1 - smoothstep(3, 11, July)`, GLSL `wc_climate_tundra`), the terrain's
+  own tundra cover curve, with the same mean colour (`WorldContracts::tundra_cover_color`, GLSL `WC_TUNDRA_COVER`):
+  moss olive, pale lichen in patches of about a metre, dark crust where the mat is thin. The cushion plants on it are
+  `make_alpine`'s fell-field set, kept to the cover islands like the other cover plants.
+
+Sources: [Fellfield (Wikipedia)](https://en.wikipedia.org/wiki/Fellfield);
+[Montana Field Guide, Alpine Fell-Field](https://fieldguide.mt.gov/displayES_Detail.aspx?ES=7116);
+[JNCC, Illustrated guide to British upland vegetation (Racomitrium heath)](https://data.jncc.gov.uk/data/a17ab353-f5be-49ea-98f1-8633229779a1/IllustratedGuideBritishUplandVegetation-2004.pdf).
+
 ## Flower drifts and carpets (Paulo, 29 Nov: "flowers fields or patches like real life"; picked drifts plus carpets)
 
 Real meadows do not hold an even sprinkle of every flower. Clonal spread (creeping buttercup's stolons, clover's

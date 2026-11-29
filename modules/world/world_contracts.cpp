@@ -1377,6 +1377,10 @@ float WorldContracts::bare_share_for_july(float p_july_c) {
 	return 0.97f * (1.0f - Math::smoothstep(2.0f, 11.0f, p_july_c));
 }
 
+float WorldContracts::tundra_cover_for_july(float p_july_c) {
+	return 1.0f - Math::smoothstep(3.0f, 11.0f, p_july_c);
+}
+
 float WorldContracts::stature_for_july(float p_july_c) {
 	return 0.3f + 0.7f * Math::smoothstep(3.0f, 11.0f, p_july_c);
 }
@@ -1632,6 +1636,12 @@ float wc_climate_bare_cold(vec3 p) {
 float wc_varnish(vec3 p) {
 	float mm = wc_climate_mm(p);
 	return mm < 0.0 ? 0.0 : 1.0 - smoothstep(180.0, 400.0, mm); // (smoothstep with edge0 > edge1 is undefined in GLSL)
+}
+// WorldContracts::tundra_cover_for_july at p: the cover's share that is a fell-field mat of mosses, lichens and cushions
+// (0 with no climate); WC_TUNDRA_COVER its mean colour (sRGB, WorldContracts::tundra_cover_color).
+const vec3 WC_TUNDRA_COVER = vec3(0.33, 0.31, 0.22);
+float wc_climate_tundra(vec3 p) {
+	return 1.0 - smoothstep(3.0, 11.0, wc_climate_july(p));
 }
 // WorldContracts::stature_for_july at p: the cover's height over its summer height (1 with no climate).
 float wc_climate_stature(vec3 p) {
