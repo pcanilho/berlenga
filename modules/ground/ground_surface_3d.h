@@ -187,6 +187,13 @@ private:
 	// Peat bogs (round 24.2): hashed patches where water gathers on flat ground, a root mat over soft peat.
 	bool peat_bogs = true;
 	int mat_tears = 0;
+	bool frozen_crusts = true; // round 26.1
+	int crust_breaks = 0;
+	// Dried mud crusts (round 26.2): per lattice cell the soft mud left under the crust (m) and the crust (m).
+	bool mud_crusts = true;
+	static constexpr int CRUST_FLOATS = 2;
+	LocalVector<float> crust_state;
+	void _crust_update(double p_delta);
 	float _peat_bog_at(const Vector3 &p_position, float p_moisture, const Node *p_data_map) const;
 	float _mat_torn_at(const Vector3 &p_position) const;
 	// Peat water (round 25.1): torn ruts in a bog fill from its water table and drain back to it.
@@ -735,6 +742,7 @@ private:
 		float compacted = 0.0f; // worn-in tracks (round 14.2): how far the passes have packed the soil, 0..1
 		float sealed = 0.0f; // puddled clay (round 23.1): its infiltration cut, 0..1
 		float bog = 0.0f; // peat bog (round 24.2), 0..1
+		float crust = 0.0f; // dried crust over soft mud (round 26.2), m
 	};
 	LocalVector<CellInput> cell_inputs;
 	float _water_conductivity(const CellInput &p_in) const;
@@ -1071,6 +1079,18 @@ public:
 	// A load tore the root mat over this print (round 24.2): the peat under it bears from now on.
 	void tear_mat(Vector3 p_position, Vector2 p_size, float p_yaw);
 	int get_mat_tear_count() const { return mat_tears; }
+	// Frozen bogs and mud (round 26.1): frozen peat or mud over the soft layer is a plate; the wheel load (N) it
+	// bears here by Gold's law, 0 where no such plate is; and a load breaking through it.
+	void set_frozen_crusts(bool p_enabled);
+	bool is_frozen_crusts() const { return frozen_crusts; }
+	float get_crust_bearing(Vector3 p_position, float p_width = 0.3f) const;
+	void break_crust(Vector3 p_position, float p_radius);
+	int get_crust_break_count() const { return crust_breaks; }
+	// Dried mud crusts (round 26.2): mud drying in the sun crusts from the top over the soft mud under it.
+	void set_mud_crusts(bool p_enabled);
+	bool is_mud_crusts() const { return mud_crusts; }
+	// (the soft mud left under the crust m, the crust's thickness m)
+	Vector2 get_mud_crust_at(Vector3 p_position) const;
 	void set_peat_water(bool p_enabled) { peat_water = p_enabled; }
 	bool is_peat_water() const { return peat_water; }
 	float get_peat_water_seeped() const { return float(peat_water_seeped); } // m3 seeped into torn ruts, net
