@@ -2830,6 +2830,10 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			// Frost-sorted ground: stones gathered into the borders of circles and stripes on cold, wet, gentle soil.
 			const FrostClimate *frost = static_cast<const FrostClimate *>(rf_job_frost);
 			const bool frost_on = frost && frost->any && sd2 > sd1 * 1.01f;
+			// Frost-shattered stones in the fines of cold soil where it does not sort (frost_rubble): the share of the
+			// ground each class covers at full gate (a periglacial slope's stony diamicton seen from above).
+			const bool rubble_on = frost && frost->rubble_any && sd2 > sd1 * 1.01f;
+			static const float rubble_cover[3] = { 0.22f, 0.14f, 0.08f };
 			// The share of the ground each class covers in the stone domains (the borders are clast-supported: Washburn
 			// 1956; Hallet 2013); stones of the coarse end, frost-heaved.
 			const float *frost_cover = rf_frost_cover;
@@ -2848,7 +2852,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			const RainClimate *rain = static_cast<const RainClimate *>(rf_job_rain);
 			const bool rain_on = rain && rain->any && sd2 > sd1 * 1.01f;
 			static const float soil_cover[3] = { 0.10f, 0.06f, 0.03f };
-			if (!shore_on && !scree_on && rsegs.is_empty() && !wear_on && !frost_on && !runoff_on && !rain_on) {
+			if (!shore_on && !scree_on && rsegs.is_empty() && !wear_on && !frost_on && !rubble_on && !runoff_on && !rain_on) {
 				break;
 			}
 			// Each class's cover (count x mean footprint) is held under about half the ground: past that the
@@ -2980,6 +2984,16 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						}
 						rate_max += MIN(lag_cover[cls] * per_cover * gm, cap_shore) + MIN(fan_cover[cls] * per_cover * fm, cap_shore);
 					}
+					float rubble = 0.0f;
+					Vector2 rfall;
+					if (rubble_on) {
+						Vector3 rn;
+						rubble = MIN(rubble_cover[cls] * per_cover * _rubble_gate(gen, *frost, Vector3(p_rect.position.x + (i + 0.5f) * sub, 0, p_rect.position.y + (j + 0.5f) * sub), rn), cap_shore);
+						rate_max += rubble;
+						// Downhill over the hillside (none on the level: no fabric there).
+						const Vector2 dn(float(rn.x), float(rn.z));
+						rfall = dn.length() > 0.05f ? dn.normalized() : Vector2();
+					}
 					float rsoil = 0.0f, rdepth = 0.0f;
 					if (rain_on) {
 						rsoil = MIN(soil_cover[cls] * per_cover * _rain_soil(gen, *rain, Vector3(p_rect.position.x + (i + 0.5f) * sub, 0, p_rect.position.y + (j + 0.5f) * sub), rdepth), cap_shore);
@@ -3080,7 +3094,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							}
 						}
 						const float base = shore + scree + river;
-						const float total = base + worn + kick + root + sorted + lag + spread + soil;
+						const float total = base + worn + kick + root + sorted + lag + spread + soil + rubble;
 						if (total <= 0.0f || rng.randf() * rate_max > total) {
 							continue;
 						}
@@ -3089,7 +3103,28 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						pd.xz = Vector3(x + fx * sub, 0, z + fz * sub);
 						pd.yaw = rng.randf() * Math::TAU;
 						pd.tilt_axis = Vector3(rng.randf() - 0.5f, 0, rng.randf() - 0.5f);
-						if (pick >= base + worn + kick + root + sorted + lag + spread) {
+						if (pick >= base + worn + kick + root + sorted + lag + spread + soil) {
+							// Frost-shattered (frost_rubble): a fresh joint block of the coarser part of the class set into
+							// the fines; on a slope most lie with the long axis along the fall line, dipping a little
+							// downslope, as solifluction leaves them (Benedict 1970; Nelson 1985); now and then a cobble.
+							pd.key = _library_key(type, RockGenerator::FAMILY_ROCKFALL, RF_DETAIL_BIN + cls);
+							pd.film = 0.0f;
+							pd.size = sd1 * Math::pow(sd2 / sd1, Math::pow(rng.randf(), 0.6f));
+							if (cls == 0 && rng.randf() < 0.05f) {
+								pd.size = 0.15f * Math::pow(0.5f / 0.15f, rng.randf());
+							}
+							if (rfall != Vector2() && rng.randf() < 0.67f) {
+								// The long axis (the library's x) along the fall line: across the lag's (which lies across the flow).
+								pd.yaw = Math::atan2(-rfall.x, -rfall.y) + float(Math::PI) * 0.5f + (rng.randf() - 0.5f) * 0.7f;
+								pd.tilt_axis = Vector3(-rfall.y, 0, rfall.x);
+								pd.tilt = Math::deg_to_rad(5.0f + 15.0f * rng.randf());
+							} else {
+								pd.tilt = Math::deg_to_rad(30.0f) * rng.randf();
+							}
+							pd.sink = 0.2f + 0.2f * rng.randf();
+							pd.follow = 0.8f;
+							rubble_stones.increment();
+						} else if (pick >= base + worn + kick + root + sorted + lag + spread) {
 							// A stone of the soil, angular or a little weathered round, of any size in the class; most stand on
 							// their pedestals (a flat cap, the column under it), some have toppled off theirs and lie tilted on
 							// the lowered ground beside it. Only where its own spot is bare (the bare patches are finer than
@@ -3684,23 +3719,27 @@ void RockField3D::_frost_climate_with(const TerrainGenerator3D *p_gen, const Rec
 	r_frost = FrostClimate();
 	const TerrainGenerator3D *gen = p_gen;
 	WeatherSeason::Climate cl;
-	if (!frost_sorting || !gen || !WorldContracts::weather()->season_climate(cl)) {
+	if ((!frost_sorting && !frost_rubble) || !gen || !WorldContracts::weather()->season_climate(cl)) {
 		return;
 	}
 	r_frost.on = true;
 	r_frost.maat = 0.5f * (cl.temperature_january + cl.temperature_july);
 	r_frost.lapse = 0.5f * (cl.lapse_rate_january + cl.lapse_rate_july);
+	r_frost.july = cl.temperature_july;
+	r_frost.lapse_july = cl.lapse_rate_july;
 	r_frost.reference = cl.reference_height;
 	// Sorting needs water in the active layer: wet, poorly drained ground (300 mm a year and up).
 	r_frost.wet = Math::smoothstep(250.0f, 500.0f, cl.precipitation);
-	if (r_frost.wet <= 0.0f) {
-		return;
+	r_frost.sort = frost_sorting && r_frost.wet > 0.0f;
+	r_frost.rubble = frost_rubble;
+	if (r_frost.sort) {
+		rf_frost_build();
 	}
-	rf_frost_build();
-	for (int k = 0; k < 9 && p_any && !r_frost.any; k++) {
+	for (int k = 0; k < 9 && p_any && !(r_frost.any && (r_frost.rubble_any || !r_frost.rubble)); k++) {
 		const Vector3 p(p_rect.position.x + (k % 3) * 0.5f * p_rect.size.x, 0, p_rect.position.y + (k / 3) * 0.5f * p_rect.size.y);
 		Vector3 n;
-		r_frost.any = _frost_gate(gen, r_frost, p, n) > 0.0f;
+		r_frost.any = r_frost.any || _frost_gate(gen, r_frost, p, n) > 0.0f;
+		r_frost.rubble_any = r_frost.rubble_any || _rubble_gate(gen, r_frost, p, n) > 0.0f;
 	}
 }
 
@@ -3884,7 +3923,7 @@ float RockField3D::_rain_soil(const TerrainGenerator3D *p_gen, const RainClimate
 // water or the beach), flat to about 10 degrees (stripes on 3 to 10, none past 15).
 float RockField3D::_frost_gate(const TerrainGenerator3D *p_gen, const FrostClimate &p_frost, const Vector3 &p_at, Vector3 &r_normal) const {
 	r_normal = Vector3(0, 1, 0);
-	if (!p_frost.on || p_frost.wet <= 0.0f) {
+	if (!p_frost.sort) {
 		return 0.0f;
 	}
 	const float h = float(rf_height(p_gen, p_at));
@@ -3911,6 +3950,56 @@ float RockField3D::_frost_gate(const TerrainGenerator3D *p_gen, const FrostClima
 	const float flat = 1.0f - Math::smoothstep(10.0f, 15.0f, slope);
 	const float soil = 1.0f - Math::smoothstep(0.4f, 0.7f, float(p_gen->get_rock_exposure(at)));
 	return cold * p_frost.wet * flat * soil * deep;
+}
+
+// Frost-shattered stones on cold soil (docs/ideas/ground-detail.md, "Stony cold slopes and solifluction lobes"): the
+// share of the rubble's cover at a point. Periglacial cold at the point's height (mean annual air under 2 to -1 C:
+// freeze-thaw and ice segregation shatter the rock and the clasts it sheds; Hales and Roering 2007, Matsuoka and Murton
+// 2008), on soil (not bare rock, talus, water, sand or sea) up to 30 to 38 degrees, not where the sorting gathers the
+// stones itself, seen by the cold summer's bareness (a closed sward or forest floor hides most of them) and a little
+// more on thin regolith. r_normal: the hillside's normal over 4 m (the clasts' fabric follows its fall line).
+float RockField3D::_rubble_gate(const TerrainGenerator3D *p_gen, const FrostClimate &p_frost, const Vector3 &p_at, Vector3 &r_normal) const {
+	r_normal = Vector3(0, 1, 0);
+	if (!p_frost.on || !p_frost.rubble) {
+		return 0.0f;
+	}
+	const float h = float(rf_height(p_gen, p_at));
+	const float maat = p_frost.maat - p_frost.lapse * (h - p_frost.reference) / 1000.0f;
+	const float cold = 1.0f - Math::smoothstep(-1.0f, 2.0f, maat);
+	if (cold <= 0.0f) {
+		return 0.0f;
+	}
+	const Vector3 at(p_at.x, h, p_at.z);
+	if (p_gen->get_water_depth(at) > 0.03 || p_gen->get_talus(at) > 0.25 || p_gen->get_sand_depth_at(at) > 0.05) {
+		return 0.0f;
+	}
+	if (p_gen->has_sea_result() && h < float(p_gen->get_sea_level()) + 2.5f) {
+		return 0.0f;
+	}
+	const float soil = 1.0f - Math::smoothstep(0.6f, 0.9f, float(p_gen->get_rock_exposure(at)));
+	if (soil <= 0.0f) {
+		return 0.0f;
+	}
+	Vector3 n;
+	const float sorts = _frost_gate(p_gen, p_frost, p_at, n);
+	r_normal = ground_normal(p_gen, p_at.x, p_at.z, 4.0);
+	const float slope = Math::rad_to_deg(Math::acos(CLAMP(float(r_normal.y), -1.0f, 1.0f)));
+	const float steep = 1.0f - Math::smoothstep(30.0f, 38.0f, slope);
+	const float july = p_frost.july - p_frost.lapse_july * (h - p_frost.reference) / 1000.0f;
+	const float seen = 0.2f + 0.8f * WorldContracts::bare_share_for_july(july);
+	const float thin = 0.8f + 0.2f * (1.0f - Math::smoothstep(0.3f, 1.0f, float(p_gen->get_soil_depth(at))));
+	return cold * soil * steep * (1.0f - sorts) * seen * thin;
+}
+
+float RockField3D::get_frost_rubble_at(const Vector3 &p_position) const {
+	const TerrainGenerator3D *gen = _get_generator();
+	FrostClimate fc;
+	_frost_climate(Rect2(p_position.x, p_position.z, 0, 0), fc);
+	if (!gen || !fc.on) {
+		return 0.0f;
+	}
+	Vector3 n;
+	return _rubble_gate(gen, fc, p_position, n);
 }
 
 // For tests: each factor of the sorting gate at a point (_frost_gate), so a bench can tell which one closes it.
@@ -4446,6 +4535,24 @@ void RockField3D::set_frost_sorting(bool p_enabled) {
 	}
 }
 
+void RockField3D::set_frost_rubble(bool p_enabled) {
+	if (frost_rubble == p_enabled) {
+		return;
+	}
+	frost_rubble = p_enabled;
+	_detail_cancel();
+	LocalVector<Vector3i> drop;
+	for (KeyValue<Vector3i, Cell> &kv : cells) {
+		if (_is_detail(kv.key.x)) {
+			_free_cell(kv.value);
+			drop.push_back(kv.key);
+		}
+	}
+	for (const Vector3i &k : drop) {
+		cells.erase(k);
+	}
+}
+
 void RockField3D::_watch_stand() {
 	WorldStand *st = WorldContracts::stand();
 	if (!st || st->get_instance_id() == stand_watched) {
@@ -4608,7 +4715,7 @@ void RockField3D::_detail_prepare(DetailJob &r_job) {
 	_snow_pack(rect, r_job.snow);
 	LocalVector<uint32_t> keys, missing;
 	for (int t = 0; t < (use_strata ? 2 : 1); t++) {
-		for (int fi = 0; fi < (r_job.frost.any ? 3 : 2); fi++) {
+		for (int fi = 0; fi < (r_job.frost.any || r_job.frost.rubble_any ? 3 : 2); fi++) {
 			const uint32_t k = _library_key(types[t], families[fi], bin);
 			keys.push_back(k);
 			if (!libraries.has(k)) {
@@ -9969,7 +10076,7 @@ void RockField3D::_update_frost_map() {
 	FrostClimate fc;
 	_frost_climate(Rect2(origin, Vector2(FROST_MAP_SIZE, FROST_MAP_SIZE)), fc);
 	frost_map_origin = origin;
-	if (!fc.on) {
+	if (!fc.sort) {
 		_clear_frost_map();
 		frost_map_origin = origin;
 		return;
@@ -10202,6 +10309,20 @@ void RockField3D::_cover_fill(CoverJob *p_job) {
 					}
 				}
 			}
+			if (p_job->frost.rubble_any) {
+				// Frost-shattered stones on cold soil (as the detail cells).
+				Vector3 rn;
+				const float rg = p_job->field->_rubble_gate(gen, p_job->frost, c, rn);
+				if (rg > 0.0f) {
+					static const float rubble_cover[3] = { 0.22f, 0.14f, 0.08f };
+					for (int k = 0; k < 3; k++) {
+						if (p_job->sizes[k][1] > p_job->sizes[k][0] * 1.01f) {
+							cover[k] += MIN(rubble_cover[k] * rg, 0.45f);
+							any = true;
+						}
+					}
+				}
+			}
 			if (p_job->rain.any) {
 				// Stones on bare soil under rain (as the detail cells; their pedestals are below the far texels).
 				float depth;
@@ -10299,6 +10420,7 @@ void RockField3D::_update_cover(bool p_wait) {
 			_detail_sizes(Layer(LAYER_DETAIL_PEBBLE + k), job->scree_dmin, job->scree_sizes[k][0], job->scree_sizes[k][1]);
 		}
 		_frost_climate(Rect2(job->origin, Vector2(span, span)), job->frost);
+		job->frost.rubble_any = job->frost.rubble; // (nine points miss it over a map this wide; the gate itself is cheap where warm)
 		_rain_climate(Rect2(job->origin, Vector2(span, span)), job->rain);
 		cover_job = job;
 		if (p_wait || !detail_threads) {
@@ -11482,6 +11604,7 @@ Dictionary RockField3D::get_ground_detail_tile_stats() const {
 	d["skip_bent"] = int64_t(tile_skips[2].get());
 	d["skip_unmatched"] = int64_t(tile_skips[3].get());
 	d["frost_sorted"] = int64_t(frost_stones.get());
+	d["frost_rubble"] = int64_t(rubble_stones.get());
 	d["runoff_lag"] = int64_t(runoff_stones[0].get());
 	d["runoff_fan"] = int64_t(runoff_stones[1].get());
 	d["pedestals"] = int64_t(pedestal_stones[0].get());
@@ -11887,6 +12010,9 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_block_field_at", "position"), &RockField3D::get_block_field_at);
 	ClassDB::bind_method(D_METHOD("get_block_factors", "position"), &RockField3D::get_block_factors);
 	ClassDB::bind_method(D_METHOD("set_frost_sorting", "enabled"), &RockField3D::set_frost_sorting);
+	ClassDB::bind_method(D_METHOD("set_frost_rubble", "enabled"), &RockField3D::set_frost_rubble);
+	ClassDB::bind_method(D_METHOD("is_frost_rubble"), &RockField3D::is_frost_rubble);
+	ClassDB::bind_method(D_METHOD("get_frost_rubble_at", "position"), &RockField3D::get_frost_rubble_at);
 	ClassDB::bind_method(D_METHOD("is_frost_sorting"), &RockField3D::is_frost_sorting);
 	ClassDB::bind_method(D_METHOD("get_frost_at", "position"), &RockField3D::get_frost_at);
 	ClassDB::bind_method(D_METHOD("get_frost_factors", "position"), &RockField3D::get_frost_factors);
@@ -11976,6 +12102,7 @@ void RockField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "karst"), "set_karst", "is_karst");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "desert_varnish"), "set_desert_varnish", "is_desert_varnish");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "frost_sorting"), "set_frost_sorting", "is_frost_sorting");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "frost_rubble"), "set_frost_rubble", "is_frost_rubble");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "runoff_gravel"), "set_runoff_gravel", "is_runoff_gravel");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rain_pedestals"), "set_rain_pedestals", "is_rain_pedestals");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "snow_burial"), "set_snow_burial", "is_snow_burial");

@@ -97,6 +97,8 @@ extends Node3D
 #                         --frost-contract checks WorldGround.frost_sorted_at against get_frost_at (main + worker);
 #                         --frost-spot (flat soil: circles) or --frost-spot=stripes (4 to 9 degrees); --no-frost-ground
 #                         keeps the stones but not the material's silt centres and gravel lag (a before frame)
+#                         --rubble-spot: the nearest frost-shattered slope (RockField3D.frost_rubble open, 12 to 25
+#                         degrees, even 6 m round); --no-frost-rubble for its before frame
 #   --trail[=passes]      with --world: a game trail across the spot, 1.5 m before it (WorldStand.set_trails, 0.8 m wide,
 #                         400 passes a year); --rooting[=years] a boar rooting 2 m behind it, that old; --no-wear ignores both
 #   --repetition          with --world: per layer, how often a stone stands next to the same shape, and next to a twin
@@ -856,6 +858,39 @@ func _world() -> void:
 		else:
 			spot = found_f
 			print("frost spot ", spot, " (", tried, " points fully sorting)")
+	if args.has("rubble-spot"):
+		# --rubble-spot (with --frost): the nearest slope of 12 to 25 degrees the frost-shattered stones cover
+		# (RockField3D.get_frost_rubble_at at 0.5 or more there and 6 m round), where the sorting does not reach.
+		var best_r := INF
+		var found_r := spot
+		var tried_r := 0
+		for zz in range(-800, 801, 8):
+			for xx in range(-800, 801, 8):
+				var p := Vector3(xx, 0, zz)
+				if rocks.get_frost_rubble_at(p) < 0.5:
+					continue
+				tried_r += 1
+				var h := gen.get_height(p)
+				var sl := rad_to_deg(atan(Vector2(gen.get_height(p + Vector3(4, 0, 0)) - gen.get_height(p - Vector3(4, 0, 0)), gen.get_height(p + Vector3(0, 0, 4)) - gen.get_height(p - Vector3(0, 0, 4))).length() / 8.0))
+				if sl < 12.0 or sl > 25.0:
+					continue
+				var open := true
+				for k in 8:
+					var q := p + Vector3(cos(k * PI / 4.0), 0, sin(k * PI / 4.0)) * 6.0
+					if rocks.get_frost_rubble_at(q) < 0.5 or absf(gen.get_height(q) - h) > 4.0:
+						open = false
+						break
+				if not open:
+					continue
+				var dd := Vector2(xx, zz).length()
+				if dd < best_r:
+					best_r = dd
+					found_r = p
+		if best_r == INF:
+			print("rubble spot: none (", tried_r, " points covered); the view's spot kept")
+		else:
+			spot = found_r
+			print("rubble spot ", spot, " (", tried_r, " points covered), gate %.2f" % rocks.get_frost_rubble_at(spot))
 	if args.has("block-spot"):
 		# --block-spot[=stream] (with --frost): the nearest block field (RockField3D.block_fields) open 6 m round, gentle
 		# (under 8 degrees) or a block stream on 8 to 18 degrees.
@@ -1410,6 +1445,7 @@ func _world() -> void:
 		# --trail[=passes]: a game trail (0.8 m, 400 passes a year) across the spot along x, 1.5 m before it;
 		# --rooting[=years]: a boar rooting 1.5 m across, 2 m behind the spot, that age (0: fresh). WorldStand.
 		rocks.frost_sorting = not args.has("no-frost")
+		rocks.frost_rubble = not args.has("no-frost-rubble") # --no-frost-rubble: cold soil without its frost-shattered stones
 		rocks.desert_varnish = not args.has("no-varnish") # --no-varnish: dry-climate stones without their varnish (a before frame)
 		if args.has("rain-climate"):
 			print("varnish: %.2f (precipitation factor at the field %.2f)" % [rocks.get_varnish_amount(), WorldContracts.climate_precipitation_factor_at(rocks.global_position)])
@@ -3628,6 +3664,8 @@ func _render_later() -> void:
 					sum += pv
 					tall = maxf(tall, pv)
 			print("pedestals: %d of %d pebble grains within 3 m on pedestals, mean %.3f m, tallest %.3f m" % [ped, all, sum / maxf(ped, 1), tall])
+	if rocks and args.has("frost"):
+		print("frost rubble: %d detail stones so far, gate %.2f at the spot" % [int(rocks.get_ground_detail_tile_stats().get("frost_rubble", 0)), rocks.get_frost_rubble_at(spot_pos)])
 	if rocks and has_node("SnowCover3D"):
 		print("snow burial: %d detail stones under the snow so far, %.3f m of snow at the spot" % [int(rocks.get_ground_detail_tile_stats().get("snow_buried", 0)), get_node("SnowCover3D").get_depth_at(spot_pos)])
 	if rocks and rocks.moss_cushions:

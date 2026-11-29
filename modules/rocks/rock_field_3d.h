@@ -290,6 +290,7 @@ private:
 	bool ground_detail_tiles = true; // tiles of piles: squares of settled grains drawn as reused tiles
 	uint64_t tile_stats[3] = {}; // tiles cut, placements, grains drawn by placements
 	mutable SafeNumeric<uint64_t> frost_stones; // ground detail placed by frost sorting
+	mutable SafeNumeric<uint64_t> rubble_stones; // and by frost shattering on cold slopes (frost_rubble)
 	mutable SafeNumeric<uint64_t> runoff_stones[2]; // ground detail placed by storm runoff: channel lag, fan spread
 	mutable SafeNumeric<uint64_t> pedestal_stones[3]; // stones on bare soil under rain: on a pedestal, toppled off one; columns drawn
 	mutable SafeNumeric<uint64_t> wear_stones[3]; // ground detail placed by worn ground: trail armour, shoulders, rooting
@@ -304,12 +305,17 @@ private:
 	// set_ground_cover), which draws the grains' aggregate look past where each class's real stones stop.
 	static constexpr int COVER_N = 256;
 	struct FrostClimate {
-		bool on = false;
+		bool on = false; // the climate was read
+		bool sort = false; // frost sorting runs (frost_sorting, and wet enough)
+		bool rubble = false; // frost-shattered stones on cold soil (frost_rubble)
 		float maat = 99.0f; // mean annual air at the reference height, C
 		float lapse = 5.5f; // K/km, the year's mean
+		float july = 99.0f; // the warmest month's mean air at the reference height, C
+		float lapse_july = 5.5f; // K/km
 		float reference = 0.0f; // m
 		float wet = 0.0f; // 0..1 from the year's precipitation
-		bool any = false; // the gate is open somewhere over the job's cell (its squares are not tiled)
+		bool any = false; // the sorting gate is open somewhere over the job's cell (its squares are not tiled)
+		bool rubble_any = false; // and the rubble's
 	};
 	// Bare soil under rain (docs/ideas/ground-detail.md, "Rain splash pedestals"): read on the main thread for a
 	// detail job from the weather's climate, the terrain's precipitation pattern and the burn scars.
@@ -354,6 +360,7 @@ private:
 	bool detail_rivers = true; // ground detail on the river beds
 	bool ground_wear = true; // ground detail worn by game trails and turned by boar rooting (WorldStand)
 	bool frost_sorting = true; // frost-sorted circles and stripes of stones on cold, wet, gentle soil (WorldWeather climate)
+	bool frost_rubble = true; // frost-shattered angular stones in the fines of cold soil where it does not sort
 	bool desert_varnish = true; // rock varnish on old stones in dry climates (the weather's precipitation)
 	float varnish_amount = 0.0f; // the materials' varnish now (0 humid .. 1 arid)
 	double varnish_clock = 0.0;
@@ -505,6 +512,7 @@ private:
 	};
 	void _sample_relief(const Rect2 &p_rect, ReliefGrid &r_relief) const;
 	float _frost_gate(const TerrainGenerator3D *p_gen, const FrostClimate &p_frost, const Vector3 &p_at, Vector3 &r_normal) const;
+	float _rubble_gate(const TerrainGenerator3D *p_gen, const FrostClimate &p_frost, const Vector3 &p_at, Vector3 &r_normal) const;
 	struct DetailJob {
 		RockField3D *field = nullptr;
 		StandWear wear;
@@ -1051,6 +1059,7 @@ public:
 	Dictionary get_react_stats() const;
 	bool is_ground_detail_rivers() const { return detail_rivers; }
 	void set_frost_sorting(bool p_enabled);
+	void set_frost_rubble(bool p_enabled);
 	void set_runoff_gravel(bool p_enabled);
 	bool is_runoff_gravel() const { return runoff_gravel; }
 	void set_snow_burial(bool p_enabled);
@@ -1061,9 +1070,11 @@ public:
 	Vector2 get_pedestal_at(const Vector3 &p_position) const;
 	PackedVector4Array get_pedestal_spots(const Rect2 &p_rect, real_t p_step = 2.0, int p_max_count = 64) const;
 	bool is_frost_sorting() const { return frost_sorting; }
+	bool is_frost_rubble() const { return frost_rubble; }
 	// How strongly the ground sorts at a point (0..1), and its stone share there (x: gate, y: share), for benches.
 	Dictionary get_frost_factors(const Vector3 &p_position) const;
 	Vector2 get_frost_at(const Vector3 &p_position) const;
+	float get_frost_rubble_at(const Vector3 &p_position) const;
 	void set_ground_wear(bool p_enabled);
 	bool is_ground_wear() const { return ground_wear; }
 	void set_ground_detail_tiles(bool p_enabled);
