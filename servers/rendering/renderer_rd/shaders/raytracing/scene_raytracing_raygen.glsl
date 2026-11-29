@@ -4086,6 +4086,61 @@ void main() {
 			}
 		}
 	}
+	// A clod of the ground it came from (BaseMaterial3D ground_mud_clod, GroundClods3D): material.cpp's lines, the
+	// field's tint at the instance with drying mud's rim shift, then the mud scan triplanar over the clod's means.
+	if (rt_material_ground_clod(mat)) {
+		vec3 gco = vec3(gl_ObjectToWorldEXT[3]) + rt_origin.xyz;
+		vec4 gcd = rt_ground_sample(gco.xz);
+		vec2 gct = vec2(gcd.b, gcd.a < 0.0 ? 1.0 : gcd.a);
+		float gcreg = clamp((gcd.a - 1.0) / 0.02, 0.0, 1.0);
+		float gcmud = max(smoothstep(0.008, 0.03, abs(gcd.r)), smoothstep(0.03, 0.15, abs(1.0 - gcd.b))) * (1.0 - gcreg) * (gcd.a >= 0.0 && gcd.a <= 1.0 ? 1.0 - smoothstep(0.7, 0.92, gcd.a) : 1.0);
+		float gce = rt_ground_relief(gco.xz) - 0.25 * (rt_ground_relief(gco.xz + vec2(0.08, 0.0)) + rt_ground_relief(gco.xz - vec2(0.08, 0.0)) +
+				rt_ground_relief(gco.xz + vec2(0.0, 0.08)) + rt_ground_relief(gco.xz - vec2(0.0, 0.08)));
+		float gcf = 1.0 - 0.5 * clamp(gce / 0.015, -1.0, 1.0) * gcmud;
+		gct = vec2(1.0 - (1.0 - gct.x) * gcf, gct.y <= 1.0 ? 1.0 - (1.0 - gct.y) * gcf : gct.y);
+		m.albedo *= gct.x;
+		m.roughness = clamp(m.roughness * min(gct.y, 1.0), 0.02, 1.0);
+		uint gca = uint(get_rt_param(RT_PARAM_GROUND_MUD_ALBEDO));
+		float gcs = get_rt_param(RT_PARAM_GROUND_MUD_SCALE);
+		if (gca != 0u && gcs > 0.0) {
+			vec3 gcp = (h.hit_pos + rt_origin.xyz) * gcs;
+			vec3 gcn = m.normal;
+			vec3 gcw = pow(abs(gcn), vec3(4.0));
+			gcw /= max(gcw.x + gcw.y + gcw.z, 1e-5);
+			// The scan's level from the hit's footprint (as the patch's).
+			vec2 gcsz = vec2(textureSize(sampler2D(bindless_textures[nonuniformEXT(gca)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0));
+			float gcfp;
+			if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+				vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w, scene_data_block.data.inv_view_matrix[2].w);
+				float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
+				gcfp = scene_data_block.data.projection_matrix[3][3] != 0.0 ? pix : distance(h.hit_pos, cam) * pix;
+			} else {
+				gcfp = exp2(rt_cone_footprint_log2);
+			}
+			float gcl = max(log2(max(gcfp * gcs * max(gcsz.x, gcsz.y), 1e-6)), 0.0);
+			vec3 gcam = max(textureLod(sampler2D(bindless_textures[nonuniformEXT(gca)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), vec2(0.5), 14.0).rgb, vec3(1e-3));
+			m.albedo *= (textureLod(sampler2D(bindless_textures[nonuniformEXT(gca)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), gcp.zy, gcl).rgb * gcw.x +
+							textureLod(sampler2D(bindless_textures[nonuniformEXT(gca)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), gcp.xz, gcl).rgb * gcw.y +
+							textureLod(sampler2D(bindless_textures[nonuniformEXT(gca)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), gcp.xy, gcl).rgb * gcw.z) /
+					gcam;
+			uint gcr = uint(get_rt_param(RT_PARAM_GROUND_MUD_ROUGHNESS));
+			float gcrm = get_rt_param(RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN);
+			if (gcr != 0u && gcrm > 0.0) {
+				float gcrv = textureLod(sampler2D(bindless_textures[nonuniformEXT(gcr)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), gcp.zy, gcl).g * gcw.x +
+						textureLod(sampler2D(bindless_textures[nonuniformEXT(gcr)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), gcp.xz, gcl).g * gcw.y +
+						textureLod(sampler2D(bindless_textures[nonuniformEXT(gcr)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), gcp.xy, gcl).g * gcw.z;
+				m.roughness = clamp(m.roughness * gcrv / gcrm, 0.02, 1.0);
+			}
+			uint gcnm = uint(get_rt_param(RT_PARAM_GROUND_MUD_NORMAL));
+			float gcns = get_rt_param(RT_PARAM_GROUND_MUD_NORMAL_STRENGTH);
+			if (gcnm != 0u && gcns > 0.0) {
+				vec2 gnx = textureLod(sampler2D(bindless_textures[nonuniformEXT(gcnm)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), gcp.zy, gcl).xy * 2.0 - 1.0;
+				vec2 gny = textureLod(sampler2D(bindless_textures[nonuniformEXT(gcnm)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), gcp.xz, gcl).xy * 2.0 - 1.0;
+				vec2 gnz = textureLod(sampler2D(bindless_textures[nonuniformEXT(gcnm)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), gcp.xy, gcl).xy * 2.0 - 1.0;
+				m.normal = normalize(m.normal + (vec3(0.0, gnx.y, gnx.x) * gcw.x + vec3(gny.x, 0.0, gny.y) * gcw.y + vec3(gnz.x, gnz.y, 0.0) * gcw.z) * gcns);
+			}
+		}
+	}
 	// Far ripples (sand stage 3): the material.cpp ground_ripple_far_slope() lines on the ripple map, with
 	// texelFetch in place of the raster's mipmapped copy (the samples average what mips would); on the patch and,
 	// past it, over the dune field (GroundSurface3D far_ripples) on the terrain round it.
