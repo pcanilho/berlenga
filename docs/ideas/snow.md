@@ -2214,6 +2214,10 @@ skipped there (on the belief that the capture was the raster's), so it traced th
 top bits saw the open sky. The alignment now runs for the capture too (the hits re-run vertex() on the same rest pose
 for their varyings, so they agree): a straight lip in both. The top band now also reaches the lip (an unbanded 2 cm
 strip drew a lighter line along it).
+The lip's sun shadow on the floor was still sawtoothed, in both: only vertices within half a cell's diagonal of the
+edge moved, so now and then a row kept none on the lip and its wall triangle reached back to the top's next vertex.
+Every corner of a cell the wall crosses now moves (within 1.5 vertex steps, the step's direction read over two steps
+either way): a straight shadow line in raster and path traced.
 
 ## Next round (proposed 19 Nov 2026, round 3): powder cloud, triggers, sharper flow
 
