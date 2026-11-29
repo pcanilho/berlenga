@@ -130,7 +130,7 @@ public:
 	constexpr static uint32_t RT_MAX_RECURSION_DEPTH = 2;
 
 	// Size of the float params buffer, injected into the RT shaders as RT_PARAM_COUNT.
-	static constexpr int RT_PARAM_COUNT = 108;
+	static constexpr int RT_PARAM_COUNT = 124;
 	static_assert(RT_PARAM_COUNT % 4 == 0, "rt_params is a std140 vec4 array.");
 
 	// Pathtracing parameter indices for the params buffer.
@@ -287,7 +287,7 @@ public:
 	static constexpr int RT_PARAM_CLOUD_SKY_X = 98;
 	static constexpr int RT_PARAM_CLOUD_SKY_Z = 99;
 	// The mud scan for the plain-material ground patch (ground_mud_albedo, _normal, _roughness, _height: bindless
-	// indices, 0 none; ground_mud_params x, y: 1 / tile, normal strength). 106 and 107 free.
+	// indices, 0 none; ground_mud_params x, y: 1 / tile, normal strength). 107 free.
 	static constexpr int RT_PARAM_GROUND_MUD_ALBEDO = 100;
 	static constexpr int RT_PARAM_GROUND_MUD_NORMAL = 101;
 	static constexpr int RT_PARAM_GROUND_MUD_ROUGHNESS = 102;
@@ -295,6 +295,23 @@ public:
 	static constexpr int RT_PARAM_GROUND_MUD_SCALE = 104;
 	static constexpr int RT_PARAM_GROUND_MUD_NORMAL_STRENGTH = 105;
 	static constexpr int RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN = 106;
+	// The sand scans for the plain-material ground patch's sand (TerrainMaterial3D's sand layer and beach overlay;
+	// material.cpp ground_sand_detail()): bindless indices (0 none), 1 / tile, normal strength, roughness mean each,
+	// then the beach band (sea level, beach height). 107, 122 and 123 free.
+	static constexpr int RT_PARAM_GROUND_SAND_SCAN_ALBEDO = 108;
+	static constexpr int RT_PARAM_GROUND_SAND_SCAN_NORMAL = 109;
+	static constexpr int RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS = 110;
+	static constexpr int RT_PARAM_GROUND_SAND_SCAN_SCALE = 111;
+	static constexpr int RT_PARAM_GROUND_SAND_SCAN_NORMAL_STRENGTH = 112;
+	static constexpr int RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS_MEAN = 113;
+	static constexpr int RT_PARAM_GROUND_BEACH_SCAN_ALBEDO = 114;
+	static constexpr int RT_PARAM_GROUND_BEACH_SCAN_NORMAL = 115;
+	static constexpr int RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS = 116;
+	static constexpr int RT_PARAM_GROUND_BEACH_SCAN_SCALE = 117;
+	static constexpr int RT_PARAM_GROUND_BEACH_SCAN_NORMAL_STRENGTH = 118;
+	static constexpr int RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS_MEAN = 119;
+	static constexpr int RT_PARAM_GROUND_BEACH_SEA_LEVEL = 120;
+	static constexpr int RT_PARAM_GROUND_BEACH_HEIGHT = 121;
 	// With no weather map, the rain RainFall3D falls (weather_rain_fallback.x, mm/h liquid): the rings' rain then.
 	static constexpr int RT_PARAM_RAIN_FALLBACK = 87;
 	// Footsteps and splashes in the ground's standing water (water_impacts, water_impact_info): the impacts' texture
