@@ -293,3 +293,23 @@ For us (56 km at 1 m is 3.1 billion heights, 12.5 GB as floats):
 
 Check: the 56 km ring at 1 m (refused today) builds, flies with a bounded pool, and a raster and path-traced
 frame from the basin floor match the 4 m run's at 100% crop where both have pages.
+
+### Results: paged heights (29 Nov, built)
+
+`Landscape3D.height_pool_mb` (512). Streamed from a generator, a grid larger than the pool is paged: the 4 m grid
+(every 4th point) is kept whole, a chunk's full heights are a page held only while the view needs it (or read ahead
+near the camera while the pool has room), the least recently needed dropped first, never one drawn finer than the
+4 m grid or whose 4 m estimate would make the view read it straight back. Height reads go through the page or the
+4 m grid (bilinear, as the grid was filled before), so meshes, normals, relief and collision read the same data.
+The pick's per-chunk state is sparse: only the chunks near the view are visited and reset each frame, and the tile
+restriction checks neighbour cells, not every chunk along a tile's side.
+
+56 km ring, headless, flying 600 frames at 200 m/s:
+
+| | before | paged |
+| --- | --- | --- |
+| 1 m spacing | refused ("grid too large") | 765,625 chunks, 2.8 GB, 4,846 instances, mean 31 ms, worst 148 ms, pick 2.8 ms |
+| 4 m spacing | 2.6 GB, mean 20.7 ms, worst 37 ms | 1.8 GB, mean 14.8 ms, worst 67 ms, pick 1.7 ms |
+
+At 1 m the frame left is reading pages (the generator's samples) and building their meshes as the camera moves:
+the world cache keeping pages on disk (next) and fix 3 take that on.

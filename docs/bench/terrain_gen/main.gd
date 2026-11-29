@@ -1431,6 +1431,42 @@ func _landscape_checks() -> void:
 				tedges[k] = tedges.get(k, 0) + 1
 		var tbad := _bad_edges(tedges, lo, hi)
 		check(tbad == 0, "quadtree from %s: no cracks (%d triangles, %d tiles, %d bad edges)" % ["high up" if cam == high else "low down", tt.size() / 3, ls.get_drawn_tile_count(), tbad])
+	# Paged heights: a pool far smaller than the grid. The 4 m grid stays whole, full pages come in for what the
+	# view needs, the pool holds, and the ground drawn stays watertight.
+	var pg := Landscape3D.new()
+	pg.cliff_relief = 0.0
+	pg.spacing = 2.0
+	pg.chunk_quads = 32
+	pg.lod_levels = 4
+	pg.lod_error = 4.0
+	pg.height_pool_mb = 0.125
+	add_child(pg)
+	pg.source = pg.get_path_to(gen)
+	pg.rebuild()
+	var peye := Transform3D(eye.basis, eye.origin + Vector3(0, 3000, 0)) # high enough that the view needs less than the pool
+	pg.update_lods(peye, proj, 540.0)
+	var ps: Dictionary = pg.get_stats()
+	var pool_pages := int(0.125 * 1024 * 1024 / (4 * 33 * 33))
+	check(bool(ps["paged"]) and int(ps["pages"]) > 0, "a grid over its pool is paged (%d pages, %.1f MB of heights for a %.1f MB grid)" % [ps["pages"], ps["height_mb"], pow(pg.get_chunk_grid().x * 32 + 1, 2) * 4.0 / 1048576.0])
+	var pt := Vector3(-304.0, 0.0, 96.0) # a 4 m grid point: exact whether its chunk is read or not
+	print("     paged: %d pages after the first view, %d needed by it" % [ps["pages"], ps["pages"]])
+	check(absf(pg.get_height(pt) - gen.get_height(pt)) < 0.05, "paged heights on the 4 m grid are the generator's (%.3f against %.3f)" % [pg.get_height(pt), gen.get_height(pt)])
+	for k in 6:
+		pg.update_lods(Transform3D(peye.basis, peye.origin + Vector3(300.0 * k, 0, 250.0 * k)), proj, 540.0)
+	ps = pg.get_stats()
+	var dropped: int = ps["pages_dropped"]
+	pg.update_lods(Transform3D(peye.basis, peye.origin + Vector3(1500.0, 0, 1250.0)), proj, 540.0)
+	check(int(ps["pages"]) <= maxi(pool_pages, 16) * 3 / 2 and int(ps["pages_dropped"]) > 0, "flying keeps the pool near its size (%d pages, %d dropped, limit %d)" % [ps["pages"], ps["pages_dropped"], pool_pages])
+	check(int(pg.get_stats()["pages_dropped"]) - dropped < pool_pages, "standing still drops no more than a pool's worth (%d)" % (int(pg.get_stats()["pages_dropped"]) - dropped))
+	var pedges := {}
+	var ptt := pg.get_drawn_triangles()
+	for i in range(0, ptt.size(), 3):
+		for e in 3:
+			var k := _edge_key(ptt[i + e], ptt[i + (e + 1) % 3])
+			pedges[k] = pedges.get(k, 0) + 1
+	var pbad := _bad_edges(pedges, -2048.0, -2048.0 + pg.get_chunk_grid().x * 32 * 2.0)
+	check(pbad == 0, "paged: no cracks (%d triangles, %d bad edges)" % [ptt.size() / 3, pbad])
+	pg.queue_free()
 	# Full detail at 1 m over a 1 km square: build time and update cost.
 	var big := Landscape3D.new()
 	big.cliff_relief = 0.0 # on by default; this bench measures without it

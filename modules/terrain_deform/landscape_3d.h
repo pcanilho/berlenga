@@ -34,6 +34,7 @@
 #include "core/object/worker_thread_pool.h"
 #include "core/os/rw_lock.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 #include "modules/world/world_contracts.h"
 #include "scene/3d/node_3d.h"
@@ -76,6 +77,13 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		bool loading = false;
 		RID body; // static heightfield near the collision target, at full detail
 		RID shape;
+		// Paged heights (fix 2): the chunk's (chunk_quads + 1)^2 heights when read in full, else empty (the 4 m grid
+		// stands in). Errors and range from the 4 m grid, put back when the page is dropped.
+		LocalVector<float> page;
+		uint64_t page_used = 0;
+		float coarse_error[8] = {};
+		float coarse_min = 0.0f;
+		float coarse_max = 0.0f;
 	};
 	struct MeshEntry {
 		RID mesh;
@@ -152,8 +160,23 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	int collision_tiles = 0;
 	double last_collision_usec = 0.0;
 
-	// The grid: gw x gh heights from origin, spacing apart (chunks x chunk_quads + 1 a side).
+	// The grid: gw x gh heights from origin, spacing apart (chunks x chunk_quads + 1 a side). Streamed from a
+	// TerrainGenerator3D the grid is paged instead (docs/ideas/steep-ranges.md, "Large-world fix 2"): the 4 m grid
+	// (every 4th point) whole, and full pages only for chunks read in full, at most height_pool_mb of them, the
+	// least recently needed dropped first. heights is then empty.
 	LocalVector<float> heights;
+	bool paged = false;
+	LocalVector<float> coarse; // cgw x cgh, every 4th grid point
+	int cgw = 0;
+	int cgh = 0;
+	real_t height_pool_mb = 512.0;
+	int pages = 0;
+	LocalVector<real_t> last_scale; // per chunk, pixels per metre at the last pick (0 when skipped as far)
+	uint64_t pages_dropped = 0;
+	float _coarse_h(int p_x, int p_z) const;
+	void _drop_pages();
+	void _drop_page(int p_chunk);
+	bool _has_heights() const { return !heights.is_empty() || !coarse.is_empty(); }
 	// The grid's size and heights change together under heights_lock (write); the contracts other systems read from
 	// their own threads (relief_at from plant and stone placement) hold it to read, so they never see one without the
 	// other (a grid size ahead of its heights read past their end).
@@ -255,7 +278,20 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	LocalVector<int> target_mask;
 	LocalVector<uint32_t> target_tiles; // tiles shown when mesh_jobs finish: depth << 24 | index
 	LocalVector<int> target_tile_masks;
-	LocalVector<uint32_t> covered; // per chunk: the target tile covering it, UINT32_MAX none
+	// The pick's sparse state: chunks drawn alone (and last pick's), per-chunk entries touched this pick (reset to
+	// their defaults at the next), the tiles picked, the chunks the view needs read.
+	LocalVector<int> drawn_chunks;
+	LocalVector<int> prev_drawn_chunks;
+	LocalVector<uint8_t> drawn_flag;
+	LocalVector<int> touched;
+	LocalVector<uint8_t> touched_flag;
+	LocalVector<int> raw_l;
+	LocalVector<int> need_list;
+	HashSet<uint32_t> pick_tiles;
+	HashSet<int> page_set; // chunks holding a page
+	int _ext_of(int p_chunk) const;
+	int _cell_level(int p_depth, int p_x, int p_z) const;
+	void _touch(int p_chunk);
 
 	// Quadtree.
 	bool lod_tree = true;
@@ -273,7 +309,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	void _bump_chunk_gen(int p_chunk);
 	void _build_tile_surface(MeshJob &r_job) const;
 	uint64_t _tile_key(int p_depth, int p_index, int p_mask) const;
-	void _pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k, LocalVector<int> &r_ext);
+	void _pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k);
 	void _apply_target();
 	void _ensure_instance(RID &r_instance, const Vector3 &p_corner);
 	void _free_tile_draws();
@@ -330,7 +366,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	const LocalVector<int> &_indices(int p_level, int p_mask);
 	void _crease_indices(int p_cx, int p_cz, int p_level, int p_mask, LocalVector<int> &r_indices) const;
 	void _crease_indices_at(int p_gx, int p_gz, int p_step, int p_level, int p_mask, LocalVector<int> &r_indices) const;
-	void _measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max) const;
+	void _measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max, int p_lattice = 1) const;
 	void _measure_chunk(int p_cx, int p_cz);
 	uint64_t _mesh_key(int p_chunk, int p_level, int p_mask) const;
 	void _build_surface(MeshJob &r_job) const;
@@ -421,6 +457,8 @@ public:
 	void update_collision() { _update_collision(); }
 	bool has_chunk_collision(const Vector2i &p_chunk) const;
 	void set_stream_heights(bool p_enable) { stream_heights = p_enable; }
+	void set_height_pool_mb(real_t p_mb) { height_pool_mb = MAX(p_mb, real_t(0.0625)); }
+	real_t get_height_pool_mb() const { return height_pool_mb; }
 	bool is_streaming_heights() const { return stream_heights; }
 
 	bool rebuild();

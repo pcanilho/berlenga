@@ -108,7 +108,7 @@
 		<method name="get_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				[code]chunks[/code], [code]triangles[/code] drawn, [code]tiles[/code] (quadtree tiles drawn), [code]tree_depth[/code], [code]instances[/code] (chunks and tiles drawn), [code]chunks_per_level[/code], [code]meshes[/code] kept, total [code]mesh_builds[/code] and [code]lod_switches[/code], [code]build_msec[/code] of the last [method rebuild] (of it [code]source_msec[/code] reading heights and [code]measure_msec[/code] measuring errors), [code]update_usec[/code] of the last level pick (with any synchronous reads), [code]apply_usec[/code] to hand the last built meshes to the renderer, [code]unread_chunks[/code] and [code]chunks_streamed[/code] while streaming, the [code]detail_estimate[/code] added to unread chunks' errors (metres), [code]busy[/code] while worker threads are reading or building, [code]collision_tiles[/code] and the [code]collision_usec[/code] of the last collision update.
+				[code]chunks[/code], [code]triangles[/code] drawn, [code]tiles[/code] (quadtree tiles drawn), [code]tree_depth[/code], [code]instances[/code] (chunks and tiles drawn), [code]paged[/code], [code]pages[/code] held, [code]pages_dropped[/code], [code]height_mb[/code] of heights held, [code]chunks_per_level[/code], [code]meshes[/code] kept, total [code]mesh_builds[/code] and [code]lod_switches[/code], [code]build_msec[/code] of the last [method rebuild] (of it [code]source_msec[/code] reading heights and [code]measure_msec[/code] measuring errors), [code]update_usec[/code] of the last level pick (with any synchronous reads), [code]apply_usec[/code] to hand the last built meshes to the renderer, [code]unread_chunks[/code] and [code]chunks_streamed[/code] while streaming, the [code]detail_estimate[/code] added to unread chunks' errors (metres), [code]busy[/code] while worker threads are reading or building, [code]collision_tiles[/code] and the [code]collision_usec[/code] of the last collision update.
 			</description>
 		</method>
 		<method name="has_chunk_collision" qualifiers="const">
@@ -198,6 +198,9 @@
 		</member>
 		<member name="height_image" type="Image" setter="set_height_image" getter="get_height_image">
 			Heights as an image, one pixel per grid point from [member origin], used when [member source] is empty.
+		</member>
+		<member name="height_pool_mb" type="float" setter="set_height_pool_mb" getter="get_height_pool_mb" default="512.0">
+			Streamed from a [TerrainGenerator3D], a grid larger than this many megabytes is paged: the every-4th-point grid is kept whole and each chunk's full heights only while the view needs them, the least recently needed dropped first when the pool is full (Frostbite and virtual height map streaming). A smaller grid is kept whole as before.
 		</member>
 		<member name="lod_error" type="float" setter="set_lod_error" getter="get_lod_error" default="1.0">
 			The largest height error a level may show, in pixels. 1 keeps the ground within a pixel of full detail.

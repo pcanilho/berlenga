@@ -61,7 +61,38 @@ static const float UNREAD = 1e30f;
 static const real_t FIRST_VIEW_SLACK = 4.0;
 
 float Landscape3D::_h(int p_x, int p_z) const {
-	return heights[CLAMP(p_z, 0, gh - 1) * gw + CLAMP(p_x, 0, gw - 1)];
+	const int x = CLAMP(p_x, 0, gw - 1), z = CLAMP(p_z, 0, gh - 1);
+	if (!paged) {
+		return heights[size_t(z) * gw + x];
+	}
+	const int q = chunk_quads, row = q + 1;
+	const int cx = MIN(x / q, cw - 1), cz = MIN(z / q, ch - 1);
+	const int lx = x - cx * q, lz = z - cz * q;
+	const Chunk &c = chunks[cz * cw + cx];
+	if (!c.page.is_empty()) {
+		return c.page[lz * row + lx];
+	}
+	// A point on a chunk's edge is in its neighbours' pages too.
+	if (lx == 0 && cx > 0 && !chunks[cz * cw + cx - 1].page.is_empty()) {
+		return chunks[cz * cw + cx - 1].page[lz * row + q];
+	}
+	if (lz == 0 && cz > 0 && !chunks[(cz - 1) * cw + cx].page.is_empty()) {
+		return chunks[(cz - 1) * cw + cx].page[q * row + lx];
+	}
+	if (lx == 0 && lz == 0 && cx > 0 && cz > 0 && !chunks[(cz - 1) * cw + cx - 1].page.is_empty()) {
+		return chunks[(cz - 1) * cw + cx - 1].page[q * row + q];
+	}
+	return _coarse_h(x, z);
+}
+
+// Between the 4 m points, bilinear from them (as the grid was filled before a chunk is read in full).
+float Landscape3D::_coarse_h(int p_x, int p_z) const {
+	const int x0 = p_x >> 2, z0 = p_z >> 2;
+	const int x1 = MIN(x0 + 1, cgw - 1), z1 = MIN(z0 + 1, cgh - 1);
+	const float fx = float(p_x & 3) * 0.25f, fz = float(p_z & 3) * 0.25f;
+	const float a = Math::lerp(coarse[size_t(z0) * cgw + x0], coarse[size_t(z0) * cgw + x1], fx);
+	const float b = Math::lerp(coarse[size_t(z1) * cgw + x0], coarse[size_t(z1) * cgw + x1], fx);
+	return Math::lerp(a, b, fz);
 }
 
 // Central differences at 1 m. Where a chunk is not read yet its points between the 4 m grid are interpolated, and
@@ -283,10 +314,10 @@ void Landscape3D::_crease_indices_at(int p_gx, int p_gz, int p_step, int p_level
 
 // Height range and, per level, the largest gap between that level's triangles and the level 0 heights under them,
 // for the (chunk_quads + 1)^2 heights at p_h, rows p_stride apart. Safe on worker threads.
-void Landscape3D::_measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max) const {
+void Landscape3D::_measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max, int p_lattice) const {
 	float lo = 1e30f, hi = -1e30f;
-	for (int z = 0; z <= chunk_quads; z++) {
-		for (int x = 0; x <= chunk_quads; x++) {
+	for (int z = 0; z <= chunk_quads; z += p_lattice) {
+		for (int x = 0; x <= chunk_quads; x += p_lattice) {
 			const float h = p_h[z * p_stride + x];
 			lo = MIN(lo, h);
 			hi = MAX(hi, h);
@@ -297,6 +328,10 @@ void Landscape3D::_measure(const float *p_h, int p_stride, float *r_error, float
 	r_error[0] = 0.0f;
 	for (int l = 1; l < levels; l++) {
 		const int s = 1 << l;
+		if (s < p_lattice) {
+			r_error[l] = 0.0f; // finer than the points given: not measured (the caller marks it unread)
+			continue;
+		}
 		const int row = (chunk_quads >> l) + 1;
 		const LocalVector<int> &idx = indices[l][0];
 		float err = r_error[l - 1];
@@ -314,8 +349,8 @@ void Landscape3D::_measure(const float *p_h, int p_stride, float *r_error, float
 			}
 			const int bx0 = MIN(px[0], MIN(px[1], px[2])), bx1 = MAX(px[0], MAX(px[1], px[2]));
 			const int bz0 = MIN(pz[0], MIN(pz[1], pz[2])), bz1 = MAX(pz[0], MAX(pz[1], pz[2]));
-			for (int z = bz0; z <= bz1; z++) {
-				for (int x = bx0; x <= bx1; x++) {
+			for (int z = bz0; z <= bz1; z += p_lattice) {
+				for (int x = bx0; x <= bx1; x += p_lattice) {
 					const float wa = float((pz[1] - pz[2]) * (x - px[2]) + (px[2] - px[1]) * (z - pz[2])) / den;
 					const float wb = float((pz[2] - pz[0]) * (x - px[2]) + (px[0] - px[2]) * (z - pz[2])) / den;
 					const float wc = 1.0f - wa - wb;
@@ -332,6 +367,19 @@ void Landscape3D::_measure(const float *p_h, int p_stride, float *r_error, float
 
 void Landscape3D::_measure_chunk(int p_cx, int p_cz) {
 	Chunk &c = chunks[p_cz * cw + p_cx];
+	if (paged && c.page.is_empty()) {
+		// The 4 m points only: the levels finer than those are unread anyway.
+		const int row = chunk_quads + 1;
+		LocalVector<float> b;
+		b.resize(row * row);
+		for (int j = 0; j <= chunk_quads; j += 4) {
+			for (int i = 0; i <= chunk_quads; i += 4) {
+				b[j * row + i] = _coarse_h(p_cx * chunk_quads + i, p_cz * chunk_quads + j);
+			}
+		}
+		_measure(b.ptr(), row, c.error, c.min_h, c.max_h, 4);
+		return;
+	}
 	_measure(heights.ptr() + size_t(p_cz) * chunk_quads * gw + size_t(p_cx) * chunk_quads, gw, c.error, c.min_h, c.max_h);
 }
 
@@ -504,166 +552,6 @@ uint64_t Landscape3D::_tile_key(int p_depth, int p_index, int p_mask) const {
 	return (uint64_t(1) << 63) | (uint64_t(tiles[p_depth][p_index].gen & 0x7FFFFFFF) << 32) | (uint64_t(p_depth) << 28) | (uint64_t(p_index & 0xFFFFFF) << 4) | uint64_t(p_mask & 15);
 }
 
-// Top-down from the roots: a tile is drawn whole when every chunk under it would be at its coarsest level anyway
-// and the tile's error at its nearest point projects under lod_error (0.7 of it to start drawing one: the chunks'
-// hysteresis); else its four children are tried. Then drawn tiles split until every drawn piece is within one
-// level of its neighbours (a restricted quadtree), so each tile side meets one coarser tile, one of its own size or
-// two finer pieces, and the finer side drops its odd edge vertices as chunk edges do. p_ext: in, each chunk's own
-// level; out, the level of the piece drawing it.
-void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k, LocalVector<int> &r_ext) {
-	const int n = int(chunks.size());
-	covered.resize(n);
-	for (int i = 0; i < n; i++) {
-		covered[i] = UINT32_MAX;
-	}
-	target_tiles.clear();
-	target_tile_masks.clear();
-	if (tree_depth == 0) {
-		return;
-	}
-	// Which tiles could merge: all their chunks at the coarsest level and without holes.
-	LocalVector<uint8_t> ok[MAX_TREE_DEPTH + 1];
-	for (int d = 1; d <= tree_depth; d++) {
-		ok[d].resize(tiles[d].size());
-		for (int ti = 0; ti < int(tiles[d].size()); ti++) {
-			const int tx = ti % tile_w[d], tz = ti / tile_w[d];
-			uint8_t all = tiles[d][ti].inside ? 1 : 0;
-			for (int k = 0; k < 4 && all; k++) {
-				const int x = 2 * tx + (k & 1), z = 2 * tz + (k >> 1);
-				if (d == 1) {
-					const int ci = z * cw + x;
-					all = (r_ext[ci] == levels - 1 && !chunk_holes.has(ci)) ? 1 : 0;
-				} else {
-					all = ok[d - 1][z * tile_w[d - 1] + x];
-				}
-			}
-			ok[d][ti] = all;
-		}
-	}
-	const real_t chunk_size = chunk_quads * spacing;
-	LocalVector<uint32_t> stack;
-	for (int ti = 0; ti < int(tiles[tree_depth].size()); ti++) {
-		stack.push_back((uint32_t(tree_depth) << 24) | uint32_t(ti));
-	}
-	LocalVector<uint32_t> drawn;
-	while (!stack.is_empty()) {
-		const uint32_t id = stack[stack.size() - 1];
-		stack.resize(stack.size() - 1);
-		const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
-		const int tx = ti % tile_w[d], tz = ti / tile_w[d];
-		bool draw = false;
-		if (ok[d][ti]) {
-			const Tile &t = tiles[d][ti];
-			const real_t size = chunk_size * real_t(1 << d);
-			const Vector3 lo(origin.x + tx * size, t.min_h, origin.y + tz * size);
-			const Vector3 hi(lo.x + size, t.max_h, lo.z + size);
-			const real_t dist = (p_eye.clamp(lo, hi) - p_eye).length();
-			const real_t scale = p_ortho ? p_k : p_k / MAX(dist, real_t(0.001));
-			const real_t px = (t.geo + t.cerr) * scale;
-			draw = px <= (tile_draws.has(id) ? lod_error : lod_error * 0.7);
-		}
-		if (draw) {
-			drawn.push_back(id);
-			continue;
-		}
-		if (d == 1) {
-			continue; // its chunks draw themselves
-		}
-		for (int k = 0; k < 4; k++) {
-			const int x = 2 * tx + (k & 1), z = 2 * tz + (k >> 1);
-			if (x < tile_w[d - 1] && z < tile_h[d - 1]) {
-				stack.push_back((uint32_t(d - 1) << 24) | uint32_t(z * tile_w[d - 1] + x));
-			}
-		}
-	}
-	auto cover = [&](uint32_t p_id, uint32_t p_by, int p_level) {
-		const int d = int(p_id >> 24), ti = int(p_id & 0xFFFFFF);
-		const int x0 = (ti % tile_w[d]) << d, z0 = (ti / tile_w[d]) << d;
-		for (int z = z0; z < z0 + (1 << d); z++) {
-			for (int x = x0; x < x0 + (1 << d); x++) {
-				covered[z * cw + x] = p_by;
-				r_ext[z * cw + x] = p_level;
-			}
-		}
-	};
-	for (uint32_t id : drawn) {
-		cover(id, id, levels - 1 + int(id >> 24));
-	}
-	// Restrict: a drawn tile next to a piece more than one level finer splits (its children are drawn: tiles one
-	// level finer, or at depth 1 its chunks at their own level, the coarsest).
-	LocalVector<uint8_t> gone;
-	gone.resize(drawn.size());
-	memset(gone.ptr(), 0, gone.size());
-	bool changed = true;
-	while (changed) {
-		changed = false;
-		for (uint32_t k = 0; k < drawn.size(); k++) {
-			if (gone[k]) {
-				continue;
-			}
-			const uint32_t id = drawn[k];
-			const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
-			const int e = levels - 1 + d;
-			const int x0 = (ti % tile_w[d]) << d, z0 = (ti / tile_w[d]) << d, w = 1 << d;
-			bool split = false;
-			for (int j = 0; j < w && !split; j++) {
-				const int nb[4] = { z0 > 0 ? (z0 - 1) * cw + x0 + j : -1, x0 + w < cw ? (z0 + j) * cw + x0 + w : -1, z0 + w < ch ? (z0 + w) * cw + x0 + j : -1, x0 > 0 ? (z0 + j) * cw + x0 - 1 : -1 };
-				for (int sd = 0; sd < 4; sd++) {
-					if (nb[sd] >= 0 && r_ext[nb[sd]] < e - 1) {
-						split = true;
-						break;
-					}
-				}
-			}
-			if (!split) {
-				continue;
-			}
-			gone[k] = 1;
-			changed = true;
-			const int tx = ti % tile_w[d], tz = ti / tile_w[d];
-			if (d == 1) {
-				for (int c = 0; c < 4; c++) {
-					const int ci = (2 * tz + (c >> 1)) * cw + 2 * tx + (c & 1);
-					covered[ci] = UINT32_MAX;
-					r_ext[ci] = levels - 1;
-				}
-				continue;
-			}
-			for (int c = 0; c < 4; c++) {
-				const uint32_t cid = (uint32_t(d - 1) << 24) | uint32_t((2 * tz + (c >> 1)) * tile_w[d - 1] + 2 * tx + (c & 1));
-				drawn.push_back(cid);
-				gone.push_back(0);
-				cover(cid, cid, e - 1);
-			}
-		}
-	}
-	for (uint32_t k = 0; k < drawn.size(); k++) {
-		if (gone[k]) {
-			continue;
-		}
-		const uint32_t id = drawn[k];
-		const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
-		const int e = levels - 1 + d;
-		const int x0 = (ti % tile_w[d]) << d, z0 = (ti / tile_w[d]) << d, w = 1 << d;
-		// Each side meets one coarser piece or none (the restriction), so its first neighbour tells.
-		int mask = 0;
-		if (z0 > 0 && r_ext[(z0 - 1) * cw + x0] > e) {
-			mask |= 1;
-		}
-		if (x0 + w < cw && r_ext[z0 * cw + x0 + w] > e) {
-			mask |= 2;
-		}
-		if (z0 + w < ch && r_ext[(z0 + w) * cw + x0] > e) {
-			mask |= 4;
-		}
-		if (x0 > 0 && r_ext[z0 * cw + x0 - 1] > e) {
-			mask |= 8;
-		}
-		target_tiles.push_back(id);
-		target_tile_masks.push_back(mask);
-	}
-}
-
 void Landscape3D::_build_tile_surface(MeshJob &r_job) const {
 	const int d = r_job.depth;
 	const int tl = levels - 1;
@@ -727,10 +615,10 @@ void Landscape3D::_free_tile_draws() {
 
 // Shows the target: chunks a tile covers drop their instance, the rest show their level; tiles no longer drawn go.
 void Landscape3D::_apply_target() {
-	const bool tree = covered.size() == chunks.size();
-	for (uint32_t i = 0; i < chunks.size(); i++) {
+	// Chunks drawn last time and not now drop their instance (a tile draws them).
+	for (int i : prev_drawn_chunks) {
 		Chunk &c = chunks[i];
-		if (tree && covered[i] != UINT32_MAX) {
+		if (uint32_t(i) < drawn_flag.size() && !drawn_flag[i]) {
 			if (c.instance.is_valid()) {
 				RS::get_singleton()->free_rid(c.instance);
 				c.instance = RID();
@@ -743,8 +631,11 @@ void Landscape3D::_apply_target() {
 				c.mesh_key = UINT64_MAX;
 			}
 			c.lod = target_lod[i];
-			continue;
 		}
+	}
+	prev_drawn_chunks = drawn_chunks; // what is shown now
+	for (int i : drawn_chunks) {
+		Chunk &c = chunks[i];
 		_ensure_instance(c.instance, Vector3(origin.x + (i % cw) * chunk_quads * spacing, 0.0, origin.y + (i / cw) * chunk_quads * spacing));
 		_set_chunk_mesh(i, target_lod[i], target_mask[i]);
 	}
@@ -1268,7 +1159,7 @@ Vector3 Landscape3D::get_cliff_point(const Vector3 &p_global_position) const {
 	// Where the drawn surface is over a point of the heightfield surface (global space): the point itself unless
 	// cliff_relief pushes it out of or into a steep face. For water laid on a face (falls, sheets).
 	RWLockRead hl(heights_lock);
-	if ((cliff_relief <= 0.0 && bank_relief <= 0.0) || heights.is_empty()) {
+	if ((cliff_relief <= 0.0 && bank_relief <= 0.0) || !_has_heights()) {
 		return p_global_position;
 	}
 	const Transform3D xf = is_inside_tree() ? get_global_transform() : Transform3D();
@@ -1937,7 +1828,13 @@ void Landscape3D::_collision_tile(int p_chunk) {
 	h.resize(row * row);
 	float *w = h.ptrw();
 	for (int j = 0; j < row; j++) {
-		memcpy(w + j * row, heights.ptr() + size_t(cz * chunk_quads + j) * gw + cx * chunk_quads, row * sizeof(float));
+		if (paged) {
+			for (int i = 0; i < row; i++) {
+				w[j * row + i] = _h(cx * chunk_quads + i, cz * chunk_quads + j);
+			}
+		} else {
+			memcpy(w + j * row, heights.ptr() + size_t(cz * chunk_quads + j) * gw + cx * chunk_quads, row * sizeof(float));
+		}
 	}
 	if (const LocalVector<uint8_t> *hl = chunk_holes.getptr(p_chunk)) {
 		// A NaN height is a hole for every physics backend here (PhysX eHOLE, Jolt FLT_MAX, Godot Physics): it takes
@@ -2055,10 +1952,11 @@ void Landscape3D::_create_instances() {
 	}
 	RS *rs = RS::get_singleton();
 	const RID scenario = get_world_3d()->get_scenario();
-	const bool tree = covered.size() == chunks.size();
-	for (uint32_t i = 0; i < chunks.size(); i++) {
+	// The chunks the last pick draws alone (none before the first pick; tiles come back with the next pick).
+	for (int di : drawn_chunks) {
+		const uint32_t i = uint32_t(di);
 		Chunk &c = chunks[i];
-		if (c.instance.is_valid() || (tree && covered[i] != UINT32_MAX)) {
+		if (c.instance.is_valid()) {
 			continue;
 		}
 		c.instance = rs->instance_create();
@@ -2121,8 +2019,49 @@ Camera3D *Landscape3D::_camera() const {
 	return get_viewport() ? get_viewport()->get_camera_3d() : nullptr;
 }
 
-// Picks a level and edge mask per chunk into target_lod and target_mask, and marks in need which unread chunks the
-// view needs read in full. Returns true when every target mesh is already built.
+// The level of the piece drawing a chunk: its own where drawn alone, else the drawn tile's over it.
+int Landscape3D::_ext_of(int p_chunk) const {
+	if (drawn_flag[p_chunk]) {
+		return target_lod[p_chunk];
+	}
+	const int x = p_chunk % cw, z = p_chunk / cw;
+	for (int d = 1; d <= tree_depth; d++) {
+		if (pick_tiles.has((uint32_t(d) << 24) | uint32_t((z >> d) * tile_w[d] + (x >> d)))) {
+			return levels - 1 + d;
+		}
+	}
+	return target_lod[p_chunk];
+}
+
+// The level drawn over the quadtree cell (p_depth, p_x, p_z) when one piece covers it whole (a tile at its depth or
+// above, or at depth 0 the chunk drawn alone), else -1 (finer pieces share it).
+int Landscape3D::_cell_level(int p_depth, int p_x, int p_z) const {
+	for (int d = MAX(p_depth, 1); d <= tree_depth; d++) {
+		const int s = d - p_depth;
+		if (pick_tiles.has((uint32_t(d) << 24) | uint32_t((p_z >> s) * tile_w[d] + (p_x >> s)))) {
+			return levels - 1 + d;
+		}
+	}
+	if (p_depth == 0 && drawn_flag[p_z * cw + p_x]) {
+		return target_lod[p_z * cw + p_x];
+	}
+	return -1;
+}
+
+void Landscape3D::_touch(int p_chunk) {
+	if (!touched_flag[p_chunk]) {
+		touched_flag[p_chunk] = 1;
+		touched.push_back(p_chunk);
+	}
+}
+
+// Picks a level and edge mask per drawn chunk (target_lod, target_mask), the quadtree tiles drawn (target_tiles),
+// and marks in need which unread chunks the view needs read in full. Returns true when every target mesh is built.
+//
+// The work follows the view, not the world: top-down through the quadtree, a tile whose worst chunk error at the
+// tile's nearest point is under the stricter threshold has every chunk at its coarsest level whatever it showed
+// before, so only the chunks in the other tiles are picked one by one ("active"). Per-chunk arrays hold their
+// defaults (coarsest level, no mask, unread or read) everywhere else and only the entries touched are reset.
 bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height) {
 	const Transform3D inv = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
 	const Vector3 eye = inv.xform(p_camera.origin);
@@ -2131,22 +2070,48 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	const real_t k = Math::abs(p_projection.columns[1][1]) * p_viewport_height * 0.5;
 	const real_t size = chunk_quads * spacing;
 	const int n = int(chunks.size());
+	const int coarsest = levels - 1;
 	LocalVector<int> &want = target_lod;
-	want.resize(n);
-	LocalVector<int> raw;
-	raw.resize(n);
-	LocalVector<int> floor_l;
-	floor_l.resize(n);
-	LocalVector<real_t> scale_of;
-	scale_of.resize(n);
-	// Top-down through the quadtree first: where a tile's worst chunk error at the tile's nearest point is under
-	// the stricter threshold, every chunk in it is at its coarsest level whatever it showed before, so those chunks
-	// skip the pick below (far ground is most of a large world). Only the chunks left are visited one by one.
-	LocalVector<uint8_t> skip;
-	skip.resize(n);
-	memset(skip.ptr(), 0, n);
+	if (int(touched_flag.size()) != n || int(want.size()) != n || int(drawn_flag.size()) != n) {
+		want.resize(n);
+		target_mask.resize(n);
+		raw_l.resize(n);
+		need.resize(n);
+		last_scale.resize(n);
+		touched_flag.resize(n);
+		drawn_flag.resize(n);
+		for (int i = 0; i < n; i++) {
+			want[i] = coarsest;
+			target_mask[i] = 0;
+			raw_l[i] = coarsest;
+			need[i] = chunks[i].fine ? 0 : 1;
+			last_scale[i] = 0.0;
+			touched_flag[i] = 0;
+			drawn_flag[i] = 0;
+		}
+		touched.clear();
+		drawn_chunks.clear();
+	}
+	for (int i : touched) {
+		want[i] = coarsest;
+		target_mask[i] = 0;
+		raw_l[i] = coarsest;
+		need[i] = chunks[i].fine ? 0 : 1;
+		last_scale[i] = 0.0;
+		touched_flag[i] = 0;
+	}
+	touched.clear();
+	for (int i : drawn_chunks) {
+		drawn_flag[i] = 0;
+	}
+	drawn_chunks.clear();
+	pick_tiles.clear();
+	need_list.clear();
+
+	// The chunks picked one by one.
 	LocalVector<int> active;
-	if (tree_depth > 0 && levels - 1 >= COARSE) {
+	const bool tree = tree_depth > 0 && coarsest >= COARSE;
+	if (tree) {
 		HashSet<uint32_t> holed;
 		for (const KeyValue<int, LocalVector<uint8_t>> &kv : chunk_holes) {
 			for (int d = 1; d <= tree_depth; d++) {
@@ -2168,14 +2133,15 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			const Vector3 hi(lo.x + tsize, t.max_h, lo.z + tsize);
 			const real_t scale = ortho ? k : k / MAX((eye.clamp(lo, hi) - eye).length(), real_t(0.001));
 			if (!holed.has(id) && t.cmax * scale <= lod_error * 0.7) {
-				for (int z = tz << d; z < MIN((tz + 1) << d, ch); z++) {
-					for (int x = tx << d; x < MIN((tx + 1) << d, cw); x++) {
-						skip[z * cw + x] = 1;
-					}
-				}
-				continue;
+				continue; // every chunk at its coarsest: the defaults
 			}
 			if (d == 1) {
+				for (int c = 0; c < 4; c++) {
+					const int x = 2 * tx + (c & 1), z = 2 * tz + (c >> 1);
+					if (x < cw && z < ch) {
+						active.push_back(z * cw + x);
+					}
+				}
 				continue;
 			}
 			for (int c = 0; c < 4; c++) {
@@ -2185,29 +2151,26 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 				}
 			}
 		}
+	} else {
+		active.resize(n);
+		for (int i = 0; i < n; i++) {
+			active[i] = i;
+		}
 	}
-	for (int i = 0; i < n; i++) {
-		const Chunk &c = chunks[i];
+	for (int i : active) {
+		_touch(i);
+		Chunk &c = chunks[i];
+		const int x = i % cw, z = i / cw;
 		// Chunks not read in full hold their neighbours at most one level finer: COARSE where unread, one under
 		// that next to an unread one.
-		const int x = i % cw, z = i / cw;
 		int fl = c.fine ? 0 : COARSE;
 		if (fl == 0 && ((z > 0 && !chunks[i - cw].fine) || (x < cw - 1 && !chunks[i + 1].fine) || (z < ch - 1 && !chunks[i + cw].fine) || (x > 0 && !chunks[i - 1].fine))) {
 			fl = COARSE - 1;
 		}
-		floor_l[i] = fl;
-		if (skip[i]) {
-			raw[i] = levels - 1;
-			want[i] = levels - 1;
-			scale_of[i] = 0.0;
-			continue;
-		}
-		active.push_back(i);
 		const Vector3 lo(origin.x + x * size, c.min_h, origin.y + z * size);
 		const Vector3 hi(lo.x + size, c.max_h, lo.z + size);
-		const Vector3 d = eye.clamp(lo, hi) - eye;
-		const real_t scale = ortho ? k : k / MAX(d.length(), real_t(0.001));
-		scale_of[i] = scale;
+		const real_t scale = ortho ? k : k / MAX((eye.clamp(lo, hi) - eye).length(), real_t(0.001));
+		last_scale[i] = scale;
 		int loose = 0, strict = 0;
 		for (int l = 1; l < levels; l++) {
 			const real_t px = c.error[l] * scale;
@@ -2218,16 +2181,18 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 				strict = l;
 			}
 		}
-		raw[i] = loose;
+		raw_l[i] = loose;
+		if (loose <= COARSE && !c.page.is_empty()) {
+			c.page_used = frame; // drawn near its 4 m level or finer: keep its page
+		}
 		const int cur = c.mesh_key == UINT64_MAX ? loose : c.lod;
-		want[i] = MAX(MAX(loose < cur ? loose : (strict > cur ? strict : cur), fl), 0);
+		want[i] = MAX(loose < cur ? loose : (strict > cur ? strict : cur), fl);
 		if (c.fine && chunk_holes.has(i)) {
 			want[i] = 0; // a hole keeps its shape at any distance
 		}
 	}
 	// Neighbours at most one level apart; the finer side wins (never below the floor: a neighbour sits at or above
-	// its own floor, which is at most one under this one's). Spread from the chunks picked one by one (skipped ones
-	// change only where a finer one reaches them).
+	// its own floor, which is at most one under this one's). Spreads from the active chunks only.
 	{
 		LocalVector<int> queue;
 		queue.reserve(active.size());
@@ -2240,6 +2205,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			const int nb[4] = { z > 0 ? i - cw : -1, x < cw - 1 ? i + 1 : -1, z < ch - 1 ? i + cw : -1, x > 0 ? i - 1 : -1 };
 			for (int sd = 0; sd < 4; sd++) {
 				if (nb[sd] >= 0 && want[nb[sd]] > want[i] + 1) {
+					_touch(nb[sd]);
 					want[nb[sd]] = want[i] + 1;
 					queue.push_back(nb[sd]);
 				}
@@ -2249,80 +2215,255 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	// What the view needs read (2): an unread chunk it wants finer than COARSE, and one next to a chunk it wants at
 	// level 0 (which could not sit next to it otherwise); 3 where the 4 m grid would be off by FIRST_VIEW_SLACK
 	// times lod_error. The estimates are upper bounds, so reading never asks for more.
-	need.resize(n);
-	for (int i = 0; i < n; i++) {
-		need[i] = chunks[i].fine ? 0 : (raw[i] < COARSE ? (chunks[i].error[COARSE] * scale_of[i] > lod_error * FIRST_VIEW_SLACK ? 3 : 2) : 1);
+	for (int i : active) {
+		need[i] = chunks[i].fine ? 0 : (raw_l[i] < COARSE ? (chunks[i].error[COARSE] * last_scale[i] > lod_error * FIRST_VIEW_SLACK ? 3 : 2) : 1);
 		if (!chunks[i].fine && chunk_holes.has(i)) {
 			need[i] = 3;
 		}
 	}
 	for (int i : active) {
-		if (raw[i] >= 1) {
+		if (raw_l[i] >= 1) {
 			continue;
 		}
 		const int x = i % cw, z = i / cw;
 		const int nb[4] = { z > 0 ? i - cw : -1, x < cw - 1 ? i + 1 : -1, z < ch - 1 ? i + cw : -1, x > 0 ? i - 1 : -1 };
 		for (int sd = 0; sd < 4; sd++) {
 			if (nb[sd] >= 0 && need[nb[sd]] == 1) {
+				_touch(nb[sd]);
 				need[nb[sd]] = 2;
 			}
 		}
 	}
-	// The quadtree over the coarsest chunks: ext is each chunk's drawn level (its tile's where one covers it).
-	LocalVector<int> ext;
-	ext.resize(n);
-	for (int i = 0; i < n; i++) {
-		ext[i] = want[i];
+	for (int i : touched) {
+		if (need[i] >= 2) {
+			need_list.push_back(i);
+		}
 	}
-	_pick_tiles(eye, ortho, k, ext);
-	target_mask.resize(n);
-	LocalVector<uint8_t> rel;
-	rel.resize(n);
-	for (int i = 0; i < n; i++) {
-		rel[i] = MAX(cliff_relief, bank_relief) * scale_of[i] >= lod_error * 0.5 ? 1 : 0;
+
+	// The quadtree: which pieces are drawn.
+	if (tree) {
+		_pick_tiles(eye, ortho, k);
+	} else {
+		target_tiles.clear();
+		target_tile_masks.clear();
+		for (int i = 0; i < n; i++) {
+			drawn_chunks.push_back(i);
+			drawn_flag[i] = 1;
+		}
 	}
+
 	bool ready = true;
-	for (int z = 0; z < ch; z++) {
-		for (int x = 0; x < cw; x++) {
-			const int l = want[z * cw + x];
-			if (covered[z * cw + x] != UINT32_MAX) {
-				target_mask[z * cw + x] = 0;
-				continue;
-			}
-			int mask = 0;
-			if (z > 0 && ext[(z - 1) * cw + x] > l) {
-				mask |= 1;
-			}
-			if (x < cw - 1 && ext[z * cw + x + 1] > l) {
-				mask |= 2;
-			}
-			if (z < ch - 1 && ext[(z + 1) * cw + x] > l) {
-				mask |= 4;
-			}
-			if (x > 0 && ext[z * cw + x - 1] > l) {
-				mask |= 8;
-			}
-			// Cliff relief on the finest chunks where it spans half the pixel error or more; sides next to a chunk
-			// without it keep their edges (bits 5 to 8), like sides next to a coarser one.
-			if ((cliff_relief > 0.0 || bank_relief > 0.0) && l == 0 && rel[z * cw + x]) {
-				mask |= 16;
-				const int nbi[4] = { z > 0 ? (z - 1) * cw + x : -1, x < cw - 1 ? z * cw + x + 1 : -1, z < ch - 1 ? (z + 1) * cw + x : -1, x > 0 ? z * cw + x - 1 : -1 };
-				for (int sd = 0; sd < 4; sd++) {
-					if (nbi[sd] >= 0 && !(want[nbi[sd]] == 0 && rel[nbi[sd]])) {
-						mask |= 32 << sd;
-					}
+	for (int i : drawn_chunks) {
+		_touch(i);
+		const int x = i % cw, z = i / cw;
+		const int l = want[i];
+		int mask = 0;
+		if (z > 0 && _ext_of(i - cw) > l) {
+			mask |= 1;
+		}
+		if (x < cw - 1 && _ext_of(i + 1) > l) {
+			mask |= 2;
+		}
+		if (z < ch - 1 && _ext_of(i + cw) > l) {
+			mask |= 4;
+		}
+		if (x > 0 && _ext_of(i - 1) > l) {
+			mask |= 8;
+		}
+		// Cliff relief on the finest chunks where it spans half the pixel error or more; sides next to a chunk
+		// without it keep their edges (bits 5 to 8), like sides next to a coarser one.
+		auto rel = [&](int p_i) { return MAX(cliff_relief, bank_relief) * last_scale[p_i] >= lod_error * 0.5; };
+		if ((cliff_relief > 0.0 || bank_relief > 0.0) && l == 0 && rel(i)) {
+			mask |= 16;
+			const int nbi[4] = { z > 0 ? i - cw : -1, x < cw - 1 ? i + 1 : -1, z < ch - 1 ? i + cw : -1, x > 0 ? i - 1 : -1 };
+			for (int sd = 0; sd < 4; sd++) {
+				if (nbi[sd] >= 0 && !(want[nbi[sd]] == 0 && rel(nbi[sd]))) {
+					mask |= 32 << sd;
 				}
 			}
-			target_mask[z * cw + x] = mask;
-			if (ready && !meshes.has(_mesh_key(z * cw + x, l, mask))) {
-				ready = false;
-			}
+		}
+		target_mask[i] = mask;
+		if (ready && !meshes.has(_mesh_key(i, l, mask))) {
+			ready = false;
 		}
 	}
 	for (uint32_t t = 0; t < target_tiles.size() && ready; t++) {
 		ready = meshes.has(_tile_key(int(target_tiles[t] >> 24), int(target_tiles[t] & 0xFFFFFF), target_tile_masks[t]));
 	}
 	return ready;
+}
+
+// Top-down from the roots: a tile is drawn whole when every chunk under it is at its coarsest level and the tile's
+// error at its nearest point projects under lod_error (0.7 of it to start drawing one: the chunks' hysteresis);
+// else its four children are tried, and below depth 1 its chunks draw themselves. Then drawn tiles split until
+// every drawn piece is within one level of its neighbours (a restricted quadtree), so each tile side meets one
+// coarser tile, one of its own size or two finer pieces, and the finer side drops its odd edge vertices as chunk
+// edges do.
+void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
+	target_tiles.clear();
+	target_tile_masks.clear();
+	// Tiles that cannot merge: a chunk under them finer than its coarsest, or with holes.
+	HashSet<uint32_t> bad;
+	auto mark = [&](int p_chunk) {
+		const int x = p_chunk % cw, z = p_chunk / cw;
+		for (int d = 1; d <= tree_depth; d++) {
+			const uint32_t id = (uint32_t(d) << 24) | uint32_t((z >> d) * tile_w[d] + (x >> d));
+			if (bad.has(id)) {
+				break; // its ancestors are marked already
+			}
+			bad.insert(id);
+		}
+	};
+	for (int i : touched) {
+		if (target_lod[i] < levels - 1) {
+			mark(i);
+		}
+	}
+	for (const KeyValue<int, LocalVector<uint8_t>> &kv : chunk_holes) {
+		mark(kv.key);
+	}
+	auto draw_chunks_of = [&](int p_d, int p_ti) {
+		const int x0 = (p_ti % tile_w[p_d]) << p_d, z0 = (p_ti / tile_w[p_d]) << p_d;
+		for (int z = z0; z < MIN(z0 + (1 << p_d), ch); z++) {
+			for (int x = x0; x < MIN(x0 + (1 << p_d), cw); x++) {
+				const int i = z * cw + x;
+				if (!drawn_flag[i]) {
+					drawn_flag[i] = 1;
+					drawn_chunks.push_back(i);
+				}
+			}
+		}
+	};
+	const real_t chunk_size = chunk_quads * spacing;
+	LocalVector<uint32_t> stack;
+	for (int ti = 0; ti < int(tiles[tree_depth].size()); ti++) {
+		stack.push_back((uint32_t(tree_depth) << 24) | uint32_t(ti));
+	}
+	LocalVector<uint32_t> drawn;
+	while (!stack.is_empty()) {
+		const uint32_t id = stack[stack.size() - 1];
+		stack.resize(stack.size() - 1);
+		const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
+		const int tx = ti % tile_w[d], tz = ti / tile_w[d];
+		const Tile &t = tiles[d][ti];
+		bool draw = false;
+		if (t.inside && !bad.has(id)) {
+			const real_t tsize = chunk_size * real_t(1 << d);
+			const Vector3 lo(origin.x + tx * tsize, t.min_h, origin.y + tz * tsize);
+			const Vector3 hi(lo.x + tsize, t.max_h, lo.z + tsize);
+			const real_t dist = (p_eye.clamp(lo, hi) - p_eye).length();
+			const real_t scale = p_ortho ? p_k : p_k / MAX(dist, real_t(0.001));
+			draw = (t.geo + t.cerr) * scale <= (tile_draws.has(id) ? lod_error : lod_error * 0.7);
+		}
+		if (draw) {
+			drawn.push_back(id);
+			pick_tiles.insert(id);
+			continue;
+		}
+		if (d == 1) {
+			draw_chunks_of(1, ti);
+			continue;
+		}
+		for (int c = 0; c < 4; c++) {
+			const int x = 2 * tx + (c & 1), z = 2 * tz + (c >> 1);
+			if (x < tile_w[d - 1] && z < tile_h[d - 1]) {
+				stack.push_back((uint32_t(d - 1) << 24) | uint32_t(z * tile_w[d - 1] + x));
+			}
+		}
+	}
+	// Restrict: a drawn tile next to a piece more than one level finer splits (its children are drawn: tiles one
+	// level finer, or at depth 1 its chunks at their own level, the coarsest).
+	LocalVector<uint8_t> gone;
+	gone.resize(drawn.size());
+	memset(gone.ptr(), 0, gone.size());
+	bool changed = true;
+	while (changed) {
+		changed = false;
+		for (uint32_t k = 0; k < drawn.size(); k++) {
+			if (gone[k]) {
+				continue;
+			}
+			const uint32_t id = drawn[k];
+			const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
+			const int e = levels - 1 + d;
+			const int tx0 = ti % tile_w[d], tz0 = ti / tile_w[d];
+			// Each side's neighbour cell of this size: covered whole (this level or coarser), or split once into
+			// two cells along the side, each covered whole one level finer; anything finer breaks the restriction.
+			bool split = false;
+			const int ox[4] = { 0, 1, 0, -1 }, oz[4] = { -1, 0, 1, 0 };
+			for (int sd = 0; sd < 4 && !split; sd++) {
+				const int nx = tx0 + ox[sd], nz = tz0 + oz[sd];
+				const int nw = d == 0 ? cw : tile_w[d], nh = d == 0 ? ch : tile_h[d];
+				if (nx < 0 || nz < 0 || nx >= nw || nz >= nh) {
+					continue;
+				}
+				if (_cell_level(d, nx, nz) >= 0) {
+					continue;
+				}
+				// The two child cells along the shared side.
+				for (int c = 0; c < 2 && !split; c++) {
+					int cx = 2 * nx, cz = 2 * nz;
+					if (sd == 0) {
+						cx += c, cz += 1;
+					} else if (sd == 1) {
+						cz += c;
+					} else if (sd == 2) {
+						cx += c;
+					} else {
+						cx += 1, cz += c;
+					}
+					const int cwd = d - 1 == 0 ? cw : tile_w[d - 1], chd = d - 1 == 0 ? ch : tile_h[d - 1];
+					if (cx >= cwd || cz >= chd) {
+						continue;
+					}
+					const int lc = _cell_level(d - 1, cx, cz);
+					split = lc < e - 1;
+				}
+			}
+			if (!split) {
+				continue;
+			}
+			gone[k] = 1;
+			changed = true;
+			pick_tiles.erase(id);
+			const int tx = ti % tile_w[d], tz = ti / tile_w[d];
+			if (d == 1) {
+				draw_chunks_of(1, ti);
+				continue;
+			}
+			for (int c = 0; c < 4; c++) {
+				const uint32_t cid = (uint32_t(d - 1) << 24) | uint32_t((2 * tz + (c >> 1)) * tile_w[d - 1] + 2 * tx + (c & 1));
+				drawn.push_back(cid);
+				gone.push_back(0);
+				pick_tiles.insert(cid);
+			}
+		}
+	}
+	for (uint32_t k = 0; k < drawn.size(); k++) {
+		if (gone[k]) {
+			continue;
+		}
+		const uint32_t id = drawn[k];
+		const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
+		const int e = levels - 1 + d;
+		const int x0 = (ti % tile_w[d]) << d, z0 = (ti / tile_w[d]) << d, w = 1 << d;
+		// Each side meets one coarser piece or none (the restriction), so its first neighbour tells.
+		int mask = 0;
+		if (z0 > 0 && _ext_of((z0 - 1) * cw + x0) > e) {
+			mask |= 1;
+		}
+		if (x0 + w < cw && _ext_of(z0 * cw + x0 + w) > e) {
+			mask |= 2;
+		}
+		if (z0 + w < ch && _ext_of((z0 + w) * cw + x0) > e) {
+			mask |= 4;
+		}
+		if (x0 > 0 && _ext_of(z0 * cw + x0 - 1) > e) {
+			mask |= 8;
+		}
+		target_tiles.push_back(id);
+		target_tile_masks.push_back(mask);
+	}
 }
 
 // Builds the meshes the target lacks on worker threads; with p_wait, waits and shows the target.
@@ -2346,11 +2487,7 @@ void Landscape3D::_launch_meshes(bool p_wait) {
 		job.mask = target_tile_masks[t];
 		mesh_jobs.push_back(job);
 	}
-	const bool tree = covered.size() == chunks.size();
-	for (uint32_t i = 0; i < chunks.size(); i++) {
-		if (tree && covered[i] != UINT32_MAX) {
-			continue;
-		}
+	for (int i : drawn_chunks) {
 		const uint64_t key = _mesh_key(i, target_lod[i], target_mask[i]);
 		if (meshes.has(key) || queued.has(key)) {
 			continue;
@@ -2414,7 +2551,11 @@ void Landscape3D::_coarse_task(uint32_t p_row, void *p_userdata) {
 	const real_t wz = origin.y + MIN(z, vh - 1) * spacing;
 	for (int x = 0; x < gw; x += 4) {
 		const float h = gen->get_height(Vector3(origin.x + MIN(x, vw - 1) * spacing, 0.0, wz));
-		heights[size_t(z) * gw + x] = Math::is_nan(h) ? 0.0f : h;
+		if (paged) {
+			coarse[size_t(z >> 2) * cgw + (x >> 2)] = Math::is_nan(h) ? 0.0f : h;
+		} else {
+			heights[size_t(z) * gw + x] = Math::is_nan(h) ? 0.0f : h;
+		}
 	}
 }
 
@@ -2484,7 +2625,26 @@ void Landscape3D::_launch_heights() {
 		bool operator<(const Candidate &p_other) const { return order < p_other.order; }
 	};
 	LocalVector<Candidate> list;
-	for (uint32_t i = 0; i < chunks.size(); i++) {
+	// Paged: chunks the view does not need are read ahead, nearest first, only while the pool is under 90% full.
+	const bool room = !paged || double(pages) * sizeof(float) * (chunk_quads + 1) * (chunk_quads + 1) < height_pool_mb * 1024.0 * 1024.0 * 0.9;
+	// Paged: only what the view needs, and while the pool has room the chunks drawn alone (near the camera); not
+	// paged: every chunk, nearest and most needed first.
+	LocalVector<int> scan;
+	if (paged) {
+		for (int i : need_list) {
+			scan.push_back(i);
+		}
+		if (room) {
+			for (int i : drawn_chunks) {
+				if (uint32_t(i) >= need.size() || need[i] < 2) {
+					scan.push_back(i);
+				}
+			}
+		}
+	}
+	const uint32_t scan_n = paged ? scan.size() : chunks.size();
+	for (uint32_t si = 0; si < scan_n; si++) {
+		const uint32_t i = paged ? uint32_t(scan[si]) : si;
 		const Chunk &c = chunks[i];
 		if (c.fine || c.loading) {
 			continue;
@@ -2536,8 +2696,18 @@ void Landscape3D::_finish_heights(bool p_wait) {
 		Chunk &c = chunks[job.chunk];
 		const int cx = job.chunk % cw;
 		const int cz = job.chunk / cw;
-		for (int j = 0; j < row; j++) {
-			memcpy(heights.ptr() + size_t(cz * chunk_quads + j) * gw + cx * chunk_quads, job.h.ptr() + j * row, row * sizeof(float));
+		if (paged) {
+			RWLockWrite hl(heights_lock);
+			if (c.page.is_empty()) {
+				pages++;
+				page_set.insert(job.chunk);
+			}
+			c.page = std::move(job.h);
+			c.page_used = frame;
+		} else {
+			for (int j = 0; j < row; j++) {
+				memcpy(heights.ptr() + size_t(cz * chunk_quads + j) * gw + cx * chunk_quads, job.h.ptr() + j * row, row * sizeof(float));
+			}
 		}
 		memcpy(c.error, job.error, sizeof(c.error));
 		c.min_h = job.min_h;
@@ -2569,6 +2739,77 @@ void Landscape3D::_finish_heights(bool p_wait) {
 	_bump_height_gen();
 	height_jobs.clear();
 	lods_dirty = true;
+	_drop_pages();
+}
+
+// Over the pool: drop the pages needed longest ago (never one drawn finer than the 4 m grid, under collision or
+// with holes); those chunks go back to the 4 m grid until needed again.
+void Landscape3D::_drop_pages() {
+	if (!paged) {
+		return;
+	}
+	const int64_t limit = MAX(int64_t(16), int64_t(height_pool_mb * 1024.0 * 1024.0) / int64_t(sizeof(float) * (chunk_quads + 1) * (chunk_quads + 1)));
+	if (pages <= limit) {
+		return;
+	}
+	struct Old {
+		uint64_t used = 0;
+		int chunk = 0;
+		bool operator<(const Old &p_other) const { return used < p_other.used; }
+	};
+	LocalVector<Old> list;
+	for (const int &pi : page_set) {
+		const uint32_t i = uint32_t(pi);
+		const Chunk &c = chunks[i];
+		if (c.page.is_empty() || c.loading || c.body.is_valid() || chunk_holes.has(int(i)) || (i < target_lod.size() && target_lod[i] < COARSE) || (i < need.size() && need[i] >= 2)) {
+			continue;
+		}
+		// Not where its 4 m estimate would have the view read it straight back.
+		if (i < last_scale.size() && c.coarse_error[COARSE] * last_scale[i] > lod_error * 0.7) {
+			continue;
+		}
+		list.push_back({ c.page_used, int(i) });
+	}
+	list.sort();
+	_finish_meshes(true);
+	_bump_height_gen();
+	for (uint32_t k = 0; k < list.size() && pages > limit; k++) {
+		_drop_page(list[k].chunk);
+	}
+	_bump_height_gen();
+	lods_dirty = true;
+}
+
+void Landscape3D::_drop_page(int p_chunk) {
+	Chunk &c = chunks[p_chunk];
+	{
+		RWLockWrite hl(heights_lock);
+		c.page.reset();
+	}
+	pages--;
+	pages_dropped++;
+	page_set.erase(p_chunk);
+	c.fine = false;
+	coarse_chunks++;
+	memcpy(c.error, c.coarse_error, sizeof(c.error));
+	c.min_h = c.coarse_min;
+	c.max_h = c.coarse_max;
+	_refresh_tile_stats(p_chunk);
+	if (uint32_t(p_chunk) < need.size()) {
+		need[p_chunk] = 1;
+	}
+	const int cx = p_chunk % cw, cz = p_chunk / cw;
+	for (int dz = -1; dz <= 1; dz++) {
+		for (int dx = -1; dx <= 1; dx++) {
+			if (cx + dx >= 0 && cx + dx < cw && cz + dz >= 0 && cz + dz < ch) {
+				_bump_chunk_gen((cz + dz) * cw + cx + dx);
+			}
+		}
+	}
+	if (cliff_relief > 0.0 || bank_relief > 0.0) {
+		const real_t size = chunk_quads * spacing;
+		_relief_changed(Rect2(origin.x + cx * size, origin.y + cz * size, size, size).grow(spacing));
+	}
 }
 
 void Landscape3D::_read_chunks(const LocalVector<int> &p_chunks) {
@@ -2647,9 +2888,9 @@ void Landscape3D::_update_lods(const Transform3D &p_camera, const Projection &p_
 	_pick_lods(p_camera, p_projection, p_viewport_height);
 	for (int pass = 0; pass < 4 && coarse_chunks > 0 && _stream_generator(); pass++) {
 		LocalVector<int> needed;
-		for (uint32_t i = 0; i < need.size(); i++) {
+		for (int i : need_list) {
 			if (need[i] >= p_read) {
-				needed.push_back(int(i));
+				needed.push_back(i);
 			}
 		}
 		if (needed.is_empty()) {
@@ -2690,7 +2931,6 @@ void Landscape3D::set_lod_tree(bool p_enable) {
 	lod_tree = p_enable;
 	_finish_meshes(true);
 	_build_tiles();
-	covered.clear();
 	target_tiles.clear();
 	target_tile_masks.clear();
 	lods_dirty = true;
@@ -2738,7 +2978,7 @@ void Landscape3D::set_terracette_relief(real_t p_share) {
 
 // The relief over a rect (landscape space; empty: all of it) changed: WorldGround.relief_changed in world space.
 void Landscape3D::_relief_changed(const Rect2 &p_area) {
-	if (!is_inside_tree() || heights.is_empty()) {
+	if (!is_inside_tree() || !_has_heights()) {
 		return;
 	}
 	Rect2 r = p_area.has_area() ? p_area : Rect2(origin, Vector2((gw - 1) * spacing, (gh - 1) * spacing));
@@ -2774,6 +3014,10 @@ void Landscape3D::clear() {
 	{
 		RWLockWrite hl(heights_lock);
 		heights.clear();
+		coarse.clear();
+		cgw = cgh = 0;
+		paged = false;
+		pages = 0;
 		gw = gh = 0;
 		_bump_height_gen();
 	}
@@ -2782,7 +3026,16 @@ void Landscape3D::clear() {
 	target_mask.clear();
 	target_tiles.clear();
 	target_tile_masks.clear();
-	covered.clear();
+	drawn_chunks.clear();
+	prev_drawn_chunks.clear();
+	drawn_flag.clear();
+	touched.clear();
+	touched_flag.clear();
+	raw_l.clear();
+	need_list.clear();
+	pick_tiles.clear();
+	page_set.clear();
+	last_scale.clear();
 	for (int d = 0; d <= MAX_TREE_DEPTH; d++) {
 		tiles[d].clear();
 		tile_w[d] = tile_h[d] = 0;
@@ -3038,19 +3291,32 @@ bool Landscape3D::rebuild() {
 	cw = MAX(1, (vw - 2) / chunk_quads + 1);
 	ch = MAX(1, (vh - 2) / chunk_quads + 1);
 	const int new_gw = cw * chunk_quads + 1, new_gh = ch * chunk_quads + 1;
-	ERR_FAIL_COND_V_MSG(int64_t(new_gw) * new_gh > 256 * 1024 * 1024, false, "Landscape3D: grid too large; raise spacing.");
-	{
-		RWLockWrite hl(heights_lock);
-		gw = new_gw;
-		gh = new_gh;
-		heights.resize(gw * gh);
-		_bump_height_gen();
-	}
 	int max_levels = 1;
 	while ((chunk_quads >> max_levels) >= 2 && max_levels < 8) {
 		max_levels++;
 	}
 	levels = MIN(lod_levels, max_levels);
+	// Paged when streamed from a generator and the whole grid would not fit the pool.
+	paged = stream_heights && Object::cast_to<TerrainGenerator3D>(src) && levels > COARSE + 1 && double(new_gw) * new_gh * sizeof(float) > height_pool_mb * 1024.0 * 1024.0;
+	if (paged) {
+		ERR_FAIL_COND_V_MSG(int64_t((new_gw - 1) / 4 + 1) * ((new_gh - 1) / 4 + 1) > 256 * 1024 * 1024, false, "Landscape3D: grid too large even paged; raise spacing.");
+	} else {
+		ERR_FAIL_COND_V_MSG(int64_t(new_gw) * new_gh > 256 * 1024 * 1024, false, "Landscape3D: grid too large; raise spacing.");
+	}
+	{
+		RWLockWrite hl(heights_lock);
+		gw = new_gw;
+		gh = new_gh;
+		if (paged) {
+			cgw = (gw - 1) / 4 + 1;
+			cgh = (gh - 1) / 4 + 1;
+			coarse.resize(cgw * cgh);
+			heights.clear();
+		} else {
+			heights.resize(gw * gh);
+		}
+		_bump_height_gen();
+	}
 	for (int l = 0; l < levels; l++) {
 		for (int m = 0; m < 16; m++) {
 			_indices(l, m);
@@ -3065,8 +3331,10 @@ bool Landscape3D::rebuild() {
 		const int rows = (gh - 1) / 4 + 1;
 		WorkerThreadPool::GroupID g = pool->add_template_group_task(this, &Landscape3D::_coarse_task, (void *)gen, rows, -1, true, SNAME("Landscape3D"));
 		pool->wait_for_group_task_completion(g);
-		g = pool->add_template_group_task(this, &Landscape3D::_fill_task, (void *)nullptr, gh, -1, true, SNAME("Landscape3D"));
-		pool->wait_for_group_task_completion(g);
+		if (!paged) {
+			g = pool->add_template_group_task(this, &Landscape3D::_fill_task, (void *)nullptr, gh, -1, true, SNAME("Landscape3D"));
+			pool->wait_for_group_task_completion(g);
+		}
 	} else {
 		if (src) {
 			const Ref<Image> got = src->call("sample_heights", origin, spacing, Vector2i(vw, vh));
@@ -3096,6 +3364,9 @@ bool Landscape3D::rebuild() {
 			for (int l = 0; l < COARSE; l++) {
 				c.error[l] = UNREAD;
 			}
+			memcpy(c.coarse_error, c.error, sizeof(c.error));
+			c.coarse_min = c.min_h;
+			c.coarse_max = c.max_h;
 		}
 		coarse_chunks = int(chunks.size());
 		// How much the 4 m grid misses: read a sparse set of chunks in full and compare their errors.
@@ -3133,6 +3404,13 @@ bool Landscape3D::rebuild() {
 					c.error[l] = MAX(c.error[l], c.error[l - 1]);
 				}
 			}
+			// What a dropped page goes back to.
+			for (int l = COARSE; l < levels; l++) {
+				c.coarse_error[l] += miss[l];
+			}
+			for (int l = COARSE + 1; l < levels; l++) {
+				c.coarse_error[l] = MAX(c.coarse_error[l], c.coarse_error[l - 1]);
+			}
 		}
 	}
 	_build_tiles();
@@ -3147,9 +3425,21 @@ bool Landscape3D::rebuild() {
 		_update_lods(xf, pr, vp_h, 3);
 	} else {
 		// No camera yet: the coarsest level everywhere (cheap); the first camera refines it.
+		drawn_flag.resize(chunks.size());
+		target_lod.resize(chunks.size());
+		target_mask.resize(chunks.size());
+		drawn_chunks.clear();
+		for (uint32_t i = 0; i < chunks.size(); i++) {
+			drawn_flag[i] = 1;
+			drawn_chunks.push_back(int(i));
+			target_lod[i] = levels - 1;
+			target_mask[i] = 0;
+		}
+		_create_instances();
 		for (uint32_t i = 0; i < chunks.size(); i++) {
 			_set_chunk_mesh(i, levels - 1, 0);
 		}
+		prev_drawn_chunks = drawn_chunks;
 	}
 	if (TerrainGenerator3D *hg = Object::cast_to<TerrainGenerator3D>(src)) {
 		hole_source = hg->get_instance_id();
@@ -3243,7 +3533,7 @@ PackedVector3Array Landscape3D::get_drawn_triangles() const {
 // Level 0 ground under a global point, bilinear between the grid heights.
 real_t Landscape3D::get_height(const Vector3 &p_position) const {
 	RWLockRead hl(heights_lock);
-	if (heights.is_empty()) {
+	if (!_has_heights()) {
 		return 0.0;
 	}
 	const Vector3 p = (is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D()).xform(p_position);
@@ -3291,6 +3581,10 @@ Dictionary Landscape3D::get_stats() const {
 	}
 	tris += tile_tris;
 	d["tiles"] = int(tile_draws.size());
+	d["paged"] = paged;
+	d["pages"] = pages;
+	d["pages_dropped"] = int64_t(pages_dropped);
+	d["height_mb"] = (double(heights.size() + coarse.size()) + double(pages) * (chunk_quads + 1) * (chunk_quads + 1)) * sizeof(float) / (1024.0 * 1024.0);
 	d["tree_depth"] = tree_depth;
 	d["instances"] = chunk_instances + int(tile_draws.size());
 	d["chunks"] = int(chunks.size());
@@ -3558,7 +3852,7 @@ Vector2 Landscape3D::_relief_at_local(const Vector3 &p, bool p_steps, Vector3 *r
 	if (r_drawn_tan) {
 		*r_drawn_tan = 0.0;
 	}
-	if (heights.is_empty() || (cliff_relief <= 0.0 && bank_relief <= 0.0 && terracette_relief <= 0.0)) {
+	if (!_has_heights() || (cliff_relief <= 0.0 && bank_relief <= 0.0 && terracette_relief <= 0.0)) {
 		return Vector2(0.0, 0.0);
 	}
 	const real_t fx = (p.x - origin.x) / spacing, fz = (p.z - origin.y) / spacing;
@@ -3641,10 +3935,19 @@ void Landscape3D::contract_relief_state(void (*p_add)(void *p_user, const void *
 	const int32_t dims[] = { gw, gh };
 	p_add(p_user, dims, sizeof(dims));
 	p_add(p_user, heights.ptr(), sizeof(float) * heights.size());
+	if (paged) {
+		p_add(p_user, coarse.ptr(), sizeof(float) * coarse.size());
+		for (uint32_t i = 0; i < chunks.size(); i++) {
+			if (!chunks[i].page.is_empty()) {
+				p_add(p_user, &i, sizeof(i));
+				p_add(p_user, chunks[i].page.ptr(), sizeof(float) * chunks[i].page.size());
+			}
+		}
+	}
 }
 
 void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
-	if (heights.is_empty() || (cliff_relief <= 0.0 && bank_relief <= 0.0)) {
+	if (!_has_heights() || (cliff_relief <= 0.0 && bank_relief <= 0.0)) {
 		_clear_relief_map();
 		_clear_cliff_map();
 		return;
@@ -3799,8 +4102,8 @@ void Landscape3D::_clear_relief_map() {
 }
 
 void Landscape3D::_publish_cliff_relief(bool p_clear) {
-	const Vector4 v = p_clear || heights.is_empty() ? Vector4() : Vector4(cliff_relief, spacing, origin.x, origin.y);
-	const Vector2 b = p_clear || heights.is_empty() ? Vector2() : Vector2(bank_relief, terracette_relief);
+	const Vector4 v = p_clear || !_has_heights() ? Vector4() : Vector4(cliff_relief, spacing, origin.x, origin.y);
+	const Vector2 b = p_clear || !_has_heights() ? Vector2() : Vector2(bank_relief, terracette_relief);
 	if (b != bank_published) {
 		bank_published = b;
 		RenderingServer::get_singleton()->global_shader_parameter_set("terrain_bank_relief", Vector4(b.x, b.y, 0, 0));
@@ -3935,6 +4238,8 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_chunk_quads"), &Landscape3D::get_chunk_quads);
 	ClassDB::bind_method(D_METHOD("set_lod_levels", "levels"), &Landscape3D::set_lod_levels);
 	ClassDB::bind_method(D_METHOD("get_lod_levels"), &Landscape3D::get_lod_levels);
+	ClassDB::bind_method(D_METHOD("set_height_pool_mb", "megabytes"), &Landscape3D::set_height_pool_mb);
+	ClassDB::bind_method(D_METHOD("get_height_pool_mb"), &Landscape3D::get_height_pool_mb);
 	ClassDB::bind_method(D_METHOD("set_lod_tree", "enable"), &Landscape3D::set_lod_tree);
 	ClassDB::bind_method(D_METHOD("is_lod_tree"), &Landscape3D::is_lod_tree);
 	ClassDB::bind_method(D_METHOD("get_drawn_tile_count"), &Landscape3D::get_drawn_tile_count);
@@ -4004,6 +4309,7 @@ void Landscape3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "lod_levels", PROPERTY_HINT_RANGE, "1,8,1"), "set_lod_levels", "get_lod_levels");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_error", PROPERTY_HINT_RANGE, "0.05,16,0.05,suffix:px"), "set_lod_error", "get_lod_error");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lod_tree"), "set_lod_tree", "is_lod_tree");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "height_pool_mb", PROPERTY_HINT_RANGE, "16,65536,1,or_greater,suffix:MB"), "set_height_pool_mb", "get_height_pool_mb");
 	ADD_GROUP("", "");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial"), "set_material", "get_material");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cliff_relief", PROPERTY_HINT_RANGE, "0,2,0.05,or_greater,suffix:m"), "set_cliff_relief", "get_cliff_relief");
