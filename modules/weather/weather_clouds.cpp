@@ -485,10 +485,14 @@ float shelf_drop(const State &p_state, int p_storm, Vector2 p_xz) {
 	const float x = rr / s[2];
 	// The gust front bulges and lags along its length (outflow surges a kilometre or so apart): its edge wanders 0.25
 	// radii in and out, so the arc is not a turned saucer.
-	const float g = 1.45f + 0.02f * MIN(out, 15.0f) + 0.5f * (value_noise(d / 1500.0f + Vector2(41.7f, 13.9f)) - 0.5f);
-	const float arc = smoothstep(0.25f, 0.7f, d.dot(p_state.storm_dir) / rr); // the leading side, about 70 degrees each way
-	const float wedge = smoothstep(0.85f, g - 0.05f, x) * (1.0f - smoothstep(g - 0.05f, g + 0.04f, x));
-	return SHELF_DROP * MIN(out / 15.0f, 1.0f) * s[3] * arc * wedge;
+	// Kept close under the tower's base and to the front's middle (about 45 degrees each way): wider and further out,
+	// seen level from afar it read as a flat plate round the storm's base.
+	const float g = 1.3f + 0.015f * MIN(out, 15.0f) + 0.4f * (value_noise(d / 1500.0f + Vector2(41.7f, 13.9f)) - 0.5f);
+	const float arc = smoothstep(0.45f, 0.85f, d.dot(p_state.storm_dir) / rr);
+	const float wedge = smoothstep(0.8f, g - 0.05f, x) * (1.0f - smoothstep(g - 0.05f, g + 0.04f, x));
+	// Its underside lumpy (the gust front lifts the air in surges): an even sheet read as a cut plate.
+	const float lumps = 0.6f + 0.4f * value_noise(d / 700.0f + Vector2(5.3f, 27.1f));
+	return SHELF_DROP * MIN(out / 15.0f, 1.0f) * s[3] * arc * wedge * lumps;
 }
 
 float base_at(const State &p_state, Vector2 p_xz) {
@@ -620,6 +624,7 @@ float storm_column_type(const State &p_state, Vector2 p_xz) {
 		const float r = MAX(s[2], 0.3f * top_height(p_state, 1.0f) * g * Math::lerp(0.45f, 1.0f, smoothstep(-10.0f, 20.0f, p_state.air_t0)));
 		const Vector2 ac = Vector2(s[0], s[1]) + p_state.high_dir * (3.2f * r);
 		t = MAX(t, g * (1.0f - smoothstep(5.0f, 5.6f, (p_xz - ac).length() / r)));
+		t = MAX(t, 0.95f * g * (1.0f - smoothstep(3.0f, 3.4f, (p_xz - Vector2(s[0], s[1])).length() / r))); // the flanking line
 	}
 	return t;
 }
@@ -856,7 +861,7 @@ float cells_at(const State &p_state, const Vector3 &p_pos, float p_base, Vector2
 			env = (env * smoothstep(0.0f, 0.08f, age) - 1.2f * smoothstep(0.75f, 1.0f, age)) * keep;
 			// The base's softness in the cloud's own height (its sagged base), not the column's: a flat cut at the
 			// column's base would shave the sag off.
-			env *= smoothstep(0.0f, 0.04f, hh);
+			env *= smoothstep(0.0f, 0.07f, hh);
 			best = MAX(best, CLAMP(env, 0.0f, 1.0f));
 		}
 	}
@@ -1147,21 +1152,43 @@ float mammatus_depth(Vector2 p_xz, Vector2 p_drift) {
 static float storm_tower(const Vector2 &p_d, float p_y, float p_r, float p_h, float p_noise, int p_seed) {
 	const float hh = p_y / p_h;
 	const float jitter = 0.15f * (p_noise - 0.45f);
-	// Several km wide at its base (1.5 core radii across) and widening up into the anvil (2.4 across).
-	const float rc = 0.75f + 0.45f * smoothstep(0.0f, 0.85f, hh);
-	float e = 1.0f - smoothstep(0.85f, 1.0f, p_d.length() / (p_r * rc) - jitter);
-	for (int k = 0; k < 13; k++) {
+	// Tapering and lumpy (WMO Cloud Atlas, cumulonimbus): the updraft is broadest low down and narrows toward the
+	// top, where it spreads into the anvil instead; its radius wanders round the axis and up it (three low
+	// harmonics), so no stretch of wall is a straight cylinder. Widening upward it stood as a built column.
+	const float th0 = p_d.length_squared() > 1.0f ? Math::atan2(p_d.y, p_d.x) : 0.0f;
+	const float sd = p_seed * 2.3f;
+	const float lump = 0.14f * Math::sin(3.0f * th0 + 4.0f * hh + sd) + 0.09f * Math::sin(5.0f * th0 - 7.0f * hh + 1.7f * sd) + 0.06f * Math::sin(2.0f * th0 + 11.0f * hh - sd);
+	// Domed over its top (a congestus' rounded head; the main tower's is under its anvil).
+	const float rc = Math::lerp(0.95f, 0.68f, smoothstep(0.05f, 1.0f, hh)) * (1.0f + lump) * Math::sqrt(1.0f - 0.85f * smoothstep(0.65f, 1.0f, hh));
+	// Blended as metaballs (Wyvill et al. 1986): each part's field (1 - (0.7 x)^2)^2, summed, the outline where the
+	// sum is a quarter (each part's own radius alone), so the turrets fuse into the wall with fillets (cauliflower);
+	// the max of hard-edged spheres read as balls stuck on a column.
+	const float x0 = p_d.length() / (p_r * rc) - jitter;
+	const float c0 = MAX(1.0f - 0.49f * x0 * x0, 0.0f);
+	float f = c0 * c0;
+	// Sixteen turrets set on the wall (most of each outside it), smaller higher up, so the outline is a stack of
+	// cauliflower crests; the last is the overshooting top, over the axis.
+	for (int k = 0; k < 17; k++) {
 		const int hk_seed = p_seed * 17 + k;
-		// The last is the crown, over the axis.
-		const float hk = k < 12 ? 0.1f + 0.068f * k : 0.8f;
+		const float hk = k < 16 ? 0.06f + 0.052f * k : 0.86f;
 		const float th = Math::TAU * hash2(hk_seed, 7919);
-		const float o = k < 12 ? (0.45f + 0.35f * hash2(hk_seed, 104729)) * (0.8f + 0.5f * hk) : 0.15f;
-		float rk = k < 12 ? (0.35f + 0.2f * hash2(hk_seed, 3301)) * (0.8f + 0.9f * hk) : 0.6f;
+		const float lk = 0.14f * Math::sin(3.0f * th + 4.0f * hk + sd) + 0.09f * Math::sin(5.0f * th - 7.0f * hk + 1.7f * sd) + 0.06f * Math::sin(2.0f * th + 11.0f * hk - sd);
+		const float o = k < 16 ? Math::lerp(0.95f, 0.68f, smoothstep(0.05f, 1.0f, hk)) * (1.0f + lk) * (0.72f + 0.2f * hash2(hk_seed, 104729)) : 0.1f;
+		float rk = k < 16 ? (0.26f + 0.16f * hash2(hk_seed, 3301)) * Math::lerp(1.0f, 0.75f, hk) : 0.42f;
 		rk = MIN(rk, (0.99f - hk) * p_h / p_r); // under the column's top
 		const Vector3 q(p_d.x / p_r - o * Math::cos(th), (p_y - hk * p_h) / p_r, p_d.y / p_r - o * Math::sin(th));
-		e = MAX(e, 1.0f - smoothstep(0.82f, 1.0f, q.length() / rk - jitter));
+		const float xk = q.length() / rk - jitter;
+		const float ck = MAX(1.0f - 0.49f * xk * xk, 0.0f);
+		f += ck * ck;
 	}
-	return e;
+	return smoothstep(0.18f, 0.32f, f);
+}
+
+// The flanking line's direction (wc_storm_flank_dir in the shader): a line of towers stepping down from the main
+// updraft along the storm's rear flank, across its motion and a little behind it (WMO Cloud Atlas; Doswell 2001).
+static Vector2 storm_flank_dir(const State &p_state) {
+	const Vector2 m = p_state.storm_dir;
+	return (m * -0.55f + Vector2(-m.y, m.x)).normalized();
 }
 
 float storm_body_at(const State &p_state, const Vector3 &p_pos, float p_base, float p_noise, float *r_near, float *r_thin) {
@@ -1201,6 +1228,15 @@ float storm_body_at(const State &p_state, const Vector3 &p_pos, float p_base, fl
 			// Hard outlines (the last fifth of each bubble): a wide soft rim let the erosion bore through into foam.
 			e = storm_tower(d - dir * (r * 0.3f * hh * hh), p_pos.y - p_base, r, hgt, p_noise, i);
 		}
+		// The flanking line: three towers stepping down from the main one, each lower and narrower.
+		for (int j = 0; j < 3; j++) {
+			const float hj = hgt * (0.55f - 0.15f * j);
+			const float rj = r * (0.42f - 0.075f * j);
+			const Vector2 dj = d - storm_flank_dir(p_state) * (r * (1.15f + 0.7f * j));
+			if (p_pos.y > p_base && p_pos.y < p_base + hj && dj.length_squared() < 1.69f * rj * rj) {
+				e = MAX(e, storm_tower(dj, p_pos.y - p_base, rj, hj, p_noise, 8 + 3 * i + j) * g);
+			}
+		}
 		// The anvil: smaller in cold air (a shallow winter storm's outflow spreads less), so it does not shade the
 		// whole tower.
 		const float a_s = a / cold;
@@ -1208,7 +1244,8 @@ float storm_body_at(const State &p_state, const Vector3 &p_pos, float p_base, fl
 		if (a > -2.0f && a_s < 7.5f) {
 			const float frac = 0.97f - (0.17f - 0.1f * smoothstep(0.0f, 6.0f, a_s));
 			float sag = 0.0f;
-			const float w = 1.6f + 0.4f * MAX(a_s + 1.2f, 0.0f); // wider than the tower's top (up to 1.6 radii)
+			// Fanning out downwind from little wider than the tower's top (a sheared anvil, not a round lid).
+			const float w = 1.1f + 0.45f * MAX(a_s + 0.9f, 0.0f);
 			// Pouches under the sheet only, not at its thin side edges, where they hung as loose lumps.
 			const float overhang = smoothstep(2.0f, 3.0f, ax) * (1.0f - 0.7f * smoothstep(0.6f, 0.95f, p_state.air_rh0)) * (1.0f - smoothstep(0.5f, 0.75f, Math::abs(c) / w));
 			if (overhang > 0.0f) {
@@ -1220,7 +1257,7 @@ float storm_body_at(const State &p_state, const Vector3 &p_pos, float p_base, fl
 				// The upwind edge rounded (the overshooting outflow spreads a little against the wind too, a blunt bulge
 				// deepest at mid-depth, not a cut wall), roughened by the noise.
 				const float hv = (p_pos.y - hb) / MAX(ht - hb, 1.0f);
-				const float up_edge = -1.4f - 0.35f * Math::sqrt(MAX(1.0f - (2.0f * hv - 1.0f) * (2.0f * hv - 1.0f), 0.0f)) - 0.25f * (p_noise - 0.5f);
+				const float up_edge = -0.9f - 0.3f * Math::sqrt(MAX(1.0f - (2.0f * hv - 1.0f) * (2.0f * hv - 1.0f), 0.0f)) - 0.25f * (p_noise - 0.5f);
 				const float horiz = (1.0f - smoothstep(0.85f, 1.0f, Math::abs(c) / w + 0.3f * (p_noise - 0.5f))) * smoothstep(up_edge - 0.12f, up_edge, a) * (1.0f - smoothstep(5.0f, 7.0f, a_s + 2.0f * (p_noise - 0.5f)));
 				const float vert = smoothstep(hb, hb + 30.0f, p_pos.y) * (1.0f - smoothstep(ht - 60.0f, ht, p_pos.y));
 				// The anvil is ice: optically about 10 deep over its kilometre or two near the core (extinction near
@@ -1314,7 +1351,7 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	const float base = smoothstep(0.0f, Math::lerp(0.2f, 0.03f, cu), h);
 	const Vector2 so = shear_offset(p_state, p_pos.y, b);
 	// Flat bases (wc_extinction_p): the lowest 120 m read the noise at its top, so the outline drops straight to the base.
-	const float n = shape_at(p_state, Vector3(p_pos.x - so.x, MAX(p_pos.y, b + 120.0f), p_pos.z - so.y));
+	const float n = shape_at(p_state, Vector3(p_pos.x - so.x, MAX(p_pos.y, b + 70.0f), p_pos.z - so.y));
 	float near_body = 0.0f;
 	float thin = 1.0f;
 	const float body = p_state.storm_count > 0 ? storm_body_at(p_state, p_pos, b, n, &near_body, &thin) : 0.0f;
@@ -1361,7 +1398,7 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 			shelf_top = dr;
 			shelf = dr / SHELF_DROP;
 			const Vector2 d(p_pos.x - p_state.storms[i][0], p_pos.z - p_state.storms[i][1]);
-			shelf_arc = smoothstep(0.25f, 0.7f, d.dot(p_state.storm_dir) / MAX(d.length(), 1.0f));
+			shelf_arc = smoothstep(0.45f, 0.85f, d.dot(p_state.storm_dir) / MAX(d.length(), 1.0f));
 		}
 	}
 	// Its top flush with the storm's base (80 m over it), so it hangs from the base as one cloud with it: lowest at the
@@ -1633,28 +1670,46 @@ float wc_mammatus_depth(vec2 xz) {
 float wc_storm_tower(vec2 d, float y, float r, float h, float n, int seed, out float r_shell) {
 	float hh = y / h;
 	float jitter = 0.15 * (n - 0.45);
-	float rc = 0.75 + 0.45 * smoothstep(0.0, 0.85, hh);
+	// Tapering, lumpy updraft (storm_tower() on the CPU): broad low down, narrowing toward the top, its radius
+	// wandering round the axis and up it so no stretch of wall is a straight cylinder.
+	float th0 = dot(d, d) > 1.0 ? atan(d.y, d.x) : 0.0;
+	float sd = float(seed) * 2.3;
+	float lump = 0.14 * sin(3.0 * th0 + 4.0 * hh + sd) + 0.09 * sin(5.0 * th0 - 7.0 * hh + 1.7 * sd) + 0.06 * sin(2.0 * th0 + 11.0 * hh - sd);
+	float rc = mix(0.95, 0.68, smoothstep(0.05, 1.0, hh)) * (1.0 + lump) * sqrt(1.0 - 0.85 * smoothstep(0.65, 1.0, hh));
 	// The edge transition zone (the cloud's "twilight zone", Koren et al. 2007; the subsiding shell of entrained air
 	// round a cumulus, Heus and Jonker 2008): a tenuous shell a few hundred metres deep, of evaporating droplets, round
 	// the dense body. Seen against the sun it is what glows (the silver lining: forward scattering through an
 	// optical depth near 1, Bouthors et al. 2008); without it the body's edge is metres thick and its rim sub-pixel.
 	float sh = cloud_storm_shell / (r * rc);
 	float x0 = length(d) / (r * rc) - jitter;
-	float e = 1.0 - smoothstep(0.85, 1.0, x0);
+	// Blended as metaballs (Wyvill et al. 1986; storm_tower() on the CPU): each part's field (1 - (0.7 x)^2)^2, summed,
+	// the outline where the sum is a quarter (each part's own radius alone), so turrets fuse into the wall with
+	// fillets, cauliflower, instead of balls stuck on a column.
+	float c0 = max(1.0 - 0.49 * x0 * x0, 0.0);
+	float f = c0 * c0;
 	r_shell = 1.0 - smoothstep(0.9, 1.0 + sh, x0);
-	for (int k = 0; k < 13; k++) {
+	for (int k = 0; k < 17; k++) {
 		int ks = seed * 17 + k;
-		float hk = k < 12 ? 0.1 + 0.068 * float(k) : 0.8;
+		float hk = k < 16 ? 0.06 + 0.052 * float(k) : 0.86;
 		float th = 6.28318531 * wc_hash2(ks, 7919);
-		float o = k < 12 ? (0.45 + 0.35 * wc_hash2(ks, 104729)) * (0.8 + 0.5 * hk) : 0.15;
-		float rk = k < 12 ? (0.35 + 0.2 * wc_hash2(ks, 3301)) * (0.8 + 0.9 * hk) : 0.6;
+		float lk = 0.14 * sin(3.0 * th + 4.0 * hk + sd) + 0.09 * sin(5.0 * th - 7.0 * hk + 1.7 * sd) + 0.06 * sin(2.0 * th + 11.0 * hk - sd);
+		float o = k < 16 ? mix(0.95, 0.68, smoothstep(0.05, 1.0, hk)) * (1.0 + lk) * (0.72 + 0.2 * wc_hash2(ks, 104729)) : 0.1;
+		float rk = k < 16 ? (0.26 + 0.16 * wc_hash2(ks, 3301)) * mix(1.0, 0.75, hk) : 0.42;
 		rk = min(rk, (0.99 - hk) * h / r);
 		vec3 q = vec3(d.x / r - o * cos(th), (y - hk * h) / r, d.y / r - o * sin(th));
 		float xk = length(q) / rk - jitter;
-		e = max(e, 1.0 - smoothstep(0.82, 1.0, xk));
+		float ck = max(1.0 - 0.49 * xk * xk, 0.0);
+		f += ck * ck;
 		r_shell = max(r_shell, 1.0 - smoothstep(0.88, 1.0 + cloud_storm_shell / (r * rk), xk));
 	}
-	return e;
+	return smoothstep(0.18, 0.32, f);
+}
+
+// The flanking line (storm_flank_dir() on the CPU): its towers step down from the main updraft along the storm's
+// rear flank, across its motion and a little behind it.
+vec2 wc_storm_flank_dir() {
+	vec2 m = cloud_storm_dir;
+	return normalize(-0.55 * m + vec2(-m.y, m.x));
 }
 
 float wc_storm_body(vec3 p, float b, float n, float p_step, out float r_near, out float r_thin, out float r_shell) {
@@ -1688,17 +1743,30 @@ float wc_storm_body(vec3 p, float b, float n, float p_step, out float r_near, ou
 			e = wc_storm_tower(d - dir * (r * 0.3 * hh * hh), p.y - b, r, hgt, n, i, shell_i);
 			r_shell = max(r_shell, shell_i * s.w * smoothstep(0.0, 0.03, hh) * (1.0 - smoothstep(0.9, 1.0, hh)));
 		}
+		// The flanking line: three towers stepping down from the main one (storm_body_at() on the CPU).
+		for (int j = 0; j < 3; j++) {
+			float fj = float(j);
+			float hj = hgt * (0.55 - 0.15 * fj);
+			float rj = r * (0.42 - 0.075 * fj);
+			vec2 dj = d - wc_storm_flank_dir() * (r * (1.15 + 0.7 * fj));
+			if (p.y > b && p.y < b + hj && dot(dj, dj) < 1.69 * rj * rj) {
+				float shell_j;
+				float ej = wc_storm_tower(dj, p.y - b, rj, hj, n, 8 + 3 * i + j, shell_j);
+				e = max(e, ej * s.w);
+				r_shell = max(r_shell, shell_j * s.w * smoothstep(0.0, 0.05, (p.y - b) / hj) * (1.0 - smoothstep(0.85, 1.0, (p.y - b) / hj)));
+			}
+		}
 		float a_s = a / cold;
 		if (a > -2.0 && a_s < 7.5) {
 			float frac = 0.97 - (0.17 - 0.1 * smoothstep(0.0, 6.0, a_s));
-			float w = 1.6 + 0.4 * max(a_s + 1.2, 0.0);
+			float w = 1.1 + 0.45 * max(a_s + 0.9, 0.0); // fanning out downwind (storm_body_at() on the CPU)
 			float overhang = smoothstep(2.0, 3.0, ax) * (1.0 - 0.7 * smoothstep(0.6, 0.95, cloud_air.y)) * (1.0 - smoothstep(0.5, 0.75, abs(c) / w));
 			float sag = overhang > 0.0 ? wc_mammatus_depth(p.xz) * overhang * smoothstep(-0.5, 1.0, a_s) * (1.0 - smoothstep(4.0, 6.0, a_s)) : 0.0;
 			float hb = b + frac * hgt - sag;
 			float ht = b + 0.97 * hgt;
 			if (p.y > hb && p.y < ht) {
 				float hv = (p.y - hb) / max(ht - hb, 1.0);
-				float up_edge = -1.4 - 0.35 * sqrt(max(1.0 - (2.0 * hv - 1.0) * (2.0 * hv - 1.0), 0.0)) - 0.25 * (n - 0.5); // rounded (storm_body_at() on the CPU)
+				float up_edge = -0.9 - 0.3 * sqrt(max(1.0 - (2.0 * hv - 1.0) * (2.0 * hv - 1.0), 0.0)) - 0.25 * (n - 0.5); // rounded (storm_body_at() on the CPU)
 				float horiz = (1.0 - smoothstep(0.85, 1.0, abs(c) / w + 0.3 * (n - 0.5))) * smoothstep(up_edge - 0.12, up_edge, a) * (1.0 - smoothstep(5.0, 7.0, a_s + 2.0 * (n - 0.5)));
 				float vert = smoothstep(hb, hb + 30.0, p.y) * (1.0 - smoothstep(ht - 60.0, ht, p.y));
 				float ea = 0.55 * horiz * vert; // ice: thin by the density (storm_body_at() on the CPU)
@@ -1730,10 +1798,11 @@ float wc_shelf_drop(int i, vec2 xz) {
 		return 0.0;
 	}
 	float x = rr / s.z;
-	float g = 1.45 + 0.02 * min(o, 15.0) + 0.5 * (wc_value_noise(d / 1500.0 + vec2(41.7, 13.9)) - 0.5);
-	float arc = smoothstep(0.25, 0.7, dot(d, cloud_storm_dir) / rr);
-	float wedge = smoothstep(0.85, g - 0.05, x) * (1.0 - smoothstep(g - 0.05, g + 0.04, x));
-	return 450.0 * min(o / 15.0, 1.0) * s.w * arc * wedge;
+	float g = 1.3 + 0.015 * min(o, 15.0) + 0.4 * (wc_value_noise(d / 1500.0 + vec2(41.7, 13.9)) - 0.5);
+	float arc = smoothstep(0.45, 0.85, dot(d, cloud_storm_dir) / rr);
+	float wedge = smoothstep(0.8, g - 0.05, x) * (1.0 - smoothstep(g - 0.05, g + 0.04, x));
+	float lumps = 0.6 + 0.4 * wc_value_noise(d / 700.0 + vec2(5.3, 27.1)); // a lumpy underside (shelf_drop() on the CPU)
+	return 450.0 * min(o / 15.0, 1.0) * s.w * arc * wedge * lumps;
 }
 
 uniform sampler2D cloud_lake_field : filter_linear, repeat_disable;
@@ -1823,6 +1892,7 @@ float wc_storm_column(vec2 xz) {
 		s.w *= cloud_storm_deep[i];
 		float r = max(s.z, 0.3 * wc_top_height(1.0) * s.w * mix(0.45, 1.0, smoothstep(-10.0, 20.0, cloud_air.x))); // as wc_storm_body()
 		t = max(t, s.w * (1.0 - smoothstep(5.0, 5.6, length(xz - s.xy - cloud_high_dir * (3.2 * r)) / r)));
+		t = max(t, 0.95 * s.w * (1.0 - smoothstep(3.0, 3.4, length(xz - s.xy) / r))); // the flanking line
 	}
 	return t;
 }
@@ -2185,7 +2255,7 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 			}
 			// Born thin, then dissolving: the outline shrinks into the noise from the edges in.
 			float decay = smoothstep(0.75, 1.0, age);
-			env = clamp((env * smoothstep(0.0, 0.08, age) - 1.2 * decay) * keep, 0.0, 1.0) * smoothstep(0.0, 0.04, hh); // the sagged base's softness; keep: cells_at()
+			env = clamp((env * smoothstep(0.0, 0.08, age) - 1.2 * decay) * keep, 0.0, 1.0) * smoothstep(0.0, 0.07, hh); // the sagged base's softness; keep: cells_at()
 			if (env > best) {
 				r_decay = decay;
 				best = env;
@@ -2241,7 +2311,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	env = clamp(env + 1.5 * max(eff, 0.0), 0.0, 1.0);
 	// Flat bases on one condensation level: below a cloud's lowest stretch (120 m) the noise and the turrets are
 	// read at its top, so the outline drops straight to the base instead of rounding up into floating puffs.
-	float y_lift = max(b0 + 120.0 - p.y, 0.0);
+	float y_lift = max(b0 + 70.0 - p.y, 0.0);
 	float n = wc_shape(p + vec3(0.0, y_lift, 0.0), p_step);
 	loc.y += y_lift / loc.w;
 	hc = mix(h, hc, step(0.001, env));
@@ -2284,7 +2354,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 			shelf_top = dr;
 			shelf = dr / 450.0;
 			vec2 sd = p_unsheared.xz - cloud_storms[i].xy;
-			shelf_arc = smoothstep(0.25, 0.7, dot(sd, cloud_storm_dir) / max(length(sd), 1.0));
+			shelf_arc = smoothstep(0.45, 0.85, dot(sd, cloud_storm_dir) / max(length(sd), 1.0));
 		}
 	}
 	// A sloping wedge, tapering at the ends of its arc (extinction_at() on the CPU).
@@ -2330,7 +2400,9 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 		// tears into swirls at the scale of the cloud as well as within the texture's own curl.
 		float lod_w = max(log2(p_step / texel), 0.0);
 		vec2 warp = vec2(textureLod(cloud_detail, qd * 0.25 + vec3(0.31, 0.17, 0.73), lod_w).b, textureLod(cloud_detail, qd * 0.25 + vec3(0.59, 0.41, 0.11), lod_w).b) - 0.5;
-		qd += vec3(warp.x, 0.25 * (warp.x + warp.y), warp.y) * mix(1.2, 0.6, clamp(h * 2.0, 0.0, 1.0));
+		// Cumulus far less (a quarter): their edges are crisp billows (Nubis Cubed's billowy cumulus); the full warp drew
+		// the billows out into strands, a furry cotton-wool rim. Stratiform and dissolving cloud keep it.
+		qd += vec3(warp.x, 0.25 * (warp.x + warp.y), warp.y) * mix(1.2, 0.6, clamp(h * 2.0, 0.0, 1.0)) * mix(1.0, 0.25, cu * (1.0 - decay));
 		// Small turrets on the turrets: the world-scale coarse billows (cells about 100 to 400 m) erode the upper shell
 		// a little more, so the crests cut into the envelope above (wc_cells' frame) carry smaller lobes of their own.
 		float lobes = warp.x + 0.5;
@@ -2342,7 +2414,8 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 		vec4 dn = textureLod(cloud_detail, qd, max(log2(p_step / (texel * 0.125)), 0.0));
 		float wispy = mix(dn.g, dn.r, r_profile);
 		float billowy = 1.0 - mix(dn.b, dn.a, pow(r_profile, 0.25));
-		float billow = clamp(hc * 4.0, 0.0, 1.0) * mix(0.6, 1.0, cu);
+		// A cumulus' base frays only a little (billows from a third of the way in): its wisps there tore the underside into fur.
+		float billow = clamp(hc * 4.0 + 0.35 * cu, 0.0, 1.0) * mix(0.6, 1.0, cu);
 		// The storm's tower billows all the way down (its updraft's cauliflower skin): the wisps of a fair-weather
 		// cloud's base tore its sides into strings.
 		billow = storm_body && thin >= 1.0 ? 1.0 : billow;

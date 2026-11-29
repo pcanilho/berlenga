@@ -313,3 +313,26 @@ restriction checks neighbour cells, not every chunk along a tile's side.
 
 At 1 m the frame left is reading pages (the generator's samples) and building their meshes as the camera moves:
 the world cache keeping pages on disk (next) and fix 3 take that on.
+
+### Results: pages in the world cache (29 Nov, built)
+
+Paged heights are kept in whole steps of 1/256 m (at most 2 mm off, the same whether computed or read back, and
+the 4 m grid and the pages agree on the points they share). The 4 m grid is read in blocks of 256 x 256 points and
+each chunk's page is one piece; both go to the world cache (`world_cache.h`) as row differences, zstd-packed, under
+a hash of the generator's properties and result and the grid's placement. A second launch reads them instead of
+sampling the generator. The cache now spreads its pieces over 256 folders, since a world at 1 m can hold hundreds
+of thousands. `get_stats()` adds `pages_loaded` and `pages_computed`.
+
+56 km ring at 1 m (`--cell=128 --glacial=0 --gset=sky_occlusion:false,sun_shadows:false,tile_erosion_enabled:false
+--landscape --spacing=1 --fly=600`), empty cache then a second launch:
+
+| | first launch | second launch |
+| --- | --- | --- |
+| Landscape3D rebuild | 102 s (reading heights 77 s) | 9.6 s (reading heights 0.5 s) |
+| fly 600 frames, 200 m/s | mean 43 ms, worst 130 ms | mean 34 ms, worst 149 ms |
+| on disk | 17,280 pieces, 312 MB (about 1.5 bytes a height) | |
+
+Check (terrain_gen `--landscape-test`): a paged ground built from an empty cache and the same ground built again
+from the cache draw the same triangles. Frames from the basin floor (4 m, paged, 640 x 360) against the ones before
+the cache: raster no pixel off by more than 24 of 255, path traced 0.007%. The worst frame is now mesh building as the camera moves (14,000 builds in
+600 frames); fix 3 and moving the mesh builds off the frame are next.

@@ -1455,7 +1455,7 @@
     "TerrainMaterial3D.mud_scan"
    ],
    "note": "",
-   "what": "ruts, digs and wallows carry the mud scan where the ground is wet mud.",
+   "what": "ruts, berms, digs, wallows and old mud carry the mud scan, raster and path traced, its relief fading where tyres smear the mud glossy or water stands.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"

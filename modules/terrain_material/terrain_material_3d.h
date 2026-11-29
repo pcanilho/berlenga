@@ -116,6 +116,7 @@ public:
 		OVERLAY_BEACH, // sand the generator laid as beach, and the seabed
 		OVERLAY_MUD, // ground turned by ruts, digs and prints (GroundSurface3D's exposed soil)
 		OVERLAY_BURN, // burn scars (WorldFire's burn age, Landscape3D's stand map): charred ground, fading as the cover regrows
+		OVERLAY_BARE_COLD, // the climate's bare patches where the cause is cold: frost-shattered regolith, not a dry crust
 		OVERLAY_SNOW, // the snowpack's grain and crust (normal and roughness only), over the snow, not a layer
 		OVERLAY_MAX,
 	};
@@ -152,9 +153,11 @@ private:
 	bool climate_bare_soil = true;
 	Color bare_soil_color = Color(0.49, 0.40, 0.33);
 	Color bare_alluvium_color = Color(0.60, 0.55, 0.49);
+	Color bare_cold_color = Color(0.47, 0.45, 0.42); // frost-shattered regolith: grey, the bedrock's own clasts in silt
 	// The plant cover on soil and alluvium through the dry season where the climate cures it (WorldContracts::
 	// cured_share_for_precipitation): senescent grassland, Munsell 2.5Y 5/4.
 	Color cured_cover_color = Color(0.52, 0.45, 0.30);
+	Color tundra_cover_color = Color(0.33, 0.31, 0.22); // the cover on cold ground: a mat of mosses, lichens and cushion plants
 	bool far_blend_enabled = true;
 	float far_start = 300.0;
 	bool far_start_from_vegetation = true;
@@ -253,8 +256,12 @@ public:
 	Color get_bare_soil_color() const { return bare_soil_color; }
 	void set_bare_alluvium_color(const Color &p_color);
 	Color get_bare_alluvium_color() const { return bare_alluvium_color; }
+	void set_bare_cold_color(const Color &p_color);
+	Color get_bare_cold_color() const { return bare_cold_color; }
 	void set_cured_cover_color(const Color &p_color);
 	Color get_cured_cover_color() const { return cured_cover_color; }
+	void set_tundra_cover_color(const Color &p_color);
+	Color get_tundra_cover_color() const { return tundra_cover_color; }
 	void set_ground_deform_enabled(bool p_enabled);
 	bool is_ground_deform_enabled() const { return ground_deform_enabled; }
 
