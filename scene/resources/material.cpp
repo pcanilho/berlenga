@@ -3481,8 +3481,9 @@ void fragment() {)";
 		code += R"(	vec3 ground_wet = vec3(0.0);
 	float ground_fp = 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
 	ground_fp = PROJECTION_MATRIX[3][3] != 0.0 ? ground_fp : length(VERTEX) * ground_fp;
+	vec2 ground_rim = ground_mud_rim((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz); // drying mud's rims and floors
 	{
-		vec2 gd_tint = ground_deform_tint((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
+		vec2 gd_tint = ground_mud_rim_tint(ground_deform_tint((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz), ground_rim);
 		ALBEDO *= gd_tint.x;
 		// The field's millimetre relief (a swash mark's lip, a print's rim) is finer than the shadow map can shade:
 		// raster only, as SSAO is, its curvature lightens what stands up and darkens the foot of it, the depth
@@ -3553,6 +3554,7 @@ void fragment() {)";
 		}
 		ALBEDO *= gr_far.z * gr_sort;
 		ground_wet = ground_wet_at((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+		ground_wet.x = ground_mud_wetness(ground_wet.x, ground_rim); // rims dry first
 		// Adhesion warts (GroundSurface3D adhesion_warts) where blown dry sand sticks to damp sand (the pool's own
 		// water covers them where it stands).
 		{
@@ -6599,6 +6601,45 @@ float ground_mud_relief(vec3 p_world) {
 	}
 	float hm = textureLod(ground_mud_height, vec2(0.5), 14.0).r;
 	return 0.015 * (texture(ground_mud_height, p_world.xz * ground_mud_params.x).r - hm) * smoothstep(0.0, 0.5, m);
+}
+// Drying mud is not evenly wet (mud detail step 3): its crests and rims, proud of the ground round them and open to
+// the air, dry first, and its floors and hollows, where the water drains, stay wet. ground_mud_rim() is the ground's
+// rise over its mean some 8 cm round (berms, rut lips) plus the mud scan's lumps (ground_mud_relief()), as -1
+// (hollow) to 1 (crest) over 1.5 cm, and the mud mask (ground_deform_mud()). It shifts the mud's own wet look (the
+// field's darkening B and gloss A, by half: ground_mud_rim_tint()) and the pore water's saturation
+// (ground_mud_wetness()). The path tracer applies the same lines.
+vec2 ground_mud_rim(vec3 p_world) {
+	if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {
+		return vec2(0.0);
+	}
+	float m = ground_deform_mud(p_world);
+	if (m <= 0.0) {
+		return vec2(0.0);
+	}
+	vec2 xz = p_world.xz;
+	float e = ground_deform_relief(xz) - 0.25 * (ground_deform_relief(xz + vec2(0.08, 0.0)) + ground_deform_relief(xz - vec2(0.08, 0.0)) +
+			ground_deform_relief(xz + vec2(0.0, 0.08)) + ground_deform_relief(xz - vec2(0.0, 0.08)));
+	if (ground_mud_params.w > 0.5) {
+		e += 0.015 * (texture(ground_mud_height, xz * ground_mud_params.x).r - textureLod(ground_mud_height, vec2(0.5), 14.0).r) * smoothstep(0.0, 0.5, m);
+	}
+	return vec2(clamp(e / 0.015, -1.0, 1.0), m);
+}
+// The field's tint (ground_deform_tint(): darkening, gloss) with the rim's shift: crests half as dark and glossy,
+// hollows half again.
+vec2 ground_mud_rim_tint(vec2 p_tint, vec2 p_rim) {
+	float f = 1.0 - 0.5 * p_rim.x * p_rim.y;
+	return vec2(1.0 - (1.0 - p_tint.x) * f, p_tint.y <= 1.0 ? 1.0 - (1.0 - p_tint.y) * f : p_tint.y);
+}
+// The pore water's saturation p_s with the rim's shift, most in mid drying (4 s (1 - s)), none on fully wet or dry
+// ground; and soil darkens most in its first water: its reflectance falls off exponentially with its water content
+// (Lobell and Asner 2002, "Moisture effects on soil reflectance"; Lekner and Dorf 1988), so damp soil is most of the
+// way to its wet darkness. The look's wetness eases in as (1 - exp(-3 s)) / (1 - exp(-3)), on mud.
+float ground_mud_wetness(float p_s, vec2 p_rim) {
+	if (p_s <= 0.0 || p_rim.y <= 0.0) {
+		return p_s;
+	}
+	float s1 = clamp(p_s - 0.35 * p_rim.x * 4.0 * p_s * (1.0 - p_s), 0.0, 1.0);
+	return mix(p_s, (1.0 - exp(-3.0 * s1)) / (1.0 - exp(-3.0)), p_rim.y);
 }
 // The clay the standing water carries at a world position, kg/m3 (mud round 3; the map's A under muddy water).
 float ground_deform_water_mud(vec3 p_world) {

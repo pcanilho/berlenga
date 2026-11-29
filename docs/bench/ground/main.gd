@@ -71,6 +71,7 @@ extends Node3D
 #   --no-nmap  the bench material without its stand-in noise normal map; --taa: TAA on; --sun-alt=deg (ripples view, 9)
 #   --rain-pits=mm  --view=ripples: then a still shower of that much rain (120 mm/h), pitting the sand
 #   --scour=x,z,r   --view=ripples: then a dust devil's track (GroundSurface3D.add_scour) of radius r at (x, z)
+#   --moisture=x --view=ruts: the ground's moisture in place of the kind's (drying mud)
 #   --water=mm   --view=ruts: then rain that much (20 mm/h, sped up) and let it stand an hour (mud stage 2)
 #   --dry        --view=ruts with --water: then days of sun, so the soaked ruts dry and crack (stage 2b);
 #                  --dry=frames for part of it (600 is all), --dry=0 until the deepest pool starts to crust
@@ -4777,6 +4778,10 @@ func _build_ruts() -> void:
 		kind = "damp_sand"
 	await _setup("meadow", GroundSurface3D.GROUND_SOIL, 0.2, 0.0)
 	_apply(kind)
+	# --moisture=x: the ground's moisture in place of the kind's (drying mud, mud detail step 3).
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--moisture="):
+			surface.moisture = float(a.substr(11))
 	var mat := _ground_material(kind)
 	if not OS.get_cmdline_user_args().has("--meadow"):
 		surface.material = mat
