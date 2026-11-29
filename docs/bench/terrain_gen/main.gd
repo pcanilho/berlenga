@@ -672,6 +672,28 @@ func _run_checks() -> void:
 	gen.generate()
 	var t2 := gen.sample_heights(Vector2(-1500, -1500), 7.0, Vector2i(400, 400))
 	check(t1.get_data() == t2.get_data(), "tile erosion is deterministic")
+	# On demand (tile_erosion_on_demand_side): tiles eroded where read give the whole-world pass's values exactly.
+	var probes := PackedVector3Array()
+	for i in 400:
+		probes.append(Vector3(-1990.0 + fmod(i * 137.31, 3980.0), 0, -1990.0 + fmod(i * 291.73, 3980.0)))
+	var eager := PackedFloat32Array()
+	for q in probes:
+		eager.append_array([gen.get_height(q), gen.get_tile_flow(q), gen.get_tile_deposit(q)])
+	gen.tile_erosion_on_demand_side = 64
+	var lazy_t := Time.get_ticks_msec()
+	gen.generate()
+	lazy_t = Time.get_ticks_msec() - lazy_t
+	var lazy_vals := PackedFloat32Array()
+	for q in probes:
+		lazy_vals.append_array([gen.get_height(q), gen.get_tile_flow(q), gen.get_tile_deposit(q)])
+	var t3 := gen.sample_heights(Vector2(-1500, -1500), 7.0, Vector2i(400, 400))
+	var lazy_on := gen.is_tile_erosion_lazy()
+	gen.tile_erosion_on_demand_side = 16384
+	gen.generate()
+	var mism := 0
+	for i in eager.size():
+		mism += 1 if eager[i] != lazy_vals[i] else 0
+	check(lazy_on and mism == 0 and t3.get_data() == t1.get_data(), "droplet tiles on demand give the same heights, flow and deposit (%d of %d values differ, generate %d ms)" % [mism, eager.size(), lazy_t])
 	var tmax := 0.0
 	var tsum := 0.0
 	var tcount := 0

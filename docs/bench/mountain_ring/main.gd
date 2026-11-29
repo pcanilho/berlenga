@@ -237,6 +237,7 @@ func _report() -> void:
 	var s75 := 0
 	var top := -1e9
 	var top_at := Vector3.ZERO
+	gen.begin_far_reads() # whole-band statistics at the cell size: no need to erode every droplet tile
 	var x := r.position.x + cs
 	while x < r.end.x - cs:
 		var z := r.position.y + cs
@@ -268,6 +269,7 @@ func _report() -> void:
 			row += " %.0f" % gen.get_height(Vector3(p.x, 0, p.y))
 			d += band / 8.0
 		_log("profile %3.0f deg from %.0f km, every %.0f m:%s" % [bearing, (ring - band) / 1000.0, band / 8.0, row])
+	gen.end_far_reads()
 	var t := Time.get_ticks_msec()
 	var springs: Array = gen.get_contact_springs()
 	var ts := Time.get_ticks_msec() - t
@@ -303,6 +305,7 @@ func _map(path: String) -> void:
 	var img := Image.create(w, w, false, Image.FORMAT_RGB8)
 	var lo := floor_h - 200.0
 	var hi := floor_h + float(args.get("peak", "4000"))
+	gen.begin_far_reads() # a whole-world relief map: no need to erode every droplet tile
 	for j in w:
 		for i in w:
 			var x := r.position.x + (i + 0.5) * px
@@ -315,6 +318,7 @@ func _map(path: String) -> void:
 			var e := clampf((h - lo) / (hi - lo), 0.0, 1.0)
 			var c := Color(0.35, 0.42, 0.25).lerp(Color(0.55, 0.5, 0.45), smoothstep(0.1, 0.5, e)).lerp(Color(0.95, 0.95, 0.97), smoothstep(0.65, 0.8, e))
 			img.set_pixel(i, j, c * (0.35 + 0.75 * shade))
+	gen.end_far_reads()
 	for f in gen.get_waterfalls(float(args.get("min-area", "100000")), 5.0):
 		var tp: Vector3 = f["top"]
 		var i := int((tp.x - r.position.x) / px)

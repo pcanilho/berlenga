@@ -2914,6 +2914,9 @@ const TerrainGenerator3D *Landscape3D::_stream_generator() const {
 // read does.
 void Landscape3D::_coarse_task(uint32_t p_row, void *p_userdata) {
 	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
+	// Without on-demand droplet tiles' cut (a 4 m grid cannot show it; reading it would erode the whole world).
+	// Chunk sides next to a page read the page's points (_h), so the ground stays watertight.
+	TerrainGenerator3D::FarRead far;
 	const int z = MIN(int(p_row) * 4, gh - 1);
 	const real_t wz = origin.y + MIN(z, vh - 1) * spacing;
 	for (int x = 0; x < gw; x += 4) {
@@ -2990,6 +2993,7 @@ void Landscape3D::_coarse_block_task(uint32_t p_block, void *p_userdata) {
 		}
 	}
 	if (!got) {
+		TerrainGenerator3D::FarRead far; // as _coarse_task
 		for (int j = 0; j < bh; j++) {
 			const real_t wz = origin.y + MIN((cz0 + j) * 4, vh - 1) * spacing;
 			for (int i = 0; i < bw; i++) {
@@ -3050,6 +3054,9 @@ void Landscape3D::_height_task(uint32_t p_index, void *p_userdata) {
 			return;
 		}
 	}
+	// As the generator's own grids: at twice the on-demand droplet tiles' spacing or coarser, without their cut.
+	const int far = gen->is_tile_erosion_lazy() && spacing >= 2.0 * gen->get_tile_erosion_spacing() ? 1 : 0;
+	TerrainGenerator3D::far_reads += far;
 	for (int j = 0; j < row; j++) {
 		const real_t wz = origin.y + MIN(z0 + j, vh - 1) * spacing;
 		for (int i = 0; i < row; i++) {
@@ -3057,6 +3064,7 @@ void Landscape3D::_height_task(uint32_t p_index, void *p_userdata) {
 			job.h[j * row + i] = paged ? float(ls_height_q(h)) / 256.0f : (Math::is_nan(h) ? 0.0f : h);
 		}
 	}
+	TerrainGenerator3D::far_reads -= far;
 	if (paged) {
 		pages_computed.fetch_add(1, std::memory_order_relaxed);
 		if (!name.is_empty()) {
@@ -3870,8 +3878,16 @@ bool Landscape3D::rebuild() {
 		coarse_chunks = int(chunks.size());
 		// How much the 4 m grid misses: read a sparse set of chunks in full and compare their errors.
 		LocalVector<int> samples;
-		for (int z = MIN(3, ch / 2); z < ch; z += 8) {
-			for (int x = MIN(3, cw / 2); x < cw; x += 8) {
+		// Every 8th chunk; on a world whose droplet tiles are eroded on demand, at most about 16 (each sample erodes
+		// the tiles under it, and every 8th chunk of a large world crosses nearly all of them).
+		int stride = 8;
+		if (gen->is_tile_erosion_lazy()) {
+			while ((cw / stride + 1) * (ch / stride + 1) > 16) {
+				stride *= 2;
+			}
+		}
+		for (int z = MIN(3, ch / 2); z < ch; z += stride) {
+			for (int x = MIN(3, cw / 2); x < cw; x += stride) {
 				samples.push_back(z * cw + x);
 			}
 		}

@@ -304,6 +304,41 @@ and the pass can run on demand (as Horizon Zero Dawn and Far Cry 5 build world d
 3. Check: on a 4 km world (under the budget) nothing changes; on a mid world forced lazy, heights at random points
    equal the eager pass's exactly.
 
+#### Results: droplet tiles on demand (29 Nov, built)
+
+Built as designed. Past `tile_erosion_on_demand_side` nodes a side (16384, where the rill texture was already
+skipped) `generate()` keeps no tile results. A tile's raw result (core plus apron) is eroded on the thread that first
+needs it and kept in a pool of 64 (and the world cache, as before). Each tile's blended core (a block) is added up
+from the tiles over it in the whole-world pass's order, with its weights, and kept in a pool of 256. Each reading
+thread keeps its last block at hand, so steady reads take no lock.
+
+Readers that skip the droplets' cut (only on such a world):
+- the generator's own stages after the tiles (dunes to the sky's far grid);
+- `get_waterfalls`, read as the spray map's falls already were (before the droplets);
+- any grid at twice the tile spacing or coarser, both `sample_heights` and a Landscape3D's 4 m grid and pages
+  (such a grid would alias the cut);
+- scripts between `begin_far_reads()` and `end_far_reads()`.
+
+Chunk sides next to a page read the page's points, so paged and unpaged chunks still meet. The detail estimate
+reads at most about 16 sample chunks there.
+
+Check (terrain_gen `--test`): a 4 km world forced on demand gives the same heights, flow and deposit as the
+whole-world pass at 400 points, bit for bit, and the same height grid.
+
+Ring at 720 pixels, droplets on (`--cell=128 --glacial=0 --gset=detail_enabled:false,sky_occlusion:false,sun_shadows:false`;
+before this the run passed 13 GB and was stopped after 7 minutes):
+
+| | generate | landscape rebuild | tiles eroded | peak memory | fly mean / worst |
+| --- | --- | --- | --- | --- | --- |
+| 4 m | 24 s | 0.9 s | 33 | 2.0 GB | 15.3 / 44.5 ms |
+| 1 m, empty cache | 26 s | 41 s | 194 | 2.7 GB | 36.7 / 174 ms |
+| 1 m, second launch | 25 s | 8.9 s | 82 | 2.8 GB | 38.5 / 177 ms |
+
+At 1 m the ground now carries the droplets' 2 m gullies near the camera, so the 4 m grid misses more and the view
+reads and draws finer ground (4.3 M triangles against 0.84 M with droplets off). The 4 m path-traced frame from the
+basin floor renders as before (its camera stands on the eroded ground, so it is not a pixel match to the earlier
+frames).
+
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
 Where water leaves a wall with no stream above it, it is groundwater: a permeable bed (jointed sandstone,
