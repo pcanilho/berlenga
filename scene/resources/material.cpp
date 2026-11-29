@@ -3803,6 +3803,13 @@ void fragment() {)";
 			ground_mud_detail(gmd_p, gmd_m, max(max(smoothstep(0.00004, 0.0008, ground_deform_water(gmd_p) - ground_mud_relief(gmd_p)), 0.85 * ground_wet.y), gmd_s), ALBEDO, ROUGHNESS, gmd_n);
 			NORMAL = normalize((VIEW_MATRIX * vec4(gmd_n, 0.0)).xyz);
 		}
+		// The tyre's smear in streaks along the rut (ground_tyre_smear()).
+		float gts_m = ground_mud_params.w > 0.5 ? gmd_m : ground_deform_mud(gmd_p); // with or without the scan
+		vec3 gts = gts_m > 0.0 ? ground_tyre_smear(gmd_p, (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).y, ground_fp) : vec3(0.0, 0.0, 1.0);
+		if (gts.z != 1.0) { // on mud only
+			ROUGHNESS = clamp(ROUGHNESS * mix(1.0, gts.z, gts_m), 0.02, 1.0);
+			NORMAL = normalize(NORMAL - (VIEW_MATRIX * vec4(gts.x * gts_m, 0.0, gts.y * gts_m, 0.0)).xyz);
+		}
 	}
 )";
 	}
@@ -6692,6 +6699,62 @@ float ground_mud_wetness(float p_s, vec2 p_rim) {
 	}
 	float s1 = clamp(p_s - 0.35 * p_rim.x * 4.0 * p_s * (1.0 - p_s), 0.0, 1.0);
 	return mix(p_s, (1.0 - exp(-3.0 * s1)) / (1.0 - exp(-3.0)), p_rim.y);
+}
+// Tyre smear (mud detail step 4): where a tyre slipped on wet clay it sheared the face smooth (the field's fresh sheen,
+// 1 - A, on floors), and the shear leaves the gloss in streaks along the slip, fine grooves a few millimetres apart
+// drawn out along the rut (soil smearing under wheel slip; the streaks as stretched noise along a flow direction, as
+// Vlachos 2010 stretches ripples along a flow map). The rut's direction is the ground's own: the orientation of the
+// relief's gradient over some 20 cm (a structure tensor on a 3 x 3 of the field's heights, so a rut's two walls
+// agree), whose minor axis runs along the rut. Returns the slope (x, z) of the grooves and the roughness factor (mean
+// 1); faded past a few millimetres a pixel and where the orientation is unsure. The path tracer applies the same lines.
+vec3 ground_tyre_smear(vec3 p_world, float p_ny, float p_fp) {
+	if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {
+		return vec3(0.0, 0.0, 1.0);
+	}
+	vec2 xz = p_world.xz;
+	float a = ground_deform_sample(xz).a;
+	float sm = (a >= 0.0 && a <= 1.0 ? 1.0 - a : 0.0) * smoothstep(0.5, 0.85, p_ny) * (1.0 - smoothstep(0.01, 0.04, p_fp));
+	if (sm <= 0.0) {
+		return vec3(0.0, 0.0, 1.0);
+	}
+	float hh[9];
+	for (int j = 0; j < 3; j++) {
+		for (int i = 0; i < 3; i++) {
+			hh[j * 3 + i] = ground_deform_relief(xz + vec2(float(i - 1), float(j - 1)) * 0.1);
+		}
+	}
+	float txx = 0.0;
+	float txz = 0.0;
+	float tzz = 0.0;
+	for (int j = 0; j < 2; j++) {
+		for (int i = 0; i < 2; i++) {
+			float gx = (hh[j * 3 + i + 1] + hh[j * 3 + i + 4] - hh[j * 3 + i] - hh[j * 3 + i + 3]) / 0.2;
+			float gz = (hh[j * 3 + i + 3] + hh[j * 3 + i + 4] - hh[j * 3 + i] - hh[j * 3 + i + 1]) / 0.2;
+			txx += gx * gx;
+			txz += gx * gz;
+			tzz += gz * gz;
+		}
+	}
+	float tr = txx + tzz;
+	if (tr < 1e-4) {
+		return vec3(0.0, 0.0, 1.0);
+	}
+	float coh = sqrt((txx - tzz) * (txx - tzz) + 4.0 * txz * txz) / tr;
+	float th = 0.5 * atan(2.0 * txz, txx - tzz);
+	vec2 across = vec2(cos(th), sin(th));
+	vec2 along = vec2(-across.y, across.x);
+	// Two octaves: millimetre grooves 4 mm apart (and their slope), and the smear's bands 2 cm apart, each faded
+	// to its mean once a pixel covers it.
+	vec2 q = vec2(dot(xz, across) / 0.004, dot(xz, along) / 0.12);
+	vec2 q2 = vec2(dot(xz, across) / 0.02, dot(xz, along) / 0.5);
+	float k1 = 1.0 - smoothstep(0.002, 0.008, p_fp);
+	float n0 = mix(0.5, ground_ripple_vn(q, 41u), k1);
+	float n2 = ground_ripple_vn(q2, 42u);
+	float dn = ground_ripple_vn(q + vec2(0.5, 0.0), 41u) - ground_ripple_vn(q - vec2(0.5, 0.0), 41u);
+	float w = sm * smoothstep(0.3, 0.7, coh);
+	// Grooves half a millimetre deep over 4 mm: the slope across is d(n) * 0.0005 / 0.004.
+	vec2 sl = across * dn * 0.125 * w * k1;
+	return vec3(sl, mix(1.0, 0.5 + 0.5 * n0 + 0.5 * n2, w));
 }
 // The clay the standing water carries at a world position, kg/m3 (mud round 3; the map's A under muddy water).
 float ground_deform_water_mud(vec3 p_world) {
