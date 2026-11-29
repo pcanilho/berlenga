@@ -32,6 +32,7 @@
 #pragma once
 
 #include "scene/3d/node_3d.h"
+#include "core/templates/local_vector.h"
 #include "scene/resources/material.h"
 
 class MeshInstance3D;
@@ -63,6 +64,7 @@ class SnowIcicles3D : public Node3D {
 		Vector<Vector2> bend; // the axis's sideways offset every AXIS_STEP down from the root (local x, z)
 		bool dripping = false; // water left over at the tip in the last step: a pendant drop hangs there
 		float root_loss = 0.0f; // m the root has melted back more than the wall (a thaw loosens it first)
+		float broken = 0.0f; // m broken off its tip: its profile runs on past a blunt end, filled again as it regrows
 	};
 	Vector<Icicle> icicles;
 	LocalVector<Vector3> drips; // drip points: m along the edge, mean flow, phase of its wet and dry spells
@@ -107,8 +109,14 @@ class SnowIcicles3D : public Node3D {
 	float _radius_at(const Icicle &p_ic, float p_z) const; // m, the clear ice's radius p_z below the root
 	float _mass_below(const Icicle &p_ic, float p_z) const; // kg of ice from p_z below the root to the tip
 	bool _snap(int p_index, float p_z_hit, float p_impulse, const Vector3 &p_velocity);
-	void _drop(int p_index, float p_z, const Vector3 &p_velocity, const Vector3 &p_spin);
-	Ref<Resource> _debris_asset(const Icicle &p_ic, float p_z, const Vector3 &p_origin, int p_index) const;
+	// Curtains (fused neighbours) bend, hang and break as one sheet.
+	static bool _curtain_span(const Icicle &p_a, const Icicle &p_b, float &r_from, float &r_to);
+	static void _emit_web(const Icicle &p_a, const Icicle &p_b, float p_z0, float p_z1, bool p_taper, const Vector3 &p_offset, Vector<Vector3> &r_verts, Vector<Vector3> &r_normals, Vector<float> &r_tangents, Vector<Vector2> &r_uvs, Vector<int> &r_indices);
+	bool _joined(int p_index, float *r_from = nullptr, float *r_to = nullptr) const; // p_index and the next, one sheet
+	void _sheet(int p_index, int &r_lo, int &r_hi) const;
+	void _drop_sheet(int p_lo, int p_hi, float p_z, const Vector3 &p_velocity, const Vector3 &p_spin);
+	void _spawn_debris(const LocalVector<int> &p_members, float p_z, const Vector3 &p_velocity, const Vector3 &p_spin);
+	Ref<Resource> _debris_asset(const LocalVector<int> &p_members, float p_z, const Vector3 &p_origin) const;
 	void _hit_step();
 
 	void _place();
@@ -179,12 +187,14 @@ public:
 	// A blow at p_position (global) carrying p_impulse (N s): the icicle there snaps if the bending stress passes ice's
 	// strength. Returns the icicle's index, or -1 when nothing broke.
 	int strike(const Vector3 &p_position, const Vector3 &p_impulse);
-	// Every icicle breaks off at its root, thrown at p_velocity (global): a roof slab sliding over the eave.
+	// Every icicle breaks off at its root (curtains as sheets), thrown at p_velocity (global): a roof slab over the eave.
 	int sweep(const Vector3 &p_velocity);
 	// The bending stress (Pa) at its root from p_force N, p_lever m below it, on an icicle of root radius p_radius m.
 	static float root_bending_stress(float p_force, float p_lever, float p_radius);
 	int get_snapped_count() const { return snapped; }
 	int get_thaw_fall_count() const { return thaw_falls; }
 	int get_debris_count() const { return debris_spawned; }
-	float get_icicle_root_radius(int p_index) const; // m, what still holds it (the wall's less what a thaw took)
+	float get_icicle_root_radius(int p_index) const;
+	Vector2i get_icicle_sheet(int p_index) const;
+	float get_icicle_end_radius(int p_index) const; // m across its broken end's half (0: a whole tip) // the first and last icicle fused with it into one curtain // m, what still holds it (the wall's less what a thaw took)
 };

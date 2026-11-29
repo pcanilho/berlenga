@@ -371,7 +371,6 @@ void SnowIcicles3D::grow(float p_hours, float p_celsius, float p_wind, float p_s
 	const float dt = p_hours / steps; // h
 	const Vector2 wind_dir = Vector2(wind_direction.x, wind_direction.z).length_squared() > 1e-6f ? Vector2(wind_direction.x, wind_direction.z).normalized() : Vector2();
 	const float wind_lean = MIN(WIND_LEAN * p_wind * p_wind, MAX_LEAN);
-	LocalVector<int> falls;
 	for (Icicle &ic : icicles) {
 		const float water = MAX(p_supply, 0.0f) * spacing * ic.share; // kg/h to this icicle
 		supply_total += water;
@@ -392,6 +391,7 @@ void SnowIcicles3D::grow(float p_hours, float p_celsius, float p_wind, float p_s
 					if (ic.radius <= TIP_RADIUS || ic.length <= TIP_RADIUS) {
 						ic.length = 0.0f;
 						ic.radius = 0.0f;
+						ic.broken = 0.0f;
 					}
 					ic.dripping = ic.length > 0.0f; // the melt runs off the tip
 				}
@@ -405,6 +405,7 @@ void SnowIcicles3D::grow(float p_hours, float p_celsius, float p_wind, float p_s
 				ic.length = TIP_RADIUS;
 				ic.radius = TIP_RADIUS;
 				ic.root_loss = 0.0f;
+				ic.broken = 0.0f;
 			}
 			const float radius_before = ic.radius;
 			// What the wall can freeze over its cone (kg/h), and what the tip needs to lengthen at full rate.
@@ -421,20 +422,15 @@ void SnowIcicles3D::grow(float p_hours, float p_celsius, float p_wind, float p_s
 				ic.radius += wall_rate * dt;
 				const float left = water - wall_mass;
 				const float tip_share = MIN(left / MAX(tip_mass, 1e-9f), 1.0f);
-				ic.length = MIN(ic.length + tip_rate * tip_share * dt, max_length);
+				const float grown_by = MIN(ic.length + tip_rate * tip_share * dt, max_length) - ic.length;
+				ic.length += grown_by;
+				// A new tip grows from the broken face, down where the old one hung.
+				ic.broken = MAX(ic.broken - grown_by, 0.0f);
 				dripped += (left - tip_mass * tip_share) * dt / p_hours;
 				ic.dripping = left > tip_mass * tip_share * 1.001f;
 			}
 			// The film freezes into the root's notch first.
 			ic.root_loss = MAX(ic.root_loss - (ic.radius - radius_before), 0.0f);
-		}
-		if (breakable && delta <= 0.0f && ic.length > 0.0f) {
-			// Thawing: does the loosened root still hold the icicle's weight?
-			const float root = (ic.radius - ic.root_loss) * PROFILE_ROOT;
-			const float weight = _mass_below(ic, 0.0f) * 9.81f;
-			if (root <= TIP_RADIUS || weight > WET_ADHESION * float(Math::PI) * root * root) {
-				falls.push_back(int(&ic - icicles.ptr()));
-			}
 		}
 		// The axis: new length goes down under the drop, leaning with the wind and the film's side; melted
 		// length takes its points with it.
@@ -455,10 +451,29 @@ void SnowIcicles3D::grow(float p_hours, float p_celsius, float p_wind, float p_s
 	}
 	last_supply = supply_total;
 	last_dripped = dripped;
-	for (int i : falls) {
-		thaw_falls++;
-		_drop(i, 0.0f, Vector3(), Vector3());
-		change = 1.0f;
+	if (breakable && delta <= 0.0f) {
+		// Thawing: do the loosened roots still hold the weight? A curtain hangs from all its roots together, and falls
+		// as one sheet.
+		for (int i = 0; i < icicles.size(); i++) {
+			if (icicles[i].length <= 0.0f) {
+				continue;
+			}
+			int lo, hi;
+			_sheet(i, lo, hi);
+			float weight = 0.0f, hold = 0.0f;
+			for (int k = lo; k <= hi; k++) {
+				const Icicle &m = icicles[k];
+				const float root = (m.radius - m.root_loss) * PROFILE_ROOT;
+				weight += _mass_below(m, 0.0f) * 9.81f;
+				hold += root > TIP_RADIUS ? WET_ADHESION * float(Math::PI) * root * root : 0.0f;
+			}
+			if (weight > hold) {
+				thaw_falls += hi - lo + 1;
+				_drop_sheet(lo, hi, 0.0f, Vector3(), Vector3());
+				change = 1.0f;
+			}
+			i = hi;
+		}
 	}
 	drawn_change += change;
 	if (drawn_change > 0.002f) {
@@ -507,6 +522,8 @@ void SnowIcicles3D::clear() {
 	for (Icicle &ic : icicles) {
 		ic.length = 0.0f;
 		ic.radius = 0.0f;
+		ic.broken = 0.0f;
+		ic.root_loss = 0.0f;
 	}
 	_build_mesh();
 }
@@ -580,9 +597,10 @@ float SnowIcicles3D::_radius_at(const Icicle &p_ic, float p_z) const {
 	if (p_ic.length <= 0.0f || p_z >= p_ic.length) {
 		return 0.0f;
 	}
-	const float u = (p_ic.length - MAX(p_z, 0.0f)) / p_ic.length;
+	const float lp = p_ic.length + p_ic.broken; // the profile's own length (past a blunt end)
+	const float u = (lp - MAX(p_z, 0.0f)) / lp;
 	const float rad = p_ic.radius * PROFILE_ROOT * Math::pow(u, p_ic.power);
-	return rad > TIP_RADIUS ? MAX(rad * own_shape(p_ic.position, p_z, p_ic.length), TIP_RADIUS) : TIP_RADIUS;
+	return rad > TIP_RADIUS ? MAX(rad * own_shape(p_ic.position, p_z, lp), TIP_RADIUS) : TIP_RADIUS;
 }
 
 float SnowIcicles3D::_mass_below(const Icicle &p_ic, float p_z) const {
@@ -592,7 +610,8 @@ float SnowIcicles3D::_mass_below(const Icicle &p_ic, float p_z) const {
 	}
 	const float rr = p_ic.radius * PROFILE_ROOT;
 	const float e = 2.0f * p_ic.power + 1.0f;
-	return ICE_DENSITY * float(Math::PI) * rr * rr * Math::pow(p_ic.length - MAX(p_z, 0.0f), e) / (e * Math::pow(p_ic.length, 2.0f * p_ic.power));
+	const float lp = p_ic.length + p_ic.broken;
+	return ICE_DENSITY * float(Math::PI) * rr * rr * (Math::pow(lp - MAX(p_z, 0.0f), e) - Math::pow(p_ic.broken, e)) / (e * Math::pow(lp, 2.0f * p_ic.power));
 }
 
 float SnowIcicles3D::get_icicle_root_radius(int p_index) const {
@@ -601,22 +620,164 @@ float SnowIcicles3D::get_icicle_root_radius(int p_index) const {
 	return ic.length > 0.0f ? MAX(ic.radius - ic.root_loss, 0.0f) * PROFILE_ROOT : 0.0f;
 }
 
+// The bridged span between neighbours: from where their walls part to where the gap passes the thinner one's radius.
+bool SnowIcicles3D::_curtain_span(const Icicle &p_a, const Icicle &p_b, float &r_from, float &r_to) {
+	auto radius_at = [](const Icicle &p_ic, float p_z) {
+		if (p_z >= p_ic.length) {
+			return 0.0f;
+		}
+		const float lp = p_ic.length + p_ic.broken;
+		return MAX(p_ic.radius * PROFILE_ROOT * Math::pow((lp - p_z) / lp, p_ic.power), TIP_RADIUS);
+	};
+	const float reach = MIN(p_a.length, p_b.length);
+	r_from = -1.0f;
+	r_to = -1.0f;
+	for (float z = 0.0f; z < reach; z += 0.005f) {
+		const Vector2 oa = _axis_offset(p_a.bend, z), ob = _axis_offset(p_b.bend, z);
+		const float ra = radius_at(p_a, z), rb = radius_at(p_b, z);
+		const float free = Vector2(p_a.position.x + oa.x - p_b.position.x - ob.x, p_a.position.z + oa.y - p_b.position.z - ob.y).length() - ra - rb;
+		if (free >= MIN(ra, rb)) {
+			break;
+		}
+		if (free > 0.0f && r_from < 0.0f) {
+			r_from = z;
+		}
+		if (r_from >= 0.0f) {
+			r_to = z;
+		}
+	}
+	return r_from >= 0.0f && r_to - r_from >= 0.02f;
+}
+
+// The web of a curtain between p_a and p_b from p_z0 to p_z1 (tapering to nothing at p_z1 when p_taper), moved by
+// p_offset: 0.6 of the thinner icicle thick, from one wall's surface to the other's.
+void SnowIcicles3D::_emit_web(const Icicle &p_a, const Icicle &p_b, float p_z0, float p_z1, bool p_taper, const Vector3 &p_offset, Vector<Vector3> &r_verts, Vector<Vector3> &r_normals, Vector<float> &r_tangents, Vector<Vector2> &r_uvs, Vector<int> &r_indices) {
+	auto radius_at = [](const Icicle &p_ic, float p_z) {
+		if (p_z >= p_ic.length) {
+			return 0.0f;
+		}
+		const float lp = p_ic.length + p_ic.broken;
+		return MAX(p_ic.radius * PROFILE_ROOT * Math::pow((lp - p_z) / lp, p_ic.power), TIP_RADIUS);
+	};
+	auto axis_at = [&](const Icicle &p_ic, float p_z) {
+		const Vector2 off = _axis_offset(p_ic.bend, p_z);
+		return p_ic.position + Vector3(off.x, -p_z, off.y) - p_offset;
+	};
+	if (p_z1 - p_z0 < 0.002f) {
+		return;
+	}
+	const int steps = CLAMP(int(Math::ceil((p_z1 - p_z0) / 0.01f)), 2, 120);
+	LocalVector<Vector3> fa, fb, ba, bb; // front and back faces' edges at a and b
+	Vector3 nrm;
+	for (int k = 0; k <= steps; k++) {
+		const float z = p_z0 + (p_z1 - p_z0) * k / steps;
+		const Vector3 a = axis_at(p_a, z), b = axis_at(p_b, z);
+		const float ra = radius_at(p_a, z), rb = radius_at(p_b, z);
+		Vector3 across = Vector3(b.x - a.x, 0.0f, b.z - a.z);
+		across = across.length_squared() > 1e-8f ? across.normalized() : Vector3(1, 0, 0);
+		nrm = Vector3(-across.z, 0.0f, across.x);
+		// The web's ends on each wall, set in by the curve of the wall at its half thickness so its corners stay
+		// outside the round ice.
+		const float half = (k == steps && p_taper) ? 0.0f : 0.3f * MIN(ra, rb);
+		const float ea = Math::sqrt(MAX(ra * ra - half * half, 0.0f));
+		const float eb = Math::sqrt(MAX(rb * rb - half * half, 0.0f));
+		fa.push_back(a + across * ea + nrm * half);
+		fb.push_back(b - across * eb + nrm * half);
+		ba.push_back(a + across * ea - nrm * half);
+		bb.push_back(b - across * eb - nrm * half);
+	}
+	auto quad = [&](const Vector3 &p0, const Vector3 &p1, const Vector3 &p2, const Vector3 &p3, const Vector3 &p_n) {
+		// Wound to face p_n (clockwise front, as Godot's).
+		const bool flip = Plane(p0, p1, p2).normal.dot(p_n) < 0.0f;
+		const Vector3 v[4] = { p0, p1, p2, p3 };
+		const int front[6] = { 0, 1, 2, 0, 2, 3 };
+		const int back[6] = { 0, 2, 1, 0, 3, 2 };
+		const int base = r_verts.size();
+		for (int c = 0; c < 4; c++) {
+			r_verts.push_back(v[c]);
+			r_normals.push_back(p_n);
+			r_tangents.push_back(0.0f);
+			r_tangents.push_back(-1.0f);
+			r_tangents.push_back(0.0f);
+			r_tangents.push_back(1.0f);
+			r_uvs.push_back(Vector2(0.5f / RIPPLE_COLUMNS, 0.0f));
+		}
+		for (int t : (flip ? back : front)) {
+			r_indices.push_back(base + t);
+		}
+	};
+	for (int k = 0; k < steps; k++) {
+		quad(fa[k], fb[k], fb[k + 1], fa[k + 1], nrm);
+		quad(ba[k], bb[k], bb[k + 1], ba[k + 1], -nrm);
+	}
+}
+
+// Icicle p_index and the next are fused into one sheet (as drawn: both hang, and a curtain bridges them).
+bool SnowIcicles3D::_joined(int p_index, float *r_from, float *r_to) const {
+	if (!curtains || p_index < 0 || p_index + 1 >= icicles.size() || icicles[p_index].length < 0.01f || icicles[p_index + 1].length < 0.01f) {
+		return false;
+	}
+	float from, to;
+	const bool j = _curtain_span(icicles[p_index], icicles[p_index + 1], from, to);
+	if (r_from) {
+		*r_from = from;
+	}
+	if (r_to) {
+		*r_to = to;
+	}
+	return j;
+}
+
+float SnowIcicles3D::get_icicle_end_radius(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, icicles.size(), 0.0f);
+	const Icicle &ic = icicles[p_index];
+	return ic.length > 0.0f && ic.broken > 0.0f ? _radius_at(ic, ic.length - 1e-5f) : 0.0f;
+}
+
+Vector2i SnowIcicles3D::get_icicle_sheet(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, icicles.size(), Vector2i(-1, -1));
+	int lo, hi;
+	_sheet(p_index, lo, hi);
+	return Vector2i(lo, hi);
+}
+
+void SnowIcicles3D::_sheet(int p_index, int &r_lo, int &r_hi) const {
+	r_lo = p_index;
+	r_hi = p_index;
+	while (_joined(r_lo - 1)) {
+		r_lo--;
+	}
+	while (_joined(r_hi)) {
+		r_hi++;
+	}
+}
+
 bool SnowIcicles3D::_snap(int p_index, float p_z_hit, float p_impulse, const Vector3 &p_velocity) {
 	const Icicle &ic = icicles[p_index];
 	if (ic.length < 0.01f) {
 		return false;
 	}
 	// The blow bends it from the root down to where it struck: it snaps where the stress is greatest, if that passes
-	// ice's strength.
+	// ice's strength. A curtain bends as one sheet, its icicles side by side: their sections add (sum of r^3), so a
+	// fused fringe stands a blow that would snap one icicle, and when it goes it goes together.
+	int lo, hi;
+	_sheet(p_index, lo, hi);
 	const float z_hit = CLAMP(p_z_hit, 0.0f, ic.length);
 	const float force = p_impulse / CONTACT_TIME;
 	float best = 0.0f, best_z = 0.0f;
 	for (float z = 0.0f; z < z_hit; z += 0.005f) {
-		float r = _radius_at(ic, z);
-		if (z == 0.0f) {
-			r = MIN(r, MAX(get_icicle_root_radius(p_index), TIP_RADIUS));
+		float cube = 0.0f;
+		for (int k = lo; k <= hi; k++) {
+			if (z >= icicles[k].length) {
+				continue;
+			}
+			float r = _radius_at(icicles[k], z);
+			if (z == 0.0f) {
+				r = MIN(r, MAX(get_icicle_root_radius(k), TIP_RADIUS));
+			}
+			cube += r * r * r;
 		}
-		const float sigma = root_bending_stress(force, z_hit - z, r);
+		const float sigma = root_bending_stress(force, z_hit - z, Math::pow(MAX(cube, 1e-12f), 1.0f / 3.0f));
 		if (sigma > best) {
 			best = sigma;
 			best_z = z;
@@ -630,117 +791,142 @@ bool SnowIcicles3D::_snap(int p_index, float p_z_hit, float p_impulse, const Vec
 	const Basis gb = is_inside_tree() ? get_global_transform().basis : Basis();
 	const Vector3 down = gb.xform(Vector3(0.0f, -1.0f, 0.0f)).normalized();
 	const float half = MAX(0.5f * (ic.length - best_z), 0.02f);
-	const Vector3 spin = down.cross(p_velocity) / half * CLAMP((z_hit - best_z) / (2.0f * half), 0.0f, 1.0f);
-	_drop(p_index, best_z, p_velocity, spin);
+	const Vector3 spin = down.cross(p_velocity) / half * CLAMP((z_hit - best_z) / (2.0f * half), 0.0f, 1.0f) / float(hi - lo + 1);
+	_drop_sheet(lo, hi, best_z, p_velocity, spin);
 	return true;
 }
 
-void SnowIcicles3D::_drop(int p_index, float p_z, const Vector3 &p_velocity, const Vector3 &p_spin) {
-	ERR_FAIL_INDEX(p_index, icicles.size());
-	const Icicle ic = icicles[p_index];
-	const float z = CLAMP(p_z, 0.0f, ic.length);
-	if (ic.length - z >= DEBRIS_MIN && is_inside_tree() && ClassDB::class_exists("PhysXDestructible3D") && ClassDB::class_exists("PhysXBlastAuthoring")) {
-		// Its frame at its centre of mass on the axis (a body's frame is where an engine may take its mass to be).
-		float zw = 0.0f, w = 0.0f;
-		for (int k = 0; k < 24; k++) {
-			const float zk = z + (ic.length - z) * (k + 0.5f) / 24.0f;
-			const float r = _radius_at(ic, zk);
-			zw += r * r * zk;
-			w += r * r;
+// Icicles p_lo to p_hi break across at p_z: what hangs below falls, each run still fused below the break as one body.
+void SnowIcicles3D::_drop_sheet(int p_lo, int p_hi, float p_z, const Vector3 &p_velocity, const Vector3 &p_spin) {
+	ERR_FAIL_COND(p_lo < 0 || p_hi >= icicles.size() || p_lo > p_hi);
+	const float z = MAX(p_z, 0.0f);
+	const bool blast = is_inside_tree() && ClassDB::class_exists("PhysXDestructible3D") && ClassDB::class_exists("PhysXBlastAuthoring");
+	LocalVector<int> run;
+	auto spawn = [&]() {
+		if (run.is_empty()) {
+			return;
 		}
-		const float zc = w > 0.0f ? zw / w : 0.5f * (z + ic.length);
-		const Vector2 off = _axis_offset(ic.bend, zc);
-		const Vector3 origin = ic.position + Vector3(off.x, -zc, off.y);
-		const Ref<Resource> asset = _debris_asset(ic, z, origin, p_index);
-		Object *obj = asset.is_valid() ? ClassDB::instantiate("PhysXDestructible3D") : nullptr;
-		Node3D *node = Object::cast_to<Node3D>(obj);
-		if (node) {
-			const float mass = MAX(_mass_below(ic, z), 0.001f);
-			node->set_name(vformat("IcicleDebris%d", debris_spawned));
-			node->set("blast_asset", asset);
-			node->set("health", 1.0f);
-			node->set("auto_mass", false);
-			node->set("mass", mass);
-			node->set("dynamic", true);
-			node->set("anchor", 2); // ANCHOR_NONE
-			// It shatters where it lands faster than LANDING_BREAK_SPEED, near where it struck first.
-			node->set("impact_strength", mass * LANDING_BREAK_SPEED);
-			node->set("impact_damage_scale", 1.0f / mass);
-			node->set("impact_radius", 0.3f);
-			node->set("shatter_speed", 0.3f);
-			node->set("piece_lifetime", DEBRIS_LIFETIME);
-			node->set("piece_shrink_time", 2.0f);
-			node->set("freeze_when_asleep", true);
-			node->set("collision_layer", DEBRIS_LAYER);
-			node->set("collision_mask", 1u | DEBRIS_LAYER);
-			node->set("initial_linear_velocity", p_velocity);
-			// The crack runs in from one side, so it hinges over as it lets go: a tumble of TUMBLE_MIN to TUMBLE_MAX
-			// rad/s about a level axis (our pick), and it never lands plumb.
-			const uint32_t th = hash_u32(uint32_t(seed) * 31u + uint32_t(p_index) * 7919u + uint32_t(debris_spawned) * 104729u);
-			const float ta = float(Math::TAU) * float(th & 0xffffu) / 65535.0f;
-			const float ts = Math::lerp(TUMBLE_MIN, TUMBLE_MAX, float(th >> 16) / 65535.0f);
-			node->set("initial_angular_velocity", p_spin + Vector3(Math::cos(ta), 0.0f, Math::sin(ta)) * ts);
-			node->set_as_top_level(true);
-			const Transform3D g = get_global_transform();
-			node->set_transform(Transform3D(g.basis, g.xform(origin)));
-			add_child(node);
-			Debris d;
-			d.id = node->get_instance_id();
-			debris.push_back(d);
-			debris_spawned++;
-		} else if (obj) {
-			memdelete(obj);
+		float below = 0.0f;
+		for (int k : run) {
+			below = MAX(below, icicles[k].length - z);
+		}
+		if (blast && below >= DEBRIS_MIN) {
+			_spawn_debris(run, z, p_velocity, p_spin);
+		}
+		run.clear();
+	};
+	for (int k = p_lo; k <= p_hi; k++) {
+		if (icicles[k].length <= z + 0.002f) {
+			spawn();
+			continue;
+		}
+		run.push_back(k);
+		// Still one with the next below the break?
+		float from, to;
+		if (!(k < p_hi && _joined(k, &from, &to) && to > z + 0.01f && icicles[k + 1].length > z + 0.002f)) {
+			spawn();
 		}
 	}
-	// What stays: a stub down to the break, which grows a new tip in the cold.
-	Icicle &kept = icicles.write[p_index];
-	if (z < 0.01f) {
-		kept.length = 0.0f;
-		kept.radius = 0.0f;
-		kept.root_loss = 0.0f;
-		kept.bend.clear();
-	} else {
-		kept.length = z;
-		const int need = int(Math::floor(z / AXIS_STEP)) + 1;
-		if (kept.bend.size() > need) {
-			kept.bend.resize(need);
+	spawn();
+	// What stays: stubs down to the break, which grow new tips in the cold.
+	for (int k = p_lo; k <= p_hi; k++) {
+		Icicle &kept = icicles.write[k];
+		if (kept.length <= z) {
+			continue;
 		}
+		if (z < 0.01f) {
+			kept.length = 0.0f;
+			kept.radius = 0.0f;
+			kept.root_loss = 0.0f;
+			kept.broken = 0.0f;
+			kept.bend.clear();
+		} else {
+			kept.broken += kept.length - z; // a blunt end, the old profile running on past it
+			kept.length = z;
+			const int need = int(Math::floor(z / AXIS_STEP)) + 1;
+			if (kept.bend.size() > need) {
+				kept.bend.resize(need);
+			}
+		}
+		kept.dripping = false;
 	}
-	kept.dripping = false;
 }
 
-// The broken-off part as a Blast asset: pieces PIECE_MIN to PIECE_MAX long down its axis (the ice's surface as drawn,
-// its hazy core inside), bonded end to end over their cross-section, the thin ones weaker. In the node's frame, from
+void SnowIcicles3D::_spawn_debris(const LocalVector<int> &p_members, float p_z, const Vector3 &p_velocity, const Vector3 &p_spin) {
+	// Its frame at its centre of mass (a body's frame is where an engine may take its mass to be).
+	Vector3 mw;
+	float w = 0.0f;
+	float mass = 0.0f;
+	for (int m : p_members) {
+		const Icicle &ic = icicles[m];
+		for (int k = 0; k < 24; k++) {
+			const float zk = p_z + (ic.length - p_z) * (k + 0.5f) / 24.0f;
+			const float r = _radius_at(ic, zk);
+			const Vector2 off = _axis_offset(ic.bend, zk);
+			mw += (ic.position + Vector3(off.x, -zk, off.y)) * r * r;
+			w += r * r;
+		}
+		mass += _mass_below(ic, p_z);
+	}
+	if (w <= 0.0f) {
+		return;
+	}
+	const Vector3 origin = mw / w;
+	mass = MAX(mass, 0.001f);
+	const Ref<Resource> asset = _debris_asset(p_members, p_z, origin);
+	Object *obj = asset.is_valid() ? ClassDB::instantiate("PhysXDestructible3D") : nullptr;
+	Node3D *node = Object::cast_to<Node3D>(obj);
+	if (!node) {
+		if (obj) {
+			memdelete(obj);
+		}
+		return;
+	}
+	node->set_name(vformat("IcicleDebris%d", debris_spawned));
+	node->set("blast_asset", asset);
+	node->set("health", 1.0f);
+	node->set("auto_mass", false);
+	node->set("mass", mass);
+	node->set("dynamic", true);
+	node->set("anchor", 2); // ANCHOR_NONE
+	// It shatters where it lands faster than LANDING_BREAK_SPEED, near where it struck first.
+	node->set("impact_strength", mass * LANDING_BREAK_SPEED);
+	node->set("impact_damage_scale", 1.0f / mass);
+	node->set("impact_radius", 0.3f);
+	node->set("shatter_speed", 0.3f);
+	node->set("piece_lifetime", DEBRIS_LIFETIME);
+	node->set("piece_shrink_time", 2.0f);
+	node->set("freeze_when_asleep", true);
+	node->set("collision_layer", DEBRIS_LAYER);
+	node->set("collision_mask", 1u | DEBRIS_LAYER);
+	node->set("initial_linear_velocity", p_velocity);
+	// The crack runs in from one side, so it hinges over as it lets go: a tumble of TUMBLE_MIN to TUMBLE_MAX rad/s
+	// about a level axis (our pick, less for a wide sheet), and it never lands plumb.
+	const uint32_t th = hash_u32(uint32_t(seed) * 31u + uint32_t(p_members[0]) * 7919u + uint32_t(debris_spawned) * 104729u);
+	const float ta = float(Math::TAU) * float(th & 0xffffu) / 65535.0f;
+	const float ts = Math::lerp(TUMBLE_MIN, TUMBLE_MAX, float(th >> 16) / 65535.0f) / Math::sqrt(float(p_members.size()));
+	node->set("initial_angular_velocity", p_spin + Vector3(Math::cos(ta), 0.0f, Math::sin(ta)) * ts);
+	node->set_as_top_level(true);
+	const Transform3D g = get_global_transform();
+	node->set_transform(Transform3D(g.basis, g.xform(origin)));
+	add_child(node);
+	Debris d;
+	d.id = node->get_instance_id();
+	debris.push_back(d);
+	debris_spawned++;
+}
+
+// What broke off as a Blast asset: each icicle cut into pieces PIECE_MIN to PIECE_MAX long down its axis (the ice's
+// surface as drawn, its hazy core inside), bonded end to end over their cross-section (the thin ones weaker); fused
+// neighbours' pieces bonded across over the web between them, which each piece carries. In the node's frame, from
 // p_origin (its centre of mass).
-Ref<Resource> SnowIcicles3D::_debris_asset(const Icicle &p_ic, float p_z, const Vector3 &p_origin, int p_index) const {
+Ref<Resource> SnowIcicles3D::_debris_asset(const LocalVector<int> &p_members, float p_z, const Vector3 &p_origin) const {
 	constexpr int SIDES = 10;
-	const float length = p_ic.length;
-	uint32_t h = hash_u32(uint32_t(seed) * 7919u + uint32_t(p_index) * 104729u + uint32_t(debris_spawned) * 31u + 3u);
+	uint32_t h = hash_u32(uint32_t(seed) * 7919u + uint32_t(p_members[0]) * 104729u + uint32_t(debris_spawned) * 31u + 3u);
 	auto rnd = [&]() {
 		h = hash_u32(h + 0x9e3779b9u);
 		return float(h & 0xffffu) / 65535.0f;
 	};
-	LocalVector<float> cuts;
-	cuts.push_back(p_z);
-	while (cuts[cuts.size() - 1] < length) {
-		const float next = cuts[cuts.size() - 1] + Math::lerp(PIECE_MIN, PIECE_MAX, rnd());
-		if (int(cuts.size()) >= MAX_PIECES || next > length - 0.5f * PIECE_MIN) {
-			cuts.push_back(length);
-		} else {
-			cuts.push_back(next);
-		}
-	}
-	if (cuts.size() < 3) {
-		cuts.insert(1, 0.5f * (p_z + length)); // a short bit: two halves (Blast needs two pieces)
-	}
-	auto axis = [&](float p_d) {
-		const Vector2 off = _axis_offset(p_ic.bend, p_d);
-		return p_ic.position + Vector3(off.x, -p_d, off.y) - p_origin;
-	};
-	const float phase = float(hash_murmur3_one_32(uint32_t(p_index) + uint32_t(seed) * 7919u) & 0xffffu) / 65536.0f;
-	const float ripple_grown = CLAMP((length - RIPPLE_START_LENGTH) / (RIPPLE_FULL_LENGTH - RIPPLE_START_LENGTH), 0.0f, 1.0f);
-	const float core_reach = CORE_REACH * length;
-	const bool core = hazy_core && length > 0.05f;
 	auto surface = [](const PackedVector3Array &p_v, const PackedVector3Array &p_n, const PackedFloat32Array &p_t, const PackedVector2Array &p_uv, const PackedInt32Array &p_i, int p_slot) {
 		Array arrays;
 		arrays.resize(Mesh::ARRAY_MAX);
@@ -754,40 +940,59 @@ Ref<Resource> SnowIcicles3D::_debris_asset(const Icicle &p_ic, float p_z, const 
 		d["slot"] = p_slot;
 		return d;
 	};
-	// One length of ice from p_z0 to p_z1, closed (its broken ends flat), and of its core.
-	auto piece = [&](float p_z0, float p_z1) {
+	// One length of icicle p_m from p_z0 to p_z1, closed (its broken ends flat), and of its core; and the web to the
+	// next icicle over that length, when p_next is fused to it.
+	auto piece = [&](int p_m, float p_z0, float p_z1, int p_next, float p_web0, float p_web1, bool p_taper) {
+		const Icicle &p_ic = icicles[p_m];
+		const float length = p_ic.length;
+		auto axis = [&](float p_d) {
+			const Vector2 off = _axis_offset(p_ic.bend, p_d);
+			return p_ic.position + Vector3(off.x, -p_d, off.y) - p_origin;
+		};
+		const float phase = float(hash_murmur3_one_32(uint32_t(p_m) + uint32_t(seed) * 7919u) & 0xffffu) / 65536.0f;
+		const float ripple_grown = CLAMP((length - RIPPLE_START_LENGTH) / (RIPPLE_FULL_LENGTH - RIPPLE_START_LENGTH), 0.0f, 1.0f);
+		const float core_reach = CORE_REACH * length;
+		const bool core = hazy_core && length > 0.05f;
 		Array out;
-		for (int pass = 0; pass < 2; pass++) {
+		for (int pass = 0; pass < 3; pass++) {
 			const bool is_core = pass == 1;
-			float z1 = p_z1;
-			if (is_core) {
-				if (!core) {
-					break;
-				}
-				z1 = MIN(p_z1, core_reach);
-				if (z1 - p_z0 < 0.002f) {
-					break;
-				}
-			}
 			PackedVector3Array v, n;
 			PackedFloat32Array t;
 			PackedVector2Array uv;
 			PackedInt32Array idx;
+			if (pass == 2) {
+				const float w0 = MAX(p_z0, p_web0), w1 = MIN(p_z1, p_web1);
+				if (p_next >= 0 && w1 > w0) {
+					_emit_web(p_ic, icicles[p_next], w0, w1, p_taper && w1 >= p_web1, p_origin, v, n, t, uv, idx);
+				}
+				if (!idx.is_empty()) {
+					out.push_back(surface(v, n, t, uv, idx, 0));
+				}
+				continue;
+			}
+			float z1 = p_z1;
+			if (is_core) {
+				z1 = MIN(p_z1, core_reach);
+				if (!core || z1 - p_z0 < 0.002f) {
+					continue;
+				}
+			}
 			const int rings = CLAMP(int(Math::ceil((z1 - p_z0) / 0.01f)), 2, 40);
 			bool closed_tip = false;
 			for (int r = 0; r <= rings; r++) {
 				const float z = p_z0 + (z1 - p_z0) * r / rings;
-				const float u = MAX(length - z, 0.0f) / MAX(length, 1e-4f);
+				const float lp = length + p_ic.broken;
+				const float u = MAX(lp - z, 0.0f) / MAX(lp, 1e-4f);
 				float rad;
 				float slope = 0.0f;
 				if (is_core) {
 					rad = MIN(MAX(p_ic.radius * PROFILE_ROOT * CORE_RADIUS * Math::pow(u, p_ic.power), TIP_RADIUS * CORE_RADIUS) * own_shape(p_ic.position, z, length), CORE_MAX_RADIUS);
-				} else if (z >= length - 1e-5f) {
+				} else if (z >= length - 1e-5f && p_ic.broken <= 0.0f) {
 					rad = 0.0f; // the tip
 					closed_tip = true;
 				} else {
-					rad = _radius_at(p_ic, z);
-					slope = MIN(p_ic.radius * PROFILE_ROOT * p_ic.power * Math::pow(MAX(u, 1e-3f), p_ic.power - 1.0f) / MAX(length, 1e-4f), 3.0f);
+					rad = _radius_at(p_ic, MIN(z, length - 1e-5f));
+					slope = MIN(p_ic.radius * PROFILE_ROOT * p_ic.power * Math::pow(MAX(u, 1e-3f), p_ic.power - 1.0f) / MAX(lp, 1e-4f), 3.0f);
 				}
 				const Vector3 centre = axis(z);
 				const float grown = ripple_grown * CLAMP((length - z) / RIPPLE_TIP_FADE, 0.0f, 1.0f);
@@ -858,22 +1063,119 @@ Ref<Resource> SnowIcicles3D::_debris_asset(const Icicle &p_ic, float p_z, const 
 		}
 		return out;
 	};
-	const Array root = piece(p_z, length);
+	// Each member's cuts, and its web to the next member.
+	struct Member {
+		LocalVector<float> cuts;
+		int first = 0; // its first piece's index
+		int next = -1; // the next member when fused below the break
+		float web0 = 0.0f, web1 = 0.0f;
+	};
+	LocalVector<Member> members;
+	members.resize(p_members.size());
+	for (uint32_t i = 0; i < p_members.size(); i++) {
+		const Icicle &ic = icicles[p_members[i]];
+		Member &m = members[i];
+		m.cuts.push_back(p_z);
+		while (m.cuts[m.cuts.size() - 1] < ic.length) {
+			const float next = m.cuts[m.cuts.size() - 1] + Math::lerp(PIECE_MIN, PIECE_MAX, rnd());
+			m.cuts.push_back(int(m.cuts.size()) >= MAX_PIECES || next > ic.length - 0.5f * PIECE_MIN ? ic.length : next);
+		}
+		if (p_members.size() == 1 && m.cuts.size() < 3) {
+			m.cuts.insert(1, 0.5f * (p_z + ic.length)); // a short bit alone: two halves (Blast needs two pieces)
+		}
+		float from, to;
+		if (i + 1 < p_members.size() && p_members[i + 1] == p_members[i] + 1 && _joined(p_members[i], &from, &to)) {
+			m.next = p_members[i + 1];
+			m.web0 = MAX(from, p_z);
+			m.web1 = to;
+		}
+	}
 	Array pieces;
 	Array bonds;
-	const float r_first = MAX(_radius_at(p_ic, p_z), TIP_RADIUS);
-	for (uint32_t k = 0; k + 1 < cuts.size(); k++) {
-		pieces.push_back(piece(cuts[k], cuts[k + 1]));
-		if (k + 2 < cuts.size()) {
-			const float zc = cuts[k + 1];
-			const float r = MAX(_radius_at(p_ic, zc), TIP_RADIUS);
-			Dictionary bd;
-			bd["chunks"] = Vector2i(int(k), int(k) + 1);
-			bd["centroid"] = axis(zc);
-			bd["normal"] = (axis(zc + 0.01f) - axis(zc)).normalized();
-			bd["area"] = MAX(float(Math::PI) * r * r, 1e-6f);
-			bd["health"] = CLAMP((r / r_first) * (r / r_first), 0.2f, 1.0f);
-			bonds.push_back(bd);
+	Array extra;
+	PackedVector3Array shell_v, shell_n;
+	PackedFloat32Array shell_t;
+	PackedVector2Array shell_uv;
+	PackedInt32Array shell_i;
+	int count = 0;
+	for (uint32_t i = 0; i < members.size(); i++) {
+		Member &m = members[i];
+		m.first = count;
+		const int idx = p_members[i];
+		const Array whole = piece(idx, p_z, icicles[idx].length, m.next, m.web0, m.web1, true);
+		for (int k = 0; k < whole.size(); k++) {
+			Dictionary d = whole[k];
+			if (k == 0) {
+				// The unbroken sheet's closed shell: every member's shell in one surface (its collision is their hull,
+				// its volume their sum).
+				const Array a = d["arrays"];
+				const PackedVector3Array v = a[Mesh::ARRAY_VERTEX];
+				const PackedInt32Array ix = a[Mesh::ARRAY_INDEX];
+				const int base = shell_v.size();
+				shell_v.append_array(v);
+				shell_n.append_array(PackedVector3Array(a[Mesh::ARRAY_NORMAL]));
+				shell_t.append_array(PackedFloat32Array(a[Mesh::ARRAY_TANGENT]));
+				shell_uv.append_array(PackedVector2Array(a[Mesh::ARRAY_TEX_UV]));
+				for (int q = 0; q < ix.size(); q++) {
+					shell_i.push_back(ix[q] + base);
+				}
+			} else {
+				extra.push_back(d);
+			}
+		}
+		const float r_first = MAX(_radius_at(icicles[idx], p_z), TIP_RADIUS);
+		for (uint32_t k = 0; k + 1 < m.cuts.size(); k++) {
+			pieces.push_back(piece(idx, m.cuts[k], m.cuts[k + 1], m.next, m.web0, m.web1, true));
+			count++;
+			if (k + 2 < m.cuts.size()) {
+				const float zc = m.cuts[k + 1];
+				const float r = MAX(_radius_at(icicles[idx], zc), TIP_RADIUS);
+				const Vector2 o0 = _axis_offset(icicles[idx].bend, zc), o1 = _axis_offset(icicles[idx].bend, zc + 0.01f);
+				const Vector3 c0 = icicles[idx].position + Vector3(o0.x, -zc, o0.y) - p_origin;
+				const Vector3 c1 = icicles[idx].position + Vector3(o1.x, -zc - 0.01f, o1.y) - p_origin;
+				Dictionary bd;
+				bd["chunks"] = Vector2i(m.first + int(k), m.first + int(k) + 1);
+				bd["centroid"] = c0;
+				bd["normal"] = (c1 - c0).normalized();
+				bd["area"] = MAX(float(Math::PI) * r * r, 1e-6f);
+				bd["health"] = CLAMP((r / r_first) * (r / r_first), 0.2f, 1.0f);
+				bonds.push_back(bd);
+			}
+		}
+	}
+	Array root;
+	root.push_back(surface(shell_v, shell_n, shell_t, shell_uv, shell_i, 0));
+	root.append_array(extra);
+	// Across the webs: each pair of neighbours' pieces that share a length of web.
+	for (uint32_t i = 0; i + 1 < members.size(); i++) {
+		const Member &a = members[i];
+		const Member &b = members[i + 1];
+		if (a.next < 0) {
+			continue;
+		}
+		const Icicle &ia = icicles[p_members[i]];
+		const Icicle &ib = icicles[p_members[i + 1]];
+		for (uint32_t ka = 0; ka + 1 < a.cuts.size(); ka++) {
+			for (uint32_t kb = 0; kb + 1 < b.cuts.size(); kb++) {
+				const float z0 = MAX(MAX(a.cuts[ka], b.cuts[kb]), a.web0);
+				const float z1 = MIN(MIN(a.cuts[ka + 1], b.cuts[kb + 1]), a.web1);
+				if (z1 - z0 < 0.005f) {
+					continue;
+				}
+				const float zm = 0.5f * (z0 + z1);
+				const Vector2 oa = _axis_offset(ia.bend, zm), ob = _axis_offset(ib.bend, zm);
+				const Vector3 pa = ia.position + Vector3(oa.x, -zm, oa.y) - p_origin;
+				const Vector3 pb = ib.position + Vector3(ob.x, -zm, ob.y) - p_origin;
+				const float thick = 0.6f * MIN(_radius_at(ia, zm), _radius_at(ib, zm));
+				const float r_first = MAX(_radius_at(ia, p_z), TIP_RADIUS);
+				Dictionary bd;
+				bd["chunks"] = Vector2i(a.first + int(ka), b.first + int(kb));
+				bd["centroid"] = 0.5f * (pa + pb);
+				bd["normal"] = (pb - pa).normalized();
+				bd["area"] = MAX(thick * (z1 - z0), 1e-6f);
+				bd["health"] = CLAMP(thick * (z1 - z0) / (float(Math::PI) * r_first * r_first), 0.2f, 1.0f);
+				bonds.push_back(bd);
+			}
 		}
 	}
 	Array materials;
@@ -933,9 +1235,14 @@ int SnowIcicles3D::sweep(const Vector3 &p_velocity) {
 	int n = 0;
 	for (int i = 0; i < icicles.size(); i++) {
 		if (icicles[i].length >= 0.01f) {
-			_drop(i, 0.0f, p_velocity, Vector3());
-			snapped++;
-			n++;
+			int lo, hi;
+			_sheet(i, lo, hi);
+			for (int k = lo; k <= hi; k++) {
+				n += icicles[k].length >= 0.01f ? 1 : 0;
+			}
+			_drop_sheet(lo, hi, 0.0f, p_velocity, Vector3());
+			snapped += hi - lo + 1;
+			i = hi;
 		}
 	}
 	if (n > 0) {
@@ -1116,6 +1423,7 @@ void SnowIcicles3D::_build_mesh() {
 	// p_phase shifts the ripples so neighbours' bands do not line up.
 	auto add_cone = [](Surface &p_out, const Icicle &p_ic, float p_scale, float p_reach, float p_phase, bool p_ripples, float p_attach) {
 		const float length = p_ic.length * p_reach;
+		const bool blunt = p_ic.broken > 0.0f && p_reach >= 1.0f; // broken off: a flat end, not a point
 		const float root = p_ic.radius * PROFILE_ROOT * p_scale;
 		const float tip = TIP_RADIUS * p_scale;
 		const float ripple_grown = CLAMP((p_ic.length - RIPPLE_START_LENGTH) / (RIPPLE_FULL_LENGTH - RIPPLE_START_LENGTH), 0.0f, 1.0f);
@@ -1132,16 +1440,17 @@ void SnowIcicles3D::_build_mesh() {
 			const float q = float(MAX(r, 0)) / rings;
 			const float z = r < 0 ? -column_top : (ripples ? length * q : length * (1.0f - (1.0f - q) * (1.0f - q) * 0.5f - (1.0f - q) * 0.5f));
 			// Its radius by the distance from the full icicle's tip (the core stops short, as before).
-			const float u = MIN(MAX(p_ic.length - z, 0.0f) / MAX(p_ic.length, 1e-4f), 1.0f);
+			const float lp = p_ic.length + p_ic.broken; // the profile's own length (past a blunt end)
+			const float u = MIN(MAX(lp - z, 0.0f) / MAX(lp, 1e-4f), 1.0f);
 			float rad = MAX(root * Math::pow(u, p_ic.power), tip);
 			// The icicle's own irregularity (both the clear ice and its core, so the core stays inside).
 			if (r >= 0 && rad > tip) {
-				rad = MAX(rad * own_shape(p_ic.position, z, p_ic.length), tip);
+				rad = MAX(rad * own_shape(p_ic.position, z, lp), tip);
 			}
 			if (!p_ripples && p_scale < 1.0f) {
 				rad = MIN(rad, CORE_MAX_RADIUS); // the hazy core: a thin column
 			}
-			float slope = MIN(root * p_ic.power * Math::pow(MAX(u, 1e-3f), p_ic.power - 1.0f) / MAX(p_ic.length, 1e-4f), 3.0f);
+			float slope = MIN(root * p_ic.power * Math::pow(MAX(u, 1e-3f), p_ic.power - 1.0f) / MAX(lp, 1e-4f), 3.0f);
 			if ((!p_ripples && p_scale < 1.0f && rad >= CORE_MAX_RADIUS) || r < 0) {
 				slope = 0.0f; // where the cap holds, the core is a straight column: its sides face out, not down
 			}
@@ -1166,16 +1475,16 @@ void SnowIcicles3D::_build_mesh() {
 				rad += amp * Math::sin(ph);
 				slope -= RIPPLE_NORMAL_SHARE * amp * k * Math::cos(ph);
 			}
-			if (r == rings) {
+			if (r == rings && !blunt) {
 				rad = 0.0f; // the rounded tip closes to a point below the drop
 			}
-			const float y = r == rings ? z + tip : z;
+			const float y = r == rings && !blunt ? z + tip : z;
 			const Vector2 off = _axis_offset(p_ic.bend, y);
 			const Vector3 centre = p_ic.position + Vector3(off.x, -y, off.y);
 			for (int s = 0; s <= SIDES; s++) {
 				const float a = float(Math::TAU) * s / SIDES;
 				const Vector3 out(Math::cos(a), 0.0f, Math::sin(a));
-				const float flute = r < 0 || r == rings ? 1.0f : own_flute(p_ic.position, a);
+				const float flute = r < 0 || (r == rings && !blunt) ? 1.0f : own_flute(p_ic.position, a);
 				p_out.verts.push_back(centre + out * rad * flute);
 				p_out.normals.push_back((out + Vector3(0.0f, -(rad > tip || ripples ? slope : 0.0f), 0.0f)).normalized());
 				const Vector3 t(-Math::sin(a), 0.0f, Math::cos(a));
@@ -1206,6 +1515,33 @@ void SnowIcicles3D::_build_mesh() {
 				p_out.indices.push_back(a1);
 				p_out.indices.push_back(b0);
 				p_out.indices.push_back(b1);
+			}
+		}
+		if (blunt) {
+			// Broken: a flat face across the break, facing down.
+			const int last = base + (rings + extra) * (SIDES + 1);
+			const Vector2 off = _axis_offset(p_ic.bend, length);
+			const int f = p_out.verts.size();
+			p_out.verts.push_back(p_ic.position + Vector3(off.x, -length, off.y));
+			p_out.normals.push_back(Vector3(0, -1, 0));
+			p_out.tangents.push_back(1.0f);
+			p_out.tangents.push_back(0.0f);
+			p_out.tangents.push_back(0.0f);
+			p_out.tangents.push_back(1.0f);
+			p_out.uvs.push_back(Vector2(0.5f / RIPPLE_COLUMNS, 0.0f));
+			for (int k = 0; k <= SIDES; k++) {
+				p_out.verts.push_back(p_out.verts[last + k]);
+				p_out.normals.push_back(Vector3(0, -1, 0));
+				p_out.tangents.push_back(1.0f);
+				p_out.tangents.push_back(0.0f);
+				p_out.tangents.push_back(0.0f);
+				p_out.tangents.push_back(1.0f);
+				p_out.uvs.push_back(Vector2(0.5f / RIPPLE_COLUMNS, 0.0f));
+			}
+			for (int k = 0; k < SIDES; k++) {
+				p_out.indices.push_back(f);
+				p_out.indices.push_back(f + 1 + k + 1);
+				p_out.indices.push_back(f + 1 + k);
 			}
 		}
 		// The root's cap, inside the eave (closes the ice for refraction).
@@ -1269,78 +1605,9 @@ void SnowIcicles3D::_build_mesh() {
 	// as air into ice, so ice drawn inside ice bends light twice and shows white), thinning to nothing where the
 	// gap opens past the bridge. Where the walls themselves touch, they are the join.
 	auto add_curtain = [](Surface &p_out, const Icicle &p_a, const Icicle &p_b) {
-		auto radius_at = [](const Icicle &p_ic, float p_z) {
-			if (p_z >= p_ic.length) {
-				return 0.0f;
-			}
-			return MAX(p_ic.radius * PROFILE_ROOT * Math::pow((p_ic.length - p_z) / p_ic.length, p_ic.power), TIP_RADIUS);
-		};
-		auto axis_at = [](const Icicle &p_ic, float p_z) {
-			const Vector2 off = _axis_offset(p_ic.bend, p_z);
-			return p_ic.position + Vector3(off.x, -p_z, off.y);
-		};
-		const float reach = MIN(p_a.length, p_b.length);
-		float z_from = -1.0f, z_to = -1.0f;
-		for (float z = 0.0f; z < reach; z += 0.005f) {
-			const Vector3 a = axis_at(p_a, z), b = axis_at(p_b, z);
-			const float ra = radius_at(p_a, z), rb = radius_at(p_b, z);
-			const float free = Vector2(a.x - b.x, a.z - b.z).length() - ra - rb;
-			if (free >= MIN(ra, rb)) {
-				break;
-			}
-			if (free > 0.0f && z_from < 0.0f) {
-				z_from = z;
-			}
-			if (z_from >= 0.0f) {
-				z_to = z;
-			}
-		}
-		if (z_from < 0.0f || z_to - z_from < 0.02f) {
-			return;
-		}
-		const int steps = CLAMP(int(Math::ceil((z_to - z_from) / 0.01f)), 2, 120);
-		LocalVector<Vector3> fa, fb, ba, bb; // front and back faces' edges at a and b
-		Vector3 nrm;
-		for (int k = 0; k <= steps; k++) {
-			const float z = z_from + (z_to - z_from) * k / steps;
-			const Vector3 a = axis_at(p_a, z), b = axis_at(p_b, z);
-			const float ra = radius_at(p_a, z), rb = radius_at(p_b, z);
-			Vector3 across = Vector3(b.x - a.x, 0.0f, b.z - a.z);
-			across = across.length_squared() > 1e-8f ? across.normalized() : Vector3(1, 0, 0);
-			nrm = Vector3(-across.z, 0.0f, across.x);
-			// The web's ends on each wall, set in by the curve of the wall at its half thickness so its corners stay
-			// outside the round ice.
-			const float half = k == steps ? 0.0f : 0.3f * MIN(ra, rb);
-			const float ea = Math::sqrt(MAX(ra * ra - half * half, 0.0f));
-			const float eb = Math::sqrt(MAX(rb * rb - half * half, 0.0f));
-			fa.push_back(a + across * ea + nrm * half);
-			fb.push_back(b - across * eb + nrm * half);
-			ba.push_back(a + across * ea - nrm * half);
-			bb.push_back(b - across * eb - nrm * half);
-		}
-		auto quad = [&](const Vector3 &p0, const Vector3 &p1, const Vector3 &p2, const Vector3 &p3, const Vector3 &p_n) {
-			// Wound to face p_n (clockwise front, as Godot's).
-			const bool flip = Plane(p0, p1, p2).normal.dot(p_n) < 0.0f;
-			const Vector3 v[4] = { p0, p1, p2, p3 };
-			const int front[6] = { 0, 1, 2, 0, 2, 3 };
-			const int back[6] = { 0, 2, 1, 0, 3, 2 };
-			const int base = p_out.verts.size();
-			for (int c = 0; c < 4; c++) {
-				p_out.verts.push_back(v[c]);
-				p_out.normals.push_back(p_n);
-				p_out.tangents.push_back(0.0f);
-				p_out.tangents.push_back(-1.0f);
-				p_out.tangents.push_back(0.0f);
-				p_out.tangents.push_back(1.0f);
-				p_out.uvs.push_back(Vector2(0.5f / RIPPLE_COLUMNS, 0.0f));
-			}
-			for (int t : (flip ? back : front)) {
-				p_out.indices.push_back(base + t);
-			}
-		};
-		for (int k = 0; k < steps; k++) {
-			quad(fa[k], fb[k], fb[k + 1], fa[k + 1], nrm);
-			quad(ba[k], bb[k], bb[k + 1], ba[k + 1], -nrm);
+		float z_from, z_to;
+		if (_curtain_span(p_a, p_b, z_from, z_to)) {
+			_emit_web(p_a, p_b, z_from, z_to, true, Vector3(), p_out.verts, p_out.normals, p_out.tangents, p_out.uvs, p_out.indices);
 		}
 	};
 	Surface ice;
@@ -1599,6 +1866,8 @@ void SnowIcicles3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_thaw_fall_count"), &SnowIcicles3D::get_thaw_fall_count);
 	ClassDB::bind_method(D_METHOD("get_debris_count"), &SnowIcicles3D::get_debris_count);
 	ClassDB::bind_method(D_METHOD("get_icicle_root_radius", "index"), &SnowIcicles3D::get_icicle_root_radius);
+	ClassDB::bind_method(D_METHOD("get_icicle_sheet", "index"), &SnowIcicles3D::get_icicle_sheet);
+	ClassDB::bind_method(D_METHOD("get_icicle_end_radius", "index"), &SnowIcicles3D::get_icicle_end_radius);
 	ClassDB::bind_method(D_METHOD("grow", "hours", "celsius", "wind", "supply", "humidity"), &SnowIcicles3D::grow, DEFVAL(0.8f));
 	ClassDB::bind_method(D_METHOD("advance", "hours"), &SnowIcicles3D::advance);
 	ClassDB::bind_method(D_METHOD("clear"), &SnowIcicles3D::clear);
