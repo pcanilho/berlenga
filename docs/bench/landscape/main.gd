@@ -41,6 +41,8 @@ extends Node3D
 #   --far-shadows=0       no far sun shadows from the ground's horizon toward the sun (raster A/B)
 #   --sky-occlusion=0     ground ambient light without the hills' sky occlusion; --sky-light=0 an even sky for it
 #   --water-param=name:value[;...]   set water shader uniforms on the sea and lakes (floats, true/false, colours as r,g,b,a)
+#   --water-ab=set1|set2   with --out, more frames from the same run, each set of water uniforms (name:value;...) in
+#                         turn, --water-ab-frames (24) each, saved as <out>_ab<N>.png (A/B hunts from one build)
 #   --caustics                       caustics_enabled on the sea and lakes (raster caustics on clear water)
 #   --prints=0            no GroundSurface3D (footprints) node
 #   --layout=desert       the range's peaks behind a wide low plain to the sea, with a sand sea over the plain
@@ -1329,6 +1331,31 @@ func _ready() -> void:
 			await RenderingServer.frame_post_draw
 			get_viewport().get_texture().get_image().save_png(args["pt-pair"])
 			_log("saved %s (path traced pair, paused)" % args["pt-pair"])
+		if args.has("water-ab"):
+			# --water-ab=set1|set2|...: after the frame, more frames of the same run, each with one set of water shader
+			# uniforms (name:value[;name:value], on the sea and the lakes, the earlier set's values put back first),
+			# --water-ab-frames (24) frames each, saved as <out>_ab<N>.png: an A/B hunt from one scene build.
+			var mats: Array = []
+			for w in water_nodes:
+				if w.has_method("get_water_material") and w.get_water_material() != null:
+					mats.append(w.get_water_material())
+			var sets := String(args["water-ab"]).split("|")
+			for si in sets.size():
+				var saved := {}
+				for kv in sets[si].split(";", false):
+					var pv := kv.split(":")
+					var val: Variant = (pv[1] == "true") if pv[1] in ["true", "false"] else float(pv[1])
+					for m in mats:
+						saved[[m, pv[0]]] = m.get_shader_parameter(pv[0])
+						m.set_shader_parameter(pv[0], val)
+				for i in int(args.get("water-ab-frames", "24")):
+					await get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				var ab_path := out.get_basename() + "_ab%d.png" % si
+				get_viewport().get_texture().get_image().save_png(ab_path)
+				_log("saved %s (water %s)" % [ab_path, sets[si]])
+				for k in saved:
+					k[0].set_shader_parameter(k[1], saved[k])
 		if args.has("rock-pair") and rocks != null:
 			# --rock-pair=PATH --rock-pair-prop=name:value[;...]: the same moment with RockField3D properties changed
 			# (a docs on/off pair from one run): the scene paused, the rocks rebuilt, --rock-pair-frames (90) undrawn frames, then --rock-pair-draw (24) drawn.
