@@ -137,6 +137,13 @@ private:
 	float margin_scale = 1.0f;
 	float margin_lean = 0.0f;
 	bool patch_invert = false; // Grow between the patches instead (same scale, cover and seed: the exact complement).
+	// Drifts (multilevel clustering, Lane and Prusinkiewicz 2002): a coarser layer of patches drift_scale metres across
+	// over drift_cover of the ground. Inside a drift the species is at full density and its patch_scale clumps close up
+	// into a sheet; between drifts it keeps drift_floor of its density in fewer, smaller clumps. So a field turns one
+	// colour in places (a buttercup or ox-eye drift) rather than an even sprinkle of every flower. 0: off.
+	float drift_scale = 0.0f;
+	float drift_cover = 0.35f;
+	float drift_floor = 0.15f;
 	float patch_ring = 0.0f; // > 0: grow only along the patches' edges, in a band this wide (m): fairy rings.
 	// Coupes (coppice with standards): with coupe_rotation > 0 the patches are straight-edged
 	// compartments about patch_scale across (a Voronoi cell each), each cut in its own year of a
@@ -188,6 +195,25 @@ public:
 	void set_mask_invert(bool p_invert) { mask_invert = p_invert; }
 	bool is_mask_invert() const { return mask_invert; }
 	void set_patch_invert(bool p_invert) { patch_invert = p_invert; }
+	void set_drift_scale(float p_scale) { drift_scale = MAX(p_scale, 0.0f); }
+	float get_drift_scale() const { return drift_scale; }
+	void set_drift_cover(float p_cover) { drift_cover = CLAMP(p_cover, 0.0f, 1.0f); }
+	float get_drift_cover() const { return drift_cover; }
+	void set_drift_floor(float p_floor) { drift_floor = CLAMP(p_floor, 0.0f, 1.0f); }
+	float get_drift_floor() const { return drift_floor; }
+	float get_drift_weight(const Vector3 &p_pos) const;
+	// How much closer the plants stand where they grow, so the drifts hold the field's plants rather than thin them:
+	// the inverse of the drifts' mean weight (the field keeps its count; at most 3).
+	// (Inside a drift the clumps take MIN(0.5 + patch_cover, 0.95) of the ground, between them half of patch_cover.)
+	float get_drift_gain() const {
+		if (drift_scale <= 0.0f) {
+			return 1.0f;
+		}
+		const float in = patch_scale > 0.0f ? MIN(0.5f + patch_cover, 0.95f) / MAX(patch_cover, 0.05f) : 1.0f;
+		const float out = patch_scale > 0.0f ? 0.5f : 1.0f;
+		return CLAMP(1.0f / MAX(drift_cover * in + (1.0f - drift_cover) * drift_floor * out, 1e-3f), 1.0f, 3.0f);
+	}
+	bool has_patches() const { return patch_scale > 0.0f || drift_scale > 0.0f; }
 	bool is_patch_invert() const { return patch_invert; }
 	void set_patch_ring(float p_width) { patch_ring = CLAMP(p_width, 0.0f, 5.0f); emit_changed(); }
 	float get_patch_ring() const { return patch_ring; }

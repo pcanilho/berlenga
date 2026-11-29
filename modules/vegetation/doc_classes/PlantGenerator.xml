@@ -48,6 +48,13 @@
 				The share of a wind-pollinated preset's plants shedding pollen on the day of [param season]: its flowering share ([method get_bloom_shares]) where its look has a flowering window, else its anthesis months by day of year (grasses late May to July, nettle and docks June to September). [code]0[/code] for insect-pollinated presets.
 			</description>
 		</method>
+		<method name="get_flower_drift" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="preset" type="int" />
+			<description>
+				The drift size in metres ([member PlantSpecies.drift_scale]) a showy meadow flower forms, 0 for other presets: clover 25; daisy, dandelion, yarrow and red campion 35; buttercup, sorrel and meadow cranesbill 45; ox-eye daisy, knapweed, scabious and wild carrot 60; corn poppy and cornflower 80. Clonal spread and seed falling near the parent build clumps of a few metres; the field's soil and history sets which flower dominates over tens of metres.
+			</description>
+		</method>
 		<method name="get_presence" qualifiers="static">
 			<return type="float" />
 			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
@@ -842,7 +849,13 @@
 		<constant name="PRESET_THATCHING_GRASS" value="124" enum="Preset">
 			Thatching grass (Hyparrhenia hirta): a tuft of narrow grey-green leaves 20 to 45 cm under culms 40 to 95 cm, branched above, each branch with a reddish spathe and a pair of short racemes of white-hairy spikelets with dark bent awns; spring to autumn, curing straw. Dry Mediterranean slopes.
 		</constant>
-		<constant name="PRESET_MAX" value="125" enum="Preset">
+		<constant name="PRESET_BLUEBELL" value="125" enum="Preset">
+			Bluebell (Hyacinthoides non-scripta): a tuft of glossy strap leaves 20 to 45 cm arching over, and a scape 20 to 50 cm nodding at the top to one side with 4 to 16 narrow violet-blue bells 14 to 20 mm, their tips curled back; flowers April and May, leaves gone by July. The spring carpets of oak and beech woods ([method make_floor]).
+		</constant>
+		<constant name="PRESET_WILD_GARLIC" value="126" enum="Preset">
+			Ramsons, wild garlic (Allium ursinum): two or three broad elliptic leaves 10 to 25 cm on twisted stalks, and a stem 10 to 45 cm under a loose umbel of 6 to 20 white six-tepalled stars; flowers April to June, leaves gone by early July. Carpets of damp, rich woods and stream sides ([method make_floor]).
+		</constant>
+		<constant name="PRESET_MAX" value="127" enum="Preset">
 			Number of presets.
 		</constant>
 		<constant name="GRAZE_CATTLE" value="0" enum="GrazeSet">

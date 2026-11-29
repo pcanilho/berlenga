@@ -24,6 +24,7 @@ extends Node3D
 #   --sun-energy=E   the sun's energy (1; a scene's may be brighter)
 #   --shadow-max=M   the sun's shadow distance (default 100; a landscape's is thousands of metres)
 #   env GRASS_DIAG=noshadow|nosun|nograss|notrample|novf|vf1|nounder|bounce0|ssaa: lighting diagnostics (grass.md, "Light inside the sward")
+#   --flower-drifts=0  meadow flowers without their drifts (VegetationField3D.flower_drifts): the before frame
 #   --cpu-fill       build grass tiles on the CPU instead of the GPU fill (grass.md, stage 3a)
 #   --litter-wind=x,z  downwind lean of the leaf drift (VegetationField3D.litter_wind), e.g. 0.6,0
 #   --day=D          the season of day D from a WeatherMap3D: the sward's greenness, flowering,
@@ -599,6 +600,8 @@ func _ready() -> void:
 		turf.data_map = turf.get_path_to(dm)
 		turf.visible = not no_turf
 		cover = VegetationField3D.new()
+		if "flower_drifts" in cover and OS.get_cmdline_user_args().has("--flower-drifts=0"):
+			cover.flower_drifts = false # --flower-drifts=0: every flower in single-scale patches only (the before frame)
 		cover.far_volume = false # Not under test here.
 		cover.name = "Cover"
 		cover.populate_on_ready = false
