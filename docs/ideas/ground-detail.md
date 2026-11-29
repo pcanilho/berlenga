@@ -1047,3 +1047,37 @@ Split by owner (contracts first, no private copies):
 
 Bench: rocks `--world --snow=DEPTH_CM [--sun-days=N]` (a SnowCover3D with the pack laid evenly, SnowSurface3D round
 the camera), `--no-snow-stones` for the before; raster and PT at 100% crop.
+
+## Stony cold slopes and solifluction lobes (research, 29 Nov; Paulo: "Yes, plus solifluction lobes")
+
+The fault: a cold, wet slope of 17 degrees in the landscape (MAAT well below zero, 729 mm a year) drew bare fines and
+nothing else. Sorting is gated to slopes under 10 to 15 degrees, as it should be: sorted circles and nets need
+near-level ground and stripes are a gentle-slope form (2 to 7 degrees typically, a few to 15), past that solifluction and
+frost creep move the whole active layer and no sorted pattern survives (Washburn 1979; Ballantyne 2018, Periglacial
+Geomorphology). But the ground there is not stoneless: everything else on a periglacial slope is stony.
+
+**Frost-shattered regolith.** Freeze-thaw and ice segregation in the bedrock and in the clasts it sheds make angular,
+blocky stones, fastest in the frost-cracking window of about -3 to -8 C in the rock (Hales and Roering 2007; Matsuoka
+and Murton 2008). Periglacial slopes are mantled by that debris mixed into the fines: a frost-weathered diamicton
+("head"), its surface a scatter of angular clasts set in the fines, densest where the regolith is thin over bedrock and
+under sparse tundra cover, hidden under a closed sward or forest floor. Moved by solifluction, the clasts take a
+fabric: long axes along the fall line, dipping a little downslope (Benedict 1970; Nelson 1985).
+
+- Built in RockField3D's ground detail as `frost_rubble` (on): where the climate is cold at the point's height
+  (mean annual air under 2 to -1 C with the lapse rate), on soil (not bare rock, talus, water, sand, sea) up to 30 to
+  38 degrees, and not where the frost sorting already gathers the stones (its gate takes them). The share each class
+  covers: 0.22 / 0.14 / 0.08 (pebbles, gravel, fines), times the ground's bareness from the cold summer
+  (WorldContracts::bare_share_for_july: a closed sward shows a fifth of them), a little more on thin regolith. Fresh
+  joint blocks (the rockfall family: angular), set a fifth to two fifths into the fines; on slopes two in three lie
+  with the long axis along the fall line, dipping 5 to 20 degrees downslope; now and then a cobble of 15 to 50 cm.
+  The far cover maps take the same share, so the hand-over to the 4 km rock cover stays seamless.
+
+**Solifluction lobes (second step).** Tongue-shaped lobes of the active layer creeping downslope at millimetres to
+centimetres a year, on slopes of about 5 to 20 degrees under frost (Matsuoka 2001, Earth-Science Reviews 55, a global
+review): a gentle tread and a steep front riser, 0.2 to 1.5 m high in most mountain examples, lobes a few to some tens
+of metres across, in trains and terraces down the slope. Where plants are sparse the riser is stone-banked: the
+coarse clasts ride to the front and pile into a stony bank, openwork on its face, the tread finer behind (Benedict 1970;
+Ballantyne 2018); under a closed sward they are turf-banked. Plan: a lobe pattern over cold 5 to 20 degree soil
+(elongated cells along the fall line), its riser relief published through the landscape's relief contract
+(WorldGround.relief_at, so the terrain, stones, plants and snow all read the same ground) and the stone-banked fronts
+as dense clast banks of the coarse classes on the riser, the treads keeping the rubble above.

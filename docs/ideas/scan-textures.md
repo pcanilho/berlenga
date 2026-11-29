@@ -53,6 +53,7 @@ if they should be augmented with shaders and or textures or more."
 | Soil, humid sward (terrain + vegetation) | forest_ground_06 under GrassField3D blades | keep (blades are geometry) | |
 | Cured straw cover, dry climates (terrain) | forest_ground_06 tinted 2.5Y 5/4 (Paulo: flat paint) | scan: grass thatch, luminance only | ambientCG Grass001 1.5 m |
 | Bare soil patches (terrain) | forest_ground_06 tinted | scan: dry crusted soil | dry_ground_01 4 m |
+| Bare ground in cold climates (terrain: fell-field, periglacial) | the dry crust scan (wrong cause) | scan: frost-shattered regolith, angular gravel in fines | rocks_ground_09 3 m |
 | Bare alluvium, dry beds (terrain) | gravelly_sand tinted | scan: cracked silt crust | mud_cracked_dry_riverbed_002 2 m |
 | Mud: ruts, digs, prints, wallows (mud) | soil scan darkened by its water model | scan on the turned soil; mud's own wetness stays | brown_mud_02 1.3 m |
 | River banks (terrain bank relief, mud) | soil layer on the 42-52 deg bank faces | scan: wet bank soil with roots/leaves at the waterline band | brown_mud_leaves_01 1.3 m, mud_forest 2.35 m |

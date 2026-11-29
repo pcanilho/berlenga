@@ -1125,6 +1125,12 @@ public:
 	// climate's factor there) and the cold share (bare_share_for_july) together, 1 - (1 - dry)(1 - cold); -1 with no
 	// weather climate.
 	static float climate_bare_share_at(const Vector3 &p_position);
+	// Of that bare ground, the share whose cause is the cold (0..1): cold / (dry + cold), 0 with no weather climate. Bare
+	// ground looks different by its cause: a dry one is a crust of fines that dries and cracks (desert pavement and
+	// crusts, Belnap 2003), a cold one is frost-shattered regolith, angular gravel in silty fines churned by frost
+	// (fell-field and periglacial regolith, Ballantyne 2018; French 2017), without crust or cracks. The terrain draws each
+	// with its own scan (GLSL wc_climate_bare_cold).
+	static float climate_bare_cold_fraction_at(const Vector3 &p_position);
 	// The share of the plant cover on soil that is cured (dry, straw-coloured) through the dry season (0..1): annual and
 	// perennial grasses of semi-arid and Mediterranean climates senesce in the summer drought and stand as straw until
 	// the rains (grassland curing; summer-dry grasslands under about 500 mm a year cure fully, humid ones over about 1000
