@@ -23,6 +23,11 @@ extends Node3D
 #                     m/s (200), per-frame level update times
 #   --view            a still: --cam=x,y,z --look=x,y,z (default: from the basin floor looking north at the face),
 #                     --out=path.png, --pt [--spp=N], --res=WxH, --sun=elev,azimuth
+#                     --occlusion=1 culls with the occlusion buffer (the ground as occluder unless --terrain-occluder=0),
+#                     --props=N boxes scattered over the world for it to cull; the log gives objects and primitives drawn
+#   --sky-check       sky occlusion on a large world: the whole world at 8 m (as small worlds bake it) against the
+#                     32 m whole-world grid plus the 8 m window round --focus=x,z (0,-17000 by default): times, memory
+#                     and the view factor's difference inside the window
 #   --snow            a winter's snow baked over the whole world (SnowCover3D.bake_climate), --climate-res=N (256)
 
 # A karst spring on a face (--face-spring): no stream sinks, only the spring's own base flow, as a cave spring fed from
@@ -79,6 +84,8 @@ func _ready() -> void:
 	_generate()
 	if args.has("face-spring"):
 		_face_spring()
+	if args.has("sky-check"):
+		_sky_check()
 	_report()
 	if args.has("map"):
 		_map(args["map"])
@@ -450,16 +457,46 @@ func _view() -> void:
 			ProjectSettings.set_setting("rendering/pathtracing/samples_per_pixel", int(args["spp"]))
 	env.environment = e
 	add_child(env)
+	# Occlusion: the ground as occluder (Landscape3D.terrain_occluder) culls what ridges hide; props give it objects to cull.
+	get_viewport().use_occlusion_culling = args.get("occlusion", "0") != "0"
+	landscape.terrain_occluder = args.get("terrain-occluder", "1") != "0"
+	_props(int(args.get("props", "0")))
 	var w := 0
 	while args.has("pt") and RenderingServer.has_method("is_pathtracing_ready") and w < 400 and not RenderingServer.call("is_pathtracing_ready"):
 		await get_tree().process_frame
 		w += 1
+	# On a large world the fine sky window round the camera, built before the shot.
+	var vcam := get_viewport().get_camera_3d()
+	if vcam and gen.is_sky_window_used():
+		gen.update_sky_focus(vcam.global_position, true)
 	for i in int(args.get("frames", "64")):
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw
 	var out: String = args.get("out", "ring.png")
 	get_viewport().get_texture().get_image().save_png(out)
-	_log("saved %s" % out)
+	var vp := get_viewport().get_viewport_rid()
+	_log("saved %s: occlusion %s, occluder %d triangles, objects %d, primitives %d, draw calls %d" % [out, get_viewport().use_occlusion_culling, landscape.get_occluder_triangles(), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)])
+
+
+# Boxes on the ground on a seeded scatter over the bowl and band, one instance each (occlusion culls per instance).
+func _props(n: int) -> void:
+	if n <= 0:
+		return
+	var size := float(args.get("size", "56000")) * 0.48
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(12, 24, 12)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.55, 0.42, 0.3)
+	mesh.material = mat
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for i in n:
+		var p := Vector3(rng.randf_range(-size, size), 0.0, rng.randf_range(-size, size))
+		p.y = gen.get_height(p) + 12.0
+		var m := MeshInstance3D.new()
+		m.mesh = mesh
+		m.position = p
+		add_child(m)
 
 
 func _hash_bytes(b: PackedByteArray) -> String:
@@ -467,3 +504,48 @@ func _hash_bytes(b: PackedByteArray) -> String:
 	ctx.start(HashingContext.HASH_MD5)
 	ctx.update(b)
 	return ctx.finish().hex_encode()
+
+
+# The fine sky window against the whole world at the fine spacing, at points inside the window (past its fade).
+func _sky_check() -> void:
+	var f: PackedStringArray = args.get("focus", "0,-17000").split(",")
+	var focus := Vector3(float(f[0]), 0, float(f[1]))
+	gen.sky_occlusion = true
+	gen.sky_far_cell = 32.0
+	var t := Time.get_ticks_msec()
+	gen.generate()
+	_log("sky check: whole world at %.0f m plus the window: generate %d ms, sky %.0f ms, window %s, %s" % [gen.get_sky_grid_cell(), Time.get_ticks_msec() - t, gen.get_last_sky_msec(), gen.is_sky_window_used(), _mem()])
+	t = Time.get_ticks_msec()
+	gen.update_sky_focus(focus, true)
+	var win: Rect2 = gen.get_sky_window_rect()
+	_log("sky check: window %s built in %d ms, %s" % [win, Time.get_ticks_msec() - t, _mem()])
+	t = Time.get_ticks_msec()
+	gen.update_sky_focus(focus + Vector3(128.0 * gen.sky_cell, 0, 0), true)
+	_log("sky check: moving one tile east: %d ms" % (Time.get_ticks_msec() - t))
+	gen.update_sky_focus(focus, true)
+	t = Time.get_ticks_msec()
+	gen.update_sky_focus(focus + Vector3(128.0 * gen.sky_cell, 0, 0), true)
+	gen.update_sky_focus(focus, true)
+	_log("sky check: one tile east and back again (tiles from the world cache): %d ms" % (Time.get_ticks_msec() - t))
+	var pts: Array[Vector3] = []
+	var near: PackedFloat32Array = []
+	for j in 40:
+		for i in 40:
+			var p := Vector3(win.position.x + 600.0 + (win.size.x - 1200.0) * (i + 0.37) / 40.0, 0, win.position.y + 600.0 + (win.size.y - 1200.0) * (j + 0.61) / 40.0)
+			pts.append(p)
+			near.append(gen.get_sky_visibility(p))
+	gen.sky_far_cell = gen.sky_cell # no window: the whole world at sky_cell, as before
+	t = Time.get_ticks_msec()
+	gen.generate()
+	_log("sky check: whole world at %.0f m: generate %d ms, sky %.0f ms, window %s, %s" % [gen.get_sky_grid_cell(), Time.get_ticks_msec() - t, gen.get_last_sky_msec(), gen.is_sky_window_used(), _mem()])
+	var diffs: Array[float] = []
+	var sum := 0.0
+	var vsum := 0.0
+	for k in pts.size():
+		var v: float = gen.get_sky_visibility(pts[k])
+		var d := absf(near[k] - v)
+		diffs.append(d)
+		sum += d
+		vsum += v
+	diffs.sort()
+	_log("sky check: view factor in the window against the whole fine grid: mean %.4f, p99 %.4f, max %.4f over %d points (mean view factor %.3f)" % [sum / diffs.size(), diffs[int(diffs.size() * 0.99)], diffs[-1], diffs.size(), vsum / pts.size()])

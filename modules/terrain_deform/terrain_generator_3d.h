@@ -32,6 +32,8 @@
 #pragma once
 
 #include "terrain_dmath.h"
+#include "terrain_sky.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
 
 #include "core/templates/hash_set.h"
@@ -449,6 +451,45 @@ private:
 	Ref<Texture2DArray> sky_texture; // three layers of RGBA half: harmonics 0-3, 4-7, 8
 	double last_sky_msec = 0.0;
 	double last_sky_light_msec = 0.0;
+	// Large worlds (docs/ideas/steep-ranges.md, "Sky occlusion near the camera"): when the whole world at sky_cell
+	// would be over SKY_FULL_NODES nodes, the whole-world grid is baked at sky_far_cell instead and a window of
+	// sky_cell nodes, SKY_WINDOW tiles of SKY_TILE nodes a side, follows the camera (a clipmap: Tanner et al. 1998).
+	// Tiles sit in a texture array by their index modulo the window (toroidal), so a move redoes only the new ones.
+	static constexpr int64_t SKY_FULL_NODES = 16 * 1024 * 1024;
+	static constexpr int SKY_TILE = 128;
+	static constexpr int SKY_WINDOW = 8;
+	static constexpr int SKY_APRON = 128; // nodes of fine heights round a tile; farther the whole-world grid's
+	real_t sky_far_cell = 32.0;
+	real_t sky_grid_cell = 8.0; // the whole-world grid's cell as baked
+	struct SkyNearSlot {
+		Vector2i tile = Vector2i(INT_MIN, INT_MIN); // the tile held, by index from result_rect.position
+		LocalVector<uint8_t> horizon;
+		LocalVector<float> vis;
+	};
+	bool sky_near = false; // the window is in use (a large world)
+	SkyNearSlot sky_slots[SKY_WINDOW * SKY_WINDOW];
+	Vector2i sky_near_lo = Vector2i(INT_MIN, INT_MIN); // the first tile of the window drawn now
+	Vector2i sky_near_want = Vector2i(INT_MIN, INT_MIN); // the first tile of the window asked for
+	struct SkyNearJob {
+		const TerrainGenerator3D *gen = nullptr;
+		LocalVector<Vector2i> tiles;
+		LocalVector<SkyNearSlot> out;
+		String cache_base;
+		Vector2i lo; // the window these tiles complete
+	};
+	SkyNearJob *sky_near_job = nullptr;
+	WorkerThreadPool::GroupID sky_near_group = -1;
+	String sky_near_cache_base;
+	Ref<Texture2DArray> sky_near_texture;
+	Vector<uint8_t> sky_near_layers[3]; // the texture's layers as uploaded (RGBA half)
+	TerrainSky::SkyBins sky_bins; // the sky light as last applied (new tiles are shaded with it)
+	bool sky_bins_set = false;
+	static void _sky_near_tile(void *p_job, uint32_t p_index);
+	void _sky_near_launch();
+	void _sky_near_finish(bool p_wait);
+	void _sky_near_shade(int p_slot);
+	void _sky_near_upload();
+	Rect2 _sky_near_rect() const;
 	// Far sun shadows (docs/ideas/terrain-material.md, "Far sun shadows"): the ground's horizon toward the sun on a
 	// grid turned to the sun's azimuth, redone when the azimuth moves.
 	bool sun_shadows = true;
@@ -668,6 +709,7 @@ protected:
 	static void _bind_methods();
 
 public:
+	~TerrainGenerator3D();
 	// The result as stages after the generator read it, for a cache key (world_cache.h): p_add(data, bytes) is called
 	// for each piece in order. The result is a function of the stored properties (hashed by the caller) and the nodes
 	// they point at; those nodes act through the ground, water and rivers, and runtime edits (touch-ups, holes) through
@@ -1136,6 +1178,14 @@ public:
 	real_t get_sky_distance() const { return sky_distance; }
 	real_t get_sky_visibility(const Vector3 &p_global_position) const;
 	Ref<Image> get_sky_image(int p_layer = 0) const;
+	void set_sky_far_cell(real_t p_cell) { sky_far_cell = MAX(p_cell, real_t(1.0)); }
+	real_t get_sky_far_cell() const { return sky_far_cell; }
+	// The window of fine sky occlusion follows this point (world); the camera's when it is not called. p_wait:
+	// return once the window round it is built. True when the window is in use (a large world).
+	bool update_sky_focus(const Vector3 &p_focus, bool p_wait = false);
+	bool is_sky_window_used() const { return sky_near; }
+	Rect2 get_sky_window_rect() const { return _sky_near_rect(); }
+	real_t get_sky_grid_cell() const { return sky_grid_cell; }
 	double get_last_sky_msec() const { return last_sky_msec; }
 	double get_last_sky_light_msec() const { return last_sky_light_msec; }
 	bool update_sky_light(const Ref<Image> &p_panorama);

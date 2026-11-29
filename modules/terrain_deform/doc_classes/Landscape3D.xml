@@ -105,6 +105,12 @@
 				Levels in use: [member lod_levels], fewer if [member chunk_quads] is small.
 			</description>
 		</method>
+		<method name="get_occluder_triangles" qualifiers="const">
+			<return type="int" />
+			<description>
+				Triangles in the occluder built for [member terrain_occluder] (0 while there is none).
+			</description>
+		</method>
 		<method name="get_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
@@ -214,6 +220,9 @@
 		<member name="material" type="Material" setter="set_material" getter="get_material">
 			The ground's material, for example a [TerrainMaterial3D].
 		</member>
+		<member name="occluder_cell_chunks" type="int" setter="set_occluder_cell_chunks" getter="get_occluder_cell_chunks" default="2">
+			Chunks a side of each cell of the [member terrain_occluder] mesh. Smaller cells follow the ground closer (more is hidden) for more triangles in the occlusion buffer.
+		</member>
 		<member name="origin" type="Vector2" setter="set_origin" getter="get_origin" default="Vector2(0, 0)">
 			World X and Z of the first grid point. Set from the source's rectangle when [member source] is used.
 		</member>
@@ -228,6 +237,9 @@
 		</member>
 		<member name="stream_heights" type="bool" setter="set_stream_heights" getter="is_streaming_heights" default="true">
 			With a [TerrainGenerator3D] as [member source] (and [member lod_levels] above 3), read a 4 m grid first and the rest per chunk as the camera needs it, on worker threads. Off: [method rebuild] reads everything first. Reading stops (keeping what was read) when the generator starts a new [method TerrainGenerator3D.generate].
+		</member>
+		<member name="terrain_occluder" type="bool" setter="set_terrain_occluder" getter="is_terrain_occluder" default="true">
+			Adds the ground to the occlusion buffer, so ridges and hills hide what is behind them from the camera when the viewport uses occlusion culling ([member Viewport.use_occlusion_culling]). The occluder is a coarse lower envelope of the ground (cells of [member occluder_cell_chunks] chunks, each corner at the lowest ground within the relief's reach, below it by a margin), so it never covers anything the ground leaves in sight. Cells with holes stay open. Shadow passes and the path tracer are not culled by it.
 		</member>
 		<member name="terracette_relief" type="float" setter="set_terracette_relief" getter="get_terracette_relief" default="1.0">
 			Share of the grazing terracettes' steps built into the ground (0..1): on grazed slopes of about 25 to 51 degrees, level treads of about a metre and a riser through the rest, steps of about 0.6 m, laid out by [code]WorldContracts::terracette_at[/code] and shaped by [code]WorldContracts::terracette_step[/code] (the same bands as the sward's, [member GrassField3D.terracettes]). Drawn by [TerrainMaterial3D] in its vertex stage (the near patch at its own grid, the landscape filtered to its vertex spacing) and per pixel, in both renderers; placers read it through [method WorldGround.relief_at] (the GPU relief map leaves it out; GPU placers add [code]wc_terracette_step[/code] at each root). Published in the terrain_bank_relief global's y. 0 turns it off.

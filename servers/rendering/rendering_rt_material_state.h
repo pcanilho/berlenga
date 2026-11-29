@@ -77,7 +77,8 @@ struct RTBaseMaterialState {
 	uint32_t normal_map : 1; // BaseMaterial3D normal_enabled: its texture_normal stays set when it is off.
 	uint32_t wetness_moving : 1; // BaseMaterial3D wetness_moving: the slipstream and wiper from instance uniform slots 13 and 14.
 	uint32_t wetness_standing_water : 1; // BaseMaterial3D wetness_standing_water: puddles in the relief (docs/ideas/rain.md).
-	uint32_t unused : 20;
+	uint32_t ground_mud_clod : 1; // BaseMaterial3D ground_mud_clod: a clod in the mud scan and its ground's tint (GroundClods3D).
+	uint32_t unused : 19;
 
 	RTBaseMaterialState() { std::memset(this, 0, sizeof(*this)); }
 

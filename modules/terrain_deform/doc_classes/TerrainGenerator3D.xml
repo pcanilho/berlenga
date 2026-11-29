@@ -488,6 +488,12 @@
 				Sediment thickness per grid node, [constant Image.FORMAT_RF], metres.
 			</description>
 		</method>
+		<method name="get_sky_grid_cell" qualifiers="const">
+			<return type="float" />
+			<description>
+				Spacing in metres of the whole-world sky grid as baked: [member sky_cell], or [member sky_far_cell] on a large world.
+			</description>
+		</method>
 		<method name="get_sky_image" qualifiers="const">
 			<return type="Image" />
 			<param index="0" name="layer" type="int" default="0" />
@@ -500,6 +506,12 @@
 			<param index="0" name="global_position" type="Vector3" />
 			<description>
 				The sky view factor at [param global_position], 0 to 1 (1 without [member sky_occlusion]).
+			</description>
+		</method>
+		<method name="get_sky_window_rect" qualifiers="const">
+			<return type="Rect2" />
+			<description>
+				The fine sky window drawn now (world x and z), or an empty rect without one.
 			</description>
 		</method>
 		<method name="get_snow_water_at" qualifiers="const">
@@ -646,6 +658,12 @@
 				Whether the ground at [param global_position]'s x and z lies inside a hole.
 			</description>
 		</method>
+		<method name="is_sky_window_used" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the world is large enough that sky occlusion uses a whole-world grid at [member sky_far_cell] and a fine window round the camera.
+			</description>
+		</method>
 		<method name="preview">
 			<return type="int" />
 			<description>
@@ -678,6 +696,14 @@
 			<param index="0" name="to_sun" type="Vector3" />
 			<description>
 				Rebuilds the far sun shadows' horizon map for the sun in direction [param to_sun] (world, toward the light): each point's horizon toward the sun as a tangent, on the sky grid ([member sky_cell]) turned to the sun's azimuth, by a convex-hull sweep along each line (Timonen and Westerholm 2010). Skipped, returning [code]false[/code], while the azimuth stays within a quarter degree of the last built; the map does not depend on the sun's elevation. Called on its own a few times a second while [member sun_shadows] is on; needs [member sky_occlusion].
+			</description>
+		</method>
+		<method name="update_sky_focus">
+			<return type="bool" />
+			<param index="0" name="focus" type="Vector3" />
+			<param index="1" name="wait" type="bool" default="false" />
+			<description>
+				Centres the fine sky window on [param focus] (world); the active camera's position is used each frame otherwise. With [param wait], returns once the window there is built. Returns [code]false[/code] when the world is small enough for one grid ([method is_sky_window_used]).
 			</description>
 		</method>
 		<method name="update_sky_light">
@@ -960,10 +986,13 @@
 			Width (X) and depth (Z) in metres of the rectangle generated, centred on the node.
 		</member>
 		<member name="sky_cell" type="float" setter="set_sky_cell" getter="get_sky_cell" default="8.0">
-			Spacing in metres of the sky occlusion grid.
+			Spacing in metres of the sky occlusion grid. On a world too large for one grid at this spacing (over 16 M nodes) it is the spacing of the window round the camera, and the whole world is at [member sky_far_cell].
 		</member>
 		<member name="sky_distance" type="float" setter="set_sky_distance" getter="get_sky_distance" default="4000.0">
 			How far in metres each node looks for its horizon. Past the result the ground counts as level.
+		</member>
+		<member name="sky_far_cell" type="float" setter="set_sky_far_cell" getter="get_sky_far_cell" default="32.0">
+			Spacing in metres of the whole-world sky occlusion grid on a large world, under a window of [member sky_cell] nodes that follows the camera (8 tiles of 128 nodes a side, built on worker threads as it moves and kept in the world cache). Smaller worlds use [member sky_cell] everywhere.
 		</member>
 		<member name="sky_light_interval" type="float" setter="set_sky_light_interval" getter="get_sky_light_interval" default="2.0">
 			Seconds between reads of the sky for [member sky_light_source]. A read that finds the sky within 2% of the last one used changes nothing.

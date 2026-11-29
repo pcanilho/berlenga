@@ -205,6 +205,28 @@ Plan:
 Check: on a 16 km world (the whole 8 m grid still fits), the windowed result against the full bake: view factor
 and horizons within a few percent in the window, raster and path-traced frames compared at 100% crop.
 
+#### Results: sky occlusion near the camera (29 Nov, built)
+
+`TerrainGenerator3D.sky_far_cell` (32 m), `update_sky_focus()`, `is_sky_window_used()`, `get_sky_window_rect()`;
+shader globals `terrain_sky_near_map/rect/grid`. Over 16 M nodes at `sky_cell` the whole world is baked at
+`sky_far_cell` and 8 x 8 tiles of 128 nodes at `sky_cell` follow the camera (toroidal texture array, faded in
+over the window's outer 500 m), built on worker threads, kept in the world cache. Smaller worlds are unchanged.
+`get_sky_visibility` reads the window where it has it.
+
+56 km ring (`--sky-check`, cell 128, droplet tiles and sun shadows off):
+
+| | whole world at 8 m (before) | 32 m plus the 8 m window |
+| --- | --- | --- |
+| sky bake in generate | 153 s | 6.9 s |
+| memory after | 4.8 GB (peak 6.9) | 2.1 GB (peak 2.3) |
+| window round the camera | | 7.7 s first (64 tiles, in the background), 1 s a tile row as it moves, 0.14 s from the cache |
+| view factor in the window | | mean 0.0001, max 0.0009 off the whole fine bake (1,600 points) |
+
+Raster frame from the basin floor (faces 17 to 22 km off, so the far grid): no pixel more than 2 of 255 off the
+whole fine bake. The path tracer finds the hills itself and does not read these maps.
+
+Still whole-world: far sun shadows (the sun's horizon map, on the 32 m grid now on a large world) and the spray map.
+
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
 Where water leaves a wall with no stream above it, it is groundwater: a permeable bed (jointed sandstone,

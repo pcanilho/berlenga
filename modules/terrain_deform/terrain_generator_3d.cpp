@@ -6627,12 +6627,21 @@ void TerrainGenerator3D::_publish_globals() {
 	// Sky occlusion for the ground's ambient light; a zero rect switches it off.
 	if (sky_texture.is_valid()) {
 		set_global("terrain_sky_map", sky_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2DARRAY);
-		set_rect("terrain_sky_rect", Vector4(r.position.x, r.position.y, (sky_nx - 1) * sky_cell, (sky_ny - 1) * sky_cell));
+		set_rect("terrain_sky_rect", Vector4(r.position.x, r.position.y, (sky_nx - 1) * sky_grid_cell, (sky_ny - 1) * sky_grid_cell));
 		set_global("terrain_sky_full", Vector4(sky_full[0], sky_full[1], sky_full[2], sky_full[3]), RSE::GLOBAL_VAR_TYPE_VEC4);
 		set_global("terrain_sky_full2", Vector4(sky_full[4], sky_full[5], sky_full[6], sky_full[7]), RSE::GLOBAL_VAR_TYPE_VEC4);
 		set_global("terrain_sky_full3", sky_full[8], RSE::GLOBAL_VAR_TYPE_FLOAT);
 	} else {
 		set_rect("terrain_sky_rect", Vector4());
+	}
+	// The fine window round the camera on a large world; a zero rect switches it off.
+	const Rect2 near_rect = _sky_near_rect();
+	if (sky_texture.is_valid() && sky_near_texture.is_valid() && near_rect.size.x > 0.0) {
+		set_global("terrain_sky_near_map", sky_near_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2DARRAY);
+		set_rect("terrain_sky_near_rect", Vector4(near_rect.position.x, near_rect.position.y, near_rect.size.x, near_rect.size.y));
+		set_global("terrain_sky_near_grid", Vector4(r.position.x, r.position.y, sky_cell, SKY_WINDOW * SKY_TILE), RSE::GLOBAL_VAR_TYPE_VEC4);
+	} else {
+		set_rect("terrain_sky_near_rect", Vector4());
 	}
 	// Far sun shadows; a zero size switches them off.
 	if (sun_horizon_texture.is_valid() && sun_shadows) {
@@ -6866,6 +6875,24 @@ void TerrainGenerator3D::_bake_spray() {
 // The final ground on a grid sky_cell apart, its sky view factor and bent normal (TerrainSky), as an RGBA8 texture:
 // r the sky view factor, gba the bent normal * 0.5 + 0.5.
 void TerrainGenerator3D::_bake_sky() {
+	// The window's tiles read the ground and the whole-world grid: let any under way finish, then start again.
+	if (sky_near_group >= 0) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sky_near_group);
+		sky_near_group = -1;
+	}
+	memdelete_notnull(sky_near_job);
+	sky_near_job = nullptr;
+	for (SkyNearSlot &sl : sky_slots) {
+		sl = SkyNearSlot();
+	}
+	sky_near = false;
+	sky_near_lo = sky_near_want = Vector2i(INT_MIN, INT_MIN);
+	sky_near_texture.unref();
+	for (Vector<uint8_t> &l : sky_near_layers) {
+		l.clear();
+	}
+	sky_near_cache_base = String();
+	sky_grid_cell = sky_cell;
 	sky_vis.clear();
 	sky_horizon.clear();
 	sky_sh.clear();
@@ -6878,12 +6905,25 @@ void TerrainGenerator3D::_bake_sky() {
 		return;
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
-	sky_nx = MAX(2, int(Math::floor((nx - 1) * result_cell / sky_cell)) + 1);
-	sky_ny = MAX(2, int(Math::floor((ny - 1) * result_cell / sky_cell)) + 1);
+	// A large world: the whole-world grid at sky_far_cell, fine nodes only in the window round the camera.
+	const int64_t fine_n = int64_t(Math::floor((nx - 1) * result_cell / sky_cell) + 1) * int64_t(Math::floor((ny - 1) * result_cell / sky_cell) + 1);
+	sky_near = fine_n > SKY_FULL_NODES && sky_far_cell > sky_cell;
+	sky_grid_cell = sky_near ? sky_far_cell : sky_cell;
+	if (sky_near && WorldCache::is_enabled()) {
+		WorldCacheKey key("sky_tile_base");
+		if (key.object(this)) {
+			hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+			const double place[] = { double(sky_cell), double(sky_grid_cell), double(sky_distance), double(SKY_TILE), double(SKY_APRON) };
+			key.bytes(place, sizeof(place));
+			sky_near_cache_base = key.finish();
+		}
+	}
+	sky_nx = MAX(2, int(Math::floor((nx - 1) * result_cell / sky_grid_cell)) + 1);
+	sky_ny = MAX(2, int(Math::floor((ny - 1) * result_cell / sky_grid_cell)) + 1);
 	const int n = sky_nx * sky_ny;
 	LocalVector<float> h;
 	h.resize(n);
-	_fill(result_rect.position.x, result_rect.position.y, sky_cell, sky_nx, sky_ny, h.ptr());
+	_fill(result_rect.position.x, result_rect.position.y, sky_grid_cell, sky_nx, sky_ny, h.ptr());
 	for (int i = 0; i < n; i++) {
 		if (Math::is_nan(h[i])) {
 			h[i] = result_min;
@@ -6894,13 +6934,16 @@ void TerrainGenerator3D::_bake_sky() {
 	sun_azimuth_done = -1000.0; // the ground changed: redo the sun's horizons
 	sky_vis.resize(n);
 	sky_horizon.resize(size_t(n) * TerrainSky::DIRECTIONS);
-	TerrainSky::compute(h.ptr(), sky_nx, sky_ny, float(sky_cell), float(sky_distance), sky_vis.ptr(), sky_horizon.ptr());
+	TerrainSky::compute(h.ptr(), sky_nx, sky_ny, float(sky_grid_cell), float(sky_distance), sky_vis.ptr(), sky_horizon.ptr());
 	// Until the sky's own light is read (update_sky_light), an even sky.
 	TerrainSky::SkyBins even;
 	TerrainSky::even_sky(even);
 	_sky_light(&even);
 	sky_light_last.clear();
 	sky_light_wait = 0.0;
+	if (sky_near && is_inside_tree()) {
+		set_process_internal(true);
+	}
 	last_sky_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 }
 
@@ -6962,6 +7005,15 @@ void TerrainGenerator3D::_sky_light(const void *p_bins) {
 	WorkerThreadPool::GroupID g = WorkerThreadPool::get_singleton()->add_native_group_task(&TerrainGenerator3D::_sky_light_row, &job, sky_ny, -1, true, SNAME("TerrainSkyLight"));
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(g);
 	_upload_sky();
+	// The window's tiles with the same light.
+	sky_bins = bins;
+	sky_bins_set = true;
+	if (sky_near && sky_near_lo.x != INT_MIN) {
+		for (int i = 0; i < SKY_WINDOW * SKY_WINDOW; i++) {
+			_sky_near_shade(i);
+		}
+		_sky_near_upload();
+	}
 	if (is_inside_tree()) {
 		_publish_globals();
 	}
@@ -6996,7 +7048,7 @@ void TerrainGenerator3D::set_sky_light_source(const NodePath &p_path) {
 	sky_light_wait = 0.0;
 	sky_light_last.clear();
 	if (is_inside_tree()) {
-		set_process_internal(!sky_light_source.is_empty() || sun_shadows);
+		set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near);
 	}
 }
 
@@ -7065,6 +7117,224 @@ void TerrainGenerator3D::_sky_light_ready(const Ref<Image> &p_pano) {
 	update_sky_light(pano);
 }
 
+/* The fine sky window on a large world (docs/ideas/steep-ranges.md, "Sky occlusion near the camera") */
+
+TerrainGenerator3D::~TerrainGenerator3D() {
+	if (sky_near_group >= 0) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sky_near_group);
+	}
+	memdelete_notnull(sky_near_job);
+}
+
+Rect2 TerrainGenerator3D::_sky_near_rect() const {
+	if (!sky_near || sky_near_lo.x == INT_MIN) {
+		return Rect2();
+	}
+	const real_t t = SKY_TILE * sky_cell;
+	return Rect2(result_rect.position + Vector2(sky_near_lo) * t, Vector2(1, 1) * ((SKY_WINDOW * SKY_TILE - 1) * sky_cell));
+}
+
+// One tile: fine heights over it and SKY_APRON nodes round it, the whole-world grid past that; horizons and view
+// factor from the world cache when it holds them.
+void TerrainGenerator3D::_sky_near_tile(void *p_job, uint32_t p_index) {
+	SkyNearJob *job = static_cast<SkyNearJob *>(p_job);
+	const TerrainGenerator3D *g = job->gen;
+	const Vector2i t = job->tiles[p_index];
+	SkyNearSlot &out = job->out[p_index];
+	out.tile = t;
+	const int w = SKY_TILE;
+	out.horizon.resize(w * w * TerrainSky::DIRECTIONS);
+	out.vis.resize(w * w);
+	String name;
+	if (!job->cache_base.is_empty()) {
+		WorldCacheKey key("sky_tile");
+		const CharString base = job->cache_base.ascii();
+		key.bytes(base.get_data(), base.length());
+		key.value(int32_t(t.x));
+		key.value(int32_t(t.y));
+		name = key.finish();
+		Vector<uint8_t> data;
+		const size_t hb = out.horizon.size(), vb = out.vis.size() * sizeof(float);
+		if (WorldCache::load_any("sky_tile", name, data) && size_t(data.size()) == hb + vb) {
+			memcpy(out.horizon.ptr(), data.ptr(), hb);
+			memcpy(out.vis.ptr(), data.ptr() + hb, vb);
+			return;
+		}
+	}
+	const int fw = w + 2 * SKY_APRON;
+	const int nx0 = t.x * w - SKY_APRON, nz0 = t.y * w - SKY_APRON; // the fine grid's first node
+	LocalVector<float> h;
+	h.resize(fw * fw);
+	for (int z = 0; z < fw; z++) {
+		const real_t wz = g->result_rect.position.y + (nz0 + z) * g->sky_cell;
+		for (int x = 0; x < fw; x++) {
+			const float v = g->_ground(g->result_rect.position.x + (nx0 + x) * g->sky_cell, wz);
+			h[z * fw + x] = Math::is_nan(v) ? float(g->result_min) : v;
+		}
+	}
+	TerrainSky::TileJob tj;
+	tj.h = h.ptr();
+	tj.nx = tj.ny = fw;
+	tj.cell = float(g->sky_cell);
+	tj.x0 = tj.z0 = SKY_APRON;
+	tj.w = w;
+	tj.fh = g->sun_heights.ptr();
+	tj.fnx = g->sky_nx;
+	tj.fny = g->sky_ny;
+	tj.fcell = float(g->sky_grid_cell);
+	tj.ox = float(nx0 * g->sky_cell / g->sky_grid_cell);
+	tj.oz = float(nz0 * g->sky_cell / g->sky_grid_cell);
+	tj.max_r = float(g->sky_distance / g->sky_cell);
+	tj.vis = out.vis.ptr();
+	tj.horizon = out.horizon.ptr();
+	TerrainSky::set_directions(tj.dx, tj.dz);
+	tj.run();
+	if (!name.is_empty()) {
+		Vector<uint8_t> data;
+		const size_t hb = out.horizon.size(), vb = out.vis.size() * sizeof(float);
+		data.resize(hb + vb);
+		memcpy(data.ptrw(), out.horizon.ptr(), hb);
+		memcpy(data.ptrw() + hb, out.vis.ptr(), vb);
+		WorldCache::store("sky_tile", name, data.ptr(), data.size());
+	}
+}
+
+// Starts the tiles the window asked for lacks (one batch at a time; the window drawn changes when it completes).
+void TerrainGenerator3D::_sky_near_launch() {
+	if (!sky_near || sky_near_group >= 0 || sky_near_want.x == INT_MIN || sky_near_want == sky_near_lo || sun_heights.size() != uint32_t(sky_nx * sky_ny)) {
+		return;
+	}
+	SkyNearJob *job = memnew(SkyNearJob);
+	job->gen = this;
+	job->cache_base = sky_near_cache_base;
+	job->lo = sky_near_want;
+	for (int z = 0; z < SKY_WINDOW; z++) {
+		for (int x = 0; x < SKY_WINDOW; x++) {
+			const Vector2i t = sky_near_want + Vector2i(x, z);
+			const int slot = Math::posmod(t.y, SKY_WINDOW) * SKY_WINDOW + Math::posmod(t.x, SKY_WINDOW);
+			if (sky_slots[slot].tile != t) {
+				job->tiles.push_back(t);
+			}
+		}
+	}
+	if (job->tiles.is_empty()) {
+		memdelete(job);
+		sky_near_lo = sky_near_want;
+		_sky_near_upload();
+		return;
+	}
+	job->out.resize(job->tiles.size());
+	sky_near_job = job;
+	sky_near_group = WorkerThreadPool::get_singleton()->add_native_group_task(&TerrainGenerator3D::_sky_near_tile, job, int(job->tiles.size()), -1, true, SNAME("TerrainSkyNear"));
+}
+
+// Takes a finished batch into the window: the tiles into their slots, shaded with the sky light, uploaded, and the
+// window drawn moves to it.
+void TerrainGenerator3D::_sky_near_finish(bool p_wait) {
+	if (sky_near_group < 0) {
+		return;
+	}
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (!p_wait && !pool->is_group_task_completed(sky_near_group)) {
+		return;
+	}
+	pool->wait_for_group_task_completion(sky_near_group);
+	sky_near_group = -1;
+	SkyNearJob *job = sky_near_job;
+	sky_near_job = nullptr;
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	for (uint32_t i = 0; i < job->tiles.size(); i++) {
+		const Vector2i t = job->tiles[i];
+		const int slot = Math::posmod(t.y, SKY_WINDOW) * SKY_WINDOW + Math::posmod(t.x, SKY_WINDOW);
+		sky_slots[slot] = std::move(job->out[i]);
+		_sky_near_shade(slot);
+	}
+	sky_near_lo = job->lo;
+	print_verbose(vformat("TerrainGenerator3D: sky window at tile %s, %d tiles (shaded in %.0f ms).", sky_near_lo, int(job->tiles.size()), (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0));
+	memdelete(job);
+	_sky_near_upload();
+	_sky_near_launch(); // the camera may have moved on meanwhile
+}
+
+// A slot's seen sky (nine harmonics a node) into the texture's layers.
+void TerrainGenerator3D::_sky_near_shade(int p_slot) {
+	const SkyNearSlot &sl = sky_slots[p_slot];
+	const int side = SKY_WINDOW * SKY_TILE;
+	const size_t layer_bytes = size_t(side) * side * 4 * sizeof(uint16_t);
+	for (Vector<uint8_t> &l : sky_near_layers) {
+		if (size_t(l.size()) != layer_bytes) {
+			l.resize(layer_bytes);
+			memset(l.ptrw(), 0, layer_bytes);
+		}
+	}
+	if (sl.tile.x == INT_MIN || sl.horizon.size() != uint32_t(SKY_TILE * SKY_TILE * TerrainSky::DIRECTIONS)) {
+		return;
+	}
+	TerrainSky::SkyBins even;
+	const TerrainSky::SkyBins *bins = &sky_bins;
+	if (!sky_bins_set) {
+		TerrainSky::even_sky(even);
+		bins = &even;
+	}
+	const float inv = bins->full[0] > 0.0f ? 1.0f / bins->full[0] : 0.0f;
+	const int sx = (p_slot % SKY_WINDOW) * SKY_TILE, sz = (p_slot / SKY_WINDOW) * SKY_TILE;
+	uint16_t *lay[3] = { reinterpret_cast<uint16_t *>(sky_near_layers[0].ptrw()), reinterpret_cast<uint16_t *>(sky_near_layers[1].ptrw()), reinterpret_cast<uint16_t *>(sky_near_layers[2].ptrw()) };
+	float sh[SKY_SH];
+	for (int z = 0; z < SKY_TILE; z++) {
+		for (int x = 0; x < SKY_TILE; x++) {
+			TerrainSky::seen_sky(*bins, sl.horizon.ptr() + size_t(z * SKY_TILE + x) * TerrainSky::DIRECTIONS, sh);
+			const size_t texel = (size_t(sz + z) * side + sx + x) * 4;
+			for (int c = 0; c < 12; c++) {
+				lay[c / 4][texel + c % 4] = Math::make_half_float(c < SKY_SH ? sh[c] * inv : 0.0f);
+			}
+		}
+	}
+}
+
+void TerrainGenerator3D::_sky_near_upload() {
+	const int side = SKY_WINDOW * SKY_TILE;
+	if (sky_near_layers[0].size() != side * side * 4 * int(sizeof(uint16_t))) {
+		return;
+	}
+	Vector<Ref<Image>> layers;
+	for (int l = 0; l < 3; l++) {
+		layers.push_back(Image::create_from_data(side, side, false, Image::FORMAT_RGBAH, sky_near_layers[l]));
+	}
+	if (sky_near_texture.is_valid() && sky_near_texture->get_width() == side) {
+		for (int l = 0; l < 3; l++) {
+			sky_near_texture->update_layer(layers[l], l);
+		}
+	} else {
+		sky_near_texture.instantiate();
+		sky_near_texture->create_from_images(layers);
+	}
+	if (is_inside_tree()) {
+		_publish_globals();
+	}
+}
+
+bool TerrainGenerator3D::update_sky_focus(const Vector3 &p_focus, bool p_wait) {
+	if (!sky_near) {
+		return false;
+	}
+	const real_t t = SKY_TILE * sky_cell;
+	const int tiles_x = int(Math::ceil((nx - 1) * result_cell / t)), tiles_z = int(Math::ceil((ny - 1) * result_cell / t));
+	const Vector2i c(int(Math::floor((p_focus.x - result_rect.position.x) / t)), int(Math::floor((p_focus.z - result_rect.position.y) / t)));
+	sky_near_want = Vector2i(CLAMP(c.x - SKY_WINDOW / 2, 0, MAX(tiles_x - SKY_WINDOW, 0)), CLAMP(c.y - SKY_WINDOW / 2, 0, MAX(tiles_z - SKY_WINDOW, 0)));
+	_sky_near_finish(false);
+	_sky_near_launch();
+	while (p_wait && (sky_near_group >= 0 || sky_near_lo != sky_near_want)) {
+		if (sky_near_group < 0) {
+			_sky_near_launch();
+			if (sky_near_group < 0) {
+				break;
+			}
+		}
+		_sky_near_finish(true);
+	}
+	return true;
+}
+
 /* Far sun shadows (docs/ideas/terrain-material.md, "Far sun shadows") */
 
 namespace {
@@ -7106,7 +7376,7 @@ bool TerrainGenerator3D::update_sun_horizon(const Vector3 &p_to_sun) {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const Vector2 d = d2.normalized();
 	const Vector2 u(-d.y, d.x);
-	const real_t c = sky_cell;
+	const real_t c = sky_grid_cell;
 	const Vector2 o = result_rect.position;
 	const Vector2 span((sky_nx - 1) * c, (sky_ny - 1) * c);
 	real_t s_lo = 1e30, s_hi = -1e30, t_lo = 1e30, t_hi = -1e30;
@@ -7233,7 +7503,7 @@ void TerrainGenerator3D::_notification(int p_what) {
 				// Deferred: a script that builds the world generates in its own _ready first, and is left alone.
 				callable_mp(this, &TerrainGenerator3D::_auto_generate).call_deferred();
 			}
-			set_process_internal(!sky_light_source.is_empty() || sun_shadows);
+			set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near);
 			set_notify_transform(true);
 			world_centre = get_global_position();
 		} break;
@@ -7243,6 +7513,16 @@ void TerrainGenerator3D::_notification(int p_what) {
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			if (sun_shadows) {
 				_sun_poll(get_process_delta_time());
+			}
+			if (sky_near) {
+				// The fine sky window follows the camera.
+				Viewport *vp = get_viewport();
+				Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+				if (cam) {
+					update_sky_focus(cam->get_global_position());
+				} else {
+					_sky_near_finish(false);
+				}
 			}
 			if (!sky_light_source.is_empty()) {
 				_sky_light_poll(get_process_delta_time());
@@ -7259,7 +7539,7 @@ void TerrainGenerator3D::_notification(int p_what) {
 					write_to_terrain();
 				}
 			}
-			if (preview_wait < 0.0 && touch_wait < 0.0 && sky_light_source.is_empty() && !sun_shadows) {
+			if (preview_wait < 0.0 && touch_wait < 0.0 && sky_light_source.is_empty() && !sun_shadows && !sky_near) {
 				set_process_internal(false);
 			}
 		} break;
@@ -7281,8 +7561,22 @@ real_t TerrainGenerator3D::get_sky_visibility(const Vector3 &p_global_position) 
 	if (sky_nx < 2 || sky_vis.size() != uint32_t(sky_nx * sky_ny)) {
 		return 1.0;
 	}
-	const real_t gx = CLAMP((p_global_position.x - result_rect.position.x) / sky_cell, real_t(0.0), real_t(sky_nx - 1));
-	const real_t gz = CLAMP((p_global_position.z - result_rect.position.y) / sky_cell, real_t(0.0), real_t(sky_ny - 1));
+	// Inside the fine window (a large world): its nodes, where all four round the point are held.
+	if (sky_near && sky_near_lo.x != INT_MIN) {
+		const real_t nxf = (p_global_position.x - result_rect.position.x) / sky_cell, nzf = (p_global_position.z - result_rect.position.y) / sky_cell;
+		const int ix = int(Math::floor(nxf)), iz = int(Math::floor(nzf));
+		const int lo_x = sky_near_lo.x * SKY_TILE, lo_z = sky_near_lo.y * SKY_TILE;
+		if (ix >= lo_x && iz >= lo_z && ix + 1 < lo_x + SKY_WINDOW * SKY_TILE && iz + 1 < lo_z + SKY_WINDOW * SKY_TILE) {
+			auto node = [&](int p_x, int p_z) {
+				const int slot = Math::posmod(p_z / SKY_TILE, SKY_WINDOW) * SKY_WINDOW + Math::posmod(p_x / SKY_TILE, SKY_WINDOW);
+				return real_t(sky_slots[slot].vis[(p_z % SKY_TILE) * SKY_TILE + p_x % SKY_TILE]);
+			};
+			const real_t fx = nxf - ix, fz = nzf - iz;
+			return Math::lerp(Math::lerp(node(ix, iz), node(ix + 1, iz), fx), Math::lerp(node(ix, iz + 1), node(ix + 1, iz + 1), fx), fz);
+		}
+	}
+	const real_t gx = CLAMP((p_global_position.x - result_rect.position.x) / sky_grid_cell, real_t(0.0), real_t(sky_nx - 1));
+	const real_t gz = CLAMP((p_global_position.z - result_rect.position.y) / sky_grid_cell, real_t(0.0), real_t(sky_ny - 1));
 	const int x0 = MIN(int(gx), sky_nx - 2), z0 = MIN(int(gz), sky_ny - 2);
 	const real_t fx = gx - x0, fz = gz - z0;
 	const float *r0 = sky_vis.ptr() + z0 * sky_nx, *r1 = r0 + sky_nx;
@@ -11068,6 +11362,12 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_sky_distance", "metres"), &TerrainGenerator3D::set_sky_distance);
 	ClassDB::bind_method(D_METHOD("get_sky_distance"), &TerrainGenerator3D::get_sky_distance);
 	ClassDB::bind_method(D_METHOD("get_sky_visibility", "global_position"), &TerrainGenerator3D::get_sky_visibility);
+	ClassDB::bind_method(D_METHOD("set_sky_far_cell", "metres"), &TerrainGenerator3D::set_sky_far_cell);
+	ClassDB::bind_method(D_METHOD("get_sky_far_cell"), &TerrainGenerator3D::get_sky_far_cell);
+	ClassDB::bind_method(D_METHOD("update_sky_focus", "focus", "wait"), &TerrainGenerator3D::update_sky_focus, DEFVAL(false));
+	ClassDB::bind_method(D_METHOD("is_sky_window_used"), &TerrainGenerator3D::is_sky_window_used);
+	ClassDB::bind_method(D_METHOD("get_sky_window_rect"), &TerrainGenerator3D::get_sky_window_rect);
+	ClassDB::bind_method(D_METHOD("get_sky_grid_cell"), &TerrainGenerator3D::get_sky_grid_cell);
 	ClassDB::bind_method(D_METHOD("get_sky_image", "layer"), &TerrainGenerator3D::get_sky_image, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("get_last_sky_msec"), &TerrainGenerator3D::get_last_sky_msec);
 	ClassDB::bind_method(D_METHOD("get_last_sky_light_msec"), &TerrainGenerator3D::get_last_sky_light_msec);
@@ -11342,6 +11642,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "spray_cell", PROPERTY_HINT_RANGE, "0,32,0.5,suffix:m"), "set_spray_cell", "get_spray_cell");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sky_occlusion"), "set_sky_occlusion", "is_sky_occlusion_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_cell", PROPERTY_HINT_RANGE, "1,64,0.5,suffix:m"), "set_sky_cell", "get_sky_cell");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_far_cell", PROPERTY_HINT_RANGE, "1,256,1,suffix:m"), "set_sky_far_cell", "get_sky_far_cell");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "sky_light_source", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "WorldEnvironment,Camera3D"), "set_sky_light_source", "get_sky_light_source");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_light_interval", PROPERTY_HINT_RANGE, "0,60,0.1,suffix:s"), "set_sky_light_interval", "get_sky_light_interval");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_distance", PROPERTY_HINT_RANGE, "0,20000,10,suffix:m"), "set_sky_distance", "get_sky_distance");

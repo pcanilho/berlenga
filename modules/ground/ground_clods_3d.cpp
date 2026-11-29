@@ -207,6 +207,8 @@ void GroundClods3D::_ensure_draw() {
 		m->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
 		m->set_albedo(Color(1, 1, 1));
 		m->set_roughness(0.82f);
+		// The ground it came from: the field's tint where it lies and the terrain's mud scan over its clay.
+		m->set_ground_mud_clod(true);
 		material = m;
 	}
 	for (int i = 0; i < SHAPES; i++) {
