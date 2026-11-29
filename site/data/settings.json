@@ -1705,10 +1705,11 @@
    "name": "Frozen ground",
    "settings": [
     "GroundSurface3D.frozen_ground",
-    "needle_ice"
+    "needle_ice",
+    "frozen_crusts"
    ],
    "note": "",
-   "what": "soil freezes from the top, holds ruts rigid and stands water; after the thaw it stays soft for days. Frosty nights lift wet bare soil on ice needles, and the thaw leaves loose crumbs that print deep; needle ice and puddle ice follow the ground's own surface temperature, so clear calm nights just above freezing still grow them.",
+   "what": "soil freezes from the top, holds ruts rigid and stands water; frozen bogs and mud bear loads by the frozen layer's thickness and break through under heavy or long-parked vehicles; after the thaw it stays soft for days. Frosty nights lift wet bare soil on ice needles, and the thaw leaves loose crumbs that print deep; needle ice and puddle ice follow the ground's own surface temperature, so clear calm nights just above freezing still grow them.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -1716,10 +1717,11 @@
   {
    "name": "Desiccation cracks",
    "settings": [
-    "GroundSurface3D.desiccation_cracks"
+    "GroundSurface3D.desiccation_cracks",
+    "mud_crusts"
    ],
    "note": "",
-   "what": "soaked clay dries to a pale matte crust that cracks into plates; rain closes the cracks, and each wet-dry cycle makes the pattern more regular.",
+   "what": "soaked clay dries to a pale matte crust that cracks into plates; light vehicles ride the crust and heavy ones break through to the soft mud below; rain closes the cracks, and each wet-dry cycle makes the pattern more regular.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
