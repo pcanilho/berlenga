@@ -1,93 +1,130 @@
 # Far ring: occlusion and streaming at basin scale
 
 For a world about 56 km across (a 44 km basin inside a 5 to 7 km mountain band; [steep-ranges.md](steep-ranges.md),
-"City-scale ring"). The terrain itself (quadtree, disk tiles, per-tile generator passes, the nested fine run for the
-walls) is in steep-ranges.md. This note covers the two other parts: culling what the ring hides, and streaming plants
-and objects over that much ground. Nothing here may change a picture: occlusion culls only what is hidden, and the
-streamed bands keep the look the near field has today.
+"City-scale ring"). The terrain itself (the Landscape3D quadtree, disk tiles, per-tile generator passes, the nested
+fine run for the walls) belongs to the mountains work. This note covers the rest: culling what the ring hides, the
+shadow cost of the far side, and streaming plants and objects over that much ground. Nothing here may change a
+picture. Occlusion culls only what is hidden, and the streamed bands keep the near field as it is today.
 
-## Occlusion
+## What the engine has
 
-### What there is
+- **Occlusion**: `RaycastOcclusionCull` (modules/raycast). Each frame it builds a low-resolution CPU depth buffer
+  by casting Embree rays against occluder meshes (`OccluderInstance3D`), and tests each instance AABB against it in
+  `RendererSceneCull` (`OCCLUSION_CULLED`). An instance is culled only when its box is fully hidden. With the
+  jittered buffer it goes only after 9 frames hidden. The setting `rendering/occlusion_culling/use_occlusion_culling`
+  is off by default. Only the camera pass is culled: shadow casters are not, and the path tracer gathers its own
+  list (`rt_geometry_instances`), so traced shadows, reflections and bounce keep the far side. No system is an
+  occluder yet, terrain included.
+- **Streaming**: VegetationField3D places tiles on CPU workers out to `stream_radius` (200 m; 80 m for the bench's
+  cover), with impostor cells farther out and the grass far colour baked into the ground. Rocks have a near detail
+  field and a far tier. Past the radius a forest is only the terrain's colour.
+- **Measured**: a close block-field view drew about 75 M primitives a frame over the camera and shadow passes; the
+  camera pass alone held 47 M before frustum culling. Shadow casters are a large share, and nothing culls them by
+  occlusion.
 
-- `RaycastOcclusionCull` (modules/raycast): a CPU depth buffer built each frame by casting Embree rays against the
-  occluder meshes (`OccluderInstance3D`), tested per instance AABB in `RendererSceneCull` (`OCCLUSION_CULLED`).
-  Setting `rendering/occlusion_culling/use_occlusion_culling` (off by default). With the jittered buffer an instance
-  goes only after 9 frames hidden, so nothing flickers.
-- It culls the camera pass only. Shadow casters are not culled by it, and the path tracer gathers its own instance
-  list (`rt_geometry_instances`, renderer_scene_cull.cpp), so traced shadows, reflections and bounce keep the far
-  side.
-- No system is an occluder. Terrain, the main occluder in a basin, is not used, so from the floor raster draws the
-  whole far side of the ring and everything streamed behind its ridges.
+## What the engines teach (primary sources read 29 Nov)
 
-### Established techniques
+### Occlusion
 
-- **CPU occlusion buffer from simplified occluders**: Battlefield 3 software occlusion (Collin, "Culling the
-  Battlefield", GDC 2011); Masked Software Occlusion Culling (Hasselgren, Andersson and Akenine-Möller, HPG 2016);
-  Umbra. Godot's buffer is this family (raycast instead of raster).
-- **GPU hierarchical Z, two passes**: last frame's visible set draws first, a depth pyramid is built, the rest is
-  tested against it (Hill and Collin, "Practical, Dynamic Visibility for Games", GPU Pro 2, 2011; Haar and Aaltonen,
-  "GPU-Driven Rendering Pipelines", SIGGRAPH 2015; Karis, Nanite, SIGGRAPH 2021).
-- **Terrain horizon occlusion**: a heightfield's horizon seen from the eye hides whatever lies below it (Lloyd and
-  Egbert, "Horizon Occlusion Culling for Real-time Rendering of Hierarchical Terrains", IEEE Vis 2002; Downs,
-  Möller and Séquin, "Occlusion Horizons for Driving through Urban Scenery", I3D 2001).
-- **Conservative occluders**: an occluder must never cover anything visible, so it lies inside the real surface.
-  For terrain this means a lower envelope: each coarse vertex at the lowest height of the fine ground it stands
-  for, so the coarse surface never rises above the real one.
+| Engine / source | Method | Lesson for us |
+| --- | --- | --- |
+| Battlefield, Frostbite (Hill and Collin, "Practical, Dynamic Visibility for Games", GPU Pro 2, 2011; also Splinter Cell Conviction) | CPU software occlusion. About 6,000 occluder triangles and 3,000 tests, 2.3 ms per SPU over 5 SPUs. Conviction: 512x256 HZB, 22,000 objects in 0.52 ms | The one source that culls with terrain: "conservative triangles for the terrain", regenerated when it deforms. Occluders "should always be flush with or inside of the visual meshes"; bad ones made "large chunks of the world disappear". Shadow casters culled by shaft tests in light space and then in camera space |
+| Terrain3D for Godot (docs, "Occlusion Culling") | Bakes the heightmap into an Occluder3D at a chosen LOD (default 4), reading every height so the occluder never rises above the ground at any LOD. About 5 s per region | The same conservative terrain occluder, on our engine's own buffer. Must be re-baked when the terrain changes |
+| Godot (docs, occlusion_culling.rst) | Embree buffer as above | "For large open scenes, use a pyramid-like structure for the terrain's elevation." Only opaque MeshInstance3D occluders bake, and moving one rebuilds the BVH. The Forward+ depth prepass already removes most overdraw, so the gain is draws and vertex work, which is our cost |
+| Intel software occlusion culling sample | Occluders software-rasterized, occludee AABBs tested | Castle scene: 22,877 to 1,845 draws, 3.75 to 31.5 fps. Buffer cost scales with resolution (1080p 7.8 ms, 320x192 1.9 ms) |
+| ezEngine (open source, docs) | Software raster of greybox or occluder components | "Few but large occluders"; the limited buffer resolution can wrongly hide fine detail. A shadow stays when its caster is hidden from the camera, because the light still sees it |
+| CryEngine coverage buffer (Crysis 2; third-party reimplementation write-up, GameDev.net 2015) | Last frame's GPU depth, downsampled to 256x128 with max, reprojected; object boxes tested on CPU | Every tree is both occluder and occludee (good for forests), but a one-frame delay leaves "small artifacts", and it costs about 2 ms when nothing is culled. CryEngine's own culling docs had no readable body |
+| Assassin's Creed Unity, Anvil (Haar and Aaltonen, "GPU-Driven Rendering Pipelines", SIGGRAPH 2015) | GPU, two phases: last frame's visible set, depth pyramid, retest the rest and draw false negatives; 64-triangle clusters | 2.3 ms GPU and 0.2 ms CPU at 1080p on Xbox One. Per shadow cascade, reprojected camera depth culls 30 to 80% of shadow triangles |
+| Nanite, UE5 (Karis, SIGGRAPH 2021) | Two-pass HZB over 128-triangle clusters | Rejects reprojection: "always approximate and not conservative". Two passes are conservative and fail only on extreme visibility changes |
+| Unity HDRP 17 (GPU occlusion culling docs) | GPU; an object is culled only when hidden in both this frame's and the last frame's depth | Needs the GPU Resident Drawer (instanced batches). Can cost time when little is culled |
+| id Tech 7 (Doom Eternal, SIGGRAPH 2020) | Umbra's CPU software buffer turned into a depth mip chain for GPU triangle culling | A hybrid: a CPU buffer feeding GPU culling removes about 70% of submitted triangles |
+| Witcher 3, REDengine 3 (Umbra 3, GDC 2014) | Precomputed visibility "tomes" per tile, streamed with the tiles | 62,000 chunks in a scene, under 500 visible (0.76%), queries about 1.8 ms. About 300 MB of visibility data for an 8 km island. A bake per tile; it needs final geometry |
+| Alan Wake 2, Northlight (Remedy, "How Northlight makes Alan Wake 2 shine") | Mesh shaders; meshlet occlusion culling | "Use everything in a scene as an occluder", at single-pixel precision. The talk slides were not reachable |
+| Bevy (open source; virtual geometry 0.14 and 0.16) | Two-pass occlusion over meshlets | The same two-pass design in an open engine. "Culling is the biggest bottleneck." |
 
-### Plan
+**What this changes.** The terrain occluder is the standard step for a CPU buffer (Battlefield's conservative terrain
+triangles, and Terrain3D on Godot itself), so it stays first. The sources add two things. First, shadow casters are
+a large share of the cost (our measured frame, Haar's 30 to 80% of shadow triangles culled, Cyberpunk below), and our
+buffer does not cull them. Second, every GPU-driven engine (Anvil, Nanite, Unity, id, Bevy) settled on two-pass
+HZB. That needs a GPU-driven draw path that Godot's raster does not have, so it is a later step and only if measured.
 
-1. **Terrain as occluder (CPU buffer, no new pass).** The terrain quadtree's coarse nodes publish a lower-envelope
-   occluder mesh, with cells of about 128 m over the world (about 190 k triangles at 56 km). Only the coarse levels
-   take part: near ground hides little at that size. The buffer, its per-instance test and its 9-frame hold are
-   Godot's. Raster only, as above.
-2. **Instances small enough to cull.** Culling is per instance AABB. Foliage tiles, rock zones and object cells
-   past a few km must be split per cell (no merged multimesh spanning a ridge), or a far forest on both sides of a
-   crest is drawn whole.
-3. **GPU two-pass HZB only if measured.** Do this only if (1) leaves the far side's cost high (for example
-   instances behind near rocks or buildings in the city). It is a large RD change (per-instance test and indirect
-   draws).
+### Shadows of the far side
 
-Test: the mountain_ring bench from the basin floor and from a pass, frames with occlusion on and off must match
-byte for byte at 1920x1080 with `--fixed-fps`; report draws, primitives and CPU cull time on both.
+- **Cyberpunk 2077** (Dybisz, "Shadows Optimizations in Cyberpunk 2077", SIGGRAPH 2021): 4 cascades plus 4 distant
+  shadow levels; "the last cascade covers the whole 256 km2 map"; distant maps are refreshed over several frames,
+  "every few seconds"; casters whose shadows are hidden from the camera are dropped; per-mesh visibility is baked at
+  12 times of day.
+- **Haar and Aaltonen**: shadow triangles culled per cascade against reprojected camera depth.
+- **Hill and Collin**: shaft culling of casters across the light and camera views.
 
-## Plant and object streaming
+### Plants and objects at distance
 
-### What there is
+| Engine / source | Method | Lesson for us |
+| --- | --- | --- |
+| Serious Sam 4, Croteam ("4 Million Acres", GDC 2019) | 128x128 km terrain; trees on a jittered grid about 8 m apart, about 16,000 per km block; far trees as 2-triangle impostors with 8 view directions; "far forest splatted into terrain" beyond the impostors | The closest match to our scale. Three bands: meshes, impostors, forest in the terrain. Distant vistas of 50 to 100 km |
+| Horizon Zero Dawn, Decima (van Muijden, GPU-Based Procedural Placement, GDC 2017, slides) | Placement evaluated on the GPU from maps (trees at 1 m, ecotopes at 2 m), "deterministic" and "locally stable" | 100,000+ objects, about 250 µs of average GPU load, about 4 MB of data per km². Our tiles take seconds on CPU; this is the reference if placement must move to the GPU |
+| Decima visibility (Horizon Zero Dawn, GCAP 2017) | Static scene in immutable streaming tiles, split into clusters of at least 4K instances; parent/child LOD pair; CPU job plus one compute job per visible cluster | 500 K to 1.5 M potentially visible instances per camera. Batching at query time removed about two thirds of the render work |
+| Ghost of Tsushima (summary of the GDC 2021 grass talk) | GPU blades per tile, two LODs morphing into each other; far away "all of the foliage is removed and replaced with an artist's authored texture" | The far band is the ground's colour, as in our grass far bake. Patry's Advances 2021 deck was not reachable |
+| Unreal World Partition and HLOD (Epic docs; UEFN streaming page) | Grid cells loaded round streaming sources (example 256 m cells, 768 m loading range); far cells drawn as HLOD built from the lowest LOD | One proxy per far cell; HLODs rebuilt only where the world changed |
+| Nanite Foliage, UE 5.7+ (Epic docs, experimental) | Clusters switch to 4x4x4 voxel bricks when that has less error; assemblies of up to 65 k instances | Volume stand-ins for far foliage, which our far cover volume already does. Demo: 500 k tree instances |
+| Star Citizen, Star Engine (object container streaming; server meshing Q&A) | Levels built from object containers; the client "only streams entities that are in visible range"; far components skip updates | Streaming by container and range, with simulation frozen far away |
+| Activision ("Large Scale Terrain Rendering", Advances 2023) | Terrain quadtree with vertex morphing; virtual texture in 64 m sectors; top mips baked offline | Far terrain needs no streamed layers. Their limit is 16.8 km, below ours |
+| Alan Wake 2 | GPU skinning on all foliage (about 300,000 bones a frame); scattering tool | Wind on foliage at scale goes through skinning, which also suits ray tracing |
+| id Tech 8 (Doom: The Dark Ages GI, SIGGRAPH 2025) | Not all detail is in the BLASes | Far LOD for the tracer is a separate choice from raster LOD |
 
-VegetationField3D streams tiles around the camera to `stream_radius` (200 m; the bench's cover 80 m), each species
-to its visibility range, with impostor cells farther out and the grass far colour baked into the ground. Rocks have
-a near detail field and a far tier. All of it is placed on CPU workers per tile and kept in memory while in range.
-Past the stream radius a forest is only the terrain's colour.
+**What this changes.** Serious Sam 4 confirms the three bands at our scale, and puts the far band in the terrain.
+Horizon adds that placement must be deterministic and locally stable, so a plant keeps its place as it changes band.
+World Partition and Decima confirm cells with one proxy per far cell. Not found in any readable source: switch
+distances for the impostor and terrain bands (Croteam gives the method, not the metres). Those come from our own
+benches.
 
-### Established techniques
+Not reachable (failed or slides only as video): Patry's Ghost of Tsushima deck, Remedy's GDC 2024 slides, the
+Snowdrop/Avatar talks, CryEngine's culling docs, and the HLOD type page. Rockstar has published nothing primary on
+RDR2's forests.
 
-- **Per-tile placement on demand around the camera**, from rules and maps instead of stored instances: Horizon
-  Zero Dawn GPU placement (van Muijden, GDC 2017); Far Cry 5 procedural world (Carrier, GDC 2018); Ghost of
-  Tsushima fields (Wohllaib, GDC 2021).
-- **Distance bands with cheaper stand-ins**: meshes near, octahedral impostors mid (Brucks, Fortnite, 2018), and
-  far forest as a canopy layer of the terrain (height and colour from the stand density), as open-world titles do
-  for whole mountain sides.
-- **Cells with loading ranges and HLOD** for objects: Unreal World Partition (grid cells, loading range per layer,
-  HLOD proxies built per cell), Frostbite/Assassin's Creed streaming by cell priority.
-- **Budgets, not radii**: a fixed memory and per-frame placement budget, filled nearest and most visible first.
+## Plan
 
-### Plan
+1. **Terrain as occluder.** The quadtree's coarse nodes publish a conservative occluder mesh: each vertex at the
+   lowest ground under its footprint, so it never rises above the real surface (Battlefield; Terrain3D). About
+   128 m cells over the world. Raster camera pass only. Rebuilt per node when the node's ground changes.
+2. **Shadows of the far side.** The far ring's casters go into cached distant shadow levels refreshed over several
+   frames (Cyberpunk), and casters whose shadows the ring hides are dropped (Cyberpunk; Hill and Collin shafts).
+   Measure first: the share of shadow primitives behind the ring from the basin floor.
+3. **Instances small enough to cull.** Foliage tiles, rock zones and object cells split per cell, so no merged
+   multimesh spans a ridge (Decima clusters; Witcher 3 chunks).
+4. **Three plant bands** (Serious Sam 4). Near: today's tiles. Mid: impostor clusters per 128 m cell, placed by the
+   same rules and seeds, so placement is locally stable (Horizon). Far: forest canopy in the terrain (height and
+   colour from the stand map). Switch distances from benches.
+5. **Cells and HLOD** (World Partition; Star Engine containers). Rocks' far tier and props in the same 128 m cells,
+   one proxy per far cell, cached in the world cache and rebuilt only where inputs change.
+6. **Later, only if measured:** GPU placement (Horizon), and two-pass HZB over a GPU-driven draw path (Anvil, Nanite,
+   Unity, id, Bevy).
 
-1. **Bands over the ring.** Near: today's tiles. Mid (about 0.3 to 3 km): impostor clusters per 128 m cell, placed
-   from the same rules and seeded the same way, so a plant keeps its place when it moves to a nearer band. Far: the
-   forest canopy as a terrain layer (height offset and colour from the stand map), so the mountainsides keep
-   their woods past the mid band.
-2. **Per-tile, cached.** Mid cells are placed on workers on demand and cached by the world cache key (inputs +
-   build), so flying back over ground costs nothing.
-3. **Objects by cell.** Rocks' far tier and props go into the same 128 m cells with an HLOD per cell for the far
-   band, built once and cached.
-4. **Budget.** A per-frame placement budget and a memory cap per band, filled by distance and screen size.
+Tests: the mountain_ring bench from the basin floor, from a pass and flying at 200 m/s. Frames with occlusion on and
+off must match byte for byte at 1920x1080 with `--fixed-fps`. Report draws, primitives (camera and shadow), CPU
+cull time, memory, the worst frame and placement per frame. Near-field frames must match today's.
 
-Test: the mountain_ring bench with forests and rocks on, flying at 200 m/s: report memory, the worst frame and
-placement per frame. Near-field frames must match today's byte for byte.
+## Sources
 
-## Order
-
-Occlusion 1 and 2 first (they need only the terrain quadtree's coarse nodes), then the streaming bands. Each step
-gets its own pick before building.
+- Hill and Collin 2011, https://blog.selfshadow.com/publications/practical-visibility/
+- Haar and Aaltonen 2015, https://advances.realtimerendering.com/s2015/aaltonenhaar_siggraph2015_combined_final_footer_220dpi.pdf
+- Karis 2021, https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf
+- Godot occlusion culling, https://docs.godotengine.org/en/stable/tutorials/3d/occlusion_culling.html
+- Terrain3D occlusion, https://terrain3d.readthedocs.io/en/latest/docs/occlusion_culling.html
+- Intel software occlusion culling, https://www.intel.com/content/www/us/en/develop/articles/software-occlusion-culling.html
+- ezEngine occlusion culling, https://github.com/ezEngine/docs-src/blob/main/pages/docs/performance/occlusion-culling.md
+- Coverage buffer write-up, https://www.gamedev.net/tutorials/programming/graphics/coverage-buffer-as-main-occlusion-culling-technique-r4103/
+- Unity HDRP GPU occlusion culling, https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@17.0/manual/gpu-culling.html
+- id Tech 7, https://advances.realtimerendering.com/s2020/RenderingDoomEternal.pdf ; id Tech 8, https://www.advances.realtimerendering.com/s2025/content/SOUSA_SIGGRAPH_2025_Final.pdf
+- Witcher 3 with Umbra 3, https://www.slideshare.net/slideshow/solving-visibility-and-streaming-in-the-witcher-3-wild-hunt-with-umbra-3/33122448
+- Remedy Northlight, https://remedygames.com/article/how-northlight-makes-alan-wake-2-shine
+- Bevy virtual geometry, https://jms55.github.io/posts/2024-06-09-virtual-geometry-bevy-0-14 ; https://jms55.github.io/posts/2025-03-27-virtual-geometry-bevy-0-16
+- Cyberpunk 2077 shadows, https://history.siggraph.org/wp-content/uploads/2022/06/2021-Talks-Dybisz_Shadows-Optimizations-in-Cyberpunk-2077.pdf
+- Serious Sam 4, https://gpuopen.com/gdc-presentations/2019/gdc-2019-agtd2-4-million-acres-serious-sam-4.pdf
+- Horizon Zero Dawn placement, https://www.slideshare.net/slideshow/gpubased-procedural-placement-in-horizon-zero-dawn/72897079
+- Decima visibility, https://www.guerrilla-games.com/media/News/Files/GCAP2017_DecimaVisibility.pdf
+- Ghost of Tsushima grass (summary thread), https://threadreaderapp.com/thread/1688939411575119872
+- World Partition, https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine ; streaming and HLODs, https://dev.epicgames.com/documentation/en-us/uefn/streaming-and-hlods-in-unreal-editor-for-fortnite
+- Nanite Foliage, https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage
+- Star Citizen, https://starcitizen.tools/Object_Container_Streaming ; https://api.star-citizen.wiki/comm-links/18397
+- Activision terrain, https://advances.realtimerendering.com/s2023/Etienne%28ATVI%29-Large%20Scale%20Terrain%20Rendering%20with%20notes%20%28Advances%202023%29.pdf
