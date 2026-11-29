@@ -555,9 +555,10 @@ void vertex() {
 	// vertices line the lip, the floor's the foot, straight whatever the wall's heading.
 	bool snapped = false;
 	float snap_level = 0.0;
-	// Not under the path tracer: its hits re-run vertex() for the varyings only, on the rest pose, and the geometry
-	// it traces is the raster's, moved already.
-	if (!IN_PATH_TRACER && deform_rect.z > 0.0 && max(abs(duv.x - 0.5), abs(duv.y - 0.5)) < 0.5) {
+	// The path tracer too: the geometry it traces is captured from vertex() with IN_PATH_TRACER set (so it was the
+	// unmoved grid, a toothed lip whose top caught the sky as a row of light ticks), and its hits re-run vertex() on
+	// the same rest pose for their varyings, so both move alike.
+	if (deform_rect.z > 0.0 && max(abs(duv.x - 0.5), abs(duv.y - 0.5)) < 0.5) {
 		float s = vertex_step;
 		vec2 g = vec2(snow_cut(p + vec2(s, 0.0)) - snow_cut(p - vec2(s, 0.0)), snow_cut(p + vec2(0.0, s)) - snow_cut(p - vec2(0.0, s)));
 		float gl = length(g);
@@ -746,7 +747,8 @@ void fragment() {
 		vec2 suv = (p - snow_rect.xy) / max(snow_rect.zw, vec2(1e-4));
 		float d = snow_ground(p) + pack.r - w_hit.y;
 		d += 0.006 * (snow_vnoise(vec3(p * 9.0, 0.0)) - 0.5) + 0.003 * (snow_vnoise(vec3(p * 31.0, 3.0)) - 0.5);
-		if (snow_inside(suv) && d > 0.02) {
+		// From the lip down: the top band reaches the lip (a 2 cm unbanded strip drew a lighter line along it).
+		if (snow_inside(suv) && d > 0.0) {
 			vec4 st = textureLod(strata_tex, suv, 0.0);
 			float top_b = 0.0;
 			float code = 0.0;

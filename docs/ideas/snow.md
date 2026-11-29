@@ -2208,8 +2208,12 @@ edge, so across a triangle the span caught more and then less of the step, and e
 dark. The wall's normal is now read at the wall's mid line (the point moved along the step's gradient to where the
 field is halfway from floor to top, as vertex() finds the lip and foot), the same all along a straight wall. Raster
 and path traced at 30 degrees: no panels (path tracing had them too, high on the wall), and the bands' grain now shows
-where the panels hid it. Open: under path tracing a row of light ticks stays along the very top of the lip (not the
-normal: reading the wall's normal for every point between the step's levels left them as they were).
+where the panels hid it. Under path tracing a row of light ticks stayed along the top of the lip: the
+geometry the path tracer traces is captured from vertex() with IN_PATH_TRACER set, and the feature alignment was
+skipped there (on the belief that the capture was the raster's), so it traced the unmoved grid, a toothed lip whose
+top bits saw the open sky. The alignment now runs for the capture too (the hits re-run vertex() on the same rest pose
+for their varyings, so they agree): a straight lip in both. The top band now also reaches the lip (an unbanded 2 cm
+strip drew a lighter line along it).
 
 ## Next round (proposed 19 Nov 2026, round 3): powder cloud, triggers, sharper flow
 
