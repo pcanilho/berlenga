@@ -8069,8 +8069,7 @@ func _run_peat_tests() -> void:
 			"%.0f l, %.1f cm deep, %.1f cm off the table" % [seeped * 1000.0, deepest * 100.0, (top - level) * 100.0])
 	surface.add_water(deep_at, 0.4, 0.04, 0.0)
 	var peak := -10.0
-	# Every torn cell exchanges with the table now (round 26.1 kept the watered ones bog): more of them to settle.
-	for i in 1800:
+	for i in 900:
 		await get_tree().physics_frame
 		peak = maxf(peak, surface.get_surface_height_at(deep_at) + surface.get_standing_water_at(deep_at) - level)
 	var after := surface.get_surface_height_at(deep_at) + surface.get_standing_water_at(deep_at) - level

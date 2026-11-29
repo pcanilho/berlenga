@@ -863,10 +863,39 @@
 				How far [param passes] wheel passes pack the soil, 0 to 1: most of it in the first few ([code]1 - exp(-passes / 4)[/code]).
 			</description>
 		</method>
+		<method name="break_crust">
+			<return type="void" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<description>
+				A load broke through a frozen bog or mud layer, or a dried mud crust, at [param position] over [param radius]: the crust there is gone (a bog's mat tears, see [method tear_mat]), the soft layer under it bears, and frozen cells freeze again from the top. A vehicle calls it when its wheel load passes [method get_crust_bearing]. Counted by [method get_crust_break_count].
+			</description>
+		</method>
+		<method name="get_crust_bearing" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="width" type="float" default="0.3" />
+			<description>
+				The wheel load in newtons that the crust at the point bears before it breaks, for a tyre [param width] wide; 0 where no crust lies over a soft layer. A frozen bog or mud layer is rated by Gold's law on its frozen thickness (see [member frozen_crusts]), a dried mud crust as a stiff layer over soft mud (see [member mud_crusts]); the larger counts.
+			</description>
+		</method>
+		<method name="get_crust_break_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many times a load has broken through a crust since start (see [method break_crust]).
+			</description>
+		</method>
 		<method name="get_mat_tear_count" qualifiers="const">
 			<return type="int" />
 			<description>
 				How many times a load has torn a peat bog's root mat since start (see [method tear_mat]).
+			</description>
+		</method>
+		<method name="get_mud_crust_at" qualifiers="const">
+			<return type="Vector2" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				A dried mud crust at the point (see [member mud_crusts]): x the soft mud's depth under the crust's top, m; y the crust's thickness, m.
 			</description>
 		</method>
 		<method name="get_peat_bog_at" qualifiers="const">
@@ -977,6 +1006,9 @@
 		<member name="follow_target" type="NodePath" setter="set_follow_target" getter="get_follow_target" default="NodePath(&quot;&quot;)">
 			The node the field follows; the camera when empty.
 		</member>
+		<member name="frozen_crusts" type="bool" setter="set_frozen_crusts" getter="is_frozen_crusts" default="true">
+			A frozen layer over a peat bog or a soft mud layer is a plate over the soft layer, rated like an ice road by Gold's law on its frozen thickness: a wheel load past it breaks through into the soft layer, and a load left standing creeps through it in time (sooner the heavier it is). The frost goes into a bog's saturated peat slower than into the soil round it. Needs [member frozen_ground]. See [method get_crust_bearing].
+		</member>
 		<member name="frozen_ground" type="bool" setter="set_frozen_ground" getter="is_frozen_ground" default="true">
 			If [code]true[/code], the soil freezes from the top below 0 C (about 9 cm in a night at -5 C, deeper over a winter, nothing under snow) and holds as a hard crust: feet and wheels barely mark it, the ruts already in it stay rigid, and water stands on it. A thaw works down from the top: the thawed layer over the frost is soaked and soft, so ruts cut deep in it, and the ground stays weak for some days after the frost has gone. New ground starts from the [WeatherMap3D] climate's frost for the day.
 		</member>
@@ -1024,6 +1056,9 @@
 		</member>
 		<member name="mud_auto_depth" type="float" setter="set_mud_auto_depth" getter="get_mud_auto_depth" default="0.5">
 			The mud layer's depth where water gathers by itself, in metres: valley floors, hollows and flats below slopes (a high topographic wetness index) and the first metres of a bank, on ground under about 10 degrees. Needs [member data_map].
+		</member>
+		<member name="mud_crusts" type="bool" setter="set_mud_crusts" getter="is_mud_crusts" default="true">
+			Drying mud crusts from the top over the mud still soft under it, at the evaporation, slower as the crust thickens; the soft mud drains away over days, and rain softens the crust back over hours. The crust bears as a stiff layer over a soft one: a light vehicle rides a few centimetres of it, a heavy one breaks through into the mud. See [method get_mud_crust_at] and [method get_crust_bearing].
 		</member>
 		<member name="mud_layer" type="bool" setter="set_mud_layer" getter="is_mud_layer" default="true">
 			Deep mud: where the ground is wet, a soft layer of clay and silt over the firm base, as deep as [member mud_map] and the rules of [member mud_auto_depth] give. It flows as a Bingham fluid (stiff mud holds a rut, slurry closes it), bears and grips as clay, and lets wheels sink to the base.
@@ -1164,7 +1199,7 @@
 			Wheels in running water from the water contract scour the bed: a share of the rut (rising with the current's shear past the remoulded soil's 0.5 Pa) and most of its rims leave as fines dropped into the water ([method WorldWater.add_sediment_mass]), a plume the stream carries on. A wheel on a bank over water tests the bank as an infinite-slope slab 0.5 m deep (Skempton and DeLory 1957) under its load, carried undrained by the pore water where the slab lies below the water table (the stream's level plus a 0.3 m fringe); under a factor of safety of 1 the slab slumps to the toe as fresh mud and half its fines go into the water.
 		</member>
 		<member name="peat_water" type="bool" setter="set_peat_water" getter="is_peat_water" default="true">
-			Ruts torn through a peat bog's root mat fill with dark peat water from the bog's water table, 5 cm under its surface, through the loose living peat in a few minutes of world time ([member runoff_time_scale]); water standing over the table drains back down to it. Water on a bog does not soak in: the peat under it is saturated. Needs [member peat_bogs] and [member standing_water].
+			Ruts torn through a peat bog's root mat fill with dark peat water from the bog's water table, 5 cm under its surface, through the loose living peat in a few minutes of world time ([member runoff_time_scale]); water standing over the table, in the ruts or on the unbroken mat, drains back down to it. Needs [member peat_bogs] and [member standing_water].
 		</member>
 		<member name="peat_bogs" type="bool" setter="set_peat_bogs" getter="is_peat_bogs" default="true">
 			Peat bogs where water gathers on flat ground (a high wetness index on the terrain's data map and under a few degrees of slope; without a map, waterlogged ground): hashed patches 12 to 22 m across with irregular edges. A fibrous root mat over soft peat (Wong's muskeg model): the mat bears a light vehicle at under 12 cm, but a heavy truck's wheels press it past that and tear it, or a tyre spinning hard shreds it, and the wheel drops into the peat, up to 80 cm. Torn, it stays torn for the next vehicle (see [method tear_mat]). Peat is little sticky.
