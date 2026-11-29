@@ -1678,3 +1678,18 @@ plants rotted out; cream-buff, porous, no beds or dark minerals, mossier than th
 its pillars out within 2.5 m of a spring mouth, so the water comes out of an open face. Bench:
 `--world --world-size=2048 --karst-report --spring-spot=2 --view=river` (per spring: stones by the mouth),
 `--rock=limestone,tufa` (one lump), `--no-karst`.
+
+## Stone LOD clusters, built (29 Nov)
+`lod_clusters` (on). The renderer picks one LOD per MultiMesh, from its bounds' nearest point and (through lod_bias) its
+biggest stone. A 32 m cell drew each shape as one MultiMesh, so a camera standing in a block field drew every block of
+the cell at the nearest one's full detail, and the chips wedged between them at the biggest block's size: 84 M of the
+view's 116 M triangles. The established answer is per-cluster LOD over instances, as Unreal's hierarchical instanced
+static meshes (a cluster tree, each cluster with its own bounds and LOD) and the GPU-driven pipelines' per-cluster
+culling and LOD selection (Haar and Aaltonen, SIGGRAPH 2015; Wihlidal, GDC 2016). Here on the CPU when a cell is
+packed: a shape group of more than 48 stones splits by stone size (an octave each), then in space (halved at the median
+along its longer side) until each cluster holds at most 48; each is its own MultiMesh with its own lod_bias. A stone's
+custom randoms now come from its position, the same whichever cluster it falls in. The ground grains (2 to 8 m cells),
+cut to one fixed LOD, keep their shapes' coarser LODs below it as LODs, with the biggest grain as lod_bias.
+Close block-field view: 116 M to 32 M triangles before culling (scree cells 84 M to 19 M, grains 25 M to 6 M), nodes
+2293 to 4078 (smaller bounds also cull better). Raster and PT A/B from one build differ only by a tree's shadow in the
+wind; the path tracer traces the full shapes either way (its BLAS takes LOD 0).
