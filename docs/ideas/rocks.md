@@ -1595,3 +1595,101 @@ Agreed with terrain on 25 Nov.
     Along the drawn face's normal the flanks of a flute moved sideways and the ridges stayed in front of the pillars.
     Landscape3D uses it.
 
+
+## Cliff kit in the world cache (26 Nov)
+The kit's boxes are fixed by the world (hashes of positions, the unrecessed face), so they go in the world cache
+(world_cache.h) like the obstacle cells: zones of 4 by 4 squares (32 m), keyed by the generator's result, every
+relief provider's state (the drawn relief the kit fits to), `cliff_block_max_slope`, `cliff_recess` and the kit's
+rules version. A zone not in the cache is built whole and stored. The relief and generator part of the key is worked
+out on the main thread after each change (relief_changed, the generator's `changing`, a reset); a square asked for
+while it is stale is built and not stored. `get_kit_stats()`: squares built and loaded, build time, a hash of every
+box. Check (rocks bench cliff view): warm 17,456 squares loaded, none built, the same box hash; the cliff stage
+13.1 s cold to 3.7 s warm (10.9 s of kit building gone); a warm raster still byte-identical to one with the kit
+rebuilt.
+
+## Frost-shattered block fields, built (26 Nov)
+`block_fields` (on), in the scree layer's packing. Gate (`get_block_field_at`): periglacial cold (MAAT under -1 to
+-3 C at the point's height) and a tundra summer (warmest month under 11 to 8 C: Koeppen ET, the tree line's 6 to
+10 C) from the weather's climate; slopes under 20 to 26 degrees (Ballantyne 1998: blockfields only under about 25
+degrees, steeper is talus); thin regolith, the complement of the frost sorting's soil gates (deep, fine soil sorts
+into circles and stripes, thin or rocky ground stays blocks); no water, sand, sea or ice. Blocks 0.25 to 2 m, a power
+law (2.2), angular (the scree family), 85% cover, little sunk (openwork: resting on each other), leaning to 25
+degrees. On 4 to 20 degrees they gather in block streams, downslope stripes 8 m apart, long axes down the fall line
+and dipping upslope (imbrication; Boelhouwers and Sumner 2003). The climate joins the obstacle cache's key. Bench:
+`--world --uplift=0.5 --frost=-6 --view=scree --block-spot[=stream] --eye=1.7 --dist=10 --beyond=25`,
+`--no-block-fields` for the before frame. Not yet: a second tier of blocks perched on the first, far cover maps
+(the far tier's big blocks only), lichen-dark tops by age (the shared lichen terms apply as on other stones).
+
+Ground (27 Nov): thin soil or bare rock shatters to blocks in place; deeper regolith is blocky too where the rock
+breaks coarse (granite 1, basalt 0.85, sandstone 0.7; slate and limestone weather to fines), the blockfields that
+mantle whole plateaus and gentle upper slopes and the block streams on 5 to 20 degrees (Ballantyne 2018, ch. 9;
+Goodfellow 2012; Rea et al. 1996), except where the frost sorting claims the ground (deep fine soil, wet, under 10 to
+15 degrees: _frost_gate's own factors, so the two stay complementary). At first only thin soil counted, which in the
+generator's worlds is ledges and gully walls. Bench: `--world --world-size=1024 --uplift=0.2 --frost=-6 --view=scree
+--block-spot=even --eye=1.7 --dist=10` (a field on an even 4 to 20 degree slope, the ground within 10 m off its plane
+by under 1 m; spot 104, 80).
+
+Cover (29 Nov): clast-supported and openwork, blocks over the whole surface resting on one another with fines only at
+depth (Ballantyne 2018, ch. 9; Rea et al. 1996; Potter and Moss 1968 at Hickory Run): full cover tried 3.5 times over,
+the spacing test letting blocks lean in and overlap (0.6 of the summed radii, talus keeps 0.8), and spalls of 12 to 25
+cm wedged in the gaps (30% more cover), so the voids read dark, not as soil. Block streams thin to 55% between their
+stripes rather than 20% (stone runs are continuous boulder sheets). The blocks use their own library bin with the
+oldest surface age (fields are relict, thousands of years still), so they carry lichen rosettes and weathering
+while the scree around them stays fresh.
+
+## Desert varnish, built (26 Nov)
+`desert_varnish` (on). The amount follows the climate's precipitation at the field (with the terrain's rain pattern):
+none over about 400 mm a year, full under about 180 mm (Dorn 2009: thick dark varnish in arid lands, patchy and thin
+in semi-arid, washed off and outgrown by lichens where wetter), checked every 2 s. In the rock shader, on old surfaces
+(surface_age, never fresh breaks): manganese-black on the exposed tops and in curtains down the runoff lines of steep
+faces (the mesh's flow routing, COLOR.a, broken along their length), iron orange-brown on the undersides and near the
+soil, a pale ground-line band, one satin sheen over the crystals. Lichens and moss go with it (they need frequent wetting; lichen
+acids etch varnish). Pieces of the terrain's own wall (cliff blocks, pillars, ledges) take the wall's varnish instead:
+one shared rule, `WorldContracts::cliff_varnish_shader_code()` (wc_cliff_varnish: patina film, manganese curtains from
+lips 30 m apart, iron band over the foot from terrain_cliff_foot_map), which the terrain's cliffs draw by too, so a
+piece and the face round it carry the same film and curtains (26 Nov). The climate rule is
+WorldContracts::varnish_at (wc_varnish in GLSL). Bench:
+`--rock=granite,glacial --varnish=1` (one stone), `--world --rain-climate=150 --view=tor --dist=7` and
+`--no-varnish` for the world's before frame.
+
+## Stream sinks and springs, built (26 Nov)
+`karst` (on). RockField3D answers WorldCaves (terrain's contract, dd8e6009) from the generator's raw river network
+(`get_rivers(area, false)`) and its own rock types (`_type_at`: limestone, or the soft strata when soft_rock_type is
+limestone). A swallet where a stream first runs onto limestone after two points off it (an allogenic sink at the
+contact; Ford and Williams 2007, ch. 5), capacity 0.6 to 1.8 times its mean flow (it sinks whole in the dry months,
+floods run on down the blind valley), not on rivers over 20 m3/s, the shore or the map's edge. Its resurgence lower
+down the same valley: where the river leaves the limestone (a contact spring), else 1.2 km on or at the river's end,
+at least 8 m lower and 150 m on, on the valley wall 0.5 to 12 m above the bed (the water table), facing the channel;
+base flow 0.02 to 0.08 m3/s; lag at 1.7 km a day (Worthington 1991). karst_changed on a new ground or a change of
+rock types, seed or river area. The river layer's stones follow the raw network, so a blind valley keeps its
+boulder bed. Bench: `--world --world-size=2048 --karst-report` (2 sinks, 2 springs lower, 2 rivers ending at a sink,
+1 spring-fed), `--no-karst`. Not yet: a sink's swallow hole in the bed.
+
+### Tufa at the springs (26 Nov)
+Spring water loses its carbon dioxide as it leaves the rock and tumbles, so calcite comes out of it as tufa, laid
+round mosses and algae (Pentecost 2005, "Travertine"; Ford and Pedley 1996; Arenas et al. 2014 on barrage tufa). Each
+WorldCaves resurgence gets a mound of 12 to 17 lumps (0.6 to 1.3 m) round the back and sides of its mouth, set a fifth
+of their height in their own deposit; a wet apron of lumps down the outfall to the stream (a tufa cascade, Pedley
+1990), widening as it goes; and crescent barrages across the apron every 1.3 to 3 m, close-set lumps convex
+downstream, each holding a pool, wider and further apart down the outfall. The deposit reaches up to 30 m: every
+cell it crosses lays its share from the spring's own seed (27 Nov; at first it was a few lumps cut at cell edges). The lumps are their own family, RockGenerator::FAMILY_TUFA: a
+cluster of 7 to 11 rounded lobes joined by a smooth minimum (botryoidal), a knobbly skin and holed by vugs where the
+plants rotted out; cream-buff, porous, no beds or dark minerals, mossier than the rock round it. The cliff kit leaves
+its pillars out within 2.5 m of a spring mouth, so the water comes out of an open face. Bench:
+`--world --world-size=2048 --karst-report --spring-spot=2 --view=river` (per spring: stones by the mouth),
+`--rock=limestone,tufa` (one lump), `--no-karst`.
+
+## Stone LOD clusters, built (29 Nov)
+`lod_clusters` (on). The renderer picks one LOD per MultiMesh, from its bounds' nearest point and (through lod_bias) its
+biggest stone. A 32 m cell drew each shape as one MultiMesh, so a camera standing in a block field drew every block of
+the cell at the nearest one's full detail, and the chips wedged between them at the biggest block's size: 84 M of the
+view's 116 M triangles. The established answer is per-cluster LOD over instances, as Unreal's hierarchical instanced
+static meshes (a cluster tree, each cluster with its own bounds and LOD) and the GPU-driven pipelines' per-cluster
+culling and LOD selection (Haar and Aaltonen, SIGGRAPH 2015; Wihlidal, GDC 2016). Here on the CPU when a cell is
+packed: a shape group of more than 48 stones splits by stone size (an octave each), then in space (halved at the median
+along its longer side) until each cluster holds at most 48; each is its own MultiMesh with its own lod_bias. A stone's
+custom randoms now come from its position, the same whichever cluster it falls in. The ground grains (2 to 8 m cells),
+cut to one fixed LOD, keep their shapes' coarser LODs below it as LODs, with the biggest grain as lod_bias.
+Close block-field view: 116 M to 32 M triangles before culling (scree cells 84 M to 19 M, grains 25 M to 6 M), nodes
+2293 to 4078 (smaller bounds also cull better). Raster and PT A/B from one build differ only by a tree's shadow in the
+wind; the path tracer traces the full shapes either way (its BLAS takes LOD 0).

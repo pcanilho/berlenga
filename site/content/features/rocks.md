@@ -22,11 +22,12 @@ summary: "Rocks and stones as geometry, broken along each rock type's joints and
 
 - **Mineral glints** (`RockField3D.mineral_glints`): glossy crystals in granite and other quartz-bearing rock keep sparkling at a distance, counted per pixel footprint, and lichen, moss, water, snow and dust cover them.
 - **Ground contact and aspect** (rock material: `contact_height`, `aspect_strength`; RockField3D `ground_contact`, `ground_blend`, `ground_blend_height`, `ground_material`): stones sit in the soil, with damp, gritty ground and fines banked uphill round each foot; the foot blends into the ground with a soil band, or takes the ground's own grain with a damp, darker foot (the landscape's TerrainMaterial3D when `ground_material` is unset), and stones take wetness and snow from the weather; moss grows on shaded faces and lichen on sunlit ones.
+- **Desert varnish** (`RockField3D.desert_varnish`): in dry climates old stones darken with a black film on their tops and down the runoff paths of steep faces, and turn orange-brown underneath and near the soil; fresh breaks stay bright; cliff wall pieces take the same varnish as the cliff behind them.
 - **Moss cushions** (`moss_cushions`): on near stones, moss grows as real cushions 1 to 3.5 cm thick, with tufts that hold up under path tracing.
 
 ## Placement
 
-- **Rock fields** (`RockField3D`: `rockfall_`, `scree_`, `glacial_`, `river_`, `shore_`, `cliff_` layers; `layer_enabled`; `cliff_block_max_slope`; `far_thinning`, `far_radius`, `far_min_size`, `far_widen`): rocks placed by the processes that put them there: rockfall, scree, glacial till, river beds, shores and cliff courses, the coursed wall blocks covering even sheer faces, streamed round the camera with colliders near it; past the near field, only the larger rocks carry on out to the horizon, grown so the slope keeps its stone cover.
+- **Rock fields** (`RockField3D`: `rockfall_`, `scree_`, `glacial_`, `river_`, `shore_`, `cliff_` layers; `layer_enabled`; `cliff_block_max_slope`; `lod_clusters`; `far_thinning`, `far_radius`, `far_min_size`, `far_widen`): rocks placed by the processes that put them there: rockfall, scree, glacial till, river beds, shores and cliff courses, the coursed wall blocks covering even sheer faces, streamed round the camera with colliders near it and drawn in clusters by size and place, each at its own level of detail, so near stones stay full; past the near field, only the larger rocks carry on out to the horizon, grown so the slope keeps its stone cover.
 - **Cliff pillars** (`RockField3D`: `cliff_kit`, `cliff_recess`): steep fluted faces are built of joint-bounded rock pillars in columns, with the drawn face stepping back behind them.
 
   ![A fluted cliff foot, left the bare heightfield face, right built of rock pillars, raster](media/rocks-cliff-kit.jpg)
@@ -39,7 +40,8 @@ summary: "Rocks and stones as geometry, broken along each rock type's joints and
 
   *Shingle shore: before, scattered pebbles on bare sand; after, a band of gravel and small pebbles runs along the shore below the cobbles.*
 
-- **Frost-sorted ground** (`RockField3D.frost_sorting`): on cold, wet, gentle soil, frost sorts the stones into circles round fine-soil centres, drawn out into stripes on slopes.
+- **Block fields** (`RockField3D.block_fields`): frost-shattered, lichened angular blocks pack cold, gentle, thin-soiled ground above the tree line, with chips wedged between them and block streams down slopes.
+- **Frost-sorted ground** (`RockField3D.frost_sorting`): on cold, wet, gentle soil, frost sorts the stones into circles round fine-soil centres, drawn out into stripes on slopes; the centres stay almost bare and plants keep to the stony borders.
 - **Runoff gravel** (`RockField3D.runoff_gravel`): coarse lag gathers on gully floors and fine grains spread on the fans below.
 - **Rain splash pedestals** (`RockField3D.rain_pedestals`): on bare, rained-on soil, stones stand on little columns of the soil they shielded from the splash, and some topple off.
 - **Breakable stones** (`RockField3D.break_stone`): stones split into pieces along rough rock breaks, and layered rock into slabs.
@@ -54,5 +56,6 @@ summary: "Rocks and stones as geometry, broken along each rock type's joints and
 - **Tors and coasts** (`layer_enabled`: `LAYER_TOR`, `LAYER_COAST`; rock material `salt_bloom`): tors and outcrops on convex crests, with granite woolsack blocks and weathering pans; sea stacks cut into sharp-edged joint blocks with spray pitting only on upward faces, arches and wave-cut platforms on rocky coasts, with a wet barnacle and weed band below high water and a dark splash band above; on sheltered rock, sea spray salt dries to a white crust that is gone while the rock is wet.
 - **Landforms** (`layer_enabled`: `LAYER_LANDFORM`): hoodoo rows on bare soft slopes, limestone pavement on flat limestone benches, rows of sandstone fins on gentle bare sandstone, about half pierced by an arch, clusters of rounded sandstone knobs (goblins) on flat bare sandstone, and bedrock slabs drilled with potholes, grinder stones inside, on steep stream reaches.
 - **Ledge slabs** (`RockField3D.ledge_slabs`): caprock slabs overhang the lips of hard-bed benches, broken along their joints.
+- **Karst springs** (`RockField3D.karst`): streams running onto limestone sink at a swallet and come out again lower down the valley at a spring in its wall, building tufa mounds and dams.
 - **Caves** (`CaveNetwork3D.build_meshes()` or `follow_target`, `speleothems`, `scallops`, `cave_streams`, `add_sea_cave()`, `sea_surge`; `terrain3d`): cave networks grow behind limestone cliff-foot entrances (Paris 2021) and are meshed into the hillside around the opening, also on Terrain3D; stalactites, stalagmites and columns grow where water drips through the roof, and flow scallops the walls; streams run over washed, wet gravel beds. Sea caves follow cracks into sea cliffs, their walls stepped by beds of uneven thickness, flooded at the mouth by the sea, which surges in with each swell so bodies wade and swim and the walls get wet, some ending in a chamber with a blowhole to the cliff top.
 

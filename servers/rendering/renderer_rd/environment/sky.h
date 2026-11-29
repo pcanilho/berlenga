@@ -305,6 +305,20 @@ public:
 		Sky *dirty_list = nullptr;
 		float baked_exposure = 1.0;
 
+		// Time slicing of the half-resolution octmap pass in real-time mode (rendering/reflections/sky_reflections/
+		// realtime_time_slices): its own texture, kept between frames, drawn one band of rows a frame.
+		RID octmap_half;
+		RID octmap_half_fb;
+		Size2i octmap_half_size;
+		int octmap_slice = 0;
+		bool octmap_half_filled = false;
+		float octmap_full_multiplier = 0.0f; // the luminance x brightness multiplier at the last whole redraw
+		Vector3 octmap_full_position;
+		Vector3 octmap_full_sun;
+		SkyMaterialData *octmap_full_material = nullptr;
+
+		void free_octmap_half();
+
 		// State to track when radiance octmap needs updating.
 		SkyMaterialData *prev_material = nullptr;
 		Vector3 prev_position;
@@ -330,6 +344,7 @@ public:
 
 	uint32_t sky_ggx_samples_quality;
 	bool sky_use_octmap_array;
+	int realtime_time_slices = 4; // rendering/reflections/sky_reflections/realtime_time_slices
 
 	Sky *dirty_sky_list = nullptr;
 	mutable RID_Owner<Sky, true> sky_owner;

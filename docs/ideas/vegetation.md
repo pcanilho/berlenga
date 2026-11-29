@@ -1637,6 +1637,15 @@ PRESET_HORSE_DUNG 105, PRESET_DEER_PELLETS 106, PRESET_DUNG_ROUGH 107; PRESET_MA
   also in the wood (shade to 0.9). All in the light (shade under 0.4), slopes under 30 degrees, 2 m from water.
   Roughs and pats keep GrassField3D blades out through sward_mound, as the mounds do; the lawn round them is the
   sward's own (graze_height and the lawn mosaic).
+- Pasture (26 Nov, scene: a cattle meadow drew waist-high ungrazed grass). The lawn needs grazing pressure: a
+  WorldStand.add_browse disc over the pasture (pressure about 0.9; reach is the browse line on trees, cattle about
+  1.5 m). Every set, not only deer, now keeps to RULE_BROWSE 0.3 and up, so that one disc gives the cropped sward,
+  the pats and the roughs together, and with no disc none of them.
+- Grazed herbs (27 Nov, scene: the flowering grasses stood waist-high on the pasture). Stock bite the meadow herbs and
+  flowering grasses too, so a grazed pasture hardly flowers (Rook et al. 2004, Biol. Conserv. 119, livestock type and
+  pasture biodiversity), but refuse docks, nettles and thistles. VegetationField3D puts 95% of a herb's plants at
+  their hay stubble (the cut meshes) by smoothstep(0.3, 0.8) of the browse pressure, the lawn's own curve; the
+  grazing set's plants and those three are left standing.
 - Meshes. Pat: a ring-grid dome with a wobbly outline and coil ridges, crust paling from the top and rim, broken
   into plates with grass through it when old; roughness 0.5 fresh to 0.88 crusted. Horse dung: 6 to 14 domed balls
   with straw fibres. Deer pellets: 2 x 6 domes each, 2 to 4k triangles a group. Rough: 500 to 750 blades 20 to
@@ -2359,3 +2368,40 @@ Sources: [CAVM bioclimate subzones](https://data.arcticatlas.org/geodata/maps/cp
 [Arctic Centre, bioclimatic subzones](https://arcticcentre.org/en/arctic-region/maps/bioclimatic-subzones/);
 [Gould et al. 2003, JGR 108(D2) 8167](https://www.geobotany.uaf.edu/library/pubs/GouldWA2003_jgr_108_8167.pdf);
 [D'Amico et al. 2015, Catena](https://iris.unito.it/retrieve/handle/2318/1522811/161168/D'Amico%20et%20al.,%202015%20Catena%20patterned%20ground%20Post%20Print_4aperto.pdf).
+
+## Flower drifts and carpets (Paulo, 29 Nov: "flowers fields or patches like real life"; picked drifts plus carpets)
+
+Real meadows do not hold an even sprinkle of every flower. Clonal spread (creeping buttercup's stolons, clover's
+runners, yarrow's rhizomes) and seed falling close to the parent (most propagules land near the mother plant; small
+aggregates the size of the parent's seed shadow: "Small-scale spatial structure within patterns of seed dispersal",
+Oecologia 158, 2008) build clumps of a few metres, and the field's soil and history (a damp hollow, a dry bank, an
+old disturbance) decides which flower dominates over tens of metres: a yellow buttercup stretch, a white ox-eye bank.
+Same-species aggregation also lets weak competitors persist (Monzeglio and Stoll 2005, Oecologia 145).
+
+Technique: multilevel clustering (Lane and Prusinkiewicz 2002, "Generating spatial distributions for multilevel
+models of plant communities", Graphics Interface): a coarse density layer decides where the fine clumps may form.
+- `PlantSpecies.drift_scale / drift_cover / drift_floor`: a second, coarser value-noise layer. Inside a drift the
+  species' `patch_scale` clumps close up (their cover rises to min(0.5 + patch_cover, 0.95)); between drifts it keeps
+  `drift_floor` of its density in clumps of half the cover. `get_drift_gain()` stands the plants closer where they
+  grow (pattern spacing / sqrt(gain)) so the species keeps about its count: drifts move flowers, they do not remove them.
+- `PlantGenerator.get_flower_drift(preset)`: clover 25 m; daisy, dandelion, yarrow, red campion 35; buttercup,
+  sorrel, meadow cranesbill 45; ox-eye, knapweed, scabious, wild carrot 60; poppy, cornflower 80.
+- `VegetationField3D.flower_drifts` (on): species of those presets that set no drift take it. The far colour reads
+  the same suitability, so drifts show from afar too.
+- Vegetation bench `--test=drifts`: 10 m squares range from sparse to dense (densest tenth over 6x the sparsest and
+  twice the spread without drifts), the count within 40 %. Grass bench `--flower-drifts=0`: the before frame.
+
+Carpets: mass-flowering species that hold whole stretches on their own, each by its own rule.
+- `PRESET_BLUEBELL` (Hyacinthoides non-scripta; Stace 2019; Grime, Hodgson and Hunt 2007): strap leaves 18 to 35 cm
+  arching over, a scape 24 to 45 cm nodding at the top to one side with 5 to 12 violet-blue bells crowded on it, tips
+  curled back; flowers April and May (150 to 450 degree days), leaves up from late winter, gone by July
+  (`get_presence`). In `make_floor` for oak (dense) and beech (fewer), drift 60 m.
+- `PRESET_WILD_GARLIC` (ramsons, Allium ursinum): two or three broad elliptic leaves on twisted stalks, a stem 14 to
+  36 cm under a loose umbel of 6 to 18 white stars on 1.5 to 2.8 cm pedicels; April to June; gone by early July.
+  `make_floor` oak (within 25 m of water: damp, rich ground) and riparian, drift 40 m.
+- `make_margin(MARGIN_POPPY_FIELD)`: an unsprayed cereal or first-year fallow red with corn poppies right across
+  (`RULE_FIELD_EDGE` to the field's middle), cornflower and mayweed among them; the poppy's seed bank lasts decades
+  and germinates wherever the soil is turned (Wilson and King 2003; Kay 1994). Drift 80 m.
+- Heather moor in August was already a carpet (`make_heath`, `make_bog`); nothing new there.
+- Checks: vegetation `--test=drifts` (carpets in the oak floor in spring at their heights, gone in July; poppies
+  across the field); plants bench forb check (bluebell, ramsons: heights in flower, none in March).

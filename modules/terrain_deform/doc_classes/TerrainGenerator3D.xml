@@ -77,6 +77,13 @@
 				[/codeblock]
 			</description>
 		</method>
+		<method name="get_contact_springs" qualifiers="const">
+			<return type="Array" />
+			<param index="0" name="min_discharge" type="float" default="0.0" />
+			<description>
+				Contact springs of [member spring_lines]: where the base of a hard band of [member strata_enabled] crops out on a slope, the water that soaked into the band upslope comes out (a perched aquifer over the soft rock, Dupuit-Forchheimer; Toth 1963). Recharge is [member spring_infiltration] of the water yield where the band's hard rock is at the surface, routed down the band's base; each month's flow comes from a linear store with [member spring_recession] (Maillet). Springs under [param min_discharge] (else [member spring_min_discharge]) m³/s mean are left out. Each is a [Dictionary]: [code]position[/code], [code]direction[/code] (the ground's fall line), [code]band[/code], [code]discharge_months[/code] (12 values), [code]mean[/code], [code]discharge[/code] (for [member discharge_month]), [code]recharge_area[/code] (m²) and [code]id[/code].
+			</description>
+		</method>
 		<method name="get_discharge" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="area" type="float" />
@@ -406,8 +413,10 @@
 		<method name="get_rivers" qualifiers="const">
 			<return type="Array" />
 			<param index="0" name="min_area" type="float" />
+			<param index="1" name="karst" type="bool" default="true" />
 			<description>
 				Rivers draining at least [param min_area] m², trunk rivers first. Channels follow the receivers of the erosion run (D8 area, so it grows downstream); each river runs upstream from an outlet or junction along the donor with the largest area (Hack's main stem), and the other donors start tributaries. Each river is a [Dictionary]: [code]points[/code] ([PackedVector3Array], world, head to mouth, on the ground, smoothed), [code]widths[/code] (m, from the discharge: [code]width = river_width_coefficient * discharge^0.5[/code], Leopold and Maddock 1953), [code]areas[/code], [code]discharge[/code] (m³/s at the mouth, in [member river_month]), [code]monthly_discharge[/code] ([PackedFloat32Array], the twelve months at the mouth), [code]own_discharge[/code] (that minus its tributaries'), [code]joins[/code] (index of the river it joins, -1 at an outlet), [code]ends_in[/code] ([code]"sea"[/code], [code]"lake"[/code], [code]"river"[/code] or [code]"edge"[/code]), [code]lake[/code] (the lake it ends in, else -1) and [code]from_lake[/code] (the lake whose outflow it is, else -1). A tributary's last point is the junction on the river it joins. Rivers end at the first cell of the sea or a lake, on the water; a lake's outflow starts at its outlet and carries its whole catchment.
+				With [param karst] (the default) and a [WorldCaves] producer, rivers sink at its swallets and rise at its resurgences: below a swallet each month carries its flow less what the swallet takes (up to its capacity), below a resurgence that much more (its swallets' water, lagged, plus its base flow). Reaches left dry are cut out, so a river may end with [code]ends_in[/code] [code]"swallet"[/code] ([code]swallet[/code] the id, [code]sink_taken[/code] m³/s) or [code]"dry"[/code], and a river rising at a spring has [code]resurgence[/code] (the id) and [code]spring_flow[/code] (m³/s). Heights and channels do not change. [code]karst[/code] false: the rivers as the ground drains, which a cave producer fits its swallets to; other river indices (waterfalls, river sites) refer to that list.
 			</description>
 		</method>
 		<method name="get_rock_exposure" qualifiers="const">
@@ -560,7 +569,7 @@
 			<param index="0" name="min_area" type="float" default="100000.0" />
 			<param index="1" name="min_height" type="float" default="5.0" />
 			<description>
-				Waterfalls along the rivers of [method get_rivers] ([param min_area]): runs of the channel steeper than 45 degrees in the eroded ground that drop at least [param min_height] m. Soft rock never stands steeper than [member critical_slope], so they form where rivers cut the hard bands of [member strata_enabled]. Each is a [Dictionary]: [code]top[/code] and [code]bottom[/code] (the lip and the foot, on the ground), [code]height[/code], [code]width[/code] and [code]discharge[/code] (of the river at the lip), [code]river[/code] (index in [method get_rivers]), [code]index[/code] (the lip's point in that river) and [code]hardness[/code] (of the rock at the lip; a lip that has just broken off stands on soft rock for a while), [code]face_run[/code] (m the face recedes over the drop: 3 where [member fall_lips] keeps it vertical), [code]jet_throw[/code] (m a free jet from the brink travels out over the drop, at critical flow) and [code]free_fall[/code] (the jet clears the face: a plunge rather than a cascade).
+				Waterfalls along the rivers of [method get_rivers] ([param min_area]): runs of the channel steeper than 45 degrees in the eroded ground that drop at least [param min_height] m. Soft rock never stands steeper than [member critical_slope], so they form where rivers cut the hard bands of [member strata_enabled]. Each is a [Dictionary]: [code]top[/code] and [code]bottom[/code] (the lip and the foot, on the ground), [code]height[/code], [code]width[/code] and [code]discharge[/code] (of the river at the lip), [code]river[/code] (index in [method get_rivers]), [code]index[/code] (the lip's point in that river) and [code]hardness[/code] (of the rock at the lip; a lip that has just broken off stands on soft rock for a while), [code]face_run[/code] (m the face recedes over the drop: 3 where [member fall_lips] keeps it vertical), [code]jet_throw[/code] (m a free jet from the brink travels out over the drop, at critical flow) and [code]free_fall[/code] (the jet clears the face: a plunge rather than a cascade). With [member spring_lines], falls that start on a face are added: from contact springs ([method get_contact_springs]) and karst resurgences of [WorldCaves], walked down the fall line to the foot. These carry [code]source[/code] ([code]"spring"[/code] for a contact spring, or [code]"karst"[/code]), [code]spring[/code], [code]discharge_months[/code], and [code]band[/code] or [code]resurgence[/code]; [code]river[/code] is -1.
 			</description>
 		</method>
 		<method name="get_world_rect" qualifiers="const">
@@ -957,6 +966,18 @@
 		</member>
 		<member name="soil_production" type="float" setter="set_soil_production" getter="get_soil_production" default="0.5">
 			Rate at which bare rock weathers into soil, in mm a year (P0 in Heimsath et al. 1997; measured 0.05 to 0.5). Ground eroding faster than this is bare rock: fast-rising ranges are bare, plains and gentle hills covered.
+		</member>
+		<member name="spring_infiltration" type="float" setter="set_spring_infiltration" getter="get_spring_infiltration" default="0.35">
+			Share of the water yield that soaks into a hard band where it is at the surface, feeding [method get_contact_springs].
+		</member>
+		<member name="spring_lines" type="bool" setter="set_spring_lines" getter="get_spring_lines" default="true">
+			Springs where hard bands crop out over soft rock ([method get_contact_springs]), and falls that start on a face from them and from karst resurgences, in [method get_waterfalls].
+		</member>
+		<member name="spring_min_discharge" type="float" setter="set_spring_min_discharge" getter="get_spring_min_discharge" default="0.0005">
+			Mean discharge in m³/s below which a contact spring is a seep and is left out.
+		</member>
+		<member name="spring_recession" type="float" setter="set_spring_recession" getter="get_spring_recession" default="60.0">
+			Days, the recession constant of a band's aquifer: longer evens the springs' flow over the year.
 		</member>
 		<member name="steps" type="int" setter="set_steps" getter="get_steps" default="300">
 			Time steps to simulate (on the coarsest grid when [member coarse_levels] coarsens).

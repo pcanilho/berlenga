@@ -1753,6 +1753,7 @@ TreeGenerator::ForkRule TreeGenerator::_fork_rule() const {
 
 void TreeGenerator::_grow_year(int p_year) {
 	_build_shadow_grid(p_year);
+	const bool ground_shrub = preset == PRESET_GORSE || preset == PRESET_BROOM;
 	{
 		// The leader split (trees.md 5z): the terminal bud of a stem due to fork dies and a few
 		// buds of the stem's own rank open around it.
@@ -1832,6 +1833,32 @@ void TreeGenerator::_grow_year(int p_year) {
 	const float a = params[PARAM_SHADOW_STRENGTH];
 	const int node_count = int(nodes.size());
 
+	// A gorse or broom bush in the open is about one shadow cell wide: the grid shades its whole lower half as the
+	// cells under its top, though its sides stand in the sky's light (the browse case below, for the whole bush). A bud
+	// out toward the bush's rim gets the side light its place there gives (open sky to the side and below the dome's
+	// edge), so the bush keeps growing and leafing at its foot, as real gorse and broom do in the open.
+	// The bush's radius in height bands: a bud's side light goes by how far out it is at its own height, so the
+	// lower flanks of a dome and the sides of an erect broom count as outside too.
+	float shrub_rim[8] = {};
+	float shrub_top = 0.0f;
+	const bool shrub_side = ground_shrub && forest_shade <= 0.0f;
+	if (shrub_side) {
+		for (const Node &n : nodes) {
+			if (!n.removed && !n.dead) {
+				shrub_top = MAX(shrub_top, n.end().y - nodes[0].start.y);
+			}
+		}
+		for (const Node &n : nodes) {
+			if (!n.removed && !n.dead) {
+				const int band = CLAMP(int((n.end().y - nodes[0].start.y) / MAX(shrub_top, 0.05f) * 8.0f), 0, 7);
+				shrub_rim[band] = MAX(shrub_rim[band], Vector2(n.end().x - nodes[0].start.x, n.end().z - nodes[0].start.z).length());
+			}
+		}
+		// A band's rim is at least the bands' widest below it over half: the dome's flank, not a stray twig.
+		for (int k = 1; k < 8; k++) {
+			shrub_rim[k] = MAX(shrub_rim[k], 0.5f * shrub_rim[k - 1]);
+		}
+	}
 	// Light reaching each bud; buds in deep shade die (Stava's light-dependent bud fate).
 	for (Bud &b : buds) {
 		if (!b.alive) {
@@ -1844,6 +1871,11 @@ void TreeGenerator::_grow_year(int p_year) {
 		}
 		const Vector3 p = n.end() + b.dir * (cell * 0.5f);
 		b.light = CLAMP(1.0f + a - _shadow_at(p), 0.0f, 1.0f);
+		if (shrub_side && shrub_top > 0.3f) {
+			const int band = CLAMP(int((p.y - nodes[0].start.y) / shrub_top * 8.0f), 0, 7);
+			const float out = Vector2(p.x - nodes[0].start.x, p.z - nodes[0].start.z).length() / MAX(shrub_rim[band], 0.1f);
+			b.light = MAX(b.light, 0.5f * Math::smoothstep(0.4f, 0.9f, out));
+		}
 		if (browse_now && p.y - nodes[0].start.y < browse_height) {
 			// A hedged bush (trees.md 5aw) is smaller than the shadow grid's cells, its buds crowded on short stubs: the
 			// grid shades them all as one dark cell, though the bush stands lit on its outside.
@@ -1853,7 +1885,10 @@ void TreeGenerator::_grow_year(int p_year) {
 		// keep spreading along the ground; stems and basal sprouts are exempt.
 		// A krummholz mat spreads along the ground and roots where its limbs touch (layering;
 		// Marr 1977): only buds in the soil die.
-		if (b.node != 0 && n.order > 0 && p.y < (krummholz > 0.0f ? Math::lerp(0.3f, 0.02f, krummholz) : 0.3f)) {
+		// Gorse and broom branch to the ground: their low shoots are what makes the bush leafy to its foot (Clements
+		// et al. 2001; Peterson and Prasad 1998); only buds in the soil die.
+		const float bud_floor = krummholz > 0.0f ? Math::lerp(0.3f, 0.02f, krummholz) : (ground_shrub ? 0.02f : 0.3f);
+		if (b.node != 0 && n.order > 0 && p.y < bud_floor) {
 			b.alive = false;
 			continue;
 		}
@@ -17342,7 +17377,23 @@ static const TreeLod SHRUB_LODS[] = {
 	{ 0.2f, 0.15f, 0.03f },
 	{ 0.8f, 0.04f, 0.08f },
 };
-static Span<TreeLod> tree_lods(bool p_shrub) {
+// Gorse (trees.md 5u): its foliage is spines 1.5-4 cm long and under 2 mm thick, and flowers under 2 cm, some half
+// million of them on a mature bush (4.4 million triangles at full detail). Godot compares a level's error against
+// the pixel threshold over the screen's width, so SHRUB_LODS' first level comes in at 18 m at 1080p (40 degree
+// field), not the 8 m it was meant for; gorse takes it at that 8 m (5.4 mm, a pixel there). At 8 m a spine is a
+// third of a pixel across and a flower three, so thinning 30% of them and growing the rest by 1/sqrt(0.7) keeps the
+// bush's coverage and colour (Cook et al. 2007): at 100% crop the two read the same (optimisation.md). Its other
+// levels match the far mesh's (split off at the 0.05 level), so they stay.
+static const TreeLod GORSE_LODS[] = {
+	{ 0.0054f, 0.7f, 0.0015f },
+	{ 0.05f, 0.5f, 0.01f },
+	{ 0.2f, 0.15f, 0.03f },
+	{ 0.8f, 0.04f, 0.08f },
+};
+static Span<TreeLod> tree_lods(bool p_shrub, bool p_gorse = false) {
+	if (p_shrub && p_gorse) {
+		return Span<TreeLod>(GORSE_LODS, sizeof(GORSE_LODS) / sizeof(TreeLod));
+	}
 	return p_shrub ? Span<TreeLod>(SHRUB_LODS, sizeof(SHRUB_LODS) / sizeof(TreeLod)) : Span<TreeLod>(TREE_LODS, sizeof(TREE_LODS) / sizeof(TreeLod));
 }
 static bool is_shrub(TreeGenerator::Preset p_preset);
@@ -21650,7 +21701,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			// in the branch plane, each a bottle brush of needles pointing forward.
 			Vector3 plane_side = n.dir.cross(Vector3(0, 1, 0));
 			plane_side = plane_side.length_squared() > 1e-6f ? plane_side.normalized() : perp;
-			const int sides = n.order == 0 ? 0 : 4;
+			// Gorse: two side spines' brushes, not four. Leafy to its foot (trees.md 5u) it carries some three times the
+			// shoots; the bush reads as dense at half the brushes and the old bush keeps near its old triangle count.
+			const int sides = n.order == 0 ? 0 : (preset == PRESET_GORSE ? 2 : 4);
 			const int brushes = sides + 1;
 			// Calligonum's twiglets come two or three to a node, not a needle brush.
 			const int per_brush = MAX(preset == PRESET_CALLIGONUM ? 2 : 4, per / brushes);
@@ -22098,7 +22151,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					// survivors grown about their base by 1/sqrt(keep) (Cook et al. 2007); the other
 					// parts before big_end stay whole, those after it are LOD 0 only.
 					const int full = b.indices.size();
-					for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves)) {
+					for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
 						const float grow = 1.0f / Math::sqrt(level.keep);
 						PackedInt32Array idx;
 						for (uint32_t i = 0; i < b.parts.size(); i++) {
@@ -22712,7 +22765,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 	Dictionary lods;
 	const int s_full_count = p_bark.indices.size();
-	for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves)) {
+	for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
 		PackedInt32Array idx;
 		for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
 			if (p_bark.part_size[i] < level.min_radius || p_bark.part_role[i] == Builder::ROLE_RELIEF) {
@@ -24136,7 +24189,7 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		flat.flat_only = true;
 		levels.push_back(flat);
 	}
-	for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves)) {
+	for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
 		levels.push_back(level);
 	}
 	for (const TreeLod &level : levels) {

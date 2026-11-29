@@ -429,6 +429,12 @@ private:
 	void _finish_light_grid_bake(bool p_discard);
 	void _build_light_grid_texture();
 	void _apply_light_grid();
+	// The ground's albedo round the camera (WorldGround.albedo_at) into the sky's lower hemisphere, once a second,
+	// eased over 3 s.
+	void _apply_near_ground(float p_dt);
+	float near_ground_timer = 1.0f;
+	Color near_ground_albedo;
+	bool near_ground_valid = false;
 
 	// Wind near the ground: canopy and obstacle shelter on a fine square, and gust patches.
 	WeatherShelter shelter;
@@ -561,6 +567,7 @@ private:
 		float volumetric_length = 64.0f;
 		float volumetric_ambient_inject = 0.0f;
 		float volumetric_anisotropy = 0.2f;
+		bool volumetric_ground_ambient = false;
 	} fog_base;
 	Ref<Environment> fog_environment;
 	float applied_haze = -1.0f;
@@ -1130,6 +1137,7 @@ public:
 	// in the northern hemisphere, by about 20 degrees over the sea and 30 over land, Holton 2004), then the
 	// free-air wind growing by wind_shear_aloft per km (the thermal wind). p_altitude: m above the ground.
 	Vector2 get_wind_aloft(Vector3 p_position, float p_altitude) const;
+	Vector2 get_cloud_steering() const;
 	void set_boundary_layer_height(float p_height) { boundary_layer_height = MAX(p_height, 50.0f); }
 	float get_boundary_layer_height() const { return boundary_layer_height; }
 	void set_wind_shear_aloft(float p_shear) { wind_shear_aloft = p_shear; }

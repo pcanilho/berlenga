@@ -46,6 +46,7 @@
 Ref<Shader> WeatherSkyMaterial::shared_shaders[4];
 Ref<ImageTexture> WeatherSkyMaterial::atmo_transmittance_tex;
 Ref<ImageTexture> WeatherSkyMaterial::atmo_multiscatter_tex;
+Ref<ImageTexture> WeatherSkyMaterial::atmo_sky_irradiance_tex;
 Ref<ImageTexture> WeatherSkyMaterial::star_data_tex;
 Ref<ImageTexture> WeatherSkyMaterial::star_cells_tex;
 
@@ -74,6 +75,10 @@ uniform float exposure : hint_range(0, 128) = 1.0;
 group_uniforms atmosphere; // The scattering atmosphere (atmosphere_model SCATTERING); lights set by SkyClock.
 uniform int atmo_steps : hint_range(8, 64) = 32;
 uniform int atmo_radiance_steps : hint_range(4, 32) = 12;
+// The radiance map's air under the clouds reads their shadow from the cloud shadow map (one read a step, the cover's
+// mean past it), so the light the far haze and the ambient take from the map is shaded under far clouds; 0: unshaded
+// (it used to be, the full march's cost there being too high).
+uniform int atmo_radiance_shadow_steps : hint_range(0, 64) = 12;
 uniform int atmo_cloud_air_steps : hint_range(4, 32) = 12; // the air in front of the clouds
 // Steps through the air under the cloud tops, each reading the clouds' shadow: shafts across the sky
 // (0: no cloud shadow in the air); none in the radiance map.
@@ -2016,7 +2021,7 @@ void sky() {
 		// The air alone: smooth, so a quarter of the resolution carries it (Hillaire's sky-view table
 		// is coarser still); its transmittance in alpha for what lies past it.
 		vec3 t_view;
-		vec3 air = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, 1e12, AT_CUBEMAP_PASS ? atmo_radiance_steps : atmo_steps, 0.3, AT_CUBEMAP_PASS ? 0 : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_view).rgb;
+		vec3 air = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, 1e12, AT_CUBEMAP_PASS ? atmo_radiance_steps : atmo_steps, 0.3, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_view).rgb;
 		if (atmo_far_water > 0.0 && atmo_hits_ground(r_cam, EYEDIR.y)) {
 			// Open water past the scene: the sky mirrored at the angle the ray meets the curved sea, by
 			// Fresnel (Schlick, water), seen through the air in front (Bruneton 2010 lights an ocean so).
@@ -2104,7 +2109,7 @@ void sky() {
 			// Aerial perspective (Hillaire 2020): the clouds seen through the air in front of them, which
 			// also scatters light toward the eye; what the clouds let through sees the whole sky behind.
 			vec3 t_front;
-			vec3 front = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, cloud_depth, atmo_cloud_air_steps, 0.5, AT_CUBEMAP_PASS ? 0 : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_front).rgb;
+			vec3 front = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, cloud_depth, atmo_cloud_air_steps, 0.5, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_front).rgb;
 			COLOR = ((1.0 - clouds.a) * front + t_front * clouds.rgb) * exposure + air.rgb * clouds.a;
 		} else {
 			COLOR = air.rgb;
@@ -2332,6 +2337,10 @@ void WeatherSkyMaterial::set_lightning(const Vector4 *p_flashes, int p_count, co
 	rs->material_set_param(m, "lightning_color", Vector3(p_color.r, p_color.g, p_color.b));
 }
 
+void WeatherSkyMaterial::set_near_ground(const Color &p_albedo, float p_radius) {
+	RenderingServer::get_singleton()->material_set_param(get_rid(), "atmo_near_ground", Vector4(p_albedo.r, p_albedo.g, p_albedo.b, MAX(p_radius, 0.0f)));
+}
+
 Ref<WeatherSkyMaterial> WeatherSkyMaterial::find_for(Node *p_node) {
 	if (!p_node || !p_node->is_inside_tree()) {
 		return Ref<WeatherSkyMaterial>();
@@ -2392,10 +2401,13 @@ void WeatherSkyMaterial::_update_atmosphere_textures() {
 	if (atmo_transmittance_tex.is_null()) {
 		const WeatherAtmosphere::Params params;
 		atmo_transmittance_tex = ImageTexture::create_from_image(WeatherAtmosphere::bake_transmittance(params));
-		atmo_multiscatter_tex = ImageTexture::create_from_image(WeatherAtmosphere::bake_multiscatter(params));
+		const Ref<Image> ms = WeatherAtmosphere::bake_multiscatter(params);
+		atmo_multiscatter_tex = ImageTexture::create_from_image(ms);
+		atmo_sky_irradiance_tex = ImageTexture::create_from_image(WeatherAtmosphere::bake_sky_irradiance(params, ms));
 	}
 	RS::get_singleton()->material_set_param(get_rid(), "atmo_transmittance", atmo_transmittance_tex->get_rid());
 	RS::get_singleton()->material_set_param(get_rid(), "atmo_multiscatter_lut", atmo_multiscatter_tex->get_rid());
+	RS::get_singleton()->material_set_param(get_rid(), "atmo_sky_irradiance_lut", atmo_sky_irradiance_tex->get_rid());
 	if (star_data_tex.is_null()) {
 		_bake_stars();
 	}
@@ -2642,6 +2654,7 @@ void WeatherSkyMaterial::cleanup() {
 	}
 	atmo_transmittance_tex.unref();
 	atmo_multiscatter_tex.unref();
+	atmo_sky_irradiance_tex.unref();
 	star_data_tex.unref();
 	star_cells_tex.unref();
 	WeatherClouds::free_textures();

@@ -11,6 +11,11 @@ extends Node3D
 #   --row=M            metres between species rows (default 3.5)
 #   --sand             sand-coloured ground (desert shrubs)
 #   --pt --spp=N       path traced
+#   --near            the near mesh (full detail) in place of the far one
+#   --lod-report      triangles of each surface and of its LOD levels
+#   --lod_threshold=T the mesh LOD threshold in pixels (0: full detail)
+#   --taa [--frames=N] TAA (settled over N frames, 32) in place of MSAA 8x
+#   --no-plant        the background without the shrubs (outline masks)
 #   CAM="x,y,z,lx,ly,lz,fov" camera
 
 var fails := 0
@@ -19,6 +24,20 @@ func _check(ok: bool, what: String) -> void:
 	print(("PASS " if ok else "FAIL ") + what)
 	if not ok:
 		fails += 1
+
+func _low_foliage(m: Mesh, p_frac: float) -> float:
+	var b := m.get_aabb()
+	var cut := b.position.y + b.size.y * p_frac
+	var low := 0
+	var all := 0
+	for s in m.get_surface_count():
+		if not (m.surface_get_name(s) in ["leaves", "needles"]):
+			continue
+		for v in m.surface_get_arrays(s)[Mesh.ARRAY_VERTEX]:
+			all += 1
+			if v.y < cut:
+				low += 1
+	return float(low) / maxf(all, 1.0)
 
 func _aabb(m: Mesh) -> AABB:
 	return m.get_aabb()
@@ -73,6 +92,17 @@ func _place(sp: PlantSpecies, vi: int, x: float, z: float, args: Dictionary, t0:
 			for s in m.get_surface_count():
 				tris += m.surface_get_array_index_len(s) / 3
 			print("%s: %.2f m tall, %.2f x %.2f m, canopy %.2f m, %d tris, far %s, %d ms" % [sp.resource_name if sp.resource_name != "" else sp.get_name(), bb.end.y, bb.size.x, bb.size.z, sp.canopy_radius, tris, sp.far_color, Time.get_ticks_msec() - t0])
+			if args.has("lod-report"):
+				# --lod-report: each surface's vertices, triangles and the triangles of its LOD levels.
+				for s in m.get_surface_count():
+					var sd: Dictionary = RenderingServer.mesh_get_surface(m.get_rid(), s)
+					var ib := 4 if sd.vertex_count > 65535 else 2
+					var ls: Array = []
+					for l in sd.get("lods", []):
+						ls.append(l.index_data.size() / ib / 3)
+					print("  %s: %d verts, %d tris, lods %s" % [m.surface_get_name(s), sd.vertex_count, m.surface_get_array_index_len(s) / 3, str(ls)])
+			if args.has("no-plant"):
+				return x + bb.size.x + float(args.get("gap", "0.8")) # --no-plant: the background alone (outline masks)
 			var mi := MeshInstance3D.new()
 			mi.mesh = m
 			mi.position = Vector3(x - bb.position.x, 0, z)
@@ -96,14 +126,18 @@ func _after_place(args: Dictionary, width: float, z: float) -> void:
 	else:
 		cam.position = Vector3(width * 0.5, 2.2, width * 0.75 + 2.0)
 		cam.look_at(Vector3(width * 0.5, 0.6, z * 0.5 + 1.75))
-	for i in 4:
+	if args.has("taa"):
+		# --taa: TAA in place of MSAA, settled over --frames (32) frames.
+		get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+		get_viewport().use_taa = true
+	for i in (int(args.get("frames", "32")) if args.has("taa") else 4):
 		await RenderingServer.frame_post_draw
 	if args.has("pt"):
 		for k in int(args.get("spp", "16")) / 4 + 2:
 			await RenderingServer.frame_post_draw
 	var out := String(args.get("out", "/tmp/shrubs.png"))
 	get_viewport().get_texture().get_image().save_png(out)
-	print("saved ", out)
+	print("saved ", out, " (", RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME), " primitives in the frame)")
 	get_tree().quit(0)
 
 func _world(args: Dictionary) -> void:
@@ -159,6 +193,15 @@ func _test() -> void:
 			_check(sp.footprint > 0.0 and sp.canopy_radius > 0.0, "%s form %d: footprint %.2f m, canopy %.2f m" % [sp.get_name(), f, sp.footprint, sp.canopy_radius])
 			# No climate or terrain rules: vegetation sets them.
 			_check(sp.get_rule_range(PlantSpecies.RULE_TEMPERATURE) == PlantSpecies.new().get_rule_range(PlantSpecies.RULE_TEMPERATURE), "%s form %d: no climate rules" % [sp.get_name(), f])
+	# Gorse and broom are many-stemmed from the base and leafy to the ground (Stace 2019; Clements et al. 2001,
+	# Ulex europaeus biology; Peterson and Prasad 1998, Cytisus scoparius): not a crown on a bare stem. Share of the
+	# foliage vertices in the lower 40% of the height (the lollipops had 0-6%).
+	for p in [31, 32]:
+		for f in [1, 2]:
+			var low := _low_foliage(TreeGenerator.make_shrub_species(p, f, 1, aug).meshes[0], 0.4)
+			# A dome leafy to the ground has some 40% of its shell there; erect broom's old stems are bare green
+			# switches low down, its leaves on the year's shoots, so less.
+			_check(low > (0.3 if p == 31 else 0.1), "%s form %d: %.0f%% of the foliage in the lower 40%% of the height" % [["gorse", "broom"][p - 31], f, low * 100.0])
 	_check(heights[[31, 4]] < 0.6, "gorse cushion under 60 cm (%.2f m)" % heights[[31, 4]])
 	_check(heights[[31, 0]] < heights[[31, 1]] and heights[[32, 0]] < heights[[32, 1]], "young shrubs smaller than mature")
 	_check(heights[[31, 1]] > 0.9 and heights[[31, 1]] < 2.6 and heights[[32, 1]] > 1.0 and heights[[32, 1]] < 2.6, "mature gorse %.2f m and broom %.2f m in 1-2.5 m" % [heights[[31, 1]], heights[[32, 1]]])

@@ -648,3 +648,40 @@ sites of each callee's size); the remedy is one call site per heavy function.
   one by one on the main thread) built every square on its own thread. `_kit_ensure` now hands the missing squares to
   the pool when its caller is not a worker. The rocks bench's cliff stage went from 171 s to 51 s, same stones, same
   frame byte for byte.
+- CPU device memory on the first drawn frame (software Vulkan in the cloud): the landscape bench draws no 3D until its
+  view is set, so a raster run with TAA compiles the advanced shader group (motion vectors) for every material and
+  then the specialised pipelines for the view, all at once. The software driver compiles each pipeline with LLVM on
+  the asking thread, and the freed pages stay in that thread's malloc arena; the frost view grew from 8 GB to 15 GB
+  and was killed before saving. Two changes, both CPU device only: ubershader variants are no longer compiled (draws
+  there never use them), and the heap is trimmed after a pipeline compile, at most once a second. The same view now
+  holds at 12.2 GB through the capture. Raster frames are byte for byte the same.
+- Ground cover tiles (VegetationField3D streaming, a cloud meadow view that never settled): two thirds of a tile went
+  on the landscape's grid normals, read by relief_at for a plant's bank-edge search (16 directions, up to 20 steps 5 cm
+  apart, each read a tent of bilinear normals). Landscape3D now keeps the grid normals it works out outside a chunk
+  build in a small per-thread memo, each entry tagged with a generation that changes whenever the heights or spacing
+  do, so it only ever returns what working them out again would. A grazing meadow's cover settled in about 218 frames
+  instead of 524, the same plants, the frame byte for byte the same (both at --fixed-fps 30 with --min-settle=600, as
+  the grass sway and clouds otherwise follow the wall clock). The tiles still run one at a time on a four-core machine:
+  they are low-priority tasks, held to 30% of the workers. Raising the bench's low_priority_thread_ratio settles the
+  cover in 97 frames but lays the tiles in another order and moves a few pixels, so it is left as it was.
+- Gorse LOD (trees.md 5u): a mature gorse is 4.4M triangles at full detail (spines 1.5M, flowers 2.4M, some half
+  million elements under 2 cm), and the shrubs' first LOD level (1.2 cm of error: plain stems, the finest twigs out,
+  70% of the leaves and flowers kept and grown by 1/sqrt(0.7), Cook et al. 2007) was meant to come in at 8 m but
+  comes in at 18 m: Godot compares the error with the pixel threshold over the screen's width (1483 px a metre over
+  the distance at 1080p, 40 degree field). Gorse now takes that level at 8 m (5.4 mm). There a spine is a third of a
+  pixel across; the bush's mean colour moves 0.3 of 255 and the stochastic pattern no more than at the existing
+  switch at 30 m. Frame primitives for one bush at 12-17 m: 13.3M to 8.9M. The path tracer draws full detail
+  (rendering/pathtracing/mesh_lod off), so it is unchanged. Shrubs bench: --lod-report, frame primitives on --out.
+- Gorse half level at 28 m (tried, not taken): moving GORSE_LODS' 0.5 level from 0.05 to 0.019 (flowers a pixel)
+  kept the outline (coverage against sky and ground within 1%, as the 0.7 level) but the bush read lighter: mean
+  colour +9 of 255 with TAA at 32 m against 1.7 for the 0.7 level, its dark gaps between shoots thinner. Half the
+  spines and flowers, grown to keep their area, shade each other less. The same step happens today at the 60 m
+  near-far handover (near at the 0.7 level, far from the 0.5). Shrubs bench: --taa, --no-plant (outline masks).
+- Frost-sorted ground per cover tile: VegetationField3D asked WorldGround.frost_sorted_at at every candidate plant,
+  and each call re-read the weather's season climate (by property name) and the 48 m blocks' fall lines (four
+  generator heights each). A placement now opens a WorldFrostSortedBatch; within it RockField3D keeps the climate
+  and fall lines (as the frost map's RFFrostFalls cache). Cold block-field meadow: tiles about 25% faster; the
+  18,066 plants within 20 m of the camera identical to before.
+- Close rock views on a CPU device: the block-field meadow draws about 75 M primitives a frame (rocks 31 M in the
+  camera pass, small detail stones of 430 to 590 triangles with no LODs, 850 to 960 a multimesh), about 2 min a
+  frame on lavapipe. That, not a hang, is the "stall" of the bench's rock pair: 98 drawn rebuild frames.

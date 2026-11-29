@@ -34,6 +34,7 @@
 #include "snow_cover_3d.h"
 #include "snow_surface_3d.h"
 #include "snow_fall_3d.h"
+#include "snow_icicles_3d.h"
 #include "snow_powder_cloud_3d.h"
 
 #include "core/config/engine.h"
@@ -574,6 +575,10 @@ void SnowBodies3D::_step(double p_dt) {
 				if (b.roof) {
 					roof_slides++;
 					_land_pile(b, n, lost, down, slope);
+					// The slab curls over the eave and takes its icicles with it.
+					if (SnowIcicles3D *ice = ObjectDB::get_instance<SnowIcicles3D>(b.eave_icicles)) {
+						ice->sweep((down * Math::cos(slope) + Vector3(0.0f, -Math::sin(slope), 0.0f)).normalized() * 2.0f);
+					}
 				}
 				_shed(b, n, lost, down, t);
 			}
@@ -591,6 +596,7 @@ void SnowBodies3D::_step(double p_dt) {
 		// A warm roof: the building's heat loss melts the bed once the snow over it insulates it to 0 C, the heat
 		// the snow conducts up to the cold air, k (0 - T) / d, being less than what comes through the roof (the
 		// warm-roof melt behind ice dams; Tobiasson 1988). The bed's melt water wets it (lubricating the slide).
+		b.eave_drip = 0.0f;
 		if (b.roof && b.roof_heat > 0.0f && b.depth > 0.0f) {
 			const float k = SnowCover3D::snow_conductivity(b.density);
 			const float up_flux = k * MAX(-t, 0.0f) / MAX(b.depth, 0.01f);
@@ -607,6 +613,7 @@ void SnowBodies3D::_step(double p_dt) {
 					if (dn.length() > 1e-3f && _roof_extent(b, dn, tilt, eave, across, half_len, run)) {
 						const float water = bed / FUSION * run * float(p_dt * scale); // kg per m of eave
 						b.dam += water * CLAMP(-t / 4.0f, 0.0f, 1.0f);
+						b.eave_drip = water / MAX(dt_h, 1e-9f) * (1.0f - CLAMP(-t / 4.0f, 0.0f, 1.0f));
 					}
 				}
 			}
@@ -619,6 +626,12 @@ void SnowBodies3D::_step(double p_dt) {
 			const Vector3 dn = Vector3(up_axis.x, 0.0f, up_axis.z);
 			if (dn.length() > 1e-3f) {
 				_update_dam_mesh(b, dn.normalized(), tilt);
+			}
+		}
+		if (b.roof && (b.eave_drip > 0.0f || b.eave_icicles.is_valid())) {
+			const Vector3 dn = Vector3(up_axis.x, 0.0f, up_axis.z);
+			if (dn.length() > 1e-3f) {
+				_update_eave_icicles(b, n, dn.normalized(), tilt);
 			}
 		}
 		const float rain = weather->has_provider() ? weather->rainfall_at(p) * dt_h : 0.0f; // mm
@@ -661,6 +674,13 @@ void SnowBodies3D::_step(double p_dt) {
 		}
 	}
 	for (const ObjectID &id : gone) {
+		if (const Body *gb = bodies.getptr(id)) {
+			for (const ObjectID &own : { gb->dam_mesh, gb->eave_icicles }) {
+				if (Node *nd = ObjectDB::get_instance<Node>(own)) {
+					nd->queue_free();
+				}
+			}
+		}
 		bodies.erase(id);
 	}
 }
@@ -942,6 +962,46 @@ float SnowBodies3D::get_ice_dam_height(Node *p_node) const {
 	return b ? ice_dam_height(b->dam) : 0.0f;
 }
 
+// Round 10: the eave's icicles. The bed's water that reaches the eave and does not freeze into the dam drips off it
+// (Tobiasson 1988's warm-roof icicles), and a SnowIcicles3D along the eave grows from it with the air there; a hit or a
+// thaw breaks them (see SnowIcicles3D), and a slab sliding off the roof sweeps them away.
+void SnowBodies3D::_update_eave_icicles(Body &r_body, Node3D *p_node, const Vector3 &p_down, float p_slope) {
+	SnowIcicles3D *ice = ObjectDB::get_instance<SnowIcicles3D>(r_body.eave_icicles);
+	if (!eave_icicles) {
+		if (ice) {
+			ice->queue_free();
+		}
+		r_body.eave_icicles = ObjectID();
+		return;
+	}
+	if (!ice) {
+		Vector3 eave, across;
+		float half_len = 0.5f, run = 1.0f;
+		if (!_roof_extent(r_body, p_down, p_slope, eave, across, half_len, run) || half_len < 0.3f) {
+			return;
+		}
+		ice = memnew(SnowIcicles3D);
+		ice->set_name(vformat("EaveIcicles%d", int(bodies.size())));
+		ice->set_as_top_level(true);
+		ice->set_catchment_length(0.0f);
+		ice->set_seed(int(hash_murmur3_one_32(uint32_t(uint64_t(r_body.id))) & 0x7fffffff));
+		add_child(ice);
+		ice->set_global_transform(Transform3D());
+		// Just under the eave's lowest edge, short of its corners; the roots join the roof above them.
+		const float inset = MIN(0.15f, 0.25f * half_len);
+		ice->set_edge(PackedVector3Array({ eave - across * (half_len - inset) - Vector3(0.0f, 0.01f, 0.0f), eave + across * (half_len - inset) - Vector3(0.0f, 0.01f, 0.0f) }));
+		ice->set_attach_path(ice->get_path_to(p_node));
+		r_body.eave_icicles = ice->get_instance_id();
+	}
+	ice->set_supply_rate(r_body.eave_drip);
+}
+
+Node *SnowBodies3D::get_eave_icicles(Node *p_node) const {
+	ERR_FAIL_NULL_V(p_node, nullptr);
+	const Body *b = bodies.getptr(p_node->get_instance_id());
+	return b ? ObjectDB::get_instance<Node>(b->eave_icicles) : nullptr;
+}
+
 void SnowBodies3D::_update_dam_mesh(Body &r_body, const Vector3 &p_down, float p_slope) {
 	const float h = ice_dam_height(r_body.dam);
 	MeshInstance3D *mi = ObjectDB::get_instance<MeshInstance3D>(r_body.dam_mesh);
@@ -1100,6 +1160,9 @@ void SnowBodies3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_chunks_spawned"), &SnowBodies3D::get_chunks_spawned);
 	ClassDB::bind_method(D_METHOD("set_roof_slab_bodies", "enable"), &SnowBodies3D::set_roof_slab_bodies);
 	ClassDB::bind_method(D_METHOD("is_roof_slab_bodies_enabled"), &SnowBodies3D::is_roof_slab_bodies_enabled);
+	ClassDB::bind_method(D_METHOD("set_eave_icicles", "enable"), &SnowBodies3D::set_eave_icicles);
+	ClassDB::bind_method(D_METHOD("is_eave_icicles_enabled"), &SnowBodies3D::is_eave_icicles_enabled);
+	ClassDB::bind_method(D_METHOD("get_eave_icicles", "node"), &SnowBodies3D::get_eave_icicles);
 	ClassDB::bind_method(D_METHOD("set_ice_dams", "enable"), &SnowBodies3D::set_ice_dams);
 	ClassDB::bind_method(D_METHOD("is_ice_dams_enabled"), &SnowBodies3D::is_ice_dams_enabled);
 	ClassDB::bind_method(D_METHOD("get_roof_slides"), &SnowBodies3D::get_roof_slides);
@@ -1144,6 +1207,7 @@ void SnowBodies3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "roof_piles"), "set_roof_piles", "is_roof_piles_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "roof_slab_bodies"), "set_roof_slab_bodies", "is_roof_slab_bodies_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ice_dams"), "set_ice_dams", "is_ice_dams_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "eave_icicles"), "set_eave_icicles", "is_eave_icicles_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "roof_max_depth", PROPERTY_HINT_RANGE, "0,5,0.01,suffix:m"), "set_roof_max_depth", "get_roof_max_depth");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clumps_enabled"), "set_clumps_enabled", "is_clumps_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "slab_cohesion", PROPERTY_HINT_RANGE, "0,2000,1,suffix:Pa"), "set_slab_cohesion", "get_slab_cohesion");

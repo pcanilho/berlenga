@@ -373,6 +373,12 @@ bool PlantGenerator::_phenology(Preset p_preset, Phenology &r_phenology) {
 		case PRESET_WOOD_ANEMONE:
 			r_phenology = { 70.0f, 330.0f, 60.0f, true }; // March to May; leaves gone by midsummer.
 			return true;
+		case PRESET_BLUEBELL:
+			r_phenology = { 150.0f, 450.0f, 350.0f, true }; // April and May; the capsules stand into July.
+			return true;
+		case PRESET_WILD_GARLIC:
+			r_phenology = { 190.0f, 620.0f, 150.0f, true }; // April to June.
+			return true;
 		case PRESET_VIOLET:
 			r_phenology = { 80.0f, 380.0f, 100.0f, true };
 			return true;
@@ -706,6 +712,42 @@ Vector3 PlantGenerator::get_bloom_shares(Preset p_preset, const Dictionary &p_se
 	return shares;
 }
 
+// Meadow flowers grow in drifts within drifts (multilevel clustering, Lane and Prusinkiewicz 2002): clonal spread
+// (creeping buttercup's stolons, clover's runners, yarrow's rhizomes) and seed falling close to the parent (most
+// propagules land near the mother plant: Oecologia 158, 2008) build clumps of a few metres, and the field's soil and
+// history (damp hollows, a dry bank, an old disturbance) sets which flower dominates over tens of metres, as in the
+// yellow buttercup or white ox-eye stretches of a hay meadow. Sizes: the creeping, lawn and pasture flowers the
+// smaller, the tall flowers of dry and old meadows the larger, poppies of disturbed ground the largest.
+float PlantGenerator::get_flower_drift(int p_preset) {
+	switch (p_preset) {
+		case PRESET_CLOVER:
+			return 25.0f;
+		case PRESET_DAISY:
+		case PRESET_DANDELION:
+		case PRESET_YARROW:
+		case PRESET_RED_CAMPION:
+			return 35.0f;
+		case PRESET_BUTTERCUP:
+		case PRESET_SORREL:
+		case PRESET_MEADOW_CRANESBILL:
+			return 45.0f;
+		case PRESET_OX_EYE_DAISY:
+		case PRESET_KNAPWEED:
+		case PRESET_SCABIOUS:
+		case PRESET_WILD_CARROT:
+			return 60.0f;
+		case PRESET_WILD_GARLIC:
+			return 40.0f;
+		case PRESET_BLUEBELL:
+			return 60.0f;
+		case PRESET_CORN_POPPY:
+		case PRESET_CORNFLOWER:
+			return 80.0f;
+		default:
+			return 0.0f;
+	}
+}
+
 // Wind-pollinated plants hold ripe pollen in dangling anthers that a jolt empties (Urzay et al. 2009).
 // Relative amounts: reedmace and the meadow grasses shed clouds, sedges and rushes less.
 float PlantGenerator::get_pollen_amount(Preset p_preset) {
@@ -911,6 +953,8 @@ float PlantGenerator::get_trample_resistance(Preset p_preset) {
 		case PRESET_HERB_ROBERT:
 		case PRESET_WOODRUFF:
 		case PRESET_WOOD_ANEMONE:
+		case PRESET_BLUEBELL:
+		case PRESET_WILD_GARLIC:
 		case PRESET_MEADOWSWEET:
 		case PRESET_BUTTERBUR:
 		case PRESET_HEATHER:
@@ -1050,6 +1094,8 @@ float PlantGenerator::get_burn_recovery(Preset p_preset) {
 		case PRESET_WOOD_SORREL:
 		case PRESET_WOODRUFF:
 		case PRESET_WOOD_ANEMONE:
+		case PRESET_BLUEBELL:
+		case PRESET_WILD_GARLIC:
 			return 4.0f; // Woodland herbs wait for the shade to return.
 		default:
 			return 1.5f; // Herbs: from rootstocks and the seed bank.
@@ -1181,10 +1227,18 @@ float PlantGenerator::get_presence(Preset p_preset, const Dictionary &p_season) 
 		}
 		return w;
 	}
-	if (!p_season.has("forcing") || p_preset != PRESET_WOOD_ANEMONE) {
+	if (!p_season.has("forcing") || (p_preset != PRESET_WOOD_ANEMONE && p_preset != PRESET_BLUEBELL && p_preset != PRESET_WILD_GARLIC)) {
 		return 1.0f;
 	}
 	const float forcing = p_season["forcing"];
+	// Spring ephemerals of the woods: up in late winter, gone once the canopy has closed (bluebell leaves die back in
+	// June, ramsons' by early July: Grime, Hodgson and Hunt 2007).
+	if (p_preset == PRESET_BLUEBELL) {
+		return smoothstep_f(5.0f, 30.0f, forcing) * (1.0f - smoothstep_f(800.0f, 950.0f, forcing));
+	}
+	if (p_preset == PRESET_WILD_GARLIC) {
+		return smoothstep_f(10.0f, 40.0f, forcing) * (1.0f - smoothstep_f(780.0f, 900.0f, forcing));
+	}
 	return smoothstep_f(15.0f, 40.0f, forcing) * (1.0f - smoothstep_f(650.0f, 720.0f, forcing));
 }
 
@@ -3935,6 +3989,134 @@ void PlantGenerator::_build_wood_anemone() {
 	}
 }
 
+// Bluebell (Hyacinthoides non-scripta; Stace 2019; Grime, Hodgson and Hunt 2007): a bulb's tuft of 3 to 6 glossy strap
+// leaves 20 to 45 cm by 7 to 15 mm, arching out and lying over, and a scape 20 to 50 cm that nods over at the top to
+// one side, with 4 to 16 narrow bells 14 to 20 mm hanging from it, violet-blue, their six tepal tips curled back, cream
+// anthers. Clonal tufts close together: the carpets of Atlantic oak and beech woods in April and May.
+void PlantGenerator::_build_bluebell() {
+	const Wither wither(this, bloom_forcing < 0.0f ? 0.0f : CLAMP((bloom_forcing - 650.0f) / 200.0f, 0.0f, 1.0f));
+	const int tufts = int(_rand(1.0f, 3.5f));
+	Leaf l;
+	l.shape = LEAF_LINEAR;
+	l.fold = 0.35f; // Channelled.
+	l.segments = 8;
+	Leaf t;
+	t.shape = LEAF_LANCEOLATE;
+	t.fold = 0.6f; // Tepals cupped into the bell.
+	t.segments = 4;
+	for (int u = 0; u < tufts; u++) {
+		const Vector3 at(_rand(-0.05f, 0.05f), 0.0f, _rand(-0.05f, 0.05f));
+		const int leaves = int(_rand(3.0f, 6.5f));
+		const float spin = _rand(0.0f, Math::TAU);
+		for (int i = 0; i < leaves; i++) {
+			l.length = _rand(0.18f, 0.35f);
+			l.width = _rand(0.007f, 0.014f);
+			l.bend = _rand(0.6f, 1.2f); // Arching over.
+			l.twist = _rand(-0.4f, 0.4f);
+			const Vector3 d = polar_dir(spin + i * Math::TAU / leaves + _rand(-0.3f, 0.3f), _rand(0.9f, 1.25f));
+			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(d, Vector3(0, 1, 0)), at), l, 0.0f);
+		}
+		const Bloom stage = _bloom();
+		if (stage == BLOOM_NONE || rng.randf() > 0.85f) {
+			continue;
+		}
+		const float side = spin + _rand(-0.5f, 0.5f);
+		Transform3D base = stem_base(side, _rand(1.4f, 1.52f));
+		base.origin = at;
+		const float len = _rand(0.24f, 0.45f);
+		const float nod = _rand(0.55f, 0.85f); // Upright, the top nodding over to one side.
+		const LocalVector<Transform3D> fr = _stem_frames(base, len, nod, 10);
+		_add_stem(base, len, 0.0022f, 0.0012f, nod, 10, 0.0f);
+		const int bells = int(_rand(5.0f, 12.0f));
+		for (int b = 0; b < bells; b++) {
+			const float s = 0.68f + 0.32f * (b + 0.5f) / bells; // Crowded along the nodding top, on one side.
+			const Transform3D f = _frame_at(fr, s);
+			const Vector3 hang = (Vector3(0, -1, 0) * 0.85f + f.basis.get_column(0) * 0.25f).normalized();
+			const Vector3 o = f.origin + f.basis.get_column(0) * 0.006f + Vector3(0, -0.006f, 0); // On a short pedicel.
+			if (stage == BLOOM_SEED) {
+				_add_head(SURFACE_STEM, Transform3D(organ_frame(hang, Vector3(0, 1, 0)), o), 0.004f, 0.009f);
+				continue;
+			}
+			const Basis hb = organ_frame(hang, Vector3(0, 1, 0));
+			const float bl = _rand(0.014f, 0.02f) * (b == bells - 1 ? 0.7f : 1.0f); // The top bud smaller.
+			t.length = bl;
+			t.width = bl * 0.36f;
+			t.bend = -0.9f; // Tips curled back.
+			for (int k = 0; k < 6; k++) {
+				const float a = k * Math::TAU / 6.0f;
+				const Vector3 rad = hb.get_column(0) * Math::cos(a) + hb.get_column(1) * Math::sin(a);
+				const Vector3 d = (hang + rad * 0.18f).normalized(); // A narrow tube.
+				_add_leaf(SURFACE_PETAL, Transform3D(organ_frame(d, rad), o + rad * 0.0025f), t, 1.0f);
+			}
+			_add_head(SURFACE_CENTRE, Transform3D(hb, o + hang * bl * 0.55f), 0.0015f, 0.003f);
+		}
+	}
+}
+
+// Ramsons, wild garlic (Allium ursinum; Stace 2019; Grime, Hodgson and Hunt 2007): two or three broad elliptic leaves
+// 10 to 25 cm by 2 to 7 cm, bright green, on twisted stalks from a narrow bulb, and a three-angled stem 10 to 45 cm
+// under a loose flat umbel of 6 to 20 white six-tepalled stars 12 to 20 mm on slender pedicels, a papery spathe at its
+// foot. Dense clonal carpets of damp, rich woods and stream sides, April to June, the smell of garlic.
+void PlantGenerator::_build_wild_garlic() {
+	const Wither wither(this, bloom_forcing < 0.0f ? 0.0f : CLAMP((bloom_forcing - 620.0f) / 180.0f, 0.0f, 1.0f));
+	const int bulbs = int(_rand(2.0f, 4.5f));
+	Leaf l;
+	l.shape = LEAF_LANCEOLATE;
+	l.fold = 0.2f;
+	l.segments = 10;
+	Leaf t;
+	t.shape = LEAF_LANCEOLATE;
+	t.fold = 0.15f;
+	t.bend = -0.15f;
+	t.segments = 3;
+	for (int u = 0; u < bulbs; u++) {
+		const Vector3 at(_rand(-0.07f, 0.07f), 0.0f, _rand(-0.07f, 0.07f));
+		const int leaves = rng.randf() < 0.5f ? 2 : 3;
+		const float spin = _rand(0.0f, Math::TAU);
+		for (int i = 0; i < leaves; i++) {
+			l.length = _rand(0.12f, 0.25f);
+			l.width = l.length * _rand(0.22f, 0.32f);
+			l.petiole = _rand(0.25f, 0.4f);
+			l.bend = _rand(0.6f, 1.1f);
+			l.twist = _rand(-0.9f, 0.9f); // The stalks twisted, blades turned.
+			const Vector3 d = polar_dir(spin + i * Math::TAU / leaves + _rand(-0.4f, 0.4f), _rand(0.6f, 1.0f));
+			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(d, Vector3(0, 1, 0)), at), l, 0.0f);
+		}
+		const Bloom stage = _bloom();
+		if (stage == BLOOM_NONE || rng.randf() > 0.8f) {
+			continue;
+		}
+		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.45f, 1.55f));
+		base.origin = at;
+		const Transform3D top = _add_stem(base, _rand(0.14f, 0.36f), 0.0018f, 0.0013f, _rand(0.05f, 0.2f), 6, 0.0f);
+		const int flowers = int(_rand(6.0f, 18.0f));
+		for (int k = 0; k < flowers; k++) {
+			// A loose hemispherical umbel: pedicels 1 to 2 cm, spreading 20 to 80 degrees from the stem's line.
+			const float az = _rand(0.0f, Math::TAU);
+			const float off = _rand(0.35f, 1.4f);
+			const Vector3 up = top.basis.get_column(2);
+			const Basis tb = organ_frame(up, Vector3(1, 0, 0));
+			const Vector3 pd = (up * Math::cos(off) + (tb.get_column(0) * Math::cos(az) + tb.get_column(1) * Math::sin(az)) * Math::sin(off)).normalized();
+			const float pl = _rand(0.015f, 0.028f);
+			const Transform3D ptop = _add_stem(Transform3D(organ_frame(pd, Vector3(0, 1, 0)), top.origin), pl, 0.0005f, 0.0004f, 0.0f, 2, 0.0f);
+			if (stage == BLOOM_SEED) {
+				_add_head(SURFACE_STEM, ptop, 0.003f, 0.004f); // A green three-lobed capsule.
+				continue;
+			}
+			const Vector3 face = pd;
+			const Basis fb = organ_frame(face, Vector3(0, 1, 0));
+			t.length = _rand(0.007f, 0.01f);
+			t.width = t.length * 0.4f;
+			for (int j = 0; j < 6; j++) {
+				const float a = j * Math::TAU / 6.0f;
+				const Vector3 d = (fb.get_column(0) * Math::cos(a) + fb.get_column(1) * Math::sin(a) + face * 0.35f).normalized();
+				_add_leaf(SURFACE_PETAL, Transform3D(organ_frame(d, face), ptop.origin), t, 1.0f);
+			}
+			_add_head(SURFACE_CENTRE, Transform3D(fb, ptop.origin), 0.0012f, 0.002f);
+		}
+	}
+}
+
 // Common dog-violet (Viola riviniana; Stace 2019): a rosette of long-stalked, heart-shaped leaves
 // 1.5 to 4 cm across with rounded teeth, held 4 to 10 cm up, and nodding blue-violet flowers
 // 1.5 to 2.5 cm across on their own arched stalks: five petals, the lowest broad with a pale spur.
@@ -5511,6 +5693,20 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 		case PRESET_WOODRUFF:
 			l.shape = LEAF_LANCEOLATE;
 			t.aspect = 0.28f;
+			t.yellowing = 0.15f;
+			break;
+		case PRESET_BLUEBELL:
+			l.shape = LEAF_LINEAR;
+			t.aspect = 0.04f;
+			t.venation = VENATION_PARALLEL;
+			t.parallel_veins = 7;
+			t.yellowing = 0.15f;
+			break;
+		case PRESET_WILD_GARLIC:
+			l.shape = LEAF_LANCEOLATE;
+			t.aspect = 0.3f;
+			t.venation = VENATION_PARALLEL;
+			t.parallel_veins = 9;
 			t.yellowing = 0.15f;
 			break;
 		case PRESET_WOOD_ANEMONE:
@@ -7547,6 +7743,18 @@ void PlantGenerator::apply_preset_colors() {
 			stem_color = Color(0.2f, 0.34f, 0.1f);
 			petal_color = Color(0.95f, 0.95f, 0.92f);
 			break;
+		case PRESET_BLUEBELL:
+			leaf_color = Color(0.1f, 0.26f, 0.08f); // Dark glossy green.
+			stem_color = Color(0.16f, 0.26f, 0.14f);
+			petal_color = Color(0.25f, 0.2f, 0.62f); // Violet-blue.
+			centre_color = Color(0.85f, 0.82f, 0.62f); // Cream anthers.
+			break;
+		case PRESET_WILD_GARLIC:
+			leaf_color = Color(0.16f, 0.38f, 0.08f); // Bright fresh green.
+			stem_color = Color(0.3f, 0.42f, 0.2f);
+			petal_color = Color(0.96f, 0.96f, 0.93f);
+			centre_color = Color(0.82f, 0.86f, 0.6f);
+			break;
 		case PRESET_WOOD_ANEMONE:
 			leaf_color = Color(0.13f, 0.3f, 0.07f);
 			stem_color = Color(0.32f, 0.2f, 0.16f); // Reddish stems.
@@ -8242,6 +8450,12 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 			break;
 		case PRESET_WOOD_ANEMONE:
 			_build_wood_anemone();
+			break;
+		case PRESET_BLUEBELL:
+			_build_bluebell();
+			break;
+		case PRESET_WILD_GARLIC:
+			_build_wild_garlic();
 			break;
 		case PRESET_IVY:
 			_build_ivy();
@@ -9403,6 +9617,20 @@ TypedArray<Resource> PlantGenerator::make_floor(FloorStand p_stand, int p_varian
 	if (leafy) {
 		set.push_back({ P::PRESET_LEAF_BANK, 1.6f, 0.55f, 0.85f, 0.7f, 1.3f, 0.0f, 0.0f, 0.06f, 1.0f, 0.05f, 0.0f, 0.6f, 25.0f }); // About 18k triangles each: to 25 m.
 	}
+	// Spring carpets (docs/ideas/vegetation.md, "Flower drifts and carpets"): bluebells under oak and beech, and
+	// ramsons on damp, rich ground near streams under oak and in the alder carr, flowering before the canopy closes
+	// and gone by July (get_presence). Clonal, so they hold whole stretches of floor (drifts, get_flower_drift).
+	// Appended last, so every other species keeps its seed.
+	if (p_stand == FLOOR_OAK_MIXED || p_stand == FLOOR_BEECH) {
+		FloorSpec bb = { P::PRESET_BLUEBELL, 0.2f, 0.06f, 0.95f, 0.9f, 1.2f, 8.0f, 0.55f, 0.3f, 1.0f, 0.15f, 0.0f, 0.4f, 30.0f };
+		if (p_stand == FLOOR_BEECH) {
+			bb.density = 0.6f; // Fewer under beech's deeper summer shade and litter.
+		}
+		set.push_back(bb);
+	}
+	if (p_stand == FLOOR_OAK_MIXED || p_stand == FLOOR_RIPARIAN) {
+		set.push_back({ P::PRESET_WILD_GARLIC, 0.28f, 0.1f, 0.95f, 0.9f, 1.2f, 10.0f, 0.5f, 0.3f, 1.0f, 0.15f, 0.0f, 0.3f, 30.0f, p_stand == FLOOR_RIPARIAN ? 0.0f : 25.0f });
+	}
 	TypedArray<Resource> out;
 	int seed_base = 1000 + int(p_stand) * 100;
 	for (FloorSpec f : set) {
@@ -9783,6 +10011,7 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_pollen_amount", "preset"), &PlantGenerator::get_pollen_amount);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_pollen_release", "preset", "season"), &PlantGenerator::get_pollen_release);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_presence", "preset", "season"), &PlantGenerator::get_presence);
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_flower_drift", "preset"), &PlantGenerator::get_flower_drift);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "textures"), "set_textures", "get_textures");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "texture_size", PROPERTY_HINT_RANGE, "32,2048,1"), "set_texture_size", "get_texture_size");
 	ADD_GROUP("Colors", "");
@@ -9822,6 +10051,8 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(PRESET_FEATHER_MOSS);
 	BIND_ENUM_CONSTANT(PRESET_WOODRUFF);
 	BIND_ENUM_CONSTANT(PRESET_WOOD_ANEMONE);
+	BIND_ENUM_CONSTANT(PRESET_BLUEBELL);
+	BIND_ENUM_CONSTANT(PRESET_WILD_GARLIC);
 	BIND_ENUM_CONSTANT(PRESET_IVY);
 	BIND_ENUM_CONSTANT(PRESET_HEATHER);
 	BIND_ENUM_CONSTANT(PRESET_VIOLET);
@@ -10019,6 +10250,7 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(SALTMARSH_MAX);
 	BIND_ENUM_CONSTANT(MARGIN_HEADLAND);
 	BIND_ENUM_CONSTANT(MARGIN_VERGE);
+	BIND_ENUM_CONSTANT(MARGIN_POPPY_FIELD);
 	BIND_ENUM_CONSTANT(MARGIN_MAX);
 	BIND_ENUM_CONSTANT(HEATH_DRY);
 	BIND_ENUM_CONSTANT(HEATH_WET);

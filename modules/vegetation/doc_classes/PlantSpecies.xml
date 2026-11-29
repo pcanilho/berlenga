@@ -9,6 +9,19 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="get_drift_gain" qualifiers="const">
+			<return type="float" />
+			<description>
+				How much closer the plants stand where they grow because of the drifts ([member drift_scale]): the inverse of the drifts' mean weight, 1 to 3, so the species keeps about its count.
+			</description>
+		</method>
+		<method name="get_drift_weight" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The drift layer alone at [param position]: 0 between drifts, 1 inside, soft over a few metres at the edge (1 with [member drift_scale] 0).
+			</description>
+		</method>
 		<method name="get_patch_depth" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -210,6 +223,15 @@
 		</member>
 		<member name="follow_flow" type="bool" setter="set_follow_flow" getter="is_follow_flow" default="false">
 			If [code]true[/code], each plant is turned so its +X axis points downhill, the way water runs over the ground there, instead of a random yaw: aquatic mosses trail downstream.
+		</member>
+		<member name="drift_cover" type="float" setter="set_drift_cover" getter="get_drift_cover" default="0.35">
+			Fraction of the ground inside drifts ([member drift_scale]).
+		</member>
+		<member name="drift_floor" type="float" setter="set_drift_floor" getter="get_drift_floor" default="0.15">
+			Between drifts, the share of the species' density that remains (in fewer, smaller clumps).
+		</member>
+		<member name="drift_scale" type="float" setter="set_drift_scale" getter="get_drift_scale" default="0.0">
+			Drifts: a coarser layer of patches about this many metres across over [member drift_cover] of the ground (multilevel clustering, Lane and Prusinkiewicz 2002). Inside a drift the species' [member patch_scale] clumps close up into a sheet and its plants stand closer; between drifts it keeps [member drift_floor] of its density in fewer, smaller clumps. The plants stand closer by [method get_drift_gain] so the count stays about the same: a field turns one colour in places rather than holding an even sprinkle of every flower. 0: off. [member VegetationField3D.flower_drifts] gives the showy meadow flowers [method PlantGenerator.get_flower_drift]'s size when this is 0.
 		</member>
 		<member name="footprint" type="float" setter="set_footprint" getter="get_footprint" default="0.5">
 			Radius in metres that later species in the [Biome] keep clear of (a trunk and its shade). 0 leaves room for anything.

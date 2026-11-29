@@ -51,6 +51,10 @@
 #include "scene/3d/physics/collision_shape_3d.h"
 #include "scene/3d/physics/character_body_3d.h"
 #include "scene/3d/physics/rigid_body_3d.h"
+#include "scene/3d/physics/physical_bone_3d.h"
+#include "scene/3d/physics/vehicle_body_3d.h"
+#include "scene/resources/3d/convex_polygon_shape_3d.h"
+#include "scene/resources/3d/concave_polygon_shape_3d.h"
 #include "scene/resources/3d/box_shape_3d.h"
 #include "scene/resources/3d/capsule_shape_3d.h"
 #include "scene/resources/3d/cylinder_shape_3d.h"
@@ -1331,6 +1335,18 @@ float WorldContracts::climate_precipitation_factor_at(const Vector3 &p_position)
 	return 1.0f;
 }
 
+float WorldContracts::varnish_for_precipitation(float p_mm) {
+	return Math::smoothstep(400.0f, 180.0f, p_mm);
+}
+
+float WorldContracts::varnish_at(const Vector3 &p_position) {
+	WeatherSeason::Climate cl;
+	if (!weather() || !weather()->season_climate(cl)) {
+		return 0.0f;
+	}
+	return varnish_for_precipitation(cl.precipitation * climate_precipitation_factor_at(p_position));
+}
+
 float WorldContracts::bare_share_for_precipitation(float p_mm) {
 	return 0.9f * (1.0f - Math::smoothstep(200.0f, 700.0f, p_mm));
 }
@@ -1593,6 +1609,11 @@ float wc_climate_bare(vec3 p) {
 	float cold = 0.97 * (1.0 - smoothstep(2.0, 11.0, wc_climate_july(p)));
 	return 1.0 - (1.0 - dry) * (1.0 - cold);
 }
+// WorldContracts::varnish_for_precipitation at p (0 with no climate).
+float wc_varnish(vec3 p) {
+	float mm = wc_climate_mm(p);
+	return mm < 0.0 ? 0.0 : 1.0 - smoothstep(180.0, 400.0, mm); // (smoothstep with edge0 > edge1 is undefined in GLSL)
+}
 // WorldContracts::stature_for_july at p: the cover's height over its summer height (1 with no climate).
 float wc_climate_stature(vec3 p) {
 	return 0.3 + 0.7 * smoothstep(3.0, 11.0, wc_climate_july(p));
@@ -1622,6 +1643,94 @@ float wc_bare_patch(vec3 p, float bare, float fp) {
 	float e = max(0.03, fp * 0.2);
 	float px = 1.0 - smoothstep(t - e, t + e, v);
 	return mix(px, bare, smoothstep(0.15, 0.6, fp));
+}
+)";
+}
+
+String WorldContracts::cliff_varnish_shader_code() {
+	return R"(
+#define WC_CLIFF_VARNISH_CODE
+// Crisp drip stripes (ink streaks and varnish run down a face as sharp-edged stripes of their own width, not as a
+// blur): one stripe or none in each cell of width C along the face's horizontal u, at its own place and width
+// (wmin..wmax metres), meandering a little down the fall line; the edge filtered over the pixel's footprint fp (a
+// box-filtered step, Apodaca and Gritz 2000), and the cells fade to their mean cover once a pixel spans one.
+// t: 0 at the stripes' top, 1 where the longest run out; each runs out at its own length and narrows toward its end.
+// 0..1 cover.
+float wc_drip_1d(float u, float y, float t, float fp, float seed, float C, float wmin, float wmax) {
+	u += 0.3 * C * (wc_vn(vec3(u / (3.0 * C), y * 0.12, seed)) - 0.5);
+	float ci = floor(u / C);
+	float h1 = wc_vn_hash(vec3(ci, seed, 3.0));
+	float h2 = wc_vn_hash(vec3(ci, seed, 5.0));
+	float h3 = wc_vn_hash(vec3(ci, seed, 7.0));
+	float h4 = wc_vn_hash(vec3(ci, seed, 11.0));
+	// Thin trickles run out soon and stain less; only the broad stripes run the full length (a thin dark line ruled
+	// metres down a face read as a scratch).
+	float tt = t / (0.25 + 0.75 * mix(h4, h3, 0.7));
+	float present = step(0.4, h1) * step(tt, 1.0);
+	// Water stains swell and pinch down their run and wander a little (a stripe of one width ruled straight down read
+	// as a scratch or a stretched texture).
+	float w = mix(wmin, wmax, h3 * h3) * (1.0 - 0.7 * smoothstep(0.3, 1.0, tt)) * (0.6 + 0.8 * wc_vn(vec3(ci * 3.1, y / 0.9, seed + 2.0)));
+	float centre = (ci + 0.15 + 0.7 * h2) * C + 0.4 * C * (wc_vn(vec3(ci * 5.7, y / 1.8, seed + 4.0)) - 0.5);
+	float aa = max(max(0.5 * fp, 0.15 * w), 0.002); // half the footprint, or a stain's feathered edge
+	// The stripe's share of the footprint (a pulse box-filtered exactly, Apodaca and Gritz 2000): a stripe narrower than
+	// the pixel fades with its width. Each fades down its run as its water spreads and dries. Edged by smoothstep over the footprint, a 5 cm trickle drew as a half-dark line a
+	// whole pixel wide down metres of face, a scratch.
+	float cov = present * (0.55 + 0.45 * h3) * (1.0 - 0.7 * smoothstep(0.0, 1.0, tt)) * max(min(centre + 0.5 * w, u + aa) - max(centre - 0.5 * w, u - aa), 0.0) / (2.0 * aa);
+	float mean = 0.6 * 0.5 * (wmin + wmax) / C * (1.0 - smoothstep(0.35, 1.0, t));
+	return mix(cov, mean, smoothstep(0.3 * C, C, fp));
+}
+// On a face: u along the face's horizontal, x on faces turned toward z, z on faces turned toward x (a coordinate
+// along the face's own tangent swirled with every bump of the relief), blended between.
+float wc_drip(vec3 p, vec3 n, float t, float fp, float seed, float C, float wmin, float wmax) {
+	float k = smoothstep(0.35, 0.65, abs(n.x) / (abs(n.x) + abs(n.z) + 1e-5));
+	float a = k < 1.0 ? wc_drip_1d(p.x, p.y, t, fp, seed, C, wmin, wmax) : 0.0;
+	float b = k > 0.0 ? wc_drip_1d(p.z, p.y, t, fp, seed + 17.0, C, wmin, wmax) : 0.0;
+	return mix(a, b, k);
+}
+// Metres over the cliff's foot at p (Landscape3D's terrain_cliff_foot_map over terrain_cliff_rect), 1e3 off the map.
+float wc_cliff_above_foot(vec3 p) {
+	if (terrain_cliff_rect.z > 0.0) {
+		vec2 v_uv = (p.xz - terrain_cliff_rect.xy) / terrain_cliff_rect.zw;
+		if (all(greaterThan(v_uv, vec2(0.02))) && all(lessThan(v_uv, vec2(0.98)))) {
+			return p.y - textureLod(terrain_cliff_foot_map, v_uv, 0.0).r;
+		}
+	}
+	return 1e3;
+}
+// Desert varnish on a cliff face (Dorn and Oberlander 1981, Dorn 2009, Liu and Broecker 2000): a manganese and iron
+// oxide film laid over millennia on faces that dry out between rare wettings. Manganese-black curtains hang down a face
+// from where runoff pours over a ledge or the rim (Canyonlands' "tapestry" walls: stripes a fraction of a metre to
+// metres wide, tens of metres long, from lips about 60 m apart), over a thin patchy film on the whole face; iron
+// orange-brown low on the face, in the band the talus and soil keep moist. A tint over the rock's own colour, not
+// paint: the film is micrometres thick. p: the face point (world metres), n its normal, fp the pixel's footprint (m),
+// k the fine detail's weight (1 near, 0 far), shade 0 sunny .. 1 shaded (shaded faces stay damper), wall 0..1 how much
+// of a wall the face is (the curtains hang on walls, not the talus under them), amount 0..1 (the
+// climate's, wc_varnish, times the face's share), above_foot from wc_cliff_above_foot.
+vec4 wc_cliff_varnish(vec3 p, vec3 n, float fp, float k, float shade, float wall, float amount, float above_foot) {
+	float vv = clamp(amount, 0.0, 1.0);
+	if (vv <= 0.0) {
+		return vec4(1.0, 1.0, 1.0, 0.0);
+	}
+	// Curtains run from the lip most of the way down the wall (Canyonlands, Capitol Reef: tapestry streaks the height
+	// of the face), 0.5 to 6 m wide, near black against the pale rock, in groups where the rim sheds.
+	float v_sy = p.y + 10.0 * wc_vn(vec3(p.x / 40.0, 0.0, p.z / 40.0) + 41.0);
+	float v_band = floor(v_sy / 60.0);
+	float v_below = 60.0 * (1.0 - fract(v_sy / 60.0)); // metres under the pour-off lip
+	float v_run = 35.0 + 45.0 * wc_vn_hash(vec3(v_band, 83.0, 0.0));
+	float curtain = wc_drip(p, n, v_below / v_run, fp, v_band * 2.3 + 97.0, 7.0, 0.5, 6.0);
+	curtain = max(curtain, 0.7 * wc_drip(p, n, v_below / (0.6 * v_run), fp, v_band * 3.1 + 151.0, 2.5, 0.15, 1.2));
+	curtain *= smoothstep(0.2, 0.4, wc_vn(vec3(p.x / 18.0, v_band * 1.7, p.z / 18.0) + 23.0));
+	curtain = smoothstep(0.03, 0.35, curtain); // a curtain is dark through its width, not a faded wash
+	curtain *= (1.0 - 0.35 * shade) * wall; // walls, not the talus under them
+	float film = 0.5 + 0.5 * mix(0.5, wc_vn(p / 7.0 + 31.0), k);
+	float iron = clamp((1.0 - smoothstep(1.5 + 2.5 * wc_vn(vec3(p.x / 11.0, 0.0, p.z / 11.0) + 7.0), 7.0, above_foot)) * smoothstep(-0.5, 0.5, above_foot), 0.0, 1.0);
+	float v_n = mix(0.5, wc_vn(p * 0.7 + 13.0), k);
+	// The film: a brown-grey patina over the whole old face; the curtains: manganese black; low on the face iron
+	// orange-brown.
+	vec3 f = mix(vec3(1.0), vec3(0.62, 0.56, 0.5), vv * film * (1.0 - iron));
+	f *= mix(vec3(1.0), vec3(0.85, 0.52, 0.3) * (0.9 + 0.2 * v_n), vv * 0.75 * iron);
+	f *= mix(vec3(1.0), vec3(0.07, 0.06, 0.055) * (0.8 + 0.4 * v_n), vv * curtain * (1.0 - iron));
+	return vec4(f, vv * curtain * (1.0 - iron));
 }
 )";
 }
@@ -1863,6 +1972,134 @@ void WorldContracts::set_water(const Ref<WorldWater> &p_stub) {
 
 Ref<WorldWater> WorldContracts::get_water() const {
 	return water_override.is_valid() ? water_override : builtin_water;
+}
+
+// Karst sinks and springs.
+
+void WorldCaves::swallets(const Rect2 &p_rect, LocalVector<WorldSwallet> &r_out) const {
+	Array a;
+	if (GDVIRTUAL_CALL(_get_swallets, p_rect, a)) {
+		for (int i = 0; i < a.size(); i++) {
+			const Dictionary d = a[i];
+			WorldSwallet w;
+			w.position = d.get("position", Vector3());
+			w.capacity = float(d.get("capacity", 0.0));
+			w.resurgence = int(d.get("resurgence", -1));
+			w.lag_days = float(d.get("lag_days", 0.0));
+			w.id = int(d.get("id", -1));
+			r_out.push_back(w);
+		}
+		return;
+	}
+	for (WorldCavesProvider *p : providers) {
+		p->contract_swallets(p_rect, r_out);
+	}
+}
+
+void WorldCaves::resurgences(const Rect2 &p_rect, LocalVector<WorldResurgence> &r_out) const {
+	Array a;
+	if (GDVIRTUAL_CALL(_get_resurgences, p_rect, a)) {
+		for (int i = 0; i < a.size(); i++) {
+			const Dictionary d = a[i];
+			WorldResurgence w;
+			w.id = int(d.get("id", -1));
+			w.position = d.get("position", Vector3());
+			const Vector3 dir = d.get("direction", Vector3());
+			w.direction = Vector3(dir.x, 0, dir.z).length() > 1e-6f ? Vector3(dir.x, 0, dir.z).normalized() : Vector3();
+			w.base_flow = float(d.get("base_flow", 0.0));
+			r_out.push_back(w);
+		}
+		return;
+	}
+	for (WorldCavesProvider *p : providers) {
+		p->contract_resurgences(p_rect, r_out);
+	}
+}
+
+Array WorldCaves::get_swallets(const Rect2 &p_rect) const {
+	LocalVector<WorldSwallet> l;
+	swallets(p_rect, l);
+	Array out;
+	for (const WorldSwallet &w : l) {
+		Dictionary d;
+		d["position"] = w.position;
+		d["capacity"] = w.capacity;
+		d["resurgence"] = w.resurgence;
+		d["lag_days"] = w.lag_days;
+		d["id"] = w.id;
+		out.push_back(d);
+	}
+	return out;
+}
+
+Array WorldCaves::get_resurgences(const Rect2 &p_rect) const {
+	LocalVector<WorldResurgence> l;
+	resurgences(p_rect, l);
+	Array out;
+	for (const WorldResurgence &w : l) {
+		Dictionary d;
+		d["id"] = w.id;
+		d["position"] = w.position;
+		d["direction"] = w.direction;
+		d["base_flow"] = w.base_flow;
+		out.push_back(d);
+	}
+	return out;
+}
+
+void WorldCaves::notify_karst_changed(const Rect2 &p_rect) {
+	emit_signal(SNAME("karst_changed"), p_rect);
+}
+
+void WorldCaves::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("has_provider"), &WorldCaves::has_provider);
+	ClassDB::bind_method(D_METHOD("get_swallets", "rect"), &WorldCaves::get_swallets);
+	ClassDB::bind_method(D_METHOD("get_resurgences", "rect"), &WorldCaves::get_resurgences);
+	ClassDB::bind_method(D_METHOD("notify_karst_changed", "rect"), &WorldCaves::notify_karst_changed);
+	GDVIRTUAL_BIND(_get_swallets, "rect");
+	GDVIRTUAL_BIND(_get_resurgences, "rect");
+	ADD_SIGNAL(MethodInfo("karst_changed", PropertyInfo(Variant::RECT2, "rect")));
+}
+
+WorldCaves *WorldContracts::caves() {
+	static Ref<WorldCaves> fallback;
+	if (singleton == nullptr) {
+		if (fallback.is_null()) {
+			fallback.instantiate();
+		}
+		return fallback.ptr();
+	}
+	return singleton->caves_override.is_valid() ? singleton->caves_override.ptr() : singleton->builtin_caves.ptr();
+}
+
+void WorldContracts::register_caves(WorldCavesProvider *p_provider) {
+	if (singleton && p_provider && !singleton->builtin_caves->providers.has(p_provider)) {
+		singleton->builtin_caves->providers.push_back(p_provider);
+	}
+}
+
+void WorldContracts::unregister_caves(WorldCavesProvider *p_provider) {
+	if (singleton) {
+		singleton->builtin_caves->providers.erase(p_provider);
+	}
+}
+
+void WorldContracts::karst_changed(const Rect2 &p_rect) {
+	if (!singleton) {
+		return;
+	}
+	singleton->builtin_caves->notify_karst_changed(p_rect);
+	if (singleton->caves_override.is_valid()) {
+		singleton->caves_override->notify_karst_changed(p_rect);
+	}
+}
+
+void WorldContracts::set_caves(const Ref<WorldCaves> &p_stub) {
+	caves_override = p_stub;
+}
+
+Ref<WorldCaves> WorldContracts::get_caves() const {
+	return caves_override.is_valid() ? caves_override : builtin_caves;
 }
 
 WorldFire *WorldContracts::fire() {
@@ -2570,6 +2807,7 @@ void WorldContracts::clear_overrides() {
 	ground_override.unref();
 	water_override.unref();
 	fire_override.unref();
+	caves_override.unref();
 	snow_override.unref();
 	stand_override.unref();
 	_clear_water_stubs();
@@ -2674,6 +2912,179 @@ Vector2 WorldContracts::body_extent(const Node3D *p_node, float p_fallback) {
 	return Vector2(p_fallback, p_fallback);
 }
 
+namespace {
+constexpr int CONTACT_SPHERES_MAX = 512;
+
+struct ContactSphereSet {
+	LocalVector<Vector4> *spheres;
+	LocalVector<Vector3> *velocities;
+	Vector3 lin; // the body's linear velocity
+	Vector3 ang; // its spin, rad/s
+	Vector3 origin; // what it spins about
+	void add(const Vector3 &p_c, float p_r) {
+		if ((int)spheres->size() >= CONTACT_SPHERES_MAX || p_r <= 0.0f) {
+			return;
+		}
+		spheres->push_back(Vector4(p_c.x, p_c.y, p_c.z, p_r));
+		velocities->push_back(lin + ang.cross(p_c - origin));
+	}
+	// A chain of spheres of radius p_r from p_a to p_b, about p_r apart.
+	void chain(const Vector3 &p_a, const Vector3 &p_b, float p_r) {
+		const float len = p_a.distance_to(p_b);
+		const int n = MAX(1, int(Math::ceil(len / MAX(p_r, 0.01f)))) + 1;
+		for (int i = 0; i < n; i++) {
+			add(n > 1 ? p_a.lerp(p_b, float(i) / float(n - 1)) : p_a, p_r);
+		}
+	}
+	// A box of half extents p_h on p_xf: spheres of half its thinnest side over a grid of the other two.
+	void box(const Transform3D &p_xf, const Vector3 &p_hv) {
+		const float h[3] = { float(p_hv.x), float(p_hv.y), float(p_hv.z) };
+		const float r = MAX(MIN(h[0], MIN(h[1], h[2])), 0.02f);
+		int n[3];
+		for (int k = 0; k < 3; k++) {
+			n[k] = h[k] - r <= 1e-3f ? 1 : MIN(int(Math::ceil(2.0f * (h[k] - r) / r)) + 1, 12);
+		}
+		auto at = [&](int p_k, int p_i) { return n[p_k] > 1 ? Math::lerp(-(h[p_k] - r), h[p_k] - r, float(p_i) / float(n[p_k] - 1)) : 0.0f; };
+		for (int i = 0; i < n[0]; i++) {
+			for (int j = 0; j < n[1]; j++) {
+				for (int k = 0; k < n[2]; k++) {
+					add(p_xf.xform(Vector3(at(0, i), at(1, j), at(2, k))), r);
+				}
+			}
+		}
+	}
+	// A disc (a tyre) on its axis p_axis through p_c: a ring of tread-wide spheres round the rim.
+	void wheel(const Vector3 &p_c, const Vector3 &p_axis, float p_radius, float p_width) {
+		const float r = MAX(MIN(p_width * 0.5f, p_radius), 0.02f);
+		const Vector3 ax = p_axis.normalized();
+		Vector3 u = ax.cross(Vector3(0, 1, 0));
+		if (u.length_squared() < 1e-6f) {
+			u = ax.cross(Vector3(1, 0, 0));
+		}
+		u.normalize();
+		const Vector3 v = ax.cross(u);
+		const float ring = MAX(p_radius - r, 0.0f);
+		const int n = ring <= 1e-3f ? 1 : CLAMP(int(Math::ceil(Math::TAU * ring / r)), 6, 32);
+		for (int i = 0; i < n; i++) {
+			const float a = Math::TAU * float(i) / float(n);
+			add(p_c + (u * Math::cos(a) + v * Math::sin(a)) * ring, r);
+		}
+	}
+	void shape(const Transform3D &p_xf, const Ref<Shape3D> &p_shape) {
+		const Vector3 sc = p_xf.basis.get_scale();
+		const Vector3 up = p_xf.basis.get_column(1).normalized();
+		if (const SphereShape3D *sp = Object::cast_to<SphereShape3D>(p_shape.ptr())) {
+			add(p_xf.origin, sp->get_radius() * MAX(sc.x, MAX(sc.y, sc.z)));
+		} else if (const CapsuleShape3D *cp = Object::cast_to<CapsuleShape3D>(p_shape.ptr())) {
+			const float r = cp->get_radius() * MAX(sc.x, sc.z);
+			const float a = MAX(cp->get_height() * 0.5f * sc.y - r, 0.0f);
+			chain(p_xf.origin - up * a, p_xf.origin + up * a, r);
+		} else if (const CylinderShape3D *cy = Object::cast_to<CylinderShape3D>(p_shape.ptr())) {
+			const float r = cy->get_radius() * MAX(sc.x, sc.z);
+			const float h = cy->get_height() * 0.5f * sc.y;
+			if (h < r) {
+				wheel(p_xf.origin, up, r, 2.0f * h); // A disc: a wheel, lying or standing.
+			} else {
+				chain(p_xf.origin - up * (h - r), p_xf.origin + up * (h - r), r);
+			}
+		} else if (const BoxShape3D *bx = Object::cast_to<BoxShape3D>(p_shape.ptr())) {
+			box(Transform3D(p_xf.basis.orthonormalized(), p_xf.origin), bx->get_size() * 0.5f * sc);
+		} else {
+			AABB bb;
+			bool any = false;
+			if (const ConvexPolygonShape3D *cv = Object::cast_to<ConvexPolygonShape3D>(p_shape.ptr())) {
+				for (const Vector3 &q : cv->get_points()) {
+					bb = any ? bb.expand(q) : AABB(q, Vector3());
+					any = true;
+				}
+			} else if (const ConcavePolygonShape3D *cc = Object::cast_to<ConcavePolygonShape3D>(p_shape.ptr())) {
+				for (const Vector3 &q : cc->get_faces()) {
+					bb = any ? bb.expand(q) : AABB(q, Vector3());
+					any = true;
+				}
+			}
+			if (any) {
+				box(Transform3D(p_xf.basis.orthonormalized(), p_xf.xform(bb.get_center())), bb.size * 0.5f * sc);
+			}
+		}
+	}
+	void shapes_of(const Node *p_node) {
+		for (int i = 0; i < p_node->get_child_count(); i++) {
+			const CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(p_node->get_child(i));
+			if (cs && !cs->is_disabled() && cs->get_shape().is_valid()) {
+				shape(cs->get_global_transform(), cs->get_shape());
+			}
+		}
+	}
+	// A ragdoll's bones: every PhysicalBone3D under the node that simulates (a few levels down: skeleton, simulator).
+	void bones_under(Node *p_node, int p_depth) {
+		for (int i = 0; i < p_node->get_child_count() && p_depth > 0; i++) {
+			Node *c = p_node->get_child(i);
+			if (PhysicalBone3D *pb = Object::cast_to<PhysicalBone3D>(c)) {
+				if (pb->is_simulating_physics()) {
+					const Vector3 l0 = lin, a0 = ang, o0 = origin;
+					lin = pb->get_linear_velocity();
+					ang = pb->get_angular_velocity();
+					origin = pb->get_global_position();
+					shapes_of(pb);
+					lin = l0;
+					ang = a0;
+					origin = o0;
+				}
+				continue;
+			}
+			bones_under(c, p_depth - 1);
+		}
+	}
+};
+} // namespace
+
+void WorldContracts::contact_spheres(const Node3D *p_node, LocalVector<Vector4> &r_spheres, LocalVector<Vector3> &r_velocities, const Vector3 &p_fallback_velocity) {
+	r_spheres.clear();
+	r_velocities.clear();
+	if (!p_node) {
+		return;
+	}
+	ContactSphereSet set{ &r_spheres, &r_velocities, p_fallback_velocity, Vector3(), p_node->get_global_position() };
+	if (p_node->has_meta(SNAME("trample_radius"))) {
+		set.add(p_node->get_global_position(), p_node->get_meta(SNAME("trample_radius")));
+		return;
+	}
+	if (const RigidBody3D *rb = Object::cast_to<RigidBody3D>(p_node)) {
+		set.lin = rb->get_linear_velocity();
+		set.ang = rb->get_angular_velocity();
+	} else if (const CharacterBody3D *cb = Object::cast_to<CharacterBody3D>(p_node)) {
+		set.lin = cb->get_velocity();
+	}
+	set.shapes_of(p_node);
+	Node *n = const_cast<Node3D *>(p_node);
+	for (int i = 0; i < n->get_child_count(); i++) {
+		if (const VehicleWheel3D *w = Object::cast_to<VehicleWheel3D>(n->get_child(i))) {
+			const float r = w->get_radius();
+			const float width = w->has_meta(SNAME("deform_wheel_width")) ? float(w->get_meta(SNAME("deform_wheel_width"))) : r * 0.6f;
+			set.wheel(w->get_global_position(), w->get_global_basis().get_column(0), r, width);
+		}
+	}
+	set.bones_under(n, 4);
+	// The contact points the physics server reports for the body (contact monitoring on): where it actually touches.
+	if (const CollisionObject3D *co = Object::cast_to<CollisionObject3D>(p_node)) {
+		PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+		if (ps && Object::cast_to<PhysicsBody3D>(p_node)) {
+			if (PhysicsDirectBodyState3D *st = ps->body_get_direct_state(co->get_rid())) {
+				const int nc = MIN(st->get_contact_count(), 32);
+				for (int i = 0; i < nc; i++) {
+					const Vector3 cp = st->get_contact_local_position(i);
+					set.add(cp + Vector3(0.0f, 0.08f, 0.0f), 0.08f);
+				}
+			}
+		}
+	}
+	if (r_spheres.is_empty()) {
+		const Vector2 e = body_extent(p_node, 0.4f);
+		set.add(p_node->get_global_position(), e.x);
+	}
+}
+
 Dictionary WorldContracts::describe_body_bind(Node *p_node) const {
 	const WorldContactBody b = describe_body(Object::cast_to<Node3D>(p_node));
 	Dictionary d;
@@ -2694,6 +3105,8 @@ void WorldContracts::_bind_methods() {
 	// A WorldExclusion3D came, went or changed over area (world x, z): placers lay what sits there again.
 	ADD_SIGNAL(MethodInfo("exclusions_changed", PropertyInfo(Variant::RECT2, "area")));
 	ClassDB::bind_static_method("WorldContracts", D_METHOD("climate_precipitation_factor_at", "position"), &WorldContracts::climate_precipitation_factor_at);
+	ClassDB::bind_static_method("WorldContracts", D_METHOD("varnish_at", "position"), &WorldContracts::varnish_at);
+	ClassDB::bind_static_method("WorldContracts", D_METHOD("varnish_for_precipitation", "mm"), &WorldContracts::varnish_for_precipitation);
 	ClassDB::bind_method(D_METHOD("set_weather", "stub"), &WorldContracts::set_weather);
 	ClassDB::bind_method(D_METHOD("get_weather"), &WorldContracts::get_weather);
 	ClassDB::bind_method(D_METHOD("set_ground", "stub"), &WorldContracts::set_ground);
@@ -2703,6 +3116,8 @@ void WorldContracts::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_water_stub", "stub"), &WorldContracts::add_water_stub);
 	ClassDB::bind_method(D_METHOD("set_fire", "stub"), &WorldContracts::set_fire);
 	ClassDB::bind_method(D_METHOD("get_fire"), &WorldContracts::get_fire);
+	ClassDB::bind_method(D_METHOD("set_caves", "stub"), &WorldContracts::set_caves);
+	ClassDB::bind_method(D_METHOD("get_caves"), &WorldContracts::get_caves);
 	ClassDB::bind_method(D_METHOD("set_stand", "stub"), &WorldContracts::set_stand);
 	ClassDB::bind_method(D_METHOD("get_stand"), &WorldContracts::get_stand);
 	ClassDB::bind_method(D_METHOD("set_snow", "stub"), &WorldContracts::set_snow);
@@ -2717,6 +3132,7 @@ WorldContracts::WorldContracts() {
 	builtin_water.instantiate();
 	builtin_ground.instantiate();
 	builtin_fire.instantiate();
+	builtin_caves.instantiate();
 	builtin_snow.instantiate();
 	builtin_stand.instantiate();
 }

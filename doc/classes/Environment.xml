@@ -395,6 +395,10 @@
 			[b]Note:[/b] This has no visible effect if [member volumetric_fog_density] is [code]0.0[/code] or if [member volumetric_fog_albedo] is a fully black color.
 			[b]Note:[/b] Only [VoxelGI] and SDFGI ([member Environment.sdfgi_enabled]) are taken into account when using [member volumetric_fog_gi_inject]. Global illumination from [LightmapGI], [ReflectionProbe] and SSIL (see [member ssil_enabled]) will be ignored by volumetric fog.
 		</member>
+		<member name="volumetric_fog_ground_ambient" type="bool" setter="set_volumetric_fog_ground_ambient" getter="is_volumetric_fog_ground_ambient" default="false">
+			If [code]true[/code], the sky's ambient light on the volumetric fog (see [member volumetric_fog_ambient_inject]) takes the sky's lower hemisphere, the ground, as well as its upper one: the fog's isotropic in-scatter becomes the mean radiance over the whole sphere. If [code]false[/code], it is read from the zenith alone, which counts the sky in place of the ground: brighter than a path traced medium over dark ground and darker over sunlit snow.
+			[b]Note:[/b] Only has an effect when [member ambient_light_sky_contribution] is above [code]0.0[/code] and the sky's lower hemisphere shows the ground.
+		</member>
 		<member name="volumetric_fog_length" type="float" setter="set_volumetric_fog_length" getter="get_volumetric_fog_length" default="64.0">
 			The distance over which the volumetric fog is computed. Increase to compute fog over a greater range, decrease to add more detail when a long range is not needed. For best quality fog, keep this as low as possible. See also [member ProjectSettings.rendering/environment/volumetric_fog/volume_depth].
 		</member>

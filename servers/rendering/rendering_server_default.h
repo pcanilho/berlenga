@@ -932,6 +932,7 @@ public:
 	FUNC4(environment_set_fog_depth, RID, float, float, float)
 	FUNC14(environment_set_volumetric_fog, RID, bool, float, const Color &, const Color &, float, float, float, float, float, bool, float, float, float)
 
+	FUNC2(environment_set_volumetric_fog_ground_ambient, RID, bool)
 	FUNC2(environment_set_volumetric_fog_volume_size, int, int)
 	FUNC1(environment_set_volumetric_fog_filter_active, bool)
 	FUNC1(environment_set_volumetric_fog_sampling, RSE::EnvironmentVolumetricFogSampling)

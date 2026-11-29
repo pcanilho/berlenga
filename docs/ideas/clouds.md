@@ -1112,3 +1112,38 @@ also sun_visibility()) and the path tracer (lights_directional_projector_color()
 ground and the sky are bit-identical to before; the overcast bench's sunlit band at the horizon is gone in both, and
 distant cumulus now shade the far fields. Not yet: the froxel fog's and the path tracer's volume beam past the map,
 and the Mobile renderer.
+
+## Sky reflection map: time-sliced cloud pass (29 Nov; Paulo: speed first)
+
+Measured on the cloud bench (clouds_wide, 640x360, raster): the sky took about 930 of 990 ms a frame, and empty sky is
+cheap (with no cloud cover the cloud passes cost 160 ms), so skipping the air between clouds would gain little. Two
+thirds of it was the radiance map's half-resolution pass (256 x 256 octmap texels, every one marched through the
+clouds every frame, while the view's own pass is reprojected and marches a sixteenth of its pixels a frame).
+Technique: time slicing of the real-time sky capture, as Unreal spreads its sky light real-time capture over frames
+(and Frostbite updates its sky probe over several). In real-time mode the half-resolution pass now draws into its own
+texture, kept between frames (it used to share the radiance map's mip 1, which the filter overwrote every frame), one
+band of rows a frame (rendering/reflections/sky_reflections/realtime_time_slices, 4; 1 is the old behaviour). The
+full-resolution pass, the atmosphere's quarter-resolution pass and the filtering still run every frame. The whole map
+is redrawn at once when what it sees jumps: the material, the exposure baked into it (2%), the camera (50 m) or the
+sun (0.5 degree). Result: radiance map 652 -> 312 ms, frame 1028 -> 784 ms. A still view comes out the same (raster
+max 10/255 on 25 pixels near the horizon, where the aerial perspective reads the map; PT within its noise); with
+the clouds moving the map trails by up to 3 frames, some 0.01 degree for a cloud drifting at 10 m/s 3 km off, far
+under one of its 0.7 degree texels.
+
+## Far cloud shadow in the air (29 Nov; the cloud shadow's "not yet")
+
+The far cloud shadow (24 Nov) reached the ground and surfaces, not the air. Two gaps, both under an overcast:
+- Path tracer: the haze's sun beam (lights_directional_projector_beam(), the traced aerosol's in-scattering) was 1
+  outside the 6 km cloud map, so haze kilometres out glowed as in full sun. It now takes the far beam past the map
+  (blended over its outer tenth as the surfaces' far shadow): exp(-tau / sun.y) over the cloud sky map's column the
+  sun's ray reaches (lights_cloud_far_beam()); past the column map (16 km), the clouds' mean diffuse transmission
+  (the map keeps no mean of the beam; under a deck that is lighter than the beam, for broken cloud close).
+- Raster: past the froxels (1.5 km) the air is the exponential fog coloured by the sky's radiance map (aerial
+  perspective), and that map's air was drawn without the clouds' shadow (the shadow march costing too much there).
+  The map's air now reads the shadow from the cloud shadow map, one read a step and the cover's mean past it, as the
+  view's own sky does when the map is present (atmo_radiance_shadow_steps, 12; 0 is the old behaviour). The ambient
+  the map gives under an overcast drops with it.
+The froxel fog itself stays within the near map (its length is 1500 m against the map's 2.4 km before its blend).
+Measured (clouds_wide, cover 0.85, 640x360): horizon band raster 60 -> 53, PT 78 -> 58 (the PT's white far haze
+under the deck is gone and the two now agree); with cover 0.3 raster within 2/255 (6 on the ground). Cost within the
+bench's noise.

@@ -73,7 +73,7 @@ class StaticBody3D;
 // river stones carry the rock of their headwaters. Each layer streams in square cells round the follow target (or
 // the camera) out to its radius; instances share one mesh per shape (MultiMesh), so one acceleration structure per
 // shape serves every stone of it.
-class RockField3D : public Node3D, public WorldCoverProvider, public WorldRecessProvider, public WorldFrostSortedProvider {
+class RockField3D : public Node3D, public WorldCoverProvider, public WorldRecessProvider, public WorldFrostSortedProvider, public WorldCavesProvider {
 	GDCLASS(RockField3D, Node3D);
 
 public:
@@ -247,6 +247,23 @@ private:
 	void _kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p_square, LocalVector<KitBox> &r_boxes) const;
 	void _kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_squares) const;
 	void _kit_reset(bool p_notify);
+	// The kit's squares in the world cache (world_cache.h): zones of 4 x 4 squares (32 m) under a key of what the kit
+	// reads (the generator's result, the drawn relief, cliff_block_max_slope, cliff_recess). The relief and the
+	// generator part is worked out on the main thread after each change (relief_changed, the generator's changing,
+	// a reset); a square asked for while it is stale is built and not stored.
+	mutable Mutex kit_base_mutex;
+	String kit_base; // empty: not cacheable (a script relief, the cache off)
+	uint32_t kit_base_for = 0; // the serial kit_base was worked out at
+	mutable SafeNumeric<uint32_t> kit_base_serial; // counts changes to what the kit reads
+	bool kit_base_queued = false;
+	ObjectID kit_base_gen; // the generator whose changing signal marks the base stale
+	mutable HashSet<Vector2i> kit_zones_tried; // under kit_lock: zones looked up in the world cache this epoch
+	mutable SafeNumeric<uint64_t> kit_stats[3]; // squares built, squares loaded from the world cache, usec building
+	void _kit_base_stale();
+	void _kit_base_update();
+	bool _kit_base_get(String &r_base) const;
+	String _kit_zone_name(const String &p_base, const Vector2i &p_zone) const;
+	void _on_kit_generator_changing();
 	real_t cliff_block_max_slope = 88.0; // the wall's block courses up to this face angle (76: the courses before 25 Nov)
 	mutable Ref<ShaderMaterial> auto_ground; // the landscape's TerrainMaterial3D when ground_material is unset
 	mutable bool auto_ground_found = false;
@@ -258,6 +275,7 @@ private:
 	real_t layer_radius[LAYER_MAX] = { 600.0, 60.0, 300.0, 120.0, 100.0, 500.0, 900.0, 900.0, 900.0, 20.0, 10.0, 5.0 };
 	// Ground detail (docs/ideas/ground-detail.md): opt-in, an experiment.
 	bool far_thinning = true; // scatter layers thin out over the outer half of their radius (_update_thinning)
+	bool lod_clusters = true; // a cell's big shape groups split into clusters with their own LODs (_coarse_pack)
 	bool rt_instanced_cells = false; // cell stone groups path traced as instances of their shape, not a merged BLAS
 	bool far_widen = true; // thinning's survivors grow (to 1.6x) to keep the stone cover of the records dropped
 	// Far tier (docs/ideas/rocks.md, "Far rocks"): past a layer's radius its big stones and the landmarks are drawn on
@@ -272,6 +290,7 @@ private:
 	bool ground_detail_tiles = true; // tiles of piles: squares of settled grains drawn as reused tiles
 	uint64_t tile_stats[3] = {}; // tiles cut, placements, grains drawn by placements
 	mutable SafeNumeric<uint64_t> frost_stones; // ground detail placed by frost sorting
+	mutable SafeNumeric<uint64_t> rubble_stones; // and by frost shattering on cold slopes (frost_rubble)
 	mutable SafeNumeric<uint64_t> runoff_stones[2]; // ground detail placed by storm runoff: channel lag, fan spread
 	mutable SafeNumeric<uint64_t> pedestal_stones[3]; // stones on bare soil under rain: on a pedestal, toppled off one; columns drawn
 	mutable SafeNumeric<uint64_t> wear_stones[3]; // ground detail placed by worn ground: trail armour, shoulders, rooting
@@ -286,12 +305,17 @@ private:
 	// set_ground_cover), which draws the grains' aggregate look past where each class's real stones stop.
 	static constexpr int COVER_N = 256;
 	struct FrostClimate {
-		bool on = false;
+		bool on = false; // the climate was read
+		bool sort = false; // frost sorting runs (frost_sorting, and wet enough)
+		bool rubble = false; // frost-shattered stones on cold soil (frost_rubble)
 		float maat = 99.0f; // mean annual air at the reference height, C
 		float lapse = 5.5f; // K/km, the year's mean
+		float july = 99.0f; // the warmest month's mean air at the reference height, C
+		float lapse_july = 5.5f; // K/km
 		float reference = 0.0f; // m
 		float wet = 0.0f; // 0..1 from the year's precipitation
-		bool any = false; // the gate is open somewhere over the job's cell (its squares are not tiled)
+		bool any = false; // the sorting gate is open somewhere over the job's cell (its squares are not tiled)
+		bool rubble_any = false; // and the rubble's
 	};
 	// Bare soil under rain (docs/ideas/ground-detail.md, "Rain splash pedestals"): read on the main thread for a
 	// detail job from the weather's climate, the terrain's precipitation pattern and the burn scars.
@@ -336,6 +360,22 @@ private:
 	bool detail_rivers = true; // ground detail on the river beds
 	bool ground_wear = true; // ground detail worn by game trails and turned by boar rooting (WorldStand)
 	bool frost_sorting = true; // frost-sorted circles and stripes of stones on cold, wet, gentle soil (WorldWeather climate)
+	bool frost_rubble = true; // frost-shattered angular stones in the fines of cold soil where it does not sort
+	bool desert_varnish = true; // rock varnish on old stones in dry climates (the weather's precipitation)
+	float varnish_amount = 0.0f; // the materials' varnish now (0 humid .. 1 arid)
+	double varnish_clock = 0.0;
+	float _varnish_from_climate() const;
+	void _update_varnish(bool p_force);
+	// Karst sinks and springs (WorldCaves; docs/ideas/rocks.md, "Stream sinks and springs"): laid on first ask from
+	// the generator's raw river network and the field's rock types, dropped with the generator's result.
+	bool karst = true;
+	mutable Mutex karst_lock;
+	mutable bool karst_ready = false;
+	mutable LocalVector<WorldSwallet> karst_sinks;
+	mutable LocalVector<WorldResurgence> karst_springs;
+	void _prepare_karst() const;
+	void _karst_reset(bool p_notify);
+	bool block_fields = true; // frost-shattered block fields (felsenmeer) on cold, gentle, thin-soiled ground above the tree line
 	bool runoff_gravel = true; // a coarse lag in the terrain's rill and gully floors, fine grains on their fans
 	bool snow_burial = true; // stones under the snowpack are left out of the ground detail
 	float snow_check = 0.0f; // s to the next look at the pack over the laid cells
@@ -472,6 +512,7 @@ private:
 	};
 	void _sample_relief(const Rect2 &p_rect, ReliefGrid &r_relief) const;
 	float _frost_gate(const TerrainGenerator3D *p_gen, const FrostClimate &p_frost, const Vector3 &p_at, Vector3 &r_normal) const;
+	float _rubble_gate(const TerrainGenerator3D *p_gen, const FrostClimate &p_frost, const Vector3 &p_at, Vector3 &r_normal) const;
 	struct DetailJob {
 		RockField3D *field = nullptr;
 		StandWear wear;
@@ -788,7 +829,8 @@ private:
 	void _place_ledges(const TerrainGenerator3D *p_gen, Layer p_layer, const Rect2 &p_rect, uint32_t p_seed, LocalVector<Stone> &r_stones);
 	void _place(Layer p_layer, const Rect2 &p_rect, uint32_t p_seed, LocalVector<Stone> &r_stones, const HashMap<uint32_t, Library *> *p_libs = nullptr, const LocalVector<DetailSeed> *p_seeds = nullptr);
 	void _rest(const TerrainGenerator3D *p_gen, Stone &r_stone, const Library &p_lib, const Vector3 &p_xz, real_t p_yaw, real_t p_sink, const Vector3 &p_tilt_axis, real_t p_tilt, real_t p_follow_ground) const;
-	Ref<ShaderMaterial> _material(RockGenerator::RockType p_type, RockGenerator::Family p_family = RockGenerator::FAMILY_ROCKFALL, bool p_detail = false);
+	Ref<ShaderMaterial> _material(RockGenerator::RockType p_type, RockGenerator::Family p_family = RockGenerator::FAMILY_ROCKFALL, bool p_detail = false, bool p_old = false);
+	Ref<ShaderMaterial> _material_for(uint32_t p_library, bool p_detail = false); // by library key (RF_OLD_BIN: an old surface)
 	void _build_cell(const Vector3i &p_key);
 	void _free_cell(Cell &r_cell);
 	void _update_thinning(const Vector3 &p_target);
@@ -914,6 +956,42 @@ public:
 		rebuild();
 	}
 	real_t get_cliff_block_max_slope() const { return cliff_block_max_slope; }
+	void set_desert_varnish(bool p_enabled) {
+		desert_varnish = p_enabled;
+		_update_varnish(true);
+	}
+	bool is_desert_varnish() const { return desert_varnish; }
+	float get_varnish_amount() const { return varnish_amount; }
+	void set_karst(bool p_enabled) {
+		if (karst == p_enabled) {
+			return;
+		}
+		karst = p_enabled;
+		_karst_reset(true);
+	}
+	bool is_karst() const { return karst; }
+	void contract_swallets(const Rect2 &p_rect, LocalVector<WorldSwallet> &r_out) const override;
+	void contract_resurgences(const Rect2 &p_rect, LocalVector<WorldResurgence> &r_out) const override;
+	void set_block_fields(bool p_enabled) {
+		if (block_fields == p_enabled) {
+			return;
+		}
+		block_fields = p_enabled;
+		rebuild();
+	}
+	bool is_block_fields() const { return block_fields; }
+	// The block field at a point: x the gate (0..1), y the block streams' stripe share there (1 on a stripe).
+	Vector2 get_block_field_at(const Vector3 &p_position) const;
+	Dictionary get_block_factors(const Vector3 &p_position) const; // for benches: each factor of the block field gate
+	struct BlockClimate {
+		bool on = false;
+		float maat = 99.0f, warm = 99.0f; // mean annual and warmest month air at the reference height, C
+		float lapse = 5.5f, lapse_warm = 5.5f; // K/km
+		float reference = 0.0f;
+		float wet = 0.0f; // the frost sorting's water (_frost_climate's wet): where deep fine soil sorts instead
+	};
+	static void _block_climate(BlockClimate &r_climate);
+	float _block_gate(const TerrainGenerator3D *p_gen, const BlockClimate &p_climate, const Vector3 &p_at, float &r_slope_deg, Vector3 &r_fall, Dictionary *r_factors = nullptr) const;
 	void set_cliff_kit(bool p_enabled) {
 		cliff_kit = p_enabled;
 		_kit_reset(true);
@@ -933,11 +1011,14 @@ public:
 	void set_layer_density(int p_layer, real_t p_density);
 	real_t get_layer_density(int p_layer) const;
 	void set_far_thinning(bool p_enabled) { far_thinning = p_enabled; }
+	void set_lod_clusters(bool p_enabled);
 	void set_ledge_slabs(bool p_enabled);
 	bool is_ledge_slabs() const { return ledge_slabs; }
 	void set_rt_instanced_cells(bool p_enabled);
 	bool is_rt_instanced_cells() const { return rt_instanced_cells; }
 	Dictionary get_rt_stats() const;
+	// The cliff kit's squares: built, loaded from the world cache, the build time, and those held with their boxes.
+	Dictionary get_kit_stats() const;
 	void set_far_widen(bool p_enabled) { far_widen = p_enabled; }
 	Ref<Texture2D> get_far_cover_texture() const { return far_cover_texture; }
 	bool is_far_widen() const { return far_widen; }
@@ -948,6 +1029,7 @@ public:
 	int get_far_stone_count() const;
 	void build_far(); // places the far tier now (stills: streaming off)
 	bool is_far_thinning() const { return far_thinning; }
+	bool is_lod_clusters() const { return lod_clusters; }
 	void set_layer_radius(int p_layer, real_t p_radius);
 	real_t get_layer_radius(int p_layer) const;
 	void set_min_size(real_t p_size);
@@ -977,6 +1059,7 @@ public:
 	Dictionary get_react_stats() const;
 	bool is_ground_detail_rivers() const { return detail_rivers; }
 	void set_frost_sorting(bool p_enabled);
+	void set_frost_rubble(bool p_enabled);
 	void set_runoff_gravel(bool p_enabled);
 	bool is_runoff_gravel() const { return runoff_gravel; }
 	void set_snow_burial(bool p_enabled);
@@ -987,9 +1070,11 @@ public:
 	Vector2 get_pedestal_at(const Vector3 &p_position) const;
 	PackedVector4Array get_pedestal_spots(const Rect2 &p_rect, real_t p_step = 2.0, int p_max_count = 64) const;
 	bool is_frost_sorting() const { return frost_sorting; }
+	bool is_frost_rubble() const { return frost_rubble; }
 	// How strongly the ground sorts at a point (0..1), and its stone share there (x: gate, y: share), for benches.
 	Dictionary get_frost_factors(const Vector3 &p_position) const;
 	Vector2 get_frost_at(const Vector3 &p_position) const;
+	float get_frost_rubble_at(const Vector3 &p_position) const;
 	void set_ground_wear(bool p_enabled);
 	bool is_ground_wear() const { return ground_wear; }
 	void set_ground_detail_tiles(bool p_enabled);

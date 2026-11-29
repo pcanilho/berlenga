@@ -46,6 +46,8 @@
 #include "core/templates/hash_map.h"
 #include "world_season.h"
 
+#include <atomic>
+
 class Node;
 class Node3D;
 
@@ -733,6 +735,18 @@ public:
 	virtual Vector2 contract_frost_sorted_at(const Vector3 &p_position) const = 0;
 	virtual ~WorldFrostSortedProvider() {}
 };
+// One placement job's frost_sorted_at queries (a cover tile): while one is open on a thread the producer may keep
+// what cannot change within the job (the climate, the 48 m blocks' fall lines) instead of recomputing it per point.
+struct WorldFrostSortedBatch {
+	static inline thread_local uint64_t current = 0; // 0 outside any batch
+	static inline std::atomic<uint64_t> next{ 0 };
+	uint64_t prev;
+	WorldFrostSortedBatch() {
+		prev = current;
+		current = ++next;
+	}
+	~WorldFrostSortedBatch() { current = prev; }
+};
 
 class WorldGround : public RefCounted {
 	GDCLASS(WorldGround, RefCounted);
@@ -950,6 +964,63 @@ struct WorldContactBody {
 	bool feet = false; // meta world_contact_feet: its feet are contact bodies of their own; deformers skip the walker
 };
 
+// Karst: stream sinks and springs (docs/ideas/terrain-generation.md, "Karst sinks and springs"). A cave producer
+// (CaveNetwork3D) says where surface streams sink into the rock (swallets: ponors, stream sinks) and where the water
+// comes out again (resurgences: karst springs at cave mouths low on valley sides, at the water table). The river
+// producer (TerrainGenerator3D) ends and starts its rivers on those points: a swallet takes up to its capacity, so a
+// low river sinks whole (a dry blind valley below in summer) while a flood overflows down the valley; a resurgence
+// delivers its swallets' water (lagged) plus its own base flow. Ford and Williams, Karst Hydrogeology and
+// Geomorphology (2007), ch. 5 and 7. The producer fits its swallets to the rivers without karst
+// (TerrainGenerator3D.get_rivers(area, false)), so the two never wait on each other.
+struct WorldSwallet {
+	Vector3 position; // world, on the channel bed where the stream sinks
+	float capacity = 0.0f; // m3/s the sink takes; flow above it runs on down the valley
+	int resurgence = -1; // id of the resurgence the water comes out at, -1 unknown or beyond the map
+	float lag_days = 0.0f; // days from sinking to coming out
+	int id = -1; // the producer's own id for it (unique among all producers), -1 none
+};
+
+struct WorldResurgence {
+	int id = -1; // unique among all producers
+	Vector3 position; // world, the spring pool's surface at the mouth
+	Vector3 direction; // horizontal unit vector, the way the water leaves the mouth
+	float base_flow = 0.0f; // m3/s of its own (rain on the karst itself, autogenic recharge), all year
+};
+
+class WorldCavesProvider {
+public:
+	// Appends the swallets / resurgences whose position lies in the world xz rectangle.
+	virtual void contract_swallets(const Rect2 &p_rect, LocalVector<WorldSwallet> &r_out) const = 0;
+	virtual void contract_resurgences(const Rect2 &p_rect, LocalVector<WorldResurgence> &r_out) const = 0;
+	virtual ~WorldCavesProvider() {}
+};
+
+class WorldCaves : public RefCounted {
+	GDCLASS(WorldCaves, RefCounted);
+
+	friend class WorldContracts;
+	LocalVector<WorldCavesProvider *> providers;
+
+protected:
+	static void _bind_methods();
+
+	GDVIRTUAL1RC(Array, _get_swallets, Rect2)
+	GDVIRTUAL1RC(Array, _get_resurgences, Rect2)
+
+public:
+	bool has_provider() const { return !providers.is_empty() || get_script_instance() != nullptr; } // a script stub (set_caves) counts
+	// Every producer's, in the world xz rectangle. Empty with none.
+	void swallets(const Rect2 &p_rect, LocalVector<WorldSwallet> &r_out) const;
+	void resurgences(const Rect2 &p_rect, LocalVector<WorldResurgence> &r_out) const;
+	// The same for scripts and tests. Swallets: {position, capacity, resurgence, lag_days, id}; resurgences:
+	// {id, position, direction, base_flow}. A script stub returns these from _get_swallets / _get_resurgences.
+	Array get_swallets(const Rect2 &p_rect) const;
+	Array get_resurgences(const Rect2 &p_rect) const;
+	// A producer reports its sinks or springs changed within a world xz rectangle (built, moved, gone): signal
+	// karst_changed(rect), and the rivers there are laid again. Never emitted for a river rebuild (that would loop).
+	void notify_karst_changed(const Rect2 &p_rect);
+};
+
 class Camera3D;
 
 class WorldContracts : public Object {
@@ -974,6 +1045,8 @@ class WorldContracts : public Object {
 	Ref<WorldWater> water_override;
 	Ref<WorldFire> builtin_fire;
 	Ref<WorldFire> fire_override;
+	Ref<WorldCaves> builtin_caves;
+	Ref<WorldCaves> caves_override;
 	Ref<WorldSnow> builtin_snow;
 	Ref<WorldStand> builtin_stand;
 	Ref<WorldStand> stand_override;
@@ -1001,6 +1074,7 @@ public:
 	static WorldWater *water();
 	static WorldGround *ground();
 	static WorldFire *fire();
+	static WorldCaves *caves();
 	static WorldStand *stand();
 	static WorldSnow *snow();
 
@@ -1023,6 +1097,13 @@ public:
 	// rangelands, Le Houerou 1984), so the bare share falls from 0.9 to 0 over 200 to 700 mm. One rule for every
 	// reader: the terrain material's soil colour (its shader mirrors it), the stones' rain splash pedestals.
 	static float bare_share_for_precipitation(float p_mm);
+	// Rock varnish (0..1) from the year's precipitation: thick dark manganese-iron varnish where rock dries out between
+	// rare wettings, patchy in semi-arid lands, washed off and outgrown by lichens where wetter (Dorn 2009, "Rock varnish
+	// and its use to study climatic change"): none over 400 mm, full under 180 mm. One rule for every reader: the
+	// stones (RockField3D) and the terrain's cliffs (its shader mirrors it, wc_varnish).
+	static float varnish_for_precipitation(float p_mm);
+	// The same at a point, from the climate (0 with none).
+	static float varnish_at(const Vector3 &p_position);
 	// The share of soil left bare by a cold summer (0..0.97), from the July mean air temperature: tundra's vascular cover
 	// follows summer warmth (the Circumpolar Arctic Vegetation Map's bioclimate subzones, Walker et al. 2005; their
 	// July means from the CAVM legend: cushion forbs 0 to 3 C, prostrate dwarf shrubs 3 to 5 C, hemiprostrate 5 to 7 C,
@@ -1074,6 +1155,14 @@ public:
 	// this code declares; wc_climate_july(p) the July temperature, 99 with none) and wc_bare_patch(vec3 p, float
 	// share, float footprint_m) the pattern, fading to the share past a footprint of about half a metre.
 	static String climate_bare_shader_code();
+	// GLSL for desert varnish on cliff faces (docs/ideas/terrain-material.md, "Desert varnish on cliffs"), one rule for
+	// every face that shows it: the terrain's cliffs (TerrainMaterial3D) and the cliff kit's wall pieces (RockField3D),
+	// so a piece and the wall round it carry the same film, curtains and iron band. Needs climate_bare_shader_code
+	// (wc_vn) before it, and the globals terrain_cliff_rect and terrain_cliff_foot_map declared by the includer.
+	// wc_drip(p, n, t, fp, seed, C, wmin, wmax): crisp drip stripes down a face (0..1 cover); wc_cliff_above_foot(p):
+	// metres over the wall's foot (1e3 off the map); wc_cliff_varnish(p, n, fp, k, shade, wall, amount, above_foot): rgb the
+	// albedo factor, a the curtains' share (for the sheen).
+	static String cliff_varnish_shader_code();
 	// Terracettes: on steep grazed hillsides stock walk the slope across along the contours, and their paths settle into
 	// regularly spaced steps, flat treads they walk and risers they graze between (Seleb, Chatterjee and Bhamla 2025,
 	// a grazing model: bands parallel to the contours, regular by 40 degrees, about 3.4 m apart). One layout for the
@@ -1123,6 +1212,9 @@ public:
 	static void register_fire(WorldFireProvider *p_provider);
 	static void unregister_fire(WorldFireProvider *p_provider);
 	static void fire_burn_changed(const Rect2 &p_area); // WorldFire.burn_changed() on the contract in use
+	static void register_caves(WorldCavesProvider *p_provider); // any number: all their sinks and springs count
+	static void unregister_caves(WorldCavesProvider *p_provider);
+	static void karst_changed(const Rect2 &p_rect); // WorldCaves.notify_karst_changed() on the built-in contract and any stub
 	static void register_snow(WorldSnowProvider *p_provider);
 	static void unregister_snow(WorldSnowProvider *p_provider);
 
@@ -1135,6 +1227,8 @@ public:
 	Ref<WorldWater> get_water() const;
 	void set_fire(const Ref<WorldFire> &p_stub);
 	Ref<WorldFire> get_fire() const;
+	void set_caves(const Ref<WorldCaves> &p_stub);
+	Ref<WorldCaves> get_caves() const;
 	void set_stand(const Ref<WorldStand> &p_stub);
 	Ref<WorldStand> get_stand() const;
 	void set_snow(const Ref<WorldSnow> &p_stub);
@@ -1151,6 +1245,16 @@ public:
 	// its trample_radius meta, else its first enabled collision shape (sphere, capsule, cylinder, box), else
 	// p_fallback for both.
 	static Vector2 body_extent(const Node3D *p_node, float p_fallback);
+	// The body's collision geometry as a sphere set, for what its shape bends and pushes aside (docs/ideas/grass.md,
+	// "Contact from the real collision shapes"; Crysis 3's collider sphere sets, Sousa 2013; Jahrmann and Wimmer 2017).
+	// Each enabled CollisionShape3D at its global transform: a sphere as itself, a capsule or upright cylinder as a
+	// chain along its axis, a lying cylinder (a wheel) as a ring of tread-wide spheres round its rim, a box as a grid,
+	// any other shape as its bounding box's grid. Also its PhysicalBone3D descendants while they simulate (a ragdoll),
+	// its VehicleWheel3D tyres (radius; width from meta deform_wheel_width, else 0.6 of the radius) and the contact
+	// points the physics server reports for it (0.08 m each). r_spheres: (centre, radius); r_velocities each one's
+	// velocity (the body's linear velocity plus its spin about its origin; p_fallback_velocity where the body has
+	// none). A meta trample_radius gives one sphere of that radius at the origin instead. At most 512 spheres.
+	static void contact_spheres(const Node3D *p_node, LocalVector<Vector4> &r_spheres, LocalVector<Vector3> &r_velocities, const Vector3 &p_fallback_velocity = Vector3());
 	Dictionary describe_body_bind(Node *p_node) const;
 
 	WorldContracts();

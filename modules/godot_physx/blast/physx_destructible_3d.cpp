@@ -1252,6 +1252,17 @@ int PhysXDestructible3D::_spawn_piece(const LocalVector<uint32_t> &p_chunk_indic
 			piece_mass += _chunk_mass(ci);
 		}
 		ps->body_set_param(body, PhysicsServer3D::BODY_PARAM_MASS, piece_mass);
+		// The piece's centre of mass at its chunks' mass-weighted solid centroid, in body space (shapes carry
+		// spawn_scale, the body none). PhysX finds it from the hulls itself; Godot Physics puts it at the shapes'
+		// origins, which for every piece is the asset's origin, so pieces rocked about that point and came to rest
+		// standing on end.
+		if (GodotPhysXServer3D::get_singleton() == nullptr && piece_mass > 0.0f) {
+			Vector3 com;
+			for (uint32_t ci : p_chunk_indices) {
+				com += _chunk_volume_centroid_local(ci) * _chunk_mass(ci);
+			}
+			ps->body_set_param(body, PhysicsServer3D::BODY_PARAM_CENTER_OF_MASS, com / piece_mass * spawn_scale);
+		}
 		_apply_depenetration_cap(body);
 		ps->body_set_state(body, PhysicsServer3D::BODY_STATE_TRANSFORM, p_transform);
 		ps->body_set_state(body, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY, p_linear_velocity);
@@ -1401,6 +1412,25 @@ Vector3 PhysXDestructible3D::_chunk_centroid_local(uint32_t p_chunk_index) const
 		sum += points[i];
 	}
 	return sum / (real_t)points.size();
+}
+
+Vector3 PhysXDestructible3D::_chunk_volume_centroid_local(uint32_t p_chunk_index) const {
+	ERR_FAIL_INDEX_V(p_chunk_index, chunk_points.size(), Vector3());
+	const PackedVector3Array &points = chunk_points[p_chunk_index];
+	double v6 = 0.0;
+	Vector3 acc;
+	for (int t = 0; t + 2 < points.size(); t += 3) {
+		const Vector3 &a = points[t];
+		const Vector3 &b = points[t + 1];
+		const Vector3 &c = points[t + 2];
+		const real_t d = a.dot(b.cross(c));
+		v6 += (double)d;
+		acc += (a + b + c) * d;
+	}
+	if (Math::abs(v6) < 1e-12) {
+		return _chunk_centroid_local(p_chunk_index);
+	}
+	return acc / (real_t)(4.0 * v6);
 }
 
 void PhysXDestructible3D::_free_all_pieces() {

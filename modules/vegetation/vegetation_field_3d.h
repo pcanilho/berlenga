@@ -161,6 +161,8 @@ private:
 	// Drylands (WorldContracts::bare_patch): no cover plants on the climate's bare soil patches, which the terrain
 	// material and GrassField3D draw from the same pattern. Read when a tile is placed.
 	bool climate_bare = true;
+	// Meadow flowers that set no drift_scale take PlantGenerator.get_flower_drift's (drifts within drifts).
+	bool flower_drifts = true;
 	float rock_obstacle_min = 0.25f; // The smallest stone (its size) the plants keep out of.
 	float rock_footprint_max = 32.0f; // The widest stone footprint expected: tiles fetch rocks this far past their reach.
 	VegetationRockCache rock_cache;
@@ -268,6 +270,7 @@ private:
 		bool far_widen = false; // Meta "far_widen" (trees, trees.md 9a): the far tail's survivors widened in their transforms per tile.
 		float clone_scale = 0.0f; // Meta "clone_scale" (m; aspen, trees.md 5bf): one variant per clone, clones as jittered cells this wide.
 		bool bare_cover = false; // A plant of the cover (herb, grass, shrub; not a tree, not a bare-ground species): none on the climate's bare soil.
+		bool graze_crop = false; // A herb the stock bite to the stubble under grazing pressure (not the grazing set, not docks, nettles or thistles).
 		bool hay_cut = false; // A herb taller than a hay meadow's stubble (PlantGenerator species over 12 cm): cut when mown.
 		int base_variants = 0; // hay_cut: meshes [0, base_variants) as grown, [base_variants, 2 base_variants) cut at the stubble.
 		LocalVector<float> face_slopes; // Per variant, mesh meta "bank_face_slope" (radians; bank roots); empty: none.
@@ -620,6 +623,7 @@ private:
 	Vector2 stream_maps_centre = Vector2(1e30f, 1e30f);
 	bool stream_idle = false;
 	double stream_frame_max_msec = 0.0; // The slowest frame of _stream_update(), for the bench.
+	uint32_t stream_busy_why = 0; // Why the last _stream_update() was not idle, for the bench: 1 commits over budget, 2 missing tiles, 4 jobs, 8 far shell, 16 maps dirty, 32 maps job.
 	double stream_publish_msec = 0.0;
 	struct StreamMapsJob {
 		VegetationField3D *field = nullptr;
@@ -693,6 +697,7 @@ private:
 	// Stand ages and disturbances (WorldStand.stand_changed): checked twice a second like burns; only tiles where a
 	// species crosses its stand range are placed again (advance_years ages every stand without replacing them all).
 	mutable uint64_t stand_seen = 0;
+	bool _stream_change_waiting() const;
 	mutable bool stand_follow = false;
 	mutable bool strike_follow = false; // A species carries struck variants: strikes re-place their tiles.
 	mutable bool browse_follow = false; // A species carries browsed variants: browse changes re-place their tiles.
@@ -704,6 +709,7 @@ private:
 	bool variants_waiting = false;
 	double variants_check = 0.0;
 	static float _burn_recovery_of(const PlantSpecies *p_sp);
+	static bool _graze_croppable(const PlantSpecies *p_sp);
 	static int _deferred_kinds(const Ref<PlantSpecies> &p_sp) { return p_sp.is_valid() ? int(p_sp->get_meta(SNAME("tree_variants_deferred"), 0)) : 0; }
 	void _read_browse(PlaceSetup &r_setup) const;
 	double stand_check = 0.0;
@@ -807,6 +813,8 @@ public:
 	void set_rock_obstacle_min(float p_size);
 	float get_rock_obstacle_min() const { return rock_obstacle_min; }
 	void set_climate_bare(bool p_on) { climate_bare = p_on; }
+	void set_flower_drifts(bool p_on) { flower_drifts = p_on; }
+	bool is_flower_drifts() const { return flower_drifts; }
 	bool is_climate_bare() const { return climate_bare; }
 	void set_rock_footprint_max(float p_radius);
 	float get_rock_footprint_max() const { return rock_footprint_max; }

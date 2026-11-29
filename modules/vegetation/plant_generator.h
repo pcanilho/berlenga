@@ -199,6 +199,8 @@ public:
 		PRESET_RED_CAMPION, // Silene dioica: stems 30 to 90 cm, loose clusters of rose-pink notched flowers 18 to 25 mm on reddish calyces (May to June).
 		PRESET_ESPARTO, // Macrochloa (Stipa) tenacissima: a dense tussock of wiry rolled grey-green leaves 30 to 70 cm, much of it dead straw, culms to about 1 m with a narrow plumed panicle (spring). Semi-arid steppe.
 		PRESET_THATCHING_GRASS, // Hyparrhenia hirta: a tuft of narrow grey-green leaves 20 to 40 cm under culms 30 to 100 cm carrying paired hairy racemes with dark bent awns; cures straw-red. Dry Mediterranean slopes.
+		PRESET_BLUEBELL, // Hyacinthoides non-scripta: glossy strap leaves 20 to 45 cm, a scape 20 to 50 cm nodding at the top to one side with 4 to 16 narrow violet-blue bells 14 to 20 mm, tips curled back (April, May). Carpets deciduous woods.
+		PRESET_WILD_GARLIC, // Allium ursinum (ramsons): two or three broad elliptic leaves 10 to 25 cm on stalks, a three-angled stem 10 to 45 cm under a loose umbel of 6 to 20 white starry flowers 12 to 20 mm (April to June). Carpets damp woods.
 		PRESET_MAX,
 	};
 
@@ -459,6 +461,8 @@ private:
 	void _add_seedling_leaf(const Transform3D &p_at, int p_kind, int p_count, float p_depth, float p_half_width, float p_size, float p_t);
 	void _build_woodruff();
 	void _build_wood_anemone();
+	void _build_bluebell();
+	void _build_wild_garlic();
 	void _build_ivy();
 	void _build_heather();
 	void _add_pad(const Vector3 &p_centre, float p_radius, float p_heading);
@@ -612,6 +616,9 @@ public:
 	static bool is_ground_feature(int p_preset) {
 		return p_preset == PRESET_ANTHILL || p_preset == PRESET_WOOD_ANT_NEST || p_preset == PRESET_MOLEHILL || p_preset == PRESET_ROOTED_SOD || p_preset == PRESET_LEAF_BANK || p_preset == PRESET_FLOOD_WRACK || p_preset == PRESET_TURF_LIP || p_preset == PRESET_BANK_ROOTS || p_preset == PRESET_BANK_ROOTS_WOODY || p_preset == PRESET_COW_PAT || p_preset == PRESET_HORSE_DUNG || p_preset == PRESET_DEER_PELLETS || p_preset == PRESET_HAY_BALE || is_silk(Preset(p_preset));
 	}
+	// The drift size (PlantSpecies.drift_scale, m) a showy meadow flower forms by clonal spread and seed falling near
+	// the parent, 0 for the rest (VegetationField3D.flower_drifts applies it to species that set none).
+	static float get_flower_drift(int p_preset);
 	// Whether the mesh is a generated plant (its first surface drawn with the plant shader).
 	static bool is_plant_mesh(const Ref<Mesh> &p_mesh);
 	static bool is_mushroom(Preset p_preset) { return (p_preset >= PRESET_FLY_AGARIC && p_preset <= PRESET_HONEY_FUNGUS) || p_preset == PRESET_FAIRY_RING_MUSHROOM; }
@@ -776,6 +783,7 @@ public:
 	enum MarginStand {
 		MARGIN_HEADLAND, // The crop's outer metres and the uncropped strip: corn poppy, cornflower, mayweed.
 		MARGIN_VERGE, // The grass strip by the hedge: cow parsley, cocksfoot, nettle, knapweed.
+		MARGIN_POPPY_FIELD, // An unsprayed cereal or first-year fallow red with poppies right across, cornflower and mayweed among them.
 		MARGIN_MAX,
 	};
 	static TypedArray<Resource> make_margin(MarginStand p_stand, int p_variants = 3, bool p_textures = true, const Dictionary &p_season = Dictionary());

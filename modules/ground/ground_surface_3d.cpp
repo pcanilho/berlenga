@@ -525,6 +525,11 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	} else {
 		frost_state.clear();
 	}
+	if (ground_valid && ground_n == p_n && (int)crust_state.size() == p_n * p_n * CRUST_FLOATS) {
+		_shift_lattice(crust_state, ground_origin, p_origin, p_n, CRUST_FLOATS); // new cells: no crust
+	} else {
+		crust_state.clear();
+	}
 	if (ground_valid && ground_n == p_n && (int)plant_mud_state.size() == p_n * p_n) {
 		_shift_lattice(plant_mud_state, ground_origin, p_origin, p_n, 1);
 	} else {
@@ -743,6 +748,14 @@ void GroundSurface3D::_update_cells() {
 			if (mud_layer && sand < 0.5f && thaw_top > 0.0f) {
 				in.mud = MAX(in.mud, thaw_top);
 			}
+			// A dried crust (round 26.2): the mud under it stays soft, whatever the weather's wetness now.
+			in.crust = 0.0f;
+			// From a couple of millimetres: a fresh skin on wet mud is still wet mud.
+			if (!in.fixed && (int)crust_state.size() == n * n * CRUST_FLOATS && crust_state[i * CRUST_FLOATS] > 0.0f && crust_state[i * CRUST_FLOATS + 1] >= 0.002f) {
+				const float *cr = &crust_state[i * CRUST_FLOATS];
+				in.mud = MAX(in.mud, cr[0] - cr[1]);
+				in.crust = cr[1];
+			}
 			// A debris flow's fresh deposit is saturated slurry, however dry the weather (round 13).
 			const float silt = in.fixed ? 0.0f : _silt_at(p.x, p.z);
 			const bool fan = !in.fixed && !mud_deposits.is_empty() && get_mud_deposit_at(p) - silt > 1e-4f;
@@ -753,7 +766,13 @@ void GroundSurface3D::_update_cells() {
 				in.moisture = MAX(in.moisture, Math::lerp(in.moisture, mud_wet_full + 0.05f, _silt_water(p.x, p.z)));
 				in.litter *= 1.0f - Math::smoothstep(0.002f, 0.01f, silt);
 			}
-			Cell c = wet ? material_cell(in.sand, in.moisture, in.litter, pore[i], water_speed[i], in.mud) : material_cell(in.sand, in.moisture, in.litter, -1.0f, 0.0f, in.mud);
+			// Under a crust the mud is still wet; the crust itself is dry (its look below).
+			const float cell_moisture = in.crust > 0.0f ? MAX(in.moisture, mud_wet_full + 0.05f) : in.moisture;
+			Cell c = wet ? material_cell(in.sand, cell_moisture, in.litter, pore[i], water_speed[i], in.mud) : material_cell(in.sand, cell_moisture, in.litter, -1.0f, 0.0f, in.mud);
+			if (in.crust > 0.0f) {
+				const Cell dry = material_cell(in.sand, in.moisture, in.litter, -1.0f, 0.0f, 0.0f);
+				c.darken = Math::lerp(c.darken, dry.darken, Math::smoothstep(0.002f, 0.01f, in.crust));
+			}
 			if (in.bog > 0.0f) {
 				// Peat bog (round 24.2): a fibrous root mat of sphagnum and sedge roots over a metre of soft, saturated
 				// peat (Radforth's muskeg; MacFarlane 1969). Wong's muskeg model, p = (k_p + 4 m_m / D_h) z: the mat's
@@ -800,7 +819,9 @@ void GroundSurface3D::_update_cells() {
 				cell_water[i * 2 + 0] = pore[i];
 				cell_water[i * 2 + 1] = water_speed[i];
 			}
-			c.deformable = !in.fixed && in.frozen < 0.95f;
+			// A dried crust holds as a frozen one does (round 26.2), until a load breaks it (get_crust_bearing()).
+			const float crusted = Math::smoothstep(0.005f, 0.02f, in.crust);
+			c.deformable = !in.fixed && in.frozen < 0.95f && crusted < 0.95f;
 			if (!in.fixed && (int)frost_state.size() == n * n * FROST_FLOATS) {
 				// Needle ice and the crumbs its thaw leaves (round 9): the needles bear almost nothing, the crumbs
 				// little (a bulk density well below the soil's), so either prints deep and easily.
@@ -815,20 +836,21 @@ void GroundSurface3D::_update_cells() {
 					c.cohesion *= 1.0f - 0.6f * soft;
 				}
 			}
-			if (in.frozen > 0.0f) {
+			if (in.frozen > 0.0f || crusted > 0.0f) {
 				// Frozen soil: ice-bonded, far stiffer and stronger (frozen silt's cohesion is hundreds of kPa), no
-				// slumping; the ruts already in it stay as they are.
-				const float k = 1.0f + 30.0f * in.frozen;
+				// slumping; the ruts already in it stay as they are. A dried clay crust (round 26.2) the same.
+				const float hold = MAX(in.frozen, crusted);
+				const float k = 1.0f + 30.0f * hold;
 				c.kc *= k;
 				c.kphi *= k;
 				c.wheel_kc *= k;
 				c.wheel_kphi *= k;
 				c.torn_kc *= k;
 				c.torn_kphi *= k;
-				c.torn_cohesion += 200.0f * in.frozen;
-				c.cohesion += 200.0f * in.frozen;
-				c.max_dent *= 1.0f - in.frozen;
-				c.rate *= 1.0f - in.frozen;
+				c.torn_cohesion += 200.0f * hold;
+				c.cohesion += 200.0f * hold;
+				c.max_dent *= 1.0f - hold;
+				c.rate *= 1.0f - hold;
 			}
 			// Worn-in tracks (round 14.2): the packed soil bears more and gives less (Wong 2008, repetitive loading:
 			// the soil reloaded after a pass is far stiffer than the virgin soil). Soft mud is not packed, it is
@@ -1732,6 +1754,175 @@ void GroundSurface3D::tear_mat(Vector3 p_position, Vector2 p_size, float p_yaw) 
 	}
 }
 
+// Frozen bogs and mud (round 26.1). Winter roads cross muskeg once the frost has gone deep enough into the peat: the
+// frozen layer is a plate over the soft peat (or a mud layer's soft mud), like an ice cover over water, rated the same way, by Gold's (1971)
+// bearing law P = A h^2 (P the vehicle's load, h the frozen thickness). The guidelines' A runs 3.5 to 7 kg/cm2
+// (Barrette 2015, a review of the Canadian ice-road guidelines), 3.5 the safe rating and the breakthroughs Gold
+// collected about twice it: the crust breaks at A 7 kg/cm2 (0.69 MN/m2), taken here per wheel as a quarter of a
+// vehicle's load. A car (3.7 kN a wheel) needs 15 cm of frozen peat, a 7 t truck (17 kN) 32 cm. Frozen peat is
+// stronger than lake ice (its fibres reinforce the ice in its pores), so ice's A is the cautious side. The frost
+// goes into a bog slowly: saturated peat is mostly water, all of it to freeze (_frost_update()).
+float GroundSurface3D::get_crust_bearing(Vector3 p_position, float p_width) const {
+	if (!ground_valid) {
+		return 0.0f;
+	}
+	// Dried mud (round 26.2): a stiff clay crust over soft mud, Meyerhof and Hanna's (1978) strong layer over a weak
+	// one, punching through: q = q_b + 2 c_a H / B (1 + B / L), the soft mud's own bearing q_b = 5.14 c_2 (1 + 0.2
+	// B / L) plus the crust's adhesion c_a on the punched block's sides, for a contact B wide and L long (a tyre's
+	// print about 1.4 times as long as wide). A desiccated clay crust is stiff, its undrained strength c_1 about
+	// 100 kPa; for a weak layer as soft as mud (c_2 3 kPa, c_2 / c_1 0.03) Meyerhof and Hanna's chart gives c_a
+	// about 0.6 c_1. A car's wheel (26 cm, 3.7 kN) rides 3 cm of crust; a 7 t truck's (32 cm, 17 kN) needs 16.
+	const Vector2 dried = get_mud_crust_at(p_position);
+	float crust = 0.0f;
+	if (dried.y > 0.005f && dried.x > dried.y) {
+		const float b = MAX(p_width, 0.05f);
+		const float l = 1.4f * b;
+		const float q = 5.14f * 3.0f * (1.0f + 0.2f * b / l) + 2.0f * 0.6f * 100.0f * dried.y / b * (1.0f + b / l); // kPa
+		crust = q * 1000.0f * b * l;
+	}
+	if (!frozen_crusts || !frozen_ground) {
+		return crust;
+	}
+	const Cell &c = _cell_at(p_position.x, p_position.z);
+	const bool bog = c.bog > 0.05f;
+	if (!bog && c.mud < 0.03f) {
+		return crust; // nothing soft under it: frozen soil on a firm base bears as it is
+	}
+	const Vector3 fr = get_frost_at(p_position);
+	if (fr.x > 0.03f) {
+		return crust; // a thawed top over it: the mat or the mud bears as in summer
+	}
+	const float h = fr.y - fr.x;
+	if (h < 0.02f || (!bog && h >= c.mud)) {
+		return crust; // too thin to count as a plate, or a mud layer frozen down to its firm base
+	}
+	constexpr float GOLD_A_BREAK = 7.0f * 9.80665f * 1e4f; // N/m2
+	return MAX(crust, 0.25f * GOLD_A_BREAK * h * h);
+}
+
+// A load broke through a frozen bog or mud layer here (round 26.1): the plate breaks round the tyre, a bog's mat tears, and
+// the broken cells freeze again from the top (Stefan's front starts over in the soaked rubble and the peat water).
+void GroundSurface3D::break_crust(Vector3 p_position, float p_radius) {
+	if (!ground_valid || get_crust_bearing(p_position) <= 0.0f) {
+		return;
+	}
+	const float r = MAX(p_radius, 0.5f * ground_spacing);
+	tear_mat(p_position, Vector2(2.0f * r, 2.0f * r), 0.0f);
+	_ice_break(p_position, r, 1e9f);
+	const int n = ground_n;
+	if ((int)frost_state.size() == n * n * FROST_FLOATS) {
+		const int x0 = MAX(int(Math::floor((p_position.x - r) / ground_spacing)) - ground_origin.x, 0);
+		const int x1 = MIN(int(Math::ceil((p_position.x + r) / ground_spacing)) - ground_origin.x, n - 1);
+		const int z0 = MAX(int(Math::floor((p_position.z - r) / ground_spacing)) - ground_origin.y, 0);
+		const int z1 = MIN(int(Math::ceil((p_position.z + r) / ground_spacing)) - ground_origin.y, n - 1);
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				float *f = &frost_state[(z * n + x) * FROST_FLOATS];
+				f[0] = 0.0f;
+				f[1] = 0.0f;
+				f[2] = 1.0f;
+			}
+		}
+	}
+	if ((int)crust_state.size() == n * n * CRUST_FLOATS) {
+		// The dried crust's plates are pushed down into the mud; the soft mud under them is open.
+		const int x0 = MAX(int(Math::floor((p_position.x - r) / ground_spacing)) - ground_origin.x, 0);
+		const int x1 = MIN(int(Math::ceil((p_position.x + r) / ground_spacing)) - ground_origin.x, n - 1);
+		const int z0 = MAX(int(Math::floor((p_position.z - r) / ground_spacing)) - ground_origin.y, 0);
+		const int z1 = MIN(int(Math::ceil((p_position.z + r) / ground_spacing)) - ground_origin.y, n - 1);
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				crust_state[(z * n + x) * CRUST_FLOATS + 1] = 0.0f;
+			}
+		}
+	}
+	crust_breaks++;
+	_update_cells();
+}
+
+void GroundSurface3D::set_mud_crusts(bool p_enabled) {
+	mud_crusts = p_enabled;
+	if (!p_enabled) {
+		crust_state.clear();
+	}
+	cells_accum = 2.0;
+}
+
+Vector2 GroundSurface3D::get_mud_crust_at(Vector3 p_position) const {
+	const int n = ground_n;
+	if (!ground_valid || n < 2 || (int)crust_state.size() != n * n * CRUST_FLOATS) {
+		return Vector2();
+	}
+	const int x = CLAMP(int(Math::round(p_position.x / ground_spacing)) - ground_origin.x, 0, n - 1);
+	const int z = CLAMP(int(Math::round(p_position.z / ground_spacing)) - ground_origin.y, 0, n - 1);
+	const float *cr = &crust_state[(z * n + x) * CRUST_FLOATS];
+	return Vector2(cr[0], cr[1]);
+}
+
+// Dried mud crusts (docs/ideas/mud.md, round 26.2). Mud dries from the top: once the ground round it is no longer
+// wet, the sun takes water from the surface and a dry crust grows down over the soft mud under it. Its growth is
+// evaporation over the water the crust gives up (about a quarter of its volume, wet mud's to a dry crust's), slowed
+// as the vapour has to come up through the crust already dry (stage-two evaporation: the dry layer's diffusion
+// resistance, a centimetre of it halving the rate; Lehmann, Assouline and Or 2008): dH/dt = E / 0.25 * h0 / (h0 +
+// H), h0 1 cm; about 3 cm in five sunny days. The soft mud under it drains meanwhile into the ground below (an e-fold
+// of 4 days), so after a week or two of sun the crust meets firm ground and it is all dry ground again. Wetted again
+// (rain, water standing on it) it softens back over some hours.
+void GroundSurface3D::_crust_update(double p_delta) {
+	const int n = ground_n;
+	if (!mud_crusts || !ground_valid || n < 2 || (int)cell_inputs.size() != n * n) {
+		crust_state.clear();
+		return;
+	}
+	if ((int)crust_state.size() != n * n * CRUST_FLOATS) {
+		crust_state.resize(n * n * CRUST_FLOATS);
+		for (float &v : crust_state) {
+			v = 0.0f;
+		}
+	}
+	const float dt = float(p_delta) * runoff_time_scale;
+	const float evap = _evaporation();
+	const bool pores = (int)pore.size() == n * n;
+	const float soften = Math::exp(-dt / (6.0f * 3600.0f));
+	const float drain = Math::exp(-dt / (4.0f * 86400.0f));
+	for (int i = 0; i < n * n; i++) {
+		const CellInput &in = cell_inputs[i];
+		float *cr = &crust_state[i * CRUST_FLOATS];
+		if (in.fixed || in.sand > 0.5f || in.bog > 0.05f) {
+			cr[0] = 0.0f;
+			cr[1] = 0.0f;
+			continue;
+		}
+		const float wx = (ground_origin.x + i % n) * ground_spacing;
+		const float wz = (ground_origin.y + i / n) * ground_spacing;
+		const float standing = standing_water ? get_standing_water_at(Vector3(wx, 0.0f, wz)) : 0.0f;
+		const bool soaked = in.moisture >= mud_wet_full || standing > 0.001f || (pores && pore[i] >= 0.95f);
+		if (soaked) {
+			// Wet mud: its full depth soft; a crust on it softens back.
+			if (in.mud > 0.0f) {
+				cr[0] = in.mud;
+			}
+			cr[1] *= soften;
+			if (cr[1] < 0.001f) {
+				cr[1] = 0.0f;
+			}
+			continue;
+		}
+		if (cr[0] <= 0.0f || in.frozen > 0.5f) {
+			continue;
+		}
+		cr[0] *= drain;
+		cr[1] += evap / 0.25f * 0.01f / (0.01f + cr[1]) * dt;
+		if (cr[1] >= cr[0]) {
+			cr[0] = 0.0f; // dried through to the firm base: dry ground
+			cr[1] = 0.0f;
+		}
+	}
+}
+
+void GroundSurface3D::set_frozen_crusts(bool p_enabled) {
+	frozen_crusts = p_enabled;
+}
+
 // Peat water (round 25.1). A bog's water table stands within a few centimetres of its surface (Rydin and Jeglum
 // 2013), held in the acrotelm, the living, loosely packed top layer whose hydraulic conductivity runs to 1e-3 m/s
 // (Ingram's diplotelmic bog; Holden and Burt 2003), against 1e-7 to 1e-5 in the humified catotelm under it. A rut torn
@@ -1784,6 +1975,35 @@ void GroundSurface3D::_peat_water_update(double p_delta) {
 		// Into the cell itself (in the rut, under the mat's surface), so none is spilled onto the mat round it. Peat
 		// water: tea-coloured with humic acids and fine peat, about as turbid as a light mud.
 		add_water(q, 0.6f * WEAR_CELL, v, v > 0.0f ? 2.0f : 0.0f);
+		peat_water_seeped += v;
+	}
+	// Water over the unbroken mat: the acrotelm under it is as open as a torn rut's walls, so water standing above
+	// the table (rain, a spill, a rut brimming over onto the mat) soaks down and drains away to it the same way. Only
+	// above the table: a bog holds open water only in hollows below it.
+	const int n = ground_n;
+	if (n < 2 || (int)cells.size() != n * n) {
+		return;
+	}
+	for (int i = 0; i < n * n; i++) {
+		const Cell &c = cells[i];
+		if (c.bog <= 0.05f || !c.deformable) {
+			continue;
+		}
+		const Vector3 q((ground_origin.x + i % n) * ground_spacing, 0.0f, (ground_origin.y + i / n) * ground_spacing);
+		if (!r.has_point(Vector2(q.x, q.z)) || _mat_torn_at(q) > 0.5f) {
+			continue; // torn: the loop above
+		}
+		const float water = get_standing_water_at(q);
+		if (water < 1e-4f) {
+			continue;
+		}
+		// The mat's own surface, not a rut's wall or floor beside it (the water there is the rut's, the loop above).
+		const float level = _ground_at(q.x, q.z) - 0.05f;
+		if (get_surface_height_at(q) < level + 0.04f) {
+			continue;
+		}
+		const float v = -water * k_drain * c.bog * ground_spacing * ground_spacing;
+		add_water(q, 0.4f * ground_spacing, v, 0.0f);
 		peat_water_seeped += v;
 	}
 }
@@ -3402,9 +3622,9 @@ void GroundSurface3D::set_frozen_ground(bool p_enabled) {
 void GroundSurface3D::_frost_seed(int p_from) {
 	const WorldWeather *wm = _weather();
 	float depth = 0.0f;
+	const float theta = 0.1f + 0.3f * CLAMP(moisture >= 0.0f ? moisture : 0.3f, 0.0f, 1.0f);
 	if (wm) {
 		const WeatherSeason::State st = WeatherSeason::compute(_weather_climate(wm), _ground_at(center.x, center.y), wm->day_of_year());
-		const float theta = 0.1f + 0.3f * CLAMP(moisture >= 0.0f ? moisture : 0.3f, 0.0f, 1.0f);
 		// Under a pack too: the frost index already counts the snow's shield, and frost made before the snow lies
 		// on under it until spring (Kane and Stein 1983).
 		depth = MIN(Math::sqrt(2.0f * 2.0f * st.soil_frost * 86400.0f / (334e6f * theta)), 1.0f);
@@ -3413,7 +3633,9 @@ void GroundSurface3D::_frost_seed(int p_from) {
 		float *f = &frost_state[i * FROST_FLOATS];
 		if (f[0] < 0.0f) {
 			f[0] = 0.0f;
-			f[1] = depth;
+			// A bog's frost goes in slower, its peat saturated (round 26.1): Stefan's depth as one over the root of the water.
+			const float bog = frozen_crusts && i < (int)cell_inputs.size() ? CLAMP(cell_inputs[i].bog, 0.0f, 1.0f) : 0.0f;
+			f[1] = depth * Math::sqrt(theta / Math::lerp(theta, 0.85f, bog));
 			f[2] = 0.0f;
 			f[3] = 0.0f;
 			f[4] = 0.0f;
@@ -3452,7 +3674,8 @@ void GroundSurface3D::_frost_update(double p_delta) {
 		if (in.fixed) {
 			continue; // rock, or snow over it
 		}
-		const float l = 334e6f * (0.1f + 0.3f * CLAMP(in.moisture, 0.0f, 1.0f));
+		// Saturated peat (a bog, round 26.1) holds some 85% water by volume, all of it to freeze.
+		const float l = 334e6f * Math::lerp(0.1f + 0.3f * CLAMP(in.moisture, 0.0f, 1.0f), 0.85f, frozen_crusts ? CLAMP(in.bog, 0.0f, 1.0f) : 0.0f);
 		// Needle ice (round 9): on wet, bare, fine soil whose frost front sits at the surface, a frosty night grows
 		// ice needles instead of driving the front down; the latent heat of the water drawn up to it holds the front
 		// there (Outcalt 1971; Lawler 1988). Stefan through the needle mat (about half ice, k 1 W/(m K)): about 2 cm
@@ -4932,6 +5155,12 @@ void GroundSurface3D::_water_update(double p_delta) {
 			// Rebuilt when its water changed enough to matter.
 			float &bs = cell_water[i * 2 + 0];
 			float &bv = cell_water[i * 2 + 1];
+			// Frozen ground, a dried crust and a bog's mat are the full rebuild's (_update_cells(), every 2 s): this
+			// quick one knows none of them and would turn them back into plain soil.
+			const CellInput &in_w = cell_inputs[i];
+			if (in_w.frozen > 0.0f || in_w.crust > 0.0f || in_w.bog > 0.0f) {
+				continue;
+			}
 			if (Math::abs(s - bs) > 0.02f || Math::abs(water_speed[i] - bv) > 0.05f || (s == 0.0f && bs != 0.0f)) {
 				const CellInput &in = cell_inputs[i];
 				Cell c = material_cell(in.sand, in.moisture, in.litter, s, water_speed[i], in.mud);
@@ -7179,6 +7408,7 @@ void GroundSurface3D::_notification(int p_what) {
 				_ice_update(water_accum);
 				_plant_mud_update(water_accum);
 				_frost_update(water_accum);
+				_crust_update(water_accum);
 				water_accum = 0.0;
 			}
 			wet_publish_accum += delta;
@@ -10849,6 +11079,16 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_peat_bog_at", "position"), &GroundSurface3D::get_peat_bog_at);
 	ClassDB::bind_method(D_METHOD("tear_mat", "position", "size", "yaw"), &GroundSurface3D::tear_mat);
 	ClassDB::bind_method(D_METHOD("get_mat_tear_count"), &GroundSurface3D::get_mat_tear_count);
+	ClassDB::bind_method(D_METHOD("set_frozen_crusts", "enabled"), &GroundSurface3D::set_frozen_crusts);
+	ClassDB::bind_method(D_METHOD("is_frozen_crusts"), &GroundSurface3D::is_frozen_crusts);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "frozen_crusts"), "set_frozen_crusts", "is_frozen_crusts");
+	ClassDB::bind_method(D_METHOD("get_crust_bearing", "position", "width"), &GroundSurface3D::get_crust_bearing, DEFVAL(0.3f));
+	ClassDB::bind_method(D_METHOD("set_mud_crusts", "enabled"), &GroundSurface3D::set_mud_crusts);
+	ClassDB::bind_method(D_METHOD("is_mud_crusts"), &GroundSurface3D::is_mud_crusts);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "mud_crusts"), "set_mud_crusts", "is_mud_crusts");
+	ClassDB::bind_method(D_METHOD("get_mud_crust_at", "position"), &GroundSurface3D::get_mud_crust_at);
+	ClassDB::bind_method(D_METHOD("break_crust", "position", "radius"), &GroundSurface3D::break_crust);
+	ClassDB::bind_method(D_METHOD("get_crust_break_count"), &GroundSurface3D::get_crust_break_count);
 	ClassDB::bind_method(D_METHOD("set_peat_water", "enabled"), &GroundSurface3D::set_peat_water);
 	ClassDB::bind_method(D_METHOD("is_peat_water"), &GroundSurface3D::is_peat_water);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "peat_water"), "set_peat_water", "is_peat_water");

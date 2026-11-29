@@ -24,6 +24,7 @@ extends Node3D
 #   --sun-energy=E   the sun's energy (1; a scene's may be brighter)
 #   --shadow-max=M   the sun's shadow distance (default 100; a landscape's is thousands of metres)
 #   env GRASS_DIAG=noshadow|nosun|nograss|notrample|novf|vf1|nounder|bounce0|ssaa: lighting diagnostics (grass.md, "Light inside the sward")
+#   --flower-drifts=0  meadow flowers without their drifts (VegetationField3D.flower_drifts): the before frame
 #   --cpu-fill       build grass tiles on the CPU instead of the GPU fill (grass.md, stage 3a)
 #   --litter-wind=x,z  downwind lean of the leaf drift (VegetationField3D.litter_wind), e.g. 0.6,0
 #   --day=D          the season of day D from a WeatherMap3D: the sward's greenness, flowering,
@@ -599,6 +600,8 @@ func _ready() -> void:
 		turf.data_map = turf.get_path_to(dm)
 		turf.visible = not no_turf
 		cover = VegetationField3D.new()
+		if "flower_drifts" in cover and OS.get_cmdline_user_args().has("--flower-drifts=0"):
+			cover.flower_drifts = false # --flower-drifts=0: every flower in single-scale patches only (the before frame)
 		cover.far_volume = false # Not under test here.
 		cover.name = "Cover"
 		cover.populate_on_ready = false
@@ -1589,6 +1592,11 @@ func _cover_biome() -> Biome:
 		for sp in [flowers, tussock, yarrow, dry, tall, tall_dry]:
 			(sp as PlantSpecies).set_rule_range(PlantSpecies.RULE_BROWSE, Vector2(0.0, 0.45))
 			(sp as PlantSpecies).set_rule_fade(PlantSpecies.RULE_BROWSE, 0.25)
+	if graze >= 0.0 and OS.get_environment("GRASS_STOCK") != "":
+		# GRASS_STOCK=cattle|horse|deer: the stock's dung and roughs (PlantGenerator.make_grazing) on the browse disc,
+		# listed before the herbs so the herbs keep off them.
+		var gset := {"cattle": PlantGenerator.GRAZE_CATTLE, "horse": PlantGenerator.GRAZE_HORSE, "deer": PlantGenerator.GRAZE_DEER}.get(OS.get_environment("GRASS_STOCK"), PlantGenerator.GRAZE_CATTLE) as int
+		b.species = Array(PlantGenerator.make_grazing(gset, 3, not notex, bench_season)) + b.species
 	if forest:
 		for sp in b.species:
 			(sp as PlantSpecies).set_rule_range(PlantSpecies.RULE_SHADE, Vector2(0.0, 0.4))
@@ -2884,6 +2892,8 @@ func _move(dt: float) -> void:
 	var s := t * 1.3
 	_place(walker, 6.0 - s, 12.5, 0.0)
 
+var cart: Node3D
+
 func _trample_checks(dt: float) -> bool:
 	# Ball parked on the ground at P: flat under it, bent away at its rim, untouched 3 m away.
 	var p := Vector3(2.0, 0.0, 12.0)
@@ -2907,6 +2917,38 @@ func _trample_checks(dt: float) -> bool:
 		var left := grass.get_trample_at(p).length()
 		# Also shows a ball held above the grass does not press it.
 		_check("springs back (half-life 0.5 s), none from the air", left < 0.12, left)
+		# A cart from its real collision shapes (WorldContracts::contact_spheres): a box chassis riding over the
+		# grass and two tyres (lying cylinders) on the ground 1.6 m apart. Only the tyres press, each its narrow tread.
+		cart = Node3D.new()
+		cart.name = "Cart"
+		cart.add_to_group("grass_trample")
+		var chassis := CollisionShape3D.new()
+		var cb := BoxShape3D.new()
+		cb.size = Vector3(1.8, 0.3, 2.4)
+		chassis.shape = cb
+		chassis.position = Vector3(0, 1.6, 0)
+		cart.add_child(chassis)
+		for sx in [-0.8, 0.8]:
+			var wh := CollisionShape3D.new()
+			var cy := CylinderShape3D.new()
+			cy.radius = 0.35
+			cy.height = 0.2
+			wh.shape = cy
+			wh.rotation = Vector3(0, 0, PI * 0.5)
+			wh.position = Vector3(sx, 0.35, 0)
+			cart.add_child(wh)
+		add_child(cart)
+		var q := p + Vector3(0, 0, 4) # (clear of the ball's spot, still springing back)
+		cart.global_position = Vector3(q.x, height(q.x, q.z), q.z)
+		phase = 3
+		phase_t = 0.0
+	elif phase == 3 and phase_t > 0.1:
+		var q := p + Vector3(0, 0, 4)
+		var tyre := grass.get_trample_at(q + Vector3(0.8, 0, 0)).length()
+		var between := grass.get_trample_at(q).length()
+		var beside := grass.get_trample_at(q + Vector3(1.4, 0, 0)).length()
+		_check("a cart presses under its tyres only, not under its chassis or beside the tread", tyre > 0.9 and between < 0.05 and beside < 0.2, [tyre, between, beside])
+		cart.queue_free()
 		return true
 	return false
 
@@ -3032,6 +3074,13 @@ func _process(dt: float) -> void:
 				_seed_down_view()
 			if pollen_cloud and season_map:
 				_pollen_cloud_view()
+			if OS.get_environment("GRASS_STOCK") != "":
+				for k in 4:
+					var sc: Array = []
+					for q in cover.get_placements(k):
+						var sp2 := cam.unproject_position(q) if cam and not cam.is_position_behind(q) else Vector2(-1, -1)
+						sc.append("%s->%s" % [str(Vector3(q).snapped(Vector3.ONE * 0.1)), str(sp2.round())])
+					print("GRASS_STOCK %d (%d): %s" % [k, int((cover.biome.species[k] as PlantSpecies).get_meta("plant_preset", -1)), ", ".join(sc)])
 			print("GRASS_COVER %s = %s ms=%.1f" % ["(tree, bramble, bracken, foxglove) flowers, sedge, plantain, clover, nettle, dock, thistle, tussock, yarrow, dry grass, tall flowers, tall dry flowers (fern, bilberry, moss, litter)", str(counts), cover.get_populate_time_msec()])
 			if ug_field:
 				ug_field.populate()

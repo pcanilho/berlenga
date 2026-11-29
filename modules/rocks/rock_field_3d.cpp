@@ -124,6 +124,9 @@ constexpr int RF_MARK_BINS = 9;
 // Ground detail libraries (docs/ideas/ground-detail.md): the same shapes, drawn from one of their own LODs, at bins
 // RF_DETAIL_BIN + 0, 1, 2 for the pebble, gravel and fine classes.
 constexpr int RF_DETAIL_BIN = 8;
+// A coarse stone's bin for an old surface: the same shapes as bin 0, weathered and lichened as a stone lying for
+// millennia (block fields' blocks, relict since the last cold stage: Ballantyne 2018; Rea et al. 1996).
+constexpr int RF_OLD_BIN = 4;
 // Detail grains off screen that look smaller than this many degrees stay out of the path tracer (multimesh_set_rt_offscreen_cull).
 constexpr float RF_DETAIL_RT_CULL_DEG = 0.5f;
 // Triangles a ground detail stone is drawn with per class: a 1 cm grain a few pixels tall needs no more. (A MultiMesh
@@ -143,9 +146,18 @@ Ref<ArrayMesh> _detail_mesh(const Ref<ImporterMesh> &p_mesh, int p_class) {
 		}
 	}
 	arrays[Mesh::ARRAY_INDEX] = best;
+	// The shape's coarser LODs below that stay as its LODs (a grain a few metres off is a pixel or two: the renderer's
+	// 1 px rule picks them, with the group's biggest grain as the model scale, as the coarse cells).
+	Dictionary lods;
+	for (int l = 0; l < p_mesh->get_surface_lod_count(0); l++) {
+		const PackedInt32Array idx = p_mesh->get_surface_lod_indices(0, l);
+		if (idx.size() < best.size() && idx.size() >= 3 * 12) {
+			lods[p_mesh->get_surface_lod_size(0, l)] = idx;
+		}
+	}
 	Ref<ArrayMesh> mesh;
 	mesh.instantiate();
-	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), p_mesh->get_surface_format(0) & ~Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), lods, p_mesh->get_surface_format(0) & ~Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
 	mesh->surface_set_material(0, p_mesh->get_surface_material(0));
 	return mesh;
 }
@@ -355,9 +367,24 @@ static real_t rf_height(const TerrainGenerator3D *p_gen, const Vector3 &p) {
 	return p_gen->get_height(Vector3(CLAMP(p.x, w.position.x, w.get_end().x), p.y, CLAMP(p.z, w.position.y, w.get_end().y)));
 }
 
+// Block streams: on 4 to 20 degrees the blocks gather in downslope stripes some 6 to 10 m apart with finer ground
+// between (sorted stripes at block scale; Ballantyne 2018, ch. 8). 1 on a stripe, about 0.55 between: the blocks
+// thin between the stripes, they do not stop (stone runs are continuous boulder sheets; Wilson et al. 2008).
+static float rf_block_stripe(float p_x, float p_z, const Vector3 &p_fall, float p_slope_deg) {
+	const float k = Math::smoothstep(4.0f, 9.0f, p_slope_deg);
+	if (k <= 0.0f || p_fall == Vector3()) {
+		return 1.0f;
+	}
+	const float u = p_x * -p_fall.z + p_z * p_fall.x; // across the slope
+	const float w = 1.6f * Math::sin(p_x * 0.043f + 1.7f * Math::sin(p_z * 0.031f)) + 1.2f * Math::sin(p_z * 0.051f + 0.9f);
+	const float s = Math::smoothstep(-0.3f, 0.5f, Math::sin((u + w) * float(Math::TAU) / 8.0f));
+	return Math::lerp(1.0f, 0.55f + 0.45f * s, k);
+}
+
 // The cliff kit's boxes (docs/ideas/rocks.md, "Cliff kit recess contract"): fixed by the world (hashes of world
 // positions, no cell's random state), so the pillars a cell lays and the recess a mesh worker reads agree.
 static const float RF_KIT_SQUARE = 8.0f;
+static const uint32_t RF_KIT_VERSION = 1; // the kit's rules: bump with any change to _kit_square (the recess contract and the world cache key)
 static float box_recess_probe(float p_tmean, float p_width) {
 	return p_tmean + 0.15f - CLAMP(0.35f * p_width, 0.5f, 1.1f); // the step back's plane (its least front)
 }
@@ -813,7 +840,8 @@ void RockField3D::_prepare_rivers() {
 		rivers_ready = true;
 		return;
 	}
-	const Array rs = gen->get_rivers(river_min_area);
+	// The raw network (no karst): a blind valley below a sink keeps the bed the water cut, boulders and all.
+	const Array rs = gen->get_rivers(river_min_area, false);
 	for (int r = 0; r < rs.size(); r++) {
 		const Dictionary d = rs[r];
 		const PackedVector3Array pts = d.get("points", PackedVector3Array());
@@ -1174,7 +1202,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			HashMap<int64_t, LocalVector<Disc>> laid;
 			const float grid = 0.5f;
 			auto gkey = [&](int64_t p_x, int64_t p_z) { return (p_x << 32) ^ (p_z & 0xffffffff); };
-			auto fits = [&](float p_x, float p_z, float p_r) {
+			auto fits = [&](float p_x, float p_z, float p_r, float p_overlap = 0.8f) {
 				const int64_t gx = int64_t(Math::floor(p_x / grid)), gz = int64_t(Math::floor(p_z / grid));
 				const int64_t span = 1 + int64_t(Math::ceil(2.0f * 0.9f / grid));
 				for (int64_t i = -span; i <= span; i++) {
@@ -1184,7 +1212,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							continue;
 						}
 						for (const Disc &o : *cellv) {
-							const float dx = o.x - p_x, dz = o.z - p_z, m = 0.8f * (o.r + p_r);
+							const float dx = o.x - p_x, dz = o.z - p_z, m = p_overlap * (o.r + p_r);
 							if (dx * dx + dz * dz < m * m) {
 								return false;
 							}
@@ -1200,7 +1228,12 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 				Vector3 xz;
 				float size;
 				float t;
+				Vector3 fall = Vector3(); // a block field's block: the fall line it lines up with (zero: flat)
+				bool block = false;
 			};
+			BlockClimate bclim;
+			_block_climate(bclim);
+			const float bmin = MAX(float(min_size), 0.25f);
 			struct TrySizeGreater {
 				bool operator()(const Try &p_a, const Try &p_b) const { return p_a.size > p_b.size; }
 			};
@@ -1210,6 +1243,43 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 					const Vector3 c(x + sub * 0.5f, 0, z + sub * 0.5f);
 					// Talus under a fifth is soil with a few stones (the ground material shows it); full scree from there.
 					const float t = (float(gen->get_talus(c)) - 0.2f) / 0.8f;
+					// Block field (felsenmeer, docs/ideas/rocks.md): openwork blocks 0.25 to 2 m, a power law (exponent
+					// 2.2, mean b squared about 3.7 bmin^2), covering 85% of the full field, tried 2.5 times over;
+					// angular, little sunk (they rest on each other), long axes down the fall line on block streams.
+					float bslope = 0.0f;
+					Vector3 bfall;
+					const float bg = bclim.on && t < 0.5f ? _block_gate(gen, bclim, c, bslope, bfall) : 0.0f;
+					const float tb = bg > 0.0f ? bg * rf_block_stripe(float(c.x), float(c.z), bfall, bslope) : 0.0f;
+					if (tb >= 0.05f) {
+						// Clast-supported: the blocks cover the whole surface and rest on one another, with little or no fine
+						// matrix showing (Ballantyne 2018, ch. 9; Rea et al. 1996; Potter and Moss 1968 at Hickory Run): full
+						// cover tried 3.5 times over, the spacing test letting neighbours lean in and overlap.
+						const float want_b = 3.5f * 1.0f * tb * float(sub * sub) * float(density) / (0.785f * 1.4f * 3.7f * bmin * bmin);
+						const int nb = int(want_b) + (rng.randf() < want_b - int(want_b) ? 1 : 0);
+						for (int k = 0; k < nb; k++) {
+							Try tr;
+							tr.xz = Vector3(x + rng.randf() * sub, 0, z + rng.randf() * sub);
+							tr.size = MIN(bmin * Math::pow(1.0f - rng.randf() * 0.999f, -1.0f / 2.2f), 2.0f);
+							tr.t = tb;
+							tr.fall = bslope > 6.0f ? bfall : Vector3();
+							tr.block = true;
+							tries.push_back(tr);
+						}
+						// Spalls and small blocks wedged in the gaps between them (12 to 25 cm), some 30% more cover, so
+						// the voids read as dark openwork rather than soil.
+						const float tf = 0.18f;
+						const float want_f = 2.0f * 0.3f * tb * float(sub * sub) * float(density) / (0.785f * 1.4f * tf * tf);
+						const int nf = int(want_f) + (rng.randf() < want_f - int(want_f) ? 1 : 0);
+						for (int k = 0; k < nf; k++) {
+							Try tr;
+							tr.xz = Vector3(x + rng.randf() * sub, 0, z + rng.randf() * sub);
+							tr.size = MAX(float(min_size), 0.12f) + 0.13f * rng.randf();
+							tr.t = tb;
+							tr.fall = Vector3();
+							tr.block = true;
+							tries.push_back(tr);
+						}
+					}
 					if (t < 0.05f) {
 						continue;
 					}
@@ -1265,10 +1335,11 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			tries.sort_custom<TrySizeGreater>();
 			const RockGenerator::RockType type = rock_type;
 			const uint32_t key = _library_key(type, RockGenerator::FAMILY_SCREE, 0);
+			const uint32_t key_old = _library_key(type, RockGenerator::FAMILY_SCREE, RF_OLD_BIN); // block fields' blocks
 			for (const Try &tr : tries) {
 				// The footprint's mean radius (axes about 1.35, 0.7 and 1 times b over 2), nestled a little.
 				const float r = 0.45f * tr.size;
-				if (!fits(tr.xz.x, tr.xz.z, r)) {
+				if (!fits(tr.xz.x, tr.xz.z, r, tr.block ? 0.6f : 0.8f)) {
 					continue;
 				}
 				// None on the rock wall above the cone: a stone stays only below the angle of repose (talus stands at 32
@@ -1292,6 +1363,19 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 				pd.sink = 0.2f + 0.13f * rng.randf();
 				pd.follow = 0.8f;
 				pd.film = 0.0f;
+				if (tr.block) {
+					pd.key = key_old; // old: lichened, weathered in place since they were shattered
+					// Openwork: resting on each other more than sunk in fines, leaning (to 25 degrees). On a block
+					// stream the long (x) axis runs down the fall line and the blocks dip upslope (imbrication).
+					pd.sink = 0.06f + 0.08f * rng.randf();
+					pd.follow = 0.6f;
+					pd.tilt = Math::deg_to_rad(25.0f) * rng.randf();
+					if (tr.fall != Vector3()) {
+						pd.yaw = Math::atan2(-tr.fall.z, tr.fall.x) + Math::deg_to_rad(25.0f) * (rng.randf() - 0.5f);
+						pd.tilt_axis = Vector3(-tr.fall.z, 0, tr.fall.x);
+						pd.tilt = Math::deg_to_rad(8.0f + 14.0f * rng.randf());
+					}
+				}
 				pending.push_back(pd);
 			}
 		} break;
@@ -1383,6 +1467,85 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						pd.follow = 0.6f;
 						pd.film = Math::abs(u) < 0.5f ? 1.0f : 0.5f;
 						pending.push_back(pd);
+					}
+				}
+			}
+			// Tufa at the karst springs (WorldCaves resurgences; Pentecost 2005, "Travertine"; Ford and Pedley 1996):
+			// the spring water degasses its CO2 as it leaves the mouth and where it tumbles, so calcite comes out of it
+			// as porous tufa: a mound of it framing the mouth and a flight of low crescent dams (barrages) across the
+			// outfall below, convex downstream, closer and smaller near the spring, each holding a pool behind it.
+			// Lumpy, pale limestone stones half sunk in their own deposit; the dams wet.
+			if (karst && !rf_far) {
+				// Each spring's deposit reaches some 30 m from its mouth: every cell it crosses lays its own share (the
+				// same seed in each, so the pieces meet).
+				LocalVector<WorldResurgence> springs;
+				contract_resurgences(p_rect.grow(32.0), springs);
+				for (const WorldResurgence &sp : springs) {
+					RandomPCG trng(hash_murmur3_one_32(uint32_t(sp.id), uint32_t(seed) ^ 0x7f4au));
+					Vector3 dir = Vector3(sp.direction.x, 0, sp.direction.z);
+					dir = dir.length() > 1e-3f ? dir.normalized() : Vector3(1, 0, 0);
+					const Vector3 across(-dir.z, 0, dir.x);
+					const real_t flow_yaw = Math::atan2(-dir.x, -dir.z);
+					const uint32_t key = _library_key(RockGenerator::ROCK_LIMESTONE, RockGenerator::FAMILY_TUFA, 0);
+					auto put = [&](const Vector3 &p_at, float p_size, float p_sink, float p_film, real_t p_yaw, real_t p_tilt) {
+						if (!p_rect.has_point(Vector2(p_at.x, p_at.z))) {
+							return;
+						}
+						Pending pd;
+						pd.xz = Vector3(p_at.x, 0, p_at.z);
+						pd.size = p_size;
+						pd.key = key;
+						pd.yaw = p_yaw;
+						pd.tilt_axis = across;
+						pd.tilt = p_tilt;
+						pd.sink = p_sink;
+						pd.follow = 0.85f;
+						pd.film = p_film;
+						pending.push_back(pd);
+					};
+					// The outfall: from the mouth toward the channel until it reaches the water (or 30 m).
+					float reach = 30.0f;
+					for (float d = 1.0f; d < 30.0f; d += 0.5f) {
+						if (gen->get_water_depth(sp.position + dir * d) > 0.05) {
+							reach = d;
+							break;
+						}
+					}
+					reach = MAX(reach, 4.0f);
+					// The mound framing the mouth: lumps round its back and sides, set a fifth of their height in their own
+					// deposit.
+					const int mound = 12 + int(trng.randf() * 6.0f);
+					for (int k = 0; k < mound; k++) {
+						const float a = float(Math::PI) * (0.3f + 1.4f * (float(k) + trng.randf()) / float(mound));
+						const Vector3 at = sp.position + (-dir * Math::cos(a) + across * Math::sin(a)) * (0.8f + 1.4f * trng.randf());
+						put(at, 0.6f + 0.7f * trng.randf(), 0.15f + 0.1f * trng.randf(), 0.4f, trng.randf() * Math::TAU, Math::deg_to_rad(12.0f) * trng.randf());
+					}
+					// The apron the water spreads over below the mouth (a tufa cascade: Pedley 1990), widening down the
+					// outfall, wet.
+					for (float d = 0.8f; d < reach; d += 0.55f) {
+						const float w = 0.7f + 0.12f * d;
+						const int m = 1 + int(w / 0.5f);
+						for (int i = 0; i < m; i++) {
+							const float t = m > 1 ? (float(i) / float(m - 1)) * 2.0f - 1.0f : 0.0f;
+							const Vector3 at = sp.position + dir * (d + 0.25f * (trng.randf() - 0.5f)) + across * (t * w + 0.2f * (trng.randf() - 0.5f));
+							put(at, 0.35f + 0.3f * trng.randf(), 0.35f, 0.9f, trng.randf() * Math::TAU, Math::deg_to_rad(8.0f) * trng.randf());
+						}
+					}
+					// The barrages across the apron: crescent rims of close-set lumps, convex downstream, each holding a
+					// pool behind it, wider and further apart down the outfall (Arenas et al. 2014; Plitvice and Pamukkale
+					// terraces in small).
+					float along = 1.6f;
+					while (along < reach - 0.5f) {
+						const float half = 0.8f + 0.12f * along + 0.3f * trng.randf();
+						const float lump = 0.3f + 0.02f * along + 0.1f * trng.randf();
+						const Vector3 c = sp.position + dir * along;
+						const int m = MAX(3, int(Math::ceil(2.0f * half / (0.6f * lump))));
+						for (int i = 0; i < m; i++) {
+							const float t = (float(i) + 0.5f) / float(m) * 2.0f - 1.0f;
+							Vector3 at = c + across * (t * half) + dir * (0.35f * half * (1.0f - t * t));
+							put(at, lump * (0.85f + 0.3f * trng.randf()), 0.12f, 0.9f, flow_yaw + (trng.randf() - 0.5f) * 0.6f, Math::deg_to_rad(6.0f) * trng.randf());
+						}
+						along += 1.3f + 0.08f * along + 0.8f * trng.randf();
 					}
 				}
 			}
@@ -1625,7 +1788,20 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						}
 					}
 				}
+				// The karst springs' mouths stay open: no pillar stands in front of the water coming out of the wall (its
+				// tufa mound round the mouth, LAYER_RIVER).
+				LocalVector<WorldResurgence> mouths;
+				if (karst) {
+					contract_resurgences(p_rect.grow(3.0), mouths);
+				}
 				for (const KitBox &b : boxes) {
+					bool at_mouth = false;
+					for (const WorldResurgence &m : mouths) {
+						at_mouth = at_mouth || Vector2(b.surface.x - m.position.x, b.surface.z - m.position.z).length() < 2.5f + b.half_along;
+					}
+					if (at_mouth) {
+						continue;
+					}
 					const RockGenerator::RockType type = _type_at(gen, b.surface);
 					const uint32_t key = _library_key(type, RockGenerator::FAMILY_CLIFF_PILLAR, 0);
 					Library *lib = _ensure_library(key);
@@ -2654,6 +2830,10 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			// Frost-sorted ground: stones gathered into the borders of circles and stripes on cold, wet, gentle soil.
 			const FrostClimate *frost = static_cast<const FrostClimate *>(rf_job_frost);
 			const bool frost_on = frost && frost->any && sd2 > sd1 * 1.01f;
+			// Frost-shattered stones in the fines of cold soil where it does not sort (frost_rubble): the share of the
+			// ground each class covers at full gate (a periglacial slope's stony diamicton seen from above).
+			const bool rubble_on = frost && frost->rubble_any && sd2 > sd1 * 1.01f;
+			static const float rubble_cover[3] = { 0.22f, 0.14f, 0.08f };
 			// The share of the ground each class covers in the stone domains (the borders are clast-supported: Washburn
 			// 1956; Hallet 2013); stones of the coarse end, frost-heaved.
 			const float *frost_cover = rf_frost_cover;
@@ -2672,7 +2852,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			const RainClimate *rain = static_cast<const RainClimate *>(rf_job_rain);
 			const bool rain_on = rain && rain->any && sd2 > sd1 * 1.01f;
 			static const float soil_cover[3] = { 0.10f, 0.06f, 0.03f };
-			if (!shore_on && !scree_on && rsegs.is_empty() && !wear_on && !frost_on && !runoff_on && !rain_on) {
+			if (!shore_on && !scree_on && rsegs.is_empty() && !wear_on && !frost_on && !rubble_on && !runoff_on && !rain_on) {
 				break;
 			}
 			// Each class's cover (count x mean footprint) is held under about half the ground: past that the
@@ -2804,6 +2984,16 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						}
 						rate_max += MIN(lag_cover[cls] * per_cover * gm, cap_shore) + MIN(fan_cover[cls] * per_cover * fm, cap_shore);
 					}
+					float rubble = 0.0f;
+					Vector2 rfall;
+					if (rubble_on) {
+						Vector3 rn;
+						rubble = MIN(rubble_cover[cls] * per_cover * _rubble_gate(gen, *frost, Vector3(p_rect.position.x + (i + 0.5f) * sub, 0, p_rect.position.y + (j + 0.5f) * sub), rn), cap_shore);
+						rate_max += rubble;
+						// Downhill over the hillside (none on the level: no fabric there).
+						const Vector2 dn(float(rn.x), float(rn.z));
+						rfall = dn.length() > 0.05f ? dn.normalized() : Vector2();
+					}
 					float rsoil = 0.0f, rdepth = 0.0f;
 					if (rain_on) {
 						rsoil = MIN(soil_cover[cls] * per_cover * _rain_soil(gen, *rain, Vector3(p_rect.position.x + (i + 0.5f) * sub, 0, p_rect.position.y + (j + 0.5f) * sub), rdepth), cap_shore);
@@ -2904,7 +3094,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							}
 						}
 						const float base = shore + scree + river;
-						const float total = base + worn + kick + root + sorted + lag + spread + soil;
+						const float total = base + worn + kick + root + sorted + lag + spread + soil + rubble;
 						if (total <= 0.0f || rng.randf() * rate_max > total) {
 							continue;
 						}
@@ -2913,7 +3103,28 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						pd.xz = Vector3(x + fx * sub, 0, z + fz * sub);
 						pd.yaw = rng.randf() * Math::TAU;
 						pd.tilt_axis = Vector3(rng.randf() - 0.5f, 0, rng.randf() - 0.5f);
-						if (pick >= base + worn + kick + root + sorted + lag + spread) {
+						if (pick >= base + worn + kick + root + sorted + lag + spread + soil) {
+							// Frost-shattered (frost_rubble): a fresh joint block of the coarser part of the class set into
+							// the fines; on a slope most lie with the long axis along the fall line, dipping a little
+							// downslope, as solifluction leaves them (Benedict 1970; Nelson 1985); now and then a cobble.
+							pd.key = _library_key(type, RockGenerator::FAMILY_ROCKFALL, RF_DETAIL_BIN + cls);
+							pd.film = 0.0f;
+							pd.size = sd1 * Math::pow(sd2 / sd1, Math::pow(rng.randf(), 0.6f));
+							if (cls == 0 && rng.randf() < 0.05f) {
+								pd.size = 0.15f * Math::pow(0.5f / 0.15f, rng.randf());
+							}
+							if (rfall != Vector2() && rng.randf() < 0.67f) {
+								// The long axis (the library's x) along the fall line: across the lag's (which lies across the flow).
+								pd.yaw = Math::atan2(-rfall.x, -rfall.y) + float(Math::PI) * 0.5f + (rng.randf() - 0.5f) * 0.7f;
+								pd.tilt_axis = Vector3(-rfall.y, 0, rfall.x);
+								pd.tilt = Math::deg_to_rad(5.0f + 15.0f * rng.randf());
+							} else {
+								pd.tilt = Math::deg_to_rad(30.0f) * rng.randf();
+							}
+							pd.sink = 0.2f + 0.2f * rng.randf();
+							pd.follow = 0.8f;
+							rubble_stones.increment();
+						} else if (pick >= base + worn + kick + root + sorted + lag + spread) {
 							// A stone of the soil, angular or a little weathered round, of any size in the class; most stand on
 							// their pedestals (a flat cap, the column under it), some have toppled off theirs and lie tilted on
 							// the lowered ground beside it. Only where its own spot is bare (the bare patches are finer than
@@ -3341,7 +3552,11 @@ static float rock_surface_age(RockGenerator::Family p_family) {
 	}
 }
 
-Ref<ShaderMaterial> RockField3D::_material(RockGenerator::RockType p_type, RockGenerator::Family p_family, bool p_detail) {
+Ref<ShaderMaterial> RockField3D::_material_for(uint32_t p_library, bool p_detail) {
+	return _material(key_type(p_library), RockGenerator::Family(key_family(p_library)), p_detail, key_bin(p_library) == RF_OLD_BIN);
+}
+
+Ref<ShaderMaterial> RockField3D::_material(RockGenerator::RockType p_type, RockGenerator::Family p_family, bool p_detail, bool p_old) {
 	// Blocks of the wall itself take the landscape's rock colour (a cave mouth's, and the cliff's courses: in their own
 	// stone colour the courses read as pale plates stuck on the face).
 	// Hoodoos, goblins, stacks and arches are the bedrock left standing (cut from the slope or the cliff round them), so
@@ -3349,17 +3564,31 @@ Ref<ShaderMaterial> RockField3D::_material(RockGenerator::RockType p_type, RockG
 	const bool p_group = p_family == RockGenerator::FAMILY_HOODOO || p_family == RockGenerator::FAMILY_GOBLIN;
 	// Ledge slabs are the caprock bed of the bench itself, standing out over its lip: the wall's rock too.
 	const bool p_cliff = p_family == RockGenerator::FAMILY_CAVE_MOUTH || p_family == RockGenerator::FAMILY_CLIFF_BLOCK || p_family == RockGenerator::FAMILY_CLIFF_PILLAR || p_family == RockGenerator::FAMILY_LEDGE || p_family == RockGenerator::FAMILY_SEA_STACK || p_family == RockGenerator::FAMILY_SEA_ARCH || p_group;
-	const float age = rock_surface_age(p_family);
-	const int mkey = int(p_type) + (p_cliff ? 1000 : 0) + int(age * 10.0f + 0.5f) * 10000 + (p_detail ? 2000 : 0) + (p_group ? 4000 : 0);
+	const float age = p_old ? 1.0f : rock_surface_age(p_family);
+	const bool p_tufa = p_family == RockGenerator::FAMILY_TUFA;
+	const int mkey = int(p_type) + (p_cliff ? 1000 : 0) + int(age * 10.0f + 0.5f) * 10000 + (p_detail ? 2000 : 0) + (p_group ? 4000 : 0) + (p_tufa ? 8000 : 0);
 	if (Ref<ShaderMaterial> *m = materials.getptr(mkey)) {
 		return *m;
 	}
 	Ref<ShaderMaterial> m = RockGenerator::get_material(p_type)->duplicate();
 	m->set_shader_parameter("cliff_match", p_cliff);
 	m->set_shader_parameter("lichen_cover", lichen_cover);
+	m->set_shader_parameter("varnish", varnish_amount);
+	m->set_shader_parameter("varnish_wall", p_cliff && !p_group);
 	m->set_shader_parameter("surface_age", age);
 	m->set_shader_parameter("instance_tint", p_group ? 0.45f : 0.0f);
 	m->set_shader_parameter("moss_cover", moss_cover);
+	if (p_tufa) {
+		// Spring tufa (Pentecost 2005; Ford and Pedley 1996): cream to buff calcite, porous and spongy, no beds, no dark
+		// minerals; built round mosses and kept wet by the spring, so mossier than the rock round it.
+		m->set_shader_parameter("base_color", Vector3(0.40, 0.35, 0.24));
+		m->set_shader_parameter("speck_share", 0.02f);
+		m->set_shader_parameter("band_contrast", 0.0f);
+		m->set_shader_parameter("porosity", 0.75f);
+		m->set_shader_parameter("grain_bump", 0.45f);
+		m->set_shader_parameter("rock_roughness", 0.92f);
+		m->set_shader_parameter("moss_cover", MIN(1.0f, moss_cover + 0.35f));
+	}
 	// Ground detail grains: a foot band in proportion to the grain (the field's stones keep theirs), and the ground's
 	// dust coat the field's small stones carry, so a grain matches the pebbles round it.
 	m->set_shader_parameter("small_linear", p_detail);
@@ -3490,23 +3719,27 @@ void RockField3D::_frost_climate_with(const TerrainGenerator3D *p_gen, const Rec
 	r_frost = FrostClimate();
 	const TerrainGenerator3D *gen = p_gen;
 	WeatherSeason::Climate cl;
-	if (!frost_sorting || !gen || !WorldContracts::weather()->season_climate(cl)) {
+	if ((!frost_sorting && !frost_rubble) || !gen || !WorldContracts::weather()->season_climate(cl)) {
 		return;
 	}
 	r_frost.on = true;
 	r_frost.maat = 0.5f * (cl.temperature_january + cl.temperature_july);
 	r_frost.lapse = 0.5f * (cl.lapse_rate_january + cl.lapse_rate_july);
+	r_frost.july = cl.temperature_july;
+	r_frost.lapse_july = cl.lapse_rate_july;
 	r_frost.reference = cl.reference_height;
 	// Sorting needs water in the active layer: wet, poorly drained ground (300 mm a year and up).
 	r_frost.wet = Math::smoothstep(250.0f, 500.0f, cl.precipitation);
-	if (r_frost.wet <= 0.0f) {
-		return;
+	r_frost.sort = frost_sorting && r_frost.wet > 0.0f;
+	r_frost.rubble = frost_rubble;
+	if (r_frost.sort) {
+		rf_frost_build();
 	}
-	rf_frost_build();
-	for (int k = 0; k < 9 && p_any && !r_frost.any; k++) {
+	for (int k = 0; k < 9 && p_any && !(r_frost.any && (r_frost.rubble_any || !r_frost.rubble)); k++) {
 		const Vector3 p(p_rect.position.x + (k % 3) * 0.5f * p_rect.size.x, 0, p_rect.position.y + (k / 3) * 0.5f * p_rect.size.y);
 		Vector3 n;
-		r_frost.any = _frost_gate(gen, r_frost, p, n) > 0.0f;
+		r_frost.any = r_frost.any || _frost_gate(gen, r_frost, p, n) > 0.0f;
+		r_frost.rubble_any = r_frost.rubble_any || _rubble_gate(gen, r_frost, p, n) > 0.0f;
 	}
 }
 
@@ -3690,7 +3923,7 @@ float RockField3D::_rain_soil(const TerrainGenerator3D *p_gen, const RainClimate
 // water or the beach), flat to about 10 degrees (stripes on 3 to 10, none past 15).
 float RockField3D::_frost_gate(const TerrainGenerator3D *p_gen, const FrostClimate &p_frost, const Vector3 &p_at, Vector3 &r_normal) const {
 	r_normal = Vector3(0, 1, 0);
-	if (!p_frost.on || p_frost.wet <= 0.0f) {
+	if (!p_frost.sort) {
 		return 0.0f;
 	}
 	const float h = float(rf_height(p_gen, p_at));
@@ -3717,6 +3950,56 @@ float RockField3D::_frost_gate(const TerrainGenerator3D *p_gen, const FrostClima
 	const float flat = 1.0f - Math::smoothstep(10.0f, 15.0f, slope);
 	const float soil = 1.0f - Math::smoothstep(0.4f, 0.7f, float(p_gen->get_rock_exposure(at)));
 	return cold * p_frost.wet * flat * soil * deep;
+}
+
+// Frost-shattered stones on cold soil (docs/ideas/ground-detail.md, "Stony cold slopes and solifluction lobes"): the
+// share of the rubble's cover at a point. Periglacial cold at the point's height (mean annual air under 2 to -1 C:
+// freeze-thaw and ice segregation shatter the rock and the clasts it sheds; Hales and Roering 2007, Matsuoka and Murton
+// 2008), on soil (not bare rock, talus, water, sand or sea) up to 30 to 38 degrees, not where the sorting gathers the
+// stones itself, seen by the cold summer's bareness (a closed sward or forest floor hides most of them) and a little
+// more on thin regolith. r_normal: the hillside's normal over 4 m (the clasts' fabric follows its fall line).
+float RockField3D::_rubble_gate(const TerrainGenerator3D *p_gen, const FrostClimate &p_frost, const Vector3 &p_at, Vector3 &r_normal) const {
+	r_normal = Vector3(0, 1, 0);
+	if (!p_frost.on || !p_frost.rubble) {
+		return 0.0f;
+	}
+	const float h = float(rf_height(p_gen, p_at));
+	const float maat = p_frost.maat - p_frost.lapse * (h - p_frost.reference) / 1000.0f;
+	const float cold = 1.0f - Math::smoothstep(-1.0f, 2.0f, maat);
+	if (cold <= 0.0f) {
+		return 0.0f;
+	}
+	const Vector3 at(p_at.x, h, p_at.z);
+	if (p_gen->get_water_depth(at) > 0.03 || p_gen->get_talus(at) > 0.25 || p_gen->get_sand_depth_at(at) > 0.05) {
+		return 0.0f;
+	}
+	if (p_gen->has_sea_result() && h < float(p_gen->get_sea_level()) + 2.5f) {
+		return 0.0f;
+	}
+	const float soil = 1.0f - Math::smoothstep(0.6f, 0.9f, float(p_gen->get_rock_exposure(at)));
+	if (soil <= 0.0f) {
+		return 0.0f;
+	}
+	Vector3 n;
+	const float sorts = _frost_gate(p_gen, p_frost, p_at, n);
+	r_normal = ground_normal(p_gen, p_at.x, p_at.z, 4.0);
+	const float slope = Math::rad_to_deg(Math::acos(CLAMP(float(r_normal.y), -1.0f, 1.0f)));
+	const float steep = 1.0f - Math::smoothstep(30.0f, 38.0f, slope);
+	const float july = p_frost.july - p_frost.lapse_july * (h - p_frost.reference) / 1000.0f;
+	const float seen = 0.2f + 0.8f * WorldContracts::bare_share_for_july(july);
+	const float thin = 0.8f + 0.2f * (1.0f - Math::smoothstep(0.3f, 1.0f, float(p_gen->get_soil_depth(at))));
+	return cold * soil * steep * (1.0f - sorts) * seen * thin;
+}
+
+float RockField3D::get_frost_rubble_at(const Vector3 &p_position) const {
+	const TerrainGenerator3D *gen = _get_generator();
+	FrostClimate fc;
+	_frost_climate(Rect2(p_position.x, p_position.z, 0, 0), fc);
+	if (!gen || !fc.on) {
+		return 0.0f;
+	}
+	Vector3 n;
+	return _rubble_gate(gen, fc, p_position, n);
 }
 
 // For tests: each factor of the sorting gate at a point (_frost_gate), so a bench can tell which one closes it.
@@ -3761,6 +4044,134 @@ Vector2 RockField3D::get_frost_at(const Vector3 &p_position) const {
 	return Vector2(g, g > 0.0f ? rf_frost_share(gen, float(p_position.x), float(p_position.z), slope) : 0.0f);
 }
 
+// Frost-shattered block fields (docs/ideas/rocks.md, "Frost-shattered block fields"): openwork angular blocks a metre
+// or so deep on cold, gentle ground of thin regolith over bedrock, above the tree line (Ballantyne 1998, 2018;
+// Boelhouwers and Sumner 2003). Periglacial cold (MAAT under -1 to -3 C at the point's height), the tundra's summer
+// (warmest month under 8 to 11 C: Koeppen ET, the tree line's 6 to 10 C), slopes under 20 to 26 degrees (steeper:
+// talus), thin soil or exposed bedrock (deep soil sorts into circles instead), no water, sand, sea or ice.
+void RockField3D::_block_climate(BlockClimate &r_climate) {
+	r_climate = BlockClimate();
+	WeatherSeason::Climate cl;
+	if (!WorldContracts::weather() || !WorldContracts::weather()->season_climate(cl)) {
+		return;
+	}
+	r_climate.on = true;
+	r_climate.maat = 0.5f * (cl.temperature_january + cl.temperature_july);
+	r_climate.lapse = 0.5f * (cl.lapse_rate_january + cl.lapse_rate_july);
+	const bool july = cl.temperature_july >= cl.temperature_january;
+	r_climate.warm = july ? cl.temperature_july : cl.temperature_january;
+	r_climate.lapse_warm = july ? cl.lapse_rate_july : cl.lapse_rate_january;
+	r_climate.reference = cl.reference_height;
+	r_climate.wet = Math::smoothstep(250.0f, 500.0f, cl.precipitation);
+}
+
+float RockField3D::_block_gate(const TerrainGenerator3D *p_gen, const BlockClimate &p_climate, const Vector3 &p_at, float &r_slope_deg, Vector3 &r_fall, Dictionary *r_factors) const {
+	r_slope_deg = 0.0f;
+	r_fall = Vector3();
+	if (!p_climate.on || !block_fields) {
+		return 0.0f;
+	}
+	const float h = float(rf_height(p_gen, p_at));
+	const float dz = (h - p_climate.reference) / 1000.0f;
+	const float cold = Math::smoothstep(-1.0f, -3.0f, p_climate.maat - p_climate.lapse * dz);
+	const float alpine = Math::smoothstep(11.0f, 8.0f, p_climate.warm - p_climate.lapse_warm * dz);
+	if (r_factors) {
+		(*r_factors)["maat"] = p_climate.maat - p_climate.lapse * dz;
+		(*r_factors)["warm"] = p_climate.warm - p_climate.lapse_warm * dz;
+		(*r_factors)["cold"] = cold;
+		(*r_factors)["alpine"] = alpine;
+	}
+	if (cold * alpine <= 0.0f && !r_factors) {
+		return 0.0f;
+	}
+	const Vector3 at(p_at.x, h, p_at.z);
+	const bool wet_ground = p_gen->get_water_depth(at) > 0.03 || p_gen->get_sand_depth_at(at) > 0.05 || p_gen->get_glacier_depth(at) > 0.5 || (p_gen->has_sea_result() && h < float(p_gen->get_sea_level()) + 2.5f);
+	if (r_factors) {
+		(*r_factors)["excluded"] = wet_ground; // water, sand, ice or the sea
+	}
+	if (wet_ground && !r_factors) {
+		return 0.0f;
+	}
+	const Vector3 n = ground_normal(p_gen, p_at.x, p_at.z, 3.0);
+	r_slope_deg = Math::rad_to_deg(Math::acos(CLAMP(float(n.y), -1.0f, 1.0f)));
+	const float gentle = 1.0f - Math::smoothstep(20.0f, 26.0f, r_slope_deg);
+	if (gentle <= 0.0f && !r_factors) {
+		return 0.0f;
+	}
+	const Vector2 f(float(n.x), float(n.z));
+	r_fall = f.length() > 1e-4f ? Vector3(f.x, 0.0f, f.y).normalized() : Vector3();
+	// Regolith over bedrock. Thin soil, or the rock itself at the surface, shatters in place to blocks. Deeper regolith
+	// is blocky too where the rock breaks coarse (granite, basalt, quartz sandstone: the blockfields that mantle whole
+	// plateaus and gentle upper slopes, and the block streams on 5 to 20 degrees; Ballantyne 2018, ch. 9; Goodfellow
+	// 2012; Rea et al. 1996), but not where the frost sorting claims it: deep fine soil, wet, flat to 10 to 15 degrees
+	// (_frost_gate's own factors, so the two stay complementary), nor on rock that weathers to fines (slate,
+	// limestone: solifluction sheets and sorted ground instead).
+	const float deep = Math::smoothstep(0.1f, 0.4f, float(p_gen->get_soil_depth(at)));
+	const float soil = 1.0f - Math::smoothstep(0.4f, 0.7f, float(p_gen->get_rock_exposure(at)));
+	const float thin = 1.0f - MIN(deep, soil);
+	const float sorts = frost_sorting ? deep * soil * (1.0f - Math::smoothstep(10.0f, 15.0f, r_slope_deg)) * p_climate.wet : 0.0f;
+	float coarse = 0.0f;
+	switch (_type_at(p_gen, at)) {
+		case RockGenerator::ROCK_GRANITE:
+			coarse = 1.0f;
+			break;
+		case RockGenerator::ROCK_BASALT:
+			coarse = 0.85f;
+			break;
+		case RockGenerator::ROCK_SANDSTONE:
+			coarse = 0.7f;
+			break;
+		default:
+			coarse = 0.0f;
+			break;
+	}
+	if (r_factors) {
+		(*r_factors)["slope"] = r_slope_deg;
+		(*r_factors)["gentle"] = gentle;
+		(*r_factors)["soil_depth"] = float(p_gen->get_soil_depth(at));
+		(*r_factors)["rock_exposure"] = float(p_gen->get_rock_exposure(at));
+		(*r_factors)["thin"] = thin;
+		(*r_factors)["sorts"] = sorts;
+		(*r_factors)["coarse"] = coarse;
+		(*r_factors)["rock_type"] = int(_type_at(p_gen, at));
+		if (wet_ground) {
+			return 0.0f;
+		}
+	}
+	return cold * alpine * gentle * MAX(thin, coarse * (1.0f - sorts));
+}
+
+Vector2 RockField3D::get_block_field_at(const Vector3 &p_position) const {
+	const TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(kit_generator));
+	if (!gen && Thread::is_main_thread() && is_inside_tree()) {
+		gen = _get_generator();
+	}
+	if (!gen) {
+		return Vector2();
+	}
+	BlockClimate bc;
+	_block_climate(bc);
+	float slope = 0.0f;
+	Vector3 fall;
+	const float g = _block_gate(gen, bc, p_position, slope, fall);
+	return Vector2(g, g > 0.0f ? rf_block_stripe(float(p_position.x), float(p_position.z), fall, slope) : 0.0f);
+}
+
+Dictionary RockField3D::get_block_factors(const Vector3 &p_position) const {
+	Dictionary d;
+	const TerrainGenerator3D *gen = _get_generator();
+	if (!gen) {
+		return d;
+	}
+	BlockClimate bc;
+	_block_climate(bc);
+	d["climate"] = bc.on;
+	float slope = 0.0f;
+	Vector3 fall;
+	d["gate"] = _block_gate(gen, bc, p_position, slope, fall, &d);
+	return d;
+}
+
 // WorldGround.frost_sorted_at: the gate and the stone share at a point, for CPU placers (cover plants keep off the
 // stone borders as grass does from terrain_frost_map). Thread-safe: the generator comes from kit_generator.
 Vector2 RockField3D::contract_frost_sorted_at(const Vector3 &p_position) const {
@@ -3774,8 +4185,31 @@ Vector2 RockField3D::contract_frost_sorted_at(const Vector3 &p_position) const {
 	if (!gen) {
 		return Vector2();
 	}
+	// Within a placer's batch (WorldFrostSortedBatch) the climate and the blocks' fall lines are read once: the same
+	// values per point (a cover tile asks at each candidate plant), each fall line some four generator heights.
+	struct Batch {
+		uint64_t id = 0;
+		const RockField3D *field = nullptr;
+		const TerrainGenerator3D *gen = nullptr;
+		FrostClimate fc;
+		RFFrostFalls falls;
+	};
+	static thread_local Batch batch;
 	FrostClimate fc;
-	_frost_climate_with(gen, Rect2(p_position.x, p_position.z, 0, 0), fc, false);
+	RFFrostFalls *fall_lines = nullptr;
+	if (const uint64_t id = WorldFrostSortedBatch::current) {
+		if (batch.id != id || batch.field != this || batch.gen != gen) {
+			batch.id = id;
+			batch.field = this;
+			batch.gen = gen;
+			batch.falls.fall.clear();
+			_frost_climate_with(gen, Rect2(p_position.x, p_position.z, 0, 0), batch.fc, false); // (no cell test: the point is not used)
+		}
+		fc = batch.fc;
+		fall_lines = &batch.falls;
+	} else {
+		_frost_climate_with(gen, Rect2(p_position.x, p_position.z, 0, 0), fc, false);
+	}
 	if (!fc.on || fc.wet <= 0.0f) {
 		return Vector2();
 	}
@@ -3785,7 +4219,7 @@ Vector2 RockField3D::contract_frost_sorted_at(const Vector3 &p_position) const {
 		return Vector2();
 	}
 	const float slope = Math::rad_to_deg(Math::acos(CLAMP(float(n.y), -1.0f, 1.0f)));
-	return Vector2(g, rf_frost_share(gen, float(p_position.x), float(p_position.z), slope));
+	return Vector2(g, rf_frost_share(gen, float(p_position.x), float(p_position.z), slope, fall_lines));
 }
 
 // Main thread: the relief over the rect, for the tiles (none is cut over relief: _rest seats each grain on it, a tile's
@@ -4101,6 +4535,24 @@ void RockField3D::set_frost_sorting(bool p_enabled) {
 	}
 }
 
+void RockField3D::set_frost_rubble(bool p_enabled) {
+	if (frost_rubble == p_enabled) {
+		return;
+	}
+	frost_rubble = p_enabled;
+	_detail_cancel();
+	LocalVector<Vector3i> drop;
+	for (KeyValue<Vector3i, Cell> &kv : cells) {
+		if (_is_detail(kv.key.x)) {
+			_free_cell(kv.value);
+			drop.push_back(kv.key);
+		}
+	}
+	for (const Vector3i &k : drop) {
+		cells.erase(k);
+	}
+}
+
 void RockField3D::_watch_stand() {
 	WorldStand *st = WorldContracts::stand();
 	if (!st || st->get_instance_id() == stand_watched) {
@@ -4149,6 +4601,7 @@ void RockField3D::_on_stand_changed(const Rect2 &p_rect) {
 // The drawn relief over an area changed (WorldGround.relief_changed: Landscape3D's full heights streamed in, its relief
 // settings): the detail cells there are laid again on it, gathered with the stand's changes.
 void RockField3D::_on_relief_changed(const Rect2 &p_rect) {
+	_kit_base_stale(); // the kit reads the drawn relief
 	if (building > 0 || !ground_detail) {
 		return;
 	}
@@ -4233,7 +4686,7 @@ Color RockField3D::_stone_custom(const TerrainGenerator3D *p_gen, const Stone &p
 MultiMeshInstance3D *RockField3D::_add_group_instance(const Ref<MultiMesh> &p_multimesh, uint32_t p_library, real_t p_visibility, real_t p_margin, bool p_detail) {
 	MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 	mmi->set_multimesh(p_multimesh);
-	mmi->set_material_override(_material(key_type(p_library), RockGenerator::Family(key_family(p_library)), p_detail));
+	mmi->set_material_override(_material_for(p_library, p_detail));
 	mmi->set_visibility_range_end(p_visibility);
 	mmi->set_visibility_range_end_margin(p_margin);
 	add_child(mmi, false, INTERNAL_MODE_BACK);
@@ -4262,7 +4715,7 @@ void RockField3D::_detail_prepare(DetailJob &r_job) {
 	_snow_pack(rect, r_job.snow);
 	LocalVector<uint32_t> keys, missing;
 	for (int t = 0; t < (use_strata ? 2 : 1); t++) {
-		for (int fi = 0; fi < (r_job.frost.any ? 3 : 2); fi++) {
+		for (int fi = 0; fi < (r_job.frost.any || r_job.frost.rubble_any ? 3 : 2); fi++) {
 			const uint32_t k = _library_key(types[t], families[fi], bin);
 			keys.push_back(k);
 			if (!libraries.has(k)) {
@@ -5040,7 +5493,7 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 			mm->set_instance_count(sh.count);
 			RS::get_singleton()->multimesh_set_buffer(mm->get_rid(), sh.buffer);
 			r_mms.push_back(mm);
-			const Ref<Material> mat = _material(key_type(sh.library), RockGenerator::Family(key_family(sh.library)), true);
+			const Ref<Material> mat = _material_for(sh.library, true);
 			r_mats.push_back(mat.is_valid() ? mat->get_rid() : RID());
 		}
 	};
@@ -5160,8 +5613,13 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 			grp.broken[k] = false;
 			grp.shapes[k] = nullptr;
 		}
+		real_t lod_scale = 0.0;
+		for (const Transform3D &xf : grp.xforms) {
+			lod_scale = MAX(lod_scale, xf.basis.get_scale_abs().x);
+		}
 		cell.groups.push_back(grp);
 		cell.instances.push_back(_add_group_instance(mm, dg.library, vis, cs * 0.5, true));
+		cell.instances[cell.instances.size() - 1]->set_lod_bias(MAX(lod_scale, real_t(0.001)));
 	}
 	for (uint32_t ti : single) {
 		_split_tile(cell, ti, true, vis, cs * 0.5);
@@ -5340,18 +5798,78 @@ void RockField3D::_build_cell(const Vector3i &p_key) {
 	_coarse_commit(p_key, stones, groups);
 }
 
-// Any thread: one MultiMesh's records per shape, the same randoms in the same order wherever it runs.
+// Stones a clustered group holds at most (the clusters' LODs: _coarse_pack).
+constexpr uint32_t RF_CLUSTER = 48;
+struct RFClusterKey {
+	float x;
+	uint32_t i;
+	bool operator<(const RFClusterKey &p_o) const { return x < p_o.x || (x == p_o.x && i < p_o.i); }
+};
+
+// Any thread: one MultiMesh's records per shape cluster, the same randoms in the same order wherever it runs.
 void RockField3D::_coarse_pack(const Vector3i &p_key, const LocalVector<Stone> &p_stones, LocalVector<CoarseGroup> &r_groups) {
 	const TerrainGenerator3D *gen = _get_generator();
 	HashMap<uint64_t, LocalVector<uint32_t>> by_shape;
 	for (uint32_t i = 0; i < p_stones.size(); i++) {
 		by_shape[(uint64_t(p_stones[i].library) << 16) | p_stones[i].variant].push_back(i);
 	}
-	RandomPCG rng(rf_hash3(p_key.y, p_key.z, p_key.x, 991u));
 	const bool far_big = _far_on() && _far_layer(p_key.x);
-	for (const KeyValue<uint64_t, LocalVector<uint32_t>> &g : by_shape) {
-		const uint32_t lk = uint32_t(g.key >> 16);
-		const int v = int(g.key & 0xFFFF);
+	// Clusters per shape (docs/ideas/rocks.md, "Stone LOD clusters"; Unreal's hierarchical instanced meshes): the
+	// renderer gives a MultiMesh one LOD, from its bounds' nearest point and its biggest stone, so a shape spread over
+	// the whole cell drew every stone at the detail of the nearest one, a chip at the size of the biggest block. A
+	// big group splits by stone size (an octave each) and then by space (halved along its longer side at the median)
+	// until a cluster holds at most RF_CLUSTER stones, each cluster with its own bounds and LOD scale.
+	struct Part {
+		uint64_t shape;
+		LocalVector<uint32_t> members;
+	};
+	LocalVector<Part> parts;
+	for (KeyValue<uint64_t, LocalVector<uint32_t>> &g : by_shape) {
+		if (!lod_clusters || g.value.size() <= RF_CLUSTER) {
+			parts.push_back({ g.key, std::move(g.value) });
+			continue;
+		}
+		HashMap<int, LocalVector<uint32_t>> by_octave;
+		for (uint32_t i : g.value) {
+			by_octave[int(Math::floor(Math::log2(MAX(float(p_stones[i].scale), 1e-4f))))].push_back(i);
+		}
+		LocalVector<LocalVector<uint32_t>> todo;
+		for (KeyValue<int, LocalVector<uint32_t>> &o : by_octave) {
+			todo.push_back(std::move(o.value));
+		}
+		while (!todo.is_empty()) {
+			LocalVector<uint32_t> m = std::move(todo[todo.size() - 1]);
+			todo.resize(todo.size() - 1);
+			if (m.size() <= RF_CLUSTER) {
+				parts.push_back({ g.key, std::move(m) });
+				continue;
+			}
+			Vector2 lo(1e30f, 1e30f), hi(-1e30f, -1e30f);
+			for (uint32_t i : m) {
+				const Vector2 q(p_stones[i].position.x, p_stones[i].position.z);
+				lo = lo.min(q);
+				hi = hi.max(q);
+			}
+			const int axis = (hi.x - lo.x) >= (hi.y - lo.y) ? 0 : 2;
+			// (by position, then index: the same split wherever it runs)
+			LocalVector<RFClusterKey> ord;
+			ord.resize(m.size());
+			for (uint32_t k = 0; k < m.size(); k++) {
+				ord[k] = { float(p_stones[m[k]].position[axis]), m[k] };
+			}
+			ord.sort();
+			const uint32_t half = m.size() / 2;
+			LocalVector<uint32_t> a, b;
+			for (uint32_t k = 0; k < ord.size(); k++) {
+				(k < half ? a : b).push_back(ord[k].i);
+			}
+			todo.push_back(std::move(a));
+			todo.push_back(std::move(b));
+		}
+	}
+	for (const Part &g : parts) {
+		const uint32_t lk = uint32_t(g.shape >> 16);
+		const int v = int(g.shape & 0xFFFF);
 		const Library *lib = _ensure_library(lk);
 		if (!lib || v >= int(lib->meshes.size())) {
 			continue;
@@ -5360,7 +5878,7 @@ void RockField3D::_coarse_pack(const Vector3i &p_key, const LocalVector<Stone> &
 		CoarseGroup cg;
 		cg.library = lk;
 		cg.variant = v;
-		const uint32_t n = g.value.size();
+		const uint32_t n = g.members.size();
 		// In rank order (far_thinning): a far cell draws only its first records, so the order is the order stones
 		// leave as the camera goes away; a hash per stone, the big ones last to go.
 		{
@@ -5372,14 +5890,14 @@ void RockField3D::_coarse_pack(const Vector3i &p_key, const LocalVector<Stone> &
 			LocalVector<Ranked> rk;
 			rk.resize(n);
 			for (uint32_t k = 0; k < n; k++) {
-				const Stone &st = p_stones[g.value[k]];
+				const Stone &st = p_stones[g.members[k]];
 				const Vector3i q = Vector3i((st.position * 10.0f).floor());
 				const float u = float(rf_hash3(q.x, q.y, q.z, 0x7a11u) & 0xFFFFFFu) / 16777216.0f;
 				const float size = 2.0f * float(st.scale) * MAX(ax.x, MAX(ax.y, ax.z));
 				// (The far tier's stones lead: past the radius they are drawn from the far blocks, so a thinning
 				// cell keeps them to the end and the two meet without a gap.)
 				const bool big = far_big && size >= float(far_min_size);
-				rk[k] = { u / (1.0f + 0.6f * size) - (big ? 2.0f : 0.0f), g.value[k] };
+				rk[k] = { u / (1.0f + 0.6f * size) - (big ? 2.0f : 0.0f), g.members[k] };
 				cg.big += big ? 1 : 0;
 			}
 			rk.sort();
@@ -5396,7 +5914,10 @@ void RockField3D::_coarse_pack(const Vector3i &p_key, const LocalVector<Stone> &
 		for (uint32_t k = 0; k < n; k++) {
 			const Stone &st = p_stones[cg.members[k]];
 			const Transform3D xf(st.basis, st.position);
-			const Color cd = _stone_custom(gen, st, ax, rng);
+			// (its own randoms, from where it lies: the same whichever cluster it falls in)
+			const Vector3i q = Vector3i((st.position * 100.0f).floor());
+			RandomPCG srng(rf_hash3(q.x, q.y, q.z, 0x5c1du ^ uint32_t(p_key.x)));
+			const Color cd = _stone_custom(gen, st, ax, srng);
 			float *rec = w + k * 16;
 			for (int row = 0; row < 3; row++) {
 				rec[row * 4 + 0] = xf.basis.rows[row][0];
@@ -6509,7 +7030,7 @@ void RockField3D::_update_close_up(bool p_wait) {
 			mm->set_use_custom_data(true);
 			mm->set_mesh(lib->close[v]);
 			mmi->set_multimesh(mm);
-			mmi->set_material_override(_material(key_type(lk), RockGenerator::Family(key_family(lk))));
+			mmi->set_material_override(_material_for(lk));
 			mmi->set_meta("rock_close_up", true);
 			add_child(mmi, false, INTERNAL_MODE_BACK);
 			mmi->set_as_top_level(true);
@@ -6619,8 +7140,8 @@ void RockField3D::_update_moss(const HashMap<uint64_t, LocalVector<Transform3D>>
 			job->source = *src;
 			job->params.xform = xf;
 			job->params.custom = cd;
-			job->params.moss_cover = float(moss_cover) * age_cover;
-			const Ref<ShaderMaterial> mat = _material(key_type(lk), RockGenerator::Family(key_family(lk)));
+			job->params.moss_cover = float(moss_cover) * age_cover * (1.0f - varnish_amount); // none in arid climates (the shader's moss term too)
+			const Ref<ShaderMaterial> mat = _material_for(lk);
 			if (mat.is_valid()) {
 				const Variant pd = mat->get_shader_parameter("pole_direction");
 				if (pd.get_type() == Variant::VECTOR3) {
@@ -6951,7 +7472,7 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	const Color cd = p_grp.custom[p_k];
 	// Its own copy of the rock material, with the stone's instance data (ground, film, scale, seed), so the copy
 	// shades exactly like the stone it replaces.
-	Ref<ShaderMaterial> mat = _material(key_type(p_grp.library), RockGenerator::Family(key_family(p_grp.library)));
+	Ref<ShaderMaterial> mat = _material_for(p_grp.library);
 	if (mat.is_valid()) {
 		mat = mat->duplicate();
 		mat->set_shader_parameter("rock_instance", Vector4(cd.r, cd.g, cd.b, cd.a));
@@ -7363,7 +7884,7 @@ void RockField3D::_update_process() {
 		set_physics_process_internal(false);
 		return;
 	}
-	set_process_internal(streaming || live_rockfall || ground_contact || frost_sorting);
+	set_process_internal(streaming || live_rockfall || ground_contact || frost_sorting || desert_varnish);
 	set_physics_process_internal(rockfall_dust || stones_react);
 }
 
@@ -8296,6 +8817,11 @@ bool RockField3D::_obstacle_cache_base(const TerrainGenerator3D *p_gen, String &
 	if (!key.object(this) || !key.object(p_gen)) {
 		return false;
 	}
+	// The climate (the scree layer's block fields read it).
+	BlockClimate bc;
+	_block_climate(bc);
+	const float clim[] = { float(bc.on), bc.maat, bc.warm, bc.lapse, bc.lapse_warm, bc.reference };
+	key.bytes(clim, sizeof(clim));
 	p_gen->hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
 	if (const LocalVector<WorldReliefProvider *> *rel = WorldContracts::relief_providers_list()) {
 		key.value(uint64_t(rel->size()));
@@ -8909,6 +9435,7 @@ void RockField3D::set_generator(const NodePath &p_path) {
 
 void RockField3D::set_seed(int p_seed) {
 	seed = p_seed;
+	_karst_reset(true);
 	clear(); // workers read the libraries
 	libraries.clear();
 	rebuild();
@@ -8916,11 +9443,13 @@ void RockField3D::set_seed(int p_seed) {
 
 void RockField3D::set_rock_type(RockGenerator::RockType p_type) {
 	rock_type = RockGenerator::RockType(CLAMP(int(p_type), 0, int(RockGenerator::ROCK_MAX) - 1));
+	_karst_reset(true);
 	rebuild();
 }
 
 void RockField3D::set_soft_rock_type(RockGenerator::RockType p_type) {
 	soft_rock_type = RockGenerator::RockType(CLAMP(int(p_type), 0, int(RockGenerator::ROCK_MAX) - 1));
+	_karst_reset(true);
 	rebuild();
 }
 
@@ -8931,6 +9460,7 @@ void RockField3D::set_erratic_rock_type(RockGenerator::RockType p_type) {
 
 void RockField3D::set_use_strata(bool p_use) {
 	use_strata = p_use;
+	_karst_reset(true);
 	rebuild();
 }
 
@@ -8946,6 +9476,31 @@ void RockField3D::set_detail(real_t p_detail) {
 	clear(); // workers read the libraries
 	libraries.clear();
 	rebuild();
+}
+
+// Rock varnish forms where the rock dries out between rare wettings: thick and dark in deserts under about 150 to
+// 250 mm of rain a year, patchy and thin up to some 400 mm, washed away and outgrown by lichens where it is wetter
+// (Dorn 2009; Liu and Broecker 2000). From the weather's climate and the terrain's rain pattern at the field's middle.
+float RockField3D::_varnish_from_climate() const {
+	// The shared rule (WorldContracts::varnish_at; the terrain's cliffs read the same through wc_varnish).
+	return desert_varnish ? WorldContracts::varnish_at(is_inside_tree() ? get_global_position() : Vector3()) : 0.0f;
+}
+
+void RockField3D::_update_varnish(bool p_force) {
+	const float v = _varnish_from_climate();
+	if (!p_force && Math::abs(v - varnish_amount) < 0.01f) {
+		return;
+	}
+	const bool moss_changed = Math::abs(v - varnish_amount) > 0.05f;
+	varnish_amount = v;
+	for (KeyValue<int, Ref<ShaderMaterial>> &kv : materials) {
+		kv.value->set_shader_parameter("varnish", varnish_amount);
+	}
+	if (moss_changed && moss_cushions) {
+		// The cushions are grown with the dryness: grown again.
+		_clear_moss();
+		close_dirty = true;
+	}
 }
 
 void RockField3D::set_lichen_cover(real_t p_cover) {
@@ -9217,7 +9772,8 @@ void RockField3D::set_ground_material(const Ref<ShaderMaterial> &p_material) {
 void RockField3D::set_moss_cover(real_t p_cover) {
 	moss_cover = CLAMP(p_cover, real_t(0.0), real_t(1.0));
 	for (KeyValue<int, Ref<ShaderMaterial>> &kv : materials) {
-		kv.value->set_shader_parameter("moss_cover", moss_cover);
+		const bool tufa = kv.key % 10000 >= 8000; // _material's key: spring tufa, mossier
+		kv.value->set_shader_parameter("moss_cover", tufa ? MIN(real_t(1.0), moss_cover + real_t(0.35)) : moss_cover);
 	}
 }
 
@@ -9268,6 +9824,7 @@ void RockField3D::set_min_size(real_t p_size) {
 
 void RockField3D::set_river_min_area(real_t p_area) {
 	river_min_area = MAX(p_area, real_t(1.0));
+	_karst_reset(true);
 	rebuild();
 }
 
@@ -9519,7 +10076,7 @@ void RockField3D::_update_frost_map() {
 	FrostClimate fc;
 	_frost_climate(Rect2(origin, Vector2(FROST_MAP_SIZE, FROST_MAP_SIZE)), fc);
 	frost_map_origin = origin;
-	if (!fc.on) {
+	if (!fc.sort) {
 		_clear_frost_map();
 		frost_map_origin = origin;
 		return;
@@ -9752,6 +10309,20 @@ void RockField3D::_cover_fill(CoverJob *p_job) {
 					}
 				}
 			}
+			if (p_job->frost.rubble_any) {
+				// Frost-shattered stones on cold soil (as the detail cells).
+				Vector3 rn;
+				const float rg = p_job->field->_rubble_gate(gen, p_job->frost, c, rn);
+				if (rg > 0.0f) {
+					static const float rubble_cover[3] = { 0.22f, 0.14f, 0.08f };
+					for (int k = 0; k < 3; k++) {
+						if (p_job->sizes[k][1] > p_job->sizes[k][0] * 1.01f) {
+							cover[k] += MIN(rubble_cover[k] * rg, 0.45f);
+							any = true;
+						}
+					}
+				}
+			}
 			if (p_job->rain.any) {
 				// Stones on bare soil under rain (as the detail cells; their pedestals are below the far texels).
 				float depth;
@@ -9849,6 +10420,7 @@ void RockField3D::_update_cover(bool p_wait) {
 			_detail_sizes(Layer(LAYER_DETAIL_PEBBLE + k), job->scree_dmin, job->scree_sizes[k][0], job->scree_sizes[k][1]);
 		}
 		_frost_climate(Rect2(job->origin, Vector2(span, span)), job->frost);
+		job->frost.rubble_any = job->frost.rubble; // (nine points miss it over a map this wide; the gate itself is cheap where warm)
 		_rain_climate(Rect2(job->origin, Vector2(span, span)), job->rain);
 		cover_job = job;
 		if (p_wait || !detail_threads) {
@@ -10235,9 +10807,95 @@ void RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_s
 			}
 		}
 	}
+	if (missing.is_empty()) {
+		return;
+	}
+	// The world cache: each missing square's zone, loaded whole when it was stored from the same inputs; a zone not
+	// there is built whole (its other squares too) and stored.
+	const uint32_t serial = kit_base_serial.get();
+	String base;
+	HashMap<Vector2i, LocalVector<KitBox>> loaded;
+	LocalVector<Vector2i> zones_built; // zones built whole here, to store
+	if (_kit_base_get(base)) {
+		HashSet<Vector2i> zones;
+		for (const Vector2i &sq : missing) {
+			zones.insert(Vector2i(sq.x >> 2, sq.y >> 2));
+		}
+		{
+			RWLockWrite kl(kit_lock);
+			if (kit_epoch != epoch) {
+				return; // reset meanwhile: the caller finds nothing and asks again
+			}
+			for (HashSet<Vector2i>::Iterator it = zones.begin(); it != zones.end();) {
+				const Vector2i z = *it;
+				++it;
+				if (kit_zones_tried.has(z)) {
+					zones.erase(z); // another thread has it: these squares are built here as before
+				} else {
+					kit_zones_tried.insert(z);
+				}
+			}
+		}
+		for (const Vector2i &z : zones) {
+			const String name = _kit_zone_name(base, z);
+			Vector<uint8_t> data;
+			bool ok = WorldCache::load_any("rocks_kit", name, data);
+			HashMap<Vector2i, LocalVector<KitBox>> got;
+			if (ok) {
+				const uint8_t *r = data.ptr();
+				size_t left = size_t(data.size());
+				for (int k = 0; k < 16 && ok; k++) {
+					uint32_t n = 0;
+					ok = left >= sizeof(n);
+					if (ok) {
+						memcpy(&n, r, sizeof(n));
+						r += sizeof(n);
+						left -= sizeof(n);
+						ok = left >= size_t(n) * sizeof(KitBox);
+					}
+					if (ok) {
+						LocalVector<KitBox> &list = got[Vector2i(z.x * 4 + (k & 3), z.y * 4 + (k >> 2))];
+						list.resize(n);
+						if (n > 0) {
+							memcpy(list.ptr(), r, size_t(n) * sizeof(KitBox));
+						}
+						r += size_t(n) * sizeof(KitBox);
+						left -= size_t(n) * sizeof(KitBox);
+					}
+				}
+				ok = ok && left == 0;
+			}
+			if (ok) {
+				for (KeyValue<Vector2i, LocalVector<KitBox>> &kv : got) {
+					loaded.insert(kv.key, kv.value);
+				}
+				kit_stats[1].add(16);
+			} else {
+				zones_built.push_back(z);
+			}
+		}
+		// The squares to build: every square of the zones not loaded (the rest of a zone too), and the missing
+		// squares of zones another thread looks up.
+		HashSet<Vector2i> want;
+		for (const Vector2i &sq : missing) {
+			if (!loaded.has(sq)) {
+				want.insert(sq);
+			}
+		}
+		for (const Vector2i &z : zones_built) {
+			for (int k = 0; k < 16; k++) {
+				want.insert(Vector2i(z.x * 4 + (k & 3), z.y * 4 + (k >> 2)));
+			}
+		}
+		missing.clear();
+		for (const Vector2i &sq : want) {
+			missing.push_back(sq);
+		}
+	}
 	// Off the worker pool (a tool or bench placing cells one after another on the main thread, get_stones, build_area)
 	// the squares go to the workers: each is the same boxes whichever thread builds it. On a worker (the cells' and
 	// the landscape's own jobs, already spread over the pool) they are built here.
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	LocalVector<LocalVector<KitBox>> built;
 	built.resize(missing.size());
 	if (missing.size() > 1 && WorkerThreadPool::get_singleton()->get_thread_index() < 0) {
@@ -10258,12 +10916,313 @@ void RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_s
 			_kit_square(p_gen, missing[i], built[i]);
 		}
 	}
+	kit_stats[0].add(missing.size());
+	kit_stats[2].add(OS::get_singleton()->get_ticks_usec() - t0);
+	// Stored only when nothing the kit reads changed while it built (the base still the one keyed).
+	if (!zones_built.is_empty() && kit_base_serial.get() == serial) {
+		HashMap<Vector2i, uint32_t> at;
+		for (uint32_t i = 0; i < missing.size(); i++) {
+			at.insert(missing[i], i);
+		}
+		for (const Vector2i &z : zones_built) {
+			LocalVector<uint8_t> data;
+			for (int k = 0; k < 16; k++) {
+				const LocalVector<KitBox> &list = built[at[Vector2i(z.x * 4 + (k & 3), z.y * 4 + (k >> 2))]];
+				const uint32_t n = list.size();
+				const uint32_t o = data.size();
+				data.resize(o + sizeof(n) + size_t(n) * sizeof(KitBox));
+				memcpy(data.ptr() + o, &n, sizeof(n));
+				if (n > 0) {
+					memcpy(data.ptr() + o + sizeof(n), list.ptr(), size_t(n) * sizeof(KitBox));
+				}
+			}
+			WorldCache::store("rocks_kit", _kit_zone_name(base, z), data.ptr(), data.size());
+		}
+	}
 	RWLockWrite kl(kit_lock);
+	if (kit_epoch != epoch) {
+		return;
+	}
 	for (uint32_t i = 0; i < missing.size(); i++) {
-		if (kit_epoch == epoch && !kit_cache.has(missing[i])) {
+		if (!kit_cache.has(missing[i])) {
 			kit_cache.insert(missing[i], built[i]);
 		}
 	}
+	for (const KeyValue<Vector2i, LocalVector<KitBox>> &kv : loaded) {
+		if (!kit_cache.has(kv.key)) {
+			kit_cache.insert(kv.key, kv.value);
+		}
+	}
+}
+
+// The zone's name in the world cache: the base (the generator's result and the drawn relief, worked out on the main
+// thread) and the kit's own settings, read here.
+String RockField3D::_kit_zone_name(const String &p_base, const Vector2i &p_zone) const {
+	WorldCacheKey key("rocks_kit");
+	const CharString b = p_base.utf8();
+	key.bytes(b.get_data(), b.length());
+	key.value(RF_KIT_VERSION);
+	key.value(uint32_t(sizeof(KitBox)));
+	key.value(float(cliff_block_max_slope));
+	key.value(uint8_t(cliff_recess));
+	key.value(RF_KIT_SQUARE);
+	key.value(p_zone);
+	return key.finish();
+}
+
+bool RockField3D::_kit_base_get(String &r_base) const {
+	if (!WorldCache::is_enabled()) {
+		return false;
+	}
+	if (Thread::is_main_thread()) {
+		bool stale = false;
+		{
+			MutexLock lock(kit_base_mutex);
+			stale = kit_base_for != kit_base_serial.get();
+		}
+		if (stale) {
+			const_cast<RockField3D *>(this)->_kit_base_update();
+		}
+	}
+	MutexLock lock(kit_base_mutex);
+	if (kit_base_for != kit_base_serial.get() || kit_base.is_empty()) {
+		return false;
+	}
+	r_base = kit_base;
+	return true;
+}
+
+// Something the kit reads changed (the drawn relief, the generator's result, a reset): the base is worked out again
+// on the main thread at the next idle time; until then squares are built and not stored.
+void RockField3D::_kit_base_stale() {
+	kit_base_serial.increment();
+	if (!kit_base_queued && is_inside_tree()) {
+		kit_base_queued = true;
+		callable_mp(this, &RockField3D::_kit_base_update).call_deferred();
+	}
+}
+
+// Main thread: the generator's result and every relief provider's state, hashed.
+void RockField3D::_kit_base_update() {
+	kit_base_queued = false;
+	const uint32_t serial = kit_base_serial.get();
+	String base;
+	const TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(kit_generator));
+	const WorldGround *wg = WorldContracts::ground();
+	if (gen && WorldCache::is_enabled() && cliff_kit && !(wg && wg->get_script_instance())) {
+		WorldCacheKey key("rocks_kit_base");
+		gen->hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+		bool ok = true;
+		if (const LocalVector<WorldReliefProvider *> *rel = WorldContracts::relief_providers_list()) {
+			key.value(uint64_t(rel->size()));
+			for (const WorldReliefProvider *rp : *rel) {
+				const Object *o = rp->contract_relief_object();
+				if (!o || !key.object(o)) {
+					ok = false;
+					break;
+				}
+				rp->contract_relief_state(&rf_key_add, &key);
+			}
+		}
+		const String b = key.finish();
+		if (ok) {
+			base = b;
+		}
+	}
+	MutexLock lock(kit_base_mutex);
+	kit_base = base;
+	kit_base_for = serial;
+}
+
+void RockField3D::_on_kit_generator_changing() {
+	_kit_base_stale();
+	_karst_reset(false); // the generator lays its rivers again and asks anew
+}
+
+// Karst sinks and springs (docs/ideas/rocks.md, "Stream sinks and springs"; Ford and Williams 2007, ch. 5 to 7;
+// Worthington 1991). A stream off impermeable ground sinks where it first runs onto limestone (an allogenic swallet at
+// the contact), up to a capacity of about 0.6 to 1.8 times its mean flow (so it sinks whole in the dry months and
+// floods run on down the blind valley); not the big rivers (over 20 m3/s), which keep their beds across the karst.
+// The water comes out at a resurgence lower down the same valley: where the river leaves the limestone (a contact
+// spring), or failing that 1.2 km on (or the river's end), at least 8 m lower and 150 m on, on the valley side a few
+// metres above the floor at the
+// water table. Tracer velocities through conduits are about 1 to 3 km a day (median 1.7: Worthington 1991): the lag.
+void RockField3D::_prepare_karst() const {
+	MutexLock lock(karst_lock);
+	if (karst_ready) {
+		return;
+	}
+	karst_sinks.clear();
+	karst_springs.clear();
+	karst_ready = true;
+	const TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(kit_generator));
+	if (!gen && Thread::is_main_thread() && is_inside_tree()) {
+		gen = _get_generator();
+	}
+	if (!karst || !gen || (rock_type != RockGenerator::ROCK_LIMESTONE && !(use_strata && soft_rock_type == RockGenerator::ROCK_LIMESTONE))) {
+		return;
+	}
+	const Array rs = gen->get_rivers(river_min_area, false);
+	for (int r = 0; r < rs.size(); r++) {
+		const Dictionary d = rs[r];
+		const PackedVector3Array pts = d.get("points", PackedVector3Array());
+		const PackedFloat32Array widths = d.get("widths", PackedFloat32Array());
+		const PackedFloat32Array areas = d.get("areas", PackedFloat32Array());
+		const int n = pts.size();
+		if (n < 4) {
+			continue;
+		}
+		LocalVector<uint8_t> lime;
+		lime.resize(n);
+		for (int i = 0; i < n; i++) {
+			lime[i] = _type_at(gen, pts[i]) == RockGenerator::ROCK_LIMESTONE ? 1 : 0;
+		}
+		// The first point onto limestone after two off it.
+		int i0 = -1;
+		for (int i = 2; i < n - 1 && i0 < 0; i++) {
+			if (lime[i] && !lime[i - 1] && !lime[i - 2]) {
+				i0 = i;
+			}
+		}
+		if (i0 < 0) {
+			continue;
+		}
+		// Not on the shore (a stream reaching the sea) or at the map's edge.
+		const Rect2 inner = gen->get_result_rect().grow(-32.0);
+		if (!inner.has_point(Vector2(pts[i0].x, pts[i0].z)) || (gen->has_sea_result() && pts[i0].y < gen->get_sea_level() + 2.5)) {
+			continue;
+		}
+		const float q = i0 < areas.size() ? float(gen->get_discharge(areas[i0])) : 0.0f;
+		if (q < 0.005f || q > 20.0f) {
+			continue;
+		}
+		RandomPCG rng(hash_murmur3_one_32(uint32_t(r) * 2654435761u ^ uint32_t(seed)));
+		WorldSwallet sw;
+		sw.position = pts[i0];
+		sw.capacity = CLAMP(q * (0.6f + 1.2f * rng.randf()), 0.02f, 3.0f);
+		sw.id = 7100000 + r;
+		// Down the valley to the resurgence.
+		float dist = 0.0f;
+		int j0 = -1;
+		for (int j = i0 + 1; j < n; j++) {
+			dist += Vector2(pts[j].x - pts[j - 1].x, pts[j].z - pts[j - 1].z).length();
+			const float drop = float(pts[i0].y - pts[j].y);
+			if (dist >= 150.0f && drop >= 8.0f && (!lime[j] || dist >= 1200.0f || j == n - 1)) {
+				j0 = j;
+				break;
+			}
+		}
+		if (j0 > 0) {
+			const Vector3 a = pts[j0 - 1], b = pts[j0];
+			Vector3 along = Vector3(b.x - a.x, 0, b.z - a.z);
+			along = along.length() > 1e-3f ? along.normalized() : Vector3(1, 0, 0);
+			const Vector3 side(-along.z, 0, along.x);
+			const float half_w = 0.5f * (j0 < widths.size() ? widths[j0] : 2.0f);
+			// On the valley wall, the nearest spot 0.5 to 12 m above the bed (either side, out to about 30 m).
+			Vector3 best;
+			bool found = false;
+			for (int k = 0; k < 16 && !found; k++) {
+				const float off = half_w + 3.0f + 3.0f * float(k >> 1);
+				const Vector3 dir = (k & 1) ? -side : side;
+				Vector3 p = b + dir * off;
+				p.y = gen->get_height(p);
+				const float up = float(p.y - b.y);
+				if (up >= 0.5f && up <= 12.0f && gen->get_water_depth(p) < 0.05) {
+					best = p;
+					found = true;
+					WorldResurgence rsg;
+					rsg.id = 7200000 + r;
+					rsg.position = best;
+					rsg.direction = -dir;
+					rsg.base_flow = 0.02f + 0.06f * rng.randf();
+					karst_springs.push_back(rsg);
+					sw.resurgence = rsg.id;
+					sw.lag_days = dist / 1700.0f;
+				}
+			}
+		}
+		karst_sinks.push_back(sw);
+	}
+}
+
+void RockField3D::_karst_reset(bool p_notify) {
+	bool had = false;
+	{
+		MutexLock lock(karst_lock);
+		had = !karst_sinks.is_empty() || !karst_springs.is_empty();
+		karst_ready = false;
+		karst_sinks.clear();
+		karst_springs.clear();
+	}
+	// (No limestone: no sinks before or after, so nothing for the rivers to lay again.)
+	const bool could = karst && (rock_type == RockGenerator::ROCK_LIMESTONE || (use_strata && soft_rock_type == RockGenerator::ROCK_LIMESTONE));
+	if (p_notify && (had || could) && is_inside_tree()) {
+		const TerrainGenerator3D *gen = _get_generator();
+		WorldContracts::karst_changed(gen ? gen->get_result_rect().grow(16.0) : Rect2(-1e6, -1e6, 2e6, 2e6));
+	}
+}
+
+void RockField3D::contract_swallets(const Rect2 &p_rect, LocalVector<WorldSwallet> &r_out) const {
+	_prepare_karst();
+	MutexLock lock(karst_lock);
+	for (const WorldSwallet &w : karst_sinks) {
+		if (p_rect.has_point(Vector2(w.position.x, w.position.z))) {
+			r_out.push_back(w);
+		}
+	}
+}
+
+void RockField3D::contract_resurgences(const Rect2 &p_rect, LocalVector<WorldResurgence> &r_out) const {
+	_prepare_karst();
+	MutexLock lock(karst_lock);
+	for (const WorldResurgence &w : karst_springs) {
+		if (p_rect.has_point(Vector2(w.position.x, w.position.z))) {
+			r_out.push_back(w);
+		}
+	}
+}
+
+struct Vector2iLess {
+	_FORCE_INLINE_ bool operator()(const Vector2i &p_a, const Vector2i &p_b) const {
+		return p_a.y != p_b.y ? p_a.y < p_b.y : p_a.x < p_b.x;
+	}
+};
+
+Dictionary RockField3D::get_kit_stats() const {
+	Dictionary d;
+	d["squares_built"] = int64_t(kit_stats[0].get());
+	d["squares_loaded"] = int64_t(kit_stats[1].get());
+	d["build_ms"] = double(kit_stats[2].get()) / 1000.0;
+	RWLockRead kl(kit_lock);
+	int64_t boxes = 0;
+	for (const KeyValue<Vector2i, LocalVector<KitBox>> &kv : kit_cache) {
+		boxes += kv.value.size();
+	}
+	d["squares"] = int64_t(kit_cache.size());
+	d["boxes"] = boxes;
+	// Every held box, by square (a check that loaded and built squares are the same boxes).
+	LocalVector<Vector2i> keys;
+	for (const KeyValue<Vector2i, LocalVector<KitBox>> &kv : kit_cache) {
+		if (!kv.value.is_empty()) {
+			keys.push_back(kv.key);
+		}
+	}
+	keys.sort_custom<Vector2iLess>();
+	uint32_t hh = 0x5eed;
+	for (const Vector2i &k : keys) {
+		hh = hash_murmur3_one_32(uint32_t(k.x), hash_murmur3_one_32(uint32_t(k.y), hh));
+		for (const KitBox &b : kit_cache[k]) {
+			const float f[] = { float(b.surface.x), float(b.surface.y), float(b.surface.z), float(b.up.x), float(b.up.y), float(b.up.z), float(b.along.x), float(b.along.y), float(b.along.z), float(b.out.x), float(b.out.y), float(b.out.z), b.half_up, b.half_along, b.front, b.recess, b.lean };
+			for (float v : f) {
+				hh = hash_murmur3_one_float(v, hh);
+			}
+			hh = hash_murmur3_one_64(uint64_t(b.column), hh);
+			hh = hash_murmur3_one_64(uint64_t(b.segment), hh);
+			hh = hash_murmur3_one_32(b.cid, hh);
+		}
+	}
+	d["boxes_hash"] = int64_t(hh);
+	return d;
 }
 
 // Drops the kit's boxes (its settings or the generator changed); p_notify tells the landscape to draw the recess
@@ -10274,10 +11233,23 @@ void RockField3D::_kit_reset(bool p_notify) {
 		RWLockWrite kl(kit_lock);
 		had = !kit_cache.is_empty();
 		kit_cache.clear();
+		kit_zones_tried.clear();
 		kit_epoch++;
 	}
-	const TerrainGenerator3D *gen = is_inside_tree() ? _get_generator() : nullptr;
+	TerrainGenerator3D *gen = is_inside_tree() ? _get_generator() : nullptr;
 	kit_generator = gen ? gen->get_instance_id() : ObjectID();
+	if (kit_base_gen != kit_generator) {
+		const Callable cb = callable_mp(this, &RockField3D::_on_kit_generator_changing);
+		if (Object *old = ObjectDB::get_instance(kit_base_gen); old && old->is_connected(SNAME("changing"), cb)) {
+			old->disconnect(SNAME("changing"), cb);
+		}
+		if (gen && !gen->is_connected(SNAME("changing"), cb)) {
+			gen->connect(SNAME("changing"), cb);
+		}
+		kit_base_gen = kit_generator;
+	}
+	_kit_base_stale();
+	_karst_reset(p_notify); // a new ground: its sinks and springs laid again (the generator relays its rivers)
 	if (p_notify && (had || gen) && is_inside_tree()) {
 		if (WorldGround *wg = WorldContracts::ground()) {
 			const Rect2 w = gen ? gen->get_result_rect() : Rect2(-1e6, -1e6, 2e6, 2e6);
@@ -10389,8 +11361,7 @@ void RockField3D::contract_recess_state(void (*p_add)(void *p_user, const void *
 	p_add(p_user, flags, sizeof(flags));
 	const float slope = float(cliff_block_max_slope);
 	p_add(p_user, &slope, sizeof(slope));
-	const uint32_t version = 1; // the kit's rules: bump with any change to _kit_square
-	p_add(p_user, &version, sizeof(version));
+	p_add(p_user, &RF_KIT_VERSION, sizeof(RF_KIT_VERSION));
 }
 
 Vector3 RockField3D::contract_cover_at(const Vector3 &p_position) const {
@@ -10471,6 +11442,16 @@ void RockField3D::set_ledge_slabs(bool p_enabled) {
 		return;
 	}
 	ledge_slabs = p_enabled;
+	if (is_inside_tree()) {
+		rebuild();
+	}
+}
+
+void RockField3D::set_lod_clusters(bool p_enabled) {
+	if (lod_clusters == p_enabled) {
+		return;
+	}
+	lod_clusters = p_enabled;
 	if (is_inside_tree()) {
 		rebuild();
 	}
@@ -10623,6 +11604,7 @@ Dictionary RockField3D::get_ground_detail_tile_stats() const {
 	d["skip_bent"] = int64_t(tile_skips[2].get());
 	d["skip_unmatched"] = int64_t(tile_skips[3].get());
 	d["frost_sorted"] = int64_t(frost_stones.get());
+	d["frost_rubble"] = int64_t(rubble_stones.get());
 	d["runoff_lag"] = int64_t(runoff_stones[0].get());
 	d["runoff_fan"] = int64_t(runoff_stones[1].get());
 	d["pedestals"] = int64_t(pedestal_stones[0].get());
@@ -10758,6 +11740,7 @@ void RockField3D::_notification(int p_what) {
 			WorldContracts::register_cover(this);
 			WorldContracts::register_recess(this);
 			WorldContracts::register_frost_sorted(this);
+			WorldContracts::register_caves(this);
 			_kit_reset(true); // a landscape built before the field draws its recess now
 			// Before any node is ready, so the weather's first shelter bake finds the boulders.
 			if (wind_obstacles) {
@@ -10792,6 +11775,11 @@ void RockField3D::_notification(int p_what) {
 			}
 			_update_frost_map();
 			_update_snow_cells(get_process_delta_time());
+			varnish_clock -= get_process_delta_time();
+			if (varnish_clock <= 0.0) {
+				varnish_clock = 2.0; // the climate changes slowly: checked every 2 s
+				_update_varnish(false);
+			}
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
 			if (rockfall_dust) {
@@ -10819,6 +11807,7 @@ void RockField3D::_notification(int p_what) {
 			WorldContracts::unregister_cover(this);
 			WorldContracts::unregister_recess(this);
 			WorldContracts::unregister_frost_sorted(this);
+			WorldContracts::unregister_caves(this);
 			{
 				bool had = false;
 				{
@@ -10845,11 +11834,14 @@ void RockField3D::_notification(int p_what) {
 void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_coarse_cover_at", "position"), &RockField3D::get_coarse_cover_at);
 	ClassDB::bind_method(D_METHOD("set_far_thinning", "enabled"), &RockField3D::set_far_thinning);
+	ClassDB::bind_method(D_METHOD("set_lod_clusters", "enabled"), &RockField3D::set_lod_clusters);
+	ClassDB::bind_method(D_METHOD("is_lod_clusters"), &RockField3D::is_lod_clusters);
 	ClassDB::bind_method(D_METHOD("set_ledge_slabs", "enabled"), &RockField3D::set_ledge_slabs);
 	ClassDB::bind_method(D_METHOD("is_ledge_slabs"), &RockField3D::is_ledge_slabs);
 	ClassDB::bind_method(D_METHOD("set_rt_instanced_cells", "enabled"), &RockField3D::set_rt_instanced_cells);
 	ClassDB::bind_method(D_METHOD("is_rt_instanced_cells"), &RockField3D::is_rt_instanced_cells);
 	ClassDB::bind_method(D_METHOD("get_rt_stats"), &RockField3D::get_rt_stats);
+	ClassDB::bind_method(D_METHOD("get_kit_stats"), &RockField3D::get_kit_stats);
 	ClassDB::bind_method(D_METHOD("set_far_widen", "enabled"), &RockField3D::set_far_widen);
 	ClassDB::bind_method(D_METHOD("is_far_widen"), &RockField3D::is_far_widen);
 	ClassDB::bind_method(D_METHOD("get_far_cover_texture"), &RockField3D::get_far_cover_texture);
@@ -11008,7 +12000,19 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_rain_pedestals"), &RockField3D::is_rain_pedestals);
 	ClassDB::bind_method(D_METHOD("get_pedestal_at", "position"), &RockField3D::get_pedestal_at);
 	ClassDB::bind_method(D_METHOD("get_pedestal_spots", "rect", "step", "max_count"), &RockField3D::get_pedestal_spots, DEFVAL(2.0), DEFVAL(64));
+	ClassDB::bind_method(D_METHOD("set_desert_varnish", "enabled"), &RockField3D::set_desert_varnish);
+	ClassDB::bind_method(D_METHOD("is_desert_varnish"), &RockField3D::is_desert_varnish);
+	ClassDB::bind_method(D_METHOD("get_varnish_amount"), &RockField3D::get_varnish_amount);
+	ClassDB::bind_method(D_METHOD("set_karst", "enabled"), &RockField3D::set_karst);
+	ClassDB::bind_method(D_METHOD("is_karst"), &RockField3D::is_karst);
+	ClassDB::bind_method(D_METHOD("set_block_fields", "enabled"), &RockField3D::set_block_fields);
+	ClassDB::bind_method(D_METHOD("is_block_fields"), &RockField3D::is_block_fields);
+	ClassDB::bind_method(D_METHOD("get_block_field_at", "position"), &RockField3D::get_block_field_at);
+	ClassDB::bind_method(D_METHOD("get_block_factors", "position"), &RockField3D::get_block_factors);
 	ClassDB::bind_method(D_METHOD("set_frost_sorting", "enabled"), &RockField3D::set_frost_sorting);
+	ClassDB::bind_method(D_METHOD("set_frost_rubble", "enabled"), &RockField3D::set_frost_rubble);
+	ClassDB::bind_method(D_METHOD("is_frost_rubble"), &RockField3D::is_frost_rubble);
+	ClassDB::bind_method(D_METHOD("get_frost_rubble_at", "position"), &RockField3D::get_frost_rubble_at);
 	ClassDB::bind_method(D_METHOD("is_frost_sorting"), &RockField3D::is_frost_sorting);
 	ClassDB::bind_method(D_METHOD("get_frost_at", "position"), &RockField3D::get_frost_at);
 	ClassDB::bind_method(D_METHOD("get_frost_factors", "position"), &RockField3D::get_frost_factors);
@@ -11077,6 +12081,7 @@ void RockField3D::_bind_methods() {
 	}
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_thinning"), "set_far_thinning", "is_far_thinning");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lod_clusters"), "set_lod_clusters", "is_lod_clusters");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_widen"), "set_far_widen", "is_far_widen");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rt_instanced_cells"), "set_rt_instanced_cells", "is_rt_instanced_cells");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ledge_slabs"), "set_ledge_slabs", "is_ledge_slabs");
@@ -11093,7 +12098,11 @@ void RockField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_detail_cover"), "set_ground_detail_cover", "is_ground_detail_cover");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_detail_rivers"), "set_ground_detail_rivers", "is_ground_detail_rivers");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_wear"), "set_ground_wear", "is_ground_wear");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "block_fields"), "set_block_fields", "is_block_fields");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "karst"), "set_karst", "is_karst");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "desert_varnish"), "set_desert_varnish", "is_desert_varnish");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "frost_sorting"), "set_frost_sorting", "is_frost_sorting");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "frost_rubble"), "set_frost_rubble", "is_frost_rubble");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "runoff_gravel"), "set_runoff_gravel", "is_runoff_gravel");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rain_pedestals"), "set_rain_pedestals", "is_rain_pedestals");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "snow_burial"), "set_snow_burial", "is_snow_burial");

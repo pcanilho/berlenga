@@ -912,3 +912,19 @@ snow) stay in the froxels. This is a real medium, as Unreal's path tracer does w
   keeps every edge (traced, froxel PT and raster side by side). Cost: about 1.7 times the froxel PT frame in
   the cloud (one more shadow ray per segment). GPU cost on the PC list.
 - `WeatherMap3D.traced_haze` (on); weather bench `--froxel-haze` for the froxel layer under PT.
+## Raster haze against the traced haze (29 Nov)
+
+The snow trench bench showed the raster sky 6% darker than path traced. Not exposure: the plain sky scenes match to a
+tenth of a level, and with the traced haze off the PT sky drops to the raster's. Two raster faults in the haze:
+
+- **The froxel haze thinned with distance.** FogMaterial's edge fade is `pow(clamp(-2 SDF / smallest side), fade)`, a
+  ramp across the whole half-box. The map-wide layer's box follows the camera, so its air thinned toward the froxels'
+  1.5 km reach. A sun-only probe (black sky, linear tonemap) gave raster 25.7, PT 30.1, and the single-scatter integral
+  of the contract's medium 29.8 (sRGB). Map-wide boxes now reach four times the froxels' reach with a 1% fade: 28.6 to 29.9.
+- **Its ambient light was the zenith alone.** For an isotropic share the in-scatter is the mean radiance over the whole
+  sphere (Hillaire 2015, Frostbite; Unreal's sky light feeds volumetric fog its lower hemisphere too). Over snow the
+  lower half is sunlit ground, far brighter than the sky. `Environment.volumetric_fog_ground_ambient` averages the
+  radiance map's nadir in (the weather sky draws the near ground there with WorldGround's albedo, as the PT sees it).
+
+Result, sky PT/raster 1.068 to 1.005, horizon 1.095 to 1.026. The surfaces' remaining 4 to 10% (shade on the trench
+floor) is snow lit by snow: the PT with one bounce matches raster there, and raster has no GI for it.

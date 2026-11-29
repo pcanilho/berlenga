@@ -22,6 +22,18 @@
 				Removes all ice.
 			</description>
 		</method>
+		<method name="get_debris_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many broken-off parts have fallen as Blast destructibles.
+			</description>
+		</method>
+		<method name="get_debris_print_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many pits falling pieces have pressed into the snow ([SnowSurface3D]) where they landed.
+			</description>
+		</method>
 		<method name="get_ice_mass" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -39,6 +51,13 @@
 			<return type="int" />
 			<description>
 				How many places along the edge can grow an icicle.
+			</description>
+		</method>
+		<method name="get_icicle_end_radius" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Radius in metres at the icicle's lower end: 0 at a grown tip, the ice's thickness where it broke off (until a new tip grows below it).
 			</description>
 		</method>
 		<method name="get_icicle_length" qualifiers="const">
@@ -62,6 +81,20 @@
 				The radius at the root of icicle [param index], in metres.
 			</description>
 		</method>
+		<method name="get_icicle_root_radius" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				What still holds the icicle at its root, m: its root radius less what a thaw has melted there first.
+			</description>
+		</method>
+		<method name="get_icicle_sheet" qualifiers="const">
+			<return type="Vector2i" />
+			<param index="0" name="index" type="int" />
+			<description>
+				First and last index of the run of icicles fused into one curtain with this one (both [param index] when it stands alone). A sheet breaks and falls as one piece.
+			</description>
+		</method>
 		<method name="get_last_dripped" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -80,6 +113,18 @@
 				The longest icicle, in metres.
 			</description>
 		</method>
+		<method name="get_snapped_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many icicles a blow has snapped (or a slab swept off).
+			</description>
+		</method>
+		<method name="get_thaw_fall_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many icicles have fallen whole in a thaw, their loosened roots no longer holding their weight.
+			</description>
+		</method>
 		<method name="grow">
 			<return type="void" />
 			<param index="0" name="hours" type="float" />
@@ -89,6 +134,39 @@
 			<param index="4" name="humidity" type="float" default="0.8" />
 			<description>
 				Grows (or, above 0 °C, melts) the icicles over [param hours] with the air at [param celsius] and [param humidity], a wind of [param wind] m/s and [param supply] kg of water an hour reaching each metre of edge.
+			</description>
+		</method>
+		<method name="impact_pit_depth" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="diameter" type="float" />
+			<param index="1" name="speed" type="float" />
+			<param index="2" name="snow_density" type="float" />
+			<description>
+				Depth in metres of the pit a ball of ice [param diameter] across digs landing at [param speed] (m/s) in snow of [param snow_density] (kg/m3), after Uehara et al. (2003).
+			</description>
+		</method>
+		<method name="root_bending_stress" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="force" type="float" />
+			<param index="1" name="lever" type="float" />
+			<param index="2" name="radius" type="float" />
+			<description>
+				The bending stress in Pa at the root of an icicle of root radius [param radius] m struck with [param force] N [param lever] m below it: 4 F lever / (pi r³). Ice snaps past about 1.7 MPa (Timco and O'Brien 1994).
+			</description>
+		</method>
+		<method name="strike">
+			<return type="int" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="impulse" type="Vector3" />
+			<description>
+				A blow at [param position] (global) carrying [param impulse] N s: the icicle there snaps where the bending stress first passes ice's flexural strength (low blows take the thin lower part, high ones the whole icicle at its root), and what breaks off falls as Blast pieces. Returns the icicle's index, or -1 when nothing broke.
+			</description>
+		</method>
+		<method name="sweep">
+			<return type="int" />
+			<param index="0" name="velocity" type="Vector3" />
+			<description>
+				Every icicle breaks off at its root, thrown at [param velocity] (global): a roof slab sliding over the eave. Returns how many broke.
 			</description>
 		</method>
 		<method name="tip_growth_rate" qualifiers="static">
@@ -119,6 +197,9 @@
 		<member name="attach_reach" type="float" setter="set_attach_reach" getter="get_attach_reach" default="0.5">
 			How far (m) above a root to look for the surface it hangs from. 0 turns attaching off.
 		</member>
+		<member name="breakable" type="bool" setter="set_breakable" getter="get_breakable" default="true">
+			If [code]true[/code], bodies in the [code]world_contact[/code] group that run into an icicle strike it (see [method strike]), and in a thaw an icicle whose root has melted back falls whole once the wet root no longer holds its weight. What breaks off falls as a PhysXDestructible3D of short pieces that shatters where it lands.
+		</member>
 		<member name="catchment_length" type="float" setter="set_catchment_length" getter="get_catchment_length" default="3.0">
 			How far up the roof or slope above the edge the melt water comes from, in metres.
 		</member>
@@ -128,11 +209,11 @@
 		<member name="edge" type="PackedVector3Array" setter="set_edge" getter="get_edge" default="PackedVector3Array()">
 			The edge the icicles hang from, as a line of points in local space.
 		</member>
-		<member name="heat_loss" type="float" setter="set_heat_loss" getter="get_heat_loss" default="0.0">
-			Heat leaking through the roof under the snow, in W/m², melting it from below while there is snow (the source of icicles and ice dams on heated buildings). 0 for an unheated roof or a rock ledge.
-		</member>
 		<member name="hazy_core" type="bool" setter="set_hazy_core" getter="get_hazy_core" default="true">
 			If [code]true[/code], each icicle has a hazy core inside its clear ice: the cloudiness of pockets of impure water caught as it thickens. Its tip stays clear. Off for icicles of pure water, clear throughout.
+		</member>
+		<member name="heat_loss" type="float" setter="set_heat_loss" getter="get_heat_loss" default="0.0">
+			Heat leaking through the roof under the snow, in W/m², melting it from below while there is snow (the source of icicles and ice dams on heated buildings). 0 for an unheated roof or a rock ledge.
 		</member>
 		<member name="material" type="Material" setter="set_material" getter="get_material">
 			The material; empty uses clear ice.
@@ -145,6 +226,9 @@
 		</member>
 		<member name="spacing" type="float" setter="set_spacing" getter="get_spacing" default="0.15">
 			How far apart icicles can hang, in metres.
+		</member>
+		<member name="supply_rate" type="float" setter="set_supply_rate" getter="get_supply_rate" default="-1.0">
+			The water reaching each metre of edge, kg/h, set by the edge's owner (a roof's eave: [SnowBodies3D]). Negative: the snow cover's runoff over [member catchment_length] and [member heat_loss].
 		</member>
 	</members>
 </class>

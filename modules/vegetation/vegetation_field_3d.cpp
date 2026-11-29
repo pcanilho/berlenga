@@ -850,6 +850,22 @@ float VegetationField3D::PlaceSetup::sea_depth_at(const Vector2 &p_xz) const {
 // (PlantGenerator.get_burn_recovery, from the species' plant_preset meta or its first mesh's preset meta, as hand-built
 // species carry it); else, for any other mesh of the plant shader without a canopy, the herbs' 1.5 years. Fire reaches
 // every plant: a species is blind to it only when its preset says so (water plants, the burn presets themselves).
+// Grazed pasture (docs/ideas/vegetation.md, "Grazing roughs and dung"): stock bite the herbs and flowering grasses down
+// to the sward, so a grazed pasture hardly flowers (Rook et al. 2004), but leave the plants they refuse: docks,
+// nettles and thistles, and what the grazing set itself places (the roughs, dung and the weeds of enriched spots).
+bool VegetationField3D::_graze_croppable(const PlantSpecies *p_sp) {
+	if (!p_sp || p_sp->get_canopy_radius() > 0.0f || p_sp->has_meta(SNAME("grazing"))) {
+		return false;
+	}
+	const int preset = int(p_sp->get_meta(SNAME("plant_preset"), -1));
+	if (preset == PlantGenerator::PRESET_DOCK || preset == PlantGenerator::PRESET_NETTLE || preset == PlantGenerator::PRESET_THISTLE) {
+		return false;
+	}
+	const TypedArray<Mesh> ms = p_sp->get_meshes();
+	const Ref<Mesh> m0 = ms.is_empty() ? Ref<Mesh>() : Ref<Mesh>(ms[0]);
+	return preset >= 0 ? !PlantGenerator::is_ground_feature(preset) : (m0.is_valid() && PlantGenerator::is_plant_mesh(m0));
+}
+
 float VegetationField3D::_burn_recovery_of(const PlantSpecies *p_sp) {
 	if (!p_sp) {
 		return 0.0f;
@@ -1126,7 +1142,7 @@ void VegetationField3D::_read_browse(PlaceSetup &r_setup) const {
 		const TypedArray<PlantSpecies> list = biome->get_species();
 		for (int i = 0; i < list.size() && !wanted; i++) {
 			const Ref<PlantSpecies> sp = list[i];
-			wanted = (_deferred_kinds(sp) & 4) != 0;
+			wanted = (_deferred_kinds(sp) & 4) != 0 || _graze_croppable(sp.ptr()); // browsed trees, or herbs the stock crop
 			const TypedArray<Mesh> ms = sp.is_valid() ? sp->get_meshes() : TypedArray<Mesh>();
 			for (int m = 0; m < ms.size() && !wanted; m++) {
 				const Ref<Mesh> mesh = ms[m];
@@ -1673,6 +1689,28 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 	if (ps.sp.is_null()) {
 		return;
 	}
+	{
+		// Flower drifts (flower_drifts): a showy meadow flower with no drift of its own takes its preset's; the species
+		// remembers it was given one (meta drift_auto), so switching flower_drifts off takes it back.
+		PlantSpecies *sp = const_cast<PlantSpecies *>(ps.sp.ptr());
+		const bool autod = sp->has_meta(SNAME("drift_auto"));
+		if (flower_drifts && sp->get_drift_scale() <= 0.0f && sp->get_coupe_rotation() <= 0 && sp->get_patch_ring() <= 0.0f && !sp->is_patch_invert()) {
+			int preset = int(sp->get_meta(SNAME("plant_preset"), -1));
+			const TypedArray<Mesh> pm = sp->get_meshes();
+			if (preset < 0 && !pm.is_empty()) {
+				const Ref<Mesh> m0 = pm[0];
+				preset = m0.is_valid() ? int(m0->get_meta(SNAME("preset"), -1)) : -1;
+			}
+			const float d = preset >= 0 ? PlantGenerator::get_flower_drift(preset) : 0.0f;
+			if (d > 0.0f) {
+				sp->set_drift_scale(d);
+				sp->set_meta(SNAME("drift_auto"), true);
+			}
+		} else if (!flower_drifts && autod) {
+			sp->set_drift_scale(0.0f);
+			sp->remove_meta(SNAME("drift_auto"));
+		}
+	}
 	ps.range = _species_range(ps.sp, pixel);
 	if (streaming && far_shell && !ps.sp->get_meshes().is_empty()) {
 		ps.far_albedo = _mesh_albedo(ps.sp->get_meshes()[0]);
@@ -1688,7 +1726,7 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 	for (int i = 0; i < near.size(); i++) {
 		ps.near_meshes.push_back(near[i]);
 	}
-	ps.pattern = _get_pattern(ps.sp->get_spacing(), s); // A copy: the cache may grow.
+	ps.pattern = _get_pattern(ps.sp->get_spacing() / Math::sqrt(ps.sp->get_drift_gain()), s); // A copy: the cache may grow. Drifts: closer, where they grow.
 	ps.footprint = ps.sp->get_footprint();
 	r_setup.max_footprint = MAX(r_setup.max_footprint, ps.footprint);
 	const float canopy_r = ps.sp->get_canopy_radius();
@@ -1765,6 +1803,7 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 		// Bare-ground species (crusts, desert annuals, those tagged bare_ground) live between the clumps; the rest are
 		// the clumps.
 		ps.bare_cover = herb && !mound && p_sp->get_canopy_radius() <= 0.0f && preset != PlantGenerator::PRESET_SOIL_CRUST && preset != PlantGenerator::PRESET_DESERT_ANNUALS && !bool(p_sp->get_meta(SNAME("bare_ground"), false));
+		ps.graze_crop = ps.hay_cut && _graze_croppable(p_sp.ptr());
 		ps.base_variants = int(ps.meshes.size());
 		if (ps.hay_cut) {
 			// Always, so a meadow mown later needs no new setup. The same plants cut at the stubble (7.5 to 10 cm; GrassField3D.hay_meadows): their stalks stand in the
@@ -2434,6 +2473,7 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 	if (const LocalVector<WorldFrostSortedProvider *> *fl = WorldContracts::frost_sorted_providers_list(); fl && !fl->is_empty()) {
 		frost_ground = WorldContracts::ground();
 	}
+	const WorldFrostSortedBatch frost_batch; // (the producer keeps the climate and fall lines over this placement)
 	const int species_count = p_setup.species.size();
 	const float ts = p_setup.tile_size;
 	const Rect2 &rect = p_setup.rect;
@@ -2680,7 +2720,7 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 					// Patches (clonal stands), except that a rock's foot is a patch of its own
 					// for species that gather there: the patch weight is lifted towards 1 there.
 					float rock_boost = 1.0f;
-					if (suit > 0.0f && sp->get_patch_scale() > 0.0f) {
+					if (suit > 0.0f && sp->has_patches()) {
 						float pw = sp->get_patch_weight(p3);
 						if (pw < 1.0f && sp->get_rock_foot() > 0.0f && !rocks.is_empty()) {
 							const float reach = 4.0f * PlantSpecies::ROCK_FOOT_REACH;
@@ -2859,6 +2899,20 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 								continue;
 							}
 							hay_stalk = true;
+						}
+					}
+					if (ps.graze_crop && !hay_stalk && suit > 0.0f && !p_setup.browse.is_empty()) {
+						// Grazed (WorldStand browse, as GrassField3D's lawn: smoothstep(0.3, 0.8) of the pressure): most
+						// herbs and flowering grasses bitten to the stubble, a few missed.
+						const float g = Math::smoothstep(0.3f, 0.8f, p_setup.browse_at(xz));
+						if (g > 0.0f) {
+							const float roll = float(hash_murmur3_one_float(xz.x, hash_murmur3_one_float(xz.y, uint32_t(p_setup.seed) ^ 0x6772617au)) & 0xFFFFFF) / float(0x1000000);
+							if (roll < 0.95f * g) {
+								if (int(ps.meshes.size()) < 2 * ps.base_variants) {
+									continue;
+								}
+								hay_stalk = true;
+							}
 						}
 					}
 					if (sp->get_mask_channel() >= 0 && suit > 0.0f) {
@@ -6675,6 +6729,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 	const Rect2 &rect = stream_setup.rect;
 	const int species_count = stream_setup.species.size();
 	bool busy = false;
+	uint32_t why = 0;
 
 	// Placed tiles back from the workers.
 	for (uint32_t i = 0; i < stream_jobs.size();) {
@@ -6935,6 +6990,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		}
 		if (OS::get_singleton()->get_ticks_usec() - t0 > budget) {
 			busy = true;
+			why |= 1;
 			break;
 		}
 	}
@@ -6970,6 +7026,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		}
 		missing.sort();
 		busy = busy || !missing.is_empty();
+		why |= missing.is_empty() ? 0 : 2;
 		for (uint32_t i = 0; i < missing.size() && int(stream_jobs.size()) < max_jobs; i++) {
 			StreamJob *job = memnew(StreamJob);
 			job->field = this;
@@ -6981,7 +7038,17 @@ void VegetationField3D::_stream_update(double p_delta) {
 		}
 	}
 	busy = busy || !stream_jobs.is_empty();
-	busy = _update_far_shell(centre, t0, budget) || busy;
+	why |= stream_jobs.is_empty() ? 0 : 4;
+	if (_update_far_shell(centre, t0, budget)) {
+		busy = true;
+		why |= 8;
+	}
+	if (_stream_change_waiting()) {
+		// A burn, the holes or the stand changed and the tiles under it are not yet placed again (or the change is
+		// not yet looked at): not settled, so a still taken now would miss it (a pasture disc's dung and roughs).
+		busy = true;
+		why |= 64;
+	}
 
 	// The maps (canopy, stand, floor, far colour), a couple of times a second at most.
 	stream_maps_wait -= p_delta;
@@ -6996,6 +7063,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 	stream_frame_max_msec = MAX(stream_frame_max_msec, (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0);
 	const bool was_idle = stream_idle;
 	stream_idle = !busy && !stream_maps_dirty && !stream_maps_job;
+	stream_busy_why = why | (stream_maps_dirty ? 16 : 0) | (stream_maps_job ? 32 : 0);
 	if (stream_idle && !was_idle) {
 		emit_signal(SNAME("populated"));
 	}
@@ -7058,6 +7126,7 @@ Dictionary VegetationField3D::get_stream_stats() {
 	d["jobs"] = stream_jobs.size();
 	d["frame_max_msec"] = stream_frame_max_msec;
 	d["publish_msec"] = stream_publish_msec;
+	d["busy"] = stream_busy_why;
 	stream_frame_max_msec = 0.0;
 	return d;
 }
@@ -7257,6 +7326,16 @@ void VegetationField3D::_follow_holes(TerrainDataMap3D *p_map) {
 
 // Streamed tiles still to be placed or swapped in (a burn, the holes, the stand or a flood changed under them, or the
 // camera moved on), plus one for each change waiting to mark its tiles; 0 once the field shows its current state.
+// A change waiting to mark its tiles: a burn, the holes or the stand changed over the streamed area, or the stand moved
+// on and _follow_stand has not yet looked (it looks twice a second).
+bool VegetationField3D::_stream_change_waiting() const {
+	if (burn_dirty.has_area() || holes_dirty.has_area() || stand_dirty.has_area()) {
+		return true;
+	}
+	const WorldStand *stand = stand_follow ? WorldContracts::stand() : nullptr;
+	return stand && stream_setup_valid && stand->get_stand_generation() != stand_seen;
+}
+
 int VegetationField3D::get_stream_pending() const {
 	if (!streaming) {
 		return 0;
@@ -7268,6 +7347,7 @@ int VegetationField3D::get_stream_pending() const {
 	n += burn_dirty.has_area() ? 1 : 0;
 	n += holes_dirty.has_area() ? 1 : 0;
 	n += stand_dirty.has_area() ? 1 : 0;
+	n += (!stand_dirty.has_area() && _stream_change_waiting() && !burn_dirty.has_area() && !holes_dirty.has_area()) ? 1 : 0; // the stand moved on, not yet looked at
 	n += removal_dirty.has_area() ? 1 : 0;
 	const WorldFire *fire = WorldContracts::fire();
 	n += (burn_follow && fire && fire->get_burn_generation() != burn_seen) ? 1 : 0;
@@ -7703,6 +7783,8 @@ void VegetationField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_rock_field"), &VegetationField3D::get_rock_field);
 	ClassDB::bind_method(D_METHOD("set_rock_obstacle_min", "size"), &VegetationField3D::set_rock_obstacle_min);
 	ClassDB::bind_method(D_METHOD("set_climate_bare", "enabled"), &VegetationField3D::set_climate_bare);
+	ClassDB::bind_method(D_METHOD("set_flower_drifts", "enabled"), &VegetationField3D::set_flower_drifts);
+	ClassDB::bind_method(D_METHOD("is_flower_drifts"), &VegetationField3D::is_flower_drifts);
 	ClassDB::bind_method(D_METHOD("is_climate_bare"), &VegetationField3D::is_climate_bare);
 	ClassDB::bind_method(D_METHOD("get_rock_obstacle_min"), &VegetationField3D::get_rock_obstacle_min);
 	ClassDB::bind_method(D_METHOD("set_rock_footprint_max", "radius"), &VegetationField3D::set_rock_footprint_max);
@@ -7848,6 +7930,7 @@ void VegetationField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "rock_field", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "RockField3D"), "set_rock_field", "get_rock_field");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "rock_obstacle_min", PROPERTY_HINT_RANGE, "0,4,0.05,suffix:m"), "set_rock_obstacle_min", "get_rock_obstacle_min");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "climate_bare"), "set_climate_bare", "is_climate_bare");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "flower_drifts"), "set_flower_drifts", "is_flower_drifts");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "rock_footprint_max", PROPERTY_HINT_RANGE, "0,128,0.5,suffix:m"), "set_rock_footprint_max", "get_rock_footprint_max");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "paths", PROPERTY_HINT_ARRAY_TYPE, "Dictionary"), "set_paths", "get_paths");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_VECTOR4_ARRAY, "stone_tops"), "set_stone_tops", "get_stone_tops");

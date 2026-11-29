@@ -551,6 +551,18 @@ float RendererEnvironmentStorage::environment_get_volumetric_fog_ambient_inject(
 	return env->volumetric_fog_ambient_inject;
 }
 
+void RendererEnvironmentStorage::environment_set_volumetric_fog_ground_ambient(RID p_env, bool p_enable) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->volumetric_fog_ground_ambient = p_enable;
+}
+
+bool RendererEnvironmentStorage::environment_get_volumetric_fog_ground_ambient(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, false);
+	return env->volumetric_fog_ground_ambient;
+}
+
 // GLOW
 
 void RendererEnvironmentStorage::environment_set_glow(RID p_env, bool p_enable, Vector<float> p_levels, float p_intensity, float p_strength, float p_mix, float p_bloom_threshold, RSE::EnvironmentGlowBlendMode p_blend_mode, float p_hdr_bleed_threshold, float p_hdr_bleed_scale, float p_hdr_luminance_cap, float p_glow_map_strength, RID p_glow_map) {

@@ -356,6 +356,10 @@ uniform float tm_far_fade = 150.0;
 	}
 	// Landscape3D's cliff relief share round the camera (its face weight): no soil on a shelf between walls.
 	c += "global uniform sampler2D terrain_cliff_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_cliff_rect; // origin (x, z), size (m); size 0 = none\n";
+	c += "global uniform sampler2D terrain_cliff_foot_map : hint_default_black, filter_linear; // the foot's height under each wall texel (Landscape3D), over terrain_cliff_rect\n";
+	c += "uniform float tm_varnish = 1.0; // desert varnish on dry-climate faces (wc_varnish), 0 off\n";
+	// The shared cliff varnish (WorldContracts::cliff_varnish_shader_code: the kit's wall pieces read the same).
+	c += WorldContracts::cliff_varnish_shader_code();
 	if (sky_occlusion_enabled) {
 		// The ground's sky occlusion (TerrainGenerator3D.sky_occlusion; rect width 0 = none).
 		c += R"(
@@ -2422,6 +2426,22 @@ void fragment() {
 			float seep = tm_cl_seep(fw_p, wn, tm_fp0) * (1.0 - smoothstep(0.55, 0.8, tm_macro_n.y)) * fw_rock * tm_face_weathering;
 			seep = mix(0.5 * seep, seep, fw_k);
 			albedo = mix(albedo, albedo * vec3(0.62, 0.61, 0.59), seep * (0.45 + 0.3 * shade));
+			// Desert varnish (docs/ideas/terrain-material.md, "Desert varnish on cliffs"; Dorn and Oberlander 1981, Dorn
+			// 2009, Liu and Broecker 2000): a manganese and iron oxide film laid by dust and microbes over millennia on
+			// faces that dry out between rare wettings (WorldContracts::varnish_for_precipitation, the stones' rule).
+			// Manganese-black curtains hang down a face from where runoff pours over a ledge or the rim (Canyonlands'
+			// "tapestry" walls: stripes a fraction of a metre to metres wide, tens of metres long), over a thin patchy
+			// film on the whole face; iron orange-brown low on the face, in the band the talus and soil keep moist (the
+			// foot's height from terrain_cliff_foot_map). Shaded faces stay damper and grow lichen instead.
+			// A tint over the rock's own colour, not paint: the film is micrometres thick, so the stone's texture and
+			// cracks still show through it.
+			// The shared rule (WorldContracts::cliff_varnish_shader_code), which the cliff kit's wall pieces read too.
+			float vv = clamp(tm_varnish * wc_varnish(wp) * fw_face, 0.0, 1.0);
+			if (vv > 0.0) {
+				vec4 vf = wc_cliff_varnish(fw_p, wn, tm_fp0, fw_k, shade, 1.0 - smoothstep(0.45, 0.7, tm_macro_n.y), vv, wc_cliff_above_foot(wp));
+				albedo *= vf.rgb;
+				rough = mix(rough, rough * 0.85, vf.a);
+			}
 			// Crustose lichen in colonies of rosettes: pale grey-white crusts (Lecanora, Aspicilia) on most faces, the
 			// yellow-green map lichen (Rhizocarpon) on the sunnier ones, each thallus edged by its black prothallus
 			// line. Colonies 3 m across hold rosettes 0.3 to 0.8 m; cover grows with shade.
@@ -2435,7 +2455,7 @@ void fragment() {
 			if (fw_pr.w1 > 0.0) {
 				ros += tm_rosettes(fw_pr.uv1 + 7.31, wp[3 - fw_pr.axes1.x - fw_pr.axes1.y], fw_shift, fw_yb, tm_fp0) * fw_pr.w1;
 			}
-			float lc = ros.x * fw_face;
+			float lc = ros.x * fw_face * (1.0 - 0.8 * vv); // lichen needs frequent wetting (and its acids etch varnish)
 			float yellow = ros.y;
 			float fw_l = dot(albedo, vec3(0.3, 0.59, 0.11));
 			// The map lichen a dull yellow-green (Rhizocarpon geographicum, about 5Y 6/6), not a bright yellow fleck.

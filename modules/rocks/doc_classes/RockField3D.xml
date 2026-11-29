@@ -83,6 +83,13 @@
 				The frost sorting at a world position: x is how strongly the ground there sorts (0 to 1, from the climate, wetness, slope, soil and water gates of [member frost_sorting]), y the stone share of the pattern there (1 on a stony border or stripe, 0 in a fine centre). (0, 0) with [member frost_sorting] off or no [WeatherMap3D].
 			</description>
 		</method>
+		<method name="get_frost_rubble_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				How strongly [member frost_rubble] covers the ground at a world position with frost-shattered stones, 0 to 1 (0 with it off, no [WeatherMap3D], warm ground, or where [member frost_sorting] takes the stones).
+			</description>
+		</method>
 		<method name="get_pedestal_at" qualifiers="const">
 			<return type="Vector2" />
 			<param index="0" name="position" type="Vector3" />
@@ -225,6 +232,32 @@
 			<return type="int" />
 			<description>
 				How many stones are rigid bodies now (see [member stones_react]).
+			</description>
+		</method>
+		<method name="get_block_factors" qualifiers="const">
+			<return type="Dictionary" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				For benches: each factor of the block field gate at [param position]: [code]maat[/code] and [code]warm[/code] (mean annual and warmest month air there, C), [code]cold[/code], [code]alpine[/code], [code]excluded[/code] (water, sand, ice or sea), [code]slope[/code], [code]gentle[/code], [code]soil_depth[/code], [code]rock_exposure[/code], [code]thin[/code], [code]sorts[/code] (the frost sorting's claim), [code]coarse[/code] (the rock's), [code]rock_type[/code] and [code]gate[/code] (as [method get_block_field_at]'s x).
+			</description>
+		</method>
+		<method name="get_block_field_at" qualifiers="const">
+			<return type="Vector2" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The block field at a world position: x is its gate (0 to 1, from the cold, the summer warmth, the slope, the soil and exposure gates of [member block_fields]), y the block streams' stripe share there (1 on a stripe). (0, 0) with [member block_fields] off or no [WeatherMap3D].
+			</description>
+		</method>
+		<method name="get_varnish_amount" qualifiers="const">
+			<return type="float" />
+			<description>
+				The rock varnish the stones' materials carry now (0 humid to 1 arid), from the climate when [member desert_varnish] is on.
+			</description>
+		</method>
+		<method name="get_kit_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				The cliff kit's squares (8 m in plan): [code]squares_built[/code] and [code]build_ms[/code] (built from the face), [code]squares_loaded[/code] (read from the world cache: zones of 4 by 4 squares keyed by the generator's result, the drawn relief, [member cliff_block_max_slope] and [member cliff_recess]), [code]squares[/code] and [code]boxes[/code] held now. See [member cliff_kit].
 			</description>
 		</method>
 		<method name="get_rt_stats" qualifiers="const">
@@ -460,6 +493,9 @@
 		<member name="erratic_rock_type" type="int" setter="set_erratic_rock_type" getter="get_erratic_rock_type" enum="RockGenerator.RockType" default="0">
 			Rock type of glacial erratics, carried from elsewhere.
 		</member>
+		<member name="lod_clusters" type="bool" setter="set_lod_clusters" getter="is_lod_clusters" default="true">
+			A cell's shape groups of more than 48 stones split by stone size (an octave each) and then in space into clusters of at most 48, each drawn as its own MultiMesh with its own bounds and LOD scale, so stones far across a cell and small stones among big ones get the LOD their own distance and size call for. Off: one MultiMesh per shape per cell, drawn at the detail of its nearest and biggest stone. The path tracer traces the full shapes either way.
+		</member>
 		<member name="rt_instanced_cells" type="bool" setter="set_rt_instanced_cells" getter="is_rt_instanced_cells" default="false">
 			The path tracer draws the cells' stones as instances of their shapes (one shared acceleration structure per shape, one entry per stone) instead of a merged structure per group that holds a copy of every stone's triangles. The same image; less memory only where many groups would be merged (where most are already over the cap, the CPU copies of the records cost more than the merged copies saved), and more instances to trace. See [method get_rt_stats].
 		</member>
@@ -507,6 +543,18 @@
 		</member>
 		<member name="rain_pedestals" type="bool" setter="set_rain_pedestals" getter="is_rain_pedestals" default="true">
 			Rain splash pedestals in the ground detail: where plants leave the soil bare (a dry climate from the [WorldContracts] weather's yearly precipitation times the terrain's precipitation pattern, or a burn scar from [WorldFire] in its first years), stones of the soil lie on it, and each stands on a column of the soil it shielded from the raindrops' splash while the ground round it was lowered (up to about a third of the stone's width); some have toppled off theirs. Trails, rooting, frost churn and storm runoff level them. Drawn as soil columns of fresh subsoil under the stones (flared, undercut under the cap, fluted by the splash; a toppled stone's empty column rounds off beside it); counted in the far cover map. Tiles of piles are not cut over them. Off, the same stones lie on the soil without their columns.
+		</member>
+		<member name="block_fields" type="bool" setter="set_block_fields" getter="is_block_fields" default="true">
+			Frost-shattered block fields (felsenmeer) in the scree layer: openwork angular blocks of 0.25 to 2 m covering cold, gentle ground of thin soil or exposed bedrock above the tree line (mean annual air under -1 to -3 C and the warmest month under 8 to 11 C at the ground's height, from the [WeatherMap3D] climate; slopes under 20 to 26 degrees). On 4 to 20 degrees they gather into block streams, downslope stripes with their long axes down the fall line, dipping upslope.
+		</member>
+		<member name="desert_varnish" type="bool" setter="set_desert_varnish" getter="is_desert_varnish" default="true">
+			Rock varnish on old stones in dry climates (from the [WeatherMap3D] climate's precipitation at the field: none over about 400 mm a year, full under about 180 mm): black on exposed tops and in curtains down the runoff paths of steep faces, orange-brown on the undersides and near the soil, a pale band at the ground line, none on fresh breaks or young talus. Not on blocks matched to the terrain's cliff colour.
+		</member>
+		<member name="karst" type="bool" setter="set_karst" getter="is_karst" default="true">
+			Stream sinks and springs ([WorldCaves]): where a stream runs onto limestone (this field's [member rock_type], or its soft strata with [member soft_rock_type] limestone) it sinks at a swallet, and the water comes out at a resurgence lower down the valley, on the valley wall a few metres above the bed. The generator lays its rivers with them (ending at the sink, starting again at the spring).
+		</member>
+		<member name="frost_rubble" type="bool" setter="set_frost_rubble" getter="is_frost_rubble" default="true">
+			Frost-shattered stones in the ground detail on cold soil where it does not sort: where the mean annual air from the active [WeatherMap3D] climate (cooled by its lapse rate with height) is below about 2 to -1 C, on soil (not bare rock, talus, water, sand or sea) up to about 35 degrees, angular blocks lie set a fifth to two fifths into the fines, a periglacial slope's stony surface. On a slope most lie with the long axis along the fall line, dipping a little downslope, as solifluction leaves them; now and then a cobble. They cover more of the ground where the cold summer leaves it bare (fewer under a closed sward) and where the regolith is thin; where [member frost_sorting] gathers the stones into circles and stripes it takes them instead. The far cover maps carry the same share. See [method get_frost_rubble_at].
 		</member>
 		<member name="frost_sorting" type="bool" setter="set_frost_sorting" getter="is_frost_sorting" default="true">
 			Frost-sorted patterned ground in the ground detail: where the mean annual air from the active [WeatherMap3D] climate (cooled by its lapse rate with height) is below about -1 C, the year's precipitation is over about 300 mm, the ground slopes under 10 degrees and has soil over bare rock, away from water, sand and talus, freeze and thaw sort the stones from the fines. Flat ground shows circles 1 to 3 m across, stony borders round bare fine centres; from 2 to 5 degrees the borders draw out into stripes down the fall line. The pattern comes from a phase separation run once per kind (Cahn-Hilliard, after Kessler and Werner 2003), tiled with warp and rotation per block so it does not repeat. The border stones are blocky and coarse, piled over the soil, some heaved up on edge. Tiles of piles are not used where the pattern is. Past the drawn stones the far cover maps ([member ground_detail_cover]) carry the borders' stones by the pattern's mean share. The gate and stone share are also published round the target as the global terrain_frost_map (r gate, g stone share, b dome) over terrain_frost_rect, so [TerrainMaterial3D] shades the fine centres as bare wet silt domed by frost heave (b: the dome's height share) and the borders with a gravel lag. See [method get_frost_at].

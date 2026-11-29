@@ -2378,3 +2378,107 @@ Research notes for Paulo's pick; nothing below is built yet.
 3. Layers you can see: ruts, shovel cuts and avalanche crowns show the stack on their walls, new snow bright and
    fine, wind slab chalky, old snow coarse and grey, crusts as thin glazed lines (the crown face of a slab avalanche,
    SnowRunner's trench walls), from the layer stack per cell through the surface's displacement.
+
+### Slush on benches (26 Nov 2026)
+
+The slush scout's "flat" site was a ledge 1 m wide on a 57 degree bank: flat at the boot, but the cover's 4 m cell read the
+bank's slope by its central difference and drained the slush as if it hung there (8 mm of 120 mm rain kept). The drain
+now takes each cell's own slope by a minmod limiter (Roe 1986): the gentler one-sided difference, none in a hollow, so a
+bench at the foot or top of a bank ponds. The scout also asks for gentle ground over 8 m (`--slush-span`); its new
+site (3.9 degrees) ponds 0.15 m of slush in a 0.19 m pack.
+
+### Eave icicles from roof melt (26 Nov 2026)
+
+At the hut the icicles read as smooth chrome cones. Roof melt grows tap water's icicles, not distilled water's: Chen and
+Morris (2010) saw ripples on 48 of 53 tap-water icicles (2 of 23 distilled), a bulge near the upper end with a narrower
+tip, and fits to the ideal 3/4 power profile far worse (reduced chi-square 50 against 14). Each icicle now swells by 8 to
+35% of its radius 15% of the way down, its radius wanders by 8% over 5 cm (spells of flow), its section is fluted by
+10% (the film favours some sides), its ripples are 0.12 mm (from 0.03) with spacing wandering 30%, and the ice is
+roughness 0.1. Path traced, the ripples break each glint into dashes as photographs show.
+
+### Snow fills relief under the cover's cells (26 Nov 2026)
+
+At the suncups site a gully bank 3.5 m high at 66 degrees lay inside a 4 m cover cell holding 2 m of snow; the surface
+draped that depth over the drawn ground and hung a ribbed snow wall 1 to 2 m high down the bank, while the gully's
+floor (more than 0.5 m under the cell's mean ground) was cut bare as if under a roof. The cover's depth is the depth on
+its cells' mean ground, so where the drawn ground leaves that mean by more than 0.3 m (fully from 1 m) the surface now
+keeps the cover's own surface: hollows fill, knolls and lips stand out, as deep snow smooths terrain roughness
+(Veitinger et al. 2014). Only the catch map's shelter (roofs, overhangs, water) still leaves the ground under it bare.
+Thin relief is draped as before. The shader (snow_fill) and SnowSurface3D._cover_depth_at (surface heights, the
+deformation columns) agree.
+
+### Slush that reads wet (26 Nov 2026)
+
+The slush scout's pack was fully saturated (wet channel 2.0) and drawn grey, but as one even tone with no grain, and
+its pooled prints as dark bowls: it read as dry snow under a cloud. Water-filled pores scatter little (ice 1.31 against
+water 1.33), so saturated snow is darker and bluish (albedo 0.4-0.6; Warren 1982), and the water table reaches the
+surface unevenly, where the snow's micro-relief dips under it. Now: seeps a few decimetres across (a 0.6 m noise where
+the slush fills more than 85% of the depth), glassy and darker blue-grey; between them wet grains, rougher, keeping
+half the scan's grain; and the water standing in a print is level, a flat mirror of the sky over the bowl.
+
+### Icicles that break, and icicles at a warm roof's eave (round 10, 29 Nov 2026)
+
+Technique: brittle fracture of a tapered cantilever, and adhesion loss at a melting interface. A blow on an icicle bends
+it from its root: at a height z above the hit (lever z_hit - z) the stress in its circular section is
+sigma = 4 F (z_hit - z) / (pi r(z)^3), and ice snaps where that first passes its flexural strength, about 1.7 MPa for
+freshwater ice (Timco and O'Brien 1994). With the 3/4 power profile r^3 falls faster than the lever toward the tip, so
+a blow low down snaps the thin lower part and one high up takes the icicle off at its root, as broken icicles show. The
+force is the blow's momentum across the icicle over a 10 ms brittle contact (our pick); a finger's flick (0.6 MPa on a
+1 cm root) leaves it, a walker or a thrown snowball does not.
+
+In a thaw icicles fall whole rather than melting away. The eave above warms and the roof's melt runs over the root
+first, so the root thins twice as fast as the wall (our pick), and ice's hold on a wet surface falls toward nothing at
+0 C (Jellinek 1959; Andrews and Lockington 1983): an icicle falls once its weight over the root's section passes 20 kPa
+(our pick), the long heavy ones first. Freezing again fills the root's notch before the wall thickens.
+
+What breaks off falls as a Blast destructible (PhysXDestructible3D, built with PhysXBlastAuthoring.build_prefractured):
+the drawn ice and hazy core cut into lengths of 4 to 12 cm, bonded end to end over their cross-section (thin joints
+weaker), tumbling 2 to 5 rad/s about a level axis as it lets go (the crack runs in from one side); it shatters near
+where it lands faster than 1.5 m/s and the pieces go after 30 s. Hits come from the world_contact bodies' collision
+spheres and velocities (WorldContracts.contact_spheres); SnowIcicles3D.strike(position, impulse) and sweep(velocity)
+are there for anything else.
+
+A warm roof's eave now grows its own icicles (SnowBodies3D.eave_icicles, on by default): the bed's melt water that does
+not freeze into the ice dam (all of it from about -4 C) drips off the eave (Tobiasson 1988), a SnowIcicles3D along the
+eave grows from it with the air there, and a slab sliding off the roof sweeps them away.
+
+Settings: SnowIcicles3D.breakable (on), supply_rate (its owner's water, kg/(m h); negative reads the cover),
+SnowBodies3D.eave_icicles (on). Bench: snow --test=icicles; --view=icicles --hero --ice-break [--low].
+
+The debris frame sits at the broken part's centre of mass. Under Godot Physics the Blast pieces used to take their mass at the
+asset's origin and came to rest on end; the destructible now puts each piece's at its own centroid (98e8ef08), and the
+pieces lie flat on both engines.
+
+### Icicle curtains that fall as one sheet, and blunt broken ends (round 11, 29 Nov 2026)
+
+Technique: a fused curtain is one beam. Neighbours grown together share their ice (the web between them), so a blow
+on one bends the whole run: the bending stress uses the sum of the members' r^3 at the cut (section modulus adds for
+parallel members joined along their length), and a sheet three wide stands a snowball that would snap any one of them.
+When it does go, the cut runs across the whole curtain at that height and the part below falls as one Blast asset: each
+member's lengths bonded end to end as before, plus the webs, with lateral bonds across them (area = web thickness times
+overlap). In a thaw a curtain's weight is held by all its roots together, so curtains hang on longer than lone icicles
+and then come down whole, as eave curtains do.
+
+Ice breaks flat (brittle fracture across the section), so what stays has a blunt end as wide as the ice was there, not
+a point. Each icicle keeps the length it lost (broken); its profile runs on as if the lost part were there, ends in a
+flat cap, and in the cold new ice grows a fresh tip from the stub (growth eats the lost length first).
+
+Bench: snow --test=icicles (curtain stands a snowball, hard blow drops it as one body; stubs blunt, regrow a tip);
+--view=icicles --hero --ice-break [--stubs].
+
+### Fallen ice marks the snow (round 11, 29 Nov 2026)
+
+Technique: low-speed impact craters in a loose granular bed. Uehara et al. (2003, PRL 90 194301) dropped balls into
+sand and glass beads and found the crater depth d = 0.14 / mu (rho_ball / rho_bed)^(1/2) D^(2/3) H^(1/3), with D the
+ball's diameter, H the total drop and mu the bed's tan of repose; snow is a cohesive granular bed and we take mu = 1
+(45 degrees, our pick). An 8 cm length of 1 cm icicle (a 3.6 cm ball of ice) from 2 m digs about 6 cm into new snow at
+100 kg/m3 and 3 cm into old snow at 400.
+
+Each Blast piece is followed every physics step; when it reaches the snow faster than 1 m/s (it crosses the snow's top
+in a step, or loses most of its fall at the snow), SnowSurface3D.press() sinks a round pit 1.3 times the piece's ball
+diameter across to that depth (the field's own rims and compaction follow). A piece that shatters on landing passes
+its speed to the new pieces, so a shattered icicle leaves a row of pits. Nothing lands on a roof or ledge above the
+snow leaves one.
+
+Getters: SnowIcicles3D.get_debris_print_count(), impact_pit_depth(diameter, speed, snow_density). Bench: snow
+--test=icicles; --view=icicles --hero --ice-break --low.

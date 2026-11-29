@@ -179,12 +179,9 @@ vec2 snow_deform_vertex(vec2 p) {
 // never overshoots into ripples. SnowCover3D.get_surface_depth_at is the same on the CPU.
 // With its gradient (per metre) from the same pass over the 16 cells: the Catmull-Rom weights' derivatives
 // (zero where the clamp holds it). A normal from central differences took four such passes.
-vec3 snow_depth_smooth_grad(vec2 p) {
+vec3 snow_depth_cover_grad(vec2 p) {
 	vec2 uv = (p - snow_rect.xy) / max(snow_rect.zw, vec2(1e-4));
 	if (!snow_inside(uv)) {
-		return vec3(0.0);
-	}
-	if (has_catch && textureLod(catch_tex, uv, 0.0).r > snow_ground(p) + 0.5) {
 		return vec3(0.0);
 	}
 	ivec2 size = textureSize(snow_tex, 0);
@@ -215,6 +212,35 @@ vec3 snow_depth_smooth_grad(vec2 p) {
 		return vec3(clamp(sum, lo, hi), 0.0, 0.0);
 	}
 	return vec3(sum, g * vec2(size) / max(snow_rect.zw, vec2(1e-4)));
+}
+// The cover's depth lies on its cells' mean ground; the drawn ground has relief under the cell, a metre or more. Thin
+// relief the snow drapes, but where the drawn ground leaves the cell's mean by more than 0.3 m (a gully, a bank, a
+// knoll) the pack keeps the cover's surface: it fills the hollow and the high ground stands out of it, as deep snow
+// smooths terrain roughness (Veitinger et al. 2014), instead of hanging the cell's full depth down a steep bank as a
+// wall of snow. Fully from a metre; none under a roof or overhang (the catch map's shelter), where the hollow is the
+// ground under it and stays bare. SnowSurface3D._cover_depth_at is the same on the CPU.
+float snow_fill(vec2 p) {
+	vec2 uv = (p - snow_rect.xy) / max(snow_rect.zw, vec2(1e-4));
+	if (!has_catch || !snow_inside(uv)) {
+		return 0.0;
+	}
+	vec4 c = textureLod(catch_tex, uv, 0.0);
+	float rel = c.r - snow_ground(p);
+	if (c.a >= 100.0) {
+		return rel > 0.5 ? -1e3 : 0.0;
+	}
+	return smoothstep(0.3, 1.0, abs(rel)) * rel;
+}
+vec3 snow_depth_smooth_grad(vec2 p) {
+	vec3 d = snow_depth_cover_grad(p);
+	if (!has_catch || d.x <= 0.0) {
+		return d;
+	}
+	const float h = 0.25;
+	float f = snow_fill(p);
+	vec2 df = vec2(snow_fill(p + vec2(h, 0.0)) - snow_fill(p - vec2(h, 0.0)), snow_fill(p + vec2(0.0, h)) - snow_fill(p - vec2(0.0, h))) / (2.0 * h);
+	float dd = d.x + f;
+	return dd > 0.0 ? vec3(dd, d.yz + clamp(df, vec2(-20.0), vec2(20.0))) : vec3(0.0);
 }
 // The surface's height and its central differences over 2e (as the differences of snow_height at p +- e
 // took them, from 2 x 4 passes over the depth's cells): the depth's part from its exact gradient, the
@@ -634,9 +660,13 @@ void fragment() {
 	vec2 road = snow_road(p);
 	float packed = clamp(road.x, 0.0, 1.0);
 	float polish = 1.0 - exp(-max(road.y, 0.0) / 0.3);
-	ALBEDO = tint * pack.g * (1.0 - 0.08 * compact) * mix(vec3(1.0), vec3(0.5, 0.56, 0.62), slush) * mix(1.0, 0.35, pool);
+	// Slush is not even: where the snow's micro-relief dips under the water table the water reaches the surface in
+	// patches a few decimetres across (seeps: glassy and darker, the grains drowned), between them wet grains, coarse,
+	// grey and blue-tinged, that still show their texture. A 0.6 m noise stands in for that relief.
+	float seep = slush * smoothstep(0.85, 1.0, share) * smoothstep(0.4, 0.7, snow_vnoise(vec3(p / 0.6, 3.0)));
+	ALBEDO = tint * pack.g * (1.0 - 0.08 * compact) * mix(vec3(1.0), vec3(0.5, 0.56, 0.62), slush) * mix(vec3(1.0), vec3(0.62, 0.7, 0.78), seep) * mix(1.0, 0.35, pool);
 	ALBEDO *= mix(vec3(1.0), vec3(0.86, 0.85, 0.83), packed) * mix(vec3(1.0), vec3(0.55, 0.6, 0.66), polish);
-	ROUGHNESS = mix(mix(clamp(mix(0.7, 0.35, wet) - 0.15 * compact, 0.05, 1.0), 0.08, slush), 0.02, pool);
+	ROUGHNESS = mix(mix(mix(clamp(mix(0.7, 0.35, wet) - 0.15 * compact, 0.05, 1.0), 0.2, slush), 0.03, seep), 0.02, pool);
 	ROUGHNESS = mix(mix(ROUGHNESS, 0.45, packed), 0.04, polish);
 	// The pack's grain and crust from the snow scan, the one the ground's snow draws (docs/ideas/scan-textures.md):
 	// its normal over the surface's and its roughness as a ratio round the pack's. Two samples, one turned 37
@@ -654,13 +684,19 @@ void fragment() {
 		vec2 g_n0 = textureGrad(snow_grain_normal, g_u0, g_dx, g_dy).xy * 2.0 - 1.0;
 		vec2 g_n1 = transpose(g_rot) * (textureGrad(snow_grain_normal, g_u1, g_rot * g_dx, g_rot * g_dy).xy * 2.0 - 1.0);
 		vec2 g_n = mix(g_n0, g_n1, g_k) * snow_grain_params.y;
-		float g_keep = (1.0 - compact) * (1.0 - slush) * (1.0 - pool) * (1.0 - polish) * smoothstep(0.35, 0.65, nf.y);
+		float g_keep = (1.0 - compact) * (1.0 - 0.5 * slush - 0.5 * seep) * (1.0 - pool) * (1.0 - polish) * smoothstep(0.35, 0.65, nf.y);
 		nf = normalize(nf + vec3(g_n.x, 0.0, g_n.y) * g_keep);
 		tn = vec3(dot(nf, fb_t), dot(nf, fb_b), dot(nf, fb_n));
 		if (snow_grain_params.z > 0.0) {
 			float g_r = mix(textureGrad(snow_grain_roughness, g_u0, g_dx, g_dy).g, textureGrad(snow_grain_roughness, g_u1, g_rot * g_dx, g_rot * g_dy).g, g_k) / snow_grain_params.z;
 			ROUGHNESS = clamp(ROUGHNESS * mix(1.0, g_r, g_keep * (1.0 - wet)), 0.02, 1.0);
 		}
+	}
+	// The water standing in a print is level: its face is the water table's, a flat mirror of the sky, not the
+	// print's bowl under it (a bowl's normal drew the pool as a dark dent).
+	if (pool > 0.0) {
+		nf = normalize(mix(nf, vec3(0.0, 1.0, 0.0), pool));
+		tn = vec3(dot(nf, fb_t), dot(nf, fb_b), dot(nf, fb_n));
 	}
 	// The pack's layers in the walls of ruts and prints (follow-up 53): a steep face at depth d under the
 	// untouched surface shows the band the cover's layers put there, as a snow pit's wall is read (Fierz et al.
@@ -1134,6 +1170,23 @@ float SnowSurface3D::_ground_at(float p_x, float p_z) const {
 	return Math::lerp(Math::lerp(at(x0, z0), at(x0 + 1, z0), tx), Math::lerp(at(x0, z0 + 1), at(x0 + 1, z0 + 1), tx), tz);
 }
 
+// The cover's depth on the drawn ground (the shader's snow_depth_smooth_grad with snow_fill): where the drawn ground
+// leaves the cell's mean by more than 0.3 m the pack keeps the cover's surface, filling hollows and leaving knolls
+// and the lips of banks standing out; under a roof the hollow is the ground under it and stays bare.
+float SnowSurface3D::_cover_depth_at(float p_x, float p_z, float p_ground, const SnowCover3D *p_cover) const {
+	const Vector3 wp(p_x, 0, p_z);
+	const float d = p_cover->get_surface_depth_at(wp);
+	if (d <= 0.0f) {
+		return 0.0f;
+	}
+	const float rel = p_cover->get_ground_height_at(wp) - p_ground;
+	const int n = p_cover->resolution;
+	if (p_cover->cell_shelter.size() == n * n && p_cover->_sample(p_cover->cell_shelter, Vector2(p_x, p_z)) > 0.99f) {
+		return rel > 0.5f ? 0.0f : d;
+	}
+	return MAX(d + Math::smoothstep(0.3f, 1.0f, Math::abs(rel)) * rel, 0.0f);
+}
+
 float SnowSurface3D::_surface_at(float p_x, float p_z, const SnowCover3D *p_cover) const {
 	const float g = _ground_at(p_x, p_z);
 	if (!p_cover) {
@@ -1142,8 +1195,7 @@ float SnowSurface3D::_surface_at(float p_x, float p_z, const SnowCover3D *p_cove
 	const float half = extent * 0.5f;
 	const float edge = MIN(MIN(p_x - (mesh_center.x - half), mesh_center.x + half - p_x), MIN(p_z - (mesh_center.y - half), mesh_center.y + half - p_z));
 	const float fade = edge_fade > 0.0f ? Math::smoothstep(0.0f, edge_fade, edge) : (edge >= 0.0f ? 1.0f : 0.0f);
-	// Under a roof the pack lies on the roof (the cover's ground there is the roof): none on the ground.
-	float d = p_cover->get_ground_height_at(Vector3(p_x, 0, p_z)) > g + 0.5f ? 0.0f : p_cover->get_surface_depth_at(Vector3(p_x, 0, p_z)) * fade;
+	float d = _cover_depth_at(p_x, p_z, g, p_cover) * fade;
 	if (deform_enabled && field.valid) {
 		d += field.rim_at(p_x, p_z) - field.dent_at(p_x, p_z);
 	}
@@ -1165,7 +1217,7 @@ float SnowSurface3D::press_box(Vector3 p_position, Vector2 p_size, float p_yaw, 
 GroundDeformField::Column SnowSurface3D::SnowColumns::column(float p_x, float p_z) const {
 	GroundDeformField::Column c;
 	const Vector3 wp(p_x, 0, p_z);
-	const float depth = cover->get_surface_depth_at(wp); // as the surface is drawn
+	const float depth = surface->_cover_depth_at(p_x, p_z, surface->_ground_at(p_x, p_z), cover); // as the surface is drawn
 	if (depth < surface->min_depth) {
 		return c;
 	}
