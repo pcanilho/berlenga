@@ -15,11 +15,12 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Ground as occluder** (`Landscape3D.terrain_occluder`): ridges and hills hide what lies behind them.
 - **World cache** (`world/cache/enabled`): generated ground is stored and reloaded on the next launch.
 
-## Plants and rocks
+## Plants, rocks and props
 
 - **Streamed placement** (`VegetationField3D.streaming`, `stream_radius`): plants, grass and rocks are placed in cells round the camera on worker threads.
 - **Far forms** (`VegetationField3D.far_shell`, `far_volume`; `GrassField3D.far_bake`; `RockField3D.far_thinning`): past their range, plants keep a porous volume, grass a baked colour and rocks only the larger stones.
 - **Stone clusters** (`RockField3D.lod_clusters`): stones pick their level of detail in small clusters.
+- **Far stand-ins** (`HLOD3D`: `cell_size`, `error_pixels`, `hull_shadows`): static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out.
 
 ## Rendering
 

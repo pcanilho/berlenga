@@ -5704,7 +5704,7 @@
    "what": "plants, grass and rocks are placed in cells round the camera on worker threads.",
    "page": "open-worlds",
    "title": "Open worlds",
-   "topic": "Plants and rocks"
+   "topic": "Plants, rocks and props"
   },
   {
    "name": "Far forms",
@@ -5718,7 +5718,7 @@
    "what": "past their range, plants keep a porous volume, grass a baked colour and rocks only the larger stones.",
    "page": "open-worlds",
    "title": "Open worlds",
-   "topic": "Plants and rocks"
+   "topic": "Plants, rocks and props"
   },
   {
    "name": "Stone clusters",
@@ -5729,7 +5729,21 @@
    "what": "stones pick their level of detail in small clusters.",
    "page": "open-worlds",
    "title": "Open worlds",
-   "topic": "Plants and rocks"
+   "topic": "Plants, rocks and props"
+  },
+  {
+   "name": "Far stand-ins",
+   "settings": [
+    "HLOD3D",
+    "cell_size",
+    "error_pixels",
+    "hull_shadows"
+   ],
+   "note": "",
+   "what": "static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
   },
   {
    "name": "Cached far sun shadows",
