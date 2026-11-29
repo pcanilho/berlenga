@@ -40,10 +40,17 @@ void TerrainBrush3D::_changed() {
 		return;
 	}
 	emit_signal(SNAME("carve_changed"));
-	// Under a generator it is a touch-up: the generator applies it to the ground it made and re-solves the water.
+	// Under a generator it is a touch-up: the generator applies it to the ground it made and re-solves the water,
+	// over where the brush was and is now (or the stroke's area alone).
+	const Rect2 now = get_world_rect();
+	Rect2 area = stroke_area;
+	if (!area.has_area()) {
+		area = last_area.has_area() ? (now.has_area() ? last_area.merge(now) : last_area) : now;
+	}
+	last_area = now;
 	for (Node *p = get_parent(); p; p = p->get_parent()) {
 		if (TerrainGenerator3D *g = Object::cast_to<TerrainGenerator3D>(p)) {
-			g->touch_up_changed();
+			g->touch_up_changed(area);
 			return;
 		}
 	}

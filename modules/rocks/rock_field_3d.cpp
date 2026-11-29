@@ -3997,6 +3997,25 @@ float RockField3D::_frost_gate(const TerrainGenerator3D *p_gen, const FrostClima
 // 2008), on soil (not bare rock, talus, water, sand or sea) up to 30 to 38 degrees, not where the sorting gathers the
 // stones itself, seen by the cold summer's bareness (a closed sward or forest floor hides most of them) and a little
 // more on thin regolith. r_normal: the hillside's normal over 4 m (the clasts' fabric follows its fall line).
+// The frost rubble's mean footprint over its class's nominal one (the detail cells' per_cover: 0.785 x d1 x d2): its
+// sizes lean to the coarse end of the class (d1 (d2 / d1)^(u^0.6)) and a share p_cobbles are cobbles of 15 to 50 cm,
+// whose area outweighs the rest. The cover maps scale the rubble's share by it, so the ground past the stones' reach
+// carries the cover they lay (a third of it, before: the rubble stopped at a hard edge there).
+static float rf_rubble_area(float p_d1, float p_d2, float p_cobbles) {
+	if (p_d1 <= 0.0f || p_d2 <= 0.0f) {
+		return 1.0f;
+	}
+	float m = 0.0f;
+	for (int i = 0; i < 16; i++) {
+		const float s = p_d1 * Math::pow(p_d2 / p_d1, Math::pow((i + 0.5f) / 16.0f, 0.6f));
+		m += s * s;
+	}
+	m /= 16.0f;
+	const float r = 0.5f / 0.15f;
+	const float cm = 0.15f * 0.15f * (r * r - 1.0f) / (2.0f * Math::log(r));
+	return ((1.0f - p_cobbles) * m + p_cobbles * cm) / (p_d1 * p_d2);
+}
+
 float RockField3D::_rubble_gate(const TerrainGenerator3D *p_gen, const FrostClimate &p_frost, const Vector3 &p_at, Vector3 &r_normal) const {
 	r_normal = Vector3(0, 1, 0);
 	if (!p_frost.on || !p_frost.rubble) {
@@ -4865,6 +4884,9 @@ void RockField3D::_detail_compute(DetailJob &r_job) {
 	rf_job_frost = nullptr;
 	rf_job_rain = nullptr;
 	rf_job_generator = nullptr;
+	if (detail_abort.load(std::memory_order_relaxed)) {
+		return; // dropped (_detail_cancel): the ground is about to change
+	}
 	if (gen->has_holes_in(rect.grow(8.0))) {
 		for (int i = int(stones.size()) - 1; i >= 0; i--) {
 			if (gen->is_hole(stones[i].position)) {
@@ -4918,6 +4940,9 @@ void RockField3D::_detail_compute(DetailJob &r_job) {
 			const int side = int(Math::round(Math::sqrt(real_t(TILE_SAMPLES))));
 			const int span = TILE_BLOCK * 4 / side; // squares per part, across
 			for (int c = 0; c < side * side; c++) {
+				if (detail_abort.load(std::memory_order_relaxed)) {
+					return;
+				}
 				for (int a = 0; a < TILE_TRIES; a++) {
 					const uint32_t h = rf_hash3(b.y * side + c % side, b.z * side + c / side, key.x, (uint32_t(seed) ^ 0x51edu) + uint32_t(a) * 0x9e3779b9u);
 					const int sx = b.y * TILE_BLOCK * 4 + (c % side) * span + int(h % uint32_t(span));
@@ -4977,7 +5002,13 @@ void RockField3D::_detail_compute(DetailJob &r_job) {
 				}
 			}
 		}
+		if (detail_abort.load(std::memory_order_relaxed)) {
+			return;
+		}
 		_detail_tiles(r_job, stones, place);
+	}
+	if (detail_abort.load(std::memory_order_relaxed)) {
+		return;
 	}
 	r_job.stones = int(stones.size());
 	// The soil columns under the pedestalled stones: one of the unit columns (_pedestal_resources) scaled to the stone's
@@ -5504,6 +5535,10 @@ void RockField3D::_detail_tiles(DetailJob &r_job, LocalVector<Stone> &r_stones, 
 
 void RockField3D::_detail_job(void *p_job) {
 	DetailJob *job = static_cast<DetailJob *>(p_job);
+	int queued = 0;
+	if (!job->state.compare_exchange_strong(queued, 1)) {
+		return; // dropped while queued (_detail_cancel): it reads nothing
+	}
 	job->field->_detail_compute(*job);
 }
 
@@ -5703,6 +5738,7 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 
 // Adds the finished jobs still wanted (within p_budget_msec unless p_wait), drops the rest.
 void RockField3D::_detail_finish(bool p_wait, real_t p_budget_msec) {
+	_detail_reap(false);
 	if (detail_jobs.is_empty()) {
 		return;
 	}
@@ -5732,12 +5768,46 @@ void RockField3D::_detail_finish(bool p_wait, real_t p_budget_msec) {
 }
 
 void RockField3D::_detail_cancel() {
+	// The jobs are dropped, so they stop at their next check instead of finishing (a touch-up waits on this).
+	// One still queued (behind other low-priority work, such as ground meshes) is not waited for: it is marked so it
+	// returns as soon as it runs, and freed then.
+	detail_abort.store(true);
 	for (KeyValue<Vector3i, DetailJob *> &kv : detail_jobs) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(kv.value->task);
-		_tile_set_drop(*kv.value);
-		memdelete(kv.value);
+		DetailJob *job = kv.value;
+		_tile_set_drop(*job);
+		int queued = 0;
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID && job->state.compare_exchange_strong(queued, 2)) {
+			detail_orphans.push_back(job);
+			continue;
+		}
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		}
+		memdelete(job);
 	}
 	detail_jobs.clear();
+	detail_abort.store(false);
+}
+
+void RockField3D::_detail_reap(bool p_wait) {
+	for (int i = int(detail_orphans.size()) - 1; i >= 0; i--) {
+		DetailJob *job = detail_orphans[i];
+		if (!p_wait && !WorkerThreadPool::get_singleton()->is_task_completed(job->task)) {
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		memdelete(job);
+		detail_orphans.remove_at_unordered(i);
+	}
+	for (int i = int(coarse_orphans.size()) - 1; i >= 0; i--) {
+		CoarseJob *job = coarse_orphans[i];
+		if (!p_wait && !WorkerThreadPool::get_singleton()->is_task_completed(job->task)) {
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		memdelete(job);
+		coarse_orphans.remove_at_unordered(i);
+	}
 }
 
 // Adds the coarse cells placed on workers that are still wanted (within p_budget_msec unless p_wait). A cell that asked
@@ -5785,8 +5855,16 @@ void RockField3D::_coarse_finish(bool p_wait, real_t p_budget_msec) {
 
 void RockField3D::_coarse_cancel() {
 	for (KeyValue<Vector3i, CoarseJob *> &kv : coarse_jobs) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(kv.value->task);
-		memdelete(kv.value);
+		CoarseJob *job = kv.value;
+		int queued = 0;
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID && job->state.compare_exchange_strong(queued, 2)) {
+			coarse_orphans.push_back(job); // still queued: not waited for (_detail_cancel)
+			continue;
+		}
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		}
+		memdelete(job);
 	}
 	coarse_jobs.clear();
 }
@@ -6015,6 +6093,10 @@ bool RockField3D::_coarse_place(CoarseJob &r_job) {
 
 void RockField3D::_coarse_job(void *p_job) {
 	CoarseJob *job = static_cast<CoarseJob *>(p_job);
+	int queued = 0;
+	if (!job->state.compare_exchange_strong(queued, 1)) {
+		return; // dropped while queued (_coarse_cancel): it reads nothing
+	}
 	job->field->_coarse_place(*job);
 }
 
@@ -10374,9 +10456,11 @@ void RockField3D::_cover_fill(CoverJob *p_job) {
 				const float rg = p_job->field->_rubble_gate(gen, p_job->frost, c, rn);
 				if (rg > 0.0f) {
 					static const float rubble_cover[3] = { 0.22f, 0.14f, 0.08f };
+					// The cobbles' share in the coarse class, as the detail cells draw it (more on a lobe's stony front).
+					const float cobbles = 0.05f + 0.3f * float(gen->get_solifluction_at(c).y);
 					for (int k = 0; k < 3; k++) {
 						if (p_job->sizes[k][1] > p_job->sizes[k][0] * 1.01f) {
-							cover[k] += MIN(rubble_cover[k] * rg, 0.45f);
+							cover[k] += MIN(rubble_cover[k] * rg * rf_rubble_area(p_job->sizes[k][0], p_job->sizes[k][1], k == 0 ? cobbles : 0.0f), 0.45f);
 							any = true;
 						}
 					}
@@ -11886,6 +11970,7 @@ void RockField3D::_notification(int p_what) {
 			_clear_react();
 			_clear_cover();
 			clear();
+			_detail_reap(true);
 			_clear_contact();
 			_clear_frost_map();
 			dust_tracks.clear();

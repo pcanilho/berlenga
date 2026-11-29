@@ -167,6 +167,20 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_GROUND_MUD_SCALE 104 // 1 / tile (1 / m); 0 none
 #define RT_PARAM_GROUND_MUD_NORMAL_STRENGTH 105
 #define RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN 106 // 0: no roughness detail
+#define RT_PARAM_GROUND_SAND_SCAN_ALBEDO 108 // the sand scans (material.cpp ground_sand_detail()): bindless indices, 0 none
+#define RT_PARAM_GROUND_SAND_SCAN_NORMAL 109
+#define RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS 110
+#define RT_PARAM_GROUND_SAND_SCAN_SCALE 111
+#define RT_PARAM_GROUND_SAND_SCAN_NORMAL_STRENGTH 112
+#define RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS_MEAN 113
+#define RT_PARAM_GROUND_BEACH_SCAN_ALBEDO 114
+#define RT_PARAM_GROUND_BEACH_SCAN_NORMAL 115
+#define RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS 116
+#define RT_PARAM_GROUND_BEACH_SCAN_SCALE 117
+#define RT_PARAM_GROUND_BEACH_SCAN_NORMAL_STRENGTH 118
+#define RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS_MEAN 119
+#define RT_PARAM_GROUND_BEACH_SEA_LEVEL 120 // the beach band (m)
+#define RT_PARAM_GROUND_BEACH_HEIGHT 121
 
 // ============================================================================
 // PATHTRACING PAYLOAD (32 bytes, fp16/unorm-packed)

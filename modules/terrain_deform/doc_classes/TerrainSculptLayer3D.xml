@@ -21,7 +21,7 @@
 			<return type="void" />
 			<param index="0" name="area" type="Rect2" default="Rect2(0, 0, 0, 0)" />
 			<description>
-				Re-reads the painted map after a stroke changed [param area] (in metres; empty for all of it).
+				Re-reads the painted map after a stroke changed [param area] (world XZ, in metres; empty for all of it). The generator then redoes only that area (see [method TerrainGenerator3D.touch_up_changed]).
 			</description>
 		</method>
 	</methods>

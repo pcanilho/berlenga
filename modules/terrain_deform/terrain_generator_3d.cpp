@@ -342,6 +342,10 @@ void TerrainGenerator3D::_build_uplift(LocalVector<double> &r_uplift) const {
 bool TerrainGenerator3D::generate() {
 	// Readers on other threads (Landscape3D streaming heights) finish before any grid is replaced.
 	holes.clear();
+	touching_up = false;
+	last_touch_rect = Rect2(); // a new world: everything changed
+	touch_pending = Rect2();
+	touch_all = false;
 	emit_signal(SNAME("changing"));
 	if (size.x <= 0.0 || size.y <= 0.0) {
 		clear_result();
@@ -2653,6 +2657,7 @@ bool TerrainGenerator3D::generate() {
 	// The touch-ups start from this ground and water.
 	heights_generated = heights;
 	receivers_generated = receivers;
+	channel_area_generated = channel_area;
 	water_body_generated = water_body;
 	lakes_generated = lake_info;
 	touch_mask.clear();
@@ -2696,6 +2701,7 @@ void TerrainGenerator3D::clear_result() {
 	chan_buckets.clear();
 	channel_of_cell.clear();
 	lips.clear();
+	lips_rivers.clear();
 	lip_buckets.clear();
 	uplift_field.clear();
 	soil.clear();
@@ -2733,6 +2739,7 @@ void TerrainGenerator3D::clear_result() {
 	heights_generated.clear();
 	crest_weight.clear();
 	receivers_generated.clear();
+	channel_area_generated.clear();
 	water_body_generated.clear();
 	lakes_generated.clear();
 	channels_generated.clear();
@@ -7076,28 +7083,61 @@ PackedVector4Array TerrainGenerator3D::get_boulders(const Rect2 &p_rect, real_t 
 // plunging jets: dam spillway atomization) over a reach that grows with the fall's power, and fades with height
 // above the source (spray settles, it does not climb). Live wetting from wind-blown mist multiplies with it at run
 // time; this map only says how much spray a place can get.
-void TerrainGenerator3D::_bake_spray() {
-	spray.clear();
-	spray_nx = spray_ny = 0;
+void TerrainGenerator3D::_bake_spray(const Rect2 &p_area, bool p_falls_same) {
 	if (spray_cell <= 0.0 || nx < 2 || ny < 2) {
+		spray.clear();
+		spray_falls.clear();
+		spray_nx = spray_ny = 0;
 		spray_texture.unref();
 		return;
 	}
-	spray_nx = MAX(2, int(Math::floor((nx - 1) * result_cell / spray_cell)) + 1);
-	spray_ny = MAX(2, int(Math::floor((ny - 1) * result_cell / spray_cell)) + 1);
+	const int snx = MAX(2, int(Math::floor((nx - 1) * result_cell / spray_cell)) + 1);
+	const int sny = MAX(2, int(Math::floor((ny - 1) * result_cell / spray_cell)) + 1);
+	const uint64_t ts0 = OS::get_singleton()->get_ticks_usec();
+	if (p_area.has_area() && p_falls_same && snx == spray_nx && sny == spray_ny && spray.size() == uint32_t(snx * sny)) {
+		// A touch-up that left the rivers where they were (a stroke finer than the grid, a brush away from the water):
+		// the same falls, and only the cells of those whose reach takes in the changed ground are worked out again
+		// (their spray reads the ground's height there). The rest of the map stays as it was.
+		const int ax0 = int(Math::floor((p_area.position.x - result_rect.position.x) / spray_cell));
+		const int ax1 = int(Math::ceil((p_area.get_end().x - result_rect.position.x) / spray_cell));
+		const int az0 = int(Math::floor((p_area.position.y - result_rect.position.y) / spray_cell));
+		const int az1 = int(Math::ceil((p_area.get_end().y - result_rect.position.y) / spray_cell));
+		int x0 = INT_MAX, x1 = INT_MIN, z0 = INT_MAX, z1 = INT_MIN;
+		for (SprayFall &sf : spray_falls) {
+			if (sf.x1 < ax0 || sf.x0 > ax1 || sf.z1 < az0 || sf.z0 > az1) {
+				continue;
+			}
+			sf.top.y = _ground(sf.top.x, sf.top.z); // the lip on the ground, as get_waterfalls() reads it
+			x0 = MIN(x0, sf.x0);
+			x1 = MAX(x1, sf.x1);
+			z0 = MIN(z0, sf.z0);
+			z1 = MAX(z1, sf.z1);
+		}
+		if (x1 < x0) {
+			print_verbose("TerrainGenerator3D: spray unchanged (no fall reaches the touched ground).");
+			return;
+		}
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				spray[z * spray_nx + x] = 0.0f;
+			}
+		}
+		_splat_spray(x0, x1, z0, z1);
+		if (spray_texture.is_valid()) {
+			spray_texture->update(get_spray_image());
+		}
+		print_verbose(vformat("TerrainGenerator3D: spray again over %d x %d cells in %.0f ms.", x1 - x0 + 1, z1 - z0 + 1, (OS::get_singleton()->get_ticks_usec() - ts0) / 1000.0));
+		return;
+	}
+	spray_nx = snx;
+	spray_ny = sny;
 	spray.resize(spray_nx * spray_ny);
 	for (float &v : spray) {
 		v = 0.0f;
 	}
-	const uint64_t ts0 = OS::get_singleton()->get_ticks_usec();
 	const Array falls = get_waterfalls(1.0e4, 4.0);
 	const uint64_t ts1 = OS::get_singleton()->get_ticks_usec();
-	struct SprayFall {
-		Vector3 top, impact;
-		real_t h, reach, peak, ext;
-		int x0, x1, z0, z1;
-	};
-	LocalVector<SprayFall> fs;
+	spray_falls.clear();
 	uint64_t box_cells = 0;
 	for (int f = 0; f < falls.size(); f++) {
 		const Dictionary w = falls[f];
@@ -7116,20 +7156,36 @@ void TerrainGenerator3D::_bake_spray() {
 		sf.z0 = CLAMP(int(Math::floor((MIN(sf.top.z, sf.impact.z) - sf.ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
 		sf.z1 = CLAMP(int(Math::ceil((MAX(sf.top.z, sf.impact.z) + sf.ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
 		box_cells += uint64_t(sf.x1 - sf.x0 + 1) * (sf.z1 - sf.z0 + 1);
-		fs.push_back(sf);
+		spray_falls.push_back(sf);
 	}
-	// Bands of rows in parallel; within a band the falls go in order, so a cell's falls combine as they did serially.
+	_splat_spray(0, spray_nx - 1, 0, spray_ny - 1);
+	const uint64_t ts2 = OS::get_singleton()->get_ticks_usec();
+	const Ref<Image> img = get_spray_image();
+	const uint64_t ts3 = OS::get_singleton()->get_ticks_usec();
+	if (spray_texture.is_valid() && spray_texture->get_width() == spray_nx && spray_texture->get_height() == spray_ny) {
+		spray_texture->update(img);
+	} else {
+		spray_texture = ImageTexture::create_from_image(img);
+	}
+	print_verbose(vformat("TerrainGenerator3D: spray from %d falls over %d cells of %d: falls %.0f ms, map %.0f ms, image %.0f ms, texture %.0f ms.", falls.size(), int64_t(box_cells), int64_t(spray.size()), (ts1 - ts0) / 1000.0, (ts2 - ts1) / 1000.0, (ts3 - ts2) / 1000.0, (OS::get_singleton()->get_ticks_usec() - ts3) / 1000.0));
+}
+
+// Adds the falls' spray over the cells x0..x1, z0..z1 (cleared first by the caller). Bands of rows in parallel;
+// within a band the falls go in order, so a cell's falls combine as they did serially.
+void TerrainGenerator3D::_splat_spray(int p_x0, int p_x1, int p_z0, int p_z1) {
 	const int BAND = 32;
-	TerrainClimate::parallel_for((spray_ny + BAND - 1) / BAND, [&](int p_band) {
-		const int bz0 = p_band * BAND, bz1 = MIN(bz0 + BAND, spray_ny) - 1;
+	const LocalVector<SprayFall> &fs = spray_falls;
+	const int rows = p_z1 - p_z0 + 1;
+	TerrainClimate::parallel_for((rows + BAND - 1) / BAND, [&](int p_band) {
+		const int bz0 = p_z0 + p_band * BAND, bz1 = MIN(bz0 + BAND - 1, p_z1);
 		for (const SprayFall &sf : fs) {
-			if (sf.z1 < bz0 || sf.z0 > bz1) {
+			if (sf.z1 < bz0 || sf.z0 > bz1 || sf.x1 < p_x0 || sf.x0 > p_x1) {
 				continue;
 			}
 			const Vector3 &top = sf.top;
 			const Vector3 seg = sf.impact - top;
 			for (int z = MAX(sf.z0, bz0); z <= MIN(sf.z1, bz1); z++) {
-				for (int x = sf.x0; x <= sf.x1; x++) {
+				for (int x = MAX(sf.x0, p_x0); x <= MIN(sf.x1, p_x1); x++) {
 					const real_t px = result_rect.position.x + x * spray_cell;
 					const real_t pz = result_rect.position.y + z * spray_cell;
 					// Horizontal distance to the water's path in plan (lip to impact); the curtain wets everything
@@ -7153,15 +7209,6 @@ void TerrainGenerator3D::_bake_spray() {
 			}
 		}
 	});
-	const uint64_t ts2 = OS::get_singleton()->get_ticks_usec();
-	const Ref<Image> img = get_spray_image();
-	const uint64_t ts3 = OS::get_singleton()->get_ticks_usec();
-	if (spray_texture.is_valid() && spray_texture->get_width() == spray_nx && spray_texture->get_height() == spray_ny) {
-		spray_texture->update(img);
-	} else {
-		spray_texture = ImageTexture::create_from_image(img);
-	}
-	print_verbose(vformat("TerrainGenerator3D: spray from %d falls over %d cells of %d: falls %.0f ms, map %.0f ms, image %.0f ms, texture %.0f ms.", falls.size(), int64_t(box_cells), int64_t(spray.size()), (ts1 - ts0) / 1000.0, (ts2 - ts1) / 1000.0, (ts3 - ts2) / 1000.0, (OS::get_singleton()->get_ticks_usec() - ts3) / 1000.0));
 }
 
 /* Sky occlusion (docs/ideas/terrain-material.md, "Sky occlusion") */
@@ -8954,7 +9001,7 @@ double TerrainGenerator3D::_marker_face_slope(const Node3D *p_marker) {
 // grid holds a drop over a whole cell at best (16 m: about 58 degrees for 25 m), so each fall the rivers make over
 // hard rock (at least 4 m, rock at the lip at least half hard) is kept here, and _ground holds the lip's height to the
 // middle of the drop and the foot's after it, the step taking LIP_FACE metres.
-void TerrainGenerator3D::_bake_lips() {
+void TerrainGenerator3D::_bake_lips(bool p_same_rivers) {
 	lips.clear();
 	pools.clear();
 	gorges.clear();
@@ -8965,7 +9012,11 @@ void TerrainGenerator3D::_bake_lips() {
 	if (!want_lips && !plunge_pools) {
 		return;
 	}
-	const Array rivers = _rivers(1.0e5, true);
+	// The rivers' cells and widths follow the water alone: kept from the last call while it is unchanged.
+	if (!p_same_rivers || lips_rivers.is_empty()) {
+		lips_rivers = _rivers(1.0e5, true);
+	}
+	const Array rivers = lips_rivers;
 	for (int r = 0; r < rivers.size(); r++) {
 		const Dictionary d = rivers[r];
 		const PackedInt32Array cells = d["cells"];
@@ -11155,6 +11206,17 @@ void TerrainGenerator3D::_touch_up() {
 		return;
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	// A pass with a known area compares the water with the last pass's, to add where it moved (a pond dug, a river
+	// turned) to what changed.
+	const bool local = last_touch_rect.has_area() && receivers.size() == uint32_t(n) && water_body.size() == uint32_t(n) && channel_area.size() == uint32_t(n);
+	LocalVector<int32_t> prev_receivers;
+	LocalVector<int32_t> prev_water;
+	LocalVector<float> prev_area;
+	if (local) {
+		prev_receivers = receivers;
+		prev_water = water_body;
+		prev_area = channel_area;
+	}
 	heights = heights_generated;
 	crest_weight.clear();
 	touch_mask.clear();
@@ -11266,6 +11328,9 @@ void TerrainGenerator3D::_touch_up() {
 		receivers = receivers_generated;
 		water_body = water_body_generated;
 		lake_info = lakes_generated;
+		if (channel_area_generated.size() == uint32_t(n)) {
+			channel_area = channel_area_generated; // a touch-up that moved cells before had re-routed it
+		}
 	} else {
 		static const int DX[8] = { -1, 0, 1, -1, 1, -1, 0, 1 };
 		static const int DZ[8] = { -1, -1, -1, 0, 0, 1, 1, 1 };
@@ -11412,14 +11477,78 @@ void TerrainGenerator3D::_touch_up() {
 		_basin_lakes(taken, want.data(), MIN(double(lake_min_area), 9.0 * double(cell_size) * cell_size));
 		last_touch_lakes = int(lake_info.size() - kept);
 	}
+	bool water_same = local;
+	last_touch_water_same = false;
+	if (local) {
+		int lo_x = nx, lo_z = ny, hi_x = -1, hi_z = -1;
+		for (int i = 0; i < n; i++) {
+			const float a0 = prev_area[i], a1 = channel_area[i];
+			if (receivers[i] != prev_receivers[i] || water_body[i] != prev_water[i] || Math::abs(a1 - a0) > 0.01f * MAX(a0, a1)) {
+				const int x = i % nx, z = i / nx;
+				lo_x = MIN(lo_x, x);
+				hi_x = MAX(hi_x, x);
+				lo_z = MIN(lo_z, z);
+				hi_z = MAX(hi_z, z);
+			}
+		}
+		if (hi_x >= 0) {
+			water_same = false;
+			const Rect2 wr(result_rect.position.x + (lo_x - 2) * result_cell, result_rect.position.y + (lo_z - 2) * result_cell, (hi_x - lo_x + 4) * result_cell, (hi_z - lo_z + 4) * result_cell);
+			last_touch_rect = last_touch_rect.merge(wr);
+		}
+		last_touch_water_same = water_same && count == 0;
+		// The cells round a moved node read it (bicubic): a cell and a half more.
+		last_touch_rect = last_touch_rect.grow(result_cell * 1.5f);
+	}
+	// Each stage's time, for the editor's preview bench (get_last_touch_up_stages).
+	touch_stages.clear();
+	uint64_t ts = OS::get_singleton()->get_ticks_usec();
+	auto stage = [&](const char *p_name) {
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		touch_stages[p_name] = double(now - ts) / 1000.0;
+		ts = now;
+	};
+	touch_stages["brushes and water"] = double(ts - t0) / 1000.0;
 	_route_rivers();
+	stage("rivers");
 	_cut_tails();
-	_bake_lips();
+	stage("tails");
+	// The falls' lips, gorges and pools follow the rivers' cells: kept when the water stayed as it was and no river
+	// runs through the touched area (its heights are all they read that changed).
+	bool lips_same = local && last_touch_water_same && river_area.size() == uint32_t(nx * ny);
+	if (lips_same) {
+		const real_t min_area = MAX(real_t(1.0e5), result_cell * result_cell);
+		const int x0 = CLAMP(int(Math::floor((last_touch_rect.position.x - result_rect.position.x) / result_cell)) - 1, 0, nx - 1);
+		const int z0 = CLAMP(int(Math::floor((last_touch_rect.position.y - result_rect.position.y) / result_cell)) - 1, 0, ny - 1);
+		const int x1 = CLAMP(int(Math::ceil((last_touch_rect.get_end().x - result_rect.position.x) / result_cell)) + 1, 0, nx - 1);
+		const int z1 = CLAMP(int(Math::ceil((last_touch_rect.get_end().y - result_rect.position.y) / result_cell)) + 1, 0, ny - 1);
+		for (int z = z0; z <= z1 && lips_same; z++) {
+			for (int x = x0; x <= x1; x++) {
+				if (river_area[z * nx + x] >= min_area) {
+					lips_same = false;
+					break;
+				}
+			}
+		}
+	}
+	if (!lips_same) {
+		_bake_lips(local && last_touch_water_same);
+	}
+	stage("lips");
 	_bake_detail_keep();
-	_bake_spray();
+	stage("detail keep");
+	if (local) {
+		_bake_spray(last_touch_rect, water_same);
+	} else {
+		_bake_spray();
+	}
+	stage("spray");
 	_publish_globals();
+	stage("globals");
 	_bake_sky();
+	stage("sky");
 	_publish_globals();
+	stage("globals again");
 	last_touch_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	print_verbose(vformat("TerrainGenerator3D: touch-ups moved %d cells, %d new lakes, in %.0f ms.", count, last_touch_lakes, last_touch_msec));
 }
@@ -11429,19 +11558,31 @@ bool TerrainGenerator3D::apply_touch_ups() {
 		return false;
 	}
 	holes.clear();
+	// What changed: the brushes' and strokes' areas since the last pass, or everything when not known (a script's
+	// call, a brush added or removed without an area). _touch_up adds the water that moved.
+	last_touch_rect = touch_all ? Rect2() : touch_pending;
+	touch_pending = Rect2();
+	touch_all = false;
+	touching_up = true;
 	emit_signal(SNAME("changing"));
 	_touch_up();
 	_bake_crest_weight();
 	emit_signal(SNAME("generated"));
-	if (auto_water.is_valid()) {
+	touching_up = false;
+	if (auto_water.is_valid() && !last_touch_water_same) {
 		_auto_water(); // the lakes and rivers re-solved round the touch-ups
 	}
 	return true;
 }
 
-void TerrainGenerator3D::touch_up_changed() {
+void TerrainGenerator3D::touch_up_changed(const Rect2 &p_area) {
 	if (!is_inside_tree() || heights_generated.is_empty()) {
 		return;
+	}
+	if (!p_area.has_area()) {
+		touch_all = true;
+	} else {
+		touch_pending = touch_pending.has_area() ? touch_pending.merge(p_area) : p_area;
 	}
 	touch_wait = 0.4;
 	set_process_internal(true);
@@ -11876,10 +12017,13 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_guide_preview_scale"), &TerrainGenerator3D::get_guide_preview_scale);
 	ClassDB::bind_method(D_METHOD("guide_changed"), &TerrainGenerator3D::guide_changed);
 	ClassDB::bind_method(D_METHOD("apply_touch_ups"), &TerrainGenerator3D::apply_touch_ups);
-	ClassDB::bind_method(D_METHOD("touch_up_changed"), &TerrainGenerator3D::touch_up_changed);
+	ClassDB::bind_method(D_METHOD("touch_up_changed", "area"), &TerrainGenerator3D::touch_up_changed, DEFVAL(Rect2()));
+	ClassDB::bind_method(D_METHOD("is_touching_up"), &TerrainGenerator3D::is_touching_up);
+	ClassDB::bind_method(D_METHOD("get_last_touch_up_rect"), &TerrainGenerator3D::get_last_touch_up_rect);
 	ClassDB::bind_method(D_METHOD("get_last_touch_up_cells"), &TerrainGenerator3D::get_last_touch_up_cells);
 	ClassDB::bind_method(D_METHOD("get_last_touch_up_lakes"), &TerrainGenerator3D::get_last_touch_up_lakes);
 	ClassDB::bind_method(D_METHOD("get_last_touch_up_msec"), &TerrainGenerator3D::get_last_touch_up_msec);
+	ClassDB::bind_method(D_METHOD("get_last_touch_up_stages"), &TerrainGenerator3D::get_last_touch_up_stages);
 	ClassDB::bind_method(D_METHOD("preview"), &TerrainGenerator3D::preview);
 	ClassDB::bind_method(D_METHOD("get_last_preview_msec"), &TerrainGenerator3D::get_last_preview_msec);
 	ClassDB::bind_method(D_METHOD("set_sky_light_source", "path"), &TerrainGenerator3D::set_sky_light_source);

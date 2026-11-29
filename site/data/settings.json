@@ -1474,12 +1474,12 @@
    "topic": "Ground"
   },
   {
-   "name": "Mud scan",
+   "name": "Scans in prints and ruts",
    "settings": [
     "TerrainMaterial3D.mud_scan"
    ],
    "note": "",
-   "what": "ruts, berms, digs, wallows and old mud carry the mud scan, raster and path traced, its relief fading where tyres smear the mud glossy, in streaks along the rut where they slipped, or water stands; ruts cut past the topsoil show a lighter, warmer subsoil on their walls; shallow water fills the mud's own hollows first, leaving soaked, glossy crests round each puddle, and crests and rut lips dry duller than the floors and hollows.",
+   "what": "ruts, berms, digs, wallows and old mud carry the mud scan, raster and path traced, its relief fading where tyres smear the mud glossy, in streaks along the rut where they slipped, or water stands; ruts cut past the topsoil show a lighter, warmer subsoil on their walls; shallow water fills the mud's own hollows first, leaving soaked, glossy crests round each puddle, and crests and rut lips dry duller than the floors and hollows. Prints and ruts in sand carry the sand or beach scan, by the terrain's own beach band.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -5679,6 +5679,17 @@
    ],
    "note": "",
    "what": "ridges and hills hide what lies behind them.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "Erosion on demand",
+   "settings": [
+    "TerrainGenerator3D.tile_erosion_on_demand_side"
+   ],
+   "note": "",
+   "what": "on large worlds the ground erodes tile by tile where it is read, with the same result.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Ground"

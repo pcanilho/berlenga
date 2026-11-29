@@ -109,6 +109,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		int depth = 0;
 		int k = 0; // a batch: the 2^k x 2^k pieces at depth - k under that tile, each with its edge mask in masks
 		LocalVector<uint8_t> masks;
+		bool built = false; // false: dropped by _cancel_meshes before it ran
 	};
 	// The quadtree above the chunks (docs/ideas/steep-ranges.md, "Large-world fix 1"; chunked LOD, Ulrich 2002): a
 	// tile at depth d covers 2^d x 2^d chunks and is drawn as one mesh at level levels - 1 + d, with as many quads
@@ -135,6 +136,9 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	// material is pointed at that generator. A script's own rebuild() before the deferred one cancels it.
 	bool auto_rebuild = true;
 	bool rebuild_pending = false;
+	void _cancel_meshes();
+	void _refresh_area();
+	void _queue_refresh(const Rect2 &p_area);
 	ObjectID auto_source;
 	void _auto_connect();
 	void _auto_disconnect();
@@ -264,6 +268,16 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	Ref<ImageTexture> relief_texture;
 	Vector2 relief_origin = Vector2(1e30, 1e30);
 	uint64_t relief_key = 0;
+	// A touch-up (_refresh_area) redraws only its area of both maps: relief_dirty (landscape space) covers the chunk
+	// generations relief_dirty_gens, from the maps built at relief_gens. Any other change redraws them whole.
+	Rect2 relief_dirty;
+	uint64_t relief_gens = 0;
+	uint64_t relief_dirty_gens = 0;
+	Vector<uint8_t> relief_data; // RG16F texels, kept for the redraws
+	Vector<uint8_t> cliff_data; // R8 texels
+	Vector<float> cliff_foot;
+	Vector2 cliff_org = Vector2(1e30, 1e30);
+	uint64_t _relief_gens() const;
 	void _relief_changed(const Rect2 &p_area); // WorldGround.relief_changed over it (world space)
 	bool relief_published = false;
 	bool relief_registered = false;
@@ -280,7 +294,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	Ref<ImageTexture> cliff_map_texture;
 	Ref<ImageTexture> cliff_foot_texture; // terrain_cliff_foot_map: the foot's height under each cliff texel
 	bool cliff_map_published = false;
-	void _update_cliff_map(const Vector2 &p_center);
+	void _update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirty = Rect2()); // p_dirty: only there (landscape space)
 	void _clear_cliff_map();
 	void _clear_stand_map();
 	// cliff_relief and the grid for meshes drawn over the landscape with the terrain material that carry no relief
@@ -299,6 +313,8 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	WorkerThreadPool::GroupID height_group = -1;
 	LocalVector<MeshJob> mesh_jobs;
 	WorkerThreadPool::GroupID mesh_group = -1;
+	std::atomic<bool> mesh_cancel{ false }; // _cancel_meshes: jobs not started return at once, cliff builds stop part way
+	Rect2 refresh_pending; // ground a source's touch-ups changed, read again on the next idle frame (global x, z)
 	LocalVector<int> target_lod; // levels and masks shown when mesh_jobs finish
 	LocalVector<int> target_mask;
 	LocalVector<uint32_t> target_tiles; // tiles shown when mesh_jobs finish: k << 28 | depth << 24 | index (k > 0: a batch)
@@ -326,6 +342,9 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	LocalVector<int> need_list;
 	HashSet<uint32_t> pick_tiles;
 	HashSet<int> page_set; // chunks holding a page
+	// Chunks holding their own heights that a touch-up changed (_refresh_area): read again on workers first of all,
+	// their old heights drawn meanwhile.
+	HashMap<int, Rect2> reread_pending; // and the area (landscape space) that changed in each
 	int _ext_of(int p_chunk) const;
 	int _cell_level(int p_depth, int p_x, int p_z) const;
 	void _touch(int p_chunk);
@@ -356,6 +375,10 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	uint64_t lod_switches = 0;
 	uint64_t chunks_streamed = 0;
 	double last_build_msec = 0.0;
+	double last_relief_msec = 0.0;
+	double last_refresh_wait_msec = 0.0; // of last_refresh_msec: the unfinished mesh and height jobs
+	double last_refresh_msec = 0.0; // the last touch-up area read again (_refresh_area)
+	int last_refresh_chunks = 0;
 	double last_source_msec = 0.0; // heights from the source
 	double last_measure_msec = 0.0; // level errors
 	double last_update_usec = 0.0; // main thread time of the last level pick

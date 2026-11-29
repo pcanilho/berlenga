@@ -48,7 +48,8 @@ extends Node3D
 #   --test=splash       a 4x4 through rut water past Froude 1 (mud stage 4c): sheets thrown, landed back, volume kept
 #   --test=ruts         kept ruts (mud round 3): a print back after the field drives 600 m off and in a new node
 #   --meadow            --view=ruts: the patch drawn with a TerrainMaterial3D under a full sward (its grass globals set by hand);
-#                         --scans=dir its soil and mud scans (scans.cfg), --scans-mud=0 without the mud's
+#                         --scans=dir its soil and mud scans (scans.cfg), --scans-mud=0 without the mud's; on the plain
+#                         patch the mud, sand and beach scans (--scans-sand=0 without the sand's, --scans-sea=y)
 #   --test=burnscar    rain on a burn scar: water-repellent burnt soil (WorldFire) sheds most of the rain as runoff
 #   --test=runoff       runoff channels: a falling tide's soaked beach seeps, the water cuts rills down the face
 #                         and lays the sand at the waterline; volume kept; cost of the step
@@ -610,12 +611,24 @@ func _setup(height_kind: String, ground_type: int, moisture: float, litter: floa
 	if OS.get_cmdline_user_args().has("--meadow"):
 		_meadow(surface)
 	else:
-		# --scans=dir on the plain patch: a TerrainMaterial3D drawn nowhere, kept only so it publishes its mud scan
-		# (the ground_mud_* globals the plain patch and the path tracer read), as a level's terrain would.
+		# --scans=dir on the plain patch: a TerrainMaterial3D drawn nowhere, kept only so it publishes its mud, sand and
+		# beach scans (the ground_mud_*, ground_sand_scan_*, ground_beach_* globals the plain patch and the path tracer
+		# read), as a level's terrain would. --scans-mud=0, --scans-sand=0: without them (A/B); --scans-sea=y: the sea
+		# level (the beach scan within the beach band above it, the sand layer's past it; default 0).
 		for a in OS.get_cmdline_user_args():
-			if a.begins_with("--scans=") and not OS.get_cmdline_user_args().has("--scans-mud=0"):
+			if a.begins_with("--scans="):
+				var slots := PackedStringArray()
+				if not OS.get_cmdline_user_args().has("--scans-mud=0"):
+					slots.append("mud")
+				if not OS.get_cmdline_user_args().has("--scans-sand=0"):
+					slots.append_array(PackedStringArray(["sand", "beach"]))
+				if slots.is_empty():
+					continue
 				mud_scan_material = TerrainMaterial3D.new()
-				print("mud scan: %d slots" % mud_scan_material.load_scan_set(a.substr(8), PackedStringArray(["mud"]), ""))
+				for b in OS.get_cmdline_user_args():
+					if b.begins_with("--scans-sea="):
+						mud_scan_material.sea_level = float(b.substr(12))
+				print("ground scans on the plain patch: %d slots" % mud_scan_material.load_scan_set(a.substr(8), slots, ""))
 	surface.ruts_path = "user://bench_ruts"
 	# Everything ships on; each check turns on what it is about (--defaults keeps the shipped settings).
 	if not OS.get_cmdline_user_args().has("--defaults"):

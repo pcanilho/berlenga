@@ -8123,6 +8123,43 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_GROUND_MUD_NORMAL_STRENGTH] = mp.y;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN] = mp.z;
 		}
+		// The sand scans for the plain-material ground patch's sand (TerrainMaterial3D's sand layer and beach overlay;
+		// material.cpp ground_sand_detail()) and the beach band.
+		{
+			RendererRD::MaterialStorage *ms = RendererRD::MaterialStorage::get_singleton();
+			static const StringName scan_names[2][4] = { { "ground_sand_scan_albedo", "ground_sand_scan_normal", "ground_sand_scan_roughness", "ground_sand_scan_params" },
+				{ "ground_beach_scan_albedo", "ground_beach_scan_normal", "ground_beach_scan_roughness", "ground_beach_scan_params" } };
+			static const int base[2] = { SceneShaderRaytracing::RT_PARAM_GROUND_SAND_SCAN_ALBEDO, SceneShaderRaytracing::RT_PARAM_GROUND_BEACH_SCAN_ALBEDO };
+			for (int s = 0; s < 2; s++) {
+				const Variant pv = ms->global_shader_parameter_get_internal(scan_names[s][3]);
+				const Vector4 sp = pv.get_type() == Variant::VECTOR4 ? Vector4(pv) : Vector4();
+				bool any = false;
+				for (int k = 0; k < 3; k++) {
+					RID tex;
+					const Variant tv = sp.w > 0.5f ? ms->global_shader_parameter_get_internal(scan_names[s][k]) : Variant();
+					if (tv.get_type() == Variant::RID) {
+						tex = tv;
+					} else if (tv.get_type() == Variant::OBJECT) {
+						Object *t = tv;
+						if (t) {
+							tex = t->call(SNAME("get_rid"));
+						}
+					}
+					RID rd = tex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(tex) : RID();
+					rt_ubo.params[base[s] + k] = rd.is_valid() ? float(bindless_block->add_texture(rd)) : 0.0f;
+					any = any || (k == 0 && rd.is_valid());
+				}
+				// albedo, normal, roughness, then scale, normal strength, roughness mean (the slots run in that order)
+				rt_ubo.params[base[s] + 3] = any ? sp.x : 0.0f;
+				rt_ubo.params[base[s] + 4] = sp.y;
+				rt_ubo.params[base[s] + 5] = sp.z;
+			}
+			static const StringName band_name = "ground_beach_band";
+			const Variant bv = ms->global_shader_parameter_get_internal(band_name);
+			const Vector4 band = bv.get_type() == Variant::VECTOR4 ? Vector4(bv) : Vector4();
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_GROUND_BEACH_SEA_LEVEL] = band.x;
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_GROUND_BEACH_HEIGHT] = band.w > 0.5f ? band.y : -1e9f;
+		}
 		// WeatherMap3D's aerosol haze as a traced medium (weather_haze_medium: extinction, albedo, scale height, base;
 		// weather_haze_reach), published while the scene is path traced.
 		{

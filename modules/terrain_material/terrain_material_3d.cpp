@@ -3431,6 +3431,33 @@ void TerrainMaterial3D::_update_params() {
 		rs->global_shader_parameter_set("ground_mud_params", Vector4(1.0f / mud_scan->get_tile_size(), mud_scan->get_normal_texture().is_valid() ? mud_scan->get_normal_strength() : 0.0f,
 				mud_scan->get_roughness_texture().is_valid() ? mud_scan->get_roughness_mean() : 0.0f, 1.0f));
 	}
+	// The sand scans for the plain-material ground patch's sand and the path tracer (material.cpp ground_sand_detail()):
+	// the sand layer's scan and the beach overlay's, with the beach band (sea level, beach height) the shader's beach
+	// mask uses, so prints on a beach carry the beach sand's grain and on dunes the sand layer's.
+	{
+		RenderingServer *rs = RenderingServer::get_singleton();
+		const Ref<TerrainMaterialLayer> scans[2] = { layers[LAYER_SAND], overlays[OVERLAY_BEACH] };
+		static const char *names[2][4] = { { "ground_sand_scan_albedo", "ground_sand_scan_normal", "ground_sand_scan_roughness", "ground_sand_scan_params" },
+			{ "ground_beach_scan_albedo", "ground_beach_scan_normal", "ground_beach_scan_roughness", "ground_beach_scan_params" } };
+		for (int k = 0; k < 2; k++) {
+			const Ref<TerrainMaterialLayer> &l = scans[k];
+			if (l.is_null() || l->get_albedo_texture().is_null()) {
+				continue;
+			}
+			rs->global_shader_parameter_set(names[k][0], l->get_albedo_texture()->get_rid());
+			if (l->get_normal_texture().is_valid()) {
+				rs->global_shader_parameter_set(names[k][1], l->get_normal_texture()->get_rid());
+			}
+			if (l->get_roughness_texture().is_valid()) {
+				rs->global_shader_parameter_set(names[k][2], l->get_roughness_texture()->get_rid());
+			}
+			rs->global_shader_parameter_set(names[k][3], Vector4(1.0f / l->get_tile_size(), l->get_normal_texture().is_valid() ? l->get_normal_strength() : 0.0f,
+					l->get_roughness_texture().is_valid() ? l->get_roughness_mean() : 0.0f, 1.0f));
+		}
+		if (overlays[OVERLAY_BEACH].is_valid() && overlays[OVERLAY_BEACH]->get_albedo_texture().is_valid()) {
+			rs->global_shader_parameter_set("ground_beach_band", Vector4(sea_level, beach_height, 0.0f, 1.0f));
+		}
+	}
 	// Copies of this material (GroundSurface3D's near patch) follow its parameters through this signal.
 	emit_changed();
 }

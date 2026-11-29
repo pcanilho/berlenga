@@ -633,10 +633,28 @@
 				Lakes the last touch-ups made (in basins they dug or dammed, or where they changed a generated lake).
 			</description>
 		</method>
+		<method name="get_last_touch_up_rect" qualifiers="const">
+			<return type="Rect2" />
+			<description>
+				The area (world XZ) the last touch-ups changed: the brushes' areas, grown to the cells where the rivers or lakes moved. Empty when they redid the whole world.
+			</description>
+		</method>
+		<method name="get_last_touch_up_stages" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Time each stage of the last touch-ups took, in milliseconds, by name.
+			</description>
+		</method>
 		<method name="get_last_touch_up_msec" qualifiers="const">
 			<return type="float" />
 			<description>
 				Time the last touch-ups took, in milliseconds.
+			</description>
+		</method>
+		<method name="is_touching_up" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether touch-ups are running: [code]true[/code] between [signal changing] and [signal generated] emitted by [method apply_touch_ups], when the ground changes only where [method get_last_touch_up_rect] says.
 			</description>
 		</method>
 		<method name="guide_changed">
@@ -699,8 +717,9 @@
 		</method>
 		<method name="touch_up_changed">
 			<return type="void" />
+			<param index="0" name="area" type="Rect2" default="Rect2(0, 0, 0, 0)" />
 			<description>
-				Called by a [TerrainBrush3D] under this generator when it moves or changes: runs [method apply_touch_ups] and [method write_to_terrain] once the brush has been still for 0.4 s.
+				Called by a [TerrainBrush3D] under this generator when it moves or changes: runs [method apply_touch_ups] and [method write_to_terrain] once the brush has been still for 0.4 s. [param area] is the ground the change can reach (world XZ, before and after a move); the calls until the touch-ups run add up. With it the touch-ups redo only that area where the water stays as it was (the spray of falls reaching it, the drawn ground's chunks and maps), and [Landscape3D] and the stones redo only that area too. Empty: the whole world.
 			</description>
 		</method>
 		<method name="update_sun_focus">
@@ -792,7 +811,7 @@
 		<member name="detail_assumed_slope" type="float" setter="set_detail_assumed_slope" getter="get_detail_assumed_slope" default="0.6">
 			Slope the simulated ground is treated as having when steering the first gullies. Near the typical slope of the result.
 		</member>
-		<member name="detail_crest" type="float" setter="set_detail_crest" getter="get_detail_crest" default="1.0">
+		<member name="detail_crest" type="float" setter="set_detail_crest" getter="get_detail_crest" default="2.0">
 			Ridged noise on crests, as a share of twice the gully amplitude. Where opposite slopes meet (crests), the gullies fade to a share so they do not notch the crest into a regular comb, and this noise gives the crest irregular pinnacles and cols instead. 0 leaves crests to the gullies alone.
 		</member>
 		<member name="detail_depth" type="float" setter="set_detail_depth" getter="get_detail_depth" default="0.08">

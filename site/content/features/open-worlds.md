@@ -13,6 +13,7 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Streamed heights** (`Landscape3D.stream_heights`): heights load per piece as the camera needs them, on worker threads.
 - **Batched ground** (`Landscape3D.batch_quads`): ground pieces at the same resolution share one draw.
 - **Ground as occluder** (`Landscape3D.terrain_occluder`): ridges and hills hide what lies behind them.
+- **Erosion on demand** (`TerrainGenerator3D.tile_erosion_on_demand_side`): on large worlds the ground erodes tile by tile where it is read, with the same result.
 - **World cache** (`world/cache/enabled`): generated ground is stored and reloaded on the next launch.
 
 ## Plants, rocks and props
