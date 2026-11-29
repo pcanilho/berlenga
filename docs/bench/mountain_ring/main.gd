@@ -19,6 +19,7 @@ extends Node3D
 #   --landscape       the 1 m Landscape3D over the whole world: rebuild time, chunks, memory
 #   --spacing=M       its vertex spacing (1)
 #   --tree=0          with --landscape: the quadtree off (chunks only), for before/after
+#   --batch=0         with --landscape: same-resolution neighbours drawn alone, not batched (default 32 quads a side)
 #   --fly=N           with --landscape: N frames flying from the basin's centre towards the north face at --speed
 #                     m/s (200), per-frame level update times
 #   --view            a still: --cam=x,y,z --look=x,y,z (default: from the basin floor looking north at the face),
@@ -346,6 +347,7 @@ func _landscape() -> void:
 	landscape.lod_error = float(args.get("lod-error", "2"))
 	landscape.collision_enabled = false
 	landscape.lod_tree = args.get("tree", "1") != "0"
+	landscape.batch_quads = int(args.get("batch", "32"))
 	add_child(landscape)
 	landscape.camera = landscape.get_path_to(cam)
 	if args.has("view"):
@@ -374,7 +376,7 @@ func _landscape() -> void:
 			break
 		if args.has("settle-log") and frames % 50 == 0:
 			_log("  frame %d: update %d us, streamed %d, unread %d, pages %d, busy %s, builds %d" % [frames, st["update_usec"], st["chunks_streamed"], st["unread_chunks"], st.get("pages", 0), st.get("busy", false), st["mesh_builds"]])
-	_log("settled after %d frames, %d ms: triangles %d, instances %d (tiles %d, tree depth %d), levels %s, streamed %d, update %d us, %s" % [frames, Time.get_ticks_msec() - t, st["triangles"], st["instances"], st["tiles"], st["tree_depth"], st["chunks_per_level"], st["chunks_streamed"], st["update_usec"], _mem()])
+	_log("settled after %d frames, %d ms: triangles %d, instances %d (tiles %d, batches %d, tree depth %d), levels %s, streamed %d, update %d us, %s" % [frames, Time.get_ticks_msec() - t, st["triangles"], st["instances"], st["tiles"], st["batches"], st["tree_depth"], st["chunks_per_level"], st["chunks_streamed"], st["update_usec"], _mem()])
 
 
 func _place_camera() -> void:
@@ -413,7 +415,7 @@ func _fly(n: int) -> void:
 		worst = maxi(worst, us)
 		sum += us
 	var st: Dictionary = landscape.get_stats()
-	_log("fly %d frames at %.0f m/s: mean %.1f ms, worst %.1f ms, update %d us, apply %d us, instances %d (tiles %d), triangles %d, streamed %d, builds %d, %s" % [n, speed, sum / 1000.0 / n, worst / 1000.0, st["update_usec"], st["apply_usec"], st["instances"], st["tiles"], st["triangles"], st["chunks_streamed"], st["mesh_builds"], _mem()])
+	_log("fly %d frames at %.0f m/s: mean %.1f ms, worst %.1f ms, update %d us, apply %d us, instances %d (tiles %d, batches %d), triangles %d, streamed %d, builds %d, %s" % [n, speed, sum / 1000.0 / n, worst / 1000.0, st["update_usec"], st["apply_usec"], st["instances"], st["tiles"], st["batches"], st["triangles"], st["chunks_streamed"], st["mesh_builds"], _mem()])
 
 
 # --- Snow -----------------------------------------------------------------------------------------------------------

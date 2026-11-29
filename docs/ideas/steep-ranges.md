@@ -183,8 +183,38 @@ Also fixed: while the pool had room, paged streaming read ahead every drawn chun
 coarse to use a page, and each new page rebuilt meshes, so a wide view never settled; read-ahead now takes only
 drawn chunks one level from needing their page.
 
-Next for drawing: merge same-resolution neighbours into one draw (a tile drawn at its children's step when all
-four would draw at it: the same vertices, a quarter of the instances), and look at the pick's cost per drawn piece.
+Next for drawing: merge same-resolution neighbours into one draw (done: "Fewer draws: batches" below), and look at
+the pick's cost per drawn piece.
+
+### Fewer draws: batches (29 Nov, built)
+
+The established technique is batching (merging static draws that share a material into fewer, larger meshes; Wloka,
+"Batch, Batch, Batch: What Does It Really Mean?", GDC 2003), applied to the quadtree's pieces as chunked LOD's
+own neighbours: four sibling pieces drawn at the same depth (chunks at their coarsest level, or tiles) become one
+mesh over their parent's cell, and four such batches again, up to `batch_quads` quads a side (32 by default; 0
+turns it off). Each piece keeps its own triangles and edge mask on one shared vertex grid, so the ground drawn is
+the same, only the instance count drops. The restriction and the masks are picked first, from the pieces, so seams
+are unchanged; chunks with holes or cliff relief still draw alone, and a tile inside a batch keeps its hysteresis.
+The merge pass reads dense per-depth slot grids, not hash maps (the first version with hash maps added 3 ms at
+4 m and 8 ms at 1 m to the level update).
+
+Check (terrain_gen `--landscape-test`): with and without batches the drawn triangles are identical, from high up
+and low down, and the quadtree stays crack-free. Ring at 720 pixels, same flags as above, 300 frames at 200 m/s:
+
+| | instances | level update | apply | mesh builds | mean / worst frame |
+| --- | --- | --- | --- | --- | --- |
+| 4 m, no batches | 16,197 | 4.7 ms | 1.0 ms | 19,089 | 15.2 / 42.2 ms |
+| 4 m, batches | 4,881 (2,068 batches) | 4.4 ms | 0.8 ms | 7,407 | 16.2 / 78.7 ms |
+| 1 m, no batches | 24,415 | 13.0 ms | 6.3 ms | 50,926 | 82.1 / 151.1 ms |
+| 1 m, batches | 9,091 (3,537 batches) | 12.7 ms | 2.0 ms | 32,072 | 65.9 / 182.5 ms |
+
+The cloud renders on the CPU (lavapipe), where a draw costs little next to shading, so the frame times here say
+little about the instance count; on a GPU the count is what the renderer walks per view and per shadow cascade.
+The worst frames vary run to run in the cloud. A PC A/B of the fly is queued with the other benches.
+
+Frames from the basin floor (4 m, 640 x 360), batches against none: raster no pixel off by more than 1 of 255 (625
+draw calls against 2,347 after culling, 3% more primitives since larger meshes cull coarser), path traced 8 pixels
+of 230,400 off by more than 8 (sampling noise from a different instance hierarchy).
 
 ### Large-world fix 3: generator passes that grow with area (29 Nov, measuring first)
 
