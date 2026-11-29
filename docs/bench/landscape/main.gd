@@ -1302,6 +1302,10 @@ func _ready() -> void:
 		_log("saved %s frames to %s_####.png" % [args["clip"], out.get_basename()])
 		get_tree().quit(0)
 		return
+	if rainfall != null and weather != null:
+		# The rain at the camera as the shot is taken: the weather's at the eye, and what RainFall3D draws from it.
+		var eye_r := get_viewport().get_camera_3d().global_position
+		_log("rain at the camera: weather %.4f mm/h (base %.2f), RainFall3D %.4f mm/h, %d drops" % [weather.get_rain_at(eye_r), weather.rain_rate, rainfall.get_rainfall_rate(), rainfall.get_visible_drops()])
 	if out != "":
 		if rocks and rocks.has_method("get_rt_stats"):
 			_log("rocks rt: %s (rt_instanced_cells %s)" % [str(rocks.get_rt_stats()), str(rocks.rt_instanced_cells)])
@@ -3485,6 +3489,8 @@ func _build_weather() -> void:
 	rainfall.name = "Rainfall"
 	add_child(rainfall)
 	rainfall.snow_cover = rainfall.get_path_to(snow)
+	if args.get("rainfall", "1") == "0":
+		rainfall.falling_enabled = false # --rainfall=0: no falling rain particles (A/B for the rain at the camera)
 	runoff = WeatherRunoff3D.new()
 	runoff.name = "Runoff"
 	runoff.extent = 4096.0

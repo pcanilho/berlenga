@@ -42,7 +42,9 @@ float rain_impact_flux(float p_rate, float p_d1, float p_d2) {
 	float lam = 4.1 * pow(max(p_rate, 0.01), -0.21);
 	float l2 = lam + 0.6;
 	float f = 9.65 * (exp(-lam * p_d1) - exp(-lam * p_d2)) / lam - 10.3 * (exp(-l2 * p_d1) - exp(-l2 * p_d2)) / l2;
-	return max(8000.0 * f, 0.0);
+	// Below the fit's floor (0.01 mm/h) the sizes stay the floor's and the impacts thin with the rate (RainFall3D's
+	// drop_number_density): a storm's far tail, a ten-thousandth of a mm/h, rings a pond as little as it wets it.
+	return max(8000.0 * f, 0.0) * clamp(p_rate / 0.01, 0.0, 1.0);
 }
 
 // The slope (dh/dx, dh/dz) of one ring p_age seconds old at offset p_d from its impact.

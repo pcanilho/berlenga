@@ -2869,6 +2869,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			// Frost-shattered stones in the fines of cold soil where it does not sort (frost_rubble): the share of the
 			// ground each class covers at full gate (a periglacial slope's stony diamicton seen from above).
 			const bool rubble_on = frost && frost->rubble_any && sd2 > sd1 * 1.01f;
+			const bool rubble_front = rubble_on && gen->get_solifluction_lobe_count() > 0;
 			static const float rubble_cover[3] = { 0.22f, 0.14f, 0.08f };
 			// The share of the ground each class covers in the stone domains (the borders are clast-supported: Washburn
 			// 1956; Hallet 2013); stones of the coarse end, frost-heaved.
@@ -3146,7 +3147,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							pd.key = _library_key(type, RockGenerator::FAMILY_ROCKFALL, RF_DETAIL_BIN + cls);
 							pd.film = 0.0f;
 							pd.size = sd1 * Math::pow(sd2 / sd1, Math::pow(rng.randf(), 0.6f));
-							if (cls == 0 && rng.randf() < 0.05f) {
+							// On a lobe's stony front a third of the coarse class are cobbles.
+							const float on_front = rubble_front ? float(gen->get_solifluction_at(pd.xz).y) : 0.0f;
+							if (cls == 0 && rng.randf() < 0.05f + 0.3f * on_front) {
 								pd.size = 0.15f * Math::pow(0.5f / 0.15f, rng.randf());
 							}
 							if (rfall != Vector2() && rng.randf() < 0.67f) {
@@ -4022,9 +4025,14 @@ float RockField3D::_rubble_gate(const TerrainGenerator3D *p_gen, const FrostClim
 	const float slope = Math::rad_to_deg(Math::acos(CLAMP(float(r_normal.y), -1.0f, 1.0f)));
 	const float steep = 1.0f - Math::smoothstep(30.0f, 38.0f, slope);
 	const float july = p_frost.july - p_frost.lapse_july * (h - p_frost.reference) / 1000.0f;
-	const float seen = 0.2f + 0.8f * WorldContracts::bare_share_for_july(july);
+	float seen = 0.2f + 0.8f * WorldContracts::bare_share_for_july(july);
 	const float thin = 0.8f + 0.2f * (1.0f - Math::smoothstep(0.3f, 1.0f, float(p_gen->get_soil_depth(at))));
-	return cold * soil * steep * (1.0f - sorts) * seen * thin;
+	// Solifluction lobes (TerrainGenerator3D.solifluction_lobes): stone-banked fronts. The creeping layer carries its
+	// stones to the front, where they pile into the riser and its toe and stay bare; the tread behind is the fines,
+	// with few (Benedict 1970; Matsuoka 2001).
+	const Vector3 lobe = p_gen->get_solifluction_at(at);
+	seen = MAX(seen, 0.8f * float(lobe.y));
+	return cold * soil * steep * (1.0f - sorts) * seen * thin * (1.0f - 0.6f * float(lobe.z)) * (1.0f + 2.5f * float(lobe.y));
 }
 
 float RockField3D::get_frost_rubble_at(const Vector3 &p_position) const {

@@ -394,6 +394,7 @@ void Landscape3D::_measure_task(uint32_t p_index, void *p_userdata) {
 
 void Landscape3D::_bump_chunk_gen(int p_chunk) {
 	chunks[p_chunk].gen++;
+	occluder_dirty = true;
 	const int cx = p_chunk % cw, cz = p_chunk / cw;
 	for (int d = 1; d <= tree_depth; d++) {
 		tiles[d][(cz >> d) * tile_w[d] + (cx >> d)].gen++;
@@ -1939,6 +1940,7 @@ void Landscape3D::set_physics_material(const Ref<PhysicsMaterial> &p_material) {
 
 void Landscape3D::_free_instances() {
 	_free_tile_draws();
+	_free_occluder();
 	for (Chunk &c : chunks) {
 		if (c.instance.is_valid()) {
 			RS::get_singleton()->free_rid(c.instance);
@@ -1970,6 +1972,141 @@ void Landscape3D::_create_instances() {
 	_update_transforms();
 	_apply_material();
 	lods_dirty = true; // tiles come back with the next pick
+	occluder_dirty = true;
+}
+
+/* Terrain occluder (docs/ideas/far-ring-occlusion-streaming.md, step 1) */
+
+void Landscape3D::_free_occluder() {
+	RS *rs = RS::get_singleton();
+	if (occluder_instance.is_valid()) {
+		rs->free_rid(occluder_instance);
+		occluder_instance = RID();
+	}
+	if (occluder.is_valid()) {
+		rs->free_rid(occluder);
+		occluder = RID();
+	}
+	occluder_triangles = 0;
+}
+
+// A grid of occluder cells, occluder_cell_chunks chunks a side, its vertices on the cell corners. Each vertex sits at
+// the lowest ground of every chunk within reach of the cells around it, so a triangle (between its vertices' heights)
+// never rises above the ground it covers. The reach adds the relief's horizontal push (about 3.5 cliff_relief or
+// bank_relief: a face's drawn point can stand that far from its grid point, as low as the grid there) and a margin for
+// the terracettes' steps. A chunk's min_h is the lowest of the heights it draws (all its points when read in full,
+// its 4 m grid while not: the drawn mesh then interpolates that grid). Cells over a hole are left open. Rebuilt at
+// most once a second as chunks change (the occlusion buffer rebuilds its BVH for each change).
+void Landscape3D::_update_occluder(bool p_force) {
+	const bool want = terrain_occluder && !chunks.is_empty() && is_inside_tree() && get_world_3d().is_valid();
+	if (!want) {
+		if (occluder.is_valid()) {
+			_free_occluder();
+		}
+		return;
+	}
+	if (!occluder_dirty && occluder.is_valid()) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (!p_force && occluder.is_valid() && now - occluder_built_usec < 1000000) {
+		return;
+	}
+	occluder_dirty = false;
+	occluder_built_usec = now;
+	RS *rs = RS::get_singleton();
+	const int k = MAX(1, occluder_cell_chunks);
+	const real_t csize = chunk_quads * spacing;
+	const int ow = (cw + k - 1) / k, oh = (ch + k - 1) / k; // cells
+	const real_t reach = 3.5 * MAX(cliff_relief, bank_relief);
+	const int rc = int(Math::ceil(reach / csize)); // extra chunks a side for the relief's reach
+	const real_t margin = 0.5 + (terracette_relief > 0.0 ? 1.0 : 0.0);
+	// The lowest ground per cell (with the reach), and which cells hold a hole.
+	LocalVector<float> cell_min;
+	LocalVector<uint8_t> cell_open;
+	cell_min.resize(ow * oh);
+	cell_open.resize(ow * oh);
+	for (int oz = 0; oz < oh; oz++) {
+		for (int ox = 0; ox < ow; ox++) {
+			float lo = 1e30f;
+			bool open = false;
+			const int x0 = MAX(0, ox * k - rc), x1 = MIN(cw - 1, ox * k + k - 1 + rc);
+			const int z0 = MAX(0, oz * k - rc), z1 = MIN(ch - 1, oz * k + k - 1 + rc);
+			for (int z = z0; z <= z1; z++) {
+				for (int x = x0; x <= x1; x++) {
+					lo = MIN(lo, chunks[z * cw + x].min_h);
+				}
+			}
+			for (int z = oz * k; z < MIN(ch, oz * k + k) && !open; z++) {
+				for (int x = ox * k; x < MIN(cw, ox * k + k) && !open; x++) {
+					open = chunk_holes.has(z * cw + x);
+				}
+			}
+			cell_min[oz * ow + ox] = lo;
+			cell_open[oz * ow + ox] = open;
+		}
+	}
+	// Vertices on the cell corners, each at the lowest of the cells round it; the far edge clamps to the grid.
+	const real_t ext_x = (vw - 1) * spacing, ext_z = (vh - 1) * spacing;
+	PackedVector3Array verts;
+	verts.resize((ow + 1) * (oh + 1));
+	Vector3 *vp = verts.ptrw();
+	for (int vz = 0; vz <= oh; vz++) {
+		for (int vx = 0; vx <= ow; vx++) {
+			float lo = 1e30f;
+			for (int dz = -1; dz <= 0; dz++) {
+				for (int dx = -1; dx <= 0; dx++) {
+					const int cx = vx + dx, cz = vz + dz;
+					if (cx >= 0 && cz >= 0 && cx < ow && cz < oh) {
+						lo = MIN(lo, cell_min[cz * ow + cx]);
+					}
+				}
+			}
+			vp[vz * (ow + 1) + vx] = Vector3(origin.x + MIN(vx * k * csize, ext_x), lo - margin, origin.y + MIN(vz * k * csize, ext_z));
+		}
+	}
+	PackedInt32Array idx;
+	idx.resize(ow * oh * 6);
+	int32_t *ip = idx.ptrw();
+	int n = 0;
+	for (int oz = 0; oz < oh; oz++) {
+		for (int ox = 0; ox < ow; ox++) {
+			if (cell_open[oz * ow + ox]) {
+				continue;
+			}
+			const int a = oz * (ow + 1) + ox, b = a + 1, c = a + ow + 1, d = c + 1;
+			ip[n++] = a;
+			ip[n++] = c;
+			ip[n++] = b;
+			ip[n++] = b;
+			ip[n++] = c;
+			ip[n++] = d;
+		}
+	}
+	idx.resize(n);
+	occluder_triangles = n / 3;
+	if (occluder.is_null()) {
+		occluder = rs->occluder_create();
+	}
+	rs->occluder_set_mesh(occluder, verts, idx);
+	if (occluder_instance.is_null()) {
+		occluder_instance = rs->instance_create();
+		rs->instance_set_base(occluder_instance, occluder);
+		rs->instance_set_scenario(occluder_instance, get_world_3d()->get_scenario());
+		rs->instance_set_transform(occluder_instance, get_global_transform());
+	}
+}
+
+void Landscape3D::set_terrain_occluder(bool p_enable) {
+	terrain_occluder = p_enable;
+	occluder_dirty = true;
+	_update_occluder(true);
+}
+
+void Landscape3D::set_occluder_cell_chunks(int p_chunks) {
+	occluder_cell_chunks = CLAMP(p_chunks, 1, 64);
+	occluder_dirty = true;
+	_update_occluder(true);
 }
 
 void Landscape3D::_update_transforms() {
@@ -1984,6 +2121,9 @@ void Landscape3D::_update_transforms() {
 		if (kv.value.instance.is_valid()) {
 			RS::get_singleton()->instance_set_transform(kv.value.instance, xf * Transform3D(Basis(), _tile_corner(int(kv.key >> 24), int(kv.key & 0xFFFFFF))));
 		}
+	}
+	if (occluder_instance.is_valid()) {
+		RS::get_singleton()->instance_set_transform(occluder_instance, xf);
 	}
 }
 
@@ -3102,6 +3242,7 @@ void Landscape3D::set_cast_shadows(bool p_enable) {
 
 void Landscape3D::clear() {
 	_on_source_changing();
+	_free_occluder();
 	chunk_holes.clear();
 	if (TerrainGenerator3D *hg = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(hole_source))) {
 		const Callable hcb = callable_mp(this, &Landscape3D::_on_holes_changed);
@@ -4334,6 +4475,7 @@ void Landscape3D::_notification(int p_what) {
 			_publish_cliff_relief();
 			_update_collision();
 			_launch_heights();
+			_update_occluder(false);
 			if (frame % 60 == 0) {
 				_evict(false);
 			}
@@ -4380,6 +4522,11 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bank_relief"), &Landscape3D::get_bank_relief);
 	ClassDB::bind_method(D_METHOD("get_cliff_point", "global_position"), &Landscape3D::get_cliff_point);
 	ClassDB::bind_method(D_METHOD("set_cast_shadows", "enable"), &Landscape3D::set_cast_shadows);
+	ClassDB::bind_method(D_METHOD("set_terrain_occluder", "enable"), &Landscape3D::set_terrain_occluder);
+	ClassDB::bind_method(D_METHOD("is_terrain_occluder"), &Landscape3D::is_terrain_occluder);
+	ClassDB::bind_method(D_METHOD("set_occluder_cell_chunks", "chunks"), &Landscape3D::set_occluder_cell_chunks);
+	ClassDB::bind_method(D_METHOD("get_occluder_cell_chunks"), &Landscape3D::get_occluder_cell_chunks);
+	ClassDB::bind_method(D_METHOD("get_occluder_triangles"), &Landscape3D::get_occluder_triangles);
 	ClassDB::bind_method(D_METHOD("is_casting_shadows"), &Landscape3D::is_casting_shadows);
 	ClassDB::bind_method(D_METHOD("set_camera", "path"), &Landscape3D::set_camera);
 	ClassDB::bind_method(D_METHOD("get_camera"), &Landscape3D::get_camera);
@@ -4440,6 +4587,8 @@ void Landscape3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bank_relief", PROPERTY_HINT_RANGE, "0,2,0.05,or_greater,suffix:m"), "set_bank_relief", "get_bank_relief");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "terracette_relief", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_terracette_relief", "get_terracette_relief");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cast_shadows"), "set_cast_shadows", "is_casting_shadows");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "terrain_occluder"), "set_terrain_occluder", "is_terrain_occluder");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "occluder_cell_chunks", PROPERTY_HINT_RANGE, "1,64,1"), "set_occluder_cell_chunks", "get_occluder_cell_chunks");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "stream_heights"), "set_stream_heights", "is_streaming_heights");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "camera", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Camera3D"), "set_camera", "get_camera");
 	ADD_GROUP("Collision", "collision_");

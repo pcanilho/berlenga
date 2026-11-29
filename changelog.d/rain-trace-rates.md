@@ -1,0 +1,1 @@
+- Rain: below 0.01 mm/h (the Marshall-Palmer fit's floor) falling drops, rings on water and the rain's haze thin in proportion to the rate instead of staying at the floor's density, so a storm's far tail no longer puts drizzle and rings round the camera.

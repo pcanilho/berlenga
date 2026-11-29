@@ -87,6 +87,12 @@ RDR2's forests.
 1. **Terrain as occluder.** The quadtree's coarse nodes publish a conservative occluder mesh: each vertex at the
    lowest ground under its footprint, so it never rises above the real surface (Battlefield; Terrain3D). About
    128 m cells over the world. Raster camera pass only. Rebuilt per node when the node's ground changes.
+   **Built (29 Nov, `Landscape3D.terrain_occluder`, on; `occluder_cell_chunks` 2):** cells of 2 chunks, each corner at
+   the lowest ground of the chunks within the relief's reach less a margin, cells with holes open, rebuilt at most once
+   a second as chunks change. Ring bench (`--occlusion=1 --props=3000`, 4 m ground, basin floor looking north, 640x360):
+   frames byte-identical on and off; occluder 24,200 triangles; objects drawn 2,440 to 2,301, primitives 86,820 to
+   83,598. Small here because far ground draws as large quadtree nodes whose boxes are rarely all behind a ridge,
+   and the props are few: the gain grows with step 3 (small cells behind ridges). Tuning the cell size is open.
 2. **Shadows of the far side.** The far ring's casters go into cached distant shadow levels refreshed over several
    frames (Cyberpunk), and casters whose shadows the ring hides are dropped (Cyberpunk; Hill and Collin shafts).
    Measure first: the share of shadow primitives behind the ring from the basin floor.

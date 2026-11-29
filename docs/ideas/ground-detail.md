@@ -1081,3 +1081,18 @@ Ballantyne 2018); under a closed sward they are turf-banked. Plan: a lobe patter
 (elongated cells along the fall line), its riser relief published through the landscape's relief contract
 (WorldGround.relief_at, so the terrain, stones, plants and snow all read the same ground) and the stone-banked fronts
 as dense clast banks of the coarse classes on the riser, the treads keeping the rubble above.
+
+- Built in the ground itself rather than as drawn relief: a 1 m riser has to be in the collision, the water's flow and
+  every reader of the height, so the lobes are a TerrainGenerator3D pass (`solifluction_lobes`, on), added in
+  get_height as the nebkhas are. Its climate is the generator's climate_recipe (the same recipe the weather reads):
+  mean annual air under about +2 C at the height, 300 mm a year and up; none without a recipe. Sites on a jittered
+  14 m lattice over open soil of 5 to 20 degrees (no rock, talus, sand, water or sea shore), kept by suitability and
+  patches of about 90 m, so they run in trains. Each lobe: a front 0.25 to 1.2 m high (most low), 6 to 17 m wide, its
+  middle a quarter to half its half-width ahead of its sides (the tongue), the tread 0.8 to 2 widths long thickening
+  downslope to the front, the riser at about 38 degrees from the level; overlaps merge by the highest.
+  get_solifluction_at gives the thickness, the front and the tread.
+- Stone-banked fronts: RockField3D's frost rubble reads the lobes. On the front (the riser with its crest and toe) its
+  share is 3.5 times and seen as bare (the bank is openwork), a third of the coarse class there are cobbles; on the
+  tread behind it 0.4 times (the fines).
+- Bench: rocks --world --uplift=0.3 --frost=-8 --lobe-spot (prints the profile down the fall line), --no-lobes for the
+  before frame with the same climate.

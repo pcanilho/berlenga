@@ -2637,6 +2637,8 @@ bool TerrainGenerator3D::generate() {
 	stage_done("springs");
 	_carve_oases();
 	stage_done("oases");
+	_build_lobes();
+	stage_done("lobes");
 	// After the tiles: the sky is read from the final ground.
 	_bake_sky();
 	stage_done("sky");
@@ -3287,6 +3289,9 @@ float TerrainGenerator3D::_ground(real_t p_x, real_t p_z) const {
 		if (!oases.is_empty()) {
 			g = _oasis_height(p_x, p_z, g);
 		}
+	}
+	if (!lobe_buckets.is_empty()) {
+		g += _lobe_sample(p_x, p_z).x;
 	}
 	return g;
 }
@@ -4507,6 +4512,171 @@ float TerrainGenerator3D::_nebkha_sample(real_t p_x, real_t p_z) const {
 		best = MAX(best, float(hgt));
 	}
 	return best;
+}
+
+/* Solifluction lobes (docs/ideas/ground-detail.md, "Stony cold slopes and solifluction lobes") */
+
+namespace {
+const real_t LOBE_SPACING = 14.0; // m between candidate sites
+const real_t LOBE_BUCKET = 32.0;
+} // namespace
+
+// Solifluction lobes: on cold, wet soil slopes the thawing active layer creeps downslope (frost creep and gelifluction)
+// and piles into tongues, each a tread that thickens downslope to a steep front (Matsuoka 2001, Earth-Science Reviews
+// 55: slopes of about 5 to 20 degrees, risers 0.2 to 1.5 m, lobes some metres to tens of metres across; Benedict 1970
+// for the Front Range). The climate is the generator's climate_recipe (mean annual air under about +2 C after the lapse,
+// 300 mm a year and up: as RockField3D's frost gates read the weather's); open soil only (no rock, talus, sand or
+// water). Sites on a jittered 14 m lattice kept with a chance of 0.9 x suitability x solifluction_lobes, clustered in
+// patches of about 90 m, so the lobes run in trains and overlap (merged by the highest). Each lobe: a front riser of
+// 0.25 to 1.2 m (most low), its plan a tongue whose middle runs ahead of its sides, 6 to 17 m wide, the tread behind it
+// 0.8 to 2 widths long; the riser stands at about 38 degrees from the level (steeper on the steeper slopes' risers
+// would overhang the next tread). Stone-banked fronts are RockField3D's (frost_rubble reads get_solifluction_at).
+void TerrainGenerator3D::_build_lobes() {
+	lobes.clear();
+	lobe_buckets.clear();
+	lobe_bx = lobe_bz = 0;
+	if (solifluction_lobes <= 0.0 || climate_recipe.is_null() || heights.size() != uint32_t(nx * ny)) {
+		return;
+	}
+	const float maat0 = 0.5f * (climate_recipe->get_temperature_january() + climate_recipe->get_temperature_july());
+	const float lapse = 0.5f * (climate_recipe->get_lapse_rate_january() + climate_recipe->get_lapse_rate_july());
+	const float reference = climate_recipe->get_reference_height();
+	const float wet = Math::smoothstep(250.0f, 500.0f, climate_recipe->get_precipitation());
+	if (wet <= 0.0f) {
+		return;
+	}
+	float top = -1.0e9f;
+	for (uint32_t i = 0; i < heights.size(); i++) {
+		top = MAX(top, float(heights[i]));
+	}
+	if (maat0 - lapse * (top - reference) / 1000.0f >= 2.0f) {
+		return; // nowhere cold enough
+	}
+	const Rect2 r = result_rect.grow(-8.0);
+	if (r.size.x <= 0.0 || r.size.y <= 0.0) {
+		return;
+	}
+	const int cx = int(r.size.x / LOBE_SPACING), cz = int(r.size.y / LOBE_SPACING);
+	const bool has_water = water_body.size() == uint32_t(nx * ny);
+	const uint32_t k = uint32_t(seed) ^ 0x501Fu;
+	for (int z = 0; z < cz; z++) {
+		for (int x = 0; x < cx; x++) {
+			const uint32_t id = uint32_t(z) * 65521u + uint32_t(x);
+			const real_t keep = neb_unit(neb_hash(k, id, 0u));
+			if (keep > real_t(0.9) * solifluction_lobes) {
+				continue;
+			}
+			const Vector2 p(r.position.x + (x + 0.15 + 0.7 * neb_unit(neb_hash(k, id, 1u))) * LOBE_SPACING, r.position.y + (z + 0.15 + 0.7 * neb_unit(neb_hash(k, id, 2u))) * LOBE_SPACING);
+			const float maat = maat0 - lapse * (_sample(heights, p.x, p.y) - reference) / 1000.0f;
+			const float cold = 1.0f - Math::smoothstep(-1.0f, 2.0f, maat);
+			if (cold <= 0.0f) {
+				continue;
+			}
+			if (has_water) {
+				const int gi = CLAMP(int(Math::round((p.y - result_rect.position.y) / cell_size)), 0, ny - 1) * nx + CLAMP(int(Math::round((p.x - result_rect.position.x) / cell_size)), 0, nx - 1);
+				if (water_body[gi] != 0) {
+					continue;
+				}
+			}
+			const Vector3 at(p.x, 0.0, p.y);
+			const real_t h = get_height(at);
+			if (has_sea && h < sea_level + 2.5) {
+				continue;
+			}
+			// The hillside over 4 m: about 5 to 20 degrees (full from 7 to 18).
+			const real_t e = 4.0;
+			const real_t gx = (get_height(Vector3(p.x + e, 0.0, p.y)) - get_height(Vector3(p.x - e, 0.0, p.y))) / (2.0 * e);
+			const real_t gz = (get_height(Vector3(p.x, 0.0, p.y + e)) - get_height(Vector3(p.x, 0.0, p.y - e))) / (2.0 * e);
+			const real_t steep = Math::sqrt(gx * gx + gz * gz);
+			real_t suit = cold * wet * Math::smoothstep(real_t(0.08), real_t(0.12), steep) * (1.0 - Math::smoothstep(real_t(0.33), real_t(0.38), steep));
+			if (suit <= 0.0) {
+				continue;
+			}
+			const Vector3 at_h(p.x, h, p.y);
+			suit *= 1.0 - Math::smoothstep(real_t(0.4), real_t(0.7), get_rock_exposure(at_h));
+			suit *= 1.0 - Math::smoothstep(real_t(0.1), real_t(0.3), get_talus(at_h));
+			if (suit <= 0.0 || get_sand_depth_at(at_h) > 0.05 || get_water_depth(at_h) > 0.03) {
+				continue;
+			}
+			suit *= Math::smoothstep(real_t(0.3), real_t(0.6), neb_patch(k, p.x / 90.0, p.y / 90.0));
+			if (keep > real_t(0.9) * solifluction_lobes * suit) {
+				continue;
+			}
+			Lobe lb;
+			lb.pos = p;
+			lb.fall = Vector2(-gx, -gz) / steep;
+			const real_t u = neb_unit(neb_hash(k, id, 3u));
+			lb.height = float(0.25 + 0.95 * TerrainDMath::pow(u, real_t(1.8)));
+			lb.half = float(0.5 * (4.0 + 9.0 * lb.height + 4.0 * neb_unit(neb_hash(k, id, 4u))));
+			lb.length = float(2.0 * lb.half * (0.8 + 1.2 * neb_unit(neb_hash(k, id, 5u))));
+			lb.bulge = float(lb.half * (0.25 + 0.3 * neb_unit(neb_hash(k, id, 6u))));
+			// The riser's run: a smoothstep's steepest is 1.5 x height / run over the hillside's own slope, about
+			// 38 degrees from the level (tan 0.78), never steeper than 60 degrees over the ground.
+			lb.run = float(1.5 * lb.height / MAX(0.78 - steep, 0.35));
+			lobes.push_back(lb);
+		}
+	}
+	if (lobes.is_empty()) {
+		return;
+	}
+	real_t reach = 0.0;
+	for (const Lobe &lb : lobes) {
+		reach = MAX(reach, real_t(MAX(lb.length + lb.bulge, MAX(1.1f * lb.half, lb.run))));
+	}
+	lobe_origin = r.position - Vector2(reach, reach);
+	lobe_bx = int(Math::ceil((r.size.x + 2.0 * reach) / LOBE_BUCKET)) + 1;
+	lobe_bz = int(Math::ceil((r.size.y + 2.0 * reach) / LOBE_BUCKET)) + 1;
+	lobe_buckets.resize(lobe_bx * lobe_bz);
+	for (uint32_t i = 0; i < lobes.size(); i++) {
+		const Lobe &lb = lobes[i];
+		const real_t rr = MAX(lb.length + lb.bulge, MAX(1.1f * lb.half, lb.run));
+		const int bx0 = CLAMP(int((lb.pos.x - rr - lobe_origin.x) / LOBE_BUCKET), 0, lobe_bx - 1);
+		const int bx1 = CLAMP(int((lb.pos.x + rr - lobe_origin.x) / LOBE_BUCKET), 0, lobe_bx - 1);
+		const int bz0 = CLAMP(int((lb.pos.y - rr - lobe_origin.y) / LOBE_BUCKET), 0, lobe_bz - 1);
+		const int bz1 = CLAMP(int((lb.pos.y + rr - lobe_origin.y) / LOBE_BUCKET), 0, lobe_bz - 1);
+		for (int bz = bz0; bz <= bz1; bz++) {
+			for (int bx = bx0; bx <= bx1; bx++) {
+				lobe_buckets[bz * lobe_bx + bx].push_back(i);
+			}
+		}
+	}
+	print_verbose(vformat("TerrainGenerator3D: %d solifluction lobes.", int(lobes.size())));
+}
+
+// The lobes at a point: x the thickness they add (the tread rising from nothing at its back to the front's height,
+// the riser falling over its run, the sides falling off over the outer fifth of the half width), y the front (the
+// riser with its crest and toe, a few decimetres each side), z the tread behind it; overlapping lobes by the highest.
+Vector3 TerrainGenerator3D::_lobe_sample(real_t p_x, real_t p_z) const {
+	if (lobe_buckets.is_empty()) {
+		return Vector3();
+	}
+	const int bx = int(Math::floor((p_x - lobe_origin.x) / LOBE_BUCKET)), bz = int(Math::floor((p_z - lobe_origin.y) / LOBE_BUCKET));
+	if (bx < 0 || bz < 0 || bx >= lobe_bx || bz >= lobe_bz) {
+		return Vector3();
+	}
+	real_t best = 0.0, front = 0.0, tread = 0.0;
+	for (uint32_t i : lobe_buckets[bz * lobe_bx + bx]) {
+		const Lobe &lb = lobes[i];
+		const real_t dx = p_x - lb.pos.x, dz = p_z - lb.pos.y;
+		const real_t a = Math::abs(-dx * lb.fall.y + dz * lb.fall.x) / lb.half;
+		if (a >= 1.1) {
+			continue;
+		}
+		// Past the front (positive) along the fall line; the front's sides lag behind its middle.
+		const real_t am = MIN(a, real_t(1.0));
+		const real_t q = dx * lb.fall.x + dz * lb.fall.y + lb.bulge * am * am;
+		if (q > lb.run + 0.4 || q < -lb.length) {
+			continue;
+		}
+		const real_t side = 1.0 - Math::smoothstep(real_t(0.8), real_t(1.1), a);
+		const real_t along = q <= 0.0 ? Math::smoothstep(real_t(-lb.length), real_t(-0.25 * lb.length), q) : 1.0 - Math::smoothstep(real_t(0.0), real_t(lb.run), q);
+		const real_t t = lb.height * side * along;
+		best = MAX(best, t);
+		const real_t f = side * Math::smoothstep(real_t(-0.6), real_t(-0.2), q) * (1.0 - Math::smoothstep(real_t(lb.run), real_t(lb.run + 0.4), q));
+		front = MAX(front, f);
+		tread = MAX(tread, side * Math::smoothstep(real_t(-lb.length), real_t(-0.6 * lb.length), q) * (1.0 - Math::smoothstep(real_t(-0.6), real_t(-0.2), q)));
+	}
+	return Vector3(best, front, MIN(tread, 1.0 - front));
 }
 
 /* Oases (docs/ideas/dunes.md, "Oases") */
@@ -11162,6 +11332,10 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_nebkha_density"), &TerrainGenerator3D::get_nebkha_density);
 	ClassDB::bind_method(D_METHOD("get_nebkha_height", "global_position"), &TerrainGenerator3D::get_nebkha_height);
 	ClassDB::bind_method(D_METHOD("get_nebkhas", "rect"), &TerrainGenerator3D::get_nebkhas);
+	ClassDB::bind_method(D_METHOD("set_solifluction_lobes", "density"), &TerrainGenerator3D::set_solifluction_lobes);
+	ClassDB::bind_method(D_METHOD("get_solifluction_lobes"), &TerrainGenerator3D::get_solifluction_lobes);
+	ClassDB::bind_method(D_METHOD("get_solifluction_at", "global_position"), &TerrainGenerator3D::get_solifluction_at);
+	ClassDB::bind_method(D_METHOD("get_solifluction_lobe_count"), &TerrainGenerator3D::get_solifluction_lobe_count);
 	ClassDB::bind_method(D_METHOD("set_oasis_count", "count"), &TerrainGenerator3D::set_oasis_count);
 	ClassDB::bind_method(D_METHOD("get_oasis_count"), &TerrainGenerator3D::get_oasis_count);
 	ClassDB::bind_method(D_METHOD("set_oasis_springs", "path"), &TerrainGenerator3D::set_oasis_springs);
@@ -11443,6 +11617,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "oasis_count", PROPERTY_HINT_RANGE, "0,64,1"), "set_oasis_count", "get_oasis_count");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "oasis_springs", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Node3D"), "set_oasis_springs", "get_oasis_springs");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "nebkha_density", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_nebkha_density", "get_nebkha_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "solifluction_lobes", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_solifluction_lobes", "get_solifluction_lobes");
 	ADD_GROUP("Lakes", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "lake_count", PROPERTY_HINT_RANGE, "0,256,1"), "set_lake_count", "get_lake_count");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "lakes", PROPERTY_HINT_ARRAY_TYPE, "NodePath"), "set_lakes", "get_lakes");
