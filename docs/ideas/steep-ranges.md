@@ -227,6 +227,28 @@ whole fine bake. The path tracer finds the hills itself and does not read these 
 
 Still whole-world: far sun shadows (the sun's horizon map, on the 32 m grid now on a large world) and the spray map.
 
+#### Droplet erosion tiles on a large world (measured 29 Nov, design)
+
+At the defaults (`tile_erosion_spacing` 2 m) the ring's droplet pass covers 28,000^2 nodes: the run passed 13 GB
+resident before it was stopped, and the world cache took about 4 GB of tiles (the optimisation thread's run filled
+the cloud disk; its 6 to 9 ms level updates came from the same run, and the ring with the pass off settles in 5
+frames at 0.7 ms an update). The flow texture is already skipped past 16,384 nodes a side.
+
+The pass is tiled already: each 512 m tile erodes with a 128 m apron from its own inputs, and a node's value is the
+tiles over it blended by a smoothstep over the apron. So a tile's result does not depend on when it is computed,
+and the pass can run on demand (as Horizon Zero Dawn and Far Cry 5 build world data per tile near the player):
+
+1. Past a node budget (as the sky window), `generate()` keeps the tile inputs, not the results. A tile is eroded
+   the first time a height, flow or deposit inside its core is asked for (on the worker that asks, once, others
+   waiting), and the blended core (it needs its eight neighbours' raw results) is kept in an LRU pool and the world
+   cache. Answers are the same bytes as the eager pass gives.
+2. The whole-world consumers that do not need 2 m detail (sky far grid, spray, falls, springs, dunes on a large
+   world) read the ground without the droplet delta, so generation does not erode every tile; the fine sky window,
+   Landscape3D pages and collision read the full ground. The difference is the droplets' cut, at most
+   `tile_erosion_max_depth` (15 m) and mostly under a metre, below what a 32 m grid resolves.
+3. Check: on a 4 km world (under the budget) nothing changes; on a mid world forced lazy, heights at random points
+   equal the eager pass's exactly.
+
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
 Where water leaves a wall with no stream above it, it is groundwater: a permeable bed (jointed sandstone,

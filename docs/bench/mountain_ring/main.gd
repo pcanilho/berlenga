@@ -360,6 +360,8 @@ func _landscape() -> void:
 		await get_tree().process_frame
 		frames += 1
 		st = landscape.get_stats()
+		if args.has("settle-log") and frames % 50 == 0:
+			_log("  frame %d: update %d us, streamed %d, unread %d, pages %d, busy %s, builds %d" % [frames, st["update_usec"], st["chunks_streamed"], st["unread_chunks"], st.get("pages", 0), st.get("busy", false), st["mesh_builds"]])
 		if frames > 4 and int(st["mesh_builds"]) > 0 and int(st["update_usec"]) < 2000:
 			break
 	_log("settled after %d frames, %d ms: triangles %d, instances %d (tiles %d, tree depth %d), levels %s, streamed %d, update %d us, %s" % [frames, Time.get_ticks_msec() - t, st["triangles"], st["instances"], st["tiles"], st["tree_depth"], st["chunks_per_level"], st["chunks_streamed"], st["update_usec"], _mem()])
