@@ -621,10 +621,11 @@
   {
    "name": "Cached far sun shadows",
    "settings": [
-    "rendering/lights_and_shadows/directional_shadow/far_cascades_cached"
+    "rendering/lights_and_shadows/directional_shadow/far_cascades_cached",
+    "far_cascades_every_other_frame"
    ],
    "note": "",
-   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame.",
+   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; optionally the far cascades redraw every other frame while the sun and camera hold still.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
