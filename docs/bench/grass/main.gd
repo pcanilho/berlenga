@@ -715,7 +715,7 @@ func _ready() -> void:
 	# Soil, tinted towards the grass where grass grows (GrassField3D.get_ground_shader_code()).
 	var gm := ShaderMaterial.new()
 	var gs := Shader.new()
-	gs.code = "shader_type spatial;\n" + GrassField3D.get_ground_shader_code() + """
+	gs.code = "shader_type spatial;\n" + GrassField3D.get_climate_shader_code() + GrassField3D.get_ground_shader_code() + """
 varying vec3 wp;
 // --far-cover: TerrainMaterial3D's far blend over the cover map, from far_from metres.
 global uniform sampler2D terrain_cover_map : hint_default_black, filter_linear;

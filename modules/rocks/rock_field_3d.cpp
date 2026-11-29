@@ -1034,6 +1034,10 @@ void RockField3D::_rest(const TerrainGenerator3D *p_gen, Stone &r_stone, const L
 		}
 		y = MAX(y, floor_y);
 	}
+	// However the sinks add up (the seat, the slope, the curvature, the underside), at least 40% of the stone's height
+	// stands over the ground at its centre: a stone sunk deeper reads as a bump in the ground, or vanishes into a steep
+	// slope's drawn relief.
+	y = MAX(y, ground - p_lib.bottom[v] * s - 0.6 * height);
 	r_stone.position = Vector3(p_xz.x, y, p_xz.z);
 	r_stone.ground = ground;
 	r_stone.footprint = MAX(axes.x, axes.z) * s * 0.85f;
@@ -1849,6 +1853,38 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 					st.scale = sc;
 					st.basis = kb * Basis().scaled(Vector3(sc, sc, sc));
 					st.position = b.surface + b.out * (pfront - ext_in);
+					// Its back in the rock: the back's middle under the drawn face there (the heightfield and the
+					// landscape's relief, without the recess). The plane fitted over the flute's width stands off a face
+					// that curves away behind the root (a rounded buttress, the shoulder of a gully), and the back stood in
+					// the air, a slab proud of the wall. Set back into the face by up to the depth it stands proud of the
+					// recessed face, or left out.
+					{
+						const WorldGround *pwg = WorldContracts::ground();
+						auto back_out = [&](const Vector3 &p_pos) -> real_t {
+							const Vector3 bk = p_pos + kb.get_column(2) * (0.5f * sc);
+							real_t h = rf_height(gen, bk);
+							if (!Math::is_finite(h)) {
+								return 1e9;
+							}
+							if (pwg) {
+								const Vector2 rl = pwg->relief_at(Vector3(bk.x, h, bk.z), true, false);
+								if (rl.y > 0.0f && Math::is_finite(rl.x)) {
+									h += rl.x;
+								}
+							}
+							return bk.y - h;
+						};
+						const float room = cliff_recess ? pfront - b.recess - 0.1f : 0.0f;
+						float pushed = 0.0f;
+						while (back_out(st.position) > 0.05 && pushed < room) {
+							const float d = MIN(0.1f, room - pushed);
+							st.position -= b.out * d;
+							pushed += d;
+						}
+						if (back_out(st.position) > 0.05) {
+							continue;
+						}
+					}
 					st.ground = b.surface.y - 50.0f;
 					st.footprint = 0.0f;
 					r_stones.push_back(st);
@@ -2833,6 +2869,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			// Frost-shattered stones in the fines of cold soil where it does not sort (frost_rubble): the share of the
 			// ground each class covers at full gate (a periglacial slope's stony diamicton seen from above).
 			const bool rubble_on = frost && frost->rubble_any && sd2 > sd1 * 1.01f;
+			const bool rubble_front = rubble_on && gen->get_solifluction_lobe_count() > 0;
 			static const float rubble_cover[3] = { 0.22f, 0.14f, 0.08f };
 			// The share of the ground each class covers in the stone domains (the borders are clast-supported: Washburn
 			// 1956; Hallet 2013); stones of the coarse end, frost-heaved.
@@ -3110,7 +3147,9 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							pd.key = _library_key(type, RockGenerator::FAMILY_ROCKFALL, RF_DETAIL_BIN + cls);
 							pd.film = 0.0f;
 							pd.size = sd1 * Math::pow(sd2 / sd1, Math::pow(rng.randf(), 0.6f));
-							if (cls == 0 && rng.randf() < 0.05f) {
+							// On a lobe's stony front a third of the coarse class are cobbles.
+							const float on_front = rubble_front ? float(gen->get_solifluction_at(pd.xz).y) : 0.0f;
+							if (cls == 0 && rng.randf() < 0.05f + 0.3f * on_front) {
 								pd.size = 0.15f * Math::pow(0.5f / 0.15f, rng.randf());
 							}
 							if (rfall != Vector2() && rng.randf() < 0.67f) {
@@ -3986,9 +4025,14 @@ float RockField3D::_rubble_gate(const TerrainGenerator3D *p_gen, const FrostClim
 	const float slope = Math::rad_to_deg(Math::acos(CLAMP(float(r_normal.y), -1.0f, 1.0f)));
 	const float steep = 1.0f - Math::smoothstep(30.0f, 38.0f, slope);
 	const float july = p_frost.july - p_frost.lapse_july * (h - p_frost.reference) / 1000.0f;
-	const float seen = 0.2f + 0.8f * WorldContracts::bare_share_for_july(july);
+	float seen = 0.2f + 0.8f * WorldContracts::bare_share_for_july(july);
 	const float thin = 0.8f + 0.2f * (1.0f - Math::smoothstep(0.3f, 1.0f, float(p_gen->get_soil_depth(at))));
-	return cold * soil * steep * (1.0f - sorts) * seen * thin;
+	// Solifluction lobes (TerrainGenerator3D.solifluction_lobes): stone-banked fronts. The creeping layer carries its
+	// stones to the front, where they pile into the riser and its toe and stay bare; the tread behind is the fines,
+	// with few (Benedict 1970; Matsuoka 2001).
+	const Vector3 lobe = p_gen->get_solifluction_at(at);
+	seen = MAX(seen, 0.8f * float(lobe.y));
+	return cold * soil * steep * (1.0f - sorts) * seen * thin * (1.0f - 0.6f * float(lobe.z)) * (1.0f + 2.5f * float(lobe.y));
 }
 
 float RockField3D::get_frost_rubble_at(const Vector3 &p_position) const {

@@ -1693,3 +1693,14 @@ cut to one fixed LOD, keep their shapes' coarser LODs below it as LODs, with the
 Close block-field view: 116 M to 32 M triangles before culling (scree cells 84 M to 19 M, grains 25 M to 6 M), nodes
 2293 to 4078 (smaller bounds also cull better). Raster and PT A/B from one build differ only by a tree's shadow in the
 wind; the path tracer traces the full shapes either way (its BLAS takes LOD 0).
+
+## Self-test fixes: pillar backs and deep stones (29 Nov)
+Kit pillars: the plane fitted over a flute's width stands off a face that curves away behind the root (a rounded
+buttress, a gully's shoulder), and 349 of 301 thousand pillars had the middle of their back in the air, up to 4.7 m
+proud of the drawn face. Each pillar is now tested at placement (its back's middle against the heightfield plus the
+landscape's relief, without the recess) and set back into the face in 10 cm steps by up to its stand-off from the
+recessed face (its front never behind the recess); 69 that still stand proud are left out. Rockfall and talus stones:
+the seat, the slope, the curvature and the underside sinks could add up to a stone's whole height on a steep relief-
+drawn slope; at least 40% of its height now stands over the ground at its centre.
+Still open: the live rockfall test looses the biggest cliff piece, now a kit pillar of 20 m or more, which jumps out
+and stops rather than falling (fails with or without the set-back; since the kit pillars, 26 Nov).

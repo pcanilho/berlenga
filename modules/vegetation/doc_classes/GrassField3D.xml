@@ -198,6 +198,12 @@
 				Returns the time, in milliseconds, of the last frame that built tiles.
 			</description>
 		</method>
+		<method name="get_climate_shader_code" qualifiers="static">
+			<return type="String" />
+			<description>
+				Returns the shared climate shader code (the climate's bare share, July temperature, cured share and fell-field mat). A ground material that draws the turf itself puts it before [method get_ground_shader_code], so the turf cures with the climate and takes the moss, lichen and cushion mat on cold ground. Terrain materials already include it.
+			</description>
+		</method>
 		<method name="get_ground_shader_code" qualifiers="static">
 			<return type="String" />
 			<description>

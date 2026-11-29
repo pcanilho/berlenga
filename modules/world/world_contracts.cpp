@@ -1362,8 +1362,23 @@ float WorldContracts::climate_bare_share_at(const Vector3 &p_position) {
 	return 1.0f - (1.0f - dry) * (1.0f - cold);
 }
 
+float WorldContracts::climate_bare_cold_fraction_at(const Vector3 &p_position) {
+	WeatherSeason::Climate cl;
+	const WorldWeather *w = weather();
+	if (!w || !w->season_climate(cl)) {
+		return 0.0f;
+	}
+	const float dry = bare_share_for_precipitation(cl.precipitation * climate_precipitation_factor_at(p_position));
+	const float cold = bare_share_for_july(cl.temperature_july - cl.lapse_rate_july * (float(p_position.y) - cl.reference_height) * 0.001f);
+	return cold / MAX(dry + cold, 1e-5f);
+}
+
 float WorldContracts::bare_share_for_july(float p_july_c) {
 	return 0.97f * (1.0f - Math::smoothstep(2.0f, 11.0f, p_july_c));
+}
+
+float WorldContracts::tundra_cover_for_july(float p_july_c) {
+	return 1.0f - Math::smoothstep(3.0f, 11.0f, p_july_c);
 }
 
 float WorldContracts::stature_for_july(float p_july_c) {
@@ -1609,10 +1624,24 @@ float wc_climate_bare(vec3 p) {
 	float cold = 0.97 * (1.0 - smoothstep(2.0, 11.0, wc_climate_july(p)));
 	return 1.0 - (1.0 - dry) * (1.0 - cold);
 }
+// WorldContracts::climate_bare_cold_fraction_at: of the bare ground, the share whose cause is the cold (frost-shattered
+// regolith, not a dry crust), cold / (dry + cold).
+float wc_climate_bare_cold(vec3 p) {
+	float mm = wc_climate_mm(p);
+	float dry = mm < 0.0 ? 0.0 : 0.9 * (1.0 - smoothstep(200.0, 700.0, mm));
+	float cold = 0.97 * (1.0 - smoothstep(2.0, 11.0, wc_climate_july(p)));
+	return cold / max(dry + cold, 1e-5);
+}
 // WorldContracts::varnish_for_precipitation at p (0 with no climate).
 float wc_varnish(vec3 p) {
 	float mm = wc_climate_mm(p);
 	return mm < 0.0 ? 0.0 : 1.0 - smoothstep(180.0, 400.0, mm); // (smoothstep with edge0 > edge1 is undefined in GLSL)
+}
+// WorldContracts::tundra_cover_for_july at p: the cover's share that is a fell-field mat of mosses, lichens and cushions
+// (0 with no climate); WC_TUNDRA_COVER its mean colour (sRGB, WorldContracts::tundra_cover_color).
+const vec3 WC_TUNDRA_COVER = vec3(0.33, 0.31, 0.22);
+float wc_climate_tundra(vec3 p) {
+	return 1.0 - smoothstep(3.0, 11.0, wc_climate_july(p));
 }
 // WorldContracts::stature_for_july at p: the cover's height over its summer height (1 with no climate).
 float wc_climate_stature(vec3 p) {
@@ -3106,6 +3135,7 @@ void WorldContracts::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("exclusions_changed", PropertyInfo(Variant::RECT2, "area")));
 	ClassDB::bind_static_method("WorldContracts", D_METHOD("climate_precipitation_factor_at", "position"), &WorldContracts::climate_precipitation_factor_at);
 	ClassDB::bind_static_method("WorldContracts", D_METHOD("varnish_at", "position"), &WorldContracts::varnish_at);
+	ClassDB::bind_static_method("WorldContracts", D_METHOD("climate_bare_cold_fraction_at", "position"), &WorldContracts::climate_bare_cold_fraction_at);
 	ClassDB::bind_static_method("WorldContracts", D_METHOD("varnish_for_precipitation", "mm"), &WorldContracts::varnish_for_precipitation);
 	ClassDB::bind_method(D_METHOD("set_weather", "stub"), &WorldContracts::set_weather);
 	ClassDB::bind_method(D_METHOD("get_weather"), &WorldContracts::get_weather);

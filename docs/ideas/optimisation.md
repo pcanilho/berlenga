@@ -532,7 +532,8 @@ modified time and size (so any rebuild starts clean). Pieces are per tile within
 is its `TerrainHydraulic::Params`, input heights and cover; a dune tile's is `TerrainDunes::hash_inputs` (params,
 winds, base, masks, supply, initial sand, steps). A stale or short file is ignored and recomputed; writes go to a
 temporary name and are renamed in place. Settings: `world/cache/enabled` (on) and `world/cache/path` (empty: the
-user cache folder, `berlenga/world`).
+user cache folder, `berlenga/world`). Pieces sit in 256 folders by the first two hex digits of their name, so a
+stage with hundreds of thousands of pieces (the ground's height pages, steep-ranges.md) keeps each folder small.
 
 Proof on the landscape bench, empty cache then a second launch: the erosion outputs (delta, flow, deposit) and the
 dune outputs (sand, plants) hash the same both times, as do the logged sand volume and height change. 82 pieces,

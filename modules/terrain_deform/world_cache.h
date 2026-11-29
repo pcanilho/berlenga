@@ -37,6 +37,7 @@
 // zone (a tile or cell), so an edit recomputes only the zones whose inputs changed. The key also holds the running
 // executable's size and modification time, so a rebuilt engine never reads results of other code.
 //
+// Pieces are files in 256 folders by the first two hex digits of their name.
 // Settings: world/cache/enabled (default on) and world/cache/path (default: the OS cache folder's berlenga/world).
 // Thread-safe: stages call it from worker threads.
 
