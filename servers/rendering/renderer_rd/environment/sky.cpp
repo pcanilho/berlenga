@@ -521,6 +521,7 @@ void SkyRD::ReflectionData::update_reflection_mipmaps(int p_start, int p_end) {
 // SkyRD::Sky
 
 void SkyRD::Sky::free_radiance() {
+	octmap_half_filled = false;
 	if (radiance.is_valid()) {
 		RD::get_singleton()->free_rid(radiance);
 		radiance = RID();
@@ -533,8 +534,19 @@ void SkyRD::Sky::free_radiance() {
 	}
 }
 
+void SkyRD::Sky::free_octmap_half() {
+	if (octmap_half.is_valid()) {
+		RD::get_singleton()->free_rid(octmap_half); // frees its framebuffer too (dependency)
+		octmap_half = RID();
+	}
+	octmap_half_fb = RID();
+	octmap_half_size = Size2i();
+	octmap_half_filled = false;
+}
+
 void SkyRD::Sky::free() {
 	free_radiance();
+	free_octmap_half();
 	reflection.clear_reflection_data();
 
 	if (uniform_buffer.is_valid()) {
@@ -569,7 +581,9 @@ RID SkyRD::Sky::get_textures(SkyTextureSetVersion p_version, RID p_default_shade
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		u.binding = 1; // half res
 		if (p_version >= SKY_TEXTURE_SET_OCTMAP) {
-			if (reflection.layers.size() && reflection.layers[0].mipmaps.size() >= 2 && reflection.layers[0].mipmaps[1].view.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_HALF_RES) {
+			if (octmap_half.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_HALF_RES) {
+				u.append_id(octmap_half); // time-sliced: the half-resolution pass kept between frames
+			} else if (reflection.layers.size() && reflection.layers[0].mipmaps.size() >= 2 && reflection.layers[0].mipmaps[1].view.is_valid() && p_version != SKY_TEXTURE_SET_OCTMAP_HALF_RES) {
 				u.append_id(reflection.layers[0].mipmaps[1].view);
 			} else {
 				u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
@@ -742,6 +756,7 @@ SkyRD::SkyRD() {
 	roughness_layers = GLOBAL_GET("rendering/reflections/sky_reflections/roughness_layers");
 	sky_ggx_samples_quality = GLOBAL_GET("rendering/reflections/sky_reflections/ggx_samples");
 	sky_use_octmap_array = GLOBAL_GET("rendering/reflections/sky_reflections/texture_array_reflections");
+	realtime_time_slices = CLAMP(int(GLOBAL_GET("rendering/reflections/sky_reflections/realtime_time_slices")), 1, 16);
 }
 
 void SkyRD::init() {
@@ -1379,9 +1394,65 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 			RD::DrawListID octmap_draw_list;
 			RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_OCTMAP_HALF_RES, sky_shader.default_shader_rd, p_render_buffers);
 
-			octmap_draw_list = RD::get_singleton()->draw_list_begin(sky->reflection.layers[0].mipmaps[1].framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
-			_render_sky(octmap_draw_list, p_time, sky->reflection.layers[0].mipmaps[1].framebuffer, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
-			RD::get_singleton()->draw_list_end();
+			// Time slicing (as real-time sky captures are spread over frames, e.g. Unreal's sky light real-time capture):
+			// in real-time mode the half-resolution pass, where an expensive sky (volumetric clouds) does its work, is
+			// drawn into its own texture kept between frames, one band of rows each frame; the full-resolution pass and
+			// the filtering still run every frame. The whole map is drawn again at once when what it sees jumps: the
+			// sky's material, the exposure baked into it, the camera's position or the sun.
+			const Size2i half_size = sky->reflection.layers[0].mipmaps[1].size;
+			const bool sliced = realtime_time_slices > 1 && sky_mode == RSE::SKY_MODE_REALTIME && half_size.x > 0 && half_size.y >= realtime_time_slices;
+			if (!sliced) {
+				sky->free_octmap_half();
+			} else if (sky->octmap_half_size != half_size || sky->octmap_half.is_null()) {
+				sky->free_octmap_half();
+				RD::TextureFormat tf;
+				tf.format = texture_format;
+				tf.width = half_size.x;
+				tf.height = half_size.y;
+				tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+				sky->octmap_half = RD::get_singleton()->texture_create(tf, RD::TextureView());
+				RD::get_singleton()->set_resource_name(sky->octmap_half, "Sky Octmap Half-Resolution (time-sliced)");
+				Vector<RID> fb_textures;
+				fb_textures.push_back(sky->octmap_half);
+				sky->octmap_half_fb = RD::get_singleton()->framebuffer_create(fb_textures);
+				sky->octmap_half_size = half_size;
+			}
+			if (sliced) {
+				const float multiplier = p_luminance_multiplier * p_brightness_multiplier;
+				Vector3 sun;
+				if (sky_scene_state.ubo.directional_light_count > 0) {
+					sun = Vector3(sky_scene_state.directional_lights[0].direction[0], sky_scene_state.directional_lights[0].direction[1], sky_scene_state.directional_lights[0].direction[2]);
+				}
+				const bool whole = !sky->octmap_half_filled || sky->octmap_full_material != material ||
+						Math::abs(multiplier - sky->octmap_full_multiplier) > 0.02f * MAX(Math::abs(sky->octmap_full_multiplier), 1e-12f) ||
+						p_global_pos.distance_to(sky->octmap_full_position) > 50.0f ||
+						sun.dot(sky->octmap_full_sun) < 0.99996f * sun.length() * sky->octmap_full_sun.length() || (sun.is_zero_approx() != sky->octmap_full_sun.is_zero_approx());
+				Rect2i band(Point2i(), half_size);
+				if (whole) {
+					sky->octmap_half_filled = true;
+					sky->octmap_full_material = material;
+					sky->octmap_full_multiplier = multiplier;
+					sky->octmap_full_position = p_global_pos;
+					sky->octmap_full_sun = sun;
+					sky->octmap_slice = 0;
+				} else {
+					const int k = sky->octmap_slice % realtime_time_slices;
+					const int y0 = half_size.y * k / realtime_time_slices;
+					const int y1 = half_size.y * (k + 1) / realtime_time_slices;
+					band = Rect2i(0, y0, half_size.x, y1 - y0);
+					sky->octmap_slice = (k + 1) % realtime_time_slices;
+				}
+				// The render area is the band; the viewport stays the whole map so the directions are unchanged.
+				octmap_draw_list = RD::get_singleton()->draw_list_begin(sky->octmap_half_fb, RD::DRAW_IGNORE_COLOR_ALL, Vector<Color>(), 1.0f, 0, Rect2(band));
+				RD::get_singleton()->draw_list_set_viewport(octmap_draw_list, Rect2(Vector2(), half_size));
+				RD::get_singleton()->draw_list_enable_scissor(octmap_draw_list, Rect2(band));
+				_render_sky(octmap_draw_list, p_time, sky->octmap_half_fb, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
+				RD::get_singleton()->draw_list_end();
+			} else {
+				octmap_draw_list = RD::get_singleton()->draw_list_begin(sky->reflection.layers[0].mipmaps[1].framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
+				_render_sky(octmap_draw_list, p_time, sky->reflection.layers[0].mipmaps[1].framebuffer, pipeline, material->uniform_set, texture_uniform_set, cm, Basis(), p_global_pos, p_luminance_multiplier, p_brightness_multiplier, sky->uv_border_size);
+				RD::get_singleton()->draw_list_end();
+			}
 
 			RD::get_singleton()->draw_command_end_label();
 		} else if (shader_data->uses_half_res && roughness_layers < 2) {
