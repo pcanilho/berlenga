@@ -46,6 +46,7 @@
 Ref<Shader> WeatherSkyMaterial::shared_shaders[4];
 Ref<ImageTexture> WeatherSkyMaterial::atmo_transmittance_tex;
 Ref<ImageTexture> WeatherSkyMaterial::atmo_multiscatter_tex;
+Ref<ImageTexture> WeatherSkyMaterial::atmo_sky_irradiance_tex;
 Ref<ImageTexture> WeatherSkyMaterial::star_data_tex;
 Ref<ImageTexture> WeatherSkyMaterial::star_cells_tex;
 
@@ -2396,10 +2397,13 @@ void WeatherSkyMaterial::_update_atmosphere_textures() {
 	if (atmo_transmittance_tex.is_null()) {
 		const WeatherAtmosphere::Params params;
 		atmo_transmittance_tex = ImageTexture::create_from_image(WeatherAtmosphere::bake_transmittance(params));
-		atmo_multiscatter_tex = ImageTexture::create_from_image(WeatherAtmosphere::bake_multiscatter(params));
+		const Ref<Image> ms = WeatherAtmosphere::bake_multiscatter(params);
+		atmo_multiscatter_tex = ImageTexture::create_from_image(ms);
+		atmo_sky_irradiance_tex = ImageTexture::create_from_image(WeatherAtmosphere::bake_sky_irradiance(params, ms));
 	}
 	RS::get_singleton()->material_set_param(get_rid(), "atmo_transmittance", atmo_transmittance_tex->get_rid());
 	RS::get_singleton()->material_set_param(get_rid(), "atmo_multiscatter_lut", atmo_multiscatter_tex->get_rid());
+	RS::get_singleton()->material_set_param(get_rid(), "atmo_sky_irradiance_lut", atmo_sky_irradiance_tex->get_rid());
 	if (star_data_tex.is_null()) {
 		_bake_stars();
 	}
@@ -2646,6 +2650,7 @@ void WeatherSkyMaterial::cleanup() {
 	}
 	atmo_transmittance_tex.unref();
 	atmo_multiscatter_tex.unref();
+	atmo_sky_irradiance_tex.unref();
 	star_data_tex.unref();
 	star_cells_tex.unref();
 	WeatherClouds::free_textures();
