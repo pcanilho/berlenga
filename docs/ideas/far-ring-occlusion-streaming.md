@@ -96,6 +96,11 @@ RDR2's forests.
 2. **Shadows of the far side.** The far ring's casters go into cached distant shadow levels refreshed over several
    frames (Cyberpunk), and casters whose shadows the ring hides are dropped (Cyberpunk; Hill and Collin shafts).
    Measure first: the share of shadow primitives behind the ring from the basin floor.
+   **Measured (29 Nov, same ring bench view, sun 35 degrees, occlusion on):** shadow passes draw 4,802 objects and
+   155,866 primitives with `directional_shadow_max_distance` 20 km, against 1,701 and 70,412 at 4 km. Past 4 km is
+   65% of the shadow objects and 55% of the shadow primitives, more than the whole camera pass (2,301 objects,
+   83,598 primitives). Cutting the distance loses the ridges' shadows across the basin, so the fix stays caching:
+   the far cascades re-rendered only when the sun or their casters change, or a few frames apart.
 3. **Instances small enough to cull.** Foliage tiles, rock zones and object cells split per cell, so no merged
    multimesh spans a ridge (Decima clusters; Witcher 3 chunks).
 4. **Three plant bands** (Serious Sam 4). Near: today's tiles. Mid: impostor clusters per 128 m cell, placed by the
