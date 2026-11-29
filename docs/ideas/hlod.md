@@ -1,6 +1,7 @@
 # HLOD: far stand-ins per cell for any place
 
-Status: design, 29 Nov 2026. Approved to build (far-ring step 5, docs/ideas/far-ring-occlusion-streaming.md).
+Status: built 29 Nov 2026 (modules/hlod, bench docs/bench/hlod); items 4 (occluders) and 5 (stored meshes) not built yet.
+Far-ring step 5, docs/ideas/far-ring-occlusion-streaming.md.
 
 ## Why
 
@@ -50,9 +51,15 @@ occluders. Those are general: any large place needs them, so they belong in the 
    pixel subtends there at the reference view (`error_pixels`, 1, at 2160 lines through 60 degrees: 0.46 mm per
    metre of distance, 0.37 m at 800 m), `Permissive` with seams protected, `Prune` for parts below it. A material
    with transparency or a shader stays as it is (its own group, simplified the same).
-3. **Far shadows by hull** (the game's, after its measurement): from `shadow_hull_distance` a level's casters cast
-   through the convex hulls of its originals instead (shadow-only, `ConvexHullComputer`), since a shadow texel there
-   is a metre or more; trees and anything marked `hull_shadow = false` keep their own.
+3. **Far shadows by hull** (the game's, after its measurement): from `shadow_hull_distance` a cell casts through the
+   convex hulls of its originals instead (shadow-only, `ConvexHullComputer`), since a shadow texel there is a metre
+   or more. Inside a level the stand-in casts through a shadow-only copy up to that distance and the hulls after it
+   (the game's 128 m shells from 800 m with hull shadows from 1.1 km). Cutout, transparent and shader-material
+   meshes keep their own shadow.
+3b. **Instanced meshes wait a level** (`keep_instanced`, 16): Godot draws the copies of one mesh as one instanced
+   call per material, so merging them per cell trades one draw for one per cell. Measured on 8 shared house kinds:
+   merged from 800 m, draws at 1 km went 253 to 1,917 and render CPU up a third. A mesh placed that often joins from
+   level 1, where its cells hold far more than they cost (Unreal's "instancing" layer type does the same job).
 4. **Occluders**: optional, one `OccluderInstance3D` per cell from its closed, opaque, large surfaces (Godot's
    occluder bake), so the cells occlude one another and what stands behind them.
 5. **Stored**: meshes saved to `bake_path` (a resource per cell) so a scene loads them instead of rebaking;
@@ -60,6 +67,24 @@ occluders. Those are general: any large place needs them, so they belong in the 
 
 Switches use `VISIBILITY_RANGE_FADE_DISABLED` with a margin (hysteresis): fading is alpha in Godot, and opaque
 surfaces never go to alpha in this fork. The switch distance holds the error under a pixel, so the step is not seen.
+
+## Results (29 Nov, cloud, lavapipe, 960x540)
+
+Town of 4,000 houses (790 triangles, 3 to 4 materials each) and 256 lamp tiles over 2 km; bake 6 to 8.5 s;
+triangles 3.74 M, level 0 (128 m from 800 m) 1.22 M, level 1 (256 m from 3.2 km) 0.19 M, hulls 0.33 M.
+Each house its own mesh (as a kit merged per house gives), CPU = render setup plus measured render CPU:
+
+| camera from centre | objects off / on | shadow primitives off / on | CPU ms off / on |
+|---|---|---|---|
+| 200 m  | 4,574 / 2,676  | 1.97 M / 0.83 M | 16.5 / 10.1 |
+| 1 km   | 9,848 / 3,908  | 5.01 M / 1.20 M | 47.8 / 14.9 |
+| 1.6 km | 12,724 / 3,600 | 5.03 M / 1.01 M | 50.7 / 13.9 |
+| 5 km   | 13,211 / 577   | 0.04 M / 0.02 M | 36.2 / 2.3  |
+
+Frames: with every house inside 800 m byte-identical; otherwise at most 0.03% of pixels differ at all (thin
+silhouette pixels). 8 shared kinds with `keep_instanced` 16: 200 m and 1 km as without HLOD, 5 km 5.2 to 2.4 ms.
+Path traced at 1 km: stand-ins differ only by noise (8 px blocks: far band 3.5, near originals 2.4, no bias); the
+path tracer keeps raster's switch (objects 11,099 to 3,937).
 
 ## Tests
 
