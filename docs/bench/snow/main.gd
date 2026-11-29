@@ -134,6 +134,7 @@ class BodySnowStub extends WorldSnow:
 #   --sastrugi=M[,deg] trail view: sastrugi of M m relief carved by a wind toward deg (0 = +x, the default)
 #   --slush=MM        trail view: 15 cm of old snow over frozen ground, then MM mm of rain at +8 C: slush in its base
 #   --ice-drop=M      icicles view: the edge M m under the roof (the roots must still join it)
+#   --weather-sky     any view: the weather's sky (WeatherSkyMaterial) instead of the procedural one [--near-ground-off]
 #   --ice-break       icicles view with --hero: a snowball and hard blows break the run; the pieces shatter on the snow
 #   --spp=N --bounces=N  path tracing samples and bounces (default 16, 3)
 
@@ -144,6 +145,12 @@ var crack_days := 0
 var fall_at := Vector3.ZERO
 var fall := false
 var raster := false
+var near_ground_off: Material = null
+
+
+func _process(_delta: float) -> void:
+	if near_ground_off:
+		RenderingServer.material_set_param(near_ground_off.get_rid(), "atmo_near_ground", Vector4(0.3, 0.3, 0.3, 0.0))
 var test := false
 var out := ""
 var spp := 16
@@ -3785,7 +3792,16 @@ func _build_view() -> void:
 		# colours), so raster's ambient lights walls as the path tracer's bounce off the real snow does.
 		sky_material.ground_horizon_color = Color(0.53, 0.54, 0.56)
 		sky_material.ground_bottom_color = Color(0.33, 0.38, 0.46)
-	sky.sky_material = sky_material
+	if OS.get_cmdline_user_args().has("--weather-sky"):
+		# --weather-sky: the weather's own sky (WeatherSkyMaterial), whose lower hemisphere takes the ground round the
+		# camera (WorldGround.albedo_at, snow included) for raster's ambient from below. --near-ground-off holds it
+		# at the old fixed ground (A/B).
+		var wsm := WeatherSkyMaterial.new()
+		sky.sky_material = wsm
+		if OS.get_cmdline_user_args().has("--near-ground-off"):
+			near_ground_off = wsm
+	else:
+		sky.sky_material = sky_material
 	env.sky = sky
 	env.background_mode = Environment.BG_SKY
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
