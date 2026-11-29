@@ -632,6 +632,9 @@ private:
 	// shared so none of them has to repeat the other four.
 	void _apply_visibility_range(RenderingServer *p_rs, RID p_instance) const;
 	Vector3 _chunk_centroid_local(uint32_t p_chunk_index) const;
+	// The chunk's solid centroid (its closed triangle soup's, by signed tetrahedra; the corners' mean when the soup
+	// encloses no volume), object-local and unscaled.
+	Vector3 _chunk_volume_centroid_local(uint32_t p_chunk_index) const;
 	int _apply_damage(const Vector3 &p_world_position, float p_damage, float p_min_radius, float p_max_radius, const Plane *p_cut);
 	void _free_all_pieces();
 	void _sync_transforms();

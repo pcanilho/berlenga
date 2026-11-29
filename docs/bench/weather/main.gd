@@ -168,6 +168,15 @@ var lightning: Node3D
 var strike_at := Vector3(150, 0, -1400)
 
 
+# --sun-spin=D: the sun turned D degrees a second about the east-west axis (a fast time of day); --mirror: a mirror-flat
+# metal square ahead of the camera (the sky's reflection map, sharp); --save-every=K: also save every K-th frame as
+# <out>_<frame>.png (sequences for A/B of settings that act over frames, such as the sky map's time slicing).
+var sun_spin := 0.0
+var mirror := false
+var save_every := 0
+var spin_sun: DirectionalLight3D
+
+
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--view="): view = a.substr(7)
@@ -176,6 +185,9 @@ func _ready() -> void:
 		elif a.begins_with("--pan="): pan = float(a.substr(6))
 		elif a.begins_with("--cloud-time="): cloud_time = float(a.substr(13))
 		elif a == "--frozen": frozen = true
+		elif a.begins_with("--sun-spin="): sun_spin = float(a.substr(11))
+		elif a == "--mirror": mirror = true
+		elif a.begins_with("--save-every="): save_every = int(a.substr(13))
 		elif a.begins_with("--fire="): fire_w = float(a.substr(7))
 		elif a == "--no-sky-shadow": no_sky_shadow = true
 		elif a == "--no-cloud-sky": no_cloud_sky = true
@@ -1290,6 +1302,7 @@ func _build_clouds() -> void:
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 400.0
 	add_child(sun)
+	spin_sun = sun
 	if view == "clouds_wide":
 		sun.look_at_from_position(Vector3(-2500, 1500, 2500), Vector3.ZERO) # low, behind the camera
 	elif view == "shafts":
@@ -1551,6 +1564,18 @@ func _build_clouds() -> void:
 	ground.mesh = pm
 	ground.material_override = gm
 	add_child(ground)
+	if mirror:
+		var mm := StandardMaterial3D.new()
+		mm.metallic = 1.0
+		mm.roughness = 0.0
+		mm.albedo_color = Color(0.9, 0.9, 0.9)
+		var mi := MeshInstance3D.new()
+		var mp := PlaneMesh.new()
+		mp.size = Vector2(3000, 3000)
+		mi.mesh = mp
+		mi.material_override = mm
+		mi.position = Vector3(0, 1.0, 0)
+		add_child(mi)
 	var bm := StandardMaterial3D.new()
 	bm.albedo_color = Color(0.6, 0.57, 0.52)
 	bm.roughness = 0.8
@@ -1769,6 +1794,10 @@ func _process(_delta: float) -> void:
 		env.pathtracing_enabled = not raster
 	if lightning and n == frames - strike_frames - 1:
 		lightning.strike(strike_at, true)
+	if sun_spin != 0.0 and spin_sun:
+		spin_sun.global_rotate(Vector3(1, 0, 0), deg_to_rad(sun_spin) * _delta)
+	if save_every > 0 and out != "" and n % save_every == 0 and n < frames:
+		get_viewport().get_texture().get_image().save_png(out.get_basename() + "_%03d.png" % n)
 	if n == frames / 2:
 		half_usec = Time.get_ticks_usec()
 	if out != "" and n >= frames:

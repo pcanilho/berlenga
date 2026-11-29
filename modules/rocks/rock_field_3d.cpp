@@ -124,6 +124,9 @@ constexpr int RF_MARK_BINS = 9;
 // Ground detail libraries (docs/ideas/ground-detail.md): the same shapes, drawn from one of their own LODs, at bins
 // RF_DETAIL_BIN + 0, 1, 2 for the pebble, gravel and fine classes.
 constexpr int RF_DETAIL_BIN = 8;
+// A coarse stone's bin for an old surface: the same shapes as bin 0, weathered and lichened as a stone lying for
+// millennia (block fields' blocks, relict since the last cold stage: Ballantyne 2018; Rea et al. 1996).
+constexpr int RF_OLD_BIN = 4;
 // Detail grains off screen that look smaller than this many degrees stay out of the path tracer (multimesh_set_rt_offscreen_cull).
 constexpr float RF_DETAIL_RT_CULL_DEG = 0.5f;
 // Triangles a ground detail stone is drawn with per class: a 1 cm grain a few pixels tall needs no more. (A MultiMesh
@@ -356,7 +359,8 @@ static real_t rf_height(const TerrainGenerator3D *p_gen, const Vector3 &p) {
 }
 
 // Block streams: on 4 to 20 degrees the blocks gather in downslope stripes some 6 to 10 m apart with finer ground
-// between (sorted stripes at block scale; Ballantyne 2018, ch. 8). 1 on a stripe, about 0.2 between.
+// between (sorted stripes at block scale; Ballantyne 2018, ch. 8). 1 on a stripe, about 0.55 between: the blocks
+// thin between the stripes, they do not stop (stone runs are continuous boulder sheets; Wilson et al. 2008).
 static float rf_block_stripe(float p_x, float p_z, const Vector3 &p_fall, float p_slope_deg) {
 	const float k = Math::smoothstep(4.0f, 9.0f, p_slope_deg);
 	if (k <= 0.0f || p_fall == Vector3()) {
@@ -365,7 +369,7 @@ static float rf_block_stripe(float p_x, float p_z, const Vector3 &p_fall, float 
 	const float u = p_x * -p_fall.z + p_z * p_fall.x; // across the slope
 	const float w = 1.6f * Math::sin(p_x * 0.043f + 1.7f * Math::sin(p_z * 0.031f)) + 1.2f * Math::sin(p_z * 0.051f + 0.9f);
 	const float s = Math::smoothstep(-0.3f, 0.5f, Math::sin((u + w) * float(Math::TAU) / 8.0f));
-	return Math::lerp(1.0f, 0.2f + 0.8f * s, k);
+	return Math::lerp(1.0f, 0.55f + 0.45f * s, k);
 }
 
 // The cliff kit's boxes (docs/ideas/rocks.md, "Cliff kit recess contract"): fixed by the world (hashes of world
@@ -1189,7 +1193,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			HashMap<int64_t, LocalVector<Disc>> laid;
 			const float grid = 0.5f;
 			auto gkey = [&](int64_t p_x, int64_t p_z) { return (p_x << 32) ^ (p_z & 0xffffffff); };
-			auto fits = [&](float p_x, float p_z, float p_r) {
+			auto fits = [&](float p_x, float p_z, float p_r, float p_overlap = 0.8f) {
 				const int64_t gx = int64_t(Math::floor(p_x / grid)), gz = int64_t(Math::floor(p_z / grid));
 				const int64_t span = 1 + int64_t(Math::ceil(2.0f * 0.9f / grid));
 				for (int64_t i = -span; i <= span; i++) {
@@ -1199,7 +1203,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							continue;
 						}
 						for (const Disc &o : *cellv) {
-							const float dx = o.x - p_x, dz = o.z - p_z, m = 0.8f * (o.r + p_r);
+							const float dx = o.x - p_x, dz = o.z - p_z, m = p_overlap * (o.r + p_r);
 							if (dx * dx + dz * dz < m * m) {
 								return false;
 							}
@@ -1238,7 +1242,10 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 					const float bg = bclim.on && t < 0.5f ? _block_gate(gen, bclim, c, bslope, bfall) : 0.0f;
 					const float tb = bg > 0.0f ? bg * rf_block_stripe(float(c.x), float(c.z), bfall, bslope) : 0.0f;
 					if (tb >= 0.05f) {
-						const float want_b = 2.5f * 0.85f * tb * float(sub * sub) * float(density) / (0.785f * 1.4f * 3.7f * bmin * bmin);
+						// Clast-supported: the blocks cover the whole surface and rest on one another, with little or no fine
+						// matrix showing (Ballantyne 2018, ch. 9; Rea et al. 1996; Potter and Moss 1968 at Hickory Run): full
+						// cover tried 3.5 times over, the spacing test letting neighbours lean in and overlap.
+						const float want_b = 3.5f * 1.0f * tb * float(sub * sub) * float(density) / (0.785f * 1.4f * 3.7f * bmin * bmin);
 						const int nb = int(want_b) + (rng.randf() < want_b - int(want_b) ? 1 : 0);
 						for (int k = 0; k < nb; k++) {
 							Try tr;
@@ -1246,6 +1253,20 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							tr.size = MIN(bmin * Math::pow(1.0f - rng.randf() * 0.999f, -1.0f / 2.2f), 2.0f);
 							tr.t = tb;
 							tr.fall = bslope > 6.0f ? bfall : Vector3();
+							tr.block = true;
+							tries.push_back(tr);
+						}
+						// Spalls and small blocks wedged in the gaps between them (12 to 25 cm), some 30% more cover, so
+						// the voids read as dark openwork rather than soil.
+						const float tf = 0.18f;
+						const float want_f = 2.0f * 0.3f * tb * float(sub * sub) * float(density) / (0.785f * 1.4f * tf * tf);
+						const int nf = int(want_f) + (rng.randf() < want_f - int(want_f) ? 1 : 0);
+						for (int k = 0; k < nf; k++) {
+							Try tr;
+							tr.xz = Vector3(x + rng.randf() * sub, 0, z + rng.randf() * sub);
+							tr.size = MAX(float(min_size), 0.12f) + 0.13f * rng.randf();
+							tr.t = tb;
+							tr.fall = Vector3();
 							tr.block = true;
 							tries.push_back(tr);
 						}
@@ -1305,10 +1326,11 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			tries.sort_custom<TrySizeGreater>();
 			const RockGenerator::RockType type = rock_type;
 			const uint32_t key = _library_key(type, RockGenerator::FAMILY_SCREE, 0);
+			const uint32_t key_old = _library_key(type, RockGenerator::FAMILY_SCREE, RF_OLD_BIN); // block fields' blocks
 			for (const Try &tr : tries) {
 				// The footprint's mean radius (axes about 1.35, 0.7 and 1 times b over 2), nestled a little.
 				const float r = 0.45f * tr.size;
-				if (!fits(tr.xz.x, tr.xz.z, r)) {
+				if (!fits(tr.xz.x, tr.xz.z, r, tr.block ? 0.6f : 0.8f)) {
 					continue;
 				}
 				// None on the rock wall above the cone: a stone stays only below the angle of repose (talus stands at 32
@@ -1333,6 +1355,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 				pd.follow = 0.8f;
 				pd.film = 0.0f;
 				if (tr.block) {
+					pd.key = key_old; // old: lichened, weathered in place since they were shattered
 					// Openwork: resting on each other more than sunk in fines, leaning (to 25 degrees). On a block
 					// stream the long (x) axis runs down the fall line and the blocks dip upslope (imbrication).
 					pd.sink = 0.06f + 0.08f * rng.randf();
@@ -3485,7 +3508,11 @@ static float rock_surface_age(RockGenerator::Family p_family) {
 	}
 }
 
-Ref<ShaderMaterial> RockField3D::_material(RockGenerator::RockType p_type, RockGenerator::Family p_family, bool p_detail) {
+Ref<ShaderMaterial> RockField3D::_material_for(uint32_t p_library, bool p_detail) {
+	return _material(key_type(p_library), RockGenerator::Family(key_family(p_library)), p_detail, key_bin(p_library) == RF_OLD_BIN);
+}
+
+Ref<ShaderMaterial> RockField3D::_material(RockGenerator::RockType p_type, RockGenerator::Family p_family, bool p_detail, bool p_old) {
 	// Blocks of the wall itself take the landscape's rock colour (a cave mouth's, and the cliff's courses: in their own
 	// stone colour the courses read as pale plates stuck on the face).
 	// Hoodoos, goblins, stacks and arches are the bedrock left standing (cut from the slope or the cliff round them), so
@@ -3493,7 +3520,7 @@ Ref<ShaderMaterial> RockField3D::_material(RockGenerator::RockType p_type, RockG
 	const bool p_group = p_family == RockGenerator::FAMILY_HOODOO || p_family == RockGenerator::FAMILY_GOBLIN;
 	// Ledge slabs are the caprock bed of the bench itself, standing out over its lip: the wall's rock too.
 	const bool p_cliff = p_family == RockGenerator::FAMILY_CAVE_MOUTH || p_family == RockGenerator::FAMILY_CLIFF_BLOCK || p_family == RockGenerator::FAMILY_CLIFF_PILLAR || p_family == RockGenerator::FAMILY_LEDGE || p_family == RockGenerator::FAMILY_SEA_STACK || p_family == RockGenerator::FAMILY_SEA_ARCH || p_group;
-	const float age = rock_surface_age(p_family);
+	const float age = p_old ? 1.0f : rock_surface_age(p_family);
 	const bool p_tufa = p_family == RockGenerator::FAMILY_TUFA;
 	const int mkey = int(p_type) + (p_cliff ? 1000 : 0) + int(age * 10.0f + 0.5f) * 10000 + (p_detail ? 2000 : 0) + (p_group ? 4000 : 0) + (p_tufa ? 8000 : 0);
 	if (Ref<ShaderMaterial> *m = materials.getptr(mkey)) {
@@ -4520,7 +4547,7 @@ Color RockField3D::_stone_custom(const TerrainGenerator3D *p_gen, const Stone &p
 MultiMeshInstance3D *RockField3D::_add_group_instance(const Ref<MultiMesh> &p_multimesh, uint32_t p_library, real_t p_visibility, real_t p_margin, bool p_detail) {
 	MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 	mmi->set_multimesh(p_multimesh);
-	mmi->set_material_override(_material(key_type(p_library), RockGenerator::Family(key_family(p_library)), p_detail));
+	mmi->set_material_override(_material_for(p_library, p_detail));
 	mmi->set_visibility_range_end(p_visibility);
 	mmi->set_visibility_range_end_margin(p_margin);
 	add_child(mmi, false, INTERNAL_MODE_BACK);
@@ -5327,7 +5354,7 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 			mm->set_instance_count(sh.count);
 			RS::get_singleton()->multimesh_set_buffer(mm->get_rid(), sh.buffer);
 			r_mms.push_back(mm);
-			const Ref<Material> mat = _material(key_type(sh.library), RockGenerator::Family(key_family(sh.library)), true);
+			const Ref<Material> mat = _material_for(sh.library, true);
 			r_mats.push_back(mat.is_valid() ? mat->get_rid() : RID());
 		}
 	};
@@ -6796,7 +6823,7 @@ void RockField3D::_update_close_up(bool p_wait) {
 			mm->set_use_custom_data(true);
 			mm->set_mesh(lib->close[v]);
 			mmi->set_multimesh(mm);
-			mmi->set_material_override(_material(key_type(lk), RockGenerator::Family(key_family(lk))));
+			mmi->set_material_override(_material_for(lk));
 			mmi->set_meta("rock_close_up", true);
 			add_child(mmi, false, INTERNAL_MODE_BACK);
 			mmi->set_as_top_level(true);
@@ -6907,7 +6934,7 @@ void RockField3D::_update_moss(const HashMap<uint64_t, LocalVector<Transform3D>>
 			job->params.xform = xf;
 			job->params.custom = cd;
 			job->params.moss_cover = float(moss_cover) * age_cover * (1.0f - varnish_amount); // none in arid climates (the shader's moss term too)
-			const Ref<ShaderMaterial> mat = _material(key_type(lk), RockGenerator::Family(key_family(lk)));
+			const Ref<ShaderMaterial> mat = _material_for(lk);
 			if (mat.is_valid()) {
 				const Variant pd = mat->get_shader_parameter("pole_direction");
 				if (pd.get_type() == Variant::VECTOR3) {
@@ -7238,7 +7265,7 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	const Color cd = p_grp.custom[p_k];
 	// Its own copy of the rock material, with the stone's instance data (ground, film, scale, seed), so the copy
 	// shades exactly like the stone it replaces.
-	Ref<ShaderMaterial> mat = _material(key_type(p_grp.library), RockGenerator::Family(key_family(p_grp.library)));
+	Ref<ShaderMaterial> mat = _material_for(p_grp.library);
 	if (mat.is_valid()) {
 		mat = mat->duplicate();
 		mat->set_shader_parameter("rock_instance", Vector4(cd.r, cd.g, cd.b, cd.a));

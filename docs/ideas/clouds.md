@@ -1112,3 +1112,20 @@ also sun_visibility()) and the path tracer (lights_directional_projector_color()
 ground and the sky are bit-identical to before; the overcast bench's sunlit band at the horizon is gone in both, and
 distant cumulus now shade the far fields. Not yet: the froxel fog's and the path tracer's volume beam past the map,
 and the Mobile renderer.
+
+## Sky reflection map: time-sliced cloud pass (29 Nov; Paulo: speed first)
+
+Measured on the cloud bench (clouds_wide, 640x360, raster): the sky took about 930 of 990 ms a frame, and empty sky is
+cheap (with no cloud cover the cloud passes cost 160 ms), so skipping the air between clouds would gain little. Two
+thirds of it was the radiance map's half-resolution pass (256 x 256 octmap texels, every one marched through the
+clouds every frame, while the view's own pass is reprojected and marches a sixteenth of its pixels a frame).
+Technique: time slicing of the real-time sky capture, as Unreal spreads its sky light real-time capture over frames
+(and Frostbite updates its sky probe over several). In real-time mode the half-resolution pass now draws into its own
+texture, kept between frames (it used to share the radiance map's mip 1, which the filter overwrote every frame), one
+band of rows a frame (rendering/reflections/sky_reflections/realtime_time_slices, 4; 1 is the old behaviour). The
+full-resolution pass, the atmosphere's quarter-resolution pass and the filtering still run every frame. The whole map
+is redrawn at once when what it sees jumps: the material, the exposure baked into it (2%), the camera (50 m) or the
+sun (0.5 degree). Result: radiance map 652 -> 312 ms, frame 1028 -> 784 ms. A still view comes out the same (raster
+max 10/255 on 25 pixels near the horizon, where the aerial perspective reads the map; PT within its noise); with
+the clouds moving the map trails by up to 3 frames, some 0.01 degree for a cloud drifting at 10 m/s 3 km off, far
+under one of its 0.7 degree texels.

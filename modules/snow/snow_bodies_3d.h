@@ -75,6 +75,10 @@ class SnowBodies3D : public Node3D {
 		float dam = 0.0f;
 		float dam_drawn = 0.0f; // m, the height the mesh was built for
 		ObjectID dam_mesh;
+		// Round 10: the icicles along its eave (a SnowIcicles3D), fed by the bed's water that does not freeze into the
+		// dam (kg per m of eave per hour, this step).
+		ObjectID eave_icicles;
+		float eave_drip = 0.0f;
 	};
 	// A piece of a roof slab falling as a rigid body (follow-up 52), until it comes to rest in the cover.
 	struct Chunk {
@@ -131,6 +135,8 @@ class SnowBodies3D : public Node3D {
 	void _chunks_step(float p_dt);
 	void _deposit_chunk(const Chunk &p_chunk, const Vector3 &p_at);
 	void _update_dam_mesh(Body &r_body, const Vector3 &p_down, float p_slope);
+	void _update_eave_icicles(Body &r_body, Node3D *p_node, const Vector3 &p_down, float p_slope);
+	bool eave_icicles = true;
 
 	HashMap<ObjectID, Body> bodies;
 	float update_rate = 10.0f; // Hz
@@ -204,6 +210,9 @@ public:
 	int get_chunks_spawned() const { return chunks_spawned; }
 	void set_roof_slab_bodies(bool p_enable) { roof_slab_bodies = p_enable; }
 	bool is_roof_slab_bodies_enabled() const { return roof_slab_bodies; }
+	void set_eave_icicles(bool p_enable) { eave_icicles = p_enable; }
+	bool is_eave_icicles_enabled() const { return eave_icicles; }
+	Node *get_eave_icicles(Node *p_node) const; // the roof's SnowIcicles3D (null: none yet)
 	void set_ice_dams(bool p_enable) { ice_dams = p_enable; }
 	bool is_ice_dams_enabled() const { return ice_dams; }
 
