@@ -7535,8 +7535,8 @@ void TerrainGenerator3D::_notification(int p_what) {
 			}
 			if (touch_wait >= 0.0) {
 				touch_wait -= get_process_delta_time();
-				if (touch_wait < 0.0 && apply_touch_ups()) {
-					write_to_terrain();
+				if (touch_wait < 0.0 && apply_touch_ups() && _get_terrain_node()) {
+					write_to_terrain(); // a Landscape3D reads the generator itself
 				}
 			}
 			if (preview_wait < 0.0 && touch_wait < 0.0 && sky_light_source.is_empty() && !sun_shadows && !sky_near) {

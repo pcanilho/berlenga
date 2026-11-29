@@ -11094,6 +11094,10 @@ void RockField3D::_kit_base_update() {
 }
 
 void RockField3D::_on_kit_generator_changing() {
+	// The generator is about to change its ground (generate or touch-ups): placement jobs reading it stop first. The
+	// tiles and cells they leave go missing and are placed again on the new ground as the field streams.
+	_detail_cancel();
+	_coarse_cancel();
 	_kit_base_stale();
 	_karst_reset(false); // the generator lays its rivers again and asks anew
 }
