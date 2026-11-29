@@ -104,7 +104,13 @@ class SnowIcicles3D : public Node3D {
 	struct Debris {
 		ObjectID id;
 		float age = 0.0f; // s
+		LocalVector<RID> bodies; // its pieces last step, and how fast each fell (m/s)
+		LocalVector<float> falls;
+		LocalVector<float> heights; // its centre's height (-inf once it has pitted the snow)
+		float fall = 0.0f; // the fastest of them
 	};
+	int debris_prints = 0;
+	void _print_step(Debris &r_debris, float p_delta);
 	LocalVector<Debris> debris; // freed once its pieces have had their time
 	float _radius_at(const Icicle &p_ic, float p_z) const; // m, the clear ice's radius p_z below the root
 	float _mass_below(const Icicle &p_ic, float p_z) const; // kg of ice from p_z below the root to the tip
@@ -194,6 +200,8 @@ public:
 	int get_snapped_count() const { return snapped; }
 	int get_thaw_fall_count() const { return thaw_falls; }
 	int get_debris_count() const { return debris_spawned; }
+	int get_debris_print_count() const { return debris_prints; } // pits pressed into snow by falling pieces
+	static float impact_pit_depth(float p_diameter, float p_speed, float p_snow_density); // m
 	float get_icicle_root_radius(int p_index) const;
 	Vector2i get_icicle_sheet(int p_index) const;
 	float get_icicle_end_radius(int p_index) const; // m across its broken end's half (0: a whole tip) // the first and last icicle fused with it into one curtain // m, what still holds it (the wall's less what a thaw took)

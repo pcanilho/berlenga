@@ -31,6 +31,7 @@
 
 #include "snow_icicles_3d.h"
 #include "snow_cover_3d.h"
+#include "snow_surface_3d.h"
 
 #include "core/templates/hashfuncs.h"
 #include "core/config/engine.h"
@@ -164,6 +165,15 @@ constexpr float DEBRIS_LIFETIME = 30.0f;
 constexpr float TUMBLE_MIN = 2.0f;
 constexpr float TUMBLE_MAX = 5.0f;
 constexpr uint32_t DEBRIS_LAYER = 1u << 19; // layer 20, with the roof slab chunks: the hit query ignores both
+// Where a piece lands in snow it leaves a pit. Low-speed impact craters in loose granular beds (Uehara et al. 2003,
+// PRL 90 194301) go d = 0.14 / mu (rho_ball / rho_bed)^(1/2) D^(2/3) H^(1/3), D the ball's diameter, H the total drop
+// (here v^2 / 2g at contact) and mu the bed's tan of repose: 1 for fresh snow (45 degrees, cohesive, our pick). A piece
+// marks the snow when it lands faster than PRINT_MIN_SPEED; the pit is a little wider than the piece (PRINT_WIDEN).
+constexpr float CRATER_K = 0.14f;
+constexpr float CRATER_MU = 1.0f;
+constexpr float PRINT_MIN_SPEED = 1.0f; // m/s
+constexpr float PRINT_WIDEN = 1.3f;
+constexpr float GRAVITY_ACCEL = 9.81f;
 
 // The icicle's own irregularity (see BULGE_MIN): its radius's factor p_z below the root, and round it at angle p_a.
 float own_value(const Vector3 &p_root, int p_i) {
@@ -1251,6 +1261,91 @@ int SnowIcicles3D::sweep(const Vector3 &p_velocity) {
 	return n;
 }
 
+// Uehara et al. (2003): a ball of diameter D and density rho dropped H into a granular bed of density rho_bed digs
+// d = 0.14 / mu (rho / rho_bed)^(1/2) D^(2/3) H^(1/3) deep.
+float SnowIcicles3D::impact_pit_depth(float p_diameter, float p_speed, float p_snow_density) {
+	if (p_diameter <= 0.0f || p_speed <= 0.0f) {
+		return 0.0f;
+	}
+	const float h = p_speed * p_speed / (2.0f * GRAVITY_ACCEL);
+	const float ratio = ICE_DENSITY / MAX(p_snow_density, 30.0f);
+	return CRATER_K / CRATER_MU * Math::sqrt(ratio) * Math::pow(p_diameter, 2.0f / 3.0f) * Math::pow(h, 1.0f / 3.0f);
+}
+
+// Each falling piece that reaches the snow faster than PRINT_MIN_SPEED leaves a pit (impact_pit_depth): when it
+// crosses the snow's top in a step (snow too soft to hold it, or a fast piece through a thin collider), or when it
+// loses most of its fall in one step down at the snow. One that shatters on landing leaves new pieces in place of
+// the old body, so a piece seen first right after its asset was falling fast lands with that speed.
+void SnowIcicles3D::_print_step(Debris &r_debris, float p_delta) {
+	Object *obj = ObjectDB::get_instance(r_debris.id);
+	SnowSurface3D *surface = SnowSurface3D::get_active();
+	if (!obj || !surface || !surface->is_inside_tree()) {
+		return;
+	}
+	const int n = obj->call(SNAME("get_piece_count"));
+	SnowCover3D *cover = Object::cast_to<SnowCover3D>(surface->get_node_or_null(surface->get_snow_cover()));
+	LocalVector<RID> bodies;
+	LocalVector<float> falls;
+	LocalVector<float> heights;
+	float fastest = 0.0f;
+	for (int i = 0; i < n; i++) {
+		const RID body = obj->call(SNAME("get_piece_body"), i);
+		if (!body.is_valid()) {
+			continue;
+		}
+		const Vector3 v = obj->call(SNAME("get_piece_linear_velocity"), i);
+		const Vector3 c = obj->call(SNAME("get_piece_center"), i);
+		const float fall = MAX(-v.y, 0.0f);
+		float before = -1.0f;
+		float was = float(Math::INF);
+		for (uint32_t j = 0; j < r_debris.bodies.size(); j++) {
+			if (r_debris.bodies[j] == body) {
+				before = r_debris.falls[j];
+				was = r_debris.heights[j];
+				break;
+			}
+		}
+		const bool split = before < 0.0f;
+		if (split) {
+			before = r_debris.fall; // new: split off as its asset landed
+		}
+		bodies.push_back(body);
+		falls.push_back(fall);
+		fastest = MAX(fastest, fall);
+		const float speed = MAX(before, fall);
+		if (speed < PRINT_MIN_SPEED || was == -float(Math::INF)) {
+			heights.push_back(c.y);
+			continue;
+		}
+		const float volume = obj->call(SNAME("get_piece_volume"), i);
+		const float d = Math::pow(6.0f * MAX(volume, 0.0f) / float(Math::PI), 1.0f / 3.0f); // its ball's diameter
+		const float top = surface->get_surface_height_at(c);
+		const float bottom = c.y - 0.5f * d;
+		bool landed = false;
+		if (!split && was < float(Math::INF) && was > top + 0.5f * d && bottom <= top) {
+			landed = true; // went in this step
+		} else if (before >= PRINT_MIN_SPEED && fall < 0.5f * before && bottom - before * p_delta * 1.5f <= top + 0.03f && was > top) {
+			landed = true; // stopped at the snow (not on a roof or ledge above it)
+		}
+		if (!landed) {
+			heights.push_back(c.y);
+			continue;
+		}
+		heights.push_back(-float(Math::INF)); // in: one pit each
+		const float density = cover ? cover->get_density_at(c) : 150.0f;
+		const float pit = impact_pit_depth(d, speed, density);
+		if (d <= 0.0f || pit <= 0.002f) {
+			continue;
+		}
+		surface->press(Vector3(c.x, top, c.z), 0.5f * d * PRINT_WIDEN, top - pit, 0.0f, true, Vector3());
+		debris_prints++;
+	}
+	r_debris.bodies = bodies;
+	r_debris.falls = falls;
+	r_debris.heights = heights;
+	r_debris.fall = fastest;
+}
+
 // Each physics frame: every body any system should feel (the world_contact group, by its collision spheres and their
 // velocities) that runs into an icicle strikes it with its momentum across the icicle.
 void SnowIcicles3D::_hit_step() {
@@ -1264,6 +1359,7 @@ void SnowIcicles3D::_hit_step() {
 			debris.remove_at_unordered(k);
 			continue;
 		}
+		_print_step(debris[k], dt);
 		k++;
 	}
 	if (!breakable || drawn_bounds.size == Vector3() || !is_inside_tree()) {
@@ -1865,6 +1961,8 @@ void SnowIcicles3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_snapped_count"), &SnowIcicles3D::get_snapped_count);
 	ClassDB::bind_method(D_METHOD("get_thaw_fall_count"), &SnowIcicles3D::get_thaw_fall_count);
 	ClassDB::bind_method(D_METHOD("get_debris_count"), &SnowIcicles3D::get_debris_count);
+	ClassDB::bind_method(D_METHOD("get_debris_print_count"), &SnowIcicles3D::get_debris_print_count);
+	ClassDB::bind_static_method("SnowIcicles3D", D_METHOD("impact_pit_depth", "diameter", "speed", "snow_density"), &SnowIcicles3D::impact_pit_depth);
 	ClassDB::bind_method(D_METHOD("get_icicle_root_radius", "index"), &SnowIcicles3D::get_icicle_root_radius);
 	ClassDB::bind_method(D_METHOD("get_icicle_sheet", "index"), &SnowIcicles3D::get_icicle_sheet);
 	ClassDB::bind_method(D_METHOD("get_icicle_end_radius", "index"), &SnowIcicles3D::get_icicle_end_radius);

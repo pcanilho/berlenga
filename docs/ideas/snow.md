@@ -2465,3 +2465,20 @@ flat cap, and in the cold new ice grows a fresh tip from the stub (growth eats t
 
 Bench: snow --test=icicles (curtain stands a snowball, hard blow drops it as one body; stubs blunt, regrow a tip);
 --view=icicles --hero --ice-break [--stubs].
+
+### Fallen ice marks the snow (round 11, 29 Nov 2026)
+
+Technique: low-speed impact craters in a loose granular bed. Uehara et al. (2003, PRL 90 194301) dropped balls into
+sand and glass beads and found the crater depth d = 0.14 / mu (rho_ball / rho_bed)^(1/2) D^(2/3) H^(1/3), with D the
+ball's diameter, H the total drop and mu the bed's tan of repose; snow is a cohesive granular bed and we take mu = 1
+(45 degrees, our pick). An 8 cm length of 1 cm icicle (a 3.6 cm ball of ice) from 2 m digs about 6 cm into new snow at
+100 kg/m3 and 3 cm into old snow at 400.
+
+Each Blast piece is followed every physics step; when it reaches the snow faster than 1 m/s (it crosses the snow's top
+in a step, or loses most of its fall at the snow), SnowSurface3D.press() sinks a round pit 1.3 times the piece's ball
+diameter across to that depth (the field's own rims and compaction follow). A piece that shatters on landing passes
+its speed to the new pieces, so a shattered icicle leaves a row of pits. Nothing lands on a roof or ledge above the
+snow leaves one.
+
+Getters: SnowIcicles3D.get_debris_print_count(), impact_pit_depth(diameter, speed, snow_density). Bench: snow
+--test=icicles; --view=icicles --hero --ice-break --low.

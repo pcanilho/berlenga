@@ -28,6 +28,12 @@
 				How many broken-off parts have fallen as Blast destructibles.
 			</description>
 		</method>
+		<method name="get_debris_print_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many pits falling pieces have pressed into the snow ([SnowSurface3D]) where they landed.
+			</description>
+		</method>
 		<method name="get_ice_mass" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -128,6 +134,15 @@
 			<param index="4" name="humidity" type="float" default="0.8" />
 			<description>
 				Grows (or, above 0 °C, melts) the icicles over [param hours] with the air at [param celsius] and [param humidity], a wind of [param wind] m/s and [param supply] kg of water an hour reaching each metre of edge.
+			</description>
+		</method>
+		<method name="impact_pit_depth" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="diameter" type="float" />
+			<param index="1" name="speed" type="float" />
+			<param index="2" name="snow_density" type="float" />
+			<description>
+				Depth in metres of the pit a ball of ice [param diameter] across digs landing at [param speed] (m/s) in snow of [param snow_density] (kg/m3), after Uehara et al. (2003).
 			</description>
 		</method>
 		<method name="root_bending_stress" qualifiers="static">
