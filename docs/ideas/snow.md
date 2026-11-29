@@ -2199,8 +2199,21 @@ and the foot are two straight lines. Walls shade by the field's step over two ve
 whole wall) in the wall's own tangent frame (the normal map's hemisphere is the geometry's, and a wall triangle's
 vertex normals are the top's and the floor's). Under the path tracer the hit re-runs vertex() on the rest pose for
 its varyings, which now moves points, so the fragment reads the hit itself (VERTEX) rather than w_pos, and vertex()
-does not move points there. Path traced at 30 degrees: straight lip, foot and shadow line, bands intact. Raster keeps
-faint vertical panels on a sunlit off-grid wall (specular and the sun's shadow on the triangles); open.
+does not move points there. Path traced at 30 degrees: straight lip, foot and shadow line, bands intact. Raster kept
+faint vertical panels on a sunlit off-grid wall.
+
+Panels, round 11 (29 Nov): not the sun's shadow (they stayed with it off) but the wall's normal. It was read from the
+field's step over two vertex steps round the pixel; off the grid each wall triangle stands a little off the field's
+edge, so across a triangle the span caught more and then less of the step, and each triangle shaded from light to
+dark. The wall's normal is now read at the wall's mid line (the point moved along the step's gradient to where the
+field is halfway from floor to top, as vertex() finds the lip and foot), the same all along a straight wall. Raster
+and path traced at 30 degrees: no panels (path tracing had them too, high on the wall), and the bands' grain now shows
+where the panels hid it. Under path tracing a row of light ticks stayed along the top of the lip: the
+geometry the path tracer traces is captured from vertex() with IN_PATH_TRACER set, and the feature alignment was
+skipped there (on the belief that the capture was the raster's), so it traced the unmoved grid, a toothed lip whose
+top bits saw the open sky. The alignment now runs for the capture too (the hits re-run vertex() on the same rest pose
+for their varyings, so they agree): a straight lip in both. The top band now also reaches the lip (an unbanded 2 cm
+strip drew a lighter line along it).
 
 ## Next round (proposed 19 Nov 2026, round 3): powder cloud, triggers, sharper flow
 
@@ -2482,3 +2495,14 @@ snow leaves one.
 
 Getters: SnowIcicles3D.get_debris_print_count(), impact_pit_depth(diameter, speed, snow_density). Bench: snow
 --test=icicles; --view=icicles --hero --ice-break --low.
+
+### Icicle pieces built off the main thread, and hit checks near the body only (round 11, 29 Nov 2026)
+
+What breaks off was cut into lengths and handed to Blast's authoring on the main thread, a hitch at every break. It
+is now a WorkerThreadPool task (as SodLipFall3D builds its pieces): the break copies the run's icicles, the worker
+builds the asset, and the ice hangs drawn as it was (the mesh rebuild waits) until the pieces are ready, a frame or
+two, then falls. Same asset, same seeds.
+
+Hits: every physics step each contact body near the edge's box tested every icicle on the edge. The icicles are now
+indexed in runs of 16 neighbours, each with its own box (axis swing and thickest radius included), and a body tests
+only the runs it is in. No change in what breaks. Getters: get_debris_pending(), get_hit_checks().

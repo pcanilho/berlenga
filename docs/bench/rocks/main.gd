@@ -3291,6 +3291,8 @@ func _test() -> void:
 				block = st
 		check(not block.is_empty(), "cliff blocks to loose: %d" % cliff.size())
 		if not block.is_empty():
+			print("  loosing family %d, scale %.2f at %s" % [int(block["family"]), float(block["scale"]), block["position"]])
+		if not block.is_empty():
 			var bp: Vector3 = block["position"]
 			var land: Landscape3D = get_node("Landscape")
 			cam.position = bp + Vector3(0, 20, 30) # the landscape's collision follows the camera

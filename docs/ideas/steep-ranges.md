@@ -161,6 +161,21 @@ What does not scale, and the established fix for each:
    Surface textures themselves come from the CC0 textures audit and the shared cliff varnish rule
    (WorldContracts::cliff_varnish_shader_code); this item is the streaming and far tier around them.
 
+### Large-world fix 3: generator passes that grow with area (29 Nov, measuring first)
+
+Timed on the ring (`--cell=128 --glacial=0`, droplet tiles off), with the stage times now in the verbose log:
+the core run (uplift, erosion, rivers) is 20 s, sky occlusion 144 s and 4.6 GB, and 100 of the remaining 101 s
+were the falls' spray map (4 m over the whole world, 14,000^2 cells), of which the falls list itself
+(`get_waterfalls` at 1 ha: 41,000 falls, each reading the ground along its face at 1 m) was most.
+
+Built first, with the same output (the spray map's hash and the falls are unchanged): the spray map reads the ground
+only inside each fall's reach and runs in bands of rows in parallel; `get_waterfalls` finds a fall's worn lip
+through a cell index, not a scan of every lip, and works the rivers in parallel, joined in river order. Generation
+121 s to 34 s.
+
+Next: sky occlusion per tile near the camera, a coarse whole-world grid for the far field, tiles in the world
+cache; the spray map the same way (it is still a whole-world 4 m texture).
+
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
 Where water leaves a wall with no stream above it, it is groundwater: a permeable bed (jointed sandstone,
@@ -313,3 +328,26 @@ restriction checks neighbour cells, not every chunk along a tile's side.
 
 At 1 m the frame left is reading pages (the generator's samples) and building their meshes as the camera moves:
 the world cache keeping pages on disk (next) and fix 3 take that on.
+
+### Results: pages in the world cache (29 Nov, built)
+
+Paged heights are kept in whole steps of 1/256 m (at most 2 mm off, the same whether computed or read back, and
+the 4 m grid and the pages agree on the points they share). The 4 m grid is read in blocks of 256 x 256 points and
+each chunk's page is one piece; both go to the world cache (`world_cache.h`) as row differences, zstd-packed, under
+a hash of the generator's properties and result and the grid's placement. A second launch reads them instead of
+sampling the generator. The cache now spreads its pieces over 256 folders, since a world at 1 m can hold hundreds
+of thousands. `get_stats()` adds `pages_loaded` and `pages_computed`.
+
+56 km ring at 1 m (`--cell=128 --glacial=0 --gset=sky_occlusion:false,sun_shadows:false,tile_erosion_enabled:false
+--landscape --spacing=1 --fly=600`), empty cache then a second launch:
+
+| | first launch | second launch |
+| --- | --- | --- |
+| Landscape3D rebuild | 102 s (reading heights 77 s) | 9.6 s (reading heights 0.5 s) |
+| fly 600 frames, 200 m/s | mean 43 ms, worst 130 ms | mean 34 ms, worst 149 ms |
+| on disk | 17,280 pieces, 312 MB (about 1.5 bytes a height) | |
+
+Check (terrain_gen `--landscape-test`): a paged ground built from an empty cache and the same ground built again
+from the cache draw the same triangles. Frames from the basin floor (4 m, paged, 640 x 360) against the ones before
+the cache: raster no pixel off by more than 24 of 255, path traced 0.007%. The worst frame is now mesh building as the camera moves (14,000 builds in
+600 frames); fix 3 and moving the mesh builds off the frame are next.

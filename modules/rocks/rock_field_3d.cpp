@@ -1034,6 +1034,10 @@ void RockField3D::_rest(const TerrainGenerator3D *p_gen, Stone &r_stone, const L
 		}
 		y = MAX(y, floor_y);
 	}
+	// However the sinks add up (the seat, the slope, the curvature, the underside), at least 40% of the stone's height
+	// stands over the ground at its centre: a stone sunk deeper reads as a bump in the ground, or vanishes into a steep
+	// slope's drawn relief.
+	y = MAX(y, ground - p_lib.bottom[v] * s - 0.6 * height);
 	r_stone.position = Vector3(p_xz.x, y, p_xz.z);
 	r_stone.ground = ground;
 	r_stone.footprint = MAX(axes.x, axes.z) * s * 0.85f;
@@ -1849,6 +1853,38 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 					st.scale = sc;
 					st.basis = kb * Basis().scaled(Vector3(sc, sc, sc));
 					st.position = b.surface + b.out * (pfront - ext_in);
+					// Its back in the rock: the back's middle under the drawn face there (the heightfield and the
+					// landscape's relief, without the recess). The plane fitted over the flute's width stands off a face
+					// that curves away behind the root (a rounded buttress, the shoulder of a gully), and the back stood in
+					// the air, a slab proud of the wall. Set back into the face by up to the depth it stands proud of the
+					// recessed face, or left out.
+					{
+						const WorldGround *pwg = WorldContracts::ground();
+						auto back_out = [&](const Vector3 &p_pos) -> real_t {
+							const Vector3 bk = p_pos + kb.get_column(2) * (0.5f * sc);
+							real_t h = rf_height(gen, bk);
+							if (!Math::is_finite(h)) {
+								return 1e9;
+							}
+							if (pwg) {
+								const Vector2 rl = pwg->relief_at(Vector3(bk.x, h, bk.z), true, false);
+								if (rl.y > 0.0f && Math::is_finite(rl.x)) {
+									h += rl.x;
+								}
+							}
+							return bk.y - h;
+						};
+						const float room = cliff_recess ? pfront - b.recess - 0.1f : 0.0f;
+						float pushed = 0.0f;
+						while (back_out(st.position) > 0.05 && pushed < room) {
+							const float d = MIN(0.1f, room - pushed);
+							st.position -= b.out * d;
+							pushed += d;
+						}
+						if (back_out(st.position) > 0.05) {
+							continue;
+						}
+					}
 					st.ground = b.surface.y - 50.0f;
 					st.footprint = 0.0f;
 					r_stones.push_back(st);

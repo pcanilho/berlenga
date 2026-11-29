@@ -1327,20 +1327,24 @@ func _ready() -> void:
 			_log("saved %s (path traced pair, paused)" % args["pt-pair"])
 		if args.has("rock-pair") and rocks != null:
 			# --rock-pair=PATH --rock-pair-prop=name:value[;...]: the same moment with RockField3D properties changed
-			# (a docs on/off pair from one run): the scene paused, the rocks rebuilt, --rock-pair-frames (90) more frames.
+			# (a docs on/off pair from one run): the scene paused, the rocks rebuilt, --rock-pair-frames (90) undrawn frames, then --rock-pair-draw (24) drawn.
 			process_mode = Node.PROCESS_MODE_ALWAYS
 			get_tree().paused = true
 			rocks.process_mode = Node.PROCESS_MODE_ALWAYS
 			for kv in String(args.get("rock-pair-prop", "")).split(";", false):
 				var pv := kv.split(":")
 				rocks.set(pv[0], str_to_var(pv[1]))
+			# The rebuild's frames undrawn (as the cover settle): on a CPU device a drawn frame of a close rock view
+			# takes minutes. --rock-pair-draw (24) drawn frames then refill the temporal filter's history.
+			get_viewport().disable_3d = true
 			for i in int(args.get("rock-pair-frames", "90")):
 				await get_tree().process_frame
 			var rpw := 0
 			while rocks.has_method("get_ground_detail_pending") and int(rocks.get_ground_detail_pending()) > 0 and rpw < 1200:
 				await get_tree().process_frame
 				rpw += 1
-			for i in 8:
+			get_viewport().disable_3d = false
+			for i in int(args.get("rock-pair-draw", "24")):
 				await get_tree().process_frame
 			await RenderingServer.frame_post_draw
 			get_viewport().get_texture().get_image().save_png(args["rock-pair"])
@@ -1358,12 +1362,14 @@ func _ready() -> void:
 				for kv in mpr.split(";", false):
 					var rv := kv.split(":")
 					rocks.set(rv[0], str_to_var(rv[1]))
+				get_viewport().disable_3d = true # (undrawn, as the rock pair's rebuild)
 				for i in 90:
 					await get_tree().process_frame
 				var mpw := 0
 				while rocks.has_method("get_ground_detail_pending") and int(rocks.get_ground_detail_pending()) > 0 and mpw < 1200:
 					await get_tree().process_frame
 					mpw += 1
+				get_viewport().disable_3d = false
 			for kv in String(args.get("mat-pair-prop", "")).split(";", false):
 				var pv := kv.split(":")
 				if pv[0].begins_with("tm_"): # a shader uniform (tm_varnish:0 for the cliff varnish's before frame)

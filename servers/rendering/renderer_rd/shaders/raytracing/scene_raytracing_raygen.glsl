@@ -3866,6 +3866,7 @@ void main() {
 	float g_sheen = 0.0;
 	float g_grain = 0.0; // the share of loose dry sand showing its grains (sand_glints)
 	float g_water = 0.0; // standing water over the deformed ground, m (mud stage 2)
+	float g_relief = 0.0; // the mud scan's relief about its mean, m (material.cpp ground_mud_relief())
 	float g_mud = 0.0; // the clay it carries, kg/m3 (mud round 3)
 	vec4 g_crack = vec4(0.0); // desiccation cracks: opening, plate size m, regularity, crust (mud stage 2b)
 	vec4 g_dep = vec4(0.0); // a fresh deposit: cover, linear colour (mud round 13)
@@ -4007,6 +4008,56 @@ void main() {
 				}
 				// The fresh sheen on floors only (material.cpp: torn walls keep their roughness).
 				m.roughness = clamp(m.roughness * mix(1.0, g.a < 0.0 ? 1.0 : g.a, smoothstep(0.5, 0.85, h.geometry_normal.y)), 0.0, 1.0);
+				// The mud scan where the ground is mud (material.cpp ground_deform_mud() and ground_mud_detail(), mud
+				// detail step 1): the scan's grain, smears and pebbles, divided by its mean so the patch keeps its colour.
+				uint gma = uint(get_rt_param(RT_PARAM_GROUND_MUD_ALBEDO));
+				float gms = get_rt_param(RT_PARAM_GROUND_MUD_SCALE);
+				if (gma != 0u && gms > 0.0) {
+					float mreg = clamp((g.a - 1.0) / 0.02, 0.0, 1.0);
+					float mwork = max(smoothstep(0.008, 0.03, abs(g.r)), smoothstep(0.03, 0.15, abs(1.0 - g.b))) * (1.0 - mreg);
+					float mplas = max(g.a >= 0.0 && g.a <= 1.0 ? 1.0 - smoothstep(0.7, 0.92, g.a) : 0.0, smoothstep(0.35, 0.55, g_wet));
+					float mwal = g.a < 0.0 ? smoothstep(0.0, 0.02, -g.a) : 0.0;
+					float gmud = clamp(max(mwork * mplas, max(mwal, clamp(g_dep.x, 0.0, 1.0))), 0.0, 1.0);
+					if (gmud > 0.0) {
+						vec2 muv = gpos.xz * gms;
+						uint gmh = uint(get_rt_param(RT_PARAM_GROUND_MUD_HEIGHT));
+						uint gmr = uint(get_rt_param(RT_PARAM_GROUND_MUD_ROUGHNESS));
+						uint gmn = uint(get_rt_param(RT_PARAM_GROUND_MUD_NORMAL));
+						vec2 msz = vec2(textureSize(sampler2D(bindless_textures[nonuniformEXT(gma)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0));
+						float mfp;
+						if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+							vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
+									scene_data_block.data.inv_view_matrix[2].w);
+							float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
+							mfp = scene_data_block.data.projection_matrix[3][3] != 0.0 ? pix : distance(h.hit_pos, cam) * pix;
+						} else {
+							mfp = exp2(rt_cone_footprint_log2);
+						}
+						float mlod = max(log2(max(mfp * gms * max(msz.x, msz.y), 1e-6)), 0.0);
+						float mh = gmh != 0u ? textureLod(sampler2D(bindless_textures[nonuniformEXT(gmh)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), muv, mlod).r : 1.0;
+						if (gmh != 0u) {
+							g_relief = 0.015 * (mh - textureLod(sampler2D(bindless_textures[nonuniformEXT(gmh)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), vec2(0.5), 14.0).r) * smoothstep(0.0, 0.5, gmud);
+						}
+						float mw = clamp((gmud - 0.6 * (1.0 - mh)) / 0.25, 0.0, 1.0);
+						if (mw > 0.0) {
+							// Smooth under standing water and where the tyre smeared it (the fresh sheen above); the wet sheen
+							// comes later (g_sheen).
+							float msm = (g.a >= 0.0 && g.a <= 1.0 ? 1.0 - g.a : 0.0) * smoothstep(0.5, 0.85, h.geometry_normal.y);
+							float mws = mw * (1.0 - max(smoothstep(0.00004, 0.0008, g_water - g_relief), msm));
+							vec3 mam = max(textureLod(sampler2D(bindless_textures[nonuniformEXT(gma)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), vec2(0.5), 14.0).rgb, vec3(1e-3));
+							m.albedo *= mix(vec3(1.0), textureLod(sampler2D(bindless_textures[nonuniformEXT(gma)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), muv, mlod).rgb / mam, mw);
+							float mrm = get_rt_param(RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN);
+							if (gmr != 0u && mrm > 0.0) {
+								m.roughness = clamp(m.roughness * mix(1.0, textureLod(sampler2D(bindless_textures[nonuniformEXT(gmr)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), muv, mlod).g / mrm, mws), 0.02, 1.0);
+							}
+							float mns = get_rt_param(RT_PARAM_GROUND_MUD_NORMAL_STRENGTH);
+							if (gmn != 0u && mns > 0.0) {
+								vec2 mtn = textureLod(sampler2D(bindless_textures[nonuniformEXT(gmn)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), muv, mlod).xy * 2.0 - 1.0;
+								m.normal = normalize(m.normal + vec3(mtn.x, 0.0, mtn.y) * mns * mws);
+							}
+						}
+					}
+				}
 			}
 		}
 	}
@@ -4369,6 +4420,13 @@ void main() {
 	// level there; the surface is water's (F0 0.02, smooth, no relief), the bed under it soaked and, deeper, hidden
 	// by the clay the water carries.
 	if (g_water > 0.0) {
+		// The mud's lumps under it (material.cpp ground_mud_relief()): hollows fill first, crests stand out, and a
+		// crest just clear of the water is soaked and glistens (the wet ring).
+		float gring = g_relief > g_water ? 1.0 - smoothstep(0.0, 0.006, g_relief - g_water) : 0.0;
+		g_water = max(g_water - g_relief, 0.0);
+		m.albedo *= mix(1.0, 0.52, gring * (1.0 - g_wet));
+		m.roughness = mix(m.roughness, 0.25, gring);
+		m.normal = normalize(mix(m.normal, h.geometry_normal, 0.5 * gring));
 		vec4 gwl = ground_water_look(g_water, g_wet, g_mud);
 		m.albedo *= gwl.x;
 		m.roughness = mix(m.roughness, gwl.z, max(gwl.y, 0.85 * gwl.w));

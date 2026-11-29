@@ -3526,6 +3526,15 @@ func _grown_icicles(holder: Node3D) -> SnowIcicles3D:
 	return ice
 
 
+func _await_debris(ice: SnowIcicles3D) -> int:
+	# The pieces are built on a worker; they fall once ready.
+	var frames := 0
+	while ice.get_debris_pending() > 0 and frames < 120:
+		await get_tree().physics_frame
+		frames += 1
+	return frames
+
+
 func _longest_icicle(ice: SnowIcicles3D, skip: int = -1) -> int:
 	var best := -1
 	for k in ice.get_icicle_count():
@@ -3636,7 +3645,9 @@ func _run_icicle_break_tests() -> void:
 	var hit2 := ice.strike(ice.to_global(ice.get_icicle_position(k2) + Vector3(0, -0.3 * l2, 0)), Vector3(0, 0, 3.0))
 	_check("a hard blow high up takes it off at the root", hit2 == k2 and ice.get_icicle_length(k2) < 0.3 * l2, "%.2f m of %.2f m left" % [ice.get_icicle_length(k2), l2])
 	if ClassDB.class_exists("PhysXDestructible3D"):
+		var waited := await _await_debris(ice)
 		var debris := _icicle_debris(ice)
+		_check("what broke off is built off the main thread and falls a few frames later", waited > 0 and waited < 30, "%d physics frames" % waited)
 		_check("what broke off falls as Blast pieces", debris.size() == 2 and ice.get_debris_count() == 2, "%d destructibles" % debris.size())
 		for f in 120:
 			await get_tree().physics_frame
@@ -3663,9 +3674,12 @@ func _run_icicle_break_tests() -> void:
 	holder.add_child(stone)
 	stone.global_position = ice.to_global(ice.get_icicle_position(k3) + Vector3(0, -0.3 * ice.get_icicle_length(k3), -0.6))
 	stone.linear_velocity = Vector3(0, 0, 4)
+	var checks0 := ice.get_hit_checks()
 	for f in 30:
 		await get_tree().physics_frame
 	_check("a thrown stone snaps what it meets", ice.get_snapped_count() > before, "%d snapped (%d before)" % [ice.get_snapped_count(), before])
+	var checks := ice.get_hit_checks() - checks0
+	_check("its hit checks test only the icicles near it, not the whole edge", checks > 0 and checks < 30 * ice.get_icicle_count() / 2, "%d icicle tests over 30 steps, %d icicles on the edge" % [checks, ice.get_icicle_count()])
 	stone.queue_free()
 	# A curtain (a dripping stretch, sites 5 cm apart: neighbours fused) bends and breaks as one sheet.
 	var fringe := SnowIcicles3D.new()
@@ -4459,7 +4473,7 @@ func _build_strata(cam: Camera3D) -> void:
 	# buried surface hoar, a gale's wind slab and a fresh fall on top.
 	snow.drift_enabled = false
 	sun.visible = true
-	sun.shadow_enabled = true
+	sun.shadow_enabled = not OS.get_cmdline_user_args().has("--no-sun-shadow")
 	sun.directional_shadow_max_distance = 30.0
 	sun.rotation_degrees = Vector3(-35.0, 70.0, 0.0) # from the camera's side, onto the trench's far wall
 	_add_terrain(32.0, 128, Color(0.33, 0.31, 0.27), 6.0)

@@ -8093,6 +8093,35 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_GROUND_NEAR_Z] = rect.y;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_GROUND_NEAR_SIZE] = near_rd.is_valid() ? rect.z : 0.0f;
 		}
+		// The mud scan for the plain-material ground patch (TerrainMaterial3D's mud_scan slot; material.cpp ground_mud_detail()).
+		{
+			RendererRD::MaterialStorage *ms = RendererRD::MaterialStorage::get_singleton();
+			static const StringName mud_params_name = "ground_mud_params";
+			static const StringName mud_names[4] = { "ground_mud_albedo", "ground_mud_normal", "ground_mud_roughness", "ground_mud_height" };
+			static const int mud_slots[4] = { SceneShaderRaytracing::RT_PARAM_GROUND_MUD_ALBEDO, SceneShaderRaytracing::RT_PARAM_GROUND_MUD_NORMAL,
+				SceneShaderRaytracing::RT_PARAM_GROUND_MUD_ROUGHNESS, SceneShaderRaytracing::RT_PARAM_GROUND_MUD_HEIGHT };
+			const Variant params_var = ms->global_shader_parameter_get_internal(mud_params_name);
+			const Vector4 mp = params_var.get_type() == Variant::VECTOR4 ? Vector4(params_var) : Vector4();
+			bool any = false;
+			for (int k = 0; k < 4; k++) {
+				RID tex;
+				const Variant tex_var = mp.w > 0.5f ? ms->global_shader_parameter_get_internal(mud_names[k]) : Variant();
+				if (tex_var.get_type() == Variant::RID) {
+					tex = tex_var;
+				} else if (tex_var.get_type() == Variant::OBJECT) {
+					Object *t = tex_var;
+					if (t) {
+						tex = t->call(SNAME("get_rid"));
+					}
+				}
+				RID rd = tex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(tex) : RID();
+				rt_ubo.params[mud_slots[k]] = rd.is_valid() ? float(bindless_block->add_texture(rd)) : 0.0f;
+				any = any || (k == 0 && rd.is_valid());
+			}
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_GROUND_MUD_SCALE] = any ? mp.x : 0.0f;
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_GROUND_MUD_NORMAL_STRENGTH] = mp.y;
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN] = mp.z;
+		}
 		// WeatherMap3D's aerosol haze as a traced medium (weather_haze_medium: extinction, albedo, scale height, base;
 		// weather_haze_reach), published while the scene is path traced.
 		{

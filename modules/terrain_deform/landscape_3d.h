@@ -173,6 +173,15 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	int pages = 0;
 	LocalVector<real_t> last_scale; // per chunk, pixels per metre at the last pick (0 when skipped as far)
 	uint64_t pages_dropped = 0;
+	// Paged heights are whole steps of 1/256 m, and the 4 m grid and the pages are kept in the world cache on disk
+	// (world_cache.h) under page_cache_base, a hash of the generator's inputs and result and the grid's placement, so
+	// a later launch reads them instead of sampling the generator. Empty when the cache is off or cannot key it.
+	String page_cache_base;
+	std::atomic<uint64_t> pages_loaded{ 0 };
+	std::atomic<uint64_t> pages_computed{ 0 };
+	static constexpr int COARSE_BLOCK = 256; // 4 m points a side in one cached piece of the 4 m grid
+	void _coarse_block_task(uint32_t p_block, void *p_userdata);
+	String _page_name(int p_kind, int p_index) const;
 	float _coarse_h(int p_x, int p_z) const;
 	void _drop_pages();
 	void _drop_page(int p_chunk);
