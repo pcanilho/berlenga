@@ -5693,6 +5693,17 @@
    "topic": ""
   },
   {
+   "name": "Ground as occluder",
+   "settings": [
+    "Landscape3D.terrain_occluder"
+   ],
+   "note": "",
+   "what": "with occlusion culling on, ridges and hills hide what lies behind them from the camera.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": ""
+  },
+  {
    "name": "Texture streaming",
    "settings": [
     "rendering/textures/streaming/enabled"
