@@ -4025,6 +4025,12 @@ void main() {
 					}
 				}
 				m.albedo *= g.b;
+				// A deep rut's subsoil (material.cpp ground_mud_subsoil(), mud detail step 6).
+				if (gmud > 0.0) {
+					float stop = 0.18 + 0.06 * (ground_ripple_vn(gpos.xz / 0.4, 43u) - 0.5);
+					float sk = smoothstep(stop - 0.04, stop + 0.04, g.r) * gmud * mix(1.0, 0.5, smoothstep(0.85, 0.95, h.geometry_normal.y));
+					m.albedo = min(m.albedo * mix(vec3(1.0), vec3(1.6, 1.4, 1.0), sk), vec3(0.9));
+				}
 				// The field's millimetre relief, finer than the patch's vertices carry (the bed's runoff roughness, a
 				// swash mark's lip): the material.cpp unsharp mask on the field's heights a texel and a half round, as
 				// raster draws it. Traced, the vertices smoothed it away and grazing sand read flat beside raster.
@@ -4080,6 +4086,57 @@ void main() {
 								vec2 mtn = textureLod(sampler2D(bindless_textures[nonuniformEXT(gmn)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), muv, mlod).xy * 2.0 - 1.0;
 								m.normal = normalize(m.normal + vec3(mtn.x, 0.0, mtn.y) * mns * mws);
 							}
+						}
+					}
+				}
+				// The tyre's smear in streaks along the rut (material.cpp ground_tyre_smear(), mud detail step 4).
+				{
+					float tsfp;
+					if (get_total_bounces(payload.packed_bounces_flags) == 0u) {
+						vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w,
+								scene_data_block.data.inv_view_matrix[2].w);
+						float pix = 2.0 / (abs(scene_data_block.data.projection_matrix[1][1]) * scene_data_block.data.viewport_size.y);
+						tsfp = scene_data_block.data.projection_matrix[3][3] != 0.0 ? pix : distance(h.hit_pos, cam) * pix;
+					} else {
+						tsfp = exp2(rt_cone_footprint_log2);
+					}
+					float tsm = (g_a_raw >= 0.0 && g_a_raw <= 1.0 ? 1.0 - g_a_raw : 0.0) * smoothstep(0.5, 0.85, h.geometry_normal.y) * (1.0 - smoothstep(0.01, 0.04, tsfp)) * gmud; // on mud only
+					if (tsm > 0.0) {
+						vec2 txz0 = gpos.xz;
+						float th9[9];
+						for (int j = 0; j < 3; j++) {
+							for (int i = 0; i < 3; i++) {
+								th9[j * 3 + i] = rt_ground_relief(txz0 + vec2(float(i - 1), float(j - 1)) * 0.1);
+							}
+						}
+						float txx = 0.0;
+						float txz = 0.0;
+						float tzz = 0.0;
+						for (int j = 0; j < 2; j++) {
+							for (int i = 0; i < 2; i++) {
+								float tgx = (th9[j * 3 + i + 1] + th9[j * 3 + i + 4] - th9[j * 3 + i] - th9[j * 3 + i + 3]) / 0.2;
+								float tgz = (th9[j * 3 + i + 3] + th9[j * 3 + i + 4] - th9[j * 3 + i] - th9[j * 3 + i + 1]) / 0.2;
+								txx += tgx * tgx;
+								txz += tgx * tgz;
+								tzz += tgz * tgz;
+							}
+						}
+						float ttr = txx + tzz;
+						if (ttr >= 1e-4) {
+							float tcoh = sqrt((txx - tzz) * (txx - tzz) + 4.0 * txz * txz) / ttr;
+							float tth = 0.5 * atan(2.0 * txz, txx - tzz);
+							vec2 tacr = vec2(cos(tth), sin(tth));
+							vec2 talo = vec2(-tacr.y, tacr.x);
+							vec2 tq = vec2(dot(txz0, tacr) / 0.004, dot(txz0, talo) / 0.12);
+							vec2 tq2 = vec2(dot(txz0, tacr) / 0.02, dot(txz0, talo) / 0.5);
+							float tk1 = 1.0 - smoothstep(0.002, 0.008, tsfp);
+							float tn0 = mix(0.5, ground_ripple_vn(tq, 41u), tk1);
+							float tn2 = ground_ripple_vn(tq2, 42u);
+							float tdn = ground_ripple_vn(tq + vec2(0.5, 0.0), 41u) - ground_ripple_vn(tq - vec2(0.5, 0.0), 41u);
+							float tw = tsm * smoothstep(0.3, 0.7, tcoh);
+							vec2 tsl = tacr * tdn * 0.125 * tw * tk1;
+							m.roughness = clamp(m.roughness * mix(1.0, 0.5 + 0.5 * tn0 + 0.5 * tn2, tw), 0.02, 1.0);
+							m.normal = normalize(m.normal - vec3(tsl.x, 0.0, tsl.y));
 						}
 					}
 				}

@@ -1261,6 +1261,14 @@ func _hill_source(height: float, sigma: float) -> Node3D:
 	return n
 
 
+func _tri_counts(tris: PackedVector3Array) -> Dictionary:
+	var out := {}
+	for i in range(0, tris.size(), 3):
+		var k := "%s|%s|%s" % [tris[i], tris[i + 1], tris[i + 2]]
+		out[k] = out.get(k, 0) + 1
+	return out
+
+
 func _edge_key(a: Vector3, b: Vector3) -> String:
 	var ka := "%d,%d" % [roundi(a.x * 8.0), roundi(a.z * 8.0)]
 	var kb := "%d,%d" % [roundi(b.x * 8.0), roundi(b.z * 8.0)]
@@ -1431,6 +1439,17 @@ func _landscape_checks() -> void:
 				tedges[k] = tedges.get(k, 0) + 1
 		var tbad := _bad_edges(tedges, lo, hi)
 		check(tbad == 0, "quadtree from %s: no cracks (%d triangles, %d tiles, %d bad edges)" % ["high up" if cam == high else "low down", tt.size() / 3, ls.get_drawn_tile_count(), tbad])
+	# Batches: same-resolution neighbours share one instance and draw exactly the triangles they drew alone.
+	for cam in [high, eye]:
+		ls.update_lods(cam, proj, 540.0)
+		var bst: Dictionary = ls.get_stats()
+		var with_b := _tri_counts(ls.get_drawn_triangles())
+		ls.batch_quads = 0
+		ls.update_lods(cam, proj, 540.0)
+		var ust: Dictionary = ls.get_stats()
+		var without_b := _tri_counts(ls.get_drawn_triangles())
+		ls.batch_quads = 32
+		check(with_b == without_b and int(bst["batches"]) > 0 and int(bst["instances"]) < int(ust["instances"]), "batches from %s: the same triangles, fewer instances (%d against %d, %d batches)" % ["high up" if cam == high else "low down", bst["instances"], ust["instances"], bst["batches"]])
 	# Paged heights: a pool far smaller than the grid. The 4 m grid stays whole, full pages come in for what the
 	# view needs, the pool holds, and the ground drawn stays watertight.
 	var pg := Landscape3D.new()

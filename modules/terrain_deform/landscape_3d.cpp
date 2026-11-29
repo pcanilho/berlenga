@@ -554,32 +554,50 @@ uint64_t Landscape3D::_tile_key(int p_depth, int p_index, int p_mask) const {
 	return (uint64_t(1) << 63) | (uint64_t(tiles[p_depth][p_index].gen & 0x7FFFFFFF) << 32) | (uint64_t(p_depth) << 28) | (uint64_t(p_index & 0xFFFFFF) << 4) | uint64_t(p_mask & 15);
 }
 
+// A tile, or a batch: the 2^k x 2^k pieces at depth - k under the tile (k = 0: the tile itself), on one shared grid
+// at the pieces' step. Each piece keeps the triangles it draws alone (its layout and edge mask), so seams and
+// silhouettes are the same either way.
 void Landscape3D::_build_tile_surface(MeshJob &r_job) const {
-	const int d = r_job.depth;
+	const int a = r_job.depth;
+	const int k = r_job.k;
+	const int b = a - k;
 	const int tl = levels - 1;
-	const int s = 1 << (tl + d);
+	const int s = 1 << (tl + b);
 	const int n = chunk_quads >> tl;
-	const int gx = (r_job.tile % tile_w[d]) * (chunk_quads << d);
-	const int gz = (r_job.tile / tile_w[d]) * (chunk_quads << d);
+	const int m = 1 << k;
+	const int nn = n * m;
+	const int row = nn + 1;
+	const int gx = (r_job.tile % tile_w[a]) * (chunk_quads << a);
+	const int gz = (r_job.tile / tile_w[a]) * (chunk_quads << a);
 	PackedVector3Array verts;
 	PackedVector3Array norms;
-	verts.resize((n + 1) * (n + 1));
-	norms.resize((n + 1) * (n + 1));
+	verts.resize(row * row);
+	norms.resize(row * row);
 	Vector3 *vw_ = verts.ptrw();
 	Vector3 *nw = norms.ptrw();
-	for (int j = 0; j <= n; j++) {
-		for (int i = 0; i <= n; i++) {
+	for (int j = 0; j <= nn; j++) {
+		for (int i = 0; i <= nn; i++) {
 			const int x = gx + i * s;
 			const int z = gz + j * s;
-			vw_[j * (n + 1) + i] = Vector3(i * s * spacing, _h(x, z), j * s * spacing);
-			nw[j * (n + 1) + i] = _normal(x, z);
+			vw_[j * row + i] = Vector3(i * s * spacing, _h(x, z), j * s * spacing);
+			nw[j * row + i] = _normal(x, z);
 		}
 	}
 	LocalVector<int> idx;
-	_crease_indices_at(gx, gz, s, tl, r_job.mask & 15, idx);
 	PackedInt32Array ia;
-	ia.resize(idx.size());
-	memcpy(ia.ptrw(), idx.ptr(), idx.size() * sizeof(int));
+	for (int pz = 0; pz < m; pz++) {
+		for (int px = 0; px < m; px++) {
+			const int mask = k == 0 ? r_job.mask : int(r_job.masks[pz * m + px]);
+			_crease_indices_at(gx + px * (chunk_quads << b), gz + pz * (chunk_quads << b), s, tl, mask & 15, idx);
+			const int base = int(ia.size());
+			ia.resize(base + int(idx.size()));
+			int *iw = ia.ptrw() + base;
+			for (uint32_t v = 0; v < idx.size(); v++) {
+				const int lz = idx[v] / (n + 1), lx = idx[v] % (n + 1);
+				iw[v] = (pz * n + lz) * row + px * n + lx;
+			}
+		}
+	}
 	Array arrays;
 	arrays.resize(RSE::ARRAY_MAX);
 	arrays[RSE::ARRAY_VERTEX] = verts;
@@ -587,6 +605,36 @@ void Landscape3D::_build_tile_surface(MeshJob &r_job) const {
 	arrays[RSE::ARRAY_INDEX] = ia;
 	RS::get_singleton()->mesh_create_surface_data_from_arrays(&r_job.surface, RSE::PRIMITIVE_TRIANGLES, arrays);
 	r_job.triangles = int(ia.size() / 3);
+}
+
+uint64_t Landscape3D::_draw_key(uint32_t p_id, int p_mask) const {
+	const int k = int(p_id >> 28), d = int((p_id >> 24) & 15), ti = int(p_id & 0xFFFFFF);
+	if (k == 0) {
+		return _tile_key(d, ti, p_mask);
+	}
+	// A batch: its tile's height generation, which pieces, and their masks.
+	const uint32_t seed = hash_murmur3_one_32(tiles[d][ti].gen, hash_murmur3_one_32(p_id));
+	const uint8_t *ms = target_batch_masks.ptr() + p_mask;
+	const uint32_t lo = hash_murmur3_buffer(ms, 1 << (2 * k), seed);
+	const uint32_t hi = hash_murmur3_buffer(ms, 1 << (2 * k), seed ^ 0x5bd1e995u);
+	const uint64_t key = (uint64_t(hi | 0x80000000u) << 32) | uint64_t(lo);
+	return key == UINT64_MAX ? key - 1 : key;
+}
+
+void Landscape3D::_release_chunk(int p_chunk) {
+	Chunk &c = chunks[p_chunk];
+	if (c.instance.is_valid()) {
+		RS::get_singleton()->free_rid(c.instance);
+		c.instance = RID();
+	}
+	if (c.mesh_key != UINT64_MAX) {
+		if (MeshEntry *e = meshes.getptr(c.mesh_key)) {
+			e->users--;
+			e->last_used = frame;
+		}
+		c.mesh_key = UINT64_MAX;
+	}
+	c.lod = target_lod[p_chunk];
 }
 
 void Landscape3D::_ensure_instance(RID &r_instance, const Vector3 &p_corner) {
@@ -613,42 +661,48 @@ void Landscape3D::_free_tile_draws() {
 		}
 	}
 	tile_draws.clear();
+	shown_tiles.clear();
 }
 
 // Shows the target: chunks a tile covers drop their instance, the rest show their level; tiles no longer drawn go.
 void Landscape3D::_apply_target() {
 	// Chunks drawn last time and not now drop their instance (a tile draws them).
 	for (int i : prev_drawn_chunks) {
-		Chunk &c = chunks[i];
 		if (uint32_t(i) < drawn_flag.size() && !drawn_flag[i]) {
-			if (c.instance.is_valid()) {
-				RS::get_singleton()->free_rid(c.instance);
-				c.instance = RID();
-			}
-			if (c.mesh_key != UINT64_MAX) {
-				if (MeshEntry *e = meshes.getptr(c.mesh_key)) {
-					e->users--;
-					e->last_used = frame;
-				}
-				c.mesh_key = UINT64_MAX;
-			}
-			c.lod = target_lod[i];
+			_release_chunk(i);
 		}
 	}
 	prev_drawn_chunks = drawn_chunks; // what is shown now
 	for (int i : drawn_chunks) {
+		if (uint32_t(i) < batched_flag.size() && batched_flag[i]) {
+			_release_chunk(i); // a batch draws it
+			continue;
+		}
 		Chunk &c = chunks[i];
 		_ensure_instance(c.instance, Vector3(origin.x + (i % cw) * chunk_quads * spacing, 0.0, origin.y + (i / cw) * chunk_quads * spacing));
 		_set_chunk_mesh(i, target_lod[i], target_mask[i]);
 	}
 	HashSet<uint32_t> keep;
+	shown_tiles.clear();
 	for (uint32_t k = 0; k < target_tiles.size(); k++) {
 		const uint32_t id = target_tiles[k];
-		const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
+		const int bk = int(id >> 28), d = int((id >> 24) & 15), ti = int(id & 0xFFFFFF);
 		keep.insert(id);
+		// The tiles shown, alone or in a batch (a batch of chunks has none).
+		if (bk == 0) {
+			shown_tiles.insert(id);
+		} else if (d - bk >= 1) {
+			const int b = d - bk;
+			const int x0 = (ti % tile_w[d]) << bk, z0 = (ti / tile_w[d]) << bk;
+			for (int z = z0; z < z0 + (1 << bk); z++) {
+				for (int x = x0; x < x0 + (1 << bk); x++) {
+					shown_tiles.insert((uint32_t(b) << 24) | uint32_t(z * tile_w[b] + x));
+				}
+			}
+		}
 		TileDraw &td = tile_draws[id];
 		_ensure_instance(td.instance, _tile_corner(d, ti));
-		const uint64_t key = _tile_key(d, ti, target_tile_masks[k]);
+		const uint64_t key = _draw_key(id, target_tile_masks[k]);
 		if (key == td.mesh_key) {
 			continue;
 		}
@@ -658,7 +712,12 @@ void Landscape3D::_apply_target() {
 			job.key = key;
 			job.tile = ti;
 			job.depth = d;
+			job.k = bk;
 			job.mask = target_tile_masks[k];
+			if (bk > 0) {
+				job.masks.resize(1 << (2 * bk));
+				memcpy(job.masks.ptr(), target_batch_masks.ptr() + target_tile_masks[k], job.masks.size());
+			}
 			_build_tile_surface(job);
 			MeshEntry entry;
 			entry.mesh = RS::get_singleton()->mesh_create();
@@ -676,6 +735,10 @@ void Landscape3D::_apply_target() {
 		e->last_used = frame;
 		td.mesh_key = key;
 		td.mask = target_tile_masks[k];
+		if (bk > 0) {
+			td.masks.resize(1 << (2 * bk));
+			memcpy(td.masks.ptr(), target_batch_masks.ptr() + target_tile_masks[k], td.masks.size());
+		}
 		if (td.instance.is_valid()) {
 			RS::get_singleton()->instance_set_base(td.instance, e->mesh);
 		}
@@ -1959,7 +2022,7 @@ void Landscape3D::_create_instances() {
 	for (int di : drawn_chunks) {
 		const uint32_t i = uint32_t(di);
 		Chunk &c = chunks[i];
-		if (c.instance.is_valid()) {
+		if (c.instance.is_valid() || (i < batched_flag.size() && batched_flag[i])) {
 			continue;
 		}
 		c.instance = rs->instance_create();
@@ -2119,7 +2182,7 @@ void Landscape3D::_update_transforms() {
 	}
 	for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
 		if (kv.value.instance.is_valid()) {
-			RS::get_singleton()->instance_set_transform(kv.value.instance, xf * Transform3D(Basis(), _tile_corner(int(kv.key >> 24), int(kv.key & 0xFFFFFF))));
+			RS::get_singleton()->instance_set_transform(kv.value.instance, xf * Transform3D(Basis(), _tile_corner(int((kv.key >> 24) & 15), int(kv.key & 0xFFFFFF))));
 		}
 	}
 	if (occluder_instance.is_valid()) {
@@ -2393,7 +2456,6 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		}
 	}
 
-	bool ready = true;
 	for (int i : drawn_chunks) {
 		_touch(i);
 		const int x = i % cw, z = i / cw;
@@ -2424,14 +2486,169 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			}
 		}
 		target_mask[i] = mask;
-		if (ready && !meshes.has(_mesh_key(i, l, mask))) {
+	}
+	_batch_draws();
+	bool ready = true;
+	for (int i : drawn_chunks) {
+		if (!batched_flag[i] && !meshes.has(_mesh_key(i, target_lod[i], target_mask[i]))) {
 			ready = false;
+			break;
 		}
 	}
 	for (uint32_t t = 0; t < target_tiles.size() && ready; t++) {
-		ready = meshes.has(_tile_key(int(target_tiles[t] >> 24), int(target_tiles[t] & 0xFFFFFF), target_tile_masks[t]));
+		ready = meshes.has(_draw_key(target_tiles[t], target_tile_masks[t]));
 	}
 	return ready;
+}
+
+// Fewer draws (docs/ideas/steep-ranges.md, "Fewer draws"): four sibling pieces drawn at the same depth (chunks at
+// their coarsest level, or tiles) become one batch over their parent cell, and four sibling batches of the same
+// size one batch again, up to batch_quads quads a side. A batch draws its pieces' own triangles with their own edge
+// masks on one vertex grid, so nothing on screen changes but the instance count. Chunks with holes or cliff relief
+// draw alone. The restriction and the masks are picked before this, from the pieces.
+void Landscape3D::_batch_draws() {
+	for (int i : batched_list) {
+		batched_flag[i] = 0;
+	}
+	batched_list.clear();
+	target_batch_masks.clear();
+	if (batched_flag.size() != chunks.size()) {
+		batched_flag.clear();
+		batched_flag.resize_initialized(chunks.size());
+	}
+	const int tl = levels - 1;
+	const int n = chunk_quads >> tl;
+	if (batch_quads <= 0 || tree_depth < 1 || tl < COARSE || n <= 0 || !lod_tree) {
+		return;
+	}
+	int kmax = 0;
+	while (kmax < 7 && (n << (kmax + 1)) <= batch_quads) {
+		kmax++;
+	}
+	if (kmax == 0) {
+		return;
+	}
+	// Per depth: the pieces and batches there (units), found by cell through a dense slot grid (-1 where none;
+	// only the entries set are reset), so the pass is a few array reads per piece.
+	struct Unit {
+		uint32_t cell = 0;
+		int k = 0;
+		uint32_t off = 0; // its pieces' masks in pool, row-major
+		int target = -1; // a tile drawn alone: its target_tiles entry
+		bool alive = true;
+	};
+	static_assert(MAX_TREE_DEPTH + 1 == 16, "batch_slot holds one grid per depth");
+	LocalVector<Unit> units[MAX_TREE_DEPTH + 1];
+	for (int a = 0; a <= tree_depth; a++) {
+		const uint32_t cells = a == 0 ? uint32_t(cw * ch) : tiles[a].size();
+		if (batch_slot[a].size() != cells) {
+			batch_slot[a].clear();
+			batch_slot[a].resize(cells);
+			for (uint32_t c = 0; c < cells; c++) {
+				batch_slot[a][c] = -1;
+			}
+		}
+	}
+	LocalVector<uint8_t> pool;
+	for (int i : drawn_chunks) {
+		if (target_lod[i] == tl && target_mask[i] < 16 && !chunk_holes.has(i)) {
+			batch_slot[0][i] = int(units[0].size());
+			units[0].push_back(Unit{ uint32_t(i), 0, pool.size(), -1, true });
+			pool.push_back(uint8_t(target_mask[i]));
+		}
+	}
+	for (uint32_t t = 0; t < target_tiles.size(); t++) {
+		const int a = int((target_tiles[t] >> 24) & 15);
+		const uint32_t cell = target_tiles[t] & 0xFFFFFF;
+		batch_slot[a][cell] = int(units[a].size());
+		units[a].push_back(Unit{ cell, 0, pool.size(), int(t), true });
+		pool.push_back(uint8_t(target_tile_masks[t]));
+	}
+	LocalVector<uint8_t> merged;
+	merged.resize_initialized(target_tiles.size());
+	LocalVector<uint32_t> batch_ids;
+	LocalVector<int> batch_offs;
+	for (int a = 0; a <= tree_depth; a++) {
+		const int wa = a == 0 ? cw : tile_w[a], ha = a == 0 ? ch : tile_h[a];
+		LocalVector<int> &slot = batch_slot[a];
+		if (a < tree_depth) {
+			for (uint32_t u = 0; u < units[a].size(); u++) {
+				const Unit un = units[a][u];
+				if (!un.alive || un.k >= kmax) {
+					continue;
+				}
+				const int x0 = int(un.cell % wa) & ~1, z0 = int(un.cell / wa) & ~1;
+				int c4[4];
+				bool ok = true;
+				for (int c = 0; c < 4 && ok; c++) {
+					const int cx = x0 + (c & 1), cz = z0 + (c >> 1);
+					c4[c] = cx < wa && cz < ha ? slot[cz * wa + cx] : -1;
+					ok = c4[c] >= 0 && units[a][c4[c]].alive && units[a][c4[c]].k == un.k;
+				}
+				if (!ok) {
+					continue;
+				}
+				const int m = 1 << un.k;
+				const uint32_t off = pool.size();
+				pool.resize(off + 4 * m * m);
+				for (int c = 0; c < 4; c++) {
+					Unit &ch4 = units[a][c4[c]];
+					ch4.alive = false;
+					for (int j = 0; j < m; j++) {
+						memcpy(pool.ptr() + off + ((c >> 1) * m + j) * 2 * m + (c & 1) * m, pool.ptr() + ch4.off + j * m, m);
+					}
+				}
+				const uint32_t p = uint32_t((z0 >> 1) * tile_w[a + 1] + (x0 >> 1));
+				batch_slot[a + 1][p] = int(units[a + 1].size());
+				units[a + 1].push_back(Unit{ p, un.k + 1, off, -1, true });
+			}
+		}
+		// What stays at this depth: pieces drawn alone (k = 0) as picked; batches drawn here.
+		for (const Unit &un : units[a]) {
+			if (!un.alive || un.k == 0) {
+				continue;
+			}
+			const int k = un.k;
+			const int b = a - k;
+			const int x0 = int(un.cell % wa) << k, z0 = int(un.cell / wa) << k;
+			const int wb = b == 0 ? cw : tile_w[b];
+			for (int z = z0; z < z0 + (1 << k); z++) {
+				for (int x = x0; x < x0 + (1 << k); x++) {
+					if (b == 0) {
+						batched_flag[z * cw + x] = 1;
+						batched_list.push_back(z * cw + x);
+					} else {
+						merged[units[b][batch_slot[b][z * wb + x]].target] = 1;
+					}
+				}
+			}
+			batch_ids.push_back((uint32_t(k) << 28) | (uint32_t(a) << 24) | un.cell);
+			batch_offs.push_back(int(target_batch_masks.size()));
+			const int count = 1 << (2 * k);
+			const uint32_t to = target_batch_masks.size();
+			target_batch_masks.resize(to + count);
+			memcpy(target_batch_masks.ptr() + to, pool.ptr() + un.off, count);
+		}
+	}
+	for (int a = 0; a <= tree_depth; a++) {
+		for (const Unit &un : units[a]) {
+			batch_slot[a][un.cell] = -1;
+		}
+	}
+	uint32_t w = 0;
+	for (uint32_t t = 0; t < target_tiles.size(); t++) {
+		if (!merged[t]) {
+			target_tiles[w] = target_tiles[t];
+			target_tile_masks[w] = target_tile_masks[t];
+			w++;
+		}
+	}
+	target_tiles.resize(w);
+	target_tile_masks.resize(w);
+	for (uint32_t g = 0; g < batch_ids.size(); g++) {
+		target_tiles.push_back(batch_ids[g]);
+		target_tile_masks.push_back(batch_offs[g]);
+	}
 }
 
 // Top-down from the roots: a tile is drawn whole when every chunk under it is at its coarsest level and the tile's
@@ -2494,7 +2711,7 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 			const Vector3 hi(lo.x + tsize, t.max_h, lo.z + tsize);
 			const real_t dist = (p_eye.clamp(lo, hi) - p_eye).length();
 			const real_t scale = p_ortho ? p_k : p_k / MAX(dist, real_t(0.001));
-			draw = (t.geo + t.cerr) * scale <= (tile_draws.has(id) ? lod_error : lod_error * 0.7);
+			draw = (t.geo + t.cerr) * scale <= (shown_tiles.has(id) ? lod_error : lod_error * 0.7);
 		}
 		if (draw) {
 			drawn.push_back(id);
@@ -2615,8 +2832,9 @@ void Landscape3D::_launch_meshes(bool p_wait) {
 	recess_on = WorldContracts::ground()->has_recess();
 	recess_xform = is_inside_tree() ? get_global_transform() : Transform3D();
 	for (uint32_t t = 0; t < target_tiles.size(); t++) {
-		const int d = int(target_tiles[t] >> 24), ti = int(target_tiles[t] & 0xFFFFFF);
-		const uint64_t key = _tile_key(d, ti, target_tile_masks[t]);
+		const uint32_t id = target_tiles[t];
+		const int bk = int(id >> 28), d = int((id >> 24) & 15), ti = int(id & 0xFFFFFF);
+		const uint64_t key = _draw_key(id, target_tile_masks[t]);
 		if (meshes.has(key) || queued.has(key)) {
 			continue;
 		}
@@ -2625,10 +2843,18 @@ void Landscape3D::_launch_meshes(bool p_wait) {
 		job.key = key;
 		job.tile = ti;
 		job.depth = d;
+		job.k = bk;
 		job.mask = target_tile_masks[t];
+		if (bk > 0) {
+			job.masks.resize(1 << (2 * bk));
+			memcpy(job.masks.ptr(), target_batch_masks.ptr() + target_tile_masks[t], job.masks.size());
+		}
 		mesh_jobs.push_back(job);
 	}
 	for (int i : drawn_chunks) {
+		if (uint32_t(i) < batched_flag.size() && batched_flag[i]) {
+			continue;
+		}
 		const uint64_t key = _mesh_key(i, target_lod[i], target_mask[i]);
 		if (meshes.has(key) || queued.has(key)) {
 			continue;
@@ -2870,8 +3096,10 @@ void Landscape3D::_launch_heights() {
 	LocalVector<Candidate> list;
 	// Paged: chunks the view does not need are read ahead, nearest first, only while the pool is under 90% full.
 	const bool room = !paged || double(pages) * sizeof(float) * (chunk_quads + 1) * (chunk_quads + 1) < height_pool_mb * 1024.0 * 1024.0 * 0.9;
-	// Paged: only what the view needs, and while the pool has room the chunks drawn alone (near the camera); not
-	// paged: every chunk, nearest and most needed first.
+	// Paged: only what the view needs, and while the pool has room the chunks drawn alone one step from needing
+	// their page (at the 4 m grid's own level: a closer camera would refine them); not paged: every chunk, nearest
+	// and most needed first. Chunks drawn coarser gain nothing from a page, and reading them all kept the reads and
+	// mesh builds going on every frame of a wide view.
 	LocalVector<int> scan;
 	if (paged) {
 		for (int i : need_list) {
@@ -2879,7 +3107,7 @@ void Landscape3D::_launch_heights() {
 		}
 		if (room) {
 			for (int i : drawn_chunks) {
-				if (uint32_t(i) >= need.size() || need[i] < 2) {
+				if ((uint32_t(i) >= need.size() || need[i] < 2) && uint32_t(i) < raw_l.size() && raw_l[i] <= COARSE) {
 					scan.push_back(i);
 				}
 			}
@@ -3179,6 +3407,11 @@ void Landscape3D::set_lod_tree(bool p_enable) {
 	lods_dirty = true;
 }
 
+void Landscape3D::set_batch_quads(int p_quads) {
+	batch_quads = CLAMP(p_quads, 0, 256);
+	lods_dirty = true;
+}
+
 void Landscape3D::set_lod_error(real_t p_pixels) {
 	lod_error = MAX(p_pixels, real_t(0.05));
 	lods_dirty = true;
@@ -3270,6 +3503,9 @@ void Landscape3D::clear() {
 	target_mask.clear();
 	target_tiles.clear();
 	target_tile_masks.clear();
+	target_batch_masks.clear();
+	batched_flag.clear();
+	batched_list.clear();
 	drawn_chunks.clear();
 	prev_drawn_chunks.clear();
 	drawn_flag.clear();
@@ -3785,9 +4021,16 @@ PackedVector3Array Landscape3D::get_drawn_triangles() const {
 		}
 	}
 	for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
-		const int d = int(kv.key >> 24), ti = int(kv.key & 0xFFFFFF);
-		if (kv.value.mesh_key != UINT64_MAX) {
-			emit((ti % tile_w[d]) * (chunk_quads << d), (ti / tile_w[d]) * (chunk_quads << d), 1 << (levels - 1 + d), levels - 1, kv.value.mask);
+		const int k = int(kv.key >> 28), d = int((kv.key >> 24) & 15), ti = int(kv.key & 0xFFFFFF);
+		if (kv.value.mesh_key == UINT64_MAX) {
+			continue;
+		}
+		const int b = d - k, m = 1 << k;
+		const int gx = (ti % tile_w[d]) * (chunk_quads << d), gz = (ti / tile_w[d]) * (chunk_quads << d);
+		for (int pz = 0; pz < m; pz++) {
+			for (int px = 0; px < m; px++) {
+				emit(gx + px * (chunk_quads << b), gz + pz * (chunk_quads << b), 1 << (levels - 1 + b), levels - 1, k == 0 ? kv.value.mask : int(kv.value.masks[pz * m + px]));
+			}
 		}
 	}
 	return out;
@@ -3843,7 +4086,12 @@ Dictionary Landscape3D::get_stats() const {
 		chunk_instances += c.instance.is_valid() ? 1 : 0;
 	}
 	tris += tile_tris;
+	int batches = 0;
+	for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
+		batches += (kv.key >> 28) ? 1 : 0;
+	}
 	d["tiles"] = int(tile_draws.size());
+	d["batches"] = batches;
 	d["paged"] = paged;
 	d["pages"] = pages;
 	d["pages_dropped"] = int64_t(pages_dropped);
@@ -4507,6 +4755,8 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_height_pool_mb", "megabytes"), &Landscape3D::set_height_pool_mb);
 	ClassDB::bind_method(D_METHOD("get_height_pool_mb"), &Landscape3D::get_height_pool_mb);
 	ClassDB::bind_method(D_METHOD("set_lod_tree", "enable"), &Landscape3D::set_lod_tree);
+	ClassDB::bind_method(D_METHOD("set_batch_quads", "quads"), &Landscape3D::set_batch_quads);
+	ClassDB::bind_method(D_METHOD("get_batch_quads"), &Landscape3D::get_batch_quads);
 	ClassDB::bind_method(D_METHOD("is_lod_tree"), &Landscape3D::is_lod_tree);
 	ClassDB::bind_method(D_METHOD("get_drawn_tile_count"), &Landscape3D::get_drawn_tile_count);
 	ClassDB::bind_method(D_METHOD("get_drawn_triangles"), &Landscape3D::get_drawn_triangles);
@@ -4580,6 +4830,7 @@ void Landscape3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "lod_levels", PROPERTY_HINT_RANGE, "1,8,1"), "set_lod_levels", "get_lod_levels");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_error", PROPERTY_HINT_RANGE, "0.05,16,0.05,suffix:px"), "set_lod_error", "get_lod_error");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lod_tree"), "set_lod_tree", "is_lod_tree");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "batch_quads", PROPERTY_HINT_RANGE, "0,256,1"), "set_batch_quads", "get_batch_quads");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "height_pool_mb", PROPERTY_HINT_RANGE, "16,65536,1,or_greater,suffix:MB"), "set_height_pool_mb", "get_height_pool_mb");
 	ADD_GROUP("", "");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial"), "set_material", "get_material");

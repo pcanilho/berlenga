@@ -19,6 +19,7 @@ extends Node3D
 #   --landscape       the 1 m Landscape3D over the whole world: rebuild time, chunks, memory
 #   --spacing=M       its vertex spacing (1)
 #   --tree=0          with --landscape: the quadtree off (chunks only), for before/after
+#   --batch=0         with --landscape: same-resolution neighbours drawn alone, not batched (default 32 quads a side)
 #   --fly=N           with --landscape: N frames flying from the basin's centre towards the north face at --speed
 #                     m/s (200), per-frame level update times
 #   --view            a still: --cam=x,y,z --look=x,y,z (default: from the basin floor looking north at the face),
@@ -329,6 +330,10 @@ func _map(path: String) -> void:
 # --- Ground ---------------------------------------------------------------------------------------------------------
 
 func _landscape() -> void:
+	# The levels are picked for the view's height in pixels: headless the window is 100 px unless set, which made
+	# every headless run draw far too coarse a ground.
+	var vres: PackedStringArray = args.get("res", "1280x720").split("x")
+	get_window().size = Vector2i(int(vres[0]), int(vres[1]))
 	cam = Camera3D.new()
 	cam.far = 80000.0
 	cam.near = 0.5
@@ -342,6 +347,7 @@ func _landscape() -> void:
 	landscape.lod_error = float(args.get("lod-error", "2"))
 	landscape.collision_enabled = false
 	landscape.lod_tree = args.get("tree", "1") != "0"
+	landscape.batch_quads = int(args.get("batch", "32"))
 	add_child(landscape)
 	landscape.camera = landscape.get_path_to(cam)
 	if args.has("view"):
@@ -356,13 +362,21 @@ func _landscape() -> void:
 	# The first frames: until the camera's fine chunks are read and their meshes are built.
 	t = Time.get_ticks_msec()
 	var frames := 0
+	var still := 0
+	var last_builds := -1
 	while frames < 600:
 		await get_tree().process_frame
 		frames += 1
 		st = landscape.get_stats()
-		if frames > 4 and int(st["mesh_builds"]) > 0 and int(st["update_usec"]) < 2000:
+		# Settled: nothing being read or built for 10 frames (update_usec is the last pick's, kept while the camera
+		# stands still, so it cannot tell on its own).
+		still = still + 1 if not bool(st.get("busy", false)) and int(st["mesh_builds"]) == last_builds else 0
+		last_builds = int(st["mesh_builds"])
+		if still >= 10:
 			break
-	_log("settled after %d frames, %d ms: triangles %d, instances %d (tiles %d, tree depth %d), levels %s, streamed %d, update %d us, %s" % [frames, Time.get_ticks_msec() - t, st["triangles"], st["instances"], st["tiles"], st["tree_depth"], st["chunks_per_level"], st["chunks_streamed"], st["update_usec"], _mem()])
+		if args.has("settle-log") and frames % 50 == 0:
+			_log("  frame %d: update %d us, streamed %d, unread %d, pages %d, busy %s, builds %d" % [frames, st["update_usec"], st["chunks_streamed"], st["unread_chunks"], st.get("pages", 0), st.get("busy", false), st["mesh_builds"]])
+	_log("settled after %d frames, %d ms: triangles %d, instances %d (tiles %d, batches %d, tree depth %d), levels %s, streamed %d, update %d us, %s" % [frames, Time.get_ticks_msec() - t, st["triangles"], st["instances"], st["tiles"], st["batches"], st["tree_depth"], st["chunks_per_level"], st["chunks_streamed"], st["update_usec"], _mem()])
 
 
 func _place_camera() -> void:
@@ -401,7 +415,7 @@ func _fly(n: int) -> void:
 		worst = maxi(worst, us)
 		sum += us
 	var st: Dictionary = landscape.get_stats()
-	_log("fly %d frames at %.0f m/s: mean %.1f ms, worst %.1f ms, update %d us, apply %d us, instances %d (tiles %d), triangles %d, streamed %d, builds %d, %s" % [n, speed, sum / 1000.0 / n, worst / 1000.0, st["update_usec"], st["apply_usec"], st["instances"], st["tiles"], st["triangles"], st["chunks_streamed"], st["mesh_builds"], _mem()])
+	_log("fly %d frames at %.0f m/s: mean %.1f ms, worst %.1f ms, update %d us, apply %d us, instances %d (tiles %d, batches %d), triangles %d, streamed %d, builds %d, %s" % [n, speed, sum / 1000.0 / n, worst / 1000.0, st["update_usec"], st["apply_usec"], st["instances"], st["tiles"], st["batches"], st["triangles"], st["chunks_streamed"], st["mesh_builds"], _mem()])
 
 
 # --- Snow -----------------------------------------------------------------------------------------------------------

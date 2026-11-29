@@ -98,7 +98,7 @@ extends Node3D
 #                       --prints=0 leaves out the row of boot prints; --sea=name:value sets a sea property
 #                       --sun=pitch,yaw sun direction in degrees (default -20,200: low, from over the sea)
 #   --view=ripples      wind ripples on dry sand at a low sun, sand blowing over them; --wind=m/s (default 9)
-#   --cam=x,y,z,tx,ty,tz camera for --view=trail, --view=roost and --view=ripples
+#   --cam=x,y,z,tx,ty,tz camera for --view=trail, --view=roost, --view=ripples and --view=ruts
 #   --sun=pitch,yaw[,exposure] sun angles in degrees for --view=trail (default -18,140), also --view=rills (default -14,75), and the exposure
 #   --prop=name:value   set one of the surface's properties (repeatable)
 #   --defaults          keep every shipped setting on (otherwise each check or view turns on only its own)
@@ -4839,6 +4839,10 @@ func _build_ruts() -> void:
 	cam.position = Vector3(1.6, _undisturbed(Vector3(1.6, 0, -3.5)) + 0.9, -3.5)
 	cam.look_at(Vector3(-0.6, _undisturbed(Vector3(-0.6, 0, 1.5)), 1.5))
 	cam.fov = 55.0
+	if cam_arg.size() == 6:
+		# --cam=x,y,z,tx,ty,tz: heights over the undisturbed ground (a close-up of the ruts).
+		cam.position = Vector3(cam_arg[0], _undisturbed(Vector3(cam_arg[0], 0, cam_arg[2])) + cam_arg[1], cam_arg[2])
+		cam.look_at(Vector3(cam_arg[3], _undisturbed(Vector3(cam_arg[3], 0, cam_arg[5])) + cam_arg[4], cam_arg[5]))
 	var car_end := car.global_position
 	car.queue_free()
 	surface.follow_target = surface.get_path_to(cam)

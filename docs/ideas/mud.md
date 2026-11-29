@@ -1622,6 +1622,25 @@ Raster and path tracer apply the same lines. Bench: --view=ruts --mud=0.3,0.7: t
 lighter and duller, the floors as before. A first cut shifted only the pore water, which this bench never has
 without rain, and changed nothing.
 
+**Step 4, the tyre's smear (29 Nov).** Where a tyre slipped on wet clay it shears the face smooth: the field
+already keeps that as the fresh sheen (A, which scales the floor's roughness). The shear leaves the gloss in streaks
+along the slip, fine grooves a few millimetres apart drawn out along the rut. ground_tyre_smear(), on mud: the rut's
+direction is the ground's own, the orientation of the relief's gradient over some 20 cm (a structure tensor on a 3
+by 3 of the field's heights, so a rut's two walls agree rather than cancel), whose minor axis runs along the rut;
+along it, stretched value noise (as Vlachos 2010 stretches ripples along a flow map) in two octaves, millimetre grooves
+4 mm apart with their slope and the smear's bands 2 cm apart, scales the roughness about its mean, each octave faded
+to its mean once a pixel covers it, and all of it where the orientation is unsure. The tread's lugs are already pressed
+into the near field (1.56 cm texels resolve the 45 mm bars), so no sub-texel tread is drawn: it would need the tyre's
+pattern and phase stored per print. Raster and path tracer apply the same lines. Bench: --view=ruts --mud=0.3,0.7
+--cam=-0.2,0.5,-2.8,-1.0,0.0,-1.6 (close on the churned floor).
+
+**Step 6, subsoil in deep ruts (29 Nov).** Soil is layered: a dark topsoil (the A horizon, rich in organic matter,
+some 15 to 25 cm deep, about Munsell 10YR 3/2) over a lighter, warmer subsoil (the B horizon, its iron oxidised,
+about 10YR 5/6). A rut cut past the topsoil shows the subsoil on its walls, banded by depth, and its churned floor a
+mix of the two. ground_mud_subsoil(), on mud: past the field's depression (R) of 18 cm, wandering 3 cm either way
+over some 40 cm, the albedo goes toward the subsoil's (a factor 1.6, 1.4, 1.0, under the Munsell ratio since the
+patch's tint already darkens worked mud), half on floors, capped at 0.9. Raster and path tracer apply the same lines.
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with

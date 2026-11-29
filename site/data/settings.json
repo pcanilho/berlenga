@@ -1307,10 +1307,11 @@
    "name": "Ground material",
    "settings": [
     "TerrainMaterial3D",
-    "use_generator()"
+    "use_generator()",
+    "face_multiplanar"
    ],
    "note": "",
-   "what": "rock, scree, soil, alluvium and sand from the generator's geology, height-blended, biplanar cliffs, erosion detail, wetness and snow; layer textures are hex-tiled (Mikkelsen 2022), so no tiling repeat shows, and scanned textures can serve as detail around the geology's own colours (`TerrainMaterialLayer.detail_only`), on every layer and overlay from one manifest (`load_scan_set()`); faces past the angle of repose draw as rock, and rock keeps its large-scale structure at range. In dry climates the ground breaks into patches of bare soil and plant cover by the year's rain, and that cover cures to straw in the dry season and greens again in the wet one, by the weather's soil moisture (`climate_bare_soil`, `cured_cover_color`). Rock faces weather by aspect, with lichen rosettes in colonies, moss on shaded ledges and seep stripes down gullies (`tm_face_weathering`, `tm_latitude`); in dry climates old faces take desert varnish, black curtains hanging from their lips and orange-brown low over the foot (`tm_varnish`).",
+   "what": "rock, scree, soil, alluvium and sand from the generator's geology, height-blended, steep faces textured on tilted planes in eight directions so scans don't stretch, erosion detail, wetness and snow; layer textures are hex-tiled (Mikkelsen 2022), so no tiling repeat shows, and scanned textures can serve as detail around the geology's own colours (`TerrainMaterialLayer.detail_only`), on every layer and overlay from one manifest (`load_scan_set()`); faces past the angle of repose draw as rock, and rock keeps its large-scale structure at range. In dry climates the ground breaks into patches of bare soil and plant cover by the year's rain, and that cover cures to straw in the dry season and greens again in the wet one, by the weather's soil moisture (`climate_bare_soil`, `cured_cover_color`). Rock faces weather by aspect, with lichen rosettes in colonies, moss on shaded ledges and seep stripes down gullies (`tm_face_weathering`, `tm_latitude`); in dry climates old faces take desert varnish, black curtains hanging from their lips and orange-brown low over the foot (`tm_varnish`).",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -1466,7 +1467,7 @@
     "TerrainMaterial3D.mud_scan"
    ],
    "note": "",
-   "what": "ruts, berms, digs, wallows and old mud carry the mud scan, raster and path traced, its relief fading where tyres smear the mud glossy or water stands; shallow water fills the mud's own hollows first, leaving soaked, glossy crests round each puddle, and crests and rut lips dry duller than the floors and hollows.",
+   "what": "ruts, berms, digs, wallows and old mud carry the mud scan, raster and path traced, its relief fading where tyres smear the mud glossy, in streaks along the rut where they slipped, or water stands; ruts cut past the topsoil show a lighter, warmer subsoil on their walls; shallow water fills the mud's own hollows first, leaving soaked, glossy crests round each puddle, and crests and rut lips dry duller than the floors and hollows.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -5699,6 +5700,17 @@
    ],
    "note": "",
    "what": "with occlusion culling on, ridges and hills hide what lies behind them from the camera.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": ""
+  },
+  {
+   "name": "Batched ground",
+   "settings": [
+    "Landscape3D.batch_quads"
+   ],
+   "note": "",
+   "what": "ground pieces at the same resolution share one draw, each keeping its own triangles and seams.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": ""

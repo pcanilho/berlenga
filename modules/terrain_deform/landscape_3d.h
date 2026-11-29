@@ -107,6 +107,8 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		int triangles = 0;
 		int tile = -1; // a quadtree tile's index at depth (chunk unused), else -1
 		int depth = 0;
+		int k = 0; // a batch: the 2^k x 2^k pieces at depth - k under that tile, each with its edge mask in masks
+		LocalVector<uint8_t> masks;
 	};
 	// The quadtree above the chunks (docs/ideas/steep-ranges.md, "Large-world fix 1"; chunked LOD, Ulrich 2002): a
 	// tile at depth d covers 2^d x 2^d chunks and is drawn as one mesh at level levels - 1 + d, with as many quads
@@ -124,6 +126,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		RID instance;
 		uint64_t mesh_key = UINT64_MAX;
 		int mask = 0;
+		LocalVector<uint8_t> masks; // a batch's pieces' masks
 	};
 
 	NodePath source;
@@ -298,8 +301,20 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	WorkerThreadPool::GroupID mesh_group = -1;
 	LocalVector<int> target_lod; // levels and masks shown when mesh_jobs finish
 	LocalVector<int> target_mask;
-	LocalVector<uint32_t> target_tiles; // tiles shown when mesh_jobs finish: depth << 24 | index
-	LocalVector<int> target_tile_masks;
+	LocalVector<uint32_t> target_tiles; // tiles shown when mesh_jobs finish: k << 28 | depth << 24 | index (k > 0: a batch)
+	LocalVector<int> target_tile_masks; // a tile's edge mask; a batch's offset into target_batch_masks
+	LocalVector<uint8_t> target_batch_masks;
+	// Batches (docs/ideas/steep-ranges.md, "Fewer draws"): chunks drawn inside one this pick, and the tiles (either
+	// way) shown last, for the tiles' hysteresis.
+	int batch_quads = 32;
+	LocalVector<uint8_t> batched_flag;
+	LocalVector<int> batched_list;
+	HashSet<uint32_t> shown_tiles;
+	LocalVector<int> batch_slot[16]; // per depth, a unit's position by cell (-1: none)
+	void _batch_draws();
+	uint64_t _draw_key(uint32_t p_id, int p_mask) const;
+	const uint8_t *_draw_masks(uint32_t p_id, int p_mask) const;
+	void _release_chunk(int p_chunk);
 	// The pick's sparse state: chunks drawn alone (and last pick's), per-chunk entries touched this pick (reset to
 	// their defaults at the next), the tiles picked, the chunks the view needs read.
 	LocalVector<int> drawn_chunks;
@@ -445,6 +460,8 @@ public:
 	void set_lod_levels(int p_levels) { lod_levels = CLAMP(p_levels, 1, 8); }
 	int get_lod_levels() const { return lod_levels; }
 	void set_lod_error(real_t p_pixels);
+	void set_batch_quads(int p_quads);
+	int get_batch_quads() const { return batch_quads; }
 	void set_lod_tree(bool p_enable);
 	bool is_lod_tree() const { return lod_tree; }
 	real_t get_lod_error() const { return lod_error; }

@@ -161,6 +161,61 @@ What does not scale, and the established fix for each:
    Surface textures themselves come from the CC0 textures audit and the shared cliff varnish rule
    (WorldContracts::cliff_varnish_shader_code); this item is the streaming and far tier around them.
 
+### Correction: headless ring runs used a 100 px view (29 Nov)
+
+Headless, the window is 100 x 100 unless the bench sets it, and Landscape3D picks levels for the view's height in
+pixels, so every headless ring run above (the quadtree, paged and cache tables) drew far too coarse a ground. The
+optimisation thread's drawn runs showed it (16,000 instances and 5 to 9 ms level updates). The bench now sets the
+window to `--res` (1280 x 720) and counts the ground settled once nothing is read or built for 10 frames (the last
+pick's time is kept while the camera stands still, so it could not tell). The same flags at 720 pixels
+(`--cell=128 --glacial=0 --gset=detail_enabled:false,sky_occlusion:false,sun_shadows:false,tile_erosion_enabled:false`,
+flying 300 frames at 200 m/s):
+
+| | instances | triangles | level update | mean / worst frame |
+| --- | --- | --- | --- | --- |
+| 4 m, chunks only (`--tree=0`) | 47,961 | 1.58 M | 7.6 ms | 15.8 / 71.8 ms |
+| 4 m, quadtree | 16,197 (4,908 tiles) | 0.55 M | 4.9 ms | 16.1 / 54.4 ms |
+| 1 m, quadtree, paged | 24,415 (21,594 tiles) | 0.76 M | 13.3 ms | 79.5 / 140.7 ms |
+
+So the quadtree still cuts instances threefold and triangles nearly threefold at 4 m, but at 720 pixels rugged
+ground keeps most chunks at their coarsest level, each its own instance, and at 1 m most draws are small tiles.
+Also fixed: while the pool had room, paged streaming read ahead every drawn chunk, including the many drawn too
+coarse to use a page, and each new page rebuilt meshes, so a wide view never settled; read-ahead now takes only
+drawn chunks one level from needing their page.
+
+Next for drawing: merge same-resolution neighbours into one draw (done: "Fewer draws: batches" below), and look at
+the pick's cost per drawn piece.
+
+### Fewer draws: batches (29 Nov, built)
+
+The established technique is batching (merging static draws that share a material into fewer, larger meshes; Wloka,
+"Batch, Batch, Batch: What Does It Really Mean?", GDC 2003), applied to the quadtree's pieces as chunked LOD's
+own neighbours: four sibling pieces drawn at the same depth (chunks at their coarsest level, or tiles) become one
+mesh over their parent's cell, and four such batches again, up to `batch_quads` quads a side (32 by default; 0
+turns it off). Each piece keeps its own triangles and edge mask on one shared vertex grid, so the ground drawn is
+the same, only the instance count drops. The restriction and the masks are picked first, from the pieces, so seams
+are unchanged; chunks with holes or cliff relief still draw alone, and a tile inside a batch keeps its hysteresis.
+The merge pass reads dense per-depth slot grids, not hash maps (the first version with hash maps added 3 ms at
+4 m and 8 ms at 1 m to the level update).
+
+Check (terrain_gen `--landscape-test`): with and without batches the drawn triangles are identical, from high up
+and low down, and the quadtree stays crack-free. Ring at 720 pixels, same flags as above, 300 frames at 200 m/s:
+
+| | instances | level update | apply | mesh builds | mean / worst frame |
+| --- | --- | --- | --- | --- | --- |
+| 4 m, no batches | 16,197 | 4.7 ms | 1.0 ms | 19,089 | 15.2 / 42.2 ms |
+| 4 m, batches | 4,881 (2,068 batches) | 4.4 ms | 0.8 ms | 7,407 | 16.2 / 78.7 ms |
+| 1 m, no batches | 24,415 | 13.0 ms | 6.3 ms | 50,926 | 82.1 / 151.1 ms |
+| 1 m, batches | 9,091 (3,537 batches) | 12.7 ms | 2.0 ms | 32,072 | 65.9 / 182.5 ms |
+
+The cloud renders on the CPU (lavapipe), where a draw costs little next to shading, so the frame times here say
+little about the instance count; on a GPU the count is what the renderer walks per view and per shadow cascade.
+The worst frames vary run to run in the cloud. A PC A/B of the fly is queued with the other benches.
+
+Frames from the basin floor (4 m, 640 x 360), batches against none: raster no pixel off by more than 1 of 255 (625
+draw calls against 2,347 after culling, 3% more primitives since larger meshes cull coarser), path traced 8 pixels
+of 230,400 off by more than 8 (sampling noise from a different instance hierarchy).
+
 ### Large-world fix 3: generator passes that grow with area (29 Nov, measuring first)
 
 Timed on the ring (`--cell=128 --glacial=0`, droplet tiles off), with the stage times now in the verbose log:
@@ -226,6 +281,28 @@ Raster frame from the basin floor (faces 17 to 22 km off, so the far grid): no p
 whole fine bake. The path tracer finds the hills itself and does not read these maps.
 
 Still whole-world: far sun shadows (the sun's horizon map, on the 32 m grid now on a large world) and the spray map.
+
+#### Droplet erosion tiles on a large world (measured 29 Nov, design)
+
+At the defaults (`tile_erosion_spacing` 2 m) the ring's droplet pass covers 28,000^2 nodes: the run passed 13 GB
+resident before it was stopped, and the world cache took about 4 GB of tiles (the optimisation thread's run filled
+the cloud disk; its 6 to 9 ms level updates came from the same run, and the ring with the pass off settles in 5
+frames at 0.7 ms an update). The flow texture is already skipped past 16,384 nodes a side.
+
+The pass is tiled already: each 512 m tile erodes with a 128 m apron from its own inputs, and a node's value is the
+tiles over it blended by a smoothstep over the apron. So a tile's result does not depend on when it is computed,
+and the pass can run on demand (as Horizon Zero Dawn and Far Cry 5 build world data per tile near the player):
+
+1. Past a node budget (as the sky window), `generate()` keeps the tile inputs, not the results. A tile is eroded
+   the first time a height, flow or deposit inside its core is asked for (on the worker that asks, once, others
+   waiting), and the blended core (it needs its eight neighbours' raw results) is kept in an LRU pool and the world
+   cache. Answers are the same bytes as the eager pass gives.
+2. The whole-world consumers that do not need 2 m detail (sky far grid, spray, falls, springs, dunes on a large
+   world) read the ground without the droplet delta, so generation does not erode every tile; the fine sky window,
+   Landscape3D pages and collision read the full ground. The difference is the droplets' cut, at most
+   `tile_erosion_max_depth` (15 m) and mostly under a metre, below what a 32 m grid resolves.
+3. Check: on a 4 km world (under the budget) nothing changes; on a mid world forced lazy, heights at random points
+   equal the eager pass's exactly.
 
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
