@@ -602,9 +602,34 @@ vec3 lights_directional_projector_color(RTLightData light, vec3 p_pos) {
 	return mix(near, vec3(lights_cloud_far_sun(p_pos, to_sun) * projector.a), far_w);
 }
 
+// The sun's direct beam through the clouds past the cloud shadow map (lights_cloud_far_sun()'s columns): exp(-tau /
+// sun.y) over the column the sun's ray reaches. Past the column map, the clouds' mean diffuse transmission straight up
+// along the slant (the map keeps no mean of the beam; for broken cloud the two are close, under a deck it is lighter
+// than the beam).
+float lights_cloud_far_beam(vec3 p_pos, vec3 p_to_sun) {
+	uint map = uint(get_rt_param(RT_PARAM_CLOUD_SKY_MAP));
+	if (map == 0u || p_to_sun.y < 0.02) {
+		return 1.0;
+	}
+	vec3 w = p_pos + rt_origin.xyz;
+	vec2 corner = vec2(get_rt_param(RT_PARAM_CLOUD_SKY_X), get_rt_param(RT_PARAM_CLOUD_SKY_Z));
+	vec2 uv = (w.xz - corner) / RT_CLOUD_SKY_EXTENT;
+	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+		return lights_cloud_far_sun(p_pos, p_to_sun);
+	}
+	float h = textureLod(sampler2D(bindless_textures[nonuniformEXT(map)], rt_light_projector_sampler), uv, 0.0).b;
+	if (w.y >= h) {
+		return 1.0;
+	}
+	vec2 q = (w.xz + p_to_sun.xz / p_to_sun.y * (h - w.y) - corner) / RT_CLOUD_SKY_EXTENT;
+	float tau = textureLod(sampler2D(bindless_textures[nonuniformEXT(map)], rt_light_projector_sampler), clamp(q, vec2(0.0), vec2(1.0)), 0.0).g;
+	return exp(-tau / p_to_sun.y);
+}
+
 // The sun's direct beam through the clouds at p_pos. WeatherMap3D's cloud map holds the clouds' diffuse
 // transmission 1 / (1 + 3/4 (1 - g) tau), marked by alpha 254; the beam exp(-tau) is taken back out of it, as the
-// froxel fog does (fog_directional_projector). Any other projector is its colour.
+// froxel fog does (fog_directional_projector). Past the map (and over its outer tenth, blended) the far beam from the
+// cloud sky map's columns, so haze kilometres out is not sunlit under an overcast. Any other projector is its colour.
 vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 	if (light.projector_texture == RT_LIGHT_NO_PROJECTOR) {
 		return vec3(1.0);
@@ -612,14 +637,19 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 	vec3 axis_u = lights_rotate(light.orientation, vec3(1.0, 0.0, 0.0));
 	vec3 axis_v = -lights_rotate(light.orientation, vec3(0.0, 1.0, 0.0));
 	vec2 uv = (vec2(dot(p_pos, axis_u), dot(p_pos, axis_v)) - light.projector_corner) / light.projector_size;
-	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-		return vec3(1.0);
+	bool inside = all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)));
+	vec4 projector = textureLod(sampler2D(bindless_textures[nonuniformEXT(light.projector_texture)], rt_light_projector_sampler), clamp(uv, vec2(0.005), vec2(0.995)), 0.0);
+	if (abs(projector.a * 255.0 - 254.0) >= 0.25) {
+		return inside ? projector.rgb * projector.a : vec3(1.0);
 	}
-	vec4 projector = textureLod(sampler2D(bindless_textures[nonuniformEXT(light.projector_texture)], rt_light_projector_sampler), uv, 0.0);
-	if (abs(projector.a * 255.0 - 254.0) < 0.25) {
-		return exp(-(1.0 / max(projector.rgb, vec3(1e-3)) - 1.0) / (0.75 * (1.0 - 0.85))) * projector.a;
+	vec3 near = exp(-(1.0 / max(projector.rgb, vec3(1e-3)) - 1.0) / (0.75 * (1.0 - 0.85))) * projector.a;
+	vec2 e = abs(uv * 2.0 - 1.0);
+	float far_w = inside ? smoothstep(0.8, 1.0, max(e.x, e.y)) : 1.0;
+	if (far_w <= 0.0) {
+		return near;
 	}
-	return projector.rgb * projector.a;
+	vec3 to_sun = lights_rotate(light.orientation, vec3(0.0, 0.0, 1.0));
+	return mix(near, vec3(lights_cloud_far_beam(p_pos, to_sun) * projector.a), far_w);
 }
 
 // Raygen (the transparent pass's light cache) has no geometry tables: it traces its shadow rays.

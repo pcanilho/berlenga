@@ -1129,3 +1129,21 @@ sun (0.5 degree). Result: radiance map 652 -> 312 ms, frame 1028 -> 784 ms. A st
 max 10/255 on 25 pixels near the horizon, where the aerial perspective reads the map; PT within its noise); with
 the clouds moving the map trails by up to 3 frames, some 0.01 degree for a cloud drifting at 10 m/s 3 km off, far
 under one of its 0.7 degree texels.
+
+## Far cloud shadow in the air (29 Nov; the cloud shadow's "not yet")
+
+The far cloud shadow (24 Nov) reached the ground and surfaces, not the air. Two gaps, both under an overcast:
+- Path tracer: the haze's sun beam (lights_directional_projector_beam(), the traced aerosol's in-scattering) was 1
+  outside the 6 km cloud map, so haze kilometres out glowed as in full sun. It now takes the far beam past the map
+  (blended over its outer tenth as the surfaces' far shadow): exp(-tau / sun.y) over the cloud sky map's column the
+  sun's ray reaches (lights_cloud_far_beam()); past the column map (16 km), the clouds' mean diffuse transmission
+  (the map keeps no mean of the beam; under a deck that is lighter than the beam, for broken cloud close).
+- Raster: past the froxels (1.5 km) the air is the exponential fog coloured by the sky's radiance map (aerial
+  perspective), and that map's air was drawn without the clouds' shadow (the shadow march costing too much there).
+  The map's air now reads the shadow from the cloud shadow map, one read a step and the cover's mean past it, as the
+  view's own sky does when the map is present (atmo_radiance_shadow_steps, 12; 0 is the old behaviour). The ambient
+  the map gives under an overcast drops with it.
+The froxel fog itself stays within the near map (its length is 1500 m against the map's 2.4 km before its blend).
+Measured (clouds_wide, cover 0.85, 640x360): horizon band raster 60 -> 53, PT 78 -> 58 (the PT's white far haze
+under the deck is gone and the two now agree); with cover 0.3 raster within 2/255 (6 on the ground). Cost within the
+bench's noise.
