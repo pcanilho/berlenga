@@ -5705,6 +5705,17 @@
    "topic": ""
   },
   {
+   "name": "Batched ground",
+   "settings": [
+    "Landscape3D.batch_quads"
+   ],
+   "note": "",
+   "what": "ground pieces at the same resolution share one draw, each keeping its own triangles and seams.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": ""
+  },
+  {
    "name": "Texture streaming",
    "settings": [
     "rendering/textures/streaming/enabled"
