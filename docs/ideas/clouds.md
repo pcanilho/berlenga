@@ -1147,3 +1147,30 @@ The froxel fog itself stays within the near map (its length is 1500 m against th
 Measured (clouds_wide, cover 0.85, 640x360): horizon band raster 60 -> 53, PT 78 -> 58 (the PT's white far haze
 under the deck is gone and the two now agree); with cover 0.3 raster within 2/255 (6 on the ground). Cost within the
 bench's noise.
+
+## Cumulonimbus and cumulus shape (29 Nov; a storm-approach frame read as built shapes)
+
+Faults: the tower a straight-walled cylinder widening upward, its base on a flat disc (the shelf ring), no rain shaft
+to the ground, the anvil a round lid; near cumulus with furry cotton-wool edges and hard cut bottoms.
+
+References: WMO International Cloud Atlas (cumulonimbus calvus/capillatus, incus, arcus, praecipitatio, flanking
+line); Doswell 2001 (supercell morphology: flanking line on the rear flank, anvil sheared downwind at the
+tropopause); Fujita 1985 (downburst rain foot); Schneider, Nubis Cubed (Advances 2023: billowy cumulus edges, wisps
+only where the cloud dissolves).
+
+Built:
+- Tower: tapering updraft, broad low down and narrowing to a domed top (0.95 to 0.68 core radii), its radius wandering
+  round the axis and up it by three low harmonics; sixteen cauliflower turrets set on the wall, smaller higher up,
+  and an overshooting top, all blended as metaballs (Wyvill et al. 1986; summed fields, so turrets fuse with fillets
+  instead of reading as balls on a column). Widening upward it stood as a column under a lid.
+- Flanking line: three towers stepping down (0.55, 0.40, 0.25 of the height) from the main updraft along the rear
+  flank, across the storm's motion and a little behind it.
+- Anvil: fans out downwind from little wider than the tower's top (half width 1.1 radii growing 0.45 per radius
+  downwind) and overshoots less upwind (0.9 radii): a sheared wedge, not a round lid. Seen with the wind toward the
+  camera any anvil is overhead; a side view needs the wind across the view (the bench's --storm-wind-turn).
+- Shelf: kept close under the base (leading edge 1.3 radii) and to the front's middle (about 45 degrees each way),
+  with a lumpy underside; wider and further out it read as a plate seen level from afar.
+- Rain shaft: lit at a quarter of the sky's light under the shield (the storm's darkest part), its edge feathered
+  and wandering, and spread into a rain foot over the lowest third of the fall.
+- Cumulus: the detail's domain warp at a quarter for cumulus (it drew billows into strands, the fur), billows from a
+  third of the way into the base, the base's softness 7% of the height (was 4%) and the flat-base lift 70 m (was 120).
