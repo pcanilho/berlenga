@@ -1597,6 +1597,17 @@ the scan's lumps show on the walls, the berms and the old mud, and the smear kee
 laid the full relief on the smears and they went matte). The path tracer reads the same maps through rt_params 100
 to 106 in the plain ground patch's block, at a level from the hit's footprint; the pair matches at 100% crop. --test bench: --view=ruts --ground=mud --scans=<scan set> (--scans-mud=0 for the A/B).
 
+**Step 2, puddles in the mud's hollows with wet rings (29 Nov).** Lagarde (2013, "Water drop 3b: physically based
+wet surfaces") lays puddles from the surface's height map: water fills the map's cavities up to a level, so a
+puddle's edge follows the surface's own relief. The field's standing water has a depth per cell, a few centimetres
+across; under it the mud scan's height map now adds the mud's lumps (ground_mud_relief(): its height about its mean,
+some 1.5 cm hollow to crest, where ground_deform_mud() says mud). The water's depth is less the relief, so a thin
+sheet breaks into pools in the hollows with crests standing out of it, and a puddle's shore is ragged along the
+lumps rather than the cells. A crest just clear of the water stays soaked (the capillary fringe over the water's
+line, a few millimetres in clay): Lagarde's porosity darkening (0.52) and a wet gloss (roughness 0.25) fading over 6
+mm of height, the wet ring round each puddle and each island. Raster and path tracer apply the same lines (g_relief
+in the raygen).
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with

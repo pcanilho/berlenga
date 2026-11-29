@@ -3794,7 +3794,7 @@ void fragment() {)";
 			// field's A, which scales the floor's roughness): the remoulded face has lost its lumps.
 			float gmd_a = ground_deform_sample(gmd_p.xz).a;
 			float gmd_s = (gmd_a >= 0.0 && gmd_a <= 1.0 ? 1.0 - gmd_a : 0.0) * smoothstep(0.5, 0.85, gmd_n.y);
-			ground_mud_detail(gmd_p, gmd_m, max(max(smoothstep(0.00004, 0.0008, ground_deform_water(gmd_p)), 0.85 * ground_wet.y), gmd_s), ALBEDO, ROUGHNESS, gmd_n);
+			ground_mud_detail(gmd_p, gmd_m, max(max(smoothstep(0.00004, 0.0008, ground_deform_water(gmd_p) - ground_mud_relief(gmd_p)), 0.85 * ground_wet.y), gmd_s), ALBEDO, ROUGHNESS, gmd_n);
 			NORMAL = normalize((VIEW_MATRIX * vec4(gmd_n, 0.0)).xyz);
 		}
 	}
@@ -3807,6 +3807,15 @@ void fragment() {)";
 		code += R"(	{
 		float gwd = ground_deform_water((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
 		if (gwd > 0.0) {
+			// The mud's own lumps under it (ground_mud_relief()): the hollows fill first, the crests stand out of
+			// it, and a crest just clear of the water is still soaked and glistens (the capillary fringe over the
+			// water's line, some 6 mm in clay): the wet ring round each puddle and each island.
+			float gmr = ground_mud_relief((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
+			float gring = gmr > gwd ? 1.0 - smoothstep(0.0, 0.006, gmr - gwd) : 0.0;
+			gwd = max(gwd - gmr, 0.0);
+			ALBEDO *= mix(1.0, 0.52, gring * (1.0 - clamp(ground_wet.x, 0.0, 1.0)));
+			ROUGHNESS = mix(ROUGHNESS, 0.25, gring);
+			NORMAL_MAP_DEPTH *= 1.0 - 0.5 * gring;
 			vec4 gwl = ground_water_look(gwd, ground_wet.x, ground_deform_water_mud((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz));
 			ALBEDO *= gwl.x;
 			ROUGHNESS = mix(ROUGHNESS, gwl.z, max(gwl.y, 0.85 * gwl.w));
@@ -6575,6 +6584,21 @@ void ground_mud_detail(vec3 p_world, float p_mud, float p_smooth, inout vec3 r_a
 	}
 	vec2 tn = texture(ground_mud_normal, uv).xy * 2.0 - 1.0;
 	r_normal = normalize(r_normal + vec3(tn.x, 0.0, tn.y) * ground_mud_params.y * ws);
+}
+// The mud scan's relief about its mean, m (mud detail step 2): its height map over the scan's lumps, some 1.5 cm
+// from hollow to crest, where ground_deform_mud() says mud. Water standing on the mud fills the scan's hollows first
+// and its crests break the surface (Lagarde 2013's puddles from the height map), so a puddle's edge follows the mud's
+// lumps, not the field's cells. The path tracer applies the same lines.
+float ground_mud_relief(vec3 p_world) {
+	if (ground_mud_params.w < 0.5) {
+		return 0.0;
+	}
+	float m = ground_deform_mud(p_world);
+	if (m <= 0.0) {
+		return 0.0;
+	}
+	float hm = textureLod(ground_mud_height, vec2(0.5), 14.0).r;
+	return 0.015 * (texture(ground_mud_height, p_world.xz * ground_mud_params.x).r - hm) * smoothstep(0.0, 0.5, m);
 }
 // The clay the standing water carries at a world position, kg/m3 (mud round 3; the map's A under muddy water).
 float ground_deform_water_mud(vec3 p_world) {
