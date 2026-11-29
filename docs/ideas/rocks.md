@@ -1629,6 +1629,13 @@ generator's worlds is ledges and gully walls. Bench: `--world --world-size=1024 
 --block-spot=even --eye=1.7 --dist=10` (a field on an even 4 to 20 degree slope, the ground within 10 m off its plane
 by under 1 m; spot 104, 80).
 
+Cover (29 Nov): clast-supported and openwork, blocks over the whole surface resting on one another with fines only at
+depth (Ballantyne 2018, ch. 9; Rea et al. 1996; Potter and Moss 1968 at Hickory Run): full cover tried 3.5 times over,
+the spacing test letting blocks lean in and overlap (0.6 of the summed radii, talus keeps 0.8), and spalls of 12 to 25
+cm wedged in the gaps (30% more cover), so the voids read dark, not as soil. Block streams thin to 55% between their
+stripes rather than 20% (stone runs are continuous boulder sheets). Not yet: the blocks take the scree's young
+surface age, so little lichen; old fields carry map lichen.
+
 ## Desert varnish, built (26 Nov)
 `desert_varnish` (on). The amount follows the climate's precipitation at the field (with the terrain's rain pattern):
 none over about 400 mm a year, full under about 180 mm (Dorn 2009: thick dark varnish in arid lands, patchy and thin

@@ -356,7 +356,8 @@ static real_t rf_height(const TerrainGenerator3D *p_gen, const Vector3 &p) {
 }
 
 // Block streams: on 4 to 20 degrees the blocks gather in downslope stripes some 6 to 10 m apart with finer ground
-// between (sorted stripes at block scale; Ballantyne 2018, ch. 8). 1 on a stripe, about 0.2 between.
+// between (sorted stripes at block scale; Ballantyne 2018, ch. 8). 1 on a stripe, about 0.55 between: the blocks
+// thin between the stripes, they do not stop (stone runs are continuous boulder sheets; Wilson et al. 2008).
 static float rf_block_stripe(float p_x, float p_z, const Vector3 &p_fall, float p_slope_deg) {
 	const float k = Math::smoothstep(4.0f, 9.0f, p_slope_deg);
 	if (k <= 0.0f || p_fall == Vector3()) {
@@ -365,7 +366,7 @@ static float rf_block_stripe(float p_x, float p_z, const Vector3 &p_fall, float 
 	const float u = p_x * -p_fall.z + p_z * p_fall.x; // across the slope
 	const float w = 1.6f * Math::sin(p_x * 0.043f + 1.7f * Math::sin(p_z * 0.031f)) + 1.2f * Math::sin(p_z * 0.051f + 0.9f);
 	const float s = Math::smoothstep(-0.3f, 0.5f, Math::sin((u + w) * float(Math::TAU) / 8.0f));
-	return Math::lerp(1.0f, 0.2f + 0.8f * s, k);
+	return Math::lerp(1.0f, 0.55f + 0.45f * s, k);
 }
 
 // The cliff kit's boxes (docs/ideas/rocks.md, "Cliff kit recess contract"): fixed by the world (hashes of world
@@ -1189,7 +1190,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			HashMap<int64_t, LocalVector<Disc>> laid;
 			const float grid = 0.5f;
 			auto gkey = [&](int64_t p_x, int64_t p_z) { return (p_x << 32) ^ (p_z & 0xffffffff); };
-			auto fits = [&](float p_x, float p_z, float p_r) {
+			auto fits = [&](float p_x, float p_z, float p_r, float p_overlap = 0.8f) {
 				const int64_t gx = int64_t(Math::floor(p_x / grid)), gz = int64_t(Math::floor(p_z / grid));
 				const int64_t span = 1 + int64_t(Math::ceil(2.0f * 0.9f / grid));
 				for (int64_t i = -span; i <= span; i++) {
@@ -1199,7 +1200,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							continue;
 						}
 						for (const Disc &o : *cellv) {
-							const float dx = o.x - p_x, dz = o.z - p_z, m = 0.8f * (o.r + p_r);
+							const float dx = o.x - p_x, dz = o.z - p_z, m = p_overlap * (o.r + p_r);
 							if (dx * dx + dz * dz < m * m) {
 								return false;
 							}
@@ -1238,7 +1239,10 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 					const float bg = bclim.on && t < 0.5f ? _block_gate(gen, bclim, c, bslope, bfall) : 0.0f;
 					const float tb = bg > 0.0f ? bg * rf_block_stripe(float(c.x), float(c.z), bfall, bslope) : 0.0f;
 					if (tb >= 0.05f) {
-						const float want_b = 2.5f * 0.85f * tb * float(sub * sub) * float(density) / (0.785f * 1.4f * 3.7f * bmin * bmin);
+						// Clast-supported: the blocks cover the whole surface and rest on one another, with little or no fine
+						// matrix showing (Ballantyne 2018, ch. 9; Rea et al. 1996; Potter and Moss 1968 at Hickory Run): full
+						// cover tried 3.5 times over, the spacing test letting neighbours lean in and overlap.
+						const float want_b = 3.5f * 1.0f * tb * float(sub * sub) * float(density) / (0.785f * 1.4f * 3.7f * bmin * bmin);
 						const int nb = int(want_b) + (rng.randf() < want_b - int(want_b) ? 1 : 0);
 						for (int k = 0; k < nb; k++) {
 							Try tr;
@@ -1246,6 +1250,20 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							tr.size = MIN(bmin * Math::pow(1.0f - rng.randf() * 0.999f, -1.0f / 2.2f), 2.0f);
 							tr.t = tb;
 							tr.fall = bslope > 6.0f ? bfall : Vector3();
+							tr.block = true;
+							tries.push_back(tr);
+						}
+						// Spalls and small blocks wedged in the gaps between them (12 to 25 cm), some 30% more cover, so
+						// the voids read as dark openwork rather than soil.
+						const float tf = 0.18f;
+						const float want_f = 2.0f * 0.3f * tb * float(sub * sub) * float(density) / (0.785f * 1.4f * tf * tf);
+						const int nf = int(want_f) + (rng.randf() < want_f - int(want_f) ? 1 : 0);
+						for (int k = 0; k < nf; k++) {
+							Try tr;
+							tr.xz = Vector3(x + rng.randf() * sub, 0, z + rng.randf() * sub);
+							tr.size = MAX(float(min_size), 0.12f) + 0.13f * rng.randf();
+							tr.t = tb;
+							tr.fall = Vector3();
 							tr.block = true;
 							tries.push_back(tr);
 						}
@@ -1308,7 +1326,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			for (const Try &tr : tries) {
 				// The footprint's mean radius (axes about 1.35, 0.7 and 1 times b over 2), nestled a little.
 				const float r = 0.45f * tr.size;
-				if (!fits(tr.xz.x, tr.xz.z, r)) {
+				if (!fits(tr.xz.x, tr.xz.z, r, tr.block ? 0.6f : 0.8f)) {
 					continue;
 				}
 				// None on the rock wall above the cone: a stone stays only below the angle of repose (talus stands at 32
