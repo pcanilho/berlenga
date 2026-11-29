@@ -65,6 +65,8 @@ extends Node3D
 #   --touch=x,z,w,d,mode,y[,depth,falloff,bowl];...  TerrainBrush3D touch-ups under the generator (lower, raise,
 #                         flatten, add), the lakes and rivers re-solved after them
 #   --preview-test[=scale] move the first guide and time the generator's coarse guide preview
+#   --karst-stub=face,x,z,q  a cave spring of q m3/s at the top of the tallest drop near (x, z) and no sink: a fall that
+#                         starts on the face (TerrainGenerator3D's spring falls)
 #   --karst-stub=sx,sz,cap,rx,rz[,lag_days,base]|auto  a WorldCaves stub: one stream sink (on the river nearest sx,sz;
 #                         cap m3/s) feeding one spring at rx,rz; auto picks a sink a third down river 1 taking all
 #                         its water, and a spring 250 m off river 2. --map prints the karst rivers and the balance
@@ -120,6 +122,7 @@ const NZ := 1281 # z from -2048 to 3072 (the last 1 km is sea)
 const GEN_SIZE := 4096.0
 
 var args := {}
+var face_fall: Dictionary # --karst-stub=face: the fall from the face spring
 var gen: TerrainGenerator3D
 var heights := PackedFloat32Array()
 var ground_body: StaticBody3D
@@ -2750,6 +2753,38 @@ func _save_dune_map(spec: String) -> void:
 func _karst_stub(spec: String) -> void:
 	var stub := KarstStub.new()
 	var min_area := float(args.get("min-area", "1500000"))
+	if spec.begins_with("face"):
+		# face,x,z,q: a cave spring of q m3/s and no sink, its mouth at the top of the tallest drop within 300 m of
+		# (x, z) (the ground falling furthest within 40 m): water out of a wall with no stream above it (a contact or
+		# karst spring high on a face).
+		var fv := spec.split(",")
+		var c := Vector2(float(fv[1]), float(fv[2]))
+		var best := Vector3()
+		var best_d := -1.0
+		var x := c.x - 300.0
+		while x <= c.x + 300.0:
+			var z := c.y - 300.0
+			while z <= c.y + 300.0:
+				var h := gen.get_height(Vector3(x, 0, z))
+				var lo := h
+				for k in 16:
+					var a := TAU * k / 16.0
+					lo = minf(lo, gen.get_height(Vector3(x + cos(a) * 40.0, 0, z + sin(a) * 40.0)))
+				if h - lo > best_d:
+					best_d = h - lo
+					best = Vector3(x, h, z)
+				z += 8.0
+			x += 8.0
+		stub.sink = Vector3(1.0e6, 0, 1.0e6) # none on the map
+		stub.spring = best
+		stub.base = float(fv[3]) if fv.size() > 3 else 1.0
+		WorldContracts.set_caves(stub)
+		_log("karst stub: face spring %s, %.2f m3/s, %.0f m drop within 40 m" % [str(best.round()), stub.base, best_d])
+		for f in gen.get_waterfalls():
+			if f.get("source", "river") == "karst" and Vector2(f["top"].x - best.x, f["top"].z - best.z).length() < 30.0:
+				face_fall = f
+				_log("face fall %s: %s, %.0f m, %.2f m3/s, %s, top %s, bottom %s" % [f["id"], f["type"], f["height"], f["discharge"], "free" if f["free_fall"] else "on the rock", str(f["top"].round()), str(f["bottom"].round())])
+		return
 	if spec == "auto" or spec == "1":
 		var raw: Array = gen.get_rivers(min_area, false)
 		if raw.size() < 3:
@@ -2925,6 +2960,9 @@ func _lake_and_fall() -> void:
 	var raw: Array = gen.get_rivers(float(args.get("min-area", "1500000")))
 	_log("rivers from the generator: %d" % raw.size())
 	gen_falls = gen.get_waterfalls(float(args.get("min-area", "1500000")), 4.0)
+	for f in gen_falls:
+		if f.get("source", "river") != "river":
+			_log("%s fall %s: %s, %.0f m, %.2f m3/s, top %s, bottom %s" % [f["source"], f["id"], f["type"], f["height"], f["discharge"], str(f["top"].round()), str(f["bottom"].round())])
 	if gen_falls.size() > 0:
 		var tall: Dictionary = gen_falls[0]
 		for f in gen_falls:

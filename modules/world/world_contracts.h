@@ -46,6 +46,8 @@
 #include "core/templates/hash_map.h"
 #include "world_season.h"
 
+#include <atomic>
+
 class Node;
 class Node3D;
 
@@ -732,6 +734,18 @@ public:
 	// of the pattern there (0 a fine centre .. 1 a stone border). (0, 0) where the producer does not sort. Thread-safe.
 	virtual Vector2 contract_frost_sorted_at(const Vector3 &p_position) const = 0;
 	virtual ~WorldFrostSortedProvider() {}
+};
+// One placement job's frost_sorted_at queries (a cover tile): while one is open on a thread the producer may keep
+// what cannot change within the job (the climate, the 48 m blocks' fall lines) instead of recomputing it per point.
+struct WorldFrostSortedBatch {
+	static inline thread_local uint64_t current = 0; // 0 outside any batch
+	static inline std::atomic<uint64_t> next{ 0 };
+	uint64_t prev;
+	WorldFrostSortedBatch() {
+		prev = current;
+		current = ++next;
+	}
+	~WorldFrostSortedBatch() { current = prev; }
 };
 
 class WorldGround : public RefCounted {

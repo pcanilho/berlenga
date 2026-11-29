@@ -486,6 +486,9 @@
 		<member name="erratic_rock_type" type="int" setter="set_erratic_rock_type" getter="get_erratic_rock_type" enum="RockGenerator.RockType" default="0">
 			Rock type of glacial erratics, carried from elsewhere.
 		</member>
+		<member name="lod_clusters" type="bool" setter="set_lod_clusters" getter="is_lod_clusters" default="true">
+			A cell's shape groups of more than 48 stones split by stone size (an octave each) and then in space into clusters of at most 48, each drawn as its own MultiMesh with its own bounds and LOD scale, so stones far across a cell and small stones among big ones get the LOD their own distance and size call for. Off: one MultiMesh per shape per cell, drawn at the detail of its nearest and biggest stone. The path tracer traces the full shapes either way.
+		</member>
 		<member name="rt_instanced_cells" type="bool" setter="set_rt_instanced_cells" getter="is_rt_instanced_cells" default="false">
 			The path tracer draws the cells' stones as instances of their shapes (one shared acceleration structure per shape, one entry per stone) instead of a merged structure per group that holds a copy of every stone's triangles. The same image; less memory only where many groups would be merged (where most are already over the cap, the CPU copies of the records cost more than the merged copies saved), and more instances to trace. See [method get_rt_stats].
 		</member>

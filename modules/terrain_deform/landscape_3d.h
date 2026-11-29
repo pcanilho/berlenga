@@ -29,7 +29,6 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-
 #pragma once
 
 #include "core/object/worker_thread_pool.h"
@@ -98,6 +97,25 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		int mask = 0;
 		RenderingServerTypes::SurfaceData surface;
 		int triangles = 0;
+		int tile = -1; // a quadtree tile's index at depth (chunk unused), else -1
+		int depth = 0;
+	};
+	// The quadtree above the chunks (docs/ideas/steep-ranges.md, "Large-world fix 1"; chunked LOD, Ulrich 2002): a
+	// tile at depth d covers 2^d x 2^d chunks and is drawn as one mesh at level levels - 1 + d, with as many quads
+	// as a chunk at its coarsest level. Far ground is a few big tiles instead of thousands of chunks.
+	struct Tile {
+		float min_h = 0.0f;
+		float max_h = 0.0f;
+		float geo = 0.0f; // largest gap between the tile's level and the reference grid points under it
+		float cerr = 0.0f; // largest reference-level error of its chunks (the reference grid against every point)
+		float cmax = 0.0f; // largest coarsest-level error of its chunks
+		uint32_t gen = 0; // bumped with any of its chunks' gen
+		bool inside = false; // all its chunks are on the grid
+	};
+	struct TileDraw {
+		RID instance;
+		uint64_t mesh_key = UINT64_MAX;
+		int mask = 0;
 	};
 
 	NodePath source;
@@ -235,6 +253,31 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	WorkerThreadPool::GroupID mesh_group = -1;
 	LocalVector<int> target_lod; // levels and masks shown when mesh_jobs finish
 	LocalVector<int> target_mask;
+	LocalVector<uint32_t> target_tiles; // tiles shown when mesh_jobs finish: depth << 24 | index
+	LocalVector<int> target_tile_masks;
+	LocalVector<uint32_t> covered; // per chunk: the target tile covering it, UINT32_MAX none
+
+	// Quadtree.
+	bool lod_tree = true;
+	int tree_depth = 0; // tiles at depths 1 to tree_depth
+	static constexpr int MAX_TREE_DEPTH = 15;
+	LocalVector<Tile> tiles[MAX_TREE_DEPTH + 1]; // per depth, tile_w x tile_h (depth 0 unused)
+	int tile_w[MAX_TREE_DEPTH + 1] = {};
+	int tile_h[MAX_TREE_DEPTH + 1] = {};
+	HashMap<uint32_t, TileDraw> tile_draws; // tiles on screen
+	int ref_level = 0; // the level whose grid points the tile errors are measured on (the streamed coarse grid)
+	void _build_tiles();
+	void _tile_measure_task(uint32_t p_index, void *p_userdata);
+	void _measure_tile(int p_depth, int p_index);
+	void _refresh_tile_stats(int p_chunk);
+	void _bump_chunk_gen(int p_chunk);
+	void _build_tile_surface(MeshJob &r_job) const;
+	uint64_t _tile_key(int p_depth, int p_index, int p_mask) const;
+	void _pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k, LocalVector<int> &r_ext);
+	void _apply_target();
+	void _ensure_instance(RID &r_instance, const Vector3 &p_corner);
+	void _free_tile_draws();
+	Vector3 _tile_corner(int p_depth, int p_index) const;
 
 	uint64_t mesh_builds = 0;
 	uint64_t lod_switches = 0;
@@ -286,6 +329,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	void _build_cliff_surface(MeshJob &r_job) const;
 	const LocalVector<int> &_indices(int p_level, int p_mask);
 	void _crease_indices(int p_cx, int p_cz, int p_level, int p_mask, LocalVector<int> &r_indices) const;
+	void _crease_indices_at(int p_gx, int p_gz, int p_step, int p_level, int p_mask, LocalVector<int> &r_indices) const;
 	void _measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max) const;
 	void _measure_chunk(int p_cx, int p_cz);
 	uint64_t _mesh_key(int p_chunk, int p_level, int p_mask) const;
@@ -343,6 +387,8 @@ public:
 	void set_lod_levels(int p_levels) { lod_levels = CLAMP(p_levels, 1, 8); }
 	int get_lod_levels() const { return lod_levels; }
 	void set_lod_error(real_t p_pixels);
+	void set_lod_tree(bool p_enable);
+	bool is_lod_tree() const { return lod_tree; }
 	real_t get_lod_error() const { return lod_error; }
 	void set_cliff_relief(real_t p_metres);
 	real_t get_cliff_relief() const { return cliff_relief; }
@@ -389,6 +435,8 @@ public:
 	int get_hole_chunk_count() const { return chunk_holes.size(); }
 	int get_hole_quad_count() const;
 	int get_chunk_lod(const Vector2i &p_chunk) const;
+	int get_drawn_tile_count() const { return int(tile_draws.size()); }
+	PackedVector3Array get_drawn_triangles() const;
 	int get_chunk_edge_mask(const Vector2i &p_chunk) const;
 	real_t get_chunk_lod_error(const Vector2i &p_chunk, int p_level) const;
 	bool is_chunk_loaded(const Vector2i &p_chunk) const;

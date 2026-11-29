@@ -2451,6 +2451,7 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 	if (const LocalVector<WorldFrostSortedProvider *> *fl = WorldContracts::frost_sorted_providers_list(); fl && !fl->is_empty()) {
 		frost_ground = WorldContracts::ground();
 	}
+	const WorldFrostSortedBatch frost_batch; // (the producer keeps the climate and fall lines over this placement)
 	const int species_count = p_setup.species.size();
 	const float ts = p_setup.tile_size;
 	const Rect2 &rect = p_setup.rect;

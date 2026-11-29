@@ -677,3 +677,11 @@ sites of each callee's size); the remedy is one call site per heavy function.
   colour +9 of 255 with TAA at 32 m against 1.7 for the 0.7 level, its dark gaps between shoots thinner. Half the
   spines and flowers, grown to keep their area, shade each other less. The same step happens today at the 60 m
   near-far handover (near at the 0.7 level, far from the 0.5). Shrubs bench: --taa, --no-plant (outline masks).
+- Frost-sorted ground per cover tile: VegetationField3D asked WorldGround.frost_sorted_at at every candidate plant,
+  and each call re-read the weather's season climate (by property name) and the 48 m blocks' fall lines (four
+  generator heights each). A placement now opens a WorldFrostSortedBatch; within it RockField3D keeps the climate
+  and fall lines (as the frost map's RFFrostFalls cache). Cold block-field meadow: tiles about 25% faster; the
+  18,066 plants within 20 m of the camera identical to before.
+- Close rock views on a CPU device: the block-field meadow draws about 75 M primitives a frame (rocks 31 M in the
+  camera pass, small detail stones of 430 to 590 triangles with no LODs, 850 to 960 a multimesh), about 2 min a
+  frame on lavapipe. That, not a hang, is the "stall" of the bench's rock pair: 98 drawn rebuild frames.

@@ -27,7 +27,7 @@ summary: "Rocks and stones as geometry, broken along each rock type's joints and
 
 ## Placement
 
-- **Rock fields** (`RockField3D`: `rockfall_`, `scree_`, `glacial_`, `river_`, `shore_`, `cliff_` layers; `layer_enabled`; `cliff_block_max_slope`; `far_thinning`, `far_radius`, `far_min_size`, `far_widen`): rocks placed by the processes that put them there: rockfall, scree, glacial till, river beds, shores and cliff courses, the coursed wall blocks covering even sheer faces, streamed round the camera with colliders near it; past the near field, only the larger rocks carry on out to the horizon, grown so the slope keeps its stone cover.
+- **Rock fields** (`RockField3D`: `rockfall_`, `scree_`, `glacial_`, `river_`, `shore_`, `cliff_` layers; `layer_enabled`; `cliff_block_max_slope`; `lod_clusters`; `far_thinning`, `far_radius`, `far_min_size`, `far_widen`): rocks placed by the processes that put them there: rockfall, scree, glacial till, river beds, shores and cliff courses, the coursed wall blocks covering even sheer faces, streamed round the camera with colliders near it and drawn in clusters by size and place, each at its own level of detail, so near stones stay full; past the near field, only the larger rocks carry on out to the horizon, grown so the slope keeps its stone cover.
 - **Cliff pillars** (`RockField3D`: `cliff_kit`, `cliff_recess`): steep fluted faces are built of joint-bounded rock pillars in columns, with the drawn face stepping back behind them.
 
   ![A fluted cliff foot, left the bare heightfield face, right built of rock pillars, raster](media/rocks-cliff-kit.jpg)
@@ -40,7 +40,7 @@ summary: "Rocks and stones as geometry, broken along each rock type's joints and
 
   *Shingle shore: before, scattered pebbles on bare sand; after, a band of gravel and small pebbles runs along the shore below the cobbles.*
 
-- **Block fields** (`RockField3D.block_fields`): frost-shattered angular blocks cover cold, gentle, thin-soiled ground above the tree line, open between them, and gather into block streams down slopes.
+- **Block fields** (`RockField3D.block_fields`): frost-shattered, lichened angular blocks pack cold, gentle, thin-soiled ground above the tree line, with chips wedged between them and block streams down slopes.
 - **Frost-sorted ground** (`RockField3D.frost_sorting`): on cold, wet, gentle soil, frost sorts the stones into circles round fine-soil centres, drawn out into stripes on slopes; the centres stay almost bare and plants keep to the stony borders.
 - **Runoff gravel** (`RockField3D.runoff_gravel`): coarse lag gathers on gully floors and fine grains spread on the fans below.
 - **Rain splash pedestals** (`RockField3D.rain_pedestals`): on bare, rained-on soil, stones stand on little columns of the soil they shielded from the splash, and some topple off.

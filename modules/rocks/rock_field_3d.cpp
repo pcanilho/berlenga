@@ -146,9 +146,18 @@ Ref<ArrayMesh> _detail_mesh(const Ref<ImporterMesh> &p_mesh, int p_class) {
 		}
 	}
 	arrays[Mesh::ARRAY_INDEX] = best;
+	// The shape's coarser LODs below that stay as its LODs (a grain a few metres off is a pixel or two: the renderer's
+	// 1 px rule picks them, with the group's biggest grain as the model scale, as the coarse cells).
+	Dictionary lods;
+	for (int l = 0; l < p_mesh->get_surface_lod_count(0); l++) {
+		const PackedInt32Array idx = p_mesh->get_surface_lod_indices(0, l);
+		if (idx.size() < best.size() && idx.size() >= 3 * 12) {
+			lods[p_mesh->get_surface_lod_size(0, l)] = idx;
+		}
+	}
 	Ref<ArrayMesh> mesh;
 	mesh.instantiate();
-	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), p_mesh->get_surface_format(0) & ~Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), lods, p_mesh->get_surface_format(0) & ~Mesh::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
 	mesh->surface_set_material(0, p_mesh->get_surface_material(0));
 	return mesh;
 }
@@ -4087,8 +4096,31 @@ Vector2 RockField3D::contract_frost_sorted_at(const Vector3 &p_position) const {
 	if (!gen) {
 		return Vector2();
 	}
+	// Within a placer's batch (WorldFrostSortedBatch) the climate and the blocks' fall lines are read once: the same
+	// values per point (a cover tile asks at each candidate plant), each fall line some four generator heights.
+	struct Batch {
+		uint64_t id = 0;
+		const RockField3D *field = nullptr;
+		const TerrainGenerator3D *gen = nullptr;
+		FrostClimate fc;
+		RFFrostFalls falls;
+	};
+	static thread_local Batch batch;
 	FrostClimate fc;
-	_frost_climate_with(gen, Rect2(p_position.x, p_position.z, 0, 0), fc, false);
+	RFFrostFalls *fall_lines = nullptr;
+	if (const uint64_t id = WorldFrostSortedBatch::current) {
+		if (batch.id != id || batch.field != this || batch.gen != gen) {
+			batch.id = id;
+			batch.field = this;
+			batch.gen = gen;
+			batch.falls.fall.clear();
+			_frost_climate_with(gen, Rect2(p_position.x, p_position.z, 0, 0), batch.fc, false); // (no cell test: the point is not used)
+		}
+		fc = batch.fc;
+		fall_lines = &batch.falls;
+	} else {
+		_frost_climate_with(gen, Rect2(p_position.x, p_position.z, 0, 0), fc, false);
+	}
 	if (!fc.on || fc.wet <= 0.0f) {
 		return Vector2();
 	}
@@ -4098,7 +4130,7 @@ Vector2 RockField3D::contract_frost_sorted_at(const Vector3 &p_position) const {
 		return Vector2();
 	}
 	const float slope = Math::rad_to_deg(Math::acos(CLAMP(float(n.y), -1.0f, 1.0f)));
-	return Vector2(g, rf_frost_share(gen, float(p_position.x), float(p_position.z), slope));
+	return Vector2(g, rf_frost_share(gen, float(p_position.x), float(p_position.z), slope, fall_lines));
 }
 
 // Main thread: the relief over the rect, for the tiles (none is cut over relief: _rest seats each grain on it, a tile's
@@ -5474,8 +5506,13 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 			grp.broken[k] = false;
 			grp.shapes[k] = nullptr;
 		}
+		real_t lod_scale = 0.0;
+		for (const Transform3D &xf : grp.xforms) {
+			lod_scale = MAX(lod_scale, xf.basis.get_scale_abs().x);
+		}
 		cell.groups.push_back(grp);
 		cell.instances.push_back(_add_group_instance(mm, dg.library, vis, cs * 0.5, true));
+		cell.instances[cell.instances.size() - 1]->set_lod_bias(MAX(lod_scale, real_t(0.001)));
 	}
 	for (uint32_t ti : single) {
 		_split_tile(cell, ti, true, vis, cs * 0.5);
@@ -5654,18 +5691,78 @@ void RockField3D::_build_cell(const Vector3i &p_key) {
 	_coarse_commit(p_key, stones, groups);
 }
 
-// Any thread: one MultiMesh's records per shape, the same randoms in the same order wherever it runs.
+// Stones a clustered group holds at most (the clusters' LODs: _coarse_pack).
+constexpr uint32_t RF_CLUSTER = 48;
+struct RFClusterKey {
+	float x;
+	uint32_t i;
+	bool operator<(const RFClusterKey &p_o) const { return x < p_o.x || (x == p_o.x && i < p_o.i); }
+};
+
+// Any thread: one MultiMesh's records per shape cluster, the same randoms in the same order wherever it runs.
 void RockField3D::_coarse_pack(const Vector3i &p_key, const LocalVector<Stone> &p_stones, LocalVector<CoarseGroup> &r_groups) {
 	const TerrainGenerator3D *gen = _get_generator();
 	HashMap<uint64_t, LocalVector<uint32_t>> by_shape;
 	for (uint32_t i = 0; i < p_stones.size(); i++) {
 		by_shape[(uint64_t(p_stones[i].library) << 16) | p_stones[i].variant].push_back(i);
 	}
-	RandomPCG rng(rf_hash3(p_key.y, p_key.z, p_key.x, 991u));
 	const bool far_big = _far_on() && _far_layer(p_key.x);
-	for (const KeyValue<uint64_t, LocalVector<uint32_t>> &g : by_shape) {
-		const uint32_t lk = uint32_t(g.key >> 16);
-		const int v = int(g.key & 0xFFFF);
+	// Clusters per shape (docs/ideas/rocks.md, "Stone LOD clusters"; Unreal's hierarchical instanced meshes): the
+	// renderer gives a MultiMesh one LOD, from its bounds' nearest point and its biggest stone, so a shape spread over
+	// the whole cell drew every stone at the detail of the nearest one, a chip at the size of the biggest block. A
+	// big group splits by stone size (an octave each) and then by space (halved along its longer side at the median)
+	// until a cluster holds at most RF_CLUSTER stones, each cluster with its own bounds and LOD scale.
+	struct Part {
+		uint64_t shape;
+		LocalVector<uint32_t> members;
+	};
+	LocalVector<Part> parts;
+	for (KeyValue<uint64_t, LocalVector<uint32_t>> &g : by_shape) {
+		if (!lod_clusters || g.value.size() <= RF_CLUSTER) {
+			parts.push_back({ g.key, std::move(g.value) });
+			continue;
+		}
+		HashMap<int, LocalVector<uint32_t>> by_octave;
+		for (uint32_t i : g.value) {
+			by_octave[int(Math::floor(Math::log2(MAX(float(p_stones[i].scale), 1e-4f))))].push_back(i);
+		}
+		LocalVector<LocalVector<uint32_t>> todo;
+		for (KeyValue<int, LocalVector<uint32_t>> &o : by_octave) {
+			todo.push_back(std::move(o.value));
+		}
+		while (!todo.is_empty()) {
+			LocalVector<uint32_t> m = std::move(todo[todo.size() - 1]);
+			todo.resize(todo.size() - 1);
+			if (m.size() <= RF_CLUSTER) {
+				parts.push_back({ g.key, std::move(m) });
+				continue;
+			}
+			Vector2 lo(1e30f, 1e30f), hi(-1e30f, -1e30f);
+			for (uint32_t i : m) {
+				const Vector2 q(p_stones[i].position.x, p_stones[i].position.z);
+				lo = lo.min(q);
+				hi = hi.max(q);
+			}
+			const int axis = (hi.x - lo.x) >= (hi.y - lo.y) ? 0 : 2;
+			// (by position, then index: the same split wherever it runs)
+			LocalVector<RFClusterKey> ord;
+			ord.resize(m.size());
+			for (uint32_t k = 0; k < m.size(); k++) {
+				ord[k] = { float(p_stones[m[k]].position[axis]), m[k] };
+			}
+			ord.sort();
+			const uint32_t half = m.size() / 2;
+			LocalVector<uint32_t> a, b;
+			for (uint32_t k = 0; k < ord.size(); k++) {
+				(k < half ? a : b).push_back(ord[k].i);
+			}
+			todo.push_back(std::move(a));
+			todo.push_back(std::move(b));
+		}
+	}
+	for (const Part &g : parts) {
+		const uint32_t lk = uint32_t(g.shape >> 16);
+		const int v = int(g.shape & 0xFFFF);
 		const Library *lib = _ensure_library(lk);
 		if (!lib || v >= int(lib->meshes.size())) {
 			continue;
@@ -5674,7 +5771,7 @@ void RockField3D::_coarse_pack(const Vector3i &p_key, const LocalVector<Stone> &
 		CoarseGroup cg;
 		cg.library = lk;
 		cg.variant = v;
-		const uint32_t n = g.value.size();
+		const uint32_t n = g.members.size();
 		// In rank order (far_thinning): a far cell draws only its first records, so the order is the order stones
 		// leave as the camera goes away; a hash per stone, the big ones last to go.
 		{
@@ -5686,14 +5783,14 @@ void RockField3D::_coarse_pack(const Vector3i &p_key, const LocalVector<Stone> &
 			LocalVector<Ranked> rk;
 			rk.resize(n);
 			for (uint32_t k = 0; k < n; k++) {
-				const Stone &st = p_stones[g.value[k]];
+				const Stone &st = p_stones[g.members[k]];
 				const Vector3i q = Vector3i((st.position * 10.0f).floor());
 				const float u = float(rf_hash3(q.x, q.y, q.z, 0x7a11u) & 0xFFFFFFu) / 16777216.0f;
 				const float size = 2.0f * float(st.scale) * MAX(ax.x, MAX(ax.y, ax.z));
 				// (The far tier's stones lead: past the radius they are drawn from the far blocks, so a thinning
 				// cell keeps them to the end and the two meet without a gap.)
 				const bool big = far_big && size >= float(far_min_size);
-				rk[k] = { u / (1.0f + 0.6f * size) - (big ? 2.0f : 0.0f), g.value[k] };
+				rk[k] = { u / (1.0f + 0.6f * size) - (big ? 2.0f : 0.0f), g.members[k] };
 				cg.big += big ? 1 : 0;
 			}
 			rk.sort();
@@ -5710,7 +5807,10 @@ void RockField3D::_coarse_pack(const Vector3i &p_key, const LocalVector<Stone> &
 		for (uint32_t k = 0; k < n; k++) {
 			const Stone &st = p_stones[cg.members[k]];
 			const Transform3D xf(st.basis, st.position);
-			const Color cd = _stone_custom(gen, st, ax, rng);
+			// (its own randoms, from where it lies: the same whichever cluster it falls in)
+			const Vector3i q = Vector3i((st.position * 100.0f).floor());
+			RandomPCG srng(rf_hash3(q.x, q.y, q.z, 0x5c1du ^ uint32_t(p_key.x)));
+			const Color cd = _stone_custom(gen, st, ax, srng);
 			float *rec = w + k * 16;
 			for (int row = 0; row < 3; row++) {
 				rec[row * 4 + 0] = xf.basis.rows[row][0];
@@ -11225,6 +11325,16 @@ void RockField3D::set_ledge_slabs(bool p_enabled) {
 	}
 }
 
+void RockField3D::set_lod_clusters(bool p_enabled) {
+	if (lod_clusters == p_enabled) {
+		return;
+	}
+	lod_clusters = p_enabled;
+	if (is_inside_tree()) {
+		rebuild();
+	}
+}
+
 void RockField3D::set_rt_instanced_cells(bool p_enabled) {
 	if (rt_instanced_cells == p_enabled) {
 		return;
@@ -11601,6 +11711,8 @@ void RockField3D::_notification(int p_what) {
 void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_coarse_cover_at", "position"), &RockField3D::get_coarse_cover_at);
 	ClassDB::bind_method(D_METHOD("set_far_thinning", "enabled"), &RockField3D::set_far_thinning);
+	ClassDB::bind_method(D_METHOD("set_lod_clusters", "enabled"), &RockField3D::set_lod_clusters);
+	ClassDB::bind_method(D_METHOD("is_lod_clusters"), &RockField3D::is_lod_clusters);
 	ClassDB::bind_method(D_METHOD("set_ledge_slabs", "enabled"), &RockField3D::set_ledge_slabs);
 	ClassDB::bind_method(D_METHOD("is_ledge_slabs"), &RockField3D::is_ledge_slabs);
 	ClassDB::bind_method(D_METHOD("set_rt_instanced_cells", "enabled"), &RockField3D::set_rt_instanced_cells);
@@ -11843,6 +11955,7 @@ void RockField3D::_bind_methods() {
 	}
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_thinning"), "set_far_thinning", "is_far_thinning");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lod_clusters"), "set_lod_clusters", "is_lod_clusters");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_widen"), "set_far_widen", "is_far_widen");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rt_instanced_cells"), "set_rt_instanced_cells", "is_rt_instanced_cells");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ledge_slabs"), "set_ledge_slabs", "is_ledge_slabs");

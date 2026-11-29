@@ -1267,6 +1267,25 @@ func _edge_key(a: Vector3, b: Vector3) -> String:
 	return ka + ";" + kb if ka < kb else kb + ";" + ka
 
 
+# Edges not shared by exactly two triangles, but for the grid's outer border (shared by one).
+func _bad_edges(edges: Dictionary, lo: float, hi: float) -> int:
+	var bad := 0
+	for k in edges:
+		if edges[k] == 2:
+			continue
+		var pts: PackedStringArray = k.split(";")
+		var a := pts[0].split(",")
+		var b := pts[1].split(",")
+		var ax := float(a[0]) / 8.0
+		var az := float(a[1]) / 8.0
+		var bx := float(b[0]) / 8.0
+		var bz := float(b[1]) / 8.0
+		var outer := (ax == bx and (ax == lo or ax == hi)) or (az == bz and (az == lo or az == hi))
+		if not (outer and edges[k] == 1):
+			bad += 1
+	return bad
+
+
 func _landscape_checks() -> void:
 	# Landscape3D: chunk meshes with an LOD chain over the generated ground, coarse here so the checks stay fast.
 	var ls := Landscape3D.new()
@@ -1275,6 +1294,7 @@ func _landscape_checks() -> void:
 	ls.chunk_quads = int(args.get("quads", "16"))
 	ls.lod_levels = 4
 	ls.lod_error = float(args.get("lod-error", "8"))
+	ls.lod_tree = false # the chunk checks first; the quadtree's own below
 	add_child(ls)
 	ls.source = ls.get_path_to(gen)
 	check(ls.rebuild(), "Landscape3D builds from the generator")
@@ -1296,6 +1316,7 @@ func _landscape_checks() -> void:
 	fullls.lod_levels = ls.lod_levels
 	fullls.lod_error = ls.lod_error
 	fullls.stream_heights = false
+	fullls.lod_tree = false
 	add_child(fullls)
 	fullls.source = fullls.get_path_to(gen)
 	fullls.rebuild()
@@ -1363,22 +1384,9 @@ func _landscape_checks() -> void:
 				for e in 3:
 					var k := _edge_key(t[i + e], t[i + (e + 1) % 3])
 					edges[k] = edges.get(k, 0) + 1
-	var bad := 0
 	var lo := -2048.0
 	var hi := -2048.0 + grid.x * ls.chunk_quads * ls.spacing
-	for k in edges:
-		if edges[k] == 2:
-			continue
-		var pts: PackedStringArray = k.split(";")
-		var a := pts[0].split(",")
-		var b := pts[1].split(",")
-		var ax := float(a[0]) / 8.0
-		var az := float(a[1]) / 8.0
-		var bx := float(b[0]) / 8.0
-		var bz := float(b[1]) / 8.0
-		var outer := (ax == bx and (ax == lo or ax == hi)) or (az == bz and (az == lo or az == hi))
-		if not (outer and edges[k] == 1):
-			bad += 1
+	var bad := _bad_edges(edges, lo, hi)
 	check(bad == 0, "no cracks: every inner edge is shared by two triangles (%d triangles, %d bad edges)" % [tris, bad])
 	st = ls.get_stats()
 	var full: int = grid.x * grid.y * ls.chunk_quads * ls.chunk_quads * 2
@@ -1404,6 +1412,25 @@ func _landscape_checks() -> void:
 	for i in 6:
 		ls.update_lods(Transform3D(eye.basis, eye.origin + Vector3(0, 0, 1.0 if i % 2 == 0 else 0.0)), proj, 540.0)
 	check(int(ls.get_stats()["lod_switches"]) - sw0 <= 2, "a 1 m jiggle does not flip levels (%d switches)" % (int(ls.get_stats()["lod_switches"]) - sw0))
+	# The quadtree over the coarsest chunks: from high up the far ground is a few tiles, fewer instances, still
+	# watertight; low down near ground stays chunks.
+	var high := Transform3D(eye.basis, eye.origin + Vector3(0, 6000, 0))
+	ls.update_lods(high, proj, 540.0)
+	var flat_inst: int = ls.get_stats()["instances"]
+	ls.lod_tree = true
+	ls.update_lods(high, proj, 540.0)
+	var tst: Dictionary = ls.get_stats()
+	check(int(tst["tiles"]) > 0 and int(tst["instances"]) < flat_inst, "the quadtree draws far ground as tiles (%d instances, %d tiles, against %d chunks)" % [tst["instances"], tst["tiles"], flat_inst])
+	for cam in [high, eye]:
+		ls.update_lods(cam, proj, 540.0)
+		var tedges := {}
+		var tt := ls.get_drawn_triangles()
+		for i in range(0, tt.size(), 3):
+			for e in 3:
+				var k := _edge_key(tt[i + e], tt[i + (e + 1) % 3])
+				tedges[k] = tedges.get(k, 0) + 1
+		var tbad := _bad_edges(tedges, lo, hi)
+		check(tbad == 0, "quadtree from %s: no cracks (%d triangles, %d tiles, %d bad edges)" % ["high up" if cam == high else "low down", tt.size() / 3, ls.get_drawn_tile_count(), tbad])
 	# Full detail at 1 m over a 1 km square: build time and update cost.
 	var big := Landscape3D.new()
 	big.cliff_relief = 0.0 # on by default; this bench measures without it

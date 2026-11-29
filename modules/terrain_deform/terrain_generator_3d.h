@@ -32,6 +32,7 @@
 #pragma once
 
 #include "terrain_dmath.h"
+#include "core/os/mutex.h"
 
 #include "core/templates/hash_set.h"
 #include "climate_recipe.h"
@@ -43,6 +44,8 @@
 #include "scene/resources/mesh.h"
 
 #include "modules/noise/noise.h"
+
+struct WorldResurgence;
 
 // Generates mountain ranges for a whole world: uplift (where the rock rises: a painted map, Path3D ranges, noise)
 // against fluvial erosion by the stream power law, run to equilibrium on a coarse grid (Cordonnier et al. 2016,
@@ -237,6 +240,7 @@ private:
 	LocalVector<float> beach; // 1 on the beach face, fading over the backshore; 0 inland and where no beach
 	LocalVector<float> coast_exposure; // 0 sheltered to 1 open to the sea's waves, within coast_exposure_reach of the sea
 	LocalVector<float> hardness; // 0 soft .. 1 hard rock at the surface (strata)
+	LocalVector<float> strata_shift; // per cell: the band coordinate minus the height (a band's base is at L * spacing - shift)
 	LocalVector<int32_t> receivers;
 	LocalVector<float> channel_area; // D8 drainage area along the receivers, for the rivers
 	// Water: per cell 0 dry, 1 sea, 2 + k lake k; the depth of water over the ground; the rivers' routing (lakes and
@@ -284,6 +288,27 @@ private:
 	LocalVector<Gorge> gorges;
 	bool fall_lips = true;
 	bool plunge_pools = true;
+	// Spring lines (docs/ideas/steep-ranges.md, "Falls that start on the face"): groundwater perched on the soft rock
+	// under each hard band runs down the band's base and leaves where the base crops out on a slope.
+	bool spring_lines = true;
+	real_t spring_infiltration = 0.35; // share of the water yield that soaks into a hard band where it crops out
+	real_t spring_recession = 60.0; // days, the aquifer's recession constant (Q = S / k)
+	real_t spring_min_discharge = 0.0005; // m3/s, mean (0.5 l/s): less is a seep that only darkens the rock
+	struct ContactSpring {
+		Vector3 position; // on the ground where the band's base crops out
+		Vector2 direction; // horizontal, the way the water leaves (down the ground)
+		int band = 0;
+		float months[12] = {};
+		float mean = 0.0f;
+		float recharge_area = 0.0f; // m2
+		int cell = -1;
+	};
+	mutable LocalVector<ContactSpring> spring_cache;
+	mutable bool spring_cache_valid = false;
+	mutable Mutex spring_mutex;
+	void _build_springs() const;
+	void _spring_falls(Array &r_out, real_t p_min_height) const;
+	void _spring_record(Dictionary &r_river, const double *p_delivered, const WorldResurgence &p_spring) const;
 	bool fan_backfill = true;
 	int last_slots_filled = 0;
 	LocalVector<FallLip> lips;
@@ -1063,6 +1088,17 @@ public:
 	real_t get_rock_hardness(const Vector3 &p_global_position) const;
 	Array get_river_sites(real_t p_min_area = 1.0e5, real_t p_min_discharge = 0.0, real_t p_run = 200.0) const;
 	Array get_waterfalls(real_t p_min_area = 1.0e5, real_t p_min_height = 5.0) const;
+	// Contact springs where each hard band's base crops out (spring_lines): position, direction, band, discharge (in
+	// river_month), discharge_months, mean (m3/s), recharge_area (m2). Mean flow of at least p_min_discharge.
+	Array get_contact_springs(real_t p_min_discharge = 0.0) const;
+	void set_spring_lines(bool p_enable);
+	bool get_spring_lines() const { return spring_lines; }
+	void set_spring_infiltration(real_t p_value);
+	real_t get_spring_infiltration() const { return spring_infiltration; }
+	void set_spring_recession(real_t p_days);
+	real_t get_spring_recession() const { return spring_recession; }
+	void set_spring_min_discharge(real_t p_value);
+	real_t get_spring_min_discharge() const { return spring_min_discharge; }
 	PackedVector4Array get_boulders(const Rect2 &p_rect, real_t p_density = 1.0) const;
 	void set_spray_cell(real_t p_cell) { spray_cell = MAX(p_cell, real_t(0.0)); }
 	real_t get_spray_cell() const { return spray_cell; }
