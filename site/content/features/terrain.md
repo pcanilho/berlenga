@@ -159,6 +159,7 @@ summary: "Mountain ranges raised and eroded per seed, with geology, river networ
 
 - **Rock detail** (`rock_detail_enabled`): steep rock shows bedding planes and breaks into irregular jointed blocks, and scree and till show loose stones that stand out of the gravel in parallax with their own shadows, also path traced; no textures and no stretching on any face.
 
+- **Solifluction lobes** (`TerrainGenerator3D.solifluction_lobes`): on cold, wet slopes creeping soil forms tongues in trains, each ending in a steep, stone-banked front.
 - **Terracettes** (`Landscape3D.terracette_relief`): grazed slopes step into terracettes, with level treads and short risers.
 - **Cliff relief** (Landscape3D `cliff_relief`, metres, 0.6 m by default): steep faces near the camera are refined without cracks and displaced into real bed ledges and joint blocks, path traced too. In raster, ledges shadow each other per pixel where the shadow map is too coarse (TerrainMaterial3D `cliff_self_shadow`).
 

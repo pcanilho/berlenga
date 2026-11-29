@@ -1350,6 +1350,17 @@
    "topic": "Ground"
   },
   {
+   "name": "Solifluction lobes",
+   "settings": [
+    "TerrainGenerator3D.solifluction_lobes"
+   ],
+   "note": "",
+   "what": "on cold, wet slopes creeping soil forms tongues in trains, each ending in a steep, stone-banked front.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Terracettes",
    "settings": [
     "Landscape3D.terracette_relief"
