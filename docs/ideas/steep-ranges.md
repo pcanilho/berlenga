@@ -161,6 +161,21 @@ What does not scale, and the established fix for each:
    Surface textures themselves come from the CC0 textures audit and the shared cliff varnish rule
    (WorldContracts::cliff_varnish_shader_code); this item is the streaming and far tier around them.
 
+### Large-world fix 3: generator passes that grow with area (29 Nov, measuring first)
+
+Timed on the ring (`--cell=128 --glacial=0`, droplet tiles off), with the stage times now in the verbose log:
+the core run (uplift, erosion, rivers) is 20 s, sky occlusion 144 s and 4.6 GB, and 100 of the remaining 101 s
+were the falls' spray map (4 m over the whole world, 14,000^2 cells), of which the falls list itself
+(`get_waterfalls` at 1 ha: 41,000 falls, each reading the ground along its face at 1 m) was most.
+
+Built first, with the same output (the spray map's hash and the falls are unchanged): the spray map reads the ground
+only inside each fall's reach and runs in bands of rows in parallel; `get_waterfalls` finds a fall's worn lip
+through a cell index, not a scan of every lip, and works the rivers in parallel, joined in river order. Generation
+121 s to 34 s.
+
+Next: sky occlusion per tile near the camera, a coarse whole-world grid for the far field, tiles in the world
+cache; the spray map the same way (it is still a whole-world 4 m texture).
+
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
 Where water leaves a wall with no stream above it, it is groundwater: a permeable bed (jointed sandstone,

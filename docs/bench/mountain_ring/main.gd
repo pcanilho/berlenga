@@ -181,6 +181,7 @@ func _generate() -> void:
 		gen.glacial_ela = float(args.get("ela", str(peak * 0.65)))
 	gen.generate()
 	_log("generate %d ms, grid %s, cell %.0f m, %s" % [Time.get_ticks_msec() - t, gen.get_grid_size(), gen.cell_size, _mem()])
+	_log("  stages (ms): glacial %.0f, runoff %.0f, water %.0f, droplet tiles %.0f, sky %.0f, sky light %.0f, sun horizon %.0f, write %.0f" % [gen.get_last_glacial_msec(), gen.get_last_runoff_msec(), gen.get_last_water_msec(), gen.get_last_tile_erosion_msec(), gen.get_last_sky_msec(), gen.get_last_sky_light_msec(), gen.get_last_sun_horizon_msec(), gen.get_last_write_msec()])
 	floor_h = gen.get_height(Vector3.ZERO)
 
 
@@ -262,7 +263,12 @@ func _report() -> void:
 	var t := Time.get_ticks_msec()
 	var springs: Array = gen.get_contact_springs()
 	var ts := Time.get_ticks_msec() - t
+	var tw := Time.get_ticks_usec()
 	var falls: Array = gen.get_waterfalls(float(args.get("min-area", "100000")), 5.0)
+	_log("  get_waterfalls %.0f ms" % ((Time.get_ticks_usec() - tw) / 1000.0))
+	var spray_img: Image = gen.get_spray_image()
+	if spray_img:
+		_log("  spray map %dx%d, hash %s" % [spray_img.get_width(), spray_img.get_height(), spray_img.get_data().hex_encode().md5_text() if spray_img.get_data().size() < 1 else _hash_bytes(spray_img.get_data())])
 	var tall := 0.0
 	var from_springs: Array = []
 	for f in falls:
@@ -454,3 +460,10 @@ func _view() -> void:
 	var out: String = args.get("out", "ring.png")
 	get_viewport().get_texture().get_image().save_png(out)
 	_log("saved %s" % out)
+
+
+func _hash_bytes(b: PackedByteArray) -> String:
+	var ctx := HashingContext.new()
+	ctx.start(HashingContext.HASH_MD5)
+	ctx.update(b)
+	return ctx.finish().hex_encode()

@@ -2611,18 +2611,37 @@ bool TerrainGenerator3D::generate() {
 	_bake_lips();
 	water_usec += OS::get_singleton()->get_ticks_usec() - tr;
 	last_water_msec = double(water_usec) / 1000.0;
+	// The late stages' times in the verbose log (which pass grows with the world's area).
+	uint64_t stage_t = OS::get_singleton()->get_ticks_usec();
+	auto stage_done = [&](const char *p_name) {
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		print_verbose(vformat("TerrainGenerator3D: %s %.0f ms (%.0f ms since the start).", p_name, double(now - stage_t) / 1000.0, double(now - t0) / 1000.0));
+		stage_t = now;
+	};
+	stage_done("rivers");
 	_bake_detail_keep();
+	stage_done("detail keep");
 	_bake_spray();
+	stage_done("spray");
 	_publish_globals();
+	stage_done("globals");
 	_erode_tiles();
+	stage_done("droplet tiles");
 	_bake_tile_flow_texture();
+	stage_done("tile flow texture");
 	_build_dunes();
+	stage_done("dunes");
 	_build_sand_sea();
+	stage_done("sand sea");
 	_place_springs();
+	stage_done("springs");
 	_carve_oases();
+	stage_done("oases");
 	// After the tiles: the sky is read from the final ground.
 	_bake_sky();
+	stage_done("sky");
 	_publish_globals();
+	stage_done("globals");
 	// The touch-ups start from this ground and water.
 	heights_generated = heights;
 	receivers_generated = receivers;
@@ -5244,7 +5263,40 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 		return out;
 	}
 	const Array rivers = _rivers(p_min_area, true);
-	for (int r = 0; r < rivers.size(); r++) {
+	// The lips by the result cell their origin is in: a fall matches a lip within half a cell, so only the 3 x 3
+	// cells round it are looked at, not every lip (tens of thousands on a large world).
+	HashMap<Vector2i, LocalVector<int>> lip_cells;
+	auto lip_cell = [&](const Vector2 &p_at) {
+		return Vector2i(int(Math::floor((p_at.x - result_rect.position.x) / result_cell)), int(Math::floor((p_at.y - result_rect.position.y) / result_cell)));
+	};
+	for (uint32_t i = 0; i < lips.size(); i++) {
+		lip_cells[lip_cell(lips[i].origin)].push_back(int(i));
+	}
+	// The first lip (in lip order) within half a cell of p_at that p_ok accepts, or -1.
+	auto lip_near = [&](const Vector2 &p_at, auto &&p_ok) {
+		const Vector2i c = lip_cell(p_at);
+		int best = -1;
+		for (int dz = -1; dz <= 1; dz++) {
+			for (int dx = -1; dx <= 1; dx++) {
+				const LocalVector<int> *list = lip_cells.getptr(c + Vector2i(dx, dz));
+				if (!list) {
+					continue;
+				}
+				for (int i : *list) {
+					if ((best < 0 || i < best) && lips[i].origin.distance_to(p_at) < 0.5f * result_cell && p_ok(lips[i])) {
+						best = i;
+					}
+				}
+			}
+		}
+		return best;
+	};
+	// The rivers in parallel (each fall reads the ground along its face, thousands of samples on a long one), each
+	// river's falls in its own list, joined in river order.
+	LocalVector<Array> per_river;
+	per_river.resize(rivers.size());
+	TerrainClimate::parallel_for(rivers.size(), [&](int r) {
+		Array &ro = per_river[r];
 		const Dictionary d = rivers[r];
 		const PackedInt32Array cells = d["cells"];
 		const PackedVector3Array pts = d["points"];
@@ -5268,14 +5320,13 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 			Vector3 top = Vector3(_cell_position(cells[k]).x, _ground(_cell_position(cells[k]).x, _cell_position(cells[k]).z), _cell_position(cells[k]).z);
 			Vector3 bottom = Vector3(_cell_position(cells[e]).x, _ground(_cell_position(cells[e]).x, _cell_position(cells[e]).z), _cell_position(cells[e]).z);
 			// A lip worn back up a gorge: the fall is at the gorge's head, from its brink to the slot floor below.
-			for (const FallLip &l : lips) {
-				if (l.origin.distance_to(Vector2(top.x, top.z)) < 0.5f * result_cell && l.top.distance_to(l.origin) > 0.5f) {
-					const Vector2 brink = l.top + l.dir * (0.5f * l.run - 0.5f * LIP_FACE - 0.5f);
-					const Vector2 foot = l.top + l.dir * (0.5f * l.run + 0.5f * LIP_FACE + 1.0f);
-					top = Vector3(brink.x, _ground(brink.x, brink.y), brink.y);
-					bottom = Vector3(foot.x, _ground(foot.x, foot.y), foot.y);
-					break;
-				}
+			const int worn = lip_near(Vector2(top.x, top.z), [](const FallLip &p_l) { return p_l.top.distance_to(p_l.origin) > 0.5f; });
+			if (worn >= 0) {
+				const FallLip &l = lips[worn];
+				const Vector2 brink = l.top + l.dir * (0.5f * l.run - 0.5f * LIP_FACE - 0.5f);
+				const Vector2 foot = l.top + l.dir * (0.5f * l.run + 0.5f * LIP_FACE + 1.0f);
+				top = Vector3(brink.x, _ground(brink.x, brink.y), brink.y);
+				bottom = Vector3(foot.x, _ground(foot.x, foot.y), foot.y);
 			}
 			const real_t drop = heights[cells[k]] - heights[cells[e]];
 			if (drop >= p_min_height) {
@@ -5294,11 +5345,8 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 				const real_t v = TerrainDMath::pow(9.81f * MAX(q, real_t(0.0)), real_t(1.0 / 3.0));
 				const real_t hgt = MAX(top.y - bottom.y, real_t(0.0));
 				const real_t throw_m = v * Math::sqrt(2.0f * hgt / 9.81f);
-				bool lipped = false;
 				const Vector3 cell_top = _cell_position(cells[k]);
-				for (const FallLip &l : lips) {
-					lipped = lipped || (l.origin.distance_to(Vector2(cell_top.x, cell_top.z)) < 0.5f * result_cell);
-				}
+				const bool lipped = lip_near(Vector2(cell_top.x, cell_top.z), [](const FallLip &) { return true; }) >= 0;
 				const real_t face = lipped ? LIP_FACE : Vector2(top.x - bottom.x, top.z - bottom.z).length();
 				w["face_run"] = face;
 				w["jet_throw"] = throw_m;
@@ -5309,11 +5357,14 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 				const real_t wl = get_water_level(brink);
 				// Also no fall once the brink sits in the channel: a cell on a slot's edge measured the wall, not the bed.
 				if ((Math::is_nan(wl) || wl <= brink.y + 0.5f) && real_t(w["height"]) >= p_min_height) {
-					out.push_back(w);
+					ro.push_back(w);
 				}
 			}
 			k = e;
 		}
+	});
+	for (const Array &ro : per_river) {
+		out.append_array(ro);
 	}
 	if (spring_lines) {
 		_spring_falls(out, p_min_height);
@@ -6565,52 +6616,79 @@ void TerrainGenerator3D::_bake_spray() {
 	for (float &v : spray) {
 		v = 0.0f;
 	}
+	const uint64_t ts0 = OS::get_singleton()->get_ticks_usec();
 	const Array falls = get_waterfalls(1.0e4, 4.0);
+	const uint64_t ts1 = OS::get_singleton()->get_ticks_usec();
+	struct SprayFall {
+		Vector3 top, impact;
+		real_t h, reach, peak, ext;
+		int x0, x1, z0, z1;
+	};
+	LocalVector<SprayFall> fs;
+	uint64_t box_cells = 0;
 	for (int f = 0; f < falls.size(); f++) {
 		const Dictionary w = falls[f];
-		const Vector3 top = w["top"];
-		const Vector3 impact = w.has("pool_center") ? Vector3(w["pool_center"]) : Vector3(w["bottom"]);
+		SprayFall sf;
+		sf.top = w["top"];
+		sf.impact = w.has("pool_center") ? Vector3(w["pool_center"]) : Vector3(w["bottom"]);
 		const real_t q = MAX(real_t(w["discharge"]), real_t(0.0));
-		const real_t h = MAX(real_t(w["height"]), real_t(0.0));
+		sf.h = MAX(real_t(w["height"]), real_t(0.0));
 		// Reach: 3 (Q H)^0.4 m, at least 4 m (a 20 m fall of 30 l/s wets a few metres; 3.6 m3/s over 330 m about
 		// 50 m; the Victoria Falls' 1000 m3/s over 108 m some 300 m, the rainforest's width).
-		const real_t reach = MAX(real_t(3.0) * TerrainDMath::pow(q * h, real_t(0.4)), real_t(4.0));
-		const real_t peak = CLAMP(real_t(0.25) + real_t(0.25) * TerrainDMath::log(1.0 + q * h) / TerrainDMath::log(real_t(10.0)), real_t(0.25), real_t(1.0));
-		const real_t ext = reach * 1.5f;
-		const int x0 = CLAMP(int(Math::floor((MIN(top.x, impact.x) - ext - result_rect.position.x) / spray_cell)), 0, spray_nx - 1);
-		const int x1 = CLAMP(int(Math::ceil((MAX(top.x, impact.x) + ext - result_rect.position.x) / spray_cell)), 0, spray_nx - 1);
-		const int z0 = CLAMP(int(Math::floor((MIN(top.z, impact.z) - ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
-		const int z1 = CLAMP(int(Math::ceil((MAX(top.z, impact.z) + ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
-		const Vector3 seg = impact - top;
-		for (int z = z0; z <= z1; z++) {
-			for (int x = x0; x <= x1; x++) {
-				const real_t px = result_rect.position.x + x * spray_cell;
-				const real_t pz = result_rect.position.y + z * spray_cell;
-				const Vector3 p(px, _ground(px, pz), pz);
-				// Horizontal distance to the water's path in plan (lip to impact); the curtain wets everything below the
-				// lip beside it, more the further down (the sheet breaks into spray as it falls), most at the impact.
-				const Vector2 s2(seg.x, seg.z);
-				const real_t t = CLAMP(Vector2(p.x - top.x, p.z - top.z).dot(s2) / MAX(s2.length_squared(), real_t(1e-6)), real_t(0.0), real_t(1.0));
-				const Vector2 c(top.x + s2.x * t, top.z + s2.y * t);
-				const real_t d = Vector2(p.x - c.x, p.z - c.y).length();
-				if (d > ext) {
-					continue;
+		sf.reach = MAX(real_t(3.0) * TerrainDMath::pow(q * sf.h, real_t(0.4)), real_t(4.0));
+		sf.peak = CLAMP(real_t(0.25) + real_t(0.25) * TerrainDMath::log(1.0 + q * sf.h) / TerrainDMath::log(real_t(10.0)), real_t(0.25), real_t(1.0));
+		sf.ext = sf.reach * 1.5f;
+		sf.x0 = CLAMP(int(Math::floor((MIN(sf.top.x, sf.impact.x) - sf.ext - result_rect.position.x) / spray_cell)), 0, spray_nx - 1);
+		sf.x1 = CLAMP(int(Math::ceil((MAX(sf.top.x, sf.impact.x) + sf.ext - result_rect.position.x) / spray_cell)), 0, spray_nx - 1);
+		sf.z0 = CLAMP(int(Math::floor((MIN(sf.top.z, sf.impact.z) - sf.ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
+		sf.z1 = CLAMP(int(Math::ceil((MAX(sf.top.z, sf.impact.z) + sf.ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
+		box_cells += uint64_t(sf.x1 - sf.x0 + 1) * (sf.z1 - sf.z0 + 1);
+		fs.push_back(sf);
+	}
+	// Bands of rows in parallel; within a band the falls go in order, so a cell's falls combine as they did serially.
+	const int BAND = 32;
+	TerrainClimate::parallel_for((spray_ny + BAND - 1) / BAND, [&](int p_band) {
+		const int bz0 = p_band * BAND, bz1 = MIN(bz0 + BAND, spray_ny) - 1;
+		for (const SprayFall &sf : fs) {
+			if (sf.z1 < bz0 || sf.z0 > bz1) {
+				continue;
+			}
+			const Vector3 &top = sf.top;
+			const Vector3 seg = sf.impact - top;
+			for (int z = MAX(sf.z0, bz0); z <= MIN(sf.z1, bz1); z++) {
+				for (int x = sf.x0; x <= sf.x1; x++) {
+					const real_t px = result_rect.position.x + x * spray_cell;
+					const real_t pz = result_rect.position.y + z * spray_cell;
+					// Horizontal distance to the water's path in plan (lip to impact); the curtain wets everything
+					// below the lip beside it, more the further down (the sheet breaks into spray as it falls), most
+					// at the impact.
+					const Vector2 s2(seg.x, seg.z);
+					const real_t t = CLAMP(Vector2(px - top.x, pz - top.z).dot(s2) / MAX(s2.length_squared(), real_t(1e-6)), real_t(0.0), real_t(1.0));
+					const Vector2 c(top.x + s2.x * t, top.z + s2.y * t);
+					const real_t d = Vector2(px - c.x, pz - c.y).length();
+					if (d > sf.ext) {
+						continue; // before the ground is read: most of a long fall's box is outside its reach
+					}
+					const Vector3 p(px, _ground(px, pz), pz);
+					const real_t above = MAX(p.y - MAX(top.y, sf.impact.y), real_t(0.0));
+					const real_t down = CLAMP((top.y - p.y) / MAX(sf.h, real_t(1.0)), real_t(0.0), real_t(1.0));
+					const real_t source = 0.35f + 0.65f * down * down;
+					const real_t v = sf.peak * source * TerrainDMath::exp(-2.0f * d / sf.reach) * TerrainDMath::exp(-above / (0.25f * sf.reach + 2.0f));
+					float &o = spray[z * spray_nx + x];
+					o = 1.0f - (1.0f - o) * (1.0f - float(MIN(v, real_t(1.0)))); // several falls add like probabilities
 				}
-				const real_t above = MAX(p.y - MAX(top.y, impact.y), real_t(0.0));
-				const real_t down = CLAMP((top.y - p.y) / MAX(h, real_t(1.0)), real_t(0.0), real_t(1.0));
-				const real_t source = 0.35f + 0.65f * down * down;
-				const real_t v = peak * source * TerrainDMath::exp(-2.0f * d / reach) * TerrainDMath::exp(-above / (0.25f * reach + 2.0f));
-				float &o = spray[z * spray_nx + x];
-				o = 1.0f - (1.0f - o) * (1.0f - float(MIN(v, real_t(1.0)))); // several falls add like probabilities
 			}
 		}
-	}
+	});
+	const uint64_t ts2 = OS::get_singleton()->get_ticks_usec();
 	const Ref<Image> img = get_spray_image();
+	const uint64_t ts3 = OS::get_singleton()->get_ticks_usec();
 	if (spray_texture.is_valid() && spray_texture->get_width() == spray_nx && spray_texture->get_height() == spray_ny) {
 		spray_texture->update(img);
 	} else {
 		spray_texture = ImageTexture::create_from_image(img);
 	}
+	print_verbose(vformat("TerrainGenerator3D: spray from %d falls over %d cells of %d: falls %.0f ms, map %.0f ms, image %.0f ms, texture %.0f ms.", falls.size(), int64_t(box_cells), int64_t(spray.size()), (ts1 - ts0) / 1000.0, (ts2 - ts1) / 1000.0, (ts3 - ts2) / 1000.0, (OS::get_singleton()->get_ticks_usec() - ts3) / 1000.0));
 }
 
 /* Sky occlusion (docs/ideas/terrain-material.md, "Sky occlusion") */
@@ -9768,15 +9846,15 @@ Array TerrainGenerator3D::_karst_rivers(const Array &p_raw) const {
 	// Each river's own discharge: at its mouth, less the rivers joining it.
 	LocalVector<double> own;
 	own.resize(out.size());
-	for (uint32_t i = 0; i < out.size(); i++) {
+	for (int i = 0; i < out.size(); i++) {
 		own[i] = mouth_q[i];
 	}
-	for (uint32_t i = 0; i < out.size(); i++) {
+	for (int i = 0; i < out.size(); i++) {
 		if (joins_of[i] >= 0) {
 			own[joins_of[i]] -= mouth_q[i];
 		}
 	}
-	for (uint32_t i = 0; i < out.size(); i++) {
+	for (int i = 0; i < out.size(); i++) {
 		Dictionary o = out[i];
 		o["own_discharge"] = MAX(own[i], 0.0);
 	}
