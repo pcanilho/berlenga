@@ -2611,18 +2611,39 @@ bool TerrainGenerator3D::generate() {
 	_bake_lips();
 	water_usec += OS::get_singleton()->get_ticks_usec() - tr;
 	last_water_msec = double(water_usec) / 1000.0;
+	// The late stages' times in the verbose log (which pass grows with the world's area).
+	uint64_t stage_t = OS::get_singleton()->get_ticks_usec();
+	auto stage_done = [&](const char *p_name) {
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		print_verbose(vformat("TerrainGenerator3D: %s %.0f ms (%.0f ms since the start).", p_name, double(now - stage_t) / 1000.0, double(now - t0) / 1000.0));
+		stage_t = now;
+	};
+	stage_done("rivers");
 	_bake_detail_keep();
+	stage_done("detail keep");
 	_bake_spray();
+	stage_done("spray");
 	_publish_globals();
+	stage_done("globals");
 	_erode_tiles();
+	stage_done("droplet tiles");
 	_bake_tile_flow_texture();
+	stage_done("tile flow texture");
 	_build_dunes();
+	stage_done("dunes");
 	_build_sand_sea();
+	stage_done("sand sea");
 	_place_springs();
+	stage_done("springs");
 	_carve_oases();
+	stage_done("oases");
+	_build_lobes();
+	stage_done("lobes");
 	// After the tiles: the sky is read from the final ground.
 	_bake_sky();
+	stage_done("sky");
 	_publish_globals();
+	stage_done("globals");
 	// The touch-ups start from this ground and water.
 	heights_generated = heights;
 	receivers_generated = receivers;
@@ -3268,6 +3289,9 @@ float TerrainGenerator3D::_ground(real_t p_x, real_t p_z) const {
 		if (!oases.is_empty()) {
 			g = _oasis_height(p_x, p_z, g);
 		}
+	}
+	if (!lobe_buckets.is_empty()) {
+		g += _lobe_sample(p_x, p_z).x;
 	}
 	return g;
 }
@@ -4490,6 +4514,171 @@ float TerrainGenerator3D::_nebkha_sample(real_t p_x, real_t p_z) const {
 	return best;
 }
 
+/* Solifluction lobes (docs/ideas/ground-detail.md, "Stony cold slopes and solifluction lobes") */
+
+namespace {
+const real_t LOBE_SPACING = 14.0; // m between candidate sites
+const real_t LOBE_BUCKET = 32.0;
+} // namespace
+
+// Solifluction lobes: on cold, wet soil slopes the thawing active layer creeps downslope (frost creep and gelifluction)
+// and piles into tongues, each a tread that thickens downslope to a steep front (Matsuoka 2001, Earth-Science Reviews
+// 55: slopes of about 5 to 20 degrees, risers 0.2 to 1.5 m, lobes some metres to tens of metres across; Benedict 1970
+// for the Front Range). The climate is the generator's climate_recipe (mean annual air under about +2 C after the lapse,
+// 300 mm a year and up: as RockField3D's frost gates read the weather's); open soil only (no rock, talus, sand or
+// water). Sites on a jittered 14 m lattice kept with a chance of 0.9 x suitability x solifluction_lobes, clustered in
+// patches of about 90 m, so the lobes run in trains and overlap (merged by the highest). Each lobe: a front riser of
+// 0.25 to 1.2 m (most low), its plan a tongue whose middle runs ahead of its sides, 6 to 17 m wide, the tread behind it
+// 0.8 to 2 widths long; the riser stands at about 38 degrees from the level (steeper on the steeper slopes' risers
+// would overhang the next tread). Stone-banked fronts are RockField3D's (frost_rubble reads get_solifluction_at).
+void TerrainGenerator3D::_build_lobes() {
+	lobes.clear();
+	lobe_buckets.clear();
+	lobe_bx = lobe_bz = 0;
+	if (solifluction_lobes <= 0.0 || climate_recipe.is_null() || heights.size() != uint32_t(nx * ny)) {
+		return;
+	}
+	const float maat0 = 0.5f * (climate_recipe->get_temperature_january() + climate_recipe->get_temperature_july());
+	const float lapse = 0.5f * (climate_recipe->get_lapse_rate_january() + climate_recipe->get_lapse_rate_july());
+	const float reference = climate_recipe->get_reference_height();
+	const float wet = Math::smoothstep(250.0f, 500.0f, climate_recipe->get_precipitation());
+	if (wet <= 0.0f) {
+		return;
+	}
+	float top = -1.0e9f;
+	for (uint32_t i = 0; i < heights.size(); i++) {
+		top = MAX(top, float(heights[i]));
+	}
+	if (maat0 - lapse * (top - reference) / 1000.0f >= 2.0f) {
+		return; // nowhere cold enough
+	}
+	const Rect2 r = result_rect.grow(-8.0);
+	if (r.size.x <= 0.0 || r.size.y <= 0.0) {
+		return;
+	}
+	const int cx = int(r.size.x / LOBE_SPACING), cz = int(r.size.y / LOBE_SPACING);
+	const bool has_water = water_body.size() == uint32_t(nx * ny);
+	const uint32_t k = uint32_t(seed) ^ 0x501Fu;
+	for (int z = 0; z < cz; z++) {
+		for (int x = 0; x < cx; x++) {
+			const uint32_t id = uint32_t(z) * 65521u + uint32_t(x);
+			const real_t keep = neb_unit(neb_hash(k, id, 0u));
+			if (keep > real_t(0.9) * solifluction_lobes) {
+				continue;
+			}
+			const Vector2 p(r.position.x + (x + 0.15 + 0.7 * neb_unit(neb_hash(k, id, 1u))) * LOBE_SPACING, r.position.y + (z + 0.15 + 0.7 * neb_unit(neb_hash(k, id, 2u))) * LOBE_SPACING);
+			const float maat = maat0 - lapse * (_sample(heights, p.x, p.y) - reference) / 1000.0f;
+			const float cold = 1.0f - Math::smoothstep(-1.0f, 2.0f, maat);
+			if (cold <= 0.0f) {
+				continue;
+			}
+			if (has_water) {
+				const int gi = CLAMP(int(Math::round((p.y - result_rect.position.y) / cell_size)), 0, ny - 1) * nx + CLAMP(int(Math::round((p.x - result_rect.position.x) / cell_size)), 0, nx - 1);
+				if (water_body[gi] != 0) {
+					continue;
+				}
+			}
+			const Vector3 at(p.x, 0.0, p.y);
+			const real_t h = get_height(at);
+			if (has_sea && h < sea_level + 2.5) {
+				continue;
+			}
+			// The hillside over 4 m: about 5 to 20 degrees (full from 7 to 18).
+			const real_t e = 4.0;
+			const real_t gx = (get_height(Vector3(p.x + e, 0.0, p.y)) - get_height(Vector3(p.x - e, 0.0, p.y))) / (2.0 * e);
+			const real_t gz = (get_height(Vector3(p.x, 0.0, p.y + e)) - get_height(Vector3(p.x, 0.0, p.y - e))) / (2.0 * e);
+			const real_t steep = Math::sqrt(gx * gx + gz * gz);
+			real_t suit = cold * wet * Math::smoothstep(real_t(0.08), real_t(0.12), steep) * (1.0 - Math::smoothstep(real_t(0.33), real_t(0.38), steep));
+			if (suit <= 0.0) {
+				continue;
+			}
+			const Vector3 at_h(p.x, h, p.y);
+			suit *= 1.0 - Math::smoothstep(real_t(0.4), real_t(0.7), get_rock_exposure(at_h));
+			suit *= 1.0 - Math::smoothstep(real_t(0.1), real_t(0.3), get_talus(at_h));
+			if (suit <= 0.0 || get_sand_depth_at(at_h) > 0.05 || get_water_depth(at_h) > 0.03) {
+				continue;
+			}
+			suit *= Math::smoothstep(real_t(0.3), real_t(0.6), neb_patch(k, p.x / 90.0, p.y / 90.0));
+			if (keep > real_t(0.9) * solifluction_lobes * suit) {
+				continue;
+			}
+			Lobe lb;
+			lb.pos = p;
+			lb.fall = Vector2(-gx, -gz) / steep;
+			const real_t u = neb_unit(neb_hash(k, id, 3u));
+			lb.height = float(0.25 + 0.95 * TerrainDMath::pow(u, real_t(1.8)));
+			lb.half = float(0.5 * (4.0 + 9.0 * lb.height + 4.0 * neb_unit(neb_hash(k, id, 4u))));
+			lb.length = float(2.0 * lb.half * (0.8 + 1.2 * neb_unit(neb_hash(k, id, 5u))));
+			lb.bulge = float(lb.half * (0.25 + 0.3 * neb_unit(neb_hash(k, id, 6u))));
+			// The riser's run: a smoothstep's steepest is 1.5 x height / run over the hillside's own slope, about
+			// 38 degrees from the level (tan 0.78), never steeper than 60 degrees over the ground.
+			lb.run = float(1.5 * lb.height / MAX(0.78 - steep, 0.35));
+			lobes.push_back(lb);
+		}
+	}
+	if (lobes.is_empty()) {
+		return;
+	}
+	real_t reach = 0.0;
+	for (const Lobe &lb : lobes) {
+		reach = MAX(reach, real_t(MAX(lb.length + lb.bulge, MAX(1.1f * lb.half, lb.run))));
+	}
+	lobe_origin = r.position - Vector2(reach, reach);
+	lobe_bx = int(Math::ceil((r.size.x + 2.0 * reach) / LOBE_BUCKET)) + 1;
+	lobe_bz = int(Math::ceil((r.size.y + 2.0 * reach) / LOBE_BUCKET)) + 1;
+	lobe_buckets.resize(lobe_bx * lobe_bz);
+	for (uint32_t i = 0; i < lobes.size(); i++) {
+		const Lobe &lb = lobes[i];
+		const real_t rr = MAX(lb.length + lb.bulge, MAX(1.1f * lb.half, lb.run));
+		const int bx0 = CLAMP(int((lb.pos.x - rr - lobe_origin.x) / LOBE_BUCKET), 0, lobe_bx - 1);
+		const int bx1 = CLAMP(int((lb.pos.x + rr - lobe_origin.x) / LOBE_BUCKET), 0, lobe_bx - 1);
+		const int bz0 = CLAMP(int((lb.pos.y - rr - lobe_origin.y) / LOBE_BUCKET), 0, lobe_bz - 1);
+		const int bz1 = CLAMP(int((lb.pos.y + rr - lobe_origin.y) / LOBE_BUCKET), 0, lobe_bz - 1);
+		for (int bz = bz0; bz <= bz1; bz++) {
+			for (int bx = bx0; bx <= bx1; bx++) {
+				lobe_buckets[bz * lobe_bx + bx].push_back(i);
+			}
+		}
+	}
+	print_verbose(vformat("TerrainGenerator3D: %d solifluction lobes.", int(lobes.size())));
+}
+
+// The lobes at a point: x the thickness they add (the tread rising from nothing at its back to the front's height,
+// the riser falling over its run, the sides falling off over the outer fifth of the half width), y the front (the
+// riser with its crest and toe, a few decimetres each side), z the tread behind it; overlapping lobes by the highest.
+Vector3 TerrainGenerator3D::_lobe_sample(real_t p_x, real_t p_z) const {
+	if (lobe_buckets.is_empty()) {
+		return Vector3();
+	}
+	const int bx = int(Math::floor((p_x - lobe_origin.x) / LOBE_BUCKET)), bz = int(Math::floor((p_z - lobe_origin.y) / LOBE_BUCKET));
+	if (bx < 0 || bz < 0 || bx >= lobe_bx || bz >= lobe_bz) {
+		return Vector3();
+	}
+	real_t best = 0.0, front = 0.0, tread = 0.0;
+	for (uint32_t i : lobe_buckets[bz * lobe_bx + bx]) {
+		const Lobe &lb = lobes[i];
+		const real_t dx = p_x - lb.pos.x, dz = p_z - lb.pos.y;
+		const real_t a = Math::abs(-dx * lb.fall.y + dz * lb.fall.x) / lb.half;
+		if (a >= 1.1) {
+			continue;
+		}
+		// Past the front (positive) along the fall line; the front's sides lag behind its middle.
+		const real_t am = MIN(a, real_t(1.0));
+		const real_t q = dx * lb.fall.x + dz * lb.fall.y + lb.bulge * am * am;
+		if (q > lb.run + 0.4 || q < -lb.length) {
+			continue;
+		}
+		const real_t side = 1.0 - Math::smoothstep(real_t(0.8), real_t(1.1), a);
+		const real_t along = q <= 0.0 ? Math::smoothstep(real_t(-lb.length), real_t(-0.25 * lb.length), q) : 1.0 - Math::smoothstep(real_t(0.0), real_t(lb.run), q);
+		const real_t t = lb.height * side * along;
+		best = MAX(best, t);
+		const real_t f = side * Math::smoothstep(real_t(-0.6), real_t(-0.2), q) * (1.0 - Math::smoothstep(real_t(lb.run), real_t(lb.run + 0.4), q));
+		front = MAX(front, f);
+		tread = MAX(tread, side * Math::smoothstep(real_t(-lb.length), real_t(-0.6 * lb.length), q) * (1.0 - Math::smoothstep(real_t(-0.6), real_t(-0.2), q)));
+	}
+	return Vector3(best, front, MIN(tread, 1.0 - front));
+}
+
 /* Oases (docs/ideas/dunes.md, "Oases") */
 
 // Springs where a confined aquifer reaches the sand sea's floor (Siwa, Farafra, the Great Artesian Basin's mound
@@ -5244,7 +5433,40 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 		return out;
 	}
 	const Array rivers = _rivers(p_min_area, true);
-	for (int r = 0; r < rivers.size(); r++) {
+	// The lips by the result cell their origin is in: a fall matches a lip within half a cell, so only the 3 x 3
+	// cells round it are looked at, not every lip (tens of thousands on a large world).
+	HashMap<Vector2i, LocalVector<int>> lip_cells;
+	auto lip_cell = [&](const Vector2 &p_at) {
+		return Vector2i(int(Math::floor((p_at.x - result_rect.position.x) / result_cell)), int(Math::floor((p_at.y - result_rect.position.y) / result_cell)));
+	};
+	for (uint32_t i = 0; i < lips.size(); i++) {
+		lip_cells[lip_cell(lips[i].origin)].push_back(int(i));
+	}
+	// The first lip (in lip order) within half a cell of p_at that p_ok accepts, or -1.
+	auto lip_near = [&](const Vector2 &p_at, auto &&p_ok) {
+		const Vector2i c = lip_cell(p_at);
+		int best = -1;
+		for (int dz = -1; dz <= 1; dz++) {
+			for (int dx = -1; dx <= 1; dx++) {
+				const LocalVector<int> *list = lip_cells.getptr(c + Vector2i(dx, dz));
+				if (!list) {
+					continue;
+				}
+				for (int i : *list) {
+					if ((best < 0 || i < best) && lips[i].origin.distance_to(p_at) < 0.5f * result_cell && p_ok(lips[i])) {
+						best = i;
+					}
+				}
+			}
+		}
+		return best;
+	};
+	// The rivers in parallel (each fall reads the ground along its face, thousands of samples on a long one), each
+	// river's falls in its own list, joined in river order.
+	LocalVector<Array> per_river;
+	per_river.resize(rivers.size());
+	TerrainClimate::parallel_for(rivers.size(), [&](int r) {
+		Array &ro = per_river[r];
 		const Dictionary d = rivers[r];
 		const PackedInt32Array cells = d["cells"];
 		const PackedVector3Array pts = d["points"];
@@ -5268,14 +5490,13 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 			Vector3 top = Vector3(_cell_position(cells[k]).x, _ground(_cell_position(cells[k]).x, _cell_position(cells[k]).z), _cell_position(cells[k]).z);
 			Vector3 bottom = Vector3(_cell_position(cells[e]).x, _ground(_cell_position(cells[e]).x, _cell_position(cells[e]).z), _cell_position(cells[e]).z);
 			// A lip worn back up a gorge: the fall is at the gorge's head, from its brink to the slot floor below.
-			for (const FallLip &l : lips) {
-				if (l.origin.distance_to(Vector2(top.x, top.z)) < 0.5f * result_cell && l.top.distance_to(l.origin) > 0.5f) {
-					const Vector2 brink = l.top + l.dir * (0.5f * l.run - 0.5f * LIP_FACE - 0.5f);
-					const Vector2 foot = l.top + l.dir * (0.5f * l.run + 0.5f * LIP_FACE + 1.0f);
-					top = Vector3(brink.x, _ground(brink.x, brink.y), brink.y);
-					bottom = Vector3(foot.x, _ground(foot.x, foot.y), foot.y);
-					break;
-				}
+			const int worn = lip_near(Vector2(top.x, top.z), [](const FallLip &p_l) { return p_l.top.distance_to(p_l.origin) > 0.5f; });
+			if (worn >= 0) {
+				const FallLip &l = lips[worn];
+				const Vector2 brink = l.top + l.dir * (0.5f * l.run - 0.5f * LIP_FACE - 0.5f);
+				const Vector2 foot = l.top + l.dir * (0.5f * l.run + 0.5f * LIP_FACE + 1.0f);
+				top = Vector3(brink.x, _ground(brink.x, brink.y), brink.y);
+				bottom = Vector3(foot.x, _ground(foot.x, foot.y), foot.y);
 			}
 			const real_t drop = heights[cells[k]] - heights[cells[e]];
 			if (drop >= p_min_height) {
@@ -5294,11 +5515,8 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 				const real_t v = TerrainDMath::pow(9.81f * MAX(q, real_t(0.0)), real_t(1.0 / 3.0));
 				const real_t hgt = MAX(top.y - bottom.y, real_t(0.0));
 				const real_t throw_m = v * Math::sqrt(2.0f * hgt / 9.81f);
-				bool lipped = false;
 				const Vector3 cell_top = _cell_position(cells[k]);
-				for (const FallLip &l : lips) {
-					lipped = lipped || (l.origin.distance_to(Vector2(cell_top.x, cell_top.z)) < 0.5f * result_cell);
-				}
+				const bool lipped = lip_near(Vector2(cell_top.x, cell_top.z), [](const FallLip &) { return true; }) >= 0;
 				const real_t face = lipped ? LIP_FACE : Vector2(top.x - bottom.x, top.z - bottom.z).length();
 				w["face_run"] = face;
 				w["jet_throw"] = throw_m;
@@ -5309,11 +5527,14 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 				const real_t wl = get_water_level(brink);
 				// Also no fall once the brink sits in the channel: a cell on a slot's edge measured the wall, not the bed.
 				if ((Math::is_nan(wl) || wl <= brink.y + 0.5f) && real_t(w["height"]) >= p_min_height) {
-					out.push_back(w);
+					ro.push_back(w);
 				}
 			}
 			k = e;
 		}
+	});
+	for (const Array &ro : per_river) {
+		out.append_array(ro);
 	}
 	if (spring_lines) {
 		_spring_falls(out, p_min_height);
@@ -6406,12 +6627,21 @@ void TerrainGenerator3D::_publish_globals() {
 	// Sky occlusion for the ground's ambient light; a zero rect switches it off.
 	if (sky_texture.is_valid()) {
 		set_global("terrain_sky_map", sky_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2DARRAY);
-		set_rect("terrain_sky_rect", Vector4(r.position.x, r.position.y, (sky_nx - 1) * sky_cell, (sky_ny - 1) * sky_cell));
+		set_rect("terrain_sky_rect", Vector4(r.position.x, r.position.y, (sky_nx - 1) * sky_grid_cell, (sky_ny - 1) * sky_grid_cell));
 		set_global("terrain_sky_full", Vector4(sky_full[0], sky_full[1], sky_full[2], sky_full[3]), RSE::GLOBAL_VAR_TYPE_VEC4);
 		set_global("terrain_sky_full2", Vector4(sky_full[4], sky_full[5], sky_full[6], sky_full[7]), RSE::GLOBAL_VAR_TYPE_VEC4);
 		set_global("terrain_sky_full3", sky_full[8], RSE::GLOBAL_VAR_TYPE_FLOAT);
 	} else {
 		set_rect("terrain_sky_rect", Vector4());
+	}
+	// The fine window round the camera on a large world; a zero rect switches it off.
+	const Rect2 near_rect = _sky_near_rect();
+	if (sky_texture.is_valid() && sky_near_texture.is_valid() && near_rect.size.x > 0.0) {
+		set_global("terrain_sky_near_map", sky_near_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2DARRAY);
+		set_rect("terrain_sky_near_rect", Vector4(near_rect.position.x, near_rect.position.y, near_rect.size.x, near_rect.size.y));
+		set_global("terrain_sky_near_grid", Vector4(r.position.x, r.position.y, sky_cell, SKY_WINDOW * SKY_TILE), RSE::GLOBAL_VAR_TYPE_VEC4);
+	} else {
+		set_rect("terrain_sky_near_rect", Vector4());
 	}
 	// Far sun shadows; a zero size switches them off.
 	if (sun_horizon_texture.is_valid() && sun_shadows) {
@@ -6565,52 +6795,79 @@ void TerrainGenerator3D::_bake_spray() {
 	for (float &v : spray) {
 		v = 0.0f;
 	}
+	const uint64_t ts0 = OS::get_singleton()->get_ticks_usec();
 	const Array falls = get_waterfalls(1.0e4, 4.0);
+	const uint64_t ts1 = OS::get_singleton()->get_ticks_usec();
+	struct SprayFall {
+		Vector3 top, impact;
+		real_t h, reach, peak, ext;
+		int x0, x1, z0, z1;
+	};
+	LocalVector<SprayFall> fs;
+	uint64_t box_cells = 0;
 	for (int f = 0; f < falls.size(); f++) {
 		const Dictionary w = falls[f];
-		const Vector3 top = w["top"];
-		const Vector3 impact = w.has("pool_center") ? Vector3(w["pool_center"]) : Vector3(w["bottom"]);
+		SprayFall sf;
+		sf.top = w["top"];
+		sf.impact = w.has("pool_center") ? Vector3(w["pool_center"]) : Vector3(w["bottom"]);
 		const real_t q = MAX(real_t(w["discharge"]), real_t(0.0));
-		const real_t h = MAX(real_t(w["height"]), real_t(0.0));
+		sf.h = MAX(real_t(w["height"]), real_t(0.0));
 		// Reach: 3 (Q H)^0.4 m, at least 4 m (a 20 m fall of 30 l/s wets a few metres; 3.6 m3/s over 330 m about
 		// 50 m; the Victoria Falls' 1000 m3/s over 108 m some 300 m, the rainforest's width).
-		const real_t reach = MAX(real_t(3.0) * TerrainDMath::pow(q * h, real_t(0.4)), real_t(4.0));
-		const real_t peak = CLAMP(real_t(0.25) + real_t(0.25) * TerrainDMath::log(1.0 + q * h) / TerrainDMath::log(real_t(10.0)), real_t(0.25), real_t(1.0));
-		const real_t ext = reach * 1.5f;
-		const int x0 = CLAMP(int(Math::floor((MIN(top.x, impact.x) - ext - result_rect.position.x) / spray_cell)), 0, spray_nx - 1);
-		const int x1 = CLAMP(int(Math::ceil((MAX(top.x, impact.x) + ext - result_rect.position.x) / spray_cell)), 0, spray_nx - 1);
-		const int z0 = CLAMP(int(Math::floor((MIN(top.z, impact.z) - ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
-		const int z1 = CLAMP(int(Math::ceil((MAX(top.z, impact.z) + ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
-		const Vector3 seg = impact - top;
-		for (int z = z0; z <= z1; z++) {
-			for (int x = x0; x <= x1; x++) {
-				const real_t px = result_rect.position.x + x * spray_cell;
-				const real_t pz = result_rect.position.y + z * spray_cell;
-				const Vector3 p(px, _ground(px, pz), pz);
-				// Horizontal distance to the water's path in plan (lip to impact); the curtain wets everything below the
-				// lip beside it, more the further down (the sheet breaks into spray as it falls), most at the impact.
-				const Vector2 s2(seg.x, seg.z);
-				const real_t t = CLAMP(Vector2(p.x - top.x, p.z - top.z).dot(s2) / MAX(s2.length_squared(), real_t(1e-6)), real_t(0.0), real_t(1.0));
-				const Vector2 c(top.x + s2.x * t, top.z + s2.y * t);
-				const real_t d = Vector2(p.x - c.x, p.z - c.y).length();
-				if (d > ext) {
-					continue;
+		sf.reach = MAX(real_t(3.0) * TerrainDMath::pow(q * sf.h, real_t(0.4)), real_t(4.0));
+		sf.peak = CLAMP(real_t(0.25) + real_t(0.25) * TerrainDMath::log(1.0 + q * sf.h) / TerrainDMath::log(real_t(10.0)), real_t(0.25), real_t(1.0));
+		sf.ext = sf.reach * 1.5f;
+		sf.x0 = CLAMP(int(Math::floor((MIN(sf.top.x, sf.impact.x) - sf.ext - result_rect.position.x) / spray_cell)), 0, spray_nx - 1);
+		sf.x1 = CLAMP(int(Math::ceil((MAX(sf.top.x, sf.impact.x) + sf.ext - result_rect.position.x) / spray_cell)), 0, spray_nx - 1);
+		sf.z0 = CLAMP(int(Math::floor((MIN(sf.top.z, sf.impact.z) - sf.ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
+		sf.z1 = CLAMP(int(Math::ceil((MAX(sf.top.z, sf.impact.z) + sf.ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
+		box_cells += uint64_t(sf.x1 - sf.x0 + 1) * (sf.z1 - sf.z0 + 1);
+		fs.push_back(sf);
+	}
+	// Bands of rows in parallel; within a band the falls go in order, so a cell's falls combine as they did serially.
+	const int BAND = 32;
+	TerrainClimate::parallel_for((spray_ny + BAND - 1) / BAND, [&](int p_band) {
+		const int bz0 = p_band * BAND, bz1 = MIN(bz0 + BAND, spray_ny) - 1;
+		for (const SprayFall &sf : fs) {
+			if (sf.z1 < bz0 || sf.z0 > bz1) {
+				continue;
+			}
+			const Vector3 &top = sf.top;
+			const Vector3 seg = sf.impact - top;
+			for (int z = MAX(sf.z0, bz0); z <= MIN(sf.z1, bz1); z++) {
+				for (int x = sf.x0; x <= sf.x1; x++) {
+					const real_t px = result_rect.position.x + x * spray_cell;
+					const real_t pz = result_rect.position.y + z * spray_cell;
+					// Horizontal distance to the water's path in plan (lip to impact); the curtain wets everything
+					// below the lip beside it, more the further down (the sheet breaks into spray as it falls), most
+					// at the impact.
+					const Vector2 s2(seg.x, seg.z);
+					const real_t t = CLAMP(Vector2(px - top.x, pz - top.z).dot(s2) / MAX(s2.length_squared(), real_t(1e-6)), real_t(0.0), real_t(1.0));
+					const Vector2 c(top.x + s2.x * t, top.z + s2.y * t);
+					const real_t d = Vector2(px - c.x, pz - c.y).length();
+					if (d > sf.ext) {
+						continue; // before the ground is read: most of a long fall's box is outside its reach
+					}
+					const Vector3 p(px, _ground(px, pz), pz);
+					const real_t above = MAX(p.y - MAX(top.y, sf.impact.y), real_t(0.0));
+					const real_t down = CLAMP((top.y - p.y) / MAX(sf.h, real_t(1.0)), real_t(0.0), real_t(1.0));
+					const real_t source = 0.35f + 0.65f * down * down;
+					const real_t v = sf.peak * source * TerrainDMath::exp(-2.0f * d / sf.reach) * TerrainDMath::exp(-above / (0.25f * sf.reach + 2.0f));
+					float &o = spray[z * spray_nx + x];
+					o = 1.0f - (1.0f - o) * (1.0f - float(MIN(v, real_t(1.0)))); // several falls add like probabilities
 				}
-				const real_t above = MAX(p.y - MAX(top.y, impact.y), real_t(0.0));
-				const real_t down = CLAMP((top.y - p.y) / MAX(h, real_t(1.0)), real_t(0.0), real_t(1.0));
-				const real_t source = 0.35f + 0.65f * down * down;
-				const real_t v = peak * source * TerrainDMath::exp(-2.0f * d / reach) * TerrainDMath::exp(-above / (0.25f * reach + 2.0f));
-				float &o = spray[z * spray_nx + x];
-				o = 1.0f - (1.0f - o) * (1.0f - float(MIN(v, real_t(1.0)))); // several falls add like probabilities
 			}
 		}
-	}
+	});
+	const uint64_t ts2 = OS::get_singleton()->get_ticks_usec();
 	const Ref<Image> img = get_spray_image();
+	const uint64_t ts3 = OS::get_singleton()->get_ticks_usec();
 	if (spray_texture.is_valid() && spray_texture->get_width() == spray_nx && spray_texture->get_height() == spray_ny) {
 		spray_texture->update(img);
 	} else {
 		spray_texture = ImageTexture::create_from_image(img);
 	}
+	print_verbose(vformat("TerrainGenerator3D: spray from %d falls over %d cells of %d: falls %.0f ms, map %.0f ms, image %.0f ms, texture %.0f ms.", falls.size(), int64_t(box_cells), int64_t(spray.size()), (ts1 - ts0) / 1000.0, (ts2 - ts1) / 1000.0, (ts3 - ts2) / 1000.0, (OS::get_singleton()->get_ticks_usec() - ts3) / 1000.0));
 }
 
 /* Sky occlusion (docs/ideas/terrain-material.md, "Sky occlusion") */
@@ -6618,6 +6875,24 @@ void TerrainGenerator3D::_bake_spray() {
 // The final ground on a grid sky_cell apart, its sky view factor and bent normal (TerrainSky), as an RGBA8 texture:
 // r the sky view factor, gba the bent normal * 0.5 + 0.5.
 void TerrainGenerator3D::_bake_sky() {
+	// The window's tiles read the ground and the whole-world grid: let any under way finish, then start again.
+	if (sky_near_group >= 0) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sky_near_group);
+		sky_near_group = -1;
+	}
+	memdelete_notnull(sky_near_job);
+	sky_near_job = nullptr;
+	for (SkyNearSlot &sl : sky_slots) {
+		sl = SkyNearSlot();
+	}
+	sky_near = false;
+	sky_near_lo = sky_near_want = Vector2i(INT_MIN, INT_MIN);
+	sky_near_texture.unref();
+	for (Vector<uint8_t> &l : sky_near_layers) {
+		l.clear();
+	}
+	sky_near_cache_base = String();
+	sky_grid_cell = sky_cell;
 	sky_vis.clear();
 	sky_horizon.clear();
 	sky_sh.clear();
@@ -6630,12 +6905,25 @@ void TerrainGenerator3D::_bake_sky() {
 		return;
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
-	sky_nx = MAX(2, int(Math::floor((nx - 1) * result_cell / sky_cell)) + 1);
-	sky_ny = MAX(2, int(Math::floor((ny - 1) * result_cell / sky_cell)) + 1);
+	// A large world: the whole-world grid at sky_far_cell, fine nodes only in the window round the camera.
+	const int64_t fine_n = int64_t(Math::floor((nx - 1) * result_cell / sky_cell) + 1) * int64_t(Math::floor((ny - 1) * result_cell / sky_cell) + 1);
+	sky_near = fine_n > SKY_FULL_NODES && sky_far_cell > sky_cell;
+	sky_grid_cell = sky_near ? sky_far_cell : sky_cell;
+	if (sky_near && WorldCache::is_enabled()) {
+		WorldCacheKey key("sky_tile_base");
+		if (key.object(this)) {
+			hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+			const double place[] = { double(sky_cell), double(sky_grid_cell), double(sky_distance), double(SKY_TILE), double(SKY_APRON) };
+			key.bytes(place, sizeof(place));
+			sky_near_cache_base = key.finish();
+		}
+	}
+	sky_nx = MAX(2, int(Math::floor((nx - 1) * result_cell / sky_grid_cell)) + 1);
+	sky_ny = MAX(2, int(Math::floor((ny - 1) * result_cell / sky_grid_cell)) + 1);
 	const int n = sky_nx * sky_ny;
 	LocalVector<float> h;
 	h.resize(n);
-	_fill(result_rect.position.x, result_rect.position.y, sky_cell, sky_nx, sky_ny, h.ptr());
+	_fill(result_rect.position.x, result_rect.position.y, sky_grid_cell, sky_nx, sky_ny, h.ptr());
 	for (int i = 0; i < n; i++) {
 		if (Math::is_nan(h[i])) {
 			h[i] = result_min;
@@ -6646,13 +6934,16 @@ void TerrainGenerator3D::_bake_sky() {
 	sun_azimuth_done = -1000.0; // the ground changed: redo the sun's horizons
 	sky_vis.resize(n);
 	sky_horizon.resize(size_t(n) * TerrainSky::DIRECTIONS);
-	TerrainSky::compute(h.ptr(), sky_nx, sky_ny, float(sky_cell), float(sky_distance), sky_vis.ptr(), sky_horizon.ptr());
+	TerrainSky::compute(h.ptr(), sky_nx, sky_ny, float(sky_grid_cell), float(sky_distance), sky_vis.ptr(), sky_horizon.ptr());
 	// Until the sky's own light is read (update_sky_light), an even sky.
 	TerrainSky::SkyBins even;
 	TerrainSky::even_sky(even);
 	_sky_light(&even);
 	sky_light_last.clear();
 	sky_light_wait = 0.0;
+	if (sky_near && is_inside_tree()) {
+		set_process_internal(true);
+	}
 	last_sky_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 }
 
@@ -6714,6 +7005,15 @@ void TerrainGenerator3D::_sky_light(const void *p_bins) {
 	WorkerThreadPool::GroupID g = WorkerThreadPool::get_singleton()->add_native_group_task(&TerrainGenerator3D::_sky_light_row, &job, sky_ny, -1, true, SNAME("TerrainSkyLight"));
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(g);
 	_upload_sky();
+	// The window's tiles with the same light.
+	sky_bins = bins;
+	sky_bins_set = true;
+	if (sky_near && sky_near_lo.x != INT_MIN) {
+		for (int i = 0; i < SKY_WINDOW * SKY_WINDOW; i++) {
+			_sky_near_shade(i);
+		}
+		_sky_near_upload();
+	}
 	if (is_inside_tree()) {
 		_publish_globals();
 	}
@@ -6748,7 +7048,7 @@ void TerrainGenerator3D::set_sky_light_source(const NodePath &p_path) {
 	sky_light_wait = 0.0;
 	sky_light_last.clear();
 	if (is_inside_tree()) {
-		set_process_internal(!sky_light_source.is_empty() || sun_shadows);
+		set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near);
 	}
 }
 
@@ -6817,6 +7117,224 @@ void TerrainGenerator3D::_sky_light_ready(const Ref<Image> &p_pano) {
 	update_sky_light(pano);
 }
 
+/* The fine sky window on a large world (docs/ideas/steep-ranges.md, "Sky occlusion near the camera") */
+
+TerrainGenerator3D::~TerrainGenerator3D() {
+	if (sky_near_group >= 0) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sky_near_group);
+	}
+	memdelete_notnull(sky_near_job);
+}
+
+Rect2 TerrainGenerator3D::_sky_near_rect() const {
+	if (!sky_near || sky_near_lo.x == INT_MIN) {
+		return Rect2();
+	}
+	const real_t t = SKY_TILE * sky_cell;
+	return Rect2(result_rect.position + Vector2(sky_near_lo) * t, Vector2(1, 1) * ((SKY_WINDOW * SKY_TILE - 1) * sky_cell));
+}
+
+// One tile: fine heights over it and SKY_APRON nodes round it, the whole-world grid past that; horizons and view
+// factor from the world cache when it holds them.
+void TerrainGenerator3D::_sky_near_tile(void *p_job, uint32_t p_index) {
+	SkyNearJob *job = static_cast<SkyNearJob *>(p_job);
+	const TerrainGenerator3D *g = job->gen;
+	const Vector2i t = job->tiles[p_index];
+	SkyNearSlot &out = job->out[p_index];
+	out.tile = t;
+	const int w = SKY_TILE;
+	out.horizon.resize(w * w * TerrainSky::DIRECTIONS);
+	out.vis.resize(w * w);
+	String name;
+	if (!job->cache_base.is_empty()) {
+		WorldCacheKey key("sky_tile");
+		const CharString base = job->cache_base.ascii();
+		key.bytes(base.get_data(), base.length());
+		key.value(int32_t(t.x));
+		key.value(int32_t(t.y));
+		name = key.finish();
+		Vector<uint8_t> data;
+		const size_t hb = out.horizon.size(), vb = out.vis.size() * sizeof(float);
+		if (WorldCache::load_any("sky_tile", name, data) && size_t(data.size()) == hb + vb) {
+			memcpy(out.horizon.ptr(), data.ptr(), hb);
+			memcpy(out.vis.ptr(), data.ptr() + hb, vb);
+			return;
+		}
+	}
+	const int fw = w + 2 * SKY_APRON;
+	const int nx0 = t.x * w - SKY_APRON, nz0 = t.y * w - SKY_APRON; // the fine grid's first node
+	LocalVector<float> h;
+	h.resize(fw * fw);
+	for (int z = 0; z < fw; z++) {
+		const real_t wz = g->result_rect.position.y + (nz0 + z) * g->sky_cell;
+		for (int x = 0; x < fw; x++) {
+			const float v = g->_ground(g->result_rect.position.x + (nx0 + x) * g->sky_cell, wz);
+			h[z * fw + x] = Math::is_nan(v) ? float(g->result_min) : v;
+		}
+	}
+	TerrainSky::TileJob tj;
+	tj.h = h.ptr();
+	tj.nx = tj.ny = fw;
+	tj.cell = float(g->sky_cell);
+	tj.x0 = tj.z0 = SKY_APRON;
+	tj.w = w;
+	tj.fh = g->sun_heights.ptr();
+	tj.fnx = g->sky_nx;
+	tj.fny = g->sky_ny;
+	tj.fcell = float(g->sky_grid_cell);
+	tj.ox = float(nx0 * g->sky_cell / g->sky_grid_cell);
+	tj.oz = float(nz0 * g->sky_cell / g->sky_grid_cell);
+	tj.max_r = float(g->sky_distance / g->sky_cell);
+	tj.vis = out.vis.ptr();
+	tj.horizon = out.horizon.ptr();
+	TerrainSky::set_directions(tj.dx, tj.dz);
+	tj.run();
+	if (!name.is_empty()) {
+		Vector<uint8_t> data;
+		const size_t hb = out.horizon.size(), vb = out.vis.size() * sizeof(float);
+		data.resize(hb + vb);
+		memcpy(data.ptrw(), out.horizon.ptr(), hb);
+		memcpy(data.ptrw() + hb, out.vis.ptr(), vb);
+		WorldCache::store("sky_tile", name, data.ptr(), data.size());
+	}
+}
+
+// Starts the tiles the window asked for lacks (one batch at a time; the window drawn changes when it completes).
+void TerrainGenerator3D::_sky_near_launch() {
+	if (!sky_near || sky_near_group >= 0 || sky_near_want.x == INT_MIN || sky_near_want == sky_near_lo || sun_heights.size() != uint32_t(sky_nx * sky_ny)) {
+		return;
+	}
+	SkyNearJob *job = memnew(SkyNearJob);
+	job->gen = this;
+	job->cache_base = sky_near_cache_base;
+	job->lo = sky_near_want;
+	for (int z = 0; z < SKY_WINDOW; z++) {
+		for (int x = 0; x < SKY_WINDOW; x++) {
+			const Vector2i t = sky_near_want + Vector2i(x, z);
+			const int slot = Math::posmod(t.y, SKY_WINDOW) * SKY_WINDOW + Math::posmod(t.x, SKY_WINDOW);
+			if (sky_slots[slot].tile != t) {
+				job->tiles.push_back(t);
+			}
+		}
+	}
+	if (job->tiles.is_empty()) {
+		memdelete(job);
+		sky_near_lo = sky_near_want;
+		_sky_near_upload();
+		return;
+	}
+	job->out.resize(job->tiles.size());
+	sky_near_job = job;
+	sky_near_group = WorkerThreadPool::get_singleton()->add_native_group_task(&TerrainGenerator3D::_sky_near_tile, job, int(job->tiles.size()), -1, true, SNAME("TerrainSkyNear"));
+}
+
+// Takes a finished batch into the window: the tiles into their slots, shaded with the sky light, uploaded, and the
+// window drawn moves to it.
+void TerrainGenerator3D::_sky_near_finish(bool p_wait) {
+	if (sky_near_group < 0) {
+		return;
+	}
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (!p_wait && !pool->is_group_task_completed(sky_near_group)) {
+		return;
+	}
+	pool->wait_for_group_task_completion(sky_near_group);
+	sky_near_group = -1;
+	SkyNearJob *job = sky_near_job;
+	sky_near_job = nullptr;
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	for (uint32_t i = 0; i < job->tiles.size(); i++) {
+		const Vector2i t = job->tiles[i];
+		const int slot = Math::posmod(t.y, SKY_WINDOW) * SKY_WINDOW + Math::posmod(t.x, SKY_WINDOW);
+		sky_slots[slot] = std::move(job->out[i]);
+		_sky_near_shade(slot);
+	}
+	sky_near_lo = job->lo;
+	print_verbose(vformat("TerrainGenerator3D: sky window at tile %s, %d tiles (shaded in %.0f ms).", sky_near_lo, int(job->tiles.size()), (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0));
+	memdelete(job);
+	_sky_near_upload();
+	_sky_near_launch(); // the camera may have moved on meanwhile
+}
+
+// A slot's seen sky (nine harmonics a node) into the texture's layers.
+void TerrainGenerator3D::_sky_near_shade(int p_slot) {
+	const SkyNearSlot &sl = sky_slots[p_slot];
+	const int side = SKY_WINDOW * SKY_TILE;
+	const size_t layer_bytes = size_t(side) * side * 4 * sizeof(uint16_t);
+	for (Vector<uint8_t> &l : sky_near_layers) {
+		if (size_t(l.size()) != layer_bytes) {
+			l.resize(layer_bytes);
+			memset(l.ptrw(), 0, layer_bytes);
+		}
+	}
+	if (sl.tile.x == INT_MIN || sl.horizon.size() != uint32_t(SKY_TILE * SKY_TILE * TerrainSky::DIRECTIONS)) {
+		return;
+	}
+	TerrainSky::SkyBins even;
+	const TerrainSky::SkyBins *bins = &sky_bins;
+	if (!sky_bins_set) {
+		TerrainSky::even_sky(even);
+		bins = &even;
+	}
+	const float inv = bins->full[0] > 0.0f ? 1.0f / bins->full[0] : 0.0f;
+	const int sx = (p_slot % SKY_WINDOW) * SKY_TILE, sz = (p_slot / SKY_WINDOW) * SKY_TILE;
+	uint16_t *lay[3] = { reinterpret_cast<uint16_t *>(sky_near_layers[0].ptrw()), reinterpret_cast<uint16_t *>(sky_near_layers[1].ptrw()), reinterpret_cast<uint16_t *>(sky_near_layers[2].ptrw()) };
+	float sh[SKY_SH];
+	for (int z = 0; z < SKY_TILE; z++) {
+		for (int x = 0; x < SKY_TILE; x++) {
+			TerrainSky::seen_sky(*bins, sl.horizon.ptr() + size_t(z * SKY_TILE + x) * TerrainSky::DIRECTIONS, sh);
+			const size_t texel = (size_t(sz + z) * side + sx + x) * 4;
+			for (int c = 0; c < 12; c++) {
+				lay[c / 4][texel + c % 4] = Math::make_half_float(c < SKY_SH ? sh[c] * inv : 0.0f);
+			}
+		}
+	}
+}
+
+void TerrainGenerator3D::_sky_near_upload() {
+	const int side = SKY_WINDOW * SKY_TILE;
+	if (sky_near_layers[0].size() != side * side * 4 * int(sizeof(uint16_t))) {
+		return;
+	}
+	Vector<Ref<Image>> layers;
+	for (int l = 0; l < 3; l++) {
+		layers.push_back(Image::create_from_data(side, side, false, Image::FORMAT_RGBAH, sky_near_layers[l]));
+	}
+	if (sky_near_texture.is_valid() && sky_near_texture->get_width() == side) {
+		for (int l = 0; l < 3; l++) {
+			sky_near_texture->update_layer(layers[l], l);
+		}
+	} else {
+		sky_near_texture.instantiate();
+		sky_near_texture->create_from_images(layers);
+	}
+	if (is_inside_tree()) {
+		_publish_globals();
+	}
+}
+
+bool TerrainGenerator3D::update_sky_focus(const Vector3 &p_focus, bool p_wait) {
+	if (!sky_near) {
+		return false;
+	}
+	const real_t t = SKY_TILE * sky_cell;
+	const int tiles_x = int(Math::ceil((nx - 1) * result_cell / t)), tiles_z = int(Math::ceil((ny - 1) * result_cell / t));
+	const Vector2i c(int(Math::floor((p_focus.x - result_rect.position.x) / t)), int(Math::floor((p_focus.z - result_rect.position.y) / t)));
+	sky_near_want = Vector2i(CLAMP(c.x - SKY_WINDOW / 2, 0, MAX(tiles_x - SKY_WINDOW, 0)), CLAMP(c.y - SKY_WINDOW / 2, 0, MAX(tiles_z - SKY_WINDOW, 0)));
+	_sky_near_finish(false);
+	_sky_near_launch();
+	while (p_wait && (sky_near_group >= 0 || sky_near_lo != sky_near_want)) {
+		if (sky_near_group < 0) {
+			_sky_near_launch();
+			if (sky_near_group < 0) {
+				break;
+			}
+		}
+		_sky_near_finish(true);
+	}
+	return true;
+}
+
 /* Far sun shadows (docs/ideas/terrain-material.md, "Far sun shadows") */
 
 namespace {
@@ -6858,7 +7376,7 @@ bool TerrainGenerator3D::update_sun_horizon(const Vector3 &p_to_sun) {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const Vector2 d = d2.normalized();
 	const Vector2 u(-d.y, d.x);
-	const real_t c = sky_cell;
+	const real_t c = sky_grid_cell;
 	const Vector2 o = result_rect.position;
 	const Vector2 span((sky_nx - 1) * c, (sky_ny - 1) * c);
 	real_t s_lo = 1e30, s_hi = -1e30, t_lo = 1e30, t_hi = -1e30;
@@ -6985,7 +7503,7 @@ void TerrainGenerator3D::_notification(int p_what) {
 				// Deferred: a script that builds the world generates in its own _ready first, and is left alone.
 				callable_mp(this, &TerrainGenerator3D::_auto_generate).call_deferred();
 			}
-			set_process_internal(!sky_light_source.is_empty() || sun_shadows);
+			set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near);
 			set_notify_transform(true);
 			world_centre = get_global_position();
 		} break;
@@ -6995,6 +7513,16 @@ void TerrainGenerator3D::_notification(int p_what) {
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			if (sun_shadows) {
 				_sun_poll(get_process_delta_time());
+			}
+			if (sky_near) {
+				// The fine sky window follows the camera.
+				Viewport *vp = get_viewport();
+				Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+				if (cam) {
+					update_sky_focus(cam->get_global_position());
+				} else {
+					_sky_near_finish(false);
+				}
 			}
 			if (!sky_light_source.is_empty()) {
 				_sky_light_poll(get_process_delta_time());
@@ -7011,7 +7539,7 @@ void TerrainGenerator3D::_notification(int p_what) {
 					write_to_terrain();
 				}
 			}
-			if (preview_wait < 0.0 && touch_wait < 0.0 && sky_light_source.is_empty() && !sun_shadows) {
+			if (preview_wait < 0.0 && touch_wait < 0.0 && sky_light_source.is_empty() && !sun_shadows && !sky_near) {
 				set_process_internal(false);
 			}
 		} break;
@@ -7033,8 +7561,22 @@ real_t TerrainGenerator3D::get_sky_visibility(const Vector3 &p_global_position) 
 	if (sky_nx < 2 || sky_vis.size() != uint32_t(sky_nx * sky_ny)) {
 		return 1.0;
 	}
-	const real_t gx = CLAMP((p_global_position.x - result_rect.position.x) / sky_cell, real_t(0.0), real_t(sky_nx - 1));
-	const real_t gz = CLAMP((p_global_position.z - result_rect.position.y) / sky_cell, real_t(0.0), real_t(sky_ny - 1));
+	// Inside the fine window (a large world): its nodes, where all four round the point are held.
+	if (sky_near && sky_near_lo.x != INT_MIN) {
+		const real_t nxf = (p_global_position.x - result_rect.position.x) / sky_cell, nzf = (p_global_position.z - result_rect.position.y) / sky_cell;
+		const int ix = int(Math::floor(nxf)), iz = int(Math::floor(nzf));
+		const int lo_x = sky_near_lo.x * SKY_TILE, lo_z = sky_near_lo.y * SKY_TILE;
+		if (ix >= lo_x && iz >= lo_z && ix + 1 < lo_x + SKY_WINDOW * SKY_TILE && iz + 1 < lo_z + SKY_WINDOW * SKY_TILE) {
+			auto node = [&](int p_x, int p_z) {
+				const int slot = Math::posmod(p_z / SKY_TILE, SKY_WINDOW) * SKY_WINDOW + Math::posmod(p_x / SKY_TILE, SKY_WINDOW);
+				return real_t(sky_slots[slot].vis[(p_z % SKY_TILE) * SKY_TILE + p_x % SKY_TILE]);
+			};
+			const real_t fx = nxf - ix, fz = nzf - iz;
+			return Math::lerp(Math::lerp(node(ix, iz), node(ix + 1, iz), fx), Math::lerp(node(ix, iz + 1), node(ix + 1, iz + 1), fx), fz);
+		}
+	}
+	const real_t gx = CLAMP((p_global_position.x - result_rect.position.x) / sky_grid_cell, real_t(0.0), real_t(sky_nx - 1));
+	const real_t gz = CLAMP((p_global_position.z - result_rect.position.y) / sky_grid_cell, real_t(0.0), real_t(sky_ny - 1));
 	const int x0 = MIN(int(gx), sky_nx - 2), z0 = MIN(int(gz), sky_ny - 2);
 	const real_t fx = gx - x0, fz = gz - z0;
 	const float *r0 = sky_vis.ptr() + z0 * sky_nx, *r1 = r0 + sky_nx;
@@ -9768,15 +10310,15 @@ Array TerrainGenerator3D::_karst_rivers(const Array &p_raw) const {
 	// Each river's own discharge: at its mouth, less the rivers joining it.
 	LocalVector<double> own;
 	own.resize(out.size());
-	for (uint32_t i = 0; i < out.size(); i++) {
+	for (int i = 0; i < out.size(); i++) {
 		own[i] = mouth_q[i];
 	}
-	for (uint32_t i = 0; i < out.size(); i++) {
+	for (int i = 0; i < out.size(); i++) {
 		if (joins_of[i] >= 0) {
 			own[joins_of[i]] -= mouth_q[i];
 		}
 	}
-	for (uint32_t i = 0; i < out.size(); i++) {
+	for (int i = 0; i < out.size(); i++) {
 		Dictionary o = out[i];
 		o["own_discharge"] = MAX(own[i], 0.0);
 	}
@@ -10790,6 +11332,10 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_nebkha_density"), &TerrainGenerator3D::get_nebkha_density);
 	ClassDB::bind_method(D_METHOD("get_nebkha_height", "global_position"), &TerrainGenerator3D::get_nebkha_height);
 	ClassDB::bind_method(D_METHOD("get_nebkhas", "rect"), &TerrainGenerator3D::get_nebkhas);
+	ClassDB::bind_method(D_METHOD("set_solifluction_lobes", "density"), &TerrainGenerator3D::set_solifluction_lobes);
+	ClassDB::bind_method(D_METHOD("get_solifluction_lobes"), &TerrainGenerator3D::get_solifluction_lobes);
+	ClassDB::bind_method(D_METHOD("get_solifluction_at", "global_position"), &TerrainGenerator3D::get_solifluction_at);
+	ClassDB::bind_method(D_METHOD("get_solifluction_lobe_count"), &TerrainGenerator3D::get_solifluction_lobe_count);
 	ClassDB::bind_method(D_METHOD("set_oasis_count", "count"), &TerrainGenerator3D::set_oasis_count);
 	ClassDB::bind_method(D_METHOD("get_oasis_count"), &TerrainGenerator3D::get_oasis_count);
 	ClassDB::bind_method(D_METHOD("set_oasis_springs", "path"), &TerrainGenerator3D::set_oasis_springs);
@@ -10816,6 +11362,12 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_sky_distance", "metres"), &TerrainGenerator3D::set_sky_distance);
 	ClassDB::bind_method(D_METHOD("get_sky_distance"), &TerrainGenerator3D::get_sky_distance);
 	ClassDB::bind_method(D_METHOD("get_sky_visibility", "global_position"), &TerrainGenerator3D::get_sky_visibility);
+	ClassDB::bind_method(D_METHOD("set_sky_far_cell", "metres"), &TerrainGenerator3D::set_sky_far_cell);
+	ClassDB::bind_method(D_METHOD("get_sky_far_cell"), &TerrainGenerator3D::get_sky_far_cell);
+	ClassDB::bind_method(D_METHOD("update_sky_focus", "focus", "wait"), &TerrainGenerator3D::update_sky_focus, DEFVAL(false));
+	ClassDB::bind_method(D_METHOD("is_sky_window_used"), &TerrainGenerator3D::is_sky_window_used);
+	ClassDB::bind_method(D_METHOD("get_sky_window_rect"), &TerrainGenerator3D::get_sky_window_rect);
+	ClassDB::bind_method(D_METHOD("get_sky_grid_cell"), &TerrainGenerator3D::get_sky_grid_cell);
 	ClassDB::bind_method(D_METHOD("get_sky_image", "layer"), &TerrainGenerator3D::get_sky_image, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("get_last_sky_msec"), &TerrainGenerator3D::get_last_sky_msec);
 	ClassDB::bind_method(D_METHOD("get_last_sky_light_msec"), &TerrainGenerator3D::get_last_sky_light_msec);
@@ -11065,6 +11617,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "oasis_count", PROPERTY_HINT_RANGE, "0,64,1"), "set_oasis_count", "get_oasis_count");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "oasis_springs", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Node3D"), "set_oasis_springs", "get_oasis_springs");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "nebkha_density", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_nebkha_density", "get_nebkha_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "solifluction_lobes", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_solifluction_lobes", "get_solifluction_lobes");
 	ADD_GROUP("Lakes", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "lake_count", PROPERTY_HINT_RANGE, "0,256,1"), "set_lake_count", "get_lake_count");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "lakes", PROPERTY_HINT_ARRAY_TYPE, "NodePath"), "set_lakes", "get_lakes");
@@ -11089,6 +11642,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "spray_cell", PROPERTY_HINT_RANGE, "0,32,0.5,suffix:m"), "set_spray_cell", "get_spray_cell");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sky_occlusion"), "set_sky_occlusion", "is_sky_occlusion_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_cell", PROPERTY_HINT_RANGE, "1,64,0.5,suffix:m"), "set_sky_cell", "get_sky_cell");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_far_cell", PROPERTY_HINT_RANGE, "1,256,1,suffix:m"), "set_sky_far_cell", "get_sky_far_cell");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "sky_light_source", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "WorldEnvironment,Camera3D"), "set_sky_light_source", "get_sky_light_source");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_light_interval", PROPERTY_HINT_RANGE, "0,60,0.1,suffix:s"), "set_sky_light_interval", "get_sky_light_interval");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_distance", PROPERTY_HINT_RANGE, "0,20000,10,suffix:m"), "set_sky_distance", "get_sky_distance");

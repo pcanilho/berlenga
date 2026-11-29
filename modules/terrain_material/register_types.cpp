@@ -81,6 +81,9 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_sky_full", "vec4" },
 		{ "terrain_sky_full2", "vec4" },
 		{ "terrain_sky_full3", "float" },
+		{ "terrain_sky_near_map", "sampler2DArray" },
+		{ "terrain_sky_near_rect", "vec4" },
+		{ "terrain_sky_near_grid", "vec4" },
 		// The far sun shadows' horizon map (TerrainGenerator3D.update_sun_horizon).
 		{ "terrain_sun_horizon_map", "sampler2D" },
 		{ "terrain_sun_horizon_frame", "vec4" },

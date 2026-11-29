@@ -488,6 +488,12 @@
 				Sediment thickness per grid node, [constant Image.FORMAT_RF], metres.
 			</description>
 		</method>
+		<method name="get_sky_grid_cell" qualifiers="const">
+			<return type="float" />
+			<description>
+				Spacing in metres of the whole-world sky grid as baked: [member sky_cell], or [member sky_far_cell] on a large world.
+			</description>
+		</method>
 		<method name="get_sky_image" qualifiers="const">
 			<return type="Image" />
 			<param index="0" name="layer" type="int" default="0" />
@@ -502,12 +508,31 @@
 				The sky view factor at [param global_position], 0 to 1 (1 without [member sky_occlusion]).
 			</description>
 		</method>
+		<method name="get_sky_window_rect" qualifiers="const">
+			<return type="Rect2" />
+			<description>
+				The fine sky window drawn now (world x and z), or an empty rect without one.
+			</description>
+		</method>
 		<method name="get_snow_water_at" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
 			<param index="1" name="month" type="int" />
 			<description>
 				Snow water equivalent (mm) lying at a position at the end of [param month] (0 January to 11 December), from the water balance of [method get_runoff_at]. 0 without a [member climate_recipe]. Cells that never melt out keep gaining (a glacier's accumulation; its flow is not modelled).
+			</description>
+		</method>
+		<method name="get_solifluction_at" qualifiers="const">
+			<return type="Vector3" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				The solifluction lobes at [param global_position] (x and z): x the thickness they add to the ground (m; [method get_height] includes it), y the front (0..1: the riser with its crest and toe, where the stones gather), z the tread behind it (0..1). Zero off the lobes.
+			</description>
+		</method>
+		<method name="get_solifluction_lobe_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many solifluction lobes the last [method generate] laid (see [member solifluction_lobes]).
 			</description>
 		</method>
 		<method name="get_soil_depth" qualifiers="const">
@@ -633,6 +658,12 @@
 				Whether the ground at [param global_position]'s x and z lies inside a hole.
 			</description>
 		</method>
+		<method name="is_sky_window_used" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the world is large enough that sky occlusion uses a whole-world grid at [member sky_far_cell] and a fine window round the camera.
+			</description>
+		</method>
 		<method name="preview">
 			<return type="int" />
 			<description>
@@ -665,6 +696,14 @@
 			<param index="0" name="to_sun" type="Vector3" />
 			<description>
 				Rebuilds the far sun shadows' horizon map for the sun in direction [param to_sun] (world, toward the light): each point's horizon toward the sun as a tangent, on the sky grid ([member sky_cell]) turned to the sun's azimuth, by a convex-hull sweep along each line (Timonen and Westerholm 2010). Skipped, returning [code]false[/code], while the azimuth stays within a quarter degree of the last built; the map does not depend on the sun's elevation. Called on its own a few times a second while [member sun_shadows] is on; needs [member sky_occlusion].
+			</description>
+		</method>
+		<method name="update_sky_focus">
+			<return type="bool" />
+			<param index="0" name="focus" type="Vector3" />
+			<param index="1" name="wait" type="bool" default="false" />
+			<description>
+				Centres the fine sky window on [param focus] (world); the active camera's position is used each frame otherwise. With [param wait], returns once the window there is built. Returns [code]false[/code] when the world is small enough for one grid ([method is_sky_window_used]).
 			</description>
 		</method>
 		<method name="update_sky_light">
@@ -947,10 +986,13 @@
 			Width (X) and depth (Z) in metres of the rectangle generated, centred on the node.
 		</member>
 		<member name="sky_cell" type="float" setter="set_sky_cell" getter="get_sky_cell" default="8.0">
-			Spacing in metres of the sky occlusion grid.
+			Spacing in metres of the sky occlusion grid. On a world too large for one grid at this spacing (over 16 M nodes) it is the spacing of the window round the camera, and the whole world is at [member sky_far_cell].
 		</member>
 		<member name="sky_distance" type="float" setter="set_sky_distance" getter="get_sky_distance" default="4000.0">
 			How far in metres each node looks for its horizon. Past the result the ground counts as level.
+		</member>
+		<member name="sky_far_cell" type="float" setter="set_sky_far_cell" getter="get_sky_far_cell" default="32.0">
+			Spacing in metres of the whole-world sky occlusion grid on a large world, under a window of [member sky_cell] nodes that follows the camera (8 tiles of 128 nodes a side, built on worker threads as it moves and kept in the world cache). Smaller worlds use [member sky_cell] everywhere.
 		</member>
 		<member name="sky_light_interval" type="float" setter="set_sky_light_interval" getter="get_sky_light_interval" default="2.0">
 			Seconds between reads of the sky for [member sky_light_source]. A read that finds the sky within 2% of the last one used changes nothing.
@@ -966,6 +1008,9 @@
 		</member>
 		<member name="soil_production" type="float" setter="set_soil_production" getter="get_soil_production" default="0.5">
 			Rate at which bare rock weathers into soil, in mm a year (P0 in Heimsath et al. 1997; measured 0.05 to 0.5). Ground eroding faster than this is bare rock: fast-rising ranges are bare, plains and gentle hills covered.
+		</member>
+		<member name="solifluction_lobes" type="float" setter="set_solifluction_lobes" getter="get_solifluction_lobes" default="1.0">
+			Solifluction lobes on cold, wet soil slopes of about 5 to 20 degrees: tongues of creeping soil, each a tread thickening downslope to a steep front 0.25 to 1.2 m high, in trains. Their climate is [member climate_recipe] (mean annual air under about +2 C at the height, 300 mm a year and up); none without one. 0 lays none; higher lays more of the suitable sites. [RockField3D] banks their fronts with stones.
 		</member>
 		<member name="spring_infiltration" type="float" setter="set_spring_infiltration" getter="get_spring_infiltration" default="0.35">
 			Share of the water yield that soaks into a hard band where it is at the surface, feeding [method get_contact_springs].

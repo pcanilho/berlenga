@@ -4348,8 +4348,12 @@ void fragment() {
 	// the columns' sides into the sward.
 	// Drylands: no sward on the bare soil between the clumps (WorldContracts::bare_patch, as the blades).
 	if (climate_bare) {
+		// The patches filtered over the pixel's footprint as the terrain draws them (its tm_fp0): far off, where a pixel
+		// spans several patches, the ground there shows their mean share and the shell covers it; cut sharp at every
+		// distance, the shell's holes showed the terrain as hard-edged pale blocks on the far sward.
 		float cb = wc_climate_bare(v_wp);
-		if (cb > 0.0 && wc_bare_patch(v_wp, cb, 0.0) > 0.5) {
+		float fp = length(v_wp - CAMERA_POSITION_WORLD) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
+		if (cb > 0.0 && wc_bare_patch(v_wp, cb, fp) > 0.5) {
 			discard;
 		}
 		// Frost-sorted ground: as the blades, the columns only on the margins (wc_sorted_keep).
@@ -5526,6 +5530,17 @@ void GrassField3D::_far_bake_start() {
 	Ref<ShaderMaterial> mat = material->duplicate();
 	mat->set_shader_parameter("fade_band", Vector4());
 	mat->set_shader_parameter("trample_rect", Vector4());
+	// The bake's blades stand in their own world round its origin, but the world maps are read by world position:
+	// global ones (the climate's bare share and stature, frost-sorted ground) would read the main world's ground at
+	// that spot, the field's own (burns, grazing, lodging, mowing, snowmelt) its maps there. A cold or dry spot there
+	// took every blade away and the bake came out near black (the far tint then painted the cover islands dark). The
+	// far colour is of the full sward; the patterns are drawn over it where they lie.
+	mat->set_shader_parameter("climate_bare", false);
+	mat->set_shader_parameter("burn_flush_rect", Vector4());
+	mat->set_shader_parameter("graze_rect", Vector4());
+	mat->set_shader_parameter("lodge_rect", Vector4());
+	mat->set_shader_parameter("mow_rect", Vector4());
+	mat->set_shader_parameter("snowmelt", 0.0f);
 
 	SubViewport *vp = memnew(SubViewport);
 	vp->set_name("FarColourBake");
@@ -5718,6 +5733,21 @@ void GrassField3D::_far_bake_step() {
 	}
 	if (baked < FAR_ELEVATIONS) {
 		return;
+	}
+	{
+		// A bake far darker or lighter than the hand-matched colour saw no sward (blades lost to something the bake
+		// does not clear, a snow pack at its origin): the hand-matched colour stands rather than a black far ground.
+		const Color hand = _far_color_hand();
+		const Color got = far_elev_color[FAR_REF_ELEVATION];
+		const float lh = 0.3f * hand.r + 0.59f * hand.g + 0.11f * hand.b;
+		const float lg = 0.3f * got.r + 0.59f * got.g + 0.11f * got.b;
+		if (lh > 1e-4f && (lg < 0.3f * lh || lg > 3.0f * lh)) {
+			WARN_PRINT(vformat("GrassField3D \"%s\": far colour bake %s is far from the hand-matched %s; keeping the hand-matched colour.", get_name(), got, hand));
+			if (fade_owner == this && is_inside_tree()) {
+				_publish_far();
+			}
+			return;
+		}
 	}
 	far_elev_count = baked;
 	far_color_baked = far_elev_color[FAR_REF_ELEVATION];
@@ -6623,6 +6653,12 @@ float grass_snow_coat(vec2 p_pack, float p_rnd, float p_t, float p_height) {
 )";
 }
 
+// The shared climate code (WorldContracts::climate_bare_shader_code()) for a ground material that draws the turf on its
+// own: before get_ground_shader_code(), the turf cures by the climate and takes the fell-field mat on cold ground.
+String GrassField3D::get_climate_shader_code() {
+	return String("global uniform sampler2D terrain_climate_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_climate_rect;\nglobal uniform vec4 weather_climate;\n") + WorldContracts::climate_bare_shader_code();
+}
+
 String GrassField3D::get_ground_shader_code() {
 	String code = R"(
 // GrassField3D turf under the grass, for terrain shaders. Where grass grows the ground becomes the
@@ -7213,6 +7249,22 @@ vec3 grass_ground(vec3 world_pos, vec3 albedo) {
 		// Hay meadows: what the far blades would show of the stubble and the rows.
 		turf = mix(turf, grass_mow_ground(world_pos, turf), max(gone, gone_u));
 	}
+#ifdef WC_CLIMATE_CODE
+	// Cold ground (docs/ideas/vegetation.md, "Fell-field mat"): under a cold summer the cover between the bare ground is
+	// no sward but a mat of mosses, lichens and cushion plants, dull grey-olive (WorldContracts::tundra_cover_for_july,
+	// the terrain's tundra cover, the same mean colour): woolly fringe-moss olive, pale lichen crusts in patches of a
+	// metre or so, dark soil crust where the mat is thin. The cushion plants on it are VegetationField3D's
+	// (make_alpine's fell-field set).
+	float tundra = wc_climate_tundra(world_pos);
+	if (tundra > 0.0) {
+		vec2 xz = world_pos.xz;
+		float m = grass_noise(xz * 1.1 + 11.0) * 0.6 + grass_noise(xz * 4.7 + 2.0) * 0.4;
+		vec3 fell = pow(WC_TUNDRA_COVER, vec3(2.2));
+		vec3 mat = mix(fell * vec3(0.9, 1.06, 0.82), fell * vec3(1.4, 1.38, 1.5), smoothstep(0.56, 0.72, m)); // moss, lichen
+		mat = mix(fell * 0.62, mat, smoothstep(0.2, 0.34, m)); // thin mat over the soil crust
+		turf = mix(turf, mat, tundra);
+	}
+#endif
 	gone = max(gone, gone_u);
 	// A deer lawn is a closed carpet: bitten short, the grasses tiller densely (20,000 to 40,000 tillers per m2 under
 	// close grazing against 5,000 to 10,000 in a lax sward; Hodgson 1990, Grant et al. 1983), so between the short
@@ -8305,6 +8357,7 @@ void GrassField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_ground_tint_enabled", "enabled"), &GrassField3D::set_ground_tint_enabled);
 	ClassDB::bind_method(D_METHOD("is_ground_tint_enabled"), &GrassField3D::is_ground_tint_enabled);
 	ClassDB::bind_static_method("GrassField3D", D_METHOD("get_ground_shader_code"), &GrassField3D::get_ground_shader_code);
+	ClassDB::bind_static_method("GrassField3D", D_METHOD("get_climate_shader_code"), &GrassField3D::get_climate_shader_code);
 	GRASS_BIND(set_trample_group, get_trample_group, "group")
 	GRASS_BIND(set_trample_size, get_trample_size, "size")
 	GRASS_BIND(set_trample_resolution, get_trample_resolution, "resolution")

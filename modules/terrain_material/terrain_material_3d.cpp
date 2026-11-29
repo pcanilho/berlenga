@@ -373,6 +373,12 @@ global uniform vec4 terrain_sky_rect;
 global uniform vec4 terrain_sky_full; // the whole sky's
 global uniform vec4 terrain_sky_full2;
 global uniform float terrain_sky_full3;
+// On a large world the whole-world grid above is coarse, and a window of fine nodes follows the camera, its tiles
+// stored by index modulo the window (toroidal, so the texture repeats): rect = window x, z, size; grid = the
+// nodes' origin x, z, spacing and the texture's side in texels.
+global uniform sampler2DArray terrain_sky_near_map : filter_linear, repeat_enable;
+global uniform vec4 terrain_sky_near_rect;
+global uniform vec4 terrain_sky_near_grid;
 uniform float tm_sky_occlusion = 1.0;
 // Far sun shadows (TerrainGenerator3D.sun_shadows; size zero = none): the ground's horizon tangent toward the sun on a
 // grid turned to the sun's azimuth, frame (to the sun x, z, s0, t0), size (span s, span t, on).
@@ -3055,6 +3061,18 @@ void fragment() {
 		vec4 sky_a = textureLod(terrain_sky_map, vec3(sky_uv, 0.0), 0.0);
 		vec4 sky_b = textureLod(terrain_sky_map, vec3(sky_uv, 1.0), 0.0);
 		float sky_c = textureLod(terrain_sky_map, vec3(sky_uv, 2.0), 0.0).x;
+		if (terrain_sky_near_rect.z > 0.0) {
+			// The fine window, faded in over its outer 500 m so its edge never shows.
+			vec2 sky_in = wp.xz - terrain_sky_near_rect.xy;
+			vec2 sky_edge = min(sky_in, terrain_sky_near_rect.zw - sky_in);
+			float sky_w = clamp(min(sky_edge.x, sky_edge.y) / 500.0, 0.0, 1.0);
+			if (sky_w > 0.0) {
+				vec2 sky_nuv = ((wp.xz - terrain_sky_near_grid.xy) / terrain_sky_near_grid.z + 0.5) / terrain_sky_near_grid.w;
+				sky_a = mix(sky_a, textureLod(terrain_sky_near_map, vec3(sky_nuv, 0.0), 0.0), sky_w);
+				sky_b = mix(sky_b, textureLod(terrain_sky_near_map, vec3(sky_nuv, 1.0), 0.0), sky_w);
+				sky_c = mix(sky_c, textureLod(terrain_sky_near_map, vec3(sky_nuv, 2.0), 0.0).x, sky_w);
+			}
+		}
 		float sky_seen = max(tm_sky_irradiance(sky_a, sky_b, sky_c, sn), 0.0);
 		float sky_all = max(tm_sky_irradiance(terrain_sky_full, terrain_sky_full2, terrain_sky_full3, sn), 1e-4);
 		// The hidden sky is replaced by ground lit like this one, not by black: the multi-bounce fit of Jimenez et

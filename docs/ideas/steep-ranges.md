@@ -161,6 +161,72 @@ What does not scale, and the established fix for each:
    Surface textures themselves come from the CC0 textures audit and the shared cliff varnish rule
    (WorldContracts::cliff_varnish_shader_code); this item is the streaming and far tier around them.
 
+### Large-world fix 3: generator passes that grow with area (29 Nov, measuring first)
+
+Timed on the ring (`--cell=128 --glacial=0`, droplet tiles off), with the stage times now in the verbose log:
+the core run (uplift, erosion, rivers) is 20 s, sky occlusion 144 s and 4.6 GB, and 100 of the remaining 101 s
+were the falls' spray map (4 m over the whole world, 14,000^2 cells), of which the falls list itself
+(`get_waterfalls` at 1 ha: 41,000 falls, each reading the ground along its face at 1 m) was most.
+
+Built first, with the same output (the spray map's hash and the falls are unchanged): the spray map reads the ground
+only inside each fall's reach and runs in bands of rows in parallel; `get_waterfalls` finds a fall's worn lip
+through a cell index, not a scan of every lip, and works the rivers in parallel, joined in river order. Generation
+121 s to 34 s.
+
+#### Sky occlusion near the camera (research, 29 Nov)
+
+Today one 8 m grid over the whole world: every node's horizons in 16 directions searched out to 4 km, then nine
+harmonics of the sky it sees, uploaded as one texture array. At 56 km that is 49 M nodes: 144 s, 4.6 GB in memory,
+about 1.2 GB of texture, and every sky light refresh redoes all 49 M nodes' harmonics.
+
+What is done elsewhere:
+
+- Clipmaps (Tanner, Migdal and Jones, "The Clipmap", SIGGRAPH 1998; the geometry clipmaps of Losasso and Hoppe 2004):
+  a fixed-size window of fine texels that follows the viewer, addressed toroidally so a move only rewrites the new
+  strip, over a coarse level for everything else. Far Cry 4/5's adaptive virtual textures (Chen, GDC 2015) are the
+  same idea with pages.
+- Horizons from several resolutions: Timonen and Westerholm 2010 ("Scalable height field self-shadowing") sweep
+  coarser data for farther occluders; the horizon search already widens its steps with distance (8% a step), so far
+  samples can come from a coarser grid with no change in what they measure.
+- Baked world AO at low resolution for the far field, finer near the player: Ghost Recon Wildlands (Ubisoft, GDC
+  2017 landscape talks), Horizon Zero Dawn's world data per tile (Guerrilla, GDC 2017).
+
+Plan:
+
+1. A far grid over the whole world at a coarser cell (`sky_far_cell`, 32 m: 3 M nodes at 56 km), baked at
+   generation as today. Worlds whose 8 m grid fits a node budget keep the single grid exactly as now.
+2. A near window of `sky_cell` (8 m) nodes round the camera (8 km a side), in 1 km tiles computed on worker threads
+   as the camera moves: heights at 8 m over the tile and 1 km round it, the far grid's heights past that. A tile's
+   horizons and view factor go to the world cache; its harmonics are redone with the sky light as now.
+3. The terrain shader reads the near window where it has it (a toroidal texture array, `terrain_sky_near_rect`),
+   the far grid elsewhere, blending over the window's last 500 m so no edge shows.
+4. Far sun shadows the same way: the sun's horizon map near the camera at 8 m, the far grid's at 32 m.
+
+Check: on a 16 km world (the whole 8 m grid still fits), the windowed result against the full bake: view factor
+and horizons within a few percent in the window, raster and path-traced frames compared at 100% crop.
+
+#### Results: sky occlusion near the camera (29 Nov, built)
+
+`TerrainGenerator3D.sky_far_cell` (32 m), `update_sky_focus()`, `is_sky_window_used()`, `get_sky_window_rect()`;
+shader globals `terrain_sky_near_map/rect/grid`. Over 16 M nodes at `sky_cell` the whole world is baked at
+`sky_far_cell` and 8 x 8 tiles of 128 nodes at `sky_cell` follow the camera (toroidal texture array, faded in
+over the window's outer 500 m), built on worker threads, kept in the world cache. Smaller worlds are unchanged.
+`get_sky_visibility` reads the window where it has it.
+
+56 km ring (`--sky-check`, cell 128, droplet tiles and sun shadows off):
+
+| | whole world at 8 m (before) | 32 m plus the 8 m window |
+| --- | --- | --- |
+| sky bake in generate | 153 s | 6.9 s |
+| memory after | 4.8 GB (peak 6.9) | 2.1 GB (peak 2.3) |
+| window round the camera | | 7.7 s first (64 tiles, in the background), 1 s a tile row as it moves, 0.14 s from the cache |
+| view factor in the window | | mean 0.0001, max 0.0009 off the whole fine bake (1,600 points) |
+
+Raster frame from the basin floor (faces 17 to 22 km off, so the far grid): no pixel more than 2 of 255 off the
+whole fine bake. The path tracer finds the hills itself and does not read these maps.
+
+Still whole-world: far sun shadows (the sun's horizon map, on the 32 m grid now on a large world) and the spray map.
+
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
 Where water leaves a wall with no stream above it, it is groundwater: a permeable bed (jointed sandstone,

@@ -1608,6 +1608,20 @@ line, a few millimetres in clay): Lagarde's porosity darkening (0.52) and a wet 
 mm of height, the wet ring round each puddle and each island. Raster and path tracer apply the same lines (g_relief
 in the raygen).
 
+**Step 3, uneven drying (29 Nov).** Drying mud is not evenly wet: its crests and rims, proud of the ground round
+them and open to the air, dry first, while its floors and hollows, where the water drains, stay wet. And soil
+darkens most in its first water: its reflectance falls off exponentially with its water content (Lobell and Asner
+2002, "Moisture effects on soil reflectance"; Lekner and Dorf 1988, "Why some things are darker when wet"), so damp
+soil is most of the way to its wet darkness, where the porous model laid the darkening on linearly.
+ground_mud_rim(), on mud only (ground_deform_mud()): the field's relief over its mean some 8 cm round (berms, rut
+lips) plus the mud scan's lumps (ground_mud_relief()), as -1 (hollow) to 1 (crest) over 1.5 cm. It shifts the mud's
+own wet look, the field's darkening (B) and gloss (A), by half (crests half as dark and glossy, hollows half again:
+ground_mud_rim_tint()); and the pore water's saturation after rain by up to 0.35 at mid drying (scaled by 4 s (1 - s),
+none on fully wet or dry ground), whose look then eases in as (1 - exp(-3 s)) / (1 - exp(-3)) (ground_mud_wetness()).
+Raster and path tracer apply the same lines. Bench: --view=ruts --mud=0.3,0.7: the berm tops and the pit's lip read
+lighter and duller, the floors as before. A first cut shifted only the pore water, which this bench never has
+without rain, and changed nothing.
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with

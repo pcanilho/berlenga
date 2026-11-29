@@ -508,8 +508,18 @@ void fragment() {
 // ---------------------------------------------------------------------------------------------------------
 // Relations
 
+// The Marshall-Palmer fit holds down to light drizzle; below RAIN_FIT_FLOOR the size spectrum stays the floor's and the
+// drops thin in proportion to the rate (rain_fit_share), so the far tail of a storm's rain (a ten-thousandth of a mm/h
+// or less) puts as few drops in the air as it brings water. With the spectrum held, the number stayed the floor's
+// for any rate above zero: a storm 17 km off filled the air round the camera with drizzle.
+static constexpr float RAIN_FIT_FLOOR = 0.01f; // mm/h
+
+static float rain_fit_share(float p_rate_mm_h) {
+	return CLAMP(p_rate_mm_h / RAIN_FIT_FLOOR, 0.0f, 1.0f);
+}
+
 float RainFall3D::drop_size_slope(float p_rate_mm_h) {
-	return 4.1f * Math::pow(MAX(p_rate_mm_h, 0.01f), -0.21f);
+	return 4.1f * Math::pow(MAX(p_rate_mm_h, RAIN_FIT_FLOOR), -0.21f);
 }
 
 float RainFall3D::drop_number_density(float p_rate_mm_h, float p_min_size_mm) {
@@ -517,7 +527,7 @@ float RainFall3D::drop_number_density(float p_rate_mm_h, float p_min_size_mm) {
 		return 0.0f;
 	}
 	const float l = drop_size_slope(p_rate_mm_h);
-	return 8000.0f / l * Math::exp(-l * p_min_size_mm);
+	return 8000.0f / l * Math::exp(-l * p_min_size_mm) * rain_fit_share(p_rate_mm_h);
 }
 
 float RainFall3D::terminal_velocity(float p_size_mm) {
@@ -531,7 +541,7 @@ float RainFall3D::impact_flux(float p_rate_mm_h, float p_min_size_mm, float p_ma
 	const float l = drop_size_slope(p_rate_mm_h);
 	const float l2 = l + 0.6f;
 	const float f = 9.65f * (Math::exp(-l * p_min_size_mm) - Math::exp(-l * p_max_size_mm)) / l - 10.3f * (Math::exp(-l2 * p_min_size_mm) - Math::exp(-l2 * p_max_size_mm)) / l2;
-	return MAX(8000.0f * f, 0.0f);
+	return MAX(8000.0f * f, 0.0f) * rain_fit_share(p_rate_mm_h);
 }
 
 float RainFall3D::rain_extinction(float p_rate_mm_h) {
@@ -541,7 +551,7 @@ float RainFall3D::rain_extinction(float p_rate_mm_h) {
 		return 0.0f;
 	}
 	const float l = drop_size_slope(p_rate_mm_h);
-	return 8000.0f * float(Math::PI) * 0.5f * 2.0f / (l * l * l) * 1e-6f;
+	return 8000.0f * float(Math::PI) * 0.5f * 2.0f / (l * l * l) * 1e-6f * rain_fit_share(p_rate_mm_h);
 }
 
 float RainFall3D::splash_parameter(float p_size_mm, float p_speed) {
@@ -934,7 +944,7 @@ void RainFall3D::_update(double p_delta) {
 	}
 	fall_process->set_shader_parameter("ratio", cur_ratio);
 	fall_process->set_shader_parameter("weight", cur_weight);
-	fall_process->set_shader_parameter("lambda", drop_size_slope(MAX(cur_rate, 0.01f)));
+	fall_process->set_shader_parameter("lambda", drop_size_slope(MAX(cur_rate, RAIN_FIT_FLOOR)));
 	fall_process->set_shader_parameter("d_min", min_drop_size);
 	// Drips: every particle runs fall, splash, wait; the wait sets the rate (a particle's cycle is max_drips / rate).
 	if (drips_enabled) {

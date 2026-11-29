@@ -560,7 +560,8 @@ void vertex() {
 	// the same rest pose for their varyings, so both move alike.
 	if (deform_rect.z > 0.0 && max(abs(duv.x - 0.5), abs(duv.y - 0.5)) < 0.5) {
 		float s = vertex_step;
-		vec2 g = vec2(snow_cut(p + vec2(s, 0.0)) - snow_cut(p - vec2(s, 0.0)), snow_cut(p + vec2(0.0, s)) - snow_cut(p - vec2(0.0, s)));
+		// The step's direction over two vertex steps either way, so every vertex of a cell the wall crosses finds it.
+		vec2 g = vec2(snow_cut(p + vec2(2.0 * s, 0.0)) - snow_cut(p - vec2(2.0 * s, 0.0)), snow_cut(p + vec2(0.0, 2.0 * s)) - snow_cut(p - vec2(0.0, 2.0 * s)));
 		float gl = length(g);
 		if (gl > 0.1) {
 			vec2 dir = g / gl; // toward the top
@@ -581,9 +582,11 @@ void vertex() {
 					}
 				}
 				float te = 0.5 * (lo + hi);
-				// Only the vertices nearest the edge (within half a cell's diagonal) move, all onto the same two lines,
-				// so none passes another and no triangle folds over.
-				if (abs(te) <= 0.7071 * s) {
+				// Every corner of a cell the wall crosses moves (within a cell's diagonal and a bit: at half the diagonal a
+				// row now and then kept no vertex on the lip, its wall triangle reached back to the top's next vertex, and the
+				// lip's shadow on the floor came out sawtoothed). All move across the edge onto the same two lines, so none
+				// passes another and no triangle folds over (two on one line make a flat sliver).
+				if (abs(te) <= 1.5 * s) {
 					float side = snow_cut(p) >= mid ? 1.0 : -1.0;
 					snap_level = side > 0.0 ? fb : fa;
 					snapped = true;
