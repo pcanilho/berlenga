@@ -26,6 +26,8 @@ extends Node3D
 #                     --out=path.png, --pt [--spp=N], --res=WxH, --sun=elev,azimuth
 #                     --occlusion=1 culls with the occlusion buffer (the ground as occluder unless --terrain-occluder=0),
 #                     --props=N boxes scattered over the world for it to cull; the log gives objects and primitives drawn
+#                     --far-cached=0 the far shadow cascades drawn whole each frame (far_cascades_cached off), --moving=N
+#                     boxes moving every frame 4 to 12 km out, --shadow-max=M (20000); the log gives shadow pass counts
 #   --sky-check       sky occlusion on a large world: the whole world at 8 m (as small worlds bake it) against the
 #                     32 m whole-world grid plus the 8 m window round --focus=x,z (0,-17000 by default): times, memory
 #                     and the view factor's difference inside the window
@@ -479,6 +481,9 @@ func _view() -> void:
 	get_viewport().use_occlusion_culling = args.get("occlusion", "0") != "0"
 	landscape.terrain_occluder = args.get("terrain-occluder", "1") != "0"
 	_props(int(args.get("props", "0")))
+	# Far cascades kept in two parts (on by default); --moving=N boxes that move every frame, among them.
+	ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/far_cascades_cached", args.get("far-cached", "1") != "0")
+	_movers(int(args.get("moving", "0")))
 	var w := 0
 	while args.has("pt") and RenderingServer.has_method("is_pathtracing_ready") and w < 400 and not RenderingServer.call("is_pathtracing_ready"):
 		await get_tree().process_frame
@@ -495,6 +500,32 @@ func _view() -> void:
 	var vp := get_viewport().get_viewport_rid()
 	_log("saved %s: occlusion %s, occluder %d triangles, objects %d, primitives %d, draw calls %d" % [out, get_viewport().use_occlusion_culling, landscape.get_occluder_triangles(), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)])
 	_log("shadow passes: objects %d, primitives %d, draw calls %d (shadow-max %s)" % [RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME), args.get("shadow-max", "20000")])
+
+
+var movers: Array[MeshInstance3D] = []
+
+
+# Boxes that slide back and forth over the basin floor 4 to 12 km out, by frame count (the same in every run).
+func _movers(n: int) -> void:
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(40, 80, 40)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	for i in n:
+		var a := rng.randf_range(-1.2, 1.2) - PI * 0.5
+		var r := rng.randf_range(4000.0, 12000.0)
+		var m := MeshInstance3D.new()
+		m.mesh = mesh
+		m.position = cam.position + Vector3(cos(a) * r, 0.0, sin(a) * r)
+		m.position.y = gen.get_height(m.position) + 40.0
+		add_child(m)
+		movers.append(m)
+
+
+func _process(_delta: float) -> void:
+	var f := Engine.get_process_frames()
+	for i in movers.size():
+		movers[i].position.x += 6.0 * sin(f * 0.05 + i)
 
 
 # Boxes on the ground on a seeded scatter over the bowl and band, one instance each (occlusion culls per instance).

@@ -101,11 +101,33 @@ RDR2's forests.
    65% of the shadow objects and 55% of the shadow primitives, more than the whole camera pass (2,301 objects,
    83,598 primitives). Cutting the distance loses the ridges' shadows across the basin, so the fix stays caching:
    the far cascades re-rendered only when the sun or their casters change, or a few frames apart.
+   **Built (29 Nov, `rendering/lights_and_shadows/directional_shadow/far_cascades_cached`, on; cascades from
+   `far_cascades_from`, 2):** the far cascades kept in two parts, as the fork's cached positional shadows (Unreal's
+   virtual shadow map caching splits still and moving casters the same way): still casters drawn into a per-cascade
+   layer of the light's own cache only when the cascade's snapped window or the light's direction changes, a still
+   caster comes, goes or starts moving, or the camera goes 1% of the cascade's reach; moving casters (moved in the
+   last 90 frames, skinned, particles, animated materials) drawn over the copy each frame. Ring bench (220 frames,
+   20 moving boxes 4 to 12 km out): frames byte-identical on and off; shadow passes 1,780 to 542 objects, 187,194
+   to 85,636 primitives, 1,285 to 382 draw calls. Forward+ only; renderers without it now get every caster in one
+   set (the Mobile renderer was dropping moving casters from cached positional shadows).
+   Still open: dropping casters whose shadows fall only where the camera cannot see (Hill-Collin shafts).
 3. **Instances small enough to cull.** Foliage tiles, rock zones and object cells split per cell, so no merged
    multimesh spans a ridge (Decima clusters; Witcher 3 chunks).
+   **Audit (29 Nov): already so, nothing to build.** Raster instances are per cell everywhere that places: plants per
+   32 m tile and species (`VegetationField3D.tile_size`), its impostor and near cells inside that, grass per 8 m tile,
+   rocks per layer cell (2 to 8 m detail, 32 m scree, river and shore, 128 m tors, coast and the rest), the ground per
+   quadtree node or batch (Mountains). Only the path tracer merges rock cells (`rt_instanced_cells`), and it is not
+   culled by the occlusion buffer. A ridge km wide covers whole 128 m cells, so the occluder of step 1 can drop
+   them as they are.
 4. **Three plant bands** (Serious Sam 4). Near: today's tiles. Mid: impostor clusters per 128 m cell, placed by the
    same rules and seeds, so placement is locally stable (Horizon). Far: forest canopy in the terrain (height and
    colour from the stand map). Switch distances from benches.
+   **What exists (29 Nov):** near and mid are built: streamed plants with a thinned tail to `far_reach` (3) times
+   their range, impostor cells, `far_volume` (voxel leaf shells per tile to 2 km), `far_shell` (one draped cover
+   surface to 5 km: 2 m cells to 400 m, 8 m to 1.6 km, 32 m past it); trees carry their own far forms. The gap at
+   ring scale is past 5 km, the far side of a 44 km bowl: there only the ground's far colour is left. That band is
+   the ground material's (canopy height and colour from the stand map, Serious Sam 4's terrain forest), which the
+   Mountains thread owns as its texturing at range (item 6), so it is built with that thread, not apart from it.
 5. **Cells and HLOD** (World Partition; Star Engine containers). Rocks' far tier and props in the same 128 m cells,
    one proxy per far cell, cached in the world cache and rebuilt only where inputs change.
 6. **Later, only if measured:** GPU placement (Horizon), and two-pass HZB over a GPU-driven draw path (Anvil, Nanite,

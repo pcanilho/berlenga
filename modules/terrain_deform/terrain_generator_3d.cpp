@@ -2388,6 +2388,7 @@ bool TerrainGenerator3D::generate() {
 	result_min = float(sea_level + height_offset);
 	result_max = float(sea_level + (hmax - sea_level) * scale + height_offset);
 	heights.resize(n);
+	crest_weight.clear();
 	drainage.resize(n);
 	sediment.resize(n);
 	uplift_field.resize(n);
@@ -2454,6 +2455,8 @@ bool TerrainGenerator3D::generate() {
 	_bake_runoff(sea_mask);
 	// Lakes behind natural dams (they change the ground, so before the geology).
 	_make_lakes(sea_mask);
+	// The ground's grid is final from here (the touch-ups bake it again).
+	_bake_crest_weight();
 	if (!pre_coast.is_empty()) {
 		// Oxbows move with the ground under them. A reach's floodplain runs evenly between the final ground at its two
 		// ends (detail included), so the channel meets the river's course above and below it exactly: the water may
@@ -2663,6 +2666,7 @@ bool TerrainGenerator3D::generate() {
 		_brushes(brushes);
 		if (!brushes.is_empty()) {
 			_touch_up();
+			_bake_crest_weight();
 		}
 	}
 	last_generate_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
@@ -2727,6 +2731,7 @@ void TerrainGenerator3D::clear_result() {
 	}
 	tile_flow_texture.unref();
 	heights_generated.clear();
+	crest_weight.clear();
 	receivers_generated.clear();
 	water_body_generated.clear();
 	lakes_generated.clear();
@@ -2860,6 +2865,79 @@ constexpr real_t NOTCH_DROP = 25.0; // m: taller falls keep their face and get a
 constexpr real_t LIP_END = 8.0; // m before the lip and past the foot over which it fades
 } // namespace
 
+// The detail's crest weight at a grid node, from the node heights: low slope coherence (opposite slopes meeting) on
+// convex ground. The quarter gradients' mean length over their mean (Kass and Witkin 1987) as in _ground_detail.
+double TerrainGenerator3D::_crest_raw(int p_x, int p_z) const {
+	const real_t e = result_cell;
+	double nh[3][3];
+	for (int j = 0; j < 3; j++) {
+		const int z = CLAMP(p_z - 1 + j, 0, ny - 1);
+		for (int i = 0; i < 3; i++) {
+			nh[j][i] = double(heights[z * nx + CLAMP(p_x - 1 + i, 0, nx - 1)]);
+		}
+	}
+	double ngx = 0.0;
+	double ngz = 0.0;
+	double nlen = 0.0;
+	for (int b = 0; b < 2; b++) {
+		for (int a = 0; a < 2; a++) {
+			const double qx = (nh[b][a + 1] - nh[b][a] + nh[b + 1][a + 1] - nh[b + 1][a]) / (2.0 * e);
+			const double qz = (nh[b + 1][a] - nh[b][a] + nh[b + 1][a + 1] - nh[b][a + 1]) / (2.0 * e);
+			ngx += 0.25 * qx;
+			ngz += 0.25 * qz;
+			nlen += 0.25 * Math::sqrt(qx * qx + qz * qz);
+		}
+	}
+	const double c = CLAMP(nlen > 1e-9 ? (Math::sqrt(ngx * ngx + ngz * ngz) / nlen - 0.3) / 0.6 : 0.0, 0.0, 1.0);
+	const double convex = -(nh[1][0] + nh[1][2] + nh[0][1] + nh[2][1] - 4.0 * nh[1][1]) / (4.0 * e);
+	const double t = CLAMP(convex / 0.05, 0.0, 1.0);
+	return (1.0 - c * c * (3.0 - 2.0 * c)) * t * t * (3.0 - 2.0 * t);
+}
+
+// The largest raw weight of the node and the nodes round it, so a summit standing between nodes has its full weight
+// on all four.
+double TerrainGenerator3D::_crest_node(int p_x, int p_z) const {
+	double m = 0.0;
+	for (int dz = -1; dz <= 1; dz++) {
+		for (int dx = -1; dx <= 1; dx++) {
+			m = MAX(m, _crest_raw(CLAMP(p_x + dx, 0, nx - 1), CLAMP(p_z + dz, 0, ny - 1)));
+		}
+	}
+	return m;
+}
+
+// The crest weight of every node, once the ground's grid is final: a sample then reads 16 values instead of working
+// out 144 stencils. Exactly _crest_node's values, so the ground is the same either way.
+void TerrainGenerator3D::_bake_crest_weight() {
+	const int n = nx * ny;
+	crest_weight.clear();
+	if (nx < 2 || ny < 2 || heights.size() != uint32_t(n)) {
+		return;
+	}
+	LocalVector<float> raw;
+	raw.resize(n);
+	TerrainClimate::parallel_for(ny, [&](int z) {
+		for (int x = 0; x < nx; x++) {
+			raw[z * nx + x] = float(_crest_raw(x, z));
+		}
+	});
+	LocalVector<float> out;
+	out.resize(n);
+	TerrainClimate::parallel_for(ny, [&](int z) {
+		for (int x = 0; x < nx; x++) {
+			float m = 0.0f;
+			for (int dz = -1; dz <= 1; dz++) {
+				const int zz = CLAMP(z + dz, 0, ny - 1);
+				for (int dx = -1; dx <= 1; dx++) {
+					m = MAX(m, raw[zz * nx + CLAMP(x + dx, 0, nx - 1)]);
+				}
+			}
+			out[z * nx + x] = m;
+		}
+	});
+	crest_weight = std::move(out);
+}
+
 float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_ledge) const {
 	const float base = _sample(heights, p_x, p_z);
 	if (!detail_enabled || detail_octaves <= 0 || detail_depth <= 0.0 || Math::is_nan(base)) {
@@ -2909,13 +2987,35 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 	// its fade target, raised over the flanks' mean by tens of metres in the few metres round a pointed summit
 	// (needle spires on a range's tops): the target fades out with the crest's weight, so a crest meets its flanks,
 	// and the ridged noise below gives it its broken line instead.
-	const double convex = -(hs[1][0] + hs[1][2] + hs[0][1] + hs[2][1] - 4.0 * hs[1][1]) / (4.0 * e);
+	// The weight is taken on the grid nodes, from the node heights themselves, and interpolated between them like the
+	// heights (Catmull-Rom). Measured at the sample, the stencil's curvature and coherence of the cubic surface swing
+	// with the sample's place in its cell, and the fade target (tens of metres) followed them into a comb of teeth
+	// along every crest; linear between the nodes it kinked at each one. Each node takes the largest weight of the
+	// nodes round it, so a summit standing between nodes still has its full weight on all four.
 	double w = 0.0;
 	{
-		const double c = CLAMP(coherence, 0.0, 1.0);
-		const double fade = 1.0 - c * c * (3.0 - 2.0 * c);
-		const double t = CLAMP(convex / 0.05, 0.0, 1.0);
-		w = fade * t * t * (3.0 - 2.0 * t);
+		const real_t fgx = CLAMP((p_x - rect.position.x) / e, real_t(0.0), real_t(nx - 1));
+		const real_t fgz = CLAMP((p_z - rect.position.y) / e, real_t(0.0), real_t(ny - 1));
+		const int ix = MIN(int(Math::floor(fgx)), nx - 2);
+		const int iz = MIN(int(Math::floor(fgz)), ny - 2);
+		const double tx = double(fgx) - ix;
+		const double tz = double(fgz) - iz;
+		auto cr = [](double p0, double p1, double p2, double p3, double t) -> double {
+			return p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
+		};
+		// The baked grid when the ground is final, else the same weights from the heights.
+		const bool baked = crest_weight.size() == heights.size();
+		double rows[4];
+		for (int j = 0; j < 4; j++) {
+			const int z = CLAMP(iz - 1 + j, 0, ny - 1);
+			double d[4];
+			for (int i = 0; i < 4; i++) {
+				const int x = CLAMP(ix - 1 + i, 0, nx - 1);
+				d[i] = baked ? double(crest_weight[z * nx + x]) : double(float(_crest_node(x, z)));
+			}
+			rows[j] = cr(d[0], d[1], d[2], d[3], tx);
+		}
+		w = CLAMP(cr(rows[0], rows[1], rows[2], rows[3], tz), 0.0, 1.0);
 	}
 	ep.fade_scale = 1.0 - w;
 	double off = TerrainErosionFilter::offset(ep, p_x, p_z, base, gx, gz, coherence);
@@ -7721,8 +7821,8 @@ void TerrainGenerator3D::_notification(int p_what) {
 			}
 			if (touch_wait >= 0.0) {
 				touch_wait -= get_process_delta_time();
-				if (touch_wait < 0.0 && apply_touch_ups()) {
-					write_to_terrain();
+				if (touch_wait < 0.0 && apply_touch_ups() && _get_terrain_node()) {
+					write_to_terrain(); // a Landscape3D reads the generator itself
 				}
 			}
 			if (preview_wait < 0.0 && touch_wait < 0.0 && sky_light_source.is_empty() && !sun_shadows && !sky_near) {
@@ -8356,6 +8456,7 @@ static constexpr double PLUNGE_DEPTH = 25.0; // m below the sea the face runs be
 
 void TerrainGenerator3D::_shape_coast(const LocalVector<uint8_t> &p_sea) {
 	const int n = nx * ny;
+	crest_weight.clear();
 	std::vector<uint8_t> land(n);
 	for (int i = 0; i < n; i++) {
 		land[i] = p_sea[i] ? 0 : 1;
@@ -9119,6 +9220,7 @@ Array TerrainGenerator3D::get_inflow_cells() const {
 
 void TerrainGenerator3D::_make_lakes(const LocalVector<uint8_t> &p_sea) {
 	const int n = nx * ny;
+	crest_weight.clear();
 	lake_info.clear();
 	water_body.resize(n);
 	water_depth.clear();
@@ -10854,6 +10956,7 @@ void TerrainGenerator3D::_touch_up() {
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	heights = heights_generated;
+	crest_weight.clear();
 	touch_mask.clear();
 	touch_flat.clear();
 	LocalVector<TerrainBrush3D *> brushes;
@@ -11128,6 +11231,7 @@ bool TerrainGenerator3D::apply_touch_ups() {
 	holes.clear();
 	emit_signal(SNAME("changing"));
 	_touch_up();
+	_bake_crest_weight();
 	emit_signal(SNAME("generated"));
 	if (auto_water.is_valid()) {
 		_auto_water(); // the lakes and rivers re-solved round the touch-ups
