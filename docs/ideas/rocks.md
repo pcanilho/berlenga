@@ -1702,5 +1702,7 @@ landscape's relief, without the recess) and set back into the face in 10 cm step
 recessed face (its front never behind the recess); 69 that still stand proud are left out. Rockfall and talus stones:
 the seat, the slope, the curvature and the underside sinks could add up to a stone's whole height on a steep relief-
 drawn slope; at least 40% of its height now stands over the ground at its centre.
-Still open: the live rockfall test looses the biggest cliff piece, now a kit pillar of 20 m or more, which jumps out
-and stops rather than falling (fails with or without the set-back; since the kit pillars, 26 Nov).
+Live rockfall: a loosed block was moved off the face plane by its reach (its farthest point from its centre) before
+it turned dynamic. For a kit pillar 20 m tall that is 12 m, which started it inside the far side of a gully or a spur,
+and the solver threw it out sideways and it stopped. It now moves out by its own extent along the face normal (its
+ellipsoid's support there), so the 1500 t pillar the test looses slides and falls down the face.
