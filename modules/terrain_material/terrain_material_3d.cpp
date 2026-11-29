@@ -179,17 +179,17 @@ void TerrainMaterialLayer::_bind_methods() {
 // --- TerrainMaterial3D --------------------------------------------------------------------------------------------
 
 static const char *LAYER_NAMES[TerrainMaterial3D::LAYER_MAX] = { "rock", "scree", "soil", "alluvium", "sand" };
-static const char *OVERLAY_NAMES[TerrainMaterial3D::OVERLAY_MAX] = { "rock_variant", "cliff", "cured", "bare_soil", "bare_alluvium", "bank", "trail", "bed", "beach", "mud", "burn", "snow" };
+static const char *OVERLAY_NAMES[TerrainMaterial3D::OVERLAY_MAX] = { "rock_variant", "cliff", "cured", "bare_soil", "bare_alluvium", "bank", "trail", "bed", "beach", "mud", "burn", "bare_cold", "snow" };
 // Which layers each overlay sits on and the mask (a component of the layer function's om or om2) that carries it.
 // Overlays apply in this order, so a later one wins where masks overlap (a cliff face over the rock variant, mud over a trail).
 #define TM_L(m_layer) (1 << TerrainMaterial3D::m_layer)
 static const int OVERLAY_PARENTS[TerrainMaterial3D::OVERLAY_MAX] = {
 	TM_L(LAYER_ROCK), TM_L(LAYER_ROCK), TM_L(LAYER_SOIL) | TM_L(LAYER_ALLUVIUM), TM_L(LAYER_SOIL), TM_L(LAYER_ALLUVIUM),
 	TM_L(LAYER_SOIL) | TM_L(LAYER_ALLUVIUM), TM_L(LAYER_SOIL) | TM_L(LAYER_ALLUVIUM), TM_L(LAYER_ALLUVIUM), TM_L(LAYER_SAND),
-	TM_L(LAYER_SOIL) | TM_L(LAYER_ALLUVIUM), TM_L(LAYER_SOIL) | TM_L(LAYER_ALLUVIUM), 0
+	TM_L(LAYER_SOIL) | TM_L(LAYER_ALLUVIUM), TM_L(LAYER_SOIL) | TM_L(LAYER_ALLUVIUM), TM_L(LAYER_SOIL) | TM_L(LAYER_ALLUVIUM), 0
 };
 #undef TM_L
-static const char *OVERLAY_MASK[TerrainMaterial3D::OVERLAY_MAX] = { "om.y", "om.x", "om.x", "om.y", "om.y", "om.w", "om2.y", "om2.x", "om.x", "om.z", "om2.z", "" };
+static const char *OVERLAY_MASK[TerrainMaterial3D::OVERLAY_MAX] = { "om.y", "om.x", "om.x", "om.y", "om.y", "om.w", "om2.y", "om2.x", "om.x", "om.z", "om2.z", "om2.w", "" };
 static const Color LAYER_DEFAULT_COLORS[TerrainMaterial3D::LAYER_MAX] = {
 	Color(0.36, 0.35, 0.33), Color(0.41, 0.40, 0.37), Color(0.2, 0.22, 0.1), Color(0.28, 0.27, 0.16), Color(0.7, 0.62, 0.46)
 };
@@ -305,7 +305,12 @@ global uniform vec4 weather_climate; // WeatherMap3D's season climate: x precipi
 uniform bool tm_bare_on = true;
 uniform vec4 tm_bare_soil_color : source_color = vec4(0.49, 0.40, 0.33, 1.0);
 uniform vec4 tm_bare_alluvium_color : source_color = vec4(0.60, 0.55, 0.49, 1.0);
+// The bare patches where the cause is cold (frost-shattered regolith), WorldContracts::climate_bare_cold_fraction_at.
+uniform vec4 tm_bare_cold_color : source_color = vec4(0.47, 0.45, 0.42, 1.0);
 uniform vec4 tm_cured_cover_color : source_color = vec4(0.52, 0.45, 0.30, 1.0);
+// The cover between the bare patches on cold ground (July under about 11 C): no sward but a low mat of mosses, lichens
+// and cushion plants, dull grey-olive (fell-field and tundra cover, Walker et al. 2005), by 1 - smoothstep(3, 11, July).
+uniform vec4 tm_tundra_cover_color : source_color = vec4(0.33, 0.31, 0.22, 1.0);
 )";
 	// The shared bare-soil rule and patches (WorldContracts::climate_bare_shader_code(): wc_climate_bare, wc_bare_patch,
 	// wc_climate_cured), the same the grass fields thin their blades by; before the grass ground code, whose turf cures
@@ -2244,6 +2249,14 @@ void fragment() {
 		hb[1] = w[1] + h * tm_blend_depth * 2.0;
 	}
 	float tm_bare_k = w[2] + w[3] > 1e-3 ? wc_bare_patch(wp, tm_climate_bare(wp), tm_fp0) : 0.0;
+	// The bare patches by their cause: dry ground is a crust of fines that cracks, cold ground frost-shattered regolith
+	// (angular gravel in silt, no crust); each its own scan and colour (WorldContracts::climate_bare_cold_fraction_at).
+	float tm_bare_cf = tm_bare_k > 0.0 ? wc_climate_bare_cold(wp) : 0.0;
+	float tm_bare_cold_k = tm_bare_k * tm_bare_cf * TM_BARE_COLD_SCAN;
+	vec3 tm_bare_soil_rgb = mix(tm_bare_soil_color.rgb, tm_bare_cold_color.rgb, tm_bare_cf);
+	vec3 tm_bare_alluvium_rgb = mix(tm_bare_alluvium_color.rgb, tm_bare_cold_color.rgb, tm_bare_cf);
+	// The cover between them: a green sward where summers are warm, a moss and lichen mat where they are cold.
+	float tm_tundra = tm_bare_on && w[2] + w[3] > 1e-3 ? 1.0 - smoothstep(3.0, 11.0, wc_climate_july(wp)) : 0.0;
 	// The bare share of this pixel's ground, for the turf tint and far plant colour below: none over bare soil.
 	float tm_bare_g = tm_bare_k * clamp(w[2] + w[3], 0.0, 1.0);
 	// The cover between the bare patches: the soil layer's colour is a green vegetated topsoil, which in a summer-dry
@@ -2270,12 +2283,12 @@ void fragment() {
 			}
 		}
 	}
-	vec4 tm_om_soil = vec4(tm_cured * (1.0 - tm_bare_k), tm_bare_k, tm_om_mud, tm_om_bank);
-	vec4 tm_om2_soil = vec4(0.0, tm_om_trail, tm_om_burn, 0.0);
-	vec4 tm_om_alluvium = vec4(0.8 * tm_cured * (1.0 - tm_bare_k), tm_bare_k, tm_om_mud, tm_om_bank);
+	vec4 tm_om_soil = vec4(tm_cured * (1.0 - tm_bare_k), tm_bare_k - tm_bare_cold_k, tm_om_mud, tm_om_bank);
+	vec4 tm_om2_soil = vec4(0.0, tm_om_trail, tm_om_burn, tm_bare_cold_k);
+	vec4 tm_om_alluvium = vec4(0.8 * tm_cured * (1.0 - tm_bare_k), tm_bare_k - tm_bare_cold_k, tm_om_mud, tm_om_bank);
 	// Channel beds: where the drainage area is a hundred times the alluvium's threshold the flow keeps the fines moving
 	// and leaves a bed of rounded gravel (bedload channels; Church 2006), on gentle ground.
-	vec4 tm_om2_alluvium = vec4(tm_drain > -1e8 ? smoothstep(tm_alluvium_area + 1.5, tm_alluvium_area + 2.5, tm_drain) * smoothstep(0.9, 0.96, tm_cn.y) : 0.0, tm_om_trail, tm_om_burn, 0.0);
+	vec4 tm_om2_alluvium = vec4(tm_drain > -1e8 ? smoothstep(tm_alluvium_area + 1.5, tm_alluvium_area + 2.5, tm_drain) * smoothstep(0.9, 0.96, tm_cn.y) : 0.0, tm_om_trail, tm_om_burn, tm_bare_cold_k);
 	// The beach: sand within a few metres of the sea (the swash, berm and seabed); dunes inland keep the sand's own.
 	vec4 tm_om_sand = vec4(1.0 - smoothstep(tm_beach_height, tm_beach_height + 4.0, wp.y - tm_sea_level), 0.0, 0.0, 0.0);
 	vec4 tm_om2_sand = vec4(0.0);
@@ -2285,7 +2298,7 @@ void fragment() {
 		vec3 d;
 		float h;
 		tm_soil(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_soil, tm_om2_soil, a, r, d, h);
-		a *= mix(mix(mix(tm_soil_color.rgb, tm_cured_cover(wp, tm_fp0, tm_bare_soil_color.rgb), tm_cured), tm_bare_soil_color.rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b), tm_om_burn) / max(tm_soil_color.rgb, vec3(1e-3));
+		a *= mix(mix(mix(mix(tm_soil_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_soil_rgb), tm_cured), tm_bare_soil_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b), tm_om_burn) / max(tm_soil_color.rgb, vec3(1e-3));
 		alb[2] = a;
 		rgh[2] = r;
 		dns[2] = d;
@@ -2297,7 +2310,7 @@ void fragment() {
 		vec3 d;
 		float h;
 		tm_alluvium(wp, tm_pn, cliff, tm_dpx, tm_dpy, tm_om_alluvium, tm_om2_alluvium, a, r, d, h);
-		a *= mix(mix(mix(tm_alluvium_color.rgb, tm_cured_cover(wp, tm_fp0, tm_bare_alluvium_color.rgb), 0.8 * tm_cured), tm_bare_alluvium_color.rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b), tm_om_burn) / max(tm_alluvium_color.rgb, vec3(1e-3));
+		a *= mix(mix(mix(mix(tm_alluvium_color.rgb, tm_tundra_cover_color.rgb, tm_tundra), tm_cured_cover(wp, tm_fp0, tm_bare_alluvium_rgb), 0.8 * tm_cured), tm_bare_alluvium_rgb, tm_bare_k), tm_burn_tint(wp, tm_burn_b), tm_om_burn) / max(tm_alluvium_color.rgb, vec3(1e-3));
 		alb[3] = a;
 		rgh[3] = r;
 		dns[3] = d;
@@ -3133,6 +3146,8 @@ void fragment() {
 	// The mud overlay's mask: GroundSurface3D's own mud (ruts, digs, wallows and laid mud where the soil is wet
 	// enough to be mud; material.cpp ground_deform_mud()), where the ground deforms at all.
 	c = c.replace("TM_OM_MUD", ground_deform_enabled ? "ground_deform_mud(wp)" : "0.0");
+	// Without a cold scan the cold bare patches keep the dry one's scan (their colour still follows the cause).
+	c = c.replace("TM_BARE_COLD_SCAN", overlays[OVERLAY_BARE_COLD].is_valid() ? "1.0" : "0.0");
 	return c;
 }
 
@@ -3170,7 +3185,9 @@ void TerrainMaterial3D::_update_params() {
 	set_shader_parameter("tm_bare_on", climate_bare_soil);
 	set_shader_parameter("tm_bare_soil_color", bare_soil_color);
 	set_shader_parameter("tm_bare_alluvium_color", bare_alluvium_color);
+	set_shader_parameter("tm_bare_cold_color", bare_cold_color);
 	set_shader_parameter("tm_cured_cover_color", cured_cover_color);
+	set_shader_parameter("tm_tundra_cover_color", tundra_cover_color);
 	if (sky_occlusion_enabled) {
 		set_shader_parameter("tm_sky_occlusion", sky_occlusion);
 		set_shader_parameter("tm_far_shadow_start", far_shadow_start);
@@ -3425,7 +3442,9 @@ MAT_SETTER(float, snow_max_slope, CLAMP(p_value, 0.0f, 90.0f))
 MAT_SETTER(bool, climate_bare_soil, p_value)
 MAT_SETTER(const Color &, bare_soil_color, p_value)
 MAT_SETTER(const Color &, bare_alluvium_color, p_value)
+MAT_SETTER(const Color &, bare_cold_color, p_value)
 MAT_SETTER(const Color &, cured_cover_color, p_value)
+MAT_SETTER(const Color &, tundra_cover_color, p_value)
 MAT_SETTER_CODE(const String &, detail_code)
 MAT_SETTER_CODE(bool, grass_tint_enabled)
 // RockField3D's ground detail cover (see the shader's tm_gc_cover): null maps turn it off.
@@ -3546,6 +3565,8 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 	w[LAYER_SAND] = sand;
 	const float bare = climate_bare_soil ? MAX(WorldContracts::climate_bare_share_at(Vector3(p_position.x, y, p_position.z)), 0.0f) /* both shares follow the ground height */ : 0.0f;
 	const float cured = climate_bare_soil ? MAX(WorldContracts::climate_cured_share_at(Vector3(p_position.x, y, p_position.z)), 0.0f) : 0.0f;
+	const float tundra = climate_bare_soil ? 1.0f - Math::smoothstep(3.0f, 11.0f, WorldContracts::climate_july_at(Vector3(p_position.x, y, p_position.z))) : 0.0f;
+	const float bare_cold = bare > 0.0f ? WorldContracts::climate_bare_cold_fraction_at(Vector3(p_position.x, y, p_position.z)) : 0.0f;
 	Color c(0, 0, 0, 0);
 	float total = 0.0f;
 	for (int i = 0; i < LAYER_MAX; i++) {
@@ -3554,11 +3575,14 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 		}
 		const Ref<TerrainMaterialLayer> &l = layers[i];
 		Color lc = (l.is_valid() ? l->get_color() : LAYER_DEFAULT_COLORS[i]).srgb_to_linear();
+		if (tundra > 0.0f && (i == LAYER_SOIL || i == LAYER_ALLUVIUM)) {
+			lc = lc.lerp(tundra_cover_color.srgb_to_linear(), tundra); // the cold ground's moss and lichen mat
+		}
 		if (cured > 0.0f && (i == LAYER_SOIL || i == LAYER_ALLUVIUM)) {
 			lc = lc.lerp(cured_cover_color.srgb_to_linear(), i == LAYER_SOIL ? cured : 0.8f * cured); // the cover cured to straw
 		}
 		if (bare > 0.0f && (i == LAYER_SOIL || i == LAYER_ALLUVIUM)) {
-			lc = lc.lerp((i == LAYER_SOIL ? bare_soil_color : bare_alluvium_color).srgb_to_linear(), bare); // the patches' mean, as the shader from afar
+			lc = lc.lerp((i == LAYER_SOIL ? bare_soil_color : bare_alluvium_color).lerp(bare_cold_color, bare_cold).srgb_to_linear(), bare); // the patches' mean, as the shader from afar
 		}
 		const float por = l.is_valid() ? l->get_porosity() : 0.7f;
 		c.r += lc.r * w[i];
@@ -3620,7 +3644,9 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_PROP(Variant::BOOL, climate_bare_soil, is_climate_bare_soil, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::COLOR, bare_soil_color, get_bare_soil_color, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::COLOR, bare_alluvium_color, get_bare_alluvium_color, PROPERTY_HINT_NONE, "")
+	BIND_PROP(Variant::COLOR, bare_cold_color, get_bare_cold_color, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::COLOR, cured_cover_color, get_cured_cover_color, PROPERTY_HINT_NONE, "")
+	BIND_PROP(Variant::COLOR, tundra_cover_color, get_tundra_cover_color, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::BOOL, ground_deform_enabled, is_ground_deform_enabled, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::BOOL, sky_occlusion_enabled, is_sky_occlusion_enabled, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::FLOAT, sky_occlusion, get_sky_occlusion, PROPERTY_HINT_RANGE, "0,1,0.01")
@@ -3649,6 +3675,7 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(OVERLAY_BEACH);
 	BIND_ENUM_CONSTANT(OVERLAY_MUD);
 	BIND_ENUM_CONSTANT(OVERLAY_BURN);
+	BIND_ENUM_CONSTANT(OVERLAY_BARE_COLD);
 	BIND_ENUM_CONSTANT(OVERLAY_SNOW);
 	BIND_ENUM_CONSTANT(OVERLAY_MAX);
 }
