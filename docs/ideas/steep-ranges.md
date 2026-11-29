@@ -173,8 +173,37 @@ only inside each fall's reach and runs in bands of rows in parallel; `get_waterf
 through a cell index, not a scan of every lip, and works the rivers in parallel, joined in river order. Generation
 121 s to 34 s.
 
-Next: sky occlusion per tile near the camera, a coarse whole-world grid for the far field, tiles in the world
-cache; the spray map the same way (it is still a whole-world 4 m texture).
+#### Sky occlusion near the camera (research, 29 Nov)
+
+Today one 8 m grid over the whole world: every node's horizons in 16 directions searched out to 4 km, then nine
+harmonics of the sky it sees, uploaded as one texture array. At 56 km that is 49 M nodes: 144 s, 4.6 GB in memory,
+about 1.2 GB of texture, and every sky light refresh redoes all 49 M nodes' harmonics.
+
+What is done elsewhere:
+
+- Clipmaps (Tanner, Migdal and Jones, "The Clipmap", SIGGRAPH 1998; the geometry clipmaps of Losasso and Hoppe 2004):
+  a fixed-size window of fine texels that follows the viewer, addressed toroidally so a move only rewrites the new
+  strip, over a coarse level for everything else. Far Cry 4/5's adaptive virtual textures (Chen, GDC 2015) are the
+  same idea with pages.
+- Horizons from several resolutions: Timonen and Westerholm 2010 ("Scalable height field self-shadowing") sweep
+  coarser data for farther occluders; the horizon search already widens its steps with distance (8% a step), so far
+  samples can come from a coarser grid with no change in what they measure.
+- Baked world AO at low resolution for the far field, finer near the player: Ghost Recon Wildlands (Ubisoft, GDC
+  2017 landscape talks), Horizon Zero Dawn's world data per tile (Guerrilla, GDC 2017).
+
+Plan:
+
+1. A far grid over the whole world at a coarser cell (`sky_far_cell`, 32 m: 3 M nodes at 56 km), baked at
+   generation as today. Worlds whose 8 m grid fits a node budget keep the single grid exactly as now.
+2. A near window of `sky_cell` (8 m) nodes round the camera (8 km a side), in 1 km tiles computed on worker threads
+   as the camera moves: heights at 8 m over the tile and 1 km round it, the far grid's heights past that. A tile's
+   horizons and view factor go to the world cache; its harmonics are redone with the sky light as now.
+3. The terrain shader reads the near window where it has it (a toroidal texture array, `terrain_sky_near_rect`),
+   the far grid elsewhere, blending over the window's last 500 m so no edge shows.
+4. Far sun shadows the same way: the sun's horizon map near the camera at 8 m, the far grid's at 32 m.
+
+Check: on a 16 km world (the whole 8 m grid still fits), the windowed result against the full bake: view factor
+and horizons within a few percent in the window, raster and path-traced frames compared at 100% crop.
 
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
