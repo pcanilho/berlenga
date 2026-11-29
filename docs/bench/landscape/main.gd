@@ -834,6 +834,15 @@ func _ready() -> void:
 					var v: Variant = (pr[1] == "true") if pr[1] in ["true", "false"] else float(pr[1])
 					rocks.set(pr[0], v)
 					_log("rocks: %s = %s" % [pr[0], str(rocks.get(pr[0]))])
+		if args.has("mat-prop") and landscape != null and landscape.material != null:
+			# --mat-prop=name:value[;name:value]: TerrainMaterial3D properties set from the start (true/false or numbers),
+			# for a before frame as its own run (e.g. climate_bare_soil:false).
+			for kv in String(args["mat-prop"]).split(";"):
+				var mp := kv.split(":")
+				if mp.size() == 2 and mp[0] in landscape.material:
+					var mv: Variant = (mp[1] == "true") if mp[1] in ["true", "false"] else float(mp[1])
+					landscape.material.set(mp[0], mv)
+					_log("ground material: %s = %s" % [mp[0], str(landscape.material.get(mp[0]))])
 		if args.has("rock-density"):
 			# --rock-density=F: every layer's density times F (memory tests).
 			for li in 9:
