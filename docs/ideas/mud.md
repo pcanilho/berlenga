@@ -1634,6 +1634,13 @@ into the near field (1.56 cm texels resolve the 45 mm bars), so no sub-texel tre
 pattern and phase stored per print. Raster and path tracer apply the same lines. Bench: --view=ruts --mud=0.3,0.7
 --cam=-0.2,0.5,-2.8,-1.0,0.0,-1.6 (close on the churned floor).
 
+**Step 6, subsoil in deep ruts (29 Nov).** Soil is layered: a dark topsoil (the A horizon, rich in organic matter,
+some 15 to 25 cm deep, about Munsell 10YR 3/2) over a lighter, warmer subsoil (the B horizon, its iron oxidised,
+about 10YR 5/6). A rut cut past the topsoil shows the subsoil on its walls, banded by depth, and its churned floor a
+mix of the two. ground_mud_subsoil(), on mud: past the field's depression (R) of 18 cm, wandering 3 cm either way
+over some 40 cm, the albedo goes toward the subsoil's (a factor 1.6, 1.4, 1.0, under the Munsell ratio since the
+patch's tint already darkens worked mud), half on floors, capped at 0.9. Raster and path tracer apply the same lines.
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with
