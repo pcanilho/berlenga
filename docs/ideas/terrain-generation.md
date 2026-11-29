@@ -295,7 +295,8 @@ and notched it into a regular comb of teeth a few metres tall, plain on summit s
 crests and spurs straight, which lost character. Now the gullies keep 40% on crests (`crest_keep`; along crests
 the offset bends about half as much as without the fade, bench check), and a ridged gradient-noise fBm (Musgrave's
 ridged multifractal family) takes over where they fade, on convex ground only, so crests get irregular pinnacles
-and cols (`detail_crest`, amplitude twice the gully amplitude). Valley floors (concave) get no crest noise. The
+and cols (`detail_crest`, default 2: twice the gully amplitude, doubled on 29 Nov once the noise was centred and
+lifted crests no more). Valley floors (concave) get no crest noise. The
 jagged colour borders in the first shots were the bench's colouring, per vertex on a 4 m mesh; the bench now
 colours per pixel and builds the close view at 2 m through `sample_heights()`. Still open: the same function in the terrain material for detail under the vertex
 spacing (needs a GPU timing), and a ridge map output for texturing. Speed-ups when worlds grow: threading the per-cell passes, and FastFlow-style GPU
