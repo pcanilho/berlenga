@@ -510,6 +510,19 @@
 				Snow water equivalent (mm) lying at a position at the end of [param month] (0 January to 11 December), from the water balance of [method get_runoff_at]. 0 without a [member climate_recipe]. Cells that never melt out keep gaining (a glacier's accumulation; its flow is not modelled).
 			</description>
 		</method>
+		<method name="get_solifluction_at" qualifiers="const">
+			<return type="Vector3" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				The solifluction lobes at [param global_position] (x and z): x the thickness they add to the ground (m; [method get_height] includes it), y the front (0..1: the riser with its crest and toe, where the stones gather), z the tread behind it (0..1). Zero off the lobes.
+			</description>
+		</method>
+		<method name="get_solifluction_lobe_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many solifluction lobes the last [method generate] laid (see [member solifluction_lobes]).
+			</description>
+		</method>
 		<method name="get_soil_depth" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
@@ -966,6 +979,9 @@
 		</member>
 		<member name="soil_production" type="float" setter="set_soil_production" getter="get_soil_production" default="0.5">
 			Rate at which bare rock weathers into soil, in mm a year (P0 in Heimsath et al. 1997; measured 0.05 to 0.5). Ground eroding faster than this is bare rock: fast-rising ranges are bare, plains and gentle hills covered.
+		</member>
+		<member name="solifluction_lobes" type="float" setter="set_solifluction_lobes" getter="get_solifluction_lobes" default="1.0">
+			Solifluction lobes on cold, wet soil slopes of about 5 to 20 degrees: tongues of creeping soil, each a tread thickening downslope to a steep front 0.25 to 1.2 m high, in trains. Their climate is [member climate_recipe] (mean annual air under about +2 C at the height, 300 mm a year and up); none without one. 0 lays none; higher lays more of the suitable sites. [RockField3D] banks their fronts with stones.
 		</member>
 		<member name="spring_infiltration" type="float" setter="set_spring_infiltration" getter="get_spring_infiltration" default="0.35">
 			Share of the water yield that soaks into a hard band where it is at the surface, feeding [method get_contact_springs].
