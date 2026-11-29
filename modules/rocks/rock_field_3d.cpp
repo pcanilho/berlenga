@@ -124,6 +124,9 @@ constexpr int RF_MARK_BINS = 9;
 // Ground detail libraries (docs/ideas/ground-detail.md): the same shapes, drawn from one of their own LODs, at bins
 // RF_DETAIL_BIN + 0, 1, 2 for the pebble, gravel and fine classes.
 constexpr int RF_DETAIL_BIN = 8;
+// A coarse stone's bin for an old surface: the same shapes as bin 0, weathered and lichened as a stone lying for
+// millennia (block fields' blocks, relict since the last cold stage: Ballantyne 2018; Rea et al. 1996).
+constexpr int RF_OLD_BIN = 4;
 // Detail grains off screen that look smaller than this many degrees stay out of the path tracer (multimesh_set_rt_offscreen_cull).
 constexpr float RF_DETAIL_RT_CULL_DEG = 0.5f;
 // Triangles a ground detail stone is drawn with per class: a 1 cm grain a few pixels tall needs no more. (A MultiMesh
@@ -1323,6 +1326,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 			tries.sort_custom<TrySizeGreater>();
 			const RockGenerator::RockType type = rock_type;
 			const uint32_t key = _library_key(type, RockGenerator::FAMILY_SCREE, 0);
+			const uint32_t key_old = _library_key(type, RockGenerator::FAMILY_SCREE, RF_OLD_BIN); // block fields' blocks
 			for (const Try &tr : tries) {
 				// The footprint's mean radius (axes about 1.35, 0.7 and 1 times b over 2), nestled a little.
 				const float r = 0.45f * tr.size;
@@ -1351,6 +1355,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 				pd.follow = 0.8f;
 				pd.film = 0.0f;
 				if (tr.block) {
+					pd.key = key_old; // old: lichened, weathered in place since they were shattered
 					// Openwork: resting on each other more than sunk in fines, leaning (to 25 degrees). On a block
 					// stream the long (x) axis runs down the fall line and the blocks dip upslope (imbrication).
 					pd.sink = 0.06f + 0.08f * rng.randf();
@@ -3503,7 +3508,11 @@ static float rock_surface_age(RockGenerator::Family p_family) {
 	}
 }
 
-Ref<ShaderMaterial> RockField3D::_material(RockGenerator::RockType p_type, RockGenerator::Family p_family, bool p_detail) {
+Ref<ShaderMaterial> RockField3D::_material_for(uint32_t p_library, bool p_detail) {
+	return _material(key_type(p_library), RockGenerator::Family(key_family(p_library)), p_detail, key_bin(p_library) == RF_OLD_BIN);
+}
+
+Ref<ShaderMaterial> RockField3D::_material(RockGenerator::RockType p_type, RockGenerator::Family p_family, bool p_detail, bool p_old) {
 	// Blocks of the wall itself take the landscape's rock colour (a cave mouth's, and the cliff's courses: in their own
 	// stone colour the courses read as pale plates stuck on the face).
 	// Hoodoos, goblins, stacks and arches are the bedrock left standing (cut from the slope or the cliff round them), so
@@ -3511,7 +3520,7 @@ Ref<ShaderMaterial> RockField3D::_material(RockGenerator::RockType p_type, RockG
 	const bool p_group = p_family == RockGenerator::FAMILY_HOODOO || p_family == RockGenerator::FAMILY_GOBLIN;
 	// Ledge slabs are the caprock bed of the bench itself, standing out over its lip: the wall's rock too.
 	const bool p_cliff = p_family == RockGenerator::FAMILY_CAVE_MOUTH || p_family == RockGenerator::FAMILY_CLIFF_BLOCK || p_family == RockGenerator::FAMILY_CLIFF_PILLAR || p_family == RockGenerator::FAMILY_LEDGE || p_family == RockGenerator::FAMILY_SEA_STACK || p_family == RockGenerator::FAMILY_SEA_ARCH || p_group;
-	const float age = rock_surface_age(p_family);
+	const float age = p_old ? 1.0f : rock_surface_age(p_family);
 	const bool p_tufa = p_family == RockGenerator::FAMILY_TUFA;
 	const int mkey = int(p_type) + (p_cliff ? 1000 : 0) + int(age * 10.0f + 0.5f) * 10000 + (p_detail ? 2000 : 0) + (p_group ? 4000 : 0) + (p_tufa ? 8000 : 0);
 	if (Ref<ShaderMaterial> *m = materials.getptr(mkey)) {
@@ -4538,7 +4547,7 @@ Color RockField3D::_stone_custom(const TerrainGenerator3D *p_gen, const Stone &p
 MultiMeshInstance3D *RockField3D::_add_group_instance(const Ref<MultiMesh> &p_multimesh, uint32_t p_library, real_t p_visibility, real_t p_margin, bool p_detail) {
 	MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 	mmi->set_multimesh(p_multimesh);
-	mmi->set_material_override(_material(key_type(p_library), RockGenerator::Family(key_family(p_library)), p_detail));
+	mmi->set_material_override(_material_for(p_library, p_detail));
 	mmi->set_visibility_range_end(p_visibility);
 	mmi->set_visibility_range_end_margin(p_margin);
 	add_child(mmi, false, INTERNAL_MODE_BACK);
@@ -5345,7 +5354,7 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 			mm->set_instance_count(sh.count);
 			RS::get_singleton()->multimesh_set_buffer(mm->get_rid(), sh.buffer);
 			r_mms.push_back(mm);
-			const Ref<Material> mat = _material(key_type(sh.library), RockGenerator::Family(key_family(sh.library)), true);
+			const Ref<Material> mat = _material_for(sh.library, true);
 			r_mats.push_back(mat.is_valid() ? mat->get_rid() : RID());
 		}
 	};
@@ -6814,7 +6823,7 @@ void RockField3D::_update_close_up(bool p_wait) {
 			mm->set_use_custom_data(true);
 			mm->set_mesh(lib->close[v]);
 			mmi->set_multimesh(mm);
-			mmi->set_material_override(_material(key_type(lk), RockGenerator::Family(key_family(lk))));
+			mmi->set_material_override(_material_for(lk));
 			mmi->set_meta("rock_close_up", true);
 			add_child(mmi, false, INTERNAL_MODE_BACK);
 			mmi->set_as_top_level(true);
@@ -6925,7 +6934,7 @@ void RockField3D::_update_moss(const HashMap<uint64_t, LocalVector<Transform3D>>
 			job->params.xform = xf;
 			job->params.custom = cd;
 			job->params.moss_cover = float(moss_cover) * age_cover * (1.0f - varnish_amount); // none in arid climates (the shader's moss term too)
-			const Ref<ShaderMaterial> mat = _material(key_type(lk), RockGenerator::Family(key_family(lk)));
+			const Ref<ShaderMaterial> mat = _material_for(lk);
 			if (mat.is_valid()) {
 				const Variant pd = mat->get_shader_parameter("pole_direction");
 				if (pd.get_type() == Variant::VECTOR3) {
@@ -7256,7 +7265,7 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	const Color cd = p_grp.custom[p_k];
 	// Its own copy of the rock material, with the stone's instance data (ground, film, scale, seed), so the copy
 	// shades exactly like the stone it replaces.
-	Ref<ShaderMaterial> mat = _material(key_type(p_grp.library), RockGenerator::Family(key_family(p_grp.library)));
+	Ref<ShaderMaterial> mat = _material_for(p_grp.library);
 	if (mat.is_valid()) {
 		mat = mat->duplicate();
 		mat->set_shader_parameter("rock_instance", Vector4(cd.r, cd.g, cd.b, cd.a));
