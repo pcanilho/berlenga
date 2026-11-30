@@ -770,4 +770,6 @@ func _canopy_test() -> void:
 	rs.global_shader_parameter_set("terrain_canopy_map", canopy_textures[0].get_rid())
 	rs.global_shader_parameter_set("terrain_canopy_color", canopy_textures[1].get_rid())
 	rs.global_shader_parameter_set("terrain_canopy_rect", Vector4(-size * 0.5, -size * 0.5, size, size))
+	# --tree-reach=M: as a VegetationField3D publishes where its trees end (0: none, the material's canopy_start).
+	rs.global_shader_parameter_set("vegetation_tree_reach", float(args.get("tree-reach", "0")))
 	_log("canopy test map %d x %d at %.0f m" % [n, n, cell])

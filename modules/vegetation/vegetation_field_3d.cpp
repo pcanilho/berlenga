@@ -5481,6 +5481,16 @@ void VegetationField3D::_build_canopy(const PlaceSetup &p_setup, bool p_async) {
 	if (!canopy_map_enabled || !is_inside_tree()) {
 		return;
 	}
+	// Where the trees' own forms end (the farthest canopy species' reach: its range, times far_reach when its thinned
+	// tail streams), published so the ground's far forest band (TerrainMaterial3D canopy_far) begins exactly there.
+	tree_reach = 0.0f;
+	for (uint32_t s = 0; s < p_setup.species.size(); s++) {
+		const PlaceSpecies &ps = p_setup.species[s];
+		if (ps.sp.is_valid() && ps.sp->get_canopy_radius() > 0.0f && ps.sp->get_canopy_opacity() > 0.0f && !_context_only(ps.sp.ptr())) {
+			tree_reach = MAX(tree_reach, ps.reach);
+		}
+	}
+	RenderingServer::get_singleton()->global_shader_parameter_set("vegetation_tree_reach", tree_reach);
 	CanopyJob *job = memnew(CanopyJob);
 	job->t0 = OS::get_singleton()->get_ticks_usec();
 	// Crowns without a far colour: a sunlit broadleaf or needle crown from above (linear), as the cover map's.
@@ -5751,6 +5761,10 @@ void VegetationField3D::_canopy_clear() {
 	canopy_k.clear();
 	canopy_ground.clear();
 	canopy_w = canopy_h = 0;
+	if (tree_reach > 0.0f) {
+		tree_reach = 0.0f;
+		RenderingServer::get_singleton()->global_shader_parameter_set("vegetation_tree_reach", 0.0f);
+	}
 	if (canopy_texture.is_valid()) {
 		RenderingServer::get_singleton()->global_shader_parameter_set("terrain_canopy_rect", Vector4());
 		canopy_texture.unref();
@@ -8339,6 +8353,7 @@ void VegetationField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_canopy_texture"), &VegetationField3D::get_canopy_texture);
 	ClassDB::bind_method(D_METHOD("get_canopy_color_texture"), &VegetationField3D::get_canopy_color_texture);
 	ClassDB::bind_method(D_METHOD("get_canopy_rect"), &VegetationField3D::get_canopy_rect);
+	ClassDB::bind_method(D_METHOD("get_tree_reach"), &VegetationField3D::get_tree_reach);
 	ClassDB::bind_method(D_METHOD("get_canopy_at", "position"), &VegetationField3D::get_canopy_at);
 	ClassDB::bind_method(D_METHOD("set_far_volume", "enabled"), &VegetationField3D::set_far_volume);
 	ClassDB::bind_method(D_METHOD("set_bark_detail", "enabled"), &VegetationField3D::set_bark_detail);
