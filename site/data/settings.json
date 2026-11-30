@@ -4992,6 +4992,17 @@
    "topic": ""
   },
   {
+   "name": "City skyglow",
+   "settings": [
+    "WeatherMap3D.add_town_light()"
+   ],
+   "note": "",
+   "what": "towns light the cloud bases orange and raise a dome of light in the night air.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
    "name": "Eye adaptation",
    "settings": [
     "SkyClock.drive_exposure",
