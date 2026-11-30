@@ -40,6 +40,12 @@
 				How many columns the [member far_shell] holds now.
 			</description>
 		</method>
+		<method name="get_far_tree_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The number of far trees drawn while [member far_trees] is on.
+			</description>
+		</method>
 		<method name="get_near_radius" qualifiers="static">
 			<return type="float" />
 			<description>
@@ -126,7 +132,7 @@
 		<method name="get_tree_reach" qualifiers="const">
 			<return type="float" />
 			<description>
-				Where the trees' own forms end, in metres from the camera: the farthest canopy species' reach (its range, times [member far_reach] when its thinned tail streams). Published with the canopy map as the shader global [code]vegetation_tree_reach[/code] (0 when none), so [TerrainMaterial3D]'s far forest band begins there.
+				Where the trees' own forms end, in metres from the camera: the farthest canopy species' reach (its range, times [member far_reach] when its thinned tail streams). Never past [member stream_radius] while [member streaming], since the streamed tiles end there. Published with the canopy map as the shader global [code]vegetation_tree_reach[/code] (0 when none), so [TerrainMaterial3D]'s far forest band begins there.
 			</description>
 		</method>
 		<method name="get_trunks_near" qualifiers="const">
@@ -461,6 +467,12 @@
 		</member>
 		<member name="far_shell_range" type="float" setter="set_far_shell_range" getter="get_far_shell_range" default="4000.0">
 			How far the [member far_shell] reaches, in metres.
+		</member>
+		<member name="far_trees" type="bool" setter="set_far_trees" getter="is_far_trees" default="true">
+			If [code]true[/code], while [member streaming], the canopy species carry on past where their streamed trees end out to [member far_trees_range] as one octahedral impostor per tree (see [method PlantGenerator.make_impostor]), baked from the species' crown hull, as in the forest impostor tier between near trees and the terrain's forest colour used by large open-world engines. Trees are placed from the canopy map's shade (crowns at random: [code]n = k A / (a o)[/code]), and each species only takes the share its own streamed tail no longer draws, with the tail's inverse-square thinning and widening, so the density carries on across the seam; past three quarters of the range they fade out onto [TerrainMaterial3D]'s far forest band. Under path tracing they are drawn as the crown hulls instead, which cast real shadows. Needs [member canopy_map_enabled].
+		</member>
+		<member name="far_trees_range" type="float" setter="set_far_trees_range" getter="get_far_trees_range" default="4000.0">
+			How far the [member far_trees] reach, in metres from the stream centre.
 		</member>
 		<member name="far_volume" type="bool" setter="set_far_volume" getter="is_far_volume" default="true">
 			If [code]true[/code], plants past their [member PlantSpecies.visibility_range] are drawn as real volume out to [member far_volume_range] instead of leaving only the ground's far colour: per tile and species, a voxel shell of the placed plants' leaf cover, porous where the stand is thin, lumpy rather than boxy, in the species' [member PlantSpecies.far_color], crossfading in as the plants thin out. Plain geometry, so path tracing sees the same shell. Plants lower than half a [member far_volume_cell] are left to the far colour. Takes effect at the next [method populate] or streamed tile.

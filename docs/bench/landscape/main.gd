@@ -77,6 +77,8 @@ extends Node3D
 #   --map=path.png        save a top-down map of the generated land (hillshade, water, rivers, falls) and quit
 #                         (--map-clean: without the red fall markers, for docs pairs)
 #   --mesh=landscape|grid ground: Landscape3D, 1 m with LODs (default), or the 4 m grid mesh; --lod-error=px (2)
+#   --forest-radius=M     the forest streams round the camera to M m (150 with generated trees); --far-trees=0 without
+#                         the impostor trees past it (VegetationField3D.far_trees), --far-trees-range=M (4000)
 #   --trees=cones|generated|none  forest: stand-in cones (default), TreeGenerator's rigged woodland with wind, or not drawn
 #   --fungi-cover=F                 TreeGenerator fungi_cover for the generated forest (0 none, 1 default)
 #   --mushrooms[=off]              honey tuft at a sunlit log close up, fly agarics behind (off: mushrooms hidden)
@@ -2105,7 +2107,7 @@ func _forest_settle() -> void:
 		n += 1
 	veg.stream_budget_msec = budget
 	get_viewport().disable_3d = false
-	_log("forest: %d plants in %d tiles after %d frames" % [veg.get_plant_count(), veg.get_stream_tile_count(), n])
+	_log("forest: %d plants in %d tiles after %d frames, %d far trees from %.0f m" % [veg.get_plant_count(), veg.get_stream_tile_count(), n, veg.get_far_tree_count(), veg.get_tree_reach()])
 
 
 # Real ground scans (Poly Haven CC0, art repository terrain/layers, fetched by docs/bench/landscape/fetch_art.sh into
@@ -4240,7 +4242,10 @@ func _build_vegetation() -> void:
 	if fr > 0.0:
 		veg.streaming = true
 		veg.stream_radius = fr
-		_log("forest streams round the camera, %.0f m" % fr)
+		# --far-trees=0: no impostor trees past the streamed ones (the before frame); --far-trees-range=M (4000).
+		veg.far_trees = args.get("far-trees", "1") != "0"
+		veg.far_trees_range = float(args.get("far-trees-range", "4000"))
+		_log("forest streams round the camera, %.0f m (far trees %s)" % [fr, str(veg.far_trees)])
 	else:
 		veg.populate()
 		_log("forest %d plants in %d ms" % [veg.get_plant_count(), Time.get_ticks_msec() - t])

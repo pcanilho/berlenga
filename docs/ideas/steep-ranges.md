@@ -668,3 +668,36 @@ once settled; after a 600 frame fly and after the still run `check_occluder()` m
 exactly, so culling (and every frame) is unchanged.
 
 Still open: a pick itself costs about 20 ms over the 765,625 chunks while the camera moves.
+
+
+## Forest impostor band (Paulo, 30 Nov: "Yes, impostor band to a few km"; built)
+
+What it is, in the established engines:
+- Serious Sam 4 (Croteam, GDC 2019, "Vegetation Rendering Subsystems"): near trees, then forest imposters (one quad
+  per tree, 8 view directions blended, albedo, normal, AO and depth, so they cast and take shadows), then the forest
+  splatted into the terrain past them.
+- Octahedral impostors (Ryan Brucks, "Octahedral Impostors", 2018): views over the hemisphere in an octahedral atlas,
+  the nearest three blended. Already `PlantGenerator.make_impostor`.
+- The tail it continues is the streamed trees' own inverse-square thinning with widened survivors (Cook, Halstead,
+  Planck, Ryu, "Stochastic Simplification of Aggregate Detail", SIGGRAPH 2007), and the far form baked from each
+  species' crown hull (Livny et al. 2011; trees.md 9b).
+
+Built: `VegetationField3D.far_trees` (on) and `far_trees_range` (4000 m). While the field streams, each canopy
+species carries on past where its streamed trees end (where its tail starts fading, three quarters of its reach, or
+the stream radius when that comes first) as one impostor per tree, baked once per species from its crown hull.
+- Placement: the canopy map's shade per cell and species, k = -ln(1 - shade), as crowns at random (Poisson):
+  n = k A / (a o) trees for crowns of area a and opacity o, each at a hashed spot.
+- Density: a tree is kept while its hashed rank is under the tail's own (d0 / d)^2 less what the tail itself still
+  draws there (`_far_keep`), so the density carries on across the seam; survivors widen as the tail's do (at most
+  1.6x, a third as much upward). Past 3/4 of the range they fade out onto the ground's canopy band.
+- Tiles: the far shell's nested tiles (4x per level), rebuilt at a band edge when the centre moves a cell, else past
+  a tenth of their distance; within the stream budget.
+- Path tracing draws the crown hulls instead of the impostor cards (real geometry for shadows and sky).
+- `get_far_tree_count()`. Vegetation bench `--far-trees[=off]`: a 4 km valley of cone conifers streamed 150 m round a
+  camera 30 m up, 785 far trees to 2 km (raster and path traced frames). Landscape bench `--forest-radius=M
+  --far-trees=0` for the before frame in the showcase (too heavy for the cloud with the forest streamed).
+- `PlantGenerator.make_impostor` now bakes a `BaseMaterial3D`'s albedo colour and texture (it read only the plant
+  shader's parameters, so standard-material meshes baked white).
+
+Not yet: the impostor is baked in full leaf (no seasonal leaf-off for broadleaves), and the skyline trees (trees.md
+9c) are not yet a separate set.

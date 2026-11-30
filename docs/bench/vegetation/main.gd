@@ -28,12 +28,16 @@ extends Node3D
 #                    tiles stand, aged, then removed (WorldFire.burn_changed, no rebuild): gone, half back, whole.
 #   --rooting        quick check: boar rooting (RULE_ROOTING, make_rooting, make_floor's regrowth rules)
 #   --trails         quick check: the game trail network (VegetationField3D.make_game_trails) over the valley, printed as VEG_TRAILS
+#   --far-trees[=off]  a 4 km valley of 12 m conifers streamed 150 m round a camera 30 m up looking up the valley, and
+#                    the octahedral impostor trees past them to 2 km (VegetationField3D.far_trees; off: without);
+#                    prints VEG_FAR_TREES and with --out saves the view (path traced unless --raster)
 #   --stand=live     quick check: a streamed field of succession stages (meta succession_age / succession_kind); a
 #                    windthrow added after the tiles stand, aged a year (no re-place), then past the pioneer stage.
 
 const SIZE := 256.0
 var size := SIZE
 var stream_cost := false
+var far_trees_view := 0 # --far-trees: 1 on, 2 off
 var runner: Node3D
 var stream_t := 0.0
 var test := false
@@ -152,6 +156,9 @@ func _ready() -> void:
 		elif a == "--stream-cost":
 			stream_cost = true
 			size = 1024.0
+		elif a.begins_with("--far-trees"):
+			far_trees_view = 2 if a == "--far-trees=off" else 1
+			size = 4096.0
 	var w := int(size) + 1
 	var data := PackedFloat32Array()
 	data.resize(w * w)
@@ -176,7 +183,7 @@ func _ready() -> void:
 	dm = TerrainDataMap3D.new()
 	dm.name = "Map"
 	dm.size = size
-	dm.resolution = 512 if stream_cost else 256
+	dm.resolution = 512 if stream_cost or far_trees_view > 0 else 256
 	dm.bake_on_ready = false
 	dm.water_sources = [NodePath("../Lake"), NodePath("../River")]
 	add_child(dm)
@@ -191,6 +198,8 @@ func _ready() -> void:
 		_setup_stream_cost()
 	if not out.is_empty() and desert_view == 0 and burn_view == 0:
 		_build_view()
+	if far_trees_view > 0:
+		_setup_far_trees()
 
 func _mesh(m: PrimitiveMesh, lift: float, col: Color) -> Mesh:
 	var st := SurfaceTool.new()
@@ -267,6 +276,78 @@ func _setup_stream_cost() -> void:
 	cam.rotation_degrees = Vector3(90, 0, 0) # At the sky: the cost of streaming, not of drawing.
 	add_child(cam)
 
+# --far-trees: one conifer species with a canopy, streamed 150 m round the camera (its thinned tail would reach 450 m,
+# so the streamed tiles end first), and VegetationField3D.far_trees past them.
+func _setup_far_trees() -> void:
+	var st := SurfaceTool.new()
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.0
+	cone.bottom_radius = 2.6
+	cone.height = 10.0
+	cone.radial_segments = 8
+	cone.rings = 1
+	st.append_from(cone, 0, Transform3D(Basis(), Vector3(0, 7.0, 0)))
+	var trunk := CylinderMesh.new()
+	trunk.top_radius = 0.12
+	trunk.bottom_radius = 0.22
+	trunk.height = 3.0
+	trunk.radial_segments = 6
+	trunk.rings = 1
+	st.append_from(trunk, 0, Transform3D(Basis(), Vector3(0, 1.5, 0)))
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.07, 0.16, 0.08)
+	mat.roughness = 0.85
+	st.set_material(mat)
+	var tree := PlantSpecies.new()
+	tree.meshes = [st.commit()]
+	tree.spacing = 6.0
+	tree.footprint = 2.5
+	tree.density = 0.7
+	tree.canopy_radius = 2.6
+	tree.canopy_opacity = 0.9
+	tree.visibility_range = 150.0
+	tree.far_color = Color(0.07, 0.16, 0.08, 0.8)
+	tree.patch_scale = 200.0
+	tree.set_rule_range(PlantSpecies.RULE_SLOPE, Vector2(0, 25))
+	tree.set_rule_fade(PlantSpecies.RULE_SLOPE, 5.0)
+	tree.set_rule_range(PlantSpecies.RULE_WATER_DISTANCE, Vector2(8, 1000000))
+	tree.set_rule_fade(PlantSpecies.RULE_WATER_DISTANCE, 4.0)
+	field.biome = Biome.new()
+	field.biome.species = [tree]
+	field.far_shell = false # Not under test here.
+	field.far_trees = far_trees_view == 1
+	field.far_trees_range = float(OS.get_environment("VEG_FAR_TREES_RANGE")) if OS.get_environment("VEG_FAR_TREES_RANGE") != "" else 2000.0
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		cam = Camera3D.new()
+		add_child(cam)
+	cam.far = 6000.0
+	var p := Vector3(0, 0, 100)
+	p.y = height(p.x, p.z) + 30.0
+	cam.position = p
+	cam.look_at(Vector3(0, height(0, 1600) + 10.0, 1600))
+	field.stream_target = field.get_path_to(cam)
+	field.stream_radius = 150.0
+
+func _far_trees_run() -> void:
+	get_viewport().disable_3d = true # placing only
+	field.streaming = true
+	var budget: float = field.stream_budget_msec
+	field.stream_budget_msec = 500.0
+	var n_frames := 0
+	for i in 3:
+		await get_tree().process_frame
+	while (not field.is_stream_idle() or n_frames < 10) and n_frames < 3000:
+		await get_tree().process_frame
+		n_frames += 1
+	field.stream_budget_msec = budget
+	get_viewport().disable_3d = false
+	print("VEG_FAR_TREES on=%s plants=%d tiles=%d far_trees=%d tree_reach=%.0f frames=%d" % [str(field.far_trees), field.get_plant_count(), field.get_stream_tile_count(), field.get_far_tree_count(), field.get_tree_reach(), n_frames])
+	if out.is_empty():
+		get_tree().quit(0 if field.far_trees == (field.get_far_tree_count() > 0) else 1)
+		return
+	await _render_later()
+
 func _process(dt: float) -> void:
 	if not stream_cost or n < 3:
 		return
@@ -294,6 +375,9 @@ func _physics_process(_d: float) -> void:
 		return
 	dm.bake()
 	if stream_cost:
+		return
+	if far_trees_view > 0:
+		await _far_trees_run()
 		return
 	if deadwood_view:
 		await _deadwood_view()

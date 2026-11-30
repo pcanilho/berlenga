@@ -259,11 +259,35 @@ Ref<ArrayMesh> PlantGenerator::make_impostor(const Ref<Mesh> &p_mesh, int p_fram
 				s.indices.write[k] = k;
 			}
 		}
-		const Ref<ShaderMaterial> mat = p_mesh->surface_get_material(i);
+		const Ref<Material> any_mat = p_mesh->surface_get_material(i);
+		const Ref<ShaderMaterial> mat = any_mat;
 		s.base = to_linear(param_color(mat, SNAME("base_color"), Color(1, 1, 1)));
+		const Ref<BaseMaterial3D> std_mat = any_mat;
+		if (std_mat.is_valid()) {
+			// A standard material: its albedo colour and texture (vertex colours count only when it uses them).
+			s.base = to_linear(std_mat->get_albedo());
+			if (!std_mat->get_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR)) {
+				s.colors = PackedColorArray();
+			}
+			const Ref<Texture2D> tex = std_mat->get_texture(BaseMaterial3D::TEXTURE_ALBEDO);
+			if (tex.is_valid()) {
+				Ref<Image> img = tex->get_image();
+				if (img.is_valid() && !img->is_empty()) {
+					img = img->duplicate();
+					if (img->is_compressed()) {
+						img->decompress();
+					}
+					img->clear_mipmaps();
+					img->convert(Image::FORMAT_RGBA8);
+					s.albedo = img;
+				}
+			}
+		}
 		s.back = to_linear(param_color(mat, SNAME("backlight_color"), Color(0, 0, 0)));
 		s.dead = to_linear(param_color(mat, SNAME("dead_color"), Color(0.36f, 0.24f, 0.11f)));
-		s.albedo = param_image(mat, SNAME("albedo_tex"));
+		if (s.albedo.is_null()) {
+			s.albedo = param_image(mat, SNAME("albedo_tex"));
+		}
 		s.backlight = param_image(mat, SNAME("backlight_tex"));
 		surfaces.push_back(s);
 	}
