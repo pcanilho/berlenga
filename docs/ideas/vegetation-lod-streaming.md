@@ -288,8 +288,31 @@ bench at both 640 and 1280 wide, so they are a weak suspect. Open: one batch of 
 stills (no detail octaves, no sun shadow, no sky occlusion, grid mesh, clear weather, no plants,
 1280x720, grass radius 80) to find the term that moves it.
 
+## 5. Heavy meshes cut into small cells (30 Nov)
+
+Problem (trees thread, showcase `--view=meadow`): out of memory on the first frame. The camera stood inside one
+128 m forest tile, and about 29 cliff yews across the whole tile drew at full detail (68M triangles).
+
+Cause: Godot picks a MultiMesh's mesh LOD once for the whole instance, from the distance between the camera and the
+MultiMesh's box (`RenderForwardClustered::_fill_render_list`: the distance to the nearest point of
+`transformed_aabb`, zero inside it). A tile drawn as one MultiMesh puts every tree in it at the camera's own LOD
+when the camera is inside. Near meshes and ranged species were already cut into cells (`near_cell`,
+`range_cell`); heavy species with neither were not.
+
+The established approach: group instances into small spatial clusters, each culled and given its LOD on its own.
+Unreal's hierarchical instanced static meshes keep a static hierarchy over the instances "to accelerate the
+culling and LOD process", and apply LODs per instance, where a plain instanced mesh applied them to the whole
+component's bounds (Unreal Engine documentation, "Instanced Static Mesh Component").
+
+Built: `VegetationField3D._commit_species()` cuts a species whose mesh has more than `HEAVY_TRIANGLES` (50k)
+triangles into cells of at most `HEAVY_CELL` (16 m). Past two cells the nearest-point distance is within a factor
+1.5 of each tree's own, and only the trees in the camera's own cell (within about 16 m) take LOD 0, which they
+would anyway. Cells are draw calls, so only heavy meshes are cut. Test: vegetation `--test=bamboo`, "heavy
+meshes": a 128 m tile's bamboo (62k triangles) in cells no wider than 16 m.
+
 ## References
 
+- Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).
 - SpeedTree documentation, "Level of detail" (leaf reduction and scaling).
 - Epic Games, Nanite foliage and "Preserve Area", Unreal Engine 5 documentation.
 - Brucks, "Octahedral Impostors", 2018.

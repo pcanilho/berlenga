@@ -3671,6 +3671,19 @@ void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &
 // A cell's lod_bias: its biggest plant's scale. The renderer picks a MultiMesh's mesh LOD by the node's own scale
 // only, not the instances' (a plant scaled 2.2 took the LOD of one at 1, coarser than its size on screen needs);
 // by the biggest, no plant in the cell gets a coarser one than its size calls for (as the rock cells do).
+// A mesh's full-detail triangle count (its surfaces' indices, or vertices where not indexed).
+int64_t VegetationField3D::_mesh_triangles(const Ref<Mesh> &p_mesh) {
+	if (p_mesh.is_null()) {
+		return 0;
+	}
+	int64_t n = 0;
+	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
+		const int idx = p_mesh->surface_get_array_index_len(i);
+		n += (idx > 0 ? idx : p_mesh->surface_get_array_len(i)) / 3;
+	}
+	return n;
+}
+
 real_t VegetationField3D::_lod_scale(const LocalVector<Transform3D> &p_xforms) {
 	real_t s = 0.0;
 	for (const Transform3D &x : p_xforms) {
@@ -3853,6 +3866,14 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 		}
 		if (range_cell > 0.0f) {
 			cell_size = MIN(cell_size, range_cell);
+		}
+		// Heavy meshes (trees): Godot picks a MultiMesh's mesh LOD by the distance from the camera to the whole
+		// MultiMesh's box (zero inside it; RenderForwardClustered::_fill_render_list), so a camera inside a big tile
+		// draws every tree in it at full detail. Cut into HEAVY_CELL cells, as instanced foliage elsewhere picks its
+		// LOD per cluster of instances (Unreal's hierarchical instanced meshes): past two cells the nearest-point
+		// distance is within a factor 1.5 of each tree's own, and the trees of the camera's own cell are near anyway.
+		if (_mesh_triangles(mesh) > HEAVY_TRIANGLES) {
+			cell_size = MIN(cell_size, HEAVY_CELL);
 		}
 		const int cells = CLAMP(int(Math::ceil(ts / cell_size)), 1, 16);
 		const Vector2 tile_origin = Vector2(tx * ts, tz * ts);

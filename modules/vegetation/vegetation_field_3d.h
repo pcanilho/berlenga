@@ -715,6 +715,11 @@ private:
 	void _set_swap_margins(bool p_traced);
 	void _lazy_near_update(const Vector3 &p_camera);
 	static real_t _lod_scale(const LocalVector<Transform3D> &p_xforms); // A plant cell's lod_bias: its biggest plant's scale.
+	static int64_t _mesh_triangles(const Ref<Mesh> &p_mesh);
+	// Species whose mesh has more triangles than this are drawn in cells of at most HEAVY_CELL metres, so each cell
+	// picks its own mesh LOD (_commit_species()).
+	static constexpr int64_t HEAVY_TRIANGLES = 50000;
+	static constexpr float HEAVY_CELL = 16.0f;
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);
 	void _lazy_near_free(LazyNear &p_cell);
 	static void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);

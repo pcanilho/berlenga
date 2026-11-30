@@ -5317,6 +5317,33 @@ func _bamboo_check() -> void:
 		lf.queue_free()
 	_check("bamboo: groves placed, their crowns give LeafFall3D bamboo leaves", placed > 20 and crowns_n > 0 and kinds_n >= 1, [placed, crowns_n, kinds_n])
 	field.queue_free()
+	# Heavy meshes in big tiles: drawn in cells of at most 16 m, so each picks its own mesh LOD (a camera inside a
+	# 128 m tile drew every tree in it at full detail: Godot's LOD distance is to the whole MultiMesh's box).
+	var big := VegetationField3D.new()
+	big.far_volume = false
+	big.populate_on_ready = false
+	big.tile_size = 128.0
+	big.biome = b
+	add_child(big)
+	big.data_map = big.get_path_to(dm)
+	big.populate()
+	var widest := 0.0
+	var cells_n := 0
+	var drawn := 0
+	for c in big.get_children(true):
+		if c is MultiMeshInstance3D and c.multimesh and c.multimesh.instance_count > 0:
+			var mm: MultiMesh = c.multimesh
+			var lo := Vector2(INF, INF)
+			var hi := Vector2(-INF, -INF)
+			for i in mm.instance_count:
+				var o: Vector3 = mm.get_instance_transform(i).origin
+				lo = lo.min(Vector2(o.x, o.z))
+				hi = hi.max(Vector2(o.x, o.z))
+			widest = maxf(widest, maxf(hi.x - lo.x, hi.y - lo.y))
+			cells_n += 1
+			drawn += mm.instance_count
+	_check("heavy meshes: a 128 m tile's bamboo drawn in cells no wider than 16 m (each its own LOD)", cells_n > 4 and widest <= 16.0 and drawn > 20, [cells_n, snappedf(widest, 0.1), drawn])
+	big.queue_free()
 
 
 # Torn bamboo leaves in a strong wind: with the weather's eddies (WeatherMap3D eddy_strength) more stay aloft after a few
