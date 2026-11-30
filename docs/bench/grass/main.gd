@@ -48,8 +48,8 @@ extends Node3D
 #                    3 windrows, 4 and on stubble growing back; --hay-rain=MM: rained on while it lay (dull, bleached)
 #   --out=path.png   save the last frame
 #   --clip=dir       save every frame from 20 (or --clip-from=N) on as PNGs (for a GIF); runs
-#                    itself with --fixed-fps 12 unless given one
-#                    so each frame steps 1/12 s: a cloud frame takes
+#                    itself with --fixed-fps 30 unless given one (12 aliases leaf flutter, 6-14 Hz)
+#                    so each frame steps 1/30 s: a cloud frame takes
 #                    about 20 s, and on the real-time clock every frame jumped 20 s of wind and flutter ahead (jitter)
 #   --layers=0       only the tall blades (no undercoat, ground tint, view facing, clover, flowers)
 #   --close          the closer view used by --trample
@@ -467,7 +467,7 @@ func _ready() -> void:
 		elif a.begins_with("--wind="):
 			var p := a.substr(7).split(",")
 			wind = Vector2(float(p[0]), float(p[1]))
-	if not clip.is_empty() and _relaunch_fixed_fps(12):
+	if not clip.is_empty() and _relaunch_fixed_fps(30):
 		return
 	if season_day > 0:
 		season_map = WeatherMap3D.new()
@@ -3486,7 +3486,7 @@ func _process(dt: float) -> void:
 					near_frame += 1
 		print("GRASS_BAMBOO_LEAVES frame %d: crowns %d kinds %d leaves %d lifted %d, in the air %d (mean %.1f m up), in frame %d, within 15 m %d" % [n, lfn.get_crown_count(), lfn.get_kind_count(), lfn.get_leaf_count(), lfn.get_lifted_count(), in_air, air_h / maxf(in_air, 1), in_frame, near_frame])
 	if not clip.is_empty() and n == clip_from and get_process_delta_time() > 0.25:
-		push_warning("--clip on the real-time clock (%.1f s a frame): the clip will jitter; pass --fixed-fps 12" % get_process_delta_time())
+		push_warning("--clip on the real-time clock (%.1f s a frame): the clip will jitter; pass --fixed-fps 30" % get_process_delta_time())
 	if not clip.is_empty() and n >= clip_from:
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(clip.path_join("f%03d.png" % (n - clip_from)))
