@@ -3403,6 +3403,18 @@
    "topic": "Plants"
   },
   {
+   "name": "Bamboo groves",
+   "settings": [
+    "PlantGenerator.make_bamboo()",
+    "LeafFall3D"
+   ],
+   "note": "",
+   "what": "clumps of bamboo on warm, moist, gentle ground near water, shedding leaves that ride the wind's eddies.",
+   "page": "vegetation",
+   "title": "Vegetation",
+   "topic": "Plants"
+  },
+  {
    "name": "Desert plants",
    "settings": [
     "PlantGenerator.make_desert()",
