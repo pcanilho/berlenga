@@ -5,15 +5,19 @@ extends Node3D
 #   godot --path docs/bench/hlod --rendering-driver vulkan -- [options]
 #     --houses=N        houses (4000)
 #     --town=M          side of the square town in metres (2000)
-#     --views=D,D,...   camera distances from the town's centre (200,1000,5000), 40 m up, looking at the centre
+#     --views=D,D,...   camera distances from the town's centre (200,1000,5000), --height=M up (40), looking at the centre
 #     --res=WxH         (960x540)
 #     --frames=N        frames before each shot and measure (60)
 #     --out=prefix      shots: prefix_off_D.png, prefix_on_D.png (hlod)
 #     --cell=M --distance=M --levels=N --hull-distance=M   HLOD3D settings (128, 800, 2, 1100)
 #     --unique          every house its own mesh (as a kit merged per house gives), not one of 8 shared kinds
 #     --keep=N          HLOD3D.keep_instanced (16)
+#     --occlusion       occlusion culling on (HLOD3D's occluders, after bake)
+#     --bake-path=DIR   HLOD3D.bake_path; with --bake-only it bakes twice (the second loads the saved cells)
 #     --pt [--spp=N]    path traced (waits for the path tracer before each shot)
 #     --bake-only       bake and report, no views
+#     --casters         after the bake, each view with cull_hidden_casters off (hc0) then on (hc1), no "off" views
+#     --ground-tiles=M  the ground as M-metre tiles over the town and a margin (as a terrain's chunks), not one plane
 
 var args := {}
 var town: Node3D
@@ -143,6 +147,7 @@ func _build_town() -> void:
 	hlod.levels = int(args.get("levels", "2"))
 	hlod.shadow_hull_distance = float(args.get("hull-distance", "1100"))
 	hlod.keep_instanced = int(args.get("keep", "16"))
+	hlod.bake_path = args.get("bake-path", "")
 	add_child(hlod)
 	hlod.add_child(town)
 	var tris := 0
@@ -181,12 +186,37 @@ func _build_town() -> void:
 func _env() -> void:
 	var res: PackedStringArray = args.get("res", "960x540").split("x")
 	get_window().size = Vector2i(int(res[0]), int(res[1]))
-	var ground := MeshInstance3D.new()
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(40000, 40000)
-	ground.mesh = plane
-	ground.material_override = _mat(Color(0.35, 0.42, 0.28), 10)
-	add_child(ground)
+	var ground_mat := _mat(Color(0.35, 0.42, 0.28), 10)
+	var tile := float(args.get("ground-tiles", "0"))
+	if tile > 0.0:
+		# Tiles over the town and as much again round it, the rest as four wide strips (a terrain's quadtree nodes).
+		var inner := float(args.get("town", "2000")) * 2.0
+		var n := int(ceil(inner / tile))
+		var tm := PlaneMesh.new()
+		tm.size = Vector2(tile, tile)
+		for z in n:
+			for x in n:
+				var g := MeshInstance3D.new()
+				g.mesh = tm
+				g.material_override = ground_mat
+				g.position = Vector3((x + 0.5) * tile - n * tile * 0.5, 0, (z + 0.5) * tile - n * tile * 0.5)
+				add_child(g)
+		var half := n * tile * 0.5
+		for r in [Rect2(-20000, -20000, 40000, 20000 - half), Rect2(-20000, half, 40000, 20000 - half), Rect2(-20000, -half, 20000 - half, half * 2.0), Rect2(half, -half, 20000 - half, half * 2.0)]:
+			var g := MeshInstance3D.new()
+			var pm := PlaneMesh.new()
+			pm.size = r.size
+			g.mesh = pm
+			g.material_override = ground_mat
+			g.position = Vector3(r.get_center().x, 0, r.get_center().y)
+			add_child(g)
+	else:
+		var ground := MeshInstance3D.new()
+		var plane := PlaneMesh.new()
+		plane.size = Vector2(40000, 40000)
+		ground.mesh = plane
+		ground.material_override = ground_mat
+		add_child(ground)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-35, 150, 0)
 	sun.shadow_enabled = true
@@ -218,8 +248,9 @@ func _info(kind: int, what: int) -> int:
 
 
 func _shot(tag: String, dist: float) -> void:
-	cam.position = Vector3(0, 40, dist)
-	cam.look_at(Vector3(0, 0, 0))
+	var up := float(args.get("height", "40"))
+	cam.position = Vector3(0, up, dist)
+	cam.look_at(Vector3(0, 0.0 if up >= 40.0 else up * 0.5, 0))
 	var vp := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp, true)
 	var frames := int(args.get("frames", "60"))
@@ -250,16 +281,27 @@ func _run() -> void:
 	if args.has("bake-only"):
 		var st := hlod.bake()
 		_log("bake: %s" % [st])
+		if hlod.bake_path != "":
+			st = hlod.bake()
+			_log("bake again: %s" % [st])
 		get_tree().quit()
 		return
 	_env()
 	var views: Array[float] = []
 	for s in args.get("views", "200,1000,5000").split(","):
 		views.append(float(s))
-	for d in views:
-		await _shot("off", d)
+	if not args.has("casters"):
+		for d in views:
+			await _shot("off", d)
 	var st := hlod.bake()
 	_log("bake: %s" % [st])
+	get_viewport().use_occlusion_culling = args.has("occlusion")
 	for d in views:
-		await _shot("on", d)
+		if args.has("casters"):
+			ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cull_hidden_casters", false)
+			await _shot("hc0", d)
+			ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cull_hidden_casters", true)
+			await _shot("hc1", d)
+		else:
+			await _shot("on", d)
 	get_tree().quit()
