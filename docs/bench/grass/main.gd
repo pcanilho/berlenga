@@ -47,8 +47,9 @@ extends Node3D
 #   --hay=D          the meadow round the camera mown D days ago (GrassField3D.hay_meadows): 0 swaths, 1-2 tedded,
 #                    3 windrows, 4 and on stubble growing back; --hay-rain=MM: rained on while it lay (dull, bleached)
 #   --out=path.png   save the last frame
-#   --clip=dir       save every frame from 20 (or --clip-from=N) on as PNGs (for a GIF)
-#                    give the engine --fixed-fps 12 (before the --) so each frame steps 1/12 s: a cloud frame takes
+#   --clip=dir       save every frame from 20 (or --clip-from=N) on as PNGs (for a GIF); runs
+#                    itself with --fixed-fps 12 unless given one
+#                    so each frame steps 1/12 s: a cloud frame takes
 #                    about 20 s, and on the real-time clock every frame jumped 20 s of wind and flutter ahead (jitter)
 #   --layers=0       only the tall blades (no undercoat, ground tint, view facing, clover, flowers)
 #   --close          the closer view used by --trample
@@ -285,6 +286,35 @@ static func height(x: float, z: float) -> float:
 		return bed + 1.1 * smoothstep(1.5, 4.5, d) + 0.05 * maxf(d - 4.5, 0.0) + 0.25 * sin(x * 0.08) * cos(z * 0.06) * smoothstep(4.0, 10.0, d)
 	return 0.6 * sin(x * 0.08) * cos(z * 0.06) + 0.4 * sin((x + z) * 0.05) + 0.02 * (x * x + (z + 12.0) * (z + 12.0)) / 40.0 - 0.6
 
+# Clips step a fixed time a frame. Shader TIME, wind and physics follow the wall clock otherwise, and a cloud
+# frame takes about 20 s, so a clip jitters. With no --fixed-fps or --write-movie given to the engine, the bench
+# runs itself again with --fixed-fps N (BENCH_WALL_CLOCK=1 keeps the real-time clock).
+func _relaunch_fixed_fps(p_fps: int) -> bool:
+	# The engine keeps the arguments it read to itself (OS.get_cmdline_args has none of them): Linux lists them all.
+	var pf := FileAccess.open("/proc/self/cmdline", FileAccess.READ)
+	var raw := pf.get_buffer(1 << 20) if pf else PackedByteArray()
+	if raw.is_empty():
+		push_warning("clip on the real-time clock: pass --fixed-fps %d to the engine (before the --)" % p_fps)
+		return false
+	var cl := PackedStringArray()
+	var start := 0
+	for i in raw.size():
+		if raw[i] == 0:
+			cl.append(raw.slice(start, i).get_string_from_utf8())
+			start = i + 1
+	cl.remove_at(0)
+	if cl.has("--fixed-fps") or cl.has("--write-movie") or OS.get_environment("BENCH_WALL_CLOCK") == "1":
+		return false
+	var full := PackedStringArray(["--fixed-fps", str(p_fps)])
+	full.append_array(cl)
+	print("clip: running again with --fixed-fps %d" % p_fps)
+	var output := []
+	var code := OS.execute(OS.get_executable_path(), full, output, true)
+	for o in output:
+		printraw(o)
+	get_tree().quit(code)
+	return true
+
 func _ready() -> void:
 	if OS.get_environment("GRASS_BARE") == "0":
 		# The before frame for drylands: the fields ignore the climate's bare soil patches (climate_bare).
@@ -437,6 +467,8 @@ func _ready() -> void:
 		elif a.begins_with("--wind="):
 			var p := a.substr(7).split(",")
 			wind = Vector2(float(p[0]), float(p[1]))
+	if not clip.is_empty() and _relaunch_fixed_fps(12):
+		return
 	if season_day > 0:
 		season_map = WeatherMap3D.new()
 		season_map.name = "Season"

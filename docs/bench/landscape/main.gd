@@ -86,7 +86,7 @@ extends Node3D
 #   --root-pits=0                    do not dig the uprooted logs' root pits (TerrainBrush3D touch-ups); --pit-radius=M (300)
 #                         (--tree-variants=N, default 2)
 #   --atmosphere=scattering|physical   sky air: Hillaire 2020 multiple scattering (default) or the older PhysicalSky model
-#   --clip=N              with --out, N frames in a row (out_0000.png...), for clips; run with --fixed-fps 24
+#   --clip=N              with --out, N frames in a row (out_0000.png...), for clips; runs itself with --fixed-fps 24 (--clip-fps=N) unless given one
 #   --checks              with --out, run the link checks before the picture (they change the scene)
 #   --far-wait=N          stop waiting for the grass far colour bake after N frames (900); 0 for scouts and close shots
 #   --link=fog|spray|tracks [--link-off]   world-links docs frames, the link on or off (see _link_shot)
@@ -210,10 +210,42 @@ func _arg_str(p_key: String, p_default: String) -> String:
 		return p_default
 	return String(args[p_key])
 
+
+# Clips step a fixed time a frame. Shader TIME, wind and physics follow the wall clock otherwise, and a cloud
+# frame takes about 20 s, so a clip jitters. With no --fixed-fps or --write-movie given to the engine, the bench
+# runs itself again with --fixed-fps N (BENCH_WALL_CLOCK=1 keeps the real-time clock).
+func _relaunch_fixed_fps(p_fps: int) -> bool:
+	# The engine keeps the arguments it read to itself (OS.get_cmdline_args has none of them): Linux lists them all.
+	var pf := FileAccess.open("/proc/self/cmdline", FileAccess.READ)
+	var raw := pf.get_buffer(1 << 20) if pf else PackedByteArray()
+	if raw.is_empty():
+		push_warning("clip on the real-time clock: pass --fixed-fps %d to the engine (before the --)" % p_fps)
+		return false
+	var cl := PackedStringArray()
+	var start := 0
+	for i in raw.size():
+		if raw[i] == 0:
+			cl.append(raw.slice(start, i).get_string_from_utf8())
+			start = i + 1
+	cl.remove_at(0)
+	if cl.has("--fixed-fps") or cl.has("--write-movie") or OS.get_environment("BENCH_WALL_CLOCK") == "1":
+		return false
+	var full := PackedStringArray(["--fixed-fps", str(p_fps)])
+	full.append_array(cl)
+	print("clip: running again with --fixed-fps %d" % p_fps)
+	var output := []
+	var code := OS.execute(OS.get_executable_path(), full, output, true)
+	for o in output:
+		printraw(o)
+	get_tree().quit(code)
+	return true
+
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if args.has("clip") and _relaunch_fixed_fps(int(args.get("clip-fps", "24"))):
+		return
 	# One physics tick a frame through the whole setup until the capture: frames take seconds to minutes on a CPU
 	# renderer, and catching up 8 ticks of GPU sims (water, ground deformation, Flow) a frame spirals.
 	_phys_steps = Engine.max_physics_steps_per_frame
