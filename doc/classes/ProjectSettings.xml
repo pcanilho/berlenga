@@ -3181,6 +3181,9 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/16_bits" type="bool" setter="" getter="" default="true">
 			Use 16 bits for the directional shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
 		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cull_hidden_casters" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a directional light's cascades leave out the casters whose shadows can only fall where the camera sees nothing: behind what the occlusion culling hid, or nearer or farther than the view depths the cascade covers (shadow caster culling, Bittner et al. 2011). The shadow is the same as drawing them. Not while the volumetric fog is on, and not for the cascades kept between frames ([member rendering/lights_and_shadows/directional_shadow/far_cascades_cached], [member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame]).
+		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_cached" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are kept in two parts, as cached positional shadows are: the casters that stand still are drawn into a copy of their own only when they change (the cascade's window or the light's direction moves, a still caster comes, goes or starts moving, or the camera goes more than 1% of the cascade's reach from where they were drawn), and those that move are drawn over that copy each frame. The shadow is the same as drawing every caster each frame. Forward+ only.
 		</member>

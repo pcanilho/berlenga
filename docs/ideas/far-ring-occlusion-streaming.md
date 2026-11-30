@@ -110,7 +110,31 @@ RDR2's forests.
    20 moving boxes 4 to 12 km out): frames byte-identical on and off; shadow passes 1,780 to 542 objects, 187,194
    to 85,636 primitives, 1,285 to 382 draw calls. Forward+ only; renderers without it now get every caster in one
    set (the Mobile renderer was dropping moving casters from cached positional shadows).
-   Still open: dropping casters whose shadows fall only where the camera cannot see (Hill-Collin shafts).
+   **Hidden casters (30 Nov, `directional_shadow/cull_hidden_casters`, on).** Sources: Bittner, Mattausch,
+   Silvennoinen and Wimmer 2011 ("Shadow Caster Culling for Efficient Shadow Mapping", I3D) build a receiver mask
+   in light space from what the camera sees and draw a caster only if its light-space footprint meets a receiver
+   deeper than it; four variants (receiver boxes, receiver geometry, both, per pixel), 3 to 10 times faster shadow
+   passes in city scenes, little gain where one big ground receiver fills the mask. Hill and Collin cull the same
+   casters with shafts. Unreal's virtual shadow maps get the effect from page marking instead (only pages a visible
+   pixel needs are drawn), which needs virtual shadow maps. Built: the receiver boxes variant on the CPU after the
+   camera culling. The instances the camera keeps (after the occlusion buffer) are drawn into a 64 x 64 grid over
+   each cascade's light view holding the deepest receiver point per texel, only for the cascades whose view depths
+   they reach (with the split before, which blends in), each grown by the soft shadows' blocker search and a texel.
+   A caster stays if some texel under its light-space box holds a receiver deeper than its nearest point. Exact by
+   construction: every shaded pixel lies in a visible box within the cascade's depths. Not for the cascades kept
+   between frames (`far_cascades_cached`, `far_cascades_every_other_frame`), nor with volumetric fog, which reads
+   shadows along view rays. Shaders that read the sun's shadow away from their own mesh (water's `sun_visibility`
+   below the surface) rely on the ground under them being drawn; a mesh that samples farther should grow its AABB.
+   HLOD town bench (`--casters --ground-tiles=128`, HLOD and occluders on, frames byte-identical on and off):
+
+   | camera | shadow objects off / on | shadow primitives off / on | CPU ms off / on |
+   |---|---|---|---|
+   | street, 300 m  | 3,711 / 2,077 | 0.88 M / 0.50 M | 6.8 / 4.7  |
+   | street, 1 km   | 4,476 / 2,947 | 1.20 M / 0.81 M | 11.0 / 10.1 |
+   | 40 m up, 200 m | 3,418 / 3,260 | 0.83 M / 0.82 M | 9.5 / 9.6  |
+   | 40 m up, 1 km  | 4,476 / 3,929 | 1.20 M / 1.07 M | 17.0 / 14.4 |
+
+   The gain is where the occluders hide the receivers; from above, with the ground in view, little goes.
 3. **Instances small enough to cull.** Foliage tiles, rock zones and object cells split per cell, so no merged
    multimesh spans a ridge (Decima clusters; Witcher 3 chunks).
    **Audit (29 Nov): already so, nothing to build.** Raster instances are per cell everywhere that places: plants per
@@ -137,6 +161,31 @@ Tests: the mountain_ring bench from the basin floor, from a pass and flying at 2
 off must match byte for byte at 1920x1080 with `--fixed-fps`. Report draws, primitives (camera and shadow), CPU
 cull time, memory, the worst frame and placement per frame. Near-field frames must match today's.
 
+## Canopy map (contract, 30 Nov)
+
+For whatever draws the ground past the trees' own far forms (past 5 km on a ring world: Mountains' texturing at
+range, Serious Sam 4's terrain forest). `VegetationField3D.canopy_map_enabled` (on), `canopy_cell` (32 m; grown so
+the map stays within 2048 cells a side: a 56 km world gets 1,750).
+
+- **Globals:** `terrain_canopy_map` (RGBA8, linear): R closure 0..1, G canopy top over the ground / 64 m, B conifer
+  share of the crowns seen from above, A leaves on (0 bare, 1 full crop). `terrain_canopy_color` (RGBA8): rgb sRGB the
+  crowns seen from above, a closure. `terrain_canopy_rect` (x, z, width, depth in metres; width 0: no map). Declared
+  with the terrain material's globals, so shaders compile before a field publishes.
+- **Script:** `get_canopy_at(position)` gives closure, height, conifer, leaves and color (linear);
+  `get_canopy_texture()`, `get_canopy_color_texture()`, `get_canopy_rect()`.
+- **How:** the crowned species over the field's own rules and masks, in placement order: each species' crowns as
+  their mean shade over its own Poisson pattern (k, the cover map's table), a species with a shade or conifer rule
+  (a stand's later trees, understory, saplings) taking the crowns before it as its shade, as placement does.
+  Closure by Beer's law over the layers from the tallest down, so colour, conifer share and leaves are the view from
+  above (understory only in the gaps). Top height is forestry's dominant height: the tallest crowns until they close
+  half the ground. A species' height is its first mesh's top at its mean scale (without meshes the meta
+  `canopy_height`, else 4.5 crown radii).
+- **Season:** each species' leaves (`TreeGenerator.get_leaf_season`: leaf out, autumn, fall) and colour read from
+  `WorldWeather.season_at` at heights 100 m apart and blended by each cell's ground height, so high slopes turn and
+  go bare on their own dates. Coloured again when the season's day changes (checked every 5 s); the crowns' k stays.
+- **Not yet:** stand age and disturbances (WorldStand) do not thin it; a burn changes it only when the field
+  rebuilds.
+
 ## Sources
 
 - Hill and Collin 2011, https://blog.selfshadow.com/publications/practical-visibility/
@@ -152,6 +201,8 @@ cull time, memory, the worst frame and placement per frame. Near-field frames mu
 - Witcher 3 with Umbra 3, https://www.slideshare.net/slideshow/solving-visibility-and-streaming-in-the-witcher-3-wild-hunt-with-umbra-3/33122448
 - Remedy Northlight, https://remedygames.com/article/how-northlight-makes-alan-wake-2-shine
 - Bevy virtual geometry, https://jms55.github.io/posts/2024-06-09-virtual-geometry-bevy-0-14 ; https://jms55.github.io/posts/2025-03-27-virtual-geometry-bevy-0-16
+- Bittner, Mattausch, Silvennoinen and Wimmer 2011, Shadow Caster Culling for Efficient Shadow Mapping, https://www.cg.tuwien.ac.at/research/publications/2011/bittner-2011-scc/
+- Unreal virtual shadow maps, https://dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine
 - Cyberpunk 2077 shadows, https://history.siggraph.org/wp-content/uploads/2022/06/2021-Talks-Dybisz_Shadows-Optimizations-in-Cyberpunk-2077.pdf
 - Serious Sam 4, https://gpuopen.com/gdc-presentations/2019/gdc-2019-agtd2-4-million-acres-serious-sam-4.pdf
 - Horizon Zero Dawn placement, https://www.slideshare.net/slideshow/gpubased-procedural-placement-in-horizon-zero-dawn/72897079

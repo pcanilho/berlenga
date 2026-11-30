@@ -2,31 +2,18 @@
 /*  hlod_3d.h                                                             */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
@@ -57,6 +44,10 @@ class HLOD3D : public Node3D {
 	real_t shadow_hull_distance = 1100.0;
 	real_t margin = 0.1;
 	int keep_instanced = 16;
+	bool occluders = true;
+	real_t occluder_min_size = 4.0;
+	real_t occluder_error = 0.1;
+	String bake_path;
 
 	Node3D *root = nullptr; // "HLODCells": what bake() made
 	Dictionary stats;
@@ -105,7 +96,15 @@ class HLOD3D : public Node3D {
 	static Ref<Material> _surface_material(GeometryInstance3D *p_node, const Ref<Mesh> &p_mesh, int p_surface);
 	void _append(Cell &r_cell, const Source &p_source, const Transform3D &p_xform);
 	void _append_hull(Cell &r_cell, const Source &p_source, const Transform3D &p_xform, HashMap<Mesh *, Geometry3D::MeshData> &r_hulls);
-	Ref<ArrayMesh> _build(Cell &r_cell, bool p_cutout, real_t p_error, int &r_triangles_in, int &r_triangles_out);
+	Ref<ArrayMesh> _build(Cell &r_cell, bool p_cutout, real_t p_error, int &r_triangles_in, int &r_triangles_out, LocalVector<int> *r_made = nullptr);
+	// A cell's stand-in: from bake_path when its inputs' hash matches the saved one, else built (and saved there).
+	Ref<ArrayMesh> _stand_in(Cell &r_cell, bool p_cutout, real_t p_error, const String &p_file, int &r_triangles_in, int &r_triangles_out, int &r_cached);
+	static uint64_t _parts_hash(const Cell &p_cell, bool p_cutout, real_t p_error);
+	void _save(const Ref<Resource> &p_res, const String &p_file, uint64_t p_hash);
+	Ref<Resource> _load(const String &p_file, uint64_t p_hash);
+	// Occluders per cell (Godot's occluder bake, per cell): the opaque surfaces of the originals at least
+	// occluder_min_size across, simplified to occluder_error.
+	int _bake_occluders(const LocalVector<Source> &p_sources, Node *p_owner);
 
 protected:
 	static void _bind_methods();
@@ -127,6 +126,14 @@ public:
 	real_t get_shadow_hull_distance() const { return shadow_hull_distance; }
 	void set_margin(real_t p_margin);
 	real_t get_margin() const { return margin; }
+	void set_occluders(bool p_enable) { occluders = p_enable; }
+	bool is_occluders() const { return occluders; }
+	void set_occluder_min_size(real_t p_size) { occluder_min_size = MAX(p_size, (real_t)0.0); }
+	real_t get_occluder_min_size() const { return occluder_min_size; }
+	void set_occluder_error(real_t p_error) { occluder_error = MAX(p_error, (real_t)0.0); }
+	real_t get_occluder_error() const { return occluder_error; }
+	void set_bake_path(const String &p_path) { bake_path = p_path; }
+	String get_bake_path() const { return bake_path; }
 	void set_keep_instanced(int p_count);
 	int get_keep_instanced() const { return keep_instanced; }
 

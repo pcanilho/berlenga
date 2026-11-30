@@ -2,31 +2,18 @@
 /*  terrain_generator_3d.h                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
@@ -451,11 +438,33 @@ private:
 	Ref<ImageTexture> sand_interdune_texture;
 	bool sand_interdune_dirty = true;
 	void _bake_sand_interdune();
-	// Static spray potential of the falls (0..1) on its own finer grid over the result (_bake_spray).
+	// Static spray potential of the falls (0..1) on its own finer grid over the result (_bake_spray). Sparse
+	// (docs/ideas/steep-ranges.md, "Spray map: sparse blocks and a window"): the grid is cut into SPRAY_BLOCK² blocks and
+	// only those a fall's reach touches hold cells (spray_block_at: index into spray, -1 for an empty block that
+	// reads 0). The texture is the whole grid when it fits SPRAY_WINDOW² cells, else a window of that many cells round
+	// the camera (spray_win_x0/z0, block aligned), copied from the blocks when the camera moves a quarter of it.
+	static constexpr int SPRAY_BLOCK = 64;
+	static constexpr int SPRAY_WINDOW = 2048;
 	real_t spray_cell = 4.0;
 	int spray_nx = 0, spray_ny = 0;
+	int spray_bx = 0, spray_bz = 0;
+	LocalVector<int32_t> spray_block_at;
 	LocalVector<float> spray;
 	Ref<ImageTexture> spray_texture;
+	bool spray_window = true;
+	int spray_win_x0 = 0, spray_win_z0 = 0, spray_win_nx = 0, spray_win_nz = 0;
+	Vector2 spray_focus = Vector2(1e30, 1e30);
+	float *_spray_block(int p_x, int p_z) {
+		const int32_t b = spray_block_at[(p_z / SPRAY_BLOCK) * spray_bx + p_x / SPRAY_BLOCK];
+		return b < 0 ? nullptr : spray.ptr() + b;
+	}
+	float _spray_cell(int p_x, int p_z) const {
+		const int32_t b = spray_block_at[(p_z / SPRAY_BLOCK) * spray_bx + p_x / SPRAY_BLOCK];
+		return b < 0 ? 0.0f : spray[b + (p_z % SPRAY_BLOCK) * SPRAY_BLOCK + p_x % SPRAY_BLOCK];
+	}
+	bool _spray_ok() const { return spray_nx >= 2 && spray_block_at.size() == uint32_t(spray_bx * spray_bz) && spray_bx > 0; }
+	Ref<Image> _spray_image(int p_x0, int p_z0, int p_nx, int p_nz) const;
+	void _spray_window_update(const Vector3 &p_focus, bool p_force = false);
 	Ref<ImageTexture> ice_flow_texture; // rg flow direction, b wear (ice_worn_detail)
 	// Sky occlusion of the ground (_bake_sky): sky view factor and bent normal on their own grid over the result.
 	bool sky_occlusion = true;
@@ -523,6 +532,42 @@ private:
 	double last_sun_horizon_msec = 0.0;
 	static void _sun_horizon_lines(void *p_job, uint32_t p_part);
 	void _sun_poll(double p_delta);
+	// The far sun shadows' fine window on a large world (docs/ideas/steep-ranges.md, "Far sun shadows near the
+	// camera"): SUN_WINDOW m a side round the camera at sky_cell, in the sun's frame. Each line is marched on the
+	// whole-world grid from the world's sun side up to the window, then on fine heights across it (a two-level
+	// horizon, as the sky window's), built on a worker and redone when the camera has moved a quarter of the window
+	// or the sun's azimuth changed.
+	static constexpr real_t SUN_WINDOW = 8192.0;
+	struct SunNearJob {
+		const TerrainGenerator3D *gen = nullptr;
+		Vector2 d; // to the sun in plan
+		Vector2 centre;
+		real_t az = 0.0;
+		real_t world_s_hi = 0.0; // the world's sun-side extent along d
+		Vector4 frame;
+		Vector4 size;
+		int ns = 0;
+		int nt = 0;
+		Vector<float> out;
+		LocalVector<float> fine; // heights over the window's bounding box
+		Vector2 fine_o;
+		int fine_w = 0;
+		int fine_h = 0;
+	};
+	SunNearJob *sun_near_job = nullptr;
+	WorkerThreadPool::TaskID sun_near_task = WorkerThreadPool::INVALID_TASK_ID;
+	Ref<ImageTexture> sun_near_texture;
+	Vector4 sun_near_frame;
+	Vector4 sun_near_size;
+	Vector2 sun_near_centre = Vector2(1e30, 1e30);
+	real_t sun_near_azimuth = -1000.0;
+	Vector2 sun_dir_done; // to the sun in plan, as last built
+	static void _sun_near_run(void *p_job);
+	static void _sun_near_lines(void *p_job, uint32_t p_part);
+	void _sun_near_update(const Vector3 &p_focus);
+	void _sun_near_finish(bool p_wait);
+	void _sun_near_reset();
+	bool sun_shadow_window = true;
 	// The sky light, read back from an environment's sky now and then (sky_light_source).
 	NodePath sky_light_source;
 	// Guide preview: a coarse run (guide_preview_scale times the cell size) a moment after a guide changes.
@@ -724,6 +769,27 @@ private:
 	Node *_get_terrain_node() const;
 	// The final ground at a world point: simulated (bicubic) plus the detail filter.
 	float _ground(real_t p_x, real_t p_z) const;
+	float _ground_own(real_t p_x, real_t p_z) const;
+	// Nesting (docs/ideas/steep-ranges.md, "Fix 4: a nested fine run"): a generator whose nest_parent is another one
+	// with a result runs as the finer levels of that one's V-cycle over its own rect (edges held at the parent's
+	// ground, the parent's rivers entering as inflows, a relaxation band nest_blend wide), and the parent's ground
+	// reads it there (nest_list), blended over that band.
+	NodePath nest_parent;
+	real_t nest_blend = 0.0; // m; 0: two of the parent's cells
+	real_t nest_w_world = 0.0; // the band in use (set by the parent)
+	ObjectID nest_parent_id; // the parent this nest's result is read through
+	LocalVector<TerrainGenerator3D *> nest_list; // on a parent: its nests with a result
+	LocalVector<InflowPoint> nest_inflows;
+	double result_scale = 1.0; // the relief scale of the last run (max_height)
+	double result_strata_time = 0.0; // years the rock layers have risen by the end of the last run
+	TerrainGenerator3D *_nest_parent_ready() const;
+	void _nest_inflows(const TerrainGenerator3D *p_parent);
+	void _nest_add(TerrainGenerator3D *p_nest);
+	void _nest_remove(TerrainGenerator3D *p_nest);
+	void _nest_detach_all();
+	void _nest_notify(bool p_begin);
+	void _nest_leave();
+	void _nest_rebake();
 	struct FillJob {
 		const TerrainGenerator3D *gen;
 		real_t x0;
@@ -832,6 +898,12 @@ public:
 		}
 		for (const Hole &h : holes) {
 			p_add(&h.box, sizeof(h.box));
+		}
+		// Nests: their ground is read through this one's.
+		for (const TerrainGenerator3D *nest : nest_list) {
+			const real_t w = nest->nest_w_world;
+			p_add(&w, sizeof(w));
+			nest->hash_result(p_add);
 		}
 		// The sculpt layers' painted maps, finer than the grids (get_height reads them).
 		for (const SculptFine &f : sculpt_fine) {
@@ -1259,6 +1331,18 @@ public:
 	real_t get_spray_cell() const { return spray_cell; }
 	real_t get_spray_potential(const Vector3 &p_global_position) const;
 	Ref<Image> get_spray_image() const;
+	void set_spray_window(bool p_enable);
+	bool get_spray_window() const { return spray_window; }
+	Rect2 get_spray_window_rect() const;
+	int get_spray_blocks() const;
+	bool update_spray_focus(const Vector3 &p_focus);
+	void set_nest_parent(const NodePath &p_path);
+	NodePath get_nest_parent() const { return nest_parent; }
+	void set_nest_blend(real_t p_metres) { nest_blend = MAX(p_metres, real_t(0.0)); }
+	real_t get_nest_blend() const { return nest_blend; }
+	int get_nest_count() const;
+	bool is_nested() const;
+	real_t get_relief_scale() const { return real_t(result_scale); }
 	void set_sky_occlusion(bool p_enable);
 	bool is_sky_occlusion_enabled() const { return sky_occlusion; }
 	void set_sky_cell(real_t p_cell) { sky_cell = MAX(p_cell, real_t(1.0)); }
@@ -1300,6 +1384,9 @@ public:
 	Dictionary get_last_touch_up_stages() const { return touch_stages; }
 	void set_sun_shadows(bool p_enable);
 	bool is_sun_shadows() const { return sun_shadows; }
+	void set_sun_shadow_window(bool p_enable);
+	bool is_sun_shadow_window() const { return sun_shadow_window; }
+	bool update_sun_focus(const Vector3 &p_focus, bool p_wait = false);
 	void set_sun_light(const NodePath &p_path);
 	NodePath get_sun_light() const { return sun_light; }
 	bool update_sun_horizon(const Vector3 &p_to_sun);

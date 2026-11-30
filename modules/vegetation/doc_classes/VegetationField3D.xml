@@ -68,10 +68,35 @@
 				Forgets every [method add_canopy_loss]: the next repaint restores those crowns.
 			</description>
 		</method>
+		<method name="get_canopy_at" qualifiers="const">
+			<return type="Dictionary" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The canopy map's cell under [param position] (see [member canopy_map_enabled]): [code]closure[/code] (0 to 1), [code]height[/code] (the canopy's top over the ground, metres), [code]conifer[/code] (needle-leaved share), [code]leaves[/code] (share of crowns in leaf) and [code]color[/code] (linear crown colour from above, with the season). Empty off the map or before it is built.
+			</description>
+		</method>
+		<method name="get_canopy_color_texture" qualifiers="const">
+			<return type="Texture2D" />
+			<description>
+				The canopy map's colour texture, also the [code]terrain_canopy_color[/code] global shader parameter: rgb the crowns seen from above (sRGB, with the season), a the closure.
+			</description>
+		</method>
 		<method name="get_canopy_losses" qualifiers="const">
 			<return type="PackedVector4Array" />
 			<description>
 				The felled crowns from [method add_canopy_loss]: x, z, radius and the leaf area kept, each.
+			</description>
+		</method>
+		<method name="get_canopy_rect" qualifiers="const">
+			<return type="Rect2" />
+			<description>
+				The canopy map's area in world x and z (metres), also the [code]terrain_canopy_rect[/code] global shader parameter.
+			</description>
+		</method>
+		<method name="get_canopy_texture" qualifiers="const">
+			<return type="Texture2D" />
+			<description>
+				The canopy map, also the [code]terrain_canopy_map[/code] global shader parameter: r closure, g the canopy's top over the ground divided by 64 m, b the needle-leaved share, a the share of crowns in leaf.
 			</description>
 		</method>
 		<method name="get_springs" qualifiers="const">
@@ -371,8 +396,14 @@
 		<member name="biome" type="Biome" setter="set_biome" getter="get_biome">
 			The species to place.
 		</member>
+		<member name="canopy_cell" type="float" setter="set_canopy_cell" getter="get_canopy_cell" default="32.0">
+			The canopy map's cell in metres (at most 2048 cells a side, so a larger world gets larger cells).
+		</member>
 		<member name="canopy_field" type="NodePath" setter="set_canopy_field" getter="get_canopy_field" default="NodePath(&quot;&quot;)">
 			Another [VegetationField3D] whose crowns also shade this field's plants, as [member GrassField3D.canopy_field] does for grass. Its shade and conifer share combine with this field's own crowns (transmissions multiply), so a small herb field around the camera grows its shade plants under a large forest field's trees.
+		</member>
+		<member name="canopy_map_enabled" type="bool" setter="set_canopy_map_enabled" getter="is_canopy_map_enabled" default="true">
+			A map of the tree canopy over the whole field for the far ground, where no tree is drawn: per cell the canopy's closure (from each species' crowns over its own pattern, layered tallest first by Beer's law), its top height over the ground (the dominant trees), the needle-leaved share and the crowns' colour from above, which follows the season ([method WorldWeather.season_at] by height band: autumn colour, bare twigs). Built off the main thread after placement and published as the [code]terrain_canopy_map[/code], [code]terrain_canopy_color[/code] and [code]terrain_canopy_rect[/code] global shader parameters. See [method get_canopy_at].
 		</member>
 		<member name="climate_bare" type="bool" setter="set_climate_bare" getter="is_climate_bare" default="true">
 			Drylands: no cover plants (herbs, grasses, shrubs; not trees, ground features or bare-ground species: [constant PlantGenerator.PRESET_SOIL_CRUST], [constant PlantGenerator.PRESET_DESERT_ANNUALS] and species with the meta [code]bare_ground[/code]) on the climate's bare soil patches, the pattern [member GrassField3D.climate_bare] and the terrain material use. Read as tiles are placed. No climate: no effect.

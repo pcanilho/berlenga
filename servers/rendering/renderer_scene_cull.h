@@ -939,8 +939,16 @@ public:
 	PagedArray<Instance *> instance_cull_result;
 	PagedArray<Instance *> instance_shadow_cull_result;
 
+	// A caster into a directional cascade held back until the receiver mask is built (_cull_hidden_shadow_casters).
+	struct ShadowCasterCandidate {
+		RenderGeometryInstance *geometry = nullptr;
+		AABB aabb;
+	};
+
 	struct InstanceCullResult {
 		PagedArray<RenderGeometryInstance *> geometry_instances;
+		// The bounds of what the camera sees, the receivers for the directional shadows' caster culling.
+		LocalVector<AABB> shadow_receivers;
 		PagedArray<Instance *> lights;
 		PagedArray<RID> light_instances;
 		PagedArray<RID> lightmaps;
@@ -963,6 +971,8 @@ public:
 			PagedArray<RenderGeometryInstance *> cascade_dynamic_instances[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
 			uint64_t cascade_still_signature[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
 			uint64_t cascade_moving_signature[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+			// A masked cascade's casters, kept only where their shadow can land on a receiver the camera sees.
+			LocalVector<ShadowCasterCandidate> cascade_candidates[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
 		} directional_shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS];
 
 		PagedArray<RenderGeometryInstance *> sdfgi_region_geometry_instances[SDFGI_MAX_CASCADES * SDFGI_MAX_REGIONS_PER_CASCADE];
@@ -981,8 +991,10 @@ public:
 			rt_geometry_instances.clear();
 			rt_light_instances.clear();
 			rt_decal_instances.clear();
+			shadow_receivers.clear();
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
+					directional_shadows[i].cascade_candidates[j].clear();
 					directional_shadows[i].cascade_geometry_instances[j].clear();
 					directional_shadows[i].cascade_dynamic_instances[j].clear();
 					directional_shadows[i].cascade_still_signature[j] = 0;
@@ -1012,8 +1024,10 @@ public:
 			rt_geometry_instances.reset();
 			rt_light_instances.reset();
 			rt_decal_instances.reset();
+			shadow_receivers.reset();
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
+					directional_shadows[i].cascade_candidates[j].reset();
 					directional_shadows[i].cascade_geometry_instances[j].reset();
 					directional_shadows[i].cascade_dynamic_instances[j].reset();
 				}
@@ -1041,6 +1055,9 @@ public:
 			rt_geometry_instances.merge_unordered(p_cull_result.rt_geometry_instances);
 			rt_light_instances.merge_unordered(p_cull_result.rt_light_instances);
 			rt_decal_instances.merge_unordered(p_cull_result.rt_decal_instances);
+			for (const AABB &aabb : p_cull_result.shadow_receivers) {
+				shadow_receivers.push_back(aabb);
+			}
 
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
@@ -1048,6 +1065,9 @@ public:
 					directional_shadows[i].cascade_dynamic_instances[j].merge_unordered(p_cull_result.directional_shadows[i].cascade_dynamic_instances[j]);
 					directional_shadows[i].cascade_still_signature[j] += p_cull_result.directional_shadows[i].cascade_still_signature[j];
 					directional_shadows[i].cascade_moving_signature[j] += p_cull_result.directional_shadows[i].cascade_moving_signature[j];
+					for (const ShadowCasterCandidate &c : p_cull_result.directional_shadows[i].cascade_candidates[j]) {
+						directional_shadows[i].cascade_candidates[j].push_back(c);
+					}
 				}
 			}
 
@@ -1206,6 +1226,13 @@ public:
 				Vector2 uv_scale;
 				// Kept in two parts (far_cascades_cached): its still casters culled apart from those that move.
 				bool cached = false;
+				// Its casters culled to those whose shadow can land on a receiver the camera sees (Bittner et al.
+				// 2011, cull_hidden_casters), the receivers taken between these view depths, and grown by the soft
+				// shadows' widest blocker search.
+				bool masked = false;
+				real_t receiver_near = 0.0;
+				real_t receiver_far = 0.0;
+				real_t soft_expand = 0.0;
 
 			} cascades[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES]; //max 4 cascades
 			uint32_t cascade_count;
@@ -1216,6 +1243,8 @@ public:
 		} shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS];
 
 		uint32_t shadow_count;
+		// The directional cascades' casters culled by a receiver mask this frame (cull_hidden_casters).
+		bool receiver_mask = false;
 
 		struct SDFGI {
 			//have arrays here because SDFGI functions expects this, plus regions can have areas
@@ -1268,6 +1297,10 @@ public:
 
 	void _scene_cull_threaded(uint32_t p_thread, CullData *cull_data);
 	void _scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to);
+	void _cull_hidden_shadow_casters(const Transform3D &p_cam_transform);
+	static _FORCE_INLINE_ AABB _instance_bounds_aabb(const InstanceBounds &p_bounds) {
+		return AABB(Vector3(p_bounds.bounds[0], p_bounds.bounds[1], p_bounds.bounds[2]), Vector3(p_bounds.bounds[3] - p_bounds.bounds[0], p_bounds.bounds[4] - p_bounds.bounds[1], p_bounds.bounds[5] - p_bounds.bounds[2]));
+	}
 	static void _scene_particles_set_view_axis(RID p_particles, const Vector3 &p_axis, const Vector3 &p_up_axis);
 	// Requests simulation and view sorting for a visible particle system. Returns false when it is inactive.
 	bool _scene_particles_request_process(CullData &p_cull_data, RID p_particles);

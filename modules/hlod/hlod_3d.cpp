@@ -2,41 +2,34 @@
 /*  hlod_3d.cpp                                                           */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #include "hlod_3d.h"
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+#include "core/io/resource_loader.h"
+#include "core/io/resource_saver.h"
 #include "core/math/convex_hull.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/multimesh_instance_3d.h"
+#include "scene/3d/occluder_instance_3d.h"
 #include "scene/main/scene_tree.h"
 #include "scene/resources/surface_tool.h"
 
@@ -247,9 +240,10 @@ void HLOD3D::_append_hull(Cell &r_cell, const Source &p_source, const Transform3
 	}
 }
 
-Ref<ArrayMesh> HLOD3D::_build(Cell &r_cell, bool p_cutout, real_t p_error, int &r_triangles_in, int &r_triangles_out) {
+Ref<ArrayMesh> HLOD3D::_build(Cell &r_cell, bool p_cutout, real_t p_error, int &r_triangles_in, int &r_triangles_out, LocalVector<int> *r_made) {
 	Ref<ArrayMesh> out;
-	for (Part &p : r_cell.parts) {
+	for (uint32_t pi = 0; pi < r_cell.parts.size(); pi++) {
+		Part &p = r_cell.parts[pi];
 		if (p.cutout != p_cutout || p.indices.is_empty()) {
 			continue;
 		}
@@ -346,8 +340,201 @@ Ref<ArrayMesh> HLOD3D::_build(Cell &r_cell, bool p_cutout, real_t p_error, int &
 		}
 		out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
 		out->surface_set_material(out->get_surface_count() - 1, p.material);
+		if (r_made) {
+			r_made->push_back(pi);
+		}
 	}
 	return out;
+}
+
+uint64_t HLOD3D::_parts_hash(const Cell &p_cell, bool p_cutout, real_t p_error) {
+	// The geometry and the error only: materials are set again on a loaded stand-in.
+	uint32_t h = hash_murmur3_one_float(p_error);
+	h = hash_murmur3_one_32(p_cutout ? 1 : 0, h);
+	h = hash_murmur3_one_32(2, h); // the stand-in builder's version: bump when its output changes
+	for (const Part &p : p_cell.parts) {
+		if (p.cutout != p_cutout || p.indices.is_empty()) {
+			continue;
+		}
+		h = hash_murmur3_buffer(p.vertices.ptr(), p.vertices.size() * sizeof(Vector3), h);
+		h = hash_murmur3_buffer(p.normals.ptr(), p.normals.size() * sizeof(Vector3), h);
+		h = hash_murmur3_buffer(p.uvs.ptr(), p.uvs.size() * sizeof(Vector2), h);
+		h = hash_murmur3_buffer(p.uv2s.ptr(), p.uv2s.size() * sizeof(Vector2), h);
+		h = hash_murmur3_buffer(p.colors.ptr(), p.colors.size() * sizeof(Color), h);
+		h = hash_murmur3_buffer(p.tangents.ptr(), p.tangents.size() * sizeof(float), h);
+		h = hash_murmur3_buffer(p.indices.ptr(), p.indices.size() * sizeof(int32_t), h);
+	}
+	return (uint64_t(h) << 32) | uint64_t(hash_murmur3_one_32(h, 0x9E3779B9u));
+}
+
+void HLOD3D::_save(const Ref<Resource> &p_res, const String &p_file, uint64_t p_hash) {
+	if (bake_path.is_empty() || p_res.is_null()) {
+		return;
+	}
+	const String path = bake_path.path_join(p_file + ".res");
+	DirAccess::make_dir_recursive_absolute(ProjectSettings::get_singleton()->globalize_path(bake_path));
+	p_res->set_meta(SNAME("hlod_hash"), int64_t(p_hash));
+	ResourceSaver::save(p_res, path, ResourceSaver::FLAG_CHANGE_PATH | ResourceSaver::FLAG_COMPRESS);
+}
+
+Ref<Resource> HLOD3D::_load(const String &p_file, uint64_t p_hash) {
+	if (bake_path.is_empty()) {
+		return Ref<Resource>();
+	}
+	const String path = bake_path.path_join(p_file + ".res");
+	if (!FileAccess::exists(path)) {
+		return Ref<Resource>();
+	}
+	Ref<Resource> r = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_REPLACE);
+	if (r.is_null() || int64_t(r->get_meta(SNAME("hlod_hash"), int64_t(0))) != int64_t(p_hash)) {
+		return Ref<Resource>();
+	}
+	return r;
+}
+
+Ref<ArrayMesh> HLOD3D::_stand_in(Cell &r_cell, bool p_cutout, real_t p_error, const String &p_file, int &r_triangles_in, int &r_triangles_out, int &r_cached) {
+	if (bake_path.is_empty()) {
+		return _build(r_cell, p_cutout, p_error, r_triangles_in, r_triangles_out);
+	}
+	const uint64_t h = _parts_hash(r_cell, p_cutout, p_error);
+	Ref<ArrayMesh> m = _load(p_file, h);
+	if (m.is_valid()) {
+		// Saved: the parts that made its surfaces, in order; their materials as they are now.
+		const PackedInt32Array made = m->get_meta(SNAME("hlod_parts"), PackedInt32Array());
+		bool ok = made.size() == m->get_surface_count();
+		for (int i = 0; ok && i < made.size(); i++) {
+			ok = made[i] >= 0 && made[i] < int(r_cell.parts.size());
+		}
+		if (ok) {
+			for (int i = 0; i < made.size(); i++) {
+				m->surface_set_material(i, r_cell.parts[made[i]].material);
+				r_triangles_out += m->surface_get_array_index_len(i) / 3;
+			}
+			for (const Part &p : r_cell.parts) {
+				if (p.cutout == p_cutout) {
+					r_triangles_in += p.indices.size() / 3;
+				}
+			}
+			r_cached++;
+			return m;
+		}
+	}
+	LocalVector<int> made;
+	m = _build(r_cell, p_cutout, p_error, r_triangles_in, r_triangles_out, &made);
+	if (m.is_valid()) {
+		PackedInt32Array mp;
+		for (const int i : made) {
+			mp.push_back(i);
+		}
+		m->set_meta(SNAME("hlod_parts"), mp);
+		_save(m, p_file, h);
+	}
+	return m;
+}
+
+int HLOD3D::_bake_occluders(const LocalVector<Source> &p_sources, Node *p_owner) {
+	struct OccCell {
+		Vector3 origin;
+		PackedVector3Array vertices;
+		PackedInt32Array indices;
+	};
+	HashMap<Vector2i, OccCell> cells;
+	HashMap<Mesh *, Pair<PackedVector3Array, PackedInt32Array>> shapes; // per mesh, simplified once
+	for (const Source &s : p_sources) {
+		if (Object::cast_to<MultiMeshInstance3D>(s.node)) {
+			continue; // scatters are small things in many places
+		}
+		const Vector3 size = s.aabb.size;
+		if (MAX(MAX(size.x, size.y), size.z) < occluder_min_size) {
+			continue;
+		}
+		Mesh *key = s.mesh.ptr();
+		if (!shapes.has(key)) {
+			PackedVector3Array v;
+			PackedInt32Array idx;
+			for (int k = 0; k < s.mesh->get_surface_count(); k++) {
+				if (_material_cutout(_surface_material(s.node, s.mesh, k))) {
+					continue;
+				}
+				const Array arrays = s.mesh->surface_get_arrays(k);
+				const PackedVector3Array sv = arrays[Mesh::ARRAY_VERTEX];
+				PackedInt32Array si = arrays[Mesh::ARRAY_INDEX];
+				if (si.is_empty()) {
+					si.resize(sv.size());
+					for (int i = 0; i < sv.size(); i++) {
+						si.write[i] = i;
+					}
+				}
+				const int base = v.size();
+				v.append_array(sv);
+				for (int i = 0; i < si.size(); i++) {
+					idx.push_back(base + si[i]);
+				}
+			}
+			if (!idx.is_empty() && SurfaceTool::simplify_func && occluder_error > 0.0) {
+				// Godot's occluder bake: geometry only, borders locked; small loose parts (window panes) pruned.
+				Vector<float> vf;
+				vf.resize(v.size() * 3);
+				for (int i = 0; i < v.size(); i++) {
+					vf.write[i * 3] = v[i].x;
+					vf.write[i * 3 + 1] = v[i].y;
+					vf.write[i * 3 + 2] = v[i].z;
+				}
+				PackedInt32Array out;
+				out.resize(idx.size());
+				float err = 0.0f;
+				const size_t n = SurfaceTool::simplify_func((unsigned int *)out.ptrw(), (const unsigned int *)idx.ptr(), idx.size(), vf.ptr(), v.size(), sizeof(float) * 3, 0, occluder_error, SurfaceTool::SIMPLIFY_LOCK_BORDER | SurfaceTool::SIMPLIFY_ERROR_ABSOLUTE | SurfaceTool::SIMPLIFY_PRUNE, &err);
+				out.resize(n);
+				idx = out;
+			}
+			SurfaceTool::strip_mesh_arrays(v, idx);
+			shapes.insert(key, Pair<PackedVector3Array, PackedInt32Array>(v, idx));
+		}
+		const Pair<PackedVector3Array, PackedInt32Array> &shape = shapes[key];
+		if (shape.second.is_empty()) {
+			continue;
+		}
+		const Vector3 c = s.aabb.get_center();
+		const Vector2i ck(int(Math::floor(c.x / cell_size)), int(Math::floor(c.z / cell_size)));
+		if (!cells.has(ck)) {
+			OccCell oc;
+			oc.origin = Vector3((ck.x + 0.5) * cell_size, 0.0, (ck.y + 0.5) * cell_size);
+			cells.insert(ck, oc);
+		}
+		OccCell &oc = cells[ck];
+		for (const Transform3D &x : s.xforms) {
+			const Transform3D xf = Transform3D(Basis(), -oc.origin) * x;
+			const int base = oc.vertices.size();
+			for (const Vector3 &pv : shape.first) {
+				oc.vertices.push_back(xf.xform(pv));
+			}
+			for (int i = 0; i < shape.second.size(); i++) {
+				oc.indices.push_back(base + shape.second[i]);
+			}
+		}
+	}
+	int triangles = 0;
+	for (KeyValue<Vector2i, OccCell> &kv : cells) {
+		const String file = vformat("O_%d_%d", kv.key.x, kv.key.y);
+		uint32_t h = hash_murmur3_buffer(kv.value.vertices.ptr(), kv.value.vertices.size() * sizeof(Vector3));
+		h = hash_murmur3_buffer(kv.value.indices.ptr(), kv.value.indices.size() * sizeof(int32_t), h);
+		Ref<ArrayOccluder3D> occ = _load(file, h);
+		if (occ.is_null()) {
+			occ.instantiate();
+			occ->set_arrays(kv.value.vertices, kv.value.indices);
+			_save(occ, file, h);
+		}
+		OccluderInstance3D *oi = memnew(OccluderInstance3D);
+		oi->set_name(file);
+		oi->set_occluder(occ);
+		root->add_child(oi);
+		if (p_owner) {
+			oi->set_owner(p_owner);
+		}
+		oi->set_global_transform(Transform3D(Basis(), kv.value.origin));
+		triangles += kv.value.indices.size() / 3;
+	}
+	return triangles;
 }
 
 void HLOD3D::clear() {
@@ -482,12 +669,12 @@ Dictionary HLOD3D::bake() {
 				cell.hull_indices.push_back(base + s.hull_indices[i]);
 			}
 		}
-		int tris_in = 0, tris_out = 0, hull_tris = 0, made = 0;
+		int tris_in = 0, tris_out = 0, hull_tris = 0, made = 0, cached = 0;
 		for (KeyValue<Vector2i, Cell> &kv : cells) {
 			Cell &cell = kv.value;
 			const String name = vformat("L%d_%d_%d", level, kv.key.x, kv.key.y);
-			const Ref<ArrayMesh> opaque = _build(cell, false, error, tris_in, tris_out);
-			const Ref<ArrayMesh> cutout = _build(cell, true, error, tris_in, tris_out);
+			const Ref<ArrayMesh> opaque = _stand_in(cell, false, error, name, tris_in, tris_out, cached);
+			const Ref<ArrayMesh> cutout = _stand_in(cell, true, error, name + "_cutout", tris_in, tris_out, cached);
 			const bool hull = hull_level && !cell.hull_indices.is_empty();
 			// Hulls from inside this level (its successor starts past shadow_hull_distance): the stand-in casts until
 			// that distance through a shadow-only copy, the hulls after it, as the cell's own switch does.
@@ -519,13 +706,18 @@ Dictionary HLOD3D::bake() {
 			}
 			made++;
 			if (hull || mid_hull) {
-				Ref<ArrayMesh> hm;
-				hm.instantiate();
-				Array arrays;
-				arrays.resize(Mesh::ARRAY_MAX);
-				arrays[Mesh::ARRAY_VERTEX] = cell.hull_vertices;
-				arrays[Mesh::ARRAY_INDEX] = cell.hull_indices;
-				hm->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+				uint32_t hh = hash_murmur3_buffer(cell.hull_vertices.ptr(), cell.hull_vertices.size() * sizeof(Vector3));
+				hh = hash_murmur3_buffer(cell.hull_indices.ptr(), cell.hull_indices.size() * sizeof(int32_t), hh);
+				Ref<ArrayMesh> hm = _load(name + "_hull", hh);
+				if (hm.is_null()) {
+					hm.instantiate();
+					Array arrays;
+					arrays.resize(Mesh::ARRAY_MAX);
+					arrays[Mesh::ARRAY_VERTEX] = cell.hull_vertices;
+					arrays[Mesh::ARRAY_INDEX] = cell.hull_indices;
+					hm->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+					_save(hm, name + "_hull", hh);
+				}
 				const real_t from = mid_hull ? shadow_hull_distance : begin;
 				hull_node = _cell_node(r, owner, name + "_hull", hm, cell.origin, cell.aabb, from, margin, GeometryInstance3D::SHADOW_CASTING_SETTING_SHADOWS_ONLY);
 				nodes.push_back(hull_node);
@@ -563,13 +755,16 @@ Dictionary HLOD3D::bake() {
 		d["triangles_in"] = tris_in;
 		d["triangles_out"] = tris_out;
 		d["hull_triangles"] = hull_tris;
+		d["cells_loaded"] = cached;
 		per_level.push_back(d);
 		level_sources = next_sources;
 		if (level_sources.is_empty()) {
 			break;
 		}
 	}
+	const int occluder_triangles = occluders ? _bake_occluders(sources, owner) : 0;
 	stats = Dictionary();
+	stats["occluder_triangles"] = occluder_triangles;
 	stats["sources"] = (int)sources.size();
 	stats["skipped"] = skipped;
 	stats["kept_instanced"] = kept;
@@ -631,6 +826,14 @@ void HLOD3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_shadow_hull_distance"), &HLOD3D::get_shadow_hull_distance);
 	ClassDB::bind_method(D_METHOD("set_margin", "margin"), &HLOD3D::set_margin);
 	ClassDB::bind_method(D_METHOD("get_margin"), &HLOD3D::get_margin);
+	ClassDB::bind_method(D_METHOD("set_occluders", "enable"), &HLOD3D::set_occluders);
+	ClassDB::bind_method(D_METHOD("is_occluders"), &HLOD3D::is_occluders);
+	ClassDB::bind_method(D_METHOD("set_occluder_min_size", "size"), &HLOD3D::set_occluder_min_size);
+	ClassDB::bind_method(D_METHOD("get_occluder_min_size"), &HLOD3D::get_occluder_min_size);
+	ClassDB::bind_method(D_METHOD("set_occluder_error", "error"), &HLOD3D::set_occluder_error);
+	ClassDB::bind_method(D_METHOD("get_occluder_error"), &HLOD3D::get_occluder_error);
+	ClassDB::bind_method(D_METHOD("set_bake_path", "path"), &HLOD3D::set_bake_path);
+	ClassDB::bind_method(D_METHOD("get_bake_path"), &HLOD3D::get_bake_path);
 	ClassDB::bind_method(D_METHOD("set_keep_instanced", "count"), &HLOD3D::set_keep_instanced);
 	ClassDB::bind_method(D_METHOD("get_keep_instanced"), &HLOD3D::get_keep_instanced);
 	ClassDB::bind_method(D_METHOD("error_at", "distance"), &HLOD3D::error_at);
@@ -645,6 +848,10 @@ void HLOD3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "error_pixels", PROPERTY_HINT_RANGE, "0,8,0.05"), "set_error_pixels", "get_error_pixels");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "hull_shadows"), "set_hull_shadows", "is_hull_shadows");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shadow_hull_distance", PROPERTY_HINT_RANGE, "0,20000,1,or_greater,suffix:m"), "set_shadow_hull_distance", "get_shadow_hull_distance");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "occluders"), "set_occluders", "is_occluders");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "occluder_min_size", PROPERTY_HINT_RANGE, "0,64,0.1,or_greater,suffix:m"), "set_occluder_min_size", "get_occluder_min_size");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "occluder_error", PROPERTY_HINT_RANGE, "0,2,0.01,suffix:m"), "set_occluder_error", "get_occluder_error");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "bake_path", PROPERTY_HINT_DIR), "set_bake_path", "get_bake_path");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "keep_instanced", PROPERTY_HINT_RANGE, "0,1024,1,or_greater"), "set_keep_instanced", "get_keep_instanced");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "margin", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_margin", "get_margin");
 }

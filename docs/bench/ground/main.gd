@@ -72,6 +72,8 @@ extends Node3D
 #   --no-nmap  the bench material without its stand-in noise normal map; --taa: TAA on; --sun-alt=deg (ripples view, 9)
 #   --rain-pits=mm  --view=ripples: then a still shower of that much rain (120 mm/h), pitting the sand
 #   --scour=x,z,r   --view=ripples: then a dust devil's track (GroundSurface3D.add_scour) of radius r at (x, z)
+#   --throttle=x --view=ruts: the car's throttle (default 0.5); --drive=s: how long it drives (a long rut:
+#                --ground=mud --mud=0.12,0.4 --drive=30)
 #   --moisture=x --view=ruts: the ground's moisture in place of the kind's (drying mud)
 #   --water=mm   --view=ruts: then rain that much (20 mm/h, sped up) and let it stand an hour (mud stage 2)
 #   --dry        --view=ruts with --water: then days of sun, so the soaked ruts dry and crack (stage 2b);
@@ -4837,10 +4839,17 @@ func _build_ruts() -> void:
 	get_window().size = Vector2i(160, 90)
 	for i in 30:
 		await get_tree().physics_frame
-	# A gentle S through the frame, then on out of it.
+	# A gentle S through the frame, then on out of it (--throttle=x: harder, to get through deep mud).
 	car.throttle = 0.5
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--throttle="):
+			car.throttle = float(a.substr(11))
 	var t := 0.0
-	while t < (12.0 if mud_arg.size() == 2 else 9.0) and car.global_position.z < 14.0:
+	var drive_s := 12.0 if mud_arg.size() == 2 else 9.0
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--drive="): # --drive=s: how long the car drives (a long rut through deep mud)
+			drive_s = float(a.substr(8))
+	while t < drive_s and car.global_position.z < 14.0:
 		car.steer = 0.25 * sin(t * 0.8)
 		await get_tree().physics_frame
 		t += 1.0 / 60.0

@@ -2,31 +2,18 @@
 /*  plant_species.h                                                       */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
@@ -423,6 +410,31 @@ public:
 	float rule_weight(Rule p_rule, float p_value) const;
 	// Product of every rule's weight at a point of the map.
 	float get_suitability(const TerrainDataMap3D *p_map, const Vector3 &p_global_position, bool p_patches = true) const;
+	// The ground's fields at a point, read once for many species (get_suitability on each would read them again).
+	struct Site {
+		Vector3 position;
+		float slope = 0.0f; // degrees
+		float water_depth = 0.0f;
+		float water_distance = 0.0f;
+		float wetness = 0.0f;
+		float curvature = 0.0f;
+		float height = 0.0f;
+		bool geology = false;
+		float soil_depth = 0.0f;
+		float rock = 0.0f;
+		float talus = 0.0f;
+		float spray = 0.0f;
+		bool climate = false;
+		float temperature = 0.0f;
+		float january = 0.0f;
+		float july = 0.0f;
+		float precipitation = 0.0f;
+		float aridity = 0.0f;
+		float sunlight = 0.0f;
+	};
+	static void read_site(const TerrainDataMap3D *p_map, const Vector3 &p_global_position, Site &r_site);
+	// The same as get_suitability() at the site's point.
+	float get_site_suitability(const Site &p_site, bool p_patches = true) const;
 	float get_suitability_at(Object *p_map, const Vector3 &p_global_position) const;
 
 	PlantSpecies();

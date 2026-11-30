@@ -2450,6 +2450,10 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			cull.shadows[p_shadow_index].cascades[i].bias_scale = (z_max - z_min_cam);
 			cull.shadows[p_shadow_index].cascades[i].range_begin = z_max;
 			cull.shadows[p_shadow_index].cascades[i].uv_scale = uv_scale;
+			// What samples this cascade: the view depths it covers, with the split before it, which blends into it.
+			cull.shadows[p_shadow_index].cascades[i].receiver_near = i > 0 ? distances[i - 1] : 0.0;
+			cull.shadows[p_shadow_index].cascades[i].receiver_far = distances[i + 1];
+			cull.shadows[p_shadow_index].cascades[i].soft_expand = soft_shadow_expand;
 		}
 	}
 
@@ -2474,10 +2478,14 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	// The far cascades kept in two parts (docs/ideas/far-ring-occlusion-streaming.md, step 2): their still casters
 	// drawn into a copy of their own only when those change, what moves drawn over the copy each frame.
 	const bool far_cached = from > 0 && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/far_cascades_cached") && scene_render->supports_cached_shadows();
+	const bool every_other = GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame") && from > 0;
 	for (int i = 0; i < splits; i++) {
 		InstanceLightData::KeptCascade &k = light->kept_cascades[i];
 		Cull::Shadow::Cascade &cascade = cull.shadows[p_shadow_index].cascades[i];
 		cascade.cached = far_cached && i >= from;
+		// A cascade drawn once and kept (cached, or kept for the next frame) serves receivers this frame's camera
+		// may not see: only those drawn for this frame alone are culled to its receivers.
+		cascade.masked = cull.receiver_mask && !cascade.cached && !(every_other && i >= from);
 		if ((uint32_t)i < cull.shadows[p_shadow_index].drawn_cascade_count) {
 			k.projection = cascade.projection;
 			k.transform = cascade.transform;
@@ -3081,6 +3089,102 @@ void RendererSceneCull::_scene_cull_threaded(uint32_t p_thread, CullData *cull_d
 	_scene_cull(*cull_data, scene_cull_result_threads[p_thread], cull_from, cull_to);
 }
 
+// Shadow caster culling (Bittner, Mattausch, Silvennoinen and Wimmer 2011, "Shadow Caster Culling for Efficient
+// Shadow Mapping", the receiver bounding volumes variant): a caster is drawn into a directional cascade only if
+// its shadow can land on something the camera sees. The receivers (the instances the camera culling kept, after
+// the occlusion culling) are drawn into a coarse grid over the cascade's light view, each texel keeping the
+// deepest receiver point from the light; a caster stays if, somewhere under its light-space rectangle, a receiver
+// lies deeper than its nearest point. The receivers count only for the cascades whose view depths they reach,
+// and grow by the soft shadows' blocker search and a texel, so the frame is the same with it on or off.
+void RendererSceneCull::_cull_hidden_shadow_casters(const Transform3D &p_cam_transform) {
+	static constexpr int GRID = 64;
+	const Vector3 cam_origin = p_cam_transform.origin;
+	const Vector3 forward = -p_cam_transform.basis.get_column(2).normalized();
+	const Vector3 forward_abs = forward.abs();
+	const LocalVector<AABB> &receivers = scene_cull_result.shadow_receivers;
+	thread_local LocalVector<float> grid;
+	grid.resize(GRID * GRID);
+	for (uint32_t j = 0; j < cull.shadow_count; j++) {
+		for (uint32_t k = 0; k < cull.shadows[j].drawn_cascade_count; k++) {
+			const Cull::Shadow::Cascade &c = cull.shadows[j].cascades[k];
+			LocalVector<ShadowCasterCandidate> &candidates = scene_cull_result.directional_shadows[j].cascade_candidates[k];
+			if (!c.masked || candidates.is_empty()) {
+				continue;
+			}
+			// The light view: x and y across the light, depth along it (larger is farther from the light).
+			const Transform3D to_light = c.transform.affine_inverse();
+			Basis to_light_abs = to_light.basis;
+			for (int a = 0; a < 3; a++) {
+				to_light_abs.rows[a] = to_light_abs.rows[a].abs();
+			}
+			const real_t half_x = 1.0 / c.projection.columns[0][0];
+			const real_t half_y = 1.0 / c.projection.columns[1][1];
+			const real_t texel_x = half_x * 2.0 / GRID;
+			const real_t texel_y = half_y * 2.0 / GRID;
+			// Each receiver grows by the soft shadows' widest blocker search and a texel either way (the filter, the
+			// normal offset and the caster's own rounding to texels).
+			const real_t grow_x = c.soft_expand + texel_x;
+			const real_t grow_y = c.soft_expand + texel_y;
+			for (float &g : grid) {
+				g = -Math::INF;
+			}
+			bool any = false;
+			for (const AABB &r : receivers) {
+				const Vector3 center = r.get_center();
+				const Vector3 extent = r.size * 0.5;
+				const real_t view = forward.dot(center - cam_origin);
+				const real_t view_extent = forward_abs.dot(extent);
+				if (view + view_extent < c.receiver_near || view - view_extent > c.receiver_far) {
+					continue;
+				}
+				const Vector3 lc = to_light.xform(center);
+				const Vector3 le = to_light_abs.xform(extent);
+				const int x0 = int(Math::floor((lc.x - le.x - grow_x + half_x) / texel_x));
+				const int x1 = int(Math::floor((lc.x + le.x + grow_x + half_x) / texel_x));
+				const int y0 = int(Math::floor((lc.y - le.y - grow_y + half_y) / texel_y));
+				const int y1 = int(Math::floor((lc.y + le.y + grow_y + half_y) / texel_y));
+				if (x1 < 0 || y1 < 0 || x0 >= GRID || y0 >= GRID) {
+					continue;
+				}
+				const float deepest = -(lc.z - le.z); // the light looks down its -z
+				for (int y = MAX(y0, 0); y <= MIN(y1, GRID - 1); y++) {
+					float *row = grid.ptr() + y * GRID;
+					for (int x = MAX(x0, 0); x <= MIN(x1, GRID - 1); x++) {
+						row[x] = MAX(row[x], deepest);
+					}
+				}
+				any = true;
+			}
+			PagedArray<RenderGeometryInstance *> &out = scene_cull_result.directional_shadows[j].cascade_geometry_instances[k];
+			if (!any) {
+				continue; // nothing the camera sees samples this cascade
+			}
+			for (const ShadowCasterCandidate &cand : candidates) {
+				const Vector3 lc = to_light.xform(cand.aabb.get_center());
+				const Vector3 le = to_light_abs.xform(cand.aabb.size * 0.5);
+				const int x0 = CLAMP(int(Math::floor((lc.x - le.x + half_x) / texel_x)), 0, GRID - 1);
+				const int x1 = CLAMP(int(Math::floor((lc.x + le.x + half_x) / texel_x)), 0, GRID - 1);
+				const int y0 = CLAMP(int(Math::floor((lc.y - le.y + half_y) / texel_y)), 0, GRID - 1);
+				const int y1 = CLAMP(int(Math::floor((lc.y + le.y + half_y) / texel_y)), 0, GRID - 1);
+				const float nearest = -(lc.z + le.z);
+				bool lands = false;
+				for (int y = y0; y <= y1 && !lands; y++) {
+					const float *row = grid.ptr() + y * GRID;
+					for (int x = x0; x <= x1; x++) {
+						if (row[x] >= nearest) {
+							lands = true;
+							break;
+						}
+					}
+				}
+				if (lands) {
+					out.push_back(cand.geometry);
+				}
+			}
+		}
+	}
+}
+
 void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to) {
 	uint64_t frame_number = RSG::rasterizer->get_frame_number();
 	const uint64_t frames_drawn = Engine::get_singleton()->get_frames_drawn(); // as Instance::shadow_moved_frame counts
@@ -3418,6 +3522,9 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 
 					if (keep) {
 						cull_result.geometry_instances.push_back(idata.instance_geometry);
+						if (cull_data.cull->receiver_mask) {
+							cull_result.shadow_receivers.push_back(_instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]));
+						}
 					}
 				}
 			}
@@ -3443,6 +3550,8 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 									cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
 									cull_result.directional_shadows[j].cascade_still_signature[k] += h;
 								}
+							} else if (cull_data.cull->shadows[j].cascades[k].masked) {
+								cull_result.directional_shadows[j].cascade_candidates[k].push_back({ idata.instance_geometry, _instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]) });
 							} else {
 								cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
 							}
@@ -3735,6 +3844,11 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		cull.rt_min_size_ratio = rt_min_size > 0.0f ? Math::tan(Math::deg_to_rad(rt_min_size)) : 0.0;
 	}
 
+	// The directional casters whose shadows fall only where the camera sees nothing are left out
+	// (_cull_hidden_shadow_casters): not for the volumetric fog, which reads the shadows along the view rays.
+	cull.receiver_mask = !cull.rt_enabled && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters") &&
+			!(scene_render->is_environment(p_environment) && scene_render->environment_get_volumetric_fog_enabled(p_environment));
+
 	Vector<RID> directional_lights;
 	// directional lights
 	{
@@ -3834,6 +3948,9 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		} else {
 			//single threaded
 			_scene_cull(cull_data, scene_cull_result, cull_from, cull_to);
+		}
+		if (cull.receiver_mask) {
+			_cull_hidden_shadow_casters(p_camera_data->main_transform);
 		}
 
 #ifdef DEBUG_CULL_TIME

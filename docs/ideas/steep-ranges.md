@@ -339,6 +339,88 @@ reads and draws finer ground (4.3 M triangles against 0.84 M with droplets off).
 basin floor renders as before (its camera stands on the eroded ground, so it is not a pixel match to the earlier
 frames).
 
+#### Far sun shadows near the camera (29 Nov, built)
+
+On a large world the far sun shadows' horizon map used the whole-world sky grid (32 m), so the ground 150 m to a few
+km from the camera got 32 m shadow edges where a small world gets 8 m. The same clipmap as the sky window (Tanner et
+al. 1998) is applied to the horizon map (the horizon-map method: Max 1988; hull march per sun-aligned line, Timonen
+and Westerholm 2010 for the two-level march): an 8 km window round the camera, at `sky_cell` (8 m) in the sun's
+frame. Each window line is marched on the 32 m grid from the world's sun side up to the window, then on fine heights
+across it, so ranges far outside the window still cast into it. It is built on a worker (on the ring 29 ms of
+heights, 19 ms of lines for 1025 x 1025), redone when the camera has moved 2 km or the sun's azimuth changed, and
+faded into the whole-world map over its outer 500 m. `TerrainGenerator3D.sun_shadow_window` (on); ring bench
+`--sun-window=0` for before/after. Raster only (the path tracer traces the hills itself).
+
+Check, ring at 960 x 540 from the north wall's foot (`--cam=0,1100,-17000 --look=0,1500,-21000 --sun=14,40
+--shadow-max=300`): with the window the shadow pockets in the wall's gullies get their edges back
+(1,076 pixels change); path traced the pair is the same frame (mean brightness 84.62 against 84.64, the rest sampling
+noise from a different number of accumulated frames).
+
+#### Spray map: sparse blocks and a window (30 Nov, built)
+
+The falls' spray map (`terrain_spray_potential`, 4 m cells) was one dense float grid over the whole world: on the
+ring 14017 x 14017, 786 MB of floats plus a 196 MB L8 image and the same again as a texture, for a field that is
+zero away from the falls. Two established pieces:
+
+- Sparse blocks with a background value: the VDB layout (Museth, "VDB: High-Resolution Sparse Volumes with Dynamic
+  Topology", ACM TOG 32(3) 2013; OpenVDB course notes, SIGGRAPH 2013, slides "Terminology" and "Sparsity and
+  Efficiency": allocation on insert, unallocated space reads the background, 0 for a fog-type grid). A 2D field
+  needs only one level: a table of 64 x 64-cell blocks, -1 for an empty block that reads 0. A block is given cells
+  when a fall's reach (its path in plan plus `ext`) can touch it, worked out before the splat, so the parallel
+  splat never allocates.
+- The texture as a clipmap window (Tanner et al. 1998, as the sky and sun windows above): the whole map when it fits
+  2048 x 2048 cells (every small world: unchanged), else 2048 x 2048 cells (8 km) round the camera, block aligned,
+  copied from the blocks when the camera leaves the middle half of it. `terrain_spray_rect` is the window; outside
+  it shaders read no spray. CPU readers (`get_spray_potential`, the data map's spray channel for plants) read the
+  blocks anywhere.
+
+Results on the ring (4 m spacing, cloud): 25,002 of 48,400 blocks hold cells (41,262 falls), so the floats drop from
+786 MB to 410 MB and the texture from 196 MB to 4 MB; the run's peak memory from 2,127 MB to 1,597 MB. A window move
+copies in 4 ms (parallel over block rows). The full map image and 400 bilinear probes at the falls are bit-exact with
+the dense grid (hash fbe33a4c..., probe sum 1352.646120817). `TerrainGenerator3D.spray_window` (on).
+
+#### Fix 4: a nested fine run (30 Nov, built)
+
+Measured first (ring, `--glacial=0`, detail off, slopes sampled every 8 m over the same 4 x 4 km of the north wall
+with `--stat=-2000,-24000,4000,8`):
+
+| run | >60 deg | >70 deg | >75 deg | time |
+| --- | --- | --- | --- | --- |
+| whole world 128 m | 19.8% | 2.2% | 0.17% | 30 s |
+| whole world 64 m (band stats at the cell) | 14.8% at the cell | | 0.00% | 3 min, 1.7 GB |
+| whole world 32 m (band stats at the cell) | 15.0% at the cell | | 0.01% | 8 min, 2.4 GB |
+| 128 m + 8 km nest at 16 m | 23.5% | 1.0% | 0.14% | +62 s |
+| 128 m, `critical_slope` 60 | 57.7% | 14.1% | 1.5% | 30 s |
+| 128 m, `critical_slope` 60, + 16 m nest | 75.4% | 6.6% | 0.42% | +64 s |
+| 128 m, `critical_slope` 70, + 16 m nest | 66.0% | 25.1% | 0.61% | +64 s |
+
+So the grid does not set how steep the walls are: the rock does (`critical_slope`, the hard bands' 75 degrees,
+the glacial troughs, which these runs leave off). What the fine run adds is form: spurs, gullies and sharp crests a
+128 m grid cannot hold (frames in fork/terrain/ring/nest-*.png). An earlier standalone 8 km test at 16 m read 54%
+past 60 degrees, but it drained to one side and got a larger relief scale (2.07 against the world's 1.69): another
+landscape, not the same ground finer.
+
+The technique: one-way nesting as limited-area weather models do it (a fine domain inside a coarse one whose edges
+it takes: a specified zone and a relaxation zone, one row and four rows as WRF's typical real-data values,
+Skamarock et al. 2008, NCAR TN-475, Fig. 6.1; the relaxation is Davies and Turner 1977's), on fixed refinement
+patches as in adaptive mesh refinement (Berger and Oliger 1984, J. Comput. Phys. 53; report version 1982, p. 17:
+the fine grid's boundary values are interpolated from the coarse grid; integer refinement ratios). Here the patch is the finer levels of our coarse-to-fine V-cycle (Tzathas et
+al. 2024) over the nest's rect:
+
+- `TerrainGenerator3D.nest_parent` points a generator at a coarser one that has its result. Its `generate()` takes
+  the parent's eroded ground (before the relief scale) and uplift, and halves from the parent's cell to its own (64,
+  32, 16 m for a 128 m parent), `refine_steps` at each level. Its edge nodes are outlets held at the parent's heights
+  (`TerrainStreamPower` `base_height`), and after every step the ground within `nest_blend` (default two parent
+  cells) of an edge is drawn toward the parent's with weight (1 - d/w)^2. Rivers entering over the edges come in as inflows:
+  every parent node outside whose steepest way down leads inside brings its drainage area. The rock layers are the
+  parent's (its strata time); the ice ages are the parent's (a nest does not run its own glacial stage).
+- The parent's `get_height`/`sample_heights` (and so Landscape3D, the sky and sun maps, rebaked when a nest comes or
+  goes) read the nest inside its rect, blended into its own ground over the band. A nest publishes no shader
+  globals. `hash_result` takes the nests in, so cached pages follow them. Making the parent again lets go of its
+  nests; make them again after it.
+- Not yet: a nest's water, falls, geology and spray are read from the nest only through its own methods; the
+  parent's maps for materials (geology, rock, spray) stay the coarse ones. Next if the nest stays.
+
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
 Where water leaves a wall with no stream above it, it is groundwater: a permeable bed (jointed sandstone,
