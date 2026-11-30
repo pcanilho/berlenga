@@ -378,30 +378,70 @@ Copyright: 2026, Wild Ox Studios
 License: Expat
 
 Files: modules/ground/*
+ modules/hlod/*
+ modules/rocks/*
  modules/snow/*
  modules/terrain_deform/*
  modules/terrain_material/*
  modules/vegetation/*
  modules/weather/*
+ modules/world/*
  modules/godot_physx/cloth/hair_cards.cpp
  modules/godot_physx/cloth/hair_cards.h
  modules/godot_physx/cloth/hair_strand_solver.cpp
  modules/godot_physx/cloth/hair_strand_solver.h
  modules/godot_physx/cloth/physx_hair_3d.cpp
  modules/godot_physx/cloth/physx_hair_3d.h
+ modules/godot_physx/flow/physx_building_fire_3d.cpp
+ modules/godot_physx/flow/physx_building_fire_3d.h
+ modules/godot_physx/flow/physx_burnable_3d.cpp
+ modules/godot_physx/flow/physx_burnable_3d.h
+ modules/godot_physx/flow/physx_cave_mist_3d.cpp
+ modules/godot_physx/flow/physx_cave_mist_3d.h
+ modules/godot_physx/flow/physx_dust_devils_3d.cpp
+ modules/godot_physx/flow/physx_dust_devils_3d.h
+ modules/godot_physx/flow/physx_fire_spread_3d.cpp
+ modules/godot_physx/flow/physx_fire_spread_3d.h
+ modules/godot_physx/flow/physx_ground_dust_3d.cpp
+ modules/godot_physx/flow/physx_ground_dust_3d.h
+ modules/godot_physx/flow/physx_haboob_front_3d.cpp
+ modules/godot_physx/flow/physx_haboob_front_3d.h
+ modules/godot_physx/flow/physx_rock_dust_3d.cpp
+ modules/godot_physx/flow/physx_rock_dust_3d.h
+ modules/godot_physx/nodes/physx_debris_surge_3d.cpp
+ modules/godot_physx/nodes/physx_debris_surge_3d.h
+ modules/godot_physx/nodes/physx_ground_grains_3d.cpp
+ modules/godot_physx/nodes/physx_ground_grains_3d.h
+ modules/godot_physx/tests/test_flow_loader.h
  modules/godot_physx/tests/test_xpbd_cloth_grid.h
  modules/godot_physx/water/flow_poisson.cpp
  modules/godot_physx/water/flow_poisson.h
+ modules/godot_physx/water/oasis_springs_3d.cpp
+ modules/godot_physx/water/oasis_springs_3d.h
+ modules/godot_physx/water/physx_live_water_3d.cpp
+ modules/godot_physx/water/physx_live_water_3d.h
  modules/godot_physx/water/physx_river_3d.cpp
  modules/godot_physx/water/physx_river_3d.h
+ modules/godot_physx/water/physx_sea_cave_water_3d.cpp
+ modules/godot_physx/water/physx_sea_cave_water_3d.h
  modules/godot_physx/water/physx_water_mist_3d.cpp
  modules/godot_physx/water/physx_water_mist_3d.h
+ modules/godot_physx/water/physx_water_pusher_3d.cpp
+ modules/godot_physx/water/physx_water_pusher_3d.h
  modules/godot_physx/water/physx_waterfalls_3d.cpp
  modules/godot_physx/water/physx_waterfalls_3d.h
+ modules/godot_physx/water/water_contact_map.cpp
+ modules/godot_physx/water/water_contact_map.h
+ modules/godot_physx/water/water_fall_sound.cpp
+ modules/godot_physx/water/water_fall_sound.h
  modules/godot_physx/water/water_fft_rows.glsl
  modules/godot_physx/water/water_raster_reflections.cpp
  modules/godot_physx/water/water_raster_reflections.h
  modules/godot_physx/water/water_wake_modes.glsl
+ scene/3d/gaze_modifier_3d.cpp
+ scene/3d/gaze_modifier_3d.h
+ scene/animation/second_order_dynamics.cpp
+ scene/animation/second_order_dynamics.h
  scene/resources/3d/hair_groom.cpp
  scene/resources/3d/hair_groom.h
  servers/rendering/renderer_rd/forward_clustered/render_raytracing_omm.cpp
@@ -419,11 +459,42 @@ Files: modules/ground/*
  servers/rendering/renderer_rd/shaders/raytracing/raytracing_radiance_cache_inc.glsl
  servers/rendering/renderer_rd/shaders/raytracing/raytracing_volume_inc.glsl
  servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl
-Comment: Berlenga (files that exist only in this fork of Godot Engine)
+ tests/scene/test_foot_placement_modifier_3d.cpp
+ tests/scene/test_gaze_modifier_3d.cpp
+ docs/*
+ site/*
+ .github/scripts/*
+Comment: Berlenga
+ Files that exist only in this fork of Godot Engine. Files shared with
+ upstream Godot Engine stay under its Expat (MIT) license, even where Berlenga
+ changed them. Credits: NOTICE.md.
 Copyright: 2026-present, Paulo Canilho and Berlenga contributors
- 2014-present, Godot Engine contributors
- 2007-2014, Juan Linietsky, Ariel Manzur
-License: Expat
+ 2014-present, Godot Engine contributors (portions)
+ 2007-2014, Juan Linietsky, Ariel Manzur (portions)
+License: MPL-2.0 and Expat
+
+Files: docs/media/berlenga-*
+ editor/icons/DefaultProjectIcon.svg
+ editor/icons/Godot.svg
+ editor/icons/GodotFile.svg
+ editor/icons/GodotMonochrome.svg
+ editor/icons/Logo.svg
+ editor/icons/TitleBarLogo.svg
+ main/app_icon.png
+ main/editor_icon.png
+ main/splash.png
+ main/splash_editor.png
+ misc/dist/linux/berlenga.svg
+ misc/dist/macos_tools.app/Contents/Resources/Berlenga.icns
+ misc/dist/macos_tools.app/Contents/Resources/Project.icns
+ platform/windows/berlenga.ico
+ site/static/apple-touch-icon.png
+ site/static/favicon-32.png
+Comment: Berlenga name and logo
+ Not licensed under MPL-2.0 or Expat; see TRADEMARKS.md. They may be used to build and distribute unmodified copies of
+ Berlenga; a modified fork must replace them.
+Copyright: 2026-present, Paulo Canilho
+License: LicenseRef-Berlenga-Trademark
 
 Files: modules/godot_physx/cloth/hair_strands.glsl
 Comment: AMD TressFX 4.1 hair simulation (ported from TressFXSimulation.hlsl and TressFXSDFCollision.hlsl)
@@ -1874,6 +1945,14 @@ License: IJG
  We specifically permit and encourage the use of this software as the basis of
  commercial products, provided that all warranty or liability claims are
  assumed by the product vendor.
+
+License: LicenseRef-Berlenga-Trademark
+ Copyright (c) 2026-present Paulo Canilho. All rights reserved.
+ .
+ "Berlenga" and the Berlenga logo are trademarks of Paulo Canilho. These
+ files may be copied and distributed only as part of unmodified copies of
+ Berlenga. A modified version must replace them and must not use the
+ Berlenga name or logo as its own name or logo. See TRADEMARKS.md.
 
 License: MPL-2.0
  Mozilla Public License Version 2.0
