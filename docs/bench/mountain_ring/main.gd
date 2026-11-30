@@ -282,6 +282,15 @@ func _report() -> void:
 	var spray_img: Image = gen.get_spray_image()
 	if spray_img:
 		_log("  spray map %dx%d, hash %s" % [spray_img.get_width(), spray_img.get_height(), spray_img.get_data().hex_encode().md5_text() if spray_img.get_data().size() < 1 else _hash_bytes(spray_img.get_data())])
+	var sp_sum := 0.0
+	for f in falls:
+		for o in [Vector3.ZERO, Vector3(7.3, 0, 3.1), Vector3(-21.7, 0, 11.9), Vector3(43.1, 0, -37.7)]:
+			sp_sum += gen.get_spray_potential(f["bottom"] + o)
+	_log("  spray probes %.9f" % sp_sum)
+	var win_ok := true
+	for q in [Vector3(-15000, 0, -15000), Vector3(0, 0, 0), Vector3(18000, 0, 9000)]:
+		win_ok = win_ok and gen.update_spray_focus(q) and gen.get_spray_window_rect().has_point(Vector2(q.x, q.z))
+	_log("  spray window follows the focus: %s (%s), %d blocks" % [win_ok, str(gen.get_spray_window_rect()), gen.get_spray_blocks()])
 	var tall := 0.0
 	var from_springs: Array = []
 	for f in falls:

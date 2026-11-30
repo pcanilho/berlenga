@@ -356,6 +356,29 @@ Check, ring at 960 x 540 from the north wall's foot (`--cam=0,1100,-17000 --look
 (1,076 pixels change); path traced the pair is the same frame (mean brightness 84.62 against 84.64, the rest sampling
 noise from a different number of accumulated frames).
 
+#### Spray map: sparse blocks and a window (30 Nov, built)
+
+The falls' spray map (`terrain_spray_potential`, 4 m cells) was one dense float grid over the whole world: on the
+ring 14017 x 14017, 786 MB of floats plus a 196 MB L8 image and the same again as a texture, for a field that is
+zero away from the falls. Two established pieces:
+
+- Sparse blocks with a background value: the VDB layout (Museth, "VDB: High-Resolution Sparse Volumes with Dynamic
+  Topology", ACM TOG 32(3) 2013; OpenVDB course notes, SIGGRAPH 2013, slides "Terminology" and "Sparsity and
+  Efficiency": allocation on insert, unallocated space reads the background, 0 for a fog-type grid). A 2D field
+  needs only one level: a table of 64 x 64-cell blocks, -1 for an empty block that reads 0. A block is given cells
+  when a fall's reach (its path in plan plus `ext`) can touch it, worked out before the splat, so the parallel
+  splat never allocates.
+- The texture as a clipmap window (Tanner et al. 1998, as the sky and sun windows above): the whole map when it fits
+  2048 x 2048 cells (every small world: unchanged), else 2048 x 2048 cells (8 km) round the camera, block aligned,
+  copied from the blocks when the camera leaves the middle half of it. `terrain_spray_rect` is the window; outside
+  it shaders read no spray. CPU readers (`get_spray_potential`, the data map's spray channel for plants) read the
+  blocks anywhere.
+
+Results on the ring (4 m spacing, cloud): 25,002 of 48,400 blocks hold cells (41,262 falls), so the floats drop from
+786 MB to 410 MB and the texture from 196 MB to 4 MB; the run's peak memory from 2,127 MB to 1,597 MB. A window move
+copies in 4 ms (parallel over block rows). The full map image and 400 bilinear probes at the falls are bit-exact with
+the dense grid (hash fbe33a4c..., probe sum 1352.646120817). `TerrainGenerator3D.spray_window` (on).
+
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
 Where water leaves a wall with no stream above it, it is groundwater: a permeable bed (jointed sandstone,

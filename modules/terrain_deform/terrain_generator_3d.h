@@ -438,11 +438,33 @@ private:
 	Ref<ImageTexture> sand_interdune_texture;
 	bool sand_interdune_dirty = true;
 	void _bake_sand_interdune();
-	// Static spray potential of the falls (0..1) on its own finer grid over the result (_bake_spray).
+	// Static spray potential of the falls (0..1) on its own finer grid over the result (_bake_spray). Sparse
+	// (docs/ideas/steep-ranges.md, "Spray map: sparse blocks and a window"): the grid is cut into SPRAY_BLOCK² blocks and
+	// only those a fall's reach touches hold cells (spray_block_at: index into spray, -1 for an empty block that
+	// reads 0). The texture is the whole grid when it fits SPRAY_WINDOW² cells, else a window of that many cells round
+	// the camera (spray_win_x0/z0, block aligned), copied from the blocks when the camera moves a quarter of it.
+	static constexpr int SPRAY_BLOCK = 64;
+	static constexpr int SPRAY_WINDOW = 2048;
 	real_t spray_cell = 4.0;
 	int spray_nx = 0, spray_ny = 0;
+	int spray_bx = 0, spray_bz = 0;
+	LocalVector<int32_t> spray_block_at;
 	LocalVector<float> spray;
 	Ref<ImageTexture> spray_texture;
+	bool spray_window = true;
+	int spray_win_x0 = 0, spray_win_z0 = 0, spray_win_nx = 0, spray_win_nz = 0;
+	Vector2 spray_focus = Vector2(1e30, 1e30);
+	float *_spray_block(int p_x, int p_z) {
+		const int32_t b = spray_block_at[(p_z / SPRAY_BLOCK) * spray_bx + p_x / SPRAY_BLOCK];
+		return b < 0 ? nullptr : spray.ptr() + b;
+	}
+	float _spray_cell(int p_x, int p_z) const {
+		const int32_t b = spray_block_at[(p_z / SPRAY_BLOCK) * spray_bx + p_x / SPRAY_BLOCK];
+		return b < 0 ? 0.0f : spray[b + (p_z % SPRAY_BLOCK) * SPRAY_BLOCK + p_x % SPRAY_BLOCK];
+	}
+	bool _spray_ok() const { return spray_nx >= 2 && spray_block_at.size() == uint32_t(spray_bx * spray_bz) && spray_bx > 0; }
+	Ref<Image> _spray_image(int p_x0, int p_z0, int p_nx, int p_nz) const;
+	void _spray_window_update(const Vector3 &p_focus, bool p_force = false);
 	Ref<ImageTexture> ice_flow_texture; // rg flow direction, b wear (ice_worn_detail)
 	// Sky occlusion of the ground (_bake_sky): sky view factor and bent normal on their own grid over the result.
 	bool sky_occlusion = true;
@@ -1282,6 +1304,11 @@ public:
 	real_t get_spray_cell() const { return spray_cell; }
 	real_t get_spray_potential(const Vector3 &p_global_position) const;
 	Ref<Image> get_spray_image() const;
+	void set_spray_window(bool p_enable);
+	bool get_spray_window() const { return spray_window; }
+	Rect2 get_spray_window_rect() const;
+	int get_spray_blocks() const;
+	bool update_spray_focus(const Vector3 &p_focus);
 	void set_sky_occlusion(bool p_enable);
 	bool is_sky_occlusion_enabled() const { return sky_occlusion; }
 	void set_sky_cell(real_t p_cell) { sky_cell = MAX(p_cell, real_t(1.0)); }

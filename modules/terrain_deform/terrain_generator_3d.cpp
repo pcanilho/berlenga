@@ -6902,7 +6902,8 @@ void TerrainGenerator3D::_publish_globals() {
 	}
 	if (spray_texture.is_valid()) {
 		set_global("terrain_spray_potential", spray_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
-		set_rect("terrain_spray_rect", Vector4(r.position.x, r.position.y, (spray_nx - 1) * spray_cell, (spray_ny - 1) * spray_cell));
+		// The whole map, or on a large world the window round the camera (0 outside the rect).
+		set_rect("terrain_spray_rect", Vector4(r.position.x + spray_win_x0 * spray_cell, r.position.y + spray_win_z0 * spray_cell, (spray_win_nx - 1) * spray_cell, (spray_win_nz - 1) * spray_cell));
 	}
 	// Sky occlusion for the ground's ambient light; a zero rect switches it off.
 	if (sky_texture.is_valid()) {
@@ -7073,15 +7074,18 @@ PackedVector4Array TerrainGenerator3D::get_boulders(const Rect2 &p_rect, real_t 
 void TerrainGenerator3D::_bake_spray(const Rect2 &p_area, bool p_falls_same) {
 	if (spray_cell <= 0.0 || nx < 2 || ny < 2) {
 		spray.clear();
+		spray_block_at.clear();
 		spray_falls.clear();
 		spray_nx = spray_ny = 0;
+		spray_bx = spray_bz = 0;
+		spray_win_nx = spray_win_nz = 0;
 		spray_texture.unref();
 		return;
 	}
 	const int snx = MAX(2, int(Math::floor((nx - 1) * result_cell / spray_cell)) + 1);
 	const int sny = MAX(2, int(Math::floor((ny - 1) * result_cell / spray_cell)) + 1);
 	const uint64_t ts0 = OS::get_singleton()->get_ticks_usec();
-	if (p_area.has_area() && p_falls_same && snx == spray_nx && sny == spray_ny && spray.size() == uint32_t(snx * sny)) {
+	if (p_area.has_area() && p_falls_same && snx == spray_nx && sny == spray_ny && _spray_ok()) {
 		// A touch-up that left the rivers where they were (a stroke finer than the grid, a brush away from the water):
 		// the same falls, and only the cells of those whose reach takes in the changed ground are worked out again
 		// (their spray reads the ground's height there). The rest of the map stays as it was.
@@ -7106,22 +7110,25 @@ void TerrainGenerator3D::_bake_spray(const Rect2 &p_area, bool p_falls_same) {
 		}
 		for (int z = z0; z <= z1; z++) {
 			for (int x = x0; x <= x1; x++) {
-				spray[z * spray_nx + x] = 0.0f;
+				if (float *blk = _spray_block(x, z)) {
+					blk[(z % SPRAY_BLOCK) * SPRAY_BLOCK + x % SPRAY_BLOCK] = 0.0f;
+				}
 			}
 		}
 		_splat_spray(x0, x1, z0, z1);
-		if (spray_texture.is_valid()) {
-			spray_texture->update(get_spray_image());
-		}
+		_spray_window_update(Vector3(spray_focus.x, 0.0, spray_focus.y), true);
 		print_verbose(vformat("TerrainGenerator3D: spray again over %d x %d cells in %.0f ms.", x1 - x0 + 1, z1 - z0 + 1, (OS::get_singleton()->get_ticks_usec() - ts0) / 1000.0));
 		return;
 	}
 	spray_nx = snx;
 	spray_ny = sny;
-	spray.resize(spray_nx * spray_ny);
-	for (float &v : spray) {
-		v = 0.0f;
+	spray_bx = (spray_nx + SPRAY_BLOCK - 1) / SPRAY_BLOCK;
+	spray_bz = (spray_ny + SPRAY_BLOCK - 1) / SPRAY_BLOCK;
+	spray_block_at.resize(spray_bx * spray_bz);
+	for (int32_t &b : spray_block_at) {
+		b = -1;
 	}
+	spray.clear();
 	const Array falls = get_waterfalls(1.0e4, 4.0);
 	const uint64_t ts1 = OS::get_singleton()->get_ticks_usec();
 	spray_falls.clear();
@@ -7144,17 +7151,140 @@ void TerrainGenerator3D::_bake_spray(const Rect2 &p_area, bool p_falls_same) {
 		sf.z1 = CLAMP(int(Math::ceil((MAX(sf.top.z, sf.impact.z) + sf.ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
 		box_cells += uint64_t(sf.x1 - sf.x0 + 1) * (sf.z1 - sf.z0 + 1);
 		spray_falls.push_back(sf);
+		// The blocks the fall's reach can touch: a cell within ext of the water's path lies in a block whose centre
+		// is within ext plus half the block's diagonal of it.
+		const Vector2 a(sf.top.x, sf.top.z), s2 = Vector2(sf.impact.x, sf.impact.z) - a;
+		const real_t half_diag = real_t(SPRAY_BLOCK) * 0.5f * spray_cell * real_t(Math::SQRT2) + spray_cell;
+		for (int bz = sf.z0 / SPRAY_BLOCK; bz <= sf.z1 / SPRAY_BLOCK; bz++) {
+			for (int bx = sf.x0 / SPRAY_BLOCK; bx <= sf.x1 / SPRAY_BLOCK; bx++) {
+				int32_t &slot = spray_block_at[bz * spray_bx + bx];
+				if (slot >= 0) {
+					continue;
+				}
+				const Vector2 c = result_rect.position + Vector2(bx * SPRAY_BLOCK + (SPRAY_BLOCK - 1) * 0.5f, bz * SPRAY_BLOCK + (SPRAY_BLOCK - 1) * 0.5f) * spray_cell;
+				const real_t t = CLAMP((c - a).dot(s2) / MAX(s2.length_squared(), real_t(1e-6)), real_t(0.0), real_t(1.0));
+				if ((c - (a + s2 * t)).length() <= sf.ext + half_diag) {
+					slot = -2; // touched; given its place below
+				}
+			}
+		}
+	}
+	int32_t blocks = 0;
+	for (int32_t &b : spray_block_at) {
+		if (b == -2) {
+			b = blocks * SPRAY_BLOCK * SPRAY_BLOCK;
+			blocks++;
+		}
+	}
+	spray.resize(uint32_t(blocks) * SPRAY_BLOCK * SPRAY_BLOCK);
+	for (float &v : spray) {
+		v = 0.0f;
 	}
 	_splat_spray(0, spray_nx - 1, 0, spray_ny - 1);
 	const uint64_t ts2 = OS::get_singleton()->get_ticks_usec();
-	const Ref<Image> img = get_spray_image();
-	const uint64_t ts3 = OS::get_singleton()->get_ticks_usec();
-	if (spray_texture.is_valid() && spray_texture->get_width() == spray_nx && spray_texture->get_height() == spray_ny) {
+	if (spray_focus.x > 1e29) {
+		spray_focus = result_rect.get_center();
+	}
+	_spray_window_update(Vector3(spray_focus.x, 0.0, spray_focus.y), true);
+	print_verbose(vformat("TerrainGenerator3D: spray from %d falls over %d cells of %d in %d blocks of %d: falls %.0f ms, map %.0f ms, texture %.0f ms.", falls.size(), int64_t(box_cells), int64_t(spray_nx) * spray_ny, blocks, spray_bx * spray_bz, (ts1 - ts0) / 1000.0, (ts2 - ts1) / 1000.0, (OS::get_singleton()->get_ticks_usec() - ts2) / 1000.0));
+}
+
+// The spray map's cells x0..x0+nx-1, z0..z0+nz-1 as an L8 image (empty blocks read 0).
+Ref<Image> TerrainGenerator3D::_spray_image(int p_x0, int p_z0, int p_nx, int p_nz) const {
+	Vector<uint8_t> bytes;
+	bytes.resize(p_nx * p_nz);
+	uint8_t *w = bytes.ptrw();
+	memset(w, 0, bytes.size());
+	const int bz_first = p_z0 / SPRAY_BLOCK;
+	TerrainClimate::parallel_for((p_z0 + p_nz - 1) / SPRAY_BLOCK - bz_first + 1, [&](int p_row) {
+		const int bz = bz_first + p_row;
+		for (int bx = p_x0 / SPRAY_BLOCK; bx <= (p_x0 + p_nx - 1) / SPRAY_BLOCK; bx++) {
+			const int32_t b = spray_block_at[bz * spray_bx + bx];
+			if (b < 0) {
+				continue;
+			}
+			const float *g = spray.ptr() + b;
+			const int x0 = MAX(bx * SPRAY_BLOCK, p_x0), x1 = MIN((bx + 1) * SPRAY_BLOCK, p_x0 + p_nx);
+			const int z0 = MAX(bz * SPRAY_BLOCK, p_z0), z1 = MIN((bz + 1) * SPRAY_BLOCK, p_z0 + p_nz);
+			for (int z = z0; z < z1; z++) {
+				const float *row = g + (z - bz * SPRAY_BLOCK) * SPRAY_BLOCK - bx * SPRAY_BLOCK;
+				uint8_t *o = w + (z - p_z0) * p_nx - p_x0;
+				for (int x = x0; x < x1; x++) {
+					o[x] = uint8_t(CLAMP(int(Math::round(row[x] * 255.0f)), 0, 255));
+				}
+			}
+		}
+	});
+	return Image::create_from_data(p_nx, p_nz, false, Image::FORMAT_L8, bytes);
+}
+
+// The spray texture: the whole map when it fits SPRAY_WINDOW² cells (or spray_window is off), else that many cells
+// round p_focus, moved when the focus leaves the middle half of it (p_force: built again where it should be now).
+void TerrainGenerator3D::_spray_window_update(const Vector3 &p_focus, bool p_force) {
+	if (!_spray_ok()) {
+		return;
+	}
+	spray_focus = Vector2(p_focus.x, p_focus.z);
+	const bool windowed = spray_window && (spray_nx > SPRAY_WINDOW || spray_ny > SPRAY_WINDOW);
+	const int wnx = windowed ? MIN(SPRAY_WINDOW, spray_nx) : spray_nx;
+	const int wnz = windowed ? MIN(SPRAY_WINDOW, spray_ny) : spray_ny;
+	int wx0 = 0, wz0 = 0;
+	if (windowed) {
+		const real_t fx = (p_focus.x - result_rect.position.x) / spray_cell, fz = (p_focus.z - result_rect.position.y) / spray_cell;
+		if (!p_force && spray_texture.is_valid() && spray_win_nx == wnx && spray_win_nz == wnz && Math::abs(fx - (spray_win_x0 + wnx * 0.5f)) < wnx * 0.25f && Math::abs(fz - (spray_win_z0 + wnz * 0.5f)) < wnz * 0.25f) {
+			return;
+		}
+		// Block aligned, so the copy runs whole block rows.
+		wx0 = CLAMP(int(Math::round((fx - wnx * 0.5f) / SPRAY_BLOCK)) * SPRAY_BLOCK, 0, spray_nx - wnx);
+		wz0 = CLAMP(int(Math::round((fz - wnz * 0.5f) / SPRAY_BLOCK)) * SPRAY_BLOCK, 0, spray_ny - wnz);
+	} else if (!p_force && spray_texture.is_valid() && spray_win_nx == wnx && spray_win_nz == wnz) {
+		return;
+	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	const Ref<Image> img = _spray_image(wx0, wz0, wnx, wnz);
+	if (spray_texture.is_valid() && spray_texture->get_width() == wnx && spray_texture->get_height() == wnz) {
 		spray_texture->update(img);
 	} else {
 		spray_texture = ImageTexture::create_from_image(img);
 	}
-	print_verbose(vformat("TerrainGenerator3D: spray from %d falls over %d cells of %d: falls %.0f ms, map %.0f ms, image %.0f ms, texture %.0f ms.", falls.size(), int64_t(box_cells), int64_t(spray.size()), (ts1 - ts0) / 1000.0, (ts2 - ts1) / 1000.0, (ts3 - ts2) / 1000.0, (OS::get_singleton()->get_ticks_usec() - ts3) / 1000.0));
+	spray_win_x0 = wx0;
+	spray_win_z0 = wz0;
+	spray_win_nx = wnx;
+	spray_win_nz = wnz;
+	if (windowed) {
+		print_verbose(vformat("TerrainGenerator3D: spray window %d x %d from cell (%d, %d) in %.1f ms.", wnx, wnz, wx0, wz0, (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0));
+	}
+	if (is_inside_tree()) {
+		_publish_globals();
+	}
+}
+
+bool TerrainGenerator3D::update_spray_focus(const Vector3 &p_focus) {
+	_spray_window_update(p_focus);
+	if (!_spray_ok() || spray_win_nx < 2) {
+		return false;
+	}
+	const real_t fx = (p_focus.x - result_rect.position.x) / spray_cell, fz = (p_focus.z - result_rect.position.y) / spray_cell;
+	return fx >= spray_win_x0 && fx <= spray_win_x0 + spray_win_nx - 1 && fz >= spray_win_z0 && fz <= spray_win_z0 + spray_win_nz - 1;
+}
+
+void TerrainGenerator3D::set_spray_window(bool p_enable) {
+	if (spray_window == p_enable) {
+		return;
+	}
+	spray_window = p_enable;
+	_spray_window_update(Vector3(spray_focus.x, 0.0, spray_focus.y), true);
+}
+
+Rect2 TerrainGenerator3D::get_spray_window_rect() const {
+	if (spray_win_nx < 2) {
+		return Rect2();
+	}
+	return Rect2(result_rect.position + Vector2(spray_win_x0, spray_win_z0) * spray_cell, Vector2(spray_win_nx - 1, spray_win_nz - 1) * spray_cell);
+}
+
+int TerrainGenerator3D::get_spray_blocks() const {
+	return SPRAY_BLOCK > 0 ? int(spray.size() / (SPRAY_BLOCK * SPRAY_BLOCK)) : 0;
 }
 
 // Adds the falls' spray over the cells x0..x1, z0..z1 (cleared first by the caller). Bands of rows in parallel;
@@ -7185,12 +7315,16 @@ void TerrainGenerator3D::_splat_spray(int p_x0, int p_x1, int p_z0, int p_z1) {
 					if (d > sf.ext) {
 						continue; // before the ground is read: most of a long fall's box is outside its reach
 					}
+					float *blk = _spray_block(x, z);
+					if (!blk) {
+						continue; // cannot happen: the blocks within reach were given their cells
+					}
 					const Vector3 p(px, _ground(px, pz), pz);
 					const real_t above = MAX(p.y - MAX(top.y, sf.impact.y), real_t(0.0));
 					const real_t down = CLAMP((top.y - p.y) / MAX(sf.h, real_t(1.0)), real_t(0.0), real_t(1.0));
 					const real_t source = 0.35f + 0.65f * down * down;
 					const real_t v = sf.peak * source * TerrainDMath::exp(-2.0f * d / sf.reach) * TerrainDMath::exp(-above / (0.25f * sf.reach + 2.0f));
-					float &o = spray[z * spray_nx + x];
+					float &o = blk[(z % SPRAY_BLOCK) * SPRAY_BLOCK + x % SPRAY_BLOCK];
 					o = 1.0f - (1.0f - o) * (1.0f - float(MIN(v, real_t(1.0)))); // several falls add like probabilities
 				}
 			}
@@ -8021,7 +8155,7 @@ void TerrainGenerator3D::_notification(int p_what) {
 				// Deferred: a script that builds the world generates in its own _ready first, and is left alone.
 				callable_mp(this, &TerrainGenerator3D::_auto_generate).call_deferred();
 			}
-			set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near);
+			set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near || spray_window);
 			set_notify_transform(true);
 			world_centre = get_global_position();
 		} break;
@@ -8042,6 +8176,14 @@ void TerrainGenerator3D::_notification(int p_what) {
 				} else {
 					_sky_near_finish(false);
 					_sun_near_finish(false);
+				}
+			}
+			if (spray_window && spray_texture.is_valid() && (spray_nx > SPRAY_WINDOW || spray_ny > SPRAY_WINDOW)) {
+				// The spray window follows the camera on a large world.
+				Viewport *vp = get_viewport();
+				Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+				if (cam) {
+					_spray_window_update(cam->get_global_position());
 				}
 			}
 			if (!sky_light_source.is_empty()) {
@@ -8125,20 +8267,14 @@ Ref<Image> TerrainGenerator3D::get_sky_image(int p_layer) const {
 }
 
 Ref<Image> TerrainGenerator3D::get_spray_image() const {
-	if (spray_nx < 2 || spray.size() != uint32_t(spray_nx * spray_ny)) {
+	if (!_spray_ok()) {
 		return Ref<Image>();
 	}
-	Vector<uint8_t> bytes;
-	bytes.resize(spray.size());
-	uint8_t *w = bytes.ptrw();
-	for (uint32_t i = 0; i < spray.size(); i++) {
-		w[i] = uint8_t(CLAMP(int(Math::round(spray[i] * 255.0f)), 0, 255));
-	}
-	return Image::create_from_data(spray_nx, spray_ny, false, Image::FORMAT_L8, bytes);
+	return _spray_image(0, 0, spray_nx, spray_ny);
 }
 
 real_t TerrainGenerator3D::get_spray_potential(const Vector3 &p_global_position) const {
-	if (spray_nx < 2 || spray.size() != uint32_t(spray_nx * spray_ny)) {
+	if (!_spray_ok()) {
 		return 0.0;
 	}
 	const Vector3 &local = p_global_position; // the generator's grid is in world x z, as get_rock_hardness
@@ -8146,9 +8282,8 @@ real_t TerrainGenerator3D::get_spray_potential(const Vector3 &p_global_position)
 	const real_t fz = CLAMP((local.z - result_rect.position.y) / spray_cell, real_t(0.0), real_t(spray_ny - 1));
 	const int x = MIN(int(fx), spray_nx - 2), z = MIN(int(fz), spray_ny - 2);
 	const real_t tx = fx - x, tz = fz - z;
-	const float *g = spray.ptr();
-	const real_t a = Math::lerp(real_t(g[z * spray_nx + x]), real_t(g[z * spray_nx + x + 1]), tx);
-	const real_t b = Math::lerp(real_t(g[(z + 1) * spray_nx + x]), real_t(g[(z + 1) * spray_nx + x + 1]), tx);
+	const real_t a = Math::lerp(real_t(_spray_cell(x, z)), real_t(_spray_cell(x + 1, z)), tx);
+	const real_t b = Math::lerp(real_t(_spray_cell(x, z + 1)), real_t(_spray_cell(x + 1, z + 1)), tx);
 	return Math::lerp(a, b, tz);
 }
 
@@ -11981,6 +12116,11 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_spray_cell"), &TerrainGenerator3D::get_spray_cell);
 	ClassDB::bind_method(D_METHOD("get_spray_potential", "global_position"), &TerrainGenerator3D::get_spray_potential);
 	ClassDB::bind_method(D_METHOD("get_spray_image"), &TerrainGenerator3D::get_spray_image);
+	ClassDB::bind_method(D_METHOD("set_spray_window", "enable"), &TerrainGenerator3D::set_spray_window);
+	ClassDB::bind_method(D_METHOD("get_spray_window"), &TerrainGenerator3D::get_spray_window);
+	ClassDB::bind_method(D_METHOD("get_spray_window_rect"), &TerrainGenerator3D::get_spray_window_rect);
+	ClassDB::bind_method(D_METHOD("get_spray_blocks"), &TerrainGenerator3D::get_spray_blocks);
+	ClassDB::bind_method(D_METHOD("update_spray_focus", "focus"), &TerrainGenerator3D::update_spray_focus);
 	ClassDB::bind_method(D_METHOD("set_sky_occlusion", "enable"), &TerrainGenerator3D::set_sky_occlusion);
 	ClassDB::bind_method(D_METHOD("is_sky_occlusion_enabled"), &TerrainGenerator3D::is_sky_occlusion_enabled);
 	ClassDB::bind_method(D_METHOD("set_sky_cell", "metres"), &TerrainGenerator3D::set_sky_cell);
@@ -12271,6 +12411,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "outwash_age", PROPERTY_HINT_RANGE, "0,20000,100,or_greater,suffix:yr"), "set_outwash_age", "get_outwash_age");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gorge_rate", PROPERTY_HINT_RANGE, "0,0.1,0.0001,or_greater"), "set_gorge_rate", "get_gorge_rate");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "spray_cell", PROPERTY_HINT_RANGE, "0,32,0.5,suffix:m"), "set_spray_cell", "get_spray_cell");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "spray_window"), "set_spray_window", "get_spray_window");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sky_occlusion"), "set_sky_occlusion", "is_sky_occlusion_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_cell", PROPERTY_HINT_RANGE, "1,64,0.5,suffix:m"), "set_sky_cell", "get_sky_cell");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_far_cell", PROPERTY_HINT_RANGE, "1,256,1,suffix:m"), "set_sky_far_cell", "get_sky_far_cell");
