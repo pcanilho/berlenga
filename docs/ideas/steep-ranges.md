@@ -617,3 +617,19 @@ TerrainMaterial3D `canopy_far_enabled` (on), `canopy_start` 5000 m, `canopy_fade
 Ring bench `--canopy-test` publishes a stand-in map (forest below 2,600 m on slopes under 50 degrees) to see the band
 without a field; `--mset=canopy_far_enabled:false` for the off frame. Next: `canopy_start` should follow where the
 tree forms actually end (a reach global from the vegetation side), not a fixed 5 km.
+
+## The scaly pattern on the nest's lower faces (30 Nov, traced, not fixed)
+
+Seen on the 16 m nest's lower faces (and in a plain 16 m world): rows of cell-sized steps along every gully side.
+It goes with `--no-strata`, so it comes from the hard and soft bands. On a 16 m grid a 32 m hard bed on a 60 degree
+face is one or two cells wide; each cell takes the rock at its centre, so contacts follow the grid and every chute
+steps at every bed in line with its neighbours.
+
+Tried: the bands' contact widened to each cell's height span (filtered procedural patterns, Ebert et al.,
+Texturing and Modeling, "Antialiasing"), on hillslopes, then also on chutes up to ten times the channel head's area,
+with rivers keeping the point sample so falls still step. The coarse world barely moves (relief scale 1.294 to
+1.283), but the steps stay in the hillshade: the rivers' own point sample still cuts them. Not pushed.
+
+Next: treat the bands as a sub-cell profile along each river (the rock a river crosses within a cell, as in layered
+rock stream power models, Forte et al. 2016; Perne et al. 2017), or keep beds thicker than two cells' height span.
+Any fix changes worlds with strata (on by default), so it goes to Paulo with before and after.
