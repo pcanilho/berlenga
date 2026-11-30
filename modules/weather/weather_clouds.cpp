@@ -1406,8 +1406,9 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	// Its face in tiers (the lifted inflow condenses in layers): horizontal bands about a quarter of its height, lighter
 	// and denser, so the face reads as stepped shelves over a smooth, dark underside.
 	const float hn = (p_pos.y - b) / MAX(wedge_top, 1.0f);
+	// The top ragged and soft (the noise moves it by 0.3 of the height): flat and sharp, seen side-on it read as a plate.
 	const float tiers = Math::lerp(0.55f, 1.0f, smoothstep(0.3f, 0.6f, Math::fmod(hn * 4.0f + 0.15f * n + 4.0f, 1.0f)));
-	const float wedge = shelf > 0.0f && hn >= 0.0f ? smoothstep(0.0f, 0.3f, shelf_arc) * smoothstep(0.05f, 0.25f, shelf / MAX(shelf_arc, 0.05f)) * (1.0f - smoothstep(0.85f, 1.0f, hn + 0.05f * (n - 0.5f))) * tiers : 0.0f;
+	const float wedge = shelf > 0.0f && hn >= 0.0f ? smoothstep(0.0f, 0.3f, shelf_arc) * smoothstep(0.05f, 0.25f, shelf / MAX(shelf_arc, 0.05f)) * (1.0f - smoothstep(0.55f, 1.0f, hn + 0.3f * (n - 0.5f))) * tiers : 0.0f;
 	// The deck gives way there too: the storm's raised cover made a flat-topped sheet round its base (a brim).
 	float other = MAX(MAX(cells, deck_sc) * (1.0f - MAX(near_body, shelf)), wedge);
 	if (p_pos.y < b - 20.0f && p_state.scud > 0.0f) {
@@ -2369,7 +2370,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	float wedge_top = shelf_top + 80.0;
 	float hn = (p.y - b0) / max(wedge_top, 1.0);
 	float tiers = mix(0.55, 1.0, smoothstep(0.3, 0.6, fract(hn * 4.0 + 0.15 * n)));
-	float wedge = shelf > 0.0 && hn >= 0.0 ? smoothstep(0.0, 0.3, shelf_arc) * smoothstep(0.05, 0.25, shelf / max(shelf_arc, 0.05)) * (1.0 - smoothstep(0.85, 1.0, hn + 0.05 * (n - 0.5))) * tiers : 0.0;
+	float wedge = shelf > 0.0 && hn >= 0.0 ? smoothstep(0.0, 0.3, shelf_arc) * smoothstep(0.05, 0.25, shelf / max(shelf_arc, 0.05)) * (1.0 - smoothstep(0.55, 1.0, hn + 0.3 * (n - 0.5))) /* a ragged, softer top (extinction_at() on the CPU): flat and sharp, seen side-on it read as a plate */ * tiers : 0.0;
 	// Inside the storm's body (and its shelf) their own outlines rule: single cells there would stand out of
 	// them as loose puffs.
 	float other = max(max(cells, deck) * (1.0 - max(near_body, shelf)), wedge);
