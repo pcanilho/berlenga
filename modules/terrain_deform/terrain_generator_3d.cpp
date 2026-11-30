@@ -2909,12 +2909,6 @@ bool TerrainGenerator3D::generate() {
 		_touch_up();
 		_bake_crest_weight();
 	}
-	// The springs are read from the final ground (a stage may have read them on the way, from the ground as it then
-	// stood).
-	{
-		MutexLock lock(spring_mutex);
-		spring_cache_valid = false;
-	}
 	last_generate_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	emit_signal(SNAME("generated"));
 	if (nest_up) {
@@ -6136,6 +6130,9 @@ Array TerrainGenerator3D::get_waterfalls(real_t p_min_area, real_t p_min_height)
 // share of the band as a linear reservoir, Q = S / k (Maillet 1905), month by month to the periodic state.
 void TerrainGenerator3D::_build_springs() const {
 	spring_cache.clear();
+	// The mouths read the ground without the on-demand droplet tiles' cut, whoever asks first (as inside generate(),
+	// where they are found): the same springs for every reader, and no tile eroded world-wide to place them.
+	const FarRead far;
 	const int n = nx * ny;
 	if (!spring_lines || !strata_enabled || n <= 0 || heights.size() != uint32_t(n) || strata_shift.size() != uint32_t(n)) {
 		return;
@@ -6416,6 +6413,9 @@ void TerrainGenerator3D::_spring_falls(Array &r_out, real_t p_min_height) const 
 	LocalVector<Dictionary> found;
 	found.resize(springs.size());
 	TerrainClimate::parallel_for(springs.size(), [&](int s) {
+		// The ground without the on-demand droplet tiles' cut, as the springs are found: a path does not erode every
+		// tile it crosses, and every reader gets the same falls (also inside generate(), before the tiles).
+		const FarRead far;
 		const Dictionary sp = springs[s];
 		const Vector3 top = sp["position"];
 		const Vector3 dir3 = sp["direction"];
@@ -12189,10 +12189,6 @@ bool TerrainGenerator3D::apply_touch_ups() {
 	emit_signal(SNAME("changing"));
 	_touch_up();
 	_bake_crest_weight();
-	{
-		MutexLock lock(spring_mutex);
-		spring_cache_valid = false; // the touched ground's springs
-	}
 	emit_signal(SNAME("generated"));
 	touching_up = false;
 	if (auto_water.is_valid() && !last_touch_water_same) {
