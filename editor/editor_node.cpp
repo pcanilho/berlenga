@@ -9285,6 +9285,7 @@ EditorNode::EditorNode() {
 	bottom_panel = memnew(EditorBottomPanel);
 	editor_dock_manager->register_dock_slot(bottom_panel);
 	center_split->add_child(bottom_panel);
+	bottom_panel->add_background_progress(progress_hb); // background tasks were never shown otherwise
 	center_split->set_dragger_visibility(SplitContainer::DRAGGER_HIDDEN);
 
 	log = memnew(EditorLog);
@@ -9691,7 +9692,7 @@ EditorNode::~EditorNode() {
 	memdelete(editor_plugins_over);
 	memdelete(editor_plugins_force_over);
 	memdelete(editor_plugins_force_input_forwarding);
-	memdelete(progress_hb);
+	// progress_hb is in the bottom bar: freed with it.
 	memdelete(project_upgrade_tool);
 	memdelete(editor_dock_manager);
 

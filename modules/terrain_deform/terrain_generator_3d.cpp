@@ -364,7 +364,10 @@ bool TerrainGenerator3D::generate() {
 	}
 	nest_inflows.clear();
 	_clear_layers();
-	WorldProgress progress("generate", RTR("Generating terrain"), 19);
+	WorldProgress progress("generate", RTR("Generating terrain"), 100); // erosion, the longest stage, from 5 to 65
+	int erosion_done = 0;
+	int erosion_total = 0; // set once the levels are known
+	auto erosion_step = [&]() { return 5 + 60 * MIN(erosion_done++, MAX(erosion_total, 1)) / MAX(erosion_total, 1); };
 	progress.step(RTR("Preparing"), 0);
 	if (nest_up) {
 		// The nest's water leaves over every edge (into the parent's ground) and its levels are the parent's.
@@ -714,6 +717,7 @@ bool TerrainGenerator3D::generate() {
 			levels++;
 		}
 	}
+	erosion_total = levels == 0 ? (nest_up ? refine_steps : steps) : (nest_up ? 0 : steps) + levels * refine_steps;
 	double change = 0.0;
 	sp.b.base_height = nest_up ? nest_base.ptr() : nullptr;
 	// The erosion run in the world cache (the longest stage): keyed by the stored properties and the grids the run
@@ -812,7 +816,7 @@ bool TerrainGenerator3D::generate() {
 		// a multiple): refine_steps on its own grid from the parent's ground.
 		const int run_steps = nest_up ? refine_steps : steps;
 		for (int s = 0; s < run_steps; s++) {
-			progress.step(vformat(RTR("Erosion: step %d of %d"), s + 1, run_steps), 1);
+			progress.step(vformat(RTR("Erosion: step %d of %d"), s + 1, run_steps), erosion_step());
 			change = strata_step(n, h.ptr(), up.ptr());
 			nest_relax(nx, ny, cell_size, h.ptr(), nest_base.ptr());
 		}
@@ -891,7 +895,7 @@ bool TerrainGenerator3D::generate() {
 				if (l == 0 && s == p_steps - 1 && !run_key.is_empty() && run_hit.is_empty()) {
 					run_capture();
 				}
-				progress.step(vformat(RTR("Erosion: level %d of %d, step %d of %d"), levels - l + 1, levels + 1, s + 1, p_steps), 1);
+				progress.step(vformat(RTR("Erosion: level %d of %d, step %d of %d"), levels - l + 1, levels + 1, s + 1, p_steps), erosion_step());
 				change = strata_step(L.nx * L.ny, p_h, sp.b.uplift);
 				nest_relax(L.nx, L.ny, sp.p.dx, p_h, base);
 			}
@@ -978,7 +982,7 @@ bool TerrainGenerator3D::generate() {
 	scree_cover.clear();
 	till_cover.clear();
 	auto scree_pass = [&]() {
-		progress.step(RTR("Scree"), 3);
+		progress.step(RTR("Scree"), 68);
 		if (scree_age <= 0.0) {
 			return;
 		}
@@ -1207,7 +1211,7 @@ bool TerrainGenerator3D::generate() {
 	last_oxbow_count = 0;
 	LocalVector<uint8_t> meander_cell; // the cut channels: the fan backfill leaves them open
 	auto meander_pass = [&]() {
-		progress.step(RTR("Meanders"), 4);
+		progress.step(RTR("Meanders"), 70);
 		channels.clear();
 		chan_buckets.clear();
 		channel_of_cell.clear();
@@ -1671,7 +1675,7 @@ bool TerrainGenerator3D::generate() {
 	// The relief it leaves (channels and bars, scaled to the river's depth) is laid on the full-resolution ground; the
 	// water takes the strongest thread.
 	auto outwash_pass = [&]() {
-		progress.step(RTR("Outwash"), 5);
+		progress.step(RTR("Outwash"), 72);
 		last_braid_count = 0;
 		if (outwash_age <= 0.0 || glacial_ice.size() != uint32_t(n)) {
 			return;
@@ -2117,7 +2121,7 @@ bool TerrainGenerator3D::generate() {
 		_bucket_channels();
 	};
 	if (glacial && glacial_final > 0.0) {
-		progress.step(RTR("Last glaciation"), 2);
+		progress.step(RTR("Last glaciation"), 66);
 		const uint64_t tg = OS::get_singleton()->get_ticks_usec();
 		glac.erode(h.ptr(), nx, ny, cell_size, double(glacial_final), sed.ptr(), sp.b.outlet, sill_fine.is_empty() ? nullptr : sill_fine.ptr(), level_fine.is_empty() ? nullptr : level_fine.ptr(), glacial_scale(nx, ny, cell_size));
 		glacial_usec += OS::get_singleton()->get_ticks_usec() - tg;
@@ -2597,7 +2601,7 @@ bool TerrainGenerator3D::generate() {
 	for (int i = 0; i < n; i++) {
 		hmax = MAX(hmax, h[i]);
 	}
-	progress.step(RTR("Ground"), 6);
+	progress.step(RTR("Ground"), 74);
 	// A nest takes the parent's relief scale, so its ground meets the parent's at the edges.
 	const double scale = nest_up ? nest_scale : ((max_height > 0.0 && hmax > sea_level) ? (double(max_height) - sea_level) / (hmax - sea_level) : 1.0);
 	result_scale = scale;
@@ -2647,10 +2651,10 @@ bool TerrainGenerator3D::generate() {
 			sed[i] *= double(keep[i]);
 		}
 	}
-	progress.step(RTR("Alluvium"), 7);
+	progress.step(RTR("Alluvium"), 76);
 	_alluvium_reach();
 
-	progress.step(RTR("Coast"), 8);
+	progress.step(RTR("Coast"), 78);
 	// Seabed and beaches below and along the coast.
 	LocalVector<float> pre_coast; // the meandered channels follow what the coast and the lakes do to the ground
 	if (!channels.is_empty()) {
@@ -2665,17 +2669,17 @@ bool TerrainGenerator3D::generate() {
 		sea_bottom = MIN(sea_bottom, heights[i]);
 	}
 
-	progress.step(RTR("Geology"), 9);
+	progress.step(RTR("Geology"), 80);
 	// Geology (soil, rock, talus) from the final ground, and the receivers for the rivers.
 	receivers.resize(n);
 	memcpy(receivers.ptr(), rec.ptr(), sizeof(int32_t) * n);
 	channel_area.resize(n);
 	TerrainGeology::d8_area(n, receivers.ptr(), stack.ptr(), double(cell_size) * cell_size, channel_area.ptr());
 	// Rain and snowmelt from the climate (before the lakes, whose balance takes the mean runoff).
-	progress.step(RTR("Runoff"), 10);
+	progress.step(RTR("Runoff"), 82);
 	_bake_runoff(sea_mask);
 	// Lakes behind natural dams (they change the ground, so before the geology).
-	progress.step(RTR("Lakes"), 11);
+	progress.step(RTR("Lakes"), 84);
 	_make_lakes(sea_mask);
 	// The ground's grid is final from here (the touch-ups bake it again).
 	_bake_crest_weight();
@@ -2830,11 +2834,11 @@ bool TerrainGenerator3D::generate() {
 		geology_texture = ImageTexture::create_from_image(geo);
 	}
 	const uint64_t tr = OS::get_singleton()->get_ticks_usec();
-	progress.step(RTR("Rivers"), 12);
+	progress.step(RTR("Rivers"), 86);
 	_route_rivers();
 	channels_generated = channels;
 	_cut_tails();
-	progress.step(RTR("Waterfalls"), 13);
+	progress.step(RTR("Waterfalls"), 88);
 	_bake_lips();
 	water_usec += OS::get_singleton()->get_ticks_usec() - tr;
 	last_water_msec = double(water_usec) / 1000.0;
@@ -2849,7 +2853,7 @@ bool TerrainGenerator3D::generate() {
 	// With brushes or sculpt layers the touch-up pass below bakes the spray and the sky again over the whole world
 	// (nothing between reads them): baked once, there.
 	LocalVector<TerrainBrush3D *> brushes;
-	progress.step(RTR("Brushes"), 14);
+	progress.step(RTR("Brushes"), 90);
 	_brushes(brushes);
 	const bool touch_ups_follow = !brushes.is_empty();
 	_bake_detail_keep();
@@ -2860,26 +2864,26 @@ bool TerrainGenerator3D::generate() {
 	}
 	_publish_globals();
 	stage_done("globals");
-	progress.step(RTR("Erosion tiles"), 15);
+	progress.step(RTR("Erosion tiles"), 92);
 	_erode_tiles();
 	stage_done("droplet tiles");
 	// On demand tiles: the whole-world stages below read the ground without their cut (_droplets_skipped).
 	tile_far_pass = true;
 	_bake_tile_flow_texture();
 	stage_done("tile flow texture");
-	progress.step(RTR("Dunes"), 16);
+	progress.step(RTR("Dunes"), 94);
 	_build_dunes();
 	stage_done("dunes");
 	_build_sand_sea();
 	stage_done("sand sea");
-	progress.step(RTR("Springs"), 17);
+	progress.step(RTR("Springs"), 96);
 	_place_springs();
 	stage_done("springs");
 	_carve_oases();
 	stage_done("oases");
 	_build_lobes();
 	stage_done("lobes");
-	progress.step(RTR("Sky"), 18);
+	progress.step(RTR("Sky"), 98);
 	// After the tiles: the sky is read from the final ground.
 	if (!touch_ups_follow) {
 		_bake_sky();
