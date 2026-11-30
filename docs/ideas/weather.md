@@ -807,6 +807,19 @@ to the fog both renderers already read.
   that is more. Beyond it, only the uniform part hazes the distance. An analytic height-fog integral
   in `fog_inc.glsl` (Unreal's) would carry the layer to any distance. It is the next step if a
   far-off ground blizzard is needed.
+- **Local layers follow the terrain (30 Nov).** A local layer (radius > 0) set at one base height stood
+  as a bank as deep as the ground's fall downhill of its centre. The map now samples WorldGround's
+  height on a 64 x 64 grid over the circle and draws the layer with a fog shader over the ground under
+  each point. In a wind it is streaked along the wind (8 m by 2 m noise, lognormal, mean kept) and
+  drifts with the 2 m wind: turbulence over a canopy sweeps suspended drops into streaks (Raupach,
+  Finnigan and Brunet 1996), as blown sand and snow form streamers (Baas and Sherman 2005).
+- **Rain splash spray (30 Nov).** A downpour leaves white spray over the ground and tall grass,
+  thicker in a wind. Splashes throw secondary drops from tens of micrometres to millimetres (Stow and
+  Stainer 1977; Yarin 2006); the fine ones (about 50 um, settling at 0.3 m/s) stay up. RainFall3D
+  pushes them as a layer: sigma = 1.5 eta R / (v_s r) with eta = 5% of the rain's mass (an estimate),
+  0.014 per m at 10 mm/h; an assumed doubling by 10 m/s of wind; height 0.3 m plus 0.05 m per m/s
+  (eddy diffusivity k u* z over the settling speed). Radiation fog (VegetationMist3D) still mixes out
+  above about 4 m/s, as it should.
 
 ## Godrays (12 Nov 2026)
 

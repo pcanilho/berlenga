@@ -64,6 +64,7 @@ class RainFall3D : public Node3D {
 	uint32_t shelter_mask = 0xFFFFFFFF;
 	bool splashes_enabled = true;
 	bool haze_enabled = true;
+	bool spray_enabled = true;
 	float turbulence = 1.0f;
 
 	bool drips_enabled = true;
@@ -106,6 +107,7 @@ class RainFall3D : public Node3D {
 
 	// Drip sources: up to MAX_SOURCES points (x, y, z, cumulative weight), eaves and canopy.
 	static constexpr int MAX_SOURCES = 1024;
+	static constexpr float SPRAY_RADIUS = 120.0f; // m round the camera; the froxels reach 300
 	Ref<Image> source_image;
 	Ref<ImageTexture> source_texture;
 	int source_count = 0;
@@ -121,6 +123,12 @@ class RainFall3D : public Node3D {
 	float cur_ratio = 0.0f;
 	float cur_weight = 1.0f;
 	float pushed_sigma = -1.0f;
+	// The splash spray's layer over the ground (its own source in the weather map's haze).
+	Ref<RefCounted> spray_key;
+	float cur_wind10 = 0.0f;
+	float pushed_spray = -1.0f;
+	float pushed_spray_height = 0.0f;
+	Vector3 pushed_spray_base;
 	double turb_clock = 0.0;
 
 	WeatherMap3D *_weather() const;
@@ -166,6 +174,8 @@ public:
 	bool is_splashes_enabled() const { return splashes_enabled; }
 	void set_haze_enabled(bool p_enabled);
 	bool is_haze_enabled() const { return haze_enabled; }
+	void set_spray_enabled(bool p_enabled);
+	bool is_spray_enabled() const { return spray_enabled; }
 	void set_turbulence(float p_scale) { turbulence = MAX(p_scale, 0.0f); }
 	float get_turbulence() const { return turbulence; }
 	void set_drips_enabled(bool p_enabled);
@@ -208,6 +218,8 @@ public:
 	static float terminal_velocity(float p_size_mm); // m/s at sea level, Atlas et al. 1973
 	static float impact_flux(float p_rate_mm_h, float p_min_size_mm, float p_max_size_mm); // drops per m2 per s
 	static float rain_extinction(float p_rate_mm_h); // per m, geometric optics (extinction efficiency 2)
+	static float splash_spray_extinction(float p_rate_mm_h, float p_wind10); // per m at the ground, the fine splash drops
+	static float splash_spray_height(float p_wind10); // m, the spray layer's e-folding height
 	static float splash_parameter(float p_size_mm, float p_speed); // K = We Oh^-0.4
 	static float drips_per_second(float p_rate_mm_h, float p_area_m2, float p_drop_mm); // drops a draining area sheds
 
