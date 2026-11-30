@@ -706,6 +706,16 @@ leaf and this season, its lobe vertex count (meta `tree_far_hull_leaf`, `tree_fa
 autumn colour at its brightness, toward the bare crown's bark colour), one look per distinct colour (at most 8 a
 species), each tree taking the look of its band, and bake again when the season moves. Vegetation bench
 `VEG_FAR_BEECH=1 VEG_FAR_SEASON=winter|autumn --far-trees`: autumn 3 looks up the valley sides, winter bare. Like the
-streamed hulls, a bare crown keeps its shape (twig colour, not a thinner crown).
+streamed hulls, a bare crown kept its shape (twig colour, not a thinner crown), fixed next.
+
+Bare crowns thin (30 Nov, built): SpeedTree's seasons pick each leaf node's state by chance (Unity SpeedTree Modeler
+manual, "Seasons": "the Season system simply changes the probability that each material will be selected"), so a
+crown loses its leaves element by element rather than fading. The far trees do the same to the hull's lobes: each
+kept while a hashed rank is under the crown's cover share with its leaves on, leaves and wood under Beer's law
+(k 0.5, leaf area index 5, winter wood area index 0.7 as measured in temperate broadleaf stands, Breda 2003, J. Exp.
+Bot. 54), so a bare crown keeps about a third of its lobes, in twig colour. The lobes are dropped from the index
+buffer (real geometry, the same for raster and path tracing; no alpha, no discard). Meta `tree_far_hull_lobe_keep`
+records a hull's share, so a hull the trees thin themselves is thinned only by the rest. The streamed far hulls
+(TreeGenerator's crown hull, grown at the generator's season) are the trees thread's to thin the same way.
 
 Not yet: the skyline trees (trees.md 9c) are not a separate set.

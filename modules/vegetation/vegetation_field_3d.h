@@ -610,7 +610,8 @@ private:
 	bool far_tree_kinds_built = false;
 	uint32_t far_tree_season_key = 0; // The season colours the kinds were baked for (_far_tree_season_key()).
 	uint32_t _far_tree_season_key() const;
-	static Ref<Mesh> _far_hull_recolor(const Ref<Mesh> &p_hull, const Vector3 &p_leaf);
+	static Ref<Mesh> _far_hull_recolor(const Ref<Mesh> &p_hull, const Vector3 &p_leaf, float p_keep);
+	static float _crown_cover_share(float p_leaves);
 	struct FarTreeTile {
 		Node3D *node = nullptr;
 		Vector2 built_at;

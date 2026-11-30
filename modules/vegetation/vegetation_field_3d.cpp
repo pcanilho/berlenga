@@ -5522,10 +5522,22 @@ void VegetationField3D::_free_far_trees() {
 	far_tree_count = 0;
 }
 
+// The share of a crown's lobes kept with p_leaves of its leaves on: what hides the sky, leaves and wood together under
+// Beer's law (k 0.5), against the crown in full leaf. Leaf area index 5 and wood (stem and branch) area index 0.7, as
+// measured in winter in temperate broadleaf stands (Breda 2003, "Ground-based measurements of leaf area index", J. Exp.
+// Bot. 54), so a bare crown keeps about a third of its cover: its twigs.
+float VegetationField3D::_crown_cover_share(float p_leaves) {
+	constexpr float LAI = 5.0f, WAI = 0.7f;
+	const float full = 1.0f - Math::exp(-0.5f * (LAI + WAI));
+	return (1.0f - Math::exp(-0.5f * (LAI * CLAMP(p_leaves, 0.0f, 1.0f) + WAI))) / full;
+}
+
 // The crown hull's lobes recoloured to p_leaf (linear: the hull's colour in leaf times the season's look), each
-// keeping its shade; the stem as it is. The hull's own meta (TreeGenerator's crown hull) says which vertices are
-// lobes and their colour before shading.
-Ref<Mesh> VegetationField3D::_far_hull_recolor(const Ref<Mesh> &p_hull, const Vector3 &p_leaf) {
+// keeping its shade, and only p_keep of them kept (each by a hashed rank, as SpeedTree's seasons pick each leaf's
+// state by chance: the crown thins lobe by lobe as leaves fall, real geometry, nothing faded); the stem as it is.
+// The hull's own meta (TreeGenerator's crown hull) says which vertices are lobes (12 each) and their colour before
+// shading.
+Ref<Mesh> VegetationField3D::_far_hull_recolor(const Ref<Mesh> &p_hull, const Vector3 &p_leaf, float p_keep) {
 	const Color now = p_hull->get_meta(SNAME("tree_far_hull_leaf"), Color());
 	const int lobes = p_hull->get_meta(SNAME("tree_far_hull_lobe_vertices"), 0);
 	if (lobes <= 0 || p_hull->get_surface_count() != 1) {
@@ -5542,6 +5554,30 @@ Ref<Mesh> VegetationField3D::_far_hull_recolor(const Ref<Mesh> &p_hull, const Ve
 		w[i] = Color(w[i].r * k.x, w[i].g * k.y, w[i].b * k.z, w[i].a);
 	}
 	arr[Mesh::ARRAY_COLOR] = cols;
+	// The lobes thinned: relative to the share the hull already keeps (tree_far_hull_lobe_keep, 1 when whole).
+	const float hull_keep = p_hull->get_meta(SNAME("tree_far_hull_lobe_keep"), 1.0f);
+	const float keep = CLAMP(p_keep / MAX(hull_keep, 1e-3f), 0.0f, 1.0f);
+	if (keep < 0.999f) {
+		const PackedInt32Array idx = arr[Mesh::ARRAY_INDEX];
+		PackedInt32Array kept;
+		kept.resize(idx.size());
+		int k_n = 0;
+		for (int t = 0; t + 2 < idx.size(); t += 3) {
+			const int v = idx[t];
+			if (v < lobes) {
+				const int lobe = v / 12;
+				// At least one lobe stays: a crown never vanishes whole.
+				if (lobe > 0 && float(hash_murmur3_one_32(uint32_t(lobe), 0x6c6f6265u) & 0xffffu) / 65535.0f >= keep) {
+					continue;
+				}
+			}
+			kept.set(k_n++, idx[t]);
+			kept.set(k_n++, idx[t + 1]);
+			kept.set(k_n++, idx[t + 2]);
+		}
+		kept.resize(k_n);
+		arr[Mesh::ARRAY_INDEX] = kept;
+	}
 	Ref<ArrayMesh> m;
 	m.instantiate();
 	m->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr);
@@ -5549,6 +5585,7 @@ Ref<Mesh> VegetationField3D::_far_hull_recolor(const Ref<Mesh> &p_hull, const Ve
 	m->set_meta(SNAME("tree_far_hull_leaf"), Color(p_leaf.x, p_leaf.y, p_leaf.z));
 	m->set_meta(SNAME("tree_far_hull_leaf_full"), p_hull->get_meta(SNAME("tree_far_hull_leaf_full"), Color()));
 	m->set_meta(SNAME("tree_far_hull_lobe_vertices"), lobes);
+	m->set_meta(SNAME("tree_far_hull_lobe_keep"), MIN(p_keep, hull_keep));
 	return m;
 }
 
@@ -5595,6 +5632,7 @@ void VegetationField3D::_far_tree_kinds() {
 		// The looks: one per distinct season colour over the bands (3/32 of the crown's colour in leaf apart).
 		LocalVector<Ref<Mesh>> looks;
 		LocalVector<Vector3> look_leaf;
+		LocalVector<float> look_keep;
 		const bool seasonal = banded && canopy_species[s].preset >= 0 && traced->has_meta(SNAME("tree_far_hull_lobe_vertices"));
 		if (seasonal) {
 			// As the hull colours itself for the generator's season (TreeGenerator's crown hull): the leaves in leaf,
@@ -5615,10 +5653,11 @@ void VegetationField3D::_far_tree_kinds() {
 				const Vector3 st = canopy_band_season[b * S + s]; // out, autumn, fallen
 				const float blend = st.z >= 1.0f ? 0.0f : CLAMP((st.y - st.z) / (1.0f - st.z), 0.0f, 1.0f);
 				const Vector3 leaf = full.lerp(turned, blend).lerp(bare, CLAMP(st.z * 0.85f + (1.0f - st.x) * 0.85f, 0.0f, 1.0f));
+				const float keep = _crown_cover_share(st.x * (1.0f - st.z));
 				int best = -1;
 				float best_d = 1e30f;
 				for (uint32_t l = 0; l < look_leaf.size(); l++) {
-					const float d = (look_leaf[l] - leaf).abs().dot(Vector3(1, 1, 1)) / MAX(full.x + full.y + full.z, 1e-4f);
+					const float d = (look_leaf[l] - leaf).abs().dot(Vector3(1, 1, 1)) / MAX(full.x + full.y + full.z, 1e-4f) + Math::abs(look_keep[l] - keep);
 					if (d < best_d) {
 						best_d = d;
 						best = int(l);
@@ -5627,7 +5666,8 @@ void VegetationField3D::_far_tree_kinds() {
 				if (best < 0 || (best_d > 3.0f / 32.0f && int(look_leaf.size()) < FAR_TREE_VARIANTS)) {
 					best = look_leaf.size();
 					look_leaf.push_back(leaf);
-					looks.push_back(_far_hull_recolor(traced, leaf));
+					look_keep.push_back(keep);
+					looks.push_back(_far_hull_recolor(traced, leaf, keep));
 				}
 				kind.band_look[b] = uint8_t(best);
 			}
