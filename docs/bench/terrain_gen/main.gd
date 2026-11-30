@@ -281,6 +281,7 @@ func _build_generator(cell: float) -> void:
 	noise.fractal_octaves = 3
 	gen = TerrainGenerator3D.new()
 	gen.generate_on_ready = false # this bench generates itself, with its own settings
+	gen.cache_stages = false # timed: every run in full (_stage_cache_checks turns it on)
 	gen.name = "Generator"
 	# Heavy generator options are on by default; this bench keeps its own fast choices.
 	gen.glacial_enabled = false
@@ -381,6 +382,32 @@ func _build_terrain3d() -> void:
 
 func _hash(img: Image) -> int:
 	return hash(img.get_data())
+
+
+# The erosion run and the falls from the world cache: Generate with them cached (with strata, so the rock's state goes
+# through the cache too) gives the same ground, falls and spray as a full run, and in less time.
+func _stage_cache_checks() -> void:
+	if not ProjectSettings.get_setting("world/cache/enabled", true):
+		return
+	var levels0: int = gen.coarse_levels
+	var strata0: bool = gen.strata_enabled
+	gen.coarse_levels = 2 # a V-cycle (the run cached is the fine level's)
+	gen.strata_enabled = true
+	gen.seed += 1000
+	gen.generate()
+	var full := [_hash(gen.get_height_image()), hash(var_to_str(gen.get_waterfalls())), _hash(gen.get_spray_image())]
+	var t_full: float = gen.get_last_generate_msec()
+	gen.cache_stages = true
+	gen.generate() # stored (or already there from an earlier run of this bench)
+	gen.generate()
+	var cached := [_hash(gen.get_height_image()), hash(var_to_str(gen.get_waterfalls())), _hash(gen.get_spray_image())]
+	check(full == cached, "stage cache: the same ground, falls and spray as a full run")
+	check(gen.get_last_generate_msec() < t_full, "stage cache: in less time (%.0f against %.0f ms)" % [gen.get_last_generate_msec(), t_full])
+	gen.seed -= 1000
+	gen.cache_stages = false
+	gen.coarse_levels = levels0
+	gen.strata_enabled = strata0
+	gen.generate()
 
 
 func _nest_checks() -> void:
@@ -805,6 +832,7 @@ func _run_checks() -> void:
 	_strata_checks()
 	_runoff_checks()
 	_deposition_checks()
+	_stage_cache_checks()
 	_sand_sea_checks()
 	_landscape_checks()
 

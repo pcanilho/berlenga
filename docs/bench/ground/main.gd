@@ -46,6 +46,8 @@ extends Node3D
 #                         --cam=x,y,z,tx,ty,tz in the car's frame (default from its right rear); --spray: the
 #                         frame mid-throw, the clods in the air
 #   --test=splash       a 4x4 through rut water past Froude 1 (mud stage 4c): sheets thrown, landed back, volume kept
+#   --test=shallowmud   a 4x4 over wet soil and through 12 cm of mud (sticky clay to slurry) against 80 cm, half
+#                         throttle and floored; --probe prints the wheel-soil terms instead
 #   --test=ruts         kept ruts (mud round 3): a print back after the field drives 600 m off and in a new node
 #   --meadow            --view=ruts: the patch drawn with a TerrainMaterial3D under a full sward (its grass globals set by hand);
 #                         --scans=dir its soil and mud scans (scans.cfg), --scans-mud=0 without the mud's; on the plain
@@ -145,6 +147,7 @@ var shelter_test := false
 var runoff_test := false
 var burnscar_test := false
 var drift_test := false
+var shallow_mud_test := false
 var avalanche_test := false
 var infill_test := false
 var fringe_test := false
@@ -240,6 +243,7 @@ func _ready() -> void:
 		elif a == "--test=burnscar": burnscar_test = true
 		elif a == "--test=splash": splash_test = true
 		elif a == "--test=drift": drift_test = true
+		elif a == "--test=shallowmud": shallow_mud_test = true
 		elif a == "--test=avalanche": avalanche_test = true
 		elif a == "--test=infill": infill_test = true
 		elif a == "--test=fringe": fringe_test = true
@@ -469,6 +473,11 @@ func _ready() -> void:
 		return
 	if view == "fringe":
 		await _build_fringe()
+		return
+	if shallow_mud_test:
+		await _run_shallow_mud_tests()
+		print("RESULT: %d failed" % fails)
+		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if drift_test:
 		await _run_drift_tests()
@@ -3701,6 +3710,56 @@ func _make_car(mass: float, torque: float, at: Vector3) -> PhysXVehicle3D:
 	car.position = at
 	add_child(car)
 	return car
+
+
+# Shallow mud and wet soil under a 1500 kg 4x4 (half throttle is about a quarter of its weight in thrust, floored
+# about half), 6 s from rest. References: Brixius (1987) tyre data put a 4x4's motion resistance on wet soil (cone
+# index 300 to 700 kPa) at a tenth to a seventh of its load, so it drives on; in MudRunner shallow mud slows a truck,
+# sticky clay worse than soup, and deep mud bogs it. A hand's depth of mud lies on the soil: the tyre sinks through
+# it to the soil and claws on. Printed per case: distance, mean sinkage and slip.
+#   --test=shallowmud [--probe: GroundSurface3D.get_wheel_soil's parts per case, no driving]
+func _run_shallow_mud_tests() -> void:
+	if not ClassDB.class_exists("PhysXVehicle3D"):
+		print("(no PhysX: shallow mud skipped)")
+		return
+	if OS.get_cmdline_user_args().has("--probe"):
+		for depth in [0.0, 0.12, 0.8]:
+			for m in [0.4, 0.55, 0.7, 1.0]:
+				await _soil_scene("soil")
+				surface.moisture = m
+				if depth > 0.0:
+					await _paint_mud(depth, m)
+				for sl in [0.0, 0.3, 0.8]:
+					var w: Dictionary = surface.get_wheel_soil(Vector3(0, 0, 0), 3680.0, 0.35, 0.26, 200.0, sl, 0.0)
+					print("  mud %.2f m, moisture %.2f, slip %.1f: sinkage %.1f/%.1f cm, contact %.2f m, compaction %.0f N, bulldozing %.0f N, shear limit %.0f N, traction %.0f N" % [depth, m, sl, w["static_sinkage"] * 100.0, w["sinkage"] * 100.0, w["contact_length"], w["compaction"], w["bulldozing"], w["shear_limit"], w["traction"]])
+		return
+	var cases := [["firm", 0.0, 0.0], ["wet soil", 0.0, 0.4], ["wetter soil", 0.0, 0.55], ["12 cm sticky clay", 0.12, 0.55], ["12 cm soft mud", 0.12, 0.7],
+			["12 cm slurry", 0.12, 1.0], ["80 cm soft mud", 0.8, 0.7]]
+	var res := {}
+	for c in cases:
+		for thr in [0.5, 1.0]:
+			await _soil_scene("soil")
+			surface.moisture = maxf(float(c[2]), 0.2)
+			if float(c[1]) > 0.0:
+				await _paint_mud(float(c[1]), float(c[2]))
+			var car := _make_car(1500.0, 700.0, Vector3(0, 0.9, 0))
+			if c[0] == "firm":
+				car.soft_soil = false
+			surface.follow_target = surface.get_path_to(car)
+			var r: Array = await _drive(car, 6.0, thr)
+			res["%s/%s" % [c[0], thr]] = r[0]
+			print("  %s, throttle %.1f: %.1f m in 6 s, sinkage %.1f cm, slip %.2f" % [c[0], thr, r[0], r[1] * 100.0, r[2]])
+			car.queue_free()
+	var firm: float = res["firm/0.5"]
+	for k in ["wet soil", "wetter soil"]:
+		_check("a 4x4 drives on over %s at half throttle" % k, res[k + "/0.5"] > 0.25 * firm, "%.1f m in 6 s, firm ground %.1f m" % [res[k + "/0.5"], firm])
+	_check("through 12 cm of slurry to the soil under it, on at half throttle and floored", res["12 cm slurry/0.5"] > 0.25 * firm and res["12 cm slurry/1.0"] > 0.25 * firm,
+			"%.1f m, floored %.1f m in 6 s" % [res["12 cm slurry/0.5"], res["12 cm slurry/1.0"]])
+	for k in ["12 cm sticky clay", "12 cm soft mud"]:
+		_check("%s slows it to a crawl, never a stop, at half throttle or floored" % k, res[k + "/0.5"] > 1.0 and res[k + "/1.0"] > 1.0,
+				"%.1f m, floored %.1f m in 6 s" % [res[k + "/0.5"], res[k + "/1.0"]])
+	_check("a hand's depth of mud is easier than a deep pool of the same", res["12 cm soft mud/1.0"] > res["80 cm soft mud/1.0"],
+			"floored: 12 cm %.1f m, 80 cm %.1f m" % [res["12 cm soft mud/1.0"], res["80 cm soft mud/1.0"]])
 
 
 # Drives a car straight at a steady throttle for p_seconds; returns [distance, mean sinkage, mean |slip|].

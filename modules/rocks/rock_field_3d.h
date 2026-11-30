@@ -197,7 +197,8 @@ private:
 		StaticBody3D *body = nullptr;
 		int stones = 0;
 		float snow = -1.0f; // the pack's mean depth over the cell when it was laid (m), -1 not read
-		float min_size = 0.0f; // a pebble cell past the class's reach: only its stones of at least this size (m; _detail_tail_size)
+		float min_size = 0.0f; // a tail block: only its stones of at least this size (m; _tail_want)
+		uint16_t mask = 0; // and the pebble cells of the block it holds (bit x + 4 z: those past the class's reach)
 		LocalVector<float> standing; // its stones standing above the ground: x, z, ground, top, half axes x and z, yaw (WorldGround.stones_near)
 	};
 
@@ -284,8 +285,18 @@ private:
 	bool ground_detail_tail = true;
 	real_t detail_pixel = 0.0; // the angle of one pixel (rad), from _update_detail_radii
 	real_t detail_tail_radius = 0.0; // m; 0 off
-	float _detail_tail_size(const Vector3i &p_key, const Vector3 &p_center) const;
-	real_t _detail_radius(int p_layer) const { return p_layer == LAYER_DETAIL_PEBBLE ? MAX(layer_radius[p_layer], detail_tail_radius) : layer_radius[p_layer]; }
+	// Tail blocks: TAIL_BLOCK x TAIL_BLOCK pebble cells in one (fewer instances and draw calls), keyed (LAYER_MAX, block
+	// x, block z) in tail_cells and detail_jobs, each pebble cell's stones placed exactly as that cell places them.
+	static constexpr int TAIL_BLOCK = 4;
+	HashMap<Vector3i, Cell> tail_cells;
+	static bool _is_tail(const Vector3i &p_key) { return p_key.x == LAYER_MAX; }
+	real_t _key_size(const Vector3i &p_key) const { return _is_tail(p_key) ? _cell_size(LAYER_DETAIL_PEBBLE) * TAIL_BLOCK : _cell_size(Layer(p_key.x)); }
+	Rect2 _key_rect(const Vector3i &p_key) const {
+		const real_t ks = _key_size(p_key);
+		return Rect2(p_key.y * ks, p_key.z * ks, ks, ks);
+	}
+	bool _tail_want(const Vector3i &p_key, const Vector3 &p_center, float &r_min_size, uint16_t &r_mask, float *r_cell_min = nullptr) const;
+	void _free_tail_blocks();
 	uint64_t tile_stats[3] = {}; // tiles cut, placements, grains drawn by placements
 	mutable SafeNumeric<uint64_t> frost_stones; // ground detail placed by frost sorting
 	mutable SafeNumeric<uint64_t> rubble_stones; // and by frost shattering on cold slopes (frost_rubble)
@@ -532,7 +543,9 @@ private:
 		TileSet *set = nullptr; // the block's shared tiles (held: users), or
 		TileSet *new_set = nullptr; // cut by this job
 		bool pending_owner = false; // it put the block in tile_set_pending
-		float min_size = 0.0f; // a tail cell's (Cell.min_size)
+		float min_size = 0.0f; // a tail block's (Cell.min_size, Cell.mask)
+		uint16_t mask = 0;
+		float cell_min[16] = {}; // and each of its cells' own smallest stone
 		int stones = 0;
 		std::atomic<int> state{ 0 }; // 0 queued, 1 running, 2 dropped before it ran (it then returns at once)
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;

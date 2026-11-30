@@ -41,6 +41,11 @@ summary: "Rocks and stones as geometry, broken along each rock type's joints and
   *Shingle shore: before, scattered pebbles on bare sand; after, a band of gravel and small pebbles runs along the shore below the cobbles.*
 
 - **Block fields** (`RockField3D.block_fields`): frost-shattered, lichened angular blocks pack cold, gentle, thin-soiled ground above the tree line, with chips wedged between them and block streams down slopes.
+
+  ![A cold upland slope, left with scattered frost rubble, right packed with lichened angular blocks, raster](media/rocks-block-fields.jpg)
+
+  *Block fields: the same slope, frost rubble on the left, a block field on the right.*
+
 - **Frost-sorted ground** (`RockField3D.frost_sorting`, `frost_rubble`): on cold, wet, gentle soil, frost sorts the stones into circles round fine-soil centres, drawn out into stripes on slopes; the centres stay almost bare and plants keep to the stony borders. Where the cold soil does not sort, frost-shattered stones lie half sunk in it, long axes down the fall line.
 - **Runoff gravel** (`RockField3D.runoff_gravel`): coarse lag gathers on gully floors and fine grains spread on the fans below.
 - **Rain splash pedestals** (`RockField3D.rain_pedestals`): on bare, rained-on soil, stones stand on little columns of the soil they shielded from the splash, and some topple off.

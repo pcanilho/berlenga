@@ -151,6 +151,13 @@ private:
 	bool far_start_from_vegetation = true;
 	bool cliff_self_shadow = true;
 	float far_fade = 150.0;
+	// The far forest band (docs/ideas/steep-ranges.md, "Item 6: far forest band"): past canopy_start, where the
+	// trees' own forms end, the canopy map's crowns over the ground by their closure (Serious Sam 4's far forest
+	// splatted into the terrain past its impostors).
+	bool canopy_far_enabled = true;
+	float canopy_start = 5000.0;
+	float canopy_fade = 1000.0;
+	float canopy_shade = 0.8;
 	bool ground_deform_enabled = true;
 	bool sky_occlusion_enabled = true;
 	float sky_occlusion = 1.0f;
@@ -230,6 +237,14 @@ public:
 	bool is_cliff_self_shadow() const { return cliff_self_shadow; }
 	void set_far_fade(float p_value);
 	float get_far_fade() const { return far_fade; }
+	void set_canopy_far_enabled(bool p_value);
+	bool is_canopy_far_enabled() const { return canopy_far_enabled; }
+	void set_canopy_start(float p_value);
+	float get_canopy_start() const { return canopy_start; }
+	void set_canopy_fade(float p_value);
+	float get_canopy_fade() const { return canopy_fade; }
+	void set_canopy_shade(float p_value);
+	float get_canopy_shade() const { return canopy_shade; }
 	void set_wetness_enabled(bool p_enabled);
 	bool is_wetness_enabled() const { return wetness_enabled; }
 	void set_salt_bloom(bool p_enabled);

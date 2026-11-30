@@ -1657,6 +1657,33 @@ and the pore water's drying (step 3), the subsoil (step 6), the smear (step 4) a
 hollows with its wet ring (step 2). The path tracer runs the terrain material's own code. Bench: --view=ruts --meadow
 --scans=<scan set>.
 
+**Stronger drying, smear and subsoil (30 Nov).** On a long rut through soft mud (bench: --view=ruts --ground=mud
+--mud=0.12,0.4 --drive=30, the car at half throttle; at full throttle, or in stiffer 0.7 mud, it spins and digs in
+where it stands) the three steps read weakly. Drying: a crest's skin dries to the air within minutes (the
+evaporation's falling-rate stage) while the clay under it stays wet, and hollows drain into it, so the rim's shift is
+now lopsided: crests keep a fifth of the field's darkening and gloss (was half), hollows 1.4 times (was 1.5, clamped),
+and the pore water's drying on crests 0.6 (hollows stay 0.35). Smear: a sheared clay face is polished, so the
+streaks' roughness factor now averages 0.75 (was 1) and runs 0.3 to 1.2, the grooves 0.8 mm deep (was 0.5). Subsoil:
+the A horizon is often 10 to 25 cm (USDA soil survey manual), and the bench's 18 cm never showed in ruts of 10 to 15
+cm; now 12 cm, wandering 3 cm, over 6 cm. Munsell value 3 to 5 is three times the reflectance (ASTM D1535); wet, both
+darken, so the factor is now 2.2, 1.9, 1.15 (about twice in luminance), still half on floors and capped at 0.9.
+
+**Wet soil and shallow mud under a tyre (30 Nov).** A 1500 kg 4x4 at half throttle (thrust about a quarter of its
+weight) crawled at 0.2 m/s on plain soil at moisture 0.2 and stopped in 12 cm of mud at any wetness; floored it spun
+in place. Three causes. (1) The compaction resistance was taken at the slip-dug sinkage, so on any soft soil it rose
+with the slip as fast as the thrust (Janosi-Hanamoto); Bekker's compaction is the work of pressing the soil, and what
+a slipping tread digs out is thrown behind, so it now stops at the static (pressed) sinkage, bulldozing and adhesion
+still at the full depth. (2) The tyre on soil used the boot's wet end (n 1, kphi 230, a print's look), so on moist
+ground it sank 7 to 10 cm and dragged a quarter of its load; it now takes Wong's measured soils at both ends (sandy
+loam at 15%, clayey soil at 38%, whose c and phi the shear already used), which puts its motion resistance near
+Brixius' 1987 tyre data for wet soil (cone index 300 to 700 kPa: a tenth to a seventh of the load). (3) A 12 cm layer
+acted as a deep one: the wheel sank to the soil's loose depth (30 cm when soaked) and sheared only mud. The layer's
+floor is now the soil under it (pressed about 3 cm more), and a tread down to it (the film under 3 cm, as on the
+subsoil's base) grips on the soil's own Mohr-Coulomb strength. Bench --test=shallowmud (6 s from rest, half throttle /
+floored): moist soil 0.8 to 17 / 30 m; 12 cm slurry 0.3 to 17 / 16 m; 12 cm sticky clay (0.55) 0.7 / 0.4 to 1.9 /
+2.1 m; 12 cm soft mud (0.7) 0.2 to 1.2 / 1.3 m, still a crawl, the mud's own strength (stiff mud crawls, as in
+MudRunner); 80 cm of soft mud 1.1 m.
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with

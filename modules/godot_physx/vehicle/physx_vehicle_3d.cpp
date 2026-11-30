@@ -76,6 +76,7 @@ struct PhysXVehicleSoilWheel {
 	int tread = 1; // PhysXVehicleWheel3D::Tread, from the wheel node
 	float sinkage = 0.0f; // m, smoothed
 	float already = 0.0f; // m, the rut already pressed ahead of the wheel
+	float pressed = 0.0f; // m, the sinkage the load presses (the rest a slipping tread digs out)
 	float resistance = 0.0f; // N, the last substep's
 	float side_bulldozing = 0.0f; // N, the sidewall's push against a side slide, the last substep's
 	float traction = 0.0f; // N, the soil's limit at the last substep's slip
@@ -532,6 +533,7 @@ public:
 			}
 			sw.creep = creep;
 			const float static_z = MAX(probe.static_sinkage + creep, rut);
+			sw.pressed = static_z;
 			const float target = MAX((slip > 0.0f ? probe.sinkage : probe.static_sinkage) + creep, rut);
 			if (sw.sinkage < static_z) {
 				sw.sinkage += (static_z - sw.sinkage) * MIN(p_dt / 0.1f, 1.0f);
@@ -554,9 +556,10 @@ public:
 				// Down on a firm subsoil (round 12) the tread grips on the base: from the wheel's actual sinkage, ruts
 				// included, not the probe's fresh-soil one.
 				// A clogged tread's slick only matters in the soil: on the base the wet rubber grips the firm clay or gravel.
-				const float limit = GroundTerramechanics::pan_shear_limit(sw.soil, load, sw.sinkage, probe.shear_limit * sw.grip);
+				const float area = probe.contact_length * width;
+				const float limit = GroundTerramechanics::pan_shear_limit(sw.soil, load, sw.sinkage, probe.shear_limit * sw.grip, area);
 				road.friction = limit / load / peak;
-				const float slope = GroundTerramechanics::pan_shear_limit(sw.soil, load, sw.sinkage, probe.shear_limit) * probe.contact_length / (2.0f * MAX(sw.soil.shear_k, 1e-3f));
+				const float slope = GroundTerramechanics::pan_shear_limit(sw.soil, load, sw.sinkage, probe.shear_limit, area) * probe.contact_length / (2.0f * MAX(sw.soil.shear_k, 1e-3f));
 				const float substep = p_dt / 3.0f;
 				const float stable = 1.5f * wp.moi * SOIL_SLIP_SPEED / (MAX(substep, 1e-4f) * wp.radius * wp.radius);
 				v.tireForceParams[i].longStiff = MIN(MIN(sw.base_long_stiff, slope), stable);
@@ -749,7 +752,8 @@ public:
 			if (parked && sw.rest > 0.0f && sw.soil.stickiness > 0.0f) {
 				sw.suction = 1000.0f * sw.soil.cohesion * 0.5f * ws.contact_length * width * sw.soil.stickiness * (1.0f - Math::exp(-sw.rest / 600.0f)) * Math::exp(-sw.moved / MAX(ws.contact_length, 0.05f));
 			}
-			const float resist = GroundTerramechanics::compaction_resistance(sw.soil, width, sw.sinkage, sw.already) + GroundTerramechanics::wheel_bulldozing_resistance(sw.soil, width, wp.radius, sw.sinkage, sw.already) + (adhesion ? GroundTerramechanics::adhesion_resistance(sw.soil, width, sw.sinkage) : 0.0f) + sw.suction;
+			// Compaction only to the depth the load presses (GroundTerramechanics::wheel): the dug rest is thrown out.
+			const float resist = GroundTerramechanics::compaction_resistance(sw.soil, width, MIN(sw.sinkage, MAX(sw.pressed, sw.already)), sw.already) + GroundTerramechanics::wheel_bulldozing_resistance(sw.soil, width, wp.radius, sw.sinkage, sw.already) + (adhesion ? GroundTerramechanics::adhesion_resistance(sw.soil, width, sw.sinkage) : 0.0f) + sw.suction;
 			const float r = resist * CLAMP(v_lng / 0.3f, -1.0f, 1.0f);
 			if (r != 0.0f) {
 				const PxVec3 dF = lng * -r;

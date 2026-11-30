@@ -6742,7 +6742,7 @@ void ground_sand_detail(vec3 p_world, float p_s, float p_smooth, inout vec3 r_al
 // Step 3, drying: mud does not dry evenly. Its crests and rims, proud of the ground round them and open to the air, dry
 // first, and its floors and hollows, where the water drains, stay wet. The rim is the ground's rise over its mean 8 cm
 // round (berms, rut lips) plus the scan's lumps, over 1.5 cm. It shifts the mud's own wet look (the field's darkening
-// B and gloss A, by half: ground_mud_rim_tint()) and the pore water's saturation (ground_mud_wetness()).
+// B and gloss A, crests by four fifths, hollows by two fifths: ground_mud_rim_tint()) and the pore water's saturation (ground_mud_wetness()).
 //
 // Sand gets the same two steps (docs/ideas/sand.md, "Sand puddles and drying"), on the sand the mud leaves
 // (ground_sand_share() less the mud's share, r_mud.w). Its relief is the wind ripples' height (ground_ripple()) and the
@@ -6792,11 +6792,12 @@ void ground_mud_prepare(vec3 p_world, out vec4 r_d, out vec4 r_h4, out vec4 r_mu
 vec2 ground_mud_rim(vec4 p_mud) {
 	return vec2(p_mud.z, max(p_mud.x, p_mud.w));
 }
-// The field's tint (ground_deform_tint(): darkening, gloss) with the rim's shift: crests half as dark and glossy,
-// hollows half again.
+// The field's tint (ground_deform_tint(): darkening, gloss) with the rim's shift: crests a fifth as dark and glossy
+// (a crest's skin dries to the air within minutes, the evaporation's falling-rate stage, while the clay under it is
+// still wet), hollows 1.4 times (they drain into it).
 vec2 ground_mud_rim_tint(vec2 p_tint, vec2 p_rim) {
-	float f = 1.0 - 0.5 * p_rim.x * p_rim.y;
-	return vec2(1.0 - (1.0 - p_tint.x) * f, p_tint.y <= 1.0 ? 1.0 - (1.0 - p_tint.y) * f : p_tint.y);
+	float f = 1.0 - p_rim.x * p_rim.y * (p_rim.x > 0.0 ? 0.8 : 0.4);
+	return vec2(max(1.0 - (1.0 - p_tint.x) * f, 0.0), p_tint.y <= 1.0 ? max(1.0 - (1.0 - p_tint.y) * f, 0.0) : p_tint.y);
 }
 // The pore water's saturation p_s with the rim's shift, most in mid drying (4 s (1 - s)), none on fully wet or dry
 // ground; and soil darkens most in its first water: its reflectance falls off exponentially with its water content
@@ -6806,7 +6807,7 @@ float ground_mud_wetness(float p_s, vec2 p_rim) {
 	if (p_s <= 0.0 || p_rim.y <= 0.0) {
 		return p_s;
 	}
-	float s1 = clamp(p_s - 0.35 * p_rim.x * 4.0 * p_s * (1.0 - p_s), 0.0, 1.0);
+	float s1 = clamp(p_s - (p_rim.x > 0.0 ? 0.6 : 0.35) * p_rim.x * 4.0 * p_s * (1.0 - p_s), 0.0, 1.0);
 	return mix(p_s, (1.0 - exp(-3.0 * s1)) / (1.0 - exp(-3.0)), p_rim.y);
 }
 // Tyre smear (mud detail step 4): where a tyre slipped on wet clay it sheared the face smooth (the field's fresh sheen,
@@ -6863,22 +6864,24 @@ vec3 ground_tyre_smear(vec2 p_xz, vec4 p_d, vec4 p_h4, float p_ny, float p_fp) {
 	float n2 = ground_ripple_vn(q2, 42u);
 	float dn = ground_ripple_vn(q + vec2(0.5, 0.0), 41u) - ground_ripple_vn(q - vec2(0.5, 0.0), 41u);
 	float w = sm * smoothstep(0.3, 0.7, coh);
-	// Grooves half a millimetre deep over 4 mm: the slope across is d(n) * 0.0005 / 0.004.
-	vec2 sl = across * dn * 0.125 * w * k1;
-	return vec3(sl, mix(1.0, 0.5 + 0.5 * n0 + 0.5 * n2, w));
+	// Grooves 0.8 mm deep over 4 mm: the slope across is d(n) * 0.0008 / 0.004. The sheared face is polished
+	// smoother than the clay round it (a mean factor of 0.75), its streaks from 0.3 to 1.2.
+	vec2 sl = across * dn * 0.2 * w * k1;
+	return vec3(sl, mix(1.0, 0.3 + 0.5 * n0 + 0.4 * n2, w));
 }
 // Subsoil in deep ruts (mud detail step 6): soil is layered, a dark topsoil (the A horizon, rich in organic matter,
-// some 15 to 25 cm, about Munsell 10YR 3/2) over a lighter, warmer subsoil (the B horizon, about 10YR 5/6, its iron
-// oxidised). A rut cut past the topsoil shows the subsoil on its walls, banded by depth, and its churned floor a mix
+// often 10 to 25 cm, about Munsell 10YR 3/2) over a lighter, warmer subsoil (the B horizon, about 10YR 5/6, its iron
+// oxidised). Munsell value 3 to 5 is three times the reflectance (ASTM D1535); wet, both darken, so the factor here is
+// about twice in luminance, redder than it is blue. A rut cut past the topsoil shows the subsoil on its walls, banded by depth, and its churned floor a mix
 // of the two. On mud (p_mud), from the field's depression (p_dent, its R); the horizon's depth wanders a few centimetres. Returns
 // the albedo factor. The path tracer applies the same lines.
 vec3 ground_mud_subsoil(vec2 p_xz, float p_dent, float p_ny, float p_mud) {
 	if (p_mud <= 0.0) {
 		return vec3(1.0);
 	}
-	float top = 0.18 + 0.06 * (ground_ripple_vn(p_xz / 0.4, 43u) - 0.5);
-	float k = smoothstep(top - 0.04, top + 0.04, p_dent) * p_mud * mix(1.0, 0.5, smoothstep(0.85, 0.95, p_ny));
-	return mix(vec3(1.0), vec3(1.6, 1.4, 1.0), k);
+	float top = 0.12 + 0.06 * (ground_ripple_vn(p_xz / 0.4, 43u) - 0.5);
+	float k = smoothstep(top - 0.03, top + 0.03, p_dent) * p_mud * mix(1.0, 0.5, smoothstep(0.85, 0.95, p_ny));
+	return mix(vec3(1.0), vec3(2.2, 1.9, 1.15), k);
 }
 // The clay the standing water carries at a world position, kg/m3 (mud round 3; the map's A under muddy water).
 float ground_deform_water_mud(vec3 p_world) {
