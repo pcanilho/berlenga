@@ -1575,6 +1575,7 @@ func _ready() -> void:
 			_log("  line %.2f (%.2f, %.2f) gen %.3f drawn %.3f" % [a0.distance_to(q), q.x, q.y, gen.get_height(Vector3(q.x, 0, q.y)), height_at(q.x, q.y)])
 	if args.has("probe-pixel"):
 		# --probe-pixel=x,y: what is drawn there (the ground under it, and every visual whose box covers it).
+		# --probe-ray: also every visual (and multimesh instance) whose box the ray crosses before the ground.
 		var pp: PackedStringArray = args["probe-pixel"].split(",")
 		var cam3: Camera3D = get_viewport().get_camera_3d()
 		var px := Vector2(float(pp[0]), float(pp[1]))
@@ -1596,6 +1597,22 @@ func _ready() -> void:
 				var bb: AABB = n.global_transform * n.get_aabb()
 				if bb.size.x < 3000.0 and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
 					_log("  %s (%s) box %s" % [n.get_path(), n.get_class(), bb])
+				elif args.has("probe-ray") and bb.size.x < 3000.0 and bb.intersects_segment(o, hit):
+					# --probe-ray: also what stands in front of the ground along the ray (a mesh above the ground).
+					var what := ""
+					if n is MeshInstance3D and n.mesh:
+						what = "mesh %s %s" % [n.mesh.resource_name, n.mesh.resource_path]
+					elif n is MultiMeshInstance3D and n.multimesh and n.multimesh.mesh:
+						var mm: MultiMesh = n.multimesh
+						var lb := mm.mesh.get_aabb()
+						for k in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
+							var ib: AABB = n.global_transform * mm.get_instance_transform(k) * lb
+							if ib.intersects_segment(o, hit):
+								what += " [instance %d box %s]" % [k, ib]
+						if what == "":
+							continue
+						what = "mesh %s %s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, what]
+					_log("  on the ray: %s (%s) box %s %s" % [n.get_path(), n.get_class(), bb, what.left(600)])
 	if args.has("river-falls"):
 		for r in rivers:
 			var pc: Curve3D = r.curve
