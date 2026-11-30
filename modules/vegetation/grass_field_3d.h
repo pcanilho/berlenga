@@ -213,6 +213,7 @@ private:
 	int blade_segments = 4;
 	float view_facing = 0.6f;
 	float fibre_shading = 0.8f;
+	float blade_arch = 0.0f; // Long leaves arching over under their own weight (0: the plain lean curve).
 	// Still shots (scene benches on the cloud's memory): once the field round the camera is complete it stops
 	// updating (no tile, ring or shell rebuilds, no trample) until the camera moves still_shot_move metres.
 	bool still_shot = false;
@@ -725,6 +726,8 @@ public:
 	bool is_still_frozen() const { return still_frozen; }
 	void set_fibre_shading(float p_amount);
 	float get_fibre_shading() const { return fibre_shading; }
+	void set_blade_arch(float p_arch);
+	float get_blade_arch() const { return blade_arch; }
 	void set_ground_tint(const Color &p_color);
 	Color get_ground_tint() const { return ground_tint; }
 	void set_ground_tint_enabled(bool p_enabled);

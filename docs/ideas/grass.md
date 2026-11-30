@@ -742,3 +742,22 @@ tyre met the ground.
 - The same sphere sets drive the leaf litter a body kicks up (LeafFall3D) and the stems it shakes pollen from
   (VegetationPollen3D); meadow plants bend through the grass's own map. Branches (TreeWind3D) are the trees owner's.
 - Next, if wanted: Jahrmann's persistent collision strength (heavy or long contact recovers more slowly).
+
+## Arching leaves (30 Nov, bamboo meadow reference: "Grass is longer and curves more")
+
+A tall rank sward's leaves do not stand as rods: each lamina is a cantilever loaded by its own weight, and its tip
+deflection grows with the cube to fourth power of its length (Niklas 1992, *Plant Biomechanics*, ch. 4), so past about
+30 cm the leaf turns over and its tip hangs below its base's level. Cogon grass (*Imperata cylindrica*) has leaves of
+3 to 100 cm by 2 to 20 mm on culms to 1.2 m (Kew GrassBase); Miscanthus is similar and longer.
+
+Game grass keeps two numbers a blade: its tilt (where the tip points) and its bend (how curved it is), the Bezier's
+middle control point set from both (Wohllaib, "Procedural Grass in Ghost of Tsushima", GDC 2021; the AMD GPUOpen
+mesh-shader grass sample moves the tip and restores the length). Our blade had tilt only, its middle point barely off
+the chord, so long blades read as straight sticks.
+
+`GrassField3D.blade_arch` (0 to 1, default 0: every existing sward unchanged): the blade follows a circular arc of its
+own length, from a stiff base at a third of its lean to a tip turned past the lean by the arch (up to 2.5 rad from
+upright, so the tip hangs), the arch growing with the blade's height (smoothstep 0.15 to 0.8 m) and varying per blade.
+The wind still sets the lean, so gusts lay the arc over; an arched leaf turns its face up (its width across its
+bending plane). Arc in closed form: x = h (cos b0 - cos b) / db, y = h (sin b - sin b0) / db.
+The bamboo test shot uses it at 0.75 with blades 0.45 to 1.05 m, 11 mm wide, six segments.
