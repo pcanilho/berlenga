@@ -14,7 +14,11 @@ description: "Download Berlenga, turn on path tracing and find the settings."
 - **macOS**: raster only, no PhysX. Not notarized: on first launch right-click `Berlenga.app` and choose Open, or run `xattr -cr Berlenga.app`.
 - **Export templates** for Windows and Linux (x86_64, arm64), with PhysX and its libraries: install the `.tpz` from Editor > Manage Export Templates > Install from File.
 
-Godot 4 projects open unchanged. Without path tracing, Berlenga's own sky, weather, terrain, water and vegetation still render in raster.
+## Coming from Godot
+
+- **Projects**: Berlenga is Godot 4.8-dev. Godot 4 projects open as they would in a Godot 4.8 editor, and like any Godot upgrade the move is one-way once saved.
+- **Scripts and plugins**: GDScript, addons and GDExtensions built for Godot 4 work as in Godot 4.8. C# is not in the release builds.
+- **Look**: path tracing is off until you turn it on, so a plain project renders as in Godot. Berlenga's sky, weather, terrain, water and vegetation appear when their nodes are in the scene, and render in raster too.
 
 ## Turn on path tracing
 

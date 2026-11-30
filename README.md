@@ -6,6 +6,8 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 
 **[Download](https://github.com/pcanilho/berlenga/releases/latest):** Windows (Ray Reconstruction: add NVIDIA's DLSS, Streamline and Reflex DLLs next to the exe), Linux x86_64/arm64 (no Ray Reconstruction), macOS (raster only, no PhysX); export templates for Windows and Linux with PhysX (install the `.tpz` from Manage Export Templates). **Docs:** [berlenga.dev](https://berlenga.dev/). **Changes:** [CHANGELOG.md](CHANGELOG.md).
 
+**Coming from Godot:** Godot 4 projects, GDScript, addons and GDExtensions carry over as to Godot 4.8 (one-way once saved); no C#. Path tracing is off until turned on, so a plain project renders as in Godot. [Details](https://berlenga.dev/getting-started/#coming-from-godot).
+
 ![1024 street lamps: NVIDIA-RTX/godot on the left keeps 64 of them, Berlenga on the right lights them all](docs/media/many-lights.jpg)
 
 *1024 lights, 16 samples per pixel. Left: NVIDIA-RTX/godot. Right: Berlenga. Images are raw path tracer output, mostly CPU-rendered, without denoiser or Ray Reconstruction.*
