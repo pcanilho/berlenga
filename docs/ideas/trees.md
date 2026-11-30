@@ -3299,6 +3299,16 @@ software rasteriser bins them in about 5.8 GB more: cliff yews (1.8M triangles a
 (29 instances, 52M triangles). With full needles on as well it passes 15 GB. The fix is the field's: far cells of a
 heavy species cut small enough that each picks its own LOD (as near cells already are), `--tree-report` logs it.
 
+The meadow's jump came on the first capture frame because the bench's waiting frames draw no 3D: it is the first 3D
+draw. Drawing the 74 species once, one instance each, cost 2.4 GB on that frame whatever the triangle count (the same
+with the camera 1.5 km off), and nothing with one material over all of them. The woodland's 289 materials held 110
+Shader objects of only 4 distinct codes (bark 65, leaves 26, needles 19): `_lichen_material` and `_flutter_material`
+built a new Shader per material, and the renderer compiles each Shader object apart (one shader version and its
+pipelines each; under lavapipe each pipeline is LLVM machine code in system memory). They now share one Shader per code
+(`_shared_shader`, freed with the module's other shared data): 4 Shader objects, first frame 2.4 GB to 0.25 GB, build
+peak 6.6 GB to 6.1 GB (near ranges 0). Same look: the materials keep their own parameters. On a GPU it saves the same
+number of shader compiles.
+
 If generated forests still overrun, the next step is the one 8b named: grow a species' far meshes when a streamed tile
 first places it (placement needs only its crown, footprint and rules), as Horizon and CryEngine keep only what is near.
 

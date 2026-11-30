@@ -642,7 +642,7 @@ func _ready() -> void:
 			lf.shed_rate = 3.0 # A gale stripping the groves: at 0.05 only about 10 leaves a frame left 670 crowns, and a 12 m/s wind takes a leaf across the frame in half a second (the scene sets its own).
 			if bamboo_shot:
 				# At 7 m/s the gusts tear about a tenth as many as at 12 (wind_shed's cube): the clip's steady stream.
-				lf.shed_rate = 20.0
+				lf.shed_rate = 7.0
 			add_child(lf)
 			lf.vegetation_field = lf.get_path_to(cover)
 		if far_cover:
@@ -732,6 +732,19 @@ func _ready() -> void:
 	if weather:
 		var wm := WeatherMap3D.new()
 		wm.wind_speed = wind.length()
+		if bamboo_shot:
+			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
+			# At 7 m/s the wind barely draws the cloud out, so cloud_wind_stretch 3 (about 1.3).
+			wm.cloud_regime_from_weather = false
+			wm.cloud_cover = 0.85
+			wm.cloud_type = 0.3
+			wm.cloud_variation = 0.5
+			wm.cloud_scale = 15000.0
+			wm.cloud_density = 1.5
+			wm.mid_cloud_cover = 0.0
+			wm.humidity = 0.6
+			wm.cloud_wind_stretch = 3.0
+			wm.eddy_size = 8.0
 		add_child(wm)
 
 	# Soil, tinted towards the grass where grass grows (GrassField3D.get_ground_shader_code()).
@@ -815,9 +828,10 @@ void fragment() {
 	env.pathtracing_samples_per_pixel = spp
 	env.pathtracing_max_bounces = 2
 	if bamboo_shot:
-		# The sun low ahead (the view looks toward +x), behind the clouds: a bright horizon under a dark sky.
-		sun_yaw = 90.0
-		sun_elev = 10.0
+		# The sun low ahead and to the right (the view looks toward +x, +z on its right): the greens lit from the
+		# side, a bright horizon under a dark sky.
+		sun_yaw = 65.0
+		sun_elev = 30.0
 		# The storm sky: the engine's weather sky, heavy cover, drawn whole each frame (no reprojection to settle).
 		var ws := WeatherSkyMaterial.new()
 		ws.cloud_reprojection = false
@@ -831,11 +845,12 @@ void fragment() {
 		env.fog_height = height(0, 0) + 1.5
 		env.fog_height_density = 0.6
 		env.fog_sky_affect = 0.0
+		env.fog_sun_scatter = 0.35
 		# The grade: dark and cool, a little more contrast, less saturation (the clip's filmic look).
 		env.adjustment_enabled = true
-		env.adjustment_brightness = 0.92
-		env.adjustment_contrast = 1.12
-		env.adjustment_saturation = 0.85
+		env.adjustment_brightness = 1.0
+		env.adjustment_contrast = 1.25
+		env.adjustment_saturation = 0.8
 		# A teal grade (a 1D colour-correction ramp over luminance, as a film LUT): deep blue-green shadows,
 		# cyan-white highlights, as the clip's sky and grass.
 		var ramp := Gradient.new()
@@ -3162,10 +3177,24 @@ func _process(dt: float) -> void:
 						if open:
 							edge = q
 							edge_d = dq
-					# Just inside the edge: that culm 1.8 m ahead and about 16 degrees left of the view.
-					var at2 := Vector2(edge.x - 1.5, edge.z + 1.0)
+					# Inside the edge: that culm about 4 m ahead and 15 degrees left of the view, its crown in frame.
+					# The first spot with no culm in the near view (one straight ahead fills the frame).
+					var fwd := Vector2(1.0, -0.3).normalized()
+					var at2 := Vector2(edge.x - 3.5, edge.z + 2.2)
+					for dz in [2.2, 3.0, 1.6, 3.8, 1.0, 4.6]:
+						var cand := Vector2(edge.x - 3.5, edge.z + dz)
+						var clear := true
+						for q in bp:
+							var rel := Vector2(q.x, q.z) - cand
+							var ahead := rel.dot(fwd)
+							if ahead > 0.2 and ahead < 3.0 and absf(rel.dot(Vector2(-fwd.y, fwd.x))) < 0.25 + 0.3 * ahead:
+								clear = false
+								break
+						if clear:
+							at2 = cand
+							break
 					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.5, at2.y)
-					cam.look_at(cam.global_position + Vector3(1.0, 0.5, -0.3))
+					cam.look_at(cam.global_position + Vector3(1.0, 0.22, -0.3))
 					cam.fov = 72.0
 					# Depth of field: the near grass and the far meadow soft (the clip's lens).
 					var ca := CameraAttributesPractical.new()
@@ -3173,9 +3202,9 @@ func _process(dt: float) -> void:
 					ca.dof_blur_near_distance = 0.6
 					ca.dof_blur_near_transition = 0.5
 					ca.dof_blur_far_enabled = true
-					ca.dof_blur_far_distance = 30.0
-					ca.dof_blur_far_transition = 60.0
-					ca.dof_blur_amount = 0.06
+					ca.dof_blur_far_distance = 25.0
+					ca.dof_blur_far_transition = 20.0
+					ca.dof_blur_amount = 0.08
 					cam.attributes = ca
 				elif OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
 					var best: Vector3 = bp[0]

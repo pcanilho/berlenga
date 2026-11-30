@@ -1,0 +1,1 @@
+- Trees: the bark, leaf and needle materials of every tree species share one shader per distinct shader code instead of building their own copies (110 shaders to 4 in a European woodland), so far fewer shader compiles and much less memory on the first frame.
