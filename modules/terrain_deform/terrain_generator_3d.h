@@ -413,6 +413,7 @@ private:
 	LocalVector<SprayFall> spray_falls; // the falls the spray map was baked from, for strokes away from the rivers
 	void _brushes(LocalVector<class TerrainBrush3D *> &r_out, Node *p_node = nullptr) const;
 	void _touch_up();
+	void _clear_layers();
 	struct InflowPoint {
 		Vector2 position;
 		double area = 0.0; // m2
@@ -576,6 +577,7 @@ private:
 	// the editor and in the game, unless a script has generated it first; the sea, lakes and rivers are then built as
 	// internal children (not saved), rivers from water_river_min_area up.
 	bool generate_on_ready = true;
+	bool cache_stages = true; // the erosion run and the falls in the world cache
 	bool water_on_ready = true;
 	real_t water_river_min_area = 1500000.0;
 	ObjectID auto_water; // the internal holder of the water generate_on_ready built
@@ -1429,6 +1431,8 @@ public:
 	Callable get_bake_button();
 	void set_generate_on_ready(bool p_enable);
 	bool is_generate_on_ready() const { return generate_on_ready; }
+	void set_cache_stages(bool p_enable) { cache_stages = p_enable; }
+	bool is_caching_stages() const { return cache_stages; }
 	void set_water_on_ready(bool p_enable);
 	bool is_water_on_ready() const { return water_on_ready; }
 	void set_water_river_min_area(real_t p_area) { water_river_min_area = MAX(real_t(0.0), p_area); }

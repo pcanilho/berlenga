@@ -362,6 +362,7 @@ bool TerrainGenerator3D::generate() {
 		ERR_PRINT("TerrainGenerator3D: nest_parent has no result to nest in (generate it first); generating as a world of its own.");
 	}
 	nest_inflows.clear();
+	_clear_layers();
 	if (nest_up) {
 		// The nest's water leaves over every edge (into the parent's ground) and its levels are the parent's.
 		outlet_edges = 15;
@@ -712,6 +713,96 @@ bool TerrainGenerator3D::generate() {
 	}
 	double change = 0.0;
 	sp.b.base_height = nest_up ? nest_base.ptr() : nullptr;
+	// The erosion run in the world cache (the longest stage): keyed by the stored properties and the grids the run
+	// reads, it keeps the state before the fine level's last step, and that step is run again from it, so the stream
+	// power solver's buffers come out as a full run leaves them. Not for nests (they read the parent's run).
+	String run_key;
+	Vector<uint8_t> run_hit;
+	if (cache_stages && WorldCache::is_enabled() && levels > 0 && !nest_up && refine_steps > 0) {
+		WorldCacheKey key("erosion_run");
+		if (key.object(this)) {
+			const int32_t dims[] = { nx, ny, levels, 1 };
+			key.bytes(dims, sizeof(dims));
+			key.array(up.ptr(), n);
+			const uint8_t has_outlet = sp.b.outlet ? 1 : 0;
+			key.value(has_outlet);
+			if (sp.b.outlet) {
+				key.array(sp.b.outlet, n);
+			}
+			key.value(uint32_t(inflow_points.size()));
+			for (const InflowPoint &ip : inflow_points) {
+				const double v[] = { ip.position.x, ip.position.y, ip.area, ip.sill, ip.level, ip.erosion, ip.slope, ip.side.x, ip.side.y };
+				key.bytes(v, sizeof(v));
+			}
+			for (const LocalVector<double> *g : { &inflow_fine, &sill_fine, &level_fine }) {
+				key.value(uint32_t(g->size()));
+				key.array(g->ptr(), g->size());
+			}
+			run_key = key.finish();
+			if (!WorldCache::load_any("erosion_run", run_key, run_hit)) {
+				run_hit.clear();
+			}
+		}
+	}
+	// Layout: int32 n, glacial_count, warm size; doubles strata_time; then h, sed, area (doubles), receiver (int32),
+	// the warm state (doubles).
+	auto run_capture = [&]() {
+		std::vector<double> warm;
+		if (glacial) {
+			mid->save_warm(warm);
+		}
+		Vector<uint8_t> blob;
+		blob.resize(sizeof(int32_t) * 3 + sizeof(double) * (1 + 3 * size_t(n) + warm.size()) + sizeof(int32_t) * size_t(n));
+		uint8_t *w = blob.ptrw();
+		const int32_t head[] = { n, glacial_count, int32_t(warm.size()) };
+		memcpy(w, head, sizeof(head));
+		w += sizeof(head);
+		memcpy(w, &strata_time, sizeof(double));
+		w += sizeof(double);
+		memcpy(w, h.ptr(), sizeof(double) * n);
+		w += sizeof(double) * n;
+		memcpy(w, sed.ptr(), sizeof(double) * n);
+		w += sizeof(double) * n;
+		memcpy(w, area.ptr(), sizeof(double) * n);
+		w += sizeof(double) * n;
+		memcpy(w, rec.ptr(), sizeof(int32_t) * n);
+		w += sizeof(int32_t) * n;
+		if (!warm.empty()) {
+			memcpy(w, warm.data(), sizeof(double) * warm.size());
+		}
+		WorldCache::store("erosion_run", run_key, blob.ptr(), blob.size());
+	};
+	auto run_restore = [&]() -> bool {
+		const size_t fixed = sizeof(int32_t) * 3 + sizeof(double) * (1 + 3 * size_t(n)) + sizeof(int32_t) * size_t(n);
+		if (size_t(run_hit.size()) < fixed) {
+			return false;
+		}
+		const uint8_t *r = run_hit.ptr();
+		int32_t head[3];
+		memcpy(head, r, sizeof(head));
+		if (head[0] != n || head[2] < 0 || size_t(run_hit.size()) != fixed + sizeof(double) * size_t(head[2]) || (head[2] > 0) != glacial) {
+			return false;
+		}
+		r += sizeof(head);
+		if (head[2] > 0) {
+			std::vector<double> warm(head[2]);
+			memcpy(warm.data(), r + (fixed - sizeof(head)), sizeof(double) * warm.size());
+			if (!mid->load_warm(warm.data(), warm.size())) {
+				return false;
+			}
+		}
+		glacial_count = head[1];
+		memcpy(&strata_time, r, sizeof(double));
+		r += sizeof(double);
+		memcpy(h.ptr(), r, sizeof(double) * n);
+		r += sizeof(double) * n;
+		memcpy(sed.ptr(), r, sizeof(double) * n);
+		r += sizeof(double) * n;
+		memcpy(area.ptr(), r, sizeof(double) * n);
+		r += sizeof(double) * n;
+		memcpy(rec.ptr(), r, sizeof(int32_t) * n);
+		return true;
+	};
 	if (levels == 0) {
 		strata_prepare(nx, ny, cell_size);
 		// A nest that cannot refine level by level (its cell is not a power of two below the parent's, or its size not
@@ -793,12 +884,20 @@ bool TerrainGenerator3D::generate() {
 			}
 			strata_prepare(L.nx, L.ny, sp.p.dx);
 			for (int s = 0; s < p_steps; s++) {
+				if (l == 0 && s == p_steps - 1 && !run_key.is_empty() && run_hit.is_empty()) {
+					run_capture();
+				}
 				change = strata_step(L.nx * L.ny, p_h, sp.b.uplift);
 				nest_relax(L.nx, L.ny, sp.p.dx, p_h, base);
 			}
 		};
+		const bool restored = !run_hit.is_empty() && run_restore();
+		print_verbose(vformat("TerrainGenerator3D: erosion run %s.", restored ? "from the world cache (its last step run again)" : (run_key.is_empty() ? "not cached" : (run_hit.is_empty() ? "computed and stored" : "cached piece not usable, computed"))));
+		if (restored) {
+			run(0, h.ptr(), sed.ptr(), 1); // the last step, from the state before it
+		}
 		// Coarsest level: the full run from the initial roughness.
-		{
+		if (!restored) {
 			Level &L = lv[levels];
 			L.h.resize(L.nx * L.ny);
 			L.sed.resize(L.nx * L.ny);
@@ -811,7 +910,7 @@ bool TerrainGenerator3D::generate() {
 				run(levels, L.h.ptr(), L.sed.ptr(), steps); // a nest's coarsest level is the parent's ground as it is
 			}
 		}
-		for (int l = levels - 1; l >= 0; l--) {
+		for (int l = restored ? -1 : levels - 1; l >= 0; l--) {
 			Level &c = lv[l + 1];
 			Level &f = lv[l];
 			double *fh = h.ptr();
@@ -2783,6 +2882,12 @@ bool TerrainGenerator3D::generate() {
 		_touch_up();
 		_bake_crest_weight();
 	}
+	// The springs are read from the final ground (a stage may have read them on the way, from the ground as it then
+	// stood).
+	{
+		MutexLock lock(spring_mutex);
+		spring_cache_valid = false;
+	}
 	last_generate_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	emit_signal(SNAME("generated"));
 	if (nest_up) {
@@ -2796,6 +2901,34 @@ bool TerrainGenerator3D::generate() {
 void TerrainGenerator3D::clear_result() {
 	holes.clear();
 	emit_signal(SNAME("changing"));
+	_clear_layers();
+}
+
+// Every grid and layer of the result. generate() starts from here too: the ground reads the late stages' layers
+// (droplet tiles, dunes, sand sea, lobes, touch-ups), which would otherwise still hold the last run's while the
+// early stages of this one read the ground, so a Generate came out differently from the same settings opened anew.
+void TerrainGenerator3D::_clear_layers() {
+	dune_sand.clear();
+	dune_plants.clear();
+	dune_cover.clear();
+	dune_nx = dune_nz = 0;
+	sea_sand.clear();
+	sea_cover.clear();
+	sea_mask.clear();
+	nebkhas.clear();
+	neb_buckets.clear();
+	neb_bx = neb_bz = 0;
+	sea_nx = sea_nz = 0;
+	oases.clear();
+	springs_found.clear();
+	lobes.clear();
+	lobe_buckets.clear();
+	lobe_bx = lobe_bz = 0;
+	{
+		MutexLock lock(spring_mutex);
+		spring_cache.clear();
+		spring_cache_valid = false;
+	}
 	sculpt_fine.clear();
 	sculpt_nodes.clear();
 	nx = 0;
@@ -7283,17 +7416,49 @@ void TerrainGenerator3D::_bake_spray(const Rect2 &p_area, bool p_falls_same) {
 		b = -1;
 	}
 	spray.clear();
-	const Array falls = get_waterfalls(1.0e4, 4.0);
+	// The falls (top, impact, discharge, height): from the world cache when this result was seen before (tracing
+	// every fall down its face is most of the pass), keyed by the stored properties and the result.
+	LocalVector<double> fall_rows; // 8 a fall
+	String falls_key;
+	bool falls_cached = false;
+	if (cache_stages && WorldCache::is_enabled()) {
+		WorldCacheKey key("spray_falls");
+		if (key.object(this)) {
+			hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+			falls_key = key.finish();
+			Vector<uint8_t> data;
+			if (WorldCache::load_any("spray_falls", falls_key, data) && data.size() % (8 * sizeof(double)) == 0) {
+				fall_rows.resize(data.size() / sizeof(double));
+				memcpy(fall_rows.ptr(), data.ptr(), data.size());
+				falls_cached = true;
+			}
+		}
+	}
+	if (!falls_cached) {
+		const Array falls = get_waterfalls(1.0e4, 4.0);
+		fall_rows.resize(falls.size() * 8);
+		for (int f = 0; f < falls.size(); f++) {
+			const Dictionary w = falls[f];
+			const Vector3 top = w["top"];
+			const Vector3 impact = w.has("pool_center") ? Vector3(w["pool_center"]) : Vector3(w["bottom"]);
+			const double row[8] = { top.x, top.y, top.z, impact.x, impact.y, impact.z, double(real_t(w["discharge"])), double(real_t(w["height"])) };
+			memcpy(fall_rows.ptr() + f * 8, row, sizeof(row));
+		}
+		if (!falls_key.is_empty()) {
+			WorldCache::store("spray_falls", falls_key, reinterpret_cast<const uint8_t *>(fall_rows.ptr()), sizeof(double) * fall_rows.size());
+		}
+	}
+	const int fall_count = int(fall_rows.size() / 8);
 	const uint64_t ts1 = OS::get_singleton()->get_ticks_usec();
 	spray_falls.clear();
 	uint64_t box_cells = 0;
-	for (int f = 0; f < falls.size(); f++) {
-		const Dictionary w = falls[f];
+	for (int f = 0; f < fall_count; f++) {
+		const double *row = fall_rows.ptr() + f * 8;
 		SprayFall sf;
-		sf.top = w["top"];
-		sf.impact = w.has("pool_center") ? Vector3(w["pool_center"]) : Vector3(w["bottom"]);
-		const real_t q = MAX(real_t(w["discharge"]), real_t(0.0));
-		sf.h = MAX(real_t(w["height"]), real_t(0.0));
+		sf.top = Vector3(row[0], row[1], row[2]);
+		sf.impact = Vector3(row[3], row[4], row[5]);
+		const real_t q = MAX(real_t(row[6]), real_t(0.0));
+		sf.h = MAX(real_t(row[7]), real_t(0.0));
 		// Reach: 3 (Q H)^0.4 m, at least 4 m (a 20 m fall of 30 l/s wets a few metres; 3.6 m3/s over 330 m about
 		// 50 m; the Victoria Falls' 1000 m3/s over 108 m some 300 m, the rainforest's width).
 		sf.reach = MAX(real_t(3.0) * TerrainDMath::pow(q * sf.h, real_t(0.4)), real_t(4.0));
@@ -7340,7 +7505,7 @@ void TerrainGenerator3D::_bake_spray(const Rect2 &p_area, bool p_falls_same) {
 		spray_focus = result_rect.get_center();
 	}
 	_spray_window_update(Vector3(spray_focus.x, 0.0, spray_focus.y), true);
-	print_verbose(vformat("TerrainGenerator3D: spray from %d falls over %d cells of %d in %d blocks of %d: falls %.0f ms, map %.0f ms, texture %.0f ms.", falls.size(), int64_t(box_cells), int64_t(spray_nx) * spray_ny, blocks, spray_bx * spray_bz, (ts1 - ts0) / 1000.0, (ts2 - ts1) / 1000.0, (OS::get_singleton()->get_ticks_usec() - ts2) / 1000.0));
+	print_verbose(vformat("TerrainGenerator3D: spray from %d falls%s over %d cells of %d in %d blocks of %d: falls %.0f ms, map %.0f ms, texture %.0f ms.", fall_count, falls_cached ? " (world cache)" : "", int64_t(box_cells), int64_t(spray_nx) * spray_ny, blocks, spray_bx * spray_bz, (ts1 - ts0) / 1000.0, (ts2 - ts1) / 1000.0, (OS::get_singleton()->get_ticks_usec() - ts2) / 1000.0));
 }
 
 // The spray map's cells x0..x0+nx-1, z0..z0+nz-1 as an L8 image (empty blocks read 0).
@@ -11996,6 +12161,10 @@ bool TerrainGenerator3D::apply_touch_ups() {
 	emit_signal(SNAME("changing"));
 	_touch_up();
 	_bake_crest_weight();
+	{
+		MutexLock lock(spring_mutex);
+		spring_cache_valid = false; // the touched ground's springs
+	}
 	emit_signal(SNAME("generated"));
 	touching_up = false;
 	if (auto_water.is_valid() && !last_touch_water_same) {
@@ -12564,12 +12733,15 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "guide_preview"), "set_guide_preview", "is_guide_preview");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "guide_preview_scale", PROPERTY_HINT_RANGE, "1,16,0.5"), "set_guide_preview_scale", "get_guide_preview_scale");
 	ClassDB::bind_method(D_METHOD("set_generate_on_ready", "enable"), &TerrainGenerator3D::set_generate_on_ready);
+	ClassDB::bind_method(D_METHOD("set_cache_stages", "enable"), &TerrainGenerator3D::set_cache_stages);
+	ClassDB::bind_method(D_METHOD("is_caching_stages"), &TerrainGenerator3D::is_caching_stages);
 	ClassDB::bind_method(D_METHOD("is_generate_on_ready"), &TerrainGenerator3D::is_generate_on_ready);
 	ClassDB::bind_method(D_METHOD("set_water_on_ready", "enable"), &TerrainGenerator3D::set_water_on_ready);
 	ClassDB::bind_method(D_METHOD("is_water_on_ready"), &TerrainGenerator3D::is_water_on_ready);
 	ClassDB::bind_method(D_METHOD("set_water_river_min_area", "area"), &TerrainGenerator3D::set_water_river_min_area);
 	ClassDB::bind_method(D_METHOD("get_water_river_min_area"), &TerrainGenerator3D::get_water_river_min_area);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "generate_on_ready"), "set_generate_on_ready", "is_generate_on_ready");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cache_stages"), "set_cache_stages", "is_caching_stages");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "water_on_ready"), "set_water_on_ready", "is_water_on_ready");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "water_river_min_area", PROPERTY_HINT_RANGE, "10000,100000000,10000,or_greater,suffix:m²"), "set_water_river_min_area", "get_water_river_min_area");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "generate_button", PROPERTY_HINT_TOOL_BUTTON, "Generate,Terrain", PROPERTY_USAGE_EDITOR), "", "get_bake_button");

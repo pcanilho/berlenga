@@ -9,7 +9,7 @@ Each world system is a node set up in the inspector; systems find each other thr
 
 ## Editor tools
 
-- **Editor preview** (`generate_on_ready`, `water_on_ready`, `auto_rebuild`, `editor_preview`): ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved.
+- **Editor preview** (`generate_on_ready`, `water_on_ready`, `auto_rebuild`, `editor_preview`, `Landscape3D.quick_look`, `TerrainGenerator3D.cache_stages`): ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them.
 - **Mask painting** (Paint Mask in the 3D toolbar): paint any `*_map` or `*_mask` slot on the ground with Add, Subtract, Replace and Smooth; each stroke is one undo step.
 - **Keep-out areas** (`WorldExclusion3D`): a closed curve, open track or box keeps plants, grass or stones out, with a soft edge.
 - **Hand-placed plants** (`PlacedPlant3D`): one plant of a species, with its footprint kept clear of procedural plants and stones.
@@ -20,7 +20,7 @@ Each world system is a node set up in the inspector; systems find each other thr
 
 - **Generate** (`TerrainGenerator3D`: `generate_on_ready`, Generate button): generates the ground when the scene opens and writes it into the ground node on Generate.
 - **Ranges and guides** (`ranges`, `TerrainGuide3D`: Raise, Lower, Bar, Coast, Beach): curves drawn with the Path3D editor shape the relief before erosion.
-- **Touch-ups** (`TerrainBrush3D` under the generator): brush nodes moved with the gizmo raise, lower or flatten ground; lakes and rivers re-solve around them.
+- **Touch-ups** (`TerrainBrush3D` under the generator, `touch_up_changed`): brush nodes moved with the gizmo raise, lower or flatten ground; brush and sculpt strokes update only the ground they reach, and lakes and rivers re-solve around them.
 - **Painted maps** (`uplift_map`, `sea_map`): images over the generator's rectangle steer uplift and sea.
 - **Ground material** (`TerrainMaterial3D`): rock, scree, soil, alluvium and sand follow the generator's geology; no splat painting.
 - **Data maps** (`TerrainDataMap3D`): slope, curvature, wetness and water distance, baked once for placement rules.
