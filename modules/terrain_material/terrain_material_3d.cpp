@@ -3010,8 +3010,25 @@ void fragment() {
 	}
 )";
 	if (ground_deform_enabled) {
-		// Freshly turned ground is darker until it dries.
-		c += "\tvec2 gd = ground_deform_tint(wp);\n\talbedo *= gd.x;\n\trough = clamp(rough * gd.y, 0.0, 1.0);\n";
+		// Freshly turned ground is darker until it dries; the mud's detail as BaseMaterial3D draws it on the plain patch
+		// (material.cpp ground_mud_prepare(), read once): its rims drier than its floors (step 3), a deep rut's subsoil
+		// (step 6) and a tyre's smear in streaks along the rut (step 4).
+		c += R"(	vec4 ground_d;
+	vec4 ground_h4;
+	vec3 ground_mud;
+	ground_mud_prepare(wp, ground_d, ground_h4, ground_mud);
+	vec2 gd = ground_mud_rim_tint(vec2(ground_d.b, ground_d.a < 0.0 ? 1.0 : ground_d.a), vec2(ground_mud.z, ground_mud.x));
+	albedo *= gd.x;
+	rough = clamp(rough * gd.y, 0.0, 1.0);
+	albedo = min(albedo * ground_mud_subsoil(wp.xz, ground_d.r, wn.y, ground_mud.x), vec3(0.9));
+	{
+		vec3 gts = ground_mud.x > 0.0 ? ground_tyre_smear(wp.xz, ground_d, ground_h4, sn.y, length(tm_dpx)) : vec3(0.0, 0.0, 1.0);
+		if (gts.z != 1.0) {
+			rough = clamp(rough * mix(1.0, gts.z, ground_mud.x), 0.02, 1.0);
+			sn = normalize(sn - vec3(gts.x * ground_mud.x, 0.0, gts.y * ground_mud.x));
+		}
+	}
+)";
 		// Wind ripples past their real geometry (GroundSurface3D's 4 m window): the grown field's slope as a normal
 		// over the sand of the patch, as BaseMaterial3D draws it, and past the patch over the dune field's sand
 		// (far_ripples), by this material's sand share.
@@ -3044,6 +3061,12 @@ void fragment() {
 	{
 		float gwd = ground_deform_water(wp);
 		if (gwd > 0.0) {
+			// The mud's lumps under it fill first and a crest just clear of it stays soaked (step 2, as material.cpp).
+			float gring = ground_mud.y > gwd ? 1.0 - smoothstep(0.0, 0.006, ground_mud.y - gwd) : 0.0;
+			gwd = max(gwd - ground_mud.y, 0.0);
+			albedo *= mix(1.0, 0.52, gring * (1.0 - clamp(ground_wet_at(wp, wn).x, 0.0, 1.0)));
+			rough = mix(rough, 0.25, gring);
+			sn = normalize(mix(sn, wn, 0.5 * gring));
 			vec4 gwl = ground_water_look(gwd, ground_wet_at(wp, wn).x, ground_deform_water_mud(wp));
 			albedo *= gwl.x;
 			rough = mix(rough, gwl.z, max(gwl.y, 0.85 * gwl.w));
@@ -3056,7 +3079,7 @@ void fragment() {
 	if (ground_deform_enabled) {
 		// The ground's pore water (GroundSurface3D's wet map: a wet margin round still water, runoff, the swash) on the
 		// terrain past the patch, as the path tracer already draws it (g_wet): never wetted twice with the rain's.
-		c += "\tfloat tm_gwet = ground_wet_at(wp, wn).x;\n";
+		c += "\tfloat tm_gwet = ground_mud_wetness(ground_wet_at(wp, wn).x, vec2(ground_mud.z, ground_mud.x)); // rims dry first\n";
 		// Adhesion warts (GroundSurface3D adhesion_warts), as BaseMaterial3D draws them, on this material's sand.
 		c += R"(	{
 		vec4 gm7 = ground_sand_meta7();
