@@ -99,6 +99,16 @@
 				Adds a storm centred on [param position] (world x, z) and returns its id. Its rain core has [param radius] metres and peaks at [param rain_rate] mm/h; its downburst outflow (Oseguera and Bowles 1988) blows outward, strongest at about 1.12 times [param radius] with [param outflow] m/s. It drifts with the wind aloft, grows in and fades out over [param lifetime] seconds of weather time ([code]0[/code] or less: until removed).
 			</description>
 		</method>
+		<method name="add_town_light">
+			<return type="int" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<param index="2" name="lumens" type="float" />
+			<param index="3" name="temperature" type="float" default="2100.0" />
+			<description>
+				Adds a town whose lamps light the clouds and the night air from below (skyglow), and returns its id, or -1 when eight are present. The town is a lit disc of [param radius] metres centred on [param position] on the ground; [param lumens] is its lamps' total flux (about 1000 lumens per inhabitant, Garstang 1986), [param temperature] their colour temperature in kelvin (about 2000 for sodium lamps, 3000 to 4000 for white LEDs). The ground reflects [member town_ground_reflectance] of the light upward and the lamps send [member town_direct_share] of it straight up, mostly toward the horizon. Cloud bases over the town glow (an overcast over a city is about ten times brighter than a clear night sky there), and the air scatters a dome of light over it that fades with distance. Needs a [SkyClock] driving the sky (its light units); it lights the sky only, add lights for the ground.
+			</description>
+		</method>
 		<method name="add_vortex">
 			<return type="int" />
 			<param index="0" name="position" type="Vector3" />
@@ -566,6 +576,18 @@
 			<param index="0" name="position" type="Vector3" />
 			<description>
 				The glaze at [param position]: mm of radial clear ice on an exposed twig or wire, from freezing rain (Jones 1998), melted in a thaw at 0.3 mm/h per K above 0 C. [code]WorldWeather.glaze_at[/code] reads it; shaders read it from the rain map's alpha ([code]weather_rain_map[/code]).
+			</description>
+		</method>
+		<method name="get_town_light_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The number of towns added with [method add_town_light].
+			</description>
+		</method>
+		<method name="get_town_lights" qualifiers="const">
+			<return type="Array" />
+			<description>
+				The towns added with [method add_town_light], each a [Dictionary] with [code]id[/code], [code]position[/code], [code]radius[/code], [code]lumens[/code] and [code]temperature[/code].
 			</description>
 		</method>
 		<method name="get_valley_wind_at" qualifiers="const">
@@ -1075,6 +1097,13 @@
 				Removes the storm with this [param id].
 			</description>
 		</method>
+		<method name="remove_town_light">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Removes a town added with [method add_town_light]. Unknown ids are ignored.
+			</description>
+		</method>
 		<method name="remove_vortex">
 			<return type="void" />
 			<param index="0" name="id" type="int" />
@@ -1141,6 +1170,17 @@
 			<param index="3" name="rect" type="Rect2" />
 			<description>
 				Water that [param owner] delivers to the ground over [param rect] (world X, Z), in mm/h on a [param resolution] square of [param rates] (row-major in Z then X), in place of the precipitation the map would put there: a [SnowCover3D] passes its runoff (the rain through the pack and its melt), so snow wets surfaces when it melts, not when it falls. The values are copied; call again with new ones. Several sources add up.
+			</description>
+		</method>
+		<method name="set_town_light">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<param index="1" name="position" type="Vector3" />
+			<param index="2" name="radius" type="float" />
+			<param index="3" name="lumens" type="float" />
+			<param index="4" name="temperature" type="float" />
+			<description>
+				Moves or changes a town added with [method add_town_light] (lamps switched off late at night: fewer lumens).
 			</description>
 		</method>
 		<method name="set_vortex">
@@ -1504,6 +1544,12 @@
 		</member>
 		<member name="time_scale" type="float" setter="set_time_scale" getter="get_time_scale" default="1.0">
 			Weather seconds per real second: storms, transitions, wetting and drying run this much faster than the clock (60 makes a game hour a real minute). Gusts always run in real time.
+		</member>
+		<member name="town_direct_share" type="float" setter="set_town_direct_share" getter="get_town_direct_share" default="0.1">
+			The share of the towns' lamp light ([method add_town_light]) sent directly upward, peaking toward the horizon (Garstang's F, about 0.1; fully shielded lamps send less). It carries the glow far from a town.
+		</member>
+		<member name="town_ground_reflectance" type="float" setter="set_town_ground_reflectance" getter="get_town_ground_reflectance" default="0.15">
+			The share of the towns' lamp light ([method add_town_light]) the ground reflects upward (asphalt and concrete about 0.15; snow about four times more, which brightens the cloud bases as much again).
 		</member>
 		<member name="traced_haze" type="bool" setter="set_traced_haze" getter="get_traced_haze" default="true">
 			Under path tracing, the [member aerosol_haze] is a traced medium instead of a volumetric fog layer. Every path segment draws its distances exactly against the haze's height profile and lights it with the sun's direct beam through the clouds and through traced shadows, so shafts are as sharp as the shadows that cast them, at any distance and in reflections. Rays that reach the sky carry it out to the volumetric fog's reach, where the [WeatherSkyMaterial]'s own aerosol takes over. Raster rendering is unchanged.

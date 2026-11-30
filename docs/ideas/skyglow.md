@@ -1,6 +1,6 @@
 # City skyglow: town light on cloud bases and the night air
 
-Research for lighting cloud undersides and the night air by a town's lamps (30 Nov). Not built yet.
+Research for lighting cloud undersides and the night air by a town's lamps (30 Nov). Built: see As built.
 
 ## What is measured
 
@@ -54,3 +54,27 @@ with no night term. Nothing documented for GTA V/VI, RDR2 or Star Citizen.
 4. **Colour** from the registered lamp temperature (2000 K sodium default, LED option).
 5. **Checks:** overcast over town about 10x clear (Kyba), a dark sky one diameter out under a low base, raster and PT
    (the sky shader is shared, so parity holds).
+
+## As built (30 Nov; Paulo: go)
+
+- **Contract:** `WeatherMap3D.add_town_light(position, radius, lumens, temperature = 2100)` (set_, remove_,
+  get_town_lights), up to eight towns; `town_ground_reflectance` (G, 0.15) and `town_direct_share` (F, 0.1). Each town
+  goes to the sky as a lit disc: the ground-reflected Lambertian exitance G (1 - F) lumens / (pi R^2) and Garstang's
+  direct coefficient 0.554 F lumens / 2 pi, coloured by the lamps' temperature (Krystek's Planckian fit, unit
+  luminance). Lux, read through SkyClock's star_energy_per_lux, so it needs SkyClock driving the sky.
+- **Light at a point** (`town_light_at`): intensity M R^2 cos psi + K psi^4 over d^2 + R^2 (exact on the disc's axis,
+  finite inside it), through the aerosol and molecules over the slant path (their scale heights, the sky's own
+  atmo_aerosol and atmo_rayleigh).
+- **Cloud bases** (Kocifaj's reflection term): the cloud march adds town_cloud_albedo (0.8) E / pi, so a thick base
+  returns alpha E / pi, less deeper in by the two-stream share through the cloud under the point.
+- **Air** (`town_air_glow`): single scattering along the view ray, 16 samples packed toward the camera, Rayleigh's
+  phase and Henyey-Greenstein g = 0.65; in the quarter-resolution air (the whole ray) and in front of the clouds.
+
+Measured (sky bench `--town`, 23:30 in June, a town of 1e8 lm (about 100,000 people), radius 3 km, zenith from its
+centre): overcast with a 1 km base 28x the clear sky with the same town (Kocifaj et al. 2025, city centre, 1 km base,
+AOD 0.1: 27x); the clear sky's glow about 9x the natural night sky. Colour orange for 2100 K. From 20 km a light dome
+on the horizon under a clear sky; under an overcast the bases over the town lit orange.
+
+Not yet: SkyClock's eye adaptation and night vision read the sun and moon only, so over a lit town the eye stays dark
+adapted and the night-vision shift turns the orange glow blue-grey; the adaptation should take the towns' light too.
+Snow on the ground (G about four times higher) is the game's to set through town_ground_reflectance.
