@@ -181,6 +181,8 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS_MEAN 119
 #define RT_PARAM_GROUND_BEACH_SEA_LEVEL 120 // the beach band (m)
 #define RT_PARAM_GROUND_BEACH_HEIGHT 121
+#define RT_PARAM_GROUND_SAND_SCAN_HEIGHT 122 // the sand and beach scans' height maps
+#define RT_PARAM_GROUND_BEACH_SCAN_HEIGHT 123
 
 // ============================================================================
 // PATHTRACING PAYLOAD (32 bytes, fp16/unorm-packed)

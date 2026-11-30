@@ -1255,3 +1255,22 @@ wet map block (texel 7's tag 9.5: sand, not under litter); mud keeps its own sca
 Smooth under standing water and the wet sheen. Path traced through rt_params 108 to 121
 (rt_ground_scan_detail()). Bench: docs/bench/ground --view=ruts --pair --scans=<scan set> [--scans-sand=0]
 [--scans-sea=y].
+
+### Sand puddles and drying (30 Nov)
+The mud's close-up detail, steps 2 and 3, for sand, on the same shared path (ground_mud_prepare(), read once per
+pixel; the terrain material's patch path calls it too). Its fourth value is now the sand's weight (the sand share less
+the mud's), and ground_mud_rim() gives the rim and what dries by it (the mud's and the sand's share).
+- Puddles in the hollows first (Lagarde 2013's height-map puddles, as mud): the sand's relief is the wind ripples'
+  height (ground_ripple()) plus the sand or beach scan's height map about its mean, 8 mm from hollow to crest. Water
+  standing on sand fills the ripple troughs and the scan's hollows first; a crest just clear of it keeps the wet ring.
+- Uneven drying: the rim (the ground's rise over its mean 8 cm round, berms and print lips, plus that relief) shifts
+  the field's darkening and gloss and the pore water's saturation (ground_mud_rim_tint(), ground_mud_wetness()), so
+  print lips and ripple crests pale first and floors and troughs stay dark. Beach sand's surface moisture varies most
+  at intermediate wetness, with wet and dry patches side by side within decimetres, and little when fully wet or dry
+  (Edwards and Namikas 2009, ESPL 34(10), "Small-scale variability in surface moisture on a fine-grained beach"),
+  which is ground_mud_wetness()'s 4 s (1 - s) term; a drying beach shows its wet/dry boundary as a surface pattern
+  (Nield, Wiggs and Squirrell 2011, ESPL, terrestrial laser scanning of a drying beach).
+- The scan's relief and grain smooth only where the water stands over them (water less relief), as mud's do.
+TerrainMaterial3D publishes the two scans' height maps (ground_sand_scan_height, ground_beach_scan_height); the path
+tracer reads them through rt_params 122 and 123 and the ripple window through rt_ground_ripple().
+Bench: docs/bench/ground --view=ruts --pair --scans=<scan set> --water=10 (puddles) or --moisture=0.35 (drying).

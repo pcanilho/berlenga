@@ -1096,3 +1096,27 @@ as dense clast banks of the coarse classes on the riser, the treads keeping the 
   tread behind it 0.4 times (the fines).
 - Bench: rocks --world --uplift=0.3 --frost=-8 --lobe-spot (prints the profile down the fall line), --no-lobes for the
   before frame with the same climate.
+
+## Big stones past the reach (30 Nov)
+
+The frost rubble stopped at a hard line some 40 m out with a square corner, plain ground past it. Each detail class is
+drawn to where its mean stone is ground_detail_pixels tall, and the ground's aggregate past that draws the class's mean
+grain (Meng et al. 2015). The pebble class runs from 4 cm to the class's top, so its mean is about 10 cm, but the
+rubble skews to the top of the class and has cobbles to half a metre: those were still several pixels tall where the
+cells stopped, and the aggregate has nothing that big, so the line showed (and the 8 m cells drew it with corners).
+
+Technique: detail culling, per object (Akenine-Moller, Haines, Hoffman et al., Real-Time Rendering 4th ed., 19.5,
+"Detail and Small Triangle Culling": an object is dropped when its projected size falls under a few pixels). Foliage
+systems do the same per instance by size, with a cull distance per instance or per type (Unreal's instanced foliage
+start/end cull distances; Ghost of Tsushima's grass widens survivors instead, which the far tier already does for big
+stones). Here per stone:
+
+- Past the pebble class's reach its cells keep going as tail cells, out to where the biggest stone (0.5 m) is
+  ground_detail_pixels tall (capped at four times ground_detail_max_radius). A tail cell holds only the stones at least
+  as big as one that is that tall at the cell's nearest point; the draws are made all the same, so the stones kept lie
+  exactly where the full cell has them and nothing moves when the camera comes closer.
+- The size bound is stepped by a quarter, so a tail cell is laid again (with its smaller stones, swapped in once built)
+  only after the camera has come a good way closer. Tail cells have no tiles of piles (a few single stones) and are
+  streamed after the finest class, so the stones at the camera's feet come first.
+- The aggregate past the reach is unchanged (the class's mean grain on the bed; the big stones stand over it).
+- `ground_detail_tail` (on). Bench: rocks --no-tail for the before frame.

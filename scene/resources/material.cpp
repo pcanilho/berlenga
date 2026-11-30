@@ -673,7 +673,7 @@ void BaseMaterial3D::init_shaders() {
 		// The sand scans (TerrainMaterial3D's sand layer and beach overlay publish them) for the plain-material ground
 		// patch's sand: albedo, normal, roughness and (1 / tile, normal strength, roughness mean, on) each; the beach band
 		// (sea level, beach height, 0, on): the terrain's own beach mask.
-		for (const char *g : { "ground_sand_scan_albedo", "ground_sand_scan_normal", "ground_sand_scan_roughness", "ground_beach_scan_albedo", "ground_beach_scan_normal", "ground_beach_scan_roughness" }) {
+		for (const char *g : { "ground_sand_scan_albedo", "ground_sand_scan_normal", "ground_sand_scan_roughness", "ground_sand_scan_height", "ground_beach_scan_albedo", "ground_beach_scan_normal", "ground_beach_scan_roughness", "ground_beach_scan_height" }) {
 			GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, String("shader_globals/") + g, PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), state_map);
 		}
 		for (const char *g : { "ground_sand_scan_params", "ground_beach_scan_params", "ground_beach_band" }) {
@@ -3497,9 +3497,9 @@ void fragment() {)";
 	// The ground under the pixel, read once for all the mud's detail (ground_mud_prepare()).
 	vec4 ground_d;
 	vec4 ground_h4;
-	vec3 ground_mud;
+	vec4 ground_mud;
 	ground_mud_prepare((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, ground_d, ground_h4, ground_mud);
-	vec2 ground_rim = vec2(ground_mud.z, ground_mud.x); // drying mud's rims and floors
+	vec2 ground_rim = ground_mud_rim(ground_mud); // drying mud's and sand's rims and floors
 	{
 		vec2 gd_tint = ground_mud_rim_tint(vec2(ground_d.b, ground_d.a < 0.0 ? 1.0 : ground_d.a), ground_rim); // ground_deform_tint()
 		ALBEDO *= gd_tint.x;
@@ -3821,7 +3821,7 @@ void fragment() {)";
 		// The sand scans on its sand (ground_sand_detail()), smooth under standing water and the wet sheen.
 		if (ground_sand_scan_params.w > 0.5 || ground_beach_scan_params.w > 0.5) {
 			vec3 gsd_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
-			ground_sand_detail(gmd_p, 1.0 - ground_mud.x, max(smoothstep(0.00004, 0.0008, ground_deform_water(gmd_p)), 0.85 * ground_wet.y), ALBEDO, ROUGHNESS, gsd_n);
+			ground_sand_detail(gmd_p, ground_mud.w, max(smoothstep(0.00004, 0.0008, ground_deform_water(gmd_p) - ground_mud.y), 0.85 * ground_wet.y), ALBEDO, ROUGHNESS, gsd_n);
 			NORMAL = normalize((VIEW_MATRIX * vec4(gsd_n, 0.0)).xyz);
 		}
 		// The tyre's smear in streaks along the rut (ground_tyre_smear()).
@@ -3877,9 +3877,10 @@ void fragment() {)";
 		code += R"(	{
 		float gwd = ground_deform_water((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
 		if (gwd > 0.0) {
-			// The mud's own lumps under it (ground_mud_prepare()): the hollows fill first, the crests stand out of
-			// it, and a crest just clear of the water is still soaked and glistens (the capillary fringe over the
-			// water's line, some 6 mm in clay): the wet ring round each puddle and each island.
+			// The mud's own lumps, the sand's ripples and grain under it (ground_mud_prepare()): the hollows fill
+			// first, the crests stand out of it, and a crest just clear of the water is still soaked and glistens (the
+			// capillary fringe over the water's line, some 6 mm drawn; more in clay and fine sand): the wet ring round
+			// each puddle and each island.
 			float gmr = ground_mud.y;
 			float gring = gmr > gwd ? 1.0 - smoothstep(0.0, 0.006, gmr - gwd) : 0.0;
 			gwd = max(gwd - gmr, 0.0);
@@ -5426,10 +5427,12 @@ global uniform vec4 ground_mud_params; // 1 / tile, normal strength, 0, on
 global uniform sampler2D ground_sand_scan_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable; // the sand scans
 global uniform sampler2D ground_sand_scan_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 global uniform sampler2D ground_sand_scan_roughness : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+global uniform sampler2D ground_sand_scan_height : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 global uniform vec4 ground_sand_scan_params; // 1 / tile, normal strength, roughness mean, on
 global uniform sampler2D ground_beach_scan_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 global uniform sampler2D ground_beach_scan_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 global uniform sampler2D ground_beach_scan_roughness : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+global uniform sampler2D ground_beach_scan_height : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 global uniform vec4 ground_beach_scan_params;
 global uniform vec4 ground_beach_band; // sea level, beach height (m), 0, on
 )";
@@ -6700,20 +6703,26 @@ void ground_mud_detail(vec3 p_world, float p_mud, float p_smooth, inout vec3 r_a
 	float w = clamp((p_mud - 0.6 * (1.0 - h)) / 0.25, 0.0, 1.0);
 	ground_scan_detail(ground_mud_albedo, ground_mud_normal, ground_mud_roughness, ground_mud_params, uv, w, p_smooth, r_albedo, r_roughness, r_normal);
 }
+// Which scan the sand at p_world takes: 1 the beach's, 0 the sand layer's (the terrain's beach mask; the one there is
+// where only one is).
+float ground_sand_beach(vec3 p_world) {
+	float beach = ground_beach_band.w > 0.5 ? 1.0 - smoothstep(ground_beach_band.y, ground_beach_band.y + 4.0, p_world.y - ground_beach_band.x) : 0.0;
+	return ground_beach_scan_params.w > 0.5 ? (ground_sand_scan_params.w > 0.5 ? beach : 1.0) : 0.0;
+}
 // The sand scans on the plain-material patch's sand (docs/ideas/sand.md, "Sand scan in prints"): the terrain's sand
 // layer scan, and near the sea its beach overlay scan by the terrain's own beach mask, so a print or a rut on the beach
-// carries the grain of the sand round it. Where ground_sand_share() says sand, less p_keep's share (mud has its own
+// carries the grain of the sand round it. Where ground_sand_share() says sand, less the mud's share (mud has its own
 // scan). The path tracer applies the same lines.
-void ground_sand_detail(vec3 p_world, float p_keep, float p_smooth, inout vec3 r_albedo, inout float r_roughness, inout vec3 r_normal) {
+// p_s: the sand's weight (ground_mud_prepare()'s w: its share less the mud's).
+void ground_sand_detail(vec3 p_world, float p_s, float p_smooth, inout vec3 r_albedo, inout float r_roughness, inout vec3 r_normal) {
 	if (ground_sand_scan_params.w < 0.5 && ground_beach_scan_params.w < 0.5) {
 		return;
 	}
-	float s = ground_sand_share(p_world.xz) * clamp(p_keep, 0.0, 1.0);
+	float s = clamp(p_s, 0.0, 1.0);
 	if (s <= 0.0) {
 		return;
 	}
-	float beach = ground_beach_band.w > 0.5 ? 1.0 - smoothstep(ground_beach_band.y, ground_beach_band.y + 4.0, p_world.y - ground_beach_band.x) : 0.0;
-	beach = ground_beach_scan_params.w > 0.5 ? (ground_sand_scan_params.w > 0.5 ? beach : 1.0) : 0.0;
+	float beach = ground_sand_beach(p_world);
 	if (ground_sand_scan_params.w > 0.5) {
 		ground_scan_detail(ground_sand_scan_albedo, ground_sand_scan_normal, ground_sand_scan_roughness, ground_sand_scan_params, p_world.xz * ground_sand_scan_params.x, s * (1.0 - beach), p_smooth, r_albedo, r_roughness, r_normal);
 	}
@@ -6734,28 +6743,54 @@ void ground_sand_detail(vec3 p_world, float p_keep, float p_smooth, inout vec3 r
 // first, and its floors and hollows, where the water drains, stay wet. The rim is the ground's rise over its mean 8 cm
 // round (berms, rut lips) plus the scan's lumps, over 1.5 cm. It shifts the mud's own wet look (the field's darkening
 // B and gloss A, by half: ground_mud_rim_tint()) and the pore water's saturation (ground_mud_wetness()).
+//
+// Sand gets the same two steps (docs/ideas/sand.md, "Sand puddles and drying"), on the sand the mud leaves
+// (ground_sand_share() less the mud's share, r_mud.w). Its relief is the wind ripples' height (ground_ripple()) and the
+// sand or beach scan's height map over its mean, some 8 mm from hollow to crest (a sand scan's grain, shell grit and
+// small ripple marks): water left by the swash or the rain stands in the ripple troughs and the scan's hollows first,
+// and as the sand drains its crests and print lips pale first while the troughs stay dark. Beach sand's surface
+// moisture varies most at intermediate wetness, wet and dry patches side by side within decimetres, and little when
+// fully wet or dry (Edwards and Namikas 2009, "Small-scale variability in surface moisture on a fine-grained beach";
+// ground_mud_wetness()'s 4 s (1 - s)); the drying beach shows its wet/dry boundary as a pattern on the surface (Nield,
+// Wiggs and Squirrell 2011, terrestrial laser scanning of a drying beach).
 // The path tracer applies the same lines.
-void ground_mud_prepare(vec3 p_world, out vec4 r_d, out vec4 r_h4, out vec3 r_mud) {
+void ground_mud_prepare(vec3 p_world, out vec4 r_d, out vec4 r_h4, out vec4 r_mud) {
 	r_d = vec4(0.0, 0.0, 1.0, 1.0);
 	r_h4 = vec4(0.0);
-	r_mud = vec3(0.0);
+	r_mud = vec4(0.0);
 	if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {
 		return;
 	}
 	vec2 xz = p_world.xz;
 	r_d = ground_deform_sample(xz);
 	float m = ground_deform_mud_d(p_world, r_d);
-	if (m <= 0.0) {
+	float s = m < 1.0 ? ground_sand_share(xz) * (1.0 - m) : 0.0;
+	if (m <= 0.0 && s <= 0.0) {
 		return;
 	}
 	r_h4 = vec4(ground_deform_relief(xz + vec2(0.08, 0.0)), ground_deform_relief(xz - vec2(0.08, 0.0)),
 			ground_deform_relief(xz + vec2(0.0, 0.08)), ground_deform_relief(xz - vec2(0.0, 0.08)));
 	float rel = 0.0;
-	if (ground_mud_params.w > 0.5) {
+	if (m > 0.0 && ground_mud_params.w > 0.5) {
 		rel = 0.015 * (texture(ground_mud_height, xz * ground_mud_params.x).r - textureLod(ground_mud_height, vec2(0.5), 14.0).r) * smoothstep(0.0, 0.5, m);
 	}
+	if (s > 0.0) {
+		float sh = ground_ripple(xz);
+		float beach = ground_sand_beach(p_world);
+		if (ground_sand_scan_params.w > 0.5 && beach < 1.0) {
+			sh += 0.008 * (texture(ground_sand_scan_height, xz * ground_sand_scan_params.x).r - textureLod(ground_sand_scan_height, vec2(0.5), 14.0).r) * (1.0 - beach) * smoothstep(0.0, 0.5, s);
+		}
+		if (beach > 0.0) {
+			sh += 0.008 * (texture(ground_beach_scan_height, xz * ground_beach_scan_params.x).r - textureLod(ground_beach_scan_height, vec2(0.5), 14.0).r) * beach * smoothstep(0.0, 0.5, s);
+		}
+		rel += sh;
+	}
 	float e = max(r_d.g, 0.0) - r_d.r - 0.25 * dot(r_h4, vec4(1.0)) + rel;
-	r_mud = vec3(m, rel, clamp(e / 0.015, -1.0, 1.0));
+	r_mud = vec4(m, rel, clamp(e / 0.015, -1.0, 1.0), s);
+}
+// The rim (ground_mud_prepare()'s z) and how much of the ground dries by it: the mud's and the sand's shares.
+vec2 ground_mud_rim(vec4 p_mud) {
+	return vec2(p_mud.z, max(p_mud.x, p_mud.w));
 }
 // The field's tint (ground_deform_tint(): darkening, gloss) with the rim's shift: crests half as dark and glossy,
 // hollows half again.
