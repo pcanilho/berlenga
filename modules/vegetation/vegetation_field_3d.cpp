@@ -1965,7 +1965,7 @@ bool VegetationField3D::_make_setup(PlaceSetup &r_setup) {
 		}
 		r_setup.mask_rect = density_mask_rect;
 	}
-	r_setup.exclusions.read(WorldExclusion3D::KIND_PLANTS);
+	r_setup.exclusions.read(WorldExclusion3D::KIND_PLANTS, get_instance_id());
 	_read_biome(r_setup);
 	r_setup.obstacles = obstacle_grid;
 	r_setup.rocks_any = !obstacle_grid.is_empty() || _get_rock_field() != nullptr;
@@ -7805,7 +7805,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 	}
 	if (exclusion_dirty.has_area() && stream_jobs.is_empty()) {
 		// Keep-out areas moved (editor-tools.md C): the setup reads them again and the tiles there are placed again.
-		stream_setup.exclusions.read(WorldExclusion3D::KIND_PLANTS);
+		stream_setup.exclusions.read(WorldExclusion3D::KIND_PLANTS, get_instance_id());
 		const Rect2 near = exclusion_dirty.grow(stream_setup.max_footprint + 0.5f);
 		for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
 			if (Rect2(Vector2(kv.key) * ts, Vector2(ts, ts)).intersects(near)) {

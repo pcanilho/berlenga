@@ -1,5 +1,5 @@
 # Checks the level-design tools' effects without the editor (docs/ideas/editor-tools.md B to E):
-# keep-out areas, hand-placed plants, the biome map, the sculpt layer and drawn rivers.
+# keep-out areas, hand-placed plants, the biome map, the sculpt layer, drawn rivers and fills.
 # godot --headless --path docs/bench/editor --script tools_test.gd
 extends SceneTree
 
@@ -232,6 +232,25 @@ func _initialize() -> void:
 		if absf(gen.get_height(Vector3(course[k].x, 0, course[k].y)) - river_before[k]) > 0.05:
 			back += 1
 	check(back == 0, "removing the river restores the ground (%d points differ)" % back)
+
+	# G: a fill grows its field only inside its outline, and keeps the other plants out of it.
+	var wood := _field("Wood")
+	var meadow := _field("Meadow")
+	var fc := Vector3(-120, 0, 120)
+	var fill := WorldFill3D.new()
+	fill.size = Vector2(40, 40)
+	fill.fade = 0.0
+	world.add_child(fill)
+	fill.global_position = fc
+	fill.field = fill.get_path_to(wood)
+	wood.populate()
+	meadow.populate()
+	check(_count(wood, fc, 15.0) > 0, "a fill grows its field inside its outline (%d)" % _count(wood, fc, 15.0))
+	check(_count(wood, fc + Vector3(80, 0, 0), 15.0) == 0, "the filled field grows nowhere else")
+	check(_count(meadow, fc, 15.0) == 0 and _count(meadow, fc + Vector3(80, 0, 0), 15.0) > 0, "the other plants keep out of the fill, not outside it")
+	fill.free()
+	wood.populate()
+	check(_count(wood, fc + Vector3(80, 0, 0), 15.0) > 0, "without its fill the field grows everywhere again")
 
 	print("CHECKS %s (%d failed)" % ["PASSED" if fails == 0 else "FAILED", fails])
 	quit(1 if fails else 0)
