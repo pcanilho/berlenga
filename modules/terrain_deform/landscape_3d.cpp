@@ -2441,6 +2441,54 @@ bool Landscape3D::check_pick() {
 	return true;
 }
 
+// While picks are skipped (the eye within pick_slack of the last pick): a fresh pick from the camera as it is now
+// gives the same drawn chunks, levels, edge masks and tiles as the one held. The next update picks again.
+bool Landscape3D::check_pick_fresh() {
+	Camera3D *cam = _camera();
+	if (!cam || !cam->get_viewport() || !have_camera) {
+		return true;
+	}
+	auto snap = [&](LocalVector<uint64_t> &r_out) {
+		r_out.clear();
+		for (int i : drawn_chunks) {
+			if (uint32_t(i) < batched_flag.size() && batched_flag[i]) {
+				r_out.push_back((uint64_t(1) << 62) | (uint64_t(i) << 16) | (uint64_t(target_lod[i]) << 8) | uint64_t(target_mask[i] & 0xFF));
+			} else {
+				r_out.push_back((uint64_t(i) << 16) | (uint64_t(target_lod[i]) << 8) | uint64_t(target_mask[i] & 0xFF));
+			}
+		}
+		for (uint32_t t = 0; t < target_tiles.size(); t++) {
+			const uint32_t id = target_tiles[t];
+			uint64_t m = uint32_t(target_tile_masks[t]);
+			if ((id >> 28) > 0) {
+				// A batch: its pieces' masks, hashed.
+				const int count = 1 << (2 * int(id >> 28));
+				m = hash_murmur3_buffer(target_batch_masks.ptr() + target_tile_masks[t], count);
+			}
+			r_out.push_back((uint64_t(1) << 63) | (uint64_t(id) << 24) | (m & 0xFFFFFF));
+		}
+		r_out.sort();
+	};
+	LocalVector<uint64_t> held, fresh;
+	snap(held);
+	const real_t slack = pick_slack;
+	const Vector3 at = pick_eye;
+	_pick_lods(cam->get_global_transform(), cam->get_camera_projection(), cam->get_viewport()->get_visible_rect().size.y);
+	snap(fresh);
+	pick_slack = slack;
+	pick_eye = at;
+	lods_dirty = true;
+	if (held.size() != fresh.size()) {
+		return false;
+	}
+	for (uint32_t i = 0; i < held.size(); i++) {
+		if (held[i] != fresh[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool Landscape3D::check_occluder() {
 	if (occluder.is_null()) {
 		return true;
@@ -2572,6 +2620,9 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	const bool ortho = p_projection.is_orthogonal();
 	// Pixels per metre at distance 1 (perspective) or anywhere (orthogonal).
 	const real_t k = Math::abs(p_projection.columns[1][1]) * p_viewport_height * 0.5;
+	pick_slack = real_t(1e30); // an orthogonal view's decisions do not depend on the eye: none lowers it
+	pick_eye = eye;
+	const real_t inv_err = lod_error > 0.0 ? real_t(1.0) / lod_error : real_t(0.0);
 	const real_t size = chunk_quads * spacing;
 	const int n = int(chunks.size());
 	const int coarsest = levels - 1;
@@ -2617,7 +2668,8 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	LocalVector<int> active;
 	const bool tree = tree_depth > 0 && coarsest >= COARSE;
 	if (tree) {
-		HashSet<uint32_t> holed;
+		TileSet &holed = pick_holed;
+		holed.clear();
 		for (const KeyValue<int, LocalVector<uint8_t>> &kv : chunk_holes) {
 			for (int d = 1; d <= tree_depth; d++) {
 				holed.insert((uint32_t(d) << 24) | uint32_t(((kv.key / cw) >> d) * tile_w[d] + ((kv.key % cw) >> d)));
@@ -2636,8 +2688,13 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			const real_t tsize = size * real_t(1 << d);
 			const Vector3 lo(origin.x + tx * tsize, t.min_h, origin.y + tz * tsize);
 			const Vector3 hi(lo.x + tsize, t.max_h, lo.z + tsize);
-			const real_t scale = ortho ? k : k / MAX((eye.clamp(lo, hi) - eye).length(), real_t(0.001));
-			if (!holed.has(id) && t.cmax * scale <= lod_error * 0.7) {
+			const real_t dist = (eye.clamp(lo, hi) - eye).length();
+			const real_t scale = ortho ? k : k / MAX(dist, real_t(0.001));
+			const bool hole = holed.has(id);
+			if (!ortho && !hole) {
+				_slack(dist, t.cmax * k * inv_err / 0.7);
+			}
+			if (!hole && t.cmax * scale <= lod_error * 0.7) {
 				continue; // every chunk at its coarsest: the defaults
 			}
 			if (d == 1) {
@@ -2675,9 +2732,20 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		}
 		const Vector3 lo(origin.x + x * size, c.min_h, origin.y + z * size);
 		const Vector3 hi(lo.x + size, c.max_h, lo.z + size);
-		const real_t scale = ortho ? k : k / MAX((eye.clamp(lo, hi) - eye).length(), real_t(0.001));
+		const real_t dist = (eye.clamp(lo, hi) - eye).length();
+		const real_t scale = ortho ? k : k / MAX(dist, real_t(0.001));
 		last_scale[i] = scale;
 		int loose = 0, strict = 0;
+		if (!ortho) {
+			// Every threshold this chunk's level, reads and relief compare against.
+			const real_t ke = k * inv_err;
+			for (int l = 1; l < levels; l++) {
+				_slack(dist, c.error[l] * ke);
+				_slack(dist, c.error[l] * ke / 0.7);
+			}
+			_slack(dist, c.error[COARSE] * ke / FIRST_VIEW_SLACK);
+			_slack(dist, MAX(cliff_relief, bank_relief) * ke / 0.5);
+		}
 		for (int l = 1; l < levels; l++) {
 			const real_t px = c.error[l] * scale;
 			if (px <= lod_error) {
@@ -2980,7 +3048,8 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 		tt = now;
 	};
 	// Tiles that cannot merge: a chunk under them finer than its coarsest, or with holes.
-	HashSet<uint32_t> bad;
+	TileSet &bad = pick_bad;
+	bad.clear();
 	auto mark = [&](int p_chunk) {
 		const int x = p_chunk % cw, z = p_chunk / cw;
 		for (int d = 1; d <= tree_depth; d++) {
@@ -3031,7 +3100,11 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 			const Vector3 hi(lo.x + tsize, t.max_h, lo.z + tsize);
 			const real_t dist = (p_eye.clamp(lo, hi) - p_eye).length();
 			const real_t scale = p_ortho ? p_k : p_k / MAX(dist, real_t(0.001));
-			draw = (t.geo + t.cerr) * scale <= (shown_tiles.has(id) ? lod_error : lod_error * 0.7);
+			const real_t thr = shown_tiles.has(id) ? lod_error : lod_error * 0.7;
+			if (!p_ortho && thr > 0.0) {
+				_slack(dist, (t.geo + t.cerr) * p_k / thr);
+			}
+			draw = (t.geo + t.cerr) * scale <= thr;
 		}
 		if (draw) {
 			drawn.push_back(id);
@@ -3131,13 +3204,29 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 	} else {
 		pick_counts[0] = pick_counts[1] = 0;
 		pick_counts[2] = drawn.size();
-		HashMap<uint32_t, uint32_t> where; // drawn tile id -> its index in drawn
-		where.reserve(drawn.size() * 2);
+		// Drawn tile id -> its index in drawn, as a dense grid per depth (-1 where none; only the entries set are
+		// reset): a hash map of the ~20,000 walked tiles cost more than the checks themselves.
+		auto where_set = [&](uint32_t p_id, int32_t p_k) {
+			const uint32_t d = p_id >> 24, i = p_id & 0xFFFFFF;
+			LocalVector<int32_t> &g = where_grid[d];
+			if (g.size() <= i) {
+				const uint32_t old = g.size();
+				g.resize(MAX(i + 1, tiles[d].size()));
+				for (uint32_t j = old; j < g.size(); j++) {
+					g[j] = -1;
+				}
+			}
+			g[i] = p_k;
+		};
+		auto where_get = [&](uint32_t p_id) -> int32_t {
+			const uint32_t d = p_id >> 24, i = p_id & 0xFFFFFF;
+			return i < where_grid[d].size() ? where_grid[d][i] : -1;
+		};
 		LocalVector<uint32_t> work;
 		LocalVector<uint8_t> queued;
 		queued.resize(drawn.size());
 		for (uint32_t k = 0; k < drawn.size(); k++) {
-			where.insert(drawn[k], k);
+			where_set(drawn[k], int32_t(k));
 			work.push_back(k);
 			queued[k] = 1;
 		}
@@ -3154,12 +3243,12 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 			const uint32_t id = drawn[k];
 			const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
 			const int tx0 = ti % tile_w[d], tz0 = ti / tile_w[d];
-			where.erase(id);
+			where_set(id, -1);
 			fresh.clear();
 			split(k, &fresh);
 			queued.resize(drawn.size());
 			for (const uint32_t f : fresh) {
-				where.insert(drawn[f], f);
+				where_set(drawn[f], int32_t(f));
 				queued[f] = 1;
 				work.push_back(f);
 			}
@@ -3173,16 +3262,19 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 				for (int a = d; a <= tree_depth; a++) {
 					const int sh = a - d;
 					const uint32_t nid = (uint32_t(a) << 24) | uint32_t((nz >> sh) * tile_w[a] + (nx >> sh));
-					const uint32_t *nk = where.getptr(nid);
-					if (nk) {
-						if (!queued[*nk] && !gone[*nk]) {
-							queued[*nk] = 1;
-							work.push_back(*nk);
+					const int32_t nk = where_get(nid);
+					if (nk >= 0) {
+						if (!queued[nk] && !gone[nk]) {
+							queued[nk] = 1;
+							work.push_back(uint32_t(nk));
 						}
 						break;
 					}
 				}
 			}
+		}
+		for (const uint32_t id : drawn) {
+			where_set(id, -1);
 		}
 	}
 	tmark(11); // the restriction
@@ -5157,6 +5249,8 @@ Dictionary Landscape3D::get_stats() const {
 	d["measure_msec"] = last_measure_msec;
 	d["update_usec"] = last_update_usec;
 	d["picks"] = int64_t(picks);
+	d["pick_skips"] = int64_t(pick_skips); // camera moves no pick was needed for (pick_slack)
+	d["pick_slack"] = pick_slack;
 	PackedFloat64Array parts;
 	for (int i = 0; i < PICK_PARTS; i++) {
 		parts.push_back(pick_parts[i]);
@@ -5833,7 +5927,16 @@ void Landscape3D::_notification(int p_what) {
 				const Transform3D xf = cam->get_global_transform();
 				const Projection pr = cam->get_camera_projection();
 				const real_t vp_h = cam->get_viewport()->get_visible_rect().size.y;
-				if (lods_dirty || !have_camera || xf != last_camera || pr != last_projection || vp_h != last_viewport_height) {
+				bool moved = xf != last_camera;
+				if (moved && !lods_dirty && have_camera && pr == last_projection && vp_h == last_viewport_height) {
+					// No decision can have changed until the eye has moved pick_slack (rotation never changes one).
+					const Transform3D inv = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
+					if (inv.xform(xf.origin).distance_to(pick_eye) < pick_slack) {
+						moved = false;
+						pick_skips++;
+					}
+				}
+				if (lods_dirty || !have_camera || moved || pr != last_projection || vp_h != last_viewport_height) {
 					const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 					_pick_lods(xf, pr, vp_h);
 					last_update_usec = double(OS::get_singleton()->get_ticks_usec() - t0);
@@ -5919,6 +6022,7 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_cast_shadows", "enable"), &Landscape3D::set_cast_shadows);
 	ClassDB::bind_method(D_METHOD("check_occluder"), &Landscape3D::check_occluder);
 	ClassDB::bind_method(D_METHOD("check_pick"), &Landscape3D::check_pick);
+	ClassDB::bind_method(D_METHOD("check_pick_fresh"), &Landscape3D::check_pick_fresh);
 	ClassDB::bind_method(D_METHOD("set_terrain_occluder", "enable"), &Landscape3D::set_terrain_occluder);
 	ClassDB::bind_method(D_METHOD("is_terrain_occluder"), &Landscape3D::is_terrain_occluder);
 	ClassDB::bind_method(D_METHOD("set_occluder_cell_chunks", "chunks"), &Landscape3D::set_occluder_cell_chunks);

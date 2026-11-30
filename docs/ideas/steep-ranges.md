@@ -673,8 +673,16 @@ scanned every tile until nothing changed with a hash-set lookup per cell and dep
 et al., "Computational Geometry", ch. 14, balancing a quadtree: each tile checked once, again only when a neighbour
 splits) over a dense byte grid per depth; check_pick() matches a full scan on every check of the ring fly. Without
 a renderer competing for the cores (headless): the whole pick 14 ms, tile pick 10 ms (restriction 6, walk 2.4,
-edge masks 1.3), about 24,000 checks and 500 splits a pick. Still open: the walk and restriction visit about
-21,000 tiles each move; picking only where the view changed is the next step.
+edge masks 1.3), about 24,000 checks and 500 splits a pick.
+
+Then the remaining hash lookups went to dense grids too (the worklist's position map, the shown tiles, the
+no-merge marks and the holed chunks): the whole pick 6.7 ms headless, tile pick 4.1 ms (walk 1.4, restriction 1.5,
+edge masks 1.2), batches 1.5, tree walk 0.9; check_pick still matches. Picking only where the view changed, first
+step (ROAM, Duchaineau et al. 1997, keeps each split until its error bound is crossed): every threshold the pick
+compares against records how far it is from flipping, and a move smaller than the smallest margin skips the pick
+(stat pick_skips; check_pick_fresh() compares the held pick with a fresh one). The margin is a few centimetres in
+the ring, so a flying camera never skips; it saves the pick for a still or turning camera. A true per-subtree
+pick (re-walk only the subtrees whose margins the move crossed) is the next step if the 6.7 ms still matters.
 
 
 ## Forest impostor band (Paulo, 30 Nov: "Yes, impostor band to a few km"; built)

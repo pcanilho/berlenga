@@ -377,7 +377,35 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	int batch_quads = 32;
 	LocalVector<uint8_t> batched_flag;
 	LocalVector<int> batched_list;
-	HashSet<uint32_t> shown_tiles;
+	// A set of quadtree tile ids ((depth << 24) | index) as one byte per cell per depth, with the list of those set
+	// to clear them: the pick asks it tens of thousands of times, where a hash set cost milliseconds.
+	struct TileSet {
+		LocalVector<uint8_t> grid[16];
+		LocalVector<uint32_t> list;
+		_FORCE_INLINE_ bool has(uint32_t p_id) const {
+			const uint32_t d = (p_id >> 24) & 15, i = p_id & 0xFFFFFF;
+			return i < grid[d].size() && grid[d][i];
+		}
+		void insert(uint32_t p_id) {
+			const uint32_t d = (p_id >> 24) & 15, i = p_id & 0xFFFFFF;
+			if (grid[d].size() <= i) {
+				grid[d].resize_initialized(MAX(i + 1, grid[d].size() * 2));
+			}
+			if (!grid[d][i]) {
+				grid[d][i] = 1;
+				list.push_back(p_id);
+			}
+		}
+		void clear() {
+			for (const uint32_t id : list) {
+				grid[(id >> 24) & 15][id & 0xFFFFFF] = 0;
+			}
+			list.clear();
+		}
+	};
+	TileSet shown_tiles;
+	TileSet pick_bad; // the pick's tiles that cannot merge
+	TileSet pick_holed; // the pick's tiles over holes
 	LocalVector<int> batch_slot[16]; // per depth, a unit's position by cell (-1: none)
 	void _batch_draws();
 	uint64_t _draw_key(uint32_t p_id, int p_mask) const;
@@ -397,6 +425,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	// which a hash set answered in 17 ms.
 	LocalVector<uint8_t> pick_grid[16];
 	LocalVector<uint32_t> pick_list;
+	LocalVector<int32_t> where_grid[16]; // the restriction's worklist: drawn tile -> its index (-1 none)
 	_FORCE_INLINE_ bool _pt_has(uint32_t p_id) const {
 		const uint32_t d = (p_id >> 24) & 15, i = p_id & 0xFFFFFF;
 		return i < pick_grid[d].size() && pick_grid[d][i];
@@ -476,6 +505,16 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	static constexpr int PICK_PARTS = 13;
 	bool pick_restrict_scan = false; // the restriction by scanning every tile until nothing changes (check_pick)
 	bool have_pick_args = false;
+	// Frame coherence (as ROAM defers a node's recompute until the camera could have crossed its threshold;
+	// Duchaineau et al. 1997): every decision a pick makes flips at one eye-to-box distance, and that distance moves at
+	// most as far as the eye, so no pick is needed until the eye has moved pick_slack from where the last one stood.
+	// The view's rotation never enters a pick.
+	real_t pick_slack = 0.0;
+	Vector3 pick_eye;
+	uint64_t pick_skips = 0;
+	_FORCE_INLINE_ void _slack(real_t p_dist, real_t p_flip) {
+		pick_slack = MIN(pick_slack, Math::abs(p_dist - p_flip));
+	}
 	int pick_counts[3] = {};
 	Vector3 last_pick_eye;
 	bool last_pick_ortho = false;
@@ -617,6 +656,7 @@ public:
 	void set_terrain_occluder(bool p_enable);
 	bool check_occluder();
 	bool check_pick();
+	bool check_pick_fresh();
 	bool is_terrain_occluder() const { return terrain_occluder; }
 	void set_occluder_cell_chunks(int p_chunks);
 	int get_occluder_cell_chunks() const { return occluder_cell_chunks; }

@@ -541,6 +541,9 @@ func _fly(n: int) -> void:
 	var parts := []
 	var pick_checks := 0
 	var pick_bad := 0
+	var fresh_checks := 0
+	var fresh_bad := 0
+	var skips0: int = landscape.get_stats()["pick_skips"]
 	for i in n:
 		var p := cam.position + dir * speed / 60.0
 		p.y = maxf(p.y, gen.get_height(p) + 2.0)
@@ -555,6 +558,11 @@ func _fly(n: int) -> void:
 			pick_checks += 1
 			if not landscape.check_pick():
 				pick_bad += 1
+		elif i % 50 == 24 and landscape.get_stats()["pick_skips"] > 0:
+			# While picks are skipped (Landscape3D pick_slack), a fresh pick gives what is held.
+			fresh_checks += 1
+			if not landscape.check_pick_fresh():
+				fresh_bad += 1
 		var sp: Dictionary = landscape.get_stats()
 		if sp["picks"] != last_picks:
 			last_picks = sp["picks"]
@@ -569,7 +577,7 @@ func _fly(n: int) -> void:
 	var mean_parts := []
 	for v in parts:
 		mean_parts.append(int(v / maxi(pick_n, 1)))
-	_log("fly: check_pick %d of %d match a full scan" % [pick_checks - pick_bad, pick_checks])
+	_log("fly: check_pick %d of %d match a full scan; %d camera moves skipped (slack %.2f m), check_pick_fresh %d of %d match" % [pick_checks - pick_bad, pick_checks, st["pick_skips"] - skips0, st["pick_slack"], fresh_checks - fresh_bad, fresh_checks])
 	_log("fly: last restriction checks, splits, tiles walked %s" % str(st.get("pick_restrict_counts", "")))
 	_log("fly: %d picks, mean us per part (reset, tree walk, levels, restriction, reads, tiles, masks, batches, ready) %s" % [pick_n, str(mean_parts)])
 	_log("fly %d frames at %.0f m/s: mean %.1f ms, worst %.1f ms, update %d us, apply %d us, instances %d (tiles %d, batches %d), triangles %d, streamed %d, builds %d, %s" % [n, speed, sum / 1000.0 / n, worst / 1000.0, st["update_usec"], st["apply_usec"], st["instances"], st["tiles"], st["batches"], st["triangles"], st["chunks_streamed"], st["mesh_builds"], _mem()])
