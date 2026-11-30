@@ -199,3 +199,42 @@ What changed:
 
 Left for step 2 (no freezes): the data map's bake (85 ms), the sky pass at small sizes (45 ms) and the lips pass when
 a river crosses the stroke (185 ms at 56 km) still run on the main thread.
+
+### Step 2: no freezes on a stroke (29 Nov)
+
+- TerrainDataMap3D bakes on worker threads (`is_bake_pending`): the old maps stay bound until the new ones are applied
+  in one step; a touch-up re-reads only its area (checked against a full bake: 0 of 12 channels differ).
+- The lips pass keeps the lips of rivers the touch-up did not move (185 ms to 7 ms at 56 km).
+
+Same bench, sculpt stroke: worst frame 0.29 s to 0.24 s at 1 km, 0.68 s to 0.28 s at 56 km. Settling takes a few
+frames longer (1.6 to 1.8 s at 56 km) because the data map now arrives after the ground. Left on the main thread: the
+sky pass at small sizes (60 ms) and the relief maps (40 ms) at 1 km.
+
+### Step 3: quick-look Generate (30 Nov)
+
+| 56 km world | before (step 2) | after |
+| --- | --- | --- |
+| open the level: first look | 252 s | 54 s |
+| open the level: longest freeze | 197 s | 33 s |
+| Generate: first look | 384 s | 77 s |
+| Generate: longest freeze | 199 s | 59 s |
+
+Same machine and day, back to back. The full 4 m detail then fills in behind on workers (about 7 more minutes at 56
+km, the editor responsive meanwhile; the next open reads it from the world cache). Worlds whose heights fit the pool
+(1 km) are not paged and build as before.
+
+What changed:
+
+- `Landscape3D.quick_look` (default: in the editor). On a paged world rebuild() fills each 256-point block of the 4 m
+  grid from every 8th point, bilinear between (cached blocks in full), and shows the ground. Blocks are then read in
+  full on workers, nearest the camera first, with all workers but one while the view reads nothing of its own; each
+  block's chunks are measured and redrawn as it lands. The estimate of what the 4 m grid misses (a sparse set of
+  chunks read in full) also runs on workers (11 s off the main thread at 56 km). A running game keeps the old full
+  first frame unless set to Always. Checked: after the fill the drawn ground on the 4 m points equals the generator's
+  (400 random points, `iterate.gd --pool=1` pages a 1 km world); terrain_gen checks 136 of 136.
+- Contact-spring falls are traced in parallel (each walks its face down; serial before).
+- Generate with brushes or sculpt layers bakes the spray and the sky once, in the touch-up pass that follows
+  (both were baked twice; nothing reads them in between).
+
+Left for step 4 (cached stages): the generator itself (33 s at open, 59 s on Generate at 56 km: stream power, rivers,
+the falls) and 14 s of Landscape3D setup (chunk errors and the tile tree) on the main thread.

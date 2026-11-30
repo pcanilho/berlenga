@@ -171,6 +171,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	void _free_occluder();
 	NodePath camera_path;
 	bool stream_heights = true;
+	int quick_look = 1; // 0 off, 1 in the editor, 2 always: rough 4 m grid first on paged worlds, read in full behind
 	bool collision_enabled = true;
 	real_t collision_radius = 192.0;
 	NodePath collision_target;
@@ -201,6 +202,46 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	std::atomic<uint64_t> pages_computed{ 0 };
 	static constexpr int COARSE_BLOCK = 256; // 4 m points a side in one cached piece of the 4 m grid
 	void _coarse_block_task(uint32_t p_block, void *p_userdata);
+	// Quick look (paged worlds): rebuild() fills each block of the 4 m grid from every 8th point (bilinear between)
+	// unless the world cache holds it, and the blocks are then read in full on workers, nearest the camera first, the
+	// rough ones drawn meanwhile. block_exact: 1 read in full.
+	static constexpr int ROUGH_STRIDE = 8;
+	LocalVector<uint8_t> block_exact;
+	int blocks_rough = 0;
+	struct BlockJob {
+		int block = 0;
+		bool done = false;
+		LocalVector<float> h;
+	};
+	LocalVector<BlockJob> block_jobs;
+	WorkerThreadPool::GroupID block_group = -1;
+	std::atomic<bool> block_cancel{ false };
+	float coarse_miss[8] = {}; // what the 4 m grid misses per level (rebuild's estimate), added to its errors
+	// The quick look's estimate of coarse_miss runs on workers: sample chunks read in full against their 4 m points.
+	struct MissJob {
+		int chunk = 0;
+		bool done = false;
+		float full[8] = {};
+		float coarse[8] = {};
+	};
+	LocalVector<MissJob> miss_jobs;
+	LocalVector<int> miss_samples;
+	bool miss_pending = false;
+	WorkerThreadPool::GroupID miss_group = -1;
+	void _miss_task(uint32_t p_index, void *p_userdata);
+	void _launch_miss();
+	void _finish_miss(bool p_wait);
+	void _cancel_miss();
+	void _apply_miss(const float *p_miss, bool p_tiles);
+	void _aggregate_tiles();
+	bool _read_page(int p_chunk, const TerrainGenerator3D *p_gen, LocalVector<float> &r_h);
+	bool _read_block(int p_block, const TerrainGenerator3D *p_gen, LocalVector<float> &r_h, bool p_compute);
+	void _rough_block_task(uint32_t p_block, void *p_userdata);
+	void _block_task(uint32_t p_index, void *p_userdata);
+	void _launch_blocks();
+	void _finish_blocks(bool p_wait);
+	void _cancel_blocks();
+	void _coarse_errors(Chunk &r_chunk);
 	String _page_name(int p_kind, int p_index) const;
 	float _coarse_h(int p_x, int p_z) const;
 	void _drop_pages();
@@ -524,6 +565,8 @@ public:
 	void update_collision() { _update_collision(); }
 	bool has_chunk_collision(const Vector2i &p_chunk) const;
 	void set_stream_heights(bool p_enable) { stream_heights = p_enable; }
+	void set_quick_look(int p_mode) { quick_look = CLAMP(p_mode, 0, 2); }
+	int get_quick_look() const { return quick_look; }
 	void set_height_pool_mb(real_t p_mb) { height_pool_mb = MAX(p_mb, real_t(0.0625)); }
 	real_t get_height_pool_mb() const { return height_pool_mb; }
 	bool is_streaming_heights() const { return stream_heights; }

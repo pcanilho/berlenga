@@ -2626,10 +2626,17 @@ bool TerrainGenerator3D::generate() {
 		stage_t = now;
 	};
 	stage_done("rivers");
+	// With brushes or sculpt layers the touch-up pass below bakes the spray and the sky again over the whole world
+	// (nothing between reads them): baked once, there.
+	LocalVector<TerrainBrush3D *> brushes;
+	_brushes(brushes);
+	const bool touch_ups_follow = !brushes.is_empty();
 	_bake_detail_keep();
 	stage_done("detail keep");
-	_bake_spray();
-	stage_done("spray");
+	if (!touch_ups_follow) {
+		_bake_spray();
+		stage_done("spray");
+	}
 	_publish_globals();
 	stage_done("globals");
 	_erode_tiles();
@@ -2649,8 +2656,10 @@ bool TerrainGenerator3D::generate() {
 	_build_lobes();
 	stage_done("lobes");
 	// After the tiles: the sky is read from the final ground.
-	_bake_sky();
-	stage_done("sky");
+	if (!touch_ups_follow) {
+		_bake_sky();
+		stage_done("sky");
+	}
 	tile_far_pass = false;
 	_publish_globals();
 	stage_done("globals");
@@ -2666,13 +2675,9 @@ bool TerrainGenerator3D::generate() {
 	sculpt_nodes.clear();
 	last_touch_cells = 0;
 	last_touch_lakes = 0;
-	{
-		LocalVector<TerrainBrush3D *> brushes;
-		_brushes(brushes);
-		if (!brushes.is_empty()) {
-			_touch_up();
-			_bake_crest_weight();
-		}
+	if (touch_ups_follow) {
+		_touch_up();
+		_bake_crest_weight();
 	}
 	last_generate_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	emit_signal(SNAME("generated"));
@@ -6119,7 +6124,10 @@ void TerrainGenerator3D::_spring_falls(Array &r_out, real_t p_min_height) const 
 			springs.push_back(sp);
 		}
 	}
-	for (int s = 0; s < springs.size(); s++) {
+	// The springs in parallel (each walks its face down, thousands of ground samples), kept in their order.
+	LocalVector<Dictionary> found;
+	found.resize(springs.size());
+	TerrainClimate::parallel_for(springs.size(), [&](int s) {
 		const Dictionary sp = springs[s];
 		const Vector3 top = sp["position"];
 		const Vector3 dir3 = sp["direction"];
@@ -6162,14 +6170,14 @@ void TerrainGenerator3D::_spring_falls(Array &r_out, real_t p_min_height) const 
 		}
 		if (foot <= 0) {
 			print_verbose(vformat("TerrainGenerator3D: spring %s: no foot found (%d steps).", String(sp["id"]), int(path.size())));
-			continue;
+			return;
 		}
 		const Vector3 bottom = path[foot];
 		const real_t run = real_t(foot);
 		print_verbose(vformat("TerrainGenerator3D: spring %s: %.1f m down over %.0f m to %s.", String(sp["id"]), top.y - bottom.y, run, bottom));
 		const real_t height = top.y - bottom.y;
 		if (height < p_min_height || run <= 0.0 || height / run < 0.7f) {
-			continue;
+			return;
 		}
 		const real_t discharge = sp["discharge"];
 		const real_t width = MAX(real_t(river_width_coefficient) * Math::sqrt(MAX(real_t(sp["mean"]), real_t(0.0))), real_t(0.5));
@@ -6208,7 +6216,12 @@ void TerrainGenerator3D::_spring_falls(Array &r_out, real_t p_min_height) const 
 		if (sp.has("resurgence")) {
 			w["resurgence"] = sp["resurgence"];
 		}
-		r_out.push_back(w);
+		found[s] = w;
+	});
+	for (const Dictionary &w : found) {
+		if (!w.is_empty()) {
+			r_out.push_back(w);
+		}
 	}
 }
 
