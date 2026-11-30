@@ -47,7 +47,9 @@ extends Node3D
 #   --hay=D          the meadow round the camera mown D days ago (GrassField3D.hay_meadows): 0 swaths, 1-2 tedded,
 #                    3 windrows, 4 and on stubble growing back; --hay-rain=MM: rained on while it lay (dull, bleached)
 #   --out=path.png   save the last frame
-#   --clip=dir       save every frame from 20 on as PNGs (for a GIF)
+#   --clip=dir       save every frame from 20 (or --clip-from=N) on as PNGs (for a GIF)
+#                    give the engine --fixed-fps 12 (before the --) so each frame steps 1/12 s: a cloud frame takes
+#                    about 20 s, and on the real-time clock every frame jumped 20 s of wind and flutter ahead (jitter)
 #   --layers=0       only the tall blades (no undercoat, ground tint, view facing, clover, flowers)
 #   --close          the closer view used by --trample
 #   --ruts           with a GroundSurface3D of wet soil: a pair of tyre ruts in the close view; the blades lie
@@ -141,6 +143,7 @@ static var steep := false # --steep: a 35 degree hillside (GrassField3D.terracet
 var frames := 20
 var out := ""
 var clip := ""
+var clip_from := 20 # --clip-from=N: the first frame the clip saves (time for leaves and gusts to build up first).
 var n := 0
 var dm: TerrainDataMap3D
 var grass: GrassField3D
@@ -430,6 +433,7 @@ func _ready() -> void:
 		elif a.begins_with("--tundra="): tundra = float(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--clip="): clip = a.substr(7)
+		elif a.begins_with("--clip-from="): clip_from = int(a.substr(12))
 		elif a.begins_with("--wind="):
 			var p := a.substr(7).split(",")
 			wind = Vector2(float(p[0]), float(p[1]))
@@ -652,7 +656,11 @@ func _ready() -> void:
 			lf.shed_rate = 3.0 # A gale stripping the groves: at 0.05 only about 10 leaves a frame left 670 crowns, and a 12 m/s wind takes a leaf across the frame in half a second (the scene sets its own).
 			if bamboo_shot:
 				# At 7 m/s the gusts tear about a tenth as many as at 12 (wind_shed's cube): the clip's steady stream.
-				lf.shed_rate = 7.0
+				lf.shed_rate = 20.0 # At true speed (fixed 1/12 s frames) 7 left about 5 leaves in the frame.
+				# The budget on the groves round the eye (the near grove's leaves cross the frame), not spread over every
+				# crown out to 60 m where most leaves are a pixel or out of view.
+				lf.range = 30.0
+				lf.max_leaves = 6000
 			add_child(lf)
 			lf.vegetation_field = lf.get_path_to(cover)
 		if far_cover:
@@ -746,7 +754,7 @@ func _ready() -> void:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
 			# At 7 m/s the wind barely draws the cloud out, so cloud_wind_stretch 3 (about 1.3).
 			wm.cloud_regime_from_weather = false
-			wm.cloud_cover = 0.85
+			wm.cloud_cover = 0.65 # Broken: the reference's blue gaps and bright band under the deck.
 			wm.cloud_type = 0.3
 			wm.cloud_variation = 0.5
 			wm.cloud_scale = 15000.0
@@ -851,7 +859,7 @@ void fragment() {
 		# The storm sky: the engine's weather sky, heavy cover, drawn whole each frame (no reprojection to settle).
 		var ws := WeatherSkyMaterial.new()
 		ws.cloud_reprojection = false
-		ws.set_shader_parameter("cloud_cover", 0.8)
+		ws.set_shader_parameter("cloud_cover", 0.6)
 		ws.set_shader_parameter("cloud_steps", 128)
 		sky.sky_material = ws
 		# Haze over the meadow: distance fog, light enough that the far groves show through it as the clip's tree
@@ -3197,31 +3205,49 @@ func _process(dt: float) -> void:
 					var at2 := Vector2(edge.x - 3.5, edge.z + 2.2)
 					var look2 := Vector2(1.0, -0.3).normalized()
 					var best_far := -1
+					# The eye out in the meadow beside the grove (no culm within 1.8 m: one beside the lens sweeps its crown
+					# across the view), the edge culm 3 to 5 m off and 15 degrees left of the view.
+					var cells := {} # Culms by 2 m cell: the clearance test first, the full search only where it passes.
+					for r in bn:
+						var ck := Vector2i(floori(r.x / 2.0), floori(r.z / 2.0))
+						if not cells.has(ck):
+							cells[ck] = []
+						cells[ck].append(Vector2(r.x, r.z))
 					for need in [15, 0]:
-						for qi in mini(bn.size(), 800):
+						for qi in bn.size():
 							var q: Vector3 = bn[qi]
-							for dz in [2.2, 3.0, 1.6, 3.8, 1.0, 4.6]:
-								var cand := Vector2(q.x - 3.5, q.z + dz)
-								var to_e := (Vector2(q.x, q.z) - cand).normalized()
-								var lk := to_e * cos(deg_to_rad(15.0)) + Vector2(-to_e.y, to_e.x) * sin(deg_to_rad(15.0))
-								if lk.x < 0.5:
-									continue
-								var ok := true
-								var far := 0
-								for r in bn:
-									var rel := Vector2(r.x, r.z) - cand
-									var ahead := rel.dot(lk)
-									var lat := absf(rel.dot(Vector2(-lk.y, lk.x)))
-									if (ahead > 0.2 and ahead < 3.0 and lat < 0.25 + 0.3 * ahead) or (ahead > 6.0 and ahead < 22.0 and lat < 0.15 * ahead):
-										ok = false
+							for dist in [4.0, 3.0, 5.0]:
+								for yaw in [-15.0, 0.0, 15.0, -30.0, 30.0, -45.0, 45.0]:
+									var lk: Vector2 = Vector2(1.0, 0.0).rotated(deg_to_rad(float(yaw)))
+									var to_q: Vector2 = lk.rotated(deg_to_rad(-15.0)) # 15 degrees left of the view (-z is left of +x).
+									var cand: Vector2 = Vector2(q.x, q.z) - to_q * float(dist)
+									var clear := true
+									var cc := Vector2i(floori(cand.x / 2.0), floori(cand.y / 2.0))
+									for gx in range(-1, 2):
+										for gz in range(-1, 2):
+											for r2 in cells.get(cc + Vector2i(gx, gz), []):
+												if (r2 as Vector2).distance_to(cand) < 1.8:
+													clear = false
+									if not clear:
+										continue
+									var ok := true
+									var far := 0
+									for r in bn:
+										var rel: Vector2 = Vector2(r.x, r.z) - cand
+										var ahead: float = rel.dot(lk)
+										var lat: float = absf(rel.dot(Vector2(-lk.y, lk.x)))
+										if rel.length() < 1.8 or (ahead > 0.2 and ahead < 3.0 and lat < 0.25 + 0.3 * ahead) or (ahead > 6.0 and ahead < 22.0 and lat < 0.15 * ahead):
+											ok = false
+											break
+										if ahead > 25.0 and ahead < 70.0 and lat < 0.2 * ahead:
+											far += 1
+									if ok and far >= need:
+										edge = q
+										at2 = cand
+										look2 = lk
+										best_far = far
 										break
-									if ahead > 25.0 and ahead < 70.0 and lat < 0.2 * ahead:
-										far += 1
-								if ok and far >= need:
-									edge = q
-									at2 = cand
-									look2 = lk
-									best_far = far
+								if best_far >= 0:
 									break
 							if best_far >= 0:
 								break
@@ -3427,9 +3453,11 @@ func _process(dt: float) -> void:
 				if lp.distance_to(cam.global_position) < 15.0:
 					near_frame += 1
 		print("GRASS_BAMBOO_LEAVES frame %d: crowns %d kinds %d leaves %d lifted %d, in the air %d (mean %.1f m up), in frame %d, within 15 m %d" % [n, lfn.get_crown_count(), lfn.get_kind_count(), lfn.get_leaf_count(), lfn.get_lifted_count(), in_air, air_h / maxf(in_air, 1), in_frame, near_frame])
-	if not clip.is_empty() and n >= 20:
+	if not clip.is_empty() and n == clip_from and get_process_delta_time() > 0.25:
+		push_warning("--clip on the real-time clock (%.1f s a frame): the clip will jitter; pass --fixed-fps 12" % get_process_delta_time())
+	if not clip.is_empty() and n >= clip_from:
 		await RenderingServer.frame_post_draw
-		get_viewport().get_texture().get_image().save_png(clip.path_join("f%03d.png" % (n - 20)))
+		get_viewport().get_texture().get_image().save_png(clip.path_join("f%03d.png" % (n - clip_from)))
 		if n >= frames:
 			get_tree().quit()
 		return

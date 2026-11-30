@@ -7035,8 +7035,12 @@ void vertex() {
 			float lws = length(lw.xz);
 			if (lws > 0.3) {
 				float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-				float amp = clamp(lws / 8.0, 0.0, 1.0) * 0.35 * clamp(card_len / 0.1, 0.2, 1.0) * clamp(UV2.x, 0.0, 1.0);
-				float t = TIME * (5.0 + 6.0 * lph) + 6.2832 * lph;
+				// A leaf in a fresh wind flutters faster and wider than its stem sways: 2 to 5 Hz (leaf flutter, Vogel 2009,
+				// "Leaves in the lowest and highest winds"; Tadrist et al. 2014 measure blade flutter well above the
+				// plant's own frequency), up to about 30 degrees at 6 m/s and more, the same on every leaf of the plant
+				// (UV2.x only gates which vertices move: a low leaf flutters as much as a high one).
+				float amp = clamp(lws / 6.0, 0.0, 1.0) * 0.5 * clamp(card_len / 0.1, 0.2, 1.0);
+				float t = TIME * (12.0 + 18.0 * lph) + 6.2832 * lph;
 				vec3 across = normalize(vec3(-lw.z, 0.0, lw.x));
 				vec3 rel_l = VERTEX - pivot;
 				float a1 = amp * (sin(t) + 0.4 * sin(2.3 * t + 1.7));
