@@ -110,6 +110,23 @@ float GroundSurface3D::bed_load_shear(float p_tau) {
 	return 8.0f * Math::sqrt(1.65f * 9.81f * d * d * d) * Math::pow(theta - 0.047f, 1.5f);
 }
 
+Dictionary GroundSurface3D::soil_values(float p_sand, float p_moisture, float p_mud) {
+	const Cell c = material_cell(p_sand, p_moisture, 0.0f, -1.0f, 0.0f, p_mud);
+	Dictionary d;
+	d["n"] = c.n;
+	d["kc"] = c.kc;
+	d["kphi"] = c.kphi;
+	d["cohesion"] = c.cohesion;
+	d["phi"] = Math::rad_to_deg(Math::atan(c.tan_phi));
+	d["shear_k"] = c.shear_k;
+	d["wheel_n"] = c.wheel_n;
+	d["wheel_kc"] = c.wheel_kc;
+	d["wheel_kphi"] = c.wheel_kphi;
+	d["adhesion"] = c.adhesion;
+	d["concentration"] = mud_concentration(p_moisture);
+	return d;
+}
+
 float GroundSurface3D::mud_yield_stress(float p_cv) {
 	return 0.0181f * Math::exp(25.7f * p_cv); // 0.181 exp(25.7 Cv) dyn/cm2
 }
@@ -10875,6 +10892,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_water_owed"), &GroundSurface3D::get_water_owed);
 	ClassDB::bind_method(D_METHOD("get_standing_water_volume", "position", "radius"), &GroundSurface3D::get_standing_water_volume);
 	ClassDB::bind_method(D_METHOD("get_water_moved"), &GroundSurface3D::get_water_moved);
+	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("soil_values", "sand", "moisture", "mud"), &GroundSurface3D::soil_values);
 	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("mud_yield_stress", "concentration"), &GroundSurface3D::mud_yield_stress);
 	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("mud_viscosity", "concentration"), &GroundSurface3D::mud_viscosity);
 	ClassDB::bind_method(D_METHOD("set_near_field", "enabled"), &GroundSurface3D::set_near_field);
