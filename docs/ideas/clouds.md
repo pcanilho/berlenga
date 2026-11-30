@@ -1189,3 +1189,8 @@ Built:
   cloud's own sagged base) instead of lying on one plane. One flat plane read from below as a textureless grey lump;
   90 m dents from b0 missed the sag of a big cumulus and did not change the light enough. Not the scud under it, the
   shelf or the storm's body.
+- Shelf top: ragged and softer (the noise moves it by 0.3 of its height, the fade over its top 45%): flat and
+  sharp, the shelf seen side-on from afar read as a plate at the tower's foot.
+- Virga as fibres: the fall streaks thresholded into separate trails (Heymsfield 1975: trails of single generating
+  cells, tens of metres to a few hundred across), narrowing as they fall (only the cloudlet's thicker middle still
+  sheds further down). Spread evenly each cloudlet hung over one smear its full width.

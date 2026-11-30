@@ -100,11 +100,16 @@ void WorldProgress::step(const String &p_state, int p_step) {
 			return; // short steps show nothing
 		}
 		_show();
+		last_stage = p_state.get_slicec(':', 0);
 		print_verbose(vformat("WorldProgress: %s at %s.", label, p_state));
 		EditorNode::progress_task_step(task, p_state, MIN(at, steps), true);
 		return;
 	}
-	EditorNode::progress_task_step(task, p_state, MIN(at, steps), false);
+	// A new stage always shows (it may run long); steps within a stage at most every 0.2 s.
+	const String stage = p_state.get_slicec(':', 0);
+	const bool new_stage = stage != last_stage;
+	last_stage = stage;
+	EditorNode::progress_task_step(task, p_state, MIN(at, steps), new_stage);
 #endif
 }
 
