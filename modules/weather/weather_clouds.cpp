@@ -1236,7 +1236,9 @@ float storm_body_at(const State &p_state, const Vector3 &p_pos, float p_base, fl
 			const float hj = hgt * (0.55f - 0.15f * j);
 			const float rj = r * (0.42f - 0.075f * j);
 			const Vector2 dj = d - storm_flank_dir(p_state) * (r * (1.15f + 0.7f * j));
-			if (p_pos.y > p_base && p_pos.y < p_base + hj && dj.length_squared() < 1.69f * rj * rj) {
+			// Gated at the tower's full reach (its widest turret's offset and radius, about 1.9 of its own): at 1.3 the
+			// gate cut its outer turrets off flat.
+			if (p_pos.y > p_base && p_pos.y < p_base + hj && dj.length_squared() < 3.61f * rj * rj) {
 				e = MAX(e, storm_tower(dj, p_pos.y - p_base, rj, hj, p_noise, 8 + 3 * i + j) * g);
 			}
 		}
@@ -1767,7 +1769,10 @@ float wc_storm_body(vec3 p, float b, float n, float p_step, out float r_near, ou
 			float hj = hgt * (0.55 - 0.15 * fj);
 			float rj = r * (0.42 - 0.075 * fj);
 			vec2 dj = d - wc_storm_flank_dir() * (r * (1.15 + 0.7 * fj));
-			if (p.y > b && p.y < b + hj && dot(dj, dj) < 1.69 * rj * rj) {
+			// Gated at the tower's full reach (its widest turret's offset and radius, about 1.9 of its own; plus the edge
+			// shell): at 1.3 the gate cut its outer turrets off flat.
+			float reach_j = 1.9 * rj + cloud_storm_shell;
+			if (p.y > b && p.y < b + hj && dot(dj, dj) < reach_j * reach_j) {
 				float shell_j;
 				float ej = wc_storm_tower(dj, p.y - b, rj, hj, n, 8 + 3 * i + j, shell_j);
 				e = max(e, ej * s.w);
