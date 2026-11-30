@@ -2396,6 +2396,51 @@ void Landscape3D::_update_occluder(bool p_force) {
 }
 
 // Tests: the occluder as kept (cells worked out again only where chunks changed) against one built from scratch.
+// The last pick's quadtree restriction worked out both ways, the worklist and a scan of every tile until nothing
+// changes: true when the drawn tiles, their edge masks and the chunks drawn alone are the same. The next update picks
+// again from scratch.
+bool Landscape3D::check_pick() {
+	if (!have_pick_args || tree_depth <= 0) {
+		return true;
+	}
+	auto run = [&](bool p_scan, LocalVector<uint64_t> &r_tiles, LocalVector<int> &r_chunks) {
+		for (int i : drawn_chunks) {
+			drawn_flag[i] = 0;
+		}
+		drawn_chunks.clear();
+		_pt_clear();
+		pick_restrict_scan = p_scan;
+		_pick_tiles(last_pick_eye, last_pick_ortho, last_pick_k);
+		pick_restrict_scan = false;
+		r_tiles.clear();
+		for (uint32_t t = 0; t < target_tiles.size(); t++) {
+			r_tiles.push_back((uint64_t(target_tiles[t]) << 32) | uint32_t(target_tile_masks[t]));
+		}
+		r_tiles.sort();
+		r_chunks = drawn_chunks;
+		r_chunks.sort();
+	};
+	LocalVector<uint64_t> t_scan, t_work;
+	LocalVector<int> c_scan, c_work;
+	run(true, t_scan, c_scan);
+	run(false, t_work, c_work);
+	lods_dirty = true;
+	if (t_scan.size() != t_work.size() || c_scan.size() != c_work.size()) {
+		return false;
+	}
+	for (uint32_t i = 0; i < t_scan.size(); i++) {
+		if (t_scan[i] != t_work[i]) {
+			return false;
+		}
+	}
+	for (uint32_t i = 0; i < c_scan.size(); i++) {
+		if (c_scan[i] != c_work[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool Landscape3D::check_occluder() {
 	if (occluder.is_null()) {
 		return true;
@@ -2479,7 +2524,7 @@ int Landscape3D::_ext_of(int p_chunk) const {
 	}
 	const int x = p_chunk % cw, z = p_chunk / cw;
 	for (int d = 1; d <= tree_depth; d++) {
-		if (pick_tiles.has((uint32_t(d) << 24) | uint32_t((z >> d) * tile_w[d] + (x >> d)))) {
+		if (_pt_has((uint32_t(d) << 24) | uint32_t((z >> d) * tile_w[d] + (x >> d)))) {
 			return levels - 1 + d;
 		}
 	}
@@ -2491,7 +2536,7 @@ int Landscape3D::_ext_of(int p_chunk) const {
 int Landscape3D::_cell_level(int p_depth, int p_x, int p_z) const {
 	for (int d = MAX(p_depth, 1); d <= tree_depth; d++) {
 		const int s = d - p_depth;
-		if (pick_tiles.has((uint32_t(d) << 24) | uint32_t((p_z >> s) * tile_w[d] + (p_x >> s)))) {
+		if (_pt_has((uint32_t(d) << 24) | uint32_t((p_z >> s) * tile_w[d] + (p_x >> s)))) {
 			return levels - 1 + d;
 		}
 	}
@@ -2516,6 +2561,12 @@ void Landscape3D::_touch(int p_chunk) {
 // before, so only the chunks in the other tiles are picked one by one ("active"). Per-chunk arrays hold their
 // defaults (coarsest level, no mask, unread or read) everywhere else and only the entries touched are reset.
 bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height) {
+	uint64_t pt = OS::get_singleton()->get_ticks_usec();
+	auto mark = [&](int p_part) { // pick_parts_usec: where a pick's time goes
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		pick_parts[p_part] = double(now - pt);
+		pt = now;
+	};
 	const Transform3D inv = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
 	const Vector3 eye = inv.xform(p_camera.origin);
 	const bool ortho = p_projection.is_orthogonal();
@@ -2558,8 +2609,9 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		drawn_flag[i] = 0;
 	}
 	drawn_chunks.clear();
-	pick_tiles.clear();
+	_pt_clear();
 	need_list.clear();
+	mark(0); // reset of the last pick's chunks
 
 	// The chunks picked one by one.
 	LocalVector<int> active;
@@ -2610,6 +2662,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			active[i] = i;
 		}
 	}
+	mark(1); // the tree walk to the active chunks
 	for (int i : active) {
 		_touch(i);
 		Chunk &c = chunks[i];
@@ -2644,6 +2697,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			want[i] = 0; // a hole keeps its shape at any distance
 		}
 	}
+	mark(2); // each active chunk's level
 	// Neighbours at most one level apart; the finer side wins (never below the floor: a neighbour sits at or above
 	// its own floor, which is at most one under this one's). Spreads from the active chunks only.
 	{
@@ -2665,6 +2719,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			}
 		}
 	}
+	mark(3); // the one-level restriction
 	// What the view needs read (2): an unread chunk it wants finer than COARSE, and one next to a chunk it wants at
 	// level 0 (which could not sit next to it otherwise); 3 where the 4 m grid would be off by FIRST_VIEW_SLACK
 	// times lod_error. The estimates are upper bounds, so reading never asks for more.
@@ -2693,8 +2748,13 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		}
 	}
 
+	mark(4); // what to read
 	// The quadtree: which pieces are drawn.
 	if (tree) {
+		have_pick_args = true;
+		last_pick_eye = eye;
+		last_pick_ortho = ortho;
+		last_pick_k = k;
 		_pick_tiles(eye, ortho, k);
 	} else {
 		target_tiles.clear();
@@ -2705,6 +2765,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		}
 	}
 
+	mark(5); // the drawn tiles
 	for (int i : drawn_chunks) {
 		_touch(i);
 		const int x = i % cw, z = i / cw;
@@ -2736,7 +2797,9 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		}
 		target_mask[i] = mask;
 	}
+	mark(6); // edge masks
 	_batch_draws();
+	mark(7); // batches
 	bool ready = true;
 	for (int i : drawn_chunks) {
 		if (!batched_flag[i] && !meshes.has(_mesh_key(i, target_lod[i], target_mask[i]))) {
@@ -2747,6 +2810,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	for (uint32_t t = 0; t < target_tiles.size() && ready; t++) {
 		ready = meshes.has(_draw_key(target_tiles[t], target_tile_masks[t]));
 	}
+	mark(8); // ready check
 	return ready;
 }
 
@@ -2909,6 +2973,12 @@ void Landscape3D::_batch_draws() {
 void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 	target_tiles.clear();
 	target_tile_masks.clear();
+	uint64_t tt = OS::get_singleton()->get_ticks_usec();
+	auto tmark = [&](int p_part) { // pick_parts_usec 9..12: the tile pick's own parts
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		pick_parts[p_part] = double(now - tt);
+		tt = now;
+	};
 	// Tiles that cannot merge: a chunk under them finer than its coarsest, or with holes.
 	HashSet<uint32_t> bad;
 	auto mark = [&](int p_chunk) {
@@ -2941,6 +3011,7 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 			}
 		}
 	};
+	tmark(9); // tiles that cannot merge
 	const real_t chunk_size = chunk_quads * spacing;
 	LocalVector<uint32_t> stack;
 	for (int ti = 0; ti < int(tiles[tree_depth].size()); ti++) {
@@ -2964,7 +3035,7 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 		}
 		if (draw) {
 			drawn.push_back(id);
-			pick_tiles.insert(id);
+			_pt_insert(id);
 			continue;
 		}
 		if (d == 1) {
@@ -2978,74 +3049,143 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 			}
 		}
 	}
+	tmark(10); // the walk
 	// Restrict: a drawn tile next to a piece more than one level finer splits (its children are drawn: tiles one
-	// level finer, or at depth 1 its chunks at their own level, the coarsest).
+	// level finer, or at depth 1 its chunks at their own level, the coarsest). Balanced as a worklist (de Berg et al.,
+	// "Computational Geometry", ch. 14, balancing a quadtree): each tile is checked once, and again only when a
+	// neighbour splits; the minimal balanced tree is unique, so this gives what checking every tile until nothing
+	// changes gives (pick_restrict_scan, check_pick()) at a fraction of the lookups.
 	LocalVector<uint8_t> gone;
 	gone.resize(drawn.size());
 	memset(gone.ptr(), 0, gone.size());
-	bool changed = true;
-	while (changed) {
-		changed = false;
-		for (uint32_t k = 0; k < drawn.size(); k++) {
-			if (gone[k]) {
+	const int ox[4] = { 0, 1, 0, -1 }, oz[4] = { -1, 0, 1, 0 };
+	// Whether the drawn tile k must split: a side's neighbour cell of its size is neither covered whole (this level
+	// or coarser) nor split once into two cells each covered whole one level finer.
+	auto must_split = [&](uint32_t p_k) {
+		const uint32_t id = drawn[p_k];
+		const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
+		const int e = levels - 1 + d;
+		const int tx0 = ti % tile_w[d], tz0 = ti / tile_w[d];
+		for (int sd = 0; sd < 4; sd++) {
+			const int nx = tx0 + ox[sd], nz = tz0 + oz[sd];
+			const int nw = d == 0 ? cw : tile_w[d], nh = d == 0 ? ch : tile_h[d];
+			if (nx < 0 || nz < 0 || nx >= nw || nz >= nh) {
 				continue;
 			}
+			if (_cell_level(d, nx, nz) >= 0) {
+				continue;
+			}
+			for (int c = 0; c < 2; c++) {
+				int cx = 2 * nx, cz = 2 * nz;
+				if (sd == 0) {
+					cx += c, cz += 1;
+				} else if (sd == 1) {
+					cz += c;
+				} else if (sd == 2) {
+					cx += c;
+				} else {
+					cx += 1, cz += c;
+				}
+				const int cwd = d - 1 == 0 ? cw : tile_w[d - 1], chd = d - 1 == 0 ? ch : tile_h[d - 1];
+				if (cx >= cwd || cz >= chd) {
+					continue;
+				}
+				if (_cell_level(d - 1, cx, cz) < e - 1) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+	auto split = [&](uint32_t p_k, LocalVector<uint32_t> *r_new) {
+		const uint32_t id = drawn[p_k];
+		const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
+		gone[p_k] = 1;
+		_pt_erase(id);
+		const int tx = ti % tile_w[d], tz = ti / tile_w[d];
+		if (d == 1) {
+			draw_chunks_of(1, ti);
+			return;
+		}
+		for (int c = 0; c < 4; c++) {
+			const uint32_t cid = (uint32_t(d - 1) << 24) | uint32_t((2 * tz + (c >> 1)) * tile_w[d - 1] + 2 * tx + (c & 1));
+			if (r_new) {
+				r_new->push_back(drawn.size());
+			}
+			drawn.push_back(cid);
+			gone.push_back(0);
+			_pt_insert(cid);
+		}
+	};
+	if (pick_restrict_scan) {
+		bool changed = true;
+		while (changed) {
+			changed = false;
+			for (uint32_t k = 0; k < drawn.size(); k++) {
+				if (!gone[k] && must_split(k)) {
+					split(k, nullptr);
+					changed = true;
+				}
+			}
+		}
+	} else {
+		pick_counts[0] = pick_counts[1] = 0;
+		pick_counts[2] = drawn.size();
+		HashMap<uint32_t, uint32_t> where; // drawn tile id -> its index in drawn
+		where.reserve(drawn.size() * 2);
+		LocalVector<uint32_t> work;
+		LocalVector<uint8_t> queued;
+		queued.resize(drawn.size());
+		for (uint32_t k = 0; k < drawn.size(); k++) {
+			where.insert(drawn[k], k);
+			work.push_back(k);
+			queued[k] = 1;
+		}
+		LocalVector<uint32_t> fresh;
+		while (!work.is_empty()) {
+			const uint32_t k = work[work.size() - 1];
+			work.resize(work.size() - 1);
+			queued[k] = 0;
+			pick_counts[0]++;
+			if (gone[k] || !must_split(k)) {
+				continue;
+			}
+			pick_counts[1]++;
 			const uint32_t id = drawn[k];
 			const int d = int(id >> 24), ti = int(id & 0xFFFFFF);
-			const int e = levels - 1 + d;
 			const int tx0 = ti % tile_w[d], tz0 = ti / tile_w[d];
-			// Each side's neighbour cell of this size: covered whole (this level or coarser), or split once into
-			// two cells along the side, each covered whole one level finer; anything finer breaks the restriction.
-			bool split = false;
-			const int ox[4] = { 0, 1, 0, -1 }, oz[4] = { -1, 0, 1, 0 };
-			for (int sd = 0; sd < 4 && !split; sd++) {
+			where.erase(id);
+			fresh.clear();
+			split(k, &fresh);
+			queued.resize(drawn.size());
+			for (const uint32_t f : fresh) {
+				where.insert(drawn[f], f);
+				queued[f] = 1;
+				work.push_back(f);
+			}
+			// The pieces now beside finer ones: the drawn tiles of this size or coarser over each side's neighbour
+			// cell (finer neighbours only ever gain a coarser-or-equal side, which the restriction allows).
+			for (int sd = 0; sd < 4; sd++) {
 				const int nx = tx0 + ox[sd], nz = tz0 + oz[sd];
-				const int nw = d == 0 ? cw : tile_w[d], nh = d == 0 ? ch : tile_h[d];
-				if (nx < 0 || nz < 0 || nx >= nw || nz >= nh) {
+				if (nx < 0 || nz < 0 || nx >= tile_w[d] || nz >= tile_h[d]) {
 					continue;
 				}
-				if (_cell_level(d, nx, nz) >= 0) {
-					continue;
-				}
-				// The two child cells along the shared side.
-				for (int c = 0; c < 2 && !split; c++) {
-					int cx = 2 * nx, cz = 2 * nz;
-					if (sd == 0) {
-						cx += c, cz += 1;
-					} else if (sd == 1) {
-						cz += c;
-					} else if (sd == 2) {
-						cx += c;
-					} else {
-						cx += 1, cz += c;
+				for (int a = d; a <= tree_depth; a++) {
+					const int sh = a - d;
+					const uint32_t nid = (uint32_t(a) << 24) | uint32_t((nz >> sh) * tile_w[a] + (nx >> sh));
+					const uint32_t *nk = where.getptr(nid);
+					if (nk) {
+						if (!queued[*nk] && !gone[*nk]) {
+							queued[*nk] = 1;
+							work.push_back(*nk);
+						}
+						break;
 					}
-					const int cwd = d - 1 == 0 ? cw : tile_w[d - 1], chd = d - 1 == 0 ? ch : tile_h[d - 1];
-					if (cx >= cwd || cz >= chd) {
-						continue;
-					}
-					const int lc = _cell_level(d - 1, cx, cz);
-					split = lc < e - 1;
 				}
-			}
-			if (!split) {
-				continue;
-			}
-			gone[k] = 1;
-			changed = true;
-			pick_tiles.erase(id);
-			const int tx = ti % tile_w[d], tz = ti / tile_w[d];
-			if (d == 1) {
-				draw_chunks_of(1, ti);
-				continue;
-			}
-			for (int c = 0; c < 4; c++) {
-				const uint32_t cid = (uint32_t(d - 1) << 24) | uint32_t((2 * tz + (c >> 1)) * tile_w[d - 1] + 2 * tx + (c & 1));
-				drawn.push_back(cid);
-				gone.push_back(0);
-				pick_tiles.insert(cid);
 			}
 		}
 	}
+	tmark(11); // the restriction
 	for (uint32_t k = 0; k < drawn.size(); k++) {
 		if (gone[k]) {
 			continue;
@@ -3071,6 +3211,7 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 		target_tiles.push_back(id);
 		target_tile_masks.push_back(mask);
 	}
+	tmark(12); // edge masks
 }
 
 // Builds the meshes the target lacks on worker threads; with p_wait, waits and shows the target.
@@ -4368,7 +4509,7 @@ void Landscape3D::clear() {
 	touched_flag.clear();
 	raw_l.clear();
 	need_list.clear();
-	pick_tiles.clear();
+	_pt_clear();
 	page_set.clear();
 	reread_pending.clear();
 	block_exact.clear();
@@ -5016,6 +5157,12 @@ Dictionary Landscape3D::get_stats() const {
 	d["measure_msec"] = last_measure_msec;
 	d["update_usec"] = last_update_usec;
 	d["picks"] = int64_t(picks);
+	PackedFloat64Array parts;
+	for (int i = 0; i < PICK_PARTS; i++) {
+		parts.push_back(pick_parts[i]);
+	}
+	d["pick_restrict_counts"] = Vector3i(pick_counts[0], pick_counts[1], pick_counts[2]); // checks, splits, tiles walked
+	d["pick_parts_usec"] = parts; // reset, tree walk, levels, restriction, reads, tiles, masks, batches, ready; in tiles: no-merge marks, walk, restriction, edge masks
 	d["occluder_builds"] = int64_t(occluder_builds);
 	d["occluder_uploads"] = int64_t(occluder_uploads);
 	d["occluder_usec"] = last_occluder_usec;
@@ -5771,6 +5918,7 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_cliff_point", "global_position"), &Landscape3D::get_cliff_point);
 	ClassDB::bind_method(D_METHOD("set_cast_shadows", "enable"), &Landscape3D::set_cast_shadows);
 	ClassDB::bind_method(D_METHOD("check_occluder"), &Landscape3D::check_occluder);
+	ClassDB::bind_method(D_METHOD("check_pick"), &Landscape3D::check_pick);
 	ClassDB::bind_method(D_METHOD("set_terrain_occluder", "enable"), &Landscape3D::set_terrain_occluder);
 	ClassDB::bind_method(D_METHOD("is_terrain_occluder"), &Landscape3D::is_terrain_occluder);
 	ClassDB::bind_method(D_METHOD("set_occluder_cell_chunks", "chunks"), &Landscape3D::set_occluder_cell_chunks);

@@ -392,7 +392,37 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	LocalVector<uint8_t> touched_flag;
 	LocalVector<int> raw_l;
 	LocalVector<int> need_list;
-	HashSet<uint32_t> pick_tiles;
+	// The tiles the pick draws, as one byte per cell per depth (with the list of those set, to clear them): the
+	// restriction and edge masks ask "is a tile drawn over this cell" about a million times a pick in a 56 km world,
+	// which a hash set answered in 17 ms.
+	LocalVector<uint8_t> pick_grid[16];
+	LocalVector<uint32_t> pick_list;
+	_FORCE_INLINE_ bool _pt_has(uint32_t p_id) const {
+		const uint32_t d = (p_id >> 24) & 15, i = p_id & 0xFFFFFF;
+		return i < pick_grid[d].size() && pick_grid[d][i];
+	}
+	void _pt_insert(uint32_t p_id) {
+		const uint32_t d = (p_id >> 24) & 15, i = p_id & 0xFFFFFF;
+		if (pick_grid[d].size() <= i) {
+			pick_grid[d].resize_initialized(MAX(i + 1, tiles[d].size()));
+		}
+		if (!pick_grid[d][i]) {
+			pick_grid[d][i] = 1;
+			pick_list.push_back(p_id);
+		}
+	}
+	void _pt_erase(uint32_t p_id) {
+		const uint32_t d = (p_id >> 24) & 15, i = p_id & 0xFFFFFF;
+		if (i < pick_grid[d].size()) {
+			pick_grid[d][i] = 0;
+		}
+	}
+	void _pt_clear() {
+		for (const uint32_t id : pick_list) {
+			_pt_erase(id);
+		}
+		pick_list.clear();
+	}
 	HashSet<int> page_set; // chunks holding a page
 	// Chunks holding their own heights that a touch-up changed (_refresh_area): read again on workers first of all,
 	// their old heights drawn meanwhile.
@@ -443,6 +473,14 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	uint64_t mesh_builds = 0;
 	uint64_t picks = 0;
 	uint64_t occluder_builds = 0;
+	static constexpr int PICK_PARTS = 13;
+	bool pick_restrict_scan = false; // the restriction by scanning every tile until nothing changes (check_pick)
+	bool have_pick_args = false;
+	int pick_counts[3] = {};
+	Vector3 last_pick_eye;
+	bool last_pick_ortho = false;
+	real_t last_pick_k = 0.0;
+	double pick_parts[PICK_PARTS] = {};
 	uint64_t occluder_uploads = 0;
 	double last_occluder_usec = 0.0;
 
@@ -578,6 +616,7 @@ public:
 	bool is_casting_shadows() const { return cast_shadows; }
 	void set_terrain_occluder(bool p_enable);
 	bool check_occluder();
+	bool check_pick();
 	bool is_terrain_occluder() const { return terrain_occluder; }
 	void set_occluder_cell_chunks(int p_chunks);
 	int get_occluder_cell_chunks() const { return occluder_cell_chunks; }

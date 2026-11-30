@@ -490,6 +490,7 @@ func _landscape() -> void:
 			break
 		if args.has("settle-log") and frames % 50 == 0:
 			_log("  frame %d: update %d us, streamed %d, unread %d, pages %d, busy %s, builds %d" % [frames, st["update_usec"], st["chunks_streamed"], st["unread_chunks"], st.get("pages", 0), st.get("busy", false), st["mesh_builds"]])
+	_log("last pick parts us (reset, tree walk, levels, restriction, reads, tiles, masks, batches, ready) %s" % str(st.get("pick_parts_usec", [])))
 	_log("settled after %d frames, %d ms: triangles %d, instances %d (tiles %d, batches %d, tree depth %d), levels %s, streamed %d, update %d us, %s" % [frames, Time.get_ticks_msec() - t, st["triangles"], st["instances"], st["tiles"], st["batches"], st["tree_depth"], st["chunks_per_level"], st["chunks_streamed"], st["update_usec"], _mem()])
 
 
@@ -535,6 +536,11 @@ func _fly(n: int) -> void:
 	dir = dir.normalized()
 	var worst := 0
 	var sum := 0
+	var last_picks: int = landscape.get_stats()["picks"]
+	var pick_n := 0
+	var parts := []
+	var pick_checks := 0
+	var pick_bad := 0
 	for i in n:
 		var p := cam.position + dir * speed / 60.0
 		p.y = maxf(p.y, gen.get_height(p) + 2.0)
@@ -544,7 +550,28 @@ func _fly(n: int) -> void:
 		var us := Time.get_ticks_usec() - t
 		worst = maxi(worst, us)
 		sum += us
+		if i % 50 == 49:
+			# The quadtree restriction as a worklist matches a scan of every tile (Landscape3D.check_pick).
+			pick_checks += 1
+			if not landscape.check_pick():
+				pick_bad += 1
+		var sp: Dictionary = landscape.get_stats()
+		if sp["picks"] != last_picks:
+			last_picks = sp["picks"]
+			pick_n += 1
+			var pp: PackedFloat64Array = sp.get("pick_parts_usec", PackedFloat64Array())
+			while parts.size() < pp.size():
+				parts.append(0.0)
+			for j in pp.size():
+				parts[j] += pp[j]
 	var st: Dictionary = landscape.get_stats()
+	# Where a pick's time goes (Landscape3D pick_parts_usec), mean over the picks in the fly.
+	var mean_parts := []
+	for v in parts:
+		mean_parts.append(int(v / maxi(pick_n, 1)))
+	_log("fly: check_pick %d of %d match a full scan" % [pick_checks - pick_bad, pick_checks])
+	_log("fly: last restriction checks, splits, tiles walked %s" % str(st.get("pick_restrict_counts", "")))
+	_log("fly: %d picks, mean us per part (reset, tree walk, levels, restriction, reads, tiles, masks, batches, ready) %s" % [pick_n, str(mean_parts)])
 	_log("fly %d frames at %.0f m/s: mean %.1f ms, worst %.1f ms, update %d us, apply %d us, instances %d (tiles %d, batches %d), triangles %d, streamed %d, builds %d, %s" % [n, speed, sum / 1000.0 / n, worst / 1000.0, st["update_usec"], st["apply_usec"], st["instances"], st["tiles"], st["batches"], st["triangles"], st["chunks_streamed"], st["mesh_builds"], _mem()])
 	if landscape.get_occluder_triangles() > 0:
 		_log("fly: occluder as kept equals one built from scratch: %s, builds %d, uploads %d" % [landscape.check_occluder(), st["occluder_builds"], st["occluder_uploads"]])
