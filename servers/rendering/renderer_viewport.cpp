@@ -1163,6 +1163,9 @@ void RendererViewport::viewport_set_scaling_3d_mode(RID p_viewport, RSE::Viewpor
 	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
 	if (motion_vectors_before != motion_vectors_after) {
 		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		if (motion_vectors_after) {
+			RSG::scene->motion_vectors_requested();
+		}
 	}
 
 	_configure_3d_render_buffers(viewport);
@@ -1592,6 +1595,9 @@ void RendererViewport::viewport_set_use_taa(RID p_viewport, bool p_use_taa) {
 	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
 	if (motion_vectors_before != motion_vectors_after) {
 		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		if (motion_vectors_after) {
+			RSG::scene->motion_vectors_requested();
+		}
 	}
 
 	_configure_3d_render_buffers(viewport);
@@ -1627,6 +1633,9 @@ void RendererViewport::_viewport_set_force_motion_vectors(RendererViewport::View
 	bool motion_vectors_after = _viewport_requires_motion_vectors(p_viewport);
 	if (motion_vectors_before != motion_vectors_after) {
 		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		if (motion_vectors_after) {
+			RSG::scene->motion_vectors_requested();
+		}
 	}
 
 	_configure_3d_render_buffers(p_viewport);
@@ -1696,6 +1705,9 @@ void RendererViewport::viewport_set_debug_draw(RID p_viewport, RSE::ViewportDebu
 	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
 	if (motion_vectors_before != motion_vectors_after) {
 		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		if (motion_vectors_after) {
+			RSG::scene->motion_vectors_requested();
+		}
 	}
 }
 

@@ -5867,9 +5867,16 @@ void RenderForwardClustered::_update_shader_quality_settings() {
 	base_uniforms_changed(); //also need this
 }
 
+void RenderForwardClustered::motion_vectors_requested() {
+	if (early_variant_groups) {
+		scene_shader.enable_advanced_shader_group();
+	}
+}
+
 RenderForwardClustered::RenderForwardClustered() {
 	singleton = this;
 	preserve_front_facing_when_mirrored = GLOBAL_GET("rendering/shading/overrides/preserve_front_facing_when_mirrored");
+	early_variant_groups = GLOBAL_GET("rendering/shader_compiler/early_variant_groups");
 
 	/* SCENE SHADER */
 

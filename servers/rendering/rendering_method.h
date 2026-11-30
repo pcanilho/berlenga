@@ -376,6 +376,9 @@ public:
 	virtual void render_probes() = 0;
 	virtual void update_visibility_notifiers() = 0;
 
+	// A viewport now needs motion vectors (TAA, a temporal upscaler): the renderer may start compiling the shader
+	// variants that draw them, so materials do not all compile them on the first frame that needs them.
+	virtual void motion_vectors_requested() {}
 	virtual void decals_set_filter(RSE::DecalFilter p_filter) = 0;
 	virtual void light_projectors_set_filter(RSE::LightProjectorFilter p_filter) = 0;
 	virtual void lightmaps_set_bicubic_filter(bool p_enable) = 0;

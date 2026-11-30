@@ -327,6 +327,7 @@ RendererCompositorRD::RendererCompositorRD() {
 	ShaderRD::set_shader_cache_save_compressed(compress);
 	ShaderRD::set_shader_cache_save_compressed_zstd(use_zstd);
 	ShaderRD::set_shader_cache_save_debug(!strip_debug);
+	ShaderRD::set_share_identical_compiles(GLOBAL_GET("rendering/shader_compiler/share_identical_compiles"));
 
 	// Shader cache is forcefully enabled when running the editor.
 	if (shader_cache_enabled || Engine::get_singleton()->is_editor_hint()) {

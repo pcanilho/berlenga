@@ -214,6 +214,47 @@ Established methods:
   (far shadow cascades, per-component flags). The fork already has the horizon map, so the terrain could leave the
   far cascades once every far receiver reads it.
 
+Picked (Paulo, 30 Nov): shaders compiled once and up front, then the peel restricted to screen-reading surfaces.
+The terrain leaving the far cascades was dropped: things standing in a mountain's long sunset shadow would take it
+from the horizon map's 16 directions and quantised angles instead of the sun's own view.
+
+### Design: compile shaders once, up front
+
+Two changes, both leaving the compiled code untouched (same source in, same SPIR-V out):
+- **Identical code compiles once** (`rendering/shader_compiler/share_identical_compiles`). `ShaderRD` keys each
+  compiled variant by the version's source hash (the disk cache's own key) and the variant index. The first worker
+  to reach a key compiles it; a worker that finds the key compiling waits for it, then builds its shader from the
+  same bytes, as a cache load does. A worker only ever waits on a compile already running on another thread, which
+  itself waits on nothing, so the pool cannot deadlock. The table lives while any compile group is in flight and is
+  cleared when the last one ends; the disk cache serves later loads. This is the same idea as Unreal's PSO cache
+  and Godot's own disk cache (compiled code keyed by a hash of its source), applied to compiles in flight, which the
+  disk cache cannot see because it saves a version only once the version is first used.
+- **Variant groups start early** (`rendering/shader_compiler/early_variant_groups`). The motion vector variants
+  (Forward+ advanced group) were enabled on the first frame that drew motion vectors, so every material compiled
+  them at once and that frame waited. Now a viewport turning TAA or a temporal upscaler on tells the renderer, which
+  enables the group right away: when it happens at start-up (project settings, or a scene script before the world
+  loads) each material compiles it in the background with its other variants, as PSO precaching compiles an
+  object's likely pipelines at load. Switched on mid-game it is the same burst as before, one frame earlier.
+
+Bench `docs/bench/shader_compile`: many materials, each its own Shader, a few distinct codes; first frame, then the
+frame that turns TAA on; still for byte comparison. Disk cache off through `override.cfg` for cold runs.
+
+Results (cloud, lavapipe, 240 materials of 8 codes, disk cache on and emptied before each run):
+
+| run | identical code shared | variant groups early | time |
+|---|---|---|---|
+| frame that turns TAA on | off | on | 111.7 s |
+| frame that turns TAA on | on | on | 60.2 s |
+| materials to first frame | off | on | 66.8 s |
+| materials to first frame | on | on | 56.5 s |
+| TAA on before the materials: to first frame | off | off | 126.3 s |
+| TAA on before the materials: to first frame | on | off | 64.9 s |
+| TAA on before the materials: to first frame | on | on | 66.1 s |
+
+Every still byte-identical between the settings. Sharing halves the burst. Starting the group early gains nothing
+in this bench, where the first frame follows the materials at once; it moves that work into the loading that comes
+before a game's first frame, which only a real scene load shows.
+
 ## Results
 
 ### BLAS compaction (cloud, lavapipe)

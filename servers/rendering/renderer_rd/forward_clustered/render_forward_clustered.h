@@ -519,6 +519,7 @@ protected:
 
 	static RenderForwardClustered *singleton;
 
+	bool early_variant_groups = true;
 	bool preserve_front_facing_when_mirrored = false; // rendering/shading/overrides/preserve_front_facing_when_mirrored, read on startup.
 	// Set by the path-traced render around its transparent passes (#72): they read the
 	// trace's light cache in place of the raster lights and ambient.
@@ -739,6 +740,9 @@ protected:
 
 	// These are not used in the Forward+ path, it has different light clustering tech.
 	virtual uint32_t get_max_lights_total() override { return 0; }
+	// Starts the advanced variant group (motion vectors) as soon as a viewport needs it, so it compiles in the
+	// background while the scene loads instead of as one burst on the first frame that draws motion vectors.
+	virtual void motion_vectors_requested() override;
 	virtual uint32_t get_max_lights_per_mesh() override { return 0; }
 
 	static void _geometry_instance_dependency_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *p_tracker);
