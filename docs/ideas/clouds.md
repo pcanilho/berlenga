@@ -1204,3 +1204,22 @@ height is out of that reach is skipped before its bearing, its lumps and its tri
 seventeen. Exact: the storm-approach frame is bit-identical (pixel difference 0), and the sky pass is about 4%
 faster on the software renderer (res_buffers 570 to 545 ms, two runs each). On a GPU the saving is coherent, since
 neighbouring pixels sample similar heights.
+
+The flanking line's towers were gated at 1.3 of their radius, but a tower reaches about 1.9 (its widest turret's
+offset plus its radius, plus the edge shell): the gate cut their outer turrets off in flat vertical faces. Gated at
+the full reach now.
+
+## Dark bases and crisper crests: Nubis's in-scattering probability (30 Nov; Paulo: further improvements)
+
+Schneider's Nubis (SIGGRAPH 2017 Advances, the slides on dark edges and bases) scales the multiply scattered light
+by an in-scattering probability, the product of two terms:
+
+- depth: 0.05 + pow(density, remap(height, 0.3, 0.85, 0.5, 2.0)). Light has had room to scatter many times only some
+  way into a cloud, and the exponent climbs with height, so the edges of crests and turrets darken more sharply
+  than the soft flanks lower down.
+- vertical: pow(remap(height, 0.07, 0.14, 0.1, 1.0), 0.8). Less light scatters into a cloud from below, so the bottom
+  of each cloud is dim: the dark flat base under a sunlit body.
+
+We had the depth term only, at one exponent (on the envelope profile, floored at 0.25). Both terms are now in the
+diffuse field, the height being the fraction of the cloud type's depth over its base. The sky light and the bounce
+stay as they were, so a base in shade still reads the ground and sky light under it.

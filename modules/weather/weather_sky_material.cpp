@@ -446,13 +446,20 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// Nubis's multiple scattering as a probability field (Schneider 2022, 2023): light has had room to
 		// scatter many times only some way into a cloud, so the diffuse field fades toward its thin edge: dark
 		// edges round the billows, as photographs of cumulus show. A deck's inside (profile near 1) keeps all of it.
-		float ms_probability = mix(0.25, 1.0, smoothstep(0.0, 0.6, profile));
+		// Both as Nubis's in-scattering probability (Schneider 2017, slides on dark edges and bases): the depth term's
+		// exponent climbs with height (0.5 low down to 2 near the top, remap(h, 0.3, 0.85, 0.5, 2.0)), so the edges of
+		// the crests and turrets darken more sharply than the soft flanks lower down; and the vertical term,
+		// pow(remap(h, 0.07, 0.14, 0.1, 1.0), 0.8), dims the bottom of each cloud, where less light has scattered in
+		// from below: the dark flat base under a sunlit body.
+		float hf = clamp((p.y - wc_base_at(p.xz)) / wc_top_height(ct.y), 0.0, 1.0);
+		float depth_probability = pow(smoothstep(0.0, 0.6, profile), mix(0.5, 2.0, smoothstep(0.3, 0.85, hf)));
+		float vertical_probability = pow(mix(0.1, 1.0, clamp((hf - 0.07) / 0.07, 0.0, 1.0)), 0.8);
+		float ms_probability = mix(0.25, 1.0, depth_probability) * vertical_probability;
 		// The billows between this point and the sun (the detailed near samples) shade the scattered light too, as
 		// Nubis Cubed attenuates its scattering field by the summed density toward the sun: crests lit, creases dim.
 		light += sun_radiance * diffuse * ms_probability * exp(-cloud_surface_occlusion * tau_near) * (2.0 / (4.0 * PI));
 		// Sky light enters a cloud's outer shell only (Nubis's ambient approximation, pow(1 - profile, 0.5)),
 		// with a floor for the light the cloud's own body passes on, so a deck's inside stays lit.
-		float hf = clamp((p.y - wc_base_at(p.xz)) / wc_top_height(ct.y), 0.0, 1.0);
 		// Sky light from above is cut by the cloud over the point (Nubis Cubed scales its ambient by the summed
 		// density toward the sky; SunshineClouds2 reads the density one step up): one coarse read 100 m above,
 		// so undersides and the lee of towers darken while the tops stay open to the sky.
