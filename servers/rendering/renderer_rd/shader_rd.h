@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/os/condition_variable.h"
 #include "core/os/mutex.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
@@ -96,7 +97,22 @@ private:
 	struct CompileData {
 		Version *version;
 		int group = 0;
+		String sha1; // Set when identical code may share compiled variants.
 	};
+
+	// Identical code shares its compiled variants while a burst of compiles is in flight
+	// (for example, enabling a variant group recompiles every material at once, and many
+	// materials carry the same code). Keyed by version sha1 and variant index.
+	struct SharedVariant {
+		Vector<uint8_t> bytes;
+		bool done = false;
+	};
+	BinaryMutex shared_variants_mutex;
+	ConditionVariable shared_variants_cond;
+	HashMap<String, SharedVariant> shared_variants;
+	uint32_t shared_variants_in_flight = 0;
+	bool _compile_variant_shared(uint32_t p_variant, const CompileData &p_data, const String &p_key, Vector<uint8_t> &r_bytes);
+	void _compile_variant_publish(const String &p_key, const Vector<uint8_t> &p_bytes);
 
 	// Vector will have the size of SHADER_STAGE_MAX and unused stages will have empty strings.
 	void _compile_variant(uint32_t p_variant, CompileData p_data);
@@ -154,6 +170,7 @@ private:
 	static bool shader_cache_save_compressed;
 	static bool shader_cache_save_compressed_zstd;
 	static bool shader_cache_save_debug;
+	static bool share_identical_compiles;
 	bool shader_cache_user_dir_valid = false;
 	bool shader_cache_res_dir_valid = false;
 
@@ -261,6 +278,7 @@ public:
 	static void set_shader_cache_save_compressed(bool p_enable);
 	static void set_shader_cache_save_compressed_zstd(bool p_enable);
 	static void set_shader_cache_save_debug(bool p_enable);
+	static void set_share_identical_compiles(bool p_enable);
 
 	static Vector<RD::ShaderStageSPIRVData> compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers);
 	static PackedByteArray save_shader_cache_bytes(const LocalVector<int> &p_variants, const Vector<Vector<uint8_t>> &p_variant_data);
