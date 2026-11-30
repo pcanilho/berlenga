@@ -196,6 +196,8 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	static constexpr int ROUGH_STRIDE = 8;
 	LocalVector<uint8_t> block_exact;
 	int blocks_rough = 0;
+	int block_wait_frames = 0; // _finish_blocks: frames a finished batch waited for the meshes
+	std::atomic<int> blocks_done{ 0 }; // rebuild(): blocks its first read finished (its progress bar)
 	struct BlockJob {
 		int block = 0;
 		bool done = false;

@@ -319,3 +319,11 @@ nesting.
   ground build that comes due meanwhile waits for the next frame. Both now start on the next frame rather than in a
   deferred call, where Godot's dialog cannot open.
 - The ground still coming in at full detail after the freeze shows in the status bar ("Ground detail", pieces read).
+
+Checked in the editor itself (a virtual display, 56 km world, Generate pressed), which found four things, all fixed:
+the bar sat at 5% through erosion (now weighted by time: erosion fills 5 to 65%); reading the heights showed no
+movement (now counts its pieces); Godot's dialogs opened with a full bar before the first step; and Godot 4 never
+puts its background tasks (`EditorProgressBG`) on screen, so they now sit in the bottom bar before the version. It
+also showed that in the editor a huge world's full-detail ground never came in: each finished batch of 4 m pieces
+waited for a moment with no mesh batch running, and in the editor's view a new one starts every frame. A finished
+batch now waits at most four frames.

@@ -3346,6 +3346,10 @@ bool Landscape3D::_read_block(int p_block, const TerrainGenerator3D *p_gen, Loca
 }
 
 void Landscape3D::_coarse_block_task(uint32_t p_block, void *p_userdata) {
+	struct Done {
+		std::atomic<int> &n;
+		~Done() { n.fetch_add(1); }
+	} done{ blocks_done };
 	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
 	const int bx_n = (cgw + COARSE_BLOCK - 1) / COARSE_BLOCK;
 	const int cx0 = int(p_block % bx_n) * COARSE_BLOCK, cz0 = int(p_block / bx_n) * COARSE_BLOCK;
@@ -3360,6 +3364,10 @@ void Landscape3D::_coarse_block_task(uint32_t p_block, void *p_userdata) {
 
 // rebuild()'s quick look: the cached block, or every ROUGH_STRIDE-th point read and the rest bilinear between them.
 void Landscape3D::_rough_block_task(uint32_t p_block, void *p_userdata) {
+	struct Done {
+		std::atomic<int> &n;
+		~Done() { n.fetch_add(1); }
+	} done{ blocks_done };
 	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
 	const int bx_n = (cgw + COARSE_BLOCK - 1) / COARSE_BLOCK;
 	const int cx0 = int(p_block % bx_n) * COARSE_BLOCK, cz0 = int(p_block / bx_n) * COARSE_BLOCK;
@@ -3474,9 +3482,17 @@ void Landscape3D::_finish_blocks(bool p_wait) {
 	if (block_group < 0) {
 		return;
 	}
-	if (!p_wait && (mesh_group >= 0 || !WorkerThreadPool::get_singleton()->is_group_task_completed(block_group))) {
-		return;
+	if (!p_wait) {
+		if (!WorkerThreadPool::get_singleton()->is_group_task_completed(block_group)) {
+			return;
+		}
+		// Between mesh batches; but where a new batch starts every frame (the editor's view), after a few frames
+		// the batch is stopped (its meshes are made again), or the blocks would never come in.
+		if (mesh_group >= 0 && ++block_wait_frames < 4) {
+			return;
+		}
 	}
+	block_wait_frames = 0;
 	_cancel_meshes();
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(block_group);
 	block_group = -1;
@@ -4491,7 +4507,7 @@ Callable Landscape3D::get_rebuild_button() {
 bool Landscape3D::rebuild() {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	rebuild_pending = false;
-	WorldProgress progress("landscape", RTR("Building the ground"), 4);
+	WorldProgress progress("landscape", RTR("Building the ground"), 100);
 	clear();
 	// Valid points from the source (vw x vh), then the grid rounded up to whole chunks, clamped at the far edges.
 	Ref<Image> img;
@@ -4583,12 +4599,14 @@ bool Landscape3D::rebuild() {
 			const int blocks = ((cgw + COARSE_BLOCK - 1) / COARSE_BLOCK) * ((cgh + COARSE_BLOCK - 1) / COARSE_BLOCK);
 			block_exact.resize(blocks);
 			memset(block_exact.ptr(), 0, blocks);
+			blocks_done.store(0);
 			g = pool->add_template_group_task(this, quick ? &Landscape3D::_rough_block_task : &Landscape3D::_coarse_block_task, (void *)gen, blocks, -1, true, SNAME("Landscape3D"));
 		} else {
 			g = pool->add_template_group_task(this, &Landscape3D::_coarse_task, (void *)gen, (gh - 1) / 4 + 1, -1, true, SNAME("Landscape3D"));
 		}
+		const int total = paged ? int(block_exact.size()) : 0;
 		while (!pool->is_group_task_completed(g)) {
-			progress.step(RTR("Reading the heights"), 0);
+			progress.step(total > 0 ? vformat(RTR("Reading the heights: %d of %d pieces"), blocks_done.load(), total) : RTR("Reading the heights"), total > 0 ? 80 * blocks_done.load() / total : 0);
 			OS::get_singleton()->delay_usec(10000);
 		}
 		pool->wait_for_group_task_completion(g);
@@ -4617,7 +4635,7 @@ bool Landscape3D::rebuild() {
 	}
 	_bump_height_gen(); // the heights filled in
 	const uint64_t t_src = OS::get_singleton()->get_ticks_usec();
-	progress.step(RTR("Measuring"), 1);
+	progress.step(RTR("Measuring"), 82);
 	WorkerThreadPool::GroupID g = pool->add_template_group_task(this, &Landscape3D::_measure_task, (void *)nullptr, cw * ch, -1, true, SNAME("Landscape3D"));
 	pool->wait_for_group_task_completion(g);
 	if (streaming) {
@@ -4674,9 +4692,9 @@ bool Landscape3D::rebuild() {
 			_apply_miss(miss, false);
 		}
 	}
-	progress.step(RTR("Tiles"), 2);
+	progress.step(RTR("Tiles"), 90);
 	_build_tiles(paged && quick && MIN(COARSE, levels - 1) >= 2);
-	progress.step(RTR("The first view"), 3);
+	progress.step(RTR("The first view"), 94);
 	const uint64_t t_measure = OS::get_singleton()->get_ticks_usec();
 	_create_instances();
 	Camera3D *cam = _camera();
