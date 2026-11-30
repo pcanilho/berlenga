@@ -596,3 +596,40 @@ Check (terrain_gen `--landscape-test`): a paged ground built from an empty cache
 from the cache draw the same triangles. Frames from the basin floor (4 m, paged, 640 x 360) against the ones before
 the cache: raster no pixel off by more than 24 of 255, path traced 0.007%. The worst frame is now mesh building as the camera moves (14,000 builds in
 600 frames); fix 3 and moving the mesh builds off the frame are next.
+
+## Item 6: the far forest band on the ground (30 Nov, built)
+
+Past the reach of the plant bands (5 km) the forest has to stay on the ground or the ring's lower slopes turn bare
+grey. Serious Sam 4 (Croteam, GDC 2019, "Rendering of the Large Open Worlds") splats the forest "into terrain at
+distance beyond forest imposters": the terrain shader takes the forest's colour from a coarse map. The canopy map
+contract (far-ring-occlusion-streaming.md, "Canopy map (contract, 30 Nov)") gives that map: VegetationField3D
+publishes `terrain_canopy_map` (closure, top height, conifer share, leaves on), `terrain_canopy_color` (crowns seen
+from above) and `terrain_canopy_rect`.
+
+TerrainMaterial3D `canopy_far_enabled` (on), `canopy_start` 5000 m, `canopy_fade` 1000 m, `canopy_shade` 0.8:
+
+- Past `canopy_start` the ground's albedo fades to the crowns' colour by closure, roughness to 0.9, specular 0.35.
+- The normal tilts by the gradient of the canopy top (64 m x G x closure) from four neighbouring texels, so stand
+  edges catch the sun or fall into shade instead of reading as paint.
+- Snow lies on conifer crowns by the conifer share (a quarter of the ground's snow).
+- No map (rect zero) leaves the ground as it was.
+
+Ring bench `--canopy-test` publishes a stand-in map (forest below 2,600 m on slopes under 50 degrees) to see the band
+without a field; `--mset=canopy_far_enabled:false` for the off frame. Next: `canopy_start` should follow where the
+tree forms actually end (a reach global from the vegetation side), not a fixed 5 km.
+
+## The scaly pattern on the nest's lower faces (30 Nov, traced, not fixed)
+
+Seen on the 16 m nest's lower faces (and in a plain 16 m world): rows of cell-sized steps along every gully side.
+It goes with `--no-strata`, so it comes from the hard and soft bands. On a 16 m grid a 32 m hard bed on a 60 degree
+face is one or two cells wide; each cell takes the rock at its centre, so contacts follow the grid and every chute
+steps at every bed in line with its neighbours.
+
+Tried: the bands' contact widened to each cell's height span (filtered procedural patterns, Ebert et al.,
+Texturing and Modeling, "Antialiasing"), on hillslopes, then also on chutes up to ten times the channel head's area,
+with rivers keeping the point sample so falls still step. The coarse world barely moves (relief scale 1.294 to
+1.283), but the steps stay in the hillshade: the rivers' own point sample still cuts them. Not pushed.
+
+Next: treat the bands as a sub-cell profile along each river (the rock a river crosses within a cell, as in layered
+rock stream power models, Forte et al. 2016; Perne et al. 2017), or keep beds thicker than two cells' height span.
+Any fix changes worlds with strata (on by default), so it goes to Paulo with before and after.

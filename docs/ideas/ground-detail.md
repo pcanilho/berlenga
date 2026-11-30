@@ -1111,12 +1111,17 @@ systems do the same per instance by size, with a cull distance per instance or p
 start/end cull distances; Ghost of Tsushima's grass widens survivors instead, which the far tier already does for big
 stones). Here per stone:
 
-- Past the pebble class's reach its cells keep going as tail cells, out to where the biggest stone (0.5 m) is
-  ground_detail_pixels tall (capped at four times ground_detail_max_radius). A tail cell holds only the stones at least
-  as big as one that is that tall at the cell's nearest point; the draws are made all the same, so the stones kept lie
+- Past the pebble class's reach its stones keep going in tail blocks of 4 x 4 pebble cells (32 m), out to where the
+  biggest stone (0.5 m) is ground_detail_pixels tall (capped at four times ground_detail_max_radius). A block holds,
+  for each of its cells past the reach, only the stones at least as big as one that is that tall at its nearest such
+  cell; each cell is placed with its own rect and seed and the draws are made all the same, so the stones kept lie
   exactly where the full cell has them and nothing moves when the camera comes closer.
-- The size bound is stepped by a quarter, so a tail cell is laid again (with its smaller stones, swapped in once built)
-  only after the camera has come a good way closer. Tail cells have no tiles of piles (a few single stones) and are
-  streamed after the finest class, so the stones at the camera's feet come first.
+- Blocks, not cells: the first build used 8 m tail cells, and each drew its own set of shapes for a handful of stones
+  (several times the draw calls of the whole field in a rubble view). A block draws one set for sixteen cells.
+- The size bound is stepped by a quarter, so a block is laid again (with its smaller stones, swapped in once built)
+  only after the camera has come a good way closer, or when the reach moves over some of its cells. A pebble cell
+  leaving the reach is kept until its block holds its big stones, and a block the reach covers goes once the cells under
+  it are down, so nothing blinks. Blocks have no tiles of piles (a few single stones), are streamed after the finest
+  class, so the stones at the camera's feet come first, and are laid again on relief, hole and snow changes like cells.
 - The aggregate past the reach is unchanged (the class's mean grain on the bed; the big stones stand over it).
 - `ground_detail_tail` (on). Bench: rocks --no-tail for the before frame.

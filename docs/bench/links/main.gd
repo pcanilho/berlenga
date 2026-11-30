@@ -16,6 +16,8 @@ extends Node3D
 #             windward wall running with streaks and its lee wall drier, or the same block dry
 #   godot --path docs/bench/links -- --curtains=out.png [--curtains-off] [--pt]   a downpour's haze across a row of dark
 #             blocks, in curtains carried by the wind, or even (rain_curtains off)
+#   godot --path docs/bench/links -- --spray=out.png [--spray-off] [--pt]   tall grass on a slope in a windy downpour,
+#             with or without the rain's splash spray
 #   godot --path docs/bench/links -- --near-ground=out.png [--near-off] [--pt]   a grey block on a snowfield, its shaded
 #             wall lit from below by the snow through the sky's lower hemisphere (WorldGround.albedo_at), or the fixed far albedo
 #   godot --path docs/bench/links -- --cutout=out.png [--cutout-off] [--pt]   a figure behind a wall and under a roof seen
@@ -263,6 +265,10 @@ func _ready() -> void:
 			await _cutout_view(a.substr(9), OS.get_cmdline_user_args().has("--cutout-off"), OS.get_cmdline_user_args().has("--pt"))
 			get_tree().quit()
 			return
+		if a.begins_with("--spray="):
+			await _spray_view(a.substr(8), OS.get_cmdline_user_args().has("--spray-off"), OS.get_cmdline_user_args().has("--pt"))
+			get_tree().quit()
+			return
 		if a.begins_with("--curtains="):
 			await _curtain_view(a.substr(11), OS.get_cmdline_user_args().has("--curtains-off"), OS.get_cmdline_user_args().has("--pt"))
 			get_tree().quit()
@@ -341,6 +347,7 @@ func _ready() -> void:
 	await _curtain_tests()
 	await _cutout_tests()
 	await _near_ground_tests()
+	await _spray_tests()
 	await _shadow_budget_tests()
 	await _flicker_tests()
 	_relief_contract_tests()
@@ -3222,6 +3229,122 @@ func _blue_share(img: Image, cam: Camera3D, at: Vector3) -> float:
 class SnowGround extends WorldGround:
 	func _albedo_at(_p: Vector3) -> Color:
 		return Color(0.85, 0.87, 0.9, 1.0)
+
+
+# Tall grass on a slope rising along x, in 40 mm/h of rain and a 12 m/s wind, under an overcast sky.
+func _spray_view(path: String, off: bool, pt: bool) -> void:
+	get_viewport().size = Vector2i(640, 360) if pt else Vector2i(1280, 720)
+	WorldContracts.clear_overrides()
+	WorldContracts.set_ground(SlopeGround.new())
+	var root := Node3D.new()
+	add_child(root)
+	var env := WorldEnvironment.new()
+	env.environment = Environment.new()
+	env.environment.background_mode = Environment.BG_SKY
+	env.environment.sky = Sky.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.42, 0.45, 0.5)
+	sky_mat.sky_horizon_color = Color(0.55, 0.57, 0.6)
+	sky_mat.ground_horizon_color = Color(0.55, 0.57, 0.6)
+	sky_mat.ground_bottom_color = Color(0.2, 0.2, 0.2)
+	env.environment.sky.sky_material = sky_mat
+	env.environment.tonemap_mode = Environment.TONE_MAPPER_AGX
+	if pt:
+		env.environment.pathtracing_samples_per_pixel = 16
+		env.environment.pathtracing_max_bounces = 2
+	root.add_child(env)
+	root.set_meta("env", env)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-50, 30, 0)
+	sun.light_energy = 0.3
+	root.add_child(sun)
+	var m := _new_map()
+	m.reparent(root)
+	m.wind_speed = 12.0
+	m.wind_direction = Vector2(1, 0)
+	m.snap_to_settings()
+	var ground_mat := StandardMaterial3D.new()
+	ground_mat.albedo_color = Color(0.12, 0.1, 0.07)
+	var floor_mi := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(300, 300)
+	floor_mi.mesh = pm
+	floor_mi.material_override = ground_mat
+	floor_mi.rotation = Vector3(0, 0, atan(0.1))
+	root.add_child(floor_mi)
+	var grass_mat := StandardMaterial3D.new()
+	grass_mat.albedo_color = Color(0.2, 0.3, 0.1)
+	var blade := BoxMesh.new()
+	blade.size = Vector3(0.04, 1.2, 0.04)
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = blade
+	mm.instance_count = 40000
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for i in mm.instance_count:
+		var x := rng.randf_range(-40.0, 40.0)
+		var z := rng.randf_range(-60.0, 6.0)
+		var b := Basis(Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized(), rng.randf_range(0.0, 0.3))
+		mm.set_instance_transform(i, Transform3D(b, Vector3(x, 0.1 * x + 0.6, z)))
+	var grass := MultiMeshInstance3D.new()
+	grass.multimesh = mm
+	grass.material_override = grass_mat
+	root.add_child(grass)
+	var cam := Camera3D.new()
+	cam.position = Vector3(0, 3.0, 10)
+	cam.rotation_degrees = Vector3(-8, 0, 0)
+	cam.fov = 60.0
+	root.add_child(cam)
+	cam.make_current()
+	var rain: Node3D = ClassDB.instantiate("RainFall3D")
+	rain.rainfall_rate_override = 40.0
+	rain.spray_enabled = not off
+	root.add_child(rain)
+	for i in 60:
+		await RenderingServer.frame_post_draw
+	if pt:
+		env.environment.pathtracing_enabled = true
+		for i in 60:
+			await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(path)
+	print("saved ", path, " spray at the ground %.4f /m" % m.get_precipitation_extinction_at(Vector3(0, 0.1, 0)))
+	WorldContracts.set_ground(null)
+
+
+# A slope rising 1 m in 10 along +x.
+class SlopeGround extends WorldGround:
+	func _height_at(p: Vector3) -> float:
+		return 0.1 * p.x
+
+
+# A local haze layer lies on the ground under each point, not flat at its centre's height; rain pushes its splash
+# spray as one, thicker at the ground than above.
+func _spray_tests() -> void:
+	WorldContracts.clear_overrides()
+	WorldContracts.set_ground(SlopeGround.new())
+	var m := _new_map()
+	var key := Node.new()
+	add_child(key)
+	m.set_precipitation_extinction(key, 0.1, 1.0, 0.99, Vector3(0, 0, 0), 100.0)
+	var up: float = m.get_precipitation_extinction_at(Vector3(40, 5, 0))
+	var down: float = m.get_precipitation_extinction_at(Vector3(-40, -3, 0))
+	_check("haze layers: a local layer lies 1 m deep on the ground uphill and downhill alike", absf(up - 0.1 * exp(-1.0)) < 0.002 and absf(down - 0.1 * exp(-1.0)) < 0.002, "%.4f uphill, %.4f downhill at 1 m (0.0368 wanted)" % [up, down])
+	m.clear_precipitation_extinction(key)
+	key.queue_free()
+	var rain: Node3D = ClassDB.instantiate("RainFall3D")
+	rain.rainfall_rate_override = 20.0
+	m.add_child(rain)
+	for i in 6:
+		await get_tree().physics_frame
+	var low: float = m.get_precipitation_extinction_at(Vector3(0, 0.1, 0))
+	var high: float = m.get_precipitation_extinction_at(Vector3(0, 30, 0))
+	var want: float = RainFall3D.splash_spray_extinction(20.0, 0.0)
+	_check("rain spray: a downpour's splash spray lies over the ground", low - high > 0.8 * want and high > 0.0, "%.4f /m at the ground, %.4f at 30 m, spray in calm air %.4f" % [low, high, want])
+	rain.queue_free()
+	m.queue_free()
+	WorldContracts.set_ground(null)
+	await get_tree().process_frame
 
 
 # A grey block on a snowfield under WeatherSkyMaterial, the sun low behind it; the camera sees its shaded wall and the

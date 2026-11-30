@@ -60,6 +60,15 @@ void WeatherMap3D::set_precipitation_extinction(Object *p_source, float p_sigma,
 	s->centre = p_centre;
 	s->radius = p_radius;
 	s->fall_speed = MAX(p_fall_speed, 0.0f);
+	if (s->radius > 0.0f && s->height_scale > 0.0f) {
+		const float step = 2.0f * s->radius / (HAZE_GROUND_N - 1);
+		const Vector2 c(s->ground_origin.x + 0.5f * s->ground_step * (HAZE_GROUND_N - 1), s->ground_origin.y + 0.5f * s->ground_step * (HAZE_GROUND_N - 1));
+		if (s->ground.is_empty() || Math::abs(step - s->ground_step) > 1e-3f * step || Vector2(p_centre.x, p_centre.z).distance_to(c) > step) {
+			_bake_haze_ground(*s);
+		}
+	} else {
+		s->ground.clear();
+	}
 	applied_haze = -1.0f;
 	if (is_inside_tree()) {
 		_apply_haze();
@@ -90,12 +99,68 @@ float WeatherMap3D::_haze_base(const HazeSource &p_source) const {
 	return p_source.radius > 0.0f ? p_source.centre.y : ground_height;
 }
 
+// The ground under a local layer, on a grid over its area: a layer set at one base height would stand as a bank as
+// deep as the fall of the ground downhill of its centre, and be buried uphill. WorldGround.height_at (the drawn
+// surface; the first static surface where there is no ground), else the terrain the weather sees.
+void WeatherMap3D::_bake_haze_ground(HazeSource &p_source) {
+	const int n = HAZE_GROUND_N;
+	p_source.ground_step = 2.0f * p_source.radius / (n - 1);
+	p_source.ground_origin = Vector2(p_source.centre.x, p_source.centre.z) - Vector2(p_source.radius, p_source.radius);
+	p_source.ground.resize(n * n);
+	const WorldGround *wg = WorldContracts::ground();
+	const bool contract = wg && (wg->has_provider() || wg->get_script_instance());
+	float lo = 1e30f;
+	float hi = -1e30f;
+	for (int z = 0; z < n; z++) {
+		for (int x = 0; x < n; x++) {
+			const Vector3 p(p_source.ground_origin.x + x * p_source.ground_step, p_source.centre.y + 50.0f, p_source.ground_origin.y + z * p_source.ground_step);
+			float g = contract ? wg->height_at(p) : contract_ground_height_at(p);
+			if (!Math::is_finite(g)) {
+				g = p_source.centre.y;
+			}
+			p_source.ground[z * n + x] = g;
+			lo = MIN(lo, g);
+			hi = MAX(hi, g);
+		}
+	}
+	p_source.ground_min = lo;
+	p_source.ground_max = hi;
+	Ref<Image> img = Image::create_empty(n, n, false, Image::FORMAT_RF);
+	for (int z = 0; z < n; z++) {
+		for (int x = 0; x < n; x++) {
+			img->set_pixel(x, z, Color(p_source.ground[z * n + x], 0, 0));
+		}
+	}
+	if (p_source.ground_texture.is_valid() && p_source.ground_texture->get_width() == n) {
+		p_source.ground_texture->update(img);
+	} else {
+		p_source.ground_texture = ImageTexture::create_from_image(img);
+	}
+}
+
+float WeatherMap3D::_haze_ground_at(const HazeSource &p_source, const Vector3 &p_position) const {
+	const int n = HAZE_GROUND_N;
+	if (p_source.ground.size() != uint32_t(n * n) || p_source.ground_step <= 0.0f) {
+		return _haze_base(p_source);
+	}
+	const float fx = CLAMP((p_position.x - p_source.ground_origin.x) / p_source.ground_step, 0.0f, float(n - 1));
+	const float fz = CLAMP((p_position.z - p_source.ground_origin.y) / p_source.ground_step, 0.0f, float(n - 1));
+	const int x0 = MIN(int(fx), n - 2);
+	const int z0 = MIN(int(fz), n - 2);
+	const float tx = fx - x0;
+	const float tz = fz - z0;
+	const float *g = p_source.ground.ptr();
+	const float a = Math::lerp(g[z0 * n + x0], g[z0 * n + x0 + 1], tx);
+	const float b = Math::lerp(g[(z0 + 1) * n + x0], g[(z0 + 1) * n + x0 + 1], tx);
+	return Math::lerp(a, b, tz);
+}
+
 float WeatherMap3D::get_precipitation_extinction_at(Vector3 p_position) const {
 	float sigma = 0.0f;
 	for (const HazeSource &h : haze_sources) {
 		float s = h.sigma * _haze_weight(h, p_position);
 		if (h.height_scale > 0.0f) {
-			s *= Math::exp(-MAX(p_position.y - _haze_base(h), 0.0f) / h.height_scale);
+			s *= Math::exp(-MAX(p_position.y - _haze_ground_at(h, p_position), 0.0f) / h.height_scale);
 		}
 		sigma += s;
 	}
@@ -312,6 +377,18 @@ void WeatherMap3D::_apply_haze() {
 			}
 			continue;
 		}
+		const bool follow = h.radius > 0.0f && !h.ground.is_empty() && h.ground_texture.is_valid();
+		if (h.volume && follow != h.follow_material.is_valid()) {
+			h.volume->queue_free();
+			h.volume = nullptr;
+		}
+		if (!follow) {
+			h.follow_material.unref();
+		}
+		if (follow) {
+			_apply_follow_layer(h, float(get_physics_process_delta_time()));
+			continue;
+		}
 		if (!h.volume) {
 			h.material.instantiate();
 			h.volume = memnew(FogVolume);
@@ -352,6 +429,105 @@ void WeatherMap3D::_apply_haze() {
 // rain at the camera, times a lognormal of two octaves of value noise drawn out upright into shafts, its mean 1 (the
 // constant fitted over the noise's own spread), so the haze moves, not grows. The path tracer reads the froxels on
 // its camera rays. Off (rain_curtains) or with no falling precipitation, the haze is even as before.
+// A local layer over the terrain (_bake_haze_ground()): sigma exp(-(y - ground) / H) over the ground under each point,
+// fading out over the outer 30% of its radius as get_precipitation_extinction_at(). Air near the ground in a wind is
+// not a smooth sheet: the turbulence sweeps the suspended drops and grains into streaks along the wind that ride it
+// (sweeps and ejections over a canopy, Raupach et al. 1996; blown sand's and snow's streamers, Baas and Sherman 2005), so the
+// density is spread by a lognormal over noise stretched downwind, its mean kept, the pattern drifting with the wind
+// near the ground.
+static const char *HAZE_FOLLOW_SHADER = R"(shader_type fog;
+uniform sampler2D ground_map : filter_linear, repeat_disable;
+uniform vec4 ground_rect; // origin x, z; span from the first texel centre to the last; texels
+uniform float density;
+uniform float inv_height;
+uniform float albedo;
+uniform vec3 centre_radius;
+uniform vec3 drift;
+uniform vec2 wind_dir = vec2(1.0, 0.0);
+uniform float streaks = 1.0;
+uniform float layer_height = 1.0;
+
+float follow_hash(ivec3 c) {
+	uint h = (uint(c.x) * 73856093u) ^ (uint(c.y) * 19349663u) ^ (uint(c.z) * 83492791u);
+	h ^= h >> 16u;
+	h *= 0x7feb352du;
+	h ^= h >> 15u;
+	h *= 0x846ca68bu;
+	h ^= h >> 16u;
+	return float(h & 0xffffffu) / 16777216.0;
+}
+float follow_noise(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = p - i;
+	f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	ivec3 c = ivec3(i);
+	float x00 = mix(follow_hash(c), follow_hash(c + ivec3(1, 0, 0)), f.x);
+	float x10 = mix(follow_hash(c + ivec3(0, 1, 0)), follow_hash(c + ivec3(1, 1, 0)), f.x);
+	float x01 = mix(follow_hash(c + ivec3(0, 0, 1)), follow_hash(c + ivec3(1, 0, 1)), f.x);
+	float x11 = mix(follow_hash(c + ivec3(0, 1, 1)), follow_hash(c + ivec3(1, 1, 1)), f.x);
+	return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
+}
+
+void fog() {
+	vec3 p = WORLD_POSITION;
+	vec2 uv = ((p.xz - ground_rect.xy) / ground_rect.z * (ground_rect.w - 1.0) + 0.5) / ground_rect.w;
+	float above = p.y - textureLod(ground_map, uv, 0.0).r;
+	float d = length(p.xz - centre_radius.xy);
+	float e = (1.0 - smoothstep(0.7 * centre_radius.z, centre_radius.z, d)) * step(-2.0, above);
+	float l = 1.0;
+	if (streaks > 0.0) {
+		// Streaks about 8 m along the wind, 2 m across, as tall as the layer.
+		vec3 q = p - drift;
+		vec3 c = vec3(dot(q.xz, wind_dir) / 8.0, above / max(layer_height, 0.3), dot(q.xz, vec2(-wind_dir.y, wind_dir.x)) / 2.0);
+		float n = follow_noise(c) * 0.65 + follow_noise(c * 2.3 + vec3(0.37, 0.11, 0.73)) * 0.35;
+		// z's variance is about 0.79 (the curtains'); sigma 0.9, scaled to mean 1.
+		l = exp(streaks * 0.9 * (n - 0.5) * 6.0 - streaks * streaks * 0.32);
+	}
+	DENSITY = density * exp(-max(above, 0.0) * inv_height) * e * l;
+	ALBEDO = vec3(albedo);
+}
+)";
+
+void WeatherMap3D::_apply_follow_layer(HazeSource &p_source, float p_dt) {
+	HazeSource &h = p_source;
+	if (h.follow_material.is_null()) {
+		Ref<Shader> shader;
+		shader.instantiate();
+		shader->set_code(HAZE_FOLLOW_SHADER);
+		h.follow_material.instantiate();
+		h.follow_material->set_shader(shader);
+	}
+	if (!h.volume) {
+		h.volume = memnew(FogVolume);
+		h.volume->set_shape(RSE::FOG_VOLUME_SHAPE_BOX);
+		h.volume->set_material(h.follow_material);
+		h.volume->set_as_top_level(true);
+		add_child(h.volume, false, INTERNAL_MODE_BACK);
+	}
+	// The wind near the ground carries the streaks.
+	const Vector3 w = get_wind_at(h.centre, 2.0f);
+	const Vector2 w2(w.x, w.z);
+	h.drift += Vector3(w.x, 0.0f, w.z) * MAX(p_dt, 0.0f);
+	const float span = h.ground_step * (HAZE_GROUND_N - 1);
+	ShaderMaterial *m = h.follow_material.ptr();
+	m->set_shader_parameter("ground_map", h.ground_texture);
+	m->set_shader_parameter("ground_rect", Vector4(h.ground_origin.x, h.ground_origin.y, span, float(HAZE_GROUND_N)));
+	m->set_shader_parameter("density", h.sigma);
+	m->set_shader_parameter("inv_height", 1.0f / h.height_scale);
+	m->set_shader_parameter("albedo", h.albedo);
+	m->set_shader_parameter("centre_radius", Vector3(h.centre.x, h.centre.z, h.radius));
+	m->set_shader_parameter("drift", h.drift);
+	m->set_shader_parameter("wind_dir", w2.length() > 0.1f ? w2.normalized() : Vector2(1.0f, 0.0f));
+	// Calm air leaves the layer smooth; the streaks come in with the wind (a moderate breeze and up).
+	m->set_shader_parameter("streaks", Math::smoothstep(1.0f, 6.0f, float(w2.length())));
+	m->set_shader_parameter("layer_height", h.height_scale);
+	// From under the lowest ground to eight scale heights over the highest.
+	const float bottom = h.ground_min - 2.0f;
+	const float top = h.ground_max + 8.0f * h.height_scale;
+	h.volume->set_size(Vector3(span, top - bottom, span));
+	h.volume->set_global_position(Vector3(h.ground_origin.x + 0.5f * span, 0.5f * (bottom + top), h.ground_origin.y + 0.5f * span));
+}
+
 void WeatherMap3D::_apply_curtains(float p_sigma, float p_albedo, float p_fall, float p_rain_ref, const Vector3 &p_at, float p_reach, float p_dt) {
 	if (p_sigma <= 0.0f) {
 		if (curtain_volume) {

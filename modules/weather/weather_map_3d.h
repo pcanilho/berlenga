@@ -529,7 +529,21 @@ private:
 		float fall_speed = 0.0f; // m/s of the falling precipitation; > 0 (with no height scale): drawn in curtains
 		FogVolume *volume = nullptr;
 		Ref<FogMaterial> material;
+		// A local layer near the ground (radius and height scale > 0) follows the terrain: the ground's height on a
+		// grid over its area (WorldGround.height_at), drawn by a fog shader streaked and drifting with the wind.
+		Ref<ShaderMaterial> follow_material;
+		Ref<ImageTexture> ground_texture;
+		LocalVector<float> ground;
+		Vector2 ground_origin;
+		float ground_step = 0.0f;
+		float ground_min = 0.0f;
+		float ground_max = 0.0f;
+		Vector3 drift;
 	};
+	static constexpr int HAZE_GROUND_N = 64;
+	void _bake_haze_ground(HazeSource &p_source);
+	float _haze_ground_at(const HazeSource &p_source, const Vector3 &p_position) const;
+	void _apply_follow_layer(HazeSource &p_source, float p_dt);
 	LocalVector<HazeSource> haze_sources;
 	bool aerosol_haze = true;
 	float haze_visibility = 40.0f; // km, dry air (relative humidity 0)

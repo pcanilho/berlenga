@@ -541,6 +541,28 @@ float RainFall3D::rain_extinction(float p_rate_mm_h) {
 	return 8000.0f * float(Math::PI) * 0.5f * 2.0f / (l * l * l) * 1e-6f * rain_fit_share(p_rate_mm_h);
 }
 
+// Splash spray: a drop splashing on wet ground, water or leaves throws secondary drops from tens of micrometres to
+// millimetres (Stow and Stainer 1977; Yarin 2006). The big ones fall straight back; the fine ones (about 50 um
+// radius, settling at 0.3 m/s by Stokes' law) hang in a layer over the ground, the white smoke over the ground in a
+// downpour. Taken as 5% of the rain's mass in those, the layer holds the flux over the settling speed at its foot
+// (what settles out each second is what comes in), sigma = 1.5 eta R / (v_s r) by geometric optics: 0.014 per m at
+// 10 mm/h, 0.07 at 50. Wind raises it (an assumed doubling by 10 m/s for the drops shaken and stripped off wet
+// foliage and the slanting impacts, not a fitted law) and lifts it: the eddy diffusivity over a short canopy,
+// k u* z, over the settling speed sets the height (0.05 m per m/s of wind on top of the splashes' own 0.3 m).
+float RainFall3D::splash_spray_extinction(float p_rate_mm_h, float p_wind10) {
+	if (p_rate_mm_h <= 0.0f) {
+		return 0.0f;
+	}
+	constexpr float RADIUS = 50e-6f; // m
+	const float settling = 2.0f / 9.0f * 1000.0f * 9.81f * RADIUS * RADIUS / 1.8e-5f;
+	const float eta = 0.05f * (1.0f + CLAMP(p_wind10 / 10.0f, 0.0f, 2.0f));
+	return 1.5f * eta * (p_rate_mm_h / 3.6e6f) / (settling * RADIUS) * rain_fit_share(p_rate_mm_h);
+}
+
+float RainFall3D::splash_spray_height(float p_wind10) {
+	return CLAMP(0.3f + 0.05f * MAX(p_wind10, 0.0f), 0.3f, 2.0f);
+}
+
 float RainFall3D::splash_parameter(float p_size_mm, float p_speed) {
 	const float d = MAX(p_size_mm, 0.01f) * 0.001f;
 	const float we = 1000.0f * p_speed * p_speed * d / 0.072f;
@@ -911,7 +933,8 @@ void RainFall3D::_update(double p_delta) {
 	cur_ratio = falling_enabled ? CLAMP(wanted / MAX(max_drops, 1), 0.0f, 1.0f) : 0.0f;
 	// Past the budget each streak stands for several drops (energy kept, up to eight).
 	cur_weight = CLAMP(wanted / MAX(float(max_drops), 1.0f), 1.0f, 8.0f);
-	const float turb = turbulence * 2.5f * 0.41f * (weather ? weather->get_wind_at(center, 10.0f).length() : 0.0f) / Math::log(10.0f / 0.03f);
+	cur_wind10 = weather ? weather->get_wind_at(center, 10.0f).length() : 0.0f;
+	const float turb = turbulence * 2.5f * 0.41f * cur_wind10 / Math::log(10.0f / 0.03f);
 	turb_clock += p_delta;
 	for (Ref<ShaderMaterial> m : { fall_process, drip_process }) {
 		m->set_shader_parameter("box_center", center);
@@ -1072,13 +1095,32 @@ void RainFall3D::_push_haze() {
 		}
 		pushed_sigma = sigma;
 	}
+	// The splash spray, in a layer over the ground round the camera (the map lays it on the terrain under it).
+	const float spray = falling_enabled && spray_enabled ? splash_spray_extinction(cur_rate, cur_wind10) * density_scale : 0.0f;
+	const float height = splash_spray_height(cur_wind10);
+	const Vector3 at = _follow_position();
+	auto changed = [](float a, float b) { return Math::abs(a - b) > 0.02f * MAX(Math::abs(b), 1e-4f); };
+	const bool moved = Vector2(at.x - pushed_spray_base.x, at.z - pushed_spray_base.z).length() > 20.0f;
+	if (changed(spray, pushed_spray) || changed(height, pushed_spray_height) || (moved && spray > 1e-5f)) {
+		if (spray > 1e-5f) {
+			const float ground = w->contract_ground_height_at(at);
+			w->set_precipitation_extinction(spray_key.ptr(), spray, height, 0.99f, Vector3(at.x, Math::is_finite(ground) ? ground : at.y, at.z), SPRAY_RADIUS);
+		} else {
+			w->clear_precipitation_extinction(spray_key.ptr());
+		}
+		pushed_spray = spray;
+		pushed_spray_height = height;
+		pushed_spray_base = at;
+	}
 }
 
 void RainFall3D::_clear_haze() {
 	if (WeatherMap3D *w = _weather()) {
 		w->clear_precipitation_extinction(this);
+		w->clear_precipitation_extinction(spray_key.ptr());
 	}
 	pushed_sigma = -1.0f;
+	pushed_spray = -1.0f;
 }
 
 // weather_rain_fallback (material.cpp: weather_rainfall_at()): the rain this node falls, for the shaders that read
@@ -1152,6 +1194,10 @@ void RainFall3D::set_haze_enabled(bool p_enabled) {
 		_clear_haze();
 	}
 }
+void RainFall3D::set_spray_enabled(bool p_enabled) {
+	spray_enabled = p_enabled;
+	pushed_spray = -1.0f;
+}
 void RainFall3D::set_drips_enabled(bool p_enabled) {
 	drips_enabled = p_enabled;
 	if (is_inside_tree()) {
@@ -1194,6 +1240,9 @@ void RainFall3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_splashes_enabled"), &RainFall3D::is_splashes_enabled);
 	ClassDB::bind_method(D_METHOD("set_haze_enabled", "enabled"), &RainFall3D::set_haze_enabled);
 	ClassDB::bind_method(D_METHOD("is_haze_enabled"), &RainFall3D::is_haze_enabled);
+	ClassDB::bind_method(D_METHOD("set_spray_enabled", "enabled"), &RainFall3D::set_spray_enabled);
+	ClassDB::bind_method(D_METHOD("is_spray_enabled"), &RainFall3D::is_spray_enabled);
+	ClassDB::bind_static_method("RainFall3D", D_METHOD("splash_spray_extinction", "rate", "wind10"), &RainFall3D::splash_spray_extinction);
 	ClassDB::bind_method(D_METHOD("set_turbulence", "scale"), &RainFall3D::set_turbulence);
 	ClassDB::bind_method(D_METHOD("get_turbulence"), &RainFall3D::get_turbulence);
 	ClassDB::bind_method(D_METHOD("set_drips_enabled", "enabled"), &RainFall3D::set_drips_enabled);
@@ -1248,6 +1297,7 @@ void RainFall3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "shelter_mask", PROPERTY_HINT_LAYERS_3D_RENDER), "set_shelter_mask", "get_shelter_mask");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "splashes_enabled"), "set_splashes_enabled", "is_splashes_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "haze_enabled"), "set_haze_enabled", "is_haze_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "spray_enabled"), "set_spray_enabled", "is_spray_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "turbulence", PROPERTY_HINT_RANGE, "0,3,0.01"), "set_turbulence", "get_turbulence");
 	ADD_GROUP("Drips", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "drips_enabled"), "set_drips_enabled", "is_drips_enabled");
@@ -1264,6 +1314,7 @@ void RainFall3D::_bind_methods() {
 }
 
 RainFall3D::RainFall3D() {
+	spray_key.instantiate();
 	const String wind = WeatherMap3D::get_wind_shader_code();
 	process_shader.instantiate();
 	process_shader->set_code(String("shader_type particles;\nrender_mode disable_velocity, disable_force;\n") + wind + RAIN_SHARED + RAIN_PROCESS);
