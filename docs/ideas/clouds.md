@@ -1254,16 +1254,6 @@ pixels, real detail. Next if wanted: a cheaper estimate of the near shading than
 One read at the midpoint of the first 64 m toward the sun (128 m footprint) in place of the two near reads: 6% faster
 frame, but the grain rose to 5.23 (from 4.63): the coarser read swings more with where the view step lands. Not kept.
 
-## City skyglow on clouds (design, 30 Nov; waiting on Paulo's pick)
+## City skyglow on clouds (30 Nov; waiting on Paulo's pick)
 
-Gap: at night only up to eight point lights reach the clouds (add_cloud_light). A town's thousands of lamps give a
-broad upward flux that lights cloud bases orange over the whole city and brightens with overcast: clouds amplify
-urban skyglow several times, up to about ten (Kyba et al., "Cloud coverage acts as an amplifier for ecological light
-pollution in urban ecosystems", PLoS ONE 2011). Models: Garstang ("Model for artificial night-sky illumination",
-PASP 1986) for the clear air, Kocifaj ("Light-pollution model for cloudy and cloudless night skies with ground-based
-light sources", Applied Optics 2007) for the cloud base lit by the upward flux.
-
-Plan: an upward-flux map in WeatherMap3D (a contract: emitters registered by area and lumens, or baked from the
-scene's lights), coarse (about 250 m texels), blurred by the cloud base height (a base sees the ground within about
-its own height); the cloud march adds it to the light from below (ambient_bottom) through the same two-stream
-diffuse as the ground's bounce; the night air scatters it by Garstang's model. PT reads the same sky shader.
+Research and the recommended build: [skyglow.md](skyglow.md).
