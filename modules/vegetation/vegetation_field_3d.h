@@ -561,6 +561,64 @@ private:
 		LocalVector<float> crowns; // 5 per texel.
 		float plant_shade = 1.0f; // The far match's shade (far_match_view) on the plants' colour, as vegetation_far() gives it.
 	};
+	// The canopy map (docs/ideas/far-ring-occlusion-streaming.md, "Canopy map"): the tree canopy per cell over the whole
+	// map for what draws the ground far past the trees' own far forms. Per cell: closure (1 - e^-k from the crowns'
+	// shade over their own pattern, as the cover map), the canopy's top over the ground, the conifer share, and the
+	// season's leaves and crown colour at the cell's height (WorldWeather.season_at; TreeGenerator.get_leaf_season).
+	// Published as the shader globals terrain_canopy_map, terrain_canopy_color and terrain_canopy_rect.
+	static constexpr float CANOPY_HEIGHT_SCALE = 64.0f; // m at 1.0 in the map's green channel
+	static constexpr float CANOPY_K_MAX = 8.0f; // k at 255 in the stored per-species shade
+	static constexpr float CANOPY_SEASON_STEP = 100.0f; // m between the heights the season is read at
+	bool canopy_map_enabled = true;
+	float canopy_cell = 32.0f;
+	Ref<Texture2D> canopy_texture;
+	Ref<Texture2D> canopy_color_texture;
+	Rect2 canopy_rect;
+	int canopy_w = 0;
+	int canopy_h = 0;
+	struct CanopySpecies {
+		int preset = -1; // TreeGenerator preset (species meta "preset"); -1: leaves all year
+		Vector3 leaf; // Linear: the crown from above in full leaf
+		bool conifer = false;
+		float height = 0.0f; // m: its canopy's top at its mean scale
+	};
+	LocalVector<CanopySpecies> canopy_species;
+	LocalVector<uint8_t> canopy_k; // Per cell and canopy species: its crowns' k, 0..CANOPY_K_MAX as 0..255
+	LocalVector<float> canopy_ground; // Per cell: the ground's height (the season is read at it)
+	Vector2 canopy_ground_range;
+	int64_t canopy_season_day = -1;
+	double canopy_season_check = 0.0;
+	// A canopy build: everything it reads copied, so it can run on workers while the field streams on.
+	struct CanopyJob {
+		TerrainDataMap3D *map = nullptr;
+		Ref<Image> mask_img;
+		Rect2 mask_rect;
+		WorldExclusions exclusions;
+		Ref<Image> biome_img;
+		Rect2 biome_rect;
+		int biome_channel = -1;
+		Rect2 rect;
+		int w = 0;
+		int h = 0;
+		int samples = 2; // a side, per cell
+		LocalVector<Ref<PlantSpecies>> sp;
+		LocalVector<CanopySpecies> species;
+		LocalVector<LocalVector<float>> crown_k; // per canopy species, as CoverJob.crown_k
+		LocalVector<uint8_t> k; // out: per cell and species
+		LocalVector<float> ground; // out: per cell
+		WorkerThreadPool::GroupID group = WorkerThreadPool::INVALID_TASK_ID;
+		uint64_t t0 = 0;
+		SafeNumeric<uint64_t> row_usec; // the rows' own time, summed over the threads
+	};
+	CanopyJob *canopy_job = nullptr;
+	void _canopy_finish();
+	void _canopy_wait();
+	void _canopy_clear();
+	static void _canopy_row(void *p_job, uint32_t p_row);
+	static LocalVector<float> _crown_k_table(const PlaceSpecies &p_ps, float p_tile_size);
+	void _build_canopy(const PlaceSetup &p_setup, bool p_async = false);
+	void _canopy_recolor();
+	void _follow_canopy_season(double p_delta);
 	float cover_shade = 1.0f; // The far shade the published cover map was built with.
 	static void _cover_row(void *p_job, uint32_t p_row);
 	void _build_cover(const PlaceSetup &p_setup);
@@ -888,6 +946,16 @@ public:
 	float get_far_volume_cell() const { return far_volume_cell; }
 	float get_cover_cell() const { return cover_cell; }
 	Ref<Texture2D> get_cover_texture() const { return cover_texture; }
+	void set_canopy_map_enabled(bool p_enable);
+	bool is_canopy_map_enabled() const { return canopy_map_enabled; }
+	void set_canopy_cell(float p_cell) { canopy_cell = CLAMP(p_cell, 4.0f, 512.0f); }
+	float get_canopy_cell() const { return canopy_cell; }
+	Ref<Texture2D> get_canopy_texture() const { return canopy_texture; }
+	Ref<Texture2D> get_canopy_color_texture() const { return canopy_color_texture; }
+	Rect2 get_canopy_rect() const { return canopy_rect; }
+	// At a point: closure (0..1), height (m, the canopy's top over the ground), conifer (0..1), leaves (0..1, the
+	// season's share of a full leaf crop on the crowns), color (linear, the crowns from above). Empty off the map.
+	Dictionary get_canopy_at(const Vector3 &p_position) const;
 
 	void set_streaming(bool p_enable);
 	bool is_streaming() const { return streaming; }

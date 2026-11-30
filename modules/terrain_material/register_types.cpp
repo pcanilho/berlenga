@@ -50,6 +50,11 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_spray_rect", "vec4" },
 		{ "terrain_cover_map", "sampler2D" },
 		{ "terrain_cover_rect", "vec4" },
+		// The tree canopy per cell over the whole map (VegetationField3D.canopy_map_enabled): R closure, G top height over
+		// the ground / 64 m, B conifer share, A leaves on; the colour map rgb sRGB crowns from above, a closure.
+		{ "terrain_canopy_map", "sampler2D" },
+		{ "terrain_canopy_color", "sampler2D" },
+		{ "terrain_canopy_rect", "vec4" },
 		// Where stones sit (RockField3D.ground_contact publishes it).
 		{ "rock_contact_map", "sampler2D" },
 		{ "rock_far_cover_map", "sampler2D" },

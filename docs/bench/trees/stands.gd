@@ -50,6 +50,15 @@ class Valley extends Node3D:
 			h += 25.0 * pow(clampf((-p.z + 10.0) / 90.0, 0.0, 1.0), 1.5)
 		return h
 
+# The stand-in climate's season (main.gd season_for) on one day, everywhere: the canopy map's colours (CANOPY_DAY).
+class SeasonStub extends WorldWeather:
+	var day := 182
+	var state := {}
+	func _season_at(_p: Vector3, _d: int) -> Dictionary:
+		if state.is_empty():
+			state = load("res://main.gd").season_for(day)
+		return state
+
 # A flood mark 1.2 m over the ground on the plot's -x half (60 days old, flowing +z), none on the +x half.
 class FloodStub extends WorldWater:
 	var valley: Node3D
@@ -2110,9 +2119,15 @@ func _region(path: String) -> void:
 	t = Time.get_ticks_msec()
 	var biome := gen.make_woodland(0, TreeGenerator.REGION_NORTH_AMERICA if north_america else TreeGenerator.REGION_EUROPE)
 	print("woodland species (no meshes) %d ms" % (Time.get_ticks_msec() - t))
+	if OS.get_environment("CANOPY_DAY") != "":
+		var ss := SeasonStub.new()
+		ss.day = int(OS.get_environment("CANOPY_DAY"))
+		Engine.get_singleton("WorldContracts").set_weather(ss)
 	var f := VegetationField3D.new()
 	f.populate_on_ready = false
 	f.tile_size = 128.0
+	if OS.get_environment("CANOPY_CELL") != "":
+		f.canopy_cell = float(OS.get_environment("CANOPY_CELL"))
 	f.biome = biome
 	add_child(f)
 	f.data_map = f.get_path_to(map)
@@ -2197,6 +2212,43 @@ func _region(path: String) -> void:
 	_check(upright_above == 0, "only krummholz mats above the tree line, season mean 6.4 C (%d)" % upright_above)
 	img.save_png(path)
 	print("saved ", path)
+	_canopy_check(f, map, path)
+
+
+# The canopy map over the region (VegetationField3D.canopy_map_enabled): closure, height and conifer share by belt,
+# and the season's leaves and colour (CANOPY_DAY=d: the stand-in climate's season on day d).
+func _canopy_check(f: VegetationField3D, map: TerrainDataMap3D, path: String) -> void:
+	var tex := f.get_canopy_texture()
+	_check(tex != null, "canopy map published")
+	if tex == null:
+		return
+	var r := f.get_canopy_rect()
+	print("canopy map %dx%d over %.0f m" % [tex.get_width(), tex.get_height(), r.size.x])
+	var bands := {}
+	for z in 64:
+		for x in 64:
+			var p := Vector3(r.position.x + (x + 0.5) * r.size.x / 64.0, 0, r.position.y + (z + 0.5) * r.size.y / 64.0)
+			var c: Dictionary = f.get_canopy_at(p)
+			if c.is_empty():
+				continue
+			var hb := int(map.get_height_at(p) / 500.0)
+			var a: Array = bands.get(hb, [0.0, 0.0, 0.0, 0.0, 0])
+			a[0] += c.closure
+			a[1] += c.height * c.closure
+			a[2] += c.conifer * c.closure
+			a[3] += c.leaves * c.closure
+			a[4] += 1
+			bands[hb] = a
+	var keys := bands.keys()
+	keys.sort()
+	for hb in keys:
+		var a: Array = bands[hb]
+		var w: float = maxf(a[0], 1e-4)
+		print("  %4d-%4d m: closure %.2f, height %.1f m, conifer %.2f, leaves %.2f (%d cells)" % [hb * 500, hb * 500 + 500, a[0] / a[4], a[1] / w, a[2] / w, a[3] / w, a[4]])
+	f.get_canopy_color_texture().get_image().save_png(path.get_basename() + "_canopy.png")
+	tex.get_image().save_png(path.get_basename() + "_canopy_map.png")
+	# The season stub is a script object: let go of it before the script goes.
+	Engine.get_singleton("WorldContracts").set_weather(null)
 
 # Species names carry no stand: find it from the species order make_woodland() uses.
 var _species_stand := {}

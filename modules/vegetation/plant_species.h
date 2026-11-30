@@ -410,6 +410,31 @@ public:
 	float rule_weight(Rule p_rule, float p_value) const;
 	// Product of every rule's weight at a point of the map.
 	float get_suitability(const TerrainDataMap3D *p_map, const Vector3 &p_global_position, bool p_patches = true) const;
+	// The ground's fields at a point, read once for many species (get_suitability on each would read them again).
+	struct Site {
+		Vector3 position;
+		float slope = 0.0f; // degrees
+		float water_depth = 0.0f;
+		float water_distance = 0.0f;
+		float wetness = 0.0f;
+		float curvature = 0.0f;
+		float height = 0.0f;
+		bool geology = false;
+		float soil_depth = 0.0f;
+		float rock = 0.0f;
+		float talus = 0.0f;
+		float spray = 0.0f;
+		bool climate = false;
+		float temperature = 0.0f;
+		float january = 0.0f;
+		float july = 0.0f;
+		float precipitation = 0.0f;
+		float aridity = 0.0f;
+		float sunlight = 0.0f;
+	};
+	static void read_site(const TerrainDataMap3D *p_map, const Vector3 &p_global_position, Site &r_site);
+	// The same as get_suitability() at the site's point.
+	float get_site_suitability(const Site &p_site, bool p_patches = true) const;
 	float get_suitability_at(Object *p_map, const Vector3 &p_global_position) const;
 
 	PlantSpecies();
