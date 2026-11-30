@@ -171,6 +171,7 @@ private:
 	void _queue_update();
 	void _layer_changed();
 	void _update_params();
+	void _keep_own_shader();
 
 protected:
 	static void _bind_methods();

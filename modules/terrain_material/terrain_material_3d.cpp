@@ -3961,10 +3961,29 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(OVERLAY_MAX);
 }
 
+// The shader is generated from this material's own properties, but a scene stores it like any ShaderMaterial's,
+// so loading one saved by an older build sets stale GLSL that hides every later change to the generated code.
+// On any shader that is not this material's own: take it when it holds the code these properties generate (a
+// duplicate() copy, which shares its source's shader), else go back to the own shader with fresh parameters.
+void TerrainMaterial3D::_keep_own_shader() {
+	const Ref<Shader> current = get_shader();
+	if (current == shader) {
+		return;
+	}
+	const String code = get_shader_code();
+	if (current.is_valid() && current->get_code() == code) {
+		shader = current;
+		return;
+	}
+	set_shader(shader);
+	update_shader();
+}
+
 TerrainMaterial3D::TerrainMaterial3D() {
 	shader.instantiate();
 	set_shader(shader);
 	update_shader();
+	connect_changed(callable_mp(this, &TerrainMaterial3D::_keep_own_shader), CONNECT_DEFERRED);
 }
 
 TerrainMaterial3D::~TerrainMaterial3D() {
