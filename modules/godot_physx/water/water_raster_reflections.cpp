@@ -80,6 +80,13 @@ DirectionalLight3D *WaterRasterReflections::find_sun(Node3D *p_node) {
 	return s != nullptr && s->is_inside_tree() ? s : nullptr;
 }
 
+// The last sky panorama any water node baked, by sky (held weakly: freed with the last node using it).
+static struct {
+	RID sky;
+	ObjectID texture;
+	Vector3 irradiance;
+} shared_sky_bake;
+
 void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p_material, bool p_enabled, const Camera3D *p_camera) {
 	if (p_material.is_null() || p_node == nullptr || !p_node->is_inside_tree()) {
 		return;
@@ -150,6 +157,25 @@ void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p
 			}
 			sky_rebake = lit ? 240 : 10;
 			sky_energy = lit ? 1.0f : 0.0f;
+			if (lit) {
+				shared_sky_bake = { sky_rid, sky_texture->get_instance_id(), sky_irradiance };
+			}
+		}
+		// A new water node (a lake just dug in the editor, one streamed in) has no bake of its own for its first
+		// frames: it takes the last one any water node baked of this sky, so it never mirrors a black sky.
+		if (sky_energy <= 0.0f && shared_sky_bake.sky == sky_rid) {
+			ImageTexture *t = ObjectDB::get_instance<ImageTexture>(shared_sky_bake.texture);
+			if (t != nullptr) {
+				sky_texture = Ref<ImageTexture>(t);
+				sky_irradiance = shared_sky_bake.irradiance;
+				sky_energy = 1.0f;
+				p_material->set_shader_parameter("raster_sky_panorama", sky_texture);
+			}
+		}
+		// None baked yet (the sky not drawn yet): no mirror until it lands. The water draws its own colour then,
+		// as with raster_reflections off, not a black mirror of the missing sky.
+		if (sky_energy <= 0.0f) {
+			p_material->set_shader_parameter("raster_reflections", false);
 		}
 		energy = sky_energy * env->get_bg_energy_multiplier();
 	}
