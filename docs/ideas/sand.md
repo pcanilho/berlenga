@@ -1241,3 +1241,17 @@ Dust field round 2 (clouds' note: dust only in a 1.5 km ring, nothing behind):
   them, no longer held flat per block.
 - Haboob front: max_blocks 1024 to 2048. The PC ran at the cap (1024 of 1024) and the dust was cut flat where no block
   was free. Cloud (lavapipe) Flow renders drop thin smoke in front of the ground and step its edges: judge dust on the PC.
+
+### Sand scan in prints (29 Nov)
+The mud's close-up detail, step 1, for sand: the plain-material patch drew its sand flat while the terrain round it
+carried the scan, so a print or a rut on a beach read as a smooth cast. Technique: the layered-terrain detail map
+(the scan divided by its own mean, so the ground keeps its colour, wetness and water; its normal tilting the world
+normal; Hoobler 2018 / the terrain material's own scans), shared with the mud through one function,
+ground_scan_detail(). TerrainMaterial3D publishes its sand layer scan (sand_03) and its beach overlay scan
+(coast_sand_04) as ground_sand_scan_* and ground_beach_scan_*, with the beach band (sea level, beach height) its
+shader masks the beach by, so the patch picks the same scan the ground round it shows: beach sand within the band
+plus 4 m above the sea, the sand layer past it. The sand's share comes from GroundSurface3D's cells through a new
+wet map block (texel 7's tag 9.5: sand, not under litter); mud keeps its own scan where ground_deform_mud() says mud.
+Smooth under standing water and the wet sheen. Path traced through rt_params 108 to 121
+(rt_ground_scan_detail()). Bench: docs/bench/ground --view=ruts --pair --scans=<scan set> [--scans-sand=0]
+[--scans-sea=y].

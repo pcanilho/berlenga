@@ -51,6 +51,9 @@ func _initialize() -> void:
 	gen.generated.connect(func(): generated += 1)
 	land = Landscape3D.new()
 	land.material = TerrainMaterial3D.new()
+	land.quick_look = 2 # as in the editor
+	if args.has("pool"): # a small pool pages a small world (the quick look's path)
+		land.height_pool_mb = float(args["pool"])
 	world.add_child(land)
 	land.source = land.get_path_to(gen)
 	dm = TerrainDataMap3D.new()
@@ -84,6 +87,8 @@ func _initialize() -> void:
 	await _timed("open the level (generate, then everything builds)", func():
 		gen.generate()
 	)
+	_log("  ground build %s ms (source %s, measure %s); paged %s" % [land.get_stats().get("build_msec"), land.get_stats().get("source_msec"), land.get_stats().get("measure_msec"), land.get_stats().get("paged")])
+	_check_lattice()
 	c.y = gen.get_height(c)
 	cam.position = c + Vector3(0, 30, 40)
 	cam.look_at(c)
@@ -127,18 +132,56 @@ func _initialize() -> void:
 		layer.height_map.update(hm)
 		layer.notify_height_map_changed(Rect2(c.x - 4, c.z - 4, 8, 8))
 	)
+	_log("  touch-up stages (ms): %s; area %s; ground refresh %s ms (waiting %s) over %s chunks; relief maps %s ms; data map bake %s ms" % [gen.get_last_touch_up_stages(), gen.get_last_touch_up_rect(), land.get_stats().get("refresh_msec"), land.get_stats().get("refresh_wait_msec"), land.get_stats().get("refresh_chunks"), land.get_stats().get("relief_msec"), dm.get_bake_time_msec()])
+	# The drawn ground follows the stroke: the landscape's height there is the generator's.
+	var worst := 0.0
+	for k in 25:
+		var q := c + Vector3(-6 + (k % 5) * 3, 0, -6 + (k / 5) * 3)
+		worst = maxf(worst, absf(land.get_height(q) - gen.get_height(q)))
+	_log("  landscape against generator over the stroke: worst %.3f m (%s)" % [worst, "ok" if worst < 0.05 else "FAIL"])
+	# The data map read again only over the stroke: the same as a full bake.
+	var maps := []
+	for ch in TerrainDataMap3D.CHANNEL_MAX:
+		maps.append(dm.get_channel_image(ch).get_data())
+	var partial_ms := dm.get_bake_time_msec()
+	dm.bake()
+	var differ := 0
+	for ch in TerrainDataMap3D.CHANNEL_MAX:
+		differ += 0 if dm.get_channel_image(ch).get_data() == maps[ch] else 1
+	_log("  data map after the stroke against a full bake: %d of %d channels differ (%s); %.0f ms against %.0f ms" % [differ, TerrainDataMap3D.CHANNEL_MAX, "ok" if differ == 0 else "FAIL", partial_ms, dm.get_bake_time_msec()])
 
 	# A: a generator setting, then Generate.
 	await _timed("generator setting changed, Generate", func():
 		gen.uplift = gen.uplift * 1.1
 		gen.generate()
 	)
-	_log("touch-up pass %.0f ms; data map bakes %d, generated %d" % [gen.get_last_touch_up_msec(), baked, generated])
+	_check_lattice()
+	_log("touch-up pass %.0f ms; ground build %s ms (source %s, measure %s); data map bakes %d, generated %d" % [gen.get_last_touch_up_msec(), land.get_stats().get("build_msec"), land.get_stats().get("source_msec"), land.get_stats().get("measure_msec"), baked, generated])
 	quit()
 
 
+# Everything drawn, the far ground perhaps still rough (Landscape3D reads its 4 m grid in full on workers).
+func _looks_ready() -> bool:
+	return (not veg.is_inside_tree() or veg.is_stream_idle()) and dm.is_baked() and not dm.is_bake_pending() and int(land.get_stats().get("chunks", 0)) > 0 and int(land.get_stats().get("rereads", 0)) == 0
+
+
+# The drawn ground on its 4 m points is the generator's, everywhere (no block left rough): 400 points at random.
+func _check_lattice() -> void:
+	var r: Rect2 = gen.get_world_rect()
+	var step := 4.0 * land.spacing
+	var nxp := int(r.size.x / step)
+	var nzp := int(r.size.y / step)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 3
+	var worst := 0.0
+	for k in 400:
+		var p := Vector3(r.position.x + rng.randi_range(0, nxp) * step, 0, r.position.y + rng.randi_range(0, nzp) * step)
+		worst = maxf(worst, absf(land.get_height(p) - gen.get_height(p)))
+	_log("  landscape against generator on the 4 m points: worst %.3f m (%s)" % [worst, "ok" if worst < 0.01 else "FAIL"])
+
+
 func _settled() -> bool:
-	return (not veg.is_inside_tree() or veg.is_stream_idle()) and dm.is_baked() and int(land.get_stats().get("chunks", 0)) > 0
+	return _looks_ready() and int(land.get_stats().get("blocks_rough", 0)) == 0 and not land.get_stats().get("detail_estimate_pending", false)
 
 
 # Runs the edit, then frames until every system settled for half a second (or 600 s).
@@ -152,6 +195,7 @@ func _timed(what: String, edit: Callable) -> void:
 	var calm := 0.0
 	var last := Time.get_ticks_usec()
 	var frames := 0
+	var first := -1.0
 	while calm < 0.5 and (Time.get_ticks_usec() - t0) < float(args.get("limit", "600")) * 1e6:
 		await process_frame
 		frames += 1
@@ -159,8 +203,10 @@ func _timed(what: String, edit: Callable) -> void:
 		var dt := (now - last) / 1000.0
 		last = now
 		worst = maxf(worst, dt)
+		if first < 0.0 and _looks_ready() and dt < 50.0:
+			first = (now - t0) / 1000.0
 		calm = calm + dt / 1000.0 if (_settled() and dt < 50.0) else 0.0
 	var total := (Time.get_ticks_usec() - t0) / 1000.0 - 500.0
 	if calm < 0.5:
-		_log("  not settled: veg idle %s (busy %s), data map baked %s, chunks %s" % [veg.is_stream_idle(), veg.get_stream_stats().get("busy"), dm.is_baked(), land.get_stats().get("chunks", 0)])
-	_log("%-44s settled in %8.0f ms (in the call %7.0f ms, worst frame %7.0f ms, %d frames; bakes %d, generated %d)" % [what, total, edit_ms, worst, frames, baked - b0, generated - g0])
+		_log("  not settled: veg idle %s (busy %s), data map baked %s, chunks %s, rough blocks %s" % [veg.is_stream_idle(), veg.get_stream_stats().get("busy"), dm.is_baked(), land.get_stats().get("chunks", 0), land.get_stats().get("blocks_rough", 0)])
+	_log("%-44s settled in %8.0f ms (first look %7.0f ms, in the call %7.0f ms, worst frame %7.0f ms, %d frames; bakes %d, generated %d)" % [what, total, first, edit_ms, worst, frames, baked - b0, generated - g0])

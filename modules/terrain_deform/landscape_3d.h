@@ -2,31 +2,18 @@
 /*  landscape_3d.h                                                        */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
@@ -109,6 +96,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		int depth = 0;
 		int k = 0; // a batch: the 2^k x 2^k pieces at depth - k under that tile, each with its edge mask in masks
 		LocalVector<uint8_t> masks;
+		bool built = false; // false: dropped by _cancel_meshes before it ran
 	};
 	// The quadtree above the chunks (docs/ideas/steep-ranges.md, "Large-world fix 1"; chunked LOD, Ulrich 2002): a
 	// tile at depth d covers 2^d x 2^d chunks and is drawn as one mesh at level levels - 1 + d, with as many quads
@@ -135,6 +123,9 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	// material is pointed at that generator. A script's own rebuild() before the deferred one cancels it.
 	bool auto_rebuild = true;
 	bool rebuild_pending = false;
+	void _cancel_meshes();
+	void _refresh_area();
+	void _queue_refresh(const Rect2 &p_area);
 	ObjectID auto_source;
 	void _auto_connect();
 	void _auto_disconnect();
@@ -167,6 +158,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	void _free_occluder();
 	NodePath camera_path;
 	bool stream_heights = true;
+	int quick_look = 1; // 0 off, 1 in the editor, 2 always: rough 4 m grid first on paged worlds, read in full behind
 	bool collision_enabled = true;
 	real_t collision_radius = 192.0;
 	NodePath collision_target;
@@ -197,6 +189,46 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	std::atomic<uint64_t> pages_computed{ 0 };
 	static constexpr int COARSE_BLOCK = 256; // 4 m points a side in one cached piece of the 4 m grid
 	void _coarse_block_task(uint32_t p_block, void *p_userdata);
+	// Quick look (paged worlds): rebuild() fills each block of the 4 m grid from every 8th point (bilinear between)
+	// unless the world cache holds it, and the blocks are then read in full on workers, nearest the camera first, the
+	// rough ones drawn meanwhile. block_exact: 1 read in full.
+	static constexpr int ROUGH_STRIDE = 8;
+	LocalVector<uint8_t> block_exact;
+	int blocks_rough = 0;
+	struct BlockJob {
+		int block = 0;
+		bool done = false;
+		LocalVector<float> h;
+	};
+	LocalVector<BlockJob> block_jobs;
+	WorkerThreadPool::GroupID block_group = -1;
+	std::atomic<bool> block_cancel{ false };
+	float coarse_miss[8] = {}; // what the 4 m grid misses per level (rebuild's estimate), added to its errors
+	// The quick look's estimate of coarse_miss runs on workers: sample chunks read in full against their 4 m points.
+	struct MissJob {
+		int chunk = 0;
+		bool done = false;
+		float full[8] = {};
+		float coarse[8] = {};
+	};
+	LocalVector<MissJob> miss_jobs;
+	LocalVector<int> miss_samples;
+	bool miss_pending = false;
+	WorkerThreadPool::GroupID miss_group = -1;
+	void _miss_task(uint32_t p_index, void *p_userdata);
+	void _launch_miss();
+	void _finish_miss(bool p_wait);
+	void _cancel_miss();
+	void _apply_miss(const float *p_miss, bool p_tiles);
+	void _aggregate_tiles();
+	bool _read_page(int p_chunk, const TerrainGenerator3D *p_gen, LocalVector<float> &r_h);
+	bool _read_block(int p_block, const TerrainGenerator3D *p_gen, LocalVector<float> &r_h, bool p_compute);
+	void _rough_block_task(uint32_t p_block, void *p_userdata);
+	void _block_task(uint32_t p_index, void *p_userdata);
+	void _launch_blocks();
+	void _finish_blocks(bool p_wait);
+	void _cancel_blocks();
+	void _coarse_errors(Chunk &r_chunk);
 	String _page_name(int p_kind, int p_index) const;
 	float _coarse_h(int p_x, int p_z) const;
 	void _drop_pages();
@@ -264,6 +296,16 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	Ref<ImageTexture> relief_texture;
 	Vector2 relief_origin = Vector2(1e30, 1e30);
 	uint64_t relief_key = 0;
+	// A touch-up (_refresh_area) redraws only its area of both maps: relief_dirty (landscape space) covers the chunk
+	// generations relief_dirty_gens, from the maps built at relief_gens. Any other change redraws them whole.
+	Rect2 relief_dirty;
+	uint64_t relief_gens = 0;
+	uint64_t relief_dirty_gens = 0;
+	Vector<uint8_t> relief_data; // RG16F texels, kept for the redraws
+	Vector<uint8_t> cliff_data; // R8 texels
+	Vector<float> cliff_foot;
+	Vector2 cliff_org = Vector2(1e30, 1e30);
+	uint64_t _relief_gens() const;
 	void _relief_changed(const Rect2 &p_area); // WorldGround.relief_changed over it (world space)
 	bool relief_published = false;
 	bool relief_registered = false;
@@ -280,7 +322,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	Ref<ImageTexture> cliff_map_texture;
 	Ref<ImageTexture> cliff_foot_texture; // terrain_cliff_foot_map: the foot's height under each cliff texel
 	bool cliff_map_published = false;
-	void _update_cliff_map(const Vector2 &p_center);
+	void _update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirty = Rect2()); // p_dirty: only there (landscape space)
 	void _clear_cliff_map();
 	void _clear_stand_map();
 	// cliff_relief and the grid for meshes drawn over the landscape with the terrain material that carry no relief
@@ -299,6 +341,8 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	WorkerThreadPool::GroupID height_group = -1;
 	LocalVector<MeshJob> mesh_jobs;
 	WorkerThreadPool::GroupID mesh_group = -1;
+	std::atomic<bool> mesh_cancel{ false }; // _cancel_meshes: jobs not started return at once, cliff builds stop part way
+	Rect2 refresh_pending; // ground a source's touch-ups changed, read again on the next idle frame (global x, z)
 	LocalVector<int> target_lod; // levels and masks shown when mesh_jobs finish
 	LocalVector<int> target_mask;
 	LocalVector<uint32_t> target_tiles; // tiles shown when mesh_jobs finish: k << 28 | depth << 24 | index (k > 0: a batch)
@@ -326,6 +370,9 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	LocalVector<int> need_list;
 	HashSet<uint32_t> pick_tiles;
 	HashSet<int> page_set; // chunks holding a page
+	// Chunks holding their own heights that a touch-up changed (_refresh_area): read again on workers first of all,
+	// their old heights drawn meanwhile.
+	HashMap<int, Rect2> reread_pending; // and the area (landscape space) that changed in each
 	int _ext_of(int p_chunk) const;
 	int _cell_level(int p_depth, int p_x, int p_z) const;
 	void _touch(int p_chunk);
@@ -356,6 +403,10 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	uint64_t lod_switches = 0;
 	uint64_t chunks_streamed = 0;
 	double last_build_msec = 0.0;
+	double last_relief_msec = 0.0;
+	double last_refresh_wait_msec = 0.0; // of last_refresh_msec: the unfinished mesh and height jobs
+	double last_refresh_msec = 0.0; // the last touch-up area read again (_refresh_area)
+	int last_refresh_chunks = 0;
 	double last_source_msec = 0.0; // heights from the source
 	double last_measure_msec = 0.0; // level errors
 	double last_update_usec = 0.0; // main thread time of the last level pick
@@ -501,6 +552,8 @@ public:
 	void update_collision() { _update_collision(); }
 	bool has_chunk_collision(const Vector2i &p_chunk) const;
 	void set_stream_heights(bool p_enable) { stream_heights = p_enable; }
+	void set_quick_look(int p_mode) { quick_look = CLAMP(p_mode, 0, 2); }
+	int get_quick_look() const { return quick_look; }
 	void set_height_pool_mb(real_t p_mb) { height_pool_mb = MAX(p_mb, real_t(0.0625)); }
 	real_t get_height_pool_mb() const { return height_pool_mb; }
 	bool is_streaming_heights() const { return stream_heights; }

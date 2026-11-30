@@ -2,31 +2,18 @@
 /*  grass_field_3d.cpp                                                    */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #include "grass_field_3d.h"
@@ -465,13 +452,14 @@ vec4 grass_ground_mud(vec2 p_xz) {
 		return vec4(0.0);
 	}
 	int blocks = 1;
-	for (int k = 1; k < 7; k++) {
-		blocks += abs(texelFetch(ground_wet_map, ivec2(k, ts.y - 1), 0).w - (2.5 + float(k))) < 0.01 ? 1 : 0;
+	for (int k = 1; k < 8; k++) {
+		blocks += ts.x > k && abs(texelFetch(ground_wet_map, ivec2(k, ts.y - 1), 0).w - (2.5 + float(k))) < 0.01 ? 1 : 0;
 	}
-	// The plant mud block, before a fresh deposit's (texel 5's tag 7.5) and a salt crust's (texel 6's 8.5) when there
-	// are any.
+	// The plant mud block, before a fresh deposit's (texel 5's tag 7.5), a salt crust's (texel 6's 8.5) and the sand
+	// share's (texel 7's 9.5) when there are any.
 	int at = blocks - 1 - (ts.x > 5 && abs(texelFetch(ground_wet_map, ivec2(5, ts.y - 1), 0).w - 7.5) < 0.01 ? 1 : 0)
-			- (ts.x > 6 && abs(texelFetch(ground_wet_map, ivec2(6, ts.y - 1), 0).w - 8.5) < 0.01 ? 1 : 0);
+			- (ts.x > 6 && abs(texelFetch(ground_wet_map, ivec2(6, ts.y - 1), 0).w - 8.5) < 0.01 ? 1 : 0)
+			- (ts.x > 7 && abs(texelFetch(ground_wet_map, ivec2(7, ts.y - 1), 0).w - 9.5) < 0.01 ? 1 : 0);
 	float rows = float((ts.y - 1) / blocks);
 	float v = clamp(uv.y * rows, 0.5, rows - 0.5) + float(at) * rows;
 	return textureLod(ground_wet_map, vec2(uv.x, v / float(ts.y)), 0.0);

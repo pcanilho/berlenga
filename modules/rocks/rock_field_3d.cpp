@@ -2,31 +2,19 @@
 /*  rock_field_3d.cpp                                                     */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
 
 #include "rock_field_3d.h"
 
@@ -465,6 +453,8 @@ static thread_local void *rf_coarse_job = nullptr;
 static thread_local const void *rf_job_wear = nullptr; // the detail job's StandWear while _place runs for it
 static thread_local const void *rf_job_frost = nullptr; // and its FrostClimate
 static thread_local const void *rf_job_rain = nullptr; // and its RainClimate
+static constexpr float RF_TAIL_MAX_SIZE = 0.5f; // m, the biggest ground detail stone (the frost rubble's cobbles)
+static thread_local float rf_job_min_size = 0.0f; // and a tail cell's smallest stone (DetailJob.min_size)
 
 // Frost-sorted patterned ground (docs/ideas/ground-detail.md, "Frost-sorted patterned ground"). Freeze-thaw sorting
 // is a self-organising phase separation of stones from fines (Kessler and Werner 2003: stones move toward stone-rich
@@ -3324,7 +3314,11 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							pd.follow = 0.8f;
 							pd.film = 0.0f;
 						}
-						pending.push_back(pd);
+						// A tail cell keeps only the stones still big enough to see there (the draws above are made all
+						// the same, so the ones kept lie exactly where the full cell has them).
+						if (pd.size >= rf_job_min_size) {
+							pending.push_back(pd);
+						}
 					}
 				}
 			}
@@ -4800,7 +4794,7 @@ void RockField3D::_detail_prepare(DetailJob &r_job) {
 	_sample_relief(rect.grow(1.0), r_job.relief);
 	// The block's shared tiles: held while the job reads them, or cut by it (_detail_compute) when there are none yet.
 	r_job.block = _tile_block(r_job.key);
-	if (ground_detail_tiles) {
+	if (ground_detail_tiles && r_job.min_size <= 0.0f) {
 		TileSet **found = tile_sets.getptr(r_job.block);
 		if (found) {
 			(*found)->users++;
@@ -4879,11 +4873,16 @@ void RockField3D::_detail_compute(DetailJob &r_job) {
 	rf_job_wear = &r_job.wear;
 	rf_job_frost = &r_job.frost;
 	rf_job_rain = &r_job.rain;
+	rf_job_min_size = r_job.min_size;
 	_place(layer, rect, rf_hash3(key.x, key.y, key.z, uint32_t(seed) * 2654435761u), stones, &r_job.libs, &r_job.seeds);
+	rf_job_min_size = 0.0f;
 	rf_job_wear = nullptr; // (the shared tiles below are cut from unworn ground: they stand for the block's ground)
 	rf_job_frost = nullptr;
 	rf_job_rain = nullptr;
 	rf_job_generator = nullptr;
+	if (detail_abort.load(std::memory_order_relaxed)) {
+		return; // dropped (_detail_cancel): the ground is about to change
+	}
 	if (gen->has_holes_in(rect.grow(8.0))) {
 		for (int i = int(stones.size()) - 1; i >= 0; i--) {
 			if (gen->is_hole(stones[i].position)) {
@@ -4924,7 +4923,7 @@ void RockField3D::_detail_compute(DetailJob &r_job) {
 	// Tiles of piles: some squares of the cell drawn as placements of tiles cut from its own grains (their grains
 	// replaced by the tile's, so what is drawn is what the finer layers and the contacts see).
 	LocalVector<int> place;
-	if (ground_detail_tiles) {
+	if (ground_detail_tiles && r_job.min_size <= 0.0f) { // (a tail cell's few big stones: single)
 		if (r_job.new_set) {
 			// The block's shared tiles: squares spread over the block (by their hash), each placed on its own without
 			// the coarse stones round it (they shape only the grains next to them, which no tile square takes), so the
@@ -4937,6 +4936,9 @@ void RockField3D::_detail_compute(DetailJob &r_job) {
 			const int side = int(Math::round(Math::sqrt(real_t(TILE_SAMPLES))));
 			const int span = TILE_BLOCK * 4 / side; // squares per part, across
 			for (int c = 0; c < side * side; c++) {
+				if (detail_abort.load(std::memory_order_relaxed)) {
+					return;
+				}
 				for (int a = 0; a < TILE_TRIES; a++) {
 					const uint32_t h = rf_hash3(b.y * side + c % side, b.z * side + c / side, key.x, (uint32_t(seed) ^ 0x51edu) + uint32_t(a) * 0x9e3779b9u);
 					const int sx = b.y * TILE_BLOCK * 4 + (c % side) * span + int(h % uint32_t(span));
@@ -4996,7 +4998,13 @@ void RockField3D::_detail_compute(DetailJob &r_job) {
 				}
 			}
 		}
+		if (detail_abort.load(std::memory_order_relaxed)) {
+			return;
+		}
 		_detail_tiles(r_job, stones, place);
+	}
+	if (detail_abort.load(std::memory_order_relaxed)) {
+		return;
 	}
 	r_job.stones = int(stones.size());
 	// The soil columns under the pedestalled stones: one of the unit columns (_pedestal_resources) scaled to the stone's
@@ -5523,6 +5531,10 @@ void RockField3D::_detail_tiles(DetailJob &r_job, LocalVector<Stone> &r_stones, 
 
 void RockField3D::_detail_job(void *p_job) {
 	DetailJob *job = static_cast<DetailJob *>(p_job);
+	int queued = 0;
+	if (!job->state.compare_exchange_strong(queued, 1)) {
+		return; // dropped while queued (_detail_cancel): it reads nothing
+	}
 	job->field->_detail_compute(*job);
 }
 
@@ -5530,8 +5542,9 @@ void RockField3D::_detail_job(void *p_job) {
 void RockField3D::_detail_commit(DetailJob &r_job) {
 	const Layer layer = Layer(r_job.key.x);
 	const real_t cs = _cell_size(layer);
-	const real_t vis = layer_radius[layer] + cs;
+	const real_t vis = _detail_radius(layer) + cs;
 	Cell cell;
+	cell.min_size = r_job.min_size;
 	cell.stones = r_job.stones;
 	cell.standing = r_job.standing;
 	cell.snow = snow_burial ? r_job.snow.mean : -1.0f; // (0 with no snow yet: a pack arriving later lays it again)
@@ -5722,6 +5735,7 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 
 // Adds the finished jobs still wanted (within p_budget_msec unless p_wait), drops the rest.
 void RockField3D::_detail_finish(bool p_wait, real_t p_budget_msec) {
+	_detail_reap(false);
 	if (detail_jobs.is_empty()) {
 		return;
 	}
@@ -5738,7 +5752,14 @@ void RockField3D::_detail_finish(bool p_wait, real_t p_budget_msec) {
 		const real_t cs = _cell_size(layer);
 		const Vector2 c((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs);
 		_tile_set_adopt(*job);
-		if (_layer_on(layer) && !cells.has(kv.key) && c.distance_to(Vector2(dc.x, dc.z)) <= layer_radius[layer] + cs * 1.5f) {
+		Cell *had = cells.getptr(kv.key);
+		if (had && had->min_size > job->min_size) {
+			// A tail cell laid again with smaller stones (the camera came closer): the new one takes its place.
+			_free_cell(*had);
+			cells.erase(kv.key);
+			had = nullptr;
+		}
+		if (_layer_on(layer) && !had && c.distance_to(Vector2(dc.x, dc.z)) <= _detail_radius(layer) + cs * 1.5f) {
 			_detail_commit(*job);
 		}
 		_tile_set_drop(*job); // the cell holds its own
@@ -5751,12 +5772,46 @@ void RockField3D::_detail_finish(bool p_wait, real_t p_budget_msec) {
 }
 
 void RockField3D::_detail_cancel() {
+	// The jobs are dropped, so they stop at their next check instead of finishing (a touch-up waits on this).
+	// One still queued (behind other low-priority work, such as ground meshes) is not waited for: it is marked so it
+	// returns as soon as it runs, and freed then.
+	detail_abort.store(true);
 	for (KeyValue<Vector3i, DetailJob *> &kv : detail_jobs) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(kv.value->task);
-		_tile_set_drop(*kv.value);
-		memdelete(kv.value);
+		DetailJob *job = kv.value;
+		_tile_set_drop(*job);
+		int queued = 0;
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID && job->state.compare_exchange_strong(queued, 2)) {
+			detail_orphans.push_back(job);
+			continue;
+		}
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		}
+		memdelete(job);
 	}
 	detail_jobs.clear();
+	detail_abort.store(false);
+}
+
+void RockField3D::_detail_reap(bool p_wait) {
+	for (int i = int(detail_orphans.size()) - 1; i >= 0; i--) {
+		DetailJob *job = detail_orphans[i];
+		if (!p_wait && !WorkerThreadPool::get_singleton()->is_task_completed(job->task)) {
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		memdelete(job);
+		detail_orphans.remove_at_unordered(i);
+	}
+	for (int i = int(coarse_orphans.size()) - 1; i >= 0; i--) {
+		CoarseJob *job = coarse_orphans[i];
+		if (!p_wait && !WorkerThreadPool::get_singleton()->is_task_completed(job->task)) {
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		memdelete(job);
+		coarse_orphans.remove_at_unordered(i);
+	}
 }
 
 // Adds the coarse cells placed on workers that are still wanted (within p_budget_msec unless p_wait). A cell that asked
@@ -5804,8 +5859,16 @@ void RockField3D::_coarse_finish(bool p_wait, real_t p_budget_msec) {
 
 void RockField3D::_coarse_cancel() {
 	for (KeyValue<Vector3i, CoarseJob *> &kv : coarse_jobs) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(kv.value->task);
-		memdelete(kv.value);
+		CoarseJob *job = kv.value;
+		int queued = 0;
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID && job->state.compare_exchange_strong(queued, 2)) {
+			coarse_orphans.push_back(job); // still queued: not waited for (_detail_cancel)
+			continue;
+		}
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		}
+		memdelete(job);
 	}
 	coarse_jobs.clear();
 }
@@ -5840,6 +5903,10 @@ void RockField3D::_build_cell(const Vector3i &p_key) {
 	if (_is_detail(layer)) {
 		DetailJob job;
 		job.key = p_key;
+		job.min_size = _detail_tail_size(p_key, _detail_center());
+		if (job.min_size < 0.0f) {
+			return;
+		}
 		_detail_prepare(job);
 		_detail_compute(job);
 		_tile_set_adopt(job);
@@ -6034,6 +6101,10 @@ bool RockField3D::_coarse_place(CoarseJob &r_job) {
 
 void RockField3D::_coarse_job(void *p_job) {
 	CoarseJob *job = static_cast<CoarseJob *>(p_job);
+	int queued = 0;
+	if (!job->state.compare_exchange_strong(queued, 1)) {
+		return; // dropped while queued (_coarse_cancel): it reads nothing
+	}
 	job->field->_coarse_place(*job);
 }
 
@@ -6796,7 +6867,7 @@ void RockField3D::_update_streaming(bool p_all) {
 		const real_t cs = _cell_size(layer);
 		const Vector2 c((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs);
 		const Vector3 lc = _is_detail(layer) ? dc : tp;
-		if (!_layer_on(layer) || c.distance_to(Vector2(lc.x, lc.z)) > layer_radius[layer] + cs * 1.5f) {
+		if (!_layer_on(layer) || c.distance_to(Vector2(lc.x, lc.z)) > (_is_detail(layer) ? _detail_radius(layer) : layer_radius[layer]) + cs * 1.5f) {
 			_free_cell(kv.value);
 			drop.push_back(kv.key);
 		}
@@ -6817,6 +6888,7 @@ void RockField3D::_update_streaming(bool p_all) {
 	struct Want {
 		Vector3i key;
 		real_t dist;
+		bool tail = false; // a pebble cell past the class's reach (its big stones only)
 	};
 	LocalVector<Want> want;
 	for (int l = 0; l < LAYER_MAX; l++) {
@@ -6824,21 +6896,23 @@ void RockField3D::_update_streaming(bool p_all) {
 			continue;
 		}
 		const real_t cs = _cell_size(Layer(l));
-		const real_t r = layer_radius[l];
+		const real_t r = _is_detail(l) ? _detail_radius(l) : layer_radius[l];
 		const Vector3 lc = _is_detail(l) ? dc : tp;
 		const int x0 = int(Math::floor((lc.x - r) / cs)), x1 = int(Math::floor((lc.x + r) / cs));
 		const int z0 = int(Math::floor((lc.z - r) / cs)), z1 = int(Math::floor((lc.z + r) / cs));
 		for (int z = z0; z <= z1; z++) {
 			for (int x = x0; x <= x1; x++) {
 				const Vector3i key(l, x, z);
-				if (cells.has(key)) {
-					continue;
+				const Cell *had = cells.getptr(key);
+				const float ts = l == LAYER_DETAIL_PEBBLE ? _detail_tail_size(key, lc) : 0.0f;
+				if (ts < 0.0f || (had && had->min_size <= ts)) {
+					continue; // (a tail cell whose camera came closer is laid again with its smaller stones)
 				}
 				const Rect2 rect(x * cs, z * cs, cs, cs);
 				const Vector2 nearest(CLAMP(lc.x, rect.position.x, rect.get_end().x), CLAMP(lc.z, rect.position.y, rect.get_end().y));
 				const real_t d = nearest.distance_to(Vector2(lc.x, lc.z));
 				if (d <= r) {
-					want.push_back({ key, d });
+					want.push_back({ key, d, ts > 0.0f });
 				}
 			}
 		}
@@ -6847,7 +6921,8 @@ void RockField3D::_update_streaming(bool p_all) {
 	// down (_detail_seeds).
 	struct ByDist {
 		_FORCE_INLINE_ bool operator()(const Want &p_a, const Want &p_b) const {
-			const int da = _is_detail(p_a.key.x) ? p_a.key.x : 0, db = _is_detail(p_b.key.x) ? p_b.key.x : 0;
+			// (the pebbles' tail cells after the finest class: the stones at the camera's feet first)
+			const int da = p_a.tail ? LAYER_MAX : (_is_detail(p_a.key.x) ? p_a.key.x : 0), db = p_b.tail ? LAYER_MAX : (_is_detail(p_b.key.x) ? p_b.key.x : 0);
 			return da != db ? da < db : p_a.dist < p_b.dist;
 		}
 	};
@@ -6910,6 +6985,7 @@ void RockField3D::_update_streaming(bool p_all) {
 			const uint64_t tp0 = OS::get_singleton()->get_ticks_usec();
 			DetailJob *job = memnew(DetailJob);
 			job->key = w.key;
+			job->min_size = MAX(_detail_tail_size(w.key, dc), 0.0f);
 			_detail_prepare(*job);
 			job->task = WorkerThreadPool::get_singleton()->add_native_task(&RockField3D::_detail_job, job, false, "RockField3D ground detail");
 			detail_jobs.insert(w.key, job);
@@ -8635,11 +8711,21 @@ int RockField3D::build_area(const Rect2 &p_rect) {
 			for (int x = x0; x <= x1; x++) {
 				const Vector3i key(l, x, z);
 				if (_is_detail(l)) {
-					// Ground detail only within its reach of the target, as streaming keeps it.
+					// Ground detail only within its reach of the target, as streaming keeps it (the pebbles' big
+					// stones on to theirs).
 					const Rect2 rect(x * cs, z * cs, cs, cs);
 					const Vector2 nearest(CLAMP(tp.x, rect.position.x, rect.get_end().x), CLAMP(tp.z, rect.position.y, rect.get_end().y));
-					if (nearest.distance_to(Vector2(tp.x, tp.z)) > layer_radius[l]) {
+					if (nearest.distance_to(Vector2(tp.x, tp.z)) > _detail_radius(l)) {
 						continue;
+					}
+					const float ts = _detail_tail_size(key, tp);
+					Cell *had = cells.getptr(key);
+					if (ts < 0.0f || (had && had->min_size <= ts)) {
+						continue;
+					}
+					if (had) {
+						_free_cell(*had);
+						cells.erase(key);
 					}
 				}
 				if (!cells.has(key)) {
@@ -10270,6 +10356,44 @@ void RockField3D::_update_detail_radii() {
 		const real_t mean = Math::sqrt(real_t(d1) * real_t(MAX(d2, d1)));
 		layer_radius[l] = MIN(mean / (ground_detail_pixels * pixel), ground_detail_max_radius);
 	}
+	// Past the pebbles' reach their big stones go on, each to where it is ground_detail_pixels tall (detail culling,
+	// per stone: Akenine-Moller et al., Real-Time Rendering 4th ed., 19.5): the class's reach is set by its mean stone,
+	// so its biggest (the frost rubble's cobbles to half a metre) stopped at a line where they still showed several
+	// pixels tall, and the ground's aggregate past it draws the class's mean grain.
+	detail_pixel = pixel;
+	detail_tail_radius = 0.0;
+	if (ground_detail_tail && layer_enabled[LAYER_DETAIL_PEBBLE]) {
+		detail_tail_radius = MIN(real_t(RF_TAIL_MAX_SIZE) / (ground_detail_pixels * pixel), real_t(4.0) * ground_detail_max_radius);
+		if (detail_tail_radius <= layer_radius[LAYER_DETAIL_PEBBLE] + _cell_size(LAYER_DETAIL_PEBBLE)) {
+			detail_tail_radius = 0.0;
+		}
+	}
+}
+
+// A pebble cell's smallest stone: 0 within the class's reach (all of them), the size still ground_detail_pixels tall at
+// the cell's nearest point past it (stepped by a quarter, so a cell is laid again only when the camera has come a good
+// way closer), -1 past the tail (none).
+float RockField3D::_detail_tail_size(const Vector3i &p_key, const Vector3 &p_center) const {
+	if (p_key.x != LAYER_DETAIL_PEBBLE) {
+		return 0.0f;
+	}
+	const real_t cs = _cell_size(LAYER_DETAIL_PEBBLE);
+	const Rect2 rect(p_key.y * cs, p_key.z * cs, cs, cs);
+	const Vector2 nearest(CLAMP(p_center.x, rect.position.x, rect.get_end().x), CLAMP(p_center.z, rect.position.y, rect.get_end().y));
+	const real_t d = nearest.distance_to(Vector2(p_center.x, p_center.z));
+	if (d <= layer_radius[LAYER_DETAIL_PEBBLE]) {
+		return 0.0f;
+	}
+	if (d > detail_tail_radius || detail_pixel <= 0.0) {
+		return -1.0f;
+	}
+	const float s = float(d * ground_detail_pixels * detail_pixel);
+	return Math::pow(1.25f, Math::floor(Math::log(s) / Math::log(1.25f)));
+}
+
+void RockField3D::set_ground_detail_tail(bool p_enabled) {
+	ground_detail_tail = p_enabled;
+	_update_detail_radii();
 }
 
 // The far hand-over (docs/ideas/ground-detail.md, "Seamless far edge"). Each detail class is drawn out to its radius
@@ -10471,6 +10595,22 @@ void RockField3D::_update_cover(bool p_wait) {
 	TerrainGenerator3D *gen = _get_generator();
 	if (!ground_cover || !ground_detail || !(layer_enabled[LAYER_SHORE] || layer_enabled[LAYER_SCREE]) || !gen) {
 		return;
+	}
+	// The maps read the season climate (the frost sorting and rubble, the rain's bare soil): one that arrives or changes
+	// after they were built (a weather map added after the field, a climate shift) rebuilds them. Before, a map built
+	// with no climate yet kept no frost stones until the camera moved far, and the drawn stones ended at a hard edge.
+	{
+		WeatherSeason::Climate cl;
+		uint32_t stamp = 0;
+		if (WorldContracts::weather() && WorldContracts::weather()->season_climate(cl)) {
+			const float v[7] = { cl.reference_height, cl.temperature_january, cl.temperature_july, cl.lapse_rate_january, cl.lapse_rate_july, cl.precipitation, cl.latitude };
+			stamp = hash_murmur3_buffer(v, sizeof(v)) | 1u;
+		}
+		if (stamp != cover_climate) {
+			cover_climate = stamp;
+			MutexLock lock(cover_data_mutex);
+			cover_valid[0] = cover_valid[1] = false;
+		}
 	}
 	const Vector3 dc = _detail_center();
 	static const float texel[2] = { 1.0f, 8.0f };
@@ -11907,6 +12047,7 @@ void RockField3D::_notification(int p_what) {
 			_clear_react();
 			_clear_cover();
 			clear();
+			_detail_reap(true);
 			_clear_contact();
 			_clear_frost_map();
 			dust_tracks.clear();
@@ -12061,6 +12202,8 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_ground_detail_reference_height", "height"), &RockField3D::set_ground_detail_reference_height);
 	ClassDB::bind_method(D_METHOD("get_ground_detail_reference_height"), &RockField3D::get_ground_detail_reference_height);
 	ClassDB::bind_method(D_METHOD("set_ground_detail_max_radius", "radius"), &RockField3D::set_ground_detail_max_radius);
+	ClassDB::bind_method(D_METHOD("set_ground_detail_tail", "enabled"), &RockField3D::set_ground_detail_tail);
+	ClassDB::bind_method(D_METHOD("is_ground_detail_tail"), &RockField3D::is_ground_detail_tail);
 	ClassDB::bind_method(D_METHOD("get_ground_detail_max_radius"), &RockField3D::get_ground_detail_max_radius);
 	ClassDB::bind_method(D_METHOD("set_ground_detail_max_per_cell", "count"), &RockField3D::set_ground_detail_max_per_cell);
 	ClassDB::bind_method(D_METHOD("get_ground_detail_max_per_cell"), &RockField3D::get_ground_detail_max_per_cell);
@@ -12176,6 +12319,7 @@ void RockField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_detail_pixels", PROPERTY_HINT_RANGE, "0.5,16,0.1,suffix:px"), "set_ground_detail_pixels", "get_ground_detail_pixels");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "ground_detail_reference_height", PROPERTY_HINT_RANGE, "0,4320,1,suffix:px"), "set_ground_detail_reference_height", "get_ground_detail_reference_height");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_detail_max_radius", PROPERTY_HINT_RANGE, "1,200,0.5,suffix:m"), "set_ground_detail_max_radius", "get_ground_detail_max_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_detail_tail"), "set_ground_detail_tail", "is_ground_detail_tail");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "ground_detail_max_per_cell", PROPERTY_HINT_RANGE, "1,1000000,1"), "set_ground_detail_max_per_cell", "get_ground_detail_max_per_cell");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cell_threads"), "set_cell_threads", "is_cell_threads");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_detail_threads"), "set_ground_detail_threads", "is_ground_detail_threads");

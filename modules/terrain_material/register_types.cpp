@@ -2,31 +2,18 @@
 /*  register_types.cpp                                                    */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #include "register_types.h"
@@ -63,6 +50,11 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_spray_rect", "vec4" },
 		{ "terrain_cover_map", "sampler2D" },
 		{ "terrain_cover_rect", "vec4" },
+		// The tree canopy per cell over the whole map (VegetationField3D.canopy_map_enabled): R closure, G top height over
+		// the ground / 64 m, B conifer share, A leaves on; the colour map rgb sRGB crowns from above, a closure.
+		{ "terrain_canopy_map", "sampler2D" },
+		{ "terrain_canopy_color", "sampler2D" },
+		{ "terrain_canopy_rect", "vec4" },
 		// Where stones sit (RockField3D.ground_contact publishes it).
 		{ "rock_contact_map", "sampler2D" },
 		{ "rock_far_cover_map", "sampler2D" },
@@ -88,6 +80,9 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_sun_horizon_map", "sampler2D" },
 		{ "terrain_sun_horizon_frame", "vec4" },
 		{ "terrain_sun_horizon_size", "vec4" },
+		{ "terrain_sun_near_map", "sampler2D" },
+		{ "terrain_sun_near_frame", "vec4" },
+		{ "terrain_sun_near_size", "vec4" },
 		// The stand's worn trails and fresh rooting (Landscape3D publishes it).
 		{ "terrain_stand_map", "sampler2D" },
 		{ "terrain_stand_rect", "vec4" },

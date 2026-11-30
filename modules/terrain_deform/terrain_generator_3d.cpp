@@ -2,31 +2,18 @@
 /*  terrain_generator_3d.cpp                                              */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #include "terrain_generator_3d.h"
@@ -342,12 +329,46 @@ void TerrainGenerator3D::_build_uplift(LocalVector<double> &r_uplift) const {
 bool TerrainGenerator3D::generate() {
 	// Readers on other threads (Landscape3D streaming heights) finish before any grid is replaced.
 	holes.clear();
+	touching_up = false;
+	last_touch_rect = Rect2(); // a new world: everything changed
+	touch_pending = Rect2();
+	touch_all = false;
 	emit_signal(SNAME("changing"));
 	if (size.x <= 0.0 || size.y <= 0.0) {
 		clear_result();
 		return false;
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	// A parent's nests read this world: they leave it now and come back when they are made again on it.
+	_nest_detach_all();
+	// A nest (nest_parent): one-way nesting in a coarse run that already has its result (docs/ideas/steep-ranges.md,
+	// "Fix 4: a nested fine run").
+	TerrainGenerator3D *nest_up = _nest_parent_ready();
+	if (nest_up) {
+		nest_up->_nest_notify(true); // the parent's readers stop before this nest's grids change
+	}
+	if (TerrainGenerator3D *old = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(nest_parent_id))) {
+		if (old != nest_up) {
+			old->_nest_notify(true);
+		}
+		old->_nest_remove(this);
+		if (old != nest_up) {
+			old->_nest_rebake();
+			old->_nest_notify(false);
+		}
+	}
+	nest_parent_id = ObjectID();
+	if (!nest_parent.is_empty() && !nest_up) {
+		ERR_PRINT("TerrainGenerator3D: nest_parent has no result to nest in (generate it first); generating as a world of its own.");
+	}
+	nest_inflows.clear();
+	if (nest_up) {
+		// The nest's water leaves over every edge (into the parent's ground) and its levels are the parent's.
+		outlet_edges = 15;
+		ocean_edges = 0;
+		sea_level = nest_up->sea_level;
+		height_offset = nest_up->height_offset;
+	}
 	result_rect = get_world_rect();
 	result_cell = cell_size;
 	nx = int(Math::ceil(size.x / cell_size)) + 1;
@@ -381,10 +402,65 @@ bool TerrainGenerator3D::generate() {
 	radix_count.resize(65536);
 	flags.resize(n);
 	_build_uplift(up);
+	// A nest: the parent's eroded ground in the solver's units (before its relief scale) on a grid of this rect at
+	// p_dx, which holds the nest's edges (and its levels' edges) and the relaxation band.
+	const double nest_scale = nest_up ? MAX(nest_up->result_scale, 1e-9) : 1.0;
+	auto nest_base_grid = [&](int p_nx, int p_ny, double p_dx, LocalVector<double> &r_out) {
+		r_out.resize(p_nx * p_ny);
+		for (int z = 0; z < p_ny; z++) {
+			for (int x = 0; x < p_nx; x++) {
+				const real_t wx = result_rect.position.x + x * p_dx, wz = result_rect.position.y + z * p_dx;
+				r_out[z * p_nx + x] = double(sea_level) + (double(nest_up->_sample(nest_up->heights, wx, wz)) - double(nest_up->height_offset) - double(sea_level)) / nest_scale;
+			}
+		}
+	};
+	LocalVector<double> nest_base;
+	const double nest_w = nest_up ? double(nest_blend > 0.0 ? nest_blend : nest_up->result_cell * 2.0) : 0.0;
+	if (nest_up) {
+		// Uplift as the parent had it (its guides and maps), the parent's rivers entering over the edges as inflows.
+		for (int z = 0; z < ny; z++) {
+			for (int x = 0; x < nx; x++) {
+				up[z * nx + x] = double(nest_up->_sample(nest_up->uplift_field, result_rect.position.x + x * cell_size, result_rect.position.y + z * cell_size)) * 1.0e-3;
+			}
+		}
+		nest_base_grid(nx, ny, cell_size, nest_base);
+		_nest_inflows(nest_up);
+	}
 	for (int i = 0; i < n; i++) {
-		h[i] = double(sea_level) + double(initial_roughness) * _gen_hash01(uint32_t(seed), uint32_t(i));
+		h[i] = (nest_up ? nest_base[i] : double(sea_level)) + double(initial_roughness) * _gen_hash01(uint32_t(seed), uint32_t(i));
 		sed[i] = 0.0;
 	}
+	// The relaxation band of a nest (Davies and Turner 1977; the limited-area models' specified and relaxation zones,
+	// as WRF's one specified row and four relaxation rows): after each step the ground within nest_w of an edge is drawn
+	// toward the parent's, fully at the edge, falling off as the square of the distance in.
+	auto nest_relax = [&](int p_nx, int p_ny, double p_dx, double *p_h, const double *p_base) {
+		if (!nest_up || !p_base) {
+			return;
+		}
+		const int band = int(Math::ceil(nest_w / p_dx));
+		auto at = [&](int x, int z) {
+			const int d = MIN(MIN(x, p_nx - 1 - x), MIN(z, p_ny - 1 - z));
+			const double t = 1.0 - double(d) * p_dx / nest_w;
+			if (t > 0.0) {
+				const int i = z * p_nx + x;
+				p_h[i] += t * t * (p_base[i] - p_h[i]);
+			}
+		};
+		for (int z = 0; z < p_ny; z++) {
+			if (MIN(z, p_ny - 1 - z) < band) {
+				for (int x = 0; x < p_nx; x++) {
+					at(x, z);
+				}
+			} else {
+				for (int x = 0; x < MIN(band, p_nx); x++) {
+					at(x, z);
+				}
+				for (int x = MAX(p_nx - band, band); x < p_nx; x++) {
+					at(x, z);
+				}
+			}
+		}
+	};
 
 	TerrainStreamPower sp;
 	sp.p.nx = nx;
@@ -421,7 +497,12 @@ bool TerrainGenerator3D::generate() {
 	// The sea is base level: its cells are outlets, held at sea_level, so the land drains to the coast. With no sea
 	// and no outlet edge, one corner cell is the outlet so water can still leave.
 	LocalVector<uint8_t> sea_mask;
-	_build_sea_mask(sea_mask);
+	if (nest_up) {
+		sea_mask.resize(n);
+		memset(sea_mask.ptr(), 0, n); // a nest has no sea of its own: its edges are its outlets
+	} else {
+		_build_sea_mask(sea_mask);
+	}
 	has_sea = false;
 	for (int i = 0; i < n && !has_sea; i++) {
 		has_sea = sea_mask[i] != 0;
@@ -457,7 +538,8 @@ bool TerrainGenerator3D::generate() {
 	// Hard rock erodes strata_hardness times slower and stands at strata_cliff_angle, so where a river cuts down
 	// through a hard band it steps down over a cliff: a knickpoint, a waterfall where the band is thick enough.
 	LocalVector<double> strata_k, strata_talus, strata_offset, strata_depth, strata_creep;
-	double strata_time = 0.0;
+	// A nest's rock is the parent's: its layers as risen by the parent's run.
+	double strata_time = nest_up ? nest_up->result_strata_time : 0.0;
 	const double soft_talus = critical_slope > 0.0 ? TerrainDMath::tan(Math::deg_to_rad(double(critical_slope))) : 0.0;
 	const double hard_talus = TerrainDMath::tan(Math::deg_to_rad(double(strata_cliff_angle)));
 	auto strata_weight = [&](double q) -> double {
@@ -557,7 +639,8 @@ bool TerrainGenerator3D::generate() {
 		glac_mid.p.converged = false;
 		mid = &glac_mid;
 	}
-	const bool glacial = glacial_enabled && glacial_erosion > 0.0;
+	// A nest keeps the parent's ice ages (in the ground it starts from): ice flowing in over its edges is not modelled.
+	const bool glacial = glacial_enabled && glacial_erosion > 0.0 && !nest_up;
 	uint64_t glacial_usec = 0;
 	int glacial_count = 0;
 	// Rock quality under the ice: joint density varies over hundreds of metres, and glaciers quarry well-jointed rock
@@ -610,7 +693,15 @@ bool TerrainGenerator3D::generate() {
 	// initial roughness, so flats break the same way) and runs refine_steps to grow its own small valleys,
 	// hillslopes and talus. Uplift is restricted by full weighting, outlets and the sea by injection.
 	int levels = 0;
-	{
+	if (nest_up) {
+		// A nest refines the parent's grid down to its own as the V-cycle's finer levels over this rect only (fixed
+		// refinement patches, Berger and Oliger 1984, at a ratio of 2 a level): from the parent's cell, halving.
+		int l = 0;
+		while (l < 8 && double(cell_size) * double(1 << (l + 1)) <= double(nest_up->result_cell) * 1.001 && (nx - 1) % (1 << (l + 1)) == 0 && (ny - 1) % (1 << (l + 1)) == 0) {
+			l++;
+		}
+		levels = l;
+	} else {
 		int cx = nx, cz = ny;
 		const int max_levels = coarse_levels < 0 ? 8 : coarse_levels;
 		while (levels < max_levels && (cx - 1) % 2 == 0 && (cz - 1) % 2 == 0 && (cx - 1) / 2 + 1 >= (coarse_levels < 0 ? 129 : 9) && (cz - 1) / 2 + 1 >= (coarse_levels < 0 ? 129 : 9)) {
@@ -620,15 +711,20 @@ bool TerrainGenerator3D::generate() {
 		}
 	}
 	double change = 0.0;
+	sp.b.base_height = nest_up ? nest_base.ptr() : nullptr;
 	if (levels == 0) {
 		strata_prepare(nx, ny, cell_size);
-		for (int s = 0; s < steps; s++) {
+		// A nest that cannot refine level by level (its cell is not a power of two below the parent's, or its size not
+		// a multiple): refine_steps on its own grid from the parent's ground.
+		const int run_steps = nest_up ? refine_steps : steps;
+		for (int s = 0; s < run_steps; s++) {
 			change = strata_step(n, h.ptr(), up.ptr());
+			nest_relax(nx, ny, cell_size, h.ptr(), nest_base.ptr());
 		}
 	} else {
 		struct Level {
 			int nx = 0, ny = 0;
-			LocalVector<double> up, h, sed, inflow, sill, level;
+			LocalVector<double> up, h, sed, inflow, sill, level, base;
 			LocalVector<uint8_t> outlet;
 		};
 		LocalVector<Level> lv;
@@ -666,6 +762,9 @@ bool TerrainGenerator3D::generate() {
 					}
 				}
 			}
+			if (nest_up) {
+				nest_base_grid(c.nx, c.ny, double(cell_size) * double(1 << l), c.base);
+			}
 		}
 		const uint8_t *fine_outlet = sp.b.outlet;
 		auto run = [&](int l, double *p_h, double *p_sed, int p_steps) {
@@ -677,6 +776,8 @@ bool TerrainGenerator3D::generate() {
 			sp.b.sediment = p_sed;
 			sp.b.uplift = l == 0 ? up.ptr() : L.up.ptr();
 			sp.b.outlet = l == 0 ? fine_outlet : (L.outlet.is_empty() ? nullptr : L.outlet.ptr());
+			const double *base = nest_up ? (l == 0 ? nest_base.ptr() : L.base.ptr()) : nullptr;
+			sp.b.base_height = base;
 			sp.invalidate_outlets();
 			if (!inflow_points.is_empty()) {
 				if (l == 0) {
@@ -693,6 +794,7 @@ bool TerrainGenerator3D::generate() {
 			strata_prepare(L.nx, L.ny, sp.p.dx);
 			for (int s = 0; s < p_steps; s++) {
 				change = strata_step(L.nx * L.ny, p_h, sp.b.uplift);
+				nest_relax(L.nx, L.ny, sp.p.dx, p_h, base);
 			}
 		};
 		// Coarsest level: the full run from the initial roughness.
@@ -702,10 +804,12 @@ bool TerrainGenerator3D::generate() {
 			L.sed.resize(L.nx * L.ny);
 			for (int i = 0; i < L.nx * L.ny; i++) {
 				const bool o = !L.outlet.is_empty() && L.outlet[i];
-				L.h[i] = o ? double(sea_level) : double(sea_level) + double(initial_roughness) * _gen_hash01(uint32_t(seed), uint32_t(i));
+				L.h[i] = nest_up ? L.base[i] : (o ? double(sea_level) : double(sea_level) + double(initial_roughness) * _gen_hash01(uint32_t(seed), uint32_t(i)));
 				L.sed[i] = 0.0;
 			}
-			run(levels, L.h.ptr(), L.sed.ptr(), steps);
+			if (!nest_up) {
+				run(levels, L.h.ptr(), L.sed.ptr(), steps); // a nest's coarsest level is the parent's ground as it is
+			}
 		}
 		for (int l = levels - 1; l >= 0; l--) {
 			Level &c = lv[l + 1];
@@ -754,6 +858,7 @@ bool TerrainGenerator3D::generate() {
 		sp.b.inflow_area = inflow_fine.is_empty() ? nullptr : inflow_fine.ptr();
 		sp.b.sill = sill_fine.is_empty() ? nullptr : sill_fine.ptr();
 		sp.b.sill_level = level_fine.is_empty() ? nullptr : level_fine.ptr();
+		sp.b.base_height = nest_up ? nest_base.ptr() : nullptr;
 	}
 	// The last glaciation, after the rivers: its basins are left as they are (lakes, _basin_lakes), so the routing
 	// below runs on a filled copy.
@@ -2374,7 +2479,8 @@ bool TerrainGenerator3D::generate() {
 	sp.b.talus_cell = nullptr;
 	sp.b.hard_depth = nullptr;
 	sp.b.diffusion_scale = nullptr;
-	last_steps = levels > 0 ? steps + levels * refine_steps : steps;
+	last_steps = nest_up ? MAX(levels, 1) * refine_steps : (levels > 0 ? steps + levels * refine_steps : steps);
+	result_strata_time = strata_time;
 	last_deposition_passes = sp.deposition_pass_total;
 	last_coarse_levels = levels;
 	last_change = real_t(change);
@@ -2383,7 +2489,9 @@ bool TerrainGenerator3D::generate() {
 	for (int i = 0; i < n; i++) {
 		hmax = MAX(hmax, h[i]);
 	}
-	const double scale = (max_height > 0.0 && hmax > sea_level) ? (double(max_height) - sea_level) / (hmax - sea_level) : 1.0;
+	// A nest takes the parent's relief scale, so its ground meets the parent's at the edges.
+	const double scale = nest_up ? nest_scale : ((max_height > 0.0 && hmax > sea_level) ? (double(max_height) - sea_level) / (hmax - sea_level) : 1.0);
+	result_scale = scale;
 
 	result_min = float(sea_level + height_offset);
 	result_max = float(sea_level + (hmax - sea_level) * scale + height_offset);
@@ -2622,10 +2730,17 @@ bool TerrainGenerator3D::generate() {
 		stage_t = now;
 	};
 	stage_done("rivers");
+	// With brushes or sculpt layers the touch-up pass below bakes the spray and the sky again over the whole world
+	// (nothing between reads them): baked once, there.
+	LocalVector<TerrainBrush3D *> brushes;
+	_brushes(brushes);
+	const bool touch_ups_follow = !brushes.is_empty();
 	_bake_detail_keep();
 	stage_done("detail keep");
-	_bake_spray();
-	stage_done("spray");
+	if (!touch_ups_follow) {
+		_bake_spray();
+		stage_done("spray");
+	}
 	_publish_globals();
 	stage_done("globals");
 	_erode_tiles();
@@ -2645,14 +2760,17 @@ bool TerrainGenerator3D::generate() {
 	_build_lobes();
 	stage_done("lobes");
 	// After the tiles: the sky is read from the final ground.
-	_bake_sky();
-	stage_done("sky");
+	if (!touch_ups_follow) {
+		_bake_sky();
+		stage_done("sky");
+	}
 	tile_far_pass = false;
 	_publish_globals();
 	stage_done("globals");
 	// The touch-ups start from this ground and water.
 	heights_generated = heights;
 	receivers_generated = receivers;
+	channel_area_generated = channel_area;
 	water_body_generated = water_body;
 	lakes_generated = lake_info;
 	touch_mask.clear();
@@ -2661,16 +2779,17 @@ bool TerrainGenerator3D::generate() {
 	sculpt_nodes.clear();
 	last_touch_cells = 0;
 	last_touch_lakes = 0;
-	{
-		LocalVector<TerrainBrush3D *> brushes;
-		_brushes(brushes);
-		if (!brushes.is_empty()) {
-			_touch_up();
-			_bake_crest_weight();
-		}
+	if (touch_ups_follow) {
+		_touch_up();
+		_bake_crest_weight();
 	}
 	last_generate_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	emit_signal(SNAME("generated"));
+	if (nest_up) {
+		nest_up->_nest_add(this);
+		nest_parent_id = nest_up->get_instance_id();
+		nest_up->_nest_notify(false);
+	}
 	return true;
 }
 
@@ -2696,6 +2815,7 @@ void TerrainGenerator3D::clear_result() {
 	chan_buckets.clear();
 	channel_of_cell.clear();
 	lips.clear();
+	lips_rivers.clear();
 	lip_buckets.clear();
 	uplift_field.clear();
 	soil.clear();
@@ -2733,6 +2853,7 @@ void TerrainGenerator3D::clear_result() {
 	heights_generated.clear();
 	crest_weight.clear();
 	receivers_generated.clear();
+	channel_area_generated.clear();
 	water_body_generated.clear();
 	lakes_generated.clear();
 	channels_generated.clear();
@@ -3320,7 +3441,26 @@ float TerrainGenerator3D::SculptFine::at(real_t p_x, real_t p_z) const {
 	return Math::lerp(Math::lerp(d[z0 * w + x0], d[z0 * w + x1], ax), Math::lerp(d[z1 * w + x0], d[z1 * w + x1], ax), az) * scale;
 }
 
+// The ground at (x, z): a nest's inside its rect, blended into this world's own over the nest's relaxation band.
 float TerrainGenerator3D::_ground(real_t p_x, real_t p_z) const {
+	for (const TerrainGenerator3D *nest : nest_list) {
+		const Rect2 &r = nest->result_rect;
+		const real_t d = MIN(MIN(p_x - r.position.x, r.position.x + r.size.x - p_x), MIN(p_z - r.position.y, r.position.y + r.size.y - p_z));
+		if (d < 0.0) {
+			continue;
+		}
+		const real_t w = nest->nest_w_world;
+		const float g_nest = nest->_ground(p_x, p_z);
+		if (d >= w || Math::is_nan(g_nest)) {
+			return Math::is_nan(g_nest) ? _ground_own(p_x, p_z) : g_nest;
+		}
+		const float t = float(Math::smoothstep(real_t(0.0), w, d));
+		return Math::lerp(_ground_own(p_x, p_z), g_nest, t);
+	}
+	return _ground_own(p_x, p_z);
+}
+
+float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 	float g = _ground_detail(p_x, p_z);
 	if (Math::is_nan(g)) {
 		return g;
@@ -6112,7 +6252,10 @@ void TerrainGenerator3D::_spring_falls(Array &r_out, real_t p_min_height) const 
 			springs.push_back(sp);
 		}
 	}
-	for (int s = 0; s < springs.size(); s++) {
+	// The springs in parallel (each walks its face down, thousands of ground samples), kept in their order.
+	LocalVector<Dictionary> found;
+	found.resize(springs.size());
+	TerrainClimate::parallel_for(springs.size(), [&](int s) {
 		const Dictionary sp = springs[s];
 		const Vector3 top = sp["position"];
 		const Vector3 dir3 = sp["direction"];
@@ -6155,14 +6298,14 @@ void TerrainGenerator3D::_spring_falls(Array &r_out, real_t p_min_height) const 
 		}
 		if (foot <= 0) {
 			print_verbose(vformat("TerrainGenerator3D: spring %s: no foot found (%d steps).", String(sp["id"]), int(path.size())));
-			continue;
+			return;
 		}
 		const Vector3 bottom = path[foot];
 		const real_t run = real_t(foot);
 		print_verbose(vformat("TerrainGenerator3D: spring %s: %.1f m down over %.0f m to %s.", String(sp["id"]), top.y - bottom.y, run, bottom));
 		const real_t height = top.y - bottom.y;
 		if (height < p_min_height || run <= 0.0 || height / run < 0.7f) {
-			continue;
+			return;
 		}
 		const real_t discharge = sp["discharge"];
 		const real_t width = MAX(real_t(river_width_coefficient) * Math::sqrt(MAX(real_t(sp["mean"]), real_t(0.0))), real_t(0.5));
@@ -6201,7 +6344,12 @@ void TerrainGenerator3D::_spring_falls(Array &r_out, real_t p_min_height) const 
 		if (sp.has("resurgence")) {
 			w["resurgence"] = sp["resurgence"];
 		}
-		r_out.push_back(w);
+		found[s] = w;
+	});
+	for (const Dictionary &w : found) {
+		if (!w.is_empty()) {
+			r_out.push_back(w);
+		}
 	}
 }
 
@@ -6855,8 +7003,8 @@ void TerrainGenerator3D::_bake_tile_flow_texture() {
 }
 
 void TerrainGenerator3D::_publish_globals() {
-	if (!publish_shader_globals || geology_texture.is_null() || !is_inside_tree()) {
-		return;
+	if (!publish_shader_globals || geology_texture.is_null() || !is_inside_tree() || !nest_parent.is_empty()) {
+		return; // a nest's ground is read through its parent, whose maps the materials keep
 	}
 	if (sand_interdune_dirty) {
 		_bake_sand_interdune();
@@ -6908,7 +7056,8 @@ void TerrainGenerator3D::_publish_globals() {
 	}
 	if (spray_texture.is_valid()) {
 		set_global("terrain_spray_potential", spray_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
-		set_rect("terrain_spray_rect", Vector4(r.position.x, r.position.y, (spray_nx - 1) * spray_cell, (spray_ny - 1) * spray_cell));
+		// The whole map, or on a large world the window round the camera (0 outside the rect).
+		set_rect("terrain_spray_rect", Vector4(r.position.x + spray_win_x0 * spray_cell, r.position.y + spray_win_z0 * spray_cell, (spray_win_nx - 1) * spray_cell, (spray_win_nz - 1) * spray_cell));
 	}
 	// Sky occlusion for the ground's ambient light; a zero rect switches it off.
 	if (sky_texture.is_valid()) {
@@ -6936,6 +7085,14 @@ void TerrainGenerator3D::_publish_globals() {
 		set_rect("terrain_sun_horizon_size", sun_horizon_size);
 	} else {
 		set_rect("terrain_sun_horizon_size", Vector4());
+	}
+	// Their fine window round the camera on a large world; a zero size switches it off.
+	if (sun_near_texture.is_valid() && sun_shadows && sun_shadow_window && sky_near && sun_near_size.z > 0.0) {
+		set_global("terrain_sun_near_map", sun_near_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
+		set_global("terrain_sun_near_frame", sun_near_frame, RSE::GLOBAL_VAR_TYPE_VEC4);
+		set_rect("terrain_sun_near_size", sun_near_size);
+	} else {
+		set_rect("terrain_sun_near_size", Vector4());
 	}
 }
 
@@ -7068,28 +7225,67 @@ PackedVector4Array TerrainGenerator3D::get_boulders(const Rect2 &p_rect, real_t 
 // plunging jets: dam spillway atomization) over a reach that grows with the fall's power, and fades with height
 // above the source (spray settles, it does not climb). Live wetting from wind-blown mist multiplies with it at run
 // time; this map only says how much spray a place can get.
-void TerrainGenerator3D::_bake_spray() {
-	spray.clear();
-	spray_nx = spray_ny = 0;
+void TerrainGenerator3D::_bake_spray(const Rect2 &p_area, bool p_falls_same) {
 	if (spray_cell <= 0.0 || nx < 2 || ny < 2) {
+		spray.clear();
+		spray_block_at.clear();
+		spray_falls.clear();
+		spray_nx = spray_ny = 0;
+		spray_bx = spray_bz = 0;
+		spray_win_nx = spray_win_nz = 0;
 		spray_texture.unref();
 		return;
 	}
-	spray_nx = MAX(2, int(Math::floor((nx - 1) * result_cell / spray_cell)) + 1);
-	spray_ny = MAX(2, int(Math::floor((ny - 1) * result_cell / spray_cell)) + 1);
-	spray.resize(spray_nx * spray_ny);
-	for (float &v : spray) {
-		v = 0.0f;
-	}
+	const int snx = MAX(2, int(Math::floor((nx - 1) * result_cell / spray_cell)) + 1);
+	const int sny = MAX(2, int(Math::floor((ny - 1) * result_cell / spray_cell)) + 1);
 	const uint64_t ts0 = OS::get_singleton()->get_ticks_usec();
+	if (p_area.has_area() && p_falls_same && snx == spray_nx && sny == spray_ny && _spray_ok()) {
+		// A touch-up that left the rivers where they were (a stroke finer than the grid, a brush away from the water):
+		// the same falls, and only the cells of those whose reach takes in the changed ground are worked out again
+		// (their spray reads the ground's height there). The rest of the map stays as it was.
+		const int ax0 = int(Math::floor((p_area.position.x - result_rect.position.x) / spray_cell));
+		const int ax1 = int(Math::ceil((p_area.get_end().x - result_rect.position.x) / spray_cell));
+		const int az0 = int(Math::floor((p_area.position.y - result_rect.position.y) / spray_cell));
+		const int az1 = int(Math::ceil((p_area.get_end().y - result_rect.position.y) / spray_cell));
+		int x0 = INT_MAX, x1 = INT_MIN, z0 = INT_MAX, z1 = INT_MIN;
+		for (SprayFall &sf : spray_falls) {
+			if (sf.x1 < ax0 || sf.x0 > ax1 || sf.z1 < az0 || sf.z0 > az1) {
+				continue;
+			}
+			sf.top.y = _ground(sf.top.x, sf.top.z); // the lip on the ground, as get_waterfalls() reads it
+			x0 = MIN(x0, sf.x0);
+			x1 = MAX(x1, sf.x1);
+			z0 = MIN(z0, sf.z0);
+			z1 = MAX(z1, sf.z1);
+		}
+		if (x1 < x0) {
+			print_verbose("TerrainGenerator3D: spray unchanged (no fall reaches the touched ground).");
+			return;
+		}
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				if (float *blk = _spray_block(x, z)) {
+					blk[(z % SPRAY_BLOCK) * SPRAY_BLOCK + x % SPRAY_BLOCK] = 0.0f;
+				}
+			}
+		}
+		_splat_spray(x0, x1, z0, z1);
+		_spray_window_update(Vector3(spray_focus.x, 0.0, spray_focus.y), true);
+		print_verbose(vformat("TerrainGenerator3D: spray again over %d x %d cells in %.0f ms.", x1 - x0 + 1, z1 - z0 + 1, (OS::get_singleton()->get_ticks_usec() - ts0) / 1000.0));
+		return;
+	}
+	spray_nx = snx;
+	spray_ny = sny;
+	spray_bx = (spray_nx + SPRAY_BLOCK - 1) / SPRAY_BLOCK;
+	spray_bz = (spray_ny + SPRAY_BLOCK - 1) / SPRAY_BLOCK;
+	spray_block_at.resize(spray_bx * spray_bz);
+	for (int32_t &b : spray_block_at) {
+		b = -1;
+	}
+	spray.clear();
 	const Array falls = get_waterfalls(1.0e4, 4.0);
 	const uint64_t ts1 = OS::get_singleton()->get_ticks_usec();
-	struct SprayFall {
-		Vector3 top, impact;
-		real_t h, reach, peak, ext;
-		int x0, x1, z0, z1;
-	};
-	LocalVector<SprayFall> fs;
+	spray_falls.clear();
 	uint64_t box_cells = 0;
 	for (int f = 0; f < falls.size(); f++) {
 		const Dictionary w = falls[f];
@@ -7108,20 +7304,159 @@ void TerrainGenerator3D::_bake_spray() {
 		sf.z0 = CLAMP(int(Math::floor((MIN(sf.top.z, sf.impact.z) - sf.ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
 		sf.z1 = CLAMP(int(Math::ceil((MAX(sf.top.z, sf.impact.z) + sf.ext - result_rect.position.y) / spray_cell)), 0, spray_ny - 1);
 		box_cells += uint64_t(sf.x1 - sf.x0 + 1) * (sf.z1 - sf.z0 + 1);
-		fs.push_back(sf);
+		spray_falls.push_back(sf);
+		// The blocks the fall's reach can touch: a cell within ext of the water's path lies in a block whose centre
+		// is within ext plus half the block's diagonal of it.
+		const Vector2 a(sf.top.x, sf.top.z), s2 = Vector2(sf.impact.x, sf.impact.z) - a;
+		const real_t half_diag = real_t(SPRAY_BLOCK) * 0.5f * spray_cell * real_t(Math::SQRT2) + spray_cell;
+		for (int bz = sf.z0 / SPRAY_BLOCK; bz <= sf.z1 / SPRAY_BLOCK; bz++) {
+			for (int bx = sf.x0 / SPRAY_BLOCK; bx <= sf.x1 / SPRAY_BLOCK; bx++) {
+				int32_t &slot = spray_block_at[bz * spray_bx + bx];
+				if (slot >= 0) {
+					continue;
+				}
+				const Vector2 c = result_rect.position + Vector2(bx * SPRAY_BLOCK + (SPRAY_BLOCK - 1) * 0.5f, bz * SPRAY_BLOCK + (SPRAY_BLOCK - 1) * 0.5f) * spray_cell;
+				const real_t t = CLAMP((c - a).dot(s2) / MAX(s2.length_squared(), real_t(1e-6)), real_t(0.0), real_t(1.0));
+				if ((c - (a + s2 * t)).length() <= sf.ext + half_diag) {
+					slot = -2; // touched; given its place below
+				}
+			}
+		}
 	}
-	// Bands of rows in parallel; within a band the falls go in order, so a cell's falls combine as they did serially.
+	int32_t blocks = 0;
+	for (int32_t &b : spray_block_at) {
+		if (b == -2) {
+			b = blocks * SPRAY_BLOCK * SPRAY_BLOCK;
+			blocks++;
+		}
+	}
+	spray.resize(uint32_t(blocks) * SPRAY_BLOCK * SPRAY_BLOCK);
+	for (float &v : spray) {
+		v = 0.0f;
+	}
+	_splat_spray(0, spray_nx - 1, 0, spray_ny - 1);
+	const uint64_t ts2 = OS::get_singleton()->get_ticks_usec();
+	if (spray_focus.x > 1e29) {
+		spray_focus = result_rect.get_center();
+	}
+	_spray_window_update(Vector3(spray_focus.x, 0.0, spray_focus.y), true);
+	print_verbose(vformat("TerrainGenerator3D: spray from %d falls over %d cells of %d in %d blocks of %d: falls %.0f ms, map %.0f ms, texture %.0f ms.", falls.size(), int64_t(box_cells), int64_t(spray_nx) * spray_ny, blocks, spray_bx * spray_bz, (ts1 - ts0) / 1000.0, (ts2 - ts1) / 1000.0, (OS::get_singleton()->get_ticks_usec() - ts2) / 1000.0));
+}
+
+// The spray map's cells x0..x0+nx-1, z0..z0+nz-1 as an L8 image (empty blocks read 0).
+Ref<Image> TerrainGenerator3D::_spray_image(int p_x0, int p_z0, int p_nx, int p_nz) const {
+	Vector<uint8_t> bytes;
+	bytes.resize(p_nx * p_nz);
+	uint8_t *w = bytes.ptrw();
+	memset(w, 0, bytes.size());
+	const int bz_first = p_z0 / SPRAY_BLOCK;
+	TerrainClimate::parallel_for((p_z0 + p_nz - 1) / SPRAY_BLOCK - bz_first + 1, [&](int p_row) {
+		const int bz = bz_first + p_row;
+		for (int bx = p_x0 / SPRAY_BLOCK; bx <= (p_x0 + p_nx - 1) / SPRAY_BLOCK; bx++) {
+			const int32_t b = spray_block_at[bz * spray_bx + bx];
+			if (b < 0) {
+				continue;
+			}
+			const float *g = spray.ptr() + b;
+			const int x0 = MAX(bx * SPRAY_BLOCK, p_x0), x1 = MIN((bx + 1) * SPRAY_BLOCK, p_x0 + p_nx);
+			const int z0 = MAX(bz * SPRAY_BLOCK, p_z0), z1 = MIN((bz + 1) * SPRAY_BLOCK, p_z0 + p_nz);
+			for (int z = z0; z < z1; z++) {
+				const float *row = g + (z - bz * SPRAY_BLOCK) * SPRAY_BLOCK - bx * SPRAY_BLOCK;
+				uint8_t *o = w + (z - p_z0) * p_nx - p_x0;
+				for (int x = x0; x < x1; x++) {
+					o[x] = uint8_t(CLAMP(int(Math::round(row[x] * 255.0f)), 0, 255));
+				}
+			}
+		}
+	});
+	return Image::create_from_data(p_nx, p_nz, false, Image::FORMAT_L8, bytes);
+}
+
+// The spray texture: the whole map when it fits SPRAY_WINDOW² cells (or spray_window is off), else that many cells
+// round p_focus, moved when the focus leaves the middle half of it (p_force: built again where it should be now).
+void TerrainGenerator3D::_spray_window_update(const Vector3 &p_focus, bool p_force) {
+	if (!_spray_ok()) {
+		return;
+	}
+	spray_focus = Vector2(p_focus.x, p_focus.z);
+	const bool windowed = spray_window && (spray_nx > SPRAY_WINDOW || spray_ny > SPRAY_WINDOW);
+	const int wnx = windowed ? MIN(SPRAY_WINDOW, spray_nx) : spray_nx;
+	const int wnz = windowed ? MIN(SPRAY_WINDOW, spray_ny) : spray_ny;
+	int wx0 = 0, wz0 = 0;
+	if (windowed) {
+		const real_t fx = (p_focus.x - result_rect.position.x) / spray_cell, fz = (p_focus.z - result_rect.position.y) / spray_cell;
+		if (!p_force && spray_texture.is_valid() && spray_win_nx == wnx && spray_win_nz == wnz && Math::abs(fx - (spray_win_x0 + wnx * 0.5f)) < wnx * 0.25f && Math::abs(fz - (spray_win_z0 + wnz * 0.5f)) < wnz * 0.25f) {
+			return;
+		}
+		// Block aligned, so the copy runs whole block rows.
+		wx0 = CLAMP(int(Math::round((fx - wnx * 0.5f) / SPRAY_BLOCK)) * SPRAY_BLOCK, 0, spray_nx - wnx);
+		wz0 = CLAMP(int(Math::round((fz - wnz * 0.5f) / SPRAY_BLOCK)) * SPRAY_BLOCK, 0, spray_ny - wnz);
+	} else if (!p_force && spray_texture.is_valid() && spray_win_nx == wnx && spray_win_nz == wnz) {
+		return;
+	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	const Ref<Image> img = _spray_image(wx0, wz0, wnx, wnz);
+	if (spray_texture.is_valid() && spray_texture->get_width() == wnx && spray_texture->get_height() == wnz) {
+		spray_texture->update(img);
+	} else {
+		spray_texture = ImageTexture::create_from_image(img);
+	}
+	spray_win_x0 = wx0;
+	spray_win_z0 = wz0;
+	spray_win_nx = wnx;
+	spray_win_nz = wnz;
+	if (windowed) {
+		print_verbose(vformat("TerrainGenerator3D: spray window %d x %d from cell (%d, %d) in %.1f ms.", wnx, wnz, wx0, wz0, (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0));
+	}
+	if (is_inside_tree()) {
+		_publish_globals();
+	}
+}
+
+bool TerrainGenerator3D::update_spray_focus(const Vector3 &p_focus) {
+	_spray_window_update(p_focus);
+	if (!_spray_ok() || spray_win_nx < 2) {
+		return false;
+	}
+	const real_t fx = (p_focus.x - result_rect.position.x) / spray_cell, fz = (p_focus.z - result_rect.position.y) / spray_cell;
+	return fx >= spray_win_x0 && fx <= spray_win_x0 + spray_win_nx - 1 && fz >= spray_win_z0 && fz <= spray_win_z0 + spray_win_nz - 1;
+}
+
+void TerrainGenerator3D::set_spray_window(bool p_enable) {
+	if (spray_window == p_enable) {
+		return;
+	}
+	spray_window = p_enable;
+	_spray_window_update(Vector3(spray_focus.x, 0.0, spray_focus.y), true);
+}
+
+Rect2 TerrainGenerator3D::get_spray_window_rect() const {
+	if (spray_win_nx < 2) {
+		return Rect2();
+	}
+	return Rect2(result_rect.position + Vector2(spray_win_x0, spray_win_z0) * spray_cell, Vector2(spray_win_nx - 1, spray_win_nz - 1) * spray_cell);
+}
+
+int TerrainGenerator3D::get_spray_blocks() const {
+	return SPRAY_BLOCK > 0 ? int(spray.size() / (SPRAY_BLOCK * SPRAY_BLOCK)) : 0;
+}
+
+// Adds the falls' spray over the cells x0..x1, z0..z1 (cleared first by the caller). Bands of rows in parallel;
+// within a band the falls go in order, so a cell's falls combine as they did serially.
+void TerrainGenerator3D::_splat_spray(int p_x0, int p_x1, int p_z0, int p_z1) {
 	const int BAND = 32;
-	TerrainClimate::parallel_for((spray_ny + BAND - 1) / BAND, [&](int p_band) {
-		const int bz0 = p_band * BAND, bz1 = MIN(bz0 + BAND, spray_ny) - 1;
+	const LocalVector<SprayFall> &fs = spray_falls;
+	const int rows = p_z1 - p_z0 + 1;
+	TerrainClimate::parallel_for((rows + BAND - 1) / BAND, [&](int p_band) {
+		const int bz0 = p_z0 + p_band * BAND, bz1 = MIN(bz0 + BAND - 1, p_z1);
 		for (const SprayFall &sf : fs) {
-			if (sf.z1 < bz0 || sf.z0 > bz1) {
+			if (sf.z1 < bz0 || sf.z0 > bz1 || sf.x1 < p_x0 || sf.x0 > p_x1) {
 				continue;
 			}
 			const Vector3 &top = sf.top;
 			const Vector3 seg = sf.impact - top;
 			for (int z = MAX(sf.z0, bz0); z <= MIN(sf.z1, bz1); z++) {
-				for (int x = sf.x0; x <= sf.x1; x++) {
+				for (int x = MAX(sf.x0, p_x0); x <= MIN(sf.x1, p_x1); x++) {
 					const real_t px = result_rect.position.x + x * spray_cell;
 					const real_t pz = result_rect.position.y + z * spray_cell;
 					// Horizontal distance to the water's path in plan (lip to impact); the curtain wets everything
@@ -7134,26 +7469,21 @@ void TerrainGenerator3D::_bake_spray() {
 					if (d > sf.ext) {
 						continue; // before the ground is read: most of a long fall's box is outside its reach
 					}
+					float *blk = _spray_block(x, z);
+					if (!blk) {
+						continue; // cannot happen: the blocks within reach were given their cells
+					}
 					const Vector3 p(px, _ground(px, pz), pz);
 					const real_t above = MAX(p.y - MAX(top.y, sf.impact.y), real_t(0.0));
 					const real_t down = CLAMP((top.y - p.y) / MAX(sf.h, real_t(1.0)), real_t(0.0), real_t(1.0));
 					const real_t source = 0.35f + 0.65f * down * down;
 					const real_t v = sf.peak * source * TerrainDMath::exp(-2.0f * d / sf.reach) * TerrainDMath::exp(-above / (0.25f * sf.reach + 2.0f));
-					float &o = spray[z * spray_nx + x];
+					float &o = blk[(z % SPRAY_BLOCK) * SPRAY_BLOCK + x % SPRAY_BLOCK];
 					o = 1.0f - (1.0f - o) * (1.0f - float(MIN(v, real_t(1.0)))); // several falls add like probabilities
 				}
 			}
 		}
 	});
-	const uint64_t ts2 = OS::get_singleton()->get_ticks_usec();
-	const Ref<Image> img = get_spray_image();
-	const uint64_t ts3 = OS::get_singleton()->get_ticks_usec();
-	if (spray_texture.is_valid() && spray_texture->get_width() == spray_nx && spray_texture->get_height() == spray_ny) {
-		spray_texture->update(img);
-	} else {
-		spray_texture = ImageTexture::create_from_image(img);
-	}
-	print_verbose(vformat("TerrainGenerator3D: spray from %d falls over %d cells of %d: falls %.0f ms, map %.0f ms, image %.0f ms, texture %.0f ms.", falls.size(), int64_t(box_cells), int64_t(spray.size()), (ts1 - ts0) / 1000.0, (ts2 - ts1) / 1000.0, (ts3 - ts2) / 1000.0, (OS::get_singleton()->get_ticks_usec() - ts3) / 1000.0));
 }
 
 /* Sky occlusion (docs/ideas/terrain-material.md, "Sky occlusion") */
@@ -7168,6 +7498,7 @@ void TerrainGenerator3D::_bake_sky() {
 	}
 	memdelete_notnull(sky_near_job);
 	sky_near_job = nullptr;
+	_sun_near_reset(); // its lines read the whole-world grid
 	for (SkyNearSlot &sl : sky_slots) {
 		sl = SkyNearSlot();
 	}
@@ -7185,7 +7516,8 @@ void TerrainGenerator3D::_bake_sky() {
 	sun_heights.clear();
 	sun_azimuth_done = -1000.0;
 	sky_nx = sky_ny = 0;
-	if (!sky_occlusion || nx < 2 || ny < 2) {
+	if (!sky_occlusion || nx < 2 || ny < 2 || !nest_parent.is_empty()) {
+		// (A nest's sky and sun are its parent's maps, baked over the nest's ground through the parent's.)
 		sky_texture.unref();
 		last_sky_msec = 0.0;
 		return;
@@ -7406,6 +7738,11 @@ void TerrainGenerator3D::_sky_light_ready(const Ref<Image> &p_pano) {
 /* The fine sky window on a large world (docs/ideas/steep-ranges.md, "Sky occlusion near the camera") */
 
 TerrainGenerator3D::~TerrainGenerator3D() {
+	_nest_detach_all();
+	if (TerrainGenerator3D *p = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(nest_parent_id))) {
+		p->_nest_remove(this);
+	}
+	_sun_near_finish(true);
 	if (sky_near_group >= 0) {
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sky_near_group);
 	}
@@ -7692,9 +8029,197 @@ bool TerrainGenerator3D::update_sun_horizon(const Vector3 &p_to_sun) {
 	sun_horizon_frame = Vector4(d.x, d.y, s_lo, t_lo);
 	sun_horizon_size = Vector4((ns - 1) * c, (nt - 1) * c, 1.0, 0.0);
 	sun_azimuth_done = az;
+	sun_dir_done = d;
 	last_sun_horizon_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	_publish_globals();
 	return true;
+}
+
+/* Far sun shadows near the camera (docs/ideas/steep-ranges.md, "Far sun shadows near the camera") */
+
+void TerrainGenerator3D::_sun_near_reset() {
+	_sun_near_finish(true);
+	sun_near_texture.unref();
+	sun_near_size = Vector4();
+	sun_near_centre = Vector2(1e30, 1e30);
+	sun_near_azimuth = -1000.0;
+}
+
+// One fine line: the whole-world grid from the world's sun side to the window's, then the fine heights across it.
+void TerrainGenerator3D::_sun_near_lines(void *p_job, uint32_t p_part) {
+	SunNearJob *job = static_cast<SunNearJob *>(p_job);
+	const TerrainGenerator3D *g = job->gen;
+	const float c = float(g->sky_grid_cell), fc = float(g->sky_cell);
+	const float ox = float(g->result_rect.position.x), oz = float(g->result_rect.position.y);
+	const int cnx = g->sky_nx, cnz = g->sky_ny;
+	const float *ch = g->sun_heights.ptr();
+	const float dx = job->d.x, dz = job->d.y, ux = -dz, uz = dx;
+	const float s0 = job->frame.z, t0 = job->frame.w;
+	const float s_win_hi = s0 + (job->ns - 1) * fc;
+	LocalVector<float> hs, hh;
+	hs.resize(job->ns + int(Math::ceil((job->world_s_hi - s_win_hi) / c)) + 4);
+	hh.resize(hs.size());
+	const int per = 16;
+	for (int line = int(p_part) * per; line < MIN(int(p_part + 1) * per, job->nt); line++) {
+		const float t = t0 + line * fc;
+		float *out = job->out.ptrw() + size_t(line) * job->ns * 3;
+		int top = 0;
+		auto push = [&](float sv, float hv) {
+			while (top >= 2 && (hh[top - 2] - hv) * (hs[top - 1] - sv) >= (hh[top - 1] - hv) * (hs[top - 2] - sv)) {
+				top--;
+			}
+			hs[top] = sv;
+			hh[top] = hv;
+			top++;
+		};
+		// The coarse part: the world's ground toward the sun, past the window.
+		for (float sv = float(job->world_s_hi); sv > s_win_hi; sv -= c) {
+			const float gx = (sv * dx + t * ux - ox) / c, gz = (sv * dz + t * uz - oz) / c;
+			if (gx < 0.0f || gz < 0.0f || gx > float(cnx - 1) || gz > float(cnz - 1)) {
+				continue;
+			}
+			const int x0 = MIN(int(gx), cnx - 2), z0 = MIN(int(gz), cnz - 2);
+			const float fx = gx - x0, fz = gz - z0;
+			const float *r0 = ch + z0 * cnx + x0;
+			push(sv, (r0[0] * (1.0f - fx) + r0[1] * fx) * (1.0f - fz) + (r0[cnx] * (1.0f - fx) + r0[cnx + 1] * fx) * fz);
+		}
+		// The window on its fine heights.
+		for (int k = job->ns - 1; k >= 0; k--) {
+			const float sv = s0 + k * fc;
+			const float gx = (sv * dx + t * ux - job->fine_o.x) / fc, gz = (sv * dz + t * uz - job->fine_o.y) / fc;
+			if (gx < 0.0f || gz < 0.0f || gx > float(job->fine_w - 1) || gz > float(job->fine_h - 1)) {
+				out[3 * k] = -1.0f;
+				out[3 * k + 1] = 0.0f;
+				out[3 * k + 2] = 0.0f;
+				continue;
+			}
+			const int x0 = MIN(int(gx), job->fine_w - 2), z0 = MIN(int(gz), job->fine_h - 2);
+			const float fx = gx - x0, fz = gz - z0;
+			const float *r0 = job->fine.ptr() + z0 * job->fine_w + x0;
+			const float hv = (r0[0] * (1.0f - fx) + r0[1] * fx) * (1.0f - fz) + (r0[job->fine_w] * (1.0f - fx) + r0[job->fine_w + 1] * fx) * fz;
+			while (top >= 2 && (hh[top - 2] - hv) * (hs[top - 1] - sv) >= (hh[top - 1] - hv) * (hs[top - 2] - sv)) {
+				top--;
+			}
+			out[3 * k] = top > 0 ? (hh[top - 1] - hv) / (hs[top - 1] - sv) : -1.0f;
+			out[3 * k + 1] = top > 0 ? 1.0f / (hs[top - 1] - sv) : 0.0f;
+			out[3 * k + 2] = hv;
+			hs[top] = sv;
+			hh[top] = hv;
+			top++;
+		}
+	}
+}
+
+void TerrainGenerator3D::_sun_near_run(void *p_job) {
+	SunNearJob *job = static_cast<SunNearJob *>(p_job);
+	const TerrainGenerator3D *g = job->gen;
+	const uint64_t t_start = OS::get_singleton()->get_ticks_usec();
+	const real_t fc = g->sky_cell;
+	const Vector2 d = job->d, u(-d.y, d.x);
+	// The window's corners in the world, and the fine heights over their box (nodes on the world's sky_cell grid).
+	const real_t half = SUN_WINDOW * 0.5;
+	const real_t sc = job->centre.dot(d), tc = job->centre.dot(u);
+	const real_t s0 = Math::floor((sc - half) / fc) * fc, t0 = Math::floor((tc - half) / fc) * fc;
+	job->ns = int(SUN_WINDOW / fc) + 1;
+	job->nt = job->ns;
+	Vector2 lo(1e30, 1e30), hi(-1e30, -1e30);
+	for (int k = 0; k < 4; k++) {
+		const real_t sv = s0 + (k & 1 ? (job->ns - 1) * fc : 0.0), tv = t0 + (k & 2 ? (job->nt - 1) * fc : 0.0);
+		const Vector2 w = d * sv + u * tv;
+		lo = lo.min(w);
+		hi = hi.max(w);
+	}
+	const Vector2 ro = g->result_rect.position, rend = g->result_rect.get_end();
+	lo = lo.max(ro);
+	hi = hi.min(rend);
+	job->fine_o = ro + ((lo - ro) / fc).floor() * fc;
+	job->fine_w = MAX(int(Math::ceil((hi.x - job->fine_o.x) / fc)) + 2, 2);
+	job->fine_h = MAX(int(Math::ceil((hi.y - job->fine_o.y) / fc)) + 2, 2);
+	job->fine.resize(job->fine_w * job->fine_h);
+	g->_fill(job->fine_o.x, job->fine_o.y, fc, job->fine_w, job->fine_h, job->fine.ptr());
+	for (float &v : job->fine) {
+		if (Math::is_nan(v)) {
+			v = float(g->result_min);
+		}
+	}
+	job->frame = Vector4(d.x, d.y, s0, t0);
+	job->size = Vector4((job->ns - 1) * fc, (job->nt - 1) * fc, 1.0, 0.0);
+	job->out.resize(job->ns * job->nt * 3);
+	const uint64_t t_fill = OS::get_singleton()->get_ticks_usec();
+	WorkerThreadPool::GroupID grp = WorkerThreadPool::get_singleton()->add_native_group_task(&TerrainGenerator3D::_sun_near_lines, job, (job->nt + 15) / 16, -1, true, SNAME("TerrainSunNear"));
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(grp);
+	print_verbose(vformat("TerrainGenerator3D: sun shadow window %d x %d round (%.0f, %.0f): heights %.0f ms, lines %.0f ms.", job->ns, job->nt, job->centre.x, job->centre.y, (t_fill - t_start) / 1000.0, (OS::get_singleton()->get_ticks_usec() - t_fill) / 1000.0));
+}
+
+// Starts the window round p_focus when the camera has moved a quarter of it or the sun's azimuth changed.
+void TerrainGenerator3D::_sun_near_update(const Vector3 &p_focus) {
+	_sun_near_finish(false);
+	if (!sun_shadows || !sun_shadow_window || !sky_near || sun_near_task != WorkerThreadPool::INVALID_TASK_ID || sun_azimuth_done < -100.0 || sun_heights.size() != uint32_t(sky_nx * sky_ny)) {
+		return;
+	}
+	const Vector2 f(p_focus.x, p_focus.z);
+	if (sun_near_azimuth == sun_azimuth_done && f.distance_to(sun_near_centre) < SUN_WINDOW * 0.25) {
+		return;
+	}
+	SunNearJob *job = memnew(SunNearJob);
+	job->gen = this;
+	job->d = sun_dir_done;
+	job->az = sun_azimuth_done;
+	job->centre = f;
+	const Vector2 span((sky_nx - 1) * sky_grid_cell, (sky_ny - 1) * sky_grid_cell);
+	real_t s_hi = -1e30;
+	for (int k = 0; k < 4; k++) {
+		s_hi = MAX(s_hi, (result_rect.position + Vector2(k & 1 ? span.x : 0.0, k & 2 ? span.y : 0.0)).dot(job->d));
+	}
+	job->world_s_hi = s_hi;
+	sun_near_job = job;
+	sun_near_task = WorkerThreadPool::get_singleton()->add_native_task(&TerrainGenerator3D::_sun_near_run, job, false, SNAME("TerrainSunNear"));
+}
+
+void TerrainGenerator3D::_sun_near_finish(bool p_wait) {
+	if (sun_near_task == WorkerThreadPool::INVALID_TASK_ID) {
+		return;
+	}
+	if (!p_wait && !WorkerThreadPool::get_singleton()->is_task_completed(sun_near_task)) {
+		return;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(sun_near_task);
+	sun_near_task = WorkerThreadPool::INVALID_TASK_ID;
+	SunNearJob *job = sun_near_job;
+	sun_near_job = nullptr;
+	if (job->out.size() == job->ns * job->nt * 3 && job->ns > 1) {
+		Vector<uint8_t> bytes;
+		bytes.resize(job->out.size() * int(sizeof(float)));
+		memcpy(bytes.ptrw(), job->out.ptr(), bytes.size());
+		Ref<Image> img = Image::create_from_data(job->ns, job->nt, false, Image::FORMAT_RGBF, bytes);
+		if (sun_near_texture.is_valid() && sun_near_texture->get_width() == job->ns && sun_near_texture->get_height() == job->nt) {
+			sun_near_texture->update(img);
+		} else {
+			sun_near_texture = ImageTexture::create_from_image(img);
+		}
+		sun_near_frame = job->frame;
+		sun_near_size = job->size;
+		sun_near_centre = job->centre;
+		sun_near_azimuth = job->az;
+		if (is_inside_tree()) {
+			_publish_globals();
+		}
+	}
+	memdelete(job);
+}
+
+// The window round p_focus now (p_wait: built before returning). Returns true when a window is shown round it.
+bool TerrainGenerator3D::update_sun_focus(const Vector3 &p_focus, bool p_wait) {
+	_sun_near_update(p_focus);
+	_sun_near_finish(p_wait);
+	return sun_near_size.z > 0.0 && Vector2(p_focus.x, p_focus.z).distance_to(sun_near_centre) < SUN_WINDOW * 0.25 && sun_near_azimuth == sun_azimuth_done;
+}
+
+void TerrainGenerator3D::set_sun_shadow_window(bool p_enable) {
+	sun_shadow_window = p_enable;
+	if (is_inside_tree()) {
+		_publish_globals();
+	}
 }
 
 Ref<Image> TerrainGenerator3D::get_sun_horizon_image() const {
@@ -7769,6 +8294,7 @@ void TerrainGenerator3D::_retire_globals() {
 void TerrainGenerator3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_EXIT_TREE: {
+			_nest_leave();
 			_retire_globals();
 			const Callable kcb = callable_mp(this, &TerrainGenerator3D::_on_karst_changed);
 			if (WorldContracts::caves()->is_connected(SNAME("karst_changed"), kcb)) {
@@ -7789,7 +8315,7 @@ void TerrainGenerator3D::_notification(int p_what) {
 				// Deferred: a script that builds the world generates in its own _ready first, and is left alone.
 				callable_mp(this, &TerrainGenerator3D::_auto_generate).call_deferred();
 			}
-			set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near);
+			set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near || spray_window);
 			set_notify_transform(true);
 			world_centre = get_global_position();
 		} break;
@@ -7806,8 +8332,18 @@ void TerrainGenerator3D::_notification(int p_what) {
 				Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
 				if (cam) {
 					update_sky_focus(cam->get_global_position());
+					_sun_near_update(cam->get_global_position());
 				} else {
 					_sky_near_finish(false);
+					_sun_near_finish(false);
+				}
+			}
+			if (spray_window && spray_texture.is_valid() && (spray_nx > SPRAY_WINDOW || spray_ny > SPRAY_WINDOW)) {
+				// The spray window follows the camera on a large world.
+				Viewport *vp = get_viewport();
+				Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+				if (cam) {
+					_spray_window_update(cam->get_global_position());
 				}
 			}
 			if (!sky_light_source.is_empty()) {
@@ -7891,20 +8427,14 @@ Ref<Image> TerrainGenerator3D::get_sky_image(int p_layer) const {
 }
 
 Ref<Image> TerrainGenerator3D::get_spray_image() const {
-	if (spray_nx < 2 || spray.size() != uint32_t(spray_nx * spray_ny)) {
+	if (!_spray_ok()) {
 		return Ref<Image>();
 	}
-	Vector<uint8_t> bytes;
-	bytes.resize(spray.size());
-	uint8_t *w = bytes.ptrw();
-	for (uint32_t i = 0; i < spray.size(); i++) {
-		w[i] = uint8_t(CLAMP(int(Math::round(spray[i] * 255.0f)), 0, 255));
-	}
-	return Image::create_from_data(spray_nx, spray_ny, false, Image::FORMAT_L8, bytes);
+	return _spray_image(0, 0, spray_nx, spray_ny);
 }
 
 real_t TerrainGenerator3D::get_spray_potential(const Vector3 &p_global_position) const {
-	if (spray_nx < 2 || spray.size() != uint32_t(spray_nx * spray_ny)) {
+	if (!_spray_ok()) {
 		return 0.0;
 	}
 	const Vector3 &local = p_global_position; // the generator's grid is in world x z, as get_rock_hardness
@@ -7912,9 +8442,8 @@ real_t TerrainGenerator3D::get_spray_potential(const Vector3 &p_global_position)
 	const real_t fz = CLAMP((local.z - result_rect.position.y) / spray_cell, real_t(0.0), real_t(spray_ny - 1));
 	const int x = MIN(int(fx), spray_nx - 2), z = MIN(int(fz), spray_ny - 2);
 	const real_t tx = fx - x, tz = fz - z;
-	const float *g = spray.ptr();
-	const real_t a = Math::lerp(real_t(g[z * spray_nx + x]), real_t(g[z * spray_nx + x + 1]), tx);
-	const real_t b = Math::lerp(real_t(g[(z + 1) * spray_nx + x]), real_t(g[(z + 1) * spray_nx + x + 1]), tx);
+	const real_t a = Math::lerp(real_t(_spray_cell(x, z)), real_t(_spray_cell(x + 1, z)), tx);
+	const real_t b = Math::lerp(real_t(_spray_cell(x, z + 1)), real_t(_spray_cell(x + 1, z + 1)), tx);
 	return Math::lerp(a, b, tz);
 }
 
@@ -8754,7 +9283,7 @@ double TerrainGenerator3D::_marker_face_slope(const Node3D *p_marker) {
 // grid holds a drop over a whole cell at best (16 m: about 58 degrees for 25 m), so each fall the rivers make over
 // hard rock (at least 4 m, rock at the lip at least half hard) is kept here, and _ground holds the lip's height to the
 // middle of the drop and the foot's after it, the step taking LIP_FACE metres.
-void TerrainGenerator3D::_bake_lips() {
+void TerrainGenerator3D::_bake_lips(bool p_same_rivers) {
 	lips.clear();
 	pools.clear();
 	gorges.clear();
@@ -8765,7 +9294,11 @@ void TerrainGenerator3D::_bake_lips() {
 	if (!want_lips && !plunge_pools) {
 		return;
 	}
-	const Array rivers = _rivers(1.0e5, true);
+	// The rivers' cells and widths follow the water alone: kept from the last call while it is unchanged.
+	if (!p_same_rivers || lips_rivers.is_empty()) {
+		lips_rivers = _rivers(1.0e5, true);
+	}
+	const Array rivers = lips_rivers;
 	for (int r = 0; r < rivers.size(); r++) {
 		const Dictionary d = rivers[r];
 		const PackedInt32Array cells = d["cells"];
@@ -9069,6 +9602,9 @@ float TerrainGenerator3D::_apply_lips(real_t p_x, real_t p_z, float p_g) const {
 
 LocalVector<TerrainGenerator3D::InflowPoint> TerrainGenerator3D::_inflow_points() const {
 	LocalVector<InflowPoint> pts;
+	for (const InflowPoint &ip : nest_inflows) {
+		pts.push_back(ip); // a nest: the parent's rivers entering over its edges
+	}
 	for (int m = 0; m < inflows.size(); m++) {
 		const Node3D *marker = Object::cast_to<Node3D>(get_node_or_null(inflows[m]));
 		if (!marker) {
@@ -9117,6 +9653,9 @@ void TerrainGenerator3D::_guides(LocalVector<TerrainGuide3D *> &r_out, Node *p_n
 		Node *c = node->get_child(i);
 		if (TerrainGuide3D *g = Object::cast_to<TerrainGuide3D>(c)) {
 			r_out.push_back(g);
+		}
+		if (Object::cast_to<TerrainGenerator3D>(c)) {
+			continue; // another generator's (a nest's) guides are its own
 		}
 		_guides(r_out, c);
 	}
@@ -10931,6 +11470,144 @@ void TerrainGenerator3D::guide_changed() {
 	set_process_internal(true);
 }
 
+/* Nesting (docs/ideas/steep-ranges.md, "Fix 4: a nested fine run") */
+
+TerrainGenerator3D *TerrainGenerator3D::_nest_parent_ready() const {
+	if (nest_parent.is_empty() || !is_inside_tree()) {
+		return nullptr;
+	}
+	TerrainGenerator3D *p = Object::cast_to<TerrainGenerator3D>(get_node_or_null(nest_parent));
+	if (!p || p == this || p->nx < 2 || p->heights.size() != uint32_t(p->nx * p->ny) || p->uplift_field.size() != p->heights.size() || p->drainage.size() != p->heights.size()) {
+		return nullptr;
+	}
+	return p;
+}
+
+// The parent's rivers that enter the nest: every parent node outside the rect (within a cell of it) whose steepest
+// way down leads inside brings its drainage area in there, as an inflow marker would.
+void TerrainGenerator3D::_nest_inflows(const TerrainGenerator3D *p_parent) {
+	nest_inflows.clear();
+	const TerrainGenerator3D *pp = p_parent;
+	const Rect2 r = get_world_rect();
+	const Rect2 inner = r.grow(-real_t(cell_size));
+	const real_t pc = pp->result_cell;
+	const Vector2 o = pp->result_rect.position;
+	const int x0 = MAX(int(Math::floor((r.position.x - o.x) / pc)) - 1, 0), x1 = MIN(int(Math::ceil((r.get_end().x - o.x) / pc)) + 1, pp->nx - 1);
+	const int z0 = MAX(int(Math::floor((r.position.y - o.y) / pc)) - 1, 0), z1 = MIN(int(Math::ceil((r.get_end().y - o.y) / pc)) + 1, pp->ny - 1);
+	static const int DX[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
+	static const int DZ[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+	for (int z = z0; z <= z1; z++) {
+		for (int x = x0; x <= x1; x++) {
+			const Vector2 p = o + Vector2(x, z) * pc;
+			if (inner.has_point(p)) {
+				continue;
+			}
+			const float h = pp->heights[z * pp->nx + x];
+			int best = -1;
+			float best_s = 0.0f;
+			for (int k = 0; k < 8; k++) {
+				const int xx = x + DX[k], zz = z + DZ[k];
+				if (xx < 0 || zz < 0 || xx >= pp->nx || zz >= pp->ny) {
+					continue;
+				}
+				const float sl = (h - pp->heights[zz * pp->nx + xx]) / (k < 4 ? 1.0f : float(Math::SQRT2));
+				if (sl > best_s) {
+					best_s = sl;
+					best = k;
+				}
+			}
+			if (best < 0) {
+				continue;
+			}
+			const Vector2 q = o + Vector2(x + DX[best], z + DZ[best]) * pc;
+			if (!inner.has_point(q)) {
+				continue;
+			}
+			// Where the river crosses the edge: along the way from p to q, the point just inside the rect.
+			const Vector2 d = q - p;
+			real_t t = 0.0;
+			for (int a = 0; a < 2; a++) {
+				if (p[a] < inner.position[a] && d[a] > 0.0) {
+					t = MAX(t, (inner.position[a] - p[a]) / d[a]);
+				} else if (p[a] > inner.get_end()[a] && d[a] < 0.0) {
+					t = MAX(t, (inner.get_end()[a] - p[a]) / d[a]);
+				}
+			}
+			InflowPoint ip;
+			ip.position = p + d * CLAMP(t, real_t(0.0), real_t(1.0));
+			ip.area = double(pp->drainage[z * pp->nx + x]);
+			if (ip.area > 0.0) {
+				nest_inflows.push_back(ip);
+			}
+		}
+	}
+}
+
+void TerrainGenerator3D::_nest_add(TerrainGenerator3D *p_nest) {
+	if (nest_list.find(p_nest) < 0) {
+		nest_list.push_back(p_nest);
+	}
+	p_nest->nest_w_world = p_nest->nest_blend > 0.0 ? p_nest->nest_blend : result_cell * 2.0f;
+	_nest_rebake();
+}
+
+// The maps baked from this world's ground (sky occlusion, the sun's horizons and their windows) read the nests'
+// ground too: baked again when one comes or goes, or the fine valleys sit under the coarse ground's horizon.
+void TerrainGenerator3D::_nest_rebake() {
+	if (nx < 2 || heights.size() != uint32_t(nx * ny)) {
+		return;
+	}
+	_bake_sky();
+	if (is_inside_tree()) {
+		_publish_globals();
+	}
+}
+
+void TerrainGenerator3D::_nest_remove(TerrainGenerator3D *p_nest) {
+	const int64_t k = nest_list.find(p_nest);
+	if (k >= 0) {
+		nest_list.remove_at(k);
+	}
+}
+
+void TerrainGenerator3D::_nest_detach_all() {
+	for (TerrainGenerator3D *nest : nest_list) {
+		nest->nest_parent_id = ObjectID();
+	}
+	nest_list.clear();
+}
+
+void TerrainGenerator3D::_nest_notify(bool p_begin) {
+	// The parent's readers (Landscape3D's streaming) stop before the nest's grids change, and rebuild after.
+	emit_signal(p_begin ? SNAME("changing") : SNAME("generated"));
+}
+
+void TerrainGenerator3D::_nest_leave() {
+	if (TerrainGenerator3D *p = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(nest_parent_id))) {
+		p->_nest_notify(true);
+		p->_nest_remove(this);
+		p->_nest_rebake();
+		p->_nest_notify(false);
+	}
+	nest_parent_id = ObjectID();
+}
+
+void TerrainGenerator3D::set_nest_parent(const NodePath &p_path) {
+	if (nest_parent == p_path) {
+		return;
+	}
+	_nest_leave();
+	nest_parent = p_path;
+}
+
+int TerrainGenerator3D::get_nest_count() const {
+	return int(nest_list.size());
+}
+
+bool TerrainGenerator3D::is_nested() const {
+	return nest_parent_id.is_valid() && ObjectDB::get_instance(nest_parent_id) != nullptr;
+}
+
 void TerrainGenerator3D::_brushes(LocalVector<TerrainBrush3D *> &r_out, Node *p_node) const {
 	const Node *node = p_node ? p_node : this;
 	for (int i = 0; i < node->get_child_count(); i++) {
@@ -10939,6 +11616,9 @@ void TerrainGenerator3D::_brushes(LocalVector<TerrainBrush3D *> &r_out, Node *p_
 			if (b->is_enabled() && b->is_inside_tree()) {
 				r_out.push_back(b);
 			}
+		}
+		if (Object::cast_to<TerrainGenerator3D>(c)) {
+			continue; // another generator's (a nest's) brushes are its own
 		}
 		_brushes(r_out, c);
 	}
@@ -10955,6 +11635,17 @@ void TerrainGenerator3D::_touch_up() {
 		return;
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	// A pass with a known area compares the water with the last pass's, to add where it moved (a pond dug, a river
+	// turned) to what changed.
+	const bool local = last_touch_rect.has_area() && receivers.size() == uint32_t(n) && water_body.size() == uint32_t(n) && channel_area.size() == uint32_t(n);
+	LocalVector<int32_t> prev_receivers;
+	LocalVector<int32_t> prev_water;
+	LocalVector<float> prev_area;
+	if (local) {
+		prev_receivers = receivers;
+		prev_water = water_body;
+		prev_area = channel_area;
+	}
 	heights = heights_generated;
 	crest_weight.clear();
 	touch_mask.clear();
@@ -11066,6 +11757,9 @@ void TerrainGenerator3D::_touch_up() {
 		receivers = receivers_generated;
 		water_body = water_body_generated;
 		lake_info = lakes_generated;
+		if (channel_area_generated.size() == uint32_t(n)) {
+			channel_area = channel_area_generated; // a touch-up that moved cells before had re-routed it
+		}
 	} else {
 		static const int DX[8] = { -1, 0, 1, -1, 1, -1, 0, 1 };
 		static const int DZ[8] = { -1, -1, -1, 0, 0, 1, 1, 1 };
@@ -11212,14 +11906,78 @@ void TerrainGenerator3D::_touch_up() {
 		_basin_lakes(taken, want.data(), MIN(double(lake_min_area), 9.0 * double(cell_size) * cell_size));
 		last_touch_lakes = int(lake_info.size() - kept);
 	}
+	bool water_same = local;
+	last_touch_water_same = false;
+	if (local) {
+		int lo_x = nx, lo_z = ny, hi_x = -1, hi_z = -1;
+		for (int i = 0; i < n; i++) {
+			const float a0 = prev_area[i], a1 = channel_area[i];
+			if (receivers[i] != prev_receivers[i] || water_body[i] != prev_water[i] || Math::abs(a1 - a0) > 0.01f * MAX(a0, a1)) {
+				const int x = i % nx, z = i / nx;
+				lo_x = MIN(lo_x, x);
+				hi_x = MAX(hi_x, x);
+				lo_z = MIN(lo_z, z);
+				hi_z = MAX(hi_z, z);
+			}
+		}
+		if (hi_x >= 0) {
+			water_same = false;
+			const Rect2 wr(result_rect.position.x + (lo_x - 2) * result_cell, result_rect.position.y + (lo_z - 2) * result_cell, (hi_x - lo_x + 4) * result_cell, (hi_z - lo_z + 4) * result_cell);
+			last_touch_rect = last_touch_rect.merge(wr);
+		}
+		last_touch_water_same = water_same && count == 0;
+		// The cells round a moved node read it (bicubic): a cell and a half more.
+		last_touch_rect = last_touch_rect.grow(result_cell * 1.5f);
+	}
+	// Each stage's time, for the editor's preview bench (get_last_touch_up_stages).
+	touch_stages.clear();
+	uint64_t ts = OS::get_singleton()->get_ticks_usec();
+	auto stage = [&](const char *p_name) {
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		touch_stages[p_name] = double(now - ts) / 1000.0;
+		ts = now;
+	};
+	touch_stages["brushes and water"] = double(ts - t0) / 1000.0;
 	_route_rivers();
+	stage("rivers");
 	_cut_tails();
-	_bake_lips();
+	stage("tails");
+	// The falls' lips, gorges and pools follow the rivers' cells: kept when the water stayed as it was and no river
+	// runs through the touched area (its heights are all they read that changed).
+	bool lips_same = local && last_touch_water_same && river_area.size() == uint32_t(nx * ny);
+	if (lips_same) {
+		const real_t min_area = MAX(real_t(1.0e5), result_cell * result_cell);
+		const int x0 = CLAMP(int(Math::floor((last_touch_rect.position.x - result_rect.position.x) / result_cell)) - 1, 0, nx - 1);
+		const int z0 = CLAMP(int(Math::floor((last_touch_rect.position.y - result_rect.position.y) / result_cell)) - 1, 0, ny - 1);
+		const int x1 = CLAMP(int(Math::ceil((last_touch_rect.get_end().x - result_rect.position.x) / result_cell)) + 1, 0, nx - 1);
+		const int z1 = CLAMP(int(Math::ceil((last_touch_rect.get_end().y - result_rect.position.y) / result_cell)) + 1, 0, ny - 1);
+		for (int z = z0; z <= z1 && lips_same; z++) {
+			for (int x = x0; x <= x1; x++) {
+				if (river_area[z * nx + x] >= min_area) {
+					lips_same = false;
+					break;
+				}
+			}
+		}
+	}
+	if (!lips_same) {
+		_bake_lips(local && last_touch_water_same);
+	}
+	stage("lips");
 	_bake_detail_keep();
-	_bake_spray();
+	stage("detail keep");
+	if (local) {
+		_bake_spray(last_touch_rect, water_same);
+	} else {
+		_bake_spray();
+	}
+	stage("spray");
 	_publish_globals();
+	stage("globals");
 	_bake_sky();
+	stage("sky");
 	_publish_globals();
+	stage("globals again");
 	last_touch_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	print_verbose(vformat("TerrainGenerator3D: touch-ups moved %d cells, %d new lakes, in %.0f ms.", count, last_touch_lakes, last_touch_msec));
 }
@@ -11229,19 +11987,31 @@ bool TerrainGenerator3D::apply_touch_ups() {
 		return false;
 	}
 	holes.clear();
+	// What changed: the brushes' and strokes' areas since the last pass, or everything when not known (a script's
+	// call, a brush added or removed without an area). _touch_up adds the water that moved.
+	last_touch_rect = touch_all ? Rect2() : touch_pending;
+	touch_pending = Rect2();
+	touch_all = false;
+	touching_up = true;
 	emit_signal(SNAME("changing"));
 	_touch_up();
 	_bake_crest_weight();
 	emit_signal(SNAME("generated"));
-	if (auto_water.is_valid()) {
+	touching_up = false;
+	if (auto_water.is_valid() && !last_touch_water_same) {
 		_auto_water(); // the lakes and rivers re-solved round the touch-ups
 	}
 	return true;
 }
 
-void TerrainGenerator3D::touch_up_changed() {
+void TerrainGenerator3D::touch_up_changed(const Rect2 &p_area) {
 	if (!is_inside_tree() || heights_generated.is_empty()) {
 		return;
+	}
+	if (!p_area.has_area()) {
+		touch_all = true;
+	} else {
+		touch_pending = touch_pending.has_area() ? touch_pending.merge(p_area) : p_area;
 	}
 	touch_wait = 0.4;
 	set_process_internal(true);
@@ -11454,6 +12224,9 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_last_tile_erosion_msec"), &TerrainGenerator3D::get_last_tile_erosion_msec);
 	ClassDB::bind_method(D_METHOD("is_tile_erosion_lazy"), &TerrainGenerator3D::is_tile_erosion_lazy);
 	ClassDB::bind_method(D_METHOD("begin_far_reads"), &TerrainGenerator3D::begin_far_reads);
+	ClassDB::bind_method(D_METHOD("set_sun_shadow_window", "enable"), &TerrainGenerator3D::set_sun_shadow_window);
+	ClassDB::bind_method(D_METHOD("is_sun_shadow_window"), &TerrainGenerator3D::is_sun_shadow_window);
+	ClassDB::bind_method(D_METHOD("update_sun_focus", "focus", "wait"), &TerrainGenerator3D::update_sun_focus, DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("end_far_reads"), &TerrainGenerator3D::end_far_reads);
 	ClassDB::bind_method(D_METHOD("set_tile_erosion_on_demand_side", "nodes"), &TerrainGenerator3D::set_tile_erosion_on_demand_side);
 	ClassDB::bind_method(D_METHOD("get_tile_erosion_on_demand_side"), &TerrainGenerator3D::get_tile_erosion_on_demand_side);
@@ -11650,6 +12423,18 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_spray_cell"), &TerrainGenerator3D::get_spray_cell);
 	ClassDB::bind_method(D_METHOD("get_spray_potential", "global_position"), &TerrainGenerator3D::get_spray_potential);
 	ClassDB::bind_method(D_METHOD("get_spray_image"), &TerrainGenerator3D::get_spray_image);
+	ClassDB::bind_method(D_METHOD("set_nest_parent", "path"), &TerrainGenerator3D::set_nest_parent);
+	ClassDB::bind_method(D_METHOD("get_nest_parent"), &TerrainGenerator3D::get_nest_parent);
+	ClassDB::bind_method(D_METHOD("set_nest_blend", "metres"), &TerrainGenerator3D::set_nest_blend);
+	ClassDB::bind_method(D_METHOD("get_nest_blend"), &TerrainGenerator3D::get_nest_blend);
+	ClassDB::bind_method(D_METHOD("get_nest_count"), &TerrainGenerator3D::get_nest_count);
+	ClassDB::bind_method(D_METHOD("is_nested"), &TerrainGenerator3D::is_nested);
+	ClassDB::bind_method(D_METHOD("get_relief_scale"), &TerrainGenerator3D::get_relief_scale);
+	ClassDB::bind_method(D_METHOD("set_spray_window", "enable"), &TerrainGenerator3D::set_spray_window);
+	ClassDB::bind_method(D_METHOD("get_spray_window"), &TerrainGenerator3D::get_spray_window);
+	ClassDB::bind_method(D_METHOD("get_spray_window_rect"), &TerrainGenerator3D::get_spray_window_rect);
+	ClassDB::bind_method(D_METHOD("get_spray_blocks"), &TerrainGenerator3D::get_spray_blocks);
+	ClassDB::bind_method(D_METHOD("update_spray_focus", "focus"), &TerrainGenerator3D::update_spray_focus);
 	ClassDB::bind_method(D_METHOD("set_sky_occlusion", "enable"), &TerrainGenerator3D::set_sky_occlusion);
 	ClassDB::bind_method(D_METHOD("is_sky_occlusion_enabled"), &TerrainGenerator3D::is_sky_occlusion_enabled);
 	ClassDB::bind_method(D_METHOD("set_sky_cell", "metres"), &TerrainGenerator3D::set_sky_cell);
@@ -11673,10 +12458,13 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_guide_preview_scale"), &TerrainGenerator3D::get_guide_preview_scale);
 	ClassDB::bind_method(D_METHOD("guide_changed"), &TerrainGenerator3D::guide_changed);
 	ClassDB::bind_method(D_METHOD("apply_touch_ups"), &TerrainGenerator3D::apply_touch_ups);
-	ClassDB::bind_method(D_METHOD("touch_up_changed"), &TerrainGenerator3D::touch_up_changed);
+	ClassDB::bind_method(D_METHOD("touch_up_changed", "area"), &TerrainGenerator3D::touch_up_changed, DEFVAL(Rect2()));
+	ClassDB::bind_method(D_METHOD("is_touching_up"), &TerrainGenerator3D::is_touching_up);
+	ClassDB::bind_method(D_METHOD("get_last_touch_up_rect"), &TerrainGenerator3D::get_last_touch_up_rect);
 	ClassDB::bind_method(D_METHOD("get_last_touch_up_cells"), &TerrainGenerator3D::get_last_touch_up_cells);
 	ClassDB::bind_method(D_METHOD("get_last_touch_up_lakes"), &TerrainGenerator3D::get_last_touch_up_lakes);
 	ClassDB::bind_method(D_METHOD("get_last_touch_up_msec"), &TerrainGenerator3D::get_last_touch_up_msec);
+	ClassDB::bind_method(D_METHOD("get_last_touch_up_stages"), &TerrainGenerator3D::get_last_touch_up_stages);
 	ClassDB::bind_method(D_METHOD("preview"), &TerrainGenerator3D::preview);
 	ClassDB::bind_method(D_METHOD("get_last_preview_msec"), &TerrainGenerator3D::get_last_preview_msec);
 	ClassDB::bind_method(D_METHOD("set_sky_light_source", "path"), &TerrainGenerator3D::set_sky_light_source);
@@ -11907,6 +12695,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "sand_sea_steps", PROPERTY_HINT_RANGE, "0,5000,1,or_greater"), "set_sand_sea_steps", "get_sand_sea_steps");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sand_sea_edge", PROPERTY_HINT_RANGE, "0,5000,1,or_greater,suffix:m"), "set_sand_sea_edge", "get_sand_sea_edge");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sun_shadows"), "set_sun_shadows", "is_sun_shadows");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sun_shadow_window"), "set_sun_shadow_window", "is_sun_shadow_window");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "sun_light", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "DirectionalLight3D"), "set_sun_light", "get_sun_light");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sand_sea_compound"), "set_sand_sea_compound", "is_sand_sea_compound");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "sand_sea_mask", PROPERTY_HINT_RESOURCE_TYPE, "Image"), "set_sand_sea_mask", "get_sand_sea_mask");
@@ -11936,6 +12725,11 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "outwash_age", PROPERTY_HINT_RANGE, "0,20000,100,or_greater,suffix:yr"), "set_outwash_age", "get_outwash_age");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gorge_rate", PROPERTY_HINT_RANGE, "0,0.1,0.0001,or_greater"), "set_gorge_rate", "get_gorge_rate");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "spray_cell", PROPERTY_HINT_RANGE, "0,32,0.5,suffix:m"), "set_spray_cell", "get_spray_cell");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "spray_window"), "set_spray_window", "get_spray_window");
+	ADD_GROUP("Nest", "nest_");
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "nest_parent", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "TerrainGenerator3D"), "set_nest_parent", "get_nest_parent");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "nest_blend", PROPERTY_HINT_RANGE, "0,4096,1,or_greater,suffix:m"), "set_nest_blend", "get_nest_blend");
+	ADD_GROUP("", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sky_occlusion"), "set_sky_occlusion", "is_sky_occlusion_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_cell", PROPERTY_HINT_RANGE, "1,64,0.5,suffix:m"), "set_sky_cell", "get_sky_cell");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_far_cell", PROPERTY_HINT_RANGE, "1,256,1,suffix:m"), "set_sky_far_cell", "get_sky_far_cell");

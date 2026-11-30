@@ -2429,3 +2429,38 @@ Carpets: mass-flowering species that hold whole stretches on their own, each by 
 - Heather moor in August was already a carpet (`make_heath`, `make_bog`); nothing new there.
 - Checks: vegetation `--test=drifts` (carpets in the oak floor in spring at their heights, gone in July; poppies
   across the field); plants bench forb check (bluebell, ramsons: heights in flower, none in March).
+
+## Bamboo meadow exercise (Paulo, 30 Nov: reproduce a reference clip's quality; plan, not built yet)
+
+The reference is a 25 s portrait shot (9:16) from a low eye inside tall broad-bladed grass in gusts. Bamboo frames the
+left side, broadleaf trees and a grassy rise stand behind, low mist lies over the ground, green bamboo leaves torn off
+by the wind fly through the air, the sky is stormy turquoise, and the grade is dark and filmic with a shallow depth of
+field.
+
+What exists: tall meadow grasses (GrassField3D, 117 to 119), the shared wind (WeatherMap3D), LeafFall3D (leaves torn
+off in gusts, `wind_shed`; falling plates after Andersen, Pesavento and Wang 2005; lifted off the ground past
+`lift_speed`), path tracing, clouds and mist.
+
+Gaps:
+- **Bamboo.** There is none. Phyllostachys (the temperate running bamboos):
+  - culms 3 to 20 m, up to 20 cm across, flattened on one side above the branches (the sulcus);
+  - nodes mostly swollen, with a distinct ridge above;
+  - two branches at each node with one dominant (37 of 38 records);
+  - culm sheaths shed whole;
+  - lanceolate blades on a short petiole-like stalk.
+  - Moso (P. edulis): internodes 35 to 50 cm, yellow or light green; blades 8 to 10 cm by 8 to 10 mm, acuminate,
+    with cross veins.
+  - Built as PlantGenerator presets and a grove set, the culms bending in the shared wind, and a bamboo leaf kind
+    for LeafFall3D.
+- **Leaves held aloft.** LeafFall3D's falling-plate model brings a torn leaf down in seconds. In the clip the
+  leaves ride gusts and eddies for many seconds. This needs turbulence in the air the leaves read: the wind map's
+  gusts if they resolve eddies at a few metres, else a divergence-free curl-noise velocity added in LeafFall3D
+  (Bridson, Hourihan and Nordenstam 2007, "Curl-noise for procedural fluid flow").
+- **Owned elsewhere:** the low ground mist (mist/haze), the storm sky (clouds), the grade, depth of field and
+  portrait framing (the scene's camera).
+
+Sources:
+- [GrassBase, Phyllostachys](https://www.kew.org/data/grasses-db/www/gen00485.htm)
+- [Grass Genera of the World, Phyllostachys](https://www-archiv.fdm.uni-hamburg.de/b-online/delta/grass/www/phyllost.htm)
+- [POWO, Phyllostachys edulis](https://powo.science.kew.org/taxon/urn:lsid:ipni.org:names:415998-1/general-information)
+- [Bridson et al. 2007, Curl-noise](https://www.cs.ubc.ca/~rbridson/docs/bridson-siggraph2007-curlnoise.pdf)

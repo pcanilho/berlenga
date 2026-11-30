@@ -2,31 +2,18 @@
 /*  terrain_data_map_3d.h                                                 */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #pragma once
@@ -99,10 +86,40 @@ private:
 	Ref<ImageTexture> water_texture;
 	double bake_msec = 0.0;
 	bool bake_queued = false;
+	bool bake_queued_call = false; // _queued_bake is deferred (not yet called)
 	uint64_t bake_serial = 0; // counts bakes; a queued bake skips when a bake ran since it was queued
 	uint64_t queued_serial = 0;
 	ObjectID followed_generator; // bake_on_ready: a TerrainGenerator3D height source is baked again each time it generates
 	void _on_generator_generated();
+	// After a generator's touch-ups the heights and geology are read again only over what they changed (world XZ);
+	// the rest comes from the last bake's reads (kept for that) when the map and its source are the same.
+	Rect2 bake_area;
+	bool bake_area_all = true;
+	Rect2 last_rect;
+	int last_n = 0;
+	ObjectID last_source;
+	LocalVector<float> last_h;
+	Error _bake(const Rect2 &p_area, bool p_async);
+	// A bake whose arrays are computed on a worker (_bake_compute), applied on the main thread when done.
+	struct BakeWork {
+		int n = 0;
+		float cell = 1.0f;
+		Rect2 rect;
+		float flow_exponent = 1.1f;
+		uint64_t t0 = 0;
+		bool geology = false;
+		LocalVector<float> h;
+		LocalVector<float> surface;
+		LocalVector<float> ch[CHANNEL_MAX];
+		Vector<uint8_t> d0;
+		Vector<uint8_t> d1;
+	};
+	void *bake_work = nullptr; // BakeWork under way
+	WorkerThreadPool::TaskID bake_task = WorkerThreadPool::INVALID_TASK_ID;
+	static void _bake_compute(void *p_work);
+	void _bake_apply(void *p_work);
+	void _bake_wait(bool p_apply);
+	void _bake_poll();
 
 	Ref<ClimateRecipe> climate_recipe;
 	int climate_resolution = 0;
@@ -150,6 +167,7 @@ public:
 	Error bake();
 	void queue_bake();
 	bool is_baked() const { return baked_resolution > 0; }
+	bool is_bake_pending() const { return bake_queued || bake_work != nullptr; } // a bake queued or on a worker
 	double get_bake_time_msec() const { return bake_msec; }
 	Rect2 get_map_rect() const;
 

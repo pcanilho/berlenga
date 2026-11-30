@@ -1641,6 +1641,22 @@ mix of the two. ground_mud_subsoil(), on mud: past the field's depression (R) of
 over some 40 cm, the albedo goes toward the subsoil's (a factor 1.6, 1.4, 1.0, under the Munsell ratio since the
 patch's tint already darkens worked mud), half on floors, capped at 0.9. Raster and path tracer apply the same lines.
 
+**Shared mud reads (30 Nov, optimisation).** Each of the six steps took its own reads of the ground: the mud mask
+four times over (each a field sample, the pore water and the deposits), the field sample six times, the relief
+round the pixel twice (5 and 9 taps), the scan's height twice. Now ground_mud_prepare() reads them once per pixel at
+the top of the patch's fragment (field sample, mud mask, scan relief, the relief 8 cm to each side, the rim) and the
+steps take what it read; the smear's structure tensor reuses the rim's cross and reads only its 4 corners. Some 22
+field samples a mud pixel fall to 9; the path tracer was already reading the mask once and now shares the taps the
+same way. The smear's tensor moved from 10 to 8 cm spacing to share them: its streaks turn a little, and nothing
+else changes (bench raster frame: mean 0.16 of 765 levels, max 29, all on the smeared mud).
+
+**The mud detail on the terrain material (30 Nov).** A level draws the deforming patch with its TerrainMaterial3D, not
+the plain BaseMaterial3D the bench uses by default, and the terrain material had only the scan (its own mud overlay),
+the tint and the standing water. It now reads ground_mud_prepare() once and applies the same lines: the rim's tint
+and the pore water's drying (step 3), the subsoil (step 6), the smear (step 4) and the water filling the scan's
+hollows with its wet ring (step 2). The path tracer runs the terrain material's own code. Bench: --view=ruts --meadow
+--scans=<scan set>.
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with

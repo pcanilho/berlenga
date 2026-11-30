@@ -159,3 +159,82 @@ How other tools keep it fast:
   time"; the instancer allowed "final tweaks to the town without having to re-cook it completely".
 - Horizon Zero Dawn (Guerrilla, GDC 2017): placement is evaluated on the GPU at run time, so the editor shows the same
   result with no bake step.
+
+### Step 1: patch-only touch-ups (29 Nov)
+
+Plan picked: patch-only touch-ups, then no freezes, quick-look Generate, cached stages. Step 1 done; same bench:
+
+| edit | 1 km before | 1 km after | 56 km before | 56 km after |
+| --- | --- | --- | --- | --- |
+| sculpt stroke, settled (includes the 0.4 s brush debounce) | 10.7 s | 0.75 s | 247 s | 1.2 s |
+| sculpt stroke, worst frame | 8.9 s | 0.29 s | 51 s | 0.68 s |
+| open the level | 20 s | 15 s | 221 s | 211 s |
+| Generate | 3 s | 3 s | 442 s | 265 s |
+
+The 56 km columns are the unchanged engine and this one run back to back on the same machine (it ran slower than the
+first table's day: 78 s then for the stroke). Generate is faster because a full Generate no longer waits for the
+last cliff meshes either.
+
+What changed:
+
+- Areas, not the world. A brush or sculpt stroke reports the ground it can reach
+  (`TerrainGenerator3D.touch_up_changed(area)`, `TerrainSculptLayer3D.notify_height_map_changed(area)`); the
+  touch-up grows it to the cells where rivers or lakes moved (`get_last_touch_up_rect`). With the water unchanged:
+  water bodies are not re-solved, only the spray of falls reaching the area is splatted again (the falls are kept from
+  the last full pass; that was 25 s at 56 km), and the falls' lips are kept when no river runs through the area.
+- Landscape3D refreshes only the chunks in the area (`_refresh_area`: the 4 m points and chunk errors in parallel,
+  fine chunks read again) instead of a full rebuild, and redraws only the area of the relief and cliff maps (checked
+  texel for texel against a full redraw: 0 differing). 0.6 s to 36 ms at 1 km.
+- No waiting on stale work. Landscape mesh batches are dropped on a change: jobs not started return at once and cliff
+  builds under way stop at their next check (a cancel waited 250 ms behind them, now under 15 ms; also on a full
+  Generate). RockField3D placement jobs still queued are marked dropped and freed once they run (`detail_orphans`,
+  `coarse_orphans`) instead of being waited for behind other low-priority work (4 s at 1 km); running ones stop early.
+- The stones' cache key read every landscape height after each edit (7 s at 56 km): a streamed Landscape3D now
+  stands for its heights with its generator's result hash, which also gained the sculpt layers' painted maps (they
+  were missing from `hash_result`).
+- TerrainDataMap3D reads a generator's heights and geology directly and on workers (was a script call per texel):
+  250 ms to 85 ms.
+- Fixed on the way: `channel_area` after touch-ups could be left from an earlier pass (now restored from the generated
+  state when the water is unchanged).
+
+Left for step 2 (no freezes): the data map's bake (85 ms), the sky pass at small sizes (45 ms) and the lips pass when
+a river crosses the stroke (185 ms at 56 km) still run on the main thread.
+
+### Step 2: no freezes on a stroke (29 Nov)
+
+- TerrainDataMap3D bakes on worker threads (`is_bake_pending`): the old maps stay bound until the new ones are applied
+  in one step; a touch-up re-reads only its area (checked against a full bake: 0 of 12 channels differ).
+- The lips pass keeps the lips of rivers the touch-up did not move (185 ms to 7 ms at 56 km).
+
+Same bench, sculpt stroke: worst frame 0.29 s to 0.24 s at 1 km, 0.68 s to 0.28 s at 56 km. Settling takes a few
+frames longer (1.6 to 1.8 s at 56 km) because the data map now arrives after the ground. Left on the main thread: the
+sky pass at small sizes (60 ms) and the relief maps (40 ms) at 1 km.
+
+### Step 3: quick-look Generate (30 Nov)
+
+| 56 km world | before (step 2) | after |
+| --- | --- | --- |
+| open the level: first look | 252 s | 54 s |
+| open the level: longest freeze | 197 s | 33 s |
+| Generate: first look | 384 s | 77 s |
+| Generate: longest freeze | 199 s | 59 s |
+
+Same machine and day, back to back. The full 4 m detail then fills in behind on workers (about 7 more minutes at 56
+km, the editor responsive meanwhile; the next open reads it from the world cache). Worlds whose heights fit the pool
+(1 km) are not paged and build as before.
+
+What changed:
+
+- `Landscape3D.quick_look` (default: in the editor). On a paged world rebuild() fills each 256-point block of the 4 m
+  grid from every 8th point, bilinear between (cached blocks in full), and shows the ground. Blocks are then read in
+  full on workers, nearest the camera first, with all workers but one while the view reads nothing of its own; each
+  block's chunks are measured and redrawn as it lands. The estimate of what the 4 m grid misses (a sparse set of
+  chunks read in full) also runs on workers (11 s off the main thread at 56 km). A running game keeps the old full
+  first frame unless set to Always. Checked: after the fill the drawn ground on the 4 m points equals the generator's
+  (400 random points, `iterate.gd --pool=1` pages a 1 km world); terrain_gen checks 136 of 136.
+- Contact-spring falls are traced in parallel (each walks its face down; serial before).
+- Generate with brushes or sculpt layers bakes the spray and the sky once, in the touch-up pass that follows
+  (both were baked twice; nothing reads them in between).
+
+Left for step 4 (cached stages): the generator itself (33 s at open, 59 s on Generate at 56 km: stream power, rivers,
+the falls) and 14 s of Landscape3D setup (chunk errors and the tile tree) on the main thread.

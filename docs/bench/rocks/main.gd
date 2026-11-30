@@ -833,7 +833,12 @@ func _world() -> void:
 		fw.resolution = 32
 		fw.climate = cr
 		fw.season_day = int(args.get("frost-day", "230")) # late summer: the active layer thawed, the snow gone
-		add_child(fw)
+		if args.has("late-weather"):
+			# --late-weather[=s]: the weather map joins s seconds after the field (1), as a level that builds its rocks
+			# before its weather does (the cover maps must take the climate when it arrives); use --spot with it.
+			get_tree().create_timer(float(args["late-weather"]) if args["late-weather"] != "1" else 1.0).timeout.connect(func(): add_child(fw))
+		else:
+			add_child(fw)
 	if args.has("frost-spot"):
 		# --frost-spot[=stripes]: the nearest ground the frost sorts fully (with --frost), flat for circles or 5 to 9
 		# degrees for stripes.
@@ -1501,6 +1506,8 @@ func _world() -> void:
 		if args.has("no-far") or args.has("test"):
 			rocks.far_radius = 0.0
 		rocks.ground_detail_cover = not args.has("no-ground-cover")
+		if "ground_detail_tail" in rocks:
+			rocks.ground_detail_tail = not args.has("no-tail") # --no-tail: the pebbles' big stones stop at the class's reach
 		rocks.ground_detail_rivers = not args.has("no-river-detail")
 		# --tiles / --no-tiles: tiles of piles on or off (else the default), the A/B of the tiles.
 		rocks.ground_detail_tiles = args.has("tiles") or (rocks.ground_detail_tiles and not args.has("no-tiles"))

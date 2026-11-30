@@ -257,6 +257,12 @@
 				Whether the last bake read a [member geology_source]. [PlantSpecies] soil, rock and talus rules apply only then.
 			</description>
 		</method>
+		<method name="is_bake_pending" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether a bake is queued or being computed. A [TerrainGenerator3D] height source with [member bake_on_ready] is followed: each time it generates the map is baked again with its flow, wetness and distances computed on a worker thread, and the last bake stays readable until the new one is applied (then [signal baked] is emitted). After the generator's touch-ups only what they changed ([method TerrainGenerator3D.get_last_touch_up_rect]) is read again.
+			</description>
+		</method>
 		<method name="is_baked" qualifiers="const">
 			<return type="bool" />
 			<description>

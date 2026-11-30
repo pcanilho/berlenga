@@ -2112,6 +2112,50 @@ func _apply_ground_scans(tm: TerrainMaterial3D, dir: String, only := "1") -> int
 		slots = PackedStringArray(["rock", "scree", "soil", "alluvium", "sand"])
 	return tm.load_scan_set(dir, slots, args.get("scan-maps", ""))
 
+# A shot's lens and grade, for stills framed as film (e.g. a portrait inside tall grass):
+# --dof-far=D[,T]: blur past D m over T m (default 8); --dof-near=D[,T]: blur nearer than D m over T m (default 0.4);
+# --dof-amount=A (0.1). --grade=dark: crushed shadows, lower saturation and exposure (the environment's adjustments);
+# --vignette=S (0..1): the frame's corners darkened, drawn on a canvas layer over the 3D view.
+func _apply_film_look(env: Environment) -> void:
+	var c: Camera3D = get_viewport().get_camera_3d()
+	if c != null and (args.has("dof-far") or args.has("dof-near")):
+		var ca := CameraAttributesPractical.new()
+		if c.attributes is CameraAttributesPractical:
+			ca = c.attributes.duplicate()
+		if args.has("dof-far"):
+			var f := String(args["dof-far"]).split(",")
+			ca.dof_blur_far_enabled = true
+			ca.dof_blur_far_distance = float(f[0])
+			ca.dof_blur_far_transition = float(f[1]) if f.size() > 1 else 8.0
+		if args.has("dof-near"):
+			var n := String(args["dof-near"]).split(",")
+			ca.dof_blur_near_enabled = true
+			ca.dof_blur_near_distance = float(n[0])
+			ca.dof_blur_near_transition = float(n[1]) if n.size() > 1 else 0.4
+		ca.dof_blur_amount = float(args.get("dof-amount", "0.1"))
+		c.attributes = ca
+		_log("film: depth of field far %s near %s amount %.2f" % [args.get("dof-far", "-"), args.get("dof-near", "-"), ca.dof_blur_amount])
+	if args.get("grade", "") == "dark":
+		env.adjustment_enabled = true
+		env.adjustment_brightness = float(args.get("grade-brightness", "0.85"))
+		env.adjustment_contrast = float(args.get("grade-contrast", "1.3"))
+		env.adjustment_saturation = float(args.get("grade-saturation", "0.8"))
+		_log("film: dark grade (brightness %.2f, contrast %.2f, saturation %.2f)" % [env.adjustment_brightness, env.adjustment_contrast, env.adjustment_saturation])
+	if args.has("vignette"):
+		var cl := CanvasLayer.new()
+		var r := ColorRect.new()
+		r.set_anchors_preset(Control.PRESET_FULL_RECT)
+		r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var sh := Shader.new()
+		sh.code = "shader_type canvas_item;\nuniform float strength = 0.5;\nvoid fragment() {\n\tvec2 d = UV - 0.5;\n\tfloat v = smoothstep(0.3, 0.85, length(d * vec2(1.0, 1.2)));\n\tCOLOR = vec4(0.0, 0.0, 0.0, v * strength);\n}\n"
+		var m := ShaderMaterial.new()
+		m.shader = sh
+		m.set_shader_parameter("strength", float(args["vignette"]))
+		r.material = m
+		cl.add_child(r)
+		add_child(cl)
+		_log("film: vignette %s" % args["vignette"])
+
 func _log(s: String) -> void:
 	print("[landscape] ", s)
 
@@ -3473,6 +3517,8 @@ func _build_weather() -> void:
 	env.pathtracing_sky_shader_enabled = true
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.pathtracing_enabled = not args.has("raster")
+	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette"):
+		_apply_film_look.call_deferred(env)
 	if args.has("raster") and args.get("aa", "1") != "0":
 		# Raster stills anti-aliased as a game would draw them: TAA over the frames before the shot (the camera
 		# holds still), plus SMAA. Without them, edges the shaders draw (parallax stones, cracks) stair-step into

@@ -2,36 +2,24 @@
 /*  landscape_3d.cpp                                                      */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #include "landscape_3d.h"
 
 #include "terrain_generator_3d.h"
+#include "terrain_climate.h"
 #include "world_cache.h"
 
 #include "modules/world/world_contracts.h"
@@ -486,6 +474,11 @@ void Landscape3D::_build_tiles() {
 		WorkerThreadPool::GroupID g = pool->add_template_group_task(this, &Landscape3D::_tile_measure_task, reinterpret_cast<void *>(intptr_t(d)), int(tiles[d].size()), -1, true, SNAME("Landscape3D tiles"));
 		pool->wait_for_group_task_completion(g);
 	}
+	_aggregate_tiles();
+}
+
+// The tiles' height ranges and errors from their children's, up the tree.
+void Landscape3D::_aggregate_tiles() {
 	for (int d = 1; d <= tree_depth; d++) {
 		for (int tz = 0; tz < tile_h[d]; tz++) {
 			for (int tx = 0; tx < tile_w[d]; tx++) {
@@ -1378,6 +1371,9 @@ void Landscape3D::_build_cliff_surface(MeshJob &r_job) const {
 	_crease_indices(cx, cz, 0, r_job.mask & 15, idx);
 	const LocalVector<uint8_t> *hl = chunk_holes.getptr(r_job.chunk);
 	for (uint32_t t = 0; t < idx.size(); t += 3) {
+		if ((t & 63) == 0 && mesh_cancel.load(std::memory_order_relaxed)) {
+			return; // dropped (_cancel_meshes): not kept
+		}
 		if (hl && _hole_tri(hl, 0, idx[t], idx[t + 1], idx[t + 2])) {
 			continue; // a hole: refinement splits edges by their end points only, so the neighbours are unaffected
 		}
@@ -1493,6 +1489,9 @@ void Landscape3D::_build_cliff_surface(MeshJob &r_job) const {
 	float *c2 = cus2.ptrw();
 	const real_t e = 0.3f;
 	for (uint32_t i = 0; i < base.size(); i++) {
+		if ((i & 255) == 0 && mesh_cancel.load(std::memory_order_relaxed)) {
+			return; // dropped (_cancel_meshes): not kept
+		}
 		const Vector3 p = base[i];
 		ReliefFrame frame; // the reads below at p, each once
 		real_t rs = 0.0; // the recess's share: the material's analytic relief normal cannot see the recess, so its scales
@@ -1577,6 +1576,9 @@ void Landscape3D::_build_cliff_surface(MeshJob &r_job) const {
 		LocalVector<real_t> cnt;
 		const int RELAX = 12;
 		for (int it = 0; it < RELAX + 8; it++) {
+			if (mesh_cancel.load(std::memory_order_relaxed)) {
+				return;
+			}
 			memset(mark.ptr(), 0, mark.size());
 			bool any = false;
 			for (uint32_t t = 0; t + 2 < tris.size(); t += 3) {
@@ -1746,11 +1748,18 @@ void Landscape3D::_build_surface(MeshJob &r_job) const {
 }
 
 void Landscape3D::_mesh_task(uint32_t p_index, void *p_userdata) {
+	if (mesh_cancel.load(std::memory_order_relaxed)) {
+		return; // dropped: the ground under it is changing
+	}
 	if (mesh_jobs[p_index].tile >= 0) {
 		_build_tile_surface(mesh_jobs[p_index]);
-		return;
+	} else {
+		_build_surface(mesh_jobs[p_index]);
 	}
-	_build_surface(mesh_jobs[p_index]);
+	if (mesh_cancel.load(std::memory_order_relaxed)) {
+		return; // cut short: not kept
+	}
+	mesh_jobs[p_index].built = true;
 }
 
 void Landscape3D::_set_chunk_mesh(int p_chunk, int p_level, int p_mask) {
@@ -2904,6 +2913,194 @@ void Landscape3D::_finish_meshes(bool p_wait) {
 	last_apply_usec = double(OS::get_singleton()->get_ticks_usec() - t0);
 }
 
+// Stops a mesh batch without waiting for all of it: jobs not started return at once, cliff builds under way stop at
+// their next check. What was built is kept (its keys carry the ground's generation, so a mesh of the old ground is
+// simply not picked again); nothing is shown from the batch, and the next pick asks for what is missing.
+void Landscape3D::_cancel_meshes() {
+	if (mesh_group < 0) {
+		return;
+	}
+	mesh_cancel.store(true);
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(mesh_group);
+	mesh_cancel.store(false);
+	mesh_group = -1;
+	RS *rs = RS::get_singleton();
+	for (MeshJob &job : mesh_jobs) {
+		if (!job.built || meshes.has(job.key)) {
+			continue;
+		}
+		MeshEntry entry;
+		entry.mesh = rs->mesh_create();
+		rs->mesh_add_surface(entry.mesh, job.surface);
+		entry.triangles = job.triangles;
+		entry.last_used = frame;
+		meshes.insert(job.key, entry);
+		mesh_builds++;
+	}
+	mesh_jobs.clear();
+	lods_dirty = true;
+}
+
+void Landscape3D::_queue_refresh(const Rect2 &p_area) {
+	const bool queued = refresh_pending.has_area();
+	refresh_pending = queued ? refresh_pending.merge(p_area) : p_area;
+	if (!queued) {
+		callable_mp(this, &Landscape3D::_refresh_area).call_deferred();
+	}
+}
+
+// The source's touch-ups changed the ground in refresh_pending (global x, z): the chunks there read it again, as a
+// Landscape edit layer merges only the components a stroke touched; the rest of the landscape stays as built.
+void Landscape3D::_refresh_area() {
+	const Rect2 area = refresh_pending;
+	refresh_pending = Rect2();
+	if (!area.has_area() || chunks.is_empty() || rebuild_pending || !is_inside_tree()) {
+		return;
+	}
+	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(source.is_empty() ? nullptr : get_node_or_null(source));
+	if (!gen || !gen->has_result()) {
+		rebuild();
+		return;
+	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	_cancel_meshes();
+	_finish_heights(true);
+	last_refresh_wait_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+	const uint64_t relief_before = _relief_gens();
+	const Transform3D inv = get_global_transform().affine_inverse();
+	Vector2 lo(1e30f, 1e30f), hi(-1e30f, -1e30f);
+	for (int k = 0; k < 4; k++) {
+		const Vector3 c = inv.xform(Vector3((k & 1) ? area.get_end().x : area.position.x, 0, (k & 2) ? area.get_end().y : area.position.y));
+		lo = lo.min(Vector2(c.x, c.z));
+		hi = hi.max(Vector2(c.x, c.z));
+	}
+	const real_t size = chunk_quads * spacing;
+	const int x0 = CLAMP(int(Math::floor((lo.x - origin.x) / size)) - 1, 0, cw - 1), x1 = CLAMP(int(Math::floor((hi.x - origin.x) / size)) + 1, 0, cw - 1);
+	const int z0 = CLAMP(int(Math::floor((lo.y - origin.y) / size)) - 1, 0, ch - 1), z1 = CLAMP(int(Math::floor((hi.y - origin.y) / size)) + 1, 0, ch - 1);
+	const bool streaming = _stream_generator() != nullptr;
+	auto ground = [&](int p_x, int p_z) {
+		const float h = gen->get_height(Vector3(origin.x + MIN(p_x, vw - 1) * spacing, 0.0, origin.y + MIN(p_z, vh - 1) * spacing));
+		return Math::is_nan(h) ? 0.0f : h;
+	};
+	if (paged) {
+		page_cache_base = String(); // the world cache holds pages of the old ground
+	}
+	_bump_height_gen();
+	LocalVector<int> reread;
+	LocalVector<int> measure; // the chunks to measure again (in parallel)
+	const int gx0 = x0 * chunk_quads, gx1 = (x1 + 1) * chunk_quads, gz0 = z0 * chunk_quads, gz1 = (z1 + 1) * chunk_quads;
+	if (streaming) {
+		// The 4 m points first (what a chunk without its own heights is drawn from, and goes back to).
+		{
+			RWLockWrite hl(heights_lock);
+			const int zs = (gz0 + 3) / 4; // rows on the 4 m points, in parallel (the generator reads from any thread)
+			TerrainClimate::parallel_for(gz1 / 4 - zs + 1, [&](int k) {
+				const int z = (zs + k) * 4;
+				for (int x = (gx0 + 3) & ~3; x <= gx1; x += 4) {
+					const float h = ground(x, z);
+					if (paged) {
+						coarse[size_t(z / 4) * cgw + x / 4] = float(Math::round(double(h) * 256.0)) / 256.0f; // as ls_height_q
+					} else {
+						heights[size_t(z) * gw + x] = h;
+					}
+				}
+			});
+		}
+		for (int cz = z0; cz <= z1; cz++) {
+			for (int cx = x0; cx <= x1; cx++) {
+				const int ci = cz * cw + cx;
+				Chunk &c = chunks[ci];
+				if (c.fine) {
+					reread.push_back(ci); // its own heights, read again below
+					continue;
+				}
+				if (!paged) {
+					// Between the 4 m points, bilinear (as _fill_task), over this chunk only: a chunk beside it may
+					// hold its full heights.
+					for (int z = cz * chunk_quads; z <= (cz + 1) * chunk_quads; z++) {
+						const int zz0 = z & ~3, zz1 = MIN(zz0 + 4, gh - 1);
+						const float fz = float(z - zz0) * 0.25f;
+						for (int x = cx * chunk_quads; x <= (cx + 1) * chunk_quads; x++) {
+							if ((x & 3) == 0 && z == zz0) {
+								continue;
+							}
+							const int xx0 = x & ~3, xx1 = MIN(xx0 + 4, gw - 1);
+							const float fx = float(x - xx0) * 0.25f;
+							const float a = Math::lerp(heights[size_t(zz0) * gw + xx0], heights[size_t(zz0) * gw + xx1], fx);
+							const float b = Math::lerp(heights[size_t(zz1) * gw + xx0], heights[size_t(zz1) * gw + xx1], fx);
+							heights[size_t(z) * gw + x] = Math::lerp(a, b, fz);
+						}
+					}
+				}
+				measure.push_back(ci);
+			}
+		}
+	} else {
+		const int zn = MIN(gz1, gh - 1) - gz0 + 1;
+		TerrainClimate::parallel_for(zn, [&](int k) {
+			const int z = gz0 + k;
+			for (int x = gx0; x <= MIN(gx1, gw - 1); x++) {
+				heights[size_t(z) * gw + x] = ground(x, z);
+			}
+		});
+		for (int cz = z0; cz <= z1; cz++) {
+			for (int cx = x0; cx <= x1; cx++) {
+				measure.push_back(cz * cw + cx);
+			}
+		}
+	}
+	TerrainClimate::parallel_for(int(measure.size()), [&](int k) {
+		const int ci = measure[k];
+		_measure_chunk(ci % cw, ci / cw);
+		if (streaming) {
+			Chunk &c = chunks[ci];
+			memcpy(c.coarse_error, c.error, sizeof(c.error));
+			c.coarse_min = c.min_h;
+			c.coarse_max = c.max_h;
+		}
+	});
+	_bump_height_gen();
+	// Chunks with their own heights are read again on workers (_launch_heights), drawn as they were until then.
+	for (int ci : reread) {
+		const Rect2 local(lo, hi - lo);
+		Rect2 *had = reread_pending.getptr(ci);
+		if (had) {
+			*had = had->merge(local);
+		} else {
+			reread_pending.insert(ci, local);
+		}
+	}
+	for (int cz = z0; cz <= z1; cz++) {
+		for (int cx = x0; cx <= x1; cx++) {
+			const int ci = cz * cw + cx;
+			_refresh_tile_stats(ci);
+			_bump_chunk_gen(ci);
+			if (chunks[ci].body.is_valid()) {
+				_free_collision(ci); // built again on the new ground by _update_collision
+			}
+		}
+	}
+	if (hole_source.is_valid()) {
+		_refresh_holes(area);
+	}
+	if (cliff_relief > 0.0 || bank_relief > 0.0) {
+		_relief_changed(Rect2(origin.x + x0 * size, origin.y + z0 * size, (x1 - x0 + 1) * size, (z1 - z0 + 1) * size));
+	}
+	// The relief maps redraw only this area, unless something else changed the ground since they were drawn.
+	if (relief_before == (relief_dirty.has_area() ? relief_dirty_gens : relief_gens)) {
+		const Rect2 local(lo, hi - lo);
+		relief_dirty = relief_dirty.has_area() ? relief_dirty.merge(local) : local;
+		relief_dirty_gens = _relief_gens();
+	} else {
+		relief_dirty = Rect2();
+	}
+	lods_dirty = true;
+	_update_collision();
+	update_gizmos();
+	last_refresh_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+	last_refresh_chunks = (x1 - x0 + 1) * (z1 - z0 + 1);
+}
+
 /* Streaming heights (docs/ideas/terrain.md, "Landscape3D: streaming and off-thread builds") */
 
 const TerrainGenerator3D *Landscape3D::_stream_generator() const {
@@ -2974,40 +3171,360 @@ String Landscape3D::_page_name(int p_kind, int p_index) const {
 }
 
 // One block of the 4 m grid (paged): from the world cache when it holds it, else sampled and stored.
+// One block of the 4 m grid read in full: from the world cache, or (p_compute) from the generator and then stored
+// there. Returns false when not computed and not cached, or when stopped (block_cancel).
+bool Landscape3D::_read_block(int p_block, const TerrainGenerator3D *p_gen, LocalVector<float> &r_h, bool p_compute) {
+	const int bx_n = (cgw + COARSE_BLOCK - 1) / COARSE_BLOCK;
+	const int cx0 = (p_block % bx_n) * COARSE_BLOCK, cz0 = (p_block / bx_n) * COARSE_BLOCK;
+	const int bw = MIN(COARSE_BLOCK, cgw - cx0), bh = MIN(COARSE_BLOCK, cgh - cz0);
+	r_h.resize(bw * bh);
+	String name;
+	if (!page_cache_base.is_empty()) {
+		name = _page_name(0, p_block);
+		LocalVector<int32_t> q;
+		q.resize(bw * bh);
+		if (WorldCache::load("land_heights", name, reinterpret_cast<uint8_t *>(q.ptr()), sizeof(int32_t) * q.size())) {
+			ls_unpack_heights(q.ptr(), bw, bh, r_h.ptr());
+			return true;
+		}
+	}
+	if (!p_compute) {
+		return false;
+	}
+	TerrainGenerator3D::FarRead far; // as _coarse_task
+	for (int j = 0; j < bh; j++) {
+		if (block_cancel.load(std::memory_order_relaxed)) {
+			return false;
+		}
+		const real_t wz = origin.y + MIN((cz0 + j) * 4, vh - 1) * spacing;
+		for (int i = 0; i < bw; i++) {
+			r_h[j * bw + i] = float(ls_height_q(p_gen->get_height(Vector3(origin.x + MIN((cx0 + i) * 4, vw - 1) * spacing, 0.0, wz)))) / 256.0f;
+		}
+	}
+	if (!name.is_empty()) {
+		LocalVector<int32_t> q;
+		ls_pack_heights(r_h.ptr(), bw, bh, q);
+		WorldCache::store("land_heights", name, reinterpret_cast<const uint8_t *>(q.ptr()), sizeof(int32_t) * q.size());
+	}
+	return true;
+}
+
 void Landscape3D::_coarse_block_task(uint32_t p_block, void *p_userdata) {
 	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
 	const int bx_n = (cgw + COARSE_BLOCK - 1) / COARSE_BLOCK;
 	const int cx0 = int(p_block % bx_n) * COARSE_BLOCK, cz0 = int(p_block / bx_n) * COARSE_BLOCK;
 	const int bw = MIN(COARSE_BLOCK, cgw - cx0), bh = MIN(COARSE_BLOCK, cgh - cz0);
 	LocalVector<float> h;
-	h.resize(bw * bh);
-	String name;
-	bool got = false;
-	if (!page_cache_base.is_empty()) {
-		name = _page_name(0, int(p_block));
-		LocalVector<int32_t> q;
-		q.resize(bw * bh);
-		got = WorldCache::load("land_heights", name, reinterpret_cast<uint8_t *>(q.ptr()), sizeof(int32_t) * q.size());
-		if (got) {
-			ls_unpack_heights(q.ptr(), bw, bh, h.ptr());
-		}
-	}
-	if (!got) {
-		TerrainGenerator3D::FarRead far; // as _coarse_task
-		for (int j = 0; j < bh; j++) {
-			const real_t wz = origin.y + MIN((cz0 + j) * 4, vh - 1) * spacing;
-			for (int i = 0; i < bw; i++) {
-				h[j * bw + i] = float(ls_height_q(gen->get_height(Vector3(origin.x + MIN((cx0 + i) * 4, vw - 1) * spacing, 0.0, wz)))) / 256.0f;
-			}
-		}
-		if (!name.is_empty()) {
-			LocalVector<int32_t> q;
-			ls_pack_heights(h.ptr(), bw, bh, q);
-			WorldCache::store("land_heights", name, reinterpret_cast<const uint8_t *>(q.ptr()), sizeof(int32_t) * q.size());
-		}
-	}
+	_read_block(int(p_block), gen, h, true);
 	for (int j = 0; j < bh; j++) {
 		memcpy(coarse.ptr() + size_t(cz0 + j) * cgw + cx0, h.ptr() + j * bw, bw * sizeof(float));
+	}
+	block_exact[p_block] = 1;
+}
+
+// rebuild()'s quick look: the cached block, or every ROUGH_STRIDE-th point read and the rest bilinear between them.
+void Landscape3D::_rough_block_task(uint32_t p_block, void *p_userdata) {
+	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
+	const int bx_n = (cgw + COARSE_BLOCK - 1) / COARSE_BLOCK;
+	const int cx0 = int(p_block % bx_n) * COARSE_BLOCK, cz0 = int(p_block / bx_n) * COARSE_BLOCK;
+	const int bw = MIN(COARSE_BLOCK, cgw - cx0), bh = MIN(COARSE_BLOCK, cgh - cz0);
+	LocalVector<float> h;
+	if (_read_block(int(p_block), gen, h, false)) {
+		for (int j = 0; j < bh; j++) {
+			memcpy(coarse.ptr() + size_t(cz0 + j) * cgw + cx0, h.ptr() + j * bw, bw * sizeof(float));
+		}
+		block_exact[p_block] = 1;
+		return;
+	}
+	// The sampled points: every ROUGH_STRIDE-th and the block's last row and column.
+	const int S = ROUGH_STRIDE;
+	const int sw = (bw - 1 + S - 1) / S + 1, sh = (bh - 1 + S - 1) / S + 1;
+	LocalVector<float> p;
+	p.resize(sw * sh);
+	TerrainGenerator3D::FarRead far;
+	for (int j = 0; j < sh; j++) {
+		const int lz = MIN(j * S, bh - 1);
+		const real_t wz = origin.y + MIN((cz0 + lz) * 4, vh - 1) * spacing;
+		for (int i = 0; i < sw; i++) {
+			const int lx = MIN(i * S, bw - 1);
+			p[j * sw + i] = float(ls_height_q(gen->get_height(Vector3(origin.x + MIN((cx0 + lx) * 4, vw - 1) * spacing, 0.0, wz)))) / 256.0f;
+		}
+	}
+	for (int lz = 0; lz < bh; lz++) {
+		const int j0 = MIN(lz / S, sh - 1), j1 = MIN(j0 + 1, sh - 1);
+		const int z0p = MIN(j0 * S, bh - 1), z1p = MIN(j1 * S, bh - 1);
+		const float fz = z1p > z0p ? float(lz - z0p) / float(z1p - z0p) : 0.0f;
+		float *row = coarse.ptr() + size_t(cz0 + lz) * cgw + cx0;
+		for (int lx = 0; lx < bw; lx++) {
+			const int i0 = MIN(lx / S, sw - 1), i1 = MIN(i0 + 1, sw - 1);
+			const int x0p = MIN(i0 * S, bw - 1), x1p = MIN(i1 * S, bw - 1);
+			const float fx = x1p > x0p ? float(lx - x0p) / float(x1p - x0p) : 0.0f;
+			const float a = Math::lerp(p[j0 * sw + i0], p[j0 * sw + i1], fx);
+			const float b = Math::lerp(p[j1 * sw + i0], p[j1 * sw + i1], fx);
+			row[lx] = Math::lerp(a, b, fz);
+		}
+	}
+	block_exact[p_block] = 0;
+}
+
+void Landscape3D::_block_task(uint32_t p_index, void *p_userdata) {
+	BlockJob &job = block_jobs[p_index];
+	if (block_cancel.load(std::memory_order_relaxed)) {
+		return;
+	}
+	job.done = _read_block(job.block, static_cast<const TerrainGenerator3D *>(p_userdata), job.h, true);
+}
+
+// The next rough blocks to read in full, nearest the camera first.
+void Landscape3D::_launch_blocks() {
+	if (blocks_rough <= 0 || block_group >= 0 || miss_group >= 0 || !paged) { // the estimate first
+		return;
+	}
+	const TerrainGenerator3D *gen = _stream_generator();
+	if (!gen) {
+		return;
+	}
+	const Vector3 eye = (is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D()).xform(last_camera.origin);
+	const int bx_n = (cgw + COARSE_BLOCK - 1) / COARSE_BLOCK;
+	const real_t bsize = real_t(COARSE_BLOCK * 4) * spacing;
+	struct Candidate {
+		float d = 0.0f;
+		int block = 0;
+		bool operator<(const Candidate &p_other) const { return d < p_other.d; }
+	};
+	LocalVector<Candidate> list;
+	for (uint32_t b = 0; b < block_exact.size(); b++) {
+		if (block_exact[b]) {
+			continue;
+		}
+		const Vector2 c(origin.x + ((b % bx_n) + 0.5f) * bsize, origin.y + ((b / bx_n) + 0.5f) * bsize);
+		list.push_back({ have_camera ? float(c.distance_to(Vector2(eye.x, eye.z))) : float(b), int(b) });
+	}
+	if (list.is_empty()) {
+		blocks_rough = 0;
+		return;
+	}
+	list.sort();
+	// While the view reads no heights of its own, all workers but one (left for the meshes, which are low priority, and
+	// the other systems) read blocks at normal priority; otherwise one low-priority share.
+	const int threads = WorkerThreadPool::get_singleton()->get_thread_count();
+	const bool idle = height_group < 0 && reread_pending.is_empty();
+	const int batch = MIN(int(list.size()), idle ? MAX(1, threads - 1) : MAX(2, threads));
+	block_jobs.resize(batch);
+	for (int i = 0; i < batch; i++) {
+		block_jobs[i] = BlockJob();
+		block_jobs[i].block = list[i].block;
+	}
+	block_group = WorkerThreadPool::get_singleton()->add_template_group_task(this, &Landscape3D::_block_task, (void *)const_cast<TerrainGenerator3D *>(gen), batch, -1, idle, SNAME("Landscape3D blocks"));
+}
+
+// A non-fine chunk's errors from the 4 m grid (as rebuild() sets them): unread below COARSE, the 4 m grid's misses
+// added above.
+void Landscape3D::_coarse_errors(Chunk &r_chunk) {
+	for (int l = 0; l < COARSE; l++) {
+		r_chunk.error[l] = UNREAD;
+	}
+	for (int l = COARSE; l < levels; l++) {
+		r_chunk.error[l] += coarse_miss[l];
+	}
+	for (int l = COARSE + 1; l < levels; l++) {
+		r_chunk.error[l] = MAX(r_chunk.error[l], r_chunk.error[l - 1]);
+	}
+}
+
+// Blocks read in full go into the 4 m grid (between mesh batches, which read it), and the chunks on them that draw
+// from it are measured again.
+void Landscape3D::_finish_blocks(bool p_wait) {
+	if (block_group < 0) {
+		return;
+	}
+	if (!p_wait && (mesh_group >= 0 || !WorkerThreadPool::get_singleton()->is_group_task_completed(block_group))) {
+		return;
+	}
+	_cancel_meshes();
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(block_group);
+	block_group = -1;
+	const int bx_n = (cgw + COARSE_BLOCK - 1) / COARSE_BLOCK;
+	const uint64_t relief_before = _relief_gens();
+	Rect2 relief_area;
+	LocalVector<int> remeasure;
+	_bump_height_gen();
+	for (BlockJob &job : block_jobs) {
+		if (!job.done || block_exact[job.block]) {
+			continue;
+		}
+		const int cx0 = (job.block % bx_n) * COARSE_BLOCK, cz0 = (job.block / bx_n) * COARSE_BLOCK;
+		const int bw = MIN(COARSE_BLOCK, cgw - cx0), bh = MIN(COARSE_BLOCK, cgh - cz0);
+		{
+			RWLockWrite hl(heights_lock);
+			for (int j = 0; j < bh; j++) {
+				memcpy(coarse.ptr() + size_t(cz0 + j) * cgw + cx0, job.h.ptr() + j * bw, bw * sizeof(float));
+			}
+		}
+		block_exact[job.block] = 1;
+		blocks_rough--;
+		// The chunks on the block (and those sharing its edge points).
+		const int x0 = MAX(0, (cx0 * 4 - 1) / chunk_quads), x1 = MIN(cw - 1, ((cx0 + bw - 1) * 4) / chunk_quads);
+		const int z0 = MAX(0, (cz0 * 4 - 1) / chunk_quads), z1 = MIN(ch - 1, ((cz0 + bh - 1) * 4) / chunk_quads);
+		for (int cz = z0; cz <= z1; cz++) {
+			for (int cx = x0; cx <= x1; cx++) {
+				remeasure.push_back(cz * cw + cx);
+			}
+		}
+		const Rect2 br(origin.x + cx0 * 4 * spacing, origin.y + cz0 * 4 * spacing, (bw - 1) * 4 * spacing, (bh - 1) * 4 * spacing);
+		const Rect2 ar = br.grow(4.0 * spacing);
+		relief_area = relief_area.has_area() ? relief_area.merge(ar) : ar;
+		if (cliff_relief > 0.0 || bank_relief > 0.0) {
+			_relief_changed(ar);
+		}
+	}
+	block_jobs.clear();
+	// Blocks share their edge chunks: each measured once.
+	remeasure.sort();
+	LocalVector<int> once;
+	for (uint32_t k = 0; k < remeasure.size(); k++) {
+		if (k == 0 || remeasure[k] != remeasure[k - 1]) {
+			once.push_back(remeasure[k]);
+		}
+	}
+	remeasure = once;
+	// The chunks drawing from the 4 m grid: errors and bounds again, as rebuild() sets them.
+	TerrainClimate::parallel_for(int(remeasure.size()), [&](int k) {
+		Chunk &c = chunks[remeasure[k]];
+		if (!c.page.is_empty()) {
+			return;
+		}
+		_measure_chunk(remeasure[k] % cw, remeasure[k] / cw);
+		_coarse_errors(c);
+	});
+	for (int ci : remeasure) {
+		Chunk &c = chunks[ci];
+		if (c.page.is_empty()) {
+			memcpy(c.coarse_error, c.error, sizeof(c.error));
+			c.coarse_min = c.min_h;
+			c.coarse_max = c.max_h;
+			_refresh_tile_stats(ci);
+		}
+		_bump_chunk_gen(ci);
+	}
+	_bump_height_gen();
+	lods_dirty = true;
+	if (relief_before == (relief_dirty.has_area() ? relief_dirty_gens : relief_gens) && relief_area.has_area()) {
+		relief_dirty = relief_dirty.has_area() ? relief_dirty.merge(relief_area) : relief_area;
+		relief_dirty_gens = _relief_gens();
+	} else {
+		relief_dirty = Rect2();
+	}
+}
+
+// Stops the block reads (the generator is about to change): their results are dropped, the blocks stay rough.
+void Landscape3D::_cancel_blocks() {
+	if (block_group < 0) {
+		return;
+	}
+	block_cancel.store(true);
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(block_group);
+	block_cancel.store(false);
+	block_group = -1;
+	block_jobs.clear();
+}
+
+// One sample of the quick look's estimate: the chunk read in full, its errors against those of its 4 m points alone.
+void Landscape3D::_miss_task(uint32_t p_index, void *p_userdata) {
+	MissJob &job = miss_jobs[p_index];
+	if (block_cancel.load(std::memory_order_relaxed)) {
+		return;
+	}
+	LocalVector<float> h;
+	_read_page(job.chunk, static_cast<const TerrainGenerator3D *>(p_userdata), h);
+	float mn = 0.0f, mx = 0.0f;
+	_measure(h.ptr(), chunk_quads + 1, job.full, mn, mx);
+	_measure(h.ptr(), chunk_quads + 1, job.coarse, mn, mx, 4);
+	job.done = true;
+}
+
+// All workers but one (the view's own reads are low priority and keep that one).
+void Landscape3D::_launch_miss() {
+	if (!miss_pending || miss_group >= 0) {
+		return;
+	}
+	const TerrainGenerator3D *gen = _stream_generator();
+	if (!gen) {
+		return;
+	}
+	miss_jobs.resize(miss_samples.size());
+	for (uint32_t i = 0; i < miss_samples.size(); i++) {
+		miss_jobs[i] = MissJob();
+		miss_jobs[i].chunk = miss_samples[i];
+	}
+	miss_group = WorkerThreadPool::get_singleton()->add_template_group_task(this, &Landscape3D::_miss_task, (void *)const_cast<TerrainGenerator3D *>(gen), int(miss_jobs.size()), MAX(1, WorkerThreadPool::get_singleton()->get_thread_count() - 1), true, SNAME("Landscape3D detail estimate"));
+}
+
+// The estimate in: added to the errors of the chunks not read in full (and to what read ones go back to).
+void Landscape3D::_finish_miss(bool p_wait) {
+	if (miss_group < 0 || (!p_wait && !WorkerThreadPool::get_singleton()->is_group_task_completed(miss_group))) {
+		return;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(miss_group);
+	miss_group = -1;
+	float miss[8] = {};
+	for (const MissJob &job : miss_jobs) {
+		if (!job.done) {
+			miss_jobs.clear();
+			return; // stopped: launched again
+		}
+		for (int l = COARSE; l < levels; l++) {
+			miss[l] = MAX(miss[l], job.full[l] - job.coarse[l]);
+		}
+	}
+	miss_jobs.clear();
+	miss_samples.clear();
+	miss_pending = false;
+	_apply_miss(miss, true);
+}
+
+// Stops the estimate's reads (the generator is about to change); it is launched again.
+void Landscape3D::_cancel_miss() {
+	if (miss_group < 0) {
+		return;
+	}
+	block_cancel.store(true);
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(miss_group);
+	block_cancel.store(false);
+	miss_group = -1;
+	miss_jobs.clear();
+}
+
+// The 4 m grid's misses per level, with a margin, added to the errors as rebuild() does.
+void Landscape3D::_apply_miss(const float *p_miss, bool p_tiles) {
+	float miss[8] = {};
+	detail_estimate = 0.0f;
+	for (int l = COARSE; l < levels; l++) {
+		miss[l] = p_miss[l] * 1.25f;
+		detail_estimate = MAX(detail_estimate, miss[l]);
+	}
+	memcpy(coarse_miss, miss, sizeof(coarse_miss));
+	TerrainClimate::parallel_for(int(chunks.size()), [&](int i) {
+		Chunk &c = chunks[i];
+		if (!c.fine) {
+			for (int l = COARSE; l < levels; l++) {
+				c.error[l] += miss[l];
+			}
+			for (int l = COARSE + 1; l < levels; l++) {
+				c.error[l] = MAX(c.error[l], c.error[l - 1]);
+			}
+		}
+		// What a dropped page goes back to.
+		for (int l = COARSE; l < levels; l++) {
+			c.coarse_error[l] += miss[l];
+		}
+		for (int l = COARSE + 1; l < levels; l++) {
+			c.coarse_error[l] = MAX(c.coarse_error[l], c.coarse_error[l - 1]);
+		}
+	});
+	if (p_tiles) {
+		_aggregate_tiles();
+		lods_dirty = true;
 	}
 }
 
@@ -3037,31 +3554,36 @@ void Landscape3D::_fill_task(uint32_t p_row, void *p_userdata) {
 void Landscape3D::_height_task(uint32_t p_index, void *p_userdata) {
 	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
 	HeightJob &job = height_jobs[p_index];
+	_read_page(job.chunk, gen, job.h);
+	_measure(job.h.ptr(), chunk_quads + 1, job.error, job.min_h, job.max_h);
+}
+
+// A chunk's heights in full: the page from the world cache when it holds it (paged), else read and (paged) stored.
+// Returns true when loaded from the cache.
+bool Landscape3D::_read_page(int p_chunk, const TerrainGenerator3D *p_gen, LocalVector<float> &r_h) {
 	const int row = chunk_quads + 1;
-	const int x0 = (job.chunk % cw) * chunk_quads;
-	const int z0 = (job.chunk / cw) * chunk_quads;
-	job.h.resize(row * row);
-	// Paged: the page from the world cache when it holds it.
+	const int x0 = (p_chunk % cw) * chunk_quads;
+	const int z0 = (p_chunk / cw) * chunk_quads;
+	r_h.resize(row * row);
 	String name;
 	if (paged && !page_cache_base.is_empty()) {
-		name = _page_name(1, job.chunk);
+		name = _page_name(1, p_chunk);
 		LocalVector<int32_t> q;
 		q.resize(row * row);
 		if (WorldCache::load("land_heights", name, reinterpret_cast<uint8_t *>(q.ptr()), sizeof(int32_t) * q.size())) {
-			ls_unpack_heights(q.ptr(), row, row, job.h.ptr());
+			ls_unpack_heights(q.ptr(), row, row, r_h.ptr());
 			pages_loaded.fetch_add(1, std::memory_order_relaxed);
-			_measure(job.h.ptr(), row, job.error, job.min_h, job.max_h);
-			return;
+			return true;
 		}
 	}
 	// As the generator's own grids: at twice the on-demand droplet tiles' spacing or coarser, without their cut.
-	const int far = gen->is_tile_erosion_lazy() && spacing >= 2.0 * gen->get_tile_erosion_spacing() ? 1 : 0;
+	const int far = p_gen->is_tile_erosion_lazy() && spacing >= 2.0 * p_gen->get_tile_erosion_spacing() ? 1 : 0;
 	TerrainGenerator3D::far_reads += far;
 	for (int j = 0; j < row; j++) {
 		const real_t wz = origin.y + MIN(z0 + j, vh - 1) * spacing;
 		for (int i = 0; i < row; i++) {
-			const float h = gen->get_height(Vector3(origin.x + MIN(x0 + i, vw - 1) * spacing, 0.0, wz));
-			job.h[j * row + i] = paged ? float(ls_height_q(h)) / 256.0f : (Math::is_nan(h) ? 0.0f : h);
+			const float h = p_gen->get_height(Vector3(origin.x + MIN(x0 + i, vw - 1) * spacing, 0.0, wz));
+			r_h[j * row + i] = paged ? float(ls_height_q(h)) / 256.0f : (Math::is_nan(h) ? 0.0f : h);
 		}
 	}
 	TerrainGenerator3D::far_reads -= far;
@@ -3069,11 +3591,11 @@ void Landscape3D::_height_task(uint32_t p_index, void *p_userdata) {
 		pages_computed.fetch_add(1, std::memory_order_relaxed);
 		if (!name.is_empty()) {
 			LocalVector<int32_t> q;
-			ls_pack_heights(job.h.ptr(), row, row, q);
+			ls_pack_heights(r_h.ptr(), row, row, q);
 			WorldCache::store("land_heights", name, reinterpret_cast<const uint8_t *>(q.ptr()), sizeof(int32_t) * q.size());
 		}
 	}
-	_measure(job.h.ptr(), row, job.error, job.min_h, job.max_h);
+	return false;
 }
 
 void Landscape3D::_start_heights(const LocalVector<int> &p_chunks, bool p_wait) {
@@ -3091,7 +3613,22 @@ void Landscape3D::_start_heights(const LocalVector<int> &p_chunks, bool p_wait) 
 
 // The next chunks to read: those the view needs first, then the rest, nearest the camera first.
 void Landscape3D::_launch_heights() {
-	if (coarse_chunks <= 0 || height_group >= 0 || !_stream_generator()) {
+	if (height_group >= 0 || !_stream_generator()) {
+		return;
+	}
+	if (!reread_pending.is_empty()) {
+		LocalVector<int> pick;
+		for (const KeyValue<int, Rect2> &kv : reread_pending) {
+			if (!chunks[kv.key].loading) {
+				pick.push_back(kv.key);
+			}
+		}
+		_start_heights(pick, false);
+		if (height_group >= 0) {
+			return;
+		}
+	}
+	if (coarse_chunks <= 0) {
 		return;
 	}
 	const Vector3 eye = (is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D()).xform(last_camera.origin);
@@ -3170,6 +3707,8 @@ void Landscape3D::_finish_heights(bool p_wait) {
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(height_group);
 	height_group = -1;
 	const int row = chunk_quads + 1;
+	const uint64_t relief_before = _relief_gens();
+	Rect2 relief_area;
 	_bump_height_gen(); // before and after the copies: a normal worked out from a mix of the two is never kept
 	for (HeightJob &job : height_jobs) {
 		Chunk &c = chunks[job.chunk];
@@ -3193,6 +3732,11 @@ void Landscape3D::_finish_heights(bool p_wait) {
 		c.max_h = job.max_h;
 		_refresh_tile_stats(job.chunk);
 		c.loading = false;
+		Rect2 changed; // a chunk read again after a touch-up changed only there; one read for the first time, all of it
+		if (const Rect2 *ra = reread_pending.getptr(job.chunk)) {
+			changed = *ra;
+			reread_pending.erase(job.chunk);
+		}
 		if (!c.fine) {
 			c.fine = true;
 			coarse_chunks--;
@@ -3207,9 +3751,14 @@ void Landscape3D::_finish_heights(bool p_wait) {
 			}
 		}
 		// The relief follows the full-resolution normals: placers on it lay that ground again.
-		if (cliff_relief > 0.0 || bank_relief > 0.0) {
+		{
 			const real_t size = chunk_quads * spacing;
-			_relief_changed(Rect2(origin.x + cx * size, origin.y + cz * size, size, size).grow(spacing));
+			const Rect2 cr = Rect2(origin.x + cx * size, origin.y + cz * size, size, size).grow(spacing);
+			const Rect2 ar = changed.has_area() ? changed.intersection(cr).grow(spacing) : cr;
+			relief_area = relief_area.has_area() ? relief_area.merge(ar) : ar;
+			if (cliff_relief > 0.0 || bank_relief > 0.0) {
+				_relief_changed(cr);
+			}
 		}
 		if (uint32_t(job.chunk) < need.size()) {
 			need[job.chunk] = 0;
@@ -3218,6 +3767,13 @@ void Landscape3D::_finish_heights(bool p_wait) {
 	_bump_height_gen();
 	height_jobs.clear();
 	lods_dirty = true;
+	// The relief maps redraw only these chunks' ground (as after a touch-up), unless more changed since they were drawn.
+	if (relief_before == (relief_dirty.has_area() ? relief_dirty_gens : relief_gens) && relief_area.has_area()) {
+		relief_dirty = relief_dirty.has_area() ? relief_dirty.merge(relief_area) : relief_area;
+		relief_dirty_gens = _relief_gens();
+	} else {
+		relief_dirty = Rect2();
+	}
 	_drop_pages();
 }
 
@@ -3268,6 +3824,7 @@ void Landscape3D::_drop_page(int p_chunk) {
 	pages--;
 	pages_dropped++;
 	page_set.erase(p_chunk);
+	reread_pending.erase(p_chunk); // back on the 4 m grid, which is current
 	c.fine = false;
 	coarse_chunks++;
 	memcpy(c.error, c.coarse_error, sizeof(c.error));
@@ -3298,8 +3855,13 @@ void Landscape3D::_read_chunks(const LocalVector<int> &p_chunks) {
 }
 
 void Landscape3D::_wait_all() {
+	_cancel_blocks();
+	_cancel_miss();
 	if (mesh_group >= 0) {
+		// The batch is dropped: its jobs stop at their next check (_cancel_meshes).
+		mesh_cancel.store(true);
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(mesh_group);
+		mesh_cancel.store(false);
 		mesh_group = -1;
 		mesh_jobs.clear();
 		lods_dirty = true;
@@ -3317,6 +3879,23 @@ void Landscape3D::_wait_all() {
 // The generator is about to replace its result (or leave the tree): finish reading it and stop. Unread chunks
 // keep their 4 m heights until the next rebuild().
 void Landscape3D::_on_source_changing() {
+	TerrainGenerator3D *src = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(stream_source));
+	if (src && src->is_touching_up()) {
+		// Touch-ups change the ground in place (same size and grids): only the reads of it stop. Meshes read this
+		// landscape's own heights, so their batch is dropped rather than waited for. Block reads stop (they read it).
+		_cancel_meshes();
+		_cancel_blocks();
+		_cancel_miss();
+		if (height_group >= 0) {
+			WorkerThreadPool::get_singleton()->wait_for_group_task_completion(height_group);
+			height_group = -1;
+			for (HeightJob &job : height_jobs) {
+				chunks[job.chunk].loading = false;
+			}
+			height_jobs.clear();
+		}
+		return;
+	}
 	_wait_all();
 	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(stream_source));
 	if (gen) {
@@ -3523,6 +4102,11 @@ void Landscape3D::clear() {
 	need_list.clear();
 	pick_tiles.clear();
 	page_set.clear();
+	reread_pending.clear();
+	block_exact.clear();
+	blocks_rough = 0;
+	miss_samples.clear();
+	miss_pending = false;
 	last_scale.clear();
 	for (int d = 0; d <= MAX_TREE_DEPTH; d++) {
 		tiles[d].clear();
@@ -3721,6 +4305,12 @@ void Landscape3D::_on_source_generated() {
 	if (rebuild_pending) {
 		return;
 	}
+	// Touch-ups that know their area: only the chunks there are read again.
+	const TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(source.is_empty() ? nullptr : get_node_or_null(source));
+	if (gen && gen->is_touching_up() && !chunks.is_empty() && gen->get_last_touch_up_rect().has_area()) {
+		_queue_refresh(gen->get_last_touch_up_rect());
+		return;
+	}
 	rebuild_pending = true;
 	callable_mp(this, &Landscape3D::_auto_rebuild).call_deferred();
 }
@@ -3832,12 +4422,21 @@ bool Landscape3D::rebuild() {
 		}
 		WorkerThreadPool::GroupID g;
 		if (paged) {
+			// Quick look: rough blocks now (cached ones in full), the rest read in full on workers (_launch_blocks).
+			// Otherwise every block in full before the first frame.
+			const bool quick = quick_look == 2 || (quick_look == 1 && Engine::get_singleton()->is_editor_hint());
 			const int blocks = ((cgw + COARSE_BLOCK - 1) / COARSE_BLOCK) * ((cgh + COARSE_BLOCK - 1) / COARSE_BLOCK);
-			g = pool->add_template_group_task(this, &Landscape3D::_coarse_block_task, (void *)gen, blocks, -1, true, SNAME("Landscape3D"));
+			block_exact.resize(blocks);
+			memset(block_exact.ptr(), 0, blocks);
+			g = pool->add_template_group_task(this, quick ? &Landscape3D::_rough_block_task : &Landscape3D::_coarse_block_task, (void *)gen, blocks, -1, true, SNAME("Landscape3D"));
 		} else {
 			g = pool->add_template_group_task(this, &Landscape3D::_coarse_task, (void *)gen, (gh - 1) / 4 + 1, -1, true, SNAME("Landscape3D"));
 		}
 		pool->wait_for_group_task_completion(g);
+		blocks_rough = 0;
+		for (uint32_t b = 0; b < block_exact.size(); b++) {
+			blocks_rough += block_exact[b] ? 0 : 1;
+		}
 		if (!paged) {
 			g = pool->add_template_group_task(this, &Landscape3D::_fill_task, (void *)nullptr, gh, -1, true, SNAME("Landscape3D"));
 			pool->wait_for_group_task_completion(g);
@@ -3891,41 +4490,28 @@ bool Landscape3D::rebuild() {
 				samples.push_back(z * cw + x);
 			}
 		}
-		LocalVector<float> before;
-		for (int i : samples) {
-			for (int l = COARSE; l < levels; l++) {
-				before.push_back(chunks[i].error[l]);
-			}
-		}
-		_read_chunks(samples);
-		// Per level: the most a read chunk's error grew over its 4 m estimate, with a margin.
-		float miss[8] = {};
-		for (uint32_t s = 0; s < samples.size(); s++) {
-			for (int l = COARSE; l < levels; l++) {
-				miss[l] = MAX(miss[l], chunks[samples[s]].error[l] - before[s * (levels - COARSE) + l - COARSE]);
-			}
-		}
-		detail_estimate = 0.0f;
-		for (int l = COARSE; l < levels; l++) {
-			miss[l] *= 1.25f;
-			detail_estimate = MAX(detail_estimate, miss[l]);
-		}
-		for (Chunk &c : chunks) {
-			if (!c.fine) {
+		if (paged && blocks_rough > 0) {
+			// Quick look: the estimate is made on workers (_launch_miss) while the rough ground is drawn.
+			miss_samples = samples;
+			miss_pending = true;
+			memset(coarse_miss, 0, sizeof(coarse_miss));
+			detail_estimate = 0.0f;
+		} else {
+			LocalVector<float> before;
+			for (int i : samples) {
 				for (int l = COARSE; l < levels; l++) {
-					c.error[l] += miss[l];
-				}
-				for (int l = COARSE + 1; l < levels; l++) {
-					c.error[l] = MAX(c.error[l], c.error[l - 1]);
+					before.push_back(chunks[i].error[l]);
 				}
 			}
-			// What a dropped page goes back to.
-			for (int l = COARSE; l < levels; l++) {
-				c.coarse_error[l] += miss[l];
+			_read_chunks(samples);
+			// Per level: the most a read chunk's error grew over its 4 m estimate (with a margin, _apply_miss).
+			float miss[8] = {};
+			for (uint32_t s = 0; s < samples.size(); s++) {
+				for (int l = COARSE; l < levels; l++) {
+					miss[l] = MAX(miss[l], chunks[samples[s]].error[l] - before[s * (levels - COARSE) + l - COARSE]);
+				}
 			}
-			for (int l = COARSE + 1; l < levels; l++) {
-				c.coarse_error[l] = MAX(c.coarse_error[l], c.coarse_error[l - 1]);
-			}
+			_apply_miss(miss, false);
 		}
 	}
 	_build_tiles();
@@ -4081,6 +4667,13 @@ AABB Landscape3D::get_aabb() const {
 
 Dictionary Landscape3D::get_stats() const {
 	Dictionary d;
+	d["refresh_msec"] = last_refresh_msec;
+	d["relief_msec"] = last_relief_msec;
+	d["refresh_wait_msec"] = last_refresh_wait_msec;
+	d["rereads"] = int(reread_pending.size());
+	d["blocks_rough"] = blocks_rough;
+	d["detail_estimate_pending"] = miss_pending;
+	d["refresh_chunks"] = last_refresh_chunks;
 	int tris = 0;
 	PackedInt32Array per_level;
 	per_level.resize(levels);
@@ -4463,6 +5056,16 @@ void Landscape3D::contract_relief_state(void (*p_add)(void *p_user, const void *
 	p_add(p_user, grid, sizeof(grid));
 	const int32_t dims[] = { gw, gh };
 	p_add(p_user, dims, sizeof(dims));
+	// Streamed from a generator: the heights are its heights at the grid's points, so its result stands for them
+	// (hashing the 4 m grid and pages of a large world took seconds after each touch-up).
+	if (const TerrainGenerator3D *sg = _stream_generator()) {
+		if (sg->has_result()) {
+			const int32_t streamed[] = { 1, vw, vh };
+			p_add(p_user, streamed, sizeof(streamed));
+			sg->hash_result([&](const void *p_data, size_t p_size) { p_add(p_user, p_data, p_size); });
+			return;
+		}
+	}
 	p_add(p_user, heights.ptr(), sizeof(float) * heights.size());
 	if (paged) {
 		p_add(p_user, coarse.ptr(), sizeof(float) * coarse.size());
@@ -4475,6 +5078,31 @@ void Landscape3D::contract_relief_state(void (*p_add)(void *p_user, const void *
 	}
 }
 
+uint64_t Landscape3D::_relief_gens() const {
+	uint64_t gens = 0;
+	for (uint32_t i = 0; i < chunks.size(); i++) {
+		gens += uint64_t(chunks[i].gen) * (i + 1);
+	}
+	return gens;
+}
+
+// The texel rows and columns [r_x0, r_x1) x [r_z0, r_z1) of an p_res square map at p_org (p_size across) that p_area
+// (landscape space) touches; the whole map when p_area is empty.
+static void ls_map_span(const Rect2 &p_area, const Vector2 &p_org, real_t p_size, int p_res, int &r_x0, int &r_x1, int &r_z0, int &r_z1) {
+	r_x0 = 0;
+	r_z0 = 0;
+	r_x1 = p_res;
+	r_z1 = p_res;
+	if (!p_area.has_area()) {
+		return;
+	}
+	const real_t texel = p_size / real_t(p_res);
+	r_x0 = CLAMP(int(Math::floor((p_area.position.x - p_org.x) / texel)), 0, p_res);
+	r_z0 = CLAMP(int(Math::floor((p_area.position.y - p_org.y) / texel)), 0, p_res);
+	r_x1 = CLAMP(int(Math::ceil((p_area.get_end().x - p_org.x) / texel)) + 1, 0, p_res);
+	r_z1 = CLAMP(int(Math::ceil((p_area.get_end().y - p_org.y) / texel)) + 1, 0, p_res);
+}
+
 void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 	if (!_has_heights() || (cliff_relief <= 0.0 && bank_relief <= 0.0)) {
 		_clear_relief_map();
@@ -4485,43 +5113,62 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 	const real_t step = 16.0;
 	const Vector2 org = Vector2(Math::round(p_camera.x / step) * step, Math::round(p_camera.z / step) * step) - Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5;
 	// Rebuilt when the camera moves a step, the relief settings change or any chunk's heights change (their gen).
-	uint64_t gens = 0;
-	for (uint32_t i = 0; i < chunks.size(); i++) {
-		gens += uint64_t(chunks[i].gen) * (i + 1);
-	}
-	const uint64_t key = hash_murmur3_one_64(uint64_t(gw) * 73856093u ^ uint64_t(gh), hash_murmur3_one_double(cliff_relief, hash_murmur3_one_double(bank_relief, hash_murmur3_one_64(gens))));
+	const uint64_t gens = _relief_gens();
+	auto key_for = [&](uint64_t p_gens) {
+		return hash_murmur3_one_64(uint64_t(gw) * 73856093u ^ uint64_t(gh), hash_murmur3_one_double(cliff_relief, hash_murmur3_one_double(bank_relief, hash_murmur3_one_64(p_gens))));
+	};
+	const uint64_t key = key_for(gens);
 	if (org == relief_origin && key == relief_key) {
 		return;
 	}
+	const int R = RELIEF_RES;
+	// Only a touch-up's area when nothing else changed since the maps were drawn: the relief reads the ground a few
+	// texels round each one, the cliff map's feet walk up to 64 m down the fall line.
+	const bool partial = org == relief_origin && relief_key == key_for(relief_gens) && relief_dirty.has_area() && gens == relief_dirty_gens && relief_data.size() == R * R * 4 && relief_texture.is_valid();
+	const Rect2 dirty = partial ? relief_dirty : Rect2();
+	relief_dirty = Rect2();
 	relief_origin = org;
 	relief_key = key;
-	_update_cliff_map(org + Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5);
-	const int R = RELIEF_RES;
+	relief_gens = gens;
+	_update_cliff_map(org + Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5, partial ? dirty.grow(64.0 + 2.0 * spacing) : Rect2());
 	const real_t texel = RELIEF_SIZE / real_t(R);
-	Vector<uint8_t> data;
-	data.resize(R * R * 4);
-	uint16_t *w = reinterpret_cast<uint16_t *>(data.ptrw());
-	bool any = false;
-	for (int z = 0; z < R; z++) {
-		for (int x = 0; x < R; x++) {
-			// Without the terracettes' steps: a 3 m step pattern sampled at texel centres aliases, and placers on the
-			// GPU add the steps at their own roots (wc_terracette_step).
-			Vector2 r = _relief_at_local(Vector3(org.x + (x + 0.5) * texel, 0.0, org.y + (z + 0.5) * texel), false);
-			if (Math::is_nan(r.x)) {
-				r = Vector2(0.0, 0.0);
+	int x0, x1, z0, z1;
+	ls_map_span(partial ? dirty.grow(4.0 * spacing) : Rect2(), org, RELIEF_SIZE, R, x0, x1, z0, z1);
+	if (relief_data.size() != R * R * 4) {
+		relief_data.resize(R * R * 4);
+		memset(relief_data.ptrw(), 0, relief_data.size());
+	}
+	if (x1 > x0 && z1 > z0) {
+		uint16_t *w = reinterpret_cast<uint16_t *>(relief_data.ptrw());
+		TerrainClimate::parallel_for(z1 - z0, [&](int k) {
+			const int z = z0 + k;
+			for (int x = x0; x < x1; x++) {
+				// Without the terracettes' steps: a 3 m step pattern sampled at texel centres aliases, and placers on the
+				// GPU add the steps at their own roots (wc_terracette_step).
+				Vector2 r = _relief_at_local(Vector3(org.x + (x + 0.5) * texel, 0.0, org.y + (z + 0.5) * texel), false);
+				if (Math::is_nan(r.x)) {
+					r = Vector2(0.0, 0.0);
+				}
+				w[(z * R + x) * 2] = Math::make_half_float(float(r.x));
+				w[(z * R + x) * 2 + 1] = Math::make_half_float(float(r.y));
 			}
-			any = any || r.y > 0.0;
-			w[(z * R + x) * 2] = Math::make_half_float(float(r.x));
-			w[(z * R + x) * 2 + 1] = Math::make_half_float(float(r.y));
+		});
+	}
+	bool any = false;
+	{
+		const uint16_t *w = reinterpret_cast<const uint16_t *>(relief_data.ptr());
+		for (int i = 0; i < R * R && !any; i++) {
+			any = (w[i * 2 + 1] & 0x7fff) != 0 && !(w[i * 2 + 1] & 0x8000);
 		}
 	}
 	if (!any) {
 		_clear_relief_map();
 		relief_origin = org;
 		relief_key = key;
+		relief_gens = gens;
 		return;
 	}
-	Ref<Image> img = Image::create_from_data(R, R, false, Image::FORMAT_RGH, data);
+	Ref<Image> img = Image::create_from_data(R, R, false, Image::FORMAT_RGH, relief_data);
 	if (relief_texture.is_valid() && relief_texture->get_width() == R) {
 		relief_texture->update(img);
 	} else {
@@ -4536,7 +5183,7 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 // The cliff relief's share (Landscape3D::_relief_weights' x, as the meshes weight it) at CLIFF_MAP_SIZE / CLIFF_MAP_RES
 // texels: only the heightfield's normal per texel, no relief offsets, so a square four times the relief map's width
 // costs about a quarter of it.
-void Landscape3D::_update_cliff_map(const Vector2 &p_center) {
+void Landscape3D::_update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirty) {
 	if (cliff_relief <= 0.0) {
 		_clear_cliff_map();
 		return;
@@ -4544,14 +5191,18 @@ void Landscape3D::_update_cliff_map(const Vector2 &p_center) {
 	const int R = CLIFF_MAP_RES;
 	const real_t texel = CLIFF_MAP_SIZE / real_t(R);
 	const Vector2 org = p_center - Vector2(CLIFF_MAP_SIZE, CLIFF_MAP_SIZE) * 0.5;
-	Vector<uint8_t> data;
-	data.resize(R * R);
-	uint8_t *w = data.ptrw();
+	const bool partial = p_dirty.has_area() && org == cliff_org && cliff_data.size() == R * R && cliff_foot.size() == R * R;
+	if (!partial) {
+		cliff_data.resize(R * R);
+		cliff_foot.resize(R * R);
+	}
+	cliff_org = org;
+	int x0, x1, z0, z1;
+	ls_map_span(partial ? p_dirty : Rect2(), org, CLIFF_MAP_SIZE, R, x0, x1, z0, z1);
+	uint8_t *w = cliff_data.ptrw();
 	// The foot under each wall texel: down the heightfield's fall line from it until the ground eases under 40 degrees
 	// (the talus or the floor), up to 64 m out; off the walls the ground's own height.
-	Vector<float> foot;
-	foot.resize(R * R);
-	float *fw = foot.ptrw();
+	float *fw = cliff_foot.ptrw();
 	auto h_at = [&](real_t p_x, real_t p_z) {
 		const int ix = int(Math::floor(p_x)), iz = int(Math::floor(p_z));
 		const real_t u = p_x - ix, v = p_z - iz;
@@ -4559,39 +5210,44 @@ void Landscape3D::_update_cliff_map(const Vector2 &p_center) {
 	};
 	const real_t gentle = Math::cos(Math::deg_to_rad(real_t(40.0)));
 	const real_t walk = 0.75; // grid cells a step
-	bool any = false;
-	for (int z = 0; z < R; z++) {
-		for (int x = 0; x < R; x++) {
-			const real_t fx = (org.x + (x + 0.5) * texel - origin.x) / spacing, fz = (org.y + (z + 0.5) * texel - origin.y) / spacing;
-			float share = 0.0f;
-			float fh = 0.0f;
-			if (fx >= 0.0 && fz >= 0.0 && fx <= real_t(gw - 1) && fz <= real_t(gh - 1)) {
-				share = CLAMP(float(_relief_weights_at(fx, fz).x), 0.0f, 1.0f);
-				fh = float(h_at(fx, fz));
-				if (share > 0.0f) {
-					real_t qx = fx, qz = fz;
-					for (int s = 0; s < int(64.0 / (walk * spacing)); s++) {
-						const Vector3 n = _normal_at(qx, qz);
-						const real_t ml = Vector2(n.x, n.z).length();
-						if (n.y >= gentle || ml < 1e-4f) {
-							break;
+	if (x1 > x0 && z1 > z0) {
+		TerrainClimate::parallel_for(z1 - z0, [&](int k) {
+			const int z = z0 + k;
+			for (int x = x0; x < x1; x++) {
+				const real_t fx = (org.x + (x + 0.5) * texel - origin.x) / spacing, fz = (org.y + (z + 0.5) * texel - origin.y) / spacing;
+				float share = 0.0f;
+				float fh = 0.0f;
+				if (fx >= 0.0 && fz >= 0.0 && fx <= real_t(gw - 1) && fz <= real_t(gh - 1)) {
+					share = CLAMP(float(_relief_weights_at(fx, fz).x), 0.0f, 1.0f);
+					fh = float(h_at(fx, fz));
+					if (share > 0.0f) {
+						real_t qx = fx, qz = fz;
+						for (int s = 0; s < int(64.0 / (walk * spacing)); s++) {
+							const Vector3 n = _normal_at(qx, qz);
+							const real_t ml = Vector2(n.x, n.z).length();
+							if (n.y >= gentle || ml < 1e-4f) {
+								break;
+							}
+							qx = CLAMP(qx + n.x / ml * walk, real_t(0.0), real_t(gw - 1));
+							qz = CLAMP(qz + n.z / ml * walk, real_t(0.0), real_t(gh - 1));
+							fh = MIN(fh, float(h_at(qx, qz)));
 						}
-						qx = CLAMP(qx + n.x / ml * walk, real_t(0.0), real_t(gw - 1));
-						qz = CLAMP(qz + n.z / ml * walk, real_t(0.0), real_t(gh - 1));
-						fh = MIN(fh, float(h_at(qx, qz)));
 					}
 				}
+				w[z * R + x] = uint8_t(Math::round(share * 255.0f));
+				fw[z * R + x] = fh;
 			}
-			any = any || share > 0.0f;
-			w[z * R + x] = uint8_t(Math::round(share * 255.0f));
-			fw[z * R + x] = fh;
-		}
+		});
+	}
+	bool any = false;
+	for (int i = 0; i < R * R && !any; i++) {
+		any = w[i] > 0;
 	}
 	if (!any) {
 		_clear_cliff_map();
 		return;
 	}
-	Ref<Image> img = Image::create_from_data(R, R, false, Image::FORMAT_R8, data);
+	Ref<Image> img = Image::create_from_data(R, R, false, Image::FORMAT_R8, cliff_data);
 	if (cliff_map_texture.is_valid() && cliff_map_texture->get_width() == R) {
 		cliff_map_texture->update(img);
 	} else {
@@ -4601,7 +5257,7 @@ void Landscape3D::_update_cliff_map(const Vector2 &p_center) {
 	rs->global_shader_parameter_set("terrain_cliff_map", cliff_map_texture->get_rid());
 	Vector<uint8_t> fdata;
 	fdata.resize(R * R * sizeof(float));
-	memcpy(fdata.ptrw(), foot.ptr(), R * R * sizeof(float));
+	memcpy(fdata.ptrw(), cliff_foot.ptr(), R * R * sizeof(float));
 	Ref<Image> fimg = Image::create_from_data(R, R, false, Image::FORMAT_RF, fdata);
 	fimg->convert(Image::FORMAT_RH); // half floats filter linearly everywhere (32-bit floats need an optional feature)
 	if (cliff_foot_texture.is_valid() && cliff_foot_texture->get_width() == R) {
@@ -4619,6 +5275,9 @@ void Landscape3D::_clear_cliff_map() {
 		RenderingServer::get_singleton()->global_shader_parameter_set("terrain_cliff_rect", Vector4());
 		cliff_map_published = false;
 	}
+	cliff_org = Vector2(1e30, 1e30);
+	cliff_data.clear();
+	cliff_foot.clear();
 }
 
 void Landscape3D::_clear_relief_map() {
@@ -4628,6 +5287,8 @@ void Landscape3D::_clear_relief_map() {
 	}
 	relief_origin = Vector2(1e30, 1e30);
 	relief_key = 0;
+	relief_data.clear();
+	relief_dirty = Rect2();
 }
 
 void Landscape3D::_publish_cliff_relief(bool p_clear) {
@@ -4715,8 +5376,13 @@ void Landscape3D::_notification(int p_what) {
 			// when the view or the heights changed, then the next chunks to read.
 			_finish_meshes(false);
 			_finish_heights(false);
+			// Chunks a touch-up changed are read again before any new meshes: until then the old ones stay drawn, and
+			// meshes built from the old heights would only be built again.
+			if (!reread_pending.is_empty()) {
+				_launch_heights();
+			}
 			Camera3D *cam = _camera();
-			if (mesh_group < 0 && cam && cam->get_viewport()) {
+			if (mesh_group < 0 && reread_pending.is_empty() && cam && cam->get_viewport()) {
 				const Transform3D xf = cam->get_global_transform();
 				const Projection pr = cam->get_camera_projection();
 				const real_t vp_h = cam->get_viewport()->get_visible_rect().size.y;
@@ -4734,11 +5400,20 @@ void Landscape3D::_notification(int p_what) {
 			}
 			if (cam) {
 				_update_stand_map(cam->get_global_transform().origin);
+				const uint64_t rt0 = OS::get_singleton()->get_ticks_usec();
 				_update_relief_map(cam->get_global_transform().origin);
+				const double rms = double(OS::get_singleton()->get_ticks_usec() - rt0) / 1000.0;
+				if (rms > 1.0) {
+					last_relief_msec = rms; // a rebuild (get_stats)
+				}
 			}
 			_publish_cliff_relief();
 			_update_collision();
 			_launch_heights();
+			_finish_miss(false);
+			_launch_miss();
+			_finish_blocks(false);
+			_launch_blocks();
 			_update_occluder(false);
 			if (frame % 60 == 0) {
 				_evict(false);
@@ -4797,6 +5472,8 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_camera", "path"), &Landscape3D::set_camera);
 	ClassDB::bind_method(D_METHOD("get_camera"), &Landscape3D::get_camera);
 	ClassDB::bind_method(D_METHOD("set_stream_heights", "enable"), &Landscape3D::set_stream_heights);
+	ClassDB::bind_method(D_METHOD("set_quick_look", "mode"), &Landscape3D::set_quick_look);
+	ClassDB::bind_method(D_METHOD("get_quick_look"), &Landscape3D::get_quick_look);
 	ClassDB::bind_method(D_METHOD("is_streaming_heights"), &Landscape3D::is_streaming_heights);
 
 	ClassDB::bind_method(D_METHOD("set_collision_enabled", "enable"), &Landscape3D::set_collision_enabled);
@@ -4857,6 +5534,7 @@ void Landscape3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "terrain_occluder"), "set_terrain_occluder", "is_terrain_occluder");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "occluder_cell_chunks", PROPERTY_HINT_RANGE, "1,64,1"), "set_occluder_cell_chunks", "get_occluder_cell_chunks");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "stream_heights"), "set_stream_heights", "is_streaming_heights");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "quick_look", PROPERTY_HINT_ENUM, "Off,In the Editor,Always"), "set_quick_look", "get_quick_look");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "camera", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Camera3D"), "set_camera", "get_camera");
 	ADD_GROUP("Collision", "collision_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "collision_enabled"), "set_collision_enabled", "is_collision_enabled");
