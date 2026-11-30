@@ -321,6 +321,10 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	float t = t0 + jitter * ds;
 	bool fine = false;
 	int empty = 0;
+	// Where the short steps last ended: a long step's hit goes back no further, so it never walks the same clear
+	// stretch twice (with the cheap sample below, a long step in a hole the erosion opened inside the shape would
+	// otherwise have sent the march back over that hole for ever).
+	float t_back = t0;
 	int max_iter = steps * 4;
 	for (int i = 0; i < max_iter; i++) {
 		if (t > t1) {
@@ -334,12 +338,18 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		vec3 p = vec3(cam.x + rd.x * t, length(pl) - PLANET_RADIUS, cam.z + rd.z * t);
 		vec2 ct = wc_cover_type(p.xz);
 		float profile;
-		float sigma = wc_extinction_p(p, ct, true, min(st, t * p_pixel), profile);
+		// The long steps only look for cloud (on a hit they step back and walk in short steps), so they read the shape
+		// without its erosion: Schneider 2015's cheap sample, the base shape a superset of the eroded cloud, so a long
+		// step that lands in a thin eroded edge still finds it. With the eroded sample a far thin edge was found only
+		// by the steps that happened to land in it, a different few each frame: a stipple the reprojection settled
+		// slowly. It also skips the detail reads in the clear air round the clouds.
+		float sigma = wc_extinction_p(p, ct, fine || cloud_refine >= 1.0, min(st, t * p_pixel), profile);
 		if (sigma <= 1e-6) {
 			if (fine) {
 				empty++;
 				if (empty >= 4) {
 					fine = false;
+					t_back = t + st;
 				}
 			}
 			t += st;
@@ -349,7 +359,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			// The last long step was clear: go back to just after it and walk in short steps.
 			fine = true;
 			empty = 0;
-			t = max(t - ds + ds_fine * (0.5 + 0.5 * jitter), t0);
+			t = max(t - ds + ds_fine * (0.5 + 0.5 * jitter), t_back);
 			continue;
 		}
 		empty = 0;
