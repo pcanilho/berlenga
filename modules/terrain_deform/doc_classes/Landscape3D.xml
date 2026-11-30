@@ -146,7 +146,7 @@
 		<method name="rebuild">
 			<return type="bool" />
 			<description>
-				Reads the heights from [member source] or [member height_image], measures every chunk's level errors (in parallel) and creates the chunks. Returns [code]false[/code] when there are no heights.
+				Reads the heights from [member source] or [member height_image], measures every chunk's level errors (in parallel) and creates the chunks. Returns [code]false[/code] when there are no heights. In the editor, when it takes longer than half a second, a progress dialog shows its stage (the edited scene waits meanwhile).
 			</description>
 		</method>
 		<method name="update_collision">

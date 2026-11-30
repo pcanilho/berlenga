@@ -80,7 +80,7 @@
 		<method name="generate">
 			<return type="bool" />
 			<description>
-				Runs [member steps] steps of uplift and erosion from a flat, slightly rough start. Returns [code]false[/code] if [member size] is empty.
+				Runs [member steps] steps of uplift and erosion from a flat, slightly rough start. Returns [code]false[/code] if [member size] is empty. In the editor, when it takes longer than half a second, a progress dialog shows its stage (the edited scene waits meanwhile).
 			</description>
 		</method>
 		<method name="get_base_height" qualifiers="const">
