@@ -3959,6 +3959,10 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(OVERLAY_BARE_COLD);
 	BIND_ENUM_CONSTANT(OVERLAY_SNOW);
 	BIND_ENUM_CONSTANT(OVERLAY_MAX);
+
+	// Every instance builds its own shader, which is not a default: without this the default-value cache would
+	// hold the first instance's (and warn about an instantiated object as a default).
+	ADD_PROPERTY_DEFAULT("shader", Variant());
 }
 
 // The shader is generated from this material's own properties, but a scene stores it like any ShaderMaterial's,
