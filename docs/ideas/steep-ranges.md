@@ -596,3 +596,24 @@ Check (terrain_gen `--landscape-test`): a paged ground built from an empty cache
 from the cache draw the same triangles. Frames from the basin floor (4 m, paged, 640 x 360) against the ones before
 the cache: raster no pixel off by more than 24 of 255, path traced 0.007%. The worst frame is now mesh building as the camera moves (14,000 builds in
 600 frames); fix 3 and moving the mesh builds off the frame are next.
+
+## Item 6: the far forest band on the ground (30 Nov, built)
+
+Past the reach of the plant bands (5 km) the forest has to stay on the ground or the ring's lower slopes turn bare
+grey. Serious Sam 4 (Croteam, GDC 2019, "Rendering of the Large Open Worlds") splats the forest "into terrain at
+distance beyond forest imposters": the terrain shader takes the forest's colour from a coarse map. The canopy map
+contract (far-ring-occlusion-streaming.md, "Canopy map (contract, 30 Nov)") gives that map: VegetationField3D
+publishes `terrain_canopy_map` (closure, top height, conifer share, leaves on), `terrain_canopy_color` (crowns seen
+from above) and `terrain_canopy_rect`.
+
+TerrainMaterial3D `canopy_far_enabled` (on), `canopy_start` 5000 m, `canopy_fade` 1000 m, `canopy_shade` 0.8:
+
+- Past `canopy_start` the ground's albedo fades to the crowns' colour by closure, roughness to 0.9, specular 0.35.
+- The normal tilts by the gradient of the canopy top (64 m x G x closure) from four neighbouring texels, so stand
+  edges catch the sun or fall into shade instead of reading as paint.
+- Snow lies on conifer crowns by the conifer share (a quarter of the ground's snow).
+- No map (rect zero) leaves the ground as it was.
+
+Ring bench `--canopy-test` publishes a stand-in map (forest below 2,600 m on slopes under 50 degrees) to see the band
+without a field; `--mset=canopy_far_enabled:false` for the off frame. Next: `canopy_start` should follow where the
+tree forms actually end (a reach global from the vegetation side), not a fixed 5 km.

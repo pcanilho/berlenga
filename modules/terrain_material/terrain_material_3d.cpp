@@ -347,6 +347,17 @@ uniform float tm_far_fade = 150.0;
 			c += "global uniform float vegetation_near_radius;\n";
 		}
 	}
+	if (canopy_far_enabled) {
+		// The canopy map (VegetationField3D; contract in docs/ideas/far-ring-occlusion-streaming.md, "Canopy map").
+		c += R"(
+global uniform sampler2D terrain_canopy_map : hint_default_black, filter_linear; // r closure, g top over ground / 64 m, b conifer share, a leaves on
+global uniform sampler2D terrain_canopy_color : hint_default_black, filter_linear; // rgb sRGB crowns from above, a closure
+global uniform vec4 terrain_canopy_rect; // x, z, width, depth (m); width 0: no map
+uniform float tm_canopy_start = 5000.0;
+uniform float tm_canopy_fade = 1000.0;
+uniform float tm_canopy_shade = 0.8;
+)";
+	}
 	// Landscape3D's cliff relief share round the camera (its face weight): no soil on a shelf between walls.
 	c += "global uniform sampler2D terrain_cliff_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_cliff_rect; // origin (x, z), size (m); size 0 = none\n";
 	c += "global uniform sampler2D terrain_cliff_foot_map : hint_default_black, filter_linear; // the foot's height under each wall texel (Landscape3D), over terrain_cliff_rect\n";
@@ -3148,6 +3159,43 @@ void fragment() {
 		}
 		c += "\t}\n";
 	}
+	if (canopy_far_enabled) {
+		// Far forest band: past the trees' own forms the crowns are the ground's cover, by closure, over the snow too
+		// (a closed stand hides the snow under it from afar; conifer crowns hold a little of their own). The crown
+		// layer's top (dominant height x closure) is a surface of its own: its slope across stand edges and gaps tilts
+		// the normal, so edges catch the sun or fall into shade. tm_canopy_shade: crowns seen across the slope show
+		// their shaded sides and the gaps between them darker than the crowns' colour from above.
+		c += R"(	if (terrain_canopy_rect.z > 0.0) {
+		float cn_t = smoothstep(tm_canopy_start, tm_canopy_start + tm_canopy_fade, length(wp - CAMERA_POSITION_WORLD));
+		vec2 cn_uv = (wp.xz - terrain_canopy_rect.xy) / terrain_canopy_rect.zw;
+		if (cn_t > 0.0 && all(greaterThanEqual(cn_uv, vec2(0.0))) && all(lessThanEqual(cn_uv, vec2(1.0)))) {
+			vec4 cn_m = textureLod(terrain_canopy_map, cn_uv, 0.0);
+			float cn_k = cn_m.r * cn_t;
+			if (cn_k > 1e-3) {
+				vec3 cn_s = textureLod(terrain_canopy_color, cn_uv, 0.0).rgb;
+				vec3 cn_c = mix(cn_s / 12.92, pow((cn_s + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), cn_s));
+				vec2 cn_px = 1.0 / vec2(textureSize(terrain_canopy_map, 0));
+				vec2 cn_cell = terrain_canopy_rect.zw * cn_px;
+				vec4 cn_e = textureLod(terrain_canopy_map, cn_uv + vec2(cn_px.x, 0.0), 0.0);
+				vec4 cn_w = textureLod(terrain_canopy_map, cn_uv - vec2(cn_px.x, 0.0), 0.0);
+				vec4 cn_n = textureLod(terrain_canopy_map, cn_uv + vec2(0.0, cn_px.y), 0.0);
+				vec4 cn_so = textureLod(terrain_canopy_map, cn_uv - vec2(0.0, cn_px.y), 0.0);
+				float cn_gx = 64.0 * (cn_e.g * cn_e.r - cn_w.g * cn_w.r) / (2.0 * cn_cell.x);
+				float cn_gz = 64.0 * (cn_n.g * cn_n.r - cn_so.g * cn_so.r) / (2.0 * cn_cell.y);
+				vec3 cn_nrm = normalize(wn - vec3(cn_gx, 0.0, cn_gz));
+)";
+		if (snow_enabled) {
+			c += "\t\t\t\tcn_c = mix(cn_c, vec3(0.8), snow * 0.25 * cn_m.b);\n";
+		}
+		c += R"(				albedo = mix(albedo, cn_c * tm_canopy_shade, cn_k);
+				rough = mix(rough, 0.9, cn_k);
+				specular = mix(specular, 0.35, cn_k);
+				sn = normalize(mix(sn, cn_nrm, cn_k));
+			}
+		}
+	}
+)";
+	}
 	c += R"(	ALBEDO = albedo;
 	ROUGHNESS = rough;
 	METALLIC = metallic;
@@ -3360,6 +3408,11 @@ void TerrainMaterial3D::_update_params() {
 	if (far_blend_enabled) {
 		set_shader_parameter("tm_far_start", far_start);
 		set_shader_parameter("tm_far_fade", far_fade);
+	}
+	if (canopy_far_enabled) {
+		set_shader_parameter("tm_canopy_start", canopy_start);
+		set_shader_parameter("tm_canopy_fade", canopy_fade);
+		set_shader_parameter("tm_canopy_shade", canopy_shade);
 	}
 	for (int i = 0; i < LAYER_MAX; i++) {
 		const String n = LAYER_NAMES[i];
@@ -3682,6 +3735,14 @@ MAT_SETTER(float, far_start, MAX(p_value, 0.0f))
 MAT_SETTER_CODE(bool, far_start_from_vegetation)
 MAT_SETTER_CODE(bool, cliff_self_shadow)
 MAT_SETTER(float, far_fade, MAX(p_value, 1.0f))
+MAT_SETTER(float, canopy_start, MAX(p_value, 0.0f))
+MAT_SETTER(float, canopy_fade, MAX(p_value, 1.0f))
+MAT_SETTER(float, canopy_shade, CLAMP(p_value, 0.0f, 1.0f))
+void TerrainMaterial3D::set_canopy_far_enabled(bool p_value) {
+	canopy_far_enabled = p_value;
+	update_shader();
+	_update_params();
+}
 
 void TerrainMaterial3D::set_sky_occlusion_enabled(bool p_enabled) {
 	sky_occlusion_enabled = p_enabled;
@@ -3867,6 +3928,10 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_PROP(Variant::FLOAT, far_start, get_far_start, PROPERTY_HINT_RANGE, "0,5000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::FLOAT, far_fade, get_far_fade, PROPERTY_HINT_RANGE, "1,2000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::BOOL, far_start_from_vegetation, is_far_start_from_vegetation, PROPERTY_HINT_NONE, "")
+	BIND_PROP(Variant::BOOL, canopy_far_enabled, is_canopy_far_enabled, PROPERTY_HINT_NONE, "")
+	BIND_PROP(Variant::FLOAT, canopy_start, get_canopy_start, PROPERTY_HINT_RANGE, "0,20000,1,or_greater,suffix:m")
+	BIND_PROP(Variant::FLOAT, canopy_fade, get_canopy_fade, PROPERTY_HINT_RANGE, "1,5000,1,or_greater,suffix:m")
+	BIND_PROP(Variant::FLOAT, canopy_shade, get_canopy_shade, PROPERTY_HINT_RANGE, "0,1,0.01")
 	BIND_PROP(Variant::BOOL, cliff_self_shadow, is_cliff_self_shadow, PROPERTY_HINT_NONE, "")
 #undef BIND_PROP
 
