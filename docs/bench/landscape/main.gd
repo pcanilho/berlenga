@@ -1325,6 +1325,33 @@ func _ready() -> void:
 			_log("rocks rt: %s (rt_instanced_cells %s)" % [str(rocks.get_rt_stats()), str(rocks.rt_instanced_cells)])
 		get_viewport().get_texture().get_image().save_png(out)
 		_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
+		if args.has("hide-seq"):
+			# --hide-seq=A;B;...: after the shot, one frame per entry with every node of that class hidden (the others
+			# shown again), saved beside out as <out>_hide_<A>.png: a layer hunt in one run. An entry may join classes
+			# with "+". Lists the visible VisualInstance3D classes first.
+			var vc := {}
+			for nd in get_tree().root.find_children("*", "VisualInstance3D", true, false):
+				if nd.is_visible_in_tree():
+					var cn: String = nd.get_class()
+					var par := nd.get_parent()
+					var key := cn + "<" + (par.get_class() if par != null else "")
+					vc[key] = int(vc.get(key, 0)) + 1
+			_log("hide-seq drawables: %s" % str(vc))
+			for entry in String(args["hide-seq"]).split(";", false):
+				var hidden: Array = []
+				for nd in get_tree().root.find_children("*", "", true, false):
+					for c in entry.split("+"):
+						if nd.is_class(c) and nd.has_method("hide") and nd.visible:
+							nd.hide()
+							hidden.append(nd)
+				for i in int(args.get("hide-seq-frames", "24")):
+					await get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				var hp: String = out.get_basename() + "_hide_" + entry.replace("+", "_") + ".png"
+				get_viewport().get_texture().get_image().save_png(hp)
+				_log("saved %s (%d nodes hidden)" % [hp, hidden.size()])
+				for nd in hidden:
+					nd.show()
 		if args.has("prim-report"):
 			_prim_report()
 		if args.has("pt-pair") and not env.pathtracing_enabled:

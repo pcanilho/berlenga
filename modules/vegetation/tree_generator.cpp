@@ -25319,7 +25319,8 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 		}
 	}
 	const int s0 = verts.size();
-	const Color bark = bark_color.srgb_to_linear() * 0.55f; // In the crown's shade; at 0.8 the bare stems read pale.
+	Color bark = bark_color.srgb_to_linear() * 0.55f; // In the crown's shade; at 0.8 the bare stems read pale.
+	bark.a = 1.0f; // Scaled with the colour it read 0.55, which the far-tree impostor bake takes for withered foliage.
 	for (int k = 0; k < 4; k++) {
 		const float a = (k + 0.5f) * float(Math::TAU) / 4.0f;
 		const Vector3 d(Math::cos(a), 0.0f, Math::sin(a));
