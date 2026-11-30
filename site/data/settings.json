@@ -1481,7 +1481,7 @@
     "TerrainMaterial3D.mud_scan"
    ],
    "note": "",
-   "what": "ruts, berms, digs, wallows and old mud carry the mud scan, raster and path traced, its relief fading where tyres smear the mud glossy, in streaks along the rut where they slipped, or water stands; ruts cut past the topsoil show a lighter, warmer subsoil on their walls; shallow water fills the mud's own hollows first, leaving soaked, glossy crests round each puddle, and crests and rut lips dry duller than the floors and hollows, on the terrain material's deforming ground too. Prints and ruts in sand carry the sand or beach scan, by the terrain's own beach band.",
+   "what": "ruts, berms, digs, wallows and old mud carry the mud scan, raster and path traced, its relief fading where tyres smear the mud glossy, in streaks along the rut where they slipped, or water stands; ruts cut past the topsoil show a lighter, warmer subsoil on their walls; shallow water fills the mud's own hollows first, leaving soaked, glossy crests round each puddle, and crests and rut lips dry duller than the floors and hollows, on the terrain material's deforming ground too. Prints and ruts in sand carry the sand or beach scan, by the terrain's own beach band. On sand, puddles fill the ripple troughs and the grain's hollows first, with a wet ring at the edge, and damp sand dries unevenly, ripple crests and print lips paling while floors and troughs stay dark.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -2014,10 +2014,11 @@
     "ground_detail_cover",
     "ground_detail_rivers",
     "ground_detail_tiles",
+    "ground_detail_tail",
     "stones_react"
    ],
    "note": "",
-   "what": "pebbles and gravel from 1 to 8 cm as real stones near the camera, sized and sorted like the beach, scree or river bed around them (coarse on riffles, silted in pools, each stone tilted against the flow), each drawn only while it stays a few pixels tall; the path tracer traces every one, grouped into tiles of piles shared across cells so it handles far fewer instances, and small stones off screen leave its scene with no change to the image (`rendering/pathtracing/offscreen_record_cull`). Beyond that the ground takes on their cover, colour and shading toward the sun, so no edge shows where the stones stop. Feet and wheels press the stones into the bed, push some aside and flick a few loose, which settle again. Stones buried by the snowpack are left out, so only coarse ones show through (`snow_burial`).",
+   "what": "pebbles and gravel from 1 to 8 cm as real stones near the camera, sized and sorted like the beach, scree or river bed around them (coarse on riffles, silted in pools, each stone tilted against the flow), each drawn only while it stays a few pixels tall, so the biggest carry on past the detail reach; the path tracer traces every one, grouped into tiles of piles shared across cells so it handles far fewer instances, and small stones off screen leave its scene with no change to the image (`rendering/pathtracing/offscreen_record_cull`). Beyond that the ground takes on their cover, colour and shading toward the sun, so no edge shows where the stones stop. Feet and wheels press the stones into the bed, push some aside and flick a few loose, which settle again. Stones buried by the snowpack are left out, so only coarse ones show through (`snow_burial`).",
    "page": "rocks",
    "title": "Rocks",
    "topic": "Placement"
@@ -4690,10 +4691,11 @@
   {
    "name": "Falling rain",
    "settings": [
-    "RainFall3D"
+    "RainFall3D",
+    "spray_enabled"
    ],
    "note": "",
-   "what": "drops sized and falling like real rain, slanting in the wind, with splashes, haze, and drips from leaves and eaves after it stops.",
+   "what": "drops sized and falling like real rain, slanting in the wind, with splashes, haze, and drips from leaves and eaves after it stops; in a downpour splash spray lies over the ground as a thin white layer that deepens and streaks in the wind.",
    "page": "weather",
    "title": "Weather",
    "topic": ""

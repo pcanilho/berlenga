@@ -111,6 +111,14 @@
 				Yarin and Weiss's splash parameter K = We Oh^-0.4 for a drop [param size_mm] across at [param speed] m/s; a crown forms above about 2,100.
 			</description>
 		</method>
+		<method name="splash_spray_extinction" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="rate" type="float" />
+			<param index="1" name="wind10" type="float" />
+			<description>
+				The extinction (per m) at the ground of the fine splash drops hanging over it at [param rate] mm/h of rain and [param wind10] m/s of wind at 10 m: about 0.014 per m at 10 mm/h in calm air.
+			</description>
+		</method>
 		<method name="terminal_velocity" qualifiers="static">
 			<return type="float" />
 			<param index="0" name="size" type="float" />
@@ -188,6 +196,9 @@
 		</member>
 		<member name="splashes_enabled" type="bool" setter="set_splashes_enabled" getter="is_splashes_enabled" default="true">
 			Splashes where drops land.
+		</member>
+		<member name="spray_enabled" type="bool" setter="set_spray_enabled" getter="is_spray_enabled" default="true">
+			Lay the splash spray over the ground round the camera as a layer of the weather's haze, following the terrain, deeper and streaked in a wind.
 		</member>
 		<member name="streak_time" type="float" setter="set_streak_time" getter="get_streak_time" default="0.016666668">
 			The exposure (s) a streak's length shows.

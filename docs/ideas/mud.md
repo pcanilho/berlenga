@@ -1657,6 +1657,17 @@ and the pore water's drying (step 3), the subsoil (step 6), the smear (step 4) a
 hollows with its wet ring (step 2). The path tracer runs the terrain material's own code. Bench: --view=ruts --meadow
 --scans=<scan set>.
 
+**Stronger drying, smear and subsoil (30 Nov).** On a long rut through soft mud (bench: --view=ruts --ground=mud
+--mud=0.12,0.4 --drive=30, the car at half throttle; at full throttle, or in stiffer 0.7 mud, it spins and digs in
+where it stands) the three steps read weakly. Drying: a crest's skin dries to the air within minutes (the
+evaporation's falling-rate stage) while the clay under it stays wet, and hollows drain into it, so the rim's shift is
+now lopsided: crests keep a fifth of the field's darkening and gloss (was half), hollows 1.4 times (was 1.5, clamped),
+and the pore water's drying on crests 0.6 (hollows stay 0.35). Smear: a sheared clay face is polished, so the
+streaks' roughness factor now averages 0.75 (was 1) and runs 0.3 to 1.2, the grooves 0.8 mm deep (was 0.5). Subsoil:
+the A horizon is often 10 to 25 cm (USDA soil survey manual), and the bench's 18 cm never showed in ruts of 10 to 15
+cm; now 12 cm, wandering 3 cm, over 6 cm. Munsell value 3 to 5 is three times the reflectance (ASTM D1535); wet, both
+darken, so the factor is now 2.2, 1.9, 1.15 (about twice in luminance), still half on floors and capped at 0.9.
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with

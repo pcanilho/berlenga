@@ -297,7 +297,8 @@ public:
 	static constexpr int RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN = 106;
 	// The sand scans for the plain-material ground patch's sand (TerrainMaterial3D's sand layer and beach overlay;
 	// material.cpp ground_sand_detail()): bindless indices (0 none), 1 / tile, normal strength, roughness mean each,
-	// then the beach band (sea level, beach height). 107, 122 and 123 free.
+	// then the beach band (sea level, beach height), then the sand and beach scans' height maps (bindless
+	// indices, 0 none; sand puddles and drying). 107 free.
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_ALBEDO = 108;
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_NORMAL = 109;
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS = 110;
@@ -312,6 +313,8 @@ public:
 	static constexpr int RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS_MEAN = 119;
 	static constexpr int RT_PARAM_GROUND_BEACH_SEA_LEVEL = 120;
 	static constexpr int RT_PARAM_GROUND_BEACH_HEIGHT = 121;
+	static constexpr int RT_PARAM_GROUND_SAND_SCAN_HEIGHT = 122;
+	static constexpr int RT_PARAM_GROUND_BEACH_SCAN_HEIGHT = 123;
 	// With no weather map, the rain RainFall3D falls (weather_rain_fallback.x, mm/h liquid): the rings' rain then.
 	static constexpr int RT_PARAM_RAIN_FALLBACK = 87;
 	// Footsteps and splashes in the ground's standing water (water_impacts, water_impact_info): the impacts' texture

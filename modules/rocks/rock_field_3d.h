@@ -197,6 +197,7 @@ private:
 		StaticBody3D *body = nullptr;
 		int stones = 0;
 		float snow = -1.0f; // the pack's mean depth over the cell when it was laid (m), -1 not read
+		float min_size = 0.0f; // a pebble cell past the class's reach: only its stones of at least this size (m; _detail_tail_size)
 		LocalVector<float> standing; // its stones standing above the ground: x, z, ground, top, half axes x and z, yaw (WorldGround.stones_near)
 	};
 
@@ -278,6 +279,13 @@ private:
 	real_t ground_detail_max_radius = 40.0; // m
 	int ground_detail_max_per_cell = 40000;
 	bool ground_detail_tiles = true; // tiles of piles: squares of settled grains drawn as reused tiles
+	// Detail culling per stone (docs/ideas/ground-detail.md, "Big stones past the reach"): past the pebble class's reach
+	// its cells hold only the stones still ground_detail_pixels tall there, out to where the biggest one is.
+	bool ground_detail_tail = true;
+	real_t detail_pixel = 0.0; // the angle of one pixel (rad), from _update_detail_radii
+	real_t detail_tail_radius = 0.0; // m; 0 off
+	float _detail_tail_size(const Vector3i &p_key, const Vector3 &p_center) const;
+	real_t _detail_radius(int p_layer) const { return p_layer == LAYER_DETAIL_PEBBLE ? MAX(layer_radius[p_layer], detail_tail_radius) : layer_radius[p_layer]; }
 	uint64_t tile_stats[3] = {}; // tiles cut, placements, grains drawn by placements
 	mutable SafeNumeric<uint64_t> frost_stones; // ground detail placed by frost sorting
 	mutable SafeNumeric<uint64_t> rubble_stones; // and by frost shattering on cold slopes (frost_rubble)
@@ -383,6 +391,7 @@ private:
 	Ref<ImageTexture> cover_tex[2];
 	Vector2 cover_origin[2];
 	bool cover_valid[2] = {};
+	uint32_t cover_climate = 0; // the season climate the maps were built under (0 none): a new one rebuilds them
 	CoverJob *cover_job = nullptr;
 	// A CPU copy of each cover map for WorldGround.coarse_cover_at (any thread; swapped under the lock).
 	PackedByteArray cover_data[2];
@@ -523,6 +532,7 @@ private:
 		TileSet *set = nullptr; // the block's shared tiles (held: users), or
 		TileSet *new_set = nullptr; // cut by this job
 		bool pending_owner = false; // it put the block in tile_set_pending
+		float min_size = 0.0f; // a tail cell's (Cell.min_size)
 		int stones = 0;
 		std::atomic<int> state{ 0 }; // 0 queued, 1 running, 2 dropped before it ran (it then returns at once)
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
@@ -927,6 +937,8 @@ public:
 	void set_ground_detail_max_radius(real_t p_radius);
 	real_t get_ground_detail_max_radius() const { return ground_detail_max_radius; }
 	void set_ground_detail_max_per_cell(int p_count) { ground_detail_max_per_cell = MAX(p_count, 1); }
+	void set_ground_detail_tail(bool p_enabled);
+	bool is_ground_detail_tail() const { return ground_detail_tail; }
 	int get_ground_detail_max_per_cell() const { return ground_detail_max_per_cell; }
 	// Stones the detail layers hold now, and the instance count per layer (for benches).
 	int get_ground_detail_count(int p_layer = -1) const;

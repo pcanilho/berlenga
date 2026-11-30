@@ -5187,7 +5187,16 @@ void VegetationField3D::_cover_row(void *p_job, uint32_t p_row) {
 				if (job.crown_k[s].is_empty()) {
 					continue;
 				}
-				const float q = CLAMP(suit_at(ps), 0.0f, 1.0f) * 10.0f;
+				// In placement order, as the canopy map: a species with a shade or conifer rule (a stand's later trees, its
+				// understory and saplings) takes the crowns before it as its shade and conifer share (_shade_at).
+				float rule = 1.0f;
+				if (ps.sp->uses_shade()) {
+					rule *= ps.sp->rule_weight(PlantSpecies::RULE_SHADE, 1.0f - Math::exp(-k_sum));
+				}
+				if (ps.sp->uses_conifer()) {
+					rule *= ps.sp->rule_weight(PlantSpecies::RULE_CONIFER, k_sum > 0.0f ? k_conifer / k_sum : 0.0f);
+				}
+				const float q = CLAMP(suit_at(ps) * rule, 0.0f, 1.0f) * 10.0f;
 				if (q <= 0.0f) {
 					continue;
 				}
@@ -5213,8 +5222,10 @@ void VegetationField3D::_cover_row(void *p_job, uint32_t p_row) {
 		// The plants under the crowns.
 		float c_sum = 0.0f;
 		Vector3 plants;
-		for (const PlaceSpecies &ps : setup.species) {
-			if (ps.sp.is_null() || ps.far_color.a <= 0.0f || (ps.sp->get_canopy_radius() > 0.0f && !ps.sp->uses_shade() && !ps.sp->uses_conifer()) || _context_only(ps.sp.ptr())) {
+		for (uint32_t s = 0; s < setup.species.size(); s++) {
+			const PlaceSpecies &ps = setup.species[s];
+			// Crowns are counted above (every canopy species with a crown table, ruled or not).
+			if (ps.sp.is_null() || ps.far_color.a <= 0.0f || !job.crown_k[s].is_empty() || (ps.sp->get_canopy_radius() > 0.0f && !ps.sp->uses_shade() && !ps.sp->uses_conifer()) || _context_only(ps.sp.ptr())) {
 				continue;
 			}
 			float suit = suit_at(ps);
@@ -5746,10 +5757,14 @@ void VegetationField3D::_build_cover(const PlaceSetup &p_setup) {
 	job.crown_k.resize(p_setup.species.size());
 	for (uint32_t s = 0; s < p_setup.species.size(); s++) {
 		const PlaceSpecies &ps = p_setup.species[s];
-		if (ps.sp.is_null() || ps.sp->get_canopy_radius() <= 0.0f || ps.sp->uses_shade() || ps.sp->uses_conifer()) {
+		// Every canopy species, as the canopy map: those with a shade or conifer rule weighed in placement order below.
+		if (ps.sp.is_null() || ps.sp->get_canopy_radius() <= 0.0f || ps.sp->get_canopy_opacity() <= 0.0f || ps.pattern.points.is_empty() || _context_only(ps.sp.ptr())) {
 			continue;
 		}
 		job.crown_k[s] = _crown_k_table(ps, p_setup.tile_size);
+		if (job.crown_k[s][10] < 0.02f) {
+			job.crown_k[s].clear(); // crowns too thin to close anything (snags), as the canopy map
+		}
 	}
 	Vector<uint8_t> data;
 	data.resize(job.w * job.h * 4);

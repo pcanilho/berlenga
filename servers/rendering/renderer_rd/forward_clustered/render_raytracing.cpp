@@ -8153,6 +8153,21 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				rt_ubo.params[base[s] + 3] = any ? sp.x : 0.0f;
 				rt_ubo.params[base[s] + 4] = sp.y;
 				rt_ubo.params[base[s] + 5] = sp.z;
+				// Its height map (sand puddles and drying; material.cpp ground_mud_prepare()).
+				static const StringName height_names[2] = { "ground_sand_scan_height", "ground_beach_scan_height" };
+				static const int height_slots[2] = { SceneShaderRaytracing::RT_PARAM_GROUND_SAND_SCAN_HEIGHT, SceneShaderRaytracing::RT_PARAM_GROUND_BEACH_SCAN_HEIGHT };
+				RID htex;
+				const Variant hv = any ? ms->global_shader_parameter_get_internal(height_names[s]) : Variant();
+				if (hv.get_type() == Variant::RID) {
+					htex = hv;
+				} else if (hv.get_type() == Variant::OBJECT) {
+					Object *t = hv;
+					if (t) {
+						htex = t->call(SNAME("get_rid"));
+					}
+				}
+				RID hrd = htex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(htex) : RID();
+				rt_ubo.params[height_slots[s]] = hrd.is_valid() ? float(bindless_block->add_texture(hrd)) : 0.0f;
 			}
 			static const StringName band_name = "ground_beach_band";
 			const Variant bv = ms->global_shader_parameter_get_internal(band_name);

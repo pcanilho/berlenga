@@ -3013,9 +3013,9 @@ void fragment() {
 		// (step 6) and a tyre's smear in streaks along the rut (step 4).
 		c += R"(	vec4 ground_d;
 	vec4 ground_h4;
-	vec3 ground_mud;
+	vec4 ground_mud;
 	ground_mud_prepare(wp, ground_d, ground_h4, ground_mud);
-	vec2 gd = ground_mud_rim_tint(vec2(ground_d.b, ground_d.a < 0.0 ? 1.0 : ground_d.a), vec2(ground_mud.z, ground_mud.x));
+	vec2 gd = ground_mud_rim_tint(vec2(ground_d.b, ground_d.a < 0.0 ? 1.0 : ground_d.a), ground_mud_rim(ground_mud));
 	albedo *= gd.x;
 	rough = clamp(rough * gd.y, 0.0, 1.0);
 	albedo = min(albedo * ground_mud_subsoil(wp.xz, ground_d.r, wn.y, ground_mud.x), vec3(0.9));
@@ -3059,7 +3059,8 @@ void fragment() {
 	{
 		float gwd = ground_deform_water(wp);
 		if (gwd > 0.0) {
-			// The mud's lumps under it fill first and a crest just clear of it stays soaked (step 2, as material.cpp).
+			// The mud's lumps and the sand's ripples and grain under it fill first and a crest just clear of it stays
+			// soaked (step 2, as material.cpp).
 			float gring = ground_mud.y > gwd ? 1.0 - smoothstep(0.0, 0.006, ground_mud.y - gwd) : 0.0;
 			gwd = max(gwd - ground_mud.y, 0.0);
 			albedo *= mix(1.0, 0.52, gring * (1.0 - clamp(ground_wet_at(wp, wn).x, 0.0, 1.0)));
@@ -3077,7 +3078,7 @@ void fragment() {
 	if (ground_deform_enabled) {
 		// The ground's pore water (GroundSurface3D's wet map: a wet margin round still water, runoff, the swash) on the
 		// terrain past the patch, as the path tracer already draws it (g_wet): never wetted twice with the rain's.
-		c += "\tfloat tm_gwet = ground_mud_wetness(ground_wet_at(wp, wn).x, vec2(ground_mud.z, ground_mud.x)); // rims dry first\n";
+		c += "\tfloat tm_gwet = ground_mud_wetness(ground_wet_at(wp, wn).x, ground_mud_rim(ground_mud)); // rims dry first (mud and sand)\n";
 		// Adhesion warts (GroundSurface3D adhesion_warts), as BaseMaterial3D draws them, on this material's sand.
 		c += R"(	{
 		vec4 gm7 = ground_sand_meta7();
@@ -3500,8 +3501,8 @@ void TerrainMaterial3D::_update_params() {
 	{
 		RenderingServer *rs = RenderingServer::get_singleton();
 		const Ref<TerrainMaterialLayer> scans[2] = { layers[LAYER_SAND], overlays[OVERLAY_BEACH] };
-		static const char *names[2][4] = { { "ground_sand_scan_albedo", "ground_sand_scan_normal", "ground_sand_scan_roughness", "ground_sand_scan_params" },
-			{ "ground_beach_scan_albedo", "ground_beach_scan_normal", "ground_beach_scan_roughness", "ground_beach_scan_params" } };
+		static const char *names[2][5] = { { "ground_sand_scan_albedo", "ground_sand_scan_normal", "ground_sand_scan_roughness", "ground_sand_scan_params", "ground_sand_scan_height" },
+			{ "ground_beach_scan_albedo", "ground_beach_scan_normal", "ground_beach_scan_roughness", "ground_beach_scan_params", "ground_beach_scan_height" } };
 		for (int k = 0; k < 2; k++) {
 			const Ref<TerrainMaterialLayer> &l = scans[k];
 			if (l.is_null() || l->get_albedo_texture().is_null()) {
@@ -3513,6 +3514,9 @@ void TerrainMaterial3D::_update_params() {
 			}
 			if (l->get_roughness_texture().is_valid()) {
 				rs->global_shader_parameter_set(names[k][2], l->get_roughness_texture()->get_rid());
+			}
+			if (l->get_height_texture().is_valid()) { // its puddles and drying (ground_mud_prepare())
+				rs->global_shader_parameter_set(names[k][4], l->get_height_texture()->get_rid());
 			}
 			rs->global_shader_parameter_set(names[k][3], Vector4(1.0f / l->get_tile_size(), l->get_normal_texture().is_valid() ? l->get_normal_strength() : 0.0f,
 					l->get_roughness_texture().is_valid() ? l->get_roughness_mean() : 0.0f, 1.0f));
