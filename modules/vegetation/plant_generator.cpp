@@ -5694,7 +5694,7 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 		case PRESET_BAMBOO:
 			// Lanceolate, acuminate, parallel veins with cross veins (tessellate): POWO, P. edulis.
 			l.shape = LEAF_LANCEOLATE;
-			t.aspect = 0.12f;
+			t.aspect = 0.15f;
 			t.venation = VENATION_PARALLEL;
 			t.parallel_veins = 9;
 			t.yellowing = 0.1f;

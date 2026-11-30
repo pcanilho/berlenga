@@ -81,6 +81,10 @@ extends Node3D
 #   --deer-bed       looks at the freshest deer bed near the default view (GrassField3D.deer_beds), from 3 m off and 1.6 m up
 #                    (the bed's day: --day's, else 180; GRASS_DEER_DAY=D another)
 #   --bamboo         running bamboo groves in the meadow (PlantGenerator.make_bamboo)
+#   --bamboo-shot    with --bamboo: the bamboo meadow test shot (a reference clip): from 0.5 m at a grove's downwind
+#                    edge looking out over the meadow, the culms overhead at the left, a storm sky
+#                    (WeatherSkyMaterial), low mist (height fog), a dark AgX grade and depth of field; use --weather
+#                    --wind=7,0 and a portrait --resolution
 #   --fog            flowering Yorkshire fog in drifts through the meadow (PlantGenerator.make_flowering_grasses, by the
 #                    season of --day: heads from late May, seed heads into August)
 #   --grazed         the tall grass grazed short (5 to 14 cm), as on upland pasture
@@ -154,6 +158,7 @@ var flood := Vector2(-1, 10) # --flood: metres over the pond, days since
 var season_map: WeatherMap3D
 var bench_season := {}
 var fog := false # --fog: PlantGenerator.make_flowering_grasses in the meadow.
+var bamboo_shot := false # --bamboo-shot: the bamboo meadow test shot (see the header).
 var bamboo := false # --bamboo: PlantGenerator.make_bamboo groves in the meadow, with LeafFall3D tearing their leaves off.
 var cam: Camera3D
 var fails := 0
@@ -336,6 +341,9 @@ func _ready() -> void:
 		elif a == "--grazed": grazed = true
 		elif a == "--fog": fog = true
 		elif a == "--bamboo": bamboo = true
+		elif a == "--bamboo-shot":
+			bamboo = true
+			bamboo_shot = true
 		elif a == "--path": path_passes = 3000.0
 		elif a.begins_with("--path="): path_passes = float(a.get_slice("=", 1))
 		elif a.begins_with("--burn="): burn_age = float(a.get_slice("=", 1))
@@ -632,6 +640,9 @@ func _ready() -> void:
 			lf.name = "LeafFall"
 			lf.wind_shed = 80.0
 			lf.shed_rate = 3.0 # A gale stripping the groves: at 0.05 only about 10 leaves a frame left 670 crowns, and a 12 m/s wind takes a leaf across the frame in half a second (the scene sets its own).
+			if bamboo_shot:
+				# At 7 m/s the gusts tear about a tenth as many as at 12 (wind_shed's cube): the clip's steady stream.
+				lf.shed_rate = 20.0
 			add_child(lf)
 			lf.vegetation_field = lf.get_path_to(cover)
 		if far_cover:
@@ -803,6 +814,36 @@ void fragment() {
 	env.pathtracing_sky_shader_enabled = true
 	env.pathtracing_samples_per_pixel = spp
 	env.pathtracing_max_bounces = 2
+	if bamboo_shot:
+		# The sun low ahead (the view looks toward +x), behind the clouds: a bright horizon under a dark sky.
+		sun_yaw = 90.0
+		sun_elev = 10.0
+		# The storm sky: the engine's weather sky, heavy cover, drawn whole each frame (no reprojection to settle).
+		var ws := WeatherSkyMaterial.new()
+		ws.cloud_reprojection = false
+		ws.set_shader_parameter("cloud_cover", 0.8)
+		ws.set_shader_parameter("cloud_steps", 128)
+		sky.sky_material = ws
+		# Low mist: height fog thick near the ground, thin a few metres up (Godot's exponential height fog).
+		env.fog_enabled = true
+		env.fog_light_color = Color(0.55, 0.65, 0.68)
+		env.fog_density = 0.01
+		env.fog_height = height(0, 0) + 1.5
+		env.fog_height_density = 0.6
+		env.fog_sky_affect = 0.0
+		# The grade: dark and cool, a little more contrast, less saturation (the clip's filmic look).
+		env.adjustment_enabled = true
+		env.adjustment_brightness = 0.92
+		env.adjustment_contrast = 1.12
+		env.adjustment_saturation = 0.85
+		# A teal grade (a 1D colour-correction ramp over luminance, as a film LUT): deep blue-green shadows,
+		# cyan-white highlights, as the clip's sky and grass.
+		var ramp := Gradient.new()
+		ramp.offsets = PackedFloat32Array([0.0, 0.3, 0.7, 1.0])
+		ramp.colors = PackedColorArray([Color(0.0, 0.01, 0.015), Color(0.12, 0.2, 0.2), Color(0.55, 0.72, 0.76), Color(0.92, 0.98, 1.0)])
+		var lut := GradientTexture1D.new()
+		lut.gradient = ramp
+		env.adjustment_color_correction = lut
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -3102,7 +3143,41 @@ func _process(dt: float) -> void:
 						near += 1
 				print("GRASS_BAMBOO %d culms, %d within 30 m, nearest %.1f m" % [bp.size(), near, nearest])
 				# GRASS_BAMBOO_LOOK=1: turn the view so the nearest grove frames its left side (the bamboo meadow shot).
-				if OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
+				if bamboo_shot and bp.size() > 0:
+					# The grove's downwind edge (the wind blows toward +x), looking out over the meadow downwind and a
+					# little up, the culms overhead at the left, their torn leaves flying past against the sky.
+					# An edge culm: none ahead of it toward +x within 25 m and 8 m to the side (open meadow beyond),
+					# the nearest such to the default eye.
+					var edge: Vector3 = bp[0]
+					var edge_d := INF
+					for q in bp:
+						var dq := Vector2(q.x - cam.global_position.x, q.z - cam.global_position.z).length()
+						if dq >= edge_d:
+							continue
+						var open := true
+						for r in bp:
+							if r.x - q.x > 0.5 and r.x - q.x < 25.0 and absf(r.z - q.z) < 8.0:
+								open = false
+								break
+						if open:
+							edge = q
+							edge_d = dq
+					# Just inside the edge: that culm 1.8 m ahead and about 16 degrees left of the view.
+					var at2 := Vector2(edge.x - 1.5, edge.z + 1.0)
+					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.5, at2.y)
+					cam.look_at(cam.global_position + Vector3(1.0, 0.5, -0.3))
+					cam.fov = 72.0
+					# Depth of field: the near grass and the far meadow soft (the clip's lens).
+					var ca := CameraAttributesPractical.new()
+					ca.dof_blur_near_enabled = true
+					ca.dof_blur_near_distance = 0.6
+					ca.dof_blur_near_transition = 0.5
+					ca.dof_blur_far_enabled = true
+					ca.dof_blur_far_distance = 30.0
+					ca.dof_blur_far_transition = 60.0
+					ca.dof_blur_amount = 0.06
+					cam.attributes = ca
+				elif OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
 					var best: Vector3 = bp[0]
 					for q in bp:
 						if Vector2(q.x - cam.global_position.x, q.z - cam.global_position.z).length() < Vector2(best.x - cam.global_position.x, best.z - cam.global_position.z).length():
