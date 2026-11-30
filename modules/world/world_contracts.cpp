@@ -1459,13 +1459,23 @@ Vector3 WorldContracts::terracette_at(const Vector3 &p_position, const Vector2 &
 	}
 	const float x = p_position.x;
 	const float z = p_position.z;
-	const float sin_s = steep / Math::sqrt(1.0f + steep * steep);
-	const float rise = TERRACETTE_RISE;
-	const float wander = (wc_vn(Vector3(x * 0.09f + 41.0f, 5.3f, z * 0.09f)) - 0.5f) * 0.9f + (wc_vn(Vector3(x * 0.37f + 7.0f, 9.1f, z * 0.37f)) - 0.5f) * 0.25f;
-	const float v = float(p_position.y) / rise + wander * sin_s / rise;
-	const float ph = v - Math::floor(v);
+	// Real steps run in parallel bands only on the steepest slopes and meander as a linked network on gentler ones
+	// (Seleb, Chatterjee and Bhamla 2025): the phase jogs by up to half a step across 14 m there, a fifth at 45 degrees.
+	const float coh = Math::smoothstep(0.5f, 1.0f, steep);
+	const float jog = (wc_vn(Vector3(x * 0.07f + 41.0f, 5.3f, z * 0.07f)) - 0.5f) * Math::lerp(1.1f, 0.45f, coh) + (wc_vn(Vector3(x * 0.23f + 7.0f, 9.1f, z * 0.23f)) - 0.5f) * 0.3f;
+	const float v = float(p_position.y) / TERRACETTE_RISE + jog;
+	const float n = Math::floor(v);
+	const float ph = v - n;
 	float tread = Math::smoothstep(0.0f, 0.05f, ph) * (1.0f - Math::smoothstep(TERRACETTE_TREAD - 0.04f, TERRACETTE_TREAD + 0.03f, ph));
-	tread *= form * Math::smoothstep(0.25f, 0.45f, wc_vn(Vector3(x * 0.05f + 13.0f, 2.9f, z * 0.05f)));
+	// Each step on its own: worn deeper in stretches, gone in others, so bands end and pick up a step above or below
+	// (they end abruptly and trails cut across them, Buckhouse and Krueger 1981), never one even comb.
+	const float seg = wc_vn(Vector3(x * 0.045f + 3.0f, n + 17.0f, z * 0.045f));
+	// Grazed in patches (20 m) inside a range's grazing pressure (125 m).
+	// Two octaves on rotated lattices, so no patch edge runs along the world axes.
+	const float pa = 0.65f * wc_vn(Vector3((0.8f * x + 0.6f * z) * 0.05f + 13.0f, 2.9f, (0.8f * z - 0.6f * x) * 0.05f)) + 0.35f * wc_vn(Vector3((0.6f * x - 0.8f * z) * 0.13f, 6.7f, (0.6f * z + 0.8f * x) * 0.13f));
+	const float pb = wc_vn(Vector3((0.96f * x + 0.28f * z) * 0.008f + 5.0f, 1.3f, (0.96f * z - 0.28f * x) * 0.008f));
+	const float graze = Math::smoothstep(0.32f, 0.5f, pa) * Math::smoothstep(0.25f, 0.5f, pb);
+	tread *= form * graze * Math::smoothstep(0.28f, 0.5f, seg) * (0.55f + 0.45f * seg);
 	return Vector3(tread, ph, form);
 }
 
@@ -1516,12 +1526,17 @@ vec3 wc_terracette(vec3 p, vec2 grad) {
 	if (form <= 0.0) {
 		return vec3(0.0);
 	}
-	float sin_s = steep / sqrt(1.0 + steep * steep);
-	float rise = 2.0; // WorldContracts::TERRACETTE_RISE
-	float wander = (wc_vn(vec3(p.x * 0.09 + 41.0, 5.3, p.z * 0.09)) - 0.5) * 0.9 + (wc_vn(vec3(p.x * 0.37 + 7.0, 9.1, p.z * 0.37)) - 0.5) * 0.25;
-	float ph = fract(p.y / rise + wander * sin_s / rise);
+	float coh = smoothstep(0.5, 1.0, steep);
+	float jog = (wc_vn(vec3(p.x * 0.07 + 41.0, 5.3, p.z * 0.07)) - 0.5) * mix(1.1, 0.45, coh) + (wc_vn(vec3(p.x * 0.23 + 7.0, 9.1, p.z * 0.23)) - 0.5) * 0.3;
+	float v = p.y / 2.0 + jog; // WorldContracts::TERRACETTE_RISE 2
+	float n = floor(v);
+	float ph = v - n;
 	float tread = smoothstep(0.0, 0.05, ph) * (1.0 - smoothstep(0.26, 0.33, ph)); // WorldContracts::TERRACETTE_TREAD 0.3
-	tread *= form * smoothstep(0.25, 0.45, wc_vn(vec3(p.x * 0.05 + 13.0, 2.9, p.z * 0.05)));
+	float seg = wc_vn(vec3(p.x * 0.045 + 3.0, n + 17.0, p.z * 0.045));
+	float pa = 0.65 * wc_vn(vec3((0.8 * p.x + 0.6 * p.z) * 0.05 + 13.0, 2.9, (0.8 * p.z - 0.6 * p.x) * 0.05)) + 0.35 * wc_vn(vec3((0.6 * p.x - 0.8 * p.z) * 0.13, 6.7, (0.6 * p.z + 0.8 * p.x) * 0.13));
+	float pb = wc_vn(vec3((0.96 * p.x + 0.28 * p.z) * 0.008 + 5.0, 1.3, (0.96 * p.z - 0.28 * p.x) * 0.008));
+	float graze = smoothstep(0.32, 0.5, pa) * smoothstep(0.25, 0.5, pb);
+	tread *= form * graze * smoothstep(0.28, 0.5, seg) * (0.55 + 0.45 * seg);
 	return vec3(tread, ph, form);
 }
 // WorldContracts::terracette_step's profile (the tread's share 0.3) and its integral.
