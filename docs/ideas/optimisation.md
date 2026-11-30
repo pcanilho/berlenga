@@ -177,6 +177,43 @@ copy with mode `COMPACT`, free the original once the GPU is done with it).
   the video memory line with the setting on and off.
 - Any GPU culling or format change: per-pass GPU timestamps.
 
+## Profile round (30 Nov 2026): showcase landscape and the 56 km ring
+
+Cloud, lavapipe, 640x360, raster, `--gpu-profile` per-pass times (a software GPU: shares between passes, not GPU
+milliseconds) and `perf` on the frames, symbolised with an unstripped link of the same build.
+
+**Landscape showcase** (capture frames, mean over 40): opaque pass 30%, Render Refraction Second Layer 25%, sky
+(incremental radiance plus the half-resolution clouds) 25%, water caustics 7%, shadows 6%, depth prepass 3%. CPU:
+all four worker threads spent the first capture frames compiling material shaders (glslang, then SPIR-V
+reflection): a burst of 75 cache misses, the same shaders up to 22 times. gdb on `ShaderRD::_compile_version_start`:
+every one came from `ShaderRD::enable_group` inside `RenderForwardClustered::_render_scene`, a variant group
+(motion vectors, OIT or the advanced group) turned on lazily the first frame it is needed, which compiles that
+group for every material version at once; materials with identical code compile separately, and nothing is saved
+to the cache until each version is first used, so duplicates in flight all miss.
+
+**Ring** (basin floor looking north, occlusion on, 64 frames after the ground settled): shadows 66%, opaque 28%,
+depth 5%. Shadow pass 4,526 objects and 3.33 M primitives against the camera's 2,209 and 0.65 M: the ground's
+chunks cast into every cascade out to 20 km, while beyond 300 m the terrain material already takes its sun shadow
+from the horizon map (terrain-material.md). CPU: background droplet tiles (TerrainHydraulic) and the occluder's
+Embree rebuild on its commit thread (spatial-split SAH, `bvh_build_quality` high); the main thread is light. The
+ground's update never settled within 600 frames (26 ms in its last pick).
+
+Established methods:
+- Shader stutter: Unreal's PSO precaching (UE 5.2+) works out each object's likely pipelines when it loads and
+  compiles them during loading; a streamed object waits a few frames or draws a default material. Fortnite compiles
+  about 30,000 per match for about 10,000 used (https://www.unrealengine.com/en-US/tech-blog/game-engines-and-shader-stuttering-unreal-engines-solution-to-the-problem).
+  Godot 4.4's answer is ubershaders plus pipeline precompilation (https://docs.godotengine.org/en/4.5/tutorials/performance/pipeline_compilations.html),
+  which does not cover variant groups enabled at runtime. Both key compiled code by a hash of its source, so the
+  same code compiles once.
+- Peeled refraction: depth peeling costs a pass per layer over every transparent surface (Everitt 2001); dual depth
+  peeling (Bavoil and Myers 2008, https://developer.download.nvidia.com/SDK/10/opengl/src/dual_depth_peeling/doc/DualDepthPeeling.pdf)
+  halves the passes; restricting the peel to the surfaces that read it is the plain win here, since the others
+  draw and then discard in all four passes.
+- Terrain in far shadows: height field self-shadowing (Timonen and Westerholm 2010; horizon mapping, Max 1988)
+  replaces rasterised terrain shadows at range; Unreal lets landscape cast far shadows apart from the cascades
+  (far shadow cascades, per-component flags). The fork already has the horizon map, so the terrain could leave the
+  far cascades once every far receiver reads it.
+
 ## Results
 
 ### BLAS compaction (cloud, lavapipe)
