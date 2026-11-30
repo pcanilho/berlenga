@@ -17,6 +17,7 @@
 /**************************************************************************/
 
 #include "landscape_3d.h"
+#include "world_progress.h"
 
 #include "terrain_generator_3d.h"
 #include "terrain_climate.h"
@@ -4454,12 +4455,17 @@ void Landscape3D::_on_source_generated() {
 		return;
 	}
 	rebuild_pending = true;
-	callable_mp(this, &Landscape3D::_auto_rebuild).call_deferred();
+	// In the editor on the next frame, outside the deferred calls, so its progress can show.
+	WorldProgress::call_soon(callable_mp(this, &Landscape3D::_auto_rebuild));
 }
 
 void Landscape3D::_auto_rebuild() {
 	if (!rebuild_pending || !is_inside_tree()) {
 		rebuild_pending = false;
+		return;
+	}
+	if (WorldProgress::is_busy()) {
+		WorldProgress::call_soon(callable_mp(this, &Landscape3D::_auto_rebuild)); // after the long step drawing
 		return;
 	}
 	rebuild();
@@ -4485,6 +4491,7 @@ Callable Landscape3D::get_rebuild_button() {
 bool Landscape3D::rebuild() {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	rebuild_pending = false;
+	WorldProgress progress("landscape", RTR("Building the ground"), 4);
 	clear();
 	// Valid points from the source (vw x vh), then the grid rounded up to whole chunks, clamped at the far edges.
 	Ref<Image> img;
@@ -4580,6 +4587,10 @@ bool Landscape3D::rebuild() {
 		} else {
 			g = pool->add_template_group_task(this, &Landscape3D::_coarse_task, (void *)gen, (gh - 1) / 4 + 1, -1, true, SNAME("Landscape3D"));
 		}
+		while (!pool->is_group_task_completed(g)) {
+			progress.step(RTR("Reading the heights"), 0);
+			OS::get_singleton()->delay_usec(10000);
+		}
 		pool->wait_for_group_task_completion(g);
 		blocks_rough = 0;
 		for (uint32_t b = 0; b < block_exact.size(); b++) {
@@ -4606,6 +4617,7 @@ bool Landscape3D::rebuild() {
 	}
 	_bump_height_gen(); // the heights filled in
 	const uint64_t t_src = OS::get_singleton()->get_ticks_usec();
+	progress.step(RTR("Measuring"), 1);
 	WorkerThreadPool::GroupID g = pool->add_template_group_task(this, &Landscape3D::_measure_task, (void *)nullptr, cw * ch, -1, true, SNAME("Landscape3D"));
 	pool->wait_for_group_task_completion(g);
 	if (streaming) {
@@ -4662,7 +4674,9 @@ bool Landscape3D::rebuild() {
 			_apply_miss(miss, false);
 		}
 	}
+	progress.step(RTR("Tiles"), 2);
 	_build_tiles(paged && quick && MIN(COARSE, levels - 1) >= 2);
+	progress.step(RTR("The first view"), 3);
 	const uint64_t t_measure = OS::get_singleton()->get_ticks_usec();
 	_create_instances();
 	Camera3D *cam = _camera();
@@ -5565,6 +5579,10 @@ void Landscape3D::_notification(int p_what) {
 			_launch_blocks();
 			_finish_tiles();
 			_launch_tiles();
+			if (paged) {
+				// The editor's status bar: the ground still coming in at full detail.
+				WorldProgress::set_background("landscape_detail", RTR("Ground detail"), int(block_exact.size()) - blocks_rough, int(block_exact.size()));
+			}
 			_update_occluder(false);
 			if (frame % 60 == 0) {
 				_evict(false);

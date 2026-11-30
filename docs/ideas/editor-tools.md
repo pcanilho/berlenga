@@ -287,3 +287,35 @@ errors, both on workers already but with the main thread waiting.
 Checked: the tiles drawn from a high view equal a tree measured in full, after open and after Generate (iterate.gd,
 1 km paged and 56 km); drawn triangles from six views equal the old chunk error code's, paged and not;
 `terrain_gen --test` 143 of 143; tools_test passes.
+
+### Progress, never a silent freeze (30 Nov)
+
+Some steps still hold the editor's main thread: Generate (the generator's stages run in the call) and the ground's
+first build after it. Paulo: a freeze may be unavoidable, a silent one is not.
+
+How editors do it:
+
+- Godot: `EditorProgress` (editor/editor_node.h) opens the modal progress dialog; each `step()` sets the stage text and
+  bar and runs `Main::iteration()` so the dialog draws (at most every 0.2 s unless forced,
+  editor/gui/progress_dialog.cpp). The dialog blocks input and stops the other windows' processing. Work on threads
+  uses `EditorProgressBG`, a bar in the status bar.
+- Unreal: `FScopedSlowTask` with `EnterProgressFrame(work, text)`; `MakeDialogDelayed(seconds)` shows the dialog only
+  once the task has run that long, so short steps never flash a dialog
+  (https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Core/Misc/FScopedSlowTask). Nested tasks
+  fold into their parent's bar.
+- Unity: `EditorUtility.DisplayProgressBar(title, info, progress)` for a blocking step (cleared with
+  `ClearProgressBar`), and the `Progress` API (`Progress.Start/Report/Finish`) for background tasks shown in the
+  status bar and the Background Tasks window
+  (https://docs.unity3d.com/ScriptReference/EditorUtility.DisplayProgressBar.html,
+  https://docs.unity3d.com/ScriptReference/Progress.html).
+
+What the world does (`WorldProgress`, modules/terrain_deform/world_progress.h): Godot's dialog, Unreal's delay and
+nesting.
+
+- A step that holds the main thread steps it at each stage. After half a second the dialog shows the step's name,
+  the stage and a bar: Generate stage by stage (the erosion run step by step, level by level), then the ground's
+  build (reading the heights, measuring, tiles, the first view). Shorter steps show nothing.
+- While the dialog draws, the edited scene does not process, so nothing reads a world half made; an auto Generate or
+  ground build that comes due meanwhile waits for the next frame. Both now start on the next frame rather than in a
+  deferred call, where Godot's dialog cannot open.
+- The ground still coming in at full detail after the freeze shows in the status bar ("Ground detail", pieces read).
