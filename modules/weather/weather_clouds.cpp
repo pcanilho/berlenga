@@ -424,6 +424,18 @@ float cover_noise(Vector2 p_xz, Vector2 p_drift, float p_scale, float p_evolve) 
 	return cover_noise(cover_noise_frame(p_drift, p_scale, p_evolve), p_xz);
 }
 
+Vector2 wind_stretch(Vector2 p_xz, Vector2 p_drift, Vector2 p_dir, float p_stretch) {
+	if (p_stretch <= 1.0f) {
+		return p_xz;
+	}
+	const Vector2 q = p_xz - p_drift;
+	return p_xz + p_dir * (q.dot(p_dir) * (1.0f / p_stretch - 1.0f));
+}
+
+Vector2 wind_stretch(const State &p_state, Vector2 p_xz) {
+	return wind_stretch(p_xz, p_state.drift, p_state.stretch_dir, p_state.stretch);
+}
+
 // --- The density. ---------------------------------------------------------------------------------
 
 float top_height(const State &p_state, float p_type) {
@@ -509,7 +521,7 @@ Vector2 cover_type_at(const State &p_state, Vector2 p_xz) {
 	if (p_state.variation > 0.0f) {
 		// The patches vary with the cover, not by a fixed amount: a 0.1 sky with 0.35 of variation had
 		// stretches at 0.45 that filled half a clear sky.
-		cover = CLAMP(cover + (cover_noise(p_xz, p_state.drift, p_state.cover_scale, p_state.evolve) - 0.5f) * 2.0f * p_state.variation * MIN(1.0f, 2.5f * cover), 0.0f, 1.0f);
+		cover = CLAMP(cover + (cover_noise(wind_stretch(p_state, p_xz), p_state.drift, p_state.cover_scale, p_state.evolve) - 0.5f) * 2.0f * p_state.variation * MIN(1.0f, 2.5f * cover), 0.0f, 1.0f);
 	}
 	// Clusters (wc_cover_type in the shader): the threshold wanders by cloud-sized patches, so neighbouring clouds
 	// come out large and merged or small and few, not a field of puffs all one size. Overcast decks keep theirs.
@@ -725,7 +737,7 @@ Vector3 shape_coord(const State &p_state, const Vector3 &p_pos) {
 }
 
 float shape_at(const State &p_state, const Vector3 &p_pos) {
-	const Vector2 p = Vector2(p_pos.x - p_state.drift.x, p_pos.z - p_state.drift.y) / p_state.shape_scale;
+	const Vector2 p = (wind_stretch(p_state, Vector2(p_pos.x, p_pos.z)) - p_state.drift) / p_state.shape_scale;
 	const float y = p_pos.y * 0.7f / p_state.shape_scale;
 	const Vector2 a = rotate_shape_a(p);
 	const Vector2 b = rotate_shape_b(p);
@@ -762,7 +774,7 @@ Vector2 shear_offset(const State &p_state, float p_y) {
 // at one threshold made shapeless blobs, every top at one height, far rows of stacked pancakes.
 float cells_at(const State &p_state, const Vector3 &p_pos, float p_base, Vector2 p_ct, float p_warp) {
 	const float cell = p_state.cell_size;
-	const Vector2 q = Vector2(p_pos.x - p_state.drift.x, p_pos.z - p_state.drift.y) / cell;
+	const Vector2 q = (wind_stretch(p_state, Vector2(p_pos.x, p_pos.z)) - p_state.drift) / cell;
 	const int gx = int(Math::floor(q.x));
 	const int gz = int(Math::floor(q.y));
 	const float top = top_height(p_state, p_ct.y);
@@ -1495,6 +1507,7 @@ uniform vec4 cloud_lights[8];
 uniform vec3 cloud_light_colors[8];
 // Nubis Cubed's sharpening exponent at a cloud's thin edge (1: none).
 uniform float cloud_edge_sharpness = 0.45;
+uniform float cloud_cumulus_warp = 0.25; // the detail's domain warp on cumulus, of the full (wc_extinction_p)
 uniform float cloud_storm_shell = 120.0; // m, the storm tower's tenuous edge shell (wc_storm_tower)
 uniform float cloud_storm_shell_density = 0.0015; // 1/m in it
 // How deep the detail noise erodes the shape (Nubis's erosion), on its base depth.
@@ -1578,8 +1591,16 @@ float wc_cover_noise_at(vec2 xz, float p_scale) {
 	return v / norm;
 }
 
+// The low cloud's stretched frame (wind_stretch() on the CPU): x, z of the wind's direction, and the stretch.
+uniform vec3 cloud_stretch = vec3(1.0, 0.0, 1.0);
+
+vec2 wc_stretch(vec2 xz) {
+	vec2 q = xz - cloud_drift;
+	return xz + cloud_stretch.xy * (dot(q, cloud_stretch.xy) * (1.0 / max(cloud_stretch.z, 1.0) - 1.0));
+}
+
 float wc_cover_noise(vec2 xz) {
-	return wc_cover_noise_at(xz, cloud_cover_scale);
+	return wc_cover_noise_at(wc_stretch(xz), cloud_cover_scale);
 }
 
 // (1 - w) a + w b of two even values, evened out again by its CDF (a trapezoid), so cover still means share of sky
@@ -1603,7 +1624,7 @@ float wc_even_mix(float a, float b, float w) {
 // The shape noise read twice, turned and at two scales with an irrational ratio, evened out again
 // (shape_at() on the CPU): no tile repeats.
 float wc_shape(vec3 p, float p_step) {
-	vec2 xz = (p.xz - cloud_drift) / cloud_shape_scale;
+	vec2 xz = (wc_stretch(p.xz) - cloud_drift) / cloud_shape_scale;
 	// Stretched 1.4 times in height: towers, but not so tall that a cloud is one column through the
 	// whole layer, cut flat at its base and top (slabs with vertical walls).
 	float y = p.y * 0.7 / cloud_shape_scale;
@@ -2175,7 +2196,7 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 	r_hh = 0.0;
 	r_decay = 0.0;
 	r_local = vec4(0.0, 0.0, 0.0, 1.0);
-	vec2 q = (p.xz - cloud_drift) / cloud_cell_size;
+	vec2 q = (wc_stretch(p.xz) - cloud_drift) / cloud_cell_size;
 	ivec2 g = ivec2(floor(q));
 	float top = wc_top_height(ct.y);
 	float present = ct.x * (cloud_evolve >= 0.0 ? 2.9 : 2.2);
@@ -2381,7 +2402,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 		// inverted Worley so the feature points stay as bulges (eroding by the Worley itself bored pits into the
 		// surface, a cracked cotton look);
 		// wispy under the cloud, billowing higher up and in towering cumulus.
-		vec2 sxz = wc_rotate(p.xz - cloud_drift);
+		vec2 sxz = wc_rotate(wc_stretch(p.xz) - cloud_drift); // the detail drawn out along a strong wind too (wind-torn streaks)
 		vec3 qd = vec3(sxz.x, p.y, sxz.y) / cloud_shape_scale * 8.0 - vec3(0.0, cloud_churn.z, 0.0);
 		// Warped by the detail's own coarse billows at a quarter of its frequency (domain warping), so the edge
 		// tears into swirls at the scale of the cloud as well as within the texture's own curl.
@@ -2389,13 +2410,18 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 		vec2 warp = vec2(textureLod(cloud_detail, qd * 0.25 + vec3(0.31, 0.17, 0.73), lod_w).b, textureLod(cloud_detail, qd * 0.25 + vec3(0.59, 0.41, 0.11), lod_w).b) - 0.5;
 		// Cumulus far less (a quarter): their edges are crisp billows (Nubis Cubed's billowy cumulus); the full warp drew
 		// the billows out into strands, a furry cotton-wool rim. Stratiform and dissolving cloud keep it.
-		qd += vec3(warp.x, 0.25 * (warp.x + warp.y), warp.y) * mix(1.2, 0.6, clamp(h * 2.0, 0.0, 1.0)) * mix(1.0, 0.25, cu * (1.0 - decay));
+		qd += vec3(warp.x, 0.25 * (warp.x + warp.y), warp.y) * mix(1.2, 0.6, clamp(h * 2.0, 0.0, 1.0)) * mix(1.0, cloud_cumulus_warp, cu * (1.0 - decay));
 		// Small turrets on the turrets: the world-scale coarse billows (cells about 100 to 400 m) erode the upper shell
 		// a little more, so the crests cut into the envelope above (wc_cells' frame) carry smaller lobes of their own.
 		float lobes = warp.x + 0.5;
 		float e_big = 0.35 * cloud_turret_strength * (1.0 - lobes) * smoothstep(0.2, 0.7, hc) * mix(0.5, 1.0, cu);
 		e_big *= ero;
 		shape = clamp((shape - e_big) / max(1.0 - e_big, 0.05), 0.0, 1.0);
+		// A lumpy base (cumulus): the thermals feeding it reach the condensation level unevenly, so its underside
+		// undulates by some tens of metres under the coarse billows instead of lying on one plane (one flat plane read
+		// from below as a textureless grey lump).
+		float lump_dz = p.y - b0 - 90.0 * cu * (1.0 - lobes) * (1.0 - decay);
+		shape *= storm_body || ero < 0.5 || p.y < b0 - 10.0 ? 1.0 : smoothstep(0.0, 40.0, lump_dz + 40.0 * (1.0 - cu)); // not the scud under it, nor the shelf
 		// Mip by the footprint: an eighth of the shape's tile in 128 texels, so a texel is an eighth of the shape's
 		// (2.9 m at the default scale), read at the step's footprint so far billows average instead of aliasing.
 		vec4 dn = textureLod(cloud_detail, qd, max(log2(p_step / (texel * 0.125)), 0.0));
@@ -2406,6 +2432,9 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 		// The storm's tower billows all the way down (its updraft's cauliflower skin): the wisps of a fair-weather
 		// cloud's base tore its sides into strings.
 		billow = storm_body && thin >= 1.0 ? 1.0 : billow;
+		// The anvil is ice (cirriform): fibrous, not billowed. Billowed, its underside read from the side as one smooth
+		// grey lump.
+		billow = storm_body && thin < 1.0 ? 0.0 : billow;
 		// A dissolving cloud loses its billows to wisps (evaporating at the edges into the dry air it mixes with).
 		billow *= 1.0 - 0.8 * decay;
 		float e = cloud_detail_strength * mix(0.45 * wispy, 0.4 * billowy, billow) * (1.0 + 0.6 * decay) * ero;

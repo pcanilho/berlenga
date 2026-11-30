@@ -4081,7 +4081,7 @@ func _storm_approach() -> void:
 	var start := sp - steer * grow
 	weather.add_storm(start, float(args.get("storm-radius", "2500")), float(args.get("storm-rain", "40")), float(args.get("storm-outflow", "15")), 0.0)
 	weather.advance(grow)
-	_log("storm approach: cell at %s, %.1f km ahead, wind toward the camera %s; started %.1f km upwind (steering %.1f m/s)" % [str(sp.round()), skm, str(-sf2), start.distance_to(sp) / 1000.0, steer.length()])
+	_log("storm approach: cell at %s, %.1f km ahead, wind %s (toward the camera %s, turned %s deg); started %.1f km upwind (steering %.1f m/s)" % [str(sp.round()), skm, str(weather.wind_direction), str(-sf2), str(args.get("storm-wind-turn", "0")), start.distance_to(sp) / 1000.0, steer.length()])
 	# Where the grown cell stands now: the cloud base along the view (WeatherMap3D.get_cloud_base_at), every 2 km
 	# ahead; the storm's base sags under it (lowered toward the rain), so the dip marks the cell.
 	var c2 := Vector2(sc.global_position.x, sc.global_position.z)

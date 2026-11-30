@@ -173,6 +173,7 @@ private:
 	float cloud_churn = 1.5f; // m/s, how fast the cloud shapes change (the shape noise's reads slide apart)
 	float cloud_shear = 0.4f; // scale on the wind shear's lean of the cloud tops (0: upright)
 	float cloud_size_mix = 1.0f; // large clouds among the small (0: one size)
+	float cloud_wind_stretch = 1.0f; // scale on how far a strong wind draws the low cloud out along it (0: never)
 	// The high cloud layer (cirrus; docs/ideas/clouds.md). high_cloud_cover is the base the weather drives
 	// (humid air thickens it, dry subsiding air thins it, rain on its way brings a sheet ahead of it), kept out
 	// of cloud_cover and get_cloud_cover_at: it is optically thin and shades by its own optical depth.
@@ -626,6 +627,8 @@ private:
 	static float _sample_shadow(const Vector<float> &p_values, int p_res, float p_size, Vector3 p_axis_u, Vector3 p_axis_v, Vector2 p_corner, Vector3 p_position);
 	Vector2 _shadow_corner_now() const;
 	float _cloud_noise(Vector2 p_xz) const;
+	float _cloud_stretch() const; // WeatherClouds::State::stretch
+	Vector2 _cloud_stretched(Vector2 p_xz) const; // p_xz in the low cloud's stretched frame
 	float _cloud_evolve() const;
 	float _storm_weight(const Storm &p_storm) const;
 	void _update_fire_clouds(double p_weather_dt);
@@ -949,6 +952,8 @@ public:
 	float get_cloud_shear() const { return cloud_shear; }
 	void set_cloud_size_mix(float p_mix);
 	float get_cloud_size_mix() const { return cloud_size_mix; }
+	void set_cloud_wind_stretch(float p_scale);
+	float get_cloud_wind_stretch() const { return cloud_wind_stretch; }
 	void set_high_cloud_cover(float p_cover);
 	float get_high_cloud_cover() const { return high_cloud_cover; }
 	void set_high_cloud_height(float p_height);

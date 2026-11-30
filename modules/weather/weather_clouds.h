@@ -110,6 +110,10 @@ struct State {
 	float sc_roll = 1.0f;
 	float sc_cell = 1800.0f;
 	float cell_size = 1200.0f; // m, the cumulus cells (cells_at), each holding at most one cloud
+	// Wind stretch (wind_stretch()): the low cloud's cover, shape and cells drawn out stretch times along
+	// stretch_dir (the boundary layer's wind) in a strong wind, so the cloud streams in streaks along it.
+	Vector2 stretch_dir = Vector2(1, 0);
+	float stretch = 1.0f;
 	// Density effectors (WeatherMap3D.add_cloud_effector): spheres (world x, y, z, radius m) whose strength adds
 	// cloud (> 0: a plume feeding a cumulus) or clears it (< 0: a blast's hole), falling off linearly to the edge.
 	int effector_count = 0;
@@ -162,6 +166,10 @@ float top_height(const State &p_state, float p_type);
 Vector2 shear_offset(const State &p_state, float p_y);
 // The same over a column whose base is p_base (m).
 Vector2 shear_offset(const State &p_state, float p_y, float p_base);
+// A point's position in the low cloud's stretched frame (State::stretch): about p_drift, squeezed 1 / p_stretch times
+// along p_dir, so whatever is read there is drawn out p_stretch times along it (wc_stretch in the shader).
+Vector2 wind_stretch(Vector2 p_xz, Vector2 p_drift, Vector2 p_dir, float p_stretch);
+Vector2 wind_stretch(const State &p_state, Vector2 p_xz);
 // The weather map's cover noise: four octaves of hashed value noise over (p - drift) / scale, 0..1. With
 // p_evolve >= 0 (time in lifetimes) each octave moves on through time (clouds form and clear).
 float cover_noise(Vector2 p_xz, Vector2 p_drift, float p_scale, float p_evolve = -1.0f);

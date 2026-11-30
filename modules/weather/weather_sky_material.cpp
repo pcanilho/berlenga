@@ -2306,6 +2306,7 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	rs->material_set_param(m, "cloud_high_dir", p_state.high_dir);
 	rs->material_set_param(m, "cloud_high_cc", p_state.high_cc);
 	rs->material_set_param(m, "cloud_cell_size", p_state.cell_size);
+	rs->material_set_param(m, "cloud_stretch", Vector3(p_state.stretch_dir.x, p_state.stretch_dir.y, p_state.stretch));
 	rs->material_set_param(m, "cloud_mid_cover", p_state.mid_cover);
 	rs->material_set_param(m, "cloud_mid_height", p_state.mid_height);
 	rs->material_set_param(m, "cloud_mid_thickness", p_state.mid_thickness);
