@@ -2,7 +2,7 @@
 # Editor screenshots of the level-design tools (docs/ideas/editor-tools.md), for the site.
 # Opens world.tscn in the editor, sets one tool up as a designer would and saves the editor window.
 # xvfb-run -a -s "-screen 0 1920x1080x24" godot --path docs/bench/editor --editor world.tscn -- --shot=preview
-# Shots: preview, paint, keepout, sculpt. Writes shots/<name>.png and quits.
+# Shots: preview, paint, plant, keepout, sculpt. Writes shots/<name>.png and quits.
 extends Node
 
 var args := {}
@@ -138,7 +138,7 @@ func _run(shot: String) -> void:
 		return
 	if args.get("dress", "1") == "1":
 		await _dress(w)
-	if args.has("record"):
+	if args.has("record") and shot != "plant":
 		_record(args["record"]) # frames of the editor window from here until the shot is saved
 	match shot:
 		"preview":
@@ -155,6 +155,27 @@ func _run(shot: String) -> void:
 			_spin_after("Strength", 1.0)
 			await _wait(0.3)
 			await _stroke(Vector2(0.3, 0.62), Vector2(0.7, 0.55))
+		"plant":
+			# Plants painted back in: a strip is cleared first (density 0, before recording), then painted with 1.
+			_select(veg)
+			await _wait(0.5)
+			_find("Button", "Paint Mask").button_pressed = true
+			await _wait(0.3)
+			_choose(_slot_option(), "density_mask")
+			_spin_after("Radius", float(args.get("radius", "8")))
+			_spin_after("Strength", 1.0)
+			var a := Vector2(float(args.get("ax", "0.25")), float(args.get("ay", "0.6")))
+			var b := Vector2(float(args.get("bx", "0.75")), float(args.get("by", "0.55")))
+			_spin_after("Value", 0.0)
+			await _wait(0.3)
+			await _stroke(a, b, int(args.get("steps", "24")))
+			await _wait(float(args.get("cleared_wait", "20")))
+			if args.has("record"):
+				_record(args["record"])
+			_spin_after("Value", 1.0)
+			await _wait(0.3)
+			for k in int(args.get("passes", "1")):
+				await _stroke(a, b, int(args.get("steps", "24")))
 		"keepout":
 			var ex := WorldExclusion3D.new()
 			ex.name = "KeepOut"
@@ -178,13 +199,15 @@ func _run(shot: String) -> void:
 			await _wait(0.5)
 			_find("Button", "Paint Mask").button_pressed = true
 			await _wait(0.3)
-			_choose(_operation_option(), "Add")
+			_choose(_operation_option(), args.get("op", "Add")) # Subtract digs a hollow: the touch-up fills it as a pond
 			_spin_after("Value", float(args.get("raise", "4")))
 			_spin_after("Radius", float(args.get("radius", "8")))
 			_spin_after("Strength", 1.0)
 			await _wait(0.3)
 			for k in int(args.get("passes", "3")):
-				await _stroke(Vector2(0.25, 0.6), Vector2(0.75, 0.5), int(args.get("steps", "24")))
+				var a := Vector2(float(args.get("ax", "0.25")), float(args.get("ay", "0.6")))
+				var b := Vector2(float(args.get("bx", "0.75")), float(args.get("by", "0.5")))
+				await _stroke(a, b, int(args.get("steps", "24")))
 	await _wait(float(args.get("after", "6")))
 	recording = false
 	var img := get_viewport().get_texture().get_image()
