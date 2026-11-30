@@ -2193,11 +2193,22 @@ Variant ClassDB::class_get_default_property_value(const StringName &p_class, con
 	}
 
 	if (c) {
+		// Explicit defaults (ADD_PROPERTY_DEFAULT) are kept and never read from the instance: for some classes that
+		// read calls a required virtual the bare instance lacks (MultiplayerPeerExtension's transfer_mode).
+		HashSet<StringName> explicit_defaults;
+		{
+			Locker::Lock lock(Locker::STATE_READ);
+			if (const HashMap<StringName, Variant> *defaults = default_values.getptr(p_class)) {
+				for (const KeyValue<StringName, Variant> &kv : *defaults) {
+					explicit_defaults.insert(kv.key);
+				}
+			}
+		}
 		List<PropertyInfo> plist;
 		c->get_property_list(&plist);
 		for (const PropertyInfo &E : plist) {
 			if (E.usage & (PROPERTY_USAGE_STORAGE | PROPERTY_USAGE_EDITOR)) {
-				if (!new_values.has(E.name)) {
+				if (!new_values.has(E.name) && !explicit_defaults.has(E.name)) {
 					Variant v = c->get(E.name);
 					new_values[E.name] = v;
 				}
