@@ -3674,6 +3674,17 @@ void RockField3D::_on_holes_changed(const Rect2 &p_rect) {
 		cells.erase(k);
 		_build_cell(k);
 	}
+	again.clear();
+	for (const KeyValue<Vector3i, Cell> &kv : tail_cells) {
+		if (_key_rect(kv.key).intersects(p_rect.grow(2.0))) {
+			again.push_back(kv.key);
+		}
+	}
+	for (const Vector3i &k : again) {
+		_free_cell(tail_cells[k]);
+		tail_cells.erase(k);
+		_build_cell(k);
+	}
 }
 
 // Worn ground from WorldStand (docs/ideas/ground-detail.md, "Game trails and boar rooting").
@@ -3858,6 +3869,7 @@ void RockField3D::set_snow_burial(bool p_enabled) {
 	for (const Vector3i &k : drop) {
 		cells.erase(k);
 	}
+	_free_tail_blocks();
 }
 
 // Main thread, every two seconds: the laid detail cells whose snowpack has changed by a centimetre or more (snowfall,
@@ -3872,21 +3884,26 @@ void RockField3D::_update_snow_cells(double p_delta) {
 	if (!snow || !snow->has_provider()) {
 		return;
 	}
-	for (const KeyValue<Vector3i, Cell> &kv : cells) {
-		if (!_is_detail(kv.key.x) || kv.value.snow < 0.0f) {
-			continue;
+	LocalVector<Rect2> changed;
+	for (int m = 0; m < 2; m++) {
+		for (const KeyValue<Vector3i, Cell> &kv : (m == 0 ? cells : tail_cells)) {
+			if ((m == 0 && !_is_detail(kv.key.x)) || kv.value.snow < 0.0f) {
+				continue;
+			}
+			const Rect2 r = _key_rect(kv.key);
+			float sum = 0.0f;
+			for (int k = 0; k < 5; k++) {
+				const Vector2 q = k == 4 ? r.get_center() : r.position + r.size * Vector2(0.25f + 0.5f * (k % 2), 0.25f + 0.5f * (k / 2));
+				sum += MAX(snow->depth_at(Vector3(q.x, 0, q.y)), 0.0f);
+			}
+			// (Five points against the 25 it was laid with: a margin over the centimetre.)
+			if (Math::abs(sum / 5.0f - kv.value.snow) > 0.015f) {
+				changed.push_back(r);
+			}
 		}
-		const real_t ks = _cell_size(Layer(kv.key.x));
-		const Rect2 r(kv.key.y * ks, kv.key.z * ks, ks, ks);
-		float sum = 0.0f;
-		for (int k = 0; k < 5; k++) {
-			const Vector2 q = k == 4 ? r.get_center() : r.position + r.size * Vector2(0.25f + 0.5f * (k % 2), 0.25f + 0.5f * (k / 2));
-			sum += MAX(snow->depth_at(Vector3(q.x, 0, q.y)), 0.0f);
-		}
-		// (Five points against the 25 it was laid with: a margin over the centimetre.)
-		if (Math::abs(sum / 5.0f - kv.value.snow) > 0.015f) {
-			_on_relief_changed(r);
-		}
+	}
+	for (const Rect2 &r : changed) {
+		_on_relief_changed(r);
 	}
 }
 
@@ -4343,6 +4360,7 @@ void RockField3D::set_runoff_gravel(bool p_enabled) {
 	for (const Vector3i &k : drop) {
 		cells.erase(k);
 	}
+	_free_tail_blocks();
 }
 
 // The unit soil column (1 high, radius 0.9 at the top, flaring to 1.3 where it meets the ground, its sides a little
@@ -4566,6 +4584,7 @@ void RockField3D::set_rain_pedestals(bool p_enabled) {
 	for (const Vector3i &k : drop) {
 		cells.erase(k);
 	}
+	_free_tail_blocks();
 }
 
 void RockField3D::set_frost_sorting(bool p_enabled) {
@@ -4584,6 +4603,7 @@ void RockField3D::set_frost_sorting(bool p_enabled) {
 	for (const Vector3i &k : drop) {
 		cells.erase(k);
 	}
+	_free_tail_blocks();
 	if (!frost_sorting) {
 		_clear_frost_map();
 	}
@@ -4608,6 +4628,7 @@ void RockField3D::set_frost_rubble(bool p_enabled) {
 	for (const Vector3i &k : drop) {
 		cells.erase(k);
 	}
+	_free_tail_blocks();
 }
 
 void RockField3D::_watch_stand() {
@@ -4685,8 +4706,7 @@ void RockField3D::_apply_stand_changes() {
 	}
 	area = area.grow(1.0);
 	for (const KeyValue<Vector3i, DetailJob *> &kv : detail_jobs) {
-		const real_t ks = _cell_size(Layer(kv.key.x));
-		if (Rect2(kv.key.y * ks, kv.key.z * ks, ks, ks).intersects(area)) {
+		if (_key_rect(kv.key).intersects(area)) {
 			_detail_cancel();
 			break;
 		}
@@ -4704,6 +4724,19 @@ void RockField3D::_apply_stand_changes() {
 	for (const Vector3i &k : again) {
 		_free_cell(cells[k]);
 		cells.erase(k);
+		if (!streaming) {
+			_build_cell(k);
+		}
+	}
+	again.clear();
+	for (const KeyValue<Vector3i, Cell> &kv : tail_cells) {
+		if (_key_rect(kv.key).intersects(area)) {
+			again.push_back(kv.key);
+		}
+	}
+	for (const Vector3i &k : again) {
+		_free_cell(tail_cells[k]);
+		tail_cells.erase(k);
 		if (!streaming) {
 			_build_cell(k);
 		}
@@ -4759,9 +4792,8 @@ void RockField3D::_detail_prepare(DetailJob &r_job) {
 	r_job.field = this;
 	r_job.gen = _get_generator();
 	_prepare_rivers(); // the river beds' grains read them on the worker
-	const Layer layer = Layer(r_job.key.x);
-	const real_t cs = _cell_size(layer);
-	const Rect2 rect(r_job.key.y * cs, r_job.key.z * cs, cs, cs);
+	const Layer layer = _is_tail(r_job.key) ? LAYER_DETAIL_PEBBLE : Layer(r_job.key.x);
+	const Rect2 rect = _key_rect(r_job.key);
 	// The shapes the placement can pick: either rock (strata), pebble or scree family, this size class.
 	const int bin = RF_DETAIL_BIN + (layer - LAYER_DETAIL_PEBBLE);
 	const RockGenerator::RockType types[2] = { rock_type, soft_rock_type };
@@ -4793,8 +4825,11 @@ void RockField3D::_detail_prepare(DetailJob &r_job) {
 	_sample_wear(rect.grow(1.0), r_job.wear);
 	_sample_relief(rect.grow(1.0), r_job.relief);
 	// The block's shared tiles: held while the job reads them, or cut by it (_detail_compute) when there are none yet.
+	if (_is_tail(r_job.key)) {
+		return; // (a tail block's few big stones: single, no tiles)
+	}
 	r_job.block = _tile_block(r_job.key);
-	if (ground_detail_tiles && r_job.min_size <= 0.0f) {
+	if (ground_detail_tiles) {
 		TileSet **found = tile_sets.getptr(r_job.block);
 		if (found) {
 			(*found)->users++;
@@ -4865,17 +4900,34 @@ void RockField3D::_detail_compute(DetailJob &r_job) {
 		return;
 	}
 	const Vector3i key = r_job.key;
-	const Layer layer = Layer(key.x);
+	const bool tail = _is_tail(key);
+	const Layer layer = tail ? LAYER_DETAIL_PEBBLE : Layer(key.x);
 	const real_t cs = _cell_size(layer);
-	const Rect2 rect(key.y * cs, key.z * cs, cs, cs);
+	const Rect2 rect = _key_rect(key);
 	LocalVector<Stone> stones;
 	rf_job_generator = r_job.gen;
 	rf_job_wear = &r_job.wear;
 	rf_job_frost = &r_job.frost;
 	rf_job_rain = &r_job.rain;
-	rf_job_min_size = r_job.min_size;
-	_place(layer, rect, rf_hash3(key.x, key.y, key.z, uint32_t(seed) * 2654435761u), stones, &r_job.libs, &r_job.seeds);
-	rf_job_min_size = 0.0f;
+	if (tail) {
+		// Each pebble cell of the block placed as that cell places itself (its own rect and seed), keeping only the
+		// stones still big enough at that cell (the block is laid again when its nearest cell's size steps down).
+		for (int b = 0; b < TAIL_BLOCK * TAIL_BLOCK; b++) {
+			if (!(r_job.mask & (1u << b))) {
+				continue;
+			}
+			rf_job_min_size = MAX(r_job.cell_min[b], r_job.min_size);
+			const Vector3i ck(LAYER_DETAIL_PEBBLE, key.y * TAIL_BLOCK + b % TAIL_BLOCK, key.z * TAIL_BLOCK + b / TAIL_BLOCK);
+			LocalVector<Stone> part;
+			_place(layer, Rect2(ck.y * cs, ck.z * cs, cs, cs), rf_hash3(ck.x, ck.y, ck.z, uint32_t(seed) * 2654435761u), part, &r_job.libs, &r_job.seeds);
+			for (const Stone &st : part) {
+				stones.push_back(st);
+			}
+		}
+		rf_job_min_size = 0.0f;
+	} else {
+		_place(layer, rect, rf_hash3(key.x, key.y, key.z, uint32_t(seed) * 2654435761u), stones, &r_job.libs, &r_job.seeds);
+	}
 	rf_job_wear = nullptr; // (the shared tiles below are cut from unworn ground: they stand for the block's ground)
 	rf_job_frost = nullptr;
 	rf_job_rain = nullptr;
@@ -4923,7 +4975,7 @@ void RockField3D::_detail_compute(DetailJob &r_job) {
 	// Tiles of piles: some squares of the cell drawn as placements of tiles cut from its own grains (their grains
 	// replaced by the tile's, so what is drawn is what the finer layers and the contacts see).
 	LocalVector<int> place;
-	if (ground_detail_tiles && r_job.min_size <= 0.0f) { // (a tail cell's few big stones: single)
+	if (ground_detail_tiles && !tail) { // (a tail block's few big stones: single)
 		if (r_job.new_set) {
 			// The block's shared tiles: squares spread over the block (by their hash), each placed on its own without
 			// the coarse stones round it (they shape only the grains next to them, which no tile square takes), so the
@@ -5540,11 +5592,13 @@ void RockField3D::_detail_job(void *p_job) {
 
 // Main thread: the cell's MultiMeshes, one buffer upload each.
 void RockField3D::_detail_commit(DetailJob &r_job) {
-	const Layer layer = Layer(r_job.key.x);
+	const bool tail = _is_tail(r_job.key);
+	const Layer layer = tail ? LAYER_DETAIL_PEBBLE : Layer(r_job.key.x);
 	const real_t cs = _cell_size(layer);
-	const real_t vis = _detail_radius(layer) + cs;
+	const real_t vis = tail ? detail_tail_radius + _key_size(r_job.key) : layer_radius[layer] + cs;
 	Cell cell;
 	cell.min_size = r_job.min_size;
+	cell.mask = r_job.mask;
 	cell.stones = r_job.stones;
 	cell.standing = r_job.standing;
 	cell.snow = snow_burial ? r_job.snow.mean : -1.0f; // (0 with no snow yet: a pack arriving later lays it again)
@@ -5730,7 +5784,7 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 		cell.instances.push_back(mmi);
 		pedestal_stones[2].add(uint64_t(n));
 	}
-	cells.insert(r_job.key, cell);
+	(tail ? tail_cells : cells).insert(r_job.key, cell);
 }
 
 // Adds the finished jobs still wanted (within p_budget_msec unless p_wait), drops the rest.
@@ -5748,18 +5802,27 @@ void RockField3D::_detail_finish(bool p_wait, real_t p_budget_msec) {
 			continue;
 		}
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		if (_is_tail(kv.key)) {
+			// A tail block laid again (the camera came closer, or the class's reach moved over it) takes the old one's
+			// place as it goes in, so its stones never blink out.
+			float ms;
+			uint16_t mk;
+			if (_layer_on(LAYER_DETAIL_PEBBLE) && _tail_want(kv.key, dc, ms, mk)) {
+				if (Cell *had = tail_cells.getptr(kv.key)) {
+					_free_cell(*had);
+					tail_cells.erase(kv.key);
+				}
+				_detail_commit(*job);
+			}
+			memdelete(job);
+			done.push_back(kv.key);
+			continue;
+		}
 		const Layer layer = Layer(kv.key.x);
 		const real_t cs = _cell_size(layer);
 		const Vector2 c((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs);
 		_tile_set_adopt(*job);
-		Cell *had = cells.getptr(kv.key);
-		if (had && had->min_size > job->min_size) {
-			// A tail cell laid again with smaller stones (the camera came closer): the new one takes its place.
-			_free_cell(*had);
-			cells.erase(kv.key);
-			had = nullptr;
-		}
-		if (_layer_on(layer) && !had && c.distance_to(Vector2(dc.x, dc.z)) <= _detail_radius(layer) + cs * 1.5f) {
+		if (_layer_on(layer) && !cells.has(kv.key) && c.distance_to(Vector2(dc.x, dc.z)) <= layer_radius[layer] + cs * 1.5f) {
 			_detail_commit(*job);
 		}
 		_tile_set_drop(*job); // the cell holds its own
@@ -5899,14 +5962,21 @@ void RockField3D::_build_cell(const Vector3i &p_key) {
 		int &n;
 		~Done() { n--; }
 	} done{ building };
+	if (_is_tail(p_key)) {
+		DetailJob job;
+		job.key = p_key;
+		if (!_layer_on(LAYER_DETAIL_PEBBLE) || !_tail_want(p_key, _detail_center(), job.min_size, job.mask, job.cell_min)) {
+			return;
+		}
+		_detail_prepare(job);
+		_detail_compute(job);
+		_detail_commit(job);
+		return;
+	}
 	const Layer layer = Layer(p_key.x);
 	if (_is_detail(layer)) {
 		DetailJob job;
 		job.key = p_key;
-		job.min_size = _detail_tail_size(p_key, _detail_center());
-		if (job.min_size < 0.0f) {
-			return;
-		}
 		_detail_prepare(job);
 		_detail_compute(job);
 		_tile_set_adopt(job);
@@ -6867,13 +6937,46 @@ void RockField3D::_update_streaming(bool p_all) {
 		const real_t cs = _cell_size(layer);
 		const Vector2 c((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs);
 		const Vector3 lc = _is_detail(layer) ? dc : tp;
-		if (!_layer_on(layer) || c.distance_to(Vector2(lc.x, lc.z)) > (_is_detail(layer) ? _detail_radius(layer) : layer_radius[layer]) + cs * 1.5f) {
+		const real_t dist = c.distance_to(Vector2(lc.x, lc.z));
+		bool out = !_layer_on(layer) || dist > layer_radius[layer] + cs * 1.5f;
+		if (out && layer == LAYER_DETAIL_PEBBLE && _layer_on(layer) && dist <= detail_tail_radius) {
+			// Kept until its tail block holds its big stones (no gap while the block is laid again).
+			const Vector3i bk(LAYER_MAX, int(Math::floor(float(kv.key.y) / TAIL_BLOCK)), int(Math::floor(float(kv.key.z) / TAIL_BLOCK)));
+			const Cell *b = tail_cells.getptr(bk);
+			const int bit = (kv.key.y - bk.y * TAIL_BLOCK) + TAIL_BLOCK * (kv.key.z - bk.z * TAIL_BLOCK);
+			out = b && (b->mask & (1u << bit));
+		}
+		if (out) {
 			_free_cell(kv.value);
 			drop.push_back(kv.key);
 		}
 	}
 	for (const Vector3i &k : drop) {
 		cells.erase(k);
+	}
+	// Tail blocks: dropped past the tail, or once the class's reach covers them and the pebble cells under them are down.
+	drop.clear();
+	for (KeyValue<Vector3i, Cell> &kv : tail_cells) {
+		float ms;
+		uint16_t mk;
+		if (_layer_on(LAYER_DETAIL_PEBBLE) && _tail_want(kv.key, dc, ms, mk)) {
+			continue;
+		}
+		bool out = true;
+		const Rect2 br = _key_rect(kv.key);
+		const Vector2 nearest(CLAMP(dc.x, br.position.x, br.get_end().x), CLAMP(dc.z, br.position.y, br.get_end().y));
+		if (_layer_on(LAYER_DETAIL_PEBBLE) && nearest.distance_to(Vector2(dc.x, dc.z)) <= detail_tail_radius) {
+			for (int b = 0; b < TAIL_BLOCK * TAIL_BLOCK && out; b++) {
+				out = !(kv.value.mask & (1u << b)) || cells.has(Vector3i(LAYER_DETAIL_PEBBLE, kv.key.y * TAIL_BLOCK + b % TAIL_BLOCK, kv.key.z * TAIL_BLOCK + b / TAIL_BLOCK));
+			}
+		}
+		if (out) {
+			_free_cell(kv.value);
+			drop.push_back(kv.key);
+		}
+	}
+	for (const Vector3i &k : drop) {
+		tail_cells.erase(k);
 	}
 	_update_thinning(tp);
 	_update_far(tp, p_all);
@@ -6896,24 +6999,47 @@ void RockField3D::_update_streaming(bool p_all) {
 			continue;
 		}
 		const real_t cs = _cell_size(Layer(l));
-		const real_t r = _is_detail(l) ? _detail_radius(l) : layer_radius[l];
+		const real_t r = layer_radius[l];
 		const Vector3 lc = _is_detail(l) ? dc : tp;
 		const int x0 = int(Math::floor((lc.x - r) / cs)), x1 = int(Math::floor((lc.x + r) / cs));
 		const int z0 = int(Math::floor((lc.z - r) / cs)), z1 = int(Math::floor((lc.z + r) / cs));
 		for (int z = z0; z <= z1; z++) {
 			for (int x = x0; x <= x1; x++) {
 				const Vector3i key(l, x, z);
-				const Cell *had = cells.getptr(key);
-				const float ts = l == LAYER_DETAIL_PEBBLE ? _detail_tail_size(key, lc) : 0.0f;
-				if (ts < 0.0f || (had && had->min_size <= ts)) {
-					continue; // (a tail cell whose camera came closer is laid again with its smaller stones)
+				if (cells.has(key)) {
+					continue;
 				}
 				const Rect2 rect(x * cs, z * cs, cs, cs);
 				const Vector2 nearest(CLAMP(lc.x, rect.position.x, rect.get_end().x), CLAMP(lc.z, rect.position.y, rect.get_end().y));
 				const real_t d = nearest.distance_to(Vector2(lc.x, lc.z));
 				if (d <= r) {
-					want.push_back({ key, d, ts > 0.0f });
+					want.push_back({ key, d });
 				}
+			}
+		}
+	}
+	// The pebbles' tail blocks: wanted where missing, or laid again once the camera has come a size step closer or the
+	// class's reach has moved over some of their cells.
+	if (detail_tail_radius > 0.0 && _layer_on(LAYER_DETAIL_PEBBLE)) {
+		const real_t bs = _key_size(Vector3i(LAYER_MAX, 0, 0));
+		const real_t r = detail_tail_radius;
+		const int x0 = int(Math::floor((dc.x - r) / bs)), x1 = int(Math::floor((dc.x + r) / bs));
+		const int z0 = int(Math::floor((dc.z - r) / bs)), z1 = int(Math::floor((dc.z + r) / bs));
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				const Vector3i key(LAYER_MAX, x, z);
+				float ms;
+				uint16_t mk;
+				if (!_tail_want(key, dc, ms, mk)) {
+					continue;
+				}
+				const Cell *had = tail_cells.getptr(key);
+				if (had && had->mask == mk && had->min_size <= ms) {
+					continue;
+				}
+				const Rect2 rect(x * bs, z * bs, bs, bs);
+				const Vector2 nearest(CLAMP(dc.x, rect.position.x, rect.get_end().x), CLAMP(dc.z, rect.position.y, rect.get_end().y));
+				want.push_back({ key, nearest.distance_to(Vector2(dc.x, dc.z)), true });
 			}
 		}
 	}
@@ -6934,7 +7060,7 @@ void RockField3D::_update_streaming(bool p_all) {
 	const int max_jobs = MAX(1, WorkerThreadPool::get_singleton()->get_thread_count() - 1);
 	LocalVector<Rect2> unbuilt; // wanted cells of the coarse layers not down yet
 	for (const Want &w : want) {
-		if (!_is_detail(w.key.x)) {
+		if (!_is_detail(w.key.x) && !w.tail) {
 			const real_t cs = _cell_size(Layer(w.key.x));
 			unbuilt.push_back(Rect2(w.key.y * cs, w.key.z * cs, cs, cs));
 		}
@@ -6947,7 +7073,7 @@ void RockField3D::_update_streaming(bool p_all) {
 	int detail_layer = -1;
 	bool layer_waiting = false;
 	for (const Want &w : want) {
-		if (!_is_detail(w.key.x)) {
+		if (!_is_detail(w.key.x) && !w.tail) {
 			continue;
 		}
 		if (w.key.x != detail_layer) {
@@ -6956,8 +7082,7 @@ void RockField3D::_update_streaming(bool p_all) {
 			}
 			detail_layer = w.key.x;
 		}
-		const real_t cs = _cell_size(Layer(w.key.x));
-		const Rect2 near_rect = Rect2(w.key.y * cs, w.key.z * cs, cs, cs).grow(4.5);
+		const Rect2 near_rect = _key_rect(w.key).grow(4.5);
 		bool blocked = false;
 		for (const Rect2 &r : unbuilt) {
 			if (r.intersects(near_rect)) {
@@ -6969,7 +7094,7 @@ void RockField3D::_update_streaming(bool p_all) {
 			layer_waiting = true;
 			continue;
 		}
-		if (threads && ground_detail_tiles) {
+		if (threads && ground_detail_tiles && !w.tail) {
 			// Its block's shared tiles are being cut by another cell's job: wait for them rather than cut them twice.
 			const Vector3i b = _tile_block(w.key);
 			if (!tile_sets.has(b) && tile_set_pending.has(b)) {
@@ -6985,7 +7110,9 @@ void RockField3D::_update_streaming(bool p_all) {
 			const uint64_t tp0 = OS::get_singleton()->get_ticks_usec();
 			DetailJob *job = memnew(DetailJob);
 			job->key = w.key;
-			job->min_size = MAX(_detail_tail_size(w.key, dc), 0.0f);
+			if (w.tail) {
+				_tail_want(w.key, dc, job->min_size, job->mask, job->cell_min);
+			}
 			_detail_prepare(*job);
 			job->task = WorkerThreadPool::get_singleton()->add_native_task(&RockField3D::_detail_job, job, false, "RockField3D ground detail");
 			detail_jobs.insert(w.key, job);
@@ -7004,7 +7131,7 @@ void RockField3D::_update_streaming(bool p_all) {
 	// off (or the landforms with cave mouths on).
 	const bool cthreads = cell_threads && !p_all;
 	for (const Want &w : want) {
-		if (_is_detail(w.key.x)) {
+		if (_is_detail(w.key.x) || w.tail) {
 			continue;
 		}
 		if (cthreads && !(cave_mouths && w.key.x == LAYER_LANDFORM)) {
@@ -8686,6 +8813,7 @@ void RockField3D::clear() {
 		_free_cell(kv.value);
 	}
 	cells.clear();
+	_free_tail_blocks();
 	stone_count = 0;
 	_clear_close_up();
 }
@@ -8711,27 +8839,42 @@ int RockField3D::build_area(const Rect2 &p_rect) {
 			for (int x = x0; x <= x1; x++) {
 				const Vector3i key(l, x, z);
 				if (_is_detail(l)) {
-					// Ground detail only within its reach of the target, as streaming keeps it (the pebbles' big
-					// stones on to theirs).
+					// Ground detail only within its reach of the target, as streaming keeps it.
 					const Rect2 rect(x * cs, z * cs, cs, cs);
 					const Vector2 nearest(CLAMP(tp.x, rect.position.x, rect.get_end().x), CLAMP(tp.z, rect.position.y, rect.get_end().y));
-					if (nearest.distance_to(Vector2(tp.x, tp.z)) > _detail_radius(l)) {
+					if (nearest.distance_to(Vector2(tp.x, tp.z)) > layer_radius[l]) {
 						continue;
-					}
-					const float ts = _detail_tail_size(key, tp);
-					Cell *had = cells.getptr(key);
-					if (ts < 0.0f || (had && had->min_size <= ts)) {
-						continue;
-					}
-					if (had) {
-						_free_cell(*had);
-						cells.erase(key);
 					}
 				}
 				if (!cells.has(key)) {
 					_build_cell(key);
 					built++;
 				}
+			}
+		}
+	}
+	// The pebbles' tail blocks (their big stones past the class's reach).
+	if (detail_tail_radius > 0.0 && _layer_on(LAYER_DETAIL_PEBBLE)) {
+		const real_t bs = _key_size(Vector3i(LAYER_MAX, 0, 0));
+		const int x0 = int(Math::floor(p_rect.position.x / bs)), x1 = int(Math::floor(p_rect.get_end().x / bs));
+		const int z0 = int(Math::floor(p_rect.position.y / bs)), z1 = int(Math::floor(p_rect.get_end().y / bs));
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				const Vector3i key(LAYER_MAX, x, z);
+				float ms;
+				uint16_t mk;
+				if (!_tail_want(key, tp, ms, mk)) {
+					continue;
+				}
+				if (Cell *had = tail_cells.getptr(key)) {
+					if (had->mask == mk && had->min_size <= ms) {
+						continue;
+					}
+					_free_cell(*had);
+					tail_cells.erase(key);
+				}
+				_build_cell(key);
+				built++;
 			}
 		}
 	}
@@ -10370,29 +10513,54 @@ void RockField3D::_update_detail_radii() {
 	}
 }
 
-// A pebble cell's smallest stone: 0 within the class's reach (all of them), the size still ground_detail_pixels tall at
-// the cell's nearest point past it (stepped by a quarter, so a cell is laid again only when the camera has come a good
-// way closer), -1 past the tail (none).
-float RockField3D::_detail_tail_size(const Vector3i &p_key, const Vector3 &p_center) const {
-	if (p_key.x != LAYER_DETAIL_PEBBLE) {
-		return 0.0f;
+// A tail block: its pebble cells past the class's reach and within the tail (mask), and the smallest stone it keeps:
+// the size still ground_detail_pixels tall at the nearest of them, stepped by a quarter so a block is laid again only
+// when the camera has come a good way closer. False when it holds none.
+bool RockField3D::_tail_want(const Vector3i &p_key, const Vector3 &p_center, float &r_min_size, uint16_t &r_mask, float *r_cell_min) const {
+	r_min_size = 0.0f;
+	r_mask = 0;
+	if (detail_tail_radius <= 0.0 || detail_pixel <= 0.0) {
+		return false;
 	}
 	const real_t cs = _cell_size(LAYER_DETAIL_PEBBLE);
-	const Rect2 rect(p_key.y * cs, p_key.z * cs, cs, cs);
-	const Vector2 nearest(CLAMP(p_center.x, rect.position.x, rect.get_end().x), CLAMP(p_center.z, rect.position.y, rect.get_end().y));
-	const real_t d = nearest.distance_to(Vector2(p_center.x, p_center.z));
-	if (d <= layer_radius[LAYER_DETAIL_PEBBLE]) {
-		return 0.0f;
+	const Vector2 c(p_center.x, p_center.z);
+	real_t dmin = 1e30;
+	for (int b = 0; b < TAIL_BLOCK * TAIL_BLOCK; b++) {
+		const Rect2 r((p_key.y * TAIL_BLOCK + b % TAIL_BLOCK) * cs, (p_key.z * TAIL_BLOCK + b / TAIL_BLOCK) * cs, cs, cs);
+		const real_t d = Vector2(CLAMP(c.x, r.position.x, r.get_end().x), CLAMP(c.y, r.position.y, r.get_end().y)).distance_to(c);
+		if (d > layer_radius[LAYER_DETAIL_PEBBLE] && d <= detail_tail_radius) {
+			r_mask |= uint16_t(1u << b);
+			dmin = MIN(dmin, d);
+		}
+		if (r_cell_min) {
+			const float s = float(d * ground_detail_pixels * detail_pixel);
+			r_cell_min[b] = s > 0.0f ? Math::pow(1.25f, Math::floor(Math::log(s) / Math::log(1.25f))) : 0.0f;
+		}
 	}
-	if (d > detail_tail_radius || detail_pixel <= 0.0) {
-		return -1.0f;
+	if (!r_mask) {
+		return false;
 	}
-	const float s = float(d * ground_detail_pixels * detail_pixel);
-	return Math::pow(1.25f, Math::floor(Math::log(s) / Math::log(1.25f)));
+	const float s = float(dmin * ground_detail_pixels * detail_pixel);
+	r_min_size = Math::pow(1.25f, Math::floor(Math::log(s) / Math::log(1.25f)));
+	return true;
+}
+
+void RockField3D::_free_tail_blocks() {
+	for (KeyValue<Vector3i, Cell> &kv : tail_cells) {
+		_free_cell(kv.value);
+	}
+	tail_cells.clear();
 }
 
 void RockField3D::set_ground_detail_tail(bool p_enabled) {
+	if (ground_detail_tail == p_enabled) {
+		return;
+	}
 	ground_detail_tail = p_enabled;
+	if (!p_enabled) {
+		_detail_cancel();
+		_free_tail_blocks();
+	}
 	_update_detail_radii();
 }
 
@@ -11619,6 +11787,7 @@ void RockField3D::set_ground_wear(bool p_enabled) {
 	for (const Vector3i &k : drop) {
 		cells.erase(k);
 	}
+	_free_tail_blocks();
 }
 
 // Off: the river beds keep only the river layer's stones (their grains and their far cover go; cells already built
@@ -11640,6 +11809,7 @@ void RockField3D::set_ground_detail_rivers(bool p_enabled) {
 	for (const Vector3i &k : drop) {
 		cells.erase(k);
 	}
+	_free_tail_blocks();
 }
 
 // Off: every grain its own instance (cells already built are built again).
@@ -11659,6 +11829,7 @@ void RockField3D::set_ground_detail_tiles(bool p_enabled) {
 	for (const Vector3i &k : drop) {
 		cells.erase(k);
 	}
+	_free_tail_blocks();
 }
 
 void RockField3D::set_ledge_slabs(bool p_enabled) {
@@ -11916,6 +12087,7 @@ void RockField3D::set_ground_detail(bool p_enabled) {
 		for (const Vector3i &k : drop) {
 			cells.erase(k);
 		}
+		_free_tail_blocks();
 	}
 	_update_detail_radii();
 }
