@@ -12310,8 +12310,16 @@ Callable TerrainGenerator3D::get_bake_button() {
 
 PackedStringArray TerrainGenerator3D::get_configuration_warnings() const {
 	PackedStringArray warnings = Node3D::get_configuration_warnings();
-	if (is_inside_tree() && !_get_terrain_node()) {
-		warnings.push_back(RTR("Set terrain to a Terrain3D or a CollisionShape3D with a HeightMapShape3D (or set a deformer that has one)."));
+	// A Landscape3D drawing this generator (its source) needs no terrain node.
+	bool drawn = false;
+	List<Connection> readers;
+	get_signal_connection_list(SNAME("generated"), &readers);
+	for (const Connection &c : readers) {
+		const Object *o = c.callable.get_object();
+		drawn = drawn || (o && o->is_class("Landscape3D"));
+	}
+	if (is_inside_tree() && !drawn && !_get_terrain_node()) {
+		warnings.push_back(RTR("Set terrain to a Terrain3D or a CollisionShape3D with a HeightMapShape3D (or set a deformer that has one), or draw it with a Landscape3D whose source is this generator."));
 	}
 	if (detail_enabled && detail_octaves > 0 && is_inside_tree()) {
 		TerrainDeformer3D::Grid grid;

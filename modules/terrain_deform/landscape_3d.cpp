@@ -4557,6 +4557,7 @@ void Landscape3D::_auto_connect() {
 		return;
 	}
 	gen->connect(SNAME("generated"), callable_mp(this, &Landscape3D::_on_source_generated));
+	gen->update_configuration_warnings(); // drawn now: no terrain node needed
 	auto_source = gen->get_instance_id();
 	if (gen->has_result() && chunks.is_empty()) {
 		_on_source_generated();
@@ -4568,6 +4569,7 @@ void Landscape3D::_auto_disconnect() {
 		const Callable cb = callable_mp(this, &Landscape3D::_on_source_generated);
 		if (gen->is_connected(SNAME("generated"), cb)) {
 			gen->disconnect(SNAME("generated"), cb);
+			gen->update_configuration_warnings();
 		}
 	}
 	auto_source = ObjectID();
