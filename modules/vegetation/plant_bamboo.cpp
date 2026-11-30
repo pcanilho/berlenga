@@ -54,6 +54,10 @@ void PlantGenerator::_add_culm(const LocalVector<Transform3D> &p_rings, const Lo
 	const int first = b.verts.size();
 	const float h = MAX(p_height, 0.01f);
 	float run = 0.0f;
+	// The culm's age (Flora of China, P. edulis: internodes purple-green at first, becoming grey-green, white
+	// powdery): a young culm darker and purplish, an old one paler grey-green, the stem colour the powdery mean.
+	const float age = _rand(0.0f, 1.0f);
+	const Color tint = Color(0.5f, 0.6f, 0.4f).lerp(Color(0.66f, 0.74f, 0.56f), age * age);
 	for (uint32_t i = 0; i < p_rings.size(); i++) {
 		if (i > 0) {
 			run += p_rings[i].origin.distance_to(p_rings[i - 1].origin);
@@ -69,8 +73,13 @@ void PlantGenerator::_add_culm(const LocalVector<Transform3D> &p_rings, const Lo
 			b.uvs.push_back(Vector2(float(s) / sides, run));
 			b.uv2s.push_back(Vector2(wind, 0.0f));
 			// The node's crease shaded a little, the culm's foot by the grove.
-			const float ao = (0.72f + 0.28f * MIN(wind * 4.0f, 1.0f)) * (sh.x > p_shape[MIN(i + 1, p_rings.size() - 1u)].x * 1.04f ? 0.9f : 1.0f);
-			b.colors.push_back(Color(ao, ao, ao));
+			const bool ridge = sh.x > p_shape[MIN(i + 1, p_rings.size() - 1u)].x * 1.04f;
+			const float ao = (0.72f + 0.28f * MIN(wind * 4.0f, 1.0f)) * (ridge ? 0.82f : 1.0f);
+			// Older culms grey with lichen in patches, most near the foot.
+			const float n = Math::sin(a * 2.0f + run * 3.1f + age * 17.0f) * Math::sin(a * 3.0f - run * 4.7f + age * 5.0f);
+			const float lichen = CLAMP((n - 0.35f) * 3.0f, 0.0f, 1.0f) * age * (1.0f - 0.6f * wind);
+			const Color cc = tint.lerp(Color(0.95f, 0.93f, 0.95f), lichen);
+			b.colors.push_back(Color(cc.r * ao, cc.g * ao, cc.b * ao));
 		}
 	}
 	for (uint32_t i = 0; i + 1 < p_rings.size(); i++) {
@@ -89,7 +98,7 @@ void PlantGenerator::_build_bamboo() {
 	const float height = _rand(5.5f, 9.0f);
 	// Basal diameter about 0.55% of the height (garden Phyllostachys: P. aurea 6 to 8 m by 2 to 4 cm, P. aureosulcata
 	// 6 to 8 m by 3 to 4 cm; an estimate from nursery and flora figures).
-	const float r0 = height * _rand(0.0024f, 0.0031f);
+	const float r0 = height * _rand(0.0027f, 0.0035f);
 	// Internodes: short at the foot, longest in the middle of the culm, shorter again to the top (as measured along
 	// moso culms; the longest 35 to 50 cm in P. edulis, here scaled to the culm).
 	const int nodes = int(_rand(24.0f, 30.0f));
@@ -152,6 +161,7 @@ void PlantGenerator::_build_bamboo() {
 	}
 	const int sides = r0 > 0.015f ? 14 : 12;
 	_add_culm(rings, shape, sides, height);
+	const int branch_colors_from = builders[SURFACE_STEM].colors.size();
 
 	// The leaf: lanceolate with a short petiole-like base, held out and drooping (8 to 14 cm by 1 to 1.6 cm).
 	Leaf lf;
@@ -159,12 +169,14 @@ void PlantGenerator::_build_bamboo() {
 	lf.petiole = 0.06f;
 	lf.fold = 0.25f;
 	lf.segments = 4;
-	auto leaf_fan = [&](const Transform3D &p_tip, const Vector3 &p_out, float p_size) {
-		const int n = int(_rand(3.0f, 6.99f));
+	auto leaf_fan = [&](const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min = 3, int p_max = 6) {
+		// 3 to 6 blades a branchlet (GrassBase; P. edulis 2 to 4), set two-ranked near its tip, the blades hanging
+		// below the twig from their pseudo-petioles: a Phyllostachys crown reads as drooping layered sprays.
+		const int n = int(_rand(float(p_min), float(p_max) + 0.99f));
 		const Vector3 side = p_out.cross(Vector3(0, 1, 0)).normalized();
 		for (int k = 0; k < n; k++) {
 			const float spread = (n > 1 ? (float(k) / (n - 1) - 0.5f) : 0.0f) * _rand(1.2f, 1.9f);
-			const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.55f, 0.1f), 0)).normalized();
+			const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.95f, -0.2f), 0)).normalized();
 			Leaf l = lf;
 			l.length = _rand(0.09f, 0.15f) * p_size;
 			l.width = l.length * _rand(0.1f, 0.13f);
@@ -190,9 +202,9 @@ void PlantGenerator::_build_bamboo() {
 			const Vector3 out = (cx * Math::cos(baz) + cy * Math::sin(baz)).normalized();
 			const float ang = Math::deg_to_rad(_rand(35.0f, 55.0f)) + 0.25f * u;
 			const Vector3 d = (cz * Math::cos(ang) + out * Math::sin(ang)).normalized();
-			const float blen = height * (bi == 0 ? 0.13f : 0.08f) * (0.35f + 0.65f * Math::sin(float(Math::PI) * MIN(0.3f + u * 0.85f, 1.0f))) * _rand(0.8f, 1.15f);
+			const float blen = height * (bi == 0 ? 0.16f : 0.1f) * (0.35f + 0.65f * Math::sin(float(Math::PI) * MIN(0.3f + u * 0.85f, 1.0f))) * _rand(0.8f, 1.15f);
 			const Transform3D bb(bam_frame(d, Vector3(0, 1, 0)), nf.origin + out * shape[0].x * 0.6f);
-			const float droop = _rand(0.4f, 0.8f);
+			const float droop = _rand(0.7f, 1.2f);
 			const LocalVector<Transform3D> bf = _stem_frames(bb, blen, droop, 6);
 			(void)_add_stem(bb, blen, r0 * (bi == 0 ? 0.17f : 0.12f), r0 * 0.05f, droop, 6, 0.3f);
 			// Phyllostachys branches rebranch densely: a branchlet at every few centimetres, many forking again.
@@ -209,7 +221,14 @@ void PlantGenerator::_build_bamboo() {
 				Vector3 fo = tip.basis.get_column(2);
 				fo.y *= 0.3f;
 				leaf_fan(tip, fo.length_squared() > 1e-6f ? fo.normalized() : out, 1.0f - 0.2f * u);
-				if (tl > 0.09f && rng.randf() < 0.6f) {
+				// Older leaves along the branchlet below its tip, alternating sides.
+				for (int q = 1; q <= (tl > 0.1f ? 2 : 1); q++) {
+					const float qa = float(q) / 3.0f;
+					Vector3 qo = (td + at.basis.get_column(0) * (q % 2 ? 0.9f : -0.9f));
+					qo.y *= 0.3f;
+					leaf_fan(Transform3D(tb.basis, tb.origin + td * tl * (1.0f - qa)), qo.length_squared() > 1e-6f ? qo.normalized() : out, 0.85f, 1, 2);
+				}
+				if (tl > 0.08f && rng.randf() < 0.75f) {
 					// A fork half way along with its own fan.
 					const Transform3D mid(tb.basis, tb.origin + td * tl * 0.5f);
 					const Vector3 fd = (td + at.basis.get_column(1) * _rand(-0.8f, 0.8f) + Vector3(0, _rand(-0.3f, 0.2f), 0)).normalized();
@@ -227,6 +246,12 @@ void PlantGenerator::_build_bamboo() {
 	to.y = 0.0f;
 	leaf_fan(top, to.length_squared() > 1e-6f ? to.normalized() : lean_dir, 0.8f);
 	leaf_fan(top, -(to.length_squared() > 1e-6f ? to.normalized() : lean_dir).rotated(Vector3(0, 1, 0), 0.8f), 0.7f);
+	// Branches and branchlets stay green, the culm's stem colour being its pale powdery grey-green.
+	PackedColorArray &bc = builders[SURFACE_STEM].colors;
+	Color *w = bc.ptrw();
+	for (int k = branch_colors_from; k < bc.size(); k++) {
+		w[k] = Color(w[k].r * 0.6f, w[k].g * 0.7f, w[k].b * 0.42f, w[k].a);
+	}
 }
 
 TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season) {
