@@ -3,7 +3,7 @@
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                                BERLENGA                                */
-/*                      https://berlenga.canilho.net                      */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
@@ -586,7 +586,20 @@ void WeatherMap3D::_allocate() {
 }
 
 float WeatherMap3D::_cloud_noise(Vector2 p_xz) const {
-	return WeatherClouds::cover_noise(p_xz, cloud_drift, cloud_scale, _cloud_evolve());
+	return WeatherClouds::cover_noise(_cloud_stretched(p_xz), cloud_drift, cloud_scale, _cloud_evolve());
+}
+
+// Wind-drawn cloud: in a strong wind the boundary layer's cloud streams out along it, its elements and patches
+// longer along the wind than across (cloud streets and wind-row stratocumulus: LeMone 1973, Etling and Brown 1993,
+// the rolls' clouds 2 to 4 times longer than wide in winds of 10 m/s and more; the stratocumulus cells' sc_roll
+// is the same). From none at 5 m/s to 2.5 times at 15 m/s, scaled by cloud_wind_stretch.
+float WeatherMap3D::_cloud_stretch() const {
+	return 1.0f + 1.5f * cloud_wind_stretch * Math::smoothstep(5.0f, 15.0f, cur_wind_speed);
+}
+
+Vector2 WeatherMap3D::_cloud_stretched(Vector2 p_xz) const {
+	const Vector2 d = cur_wind_direction.length_squared() > 1e-8f ? cur_wind_direction.normalized() : Vector2(1, 0);
+	return WeatherClouds::wind_stretch(p_xz, cloud_drift, d, _cloud_stretch());
 }
 
 float WeatherMap3D::_cloud_evolve() const {
@@ -1144,7 +1157,7 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 		// Broken cloud: the cover is the coverage threshold of a drifting noise field (as Nubis's
 		// coverage remaps its noise), so a 0.4 sky is 40% clouds in patches, not a 40% grey.
 		if (cloud_variation > 0.0f) {
-			cover = CLAMP(cover + (WeatherClouds::cover_noise(c.cover_noise, p) - 0.5f) * 2.0f * cloud_variation * MIN(1.0f, 2.5f * cover), 0.0f, 1.0f);
+			cover = CLAMP(cover + (WeatherClouds::cover_noise(c.cover_noise, _cloud_stretched(p)) - 0.5f) * 2.0f * cloud_variation * MIN(1.0f, 2.5f * cover), 0.0f, 1.0f);
 		}
 		// The foehn gap: the descending lee air dries and dissolves the cloud over it (the wall stays on the crest).
 		if (c.foehn) {
@@ -3897,6 +3910,10 @@ void WeatherMap3D::set_cloud_size_mix(float p_mix) {
 	cloud_size_mix = CLAMP(p_mix, 0.0f, 1.0f);
 }
 
+void WeatherMap3D::set_cloud_wind_stretch(float p_scale) {
+	cloud_wind_stretch = MAX(p_scale, 0.0f);
+}
+
 void WeatherMap3D::set_high_cloud_cover(float p_cover) {
 	high_cloud_cover = CLAMP(p_cover, 0.0f, 1.0f);
 }
@@ -4099,6 +4116,8 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 	// Stratocumulus cells line up along the boundary layer's wind into rolls once it mixes the layer.
 	st.sc_dir = cur_wind_direction.length_squared() > 1e-8f ? cur_wind_direction.normalized() : Vector2(1, 0);
 	st.sc_roll = 1.0f + 1.0f * Math::smoothstep(4.0f, 9.0f, cur_wind_speed);
+	st.stretch_dir = st.sc_dir;
+	st.stretch = _cloud_stretch();
 	st.air_y0 = ground_height;
 	st.evolve = _cloud_evolve();
 	if (cloud_evolution) {
@@ -5445,6 +5464,8 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_cloud_shear"), &WeatherMap3D::get_cloud_shear);
 	ClassDB::bind_method(D_METHOD("set_cloud_size_mix", "mix"), &WeatherMap3D::set_cloud_size_mix);
 	ClassDB::bind_method(D_METHOD("get_cloud_size_mix"), &WeatherMap3D::get_cloud_size_mix);
+	ClassDB::bind_method(D_METHOD("set_cloud_wind_stretch", "scale"), &WeatherMap3D::set_cloud_wind_stretch);
+	ClassDB::bind_method(D_METHOD("get_cloud_wind_stretch"), &WeatherMap3D::get_cloud_wind_stretch);
 	ClassDB::bind_method(D_METHOD("set_high_cloud_cover", "cover"), &WeatherMap3D::set_high_cloud_cover);
 	ClassDB::bind_method(D_METHOD("get_high_cloud_cover"), &WeatherMap3D::get_high_cloud_cover);
 	ClassDB::bind_method(D_METHOD("set_high_cloud_height", "height"), &WeatherMap3D::set_high_cloud_height);
@@ -5556,6 +5577,7 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_churn", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater,suffix:m/s"), "set_cloud_churn", "get_cloud_churn");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_shear", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_cloud_shear", "get_cloud_shear");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_size_mix", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_cloud_size_mix", "get_cloud_size_mix");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_wind_stretch", PROPERTY_HINT_RANGE, "0,3,0.01"), "set_cloud_wind_stretch", "get_cloud_wind_stretch");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "high_cloud_cover", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_high_cloud_cover", "get_high_cloud_cover");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "high_cloud_height", PROPERTY_HINT_RANGE, "1000,15000,10,suffix:m"), "set_high_cloud_height", "get_high_cloud_height");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "high_cloud_optical_depth", PROPERTY_HINT_RANGE, "0,5,0.01"), "set_high_cloud_optical_depth", "get_high_cloud_optical_depth");

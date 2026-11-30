@@ -1,7 +1,7 @@
 #define MyAppName "Berlenga"
 #define MyAppVersion "4.8"
 #define MyAppPublisher "Berlenga contributors"
-#define MyAppURL "https://berlenga.canilho.net/"
+#define MyAppURL "https://berlenga.dev/"
 #define MyAppExeName "godot.exe"
 
 [Setup]

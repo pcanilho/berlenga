@@ -3991,6 +3991,16 @@ func _weather_settings() -> void:
 			weather.cloud_regime_from_weather = args.get("cloud-regime", "0") != "0"
 	if args.has("cloud-variation"):
 		weather.cloud_variation = float(args["cloud-variation"]) # --cloud-variation=V: regional cover variation
+	if args.has("wind-dir"):
+		# --wind-dir=x,z: the wind's direction (where it blows to), over the default onshore wind.
+		var wdp := String(args["wind-dir"]).split(",")
+		weather.wind_direction = Vector2(float(wdp[0]), float(wdp[1])).normalized()
+	if args.has("weather-props"):
+		# --weather-props=name:value[,name:value...]: any WeatherMap3D property (cloud_scale, cloud_density...).
+		for kv in String(args["weather-props"]).split(",", false):
+			var pv := kv.split(":")
+			weather.set(pv[0], str_to_var(pv[1]))
+			_log("weather: %s = %s" % [pv[0], str(weather.get(pv[0]))])
 	if args.get("weather", "storm") == "afterrain":
 		# --weather=afterrain: steady rain through the weather run (_run_weather), then it clears for the shot.
 		weather.rain_rate = 6.0
@@ -4081,7 +4091,7 @@ func _storm_approach() -> void:
 	var start := sp - steer * grow
 	weather.add_storm(start, float(args.get("storm-radius", "2500")), float(args.get("storm-rain", "40")), float(args.get("storm-outflow", "15")), 0.0)
 	weather.advance(grow)
-	_log("storm approach: cell at %s, %.1f km ahead, wind toward the camera %s; started %.1f km upwind (steering %.1f m/s)" % [str(sp.round()), skm, str(-sf2), start.distance_to(sp) / 1000.0, steer.length()])
+	_log("storm approach: cell at %s, %.1f km ahead, wind %s (toward the camera %s, turned %s deg); started %.1f km upwind (steering %.1f m/s)" % [str(sp.round()), skm, str(weather.wind_direction), str(-sf2), str(args.get("storm-wind-turn", "0")), start.distance_to(sp) / 1000.0, steer.length()])
 	# Where the grown cell stands now: the cloud base along the view (WeatherMap3D.get_cloud_base_at), every 2 km
 	# ahead; the storm's base sags under it (lowered toward the rain), so the dip marks the cell.
 	var c2 := Vector2(sc.global_position.x, sc.global_position.z)
