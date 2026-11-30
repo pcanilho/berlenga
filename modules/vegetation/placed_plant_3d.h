@@ -3,7 +3,7 @@
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                                BERLENGA                                */
-/*                      https://berlenga.canilho.net                      */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */

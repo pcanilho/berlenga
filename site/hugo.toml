@@ -1,4 +1,4 @@
-baseURL = "https://berlenga.canilho.net/"
+baseURL = "https://berlenga.dev/"
 languageCode = "en"
 title = "Berlenga"
 disableKinds = ["taxonomy", "term", "RSS"]
