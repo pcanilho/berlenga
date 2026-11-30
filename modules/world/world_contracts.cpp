@@ -1521,7 +1521,8 @@ float WorldContracts::terracette_soil_share(const Color &p_geology) {
 }
 
 String WorldContracts::terracette_shader_code() {
-	return R"(
+	// The tread's share from the C++ constant, so the two layouts never drift.
+	return String(R"(
 // WorldContracts::terracette_at: x the tread, y the phase up the step, z the slope's forming.
 vec3 wc_terracette(vec3 p, vec2 grad) {
 	float steep = length(grad);
@@ -1535,7 +1536,7 @@ vec3 wc_terracette(vec3 p, vec2 grad) {
 	float v = vl + 0.12 * sin(6.2831853 * 0.6 * vl + 6.0 * wc_vn(vec3(p.x * 0.02 + 9.0, 4.4, p.z * 0.02)));
 	float n = floor(v);
 	float ph = v - n;
-	float tread = smoothstep(0.0, 0.05, ph) * (1.0 - smoothstep(0.26, 0.33, ph)); // WorldContracts::TERRACETTE_TREAD 0.3
+	float tread = smoothstep(0.0, 0.05, ph) * (1.0 - smoothstep(WC_TC_T - 0.04, WC_TC_T + 0.03, ph)); // WC_TC_T: WorldContracts::TERRACETTE_TREAD
 	float seg = wc_vn(vec3(p.x * 0.045 + 3.0, n + 17.0, p.z * 0.045));
 	float pa = 0.65 * wc_vn(vec3((0.8 * p.x + 0.6 * p.z) * 0.05 + 13.0, 2.9, (0.8 * p.z - 0.6 * p.x) * 0.05)) + 0.35 * wc_vn(vec3((0.6 * p.x - 0.8 * p.z) * 0.13, 6.7, (0.6 * p.z + 0.8 * p.x) * 0.13));
 	float pb = wc_vn(vec3((0.96 * p.x + 0.28 * p.z) * 0.008 + 5.0, 1.3, (0.96 * p.z - 0.28 * p.x) * 0.008));
@@ -1543,14 +1544,14 @@ vec3 wc_terracette(vec3 p, vec2 grad) {
 	tread *= form * graze * smoothstep(0.38, 0.62, seg);
 	return vec3(tread, ph, form);
 }
-// WorldContracts::terracette_step's profile (the tread's share 0.3) and its integral.
+// WorldContracts::terracette_step's profile (the tread's share WC_TC_T) and its integral.
 float wc_tc_o(float x) {
 	float ph = fract(x);
-	return (ph < 0.3 ? -ph : -0.3 * (1.0 - ph) / 0.7) + 0.15;
+	return (ph < WC_TC_T ? -ph : -WC_TC_T * (1.0 - ph) / (1.0 - WC_TC_T)) + 0.5 * WC_TC_T;
 }
 float wc_tc_int(float x) {
 	float ph = fract(x);
-	return ph < 0.3 ? -0.5 * ph * ph + 0.15 * ph : 0.3 / 1.4 * ((1.0 - ph) * (1.0 - ph) - 0.49) + 0.15 * (ph - 0.3);
+	return ph < WC_TC_T ? -0.5 * ph * ph + 0.5 * WC_TC_T * ph : WC_TC_T / (2.0 * (1.0 - WC_TC_T)) * ((1.0 - ph) * (1.0 - ph) - (1.0 - WC_TC_T) * (1.0 - WC_TC_T)) + 0.5 * WC_TC_T * (ph - WC_TC_T);
 }
 // WorldContracts::terracette_step: x the steps' height over the smooth ground (m), y the change of its steepness,
 // box-filtered over width metres along the fall line; share the producer's (terrain_bank_relief.y) times
@@ -1564,7 +1565,7 @@ vec2 wc_terracette_step(vec3 p, vec2 grad, float width, float share) {
 		return vec2(0.0);
 	}
 	float steep = length(grad);
-	float k = wc_terracette(vec3(p.x, p.y - (t.y - 0.15) * 2.0, p.z), grad).x * share;
+	float k = wc_terracette(vec3(p.x, p.y - (t.y - 0.5 * WC_TC_T) * 2.0, p.z), grad).x * share;
 	float d = max(0.5 * width * steep / 2.0, 0.004);
 	if (k <= 0.0 || d >= 0.5) {
 		return vec2(0.0);
@@ -1576,7 +1577,7 @@ vec2 wc_terracette_step(vec3 p, vec2 grad, float width, float share) {
 float wc_terracette_soil(vec4 g) {
 	return smoothstep(0.05, 0.2, g.x) * (1.0 - smoothstep(0.02, 0.2, max(clamp(g.y, 0.0, 1.0), abs(g.z))));
 }
-)";
+)").replace("WC_TC_T", "(" + String::num(TERRACETTE_TREAD, 4) + ")");
 }
 
 String WorldContracts::climate_bare_shader_code() {
