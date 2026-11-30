@@ -1650,6 +1650,13 @@ field samples a mud pixel fall to 9; the path tracer was already reading the mas
 same way. The smear's tensor moved from 10 to 8 cm spacing to share them: its streaks turn a little, and nothing
 else changes (bench raster frame: mean 0.16 of 765 levels, max 29, all on the smeared mud).
 
+**The mud detail on the terrain material (30 Nov).** A level draws the deforming patch with its TerrainMaterial3D, not
+the plain BaseMaterial3D the bench uses by default, and the terrain material had only the scan (its own mud overlay),
+the tint and the standing water. It now reads ground_mud_prepare() once and applies the same lines: the rim's tint
+and the pore water's drying (step 3), the subsoil (step 6), the smear (step 4) and the water filling the scan's
+hollows with its wet ring (step 2). The path tracer runs the terrain material's own code. Bench: --view=ruts --meadow
+--scans=<scan set>.
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with
