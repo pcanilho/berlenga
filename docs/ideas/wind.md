@@ -121,6 +121,22 @@ This page covers the audit and the layers added after it.
 - **Hookup**: the weather module hands its shader code and a CPU sampler to the scene classes when it
   starts. Scenes do not depend on modules.
 
+## Eddies near the ground (30 Nov)
+
+The Kaimal plane waves are 20 m and longer along the wind, and the gust patches only scale the speed, so two
+stalks a metre apart swayed alike. Real canopy air turns in eddies about a canopy's height across (the mixing-layer
+vortices, Raupach, Finnigan and Brunet 1996).
+
+- **Published methods.** Curl noise (Bridson, Hourihan and Nordenstam 2007): the velocity is the curl of a noise
+  vector potential, so it is divergence free; multiplying the potential by a ramp of the distance to a boundary
+  stops flow through it. Used for procedural wind and smoke in film (Bridson's paper) and in games' particle
+  turbulence (Unreal Niagara's curl noise force, Unity VFX Graph's Turbulence). Flow noise rotates or scrolls the
+  noise for evolution (Perlin and Neyret 2001).
+- **Built.** `get_wind_at` and the shaders' `weather_wind()` add `eddy_strength` (0.4) times sigma_u of curl noise
+  of `eddy_size` (4 m): three value noises with analytic gradients, the potential ramped from 0 at the ground over
+  one size and faded out between two and four, carried by the wind at its own height, the lattice scrolling up
+  once per turnover (size over sigma_u). Sheltered and turned over terrain as the gusts are.
+
 ## Next (owners agreed through the coordinator)
 
 - **Waves (Valence)**:

@@ -16,7 +16,8 @@ extends Node3D
 #             windward wall running with streaks and its lee wall drier, or the same block dry
 #   godot --path docs/bench/links -- --curtains=out.png [--curtains-off] [--pt]   a downpour's haze across a row of dark
 #             blocks, in curtains carried by the wind, or even (rain_curtains off)
-#   godot --path docs/bench/links -- --spray=out.png [--spray-off] [--pt]   tall grass on a slope in a windy downpour,
+#   godot --path docs/bench/links -- --spray=out.png [--spray-off] [--spray-top] [--spray-nodrops] [--pt]   tall grass on a
+#             slope in a windy downpour, from eye height or above, drops hidden to see the spray alone,
 #             with or without the rain's splash spray
 #   godot --path docs/bench/links -- --near-ground=out.png [--near-off] [--pt]   a grey block on a snowfield, its shaded
 #             wall lit from below by the snow through the sky's lower hemisphere (WorldGround.albedo_at), or the fixed far albedo
@@ -348,6 +349,7 @@ func _ready() -> void:
 	await _cutout_tests()
 	await _near_ground_tests()
 	await _spray_tests()
+	_eddy_tests()
 	await _shadow_budget_tests()
 	await _flicker_tests()
 	_relief_contract_tests()
@@ -3294,22 +3296,82 @@ func _spray_view(path: String, off: bool, pt: bool) -> void:
 	var cam := Camera3D.new()
 	cam.position = Vector3(0, 3.0, 10)
 	cam.rotation_degrees = Vector3(-8, 0, 0)
+	if OS.get_cmdline_user_args().has("--spray-top"):
+		# From above, as the game's camera: the streaks are seen across, not averaged along a long ray.
+		cam.position = Vector3(0, 22.0, 18)
+		cam.rotation_degrees = Vector3(-50, 0, 0)
 	cam.fov = 60.0
 	root.add_child(cam)
 	cam.make_current()
 	var rain: Node3D = ClassDB.instantiate("RainFall3D")
 	rain.rainfall_rate_override = 40.0
 	rain.spray_enabled = not off
+	if OS.get_cmdline_user_args().has("--spray-nodrops"):
+		rain.max_drops = 1
+		rain.splashes_enabled = false
 	root.add_child(rain)
 	for i in 60:
 		await RenderingServer.frame_post_draw
 	if pt:
+		# Frozen (the weather paused) so the raster frame saved beside it shows the same air.
+		get_tree().paused = true
+		for i in 4:
+			await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_png(path.get_basename() + "_raster.png")
 		env.environment.pathtracing_enabled = true
 		for i in 60:
 			await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(path)
+	get_tree().paused = false
 	print("saved ", path, " spray at the ground %.4f /m" % m.get_precipitation_extinction_at(Vector3(0, 0.1, 0)))
 	WorldContracts.set_ground(null)
+
+
+# Eddies: curl noise, divergence free with the ground ramp, still at the ground, spread 1 per unit; get_wind_at carries
+# eddy_strength times sigma_u of it near the ground and none high up.
+func _eddy_tests() -> void:
+	var worst := 0.0
+	var mean_abs := 0.0
+	var at_ground := 0.0
+	var sum2 := 0.0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	var e := 4e-3 # central differences in single precision: small coordinates and a step well above rounding
+	for i in 400:
+		var q := Vector3(rng.randf_range(0, 8), rng.randf_range(0.1, 3.9), rng.randf_range(0, 8))
+		var c: Vector3 = WeatherMap3D.eddy_curl(q, q.y)
+		var dx: float = (WeatherMap3D.eddy_curl(q + Vector3(e, 0, 0), q.y).x - WeatherMap3D.eddy_curl(q - Vector3(e, 0, 0), q.y).x) / (2 * e)
+		var dy: float = (WeatherMap3D.eddy_curl(q + Vector3(0, e, 0), q.y + e).y - WeatherMap3D.eddy_curl(q - Vector3(0, e, 0), q.y - e).y) / (2 * e)
+		var dz: float = (WeatherMap3D.eddy_curl(q + Vector3(0, 0, e), q.y).z - WeatherMap3D.eddy_curl(q - Vector3(0, 0, e), q.y).z) / (2 * e)
+		worst = max(worst, absf(dx + dy + dz))
+		mean_abs += (absf(dx) + absf(dz)) / 800.0
+		at_ground = max(at_ground, absf(WeatherMap3D.eddy_curl(Vector3(q.x, 1e-3, q.z), 1e-3).y))
+		var h: Vector3 = WeatherMap3D.eddy_curl(Vector3(q.x, 1.5, q.z), 1.5)
+		sum2 += (h.x * h.x + h.z * h.z) / 800.0
+	_check("eddies: curl noise is divergence free with its ground ramp, no air flows into the ground, spread 1",
+			worst < 0.01 * mean_abs + 1e-3 and at_ground < 0.01 and absf(sqrt(sum2) - 1.0) < 0.25,
+			"worst divergence %.5f against derivatives of %.3f; vertical at the ground %.4f; spread %.2f" % [worst, mean_abs, at_ground, sqrt(sum2)])
+	var m := _new_map()
+	m.wind_speed = 10.0
+	m.gust_intensity = 1.0
+	m.snap_to_settings()
+	var d := PackedFloat32Array()
+	var hi := 0.0
+	for i in 2000:
+		var p := Vector3(i * 1.37, 0, 500.0 + float(i % 13) * 7.0)
+		m.eddy_strength = 0.4
+		var a: Vector3 = m.get_wind_at(p, 6.0)
+		var top: Vector3 = m.get_wind_at(p, 40.0)
+		m.eddy_strength = 0.0
+		d.append((a - m.get_wind_at(p, 6.0)).x)
+		hi = max(hi, (top - m.get_wind_at(p, 40.0)).length())
+	var sd := 0.0
+	for v in d:
+		sd += v * v
+	sd = sqrt(sd / d.size())
+	var sigma: float = 2.4 * 0.4 / log(10.0 / m.roughness_length) * 10.0
+	_check("eddies: get_wind_at carries them near the ground (eddy_strength of sigma_u), none above four sizes", absf(sd / sigma - 0.4) < 0.15 and hi < 1e-4, "spread %.2f m/s at 6 m (%.2f of sigma_u %.2f); %.5f at 40 m" % [sd, sd / sigma, sigma, hi])
+	m.queue_free()
 
 
 # A slope rising 1 m in 10 along +x.

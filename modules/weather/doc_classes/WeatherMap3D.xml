@@ -16,6 +16,7 @@
 		- [code]weather_ground_height[/code] ([code]float[/code]): [member ground_height].
 		- [code]weather_shelter_map[/code] ([code]sampler2D[/code]) and [code]weather_shelter_rect[/code] ([code]vec4[/code]): per cell of the shelter square, canopy height (R), Cionco's coefficient (G), the lee factor (B) and the height of the obstacle setting it (A); the rect has zero size while [member shelter_enabled] is off.
 		- [code]weather_patch_info[/code] ([code]vec4[/code]): how far the gust patches have travelled (x, z), one over [member gust_patch_size], and their strength over the noise's spread.
+		- [code]weather_eddy_info[/code] ([code]vec4[/code]) and [code]weather_eddy_scale[/code] ([code]float[/code]): how far the eddies have travelled (x, z), one over [member eddy_size] and their lattice's scroll; [member eddy_strength] over the curl's spread.
 		[method get_wind_shader_code] returns shader code that reads all of these and gives the same wind as [method get_wind_at].
 		Readers on worker threads must not call the getters while the map updates. From C++, take [code]get_snapshot()[/code] on the main thread instead: a read-only copy of the rain, cloud cover and cloud shadow with the parameters to sample them, whose [code]rain_at()[/code], [code]cloud_cover_at()[/code] and [code]sun_visibility_at()[/code] answer as [method get_rain_at], [method get_cloud_cover_at] and [method get_sun_visibility_at] did when it was taken. Its arrays share the map's buffers, so while a snapshot is held each weather update copies them once.
 		Clouds: a layer from [member cloud_base_height], shaped from the same cover and type by 3D noise (Nubis), drawn by [WeatherSkyMaterial] when the environment's sky uses it, and shadowing [member sun_light] through a baked cloud shadow. Under path tracing, enable [member Environment.pathtracing_sky_shader_enabled] so camera rays see the clouds at full detail.
@@ -168,6 +169,14 @@
 			<param index="0" name="owner" type="Object" />
 			<description>
 				Stops the water delivered by [param owner] (see [method set_surface_water_source]); the precipitation reaches the ground there again. Sources whose owner is freed are dropped on their own.
+			</description>
+		</method>
+		<method name="eddy_curl" qualifiers="static">
+			<return type="Vector3" />
+			<param index="0" name="q" type="Vector3" />
+			<param index="1" name="height_over_size" type="float" />
+			<description>
+				The eddy field's velocity per unit spread at [param q] (a position in eddy sizes), [param height_over_size] eddy sizes over the ground: curl noise (Bridson et al. 2007), divergence free, 0 at the ground and above four sizes. [method get_wind_at] adds it scaled by [member eddy_strength] and the gusts' sigma_u.
 			</description>
 		</method>
 		<method name="get_air_dew_point" qualifiers="const">
@@ -1207,6 +1216,12 @@
 		</member>
 		<member name="dust_storms" type="bool" setter="set_dust_storms" getter="is_dust_storms" default="true">
 			Strong dry wind over loose ground raises mineral dust into its own layer: carried by the wind near the ground, settling at about 1.5 cm/s, washed out by rain, dimming the sun orange-brown and thickening the haze. A storm's downburst outflow piles it at its gust front into a haboob wall. Off clears it.
+		</member>
+		<member name="eddy_size" type="float" setter="set_eddy_size" getter="get_eddy_size" default="4.0">
+			The size (m) of the eddies near the ground: swirls that twist neighbouring plants differently, carried by the wind and turning over in their size over sigma_u. Divergence-free curl noise (Bridson et al. 2007); they fade out between two and four sizes up. Set it about a canopy's height (Raupach, Finnigan and Brunet 1996).
+		</member>
+		<member name="eddy_strength" type="float" setter="set_eddy_strength" getter="get_eddy_strength" default="0.4">
+			The eddies' spread per component over the gusts' sigma_u. 0 turns them off.
 		</member>
 		<member name="foehn_winds" type="bool" setter="set_foehn_winds" getter="is_foehn_winds_enabled" default="true">
 			Foehn in the lee of ranges: a wind across high ground comes down its lee warmer and drier (Elvidge and Renfrew 2016). Air drawn down from crest level warms about 3 K for each km of descent; where the windward rise rains the water out, the latent heat kept going up adds more, and the dew point falls to the crest's. A gap opens in the cloud over the lee. It needs a wind over about 4 m/s at 10 m and 150 m or more of descent from the highest ground up to 20 km upwind, and fades 30 km past the crest. It feeds [method get_air_temperature_at] and [method get_air_humidity_at], so snow melts and fuels dry through the weather contract.

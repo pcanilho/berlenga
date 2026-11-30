@@ -467,6 +467,9 @@ private:
 	float gust_patch_size = 6.0f; // m
 	float gust_patch_strength = 0.35f; // standard deviation of the patches over the mean wind
 	Vector2 patch_drift; // m, how far the patches have travelled (wrapped to their period)
+	float eddy_size = 4.0f; // m
+	float eddy_strength = 0.4f; // the eddies' spread per component over the Kaimal gusts' sigma_u
+	Vector3 eddy_drift; // m along x and z, and the lattice's scroll in y (its evolution), wrapped to the noise's period
 	bool shelter_global_added = false;
 
 	// Wet where water has been (weather_contact_wetness.h).
@@ -634,6 +637,7 @@ private:
 	void _push_sky();
 	Vector3 _gust_at(Vector3 p_position, Vector2 p_mean) const;
 	float _patch_at(Vector2 p_xz, float p_height) const;
+	Vector3 _eddy_at(const Vector3 &p_position, float p_height, float p_sigma) const;
 	void _bake_shelter();
 	void _check_shelter_movers();
 	LocalVector<Pair<ObjectID, AABB>> shelter_movers; // obstacles of a few boxes, and their bounds at the last bake
@@ -1023,6 +1027,14 @@ public:
 	float get_gust_patch_size() const { return gust_patch_size; }
 	void set_gust_patch_strength(float p_strength);
 	float get_gust_patch_strength() const { return gust_patch_strength; }
+	void set_eddy_size(float p_size);
+	float get_eddy_size() const { return eddy_size; }
+	void set_eddy_strength(float p_strength);
+	float get_eddy_strength() const { return eddy_strength; }
+	// Curl noise (Bridson et al. 2007): the divergence-free eddy velocity (m/s per unit spread) at a point in units of
+	// eddy_size, with the ground ramp at p_height_over_size; the shaders' weather_eddy() is the same field.
+	static Vector3 eddy_curl(const Vector3 &p_q, float p_height_over_size);
+	static constexpr int EDDY_PERIOD = 256;
 	int add_canopy(Vector2 p_center, float p_radius, float p_height, float p_density = 2.5f);
 	void remove_canopy(int p_id);
 	int add_shelter_box(const AABB &p_box);
