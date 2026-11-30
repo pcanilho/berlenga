@@ -578,6 +578,13 @@
 				The glaze at [param position]: mm of radial clear ice on an exposed twig or wire, from freezing rain (Jones 1998), melted in a thaw at 0.3 mm/h per K above 0 C. [code]WorldWeather.glaze_at[/code] reads it; shaders read it from the rain map's alpha ([code]weather_rain_map[/code]).
 			</description>
 		</method>
+		<method name="get_town_illuminance_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The towns' light on level ground at [param position] in lux ([method add_town_light]): under a town's own lamps their mean on the ground, outside it what the sky returns of their upward light (a cloud base under cover, far less under a clear sky). [SkyClock] adds it to the light the eye adapts to, so a lit town's glow keeps its colour.
+			</description>
+		</method>
 		<method name="get_town_light_count" qualifiers="const">
 			<return type="int" />
 			<description>

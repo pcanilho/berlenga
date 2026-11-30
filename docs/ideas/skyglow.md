@@ -75,6 +75,14 @@ centre): overcast with a 1 km base 28x the clear sky with the same town (Kocifaj
 AOD 0.1: 27x); the clear sky's glow about 9x the natural night sky. Colour orange for 2100 K. From 20 km a light dome
 on the horizon under a clear sky; under an overcast the bases over the town lit orange.
 
-Not yet: SkyClock's eye adaptation and night vision read the sun and moon only, so over a lit town the eye stays dark
+Fixed below (eye adaptation): SkyClock's eye adaptation and night vision read the sun and moon only, so over a lit town the eye stayed dark
 adapted and the night-vision shift turns the orange glow blue-grey; the adaptation should take the towns' light too.
 Snow on the ground (G about four times higher) is the game's to set through town_ground_reflectance.
+
+Eye adaptation (30 Nov): `WeatherMap3D.get_town_illuminance_at` gives the towns' light on level ground: under a town
+its lamps' mean, (1 - F) of the flux over its area (about 3 lux for 1e8 lm over a 3 km radius; lit streets run 5 to 20),
+outside it the sky's return of their upward light (0.8 of the light at the cloud base under cover, a tenth of that
+under a clear sky). SkyClock adds it at the map's centre to the light the eye adapts to. Bench: in the town the eye
+adapts to 3.4 lux (exposure x2900 instead of x5e6) and the overcast glow reads dim orange over lit ground; 20 km out
+it adds 0.002 lux to the 0.002 of starlight, and the glow there stays in the night-vision (mesopic) range, as an
+observer that far from a town sees it.

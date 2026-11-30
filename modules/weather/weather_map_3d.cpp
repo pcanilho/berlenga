@@ -3077,6 +3077,41 @@ Array WeatherMap3D::get_town_lights() const {
 	return a;
 }
 
+float WeatherMap3D::get_town_illuminance_at(Vector3 p_position) const {
+	if (town_lights.is_empty()) {
+		return 0.0f;
+	}
+	// The sky's return over the point: a cloud base (albedo 0.8, Kocifaj et al. 2025) under the cover, a uniform bright
+	// overcast lighting level ground with pi times its radiance, so 0.8 of the light reaching the base; the clear air's
+	// return a tenth of that (about its vertical scattering optical depth, 0.2, half sent back down). The light at the
+	// base as the sky computes it (town_light_at), the air's extinction taken as a 30 km visibility.
+	const float cover = get_cloud_cover_at(p_position);
+	const float back = 0.8f * cover + 0.1f * (1.0f - cover);
+	const Vector3 base(p_position.x, MAX(get_cloud_base_now(), p_position.y + 100.0f), p_position.z);
+	float e = 0.0f;
+	for (const KeyValue<int, TownLight> &kv : town_lights) {
+		const TownLight &t = kv.value;
+		const float r2 = t.radius * t.radius;
+		// Under its own lamps: their light on the ground, (1 - F) of the flux over the town's area, fading over its edge.
+		const float dist = Vector2(p_position.x - t.position.x, p_position.z - t.position.z).length();
+		e += (1.0f - town_direct_share) * t.lumens / (Math::PI * r2) * (1.0f - Math::smoothstep(0.8f * t.radius, 1.2f * t.radius, dist));
+		const Vector3 v = base - t.position;
+		const float z = v.y;
+		if (z <= 1.0f) {
+			continue;
+		}
+		const float d2 = v.length_squared();
+		const float d = Math::sqrt(d2);
+		const float cpsi = z / d;
+		const float psi = Math::acos(CLAMP(cpsi, 0.0f, 1.0f));
+		const float m = town_ground_reflectance * (1.0f - town_direct_share) * t.lumens / (Math::PI * r2);
+		const float k = t.lumens * 0.554f * town_direct_share / Math::TAU;
+		const float intensity = m * r2 * cpsi + k * psi * psi * psi * psi;
+		e += back * intensity / (d2 + r2) * Math::exp(-(3.912f / 30000.0f) * d);
+	}
+	return e;
+}
+
 void WeatherMap3D::set_town_ground_reflectance(float p_value) {
 	town_ground_reflectance = CLAMP(p_value, 0.0f, 1.0f);
 	_push_sky();
@@ -5513,6 +5548,7 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("remove_town_light", "id"), &WeatherMap3D::remove_town_light);
 	ClassDB::bind_method(D_METHOD("get_town_light_count"), &WeatherMap3D::get_town_light_count);
 	ClassDB::bind_method(D_METHOD("get_town_lights"), &WeatherMap3D::get_town_lights);
+	ClassDB::bind_method(D_METHOD("get_town_illuminance_at", "position"), &WeatherMap3D::get_town_illuminance_at);
 	ClassDB::bind_method(D_METHOD("set_town_ground_reflectance", "value"), &WeatherMap3D::set_town_ground_reflectance);
 	ClassDB::bind_method(D_METHOD("get_town_ground_reflectance"), &WeatherMap3D::get_town_ground_reflectance);
 	ClassDB::bind_method(D_METHOD("set_town_direct_share", "value"), &WeatherMap3D::set_town_direct_share);

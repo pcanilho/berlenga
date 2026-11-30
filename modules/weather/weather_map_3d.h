@@ -1205,6 +1205,10 @@ public:
 	void remove_town_light(int p_id);
 	int get_town_light_count() const { return town_lights.size(); }
 	Array get_town_lights() const;
+	// The towns' light on level ground at p_position (lux): under a town's own lamps their mean on the ground; outside,
+	// what the sky sends back down of their upward light (a cloud base's reflection under cover, the air's much smaller
+	// share under a clear sky). SkyClock adds it to the light the eye adapts to.
+	float get_town_illuminance_at(Vector3 p_position) const;
 	void set_town_ground_reflectance(float p_value);
 	float get_town_ground_reflectance() const { return town_ground_reflectance; }
 	void set_town_direct_share(float p_value);
