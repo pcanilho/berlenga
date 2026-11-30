@@ -1525,6 +1525,7 @@ func _ready() -> void:
 			_log("landscape at the frame %s" % [landscape.get_stats()])
 		if weather != null and weather.aerosol_haze:
 			var cam4: Camera3D = get_viewport().get_camera_3d()
+			_log("height fog: density %.4f /m falloff %.3f /m start %.0f m, ground mist amount %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height_start, weather.get_ground_mist_amount()])
 			_log("aerosol haze %s /m at the camera, volumetric fog %s, length %.0f m" % [str(weather.get_precipitation_extinction_at(cam4.global_position)), env.volumetric_fog_enabled, env.volumetric_fog_length])
 			for fv in weather.get_children(true):
 				if fv is FogVolume:
@@ -4083,6 +4084,11 @@ func _weather_settings() -> void:
 		# --wind-dir=x,z: the wind's direction (where it blows to), over the default onshore wind.
 		var wdp := String(args["wind-dir"]).split(",")
 		weather.wind_direction = Vector2(float(wdp[0]), float(wdp[1])).normalized()
+	if args.has("ground-mist"):
+		# --ground-mist=A: the ground mist's amount forced, 0..1 (WeatherMap3D.ground_mist_override; it forms by
+		# itself on humid calm clear nights, docs/ideas/ground-mist.md); -1 follows the weather.
+		weather.ground_mist_override = float(args["ground-mist"])
+		_log("ground mist forced to %s" % args["ground-mist"])
 	if args.has("town-light"):
 		# --town-light=x,z,radius_m,lumens[,kelvin][;...]: lit towns raising sky glow (WeatherMap3D.add_town_light,
 		# docs/ideas/skyglow.md); about 1000 lm per inhabitant, 2100 K sodium, 3500 K LED.
