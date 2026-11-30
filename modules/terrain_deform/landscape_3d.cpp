@@ -407,9 +407,21 @@ void Landscape3D::_measure_task(uint32_t p_index, void *p_userdata) {
 // cliff relief on, 4 sides whose neighbour has none).
 /* Quadtree (docs/ideas/steep-ranges.md, "Large-world fix 1"; chunked LOD, Ulrich 2002) */
 
+// A chunk whose heights (its lowest point, its holes) may have changed: the occluder works out its cells again.
+void Landscape3D::_occ_mark(int p_chunk) {
+	occluder_dirty = true;
+	if (occ_chunk_marked.size() != chunks.size()) {
+		occ_chunk_marked.resize_initialized(chunks.size());
+	}
+	if (!occ_chunk_marked[p_chunk]) {
+		occ_chunk_marked[p_chunk] = 1;
+		occ_dirty_chunks.push_back(p_chunk);
+	}
+}
+
 void Landscape3D::_bump_chunk_gen(int p_chunk) {
 	chunks[p_chunk].gen++;
-	occluder_dirty = true;
+	_occ_mark(p_chunk);
 	const int cx = p_chunk % cw, cz = p_chunk / cw;
 	for (int d = 1; d <= tree_depth; d++) {
 		tiles[d][(cz >> d) * tile_w[d] + (cx >> d)].gen++;
@@ -2195,6 +2207,9 @@ void Landscape3D::_free_occluder() {
 		occluder = RID();
 	}
 	occluder_triangles = 0;
+	occ_cells_min.clear();
+	occ_dirty_chunks.clear();
+	occ_chunk_marked.clear();
 }
 
 // A grid of occluder cells, occluder_cell_chunks chunks a side, its vertices on the cell corners. Each vertex sits at
@@ -2205,7 +2220,7 @@ void Landscape3D::_free_occluder() {
 // its 4 m grid while not: the drawn mesh then interpolates that grid). Cells over a hole are left open. Rebuilt at
 // most once a second as chunks change (the occlusion buffer rebuilds its BVH for each change).
 void Landscape3D::_update_occluder(bool p_force) {
-	const bool want = terrain_occluder && !chunks.is_empty() && is_inside_tree() && get_world_3d().is_valid();
+	const bool want = terrain_occluder && !occluder_unsupported && !chunks.is_empty() && is_inside_tree() && get_world_3d().is_valid();
 	if (!want) {
 		if (occluder.is_valid()) {
 			_free_occluder();
@@ -2219,89 +2234,179 @@ void Landscape3D::_update_occluder(bool p_force) {
 	if (!p_force && occluder.is_valid() && now - occluder_built_usec < 1000000) {
 		return;
 	}
+	RS *rs = RS::get_singleton();
+	if (occluder.is_null()) {
+		occluder = rs->occluder_create();
+		if (occluder.is_null()) {
+			// No occlusion culling in this build (it needs the raycast module): nothing would ever use the mesh, and
+			// a null occluder read as "not built yet" rebuilt it every frame.
+			occluder_unsupported = true;
+			occ_cells_min.clear();
+			return;
+		}
+		occ_cells_min.clear(); // a new occluder: everything again
+	}
 	occluder_dirty = false;
 	occluder_built_usec = now;
-	RS *rs = RS::get_singleton();
+	occluder_builds++;
 	const int k = MAX(1, occluder_cell_chunks);
 	const real_t csize = chunk_quads * spacing;
 	const int ow = (cw + k - 1) / k, oh = (ch + k - 1) / k; // cells
 	const real_t reach = 3.5 * MAX(cliff_relief, bank_relief);
 	const int rc = int(Math::ceil(reach / csize)); // extra chunks a side for the relief's reach
 	const real_t margin = 0.5 + (terracette_relief > 0.0 ? 1.0 : 0.0);
-	// The lowest ground per cell (with the reach), and which cells hold a hole.
-	LocalVector<float> cell_min;
-	LocalVector<uint8_t> cell_open;
-	cell_min.resize(ow * oh);
-	cell_open.resize(ow * oh);
-	for (int oz = 0; oz < oh; oz++) {
-		for (int ox = 0; ox < ow; ox++) {
-			float lo = 1e30f;
-			bool open = false;
-			const int x0 = MAX(0, ox * k - rc), x1 = MIN(cw - 1, ox * k + k - 1 + rc);
-			const int z0 = MAX(0, oz * k - rc), z1 = MIN(ch - 1, oz * k + k - 1 + rc);
-			for (int z = z0; z <= z1; z++) {
-				for (int x = x0; x <= x1; x++) {
-					lo = MIN(lo, chunks[z * cw + x].min_h);
+	// The lowest ground per cell (with the reach), and which cells hold a hole. Kept between builds: only the cells a
+	// changed chunk reaches are worked out again (chunks marked by _bump_chunk_gen), and the mesh goes to the
+	// rendering server, whose occlusion BVH is rebuilt from it, only when a vertex or a hole actually changed.
+	auto cell = [&](int ox, int oz, float &r_lo, uint8_t &r_open) {
+		float lo = 1e30f;
+		bool open = false;
+		const int x0 = MAX(0, ox * k - rc), x1 = MIN(cw - 1, ox * k + k - 1 + rc);
+		const int z0 = MAX(0, oz * k - rc), z1 = MIN(ch - 1, oz * k + k - 1 + rc);
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				lo = MIN(lo, chunks[z * cw + x].min_h);
+			}
+		}
+		for (int z = oz * k; z < MIN(ch, oz * k + k) && !open; z++) {
+			for (int x = ox * k; x < MIN(cw, ox * k + k) && !open; x++) {
+				open = chunk_holes.has(z * cw + x);
+			}
+		}
+		r_lo = lo;
+		r_open = open;
+	};
+	const bool full = occ_chunk_marked.size() != chunks.size() || occ_cells_min.size() != uint32_t(ow * oh) || occ_w != ow || occ_rc != rc || occ_k != k || occ_margin != margin;
+	bool holes_changed = full;
+	LocalVector<int> changed_cells;
+	if (full) {
+		occ_w = ow;
+		occ_rc = rc;
+		occ_k = k;
+		occ_margin = margin;
+		occ_cells_min.resize(ow * oh);
+		occ_cells_open.resize(ow * oh);
+		TerrainClimate::parallel_for(oh, [&](int oz) {
+			for (int ox = 0; ox < ow; ox++) {
+				cell(ox, oz, occ_cells_min[oz * ow + ox], occ_cells_open[oz * ow + ox]);
+			}
+		});
+	} else {
+		HashSet<int> cells;
+		for (const int ci : occ_dirty_chunks) {
+			const int cx = ci % cw, cz = ci / cw;
+			const int ox0 = MAX(0, (cx - rc) / k - 1), ox1 = MIN(ow - 1, (cx + rc) / k + 1);
+			const int oz0 = MAX(0, (cz - rc) / k - 1), oz1 = MIN(oh - 1, (cz + rc) / k + 1);
+			for (int oz = oz0; oz <= oz1; oz++) {
+				for (int ox = ox0; ox <= ox1; ox++) {
+					cells.insert(oz * ow + ox);
 				}
 			}
-			for (int z = oz * k; z < MIN(ch, oz * k + k) && !open; z++) {
-				for (int x = ox * k; x < MIN(cw, ox * k + k) && !open; x++) {
-					open = chunk_holes.has(z * cw + x);
-				}
+		}
+		for (const int c : cells) {
+			float lo;
+			uint8_t open;
+			cell(c % ow, c / ow, lo, open);
+			if (lo != occ_cells_min[c] || open != occ_cells_open[c]) {
+				holes_changed = holes_changed || open != occ_cells_open[c];
+				occ_cells_min[c] = lo;
+				occ_cells_open[c] = open;
+				changed_cells.push_back(c);
 			}
-			cell_min[oz * ow + ox] = lo;
-			cell_open[oz * ow + ox] = open;
 		}
 	}
+	occ_chunk_marked.resize_initialized(chunks.size());
+	for (const int ci : occ_dirty_chunks) {
+		if (ci < int(occ_chunk_marked.size())) {
+			occ_chunk_marked[ci] = 0;
+		}
+	}
+	occ_dirty_chunks.clear();
 	// Vertices on the cell corners, each at the lowest of the cells round it; the far edge clamps to the grid.
 	const real_t ext_x = (vw - 1) * spacing, ext_z = (vh - 1) * spacing;
-	PackedVector3Array verts;
-	verts.resize((ow + 1) * (oh + 1));
-	Vector3 *vp = verts.ptrw();
-	for (int vz = 0; vz <= oh; vz++) {
-		for (int vx = 0; vx <= ow; vx++) {
-			float lo = 1e30f;
-			for (int dz = -1; dz <= 0; dz++) {
-				for (int dx = -1; dx <= 0; dx++) {
-					const int cx = vx + dx, cz = vz + dz;
-					if (cx >= 0 && cz >= 0 && cx < ow && cz < oh) {
-						lo = MIN(lo, cell_min[cz * ow + cx]);
+	auto vertex = [&](int vx, int vz) {
+		float lo = 1e30f;
+		for (int dz = -1; dz <= 0; dz++) {
+			for (int dx = -1; dx <= 0; dx++) {
+				const int cx = vx + dx, cz = vz + dz;
+				if (cx >= 0 && cz >= 0 && cx < ow && cz < oh) {
+					lo = MIN(lo, occ_cells_min[cz * ow + cx]);
+				}
+			}
+		}
+		return Vector3(origin.x + MIN(vx * k * csize, ext_x), lo - margin, origin.y + MIN(vz * k * csize, ext_z));
+	};
+	bool verts_changed = full;
+	if (full) {
+		occ_verts.resize((ow + 1) * (oh + 1));
+		Vector3 *vp = occ_verts.ptrw();
+		for (int vz = 0; vz <= oh; vz++) {
+			for (int vx = 0; vx <= ow; vx++) {
+				vp[vz * (ow + 1) + vx] = vertex(vx, vz);
+			}
+		}
+	} else {
+		Vector3 *vp = occ_verts.ptrw();
+		for (const int c : changed_cells) {
+			const int ox = c % ow, oz = c / ow;
+			for (int vz = oz; vz <= oz + 1; vz++) {
+				for (int vx = ox; vx <= ox + 1; vx++) {
+					const Vector3 v = vertex(vx, vz);
+					if (v != vp[vz * (ow + 1) + vx]) {
+						vp[vz * (ow + 1) + vx] = v;
+						verts_changed = true;
 					}
 				}
 			}
-			vp[vz * (ow + 1) + vx] = Vector3(origin.x + MIN(vx * k * csize, ext_x), lo - margin, origin.y + MIN(vz * k * csize, ext_z));
 		}
 	}
-	PackedInt32Array idx;
-	idx.resize(ow * oh * 6);
-	int32_t *ip = idx.ptrw();
-	int n = 0;
-	for (int oz = 0; oz < oh; oz++) {
-		for (int ox = 0; ox < ow; ox++) {
-			if (cell_open[oz * ow + ox]) {
-				continue;
+	const uint64_t t_cells = OS::get_singleton()->get_ticks_usec();
+	if (holes_changed) {
+		occ_idx.resize(ow * oh * 6);
+		int32_t *ip = occ_idx.ptrw();
+		int n = 0;
+		for (int oz = 0; oz < oh; oz++) {
+			for (int ox = 0; ox < ow; ox++) {
+				if (occ_cells_open[oz * ow + ox]) {
+					continue;
+				}
+				const int a = oz * (ow + 1) + ox, b = a + 1, c = a + ow + 1, d = c + 1;
+				ip[n++] = a;
+				ip[n++] = c;
+				ip[n++] = b;
+				ip[n++] = b;
+				ip[n++] = c;
+				ip[n++] = d;
 			}
-			const int a = oz * (ow + 1) + ox, b = a + 1, c = a + ow + 1, d = c + 1;
-			ip[n++] = a;
-			ip[n++] = c;
-			ip[n++] = b;
-			ip[n++] = b;
-			ip[n++] = c;
-			ip[n++] = d;
 		}
+		occ_idx.resize(n);
+		occluder_triangles = n / 3;
 	}
-	idx.resize(n);
-	occluder_triangles = n / 3;
-	if (occluder.is_null()) {
-		occluder = rs->occluder_create();
+	if (verts_changed || holes_changed) {
+		rs->occluder_set_mesh(occluder, occ_verts, occ_idx);
+		occluder_uploads++;
 	}
-	rs->occluder_set_mesh(occluder, verts, idx);
 	if (occluder_instance.is_null()) {
 		occluder_instance = rs->instance_create();
 		rs->instance_set_base(occluder_instance, occluder);
 		rs->instance_set_scenario(occluder_instance, get_world_3d()->get_scenario());
 		rs->instance_set_transform(occluder_instance, get_global_transform());
 	}
+	last_occluder_usec = double(t_cells - now);
+}
+
+// Tests: the occluder as kept (cells worked out again only where chunks changed) against one built from scratch.
+bool Landscape3D::check_occluder() {
+	if (occluder.is_null()) {
+		return true;
+	}
+	_update_occluder(true); // anything pending first
+	const PackedVector3Array verts = occ_verts;
+	const PackedInt32Array idx = occ_idx;
+	occ_cells_min.clear();
+	occluder_dirty = true;
+	_update_occluder(true);
+	return verts == occ_verts && idx == occ_idx;
 }
 
 void Landscape3D::set_terrain_occluder(bool p_enable) {
@@ -3195,6 +3300,9 @@ void Landscape3D::_refresh_area() {
 			c.coarse_max = c.max_h;
 		}
 	});
+	for (const int ci : measure) {
+		_occ_mark(ci);
+	}
 	_bump_height_gen();
 	// Chunks with their own heights are read again on workers (_launch_heights), drawn as they were until then.
 	for (int ci : reread) {
@@ -3550,6 +3658,9 @@ void Landscape3D::_finish_blocks(bool p_wait) {
 		_measure_chunk(remeasure[k] % cw, remeasure[k] / cw);
 		_coarse_errors(c);
 	});
+	for (const int ci : remeasure) {
+		_occ_mark(ci);
+	}
 	for (int ci : remeasure) {
 		Chunk &c = chunks[ci];
 		if (c.page.is_empty()) {
@@ -3883,6 +3994,7 @@ void Landscape3D::_finish_heights(bool p_wait) {
 		memcpy(c.error, job.error, sizeof(c.error));
 		c.min_h = job.min_h;
 		c.max_h = job.max_h;
+		_occ_mark(job.chunk);
 		_refresh_tile_stats(job.chunk);
 		c.loading = false;
 		Rect2 changed; // a chunk read again after a touch-up changed only there; one read for the first time, all of it
@@ -3983,6 +4095,7 @@ void Landscape3D::_drop_page(int p_chunk) {
 	memcpy(c.error, c.coarse_error, sizeof(c.error));
 	c.min_h = c.coarse_min;
 	c.max_h = c.coarse_max;
+	_occ_mark(p_chunk);
 	_refresh_tile_stats(p_chunk);
 	if (uint32_t(p_chunk) < need.size()) {
 		need[p_chunk] = 1;
@@ -4900,6 +5013,10 @@ Dictionary Landscape3D::get_stats() const {
 	d["source_msec"] = last_source_msec;
 	d["measure_msec"] = last_measure_msec;
 	d["update_usec"] = last_update_usec;
+	d["picks"] = int64_t(picks);
+	d["occluder_builds"] = int64_t(occluder_builds);
+	d["occluder_uploads"] = int64_t(occluder_uploads);
+	d["occluder_usec"] = last_occluder_usec;
 	d["apply_usec"] = last_apply_usec;
 	d["unread_chunks"] = coarse_chunks;
 	d["chunks_streamed"] = int64_t(chunks_streamed);
@@ -5571,6 +5688,7 @@ void Landscape3D::_notification(int p_what) {
 					const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 					_pick_lods(xf, pr, vp_h);
 					last_update_usec = double(OS::get_singleton()->get_ticks_usec() - t0);
+					picks++;
 					last_camera = xf;
 					last_projection = pr;
 					last_viewport_height = vp_h;
@@ -5650,6 +5768,7 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bank_relief"), &Landscape3D::get_bank_relief);
 	ClassDB::bind_method(D_METHOD("get_cliff_point", "global_position"), &Landscape3D::get_cliff_point);
 	ClassDB::bind_method(D_METHOD("set_cast_shadows", "enable"), &Landscape3D::set_cast_shadows);
+	ClassDB::bind_method(D_METHOD("check_occluder"), &Landscape3D::check_occluder);
 	ClassDB::bind_method(D_METHOD("set_terrain_occluder", "enable"), &Landscape3D::set_terrain_occluder);
 	ClassDB::bind_method(D_METHOD("is_terrain_occluder"), &Landscape3D::is_terrain_occluder);
 	ClassDB::bind_method(D_METHOD("set_occluder_cell_chunks", "chunks"), &Landscape3D::set_occluder_cell_chunks);

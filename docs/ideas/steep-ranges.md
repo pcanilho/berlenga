@@ -633,3 +633,25 @@ with rivers keeping the point sample so falls still step. The coarse world barel
 Next: treat the bands as a sub-cell profile along each river (the rock a river crosses within a cell, as in layered
 rock stream power models, Forte et al. 2016; Perne et al. 2017), or keep beds thicker than two cells' height span.
 Any fix changes worlds with strata (on by default), so it goes to Paulo with before and after.
+
+## Ground update in the 56 km ring: what never settled (30 Nov)
+
+Ring bench `--still=N`: the camera held still, per 60 frames the picks, occluder builds and uploads, mesh builds and
+pages. The level picks do settle (none after about 240 frames from a cold start, 120 after a fly); `update_usec` in
+the stats is the last pick's time and stays put afterwards, it is not paid every frame. What did not settle was the
+ground occluder (far-ring-occlusion-streaming.md step 1):
+
+- On a build without occlusion culling (no raycast module) the rendering server gives no occluder, which read as
+  "not built yet", so all of it (765,625 chunks) was worked out again every frame: 22 ms a frame for nothing. Now
+  `Landscape3D` notes that and stops.
+- Elsewhere it was worked out in full once a second while chunks streamed in, and every rebuild sent the mesh to the
+  rendering server, which rebuilds the occluder's BVH from it.
+
+Fix: the occluder keeps each cell's lowest ground and hole flag between builds and works out again only the cells a
+changed chunk reaches (the chunks are marked as their heights, bounds or holes change), as clipmaps and virtual
+textures update only what moved (Tanner et al. 1998; Barrett, "Sparse Virtual Textures", GDC 2008). The mesh goes
+to the rendering server only when a vertex or a hole changed. 56 km ring: a build 22 ms to about 1 ms, no uploads
+once settled; after a 600 frame fly and after the still run `check_occluder()` matches a build from scratch
+exactly, so culling (and every frame) is unchanged.
+
+Still open: a pick itself costs about 20 ms over the 765,625 chunks while the camera moves.

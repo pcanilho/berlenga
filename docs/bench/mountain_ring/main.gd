@@ -15,6 +15,9 @@ extends Node3D
 #   --floor-uplift=S  uplift share under the basin (0.03)
 #   --glacial[=0]     ice ages wear the ring's valleys (on; =0 off), --ela=M (2600 over the floor by default)
 #   --no-strata       one rock everywhere (no hard bands, no cliffs over 40 degrees)
+#   --rock=DEG        the soft rock's critical slope (60, the ring's chosen walls, 30 Nov; the engine default is 40)
+#   --city-walls      the chosen setup's nested 16 m runs on the walls nearest the city: 8 km squares on the inner
+#                     face to the north, east and west (where the walls touch the city), --city-walls=cell,w to change
 #   --map=out.png     shaded relief, 1 px per cell, rivers and falls
 #   --landscape       the 1 m Landscape3D over the whole world: rebuild time, chunks, memory
 #   --spacing=M       its vertex spacing (1)
@@ -22,6 +25,8 @@ extends Node3D
 #   --batch=0         with --landscape: same-resolution neighbours drawn alone, not batched (default 32 quads a side)
 #   --fly=N           with --landscape: N frames flying from the basin's centre towards the north face at --speed
 #                     m/s (200), per-frame level update times
+#   --still=N         with --landscape: N frames with the camera still; the ground's update should settle (picks,
+#                     occluder builds and uploads, mesh builds and pages per 60 frames)
 #   --view            a still: --cam=x,y,z --look=x,y,z (default: from the basin floor looking north at the face),
 #                     --out=path.png, --pt [--spp=N], --res=WxH, --sun=elev,azimuth, --sun-window=0 (far sun shadows
 #                     without their fine window round the camera)
@@ -99,6 +104,8 @@ func _ready() -> void:
 		_snow()
 	if args.has("fly"):
 		await _fly(int(args["fly"]))
+	if args.has("still"):
+		await _still(int(args["still"]))
 	if args.has("view"):
 		await _view()
 	_log("done, " + _mem())
@@ -169,6 +176,8 @@ func _generate() -> void:
 	gen.lake_count = 0
 	gen.dunes_enabled = false
 	gen.strata_enabled = not args.has("no-strata")
+	# The ring's walls (Paulo, 30 Nov: "Rock 60 plus nested run near city"): the soft rock stands at 60 degrees.
+	gen.critical_slope = float(args.get("rock", "60"))
 	gen.cliff_ledge_spacing = float(args.get("ledges", "16"))
 	gen.glacial_enabled = args.get("glacial", "1") != "0"
 	gen.glacial_converged = false
@@ -205,6 +214,13 @@ func _generate() -> void:
 		var hf := FileAccess.open(args["heights"], FileAccess.WRITE)
 		hf.store_buffer(gen.get_height_image().get_data())
 		hf.close()
+	if args.has("city-walls"):
+		var cw: PackedStringArray = str(args["city-walls"]).split(",")
+		if cw.size() < 2:
+			cw = PackedStringArray(["16", "8192"])
+		var wall := ring - band * 0.5 # the inner face, centred in each square
+		for c in [Vector2(0, -wall), Vector2(wall, 0), Vector2(-wall, 0)]:
+			_nest(c.x, c.y, float(cw[1]), float(cw[0]))
 	if args.has("nest"):
 		# --nest=cx,cz,w,cell: a nested fine run (w x w at cell metres round (cx, cz)) in the world's own run; the
 		# world's heights read it there.
@@ -225,6 +241,19 @@ func _generate() -> void:
 			nf.store_buffer(nest.get_height_image().get_data())
 			nf.close()
 		_log("nest generate %d ms, grid %s, cell %.0f m, nested %s, %s" % [Time.get_ticks_msec() - tn, nest.get_grid_size(), nest.cell_size, nest.is_nested(), _mem()])
+
+
+func _nest(cx: float, cz: float, w: float, cell: float) -> void:
+	var nest: TerrainGenerator3D = gen.duplicate()
+	nest.name = "Nest"
+	nest.size = Vector2(w, w)
+	nest.position = Vector3(cx, 0, cz)
+	nest.cell_size = cell
+	add_child(nest)
+	nest.nest_parent = nest.get_path_to(gen)
+	var tn := Time.get_ticks_msec()
+	nest.generate()
+	_log("nest at (%.0f, %.0f) generate %d ms, grid %s, cell %.0f m, %s" % [cx, cz, Time.get_ticks_msec() - tn, nest.get_grid_size(), cell, _mem()])
 
 
 func _face_spring() -> void:
@@ -483,6 +512,22 @@ func _place_camera() -> void:
 	cam.look_at(look)
 
 
+func _still(n: int) -> void:
+	var st0: Dictionary = landscape.get_stats()
+	var sum := 0
+	for i in n:
+		var t := Time.get_ticks_usec()
+		await get_tree().process_frame
+		sum += Time.get_ticks_usec() - t
+		if (i + 1) % 60 == 0 or i == n - 1:
+			var st: Dictionary = landscape.get_stats()
+			_log("still %d: picks %d, occluder builds %d (uploads %d, last %d us), mesh builds %d, pages loaded %d dropped %d, frame %.1f ms, busy %s" % [i + 1, st["picks"] - st0["picks"], st["occluder_builds"] - st0["occluder_builds"], st["occluder_uploads"] - st0["occluder_uploads"], st["occluder_usec"], st["mesh_builds"] - st0["mesh_builds"], st["pages_loaded"] - st0["pages_loaded"], st["pages_dropped"] - st0["pages_dropped"], sum / 1000.0 / 60.0, st["busy"]])
+			st0 = st
+			sum = 0
+	if landscape.get_occluder_triangles() > 0:
+		_log("still: occluder as kept equals one built from scratch: %s" % landscape.check_occluder())
+
+
 func _fly(n: int) -> void:
 	var speed := float(args.get("speed", "200"))
 	var dir := -cam.global_transform.basis.z
@@ -501,6 +546,8 @@ func _fly(n: int) -> void:
 		sum += us
 	var st: Dictionary = landscape.get_stats()
 	_log("fly %d frames at %.0f m/s: mean %.1f ms, worst %.1f ms, update %d us, apply %d us, instances %d (tiles %d, batches %d), triangles %d, streamed %d, builds %d, %s" % [n, speed, sum / 1000.0 / n, worst / 1000.0, st["update_usec"], st["apply_usec"], st["instances"], st["tiles"], st["batches"], st["triangles"], st["chunks_streamed"], st["mesh_builds"], _mem()])
+	if landscape.get_occluder_triangles() > 0:
+		_log("fly: occluder as kept equals one built from scratch: %s, builds %d, uploads %d" % [landscape.check_occluder(), st["occluder_builds"], st["occluder_uploads"]])
 
 
 # --- Snow -----------------------------------------------------------------------------------------------------------
