@@ -5734,6 +5734,17 @@
    "topic": "Plants, rocks and props"
   },
   {
+   "name": "Canopy map",
+   "settings": [
+    "VegetationField3D.canopy_map_enabled"
+   ],
+   "note": "",
+   "what": "canopy closure, top height and seasonal crown colour per cell for the far ground.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
+  },
+  {
    "name": "Stone clusters",
    "settings": [
     "RockField3D.lod_clusters"
@@ -5750,10 +5761,12 @@
     "HLOD3D",
     "cell_size",
     "error_pixels",
-    "hull_shadows"
+    "hull_shadows",
+    "occluders",
+    "bake_path"
    ],
    "note": "",
-   "what": "static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out.",
+   "what": "static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out; cells hide what stands behind them, and saved bakes reload unchanged cells.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Plants, rocks and props"
@@ -5765,6 +5778,17 @@
    ],
    "note": "",
    "what": "still casters redraw only when they change.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Shadow caster culling",
+   "settings": [
+    "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters"
+   ],
+   "note": "",
+   "what": "casters whose shadows fall only where nothing is seen are skipped.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Rendering"
