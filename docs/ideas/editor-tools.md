@@ -266,3 +266,24 @@ springs moved). Each Generate now starts from a clean result, and the springs ar
 after touch-ups).
 
 Left: Landscape3D's setup on a paged world (12 to 14 s at 56 km: chunk errors and the tile tree on the main thread).
+
+### Step 5: the ground's setup off the main thread (30 Nov)
+
+Of the 14 s Landscape3D spent setting up a 56 km paged world, 7 s was the tile tree's own gaps and 4 s the chunk
+errors, both on workers already but with the main thread waiting.
+
+- With the quick look, the tile gaps are measured on workers after the first frame, each tile once its 4 m pieces are
+  read in full (`tiles_pending` in the stats). Until then only its chunks' errors count, as while the rough ground is
+  drawn. This also fixes tiles keeping gaps measured on the rough ground for good.
+- Chunk errors read precomputed taps (per level: each point a triangle covers, its corners and weights), the same
+  floats as before, so the same errors bit for bit.
+
+| 56 km world | before | after |
+| --- | --- | --- |
+| ground setup at open | 14.2 s | 4.7 s (3.2 s of it the rough 4 m grid the first frame shows) |
+| reopen: longest frame | 14.8 s | 4.5 s |
+| reopen: everything settled | 20 s | 10 s |
+
+Checked: the tiles drawn from a high view equal a tree measured in full, after open and after Generate (iterate.gd,
+1 km paged and 56 km); drawn triangles from six views equal the old chunk error code's, paged and not;
+`terrain_gen --test` 143 of 143; tools_test passes.

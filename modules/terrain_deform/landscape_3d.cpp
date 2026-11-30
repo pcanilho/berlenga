@@ -321,36 +321,62 @@ void Landscape3D::_measure(const float *p_h, int p_stride, float *r_error, float
 			r_error[l] = 0.0f; // finer than the points given: not measured (the caller marks it unread)
 			continue;
 		}
-		const int row = (chunk_quads >> l) + 1;
-		const LocalVector<int> &idx = indices[l][0];
+		const LocalVector<MeasureTap> &taps = measure_taps[l][p_lattice == 4 ? 1 : 0];
 		float err = r_error[l - 1];
-		for (uint32_t t = 0; t + 2 < idx.size(); t += 3) {
-			int px[3], pz[3];
-			float ph[3];
-			for (int v = 0; v < 3; v++) {
-				px[v] = (idx[t + v] % row) * s;
-				pz[v] = (idx[t + v] / row) * s;
-				ph[v] = p_h[pz[v] * p_stride + px[v]];
-			}
-			const float den = float((pz[1] - pz[2]) * (px[0] - px[2]) + (px[2] - px[1]) * (pz[0] - pz[2]));
-			if (den == 0.0f) {
-				continue;
-			}
-			const int bx0 = MIN(px[0], MIN(px[1], px[2])), bx1 = MAX(px[0], MAX(px[1], px[2]));
-			const int bz0 = MIN(pz[0], MIN(pz[1], pz[2])), bz1 = MAX(pz[0], MAX(pz[1], pz[2]));
-			for (int z = bz0; z <= bz1; z += p_lattice) {
-				for (int x = bx0; x <= bx1; x += p_lattice) {
-					const float wa = float((pz[1] - pz[2]) * (x - px[2]) + (px[2] - px[1]) * (z - pz[2])) / den;
-					const float wb = float((pz[2] - pz[0]) * (x - px[2]) + (px[0] - px[2]) * (z - pz[2])) / den;
-					const float wc = 1.0f - wa - wb;
-					if (wa < -1e-5f || wb < -1e-5f || wc < -1e-5f) {
-						continue;
-					}
-					err = MAX(err, Math::abs(wa * ph[0] + wb * ph[1] + wc * ph[2] - p_h[z * p_stride + x]));
-				}
-			}
+		for (const MeasureTap &t : taps) {
+			const float ha = p_h[t.vz[0] * p_stride + t.vx[0]];
+			const float hb = p_h[t.vz[1] * p_stride + t.vx[1]];
+			const float hc = p_h[t.vz[2] * p_stride + t.vx[2]];
+			err = MAX(err, Math::abs(t.w[0] * ha + t.w[1] * hb + t.w[2] * hc - p_h[t.z * p_stride + t.x]));
 		}
 		r_error[l] = err;
+	}
+}
+
+// The taps of _measure() at p_level on p_lattice: per triangle of the level, the points of its box on the lattice that
+// lie in it (with the same tolerance), in the order _measure() visited them.
+void Landscape3D::_build_measure_taps(int p_level, int p_lattice) {
+	LocalVector<MeasureTap> &r = measure_taps[p_level][p_lattice == 4 ? 1 : 0];
+	r.clear();
+	const int s = 1 << p_level;
+	if (p_level == 0 || s < p_lattice) {
+		return;
+	}
+	const int row = (chunk_quads >> p_level) + 1;
+	const LocalVector<int> &idx = indices[p_level][0];
+	for (uint32_t t = 0; t + 2 < idx.size(); t += 3) {
+		int px[3], pz[3];
+		for (int v = 0; v < 3; v++) {
+			px[v] = (idx[t + v] % row) * s;
+			pz[v] = (idx[t + v] / row) * s;
+		}
+		const float den = float((pz[1] - pz[2]) * (px[0] - px[2]) + (px[2] - px[1]) * (pz[0] - pz[2]));
+		if (den == 0.0f) {
+			continue;
+		}
+		const int bx0 = MIN(px[0], MIN(px[1], px[2])), bx1 = MAX(px[0], MAX(px[1], px[2]));
+		const int bz0 = MIN(pz[0], MIN(pz[1], pz[2])), bz1 = MAX(pz[0], MAX(pz[1], pz[2]));
+		for (int z = bz0; z <= bz1; z += p_lattice) {
+			for (int x = bx0; x <= bx1; x += p_lattice) {
+				const float wa = float((pz[1] - pz[2]) * (x - px[2]) + (px[2] - px[1]) * (z - pz[2])) / den;
+				const float wb = float((pz[2] - pz[0]) * (x - px[2]) + (px[0] - px[2]) * (z - pz[2])) / den;
+				const float wc = 1.0f - wa - wb;
+				if (wa < -1e-5f || wb < -1e-5f || wc < -1e-5f) {
+					continue;
+				}
+				MeasureTap tap;
+				tap.x = uint16_t(x);
+				tap.z = uint16_t(z);
+				for (int v = 0; v < 3; v++) {
+					tap.vx[v] = uint16_t(px[v]);
+					tap.vz[v] = uint16_t(pz[v]);
+				}
+				tap.w[0] = wa;
+				tap.w[1] = wb;
+				tap.w[2] = wc;
+				r.push_back(tap);
+			}
+		}
 	}
 }
 
@@ -402,6 +428,12 @@ void Landscape3D::_measure_tile(int p_depth, int p_index) {
 	if (!t.inside) {
 		return;
 	}
+	t.geo = _tile_geo(p_depth, p_index, false);
+}
+
+// The tile's own gap. p_coarse: the reference points read straight from the 4 m grid (they are its points; on
+// workers, where the chunks' pages may change under them), and stops early on block_cancel.
+float Landscape3D::_tile_geo(int p_depth, int p_index, bool p_coarse) const {
 	const int tl = levels - 1; // the index layout: a coarsest chunk's
 	const int s = 1 << (tl + p_depth); // grid points between the tile's vertices
 	const int r = 1 << ref_level;
@@ -409,14 +441,24 @@ void Landscape3D::_measure_tile(int p_depth, int p_index) {
 	const int gx = (p_index % tile_w[p_depth]) * (chunk_quads << p_depth);
 	const int gz = (p_index / tile_w[p_depth]) * (chunk_quads << p_depth);
 	const LocalVector<int> &idx = indices[tl][0];
+	auto at = [&](int p_x, int p_z) -> float {
+		if (p_coarse) {
+			const int x = CLAMP(p_x, 0, gw - 1), z = CLAMP(p_z, 0, gh - 1);
+			return coarse[size_t(z >> 2) * cgw + (x >> 2)];
+		}
+		return _h(p_x, p_z);
+	};
 	float err = 0.0f;
 	for (uint32_t k = 0; k + 2 < idx.size(); k += 3) {
+		if (p_coarse && block_cancel.load(std::memory_order_relaxed)) {
+			return 0.0f;
+		}
 		int px[3], pz[3];
 		float ph[3];
 		for (int v = 0; v < 3; v++) {
 			px[v] = (idx[k + v] % row) * s;
 			pz[v] = (idx[k + v] / row) * s;
-			ph[v] = _h(gx + px[v], gz + pz[v]);
+			ph[v] = at(gx + px[v], gz + pz[v]);
 		}
 		const float den = float(int64_t(pz[1] - pz[2]) * (px[0] - px[2]) + int64_t(px[2] - px[1]) * (pz[0] - pz[2]));
 		if (den == 0.0f) {
@@ -432,11 +474,11 @@ void Landscape3D::_measure_tile(int p_depth, int p_index) {
 				if (wa < -1e-5f || wb < -1e-5f || wc < -1e-5f) {
 					continue;
 				}
-				err = MAX(err, Math::abs(wa * ph[0] + wb * ph[1] + wc * ph[2] - _h(gx + x, gz + z)));
+				err = MAX(err, Math::abs(wa * ph[0] + wb * ph[1] + wc * ph[2] - at(gx + x, gz + z)));
 			}
 		}
 	}
-	t.geo = err;
+	return err;
 }
 
 void Landscape3D::_tile_measure_task(uint32_t p_index, void *p_userdata) {
@@ -446,7 +488,9 @@ void Landscape3D::_tile_measure_task(uint32_t p_index, void *p_userdata) {
 
 // Tile depths over the chunk grid, each tile's height range, chunk errors and own gap. Errors only ever grow up the
 // tree (a tile is no better than any tile inside it), so a tile is never drawn where a smaller one would split.
-void Landscape3D::_build_tiles() {
+void Landscape3D::_build_tiles(bool p_defer_geo) {
+	_cancel_tiles();
+	tiles_pending = 0;
 	for (int d = 0; d <= MAX_TREE_DEPTH; d++) {
 		tiles[d].clear();
 		tile_w[d] = tile_h[d] = 0;
@@ -469,12 +513,102 @@ void Landscape3D::_build_tiles() {
 				Tile &t = tiles[d][tz * tile_w[d] + tx];
 				t = Tile();
 				t.inside = ((tx + 1) << d) <= cw && ((tz + 1) << d) <= ch;
+				if (p_defer_geo && t.inside) {
+					t.geo_ready = false;
+					tiles_pending++;
+				}
 			}
 		}
-		WorkerThreadPool::GroupID g = pool->add_template_group_task(this, &Landscape3D::_tile_measure_task, reinterpret_cast<void *>(intptr_t(d)), int(tiles[d].size()), -1, true, SNAME("Landscape3D tiles"));
-		pool->wait_for_group_task_completion(g);
+		if (!p_defer_geo) {
+			WorkerThreadPool::GroupID g = pool->add_template_group_task(this, &Landscape3D::_tile_measure_task, reinterpret_cast<void *>(intptr_t(d)), int(tiles[d].size()), -1, true, SNAME("Landscape3D tiles"));
+			pool->wait_for_group_task_completion(g);
+		}
 	}
+	tiles_scan = tiles_pending > 0;
 	_aggregate_tiles();
+}
+
+void Landscape3D::_tile_job_task(uint32_t p_index, void *p_userdata) {
+	TileJob &job = tile_jobs[p_index];
+	if (block_cancel.load(std::memory_order_relaxed)) {
+		return;
+	}
+	job.geo = _tile_geo(job.depth, job.index, true);
+	job.done = !block_cancel.load(std::memory_order_relaxed);
+}
+
+// The pending tiles whose 4 m grid is all read in full, measured on workers (as the blocks are: all workers but one
+// while the view reads nothing of its own).
+void Landscape3D::_launch_tiles() {
+	if (!tiles_scan || tile_group >= 0 || miss_group >= 0) {
+		return;
+	}
+	tiles_scan = false;
+	const int bx_n = (cgw + COARSE_BLOCK - 1) / COARSE_BLOCK;
+	for (int d = 1; d <= tree_depth; d++) {
+		for (int i = 0; i < int(tiles[d].size()); i++) {
+			const Tile &t = tiles[d][i];
+			if (t.geo_ready || !t.inside) {
+				continue;
+			}
+			const int span = chunk_quads << d; // grid points a side
+			const int gx0 = (i % tile_w[d]) * span, gz0 = (i / tile_w[d]) * span;
+			const int bx0 = (gx0 >> 2) / COARSE_BLOCK, bx1 = (MIN(gx0 + span, gw - 1) >> 2) / COARSE_BLOCK;
+			const int bz0 = (gz0 >> 2) / COARSE_BLOCK, bz1 = (MIN(gz0 + span, gh - 1) >> 2) / COARSE_BLOCK;
+			bool exact = true;
+			for (int bz = bz0; bz <= bz1 && exact; bz++) {
+				for (int bx = bx0; bx <= bx1 && exact; bx++) {
+					exact = block_exact[bz * bx_n + bx] != 0;
+				}
+			}
+			if (exact) {
+				TileJob job;
+				job.depth = d;
+				job.index = i;
+				tile_jobs.push_back(job);
+			}
+		}
+	}
+	if (tile_jobs.is_empty()) {
+		return;
+	}
+	const int threads = WorkerThreadPool::get_singleton()->get_thread_count();
+	const bool idle = height_group < 0 && reread_pending.is_empty();
+	tile_group = WorkerThreadPool::get_singleton()->add_template_group_task(this, &Landscape3D::_tile_job_task, (void *)nullptr, int(tile_jobs.size()), idle ? MAX(1, threads - 1) : 1, idle, SNAME("Landscape3D tile gaps"));
+}
+
+void Landscape3D::_finish_tiles() {
+	if (tile_group < 0 || !WorkerThreadPool::get_singleton()->is_group_task_completed(tile_group)) {
+		return;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(tile_group);
+	tile_group = -1;
+	for (const TileJob &job : tile_jobs) {
+		if (job.done) {
+			Tile &t = tiles[job.depth][job.index];
+			t.geo = job.geo; // its own; the children's are added by _aggregate_tiles
+			t.geo_ready = true;
+			tiles_pending--;
+		} else {
+			tiles_scan = true; // stopped: measured again
+		}
+	}
+	tile_jobs.clear();
+	_aggregate_tiles();
+	lods_dirty = true;
+}
+
+// Stops the tile measures (the 4 m grid is about to change); the tiles stay pending.
+void Landscape3D::_cancel_tiles() {
+	if (tile_group < 0) {
+		return;
+	}
+	block_cancel.store(true);
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(tile_group);
+	block_cancel.store(false);
+	tile_group = -1;
+	tile_jobs.clear();
+	tiles_scan = tiles_pending > 0;
 }
 
 // The tiles' height ranges and errors from their children's, up the tree.
@@ -2957,6 +3091,7 @@ void Landscape3D::_refresh_area() {
 	if (!area.has_area() || chunks.is_empty() || rebuild_pending || !is_inside_tree()) {
 		return;
 	}
+	_cancel_tiles(); // they read the 4 m grid this changes
 	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(source.is_empty() ? nullptr : get_node_or_null(source));
 	if (!gen || !gen->has_result()) {
 		rebuild();
@@ -3363,6 +3498,7 @@ void Landscape3D::_finish_blocks(bool p_wait) {
 		}
 		block_exact[job.block] = 1;
 		blocks_rough--;
+		tiles_scan = tiles_pending > 0;
 		// The chunks on the block (and those sharing its edge points).
 		const int x0 = MAX(0, (cx0 * 4 - 1) / chunk_quads), x1 = MIN(cw - 1, ((cx0 + bw - 1) * 4) / chunk_quads);
 		const int z0 = MAX(0, (cz0 * 4 - 1) / chunk_quads), z1 = MIN(ch - 1, ((cz0 + bh - 1) * 4) / chunk_quads);
@@ -3857,6 +3993,7 @@ void Landscape3D::_read_chunks(const LocalVector<int> &p_chunks) {
 void Landscape3D::_wait_all() {
 	_cancel_blocks();
 	_cancel_miss();
+	_cancel_tiles();
 	if (mesh_group >= 0) {
 		// The batch is dropped: its jobs stop at their next check (_cancel_meshes).
 		mesh_cancel.store(true);
@@ -3886,6 +4023,7 @@ void Landscape3D::_on_source_changing() {
 		_cancel_meshes();
 		_cancel_blocks();
 		_cancel_miss();
+		_cancel_tiles();
 		if (height_group >= 0) {
 			WorkerThreadPool::get_singleton()->wait_for_group_task_completion(height_group);
 			height_group = -1;
@@ -4107,6 +4245,8 @@ void Landscape3D::clear() {
 	blocks_rough = 0;
 	miss_samples.clear();
 	miss_pending = false;
+	tiles_pending = 0;
+	tiles_scan = false;
 	last_scale.clear();
 	for (int d = 0; d <= MAX_TREE_DEPTH; d++) {
 		tiles[d].clear();
@@ -4117,6 +4257,8 @@ void Landscape3D::clear() {
 		for (int m = 0; m < 16; m++) {
 			indices[l][m].clear();
 		}
+		measure_taps[l][0].clear();
+		measure_taps[l][1].clear();
 	}
 	gw = gh = vw = vh = cw = ch = 0;
 	coarse_chunks = 0;
@@ -4396,14 +4538,20 @@ bool Landscape3D::rebuild() {
 		_bump_height_gen();
 	}
 	for (int l = 0; l < levels; l++) {
+		const bool fresh = indices[l][0].is_empty();
 		for (int m = 0; m < 16; m++) {
 			_indices(l, m);
+		}
+		if (fresh || (measure_taps[l][0].is_empty() && l > 0)) {
+			_build_measure_taps(l, 1);
+			_build_measure_taps(l, 4);
 		}
 	}
 	chunks.resize(cw * ch);
 	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(src);
 	const bool streaming = stream_heights && gen && levels > COARSE + 1;
 	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	bool quick = false; // quick look: rough blocks, tile gaps measured on workers
 	if (streaming) {
 		// The 4 m grid first, the rest interpolated until read. Paged, in blocks kept in the world cache.
 		page_cache_base = String();
@@ -4424,7 +4572,7 @@ bool Landscape3D::rebuild() {
 		if (paged) {
 			// Quick look: rough blocks now (cached ones in full), the rest read in full on workers (_launch_blocks).
 			// Otherwise every block in full before the first frame.
-			const bool quick = quick_look == 2 || (quick_look == 1 && Engine::get_singleton()->is_editor_hint());
+			quick = quick_look == 2 || (quick_look == 1 && Engine::get_singleton()->is_editor_hint());
 			const int blocks = ((cgw + COARSE_BLOCK - 1) / COARSE_BLOCK) * ((cgh + COARSE_BLOCK - 1) / COARSE_BLOCK);
 			block_exact.resize(blocks);
 			memset(block_exact.ptr(), 0, blocks);
@@ -4514,7 +4662,7 @@ bool Landscape3D::rebuild() {
 			_apply_miss(miss, false);
 		}
 	}
-	_build_tiles();
+	_build_tiles(paged && quick && MIN(COARSE, levels - 1) >= 2);
 	const uint64_t t_measure = OS::get_singleton()->get_ticks_usec();
 	_create_instances();
 	Camera3D *cam = _camera();
@@ -4673,6 +4821,7 @@ Dictionary Landscape3D::get_stats() const {
 	d["rereads"] = int(reread_pending.size());
 	d["blocks_rough"] = blocks_rough;
 	d["detail_estimate_pending"] = miss_pending;
+	d["tiles_pending"] = tiles_pending;
 	d["refresh_chunks"] = last_refresh_chunks;
 	int tris = 0;
 	PackedInt32Array per_level;
@@ -5414,6 +5563,8 @@ void Landscape3D::_notification(int p_what) {
 			_launch_miss();
 			_finish_blocks(false);
 			_launch_blocks();
+			_finish_tiles();
+			_launch_tiles();
 			_update_occluder(false);
 			if (frame % 60 == 0) {
 				_evict(false);

@@ -109,6 +109,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		float cmax = 0.0f; // largest coarsest-level error of its chunks
 		uint32_t gen = 0; // bumped with any of its chunks' gen
 		bool inside = false; // all its chunks are on the grid
+		bool geo_ready = true; // geo measured (quick look: on workers once the 4 m grid under it is read in full)
 	};
 	struct TileDraw {
 		RID instance;
@@ -260,6 +261,15 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	void _on_holes_changed(const Rect2 &p_rect);
 	bool _hole_tri(const LocalVector<uint8_t> *p_holes, int p_level, int p_a, int p_b, int p_c) const;
 	LocalVector<int> indices[8][16]; // per (level, edge mask)
+	// _measure()'s work per (level, lattice 1 or 4): each point a level's triangle covers, with its three corners and
+	// their weights, worked out once in rebuild() exactly as _measure() would per chunk (the same floats).
+	struct MeasureTap {
+		uint16_t x = 0, z = 0;
+		uint16_t vx[3] = {}, vz[3] = {};
+		float w[3] = {};
+	};
+	LocalVector<MeasureTap> measure_taps[8][2];
+	void _build_measure_taps(int p_level, int p_lattice);
 	uint64_t frame = 0;
 	Transform3D last_camera;
 	Projection last_projection;
@@ -386,7 +396,24 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	int tile_h[MAX_TREE_DEPTH + 1] = {};
 	HashMap<uint32_t, TileDraw> tile_draws; // tiles on screen
 	int ref_level = 0; // the level whose grid points the tile errors are measured on (the streamed coarse grid)
-	void _build_tiles();
+	void _build_tiles(bool p_defer_geo = false);
+	// Quick look: the tiles' own gaps measured on workers from the 4 m grid, once every block under a tile is exact
+	// (0 until then: the rough ground is drawn from the tiles' chunk errors alone).
+	struct TileJob {
+		int depth = 0;
+		int index = 0;
+		float geo = 0.0f;
+		bool done = false;
+	};
+	LocalVector<TileJob> tile_jobs;
+	WorkerThreadPool::GroupID tile_group = -1;
+	int tiles_pending = 0;
+	bool tiles_scan = false;
+	float _tile_geo(int p_depth, int p_index, bool p_coarse) const;
+	void _tile_job_task(uint32_t p_index, void *p_userdata);
+	void _launch_tiles();
+	void _finish_tiles();
+	void _cancel_tiles();
 	void _tile_measure_task(uint32_t p_index, void *p_userdata);
 	void _measure_tile(int p_depth, int p_index);
 	void _refresh_tile_stats(int p_chunk);
