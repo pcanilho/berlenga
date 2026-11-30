@@ -3403,6 +3403,18 @@
    "topic": "Plants"
   },
   {
+   "name": "Bamboo groves",
+   "settings": [
+    "PlantGenerator.make_bamboo()",
+    "LeafFall3D"
+   ],
+   "note": "",
+   "what": "clumps of bamboo on warm, moist, gentle ground near water, shedding leaves that ride the wind's eddies.",
+   "page": "vegetation",
+   "title": "Vegetation",
+   "topic": "Plants"
+  },
+  {
    "name": "Desert plants",
    "settings": [
     "PlantGenerator.make_desert()",
@@ -4620,10 +4632,12 @@
   {
    "name": "Wind",
    "settings": [
-    "roughness_length"
+    "roughness_length",
+    "eddy_size",
+    "eddy_strength"
    ],
    "note": "",
-   "what": "slows near the ground (`roughness_length`); gusts follow the measured spectrum and travel with the wind.",
+   "what": "slows near the ground; gusts follow the measured spectrum and travel with the wind, and small eddies near the ground twist neighbouring plants, leaves and cloth differently.",
    "page": "weather",
    "title": "Weather",
    "topic": ""
@@ -5906,6 +5920,18 @@
    ],
    "note": "",
    "what": "path tracing draws a surface with the default material while its own shader compiles, instead of leaving it out.",
+   "page": "other",
+   "title": "Other",
+   "topic": ""
+  },
+  {
+   "name": "Fewer shader compiles",
+   "settings": [
+    "rendering/shader_compiler/share_identical_compiles",
+    "early_variant_groups"
+   ],
+   "note": "",
+   "what": "identical shader code compiles once, and motion-vector variants start compiling as soon as TAA or a temporal upscaler turns on.",
    "page": "other",
    "title": "Other",
    "topic": ""

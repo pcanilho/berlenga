@@ -1568,6 +1568,7 @@ public:
 	/* Misc */
 	PASS1(set_debug_draw_mode, RSE::ViewportDebugDraw)
 
+	PASS0(motion_vectors_requested)
 	PASS1(decals_set_filter, RSE::DecalFilter)
 	PASS1(light_projectors_set_filter, RSE::LightProjectorFilter)
 	PASS1(lightmaps_set_bicubic_filter, bool)

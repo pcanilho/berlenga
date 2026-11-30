@@ -178,10 +178,20 @@ func _check_lattice() -> void:
 		var p := Vector3(r.position.x + rng.randi_range(0, nxp) * step, 0, r.position.y + rng.randi_range(0, nzp) * step)
 		worst = maxf(worst, absf(land.get_height(p) - gen.get_height(p)))
 	_log("  landscape against generator on the 4 m points: worst %.3f m (%s)" % [worst, "ok" if worst < 0.01 else "FAIL"])
+	# The tile gaps measured on workers: the same levels as measured all at once (the tree built again in full).
+	var eye := Transform3D(Basis.looking_at(Vector3(1, -0.15, 0.4).normalized()), Vector3(r.position.x + r.size.x * 0.3, 2500.0, r.position.y + r.size.y * 0.4))
+	var proj := Projection.create_perspective(70.0, 16.0 / 9.0, 1.0, 100000.0)
+	land.update_lods(eye, proj, 1080.0)
+	var a := land.get_drawn_triangles()
+	land.lod_tree = false
+	land.lod_tree = true
+	land.update_lods(eye, proj, 1080.0)
+	var b := land.get_drawn_triangles()
+	_log("  tiles drawn against a tree measured in full: %d triangles, %s" % [a.size() / 3, "ok" if a == b else "FAIL"])
 
 
 func _settled() -> bool:
-	return _looks_ready() and int(land.get_stats().get("blocks_rough", 0)) == 0 and not land.get_stats().get("detail_estimate_pending", false)
+	return _looks_ready() and int(land.get_stats().get("blocks_rough", 0)) == 0 and not land.get_stats().get("detail_estimate_pending", false) and int(land.get_stats().get("tiles_pending", 0)) == 0
 
 
 # Runs the edit, then frames until every system settled for half a second (or 600 s).

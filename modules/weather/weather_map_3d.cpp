@@ -3,7 +3,7 @@
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                                BERLENGA                                */
-/*                      https://berlenga.canilho.net                      */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
@@ -138,6 +138,106 @@ float WeatherMap3D::_patch_at(Vector2 p_xz, float p_height) const {
 	}
 	const float n = WeatherPatches::noise((p_xz - patch_drift) / gust_patch_size);
 	return MAX(1.0f + fade * gust_patch_strength * (n - 0.5f) / WeatherPatches::NOISE_STD, 0.05f);
+}
+
+// Eddies: the few-metre swirls of the air near the ground that the Kaimal plane waves (longer than about 20 m along
+// the wind) and the scalar gust patches cannot carry: the canopy's mixing-layer vortices (Raupach, Finnigan and
+// Brunet 1996), what twists one stalk against its neighbour. Curl noise (Bridson, Hourihan and Nordenstam 2007): the
+// velocity is the curl of a vector potential of three value noises, so it is divergence free; the potential is
+// ramped to 0 at the ground (their boundary ramp, so no air flows into it) and faded out between two and four eddy
+// sizes up, where the Kaimal waves carry the turbulence alone. The pattern rides the wind at its own height (Taylor)
+// and its lattice scrolls up through itself once per turnover time, size over sigma_u, so the eddies form and fade.
+namespace {
+
+uint32_t eddy_hash(int p_x, int p_y, int p_z) {
+	const uint32_t m = WeatherMap3D::EDDY_PERIOD - 1;
+	uint32_t h = (uint32_t(p_x) & m) * 73856093u ^ (uint32_t(p_y) & m) * 19349663u ^ (uint32_t(p_z) & m) * 83492791u;
+	h ^= h >> 16u;
+	h *= 0x7feb352du;
+	h ^= h >> 15u;
+	h *= 0x846ca68bu;
+	h ^= h >> 16u;
+	return h;
+}
+
+// Value noise with its gradient (quintic fade, Quilez's analytic derivatives), centred on 0.
+float eddy_noise(const Vector3 &p_x, int p_seed, Vector3 &r_gradient) {
+	const float fx = Math::floor(p_x.x);
+	const float fy = Math::floor(p_x.y);
+	const float fz = Math::floor(p_x.z);
+	const int ix = int(fx) + p_seed * 31;
+	const int iy = int(fy) + p_seed * 57;
+	const int iz = int(fz) + p_seed * 113;
+	const Vector3 f(p_x.x - fx, p_x.y - fy, p_x.z - fz);
+	const Vector3 u = f * f * f * (f * (f * 6.0f - Vector3(15, 15, 15)) + Vector3(10, 10, 10));
+	const Vector3 du = f * f * 30.0f * (f * (f - Vector3(2, 2, 2)) + Vector3(1, 1, 1));
+	auto v = [&](int dx, int dy, int dz) { return float(eddy_hash(ix + dx, iy + dy, iz + dz) & 0xffffffu) / 16777216.0f; };
+	const float a = v(0, 0, 0), b = v(1, 0, 0), c = v(0, 1, 0), d = v(1, 1, 0);
+	const float e = v(0, 0, 1), g = v(1, 0, 1), h = v(0, 1, 1), k = v(1, 1, 1);
+	const float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + h, k6 = a - b - e + g;
+	const float k7 = -a + b + c - d + e - g - h + k;
+	r_gradient = du * Vector3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z, k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x, k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
+	return a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z - 0.5f;
+}
+
+// The lattice turned off the axes (an orthonormal turn, Quilez's): value noise's gradient vanishes across its lattice
+// planes, which left level bands of weaker eddies.
+const Basis EDDY_TURN(0.0f, 0.8f, 0.6f, -0.8f, 0.36f, -0.48f, -0.6f, -0.48f, 0.64f);
+
+Vector3 eddy_raw_curl(const Vector3 &p_q, float p_ramp, float p_ramp_slope) {
+	Vector3 g0, g1, g2;
+	const Vector3 t = EDDY_TURN.xform(p_q);
+	const float n0 = eddy_noise(t, 0, g0);
+	eddy_noise(t, 1, g1);
+	const float n2 = eddy_noise(t, 2, g2);
+	g0 = EDDY_TURN.xform_inv(g0);
+	g1 = EDDY_TURN.xform_inv(g1);
+	g2 = EDDY_TURN.xform_inv(g2);
+	// curl(r psi) = r curl(psi) + grad(r) x psi, grad(r) = (0, r', 0).
+	const Vector3 curl(g2.y - g1.z, g0.z - g2.x, g1.x - g0.y);
+	return curl * p_ramp + Vector3(p_ramp_slope * n2, 0.0f, -p_ramp_slope * n0);
+}
+
+// The raw curl's spread per horizontal component, measured once over the field.
+float eddy_norm() {
+	static const float norm = []() {
+		RandomPCG rng(0xedd1e5u);
+		double sum = 0.0;
+		const int n = 8192;
+		for (int i = 0; i < n; i++) {
+			const Vector3 q(rng.randf() * 64.0f, rng.randf() * 64.0f, rng.randf() * 64.0f);
+			const Vector3 c = eddy_raw_curl(q, 1.0f, 0.0f);
+			sum += double(c.x) * c.x + double(c.z) * c.z;
+		}
+		return float(Math::sqrt(sum / (2.0 * n)));
+	}();
+	return norm;
+}
+
+} // namespace
+
+Vector3 WeatherMap3D::eddy_curl(const Vector3 &p_q, float p_height_over_size) {
+	const float s = p_height_over_size;
+	if (s <= 0.0f || s >= 4.0f) {
+		return Vector3();
+	}
+	// Bridson's ramp, 15/8 s - 10/8 s^3 + 3/8 s^5 over the first size, times the fade from two to four sizes up.
+	const float sr = MIN(s, 1.0f);
+	const float ramp = s < 1.0f ? (15.0f * sr - 10.0f * sr * sr * sr + 3.0f * sr * sr * sr * sr * sr) / 8.0f : 1.0f;
+	const float ramp_slope = s < 1.0f ? (15.0f - 30.0f * sr * sr + 15.0f * sr * sr * sr * sr) / 8.0f : 0.0f;
+	const float t = CLAMP((s - 2.0f) * 0.5f, 0.0f, 1.0f);
+	const float fade = 1.0f - t * t * (3.0f - 2.0f * t);
+	const float fade_slope = s > 2.0f ? -3.0f * t * (1.0f - t) : 0.0f;
+	return eddy_raw_curl(p_q, ramp * fade, ramp_slope * fade + ramp * fade_slope) / eddy_norm();
+}
+
+Vector3 WeatherMap3D::_eddy_at(const Vector3 &p_position, float p_height, float p_sigma) const {
+	if (eddy_strength <= 0.0f || p_sigma <= 0.0f) {
+		return Vector3();
+	}
+	const float inv = 1.0f / eddy_size;
+	const Vector3 q((p_position.x - eddy_drift.x) * inv, p_position.y * inv + eddy_drift.y, (p_position.z - eddy_drift.z) * inv);
+	return eddy_curl(q, p_height * inv) * (eddy_strength * p_sigma);
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -486,7 +586,20 @@ void WeatherMap3D::_allocate() {
 }
 
 float WeatherMap3D::_cloud_noise(Vector2 p_xz) const {
-	return WeatherClouds::cover_noise(p_xz, cloud_drift, cloud_scale, _cloud_evolve());
+	return WeatherClouds::cover_noise(_cloud_stretched(p_xz), cloud_drift, cloud_scale, _cloud_evolve());
+}
+
+// Wind-drawn cloud: in a strong wind the boundary layer's cloud streams out along it, its elements and patches
+// longer along the wind than across (cloud streets and wind-row stratocumulus: LeMone 1973, Etling and Brown 1993,
+// the rolls' clouds 2 to 4 times longer than wide in winds of 10 m/s and more; the stratocumulus cells' sc_roll
+// is the same). From none at 5 m/s to 2.5 times at 15 m/s, scaled by cloud_wind_stretch.
+float WeatherMap3D::_cloud_stretch() const {
+	return 1.0f + 1.5f * cloud_wind_stretch * Math::smoothstep(5.0f, 15.0f, cur_wind_speed);
+}
+
+Vector2 WeatherMap3D::_cloud_stretched(Vector2 p_xz) const {
+	const Vector2 d = cur_wind_direction.length_squared() > 1e-8f ? cur_wind_direction.normalized() : Vector2(1, 0);
+	return WeatherClouds::wind_stretch(p_xz, cloud_drift, d, _cloud_stretch());
 }
 
 float WeatherMap3D::_cloud_evolve() const {
@@ -1044,7 +1157,7 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 		// Broken cloud: the cover is the coverage threshold of a drifting noise field (as Nubis's
 		// coverage remaps its noise), so a 0.4 sky is 40% clouds in patches, not a 40% grey.
 		if (cloud_variation > 0.0f) {
-			cover = CLAMP(cover + (WeatherClouds::cover_noise(c.cover_noise, p) - 0.5f) * 2.0f * cloud_variation * MIN(1.0f, 2.5f * cover), 0.0f, 1.0f);
+			cover = CLAMP(cover + (WeatherClouds::cover_noise(c.cover_noise, _cloud_stretched(p)) - 0.5f) * 2.0f * cloud_variation * MIN(1.0f, 2.5f * cover), 0.0f, 1.0f);
 		}
 		// The foehn gap: the descending lee air dries and dissolves the cloud over it (the wall stays on the crest).
 		if (c.foehn) {
@@ -1247,6 +1360,14 @@ void WeatherMap3D::_advance(double p_weather_dt, double p_real_dt) {
 		const float period = WeatherPatches::PERIOD * gust_patch_size;
 		patch_drift = Vector2(Math::fposmod(float(patch_drift.x), period), Math::fposmod(float(patch_drift.y), period));
 	}
+	// Eddies ride the wind at their own height and turn over in size / sigma_u.
+	{
+		const float ue = WeatherShelter::open_profile(eddy_size, roughness_length) * cur_wind_speed;
+		const float sigma = gust_intensity * SIGMA_U_PER_USTAR * KARMAN / Math::log(10.0f / MAX(roughness_length, 1e-5f)) * cur_wind_speed;
+		eddy_drift += Vector3(cur_wind_direction.x * ue, MAX(sigma, 0.05f) / eddy_size, cur_wind_direction.y * ue) * float(p_real_dt);
+		const float period = EDDY_PERIOD * eddy_size;
+		eddy_drift = Vector3(Math::fposmod(float(eddy_drift.x), period), Math::fposmod(float(eddy_drift.y), float(EDDY_PERIOD)), Math::fposmod(float(eddy_drift.z), period));
+	}
 
 	// Gust phases advance in real time: turbulence is not sped up with the weather. The pattern moves with
 	// the base wind (frozen turbulence), each wave at k_along U.
@@ -1419,6 +1540,8 @@ void WeatherMap3D::_publish_globals() {
 		_set_global("weather_shelter_rect", Vector4(sr.position.x, sr.position.y, sr.size.x, sr.size.y), RSE::GLOBAL_VAR_TYPE_VEC4);
 	}
 	_set_global("weather_patch_info", Vector4(patch_drift.x, patch_drift.y, 1.0f / gust_patch_size, gust_patch_strength / WeatherPatches::NOISE_STD), RSE::GLOBAL_VAR_TYPE_VEC4);
+	_set_global("weather_eddy_info", Vector4(eddy_drift.x, eddy_drift.z, 1.0f / eddy_size, eddy_drift.y), RSE::GLOBAL_VAR_TYPE_VEC4);
+	_set_global("weather_eddy_scale", eddy_strength / eddy_norm(), RSE::GLOBAL_VAR_TYPE_FLOAT);
 	if (terrain_wind.texture.is_valid()) {
 		if (terrain_global_rid != terrain_wind.texture->get_rid()) {
 			terrain_global_rid = terrain_wind.texture->get_rid();
@@ -1748,7 +1871,7 @@ Vector3 WeatherMap3D::get_wind_at(Vector3 p_position, float p_height_above_groun
 		mean = WeatherTerrainWind::apply(t, m, h, terrain_wind.fade_length());
 		gust_scale = m.length_squared() > 1e-8f ? Vector2(mean.x, mean.z).length() / m.length() : 1.0f;
 	}
-	const Vector3 gust = _gust_at(p_position, m10) * (Math::sqrt(f) * gust_scale);
+	const Vector3 gust = (_gust_at(p_position, m10) + _eddy_at(p_position, h, gust_intensity * SIGMA_U_PER_USTAR * KARMAN / Math::log(10.0f / z0) * m10.length())) * (Math::sqrt(f) * gust_scale);
 	// Above the boundary layer the mountain waves lift and sink the air (vertical only; linear theory has no
 	// rotors, so the lee turbulence under the crests is not here). Blended in over 300 m so the ground is untouched.
 	if (wave_clouds && mountain_waves.derived && h > boundary_layer_height) {
@@ -3437,6 +3560,14 @@ void WeatherMap3D::set_canopy_map_max_height(float p_height) {
 	shelter.dirty = true;
 }
 
+void WeatherMap3D::set_eddy_size(float p_size) {
+	eddy_size = MAX(p_size, 0.25f);
+}
+
+void WeatherMap3D::set_eddy_strength(float p_strength) {
+	eddy_strength = CLAMP(p_strength, 0.0f, 2.0f);
+}
+
 void WeatherMap3D::set_gust_patch_size(float p_size) {
 	gust_patch_size = MAX(p_size, 0.5f);
 }
@@ -3779,6 +3910,10 @@ void WeatherMap3D::set_cloud_size_mix(float p_mix) {
 	cloud_size_mix = CLAMP(p_mix, 0.0f, 1.0f);
 }
 
+void WeatherMap3D::set_cloud_wind_stretch(float p_scale) {
+	cloud_wind_stretch = MAX(p_scale, 0.0f);
+}
+
 void WeatherMap3D::set_high_cloud_cover(float p_cover) {
 	high_cloud_cover = CLAMP(p_cover, 0.0f, 1.0f);
 }
@@ -3981,6 +4116,8 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 	// Stratocumulus cells line up along the boundary layer's wind into rolls once it mixes the layer.
 	st.sc_dir = cur_wind_direction.length_squared() > 1e-8f ? cur_wind_direction.normalized() : Vector2(1, 0);
 	st.sc_roll = 1.0f + 1.0f * Math::smoothstep(4.0f, 9.0f, cur_wind_speed);
+	st.stretch_dir = st.sc_dir;
+	st.stretch = _cloud_stretch();
 	st.air_y0 = ground_height;
 	st.evolve = _cloud_evolve();
 	if (cloud_evolution) {
@@ -4795,6 +4932,8 @@ String WeatherMap3D::get_wind_shader_code() {
 	c += "global uniform vec4 weather_wind_info;\n";
 	c += "global uniform vec4 weather_shelter_rect;\n";
 	c += "global uniform vec4 weather_patch_info;\n";
+	c += "global uniform vec4 weather_eddy_info;\n"; // eddies: drift x, z (m), 1 / eddy_size, lattice scroll
+	c += "global uniform float weather_eddy_scale;\n"; // eddy_strength over the curl's spread
 	c += "global uniform float weather_ground_height;\n";
 	c += "global uniform vec4 weather_vortex_0;\n"; // wind vortices (add_vortex), the four nearest the camera: x, z, core radius, swirl x spin
 	c += "global uniform vec4 weather_vortex_1;\n";
@@ -4854,6 +4993,59 @@ String WeatherMap3D::get_wind_shader_code() {
 	c += "	vec2 q = (xz - weather_patch_info.xy) * weather_patch_info.z;\n";
 	c += "	float n = 0.65 * weather_patch_value(q) + 0.35 * weather_patch_value(q * 2.0 + vec2(17.0));\n";
 	c += "	return max(1.0 + fade * weather_patch_info.w * (n - 0.5), 0.05);\n";
+	c += "}\n\n";
+	c += "// Eddies (WeatherMap3D._eddy_at, the same curl-noise field): m/s per unit sigma_u.\n";
+	c += vformat("uint weather_eddy_hash(ivec3 c) {\n	uvec3 u = uvec3(c) & uvec3(%du);\n", EDDY_PERIOD - 1);
+	c += "	uint h = u.x * 73856093u ^ u.y * 19349663u ^ u.z * 83492791u;\n";
+	c += "	h ^= h >> 16u;\n	h *= 0x7feb352du;\n	h ^= h >> 15u;\n	h *= 0x846ca68bu;\n	h ^= h >> 16u;\n";
+	c += "	return h;\n}\n\n";
+	c += "float weather_eddy_noise(vec3 x, int seed, out vec3 grad) {\n";
+	c += "	vec3 fl = floor(x);\n";
+	c += "	ivec3 i = ivec3(fl) + seed * ivec3(31, 57, 113);\n";
+	c += "	vec3 f = x - fl;\n";
+	c += "	vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);\n";
+	c += "	vec3 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);\n";
+	c += "	const float S = 1.0 / 16777216.0;\n";
+	c += "	float a = float(weather_eddy_hash(i) & 0xffffffu) * S;\n";
+	c += "	float b = float(weather_eddy_hash(i + ivec3(1, 0, 0)) & 0xffffffu) * S;\n";
+	c += "	float c = float(weather_eddy_hash(i + ivec3(0, 1, 0)) & 0xffffffu) * S;\n";
+	c += "	float d = float(weather_eddy_hash(i + ivec3(1, 1, 0)) & 0xffffffu) * S;\n";
+	c += "	float e = float(weather_eddy_hash(i + ivec3(0, 0, 1)) & 0xffffffu) * S;\n";
+	c += "	float g = float(weather_eddy_hash(i + ivec3(1, 0, 1)) & 0xffffffu) * S;\n";
+	c += "	float h = float(weather_eddy_hash(i + ivec3(0, 1, 1)) & 0xffffffu) * S;\n";
+	c += "	float k = float(weather_eddy_hash(i + ivec3(1, 1, 1)) & 0xffffffu) * S;\n";
+	c += "	float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + h, k6 = a - b - e + g;\n";
+	c += "	float k7 = -a + b + c - d + e - g - h + k;\n";
+	c += "	grad = du * vec3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z, k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x, k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);\n";
+	c += "	return a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z - 0.5;\n";
+	c += "}\n\n";
+	c += "vec3 weather_eddy(vec3 wp, float h, float sigma) {\n";
+	c += "	float inv = weather_eddy_info.z;\n";
+	c += "	float s = h * inv;\n";
+	c += "	if (inv <= 0.0 || weather_eddy_scale <= 0.0 || sigma <= 0.0 || s <= 0.0 || s >= 4.0) {\n";
+	c += "		return vec3(0.0);\n";
+	c += "	}\n";
+	c += "	vec3 q = vec3((wp.x - weather_eddy_info.x) * inv, wp.y * inv + weather_eddy_info.w, (wp.z - weather_eddy_info.y) * inv);\n";
+	c += "	float sr = min(s, 1.0);\n";
+	c += "	float ramp = s < 1.0 ? (15.0 * sr - 10.0 * sr * sr * sr + 3.0 * sr * sr * sr * sr * sr) / 8.0 : 1.0;\n";
+	c += "	float ramp_slope = s < 1.0 ? (15.0 - 30.0 * sr * sr + 15.0 * sr * sr * sr * sr) / 8.0 : 0.0;\n";
+	c += "	float t = clamp((s - 2.0) * 0.5, 0.0, 1.0);\n";
+	c += "	float fade = 1.0 - t * t * (3.0 - 2.0 * t);\n";
+	c += "	float fade_slope = s > 2.0 ? -3.0 * t * (1.0 - t) : 0.0;\n";
+	c += "	float r = ramp * fade;\n";
+	c += "	float rs = ramp_slope * fade + ramp * fade_slope;\n";
+	c += "	// The lattice turned off the axes (WeatherMap3D EDDY_TURN): rows of the turn.\n";
+	c += "	mat3 turn = transpose(mat3(vec3(0.0, 0.8, 0.6), vec3(-0.8, 0.36, -0.48), vec3(-0.6, -0.48, 0.64)));\n";
+	c += "	vec3 tq = turn * q;\n";
+	c += "	vec3 g0, g1, g2;\n";
+	c += "	float n0 = weather_eddy_noise(tq, 0, g0);\n";
+	c += "	weather_eddy_noise(tq, 1, g1);\n";
+	c += "	float n2 = weather_eddy_noise(tq, 2, g2);\n";
+	c += "	g0 = g0 * turn;\n";
+	c += "	g1 = g1 * turn;\n";
+	c += "	g2 = g2 * turn;\n";
+	c += "	vec3 curl = vec3(g2.y - g1.z, g0.z - g2.x, g1.x - g0.y) * r + vec3(rs * n2, 0.0, -rs * n0);\n";
+	c += "	return curl * (weather_eddy_scale * sigma);\n";
 	c += "}\n\n";
 	c += "vec3 weather_gust(vec3 wp, vec2 mean10) {\n";
 	c += "	float speed = length(mean10);\n";
@@ -4931,7 +5123,7 @@ String WeatherMap3D::get_wind_shader_code() {
 	c += "		mean = weather_terrain_wind(t, m, z);\n";
 	c += "		gs = length(m) > 1e-4 ? length(mean.xz) / length(m) : 1.0;\n";
 	c += "	}\n";
-	c += "	return mean + weather_gust(wp, m10) * (sqrt(f) * gs) + weather_vortices(wp, z);\n";
+	c += "	return mean + (weather_gust(wp, m10) + weather_eddy(wp, z, weather_wind_info.z * length(m10))) * (sqrt(f) * gs) + weather_vortices(wp, z);\n";
 	c += "}\n\n";
 	c += "// Height above the ground under a world point: the terrain the wind sampled, else weather_ground_height.\n";
 	c += "float weather_height_above_ground(vec3 wp) {\n";
@@ -5112,6 +5304,11 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_canopy_map_rect"), &WeatherMap3D::get_canopy_map_rect);
 	ClassDB::bind_method(D_METHOD("set_canopy_map_max_height", "height"), &WeatherMap3D::set_canopy_map_max_height);
 	ClassDB::bind_method(D_METHOD("get_canopy_map_max_height"), &WeatherMap3D::get_canopy_map_max_height);
+	ClassDB::bind_method(D_METHOD("set_eddy_size", "size"), &WeatherMap3D::set_eddy_size);
+	ClassDB::bind_method(D_METHOD("get_eddy_size"), &WeatherMap3D::get_eddy_size);
+	ClassDB::bind_method(D_METHOD("set_eddy_strength", "strength"), &WeatherMap3D::set_eddy_strength);
+	ClassDB::bind_method(D_METHOD("get_eddy_strength"), &WeatherMap3D::get_eddy_strength);
+	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("eddy_curl", "q", "height_over_size"), &WeatherMap3D::eddy_curl);
 	ClassDB::bind_method(D_METHOD("set_gust_patch_size", "size"), &WeatherMap3D::set_gust_patch_size);
 	ClassDB::bind_method(D_METHOD("get_gust_patch_size"), &WeatherMap3D::get_gust_patch_size);
 	ClassDB::bind_method(D_METHOD("set_gust_patch_strength", "strength"), &WeatherMap3D::set_gust_patch_strength);
@@ -5267,6 +5464,8 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_cloud_shear"), &WeatherMap3D::get_cloud_shear);
 	ClassDB::bind_method(D_METHOD("set_cloud_size_mix", "mix"), &WeatherMap3D::set_cloud_size_mix);
 	ClassDB::bind_method(D_METHOD("get_cloud_size_mix"), &WeatherMap3D::get_cloud_size_mix);
+	ClassDB::bind_method(D_METHOD("set_cloud_wind_stretch", "scale"), &WeatherMap3D::set_cloud_wind_stretch);
+	ClassDB::bind_method(D_METHOD("get_cloud_wind_stretch"), &WeatherMap3D::get_cloud_wind_stretch);
 	ClassDB::bind_method(D_METHOD("set_high_cloud_cover", "cover"), &WeatherMap3D::set_high_cloud_cover);
 	ClassDB::bind_method(D_METHOD("get_high_cloud_cover"), &WeatherMap3D::get_high_cloud_cover);
 	ClassDB::bind_method(D_METHOD("set_high_cloud_height", "height"), &WeatherMap3D::set_high_cloud_height);
@@ -5336,6 +5535,8 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gust_intensity", PROPERTY_HINT_RANGE, "0,3,0.01"), "set_gust_intensity", "get_gust_intensity");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gust_patch_size", PROPERTY_HINT_RANGE, "0.5,50,0.1,or_greater,suffix:m"), "set_gust_patch_size", "get_gust_patch_size");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gust_patch_strength", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_gust_patch_strength", "get_gust_patch_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "eddy_size", PROPERTY_HINT_RANGE, "0.25,50,0.05,or_greater,suffix:m"), "set_eddy_size", "get_eddy_size");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "eddy_strength", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_eddy_strength", "get_eddy_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "boundary_layer_height", PROPERTY_HINT_RANGE, "50,3000,1,suffix:m"), "set_boundary_layer_height", "get_boundary_layer_height");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_shear_aloft", PROPERTY_HINT_RANGE, "-10,20,0.1,suffix:m/s/km"), "set_wind_shear_aloft", "get_wind_shear_aloft");
 	ADD_GROUP("Terrain Wind", "terrain_");
@@ -5376,6 +5577,7 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_churn", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater,suffix:m/s"), "set_cloud_churn", "get_cloud_churn");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_shear", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_cloud_shear", "get_cloud_shear");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_size_mix", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_cloud_size_mix", "get_cloud_size_mix");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_wind_stretch", PROPERTY_HINT_RANGE, "0,3,0.01"), "set_cloud_wind_stretch", "get_cloud_wind_stretch");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "high_cloud_cover", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_high_cloud_cover", "get_high_cloud_cover");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "high_cloud_height", PROPERTY_HINT_RANGE, "1000,15000,10,suffix:m"), "set_high_cloud_height", "get_high_cloud_height");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "high_cloud_optical_depth", PROPERTY_HINT_RANGE, "0,5,0.01"), "set_high_cloud_optical_depth", "get_high_cloud_optical_depth");

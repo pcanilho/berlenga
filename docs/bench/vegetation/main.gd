@@ -108,6 +108,9 @@ func _ready() -> void:
 		elif a == "--test=drifts":
 			test = true
 			only_drifts = true
+		elif a == "--test=bamboo":
+			test = true
+			only_bamboo = true
 		elif a == "--test=deer":
 			test = true
 			only_deer = true
@@ -346,6 +349,12 @@ func _physics_process(_d: float) -> void:
 		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
 		get_tree().quit(1 if fails > 0 else 0)
 		return
+	if test and only_bamboo:
+		_bamboo_check()
+		await _bamboo_leaf_check()
+		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
+		get_tree().quit(1 if fails > 0 else 0)
+		return
 	if test and only_drifts:
 		await _flower_drift_check()
 		_carpet_check()
@@ -385,6 +394,8 @@ func _physics_process(_d: float) -> void:
 		await _place_form_checks()
 		_trunk_checks()
 		await _blowing_checks()
+		_bamboo_check()
+		await _bamboo_leaf_check()
 		await _wrack_live_check()
 		await _sod_fall_check()
 		await _sod_land_check()
@@ -2109,6 +2120,7 @@ var only_rocks := false # --test=rocks: the rock_field check alone
 var only_bare := false # --test=bare: the climate_bare check alone
 var only_graze := false # --test=grazing: the streamed pasture check alone
 var only_drifts := false # --test=drifts: the flower drift check alone
+var only_bamboo := false # --test=bamboo: the bamboo culm and its torn leaves
 var only_deer := false # --test=deer: the deer bed check alone
 var grass_walk := 0.0 # --grass-walk[=M]: main-thread cost of a GrassField3D (defaults) walked M metres a frame
 
@@ -5257,3 +5269,151 @@ func _render_later() -> void:
 	get_viewport().get_texture().get_image().save_png(out)
 	print("saved ", out)
 	get_tree().quit(1 if fails > 0 else 0)
+
+
+# Bamboo (PlantGenerator.make_bamboo): culms of their measured size with the canopy's crown, the paired branches only in
+# the upper half, and their crowns read by LeafFall3D with bamboo leaves.
+func _bamboo_check() -> void:
+	var sps: Array = PlantGenerator.make_bamboo(3, false)
+	var sp: PlantSpecies = sps[0]
+	var hs: Array = []
+	var low_leaf := 0
+	for m in sp.meshes:
+		var bb: AABB = m.get_aabb()
+		hs.append(snappedf(bb.end.y, 0.1))
+		var crown: Vector3 = m.get_meta("crown")
+		# No leaves on the lower culm: the branches start from about the middle.
+		for si in m.get_surface_count():
+			if String(m.surface_get_name(si)).contains("leaf") or String(m.surface_get_name(si)).contains("leaves"):
+				for v in m.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]:
+					if v.y < bb.end.y * 0.3:
+						low_leaf += 1
+		if crown.x <= 0.0 or crown.y >= crown.x:
+			low_leaf += 100000
+	var ok_h := true
+	for h in hs:
+		ok_h = ok_h and h >= 4.0 and h <= 11.0
+	_check("bamboo: culms 4 to 11 m, crowned, no leaves on the lower culm", ok_h and low_leaf == 0 and sp.canopy_radius > 0.0, [hs, low_leaf])
+	var field := VegetationField3D.new()
+	field.far_volume = false
+	field.populate_on_ready = false
+	var b := Biome.new()
+	b.species = [sp]
+	field.biome = b
+	add_child(field)
+	field.data_map = field.get_path_to(dm)
+	field.populate()
+	var placed: int = field.get_placements(0).size()
+	var crowns_n := 0
+	var kinds_n := 0
+	if placed > 0:
+		var at: Vector3 = field.get_placements(0)[0]
+		var lf := LeafFall3D.new()
+		add_child(lf)
+		lf.vegetation_field = lf.get_path_to(field)
+		lf.refresh_crowns_near(at)
+		crowns_n = lf.get_crown_count()
+		kinds_n = lf.get_kind_count()
+		lf.queue_free()
+	_check("bamboo: groves placed, their crowns give LeafFall3D bamboo leaves", placed > 20 and crowns_n > 0 and kinds_n >= 1, [placed, crowns_n, kinds_n])
+	field.queue_free()
+	# Heavy meshes in big tiles: drawn in cells of at most 16 m, so each picks its own mesh LOD (a camera inside a
+	# 128 m tile drew every tree in it at full detail: Godot's LOD distance is to the whole MultiMesh's box).
+	var big := VegetationField3D.new()
+	big.far_volume = false
+	big.populate_on_ready = false
+	big.tile_size = 128.0
+	big.biome = b
+	add_child(big)
+	big.data_map = big.get_path_to(dm)
+	big.populate()
+	var widest := 0.0
+	var cells_n := 0
+	var drawn := 0
+	for c in big.get_children(true):
+		if c is MultiMeshInstance3D and c.multimesh and c.multimesh.instance_count > 0:
+			var mm: MultiMesh = c.multimesh
+			var lo := Vector2(INF, INF)
+			var hi := Vector2(-INF, -INF)
+			for i in mm.instance_count:
+				var o: Vector3 = mm.get_instance_transform(i).origin
+				lo = lo.min(Vector2(o.x, o.z))
+				hi = hi.max(Vector2(o.x, o.z))
+			widest = maxf(widest, maxf(hi.x - lo.x, hi.y - lo.y))
+			cells_n += 1
+			drawn += mm.instance_count
+	_check("heavy meshes: a 128 m tile's bamboo drawn in cells no wider than 16 m (each its own LOD)", cells_n > 4 and widest <= 16.0 and drawn > 20, [cells_n, snappedf(widest, 0.1), drawn])
+	big.queue_free()
+
+
+# Torn bamboo leaves in a strong wind: with the weather's eddies (WeatherMap3D eddy_strength) more stay aloft after a few
+# seconds than in the mean wind alone, where each falls at about its terminal speed.
+func _bamboo_leaf_check() -> void:
+	var aloft := []
+	var high := []
+	var spread := []
+	var mid := []
+	# Three winds of 12 m/s: gusts without the eddies, gusts and eddies (the weather's default), the mean wind alone.
+	for strength in [0.0, -1.0, -2.0]:
+		var m := WeatherMap3D.new()
+		if strength < -1.5:
+			m.gust_intensity = 0.0
+		m.extent = 1024.0
+		m.resolution = 64
+		m.wind_direction = Vector2(1, 0)
+		m.transition_time = 0.0
+		m.wind_speed = 12.0
+		m.eddy_size = 8.0 # About the groves' height, as the scene sets it for bamboo.
+		if strength >= 0.0 or strength < -1.5:
+			m.eddy_strength = maxf(strength, 0.0)
+		add_child(m)
+		var lf := LeafFall3D.new()
+		lf.auto_crowns = false
+		lf.field_litter = 0.0
+		add_child(lf)
+		var k := lf.add_plant_kinds(PlantGenerator.PRESET_BAMBOO, {}, 4)
+		await get_tree().physics_frame
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 7
+		for i in 200:
+			var x := rng.randf_range(-60.0, -20.0)
+			var z := rng.randf_range(20.0, 60.0)
+			lf.drop_leaf(Vector3(x, height(x, z) + 6.0, z), k)
+		var t0 := Time.get_ticks_msec()
+		var trace := []
+		var up := 0
+		var top := 0.0
+		for i in 600:
+			await get_tree().physics_frame
+			if i % 60 == 59:
+				up = 0
+				top = 0.0
+				var sx := 0.0
+				var sh := 0.0
+				var vys := 0.0
+				var vyn := 0
+				var vels: PackedVector3Array = lf.get_leaf_velocities()
+				var sts: PackedVector4Array = lf.get_leaf_states()
+				for j in sts.size():
+					if sts[j].w < 0.5:
+						vys += vels[j].y * vels[j].y
+						vyn += 1
+				if i == 179:
+					spread.append(snappedf(sqrt(vys / maxf(vyn, 1)), 0.01))
+				for v in sts:
+					sx += v.x
+					if v.w < 0.5:
+						up += 1
+						top = maxf(top, v.y - height(v.x, v.z))
+						sh += v.y - height(v.x, v.z)
+				trace.append([up, snappedf(sx / 200.0, 0.1), snappedf(sh / maxf(up, 1), 0.1)])
+		mid.append(trace[6][2])
+		print("BAMBOO_LEAVES eddy %s: [aloft, mean x, mean height aloft] each second %s (%d ms)" % [str(strength), str(trace), Time.get_ticks_msec() - t0])
+		aloft.append(up)
+		high.append(snappedf(top, 0.1))
+		lf.queue_free()
+		m.queue_free()
+		await get_tree().physics_frame
+	# In the mean wind alone a torn leaf glides down within some 8 s from 6 m; the gusts' vertical motion holds it up
+	# for most of 10 s, and the eddies lift it higher still (mean height of the leaves aloft after 7 s).
+	_check("bamboo leaves: torn leaves ride the gusts and eddies for seconds", mid[1] > mid[0] and mid[0] > mid[2] + 2.0 and aloft[1] > aloft[2], [mid, aloft, high, spread])

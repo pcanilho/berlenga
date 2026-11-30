@@ -46,6 +46,12 @@
 				The global shader parameter [code]vegetation_near_radius[/code]: the smallest [member stream_radius] of the fields streaming now, so a terrain far blend has taken over before the first plants run out; 0 when none streams.
 			</description>
 		</method>
+		<method name="get_near_waiting" qualifiers="const">
+			<return type="int" />
+			<description>
+				The near cells close enough to the camera to want their near mesh (a [PlantSpecies] with a [member PlantSpecies.near_mesh_source]: leaf detail and full conifer needles) that are still waiting for it to be built. A still shot waits for [code]0[/code] as well as for [method TreeGenerator.get_near_builds]: between two builds no build runs although cells still wait.
+			</description>
+		</method>
 		<method name="get_spring_wetness_at" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />

@@ -3,7 +3,7 @@
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                                BERLENGA                                */
-/*                      https://berlenga.canilho.net                      */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
@@ -173,6 +173,7 @@ private:
 	float cloud_churn = 1.5f; // m/s, how fast the cloud shapes change (the shape noise's reads slide apart)
 	float cloud_shear = 0.4f; // scale on the wind shear's lean of the cloud tops (0: upright)
 	float cloud_size_mix = 1.0f; // large clouds among the small (0: one size)
+	float cloud_wind_stretch = 1.0f; // scale on how far a strong wind draws the low cloud out along it (0: never)
 	// The high cloud layer (cirrus; docs/ideas/clouds.md). high_cloud_cover is the base the weather drives
 	// (humid air thickens it, dry subsiding air thins it, rain on its way brings a sheet ahead of it), kept out
 	// of cloud_cover and get_cloud_cover_at: it is optically thin and shades by its own optical depth.
@@ -467,6 +468,9 @@ private:
 	float gust_patch_size = 6.0f; // m
 	float gust_patch_strength = 0.35f; // standard deviation of the patches over the mean wind
 	Vector2 patch_drift; // m, how far the patches have travelled (wrapped to their period)
+	float eddy_size = 4.0f; // m
+	float eddy_strength = 0.4f; // the eddies' spread per component over the Kaimal gusts' sigma_u
+	Vector3 eddy_drift; // m along x and z, and the lattice's scroll in y (its evolution), wrapped to the noise's period
 	bool shelter_global_added = false;
 
 	// Wet where water has been (weather_contact_wetness.h).
@@ -623,6 +627,8 @@ private:
 	static float _sample_shadow(const Vector<float> &p_values, int p_res, float p_size, Vector3 p_axis_u, Vector3 p_axis_v, Vector2 p_corner, Vector3 p_position);
 	Vector2 _shadow_corner_now() const;
 	float _cloud_noise(Vector2 p_xz) const;
+	float _cloud_stretch() const; // WeatherClouds::State::stretch
+	Vector2 _cloud_stretched(Vector2 p_xz) const; // p_xz in the low cloud's stretched frame
 	float _cloud_evolve() const;
 	float _storm_weight(const Storm &p_storm) const;
 	void _update_fire_clouds(double p_weather_dt);
@@ -634,6 +640,7 @@ private:
 	void _push_sky();
 	Vector3 _gust_at(Vector3 p_position, Vector2 p_mean) const;
 	float _patch_at(Vector2 p_xz, float p_height) const;
+	Vector3 _eddy_at(const Vector3 &p_position, float p_height, float p_sigma) const;
 	void _bake_shelter();
 	void _check_shelter_movers();
 	LocalVector<Pair<ObjectID, AABB>> shelter_movers; // obstacles of a few boxes, and their bounds at the last bake
@@ -945,6 +952,8 @@ public:
 	float get_cloud_shear() const { return cloud_shear; }
 	void set_cloud_size_mix(float p_mix);
 	float get_cloud_size_mix() const { return cloud_size_mix; }
+	void set_cloud_wind_stretch(float p_scale);
+	float get_cloud_wind_stretch() const { return cloud_wind_stretch; }
 	void set_high_cloud_cover(float p_cover);
 	float get_high_cloud_cover() const { return high_cloud_cover; }
 	void set_high_cloud_height(float p_height);
@@ -1023,6 +1032,14 @@ public:
 	float get_gust_patch_size() const { return gust_patch_size; }
 	void set_gust_patch_strength(float p_strength);
 	float get_gust_patch_strength() const { return gust_patch_strength; }
+	void set_eddy_size(float p_size);
+	float get_eddy_size() const { return eddy_size; }
+	void set_eddy_strength(float p_strength);
+	float get_eddy_strength() const { return eddy_strength; }
+	// Curl noise (Bridson et al. 2007): the divergence-free eddy velocity (m/s per unit spread) at a point in units of
+	// eddy_size, with the ground ramp at p_height_over_size; the shaders' weather_eddy() is the same field.
+	static Vector3 eddy_curl(const Vector3 &p_q, float p_height_over_size);
+	static constexpr int EDDY_PERIOD = 256;
 	int add_canopy(Vector2 p_center, float p_radius, float p_height, float p_density = 2.5f);
 	void remove_canopy(int p_id);
 	int add_shelter_box(const AABB &p_box);

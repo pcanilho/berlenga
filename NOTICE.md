@@ -2,7 +2,7 @@
 
 Berlenga
 Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.
-https://berlenga.canilho.net
+https://berlenga.dev
 
 Berlenga is a fork of Godot Engine (https://godotengine.org) and of NVIDIA-RTX/godot.
 
@@ -24,4 +24,4 @@ Contributions to Berlenga's own files are accepted under MPL 2.0, and to Godot f
 
 ## Credit
 
-Please keep this file in a fork, and credit Berlenga in its README and credits as: "Based on Berlenga by Paulo Canilho, https://berlenga.canilho.net".
+Please keep this file in a fork, and credit Berlenga in its README and credits as: "Based on Berlenga by Paulo Canilho, https://berlenga.dev".

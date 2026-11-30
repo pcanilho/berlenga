@@ -1174,3 +1174,23 @@ Built:
   and wandering, and spread into a rain foot over the lowest third of the fall.
 - Cumulus: the detail's domain warp at a quarter for cumulus (it drew billows into strands, the fur), billows from a
   third of the way into the base, the base's softness 7% of the height (was 4%) and the flat-base lift 70 m (was 120).
+
+## Wind-drawn cloud, fibrous anvil, lumpy cumulus base (30 Nov; a stormy reference clip and the storm scout)
+
+- Wind-drawn cloud (`WeatherMap3D.cloud_wind_stretch`, 1): in a strong wind the boundary layer's cloud streams out
+  along it: cloud streets and wind-row stratocumulus run 2 to 4 times longer than wide in winds of 10 m/s and more
+  (LeMone 1973; Etling and Brown 1993, boundary-layer roll vortices). The low cover noise, the shape noise, the
+  cumulus cells and the detail are read in a frame squeezed along the wind (`wind_stretch()`, `wc_stretch`), from
+  none at 5 m/s to 2.5 times at 15 m/s; the stratocumulus cells' own sc_roll already did this for their cells.
+- Anvil detail: the anvil is ice (cirriform), so its erosion is the fibrous kind, not billows; billowed, its
+  underside read from the side as one smooth grey lump.
+- Lumpy cumulus base: the thermals feeding a cumulus reach the condensation level unevenly, so its underside
+  undulates under the coarse billows (two scales, 100 to 400 m and half that, up to 220 m deep, measured from the
+  cloud's own sagged base) instead of lying on one plane. One flat plane read from below as a textureless grey lump;
+  90 m dents from b0 missed the sag of a big cumulus and did not change the light enough. Not the scud under it, the
+  shelf or the storm's body.
+- Shelf top: ragged and softer (the noise moves it by 0.3 of its height, the fade over its top 45%): flat and
+  sharp, the shelf seen side-on from afar read as a plate at the tower's foot.
+- Virga as fibres: the fall streaks thresholded into separate trails (Heymsfield 1975: trails of single generating
+  cells, tens of metres to a few hundred across), narrowing as they fall (only the cloudlet's thicker middle still
+  sheds further down). Spread evenly each cloudlet hung over one smear its full width.

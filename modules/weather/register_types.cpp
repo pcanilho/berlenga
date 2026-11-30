@@ -3,7 +3,7 @@
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                                BERLENGA                                */
-/*                      https://berlenga.canilho.net                      */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
@@ -57,6 +57,8 @@ void initialize_weather_module(ModuleInitializationLevel p_level) {
 		{ "weather_wind_info", "vec4" },
 		{ "weather_shelter_rect", "vec4" },
 		{ "weather_patch_info", "vec4" },
+		{ "weather_eddy_info", "vec4" },
+		{ "weather_eddy_scale", "float" },
 		{ "weather_ground_height", "float" },
 		{ "weather_terrain_map", "sampler2D" },
 		{ "weather_terrain_rect", "vec4" },

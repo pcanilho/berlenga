@@ -3,7 +3,7 @@
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                                BERLENGA                                */
-/*                      https://berlenga.canilho.net                      */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
@@ -109,6 +109,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		float cmax = 0.0f; // largest coarsest-level error of its chunks
 		uint32_t gen = 0; // bumped with any of its chunks' gen
 		bool inside = false; // all its chunks are on the grid
+		bool geo_ready = true; // geo measured (quick look: on workers once the 4 m grid under it is read in full)
 	};
 	struct TileDraw {
 		RID instance;
@@ -154,8 +155,20 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	bool occluder_dirty = false;
 	uint64_t occluder_built_usec = 0;
 	int occluder_triangles = 0;
+	bool occluder_unsupported = false; // the rendering server gave no occluder (no occlusion culling in the build)
+	// Kept between builds (_update_occluder): each cell's lowest ground and hole flag, the mesh, and the chunks
+	// changed since.
+	LocalVector<float> occ_cells_min;
+	LocalVector<uint8_t> occ_cells_open;
+	PackedVector3Array occ_verts;
+	PackedInt32Array occ_idx;
+	LocalVector<int> occ_dirty_chunks;
+	LocalVector<uint8_t> occ_chunk_marked;
+	int occ_w = 0, occ_rc = -1, occ_k = 0;
+	real_t occ_margin = -1.0;
 	void _update_occluder(bool p_force);
 	void _free_occluder();
+	void _occ_mark(int p_chunk);
 	NodePath camera_path;
 	bool stream_heights = true;
 	int quick_look = 1; // 0 off, 1 in the editor, 2 always: rough 4 m grid first on paged worlds, read in full behind
@@ -195,6 +208,8 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	static constexpr int ROUGH_STRIDE = 8;
 	LocalVector<uint8_t> block_exact;
 	int blocks_rough = 0;
+	int block_wait_frames = 0; // _finish_blocks: frames a finished batch waited for the meshes
+	std::atomic<int> blocks_done{ 0 }; // rebuild(): blocks its first read finished (its progress bar)
 	struct BlockJob {
 		int block = 0;
 		bool done = false;
@@ -260,6 +275,15 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	void _on_holes_changed(const Rect2 &p_rect);
 	bool _hole_tri(const LocalVector<uint8_t> *p_holes, int p_level, int p_a, int p_b, int p_c) const;
 	LocalVector<int> indices[8][16]; // per (level, edge mask)
+	// _measure()'s work per (level, lattice 1 or 4): each point a level's triangle covers, with its three corners and
+	// their weights, worked out once in rebuild() exactly as _measure() would per chunk (the same floats).
+	struct MeasureTap {
+		uint16_t x = 0, z = 0;
+		uint16_t vx[3] = {}, vz[3] = {};
+		float w[3] = {};
+	};
+	LocalVector<MeasureTap> measure_taps[8][2];
+	void _build_measure_taps(int p_level, int p_lattice);
 	uint64_t frame = 0;
 	Transform3D last_camera;
 	Projection last_projection;
@@ -386,7 +410,24 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	int tile_h[MAX_TREE_DEPTH + 1] = {};
 	HashMap<uint32_t, TileDraw> tile_draws; // tiles on screen
 	int ref_level = 0; // the level whose grid points the tile errors are measured on (the streamed coarse grid)
-	void _build_tiles();
+	void _build_tiles(bool p_defer_geo = false);
+	// Quick look: the tiles' own gaps measured on workers from the 4 m grid, once every block under a tile is exact
+	// (0 until then: the rough ground is drawn from the tiles' chunk errors alone).
+	struct TileJob {
+		int depth = 0;
+		int index = 0;
+		float geo = 0.0f;
+		bool done = false;
+	};
+	LocalVector<TileJob> tile_jobs;
+	WorkerThreadPool::GroupID tile_group = -1;
+	int tiles_pending = 0;
+	bool tiles_scan = false;
+	float _tile_geo(int p_depth, int p_index, bool p_coarse) const;
+	void _tile_job_task(uint32_t p_index, void *p_userdata);
+	void _launch_tiles();
+	void _finish_tiles();
+	void _cancel_tiles();
 	void _tile_measure_task(uint32_t p_index, void *p_userdata);
 	void _measure_tile(int p_depth, int p_index);
 	void _refresh_tile_stats(int p_chunk);
@@ -400,6 +441,11 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	Vector3 _tile_corner(int p_depth, int p_index) const;
 
 	uint64_t mesh_builds = 0;
+	uint64_t picks = 0;
+	uint64_t occluder_builds = 0;
+	uint64_t occluder_uploads = 0;
+	double last_occluder_usec = 0.0;
+
 	uint64_t lod_switches = 0;
 	uint64_t chunks_streamed = 0;
 	double last_build_msec = 0.0;
@@ -531,6 +577,7 @@ public:
 	void set_cast_shadows(bool p_enable);
 	bool is_casting_shadows() const { return cast_shadows; }
 	void set_terrain_occluder(bool p_enable);
+	bool check_occluder();
 	bool is_terrain_occluder() const { return terrain_occluder; }
 	void set_occluder_cell_chunks(int p_chunks);
 	int get_occluder_cell_chunks() const { return occluder_cell_chunks; }

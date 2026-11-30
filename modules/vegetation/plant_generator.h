@@ -3,7 +3,7 @@
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                                BERLENGA                                */
-/*                      https://berlenga.canilho.net                      */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
@@ -188,6 +188,7 @@ public:
 		PRESET_THATCHING_GRASS, // Hyparrhenia hirta: a tuft of narrow grey-green leaves 20 to 40 cm under culms 30 to 100 cm carrying paired hairy racemes with dark bent awns; cures straw-red. Dry Mediterranean slopes.
 		PRESET_BLUEBELL, // Hyacinthoides non-scripta: glossy strap leaves 20 to 45 cm, a scape 20 to 50 cm nodding at the top to one side with 4 to 16 narrow violet-blue bells 14 to 20 mm, tips curled back (April, May). Carpets deciduous woods.
 		PRESET_WILD_GARLIC, // Allium ursinum (ramsons): two or three broad elliptic leaves 10 to 25 cm on stalks, a three-angled stem 10 to 45 cm under a loose umbel of 6 to 20 white starry flowers 12 to 20 mm (April to June). Carpets damp woods.
+		PRESET_BAMBOO, // Phyllostachys (running bamboo): culms 5 to 9 m (to 20 m in the big species), 3 to 5 cm, swollen nodes with a ridge above, a groove (sulcus) above each branch, two branches a node from about the middle up, one dominant; lanceolate leaves 8 to 14 cm by 1 to 1.6 cm in fans of 2 to 5 at the branchlet tips. Evergreen groves.
 		PRESET_MAX,
 	};
 
@@ -450,6 +451,8 @@ private:
 	void _build_wood_anemone();
 	void _build_bluebell();
 	void _build_wild_garlic();
+	void _build_bamboo();
+	void _add_culm(const LocalVector<Transform3D> &p_rings, const LocalVector<Vector3> &p_shape, int p_sides, float p_height);
 	void _build_ivy();
 	void _build_heather();
 	void _add_pad(const Vector3 &p_centre, float p_radius, float p_heading);
@@ -757,6 +760,13 @@ public:
 		ALPINE_MAX,
 	};
 	static TypedArray<Resource> make_alpine(AlpineStand p_stand, int p_variants = 3, bool p_textures = true, const Dictionary &p_season = Dictionary());
+	// A running bamboo grove (Phyllostachys, plant_bamboo.cpp): culms in clonal patches, crowns for the shade and LeafFall3D.
+	static TypedArray<Resource> make_bamboo(int p_variants = 4, bool p_textures = true, const Dictionary &p_season = Dictionary());
+	// One loose leaf of a preset (its main leaf), for LeafFall3D: vertex-coloured, two-sided; variant 2, 5 ... old and
+	// yellowed (an evergreen's oldest leaves are the ones the wind takes first). And its figures for the falling-plate
+	// model, as TreeGenerator.get_leaf_physics: length, area, mass_fresh, mass_dry, flutter.
+	static Ref<ArrayMesh> make_leaf_mesh(Preset p_preset, const Dictionary &p_season = Dictionary(), int p_variant = 0);
+	static Dictionary get_leaf_physics(Preset p_preset);
 	// Salt marsh by height in the tidal frame, and the shingle backshore above it (plant_saltmarsh.cpp).
 	enum SaltmarshStand {
 		SALTMARSH_PIONEER, // Bare mud about mean high water neaps: glasswort and cord-grass.

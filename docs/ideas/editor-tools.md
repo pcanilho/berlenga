@@ -266,3 +266,64 @@ springs moved). Each Generate now starts from a clean result, and the springs ar
 after touch-ups).
 
 Left: Landscape3D's setup on a paged world (12 to 14 s at 56 km: chunk errors and the tile tree on the main thread).
+
+### Step 5: the ground's setup off the main thread (30 Nov)
+
+Of the 14 s Landscape3D spent setting up a 56 km paged world, 7 s was the tile tree's own gaps and 4 s the chunk
+errors, both on workers already but with the main thread waiting.
+
+- With the quick look, the tile gaps are measured on workers after the first frame, each tile once its 4 m pieces are
+  read in full (`tiles_pending` in the stats). Until then only its chunks' errors count, as while the rough ground is
+  drawn. This also fixes tiles keeping gaps measured on the rough ground for good.
+- Chunk errors read precomputed taps (per level: each point a triangle covers, its corners and weights), the same
+  floats as before, so the same errors bit for bit.
+
+| 56 km world | before | after |
+| --- | --- | --- |
+| ground setup at open | 14.2 s | 4.7 s (3.2 s of it the rough 4 m grid the first frame shows) |
+| reopen: longest frame | 14.8 s | 4.5 s |
+| reopen: everything settled | 20 s | 10 s |
+
+Checked: the tiles drawn from a high view equal a tree measured in full, after open and after Generate (iterate.gd,
+1 km paged and 56 km); drawn triangles from six views equal the old chunk error code's, paged and not;
+`terrain_gen --test` 143 of 143; tools_test passes.
+
+### Progress, never a silent freeze (30 Nov)
+
+Some steps still hold the editor's main thread: Generate (the generator's stages run in the call) and the ground's
+first build after it. Paulo: a freeze may be unavoidable, a silent one is not.
+
+How editors do it:
+
+- Godot: `EditorProgress` (editor/editor_node.h) opens the modal progress dialog; each `step()` sets the stage text and
+  bar and runs `Main::iteration()` so the dialog draws (at most every 0.2 s unless forced,
+  editor/gui/progress_dialog.cpp). The dialog blocks input and stops the other windows' processing. Work on threads
+  uses `EditorProgressBG`, a bar in the status bar.
+- Unreal: `FScopedSlowTask` with `EnterProgressFrame(work, text)`; `MakeDialogDelayed(seconds)` shows the dialog only
+  once the task has run that long, so short steps never flash a dialog
+  (https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Core/Misc/FScopedSlowTask). Nested tasks
+  fold into their parent's bar.
+- Unity: `EditorUtility.DisplayProgressBar(title, info, progress)` for a blocking step (cleared with
+  `ClearProgressBar`), and the `Progress` API (`Progress.Start/Report/Finish`) for background tasks shown in the
+  status bar and the Background Tasks window
+  (https://docs.unity3d.com/ScriptReference/EditorUtility.DisplayProgressBar.html,
+  https://docs.unity3d.com/ScriptReference/Progress.html).
+
+What the world does (`WorldProgress`, modules/terrain_deform/world_progress.h): Godot's dialog, Unreal's delay and
+nesting.
+
+- A step that holds the main thread steps it at each stage. After half a second the dialog shows the step's name,
+  the stage and a bar: Generate stage by stage (the erosion run step by step, level by level), then the ground's
+  build (reading the heights, measuring, tiles, the first view). Shorter steps show nothing.
+- While the dialog draws, the edited scene does not process, so nothing reads a world half made; an auto Generate or
+  ground build that comes due meanwhile waits for the next frame. Both now start on the next frame rather than in a
+  deferred call, where Godot's dialog cannot open.
+- The ground still coming in at full detail after the freeze shows in the status bar ("Ground detail", pieces read).
+
+Checked in the editor itself (a virtual display, 56 km world, Generate pressed), which found four things, all fixed:
+the bar sat at 5% through erosion (now weighted by time: erosion fills 5 to 55%, the waterfall spray 82 to 92%); reading the heights showed no
+movement (now counts its pieces); Godot's dialogs opened with a full bar before the first step; and Godot 4 never
+puts its background tasks (`EditorProgressBG`) on screen, so they now sit in the bottom bar before the version. It
+also showed that in the editor a huge world's full-detail ground never came in: each finished batch of 4 m pieces
+waited for a moment with no mesh batch running, and in the editor's view a new one starts every frame. A finished
+batch now waits at most four frames.

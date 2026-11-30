@@ -410,12 +410,28 @@ void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 		return; // Variant is disabled, return.
 	}
 
-	Vector<String> variant_stage_sources = _build_variant_stage_sources(variant, p_data);
-	Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers);
-	ERR_FAIL_COND(variant_stages.is_empty());
+	Vector<uint8_t> shader_data;
+	String shared_key;
+	if (!p_data.sha1.is_empty()) {
+		shared_key = p_data.sha1 + ":" + itos(variant);
+		if (!_compile_variant_shared(variant, p_data, shared_key, shader_data)) {
+			shader_data.clear();
+		}
+	}
 
-	Vector<uint8_t> shader_data = RD::get_singleton()->shader_compile_binary_from_spirv(variant_stages, name + ":" + itos(variant));
-	ERR_FAIL_COND(shader_data.is_empty());
+	if (shader_data.is_empty()) {
+		Vector<String> variant_stage_sources = _build_variant_stage_sources(variant, p_data);
+		Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers);
+		if (!variant_stages.is_empty()) {
+			shader_data = RD::get_singleton()->shader_compile_binary_from_spirv(variant_stages, name + ":" + itos(variant));
+		}
+		if (!shared_key.is_empty()) {
+			// Publish even on failure, so other versions waiting on this key compile on their own.
+			_compile_variant_publish(shared_key, shader_data);
+		}
+		ERR_FAIL_COND(variant_stages.is_empty());
+		ERR_FAIL_COND(shader_data.is_empty());
+	}
 
 	{
 		p_data.version->variants.write[variant] = RD::get_singleton()->shader_create_from_bytecode_with_samplers(shader_data, p_data.version->variants[variant], immutable_samplers);
@@ -424,6 +440,38 @@ void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 			RD::get_singleton()->set_resource_name(p_data.version->variants[variant], name + ":" + itos(variant));
 		}
 	}
+}
+
+// Returns true with the bytes when another version with identical code already compiled this
+// variant. Returns false when the caller must compile it (and then publish the result). A caller
+// only waits on a variant whose compile is already running on another thread, and that compile
+// waits on nothing, so the wait cannot deadlock the worker pool.
+bool ShaderRD::_compile_variant_shared(uint32_t p_variant, const CompileData &p_data, const String &p_key, Vector<uint8_t> &r_bytes) {
+	MutexLock lock(shared_variants_mutex);
+	SharedVariant *shared = shared_variants.getptr(p_key);
+	if (shared == nullptr) {
+		shared_variants.insert(p_key, SharedVariant());
+		return false;
+	}
+	while (!shared->done) {
+		shared_variants_cond.wait(lock);
+		shared = shared_variants.getptr(p_key);
+		if (shared == nullptr) {
+			return false;
+		}
+	}
+	r_bytes = shared->bytes;
+	return !r_bytes.is_empty();
+}
+
+void ShaderRD::_compile_variant_publish(const String &p_key, const Vector<uint8_t> &p_bytes) {
+	{
+		MutexLock lock(shared_variants_mutex);
+		SharedVariant &shared = shared_variants[p_key];
+		shared.bytes = p_bytes;
+		shared.done = true;
+	}
+	shared_variants_cond.notify_all();
 }
 
 Vector<String> ShaderRD::version_build_variant_stage_sources(RID p_version, int p_variant) {
@@ -734,6 +782,11 @@ void ShaderRD::_compile_version_start(Version *p_version, int p_group) {
 	CompileData compile_data;
 	compile_data.version = p_version;
 	compile_data.group = p_group;
+	if (share_identical_compiles) {
+		compile_data.sha1 = _version_get_sha1(p_version);
+		MutexLock lock(shared_variants_mutex);
+		shared_variants_in_flight++;
+	}
 
 	WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &ShaderRD::_compile_variant, compile_data, group_to_variant_map[p_group].size(), -1, true, SNAME("ShaderCompilation"));
 	p_version->group_compilation_tasks.write[p_group] = group_task;
@@ -747,6 +800,14 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 	WorkerThreadPool::GroupID group_task = p_version->group_compilation_tasks[p_group];
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
 	p_version->group_compilation_tasks.write[p_group] = 0;
+
+	if (share_identical_compiles && !p_version->group_loaded_from_cache[p_group]) {
+		// Once no compile is in flight, drop the shared bytes: the disk cache serves later loads.
+		MutexLock lock(shared_variants_mutex);
+		if (shared_variants_in_flight > 0 && --shared_variants_in_flight == 0) {
+			shared_variants.clear();
+		}
+	}
 
 	bool all_valid = true;
 
@@ -1003,6 +1064,7 @@ const Vector<uint64_t> &ShaderRD::get_dynamic_buffers() const {
 }
 
 bool ShaderRD::shader_cache_cleanup_on_start = false;
+bool ShaderRD::share_identical_compiles = true;
 
 ShaderRD::ShaderRD() {
 	// Do not feel forced to use this, in most cases it makes little to no difference.
@@ -1182,6 +1244,10 @@ void ShaderRD::set_shader_cache_save_compressed(bool p_enable) {
 
 void ShaderRD::set_shader_cache_save_compressed_zstd(bool p_enable) {
 	shader_cache_save_compressed_zstd = p_enable;
+}
+
+void ShaderRD::set_share_identical_compiles(bool p_enable) {
+	share_identical_compiles = p_enable;
 }
 
 void ShaderRD::set_shader_cache_save_debug(bool p_enable) {

@@ -177,6 +177,98 @@ copy with mode `COMPACT`, free the original once the GPU is done with it).
   the video memory line with the setting on and off.
 - Any GPU culling or format change: per-pass GPU timestamps.
 
+## Profile round (30 Nov 2026): showcase landscape and the 56 km ring
+
+Cloud, lavapipe, 640x360, raster, `--gpu-profile` per-pass times (a software GPU: shares between passes, not GPU
+milliseconds) and `perf` on the frames, symbolised with an unstripped link of the same build.
+
+**Landscape showcase** (capture frames, mean over 40): opaque pass 30%, Render Refraction Second Layer 25%, sky
+(incremental radiance plus the half-resolution clouds) 25%, water caustics 7%, shadows 6%, depth prepass 3%. CPU:
+all four worker threads spent the first capture frames compiling material shaders (glslang, then SPIR-V
+reflection): a burst of 75 cache misses, the same shaders up to 22 times. gdb on `ShaderRD::_compile_version_start`:
+every one came from `ShaderRD::enable_group` inside `RenderForwardClustered::_render_scene`, a variant group
+(motion vectors, OIT or the advanced group) turned on lazily the first frame it is needed, which compiles that
+group for every material version at once; materials with identical code compile separately, and nothing is saved
+to the cache until each version is first used, so duplicates in flight all miss.
+
+**Ring** (basin floor looking north, occlusion on, 64 frames after the ground settled): shadows 66%, opaque 28%,
+depth 5%. Shadow pass 4,526 objects and 3.33 M primitives against the camera's 2,209 and 0.65 M: the ground's
+chunks cast into every cascade out to 20 km, while beyond 300 m the terrain material already takes its sun shadow
+from the horizon map (terrain-material.md). CPU: background droplet tiles (TerrainHydraulic) and the occluder's
+Embree rebuild on its commit thread (spatial-split SAH, `bvh_build_quality` high); the main thread is light. The
+ground's update never settled within 600 frames (26 ms in its last pick).
+
+Established methods:
+- Shader stutter: Unreal's PSO precaching (UE 5.2+) works out each object's likely pipelines when it loads and
+  compiles them during loading; a streamed object waits a few frames or draws a default material. Fortnite compiles
+  about 30,000 per match for about 10,000 used (https://www.unrealengine.com/en-US/tech-blog/game-engines-and-shader-stuttering-unreal-engines-solution-to-the-problem).
+  Godot 4.4's answer is ubershaders plus pipeline precompilation (https://docs.godotengine.org/en/4.5/tutorials/performance/pipeline_compilations.html),
+  which does not cover variant groups enabled at runtime. Both key compiled code by a hash of its source, so the
+  same code compiles once.
+- Peeled refraction: depth peeling costs a pass per layer over every transparent surface (Everitt 2001); dual depth
+  peeling (Bavoil and Myers 2008, https://developer.download.nvidia.com/SDK/10/opengl/src/dual_depth_peeling/doc/DualDepthPeeling.pdf)
+  halves the passes; restricting the peel to the surfaces that read it is the plain win here, since the others
+  draw and then discard in all four passes.
+- Terrain in far shadows: height field self-shadowing (Timonen and Westerholm 2010; horizon mapping, Max 1988)
+  replaces rasterised terrain shadows at range; Unreal lets landscape cast far shadows apart from the cascades
+  (far shadow cascades, per-component flags). The fork already has the horizon map, so the terrain could leave the
+  far cascades once every far receiver reads it.
+
+Picked (Paulo, 30 Nov): shaders compiled once and up front, then the peel restricted to screen-reading surfaces.
+The terrain leaving the far cascades was dropped: things standing in a mountain's long sunset shadow would take it
+from the horizon map's 16 directions and quantised angles instead of the sun's own view.
+
+### Design: compile shaders once, up front
+
+Two changes, both leaving the compiled code untouched (same source in, same SPIR-V out):
+- **Identical code compiles once** (`rendering/shader_compiler/share_identical_compiles`). `ShaderRD` keys each
+  compiled variant by the version's source hash (the disk cache's own key) and the variant index. The first worker
+  to reach a key compiles it; a worker that finds the key compiling waits for it, then builds its shader from the
+  same bytes, as a cache load does. A worker only ever waits on a compile already running on another thread, which
+  itself waits on nothing, so the pool cannot deadlock. The table lives while any compile group is in flight and is
+  cleared when the last one ends; the disk cache serves later loads. This is the same idea as Unreal's PSO cache
+  and Godot's own disk cache (compiled code keyed by a hash of its source), applied to compiles in flight, which the
+  disk cache cannot see because it saves a version only once the version is first used.
+- **Variant groups start early** (`rendering/shader_compiler/early_variant_groups`). The motion vector variants
+  (Forward+ advanced group) were enabled on the first frame that drew motion vectors, so every material compiled
+  them at once and that frame waited. Now a viewport turning TAA or a temporal upscaler on tells the renderer, which
+  enables the group right away: when it happens at start-up (project settings, or a scene script before the world
+  loads) each material compiles it in the background with its other variants, as PSO precaching compiles an
+  object's likely pipelines at load. Switched on mid-game it is the same burst as before, one frame earlier.
+
+Bench `docs/bench/shader_compile`: many materials, each its own Shader, a few distinct codes; first frame, then the
+frame that turns TAA on; still for byte comparison. Disk cache off through `override.cfg` for cold runs.
+
+Results (cloud, lavapipe, 240 materials of 8 codes, disk cache on and emptied before each run):
+
+| run | identical code shared | variant groups early | time |
+|---|---|---|---|
+| frame that turns TAA on | off | on | 111.7 s |
+| frame that turns TAA on | on | on | 60.2 s |
+| materials to first frame | off | on | 66.8 s |
+| materials to first frame | on | on | 56.5 s |
+| TAA on before the materials: to first frame | off | off | 126.3 s |
+| TAA on before the materials: to first frame | on | off | 64.9 s |
+| TAA on before the materials: to first frame | on | on | 66.1 s |
+
+Every still byte-identical between the settings. Sharing halves the burst. Starting the group early gains nothing
+in this bench, where the first frame follows the materials at once; it moves that work into the loading that comes
+before a game's first frame, which only a real scene load shows.
+
+### Peel passes draw only the surfaces that read the screen
+
+The two-layer refraction's three draw passes (front depth, the two colour layers, second depth) went through the whole
+transparent list, and every surface whose material does not read the screen discarded each fragment after running
+its full fragment shader (`SCREEN_TEXTURE_USED`). They now skip those surfaces outright
+(`RenderListParameters::screen_readers_only`, the material's `FLAG_USES_SCREEN_TEXTURE`, set from the same
+`uses_screen_texture` that defines `SCREEN_TEXTURE_USED`). A skipped surface wrote nothing before, so the output
+cannot change; the list order and instancing runs stay as they were.
+
+Bench `docs/bench/refraction_peel` (a stream in front of a pool, both refracting, among 3,000 blended smoke quads and
+200 blended spheres; cloud, lavapipe, 640x360, builds differing only in this flag): Render Refraction Second Layer
+268.7 ms to 6.9 ms of pass time, frame 365 ms to 133 ms; stills byte-identical. Raster only: the path tracer does
+not run these passes. GPU milliseconds on the PC queue.
+
 ## Results
 
 ### BLAS compaction (cloud, lavapipe)

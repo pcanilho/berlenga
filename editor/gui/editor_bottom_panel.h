@@ -80,6 +80,8 @@ protected:
 	void _notification(int p_what);
 
 public:
+	// Godot's background tasks (EditorProgressBG), in the bar before the version.
+	void add_background_progress(Control *p_progress);
 	virtual void dock_closed(EditorDock *p_dock) override;
 	virtual void dock_focused(EditorDock *p_dock, bool p_was_visible) override;
 	virtual void update_visibility() override { show(); } // Never hide bottom panel.

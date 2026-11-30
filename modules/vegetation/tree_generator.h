@@ -3,7 +3,7 @@
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                                BERLENGA                                */
-/*                      https://berlenga.canilho.net                      */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
@@ -736,7 +736,6 @@ private:
 	};
 	static LeafSeason _leaf_season(Preset p_preset, const Dictionary &p_season);
 	HashMap<int64_t, float> crown_cache;
-	HashMap<int64_t, TypedArray<Mesh>> near_cache;
 
 	LocalVector<Node> nodes;
 	LocalVector<uint8_t> spurs; // Per node: carries short-shoot leaves in the mesh (not in growth).
@@ -1185,6 +1184,9 @@ private:
 	void _copy_generation_state(const TreeGenerator &p_from);
 	int near_key = -1;
 	Form near_form = FORM_OPEN;
+	// A conifer's full-needle near source (trees.md 8g): grows every needle as geometry (no sprays, no LOD copies) for
+	// its living variants; its fire, struck and browsed variants keep their far mesh near.
+	bool near_needles = false;
 	int near_base_seed = 0;
 	float near_base_cover = 0.0f;
 	HashMap<int, ObjectID> near_built; // Variant -> mesh, held only by its users (the field's cells).

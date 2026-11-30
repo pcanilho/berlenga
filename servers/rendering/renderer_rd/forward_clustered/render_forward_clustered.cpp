@@ -424,6 +424,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if (p_params->multiply_filter >= 0 && (surf->shader && surf->shader->blend_mode == SceneShaderForwardClustered::ShaderData::BLEND_MODE_MUL) != bool(p_params->multiply_filter)) {
 			continue;
 		}
+		if (p_params->screen_readers_only && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE)) {
+			continue;
+		}
 
 		if (p_pass_mode == PASS_MODE_COLOR && surf->color_pass_inclusion_mask && (p_color_pass_flags & surf->color_pass_inclusion_mask) == 0) {
 			// Some surfaces can be repeated in multiple render lists. We exclude them from being rendered on the color pass based on the
@@ -800,7 +803,8 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 //    pick per sample between it and the opaque copy (peel_screen_ok(), scene_forward_clustered.glsl): the peeled
 //    one only where its layer lies clearly behind the surface looking, so none refracts its own image.
 // Back faces stay culled, so for a closed water mesh the second layer is the next body of water. Every other
-// transparent material discards in both passes (SCREEN_TEXTURE_USED, scene_forward_clustered.glsl).
+// transparent material would discard in these passes (SCREEN_TEXTURE_USED, scene_forward_clustered.glsl), so they
+// are not drawn in them at all (RenderListParameters::screen_readers_only).
 void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_rb, const Ref<RenderBufferDataForwardClustered> &p_rb_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_color_pass_flags, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_no_fog, const Size2i &p_screen_size, const Color &p_default_bg_color) {
 	RD *rd = RD::get_singleton();
 	RENDER_TIMESTAMP("Render Refraction Second Layer");
@@ -827,6 +831,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	peel_front_pass = true;
 	{
 		RenderListParameters params(alpha.elements.ptr(), alpha.element_info.ptr(), alpha.elements.size(), p_reverse_cull, PASS_MODE_DEPTH, 0, true, p_render_data->directional_light_soft_shadows, pass_set, false, Vector2(), lod_multiplier, lod_threshold, 1, 0, p_base_specialization);
+		params.screen_readers_only = true; // the rest discard in these passes (SCREEN_TEXTURE_USED)
 		Vector<Color> no_colors;
 		_render_list_with_draw_list(&params, peel_fb, RD::DRAW_CLEAR_ALL, no_colors, 0.0f, 0u, p_render_data->render_region);
 	}
@@ -845,6 +850,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 		peel_depth_bound = RID();
 		p_render_data->scene_data->peel_flags = 0;
 		RenderListParameters params(alpha.elements.ptr(), alpha.element_info.ptr(), alpha.elements.size(), p_reverse_cull, PASS_MODE_COLOR, color_flags, false, p_render_data->directional_light_soft_shadows, pass_set, false, Vector2(), lod_multiplier, lod_threshold, 1, 0, p_base_specialization);
+		params.screen_readers_only = true; // the rest discard in these passes (SCREEN_TEXTURE_USED)
 		_render_list_with_draw_list(&params, p_rb_data->get_color_pass_fb(color_flags), RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
 	}
 	// 2b. The second layer's depth, for the transparent pass to tell whether the peeled copy where it samples shows
@@ -857,6 +863,7 @@ void RenderForwardClustered::_render_refraction_second_layer(const RenderDataRD 
 	peel_front_pass = true;
 	{
 		RenderListParameters params(alpha.elements.ptr(), alpha.element_info.ptr(), alpha.elements.size(), p_reverse_cull, PASS_MODE_DEPTH, 0, true, p_render_data->directional_light_soft_shadows, pass_set, false, Vector2(), lod_multiplier, lod_threshold, 1, 0, p_base_specialization);
+		params.screen_readers_only = true; // the rest discard in these passes (SCREEN_TEXTURE_USED)
 		Vector<Color> no_colors;
 		_render_list_with_draw_list(&params, FramebufferCacheRD::get_singleton()->get_cache(peel_second), RD::DRAW_CLEAR_ALL, no_colors, 0.0f, 0u, p_render_data->render_region);
 	}
@@ -5867,9 +5874,16 @@ void RenderForwardClustered::_update_shader_quality_settings() {
 	base_uniforms_changed(); //also need this
 }
 
+void RenderForwardClustered::motion_vectors_requested() {
+	if (early_variant_groups) {
+		scene_shader.enable_advanced_shader_group();
+	}
+}
+
 RenderForwardClustered::RenderForwardClustered() {
 	singleton = this;
 	preserve_front_facing_when_mirrored = GLOBAL_GET("rendering/shading/overrides/preserve_front_facing_when_mirrored");
+	early_variant_groups = GLOBAL_GET("rendering/shader_compiler/early_variant_groups");
 
 	/* SCENE SHADER */
 

@@ -29,6 +29,7 @@ extends Node3D
 #   --snow=climate|none   the winter baked by SnowClimate (default), or a snow-free ground for stills
 #   --month=N --time=H    0-based month of the rivers and the SkyClock date (default 4, 15 May) and local time (16.5)
 #   --day=N               day of the month (default 15)
+#   --bamboo[=C]          bamboo groves in the meadow (patch cover C, 0.2), --bamboo-shed=wind_shed,rate their torn leaves
 #   --leaves=0            no falling leaves (LeafFall3D); --leaf-litter=N loose leaves per m2 the gusts can lift (0.5)
 #   --cloud-shadow=0 --sun-shadow=0   no cloud shadow on the sun; no raster sun shadow map
 #   --sky-params=name:value,...   WeatherSkyMaterial shader parameters (A/B frames)
@@ -36,6 +37,7 @@ extends Node3D
 #   --ground-scans=0      plain ground layers instead of the CC0 scans in art/terrain_layers (fetch_art.sh);
 #                         --ground-scans=rock,scree scans on those layers only
 #   --tex-report[=N]      after each memory line, the N (25) largest textures the renderer holds (size, format, path)
+#   --tree-report[=N]     every N (10) capture frames: memory and the generated forest's near meshes (held, building, waiting)
 #   --rt-report[=N]       every N (10) capture frames and while the path tracer settles: resident memory and its counters
 #                         (TLAS instances, BLAS builds and triangles, captured meshes, capture arena, scratch, pending)
 #   --far-shadows=0       no far sun shadows from the ground's horizon toward the sun (raster A/B)
@@ -1232,6 +1234,10 @@ func _ready() -> void:
 	for i in frames:
 		if args.has("rt-report") and i % int(args.get("rt-report", "10")) == 0:
 			_rt_log("capture frame %d" % i)
+		if args.has("tree-report") and _tree_gen != null and i % int(args.get("tree-report", "10")) == 0:
+			# --tree-report[=N]: every N capture frames, memory and the generated forest's near meshes (memory hunts).
+			_mem_log("capture frame %d" % i)
+			_log("trees: %d near meshes held, %d building, %d cells waiting, %d plants; %d primitives in the last frame" % [int(_tree_gen.call("get_near_mesh_count")), int(_tree_gen.call("get_near_builds")), int(veg.call("get_near_waiting")) if veg != null and veg.has_method("get_near_waiting") else -1, veg.get_plant_count() if veg != null else -1, get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME) + get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME)])
 		if args.has("far-published") and (i == frames - 1 or i % 40 == 0):
 			# --far-published: the widest grass field's published far state through the capture (view match rounds).
 			for g in sward:
@@ -1290,9 +1296,13 @@ func _ready() -> void:
 	if _tree_gen != null and _tree_gen.has_method("get_near_builds"):
 		# Near tree meshes still building: wait (saving, or quitting, with builds in flight hangs; trees.md 8e).
 		var nb := 0
-		while nb < 1200 and int(_tree_gen.call("get_near_builds")) > 0:
+		# Cells still waiting for their near mesh count too (full needles are built on demand, trees.md 8g): between two
+		# builds none runs.
+		while nb < 3600 and (int(_tree_gen.call("get_near_builds")) > 0 or (veg != null and veg.has_method("get_near_waiting") and int(veg.call("get_near_waiting")) > 0)):
 			await get_tree().process_frame
 			nb += 1
+		if nb > 0:
+			_log("near tree meshes: waited %d frames" % nb)
 	await RenderingServer.frame_post_draw
 	var out: String = args.get("out", "")
 	if args.has("clip") and out != "":
@@ -3991,6 +4001,16 @@ func _weather_settings() -> void:
 			weather.cloud_regime_from_weather = args.get("cloud-regime", "0") != "0"
 	if args.has("cloud-variation"):
 		weather.cloud_variation = float(args["cloud-variation"]) # --cloud-variation=V: regional cover variation
+	if args.has("wind-dir"):
+		# --wind-dir=x,z: the wind's direction (where it blows to), over the default onshore wind.
+		var wdp := String(args["wind-dir"]).split(",")
+		weather.wind_direction = Vector2(float(wdp[0]), float(wdp[1])).normalized()
+	if args.has("weather-props"):
+		# --weather-props=name:value[,name:value...]: any WeatherMap3D property (cloud_scale, cloud_density...).
+		for kv in String(args["weather-props"]).split(",", false):
+			var pv := kv.split(":")
+			weather.set(pv[0], str_to_var(pv[1]))
+			_log("weather: %s = %s" % [pv[0], str(weather.get(pv[0]))])
 	if args.get("weather", "storm") == "afterrain":
 		# --weather=afterrain: steady rain through the weather run (_run_weather), then it clears for the shot.
 		weather.rain_rate = 6.0
@@ -4081,7 +4101,7 @@ func _storm_approach() -> void:
 	var start := sp - steer * grow
 	weather.add_storm(start, float(args.get("storm-radius", "2500")), float(args.get("storm-rain", "40")), float(args.get("storm-outflow", "15")), 0.0)
 	weather.advance(grow)
-	_log("storm approach: cell at %s, %.1f km ahead, wind toward the camera %s; started %.1f km upwind (steering %.1f m/s)" % [str(sp.round()), skm, str(-sf2), start.distance_to(sp) / 1000.0, steer.length()])
+	_log("storm approach: cell at %s, %.1f km ahead, wind %s (toward the camera %s, turned %s deg); started %.1f km upwind (steering %.1f m/s)" % [str(sp.round()), skm, str(weather.wind_direction), str(-sf2), str(args.get("storm-wind-turn", "0")), start.distance_to(sp) / 1000.0, steer.length()])
 	# Where the grown cell stands now: the cloud base along the view (WeatherMap3D.get_cloud_base_at), every 2 km
 	# ahead; the storm's base sags under it (lowered toward the rain), so the dip marks the cell.
 	var c2 := Vector2(sc.global_position.x, sc.global_position.z)
@@ -5845,6 +5865,17 @@ func _build_cover() -> void:
 			tail.append(brs)
 		b.species = b.species + tail
 		_log("bank roots: %d species" % br.size())
+	if args.has("bamboo") and ClassDB.class_has_method("PlantGenerator", "make_bamboo"):
+		# --bamboo[=COVER]: running bamboo groves (PlantGenerator.make_bamboo, vegetation 60ba102f) first in the cover,
+		# so the culms claim their ground before the meadow's plants; COVER is the groves' patch_cover (0.2).
+		var bam: Array = ClassDB.class_call_static("PlantGenerator", "make_bamboo", 4, true, season)
+		if not bam.is_empty():
+			bam[0].set("patch_cover", _arg_num("bamboo", 0.2))
+		var bl: Array = []
+		for bs in bam:
+			bl.append(bs)
+		b.species = bl + b.species
+		_log("bamboo: %d species, patch cover %.2f" % [bam.size(), _arg_num("bamboo", 0.2)])
 	if args.has("mounds") and ClassDB.class_has_method("PlantGenerator", "make_mounds"):
 		# --mounds=meadow|wood|both: ant hills and molehills in the meadows, wood ant nests at conifer edges
 		# (PlantGenerator.make_mounds, vegetation e90904e7); called by name so older binaries still parse.
@@ -5971,6 +6002,18 @@ func _build_cover() -> void:
 		cover.paths = worn_paths
 	add_child(cover)
 	cover.data_map = cover.get_path_to(data_map)
+	if args.has("bamboo") and ClassDB.class_exists("LeafFall3D"):
+		# The groves' leaves torn off in the gusts: LeafFall3D on the cover's crowns, the shared wind.
+		# --bamboo-shed=wind_shed,shed_rate (80,0.05: a gale's tearing).
+		var bsh := String(args.get("bamboo-shed", "80,0.05")).split(",")
+		var blf = ClassDB.instantiate("LeafFall3D")
+		blf.name = "BambooLeafFall"
+		blf.set("wind_shed", float(bsh[0]))
+		blf.set("shed_rate", float(bsh[1]) if bsh.size() > 1 else 0.05)
+		add_child(blf)
+		blf.set("vegetation_field", blf.get_path_to(cover))
+		if "weather_map" in blf:
+			blf.set("weather_map", blf.get_path_to(weather))
 	cover.canopy_field = cover.get_path_to(veg) # shade and conifer share from the forest's crowns
 	for f in sward + [cover]:
 		if f != null and "obstacles" in f and not boulder_obstacles.is_empty():

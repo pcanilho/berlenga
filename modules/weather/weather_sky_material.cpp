@@ -3,7 +3,7 @@
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                                BERLENGA                                */
-/*                      https://berlenga.canilho.net                      */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
@@ -1092,8 +1092,14 @@ vec4 march_virga(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambien
 		// Streaks: the cells' own fine structure carried down the hook (a few tens of metres across, the trails of
 		// single generating turrets), read at the source so they bend with it.
 		vec2 sq = (src - cloud_mid_drift) / 140.0;
-		float fib = mix(0.45, 1.55, wc_value_noise(sq + vec2(3.3, 8.8)) * 0.65 + wc_value_noise(sq * 2.7 + vec2(1.9, 4.2)) * 0.35);
-		float sigma = cloud_virga * g.y * shed * sigma_cell * smoothstep(0.05, 0.45, prof) * taper * fib;
+		// Thresholded into separate fibres (Heymsfield 1975: fallstreaks are trails of single generating cells, tens of
+		// metres to a few hundred across): spread evenly it hung under each cloudlet as one smear its full width.
+		float fn = wc_value_noise(sq + vec2(3.3, 8.8)) * 0.65 + wc_value_noise(sq * 2.7 + vec2(1.9, 4.2)) * 0.35;
+		float fib = 2.2 * smoothstep(0.42, 0.68, fn);
+		// The trail narrows as it falls: only the thicker middle of the cloudlet still sheds further down (the crystals
+		// from its thin edge sublimate first), so each streak tapers to a point instead of a straight column.
+		float fall = d / len;
+		float sigma = cloud_virga * g.y * shed * sigma_cell * smoothstep(0.05 + 0.5 * fall, 0.45 + 0.4 * fall, prof) * taper * fib;
 		if (sigma <= 1e-7) {
 			continue;
 		}
@@ -2306,6 +2312,7 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	rs->material_set_param(m, "cloud_high_dir", p_state.high_dir);
 	rs->material_set_param(m, "cloud_high_cc", p_state.high_cc);
 	rs->material_set_param(m, "cloud_cell_size", p_state.cell_size);
+	rs->material_set_param(m, "cloud_stretch", Vector3(p_state.stretch_dir.x, p_state.stretch_dir.y, p_state.stretch));
 	rs->material_set_param(m, "cloud_mid_cover", p_state.mid_cover);
 	rs->material_set_param(m, "cloud_mid_height", p_state.mid_height);
 	rs->material_set_param(m, "cloud_mid_thickness", p_state.mid_thickness);

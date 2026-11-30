@@ -6673,10 +6673,10 @@ float ground_deform_mud(vec3 p_world) {
 }
 // A ground scan laid as detail on the plain-material patch (the mud scan, the sand and beach scans): its albedo and
 // roughness over their own means (the top mip), so the patch keeps its tint, wetness and water; its normal tilts the
-// world normal (a planar map on xz). p_w its weight, p_smooth how far a water film or sheen smooths it (its colour
-// shows through, its relief and roughness do not). p_params: 1 / tile, normal strength, roughness map mean (0 none).
-// The path tracer applies the same lines (scene_raytracing_raygen.glsl rt_ground_scan_detail()).
-void ground_scan_detail(sampler2D p_albedo, sampler2D p_normal, sampler2D p_roughness, vec4 p_params, vec2 p_uv, float p_w, float p_smooth, inout vec3 r_albedo, inout float r_roughness, inout vec3 r_normal) {
+// world normal along the projection's axes p_tu, p_tv. p_w its weight, p_smooth how far a water film or sheen smooths
+// it (its colour shows through, its relief and roughness do not). p_params: 1 / tile, normal strength, roughness map
+// mean (0 none). The path tracer applies the same lines (scene_raytracing_raygen.glsl rt_ground_scan_detail()).
+void ground_scan_detail_axes(sampler2D p_albedo, sampler2D p_normal, sampler2D p_roughness, vec4 p_params, vec2 p_uv, vec3 p_tu, vec3 p_tv, float p_w, float p_smooth, inout vec3 r_albedo, inout float r_roughness, inout vec3 r_normal) {
 	if (p_w <= 0.0) {
 		return;
 	}
@@ -6687,21 +6687,53 @@ void ground_scan_detail(sampler2D p_albedo, sampler2D p_normal, sampler2D p_roug
 		r_roughness = clamp(r_roughness * mix(1.0, texture(p_roughness, p_uv).g / p_params.z, ws), 0.02, 1.0);
 	}
 	vec2 tn = texture(p_normal, p_uv).xy * 2.0 - 1.0;
-	r_normal = normalize(r_normal + vec3(tn.x, 0.0, tn.y) * p_params.y * ws);
+	r_normal = normalize(r_normal + (p_tu * tn.x + p_tv * tn.y) * p_params.y * ws);
+}
+// The projections' weights for a world normal: triplanar mapping's (Geiss 2007, GPU Gems 3 ch. 1), |n| to the 4th,
+// normalised, so a rut wall or a slip face steeper than about 40 degrees takes the scan from the side instead of
+// stretching the top-down map down it into streaks; a projection under 2% is dropped (most ground reads one).
+vec3 ground_scan_weights(vec3 p_n) {
+	vec3 a = abs(p_n);
+	vec3 w = a * a * a * a;
+	w /= max(w.x + w.y + w.z, 1e-5);
+	w = max(w - 0.02, vec3(0.0));
+	return w / max(w.x + w.y + w.z, 1e-5);
+}
+// A ground scan at a world position on ground of world normal r_normal: triplanar where the ground is steep.
+void ground_scan_detail_world(sampler2D p_albedo, sampler2D p_normal, sampler2D p_roughness, vec4 p_params, vec3 p_world, float p_w, float p_smooth, inout vec3 r_albedo, inout float r_roughness, inout vec3 r_normal) {
+	if (p_w <= 0.0) {
+		return;
+	}
+	vec3 w = ground_scan_weights(r_normal);
+	vec3 q = p_world * p_params.x;
+	if (w.y > 0.0) {
+		ground_scan_detail_axes(p_albedo, p_normal, p_roughness, p_params, q.xz, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), p_w * w.y, p_smooth, r_albedo, r_roughness, r_normal);
+	}
+	if (w.x > 0.0) {
+		ground_scan_detail_axes(p_albedo, p_normal, p_roughness, p_params, q.zy, vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), p_w * w.x, p_smooth, r_albedo, r_roughness, r_normal);
+	}
+	if (w.z > 0.0) {
+		ground_scan_detail_axes(p_albedo, p_normal, p_roughness, p_params, q.xy, vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), p_w * w.z, p_smooth, r_albedo, r_roughness, r_normal);
+	}
 }
 // The mud scan on the plain-material patch's mud (docs/ideas/mud.md, close-up detail step 1), the terrain material's
 // mud_scan slot on its own patch: where ground_deform_mud() says mud, the scan's grain, smears and pebbles. A height
 // blend (the usual layered-terrain one): thin mud fills the scan's low ground first and its high points show last.
 // Detail only: its albedo and roughness over their own means (the top mip), so the mud's tint, wetness and water stay
-// the patch's; its normal tilts the world normal (a planar map on xz). The path tracer applies the same lines.
+// the patch's; its normal tilts the world normal (triplanar where the ground is steep: ground_scan_detail_world()). The path
+// tracer applies the same lines.
 void ground_mud_detail(vec3 p_world, float p_mud, float p_smooth, inout vec3 r_albedo, inout float r_roughness, inout vec3 r_normal) {
 	if (ground_mud_params.w < 0.5 || p_mud <= 0.0) {
 		return;
 	}
-	vec2 uv = p_world.xz * ground_mud_params.x;
-	float h = texture(ground_mud_height, uv).r;
+	vec3 q = p_world * ground_mud_params.x;
+	vec3 tw = ground_scan_weights(r_normal);
+	float h = tw.y * texture(ground_mud_height, q.xz).r;
+	if (tw.y < 1.0) {
+		h += tw.x * texture(ground_mud_height, q.zy).r + tw.z * texture(ground_mud_height, q.xy).r;
+	}
 	float w = clamp((p_mud - 0.6 * (1.0 - h)) / 0.25, 0.0, 1.0);
-	ground_scan_detail(ground_mud_albedo, ground_mud_normal, ground_mud_roughness, ground_mud_params, uv, w, p_smooth, r_albedo, r_roughness, r_normal);
+	ground_scan_detail_world(ground_mud_albedo, ground_mud_normal, ground_mud_roughness, ground_mud_params, p_world, w, p_smooth, r_albedo, r_roughness, r_normal);
 }
 // Which scan the sand at p_world takes: 1 the beach's, 0 the sand layer's (the terrain's beach mask; the one there is
 // where only one is).
@@ -6724,10 +6756,10 @@ void ground_sand_detail(vec3 p_world, float p_s, float p_smooth, inout vec3 r_al
 	}
 	float beach = ground_sand_beach(p_world);
 	if (ground_sand_scan_params.w > 0.5) {
-		ground_scan_detail(ground_sand_scan_albedo, ground_sand_scan_normal, ground_sand_scan_roughness, ground_sand_scan_params, p_world.xz * ground_sand_scan_params.x, s * (1.0 - beach), p_smooth, r_albedo, r_roughness, r_normal);
+		ground_scan_detail_world(ground_sand_scan_albedo, ground_sand_scan_normal, ground_sand_scan_roughness, ground_sand_scan_params, p_world, s * (1.0 - beach), p_smooth, r_albedo, r_roughness, r_normal);
 	}
 	if (beach > 0.0) {
-		ground_scan_detail(ground_beach_scan_albedo, ground_beach_scan_normal, ground_beach_scan_roughness, ground_beach_scan_params, p_world.xz * ground_beach_scan_params.x, s * beach, p_smooth, r_albedo, r_roughness, r_normal);
+		ground_scan_detail_world(ground_beach_scan_albedo, ground_beach_scan_normal, ground_beach_scan_roughness, ground_beach_scan_params, p_world, s * beach, p_smooth, r_albedo, r_roughness, r_normal);
 	}
 }
 // Everything the mud detail reads of the ground at a point, taken once (each step used to take its own: some twenty

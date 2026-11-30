@@ -59,6 +59,7 @@ extends Node3D
 #                     base and the shelf cloud on its gust front ahead of it (it moves with the wind, about 9 km in the 15 min); repeatable
 #   --wind-dir=x,z    clouds views: wind_direction (default 0.6,-0.8; 0,1 blows toward the camera)
 #   --shear-aloft=S   clouds views: wind_shear_aloft (m/s per km); 5 and up gives cirrocumulus (get_cirrocumulus_share)
+#   --weather-props=name:v,...  clouds views: WeatherMap3D float properties (cloud_scale, cloud_variation, cloud_shear...)
 #   --no-wave-clouds  lenticular view: WeatherMap3D.wave_clouds off (cost A/B)
 #   --no-distant-shafts  clouds views: WeatherMap3D.distant_shafts off (shafts only where the sky shows; A/B)
 #   --sun-energy=E    clouds views: the sun's light_energy (0: night, for cloud lights)
@@ -862,7 +863,7 @@ func _haze_tests() -> void:
 	var base_y := 0.0
 	for c in m.get_children(true):
 		if c is FogVolume:
-			base_y = c.global_position.y
+			base_y = c.global_position.y - c.size.y * 0.5 + 2.0 # the box reaches 2 m under the lowest ground
 	print("haze: raised layer: volume base %.0f m (want 1200), extinction at 1200, 1210 m: %.4f %.4f (want 0.0220 %.4f)" % [base_y, m.get_precipitation_extinction_at(Vector3(0, 1200, 0)), m.get_precipitation_extinction_at(Vector3(0, 1210, 0)), 0.002 + 0.02 * exp(-1.0)])
 	m.set_precipitation_extinction(b, 0.0, 10.0)
 	m.clear_precipitation_extinction(a)
@@ -1400,6 +1401,19 @@ func _build_clouds() -> void:
 		for hgt in [1600.0, 2500.0, 4000.0, 6000.0, 8000.0, 8800.0]:
 			dl += " %.0f %.4f," % [hgt, weather.get_cloud_density_at(Vector3(st0[0] + moved.x, hgt, st0[1] + moved.y))]
 		print(dl)
+	for a in OS.get_cmdline_user_args():
+		# --probe-ray=x,y,z,dx,dy,dz: the cloud density along a ray (every 250 m to 30 km), to find what a pixel shows.
+		if a.begins_with("--probe-ray="):
+			var pr := a.substr(12).split_floats(",")
+			var o := Vector3(pr[0], pr[1], pr[2])
+			var dd := Vector3(pr[3], pr[4], pr[5]).normalized()
+			var pl := "probe ray (m: height, density):"
+			for k in 120:
+				var q := o + dd * (250.0 * (k + 1))
+				var dv: float = weather.get_cloud_density_at(q)
+				if dv > 0.0:
+					pl += " %.0f: %.0f %.4f," % [250.0 * (k + 1), q.y, dv]
+			print(pl)
 	for l in cloud_lights_arg: # x, y, z, energy, reach[, r, g, b]
 		var col := Color(1.0, 0.62, 0.32) if l.size() < 8 else Color(l[5], l[6], l[7])
 		print("cloud light id %d" % weather.add_cloud_light(Vector3(l[0], l[1], l[2]), col, l[3], l[4]))
@@ -1407,6 +1421,12 @@ func _build_clouds() -> void:
 		print("cloud effector id %d" % weather.add_cloud_effector(Vector3(e[0], e[1], e[2]), e[3], e[4]))
 	if sun_energy >= 0.0:
 		sun.light_energy = sun_energy
+	for a in OS.get_cmdline_user_args():
+		# --weather-props=name:value,...: WeatherMap3D properties (floats), for presets the flags above do not cover.
+		if a.begins_with("--weather-props="):
+			for pair in a.substr(16).split(","):
+				var nv := pair.split(":")
+				weather.set(nv[0], float(nv[1]))
 	weather.transition_time = 0.0
 	weather.cloud_shadow_extent = 8192.0
 	weather.cloud_shadow_resolution = 256

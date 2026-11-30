@@ -3,7 +3,7 @@
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                                BERLENGA                                */
-/*                      https://berlenga.canilho.net                      */
+/*                          https://berlenga.dev                          */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
 /*                                                                        */
@@ -79,6 +79,7 @@ private:
 
 	bool enabled = true;
 	int max_leaves = 3000;
+	Vector3 spawn_cam; // The camera this step, for _spawn's choice of a leaf to give up when full.
 	float range = 60.0f; // m from the camera that leaves are kept and crowns shed
 	float shed_rate = 0.002f; // share of a crown's leaves a day that the season alone sheds (autumn peak)
 	float wind_shed = 1.0f; // extra shedding at 10 m/s, as a multiple of the season's (grows with the wind squared)
@@ -175,6 +176,7 @@ public:
 	// A tree species' falling leaves from TreeGenerator (make_leaf_mesh, get_leaf_physics): p_variants kinds
 	// (curled, dead brown), dry leaves' mass by default. Returns the first kind; crowns given it pick among all.
 	int add_tree_kinds(int p_preset, const Dictionary &p_season, int p_variants = 4, bool p_dry = true);
+	int add_plant_kinds(int p_preset, const Dictionary &p_season, int p_variants = 4);
 	void clear_kinds();
 	int get_kind_count() const { return kinds.size(); }
 	// A crown that sheds: its middle, its half sizes, its leaf kind and how many leaves it holds.
