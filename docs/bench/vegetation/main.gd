@@ -161,6 +161,12 @@ func _ready() -> void:
 		elif a.begins_with("--far-trees"):
 			far_trees_view = 2 if a == "--far-trees=off" else 1
 			size = 4096.0
+	if test and RenderingServer.get_rendering_device() == null:
+		# Many checks read meshes, materials and GPU-built maps back: under --headless (no rendering driver) about 21 of
+		# them fail for that reason alone. Run under xvfb-run with a Vulkan driver (lavapipe in the cloud) instead.
+		printerr("VEG_RESULT FAIL: the vegetation tests need a rendering driver; run without --headless, e.g. VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json xvfb-run -a godot --path . -- --test")
+		get_tree().quit(2)
+		return
 	var w := int(size) + 1
 	var data := PackedFloat32Array()
 	data.resize(w * w)

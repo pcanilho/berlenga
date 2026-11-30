@@ -287,6 +287,12 @@ TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures
 	sp->set_patch_scale(28.0f);
 	sp->set_patch_cover(0.45f);
 	sp->set_patch_seed(9900);
+	// The grove's margin: the rhizome front puts up younger, shorter culms, and the edge culms lean out to the open
+	// light, so the grove meets the meadow as a wall of leaves down to the grass, not bare poles under a high canopy
+	// (an estimate from grove edges; the field's margin, as bracken's advancing front).
+	sp->set_margin_width(5.0f);
+	sp->set_margin_scale(0.35f);
+	sp->set_margin_lean(6.0f);
 	// A temperate bamboo: humid, mild (Phyllostachys stand to about -18 C, a mean year from about 8 C), out of
 	// standing water and off steep and rocky ground.
 	sp->set_rule_range(PlantSpecies::RULE_ARIDITY, Vector2(0.7f, 1000.0f));
