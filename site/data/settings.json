@@ -749,10 +749,12 @@
     "generate_on_ready",
     "water_on_ready",
     "auto_rebuild",
-    "editor_preview"
+    "editor_preview",
+    "Landscape3D.quick_look",
+    "TerrainGenerator3D.cache_stages"
    ],
    "note": "",
-   "what": "ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved.",
+   "what": "ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them.",
    "page": "level-design",
    "title": "Level design",
    "topic": "Editor tools"
@@ -841,10 +843,11 @@
   {
    "name": "Touch-ups",
    "settings": [
-    "TerrainBrush3D"
+    "TerrainBrush3D",
+    "touch_up_changed"
    ],
    "note": "",
-   "what": "brush nodes moved with the gizmo raise, lower or flatten ground; lakes and rivers re-solve around them.",
+   "what": "brush nodes moved with the gizmo raise, lower or flatten ground; brush and sculpt strokes update only the ground they reach, and lakes and rivers re-solve around them.",
    "page": "level-design",
    "title": "Level design",
    "topic": "Terrain"
