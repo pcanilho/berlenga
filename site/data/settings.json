@@ -5913,6 +5913,18 @@
    "topic": ""
   },
   {
+   "name": "Fewer shader compiles",
+   "settings": [
+    "rendering/shader_compiler/share_identical_compiles",
+    "early_variant_groups"
+   ],
+   "note": "",
+   "what": "identical shader code compiles once, and motion-vector variants start compiling as soon as TAA or a temporal upscaler turns on.",
+   "page": "other",
+   "title": "Other",
+   "topic": ""
+  },
+  {
    "name": "Long stills in bands",
    "settings": [
     "rendering/pathtracing/max_samples_per_dispatch"
