@@ -631,7 +631,7 @@ func _ready() -> void:
 			var lf := LeafFall3D.new()
 			lf.name = "LeafFall"
 			lf.wind_shed = 80.0
-			lf.shed_rate = 0.05 # A storm: far more torn off than a calm day sheds (the scene sets its own).
+			lf.shed_rate = 3.0 # A gale stripping the groves: at 0.05 only about 10 leaves a frame left 670 crowns, and a 12 m/s wind takes a leaf across the frame in half a second (the scene sets its own).
 			add_child(lf)
 			lf.vegetation_field = lf.get_path_to(cover)
 		if far_cover:
@@ -3107,8 +3107,20 @@ func _process(dt: float) -> void:
 					for q in bp:
 						if Vector2(q.x - cam.global_position.x, q.z - cam.global_position.z).length() < Vector2(best.x - cam.global_position.x, best.z - cam.global_position.z).length():
 							best = q
-					var to := Vector2(best.x - cam.global_position.x, best.z - cam.global_position.z).normalized().rotated(0.45)
-					cam.look_at(cam.global_position + Vector3(to.x, 0.12, to.y))
+					# Downwind of the grove (the bench wind blows toward +x): the grove at the left, its torn leaves
+					# crossing the frame a few metres off.
+					var eye := cam.global_position.y - height(cam.global_position.x, cam.global_position.z)
+					# The middle of the grove round that culm, which stands to the left of the frame, 8 m ahead.
+					var g := Vector2()
+					var gn := 0
+					for q in bp:
+						if Vector2(q.x - best.x, q.z - best.z).length() < 10.0:
+							g += Vector2(q.x, q.z)
+							gn += 1
+					g /= maxf(gn, 1)
+					var at := g + Vector2(4.0, 8.0)
+					cam.global_position = Vector3(at.x, height(at.x, at.y) + eye, at.y)
+					cam.look_at(cam.global_position + Vector3(-0.2, 0.15, -1.0))
 			if OS.get_environment("GRASS_STOCK") != "":
 				for k in 4:
 					var sc: Array = []
@@ -3238,6 +3250,24 @@ func _process(dt: float) -> void:
 		var dl := grass.dry_color.srgb_to_linear()
 		var hand := bl.lerp(tl, 0.65).lerp(dl, grass.dryness * 0.35) * 0.355
 		RenderingServer.global_shader_parameter_set("grass_ground_far", Vector4(hand.r, hand.g, hand.b, 1.0))
+	if bamboo and n % 10 == 0 and has_node("LeafFall"):
+		var lfn: LeafFall3D = get_node("LeafFall")
+		# Leaves in the air in the frame, and those within 15 m of the eye.
+		var in_air := 0
+		var in_frame := 0
+		var near_frame := 0
+		var air_h := 0.0
+		for st in lfn.get_leaf_states():
+			if st.w > 0.5:
+				continue
+			in_air += 1
+			var lp := Vector3(st.x, st.y, st.z)
+			air_h += lp.y - height(lp.x, lp.z)
+			if cam.is_position_in_frustum(lp):
+				in_frame += 1
+				if lp.distance_to(cam.global_position) < 15.0:
+					near_frame += 1
+		print("GRASS_BAMBOO_LEAVES frame %d: crowns %d kinds %d leaves %d lifted %d, in the air %d (mean %.1f m up), in frame %d, within 15 m %d" % [n, lfn.get_crown_count(), lfn.get_kind_count(), lfn.get_leaf_count(), lfn.get_lifted_count(), in_air, air_h / maxf(in_air, 1), in_frame, near_frame])
 	if not clip.is_empty() and n >= 20:
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(clip.path_join("f%03d.png" % (n - 20)))

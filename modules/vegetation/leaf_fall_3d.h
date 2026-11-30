@@ -79,6 +79,7 @@ private:
 
 	bool enabled = true;
 	int max_leaves = 3000;
+	Vector3 spawn_cam; // The camera this step, for _spawn's choice of a leaf to give up when full.
 	float range = 60.0f; // m from the camera that leaves are kept and crowns shed
 	float shed_rate = 0.002f; // share of a crown's leaves a day that the season alone sheds (autumn peak)
 	float wind_shed = 1.0f; // extra shedding at 10 m/s, as a multiple of the season's (grows with the wind squared)
