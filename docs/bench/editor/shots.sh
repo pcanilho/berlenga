@@ -25,4 +25,4 @@ cat > ".godot/editor/world.tscn-editstate-$MD5.cfg" <<CFG
 }
 CFG
 VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json} xvfb-run -a -s "-screen 0 1920x1080x24" \
-	"$G" ${GODOT_ARGS:-} --path . --editor world.tscn --resolution 1920x1080 --position 0,0 -- --shot="$SHOT" "$@"
+	"$G" ${GODOT_ARGS:-} --audio-driver Dummy --path . --editor world.tscn --resolution 1920x1080 --position 0,0 -- --shot="$SHOT" "$@"

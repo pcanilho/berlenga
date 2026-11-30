@@ -191,6 +191,9 @@ func _run(shot: String) -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://shots"))
 	img.save_png("res://shots/%s.png" % shot)
 	print("SHOT ", shot, " ", img.get_size())
+	# Let the selection change land while the scene is still open (its deferred signal errors once the scene is gone).
+	_ei().get_selection().clear()
+	await _wait(0.2)
 	get_tree().quit()
 
 
