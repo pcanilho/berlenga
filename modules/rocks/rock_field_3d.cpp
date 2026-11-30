@@ -3225,6 +3225,11 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 							pd.key = _library_key(type, RockGenerator::FAMILY_ROCKFALL, RF_DETAIL_BIN + cls);
 							pd.film = 0.0f;
 							pd.size = sd1 * Math::pow(sd2 / sd1, Math::pow(rng.randf(), 0.35f));
+							// The borders' coarsest are cobbles (their clasts run to 30 cm and more: Washburn 1956), so
+							// a sorted net still shows past the pebbles' reach as the rubble beside it does.
+							if (cls == 0 && rng.randf() < 0.08f) {
+								pd.size = 0.15f * Math::pow(0.4f / 0.15f, rng.randf());
+							}
 							frost_stones.increment();
 							if (rng.randf() < 0.25f) {
 								pd.tilt = Math::deg_to_rad(35.0f + 30.0f * rng.randf());
@@ -3968,6 +3973,20 @@ float RockField3D::_rain_soil(const TerrainGenerator3D *p_gen, const RainClimate
 	return bare * gate * stony;
 }
 
+// Two octaves of value noise about 0 (-1..1), on about 9 and 3 m: the ragged edge of a deposit where it gives way.
+static float rf_rag(float p_x, float p_z) {
+	auto vn = [](float x, float z) {
+		const float fx = Math::floor(x), fz = Math::floor(z);
+		const int ix = int(fx), iz = int(fz);
+		float u = x - fx, v = z - fz;
+		u = u * u * (3.0f - 2.0f * u);
+		v = v * v * (3.0f - 2.0f * v);
+		auto h = [](int i, int j) { return float(hash_fmix32(hash_murmur3_one_32(uint32_t(j), hash_murmur3_one_32(uint32_t(i), 0x7a9u))) & 0xffffu) / 65535.0f; };
+		return Math::lerp(Math::lerp(h(ix, iz), h(ix + 1, iz), u), Math::lerp(h(ix, iz + 1), h(ix + 1, iz + 1), u), v);
+	};
+	return 2.0f * (0.65f * vn(p_x / 9.0f, p_z / 9.0f) + 0.35f * vn(p_x / 3.0f + 17.0f, p_z / 3.0f + 5.0f)) - 1.0f;
+}
+
 // Any thread: how strongly the ground sorts at a point, 0..1. Active sorting where the mean annual air is below
 // about -1 C (permafrost or deep seasonal frost; Washburn 1979, Ballantyne 2018), on soil (not bare rock, talus,
 // water or the beach), flat to about 10 degrees (stripes on 3 to 10, none past 15).
@@ -3984,20 +4003,25 @@ float RockField3D::_frost_gate(const TerrainGenerator3D *p_gen, const FrostClima
 	}
 	const Vector3 at(p_at.x, h, p_at.z);
 	// Frost-susceptible soil only: no water, talus, dune or beach sand (sand drains and does not heave), and a
-	// soil cover deep enough to sort (an active layer of some tens of centimetres).
-	if (p_gen->get_water_depth(at) > 0.03 || p_gen->get_talus(at) > 0.25 || p_gen->get_sand_depth_at(at) > 0.05) {
+	// soil cover deep enough to sort (an active layer of some tens of centimetres). Each limit fades over a band with a
+	// ragged edge (rf_rag), as the rubble's do: a hard cut drew a line along a contour of the slope.
+	const float rag = rf_rag(float(p_at.x), float(p_at.z));
+	float give = 1.0f - Math::smoothstep(0.01f, 0.06f, float(p_gen->get_water_depth(at)) + 0.02f * rag);
+	give *= 1.0f - Math::smoothstep(0.18f, 0.32f, float(p_gen->get_talus(at)) + 0.06f * rag);
+	give *= 1.0f - Math::smoothstep(0.02f, 0.12f, float(p_gen->get_sand_depth_at(at)) + 0.04f * rag);
+	if (p_gen->has_sea_result()) {
+		give *= Math::smoothstep(1.0f, 4.0f, h - float(p_gen->get_sea_level()) + 1.5f * rag);
+	}
+	if (give <= 0.0f) {
 		return 0.0f;
 	}
-	if (p_gen->has_sea_result() && h < float(p_gen->get_sea_level()) + 2.5f) {
-		return 0.0f;
-	}
-	const float deep = Math::smoothstep(0.1f, 0.4f, float(p_gen->get_soil_depth(at)));
+	const float deep = give * Math::smoothstep(0.1f, 0.4f, float(p_gen->get_soil_depth(at)));
 	if (deep <= 0.0f) {
 		return 0.0f;
 	}
 	r_normal = ground_normal(p_gen, p_at.x, p_at.z, 4.0); // the hillside's slope, not the hummocks'
 	const float slope = Math::rad_to_deg(Math::acos(CLAMP(float(r_normal.y), -1.0f, 1.0f)));
-	const float flat = 1.0f - Math::smoothstep(10.0f, 15.0f, slope);
+	const float flat = 1.0f - Math::smoothstep(9.0f, 16.0f, slope + 3.0f * rag);
 	const float soil = 1.0f - Math::smoothstep(0.4f, 0.7f, float(p_gen->get_rock_exposure(at)));
 	return cold * p_frost.wet * flat * soil * deep;
 }
@@ -4039,13 +4063,20 @@ float RockField3D::_rubble_gate(const TerrainGenerator3D *p_gen, const FrostClim
 		return 0.0f;
 	}
 	const Vector3 at(p_at.x, h, p_at.z);
-	if (p_gen->get_water_depth(at) > 0.03 || p_gen->get_talus(at) > 0.25 || p_gen->get_sand_depth_at(at) > 0.05) {
+	// Where the rubble gives way (standing water, talus, sand, the sea's shore) it thins out over a band whose edge the
+	// patch noise breaks, as the stones' own edges do (hard cut-offs drew straight lines across a plain: a contour of
+	// the shore height, the edge of a sand sheet).
+	const float rag = rf_rag(float(p_at.x), float(p_at.z));
+	float give = 1.0f - Math::smoothstep(0.01f, 0.06f, float(p_gen->get_water_depth(at)) + 0.02f * rag);
+	give *= 1.0f - Math::smoothstep(0.18f, 0.32f, float(p_gen->get_talus(at)) + 0.06f * rag);
+	give *= 1.0f - Math::smoothstep(0.02f, 0.12f, float(p_gen->get_sand_depth_at(at)) + 0.04f * rag);
+	if (p_gen->has_sea_result()) {
+		give *= Math::smoothstep(1.0f, 4.0f, h - float(p_gen->get_sea_level()) + 1.5f * rag);
+	}
+	if (give <= 0.0f) {
 		return 0.0f;
 	}
-	if (p_gen->has_sea_result() && h < float(p_gen->get_sea_level()) + 2.5f) {
-		return 0.0f;
-	}
-	const float soil = 1.0f - Math::smoothstep(0.6f, 0.9f, float(p_gen->get_rock_exposure(at)));
+	const float soil = give * (1.0f - Math::smoothstep(0.6f, 0.9f, float(p_gen->get_rock_exposure(at)) + 0.08f * rag));
 	if (soil <= 0.0f) {
 		return 0.0f;
 	}
@@ -5595,7 +5626,9 @@ void RockField3D::_detail_commit(DetailJob &r_job) {
 	const bool tail = _is_tail(r_job.key);
 	const Layer layer = tail ? LAYER_DETAIL_PEBBLE : Layer(r_job.key.x);
 	const real_t cs = _cell_size(layer);
-	const real_t vis = tail ? detail_tail_radius + _key_size(r_job.key) : layer_radius[layer] + cs;
+	// The cells are laid by their distance across the ground; the draw range is 3D, so it allows for a camera high over
+	// them (a view down a slope from 30 m up hid the cells by the class's reach as a bare band round the camera).
+	const real_t vis = 2.0 * (tail ? detail_tail_radius + _key_size(r_job.key) : layer_radius[layer] + cs);
 	Cell cell;
 	cell.min_size = r_job.min_size;
 	cell.mask = r_job.mask;
@@ -8853,11 +8886,14 @@ int RockField3D::build_area(const Rect2 &p_rect) {
 			}
 		}
 	}
-	// The pebbles' tail blocks (their big stones past the class's reach).
+	// The pebbles' tail blocks (their big stones past the class's reach), all the way round to the tail's radius
+	// whatever the area asked for: an area smaller than the tail cut them off along its square's edge, a straight line
+	// across the ground. (They are few: a block keeps only the stones still a few pixels tall.)
 	if (detail_tail_radius > 0.0 && _layer_on(LAYER_DETAIL_PEBBLE)) {
 		const real_t bs = _key_size(Vector3i(LAYER_MAX, 0, 0));
-		const int x0 = int(Math::floor(p_rect.position.x / bs)), x1 = int(Math::floor(p_rect.get_end().x / bs));
-		const int z0 = int(Math::floor(p_rect.position.y / bs)), z1 = int(Math::floor(p_rect.get_end().y / bs));
+		const real_t tr = detail_tail_radius;
+		const int x0 = int(Math::floor((tp.x - tr) / bs)), x1 = int(Math::floor((tp.x + tr) / bs));
+		const int z0 = int(Math::floor((tp.z - tr) / bs)), z1 = int(Math::floor((tp.z + tr) / bs));
 		for (int z = z0; z <= z1; z++) {
 			for (int x = x0; x <= x1; x++) {
 				const Vector3i key(LAYER_MAX, x, z);
