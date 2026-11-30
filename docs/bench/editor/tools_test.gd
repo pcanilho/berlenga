@@ -1,5 +1,5 @@
 # Checks the level-design tools' effects without the editor (docs/ideas/editor-tools.md B to E):
-# keep-out areas, hand-placed plants, the biome map and the sculpt layer.
+# keep-out areas, hand-placed plants, the biome map, the sculpt layer and drawn rivers.
 # godot --headless --path docs/bench/editor --script tools_test.gd
 extends SceneTree
 
@@ -167,6 +167,59 @@ func _initialize() -> void:
 	layer.enabled = false
 	gen.apply_touch_ups()
 	check(absf(gen.get_height(p) - h0) < 0.05 and absf(gen.get_height(p + Vector3(0.5, 0, 0.5)) - hq0) < 0.05, "turning the layer off restores the ground")
+
+	# F: a drawn river cuts a channel that only falls from spring to mouth, and gets water along it.
+	var hi := Vector3(-200, 0, -200)
+	var lo := Vector3(-200, 0, -200)
+	for z in range(-200, 201, 25):
+		for x in range(-200, 201, 25):
+			var q := Vector3(x, 0, z)
+			if gen.get_height(q) > gen.get_height(hi):
+				hi = q
+			if gen.get_height(q) < gen.get_height(lo):
+				lo = q
+	var river := TerrainRiver3D.new()
+	var rc := Curve3D.new()
+	rc.add_point(hi)
+	rc.add_point(hi.lerp(lo, 0.5) + Vector3(30, 0, -30))
+	rc.add_point(lo)
+	river.curve = rc
+	river.width = 6.0
+	var course := river.get_course(2.0)
+	var before := []
+	for c in course:
+		before.append(gen.get_height(Vector3(c.x, 0, c.y)))
+	gen.add_child(river)
+	check(gen.apply_touch_ups(), "the touch-ups apply the drawn river")
+	var rises := 0
+	var lowered := 0
+	var prev := INF
+	for k in course.size():
+		var h := gen.get_height(Vector3(course[k].x, 0, course[k].y))
+		if h > prev + 0.05:
+			rises += 1
+		prev = minf(prev, h)
+		if h < before[k] - 0.5:
+			lowered += 1
+	check(rises == 0, "the river's bed never rises from spring to mouth (%d rises over %d points)" % [rises, course.size()])
+	check(lowered > course.size() / 2, "the river cuts its channel (%d of %d points lowered)" % [lowered, course.size()])
+	var holder := Node3D.new()
+	world.add_child(holder)
+	var made := gen.build_river_paths(holder, 1.0e12)
+	var drawn := 0
+	for w in made:
+		if String(w.name).begins_with("DrawnRiver"):
+			drawn += 1
+	check(drawn == 1, "the water lays a river along the drawn one (%d)" % drawn)
+	holder.queue_free()
+	gen.remove_child(river)
+	river.free()
+	gen.apply_touch_ups()
+	var back := 0
+	for k in course.size():
+		if absf(gen.get_height(Vector3(course[k].x, 0, course[k].y)) - before[k]) > 0.05:
+			back += 1
+	check(back == 0, "removing the river restores the ground (%d points differ)" % back)
 
 	print("CHECKS %s (%d failed)" % ["PASSED" if fails == 0 else "FAILED", fails])
 	quit(1 if fails else 0)

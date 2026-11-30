@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="TerrainRiver3D" inherits="Path3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A river drawn as a path, cut into the generated ground with water along it.
+	</brief_description>
+	<description>
+		A child of a [TerrainGenerator3D], drawn from the spring (first point) to the mouth (last point) with the path tools in the 3D toolbar. The generator cuts its channel in its touch-ups: the bed only falls downstream, cutting through ground that rises across the path, and on steep runs it drops in steps with a fall and a plunge pool at each. Lakes and the other rivers settle round it, and the generator's water ([member TerrainGenerator3D.water_on_ready]) lays a river along it. Moving a point recuts only the ground round the river; removing the node or turning off [member enabled] restores the ground.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_course" qualifiers="const">
+			<return type="PackedVector2Array" />
+			<param index="0" name="spacing" type="float" />
+			<description>
+				The path in world X and Z, spring to mouth, a point every [param spacing] metres or so.
+			</description>
+		</method>
+		<method name="get_world_rect" qualifiers="const">
+			<return type="Rect2" />
+			<description>
+				The world X and Z bounds of the channel and its banks.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="depth" type="float" setter="set_depth" getter="get_depth" default="1.5">
+			Channel depth below its banks, in metres. It eases in over two widths from the spring.
+		</member>
+		<member name="discharge" type="float" setter="set_discharge" getter="get_discharge" default="2.0">
+			The water's flow in cubic metres a second, for the river laid along the channel.
+		</member>
+		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
+			Off, the river leaves the ground as it was.
+		</member>
+		<member name="fall_height" type="float" setter="set_fall_height" getter="get_fall_height" default="2.0">
+			On steep runs the bed drops in steps of at least this height, in metres, each a fall. 0 keeps a continuous bed.
+		</member>
+		<member name="min_slope" type="float" setter="set_min_slope" getter="get_min_slope" default="0.002">
+			The least fall of the bed per metre, so the channel always drains.
+		</member>
+		<member name="pool_depth" type="float" setter="set_pool_depth" getter="get_pool_depth" default="0.3">
+			The plunge pool under each fall, as a fraction of the fall's height.
+		</member>
+		<member name="step_slope" type="float" setter="set_step_slope" getter="get_step_slope" default="0.04">
+			Runs steeper than this gradient are cut as steps and pools; gentler ones keep a continuous bed.
+		</member>
+		<member name="width" type="float" setter="set_width" getter="get_width" default="6.0">
+			Channel width in metres. The banks ease back to the ground over half a width more on each side.
+		</member>
+	</members>
+</class>
