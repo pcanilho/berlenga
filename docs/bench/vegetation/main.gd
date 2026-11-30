@@ -30,7 +30,9 @@ extends Node3D
 #   --trails         quick check: the game trail network (VegetationField3D.make_game_trails) over the valley, printed as VEG_TRAILS
 #   --far-trees[=off]  a 4 km valley of 12 m conifers streamed 150 m round a camera 30 m up looking up the valley, and
 #                    the octahedral impostor trees past them to 2 km (VegetationField3D.far_trees; off: without);
-#                    prints VEG_FAR_TREES and with --out saves the view (path traced unless --raster)
+#                    prints VEG_FAR_TREES and with --out saves the view (path traced unless --raster).
+#                    VEG_FAR_BEECH=1: generated beech instead (TreeGenerator.make_species), under a stub season:
+#                    VEG_FAR_SEASON=winter (bare), autumn (turning earlier up the valley sides), else summer
 #   --stand=live     quick check: a streamed field of succession stages (meta succession_age / succession_kind); a
 #                    windthrow added after the tiles stand, aged a year (no re-place), then past the pioneer stage.
 
@@ -298,6 +300,38 @@ func _setup_far_trees() -> void:
 	mat.albedo_color = Color(0.07, 0.16, 0.08)
 	mat.roughness = 0.85
 	st.set_material(mat)
+	if OS.get_environment("VEG_FAR_BEECH") == "1":
+		var stub := FarSeasonStub.new()
+		stub.kind = OS.get_environment("VEG_FAR_SEASON")
+		var tg := TreeGenerator.new()
+		tg.preset = TreeGenerator.PRESET_BEECH
+		tg.season = stub._season_at(Vector3(0, height(0, 100), 100), 0) # the streamed trees grown at the camera's height
+		var beech: PlantSpecies = tg.make_species(true, 1)
+		beech.visibility_range = 150.0
+		beech.patch_scale = 200.0
+		beech.set_rule_range(PlantSpecies.RULE_WATER_DISTANCE, Vector2(8, 1000000))
+		field.biome = Biome.new()
+		field.biome.species = [beech]
+		WorldContracts.set_weather(stub)
+		print("VEG_FAR_TREES beech: canopy radius %.1f, preset meta %s, season %s at 0 m, %s at 250 m" % [beech.canopy_radius, str(beech.get_meta("preset", -1)), str(TreeGenerator.get_leaf_season(TreeGenerator.PRESET_BEECH, stub._season_at(Vector3.ZERO, 0))), str(TreeGenerator.get_leaf_season(TreeGenerator.PRESET_BEECH, stub._season_at(Vector3(0, 250, 0), 0)))])
+	else:
+		_far_cone_species(st)
+	field.far_shell = false # Not under test here.
+	field.far_trees = far_trees_view == 1
+	field.far_trees_range = float(OS.get_environment("VEG_FAR_TREES_RANGE")) if OS.get_environment("VEG_FAR_TREES_RANGE") != "" else 2000.0
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		cam = Camera3D.new()
+		add_child(cam)
+	cam.far = 6000.0
+	var p := Vector3(0, 0, 100)
+	p.y = height(p.x, p.z) + 30.0
+	cam.position = p
+	cam.look_at(Vector3(0, height(0, 1600) + 10.0, 1600))
+	field.stream_target = field.get_path_to(cam)
+	field.stream_radius = 150.0
+
+func _far_cone_species(st: SurfaceTool) -> void:
 	var tree := PlantSpecies.new()
 	tree.meshes = [st.commit()]
 	tree.spacing = 6.0
@@ -314,20 +348,18 @@ func _setup_far_trees() -> void:
 	tree.set_rule_fade(PlantSpecies.RULE_WATER_DISTANCE, 4.0)
 	field.biome = Biome.new()
 	field.biome.species = [tree]
-	field.far_shell = false # Not under test here.
-	field.far_trees = far_trees_view == 1
-	field.far_trees_range = float(OS.get_environment("VEG_FAR_TREES_RANGE")) if OS.get_environment("VEG_FAR_TREES_RANGE") != "" else 2000.0
-	var cam := get_viewport().get_camera_3d()
-	if cam == null:
-		cam = Camera3D.new()
-		add_child(cam)
-	cam.far = 6000.0
-	var p := Vector3(0, 0, 100)
-	p.y = height(p.x, p.z) + 30.0
-	cam.position = p
-	cam.look_at(Vector3(0, height(0, 1600) + 10.0, 1600))
-	field.stream_target = field.get_path_to(cam)
-	field.stream_radius = 150.0
+
+# --far-trees with VEG_FAR_BEECH: a season for the whole valley by kind (winter, autumn turning earlier with height).
+class FarSeasonStub extends WorldWeather:
+	var kind := ""
+	func _day_of_year() -> int:
+		return 20 if kind == "winter" else (290 if kind == "autumn" else 190)
+	func _season_at(p: Vector3, _d: int) -> Dictionary:
+		if kind == "winter":
+			return {"day_of_year": 20, "forcing": 0.0, "chilling": 80.0, "senescence": 0.0}
+		if kind == "autumn":
+			return {"day_of_year": 290, "forcing": 2500.0, "chilling": 80.0, "senescence": 380.0 + p.y * 1.2}
+		return {"day_of_year": 190, "forcing": 1500.0, "chilling": 80.0, "senescence": 0.0}
 
 func _far_trees_run() -> void:
 	get_viewport().disable_3d = true # placing only
@@ -342,7 +374,12 @@ func _far_trees_run() -> void:
 		n_frames += 1
 	field.stream_budget_msec = budget
 	get_viewport().disable_3d = false
-	print("VEG_FAR_TREES on=%s plants=%d tiles=%d far_trees=%d tree_reach=%.0f frames=%d" % [str(field.far_trees), field.get_plant_count(), field.get_stream_tile_count(), field.get_far_tree_count(), field.get_tree_reach(), n_frames])
+	var looks := {}
+	for ch in field.get_children(true):
+		if String(ch.name).begins_with("FarTrees_"):
+			for mmi in ch.get_children():
+				looks[mmi.multimesh.mesh.get_instance_id()] = looks.get(mmi.multimesh.mesh.get_instance_id(), 0) + mmi.multimesh.instance_count
+	print("VEG_FAR_TREES on=%s plants=%d tiles=%d far_trees=%d tree_reach=%.0f frames=%d looks=%s" % [str(field.far_trees), field.get_plant_count(), field.get_stream_tile_count(), field.get_far_tree_count(), field.get_tree_reach(), n_frames, str(looks.values())])
 	if out.is_empty():
 		get_tree().quit(0 if field.far_trees == (field.get_far_tree_count() > 0) else 1)
 		return

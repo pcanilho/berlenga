@@ -699,5 +699,13 @@ the stream radius when that comes first) as one impostor per tree, baked once pe
 - `PlantGenerator.make_impostor` now bakes a `BaseMaterial3D`'s albedo colour and texture (it read only the plant
   shader's parameters, so standard-material meshes baked white).
 
-Not yet: the impostor is baked in full leaf (no seasonal leaf-off for broadleaves), and the skyline trees (trees.md
-9c) are not yet a separate set.
+Seasons (30 Nov, built): broadleaves follow WorldWeather.season_at as the canopy map does, per 100 m height band
+(TreeGenerator.get_leaf_season: leaf-out, autumn colour, leaf fall). The crown hull now records its leaf colour in
+leaf and this season, its lobe vertex count (meta `tree_far_hull_leaf`, `tree_far_hull_leaf_full`,
+`tree_far_hull_lobe_vertices`); the far trees recolour its lobes with the hull's own formula (in leaf, toward the
+autumn colour at its brightness, toward the bare crown's bark colour), one look per distinct colour (at most 8 a
+species), each tree taking the look of its band, and bake again when the season moves. Vegetation bench
+`VEG_FAR_BEECH=1 VEG_FAR_SEASON=winter|autumn --far-trees`: autumn 3 looks up the valley sides, winter bare. Like the
+streamed hulls, a bare crown keeps its shape (twig colour, not a thinner crown).
+
+Not yet: the skyline trees (trees.md 9c) are not a separate set.
