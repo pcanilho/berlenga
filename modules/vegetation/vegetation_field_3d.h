@@ -710,6 +710,7 @@ private:
 	};
 	HashMap<ObjectID, LazyNear> lazy_near;
 	uint64_t glaze_checked_usec = 0;
+	int near_waiting = 0; // Lazy near cells in reach still without their near mesh (the last _lazy_near_update).
 	bool has_near_swap = false; // Some cells swap to near meshes (their margins follow path tracing).
 	void _set_swap_margins(bool p_traced);
 	void _lazy_near_update(const Vector3 &p_camera);
@@ -982,6 +983,8 @@ public:
 	void clear();
 	int get_plant_count() const { return plant_count; }
 	int get_stream_pending() const;
+	// Near cells the camera is close enough to that still wait for their near mesh (trees.md 8c/8g): a still waits for 0.
+	int get_near_waiting() const { return lazy_near.is_empty() ? 0 : near_waiting; }
 	double get_populate_time_msec() const { return populate_msec; }
 	PackedVector3Array get_placements(int p_species) const;
 	// The placed trees' trunks near a point (for close-up bark detail): their lowest few metres from each mesh's

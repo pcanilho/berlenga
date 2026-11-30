@@ -9351,7 +9351,8 @@ int TreeGenerator::request_variants(const Ref<PlantSpecies> &p_species, int p_ki
 			// variant builds at once took every worker and both waited for ever (trees.md 5bc). Over the limit it is
 			// asked again on the next poll.
 			near_building.increment();
-			variant_task = wtp->add_native_task(&TreeGenerator::_variant_task, this, false, "TreeGenerator variants");
+			// High priority, as the near builds (see request_near_mesh): never in the pool's one low-priority slot.
+			variant_task = wtp->add_native_task(&TreeGenerator::_variant_task, this, true, "TreeGenerator variants");
 		} else {
 			variant_task_kinds = 0;
 		}
@@ -22406,7 +22407,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			// thread.
 			const char *names[10] = { "bark", params[PARAM_NEEDLES] > 0.5f ? "needles" : "leaves", "moss", "climber_leaves", "fungi", "wood", "climber_leaves_adult", "soil", "crown_parts", "resin" };
 			int found = -1;
-			for (int i = 0; i < material_source->get_surface_count(); i++) {
+			// Full needles never take the far mesh's spray-card material (trees.md 8g).
+			for (int i = 0; i < material_source->get_surface_count() && !(s == 1 && near_needles); i++) {
 				if (material_source->surface_get_name(i) == names[s]) {
 					found = i;
 					break;
@@ -25771,9 +25773,19 @@ void TreeGenerator::_near_task(void *p_self) {
 		self->fire_years = -1.0f;
 		self->material_source = self->near_far_meshes.size() > self->near_task_variant ? Ref<ArrayMesh>(self->near_far_meshes[self->near_task_variant]) : Ref<ArrayMesh>();
 	}
+	// A conifer's full needles (trees.md 8g): every needle as geometry, and no LOD copies (only drawn close). Its needle
+	// surface makes its own material: the far one is the spray card's.
+	const bool saved_sprays = self->needle_sprays;
+	const bool saved_skip = self->skip_lods;
+	if (self->near_needles) {
+		self->needle_sprays = false;
+		self->skip_lods = true;
+	}
 	self->near_build = true;
 	self->near_result = self->generate();
 	self->near_build = false;
+	self->needle_sprays = saved_sprays;
+	self->skip_lods = saved_skip;
 	self->material_source.unref();
 	self->glaze_mm = saved_glaze;
 	memcpy(self->params, near_params, sizeof(near_params));
@@ -25817,6 +25829,21 @@ Ref<Mesh> TreeGenerator::request_near_mesh(int p_key, int p_variant) {
 		near_ready_variant = near_task_variant;
 		near_result.unref();
 	}
+	// A needle source grows its living variants only: a fire, struck or browsed one keeps its far mesh near (a burnt
+	// stand has few needles left to show, and the eager near needle mesh drew them green).
+	const int base_variant = p_variant % NEAR_GLAZE_STRIDE;
+	if (near_needles && near_living > 0 && base_variant >= near_living) {
+		int k = base_variant - near_living;
+		if (k < near_fire_meshes.size()) {
+			return near_fire_meshes[k];
+		}
+		k -= near_fire_meshes.size();
+		if (k < near_strike_meshes.size()) {
+			return near_strike_meshes[k];
+		}
+		k -= near_strike_meshes.size();
+		return k < near_browse_meshes.size() ? Ref<Mesh>(near_browse_meshes[k]) : Ref<Mesh>();
+	}
 	// Still in use somewhere (another cell of the same variant): the same mesh. Only the users
 	// hold it, so it is freed as soon as the field frees its last near cell.
 	if (ObjectID *id = near_built.getptr(p_variant)) {
@@ -25834,13 +25861,17 @@ Ref<Mesh> TreeGenerator::request_near_mesh(int p_key, int p_variant) {
 		return m;
 	}
 	if (near_task == WorkerThreadPool::INVALID_TASK_ID && near_building.get() < _near_limit()) {
-		// One build at a time per species, at low priority, and a few at most over all species (the rest ask
-		// again next frame).
+		// One build at a time per species, and a few at most over all species (the rest ask again next frame).
 		near_building.increment();
 		near_ready.unref(); // Not claimed: the camera moved on.
 		near_ready_variant = -1;
 		near_task_variant = p_variant;
-		near_task = WorkerThreadPool::get_singleton()->add_native_task(&TreeGenerator::_near_task, this, false, "TreeGenerator near mesh");
+		// High priority in the pool's terms, though it is background work: a build waits on the main thread for its
+		// rendering calls (a leaf material asks the shader's code), and a low-priority task holds the pool's only
+		// low-priority slot on a 4-core machine (a ratio of 0.3). Landscape3D's mesh jobs then queued behind it while
+		// the main thread waited for them (trees.md 8g, a cloud landscape still hung for two hours). Builds stay
+		// capped by near_build_limit, so the other workers stay free.
+		near_task = WorkerThreadPool::get_singleton()->add_native_task(&TreeGenerator::_near_task, this, true, "TreeGenerator near mesh");
 	}
 	return Ref<Mesh>();
 }
@@ -26001,7 +26032,11 @@ Ref<PlantSpecies> TreeGenerator::_stand_species(Preset p_preset, bool p_stand_gr
 		const bool near_split = near_leaf_range > 0.0f && p_variants > 0 && (params[PARAM_NEEDLES] <= 0.5f || scrub_shrub(Preset(p_preset))) &&
 				(far_lod1 || leaf_kind == LEAF_LOBED || leaf_kind == LEAF_PALMATE || leaf_kind == LEAF_PINNATE || leaf_kind == LEAF_DIGITATE) &&
 				(p_form == FORM_OPEN || p_form == FORM_STAND || p_form == FORM_UNDERSTORY || p_form == FORM_SAPLING || p_form == FORM_COPPICE || p_form == FORM_COPPICE_YOUNG || p_form == FORM_POLLARD || p_form == FORM_FLAGGED || p_form == FORM_KRUMMHOLZ || p_form == FORM_BANK || p_form == FORM_THICKET || p_form == FORM_OLD || p_form == FORM_HEDGE || p_form == FORM_LAID_HEDGE || p_form == FORM_GROVE || p_form == FORM_CLIFF || p_form == FORM_SABRE);
-		if (near_split) {
+		// Full needles near, on demand too (trees.md 8g): built up front they were four fifths of a woodland's memory
+		// (154M vertices beside 41M far), one 32M-vertex spruce for each spruce form, drawn only within 30 m.
+		const bool needle_near = !near_split && params[PARAM_NEEDLES] > 0.5f && near_needle_range > 0.0f && p_variants > 0 &&
+				(p_form == FORM_OPEN || p_form == FORM_STAND || p_form == FORM_UNDERSTORY || p_form == FORM_FLAGGED || p_form == FORM_KRUMMHOLZ || p_form == FORM_THICKET || p_form == FORM_OLD || p_form == FORM_CLIFF || p_form == FORM_SABRE);
+		if (near_split || needle_near) {
 			Ref<TreeGenerator> src;
 			src.instantiate();
 			src->_copy_generation_state(*this);
@@ -26010,6 +26045,7 @@ Ref<PlantSpecies> TreeGenerator::_stand_species(Preset p_preset, bool p_stand_gr
 			// it negative and every near request of those stands failed.
 			src->near_key = int((uint64_t(key) ^ (uint64_t(key) >> 31)) & 0x7fffffffu);
 			src->near_form = p_form;
+			src->near_needles = needle_near;
 			src->near_base_seed = saved_seed;
 			src->near_base_cover = saved_climber_cover;
 			near_sources[key] = src;
@@ -26100,7 +26136,7 @@ Ref<PlantSpecies> TreeGenerator::_stand_species(Preset p_preset, bool p_stand_gr
 		strike_cache[key] = strike_meshes;
 		browse_cache[key] = browse_meshes;
 		far_leaves = false;
-		if (near_split) {
+		if (near_sources.has(key)) {
 			near_sources[key]->near_far_meshes = meshes;
 			near_sources[key]->near_fire_meshes = fire_meshes;
 			near_sources[key]->near_strike_meshes = strike_meshes;
@@ -26150,19 +26186,6 @@ Ref<PlantSpecies> TreeGenerator::_stand_species(Preset p_preset, bool p_stand_gr
 		root_stone = saved_stone;
 		mesh_cache[key] = meshes;
 		crown_cache[key] = crown / n;
-		// One full-needle variant for the near range (the field repeats it over the variants):
-		// about 30M vertices for a spruce, so one only, and no LOD copies since it is only drawn
-		// close. GPU memory and path tracing cost of it are not yet measured.
-		if (params[PARAM_NEEDLES] > 0.5f && near_needle_range > 0.0f && p_variants > 0 && (p_form == FORM_OPEN || p_form == FORM_STAND || p_form == FORM_UNDERSTORY || p_form == FORM_FLAGGED || p_form == FORM_KRUMMHOLZ || p_form == FORM_THICKET || p_form == FORM_OLD || p_form == FORM_CLIFF || p_form == FORM_SABRE)) {
-			needle_sprays = false;
-			skip_lods = true;
-			seed = saved_seed * 31;
-			TypedArray<Mesh> near;
-			near.push_back(generate());
-			near_cache[key] = near;
-			skip_lods = false;
-		}
-
 		seed = saved_seed;
 		preset = saved_preset;
 		memcpy(params, saved_params, sizeof(params));
@@ -26231,19 +26254,14 @@ Ref<PlantSpecies> TreeGenerator::_stand_species(Preset p_preset, bool p_stand_gr
 		sp->set_meta(SNAME("tree_variant_living"), living);
 		sp->set_meta(SNAME("tree_variants_deferred"), vs->variant_kinds);
 	}
-	if (near_leaf_range > 0.0f && near_sources.has(key)) {
+	if (near_sources.has(key) && (near_sources[key]->near_needles ? near_needle_range : near_leaf_range) > 0.0f) {
 		// VegetationField3D builds the near cells from it as trees come close; the species
 		// holds the source (the field keeps only its id).
 		const Ref<TreeGenerator> &src = near_sources[key];
 		sp->set_near_mesh_source(src.ptr());
 		sp->set_near_mesh_key(src->near_key);
 		sp->set_meta(SNAME("_near_mesh_source"), src);
-		sp->set("near_range", near_leaf_range);
-	}
-	if (near_needle_range > 0.0f && near_cache.has(key)) {
-		// PlantSpecies near_meshes/near_range (vegetation module); a no-op without them.
-		sp->set("near_meshes", near_cache[key]);
-		sp->set("near_range", near_needle_range);
+		sp->set("near_range", src->near_needles ? near_needle_range : near_leaf_range);
 	}
 	{
 		const Preset saved_preset = preset;
@@ -26477,7 +26495,6 @@ void TreeGenerator::clear_cache() {
 	browse_cache.clear();
 	variant_sources.clear();
 	crown_cache.clear();
-	near_cache.clear();
 	near_sources.clear();
 }
 

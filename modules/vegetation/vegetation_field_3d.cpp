@@ -3716,6 +3716,7 @@ void VegetationField3D::_lazy_near_update(const Vector3 &p_camera) {
 		c.far->set_visibility_range_begin(c.range);
 		c.far->set_visibility_range_begin_margin(margin);
 	};
+	near_waiting = 0;
 	for (KeyValue<ObjectID, LazyNear> &kv : lazy_near) {
 		LazyNear &c = kv.value;
 		const float d = c.centre.distance_to(p_camera);
@@ -3758,6 +3759,7 @@ void VegetationField3D::_lazy_near_update(const Vector3 &p_camera) {
 		}
 		const Ref<Mesh> mesh = src->call(SNAME("request_near_mesh"), c.key, want);
 		if (mesh.is_null()) {
+			near_waiting++;
 			continue; // Still building.
 		}
 		make_near(c, mesh);
@@ -8218,6 +8220,7 @@ void VegetationField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("clear"), &VegetationField3D::clear);
 	ClassDB::bind_method(D_METHOD("get_plant_count"), &VegetationField3D::get_plant_count);
 	ClassDB::bind_method(D_METHOD("get_stream_pending"), &VegetationField3D::get_stream_pending);
+	ClassDB::bind_method(D_METHOD("get_near_waiting"), &VegetationField3D::get_near_waiting);
 	ClassDB::bind_method(D_METHOD("get_populate_time_msec"), &VegetationField3D::get_populate_time_msec);
 	ClassDB::bind_method(D_METHOD("get_placements", "species"), &VegetationField3D::get_placements);
 	ClassDB::bind_method(D_METHOD("get_flood_replaced_tiles"), &VegetationField3D::get_flood_replaced_tiles);

@@ -37,6 +37,7 @@ extends Node3D
 #   --ground-scans=0      plain ground layers instead of the CC0 scans in art/terrain_layers (fetch_art.sh);
 #                         --ground-scans=rock,scree scans on those layers only
 #   --tex-report[=N]      after each memory line, the N (25) largest textures the renderer holds (size, format, path)
+#   --tree-report[=N]     every N (10) capture frames: memory and the generated forest's near meshes (held, building, waiting)
 #   --rt-report[=N]       every N (10) capture frames and while the path tracer settles: resident memory and its counters
 #                         (TLAS instances, BLAS builds and triangles, captured meshes, capture arena, scratch, pending)
 #   --far-shadows=0       no far sun shadows from the ground's horizon toward the sun (raster A/B)
@@ -1233,6 +1234,10 @@ func _ready() -> void:
 	for i in frames:
 		if args.has("rt-report") and i % int(args.get("rt-report", "10")) == 0:
 			_rt_log("capture frame %d" % i)
+		if args.has("tree-report") and _tree_gen != null and i % int(args.get("tree-report", "10")) == 0:
+			# --tree-report[=N]: every N capture frames, memory and the generated forest's near meshes (memory hunts).
+			_mem_log("capture frame %d" % i)
+			_log("trees: %d near meshes held, %d building, %d cells waiting, %d plants; %d primitives in the last frame" % [int(_tree_gen.call("get_near_mesh_count")), int(_tree_gen.call("get_near_builds")), int(veg.call("get_near_waiting")) if veg != null and veg.has_method("get_near_waiting") else -1, veg.get_plant_count() if veg != null else -1, get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME) + get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_SHADOW, Viewport.RENDER_INFO_PRIMITIVES_IN_FRAME)])
 		if args.has("far-published") and (i == frames - 1 or i % 40 == 0):
 			# --far-published: the widest grass field's published far state through the capture (view match rounds).
 			for g in sward:
@@ -1291,9 +1296,13 @@ func _ready() -> void:
 	if _tree_gen != null and _tree_gen.has_method("get_near_builds"):
 		# Near tree meshes still building: wait (saving, or quitting, with builds in flight hangs; trees.md 8e).
 		var nb := 0
-		while nb < 1200 and int(_tree_gen.call("get_near_builds")) > 0:
+		# Cells still waiting for their near mesh count too (full needles are built on demand, trees.md 8g): between two
+		# builds none runs.
+		while nb < 3600 and (int(_tree_gen.call("get_near_builds")) > 0 or (veg != null and veg.has_method("get_near_waiting") and int(veg.call("get_near_waiting")) > 0)):
 			await get_tree().process_frame
 			nb += 1
+		if nb > 0:
+			_log("near tree meshes: waited %d frames" % nb)
 	await RenderingServer.frame_post_draw
 	var out: String = args.get("out", "")
 	if args.has("clip") and out != "":
