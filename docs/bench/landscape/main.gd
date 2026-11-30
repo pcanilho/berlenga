@@ -4034,6 +4034,16 @@ func _weather_settings() -> void:
 		# --wind-dir=x,z: the wind's direction (where it blows to), over the default onshore wind.
 		var wdp := String(args["wind-dir"]).split(",")
 		weather.wind_direction = Vector2(float(wdp[0]), float(wdp[1])).normalized()
+	if args.has("town-light"):
+		# --town-light=x,z,radius_m,lumens[,kelvin][;...]: lit towns raising sky glow (WeatherMap3D.add_town_light,
+		# docs/ideas/skyglow.md); about 1000 lm per inhabitant, 2100 K sodium, 3500 K LED.
+		for t in String(args["town-light"]).split(";", false):
+			var tp := t.split(",")
+			var tx := float(tp[0])
+			var tz := float(tp[1])
+			var tk := float(tp[4]) if tp.size() > 4 else 2100.0
+			weather.add_town_light(Vector3(tx, height_at(tx, tz), tz), float(tp[2]), float(tp[3]), tk)
+			_log("town light at (%.0f, %.0f) r %s m, %s lm, %.0f K" % [tx, tz, tp[2], tp[3], tk])
 	if args.has("weather-props"):
 		# --weather-props=name:value[,name:value...]: any WeatherMap3D property (cloud_scale, cloud_density...).
 		for kv in String(args["weather-props"]).split(",", false):
