@@ -382,7 +382,7 @@ func _far_trees_run() -> void:
 	get_viewport().disable_3d = false
 	var looks := {}
 	for ch in field.get_children(true):
-		if String(ch.name).begins_with("FarTrees_"):
+		if String(ch.name).begins_with("FarTrees"):
 			for mmi in ch.get_children():
 				looks[mmi.multimesh.mesh.get_instance_id()] = looks.get(mmi.multimesh.mesh.get_instance_id(), 0) + mmi.multimesh.instance_count
 	print("VEG_FAR_TREES on=%s plants=%d tiles=%d far_trees=%d tree_reach=%.0f frames=%d looks=%s" % [str(field.far_trees), field.get_plant_count(), field.get_stream_tile_count(), field.get_far_tree_count(), field.get_tree_reach(), n_frames, str(looks.values())])

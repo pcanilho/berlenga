@@ -12,6 +12,7 @@ def get_doc_classes():
         "Landscape3D",
         "TerrainBrush3D",
         "TerrainSculptLayer3D",
+        "TerrainRiver3D",
         "TerrainDataMap3D",
         "TerrainDeformer3D",
         "TerrainGenerator3D",

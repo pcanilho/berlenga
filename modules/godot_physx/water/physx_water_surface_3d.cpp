@@ -7252,10 +7252,16 @@ void PhysXWaterSurface3D::set_foam_persistence(float p_seconds) {
 	solver.set_foam_settings(foam_enabled, choppiness, _live_foam_threshold(), foam_persistence, shore_foam_band, shore_undertow);
 }
 
+// Per-pixel normals read the solver's wave textures. The editor has no solver (still water there), and those
+// textures' defaults drew the whole surface black: the still sheet's own normal is the exact one.
+bool PhysXWaterSurface3D::_per_pixel_normals_shown() const {
+	return normal_mode == NORMAL_MODE_PER_PIXEL && !Engine::get_singleton()->is_editor_hint();
+}
+
 void PhysXWaterSurface3D::set_normal_mode(NormalMode p_mode) {
 	normal_mode = p_mode;
 	if (water_material.is_valid()) {
-		water_material->set_shader_parameter("per_pixel_normals", normal_mode == NORMAL_MODE_PER_PIXEL);
+		water_material->set_shader_parameter("per_pixel_normals", _per_pixel_normals_shown());
 	}
 }
 
@@ -7773,9 +7779,12 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 				_update_raster_reflections();
 				_update_water_clips(get_process_delta_time());
 			} else if (water_material.is_valid()) {
-				// The editor's view: the clear water still needs the light in the water.
-				const Viewport *vp = get_viewport();
-				_update_water_light(vp != nullptr ? vp->get_camera_3d() : nullptr);
+				// The editor's view, seen through the editor's own camera: still water with the game's material,
+				// so it needs the light in the water and the light it mirrors (the sun, the baked sky and the
+				// lamps). Without the reflection uniforms the surface mirrors nothing and draws black.
+				const Camera3D *cam = WorldContracts::get_view_camera(this);
+				_update_water_light(cam);
+				raster_reflection_state.update(this, water_material, raster_reflections, cam);
 			}
 		} break;
 	}
@@ -7918,7 +7927,7 @@ void PhysXWaterSurface3D::_rebuild() {
 	water_material->set_shader_parameter("open_sea_beyond", open_sea_beyond);
 	water_material->set_shader_parameter("water_level", water_level);
 	water_material->set_shader_parameter("choppiness", choppiness);
-	water_material->set_shader_parameter("per_pixel_normals", normal_mode == NORMAL_MODE_PER_PIXEL);
+	water_material->set_shader_parameter("per_pixel_normals", _per_pixel_normals_shown());
 	flow_cells.clear(); // solved again for the new square once its seabed is known (_configure_solver())
 	cached_live_velocity.clear();
 	_update_flow_material();

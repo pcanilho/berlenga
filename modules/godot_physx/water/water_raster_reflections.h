@@ -867,5 +867,5 @@ class WaterRasterReflections {
 public:
 	// The first visible directional light (not sky-only), looked up again now and then.
 	DirectionalLight3D *find_sun(Node3D *p_node);
-	void update(Node3D *p_node, const Ref<ShaderMaterial> &p_material, bool p_enabled);
+	void update(Node3D *p_node, const Ref<ShaderMaterial> &p_material, bool p_enabled, const Camera3D *p_camera = nullptr);
 };

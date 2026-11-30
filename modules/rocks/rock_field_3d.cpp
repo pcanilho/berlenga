@@ -3656,7 +3656,7 @@ void RockField3D::_watch_holes() {
 }
 
 void RockField3D::_on_exclusions_changed(const Rect2 &p_area) {
-	exclusions.read(WorldExclusion3D::KIND_ROCKS);
+	exclusions.read(WorldExclusion3D::KIND_ROCKS, get_instance_id());
 	if (Engine::get_singleton()->is_editor_hint() && !editor_preview) {
 		return;
 	}
@@ -12185,7 +12185,7 @@ void RockField3D::_notification(int p_what) {
 					wc->connect(SNAME("exclusions_changed"), cb);
 				}
 			}
-			exclusions.read(WorldExclusion3D::KIND_ROCKS);
+			exclusions.read(WorldExclusion3D::KIND_ROCKS, get_instance_id());
 		} break;
 		case NOTIFICATION_READY: {
 			auto_ground_found = false;

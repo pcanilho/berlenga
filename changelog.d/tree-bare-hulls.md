@@ -1,0 +1,1 @@
+- Trees: leafless crowns past the hull range thin lobe by lobe to their twig cover instead of drawing every lobe, matching the far trees, so bare woods no longer show dark solid crowns in winter.
