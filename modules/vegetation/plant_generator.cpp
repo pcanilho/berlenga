@@ -7748,7 +7748,7 @@ void PlantGenerator::apply_preset_colors() {
 			break;
 		case PRESET_BAMBOO:
 			leaf_color = Color(0.14f, 0.3f, 0.07f); // Mid green, a little glossy.
-			stem_color = Color(0.36f, 0.44f, 0.17f); // Green culms yellowing with age.
+			stem_color = Color(0.53f, 0.56f, 0.46f); // Powdery grey-green culms; plant_bamboo.cpp tints by age.
 			break;
 		case PRESET_WILD_GARLIC:
 			leaf_color = Color(0.16f, 0.38f, 0.08f); // Bright fresh green.

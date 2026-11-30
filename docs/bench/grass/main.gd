@@ -3101,6 +3101,14 @@ func _process(dt: float) -> void:
 					if dq < 30.0:
 						near += 1
 				print("GRASS_BAMBOO %d culms, %d within 30 m, nearest %.1f m" % [bp.size(), near, nearest])
+				# GRASS_BAMBOO_LOOK=1: turn the view so the nearest grove frames its left side (the bamboo meadow shot).
+				if OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
+					var best: Vector3 = bp[0]
+					for q in bp:
+						if Vector2(q.x - cam.global_position.x, q.z - cam.global_position.z).length() < Vector2(best.x - cam.global_position.x, best.z - cam.global_position.z).length():
+							best = q
+					var to := Vector2(best.x - cam.global_position.x, best.z - cam.global_position.z).normalized().rotated(0.45)
+					cam.look_at(cam.global_position + Vector3(to.x, 0.12, to.y))
 			if OS.get_environment("GRASS_STOCK") != "":
 				for k in 4:
 					var sc: Array = []
