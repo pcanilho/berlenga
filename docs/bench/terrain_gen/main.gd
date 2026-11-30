@@ -383,6 +383,57 @@ func _hash(img: Image) -> int:
 	return hash(img.get_data())
 
 
+func _nest_checks() -> void:
+	# Nest (nest_parent): a finer run over part of the world, the world's heights read it there and meet it at its
+	# edges; outside it nothing changes.
+	var c := gen.cell_size
+	var side := c * 32.0
+	var centre := Vector3(-300, 0, 100)
+	var r := Rect2(centre.x - side * 0.5, centre.z - side * 0.5, side, side)
+	var outside := PackedVector3Array()
+	var before := PackedFloat32Array()
+	for i in 200:
+		var q := Vector3(-1990.0 + fmod(i * 137.31, 3980.0), 0, -1990.0 + fmod(i * 291.73, 3980.0))
+		if not r.grow(1.0).has_point(Vector2(q.x, q.z)):
+			outside.append(q)
+			before.append(gen.get_height(q))
+	var nest: TerrainGenerator3D = gen.duplicate()
+	nest.name = "Nest"
+	nest.size = Vector2(side, side)
+	nest.position = centre
+	nest.cell_size = c * 0.25
+	add_child(nest)
+	nest.nest_parent = nest.get_path_to(gen)
+	var t := Time.get_ticks_msec()
+	check(nest.generate() and nest.is_nested() and gen.get_nest_count() == 1, "a nest generates in the world (%d ms, %d steps on %s)" % [Time.get_ticks_msec() - t, nest.get_last_steps(), str(nest.get_grid_size())])
+	var same_out := true
+	for i in outside.size():
+		same_out = same_out and gen.get_height(outside[i]) == before[i]
+	var inside_same := true
+	var inside_diff := 0.0
+	for k in 50:
+		var q := Vector3(centre.x - side * 0.25 + fmod(k * 37.7, side * 0.5), 0, centre.z - side * 0.25 + fmod(k * 71.3, side * 0.5))
+		inside_same = inside_same and gen.get_height(q) == nest.get_height(q)
+		inside_diff = maxf(inside_diff, absf(nest.get_height(q) - nest.get_base_height(q)))
+	check(same_out and inside_same, "the world reads the nest inside it and itself outside")
+	# Across the edge: steps between 1 m samples on lines crossing it, against the world's own steepest step there.
+	var worst := 0.0
+	for k in 16:
+		var z := r.position.y + side * (k + 0.5) / 16.0
+		var prev := gen.get_height(Vector3(r.position.x - 4.0, 0, z))
+		for j in range(-3, 40):
+			var h := gen.get_height(Vector3(r.position.x + j, 0, z))
+			worst = maxf(worst, absf(h - prev))
+			prev = h
+	check(worst < c, "the ground meets the nest without a step (largest 1 m step %.2f m)" % worst)
+	var h1 := nest.sample_heights(Vector2(r.position.x, r.position.y), 3.0, Vector2i(64, 64)).get_data()
+	nest.generate()
+	check(nest.sample_heights(Vector2(r.position.x, r.position.y), 3.0, Vector2i(64, 64)).get_data() == h1, "a nest is deterministic")
+	gen.generate()
+	check(gen.get_nest_count() == 0 and not nest.is_nested(), "making the world again lets go of its nests")
+	nest.queue_free()
+
+
 func _run_checks() -> void:
 	# Determinism: same settings and seed give the same bytes; another seed changes them.
 	check(gen.generate(), "generate() runs")
@@ -397,6 +448,7 @@ func _run_checks() -> void:
 	check(_hash(gen.get_height_image()) != first, "another seed gives another terrain")
 	gen.seed = int(args.get("seed", "1"))
 	gen.generate()
+	_nest_checks()
 
 	# Shape: mountains along the range, low ground away from it, outlets at sea level.
 	var hmax := -INF

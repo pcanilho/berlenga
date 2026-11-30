@@ -20,12 +20,14 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 
 - **Streamed placement** (`VegetationField3D.streaming`, `stream_radius`): plants, grass and rocks are placed in cells round the camera on worker threads.
 - **Far forms** (`VegetationField3D.far_shell`, `far_volume`; `GrassField3D.far_bake`; `RockField3D.far_thinning`): past their range, plants keep a porous volume, grass a baked colour and rocks only the larger stones.
+- **Canopy map** (`VegetationField3D.canopy_map_enabled`): canopy closure, top height and seasonal crown colour per cell for the far ground.
 - **Stone clusters** (`RockField3D.lod_clusters`): stones pick their level of detail in small clusters.
-- **Far stand-ins** (`HLOD3D`: `cell_size`, `error_pixels`, `hull_shadows`): static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out.
+- **Far stand-ins** (`HLOD3D`: `cell_size`, `error_pixels`, `hull_shadows`, `occluders`, `bake_path`): static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out; cells hide what stands behind them, and saved bakes reload unchanged cells.
 
 ## Rendering
 
 - **Cached far sun shadows** (`rendering/lights_and_shadows/directional_shadow/far_cascades_cached`): still casters redraw only when they change.
+- **Shadow caster culling** (`rendering/lights_and_shadows/directional_shadow/cull_hidden_casters`): casters whose shadows fall only where nothing is seen are skipped.
 - **Texture streaming** (`rendering/textures/streaming/enabled`): mip levels stream in by what is on screen, within a memory budget.
 - **Physics streaming** (`physics/physx_3d/streaming/statics_per_step`): static bodies enter over a few frames, nearest first.
 
