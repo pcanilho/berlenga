@@ -517,6 +517,10 @@ builds them as relief.
   fifth at 45 degrees), gives each step its own worn and missing stretches (noise keyed by the step's index, 22 m),
   and grazes in 20 m patches inside a 125 m grazing pressure, on rotated lattices so no edge follows the world axes.
   About half of a formed slope carries steps now. Check: top-down layout map on a cone (slopes 0 to 60 degrees).
+- Second pass (30 Nov, editor reshoot): faint even bands stayed on gentler slopes, every step still present at half
+  strength at one spacing. The phase now runs faster and slower up the slope (a quasi-periodic warp, monotonic, so
+  neighbouring steps stand 0.7 to 1.8 rises apart), and each step is gone over about half its length rather than
+  weakened.
 
 ## Burn scars (25 Nov, world-links)
 
