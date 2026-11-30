@@ -5841,15 +5841,16 @@ void RockField3D::_detail_cancel() {
 	detail_abort.store(true);
 	for (KeyValue<Vector3i, DetailJob *> &kv : detail_jobs) {
 		DetailJob *job = kv.value;
-		_tile_set_drop(*job);
 		int queued = 0;
 		if (job->task != WorkerThreadPool::INVALID_TASK_ID && job->state.compare_exchange_strong(queued, 2)) {
+			_tile_set_drop(*job); // it returns as soon as it runs, without touching its set
 			detail_orphans.push_back(job);
 			continue;
 		}
 		if (job->task != WorkerThreadPool::INVALID_TASK_ID) {
 			WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
 		}
+		_tile_set_drop(*job); // after a running job has finished with its tile set
 		memdelete(job);
 	}
 	detail_jobs.clear();

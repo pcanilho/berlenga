@@ -138,6 +138,8 @@ func _run(shot: String) -> void:
 		return
 	if args.get("dress", "1") == "1":
 		await _dress(w)
+	if args.has("record"):
+		_record(args["record"]) # frames of the editor window from here until the shot is saved
 	match shot:
 		"preview":
 			_select(veg)
@@ -167,6 +169,9 @@ func _run(shot: String) -> void:
 			var gen = w.get_node("Generator")
 			var layer := TerrainSculptLayer3D.new()
 			layer.name = "Sculpt"
+			# The brush paints a new map over this rect (the tool needs one): 300 m round the view's focus.
+			var f := _focus()
+			layer.height_map_rect = Rect2(f.x - 150.0, f.z - 150.0, 300.0, 300.0)
 			gen.add_child(layer)
 			layer.owner = w
 			_select(layer)
@@ -175,17 +180,36 @@ func _run(shot: String) -> void:
 			await _wait(0.3)
 			_choose(_operation_option(), "Add")
 			_spin_after("Value", float(args.get("raise", "4")))
-			_spin_after("Radius", 8.0)
+			_spin_after("Radius", float(args.get("radius", "8")))
 			_spin_after("Strength", 1.0)
 			await _wait(0.3)
 			for k in int(args.get("passes", "3")):
-				await _stroke(Vector2(0.25, 0.6), Vector2(0.75, 0.5))
+				await _stroke(Vector2(0.25, 0.6), Vector2(0.75, 0.5), int(args.get("steps", "24")))
 	await _wait(float(args.get("after", "6")))
+	recording = false
 	var img := get_viewport().get_texture().get_image()
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://shots"))
 	img.save_png("res://shots/%s.png" % shot)
 	print("SHOT ", shot, " ", img.get_size())
 	get_tree().quit()
+
+
+var recording := false
+
+
+# --record=<dir>: every --every-th frame of the editor window as <dir>/f0000.png and on, for a GIF (shots.sh gif).
+func _record(dir: String) -> void:
+	recording = true
+	DirAccess.make_dir_recursive_absolute(dir)
+	var every := int(args.get("every", "2"))
+	var n := 0
+	var k := 0
+	while recording:
+		await get_tree().process_frame
+		k += 1
+		if k % every == 0:
+			get_viewport().get_texture().get_image().save_png("%s/f%04d.png" % [dir, n])
+			n += 1
 
 
 func _focus() -> Vector3:
@@ -223,21 +247,27 @@ func _probe(w: Node) -> void:
 func _dress(w: Node) -> void:
 	var art := ProjectSettings.globalize_path("res://art")
 	var veg = w.get_node("Vegetation")
-	if DirAccess.dir_exists_absolute(art + "/trees_scans"):
+	var plants: bool = args.get("plants", "1") == "1"
+	if not plants:
+		# The ground alone (--plants=0): for the sculpt GIF, where the plants would hide the strokes.
+		veg.visible = false
+		w.get_node("Grass").visible = false
+	if plants and DirAccess.dir_exists_absolute(art + "/trees_scans"):
 		TreeGenerator.load_scan_set(art + "/trees_scans")
-	# A still, as the landscape bench takes them: static trees, light far meshes, near leaves built one at a time.
-	print("SHOT trees")
-	tree_gen = TreeGenerator.new()
-	tree_gen.preset = TreeGenerator.PRESET_BEECH
-	tree_gen.seed = 11
-	tree_gen.rigged = false
-	tree_gen.light_far_meshes = true
-	tree_gen.set_near_build_limit(1)
-	tree_gen.near_leaf_range = 25.0
-	var trees: PlantSpecies = tree_gen.make_species(true, 2)
-	var shrubs: PlantSpecies = TreeGenerator.make_shrub_species(TreeGenerator.PRESET_HAZEL, TreeGenerator.SHRUB_MATURE, 2)
-	veg.biome.species = [shrubs] if args.get("trees", "1") == "0" else [trees, shrubs]
-	print("SHOT species ready")
+	if plants:
+		# A still, as the landscape bench takes them: static trees, light far meshes, near leaves built one at a time.
+		print("SHOT trees")
+		tree_gen = TreeGenerator.new()
+		tree_gen.preset = TreeGenerator.PRESET_BEECH
+		tree_gen.seed = 11
+		tree_gen.rigged = false
+		tree_gen.light_far_meshes = true
+		tree_gen.set_near_build_limit(1)
+		tree_gen.near_leaf_range = 25.0
+		var trees: PlantSpecies = tree_gen.make_species(true, 2)
+		var shrubs: PlantSpecies = TreeGenerator.make_shrub_species(TreeGenerator.PRESET_HAZEL, TreeGenerator.SHRUB_MATURE, 2)
+		veg.biome.species = [shrubs] if args.get("trees", "1") == "0" else [trees, shrubs]
+		print("SHOT species ready")
 	if DirAccess.dir_exists_absolute(art + "/terrain_layers"):
 		var land = w.get_node("Landscape")
 		print("SHOT ground scans ", land.material.load_scan_set(art + "/terrain_layers", PackedStringArray(), ""))
@@ -258,6 +288,7 @@ func _dress(w: Node) -> void:
 	e.ssao_enabled = true
 	env.environment = e
 	w.add_child(env)
-	veg.notify_density_mask_changed(Rect2()) # every tile again, with the new species
+	if plants:
+		veg.notify_density_mask_changed(Rect2()) # every tile again, with the new species
 	print("SHOT dressed")
 	await _wait(float(args.get("dress_wait", "20")))
