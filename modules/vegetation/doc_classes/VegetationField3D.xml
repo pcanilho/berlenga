@@ -123,6 +123,12 @@
 				The number of placed tiles held around the centre while [member streaming].
 			</description>
 		</method>
+		<method name="get_tree_reach" qualifiers="const">
+			<return type="float" />
+			<description>
+				Where the trees' own forms end, in metres from the camera: the farthest canopy species' reach (its range, times [member far_reach] when its thinned tail streams). Published with the canopy map as the shader global [code]vegetation_tree_reach[/code] (0 when none), so [TerrainMaterial3D]'s far forest band begins there.
+			</description>
+		</method>
 		<method name="get_trunks_near" qualifiers="const">
 			<return type="Array" />
 			<param index="0" name="center" type="Vector3" />

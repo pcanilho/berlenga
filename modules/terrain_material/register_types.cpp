@@ -55,6 +55,8 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_canopy_map", "sampler2D" },
 		{ "terrain_canopy_color", "sampler2D" },
 		{ "terrain_canopy_rect", "vec4" },
+		// Where the vegetation's trees end, m from the camera (VegetationField3D.get_tree_reach); 0: none published.
+		{ "vegetation_tree_reach", "float" },
 		// Where stones sit (RockField3D.ground_contact publishes it).
 		{ "rock_contact_map", "sampler2D" },
 		{ "rock_far_cover_map", "sampler2D" },

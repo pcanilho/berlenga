@@ -618,6 +618,19 @@ Ring bench `--canopy-test` publishes a stand-in map (forest below 2,600 m on slo
 without a field; `--mset=canopy_far_enabled:false` for the off frame. Next: `canopy_start` should follow where the
 tree forms actually end (a reach global from the vegetation side), not a fixed 5 km.
 
+Built 30 Nov: `VegetationField3D.get_tree_reach()` (the farthest canopy species' reach: its range, times
+`far_reach` when its thinned tail streams) is published with the canopy map as the global `vegetation_tree_reach`;
+`TerrainMaterial3D.canopy_start_from_trees` (on) makes the band whole there, fading in over `canopy_fade` or half the
+reach, whichever is shorter; `canopy_start` only without a published reach. The canopy map already covers the whole
+data map (at most 2048 cells a side: 27 m over 56 km). Ring bench `--tree-reach=M` stands in for a field.
+
+Serious Sam 4's own tiers (GDC 2019, "Vegetation Rendering Subsystems"): near trees, then "forest imposters" (one
+two-triangle quad per tree, 8 directions blended, albedo, normal, AO and depth so they shadow), then the forest
+"splatted into terrain at distance beyond forest imposters". Here the band now starts where the meshes stop, a few
+hundred metres out, with no impostor tier between: from there to the horizon the forest is colour and shading on
+the ground, with no silhouettes. An impostor tier from the trees' reach to a few kilometres is the next step.
+
+
 ## The scaly pattern on the nest's lower faces (30 Nov, traced, not fixed)
 
 Seen on the 16 m nest's lower faces (and in a plain 16 m world): rows of cell-sized steps along every gully side.

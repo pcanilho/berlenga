@@ -357,6 +357,10 @@ uniform float tm_canopy_start = 5000.0;
 uniform float tm_canopy_fade = 1000.0;
 uniform float tm_canopy_shade = 0.8;
 )";
+		if (canopy_start_from_trees) {
+			// Where the vegetation's trees end (VegetationField3D.get_tree_reach; 0: none published).
+			c += "global uniform float vegetation_tree_reach;\n";
+		}
 	}
 	// Landscape3D's cliff relief share round the camera (its face weight): no soil on a shelf between walls.
 	c += "global uniform sampler2D terrain_cliff_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_cliff_rect; // origin (x, z), size (m); size 0 = none\n";
@@ -3166,8 +3170,15 @@ void fragment() {
 		// layer's top (dominant height x closure) is a surface of its own: its slope across stand edges and gaps tilts
 		// the normal, so edges catch the sun or fall into shade. tm_canopy_shade: crowns seen across the slope show
 		// their shaded sides and the gaps between them darker than the crowns' colour from above.
+		// canopy_start_from_trees: the band is whole where the trees' thinned tail ends (the ground under the tail is
+		// crowned too, under the trees), fading in over at most half that reach.
+		c += canopy_start_from_trees ? R"(	float cn_fade = vegetation_tree_reach > 0.0 ? min(tm_canopy_fade, 0.5 * vegetation_tree_reach) : tm_canopy_fade;
+	float cn_start = vegetation_tree_reach > 0.0 ? vegetation_tree_reach - cn_fade : tm_canopy_start;
+)" : R"(	float cn_fade = tm_canopy_fade;
+	float cn_start = tm_canopy_start;
+)";
 		c += R"(	if (terrain_canopy_rect.z > 0.0) {
-		float cn_t = smoothstep(tm_canopy_start, tm_canopy_start + tm_canopy_fade, length(wp - CAMERA_POSITION_WORLD));
+		float cn_t = smoothstep(cn_start, cn_start + cn_fade, length(wp - CAMERA_POSITION_WORLD));
 		vec2 cn_uv = (wp.xz - terrain_canopy_rect.xy) / terrain_canopy_rect.zw;
 		if (cn_t > 0.0 && all(greaterThanEqual(cn_uv, vec2(0.0))) && all(lessThanEqual(cn_uv, vec2(1.0)))) {
 			vec4 cn_m = textureLod(terrain_canopy_map, cn_uv, 0.0);
@@ -3742,6 +3753,12 @@ MAT_SETTER(float, far_fade, MAX(p_value, 1.0f))
 MAT_SETTER(float, canopy_start, MAX(p_value, 0.0f))
 MAT_SETTER(float, canopy_fade, MAX(p_value, 1.0f))
 MAT_SETTER(float, canopy_shade, CLAMP(p_value, 0.0f, 1.0f))
+void TerrainMaterial3D::set_canopy_start_from_trees(bool p_value) {
+	canopy_start_from_trees = p_value;
+	update_shader();
+	_update_params();
+}
+
 void TerrainMaterial3D::set_canopy_far_enabled(bool p_value) {
 	canopy_far_enabled = p_value;
 	update_shader();
@@ -3933,6 +3950,7 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_PROP(Variant::FLOAT, far_fade, get_far_fade, PROPERTY_HINT_RANGE, "1,2000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::BOOL, far_start_from_vegetation, is_far_start_from_vegetation, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::BOOL, canopy_far_enabled, is_canopy_far_enabled, PROPERTY_HINT_NONE, "")
+	BIND_PROP(Variant::BOOL, canopy_start_from_trees, is_canopy_start_from_trees, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::FLOAT, canopy_start, get_canopy_start, PROPERTY_HINT_RANGE, "0,20000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::FLOAT, canopy_fade, get_canopy_fade, PROPERTY_HINT_RANGE, "1,5000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::FLOAT, canopy_shade, get_canopy_shade, PROPERTY_HINT_RANGE, "0,1,0.01")

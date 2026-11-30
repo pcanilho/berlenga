@@ -144,8 +144,11 @@
 		<member name="canopy_shade" type="float" setter="set_canopy_shade" getter="get_canopy_shade" default="0.8">
 			Albedo factor on the far crowns' colour (crowns seen across a slope show their shaded sides).
 		</member>
+		<member name="canopy_start_from_trees" type="bool" setter="set_canopy_start_from_trees" getter="is_canopy_start_from_trees" default="true">
+			The far forest band is whole where the vegetation's trees end (the global [code]vegetation_tree_reach[/code], [method VegetationField3D.get_tree_reach]: the farthest canopy species' reach), fading in over [member canopy_fade] or half that reach, whichever is shorter. Without a published reach, [member canopy_start].
+		</member>
 		<member name="canopy_start" type="float" setter="set_canopy_start" getter="get_canopy_start" default="5000.0">
-			Distance from the camera where the far forest band begins: where the plants' own forms end.
+			Distance from the camera where the far forest band begins when no vegetation publishes its trees' reach (or [member canopy_start_from_trees] is off).
 		</member>
 		<member name="climate_bare_soil" type="bool" setter="set_climate_bare_soil" getter="is_climate_bare_soil" default="true">
 			Soil and alluvium break into bare soil and plant cover by the climate's dryness: the share of bare soil falls from 0.9 at 200 mm of rain a year to none at 700 mm (WorldContracts' one rule, also used by the stones' rain splash pedestals), from the [TerrainDataMap3D] climate map or else the weather's season climate. Near, in patches a few metres across; from afar, their mean. No climate: the layers' own colours.

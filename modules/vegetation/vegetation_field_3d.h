@@ -574,6 +574,7 @@ private:
 	Ref<Texture2D> canopy_texture;
 	Ref<Texture2D> canopy_color_texture;
 	Rect2 canopy_rect;
+	float tree_reach = 0.0f; // m from the camera where the trees' own forms end (vegetation_tree_reach)
 	int canopy_w = 0;
 	int canopy_h = 0;
 	struct CanopySpecies {
@@ -961,6 +962,7 @@ public:
 	Ref<Texture2D> get_canopy_texture() const { return canopy_texture; }
 	Ref<Texture2D> get_canopy_color_texture() const { return canopy_color_texture; }
 	Rect2 get_canopy_rect() const { return canopy_rect; }
+	float get_tree_reach() const { return tree_reach; }
 	// At a point: closure (0..1), height (m, the canopy's top over the ground), conifer (0..1), leaves (0..1, the
 	// season's share of a full leaf crop on the crowns), color (linear, the crowns from above). Empty off the map.
 	Dictionary get_canopy_at(const Vector3 &p_position) const;
