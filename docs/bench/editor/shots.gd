@@ -157,6 +157,8 @@ func _run(shot: String) -> void:
 			await _stroke(Vector2(0.3, 0.62), Vector2(0.7, 0.55))
 		"plant":
 			# Plants painted back in: a strip is cleared first (density 0, before recording), then painted with 1.
+			var f := _focus()
+			veg.density_mask_rect = Rect2(f.x - 150.0, f.z - 150.0, 300.0, 300.0) # the brush paints a new map over it
 			_select(veg)
 			await _wait(0.5)
 			_find("Button", "Paint Mask").button_pressed = true

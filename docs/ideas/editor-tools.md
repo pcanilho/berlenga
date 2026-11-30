@@ -327,3 +327,46 @@ puts its background tasks (`EditorProgressBG`) on screen, so they now sit in the
 also showed that in the editor a huge world's full-detail ground never came in: each finished batch of 4 m pieces
 waited for a moment with no mesh batch running, and in the editor's view a new one starts every frame. A finished
 batch now waits at most four frames.
+
+## Round 2 (30 Nov): drawn rivers, outline fill, drag preview
+
+Paulo picked three tools from two references: terrain3d_scatter (Leandro Bernal, MIT; approaches only, no code, Terrain3D
+never bundled) and Canvas of Kings (paths and plots that fill themselves). In order:
+
+### F. Drawn river (`TerrainRiver3D`)
+
+A Path3D under the generator, drawn spring to mouth, that cuts its channel as a touch-up and carries water. What it
+builds on:
+
+- **The bed: breaching, not filling.** Hydrological DEM conditioning either fills the pits a drawn stream crosses or
+  cuts through the barriers; cutting ("breaching") keeps the most ground as it was (Lindsay 2016, "The practice of DEM
+  stream burning and breaching", Hydrological Processes 30). Down the path the bed is the running minimum of the ground
+  less the channel depth, never rising, with a least fall per metre so it always drains (the epsilon of Barnes et al.
+  2014's Priority-Flood, which the touch-up already routes with). A ridge across the path is cut through; a hollow is
+  crossed at the bed.
+- **Reach types by slope.** Montgomery and Buffington (1997, "Channel-reach morphology in mountain drainage basins",
+  GSA Bulletin 109) sort reaches by gradient: pool-riffle and plane-bed on gentle slopes, step-pool on steep ones
+  (a few per cent and up), cascades steeper still; Rosgen (1994, Catena 22) uses the same breaks. On a steep run the
+  bed holds level and drops in steps: a step where the ground has fallen `fall_height` below the held bed is a fall,
+  with a plunge pool under it (pools grow with the drop and the flow: Scheingross and Lamb 2016, JGR Earth Surface,
+  model their self-adjusting depth; here a fraction of the drop, set by `pool_depth`).
+- **Cross-section.** The generator's own channel shape: a parabolic bed within the half width and banks easing back to
+  the ground over a half width more (its meandered channels, Leopold and Maddock 1953 hydraulic geometry for the width
+  when the discharge sets it). The drawn river is one more of those channels, so the ground reads it at full
+  resolution, finer than the grid, and the grid under it is lowered too so the water routes along it.
+- **Water.** The touch-up re-solves the lakes and routing round it as for any brush; the auto water adds a river along
+  the drawn path (PhysXRiver3D with PhysX, which finds its own falls on the steps; a plain path without), at about 0.6
+  of the bank depth over the bed (the generator's ordinary-flow stage).
+
+### G. Outline fill (twin of WorldExclusion3D)
+
+Canvas of Kings fills a drawn plot with a forest in one step and keeps it editable. Here: a closed outline that grows a
+chosen biome or stand inside it, the opposite of a keep-out, read by the plants, grass and stones like exclusions are.
+Placement stays the fields' own (Poisson-disk spacing, Bridson 2007, and their species rules).
+
+### H. Drag preview and brush keys
+
+terrain3d_scatter places at low density while a volume is dragged and at full density on release. The same here for
+strokes, keep-outs and outline fills, so a drag never waits on a full placement. Keys while painting: Ctrl reverses
+(raise and lower, paint and erase), Shift smooths, Alt+click picks the height or value under the cursor, [ and ] size
+the brush, Esc or right-click drops the stroke.
