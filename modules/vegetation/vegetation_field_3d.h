@@ -638,6 +638,7 @@ private:
 		LocalVector<bool> committed;
 		LocalVector<float> committed_keep; // Per species: the share of its plants (by rank) the tile's cells hold.
 		LocalVector<Vector3> committed_eye; // Per species: the stream centre its skyline trees were judged from (trees.md 9c).
+		LocalVector<float> committed_cell; // Per species: the heavy-mesh cell size its cells were cut at (0: not heavy).
 		bool stale = false; // Placed before the ground (holes) or burn ages changed: its replacement is on the way.
 		uint64_t flood_key = 0; // The flood marks over it when placed (_flood_key), for species that read them.
 	};
@@ -716,10 +717,11 @@ private:
 	void _lazy_near_update(const Vector3 &p_camera);
 	static real_t _lod_scale(const LocalVector<Transform3D> &p_xforms); // A plant cell's lod_bias: its biggest plant's scale.
 	static int64_t _mesh_triangles(const Ref<Mesh> &p_mesh);
-	// Species whose mesh has more triangles than this are drawn in cells of at most HEAVY_CELL metres, so each cell
-	// picks its own mesh LOD (_commit_species()).
+	// Species whose mesh has more triangles than this are drawn in cells of HEAVY_CELL metres near the camera, so
+	// each cell picks its own mesh LOD, coarser with the tile's distance (_heavy_cell(); _commit_species()).
 	static constexpr int64_t HEAVY_TRIANGLES = 50000;
 	static constexpr float HEAVY_CELL = 16.0f;
+	float _heavy_cell(const PlaceSpecies &p_species, const Vector2i &p_tile, float p_tile_size) const;
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);
 	void _lazy_near_free(LazyNear &p_cell);
 	static void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);

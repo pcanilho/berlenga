@@ -310,6 +310,12 @@ triangles into cells of at most `HEAVY_CELL` (16 m). Past two cells the nearest-
 would anyway. Cells are draw calls, so only heavy meshes are cut. Test: vegetation `--test=bamboo`, "heavy
 meshes": a 128 m tile's bamboo (62k triangles) in cells no wider than 16 m.
 
+Follow-up (trees, 30 Nov): cutting every tile in range into 16 m cells raised the meadow's memory after setup from
+about 7.0 to 8.0 GB (more cells, each a MultiMesh and node). Cells now follow the tile's distance, as a quadtree's
+nodes grow with distance: a tile `d` metres off is cut into cells of about `d / 2` (powers of two from 16 m, whole
+tiles from about two tiles off), which keeps a cell's nearest point within about 1.7 times each tree's own distance.
+A tile is recut only when its distance band changes. Test: "heavy meshes streamed".
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).

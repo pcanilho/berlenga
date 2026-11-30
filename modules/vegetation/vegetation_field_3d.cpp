@@ -3684,6 +3684,28 @@ int64_t VegetationField3D::_mesh_triangles(const Ref<Mesh> &p_mesh) {
 	return n;
 }
 
+// The cell size a heavy species' tile is cut into (0: not heavy). A cell picks its LOD by its nearest point, so a cell
+// of size c seen from d away gives its far trees up to (d + c * 1.41) / d of their own distance: cells of about half
+// the tile's distance keep that within about 1.7, from HEAVY_CELL at the camera's own tile to the whole tile from two
+// tiles off. Powers of two, so a tile is cut again only when its distance band changes (each cell is a draw and a
+// MultiMesh: cutting every tile in range finely cost about 1 GB on the showcase meadow, trees 30 Nov).
+float VegetationField3D::_heavy_cell(const PlaceSpecies &p_species, const Vector2i &p_tile, float p_tile_size) const {
+	if (p_species.meshes.is_empty() || _mesh_triangles(p_species.meshes[0]) <= HEAVY_TRIANGLES) {
+		return 0.0f;
+	}
+	float d = 0.0f;
+	if (stream_eye_valid) {
+		const Vector2 lo = Vector2(p_tile) * p_tile_size;
+		const Vector2 e(stream_eye.x, stream_eye.z);
+		d = Vector2(MAX(MAX(lo.x - e.x, e.x - (lo.x + p_tile_size)), 0.0f), MAX(MAX(lo.y - e.y, e.y - (lo.y + p_tile_size)), 0.0f)).length();
+	}
+	float c = HEAVY_CELL;
+	while (c * 2.0f <= d * 0.5f && c < p_tile_size) {
+		c *= 2.0f;
+	}
+	return MIN(c, p_tile_size);
+}
+
 real_t VegetationField3D::_lod_scale(const LocalVector<Transform3D> &p_xforms) {
 	real_t s = 0.0;
 	for (const Transform3D &x : p_xforms) {
@@ -3869,11 +3891,11 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 		}
 		// Heavy meshes (trees): Godot picks a MultiMesh's mesh LOD by the distance from the camera to the whole
 		// MultiMesh's box (zero inside it; RenderForwardClustered::_fill_render_list), so a camera inside a big tile
-		// draws every tree in it at full detail. Cut into HEAVY_CELL cells, as instanced foliage elsewhere picks its
-		// LOD per cluster of instances (Unreal's hierarchical instanced meshes): past two cells the nearest-point
-		// distance is within a factor 1.5 of each tree's own, and the trees of the camera's own cell are near anyway.
-		if (_mesh_triangles(mesh) > HEAVY_TRIANGLES) {
-			cell_size = MIN(cell_size, HEAVY_CELL);
+		// draws every tree in it at full detail. Cut into cells by the tile's distance (_heavy_cell()), as instanced
+		// foliage elsewhere picks its LOD per cluster of instances (Unreal's hierarchical instanced meshes).
+		const float heavy_cell = _heavy_cell(ps, Vector2i(tx, tz), ts);
+		if (heavy_cell > 0.0f) {
+			cell_size = MIN(cell_size, heavy_cell);
 		}
 		const int cells = CLAMP(int(Math::ceil(ts / cell_size)), 1, 16);
 		const Vector2 tile_origin = Vector2(tx * ts, tz * ts);
@@ -4205,6 +4227,10 @@ Ref<StandardMaterial3D> VegetationField3D::_far_volume_mat() const {
 	if (mat.is_null()) {
 		mat.instantiate();
 		mat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+		// A clump's margin thins out to the open ground: the vertex alpha is the stand's share there, kept by hashed
+		// alpha testing (Wyman and McGuire 2017), a discard per fragment against a stable hash that the temporal
+		// filter resolves to the share. Opaque, the far shell's clumps stood as hard-edged dark decals on the ground.
+		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA_HASH);
 		mat->set_roughness(1.0f);
 		// A leaf canopy's own sheen is broken up in its gaps: a smooth surface's sheen (specular 0.5) lit the far
 		// layer grey with the sky at grazing angles, over every meadow (as GrassField3D's far shell found).
@@ -4609,14 +4635,17 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 	// Cells with a ring of neighbours, so the tiles' edges agree.
 	LocalVector<float> hgt;
 	LocalVector<Color> col;
+	LocalVector<float> fill; // the stand's share of the cell's ground at the clumps' scale (1 off the clumps' edges)
 	hgt.resize(n * n);
 	col.resize(n * n);
+	fill.resize(n * n);
 	for (int j = 0; j < n; j++) {
 		for (int i = 0; i < n; i++) {
 			const int cx = bx + i - 1, cz = bz + j - 1;
 			const Vector2 q((cx + 0.5f) * cell, (cz + 0.5f) * cell);
 			hgt[j * n + i] = 0.0f;
 			col[j * n + i] = Color(0, 0, 0, 0);
+			fill[j * n + i] = 0.0f;
 			if (!su.rect.has_point(q)) {
 				continue;
 			}
@@ -4664,17 +4693,21 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 				}
 			}
 			float mass = cover;
+			float fl = 1.0f;
 			if (act > 0.0f) {
 				// The field's own distribution (far_shell_clump_quantile()) turns it uniform, so a threshold at 1 - cover
-				// puts the clumps on the cover's share of the ground.
+				// puts the clumps on the cover's share of the ground. Its band is the clump's margin, where the stand thins
+				// out to the open ground (a tenth of the field's range each side; at 0.06 the clumps ended in a cut).
 				const float u = far_shell_clump_quantile(dev / act);
-				const float open = Math::smoothstep(1.0f - cover - 0.06f, 1.0f - cover + 0.06f, u);
+				const float open = Math::smoothstep(1.0f - cover - 0.1f, 1.0f - cover + 0.1f, u);
 				mass = Math::lerp(cover, open, act);
+				fl = Math::lerp(1.0f, open, act);
 			}
 			// Its mass, not its tips: the stand's tops are mostly air, and a sward's own blades (GrassField3D's far
 			// rings and columns) stand through it.
 			hgt[j * n + i] = 0.4f * hs / sum * mass * lump;
 			col[j * n + i] = Color(cs.r / sum, cs.g / sum, cs.b / sum, cover);
+			fill[j * n + i] = fl;
 		}
 	}
 	// Corners: the mean of the cells round them, on the ground (jittered by a hash shared with the neighbours).
@@ -4686,21 +4719,25 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 	LocalVector<Vector3> corner;
 	LocalVector<float> ch;
 	LocalVector<Color> cc;
+	LocalVector<float> cf;
 	corner.resize(m * m);
 	ch.resize(m * m);
 	cc.resize(m * m);
+	cf.resize(m * m);
 	for (int j = 0; j < m; j++) {
 		for (int i = 0; i < m; i++) {
 			const uint32_t h = far_shell_hash(bx + i, bz + j, salt ^ 0x85EBCA6Bu ^ uint32_t(level));
 			const float x = (bx + i + (far_shell_unit(h, 0) - 0.5f) * 0.5f) * cell;
 			const float z = (bz + j + (far_shell_unit(h, 16) - 0.5f) * 0.5f) * cell;
 			float hh = 0.0f;
+			float ff = 0.0f;
 			Color c(0, 0, 0, 0);
 			float w = 0.0f;
 			for (int dj = 0; dj < 2; dj++) {
 				for (int di = 0; di < 2; di++) {
 					const int k = (j + dj) * n + i + di;
 					hh += hgt[k];
+					ff += fill[k];
 					if (col[k].a > 0.0f) {
 						c += Color(col[k].r, col[k].g, col[k].b, 1.0f) * col[k].a;
 						w += col[k].a;
@@ -4710,6 +4747,7 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			const float d = Vector2(x, z).distance_to(p_centre);
 			const float up = rise > 0.0f ? CLAMP((d - p_start) / rise, 0.0f, 1.0f) : 1.0f;
 			ch[j * m + i] = 0.25f * hh * up * up * (3.0f - 2.0f * up);
+			cf[j * m + i] = 0.25f * ff;
 			cc[j * m + i] = w > 0.0f ? Color(c.r / w, c.g / w, c.b / w, CLAMP(w * 0.25f, 0.0f, 1.0f)) : Color(0, 0, 0, 0);
 			corner[j * m + i] = Vector3(x, map->get_height_at(Vector3(x, gy, z)), z);
 		}
@@ -4772,7 +4810,11 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 				vid[k[c]] = verts.size();
 				verts.push_back(to_local.xform(p));
 				normals.push_back(to_local.basis.xform(nn).normalized());
-				colors.push_back(Color(base.r * shade, base.g * shade, base.b * shade, 1.0f));
+				// Alpha: the stand's share at the clumps' margin, which the material's hashed alpha test keeps by that share
+				// (_far_volume_mat()); 0 at a corner sunk into the ground, so the stand's own edge (where the cover ends,
+				// at rock or bare soil) thins out over its last cell instead of cutting along the ground.
+				const float a = hc >= lift_min ? CLAMP(cf[k[c]], 0.0f, 1.0f) : 0.0f;
+				colors.push_back(Color(base.r * shade, base.g * shade, base.b * shade, a));
 			}
 			// Godot's front faces wind clockwise seen from the front (up here).
 			idx.append_array(PackedInt32Array({ vid[k[0]], vid[k[1]], vid[k[2]], vid[k[0]], vid[k[2]], vid[k[3]] }));
@@ -7157,10 +7199,12 @@ void VegetationField3D::_stream_update(double p_delta) {
 			t->committed.resize(species_count);
 			t->committed_keep.resize(species_count);
 			t->committed_eye.resize(species_count);
+			t->committed_cell.resize(species_count);
 			for (int s = 0; s < species_count; s++) {
 				t->committed[s] = false;
 				t->committed_keep[s] = 1.0f;
 				t->committed_eye[s] = c3;
+				t->committed_cell[s] = 0.0f;
 			}
 			if (old_tile) {
 				// A replacement (holes or burn ages changed): what the old tile shows is committed at once and
@@ -7170,6 +7214,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 						_commit_species(stream_setup, t->out, s, t->nodes[s], old_tile->committed_keep[s]);
 						t->committed[s] = true;
 						t->committed_keep[s] = old_tile->committed_keep[s];
+						t->committed_cell[s] = _heavy_cell(stream_setup.species[s], job->tile, ts);
 					}
 					_stream_free_species(old_tile, s);
 				}
@@ -7352,6 +7397,8 @@ void VegetationField3D::_stream_update(double p_delta) {
 				pending.push_back({ d, kv.key }); // Closer: its cells need more of the tail's plants.
 			} else if (kv.value->committed[s] && ps.far_top > 0.0f && kv.value->committed_keep[s] < 1.0f && c3.distance_to(kv.value->committed_eye[s]) > 0.1f * d) {
 				pending.push_back({ d, kv.key }); // The eye moved a tenth of the way: the skyline from it is another.
+			} else if (kv.value->committed[s] && kv.value->committed_cell[s] > 0.0f && _heavy_cell(ps, kv.key, ts) != kv.value->committed_cell[s]) {
+				pending.push_back({ d, kv.key }); // A heavy species' tile changed distance band: cut finer or coarser.
 			}
 		}
 	}
@@ -7379,11 +7426,15 @@ void VegetationField3D::_stream_update(double p_delta) {
 			if (stream_setup.species[s].sp.is_null() || (range > 0.0f && p.d > reach * 1.05f + ts * 0.5f)) {
 				continue;
 			}
-			const float rank = reach > range ? _stream_rank(range, reach, p.d, ts) : 1.0f;
+			float rank = reach > range ? _stream_rank(range, reach, p.d, ts) : 1.0f;
 			if (t->committed[s]) {
 				const bool skyline_moved = stream_setup.species[s].far_top > 0.0f && t->committed_keep[s] < 1.0f && c3.distance_to(t->committed_eye[s]) > 0.1f * p.d;
-				if (!skyline_moved && (rank <= t->committed_keep[s] * 1.3f || t->committed_keep[s] >= 1.0f)) {
+				const bool cell_changed = t->committed_cell[s] > 0.0f && _heavy_cell(stream_setup.species[s], p.tile, ts) != t->committed_cell[s];
+				if (!skyline_moved && !cell_changed && (rank <= t->committed_keep[s] * 1.3f || t->committed_keep[s] >= 1.0f)) {
 					continue;
+				}
+				if (cell_changed && rank < t->committed_keep[s]) {
+					rank = t->committed_keep[s]; // Recut for the cells alone: keep the plants it holds.
 				}
 				// The tail's plants for the nearer distance: the new cells first, then the old go, in one frame.
 				LocalVector<MultiMeshInstance3D *> fresh;
@@ -7396,6 +7447,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			t->committed[s] = true;
 			t->committed_keep[s] = rank;
 			t->committed_eye[s] = c3;
+			t->committed_cell[s] = _heavy_cell(stream_setup.species[s], p.tile, ts);
 		}
 		if (OS::get_singleton()->get_ticks_usec() - t0 > budget) {
 			busy = true;

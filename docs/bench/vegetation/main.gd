@@ -351,6 +351,7 @@ func _physics_process(_d: float) -> void:
 		return
 	if test and only_bamboo:
 		_bamboo_check()
+		await _heavy_stream_check()
 		await _bamboo_leaf_check()
 		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
 		get_tree().quit(1 if fails > 0 else 0)
@@ -395,6 +396,7 @@ func _physics_process(_d: float) -> void:
 		_trunk_checks()
 		await _blowing_checks()
 		_bamboo_check()
+		await _heavy_stream_check()
 		await _bamboo_leaf_check()
 		await _wrack_live_check()
 		await _sod_fall_check()
@@ -5273,6 +5275,73 @@ func _render_later() -> void:
 
 # Bamboo (PlantGenerator.make_bamboo): culms of their measured size with the canopy's crown, the paired branches only in
 # the upper half, and their crowns read by LeafFall3D with bamboo leaves.
+# Heavy meshes streamed: cells of 16 m round the camera, coarser with the tile's distance (whole tiles from two tiles
+# off), recut as the camera moves; per-cell LOD where it matters without cutting every tile finely (trees 30 Nov: 1 GB).
+func _heavy_stream_check() -> void:
+	var b := Biome.new()
+	b.species = [PlantGenerator.make_bamboo(2, false)[0]]
+	var target := Node3D.new()
+	add_child(target)
+	var sf := VegetationField3D.new()
+	sf.far_volume = false
+	sf.populate_on_ready = false
+	sf.tile_size = 128.0
+	sf.biome = b
+	add_child(sf)
+	sf.data_map = sf.get_path_to(dm)
+	sf.populate()
+	var pl: PackedVector3Array = sf.get_placements(0)
+	var at := pl[0] if pl.size() > 0 else Vector3()
+	sf.queue_free()
+	var res := []
+	var ok := pl.size() > 0
+	for step in 2:
+		target.global_position = at + Vector3(300.0 * step, 0, 0)
+		var st := VegetationField3D.new()
+		st.far_volume = false
+		st.populate_on_ready = false
+		st.tile_size = 128.0
+		st.biome = b
+		add_child(st)
+		st.data_map = st.get_path_to(dm)
+		if step == 1:
+			# The same field moved to: start at the first spot, then move.
+			target.global_position = at
+		st.stream_target = st.get_path_to(target)
+		st.stream_radius = 400.0
+		st.streaming = true
+		await _stream_wait(st)
+		if step == 1:
+			target.global_position = at + Vector3(300.0, 0, 0)
+			for i in 30:
+				await get_tree().process_frame
+			await _stream_wait(st)
+		var eye := Vector2(target.global_position.x, target.global_position.z)
+		var near_w := 0.0
+		var far_fine := 0
+		var cells := 0
+		for c in st.get_children(true):
+			if c is MultiMeshInstance3D and c.multimesh and c.multimesh.instance_count > 0:
+				var mm: MultiMesh = c.multimesh
+				var lo := Vector2(INF, INF)
+				var hi := Vector2(-INF, -INF)
+				for i in mm.instance_count:
+					var o: Vector3 = mm.get_instance_transform(i).origin
+					lo = lo.min(Vector2(o.x, o.z))
+					hi = hi.max(Vector2(o.x, o.z))
+				var d := Vector2(maxf(maxf(lo.x - eye.x, eye.x - hi.x), 0.0), maxf(maxf(lo.y - eye.y, eye.y - hi.y), 0.0)).length()
+				var w := maxf(hi.x - lo.x, hi.y - lo.y)
+				cells += 1
+				if d < 8.0:
+					near_w = maxf(near_w, w)
+				if d > 300.0 and w <= 16.0 and mm.instance_count > 20:
+					far_fine += 1
+		res.append([cells, snappedf(near_w, 0.1), far_fine])
+		ok = ok and cells > 0 and near_w <= 16.0 and far_fine == 0
+		st.queue_free()
+	target.queue_free()
+	_check("heavy meshes streamed: 16 m cells at the camera, coarser far off, recut as it moves", ok, res)
+
 func _bamboo_check() -> void:
 	var sps: Array = PlantGenerator.make_bamboo(3, false)
 	var sp: PlantSpecies = sps[0]
