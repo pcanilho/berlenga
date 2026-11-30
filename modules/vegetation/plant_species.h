@@ -124,6 +124,10 @@ private:
 	float margin_scale = 1.0f;
 	float margin_lean = 0.0f;
 	bool patch_invert = false; // Grow between the patches instead (same scale, cover and seed: the exact complement).
+	// Anchored patches: discs (x, z, radius in world metres) the species' patches always cover, the noise lifted to full
+	// inside each and blended back over its outer two fifths: a grove, a bed or a drift where a scene wants one. Outside
+	// them the noise patches stand as they are.
+	PackedVector3Array patch_anchors;
 	// Drifts (multilevel clustering, Lane and Prusinkiewicz 2002): a coarser layer of patches drift_scale metres across
 	// over drift_cover of the ground. Inside a drift the species is at full density and its patch_scale clumps close up
 	// into a sheet; between drifts it keeps drift_floor of its density in fewer, smaller clumps. So a field turns one
@@ -182,6 +186,10 @@ public:
 	void set_mask_invert(bool p_invert) { mask_invert = p_invert; }
 	bool is_mask_invert() const { return mask_invert; }
 	void set_patch_invert(bool p_invert) { patch_invert = p_invert; }
+	void set_patch_anchors(const PackedVector3Array &p_anchors) { patch_anchors = p_anchors; }
+	PackedVector3Array get_patch_anchors() const { return patch_anchors; }
+	// How far the anchors lift the patch noise n at (x, z) world metres: n where no anchor is, 1 at an anchor's middle.
+	float anchor_patch_noise(float p_x, float p_z, float p_n) const;
 	void set_drift_scale(float p_scale) { drift_scale = MAX(p_scale, 0.0f); }
 	float get_drift_scale() const { return drift_scale; }
 	void set_drift_cover(float p_cover) { drift_cover = CLAMP(p_cover, 0.0f, 1.0f); }

@@ -472,6 +472,7 @@ func _physics_process(_d: float) -> void:
 		return
 	if test and only_bamboo:
 		_bamboo_check()
+		_patch_anchor_check()
 		await _heavy_stream_check()
 		await _bamboo_leaf_check()
 		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
@@ -3746,6 +3747,7 @@ func _place_form_checks() -> void:
 
 func _checks() -> void:
 	_bark_detail_check()
+	_patch_anchor_check()
 	_fire_variant_check()
 	_stand_check()
 	_edge_check()
@@ -5462,6 +5464,34 @@ func _heavy_stream_check() -> void:
 		st.queue_free()
 	target.queue_free()
 	_check("heavy meshes streamed: 16 m cells at the camera, coarser far off, recut as it moves", ok, res)
+
+# PlantSpecies.patch_anchors: a disc the patches always cover (a grove where a scene's view needs one), the noise
+# patches untouched outside it, and an inverted companion (the meadow between groves) kept out of it.
+func _patch_anchor_check() -> void:
+	var sp := PlantSpecies.new()
+	sp.patch_scale = 28.0
+	sp.patch_cover = 0.2
+	sp.patch_seed = 9900
+	var gap := Vector3(INF, 0, 0)
+	for k in 400:
+		var q := Vector3((k % 20) * 9.0 - 90.0, 0.0, (k / 20) * 9.0 - 90.0)
+		if sp.get_patch_weight(q) < 0.02:
+			gap = q
+			break
+	var far := gap + Vector3(40.0, 0.0, 0.0)
+	var far_before := sp.get_patch_weight(far)
+	sp.patch_anchors = PackedVector3Array([Vector3(gap.x, gap.z, 10.0)])
+	var mid := sp.get_patch_weight(gap)
+	var inner := sp.get_patch_weight(gap + Vector3(5.5, 0.0, 0.0))
+	var far_after := sp.get_patch_weight(far)
+	var meadow := PlantSpecies.new()
+	meadow.patch_scale = 28.0
+	meadow.patch_cover = 0.2
+	meadow.patch_seed = 9900
+	meadow.patch_invert = true
+	meadow.patch_anchors = sp.patch_anchors
+	var kept := meadow.get_patch_weight(gap)
+	_check("patch anchors: a disc in a gap between patches fills, the patches elsewhere unchanged, the inverted meadow kept out", gap.x < INF and mid > 0.99 and inner > 0.99 and absf(far_after - far_before) < 1e-6 and kept < 0.01, [gap, mid, inner, far_before, far_after, kept])
 
 func _bamboo_check() -> void:
 	var sps: Array = PlantGenerator.make_bamboo(3, false)

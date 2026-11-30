@@ -1223,3 +1223,19 @@ by an in-scattering probability, the product of two terms:
 We had the depth term only, at one exponent (on the envelope profile, floored at 0.25). Both terms are now in the
 diffuse field, the height being the fraction of the cloud type's depth over its base. The sky light and the bounce
 stay as they were, so a base in shade still reads the ground and sky light under it.
+
+## Far cloud edges: the long steps search with the cheap sample (30 Nov; Paulo: cleaner edges)
+
+Schneider (Horizon Zero Dawn, SIGGRAPH 2015 Advances) marches with cheap samples, the base shape alone, and on
+reaching cloud steps back and switches to full samples. Our long steps read the eroded cloud instead. Since the
+erosion only takes density away, the base shape is a superset of what the short steps see, and a long step that
+landed in a thin eroded edge (far away a long step is hundreds of metres) found it only some frames: the far edges
+and thin crests were a stipple the reprojection took many revisits to settle. The long steps now read the shape
+without its erosion (and skip the detail reads in the clear air round the clouds); only the short steps read the
+detail. A hit after a run of short steps goes back no further than where they ended, so a hole the erosion opened
+inside the shape is not walked twice.
+
+Storm-approach frame after 48 frames (3 revisits a pixel): visibly less grain on far edges and tower crests, high-pass
+RMS over the clouds 5.2 to 4.6 (192 frames of the old march: 2.9), the clouds about 2% brighter (thin edges that were
+missed now drawn). Cost within the run-to-run noise of the software renderer (res_buffers 531 to 560 ms in one A/B,
+whole frame 1202 to 1161 ms in another). The grain left over the faces is the light march's, not the edges'.
