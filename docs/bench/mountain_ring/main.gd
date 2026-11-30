@@ -201,6 +201,10 @@ func _generate() -> void:
 	_log("generate %d ms, grid %s, cell %.0f m, relief scale %.3f, %s" % [Time.get_ticks_msec() - t, gen.get_grid_size(), gen.cell_size, gen.get_relief_scale(), _mem()])
 	_log("  stages (ms): glacial %.0f, runoff %.0f, water %.0f, droplet tiles %.0f, sky %.0f, sky light %.0f, sun horizon %.0f, write %.0f" % [gen.get_last_glacial_msec(), gen.get_last_runoff_msec(), gen.get_last_water_msec(), gen.get_last_tile_erosion_msec(), gen.get_last_sky_msec(), gen.get_last_sky_light_msec(), gen.get_last_sun_horizon_msec(), gen.get_last_write_msec()])
 	floor_h = gen.get_height(Vector3.ZERO)
+	if args.has("heights"):
+		var hf := FileAccess.open(args["heights"], FileAccess.WRITE)
+		hf.store_buffer(gen.get_height_image().get_data())
+		hf.close()
 	if args.has("nest"):
 		# --nest=cx,cz,w,cell: a nested fine run (w x w at cell metres round (cx, cz)) in the world's own run; the
 		# world's heights read it there.
@@ -216,6 +220,10 @@ func _generate() -> void:
 		nest.nest_parent = nest.get_path_to(gen)
 		var tn := Time.get_ticks_msec()
 		nest.generate()
+		if args.has("nest-heights"):
+			var nf := FileAccess.open(args["nest-heights"], FileAccess.WRITE)
+			nf.store_buffer(nest.get_height_image().get_data())
+			nf.close()
 		_log("nest generate %d ms, grid %s, cell %.0f m, nested %s, %s" % [Time.get_ticks_msec() - tn, nest.get_grid_size(), nest.cell_size, nest.is_nested(), _mem()])
 
 
@@ -420,7 +428,19 @@ func _landscape() -> void:
 		tm.use_generator(gen)
 		tm.update_shader()
 		landscape.material = tm
+		if args.has("canopy-test"):
+			_canopy_test()
 	landscape.source = landscape.get_path_to(gen)
+	if args.has("lset"):
+		# --lset=prop:value,...: Landscape3D properties (A/B of its relief and detail).
+		for kv in args["lset"].split(","):
+			var p: PackedStringArray = kv.split(":")
+			landscape.set(p[0], str_to_var(p[1]))
+	if args.has("mset") and landscape.material:
+		# --mset=prop:value,...: the terrain material's properties.
+		for kv in args["mset"].split(","):
+			var p: PackedStringArray = kv.split(":")
+			landscape.material.set(p[0], str_to_var(p[1]))
 	landscape.rebuild()
 	var st: Dictionary = landscape.get_stats()
 	_log("landscape rebuild %d ms: chunks %d, unread %d, meshes %d, triangles %d, source %s ms, measure %s ms, %s" % [Time.get_ticks_msec() - t, st["chunks"], st["unread_chunks"], st["meshes"], st["triangles"], st["source_msec"], st["measure_msec"], _mem()])
@@ -665,3 +685,42 @@ func _sky_check() -> void:
 		vsum += v
 	diffs.sort()
 	_log("sky check: view factor in the window against the whole fine grid: mean %.4f, p99 %.4f, max %.4f over %d points (mean view factor %.3f)" % [sum / diffs.size(), diffs[int(diffs.size() * 0.99)], diffs[-1], diffs.size(), vsum / pts.size()])
+
+
+var canopy_textures: Array = []
+
+
+func _canopy_test() -> void:
+	# --canopy-test: a stand-in canopy map over the whole world (the canopy map contract's globals, as a
+	# VegetationField3D publishes them), to see the terrain material's far forest band without a field: forest below
+	# 2,600 m on slopes under 50 degrees, closure from two octaves of noise, 25 m tops, conifers higher up.
+	var size := float(args.get("size", "56000"))
+	var n := 1024
+	var cell := size / n
+	var noise := FastNoiseLite.new()
+	noise.seed = 11
+	noise.frequency = 1.0 / 1500.0
+	noise.fractal_octaves = 3
+	var m := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	var c := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	gen.begin_far_reads()
+	for z in n:
+		for x in n:
+			var p := Vector3(-size * 0.5 + (x + 0.5) * cell, 0, -size * 0.5 + (z + 0.5) * cell)
+			var h := gen.get_height(p)
+			var gx := gen.get_height(p + Vector3(cell, 0, 0)) - gen.get_height(p - Vector3(cell, 0, 0))
+			var gz := gen.get_height(p + Vector3(0, 0, cell)) - gen.get_height(p - Vector3(0, 0, cell))
+			var slope := rad_to_deg(atan(sqrt(gx * gx + gz * gz) / (2.0 * cell)))
+			var closure := clampf(0.55 + 0.7 * noise.get_noise_2d(p.x, p.z), 0.0, 1.0)
+			closure *= clampf((2600.0 - h) / 300.0, 0.0, 1.0) * clampf((50.0 - slope) / 10.0, 0.0, 1.0)
+			var conifer := clampf((h - 900.0) / 800.0, 0.0, 1.0)
+			m.set_pixel(x, z, Color(closure, 25.0 / 64.0, conifer, 1.0))
+			var col := Color(0.20, 0.30, 0.12).lerp(Color(0.10, 0.17, 0.10), conifer)
+			c.set_pixel(x, z, Color(col.r, col.g, col.b, closure))
+	gen.end_far_reads()
+	var rs := RenderingServer
+	canopy_textures = [ImageTexture.create_from_image(m), ImageTexture.create_from_image(c)] # kept: a freed texture's RID samples black
+	rs.global_shader_parameter_set("terrain_canopy_map", canopy_textures[0].get_rid())
+	rs.global_shader_parameter_set("terrain_canopy_color", canopy_textures[1].get_rid())
+	rs.global_shader_parameter_set("terrain_canopy_rect", Vector4(-size * 0.5, -size * 0.5, size, size))
+	_log("canopy test map %d x %d at %.0f m" % [n, n, cell])
