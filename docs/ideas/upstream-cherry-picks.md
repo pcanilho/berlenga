@@ -120,3 +120,16 @@ syntax pass on touched C++ (plain and `-DREAL_T_IS_DOUBLE`), full build, then th
   at the sync.
 - Checked: clang `-fsyntax-only` on every touched file that the editor build compiles (plain and
   `-DREAL_T_IS_DOUBLE`), full editor build, `docs/bench/editor` check in the editor and the game: all pass.
+
+## Default-value cache reading required virtuals (2026-11-30)
+
+- Before the move to background threads, `ClassDB::class_get_default_property_value()` skipped properties that
+  already had an explicit default (`ADD_PROPERTY_DEFAULT`). Both our old fix (`c8d72b46d`) and upstream's
+  #123546 + #124892 read every property from a bare instance, so the editor's doc cache rebuild made
+  `MultiplayerPeerExtension` and `WebRTCDataChannelExtension` call required virtuals and log errors.
+- Upstream reported it as godotengine/godot#125453 and fixed the symptom in #125495 (16 Nov, after NVIDIA's dev
+  base): those classes are registered virtual, so they are never instantiated. `class_db.cpp` on vanilla master
+  still reads every property.
+- Fork main has both: `b6f5ce42a` (skip explicit defaults again, for any class) and #125495 picked.
+- At the NVIDIA sync: `class_db.cpp` conflicts only in that hunk; keep `b6f5ce42a`'s skip on top of upstream's
+  version. If upstream restores the skip itself, take theirs and drop ours.
