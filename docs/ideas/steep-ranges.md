@@ -667,7 +667,22 @@ to the rendering server only when a vertex or a hole changed. 56 km ring: a buil
 once settled; after a 600 frame fly and after the still run `check_occluder()` matches a build from scratch
 exactly, so culling (and every frame) is unchanged.
 
-Still open: a pick itself costs about 20 ms over the 765,625 chunks while the camera moves.
+A pick while the camera moves (30 Nov): timed by stage (get_stats pick_parts_usec), the quadtree tile pick took
+20-26 ms of 24 ms under lavapipe, mostly its restriction (no drawn tile beside a piece two levels finer), which
+scanned every tile until nothing changed with a hash-set lookup per cell and depth. It is now a worklist (de Berg
+et al., "Computational Geometry", ch. 14, balancing a quadtree: each tile checked once, again only when a neighbour
+splits) over a dense byte grid per depth; check_pick() matches a full scan on every check of the ring fly. Without
+a renderer competing for the cores (headless): the whole pick 14 ms, tile pick 10 ms (restriction 6, walk 2.4,
+edge masks 1.3), about 24,000 checks and 500 splits a pick.
+
+Then the remaining hash lookups went to dense grids too (the worklist's position map, the shown tiles, the
+no-merge marks and the holed chunks): the whole pick 6.7 ms headless, tile pick 4.1 ms (walk 1.4, restriction 1.5,
+edge masks 1.2), batches 1.5, tree walk 0.9; check_pick still matches. Picking only where the view changed, first
+step (ROAM, Duchaineau et al. 1997, keeps each split until its error bound is crossed): every threshold the pick
+compares against records how far it is from flipping, and a move smaller than the smallest margin skips the pick
+(stat pick_skips; check_pick_fresh() compares the held pick with a fresh one). The margin is a few centimetres in
+the ring, so a flying camera never skips; it saves the pick for a still or turning camera. A true per-subtree
+pick (re-walk only the subtrees whose margins the move crossed) is the next step if the 6.7 ms still matters.
 
 
 ## Forest impostor band (Paulo, 30 Nov: "Yes, impostor band to a few km"; built)
@@ -717,5 +732,16 @@ Bot. 54), so a bare crown keeps about a third of its lobes, in twig colour. The 
 buffer (real geometry, the same for raster and path tracing; no alpha, no discard). Meta `tree_far_hull_lobe_keep`
 records a hull's share, so a hull the trees thin themselves is thinned only by the rest. The streamed far hulls
 (TreeGenerator's crown hull, grown at the generator's season) are the trees thread's to thin the same way.
+
+Lean (30 Nov): the hero aerial at a 1500 m forest radius ran out of memory in the cloud with far trees on (12.75 GB
+against 11.3 GB). The band now keeps one MultiMesh per species and look for all its tiles (the tiles hold only
+their transforms), instead of one per tile, species and look (thousands of small buffers), and bakes a look's
+impostor only when a tree first uses it, so species absent from the band cost nothing. The same autumn frame
+differs by 0.1/255 on average. A shared impostor atlas for all species (one material) is the next step if
+textures still weigh: about 2.8 MB a look now.
+
+The far trees take the trees thread's thinned hulls (9e17fdd8: TreeGenerator.crown_cover_share, lobes hashed by
+their counter) and lay the lobe indices again from lobe 0's faces, so a band leafier than the generator's season
+gets back the lobes its hull dropped.
 
 Not yet: the skyline trees (trees.md 9c) are not a separate set.

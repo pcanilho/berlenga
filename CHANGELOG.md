@@ -6,6 +6,35 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-fc73ad8a (2026-11-30)
+
+### Fixed
+- Destructibles: under Godot Physics each Blast piece takes its centre of mass at its own chunks' centroid, so pieces no longer rock about the asset's origin and come to rest standing on end.
+- Flow: smoke sources far apart in the wind reserve a downwind corridor each instead of one spanning the gap between them, so spread-out emitters no longer run a grid out of blocks.
+- WeatherMap3D: the map-wide haze and precipitation fog volumes no longer thin out with distance from the camera (FogMaterial's edge fade ramped across the whole box); raster haze now scatters as much sunlight as the traced haze.
+- Ground: a 4x4 drives on over wet soil and claws through a shallow mud layer to the soil under it, instead of crawling or spinning in place; compaction resistance no longer counts the depth a slipping tyre digs out.
+- Falling rain no longer draws as dark streaks under the path tracer.
+- Snow: path tracing traces a cut's wall with the same edge-aligned lip and foot as raster (no row of light ticks along an off-grid wall's top).
+- Snow: a cut's wall off the deformation grid no longer shades in vertical panels under the sun (its normal is read at the wall's mid line).
+- Snow: an off-grid cut's lip casts a straight shadow (every vertex of the cells the wall crosses is aligned to the edge).
+- WeatherMap3D: weather contracts read from worker threads no longer touch the scene tree (follow position, own position, SkyClock and terrain lookups are cached on the main thread).
+
+### Added
+- Environment: `volumetric_fog_ground_ambient` lights volumetric fog with the sky's lower hemisphere (the ground) as well as its zenith, so fog over sunlit snow or dark ground matches a path traced medium. WeatherMap3D turns it on while it drives the fog.
+- `rendering/pathtracing/max_dispatch_time_ms`: path tracing dispatches are sized from the GPU time the last frames took, so an expensive frame (a dense volume, many samples a pixel) is split into shorter dispatches instead of tripping the system's GPU watchdog.
+- Rain on glass: drops that land, grow and run down the pane in jerks, leaving beaded trails and leaning with the wind, with a fine mist the runners and wipers clear; in the path tracer each drop refracts the view through it (BaseMaterial3D Wetness from the weather on transparent or Transmission materials).
+- Standing water in a surface's hollows from the weather's pooled water, with raindrop rings on it (BaseMaterial3D `wetness_standing_water`, `wetness_standing_relief`).
+- Footsteps, wheels and splashes send wave trains across puddles on the ground (GroundSurface3D, `WorldWater.impulse` and `disturb`).
+- Raindrop rings on water and puddles under a RainFall3D with no WeatherMap3D (`rainfall_rate_override`).
+- Snow: falling icicle pieces press pits into the snow where they land, as deep as low-speed impact craters in a granular bed (Uehara et al. 2003).
+- Snow: icicles fused into a curtain stand and fall as one sheet (their sections add up against a blow, their weight against the thaw), and a snapped icicle keeps a blunt broken end until a new tip grows below it.
+- `IN_ANY_HIT` in spatial shaders: true in the path tracer's any-hit pass, so a material can keep that pass to its coverage and the light it lets through.
+
+### Changed
+- Path tracing traces a pixel's samples in runs over several dispatches when one row's samples alone are too many for a dispatch.
+- Snow: broken icicles' Blast pieces are built on a worker thread (no hitch at a break), and hit checks test only the icicles near each body.
+- Path-traced sea, rivers and sea-cave water: their any-hit pass reads only the shoreline cut-out and the light it lets through to shadows, not the whole surface, so every ray crossing the water costs far less.
+
 ## build-b75e4f6c (2026-11-24)
 
 ### Fixed

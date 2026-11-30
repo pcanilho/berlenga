@@ -1250,3 +1250,10 @@ A storm core is about 0.06 per metre, so one 70 m short step goes from clear to 
 optical depth to 0.5 (adaptive ray marching, Munoz, "Higher Order Ray Marching", CGF 2014) gave 4.26 at 15% more
 frame time: not kept. The mottling left on the far flanking towers at 192 frames is their billows at about three
 pixels, real detail. Next if wanted: a cheaper estimate of the near shading than two eroded samples per step.
+
+One read at the midpoint of the first 64 m toward the sun (128 m footprint) in place of the two near reads: 6% faster
+frame, but the grain rose to 5.23 (from 4.63): the coarser read swings more with where the view step lands. Not kept.
+
+## City skyglow on clouds (30 Nov; waiting on Paulo's pick)
+
+Research and the recommended build: [skyglow.md](skyglow.md).
