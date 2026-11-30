@@ -628,3 +628,14 @@ and the lichen rosettes take the plane's depth.
 - Setting: `TerrainMaterial3D.face_multiplanar` (on); off is the biplanar before frame.
 - Check: landscape bench `--layout=valley --hanging --view=cliff --cam=54,175,-1654 --look=112,140,-1792 --rocks=off
   --mat-pair=off.png --mat-pair-prop=face_multiplanar:false`.
+
+## Grain cover's rock type filtered (30 Nov)
+
+The showcase's low frame showed stepped, straight-edged lighter and darker blocks over the open ground behind the
+blockfield. A layer hunt in one run (landscape bench `--hide-seq`, one frame per hidden class, and `--mat-pair` with
+`tm_gc_on:false`) left them with rocks, grass and vegetation hidden and removed them with the grain cover off. The
+cover's rock type (the alpha's top bits) was read from the nearest texel of the 8 m far map, so the stones' colour
+switched along the texels' edges. A type is a category, never filtered as a number: the four texels round a point now
+each give their type's colour, weighted bilinearly and by their cover (manual filtering of an index map, as
+index-map terrains blend material ids; Terrain3D's shader design reads its control map four times). The near and far
+maps' colours hand over with the same weight as their cover.
