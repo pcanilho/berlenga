@@ -510,6 +510,13 @@ builds them as relief.
 - On open soil only: none on sand or thin soil, nor in a geology cell with any rock, talus or till, where the layer
   mix lays a steep slope bare (the first test spots were steps on grey debris).
 - Setting: `Landscape3D.terracette_relief` (share, 1), published in `terrain_bank_relief.y` for the material.
+- Broken up (30 Nov): the editor's sculpt shot read even zebra stripes on every slope. Real steps form parallel bands
+  only on the steepest grazed slopes and a meandering, linked network with ramps between steps on gentler ones
+  (Seleb, Chatterjee and Bhamla 2025, coherence rising with slope); they end abruptly and trails cut across them
+  (Buckhouse and Krueger 1981). The layout now jogs the phase by up to half a step over 14 m on gentler slopes (a
+  fifth at 45 degrees), gives each step its own worn and missing stretches (noise keyed by the step's index, 22 m),
+  and grazes in 20 m patches inside a 125 m grazing pressure, on rotated lattices so no edge follows the world axes.
+  About half of a formed slope carries steps now. Check: top-down layout map on a cone (slopes 0 to 60 degrees).
 
 ## Burn scars (25 Nov, world-links)
 

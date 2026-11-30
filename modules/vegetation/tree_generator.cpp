@@ -23133,9 +23133,7 @@ uniform float wood_scan_strength = 0.0;
 	// without a MultiMesh instance's own transform (every tree of a field read the field's origin).
 	code = code.insert(vx + String("void vertex() {").length(), "\n	bark_tree_y = MODEL_MATRIX[3].y;\n	bark_scan_off = fract(MODEL_MATRIX[3].xz * vec2(0.1373, 0.0917));");
 	code = code.insert(vx, uniforms + "varying float bark_tree_y;\nvarying vec2 bark_scan_off;\n" + VegetationFire::SHADER_CODE + "\n");
-	Ref<Shader> sh;
-	sh.instantiate();
-	sh->set_code(code);
+	const Ref<Shader> sh = _shared_shader(code);
 	Ref<ShaderMaterial> m;
 	m.instantiate();
 	m->set_shader(sh);
@@ -23578,9 +23576,7 @@ float fire_age_years(vec2 xz) {
 	if (rm >= 0) {
 		code = code.insert(rm + String("render_mode ").length(), rigged ? "rt_vertex_frozen, " : "rt_vertex_static, ");
 	}
-	Ref<Shader> sh;
-	sh.instantiate();
-	sh->set_code(code);
+	const Ref<Shader> sh = _shared_shader(code);
 	Ref<ShaderMaterial> m;
 	m.instantiate();
 	m->set_shader(sh);
@@ -25811,6 +25807,20 @@ void TreeGenerator::_near_task(void *p_self) {
 
 SafeNumeric<int> TreeGenerator::near_building;
 Mutex TreeGenerator::hull_tex_mutex;
+Mutex TreeGenerator::shared_shader_mutex;
+HashMap<String, Ref<Shader>> TreeGenerator::shared_shaders;
+
+Ref<Shader> TreeGenerator::_shared_shader(const String &p_code) {
+	MutexLock lock(shared_shader_mutex);
+	if (const Ref<Shader> *sh = shared_shaders.getptr(p_code)) {
+		return *sh;
+	}
+	Ref<Shader> sh;
+	sh.instantiate();
+	sh->set_code(p_code);
+	shared_shaders.insert(p_code, sh);
+	return sh;
+}
 HashMap<RID, Color> TreeGenerator::hull_tex_mean;
 int TreeGenerator::near_build_limit = 0;
 
