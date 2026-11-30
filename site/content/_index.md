@@ -1,11 +1,11 @@
 ---
 title: "Berlenga"
-description: "A Godot 4 fork with Vulkan path tracing, DLSS Ray Reconstruction and a procedural natural world of linked terrain, weather, water, vegetation and snow, built for large open worlds."
+description: "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics."
 ---
 
 <section class="hero">
 <h1><img src="media/berlenga-512.png" alt="" width="72" height="72"><span>Berlenga</span></h1>
-<p class="lead">A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction, and a simulated world where weather, water, fire, snow and ground act on each other. Built for large open worlds. Based on <a href="https://github.com/NVIDIA-RTX/godot">NVIDIA-RTX/godot</a>.</p>
+<p class="lead">A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics. Based on <a href="https://github.com/NVIDIA-RTX/godot">NVIDIA-RTX/godot</a>.</p>
 <div class="btns"><a class="btn primary" href="getting-started/#download" data-dl-hero>Download</a><a class="btn" href="getting-started/">Getting started</a><a class="btn" href="https://github.com/pcanilho/berlenga">Source</a></div>
 </section>
 
