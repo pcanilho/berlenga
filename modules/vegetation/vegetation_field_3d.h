@@ -592,9 +592,13 @@ private:
 	// splatted into the terrain (GDC 2019). Streaming fields only; tiles as the far shell's.
 	bool far_trees = true;
 	float far_trees_range = 4000.0f;
+	static constexpr int FAR_TREE_VARIANTS = 8; // Season looks per species at most (heights where the season differs)
 	struct FarTreeKind {
-		Ref<Mesh> impostor; // Raster.
-		Ref<Mesh> traced; // Path traced: the crown hull (tree_far_hull), else the species' last mesh.
+		// Per look: the raster impostor, and the mesh drawn when path traced (the crown hull, tree_far_hull, else the
+		// species' last mesh). Broadleaves get a look per season band of the canopy map (canopy_band_color).
+		LocalVector<Ref<Mesh>> impostor;
+		LocalVector<Ref<Mesh>> traced;
+		LocalVector<uint8_t> band_look; // Per canopy season band: its look; empty: look 0 everywhere
 		float radius = 0.0f; // m: the crown at the species' mean scale
 		float opacity = 1.0f;
 		Vector2 scale = Vector2(1, 1); // The species' scale range.
@@ -604,6 +608,9 @@ private:
 	};
 	LocalVector<FarTreeKind> far_tree_kinds; // Per canopy species; empty until built (_far_tree_kinds).
 	bool far_tree_kinds_built = false;
+	uint32_t far_tree_season_key = 0; // The season colours the kinds were baked for (_far_tree_season_key()).
+	uint32_t _far_tree_season_key() const;
+	static Ref<Mesh> _far_hull_recolor(const Ref<Mesh> &p_hull, const Vector3 &p_leaf);
 	struct FarTreeTile {
 		Node3D *node = nullptr;
 		Vector2 built_at;
@@ -621,6 +628,13 @@ private:
 	LocalVector<uint8_t> canopy_k; // Per cell and canopy species: its crowns' k, 0..CANOPY_K_MAX as 0..255
 	LocalVector<float> canopy_ground; // Per cell: the ground's height (the season is read at it)
 	Vector2 canopy_ground_range;
+	// Per season band (CANOPY_SEASON_STEP apart from canopy_ground_range.x) and canopy species: the crown colour from
+	// above (linear) and its leaves (0 bare to 1 full), as _canopy_recolor() last worked them out.
+	LocalVector<Vector3> canopy_band_color;
+	LocalVector<float> canopy_band_leaves;
+	LocalVector<Vector3> canopy_band_season; // Per band and species: leaf-out, autumn, fallen (get_leaf_season)
+	LocalVector<Vector3> canopy_autumn; // Per canopy species: its autumn colour (linear)
+	int canopy_bands = 0;
 	int64_t canopy_season_day = -1;
 	double canopy_season_check = 0.0;
 	// A canopy build: everything it reads copied, so it can run on workers while the field streams on.

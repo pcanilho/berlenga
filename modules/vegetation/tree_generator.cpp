@@ -25223,6 +25223,7 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 			}
 		}
 	}
+	const Color leaf_full = leaf.srgb_to_linear(); // In leaf, for VegetationField3D's seasonal far trees.
 	leaf = leaf.lerp(bark_color.lerp(Color(0.25f, 0.23f, 0.2f), 0.3f), CLAMP(ls.fallen * 0.85f + (1.0f - ls.out) * 0.85f, 0.0f, 1.0f));
 	leaf = leaf.srgb_to_linear(); // Looks are sRGB; vertex colour is linear.
 	// Each lobe's leaf area: its share of the shoots.
@@ -25347,6 +25348,11 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 	Ref<ArrayMesh> mesh;
 	mesh.instantiate();
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr);
+	// For recolouring the lobes to another day of the season (VegetationField3D's far trees): the lobes are the first
+	// tree_far_hull_lobe_vertices vertices, each the leaf colour (linear, this season) times its shade.
+	mesh->set_meta(SNAME("tree_far_hull_leaf"), leaf);
+	mesh->set_meta(SNAME("tree_far_hull_leaf_full"), leaf_full);
+	mesh->set_meta(SNAME("tree_far_hull_lobe_vertices"), s0);
 	if (hull_material.is_null()) {
 		hull_material.instantiate();
 		hull_material->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);

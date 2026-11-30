@@ -5504,7 +5504,7 @@ float VegetationField3D::_far_tree_start(const FarTreeKind &p_kind) const {
 float VegetationField3D::_tree_end() const {
 	float start = 1e30f;
 	for (const FarTreeKind &kind : far_tree_kinds) {
-		if (kind.impostor.is_valid()) {
+		if (!kind.impostor.is_empty()) {
 			start = MIN(start, _far_tree_start(kind));
 		}
 	}
@@ -5522,13 +5522,59 @@ void VegetationField3D::_free_far_trees() {
 	far_tree_count = 0;
 }
 
+// The crown hull's lobes recoloured to p_leaf (linear: the hull's colour in leaf times the season's look), each
+// keeping its shade; the stem as it is. The hull's own meta (TreeGenerator's crown hull) says which vertices are
+// lobes and their colour before shading.
+Ref<Mesh> VegetationField3D::_far_hull_recolor(const Ref<Mesh> &p_hull, const Vector3 &p_leaf) {
+	const Color now = p_hull->get_meta(SNAME("tree_far_hull_leaf"), Color());
+	const int lobes = p_hull->get_meta(SNAME("tree_far_hull_lobe_vertices"), 0);
+	if (lobes <= 0 || p_hull->get_surface_count() != 1) {
+		return p_hull;
+	}
+	Array arr = p_hull->surface_get_arrays(0);
+	PackedColorArray cols = arr[Mesh::ARRAY_COLOR];
+	if (cols.size() < lobes) {
+		return p_hull;
+	}
+	const Vector3 k(p_leaf.x / MAX(now.r, 1e-4f), p_leaf.y / MAX(now.g, 1e-4f), p_leaf.z / MAX(now.b, 1e-4f));
+	Color *w = cols.ptrw();
+	for (int i = 0; i < lobes; i++) {
+		w[i] = Color(w[i].r * k.x, w[i].g * k.y, w[i].b * k.z, w[i].a);
+	}
+	arr[Mesh::ARRAY_COLOR] = cols;
+	Ref<ArrayMesh> m;
+	m.instantiate();
+	m->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr);
+	m->surface_set_material(0, p_hull->surface_get_material(0));
+	m->set_meta(SNAME("tree_far_hull_leaf"), Color(p_leaf.x, p_leaf.y, p_leaf.z));
+	m->set_meta(SNAME("tree_far_hull_leaf_full"), p_hull->get_meta(SNAME("tree_far_hull_leaf_full"), Color()));
+	m->set_meta(SNAME("tree_far_hull_lobe_vertices"), lobes);
+	return m;
+}
+
+// A key of the season colours per band and species (to 1/64), so the far trees bake again only when they change.
+uint32_t VegetationField3D::_far_tree_season_key() const {
+	uint32_t h = hash_murmur3_one_32(uint32_t(canopy_bands));
+	for (const Vector3 &c : canopy_band_season) {
+		h = hash_murmur3_one_32(uint32_t(c.x * 64.0f + 0.5f) | (uint32_t(c.y * 64.0f + 0.5f) << 10) | (uint32_t(c.z * 64.0f + 0.5f) << 20), h);
+	}
+	return hash_fmix32(h);
+}
+
 // Per canopy species: an octahedral impostor (Brucks 2018; PlantGenerator.make_impostor) of its crown hull (trees.md
 // 9b, Livny et al. 2011: the shape and colour the trees hand over to at their range), and the hull itself for the
 // path tracer, which needs real geometry for its shadows and sky. Without a hull, the species' last mesh.
+// Broadleaves follow the season as the canopy map does (WorldWeather.season_at at its heights, TreeGenerator.
+// get_leaf_season: leaf-out, autumn colour, leaf fall, bare twigs): the hull's lobes are recoloured to each season
+// band's crown colour relative to the crown in leaf, one look per distinct colour (at most FAR_TREE_VARIANTS), and
+// each tree takes its band's look at its height. Baked again when the canopy map's season colours change.
 void VegetationField3D::_far_tree_kinds() {
 	far_tree_kinds_built = true;
+	far_tree_season_key = _far_tree_season_key();
 	far_tree_kinds.clear();
 	far_tree_kinds.resize(canopy_sp.size());
+	const int S = canopy_species.size();
+	const bool banded = canopy_bands > 0 && int(canopy_band_season.size()) == canopy_bands * S && int(canopy_autumn.size()) == S && S == int(canopy_sp.size());
 	for (uint32_t s = 0; s < canopy_sp.size(); s++) {
 		FarTreeKind &kind = far_tree_kinds[s];
 		const PlaceSpecies *ps = nullptr;
@@ -5546,13 +5592,63 @@ void VegetationField3D::_far_tree_kinds() {
 		if (traced.is_null()) {
 			traced = ps->meshes[ps->meshes.size() - 1];
 		}
-		Ref<ArrayMesh> imp = PlantGenerator::make_impostor(traced, 8, 64);
-		if (imp.is_null()) {
+		// The looks: one per distinct season colour over the bands (3/32 of the crown's colour in leaf apart).
+		LocalVector<Ref<Mesh>> looks;
+		LocalVector<Vector3> look_leaf;
+		const bool seasonal = banded && canopy_species[s].preset >= 0 && traced->has_meta(SNAME("tree_far_hull_lobe_vertices"));
+		if (seasonal) {
+			// As the hull colours itself for the generator's season (TreeGenerator's crown hull): the leaves in leaf,
+			// turned toward the autumn colour (at their brightness), then toward the bare crown's bark colour as the
+			// leaves fall or before they come out.
+			const Color full_c = traced->get_meta(SNAME("tree_far_hull_leaf_full"), Color());
+			const Vector3 full(full_c.r, full_c.g, full_c.b);
+			const int lobes = traced->get_meta(SNAME("tree_far_hull_lobe_vertices"), 0);
+			const PackedColorArray hull_cols = traced->get_surface_count() > 0 ? PackedColorArray(traced->surface_get_arrays(0)[Mesh::ARRAY_COLOR]) : PackedColorArray();
+			const Color bark = lobes < hull_cols.size() ? hull_cols[lobes] / 0.55f : Color(0.1f, 0.08f, 0.06f); // the stem: bark x 0.55
+			const Color bare_c = bark.linear_to_srgb().lerp(Color(0.25f, 0.23f, 0.2f), 0.3f).srgb_to_linear();
+			const Vector3 bare(bare_c.r, bare_c.g, bare_c.b);
+			const Color leaf_gen = Color(0.16f, 0.3f, 0.08f).srgb_to_linear();
+			const float lum = full.dot(Vector3(0.2126f, 0.7152f, 0.0722f));
+			const Vector3 turned = canopy_autumn[s] * (lum / MAX(leaf_gen.get_luminance(), 1e-4f));
+			kind.band_look.resize(canopy_bands);
+			for (int b = 0; b < canopy_bands; b++) {
+				const Vector3 st = canopy_band_season[b * S + s]; // out, autumn, fallen
+				const float blend = st.z >= 1.0f ? 0.0f : CLAMP((st.y - st.z) / (1.0f - st.z), 0.0f, 1.0f);
+				const Vector3 leaf = full.lerp(turned, blend).lerp(bare, CLAMP(st.z * 0.85f + (1.0f - st.x) * 0.85f, 0.0f, 1.0f));
+				int best = -1;
+				float best_d = 1e30f;
+				for (uint32_t l = 0; l < look_leaf.size(); l++) {
+					const float d = (look_leaf[l] - leaf).abs().dot(Vector3(1, 1, 1)) / MAX(full.x + full.y + full.z, 1e-4f);
+					if (d < best_d) {
+						best_d = d;
+						best = int(l);
+					}
+				}
+				if (best < 0 || (best_d > 3.0f / 32.0f && int(look_leaf.size()) < FAR_TREE_VARIANTS)) {
+					best = look_leaf.size();
+					look_leaf.push_back(leaf);
+					looks.push_back(_far_hull_recolor(traced, leaf));
+				}
+				kind.band_look[b] = uint8_t(best);
+			}
+		} else {
+			looks.push_back(traced);
+		}
+		for (const Ref<Mesh> &look : looks) {
+			Ref<ArrayMesh> imp = PlantGenerator::make_impostor(look, 8, 64);
+			if (imp.is_null()) {
+				break;
+			}
+			imp->set_meta(SNAME("impostor_of"), look);
+			kind.impostor.push_back(imp);
+			kind.traced.push_back(look);
+		}
+		if (kind.impostor.size() != looks.size()) {
+			kind.impostor.clear();
+			kind.traced.clear();
+			kind.band_look.clear();
 			continue;
 		}
-		imp->set_meta(SNAME("impostor_of"), traced);
-		kind.impostor = imp;
-		kind.traced = traced;
 		kind.scale = ps->sp->get_scale_range();
 		kind.radius = ps->sp->get_canopy_radius() * 0.5f * (kind.scale.x + kind.scale.y);
 		kind.opacity = CLAMP(ps->sp->get_canopy_opacity(), 0.05f, 1.0f);
@@ -5569,6 +5665,10 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 			_free_far_trees();
 		}
 		return false;
+	}
+	if (far_tree_kinds_built && far_tree_season_key != _far_tree_season_key()) {
+		far_tree_kinds_built = false; // A new day of the season changed the crowns' colours: baked again.
+		_free_far_trees();
 	}
 	if (!far_tree_kinds_built) {
 		_far_tree_kinds();
@@ -5696,8 +5796,8 @@ Node3D *VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vec
 	for (int s = 0; s < S; s++) {
 		kind_start[s] = _far_tree_start(far_tree_kinds[s]);
 	}
-	LocalVector<LocalVector<Transform3D>> xforms;
-	xforms.resize(S);
+	LocalVector<LocalVector<Transform3D>> xforms; // Per species and look
+	xforms.resize(S * FAR_TREE_VARIANTS);
 	for (int tz = z0; tz <= z1; tz++) {
 		for (int tx = x0; tx <= x1; tx++) {
 			const Vector2 c(canopy_rect.position.x + (tx + 0.5f) * cs.x, canopy_rect.position.y + (tz + 0.5f) * cs.y);
@@ -5711,7 +5811,7 @@ Node3D *VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vec
 			for (int s = 0; s < S; s++) {
 				const FarTreeKind &kind = far_tree_kinds[s];
 				const uint8_t kb = canopy_k[(int64_t(tz) * canopy_w + tx) * S + s];
-				if (kb == 0 || kind.impostor.is_null() || kind.radius <= 0.0f) {
+				if (kb == 0 || kind.impostor.is_empty() || kind.radius <= 0.0f) {
 					continue;
 				}
 				const float k = kb / 255.0f * CANOPY_K_MAX;
@@ -5747,14 +5847,21 @@ Node3D *VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vec
 					const float yaw = far_shell_unit(h1, 8) * Math::TAU;
 					Basis b(Vector3(0, 1, 0), yaw);
 					b.scale_local(Vector3(sc * widen, sc * (1.0f + (widen - 1.0f) / 3.0f), sc * widen));
-					xforms[s].push_back(Transform3D(b, Vector3(q.x, y, q.y)));
+					int look = 0;
+					if (!kind.band_look.is_empty()) {
+						const int band = CLAMP(int((y - canopy_ground_range.x) / CANOPY_SEASON_STEP + 0.5f), 0, int(kind.band_look.size()) - 1);
+						look = MIN(int(kind.band_look[band]), int(kind.impostor.size()) - 1);
+					}
+					xforms[s * FAR_TREE_VARIANTS + look].push_back(Transform3D(b, Vector3(q.x, y, q.y)));
 				}
 			}
 		}
 	}
 	Node3D *root = nullptr;
-	for (int s = 0; s < S; s++) {
-		if (xforms[s].is_empty()) {
+	for (int sv = 0; sv < S * FAR_TREE_VARIANTS; sv++) {
+		const int s = sv / FAR_TREE_VARIANTS;
+		const int look = sv % FAR_TREE_VARIANTS;
+		if (xforms[sv].is_empty()) {
 			continue;
 		}
 		if (!root) {
@@ -5767,15 +5874,15 @@ Node3D *VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vec
 		Ref<MultiMesh> mm;
 		mm.instantiate();
 		mm->set_transform_format(MultiMesh::TRANSFORM_3D);
-		mm->set_mesh(far_trees_traced ? far_tree_kinds[s].traced : Ref<Mesh>(far_tree_kinds[s].impostor));
-		mm->set_instance_count(xforms[s].size());
-		for (uint32_t i = 0; i < xforms[s].size(); i++) {
-			mm->set_instance_transform(i, xforms[s][i]);
+		mm->set_mesh(far_trees_traced ? far_tree_kinds[s].traced[look] : far_tree_kinds[s].impostor[look]);
+		mm->set_instance_count(xforms[sv].size());
+		for (uint32_t i = 0; i < xforms[sv].size(); i++) {
+			mm->set_instance_transform(i, xforms[sv][i]);
 		}
 		MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 		mmi->set_multimesh(mm);
 		root->add_child(mmi);
-		r_trees += xforms[s].size();
+		r_trees += xforms[sv].size();
 	}
 	return root;
 }
@@ -5909,8 +6016,11 @@ void VegetationField3D::_canopy_recolor() {
 	const int bands = int((canopy_ground_range.y - canopy_ground_range.x) / CANOPY_SEASON_STEP) + 2;
 	LocalVector<float> on;
 	LocalVector<Vector3> col;
+	LocalVector<Vector3> state;
 	on.resize(bands * S);
 	col.resize(bands * S);
+	state.resize(bands * S);
+	canopy_autumn.resize(S);
 	// The crowns' twigs when bare, from above (linear): grey brown.
 	const Vector3 twigs(0.05f, 0.045f, 0.04f);
 	// The generators' own leaf colour, which their autumn colours are measured against.
@@ -5926,6 +6036,7 @@ void VegetationField3D::_canopy_recolor() {
 			const CanopySpecies &cs = canopy_species[k];
 			float leaves = 1.0f;
 			Vector3 c = cs.leaf;
+			state[b * S + k] = Vector3(1, 0, 0);
 			if (cs.preset >= 0 && !season.is_empty()) {
 				const Dictionary ls = TreeGenerator::get_leaf_season(TreeGenerator::Preset(cs.preset), season);
 				const float out = ls.get("leaf_out", 1.0f);
@@ -5938,11 +6049,17 @@ void VegetationField3D::_canopy_recolor() {
 				const float blend = fallen >= 1.0f ? 0.0f : CLAMP((autumn - fallen) / (1.0f - fallen), 0.0f, 1.0f);
 				leaves = CLAMP(out * (1.0f - fallen), 0.0f, 1.0f);
 				c = twigs.lerp(cs.leaf.lerp(turned, blend), leaves);
+				state[b * S + k] = Vector3(out, autumn, fallen);
+				canopy_autumn[k] = Vector3(ac.r, ac.g, ac.b);
 			}
 			on[b * S + k] = leaves;
 			col[b * S + k] = c;
 		}
 	}
+	canopy_band_color = col;
+	canopy_band_leaves = on;
+	canopy_band_season = state;
+	canopy_bands = bands;
 	const int64_t n = int64_t(canopy_w) * canopy_h;
 	LocalVector<int> canopy_by_height;
 	for (int k = 0; k < S; k++) {
