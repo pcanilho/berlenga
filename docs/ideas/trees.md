@@ -3312,6 +3312,17 @@ number of shader compiles.
 If generated forests still overrun, the next step is the one 8b named: grow a species' far meshes when a streamed tile
 first places it (placement needs only its crown, footprint and rules), as Horizon and CryEngine keep only what is near.
 
+## 8h. Bare crown hulls thin lobe by lobe (30 Nov)
+
+The streamed crown hulls (`_crown_hull`, past `far_hull_range`) kept every lobe in winter, recoloured to twig colour,
+so a leafless beech read as a dark solid blob just past the near trees. VegetationField3D's far trees already thin
+their lobes by `crown_cover_share` (Beer's law, k 0.5, over leaves LAI 5 plus wood WAI 0.7, Breda 2003), so a bare crown
+keeps about a third of its lobes. The hull now uses the same rule: `crown_cover_share(out * (1 - fallen))`, each lobe
+drawn while `hash(lobe, 'lobe') / 65535` is under the share, the first always. Skipped lobes keep their 12 vertices
+(only their faces go), since the far trees' recolour reads lobe = vertex / 12 and hashes that index; the hull records
+`tree_far_hull_lobe_keep`. The far trees keep the lobes whose rank is under their own share in absolute terms, so a
+hull and a far tree on the same day draw the same lobes and the seam matches.
+
 ## 8a. Species, habitats and stands (as built)
 
 Seventeen presets: oak, beech, birch, Scots pine, Norway spruce, hazel, hawthorn, small-leaved

@@ -761,6 +761,9 @@ private:
 
 public:
 	static constexpr int MAX_BONES = 48;
+	// The share of a crown's lobes kept with p_leaves of its leaves on (Beer's law over leaves and wood, trees.md 8h);
+	// the crown hull and VegetationField3D's far trees thin by it alike.
+	static float crown_cover_share(float p_leaves);
 	// Moss on bark (docs/ideas/trees.md section 5c): a tint at every LOD and a displaced moss
 	// shell over the bark at LOD 0, by species, height, upper faces and decay.
 	float moss_cover = 1.0f;
