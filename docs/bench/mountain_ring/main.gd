@@ -138,6 +138,7 @@ func _guide(n: String, mode: int, pts: Array[Vector3], width: float, strength: f
 	for p in pts:
 		curve.add_point(p)
 	g.curve = curve
+	g.position = -gen.position
 	gen.add_child(g)
 	return g
 
@@ -152,6 +153,12 @@ func _generate() -> void:
 	gen.guide_preview = false
 	gen.name = "Generator"
 	gen.size = Vector2(size, size)
+	if args.has("window"):
+		# --window=cx,cz,w: only a w x w piece of the world round (cx, cz), guides where they were (the fine-cell test
+		# for a nested run; its edges are plain edges, so judge the middle).
+		var wv: PackedStringArray = args["window"].split(",")
+		gen.size = Vector2(float(wv[2]), float(wv[2]))
+		gen.position = Vector3(float(wv[0]), 0, float(wv[1]))
 	gen.cell_size = float(args.get("cell", "64"))
 	gen.seed = int(args.get("seed", "3"))
 	gen.uplift = float(args.get("uplift", "3.0"))
@@ -191,9 +198,25 @@ func _generate() -> void:
 	if gen.glacial_enabled:
 		gen.glacial_ela = float(args.get("ela", str(peak * 0.65)))
 	gen.generate()
-	_log("generate %d ms, grid %s, cell %.0f m, %s" % [Time.get_ticks_msec() - t, gen.get_grid_size(), gen.cell_size, _mem()])
+	_log("generate %d ms, grid %s, cell %.0f m, relief scale %.3f, %s" % [Time.get_ticks_msec() - t, gen.get_grid_size(), gen.cell_size, gen.get_relief_scale(), _mem()])
 	_log("  stages (ms): glacial %.0f, runoff %.0f, water %.0f, droplet tiles %.0f, sky %.0f, sky light %.0f, sun horizon %.0f, write %.0f" % [gen.get_last_glacial_msec(), gen.get_last_runoff_msec(), gen.get_last_water_msec(), gen.get_last_tile_erosion_msec(), gen.get_last_sky_msec(), gen.get_last_sky_light_msec(), gen.get_last_sun_horizon_msec(), gen.get_last_write_msec()])
 	floor_h = gen.get_height(Vector3.ZERO)
+	if args.has("nest"):
+		# --nest=cx,cz,w,cell: a nested fine run (w x w at cell metres round (cx, cz)) in the world's own run; the
+		# world's heights read it there.
+		var nv: PackedStringArray = args["nest"].split(",")
+		var nest: TerrainGenerator3D = gen.duplicate()
+		nest.name = "Nest"
+		nest.size = Vector2(float(nv[2]), float(nv[2]))
+		nest.position = Vector3(float(nv[0]), 0, float(nv[1]))
+		nest.cell_size = float(nv[3])
+		if args.has("nest-blend"):
+			nest.nest_blend = float(args["nest-blend"])
+		add_child(nest)
+		nest.nest_parent = nest.get_path_to(gen)
+		var tn := Time.get_ticks_msec()
+		nest.generate()
+		_log("nest generate %d ms, grid %s, cell %.0f m, nested %s, %s" % [Time.get_ticks_msec() - tn, nest.get_grid_size(), nest.cell_size, nest.is_nested(), _mem()])
 
 
 func _face_spring() -> void:
@@ -262,6 +285,32 @@ func _report() -> void:
 		x += cs
 	_log("basin floor %.0f m; highest %.0f m at %s (%.0f m over the floor)" % [floor_h, top, top_at, top - floor_h])
 	_log("band slopes on %d cells: >45 %.1f%%, >60 %.1f%%, >75 %.2f%%" % [n, 100.0 * s45 / maxf(n, 1), 100.0 * s60 / maxf(n, 1), 100.0 * s75 / maxf(n, 1)])
+	if args.has("stat"):
+		# --stat=x0,z0,w,step: slopes over that square at that step (the same ground for runs at different cells).
+		var sv: PackedStringArray = args["stat"].split(",")
+		var x0 := float(sv[0])
+		var z0 := float(sv[1])
+		var sw := float(sv[2])
+		var st := float(sv[3])
+		var c := [0, 0, 0, 0, 0]
+		var relief := Vector2(1e9, -1e9)
+		var zz := z0
+		while zz <= z0 + sw:
+			var xx := x0
+			while xx <= x0 + sw:
+				var gx := (gen.get_height(Vector3(xx + st, 0, zz)) - gen.get_height(Vector3(xx - st, 0, zz))) / (2.0 * st)
+				var gz := (gen.get_height(Vector3(xx, 0, zz + st)) - gen.get_height(Vector3(xx, 0, zz - st))) / (2.0 * st)
+				var sl := rad_to_deg(atan(sqrt(gx * gx + gz * gz)))
+				var hh := gen.get_height(Vector3(xx, 0, zz))
+				relief = Vector2(minf(relief.x, hh), maxf(relief.y, hh))
+				c[0] += 1
+				if sl > 45.0: c[1] += 1
+				if sl > 60.0: c[2] += 1
+				if sl > 70.0: c[3] += 1
+				if sl > 75.0: c[4] += 1
+				xx += st
+			zz += st
+		_log("stat square slopes at %.0f m on %d points: >45 %.1f%%, >60 %.2f%%, >70 %.2f%%, >75 %.2f%%; heights %.0f..%.0f" % [st, c[0], 100.0 * c[1] / c[0], 100.0 * c[2] / c[0], 100.0 * c[3] / c[0], 100.0 * c[4] / c[0], relief.x, relief.y])
 	# Profiles along four bearings from the centre out across the band: how the basin meets the wall.
 	for bearing in [0.0, 90.0, 270.0, 315.0]:
 		var dir := Vector2(sin(deg_to_rad(bearing)), -cos(deg_to_rad(bearing)))

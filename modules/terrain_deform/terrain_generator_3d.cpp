@@ -352,6 +352,36 @@ bool TerrainGenerator3D::generate() {
 		return false;
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	// A parent's nests read this world: they leave it now and come back when they are made again on it.
+	_nest_detach_all();
+	// A nest (nest_parent): one-way nesting in a coarse run that already has its result (docs/ideas/steep-ranges.md,
+	// "Fix 4: a nested fine run").
+	TerrainGenerator3D *nest_up = _nest_parent_ready();
+	if (nest_up) {
+		nest_up->_nest_notify(true); // the parent's readers stop before this nest's grids change
+	}
+	if (TerrainGenerator3D *old = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(nest_parent_id))) {
+		if (old != nest_up) {
+			old->_nest_notify(true);
+		}
+		old->_nest_remove(this);
+		if (old != nest_up) {
+			old->_nest_rebake();
+			old->_nest_notify(false);
+		}
+	}
+	nest_parent_id = ObjectID();
+	if (!nest_parent.is_empty() && !nest_up) {
+		ERR_PRINT("TerrainGenerator3D: nest_parent has no result to nest in (generate it first); generating as a world of its own.");
+	}
+	nest_inflows.clear();
+	if (nest_up) {
+		// The nest's water leaves over every edge (into the parent's ground) and its levels are the parent's.
+		outlet_edges = 15;
+		ocean_edges = 0;
+		sea_level = nest_up->sea_level;
+		height_offset = nest_up->height_offset;
+	}
 	result_rect = get_world_rect();
 	result_cell = cell_size;
 	nx = int(Math::ceil(size.x / cell_size)) + 1;
@@ -385,10 +415,65 @@ bool TerrainGenerator3D::generate() {
 	radix_count.resize(65536);
 	flags.resize(n);
 	_build_uplift(up);
+	// A nest: the parent's eroded ground in the solver's units (before its relief scale) on a grid of this rect at
+	// p_dx, which holds the nest's edges (and its levels' edges) and the relaxation band.
+	const double nest_scale = nest_up ? MAX(nest_up->result_scale, 1e-9) : 1.0;
+	auto nest_base_grid = [&](int p_nx, int p_ny, double p_dx, LocalVector<double> &r_out) {
+		r_out.resize(p_nx * p_ny);
+		for (int z = 0; z < p_ny; z++) {
+			for (int x = 0; x < p_nx; x++) {
+				const real_t wx = result_rect.position.x + x * p_dx, wz = result_rect.position.y + z * p_dx;
+				r_out[z * p_nx + x] = double(sea_level) + (double(nest_up->_sample(nest_up->heights, wx, wz)) - double(nest_up->height_offset) - double(sea_level)) / nest_scale;
+			}
+		}
+	};
+	LocalVector<double> nest_base;
+	const double nest_w = nest_up ? double(nest_blend > 0.0 ? nest_blend : nest_up->result_cell * 2.0) : 0.0;
+	if (nest_up) {
+		// Uplift as the parent had it (its guides and maps), the parent's rivers entering over the edges as inflows.
+		for (int z = 0; z < ny; z++) {
+			for (int x = 0; x < nx; x++) {
+				up[z * nx + x] = double(nest_up->_sample(nest_up->uplift_field, result_rect.position.x + x * cell_size, result_rect.position.y + z * cell_size)) * 1.0e-3;
+			}
+		}
+		nest_base_grid(nx, ny, cell_size, nest_base);
+		_nest_inflows(nest_up);
+	}
 	for (int i = 0; i < n; i++) {
-		h[i] = double(sea_level) + double(initial_roughness) * _gen_hash01(uint32_t(seed), uint32_t(i));
+		h[i] = (nest_up ? nest_base[i] : double(sea_level)) + double(initial_roughness) * _gen_hash01(uint32_t(seed), uint32_t(i));
 		sed[i] = 0.0;
 	}
+	// The relaxation band of a nest (Davies and Turner 1977; the limited-area models' specified and relaxation zones,
+	// as WRF's one specified row and four relaxation rows): after each step the ground within nest_w of an edge is drawn
+	// toward the parent's, fully at the edge, falling off as the square of the distance in.
+	auto nest_relax = [&](int p_nx, int p_ny, double p_dx, double *p_h, const double *p_base) {
+		if (!nest_up || !p_base) {
+			return;
+		}
+		const int band = int(Math::ceil(nest_w / p_dx));
+		auto at = [&](int x, int z) {
+			const int d = MIN(MIN(x, p_nx - 1 - x), MIN(z, p_ny - 1 - z));
+			const double t = 1.0 - double(d) * p_dx / nest_w;
+			if (t > 0.0) {
+				const int i = z * p_nx + x;
+				p_h[i] += t * t * (p_base[i] - p_h[i]);
+			}
+		};
+		for (int z = 0; z < p_ny; z++) {
+			if (MIN(z, p_ny - 1 - z) < band) {
+				for (int x = 0; x < p_nx; x++) {
+					at(x, z);
+				}
+			} else {
+				for (int x = 0; x < MIN(band, p_nx); x++) {
+					at(x, z);
+				}
+				for (int x = MAX(p_nx - band, band); x < p_nx; x++) {
+					at(x, z);
+				}
+			}
+		}
+	};
 
 	TerrainStreamPower sp;
 	sp.p.nx = nx;
@@ -425,7 +510,12 @@ bool TerrainGenerator3D::generate() {
 	// The sea is base level: its cells are outlets, held at sea_level, so the land drains to the coast. With no sea
 	// and no outlet edge, one corner cell is the outlet so water can still leave.
 	LocalVector<uint8_t> sea_mask;
-	_build_sea_mask(sea_mask);
+	if (nest_up) {
+		sea_mask.resize(n);
+		memset(sea_mask.ptr(), 0, n); // a nest has no sea of its own: its edges are its outlets
+	} else {
+		_build_sea_mask(sea_mask);
+	}
 	has_sea = false;
 	for (int i = 0; i < n && !has_sea; i++) {
 		has_sea = sea_mask[i] != 0;
@@ -461,7 +551,8 @@ bool TerrainGenerator3D::generate() {
 	// Hard rock erodes strata_hardness times slower and stands at strata_cliff_angle, so where a river cuts down
 	// through a hard band it steps down over a cliff: a knickpoint, a waterfall where the band is thick enough.
 	LocalVector<double> strata_k, strata_talus, strata_offset, strata_depth, strata_creep;
-	double strata_time = 0.0;
+	// A nest's rock is the parent's: its layers as risen by the parent's run.
+	double strata_time = nest_up ? nest_up->result_strata_time : 0.0;
 	const double soft_talus = critical_slope > 0.0 ? TerrainDMath::tan(Math::deg_to_rad(double(critical_slope))) : 0.0;
 	const double hard_talus = TerrainDMath::tan(Math::deg_to_rad(double(strata_cliff_angle)));
 	auto strata_weight = [&](double q) -> double {
@@ -561,7 +652,8 @@ bool TerrainGenerator3D::generate() {
 		glac_mid.p.converged = false;
 		mid = &glac_mid;
 	}
-	const bool glacial = glacial_enabled && glacial_erosion > 0.0;
+	// A nest keeps the parent's ice ages (in the ground it starts from): ice flowing in over its edges is not modelled.
+	const bool glacial = glacial_enabled && glacial_erosion > 0.0 && !nest_up;
 	uint64_t glacial_usec = 0;
 	int glacial_count = 0;
 	// Rock quality under the ice: joint density varies over hundreds of metres, and glaciers quarry well-jointed rock
@@ -614,7 +706,15 @@ bool TerrainGenerator3D::generate() {
 	// initial roughness, so flats break the same way) and runs refine_steps to grow its own small valleys,
 	// hillslopes and talus. Uplift is restricted by full weighting, outlets and the sea by injection.
 	int levels = 0;
-	{
+	if (nest_up) {
+		// A nest refines the parent's grid down to its own as the V-cycle's finer levels over this rect only (fixed
+		// refinement patches, Berger and Oliger 1984, at a ratio of 2 a level): from the parent's cell, halving.
+		int l = 0;
+		while (l < 8 && double(cell_size) * double(1 << (l + 1)) <= double(nest_up->result_cell) * 1.001 && (nx - 1) % (1 << (l + 1)) == 0 && (ny - 1) % (1 << (l + 1)) == 0) {
+			l++;
+		}
+		levels = l;
+	} else {
 		int cx = nx, cz = ny;
 		const int max_levels = coarse_levels < 0 ? 8 : coarse_levels;
 		while (levels < max_levels && (cx - 1) % 2 == 0 && (cz - 1) % 2 == 0 && (cx - 1) / 2 + 1 >= (coarse_levels < 0 ? 129 : 9) && (cz - 1) / 2 + 1 >= (coarse_levels < 0 ? 129 : 9)) {
@@ -624,15 +724,20 @@ bool TerrainGenerator3D::generate() {
 		}
 	}
 	double change = 0.0;
+	sp.b.base_height = nest_up ? nest_base.ptr() : nullptr;
 	if (levels == 0) {
 		strata_prepare(nx, ny, cell_size);
-		for (int s = 0; s < steps; s++) {
+		// A nest that cannot refine level by level (its cell is not a power of two below the parent's, or its size not
+		// a multiple): refine_steps on its own grid from the parent's ground.
+		const int run_steps = nest_up ? refine_steps : steps;
+		for (int s = 0; s < run_steps; s++) {
 			change = strata_step(n, h.ptr(), up.ptr());
+			nest_relax(nx, ny, cell_size, h.ptr(), nest_base.ptr());
 		}
 	} else {
 		struct Level {
 			int nx = 0, ny = 0;
-			LocalVector<double> up, h, sed, inflow, sill, level;
+			LocalVector<double> up, h, sed, inflow, sill, level, base;
 			LocalVector<uint8_t> outlet;
 		};
 		LocalVector<Level> lv;
@@ -670,6 +775,9 @@ bool TerrainGenerator3D::generate() {
 					}
 				}
 			}
+			if (nest_up) {
+				nest_base_grid(c.nx, c.ny, double(cell_size) * double(1 << l), c.base);
+			}
 		}
 		const uint8_t *fine_outlet = sp.b.outlet;
 		auto run = [&](int l, double *p_h, double *p_sed, int p_steps) {
@@ -681,6 +789,8 @@ bool TerrainGenerator3D::generate() {
 			sp.b.sediment = p_sed;
 			sp.b.uplift = l == 0 ? up.ptr() : L.up.ptr();
 			sp.b.outlet = l == 0 ? fine_outlet : (L.outlet.is_empty() ? nullptr : L.outlet.ptr());
+			const double *base = nest_up ? (l == 0 ? nest_base.ptr() : L.base.ptr()) : nullptr;
+			sp.b.base_height = base;
 			sp.invalidate_outlets();
 			if (!inflow_points.is_empty()) {
 				if (l == 0) {
@@ -697,6 +807,7 @@ bool TerrainGenerator3D::generate() {
 			strata_prepare(L.nx, L.ny, sp.p.dx);
 			for (int s = 0; s < p_steps; s++) {
 				change = strata_step(L.nx * L.ny, p_h, sp.b.uplift);
+				nest_relax(L.nx, L.ny, sp.p.dx, p_h, base);
 			}
 		};
 		// Coarsest level: the full run from the initial roughness.
@@ -706,10 +817,12 @@ bool TerrainGenerator3D::generate() {
 			L.sed.resize(L.nx * L.ny);
 			for (int i = 0; i < L.nx * L.ny; i++) {
 				const bool o = !L.outlet.is_empty() && L.outlet[i];
-				L.h[i] = o ? double(sea_level) : double(sea_level) + double(initial_roughness) * _gen_hash01(uint32_t(seed), uint32_t(i));
+				L.h[i] = nest_up ? L.base[i] : (o ? double(sea_level) : double(sea_level) + double(initial_roughness) * _gen_hash01(uint32_t(seed), uint32_t(i)));
 				L.sed[i] = 0.0;
 			}
-			run(levels, L.h.ptr(), L.sed.ptr(), steps);
+			if (!nest_up) {
+				run(levels, L.h.ptr(), L.sed.ptr(), steps); // a nest's coarsest level is the parent's ground as it is
+			}
 		}
 		for (int l = levels - 1; l >= 0; l--) {
 			Level &c = lv[l + 1];
@@ -758,6 +871,7 @@ bool TerrainGenerator3D::generate() {
 		sp.b.inflow_area = inflow_fine.is_empty() ? nullptr : inflow_fine.ptr();
 		sp.b.sill = sill_fine.is_empty() ? nullptr : sill_fine.ptr();
 		sp.b.sill_level = level_fine.is_empty() ? nullptr : level_fine.ptr();
+		sp.b.base_height = nest_up ? nest_base.ptr() : nullptr;
 	}
 	// The last glaciation, after the rivers: its basins are left as they are (lakes, _basin_lakes), so the routing
 	// below runs on a filled copy.
@@ -2378,7 +2492,8 @@ bool TerrainGenerator3D::generate() {
 	sp.b.talus_cell = nullptr;
 	sp.b.hard_depth = nullptr;
 	sp.b.diffusion_scale = nullptr;
-	last_steps = levels > 0 ? steps + levels * refine_steps : steps;
+	last_steps = nest_up ? MAX(levels, 1) * refine_steps : (levels > 0 ? steps + levels * refine_steps : steps);
+	result_strata_time = strata_time;
 	last_deposition_passes = sp.deposition_pass_total;
 	last_coarse_levels = levels;
 	last_change = real_t(change);
@@ -2387,7 +2502,9 @@ bool TerrainGenerator3D::generate() {
 	for (int i = 0; i < n; i++) {
 		hmax = MAX(hmax, h[i]);
 	}
-	const double scale = (max_height > 0.0 && hmax > sea_level) ? (double(max_height) - sea_level) / (hmax - sea_level) : 1.0;
+	// A nest takes the parent's relief scale, so its ground meets the parent's at the edges.
+	const double scale = nest_up ? nest_scale : ((max_height > 0.0 && hmax > sea_level) ? (double(max_height) - sea_level) / (hmax - sea_level) : 1.0);
+	result_scale = scale;
 
 	result_min = float(sea_level + height_offset);
 	result_max = float(sea_level + (hmax - sea_level) * scale + height_offset);
@@ -2676,6 +2793,11 @@ bool TerrainGenerator3D::generate() {
 	}
 	last_generate_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	emit_signal(SNAME("generated"));
+	if (nest_up) {
+		nest_up->_nest_add(this);
+		nest_parent_id = nest_up->get_instance_id();
+		nest_up->_nest_notify(false);
+	}
 	return true;
 }
 
@@ -3327,7 +3449,26 @@ float TerrainGenerator3D::SculptFine::at(real_t p_x, real_t p_z) const {
 	return Math::lerp(Math::lerp(d[z0 * w + x0], d[z0 * w + x1], ax), Math::lerp(d[z1 * w + x0], d[z1 * w + x1], ax), az) * scale;
 }
 
+// The ground at (x, z): a nest's inside its rect, blended into this world's own over the nest's relaxation band.
 float TerrainGenerator3D::_ground(real_t p_x, real_t p_z) const {
+	for (const TerrainGenerator3D *nest : nest_list) {
+		const Rect2 &r = nest->result_rect;
+		const real_t d = MIN(MIN(p_x - r.position.x, r.position.x + r.size.x - p_x), MIN(p_z - r.position.y, r.position.y + r.size.y - p_z));
+		if (d < 0.0) {
+			continue;
+		}
+		const real_t w = nest->nest_w_world;
+		const float g_nest = nest->_ground(p_x, p_z);
+		if (d >= w || Math::is_nan(g_nest)) {
+			return Math::is_nan(g_nest) ? _ground_own(p_x, p_z) : g_nest;
+		}
+		const float t = float(Math::smoothstep(real_t(0.0), w, d));
+		return Math::lerp(_ground_own(p_x, p_z), g_nest, t);
+	}
+	return _ground_own(p_x, p_z);
+}
+
+float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 	float g = _ground_detail(p_x, p_z);
 	if (Math::is_nan(g)) {
 		return g;
@@ -6862,8 +7003,8 @@ void TerrainGenerator3D::_bake_tile_flow_texture() {
 }
 
 void TerrainGenerator3D::_publish_globals() {
-	if (!publish_shader_globals || geology_texture.is_null() || !is_inside_tree()) {
-		return;
+	if (!publish_shader_globals || geology_texture.is_null() || !is_inside_tree() || !nest_parent.is_empty()) {
+		return; // a nest's ground is read through its parent, whose maps the materials keep
 	}
 	if (sand_interdune_dirty) {
 		_bake_sand_interdune();
@@ -7375,7 +7516,8 @@ void TerrainGenerator3D::_bake_sky() {
 	sun_heights.clear();
 	sun_azimuth_done = -1000.0;
 	sky_nx = sky_ny = 0;
-	if (!sky_occlusion || nx < 2 || ny < 2) {
+	if (!sky_occlusion || nx < 2 || ny < 2 || !nest_parent.is_empty()) {
+		// (A nest's sky and sun are its parent's maps, baked over the nest's ground through the parent's.)
 		sky_texture.unref();
 		last_sky_msec = 0.0;
 		return;
@@ -7596,6 +7738,10 @@ void TerrainGenerator3D::_sky_light_ready(const Ref<Image> &p_pano) {
 /* The fine sky window on a large world (docs/ideas/steep-ranges.md, "Sky occlusion near the camera") */
 
 TerrainGenerator3D::~TerrainGenerator3D() {
+	_nest_detach_all();
+	if (TerrainGenerator3D *p = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(nest_parent_id))) {
+		p->_nest_remove(this);
+	}
 	_sun_near_finish(true);
 	if (sky_near_group >= 0) {
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sky_near_group);
@@ -8148,6 +8294,7 @@ void TerrainGenerator3D::_retire_globals() {
 void TerrainGenerator3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_EXIT_TREE: {
+			_nest_leave();
 			_retire_globals();
 			const Callable kcb = callable_mp(this, &TerrainGenerator3D::_on_karst_changed);
 			if (WorldContracts::caves()->is_connected(SNAME("karst_changed"), kcb)) {
@@ -9455,6 +9602,9 @@ float TerrainGenerator3D::_apply_lips(real_t p_x, real_t p_z, float p_g) const {
 
 LocalVector<TerrainGenerator3D::InflowPoint> TerrainGenerator3D::_inflow_points() const {
 	LocalVector<InflowPoint> pts;
+	for (const InflowPoint &ip : nest_inflows) {
+		pts.push_back(ip); // a nest: the parent's rivers entering over its edges
+	}
 	for (int m = 0; m < inflows.size(); m++) {
 		const Node3D *marker = Object::cast_to<Node3D>(get_node_or_null(inflows[m]));
 		if (!marker) {
@@ -9503,6 +9653,9 @@ void TerrainGenerator3D::_guides(LocalVector<TerrainGuide3D *> &r_out, Node *p_n
 		Node *c = node->get_child(i);
 		if (TerrainGuide3D *g = Object::cast_to<TerrainGuide3D>(c)) {
 			r_out.push_back(g);
+		}
+		if (Object::cast_to<TerrainGenerator3D>(c)) {
+			continue; // another generator's (a nest's) guides are its own
 		}
 		_guides(r_out, c);
 	}
@@ -11317,6 +11470,144 @@ void TerrainGenerator3D::guide_changed() {
 	set_process_internal(true);
 }
 
+/* Nesting (docs/ideas/steep-ranges.md, "Fix 4: a nested fine run") */
+
+TerrainGenerator3D *TerrainGenerator3D::_nest_parent_ready() const {
+	if (nest_parent.is_empty() || !is_inside_tree()) {
+		return nullptr;
+	}
+	TerrainGenerator3D *p = Object::cast_to<TerrainGenerator3D>(get_node_or_null(nest_parent));
+	if (!p || p == this || p->nx < 2 || p->heights.size() != uint32_t(p->nx * p->ny) || p->uplift_field.size() != p->heights.size() || p->drainage.size() != p->heights.size()) {
+		return nullptr;
+	}
+	return p;
+}
+
+// The parent's rivers that enter the nest: every parent node outside the rect (within a cell of it) whose steepest
+// way down leads inside brings its drainage area in there, as an inflow marker would.
+void TerrainGenerator3D::_nest_inflows(const TerrainGenerator3D *p_parent) {
+	nest_inflows.clear();
+	const TerrainGenerator3D *pp = p_parent;
+	const Rect2 r = get_world_rect();
+	const Rect2 inner = r.grow(-real_t(cell_size));
+	const real_t pc = pp->result_cell;
+	const Vector2 o = pp->result_rect.position;
+	const int x0 = MAX(int(Math::floor((r.position.x - o.x) / pc)) - 1, 0), x1 = MIN(int(Math::ceil((r.get_end().x - o.x) / pc)) + 1, pp->nx - 1);
+	const int z0 = MAX(int(Math::floor((r.position.y - o.y) / pc)) - 1, 0), z1 = MIN(int(Math::ceil((r.get_end().y - o.y) / pc)) + 1, pp->ny - 1);
+	static const int DX[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
+	static const int DZ[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+	for (int z = z0; z <= z1; z++) {
+		for (int x = x0; x <= x1; x++) {
+			const Vector2 p = o + Vector2(x, z) * pc;
+			if (inner.has_point(p)) {
+				continue;
+			}
+			const float h = pp->heights[z * pp->nx + x];
+			int best = -1;
+			float best_s = 0.0f;
+			for (int k = 0; k < 8; k++) {
+				const int xx = x + DX[k], zz = z + DZ[k];
+				if (xx < 0 || zz < 0 || xx >= pp->nx || zz >= pp->ny) {
+					continue;
+				}
+				const float sl = (h - pp->heights[zz * pp->nx + xx]) / (k < 4 ? 1.0f : float(Math::SQRT2));
+				if (sl > best_s) {
+					best_s = sl;
+					best = k;
+				}
+			}
+			if (best < 0) {
+				continue;
+			}
+			const Vector2 q = o + Vector2(x + DX[best], z + DZ[best]) * pc;
+			if (!inner.has_point(q)) {
+				continue;
+			}
+			// Where the river crosses the edge: along the way from p to q, the point just inside the rect.
+			const Vector2 d = q - p;
+			real_t t = 0.0;
+			for (int a = 0; a < 2; a++) {
+				if (p[a] < inner.position[a] && d[a] > 0.0) {
+					t = MAX(t, (inner.position[a] - p[a]) / d[a]);
+				} else if (p[a] > inner.get_end()[a] && d[a] < 0.0) {
+					t = MAX(t, (inner.get_end()[a] - p[a]) / d[a]);
+				}
+			}
+			InflowPoint ip;
+			ip.position = p + d * CLAMP(t, real_t(0.0), real_t(1.0));
+			ip.area = double(pp->drainage[z * pp->nx + x]);
+			if (ip.area > 0.0) {
+				nest_inflows.push_back(ip);
+			}
+		}
+	}
+}
+
+void TerrainGenerator3D::_nest_add(TerrainGenerator3D *p_nest) {
+	if (nest_list.find(p_nest) < 0) {
+		nest_list.push_back(p_nest);
+	}
+	p_nest->nest_w_world = p_nest->nest_blend > 0.0 ? p_nest->nest_blend : result_cell * 2.0f;
+	_nest_rebake();
+}
+
+// The maps baked from this world's ground (sky occlusion, the sun's horizons and their windows) read the nests'
+// ground too: baked again when one comes or goes, or the fine valleys sit under the coarse ground's horizon.
+void TerrainGenerator3D::_nest_rebake() {
+	if (nx < 2 || heights.size() != uint32_t(nx * ny)) {
+		return;
+	}
+	_bake_sky();
+	if (is_inside_tree()) {
+		_publish_globals();
+	}
+}
+
+void TerrainGenerator3D::_nest_remove(TerrainGenerator3D *p_nest) {
+	const int64_t k = nest_list.find(p_nest);
+	if (k >= 0) {
+		nest_list.remove_at(k);
+	}
+}
+
+void TerrainGenerator3D::_nest_detach_all() {
+	for (TerrainGenerator3D *nest : nest_list) {
+		nest->nest_parent_id = ObjectID();
+	}
+	nest_list.clear();
+}
+
+void TerrainGenerator3D::_nest_notify(bool p_begin) {
+	// The parent's readers (Landscape3D's streaming) stop before the nest's grids change, and rebuild after.
+	emit_signal(p_begin ? SNAME("changing") : SNAME("generated"));
+}
+
+void TerrainGenerator3D::_nest_leave() {
+	if (TerrainGenerator3D *p = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(nest_parent_id))) {
+		p->_nest_notify(true);
+		p->_nest_remove(this);
+		p->_nest_rebake();
+		p->_nest_notify(false);
+	}
+	nest_parent_id = ObjectID();
+}
+
+void TerrainGenerator3D::set_nest_parent(const NodePath &p_path) {
+	if (nest_parent == p_path) {
+		return;
+	}
+	_nest_leave();
+	nest_parent = p_path;
+}
+
+int TerrainGenerator3D::get_nest_count() const {
+	return int(nest_list.size());
+}
+
+bool TerrainGenerator3D::is_nested() const {
+	return nest_parent_id.is_valid() && ObjectDB::get_instance(nest_parent_id) != nullptr;
+}
+
 void TerrainGenerator3D::_brushes(LocalVector<TerrainBrush3D *> &r_out, Node *p_node) const {
 	const Node *node = p_node ? p_node : this;
 	for (int i = 0; i < node->get_child_count(); i++) {
@@ -11325,6 +11616,9 @@ void TerrainGenerator3D::_brushes(LocalVector<TerrainBrush3D *> &r_out, Node *p_
 			if (b->is_enabled() && b->is_inside_tree()) {
 				r_out.push_back(b);
 			}
+		}
+		if (Object::cast_to<TerrainGenerator3D>(c)) {
+			continue; // another generator's (a nest's) brushes are its own
 		}
 		_brushes(r_out, c);
 	}
@@ -12129,6 +12423,13 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_spray_cell"), &TerrainGenerator3D::get_spray_cell);
 	ClassDB::bind_method(D_METHOD("get_spray_potential", "global_position"), &TerrainGenerator3D::get_spray_potential);
 	ClassDB::bind_method(D_METHOD("get_spray_image"), &TerrainGenerator3D::get_spray_image);
+	ClassDB::bind_method(D_METHOD("set_nest_parent", "path"), &TerrainGenerator3D::set_nest_parent);
+	ClassDB::bind_method(D_METHOD("get_nest_parent"), &TerrainGenerator3D::get_nest_parent);
+	ClassDB::bind_method(D_METHOD("set_nest_blend", "metres"), &TerrainGenerator3D::set_nest_blend);
+	ClassDB::bind_method(D_METHOD("get_nest_blend"), &TerrainGenerator3D::get_nest_blend);
+	ClassDB::bind_method(D_METHOD("get_nest_count"), &TerrainGenerator3D::get_nest_count);
+	ClassDB::bind_method(D_METHOD("is_nested"), &TerrainGenerator3D::is_nested);
+	ClassDB::bind_method(D_METHOD("get_relief_scale"), &TerrainGenerator3D::get_relief_scale);
 	ClassDB::bind_method(D_METHOD("set_spray_window", "enable"), &TerrainGenerator3D::set_spray_window);
 	ClassDB::bind_method(D_METHOD("get_spray_window"), &TerrainGenerator3D::get_spray_window);
 	ClassDB::bind_method(D_METHOD("get_spray_window_rect"), &TerrainGenerator3D::get_spray_window_rect);
@@ -12425,6 +12726,10 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gorge_rate", PROPERTY_HINT_RANGE, "0,0.1,0.0001,or_greater"), "set_gorge_rate", "get_gorge_rate");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "spray_cell", PROPERTY_HINT_RANGE, "0,32,0.5,suffix:m"), "set_spray_cell", "get_spray_cell");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "spray_window"), "set_spray_window", "get_spray_window");
+	ADD_GROUP("Nest", "nest_");
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "nest_parent", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "TerrainGenerator3D"), "set_nest_parent", "get_nest_parent");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "nest_blend", PROPERTY_HINT_RANGE, "0,4096,1,or_greater,suffix:m"), "set_nest_blend", "get_nest_blend");
+	ADD_GROUP("", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sky_occlusion"), "set_sky_occlusion", "is_sky_occlusion_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_cell", PROPERTY_HINT_RANGE, "1,64,0.5,suffix:m"), "set_sky_cell", "get_sky_cell");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sky_far_cell", PROPERTY_HINT_RANGE, "1,256,1,suffix:m"), "set_sky_far_cell", "get_sky_far_cell");

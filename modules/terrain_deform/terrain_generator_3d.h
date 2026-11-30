@@ -782,6 +782,27 @@ private:
 	Node *_get_terrain_node() const;
 	// The final ground at a world point: simulated (bicubic) plus the detail filter.
 	float _ground(real_t p_x, real_t p_z) const;
+	float _ground_own(real_t p_x, real_t p_z) const;
+	// Nesting (docs/ideas/steep-ranges.md, "Fix 4: a nested fine run"): a generator whose nest_parent is another one
+	// with a result runs as the finer levels of that one's V-cycle over its own rect (edges held at the parent's
+	// ground, the parent's rivers entering as inflows, a relaxation band nest_blend wide), and the parent's ground
+	// reads it there (nest_list), blended over that band.
+	NodePath nest_parent;
+	real_t nest_blend = 0.0; // m; 0: two of the parent's cells
+	real_t nest_w_world = 0.0; // the band in use (set by the parent)
+	ObjectID nest_parent_id; // the parent this nest's result is read through
+	LocalVector<TerrainGenerator3D *> nest_list; // on a parent: its nests with a result
+	LocalVector<InflowPoint> nest_inflows;
+	double result_scale = 1.0; // the relief scale of the last run (max_height)
+	double result_strata_time = 0.0; // years the rock layers have risen by the end of the last run
+	TerrainGenerator3D *_nest_parent_ready() const;
+	void _nest_inflows(const TerrainGenerator3D *p_parent);
+	void _nest_add(TerrainGenerator3D *p_nest);
+	void _nest_remove(TerrainGenerator3D *p_nest);
+	void _nest_detach_all();
+	void _nest_notify(bool p_begin);
+	void _nest_leave();
+	void _nest_rebake();
 	struct FillJob {
 		const TerrainGenerator3D *gen;
 		real_t x0;
@@ -890,6 +911,12 @@ public:
 		}
 		for (const Hole &h : holes) {
 			p_add(&h.box, sizeof(h.box));
+		}
+		// Nests: their ground is read through this one's.
+		for (const TerrainGenerator3D *nest : nest_list) {
+			const real_t w = nest->nest_w_world;
+			p_add(&w, sizeof(w));
+			nest->hash_result(p_add);
 		}
 		// The sculpt layers' painted maps, finer than the grids (get_height reads them).
 		for (const SculptFine &f : sculpt_fine) {
@@ -1322,6 +1349,13 @@ public:
 	Rect2 get_spray_window_rect() const;
 	int get_spray_blocks() const;
 	bool update_spray_focus(const Vector3 &p_focus);
+	void set_nest_parent(const NodePath &p_path);
+	NodePath get_nest_parent() const { return nest_parent; }
+	void set_nest_blend(real_t p_metres) { nest_blend = MAX(p_metres, real_t(0.0)); }
+	real_t get_nest_blend() const { return nest_blend; }
+	int get_nest_count() const;
+	bool is_nested() const;
+	real_t get_relief_scale() const { return real_t(result_scale); }
 	void set_sky_occlusion(bool p_enable);
 	bool is_sky_occlusion_enabled() const { return sky_occlusion; }
 	void set_sky_cell(real_t p_cell) { sky_cell = MAX(p_cell, real_t(1.0)); }

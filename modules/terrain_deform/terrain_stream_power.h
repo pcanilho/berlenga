@@ -123,6 +123,9 @@ public:
 		const double *sill = nullptr;
 		// Optional height a sill node is not worn below (NaN: none), as long as uplift has raised it that high.
 		const double *sill_level = nullptr;
+		// Optional height per outlet cell (null: base_level everywhere): a nested run's edges held at the heights of
+		// the coarse run round it (one-way nesting, the specified zone of a limited-area model).
+		const double *base_height = nullptr;
 	};
 
 	Params p;
@@ -181,7 +184,7 @@ public:
 		// Uplift.
 		for (int i = 0; i < n; i++) {
 			if (is_outlet(i)) {
-				h[i] = p.base_level;
+				h[i] = b.base_height ? b.base_height[i] : p.base_level;
 			} else {
 				h[i] += p.dt * b.uplift[i];
 			}

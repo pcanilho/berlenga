@@ -379,6 +379,48 @@ Results on the ring (4 m spacing, cloud): 25,002 of 48,400 blocks hold cells (41
 copies in 4 ms (parallel over block rows). The full map image and 400 bilinear probes at the falls are bit-exact with
 the dense grid (hash fbe33a4c..., probe sum 1352.646120817). `TerrainGenerator3D.spray_window` (on).
 
+#### Fix 4: a nested fine run (30 Nov, built)
+
+Measured first (ring, `--glacial=0`, detail off, slopes sampled every 8 m over the same 4 x 4 km of the north wall
+with `--stat=-2000,-24000,4000,8`):
+
+| run | >60 deg | >70 deg | >75 deg | time |
+| --- | --- | --- | --- | --- |
+| whole world 128 m | 19.8% | 2.2% | 0.17% | 30 s |
+| whole world 64 m (band stats at the cell) | 14.8% at the cell | | 0.00% | 3 min, 1.7 GB |
+| whole world 32 m (band stats at the cell) | 15.0% at the cell | | 0.01% | 8 min, 2.4 GB |
+| 128 m + 8 km nest at 16 m | 23.5% | 1.0% | 0.14% | +62 s |
+| 128 m, `critical_slope` 60 | 57.7% | 14.1% | 1.5% | 30 s |
+| 128 m, `critical_slope` 60, + 16 m nest | 75.4% | 6.6% | 0.42% | +64 s |
+| 128 m, `critical_slope` 70, + 16 m nest | 66.0% | 25.1% | 0.61% | +64 s |
+
+So the grid does not set how steep the walls are: the rock does (`critical_slope`, the hard bands' 75 degrees,
+the glacial troughs, which these runs leave off). What the fine run adds is form: spurs, gullies and sharp crests a
+128 m grid cannot hold (frames in fork/terrain/ring/nest-*.png). An earlier standalone 8 km test at 16 m read 54%
+past 60 degrees, but it drained to one side and got a larger relief scale (2.07 against the world's 1.69): another
+landscape, not the same ground finer.
+
+The technique: one-way nesting as limited-area weather models do it (a fine domain inside a coarse one whose edges
+it takes: a specified zone and a relaxation zone, one row and four rows as WRF's typical real-data values,
+Skamarock et al. 2008, NCAR TN-475, Fig. 6.1; the relaxation is Davies and Turner 1977's), on fixed refinement
+patches as in adaptive mesh refinement (Berger and Oliger 1984, J. Comput. Phys. 53; report version 1982, p. 17:
+the fine grid's boundary values are interpolated from the coarse grid; integer refinement ratios). Here the patch is the finer levels of our coarse-to-fine V-cycle (Tzathas et
+al. 2024) over the nest's rect:
+
+- `TerrainGenerator3D.nest_parent` points a generator at a coarser one that has its result. Its `generate()` takes
+  the parent's eroded ground (before the relief scale) and uplift, and halves from the parent's cell to its own (64,
+  32, 16 m for a 128 m parent), `refine_steps` at each level. Its edge nodes are outlets held at the parent's heights
+  (`TerrainStreamPower` `base_height`), and after every step the ground within `nest_blend` (default two parent
+  cells) of an edge is drawn toward the parent's with weight (1 - d/w)^2. Rivers entering over the edges come in as inflows:
+  every parent node outside whose steepest way down leads inside brings its drainage area. The rock layers are the
+  parent's (its strata time); the ice ages are the parent's (a nest does not run its own glacial stage).
+- The parent's `get_height`/`sample_heights` (and so Landscape3D, the sky and sun maps, rebaked when a nest comes or
+  goes) read the nest inside its rect, blended into its own ground over the band. A nest publishes no shader
+  globals. `hash_result` takes the nests in, so cached pages follow them. Making the parent again lets go of its
+  nests; make them again after it.
+- Not yet: a nest's water, falls, geology and spray are read from the nest only through its own methods; the
+  parent's maps for materials (geology, rock, spray) stay the coarse ones. Next if the nest stays.
+
 ## Falls that start on the face: spring lines (29 Nov, Paulo's pick, second half)
 
 Where water leaves a wall with no stream above it, it is groundwater: a permeable bed (jointed sandstone,

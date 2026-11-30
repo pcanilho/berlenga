@@ -500,6 +500,18 @@
 				The nebkhas of the last [method generate] whose plant stands inside [param rect]: (x, ground y at the mound's top, z, mound height in m). Each mound is sand trapped by one shrub, so a vegetation system places a shrub (taller and wider for higher mounds) at each. Their tails point downwind along [member sand_sea_wind_angle]. Deterministic for the seed.
 			</description>
 		</method>
+		<method name="get_nest_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many nests (generators whose [member nest_parent] is this one) this world's ground reads now.
+			</description>
+		</method>
+		<method name="get_relief_scale" qualifiers="const">
+			<return type="float" />
+			<description>
+				The factor the last [method generate] scaled the eroded relief by to reach [member max_height] (1 without it). A nest uses its parent's.
+			</description>
+		</method>
 		<method name="get_river_sites" qualifiers="const">
 			<return type="Array" />
 			<param index="0" name="min_area" type="float" default="100000.0" />
@@ -768,6 +780,12 @@
 			<param index="0" name="global_position" type="Vector3" />
 			<description>
 				Whether the ground at [param global_position]'s x and z lies inside a hole.
+			</description>
+		</method>
+		<method name="is_nested" qualifiers="const">
+			<return type="bool" />
+			<description>
+				[code]true[/code] when this generator's last [method generate] ran as a nest in [member nest_parent] and that parent reads it (until the parent is generated again).
 			</description>
 		</method>
 		<method name="is_sky_window_used" qualifiers="const">
@@ -1061,6 +1079,12 @@
 		</member>
 		<member name="nebkha_density" type="float" setter="set_nebkha_density" getter="get_nebkha_density" default="1.0">
 			Nebkhas (coppice dunes) on the sand sea's thin sand: mounds of sand held by a shrub, a dome round the plant 0.2 to 3.5 m high (mostly about 1 m) with its flanks under the angle of repose and a tail in its lee of up to five heights; a quarter are wearing down, lower and wider (Hesp 1981; Tengberg 1995; Cheng et al. 2024; Charbonneau et al. 2026). They lie in patches where the sea's sand is under 3 m deep (interdune flats and the thinning margins), on gentle ground, out of gullies and off water, on sites some 10 m apart; 1 keeps up to 90% of the suitable sites in a patch, 0 builds none. [method get_nebkhas] lists them for planting.
+		</member>
+		<member name="nest_blend" type="float" setter="set_nest_blend" getter="get_nest_blend" default="0.0">
+			Width in metres of a nest's relaxation band along its edges: the solve draws the ground there toward the parent's (fully at the edge, as the square of the distance in), and the parent's heights blend from its own ground into the nest's over it. 0: two of the parent's cells.
+		</member>
+		<member name="nest_parent" type="NodePath" setter="set_nest_parent" getter="get_nest_parent" default="NodePath(&quot;&quot;)">
+			A coarser [TerrainGenerator3D] that has its result: [method generate] then runs this generator as a nest in it (one-way nesting, as a limited-area weather model in its parent run). It starts from the parent's eroded ground and uplift and refines from the parent's cell to [member cell_size], halving ([member refine_steps] at each level; make [member size] a multiple of the parent's cell and the cell a power of two below it). Its edges are held at the parent's ground with a relaxation band [member nest_blend] wide, the parent's rivers entering over them come in as inflows, and it takes the parent's rock layers, relief scale, [member sea_level] and [member height_offset] (its [member outlet_edges] become all four and [member ocean_edges] none; it runs no glacial stage of its own). The parent's [method get_height] and [method sample_heights] (and so [Landscape3D]) then read the nest inside its rect, and the parent bakes its sky and sun maps again over it. A nest publishes no shader globals. Generating the parent again lets go of its nests: generate them again after it.
 		</member>
 		<member name="oasis_count" type="int" setter="set_oasis_count" getter="get_oasis_count" default="3">
 			Springs on each sand sea, where a confined aquifer reaches its lowest interdune floors (Siwa, Farafra): sites on a 48 m lattice where the sand is thin, scored by how far the floor lies under the ground 120 m round, the deepest kept at least 400 m apart, the still water 0.6 m under the lowest ground at the site. [method get_springs] lists them. 0: none.
