@@ -18,6 +18,7 @@
 
 #include "leaf_fall_3d.h"
 
+#include "plant_generator.h"
 #include "tree_generator.h"
 #include "vegetation_field_3d.h"
 
@@ -761,6 +762,36 @@ void LeafFall3D::_refresh_auto_crowns(const WorldWeather *p_weather, const Vecto
 		for (int i = 0; i < near.size(); i++) {
 			const Dictionary d = near[i];
 			const int preset = d.get("preset", -1);
+			const int plant_preset = d.get("plant_preset", -1);
+			if ((preset < 0 || preset >= TreeGenerator::PRESET_MAX) && plant_preset >= 0 && plant_preset < PlantGenerator::PRESET_MAX) {
+				// A ground plant with a crown (bamboo): evergreen, its leaves torn off by the wind (wind_shed) and a few
+				// old ones shed every day (shed_rate's twentieth, as storms take a tree's green leaves in summer).
+				const int key = -1 - plant_preset;
+				int pkind = -1;
+				const int *pk = preset_kind.getptr(key);
+				if (pk) {
+					pkind = *pk;
+				} else if (kinds.size() < 512) {
+					pkind = add_plant_kinds(plant_preset, auto_season, 6);
+					preset_kind[key] = pkind;
+				}
+				if (pkind < 0) {
+					continue;
+				}
+				const Vector3 pos = d.get("position", Vector3());
+				const float h = d.get("height", 6.0f);
+				const float base = d.get("crown_base", h * 0.4f);
+				const float r = MAX(float(d.get("crown_radius", 1.0f)), 0.2f);
+				Crown c;
+				c.center = pos + Vector3(0, (base + h) * 0.5f, 0);
+				c.radii = Vector3(r, MAX((h - base) * 0.5f, 0.3f), r);
+				c.kind = pkind;
+				c.leaves = leaf_area_index * Math::PI * r * r / MAX(kinds[pkind].area, 1e-5f);
+				c.shed_daily = shed_rate * 0.05f;
+				c.automatic = true;
+				crowns.push_back(c);
+				continue;
+			}
 			if (preset < 0 || preset >= TreeGenerator::PRESET_MAX) {
 				continue;
 			}
@@ -882,6 +913,23 @@ int LeafFall3D::add_kind(const Ref<Mesh> &p_mesh, float p_length, float p_area, 
 	return kinds.size() - 1;
 }
 
+// A ground plant's leaves (PlantGenerator.make_leaf_mesh: bamboo's), fresh: the wind tears them off green or yellowed.
+int LeafFall3D::add_plant_kinds(int p_preset, const Dictionary &p_season, int p_variants) {
+	ERR_FAIL_INDEX_V(p_preset, int(PlantGenerator::PRESET_MAX), -1);
+	const PlantGenerator::Preset preset = PlantGenerator::Preset(p_preset);
+	const Dictionary ph = PlantGenerator::get_leaf_physics(preset);
+	const int first = kinds.size();
+	const int n = CLAMP(p_variants, 1, 16);
+	for (int v = 0; v < n; v++) {
+		add_kind(PlantGenerator::make_leaf_mesh(preset, p_season, v), ph.get("length", 0.1f), ph.get("area", 0.002f), ph.get("mass_fresh", 0.0002f), ph.get("flutter", 1.0f));
+	}
+	for (int i = first; i < first + n; i++) {
+		kinds[i].group_first = first;
+		kinds[i].group_count = n;
+	}
+	return first;
+}
+
 int LeafFall3D::add_tree_kinds(int p_preset, const Dictionary &p_season, int p_variants, bool p_dry) {
 	const TreeGenerator::Preset preset = TreeGenerator::Preset(p_preset);
 	const Dictionary ph = TreeGenerator::get_leaf_physics(preset);
@@ -983,6 +1031,7 @@ void LeafFall3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_weather_map"), &LeafFall3D::get_weather_map);
 	ClassDB::bind_method(D_METHOD("add_kind", "mesh", "length", "area", "mass", "flutter"), &LeafFall3D::add_kind);
 	ClassDB::bind_method(D_METHOD("add_tree_kinds", "preset", "season", "variants", "dry"), &LeafFall3D::add_tree_kinds, DEFVAL(4), DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("add_plant_kinds", "preset", "season", "variants"), &LeafFall3D::add_plant_kinds, DEFVAL(4));
 	ClassDB::bind_method(D_METHOD("clear_kinds"), &LeafFall3D::clear_kinds);
 	ClassDB::bind_method(D_METHOD("get_kind_count"), &LeafFall3D::get_kind_count);
 	ClassDB::bind_method(D_METHOD("add_crown", "center", "radii", "kind", "leaves"), &LeafFall3D::add_crown);

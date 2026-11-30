@@ -992,6 +992,8 @@ float PlantGenerator::get_burn_recovery(Preset p_preset) {
 		return 5.0f;
 	}
 	switch (p_preset) {
+		case PRESET_BAMBOO:
+			return 3.0f; // New culms from the surviving rhizomes reach full height in a season; the grove closes in a few.
 		case PRESET_WATER_LILY:
 		case PRESET_RIVER_MOSS:
 		case PRESET_FIREWEED:
@@ -5689,6 +5691,14 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 			t.parallel_veins = 7;
 			t.yellowing = 0.15f;
 			break;
+		case PRESET_BAMBOO:
+			// Lanceolate, acuminate, parallel veins with cross veins (tessellate): POWO, P. edulis.
+			l.shape = LEAF_LANCEOLATE;
+			t.aspect = 0.12f;
+			t.venation = VENATION_PARALLEL;
+			t.parallel_veins = 9;
+			t.yellowing = 0.1f;
+			break;
 		case PRESET_WILD_GARLIC:
 			l.shape = LEAF_LANCEOLATE;
 			t.aspect = 0.3f;
@@ -7736,6 +7746,10 @@ void PlantGenerator::apply_preset_colors() {
 			petal_color = Color(0.25f, 0.2f, 0.62f); // Violet-blue.
 			centre_color = Color(0.85f, 0.82f, 0.62f); // Cream anthers.
 			break;
+		case PRESET_BAMBOO:
+			leaf_color = Color(0.14f, 0.3f, 0.07f); // Mid green, a little glossy.
+			stem_color = Color(0.36f, 0.44f, 0.17f); // Green culms yellowing with age.
+			break;
 		case PRESET_WILD_GARLIC:
 			leaf_color = Color(0.16f, 0.38f, 0.08f); // Bright fresh green.
 			stem_color = Color(0.3f, 0.42f, 0.2f);
@@ -8444,6 +8458,9 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		case PRESET_WILD_GARLIC:
 			_build_wild_garlic();
 			break;
+		case PRESET_BAMBOO:
+			_build_bamboo();
+			break;
 		case PRESET_IVY:
 			_build_ivy();
 			break;
@@ -8827,7 +8844,7 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		}
 		mat->set_shader_parameter("light_response", s >= SURFACE_PETAL || is_mushroom(preset) || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS ? 0.0f : 1.0f);
 		// Stiffer the bigger and woodier: bramble canes and bracken stipes barely lean in the wind.
-		mat->set_shader_parameter("stiffness", preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f))));
+		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 5.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
 	}
 	// Distance LODs (meshoptimizer simplification, as the scene importer does): a meadow holds
@@ -10040,6 +10057,7 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(PRESET_WOOD_ANEMONE);
 	BIND_ENUM_CONSTANT(PRESET_BLUEBELL);
 	BIND_ENUM_CONSTANT(PRESET_WILD_GARLIC);
+	BIND_ENUM_CONSTANT(PRESET_BAMBOO);
 	BIND_ENUM_CONSTANT(PRESET_IVY);
 	BIND_ENUM_CONSTANT(PRESET_HEATHER);
 	BIND_ENUM_CONSTANT(PRESET_VIOLET);
@@ -10157,6 +10175,9 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_dew_webs", "variants", "textures", "season"), &PlantGenerator::make_dew_webs, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_grazing", "set", "variants", "textures", "season"), &PlantGenerator::make_grazing, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_alpine", "stand", "variants", "textures", "season"), &PlantGenerator::make_alpine, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_bamboo", "variants", "textures", "season"), &PlantGenerator::make_bamboo, DEFVAL(4), DEFVAL(true), DEFVAL(Dictionary()));
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_leaf_mesh", "preset", "season", "variant"), &PlantGenerator::make_leaf_mesh, DEFVAL(Dictionary()), DEFVAL(0));
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_leaf_physics", "preset"), &PlantGenerator::get_leaf_physics);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_saltmarsh", "stand", "variants", "textures", "season"), &PlantGenerator::make_saltmarsh, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_margin", "stand", "variants", "textures", "season"), &PlantGenerator::make_margin, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_heath", "stand", "variants", "textures", "season", "shrubs"), &PlantGenerator::make_heath, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()), DEFVAL(true));

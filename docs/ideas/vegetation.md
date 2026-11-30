@@ -2430,7 +2430,7 @@ Carpets: mass-flowering species that hold whole stretches on their own, each by 
 - Checks: vegetation `--test=drifts` (carpets in the oak floor in spring at their heights, gone in July; poppies
   across the field); plants bench forb check (bluebell, ramsons: heights in flower, none in March).
 
-## Bamboo meadow exercise (Paulo, 30 Nov: reproduce a reference clip's quality; plan, not built yet)
+## Bamboo meadow exercise (Paulo, 30 Nov: reproduce a reference clip's quality; bamboo and leaves aloft built)
 
 The reference is a 25 s portrait shot (9:16) from a low eye inside tall broad-bladed grass in gusts. Bamboo frames the
 left side, broadleaf trees and a grassy rise stand behind, low mist lies over the ground, green bamboo leaves torn off
@@ -2458,6 +2458,23 @@ Gaps:
   (Bridson, Hourihan and Nordenstam 2007, "Curl-noise for procedural fluid flow").
 - **Owned elsewhere:** the low ground mist (mist/haze), the storm sky (clouds), the grade, depth of field and
   portrait framing (the scene's camera).
+
+Built (30 Nov, Paulo picked "bamboo plus leaves held aloft"):
+- `PlantGenerator.PRESET_BAMBOO` (127; `PRESET_MAX` 128), in `plant_bamboo.cpp`:
+  - culm 5.5 to 9 m, 24 to 30 internodes, longest at mid height, radius about 0.27% of the height;
+  - each node a sheath scar and ridge, the sulcus above each branch alternating sides;
+  - the upper half arching, two branches per node (one dominant), branchlets every 4 to 6 cm with fans of 3 to 6
+    lanceolate leaves (9 to 15 cm, about 12% as wide) and parallel veins;
+  - wind stiffness 5 (the culms sway as one whole).
+- `make_bamboo(variants, textures, season)`: groves (patches) on warm, moist, gentle ground near water; each mesh
+  carries a `crown` meta.
+- Leaves aloft: `make_leaf_mesh` and `get_leaf_physics` give a loose bamboo leaf (12 cm, light, flutters).
+  `LeafFall3D.add_plant_kinds`, and crowns from a `VegetationField3D` with a `plant_preset` get them on their own.
+  No local turbulence: the leaves read the wind map's eddies (world-links, `eddy_size` 6 to 10 m for bamboo).
+- Test `--path docs/bench/vegetation -- --test=bamboo`: 200 leaves torn off at 6 m in 12 m/s wind; mean height at
+  7 s is 6.9 m with eddies, 5.6 m with gusts only and 1.6 m in calm air (88% still aloft against 34%).
+- Scene wiring for the shot: `make_bamboo` before the meadow species, a `LeafFall3D` on the cover field with
+  `wind_shed` about 80, `eddy_size` 6 to 10, wind about 12 m/s, bamboo framing the left from a 0.5 m eye.
 
 Sources:
 - [GrassBase, Phyllostachys](https://www.kew.org/data/grasses-db/www/gen00485.htm)

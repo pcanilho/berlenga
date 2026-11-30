@@ -175,6 +175,7 @@ public:
 	// A tree species' falling leaves from TreeGenerator (make_leaf_mesh, get_leaf_physics): p_variants kinds
 	// (curled, dead brown), dry leaves' mass by default. Returns the first kind; crowns given it pick among all.
 	int add_tree_kinds(int p_preset, const Dictionary &p_season, int p_variants = 4, bool p_dry = true);
+	int add_plant_kinds(int p_preset, const Dictionary &p_season, int p_variants = 4);
 	void clear_kinds();
 	int get_kind_count() const { return kinds.size(); }
 	// A crown that sheds: its middle, its half sizes, its leaf kind and how many leaves it holds.

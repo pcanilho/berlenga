@@ -1,0 +1,363 @@
+/**************************************************************************/
+/*  plant_bamboo.cpp                                                      */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+// Running bamboo (docs/ideas/vegetation.md, "Bamboo meadow exercise"): Phyllostachys culms with their nodes, the
+// groove above each branch and the paired branches carrying fans of lanceolate leaves. Measurements from GrassBase
+// (Phyllostachys: culms semiterete, nodes mostly swollen with a distinct supra-nodal ridge, branch complement two with
+// one dominant, blades lanceolate on a short petiole-like base) and POWO (P. edulis: internodes 35 to 50 cm, blades 8
+// to 10 cm by 8 to 10 mm, with cross veins).
+
+#include "plant_generator.h"
+#include "plant_species.h"
+
+#include "scene/resources/material.h"
+#include "scene/resources/mesh.h"
+#include "scene/resources/surface_tool.h"
+
+namespace {
+Basis bam_frame(const Vector3 &p_forward, const Vector3 &p_up_hint) {
+	const Vector3 z = p_forward.normalized();
+	Vector3 x = p_up_hint.cross(z);
+	if (x.length_squared() < 1e-8f) {
+		x = Vector3(1, 0, 0).cross(z);
+		if (x.length_squared() < 1e-8f) {
+			x = Vector3(0, 0, 1).cross(z);
+		}
+	}
+	x.normalize();
+	return Basis(x, z.cross(x).normalized(), z);
+}
+} // namespace
+
+// A culm as one tube through its rings: each ring's frame (z along the culm) and shape (x radius, y the groove's
+// depth as a share of the radius, z the groove's angle in the ring's xy plane). The groove (sulcus) flattens the side
+// over a bud: the radius falls by depth * cos^2 of the angle from it, over the half facing it.
+void PlantGenerator::_add_culm(const LocalVector<Transform3D> &p_rings, const LocalVector<Vector3> &p_shape, int p_sides, float p_height) {
+	Builder &b = builders[SURFACE_STEM];
+	_begin_organ(p_rings[0].origin);
+	const int sides = MAX(p_sides, 3);
+	const int first = b.verts.size();
+	const float h = MAX(p_height, 0.01f);
+	float run = 0.0f;
+	for (uint32_t i = 0; i < p_rings.size(); i++) {
+		if (i > 0) {
+			run += p_rings[i].origin.distance_to(p_rings[i - 1].origin);
+		}
+		const Basis &f = p_rings[i].basis;
+		const Vector3 &sh = p_shape[i];
+		const float wind = CLAMP(p_rings[i].origin.y / h, 0.0f, 1.0f);
+		for (int s = 0; s < sides; s++) {
+			const float a = s * Math::TAU / sides;
+			const float c = Math::cos(a - sh.z);
+			const float r = sh.x * (1.0f - sh.y * (c > 0.0f ? c * c : 0.0f));
+			b.verts.push_back(p_rings[i].origin + (f.get_column(0) * Math::cos(a) + f.get_column(1) * Math::sin(a)) * r);
+			b.uvs.push_back(Vector2(float(s) / sides, run));
+			b.uv2s.push_back(Vector2(wind, 0.0f));
+			// The node's crease shaded a little, the culm's foot by the grove.
+			const float ao = (0.72f + 0.28f * MIN(wind * 4.0f, 1.0f)) * (sh.x > p_shape[MIN(i + 1, p_rings.size() - 1u)].x * 1.04f ? 0.9f : 1.0f);
+			b.colors.push_back(Color(ao, ao, ao));
+		}
+	}
+	for (uint32_t i = 0; i + 1 < p_rings.size(); i++) {
+		for (int s = 0; s < sides; s++) {
+			const int a = first + i * sides + s;
+			const int c = first + i * sides + (s + 1) % sides;
+			b.indices.append_array(PackedInt32Array({ a, c, a + sides, c, c + sides, a + sides }));
+		}
+	}
+	_tag_organ(b);
+	plant_height = MAX(plant_height, p_rings[p_rings.size() - 1].origin.y);
+}
+
+void PlantGenerator::_build_bamboo() {
+	// One culm a plant: a running bamboo's culms rise singly from the rhizome, so the grove is the field's pattern.
+	const float height = _rand(5.5f, 9.0f);
+	// Basal diameter about 0.55% of the height (garden Phyllostachys: P. aurea 6 to 8 m by 2 to 4 cm, P. aureosulcata
+	// 6 to 8 m by 3 to 4 cm; an estimate from nursery and flora figures).
+	const float r0 = height * _rand(0.0024f, 0.0031f);
+	// Internodes: short at the foot, longest in the middle of the culm, shorter again to the top (as measured along
+	// moso culms; the longest 35 to 50 cm in P. edulis, here scaled to the culm).
+	const int nodes = int(_rand(24.0f, 30.0f));
+	LocalVector<float> len;
+	float sum = 0.0f;
+	for (int i = 0; i < nodes; i++) {
+		const float t = (i + 0.5f) / nodes;
+		const float l = 0.12f + Math::pow(MAX(Math::sin(float(Math::PI) * MIN(t * 1.15f, 1.0f)), 0.0f), 0.7f);
+		len.push_back(l);
+		sum += l;
+	}
+	// The axis: upright, leaning a little from its rhizome, then arching over in its upper third under the weight
+	// of its leaves (the nodding top of a Phyllostachys culm).
+	const float lean_az = _rand(0.0f, Math::TAU);
+	const Vector3 lean_dir(Math::cos(lean_az), 0.0f, Math::sin(lean_az));
+	const float lean = _rand(0.02f, 0.09f);
+	const float arch = _rand(0.45f, 0.95f);
+	const float branch_from = _rand(0.38f, 0.5f);
+	auto axis_at = [&](float p_t) {
+		const float bend = lean + arch * Math::pow(MAX(p_t - 0.55f, 0.0f) / 0.45f, 2.0f);
+		return (Vector3(0, 1, 0) * Math::cos(bend) + lean_dir * Math::sin(bend)).normalized();
+	};
+	LocalVector<Transform3D> rings;
+	LocalVector<Vector3> shape;
+	LocalVector<Transform3D> node_frames;
+	Vector3 p(0, -0.05f, 0);
+	float s = 0.0f;
+	const float bud0 = _rand(0.0f, Math::TAU);
+	auto push_ring = [&](float p_ds, float p_rmul, float p_groove, float p_groove_az) {
+		// Walk p_ds along the axis, then add a ring.
+		const int steps = MAX(1, int(Math::ceil(p_ds / 0.25f)));
+		for (int k = 0; k < steps; k++) {
+			p += axis_at(s / height) * (p_ds / steps);
+			s += p_ds / steps;
+		}
+		const float t = s / height;
+		const float r = r0 * (1.0f - 0.6f * Math::pow(t, 1.4f)) * p_rmul;
+		rings.push_back(Transform3D(bam_frame(axis_at(t), lean_dir), p));
+		shape.push_back(Vector3(MAX(r, 0.0012f), p_groove, p_groove_az));
+	};
+	push_ring(0.0f, 1.0f, 0.0f, 0.0f);
+	for (int i = 0; i < nodes; i++) {
+		const float l = len[i] / sum * height;
+		const float t = s / height;
+		// The bud (and the branch it grows) alternates side to side node by node; the groove runs up the internode
+		// above it, deep where branches stand, faint below.
+		const float az = bud0 + i * Math::PI + _rand(-0.2f, 0.2f);
+		const float groove = t > branch_from - 0.08f ? _rand(0.16f, 0.24f) : 0.07f;
+		// The node: the sheath scar, the swollen ridge just above it, back to the culm's own girth over a few cm.
+		push_ring(MIN(0.004f, l * 0.05f), 1.07f, groove * 0.3f, az);
+		push_ring(MIN(0.012f, l * 0.08f), 1.04f, groove * 0.6f, az);
+		push_ring(MIN(0.03f, l * 0.15f), 1.0f, groove, az);
+		const float rest = l - MIN(0.004f, l * 0.05f) - MIN(0.012f, l * 0.08f) - MIN(0.03f, l * 0.15f) - MIN(0.006f, l * 0.05f);
+		push_ring(rest * 0.5f, 1.0f, groove, az);
+		push_ring(rest * 0.5f, 1.0f, groove * 0.8f, az);
+		// Narrowing into the next node's sheath scar.
+		push_ring(MIN(0.006f, l * 0.05f), 0.985f, groove * 0.4f, az);
+		node_frames.push_back(Transform3D(rings[rings.size() - 1].basis, rings[rings.size() - 1].origin));
+		(void)az;
+	}
+	const int sides = r0 > 0.015f ? 14 : 12;
+	_add_culm(rings, shape, sides, height);
+
+	// The leaf: lanceolate with a short petiole-like base, held out and drooping (8 to 14 cm by 1 to 1.6 cm).
+	Leaf lf;
+	lf.shape = LEAF_LANCEOLATE;
+	lf.petiole = 0.06f;
+	lf.fold = 0.25f;
+	lf.segments = 4;
+	auto leaf_fan = [&](const Transform3D &p_tip, const Vector3 &p_out, float p_size) {
+		const int n = int(_rand(3.0f, 6.99f));
+		const Vector3 side = p_out.cross(Vector3(0, 1, 0)).normalized();
+		for (int k = 0; k < n; k++) {
+			const float spread = (n > 1 ? (float(k) / (n - 1) - 0.5f) : 0.0f) * _rand(1.2f, 1.9f);
+			const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.55f, 0.1f), 0)).normalized();
+			Leaf l = lf;
+			l.length = _rand(0.09f, 0.15f) * p_size;
+			l.width = l.length * _rand(0.1f, 0.13f);
+			l.bend = _rand(0.4f, 1.0f);
+			l.twist = _rand(-0.5f, 0.5f);
+			_add_leaf(SURFACE_LEAF, Transform3D(bam_frame(d, Vector3(0, 1, 0)), p_tip.origin), l, 0.85f);
+		}
+	};
+	// Branches: two at each node from about the middle up, one dominant (GrassBase: complement two, one dominant),
+	// out at 35 to 55 degrees from the culm, drooping; each sends branchlets left and right at its own nodes, a fan of
+	// leaves at each branchlet's tip. Longest a third of the way up the branched part, short near the top.
+	for (int i = 0; i < nodes; i++) {
+		const Transform3D &nf = node_frames[i];
+		const float t = nf.origin.y / height;
+		if (t < branch_from || i == nodes - 1) {
+			continue;
+		}
+		const float u = (t - branch_from) / MAX(1.0f - branch_from, 0.05f);
+		const float az = bud0 + (i + 1) * Math::PI + _rand(-0.2f, 0.2f);
+		const Vector3 cx = nf.basis.get_column(0), cy = nf.basis.get_column(1), cz = nf.basis.get_column(2);
+		for (int bi = 0; bi < 2; bi++) {
+			const float baz = az + (bi == 0 ? 0.0f : _rand(0.35f, 0.6f) * (rng.randf() < 0.5f ? -1.0f : 1.0f));
+			const Vector3 out = (cx * Math::cos(baz) + cy * Math::sin(baz)).normalized();
+			const float ang = Math::deg_to_rad(_rand(35.0f, 55.0f)) + 0.25f * u;
+			const Vector3 d = (cz * Math::cos(ang) + out * Math::sin(ang)).normalized();
+			const float blen = height * (bi == 0 ? 0.13f : 0.08f) * (0.35f + 0.65f * Math::sin(float(Math::PI) * MIN(0.3f + u * 0.85f, 1.0f))) * _rand(0.8f, 1.15f);
+			const Transform3D bb(bam_frame(d, Vector3(0, 1, 0)), nf.origin + out * shape[0].x * 0.6f);
+			const float droop = _rand(0.4f, 0.8f);
+			const LocalVector<Transform3D> bf = _stem_frames(bb, blen, droop, 6);
+			(void)_add_stem(bb, blen, r0 * (bi == 0 ? 0.17f : 0.12f), r0 * 0.05f, droop, 6, 0.3f);
+			// Phyllostachys branches rebranch densely: a branchlet at every few centimetres, many forking again.
+			const int twigs = MAX(3, int(blen / _rand(0.04f, 0.06f)));
+			for (int k = 1; k <= twigs; k++) {
+				const float bu = float(k) / twigs;
+				const Transform3D at = _frame_at(bf, MIN(bu, 0.99f));
+				const Vector3 bz = at.basis.get_column(2);
+				const Vector3 side = at.basis.get_column(0) * (k % 2 ? 1.0f : -1.0f);
+				const Vector3 td = (bz * 0.7f + side * 0.6f + Vector3(0, _rand(-0.2f, 0.25f), 0)).normalized();
+				const float tl = _rand(0.06f, 0.18f) * (k == twigs ? 0.6f : 1.0f);
+				const Transform3D tb(bam_frame(td, Vector3(0, 1, 0)), at.origin);
+				const Transform3D tip = _add_stem(tb, tl, 0.0012f, 0.0006f, 0.3f, 2, 0.6f);
+				Vector3 fo = tip.basis.get_column(2);
+				fo.y *= 0.3f;
+				leaf_fan(tip, fo.length_squared() > 1e-6f ? fo.normalized() : out, 1.0f - 0.2f * u);
+				if (tl > 0.09f && rng.randf() < 0.6f) {
+					// A fork half way along with its own fan.
+					const Transform3D mid(tb.basis, tb.origin + td * tl * 0.5f);
+					const Vector3 fd = (td + at.basis.get_column(1) * _rand(-0.8f, 0.8f) + Vector3(0, _rand(-0.3f, 0.2f), 0)).normalized();
+					const Transform3D ftip = _add_stem(Transform3D(bam_frame(fd, Vector3(0, 1, 0)), mid.origin), tl * 0.5f, 0.0008f, 0.0005f, 0.3f, 1, 0.7f);
+					Vector3 ffo = fd;
+					ffo.y *= 0.3f;
+					leaf_fan(ftip, ffo.length_squared() > 1e-6f ? ffo.normalized() : out, 0.9f);
+				}
+			}
+		}
+	}
+	// The culm's own tip: a last spray of leaves.
+	const Transform3D &top = rings[rings.size() - 1];
+	Vector3 to = top.basis.get_column(2);
+	to.y = 0.0f;
+	leaf_fan(top, to.length_squared() > 1e-6f ? to.normalized() : lean_dir, 0.8f);
+	leaf_fan(top, -(to.length_squared() > 1e-6f ? to.normalized() : lean_dir).rotated(Vector3(0, 1, 0), 0.8f), 0.7f);
+}
+
+TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season) {
+	Ref<PlantGenerator> gen;
+	gen.instantiate();
+	gen->set_textures(p_textures);
+	gen->set_preset(PRESET_BAMBOO);
+	gen->apply_preset_colors();
+	gen->set_seed(9900);
+	gen->set_season(p_season);
+	Ref<PlantSpecies> sp;
+	sp.instantiate();
+	TypedArray<Mesh> meshes;
+	const TypedArray<ArrayMesh> v = gen->generate_variants(MAX(p_variants, 1));
+	for (int i = 0; i < v.size(); i++) {
+		Ref<ArrayMesh> m = v[i];
+		if (m.is_valid()) {
+			// The crown for the shade, the canopy maps and LeafFall3D: height, crown base, radius.
+			const AABB box = m->get_aabb();
+			const float r = 0.5f * MAX(box.size.x, box.size.z);
+			m->set_meta("crown", Vector3(box.position.y + box.size.y, (box.position.y + box.size.y) * 0.42f, r));
+		}
+		meshes.push_back(m);
+	}
+	sp->set_meshes(meshes);
+	// Culms of a running bamboo stand 0.3 to 1 m apart in a grove (an estimate from managed Phyllostachys stands of
+	// some 5,000 to 10,000 culms a hectare), in clonal patches with sharp edges where the rhizomes stopped.
+	sp->set_spacing(0.55f);
+	sp->set_footprint(0.06f);
+	sp->set_density(0.9f);
+	sp->set_scale_range(Vector2(0.8f, 1.2f));
+	sp->set_align_to_ground(0.0f);
+	sp->set_patch_scale(28.0f);
+	sp->set_patch_cover(0.45f);
+	sp->set_patch_seed(9900);
+	// A temperate bamboo: humid, mild (Phyllostachys stand to about -18 C, a mean year from about 8 C), out of
+	// standing water and off steep and rocky ground.
+	sp->set_rule_range(PlantSpecies::RULE_ARIDITY, Vector2(0.7f, 1000.0f));
+	sp->set_rule_fade(PlantSpecies::RULE_ARIDITY, 0.1f);
+	sp->set_rule_range(PlantSpecies::RULE_TEMPERATURE, Vector2(8.0f, 100.0f));
+	sp->set_rule_fade(PlantSpecies::RULE_TEMPERATURE, 2.0f);
+	sp->set_rule_range(PlantSpecies::RULE_SLOPE, Vector2(0.0f, 30.0f));
+	sp->set_rule_fade(PlantSpecies::RULE_SLOPE, 5.0f);
+	sp->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(2.0f, 1000000.0f));
+	sp->set_rule_range(PlantSpecies::RULE_ROCK, Vector2(0.0f, 0.4f));
+	sp->set_rule_fade(PlantSpecies::RULE_ROCK, 0.1f);
+	// Its leaves close a dense canopy over the culms.
+	sp->set_canopy_radius(0.9f);
+	sp->set_visibility_range(250.0f);
+	tag_species(sp, PRESET_BAMBOO);
+	TypedArray<Resource> out;
+	out.push_back(sp);
+	return out;
+}
+
+// The loose leaf: the preset's main leaf as its texture spec draws it, laid along +z (Andersen, Pesavento and Wang's
+// plate in LeafFall3D tumbles it), vertex-coloured with the generator's own leaf colour.
+Ref<ArrayMesh> PlantGenerator::make_leaf_mesh(Preset p_preset, const Dictionary &p_season, int p_variant) {
+	ERR_FAIL_INDEX_V(int(p_preset), int(PRESET_MAX), Ref<ArrayMesh>());
+	Ref<PlantGenerator> g;
+	g.instantiate();
+	g->set_preset(p_preset);
+	g->apply_preset_colors();
+	g->set_seed(7000 + p_variant);
+	g->set_season(p_season);
+	const Dictionary ph = get_leaf_physics(p_preset);
+	Leaf l = g->_leaf_texture_spec(false).leaf;
+	l.length = float(ph.get("length", 0.1f)) * (p_variant % 2 == 1 ? 0.85f : 1.0f);
+	l.width = l.length * g->_leaf_texture_spec(false).aspect;
+	l.bend = p_variant % 2 == 1 ? 0.9f : 0.35f; // Some curl as they dry.
+	l.twist = 0.3f * ((p_variant % 3) - 1);
+	l.segments = 5;
+	for (Builder &b : g->builders) {
+		b = Builder();
+	}
+	g->_add_leaf(SURFACE_LEAF, Transform3D(), l, 1.0f);
+	const Builder &b = g->builders[SURFACE_LEAF];
+	ERR_FAIL_COND_V(b.verts.is_empty(), Ref<ArrayMesh>());
+	Color c = g->leaf_color.srgb_to_linear();
+	if (p_variant % 3 == 2) {
+		c = c.lerp(Color(0.62f, 0.52f, 0.22f).srgb_to_linear(), 0.8f); // The old leaves, yellowed.
+	}
+	PackedColorArray cols;
+	cols.resize(b.verts.size());
+	for (int i = 0; i < b.verts.size(); i++) {
+		const float ao = i < b.colors.size() ? b.colors[i].r : 1.0f;
+		cols.write[i] = Color(c.r * ao, c.g * ao, c.b * ao);
+	}
+	Ref<SurfaceTool> st;
+	st.instantiate();
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = b.verts;
+	arrays[Mesh::ARRAY_TEX_UV] = b.uvs;
+	arrays[Mesh::ARRAY_COLOR] = cols;
+	arrays[Mesh::ARRAY_INDEX] = b.indices;
+	st->create_from_arrays(arrays);
+	st->generate_normals();
+	Ref<ArrayMesh> mesh = st->commit();
+	Ref<StandardMaterial3D> m;
+	m.instantiate();
+	m->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+	m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+	m->set_feature(BaseMaterial3D::FEATURE_BACKLIGHT, true);
+	m->set_backlight(c * 0.6f);
+	m->set_roughness(0.6f);
+	m->set_specular(0.35f);
+	mesh->surface_set_material(0, m);
+	mesh->surface_set_name(0, "leaves");
+	return mesh;
+}
+
+// As TreeGenerator::get_leaf_physics: the blade's one-sided area (a lanceolate blade about two thirds of its length
+// times width), dry mass at the leaf mass per area, fresh 2.5 times that, and flutter 1 (thin flat blades tumble).
+// Bamboo blades are thin: about 45 g/m2 dry (an estimate in the range of thin-leaved grasses and shade leaves,
+// Poorter et al. 2009), so a fresh 12 cm blade falls at about 1.2 m/s and rides any eddy stronger than that.
+Dictionary PlantGenerator::get_leaf_physics(Preset p_preset) {
+	float length = 0.1f;
+	float aspect = 0.25f;
+	float lma = 0.05f;
+	if (p_preset == PRESET_BAMBOO) {
+		length = 0.12f;
+		aspect = 0.12f;
+		lma = 0.045f;
+	}
+	const float area = 0.66f * length * length * aspect;
+	Dictionary d;
+	d["length"] = length;
+	d["area"] = area;
+	d["mass_dry"] = area * lma;
+	d["mass_fresh"] = area * lma * 2.5f;
+	d["flutter"] = 1.0f;
+	return d;
+}

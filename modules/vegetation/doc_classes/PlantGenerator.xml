@@ -337,6 +337,31 @@
 				The ground layer of avalanche tracks as [PlantSpecies], placed only where [WorldStand] marks [constant DISTURBANCE_AVALANCHE_KIND] and by the years since the avalanche ([constant PlantSpecies.RULE_STAND_AGE]): torn turf, broken twigs and shed needles in the first years, then fireweed, lady fern, raspberry, a broad-leaved tall forb and bilberry, on slopes up to 45 degrees. The bent shrubs are the trees'.
 			</description>
 		</method>
+		<method name="make_bamboo" qualifiers="static">
+			<return type="PlantSpecies" />
+			<param index="0" name="variants" type="int" default="4" />
+			<param index="1" name="textures" type="bool" default="true" />
+			<param index="2" name="season" type="Dictionary" default="{}" />
+			<description>
+				A grove of [constant PRESET_BAMBOO] culms in clumps (patches), on warm, moist, gentle ground near water. Each mesh carries a [code]crown[/code] meta, so [LeafFall3D] reading a [VegetationField3D] sheds bamboo leaves from it.
+			</description>
+		</method>
+		<method name="make_leaf_mesh" qualifiers="static">
+			<return type="ArrayMesh" />
+			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
+			<param index="1" name="season" type="Dictionary" default="{}" />
+			<param index="2" name="variant" type="int" default="0" />
+			<description>
+				One loose two-sided leaf of [param preset], coloured for [param season]; every third [param variant] is yellowed. Used for leaves shed by [LeafFall3D].
+			</description>
+		</method>
+		<method name="get_leaf_physics" qualifiers="static">
+			<return type="Dictionary" />
+			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
+			<description>
+				The shed leaf's length, aspect, area, dry and fresh mass and flutter for [param preset], in the form [method LeafFall3D.add_kind] takes.
+			</description>
+		</method>
 		<method name="make_beaver" qualifiers="static">
 			<return type="Resource[]" />
 			<param index="0" name="stand" type="int" enum="PlantGenerator.BeaverStand" />
@@ -855,7 +880,10 @@
 		<constant name="PRESET_WILD_GARLIC" value="126" enum="Preset">
 			Ramsons, wild garlic (Allium ursinum): two or three broad elliptic leaves 10 to 25 cm on twisted stalks, and a stem 10 to 45 cm under a loose umbel of 6 to 20 white six-tepalled stars; flowers April to June, leaves gone by early July. Carpets of damp, rich woods and stream sides ([method make_floor]).
 		</constant>
-		<constant name="PRESET_MAX" value="127" enum="Preset">
+		<constant name="PRESET_BAMBOO" value="127" enum="Preset">
+			Bamboo, a running temperate bamboo (after Phyllostachys edulis): a culm 5.5 to 9 m, hollow, ringed at each node by a sheath scar and ridge, with a groove above each branch; the upper half arching, with two unequal branches per node, branchlets and fans of 3 to 6 thin lanceolate leaves with parallel veins. Groves by water ([method make_bamboo]).
+		</constant>
+		<constant name="PRESET_MAX" value="128" enum="Preset">
 			Number of presets.
 		</constant>
 		<constant name="GRAZE_CATTLE" value="0" enum="GrazeSet">

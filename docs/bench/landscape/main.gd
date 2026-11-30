@@ -29,6 +29,7 @@ extends Node3D
 #   --snow=climate|none   the winter baked by SnowClimate (default), or a snow-free ground for stills
 #   --month=N --time=H    0-based month of the rivers and the SkyClock date (default 4, 15 May) and local time (16.5)
 #   --day=N               day of the month (default 15)
+#   --bamboo[=C]          bamboo groves in the meadow (patch cover C, 0.2), --bamboo-shed=wind_shed,rate their torn leaves
 #   --leaves=0            no falling leaves (LeafFall3D); --leaf-litter=N loose leaves per m2 the gusts can lift (0.5)
 #   --cloud-shadow=0 --sun-shadow=0   no cloud shadow on the sun; no raster sun shadow map
 #   --sky-params=name:value,...   WeatherSkyMaterial shader parameters (A/B frames)
@@ -5855,6 +5856,17 @@ func _build_cover() -> void:
 			tail.append(brs)
 		b.species = b.species + tail
 		_log("bank roots: %d species" % br.size())
+	if args.has("bamboo") and ClassDB.class_has_method("PlantGenerator", "make_bamboo"):
+		# --bamboo[=COVER]: running bamboo groves (PlantGenerator.make_bamboo, vegetation 60ba102f) first in the cover,
+		# so the culms claim their ground before the meadow's plants; COVER is the groves' patch_cover (0.2).
+		var bam: Array = ClassDB.class_call_static("PlantGenerator", "make_bamboo", 4, true, season)
+		if not bam.is_empty():
+			bam[0].set("patch_cover", _arg_num("bamboo", 0.2))
+		var bl: Array = []
+		for bs in bam:
+			bl.append(bs)
+		b.species = bl + b.species
+		_log("bamboo: %d species, patch cover %.2f" % [bam.size(), _arg_num("bamboo", 0.2)])
 	if args.has("mounds") and ClassDB.class_has_method("PlantGenerator", "make_mounds"):
 		# --mounds=meadow|wood|both: ant hills and molehills in the meadows, wood ant nests at conifer edges
 		# (PlantGenerator.make_mounds, vegetation e90904e7); called by name so older binaries still parse.
@@ -5981,6 +5993,18 @@ func _build_cover() -> void:
 		cover.paths = worn_paths
 	add_child(cover)
 	cover.data_map = cover.get_path_to(data_map)
+	if args.has("bamboo") and ClassDB.class_exists("LeafFall3D"):
+		# The groves' leaves torn off in the gusts: LeafFall3D on the cover's crowns, the shared wind.
+		# --bamboo-shed=wind_shed,shed_rate (80,0.05: a gale's tearing).
+		var bsh := String(args.get("bamboo-shed", "80,0.05")).split(",")
+		var blf = ClassDB.instantiate("LeafFall3D")
+		blf.name = "BambooLeafFall"
+		blf.set("wind_shed", float(bsh[0]))
+		blf.set("shed_rate", float(bsh[1]) if bsh.size() > 1 else 0.05)
+		add_child(blf)
+		blf.set("vegetation_field", blf.get_path_to(cover))
+		if "weather_map" in blf:
+			blf.set("weather_map", blf.get_path_to(weather))
 	cover.canopy_field = cover.get_path_to(veg) # shade and conifer share from the forest's crowns
 	for f in sward + [cover]:
 		if f != null and "obstacles" in f and not boulder_obstacles.is_empty():
