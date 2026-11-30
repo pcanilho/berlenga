@@ -6689,6 +6689,9 @@ Array VegetationField3D::get_crowns_near(const Vector3 &p_position, float p_radi
 						if (sp->has_meta("preset")) {
 							preset = sp->get_meta("preset");
 						}
+						if (sp->has_meta("plant_preset")) {
+							d["plant_preset"] = sp->get_meta("plant_preset");
+						}
 						const TypedArray<Mesh> meshes = sp->get_meshes();
 						const Ref<Mesh> m = meshes.is_empty() ? Ref<Mesh>() : Ref<Mesh>(meshes[0]);
 						if (m.is_valid() && m->has_meta("crown")) {

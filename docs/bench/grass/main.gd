@@ -80,6 +80,7 @@ extends Node3D
 #                    treads along the contours (GrassField3D.terracettes; GRASS_TERRACETTES=0: without)
 #   --deer-bed       looks at the freshest deer bed near the default view (GrassField3D.deer_beds), from 3 m off and 1.6 m up
 #                    (the bed's day: --day's, else 180; GRASS_DEER_DAY=D another)
+#   --bamboo         running bamboo groves in the meadow (PlantGenerator.make_bamboo)
 #   --fog            flowering Yorkshire fog in drifts through the meadow (PlantGenerator.make_flowering_grasses, by the
 #                    season of --day: heads from late May, seed heads into August)
 #   --grazed         the tall grass grazed short (5 to 14 cm), as on upland pasture
@@ -153,6 +154,7 @@ var flood := Vector2(-1, 10) # --flood: metres over the pond, days since
 var season_map: WeatherMap3D
 var bench_season := {}
 var fog := false # --fog: PlantGenerator.make_flowering_grasses in the meadow.
+var bamboo := false # --bamboo: PlantGenerator.make_bamboo groves in the meadow, with LeafFall3D tearing their leaves off.
 var cam: Camera3D
 var fails := 0
 var trample := false
@@ -333,6 +335,7 @@ func _ready() -> void:
 		elif a == "--undergrowth-edge": ug_edge = true
 		elif a == "--grazed": grazed = true
 		elif a == "--fog": fog = true
+		elif a == "--bamboo": bamboo = true
 		elif a == "--path": path_passes = 3000.0
 		elif a.begins_with("--path="): path_passes = float(a.get_slice("=", 1))
 		elif a.begins_with("--burn="): burn_age = float(a.get_slice("=", 1))
@@ -623,6 +626,14 @@ func _ready() -> void:
 			_set_clearing()
 		add_child(cover)
 		cover.data_map = cover.get_path_to(dm)
+		if bamboo:
+			# The groves' leaves torn off in the gusts (LeafFall3D reads the field's crowns and the shared wind).
+			var lf := LeafFall3D.new()
+			lf.name = "LeafFall"
+			lf.wind_shed = 80.0
+			lf.shed_rate = 0.05 # A storm: far more torn off than a calm day sheds (the scene sets its own).
+			add_child(lf)
+			lf.vegetation_field = lf.get_path_to(cover)
 		if far_cover:
 			# The terrain's far cover map from the sward's layers (tall patches over the undercoat).
 			cover.cover_map_enabled = true
@@ -1586,6 +1597,11 @@ func _cover_biome() -> Biome:
 	if fog:
 		# Ahead of the bench's own tall grass, so the drifts claim their room first.
 		b.species = b.species.slice(0, 10) + Array(PlantGenerator.make_flowering_grasses(3, not notex, bench_season)) + b.species.slice(10)
+	if bamboo:
+		# Bamboo groves first: the culms claim their ground before the meadow's plants.
+		var bam: Array = PlantGenerator.make_bamboo(4, not notex, bench_season)
+		(bam[0] as PlantSpecies).patch_cover = 0.2 # A few groves in the meadow, not a bamboo forest (cloud renders).
+		b.species = bam + b.species
 	if graze >= 0.0:
 		# Deer grazing (PlantSpecies.RULE_BROWSE, as make_floor's sets): the tall grasses and palatable herbs go where
 		# the pressure is high; rosettes (plantain, clover, sedge) and the unpalatable nettle, dock and thistle stay.
@@ -3074,6 +3090,17 @@ func _process(dt: float) -> void:
 				_seed_down_view()
 			if pollen_cloud and season_map:
 				_pollen_cloud_view()
+			if bamboo:
+				# The bamboo culms near the view: where they stand, and where each lands in the frame.
+				var bp: Array = cover.get_placements(0)
+				var near := 0
+				var nearest := 1e9
+				for q in bp:
+					var dq := Vector2(q.x - cam.global_position.x, q.z - cam.global_position.z).length()
+					nearest = minf(nearest, dq)
+					if dq < 30.0:
+						near += 1
+				print("GRASS_BAMBOO %d culms, %d within 30 m, nearest %.1f m" % [bp.size(), near, nearest])
 			if OS.get_environment("GRASS_STOCK") != "":
 				for k in 4:
 					var sc: Array = []

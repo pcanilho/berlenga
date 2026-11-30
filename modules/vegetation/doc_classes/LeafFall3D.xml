@@ -29,6 +29,15 @@
 				Adds a leaf kind: its [param mesh] at true size (chord along x, blade normal along y), its chord [param length] (m), one-sided [param area] (m2), [param mass] (kg) and [param flutter] (0: falls straight like a needle, 1: a broad leaf's full lift and tumbling). Returns its index.
 			</description>
 		</method>
+		<method name="add_plant_kinds">
+			<return type="int" />
+			<param index="0" name="preset" type="int" />
+			<param index="1" name="season" type="Dictionary" />
+			<param index="2" name="variants" type="int" default="4" />
+			<description>
+				Adds [param variants] leaf kinds for a [PlantGenerator] [param preset] (such as [constant PlantGenerator.PRESET_BAMBOO]) in [param season], fresh leaves torn off green. Crowns read from a [VegetationField3D] with a [code]plant_preset[/code] get these kinds on their own.
+			</description>
+		</method>
 		<method name="add_tree_kinds">
 			<return type="int" />
 			<param index="0" name="preset" type="int" />
