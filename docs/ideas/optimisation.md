@@ -255,6 +255,20 @@ Every still byte-identical between the settings. Sharing halves the burst. Start
 in this bench, where the first frame follows the materials at once; it moves that work into the loading that comes
 before a game's first frame, which only a real scene load shows.
 
+### Peel passes draw only the surfaces that read the screen
+
+The two-layer refraction's three draw passes (front depth, the two colour layers, second depth) went through the whole
+transparent list, and every surface whose material does not read the screen discarded each fragment after running
+its full fragment shader (`SCREEN_TEXTURE_USED`). They now skip those surfaces outright
+(`RenderListParameters::screen_readers_only`, the material's `FLAG_USES_SCREEN_TEXTURE`, set from the same
+`uses_screen_texture` that defines `SCREEN_TEXTURE_USED`). A skipped surface wrote nothing before, so the output
+cannot change; the list order and instancing runs stay as they were.
+
+Bench `docs/bench/refraction_peel` (a stream in front of a pool, both refracting, among 3,000 blended smoke quads and
+200 blended spheres; cloud, lavapipe, 640x360, builds differing only in this flag): Render Refraction Second Layer
+268.7 ms to 6.9 ms of pass time, frame 365 ms to 133 ms; stills byte-identical. Raster only: the path tracer does
+not run these passes. GPU milliseconds on the PC queue.
+
 ## Results
 
 ### BLAS compaction (cloud, lavapipe)
