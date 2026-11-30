@@ -56,6 +56,7 @@
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/curve.h"
 #include "scene/resources/environment.h"
+#include "scene/resources/material.h"
 #include "scene/resources/sky.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -10468,18 +10469,40 @@ Ref<Image> TerrainGenerator3D::get_water_image() const {
 // The water: one PhysXWaterSurface3D (by name) for the sea, at sea level over the whole rectangle with its seabed
 // read from the ground and shore waves on, and one per lake, at its level and cut to its outline. Without the PhysX
 // module, plain MeshInstance3D sheets. Call before build_river_paths() so rivers ending in them get mouth_target.
+// The water sheet's material when PhysX is not built in (no PhysXWaterSurface3D): still, clear water, as
+// PhysXParticleFluid3D's liquid. A volume (not thin-walled), so the surface refracts into the water under it and
+// the path tracer carries the ray through; its attenuation is PhysXWaterSurface3D's medium (absorption
+// 0.45, 0.09, 0.05 per metre: exp(-sigma) over the 1 m distance), so a lake shades the same either way.
+static Ref<StandardMaterial3D> make_still_water_material() {
+	Ref<StandardMaterial3D> m;
+	m.instantiate();
+	m->set_albedo(Color(1, 1, 1));
+	m->set_roughness(0.03f);
+	m->set_specular(0.354f); // F0 0.02, water's IOR 1.33
+	m->set_feature(BaseMaterial3D::FEATURE_TRANSMISSION, true);
+	m->set_transmission(1.0f);
+	m->set_transmission_thin_walled(false);
+	m->set_transmission_ior(1.33f);
+	m->set_transmission_attenuation_color(Color(0.64f, 0.91f, 0.95f));
+	m->set_transmission_attenuation_distance(1.0f);
+	return m;
+}
+
 Array TerrainGenerator3D::build_water(Node *p_parent) {
 	Array nodes;
 	ERR_FAIL_NULL_V(p_parent, nodes);
 	ERR_FAIL_COND_V_MSG(!has_result(), nodes, "TerrainGenerator3D: call generate() first.");
 	const bool physx = ClassDB::class_exists("PhysXWaterSurface3D");
+	const Ref<StandardMaterial3D> still_water = physx ? Ref<StandardMaterial3D>() : make_still_water_material();
 	Node3D *parent3d = Object::cast_to<Node3D>(p_parent);
 	const Transform3D to_local = parent3d && parent3d->is_inside_tree() ? parent3d->get_global_transform().affine_inverse() : Transform3D();
 	auto make = [&](const String &p_name, const Vector3 &p_world, const Ref<Mesh> &p_sheet) -> Node3D * {
 		Node3D *w = physx ? Object::cast_to<Node3D>(ClassDB::instantiate("PhysXWaterSurface3D")) : nullptr;
 		if (!w) {
+			// Built without PhysX: a still sheet with clear water's material, not a bare grey mesh.
 			MeshInstance3D *mi = memnew(MeshInstance3D);
 			mi->set_mesh(p_sheet);
+			mi->set_material_override(still_water);
 			w = mi;
 		}
 		w->set_name(p_name);

@@ -4068,3 +4068,13 @@ leaving the water upward ever reached it.
 Result: the sky-only water from above went from (4, 5, 6) to (6, 24, 27), and the rock's shade from 13% to 28% of
 the lit water. Against the level land surface's sky share, the path tracer now reads about 0.6 of the
 expected sky-lit water and raster about 1.6.
+
+## Water in the editor
+
+The editor runs no solver (PhysXWaterSurface3D builds no wave textures there), so a lake or sea shows as still
+water with the game's own material. Two things drew it black: the reflection uniforms (sun, baked sky, lamps) were
+only set while the game ran, so the surface mirrored nothing; and per-pixel normals read the wave textures that the
+editor never builds. In the editor, the node now feeds the reflections through the editor's own camera
+(WorldContracts::get_view_camera) and uses the flat sheet's own normal, which is exact for still water. Built
+without PhysX, TerrainGenerator3D's water sheets take a clear-water StandardMaterial3D (transmission as a volume,
+IOR 1.33, attenuation from the same absorption) in place of a bare grey mesh.
