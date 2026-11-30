@@ -423,6 +423,18 @@ float RendererSceneRender::environment_get_fog_sky_affect(RID p_env) const {
 	return environment_storage.environment_get_fog_sky_affect(p_env);
 }
 
+void RendererSceneRender::environment_set_fog_height_falloff(RID p_env, float p_falloff, float p_start) {
+	environment_storage.environment_set_fog_height_falloff(p_env, p_falloff, p_start);
+}
+
+float RendererSceneRender::environment_get_fog_height_falloff(RID p_env) const {
+	return environment_storage.environment_get_fog_height_falloff(p_env);
+}
+
+float RendererSceneRender::environment_get_fog_height_start(RID p_env) const {
+	return environment_storage.environment_get_fog_height_start(p_env);
+}
+
 float RendererSceneRender::environment_get_fog_height(RID p_env) const {
 	return environment_storage.environment_get_fog_height(p_env);
 }

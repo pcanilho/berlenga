@@ -1273,6 +1273,9 @@
 		<member name="eddy_strength" type="float" setter="set_eddy_strength" getter="get_eddy_strength" default="0.4">
 			The eddies' spread per component over the gusts' sigma_u. 0 turns them off.
 		</member>
+		<member name="far_layers" type="bool" setter="set_far_layers" getter="get_far_layers" default="true">
+			If [code]true[/code], the map-wide haze layers that fall off with height (blowing snow and other ground layers pushed with [method set_precipitation_extinction], and the [member ground_mist]) go on past the volumetric fog's reach as the environment's exponential height fog ([member Environment.fog_height_falloff], from [member Environment.fog_height_start] at that reach): a ground mist thins near the camera and thickens toward the horizon instead of stopping where the volumetric fog ends. The [member aerosol_haze] stays out: its scale height of about a kilometre cannot share one exponential with layers metres deep, and the sky carries it past the volumetric fog. Left alone if the environment has a height fog of its own.
+		</member>
 		<member name="foehn_winds" type="bool" setter="set_foehn_winds" getter="is_foehn_winds_enabled" default="true">
 			Foehn in the lee of ranges: a wind across high ground comes down its lee warmer and drier (Elvidge and Renfrew 2016). Air drawn down from crest level warms about 3 K for each km of descent; where the windward rise rains the water out, the latent heat kept going up adds more, and the dew point falls to the crest's. A gap opens in the cloud over the lee. It needs a wind over about 4 m/s at 10 m and 150 m or more of descent from the highest ground up to 20 km upwind, and fades 30 km past the crest. It feeds [method get_air_temperature_at] and [method get_air_humidity_at], so snow melts and fuels dry through the weather contract.
 		</member>

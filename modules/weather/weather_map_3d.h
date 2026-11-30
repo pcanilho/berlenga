@@ -568,6 +568,7 @@ private:
 	Vector2 applied_sky_aerosol = Vector2(-1.0f, -1.0f); // extinction and froxel reach last given to the sky
 	// Under path tracing the aerosol is a traced medium instead of a froxel layer (godrays stage 3).
 	bool traced_haze = true;
+	bool far_layers = true;
 	Vector4 applied_traced_haze = Vector4(-1.0f, 0.0f, 0.0f, 0.0f);
 	float applied_traced_reach = -1.0f;
 	void _apply_traced_haze(const Vector4 &p_medium, float p_reach);
@@ -584,9 +585,15 @@ private:
 		float volumetric_ambient_inject = 0.0f;
 		float volumetric_anisotropy = 0.2f;
 		bool volumetric_ground_ambient = false;
+		float height = 0.0f;
+		float height_density = 0.0f;
+		float height_falloff = 0.0f;
+		float height_start = 0.0f;
 	} fog_base;
 	Ref<Environment> fog_environment;
 	float applied_haze = -1.0f;
+	// The layers' exponential height fog past the froxels (density at the base, base, falloff, start).
+	Vector4 applied_height_fog = Vector4(-1.0f, 0.0f, 0.0f, 0.0f);
 	void _apply_haze();
 	void _restore_fog();
 	// Far rain and snow shafts drawn over the scene (weather_shafts.cpp): a screen quad marching the sky's shaft
@@ -745,6 +752,31 @@ private:
 	void _apply_curtains(float p_sigma, float p_albedo, float p_fall, float p_rain_ref, const Vector3 &p_at, float p_reach, float p_dt);
 	void _update_valley_fog(float p_dt_h);
 	void _apply_valley_fog(bool p_active);
+	// Ground mist (docs/ideas/ground-mist.md): shallow radiation fog over open ground round the camera, drawn in banks
+	// and wisps that drift with the air near the ground, past the froxels as height fog.
+	bool ground_mist = true;
+	float ground_mist_density = 0.03f; // 1/m inside a bank: thin ground fog (Kunkel 1984)
+	float ground_mist_depth = 2.0f; // m, the layer's mean top over flat ground (shallow fog)
+	float ground_mist_override = -1.0f; // the amount forced, 0..1; < 0 follows the weather
+	float ground_mist_amount = 0.0f; // 0..1, the mist formed so far
+	static constexpr int GROUND_MIST_N = 128;
+	LocalVector<float> ground_mist_ground; // per texel: ground height, hollow depth (m)
+	Vector2 ground_mist_origin;
+	float ground_mist_step = 0.0f;
+	float ground_mist_lo = 0.0f;
+	float ground_mist_hi = 0.0f;
+	Ref<ImageTexture> ground_mist_texture;
+	FogVolume *ground_mist_volume = nullptr;
+	Ref<ShaderMaterial> ground_mist_material;
+	Vector2 ground_mist_drift;
+	Vector2 ground_mist_meander;
+	float ground_mist_time = 0.0f;
+	float _ground_mist_target() const;
+	void _update_ground_mist(float p_dt_h);
+	void _bake_ground_mist(const Vector3 &p_at, float p_radius);
+	Vector2 _ground_mist_ground_at(const Vector3 &p_position) const; // ground height, hollow depth
+	float _ground_mist_effective_amount() const;
+	void _apply_ground_mist(bool p_active, const Vector3 &p_at, float p_reach, float p_dt);
 	float _cold_pool_at(const Vector3 &p_position) const;
 	Vector<float> cell_fog; // g/m3 of cloud water at the canopy
 	Vector<float> cell_fog_drip; // mm/h, the fog's share of the drainage
@@ -900,6 +932,8 @@ public:
 	void set_aerosol_haze(bool p_enabled);
 	void set_traced_haze(bool p_enabled);
 	bool get_traced_haze() const { return traced_haze; }
+	void set_far_layers(bool p_enabled) { far_layers = p_enabled; }
+	bool get_far_layers() const { return far_layers; }
 	bool get_aerosol_haze() const { return aerosol_haze; }
 	void set_haze_visibility(float p_km);
 	float get_haze_visibility() const { return haze_visibility; }
@@ -1451,6 +1485,17 @@ public:
 	bool is_valley_fog_enabled() const { return valley_fog; }
 	void set_valley_fog_density(float p_sigma) { valley_fog_density = MAX(p_sigma, 0.0f); }
 	float get_valley_fog_density() const { return valley_fog_density; }
+	void set_ground_mist(bool p_enabled) { ground_mist = p_enabled; }
+	bool is_ground_mist_enabled() const { return ground_mist; }
+	void set_ground_mist_density(float p_sigma) { ground_mist_density = MAX(p_sigma, 0.0f); }
+	float get_ground_mist_density() const { return ground_mist_density; }
+	void set_ground_mist_depth(float p_depth) { ground_mist_depth = MAX(p_depth, 0.0f); }
+	float get_ground_mist_depth() const { return ground_mist_depth; }
+	void set_ground_mist_override(float p_amount) { ground_mist_override = MIN(p_amount, 1.0f); }
+	float get_ground_mist_override() const { return ground_mist_override; }
+	float get_ground_mist_amount() const { return _ground_mist_effective_amount(); }
+	float get_ground_mist_at(Vector3 p_position) const; // 1/m, the mean over the banks
+	float get_ground_mist_depth_at(Vector3 p_position) const; // m over the ground, the mean
 	float get_valley_fog_top_at(Vector3 p_position) const; // absolute height of the fog's top, -INF where none
 	float get_valley_fog_depth_at(Vector3 p_position) const; // m over the ground
 	void set_fog_drip(bool p_enabled) { fog_drip = p_enabled; }

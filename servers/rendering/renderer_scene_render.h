@@ -161,6 +161,9 @@ public:
 	float environment_get_fog_sun_scatter(RID p_env) const;
 	float environment_get_fog_density(RID p_env) const;
 	float environment_get_fog_sky_affect(RID p_env) const;
+	void environment_set_fog_height_falloff(RID p_env, float p_falloff, float p_start);
+	float environment_get_fog_height_falloff(RID p_env) const;
+	float environment_get_fog_height_start(RID p_env) const;
 	float environment_get_fog_height(RID p_env) const;
 	float environment_get_fog_height_density(RID p_env) const;
 	float environment_get_fog_aerial_perspective(RID p_env) const;

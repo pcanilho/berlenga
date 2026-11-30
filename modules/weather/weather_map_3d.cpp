@@ -1027,6 +1027,7 @@ void WeatherMap3D::_update_cells(double p_weather_dt) {
 	_update_orography(p_weather_dt);
 	_update_cold_pools(p_weather_dt);
 	_update_valley_fog(float(MAX(p_weather_dt, 0.0)) / 3600.0f);
+	_update_ground_mist(float(MAX(p_weather_dt, 0.0)) / 3600.0f);
 	_update_drainage(float(MAX(p_weather_dt, 0.0)) / 3600.0f);
 	_update_breeze(float(MAX(p_weather_dt, 0.0)) / 3600.0f);
 	_update_ridge_clouds(p_weather_dt);
@@ -5329,6 +5330,8 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_distant_shafts"), &WeatherMap3D::is_distant_shafts);
 	ClassDB::bind_method(D_METHOD("set_traced_haze", "enabled"), &WeatherMap3D::set_traced_haze);
 	ClassDB::bind_method(D_METHOD("get_traced_haze"), &WeatherMap3D::get_traced_haze);
+	ClassDB::bind_method(D_METHOD("set_far_layers", "enabled"), &WeatherMap3D::set_far_layers);
+	ClassDB::bind_method(D_METHOD("get_far_layers"), &WeatherMap3D::get_far_layers);
 	ClassDB::bind_method(D_METHOD("set_aerosol_haze", "enabled"), &WeatherMap3D::set_aerosol_haze);
 	ClassDB::bind_method(D_METHOD("get_aerosol_haze"), &WeatherMap3D::get_aerosol_haze);
 	ClassDB::bind_method(D_METHOD("set_haze_visibility", "km"), &WeatherMap3D::set_haze_visibility);
@@ -5534,6 +5537,21 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_valley_fog_top_at", "position"), &WeatherMap3D::get_valley_fog_top_at);
 	ClassDB::bind_method(D_METHOD("get_valley_fog_depth_at", "position"), &WeatherMap3D::get_valley_fog_depth_at);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "valley_fog"), "set_valley_fog", "is_valley_fog_enabled");
+	ClassDB::bind_method(D_METHOD("set_ground_mist", "enabled"), &WeatherMap3D::set_ground_mist);
+	ClassDB::bind_method(D_METHOD("is_ground_mist_enabled"), &WeatherMap3D::is_ground_mist_enabled);
+	ClassDB::bind_method(D_METHOD("set_ground_mist_density", "sigma"), &WeatherMap3D::set_ground_mist_density);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_density"), &WeatherMap3D::get_ground_mist_density);
+	ClassDB::bind_method(D_METHOD("set_ground_mist_depth", "depth"), &WeatherMap3D::set_ground_mist_depth);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_depth"), &WeatherMap3D::get_ground_mist_depth);
+	ClassDB::bind_method(D_METHOD("set_ground_mist_override", "amount"), &WeatherMap3D::set_ground_mist_override);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_override"), &WeatherMap3D::get_ground_mist_override);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_amount"), &WeatherMap3D::get_ground_mist_amount);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_at", "position"), &WeatherMap3D::get_ground_mist_at);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_depth_at", "position"), &WeatherMap3D::get_ground_mist_depth_at);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_mist"), "set_ground_mist", "is_ground_mist_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_density", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:1/m"), "set_ground_mist_density", "get_ground_mist_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_depth", PROPERTY_HINT_RANGE, "0,20,0.1,suffix:m"), "set_ground_mist_depth", "get_ground_mist_depth");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_override", PROPERTY_HINT_RANGE, "-1,1,0.01"), "set_ground_mist_override", "get_ground_mist_override");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "valley_fog_density", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:1/m"), "set_valley_fog_density", "get_valley_fog_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cold_pool_strength", PROPERTY_HINT_RANGE, "0,15,0.1,suffix:C"), "set_cold_pool_strength", "get_cold_pool_strength");
 	ClassDB::bind_method(D_METHOD("get_cloud_cover_at", "position"), &WeatherMap3D::get_cloud_cover_at);
@@ -5752,6 +5770,7 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "dew_and_frost"), "set_dew_and_frost", "get_dew_and_frost");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "aerosol_haze"), "set_aerosol_haze", "get_aerosol_haze");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "traced_haze"), "set_traced_haze", "get_traced_haze");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_layers"), "set_far_layers", "get_far_layers");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rain_curtains"), "set_rain_curtains", "is_rain_curtains");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "distant_shafts"), "set_distant_shafts", "is_distant_shafts");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "haze_visibility", PROPERTY_HINT_RANGE, "0.05,200,0.05,or_greater,suffix:km"), "set_haze_visibility", "get_haze_visibility");
