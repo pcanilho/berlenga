@@ -4227,6 +4227,10 @@ Ref<StandardMaterial3D> VegetationField3D::_far_volume_mat() const {
 	if (mat.is_null()) {
 		mat.instantiate();
 		mat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+		// A clump's margin thins out to the open ground: the vertex alpha is the stand's share there, kept by hashed
+		// alpha testing (Wyman and McGuire 2017), a discard per fragment against a stable hash that the temporal
+		// filter resolves to the share. Opaque, the far shell's clumps stood as hard-edged dark decals on the ground.
+		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA_HASH);
 		mat->set_roughness(1.0f);
 		// A leaf canopy's own sheen is broken up in its gaps: a smooth surface's sheen (specular 0.5) lit the far
 		// layer grey with the sky at grazing angles, over every meadow (as GrassField3D's far shell found).
@@ -4631,14 +4635,17 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 	// Cells with a ring of neighbours, so the tiles' edges agree.
 	LocalVector<float> hgt;
 	LocalVector<Color> col;
+	LocalVector<float> fill; // the stand's share of the cell's ground at the clumps' scale (1 off the clumps' edges)
 	hgt.resize(n * n);
 	col.resize(n * n);
+	fill.resize(n * n);
 	for (int j = 0; j < n; j++) {
 		for (int i = 0; i < n; i++) {
 			const int cx = bx + i - 1, cz = bz + j - 1;
 			const Vector2 q((cx + 0.5f) * cell, (cz + 0.5f) * cell);
 			hgt[j * n + i] = 0.0f;
 			col[j * n + i] = Color(0, 0, 0, 0);
+			fill[j * n + i] = 0.0f;
 			if (!su.rect.has_point(q)) {
 				continue;
 			}
@@ -4686,17 +4693,21 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 				}
 			}
 			float mass = cover;
+			float fl = 1.0f;
 			if (act > 0.0f) {
 				// The field's own distribution (far_shell_clump_quantile()) turns it uniform, so a threshold at 1 - cover
-				// puts the clumps on the cover's share of the ground.
+				// puts the clumps on the cover's share of the ground. Its band is the clump's margin, where the stand thins
+				// out to the open ground (a tenth of the field's range each side; at 0.06 the clumps ended in a cut).
 				const float u = far_shell_clump_quantile(dev / act);
-				const float open = Math::smoothstep(1.0f - cover - 0.06f, 1.0f - cover + 0.06f, u);
+				const float open = Math::smoothstep(1.0f - cover - 0.1f, 1.0f - cover + 0.1f, u);
 				mass = Math::lerp(cover, open, act);
+				fl = Math::lerp(1.0f, open, act);
 			}
 			// Its mass, not its tips: the stand's tops are mostly air, and a sward's own blades (GrassField3D's far
 			// rings and columns) stand through it.
 			hgt[j * n + i] = 0.4f * hs / sum * mass * lump;
 			col[j * n + i] = Color(cs.r / sum, cs.g / sum, cs.b / sum, cover);
+			fill[j * n + i] = fl;
 		}
 	}
 	// Corners: the mean of the cells round them, on the ground (jittered by a hash shared with the neighbours).
@@ -4708,21 +4719,25 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 	LocalVector<Vector3> corner;
 	LocalVector<float> ch;
 	LocalVector<Color> cc;
+	LocalVector<float> cf;
 	corner.resize(m * m);
 	ch.resize(m * m);
 	cc.resize(m * m);
+	cf.resize(m * m);
 	for (int j = 0; j < m; j++) {
 		for (int i = 0; i < m; i++) {
 			const uint32_t h = far_shell_hash(bx + i, bz + j, salt ^ 0x85EBCA6Bu ^ uint32_t(level));
 			const float x = (bx + i + (far_shell_unit(h, 0) - 0.5f) * 0.5f) * cell;
 			const float z = (bz + j + (far_shell_unit(h, 16) - 0.5f) * 0.5f) * cell;
 			float hh = 0.0f;
+			float ff = 0.0f;
 			Color c(0, 0, 0, 0);
 			float w = 0.0f;
 			for (int dj = 0; dj < 2; dj++) {
 				for (int di = 0; di < 2; di++) {
 					const int k = (j + dj) * n + i + di;
 					hh += hgt[k];
+					ff += fill[k];
 					if (col[k].a > 0.0f) {
 						c += Color(col[k].r, col[k].g, col[k].b, 1.0f) * col[k].a;
 						w += col[k].a;
@@ -4732,6 +4747,7 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			const float d = Vector2(x, z).distance_to(p_centre);
 			const float up = rise > 0.0f ? CLAMP((d - p_start) / rise, 0.0f, 1.0f) : 1.0f;
 			ch[j * m + i] = 0.25f * hh * up * up * (3.0f - 2.0f * up);
+			cf[j * m + i] = 0.25f * ff;
 			cc[j * m + i] = w > 0.0f ? Color(c.r / w, c.g / w, c.b / w, CLAMP(w * 0.25f, 0.0f, 1.0f)) : Color(0, 0, 0, 0);
 			corner[j * m + i] = Vector3(x, map->get_height_at(Vector3(x, gy, z)), z);
 		}
@@ -4794,7 +4810,11 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 				vid[k[c]] = verts.size();
 				verts.push_back(to_local.xform(p));
 				normals.push_back(to_local.basis.xform(nn).normalized());
-				colors.push_back(Color(base.r * shade, base.g * shade, base.b * shade, 1.0f));
+				// Alpha: the stand's share at the clumps' margin, which the material's hashed alpha test keeps by that share
+				// (_far_volume_mat()); 0 at a corner sunk into the ground, so the stand's own edge (where the cover ends,
+				// at rock or bare soil) thins out over its last cell instead of cutting along the ground.
+				const float a = hc >= lift_min ? CLAMP(cf[k[c]], 0.0f, 1.0f) : 0.0f;
+				colors.push_back(Color(base.r * shade, base.g * shade, base.b * shade, a));
 			}
 			// Godot's front faces wind clockwise seen from the front (up here).
 			idx.append_array(PackedInt32Array({ vid[k[0]], vid[k[1]], vid[k[2]], vid[k[0]], vid[k[2]], vid[k[3]] }));
