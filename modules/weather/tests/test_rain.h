@@ -53,6 +53,12 @@ TEST_CASE("[Weather][Rain] Drop speed, impacts and extinction") {
 	// Atlas 1953: about 1.5 per km at 10 mm/h.
 	CHECK(RainFall3D::rain_extinction(10.0f) * 1000.0f == doctest::Approx(1.55f).epsilon(0.05));
 	CHECK(RainFall3D::rain_extinction(0.0f) == 0.0f);
+	// Splash spray: 5% of the rain in 50 um drops held by their settling speed; thicker and deeper in a wind.
+	CHECK(RainFall3D::splash_spray_extinction(10.0f, 0.0f) == doctest::Approx(0.0138f).epsilon(0.05));
+	CHECK(RainFall3D::splash_spray_extinction(10.0f, 10.0f) == doctest::Approx(2.0f * RainFall3D::splash_spray_extinction(10.0f, 0.0f)).epsilon(0.01));
+	CHECK(RainFall3D::splash_spray_extinction(0.0f, 10.0f) == 0.0f);
+	CHECK(RainFall3D::splash_spray_height(0.0f) == doctest::Approx(0.3f));
+	CHECK(RainFall3D::splash_spray_height(15.0f) == doctest::Approx(1.05f));
 	// Below the fit's floor the drops thin with the rate: a storm's far tail brings next to none.
 	CHECK(RainFall3D::drop_number_density(1e-6f, 0.5f) < 1e-3f * RainFall3D::drop_number_density(0.01f, 0.5f));
 	CHECK(RainFall3D::drop_number_density(0.005f, 0.5f) == doctest::Approx(0.5f * RainFall3D::drop_number_density(0.01f, 0.5f)).epsilon(0.01));

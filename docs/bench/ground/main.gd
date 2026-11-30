@@ -57,7 +57,8 @@ extends Node3D
 #                         saltation grows adhesion warts and rain flattens them
 #   --test=avalanche    footsteps on a dune's slip face set off grain avalanches down it; not on the stoss slope
 #   --test=infill       wind fills a print from its upwind side; nothing under the threshold
-#   --view=fringe       a still pool's shore in a desert: the wet margin and the salt crust
+#   --view=fringe       a still pool's shore in a desert: the wet margin and the salt crust; --prints: a walker's boot
+#                         prints down into the margin and the pool's edge (sand puddles and drying); --pair
 #   --test=steps        a character with no feet of its own prints boot soles step by step, not its capsule
 #   --test=fringe       a wet margin of sand up to 15 cm over still water's level (capillary rise), salt in a desert
 #   --view=avalanche    a walker's prints across a dune's slip face and the tongues of sand running down from them
@@ -5548,8 +5549,7 @@ func _build_shore() -> void:
 	print("shore: saturation %.2f in the wash, %.2f above it; prints %.1f cm deep in the wash, %.1f cm above" % [
 		surface.get_saturation_at(Vector3(0.12, 0, -0.6)), surface.get_saturation_at(Vector3(-0.12, 0, 3.6)),
 		surface.get_dent_at(Vector3(0.12, 0, -0.6)) * 100.0, surface.get_dent_at(Vector3(-0.12, 0, 3.6)) * 100.0])
-	env.pathtracing_enabled = not raster
-	await _save_frame()
+	await _save_view(env)
 	get_tree().quit()
 
 
@@ -5995,10 +5995,23 @@ func _build_fringe() -> void:
 	cam.position = Vector3(c[0], _undisturbed(Vector3(c[0], 0, c[2])) + c[1], c[2])
 	cam.look_at(Vector3(c[3], _undisturbed(Vector3(c[3], 0, c[5])) + c[4], c[5]))
 	cam.fov = 50.0
+	if "--prints" in OS.get_cmdline_user_args():
+		# --prints: a walker's boot prints from the dry sand down into the damp margin and the pool's edge, so their
+		# floors and lips show the sand's puddles and uneven drying (docs/ideas/sand.md, "Sand puddles and drying").
+		var a := Vector2(2.6, 5.6)
+		var b := Vector2(-1.2, 1.2)
+		var dir := (b - a).normalized()
+		var side := Vector2(-dir.y, dir.x)
+		for k in int(a.distance_to(b) / 0.36):
+			var q2 := a + dir * (0.36 * k) + side * (0.09 if k % 2 == 0 else -0.09)
+			var q := Vector3(q2.x, 0.0, q2.y)
+			q.y = surface.get_surface_height_at(q)
+			surface.press_box(q, Vector2(0.11, 0.29), atan2(dir.x, dir.y), q.y, 0.03)
+		for i in 120:
+			await get_tree().physics_frame
 	for i in 10:
 		await get_tree().physics_frame
-	env.pathtracing_enabled = not raster
-	await _save_frame()
+	await _save_view(env)
 	get_tree().quit()
 
 
