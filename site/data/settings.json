@@ -4620,10 +4620,12 @@
   {
    "name": "Wind",
    "settings": [
-    "roughness_length"
+    "roughness_length",
+    "eddy_size",
+    "eddy_strength"
    ],
    "note": "",
-   "what": "slows near the ground (`roughness_length`); gusts follow the measured spectrum and travel with the wind.",
+   "what": "slows near the ground; gusts follow the measured spectrum and travel with the wind, and small eddies near the ground twist neighbouring plants, leaves and cloth differently.",
    "page": "weather",
    "title": "Weather",
    "topic": ""
