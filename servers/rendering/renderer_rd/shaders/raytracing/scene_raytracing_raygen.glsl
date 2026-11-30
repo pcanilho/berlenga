@@ -3143,24 +3143,47 @@ vec4 rt_ground_sample(vec2 p_xz) {
 	return g;
 }
 // The deformation's own relief at p_xz (m, up; material.cpp ground_deform_relief()): what is laid less what is pressed.
-// A ground scan laid as detail on the plain-material patch (material.cpp ground_scan_detail(), the same lines): albedo
-// and roughness over their means, its normal tilting the world normal; p_w its weight, p_smooth how far water or a
-// sheen smooths it. p_alb, p_nrm, p_rgh: bindless indices (0 none); p_scale 1 / tile; p_lod the footprint's mip.
-void rt_ground_scan_detail(uint p_alb, uint p_nrm, uint p_rgh, float p_scale, float p_nstr, float p_rmean, vec2 p_xz, float p_lod, float p_w, float p_smooth,
+// A ground scan laid as detail on the plain-material patch (material.cpp ground_scan_detail_axes(), the same lines):
+// albedo and roughness over their means, its normal tilting the world normal along p_tu, p_tv; p_w its weight, p_smooth
+// how far water or a sheen smooths it. p_alb, p_nrm, p_rgh: bindless indices (0 none); p_lod the footprint's mip.
+void rt_ground_scan_axes(uint p_alb, uint p_nrm, uint p_rgh, float p_nstr, float p_rmean, vec2 p_uv, vec3 p_tu, vec3 p_tv, float p_lod, float p_w, float p_smooth,
+		inout vec3 r_albedo, inout float r_roughness, inout vec3 r_normal) {
+	vec3 am = max(textureLod(sampler2D(bindless_textures[nonuniformEXT(p_alb)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), vec2(0.5), 14.0).rgb, vec3(1e-3));
+	r_albedo *= mix(vec3(1.0), textureLod(sampler2D(bindless_textures[nonuniformEXT(p_alb)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), p_uv, p_lod).rgb / am, p_w);
+	float ws = p_w * (1.0 - clamp(p_smooth, 0.0, 1.0));
+	if (p_rgh != 0u && p_rmean > 0.0) {
+		r_roughness = clamp(r_roughness * mix(1.0, textureLod(sampler2D(bindless_textures[nonuniformEXT(p_rgh)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), p_uv, p_lod).g / p_rmean, ws), 0.02, 1.0);
+	}
+	if (p_nrm != 0u && p_nstr > 0.0) {
+		vec2 tn = textureLod(sampler2D(bindless_textures[nonuniformEXT(p_nrm)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), p_uv, p_lod).xy * 2.0 - 1.0;
+		r_normal = normalize(r_normal + (p_tu * tn.x + p_tv * tn.y) * p_nstr * ws);
+	}
+}
+// The triplanar weights (material.cpp ground_scan_weights()).
+vec3 rt_ground_scan_weights(vec3 p_n) {
+	vec3 a = abs(p_n);
+	vec3 w = a * a * a * a;
+	w /= max(w.x + w.y + w.z, 1e-5);
+	w = max(w - 0.02, vec3(0.0));
+	return w / max(w.x + w.y + w.z, 1e-5);
+}
+// A ground scan at world position p_pos (material.cpp ground_scan_detail_world()): triplanar where the ground is steep.
+// p_scale 1 / tile.
+void rt_ground_scan_detail(uint p_alb, uint p_nrm, uint p_rgh, float p_scale, float p_nstr, float p_rmean, vec3 p_pos, float p_lod, float p_w, float p_smooth,
 		inout vec3 r_albedo, inout float r_roughness, inout vec3 r_normal) {
 	if (p_alb == 0u || p_scale <= 0.0 || p_w <= 0.0) {
 		return;
 	}
-	vec2 uv = p_xz * p_scale;
-	vec3 am = max(textureLod(sampler2D(bindless_textures[nonuniformEXT(p_alb)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), vec2(0.5), 14.0).rgb, vec3(1e-3));
-	r_albedo *= mix(vec3(1.0), textureLod(sampler2D(bindless_textures[nonuniformEXT(p_alb)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), uv, p_lod).rgb / am, p_w);
-	float ws = p_w * (1.0 - clamp(p_smooth, 0.0, 1.0));
-	if (p_rgh != 0u && p_rmean > 0.0) {
-		r_roughness = clamp(r_roughness * mix(1.0, textureLod(sampler2D(bindless_textures[nonuniformEXT(p_rgh)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), uv, p_lod).g / p_rmean, ws), 0.02, 1.0);
+	vec3 w = rt_ground_scan_weights(r_normal);
+	vec3 q = p_pos * p_scale;
+	if (w.y > 0.0) {
+		rt_ground_scan_axes(p_alb, p_nrm, p_rgh, p_nstr, p_rmean, q.xz, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), p_lod, p_w * w.y, p_smooth, r_albedo, r_roughness, r_normal);
 	}
-	if (p_nrm != 0u && p_nstr > 0.0) {
-		vec2 tn = textureLod(sampler2D(bindless_textures[nonuniformEXT(p_nrm)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), uv, p_lod).xy * 2.0 - 1.0;
-		r_normal = normalize(r_normal + vec3(tn.x, 0.0, tn.y) * p_nstr * ws);
+	if (w.x > 0.0) {
+		rt_ground_scan_axes(p_alb, p_nrm, p_rgh, p_nstr, p_rmean, q.zy, vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), p_lod, p_w * w.x, p_smooth, r_albedo, r_roughness, r_normal);
+	}
+	if (w.z > 0.0) {
+		rt_ground_scan_axes(p_alb, p_nrm, p_rgh, p_nstr, p_rmean, q.xy, vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), p_lod, p_w * w.z, p_smooth, r_albedo, r_roughness, r_normal);
 	}
 }
 // The wind ripples' height at p_xz, m (material.cpp ground_ripple(): the window's rows of the ripple map, height times
@@ -4155,28 +4178,25 @@ void main() {
 				// detail step 1): the scan's grain, smears and pebbles, divided by its mean so the patch keeps its colour.
 				if (gma != 0u && gms > 0.0) {
 					if (gmud > 0.0) {
-						vec2 muv = gpos.xz * gms;
+						vec3 mq = gpos * gms;
+						vec3 mtw = rt_ground_scan_weights(m.normal);
 						uint gmh = uint(get_rt_param(RT_PARAM_GROUND_MUD_HEIGHT));
-						uint gmr = uint(get_rt_param(RT_PARAM_GROUND_MUD_ROUGHNESS));
-						uint gmn = uint(get_rt_param(RT_PARAM_GROUND_MUD_NORMAL));
-						float mh = gmh != 0u ? textureLod(sampler2D(bindless_textures[nonuniformEXT(gmh)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), muv, mlod).r : 1.0;
+						float mh = 1.0;
+						if (gmh != 0u) {
+							mh = mtw.y * textureLod(sampler2D(bindless_textures[nonuniformEXT(gmh)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), mq.xz, mlod).r;
+							if (mtw.y < 1.0) {
+								mh += mtw.x * textureLod(sampler2D(bindless_textures[nonuniformEXT(gmh)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), mq.zy, mlod).r +
+										mtw.z * textureLod(sampler2D(bindless_textures[nonuniformEXT(gmh)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), mq.xy, mlod).r;
+							}
+						}
 						float mw = clamp((gmud - 0.6 * (1.0 - mh)) / 0.25, 0.0, 1.0);
 						if (mw > 0.0) {
 							// Smooth under standing water and where the tyre smeared it (the fresh sheen above); the wet sheen
-							// comes later (g_sheen).
+							// comes later (g_sheen). Triplanar where the ground is steep (material.cpp ground_scan_detail_world()).
 							float msm = (g_a_raw >= 0.0 && g_a_raw <= 1.0 ? 1.0 - g_a_raw : 0.0) * smoothstep(0.5, 0.85, h.geometry_normal.y);
-							float mws = mw * (1.0 - max(smoothstep(0.00004, 0.0008, g_water - g_relief), msm));
-							vec3 mam = max(textureLod(sampler2D(bindless_textures[nonuniformEXT(gma)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), vec2(0.5), 14.0).rgb, vec3(1e-3));
-							m.albedo *= mix(vec3(1.0), textureLod(sampler2D(bindless_textures[nonuniformEXT(gma)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), muv, mlod).rgb / mam, mw);
-							float mrm = get_rt_param(RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN);
-							if (gmr != 0u && mrm > 0.0) {
-								m.roughness = clamp(m.roughness * mix(1.0, textureLod(sampler2D(bindless_textures[nonuniformEXT(gmr)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), muv, mlod).g / mrm, mws), 0.02, 1.0);
-							}
-							float mns = get_rt_param(RT_PARAM_GROUND_MUD_NORMAL_STRENGTH);
-							if (gmn != 0u && mns > 0.0) {
-								vec2 mtn = textureLod(sampler2D(bindless_textures[nonuniformEXT(gmn)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), muv, mlod).xy * 2.0 - 1.0;
-								m.normal = normalize(m.normal + vec3(mtn.x, 0.0, mtn.y) * mns * mws);
-							}
+							rt_ground_scan_detail(gma, uint(get_rt_param(RT_PARAM_GROUND_MUD_NORMAL)), uint(get_rt_param(RT_PARAM_GROUND_MUD_ROUGHNESS)), gms,
+									get_rt_param(RT_PARAM_GROUND_MUD_NORMAL_STRENGTH), get_rt_param(RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN), gpos, mlod, mw,
+									max(smoothstep(0.00004, 0.0008, g_water - g_relief), msm), m.albedo, m.roughness, m.normal);
 						}
 					}
 				}
@@ -4207,13 +4227,13 @@ void main() {
 						if (son) {
 							float ssz = float(textureSize(sampler2D(bindless_textures[nonuniformEXT(gsa0)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0).x);
 							rt_ground_scan_detail(gsa0, uint(get_rt_param(RT_PARAM_GROUND_SAND_SCAN_NORMAL)), uint(get_rt_param(RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS)), gss,
-									get_rt_param(RT_PARAM_GROUND_SAND_SCAN_NORMAL_STRENGTH), get_rt_param(RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS_MEAN), gpos.xz,
+									get_rt_param(RT_PARAM_GROUND_SAND_SCAN_NORMAL_STRENGTH), get_rt_param(RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS_MEAN), gpos,
 									max(log2(max(sfp * gss * ssz, 1e-6)), 0.0), sw * (1.0 - beach), ssm, m.albedo, m.roughness, m.normal);
 						}
 						if (beach > 0.0) {
 							float bsz = float(textureSize(sampler2D(bindless_textures[nonuniformEXT(gba0)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0).x);
 							rt_ground_scan_detail(gba0, uint(get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_NORMAL)), uint(get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS)), gbs,
-									get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_NORMAL_STRENGTH), get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS_MEAN), gpos.xz,
+									get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_NORMAL_STRENGTH), get_rt_param(RT_PARAM_GROUND_BEACH_SCAN_ROUGHNESS_MEAN), gpos,
 									max(log2(max(sfp * gbs * bsz, 1e-6)), 0.0), sw * beach, ssm, m.albedo, m.roughness, m.normal);
 						}
 					}

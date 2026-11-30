@@ -1668,6 +1668,14 @@ the A horizon is often 10 to 25 cm (USDA soil survey manual), and the bench's 18
 cm; now 12 cm, wandering 3 cm, over 6 cm. Munsell value 3 to 5 is three times the reflectance (ASTM D1535); wet, both
 darken, so the factor is now 2.2, 1.9, 1.15 (about twice in luminance), still half on floors and capped at 0.9.
 
+**Scans on steep walls (30 Nov).** With the traction fix the car drives through 12 cm of soft mud and cuts deep ruts
+with walls of 60 degrees and more, and the scans' top-down map stretched down them into vertical streaks. The scans on
+the plain-material patch (mud, sand, beach: ground_scan_detail_world()) now take triplanar mapping's weights (Geiss
+2007, GPU Gems 3 ch. 1: |n| to the 4th, normalised, a projection under 2% dropped), so flat ground still reads the
+one top-down tap and only steep faces add side taps; the mud's height blend follows the same weights. The path
+tracer applies the same lines. Shallow soft mud keeps its slow pace: at 8 cm of sinkage a tyre's rolling resistance
+is about a quarter of its load, near Brixius' 1987 tyre data for very soft soil.
+
 **Wet soil and shallow mud under a tyre (30 Nov).** A 1500 kg 4x4 at half throttle (thrust about a quarter of its
 weight) crawled at 0.2 m/s on plain soil at moisture 0.2 and stopped in 12 cm of mud at any wetness; floored it spun
 in place. Three causes. (1) The compaction resistance was taken at the slip-dug sinkage, so on any soft soil it rose
