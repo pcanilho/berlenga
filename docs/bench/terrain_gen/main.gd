@@ -50,6 +50,14 @@ func _ready() -> void:
 		_time()
 		get_tree().quit()
 		return
+	if args.has("measured"):
+		# --measured: the generator's and the landscape's physical defaults against measured ranges (the sources are in
+		# docs/ideas/terrain-parameters.md). A value with no measured source is listed there, not checked here.
+		_measured_checks()
+		print("%d checks, %d failed" % [checks, failures])
+		print("PASS" if failures == 0 else "FAIL")
+		get_tree().quit(1 if failures else 0)
+		return
 	if args.has("terrain3d") and not ClassDB.class_exists("Terrain3D"):
 		print("SKIP: Terrain3D is not installed in this project (addons/terrain_3d).")
 		get_tree().quit(0)
@@ -2603,3 +2611,59 @@ func _landscape_time() -> void:
 		var p := Vector3(randf_range(-1900, 1900), 0, randf_range(-1900, 1900)).snapped(Vector3(ls.spacing, 1, ls.spacing))
 		probe_err = maxf(probe_err, absf(ls.get_height(p) - gen.get_height(p)))
 	print("heights against the generator at 200 grid points: worst %.4f m" % probe_err)
+
+
+func _in(v: float, lo: float, hi: float, what: String) -> void:
+	check(v >= lo and v <= hi, "%s = %s, measured %s to %s" % [what, str(v), str(lo), str(hi)])
+
+
+func _measured_checks() -> void:
+	var g := TerrainGenerator3D.new()
+	# Rivers: stream power with concavity m/n 0.35 to 0.6 (Whipple 2004; Harel et al. 2016, about 0.45), K for
+	# m = 0.5 from 1e-7 to 1e-4 /yr (Stock and Montgomery 1999).
+	_in(g.area_exponent / g.flow_exponent, 0.35, 0.6, "concavity m/n")
+	_in(g.erodibility, 1e-7, 1e-4, "erodibility K")
+	# Uplift of active ranges, 0.5 to 10 mm/yr (Alps 1 to 2, Himalaya up to 10; Burbank and Anderson 2011).
+	_in(g.uplift, 0.5, 10.0, "uplift mm/yr")
+	# Soil creep diffusivity, 0.001 to 0.05 m2/yr (Fernandes and Dietrich 1997; Roering et al. 1999; Martin 2000).
+	_in(g.hillslope_diffusion, 0.001, 0.05, "hillslope diffusion m2/yr")
+	# Threshold hillslopes: modal slopes 30 to 40 degrees, critical 1.25 (51 degrees) in Oregon (Burbank et al. 1996;
+	# Roering et al. 1999; Larsen and Montgomery 2012).
+	_in(g.critical_slope, 30.0, 51.0, "critical slope deg")
+	# Soil production: up to about 2.5 mm/yr on rapidly eroding ranges, e-folding depth 0.3 to 0.6 m (Heimsath et
+	# al. 1997; Larsen et al. 2014).
+	_in(g.soil_production, 0.01, 2.5, "soil production mm/yr")
+	_in(g.soil_depth_scale, 0.3, 0.6, "soil production e-folding depth m")
+	# Scree at its angle of repose, 32 to 38 degrees (Statham 1976; Carson 1977).
+	_in(g.talus_angle, 32.0, 38.0, "talus angle deg")
+	# Hard over soft rock erodibility: from rock tensile strength squared, 1 to 30 MPa (Sklar and Dietrich 2001).
+	_in(g.strata_hardness, 1.0, 900.0, "strata erodibility ratio")
+	# Glacial abrasion, e = Kg u^l with Kg 2.7e-7 and l 2.02 (Herman et al. 2015): the multiplier keeps it.
+	_in(g.glacial_erosion, 0.5, 2.0, "glacial erosion multiplier")
+	# River width w = a Q^0.5 with a about 7.2 (Moody and Troutman 2002; Leopold and Maddock 1953, 4 to 8).
+	_in(g.river_width_coefficient, 4.0, 9.0, "river width coefficient")
+	# Dean's equilibrium profile, A about 0.1 m^(1/3) for 0.2 mm sand (Dean 1991).
+	_in(g.seabed_profile, 0.06, 0.15, "Dean A")
+	# Foreshore slopes of sand beaches, 0.01 to 0.1 (Bascom 1951).
+	_in(g.beach_slope, 0.01, 0.1, "beach slope")
+	# Baseflow recession constants of springs and aquifers, 10 to 200 days (Tallaksen 1995).
+	_in(g.spring_recession, 10.0, 200.0, "spring recession days")
+	# Open water evaporation in temperate climates, 400 to 1500 mm/yr (Shuttleworth 1993).
+	_in(g.lake_evaporation, 400.0, 1500.0, "lake evaporation mm/yr")
+	# Foredune sand volumes, 20 to 500 m3 per metre of beach (Hesp 2002; Davidson-Arnott 2010).
+	_in(g.dune_supply, 20.0, 500.0, "dune supply m3/m")
+	g.free()
+	var l := Landscape3D.new()
+	# Slump scarps 0.3 to 1.5 m (Varnes 1978; Cruden and Varnes 1996); rock ledges of a few decimetres to a metre.
+	_in(l.bank_relief, 0.3, 1.5, "bank relief m")
+	_in(l.cliff_relief, 0.2, 1.5, "cliff relief m")
+	l.free()
+	# Terracettes: treads and risers generally under 1 m (Weihs and Shroder 2011), on slopes of about 25 to 51 degrees.
+	var rise := 2.0 # WorldContracts::TERRACETTE_RISE
+	var tread := 0.28 # WorldContracts::TERRACETTE_TREAD
+	var s36 := tan(deg_to_rad(36.0))
+	var spacing := rise / sin(atan(s36))
+	_in(tread * spacing, 0.3, 1.0, "terracette tread m at 36 deg")
+	var a: Vector3 = GrassField3D.get_terracette_at(Vector3(0, 100, 0), Vector2(0, tan(deg_to_rad(20.0))))
+	var b: Vector3 = GrassField3D.get_terracette_at(Vector3(0, 100, 0), Vector2(0, tan(deg_to_rad(55.0))))
+	check(a.z == 0.0 and b.z == 0.0, "terracettes none at 20 or 55 deg")
