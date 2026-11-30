@@ -28,12 +28,18 @@ extends Node3D
 #                    tiles stand, aged, then removed (WorldFire.burn_changed, no rebuild): gone, half back, whole.
 #   --rooting        quick check: boar rooting (RULE_ROOTING, make_rooting, make_floor's regrowth rules)
 #   --trails         quick check: the game trail network (VegetationField3D.make_game_trails) over the valley, printed as VEG_TRAILS
+#   --far-trees[=off]  a 4 km valley of 12 m conifers streamed 150 m round a camera 30 m up looking up the valley, and
+#                    the octahedral impostor trees past them to 2 km (VegetationField3D.far_trees; off: without);
+#                    prints VEG_FAR_TREES and with --out saves the view (path traced unless --raster).
+#                    VEG_FAR_BEECH=1: generated beech instead (TreeGenerator.make_species), under a stub season:
+#                    VEG_FAR_SEASON=winter (bare), autumn (turning earlier up the valley sides), else summer
 #   --stand=live     quick check: a streamed field of succession stages (meta succession_age / succession_kind); a
 #                    windthrow added after the tiles stand, aged a year (no re-place), then past the pioneer stage.
 
 const SIZE := 256.0
 var size := SIZE
 var stream_cost := false
+var far_trees_view := 0 # --far-trees: 1 on, 2 off
 var runner: Node3D
 var stream_t := 0.0
 var test := false
@@ -152,6 +158,9 @@ func _ready() -> void:
 		elif a == "--stream-cost":
 			stream_cost = true
 			size = 1024.0
+		elif a.begins_with("--far-trees"):
+			far_trees_view = 2 if a == "--far-trees=off" else 1
+			size = 4096.0
 	var w := int(size) + 1
 	var data := PackedFloat32Array()
 	data.resize(w * w)
@@ -176,7 +185,7 @@ func _ready() -> void:
 	dm = TerrainDataMap3D.new()
 	dm.name = "Map"
 	dm.size = size
-	dm.resolution = 512 if stream_cost else 256
+	dm.resolution = 512 if stream_cost or far_trees_view > 0 else 256
 	dm.bake_on_ready = false
 	dm.water_sources = [NodePath("../Lake"), NodePath("../River")]
 	add_child(dm)
@@ -191,6 +200,8 @@ func _ready() -> void:
 		_setup_stream_cost()
 	if not out.is_empty() and desert_view == 0 and burn_view == 0:
 		_build_view()
+	if far_trees_view > 0:
+		_setup_far_trees()
 
 func _mesh(m: PrimitiveMesh, lift: float, col: Color) -> Mesh:
 	var st := SurfaceTool.new()
@@ -267,6 +278,113 @@ func _setup_stream_cost() -> void:
 	cam.rotation_degrees = Vector3(90, 0, 0) # At the sky: the cost of streaming, not of drawing.
 	add_child(cam)
 
+# --far-trees: one conifer species with a canopy, streamed 150 m round the camera (its thinned tail would reach 450 m,
+# so the streamed tiles end first), and VegetationField3D.far_trees past them.
+func _setup_far_trees() -> void:
+	var st := SurfaceTool.new()
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.0
+	cone.bottom_radius = 2.6
+	cone.height = 10.0
+	cone.radial_segments = 8
+	cone.rings = 1
+	st.append_from(cone, 0, Transform3D(Basis(), Vector3(0, 7.0, 0)))
+	var trunk := CylinderMesh.new()
+	trunk.top_radius = 0.12
+	trunk.bottom_radius = 0.22
+	trunk.height = 3.0
+	trunk.radial_segments = 6
+	trunk.rings = 1
+	st.append_from(trunk, 0, Transform3D(Basis(), Vector3(0, 1.5, 0)))
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.07, 0.16, 0.08)
+	mat.roughness = 0.85
+	st.set_material(mat)
+	if OS.get_environment("VEG_FAR_BEECH") == "1":
+		var stub := FarSeasonStub.new()
+		stub.kind = OS.get_environment("VEG_FAR_SEASON")
+		var tg := TreeGenerator.new()
+		tg.preset = TreeGenerator.PRESET_BEECH
+		tg.season = stub._season_at(Vector3(0, height(0, 100), 100), 0) # the streamed trees grown at the camera's height
+		var beech: PlantSpecies = tg.make_species(true, 1)
+		beech.visibility_range = 150.0
+		beech.patch_scale = 200.0
+		beech.set_rule_range(PlantSpecies.RULE_WATER_DISTANCE, Vector2(8, 1000000))
+		field.biome = Biome.new()
+		field.biome.species = [beech]
+		WorldContracts.set_weather(stub)
+		print("VEG_FAR_TREES beech: canopy radius %.1f, preset meta %s, season %s at 0 m, %s at 250 m" % [beech.canopy_radius, str(beech.get_meta("preset", -1)), str(TreeGenerator.get_leaf_season(TreeGenerator.PRESET_BEECH, stub._season_at(Vector3.ZERO, 0))), str(TreeGenerator.get_leaf_season(TreeGenerator.PRESET_BEECH, stub._season_at(Vector3(0, 250, 0), 0)))])
+	else:
+		_far_cone_species(st)
+	field.far_shell = false # Not under test here.
+	field.far_trees = far_trees_view == 1
+	field.far_trees_range = float(OS.get_environment("VEG_FAR_TREES_RANGE")) if OS.get_environment("VEG_FAR_TREES_RANGE") != "" else 2000.0
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		cam = Camera3D.new()
+		add_child(cam)
+	cam.far = 6000.0
+	var p := Vector3(0, 0, 100)
+	p.y = height(p.x, p.z) + 30.0
+	cam.position = p
+	cam.look_at(Vector3(0, height(0, 1600) + 10.0, 1600))
+	field.stream_target = field.get_path_to(cam)
+	field.stream_radius = 150.0
+
+func _far_cone_species(st: SurfaceTool) -> void:
+	var tree := PlantSpecies.new()
+	tree.meshes = [st.commit()]
+	tree.spacing = 6.0
+	tree.footprint = 2.5
+	tree.density = 0.7
+	tree.canopy_radius = 2.6
+	tree.canopy_opacity = 0.9
+	tree.visibility_range = 150.0
+	tree.far_color = Color(0.07, 0.16, 0.08, 0.8)
+	tree.patch_scale = 200.0
+	tree.set_rule_range(PlantSpecies.RULE_SLOPE, Vector2(0, 25))
+	tree.set_rule_fade(PlantSpecies.RULE_SLOPE, 5.0)
+	tree.set_rule_range(PlantSpecies.RULE_WATER_DISTANCE, Vector2(8, 1000000))
+	tree.set_rule_fade(PlantSpecies.RULE_WATER_DISTANCE, 4.0)
+	field.biome = Biome.new()
+	field.biome.species = [tree]
+
+# --far-trees with VEG_FAR_BEECH: a season for the whole valley by kind (winter, autumn turning earlier with height).
+class FarSeasonStub extends WorldWeather:
+	var kind := ""
+	func _day_of_year() -> int:
+		return 20 if kind == "winter" else (290 if kind == "autumn" else 190)
+	func _season_at(p: Vector3, _d: int) -> Dictionary:
+		if kind == "winter":
+			return {"day_of_year": 20, "forcing": 0.0, "chilling": 80.0, "senescence": 0.0}
+		if kind == "autumn":
+			return {"day_of_year": 290, "forcing": 2500.0, "chilling": 80.0, "senescence": 380.0 + p.y * 1.2}
+		return {"day_of_year": 190, "forcing": 1500.0, "chilling": 80.0, "senescence": 0.0}
+
+func _far_trees_run() -> void:
+	get_viewport().disable_3d = true # placing only
+	field.streaming = true
+	var budget: float = field.stream_budget_msec
+	field.stream_budget_msec = 500.0
+	var n_frames := 0
+	for i in 3:
+		await get_tree().process_frame
+	while (not field.is_stream_idle() or n_frames < 10) and n_frames < 3000:
+		await get_tree().process_frame
+		n_frames += 1
+	field.stream_budget_msec = budget
+	get_viewport().disable_3d = false
+	var looks := {}
+	for ch in field.get_children(true):
+		if String(ch.name).begins_with("FarTrees_"):
+			for mmi in ch.get_children():
+				looks[mmi.multimesh.mesh.get_instance_id()] = looks.get(mmi.multimesh.mesh.get_instance_id(), 0) + mmi.multimesh.instance_count
+	print("VEG_FAR_TREES on=%s plants=%d tiles=%d far_trees=%d tree_reach=%.0f frames=%d looks=%s" % [str(field.far_trees), field.get_plant_count(), field.get_stream_tile_count(), field.get_far_tree_count(), field.get_tree_reach(), n_frames, str(looks.values())])
+	if out.is_empty():
+		get_tree().quit(0 if field.far_trees == (field.get_far_tree_count() > 0) else 1)
+		return
+	await _render_later()
+
 func _process(dt: float) -> void:
 	if not stream_cost or n < 3:
 		return
@@ -294,6 +412,9 @@ func _physics_process(_d: float) -> void:
 		return
 	dm.bake()
 	if stream_cost:
+		return
+	if far_trees_view > 0:
+		await _far_trees_run()
 		return
 	if deadwood_view:
 		await _deadwood_view()
@@ -351,6 +472,7 @@ func _physics_process(_d: float) -> void:
 		return
 	if test and only_bamboo:
 		_bamboo_check()
+		_patch_anchor_check()
 		await _heavy_stream_check()
 		await _bamboo_leaf_check()
 		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
@@ -3625,6 +3747,7 @@ func _place_form_checks() -> void:
 
 func _checks() -> void:
 	_bark_detail_check()
+	_patch_anchor_check()
 	_fire_variant_check()
 	_stand_check()
 	_edge_check()
@@ -5341,6 +5464,34 @@ func _heavy_stream_check() -> void:
 		st.queue_free()
 	target.queue_free()
 	_check("heavy meshes streamed: 16 m cells at the camera, coarser far off, recut as it moves", ok, res)
+
+# PlantSpecies.patch_anchors: a disc the patches always cover (a grove where a scene's view needs one), the noise
+# patches untouched outside it, and an inverted companion (the meadow between groves) kept out of it.
+func _patch_anchor_check() -> void:
+	var sp := PlantSpecies.new()
+	sp.patch_scale = 28.0
+	sp.patch_cover = 0.2
+	sp.patch_seed = 9900
+	var gap := Vector3(INF, 0, 0)
+	for k in 400:
+		var q := Vector3((k % 20) * 9.0 - 90.0, 0.0, (k / 20) * 9.0 - 90.0)
+		if sp.get_patch_weight(q) < 0.02:
+			gap = q
+			break
+	var far := gap + Vector3(40.0, 0.0, 0.0)
+	var far_before := sp.get_patch_weight(far)
+	sp.patch_anchors = PackedVector3Array([Vector3(gap.x, gap.z, 10.0)])
+	var mid := sp.get_patch_weight(gap)
+	var inner := sp.get_patch_weight(gap + Vector3(5.5, 0.0, 0.0))
+	var far_after := sp.get_patch_weight(far)
+	var meadow := PlantSpecies.new()
+	meadow.patch_scale = 28.0
+	meadow.patch_cover = 0.2
+	meadow.patch_seed = 9900
+	meadow.patch_invert = true
+	meadow.patch_anchors = sp.patch_anchors
+	var kept := meadow.get_patch_weight(gap)
+	_check("patch anchors: a disc in a gap between patches fills, the patches elsewhere unchanged, the inverted meadow kept out", gap.x < INF and mid > 0.99 and inner > 0.99 and absf(far_after - far_before) < 1e-6 and kept < 0.01, [gap, mid, inner, far_before, far_after, kept])
 
 func _bamboo_check() -> void:
 	var sps: Array = PlantGenerator.make_bamboo(3, false)

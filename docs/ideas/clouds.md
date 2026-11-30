@@ -1204,3 +1204,49 @@ height is out of that reach is skipped before its bearing, its lumps and its tri
 seventeen. Exact: the storm-approach frame is bit-identical (pixel difference 0), and the sky pass is about 4%
 faster on the software renderer (res_buffers 570 to 545 ms, two runs each). On a GPU the saving is coherent, since
 neighbouring pixels sample similar heights.
+
+The flanking line's towers were gated at 1.3 of their radius, but a tower reaches about 1.9 (its widest turret's
+offset plus its radius, plus the edge shell): the gate cut their outer turrets off in flat vertical faces. Gated at
+the full reach now.
+
+## Dark bases and crisper crests: Nubis's in-scattering probability (30 Nov; Paulo: further improvements)
+
+Schneider's Nubis (SIGGRAPH 2017 Advances, the slides on dark edges and bases) scales the multiply scattered light
+by an in-scattering probability, the product of two terms:
+
+- depth: 0.05 + pow(density, remap(height, 0.3, 0.85, 0.5, 2.0)). Light has had room to scatter many times only some
+  way into a cloud, and the exponent climbs with height, so the edges of crests and turrets darken more sharply
+  than the soft flanks lower down.
+- vertical: pow(remap(height, 0.07, 0.14, 0.1, 1.0), 0.8). Less light scatters into a cloud from below, so the bottom
+  of each cloud is dim: the dark flat base under a sunlit body.
+
+We had the depth term only, at one exponent (on the envelope profile, floored at 0.25). Both terms are now in the
+diffuse field, the height being the fraction of the cloud type's depth over its base. The sky light and the bounce
+stay as they were, so a base in shade still reads the ground and sky light under it.
+
+## Far cloud edges: the long steps search with the cheap sample (30 Nov; Paulo: cleaner edges)
+
+Schneider (Horizon Zero Dawn, SIGGRAPH 2015 Advances) marches with cheap samples, the base shape alone, and on
+reaching cloud steps back and switches to full samples. Our long steps read the eroded cloud instead. Since the
+erosion only takes density away, the base shape is a superset of what the short steps see, and a long step that
+landed in a thin eroded edge (far away a long step is hundreds of metres) found it only some frames: the far edges
+and thin crests were a stipple the reprojection took many revisits to settle. The long steps now read the shape
+without its erosion (and skip the detail reads in the clear air round the clouds); only the short steps read the
+detail. A hit after a run of short steps goes back no further than where they ended, so a hole the erosion opened
+inside the shape is not walked twice.
+
+Storm-approach frame after 48 frames (3 revisits a pixel): visibly less grain on far edges and tower crests, high-pass
+RMS over the clouds 5.2 to 4.6 (192 frames of the old march: 2.9), the clouds about 2% brighter (thin edges that were
+missed now drawn). Cost within the run-to-run noise of the software renderer (res_buffers 531 to 560 ms in one A/B,
+whole frame 1202 to 1161 ms in another). The grain left over the faces is the light march's, not the edges'.
+
+## Grain over far cloud faces: measured, not changed (30 Nov)
+
+Storm-approach frame after 48 frames, high-pass RMS over the clouds 4.63 (192 frames: 2.86, so most of it settles
+with the reprojection's revisits, about 3 s at 60 fps on a still view). Tests with the sky parameters:
+cloud_steps 256 gives 3.79 at twice the frame time; cloud_surface_occlusion 0 gives 3.78 but flattens the crests
+(the near billows' shading of the scattered light is the detail itself); cloud_sky_occlusion_reach 0 gives 4.57.
+A storm core is about 0.06 per metre, so one 70 m short step goes from clear to opaque. Bounding each short step's
+optical depth to 0.5 (adaptive ray marching, Munoz, "Higher Order Ray Marching", CGF 2014) gave 4.26 at 15% more
+frame time: not kept. The mottling left on the far flanking towers at 192 frames is their billows at about three
+pixels, real detail. Next if wanted: a cheaper estimate of the near shading than two eroded samples per step.

@@ -290,6 +290,9 @@
 		<member name="near_range" type="float" setter="set_near_range" getter="get_near_range" default="0.0">
 			Distance in metres within which [member near_meshes] are drawn instead of [member meshes]. 0 turns the swap off.
 		</member>
+		<member name="patch_anchors" type="PackedVector3Array" setter="set_patch_anchors" getter="get_patch_anchors" default="PackedVector3Array()">
+			Discs the species' patches always cover, each [code](x, z, radius)[/code] in world metres: the patch noise is lifted to full inside a disc and blends back to the noise over its outer two fifths, so a scene can put a grove, a bed or a drift where its view needs one. Outside the discs the noise patches stand as they are; with [member patch_invert] the complement keeps out of them. Needs [member patch_scale] above 0.
+		</member>
 		<member name="patch_cover" type="float" setter="set_patch_cover" getter="get_patch_cover" default="0.5">
 			Fraction of the ground inside patches.
 		</member>

@@ -668,3 +668,54 @@ once settled; after a 600 frame fly and after the still run `check_occluder()` m
 exactly, so culling (and every frame) is unchanged.
 
 Still open: a pick itself costs about 20 ms over the 765,625 chunks while the camera moves.
+
+
+## Forest impostor band (Paulo, 30 Nov: "Yes, impostor band to a few km"; built)
+
+What it is, in the established engines:
+- Serious Sam 4 (Croteam, GDC 2019, "Vegetation Rendering Subsystems"): near trees, then forest imposters (one quad
+  per tree, 8 view directions blended, albedo, normal, AO and depth, so they cast and take shadows), then the forest
+  splatted into the terrain past them.
+- Octahedral impostors (Ryan Brucks, "Octahedral Impostors", 2018): views over the hemisphere in an octahedral atlas,
+  the nearest three blended. Already `PlantGenerator.make_impostor`.
+- The tail it continues is the streamed trees' own inverse-square thinning with widened survivors (Cook, Halstead,
+  Planck, Ryu, "Stochastic Simplification of Aggregate Detail", SIGGRAPH 2007), and the far form baked from each
+  species' crown hull (Livny et al. 2011; trees.md 9b).
+
+Built: `VegetationField3D.far_trees` (on) and `far_trees_range` (4000 m). While the field streams, each canopy
+species carries on past where its streamed trees end (where its tail starts fading, three quarters of its reach, or
+the stream radius when that comes first) as one impostor per tree, baked once per species from its crown hull.
+- Placement: the canopy map's shade per cell and species, k = -ln(1 - shade), as crowns at random (Poisson):
+  n = k A / (a o) trees for crowns of area a and opacity o, each at a hashed spot.
+- Density: a tree is kept while its hashed rank is under the tail's own (d0 / d)^2 less what the tail itself still
+  draws there (`_far_keep`), so the density carries on across the seam; survivors widen as the tail's do (at most
+  1.6x, a third as much upward). Past 3/4 of the range they fade out onto the ground's canopy band.
+- Tiles: the far shell's nested tiles (4x per level), rebuilt at a band edge when the centre moves a cell, else past
+  a tenth of their distance; within the stream budget.
+- Path tracing draws the crown hulls instead of the impostor cards (real geometry for shadows and sky).
+- `get_far_tree_count()`. Vegetation bench `--far-trees[=off]`: a 4 km valley of cone conifers streamed 150 m round a
+  camera 30 m up, 785 far trees to 2 km (raster and path traced frames). Landscape bench `--forest-radius=M
+  --far-trees=0` for the before frame in the showcase (too heavy for the cloud with the forest streamed).
+- `PlantGenerator.make_impostor` now bakes a `BaseMaterial3D`'s albedo colour and texture (it read only the plant
+  shader's parameters, so standard-material meshes baked white).
+
+Seasons (30 Nov, built): broadleaves follow WorldWeather.season_at as the canopy map does, per 100 m height band
+(TreeGenerator.get_leaf_season: leaf-out, autumn colour, leaf fall). The crown hull now records its leaf colour in
+leaf and this season, its lobe vertex count (meta `tree_far_hull_leaf`, `tree_far_hull_leaf_full`,
+`tree_far_hull_lobe_vertices`); the far trees recolour its lobes with the hull's own formula (in leaf, toward the
+autumn colour at its brightness, toward the bare crown's bark colour), one look per distinct colour (at most 8 a
+species), each tree taking the look of its band, and bake again when the season moves. Vegetation bench
+`VEG_FAR_BEECH=1 VEG_FAR_SEASON=winter|autumn --far-trees`: autumn 3 looks up the valley sides, winter bare. Like the
+streamed hulls, a bare crown kept its shape (twig colour, not a thinner crown), fixed next.
+
+Bare crowns thin (30 Nov, built): SpeedTree's seasons pick each leaf node's state by chance (Unity SpeedTree Modeler
+manual, "Seasons": "the Season system simply changes the probability that each material will be selected"), so a
+crown loses its leaves element by element rather than fading. The far trees do the same to the hull's lobes: each
+kept while a hashed rank is under the crown's cover share with its leaves on, leaves and wood under Beer's law
+(k 0.5, leaf area index 5, winter wood area index 0.7 as measured in temperate broadleaf stands, Breda 2003, J. Exp.
+Bot. 54), so a bare crown keeps about a third of its lobes, in twig colour. The lobes are dropped from the index
+buffer (real geometry, the same for raster and path tracing; no alpha, no discard). Meta `tree_far_hull_lobe_keep`
+records a hull's share, so a hull the trees thin themselves is thinned only by the rest. The streamed far hulls
+(TreeGenerator's crown hull, grown at the generator's season) are the trees thread's to thin the same way.
+
+Not yet: the skyline trees (trees.md 9c) are not a separate set.

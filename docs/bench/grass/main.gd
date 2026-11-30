@@ -510,6 +510,16 @@ func _ready() -> void:
 		grass.radius = float(OS.get_environment("GRASS_RADIUS")) # Which level of detail the far-match region sees.
 	if grazed:
 		grass.blade_height = Vector2(0.05, 0.14) # Grazed pasture: bracken stands over a short sward.
+	if bamboo_shot:
+		# The reference's sward: a tall rank meadow of long arching leaves, the camera at 0.5 m inside it (cogon
+		# grass, Imperata cylindrica: leaves 3 to 100 cm by 2 to 20 mm, culms to 1.2 m; Kew GrassBase).
+		grass.blade_height = Vector2(0.3, 0.8)
+		grass.blade_width = 0.011
+		grass.blade_arch = 0.75
+		grass.lean = 0.55
+		grass.blade_segments = 6
+		grass.base_color = Color(0.04, 0.08, 0.025) # Dark at the foot, yellow-green at the lit tips (the clip's sward).
+		grass.tip_color = Color(0.3, 0.42, 0.1)
 	if grass_density > 0.0:
 		grass.density = grass_density
 	if OS.get_environment("GRASS_DIAG").contains("vf1"):
@@ -745,6 +755,12 @@ func _ready() -> void:
 			wm.humidity = 0.6
 			wm.cloud_wind_stretch = 3.0
 			wm.eddy_size = 8.0
+			# No valley fog: the shot's eye stands in the low ground by the bench pond, where the fog pools a metre deep
+			# and hid every grove past 15 m (the clip's haze is a thin veil far off, not a fog bank round the eye).
+			wm.valley_fog = false
+			wm.rain_curtains = false # No rain in the clip: the deck's showers stay off the shot's air.
+			if OS.get_environment("GRASS_DIAG").contains("noaerosol"):
+				wm.aerosol_haze = false
 		add_child(wm)
 
 	# Soil, tinted towards the grass where grass grows (GrassField3D.get_ground_shader_code()).
@@ -838,27 +854,25 @@ void fragment() {
 		ws.set_shader_parameter("cloud_cover", 0.8)
 		ws.set_shader_parameter("cloud_steps", 128)
 		sky.sky_material = ws
-		# Low mist: height fog thick near the ground, thin a few metres up (Godot's exponential height fog).
+		# Haze over the meadow: distance fog, light enough that the far groves show through it as the clip's tree
+		# mass does. Godot's height fog takes 1 - exp((y - fog_height) * height_density) below fog_height whatever
+		# the distance, so it sits just under the eye's ground (set again once the eye is placed): only the lower
+		# ground off in the distance takes it, never the sward round the eye.
 		env.fog_enabled = true
-		env.fog_light_color = Color(0.55, 0.65, 0.68)
-		env.fog_density = 0.01
-		env.fog_height = height(0, 0) + 1.5
-		env.fog_height_density = 0.6
+		env.fog_light_color = Color(0.68, 0.76, 0.78)
+		env.fog_density = 0.0015
+		env.fog_height = height(0, 0) - 0.2
+		env.fog_height_density = 0.3
 		env.fog_sky_affect = 0.0
-		env.fog_sun_scatter = 0.35
-		# The grade: dark and cool, a little more contrast, less saturation (the clip's filmic look).
+		env.fog_sun_scatter = 0.15
+		if OS.get_environment("GRASS_DIAG").contains("nofog"):
+			env.fog_enabled = false
+		# The grade: a little more contrast, a little less saturation. No colour ramp: a per-channel 1D ramp pulled
+		# the greens to teal (the clip's grass stays yellow-green under its blue sky).
 		env.adjustment_enabled = true
 		env.adjustment_brightness = 1.0
-		env.adjustment_contrast = 1.25
-		env.adjustment_saturation = 0.8
-		# A teal grade (a 1D colour-correction ramp over luminance, as a film LUT): deep blue-green shadows,
-		# cyan-white highlights, as the clip's sky and grass.
-		var ramp := Gradient.new()
-		ramp.offsets = PackedFloat32Array([0.0, 0.3, 0.7, 1.0])
-		ramp.colors = PackedColorArray([Color(0.0, 0.01, 0.015), Color(0.12, 0.2, 0.2), Color(0.55, 0.72, 0.76), Color(0.92, 0.98, 1.0)])
-		var lut := GradientTexture1D.new()
-		lut.gradient = ramp
-		env.adjustment_color_correction = lut
+		env.adjustment_contrast = 1.15
+		env.adjustment_saturation = 0.9
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -1657,6 +1671,11 @@ func _cover_biome() -> Biome:
 		# Bamboo groves first: the culms claim their ground before the meadow's plants.
 		var bam: Array = PlantGenerator.make_bamboo(4, not notex, bench_season)
 		(bam[0] as PlantSpecies).patch_cover = 0.2 # A few groves in the meadow, not a bamboo forest (cloud renders).
+		if bamboo_shot:
+			# The reference clip's meadow: groves all round it, one long arching sward and low herbs under it, no tall
+			# flowers standing out of it.
+			(bam[0] as PlantSpecies).patch_cover = 0.45
+			b.species = [plantain, clover]
 		b.species = bam + b.species
 	if graze >= 0.0:
 		# Deer grazing (PlantSpecies.RULE_BROWSE, as make_floor's sets): the tall grasses and palatable herbs go where
@@ -3163,47 +3182,77 @@ func _process(dt: float) -> void:
 					# little up, the culms overhead at the left, their torn leaves flying past against the sky.
 					# An edge culm: none ahead of it toward +x within 25 m and 8 m to the side (open meadow beyond),
 					# the nearest such to the default eye.
-					var edge: Vector3 = bp[0]
-					var edge_d := INF
+					# The eye a few metres inside a grove's edge, its edge culm 15 degrees left of the view (its crown
+					# framing the left side), looking out over open meadow (no culm 6 to 22 m ahead in the frame's
+					# middle) at another grove 25 to 70 m off across it (the clip's far tree mass), and downwind
+					# (within 60 degrees of +x) so the torn leaves fly across the frame. The nearest such to the
+					# default eye; the nearest open edge if none has a grove across.
+					var bn: Array = [] # Culms within 110 m of the eye: the search is quadratic in them.
 					for q in bp:
-						var dq := Vector2(q.x - cam.global_position.x, q.z - cam.global_position.z).length()
-						if dq >= edge_d:
-							continue
-						var open := true
-						for r in bp:
-							if r.x - q.x > 0.5 and r.x - q.x < 25.0 and absf(r.z - q.z) < 8.0:
-								open = false
-								break
-						if open:
-							edge = q
-							edge_d = dq
-					# Inside the edge: that culm about 4 m ahead and 15 degrees left of the view, its crown in frame.
-					# The first spot with no culm in the near view (one straight ahead fills the frame).
-					var fwd := Vector2(1.0, -0.3).normalized()
+						if Vector2(q.x - cam.global_position.x, q.z - cam.global_position.z).length() < 110.0:
+							bn.append(q)
+					var eye0 := Vector2(cam.global_position.x, cam.global_position.z)
+					bn.sort_custom(func(u, v): return Vector2(u.x, u.z).distance_squared_to(eye0) < Vector2(v.x, v.z).distance_squared_to(eye0))
+					var edge: Vector3 = bp[0]
 					var at2 := Vector2(edge.x - 3.5, edge.z + 2.2)
-					for dz in [2.2, 3.0, 1.6, 3.8, 1.0, 4.6]:
-						var cand := Vector2(edge.x - 3.5, edge.z + dz)
-						var clear := true
-						for q in bp:
-							var rel := Vector2(q.x, q.z) - cand
-							var ahead := rel.dot(fwd)
-							if ahead > 0.2 and ahead < 3.0 and absf(rel.dot(Vector2(-fwd.y, fwd.x))) < 0.25 + 0.3 * ahead:
-								clear = false
+					var look2 := Vector2(1.0, -0.3).normalized()
+					var best_far := -1
+					for need in [15, 0]:
+						for qi in mini(bn.size(), 800):
+							var q: Vector3 = bn[qi]
+							for dz in [2.2, 3.0, 1.6, 3.8, 1.0, 4.6]:
+								var cand := Vector2(q.x - 3.5, q.z + dz)
+								var to_e := (Vector2(q.x, q.z) - cand).normalized()
+								var lk := to_e * cos(deg_to_rad(15.0)) + Vector2(-to_e.y, to_e.x) * sin(deg_to_rad(15.0))
+								if lk.x < 0.5:
+									continue
+								var ok := true
+								var far := 0
+								for r in bn:
+									var rel := Vector2(r.x, r.z) - cand
+									var ahead := rel.dot(lk)
+									var lat := absf(rel.dot(Vector2(-lk.y, lk.x)))
+									if (ahead > 0.2 and ahead < 3.0 and lat < 0.25 + 0.3 * ahead) or (ahead > 6.0 and ahead < 22.0 and lat < 0.15 * ahead):
+										ok = false
+										break
+									if ahead > 25.0 and ahead < 70.0 and lat < 0.2 * ahead:
+										far += 1
+								if ok and far >= need:
+									edge = q
+									at2 = cand
+									look2 = lk
+									best_far = far
+									break
+							if best_far >= 0:
 								break
-						if clear:
-							at2 = cand
+						if best_far >= 0:
 							break
+					print("GRASS_BAMBOO_EDGE %d culms of a grove across the meadow" % best_far)
 					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.5, at2.y)
-					cam.look_at(cam.global_position + Vector3(1.0, 0.22, -0.3))
+					cam.look_at(cam.global_position + Vector3(look2.x, 0.22 * 1.044, look2.y))
+					# The mist lies in the meadow round the eye (its height from the ground there, not the map's centre).
+					var wenv := cam.get_world_3d().environment
+					if wenv and wenv.fog_enabled:
+						wenv.fog_height = height(at2.x, at2.y) - 0.2
 					cam.fov = 72.0
+					# What the view holds of the groves: culm tops (5 m up) in the frame, by distance.
+					var seen := [0, 0, 0]
+					for q in bn:
+						var top := Vector3(q.x, q.y + 5.0, q.z)
+						if cam.is_position_in_frustum(top):
+							var dd := top.distance_to(cam.global_position)
+							seen[0 if dd < 10.0 else (1 if dd < 30.0 else 2)] += 1
+							if dd > 30.0 and OS.get_environment("GRASS_DIAG").contains("bamboo"):
+								print("GRASS_BAMBOO_FAR %.0f m at %s" % [dd, cam.unproject_position(top)])
+					print("GRASS_BAMBOO_VIEW eye %s edge %s culm tops in frame: %d under 10 m, %d 10-30 m, %d past 30 m" % [cam.global_position, edge, seen[0], seen[1], seen[2]])
 					# Depth of field: the near grass and the far meadow soft (the clip's lens).
 					var ca := CameraAttributesPractical.new()
 					ca.dof_blur_near_enabled = true
 					ca.dof_blur_near_distance = 0.6
 					ca.dof_blur_near_transition = 0.5
 					ca.dof_blur_far_enabled = true
-					ca.dof_blur_far_distance = 25.0
-					ca.dof_blur_far_transition = 20.0
+					ca.dof_blur_far_distance = 40.0 # The grove across the meadow soft but legible, as the clip's tree mass.
+					ca.dof_blur_far_transition = 40.0
 					ca.dof_blur_amount = 0.08
 					cam.attributes = ca
 				elif OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
@@ -3354,6 +3403,12 @@ func _process(dt: float) -> void:
 		var dl := grass.dry_color.srgb_to_linear()
 		var hand := bl.lerp(tl, 0.65).lerp(dl, grass.dryness * 0.35) * 0.355
 		RenderingServer.global_shader_parameter_set("grass_ground_far", Vector4(hand.r, hand.g, hand.b, 1.0))
+	if bamboo_shot and n == 20:
+		var fe := get_viewport().get_camera_3d().get_world_3d().environment
+		for wn in get_children():
+			if wn is WeatherMap3D:
+				print("GRASS_BAMBOO_RAIN %.2f mm/h, extinction %.4f /m" % [wn.get_rain_at(cam.global_position), wn.get_precipitation_extinction_at(cam.global_position)])
+		print("GRASS_BAMBOO_AIR fog %s %.4f /m aerial %.2f height %.2f, volumetric %s %.4f /m" % [fe.fog_enabled, fe.fog_density, fe.fog_aerial_perspective, fe.fog_height, fe.volumetric_fog_enabled, fe.volumetric_fog_density])
 	if bamboo and n % 10 == 0 and has_node("LeafFall"):
 		var lfn: LeafFall3D = get_node("LeafFall")
 		# Leaves in the air in the frame, and those within 15 m of the eye.

@@ -454,7 +454,7 @@ float PlantSpecies::get_patch_depth(const Vector3 &p_pos, Vector2 *r_out) const 
 	const auto noise = [&](float p_x, float p_z) {
 		const float x = p_x / patch_scale;
 		const float z = p_z / patch_scale;
-		return 0.7f * patch_value_noise(x, z, patch_seed) + 0.3f * patch_value_noise(x * 2.7f + 17.3f, z * 2.7f - 5.1f, patch_seed + 1);
+		return anchor_patch_noise(p_x, p_z, 0.7f * patch_value_noise(x, z, patch_seed) + 0.3f * patch_value_noise(x * 2.7f + 17.3f, z * 2.7f - 5.1f, patch_seed + 1));
 	};
 	const float threshold = 0.5f + 0.42f * (0.5f - patch_cover) * 2.0f;
 	const float e = MAX(patch_scale * 0.02f, 0.05f);
@@ -486,6 +486,19 @@ float PlantSpecies::get_drift_weight(const Vector3 &p_pos) const {
 	return Math::smoothstep(threshold - 0.08f, threshold + 0.08f, n);
 }
 
+float PlantSpecies::anchor_patch_noise(float p_x, float p_z, float p_n) const {
+	float lift = 0.0f;
+	for (const Vector3 &a : patch_anchors) {
+		if (a.z <= 0.0f) {
+			continue;
+		}
+		const float d = Math::sqrt((p_x - float(a.x)) * (p_x - float(a.x)) + (p_z - float(a.y)) * (p_z - float(a.y)));
+		lift = MAX(lift, Math::smoothstep(float(a.z), float(a.z) * 0.6f, d));
+	}
+	// With patch_invert the lifted noise keeps the complement out of the anchors (the meadow between groves).
+	return Math::lerp(p_n, 1.0f, lift);
+}
+
 float PlantSpecies::get_patch_weight(const Vector3 &p_pos) const {
 	if (drift_scale > 0.0f && coupe_rotation <= 0 && patch_ring <= 0.0f && !patch_invert) {
 		// Multilevel: the drift sets how much of the ground the fine clumps take and how dense the plants are there.
@@ -497,7 +510,7 @@ float PlantSpecies::get_patch_weight(const Vector3 &p_pos) const {
 		const float cover = Math::lerp(patch_cover * 0.5f, MIN(0.5f + patch_cover, 0.95f), d);
 		const float x = p_pos.x / patch_scale;
 		const float z = p_pos.z / patch_scale;
-		const float n = 0.7f * patch_value_noise(x, z, patch_seed) + 0.3f * patch_value_noise(x * 2.7f + 17.3f, z * 2.7f - 5.1f, patch_seed + 1);
+		const float n = anchor_patch_noise(p_pos.x, p_pos.z, 0.7f * patch_value_noise(x, z, patch_seed) + 0.3f * patch_value_noise(x * 2.7f + 17.3f, z * 2.7f - 5.1f, patch_seed + 1));
 		const float threshold = 0.5f + 0.42f * (0.5f - cover) * 2.0f;
 		return level * Math::smoothstep(threshold - 0.12f, threshold + 0.12f, n);
 	}
@@ -519,7 +532,7 @@ float PlantSpecies::get_patch_weight(const Vector3 &p_pos) const {
 	// Two octaves of value noise; the threshold keeps patch_cover of the ground, with soft edges.
 	const float x = p_pos.x / patch_scale;
 	const float z = p_pos.z / patch_scale;
-	const float n = 0.7f * patch_value_noise(x, z, patch_seed) + 0.3f * patch_value_noise(x * 2.7f + 17.3f, z * 2.7f - 5.1f, patch_seed + 1);
+	const float n = anchor_patch_noise(p_pos.x, p_pos.z, 0.7f * patch_value_noise(x, z, patch_seed) + 0.3f * patch_value_noise(x * 2.7f + 17.3f, z * 2.7f - 5.1f, patch_seed + 1));
 	// Two octaves of value noise are close to a bell around 0.5: map the cover through it.
 	const float threshold = 0.5f + 0.42f * (0.5f - patch_cover) * 2.0f;
 	// A wide band (about a fifth of the noise's spread): density and, in the grass, height taper over metres.
@@ -601,6 +614,8 @@ void PlantSpecies::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_mask_invert", "invert"), &PlantSpecies::set_mask_invert);
 	ClassDB::bind_method(D_METHOD("is_mask_invert"), &PlantSpecies::is_mask_invert);
 	ClassDB::bind_method(D_METHOD("set_patch_invert", "invert"), &PlantSpecies::set_patch_invert);
+	ClassDB::bind_method(D_METHOD("set_patch_anchors", "anchors"), &PlantSpecies::set_patch_anchors);
+	ClassDB::bind_method(D_METHOD("get_patch_anchors"), &PlantSpecies::get_patch_anchors);
 	ClassDB::bind_method(D_METHOD("set_drift_scale", "scale"), &PlantSpecies::set_drift_scale);
 	ClassDB::bind_method(D_METHOD("get_drift_scale"), &PlantSpecies::get_drift_scale);
 	ClassDB::bind_method(D_METHOD("set_drift_cover", "cover"), &PlantSpecies::set_drift_cover);
@@ -693,6 +708,7 @@ void PlantSpecies::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "patch_scale", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_patch_scale", "get_patch_scale");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "patch_cover", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_patch_cover", "get_patch_cover");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "patch_seed"), "set_patch_seed", "get_patch_seed");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_VECTOR3_ARRAY, "patch_anchors"), "set_patch_anchors", "get_patch_anchors");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "patch_invert"), "set_patch_invert", "is_patch_invert");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "drift_scale", PROPERTY_HINT_RANGE, "0,500,0.5,suffix:m"), "set_drift_scale", "get_drift_scale");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "drift_cover", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_drift_cover", "get_drift_cover");

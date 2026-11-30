@@ -29,7 +29,7 @@ extends Node3D
 #   --snow=climate|none   the winter baked by SnowClimate (default), or a snow-free ground for stills
 #   --month=N --time=H    0-based month of the rivers and the SkyClock date (default 4, 15 May) and local time (16.5)
 #   --day=N               day of the month (default 15)
-#   --bamboo[=C]          bamboo groves in the meadow (patch cover C, 0.2), --bamboo-shed=wind_shed,rate their torn leaves
+#   --bamboo[=C]          bamboo groves in the meadow (patch cover C, 0.2), --bamboo-shed=wind_shed,rate their torn leaves, --bamboo-groves=x,z,r;... discs they always cover
 #   --leaves=0            no falling leaves (LeafFall3D); --leaf-litter=N loose leaves per m2 the gusts can lift (0.5)
 #   --cloud-shadow=0 --sun-shadow=0   no cloud shadow on the sun; no raster sun shadow map
 #   --sky-params=name:value,...   WeatherSkyMaterial shader parameters (A/B frames)
@@ -77,6 +77,8 @@ extends Node3D
 #   --map=path.png        save a top-down map of the generated land (hillshade, water, rivers, falls) and quit
 #                         (--map-clean: without the red fall markers, for docs pairs)
 #   --mesh=landscape|grid ground: Landscape3D, 1 m with LODs (default), or the 4 m grid mesh; --lod-error=px (2)
+#   --forest-radius=M     the forest streams round the camera to M m (150 with generated trees); --far-trees=0 without
+#                         the impostor trees past it (VegetationField3D.far_trees), --far-trees-range=M (4000)
 #   --trees=cones|generated|none  forest: stand-in cones (default), TreeGenerator's rigged woodland with wind, or not drawn
 #   --fungi-cover=F                 TreeGenerator fungi_cover for the generated forest (0 none, 1 default)
 #   --mushrooms[=off]              honey tuft at a sunlit log close up, fly agarics behind (off: mushrooms hidden)
@@ -1323,6 +1325,33 @@ func _ready() -> void:
 			_log("rocks rt: %s (rt_instanced_cells %s)" % [str(rocks.get_rt_stats()), str(rocks.rt_instanced_cells)])
 		get_viewport().get_texture().get_image().save_png(out)
 		_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
+		if args.has("hide-seq"):
+			# --hide-seq=A;B;...: after the shot, one frame per entry with every node of that class hidden (the others
+			# shown again), saved beside out as <out>_hide_<A>.png: a layer hunt in one run. An entry may join classes
+			# with "+". Lists the visible VisualInstance3D classes first.
+			var vc := {}
+			for nd in get_tree().root.find_children("*", "VisualInstance3D", true, false):
+				if nd.is_visible_in_tree():
+					var cn: String = nd.get_class()
+					var par := nd.get_parent()
+					var key := cn + "<" + (par.get_class() if par != null else "")
+					vc[key] = int(vc.get(key, 0)) + 1
+			_log("hide-seq drawables: %s" % str(vc))
+			for entry in String(args["hide-seq"]).split(";", false):
+				var hidden: Array = []
+				for nd in get_tree().root.find_children("*", "", true, false):
+					for c in entry.split("+"):
+						if nd.is_class(c) and nd.has_method("hide") and nd.visible:
+							nd.hide()
+							hidden.append(nd)
+				for i in int(args.get("hide-seq-frames", "24")):
+					await get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				var hp: String = out.get_basename() + "_hide_" + entry.replace("+", "_") + ".png"
+				get_viewport().get_texture().get_image().save_png(hp)
+				_log("saved %s (%d nodes hidden)" % [hp, hidden.size()])
+				for nd in hidden:
+					nd.show()
 		if args.has("prim-report"):
 			_prim_report()
 		if args.has("pt-pair") and not env.pathtracing_enabled:
@@ -2105,7 +2134,7 @@ func _forest_settle() -> void:
 		n += 1
 	veg.stream_budget_msec = budget
 	get_viewport().disable_3d = false
-	_log("forest: %d plants in %d tiles after %d frames" % [veg.get_plant_count(), veg.get_stream_tile_count(), n])
+	_log("forest: %d plants in %d tiles after %d frames, %d far trees from %.0f m" % [veg.get_plant_count(), veg.get_stream_tile_count(), n, veg.get_far_tree_count(), veg.get_tree_reach()])
 
 
 # Real ground scans (Poly Haven CC0, art repository terrain/layers, fetched by docs/bench/landscape/fetch_art.sh into
@@ -4240,7 +4269,10 @@ func _build_vegetation() -> void:
 	if fr > 0.0:
 		veg.streaming = true
 		veg.stream_radius = fr
-		_log("forest streams round the camera, %.0f m" % fr)
+		# --far-trees=0: no impostor trees past the streamed ones (the before frame); --far-trees-range=M (4000).
+		veg.far_trees = args.get("far-trees", "1") != "0"
+		veg.far_trees_range = float(args.get("far-trees-range", "4000"))
+		_log("forest streams round the camera, %.0f m (far trees %s)" % [fr, str(veg.far_trees)])
 	else:
 		veg.populate()
 		_log("forest %d plants in %d ms" % [veg.get_plant_count(), Time.get_ticks_msec() - t])
@@ -5871,6 +5903,15 @@ func _build_cover() -> void:
 		var bam: Array = ClassDB.class_call_static("PlantGenerator", "make_bamboo", 4, true, season)
 		if not bam.is_empty():
 			bam[0].set("patch_cover", _arg_num("bamboo", 0.2))
+			# --bamboo-groves=x,z,r[;x,z,r...]: discs the groves always cover (PlantSpecies.patch_anchors,
+			# vegetation e425aa3b), to frame a grove beside the camera.
+			if args.has("bamboo-groves") and "patch_anchors" in bam[0]:
+				var anchors := PackedVector3Array()
+				for g in String(args["bamboo-groves"]).split(";", false):
+					var gp := g.split(",")
+					anchors.append(Vector3(float(gp[0]), float(gp[1]), float(gp[2]) if gp.size() > 2 else 12.0))
+				bam[0].set("patch_anchors", anchors)
+				_log("bamboo groves at %s" % str(anchors))
 		var bl: Array = []
 		for bs in bam:
 			bl.append(bs)

@@ -584,9 +584,58 @@ private:
 		float height = 0.0f; // m: its canopy's top at its mean scale
 	};
 	LocalVector<CanopySpecies> canopy_species;
+	LocalVector<Ref<PlantSpecies>> canopy_sp; // Per canopy species: its PlantSpecies.
+	// Far trees (docs/ideas/steep-ranges.md, "Forest impostor band"): past where the streamed trees end, out to
+	// far_trees_range, the canopy map's trees drawn one by one as octahedral impostors of their crown hulls (raster;
+	// the hulls themselves when path traced), thinned with the square of the distance as the streamed tail is, the
+	// survivors widened (Cook et al. 2007). Serious Sam 4's "forest imposters" between its near trees and the forest
+	// splatted into the terrain (GDC 2019). Streaming fields only; tiles as the far shell's.
+	bool far_trees = true;
+	float far_trees_range = 4000.0f;
+	static constexpr int FAR_TREE_VARIANTS = 8; // Season looks per species at most (heights where the season differs)
+	struct FarTreeKind {
+		// Per look: the raster impostor, and the mesh drawn when path traced (the crown hull, tree_far_hull, else the
+		// species' last mesh). Broadleaves get a look per season band of the canopy map (canopy_band_color).
+		LocalVector<Ref<Mesh>> impostor;
+		LocalVector<Ref<Mesh>> traced;
+		LocalVector<uint8_t> band_look; // Per canopy season band: its look; empty: look 0 everywhere
+		float radius = 0.0f; // m: the crown at the species' mean scale
+		float opacity = 1.0f;
+		Vector2 scale = Vector2(1, 1); // The species' scale range.
+		float d0 = 0.0f; // m: where the streamed tail's inverse-square thinning starts (half the range)
+		float range = 0.0f;
+		float reach = 0.0f;
+	};
+	LocalVector<FarTreeKind> far_tree_kinds; // Per canopy species; empty until built (_far_tree_kinds).
+	bool far_tree_kinds_built = false;
+	uint32_t far_tree_season_key = 0; // The season colours the kinds were baked for (_far_tree_season_key()).
+	uint32_t _far_tree_season_key() const;
+	static Ref<Mesh> _far_hull_recolor(const Ref<Mesh> &p_hull, const Vector3 &p_leaf, float p_keep);
+	static float _crown_cover_share(float p_leaves);
+	struct FarTreeTile {
+		Node3D *node = nullptr;
+		Vector2 built_at;
+		int trees = 0;
+	};
+	HashMap<Vector3i, FarTreeTile> far_tree_tiles;
+	int far_tree_count = 0;
+	bool far_trees_traced = false;
+	float _tree_end() const;
+	float _far_tree_start(const FarTreeKind &p_kind) const;
+	void _far_tree_kinds();
+	bool _update_far_trees(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
+	Node3D *_build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, int &r_trees);
+	void _free_far_trees();
 	LocalVector<uint8_t> canopy_k; // Per cell and canopy species: its crowns' k, 0..CANOPY_K_MAX as 0..255
 	LocalVector<float> canopy_ground; // Per cell: the ground's height (the season is read at it)
 	Vector2 canopy_ground_range;
+	// Per season band (CANOPY_SEASON_STEP apart from canopy_ground_range.x) and canopy species: the crown colour from
+	// above (linear) and its leaves (0 bare to 1 full), as _canopy_recolor() last worked them out.
+	LocalVector<Vector3> canopy_band_color;
+	LocalVector<float> canopy_band_leaves;
+	LocalVector<Vector3> canopy_band_season; // Per band and species: leaf-out, autumn, fallen (get_leaf_season)
+	LocalVector<Vector3> canopy_autumn; // Per canopy species: its autumn colour (linear)
+	int canopy_bands = 0;
 	int64_t canopy_season_day = -1;
 	double canopy_season_check = 0.0;
 	// A canopy build: everything it reads copied, so it can run on workers while the field streams on.
@@ -963,6 +1012,11 @@ public:
 	Ref<Texture2D> get_canopy_color_texture() const { return canopy_color_texture; }
 	Rect2 get_canopy_rect() const { return canopy_rect; }
 	float get_tree_reach() const { return tree_reach; }
+	void set_far_trees(bool p_on);
+	bool is_far_trees() const { return far_trees; }
+	void set_far_trees_range(float p_range);
+	float get_far_trees_range() const { return far_trees_range; }
+	int get_far_tree_count() const { return far_tree_count; }
 	// At a point: closure (0..1), height (m, the canopy's top over the ground), conifer (0..1), leaves (0..1, the
 	// season's share of a full leaf crop on the crowns), color (linear, the crowns from above). Empty off the map.
 	Dictionary get_canopy_at(const Vector3 &p_position) const;
