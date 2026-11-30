@@ -5527,9 +5527,7 @@ void VegetationField3D::_free_far_trees() {
 // measured in winter in temperate broadleaf stands (Breda 2003, "Ground-based measurements of leaf area index", J. Exp.
 // Bot. 54), so a bare crown keeps about a third of its cover: its twigs.
 float VegetationField3D::_crown_cover_share(float p_leaves) {
-	constexpr float LAI = 5.0f, WAI = 0.7f;
-	const float full = 1.0f - Math::exp(-0.5f * (LAI + WAI));
-	return (1.0f - Math::exp(-0.5f * (LAI * CLAMP(p_leaves, 0.0f, 1.0f) + WAI))) / full;
+	return TreeGenerator::crown_cover_share(p_leaves); // One formula for the streamed hulls and the far trees.
 }
 
 // The crown hull's lobes recoloured to p_leaf (linear: the hull's colour in leaf times the season's look), each
@@ -5554,10 +5552,12 @@ Ref<Mesh> VegetationField3D::_far_hull_recolor(const Ref<Mesh> &p_hull, const Ve
 		w[i] = Color(w[i].r * k.x, w[i].g * k.y, w[i].b * k.z, w[i].a);
 	}
 	arr[Mesh::ARRAY_COLOR] = cols;
-	// The lobes thinned: relative to the share the hull already keeps (tree_far_hull_lobe_keep, 1 when whole).
+	// The lobes thinned past the share the hull already keeps (tree_far_hull_lobe_keep, 1 when whole). The hull kept the
+	// lobes whose hashed rank is under its share, by the same hash, so the far trees keep those under p_keep: the same
+	// lobes as a hull built for p_keep, and the seam matches (a ratio p_keep / hull_keep would test other ranks).
 	const float hull_keep = p_hull->get_meta(SNAME("tree_far_hull_lobe_keep"), 1.0f);
-	const float keep = CLAMP(p_keep / MAX(hull_keep, 1e-3f), 0.0f, 1.0f);
-	if (keep < 0.999f) {
+	const float keep = CLAMP(p_keep, 0.0f, 1.0f);
+	if (keep < hull_keep - 0.001f) {
 		const PackedInt32Array idx = arr[Mesh::ARRAY_INDEX];
 		PackedInt32Array kept;
 		kept.resize(idx.size());

@@ -29,7 +29,7 @@ extends Node3D
 #   --snow=climate|none   the winter baked by SnowClimate (default), or a snow-free ground for stills
 #   --month=N --time=H    0-based month of the rivers and the SkyClock date (default 4, 15 May) and local time (16.5)
 #   --day=N               day of the month (default 15)
-#   --bamboo[=C]          bamboo groves in the meadow (patch cover C, 0.2), --bamboo-shed=wind_shed,rate their torn leaves
+#   --bamboo[=C]          bamboo groves in the meadow (patch cover C, 0.2), --bamboo-shed=wind_shed,rate their torn leaves, --bamboo-groves=x,z,r;... discs they always cover
 #   --leaves=0            no falling leaves (LeafFall3D); --leaf-litter=N loose leaves per m2 the gusts can lift (0.5)
 #   --cloud-shadow=0 --sun-shadow=0   no cloud shadow on the sun; no raster sun shadow map
 #   --sky-params=name:value,...   WeatherSkyMaterial shader parameters (A/B frames)
@@ -5903,6 +5903,15 @@ func _build_cover() -> void:
 		var bam: Array = ClassDB.class_call_static("PlantGenerator", "make_bamboo", 4, true, season)
 		if not bam.is_empty():
 			bam[0].set("patch_cover", _arg_num("bamboo", 0.2))
+			# --bamboo-groves=x,z,r[;x,z,r...]: discs the groves always cover (PlantSpecies.patch_anchors,
+			# vegetation e425aa3b), to frame a grove beside the camera.
+			if args.has("bamboo-groves") and "patch_anchors" in bam[0]:
+				var anchors := PackedVector3Array()
+				for g in String(args["bamboo-groves"]).split(";", false):
+					var gp := g.split(",")
+					anchors.append(Vector3(float(gp[0]), float(gp[1]), float(gp[2]) if gp.size() > 2 else 12.0))
+				bam[0].set("patch_anchors", anchors)
+				_log("bamboo groves at %s" % str(anchors))
 		var bl: Array = []
 		for bs in bam:
 			bl.append(bs)

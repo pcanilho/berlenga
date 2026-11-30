@@ -80,7 +80,7 @@ DirectionalLight3D *WaterRasterReflections::find_sun(Node3D *p_node) {
 	return s != nullptr && s->is_inside_tree() ? s : nullptr;
 }
 
-void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p_material, bool p_enabled) {
+void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p_material, bool p_enabled, const Camera3D *p_camera) {
 	if (p_material.is_null() || p_node == nullptr || !p_node->is_inside_tree()) {
 		return;
 	}
@@ -102,7 +102,7 @@ void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p
 	p_material->set_shader_parameter("raster_sun_irradiance", irradiance);
 
 	const Viewport *vp = p_node->get_viewport();
-	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
+	const Camera3D *cam = p_camera != nullptr ? p_camera : (vp != nullptr ? vp->get_camera_3d() : nullptr);
 	Ref<Environment> env = cam != nullptr ? cam->get_environment() : Ref<Environment>();
 	if (env.is_null() && p_node->get_world_3d().is_valid()) {
 		env = p_node->get_world_3d()->get_environment();

@@ -1239,3 +1239,14 @@ Storm-approach frame after 48 frames (3 revisits a pixel): visibly less grain on
 RMS over the clouds 5.2 to 4.6 (192 frames of the old march: 2.9), the clouds about 2% brighter (thin edges that were
 missed now drawn). Cost within the run-to-run noise of the software renderer (res_buffers 531 to 560 ms in one A/B,
 whole frame 1202 to 1161 ms in another). The grain left over the faces is the light march's, not the edges'.
+
+## Grain over far cloud faces: measured, not changed (30 Nov)
+
+Storm-approach frame after 48 frames, high-pass RMS over the clouds 4.63 (192 frames: 2.86, so most of it settles
+with the reprojection's revisits, about 3 s at 60 fps on a still view). Tests with the sky parameters:
+cloud_steps 256 gives 3.79 at twice the frame time; cloud_surface_occlusion 0 gives 3.78 but flattens the crests
+(the near billows' shading of the scattered light is the detail itself); cloud_sky_occlusion_reach 0 gives 4.57.
+A storm core is about 0.06 per metre, so one 70 m short step goes from clear to opaque. Bounding each short step's
+optical depth to 0.5 (adaptive ray marching, Munoz, "Higher Order Ray Marching", CGF 2014) gave 4.26 at 15% more
+frame time: not kept. The mottling left on the far flanking towers at 192 frames is their billows at about three
+pixels, real detail. Next if wanted: a cheaper estimate of the near shading than two eroded samples per step.
