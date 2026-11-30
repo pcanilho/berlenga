@@ -1194,3 +1194,13 @@ Built:
 - Virga as fibres: the fall streaks thresholded into separate trails (Heymsfield 1975: trails of single generating
   cells, tens of metres to a few hundred across), narrowing as they fall (only the cloudlet's thicker middle still
   sheds further down). Spread evenly each cloudlet hung over one smear its full width.
+
+## Storm tower cost: turrets out of reach in height (30 Nov; Paulo: further optimisations)
+
+Each storm tower is a metaball sum (Wyvill et al. 1986) of a tapering wall and seventeen turrets, evaluated for every
+cloud sample near the storm. A turret's field (1 - (0.7 x)^2)^2 is exactly zero past x = 1/0.7 of its radius, and its
+edge shell past 1 + shell/radius, while the distance x is never less than its height part alone. So a turret whose
+height is out of that reach is skipped before its bearing, its lumps and its trig: at any one height most of the
+seventeen. Exact: the storm-approach frame is bit-identical (pixel difference 0), and the sky pass is about 4%
+faster on the software renderer (res_buffers 570 to 545 ms, two runs each). On a GPU the saving is coherent, since
+neighbouring pixels sample similar heights.
