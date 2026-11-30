@@ -4691,10 +4691,11 @@
   {
    "name": "Falling rain",
    "settings": [
-    "RainFall3D"
+    "RainFall3D",
+    "spray_enabled"
    ],
    "note": "",
-   "what": "drops sized and falling like real rain, slanting in the wind, with splashes, haze, and drips from leaves and eaves after it stops.",
+   "what": "drops sized and falling like real rain, slanting in the wind, with splashes, haze, and drips from leaves and eaves after it stops; in a downpour splash spray lies over the ground as a thin white layer that deepens and streaks in the wind.",
    "page": "weather",
    "title": "Weather",
    "topic": ""
