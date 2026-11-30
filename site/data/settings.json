@@ -1479,7 +1479,7 @@
     "TerrainMaterial3D.mud_scan"
    ],
    "note": "",
-   "what": "ruts, berms, digs, wallows and old mud carry the mud scan, raster and path traced, its relief fading where tyres smear the mud glossy, in streaks along the rut where they slipped, or water stands; ruts cut past the topsoil show a lighter, warmer subsoil on their walls; shallow water fills the mud's own hollows first, leaving soaked, glossy crests round each puddle, and crests and rut lips dry duller than the floors and hollows. Prints and ruts in sand carry the sand or beach scan, by the terrain's own beach band.",
+   "what": "ruts, berms, digs, wallows and old mud carry the mud scan, raster and path traced, its relief fading where tyres smear the mud glossy, in streaks along the rut where they slipped, or water stands; ruts cut past the topsoil show a lighter, warmer subsoil on their walls; shallow water fills the mud's own hollows first, leaving soaked, glossy crests round each puddle, and crests and rut lips dry duller than the floors and hollows, on the terrain material's deforming ground too. Prints and ruts in sand carry the sand or beach scan, by the terrain's own beach band.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
