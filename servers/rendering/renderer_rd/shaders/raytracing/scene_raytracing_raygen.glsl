@@ -4104,23 +4104,23 @@ void main() {
 							rt_ground_relief(gxz + vec2(0.0, 0.08)), rt_ground_relief(gxz - vec2(0.0, 0.08)));
 					float me = max(g.g, 0.0) - g.r - 0.25 * dot(g_h4, vec4(1.0)) + g_relief;
 					float mrim = clamp(me / 0.015, -1.0, 1.0);
-					float gdw = max(gmud, gsw); // what dries by its rims: the mud and the sand (material.cpp ground_mud_rim())
-					float mdry = 1.0 - 0.5 * mrim * gdw;
-					g.b = 1.0 - (1.0 - g.b) * mdry;
+					float gdw = max(gmud, gsw); // what dries by its rims: the mud and the sand (material.cpp ground_mud_rim_tint())
+					float mdry = 1.0 - mrim * gdw * (mrim > 0.0 ? 0.8 : 0.4);
+					g.b = max(1.0 - (1.0 - g.b) * mdry, 0.0);
 					if (g.a >= 0.0 && g.a <= 1.0) {
-						g.a = 1.0 - (1.0 - g.a) * mdry;
+						g.a = max(1.0 - (1.0 - g.a) * mdry, 0.0);
 					}
 					if (g_wet > 0.0) {
-						float ms1 = clamp(g_wet - 0.35 * mrim * 4.0 * g_wet * (1.0 - g_wet), 0.0, 1.0);
+						float ms1 = clamp(g_wet - (mrim > 0.0 ? 0.6 : 0.35) * mrim * 4.0 * g_wet * (1.0 - g_wet), 0.0, 1.0);
 						g_wet = mix(g_wet, (1.0 - exp(-3.0 * ms1)) / (1.0 - exp(-3.0)), gdw);
 					}
 				}
 				m.albedo *= g.b;
 				// A deep rut's subsoil (material.cpp ground_mud_subsoil(), mud detail step 6).
 				if (gmud > 0.0) {
-					float stop = 0.18 + 0.06 * (ground_ripple_vn(gpos.xz / 0.4, 43u) - 0.5);
-					float sk = smoothstep(stop - 0.04, stop + 0.04, g.r) * gmud * mix(1.0, 0.5, smoothstep(0.85, 0.95, h.geometry_normal.y));
-					m.albedo = min(m.albedo * mix(vec3(1.0), vec3(1.6, 1.4, 1.0), sk), vec3(0.9));
+					float stop = 0.12 + 0.06 * (ground_ripple_vn(gpos.xz / 0.4, 43u) - 0.5);
+					float sk = smoothstep(stop - 0.03, stop + 0.03, g.r) * gmud * mix(1.0, 0.5, smoothstep(0.85, 0.95, h.geometry_normal.y));
+					m.albedo = min(m.albedo * mix(vec3(1.0), vec3(2.2, 1.9, 1.15), sk), vec3(0.9));
 				}
 				// The field's millimetre relief, finer than the patch's vertices carry (the bed's runoff roughness, a
 				// swash mark's lip): the material.cpp unsharp mask on the field's heights a texel and a half round, as
@@ -4267,8 +4267,8 @@ void main() {
 							float tn2 = ground_ripple_vn(tq2, 42u);
 							float tdn = ground_ripple_vn(tq + vec2(0.5, 0.0), 41u) - ground_ripple_vn(tq - vec2(0.5, 0.0), 41u);
 							float tw = tsm * smoothstep(0.3, 0.7, tcoh);
-							vec2 tsl = tacr * tdn * 0.125 * tw * tk1;
-							m.roughness = clamp(m.roughness * mix(1.0, 0.5 + 0.5 * tn0 + 0.5 * tn2, tw), 0.02, 1.0);
+							vec2 tsl = tacr * tdn * 0.2 * tw * tk1;
+							m.roughness = clamp(m.roughness * mix(1.0, 0.3 + 0.5 * tn0 + 0.4 * tn2, tw), 0.02, 1.0);
 							m.normal = normalize(m.normal - vec3(tsl.x, 0.0, tsl.y));
 						}
 					}
