@@ -1,0 +1,1 @@
+- Weather: few-metre eddies in the wind near the ground (curl noise, carried by the wind), so neighbouring plants, leaves and cloth twist differently (WeatherMap3D `eddy_size`, `eddy_strength`; the shaders' wind reads them too).

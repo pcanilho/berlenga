@@ -114,7 +114,8 @@ void WeatherMap3D::_bake_haze_ground(HazeSource &p_source) {
 	for (int z = 0; z < n; z++) {
 		for (int x = 0; x < n; x++) {
 			const Vector3 p(p_source.ground_origin.x + x * p_source.ground_step, p_source.centre.y + 50.0f, p_source.ground_origin.y + z * p_source.ground_step);
-			float g = contract ? wg->height_at(p) : contract_ground_height_at(p);
+			// With no ground and no terrain under the map, the centre's height (a layer on a mountain stays on it).
+			float g = contract ? wg->height_at(p) : (terrain_wind.valid ? get_terrain_ground_at(p) : p_source.centre.y);
 			if (!Math::is_finite(g)) {
 				g = p_source.centre.y;
 			}

@@ -98,9 +98,20 @@ float pan_share(const GroundSoil &p_soil, float p_sinkage) {
 	return 1.0f - Math::smoothstep(0.0f, 0.03f, h - p_sinkage);
 }
 
-float pan_shear_limit(const GroundSoil &p_soil, float p_load, float p_sinkage, float p_shear_limit) {
+float pan_shear_limit(const GroundSoil &p_soil, float p_load, float p_sinkage, float p_shear_limit, float p_area) {
 	// On the base the tyre's load bears on firm ground (Coulomb friction, mu W); the soil above never lowers that.
-	return Math::lerp(p_shear_limit, MAX(p_shear_limit, PAN_FRICTION * MAX(p_load, 0.0f)), pan_share(p_soil, p_sinkage));
+	float limit = Math::lerp(p_shear_limit, MAX(p_shear_limit, PAN_FRICTION * MAX(p_load, 0.0f)), pan_share(p_soil, p_sinkage));
+	if (p_soil.mud_depth > 0.0f) {
+		// Through a mud layer to the soil under it: a tread whose lugs reach the bottom of the layer
+		// (the film left thinner than about 3 cm, as on the subsoil's base) shears the soil, Mohr-Coulomb on its
+		// own strength (Wong 2008, sec. 2.5, a thin weak layer over a stronger one: the lugs carry the thrust into
+		// the lower layer). A hand's depth of mud slows a 4x4 down to its tread's reach of the ground; it does
+		// not bog it as a metre of the same mud does.
+		const float share = 1.0f - Math::smoothstep(0.0f, 0.03f, p_soil.mud_depth - p_sinkage);
+		const float base = 1000.0f * MAX(p_area, 0.0f) * p_soil.base_cohesion + MAX(p_load, 0.0f) * p_soil.base_tan_phi;
+		limit = Math::lerp(limit, MAX(limit, base), share);
+	}
+	return limit;
 }
 
 float tyre_rolling_coefficient(float p_inflation, float p_speed) {
@@ -248,10 +259,15 @@ GroundWheelSoil wheel(const GroundSoil &p_soil, float p_load, float p_radius, fl
 		length = MAX(length, tyre_flat(p_load, p_radius, p_width, p_inflation).length);
 	}
 	r.contact_length = MAX(length, 0.01f);
-	r.compaction = compaction_resistance(p_soil, p_width, z, p_already_pressed);
+	// Compaction is the work of pressing the soil down (Bekker): to the static sinkage. What a slipping tread
+	// digs out under that is thrown out behind, not pressed, so it adds no compaction resistance (the slip's
+	// own power pays for it); it does deepen the wedge the wheel pushes ahead (bulldozing) and the clay that
+	// clings to it (adhesion). Counting the dug depth as pressed, on any soft soil the
+	// resistance rose with the slip as fast as the thrust and a 4x4 could only crawl.
+	r.compaction = compaction_resistance(p_soil, p_width, MIN(z, MAX(r.static_sinkage, p_already_pressed)), p_already_pressed);
 	r.bulldozing = wheel_bulldozing_resistance(p_soil, p_width, p_radius, z, p_already_pressed);
 	const float area = p_width * r.contact_length;
-	r.shear_limit = pan_shear_limit(p_soil, p_load, z, 1000.0f * area * p_soil.cohesion + p_load * p_soil.tan_phi);
+	r.shear_limit = pan_shear_limit(p_soil, p_load, z, 1000.0f * area * p_soil.cohesion + p_load * p_soil.tan_phi, area);
 	r.traction = r.shear_limit * janosi_hanamoto(CLAMP(Math::abs(p_slip), 0.0f, 1.0f) * r.contact_length, p_soil.shear_k);
 	r.lateral = r.shear_limit * janosi_hanamoto(Math::abs(Math::tan(CLAMP(p_slip_angle, -1.4f, 1.4f))) * r.contact_length, p_soil.shear_k);
 	return r;

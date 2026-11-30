@@ -149,6 +149,10 @@ summary: "Mountain ranges raised and eroded per seed, with geology, river networ
 
   *Face weathering: grey and yellow lichen colonies on a sunlit face, dark seep stripes down its gullies.*
 
+  ![A stony slope, left under even turf, right mostly bare soil with a few turf patches, raster](media/terrain-bare-soil.jpg)
+
+  *Bare soil by climate: the same stony slope, even turf on the left, bare soil with a few patches of cover on the right.*
+
   ![The same bare rock slope at 2 m without and with scanned detail, raster](media/terrain-ground-scan.jpg)
 
   *A bare slope at 2 m, left without scans, right with scanned joints, fractures and grit.*

@@ -54,6 +54,11 @@ struct GroundSoil {
 	// A firm subsoil under the loose layer (docs/ideas/mud.md, round 12): the layer stiffens as it thins under a
 	// load, and a tyre that reaches the base grips on it. Off: the base is only a hard stop at max_sinkage.
 	bool layered = false;
+	// A mud layer over the soil (docs/ideas/mud.md, shallow mud): its depth (m; 0: none) and the soil's own strength
+	// under it. A tyre that sinks through the mud to the soil grips on the soil, as one on the subsoil's base.
+	float mud_depth = 0.0f;
+	float base_cohesion = 0.0f; // kPa
+	float base_tan_phi = 0.0f;
 	// A peat bog's root mat (docs/ideas/mud.md, round 24.2): Wong's muskeg model, a fibrous surface mat over soft
 	// peat that bears a load until it is pressed this deep (m; 0: no mat), then tears; past it the soil is the
 	// peat under it (torn_mat()).
@@ -104,7 +109,7 @@ static constexpr float PAN_FRICTION = 0.5f;
 float layered_sinkage(const GroundSoil &p_soil, float p_sinkage, float p_width);
 // The share of a load carried by the base at sinkage p_sinkage (0..1), and the shear limit with it.
 float pan_share(const GroundSoil &p_soil, float p_sinkage);
-float pan_shear_limit(const GroundSoil &p_soil, float p_load, float p_sinkage, float p_shear_limit);
+float pan_shear_limit(const GroundSoil &p_soil, float p_load, float p_sinkage, float p_shear_limit, float p_area = 0.0f);
 // p_load N, p_radius and p_width m, p_inflation kPa (0: rigid).
 float wheel_static_sinkage(const GroundSoil &p_soil, float p_load, float p_radius, float p_width, float p_inflation);
 float slip_sinkage(float p_static, float p_slip);

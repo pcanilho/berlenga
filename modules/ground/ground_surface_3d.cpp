@@ -168,9 +168,14 @@ GroundSurface3D::Cell GroundSurface3D::material_cell(float p_sand, float p_moist
 	soil.tan_phi = Math::tan(Math::deg_to_rad(Math::lerp(29.0f, 13.0f, m)));
 	soil.shear_k = 0.025f;
 	soil.unit_weight = Math::lerp(15.0f, 17.0f, m);
-	soil.wheel_n = soil.n;
-	soil.wheel_kc = soil.kc;
-	soil.wheel_kphi = soil.kphi;
+	// Under a tyre: the same two soils' measured values (Wong table 2.2: sandy loam at 15%, n 0.7, kc 5.27, kphi
+	// 1515.04; clayey soil at 38%, n 0.5, kc 13.19, kphi 692.15, whose c and phi the shear above takes). The boot's
+	// wetter end is softer (a print's look); a tyre on it sank and dragged as in deep soft mud (motion resistance
+	// past a quarter of the load on any moist ground), where Brixius' tyre data (1987) give a 4x4 on wet soil
+	// (cone index 300 to 700 kPa) about a tenth to a seventh. Soft mud is the mud layer's own.
+	soil.wheel_n = Math::lerp(0.7f, 0.5f, m);
+	soil.wheel_kc = Math::lerp(5.27f, 13.19f, m);
+	soil.wheel_kphi = lerp_log(1515.04f, 692.15f, m);
 	const float s = CLAMP(p_sand, 0.0f, 1.0f);
 	Cell c;
 	c.n = Math::lerp(soil.n, sand.n, s);
@@ -286,6 +291,9 @@ GroundSurface3D::Cell GroundSurface3D::material_cell(float p_sand, float p_moist
 		c.rate = lerp_log(c.rate, mud.rate, mw);
 		c.rim_share = Math::lerp(c.rim_share, mud.rim_share, mw);
 		c.max_dent = Math::lerp(c.max_dent, mud.max_dent, mw);
+		// What is under the layer keeps its own strength: a tyre down through the mud grips on it.
+		c.base_cohesion = c.cohesion;
+		c.base_tan_phi = c.tan_phi;
 		c.cohesion = Math::lerp(c.cohesion, mud.cohesion, mw);
 		c.tan_phi = Math::lerp(c.tan_phi, mud.tan_phi, mw);
 		c.shear_k = Math::lerp(c.shear_k, mud.shear_k, mw);
@@ -7566,6 +7574,9 @@ Vector3 GroundSurface3D::get_rut_guidance(Vector3 p_contact, Vector3 p_lateral, 
 	return Vector3(slope, wall[0], wall[1]);
 }
 
+// How far a tyre presses into the soil under a mud layer (get_soil).
+static constexpr float MUD_FLOOR_PRESS = 0.03f;
+
 GroundSoil GroundSurface3D::get_soil(Vector3 p_position) const {
 	GroundSoil soil;
 	const Cell &c = _cell_at(p_position.x, p_position.z);
@@ -7585,6 +7596,16 @@ GroundSoil GroundSurface3D::get_soil(Vector3 p_position) const {
 	soil.layered = subsoil;
 	soil.stickiness = c.stickiness;
 	soil.adhesion = c.adhesion;
+	if (c.mud > 0.0f) {
+		// The layer's floor is the soil under it, which a tyre presses only a few centimetres more (about 3 cm for
+		// a car's wheel on wet clayey soil, Wong table 2.2's clayey soil at 38%), so a thin layer is a thin layer:
+		// the wheel sinks through it and stops on the soil, and the base below it stiffens the mud as it thins
+		// under the load (layered_sinkage). A layer deeper than the soil's own loose one keeps its depth.
+		soil.max_sinkage = MIN(soil.max_sinkage, c.mud + MUD_FLOOR_PRESS);
+		soil.mud_depth = c.mud;
+		soil.base_cohesion = c.base_cohesion;
+		soil.base_tan_phi = c.base_tan_phi;
+	}
 	if (c.bog > 0.05f) {
 		// A peat bog's root mat (round 24.2): it tears past 12 cm; where a load already tore it, the peat bears.
 		soil.mat_tear = 0.12f;

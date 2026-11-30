@@ -91,6 +91,9 @@ public:
 		float wheel_kphi = 1000.0f;
 		// Deep mud (docs/ideas/mud.md, stage 1): the soft layer's thickness over the firm base, m (0: none).
 		float mud = 0.0f;
+		// The soil under the mud: its shear strength, where a tyre that sinks through the layer grips.
+		float base_cohesion = 0.0f;
+		float base_tan_phi = 0.0f;
 		// How the soil sticks to rubber and steel (docs/ideas/mud.md, stage 3): 0..1, and the tangential adhesion
 		// (kPa, Wong's ca).
 		float stickiness = 0.0f;

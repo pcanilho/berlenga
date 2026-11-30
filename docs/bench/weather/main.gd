@@ -862,7 +862,7 @@ func _haze_tests() -> void:
 	var base_y := 0.0
 	for c in m.get_children(true):
 		if c is FogVolume:
-			base_y = c.global_position.y
+			base_y = c.global_position.y - c.size.y * 0.5 + 2.0 # the box reaches 2 m under the lowest ground
 	print("haze: raised layer: volume base %.0f m (want 1200), extinction at 1200, 1210 m: %.4f %.4f (want 0.0220 %.4f)" % [base_y, m.get_precipitation_extinction_at(Vector3(0, 1200, 0)), m.get_precipitation_extinction_at(Vector3(0, 1210, 0)), 0.002 + 0.02 * exp(-1.0)])
 	m.set_precipitation_extinction(b, 0.0, 10.0)
 	m.clear_precipitation_extinction(a)
