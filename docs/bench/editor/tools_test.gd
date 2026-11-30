@@ -169,40 +169,52 @@ func _initialize() -> void:
 	check(absf(gen.get_height(p) - h0) < 0.05 and absf(gen.get_height(p + Vector3(0.5, 0, 0.5)) - hq0) < 0.05, "turning the layer off restores the ground")
 
 	# F: a drawn river cuts a channel that only falls from spring to mouth, and gets water along it.
-	var hi := Vector3(-200, 0, -200)
-	var lo := Vector3(-200, 0, -200)
+	var r_hi := Vector3(-200, 0, -200)
+	var r_lo := Vector3(-200, 0, -200)
 	for z in range(-200, 201, 25):
 		for x in range(-200, 201, 25):
-			var q := Vector3(x, 0, z)
-			if gen.get_height(q) > gen.get_height(hi):
-				hi = q
-			if gen.get_height(q) < gen.get_height(lo):
-				lo = q
+			var rq := Vector3(x, 0, z)
+			if gen.get_height(rq) > gen.get_height(r_hi):
+				r_hi = rq
+			if gen.get_height(rq) < gen.get_height(r_lo):
+				r_lo = rq
 	var river := TerrainRiver3D.new()
 	var rc := Curve3D.new()
-	rc.add_point(hi)
-	rc.add_point(hi.lerp(lo, 0.5) + Vector3(30, 0, -30))
-	rc.add_point(lo)
+	rc.add_point(r_hi)
+	rc.add_point(r_hi.lerp(r_lo, 0.5) + Vector3(30, 0, -30))
+	rc.add_point(r_lo)
 	river.curve = rc
 	river.width = 6.0
+	river.pool_depth = 0.0 # the plunge pools are the bed's only rises: checked below
 	var course := river.get_course(2.0)
-	var before := []
-	for c in course:
-		before.append(gen.get_height(Vector3(c.x, 0, c.y)))
+	var river_before := []
+	for cp in course:
+		river_before.append(gen.get_height(Vector3(cp.x, 0, cp.y)))
 	gen.add_child(river)
 	check(gen.apply_touch_ups(), "the touch-ups apply the drawn river")
 	var rises := 0
 	var lowered := 0
-	var prev := INF
+	var r_prev := INF
 	for k in course.size():
-		var h := gen.get_height(Vector3(course[k].x, 0, course[k].y))
-		if h > prev + 0.05:
+		var rh := gen.get_height(Vector3(course[k].x, 0, course[k].y))
+		if rh > r_prev + 0.05:
 			rises += 1
-		prev = minf(prev, h)
-		if h < before[k] - 0.5:
+		r_prev = minf(r_prev, rh)
+		if rh < river_before[k] - 0.5:
 			lowered += 1
 	check(rises == 0, "the river's bed never rises from spring to mouth (%d rises over %d points)" % [rises, course.size()])
 	check(lowered > course.size() / 2, "the river cuts its channel (%d of %d points lowered)" % [lowered, course.size()])
+	# Falls: steps with plunge pools under them on the steep run.
+	river.pool_depth = 0.3
+	gen.apply_touch_ups()
+	var pools := 0
+	r_prev = INF
+	for k in course.size():
+		var ph := gen.get_height(Vector3(course[k].x, 0, course[k].y))
+		if ph > r_prev + 0.05 and r_prev < INF:
+			pools += 1
+		r_prev = minf(r_prev, ph)
+	check(pools > 0, "the steep run drops in falls with plunge pools (%d points climb out of a pool)" % pools)
 	var holder := Node3D.new()
 	world.add_child(holder)
 	var made := gen.build_river_paths(holder, 1.0e12)
@@ -217,7 +229,7 @@ func _initialize() -> void:
 	gen.apply_touch_ups()
 	var back := 0
 	for k in course.size():
-		if absf(gen.get_height(Vector3(course[k].x, 0, course[k].y)) - before[k]) > 0.05:
+		if absf(gen.get_height(Vector3(course[k].x, 0, course[k].y)) - river_before[k]) > 0.05:
 			back += 1
 	check(back == 0, "removing the river restores the ground (%d points differ)" % back)
 

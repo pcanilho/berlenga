@@ -11993,12 +11993,22 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 				}
 			}
 		}
+		// Each course node takes the bed of the course point nearest it (the lowest point mapping to it would put the
+		// node under the bed upstream of it, and reads between nodes would dip there).
+		HashMap<int, Vector2> node_bed; // node: (distance, bed)
 		for (int k = 0; k < m; k++) {
 			const int x = CLAMP(int(Math::round((pts[k].x - result_rect.position.x) / result_cell)), 0, nx - 1);
 			const int z = CLAMP(int(Math::round((pts[k].y - result_rect.position.y) / result_cell)), 0, ny - 1);
-			const int i = z * nx + x;
-			if (float(bed[k]) < heights[i] - 0.01f) {
-				heights[i] = float(bed[k]);
+			const real_t dd = pts[k].distance_to(Vector2(result_rect.position.x + x * result_cell, result_rect.position.y + z * result_cell));
+			Vector2 *e = node_bed.getptr(z * nx + x);
+			if (!e || dd < e->x) {
+				node_bed[z * nx + x] = Vector2(dd, bed[k]);
+			}
+		}
+		for (const KeyValue<int, Vector2> &kv : node_bed) {
+			const int i = kv.key;
+			if (float(kv.value.y) < heights[i] - 0.01f) {
+				heights[i] = float(kv.value.y);
 				touch_mask[i] = 1.0f;
 			}
 		}

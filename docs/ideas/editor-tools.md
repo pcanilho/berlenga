@@ -358,6 +358,16 @@ builds on:
   the drawn path (PhysXRiver3D with PhysX, which finds its own falls on the steps; a plain path without), at about 0.6
   of the bank depth over the bed (the generator's ordinary-flow stage).
 
+- **How engines draw them.** Unreal's Water Body River is the closest: an open spline with per-point River Width,
+  Depth and Velocity that carves the landscape through an edit-layer brush, a channel profile curve (an S-curve by
+  default) times the point's depth, a falloff by width or angle, and a Min blend where a river meets a lake (Epic,
+  "Water Body Actors"). Same shape here: a profile easing to the banks, the cut only lowering (Min), per-point width
+  and depth a later step (the path's own point data). Houdini has no path carve of its own (channels are remaps or
+  cutouts by geometry). Paris, Guérin, Collon and Galin (SIGGRAPH Asia 2023, "Authoring and Simulating Meandering
+  Rivers") evolve a drawn river network with a migration law under user trajectory constraints, at interactive
+  rates: the natural next step for a drawn river that should meander on its own (the generator already meanders its
+  rivers, Leopold and Wolman's wavelengths), kept for later.
+
 ### G. Outline fill (twin of WorldExclusion3D)
 
 Canvas of Kings fills a drawn plot with a forest in one step and keeps it editable. Here: a closed outline that grows a
