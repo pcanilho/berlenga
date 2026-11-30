@@ -42,6 +42,7 @@ class WorldProgress {
 	bool shown = false;
 	WorldProgress *outer = nullptr;
 	int paused_mode = -1;
+	String last_stage;
 
 	void _show();
 
