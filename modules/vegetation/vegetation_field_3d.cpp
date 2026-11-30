@@ -2573,7 +2573,7 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 		const float range = ps.range;
 		const bool is_log = ps.deadwood_reach > 0.0f;
 		// The most a point can keep: the density, raised at rock feet (rock_foot).
-		const float max_keep = sp->get_density() * (!p_setup.rocks_any ? 1.0f : sp->rock_foot_weight(0.0f));
+		const float max_keep = sp->get_density() * p_setup.preview_density * (!p_setup.rocks_any ? 1.0f : sp->rock_foot_weight(0.0f));
 		const PlantSpecies::DeadwoodRule dw_rule = is_log ? PlantSpecies::DEADWOOD_IGNORE : sp->get_deadwood_rule();
 		const bool dw_near = dw_rule == PlantSpecies::DEADWOOD_ON || dw_rule == PlantSpecies::DEADWOOD_BESIDE;
 		const float dw_band = sp->get_deadwood_band();
@@ -3091,7 +3091,7 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 					if (suit > 0.0f && !field_rule && !p_setup.crop_fields.is_empty() && !on_top && p_setup.crop_fields.contains(xz)) {
 						suit = 0.0f;
 					}
-					const float keep = sp->get_density() * suit;
+					const float keep = sp->get_density() * p_setup.preview_density * suit;
 					if (rank >= keep) {
 						continue;
 					}
@@ -7778,6 +7778,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 				stream_tiles.insert(job->tile, t);
 			}
 			t->flood_key = flood_follow ? _flood_key(job->tile, ts) : 0;
+			t->preview = job->density < 1.0f;
 			plant_count += t->out.count;
 			stream_maps_dirty = true;
 			shelter_dirty = true;
@@ -7793,7 +7794,26 @@ void VegetationField3D::_stream_update(double p_delta) {
 	// setup), the setup takes the new holes and the tiles near them are placed again.
 	// Plants taken away (add_plant_removal): once no tile is being placed, the setup takes the new list and the tiles
 	// there are placed again without them.
-	if (removal_dirty.has_area() && stream_jobs.is_empty()) {
+	if (stream_jobs.is_empty()) {
+		// Edit preview (editor-tools.md H): thin while an edit is dragged, then the thinned tiles are placed again in
+		// full. Switched only while no tile is being placed, as the workers read the setup.
+		if (edit_burst && OS::get_singleton()->get_ticks_usec() - edit_last_usec >= EDIT_QUIET_USEC) {
+			edit_burst = false;
+		}
+		const float want = edit_burst ? EDIT_PREVIEW_DENSITY : 1.0f;
+		if (want != stream_setup.preview_density) {
+			stream_setup.preview_density = want;
+		}
+		if (want >= 1.0f) {
+			for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
+				if (kv.value->preview) {
+					kv.value->preview = false;
+					kv.value->stale = true; // Placed again in full; the preview shows until then.
+				}
+			}
+		}
+	}
+		if (removal_dirty.has_area() && stream_jobs.is_empty()) {
 		stream_setup.removals = plant_removals;
 		const Rect2 near = removal_dirty.grow(stream_setup.max_footprint + 0.5f);
 		for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
@@ -8041,6 +8061,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			StreamJob *job = memnew(StreamJob);
 			job->field = this;
 			job->tile = missing[i].tile;
+			job->density = stream_setup.preview_density;
 			// A rock_field's stones round the tile, fetched here on the main thread (RockField3D places its cells here).
 			job->own_rocks = _rocks_for(stream_setup, Rect2(Vector2(job->tile) * ts, Vector2(ts, ts)), job->rocks);
 			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
@@ -8213,11 +8234,50 @@ void VegetationField3D::_on_exclusions_changed(const Rect2 &p_area) {
 	if (!is_inside_tree() || (Engine::get_singleton()->is_editor_hint() && !editor_preview)) {
 		return;
 	}
+	const bool burst = _edit_note();
 	if (streaming) {
 		exclusion_dirty = exclusion_dirty.has_area() ? exclusion_dirty.merge(p_area) : p_area;
 	} else if (populate_on_ready) {
-		queue_populate();
+		if (burst) {
+			_edit_quiet_check(); // populated once the drag stops
+		} else {
+			queue_populate();
+		}
 	}
+}
+
+// An edit came in (a mask stroke, a keep-out moved): true when it follows another within EDIT_QUIET_USEC, a burst
+// (editor-tools.md H). Only in the editor; a game's edits are placed in full.
+bool VegetationField3D::_edit_note() {
+	if (!Engine::get_singleton()->is_editor_hint()) {
+		return false;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (edit_last_usec != 0 && now - edit_last_usec < EDIT_QUIET_USEC) {
+		edit_burst = true;
+	}
+	edit_last_usec = now;
+	return edit_burst;
+}
+
+// A field that does not stream is populated whole, too slow to follow a drag: it waits until the burst has been quiet.
+void VegetationField3D::_edit_quiet_check() {
+	if (edit_populate_waiting || !is_inside_tree()) {
+		return; // a timer is on its way
+	}
+	const uint64_t since = OS::get_singleton()->get_ticks_usec() - edit_last_usec;
+	if (since >= EDIT_QUIET_USEC) {
+		edit_burst = false;
+		queue_populate();
+		return;
+	}
+	edit_populate_waiting = true;
+	get_tree()->create_timer(double(EDIT_QUIET_USEC - since) / 1e6 + 0.02)->connect(SNAME("timeout"), callable_mp(this, &VegetationField3D::_edit_quiet_fired), CONNECT_ONE_SHOT);
+}
+
+void VegetationField3D::_edit_quiet_fired() {
+	edit_populate_waiting = false;
+	_edit_quiet_check();
 }
 
 void VegetationField3D::_read_biome(PlaceSetup &r_setup) const {
@@ -8246,9 +8306,12 @@ void VegetationField3D::notify_density_mask_changed(const Rect2 &p_area) {
 	if (!is_inside_tree()) {
 		return;
 	}
+	const bool burst = _edit_note();
 	if (streaming) {
 		const Rect2 area = p_area.has_area() ? p_area : Rect2(Vector2(-1e7, -1e7), Vector2(2e7, 2e7));
 		mask_dirty = mask_dirty.has_area() ? mask_dirty.merge(area) : area;
+	} else if (burst) {
+		_edit_quiet_check(); // populated once the stroke stops
 	} else {
 		queue_populate();
 	}

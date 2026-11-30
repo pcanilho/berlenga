@@ -68,7 +68,7 @@ on a node with `get_world_rect()` (the generator's `uplift_map` and `sea_map`). 
 and `canopy_map`, and `TerrainSculptLayer3D.height_map`.
 
 - Toolbar: slot, channel, operation (Add, Subtract, Replace, Smooth), Value, Radius (m), Strength, the texel of a new
-  map, and Fill. Shift+LMB subtracts, Ctrl+LMB smooths.
+  map, and Fill. Keys: see H below.
 - The brush ray-marches to the generated ground (any TerrainGenerator3D in the scene), else a collider, else the
   node's height. A decal shows the painted channel.
 - Undo: each stroke stores only the pixels it changed, before and after (Terrain3D's backup_region).
@@ -380,3 +380,14 @@ terrain3d_scatter places at low density while a volume is dragged and at full de
 strokes, keep-outs and outline fills, so a drag never waits on a full placement. Keys while painting: Ctrl reverses
 (raise and lower, paint and erase), Shift smooths, Alt+click picks the height or value under the cursor, [ and ] size
 the brush, Esc or right-click drops the stroke.
+
+Built (30 Nov):
+- `VegetationField3D` notes each mask change and keep-out or fill change. Two within 0.4 s make a burst. While it
+  lasts, streamed tiles are placed at a quarter of each species' density: the lowest ranks, which the full pass keeps too, so
+  release mostly adds plants rather than moving them. After 0.4 s with no edit, the thinned tiles are placed again
+  in full (the old tile shows until its replacement lands). A field that does not stream is populated once, when the
+  burst ends. Editor only; a game places in full.
+- The paint tool hands the stroke to a slot's node live, at most ten times a second, when that node refreshes part of
+  itself (`notify_<slot>_changed`: the density mask and biome map). Other slots (the generator's maps, the sculpt
+  layer) still apply on release, as each store rebuilds the world. The stroke's undo step is still made on release.
+- Grass and rocks are still placed in full during a drag.
