@@ -2420,8 +2420,13 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 		// A lumpy base (cumulus): the thermals feeding it reach the condensation level unevenly, so its underside
 		// undulates by some tens of metres under the coarse billows instead of lying on one plane (one flat plane read
 		// from below as a textureless grey lump).
-		float lump_dz = p.y - b0 - 90.0 * cu * (1.0 - lobes) * (1.0 - decay);
-		shape *= storm_body || ero < 0.5 || p.y < b0 - 10.0 ? 1.0 : smoothstep(0.0, 40.0, lump_dz + 40.0 * (1.0 - cu)); // not the scud under it, nor the shelf
+		// Measured from the cloud's own (sagged) base, inside its envelope only: from b0 it missed the sag, the whole
+		// underside of a big cumulus, which hangs up to 150 m below b0.
+		// Two scales of lumps (the coarse billows, 100 to 400 m, and half that), up to 220 m deep: shallower, the dents
+		// did not change the light enough to read from below.
+		float lobes2 = textureLod(cloud_detail, qd * 0.5 + vec3(0.71, 0.23, 0.47), lod_w).b;
+		float lump_dz = hc * wc_top_height(ct.y) - 220.0 * cu * (1.0 - decay) * clamp(1.15 - 0.8 * lobes - 0.5 * lobes2, 0.0, 1.0);
+		shape *= storm_body || ero < 0.5 || env <= 0.0 ? 1.0 : smoothstep(0.0, 25.0, lump_dz + 40.0 * (1.0 - cu)); // not the scud under it, nor the shelf
 		// Mip by the footprint: an eighth of the shape's tile in 128 texels, so a texel is an eighth of the shape's
 		// (2.9 m at the default scale), read at the step's footprint so far billows average instead of aliasing.
 		vec4 dn = textureLod(cloud_detail, qd, max(log2(p_step / (texel * 0.125)), 0.0));

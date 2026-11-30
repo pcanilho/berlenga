@@ -1185,5 +1185,7 @@ Built:
 - Anvil detail: the anvil is ice (cirriform), so its erosion is the fibrous kind, not billows; billowed, its
   underside read from the side as one smooth grey lump.
 - Lumpy cumulus base: the thermals feeding a cumulus reach the condensation level unevenly, so its underside
-  undulates by some tens of metres under the coarse billows (up to 90 m) instead of lying on one plane. One flat
-  plane read from below as a textureless grey lump. Not the scud under it, the shelf or the storm's body.
+  undulates under the coarse billows (two scales, 100 to 400 m and half that, up to 220 m deep, measured from the
+  cloud's own sagged base) instead of lying on one plane. One flat plane read from below as a textureless grey lump;
+  90 m dents from b0 missed the sag of a big cumulus and did not change the light enough. Not the scud under it, the
+  shelf or the storm's body.
