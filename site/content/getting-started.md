@@ -14,7 +14,7 @@ description: "Download Berlenga, turn on path tracing and find the settings."
 - **macOS**: raster only, no PhysX. Not notarized: on first launch right-click `Berlenga.app` and choose Open, or run `xattr -cr Berlenga.app`.
 - **Export templates** for Windows and Linux (x86_64, arm64), with PhysX and its libraries: install the `.tpz` from Editor > Manage Export Templates > Install from File.
 
-Projects open as in Godot 4. Without path tracing, Berlenga renders like Godot.
+Godot 4 projects open unchanged. Without path tracing, Berlenga's own sky, weather, terrain, water and vegetation still render in raster.
 
 ## Turn on path tracing
 
