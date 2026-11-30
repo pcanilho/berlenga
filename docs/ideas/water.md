@@ -4078,3 +4078,7 @@ editor never builds. In the editor, the node now feeds the reflections through t
 (WorldContracts::get_view_camera) and uses the flat sheet's own normal, which is exact for still water. Built
 without PhysX, TerrainGenerator3D's water sheets take a clear-water StandardMaterial3D (transmission as a volume,
 IOR 1.33, attenuation from the same absorption) in place of a bare grey mesh.
+
+A new water node (a lake just dug) has no sky bake of its own for its first frames: it takes the last panorama any
+water node baked of the same sky, and while none has landed yet it draws unmirrored (its own colour, as with
+raster_reflections off) instead of a black mirror of the missing sky.
