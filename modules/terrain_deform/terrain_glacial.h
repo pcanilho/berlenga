@@ -205,6 +205,23 @@ public:
 
 	const std::vector<double> &get_total() const { return total; }
 
+	// The state kept between calls (the warm start), for a cache of a run: grid, first flag and the ice.
+	void save_warm(std::vector<double> &r_state) const {
+		r_state.assign({ double(gx), double(gz), gd, first ? 1.0 : 0.0 });
+		r_state.insert(r_state.end(), ice.begin(), ice.end());
+	}
+	bool load_warm(const double *p_state, size_t p_size) {
+		if (p_size < 4 || p_size != 4 + size_t(p_state[0]) * size_t(p_state[1])) {
+			return false;
+		}
+		gx = int(p_state[0]);
+		gz = int(p_state[1]);
+		gd = p_state[2];
+		first = p_state[3] != 0.0;
+		ice.assign(p_state + 4, p_state + p_size);
+		return true;
+	}
+
 private:
 	int gx = 0, gz = 0;
 	double gd = 0.0;

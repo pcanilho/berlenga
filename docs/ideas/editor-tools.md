@@ -238,3 +238,31 @@ What changed:
 
 Left for step 4 (cached stages): the generator itself (33 s at open, 59 s on Generate at 56 km: stream power, rivers,
 the falls) and 14 s of Landscape3D setup (chunk errors and the tile tree) on the main thread.
+
+### Step 4: cached generator stages (30 Nov)
+
+`TerrainGenerator3D.cache_stages` (default on) keeps the two slowest stages in the world cache:
+
+- The erosion run (stream power, strata and the ice ages between). Keyed by every stored property and the grids the
+  run reads (uplift, outlets, inflows). It stores the state just before the fine grid's last step (heights, fill, the
+  drainage area and receivers the rock layers read, the ice's warm start), and that last step runs again from it, so
+  the solver's buffers come out exactly as a full run leaves them.
+- The falls the spray map is baked from (each traced down its face). Keyed by the properties and the result hash.
+
+| 56 km world, opened a second time | before | after |
+| --- | --- | --- |
+| the generator | 32 s | 3 s |
+| everything settled, full detail | 471 s | 20 s (the ground's blocks come from the world cache too) |
+| 8 km world, Generate after setting a property back | 86 s | 29 s |
+
+Checked: the cached result equals a full run (heights, falls, spray, geology and rivers compared, with strata and
+ice ages on and off: `terrain_gen --test`, 143 of 143, two new checks). Only identical settings hit (the key holds
+every property), so this serves reopening a level, undoing a change and stepping back through tries; a property
+the run does not read still misses.
+
+Fixed on the way: Generate read the last run's late layers (droplet tiles, dunes, sand sea, lobes, touch-ups) while
+its early stages sampled the ground, so a Generate could differ from opening the same settings anew (the falls and
+springs moved). Each Generate now starts from a clean result, and the springs are read from the final ground (also
+after touch-ups).
+
+Left: Landscape3D's setup on a paged world (12 to 14 s at 56 km: chunk errors and the tile tree on the main thread).
