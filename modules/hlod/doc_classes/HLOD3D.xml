@@ -37,6 +37,9 @@
 		</method>
 	</methods>
 	<members>
+		<member name="bake_path" type="String" setter="set_bake_path" getter="get_bake_path" default="&quot;&quot;">
+			Folder the stand-ins, hulls and occluders are saved to, one resource per cell. A later [method bake] loads a cell from there when its inputs are unchanged and builds only the rest. Empty: nothing is saved.
+		</member>
 		<member name="cell_size" type="float" setter="set_cell_size" getter="get_cell_size" default="128.0">
 			Size of a first-level cell in metres. Each further level doubles it.
 		</member>
@@ -60,6 +63,15 @@
 		</member>
 		<member name="margin" type="float" setter="set_margin" getter="get_margin" default="0.1">
 			Hysteresis of each switch, as a fraction of its distance. Switches never fade.
+		</member>
+		<member name="occluder_error" type="float" setter="set_occluder_error" getter="get_occluder_error" default="0.1">
+			Simplification error of the occluders in metres. Small loose parts below it are dropped.
+		</member>
+		<member name="occluder_min_size" type="float" setter="set_occluder_min_size" getter="get_occluder_min_size" default="4.0">
+			Meshes smaller than this across do not occlude.
+		</member>
+		<member name="occluders" type="bool" setter="set_occluders" getter="is_occluders" default="true">
+			One [OccluderInstance3D] per cell from the opaque surfaces of the meshes in it, for occlusion culling.
 		</member>
 		<member name="shadow_hull_distance" type="float" setter="set_shadow_hull_distance" getter="get_shadow_hull_distance" default="1100.0">
 			Distance from which shadows are cast by hulls when [member hull_shadows] is on.
