@@ -3254,6 +3254,54 @@ The bark and moss sets depend on the bark kind alone but were built again by eve
 tree spent half its time on them). They are now built once per process and shared (`shared_bark_sets`, freed with the
 module). Forest-grown builds of the seven species: 6.6 s to 4.4 s; mesh arrays and bark images hash the same.
 
+## 8g. Full needles near, on demand (30 Nov; scene blocked on cloud memory)
+
+Every landscape run with generated trees ran out of the cloud's 15 GB, even at 480 with every trim. Measured with
+`make_woodland(1, REGION_EUROPE)` under the still recipe (8e) on lavapipe: 74 species, far meshes 41.0M vertices (99.1M
+indices), and full-needle near meshes 154.0M vertices. The near needles were built up front, one per conifer form: three
+32.4M-vertex spruces (open, flagged, krummholz), a 20.5M cliff yew, a 14.4M larch, and so on, although they are drawn
+only within `near_needle_range` (30 m). They were also wrong in two ways: a flagged or krummholz spruce grew its near
+mesh after its form was put back, so it swapped to an ordinary spruce at 30 m, and a burnt, struck or browsed spruce
+swapped to the green one (the field repeated one near mesh over every variant).
+
+How engines hold geometry that only matters near the camera:
+- **Horizon Zero Dawn** (van Muijden, GPU-Based Run-Time Procedural Placement, GDC 2017): over 500 asset types, about
+  100,000 objects in the scene; the world data maps are streamed in sections and the placement is generated around the
+  player at run time, never for the whole world.
+- **CryEngine** (console variables e_StreamCgf, e_StreamCgfPoolSize, e_StreamCgfGridUpdateDistance; e_AutoPrecacheCgf
+  "pre-cache all meshes around camera"): static meshes stream into a fixed pool by distance on a grid round the camera.
+- **Unreal Nanite** (Nanite Virtualized Geometry docs, UE 5): "Data is streamed in on demand so that only visible detail
+  needs to reside in memory."
+- Ours already did this for leaves (8c): a species carries `near_mesh_source`, a copy of the generator, and
+  VegetationField3D asks it for a variant's near mesh within 1.2 x the range and drops it beyond 1.5 x.
+
+Fixed: conifers take the same path. A needle species gets a near source (`near_needles`) instead of `near_meshes`; its
+`_near_task` grows the living variant with every needle as geometry, no LOD copies (only drawn close), and its own
+needle material (the far one is the spray card's). Each variant gets its own near mesh in its own form. A fire, struck
+or browsed variant is handed its far mesh, so it stays burnt near the camera. The field counts cells in reach still
+waiting for a near mesh (`get_near_waiting()`); the landscape bench waits for it and for `get_near_builds()` before a
+still (between two builds none runs, so builds alone let a still go early).
+
+Woodland build, before and after: peak RSS 8.3 GB to 2.8 GB, build 103 s to 51 s, far meshes the same (41.0M vertices,
+99.1M indices). The 154M near-needle vertices are now built only for conifers within about 36 m of the camera, one at
+a time in stills.
+
+A cloud meadow still also hung for two hours after setup (an old race, not the needles): a near build waited on the
+main thread for a leaf material's shader code, while the main thread waited for Landscape3D's mesh jobs, which sat
+queued behind the build because a 4-core pool has one low-priority slot (ratio 0.3) and the build held it. Near and
+deferred-variant builds now go in as high-priority tasks; `near_build_limit` still caps them.
+
+Landscape bench in the cloud (480, raster, the usual trims: `--stone-scans=0 --ground-scans=0 --rocks-area=150
+--far-bake=0` and the heath, scrub and marsh plants off): the wide view with `--trees=generated` now renders (buffers
+after setup 1.9 GB, peak 12.6 GB). The meadow view's setup fits (7.6 GB), but its frame is 68M triangles and the
+software rasteriser bins them in about 5.8 GB more: cliff yews (1.8M triangles at LOD 0) drawn at LOD 0 over a whole
+128 m tile, because Godot picks a MultiMesh's LOD by the distance to its bounds and the camera stands inside the tile
+(29 instances, 52M triangles). With full needles on as well it passes 15 GB. The fix is the field's: far cells of a
+heavy species cut small enough that each picks its own LOD (as near cells already are), `--tree-report` logs it.
+
+If generated forests still overrun, the next step is the one 8b named: grow a species' far meshes when a streamed tile
+first places it (placement needs only its crown, footprint and rules), as Horizon and CryEngine keep only what is near.
+
 ## 8a. Species, habitats and stands (as built)
 
 Seventeen presets: oak, beech, birch, Scots pine, Norway spruce, hazel, hawthorn, small-leaved

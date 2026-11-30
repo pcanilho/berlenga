@@ -1480,7 +1480,9 @@ void ClassDB::add_property(const StringName &p_class, const PropertyInfo &p_pinf
 }
 
 void ClassDB::set_property_default_value(const StringName &p_class, const StringName &p_name, const Variant &p_default) {
-	MutexLock lock(default_values_mutex);
+	if (!default_values.has(p_class)) {
+		default_values[p_class] = HashMap<StringName, Variant>();
+	}
 	default_values[p_class][p_name] = p_default;
 }
 
@@ -2166,79 +2168,84 @@ void ClassDB::get_extensions_for_type(const StringName &p_class, List<String> *p
 
 HashMap<StringName, HashMap<StringName, Variant>> ClassDB::default_values;
 HashSet<StringName> ClassDB::default_values_cached;
-Mutex ClassDB::default_values_mutex;
 
 Variant ClassDB::class_get_default_property_value(const StringName &p_class, const StringName &p_property, bool *r_valid) {
-	// Called from worker threads too (resource imports and saves), so the cache is guarded by its
-	// own mutex. It is never held while an object is instantiated or asked for its properties:
-	// those calls run arbitrary code that can block on other threads (the RenderingServer's
-	// command queue, for one) or come back here.
-	bool cached = false;
 	{
-		MutexLock lock(default_values_mutex);
-		cached = default_values_cached.has(p_class);
+		Locker::Lock lock(Locker::STATE_READ);
+		if (default_values_cached.has(p_class)) {
+			return _class_get_cached_default_property_value(p_class, p_property, r_valid);
+		}
+	}
+	// Do NOT hold the ClassDB lock while instantiating the class or calling get_property_list()/get():
+	// that is arbitrary code which can block on other threads (e.g. RenderingServer calls that sync
+	// with the main thread's command queue), while those threads may be waiting on this lock.
+	HashMap<StringName, Variant> new_values;
+
+	Object *c = nullptr;
+	bool cleanup_c = false;
+
+	if (Engine::get_singleton()->has_singleton(p_class)) {
+		c = Engine::get_singleton()->get_singleton_object(p_class);
+		cleanup_c = false;
+	} else if (ClassDB::can_instantiate(p_class) && !ClassDB::is_virtual(p_class)) { // Keep this condition in sync with doc_tools.cpp get_documentation_default_value.
+		c = ClassDB::instantiate_no_placeholders(p_class);
+		cleanup_c = true;
 	}
 
-	if (!cached) {
-		HashMap<StringName, Variant> values;
-
-		Object *c = nullptr;
-		bool cleanup_c = false;
-
-		if (Engine::get_singleton()->has_singleton(p_class)) {
-			c = Engine::get_singleton()->get_singleton_object(p_class);
-			cleanup_c = false;
-		} else if (ClassDB::can_instantiate(p_class) && !ClassDB::is_virtual(p_class)) { // Keep this condition in sync with doc_tools.cpp get_documentation_default_value.
-			c = ClassDB::instantiate_no_placeholders(p_class);
-			cleanup_c = true;
-		}
-
-		if (c) {
-			List<PropertyInfo> plist;
-			c->get_property_list(&plist);
-			for (const PropertyInfo &E : plist) {
-				if (E.usage & (PROPERTY_USAGE_STORAGE | PROPERTY_USAGE_EDITOR)) {
-					if (!values.has(E.name)) {
-						values[E.name] = c->get(E.name);
-					}
+	if (c) {
+		List<PropertyInfo> plist;
+		c->get_property_list(&plist);
+		for (const PropertyInfo &E : plist) {
+			if (E.usage & (PROPERTY_USAGE_STORAGE | PROPERTY_USAGE_EDITOR)) {
+				if (!new_values.has(E.name)) {
+					Variant v = c->get(E.name);
+					new_values[E.name] = v;
 				}
-			}
-
-			if (cleanup_c) {
-				memdelete(c);
 			}
 		}
 
-		MutexLock lock(default_values_mutex);
-		if (!default_values_cached.has(p_class)) {
-			// Values set with set_property_default_value() win over the instance's.
-			HashMap<StringName, Variant> &class_values = default_values[p_class];
-			for (const KeyValue<StringName, Variant> &E : values) {
-				if (!class_values.has(E.key)) {
-					class_values[E.key] = E.value;
-				}
-			}
-			default_values_cached.insert(p_class);
+		if (cleanup_c) {
+			memdelete(c);
 		}
 	}
 
-	Variant var;
-	{
-		MutexLock lock(default_values_mutex);
-		const HashMap<StringName, Variant> *class_values = default_values.getptr(p_class);
-		const Variant *value = class_values ? class_values->getptr(p_property) : nullptr;
-		if (value == nullptr) {
-			if (r_valid != nullptr) {
-				*r_valid = false;
+	Locker::Lock lock(Locker::STATE_WRITE);
+	// Another thread may have computed this concurrently; the first one wins.
+	if (!default_values_cached.has(p_class)) {
+		HashMap<StringName, Variant> &dst = default_values[p_class];
+		for (const KeyValue<StringName, Variant> &kv : new_values) {
+			if (!dst.has(kv.key)) {
+				dst[kv.key] = kv.value;
 			}
-			return Variant();
 		}
-		var = *value;
+		default_values_cached.insert(p_class);
+	}
+	// Safe to call while holding the write lock since it only read locks and doesn't call arbitrary code.
+	return _class_get_cached_default_property_value(p_class, p_property, r_valid);
+}
+
+Variant ClassDB::_class_get_cached_default_property_value(const StringName &p_class, const StringName &p_property, bool *r_valid) {
+	Locker::Lock lock(Locker::STATE_READ);
+
+	if (!default_values.has(p_class)) {
+		if (r_valid != nullptr) {
+			*r_valid = false;
+		}
+		return Variant();
+	}
+
+	if (!default_values[p_class].has(p_property)) {
+		if (r_valid != nullptr) {
+			*r_valid = false;
+		}
+		return Variant();
 	}
 
 	if (r_valid != nullptr) {
 		*r_valid = true;
 	}
+
+	Variant var = default_values[p_class][p_property];
 
 #ifdef DEBUG_ENABLED
 	// Some properties may have an instantiated Object as default value,
@@ -2314,11 +2321,8 @@ void ClassDB::unregister_extension_class(const StringName &p_class, bool p_free_
 		}
 	}
 	classes.erase(p_class);
-	{
-		MutexLock lock(default_values_mutex);
-		default_values_cached.erase(p_class);
-		default_values.erase(p_class);
-	}
+	default_values_cached.erase(p_class);
+	default_values.erase(p_class);
 #ifdef TOOLS_ENABLED
 	placeholder_extensions.erase(p_class);
 #endif

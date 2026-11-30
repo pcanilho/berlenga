@@ -14,6 +14,12 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="check_occluder">
+			<return type="bool" />
+			<description>
+				Tests: whether the terrain occluder as kept (its cells worked out again only where chunks changed since the last build) equals one built from scratch. Rebuilds it in full.
+			</description>
+		</method>
 		<method name="clear">
 			<return type="void" />
 			<description>

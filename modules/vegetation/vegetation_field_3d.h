@@ -710,10 +710,16 @@ private:
 	};
 	HashMap<ObjectID, LazyNear> lazy_near;
 	uint64_t glaze_checked_usec = 0;
+	int near_waiting = 0; // Lazy near cells in reach still without their near mesh (the last _lazy_near_update).
 	bool has_near_swap = false; // Some cells swap to near meshes (their margins follow path tracing).
 	void _set_swap_margins(bool p_traced);
 	void _lazy_near_update(const Vector3 &p_camera);
 	static real_t _lod_scale(const LocalVector<Transform3D> &p_xforms); // A plant cell's lod_bias: its biggest plant's scale.
+	static int64_t _mesh_triangles(const Ref<Mesh> &p_mesh);
+	// Species whose mesh has more triangles than this are drawn in cells of at most HEAVY_CELL metres, so each cell
+	// picks its own mesh LOD (_commit_species()).
+	static constexpr int64_t HEAVY_TRIANGLES = 50000;
+	static constexpr float HEAVY_CELL = 16.0f;
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);
 	void _lazy_near_free(LazyNear &p_cell);
 	static void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
@@ -982,6 +988,8 @@ public:
 	void clear();
 	int get_plant_count() const { return plant_count; }
 	int get_stream_pending() const;
+	// Near cells the camera is close enough to that still wait for their near mesh (trees.md 8c/8g): a still waits for 0.
+	int get_near_waiting() const { return lazy_near.is_empty() ? 0 : near_waiting; }
 	double get_populate_time_msec() const { return populate_msec; }
 	PackedVector3Array get_placements(int p_species) const;
 	// The placed trees' trunks near a point (for close-up bark detail): their lowest few metres from each mesh's

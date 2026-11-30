@@ -155,8 +155,20 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	bool occluder_dirty = false;
 	uint64_t occluder_built_usec = 0;
 	int occluder_triangles = 0;
+	bool occluder_unsupported = false; // the rendering server gave no occluder (no occlusion culling in the build)
+	// Kept between builds (_update_occluder): each cell's lowest ground and hole flag, the mesh, and the chunks
+	// changed since.
+	LocalVector<float> occ_cells_min;
+	LocalVector<uint8_t> occ_cells_open;
+	PackedVector3Array occ_verts;
+	PackedInt32Array occ_idx;
+	LocalVector<int> occ_dirty_chunks;
+	LocalVector<uint8_t> occ_chunk_marked;
+	int occ_w = 0, occ_rc = -1, occ_k = 0;
+	real_t occ_margin = -1.0;
 	void _update_occluder(bool p_force);
 	void _free_occluder();
+	void _occ_mark(int p_chunk);
 	NodePath camera_path;
 	bool stream_heights = true;
 	int quick_look = 1; // 0 off, 1 in the editor, 2 always: rough 4 m grid first on paged worlds, read in full behind
@@ -429,6 +441,11 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	Vector3 _tile_corner(int p_depth, int p_index) const;
 
 	uint64_t mesh_builds = 0;
+	uint64_t picks = 0;
+	uint64_t occluder_builds = 0;
+	uint64_t occluder_uploads = 0;
+	double last_occluder_usec = 0.0;
+
 	uint64_t lod_switches = 0;
 	uint64_t chunks_streamed = 0;
 	double last_build_msec = 0.0;
@@ -560,6 +577,7 @@ public:
 	void set_cast_shadows(bool p_enable);
 	bool is_casting_shadows() const { return cast_shadows; }
 	void set_terrain_occluder(bool p_enable);
+	bool check_occluder();
 	bool is_terrain_occluder() const { return terrain_occluder; }
 	void set_occluder_cell_chunks(int p_chunks);
 	int get_occluder_cell_chunks() const { return occluder_cell_chunks; }

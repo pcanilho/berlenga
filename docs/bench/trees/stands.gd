@@ -99,8 +99,8 @@ func run(args: Dictionary) -> void:
 		var p2 := kv.split(":")
 		gen.set(p2[0], float(p2[1]))
 	gen.seed = int(args.get("seed", "1"))
-	# Full-needle near meshes (about 30M vertices a conifer species) serve no placement check and
-	# overrun a 15 GB machine: off here unless asked for with --near-needles.
+	# Full-needle near meshes (about 30M vertices a conifer species, built on demand near the camera since trees.md 8g)
+	# serve no placement check: off here unless asked for with --near-needles.
 	if not args.has("near-needles"):
 		gen.near_needle_range = 0.0
 	if args.has("no-near-leaves"):
@@ -161,6 +161,10 @@ func run(args: Dictionary) -> void:
 		await _colonnade_check()
 		get_tree().quit(1 if fails > 0 else 0)
 		return
+	if args.has("needle-source"):
+		await _near_needles_check() # also run by --near-leaves
+		get_tree().quit(1 if fails > 0 else 0)
+		return
 	if args.has("browse"):
 		await _browse_field_check()
 		get_tree().quit(1 if fails > 0 else 0)
@@ -187,6 +191,7 @@ func run(args: Dictionary) -> void:
 		get_tree().quit(1 if fails > 0 else 0)
 	elif args.has("near-leaves"):
 		await _near_leaves_check()
+		await _near_needles_check()
 		get_tree().quit(1 if fails > 0 else 0)
 	elif args.has("wind-lod"):
 		await _wind_lod_check(int(args.get("frames", "120")), args.get("view", "eye"))
@@ -1518,6 +1523,49 @@ func _wind_check() -> void:
 	_check(moved == mmis.size(), "wind moves every rigged cell (%d of %d), %d instances solved in %.2f ms" % [moved, mmis.size(), wind.get_solved_instances(), wind.get_solve_msec()])
 	wind.queue_free()
 	f.queue_free()
+
+# Full needles near, on demand (trees.md 8g): a conifer species carries no near mesh up front, only a source that grows
+# a living variant with every needle as geometry (its own needle material, no LOD copies) when a cell first needs it;
+# a fire variant keeps its far mesh near.
+func _near_needles_check() -> void:
+	var needles := func(m: Mesh) -> Vector2i:
+		for i in m.get_surface_count():
+			if m.surface_get_name(i) == "needles":
+				return Vector2i(m.surface_get_array_len(i), RenderingServer.mesh_get_surface(m.get_rid(), i).get("lods", []).size())
+		return Vector2i(0, -1)
+	var g := TreeGenerator.new()
+	g.seed = 1
+	g.rigged = false
+	g.near_needle_range = 30.0
+	g.fire_variants = true
+	g.defer_variants = false
+	g.set_preset(TreeGenerator.PRESET_SCOTS_PINE)
+	var sp := g.make_species(false, 1)
+	var src: Object = sp.near_mesh_source
+	_check(src != null and sp.near_meshes.is_empty() and sp.near_range == 30.0, "near needles: the pine has a near mesh source (range %.0f m) and no near mesh up front (%d)" % [sp.near_range, sp.near_meshes.size()])
+	if src == null:
+		return
+	var far: Vector2i = needles.call(sp.meshes[0])
+	var t0 := Time.get_ticks_msec()
+	var near: Mesh = null
+	var calls := 0
+	while near == null and Time.get_ticks_msec() - t0 < 300000:
+		near = src.request_near_mesh(sp.near_mesh_key, 0)
+		calls += 1
+		await get_tree().process_frame
+	var nn: Vector2i = needles.call(near) if near != null else Vector2i(0, -1)
+	var spray := false
+	if near != null:
+		for i in near.get_surface_count():
+			if near.surface_get_name(i) == "needles":
+				var mat := near.surface_get_material(i) as BaseMaterial3D
+				spray = mat != null and mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA_HASH
+	_check(near != null and calls > 1 and nn.x > far.x * 3 and nn.y == 0 and not spray, "near needles: variant 0 built in the background in %d ms, %.2fM needle vertices (far sprays %.2fM), %d LODs, needle material not the spray card's" % [Time.get_ticks_msec() - t0, nn.x / 1e6, far.x / 1e6, nn.y])
+	near = null
+	await get_tree().process_frame
+	_check(src.get_near_mesh_count() == 0, "near needles: the mesh is freed once nothing draws it (%d left)" % src.get_near_mesh_count())
+	if sp.meshes.size() > 1:
+		_check(src.request_near_mesh(sp.near_mesh_key, 1) == sp.meshes[1], "near needles: a fire variant keeps its far mesh near")
 
 # Leaf detail near, on demand (trees.md 8b): with near_leaf_range the species' far meshes carry
 # simple leaves, and request_near_mesh() builds, on a worker thread, exactly the mesh the

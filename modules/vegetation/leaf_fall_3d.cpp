@@ -219,14 +219,26 @@ int LeafFall3D::_spawn(const Vector3 &p_p, const Vector3 &p_v, int p_kind, bool 
 		slot = leaves.size();
 		leaves.push_back(Leaf());
 	} else {
-		// Full: take the leaf that has lain longest.
+		// Full: take the leaf that has lain longest; with none lying (a gale keeps them all aloft), the one farthest
+		// from the camera if it is farther than the new one, so leaves far off do not starve the near crowns of the
+		// budget (the visible leaves are the near ones).
 		int best = -1;
 		float longest = -1.0f;
+		int farthest = -1;
+		float far_d = p_p.distance_squared_to(spawn_cam);
 		for (uint32_t i = 0; i < leaves.size(); i++) {
 			if (leaves[i].lying > longest) {
 				longest = leaves[i].lying;
 				best = i;
 			}
+			const float d = leaves[i].p.distance_squared_to(spawn_cam);
+			if (d > far_d) {
+				far_d = d;
+				farthest = i;
+			}
+		}
+		if (best < 0) {
+			best = farthest;
 		}
 		if (best < 0) {
 			return -1;
@@ -455,6 +467,7 @@ void LeafFall3D::_step(float p_delta) {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const WorldWeather *wm = WorldContracts::weather()->has_provider() ? WorldContracts::weather() : nullptr;
 	const Vector3 cam = _camera_position();
+	spawn_cam = cam;
 	const float time_scale = wm ? wm->time_scale() : 1.0f;
 	if (auto_crowns) {
 		auto_timer -= p_delta;
