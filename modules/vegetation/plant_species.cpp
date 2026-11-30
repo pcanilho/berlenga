@@ -2,31 +2,18 @@
 /*  plant_species.cpp                                                     */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #include "plant_species.h"
@@ -285,6 +272,66 @@ float PlantSpecies::get_suitability(const TerrainDataMap3D *p_map, const Vector3
 	}
 	if (p_patches && has_patches() && w > 0.0f) {
 		w *= get_patch_weight(p_pos);
+	}
+	return w;
+}
+
+void PlantSpecies::read_site(const TerrainDataMap3D *p_map, const Vector3 &p_pos, Site &r_site) {
+	r_site.position = p_pos;
+	r_site.slope = Math::rad_to_deg(p_map->get_slope_at(p_pos));
+	r_site.water_depth = p_map->get_water_depth_at(p_pos);
+	r_site.water_distance = p_map->get_water_distance_at(p_pos);
+	r_site.wetness = p_map->get_wetness_at(p_pos);
+	r_site.curvature = p_map->get_curvature_at(p_pos);
+	r_site.height = p_map->get_height_at(p_pos);
+	r_site.geology = p_map->has_geology();
+	if (r_site.geology) {
+		r_site.soil_depth = p_map->get_soil_depth_at(p_pos);
+		r_site.rock = p_map->get_rock_at(p_pos);
+		r_site.talus = p_map->get_talus_at(p_pos);
+		r_site.spray = p_map->get_spray_at(p_pos);
+	}
+	r_site.climate = p_map->has_climate();
+	if (r_site.climate) {
+		r_site.temperature = p_map->get_temperature_at(p_pos);
+		r_site.january = p_map->get_temperature_at(p_pos, 15.0f);
+		r_site.july = p_map->get_temperature_at(p_pos, 15.0f + 365.0f * 0.5f);
+		r_site.precipitation = p_map->get_precipitation_at(p_pos);
+		r_site.aridity = p_map->get_aridity_at(p_pos);
+		r_site.sunlight = p_map->get_shortwave_at(p_pos);
+	}
+}
+
+float PlantSpecies::get_site_suitability(const Site &p_site, bool p_patches) const {
+	// As get_suitability(), product for product.
+	float w = rule_weight(RULE_SLOPE, p_site.slope);
+	if (w <= 0.0f) {
+		return 0.0f;
+	}
+	w *= rule_weight(RULE_WATER_DEPTH, p_site.water_depth);
+	w *= rule_weight(RULE_WATER_DISTANCE, p_site.water_distance);
+	w *= rule_weight(RULE_WETNESS, p_site.wetness);
+	w *= rule_weight(RULE_CURVATURE, p_site.curvature);
+	w *= rule_weight(RULE_HEIGHT, p_site.height);
+	if (p_site.geology) {
+		w *= rule_weight(RULE_SOIL_DEPTH, p_site.soil_depth);
+		w *= rule_weight(RULE_ROCK, p_site.rock);
+		w *= rule_weight(RULE_TALUS, p_site.talus);
+		w *= rule_weight(RULE_SPRAY, p_site.spray);
+	}
+	if (p_site.climate && w > 0.0f) {
+		w *= rule_weight(RULE_TEMPERATURE, p_site.temperature);
+		w *= rule_weight(RULE_JANUARY_TEMPERATURE, p_site.january);
+		w *= rule_weight(RULE_PRECIPITATION, p_site.precipitation);
+		w *= rule_weight(RULE_ARIDITY, p_site.aridity);
+		w *= rule_weight(RULE_SUNLIGHT, p_site.sunlight);
+		const Vector2 season_range = ranges[RULE_SEASON_TEMPERATURE];
+		if (w > 0.0f && (season_range.x > -100.0f || season_range.y < 100.0f)) {
+			w *= rule_weight(RULE_SEASON_TEMPERATURE, season_temperature(p_site.january, p_site.july));
+		}
+	}
+	if (p_patches && has_patches() && w > 0.0f) {
+		w *= get_patch_weight(p_site.position);
 	}
 	return w;
 }

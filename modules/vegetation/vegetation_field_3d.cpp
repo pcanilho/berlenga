@@ -2,31 +2,18 @@
 /*  vegetation_field_3d.cpp                                               */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
 /*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
 #include "vegetation_field_3d.h"
@@ -5165,10 +5152,16 @@ void VegetationField3D::_cover_row(void *p_job, uint32_t p_row) {
 		// (patch_scale) come out as their mean cover instead of speckle that shimmers far away.
 		const Vector2 sub = Vector2(job.rect.size.x / job.w, job.rect.size.y / job.h) * 0.25f;
 		const Vector3 subs[4] = { p + Vector3(-sub.x, 0, -sub.y), p + Vector3(sub.x, 0, -sub.y), p + Vector3(-sub.x, 0, sub.y), p + Vector3(sub.x, 0, sub.y) };
+		// The ground read once per point for all the species.
+		PlantSpecies::Site sites[4];
+		for (int i = 0; i < 4; i++) {
+			PlantSpecies::read_site(map, subs[i], sites[i]);
+		}
 		auto suit_at = [&](const PlaceSpecies &p_ps) {
 			float sum = 0.0f;
-			for (const Vector3 &q : subs) {
-				float suit = p_ps.sp->get_suitability(map, q);
+			for (int i = 0; i < 4; i++) {
+				const Vector3 &q = subs[i];
+				float suit = p_ps.sp->get_site_suitability(sites[i]);
 				if (p_ps.sp->get_mask_channel() >= 0 && suit > 0.0f) {
 					const float m = CLAMP(cover_mask_at(mask, setup.mask_rect, Vector2(q.x, q.z), p_ps.sp->get_mask_channel()), 0.0f, 1.0f);
 					suit *= p_ps.sp->is_mask_invert() ? 1.0f - m : m;
@@ -5300,6 +5293,408 @@ void VegetationField3D::_cover_row(void *p_job, uint32_t p_row) {
 	}
 }
 
+// A canopy species' crowns: their mean shade over its own pattern (the tile, wrapped), as _shade_at() sees them, at
+// a kept share of 0, 0.1 ... 1, as -ln(1 - shade) so species add up. Exact for the spacing of a Poisson-disk stand,
+// which covers more ground than crowns dropped at random would (Beer's law alone would need a clumping index,
+// Nilson 1971).
+LocalVector<float> VegetationField3D::_crown_k_table(const PlaceSpecies &p_ps, float p_tile_size) {
+	LocalVector<float> out;
+	const float ts = p_tile_size;
+	const Vector2 sr = p_ps.sp->get_scale_range();
+	const float r = p_ps.sp->get_canopy_radius() * (sr.x + sr.y) * 0.5f;
+	const float opacity = p_ps.sp->get_canopy_opacity();
+	const int grid = CLAMP(int(Math::ceil(ts)), 8, 64);
+	out.resize(11);
+	for (int qi = 0; qi <= 10; qi++) {
+		const float keep = qi / 10.0f;
+		double shade = 0.0;
+		for (int gy = 0; gy < grid; gy++) {
+			for (int gx = 0; gx < grid; gx++) {
+				const Vector2 at((gx + 0.5f) * ts / grid, (gy + 0.5f) * ts / grid);
+				float transmit = 1.0f;
+				for (uint32_t i = 0; i < p_ps.pattern.points.size(); i++) {
+					if (p_ps.pattern.ranks[i] >= keep) {
+						continue;
+					}
+					for (int oy = -1; oy <= 1; oy++) {
+						for (int ox = -1; ox <= 1; ox++) {
+							const float d = (p_ps.pattern.points[i] + Vector2(ox, oy) * ts).distance_to(at) / r;
+							if (d < 1.4f) {
+								transmit *= 1.0f - opacity * (1.0f - Math::smoothstep(0.6f, 1.4f, d));
+							}
+						}
+					}
+				}
+				shade += 1.0f - transmit;
+			}
+		}
+		out[qi] = -Math::log(MAX(1.0f - float(shade / (grid * grid)), 1e-4f));
+	}
+	return out;
+}
+
+// The canopy map's cells: each canopy species' k at the cell's mean suitability, and the ground's height.
+void VegetationField3D::_canopy_row(void *p_job, uint32_t p_row) {
+	CanopyJob &job = *static_cast<CanopyJob *>(p_job);
+	const uint64_t row_t0 = OS::get_singleton()->get_ticks_usec();
+	const TerrainDataMap3D *map = job.map;
+	const Image *mask = job.mask_img.ptr();
+	const int S = job.species.size();
+	const int n = job.samples;
+	const Vector2 cell(job.rect.size.x / job.w, job.rect.size.y / job.h);
+	for (int x = 0; x < job.w; x++) {
+		const Vector2 xz = job.rect.position + Vector2((x + 0.5f) * cell.x, (p_row + 0.5f) * cell.y);
+		const int64_t c = int64_t(p_row) * job.w + x;
+		// The ground read once per point for all the species.
+		PlantSpecies::Site sites[4];
+		if (map) {
+			for (int sz = 0; sz < n; sz++) {
+				for (int sx = 0; sx < n; sx++) {
+					PlantSpecies::read_site(map, Vector3(xz.x + ((sx + 0.5f) / n - 0.5f) * cell.x, 0.0f, xz.y + ((sz + 0.5f) / n - 0.5f) * cell.y), sites[sz * n + sx]);
+				}
+			}
+		}
+		// In placement order: a species with a shade or conifer rule (a stand's later trees, its understory and
+		// saplings) takes the crowns before it as its shade and conifer share, as placement does (_shade_at).
+		float k_before = 0.0f;
+		float k_conifer = 0.0f;
+		for (int k = 0; k < S; k++) {
+			const PlantSpecies *sp = job.sp[k].ptr();
+			float sum = 0.0f;
+			for (int sz = 0; sz < n; sz++) {
+				for (int sx = 0; sx < n; sx++) {
+					const Vector3 q(xz.x + ((sx + 0.5f) / n - 0.5f) * cell.x, 0.0f, xz.y + ((sz + 0.5f) / n - 0.5f) * cell.y);
+					float suit = map ? sp->get_site_suitability(sites[sz * n + sx]) : 0.0f;
+					if (sp->get_mask_channel() >= 0 && suit > 0.0f) {
+						const float m = CLAMP(cover_mask_at(mask, job.mask_rect, Vector2(q.x, q.z), sp->get_mask_channel()), 0.0f, 1.0f);
+						suit *= sp->is_mask_invert() ? 1.0f - m : m;
+					}
+					if (suit > 0.0f && !job.exclusions.is_empty()) {
+						suit *= 1.0f - job.exclusions.keep_out(Vector2(q.x, q.z));
+					}
+					if (suit > 0.0f && job.biome_channel >= 0) {
+						suit *= biome_share_at(job.biome_img.ptr(), job.biome_rect, Vector2(q.x, q.z), job.biome_channel);
+					}
+					sum += suit;
+				}
+			}
+			float rule = 1.0f;
+			if (sp->uses_shade()) {
+				rule *= sp->rule_weight(PlantSpecies::RULE_SHADE, 1.0f - Math::exp(-k_before));
+			}
+			if (sp->uses_conifer()) {
+				rule *= sp->rule_weight(PlantSpecies::RULE_CONIFER, k_before > 0.0f ? k_conifer / k_before : 0.0f);
+			}
+			const float qv = CLAMP(sum / (n * n) * sp->get_density() * rule, 0.0f, 1.0f) * 10.0f;
+			float kv = 0.0f;
+			if (qv > 0.0f) {
+				const int i = MIN(int(qv), 9);
+				kv = Math::lerp(job.crown_k[k][i], job.crown_k[k][i + 1], qv - i);
+			}
+			k_before += kv;
+			k_conifer += job.species[k].conifer ? kv : 0.0f;
+			job.k[c * S + k] = uint8_t(CLAMP(kv / CANOPY_K_MAX * 255.0f + 0.5f, 0.0f, 255.0f));
+		}
+		job.ground[c] = map ? map->get_height_at(Vector3(xz.x, 0.0f, xz.y)) : 0.0f;
+	}
+	job.row_usec.add(OS::get_singleton()->get_ticks_usec() - row_t0);
+}
+
+void VegetationField3D::_build_canopy(const PlaceSetup &p_setup, bool p_async) {
+	_canopy_wait(); // one build at a time; the newer setup wins
+	if (!canopy_map_enabled || !is_inside_tree()) {
+		return;
+	}
+	CanopyJob *job = memnew(CanopyJob);
+	job->t0 = OS::get_singleton()->get_ticks_usec();
+	// Crowns without a far colour: a sunlit broadleaf or needle crown from above (linear), as the cover map's.
+	const Vector3 broadleaf(0.045f, 0.075f, 0.025f);
+	const Vector3 needles(0.025f, 0.045f, 0.022f);
+	for (uint32_t s = 0; s < p_setup.species.size(); s++) {
+		const PlaceSpecies &ps = p_setup.species[s];
+		if (ps.sp.is_null() || ps.sp->get_canopy_radius() <= 0.0f || ps.sp->get_canopy_opacity() <= 0.0f || ps.pattern.points.is_empty() || _context_only(ps.sp.ptr())) {
+			continue;
+		}
+		LocalVector<float> table = _crown_k_table(ps, p_setup.tile_size);
+		if (table[10] < 0.02f) {
+			continue; // crowns too thin to close anything (snags)
+		}
+		CanopySpecies cs;
+		cs.preset = int(ps.sp->get_meta(SNAME("preset"), -1));
+		cs.conifer = ps.sp->is_canopy_conifer();
+		cs.leaf = ps.far_color.a > 0.0f ? Vector3(ps.far_color.r, ps.far_color.g, ps.far_color.b) : (cs.conifer ? needles : broadleaf);
+		const Vector2 sr = ps.sp->get_scale_range();
+		// Its first mesh's top; without meshes (placement only) the species' "canopy_height" meta, else a forest
+		// crown's usual height for its radius (stem and crown about four and a half radii).
+		const float top = ps.canopy_top > 0.0f ? ps.canopy_top : float(ps.sp->get_meta(SNAME("canopy_height"), 4.5f * ps.sp->get_canopy_radius()));
+		cs.height = top * 0.5f * (sr.x + sr.y);
+		job->species.push_back(cs);
+		job->sp.push_back(ps.sp);
+		job->crown_k.push_back(std::move(table));
+	}
+	if (job->species.is_empty() || !p_setup.rect.has_area()) {
+		memdelete(job);
+		_canopy_clear();
+		return;
+	}
+	job->map = p_setup.map;
+	job->mask_img = p_setup.mask_img;
+	job->mask_rect = p_setup.mask_rect;
+	job->exclusions = p_setup.exclusions;
+	job->biome_img = p_setup.biome_img;
+	job->biome_rect = p_setup.biome_rect;
+	job->biome_channel = p_setup.biome_channel;
+	job->rect = p_setup.rect;
+	// At most 2048 cells a side: a 56 km world at 32 m holds 1750.
+	const float cell = MAX(canopy_cell, MAX(job->rect.size.x, job->rect.size.y) / 2048.0f);
+	job->w = CLAMP(int(Math::ceil(job->rect.size.x / cell)), 1, 2048);
+	job->h = CLAMP(int(Math::ceil(job->rect.size.y / cell)), 1, 2048);
+	// Patches and masks smaller than a cell come out as their mean over 2 x 2 points; past 24 m cells one point does.
+	job->samples = cell < 24.0f ? 2 : 1;
+	job->k.resize(int64_t(job->w) * job->h * job->species.size());
+	job->ground.resize(int64_t(job->w) * job->h);
+	WorkerThreadPool *wtp = WorkerThreadPool::get_singleton();
+	job->group = wtp->add_native_group_task(&VegetationField3D::_canopy_row, job, job->h, -1, true, "VegetationField3D canopy");
+	canopy_job = job;
+	if (!p_async) {
+		_canopy_wait();
+	}
+}
+
+void VegetationField3D::_canopy_wait() {
+	if (!canopy_job) {
+		return;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(canopy_job->group);
+	_canopy_finish();
+}
+
+void VegetationField3D::_canopy_finish() {
+	CanopyJob *job = canopy_job;
+	canopy_job = nullptr;
+	canopy_species = job->species;
+	canopy_rect = job->rect;
+	canopy_w = job->w;
+	canopy_h = job->h;
+	canopy_k = job->k;
+	canopy_ground = job->ground;
+	canopy_ground_range = Vector2(1e30f, -1e30f);
+	for (const float g : canopy_ground) {
+		canopy_ground_range.x = MIN(canopy_ground_range.x, g);
+		canopy_ground_range.y = MAX(canopy_ground_range.y, g);
+	}
+	if (OS::get_singleton()->get_environment("VEG_CANOPY_DEBUG") == "1") {
+		const int S = canopy_species.size();
+		for (int k = 0; k < S; k++) {
+			int kmax = 0;
+			double kmean = 0.0;
+			for (int64_t i = 0; i < int64_t(canopy_w) * canopy_h; i++) {
+				kmax = MAX(kmax, int(canopy_k[i * S + k]));
+				kmean += canopy_k[i * S + k];
+			}
+			print_line(vformat("canopy %s: height %.1f k(1) %.2f; cells k max %.2f mean %.3f", job->sp[k]->get_name(), canopy_species[k].height, job->crown_k[k][10], kmax / 255.0f * CANOPY_K_MAX, kmean / (double(canopy_w) * canopy_h) / 255.0 * CANOPY_K_MAX));
+		}
+	}
+	print_verbose(vformat("VegetationField3D: canopy map %dx%d (%d species), %.1f ms of work, ready %.1f ms after the start.", canopy_w, canopy_h, canopy_species.size(), job->row_usec.get() / 1000.0, (OS::get_singleton()->get_ticks_usec() - job->t0) / 1000.0));
+	memdelete(job);
+	canopy_season_day = -1;
+	_canopy_recolor();
+}
+
+// The season over the canopy map: each species' leaves and colour read at heights CANOPY_SEASON_STEP apart (the
+// season comes earlier or later with height), then each cell's mix of species at its own height.
+void VegetationField3D::_canopy_recolor() {
+	const int S = canopy_species.size();
+	if (S == 0 || canopy_w <= 0) {
+		return;
+	}
+	WorldContracts *wc = WorldContracts::get_singleton();
+	const Ref<WorldWeather> weather = wc ? wc->get_weather() : Ref<WorldWeather>();
+	const int bands = int((canopy_ground_range.y - canopy_ground_range.x) / CANOPY_SEASON_STEP) + 2;
+	LocalVector<float> on;
+	LocalVector<Vector3> col;
+	on.resize(bands * S);
+	col.resize(bands * S);
+	// The crowns' twigs when bare, from above (linear): grey brown.
+	const Vector3 twigs(0.05f, 0.045f, 0.04f);
+	// The generators' own leaf colour, which their autumn colours are measured against.
+	const Color leaf_gen = Color(0.16f, 0.3f, 0.08f).srgb_to_linear();
+	const Vector2 centre = canopy_rect.get_center();
+	for (int b = 0; b < bands; b++) {
+		const float h = canopy_ground_range.x + b * CANOPY_SEASON_STEP;
+		const Dictionary season = weather.is_valid() ? weather->season_at(Vector3(centre.x, h, centre.y)) : Dictionary();
+		if (b == 0) {
+			canopy_season_day = int64_t(season.get("day_of_year", -1));
+		}
+		for (int k = 0; k < S; k++) {
+			const CanopySpecies &cs = canopy_species[k];
+			float leaves = 1.0f;
+			Vector3 c = cs.leaf;
+			if (cs.preset >= 0 && !season.is_empty()) {
+				const Dictionary ls = TreeGenerator::get_leaf_season(TreeGenerator::Preset(cs.preset), season);
+				const float out = ls.get("leaf_out", 1.0f);
+				const float autumn = ls.get("autumn", 0.0f);
+				const float fallen = ls.get("fallen_fraction", 0.0f);
+				const Color ac = Color(ls.get("autumn_color", Color(0.16f, 0.3f, 0.08f))).srgb_to_linear();
+				// The turned leaves at the far colour's brightness against the generator's own leaves.
+				const float kk = (0.2126f * cs.leaf.x + 0.7152f * cs.leaf.y + 0.0722f * cs.leaf.z) / MAX(leaf_gen.get_luminance(), 1e-4f);
+				const Vector3 turned = Vector3(ac.r, ac.g, ac.b) * kk;
+				const float blend = fallen >= 1.0f ? 0.0f : CLAMP((autumn - fallen) / (1.0f - fallen), 0.0f, 1.0f);
+				leaves = CLAMP(out * (1.0f - fallen), 0.0f, 1.0f);
+				c = twigs.lerp(cs.leaf.lerp(turned, blend), leaves);
+			}
+			on[b * S + k] = leaves;
+			col[b * S + k] = c;
+		}
+	}
+	const int64_t n = int64_t(canopy_w) * canopy_h;
+	LocalVector<int> canopy_by_height;
+	for (int k = 0; k < S; k++) {
+		canopy_by_height.push_back(k);
+	}
+	for (int a = 1; a < S; a++) {
+		for (int b = a; b > 0 && canopy_species[canopy_by_height[b]].height > canopy_species[canopy_by_height[b - 1]].height; b--) {
+			SWAP(canopy_by_height[b], canopy_by_height[b - 1]);
+		}
+	}
+	Vector<uint8_t> map_data, color_data;
+	map_data.resize(n * 4);
+	color_data.resize(n * 4);
+	uint8_t *mo = map_data.ptrw();
+	uint8_t *co = color_data.ptrw();
+	auto u8 = [](float p_v) { return uint8_t(CLAMP(p_v * 255.0f + 0.5f, 0.0f, 255.0f)); };
+	for (int64_t i = 0; i < n; i++) {
+		const float hb = (canopy_ground[i] - canopy_ground_range.x) / CANOPY_SEASON_STEP;
+		const int b0 = CLAMP(int(hb), 0, bands - 1);
+		const int b1 = MIN(b0 + 1, bands - 1);
+		const float bt = CLAMP(hb - b0, 0.0f, 1.0f);
+		// Layers from the tallest down (Beer's law per layer): each species shows where the crowns over it leave
+		// gaps, so the colour, conifer share and leaves are the view from above, the understory only in the gaps.
+		float ksum = 0.0f, csum = 0.0f, lsum = 0.0f, seen = 0.0f;
+		float transmit = 1.0f;
+		Vector3 c;
+		for (const int k : canopy_by_height) {
+			const float kv = canopy_k[i * S + k] / 255.0f * CANOPY_K_MAX;
+			if (kv <= 0.0f) {
+				continue;
+			}
+			ksum += kv;
+			const float share = transmit * (1.0f - Math::exp(-kv));
+			transmit *= Math::exp(-kv);
+			seen += share;
+			csum += canopy_species[k].conifer ? share : 0.0f;
+			lsum += share * Math::lerp(on[b0 * S + k], on[b1 * S + k], bt);
+			c += col[b0 * S + k].lerp(col[b1 * S + k], bt) * share;
+		}
+		const float closure = 1.0f - transmit;
+		const float inv = seen > 0.0f ? 1.0f / seen : 0.0f;
+		// The canopy's top: the dominant height of forestry (the mean height of the tallest trees), here the crowns
+		// from the tallest species down until they close half the ground (or all their k, if less).
+		float top = 0.0f;
+		{
+			const float want = MIN(ksum, 0.69f); // 1 - e^-0.69: half the ground closed
+			float got = 0.0f, hk = 0.0f;
+			for (const int k : canopy_by_height) {
+				if (got >= want) {
+					break;
+				}
+				const float kv = MIN(canopy_k[i * S + k] / 255.0f * CANOPY_K_MAX, want - got);
+				got += kv;
+				hk += kv * canopy_species[k].height;
+			}
+			top = got > 0.0f ? hk / got : 0.0f;
+		}
+		mo[i * 4 + 0] = u8(closure);
+		mo[i * 4 + 1] = u8(top / CANOPY_HEIGHT_SCALE);
+		mo[i * 4 + 2] = u8(csum * inv);
+		mo[i * 4 + 3] = u8(lsum * inv);
+		c *= inv;
+		co[i * 4 + 0] = cover_srgb8(c.x);
+		co[i * 4 + 1] = cover_srgb8(c.y);
+		co[i * 4 + 2] = cover_srgb8(c.z);
+		co[i * 4 + 3] = u8(closure);
+	}
+	const Ref<Image> mi = Image::create_from_data(canopy_w, canopy_h, false, Image::FORMAT_RGBA8, map_data);
+	const Ref<Image> ci = Image::create_from_data(canopy_w, canopy_h, false, Image::FORMAT_RGBA8, color_data);
+	Ref<ImageTexture> mt = canopy_texture;
+	Ref<ImageTexture> ct = canopy_color_texture;
+	if (mt.is_valid() && ct.is_valid() && mt->get_width() == canopy_w && mt->get_height() == canopy_h) {
+		mt->update(mi);
+		ct->update(ci);
+	} else {
+		canopy_texture = ImageTexture::create_from_image(mi);
+		canopy_color_texture = ImageTexture::create_from_image(ci);
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	rs->global_shader_parameter_set("terrain_canopy_map", canopy_texture->get_rid());
+	rs->global_shader_parameter_set("terrain_canopy_color", canopy_color_texture->get_rid());
+	rs->global_shader_parameter_set("terrain_canopy_rect", Vector4(canopy_rect.position.x, canopy_rect.position.y, canopy_rect.size.x, canopy_rect.size.y));
+}
+
+// Every few seconds a new day of the season colours the canopy map again.
+void VegetationField3D::_follow_canopy_season(double p_delta) {
+	canopy_season_check -= p_delta;
+	if (canopy_season_check > 0.0 || canopy_species.is_empty()) {
+		return;
+	}
+	canopy_season_check = 5.0;
+	WorldContracts *wc = WorldContracts::get_singleton();
+	const Ref<WorldWeather> weather = wc ? wc->get_weather() : Ref<WorldWeather>();
+	if (weather.is_null()) {
+		return;
+	}
+	const Vector2 centre = canopy_rect.get_center();
+	const int64_t day = int64_t(weather->season_at(Vector3(centre.x, canopy_ground_range.x, centre.y)).get("day_of_year", -1));
+	if (day != canopy_season_day) {
+		_canopy_recolor();
+	}
+}
+
+Dictionary VegetationField3D::get_canopy_at(const Vector3 &p_position) const {
+	Dictionary d;
+	Ref<ImageTexture> mt = canopy_texture;
+	if (mt.is_null() || canopy_w <= 0 || !canopy_rect.has_point(Vector2(p_position.x, p_position.z))) {
+		return d;
+	}
+	const Ref<Image> mi = mt->get_image();
+	const Ref<Image> ci = Ref<ImageTexture>(canopy_color_texture)->get_image();
+	const int x = CLAMP(int((p_position.x - canopy_rect.position.x) / canopy_rect.size.x * canopy_w), 0, canopy_w - 1);
+	const int z = CLAMP(int((p_position.z - canopy_rect.position.y) / canopy_rect.size.y * canopy_h), 0, canopy_h - 1);
+	const Color m = mi->get_pixel(x, z);
+	const Color c = ci->get_pixel(x, z);
+	d["closure"] = m.r;
+	d["height"] = m.g * CANOPY_HEIGHT_SCALE;
+	d["conifer"] = m.b;
+	d["leaves"] = m.a;
+	d["color"] = Color(c.r, c.g, c.b).srgb_to_linear();
+	return d;
+}
+
+void VegetationField3D::_canopy_clear() {
+	canopy_species.clear();
+	canopy_k.clear();
+	canopy_ground.clear();
+	canopy_w = canopy_h = 0;
+	if (canopy_texture.is_valid()) {
+		RenderingServer::get_singleton()->global_shader_parameter_set("terrain_canopy_rect", Vector4());
+		canopy_texture.unref();
+		canopy_color_texture.unref();
+	}
+}
+
+void VegetationField3D::set_canopy_map_enabled(bool p_enable) {
+	if (canopy_map_enabled == p_enable) {
+		return;
+	}
+	canopy_map_enabled = p_enable;
+	if (!p_enable) {
+		_canopy_wait();
+		_canopy_clear();
+	} else if (stream_setup_valid) {
+		_build_canopy(stream_setup);
+	}
+}
+
 void VegetationField3D::_build_cover(const PlaceSetup &p_setup) {
 	if (!cover_map_enabled || !is_inside_tree()) {
 		return;
@@ -5349,42 +5744,12 @@ void VegetationField3D::_build_cover(const PlaceSetup &p_setup) {
 	// them: exact for the spacing of a Poisson-disk stand, which covers more ground than crowns
 	// dropped at random would (Beer's law alone would need a clumping index, Nilson 1971).
 	job.crown_k.resize(p_setup.species.size());
-	const float ts = p_setup.tile_size;
 	for (uint32_t s = 0; s < p_setup.species.size(); s++) {
 		const PlaceSpecies &ps = p_setup.species[s];
 		if (ps.sp.is_null() || ps.sp->get_canopy_radius() <= 0.0f || ps.sp->uses_shade() || ps.sp->uses_conifer()) {
 			continue;
 		}
-		const Vector2 sr = ps.sp->get_scale_range();
-		const float r = ps.sp->get_canopy_radius() * (sr.x + sr.y) * 0.5f;
-		const float opacity = ps.sp->get_canopy_opacity();
-		const int grid = CLAMP(int(Math::ceil(ts)), 8, 64);
-		job.crown_k[s].resize(11);
-		for (int qi = 0; qi <= 10; qi++) {
-			const float keep = qi / 10.0f;
-			double shade = 0.0;
-			for (int gy = 0; gy < grid; gy++) {
-				for (int gx = 0; gx < grid; gx++) {
-					const Vector2 at((gx + 0.5f) * ts / grid, (gy + 0.5f) * ts / grid);
-					float transmit = 1.0f;
-					for (uint32_t i = 0; i < ps.pattern.points.size(); i++) {
-						if (ps.pattern.ranks[i] >= keep) {
-							continue;
-						}
-						for (int oy = -1; oy <= 1; oy++) {
-							for (int ox = -1; ox <= 1; ox++) {
-								const float d = (ps.pattern.points[i] + Vector2(ox, oy) * ts).distance_to(at) / r;
-								if (d < 1.4f) {
-									transmit *= 1.0f - opacity * (1.0f - Math::smoothstep(0.6f, 1.4f, d));
-								}
-							}
-						}
-					}
-					shade += 1.0f - transmit;
-				}
-			}
-			job.crown_k[s][qi] = -Math::log(MAX(1.0f - float(shade / (grid * grid)), 1e-4f));
-		}
+		job.crown_k[s] = _crown_k_table(ps, p_setup.tile_size);
 	}
 	Vector<uint8_t> data;
 	data.resize(job.w * job.h * 4);
@@ -5529,6 +5894,7 @@ Error VegetationField3D::populate() {
 	}
 	_copy_context(setup);
 	_build_cover(setup);
+	_build_canopy(setup);
 	const Rect2 rect = setup.rect;
 	const Rect2i tiles(Vector2i(int(Math::floor(rect.position.x / tile_size)), int(Math::floor(rect.position.y / tile_size))),
 			Vector2i(int(Math::ceil((rect.position.x + rect.size.x) / tile_size)) - int(Math::floor(rect.position.x / tile_size)),
@@ -6665,6 +7031,7 @@ void VegetationField3D::_stream_free_species(StreamTile *p_tile, int p_species) 
 }
 
 void VegetationField3D::_stream_clear() {
+	_canopy_wait();
 	_free_far_shell();
 	stream_setup_valid = false; // The maps job's result is dropped.
 	_stream_maps_finish();
@@ -6715,6 +7082,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		impostors_traced = _path_traced();
 		_copy_context(stream_setup);
 		_build_cover(stream_setup);
+		_build_canopy(stream_setup, true);
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const uint64_t budget = uint64_t(stream_budget_msec * 1000.0f);
@@ -7543,6 +7911,7 @@ void VegetationField3D::_notification(int p_what) {
 			set_process_internal(true);
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			_canopy_wait(); // it reads the data map, which may leave with us
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
 				const Callable cb = callable_mp(this, &VegetationField3D::_on_exclusions_changed);
 				if (wc->is_connected(SNAME("exclusions_changed"), cb)) {
@@ -7559,9 +7928,17 @@ void VegetationField3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_PREDELETE: {
+			if (canopy_job) {
+				WorkerThreadPool::get_singleton()->wait_for_group_task_completion(canopy_job->group);
+				memdelete(canopy_job);
+				canopy_job = nullptr;
+			}
 			_clear_generated();
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
+			if (canopy_job && WorkerThreadPool::get_singleton()->is_group_task_completed(canopy_job->group)) {
+				_canopy_wait(); // a canopy build on workers lands
+			}
 			if (Engine::get_singleton()->is_editor_hint()) {
 				// Editor preview: streaming round the editor's view only; no trampling, fire, floods or far views.
 				if (editor_preview && streaming) {
@@ -7583,6 +7960,7 @@ void VegetationField3D::_notification(int p_what) {
 			_follow_floods(get_process_delta_time());
 			_follow_hay(get_process_delta_time());
 			_follow_stand(get_process_delta_time());
+			_follow_canopy_season(get_process_delta_time());
 			_follow_trails(get_process_delta_time());
 			if (variants_waiting && streaming && stream_setup_valid && stream_jobs.is_empty()) {
 				// A new burn, strike or browse disc (trees.md 5bc): deferred variants it needs grow on a worker; once in,
@@ -7860,6 +8238,14 @@ void VegetationField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_cover_grass_layers", "paths"), &VegetationField3D::set_cover_grass_layers);
 	ClassDB::bind_method(D_METHOD("get_cover_grass_layers"), &VegetationField3D::get_cover_grass_layers);
 	ClassDB::bind_method(D_METHOD("set_cover_cell", "cell"), &VegetationField3D::set_cover_cell);
+	ClassDB::bind_method(D_METHOD("set_canopy_map_enabled", "enable"), &VegetationField3D::set_canopy_map_enabled);
+	ClassDB::bind_method(D_METHOD("is_canopy_map_enabled"), &VegetationField3D::is_canopy_map_enabled);
+	ClassDB::bind_method(D_METHOD("set_canopy_cell", "cell"), &VegetationField3D::set_canopy_cell);
+	ClassDB::bind_method(D_METHOD("get_canopy_cell"), &VegetationField3D::get_canopy_cell);
+	ClassDB::bind_method(D_METHOD("get_canopy_texture"), &VegetationField3D::get_canopy_texture);
+	ClassDB::bind_method(D_METHOD("get_canopy_color_texture"), &VegetationField3D::get_canopy_color_texture);
+	ClassDB::bind_method(D_METHOD("get_canopy_rect"), &VegetationField3D::get_canopy_rect);
+	ClassDB::bind_method(D_METHOD("get_canopy_at", "position"), &VegetationField3D::get_canopy_at);
 	ClassDB::bind_method(D_METHOD("set_far_volume", "enabled"), &VegetationField3D::set_far_volume);
 	ClassDB::bind_method(D_METHOD("set_bark_detail", "enabled"), &VegetationField3D::set_bark_detail);
 	ClassDB::bind_method(D_METHOD("is_bark_detail"), &VegetationField3D::is_bark_detail);
@@ -7944,6 +8330,8 @@ void VegetationField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "cover_grass", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "GrassField3D"), "set_cover_grass", "get_cover_grass");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "cover_grass_layers", PROPERTY_HINT_ARRAY_TYPE, vformat("%s/%s:%s", Variant::NODE_PATH, PROPERTY_HINT_NODE_PATH_VALID_TYPES, "GrassField3D")), "set_cover_grass_layers", "get_cover_grass_layers");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cover_cell", PROPERTY_HINT_RANGE, "0.5,64,0.5,suffix:m"), "set_cover_cell", "get_cover_cell");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "canopy_map_enabled"), "set_canopy_map_enabled", "is_canopy_map_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "canopy_cell", PROPERTY_HINT_RANGE, "4,512,1,suffix:m"), "set_canopy_cell", "get_canopy_cell");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_match_view"), "set_far_match_view", "is_far_match_view");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "bark_detail"), "set_bark_detail", "is_bark_detail");
 	ADD_GROUP("Far volume", "far_volume");

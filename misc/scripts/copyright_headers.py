@@ -3,7 +3,7 @@
 import os
 import sys
 
-header = """\
+godot_header = """\
 /**************************************************************************/
 /*  $filename                                                             */
 /**************************************************************************/
@@ -11,7 +11,7 @@ header = """\
 /*                             GODOT ENGINE                               */
 /*                        https://godotengine.org                         */
 /**************************************************************************/
-$berlenga/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
 /* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
 /* Permission is hereby granted, free of charge, to any person obtaining  */
@@ -35,20 +35,43 @@ $berlenga/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md
 /**************************************************************************/
 """
 
-# Berlenga: files that exist only in this fork also carry the Berlenga line,
-# above the Godot notice. Files shared with upstream keep the Godot header
-# unchanged, so upstream merges stay clean. A fork-only file gets the line
-# when it sits under one of the fork's own directories below, or when it
-# already has the line (add it by hand once for a new fork file elsewhere).
-berlenga_line = "/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */\n"
+# Berlenga: files that exist only in this fork are Berlenga's own work and are
+# licensed under the Mozilla Public License 2.0 (see COPYRIGHT.txt and NOTICE.md),
+# so they get the Berlenga header below instead of Godot's. Files shared with
+# upstream keep the Godot header (MIT) unchanged, so upstream merges stay clean.
+# A fork-only file gets the Berlenga header when it sits under one of the fork's
+# own directories below, or when it already has the marker line (add it by hand
+# once for a new fork file elsewhere).
+berlenga_header = """\
+/**************************************************************************/
+/*  $filename                                                             */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                      https://berlenga.canilho.net                      */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+"""
 berlenga_marker = "Paulo Canilho and Berlenga contributors"
 berlenga_dirs = (
     "modules/ground/",
+    "modules/hlod/",
+    "modules/rocks/",
     "modules/snow/",
     "modules/terrain_deform/",
     "modules/terrain_material/",
     "modules/vegetation/",
     "modules/weather/",
+    "modules/world/",
 )
 
 if len(sys.argv) < 2:
@@ -57,6 +80,11 @@ if len(sys.argv) < 2:
 
 for f in sys.argv[1:]:
     fname = f
+
+    with open(fname.strip(), "r", encoding="utf-8") as fileread:
+        has_berlenga = berlenga_marker in fileread.read(4096)
+    path = os.path.relpath(os.path.abspath(fname.strip())).replace("\\", "/")
+    header = berlenga_header if (has_berlenga or path.startswith(berlenga_dirs)) else godot_header
 
     # Handle replacing $filename with actual filename and keep alignment
     fsingle = os.path.basename(fname.strip())
@@ -75,13 +103,6 @@ for f in sys.argv[1:]:
         text = header.replace(rep_fl, rep_fi)
     else:
         text = header.replace("$filename", fsingle)
-    with open(fname.strip(), "r", encoding="utf-8") as fileread:
-        has_berlenga = berlenga_marker in fileread.read(4096)
-    path = os.path.relpath(os.path.abspath(fname.strip())).replace("\\", "/")
-    if has_berlenga or path.startswith(berlenga_dirs):
-        text = text.replace("$berlenga", berlenga_line)
-    else:
-        text = text.replace("$berlenga", "")
     text += "\n"
 
     # We now have the proper header, so we want to ignore the one in the original file

@@ -101,7 +101,7 @@ summary: "Mountain ranges raised and eroded per seed, with geology, river networ
 - **River sites** (`get_river_sites(min_area, min_discharge, run)`): position, discharge, catchment, drop and run along every river, for placing lakes and falls.
 - **Waterfall records** (`get_waterfalls()`): each fall's type, lip, face profiles, tiers, power, impact speed and plunge pool, for water effects.
 - **Plunge pools and gorges** (`plunge_pools`, `gorge_age`, `gorge_rate`): falls of 4 m or more scour a pool that holds water, and lips over hard rock wear back upstream into slot gorges.
-- **Spray map** (`terrain_spray_potential`, `get_spray_potential()`): where fall spray keeps the ground wet, from each fall's power and distance.
+- **Spray map** (`terrain_spray_potential`, `get_spray_potential()`, `spray_window`): where fall spray keeps the ground wet, from each fall's power and distance; on large worlds it is stored only near the falls and drawn in a window round the camera.
 - **Coast and lakes** (`ocean_edges` or `sea_map`; `lake_count`, `lakes`; `build_water()`): sea with a Dean-profile seabed and beaches; lakes behind natural dams or rock lips that spill as waterfalls; builds the sea and lake surfaces, and rivers end in them.
 
   ![A generated island map: sea, beaches, rivers and two dammed lakes](media/terrain-coast-map.jpg)
@@ -153,7 +153,7 @@ summary: "Mountain ranges raised and eroded per seed, with geology, river networ
 
   *A bare slope at 2 m, left without scans, right with scanned joints, fractures and grit.*
 
-- **Far sun shadows** (`TerrainMaterial3D.far_shadow_start`): past the shadow maps' reach, ridges cast the low sun's shadow across distant terrain in raster.
+- **Far sun shadows** (`TerrainMaterial3D.far_shadow_start`, `TerrainGenerator3D.sun_shadow_window`): past the shadow maps' reach, ridges cast the low sun's shadow across distant terrain in raster, kept sharp in a window round the camera on large worlds.
 
 - **Sky occlusion** (`TerrainGenerator3D.sky_occlusion`, `TerrainMaterial3D.sky_occlusion`): raster ground is lit only by the sky its hills leave open, from a horizon bake and the live sky, matching path tracing at dusk.
 

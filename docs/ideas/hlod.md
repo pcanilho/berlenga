@@ -1,6 +1,6 @@
 # HLOD: far stand-ins per cell for any place
 
-Status: built 29 Nov 2026 (modules/hlod, bench docs/bench/hlod); items 4 (occluders) and 5 (stored meshes) not built yet.
+Status: built 29 Nov 2026 (modules/hlod, bench docs/bench/hlod); occluders and stored meshes (items 4 and 5) 30 Nov.
 Far-ring step 5, docs/ideas/far-ring-occlusion-streaming.md.
 
 ## Why
@@ -60,10 +60,12 @@ occluders. Those are general: any large place needs them, so they belong in the 
    call per material, so merging them per cell trades one draw for one per cell. Measured on 8 shared house kinds:
    merged from 800 m, draws at 1 km went 253 to 1,917 and render CPU up a third. A mesh placed that often joins from
    level 1, where its cells hold far more than they cost (Unreal's "instancing" layer type does the same job).
-4. **Occluders**: optional, one `OccluderInstance3D` per cell from its closed, opaque, large surfaces (Godot's
-   occluder bake), so the cells occlude one another and what stands behind them.
-5. **Stored**: meshes saved to `bake_path` (a resource per cell) so a scene loads them instead of rebaking;
-   `bake()` rebuilds only the cells whose inputs' hash changed.
+4. **Occluders** (`occluders`, on): one `OccluderInstance3D` per `cell_size` cell from the originals' opaque meshes
+   of at least `occluder_min_size` (4 m), each simplified to `occluder_error` (0.1 m, Godot's own occluder bake) with
+   its borders locked, so a wall's edge does not pull in and let light through (occluders must stay inside the
+   visual mesh: Hill and Collin). MultiMeshes and cutout surfaces never occlude.
+5. **Stored** (`bake_path`): each cell's stand-in, hull and occluder saved as a resource keyed by a hash of its parts
+   (meshes, transforms, materials, error); `bake()` loads a cell whose hash matches instead of rebuilding it.
 
 Switches use `VISIBILITY_RANGE_FADE_DISABLED` with a margin (hysteresis): fading is alpha in Godot, and opaque
 surfaces never go to alpha in this fork. The switch distance holds the error under a pixel, so the step is not seen.
@@ -85,6 +87,15 @@ Frames: with every house inside 800 m byte-identical; otherwise at most 0.03% of
 silhouette pixels). 8 shared kinds with `keep_instanced` 16: 200 m and 1 km as without HLOD, 5 km 5.2 to 2.4 ms.
 Path traced at 1 km: stand-ins differ only by noise (8 px blocks: far band 3.5, near originals 2.4, no bias); the
 path tracer keeps raster's switch (objects 11,099 to 3,937).
+
+Occluders at street height (3 m up, same town, HLOD and occlusion against neither; frames byte-identical):
+
+| camera from centre | objects off / on | shadow objects off / on | CPU ms off / on |
+|---|---|---|---|
+| 300 m | 5,249 / 300   | 7,865 / 3,047  | 16.3 / 7.1  |
+| 1 km  | 9,835 / 1,867 | 17,425 / 3,875 | 35.9 / 11.2 |
+
+Stored: the second bake loads all 636 cells (15.0 to 10.4 s; the rest is gathering and hashing the parts).
 
 ## Tests
 

@@ -49,6 +49,6 @@ Code: [NVIDIA-RTX/godot](https://github.com/NVIDIA-RTX/godot) (path tracer, DLSS
 
 ## License
 
-MIT, like Godot. Third-party licenses in `thirdparty/` and `COPYRIGHT.txt`; NVIDIA binaries under NVIDIA's terms. Build and docs: [godotengine/godot](https://github.com/godotengine/godot), [docs.godotengine.org](https://docs.godotengine.org).
+Berlenga's own files are [MPL 2.0](LICENSE-MPL-2.0.txt): anyone may use, change and sell them, and games built with Berlenga may use any license, but changes to these files must stay open under MPL 2.0. Godot code, including files Berlenga changed, stays [MIT](LICENSE.txt). Which files are which: [COPYRIGHT.txt](COPYRIGHT.txt). Credits: [NOTICE.md](NOTICE.md). The Berlenga name and logo are not licensed: [TRADEMARKS.md](TRADEMARKS.md). Third-party licenses in `thirdparty/` and `COPYRIGHT.txt`; NVIDIA binaries under NVIDIA's terms. Build and docs: [godotengine/godot](https://github.com/godotengine/godot), [docs.godotengine.org](https://docs.godotengine.org).
 
 Berlenga is an independent fork and is not affiliated with or endorsed by the Godot Foundation.
