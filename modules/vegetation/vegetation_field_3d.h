@@ -596,8 +596,14 @@ private:
 	struct FarTreeKind {
 		// Per look: the raster impostor, and the mesh drawn when path traced (the crown hull, tree_far_hull, else the
 		// species' last mesh). Broadleaves get a look per season band of the canopy map (canopy_band_color).
+		// Baked on first use (_far_tree_look): only the looks of species with trees in the band cost anything.
 		LocalVector<Ref<Mesh>> impostor;
 		LocalVector<Ref<Mesh>> traced;
+		LocalVector<Vector3> look_leaf; // Per look: the lobes' colour (linear), when recoloured
+		LocalVector<float> look_keep; // Per look: the share of lobes kept
+		Ref<Mesh> source; // The crown hull (or the species' last mesh)
+		bool recolor = false; // looks are the hull recoloured (seasonal); else the source as it is
+		bool valid = false;
 		LocalVector<uint8_t> band_look; // Per canopy season band: its look; empty: look 0 everywhere
 		float radius = 0.0f; // m: the crown at the species' mean scale
 		float opacity = 1.0f;
@@ -613,18 +619,25 @@ private:
 	static Ref<Mesh> _far_hull_recolor(const Ref<Mesh> &p_hull, const Vector3 &p_leaf, float p_keep);
 	static float _crown_cover_share(float p_leaves);
 	struct FarTreeTile {
-		Node3D *node = nullptr;
+		LocalVector<LocalVector<Transform3D>> xforms; // Per species and look (FAR_TREE_VARIANTS a species)
 		Vector2 built_at;
 		int trees = 0;
 	};
 	HashMap<Vector3i, FarTreeTile> far_tree_tiles;
+	// One MultiMesh per species and look for the whole band (not one per tile and species: a few hundred tiles of
+	// 74 species made thousands of small buffers), filled from the tiles when they change.
+	Node3D *far_tree_root = nullptr;
+	LocalVector<MultiMeshInstance3D *> far_tree_mmi;
+	bool far_tree_dirty = false;
 	int far_tree_count = 0;
+	Ref<Mesh> _far_tree_look(int p_species, int p_look);
+	void _far_trees_publish();
 	bool far_trees_traced = false;
 	float _tree_end() const;
 	float _far_tree_start(const FarTreeKind &p_kind) const;
 	void _far_tree_kinds();
 	bool _update_far_trees(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
-	Node3D *_build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, int &r_trees);
+	void _build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, FarTreeTile &r_tile);
 	void _free_far_trees();
 	LocalVector<uint8_t> canopy_k; // Per cell and canopy species: its crowns' k, 0..CANOPY_K_MAX as 0..255
 	LocalVector<float> canopy_ground; // Per cell: the ground's height (the season is read at it)
