@@ -1125,3 +1125,26 @@ stones). Here per stone:
   class, so the stones at the camera's feet come first, and are laid again on relief, hole and snow changes like cells.
 - The aggregate past the reach is unchanged (the class's mean grain on the bed; the big stones stand over it).
 - `ground_detail_tail` (on). Bench: rocks --no-tail for the before frame.
+
+## Rubble and sorted ground meeting (30 Nov)
+
+A low view down a cold slope showed the rubble ending at a straight line on the plain below, and a smooth bare strip
+across it. Probed along the view: the frost sorting takes the ground on slopes under 10 to 15 degrees (the rubble
+is scaled by one minus the sorting), with a hard band on the 4 m slope, so its edge ran along a slope contour and a
+gentle bench inside the slope became a strip. The sorted borders' stones were all of the pebble class, so past the
+pebbles' reach the sorted ground had no stones, while the rubble's cobbles carried on (Big stones past the reach).
+
+- Sorted borders carry cobbles: in the coarse class, 8 in 100 are 15 to 40 cm (border clasts run to 30 cm and more:
+  Washburn 1956; Ballantyne 2018), so a sorted net shows as far out as the rubble beside it.
+- Every limit of the rubble and of the sorting (standing water, talus, sand, the sea's shore height, bare rock, the
+  sorting's slope) fades over a band whose edge a two-octave noise of about 9 and 3 m breaks (rf_rag), instead of a
+  hard cut. A deposit ends raggedly, as the ground aggregate's edges already do.
+
+What the low view actually showed, once probed pixel by pixel (the two changes above stay: they remove hard lines the
+view could have shown):
+
+- The straight line was the tail stopping at the shot's rocks area (build_area of a 150 m square): the tail blocks
+  are now laid out to the tail's radius whatever area is asked for.
+- The bare strip was full rubble ground whose near cells were not drawn. The cells are laid by distance across the
+  ground but drawn to a 3D range (the class's reach plus a cell); from a camera some 30 m above the ground at the reach,
+  the last ring of cells fell outside it, a bare arc round the camera. The draw range is now twice that.

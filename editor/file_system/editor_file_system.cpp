@@ -546,7 +546,9 @@ void EditorFileSystem::_scan_filesystem() {
 		first_scan_root_dir = nullptr;
 		memdelete(processed_files);
 	} else {
-		//on the first scan this is done from the main thread after re-importing
+		// A local `sd` is created only on non-first scan, otherwise `sd` is not owned by this function.
+		memdelete(sd);
+		// On the first scan this is done from the main thread after re-importing.
 		_save_filesystem_cache();
 	}
 
@@ -884,6 +886,11 @@ bool EditorFileSystem::_scan_import_support(const Vector<String> &reimports) {
 }
 
 bool EditorFileSystem::_update_scan_actions() {
+	if (updating_scan_actions) {
+		return false;
+	}
+	updating_scan_actions = true;
+
 	sources_changed.clear();
 
 	// We need to update the script global class names before the reimports to be sure that
@@ -1104,6 +1111,7 @@ bool EditorFileSystem::_update_scan_actions() {
 	}
 	scan_actions.clear();
 
+	updating_scan_actions = false;
 	return fs_changed;
 }
 
