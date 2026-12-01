@@ -3463,18 +3463,6 @@
    "topic": "Plants"
   },
   {
-   "name": "Ground mist",
-   "settings": [
-    "VegetationMist3D",
-    "mist_amount"
-   ],
-   "note": "",
-   "what": "at dawn, low mist pools in hollows and drifts through the grass, set by the weather and sun; bodies part it, and it burns off as the sun climbs.",
-   "page": "vegetation",
-   "title": "Vegetation",
-   "topic": "Plants"
-  },
-  {
    "name": "Pollen puffs",
    "settings": [
     "VegetationPollen3D"
@@ -4888,10 +4876,11 @@
   {
    "name": "Ground mist",
    "settings": [
-    "WeatherMap3D.ground_mist"
+    "WeatherMap3D.ground_mist",
+    "VegetationMist3D"
    ],
    "note": "",
-   "what": "on calm, humid nights shallow fog banks form, drift with the air, pool in hollows, fray into wisps and lift after sunrise.",
+   "what": "on calm, humid nights shallow fog banks form, drift with the air, pool in hollows, fray into wisps and lift after sunrise; near the camera the mist drifts through the grass and bodies part it.",
    "page": "weather",
    "title": "Weather",
    "topic": ""

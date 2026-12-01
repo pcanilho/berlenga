@@ -918,6 +918,14 @@ func _haze_tests() -> void:
 		if c is FogVolume and not c.is_queued_for_deletion():
 			vols += 1
 	_haze_check("mist: drawn in the froxels (%d fog volumes: it and the aerosol) and past them as height fog (density %.4f, falloff %.3f)" % [vols, e.fog_height_density, e.fog_height_falloff], vols == 2 and absf(e.fog_height_density - 0.03) < 1e-4 and absf(e.fog_height_falloff - 0.5) < 1e-3)
+	# One mist for every system: the contract gives its amount (VegetationMist3D follows it), and a near-field fluid's
+	# patch takes the banks' place inside it.
+	var contract_mist: float = (WorldContracts.get_weather() as WorldWeather).ground_mist_at(Vector3.ZERO)
+	m.set_ground_mist_near(Vector3.ZERO, 20.0)
+	var in_patch: float = m.get_ground_mist_at(Vector3(0, 0.5, 0))
+	var past_patch: float = m.get_ground_mist_at(Vector3(30, 0.5, 0))
+	m.set_ground_mist_near(Vector3.ZERO, 0.0)
+	_haze_check("mist: contract amount %.2f (want 1.00); inside a near fluid patch %.4f, past it %.4f (want 0, 0.03)" % [contract_mist, in_patch, past_patch], absf(contract_mist - 1.0) < 1e-3 and in_patch < 1e-4 and absf(past_patch - 0.03) < 1e-3)
 	m.ground_mist_override = -1.0
 	m.humidity = 0.97
 	m.wind_speed = 0.8

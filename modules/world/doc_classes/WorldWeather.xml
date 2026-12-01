@@ -297,6 +297,13 @@
 				Override in a stub: [method time_scale].
 			</description>
 		</method>
+		<method name="_ground_mist_at" qualifiers="virtual const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				Override for [method ground_mist_at].
+			</description>
+		</method>
 		<method name="_valley_fog_top_at" qualifiers="virtual const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -458,6 +465,13 @@
 			<param index="0" name="position" type="Vector3" />
 			<description>
 				The terrain height the weather sees under the point, in meters (its wind terrain, else its ground height). Default 0.
+			</description>
+		</method>
+		<method name="ground_mist_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				How far the shallow radiation mist over open ground has formed at [param position], [code]0.0[/code] to [code]1.0[/code]: it forms on humid, calm, clear nights and goes after sunrise or in a wind. [code]-1.0[/code] where the producer draws none (with no producer, or [member WeatherMap3D.ground_mist] off). [VegetationMist3D] follows it.
 			</description>
 		</method>
 		<method name="ground_water_input_at" qualifiers="const">

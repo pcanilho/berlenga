@@ -745,3 +745,23 @@ their counter) and lay the lobe indices again from lobe 0's faces, so a band lea
 gets back the lobes its hull dropped.
 
 Not yet: the skyline trees (trees.md 9c) are not a separate set.
+
+
+## Measured parameters audit (Paulo, 30 Nov: every physical value from measured data)
+
+Each physical value these systems set, its measured source, and the gap. Ring bench `--check-params` asserts the
+sourced ones against their ranges (PASS/FAIL per value).
+
+| Value | Was | Now | Source | Gap |
+| --- | --- | --- | --- | --- |
+| `spring_infiltration`, share of the yield that recharges a permeable band | 0.35 | 0.35, 0.75 waits on Paulo: on the ring it takes contact springs from 796 to 1,250 and falls starting at one from 354 to 679 | base flow index of permeable sandstone 0.70 to 0.80 (Institute of Hydrology, Low Flow Studies Report 3, 1980, table 3.3; oolitic limestone 0.85 to 0.95, chalk 0.90 to 0.98, Millstone Grit 0.35 to 0.45) | the bands are one generic hard rock; a per-lithology value would follow the strata |
+| `spring_recession`, days | 60 | 60 | Maillet coefficients 0.003 to 0.043 a day (23 to 333 days) for contact springs in hard rock (Gargini et al. 2021, Hydrogeology Journal 29); chalk about 104 days (Wesselink and Gustard 1992) | inside the range |
+| `spring_min_discharge` 0.5 l/s | 0.5 | 0.5 | none: a cut for what is drawn as a fall, not a physical value (Meinzer's 1923 classes put the 5th magnitude at 0.63 l/s, a classification, not a measurement) | none needed |
+| TerrainMaterial3D `canopy_specular` (far crowns' F0) | 0.35 in the shader (F0 0.020, n 1.33, water) | 0.42 property (F0 0.028) | leaf material n about 1.4 (PROSPECT, Jacquemoud and Baret 1990) | |
+| `canopy_shade` 0.8, far crowns' roughness 0.9 | | | none | forest visible albedo from measured canopy reflectance would set both (PROSAIL-type canopy reflectance); not yet sourced |
+| snow on far conifer crowns, a quarter of the ground's snow, snow albedo 0.8 | | | none | canopy interception (Hedstrom and Pomeroy 1998) gives the load; the share seen from afar is not a measured quantity yet |
+| bare crown cover share (k 0.5, leaf area index 5, winter wood area index 0.7) | | | Breda 2003, J. Exp. Bot. 54 | sourced |
+| ring `--rock` 60 degrees (soft rock's critical slope) | | | Paulo's pick for the walls; Selby's rock mass strength classes (Selby 1980, Z. Geomorph. 24) give the equilibrium slopes per class, not read yet | a strength class per band would tie angles to data |
+| fall walk: foot where the last 20 m average under 19 degrees, drop at least 0.7 of the run | | | none | a geomorphic waterfall definition (gradient threshold) would replace both |
+
+The far trees' tiers, fades and ranges are rendering choices, not physical values.
