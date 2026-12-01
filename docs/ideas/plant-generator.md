@@ -506,3 +506,17 @@ Measured, 1 Dec 2026, for the bamboo meadow shot (a leafy wall along a grove's l
   edge influence 0.33 to 0.38), to about 5 m in (0 to 10 m) (Harper et al. 2005, Conserv. Biol. 19:768, Appendix 1).
   PlantGenerator.make_bamboo_edge puts the shrubs in a 5 m band (patch_ring) on the grove's own patch edges. Shrub
   spacing and density are not measured; the band is drawn closed.
+
+## Grass blades from measured canopy motion (GrassField3D)
+
+1 Dec 2026. The blade's own frequency is 2.5 Hz at 0.68 m (wheat, Py et al. 2006, JFM 568, Table 1), going as the
+height to the -1/2 (de Langre 2019), with damping 0.15. The bend was linear in the wind with a hand-set response and a
+hand-set flutter on top, and the meadow moved 3 to 4 times as much as the reference. The bend is now quadratic in the
+wind (drag), scaled to the measured tip motion of a 0.69 m canopy: standard deviation 0.0232 of the height at 2.9 m/s
+at the canopy top (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al.'s field records), so
+k = 0.0021 per (m/s)^2 of tip offset over height. The flutter is gone. wind_response (default 0.12) still scales it;
+the plants' shader also reads it as their response (rad per m/s), which is still a hand value to replace.
+
+LeafFall3D looked for the fields' crowns every 2 s. The fields stream their crowns in over the first frames, so a
+short clip could end before the first leaf tore off (the impostors only made the first look land earlier, on an empty
+field). It now looks again every 0.25 s until it finds some.

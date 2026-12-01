@@ -548,9 +548,10 @@ func _ready() -> void:
 		grass.blade_height = Vector2(0.05, 0.14) # Grazed pasture: bracken stands over a short sward.
 	if bamboo_shot:
 		# The reference's sward: a tall rank meadow of long arching leaves, the camera at 0.5 m inside it (cogon
-		# grass, Imperata cylindrica: leaves 3 to 100 cm by 2 to 20 mm, culms to 1.2 m; Kew GrassBase).
+		# grass, Imperata cylindrica: leaves 3 to 100 cm by 2 to 20 mm, culms to 1.2 m, Kew GrassBase; basal leaves
+		# 1 to 2 cm wide, plants to 1 m, Howard 2005, USDA FEIS).
 		grass.blade_height = Vector2(0.3, 0.8)
-		grass.blade_width = 0.011
+		grass.blade_width = 0.015
 		grass.blade_arch = 0.75
 		grass.lean = 0.55
 		grass.blade_segments = 6
