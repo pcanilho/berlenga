@@ -7681,15 +7681,27 @@ void PhysXWaterSurface3D::_update_water_light(const Camera3D *cam) {
 			}
 			Ref<Image> pano;
 			if (underwater_sky_readback->take(pano)) {
-				underwater_sky_radiance = Color(0, 0, 0);
+				// A black readback (a sky not drawn yet: the editor makes a new preview sky when its environment
+				// changes) keeps the last radiance, as the reflections keep their bake (water_raster_reflections.cpp).
+				Color radiance;
 				if (pano.is_valid() && !pano->is_empty()) {
 					Color sum;
 					for (int x = 0; x < pano->get_width(); x++) {
 						sum += pano->get_pixel(x, 0);
 					}
-					underwater_sky_radiance = sum / (float)pano->get_width();
+					radiance = sum / (float)pano->get_width();
 				}
-				underwater_sky_rebake = underwater_sky_radiance.get_luminance() > 0.0f ? 240 : 10;
+				const bool lit = radiance.get_luminance() > 0.0f;
+				underwater_sky_rebake = lit ? 240 : 10;
+				if (lit) {
+					underwater_sky_radiance = radiance;
+					WaterRasterReflections::set_shared_sky_radiance(underwater_sky_radiance);
+				}
+			}
+			// A new node (a lake just dug, the sea rebuilt by a re-solve) has read nothing back yet: it takes the
+			// last radiance any water node read, not black.
+			if (underwater_sky_radiance.get_luminance() <= 0.0f) {
+				WaterRasterReflections::get_shared_sky_radiance(underwater_sky_radiance);
 			}
 			const float sc = env->get_ambient_light_sky_contribution();
 			sky = underwater_sky_radiance * env->get_ambient_light_energy() * sc + ambient * (1.0f - sc);
@@ -7956,6 +7968,13 @@ void PhysXWaterSurface3D::_rebuild() {
 	// a static flat mesh there instead, matching this class's own doc
 	// comment ("only runs in an actual running game").
 	if (Engine::get_singleton()->is_editor_hint()) {
+		// Light the new material now: until the next process it has the shader's defaults (no sky, no sun) and
+		// drew one black frame of sea each time the editor rebuilt the generated water.
+		if (water_material.is_valid() && is_inside_tree()) {
+			const Camera3D *cam = WorldContracts::get_view_camera(this);
+			_update_water_light(cam);
+			raster_reflection_state.update(this, water_material, raster_reflections, cam);
+		}
 		return;
 	}
 
