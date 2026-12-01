@@ -17191,6 +17191,9 @@ void TreeGenerator::_build_rig() {
 		return nodes[i].start + nodes[i].dir * t;
 	};
 
+	// The leaves on (out, less fallen) for the stem's damping.
+	const LeafSeason rig_ls = _tree_leaf_season();
+	const float stem_leaves = LEAF_SEASONS[preset].deciduous ? CLAMP(rig_ls.out * (1.0f - rig_ls.fallen), 0.0f, 1.0f) : 1.0f;
 	RigBone root;
 	root.pivot = nodes[0].start;
 	root.dir = Vector3(0, 1, 0);
@@ -17239,7 +17242,10 @@ void TreeGenerator::_build_rig() {
 						}
 					}
 				}
-				b.zeta = stem ? 0.1f : 0.15f;
+				// Damping ratio from pull-and-release tests (Jackson et al. 2019, J. R. Soc. Interface 16: sycamore,
+				// ash and birch): 3.9 +- 1.3% leafless, 8.6 +- 2.2% in full leaf, the leaves adding 4.7%. Limbs keep
+				// 15%: no measured value for a limb mode in leaf (trees.md 8i).
+				b.zeta = stem ? 0.039f + 0.047f * stem_leaves : 0.15f;
 				b.stem = stem;
 				b.group = first;
 				b.axis = i;
