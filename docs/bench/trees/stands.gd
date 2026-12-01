@@ -1562,6 +1562,20 @@ func _sway_frequency_check() -> void:
 		print("sway %-10s h %.1f m: stem %.2f Hz, limbs %d (10%% %.2f, median %.2f, 90%% %.2f Hz)" % [name, h, stem, sorted.size(), lo, med, hi])
 		_check(stem >= 0.15 and stem <= 0.6, "sway: %s stem %.2f Hz within the measured 0.2-0.5 Hz band" % [name, stem])
 		_check(sorted.is_empty() or med >= 0.8 * stem, "sway: %s limbs median %.2f Hz not below the stem's %.2f Hz" % [name, med, stem])
+	# Stem damping by season (Jackson et al. 2019 pull-and-release: 3.9% leafless, 8.6% in full leaf).
+	for season in [{"day_of_year": 20, "forcing": 0.0, "chilling": 80.0, "senescence": 0.0}, {"day_of_year": 190, "forcing": 1500.0, "chilling": 80.0, "senescence": 0.0}]:
+		var g := TreeGenerator.new()
+		g.seed = 3
+		g.rigged = true
+		g.near_leaf_range = 0.0
+		g.fire_variants = false
+		g.lightning_variants = false
+		g.season = season
+		g.set_preset(TreeGenerator.PRESET_BEECH)
+		var rig: PackedFloat32Array = g.make_species(false, 1).meshes[0].get_meta("tree_rig")
+		var z: float = rig[TreeGenerator.RIG_STRIDE + TreeGenerator.RIG_ZETA]
+		var want := 0.039 if season["day_of_year"] == 20 else 0.086
+		_check(absf(z - want) < 0.01, "sway: beech stem damping %.3f on day %d (measured %.3f)" % [z, season["day_of_year"], want])
 
 func _near_needles_check() -> void:
 	var needles := func(m: Mesh) -> Vector2i:
