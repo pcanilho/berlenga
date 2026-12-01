@@ -1591,6 +1591,14 @@ func _ready() -> void:
 				hit = q
 				break
 		_log("probe %s: ground at %s" % [px, hit])
+		if gen:
+			# (and --probe-ground=x,z: what the rocks read there too)
+			var qs := [hit]
+			if args.has("probe-ground"):
+				var pg := String(args["probe-ground"]).split(",")
+				qs.append(Vector3(float(pg[0]), 0, float(pg[1])))
+			for q in qs:
+				_log("  ground at %s: sand %.2f m, soil %.2f m, rock exposure %.2f" % [q, gen.get_sand_depth_at(Vector3(q.x, gen.get_height(q), q.z)), gen.get_soil_depth(q), gen.get_rock_exposure(q)])
 		var stack: Array[Node] = [self]
 		while not stack.is_empty():
 			var n: Node = stack.pop_back()
@@ -1614,7 +1622,7 @@ func _ready() -> void:
 								what += " [instance %d box %s]" % [k, ib]
 						if what == "":
 							continue
-						what = "mesh %s %s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, what]
+						what = "mesh %s %s%s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, (" rock " + str(n.get_meta("rock_library"))) if n.has_meta("rock_library") else "", what]
 					_log("  on the ray: %s (%s) box %s %s" % [n.get_path(), n.get_class(), bb, what.left(600)])
 	if args.has("river-falls"):
 		for r in rivers:

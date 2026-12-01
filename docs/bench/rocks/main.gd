@@ -2394,7 +2394,9 @@ func _rockfall_run(p_at: Vector3, p_radius: float, p_ticks: int, p_log: bool, p_
 	if node == null:
 		print("no cliff block within %.0f m of %s" % [p_radius, p_at])
 		return {}
-	var start := node.global_position
+	# (From its pieces' centre, as every tick after: the node's origin is the stone's mesh origin, off the pieces'
+	# centres by up to a metre or two on a big block, which read as a 80 m/s first tick.)
+	var start := _pieces_centre(node) if node.get_piece_count() > 0 else node.global_position
 	var top := start.y
 	if p_log:
 		print("loosed a %.0f kg block at %s in %.1f ms" % [fired[0][1] if fired.size() else 0.0, start, ms])
