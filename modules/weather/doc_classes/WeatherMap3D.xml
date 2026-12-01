@@ -189,6 +189,19 @@
 				The eddy field's velocity per unit spread at [param q] (a position in eddy sizes), [param height_over_size] eddy sizes over the ground: curl noise (Bridson et al. 2007), divergence free, 0 at the ground and above four sizes. [method get_wind_at] adds it scaled by [member eddy_strength] and the gusts' sigma_u.
 			</description>
 		</method>
+		<method name="get_eddy_share" qualifiers="const">
+			<return type="float" />
+			<description>
+				The eddies' spread per component over sigma_u: the IEC Kaimal spectrum's variance at wavelengths under two [member eddy_size], averaged over the three axes (about 0.3 for 4 m eddies).
+			</description>
+		</method>
+		<method name="get_sigma_u" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="wind10" type="float" />
+			<description>
+				The standard deviation of the along-wind gusts (m/s) for [param wind10] m/s at 10 m over [member roughness_length]: 2.4 u* (Panofsky and Dutton 1984) times [member gust_intensity]. Precipitation and particle systems scale their turbulence by it.
+			</description>
+		</method>
 		<method name="get_air_dew_point" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -1270,8 +1283,8 @@
 		<member name="eddy_size" type="float" setter="set_eddy_size" getter="get_eddy_size" default="4.0">
 			The size (m) of the eddies near the ground: swirls that twist neighbouring plants differently, carried by the wind and turning over in their size over sigma_u. Divergence-free curl noise (Bridson et al. 2007); they fade out between two and four sizes up. Set it about a canopy's height (Raupach, Finnigan and Brunet 1996).
 		</member>
-		<member name="eddy_strength" type="float" setter="set_eddy_strength" getter="get_eddy_strength" default="0.4">
-			The eddies' spread per component over the gusts' sigma_u. 0 turns them off.
+		<member name="eddy_strength" type="float" setter="set_eddy_strength" getter="get_eddy_strength" default="1.0">
+			Scale on the eddies' measured share of sigma_u ([method get_eddy_share]): at 1 the Kaimal gust waves stop at wavelengths of two [member eddy_size] and the eddies carry the spectrum's variance past them, so the turbulence totals sigma_u = 2.4 u* as measured (Panofsky and Dutton 1984). 0 turns the eddies off and gives the waves the whole spectrum.
 		</member>
 		<member name="foehn_winds" type="bool" setter="set_foehn_winds" getter="is_foehn_winds_enabled" default="true">
 			Foehn in the lee of ranges: a wind across high ground comes down its lee warmer and drier (Elvidge and Renfrew 2016). Air drawn down from crest level warms about 3 K for each km of descent; where the windward rise rains the water out, the latent heat kept going up adds more, and the dew point falls to the crest's. A gap opens in the cloud over the lee. It needs a wind over about 4 m/s at 10 m and 150 m or more of descent from the highest ground up to 20 km upwind, and fades 30 km past the crest. It feeds [method get_air_temperature_at] and [method get_air_humidity_at], so snow melts and fuels dry through the weather contract.

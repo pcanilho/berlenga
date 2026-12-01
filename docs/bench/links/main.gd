@@ -3351,26 +3351,30 @@ func _eddy_tests() -> void:
 	_check("eddies: curl noise is divergence free with its ground ramp, no air flows into the ground, spread 1",
 			worst < 0.01 * mean_abs + 1e-3 and at_ground < 0.01 and absf(sqrt(sum2) - 1.0) < 0.25,
 			"worst divergence %.5f against derivatives of %.3f; vertical at the ground %.4f; spread %.2f" % [worst, mean_abs, at_ground, sqrt(sum2)])
+	# Measured: sigma_u = 2.4 u* in the surface layer (Panofsky and Dutton 1984). The Kaimal waves stop at two eddy
+	# sizes and the eddies carry the spectrum's variance past it, so the two together give sigma_u, no more.
 	var m := _new_map()
 	m.wind_speed = 10.0
 	m.gust_intensity = 1.0
+	m.gust_patch_strength = 0.0
 	m.snap_to_settings()
-	var d := PackedFloat32Array()
-	var hi := 0.0
-	for i in 2000:
-		var p := Vector3(i * 1.37, 0, 500.0 + float(i % 13) * 7.0)
-		m.eddy_strength = 0.4
-		var a: Vector3 = m.get_wind_at(p, 6.0)
-		var top: Vector3 = m.get_wind_at(p, 40.0)
-		m.eddy_strength = 0.0
-		d.append((a - m.get_wind_at(p, 6.0)).x)
-		hi = max(hi, (top - m.get_wind_at(p, 40.0)).length())
+	var sigma: float = m.get_sigma_u(10.0)
+	var want: float = 2.4 * 0.4 / log(10.0 / m.roughness_length) * 10.0
+	var u := PackedFloat32Array()
+	for line in 8:
+		for i in 6000:
+			u.append(m.get_wind_at(Vector3(i * 1.7, 0, line * 900.0), 6.0).x)
+	var mu := 0.0
+	for v in u:
+		mu += v / u.size()
 	var sd := 0.0
-	for v in d:
-		sd += v * v
-	sd = sqrt(sd / d.size())
-	var sigma: float = 2.4 * 0.4 / log(10.0 / m.roughness_length) * 10.0
-	_check("eddies: get_wind_at carries them near the ground (eddy_strength of sigma_u), none above four sizes", absf(sd / sigma - 0.4) < 0.15 and hi < 1e-4, "spread %.2f m/s at 6 m (%.2f of sigma_u %.2f); %.5f at 40 m" % [sd, sd / sigma, sigma, hi])
+	for v in u:
+		sd += (v - mu) * (v - mu) / u.size()
+	sd = sqrt(sd)
+	var share: float = m.get_eddy_share()
+	_check("eddies: Kaimal waves and eddies together give the measured sigma_u (2.4 u*), the eddies the spectrum's share under two sizes",
+			absf(sigma - want) < 1e-4 and absf(sd / sigma - 1.0) < 0.08 and absf(share - 0.30) < 0.03,
+			"along-wind spread %.3f m/s at 6 m against sigma_u %.3f (%.2f); eddies %.2f of sigma_u" % [sd, sigma, sd / sigma, share])
 	m.queue_free()
 
 
