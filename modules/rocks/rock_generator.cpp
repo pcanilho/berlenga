@@ -46,20 +46,22 @@ Ref<Shader> RockGenerator::shared_shader;
 // (the river distance that takes a stone about two thirds of the way to round; the rounding phase is quick, the
 // shrinking slow) from tumbling and field rounding rates: soft sandstone and limestone round within a few
 // kilometres, granite and basalt over about ten (Kuenen 1956; Attal and Lavé 2009; Domokos et al. 2014).
-// Colours are linear albedo of dry rock.
+// Colours are linear albedo of dry rock. Densities are dry bulk means of each rock (Daly, Manger and Clark 1966,
+// Handbook of Physical Constants, GSA Memoir 97; Rocscience RocFall rock density tables; Schön 2015): granite 2.67,
+// limestone 2.60 (compact; chalk and tufa far lighter), sandstone 2.35, basalt 2.95, slate 2.79 g/cm3.
 static const RockGenerator::Lithology lithologies[RockGenerator::ROCK_MAX] = {
 	// name, a, c, jitter, columnar, cuts, abrasion m, spheroidal, pits, laminae, cleavage, grain,
-	// base, speck, speck share, speck size, band, band contrast, rind, roughness, porosity
+	// base, speck, speck share, speck size, band, band contrast, rind, roughness, porosity, density
 	{ "granite", 1.3f, 0.72f, 8.0f, false, 0.8f, 10000.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.7f,
-			Color(0.30f, 0.28f, 0.26f), Color(0.04f, 0.04f, 0.04f), 0.18f, 0.004f, Color(0.42f, 0.34f, 0.30f), 0.15f, Color(0.24f, 0.21f, 0.16f), 0.82f, 0.25f },
+			Color(0.30f, 0.28f, 0.26f), Color(0.04f, 0.04f, 0.04f), 0.18f, 0.004f, Color(0.42f, 0.34f, 0.30f), 0.15f, Color(0.24f, 0.21f, 0.16f), 0.82f, 0.25f, 2670.0f },
 	{ "limestone", 1.45f, 0.55f, 6.0f, false, 0.6f, 3000.0f, 0.2f, 1.0f, 0.3f, 0.0f, 0.4f,
-			Color(0.37f, 0.35f, 0.31f), Color(0.30f, 0.29f, 0.26f), 0.05f, 0.01f, Color(0.38f, 0.35f, 0.30f), 0.35f, Color(0.30f, 0.30f, 0.28f), 0.78f, 0.55f },
+			Color(0.37f, 0.35f, 0.31f), Color(0.30f, 0.29f, 0.26f), 0.05f, 0.01f, Color(0.38f, 0.35f, 0.30f), 0.35f, Color(0.30f, 0.30f, 0.28f), 0.78f, 0.55f, 2600.0f },
 	{ "sandstone", 1.55f, 0.5f, 5.0f, false, 0.5f, 2000.0f, 0.3f, 0.2f, 1.0f, 0.0f, 0.9f,
-			Color(0.36f, 0.24f, 0.15f), Color(0.44f, 0.35f, 0.24f), 0.1f, 0.002f, Color(0.27f, 0.15f, 0.09f), 0.5f, Color(0.22f, 0.17f, 0.12f), 0.9f, 0.7f },
+			Color(0.36f, 0.24f, 0.15f), Color(0.44f, 0.35f, 0.24f), 0.1f, 0.002f, Color(0.27f, 0.15f, 0.09f), 0.5f, Color(0.22f, 0.17f, 0.12f), 0.9f, 0.7f, 2350.0f },
 	{ "basalt", 1.25f, 0.85f, 4.0f, true, 0.6f, 8000.0f, 0.7f, 0.6f, 0.0f, 0.0f, 0.5f,
-			Color(0.065f, 0.065f, 0.065f), Color(0.12f, 0.11f, 0.10f), 0.12f, 0.006f, Color(0.09f, 0.085f, 0.08f), 0.1f, Color(0.12f, 0.10f, 0.08f), 0.75f, 0.2f },
+			Color(0.065f, 0.065f, 0.065f), Color(0.12f, 0.11f, 0.10f), 0.12f, 0.006f, Color(0.09f, 0.085f, 0.08f), 0.1f, Color(0.12f, 0.10f, 0.08f), 0.75f, 0.2f, 2950.0f },
 	{ "slate", 1.5f, 0.24f, 10.0f, false, 0.9f, 5000.0f, 0.0f, 0.0f, 0.2f, 1.0f, 0.3f,
-			Color(0.085f, 0.09f, 0.10f), Color(0.14f, 0.14f, 0.15f), 0.08f, 0.003f, Color(0.11f, 0.12f, 0.13f), 0.25f, Color(0.15f, 0.13f, 0.11f), 0.6f, 0.15f },
+			Color(0.085f, 0.09f, 0.10f), Color(0.14f, 0.14f, 0.15f), 0.08f, 0.003f, Color(0.11f, 0.12f, 0.13f), 0.25f, Color(0.15f, 0.13f, 0.11f), 0.6f, 0.15f, 2790.0f },
 };
 
 const RockGenerator::Lithology &RockGenerator::get_lithology(RockType p_type) {
@@ -4001,6 +4003,7 @@ void RockGenerator::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_last_triangle_count"), &RockGenerator::get_last_triangle_count);
 	ClassDB::bind_static_method("RockGenerator", D_METHOD("get_shader_code"), &RockGenerator::get_shader_code);
 	ClassDB::bind_static_method("RockGenerator", D_METHOD("get_material", "rock_type"), &RockGenerator::get_material);
+	ClassDB::bind_static_method("RockGenerator", D_METHOD("get_density", "rock_type"), &RockGenerator::get_density);
 
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "rock_type", PROPERTY_HINT_ENUM, "Granite,Limestone,Sandstone,Basalt,Slate"), "set_rock_type", "get_rock_type");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "family", PROPERTY_HINT_ENUM, "Rockfall,Scree,Glacial,Cobble,Pebble,Cliff Block,Corestone"), "set_family", "get_family");

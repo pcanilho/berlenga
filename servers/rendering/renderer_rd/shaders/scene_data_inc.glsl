@@ -90,4 +90,6 @@ struct SceneData {
 	float pass_alpha_multiplier;
 	float fog_sky_affect;
 	uint frame_number; // Monotonic, unlike taa_frame_count which wraps with the jitter cycle.
+	float fog_height_falloff; // 1/m; 0 keeps the legacy height fog.
+	float fog_height_start; // m along the ray.
 };

@@ -22,6 +22,13 @@
 				Makes [param count] rocks from seeds [member seed] to [code]seed + count - 1[/code] on worker threads.
 			</description>
 		</method>
+		<method name="get_density" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="rock_type" type="int" enum="RockGenerator.RockType" />
+			<description>
+				The rock type's dry bulk density in kg/m³, a measured mean (granite 2670, limestone 2600, sandstone 2350, basalt 2950, slate 2790).
+			</description>
+		</method>
 		<method name="get_effective_salt" qualifiers="const">
 			<return type="float" />
 			<description>
