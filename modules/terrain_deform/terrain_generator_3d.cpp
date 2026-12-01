@@ -10481,7 +10481,7 @@ Ref<Image> TerrainGenerator3D::get_water_image() const {
 // The water sheet's material when PhysX is not built in (no PhysXWaterSurface3D): still, clear water, as
 // PhysXParticleFluid3D's liquid. A volume (not thin-walled), so the surface refracts into the water under it and
 // the path tracer carries the ray through; its attenuation is PhysXWaterSurface3D's medium (absorption
-// 0.45, 0.09, 0.05 per metre: exp(-sigma) over the 1 m distance), so a lake shades the same either way.
+// 0.202, 0.058, 0.026 per metre, measured open sea: exp(-sigma) over the 1 m distance), so a lake shades the same either way.
 static Ref<StandardMaterial3D> make_still_water_material() {
 	Ref<StandardMaterial3D> m;
 	m.instantiate();
@@ -10492,7 +10492,7 @@ static Ref<StandardMaterial3D> make_still_water_material() {
 	m->set_transmission(1.0f);
 	m->set_transmission_thin_walled(false);
 	m->set_transmission_ior(1.333f);
-	m->set_transmission_attenuation_color(Color(0.64f, 0.91f, 0.95f));
+	m->set_transmission_attenuation_color(Color(0.817f, 0.944f, 0.974f));
 	m->set_transmission_attenuation_distance(1.0f);
 	return m;
 }
