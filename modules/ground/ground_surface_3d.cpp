@@ -251,7 +251,7 @@ GroundSurface3D::Cell GroundSurface3D::material_cell(float p_sand, float p_moist
 	if (p_mud > 0.0f && s < 0.5f) {
 		const float mw = Math::smoothstep(0.02f, 0.1f, p_mud) * (1.0f - 2.0f * s);
 		const float cv = mud_concentration(m);
-		const float stiff = CLAMP((cv - 0.40f) / 0.135f, 0.0f, 1.0f); // 0 slurry; 1 stiff, at Cv 0.535: clay at 32% water by mass
+		const float stiff = CLAMP((cv - 0.40f) / 0.098f, 0.0f, 1.0f); // 0 slurry; 1 stiff, at Cv 0.498: clay at 38% water by dry mass
 		const float tau_y = mud_yield_stress(cv);
 		const float mu = mud_viscosity(cv);
 		const float rho = 2650.0f * cv + 1000.0f * (1.0f - cv);
@@ -282,16 +282,19 @@ GroundSurface3D::Cell GroundSurface3D::material_cell(float p_sand, float p_moist
 			c.wave_tau = tau_y / rho;
 			c.wave_nu = mu / rho;
 		}
-		// Pressure-sinkage: stiff mud as lean clay at 32% (Wong table 2.2: n 0.5, kc 13.19, kphi 692.15); slurry
-		// fitted so a boot (21 kPa) sinks about 15 cm (n 0.5, kphi 54) and a loaded tyre goes to the base.
+		// Pressure-sinkage: stiff mud as the clayey soil at 38% water by dry mass (Wong table 2.2: n 0.5, kc 13.19,
+		// kphi 692.15; Cv 0.498 at a grain density of 2650), the row it always used, once labelled lean clay at 32%
+		// (that row, n 0.15, kc 1.52, kphi 119.61, c 13.79 kPa, sinks a tyre twice as deep). Slurry fitted so a boot
+		// (21 kPa) sinks about 15 cm (n 0.5, kphi 54) and a loaded tyre goes to the base (no measured slurry rows).
 		mud.n = 0.5f;
 		mud.kc = Math::lerp(0.0f, 13.19f, stiff);
 		mud.kphi = lerp_log(54.0f, 692.15f, stiff);
 		mud.wheel_n = mud.n;
 		mud.wheel_kc = mud.kc;
 		mud.wheel_kphi = mud.kphi;
-		// Shear: clay carries load by cohesion, friction small (lean clay c 4.14 kPa, phi 13 deg); a slurry
-		// only its yield stress and a couple of degrees.
+		// Shear: clay carries load by cohesion, friction small (the clayey soil at 38%: c 4.14 kPa, phi 13 deg;
+		// O'Brien and Julien's yield stress at Cv 0.498 is 6.5 kPa, the same order); a slurry only its yield stress
+		// and a couple of degrees (none measured).
 		mud.cohesion = Math::lerp(tau_y * 0.001f, 4.14f, stiff);
 		mud.tan_phi = Math::tan(Math::deg_to_rad(Math::lerp(2.0f, 13.0f, stiff)));
 		mud.shear_k = 0.02f;

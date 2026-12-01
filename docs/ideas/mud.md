@@ -1708,7 +1708,7 @@ Paulo's rule (30 Nov): every physical value comes from measured data, never a ha
 | Shear deformation K (soil 2.5 cm, mud 2 cm, sand 1 to 2.5 cm) | shear_k | clayey soil 38%: 0.6 cm (Jia, Smith and Peng 2012, table VI, after Tran 2007; not yet checked in Wong's book) | soil 2.5 cm vs 0.6 cm unconfirmed; mud none |
 | Mud yield stress, viscosity | mud_yield_stress/viscosity | O'Brien and Julien 1988, Aspen Pit 1 | Cv past 0.5 extrapolated |
 | Mud solid share from moisture (Cv 0.56 to 0.40) | mud_concentration | none (a linear map) | yes |
-| Stiff mud n, kc, kphi, c, phi | mud | labelled lean clay 32% but uses the clayey soil 38% row | MISMATCH: lean clay 32% is n 0.15, kc 1.52, kphi 119.61, c 13.79, phi 11; awaiting Paulo (doubles sinkage) |
+| Stiff mud n, kc, kphi, c, phi | mud | Wong table 2.2, clayey soil 38% (was labelled lean clay 32% at Cv 0.535; its stiff end now sits at that row's own water, Cv 0.498) | none (lean clay 32%, n 0.15, would double sinkage) |
 | Slurry kphi 54, n 0.5 | mud | none (boot sinks 15 cm); Bekker has no slurry rows | yes |
 | Slurry friction 2 deg | mud | none | yes |
 | Rim share 0.97 (mud), 0.4 to 0.95 (soil) | rim_share | incompressibility (mud); soil none | soil yes |

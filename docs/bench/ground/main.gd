@@ -3744,6 +3744,8 @@ func _run_soil_params_tests() -> void:
 		["damp sand under a tyre (LETE sand)", 1.0, 0.5, 0.0, "wheel_", 0.79, 102.0, 5301.0, 1.3, 31.1],
 		["dry soil under a tyre (sandy loam 15%)", 0.0, 0.0, 0.0, "wheel_", 0.7, 5.27, 1515.04, 1.72, 29.0],
 		["wet soil under a tyre (clayey soil 38%)", 0.0, 1.0, 0.0, "wheel_", 0.5, 13.19, 692.15, 4.14, 13.0],
+		# Stiff mud: Cv 0.498, the moisture where mud_concentration() gives it (0.35 + 0.65 (0.56 - 0.498) / 0.16).
+		["stiff mud (clayey soil 38%)", 0.0, 0.35 + 0.65 * (0.56 - 0.498) / 0.16, 0.3, "", 0.5, 13.19, 692.15, 4.14, 13.0],
 	]
 	for r in rows:
 		var v: Dictionary = GroundSurface3D.soil_values(r[1], r[2], r[3])
