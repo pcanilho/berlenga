@@ -17678,14 +17678,15 @@ static const TreeLod TREE_LODS[] = {
 	{ 0.2f, 0.15f, 0.03f },
 	{ 0.8f, 0.04f, 0.08f },
 };
-// A shrub's full mesh adds a first level at 1.2 cm of error (about 8 m at 1080p): stems as plain
+// A shrub's full mesh adds a first level at 5.4 mm of error (8 m at 1080p: Godot compares the error with the
+// pixel threshold over the screen's width, so the 1.2 cm first used came in at 18 m; optimisation.md): stems as plain
 // tubes (the bark relief, millimetres deep on stems a few centimetres across, is under a pixel
-// there), the twigs under 3 mm across left out (a quarter pixel there) and 70% of leaves, flowers and pods, grown by 1/sqrt(0.7) to keep the leaf
+// there), the twigs under 3 mm across left out (half a pixel there) and 70% of leaves, flowers and pods, grown by 1/sqrt(0.7) to keep the leaf
 // area (Cook et al. 2007). Close up nothing changes; it carries the shrubs between there and the
 // 0.05 level, where their full meshes cost most (vegetation desert bench, 19 Nov). Far meshes
 // (split off, starting at their LOD 1) keep TREE_LODS.
 static const TreeLod SHRUB_LODS[] = {
-	{ 0.012f, 0.7f, 0.0015f },
+	{ 0.0054f, 0.7f, 0.0015f },
 	{ 0.05f, 0.5f, 0.01f },
 	{ 0.2f, 0.15f, 0.03f },
 	{ 0.8f, 0.04f, 0.08f },
