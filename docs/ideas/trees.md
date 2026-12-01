@@ -3323,6 +3323,30 @@ drawn while `hash(lobe, 'lobe') / 65535` is under the share, the first always. S
 `tree_far_hull_lobe_keep`. The far trees keep the lobes whose rank is under their own share in absolute terms, so a
 hull and a far tree on the same day draw the same lobes and the seam matches.
 
+## 8i. Wind motion against measured trees (30 Nov)
+
+Paulo's rule (30 Nov): physical parameters come from measured data. Measured values: whole trees sway at 0.2 to
+0.5 Hz (Jackson et al. 2019, "An architectural understanding of natural sway frequencies in trees", J. R. Soc.
+Interface 16: 765 field trees, 4.7 to 55.7 m; f0 scales with dbh/H^2, adjusted R^2 0.77 for conifers, 0.32 to 0.45
+for broadleaves; summer damping 8.6 +- 2.2%, winter 3.9 +- 1.3%), branches at or above their stem's frequency
+(Spatz, Bruchert and Pfisterer 2007, multiple resonance damping), leaves flutter at 6 to 14 Hz from about 1.4 to
+4 m/s, twisting up to about 45 degrees (Tadrist et al. 2015, 2018; de Langre 2008, 2019). The often quoted
+sycamore 0.26 Hz in Jackson et al. is a simulated tree, not a target.
+
+**Leaf flutter (fixed).** `_flutter_material` fluttered at 0.8 to 1.4 Hz (5 to 9 rad/s read as Hz), full only at
+9 m/s. Now each leaf flutters at 0.6 / leaf length Hz clamped to 6 to 14 (small leaves fastest), +-15% per leaf, from
+smoothstep(1.4, 4) m/s, and the blade's edge twists up to about 45 degrees.
+
+**Sway (checked, not changed).** `--stands --sway-frequency` prints each rigged species' stem mode and its limbs'
+(TreeWind3D.get_mesh_frequencies, the Rayleigh quotient of parse_rig). On 30 Nov: sycamore 16.5 m stem 0.94 Hz
+(limbs median 0.41), beech 18 m 0.54 (0.32), oak 20 m 0.42 (0.34), birch 25 m 0.37 (1.69), Norway spruce 34 m 0.58
+(0.80), Scots pine 25 m 0.41 (0.68). Sycamore is above the band; broadleaf limbs sit below their stems. Without
+parse_rig's stiffness floor (each segment turns at most 0.03 rad in a 15 m/s wind and sags at most 0.25 rad, a design
+rule, not measured) the same trees give 0.49, 0.46, 0.17, 0.19, 0.10 and 0.10 Hz with limbs at the 0.1 Hz clamp: the
+raw green-wood stiffness is too soft, the floor too stiff and set by hand. Next: replace the floor with measured
+inputs (crown mass by allometry, wood modulus by species, the stem's dbh at 1.3 m) and keep the check in --test once
+every species passes; Paulo's approval first.
+
 ## 8a. Species, habitats and stands (as built)
 
 Seventeen presets: oak, beech, birch, Scots pine, Norway spruce, hazel, hawthorn, small-leaved

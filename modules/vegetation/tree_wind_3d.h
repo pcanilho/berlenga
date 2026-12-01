@@ -405,6 +405,7 @@ public:
 	static Ref<MultiMesh> make_multimesh(const Ref<Mesh> &p_mesh, const TypedArray<Transform3D> &p_transforms, const PackedColorArray &p_custom_data = PackedColorArray());
 	static void fill_rest(const Ref<MultiMesh> &p_multimesh, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_transforms, const LocalVector<Color> &p_custom_data);
 	static int get_mesh_bone_count(const Ref<Mesh> &p_mesh);
+	static Dictionary get_mesh_frequencies(const Ref<Mesh> &p_mesh);
 
 	void set_target(const NodePath &p_path);
 	NodePath get_target() const { return target_path; }

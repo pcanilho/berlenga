@@ -205,6 +205,30 @@ int TreeWind3D::get_mesh_bone_count(const Ref<Mesh> &p_mesh) {
 	return d.size() / TreeGenerator::RIG_STRIDE;
 }
 
+// The natural frequencies (Hz) of a rigged tree's modes, as parse_rig sets them: "stem" the main stem's (the first
+// bone's axis), "limbs" each other axis's, for checking against measured sway (trees.md 8i).
+Dictionary TreeWind3D::get_mesh_frequencies(const Ref<Mesh> &p_mesh) {
+	Dictionary r;
+	if (p_mesh.is_null() || !p_mesh->has_meta(SNAME("tree_rig"))) {
+		return r;
+	}
+	const float vogel = p_mesh->has_meta(SNAME("tree_vogel")) ? float(p_mesh->get_meta(SNAME("tree_vogel"))) : -0.7f;
+	const Rig rig = parse_rig(p_mesh->get_meta(SNAME("tree_rig")), vogel);
+	if (rig.bones.size() < 2) {
+		return r;
+	}
+	const int stem = rig.groups[1];
+	PackedFloat32Array limbs;
+	for (uint32_t b = 1; b < rig.bones.size(); b++) {
+		if (rig.groups[b] == int(b) && int(b) != stem) {
+			limbs.push_back(rig.bones[b].omega / float(Math::TAU));
+		}
+	}
+	r["stem"] = rig.bones[stem].omega / float(Math::TAU);
+	r["limbs"] = limbs;
+	return r;
+}
+
 const TreeWind3D::Rig *TreeWind3D::_rig_for(const Ref<Mesh> &p_mesh) {
 	if (p_mesh.is_null() || !p_mesh->has_meta(SNAME("tree_rig"))) {
 		return nullptr;
@@ -3741,6 +3765,7 @@ void TreeWind3D::_bind_methods() {
 	ClassDB::bind_static_method("TreeWind3D", D_METHOD("get_rig_frequencies", "mesh"), &TreeWind3D::get_rig_frequencies);
 	ClassDB::bind_static_method("TreeWind3D", D_METHOD("make_multimesh", "mesh", "transforms", "custom_data"), &TreeWind3D::make_multimesh, DEFVAL(PackedColorArray()));
 	ClassDB::bind_static_method("TreeWind3D", D_METHOD("get_mesh_bone_count", "mesh"), &TreeWind3D::get_mesh_bone_count);
+	ClassDB::bind_static_method("TreeWind3D", D_METHOD("get_mesh_frequencies", "mesh"), &TreeWind3D::get_mesh_frequencies);
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "target"), "set_target", "get_target");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "weather_map", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "WeatherMap3D"), "set_weather_map", "get_weather_map");
