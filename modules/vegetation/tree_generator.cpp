@@ -4666,7 +4666,7 @@ Ref<ArrayMesh> TreeGenerator::make_leaf_mesh(Preset p_preset, const Dictionary &
 	m->set_wetness_canopy(true);
 	m->set_glaze(true); // Clear ice from freezing rain (trees.md 5be).
 	if (!needles) {
-		m->set_specular(0.3f); // As the canopy's (leaf sheen, 18 Nov).
+		m->set_specular(0.5f); // As the canopy's (cuticle n 1.5, trees.md 8j).
 		if (LEAF_FORMS[p_preset].kind == LEAF_PINNATE) {
 			m->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, g->_leaflet_texture());
 			m->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA_SCISSOR);
@@ -22785,7 +22785,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				// the same leaves use 0.3 and read green). Leaf reflectance at normal incidence is a
 				// few percent (Jacquemoud and Ustin, Leaf Optical Properties, 2019).
 				// Saltbush leaves are mealy with salt bladders, matte (trees.md 5ae).
-				m->set_specular(preset == PRESET_SALTBUSH ? 0.12f : 0.3f);
+				// Measured (1 Dec, Paulo's real-data rule): a cuticle's refractive index is about 1.5 (Jacquemoud and
+				// Ustin 2019), F0 0.04, which is specular 0.5; the grey of 18 Nov came from roughness 0.6 (now 0.75).
+				m->set_specular(preset == PRESET_SALTBUSH ? 0.12f : 0.5f);
 			}
 			if (needles && needle_sprays) {
 				m->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, _spray_texture());
