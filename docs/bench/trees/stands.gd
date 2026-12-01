@@ -1559,8 +1559,18 @@ func _sway_frequency_check() -> void:
 		var lo: float = sorted[sorted.size() / 10] if sorted.size() > 0 else 0.0
 		var hi: float = sorted[sorted.size() * 9 / 10] if sorted.size() > 0 else 0.0
 		var stem: float = f.get("stem", 0.0)
-		print("sway %-10s h %.1f m: stem %.2f Hz, limbs %d (10%% %.2f, median %.2f, 90%% %.2f Hz)" % [name, h, stem, sorted.size(), lo, med, hi])
-		_check(stem >= 0.15 and stem <= 0.6, "sway: %s stem %.2f Hz within the measured 0.2-0.5 Hz band" % [name, stem])
+		# Stem diameter low on the stem (the first bone's radius, a third of its length up: about breast height).
+		var rig: PackedFloat32Array = m.get_meta("tree_rig")
+		var dbh_cm: float = 200.0 * rig[TreeGenerator.RIG_STRIDE + TreeGenerator.RIG_RADIUS]
+		var x := dbh_cm / (h * h)
+		print("sway %-10s h %.1f m, dbh %.0f cm (dbh/H^2 %.3f): stem %.2f Hz, limbs %d (10%% %.2f, median %.2f, 90%% %.2f Hz)" % [name, h, dbh_cm, x, stem, sorted.size(), lo, med, hi])
+		# Moore and Maguire's fit over 602 measured conifers of eight species (dbh 7-83 cm, 6-35 m):
+		# f = 0.0948 + 3.4317 dbh/H^2, pines 0.7765 dbh/H^2 less (dbh cm, H m; quoted in Dargahi et al. 2020,
+		# Forests 11:915). Within 40%: the fit's scatter. Broadleaves follow the same dbh/H^2 scaling (Jackson et al.
+		# 2019, adjusted R^2 0.32-0.45) but no coefficients are published for them: checked against the conifer fit,
+		# so a stout open-grown sycamore is not held to the 0.2-0.5 Hz of forest trees.
+		var fit := 0.0948 + (3.4317 - (0.7765 if name == "scots pine" else 0.0)) * x
+		_check(absf(stem / fit - 1.0) < 0.4, "sway: %s stem %.2f Hz against the measured fit's %.2f Hz" % [name, stem, fit])
 		_check(sorted.is_empty() or med >= 0.8 * stem, "sway: %s limbs median %.2f Hz not below the stem's %.2f Hz" % [name, med, stem])
 	# Stem damping by season (Jackson et al. 2019 pull-and-release: 3.9% leafless, 8.6% in full leaf).
 	for season in [{"day_of_year": 20, "forcing": 0.0, "chilling": 80.0, "senescence": 0.0}, {"day_of_year": 190, "forcing": 1500.0, "chilling": 80.0, "senescence": 0.0}]:

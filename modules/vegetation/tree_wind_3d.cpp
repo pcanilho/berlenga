@@ -122,31 +122,22 @@ TreeWind3D::Rig TreeWind3D::parse_rig(const PackedFloat32Array &p_data, float p_
 		}
 	}
 	rig.crown_radius = _crown_radius(rig);
-	// Trees build their wood to the loads they meet (Mattheck's axiom of uniform stress, "Trees:
-	// the mechanical design", 1991; thigmomorphogenesis, Telewski 2006): a branch holds its own
-	// weight, and a stem or limb thickens until a strong breeze bends each part only a little.
-	// The growth model sizes wood by the pipe model alone, and its thinnest leaders (a spent tip
-	// the crown overtook) would bend like string. So each segment is at least stiff enough to
-	// sag no more than 0.25 rad under its carried load turned sideways, and to turn no more than
-	// 0.03 rad in a 15 m/s wind.
+	// Each segment bends by its own wood under the load it carries (TreeGenerator's compliance from the carried
+	// load, trees.md 8i): green wood's modulus over the real radii, no floor. A floor that held every segment to
+	// 0.03 rad in a 15 m/s wind and 0.25 rad of sag (a design rule, not measured) stood in for leaders the old
+	// uniform-load compliance made bend like string; with the load-based compliance it changed the modes by a few
+	// per cent and is gone (Paulo's measured-data rule, 1 Dec).
 	const float gravity = 9.81f;
-	const float max_sag = 0.25f;
-	const float design_wind = 15.0f;
-	const float design_turn = 0.03f;
-	const float design_cd = DRAG_COEFFICIENT * Math::pow(design_wind / RECONFIGURATION_SPEED, p_vogel);
 	LocalVector<float> mass;
 	mass.resize(count);
 	for (int b = 0; b < count; b++) {
 		mass[b] = d[b * stride + TreeGenerator::RIG_MASS];
 		Bone &bone = rig.bones[b];
 		if (b > 0) {
+			// Under a slow, held load (snow): the wood alone, kept from sagging over 0.5 rad under its own weight
+			// turned sideways (the pipe model's thin spent leaders).
 			const float lever = bone.centroid.length();
-			const float wind_moment = 0.5f * AIR_DENSITY * design_cd * bone.area * design_wind * design_wind * lever;
-			bone.stiffness = MAX(bone.stiffness, MAX(mass[b] * gravity * lever / max_sag, wind_moment / design_turn));
-			// Under a slow, held load (snow) the wood bends by its own stiffness: the wind's floor stands in for
-			// the gust-stiffened, reconfiguring crown, not for the wood. Kept from sagging over 0.5 rad under its
-			// own weight turned sideways (the pipe model's thin spent leaders).
-			bone.snow_stiffness = MIN(MAX(bone.snow_stiffness, mass[b] * gravity * lever / 0.5f), bone.stiffness);
+			bone.snow_stiffness = MAX(bone.snow_stiffness, mass[b] * gravity * lever / 0.5f);
 		}
 	}
 	// Each axis (a stem or a limb, split in segments) sways as one mode. Its frequency by
