@@ -223,7 +223,10 @@ void PhysXGroundDust3D::_step() {
 				? s.rate * smoke_per_kg
 				: s.rate * GroundDust3D::unpaved_mass_extinction() /
 						(MAX(flow->get_smoke_density(), 1e-3f) * Math::PI * source_radius * source_radius * MAX(jet.length(), 1.0f));
-		s.emitter->set_smoke(MIN(smoke, 4.0f));
+		// Not clamped: Flow keeps density in 16-bit floats (Grid.cpp: r16g16b16a16 unless low precision is asked for,
+		// which this module never does), so the measured value is held as it is; a cap here only cut the dense core
+		// of a plume next to the tyre.
+		s.emitter->set_smoke(Math::is_finite(smoke) ? smoke : 0.0f);
 		s.emitter->set_temperature(0.0f);
 		s.emitter->set_couple_rate(30.0f); // a wheel crosses its sphere in a tenth of a second: couple hard
 	}
