@@ -272,22 +272,16 @@ void VegetationMist3D::_step(float p_delta) {
 		for (Cell &c : cells) {
 			_cell_off(c);
 		}
-		if (active_cells > 0 && !weather_map.is_empty()) {
-			Node *map = get_node_or_null(weather_map);
-			if (map && map->has_method(SNAME("set_ground_mist_near"))) {
-				map->call(SNAME("set_ground_mist_near"), Vector3(), 0.0f);
-			}
+		if (active_cells > 0 && !weather_map.is_empty() && WorldContracts::weather()->has_provider()) {
+			WorldContracts::weather()->set_ground_mist_near(Vector3(), 0.0f);
 		}
 		active_cells = 0;
 		return;
 	}
 	const Vector3 centre = t->get_global_position();
-	// The weather map's ground mist yields this patch to the fluid (WeatherMap3D.set_ground_mist_near).
-	if (!weather_map.is_empty()) {
-		Node *map = get_node_or_null(weather_map);
-		if (map && map->has_method(SNAME("set_ground_mist_near"))) {
-			map->call(SNAME("set_ground_mist_near"), centre, level > 0.0f && active_cells > 0 ? mist_range : 0.0f);
-		}
+	// The weather's ground mist yields this patch to the fluid (WorldWeather.set_ground_mist_near).
+	if (!weather_map.is_empty() && WorldContracts::weather()->has_provider()) {
+		WorldContracts::weather()->set_ground_mist_near(centre, level > 0.0f && active_cells > 0 ? mist_range : 0.0f);
 	}
 	const Vector2i mid = mist_key(centre, mist_cell);
 	const int r = int(Math::ceil(mist_range / mist_cell));

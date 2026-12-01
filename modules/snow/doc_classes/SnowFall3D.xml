@@ -181,7 +181,7 @@
 			The threshold wind for blowing snow in m/s at 10 m; negative uses Li and Pomeroy's relation to the air temperature.
 		</member>
 		<member name="turbulence" type="float" setter="set_turbulence" getter="get_turbulence" default="1.0">
-			Scale of the turbulent eddies flakes and drifting snow ride on top of the weather wind (Kraichnan's random Fourier modes, σ = 2.5 u*).
+			Scale of the turbulent eddies flakes and drifting snow ride on top of the weather wind (Kraichnan's random Fourier modes) at the weather map's gust spread ([method WeatherMap3D.get_sigma_u]); none without a map.
 		</member>
 	</members>
 </class>
