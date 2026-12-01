@@ -885,13 +885,23 @@ float weather_wetness_at(vec3 p_world_pos) {
 		code += get_frost_sampling_code();
 	}
 	code += R"(
-// Wet surfaces, Lagarde 2013 ("Water drop 3b"): water in the pores darkens porous surfaces and smooths them.
-// p_normal_y is the world normal's up component (undersides catch less rain).
+// Wet surfaces. p_normal_y is the world normal's up component (undersides catch less rain).
+// Wet darkening (Lekner and Dorf 1988, Appl. Opt. 27, 1278): light the wet surface scatters back meets the water's
+// surface from below, and a share p of it is reflected back down to be absorbed again. For a dry albedo a, the wet one
+// is a (1 - p) / (1 - p a) (their eq. 1; the film's own front reflection is the BRDF's specular). p = 0.475 for water
+// (their eq. 9, isotropic light, n 1.333). Dark materials darken more in proportion: 0.6 goes to 0.44, 0.2 to 0.12.
+// It matches Angstrom's (1925) measured dry and wet sand (0.182 to 0.091; this gives 0.105) and black mould (0.141
+// to 0.084; 0.079). The share of the surface the water wets: porosity from 0.5 up wets through; below, a waxy or
+// hydrophobic face beads instead (not measured: a mapping, docs/ideas/param-audit-valence.md).
+// The path tracer and the raster share rain_wet_albedo() and rain_wet_share() (raytracing_rain_inc.glsl); the lines
+// are repeated here for shaders without the rain functions. Smoothing: Lagarde 2013 ("Water drop 3b"), not measured.
+vec3 weather_wet_albedo(vec3 p_albedo) {
+	return p_albedo * 0.525 / (1.0 - 0.475 * p_albedo);
+}
 void weather_wetness_apply(float p_wet, float p_normal_y, float p_metallic, float p_porosity, inout vec3 r_albedo, inout float r_roughness) {
 	float wet = clamp(p_wet, 0.0, 1.0) * smoothstep(-0.6, 0.2, p_normal_y);
-	float wet_factor = mix(1.0, 0.2, (1.0 - p_metallic) * p_porosity);
-	r_albedo *= mix(1.0, wet_factor, wet);
-	r_roughness *= mix(1.0, wet_factor, 0.5 * wet);
+	r_albedo = mix(r_albedo, weather_wet_albedo(r_albedo), wet * (1.0 - p_metallic) * smoothstep(0.0, 0.5, p_porosity));
+	r_roughness *= mix(1.0, mix(1.0, 0.2, (1.0 - p_metallic) * p_porosity), 0.5 * wet);
 }
 
 // Hoarfrost: ice crystals grown from the air on the faces that see the sky (they cool by radiation), white and
@@ -1097,7 +1107,7 @@ float weather_glaze_apply(float p_mm, float p_porosity, float p_metallic, inout 
 	if (cover <= 0.0) {
 		return 0.0;
 	}
-	r_albedo *= mix(1.0, mix(1.0, 0.2, (1.0 - p_metallic) * p_porosity), cover);
+	r_albedo = mix(r_albedo, r_albedo * 0.525 / (1.0 - 0.475 * r_albedo), cover * (1.0 - p_metallic) * smoothstep(0.0, 0.5, p_porosity)); // Lekner and Dorf 1988 (weather_wetness_apply())
 	r_roughness = mix(r_roughness, 0.06, cover);
 	r_specular = mix(r_specular, 0.225, cover);
 	return cover * smoothstep(0.5, 6.0, p_mm);
@@ -3662,10 +3672,11 @@ void fragment() {)";
 	}
 	if (features[FEATURE_GROUND_DEFORM]) {
 		if (!features[FEATURE_WETNESS]) {
-			// Pore water (sand stage 4) darkens and smooths the sand by Lagarde's porous model, porosity 0.6.
+			// Pore water (sand stage 4) darkens the sand (Lekner and Dorf 1988, as weather_wetness_apply(); sand wets
+			// through) and smooths it (Lagarde 2013, porosity 0.6).
 			code += R"(	{
 		float gw_f = mix(1.0, 0.2, (1.0 - METALLIC) * 0.6);
-		ALBEDO *= mix(1.0, gw_f, ground_wet.x);
+		ALBEDO = mix(ALBEDO, ALBEDO * 0.525 / (1.0 - 0.475 * ALBEDO), ground_wet.x * (1.0 - METALLIC));
 		ROUGHNESS *= mix(1.0, gw_f, 0.5 * ground_wet.x);
 	}
 )";

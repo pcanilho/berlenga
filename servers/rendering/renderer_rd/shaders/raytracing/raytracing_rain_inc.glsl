@@ -8,11 +8,13 @@
 // v = 9.65 - 10.3 exp(-0.6 D) m/s, so the drops reaching a square metre each second between sizes
 // D1 and D2 are the integral of N(D) v(D), in closed form below (about 3,000 above 0.5 mm at 10 mm/h).
 //
-// The rings: each impact sends out a gravity-capillary wave packet (Le Mehaute 1988, JFM 197). Its
-// waves sit near the dispersion minimum of water, wavelength about 1.7 cm and speed about 0.23 m/s,
-// so the rings grow at that speed whatever the drop; bigger drops make taller, longer-lived rings with
-// longer waves. The packet spreads as it travels (dispersion) and its height falls with the square
-// root of its radius (energy spread round a growing circle) and with viscous damping.
+// The rings, as measured: Craeye, Sobieski, Bliven and Guissard (1999, IEEE J. Oceanic Eng. 24(3)) imaged the rings of
+// 2.2 and 2.8 mm drops at terminal speed on still water. Both sizes ring at the same wavenumber, 0.2 /mm (wavelength
+// 3.1 cm); 0.8 s after impact the crest group is 11 to 13 cm out (0.15 m/s, the group speed), about 6 cm wide, and
+// 0.1 mm high for 2.8 mm drops, 0.05 mm for 2.2 mm (the height goes as the drop's momentum to the 1.15th power, their
+// two sizes' ratio). Away from that time the packet keeps its energy over a growing ring: its height falls as
+// 1 / sqrt(radius x width), the width spreading by dispersion, and viscosity takes 2 nu k^2 = 0.087 /s (Lamb 1932,
+// 348). Drawn out to 1.75 s, where the ring is down to half its height at 0.8 s.
 //
 // Drawn as Lagarde's (2013, Remember Me) ring layers: a jittered grid per drop-size class where each
 // cell runs one ring at a time, period its life, at a random phase. The rate sets how many cells are
@@ -47,18 +49,18 @@ float rain_impact_flux(float p_rate, float p_d1, float p_d2) {
 	return max(8000.0 * f, 0.0) * clamp(p_rate / 0.01, 0.0, 1.0);
 }
 
-// The slope (dh/dx, dh/dz) of one ring p_age seconds old at offset p_d from its impact.
+// The slope (dh/dx, dh/dz) of one ring p_age seconds old at offset p_d from its impact; p_slope its crest's slope at
+// 0.8 s (Craeye et al. 1999's time).
 vec2 rain_ring_slope(vec2 p_d, float p_age, float p_life, float p_wavelength, float p_slope) {
 	float r = length(p_d);
-	float front = 0.004 + 0.23 * p_age;
-	float sig = p_wavelength * (0.7 + 1.3 * p_age / p_life);
+	float front = 0.004 + 0.15 * p_age;
+	float sig = 0.01 + 0.033 * p_age;
 	float x = r - front;
 	if (abs(x) > 3.0 * sig) {
 		return vec2(0.0);
 	}
 	float k = 6.2831853 / p_wavelength;
-	float u = 1.0 - p_age / p_life;
-	float g = u * u * sqrt(0.02 / (0.02 + 0.23 * p_age));
+	float g = min(sqrt(0.124 * 0.0364 / (front * sig)), 3.0) * exp(-0.087 * (p_age - 0.8)) * (1.0 - smoothstep(0.7, 1.0, p_age / p_life));
 	float s = p_slope * g * (-sin(k * x) - 2.0 * x / (k * sig * sig) * cos(k * x)) * exp(-x * x / (sig * sig));
 	return s * p_d / max(r, 1e-4);
 }
@@ -88,10 +90,12 @@ vec2 rain_ring_layer(vec2 p_xz, float p_time, float p_cell, float p_life, float 
 }
 
 // Rings from rain at p_rate mm/h (liquid) at world p_xz and time p_time (s): (dh/dx, dh/dz, the slope
-// variance left to the roughness). Three classes: drops 0.5 to 1 mm, 1 to 2 mm and above 2 mm. Each
-// class's cell is (front + three packet widths at the end of its life) / 1.15, so its rings stay in
-// the 3 x 3 cells around the point; its variance constant is the ring's integral of slope squared over
-// area and life (numerically, at unit peak slope), times the mean square of the 0.6 to 1.4 size spread.
+// variance left to the roughness). Three classes: drops 0.5 to 1 mm, 1 to 2 mm and above 2 mm, each at its mean
+// Marshall-Palmer size at 10 mm/h (0.70, 1.31 and 2.4 mm). Crest slope k h at 0.8 s: h from Craeye's 0.1 mm at 2.8 mm
+// by momentum (D^3 v)^1.15: 0.054 mm at 2.4 mm, 0.0044 at 1.31, 0.00027 at 0.70 (the last two extrapolated below their
+// sizes). Each class's cell is (front + three packet widths at the end of its life) / 1.15, so its rings stay in the
+// 3 x 3 cells around the point; the variance constant is the ring's integral of slope squared over area and life
+// (numerically, at unit crest slope), times the mean square of the 0.6 to 1.4 size spread.
 vec3 rain_ripples(vec2 p_xz, float p_time, float p_rate, float p_footprint) {
 	if (p_rate < 0.01) {
 		return vec3(0.0);
@@ -100,11 +104,11 @@ vec3 rain_ripples(vec2 p_xz, float p_time, float p_rate, float p_footprint) {
 	for (int i = 0; i < 3; i++) {
 		float d1 = i == 0 ? 0.5 : (i == 1 ? 1.0 : 2.0);
 		float d2 = i == 0 ? 1.0 : (i == 1 ? 2.0 : 8.0);
-		float life = i == 0 ? 0.45 : (i == 1 ? 0.7 : 1.0);
-		float wl = i == 0 ? 0.012 : (i == 1 ? 0.016 : 0.022);
-		float s0 = i == 0 ? 0.10 : (i == 1 ? 0.18 : 0.28);
-		float cell = i == 0 ? 0.16 : (i == 1 ? 0.23 : 0.32);
-		float kappa = i == 0 ? 4.35e-5 : (i == 1 ? 1.02e-4 : 2.21e-4);
+		const float life = 1.75;
+		const float wl = 0.0314;
+		float s0 = i == 0 ? 5.4e-5 : (i == 1 ? 8.8e-4 : 0.0108);
+		const float cell = 0.41;
+		const float kappa = 0.0247;
 		float flux = rain_impact_flux(p_rate, d1, d2);
 		float n = flux * cell * cell * life; // impacts per cell and period
 		float variance = flux * s0 * s0 * kappa * 1.0533;
@@ -147,6 +151,21 @@ vec2 water_impact_ripple(vec2 p_xz, vec4 p_impact, float p_footprint) {
 	float shown = 1.0 - smoothstep(0.3 * wl, wl, p_footprint);
 	float s = 0.3 * p_impact.w * shown * g * (-sin(k * x) - 2.0 * x / (k * sig * sig) * cos(k * x)) * exp(-x * x / (sig * sig));
 	return s * d / max(r, 1e-4);
+}
+
+// Wet darkening (Lekner and Dorf 1988, Appl. Opt. 27, 1278): light the wet surface scatters back meets the water's
+// surface from below, and a share p of it is reflected back down to be absorbed again. For a dry albedo a, the wet one
+// is a (1 - p) / (1 - p a) (their eq. 1; the film's own front reflection is the BRDF's specular). p = 0.475 for water
+// (their eq. 9, isotropic light, n 1.333). Dark materials darken more in proportion: 0.6 goes to 0.44, 0.2 to 0.12.
+// It matches Angstrom's (1925) measured dry and wet sand (0.182 to 0.091; this gives 0.105) and black mould (0.141
+// to 0.084; 0.079). The share of the surface the water wets: porosity from 0.5 up wets through; below, a waxy or
+// hydrophobic face beads instead (not measured: a mapping, docs/ideas/param-audit-valence.md).
+vec3 rain_wet_albedo(vec3 p_albedo) {
+	return p_albedo * 0.525 / (1.0 - 0.475 * p_albedo);
+}
+
+float rain_wet_share(float p_porosity, float p_metallic) {
+	return (1.0 - p_metallic) * smoothstep(0.0, 0.5, p_porosity);
 }
 
 // A roughness that also carries p_variance of unresolved slope (Beckmann alpha^2 = 2 sigma^2, added to

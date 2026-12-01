@@ -3139,7 +3139,7 @@ void fragment() {
 		c += "\tweather_frost_apply(weather_frost_at(wp), wn.y, albedo, rough);\n";
 		c += "\tweather_rime_apply(weather_rime_at(wp) * (1.0 - smoothstep(0.5, 0.85, wn.y)), wn, wp, albedo, rough);\n";
 	} else if (ground_deform_enabled) {
-		c += "\t{\n\t\tfloat gw_f = mix(1.0, 0.2, porosity);\n\t\talbedo *= mix(1.0, gw_f, tm_gwet);\n\t\trough *= mix(1.0, gw_f, 0.5 * tm_gwet);\n\t}\n";
+		c += "\t{\n\t\tfloat gw_f = mix(1.0, 0.2, porosity);\n\t\talbedo = mix(albedo, albedo * 0.525 / (1.0 - 0.475 * albedo), tm_gwet * smoothstep(0.0, 0.5, porosity)); // Lekner and Dorf 1988\n\t\trough *= mix(1.0, gw_f, 0.5 * tm_gwet);\n\t}\n";
 	}
 	if (ground_deform_enabled) {
 		// The salt crust round still water in a dry climate (GroundSurface3D salt_crusts).
