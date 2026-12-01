@@ -375,6 +375,13 @@
 				Sets how far round the follow target a layer is built.
 			</description>
 		</method>
+		<method name="shore_median_size" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="tan_beta" type="float" />
+			<description>
+				The median grain size (m) a beach face of slope [param tan_beta] carries, from the measured slope and grain size curve of Bujan, Cox and Masselink (2019). Flatter than 0.06 is fine sand; 0.2 and steeper hold 256 mm boulders. The shore layer and the ground detail size their beach stones from it.
+			</description>
+		</method>
 		<method name="trigger_rockfall">
 			<return type="Node" />
 			<param index="0" name="position" type="Vector3" />
