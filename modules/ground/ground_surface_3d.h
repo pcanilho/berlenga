@@ -814,7 +814,7 @@ private:
 	double far_age[FAR_PHASES] = {};
 	void _far_update(double p_delta, const LocalVector<Node *> &p_sources, const WorldWeather *p_weather);
 	float _far_pore_at(float p_x, float p_z) const;
-	float _pore_step(float p_s, float p_depth, float p_contact, float p_dt, float &r_table) const;
+	float _pore_step(float p_s, float p_depth, float p_contact, float p_dt, float p_evaporation, float &r_table) const;
 	static float _value_noise(float p_x, float p_z);
 	float _subsoil_factor(float p_x, float p_z) const;
 	// The look of the pore water (Lagarde 2013): ground_wet_map, n x (n + 1) RGBAF, R wetness, G the saturation (the standing film from 0.95, taken after filtering),
@@ -1018,6 +1018,7 @@ public:
 	// AP-42 13.2.2's unpaved-road dust (equation 1a, PM-30): kg per metre a vehicle of p_weight kg travels over a
 	// surface of p_silt_percent silt (clamped to the equation's tested 1.8 to 25.2%).
 	static float unpaved_dust_per_metre(float p_silt_percent, float p_weight);
+	float get_evaporation_rate() const { return _evaporation(); } // m/s, Penman (aerodynamic) at the weather point
 	void take_dust(LocalVector<Dust> &r_dust);
 	// A near-field dust node (PhysXGroundDust3D) claims the dust lifted within p_radius of p_center, renewed each
 	// physics frame; that dust goes to take_near_dust() instead of take_dust(). A claim not renewed for two

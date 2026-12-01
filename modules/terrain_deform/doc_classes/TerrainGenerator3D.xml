@@ -1200,7 +1200,7 @@
 		<member name="seed" type="int" setter="set_seed" getter="get_seed" default="0">
 			Seed of the starting roughness. Different seeds give different drainage networks on the same uplift.
 		</member>
-		<member name="shelf_slope" type="float" setter="set_shelf_slope" getter="get_shelf_slope" default="0.03">
+		<member name="shelf_slope" type="float" setter="set_shelf_slope" getter="get_shelf_slope" default="0.003">
 			Slope added to the seabed past the surf zone (300 m offshore).
 		</member>
 		<member name="size" type="Vector2" setter="set_size" getter="get_size" default="Vector2(4096, 4096)">
