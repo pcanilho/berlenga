@@ -7786,6 +7786,11 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	node->set("material_override", mat);
 	node->set("auto_mass", false);
 	node->set("mass", mass);
+	// Rock on rock: friction 0.85, Byerlee's law at the low normal stress of a fall (Byerlee 1978, "Friction of
+	// rocks", Pure Appl. Geophys. 116); restitution 0.35, the middle of the 0.2 to 0.5 measured for rock blocks
+	// dropped on rock slabs (Asteriou, Saroglou and Tsiambaos 2012, Int. J. Rock Mech. Min. Sci. 54).
+	node->set("friction", 0.85);
+	node->set("bounce", 0.35);
 	// A ledge slab that fails: a cantilever breaks at its root, where the bending moment is greatest, along the joint
 	// or stress-release crack over the bench's edge (cantilever failure of undercut caprock and notched cliffs: Young
 	// and Ashford 2008, Stock et al. 2012; toppling of the joint blocks, Lamb and Dietrich 2009). Its back stays held
