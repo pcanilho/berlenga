@@ -123,6 +123,24 @@ float SnowCover3D::lake_ice_growth(float p_ice, float p_air_celsius, float p_sno
 	return MIN(Math::sqrt(a * a + grow) - ICE_CONDUCTIVITY * r0, ICE_MAX);
 }
 
+float SnowCover3D::fresh_albedo() {
+	return ALBEDO_FRESH;
+}
+
+float SnowCover3D::aged_albedo(float p_albedo, bool p_wet, float p_hours) {
+	const float old = p_wet ? ALBEDO_OLD_WET : ALBEDO_OLD_DRY;
+	return p_albedo > old ? (p_albedo - old) * Math::exp(-SETTLE_RATE * p_hours) + old : p_albedo;
+}
+
+float SnowCover3D::refreshed_albedo(float p_albedo, float p_snow_mm) {
+	return p_albedo + (ALBEDO_FRESH - p_albedo) * MIN(MAX(p_snow_mm, 0.0f) / SNOW_REFRESH_MM, 1.0f);
+}
+
+float SnowCover3D::settled_density(float p_density, float p_depth, bool p_wet, float p_hours) {
+	const float rho_max = (p_wet ? 700.0f : 450.0f) - 204.7f / MAX(p_depth, 1e-3f) * (1.0f - Math::exp(-p_depth / 0.673f));
+	return p_density < rho_max ? (p_density - rho_max) * Math::exp(-SETTLE_RATE * p_hours) + rho_max : p_density;
+}
+
 float SnowCover3D::new_snow_density(float p_celsius) {
 	// Hedstrom and Pomeroy (1998): 67.92 + 51.25 exp(T / 2.59) kg/m3, cold snow light, warm snow wet and dense.
 	return CLAMP(67.92f + 51.25f * Math::exp(MIN(p_celsius, 3.0f) / 2.59f), 50.0f, 250.0f);
@@ -862,7 +880,7 @@ void SnowCover3D::_update_row(uint32_t p_row, void *p_unused) {
 			_layers_push(i, snow, rho_new, packing && t < 0.0f && drift_index(in.wind_speed, rho_new, 1.0f) > 0.0f ? LAYER_WIND : LAYER_NEW);
 			swe = (swe > SWE_MIN ? swe : 0.0f) + snow;
 			rho = swe / MAX(depth_old + depth_new, 1e-6f);
-			alb += (ALBEDO_FRESH - alb) * MIN(snow / SNOW_REFRESH_MM, 1.0f);
+			alb = refreshed_albedo(alb, snow);
 		}
 
 		// Impurities (light-absorbing particles): deposition lands on the surface; new snow buries what is there
@@ -1037,16 +1055,8 @@ void SnowCover3D::_update_row(uint32_t p_row, void *p_unused) {
 		// Settling (CLASS): toward a maximum density that grows with depth, higher in wet snow.
 		const bool wet = melting || liq > 0.01f;
 		if (swe > SWE_MIN) {
-			const float depth = swe / rho;
-			const float rho_max = (wet ? 700.0f : 450.0f) - 204.7f / MAX(depth, 1e-3f) * (1.0f - Math::exp(-depth / 0.673f));
-			const float k = Math::exp(-SETTLE_RATE * in.dt_h);
-			if (rho < rho_max) {
-				rho = (rho - rho_max) * k + rho_max;
-			}
-			const float alb_old = wet ? ALBEDO_OLD_WET : ALBEDO_OLD_DRY;
-			if (alb > alb_old) {
-				alb = (alb - alb_old) * k + alb_old;
-			}
+			rho = settled_density(rho, swe / rho, wet, in.dt_h);
+			alb = aged_albedo(alb, wet, in.dt_h);
 		}
 
 		if (swe <= SWE_MIN) {
@@ -5698,6 +5708,10 @@ void SnowCover3D::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("cornice_failed", PropertyInfo(Variant::VECTOR3, "position"), PropertyInfo(Variant::VECTOR3, "direction"), PropertyInfo(Variant::FLOAT, "length"), PropertyInfo(Variant::FLOAT, "mass")));
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("snowfall_fraction", "celsius", "humidity"), &SnowCover3D::snowfall_fraction);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("new_snow_density", "celsius"), &SnowCover3D::new_snow_density);
+	ClassDB::bind_static_method("SnowCover3D", D_METHOD("fresh_albedo"), &SnowCover3D::fresh_albedo);
+	ClassDB::bind_static_method("SnowCover3D", D_METHOD("aged_albedo", "albedo", "wet", "hours"), &SnowCover3D::aged_albedo);
+	ClassDB::bind_static_method("SnowCover3D", D_METHOD("refreshed_albedo", "albedo", "snow_mm"), &SnowCover3D::refreshed_albedo);
+	ClassDB::bind_static_method("SnowCover3D", D_METHOD("settled_density", "density", "depth", "wet", "hours"), &SnowCover3D::settled_density);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("lake_ice_growth", "ice", "air_celsius", "snow_depth", "snow_density", "hours"), &SnowCover3D::lake_ice_growth);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("snow_conductivity", "density"), &SnowCover3D::snow_conductivity);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("holding_depth", "slope_degrees", "min_mm", "decay"), &SnowCover3D::holding_depth);

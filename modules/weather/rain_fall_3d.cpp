@@ -934,7 +934,8 @@ void RainFall3D::_update(double p_delta) {
 	// Past the budget each streak stands for several drops (energy kept, up to eight).
 	cur_weight = CLAMP(wanted / MAX(float(max_drops), 1.0f), 1.0f, 8.0f);
 	cur_wind10 = weather ? weather->get_wind_at(center, 10.0f).length() : 0.0f;
-	const float turb = turbulence * 2.5f * 0.41f * cur_wind10 / Math::log(10.0f / 0.03f);
+	// The map's sigma_u (2.4 u* over its roughness), the gusts' own.
+	const float turb = turbulence * (weather ? weather->get_sigma_u(cur_wind10) : 0.0f);
 	turb_clock += p_delta;
 	for (Ref<ShaderMaterial> m : { fall_process, drip_process }) {
 		m->set_shader_parameter("box_center", center);

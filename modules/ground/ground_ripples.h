@@ -33,12 +33,14 @@
 class GroundRipples {
 public:
 	// Saltation over flat dry sand, shared with the streamers: u* from the wind at 10 m by the log law over
-	// rippled sand (z0 0.1 mm), Bagnold's threshold for fine sand (u*t 0.2 m/s, about 5.7 m/s at 10 m), and
-	// Lettau and Lettau's (1978) flux Q = C (rho_air / g) u*^2 (u* - u*t), kg/m/s.
+	// rippled sand (z0 0.1 mm), Bagnold's impact threshold for fine sand (u*t 0.2 m/s, about 5.7 m/s at 10 m; A 0.082
+	// on 0.25 mm quartz), and White's (1979, JGR 84) wind-tunnel flux Q = 2.61 (rho_air / g) (u* - u*t) (u* + u*t)^2,
+	// kg/m/s (about 1e-5 m2/s of sand at 10 m/s, the field flux; it read 2.6 u*^2 (u* - u*t) before, White's constant
+	// on a shape without his (1 + u*t / u*)^2, two and a half times too little).
 	static constexpr float SAND_Z0 = 1e-4f;
 	static constexpr float SAND_USTAR_T = 0.2f;
 	static float friction_speed(float p_wind10) { return 0.4f * MAX(p_wind10, 0.0f) / Math::log(10.0f / SAND_Z0); }
-	static float saltation_flux(float p_ustar) { return p_ustar > SAND_USTAR_T ? 2.6f * (1.2f / 9.81f) * p_ustar * p_ustar * (p_ustar - SAND_USTAR_T) : 0.0f; }
+	static float saltation_flux(float p_ustar) { return p_ustar > SAND_USTAR_T ? 2.61f * (1.2f / 9.81f) * (p_ustar - SAND_USTAR_T) * (p_ustar + SAND_USTAR_T) * (p_ustar + SAND_USTAR_T) : 0.0f; }
 
 	float cell = 0.0125f; // m
 	int n = 320; // cells across

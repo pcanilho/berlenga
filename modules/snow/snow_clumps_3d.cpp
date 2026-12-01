@@ -35,8 +35,8 @@ constexpr float CLUMP_FILL = 0.3f; // a clump's volume over its size cubed (a fl
 constexpr float MIN_SIZE = 0.01f; // m: smaller melts away or reads as the rim itself
 constexpr float MAX_SIZE = 0.1f;
 constexpr float SINK = 0.15f; // of its size, sat into the snow it fell on
+constexpr float WATER_DENSITY = 1000.0f; // kg/m3
 constexpr float DEGREE_DAY = 0.004f; // m water a day per degree above 0 (snow, Hock 2003: 3-6 mm/d/C)
-constexpr float CLUMP_DENSITY = 400.0f; // kg/m3, sintered lumps
 constexpr float PARK_MARGIN = 4.0f; // m past the print field before a clump is kept away
 
 float _hash01(uint32_t p_h) {
@@ -54,14 +54,15 @@ float _lump(const Vector3 &p_dir, uint32_t p_seed) {
 	const Vector3 f = p.floor();
 	const Vector3 t = p - f;
 	const Vector3 s = t * t * (Vector3(3, 3, 3) - t * 2.0f);
+	const float sx = float(s.x), sy = float(s.y), sz = float(s.z);
 	float v[8];
 	for (int i = 0; i < 8; i++) {
 		const int x = int(f.x) + (i & 1), y = int(f.y) + ((i >> 1) & 1), z = int(f.z) + ((i >> 2) & 1);
 		v[i] = _hash01(uint32_t(x * 73856093) ^ uint32_t(y * 19349663) ^ uint32_t(z * 83492791) ^ (p_seed * 2654435761u));
 	}
-	const float x0 = Math::lerp(Math::lerp(v[0], v[1], s.x), Math::lerp(v[2], v[3], s.x), s.y);
-	const float x1 = Math::lerp(Math::lerp(v[4], v[5], s.x), Math::lerp(v[6], v[7], s.x), s.y);
-	return Math::lerp(x0, x1, s.z) * 2.0f - 1.0f;
+	const float x0 = Math::lerp(Math::lerp(v[0], v[1], sx), Math::lerp(v[2], v[3], sx), sy);
+	const float x1 = Math::lerp(Math::lerp(v[4], v[5], sx), Math::lerp(v[6], v[7], sx), sy);
+	return Math::lerp(x0, x1, sz) * 2.0f - 1.0f;
 }
 
 } // namespace
@@ -154,6 +155,12 @@ Ref<ArrayMesh> SnowClumps3D::make_shape(int p_seed) {
 	mesh.instantiate();
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
 	return mesh;
+}
+
+// How much a lump's size shrinks in p_hours at p_celsius: Hock's (2003) degree-day melt for snow, 4 mm water a day
+// per degree (3-6 measured), off both sides, as depth of a lump at p_density.
+float SnowClumps3D::thaw_shrink(float p_celsius, float p_hours, float p_density) {
+	return p_celsius > 0.0f && p_hours > 0.0f ? 2.0f * DEGREE_DAY * p_celsius * p_hours / 24.0f * WATER_DENSITY / CLAMP(p_density, 50.0f, 917.0f) : 0.0f;
 }
 
 // Whether pushed snow holds together as lumps, 0..1. Grains sinter into a skeleton as the pack settles (dense
@@ -280,11 +287,10 @@ void SnowClumps3D::_age(SnowSurface3D *p_surface, SnowCover3D *p_cover) {
 		Clump &c = clumps[i];
 		bool gone = false;
 		if (p_cover && hours > 0.0f) {
-			// A thaw takes it from the outside in (degree days on the lump's surface, both sides).
+			// A thaw takes it from the outside in (degree days on the lump's surface, both sides). A lump is a
+			// piece of the pack it broke from, so it melts at that pack's density (mass balance, no constant).
 			const float t = p_cover->get_air_temperature_at(c.position);
-			if (t > 0.0f) {
-				c.size -= 2.0f * DEGREE_DAY * t * hours / 24.0f * 1000.0f / CLUMP_DENSITY;
-			}
+			c.size -= thaw_shrink(t, hours, p_cover->get_density_at(c.position));
 			c.buried += p_cover->get_new_snow_at(c.position);
 			gone = c.size < MIN_SIZE * 0.5f || c.buried > 0.6f * c.size;
 		}
@@ -356,9 +362,9 @@ void SnowClumps3D::_draw() {
 	for (const Clump &c : clumps) {
 		const Basis b = c.basis.scaled(Vector3(c.size, c.size, c.size));
 		LocalVector<float> &out = lump_draw.buffers[c.shape % SHAPES];
-		const float row[12] = { b.rows[0].x, b.rows[0].y, b.rows[0].z, c.position.x, b.rows[1].x, b.rows[1].y, b.rows[1].z, c.position.y, b.rows[2].x, b.rows[2].y, b.rows[2].z, c.position.z };
+		const real_t row[12] = { b.rows[0].x, b.rows[0].y, b.rows[0].z, c.position.x, b.rows[1].x, b.rows[1].y, b.rows[1].z, c.position.y, b.rows[2].x, b.rows[2].y, b.rows[2].z, c.position.z };
 		for (int k = 0; k < 12; k++) {
-			out.push_back(row[k]);
+			out.push_back(float(row[k]));
 		}
 	}
 	lump_draw.commit();
@@ -510,6 +516,7 @@ void SnowClumps3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_update_msec_worst"), &SnowClumps3D::get_update_msec_worst);
 	ClassDB::bind_method(D_METHOD("get_update_runs"), &SnowClumps3D::get_update_runs);
 	ClassDB::bind_static_method("SnowClumps3D", D_METHOD("cohesion", "density", "wetness", "temperature"), &SnowClumps3D::cohesion);
+	ClassDB::bind_static_method("SnowClumps3D", D_METHOD("thaw_shrink", "celsius", "hours", "density"), &SnowClumps3D::thaw_shrink);
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "surface", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "SnowSurface3D"), "set_surface", "get_surface");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "is_enabled");

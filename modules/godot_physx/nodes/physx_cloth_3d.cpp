@@ -48,19 +48,13 @@
 #include "modules/modules_enabled.gen.h" // For weather.
 #include "modules/world/world_contracts.h"
 
-// Map a friendly 0..1 stiffness to XPBD compliance (m/N). 1 -> rigid, 0 -> slack.
-static float _stiffness_to_compliance(float p_stiffness, float p_max_compliance) {
-	const float s = CLAMP(p_stiffness, 0.0f, 1.0f);
-	return (1.0f - s) * (1.0f - s) * p_max_compliance;
-}
-
 void PhysXCloth3D::_apply_solver_settings() {
 	XPBDClothSolver::Settings s;
 	s.substeps = MAX(substeps, 1);
-	s.stretch_compliance = _stiffness_to_compliance(stiffness, 5.0e-3f);
-	s.shear_compliance = _stiffness_to_compliance(shear_stiffness, 2.0e-1f);
+	s.stretch_compliance = XPBDClothSolver::stiffness_to_compliance(stiffness, XPBDClothSolver::STRETCH_COMPLIANCE_MAX);
+	s.shear_compliance = XPBDClothSolver::stiffness_to_compliance(shear_stiffness, XPBDClothSolver::SHEAR_COMPLIANCE_MAX);
 	// Water softens the fibres (it plasticises cellulose: wet cotton bends about half as stiffly) and adds its weight.
-	s.bend_compliance = _stiffness_to_compliance(bend_stiffness * (1.0f - 0.5f * wet.effective()), 6.0e-1f);
+	s.bend_compliance = XPBDClothSolver::stiffness_to_compliance(bend_stiffness * (1.0f - 0.5f * wet.effective()), XPBDClothSolver::BEND_COMPLIANCE_MAX);
 	s.damping = MAX(damping, 0.0f);
 	s.drag = MAX(drag, 0.0f);
 	s.lift = MAX(lift, 0.0f);

@@ -414,6 +414,7 @@ Files: modules/ground/*
  modules/godot_physx/nodes/physx_ground_grains_3d.h
  modules/godot_physx/tests/test_flow_loader.h
  modules/godot_physx/tests/test_xpbd_cloth_grid.h
+ modules/godot_physx/tests/test_xpbd_cloth_kes.h
  modules/godot_physx/water/flow_poisson.cpp
  modules/godot_physx/water/flow_poisson.h
  modules/godot_physx/water/oasis_springs_3d.cpp

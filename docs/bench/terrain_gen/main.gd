@@ -50,6 +50,19 @@ func _ready() -> void:
 		_time()
 		get_tree().quit()
 		return
+	if args.has("measured"):
+		# --measured: the generator's and the landscape's physical defaults against measured ranges (the sources are in
+		# docs/ideas/terrain-parameters.md). A value with no measured source is listed there, not checked here.
+		_measured_checks()
+		print("%d checks, %d failed" % [checks, failures])
+		print("PASS" if failures == 0 else "FAIL")
+		get_tree().quit(1 if failures else 0)
+		return
+	if args.has("spectrum"):
+		_build_generator(float(args.get("cell", "16")))
+		await _spectrum()
+		get_tree().quit(1 if failures else 0)
+		return
 	if args.has("terrain3d") and not ClassDB.class_exists("Terrain3D"):
 		print("SKIP: Terrain3D is not installed in this project (addons/terrain_3d).")
 		get_tree().quit(0)
@@ -2603,3 +2616,168 @@ func _landscape_time() -> void:
 		var p := Vector3(randf_range(-1900, 1900), 0, randf_range(-1900, 1900)).snapped(Vector3(ls.spacing, 1, ls.spacing))
 		probe_err = maxf(probe_err, absf(ls.get_height(p) - gen.get_height(p)))
 	print("heights against the generator at 200 grid points: worst %.4f m" % probe_err)
+
+
+func _in(v: float, lo: float, hi: float, what: String) -> void:
+	check(v >= lo and v <= hi, "%s = %s, measured %s to %s" % [what, str(v), str(lo), str(hi)])
+
+
+func _measured_checks() -> void:
+	var g := TerrainGenerator3D.new()
+	# Rivers: stream power with concavity m/n 0.35 to 0.6 (Whipple 2004; Harel et al. 2016, about 0.45), K for
+	# m = 0.5 from 1e-7 to 1e-4 /yr (Stock and Montgomery 1999).
+	_in(g.area_exponent / g.flow_exponent, 0.35, 0.6, "concavity m/n")
+	_in(g.erodibility, 1e-7, 1e-4, "erodibility K")
+	# Uplift of active ranges, 0.5 to 10 mm/yr (Alps 1 to 2, Himalaya up to 10; Burbank and Anderson 2011).
+	_in(g.uplift, 0.5, 10.0, "uplift mm/yr")
+	# Soil creep diffusivity, 0.001 to 0.05 m2/yr (Fernandes and Dietrich 1997; Roering et al. 1999; Martin 2000).
+	_in(g.hillslope_diffusion, 0.001, 0.05, "hillslope diffusion m2/yr")
+	# Threshold hillslopes: modal slopes 30 to 40 degrees, critical 1.25 (51 degrees) in Oregon (Burbank et al. 1996;
+	# Roering et al. 1999; Larsen and Montgomery 2012).
+	_in(g.critical_slope, 30.0, 51.0, "critical slope deg")
+	# Soil production: up to about 2.5 mm/yr on rapidly eroding ranges, e-folding depth 0.3 to 0.6 m (Heimsath et
+	# al. 1997; Larsen et al. 2014).
+	_in(g.soil_production, 0.01, 2.5, "soil production mm/yr")
+	_in(g.soil_depth_scale, 0.3, 0.6, "soil production e-folding depth m")
+	# Scree at its angle of repose, 32 to 38 degrees (Statham 1976; Carson 1977).
+	_in(g.talus_angle, 32.0, 38.0, "talus angle deg")
+	# Hard over soft rock erodibility: from rock tensile strength squared, 1 to 30 MPa (Sklar and Dietrich 2001).
+	_in(g.strata_hardness, 1.0, 900.0, "strata erodibility ratio")
+	# Glacial abrasion, e = Kg u^l with Kg 2.7e-7 and l 2.02 (Herman et al. 2015): the multiplier keeps it.
+	_in(g.glacial_erosion, 0.5, 2.0, "glacial erosion multiplier")
+	# River width w = a Q^0.5 with a about 7.2 (Moody and Troutman 2002; Leopold and Maddock 1953, 4 to 8).
+	_in(g.river_width_coefficient, 4.0, 9.0, "river width coefficient")
+	# Dean's equilibrium profile, A about 0.1 m^(1/3) for 0.2 mm sand (Dean 1991).
+	_in(g.seabed_profile, 0.06, 0.15, "Dean A")
+	# Foreshore slopes of sand beaches, 0.01 to 0.1 (Bascom 1951).
+	_in(g.beach_slope, 0.01, 0.1, "beach slope")
+	# Baseflow recession constants of springs and aquifers, 10 to 200 days (Tallaksen 1995).
+	_in(g.spring_recession, 10.0, 200.0, "spring recession days")
+	# Open water evaporation in temperate climates, 400 to 1500 mm/yr (Shuttleworth 1993).
+	_in(g.lake_evaporation, 400.0, 1500.0, "lake evaporation mm/yr")
+	# Foredune sand volumes, 20 to 500 m3 per metre of beach (Hesp 2002; Davidson-Arnott 2010).
+	_in(g.dune_supply, 20.0, 500.0, "dune supply m3/m")
+	# The ice ages' ELA from the climate (Ohmura, Kasser and Funk 1992: P = 645 + 296 T + 9 T^2 at the ELA, T the June
+	# to August mean): a summer of 0 C at sea level with 645 mm puts it at sea level; more snow puts it lower.
+	var cr := ClimateRecipe.new()
+	cr.reference_height = 0.0
+	cr.temperature_january = 0.0
+	cr.temperature_july = 0.0
+	cr.precipitation = 645.0
+	g.climate_recipe = cr
+	_in(g.get_climate_ela(), -10.0, 10.0, "climate ELA m, 0 C summer and 645 mm")
+	cr.temperature_july = 17.0
+	cr.temperature_january = 1.0
+	cr.precipitation = 1100.0
+	var e1: float = g.get_climate_ela()
+	cr.precipitation = 2200.0
+	var e2: float = g.get_climate_ela()
+	check(e2 < e1, "climate ELA lower with more snow (%.0f m at 1100 mm, %.0f m at 2200 mm)" % [e1, e2])
+	g.glacial_ela_from_climate = true
+	_in(e2 - g.get_glacial_ela_used(), 899.0, 901.0, "ice ages' ELA below today's, m (Hooke 2011, about 900)")
+	g.free()
+	var l := Landscape3D.new()
+	# Slump scarps 0.3 to 1.5 m (Varnes 1978; Cruden and Varnes 1996); rock ledges of a few decimetres to a metre.
+	_in(l.bank_relief, 0.3, 1.5, "bank relief m")
+	_in(l.cliff_relief, 0.2, 1.5, "cliff relief m")
+	l.free()
+	# Terracettes: treads and risers generally under 1 m (Weihs and Shroder 2011), on slopes of about 25 to 51 degrees.
+	var rise := 2.0 # WorldContracts::TERRACETTE_RISE
+	var tread := 0.28 # WorldContracts::TERRACETTE_TREAD
+	var s36 := tan(deg_to_rad(36.0))
+	var spacing := rise / sin(atan(s36))
+	_in(tread * spacing, 0.3, 1.0, "terracette tread m at 36 deg")
+	var a: Vector3 = GrassField3D.get_terracette_at(Vector3(0, 100, 0), Vector2(0, tan(deg_to_rad(20.0))))
+	var b: Vector3 = GrassField3D.get_terracette_at(Vector3(0, 100, 0), Vector2(0, tan(deg_to_rad(55.0))))
+	check(a.z == 0.0 and b.z == 0.0, "terracettes none at 20 or 55 deg")
+
+
+# In-place radix-2 FFT (re, im of length a power of two).
+func _fft(re: PackedFloat64Array, im: PackedFloat64Array) -> void:
+	var n := re.size()
+	var j := 0
+	for i in range(1, n):
+		var bit := n >> 1
+		while j & bit:
+			j ^= bit
+			bit >>= 1
+		j ^= bit
+		if i < j:
+			var t := re[i]; re[i] = re[j]; re[j] = t
+			t = im[i]; im[i] = im[j]; im[j] = t
+	var ln := 2
+	while ln <= n:
+		var ang := -TAU / ln
+		for i in range(0, n, ln):
+			for k in ln / 2:
+				var wr := cos(ang * k)
+				var wi := sin(ang * k)
+				var ar := re[i + k + ln / 2] * wr - im[i + k + ln / 2] * wi
+				var ai := re[i + k + ln / 2] * wi + im[i + k + ln / 2] * wr
+				re[i + k + ln / 2] = re[i + k] - ar
+				im[i + k + ln / 2] = im[i + k] - ai
+				re[i + k] += ar
+				im[i + k] += ai
+		ln <<= 1
+
+
+# --spectrum: the generated ground's 1D power spectrum along rows (2 m samples over 2048 m, detrended, Hann windowed,
+# averaged over rows across the range), and its log-log slope by band. Erosional topography measures S(k) ~ k^-2
+# (Huang and Turcotte 1989; Pelletier 1997 reviews), steepening below the ridge-valley spacing where creep smooths
+# the hillslopes (Perron, Kirchner and Dietrich 2008). --spectrum-full: the generator's own defaults (tile erosion,
+# strata, glaciers) instead of this bench's fast ones.
+func _spectrum() -> void:
+	if args.has("spectrum-full"):
+		gen.tile_erosion_enabled = true
+		gen.strata_enabled = true
+		gen.deposition = 0.5
+	var t0 := Time.get_ticks_msec()
+	gen.generate()
+	print("generated in %d ms" % (Time.get_ticks_msec() - t0))
+	var n := 1024
+	var dx := float(args.get("spectrum-dx", "2"))
+	var rows := int(args.get("spectrum-rows", "24"))
+	var ps := PackedFloat64Array()
+	ps.resize(n / 2)
+	for r in rows:
+		var z := -1000.0 + 2000.0 * float(r) / float(maxi(rows - 1, 1))
+		var re := PackedFloat64Array()
+		var im := PackedFloat64Array()
+		re.resize(n)
+		im.resize(n)
+		var x0 := -0.5 * n * dx
+		for i in n:
+			re[i] = gen.get_height(Vector3(x0 + i * dx, 0.0, z))
+		# Detrend (least squares line), then a Hann window.
+		var sx := 0.0; var sy := 0.0; var sxx := 0.0; var sxy := 0.0
+		for i in n:
+			sx += i; sy += re[i]; sxx += i * i; sxy += i * re[i]
+		var b := (n * sxy - sx * sy) / (n * sxx - sx * sx)
+		var a := (sy - b * sx) / n
+		for i in n:
+			re[i] = (re[i] - a - b * i) * (0.5 - 0.5 * cos(TAU * i / (n - 1)))
+		_fft(re, im)
+		for k in range(1, n / 2):
+			ps[k] += (re[k] * re[k] + im[k] * im[k]) / rows
+	# Slopes by band (wavelength lo..hi m), least squares in log-log.
+	var bands := [[8.0, 32.0], [32.0, 128.0], [128.0, 512.0], [512.0, 2048.0]]
+	for bd in bands:
+		var xs := []; var ys := []
+		for k in range(1, n / 2):
+			var wl := n * dx / k
+			if wl >= bd[0] and wl <= bd[1] and ps[k] > 0.0:
+				xs.append(log(1.0 / wl)); ys.append(log(ps[k]))
+		if xs.size() < 2:
+			continue
+		var mx := 0.0; var my := 0.0
+		for i in xs.size():
+			mx += xs[i]; my += ys[i]
+		mx /= xs.size(); my /= xs.size()
+		var num := 0.0; var den := 0.0
+		for i in xs.size():
+			num += (xs[i] - mx) * (ys[i] - my); den += (xs[i] - mx) * (xs[i] - mx)
+		print("spectrum %4.0f-%4.0f m: slope %.2f (%d bins)" % [bd[0], bd[1], num / den, xs.size()])
+		if args.has("spectrum-full") and bd[0] == 32.0:
+			# The gullies' band: measured -2 (Huang and Turcotte 1989), within the spread of measured profiles.
+			_in(num / den, -2.6, -1.6, "spectrum slope 32-128 m")
+	print("%d checks, %d failed" % [checks, failures])

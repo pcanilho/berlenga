@@ -733,6 +733,12 @@ public:
 	// The published relations, for scripts and checks.
 	static float snowfall_fraction(float p_celsius, float p_humidity); // Jennings et al. 2018
 	static float new_snow_density(float p_celsius); // Hedstrom and Pomeroy 1998, kg/m3
+	// CLASS (Verseghy 1991) ageing and settling, for every snow that ages (the cover, snow on bodies): fresh snow's
+	// albedo, its decay toward old dry or melting snow's, new snow's refresh, and settling toward the depth's maximum.
+	static float fresh_albedo();
+	static float aged_albedo(float p_albedo, bool p_wet, float p_hours);
+	static float refreshed_albedo(float p_albedo, float p_snow_mm);
+	static float settled_density(float p_density, float p_depth, bool p_wet, float p_hours); // kg/m3
 	static float depth_hoar_step(float p_share, float p_gradient, float p_hours, float p_wet_share); // follow-up 47
 	static float depth_hoar_strength(float p_share, float p_density); // Pa, the base's shear strength
 	static Vector2 sastrugi_step(Vector2 p_relief, Vector2 p_wind_dir, float p_eroded, float p_filled, float p_depth, bool p_hard); // follow-up 46

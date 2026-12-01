@@ -1,0 +1,85 @@
+# Ground mist: banks and wisps drifting over a meadow
+
+Gap (30 Nov, after the height fog, docs/ideas/height-fog.md): at dawn after a clear calm night the weather has two
+mists and nothing between them. `VegetationMist3D` is a PhysX Flow fluid in 25 cm cells round the camera (tens of
+metres, needs Flow). `valley_fog` fills the map's cold pools as a flat-topped sea, one density through it, and only
+where a pool is deep enough. Over an open meadow there is nothing, and inside the valley fog there is no structure:
+no banks thicker here and thinner there, no wisps lifting off the top, no drift with the air.
+
+## What it is (observations)
+
+- **Shallow radiation fog** forms first in a layer under about 2 m (the WMO's shallow fog, METAR MIFG; patches are
+  BCFG), thickest over grass and in hollows, where the cooled air drains and pools (Whiteman 2000; Clements et al.
+  2003). It can stay shallow for hours and then deepen: LANFEX IOP1 at Cardington held a shallow stable fog for 10 h
+  with its top near 50 m by the end, 10 m wind under 1.75 m/s all night (Smith, Renfrew, Dorling, Price and Boutle,
+  "Numerical modelling of the evolution of the boundary layer during a radiation fog event", QJRMS 2021). More shear
+  made it shallower (25 to 30 m) and ended it sooner.
+- **It forms only in near still air:** fog formed when the vertical velocity variance at 2 m fell to 0.002 to 0.005
+  m2/s2 or less, and a rise above that could clear it (Price, "On the formation and development of radiation fog: an
+  observational study", Boundary-Layer Meteorology 172, 2019).
+- **It is patchy where the ground and the wind vary:** in LANFEX's hilly Shropshire site the fog was thin and spatially
+  varying, then deeper and confined to the valleys; one night's "patchy fog" came with variable and relatively strong
+  wind (Smith et al., "Sub-km scale numerical weather prediction model simulations of radiation fog", QJRMS 2021;
+  Price et al., "LANFEX", BAMS 2018). Valleys fog earlier and longer than hills.
+- **What moves it:** the nocturnal stable layer is full of submeso motions (meanders, wave-like structures, drainage
+  pulses) on horizontal scales from about 10 m to kilometres and times of a minute to an hour, their time scale
+  growing about linearly with size, often not along the mean wind and moving faster than it (Mahrt, "Characteristics
+  of submeso winds in the stable boundary layer", BLM 130, 2009; Mahrt and Mills, "Horizontal diffusion by submeso
+  motions in the stable boundary layer", Env. Fluid Mech. 9, 2009; mean nocturnal wind there about 2.5 m/s). This
+  is what carries a bank across a field and why the edges are ragged.
+- **Extinction:** 144.7 LWC^0.88 per km (Kunkel 1984): mist under 0.004 /m, thin ground fog 0.01 to 0.05, thick
+  fog to 0.2 (vegetation.md). Droplets near 10 um, forward scattering (g about 0.8).
+- **After sunrise** a shallow fog thins and goes within one to three hours, or lifts into stratus (Smith et al.
+  2021; Roach et al. 1976).
+
+## What engines do
+
+- **Froxel fog with noise** (Wronski, "Volumetric Fog", SIGGRAPH 2014 Advances, Assassin's Creed IV): one octave of
+  Perlin noise animated by the wind times an exponential fall-off with height; mist painted per level for swamps; a
+  frustum grid of 160x90x64 to 128.
+- **Density volumes** (Hillaire, "Physically based and unified volumetric rendering in Frostbite", SIGGRAPH 2015):
+  participating media volumes with their own noise, voxelised into the same froxels; the analytic fog beyond.
+- **Unreal:** Exponential Height Fog for the far part, volumetric fog with Volume-domain materials (3D noise) and
+  Local Fog Volumes for the near banks, the height fog's Start Distance where the froxels end.
+- **Red Dead Redemption 2** (Bauer, "Creating the atmospheric world of Red Dead Redemption 2", SIGGRAPH 2019
+  Advances): a froxel volumetric system with height layers and noise for its famous valley mist (slides not
+  readable here; abstract only).
+- All of them: a static density shape times noise that scrolls with the wind. None models where mist forms.
+
+## Plan
+
+`WeatherMap3D.ground_mist`, a contract every system can read, drawn in the froxels near the camera and handed to the
+height fog past them:
+
+1. **Where and how much (CPU, the map's cells):** a mist depth per cell from the same physics as valley fog (air at
+   the dew point near the ground on a clear, calm night: humidity, wind under about 3 m/s at 10 m with
+   Price's still-air limit as a smooth gate, little cloud, sun under about 15 degrees; forms over about an hour,
+   burns off over one to three after sunrise). Deeper where the ground is lower than its surroundings (the cold-pool
+   propensity the map already has), wetter, or grassed (shallow layers 1 to 3 m on the flat, up to the pool depth in
+   hollows). `get_ground_mist_at(position)` gives extinction; `get_ground_mist_depth_at()` the top.
+2. **Banks (the froxels):** a fog shader round the camera over the map's ground (the haze ground bake), the top of
+   the layer per point = cell depth times a lognormal bank field of two octaves at about 60 m and 20 m, its mean 1,
+   advected by the ground wind as a frozen pattern plus a slow drift off the wind (Mahrt's submeso meander: a second
+   octave moving at its own direction and speed) and slow evolution (time scale linear with scale). Density flat
+   inside the bank, a soft top 1 to 2 m thick.
+3. **Wisps:** at the top, a third noise stretched along the wind (about 6 m by 1.5 m) and lifted, so the top frays
+   into tendrils that rise and fade; more with a light breeze, none in dead calm.
+4. **Light:** white, forward scattering, multiple scattering added as the valley fog does.
+5. **Far:** the mean density and depth go into the height fog past the froxels (height-fog.md), so a meadow in mist
+   stays misty to the horizon.
+6. **Checks:** a dawn meadow with a hollow: banks thicker in the hollow, drift over time, wisps at the top; raster
+   and path traced at 100% crop (the path tracer reads the froxels on its camera rays).
+
+## As built (30 Nov)
+
+`WeatherMap3D.ground_mist` (on), `ground_mist_density` (0.03 /m), `ground_mist_depth` (2 m), `ground_mist_override`
+(-1 follows the weather), `get_ground_mist_amount`, `get_ground_mist_at` and `get_ground_mist_depth_at` (the mean
+over the banks), in weather_ground_mist.cpp.
+- The amount follows the night: humidity, a calm wind, a clear sky and the sun under 4 to 18 degrees; it forms with a
+  1 h time constant and goes with 45 min (sooner in a wind).
+- A 128 x 128 grid of the ground round the camera, over the froxels' reach, each texel's hollow measured against the
+  ground 30 m round it; rebaked when the camera moves an eighth of the way out.
+- The fog shader: banks of two octaves (60 m with the wind, 20 m meandering off it at 0.4 m/s, evolving over 2 min
+  and 40 s), lognormal cut at 0.4 of the mean so about a third of the ground lies clear, mean depth kept; a soft top;
+  wisps 6 m by 1.5 m along the wind rising off the top in a breeze. Multiple scattering as the valley fog adds it.
+- Past the froxels: the mean layer into the height fog over level ground (relief under 4 to 12 times its depth).

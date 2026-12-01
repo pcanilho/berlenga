@@ -89,6 +89,16 @@ public:
 
 	Settings settings;
 
+	// The 0..1 stiffness the cloth nodes expose maps to XPBD compliance (m/N) as (1 - s)^2 * max: 1 is rigid,
+	// 0 the softest each constraint kind allows. The KES calibration test reads these to measure the fabric.
+	static constexpr float STRETCH_COMPLIANCE_MAX = 5.0e-3f;
+	static constexpr float SHEAR_COMPLIANCE_MAX = 2.0e-1f;
+	static constexpr float BEND_COMPLIANCE_MAX = 6.0e-1f;
+	static float stiffness_to_compliance(float p_stiffness, float p_max_compliance) {
+		const float s = CLAMP(p_stiffness, 0.0f, 1.0f);
+		return (1.0f - s) * (1.0f - s) * p_max_compliance;
+	}
+
 	void clear();
 
 	// Build an (p_cols x p_rows) vertex grid spanning a local-space rectangle of

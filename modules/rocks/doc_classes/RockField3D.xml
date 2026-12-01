@@ -391,8 +391,8 @@
 		</method>
 	</methods>
 	<members>
-		<member name="break_density" type="float" setter="set_break_density" getter="get_break_density" default="2650.0">
-			Density of the stone for the mass of a broken stone, in kg/m³. Quartz-feldspar rock is about 2650.
+		<member name="break_density" type="float" setter="set_break_density" getter="get_break_density" default="0.0">
+			The density (kg/m³) that gives a broken or falling stone's pieces their mass. 0: each rock type's measured dry bulk density ([method RockGenerator.get_density]: granite 2670, limestone 2600, sandstone 2350, basalt 2950, slate 2790). Above 0: that density for every stone.
 		</member>
 		<member name="break_pieces" type="int" setter="set_break_pieces" getter="get_break_pieces" default="10">
 			How many pieces each shape breaks into. See [member RockGenerator.fracture_pieces].

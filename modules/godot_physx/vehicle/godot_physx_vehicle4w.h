@@ -570,7 +570,10 @@ struct Vehicle4WEngineConfig : VehicleEngineConfig {
 // own node structure instead of flat scalar properties on the body).
 struct Vehicle4WConfig {
 	real_t mass = 1500.0f;
-	Vector3 moment_of_inertia = Vector3(2000.0f, 2200.0f, 1000.0f);
+	// Pitch, yaw, roll (kg m2) of a 1500 kg car: NHTSA's measured large passenger car (Heydinger et al. 1999, SAE
+	// 1999-01-1336: 1403 kg, roll 632, pitch 2750, yaw 2893) scaled by mass. Yaw and pitch about 4.6 times roll, as
+	// that data's whole fleet (4.2 to 6.0).
+	Vector3 moment_of_inertia = Vector3(2940.0f, 3090.0f, 680.0f);
 
 	Vector3 chassis_half_extents = Vector3(0.95f, 0.4f, 1.85f);
 	Vector3 chassis_box_center_local = Vector3(0.0f, 0.4f, 0.0f);
