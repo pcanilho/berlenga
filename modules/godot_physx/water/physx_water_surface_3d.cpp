@@ -2299,7 +2299,7 @@ void fragment() {
 		vec3 bed_p;
 		float sun_share;
 		vec3 amb;
-		base_rgb = water_clear_through_ex(clear_screen, clear_depth, p_s, normalize(p_s - CAMERA_POSITION_WORLD), world_normal, SCREEN_UV, z_bed, (pathtraced_absorption + sediment_absorption), water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy), water_medium_g(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy), underwater_sun_direction, underwater_sun_irradiance, underwater_sky_radiance, water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, VIEW_MATRIX, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, false, seen, bed_p, sun_share, amb);
+		base_rgb = water_clear_through_ex(clear_screen, clear_depth, p_s, normalize(p_s - CAMERA_POSITION_WORLD), world_normal, SCREEN_UV, z_bed, (pathtraced_absorption + sediment_absorption), water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy), water_medium_g(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy), underwater_sun_direction, underwater_sun_irradiance, underwater_sky_radiance, water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, VIEW_MATRIX, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, false, seen, bed_p, sun_share, amb, EXPOSURE);
 		if (raster_lamp_count > 0) {
 			// Lamps above or in the water: their light on the bed put right, and their beams in the water.
 			vec3 st_w = pathtraced_absorption + sediment_absorption + water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy);
@@ -2470,9 +2470,9 @@ void fragment() {
 				// The scene in the mirror where the screen holds it (a stack, a cliff, a hull, the far shore), the sky
 				// elsewhere (docs/ideas/water.md "the scene mirrored in raster water"). Marched further than the
 				// river's: the sea's mirror holds headlands hundreds of metres off.
-				refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 240.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX);
+				refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 240.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 			} else {
-				refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, smoothstep(0.0, soft, shore) * (1.0 - foam), water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX);
+				refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, smoothstep(0.0, soft, shore) * (1.0 - foam), water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 			}
 		}
 #endif
@@ -7690,6 +7690,7 @@ void PhysXWaterSurface3D::_update_water_light(const Camera3D *cam) {
 						sum += pano->get_pixel(x, 0);
 					}
 					radiance = sum / (float)pano->get_width();
+					radiance = Color(MAX(radiance.r, 0.0f), MAX(radiance.g, 0.0f), MAX(radiance.b, 0.0f)); // (a black sky bakes to tiny negatives)
 				}
 				const bool lit = radiance.get_luminance() > 0.0f;
 				underwater_sky_rebake = lit ? 240 : 10;
