@@ -115,6 +115,15 @@
 				Runs the world tier alone forward [param seconds] of weather time now (it otherwise advances every [member world_update_every] updates, and with [method advance]).
 			</description>
 		</method>
+		<method name="aged_albedo" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="albedo" type="float" />
+			<param index="1" name="wet" type="bool" />
+			<param index="2" name="hours" type="float" />
+			<description>
+				Returns snow's albedo after [param hours] of ageing from [param albedo]: CLASS's exponential decay (Verseghy 1991) toward 0.70 when dry or 0.50 when [param wet], e-folding in 100 hours. The cover and [SnowBodies3D] share it.
+			</description>
+		</method>
 		<method name="bake_climate">
 			<return type="int" enum="Error" />
 			<param index="0" name="rect" type="Rect2" />
@@ -184,6 +193,12 @@
 			<param index="1" name="thickness" type="float" />
 			<description>
 				The pressure, in kPa, a frozen crust of [param thickness] m bears after [param cycles] melt-freeze cycles before it breaks. From the hand hardness of Fierz et al. (2009): a first-cycle crust is one-finger hard (about 19 kPa, so an adult's boot at about 21 kPa breaks it), each further cycle half a step harder (48 kPa after two, pencil hard, 120 kPa, after three). A crust thinner than 2 cm bears in proportion to its thickness.
+			</description>
+		</method>
+		<method name="fresh_albedo" qualifiers="static">
+			<return type="float" />
+			<description>
+				Returns new snow's albedo, 0.84 (CLASS; Verseghy 1991).
 			</description>
 		</method>
 		<method name="get_air_temperature_at" qualifiers="const">
@@ -787,11 +802,29 @@
 				Samples the ground again for every cell, after the terrain under the map changed.
 			</description>
 		</method>
+		<method name="refreshed_albedo" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="albedo" type="float" />
+			<param index="1" name="snow_mm" type="float" />
+			<description>
+				Returns the albedo after [param snow_mm] of new snow water equivalent falls on snow of [param albedo]: 10 mm brings it back to [method fresh_albedo] (CLASS), less in proportion.
+			</description>
+		</method>
 		<method name="sample_ground_height" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
 			<description>
 				Returns the ground height at [param position] straight from [member height_source] (or a ray down on [member ground_collision_mask]), finer than the cells. NaN where nothing answers.
+			</description>
+		</method>
+		<method name="settled_density" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="density" type="float" />
+			<param index="1" name="depth" type="float" />
+			<param index="2" name="wet" type="bool" />
+			<param index="3" name="hours" type="float" />
+			<description>
+				Returns the density (kg/m³) of a layer [param depth] metres deep after [param hours] of settling from [param density]: CLASS's relaxation toward the depth's maximum, (450, or 700 when [param wet]) - 204.7/d (1 - e^(-d/0.673)) for d the depth, e-folding in 100 hours (Verseghy 1991). Keep the mass by scaling the depth by the density's ratio.
 			</description>
 		</method>
 		<method name="shake_canopy">

@@ -8898,9 +8898,9 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		//   0.15 (giant reed in leaf, Speck and Spatz 2004);
 		// - herbs as alfalfa: 1.05 Hz at 0.69 m (Py et al. 2006), damping 0.30 (Doare et al. 2004);
 		// - woody shrubs on the herbs' law, damping 0.10 as trees (Watt et al. 2005);
-		// - bamboo culms: 0.5 Hz, measured from the reference footage's grove, and a hollow-culm cantilever
-		//   (D 4.5 cm, wall 4.5 mm, 7 m, E 10 GPa, 900 kg/m3: f1 = 0.56 sqrt(EI / mu) / L^2 = 0.55 Hz bare, lower
-		//   with the crown); damping 0.086 as trees in leaf (Jackson et al. 2019, JRSI 16:20190116).
+		// - bamboo culms: 0.5 Hz, measured from the reference footage's grove; a hollow moso culm as a uniform
+		//   cantilever (D 9.5 cm, wall 8 mm, 13 m, E 10 GPa, 900 kg/m3: f1 = 0.56 sqrt(EI / mu) / L^2 = 0.34 Hz bare)
+		//   is lower, its taper raising it; damping 0.086 as trees in leaf (Jackson et al. 2019, JRSI 16:20190116).
 		{
 			const float ph = MAX(plant_height * size, 0.05f);
 			const bool grass = preset == PRESET_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
@@ -8912,9 +8912,9 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		}
 		// Stiffer the bigger and woodier: bramble canes and bracken stipes barely lean in the wind. Bamboo from the
 		// culm above: crown drag F = 0.5 rho Cd A U^2 with Cd 0.1 (tree crowns, Kerzenmacher and Gardiner 1998) on
-		// about 5 m2 of crown, 15 N at 7 m/s, at 5 m on EI 1190 N m2 tilts the top F L^2 / (2 EI) = 0.15 rad, the
-		// response 0.022 rad per m/s (linear in U: Vogel exponent about -1, Vogel 1989): 0.12 / 0.022 = 5.5.
-		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 5.5f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
+		// about 12 m2 of crown, 35 N at 7 m/s, at 10 m on EI 2.1e4 N m2 tilts the top F L^2 / (2 EI) = 0.084 rad, the
+		// response 0.012 rad per m/s (linear in U: Vogel exponent about -1, Vogel 1989): 0.12 / 0.012 = 10.
+		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 10.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
 	}
 	// Distance LODs (meshoptimizer simplification, as the scene importer does): a meadow holds
