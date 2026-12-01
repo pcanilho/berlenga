@@ -1943,6 +1943,26 @@ func _run_surface_tests() -> void:
 		var db := surface.get_dent_at(pb)
 		_check("packing added to the snow's own density (Abele and Gow)", da > 0.0 and absf(da - db) < 0.1 * db + 0.002, "%.3f m at -200, %.3f m at %.0f kg/m3" % [da, db, rho_pk + 200.0])
 	surface.compacted_density = cd0
+	# Per-press packing (ground_deform.glsl: a snow stamp's d.w, kg/m3 added): a tyre at 2 bar (+245, Abele and Gow)
+	# packs the snow denser, so sinks deeper, than a boot (+100) in the same snow, and as deep as the whole field set to +245.
+	if not ("press_pack" in surface) or not surface.is_gpu_active():
+		print("SKIP per-press packing: needs SnowSurface3D.press_pack (a stamp's d.w) on the GPU")
+	else:
+		var pp := [Vector3(-3.0, 0, 6.0), Vector3(-3.0, 0, 3.0), Vector3(-3.0, 0, 0.0)]
+		var dd := []
+		for k in 3:
+			surface.set("press_pack", [100.0, 245.0, 0.0][k])
+			surface.compacted_density = cd0 if k < 2 else -245.0
+			for i in 4:
+				await get_tree().physics_frame
+			surface.press_box(pp[k], Vector2(0.1, 0.28), 0.0, -1.0, 0.0)
+			for i in 4:
+				await get_tree().physics_frame
+			surface.sync_deformation()
+			dd.append(surface.get_dent_at(pp[k]))
+		surface.set("press_pack", 0.0)
+		surface.compacted_density = cd0
+		_check("a tyre's press packs harder than a boot's (per-press packing)", dd[1] > dd[0] and dd[0] > 0.0 and absf(dd[1] - dd[2]) < 0.1 * dd[2] + 0.002, "boot +100: %.3f m, tyre +245: %.3f m, field +245: %.3f m" % dd)
 
 	# Collision follows the deformed surface.
 	await get_tree().create_timer(0.2).timeout
