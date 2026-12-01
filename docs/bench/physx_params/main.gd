@@ -58,5 +58,22 @@ func _ready() -> void:
 			# Fabric weights: shirting 0.1 to 0.15 kg/m2, denim 0.35 to 0.45, coat wool up to 0.5.
 			_check("%s: a woven fabric's weight" % cls, float(c.get(prop)) >= 0.1 and float(c.get(prop)) <= 0.5, "%.2f kg/m2" % c.get(prop))
 			c.free()
+	var wheel := _make("PhysXVehicleWheel3D")
+	if wheel:
+		# Passenger car suspension damping ratio 0.2 to 0.4 and cornering coefficient about 0.2 per degree of slip
+		# (Gillespie 1992, Fundamentals of Vehicle Dynamics, ch. 6 and 10), on a 375 kg corner.
+		var corner := 375.0
+		var zeta := float(wheel.get("suspension_damping")) / (2.0 * sqrt(float(wheel.get("suspension_stiffness")) * corner))
+		_check("wheel: suspension damping ratio 0.2 to 0.4", zeta >= 0.2 and zeta <= 0.4, "%.2f" % zeta)
+		var cc := float(wheel.get("tire_lateral_stiffness")) / (corner * 9.81) * PI / 180.0
+		_check("wheel: cornering coefficient 0.16 to 0.24 per degree", cc >= 0.16 and cc <= 0.24, "%.3f /deg (%.0f N/rad)" % [cc, wheel.get("tire_lateral_stiffness")])
+		wheel.free()
+	var rocks := _make("RockField3D")
+	if rocks and ClassDB.class_exists("PhysXDestructible3D"):
+		var bd: Object = ClassDB.instantiate("PhysXDestructible3D")
+		_check("destructible: friction and bounce settable (defaults 1, 0)", bd.has_method("set_friction") and absf(float(bd.get("friction")) - 1.0) < 1e-4 and absf(float(bd.get("bounce"))) < 1e-4, "%.2f, %.2f" % [bd.get("friction"), bd.get("bounce")])
+		bd.free()
+	if rocks:
+		rocks.free()
 	print("RESULT: %d failed" % fails)
 	get_tree().quit(1 if fails > 0 else 0)

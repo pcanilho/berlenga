@@ -312,8 +312,8 @@ Totals: 4 fixed, 2 report first, 91 sourced, 277 gaps.
 | vehicle/physx_vehicle_wheel_3d.h | wheel_moment_of_inertia | 1.2f | 1.2 kg m2: about 0.5 m r^2 for 20 kg at 0.35 m, within measured 1 to 1.5 | ok |
 | vehicle/physx_vehicle_wheel_3d.h | damping_rate | 0.25f | none | gap: none; vehicle data gap |
 | vehicle/physx_vehicle_wheel_3d.h | suspension_stiffness | 22000.0f | ride frequency 1.2 Hz on a 375 kg corner; passenger cars 1.0 to 1.5 Hz (Gillespie 1992) | ok |
-| vehicle/physx_vehicle_wheel_3d.h | suspension_damping | 5200.0f | none | REPORT FIRST: damping ratio 0.9 with the default spring and a 375 kg corner; measured passenger cars 0.2 to 0.4 (Gillespie 1992). 0.3 is about 1720 N s/m: more body bounce |
-| vehicle/physx_vehicle_wheel_3d.h | tire_lateral_stiffness | 20000.0f | none | REPORT FIRST: 20 kN/rad; a passenger tyre at 3.7 kN is about 40 to 60 kN/rad (cornering coefficient about 0.2 per degree, Gillespie 1992): sharper steering |
+| vehicle/physx_vehicle_wheel_3d.h | suspension_damping | 1720.0f | Gillespie 1992 ch. 6 | fixed 1 Dec (was 5200): damping ratio 0.3 with the default spring and a 375 kg corner (passenger cars 0.2 to 0.4) |
+| vehicle/physx_vehicle_wheel_3d.h | tire_lateral_stiffness | 40000.0f | Gillespie 1992 ch. 10 | fixed 1 Dec (was 20000): cornering coefficient 0.2/deg at a 3.5 kN corner |
 | vehicle/physx_vehicle_wheel_3d.h | tire_longitudinal_stiffness | 20000.0f | none | gap: 20 kN per unit slip; measured tyres several times higher (Pacejka 2012). The soil model caps it for stability on soft ground; needs a PC handling pass |
 | vehicle/physx_vehicle_wheel_3d.h | tire_camber_stiffness | 0.0f | none | gap: none; vehicle data gap |
 | vehicle/physx_vehicle_wheel_3d.h | tire_friction | 1.0f | none | gap: none; vehicle data gap |
@@ -349,8 +349,8 @@ Totals: 4 fixed, 2 report first, 91 sourced, 277 gaps.
 | vehicle/godot_physx_vehicle4w.h | wheel_moment_of_inertia | 1.2f | none | gap: none; vehicle data gap |
 | vehicle/godot_physx_vehicle4w.h | damping_rate | 0.25f | none | gap: none; vehicle data gap |
 | vehicle/godot_physx_vehicle4w.h | suspension_stiffness | 90000.0f | header | ok (cited in code) |
-| vehicle/godot_physx_vehicle4w.h | suspension_damping | 4500.0f | none | as the wheel node |
-| vehicle/godot_physx_vehicle4w.h | tire_lateral_stiffness | 20000.0f | none | gap: none; vehicle data gap |
+| vehicle/godot_physx_vehicle4w.h | suspension_damping | 3490.0f | Gillespie 1992 ch. 6 | fixed 1 Dec (was 4500): ratio 0.3 with its 90 kN/m spring and a 375 kg corner |
+| vehicle/godot_physx_vehicle4w.h | tire_lateral_stiffness | 42000.0f | Gillespie 1992 ch. 10 | fixed 1 Dec (was 20000): 0.2/deg at a 1500 kg car's corner |
 | vehicle/godot_physx_vehicle4w.h | tire_longitudinal_stiffness | 20000.0f | none | gap: none; vehicle data gap |
 | vehicle/godot_physx_vehicle4w.h | tire_camber_stiffness | 0.0f | none | gap: none; vehicle data gap |
 | vehicle/godot_physx_vehicle4w.h | tire_friction | 1.0f | none | gap: none; vehicle data gap |
@@ -382,6 +382,14 @@ Totals: 4 fixed, 2 report first, 91 sourced, 277 gaps.
 | vehicle/physx_tank_3d.h | max_engine_torque | 4000.0f | none | gap: none; vehicle data gap |
 | vehicle/physx_tank_3d.h | max_brake_torque | 8000.0f | none | gap: none; vehicle data gap |
 | blast/physx_destructible_3d.h | mass | 1.0f | cpp:298 // editable but silently reverting) regardless of which way you'd just | ok (cited in code) |
+
+## Falling rock material (1 Dec)
+
+PhysXDestructible3D gained `friction` and `bounce` for every body it makes (defaults PhysicsServer3D's 1 and 0;
+a gap for trees, buildings and other users until their materials are sourced). RockField3D sets its breaking
+stones to rock on rock: friction 0.85 (Byerlee 1978, low normal stress) and restitution 0.35, the middle of
+0.2 to 0.5 for blocks dropped on rock slabs (Asteriou, Saroglou and Tsiambaos 2012). The rocks world test
+asserts them. Tracked vehicle suspension and tyre values stay gaps (Gillespie's ranges are passenger cars).
 
 ## Cloth weights in fabric units (1 Dec)
 
