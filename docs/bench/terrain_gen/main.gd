@@ -2652,6 +2652,24 @@ func _measured_checks() -> void:
 	_in(g.lake_evaporation, 400.0, 1500.0, "lake evaporation mm/yr")
 	# Foredune sand volumes, 20 to 500 m3 per metre of beach (Hesp 2002; Davidson-Arnott 2010).
 	_in(g.dune_supply, 20.0, 500.0, "dune supply m3/m")
+	# The ice ages' ELA from the climate (Ohmura, Kasser and Funk 1992: P = 645 + 296 T + 9 T^2 at the ELA, T the June
+	# to August mean): a summer of 0 C at sea level with 645 mm puts it at sea level; more snow puts it lower.
+	var cr := ClimateRecipe.new()
+	cr.reference_height = 0.0
+	cr.temperature_january = 0.0
+	cr.temperature_july = 0.0
+	cr.precipitation = 645.0
+	g.climate_recipe = cr
+	_in(g.get_climate_ela(), -10.0, 10.0, "climate ELA m, 0 C summer and 645 mm")
+	cr.temperature_july = 17.0
+	cr.temperature_january = 1.0
+	cr.precipitation = 1100.0
+	var e1: float = g.get_climate_ela()
+	cr.precipitation = 2200.0
+	var e2: float = g.get_climate_ela()
+	check(e2 < e1, "climate ELA lower with more snow (%.0f m at 1100 mm, %.0f m at 2200 mm)" % [e1, e2])
+	g.glacial_ela_from_climate = true
+	_in(e2 - g.get_glacial_ela_used(), 899.0, 901.0, "ice ages' ELA below today's, m (Hooke 2011, about 900)")
 	g.free()
 	var l := Landscape3D.new()
 	# Slump scarps 0.3 to 1.5 m (Varnes 1978; Cruden and Varnes 1996); rock ledges of a few decimetres to a metre.
