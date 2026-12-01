@@ -596,8 +596,11 @@ void SnowFall3D::_update(double p_delta) {
 	blow_process->set_shader_parameter("pixel_angle", pixel_angle);
 	blow_process->set_shader_parameter("ratio", cur_blow);
 	// Saltation layer depth from the friction velocity (Pomeroy and Gray 1990: h = 0.08436 u*^1.27),
-	// u* from the 10 m wind over snow (z0 0.5 mm); lifted snow climbs higher in stronger wind.
-	const float ustar = 0.41f * cur_wind10 / Math::log(10.0f / 0.0005f);
+	// u* from the 10 m wind over the weather map's current roughness (WeatherMap3D.get_roughness_now: 0.5 mm over
+	// snow), snow's own 0.5 mm without a map; lifted snow climbs higher in stronger wind.
+	const WeatherMap3D *rough_map = WeatherMap3D::get_active();
+	const float z0 = rough_map ? MAX(rough_map->get_roughness_now(), 1e-5f) : 0.0005f;
+	const float ustar = 0.41f * cur_wind10 / Math::log(10.0f / z0);
 	blow_process->set_shader_parameter("salt_height", MAX(0.08436f * Math::pow(MAX(ustar, 0.01f), 1.27f), 0.01f));
 	// The suspended snow: PBSM's profile over loose snow, as a haze an e-folding height deep (fitted between
 	// 0.2 and 2 m), and the lifted wisps spread through it.
@@ -614,8 +617,7 @@ void SnowFall3D::_update(double p_delta) {
 	blow_process->set_shader_parameter("lift_height", lift);
 	blow_process->set_shader_parameter("box_size", Vector3(blow_extent, MAX(4.0f, 4.0f * lift), blow_extent));
 	// Gusts and eddies: the weather map's sigma_u (2.4 u* over its roughness, Panofsky and Dutton 1984), the gusts' own.
-	const WeatherMap3D *wm = WeatherMap3D::get_active();
-	const float turb = turbulence * (wm ? wm->get_sigma_u(cur_wind10) : 0.0f);
+	const float turb = turbulence * (rough_map ? rough_map->get_sigma_u(cur_wind10) : 0.0f);
 	fall_process->set_shader_parameter("turb_sigma", turb);
 	blow_process->set_shader_parameter("turb_sigma", turb);
 	turb_clock += p_delta;
