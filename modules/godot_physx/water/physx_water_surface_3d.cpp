@@ -7682,7 +7682,10 @@ void PhysXWaterSurface3D::_update_water_light(const Camera3D *cam) {
 			Ref<Image> pano;
 			if (underwater_sky_readback->take(pano)) {
 				// A black readback (a sky not drawn yet: the editor makes a new preview sky when its environment
-				// changes) keeps the last radiance, as the reflections keep their bake (water_raster_reflections.cpp).
+				// changes) keeps the last radiance, as the reflections keep their bake (water_raster_reflections.cpp),
+				// but only for two readbacks: a sky still black on the third is a dark sky (night), whose radiance is
+				// black. Kept, the day's sky lit the clear water's in-scatter at night, and the night's exposure
+				// (x136,000) drew a lake's far edge, its longest path through the water, as a white line.
 				Color radiance;
 				if (pano.is_valid() && !pano->is_empty()) {
 					Color sum;
@@ -7693,15 +7696,18 @@ void PhysXWaterSurface3D::_update_water_light(const Camera3D *cam) {
 					radiance = Color(MAX(radiance.r, 0.0f), MAX(radiance.g, 0.0f), MAX(radiance.b, 0.0f)); // (a black sky bakes to tiny negatives)
 				}
 				const bool lit = radiance.get_luminance() > 0.0f;
-				underwater_sky_rebake = lit ? 240 : 10;
-				if (lit) {
+				underwater_sky_black_reads = lit ? 0 : underwater_sky_black_reads + 1;
+				const bool dark = underwater_sky_black_reads >= 3;
+				underwater_sky_rebake = lit || dark ? 240 : 10;
+				if (lit || dark) {
 					underwater_sky_radiance = radiance;
+					underwater_sky_read = true;
 					WaterRasterReflections::set_shared_sky_radiance(underwater_sky_radiance);
 				}
 			}
 			// A new node (a lake just dug, the sea rebuilt by a re-solve) has read nothing back yet: it takes the
 			// last radiance any water node read, not black.
-			if (underwater_sky_radiance.get_luminance() <= 0.0f) {
+			if (!underwater_sky_read) {
 				WaterRasterReflections::get_shared_sky_radiance(underwater_sky_radiance);
 			}
 			const float sc = env->get_ambient_light_sky_contribution();
