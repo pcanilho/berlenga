@@ -6410,9 +6410,15 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 			aw[i * 3 + 0] = uint8_t(CLAMP(c.get_r8(), 0, 255));
 			aw[i * 3 + 1] = uint8_t(CLAMP(c.get_g8(), 0, 255));
 			aw[i * 3 + 2] = uint8_t(CLAMP(c.get_b8(), 0, 255));
-			// Translucency: thin blade glows, veins block, as through a real leaf against the sun.
-			const Color t = Color(p_spec.lamina.r * 1.1f + 0.05f, p_spec.lamina.g * 1.15f + 0.06f, p_spec.lamina.b * 0.6f) * (1.0f - 0.65f * vn) * (0.8f + 0.2f * n1);
-			const Color tb = p_spec.base_tint.a > 0.0f || p_spec.yellowing == 0.0f ? c * (1.0f - 0.4f * vn) * 0.8f : t;
+			// Translucency: thin blade glows, veins block, as through a real leaf against the sun. BACKLIGHT is the
+			// transmittance as a share of the albedo (the light shader multiplies it by the albedo), so it is the
+			// measured transmittance over reflectance: a fresh leaf transmits about as much as it reflects, a little
+			// less where chlorophyll absorbs (PROSPECT spectra, Jacquemoud and Ustin 2019: about 0.55, 0.85 and 0.35 in
+			// red, green and blue; as the trees' leaves, tree_generator.cpp). The old c * 0.8 was the albedo squared,
+			// 1 to 2 percent, and backlit leaves read near black. Dry margins and spots let less through.
+			// Dry tissue (red over green past fresh green's ~0.6) lets through 70% less, as the shader's dead tissue.
+			const float dry_t = 1.0f - 0.7f * CLAMP((c.r / MAX(c.g, 1e-3f) - 0.7f) / 0.45f, 0.0f, 1.0f);
+			const Color tb = Color(0.55f, 0.85f, 0.35f) * (1.0f - 0.65f * vn) * (0.8f + 0.2f * n1) * dry_t;
 			bw[i * 3 + 0] = uint8_t(CLAMP(int(tb.r * 255.0f), 0, 255));
 			bw[i * 3 + 1] = uint8_t(CLAMP(int(tb.g * 255.0f), 0, 255));
 			bw[i * 3 + 2] = uint8_t(CLAMP(int(tb.b * 255.0f), 0, 255));
@@ -7533,7 +7539,8 @@ Ref<ShaderMaterial> PlantGenerator::_material(const Color &p_color, float p_roug
 	m->set_shader_parameter("base_color", p_color);
 	m->set_shader_parameter("roughness", p_roughness);
 	// Thin leaves and petals pass light through (the engine's back lighting, raster and traced).
-	m->set_shader_parameter("backlight_color", p_backlight ? p_color * 0.6f : Color(0, 0, 0));
+	// Transmittance over reflectance of a fresh leaf (PROSPECT, see _bake_leaf_texture()); the uniform is sRGB.
+	m->set_shader_parameter("backlight_color", p_backlight ? Color(0.55f, 0.85f, 0.35f).linear_to_srgb() : Color(0, 0, 0));
 	return m;
 }
 
@@ -10247,7 +10254,7 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_dew_webs", "variants", "textures", "season"), &PlantGenerator::make_dew_webs, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_grazing", "set", "variants", "textures", "season"), &PlantGenerator::make_grazing, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_alpine", "stand", "variants", "textures", "season"), &PlantGenerator::make_alpine, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
-	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_bamboo", "variants", "textures", "season"), &PlantGenerator::make_bamboo, DEFVAL(4), DEFVAL(true), DEFVAL(Dictionary()));
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_bamboo", "variants", "textures", "season", "impostor_range"), &PlantGenerator::make_bamboo, DEFVAL(4), DEFVAL(true), DEFVAL(Dictionary()), DEFVAL(45.0f));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_leaf_mesh", "preset", "season", "variant"), &PlantGenerator::make_leaf_mesh, DEFVAL(Dictionary()), DEFVAL(0));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_leaf_physics", "preset"), &PlantGenerator::get_leaf_physics);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_saltmarsh", "stand", "variants", "textures", "season"), &PlantGenerator::make_saltmarsh, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));

@@ -190,6 +190,14 @@ func _initialize() -> void:
 	var river_before := []
 	for cp in course:
 		river_before.append(gen.get_height(Vector3(cp.x, 0, cp.y)))
+	# The ground beside the channel, out past its banks, before the river.
+	var side_course := river.get_course(4.0)
+	var side_before := {}
+	for k in side_course.size():
+		var sd: Vector2 = (side_course[mini(k + 1, side_course.size() - 1)] - side_course[maxi(k - 1, 0)]).normalized()
+		for o in [-12, -9, 9, 12]:
+			var q: Vector2 = side_course[k] + Vector2(-sd.y, sd.x) * float(o)
+			side_before[Vector2i(k, o)] = gen.get_height(Vector3(q.x, 0, q.y))
 	gen.add_child(river)
 	check(gen.apply_touch_ups(), "the touch-ups apply the drawn river")
 	var rises := 0
@@ -203,7 +211,22 @@ func _initialize() -> void:
 		if rh < river_before[k] - 0.5:
 			lowered += 1
 	check(rises == 0, "the river's bed never rises from spring to mouth (%d rises over %d points)" % [rises, course.size()])
+	var fine_rises := 0
+	var f_prev := INF
+	for fp in river.get_course(0.5):
+		var fh := gen.get_height(Vector3(fp.x, 0, fp.y))
+		if fh > f_prev + 0.05:
+			fine_rises += 1
+		f_prev = minf(f_prev, fh)
+	check(fine_rises == 0, "nor at full resolution, every half metre (%d rises)" % fine_rises)
 	check(lowered > course.size() / 2, "the river cuts its channel (%d of %d points lowered)" % [lowered, course.size()])
+	var sagged := 0.0
+	for key in side_before:
+		var k: int = key.x
+		var sd: Vector2 = (side_course[mini(k + 1, side_course.size() - 1)] - side_course[maxi(k - 1, 0)]).normalized()
+		var q: Vector2 = side_course[k] + Vector2(-sd.y, sd.x) * float(key.y)
+		sagged = maxf(sagged, side_before[key] - gen.get_height(Vector3(q.x, 0, q.y)))
+	check(sagged < 0.3, "the ground past the banks stays as it was (%.2f m lower at most, 9 to 12 m out)" % sagged)
 	# Falls: steps with plunge pools under them on the steep run.
 	river.pool_depth = 0.3
 	gen.apply_touch_ups()
@@ -215,6 +238,12 @@ func _initialize() -> void:
 			pools += 1
 		r_prev = minf(r_prev, ph)
 	check(pools > 0, "the steep run drops in falls with plunge pools (%d points climb out of a pool)" % pools)
+	# The falls are faces in the full-resolution ground, not ramps along the course: a 2 m step within half a metre.
+	var fine := river.get_course(0.25)
+	var steepest := 0.0
+	for k in range(2, fine.size()):
+		steepest = maxf(steepest, gen.get_height(Vector3(fine[k - 2].x, 0, fine[k - 2].y)) - gen.get_height(Vector3(fine[k].x, 0, fine[k].y)))
+	check(steepest > 1.5, "a fall drops as a face (%.2f m within 0.5 m)" % steepest)
 	var holder := Node3D.new()
 	world.add_child(holder)
 	var made := gen.build_river_paths(holder, 1.0e12)
@@ -223,6 +252,26 @@ func _initialize() -> void:
 		if String(w.name).begins_with("DrawnRiver"):
 			drawn += 1
 	check(drawn == 1, "the water lays a river along the drawn one (%d)" % drawn)
+	# The river's path is the bed the ground has: never under the ground along its centre, and its falls are drops.
+	var above := 0.0
+	var path_drop := 0.0
+	for w in made:
+		if not String(w.name).begins_with("DrawnRiver"):
+			continue
+		var pc: Curve3D = w.curve
+		var L := pc.get_baked_length()
+		var d := 0.0
+		while d <= L:
+			var p3: Vector3 = w.global_transform * pc.sample_baked(d)
+			above = maxf(above, gen.get_height(Vector3(p3.x, 0, p3.z)) - p3.y)
+			d += 0.25
+		for k in range(1, pc.point_count):
+			var a := pc.get_point_position(k - 1)
+			var b := pc.get_point_position(k)
+			if Vector2(a.x - b.x, a.z - b.z).length() < 0.5:
+				path_drop = maxf(path_drop, a.y - b.y)
+	check(above < 0.1, "the ground never rises over the river's path (%.2f m at most)" % above)
+	check(path_drop > 0.5, "the river's path drops at the falls (%.2f m within 0.5 m)" % path_drop)
 	holder.queue_free()
 	gen.remove_child(river)
 	river.free()

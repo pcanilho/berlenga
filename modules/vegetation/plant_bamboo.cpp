@@ -271,7 +271,7 @@ void PlantGenerator::_build_bamboo() {
 	}
 }
 
-TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season) {
+TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season, float p_impostor_range) {
 	Ref<PlantGenerator> gen;
 	gen.instantiate();
 	gen->set_textures(p_textures);
@@ -319,6 +319,21 @@ TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures
 	sp->set_canopy_radius(0.9f);
 	sp->set_visibility_range(250.0f);
 	tag_species(sp, PRESET_BAMBOO);
+	// Far culms as octahedral impostors (Brucks 2018; plant_impostor.cpp): a culm carries 350k to 600k triangles of
+	// measured leaf area, and past p_impostor_range its 7 cm leaves are under 2 px at 1080p, so the baked views hold
+	// what the mesh would draw. 256 px frames: a 12 m culm fills one at about 45 m. The path tracer keeps the mesh.
+	if (p_impostor_range > 0.0f) {
+		add_impostors(sp, p_impostor_range, 8, 256);
+		const TypedArray<Mesh> near = sp->get_near_meshes();
+		const TypedArray<Mesh> far = sp->get_meshes();
+		for (int i = 0; i < far.size() && i < near.size(); i++) {
+			Ref<Mesh> f = far[i];
+			Ref<Mesh> n = near[i];
+			if (f.is_valid() && n.is_valid() && n->has_meta("crown")) {
+				f->set_meta("crown", n->get_meta("crown"));
+			}
+		}
+	}
 	TypedArray<Resource> out;
 	out.push_back(sp);
 	return out;

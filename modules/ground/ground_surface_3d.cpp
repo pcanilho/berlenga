@@ -1871,6 +1871,16 @@ Vector2 GroundSurface3D::get_mud_crust_at(Vector3 p_position) const {
 	return Vector2(cr[0], cr[1]);
 }
 
+float GroundSurface3D::get_mud_skin_dried_at(Vector3 p_position) const {
+	const int n = ground_n;
+	if (!ground_valid || n < 2 || (int)crust_state.size() != n * n * CRUST_FLOATS) {
+		return 0.0f;
+	}
+	const int x = CLAMP(int(Math::round(p_position.x / ground_spacing)) - ground_origin.x, 0, n - 1);
+	const int z = CLAMP(int(Math::round(p_position.z / ground_spacing)) - ground_origin.y, 0, n - 1);
+	return crust_state[(z * n + x) * CRUST_FLOATS + 2];
+}
+
 // Dried mud crusts (docs/ideas/mud.md, round 26.2). Mud dries from the top: once the ground round it is no longer
 // wet, the sun takes water from the surface and a dry crust grows down over the soft mud under it. Its growth is
 // evaporation over the water the crust gives up (about a quarter of its volume, wet mud's to a dry crust's), slowed
@@ -1879,6 +1889,10 @@ Vector2 GroundSurface3D::get_mud_crust_at(Vector3 p_position) const {
 // H), h0 1 cm; about 3 cm in five sunny days. The soft mud under it drains meanwhile into the ground below (an e-fold
 // of 4 days), so after a week or two of sun the crust meets firm ground and it is all dry ground again. Wetted again
 // (rain, water standing on it) it softens back over some hours.
+// The crust starts only once the surface skin has dried: the shared two-stage drying of the top 2 mm
+// (WorldWeather::soil_skin_drying_time(), Ritchie 1972 and FAO-56 ch. 7, clay's REW and TEW from table 19) at the
+// same Penman rate, from the mud's water (1 - Cv, saturated). Until then the mud's surface is wet (stage one) and
+// no dry layer forms; at night or in fog (no evaporation) it waits.
 void GroundSurface3D::_crust_update(double p_delta) {
 	const int n = ground_n;
 	if (!mud_crusts || !ground_valid || n < 2 || (int)cell_inputs.size() != n * n) {
@@ -1917,12 +1931,20 @@ void GroundSurface3D::_crust_update(double p_delta) {
 			if (cr[1] < 0.001f) {
 				cr[1] = 0.0f;
 			}
+			cr[2] = 0.0f;
 			continue;
 		}
 		if (cr[0] <= 0.0f || in.frozen > 0.5f) {
 			continue;
 		}
 		cr[0] *= drain;
+		if (cr[2] < 1.0f) {
+			const float skin = WorldWeather::soil_skin_drying_time(evap * 3.6e6f, 1.0f - mud_concentration(in.moisture), WorldWeather::SOIL_CLAY);
+			cr[2] = skin <= 0.0f ? 1.0f : MIN(cr[2] + (Math::is_finite(skin) ? dt / skin : 0.0f), 1.0f);
+			if (cr[2] < 1.0f) {
+				continue;
+			}
+		}
 		cr[1] += evap / 0.25f * 0.01f / (0.01f + cr[1]) * dt;
 		if (cr[1] >= cr[0]) {
 			cr[0] = 0.0f; // dried through to the firm base: dry ground
@@ -3420,11 +3442,21 @@ float GroundSurface3D::_evaporation() const {
 	if (wm->precipitation_at(at) > 0.1f) {
 		return 0.0f;
 	}
-	const float t = wm->air_temperature_at(_weather_point());
-	const float es = 6.112f * Math::exp(17.62f * t / (243.12f + t));
-	const float deficit = MAX(es * (1.0f - CLAMP(wm->air_humidity_at(_weather_point()), 0.0f, 1.0f)), 0.0f);
+	// Penman-Monteith over wet bare ground (FAO-56 eq. 3, WorldWeather.penman_monteith): the net radiation the weather
+	// gives for wet ground's albedo (about 0.15, Idso et al. 1975), the soil heat flux 0.1 of it by day and 0.5 at
+	// night (FAO-56 eqs. 45-46), no surface resistance (a wet surface; the drier stages are Kr's), bare ground's
+	// roughness 1 mm (Brutsaert 1982). No radiation from the weather: none, the aerodynamic term alone.
+	const Vector3 wp = _weather_point();
+	const float t = wm->air_temperature_at(wp);
+	const float rh = CLAMP(wm->air_humidity_at(wp), 0.0f, 1.0f);
 	const float u2 = _wind_10m().length() * 0.75f; // 10 m to 2 m on the log law over short grass
-	return 0.26f * (1.0f + 0.54f * u2) * deficit / 24.0f / 3.6e6f;
+	float rn = wm->net_radiation_at(at, 0.15f);
+	if (!Math::is_finite(rn)) {
+		rn = 0.0f;
+	}
+	const float g = rn > 0.0f ? 0.1f * rn : 0.5f * rn;
+	const float mm_h = WorldWeather::penman_monteith(rn, g, u2, t, rh, 0.001f, 0.0f);
+	return MAX(mm_h, 0.0f) / 3.6e6f;
 }
 
 // Pipe-model substeps for a step: the shallow-water wave (sqrt(g h), for water up to 20 cm) crossing half a
@@ -4747,7 +4779,8 @@ void GroundSurface3D::_shift_lattice(LocalVector<float> &r_values, Vector2i p_ol
 // the ground from the water_sources (a surface's swash film and depth, a river's or live water's depth, and
 // their flow) and the weather map's contact wetness; then each cell's pore water in its top 2 cm (porosity 0.4):
 // filled under water by Green-Ampt infiltration (fine sand, k 1e-4 m/s, capillary head 15 cm: about 10 s),
-// drained by gravity to field capacity (15%) in a minute or two, then dried by evaporation (1e-7 m/s, hours).
+// drained by gravity to field capacity (FAO-56 table 19: 0.12 m3/m3, 30% of the pores) in a minute or two, then dried
+// by two-stage evaporation at the Penman rate (Ritchie 1972; FAO-56 ch. 7: hours to days).
 // Cells whose water changed are rebuilt with it.
 // The water over p (ground height p_ground) from the water sources: the deepest of them, as depth (a swash film
 // counts as its depth) and its speed.
@@ -4814,18 +4847,27 @@ static void ground_water_at(const LocalVector<Node *> &p_sources, const Vector3 
 // One cell's pore water over p_dt (see _water_update): Green-Ampt filling under water, gravity drainage to field
 // capacity, evaporation; at least the weather's contact wetness; with runoff_channels, the water table a sea or
 // lake left.
-float GroundSurface3D::_pore_step(float p_s, float p_depth, float p_contact, float p_dt, float &r_table) const {
+float GroundSurface3D::_pore_step(float p_s, float p_depth, float p_contact, float p_dt, float p_evaporation, float &r_table) const {
 	const float infil = 1e-4f * (1.0f + 0.15f / 0.02f) / (0.4f * 0.02f); // per s: k (1 + hc / L) / (phi L)
 	const float drain = 1e-4f / (0.4f * 0.02f); // per s: k / (phi L)
-	const float evap = 1e-7f / (0.4f * 0.02f); // saturation per s
-	const float fc = 0.15f;
+	// Field capacity and drying: FAO-56 table 19 for sand (field capacity 0.12 m3/m3, 0.30 of the 0.4 pore space)
+	// and two-stage evaporation (Ritchie 1972; FAO-56 eq. 74): the Penman rate (p_evaporation, m/s) until the
+	// readily evaporable water is gone, then falling with Kr as the layer's depletion nears the total
+	// (WorldWeather.soil_evaporation_reduction; depletion De = TEW (1 - theta / theta_FC)).
+	const float porosity = 0.4f;
+	const float fc = WorldWeather::soil_field_capacity(WorldWeather::SOIL_SAND) / porosity;
 	float s = p_s;
 	if (p_depth > 0.001f) {
 		s += (1.0f - s) * MIN(infil * p_dt, 1.0f);
-	} else if (s > fc) {
-		s = MAX(fc, s - (s - fc) * MIN(drain * p_dt, 1.0f));
 	} else {
-		s = MAX(0.0f, s - evap * p_dt);
+		if (s > fc) {
+			s = MAX(fc, s - (s - fc) * MIN(drain * p_dt, 1.0f));
+		}
+		// Evaporation goes on while it drains (the drainage only nears field capacity, never reaches it).
+		const float tew = WorldWeather::soil_total_evaporable_water(WorldWeather::SOIL_SAND);
+		const float de = tew * CLAMP(1.0f - s / fc, 0.0f, 1.0f);
+		const float kr = WorldWeather::soil_evaporation_reduction(de, WorldWeather::SOIL_SAND);
+		s = MAX(0.0f, s - p_evaporation * kr / (porosity * 0.02f) * p_dt);
 	}
 	// Where the water has been (the weather map's contact wetness, drying with the weather), at least that wet.
 	s = MAX(s, CLAMP(p_contact, 0.0f, 1.0f));
@@ -4903,6 +4945,7 @@ void GroundSurface3D::_far_update(double p_delta, const LocalVector<Node *> &p_s
 	const int phase = far_phase;
 	far_phase = (far_phase + 1) % FAR_PHASES;
 	const float dt = float(far_age[phase]);
+	const float far_evap = _evaporation(); // m/s
 	far_age[phase] = 0.0;
 	for (int z = phase; z < fn; z += FAR_PHASES) {
 		for (int x = 0; x < fn; x++) {
@@ -4924,7 +4967,7 @@ void GroundSurface3D::_far_update(double p_delta, const LocalVector<Node *> &p_s
 			float speed = 0.0f;
 			ground_water_at(p_sources, p, far_ground[i], depth, speed);
 			const float contact = p_weather ? p_weather->contact_wetness_at(p) : 0.0f;
-			far_pore[i] = _pore_step(far_pore[i], depth, contact, dt, far_table[i]);
+			far_pore[i] = _pore_step(far_pore[i], depth, contact, dt, far_evap, far_table[i]);
 		}
 	}
 }
@@ -5081,6 +5124,7 @@ void GroundSurface3D::_water_update(double p_delta) {
 		}
 	}
 	const float dt = float(p_delta);
+	const float pore_evap = _evaporation(); // m/s, Penman's (the ground's weather point)
 	bool changed = false;
 	LocalVector<float> &cell_depth = water_depth;
 	cell_depth.resize(n * n);
@@ -5111,7 +5155,7 @@ void GroundSurface3D::_water_update(double p_delta) {
 			}
 			cell_depth[i] = depth;
 			const float contact = bil(g_contact);
-			float s = _pore_step(pore[i], depth, contact, dt, water_table[i]);
+			float s = _pore_step(pore[i], depth, contact, dt, pore_evap, water_table[i]);
 			if (!g_level.is_empty() && depth <= 0.001f) {
 				// Capillary rise (Lu and Likos 2004; fine sand about 15 cm, its height c / (e d10)): the ground up to
 				// WATER_FRINGE over the water's level stays near saturated at the top, so a still pool's shore shows a
@@ -10956,6 +11000,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_water_fringe"), &GroundSurface3D::is_water_fringe);
 	ClassDB::bind_method(D_METHOD("is_water_coupling"), &GroundSurface3D::is_water_coupling);
 	ClassDB::bind_method(D_METHOD("get_saturation_at", "position"), &GroundSurface3D::get_saturation_at);
+	ClassDB::bind_method(D_METHOD("get_evaporation_rate"), &GroundSurface3D::get_evaporation_rate);
 	ClassDB::bind_method(D_METHOD("get_water_speed_at", "position"), &GroundSurface3D::get_water_speed_at);
 	ClassDB::bind_method(D_METHOD("get_water_step_usec"), &GroundSurface3D::get_water_step_usec);
 	ClassDB::bind_method(D_METHOD("set_sand_glints", "enabled"), &GroundSurface3D::set_sand_glints);
@@ -11153,6 +11198,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_mud_crusts"), &GroundSurface3D::is_mud_crusts);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "mud_crusts"), "set_mud_crusts", "is_mud_crusts");
 	ClassDB::bind_method(D_METHOD("get_mud_crust_at", "position"), &GroundSurface3D::get_mud_crust_at);
+	ClassDB::bind_method(D_METHOD("get_mud_skin_dried_at", "position"), &GroundSurface3D::get_mud_skin_dried_at);
 	ClassDB::bind_method(D_METHOD("break_crust", "position", "radius"), &GroundSurface3D::break_crust);
 	ClassDB::bind_method(D_METHOD("get_crust_break_count"), &GroundSurface3D::get_crust_break_count);
 	ClassDB::bind_method(D_METHOD("set_peat_water", "enabled"), &GroundSurface3D::set_peat_water);

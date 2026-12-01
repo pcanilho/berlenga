@@ -278,6 +278,14 @@
 				Override in a stub to replace [method sun_visibility_at].
 			</description>
 		</method>
+		<method name="_net_radiation_at" qualifiers="virtual const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="albedo" type="float" />
+			<description>
+				Override in a stub: [method net_radiation_at].
+			</description>
+		</method>
 		<method name="_surface_temperature_at" qualifiers="virtual const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -649,6 +657,28 @@
 			<param index="0" name="position" type="Vector3" />
 			<description>
 				The share of the sun's disc clear of cloud at [param position] (0..1). Default 1.
+			</description>
+		</method>
+		<method name="net_radiation_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="albedo" type="float" default="0.23" />
+			<description>
+				Net radiation in W/m2 on open ground of [param albedo] at the point: the shortwave it keeps under the sun, the cloud and the canopy, less the net longwave from the air's temperature and humidity (FAO-56 ch. 3, eqs 38-40). Below zero on a clear night. [code]NAN[/code] when no producer knows it. For [method penman_monteith].
+			</description>
+		</method>
+		<method name="penman_monteith" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="net_radiation" type="float" />
+			<param index="1" name="ground_heat" type="float" />
+			<param index="2" name="wind_2m" type="float" />
+			<param index="3" name="celsius" type="float" />
+			<param index="4" name="humidity" type="float" />
+			<param index="5" name="roughness" type="float" />
+			<param index="6" name="surface_resistance" type="float" />
+			<param index="7" name="pressure_kpa" type="float" default="101.3" />
+			<description>
+				Evaporation in mm/h of water (Penman-Monteith, FAO-56 eq. 3) from a surface with [param net_radiation] and [param ground_heat] (W/m2), under air at 2 m of [param wind_2m] m/s, [param celsius] and relative [param humidity] (0..1). The aerodynamic resistance follows FAO-56 eq. 4 from [param roughness] (m; displacement 5.45 times it, heat roughness a tenth). [param surface_resistance] in s/m: [code]0.0[/code] a wet surface, [code]70.0[/code] the FAO reference grass. Below zero, vapour condenses (dew).
 			</description>
 		</method>
 		<method name="surface_temperature_at" qualifiers="const">

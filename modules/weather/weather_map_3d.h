@@ -111,7 +111,7 @@ private:
 	bool air_follows_climate = true; // with a climate: the day's mean from it plus season_anomaly
 	bool air_daily_cycle = true; // with a SkyClock: cooler nights, warmer afternoons (Parton and Logan 1981)
 	float daily_temperature_range = 10.0f; // K, clear calm day; clouds and rain narrow it
-	bool sun_drying = true; // the sun's net radiation in the evaporation (Penman 1948's combination)
+	bool sun_drying = true; // the sun's net radiation in the evaporation (Penman-Monteith)
 	bool fire_clouds = true; // fire plumes that reach the condensation level make clouds (pyrocumulus)
 	// Smoke from fires (WorldFire.smoke_sources) as a layer carried by the wind aloft (weather_smoke.cpp): g/m2 of
 	// particulate in the column over each cell.
@@ -157,7 +157,9 @@ private:
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();
-	float humidity = 0.7f; // relative, 0..1
+	// Relative, 0..1. The default air (15 C, 45 %) lifts a cloud base to 1.48 km (Espy's 125 m per kelvin of dew point
+	// depression), the default cloud_base_height: a fair-weather afternoon (docs/ideas/weather-parameters.md).
+	float humidity = 0.45f;
 	float surface_storage = 0.5f; // mm a surface holds before water pools
 	float puddle_max_depth = 20.0f; // mm
 	float puddle_drain_rate = 2.0f; // mm/h
@@ -207,10 +209,10 @@ private:
 	float cur_mid_cloud_cover = 0.15f;
 	float cur_rain_rate = 0.0f;
 	float cur_temperature = 15.0f;
-	float cur_humidity = 0.7f;
+	float cur_humidity = 0.45f;
 	// The air now: the eased mean above plus the day's cycle; its humidity at the mean's dew point.
 	float cur_air_temperature = 15.0f;
-	float cur_air_humidity = 0.7f;
+	float cur_air_humidity = 0.45f;
 	float cur_sun_sine = 0.0f; // sine of the sun's elevation (0 below the horizon or without a sun)
 	// The ground's convective heating, 0 (a still night) to 1 (a clear afternoon); 1 without a clock (_update_air).
 	float cur_heating = 1.0f;
@@ -301,7 +303,7 @@ private:
 		bool use_shadow = false;
 		Vector2 shadow_corner;
 		float air_temperature = 15.0f;
-		float air_humidity = 0.7f;
+		float air_humidity = 0.45f;
 		WeatherClouds::CoverNoiseFrame cover_noise; // the cover noise's constants for this pass
 	};
 	CellPass cell_pass;
@@ -627,7 +629,7 @@ private:
 	float _target_temperature() const;
 	float _target_high_cloud_cover() const;
 	float _target_mid_cloud_cover() const;
-	float _net_radiation(const CellPass &p_pass, Vector3 p_position, float p_cover) const;
+	float _net_radiation(const CellPass &p_pass, Vector3 p_position, float p_cover, float p_albedo = 0.1f) const;
 	void _update_air();
 	void _snap();
 	void _fill_gust_image();
@@ -933,12 +935,15 @@ public:
 	float get_surface_temperature_at(Vector3 p_position) const;
 	// Parton and Logan's (1981) day: 0 at the minimum just after sunrise, 1 at the afternoon peak.
 	static float diurnal_shape(float p_solar_hour, float p_day_length);
-	// Evaporation from a wet surface (mm/h), Penman's (1948) combination of the sun's net radiation (W/m2)
-	// and the air's drying power.
-	static float penman_evaporation(float p_net_radiation, float p_wind_2m, float p_celsius, float p_humidity);
+	// Evaporation from a wet surface (mm/h), Penman-Monteith (FAO-56 eq. 3) with no surface resistance, the
+	// ground heat FAO-56's hourly share of the net radiation (W/m2); signed (< 0: dew).
+	// Net radiation (W/m2) on open ground of an albedo at a point, for the WorldWeather contract.
+	static float penman_evaporation(float p_net_radiation, float p_wind_2m, float p_celsius, float p_humidity, float p_roughness = 0.03f);
+	float get_net_radiation_at(Vector3 p_position, float p_albedo = 0.23f) const;
 	// Share of precipitation that falls as rain at an air temperature and relative humidity (0..1), the
 	// complement of the snowfall fraction of Jennings et al. (2018).
 	static float rain_fraction(float p_celsius, float p_humidity);
+	static float depression_storage(float p_slope);
 	void set_humidity(float p_humidity);
 	float get_humidity() const { return humidity; }
 	// Background aerosol haze (docs/ideas/weather.md, "Godrays"): what lets the sun's shafts show.
@@ -1401,6 +1406,7 @@ public:
 	float contract_wave_cloud_density_at(const Vector3 &p_position) const override { return get_wave_cloud_density_at(p_position); }
 	float contract_water_temperature() const override { return get_water_temperature(); }
 	float contract_surface_temperature_at(const Vector3 &p_position) const override { return get_surface_temperature_at(p_position); }
+	float contract_net_radiation_at(const Vector3 &p_position, float p_albedo) const override { return get_net_radiation_at(p_position, p_albedo); }
 	float contract_ground_height_at(const Vector3 &p_position) const override {
 		const float g = get_terrain_ground_at(p_position);
 		return Math::is_finite(g) ? g : ground_height;

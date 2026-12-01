@@ -1,0 +1,1 @@
+- World contracts: the weather answers net radiation at a point (FAO-56), and surface water dries by Penman-Monteith, so wet ground dries faster in sun than in shade or at night (WorldWeather `net_radiation_at`, `penman_monteith`).
