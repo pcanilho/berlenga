@@ -173,7 +173,7 @@ private:
 	real_t coast_wavelength = 1200.0; // m, of its largest bays and headlands
 	Ref<Texture2D> sea_map;
 	real_t seabed_profile = 0.1; // A in the Dean profile depth = A x^(2/3) (m^(1/3)); fine sand ~0.1
-	real_t shelf_slope = 0.03; // added past the surf zone (300 m)
+	real_t shelf_slope = 0.003; // added past the surf zone (300 m): continental shelves average about 0.1 degree (Shepard 1973)
 	real_t max_sea_depth = 60.0; // m
 	bool plunging_cliffs = true; // steep coasts without a beach run on below the sea (no strip at the swash line)
 	real_t beach_width = 80.0; // m, mean; it varies along the coast
