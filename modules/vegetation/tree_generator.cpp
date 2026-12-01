@@ -22279,7 +22279,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		// model distributes them. Mass: green stem volume pi r^2 H times a form factor of 0.5 for
 		// the taper, plus 40% for the crown's branches (Zianis et al., Silva Fennica Monographs 4,
 		// 2005: branch biomass 15-40% of the stem in temperate trees). Drag: the crown's frontal
-		// silhouette, an ellipse of its width and depth, so Cd is a whole-crown coefficient (0.2-0.3
+		// silhouette (below), so Cd is a whole-crown coefficient (0.2-0.3
 		// at 20 m/s in wind tunnel tests of whole trees; Vollsinger et al., Can. J. For. Res. 35,
 		// 2005), reached here through Vogel's reconfiguration in TreeWind3D.
 		double drag_total = 0.0, mass_total = 0.0;
@@ -22297,8 +22297,80 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			}
 		}
 		const float mass_target = WOOD_DENSITY * 0.5f * float(Math::PI) * MAX(basal_r2, 1e-6f) * MAX(height, 1.0f) * 1.4f;
+		// The drag area is the crown's frontal area as the drag measurements define it: the projected silhouette of
+		// leaves and wood with the gaps left out, from photographs segmented against the background (Vollsinger et
+		// al. 2005; Pavlis et al. 2008, Arboric. Urban For. 34:207; Koizumi et al. 2016, J. Wood Sci. 62:363). The
+		// crown's outline ellipse counted the gaps as well, so an open birch crown caught the wind of a solid one
+		// (trees.md 8k). Leaves and bark are drawn into a coverage grid from two sides, along X and along Z, and
+		// averaged; a triangle under a cell adds its share of the cell, so twigs and needles count by their area.
 		const float depth = MAX(height - crown_base, height * 0.3f);
-		const float drag_target = float(Math::PI) * 0.25f * (2.0f * MAX(crown_radius, 0.3f)) * depth;
+		float drag_target = float(Math::PI) * 0.25f * (2.0f * MAX(crown_radius, 0.3f)) * depth;
+		{
+			const float cell = CLAMP(MAX(height, 0.5f) / 800.0f, 0.005f, 0.04f);
+			const float inv_cell = 1.0f / cell;
+			const float half = MAX(crown_radius, 0.3f) * 1.6f + 1.0f;
+			const int gw = int(2.0f * half * inv_cell) + 1;
+			const int gh = int((MAX(height, 0.5f) + 1.0f) * inv_cell) + 1;
+			double area_sum = 0.0;
+			int views = 0;
+			if (int64_t(gw) * gh <= 16 * 1024 * 1024) {
+				LocalVector<float> cov;
+				cov.resize(uint32_t(gw) * gh);
+				for (int axis = 0; axis < 2; axis++) {
+					memset(cov.ptr(), 0, cov.size() * sizeof(float));
+					const Builder *srcs[2] = { &bark, &leaves };
+					for (const Builder *bd : srcs) {
+						const Vector3 *v = bd->verts.ptr();
+						const int *idx = bd->indices.ptr();
+						for (int t = 0; t + 2 < bd->indices.size(); t += 3) {
+							Vector2 p[3];
+							bool above = false;
+							for (int k = 0; k < 3; k++) {
+								const Vector3 &q = v[idx[t + k]];
+								p[k] = Vector2(((axis == 0 ? q.z : q.x) + half) * inv_cell, q.y * inv_cell);
+								above = above || q.y > 0.0f;
+							}
+							if (!above) {
+								continue;
+							}
+							const float a2 = Math::abs((p[1] - p[0]).cross(p[2] - p[0]));
+							const Vector2 lo = p[0].min(p[1]).min(p[2]);
+							const Vector2 hi = p[0].max(p[1]).max(p[2]);
+							if (a2 < 2.0f || hi.x - lo.x < 1.0f || hi.y - lo.y < 1.0f) {
+								// Under a cell: its area as a share of the cell it falls in.
+								const Vector2 c = (p[0] + p[1] + p[2]) / 3.0f;
+								const int cx = int(c.x), cy = int(c.y);
+								if (cx >= 0 && cy >= 0 && cx < gw && cy < gh) {
+									cov[uint32_t(cy) * gw + cx] += 0.5f * a2;
+								}
+								continue;
+							}
+							// Cells whose centres fall inside the triangle.
+							const float sgn = (p[1] - p[0]).cross(p[2] - p[0]) > 0.0f ? 1.0f : -1.0f;
+							const int x0 = MAX(int(Math::floor(lo.x)), 0), x1 = MIN(int(Math::ceil(hi.x)), gw - 1);
+							const int y0 = MAX(int(Math::floor(lo.y)), 0), y1 = MIN(int(Math::ceil(hi.y)), gh - 1);
+							for (int y = y0; y <= y1; y++) {
+								for (int x = x0; x <= x1; x++) {
+									const Vector2 c(x + 0.5f, y + 0.5f);
+									if (sgn * (p[1] - p[0]).cross(c - p[0]) >= 0.0f && sgn * (p[2] - p[1]).cross(c - p[1]) >= 0.0f && sgn * (p[0] - p[2]).cross(c - p[2]) >= 0.0f) {
+										cov[uint32_t(y) * gw + x] = 1.0f;
+									}
+								}
+							}
+						}
+					}
+					double covered = 0.0;
+					for (uint32_t i = 0; i < cov.size(); i++) {
+						covered += MIN(cov[i], 1.0f);
+					}
+					area_sum += covered * double(cell) * double(cell);
+					views++;
+				}
+			}
+			if (views > 0 && area_sum > 0.0) {
+				drag_target = float(area_sum / views);
+			}
+		}
 		const float mass_k = mass_total > 0.0 ? float(mass_target / mass_total) : 1.0f;
 		const float drag_k = drag_total > 0.0 ? float(drag_target / drag_total) : 1.0f;
 		for (uint32_t i = 1; i < nodes.size(); i++) {
@@ -22390,6 +22462,29 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			if (q0 >= 0 && m_base > 1e-9 && comp > 0.0) {
 				rb.compliance = comp / m_base;
 			}
+		}
+		// The root plate turns under the stem's foot (trees.md 8k). Detter et al. 2023 (Forests 14:533; 280 trees
+		// pulled to failure, 15 species) measure the anchorage stiffness k_r as the moment at 0.25 degrees of
+		// base tilt, and the anchorage strength M_a as 2.95 k_r (their fitted slope); M_a is the critical turning
+		// moment, C_reg times the stem's fresh mass (Nicoll et al. 2006, Can. J. For. Res. 36:1871; STORM_WOOD).
+		// So the plate's rotational stiffness is M_a / (2.95 x 0.25 degrees), in series with the first stem segment.
+		const float creg = STORM_WOOD[preset].creg;
+		const float tilt = 2.95f * Math::deg_to_rad(0.25f);
+		for (uint32_t b = 1; b < rig.size(); b++) {
+			RigBone &rb = rig[b];
+			if (rb.parent != 0 || rb.segment != 0) {
+				continue;
+			}
+			const float r_bh = 0.9f * rb.radius;
+			const float stem_mass = WOOD_DENSITY * 0.5f * float(Math::PI) * r_bh * r_bh * MAX(height, 1.0f);
+			const double k_root = double(creg) * stem_mass / tilt;
+			if (k_root <= 0.0) {
+				continue;
+			}
+			const float r = rb.radius;
+			const double ei = double(WOOD_MODULUS) * Math::PI * double(r) * r * r * r * 0.25;
+			const double stem_c = rb.compliance > 0.0 ? rb.compliance : double(MAX(rb.length, 0.05f)) / (2.0 * ei);
+			rb.compliance = stem_c + 1.0 / k_root;
 		}
 	}
 

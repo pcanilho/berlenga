@@ -3426,8 +3426,8 @@ Every physical parameter, its source, and the gap. "None" means no measured sour
 | Crown drag | Cd 0.6 under 4 m/s, Vogel -0.7 | Vollsinger et al. 2005, Vogel 1989 | Cd at 20 m/s 0.19: matches Vollsinger's 0.2-0.3 low end |
 | Stiffness floor | Removed 1 Dec | Load-based beam bending (8i) | None |
 | Trunk diameter and form | 5% H-D quantile, 95% crown quantile, 6 mm rings, uniform stress + cone | Pretzsch et al. 2015, White 1998, Morgan and Cannell 1994, Gray 1956 | Genus stand-ins for red/white oak, American beech; other species keep the pipe model |
-| Root anchorage | Rigid | None | Root-plate rotation lowers sway frequency: needs measured anchorage stiffness |
-| Drag area | 0.5 leaf area x shelter + wood | Beer-Lambert shelter | Several times the crown silhouette that Cd 0.6 refers to |
+| Root anchorage | M_a / (2.95 x 0.25 deg) in series with the foot (8k) | Detter et al. 2023, Nicoll et al. 2006 (C_reg) | C_reg rows outside Nicoll's species are estimates |
+| Drag area | Gap-free frontal silhouette of leaves and wood, two sides averaged (8k) | Vollsinger 2005, Pavlis 2008, Koizumi 2016 (photo silhouettes) | Needle sprays count as solid cards |
 | Stem damping | 3.9-8.6% by leaves | Jackson et al. 2019 | Fixed 1 Dec |
 | Limb damping | 15% | None | No measured limb value found yet |
 | Leaf flutter | 6-14 Hz, 1.4-4 m/s, 45 deg | Tadrist et al. 2015, 2018 | Fixed 30 Nov |
@@ -4462,3 +4462,37 @@ of the Flora's range. Gaps (no measured source; trees.md 8j): growth rhythm (int
 per shoot and leaf life, leaf and bark colours, green wood strength (hazel's stands in), and the climate envelope
 (a range estimate; make_woody_shrub sets no climate rules). Flowers are drawn as the dog rose's five petals (camellia
 has six or seven, the azalea a funnel).
+
+### 8k. Crown drag area and root-plate rotation (1 Dec; Paulo picked "All three, wind first")
+
+**Drag area.** Whole-tree drag measurements define the frontal area as the projected silhouette with the gaps left
+out: photographs of the crown segmented against the background (Vollsinger et al. 2005, Can. J. For. Res. 35:1238;
+Pavlis et al. 2008, Arboric. Urban For. 34:207, ImageJ on still-air photos; Koizumi et al. 2016, J. Wood Sci.
+62:363, binarized photos, gaps excluded for a pruned birch). The rig used the crown's outline ellipse, gaps
+included. Now the generator draws leaves and bark into a coverage grid (height/800 cells, 0.5-4 cm) from the X and
+Z sides and averages them; a triangle smaller than a cell adds its area as a share of the cell.
+
+| Tree (open) | Ellipse (m2) | Silhouette (m2) |
+|---|---|---|
+| Oak | 214 | 229 |
+| Beech | 200 | 200 |
+| Birch | 184 | 50 |
+| Scots pine | 265 | 75 |
+| European larch | 343 | 133 |
+
+Dense broadleaf crowns keep their area; the open birch, pine and larch crowns drop to a quarter to a third.
+Breeze bend at 5 m/s: birch 7.8% -> 2.4%, pine 3.1% -> 0.9%, larch 3.3% -> 1.3% of the height.
+
+**Root plate.** Detter et al. 2023 (Forests 14:533; over 280 trees of 15 species winched to failure) take the
+anchorage stiffness k_r as the moment at 0.25 degrees of stem-base tilt and find the anchorage strength
+M_a = 2.95 k_r (fitted slope; 2.5 in their method). M_a is the critical turning moment, C_reg times the stem's
+fresh mass (Nicoll et al. 2006, STORM_WOOD). The plate's rotational stiffness M_a / (2.95 x 0.25 deg) now sits in
+series with each stem's first segment. Stems: oak 1.02 -> 0.83 Hz (fit 0.96), beech 0.94 -> 0.71 (fit 0.78),
+birch 0.26 -> 0.25 (0.28); beech limbs (median 0.54 Hz) are no longer below 0.8 of the stem.
+
+**Still open.** Open-grown Scots pine (0.49 Hz) and larch (0.48 Hz) sway 1.7x Moore and Maguire's fit. Their
+open crowns reach down to 1 m, so most of the crown's mass sits on the lowest segment, while the fit comes from
+stand-grown trees; Moore and Maguire also found debranched trees sway faster and pines slower than spruce, which
+points at crown mass and its height. The stand forms run at 0.56-0.69 of the fit for every conifer and birch
+(forest pine 16 cm at 23 m). Next: measured crown base of open-grown light-demanding conifers, and a source for
+Scots pine branch and needle mass (Repola 2009 component equations) to replace the x1.4 factor.
