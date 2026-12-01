@@ -116,6 +116,8 @@ class BodySnowStub extends WorldSnow:
 #   --settled         (trail view) 0.4 m of settled snow (300 kg/m3) instead of fresh: prints break clumps
 #   --no-clumps       (trail view) no snow clumps beside the prints
 #   --compacted=K     (trail view) compacted_density K (450: the old fixed packing; default 0, Abele and Gow)
+#   --wheel-load=KG   (trail view) the wheel carries KG (Bekker sinkage, packing by its pressure); --press-pack=K: every
+#                     press adds K kg/m3 (98: as a boot)
 #   --no-plates       (trail view) a broken crust without its plates (the field's ramps alone)
 #   --prints-close    (trail view) 1.5 m over two boot prints (with --crust=1: the broken crust's pieces)
 #   --clumps-close    (trail view) the camera low beside the small ball's furrow
@@ -4209,6 +4211,8 @@ func _build_trail(cam: Camera3D) -> void:
 			surface.clumps = false # no snow clumps beside the prints (ground detail)
 		if a.begins_with("--compacted="):
 			surface.compacted_density = float(a.substr(12)) # A/B: 450 is the old fixed packed density
+		if a.begins_with("--press-pack="):
+			surface.press_pack = float(a.substr(13)) # A/B: 98 packs every press as a boot does
 	add_child(surface)
 	# Movers, driven on set paths so the shot is the same each run: a walker whose two boots print the
 	# snow (boot boxes in the snow_deform group, 80 kg on 0.035 m2: Bekker), a cart wheel and two balls
@@ -4285,6 +4289,9 @@ func _build_trail(cam: Camera3D) -> void:
 	wmi.material_override = dark
 	wheel.add_child(wmi)
 	wheel.add_to_group("snow_deform")
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--wheel-load="):
+			wheel.set_meta("snow_mass", float(a.substr(13))) # a loaded wheel sinks by Bekker and packs by its pressure
 	add_child(wheel)
 	if OS.get_cmdline_user_args().has("--sled"):
 		# A sled pulled fast (4 m/s) through the snow, its underside 15 cm down: a bow wave rides ahead and

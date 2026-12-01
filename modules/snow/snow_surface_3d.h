@@ -137,6 +137,9 @@ class SnowSurface3D : public Node3D {
 		// compacts), or through it (the rim heaps in plates).
 		mutable bool held = false;
 		mutable bool broke = false;
+		// kg/m3 the press about to run adds to the snow's own density (> 0), from SnowSurface3D.press_pack or, for a
+		// body, its contact pressure (Abele and Gow); 0: the surface's packing (compacted_density).
+		mutable float pack = 0.0f;
 		GroundDeformField::Column column(float p_x, float p_z) const override;
 		float sinkage(const GroundDeformField::Body &p_body) const override;
 	};
@@ -191,8 +194,11 @@ class SnowSurface3D : public Node3D {
 	void _shift_ground(Vector2i p_origin);
 	void _shift_deform(Vector2i p_origin);
 	float _ground_at(float p_x, float p_z) const;
-	float _dent_max(float p_depth, float p_density, float p_wet = 0.0f) const;
-	float _packing_param() const; // what the GPU field gets as params.snow.x: > 0 a fixed density, < 0 added to the snow's own
+	float _dent_max(float p_depth, float p_density, float p_wet = 0.0f, float p_pack = 0.0f) const;
+	float press_pack = 0.0f; // kg/m3 added by the presses that follow (> 0); 0: each body's own, from its pressure
+	mutable float pack_used = 0.0f; // the heaviest per-press packing used, kg/m3 added (settling keeps to it)
+	float _packing_param() const;
+	float _pack_for(float p_pressure_kpa) const; // what the GPU field gets as params.snow.x: > 0 a fixed density, < 0 added to the snow's own
 	static float rotten_share(float p_wet); // the share of the dry pack's bearing a wet one keeps
 	float _press(Vector3 p_position, float p_radius, Vector2 p_half, float p_yaw, bool p_box, float p_bottom, float p_sink, bool p_round, Vector2 p_velocity = Vector2());
 	void _press_movers(double p_delta);
@@ -276,6 +282,8 @@ public:
 	int get_deform_resolution() const { return deform_resolution; }
 	void set_deform_groups(const PackedStringArray &p_groups) { deform_groups = p_groups; }
 	PackedStringArray get_deform_groups() const { return deform_groups; }
+	void set_press_pack(float p_added) { press_pack = CLAMP(p_added, 0.0f, 917.0f); }
+	float get_press_pack() const { return press_pack; }
 	void set_compacted_density(float p_density) { compacted_density = p_density > 0.0f ? CLAMP(p_density, 100.0f, 917.0f) : MAX(p_density, -917.0f); }
 	float get_compacted_density() const { return compacted_density; }
 	void set_rim_share(float p_share) { rim_share = CLAMP(p_share, 0.0f, 0.9f); }
