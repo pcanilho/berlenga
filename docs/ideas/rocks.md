@@ -1718,3 +1718,12 @@ fracture fragments, Fujiwara et al. 1978, Michikami et al. 2016; 77% Zingg discs
 default material (friction 0.5, no bounce) where rock on rock measures 0.6 to 0.85 friction (Byerlee 1978) and a
 normal restitution of about 0.2 to 0.5 (Asteriou et al. 2012). Still hand-set, no measured source found: tufa lump
 proportions, rockfall dust per joule, the fall break threshold, stone sink depths.
+
+## Fins only on sandstone outcrop (1 Dec)
+The scene's low valley shot showed two smooth 20 m "loaves" on a sandy plain: limestone fins. A fin field spreads 20 to
+70 m across its joint set from one bare-rock site, and these stood on 45 m of soil beside it. Each fin now tests its own
+spot (bare rock or thin soil, no sand cover, the same rock), and fins and hoodoos are not sited on sand. Fins form only
+in sandstone, as in the field (jointed Entrada and Navajo sandstone, Arches and Canyonlands; Doelling 1985); limestone
+weathers by solution to pavement, karren and pinnacles instead (the 0.1 limestone fin rate had no source). Rock
+MultiMeshes carry a rock_library meta (family/type/bin) so the landscape bench's --probe-ray names them;
+--probe-ground=x,z prints the sand, soil and rock exposure the rocks read there.

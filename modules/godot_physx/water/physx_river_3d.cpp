@@ -86,7 +86,9 @@ uniform float flow_period = 1.5;
 uniform float fade_in_length = 0.0;
 uniform vec4 water_color : source_color = vec4(0.10, 0.25, 0.24, 0.72);
 uniform vec4 shallow_color : source_color = vec4(0.32, 0.42, 0.34, 0.35);
-uniform vec4 foam_color : source_color = vec4(0.92, 0.95, 0.97, 0.95);
+// Foam albedo: fresh dense whitecaps measure about 0.5, flat across the visible (Dierssen 2019, Front. Earth Sci.
+// 7:14, stage A); sRGB 0.735 is linear 0.5 (docs/ideas/water-parameters.md).
+uniform vec4 foam_color : source_color = vec4(0.735, 0.735, 0.735, 0.95);
 // Path tracing only: river water is murkier than the sea (more red and
 // green taken out per metre, more fine silt scattering).
 uniform vec3 pathtraced_absorption = vec3(0.6, 0.14, 0.1);
@@ -672,7 +674,7 @@ void fragment() {
 		vec3 bed_p;
 		float sun_share;
 		vec3 amb;
-		base_rgb = water_clear_through_ex(clear_screen, clear_depth, v_world, normalize(v_world - CAMERA_POSITION_WORLD), world_normal, SCREEN_UV, max(v_info.r * 4.0 - 1.0, 0.0), pathtraced_absorption + sed_abs, med_sca, med_g, sun_dir, sun_irr, sky, water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, VIEW_MATRIX, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, true, seen, bed_p, sun_share, amb);
+		base_rgb = water_clear_through_ex(clear_screen, clear_depth, v_world, normalize(v_world - CAMERA_POSITION_WORLD), world_normal, SCREEN_UV, max(v_info.r * 4.0 - 1.0, 0.0), pathtraced_absorption + sed_abs, med_sca, med_g, sun_dir, sun_irr, sky, water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, VIEW_MATRIX, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, true, seen, bed_p, sun_share, amb, EXPOSURE);
 		if (raster_lamp_count > 0) {
 			// Lamps above or in the stream: their light on the bed put right, and their beams in the water.
 			vec3 st_w = pathtraced_absorption + sed_abs + med_sca;
@@ -727,9 +729,9 @@ void fragment() {
 	if (screen_reflections) {
 		if (raster_reflections) {
 			// The banks in the mirror where the screen holds them, the sky elsewhere.
-			refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 24.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX);
+			refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 24.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 		} else {
-			refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, edge * (1.0 - foam), water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX);
+			refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, edge * (1.0 - foam), water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 		}
 	}
 	wr_sun_body = sun_body;
@@ -801,7 +803,9 @@ render_mode blend_mix, cull_back;
 
 uniform float water_time = 0.0;
 uniform vec4 water_color : source_color = vec4(0.30, 0.42, 0.42, 0.45);
-uniform vec4 foam_color : source_color = vec4(0.92, 0.95, 0.97, 0.95);
+// Foam albedo: fresh dense whitecaps measure about 0.5, flat across the visible (Dierssen 2019, Front. Earth Sci.
+// 7:14, stage A); sRGB 0.735 is linear 0.5 (docs/ideas/water-parameters.md).
+uniform vec4 foam_color : source_color = vec4(0.735, 0.735, 0.735, 0.95);
 uniform vec3 pathtraced_absorption = vec3(0.6, 0.14, 0.1);
 // The load the river carries (silt, ash: water_sediment.h), its absorption: the sheet and its white water take its colour.
 uniform vec3 sediment_absorption = vec3(0.0);
@@ -1938,7 +1942,8 @@ void PhysXRiver3D::_notification(int p_what) {
 			}
 			_queue_build();
 			set_physics_process_internal(true);
-			set_process_internal(!Engine::get_singleton()->is_editor_hint());
+			// In the editor too: its view needs the sky and sun the surface mirrors (below).
+			set_process_internal(true);
 			WorldContracts::register_water(this);
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
@@ -1975,6 +1980,14 @@ void PhysXRiver3D::_notification(int p_what) {
 			_sediment_update(get_physics_process_delta_time());
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
+			if (Engine::get_singleton()->is_editor_hint()) {
+				// The editor's view, through the editor's own camera: still water with the game's material, which
+				// without the reflection uniforms mirrors nothing and drew flat grey (as PhysXWaterSurface3D's).
+				if (water_material.is_valid()) {
+					raster_reflection_state.update(this, water_material, raster_reflections, WorldContracts::get_view_camera(this));
+				}
+				break;
+			}
 			water_time += get_process_delta_time();
 			if (water_material.is_valid()) {
 				water_material->set_shader_parameter(SNAME("water_time"), (float)Math::fmod(water_time, 3600.0));

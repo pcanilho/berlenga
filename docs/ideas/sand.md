@@ -1308,7 +1308,7 @@ values, its source, and the gap. `--test=sanddata` asserts the ones marked check
 | Rain crust from 0.5 mm, whole by 3 mm | rain_pits | Valentin and Bresson 1992 | thresholds read from the description, not a table |
 | Adhesion warts 2 to 5 mm; an hour at 2x threshold | adhesion_warts | Hunter 1973; Kocurek and Fielder 1982 | growth time none |
 | drying_time 900 s (fresh-ground darkening) | GroundSurface3D | none: needs the turned layer's water, the skipped darkening gap | gap |
-| Pore drying 1e-7 m/s, field capacity 0.15 saturation | _pore_step | none; FAO-56 table 19 sand gives 0.12 m3/m3 (0.30 of saturation) | gap, proposal below |
+| Pore drying: Penman rate x Kr, field capacity 0.30 of the pores | _pore_step | FAO-56 ch. 7 and table 19 (Ritchie 1972); Penman-Monteith with the weather's net radiation (FAO-56 eq. 3) | none |
 | sand_drift_rate 2 / h at 10 m/s | wind fills prints | field flux 1e-5 m2/s over a 2 cm print | none (matches the corrected flux) |
 | Scan relief 8 mm (puddles, drying) | ground_mud_prepare | none (the scans carry no displacement scale) | gap |
 | Puddle/drying rim (shared with mud) | ground_mud_rim_tint, ground_mud_wetness | Edwards and Namikas 2009; mud thread's sources | none |
@@ -1331,11 +1331,14 @@ values, its source, and the gap. `--test=sanddata` asserts the ones marked check
   the given (Penman) rate until REW is gone, then Kr = (TEW - De) / (TEW - REW) while the skin's water (2 mm times
   the water content) goes; ground under field capacity starts depleted, De = TEW (1 - theta / theta_FC).
   `soil_evaporation_reduction(depletion_mm, texture)` gives Kr for models that step their water. At 0.5 mm/h: sand
-  at 0.2 dries in 9.8 h, clay at 0.4 in 21.6 h (x2.2). Mud calls it to gate its crust. Sand does not use it yet:
-  its turned-ground tint needs the turned layer's water (the skipped darkening gap), and its pore drying
-  (`_pore_step`, 1e-7 m/s and field capacity 0.15 saturation, both unsourced) is the next proposal: Penman times
-  Kr, field capacity from table 19 (0.30 of saturation). That keeps a wetted beach dark for hours rather than
-  tens of minutes, so it is reported first.
+  at 0.2 dries in 9.8 h, clay at 0.4 in 21.6 h (x2.2). Mud calls it to gate its crust. Sand's pore water
+  (`_pore_step`) uses it since 1 Dec (coordinator, on Paulo's "Both measured"): drained to table 19's field
+  capacity (0.12 m3/m3, 0.30 of the pores; was 0.15, unsourced), then dried at the Penman rate
+  (`get_evaporation_rate`) times Kr (was 1e-7 m/s, unsourced), evaporating while it drains too. A wetted beach
+  stays damp for hours. The rate is Penman-Monteith (FAO-56 eq. 3) with the weather's net radiation
+  (WorldWeather.net_radiation_at, wet albedo 0.15, Idso et al. 1975; G 0.1 Rn by day, 0.5 at night; z0 1 mm,
+  Brutsaert 1982; rs 0), so sun dries sand faster and a clear night not at all. The turned-ground tint still needs the turned layer's water (the
+  skipped darkening gap).
 - `--test=sanddata` checks both (AP-42 value and range, extinction, table 19, stage 1 then skin, clay x2, Kr).
 
 ### Remaining gaps: sources found and proposals (1 Dec 2026; each changes the look, so reported first)

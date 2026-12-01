@@ -181,9 +181,10 @@ private:
 	int mat_tears = 0;
 	bool frozen_crusts = true; // round 26.1
 	int crust_breaks = 0;
-	// Dried mud crusts (round 26.2): per lattice cell the soft mud left under the crust (m) and the crust (m).
+	// Dried mud crusts (round 26.2): per lattice cell the soft mud left under the crust (m), the crust (m) and how far
+	// the surface skin has dried since the mud was last soaked (0 to 1, WorldWeather::soil_skin_drying_time()).
 	bool mud_crusts = true;
-	static constexpr int CRUST_FLOATS = 2;
+	static constexpr int CRUST_FLOATS = 3;
 	LocalVector<float> crust_state;
 	void _crust_update(double p_delta);
 	float _peat_bog_at(const Vector3 &p_position, float p_moisture, const Node *p_data_map) const;
@@ -813,7 +814,7 @@ private:
 	double far_age[FAR_PHASES] = {};
 	void _far_update(double p_delta, const LocalVector<Node *> &p_sources, const WorldWeather *p_weather);
 	float _far_pore_at(float p_x, float p_z) const;
-	float _pore_step(float p_s, float p_depth, float p_contact, float p_dt, float &r_table) const;
+	float _pore_step(float p_s, float p_depth, float p_contact, float p_dt, float p_evaporation, float &r_table) const;
 	static float _value_noise(float p_x, float p_z);
 	float _subsoil_factor(float p_x, float p_z) const;
 	// The look of the pore water (Lagarde 2013): ground_wet_map, n x (n + 1) RGBAF, R wetness, G the saturation (the standing film from 0.95, taken after filtering),
@@ -1017,6 +1018,7 @@ public:
 	// AP-42 13.2.2's unpaved-road dust (equation 1a, PM-30): kg per metre a vehicle of p_weight kg travels over a
 	// surface of p_silt_percent silt (clamped to the equation's tested 1.8 to 25.2%).
 	static float unpaved_dust_per_metre(float p_silt_percent, float p_weight);
+	float get_evaporation_rate() const { return _evaporation(); } // m/s, Penman (aerodynamic) at the weather point
 	void take_dust(LocalVector<Dust> &r_dust);
 	// A near-field dust node (PhysXGroundDust3D) claims the dust lifted within p_radius of p_center, renewed each
 	// physics frame; that dust goes to take_near_dust() instead of take_dust(). A claim not renewed for two
@@ -1086,6 +1088,7 @@ public:
 	bool is_mud_crusts() const { return mud_crusts; }
 	// (the soft mud left under the crust m, the crust's thickness m)
 	Vector2 get_mud_crust_at(Vector3 p_position) const;
+	float get_mud_skin_dried_at(Vector3 p_position) const; // 0 to 1: the surface skin dried since last soaked (the crust waits for 1)
 	void set_peat_water(bool p_enabled) { peat_water = p_enabled; }
 	bool is_peat_water() const { return peat_water; }
 	float get_peat_water_seeped() const { return float(peat_water_seeped); } // m3 seeped into torn ruts, net
