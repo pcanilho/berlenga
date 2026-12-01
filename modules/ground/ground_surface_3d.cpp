@@ -5452,6 +5452,10 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 // capacity over the saturation length (about 1 m for dune sand, Andreotti et al. 2010), cell by cell downwind;
 // where it falls the sand it drops is the deposition, dh/dt = -dQ/dx / bulk density (Exner), written to the
 // ground in 2 mm steps. Sand blowing in from upwind of the patch is taken as saturated over its own cell.
+float GroundSurface3D::saltation_flux_for(float p_wind10) {
+	return GroundRipples::saltation_flux(GroundRipples::friction_speed(p_wind10));
+}
+
 float GroundSurface3D::shelter_ratio_for(float p_lambda) {
 	const float lambda = CLAMP(p_lambda, 0.0f, 0.5f);
 	// m 0.5, sigma 1 (basal to frontal area), beta 150 (element to surface drag, grass: Wolfe and Nickling 1996).
@@ -10946,6 +10950,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_obstacle_lee_enabled"), &GroundSurface3D::is_obstacle_lee_enabled);
 	ClassDB::bind_method(D_METHOD("get_wind_shelters"), &GroundSurface3D::get_wind_shelters);
 	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("shelter_ratio_for", "lambda"), &GroundSurface3D::shelter_ratio_for);
+	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("saltation_flux_for", "wind10"), &GroundSurface3D::saltation_flux_for);
 	ClassDB::bind_method(D_METHOD("get_blown_at", "x", "z"), &GroundSurface3D::get_blown_at);
 	ClassDB::bind_method(D_METHOD("get_sand_flux_at", "position"), &GroundSurface3D::get_sand_flux_at);
 	ClassDB::bind_method(D_METHOD("get_deposition_rate_at", "position"), &GroundSurface3D::get_deposition_rate_at);

@@ -70,10 +70,10 @@ vec2 local_wind(vec2 xz) {
 #endif
 	return w;
 }
-// u* over the sand (the log law to 10 m, z0 0.1 mm) and the flux shape u*^2 (u* - u*t) (Kawamura 1951; White 1979).
+// u* over the sand (the log law to 10 m, z0 0.1 mm) and the flux shape (u* - u*t) (u* + u*t)^2 (White 1979).
 float local_flux(float u10) {
 	float us = 0.4 * u10 / log(10.0 / 1e-4);
-	return us > 0.2 ? us * us * (us - 0.2) : 0.0;
+	return us > 0.2 ? (us - 0.2) * (us + 0.2) * (us + 0.2) : 0.0;
 }
 float local_coverage(float u10) {
 	float us = 0.4 * u10 / log(10.0 / 1e-4);
@@ -368,7 +368,7 @@ void GroundStreamers3D::_update(double p_delta) {
 	process->set_shader_parameter("coverage", cur_coverage);
 	process->set_shader_parameter("wind_dir", dir);
 	process->set_shader_parameter("wind10", wind);
-	process->set_shader_parameter("flux_ref", cur_ustar * cur_ustar * MAX(cur_ustar - GroundRipples::SAND_USTAR_T, 0.0f));
+	process->set_shader_parameter("flux_ref", MAX(cur_ustar - GroundRipples::SAND_USTAR_T, 0.0f) * (cur_ustar + GroundRipples::SAND_USTAR_T) * (cur_ustar + GroundRipples::SAND_USTAR_T));
 	// The streamers ride the gusts near the ground: the log-law wind at 20 cm.
 	process->set_shader_parameter("air_speed", cur_ustar / 0.4f * Math::log(0.2f / GroundRipples::SAND_Z0));
 	process->set_shader_parameter("clock", float(clock));

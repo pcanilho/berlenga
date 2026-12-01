@@ -42,9 +42,18 @@ light units. "Checked" marks those `docs/bench/rain --test` asserts ("measured" 
    bright and a dark material. Lekner and Dorf (1988) measured and derived darkening from the water film's internal
    reflection, A_wet = (1 - r_e)(1 - r_i) A / (1 - r_i A) with r_i about 0.6 for water: a 0.6 albedo goes to 0.35 and a
    0.2 albedo to 0.085, so dark materials darken more in proportion. **Changes the look of every wet surface: report first.**
-3. **No source yet** (artistic or derived values): ring cell sizes and the 0.6 to 1.4 size spread; footstep wave height
-   (0.3) and its 1.6 s life; wall water running "through" from 4 mm/h; puddles holding from 20 to 8 degrees of slope;
-   leaf bead cover (0.6 x wetness) and contact radius 0.6 to 1.3 mm; glass runner speed 0.06 to 0.16 m/s, periods and
-   drop occupancy and renewal times; drop drag on a face 0.011 U^2 (derived from Cd about 1 and a 0.6 wind factor, the
-   factor assumed); haze scale height 1200 m (a typical boundary layer, not tied to the weather's mixing height);
-   material porosity defaults (0.5, sand 0.6, bark 0.3). Each needs a measured value or a derivation from one.
+3. **The remaining values, sourced where a measurement exists (1 Dec).**
+
+   | Value (ours) | Measured source | Verdict |
+   | --- | --- | --- |
+   | Haze scale height 1200 m | Bruneton and Neyret 2008 take the aerosol (Mie) scale height as 1.2 km, the standard clear-day profile | matches; a fixed typical value, not the day's mixing height |
+   | Puddles hold from 20 to 8 degrees of slope | Wallingford Procedure (WASSP) depression storage, D = k / sqrt(S), k = 0.071 mm for paved and roof surfaces (InfoWorks ICM; TU Delft Hydrology 8.1, k1 0.07 impervious, 0.28 pervious): 0.5 mm at a 2% fall, 0.19 mm at 8 degrees, 0.12 mm at 20 | mismatch in form: storage falls as 1 / sqrt(slope), no cut-off. Holds less on steep faces, more on flat ones: look change, ask first |
+   | Ring size spread 0.6 to 1.4 | Craeye et al. 1999: ring height scales with drop momentum (height ratio 2.56 for a momentum ratio 2.26) | folds into gap 1 |
+   | Ring cell sizes | none needed: they follow from the measured impact flux and ring life (cell = front + packet at end of life) | derived |
+   | Wind at a face 0.6 of the 10 m wind (drop drag 0.011 U^2) | ISO 15927-3 terrain roughness factor 0.76 (town) to 0.90 (open flat) at 2 m, before the wall's own obstruction | partly: the 0.6 includes an assumed slowing at the wall; no measured wall factor found |
+   | Material porosity 0.5, sand 0.6, bark 0.3 | Soil porosity 0.43 (sand) to 0.50 (silt loam), Saxton and Rawls 2006 (Minnesota Stormwater Manual table) | not comparable: our "porosity" is Lagarde's darkening control, not pore volume. Settled with gap 2 (Lekner-Dorf darkens by the water's optics, no porosity knob) |
+   | Glass runner speed 0.06 to 0.16 m/s | Li et al. 2023 (Nat. Commun. 14:4571): water drops on glass-like surfaces slide at up to about 0.7 m/s; friction F = F0 + beta w eta U, water on ITO glass beta 82, F0/w 34 mN/m | inside the measured range; the per-drop speed could come from that friction law (drop weight along the pane against F0 + beta w eta U) |
+   | Wall water running through from 4 mm/h | none found: Blocken and Carmeliet's 2004 review has no runoff-onset intensity (porous facades run only after their absorption saturates) | open |
+   | Footstep wave height 0.3 and 1.6 s life | none found | open |
+   | Leaf bead cover 0.6 x wetness, contact radius 0.6 to 1.3 mm | leaf water-shedding reviews (e.g. PMC8866647, not readable from the cloud) | open |
+   | Glass drop occupancy and renewal times | none found | open |

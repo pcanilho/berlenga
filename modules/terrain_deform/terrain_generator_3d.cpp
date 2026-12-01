@@ -10487,11 +10487,11 @@ static Ref<StandardMaterial3D> make_still_water_material() {
 	m.instantiate();
 	m->set_albedo(Color(1, 1, 1));
 	m->set_roughness(0.03f);
-	m->set_specular(0.354f); // F0 0.02, water's IOR 1.33
+	m->set_specular(0.354f); // F0 0.02, water's IOR 1.333
 	m->set_feature(BaseMaterial3D::FEATURE_TRANSMISSION, true);
 	m->set_transmission(1.0f);
 	m->set_transmission_thin_walled(false);
-	m->set_transmission_ior(1.33f);
+	m->set_transmission_ior(1.333f);
 	m->set_transmission_attenuation_color(Color(0.64f, 0.91f, 0.95f));
 	m->set_transmission_attenuation_distance(1.0f);
 	return m;
