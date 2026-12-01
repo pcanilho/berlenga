@@ -3799,7 +3799,14 @@ float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_
 		const real_t dd = p_at.distance_to(a + ab * t);
 		if (dd < best) {
 			best = dd;
-			bed = Math::lerp(p_ch.bed[k - 1], p_ch.bed[k], t);
+			real_t tb = t;
+			if (k < p_ch.fall.size() && p_ch.fall[k]) {
+				// A fall: level to the lip, then the face over its last FALL_FACE metres.
+				const real_t len = Math::sqrt(l2);
+				const real_t face = MIN(real_t(FALL_FACE), len);
+				tb = CLAMP((t * len - (len - face)) / face, real_t(0.0), real_t(1.0));
+			}
+			bed = Math::lerp(p_ch.bed[k - 1], p_ch.bed[k], tb);
 			dep = Math::lerp(p_ch.dep[k - 1], p_ch.dep[k], t);
 		}
 	}
@@ -11947,6 +11954,9 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 			breach[k] = k == 0 ? floor_k : MIN(breach[k - 1] - rv->get_min_slope() * (s[k] - s[k - 1]), floor_k);
 		}
 		bed = breach;
+		LocalVector<uint8_t> falls;
+		falls.resize(m);
+		memset(falls.ptr(), 0, m);
 		const real_t fall = rv->get_fall_height();
 		const real_t min_slope = rv->get_min_slope();
 		const real_t pool_len = 1.5f * width;
@@ -11966,6 +11976,9 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 						bed[k] = breach[last] + min_slope * (s[last] - s[k]);
 					}
 					const real_t drop = k0 > 0 ? bed[k0 - 1] - bed[k0] : real_t(0.0);
+					if (drop > 0.0f) {
+						falls[k0] = 1; // the segment into the run's head is the fall
+					}
 					for (int k = k0; k <= last && drop > 0.0f; k++) {
 						const real_t u = (s[k] - s[k0]) / pool_len;
 						if (u >= 1.0f) {
@@ -11981,6 +11994,7 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 		ch.points = pts;
 		ch.bed = bed;
 		ch.dep = dep;
+		ch.fall = falls;
 		ch.half_width = width * 0.5f;
 		// The grid: lowered where the channel's cut reaches a node, and the course's own nodes to the bed.
 		Rect2 box(pts[0], Vector2());

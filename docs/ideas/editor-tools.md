@@ -350,6 +350,9 @@ builds on:
   bed holds level and drops in steps: a step where the ground has fallen `fall_height` below the held bed is a fall,
   with a plunge pool under it (pools grow with the drop and the flow: Scheingross and Lamb 2016, JGR Earth Surface,
   model their self-adjusting depth; here a fraction of the drop, set by `pool_depth`).
+  Each fall is a face at its lip: the bed holds the upper run's height along the course segment into the step and
+  drops over its last 0.4 m, so the full-resolution ground (and a river reading it) has a real step and pool, not a
+  ramp over one course spacing.
 - **Cross-section.** The generator's own channel shape: a parabolic bed within the half width and banks easing back to
   the ground over a half width more (its meandered channels, Leopold and Maddock 1953 hydraulic geometry for the width
   when the discharge sets it). The drawn river is one more of those channels, so the ground reads it at full

@@ -316,6 +316,9 @@ private:
 		LocalVector<Vector2> points;
 		LocalVector<real_t> bed; // bed height at each point
 		LocalVector<real_t> dep; // channel depth at each point (eased in and out at the ends)
+		// A drawn river's falls (TerrainRiver3D step pools): 1 where the segment ending at a point drops over a lip, so the
+		// bed holds its height and falls in a near-vertical face at the segment's end instead of ramping down it.
+		LocalVector<uint8_t> fall;
 		real_t half_width = 5.0, depth = 1.0;
 		bool reach = false; // the river's course (else an oxbow)
 		int foot_cell = -1; // a reach's last cell: the river's course below it is cut once the rivers are routed
@@ -330,6 +333,7 @@ private:
 		int head_cell = -1; // the river cell at the plain's head (its discharge)
 	};
 	static constexpr real_t CHANNEL_BUCKET = 32.0;
+	static constexpr real_t FALL_FACE = 0.4; // a drawn river's fall face, metres along the course (Channel.fall)
 	LocalVector<Channel> channels;
 	LocalVector<LocalVector<int>> chan_buckets;
 	int chan_bx = 0, chan_bz = 0;
