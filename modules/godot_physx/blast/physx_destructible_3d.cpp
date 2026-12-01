@@ -38,10 +38,15 @@
 #include "core/math/triangle_mesh.h"
 #include "core/object/class_db.h"
 #include "core/templates/hash_set.h"
+#include "modules/modules_enabled.gen.h" // For godot_physics_3d.
 #include "scene/resources/3d/world_3d.h"
 #include "scene/resources/mesh.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
+
+#ifdef MODULE_GODOT_PHYSICS_3D_ENABLED
+#include "modules/godot_physics_3d/godot_physics_server_3d.h"
+#endif
 
 #include <NvBlast.h>
 #include <NvBlastExtDamageShaders.h>
@@ -273,7 +278,16 @@ void PhysXDestructible3D::_apply_depenetration_cap(RID p_body) const {
 	if (body) {
 		// 0 hands it back to the project setting (itself 0, uncapped, by default).
 		body->set_max_depenetration_velocity(max_depenetration_velocity > 0.0f ? max_depenetration_velocity : -1.0f);
+		return;
 	}
+#ifdef MODULE_GODOT_PHYSICS_3D_ENABLED
+	// Godot Physics: the same cap (it pushes a body out of an overlap at 0.8 of the depth a tick, so a piece that
+	// starts a metre inside the stones it was set among moved most of a metre in its first tick, into the wall
+	// beside it and through the ground).
+	if (server == nullptr && p_body.is_valid() && GodotPhysicsServer3D::get_godot_singleton()) {
+		GodotPhysicsServer3D::get_godot_singleton()->body_set_max_depenetration_velocity(p_body, max_depenetration_velocity);
+	}
+#endif
 }
 
 void PhysXDestructible3D::set_mass(float p_mass) {
