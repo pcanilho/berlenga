@@ -3244,7 +3244,7 @@ func _process(dt: float) -> void:
 					# wind blows across the view out of the grove (torn leaves cross the sky left to right). So the eye
 					# stands in the meadow 2.5 to 4 m right of a grove's edge culm (3.5 to 6.5 m, clear of its shrub mantle, when it has one; the shrubs close the left side too), looking within 25 degrees of square to
 					# the wind (the wind, +x, is the view's right), and the candidate whose grove covers most of the left
-					# 40 percent (2-degree bins of the frame's width, culms 2 to 40 m off) with the right 60 percent clear
+					# 40 percent (2-degree bins of the frame's width, culms 2 to 15 m off, so their stems stand in the frame) with the right 60 percent clear
 					# to 25 m wins; trees across the meadow break ties.
 					var cells := {} # Culms by 2 m cell: the clearance test first, the scoring only where it passes.
 					for r in bn:
@@ -3270,7 +3270,7 @@ func _process(dt: float) -> void:
 									if not shrub_cells.has(sk):
 										shrub_cells[sk] = []
 									shrub_cells[sk].append(Vector2(r.x, r.z))
-					for qi in mini(bn.size(), 150):
+					for qi in mini(bn.size(), 600):
 						var q: Vector3 = bn[qi]
 						for dist in ([3.5, 5.0, 6.5] if mantle else [2.5, 3.2, 4.0]):
 							for yaw in [-90.0, -80.0, -100.0, -70.0, -110.0]:
@@ -3289,6 +3289,13 @@ func _process(dt: float) -> void:
 										for r2 in shrub_cells.get(cc + Vector2i(gx, gz), []):
 											if (r2 as Vector2).distance_to(cand) < 1.5:
 												clear = false
+								# No pond in the open right side within 40 m: the reference looks over meadow to the trees.
+								for wa in [split + 2.0, (split + half_w) * 0.5, half_w - 2.0]:
+									var wdir: Vector2 = lk.rotated(deg_to_rad(float(wa)))
+									for wd in range(4, 44, 4):
+										var wp: Vector2 = cand + wdir * float(wd)
+										if not river and not farmland and height(wp.x, wp.y) < -0.5:
+											clear = false
 								if not clear:
 									continue
 								# The mantle's shrubs: they close the left side like the culms, and none may stand in
@@ -3319,7 +3326,7 @@ func _process(dt: float) -> void:
 									if ang > split and ang < half_w and dd < 25.0:
 										blocked = true
 										break
-									if ang >= -half_w and ang <= split and dd > 2.0 and dd < 40.0:
+									if ang >= -half_w and ang <= split and dd > 2.0 and dd < 15.0:
 										# A crown about 1.5 m across covers this many 2-degree bins.
 										var w: int = maxi(1, int(rad_to_deg(atan(0.75 / dd)) / 1.0))
 										var b0: int = int((ang + half_w) / 2.0)
