@@ -19,6 +19,12 @@
 				Today's equilibrium line altitude from [member climate_recipe], m: the summer (June to August) temperature at which its annual precipitation balances melt, [code]P = 645 + 296 T + 9 T²[/code] (Ohmura, Kasser and Funk 1992), at the height the recipe's summer reaches it. NAN without a recipe.
 			</description>
 		</method>
+		<method name="get_world_cache_stats" qualifiers="static">
+			<return type="Dictionary" />
+			<description>
+				The world cache's counters since the start: [code]loaded[/code], [code]stored[/code] and [code]evicted[/code] pieces, and [code]budget_mb[/code], its size cap (project setting [code]world/cache/max_mb[/code], or the environment's [code]BERLENGA_WORLD_CACHE_MB[/code]; 0 = none). Over the cap a store deletes its folder's oldest pieces.
+			</description>
+		</method>
 		<method name="get_glacial_ela_used" qualifiers="const">
 			<return type="float" />
 			<description>
