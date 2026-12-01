@@ -1,0 +1,1 @@
+- Trees: stems damp by season as measured (3.9% bare, 8.6% in full leaf), so bare winter trees ring on after a gust.
