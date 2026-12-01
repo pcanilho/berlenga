@@ -3237,54 +3237,71 @@ func _process(dt: float) -> void:
 					var at2 := Vector2(edge.x - 3.5, edge.z + 2.2)
 					var look2 := Vector2(1.0, -0.3).normalized()
 					var best_far := -1
-					# The eye out in the meadow beside the grove (no culm within 1.8 m: one beside the lens sweeps its crown
-					# across the view), the edge culm 3 to 5 m off and 15 degrees left of the view.
-					var cells := {} # Culms by 2 m cell: the clearance test first, the full search only where it passes.
+					# The reference's framing, measured from its frames: a grove wall fills the left 40 percent of the
+					# frame from the lens out, the meadow opens on the right 60 percent to trees 25 to 70 m off, and the
+					# wind blows across the view out of the grove (torn leaves cross the sky left to right). So the eye
+					# stands in the meadow 2.5 to 4 m right of a grove's edge culm, looking within 25 degrees of square to
+					# the wind (the wind, +x, is the view's right), and the candidate whose grove covers most of the left
+					# 40 percent (2-degree bins of the frame's width, culms 2 to 40 m off) with the right 60 percent clear
+					# to 25 m wins; trees across the meadow break ties.
+					var cells := {} # Culms by 2 m cell: the clearance test first, the scoring only where it passes.
 					for r in bn:
 						var ck := Vector2i(floori(r.x / 2.0), floori(r.z / 2.0))
 						if not cells.has(ck):
 							cells[ck] = []
 						cells[ck].append(Vector2(r.x, r.z))
-					for need in [15, 0]:
-						for qi in bn.size():
-							var q: Vector3 = bn[qi]
-							for dist in [4.0, 3.0, 5.0]:
-								for yaw in [-15.0, 0.0, 15.0, -30.0, 30.0, -45.0, 45.0]:
-									var lk: Vector2 = Vector2(1.0, 0.0).rotated(deg_to_rad(float(yaw)))
-									var to_q: Vector2 = lk.rotated(deg_to_rad(-15.0)) # 15 degrees left of the view (-z is left of +x).
-									var cand: Vector2 = Vector2(q.x, q.z) - to_q * float(dist)
-									var clear := true
-									var cc := Vector2i(floori(cand.x / 2.0), floori(cand.y / 2.0))
-									for gx in range(-1, 2):
-										for gz in range(-1, 2):
-											for r2 in cells.get(cc + Vector2i(gx, gz), []):
-												if (r2 as Vector2).distance_to(cand) < 1.8:
-													clear = false
-									if not clear:
+					var half_w := rad_to_deg(atan(tan(deg_to_rad(36.0)) * 324.0 / 576.0)) # The portrait frame's half width.
+					var split := -half_w + 0.8 * half_w # The left 40 percent ends here.
+					var best_score := -1.0
+					for qi in mini(bn.size(), 150):
+						var q: Vector3 = bn[qi]
+						for dist in [2.5, 3.2, 4.0]:
+							for yaw in [-90.0, -80.0, -100.0, -70.0, -110.0]:
+								var lk: Vector2 = Vector2(1.0, 0.0).rotated(deg_to_rad(float(yaw)))
+								var right: Vector2 = Vector2(-lk.y, lk.x)
+								var cand: Vector2 = Vector2(q.x, q.z) + right * float(dist) - lk * 1.0
+								var clear := true
+								var cc := Vector2i(floori(cand.x / 2.0), floori(cand.y / 2.0))
+								for gx in range(-1, 2):
+									for gz in range(-1, 2):
+										for r2 in cells.get(cc + Vector2i(gx, gz), []):
+											if (r2 as Vector2).distance_to(cand) < 1.8:
+												clear = false
+								if not clear:
+									continue
+								var bins := {}
+								var blocked := false
+								var far := 0
+								for r in bn:
+									var rel: Vector2 = Vector2(r.x, r.z) - cand
+									var ahead: float = rel.dot(lk)
+									if ahead < 0.5 or ahead > 70.0:
 										continue
-									var ok := true
-									var far := 0
-									for r in bn:
-										var rel: Vector2 = Vector2(r.x, r.z) - cand
-										var ahead: float = rel.dot(lk)
-										var lat: float = absf(rel.dot(Vector2(-lk.y, lk.x)))
-										if rel.length() < 1.8 or (ahead > 0.2 and ahead < 3.0 and lat < 0.25 + 0.3 * ahead) or (ahead > 6.0 and ahead < 22.0 and lat < 0.15 * ahead):
-											ok = false
-											break
-										if ahead > 25.0 and ahead < 70.0 and lat < 0.2 * ahead:
-											far += 1
-									if ok and far >= need:
-										edge = q
-										at2 = cand
-										look2 = lk
-										best_far = far
+									var side: float = rel.dot(right)
+									var ang: float = rad_to_deg(atan2(side, ahead))
+									var dd: float = rel.length()
+									if ang > split and ang < half_w and dd < 25.0:
+										blocked = true
 										break
-								if best_far >= 0:
-									break
-							if best_far >= 0:
-								break
-						if best_far >= 0:
-							break
+									if ang >= -half_w and ang <= split and dd > 2.0 and dd < 40.0:
+										# A crown about 1.5 m across covers this many 2-degree bins.
+										var w: int = maxi(1, int(rad_to_deg(atan(0.75 / dd)) / 1.0))
+										var b0: int = int((ang + half_w) / 2.0)
+										for k in range(maxi(b0 - w, 0), mini(b0 + w + 1, int(ceil((split + half_w) / 2.0)))):
+											bins[k] = true
+									if ang > split and ang < half_w and dd > 25.0 and dd < 70.0:
+										far += 1
+								if blocked:
+									continue
+								var cover_left: float = float(bins.size()) / ceil((split + half_w) / 2.0)
+								var score: float = minf(cover_left, 1.0) * 100.0 + minf(far, 30)
+								if score > best_score:
+									best_score = score
+									edge = q
+									at2 = cand
+									look2 = lk
+									best_far = far
+					print("GRASS_BAMBOO_FRAME left-wall cover score %.0f" % best_score)
 					print("GRASS_BAMBOO_EDGE %d culms of a grove across the meadow" % best_far)
 					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.5, at2.y)
 					cam.look_at(cam.global_position + Vector3(look2.x, 0.22 * 1.044, look2.y))
