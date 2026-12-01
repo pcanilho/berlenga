@@ -925,6 +925,24 @@ float Environment::get_fog_sky_affect() const {
 	return fog_sky_affect;
 }
 
+void Environment::set_fog_height_falloff(float p_falloff) {
+	fog_height_falloff = MAX(p_falloff, 0.0f);
+	RS::get_singleton()->environment_set_fog_height_falloff(environment, fog_height_falloff, fog_height_start);
+}
+
+float Environment::get_fog_height_falloff() const {
+	return fog_height_falloff;
+}
+
+void Environment::set_fog_height_start(float p_start) {
+	fog_height_start = MAX(p_start, 0.0f);
+	RS::get_singleton()->environment_set_fog_height_falloff(environment, fog_height_falloff, fog_height_start);
+}
+
+float Environment::get_fog_height_start() const {
+	return fog_height_start;
+}
+
 void Environment::_update_fog() {
 	RS::get_singleton()->environment_set_fog(
 			environment,
@@ -1611,6 +1629,11 @@ void Environment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_fog_sky_affect", "sky_affect"), &Environment::set_fog_sky_affect);
 	ClassDB::bind_method(D_METHOD("get_fog_sky_affect"), &Environment::get_fog_sky_affect);
 
+	ClassDB::bind_method(D_METHOD("set_fog_height_falloff", "falloff"), &Environment::set_fog_height_falloff);
+	ClassDB::bind_method(D_METHOD("get_fog_height_falloff"), &Environment::get_fog_height_falloff);
+	ClassDB::bind_method(D_METHOD("set_fog_height_start", "start"), &Environment::set_fog_height_start);
+	ClassDB::bind_method(D_METHOD("get_fog_height_start"), &Environment::get_fog_height_start);
+
 	ClassDB::bind_method(D_METHOD("set_fog_depth_curve", "curve"), &Environment::set_fog_depth_curve);
 	ClassDB::bind_method(D_METHOD("get_fog_depth_curve"), &Environment::get_fog_depth_curve);
 	ClassDB::bind_method(D_METHOD("set_fog_depth_begin", "begin"), &Environment::set_fog_depth_begin);
@@ -1630,6 +1653,8 @@ void Environment::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fog_sky_affect", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_fog_sky_affect", "get_fog_sky_affect");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fog_height", PROPERTY_HINT_RANGE, "-1024,1024,0.01,or_less,or_greater,suffix:m"), "set_fog_height", "get_fog_height");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fog_height_density", PROPERTY_HINT_RANGE, "-16,16,0.0001,or_less,or_greater"), "set_fog_height_density", "get_fog_height_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fog_height_falloff", PROPERTY_HINT_RANGE, "0,1,0.0001,or_greater,suffix:1/m"), "set_fog_height_falloff", "get_fog_height_falloff");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fog_height_start", PROPERTY_HINT_RANGE, "0,4000,0.1,or_greater,suffix:m"), "set_fog_height_start", "get_fog_height_start");
 
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fog_depth_curve", PROPERTY_HINT_EXP_EASING), "set_fog_depth_curve", "get_fog_depth_curve");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fog_depth_begin", PROPERTY_HINT_RANGE, "0,4000,0.1,or_greater,or_less,suffix:m"), "set_fog_depth_begin", "get_fog_depth_begin");

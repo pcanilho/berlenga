@@ -99,6 +99,16 @@
 				Adds a storm centred on [param position] (world x, z) and returns its id. Its rain core has [param radius] metres and peaks at [param rain_rate] mm/h; its downburst outflow (Oseguera and Bowles 1988) blows outward, strongest at about 1.12 times [param radius] with [param outflow] m/s. It drifts with the wind aloft, grows in and fades out over [param lifetime] seconds of weather time ([code]0[/code] or less: until removed).
 			</description>
 		</method>
+		<method name="add_town_light">
+			<return type="int" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<param index="2" name="lumens" type="float" />
+			<param index="3" name="temperature" type="float" default="2100.0" />
+			<description>
+				Adds a town whose lamps light the clouds and the night air from below (skyglow), and returns its id, or -1 when eight are present. The town is a lit disc of [param radius] metres centred on [param position] on the ground; [param lumens] is its lamps' total flux (about 1000 lumens per inhabitant, Garstang 1986), [param temperature] their colour temperature in kelvin (about 2000 for sodium lamps, 3000 to 4000 for white LEDs). The ground reflects [member town_ground_reflectance] of the light upward and the lamps send [member town_direct_share] of it straight up, mostly toward the horizon. Cloud bases over the town glow (an overcast over a city is about ten times brighter than a clear night sky there), and the air scatters a dome of light over it that fades with distance. Needs a [SkyClock] driving the sky (its light units); it lights the sky only, add lights for the ground.
+			</description>
+		</method>
 		<method name="add_vortex">
 			<return type="int" />
 			<param index="0" name="position" type="Vector3" />
@@ -394,6 +404,26 @@
 				Cloud water at the canopy over [param position] (g/m3): the sky's clouds where the ground rises into them, 6.7 g/m3 per 1/m of their extinction (droplets of 10 um effective radius, Stephens 1978).
 			</description>
 		</method>
+		<method name="get_ground_mist_amount" qualifiers="const">
+			<return type="float" />
+			<description>
+				How far the [member ground_mist] has formed, [code]0.0[/code] to [code]1.0[/code] (or [member ground_mist_override]).
+			</description>
+		</method>
+		<method name="get_ground_mist_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The [member ground_mist]'s mean extinction (1/m) at [param position], over the drifting banks.
+			</description>
+		</method>
+		<method name="get_ground_mist_depth_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The [member ground_mist]'s mean depth (m) over the ground at [param position].
+			</description>
+		</method>
 		<method name="get_high_cloud_cover_at" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -566,6 +596,25 @@
 			<param index="0" name="position" type="Vector3" />
 			<description>
 				The glaze at [param position]: mm of radial clear ice on an exposed twig or wire, from freezing rain (Jones 1998), melted in a thaw at 0.3 mm/h per K above 0 C. [code]WorldWeather.glaze_at[/code] reads it; shaders read it from the rain map's alpha ([code]weather_rain_map[/code]).
+			</description>
+		</method>
+		<method name="get_town_illuminance_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The towns' light on level ground at [param position] in lux ([method add_town_light]): under a town's own lamps their mean on the ground, outside it what the sky returns of their upward light (a cloud base under cover, far less under a clear sky). [SkyClock] adds it to the light the eye adapts to, so a lit town's glow keeps its colour.
+			</description>
+		</method>
+		<method name="get_town_light_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The number of towns added with [method add_town_light].
+			</description>
+		</method>
+		<method name="get_town_lights" qualifiers="const">
+			<return type="Array" />
+			<description>
+				The towns added with [method add_town_light], each a [Dictionary] with [code]id[/code], [code]position[/code], [code]radius[/code], [code]lumens[/code] and [code]temperature[/code].
 			</description>
 		</method>
 		<method name="get_valley_wind_at" qualifiers="const">
@@ -1075,6 +1124,13 @@
 				Removes the storm with this [param id].
 			</description>
 		</method>
+		<method name="remove_town_light">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Removes a town added with [method add_town_light]. Unknown ids are ignored.
+			</description>
+		</method>
 		<method name="remove_vortex">
 			<return type="void" />
 			<param index="0" name="id" type="int" />
@@ -1119,6 +1175,14 @@
 				Sets how far the clouds have evolved (seconds of weather time), for a time-lapse or to start a scene on other clouds. The drift with the wind is separate and unchanged.
 			</description>
 		</method>
+		<method name="set_ground_mist_near">
+			<return type="void" />
+			<param index="0" name="centre" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<description>
+				A near-field mist (a [VegetationMist3D] patch) round [param centre]: the [member ground_mist] banks thin out over its outer 40% and leave its inside to it. [param radius] [code]0.0[/code]: none. Ignored under path tracing.
+			</description>
+		</method>
 		<method name="set_precipitation_extinction">
 			<return type="void" />
 			<param index="0" name="source" type="Object" />
@@ -1141,6 +1205,17 @@
 			<param index="3" name="rect" type="Rect2" />
 			<description>
 				Water that [param owner] delivers to the ground over [param rect] (world X, Z), in mm/h on a [param resolution] square of [param rates] (row-major in Z then X), in place of the precipitation the map would put there: a [SnowCover3D] passes its runoff (the rain through the pack and its melt), so snow wets surfaces when it melts, not when it falls. The values are copied; call again with new ones. Several sources add up.
+			</description>
+		</method>
+		<method name="set_town_light">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<param index="1" name="position" type="Vector3" />
+			<param index="2" name="radius" type="float" />
+			<param index="3" name="lumens" type="float" />
+			<param index="4" name="temperature" type="float" />
+			<description>
+				Moves or changes a town added with [method add_town_light] (lamps switched off late at night: fewer lumens).
 			</description>
 		</method>
 		<method name="set_vortex">
@@ -1226,11 +1301,26 @@
 		<member name="eddy_strength" type="float" setter="set_eddy_strength" getter="get_eddy_strength" default="0.4">
 			The eddies' spread per component over the gusts' sigma_u. 0 turns them off.
 		</member>
+		<member name="far_layers" type="bool" setter="set_far_layers" getter="get_far_layers" default="true">
+			If [code]true[/code], the map-wide haze layers that fall off with height (blowing snow and other ground layers pushed with [method set_precipitation_extinction], and the [member ground_mist]) go on past the volumetric fog's reach as the environment's exponential height fog ([member Environment.fog_height_falloff], from [member Environment.fog_height_start] at that reach): a ground mist thins near the camera and thickens toward the horizon instead of stopping where the volumetric fog ends. The [member aerosol_haze] stays out: its scale height of about a kilometre cannot share one exponential with layers metres deep, and the sky carries it past the volumetric fog. Left alone if the environment has a height fog of its own.
+		</member>
 		<member name="foehn_winds" type="bool" setter="set_foehn_winds" getter="is_foehn_winds_enabled" default="true">
 			Foehn in the lee of ranges: a wind across high ground comes down its lee warmer and drier (Elvidge and Renfrew 2016). Air drawn down from crest level warms about 3 K for each km of descent; where the windward rise rains the water out, the latent heat kept going up adds more, and the dew point falls to the crest's. A gap opens in the cloud over the lee. It needs a wind over about 4 m/s at 10 m and 150 m or more of descent from the highest ground up to 20 km upwind, and fades 30 km past the crest. It feeds [method get_air_temperature_at] and [method get_air_humidity_at], so snow melts and fuels dry through the weather contract.
 		</member>
 		<member name="fog_drip" type="bool" setter="set_fog_drip" getter="is_fog_drip_enabled" default="true">
 			Fog drip: where the ground stands in the cloud, plants comb the cloud water out, deposition = LWC x wind x a capture efficiency (Lovett 1984), 0.003 over short plants up to 0.018 under a closed canopy ([method get_canopy_closure_at]; deposition velocities of about 2 to 9 cm/s in a 5 m/s wind, Gallagher et al. 1988, Katata et al. 2008). It enters the canopy's water balance with the rain, so it drips once the leaves hold their storage, wets the ground under the trees and feeds the runoff. In the cloud the air is saturated and the canopy does not dry.
+		</member>
+		<member name="ground_mist" type="bool" setter="set_ground_mist" getter="is_ground_mist_enabled" default="true">
+			Shallow radiation mist over open ground round the camera (docs/ideas/ground-mist.md). It forms on humid, calm, clear nights (time constant 1 h) and goes after sunrise or in a wind (45 min, sooner in a wind), a layer about [member ground_mist_depth] deep, half as deep again per metre the ground lies below the ground 30 m round it. Drawn in the volumetric fog as banks that drift with the air near the ground, leave about a third of the ground clear and fray into wisps in a light breeze; past the volumetric fog its mean goes to the environment's height fog (see [member far_layers]). It coexists with [member valley_fog], the deep pools of the cold-air basins (the shallow layer fades where a pool is over 2 to 6 m deep), and feeds [VegetationMist3D], the fluid near the camera, through [method WorldWeather.ground_mist_at]: that patch takes over from the banks inside it.
+		</member>
+		<member name="ground_mist_density" type="float" setter="set_ground_mist_density" getter="get_ground_mist_density" default="0.03">
+			Extinction (1/m) inside a bank, fully formed: thin ground fog is 0.01 to 0.05 (Kunkel 1984).
+		</member>
+		<member name="ground_mist_depth" type="float" setter="set_ground_mist_depth" getter="get_ground_mist_depth" default="2.0">
+			The layer's mean depth (m) over level ground, fully formed (the WMO's shallow fog is under 2 m).
+		</member>
+		<member name="ground_mist_override" type="float" setter="set_ground_mist_override" getter="get_ground_mist_override" default="-1.0">
+			Forces the mist's amount, [code]0.0[/code] to [code]1.0[/code]. Below [code]0.0[/code] it follows the weather.
 		</member>
 		<member name="high_cloud_cover" type="float" setter="set_high_cloud_cover" getter="get_high_cloud_cover" default="0.25">
 			The base cover of the high cloud sheet (cirrus, cirrostratus) at [member high_cloud_height]. The weather drives what is drawn: dry air thins it to 0.3 of this, rain set in [member rain_rate] thickens it, easing four times faster than the rain so the sheet arrives first. See docs/ideas/clouds.md.
@@ -1504,6 +1594,12 @@
 		</member>
 		<member name="time_scale" type="float" setter="set_time_scale" getter="get_time_scale" default="1.0">
 			Weather seconds per real second: storms, transitions, wetting and drying run this much faster than the clock (60 makes a game hour a real minute). Gusts always run in real time.
+		</member>
+		<member name="town_direct_share" type="float" setter="set_town_direct_share" getter="get_town_direct_share" default="0.1">
+			The share of the towns' lamp light ([method add_town_light]) sent directly upward, peaking toward the horizon (Garstang's F, about 0.1; fully shielded lamps send less). It carries the glow far from a town.
+		</member>
+		<member name="town_ground_reflectance" type="float" setter="set_town_ground_reflectance" getter="get_town_ground_reflectance" default="0.15">
+			The share of the towns' lamp light ([method add_town_light]) the ground reflects upward (asphalt and concrete about 0.15; snow about four times more, which brightens the cloud bases as much again).
 		</member>
 		<member name="traced_haze" type="bool" setter="set_traced_haze" getter="get_traced_haze" default="true">
 			Under path tracing, the [member aerosol_haze] is a traced medium instead of a volumetric fog layer. Every path segment draws its distances exactly against the haze's height profile and lights it with the sun's direct beam through the clouds and through traced shadows, so shafts are as sharp as the shadows that cast them, at any distance and in reflections. Rays that reach the sky carry it out to the volumetric fog's reach, where the [WeatherSkyMaterial]'s own aerosol takes over. Raster rendering is unchanged.

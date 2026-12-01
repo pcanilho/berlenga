@@ -31,8 +31,11 @@ class SpinBox;
 // tools and Unreal's landscape layer painting: select a node with a mask slot (VegetationField3D.density_mask,
 // TerrainGenerator3D.uplift_map / sea_map, GroundSurface3D.type_map / mud_map, WeatherMap3D.painted_map and any
 // other "<name>_map" or "<name>_mask" with a "<name>_rect", or a node with get_world_rect()), toggle "Paint Mask",
-// pick the slot and channel, and paint on the ground. LMB applies the operation, Shift+LMB subtracts, Ctrl+LMB
-// smooths. A decal shows the channel while painting. Each stroke is one undo step holding only the pixels it
+// pick the slot and channel, and paint on the ground. LMB applies the operation; Ctrl reverses it (add and subtract
+// swap, replace paints the inverse value), Shift smooths, Alt+LMB picks the value under the cursor, [ and ] size the
+// brush, and Esc or RMB drops the stroke under way (Terrain3D's and Unreal's landscape keys, editor-tools.md H).
+// Fields that refresh part of themselves (notify_<slot>_changed) take the paint live while the stroke is dragged, at
+// a thinned preview density until it stops. A decal shows the channel while painting. Each stroke is one undo step holding only the pixels it
 // touched (Terrain3D's backup_region). A slot with no map gets one over its rect at the chosen texel size; a map of
 // a saved scene is saved next to it as a resource when the scene is saved.
 class WorldMaskPaintPlugin : public EditorPlugin {
@@ -83,6 +86,9 @@ private:
 	bool stroking = false;
 	Ref<Image> stroke_before; // the map at the stroke's start
 	Rect2i stroke_rect; // the pixels the stroke changed
+	Rect2i live_rect; // the pixels changed since the stroke's last live store
+	uint64_t live_usec = 0; // when the stroke last stored live
+	bool live_stored = false; // the stroke handed the node part of itself already
 	HashSet<ObjectID> dirty_textures; // painted textures to save with their scenes
 
 	void _paint_toggled(bool p_on);
@@ -94,7 +100,11 @@ private:
 	void _fill();
 	bool _ground_hit(Camera3D *p_camera, const Vector2 &p_screen, Vector3 &r_hit) const;
 	float _ground_height(const Vector3 &p_position) const;
-	void _dab(const Vector3 &p_world, Operation p_operation);
+	void _dab(const Vector3 &p_world, Operation p_operation, bool p_inverse);
+	bool _live_slot() const;
+	void _live_store(bool p_now);
+	void _cancel_stroke();
+	bool _pick(const Vector3 &p_world);
 	void _commit(const String &p_action);
 	void _store(const Ref<Image> &p_image, const Rect2i &p_pixels);
 	void _notify_users(const Ref<Texture2D> &p_texture, const Rect2 &p_area);

@@ -1422,6 +1422,9 @@ public:
 	PASS1RC(float, environment_get_fog_sky_affect, RID)
 	PASS1RC(float, environment_get_fog_height, RID)
 	PASS1RC(float, environment_get_fog_height_density, RID)
+	PASS3(environment_set_fog_height_falloff, RID, float, float)
+	PASS1RC(float, environment_get_fog_height_falloff, RID)
+	PASS1RC(float, environment_get_fog_height_start, RID)
 	PASS1RC(float, environment_get_fog_aerial_perspective, RID)
 	PASS1RC(RSE::EnvironmentFogMode, environment_get_fog_mode, RID)
 

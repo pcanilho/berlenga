@@ -1210,6 +1210,24 @@ hvec4 fog_process(vec3 vertex) {
 
 		float y = (inv_view_matrix * vec4(vertex, 1.0)).y;
 
+		if (scene_data_block.data.fog_height_falloff > 0.0) {
+			// Exponential height fog integrated along the ray (see fog_inc.glsl).
+			float dist = length(vertex);
+			float cam_y = inv_view_matrix[3].y;
+			float s = min(scene_data_block.data.fog_height_start, dist);
+			float y_s = mix(cam_y, y, dist > 0.0 ? s / dist : 0.0);
+			float k = scene_data_block.data.fog_height_falloff;
+			float u = k * abs(y - y_s);
+			float g = u < 1e-3 ? 1.0 - 0.5 * u : (1.0 - exp(-u)) / u;
+			float tau = max(scene_data_block.data.fog_height_density, 0.0) * (dist - s) * exp(min(-k * (min(y_s, y) - scene_data_block.data.fog_height), 60.0)) * g;
+			if (sc_use_depth_fog()) {
+				fog_amount = max(fog_amount, 1.0 - exp(-tau));
+			} else {
+				fog_amount = 1.0 - exp(-(dist * scene_data_block.data.fog_density + tau));
+			}
+			return hvec4(fog_color, fog_amount);
+		}
+
 		float y_dist = y - scene_data_block.data.fog_height;
 
 		float vfog_amount = 1.0 - exp(min(0.0, y_dist * scene_data_block.data.fog_height_density));
