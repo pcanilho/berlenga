@@ -974,6 +974,7 @@ public:
 	FUNC3(camera_attributes_set_exposure, RID, float, float)
 	FUNC6(camera_attributes_set_auto_exposure, RID, bool, float, float, float, float)
 	FUNC2(camera_attributes_set_night_vision, RID, float)
+	FUNC2(camera_attributes_set_natural_vignetting, RID, bool)
 
 	/* SCENARIO API */
 

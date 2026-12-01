@@ -111,6 +111,14 @@
 				[/codeblock]
 			</description>
 		</method>
+		<method name="camera_attributes_set_natural_vignetting">
+			<return type="void" />
+			<param index="0" name="camera_attributes" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				Turns the lens's natural cos⁴ falloff toward the image corners on or off (see [member CameraAttributes.natural_vignetting]).
+			</description>
+		</method>
 		<method name="camera_attributes_set_night_vision">
 			<return type="void" />
 			<param index="0" name="camera_attributes" type="RID" />

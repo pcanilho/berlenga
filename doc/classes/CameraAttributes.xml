@@ -33,6 +33,9 @@
 		<member name="luminance_per_energy" type="float" setter="set_luminance_per_energy" getter="get_luminance_per_energy" default="0.0">
 			The luminance, in cd/m², of a white surface lit by one unit of light energy, before exposure: the scene's light units. [SkyClock] sets it when it drives the exposure. [code]0[/code] (units unknown) leaves [member night_vision] off.
 		</member>
+		<member name="natural_vignetting" type="bool" setter="set_natural_vignetting" getter="is_natural_vignetting_enabled" default="false">
+			A real lens's falloff toward the image corners, by the cos⁴ law of the field angle, applied before tone mapping in both the raster and the path-traced image. The angle comes from the camera's own field of view, so wide views darken more at the corners than narrow ones. Orthographic and multiview cameras are left as they are. Not available in the Mobile and Compatibility renderers. [CameraAttributesPhysical] turns it on.
+		</member>
 		<member name="night_vision" type="bool" setter="set_night_vision" getter="is_night_vision_enabled" default="true">
 			The eye's shift from cones to rods in dim light, applied before tone mapping. Over the CIE mesopic range (5 cd/m² down to 0.005 cd/m²), each pixel's colour fades toward its scotopic luminance in one blue-grey hue, so blues brighten and reds darken against each other (the Purkinje shift) while lamps and lit windows keep their colour. It needs the scene's luminance in physical units, so it does nothing until [member luminance_per_energy] is set.
 		</member>
