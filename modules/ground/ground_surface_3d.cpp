@@ -1871,6 +1871,16 @@ Vector2 GroundSurface3D::get_mud_crust_at(Vector3 p_position) const {
 	return Vector2(cr[0], cr[1]);
 }
 
+float GroundSurface3D::get_mud_skin_dried_at(Vector3 p_position) const {
+	const int n = ground_n;
+	if (!ground_valid || n < 2 || (int)crust_state.size() != n * n * CRUST_FLOATS) {
+		return 0.0f;
+	}
+	const int x = CLAMP(int(Math::round(p_position.x / ground_spacing)) - ground_origin.x, 0, n - 1);
+	const int z = CLAMP(int(Math::round(p_position.z / ground_spacing)) - ground_origin.y, 0, n - 1);
+	return crust_state[(z * n + x) * CRUST_FLOATS + 2];
+}
+
 // Dried mud crusts (docs/ideas/mud.md, round 26.2). Mud dries from the top: once the ground round it is no longer
 // wet, the sun takes water from the surface and a dry crust grows down over the soft mud under it. Its growth is
 // evaporation over the water the crust gives up (about a quarter of its volume, wet mud's to a dry crust's), slowed
@@ -1879,6 +1889,10 @@ Vector2 GroundSurface3D::get_mud_crust_at(Vector3 p_position) const {
 // H), h0 1 cm; about 3 cm in five sunny days. The soft mud under it drains meanwhile into the ground below (an e-fold
 // of 4 days), so after a week or two of sun the crust meets firm ground and it is all dry ground again. Wetted again
 // (rain, water standing on it) it softens back over some hours.
+// The crust starts only once the surface skin has dried: the shared two-stage drying of the top 2 mm
+// (WorldWeather::soil_skin_drying_time(), Ritchie 1972 and FAO-56 ch. 7, clay's REW and TEW from table 19) at the
+// same Penman rate, from the mud's water (1 - Cv, saturated). Until then the mud's surface is wet (stage one) and
+// no dry layer forms; at night or in fog (no evaporation) it waits.
 void GroundSurface3D::_crust_update(double p_delta) {
 	const int n = ground_n;
 	if (!mud_crusts || !ground_valid || n < 2 || (int)cell_inputs.size() != n * n) {
@@ -1917,12 +1931,20 @@ void GroundSurface3D::_crust_update(double p_delta) {
 			if (cr[1] < 0.001f) {
 				cr[1] = 0.0f;
 			}
+			cr[2] = 0.0f;
 			continue;
 		}
 		if (cr[0] <= 0.0f || in.frozen > 0.5f) {
 			continue;
 		}
 		cr[0] *= drain;
+		if (cr[2] < 1.0f) {
+			const float skin = WorldWeather::soil_skin_drying_time(evap * 3.6e6f, 1.0f - mud_concentration(in.moisture), WorldWeather::SOIL_CLAY);
+			cr[2] = skin <= 0.0f ? 1.0f : MIN(cr[2] + (Math::is_finite(skin) ? dt / skin : 0.0f), 1.0f);
+			if (cr[2] < 1.0f) {
+				continue;
+			}
+		}
 		cr[1] += evap / 0.25f * 0.01f / (0.01f + cr[1]) * dt;
 		if (cr[1] >= cr[0]) {
 			cr[0] = 0.0f; // dried through to the firm base: dry ground
@@ -11153,6 +11175,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_mud_crusts"), &GroundSurface3D::is_mud_crusts);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "mud_crusts"), "set_mud_crusts", "is_mud_crusts");
 	ClassDB::bind_method(D_METHOD("get_mud_crust_at", "position"), &GroundSurface3D::get_mud_crust_at);
+	ClassDB::bind_method(D_METHOD("get_mud_skin_dried_at", "position"), &GroundSurface3D::get_mud_skin_dried_at);
 	ClassDB::bind_method(D_METHOD("break_crust", "position", "radius"), &GroundSurface3D::break_crust);
 	ClassDB::bind_method(D_METHOD("get_crust_break_count"), &GroundSurface3D::get_crust_break_count);
 	ClassDB::bind_method(D_METHOD("set_peat_water", "enabled"), &GroundSurface3D::set_peat_water);

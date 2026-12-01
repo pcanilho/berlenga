@@ -181,9 +181,10 @@ private:
 	int mat_tears = 0;
 	bool frozen_crusts = true; // round 26.1
 	int crust_breaks = 0;
-	// Dried mud crusts (round 26.2): per lattice cell the soft mud left under the crust (m) and the crust (m).
+	// Dried mud crusts (round 26.2): per lattice cell the soft mud left under the crust (m), the crust (m) and how far
+	// the surface skin has dried since the mud was last soaked (0 to 1, WorldWeather::soil_skin_drying_time()).
 	bool mud_crusts = true;
-	static constexpr int CRUST_FLOATS = 2;
+	static constexpr int CRUST_FLOATS = 3;
 	LocalVector<float> crust_state;
 	void _crust_update(double p_delta);
 	float _peat_bog_at(const Vector3 &p_position, float p_moisture, const Node *p_data_map) const;
@@ -1086,6 +1087,7 @@ public:
 	bool is_mud_crusts() const { return mud_crusts; }
 	// (the soft mud left under the crust m, the crust's thickness m)
 	Vector2 get_mud_crust_at(Vector3 p_position) const;
+	float get_mud_skin_dried_at(Vector3 p_position) const; // 0 to 1: the surface skin dried since last soaked (the crust waits for 1)
 	void set_peat_water(bool p_enabled) { peat_water = p_enabled; }
 	bool is_peat_water() const { return peat_water; }
 	float get_peat_water_seeped() const { return float(peat_water_seeped); } // m3 seeped into torn ruts, net
