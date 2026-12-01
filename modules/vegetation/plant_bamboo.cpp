@@ -181,13 +181,13 @@ void PlantGenerator::_build_bamboo() {
 	lf.segments = 2;
 	auto leaf_fan = [&](const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min = 2, int p_max = 4) {
 		// "Leaves 2-4 per ultimate branch", blades "small, thin, 4-11 x 0.5-1.2 cm" (Flora of China, P. edulis), set
-		// two-ranked near its tip, the blades hanging
-		// below the twig from their pseudo-petioles: a Phyllostachys crown reads as drooping layered sprays.
+		// two-ranked near its tip. Held near level: moso leaf angles are planophile (Wu et al. 2019, Forests 10:686,
+		// 312 inclinations a crown, the share falling as the blade steepens), so the crown reads as layered sprays.
 		const int n = int(_rand(float(p_min), float(p_max) + 0.99f));
 		const Vector3 side = p_out.cross(Vector3(0, 1, 0)).normalized();
 		for (int k = 0; k < n; k++) {
 			const float spread = (n > 1 ? (float(k) / (n - 1) - 0.5f) : 0.0f) * _rand(1.2f, 1.9f);
-			const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.95f, -0.2f), 0)).normalized();
+			const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.3f, 0.1f), 0)).normalized();
 			Leaf l = lf;
 			l.length = _rand(0.04f, 0.11f) * p_size;
 			l.width = CLAMP(l.length * _rand(0.1f, 0.14f), 0.005f, 0.012f);
@@ -226,22 +226,24 @@ void PlantGenerator::_build_bamboo() {
 				const Vector3 bz = at.basis.get_column(2);
 				const Vector3 side = at.basis.get_column(0) * (k % 2 ? 1.0f : -1.0f);
 				const Vector3 td = (bz * 0.7f + side * 0.6f + Vector3(0, _rand(-0.2f, 0.25f), 0)).normalized();
-				const float tl = _rand(0.06f, 0.18f) * (k == twigs ? 0.6f : 1.0f);
+				const float tl = _rand(0.15f, 0.4f) * (1.0f - 0.6f * bu) * (k == twigs ? 0.6f : 1.0f);
 				const Transform3D tb(bam_frame(td, Vector3(0, 1, 0)), at.origin);
 				const Transform3D tip = _add_stem(tb, tl, 0.0012f, 0.0006f, 0.3f, 2, 0.6f);
 				Vector3 fo = tip.basis.get_column(2);
 				fo.y *= 0.3f;
 				leaf_fan(tip, fo.length_squared() > 1e-6f ? fo.normalized() : out, 1.0f - 0.2f * u);
 				// Ultimate branchlets along the twig, alternating sides every 2 to 3 cm, each with its own 2 to 4
-				// leaves. With twigs every 2 to 3 cm a culm carries some 4 to 9 m2 of blades: LAI about 3 at 3,400 to
-				// 4,700 culms a hectare, inside the 1.9 to 5.9 measured over moso at Anji (Xu et al. 2018, Ann. For. Sci.
-				// 75:33; on-years 2.6 to 4.1 through the summer).
+				// leaves. A culm's crown carries the leaf area moso crowns were measured to hold: LA = 6.0 H - 41 m2 (29
+				// crowns felled and scanned, Wu et al. 2019, Forests 10:686; 7 to 74 m2), some 20 to 35 m2 at 10 to 13 m.
 				const int ult = MAX(1, int(tl / _rand(0.02f, 0.03f)));
 				for (int q = 1; q <= ult; q++) {
 					const float qa = float(q) / (ult + 1);
-					Vector3 qo = (td + at.basis.get_column(0) * (q % 2 ? 0.9f : -0.9f));
-					qo.y *= 0.3f;
-					leaf_fan(Transform3D(tb.basis, tb.origin + td * tl * qa), qo.length_squared() > 1e-6f ? qo.normalized() : out, 0.9f);
+					// A pair at each node of the twig, one each side.
+					for (int sd = -1; sd <= 1; sd += 2) {
+						Vector3 qo = (td + at.basis.get_column(0) * (0.9f * sd));
+						qo.y *= 0.3f;
+						leaf_fan(Transform3D(tb.basis, tb.origin + td * tl * qa), qo.length_squared() > 1e-6f ? qo.normalized() : out, 1.0f);
+					}
 				}
 				if (tl > 0.08f && rng.randf() < 0.75f) {
 					// A fork half way along with its own fan.
