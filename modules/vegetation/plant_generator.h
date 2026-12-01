@@ -188,7 +188,8 @@ public:
 		PRESET_THATCHING_GRASS, // Hyparrhenia hirta: a tuft of narrow grey-green leaves 20 to 40 cm under culms 30 to 100 cm carrying paired hairy racemes with dark bent awns; cures straw-red. Dry Mediterranean slopes.
 		PRESET_BLUEBELL, // Hyacinthoides non-scripta: glossy strap leaves 20 to 45 cm, a scape 20 to 50 cm nodding at the top to one side with 4 to 16 narrow violet-blue bells 14 to 20 mm, tips curled back (April, May). Carpets deciduous woods.
 		PRESET_WILD_GARLIC, // Allium ursinum (ramsons): two or three broad elliptic leaves 10 to 25 cm on stalks, a three-angled stem 10 to 45 cm under a loose umbel of 6 to 20 white starry flowers 12 to 20 mm (April to June). Carpets damp woods.
-		PRESET_BAMBOO, // Phyllostachys (running bamboo): culms 5 to 9 m (to 20 m in the big species), 3 to 5 cm, swollen nodes with a ridge above, a groove (sulcus) above each branch, two branches a node from about the middle up, one dominant; lanceolate leaves 8 to 14 cm by 1 to 1.6 cm in fans of 2 to 5 at the branchlet tips. Evergreen groves.
+		PRESET_BAMBOO, // Phyllostachys edulis (moso, running bamboo): culms 9 to 13 m (to 20 m), 7 to 11 cm, swollen nodes with a ridge above, a groove (sulcus) above each branch, two branches a node from about the middle up, one dominant; lanceolate leaves 8 to 14 cm by 1 to 1.6 cm in fans of 2 to 5 at the branchlet tips. Evergreen groves.
+		PRESET_JUTE_RASPBERRY, // Rubus corchorifolius (shan mei): an erect prickly shrub 1 to 3 m with simple ovate, sharply serrate leaves 5 to 12 cm (3-lobed on sterile shoots), white flowers February to April, red fruit 1 to 1.2 cm April to June. Sunny thickets and bamboo grove edges in east Asia.
 		PRESET_MAX,
 	};
 
@@ -290,6 +291,7 @@ private:
 	void _tag_organ(Builder &p_builder) const;
 
 	float _rand(float p_from, float p_to) { return Math::lerp(p_from, p_to, rng.randf()); }
+	float _gauss() { return rng.randfn(0.0f, 1.0f); } // A standard normal draw.
 	static float _leaf_width(const Leaf &p_leaf, float p_t);
 	void _add_leaf(Surface p_surface, const Transform3D &p_base, const Leaf &p_leaf, float p_wind_base, float p_ao = 1.0f, const Color &p_tint = Color(1, 1, 1));
 	LocalVector<Transform3D> _stem_frames(const Transform3D &p_base, float p_length, float p_bend, int p_segments) const;
@@ -369,6 +371,7 @@ private:
 	void _build_fire_moss();
 	void _build_reindeer_lichen();
 	void _build_raspberry();
+	void _build_jute_raspberry();
 	void _build_grazed_lawn();
 	void _build_charred_stems();
 	void _build_burnt_tussock();
@@ -762,6 +765,7 @@ public:
 	static TypedArray<Resource> make_alpine(AlpineStand p_stand, int p_variants = 3, bool p_textures = true, const Dictionary &p_season = Dictionary());
 	// A running bamboo grove (Phyllostachys, plant_bamboo.cpp): culms in clonal patches, crowns for the shade and LeafFall3D.
 	static TypedArray<Resource> make_bamboo(int p_variants = 4, bool p_textures = true, const Dictionary &p_season = Dictionary(), float p_impostor_range = 45.0f);
+	static TypedArray<Resource> make_bamboo_edge(const Ref<PlantSpecies> &p_grove, int p_variants = 3, bool p_textures = true, const Dictionary &p_season = Dictionary());
 	// One loose leaf of a preset (its main leaf), for LeafFall3D: vertex-coloured, two-sided; variant 2, 5 ... old and
 	// yellowed (an evergreen's oldest leaves are the ones the wind takes first). And its figures for the falling-plate
 	// model, as TreeGenerator.get_leaf_physics: length, area, mass_fresh, mass_dry, flutter.

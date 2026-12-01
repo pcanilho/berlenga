@@ -1716,7 +1716,9 @@ func _cover_biome() -> Biome:
 			# flowers standing out of it.
 			(bam[0] as PlantSpecies).patch_cover = 0.45
 			b.species = [plantain, clover]
-		b.species = bam + b.species
+		# The groves' lit edges: their shrub mantle (PlantGenerator.make_bamboo_edge), after the culms' patches are set.
+		var edge: Array = PlantGenerator.make_bamboo_edge(bam[0], 3, not notex, bench_season)
+		b.species = bam + edge + b.species
 	if graze >= 0.0:
 		# Deer grazing (PlantSpecies.RULE_BROWSE, as make_floor's sets): the tall grasses and palatable herbs go where
 		# the pressure is high; rosettes (plantain, clover, sedge) and the unpalatable nettle, dock and thistle stay.
@@ -3237,54 +3239,124 @@ func _process(dt: float) -> void:
 					var at2 := Vector2(edge.x - 3.5, edge.z + 2.2)
 					var look2 := Vector2(1.0, -0.3).normalized()
 					var best_far := -1
-					# The eye out in the meadow beside the grove (no culm within 1.8 m: one beside the lens sweeps its crown
-					# across the view), the edge culm 3 to 5 m off and 15 degrees left of the view.
-					var cells := {} # Culms by 2 m cell: the clearance test first, the full search only where it passes.
+					# The reference's framing, measured from its frames: a grove wall fills the left 40 percent of the
+					# frame from the lens out, the meadow opens on the right 60 percent to trees 25 to 70 m off, and the
+					# wind blows across the view out of the grove (torn leaves cross the sky left to right). So the eye
+					# stands in the meadow 2.5 to 4 m right of a grove's edge culm (3.5 to 6.5 m, clear of its shrub mantle, when it has one; the shrubs close the left side too), looking within 25 degrees of square to
+					# the wind (the wind, +x, is the view's right), and the candidate whose grove covers most of the left
+					# 40 percent (2-degree bins of the frame's width, culms 2 to 15 m off, so their stems stand in the frame) with the right 60 percent clear
+					# to 25 m wins; trees across the meadow break ties.
+					var cells := {} # Culms by 2 m cell: the clearance test first, the scoring only where it passes.
 					for r in bn:
 						var ck := Vector2i(floori(r.x / 2.0), floori(r.z / 2.0))
 						if not cells.has(ck):
 							cells[ck] = []
 						cells[ck].append(Vector2(r.x, r.z))
-					for need in [15, 0]:
-						for qi in bn.size():
-							var q: Vector3 = bn[qi]
-							for dist in [4.0, 3.0, 5.0]:
-								for yaw in [-15.0, 0.0, 15.0, -30.0, 30.0, -45.0, 45.0]:
-									var lk: Vector2 = Vector2(1.0, 0.0).rotated(deg_to_rad(float(yaw)))
-									var to_q: Vector2 = lk.rotated(deg_to_rad(-15.0)) # 15 degrees left of the view (-z is left of +x).
-									var cand: Vector2 = Vector2(q.x, q.z) - to_q * float(dist)
-									var clear := true
-									var cc := Vector2i(floori(cand.x / 2.0), floori(cand.y / 2.0))
-									for gx in range(-1, 2):
-										for gz in range(-1, 2):
-											for r2 in cells.get(cc + Vector2i(gx, gz), []):
-												if (r2 as Vector2).distance_to(cand) < 1.8:
-													clear = false
-									if not clear:
+					var half_w := rad_to_deg(atan(tan(deg_to_rad(36.0)) * 324.0 / 576.0)) # The portrait frame's half width.
+					var split := -half_w + 0.8 * half_w # The left 40 percent ends here.
+					var best_score := -1.0
+					# The groves' shrub mantle (make_bamboo_edge) is a band about 5 m either side of the edge: the eye
+					# stands out of it in the meadow, so the shrubs and culms make the wall at the left.
+					var mantle := false
+					var shrubs: Array = [] # The mantle's shrubs within 110 m of the eye.
+					var shrub_cells := {}
+					for si in cover.biome.species.size():
+						if (cover.biome.species[si] as PlantSpecies).has_meta("grove_edge"):
+							mantle = true
+							for r in cover.get_placements(si):
+								if Vector2(r.x - cam.global_position.x, r.z - cam.global_position.z).length() < 110.0:
+									shrubs.append(r)
+									var sk := Vector2i(floori(r.x / 2.0), floori(r.z / 2.0))
+									if not shrub_cells.has(sk):
+										shrub_cells[sk] = []
+									shrub_cells[sk].append(Vector2(r.x, r.z))
+					for qi in mini(bn.size(), 600):
+						var q: Vector3 = bn[qi]
+						for dist in ([3.5, 5.0, 6.5] if mantle else [2.5, 3.2, 4.0]):
+							for yaw in [-90.0, -80.0, -100.0, -70.0, -110.0]:
+								var lk: Vector2 = Vector2(1.0, 0.0).rotated(deg_to_rad(float(yaw)))
+								var right: Vector2 = Vector2(-lk.y, lk.x)
+								var cand: Vector2 = Vector2(q.x, q.z) + right * float(dist) - lk * 1.0
+								var clear := true
+								var cc := Vector2i(floori(cand.x / 2.0), floori(cand.y / 2.0))
+								for gx in range(-1, 2):
+									for gz in range(-1, 2):
+										for r2 in cells.get(cc + Vector2i(gx, gz), []):
+											if (r2 as Vector2).distance_to(cand) < 1.8:
+												clear = false
+								for gx in range(-1, 2):
+									for gz in range(-1, 2):
+										for r2 in shrub_cells.get(cc + Vector2i(gx, gz), []):
+											if (r2 as Vector2).distance_to(cand) < 1.5:
+												clear = false
+								# No pond in the open right side within 40 m: the reference looks over meadow to the trees.
+								for wa in [split + 2.0, (split + half_w) * 0.5, half_w - 2.0]:
+									var wdir: Vector2 = lk.rotated(deg_to_rad(float(wa)))
+									for wd in range(4, 44, 4):
+										var wp: Vector2 = cand + wdir * float(wd)
+										if not river and not farmland and height(wp.x, wp.y) < -0.5:
+											clear = false
+								if not clear:
+									continue
+								# The mantle's shrubs: they close the left side like the culms, and none may stand in
+								# the open right side within 12 m.
+								for r in shrubs:
+									var srel: Vector2 = Vector2(r.x, r.z) - cand
+									var sah: float = srel.dot(lk)
+									if sah < 0.5 or sah > 40.0:
 										continue
-									var ok := true
-									var far := 0
-									for r in bn:
-										var rel: Vector2 = Vector2(r.x, r.z) - cand
-										var ahead: float = rel.dot(lk)
-										var lat: float = absf(rel.dot(Vector2(-lk.y, lk.x)))
-										if rel.length() < 1.8 or (ahead > 0.2 and ahead < 3.0 and lat < 0.25 + 0.3 * ahead) or (ahead > 6.0 and ahead < 22.0 and lat < 0.15 * ahead):
-											ok = false
-											break
-										if ahead > 25.0 and ahead < 70.0 and lat < 0.2 * ahead:
-											far += 1
-									if ok and far >= need:
-										edge = q
-										at2 = cand
-										look2 = lk
-										best_far = far
+									var sang: float = rad_to_deg(atan2(srel.dot(right), sah))
+									var sdd: float = srel.length()
+									if sang > split and sang < half_w and sdd < 12.0:
+										clear = false
 										break
-								if best_far >= 0:
-									break
-							if best_far >= 0:
-								break
-						if best_far >= 0:
-							break
+								if not clear:
+									continue
+								var bins := {}
+								var blocked := false
+								var far := 0
+								for r in bn:
+									var rel: Vector2 = Vector2(r.x, r.z) - cand
+									var ahead: float = rel.dot(lk)
+									if ahead < 0.5 or ahead > 70.0:
+										continue
+									var side: float = rel.dot(right)
+									var ang: float = rad_to_deg(atan2(side, ahead))
+									var dd: float = rel.length()
+									if ang > split and ang < half_w and dd < 25.0:
+										blocked = true
+										break
+									if ang >= -half_w and ang <= split and dd > 2.0 and dd < 15.0:
+										# A crown about 1.5 m across covers this many 2-degree bins.
+										var w: int = maxi(1, int(rad_to_deg(atan(0.75 / dd)) / 1.0))
+										var b0: int = int((ang + half_w) / 2.0)
+										for k in range(maxi(b0 - w, 0), mini(b0 + w + 1, int(ceil((split + half_w) / 2.0)))):
+											bins[k] = true
+									if ang > split and ang < half_w and dd > 25.0 and dd < 70.0:
+										far += 1
+								if blocked:
+									continue
+								for r in shrubs:
+									var srel2: Vector2 = Vector2(r.x, r.z) - cand
+									var sah2: float = srel2.dot(lk)
+									if sah2 < 0.5 or sah2 > 40.0:
+										continue
+									var sang2: float = rad_to_deg(atan2(srel2.dot(right), sah2))
+									var sdd2: float = srel2.length()
+									if sang2 >= -half_w and sang2 <= split and sdd2 > 1.5:
+										var sw: int = maxi(1, int(rad_to_deg(atan(1.0 / sdd2)) / 1.0))
+										var sb0: int = int((sang2 + half_w) / 2.0)
+										for k in range(maxi(sb0 - sw, 0), mini(sb0 + sw + 1, int(ceil((split + half_w) / 2.0)))):
+											bins[k] = true
+								var cover_left: float = float(bins.size()) / ceil((split + half_w) / 2.0)
+								var score: float = minf(cover_left, 1.0) * 100.0 + minf(far, 30)
+								if score > best_score:
+									best_score = score
+									edge = q
+									at2 = cand
+									look2 = lk
+									best_far = far
+					print("GRASS_BAMBOO_FRAME left-wall cover score %.0f" % best_score)
 					print("GRASS_BAMBOO_EDGE %d culms of a grove across the meadow" % best_far)
 					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.5, at2.y)
 					cam.look_at(cam.global_position + Vector3(look2.x, 0.22 * 1.044, look2.y))

@@ -338,13 +338,23 @@
 			</description>
 		</method>
 		<method name="make_bamboo" qualifiers="static">
-			<return type="PlantSpecies" />
+			<return type="Resource[]" />
 			<param index="0" name="variants" type="int" default="4" />
 			<param index="1" name="textures" type="bool" default="true" />
 			<param index="2" name="season" type="Dictionary" default="{}" />
 			<param index="3" name="impostor_range" type="float" default="45.0" />
 			<description>
 				A grove of [constant PRESET_BAMBOO] culms in clumps (patches), on warm, moist, gentle ground near water. Each mesh carries a [code]crown[/code] meta, so [LeafFall3D] reading a [VegetationField3D] sheds bamboo leaves from it. Past [param impostor_range] metres the culms are drawn as octahedral impostors ([method add_impostors]); 0 keeps the meshes at every distance.
+			</description>
+		</method>
+		<method name="make_bamboo_edge" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="grove" type="PlantSpecies" />
+			<param index="1" name="variants" type="int" default="3" />
+			<param index="2" name="textures" type="bool" default="true" />
+			<param index="3" name="season" type="Dictionary" default="{}" />
+			<description>
+				The shrub mantle along the lit edges of a [method make_bamboo] [param grove]: shrubs of the moso understory (tea, loropetalum, camellia and azalea from [TreeGenerator], and [constant PRESET_JUTE_RASPBERRY]) at their shares of its importance values, in a band about 5 m either side of the grove's patch edges. The band copies the grove's patch scale, cover, seed and anchors when called, so set those on [param grove] first, and list these species after the grove.
 			</description>
 		</method>
 		<method name="make_leaf_mesh" qualifiers="static">
@@ -884,7 +894,10 @@
 		<constant name="PRESET_BAMBOO" value="127" enum="Preset">
 			Bamboo, a running temperate bamboo (moso, Phyllostachys edulis, from field measurements): a culm 9 to 13 m and 7 to 11 cm thick, hollow, ringed at each node by a sheath scar and ridge, with a groove above each branch; bare below mid-culm, then two unequal branches per node, sprays of branchlets with 2 to 4 small level leaves each, carrying the measured crown leaf area. Groves by water ([method make_bamboo]).
 		</constant>
-		<constant name="PRESET_MAX" value="128" enum="Preset">
+		<constant name="PRESET_JUTE_RASPBERRY" value="128" enum="Preset">
+			Rubus corchorifolius (shan mei): an erect prickly shrub 1 to 3 m with simple ovate, sharply serrate leaves 5 to 12 cm (3-lobed on sterile shoots), white flowers February to April, red fruit 1 to 1.2 cm April to June. Sunny thickets and bamboo grove edges in east Asia.
+		</constant>
+		<constant name="PRESET_MAX" value="129" enum="Preset">
 			Number of presets.
 		</constant>
 		<constant name="GRAZE_CATTLE" value="0" enum="GrazeSet">
