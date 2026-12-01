@@ -5994,7 +5994,9 @@ func _build_cover() -> void:
 	if args.has("bamboo") and ClassDB.class_has_method("PlantGenerator", "make_bamboo"):
 		# --bamboo[=COVER]: running bamboo groves (PlantGenerator.make_bamboo, vegetation 60ba102f) first in the cover,
 		# so the culms claim their ground before the meadow's plants; COVER is the groves' patch_cover (0.2).
-		var bam: Array = ClassDB.class_call_static("PlantGenerator", "make_bamboo", 4, true, season)
+		# --bamboo-impostor=R: culms past R m draw as octahedral impostors in raster (PT keeps the meshes); 20 m keeps
+		# leaves under 3 px at 1080p past ~25 m and spares the cloud's memory inside a grove.
+		var bam: Array = ClassDB.class_call_static("PlantGenerator", "make_bamboo", 4, true, season, float(args.get("bamboo-impostor", "20")))
 		if not bam.is_empty():
 			bam[0].set("patch_cover", _arg_num("bamboo", 0.2))
 			# --bamboo-groves=x,z,r[;x,z,r...]: discs the groves always cover (PlantSpecies.patch_anchors,
