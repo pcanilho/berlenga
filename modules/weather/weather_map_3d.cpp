@@ -4060,12 +4060,13 @@ float WeatherMap3D::_target_cloud_type() const {
 }
 
 // The base at the condensation level: 125 m per kelvin of dew point depression (Espy), from the day's air, taken
-// relative to that of the default air (15 C, humidity 0.7) so cloud_base_height stays the base in that air.
+// relative to that of the default air (15 C, humidity 0.45: its condensation level is 1.48 km, about the default
+// cloud_base_height) so cloud_base_height stays the base in that air.
 float WeatherMap3D::get_cloud_base_now() const {
 	if (!cloud_regime_from_weather) {
 		return cloud_base_height;
 	}
-	const float g0 = Math::log(0.7f) + 17.62f * 15.0f / (243.12f + 15.0f);
+	const float g0 = Math::log(0.45f) + 17.62f * 15.0f / (243.12f + 15.0f);
 	const float lcl_ref = 125.0f * (15.0f - 243.12f * g0 / (17.62f - g0));
 	const float lcl = 125.0f * MAX(cur_air_temperature - get_air_dew_point(), 0.0f);
 	// The day's air never lowers it below the ground under the camera (30 m over it; a base at the ground is fog,
