@@ -3442,11 +3442,21 @@ float GroundSurface3D::_evaporation() const {
 	if (wm->precipitation_at(at) > 0.1f) {
 		return 0.0f;
 	}
-	const float t = wm->air_temperature_at(_weather_point());
-	const float es = 6.112f * Math::exp(17.62f * t / (243.12f + t));
-	const float deficit = MAX(es * (1.0f - CLAMP(wm->air_humidity_at(_weather_point()), 0.0f, 1.0f)), 0.0f);
+	// Penman-Monteith over wet bare ground (FAO-56 eq. 3, WorldWeather.penman_monteith): the net radiation the weather
+	// gives for wet ground's albedo (about 0.15, Idso et al. 1975), the soil heat flux 0.1 of it by day and 0.5 at
+	// night (FAO-56 eqs. 45-46), no surface resistance (a wet surface; the drier stages are Kr's), bare ground's
+	// roughness 1 mm (Brutsaert 1982). No radiation from the weather: none, the aerodynamic term alone.
+	const Vector3 wp = _weather_point();
+	const float t = wm->air_temperature_at(wp);
+	const float rh = CLAMP(wm->air_humidity_at(wp), 0.0f, 1.0f);
 	const float u2 = _wind_10m().length() * 0.75f; // 10 m to 2 m on the log law over short grass
-	return 0.26f * (1.0f + 0.54f * u2) * deficit / 24.0f / 3.6e6f;
+	float rn = wm->net_radiation_at(at, 0.15f);
+	if (!Math::is_finite(rn)) {
+		rn = 0.0f;
+	}
+	const float g = rn > 0.0f ? 0.1f * rn : 0.5f * rn;
+	const float mm_h = WorldWeather::penman_monteith(rn, g, u2, t, rh, 0.001f, 0.0f);
+	return MAX(mm_h, 0.0f) / 3.6e6f;
 }
 
 // Pipe-model substeps for a step: the shallow-water wave (sqrt(g h), for water up to 20 cm) crossing half a
