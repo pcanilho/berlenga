@@ -1350,6 +1350,7 @@ public:
 	Vector3 contract_rime_at(const Vector3 &p_position) const override { return get_rime_at(p_position); }
 	float contract_valley_fog_top_at(const Vector3 &p_position) const override { return get_valley_fog_top_at(p_position); }
 	float contract_ground_mist_at(const Vector3 &p_position) const override { return ground_mist ? _ground_mist_effective_amount() : -1.0f; }
+	void contract_set_ground_mist_near(const Vector3 &p_centre, float p_radius) override { set_ground_mist_near(p_centre, p_radius); }
 	float contract_canopy_wetness_at(const Vector3 &p_position) const override { return get_canopy_wetness_at(p_position); }
 	float contract_canopy_drip_at(const Vector3 &p_position) const override { return get_canopy_drip_at(p_position); }
 	float contract_ground_water_input_at(const Vector3 &p_position) const override { return get_ground_water_input_at(p_position); }
