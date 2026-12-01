@@ -741,6 +741,7 @@ float WeatherMap3D::diurnal_shape(float p_solar_hour, float p_day_length) {
 
 void WeatherMap3D::_update_air() {
 	cur_air_temperature = cur_temperature;
+	cur_day_max_temperature = cur_temperature;
 	cur_air_humidity = cur_humidity;
 	cur_heating = 1.0f;
 	cur_sun_sine = 0.0f;
@@ -778,6 +779,7 @@ void WeatherMap3D::_update_air() {
 	const float range = daily_temperature_range * (1.0f - 0.5f * CLAMP(cur_cloud_cover, 0.0f, 1.0f)) * (1.0f - 0.3f * Math::smoothstep(0.0f, 2.0f, cur_rain_rate)) * Math::exp(-0.35f * smoke_tau);
 	const float shape = diurnal_shape(Math::fposmod(hour, 24.0f), y);
 	cur_air_temperature = cur_temperature + range * (shape - diurnal_cache_mean);
+	cur_day_max_temperature = cur_temperature + range * (1.0f - diurnal_cache_mean);
 	// Convective heating follows the day's warming (the surface heat flux leads the air's peak by a couple of
 	// hours, which the cumulus' own lag covers), less under cloud that keeps the sun off the ground.
 	cur_heating = CLAMP(shape * (1.0f - 0.7f * CLAMP(cur_cloud_cover, 0.0f, 1.0f)), 0.0f, 1.0f);
@@ -4072,9 +4074,16 @@ float WeatherMap3D::get_cloud_base_now() const {
 	if (!cloud_regime_from_weather) {
 		return cloud_base_height;
 	}
+	// Cumulus stand on the mixed layer's condensation level: the day's air as convection mixes it, its afternoon
+	// temperature over the dew point the vapour keeps all day (Stull 1988). Not the air at the ground now: on a clear
+	// night that cools to its dew point inside a shallow inversion (the mist's, the dew's), while the residual layer
+	// above keeps the day's air, so the base does not come down to the ground at dawn. The reference is the default
+	// air (15 C mean, 45 % humidity) on this day's cycle, whose base cloud_base_height is.
+	const float peak = cur_day_max_temperature - cur_temperature;
 	const float g0 = Math::log(0.45f) + 17.62f * 15.0f / (243.12f + 15.0f);
-	const float lcl_ref = 125.0f * (15.0f - 243.12f * g0 / (17.62f - g0));
-	const float lcl = 125.0f * MAX(cur_air_temperature - get_air_dew_point(), 0.0f);
+	const float lcl_ref = 125.0f * (15.0f + peak - 243.12f * g0 / (17.62f - g0));
+	const float gd = Math::log(MAX(cur_humidity, 0.01f)) + 17.62f * cur_temperature / (243.12f + cur_temperature);
+	const float lcl = 125.0f * MAX(cur_day_max_temperature - 243.12f * gd / (17.62f - gd), 0.0f);
 	// The day's air never lowers it below the ground under the camera (30 m over it; a base at the ground is fog,
 	// the mist's), but an authored base below the ground stays: a ridge or plateau in the cloud (hill fog, fog drip).
 	float ground = ground_height;
@@ -4362,8 +4371,12 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 			}
 		}
 	}
-	st.air_t0 = cur_air_temperature;
-	st.air_rh0 = CLAMP(cur_air_humidity, 0.01f, 1.0f);
+	// The column's reference air is the day's mean at the ground, not the air there now: the day's cycle stays in the
+	// boundary layer, and on a clear night only a shallow inversion cools to its dew point while the air above keeps
+	// the day's vapour (Stull 1988). Read from the air now, every humid dawn saturated the whole profile and the lee
+	// waves raised a mountain of lenses.
+	st.air_t0 = cur_temperature;
+	st.air_rh0 = CLAMP(cur_humidity, 0.01f, 1.0f);
 	st.scud = WeatherClouds::scud_share(st.air_rh0, cur_rain_rate);
 	// Stratocumulus cells line up along the boundary layer's wind into rolls once it mixes the layer.
 	st.sc_dir = cur_wind_direction.length_squared() > 1e-8f ? cur_wind_direction.normalized() : Vector2(1, 0);

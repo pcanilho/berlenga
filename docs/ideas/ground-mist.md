@@ -83,3 +83,29 @@ over the banks), in weather_ground_mist.cpp.
   and 40 s), lognormal cut at 0.4 of the mean so about a third of the ground lies clear, mean depth kept; a soft top;
   wisps 6 m by 1.5 m along the wind rising off the top in a breeze. Multiple scattering as the valley fog adds it.
 - Past the froxels: the mean layer into the height fog over level ground (relief under 4 to 12 times its depth).
+
+## Fixes after the first scouts (1 Dec)
+
+The scene's dawn valley scouts showed soft round blobs that did not follow the ground, a gap along the river, and grey
+veils on steep slopes.
+- The ground grid was 128 x 128 over the froxels' 3 km, 24 m texels: too coarse for hollows or a 2 m layer on rough
+  ground. It is 512 x 512 now (5.9 m), the hollow still against the ground 30 m round.
+- The cold air drains off slopes (katabatic flow) and pools on the flat and in hollows (Whiteman 2000), where the air
+  is still enough for fog (Price 2019): the layer thins from 6 to 19 degrees (no measured fog-slope limit found).
+- Lakes and deep pools carry the mist on their water (lakes found on a 64 x 64 coarse grid, each texel queried only in
+  and next to them); rivers need no query, their channels are hollows and the mist stands over their water. Not on
+  the sea: its surface does not cool through the night.
+- Bank edges: domain warp of 8 m at 15 m and a third octave at 6 m (weights 0.644, 0.322, 0.161 keep the field's
+  variance, so the lognormal constants hold; checked in numpy).
+- The bake runs about 2 ms a frame into a second grid (the water queries cost about 16 us each); only the first runs
+  at once, without the water.
+- The froxels themselves blur the banks: Godot's 64 x 64 grid is 7.5 px a froxel at 480 wide, and the wisps (6 m)
+  are under a froxel past 200 m. Assassin's Creed IV used 160 x 90 x 64 to 128 (Wronski 2014); at 160 x 128 the banks'
+  edges read (bench --fog-froxels=160,128). Raising Ultra's grid is the quality presets' row.
+- Height fog past the froxels: only over level ground (relief under 4 to 12 times the depth in the 3 km grid), so not
+  in a valley ringed by mountains, nor from a valley out to sea (the seabed counts as ground).
+
+Dome cloud over the same dawn (clouds): the lee-wave lenses read the column's humidity from the air at the ground now,
+which at a humid dawn is saturated by the night's cooling; the whole profile read moist and a lens a kilometre deep
+stood over the sea. The column and the cumulus base now read the day's air (its mean, and the afternoon peak over
+the dew point the vapour keeps; Stull 1988): the residual layer keeps the day's air while a shallow inversion cools.
