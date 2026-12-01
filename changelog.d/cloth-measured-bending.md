@@ -1,0 +1,1 @@
+- PhysXCloth3D (CPU cloth): `bend_stiffness` is now the fabric's measured bending rigidity (KES B, log scale; default 0.4 is B 0.16 gf.cm²/cm) through isometric bending, so cloth bends alike at any mesh spacing; pinned cloth no longer stretches under its own weight (long-range attachments); `damping` now removes the fraction per second it says.
