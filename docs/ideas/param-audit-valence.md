@@ -42,9 +42,40 @@ light units. "Checked" marks those `docs/bench/rain --test` asserts ("measured" 
    bright and a dark material. Lekner and Dorf (1988) measured and derived darkening from the water film's internal
    reflection, A_wet = (1 - r_e)(1 - r_i) A / (1 - r_i A) with r_i about 0.6 for water: a 0.6 albedo goes to 0.35 and a
    0.2 albedo to 0.085, so dark materials darken more in proportion. **Changes the look of every wet surface: report first.**
-3. **No source yet** (artistic or derived values): ring cell sizes and the 0.6 to 1.4 size spread; footstep wave height
-   (0.3) and its 1.6 s life; wall water running "through" from 4 mm/h; puddles holding from 20 to 8 degrees of slope;
-   leaf bead cover (0.6 x wetness) and contact radius 0.6 to 1.3 mm; glass runner speed 0.06 to 0.16 m/s, periods and
-   drop occupancy and renewal times; drop drag on a face 0.011 U^2 (derived from Cd about 1 and a 0.6 wind factor, the
-   factor assumed); haze scale height 1200 m (a typical boundary layer, not tied to the weather's mixing height);
-   material porosity defaults (0.5, sand 0.6, bark 0.3). Each needs a measured value or a derivation from one.
+3. **The remaining values, sourced where a measurement exists (1 Dec).**
+
+   | Value (ours) | Measured source | Verdict |
+   | --- | --- | --- |
+   | Haze scale height 1200 m | Bruneton and Neyret 2008 take the aerosol (Mie) scale height as 1.2 km, the standard clear-day profile | matches; a fixed typical value, not the day's mixing height |
+   | Puddles hold from 20 to 8 degrees of slope | Wallingford Procedure (WASSP) depression storage, D = k / sqrt(S), k = 0.071 mm for paved and roof surfaces (InfoWorks ICM; TU Delft Hydrology 8.1, k1 0.07 impervious, 0.28 pervious): 0.5 mm at a 2% fall, 0.19 mm at 8 degrees, 0.12 mm at 20 | mismatch in form: storage falls as 1 / sqrt(slope), no cut-off. Holds less on steep faces, more on flat ones: look change, ask first |
+   | Ring size spread 0.6 to 1.4 | Craeye et al. 1999: ring height scales with drop momentum (height ratio 2.56 for a momentum ratio 2.26) | folds into gap 1 |
+   | Ring cell sizes | none needed: they follow from the measured impact flux and ring life (cell = front + packet at end of life) | derived |
+   | Wind at a face 0.6 of the 10 m wind (drop drag 0.011 U^2) | ISO 15927-3 terrain roughness factor 0.76 (town) to 0.90 (open flat) at 2 m, before the wall's own obstruction | partly: the 0.6 includes an assumed slowing at the wall; no measured wall factor found |
+   | Material porosity 0.5, sand 0.6, bark 0.3 | Soil porosity 0.43 (sand) to 0.50 (silt loam), Saxton and Rawls 2006 (Minnesota Stormwater Manual table) | not comparable: our "porosity" is Lagarde's darkening control, not pore volume. Settled with gap 2 (Lekner-Dorf darkens by the water's optics, no porosity knob) |
+   | Glass runner speed 0.06 to 0.16 m/s | Li et al. 2023 (Nat. Commun. 14:4571): water drops on glass-like surfaces slide at up to about 0.7 m/s; friction F = F0 + beta w eta U, water on ITO glass beta 82, F0/w 34 mN/m | inside the measured range; the per-drop speed could come from that friction law (drop weight along the pane against F0 + beta w eta U) |
+   | Wall water running through from 4 mm/h | none found: Blocken and Carmeliet's 2004 review has no runoff-onset intensity (porous facades run only after their absorption saturates) | open |
+   | Footstep wave height 0.3 and 1.6 s life | none found | open |
+   | Leaf bead cover 0.6 x wetness, contact radius 0.6 to 1.3 mm | leaf water-shedding reviews (e.g. PMC8866647, not readable from the cloud) | open |
+   | Glass drop occupancy and renewal times | none found | open |
+
+## Rime shedding (weather_rain.cpp, 1 Dec)
+
+Ours: rime falls away at an exponential rate of 0.7 /h per degree above 0 C (capped at 3 C), plus 0.5 /h times the
+clear-sky sun's sine, plus 0.2 /h per mm/h of rain above freezing. None of the three is sourced. ISO 12494 and Makkonen
+(2000) model accretion only. Shedding studies (Druez et al. 1995; Kollar and Farzaneh) model how a sleeve breaks off a
+cable, not a rate.
+
+What measured physics gives instead, by energy balance on a 1 cm twig with a rime density of 300 kg/m3 (latent heat
+334 kJ/kg):
+- **Air above 0 C:** Hilpert's cylinder correlation (Re about 3800 at 5 m/s) gives Nu about 28 and h about 70 W/m2K. That melts
+  about 2.4 mm/h of rime per degree: a thickness loss, not a share. A 20 mm deposit loses about 0.12 of itself per hour
+  per degree by melting, a sixth of our 0.7. Real deposits drop sooner than they melt, because the thin layer at the twig
+  melts first and the deposit falls off whole. That timing is mechanical and has no measured rate.
+- **Sun:** about 900 W/m2 on rime with albedo about 0.7 absorbs about 270 W/m2, which melts about 2.7 mm/h facing the sun.
+  That is the same order as our term for a 20 mm deposit.
+- **Rain:** 5 mm/h of rain at 2 C brings about 12 W/m2, which melts about 0.1 mm/h. That is far less than our 0.2 /h per
+  mm/h (1 /h at 5 mm/h). Rain sheds rime mechanically, by wetting the twig layer and adding weight, not by heat.
+
+Verdict: the melt and sun terms could come from this energy balance: melt depth = (h dT + absorbed sun) / (rho L),
+with the deposit dropping when the twig layer melts. That moves the look (rime would stay longer in a mild thaw and
+go with the sun), so it waits for a yes. The rain term has no measured source either way.

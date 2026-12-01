@@ -373,7 +373,8 @@ float WeatherMap3D::get_rain_share_at(Vector3 p_position) const {
 }
 
 // Rime accretion on a twig (Makkonen 2000; ISO 12494): dM/dt = a1 a2 a3 w v A, here per unit of the twig's face as
-// radial growth: a1 the collision efficiency (about 0.5 for a centimetre twig in 10 um droplets, Finstad et al. 1988),
+// radial growth: a1 the collision efficiency, 0.3 (a centimetre twig in 10 um droplets at about 10 m/s, Stokes number
+// near 0.65; Finstad, Lozowski and Gates 1988, J. Atmos. Oceanic Technol. 5, their fit for cylinders),
 // a3 = 1 (dry growth well below freezing), deposited at Macklin's density (soft to hard rime, 300 kg/m3 here). mm/h.
 // Near 0 C the droplets do not all freeze (wet growth, glaze): it fades out above -1 C.
 float WeatherMap3D::rime_accretion_rate(float p_cloud_water, float p_wind_m_s, float p_celsius) {

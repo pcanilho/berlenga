@@ -1527,6 +1527,8 @@ func _ready() -> void:
 			var cam4: Camera3D = get_viewport().get_camera_3d()
 			_log("height fog: density %.4f /m falloff %.3f /m start %.0f m, ground mist amount %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height_start, weather.get_ground_mist_amount()])
 			_log("aerosol haze %s /m at the camera, volumetric fog %s, length %.0f m" % [str(weather.get_precipitation_extinction_at(cam4.global_position)), env.volumetric_fog_enabled, env.volumetric_fog_length])
+			# The ground mist contract as the mist reads it (VegetationMist3D's level), and the map's banks under the camera.
+			_log("ground mist: WorldWeather.ground_mist_at %.2f, banks %.4f /m, %.2f m deep under the camera" % [WorldContracts.get_weather().ground_mist_at(cam4.global_position), weather.get_ground_mist_at(cam4.global_position), weather.get_ground_mist_depth_at(cam4.global_position)])
 			for fv in weather.get_children(true):
 				if fv is FogVolume:
 					_log("haze volume at %s size %s density %s falloff %s cam %s" % [str(fv.global_position), str(fv.size), str(fv.material.get("density")), str(fv.material.get("height_falloff")), str(cam4.global_position)])
@@ -2345,6 +2347,8 @@ func _generate() -> void:
 	gen.name = "Generator"
 	gen.size = Vector2(GEN_SIZE, GEN_SIZE)
 	gen.cell_size = float(args.get("cell", "16"))
+	if args.has("shelf-slope"):
+		gen.shelf_slope = float(args["shelf-slope"]) # --shelf-slope: the sea floor's slope past the surf zone (engine default 0.03)
 	if args.has("detail-crest"):
 		gen.detail_crest = float(args["detail-crest"]) # --detail-crest: the ridged noise on crests (engine default 2)
 	gen.seed = 3
@@ -5529,6 +5533,10 @@ func _build_camera() -> void:
 			cam.position = Vector3(40.0, 0.0, coast_z - 60.0)
 			cam.position.y = height_at(cam.position.x, cam.position.z) + 2.0
 			cam.look_at(Vector3(-60.0, 0.0, coast_z + 140.0))
+			if args.has("beach-eye"):
+				# --beach-eye=H: H m up over the beach looking out to sea, 2 km off (the sea floor's depth across the shallows).
+				cam.position.y = height_at(cam.position.x, cam.position.z) + float(args["beach-eye"])
+				cam.look_at(Vector3(-200.0, 0.0, coast_z + 2000.0))
 		"dunes":
 			# The foredune from the upper beach (docs framing): a marram-held crest --dune-min..--dune-max m of sand
 			# (3..8), the camera on the beach below it, back along the shore so the view runs 30 degrees to the
