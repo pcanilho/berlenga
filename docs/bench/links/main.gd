@@ -746,6 +746,9 @@ class HillCloudStub extends WorldWeather:
 		return Vector3(6, 0, 0)
 	func _air_temperature_at(_p: Vector3) -> float:
 		return 8.0
+	# The hill cloud only: no shallow radiation mist over the valley (dry, windy, overcast).
+	func _ground_mist_at(_p: Vector3) -> float:
+		return 0.0
 
 
 class WashStub extends WorldWeather:
