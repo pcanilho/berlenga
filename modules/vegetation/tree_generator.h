@@ -98,6 +98,11 @@ public:
 		PRESET_HORNBEAM, // Carpinus betulus (trees.md 5bf): fluted grey stem, dense crown, shade tolerant.
 		PRESET_SWEET_CHESTNUT, // Castanea sativa (trees.md 5bf): broad, long toothed leaves, spiral-furrowed bark.
 		PRESET_GREEN_ALDER, // Alnus alnobetula (trees.md 5bh): many-stemmed shrub of avalanche tracks, stems swept downslope.
+		// The shrub mantle of a moso bamboo grove's lit edge (trees.md 5bo; Fu et al. 2026, Mao et al. 2025).
+		PRESET_CAMELLIA, // Camellia japonica: evergreen, leathery dark leaves, rose flowers in late winter.
+		PRESET_LOROPETALUM, // Loropetalum chinense: much-branched, small hairy leaves, white strap petals in spring.
+		PRESET_AZALEA, // Rhododendron simsii: many fine bristly branches, small leaves, red funnel flowers in spring.
+		PRESET_TEA, // Camellia sinensis: evergreen, long serrate leaves, white flowers in autumn and winter.
 		PRESET_MAX,
 	};
 

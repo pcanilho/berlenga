@@ -288,7 +288,7 @@ private:
 	// Spring lines (docs/ideas/steep-ranges.md, "Falls that start on the face"): groundwater perched on the soft rock
 	// under each hard band runs down the band's base and leaves where the base crops out on a slope.
 	bool spring_lines = true;
-	real_t spring_infiltration = 0.35; // share of the water yield that soaks into a hard band where it crops out; measured 0.70 to 0.80 for permeable sandstone (Low Flow Studies Report 3, 1980, table 3.3): change waits on Paulo (it nearly doubles the spring falls)
+	real_t spring_infiltration = 0.75; // share of the water yield that soaks into a hard band where it crops out: base flow index of permeable sandstone, 0.70 to 0.80 (Low Flow Studies Report 3, 1980, table 3.3)
 	real_t spring_recession = 60.0; // days, the aquifer's recession constant (Q = S / k); measured 23 to 333 (Gargini et al. 2021)
 	real_t spring_min_discharge = 0.0005; // m3/s, mean (0.5 l/s): less is a seep that only darkens the rock
 	struct ContactSpring {
