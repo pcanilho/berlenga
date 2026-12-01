@@ -3391,7 +3391,13 @@ void PhysXWaterSurface3D::_sediment_update(double p_delta) {
 }
 
 float PhysXWaterSurface3D::contract_water_height_at(const Vector3 &p_position) const {
-	return sample_depth(p_position) > 0.0f ? sample_height(p_position) : -Math::INF;
+	if (sample_depth(p_position) <= 0.0f) {
+		return -Math::INF;
+	}
+	// Before the solver's first height field (or with none, headless) the surface is at rest, as sample_depth() takes
+	// it: a NaN here dropped the body from the water contract, so its depth, flow and load read as no water at all.
+	const float h = sample_height(p_position);
+	return Math::is_finite(h) ? h : get_global_position().y + water_level;
 }
 
 float PhysXWaterSurface3D::contract_water_breaking_at(const Vector3 &p_position) const {
