@@ -469,7 +469,8 @@ private:
 	float gust_patch_strength = 0.35f; // standard deviation of the patches over the mean wind
 	Vector2 patch_drift; // m, how far the patches have travelled (wrapped to their period)
 	float eddy_size = 4.0f; // m
-	float eddy_strength = 0.4f; // the eddies' spread per component over the Kaimal gusts' sigma_u
+	float eddy_strength = 1.0f; // scale on the eddies' measured share of sigma_u (get_eddy_share())
+	float eddy_share = 0.3f;
 	Vector3 eddy_drift; // m along x and z, and the lattice's scroll in y (its evolution), wrapped to the noise's period
 	bool shelter_global_added = false;
 
@@ -600,7 +601,7 @@ private:
 	float _haze_base(const HazeSource &p_source) const;
 
 	void _allocate();
-	void _build_gusts();
+	void _build_gusts(bool p_keep_phases);
 	void _advance(double p_weather_dt, double p_real_dt);
 	void _ease_base(double p_dt);
 	void _follow(Vector3 p_center);
@@ -1047,6 +1048,10 @@ public:
 	float get_eddy_size() const { return eddy_size; }
 	void set_eddy_strength(float p_strength);
 	float get_eddy_strength() const { return eddy_strength; }
+	float get_eddy_share() const;
+	// sigma_u for a 10 m wind over this map's roughness: 2.4 u* (Panofsky and Dutton 1984), the one every
+	// precipitation and particle system scales its turbulence by.
+	float get_sigma_u(float p_wind10) const;
 	// Curl noise (Bridson et al. 2007): the divergence-free eddy velocity (m/s per unit spread) at a point in units of
 	// eddy_size, with the ground ramp at p_height_over_size; the shaders' weather_eddy() is the same field.
 	static Vector3 eddy_curl(const Vector3 &p_q, float p_height_over_size);
