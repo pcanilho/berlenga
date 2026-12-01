@@ -925,6 +925,7 @@ float PlantGenerator::get_trample_resistance(Preset p_preset) {
 		case PRESET_WOOD_SORREL:
 		case PRESET_MARSH_MARIGOLD:
 		case PRESET_BRAMBLE:
+		case PRESET_JUTE_RASPBERRY:
 		case PRESET_RASPBERRY:
 		case PRESET_DWARF_WILLOW:
 		case PRESET_MOSS_CAMPION:
@@ -1043,6 +1044,7 @@ float PlantGenerator::get_burn_recovery(Preset p_preset) {
 		case PRESET_BRACKEN:
 		case PRESET_NETTLE:
 		case PRESET_BRAMBLE:
+		case PRESET_JUTE_RASPBERRY:
 		case PRESET_RASPBERRY:
 			return 1.2f;
 		case PRESET_HEATHER:
@@ -3299,6 +3301,82 @@ void PlantGenerator::_build_bramble() {
 					_add_head(SURFACE_PETAL, Transform3D(organ_frame(Vector3(0, -1, 0), Vector3(1, 0, 0)), o), _rand(0.006f, 0.009f), _rand(0.009f, 0.013f));
 				}
 			}
+		}
+	}
+}
+
+// Jute-leaved raspberry (Rubus corchorifolius, shan mei), the commonest bramble of sunny thickets, slopes and the lit
+// edges of moso bamboo groves in east China (importance value 16 % among moso understory shrubs at Anji: Fu et al.
+// 2026, Plants 15:258, Table 1). Flora of China 9:234: "Shrubs erect, 1-3 m tall", branchlets prickly; leaves simple,
+// petiole 1-2 cm, blade ovate to ovate-lanceolate 5-12 x 2.5-5 cm, base somewhat cordate, apex acuminate, margin
+// irregularly sharply to doubly serrate, undivided or 3-lobed, usually 3-divided on sterile branches; flowers single
+// or few, 1.5-2(-3) cm, white (February to April); fruit red, subglobose, 1-1.2 cm (April to June). Stems a clump,
+// leaf spacing and stem thickness are not in the flora: taken from the raspberry builder's canes (Rubus idaeus).
+void PlantGenerator::_build_jute_raspberry() {
+	const float browse = _browse();
+	const int stems = int(_rand(5.0f, 10.0f));
+	// Fruit only from April to June (days 91 to 181); without a season, a third of the plants carry it.
+	const bool fruiting = bloom_day > 0 ? (bloom_day >= 91 && bloom_day <= 181) : rng.randf() < 0.33f;
+	auto leaf = [&](const Transform3D &p_at, const Vector3 &p_radial, float p_s, bool p_sterile) {
+		if (browse > 0.0f && rng.randf() < 0.3f * browse) {
+			return;
+		}
+		Leaf l;
+		l.shape = p_sterile ? LEAF_PALMATE : LEAF_OVATE;
+		l.length = _rand(0.05f, 0.12f);
+		l.width = l.length * _rand(0.42f, 0.5f) * (p_sterile ? 1.5f : 1.0f); // 2.5-5 cm on 5-12 cm; lobed ones wider.
+		l.petiole = 0.015f / l.length * _rand(0.7f, 1.3f) * 0.6f; // 1-2 cm stalk (as a share of the blade).
+		l.lobes = p_sterile ? 1 : 12; // Three lobes, or a sharply serrate edge.
+		l.lobe_depth = p_sterile ? 0.35f : 0.08f;
+		l.fold = 0.25f;
+		l.bend = _rand(0.3f, 0.7f);
+		l.segments = 7;
+		const Vector3 out = (p_radial + Vector3(0, 0.25f, 0)).normalized();
+		_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(out, Vector3(0, 1, 0)), p_at.origin), l, Math::lerp(0.4f, 1.0f, p_s), Math::lerp(0.8f, 1.0f, p_s));
+	};
+	for (int c = 0; c < stems; c++) {
+		const float ca = _rand(0.0f, Math::TAU);
+		const float cr = _rand(0.0f, 0.4f);
+		Transform3D base = stem_base(ca, Math::PI * 0.5f - _rand(0.05f, 0.25f));
+		base.origin = Vector3(Math::cos(ca) * cr, 0.0f, Math::sin(ca) * cr);
+		float len = _rand(1.0f, 3.0f); // Erect, 1-3 m.
+		const bool sterile = rng.randf() < 0.4f;
+		if (browse > 0.0f && rng.randf() < 0.3f + 0.7f * browse) {
+			len *= Math::lerp(1.0f, _rand(0.35f, 0.6f), browse);
+		}
+		const float nod = _rand(0.15f, 0.4f);
+		const int segs = 14;
+		const LocalVector<Transform3D> fr = _stem_frames(base, len, nod, segs);
+		(void)_add_stem(base, len, 0.006f + 0.002f * len, 0.0022f, nod, segs, 0.0f);
+		// Leafy from low down (a sunny edge, not a shaded floor), alternate along the stem every 3 to 5 cm, and leafy
+		// laterals 20 to 60 cm over the upper three quarters, longest low down, where the shrub branches.
+		float a = _rand(0.0f, Math::TAU);
+		float s = _rand(0.06f, 0.12f);
+		while (s < 1.0f) {
+			const Transform3D at = _frame_at(fr, s);
+			a += GOLDEN_ANGLE;
+			const Vector3 radial = at.basis.get_column(0) * Math::cos(a) + at.basis.get_column(1) * Math::sin(a);
+			leaf(at, radial, s, sterile);
+			if (s > 0.25f && rng.randf() < 0.45f) {
+				Transform3D lb(organ_frame((radial + Vector3(0, 0.6f, 0)).normalized(), Vector3(0, 1, 0)), at.origin);
+				const float llen = _rand(0.2f, 0.6f) * (1.15f - 0.5f * s);
+				const LocalVector<Transform3D> lf = _stem_frames(lb, llen, 0.4f, 5);
+				(void)_add_stem(lb, llen, 0.0025f, 0.0012f, 0.4f, 5, s);
+				float u = 0.15f;
+				float b = a;
+				while (u <= 1.0f) {
+					const Transform3D la = _frame_at(lf, u);
+					b += GOLDEN_ANGLE;
+					leaf(la, la.basis.get_column(0) * Math::cos(b) + la.basis.get_column(1) * Math::sin(b), Math::lerp(s, 1.0f, u), false);
+					u += _rand(0.035f, 0.05f) / llen;
+				}
+				if (fruiting && !sterile && rng.randf() < 0.5f * (1.0f - browse)) {
+					const Transform3D end = _frame_at(lf, 1.0f);
+					const Vector3 o = end.origin + Vector3(_rand(-0.015f, 0.015f), _rand(-0.03f, -0.01f), _rand(-0.015f, 0.015f));
+					_add_head(SURFACE_PETAL, Transform3D(organ_frame(Vector3(0, -1, 0), Vector3(1, 0, 0)), o), _rand(0.005f, 0.006f), _rand(0.005f, 0.006f)); // 1-1.2 cm.
+				}
+			}
+			s += _rand(0.03f, 0.05f) / len;
 		}
 	}
 }
@@ -5623,6 +5701,7 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 			t.spots = 0.25f;
 			break;
 		case PRESET_BRAMBLE:
+		case PRESET_JUTE_RASPBERRY:
 		case PRESET_RASPBERRY:
 			l.shape = LEAF_OVATE;
 			l.lobes = 10;
@@ -7854,6 +7933,7 @@ void PlantGenerator::apply_preset_colors() {
 			stem_color = Color(0.3f, 0.12f, 0.1f); // Red-purple canes.
 			petal_color = Color(0.06f, 0.03f, 0.05f); // Ripe berries.
 			break;
+		case PRESET_JUTE_RASPBERRY:
 		case PRESET_RASPBERRY:
 			leaf_color = Color(0.17f, 0.31f, 0.08f); // Matt, paler than bramble; the downy underside whitish.
 			stem_color = Color(0.36f, 0.32f, 0.22f); // First-year canes glaucous green-brown, bristly.
@@ -8549,6 +8629,9 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		case PRESET_BRAMBLE:
 			_build_bramble();
 			break;
+		case PRESET_JUTE_RASPBERRY:
+			_build_jute_raspberry();
+			break;
 		case PRESET_RASPBERRY:
 			_build_raspberry();
 			break;
@@ -9028,7 +9111,7 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		{
 			const float ph = MAX(plant_height * size, 0.05f);
 			const bool grass = preset == PRESET_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
-			const bool woody = preset == PRESET_BRAMBLE || preset == PRESET_RASPBERRY || preset == PRESET_BILBERRY || preset == PRESET_HEATHER || preset == PRESET_BELL_HEATHER || preset == PRESET_CROSS_LEAVED_HEATH || preset == PRESET_CROWBERRY || preset == PRESET_DWARF_WILLOW || preset == PRESET_ROSEMARY || preset == PRESET_FRENCH_LAVENDER || preset == PRESET_SAGE_ROCKROSE || preset == PRESET_DRINN;
+			const bool woody = preset == PRESET_BRAMBLE || preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY || preset == PRESET_BILBERRY || preset == PRESET_HEATHER || preset == PRESET_BELL_HEATHER || preset == PRESET_CROSS_LEAVED_HEATH || preset == PRESET_CROWBERRY || preset == PRESET_DWARF_WILLOW || preset == PRESET_ROSEMARY || preset == PRESET_FRENCH_LAVENDER || preset == PRESET_SAGE_ROCKROSE || preset == PRESET_DRINN;
 			float hz = preset == PRESET_BAMBOO ? 0.5f : (grass ? 2.5f * Math::sqrt(0.68f / ph) : 1.05f * Math::sqrt(0.69f / ph));
 			const float damping = preset == PRESET_BAMBOO ? 0.086f : (grass ? 0.15f : (woody ? 0.1f : 0.3f));
 			mat->set_shader_parameter("sway_hz", CLAMP(hz, 0.3f, 4.0f));
@@ -9038,7 +9121,7 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		// culm above: crown drag F = 0.5 rho Cd A U^2 with Cd 0.1 (tree crowns, Kerzenmacher and Gardiner 1998) on
 		// about 12 m2 of crown, 35 N at 7 m/s, at 10 m on EI 2.1e4 N m2 tilts the top F L^2 / (2 EI) = 0.084 rad, the
 		// response 0.012 rad per m/s (linear in U: Vogel exponent about -1, Vogel 1989): 0.12 / 0.012 = 10.
-		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 10.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
+		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 10.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
 	}
 	// Distance LODs (meshoptimizer simplification, as the scene importer does): a meadow holds
@@ -10252,6 +10335,7 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(PRESET_BLUEBELL);
 	BIND_ENUM_CONSTANT(PRESET_WILD_GARLIC);
 	BIND_ENUM_CONSTANT(PRESET_BAMBOO);
+	BIND_ENUM_CONSTANT(PRESET_JUTE_RASPBERRY);
 	BIND_ENUM_CONSTANT(PRESET_IVY);
 	BIND_ENUM_CONSTANT(PRESET_HEATHER);
 	BIND_ENUM_CONSTANT(PRESET_VIOLET);
@@ -10370,6 +10454,7 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_grazing", "set", "variants", "textures", "season"), &PlantGenerator::make_grazing, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_alpine", "stand", "variants", "textures", "season"), &PlantGenerator::make_alpine, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_bamboo", "variants", "textures", "season", "impostor_range"), &PlantGenerator::make_bamboo, DEFVAL(4), DEFVAL(true), DEFVAL(Dictionary()), DEFVAL(45.0f));
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_bamboo_edge", "grove", "variants", "textures", "season"), &PlantGenerator::make_bamboo_edge, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_leaf_mesh", "preset", "season", "variant"), &PlantGenerator::make_leaf_mesh, DEFVAL(Dictionary()), DEFVAL(0));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_leaf_physics", "preset"), &PlantGenerator::get_leaf_physics);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_saltmarsh", "stand", "variants", "textures", "season"), &PlantGenerator::make_saltmarsh, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
