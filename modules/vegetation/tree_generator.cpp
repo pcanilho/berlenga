@@ -46,7 +46,8 @@ static const char *preset_names[TreeGenerator::PRESET_MAX] = {
 	"Stone Pine", "Cork Oak", "Holm Oak", "Wild Olive", "Maritime Pine", "Carob",
 	"Blackthorn", "Field Maple", "Dog Rose",
 	"Calligonum", "White Broom", "Mediterranean Saltbush", "Date Palm",
-	"Aspen", "Black Poplar", "Wild Cherry", "Hornbeam", "Sweet Chestnut", "Green Alder"
+	"Aspen", "Black Poplar", "Wild Cherry", "Hornbeam", "Sweet Chestnut", "Green Alder",
+	"Camellia", "Loropetalum", "Azalea", "Tea"
 };
 
 // The woody shrubs vegetation places through make_shrub_species (trees.md 5u, 5v): Atlantic heath
@@ -85,9 +86,15 @@ static bool desert_shrub(TreeGenerator::Preset p_preset) {
 }
 
 // Woody hedge shrubs (trees.md 5ad): make_shrub_species takes them too, with the cut hedge form.
+// The moso grove's edge shrubs (trees.md 5bo): grown as the hedge shrubs are (clumped foliage, each variant its own habit).
+static bool grove_shrub(TreeGenerator::Preset p_preset) {
+	return p_preset == TreeGenerator::PRESET_CAMELLIA || p_preset == TreeGenerator::PRESET_LOROPETALUM || p_preset == TreeGenerator::PRESET_AZALEA ||
+			p_preset == TreeGenerator::PRESET_TEA;
+}
+
 static bool hedge_shrub(TreeGenerator::Preset p_preset) {
 	return p_preset == TreeGenerator::PRESET_HAWTHORN || p_preset == TreeGenerator::PRESET_BLACKTHORN || p_preset == TreeGenerator::PRESET_HAZEL ||
-			p_preset == TreeGenerator::PRESET_FIELD_MAPLE || p_preset == TreeGenerator::PRESET_DOG_ROSE;
+			p_preset == TreeGenerator::PRESET_FIELD_MAPLE || p_preset == TreeGenerator::PRESET_DOG_ROSE || grove_shrub(p_preset);
 }
 
 static const char *stand_names[TreeGenerator::STAND_MAX] = {
@@ -1192,6 +1199,100 @@ void TreeGenerator::set_preset(Preset p_preset) {
 			p[PARAM_LEAVES_PER_INTERNODE] = 24;
 			bark_color = Color(0.37f, 0.34f, 0.31f); // Smooth grey-brown, pale lenticels.
 			leaf_color = Color(0.12f, 0.28f, 0.06f);
+			break;
+		// The moso grove's edge shrubs (trees.md 5bo). Size, leaves, flowers and season from the Flora of China (FoC):
+		// Camellia 12: 367-412 (2007), Loropetalum 9: 32-34 (2003), Rhododendron 14: 260-455 (2005). PARAM_LEAF_SIZE is the
+		// blade's mid length, PARAM_LEAF_WIDTH half its mid width over that; height targets the middle of the FoC range.
+		// Growth rhythm (internode, angles, stems), leaf life and colour have no measured source yet (trees.md 8j).
+		case PRESET_CAMELLIA: // Camellia japonica (FoC 84): shrubs or trees 1.5-6(-11) m; young branches greyish brown.
+			p[PARAM_YEARS] = 14;
+			p[PARAM_INTERNODE_LENGTH] = 0.13f;
+			p[PARAM_APICAL_DOMINANCE] = 0.5f;
+			p[PARAM_APICAL_DOMINANCE_OLD] = 0.48f;
+			p[PARAM_BRANCH_ANGLE] = 45;
+			p[PARAM_DIRECTION_NOISE] = 12;
+			p[PARAM_TRUNK_GRAVITROPISM] = 0.6f;
+			p[PARAM_SHED_RATIO] = 0.008f;
+			p[PARAM_BUD_LIGHT_MIN] = 0.0f; // Shade tolerant (an understorey of evergreen forests): leafy to the inside.
+			p[PARAM_STEMS] = 4;
+			p[PARAM_STEM_SPREAD] = 18;
+			p[PARAM_ROOT_FLARE] = 0.25f;
+			p[PARAM_LEAF_SIZE] = 0.0775f; // Blade 5-10.5(-12) x 2.5-6(-7) cm, leathery.
+			p[PARAM_LEAF_WIDTH] = 0.27f;
+			p[PARAM_LEAVES_PER_INTERNODE] = 14;
+			p[PARAM_LEAF_YEARS] = 3;
+			bark_color = Color(0.47f, 0.44f, 0.39f); // Smooth, grey-brown.
+			leaf_color = Color(0.05f, 0.15f, 0.05f); // Adaxially dark green, glossy; abaxially pale green.
+			break;
+		case PRESET_LOROPETALUM: // Loropetalum chinense (FoC 3): shrubs or small trees 1-3 m, much branched, stellately hairy.
+			p[PARAM_YEARS] = 16;
+			p[PARAM_INTERNODE_LENGTH] = 0.09f;
+			p[PARAM_INTERNODE_LENGTH_AGE] = 0.97f;
+			p[PARAM_APICAL_DOMINANCE] = 0.5f;
+			p[PARAM_APICAL_DOMINANCE_OLD] = 0.48f;
+			p[PARAM_BRANCH_ANGLE] = 55;
+			p[PARAM_DIRECTION_NOISE] = 16;
+			p[PARAM_TRUNK_GRAVITROPISM] = 0.35f;
+			p[PARAM_SHED_RATIO] = 0.015f;
+			p[PARAM_BUD_LIGHT_MIN] = 0.0f;
+			p[PARAM_STEMS] = 5;
+			p[PARAM_STEM_SPREAD] = 35;
+			p[PARAM_BASAL_SPROUTS] = 0.3f;
+			p[PARAM_ROOT_FLARE] = 0.15f;
+			p[PARAM_TIP_RADIUS] = 0.0016f;
+			p[PARAM_PIPE_EXPONENT] = 2.6f;
+			p[PARAM_LEAF_SIZE] = 0.0425f; // Blade 2-6.5 x 1-3 cm, ovate, base asymmetric.
+			p[PARAM_LEAF_WIDTH] = 0.24f;
+			p[PARAM_LEAVES_PER_INTERNODE] = 10;
+			p[PARAM_LEAF_YEARS] = 2;
+			bark_color = Color(0.42f, 0.38f, 0.33f);
+			leaf_color = Color(0.09f, 0.18f, 0.06f); // Discolorous: densely stellate-hairy and paler below.
+			break;
+		case PRESET_AZALEA: // Rhododendron simsii (FoC 510): shrubs 2(-5) m; branches many and fine, appressed brown setae.
+			p[PARAM_YEARS] = 16;
+			p[PARAM_INTERNODE_LENGTH] = 0.08f;
+			p[PARAM_INTERNODE_LENGTH_AGE] = 0.97f;
+			p[PARAM_APICAL_DOMINANCE] = 0.48f;
+			p[PARAM_APICAL_DOMINANCE_OLD] = 0.46f;
+			p[PARAM_BRANCH_ANGLE] = 40;
+			p[PARAM_DIRECTION_NOISE] = 14;
+			p[PARAM_TRUNK_GRAVITROPISM] = 0.4f;
+			p[PARAM_SHED_RATIO] = 0.02f;
+			p[PARAM_BUD_LIGHT_MIN] = 0.01f; // Forest margins and open thickets.
+			p[PARAM_STEMS] = 6;
+			p[PARAM_STEM_SPREAD] = 28;
+			p[PARAM_BASAL_SPROUTS] = 0.3f;
+			p[PARAM_ROOT_FLARE] = 0.12f;
+			p[PARAM_TIP_RADIUS] = 0.0014f;
+			p[PARAM_PIPE_EXPONENT] = 2.7f;
+			p[PARAM_LEAF_SIZE] = 0.0325f; // Blade 1.5-5 x 0.5-3 cm, crowded toward the shoot tips.
+			p[PARAM_LEAF_WIDTH] = 0.27f;
+			p[PARAM_LEAVES_PER_INTERNODE] = 14;
+			// Summer and winter leaves differ (FoC): the spring leaves fall in autumn, the summer ones overwinter.
+			p[PARAM_LEAF_YEARS] = 1;
+			bark_color = Color(0.4f, 0.32f, 0.26f); // Shiny brown setae on the branches.
+			leaf_color = Color(0.1f, 0.19f, 0.06f);
+			break;
+		case PRESET_TEA: // Camellia sinensis (FoC 21): shrubs or trees 1-5(-9) m; young branches greyish yellow.
+			p[PARAM_YEARS] = 16;
+			p[PARAM_INTERNODE_LENGTH] = 0.12f;
+			p[PARAM_APICAL_DOMINANCE] = 0.52f;
+			p[PARAM_APICAL_DOMINANCE_OLD] = 0.5f;
+			p[PARAM_BRANCH_ANGLE] = 50;
+			p[PARAM_DIRECTION_NOISE] = 12;
+			p[PARAM_TRUNK_GRAVITROPISM] = 0.45f;
+			p[PARAM_SHED_RATIO] = 0.008f;
+			p[PARAM_BUD_LIGHT_MIN] = 0.0f;
+			p[PARAM_STEMS] = 3;
+			p[PARAM_STEM_SPREAD] = 25;
+			p[PARAM_BASAL_SPROUTS] = 0.2f;
+			p[PARAM_ROOT_FLARE] = 0.2f;
+			p[PARAM_LEAF_SIZE] = 0.095f; // Blade 5-14 x 2-7.5 cm, leathery, serrate.
+			p[PARAM_LEAF_WIDTH] = 0.25f;
+			p[PARAM_LEAVES_PER_INTERNODE] = 10;
+			p[PARAM_LEAF_YEARS] = 2;
+			bark_color = Color(0.5f, 0.47f, 0.4f); // Greyish yellow young branches, smooth grey stems.
+			leaf_color = Color(0.06f, 0.17f, 0.05f); // Adaxially dark green, shiny.
 			break;
 		case PRESET_MAX:
 			break;
@@ -4567,6 +4668,10 @@ static const LeafFormSpec LEAF_FORMS[TreeGenerator::PRESET_MAX] = {
 	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Hornbeam: ovate, doubly toothed, pleated.
 	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Sweet chestnut: long lanceolate, bristle-toothed.
 	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Green alder: ovate, sharply double-toothed.
+	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Camellia: broadly elliptic, serrulate.
+	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Loropetalum: ovate, entire.
+	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Azalea: elliptic-ovate, finely toothed.
+	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Tea: elliptic to oblong, serrate.
 };
 
 Dictionary TreeGenerator::get_leaf_form(Preset p_preset) {
@@ -4790,6 +4895,10 @@ static const LeafSeasonSpec LEAF_SEASONS[TreeGenerator::PRESET_MAX] = {
 	{ true, 230.0f, 280.0f, 220.0f, 160.0f, Color(0.45f, 0.33f, 0.06f) }, // Hornbeam: yellow, then held brown.
 	{ true, 280.0f, 300.0f, 220.0f, 120.0f, Color(0.45f, 0.32f, 0.05f) }, // Sweet chestnut: late; yellow-brown.
 	{ true, 190.0f, 280.0f, 150.0f, 40.0f, Color(0.33f, 0.31f, 0.07f) }, // Green alder: falls green to dull yellow.
+	{ false, 0.0f, 0.0f, 1.0f, 0.0f, Color() }, // Camellia: evergreen.
+	{ false, 0.0f, 0.0f, 1.0f, 0.0f, Color() }, // Loropetalum: evergreen.
+	{ false, 0.0f, 0.0f, 1.0f, 0.0f, Color() }, // Azalea: semi-evergreen (its winter leaves hold).
+	{ false, 0.0f, 0.0f, 1.0f, 0.0f, Color() }, // Tea: evergreen.
 };
 
 TreeGenerator::LeafSeason TreeGenerator::_tree_leaf_season() const {
@@ -5777,6 +5886,10 @@ TreeGenerator::BarkKind TreeGenerator::_bark_kind(Preset p_preset) {
 		case PRESET_BOX:
 		case PRESET_KERMES_OAK: // Smooth grey, finely fissured only at the base of old stems.
 		case PRESET_LENTISK:
+		case PRESET_CAMELLIA: // Smooth grey-brown (FoC).
+		case PRESET_LOROPETALUM:
+		case PRESET_AZALEA:
+		case PRESET_TEA:
 		case PRESET_RED_MAPLE:
 		case PRESET_WITCH_HAZEL:
 			return BARK_SMOOTH;
@@ -6994,6 +7107,10 @@ static const float MOSS_AFFINITY[TreeGenerator::PRESET_MAX] = {
 	0.45f, // Hornbeam: smooth but shady and damp.
 	0.6f, // Sweet chestnut: deep ridges.
 	0.5f, // Green alder: smooth, but low and in snow-fed damp.
+	0.35f, // Camellia: smooth, in humid forest shade.
+	0.3f, // Loropetalum.
+	0.25f, // Azalea: fine bristly twigs.
+	0.3f, // Tea.
 };
 
 float TreeGenerator::_moss_amount() const {
@@ -7187,6 +7304,10 @@ static const LichenAffinity LICHEN_AFFINITY[TreeGenerator::PRESET_MAX] = {
 	{ 0.85f, 0.15f, 0.0f }, // Hornbeam: smooth, script lichens as on beech.
 	{ 0.7f, 0.5f, 0.05f }, // Sweet chestnut.
 	{ 0.75f, 0.35f, 0.03f }, // Green alder.
+	{ 0.7f, 0.2f, 0.0f }, // Camellia: smooth, crustose lichens.
+	{ 0.6f, 0.3f, 0.0f }, // Loropetalum.
+	{ 0.5f, 0.3f, 0.0f }, // Azalea.
+	{ 0.6f, 0.2f, 0.0f }, // Tea.
 };
 
 float TreeGenerator::_lichen_amount() const {
@@ -9963,6 +10084,11 @@ static const struct {
 	{ 60.0f, 160.0f }, // hornbeam (hard, tough wood)
 	{ 39.0f, 180.0f }, // sweet chestnut (American chestnut; deep rooted)
 	{ 45.0f, 150.0f }, // green alder (as red alder; whippy, it bends under snow)
+	// The grove shrubs: no measured green strength found; hazel's (a shrub of like wood) stands in (trees.md 8j).
+	{ 50.0f, 200.0f }, // camellia
+	{ 50.0f, 200.0f }, // loropetalum
+	{ 50.0f, 200.0f }, // azalea
+	{ 50.0f, 200.0f }, // tea
 };
 static_assert(sizeof(STORM_WOOD) / sizeof(STORM_WOOD[0]) == TreeGenerator::PRESET_MAX, "one storm row per preset");
 
@@ -10259,6 +10385,21 @@ float TreeGenerator::get_bloom(Preset p_preset, float p_day) {
 		// Flora Palaestina: fl. 2-4).
 		case PRESET_CALLIGONUM:
 			return ramp(35.0f, 55.0f, 80.0f, 92.0f);
+		// The moso grove's shrubs, by the Flora of China's months (trees.md 5bo): camellia Jan-Mar, loropetalum Mar-Apr,
+		// azalea Apr-May, tea Oct-Feb (over New Year).
+		case PRESET_CAMELLIA:
+			return ramp(-10.0f, 15.0f, 75.0f, 95.0f);
+		case PRESET_LOROPETALUM:
+			return ramp(58.0f, 72.0f, 110.0f, 122.0f);
+		case PRESET_AZALEA:
+			return ramp(90.0f, 104.0f, 140.0f, 153.0f);
+		case PRESET_TEA: {
+			const float d = p_day < 180.0f ? p_day + 365.0f : p_day; // Days past New Year count on from 365.
+			if (d <= 272.0f || d >= 426.0f) {
+				return 0.0f;
+			}
+			return d < 290.0f ? (d - 272.0f) / 18.0f : (d <= 400.0f ? 1.0f : (426.0f - d) / 26.0f);
+		}
 		default:
 			return 0.0f;
 	}
@@ -11744,10 +11885,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b) {
 	// Hedge shrubs flower from the same tips that later fruit (trees.md 5ad): hawthorn white over
 	// the whole bush in May, blackthorn white along its bare twigs in March and April, dog rose
 	// pale pink in June.
-	const float blossom = (preset == PRESET_HAWTHORN || preset == PRESET_BLACKTHORN || preset == PRESET_DOG_ROSE || preset == PRESET_CALLIGONUM || preset == PRESET_WILD_CHERRY) ? get_bloom(preset, day) : 0.0f;
+	const float blossom = (preset == PRESET_HAWTHORN || preset == PRESET_BLACKTHORN || preset == PRESET_DOG_ROSE || preset == PRESET_CALLIGONUM || preset == PRESET_WILD_CHERRY || grove_shrub(preset)) ? get_bloom(preset, day) : 0.0f;
 	if (blossom > 0.0f) {
 		kind = BLOSSOM;
-		share = preset == PRESET_DOG_ROSE ? 0.4f : 1.0f;
+		share = preset == PRESET_DOG_ROSE || grove_shrub(preset) ? 0.4f : 1.0f;
 		low = 0.0f;
 	}
 	// Dioecious species: only the female trees fruit (holly, yew), by seed.
@@ -12319,12 +12460,18 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b) {
 				// 1996), the bush pale with them from a few metres.
 				// Wild cherry: umbels of two to six (two umbels a spur here) on long stalks from the spurs, each flower 2.5-3.5 cm, pure white,
 				// yellow anthers (Russell 2003); a tree in flower is white from afar.
-				const bool haw = preset == PRESET_HAWTHORN, rose = preset == PRESET_DOG_ROSE, cal = preset == PRESET_CALLIGONUM, cherry = preset == PRESET_WILD_CHERRY;
-				const int k = haw ? 16 + int(cr.randf() * 16.0f) : (rose ? 1 + int(cr.randf() * 2.5f) : (cal ? 6 + int(cr.randf() * 7.0f) : (cherry ? 5 + int(cr.randf() * 6.0f) : 8 + int(cr.randf() * 9.0f))));
-				const float fr = haw ? Math::lerp(0.0055f, 0.0075f, cr.randf()) : (rose ? Math::lerp(0.022f, 0.028f, cr.randf()) : (cal ? Math::lerp(0.0028f, 0.0036f, cr.randf()) : (cherry ? Math::lerp(0.013f, 0.018f, cr.randf()) : Math::lerp(0.006f, 0.0075f, cr.randf()))));
-				const Color petal_c = rose ? lin(0.97f, 0.8f, 0.84f) : (haw ? lin(0.97f, 0.94f, 0.84f) : (cal ? lin(0.95f, 0.92f, 0.88f) : lin(0.96f, 0.95f, 0.91f)));
-				const Color eye_c = rose ? lin(0.99f, 0.95f, 0.88f) : petal_c;
-				const Color boss_c = haw ? lin(0.55f, 0.22f, 0.32f) : (cal ? lin(0.7f, 0.3f, 0.3f) : lin(0.95f, 0.75f, 0.2f));
+				// The moso grove's shrubs (FoC; trees.md 5bo): camellia 1-2 flowers 6-10 cm across, rose; tea 1-3, 2.5-3.5 cm,
+				// white with a gold boss of many stamens; azalea 2-3(-6), the corolla 3.5-4 cm, rose to dark red; loropetalum
+				// 3-16 in a short head, strap petals 1-2 cm, white. Drawn as the dog rose's five petals (camellia has six or
+				// seven, the azalea a funnel: the flat five read from the distances the grove edge is seen at).
+				const bool camellia = preset == PRESET_CAMELLIA, tea = preset == PRESET_TEA, azalea = preset == PRESET_AZALEA, loro = preset == PRESET_LOROPETALUM;
+				const bool big_flower = camellia || tea || azalea;
+				const bool haw = preset == PRESET_HAWTHORN, rose = preset == PRESET_DOG_ROSE || big_flower, cal = preset == PRESET_CALLIGONUM, cherry = preset == PRESET_WILD_CHERRY;
+				const int k = haw ? 16 + int(cr.randf() * 16.0f) : (rose ? 1 + int(cr.randf() * (azalea ? 2.99f : (tea ? 2.5f : (camellia ? 1.99f : 2.5f)))) : (cal ? 6 + int(cr.randf() * 7.0f) : (cherry ? 5 + int(cr.randf() * 6.0f) : (loro ? 3 + int(cr.randf() * 13.99f) : 8 + int(cr.randf() * 9.0f)))));
+				const float fr = haw ? Math::lerp(0.0055f, 0.0075f, cr.randf()) : (camellia ? Math::lerp(0.03f, 0.05f, cr.randf()) : (tea ? Math::lerp(0.0125f, 0.0175f, cr.randf()) : (azalea ? Math::lerp(0.0175f, 0.02f, cr.randf()) : (rose ? Math::lerp(0.022f, 0.028f, cr.randf()) : (cal ? Math::lerp(0.0028f, 0.0036f, cr.randf()) : (cherry ? Math::lerp(0.013f, 0.018f, cr.randf()) : (loro ? Math::lerp(0.01f, 0.02f, cr.randf()) : Math::lerp(0.006f, 0.0075f, cr.randf()))))))));
+				const Color petal_c = camellia ? lin(0.8f, 0.16f, 0.28f) : (azalea ? lin(0.78f, 0.12f, 0.2f) : (tea ? lin(0.96f, 0.95f, 0.91f) : (rose ? lin(0.97f, 0.8f, 0.84f) : (haw ? lin(0.97f, 0.94f, 0.84f) : (cal ? lin(0.95f, 0.92f, 0.88f) : lin(0.96f, 0.95f, 0.91f))))));
+				const Color eye_c = big_flower ? petal_c : (rose ? lin(0.99f, 0.95f, 0.88f) : petal_c);
+				const Color boss_c = haw ? lin(0.55f, 0.22f, 0.32f) : (cal ? lin(0.7f, 0.3f, 0.3f) : (loro ? lin(0.9f, 0.88f, 0.75f) : lin(0.95f, 0.75f, 0.2f)));
 				for (int q = 0; q < k; q++) {
 					Vector3 fc;
 					if (haw) {
@@ -12390,7 +12537,7 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b) {
 					}
 					tri(b0, prev, first);
 				}
-				size = haw ? 0.06f : (rose ? 0.08f : 0.04f);
+				size = haw ? 0.06f : (camellia ? 0.12f : (rose ? 0.08f : 0.04f));
 			} break;
 			case NUT_CALLIGONUM: {
 				// One to three along the twig behind its tip: an ellipsoid nut 8-12 mm with four
@@ -23669,6 +23816,14 @@ vec3 plant_wind(vec3 wp, float h) {
 		case PRESET_LIME:
 			leaf_underside = 0.35f;
 			break;
+		case PRESET_CAMELLIA: // Abaxially pale green (FoC).
+		case PRESET_TEA:
+		case PRESET_AZALEA:
+			leaf_underside = 0.3f;
+			break;
+		case PRESET_LOROPETALUM: // Discolorous, densely stellate-hairy below (FoC).
+			leaf_underside = 0.45f;
+			break;
 		case PRESET_BEECH:
 		case PRESET_AMERICAN_BEECH:
 		case PRESET_BLACK_ALDER:
@@ -24646,13 +24801,21 @@ static const Habitat HABITATS[TreeGenerator::PRESET_MAX] = {
 	// Green alder (trees.md 5bh): subalpine, 1,200-2,300 m in the Alps, on snowy, wet, steep slopes and avalanche tracks
 	// up to 45 degrees and more; light demanding (Caudullo et al. 2016, Atlas).
 	{ -2, 7, -15, -1, 800, 2500, 0.9f, 50, 0.1f, 0, 0.3f, 0.75f, 2.0f, 0.8f }, // Green alder
+	// The moso grove shrubs (trees.md 5bo): subtropical China (FoC: Anhui to Yunnan, Zhejiang, Taiwan; camellia also S Japan
+	// and Korea, 300-1100 m; azalea 500-2700 m; tea 100-2200 m), monsoon rain. A range estimate, not a fitted envelope
+	// (trees.md 8j); make_woody_shrub(), which the grove edge uses, sets no climate rules.
+	{ 12, 22, 0, 14, 1000, 2500, 0.9f, 40, 0.2f, 0, 0.85f, 0.9f, 2.5f, 0.8f }, // Camellia
+	{ 13, 22, 1, 14, 1000, 2500, 0.9f, 40, 0.2f, 0, 0.6f, 0.8f, 2.0f, 0.6f }, // Loropetalum
+	{ 10, 22, -2, 14, 1000, 2500, 0.9f, 45, 0.15f, 0, 0.5f, 0.75f, 2.0f, 0.6f }, // Azalea
+	{ 12, 22, 0, 14, 1000, 2500, 0.9f, 40, 0.2f, 0, 0.7f, 0.85f, 2.0f, 0.6f }, // Tea
 };
 
 static bool is_shrub(TreeGenerator::Preset p_preset) {
 	return p_preset == TreeGenerator::PRESET_HAZEL || p_preset == TreeGenerator::PRESET_HAWTHORN || p_preset == TreeGenerator::PRESET_ELDER || p_preset == TreeGenerator::PRESET_HOLLY || p_preset == TreeGenerator::PRESET_BOX ||
 			p_preset == TreeGenerator::PRESET_WITCH_HAZEL || p_preset == TreeGenerator::PRESET_MOUNTAIN_LAUREL || p_preset == TreeGenerator::PRESET_GORSE ||
 			p_preset == TreeGenerator::PRESET_BROOM || p_preset == TreeGenerator::PRESET_GUM_ROCKROSE || p_preset == TreeGenerator::PRESET_KERMES_OAK ||
-			p_preset == TreeGenerator::PRESET_LENTISK || p_preset == TreeGenerator::PRESET_BLACKTHORN || p_preset == TreeGenerator::PRESET_DOG_ROSE || desert_shrub(p_preset);
+			p_preset == TreeGenerator::PRESET_LENTISK || p_preset == TreeGenerator::PRESET_BLACKTHORN || p_preset == TreeGenerator::PRESET_DOG_ROSE || desert_shrub(p_preset) ||
+			grove_shrub(p_preset);
 }
 
 void TreeGenerator::apply_habitat(const Ref<PlantSpecies> &p_species) const {
@@ -26692,6 +26855,13 @@ Ref<PlantSpecies> TreeGenerator::_stand_species(Preset p_preset, bool p_stand_gr
 			const float a = Math::lerp(far.a, MAX(far.a, 0.8f), bloom);
 			far = far.lerp(Color(0.93f, 0.92f, 0.9f), bloom);
 			far.a = a;
+		}
+		if (grove_shrub(p_preset)) {
+			// The grove's edge in flower from afar (trees.md 5bo): camellia and azalea flecked red, tea and loropetalum white,
+			// on about a share of the shoot tips as the near mesh draws them.
+			const float bloom = get_bloom(p_preset, season.get("day_of_year", 182.0f)) * 0.25f;
+			const bool red = p_preset == PRESET_CAMELLIA || p_preset == PRESET_AZALEA;
+			far = Color(far.r, far.g, far.b, far.a).lerp(red ? Color(0.62f, 0.1f, 0.16f, far.a) : Color(0.92f, 0.91f, 0.86f, far.a), bloom);
 		}
 		if (p_preset == PRESET_GUM_ROCKROSE) {
 			// A jara in flower is speckled white from afar: a flower 7 cm across on about a third
@@ -29400,6 +29570,10 @@ void TreeGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(PRESET_HORNBEAM);
 	BIND_ENUM_CONSTANT(PRESET_SWEET_CHESTNUT);
 	BIND_ENUM_CONSTANT(PRESET_GREEN_ALDER);
+	BIND_ENUM_CONSTANT(PRESET_CAMELLIA);
+	BIND_ENUM_CONSTANT(PRESET_LOROPETALUM);
+	BIND_ENUM_CONSTANT(PRESET_AZALEA);
+	BIND_ENUM_CONSTANT(PRESET_TEA);
 	BIND_ENUM_CONSTANT(SHRUB_YOUNG);
 	BIND_ENUM_CONSTANT(SHRUB_MATURE);
 	BIND_ENUM_CONSTANT(SHRUB_OLD);
