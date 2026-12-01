@@ -529,8 +529,8 @@
 		<member name="max_steer_angle" type="float" setter="set_max_steer_angle" getter="get_max_steer_angle" default="0.6">
 			The steering angle, in radians, applied to the front axle when [member steer] is [code]1[/code] or [code]-1[/code]. The default (~34°) is a realistic maximum for a real car's front wheels.
 		</member>
-		<member name="moment_of_inertia" type="Vector3" setter="set_moment_of_inertia" getter="get_moment_of_inertia" default="Vector3(2000, 2200, 1000)">
-			The vehicle's own rotational inertia around its X/Y/Z axes. Higher values resist rotation (pitch/yaw/roll) more -- tune the Y (yaw) component if the car turns too eagerly or too sluggishly for its size.
+		<member name="moment_of_inertia" type="Vector3" setter="set_moment_of_inertia" getter="get_moment_of_inertia" default="Vector3(2940, 3090, 680)">
+			The vehicle's own rotational inertia around its X/Y/Z axes (pitch, yaw, roll; kg m²). The default is NHTSA's measured large passenger car (Heydinger et al. 1999, SAE 1999-01-1336) scaled to the default [member mass]; measured cars and trucks have pitch and yaw about 4 to 6 times their roll. Scale it with [member mass] for another vehicle.
 		</member>
 		<member name="physics_material_override" type="PhysicsMaterial" setter="set_physics_material_override" getter="get_physics_material_override">
 			The contact material of the chassis box: what the vehicle feels like when its body, not its wheels, touches something -- on its roof or side after a flip, grinding along a wall, bottoming out. [member PhysicsMaterial.friction], [member PhysicsMaterial.rough], [member PhysicsMaterial.bounce] and [member PhysicsMaterial.absorbent] combine with the other side the same way as for any [RigidBody3D] on this module. If [code]null[/code], the chassis uses friction [code]0.5[/code] and bounce [code]0.1[/code]; lower the friction for a body that skids further after a flip. Changes (including edits to the assigned material) apply immediately, without rebuilding the vehicle. Tire grip is not affected; it comes from the wheels' tire settings.
