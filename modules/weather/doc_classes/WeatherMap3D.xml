@@ -417,6 +417,26 @@
 				Cloud water at the canopy over [param position] (g/m3): the sky's clouds where the ground rises into them, 6.7 g/m3 per 1/m of their extinction (droplets of 10 um effective radius, Stephens 1978).
 			</description>
 		</method>
+		<method name="get_ground_mist_amount" qualifiers="const">
+			<return type="float" />
+			<description>
+				How far the [member ground_mist] has formed, [code]0.0[/code] to [code]1.0[/code] (or [member ground_mist_override]).
+			</description>
+		</method>
+		<method name="get_ground_mist_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The [member ground_mist]'s mean extinction (1/m) at [param position], over the drifting banks.
+			</description>
+		</method>
+		<method name="get_ground_mist_depth_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The [member ground_mist]'s mean depth (m) over the ground at [param position].
+			</description>
+		</method>
 		<method name="get_high_cloud_cover_at" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -1168,6 +1188,14 @@
 				Sets how far the clouds have evolved (seconds of weather time), for a time-lapse or to start a scene on other clouds. The drift with the wind is separate and unchanged.
 			</description>
 		</method>
+		<method name="set_ground_mist_near">
+			<return type="void" />
+			<param index="0" name="centre" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<description>
+				A near-field mist (a [VegetationMist3D] patch) round [param centre]: the [member ground_mist] banks thin out over its outer 40% and leave its inside to it. [param radius] [code]0.0[/code]: none. Ignored under path tracing.
+			</description>
+		</method>
 		<method name="set_precipitation_extinction">
 			<return type="void" />
 			<param index="0" name="source" type="Object" />
@@ -1286,11 +1314,26 @@
 		<member name="eddy_strength" type="float" setter="set_eddy_strength" getter="get_eddy_strength" default="1.0">
 			Scale on the eddies' measured share of sigma_u ([method get_eddy_share]): at 1 the Kaimal gust waves stop at wavelengths of two [member eddy_size] and the eddies carry the spectrum's variance past them, so the turbulence totals sigma_u = 2.4 u* as measured (Panofsky and Dutton 1984). 0 turns the eddies off and gives the waves the whole spectrum.
 		</member>
+		<member name="far_layers" type="bool" setter="set_far_layers" getter="get_far_layers" default="true">
+			If [code]true[/code], the map-wide haze layers that fall off with height (blowing snow and other ground layers pushed with [method set_precipitation_extinction], and the [member ground_mist]) go on past the volumetric fog's reach as the environment's exponential height fog ([member Environment.fog_height_falloff], from [member Environment.fog_height_start] at that reach): a ground mist thins near the camera and thickens toward the horizon instead of stopping where the volumetric fog ends. The [member aerosol_haze] stays out: its scale height of about a kilometre cannot share one exponential with layers metres deep, and the sky carries it past the volumetric fog. Left alone if the environment has a height fog of its own.
+		</member>
 		<member name="foehn_winds" type="bool" setter="set_foehn_winds" getter="is_foehn_winds_enabled" default="true">
 			Foehn in the lee of ranges: a wind across high ground comes down its lee warmer and drier (Elvidge and Renfrew 2016). Air drawn down from crest level warms about 3 K for each km of descent; where the windward rise rains the water out, the latent heat kept going up adds more, and the dew point falls to the crest's. A gap opens in the cloud over the lee. It needs a wind over about 4 m/s at 10 m and 150 m or more of descent from the highest ground up to 20 km upwind, and fades 30 km past the crest. It feeds [method get_air_temperature_at] and [method get_air_humidity_at], so snow melts and fuels dry through the weather contract.
 		</member>
 		<member name="fog_drip" type="bool" setter="set_fog_drip" getter="is_fog_drip_enabled" default="true">
 			Fog drip: where the ground stands in the cloud, plants comb the cloud water out, deposition = LWC x wind x a capture efficiency (Lovett 1984), 0.003 over short plants up to 0.018 under a closed canopy ([method get_canopy_closure_at]; deposition velocities of about 2 to 9 cm/s in a 5 m/s wind, Gallagher et al. 1988, Katata et al. 2008). It enters the canopy's water balance with the rain, so it drips once the leaves hold their storage, wets the ground under the trees and feeds the runoff. In the cloud the air is saturated and the canopy does not dry.
+		</member>
+		<member name="ground_mist" type="bool" setter="set_ground_mist" getter="is_ground_mist_enabled" default="true">
+			Shallow radiation mist over open ground round the camera (docs/ideas/ground-mist.md). It forms on humid, calm, clear nights (time constant 1 h) and goes after sunrise or in a wind (45 min, sooner in a wind), a layer about [member ground_mist_depth] deep, half as deep again per metre the ground lies below the ground 30 m round it. Drawn in the volumetric fog as banks that drift with the air near the ground, leave about a third of the ground clear and fray into wisps in a light breeze; past the volumetric fog its mean goes to the environment's height fog (see [member far_layers]). It coexists with [member valley_fog], the deep pools of the cold-air basins (the shallow layer fades where a pool is over 2 to 6 m deep), and feeds [VegetationMist3D], the fluid near the camera, through [method WorldWeather.ground_mist_at]: that patch takes over from the banks inside it.
+		</member>
+		<member name="ground_mist_density" type="float" setter="set_ground_mist_density" getter="get_ground_mist_density" default="0.03">
+			Extinction (1/m) inside a bank, fully formed: thin ground fog is 0.01 to 0.05 (Kunkel 1984).
+		</member>
+		<member name="ground_mist_depth" type="float" setter="set_ground_mist_depth" getter="get_ground_mist_depth" default="2.0">
+			The layer's mean depth (m) over level ground, fully formed (the WMO's shallow fog is under 2 m).
+		</member>
+		<member name="ground_mist_override" type="float" setter="set_ground_mist_override" getter="get_ground_mist_override" default="-1.0">
+			Forces the mist's amount, [code]0.0[/code] to [code]1.0[/code]. Below [code]0.0[/code] it follows the weather.
 		</member>
 		<member name="high_cloud_cover" type="float" setter="set_high_cloud_cover" getter="get_high_cloud_cover" default="0.25">
 			The base cover of the high cloud sheet (cirrus, cirrostratus) at [member high_cloud_height]. The weather drives what is drawn: dry air thins it to 0.3 of this, rain set in [member rain_rate] thickens it, easing four times faster than the rain so the sheet arrives first. See docs/ideas/clouds.md.

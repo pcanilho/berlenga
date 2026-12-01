@@ -148,6 +148,9 @@ float VegetationMist3D::weather_mist_level() const {
 	if (!wm) {
 		return 0.0f;
 	}
+	// The weather's own ground mist when it draws one (WorldWeather.ground_mist_at): one radiation mist, the map's banks
+	// past this patch and the fluid in it. Else the same physics from the weather's air.
+	const float shared = wm->ground_mist_at(at);
 	const float wet = CLAMP(wm->surface_wetness_at(at), 0.0f, 1.0f);
 	humid = Math::smoothstep(0.86f, 0.97f, wm->air_humidity_at(at) + 0.06f * wet);
 	const float below_dew = wm->dew_point_at(at) - wm->surface_temperature_at(at);
@@ -173,7 +176,7 @@ float VegetationMist3D::weather_mist_level() const {
 			hill = Math::smoothstep(wm->cloud_base_at(at) - 40.0f, wm->cloud_base_at(at), g) * Math::smoothstep(0.3f, 0.7f, cover);
 		}
 	}
-	return MAX(humid * calm * clear * dark, hill);
+	return MAX(shared >= 0.0f ? shared : humid * calm * clear * dark, hill);
 }
 
 void VegetationMist3D::_apply_flow_settings() {
@@ -269,10 +272,23 @@ void VegetationMist3D::_step(float p_delta) {
 		for (Cell &c : cells) {
 			_cell_off(c);
 		}
+		if (active_cells > 0 && !weather_map.is_empty()) {
+			Node *map = get_node_or_null(weather_map);
+			if (map && map->has_method(SNAME("set_ground_mist_near"))) {
+				map->call(SNAME("set_ground_mist_near"), Vector3(), 0.0f);
+			}
+		}
 		active_cells = 0;
 		return;
 	}
 	const Vector3 centre = t->get_global_position();
+	// The weather map's ground mist yields this patch to the fluid (WeatherMap3D.set_ground_mist_near).
+	if (!weather_map.is_empty()) {
+		Node *map = get_node_or_null(weather_map);
+		if (map && map->has_method(SNAME("set_ground_mist_near"))) {
+			map->call(SNAME("set_ground_mist_near"), centre, level > 0.0f && active_cells > 0 ? mist_range : 0.0f);
+		}
+	}
 	const Vector2i mid = mist_key(centre, mist_cell);
 	const int r = int(Math::ceil(mist_range / mist_cell));
 	Vector3 wind;
