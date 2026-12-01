@@ -7887,6 +7887,26 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 			node->queue_free();
 			return nullptr;
 		}
+		// And every chunk the falling part is made of: each one past the root must start with its middle over the
+		// ground. Bodies whose middles start under the one-sided heightfield fall through it; a slab set in a corner
+		// of the face, a gully's side rising across it, had the middle of its box out in the air but chunks of its
+		// falling part 2 to 5 m inside the hill, and they sank 20 to 150 m. (Chunk 0 is the whole stone, the parent.)
+		const Array chunk_points = f->asset->call("get_chunk_points");
+		for (int c = 1; c < chunk_points.size(); c++) {
+			const PackedVector3Array pts = chunk_points[c];
+			if (pts.is_empty()) {
+				continue;
+			}
+			Vector3 mid;
+			for (int i = 0; i < pts.size(); i++) {
+				mid += pts[i];
+			}
+			mid = xf.xform(mid / real_t(pts.size()));
+			if ((mid - root).dot(za) > 0.0f && MAX(drawn(mid), rf_height(gen, mid)) > mid.y) {
+				node->queue_free();
+				return nullptr;
+			}
+		}
 		node->set("dynamic", false);
 		node->set("anchor", 3); // ANCHOR_BACK
 		node->set("kill_y", rf_height(gen, xf.origin) - 400.0);
