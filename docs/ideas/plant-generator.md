@@ -468,3 +468,21 @@ Leaf wear is a quarter, so about one leaf in the set is bitten or yellowing.
 
 Instances that carry only a whole number in INSTANCE_CUSTOM.y read as open-ground light (the light
 packing reserves 0 for "not recorded").
+
+## Wind from measured values
+
+Every wind parameter of the plant shader comes from a measurement, or from beam physics where none exists.
+
+| Parameter | Value | Source |
+|---|---|---|
+| Grass, sedge, rush first mode | 2.5 Hz at 0.68 m, f ~ L^-1/2 | Wheat, Py, de Langre and Moulia 2006 (JFM 568); scaling de Langre 2019 (J. Exp. Bot. 70:3521) |
+| Herb first mode | 1.05 Hz at 0.69 m, f ~ L^-1/2 | Alfalfa, Py et al. 2006 |
+| Damping | grasses 0.15, herbs 0.30, woody 0.10, bamboo 0.086 | Giant reed in leaf (Speck and Spatz 2004); alfalfa (Doare et al. 2004); trees (Watt et al. 2005; Jackson et al. 2019, JRSI 16:20190116) |
+| Bamboo culm | 0.5 Hz | Measured in the reference footage (median of the grove's motion spectrum); hollow-culm cantilever 0.55 Hz bare |
+| Bamboo lean | 0.022 rad per m/s | Crown drag with Cd 0.1 on 5 m2, F L^2 / (2 EI), EI 1190 N m2 |
+| Sway amplitude | Davenport resonant part: Kaimal density at f0 over the band pi f0 / (4 zeta) | Same model as GrassField3D; turbulence intensity from the weather, 0.3 without (Finnigan 2000) |
+| Branch level | 0.8 to 1.3 Hz, 0.1 rad at 6 m/s, ~ U^(11/6) | Cherry branches, Tadrist et al. 2018 (JRSI 15:20180010) |
+| Leaf flutter | 6 to 10 Hz torsion, onset 1.35 m/s, saturating 30% above at pi/4, damping 5% | Tadrist et al. 2018 (cherry 6 Hz, onset); Tadrist et al. 2015 (JFS 56; Ficus 8 to 14 Hz, pi/4 at 5 m/s) |
+
+Measured from the reference clip (30 fps, motion spectra): bamboo grove 0.5 Hz, meadow 0.7 Hz, near grass 1.2 Hz. Clips that
+check leaf flutter must be captured at 24 to 30 fps (`--fixed-fps 30`): at 12 fps anything above 6 Hz aliases.
