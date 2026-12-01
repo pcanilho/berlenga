@@ -1727,3 +1727,12 @@ in sandstone, as in the field (jointed Entrada and Navajo sandstone, Arches and 
 weathers by solution to pavement, karren and pinnacles instead (the 0.1 limestone fin rate had no source). Rock
 MultiMeshes carry a rock_library meta (family/type/bin) so the landscape bench's --probe-ray names them;
 --probe-ground=x,z prints the sand, soil and rock exposure the rocks read there.
+
+## Granite fragments to measured proportions (1 Dec)
+Paulo's yes on the 30 Nov audit. Fresh fracture and impact fragments of rock without beds or cleavage average about
+2 : sqrt 2 : 1 (a : b : c; Fujiwara et al. 1978, Capaccioni et al. 1984, Michikami et al. 2016), b/a 0.71 and c/a 0.5.
+Granite rockfall and scree took the joint block's proportions and the fragment forms on top, and came out flatter:
+mean b/a 0.83, c/b 0.53, c/a 0.44, 77% Zingg discs (60 shapes each). Granite fragments now start 1.3 times longer and
+1.45 times thicker (RK_GRANITE_FRAGMENT_A, _C): b/a 0.76, c/b 0.66, c/a 0.50, about a third discs and the rest equant,
+blades and rods. Basalt already sat there (b/a 0.78, c/b 0.68); limestone, sandstone and slate stay platy along their
+beds and cleavage. The rocks bench --test checks the granite means within 0.07 of the measured ones.
