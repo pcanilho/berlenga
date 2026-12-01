@@ -72,7 +72,7 @@ Totals: 4 fixed, 2 report first, 91 sourced, 277 gaps.
 | flow/flow_backend.h | ignition_temperature | 0.05f | none | gap: NVIDIA Flow normalised units, no SI quantity |
 | flow/flow_backend.h | temperature_range | 2.0f | none | gap: NVIDIA Flow normalised units, no SI quantity |
 | flow/physx_cave_mist_3d.h | evaporation | 0.25f | none | gap: none |
-| flow/physx_ground_dust_3d.h | smoke_per_kg | 20.0f | none | gap: none |
+| flow/physx_ground_dust_3d.h | smoke_per_kg | 0.0f (measured) | AP-42 13.2.2 emission and size split: smoke = rate x mass extinction / (smoke_density pi r^2 v) | ok |
 | flow/physx_ground_dust_3d.h | wind_coupling | 0.4f | none | gap: none |
 | flow/physx_steam.h | BOIL_HEAT | 2.6e6f | 4186 J/kg K x 80 K + 2.257 MJ/kg | ok, cited now |
 | flow/physx_rock_dust_3d.h | smoke_per_kg | 3.0f | none | gap: none |

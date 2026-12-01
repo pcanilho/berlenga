@@ -9611,7 +9611,21 @@ void GroundSurface3D::_push_dust(const Dust &p_dust) {
 	}
 }
 
-void GroundSurface3D::add_dust(Vector3 p_position, Vector3 p_velocity, float p_strength) {
+// Unpaved-road dust (EPA AP-42 section 13.2.2, 2006, equation 1a, PM-30 or total suspended particulate):
+// E = 4.9 (s / 12)^0.7 (W / 3)^0.45 lb per vehicle mile, s the surface's silt (under 75 um, %), W the vehicle's
+// weight in short tons; 1 lb/VMT is 281.9 g per vehicle kilometre. Fitted on 1.8 to 25.2% silt and 2 to 290 tons;
+// outside that the factor holds at the range's ends. Dry, bare sand takes the table's sand-and-gravel road mean,
+// 4.8% (Table 13.2.2-1); a dry silt skin or powdered mud film is all fines, so the equation's top, 25.2%.
+static constexpr float DUST_SAND_SILT = 4.8f;
+static constexpr float DUST_SKIN_SILT = 25.2f;
+
+float GroundSurface3D::unpaved_dust_per_metre(float p_silt_percent, float p_weight) {
+	const float s = CLAMP(p_silt_percent, 1.8f, 25.2f);
+	const float w = CLAMP(p_weight / 907.185f, 2.0f, 290.0f);
+	return 4.9f * Math::pow(s / 12.0f, 0.7f) * Math::pow(w / 3.0f, 0.45f) * 2.819e-4f;
+}
+
+void GroundSurface3D::add_dust(Vector3 p_position, Vector3 p_velocity, float p_strength, float p_weight) {
 	const uint64_t frame = Engine::get_singleton()->get_physics_frames();
 	if (frame > dust_frame + 2) {
 		dust.clear();
@@ -9627,16 +9641,20 @@ void GroundSurface3D::add_dust(Vector3 p_position, Vector3 p_velocity, float p_s
 	Dust d;
 	d.position = p_position;
 	d.velocity = p_velocity;
-	d.rate = dust_emission * share * p_strength;
+	// p_strength: the tyre's share of the vehicle's tread times its speed over the ground (m/s), so the vehicle lifts
+	// AP-42's factor a metre it travels.
+	const float e_sand = unpaved_dust_per_metre(DUST_SAND_SILT, p_weight) * dust_emission * p_strength;
+	const float e_skin = unpaved_dust_per_metre(DUST_SKIN_SILT, p_weight) * dust_emission * p_strength;
+	d.rate = MAX(e_sand * get_blown_at(p_position.x, p_position.z), e_skin * MAX(silt, film));
 	if (silt > 0.0f) {
 		// Dry silt (round 17.3): the tyre breaks the skin's crust and lifts its fines; what it lifts is gone from it.
 		const Vector2i k(int(Math::floor(p_position.x)), int(Math::floor(p_position.z)));
 		silt_broken.insert(k);
-		_silt_take(k, dust_emission * silt * p_strength * MAX(float(get_physics_process_delta_time()), 1e-3f));
+		_silt_take(k, e_skin * silt * MAX(float(get_physics_process_delta_time()), 1e-3f));
 	}
 	if (film > 0.0f) {
 		// Dried tracked mud (round 18.3): ground to powder by the traffic and lifted; the film goes with it.
-		_film_take(p_position, dust_emission * film * p_strength * MAX(float(get_physics_process_delta_time()), 1e-3f));
+		_film_take(p_position, e_skin * film * MAX(float(get_physics_process_delta_time()), 1e-3f));
 	}
 	_push_dust(d);
 }
@@ -10766,7 +10784,8 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_reburied_stone_count"), &GroundSurface3D::get_reburied_stone_count);
 	ClassDB::bind_method(D_METHOD("get_silt_dust_lifted"), &GroundSurface3D::get_silt_dust_lifted);
 	ClassDB::bind_method(D_METHOD("get_tracked_dust_lifted"), &GroundSurface3D::get_tracked_dust_lifted);
-	ClassDB::bind_method(D_METHOD("add_dust", "position", "velocity", "strength"), &GroundSurface3D::add_dust);
+	ClassDB::bind_method(D_METHOD("add_dust", "position", "velocity", "strength", "weight"), &GroundSurface3D::add_dust, DEFVAL(1500.0f));
+	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("unpaved_dust_per_metre", "silt_percent", "weight"), &GroundSurface3D::unpaved_dust_per_metre);
 	ClassDB::bind_method(D_METHOD("get_squeezed_stone_count"), &GroundSurface3D::get_squeezed_stone_count);
 	ClassDB::bind_method(D_METHOD("add_loose_stone", "position", "radius", "velocity"), &GroundSurface3D::add_loose_stone, DEFVAL(Vector3()));
 	ClassDB::bind_method(D_METHOD("set_worn_tracks", "enabled"), &GroundSurface3D::set_worn_tracks);
@@ -11074,7 +11093,7 @@ void GroundSurface3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "deform_groups"), "set_deform_groups", "get_deform_groups");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ploughing"), "set_ploughing", "is_ploughing");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_tolerance", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:m"), "set_contact_tolerance", "get_contact_tolerance");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "dust_emission", PROPERTY_HINT_RANGE, "0,0.2,0.001,or_greater,suffix:kg/m2"), "set_dust_emission", "get_dust_emission");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "dust_emission", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"), "set_dust_emission", "get_dust_emission");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "character_mass", PROPERTY_HINT_RANGE, "0,500,0.5,suffix:kg"), "set_character_mass", "get_character_mass");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "character_contact_area", PROPERTY_HINT_RANGE, "0.001,1,0.001,suffix:m²"), "set_character_contact_area", "get_character_contact_area");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_cached_tiles", PROPERTY_HINT_RANGE, "0,65536,1"), "set_max_cached_tiles", "get_max_cached_tiles");

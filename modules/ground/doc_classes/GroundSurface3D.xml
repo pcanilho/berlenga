@@ -16,8 +16,9 @@
 			<param index="0" name="position" type="Vector3" />
 			<param index="1" name="velocity" type="Vector3" />
 			<param index="2" name="strength" type="float" />
+			<param index="3" name="weight" type="float" default="1500.0" />
 			<description>
-				Dust lifted at [param position] by a tyre or a body moving over the ground, with the plume's starting [param velocity]; [param strength] is the swept rate, tyre width times speed (m2/s). Only dry, bare sand and dry silt skins give dust ([member dust_emission] per square metre swept); a [GroundDust3D] carries it off. A dry silt skin thins by what it gives and its crust is broken, so the wind lifts it too.
+				Dust lifted at [param position] by a tyre or a body moving over the ground, with the plume's starting [param velocity]. [param strength] is this contact's share of the vehicle's travel, in metres per second (its share of the tread times its speed; sliding counts twice), and [param weight] is the vehicle's mass in kilograms. The mass lifted per metre is the unpaved-road factor of AP-42 13.2.2 ([method unpaved_dust_per_metre]) for the ground's silt share, scaled by [member dust_emission]. Only dry, bare sand and dry silt skins give dust; a [GroundDust3D] carries it off. A dry silt skin thins by what it gives and its crust is broken, so the wind lifts it too.
 			</description>
 		</method>
 		<method name="add_loose_stone">
@@ -957,6 +958,14 @@
 				Tears a peat bog's root mat under a print of [param size] (across, along) turned by [param yaw]: from then on the soft peat under it bears there, for every wheel and foot. A vehicle calls it when its wheel's load presses the mat past its tearing depth for a quarter of a second. The tear is kept with [member worn_tracks] and knits slowly, halving over 5 years of game time.
 			</description>
 		</method>
+		<method name="unpaved_dust_per_metre" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="silt_percent" type="float" />
+			<param index="1" name="weight" type="float" />
+			<description>
+				The dust (particles up to 30 micrometres) a vehicle of [param weight] kilograms lifts per metre driven on dry unpaved ground whose silt share (finer than 75 micrometres) is [param silt_percent] percent, in kilograms per metre: the EPA's AP-42 section 13.2.2 equation 1a, E = 4.9 (s/12)^0.7 (W/3)^0.45 pounds per vehicle mile. Both inputs are held to the ranges the factor was fitted on (1.8 to 25.2 percent silt, 2 to 290 short tons). A vehicle under 2 short tons counts as 2, the lightest tested: on 4.8 percent silt it lifts about 0.61 g/m, a 10 ton truck about 1.25 g/m.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="adhesion_warts" type="bool" setter="set_adhesion_warts" getter="is_adhesion_warts" default="true">
@@ -1001,8 +1010,8 @@
 		<member name="dune_tone" type="bool" setter="set_dune_tone" getter="is_dune_tone" default="true">
 			If [code]true[/code], the patch's sand (and a sand [member ground_type]'s ground past it) varies in colour at the dune field's scale as [member TerrainMaterial3D.sand_dune_tone] draws it: redder old sand, a coarse darker lag on interdune flats and pale slip faces, from the height source's [method TerrainGenerator3D.get_sand_depth_at], in raster and path tracing. Needs [member wind_ripples] (it rides on the ripple map).
 		</member>
-		<member name="dust_emission" type="float" setter="set_dust_emission" getter="get_dust_emission" default="0.06">
-			The dust a tyre lifts from fully dry, bare sand, in kilograms per second per metre of tyre width per metre per second of speed (sliding counts twice). Scaled by how much of the ground the wind could move there; damp sand gives none. Carried by a [GroundDust3D].
+		<member name="dust_emission" type="float" setter="set_dust_emission" getter="get_dust_emission" default="1.0">
+			A scale on the measured dust a vehicle lifts ([method unpaved_dust_per_metre]); [code]1.0[/code] is the AP-42 factor. Bare sand uses the mean silt share of sand and gravel plant roads (4.8 percent, AP-42 table 13.2.2-1) scaled by how much of the ground the wind could move there, so damp sand gives none; a dry silt skin or a dried mud film uses the top of the fitted range (25.2 percent). Carried by a [GroundDust3D].
 		</member>
 		<member name="far_ripples" type="bool" setter="set_far_ripples" getter="is_far_ripples" default="true">
 			If [code]true[/code], the grown ripple field is drawn as a normal over the dune field past the patch, in raster and path tracing: on all the ground for a sand [member ground_type] with no [member type_map], and by the sand share of a [code]TerrainMaterial3D[/code]. Varied as on the patch (no repeat shows), none on slip faces past about 30 degrees, and faded where a pixel spans less than three crests. Needs [member wind_ripples].

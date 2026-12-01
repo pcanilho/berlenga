@@ -45,7 +45,7 @@ class PhysXGroundDust3D : public Node3D {
 	float near_range = 40.0f;
 	int max_sources = 8;
 	float source_radius = 0.35f;
-	float smoke_per_kg = 20.0f; // emitter smoke per kg/s lifted
+	float smoke_per_kg = 0.0f; // 0: measured (AP-42 mass extinction over the emitter); above 0, emitter smoke per kg/s lifted
 	float dust_heaviness = 0.3f; // the dust's own weight in the air (PhysXFlow3D smoke_buoyancy = -this)
 	float wind_coupling = 0.4f;
 	float expansion = 3.0f; // the puff swells as it leaves the tyre (emitter divergence, 1/s)
