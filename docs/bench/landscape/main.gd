@@ -1532,10 +1532,13 @@ func _ready() -> void:
 			_log("landscape at the frame %s" % [landscape.get_stats()])
 		if weather != null and weather.aerosol_haze:
 			var cam4: Camera3D = get_viewport().get_camera_3d()
+			_log("low cloud: base %.0f m now, type %.2f, cover %.2f, convective heating %.2f" % [weather.get_cloud_base_now(), weather.get_cloud_type_at(cam4.global_position), weather.cloud_cover, weather.get_convective_heating()])
 			_log("height fog: density %.4f /m falloff %.3f /m start %.0f m, ground mist amount %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height_start, weather.get_ground_mist_amount()])
 			_log("aerosol haze %s /m at the camera, volumetric fog %s, length %.0f m" % [str(weather.get_precipitation_extinction_at(cam4.global_position)), env.volumetric_fog_enabled, env.volumetric_fog_length])
 			# The ground mist contract as the mist reads it (VegetationMist3D's level), and the map's banks under the camera.
-			_log("ground mist: WorldWeather.ground_mist_at %.2f, banks %.4f /m, %.2f m deep under the camera" % [WorldContracts.get_weather().ground_mist_at(cam4.global_position), weather.get_ground_mist_at(cam4.global_position), weather.get_ground_mist_depth_at(cam4.global_position)])
+			# The banks are read half a metre over the ground under the camera (the camera itself is usually over them).
+			var under4 := Vector3(cam4.global_position.x, height_at(cam4.global_position.x, cam4.global_position.z) + 0.5, cam4.global_position.z)
+			_log("ground mist: WorldWeather.ground_mist_at %.2f, banks %.4f /m half a metre over the ground under the camera, %.2f m deep; valley fog %.1f m deep there (top %.1f m)" % [WorldContracts.get_weather().ground_mist_at(cam4.global_position), weather.get_ground_mist_at(under4), weather.get_ground_mist_depth_at(under4), weather.get_valley_fog_depth_at(under4), weather.get_valley_fog_top_at(under4)])
 			for fv in weather.get_children(true):
 				if fv is FogVolume:
 					_log("haze volume at %s size %s density %s falloff %s cam %s" % [str(fv.global_position), str(fv.size), str(fv.material.get("density")), str(fv.material.get("height_falloff")), str(cam4.global_position)])
@@ -3639,6 +3642,12 @@ func _build_weather() -> void:
 	we.environment = env
 	if args.has("ssao"):
 		env.ssao_enabled = true # --ssao: screen-space contact darkening in raster tests
+	if args.has("fog-froxels"):
+		# --fog-froxels=W,D: the volumetric fog's froxel grid, W across the screen and D deep (the project's 64 x 64;
+		# Assassin's Creed IV used 160 x 90 x 64 to 128, Wronski 2014).
+		var ff := String(args["fog-froxels"]).split(",")
+		RenderingServer.environment_set_volumetric_fog_volume_size(int(ff[0]), int(ff[1]) if ff.size() > 1 else 64)
+		_log("volumetric fog froxels %s" % args["fog-froxels"])
 	if args.has("taa"):
 		get_viewport().use_taa = true # --taa: temporal AA as the game runs it (sea glitter, foam rims)
 	add_child(we)

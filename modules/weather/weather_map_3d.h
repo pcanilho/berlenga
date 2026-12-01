@@ -213,6 +213,7 @@ private:
 	// The air now: the eased mean above plus the day's cycle; its humidity at the mean's dew point.
 	float cur_air_temperature = 15.0f;
 	float cur_air_humidity = 0.45f;
+	float cur_day_max_temperature = 15.0f; // the day's afternoon peak: the mixed layer's air, the cumulus' base
 	float cur_sun_sine = 0.0f; // sine of the sun's elevation (0 below the horizon or without a sun)
 	// The ground's convective heating, 0 (a still night) to 1 (a clear afternoon); 1 without a clock (_update_air).
 	float cur_heating = 1.0f;
@@ -769,8 +770,8 @@ private:
 	float ground_mist_depth = 2.0f; // m, the layer's mean top over flat ground (shallow fog)
 	float ground_mist_override = -1.0f; // the amount forced, 0..1; < 0 follows the weather
 	float ground_mist_amount = 0.0f; // 0..1, the mist formed so far
-	static constexpr int GROUND_MIST_N = 128;
-	LocalVector<float> ground_mist_ground; // per texel: ground height, hollow depth (m)
+	static constexpr int GROUND_MIST_N = 512; // over the froxels' reach (1.5 km: 5.9 m texels, fine enough for hollows)
+	LocalVector<float> ground_mist_ground; // per texel: ground height (m), the depth's factor (hollow, slope)
 	Vector2 ground_mist_origin;
 	float ground_mist_step = 0.0f;
 	float ground_mist_lo = 0.0f;
@@ -784,8 +785,23 @@ private:
 	Vector4 ground_mist_near; // a near-field mist's centre and radius (VegetationMist3D's fluid); w 0: none
 	float _ground_mist_target() const;
 	void _update_ground_mist(float p_dt_h);
-	void _bake_ground_mist(const Vector3 &p_at, float p_radius);
-	Vector2 _ground_mist_ground_at(const Vector3 &p_position) const; // ground height, hollow depth
+	static constexpr int GROUND_MIST_WATER_N = 64; // the coarse grid the lakes are found on (23 m cells)
+	struct GroundMistBake {
+		bool active = false;
+		Vector2 origin;
+		float step = 0.0f;
+		float at_y = 0.0f;
+		int row = 0; // < 0: coarse water rows
+		bool water = false; // lakes read (not on the first, immediate bake)
+		float lo = 0.0f;
+		float hi = 0.0f;
+		LocalVector<float> g;
+		LocalVector<uint8_t> lake;
+	} ground_mist_bake;
+	bool ground_mist_watered = false; // the grid in use read the lakes
+	void _bake_ground_mist(const Vector3 &p_at, float p_radius); // starts a bake
+	bool _step_ground_mist_bake(uint64_t p_budget_usec); // true when it finished
+	Vector2 _ground_mist_ground_at(const Vector3 &p_position) const; // ground height, the depth's factor (hollow, slope)
 	float _ground_mist_effective_amount() const;
 	void _apply_ground_mist(bool p_active, const Vector3 &p_at, float p_reach, float p_dt);
 	float _cold_pool_at(const Vector3 &p_position) const;
