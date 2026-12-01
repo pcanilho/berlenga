@@ -112,6 +112,6 @@ that a body's snow ages as the cover's does.
 | Clump density | the pack it broke from (`get_density_at`) | mass balance, no constant | fixed (`SnowClumps3D.thaw_shrink`, bench asserts) |
 | Bekker n, kc, kphi | 1.6, 4.37, 196.72 | Wong, Theory of Ground Vehicles (snow) | ok |
 | Boot contact area, walker mass | 0.035 m2, 75 kg | anthropometric | ok |
-| Compacted density | the snow's own density plus Abele and Gow's increase for the load: about +50 kg/m3 at 0.1 bar, +200 at 1 bar, +400 at 10 bar; a boot (0.21 bar) adds about 100 (`SnowSurface3D.packing_added_density`, compacted_density 0) | Abele and Gow 1975 (CRREL RR 336); Ager 1965 agrees for new snow | fixed (Paulo said yes 1 Dec; GPU contract from the ground module, ad0491ad). One value per surface, set by the walker's boot: wheels (about 2 bar, +260) pack the same as boots until the print field takes a per-press value |
+| Compacted density | the snow's own density plus Abele and Gow's increase for the load: about +50 kg/m3 at 0.1 bar, +200 at 1 bar, +400 at 10 bar; a boot (0.21 bar) adds about 100 (`SnowSurface3D.packing_added_density`, compacted_density 0) | Abele and Gow 1975 (CRREL RR 336); Ager 1965 agrees for new snow | fixed (Paulo said yes 1 Dec; GPU contract from the ground module, ad0491ad). Each body packs by its own contact pressure (`press_pack` 0; GPU stamp d.w, ground 47205444): a boot about +100, a tyre at 2 bar about +260 |
 | Rim share | 0.3 | none | gap |
 | Wall stand angles | 70, 62, 38 deg | Terzaghi / Rankine, snow repose | ok |
