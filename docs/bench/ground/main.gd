@@ -8461,11 +8461,21 @@ func _run_mud_crust_tests() -> void:
 	surface.moisture = 0.2
 	surface.runoff_time_scale = 20000.0
 	var frames := 0
+	# The crust waits for the surface skin to dry (WorldWeather.soil_skin_drying_time, two-stage drying, clay).
+	var skin_frame := -1
+	var early := false
 	while frames < 3000 and surface.get_mud_crust_at(p).y < 0.05:
 		await get_tree().physics_frame
 		frames += 1
+		var sk := surface.get_mud_skin_dried_at(p)
+		if sk >= 1.0 and skin_frame < 0:
+			skin_frame = frames
+		if sk < 1.0 and surface.get_mud_crust_at(p).y > 0.0:
+			early = true
 	surface.runoff_time_scale = 1.0
 	var days := frames / 60.0 * 20000.0 / 86400.0
+	var skin_h := skin_frame / 60.0 * 20000.0 / 3600.0
+	_check("the crust starts only once the skin has dried (Ritchie's two stages)", not early and skin_frame > 0 and skin_h < 24.0, "skin dry after %.1f h of sun" % skin_h)
 	for i in 150:
 		await get_tree().physics_frame
 	var cr := surface.get_mud_crust_at(p)

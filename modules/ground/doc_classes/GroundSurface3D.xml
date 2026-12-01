@@ -906,6 +906,13 @@
 				A dried mud crust at the point (see [member mud_crusts]): x the soft mud's depth under the crust's top, m; y the crust's thickness, m.
 			</description>
 		</method>
+		<method name="get_mud_skin_dried_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				How far the mud's 2 mm surface skin has dried since it was last soaked, 0 to 1 ([method WorldWeather.soil_skin_drying_time], clay). A dried crust starts growing only at 1.
+			</description>
+		</method>
 		<method name="get_peat_bog_at" qualifiers="const">
 			<return type="Vector2" />
 			<param index="0" name="position" type="Vector3" />
