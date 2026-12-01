@@ -154,8 +154,13 @@ void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p
 			// A black readback (a sky the renderer has not drawn yet: the editor makes a new preview sky when its
 			// environment changes, as when the generated water is re-solved) keeps the last bake: dropping it drew
 			// the sea black, standing in for the sky behind the hills, until the new sky's readback landed.
-			const bool lit = pano.is_valid() && !pano->is_empty() && pano->get_pixel(pano->get_width() / 2, pano->get_height() / 4).get_luminance() > 0.0f;
-			if (lit) {
+			const bool valid = pano.is_valid() && !pano->is_empty();
+			const bool lit = valid && pano->get_pixel(pano->get_width() / 2, pano->get_height() / 4).get_luminance() > 0.0f;
+			// But a sky still black after three readbacks (30 frames apart) is a dark sky, not an undrawn one: a
+			// night sky reads exactly 0 there. Left unbaked, the water drew its own colour as emission, which the
+			// night's exposure (x136,000 under starlight) blew out to pure white.
+			sky_black_reads = lit ? 0 : sky_black_reads + 1;
+			if (valid && (lit || sky_black_reads >= 3)) {
 				if (sky_texture.is_valid() && sky_texture->get_size() == pano->get_size() && sky_texture->get_format() == pano->get_format()) {
 					sky_texture->update(pano);
 				} else {
@@ -178,13 +183,15 @@ void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p
 					}
 					e += Vector3(row.r, row.g, row.b) * weight;
 				}
-				sky_irradiance = e;
+				// A black night sky bakes to tiny negative texels (the radiance filter rings round zero), and a negative
+				// irradiance under the night's exposure drew the water green and magenta.
+				sky_irradiance = Vector3(MAX(e.x, 0.0), MAX(e.y, 0.0), MAX(e.z, 0.0));
 				sky_energy = 1.0f;
 				shared_sky_bake.sky = sky_rid;
 				shared_sky_bake.texture = sky_texture;
 				shared_sky_bake.irradiance = sky_irradiance;
 			}
-			sky_rebake = lit ? 240 : 10;
+			sky_rebake = lit || sky_black_reads >= 3 ? 240 : 10;
 		}
 		// A new water node (a lake just dug in the editor, one streamed in, the sea rebuilt by a re-solve) has no
 		// bake of its own for its first frames: it takes the last one any water node baked (of this sky if it
