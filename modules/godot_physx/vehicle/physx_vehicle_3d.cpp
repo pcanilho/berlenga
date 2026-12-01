@@ -626,15 +626,22 @@ public:
 				spray.stickiness = sw.soil.stickiness;
 				ground->add_spray(spray);
 			}
-			// Dust: the fines of dry, bare sand lifted by a tyre rolling and sliding over it (Gillies et al. 2005:
-			// emission linear in speed), carried off by a dust node if there is one.
+			// Dust: the fines of dry, bare sand lifted by a tyre rolling and sliding over it (AP-42 13.2.2's unpaved-road
+			// factor per metre the vehicle travels, from its weight and the surface's silt; this tyre takes its share of
+			// the tread width), carried off by a dust node if there is one.
 			const float ground_speed = Math::sqrt(v_lng * v_lng + v_lat * v_lat);
 			if (ground_speed + slip_speed > 0.5f) {
+				float tread = 0.0f;
+				float weight = 0.0f; // kg on the ground now (the tyres' loads)
+				for (uint32_t k = 0; k < 4; k++) {
+					tread += 2.0f * v.wheelParams[k].halfWidth;
+					weight += v.tireGripStates[k].load / 9.81f;
+				}
 				const PxVec3 cv = lng * v_lng + lat * v_lat;
 				// The car's wake stirs the plume up to about its own height: an upward jet growing with speed, which
 				// the air slows within the dust node's jet_time.
 				const PxVec3 jet = (slip_speed > 0.5f ? slide * (0.5f / slip_speed) * MIN(slip_speed, 8.0f) : PxVec3(0.0f)) + cv * 0.3f + n * (0.5f + 0.35f * ground_speed + 0.15f * slip_speed);
-				ground->add_dust(Vector3(contact.x, contact.y - sw.sinkage + 0.05f, contact.z), Vector3(jet.x, jet.y, jet.z), width * (ground_speed + 2.0f * slip_speed));
+				ground->add_dust(Vector3(contact.x, contact.y - sw.sinkage + 0.05f, contact.z), Vector3(jet.x, jet.y, jet.z), width / MAX(tread, 1e-3f) * (ground_speed + 2.0f * slip_speed), weight);
 			}
 			sw.last_print = at;
 			sw.printed = true;

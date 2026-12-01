@@ -27,6 +27,7 @@
 #include "scene/3d/camera_3d.h"
 #include "scene/main/viewport.h"
 
+#include "modules/ground/ground_dust_3d.h"
 #include "modules/ground/ground_surface_3d.h"
 
 GroundSurface3D *PhysXGroundDust3D::_ground() const {
@@ -211,9 +212,18 @@ void PhysXGroundDust3D::_step() {
 			gust[c] = ((gust_seed >> 8) * (1.0f / 16777216.0f) * 2.0f - 1.0f) * turbulence;
 		}
 		gust.y = Math::abs(gust.y);
-		s.emitter->set_velocity(s.velocity / s.rate + gust);
+		const Vector3 jet = s.velocity / s.rate;
+		s.emitter->set_velocity(jet + gust);
 		s.emitter->set_divergence(expansion);
-		s.emitter->set_smoke(MIN(s.rate * smoke_per_kg, 4.0f));
+		// Measured by default: the mass lifted each second leaves through the sphere's cross-section at the
+		// jet's speed (at least a metre a second, the wheel's own wake), so the concentration there is
+		// rate / (pi r^2 v); Flow's smoke is extinction / smoke_density, and the dust's extinction is its
+		// concentration times the AP-42 size split's mass extinction (GroundDust3D::unpaved_mass_extinction).
+		const float smoke = smoke_per_kg > 0.0f
+				? s.rate * smoke_per_kg
+				: s.rate * GroundDust3D::unpaved_mass_extinction() /
+						(MAX(flow->get_smoke_density(), 1e-3f) * Math::PI * source_radius * source_radius * MAX(jet.length(), 1.0f));
+		s.emitter->set_smoke(MIN(smoke, 4.0f));
 		s.emitter->set_temperature(0.0f);
 		s.emitter->set_couple_rate(30.0f); // a wheel crosses its sphere in a tenth of a second: couple hard
 	}
