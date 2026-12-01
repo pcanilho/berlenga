@@ -1,1 +1,0 @@
-- Snow: icicles snap where a blow's bending stress passes ice's strength and fall whole in a thaw, breaking into Blast pieces where they land; a warm roof's eave grows its own icicles from the melt its ice dam does not freeze.

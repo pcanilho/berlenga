@@ -110,6 +110,13 @@
 		</member>
 		<member name="fog_height_density" type="float" setter="set_fog_height_density" getter="get_fog_height_density" default="0.0">
 			The density used to increase fog as height decreases. To make fog increase as height increases, use a negative value.
+			If [member fog_height_falloff] is above [code]0.0[/code], this is instead the fog's density (per meter) at [member fog_height].
+		</member>
+		<member name="fog_height_falloff" type="float" setter="set_fog_height_falloff" getter="get_fog_height_falloff" default="0.0">
+			If above [code]0.0[/code], the height fog becomes exponential height fog: its density is [member fog_height_density] at [member fog_height] and falls by a factor of [code]e[/code] every [code]1.0 / fog_height_falloff[/code] meters up, and the fog is the optical depth of that density integrated along the view ray, added to [member fog_density]. A low layer then thins near the camera and thickens toward the horizon, as a ground mist seen from inside it does. If [code]0.0[/code], the height fog depends only on the height of the shaded point.
+		</member>
+		<member name="fog_height_start" type="float" setter="set_fog_height_start" getter="get_fog_height_start" default="0.0">
+			The distance along the view ray where the exponential height fog starts (see [member fog_height_falloff]). Set it to [member volumetric_fog_length] to let the volumetric fog carry the near part and the height fog the rest, without counting the near part twice.
 		</member>
 		<member name="fog_light_color" type="Color" setter="set_fog_light_color" getter="get_fog_light_color" default="Color(0.518, 0.553, 0.608, 1)">
 			The fog's color.

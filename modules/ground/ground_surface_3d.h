@@ -113,6 +113,8 @@ public:
 	// Mud as a Bingham fluid (O'Brien and Julien 1988, Aspen Pit 1): yield stress (Pa) and viscosity (Pa s) at a
 	// volumetric sediment concentration p_cv (0.40 slurry to 0.56 stiff).
 	static float mud_yield_stress(float p_cv);
+	// The cell's soil values for script benches (n, kc, kphi, cohesion kPa, phi deg, shear_k m, the wheel's n, kc, kphi).
+	static Dictionary soil_values(float p_sand, float p_moisture, float p_mud);
 	static float mud_viscosity(float p_cv);
 	// The sediment concentration of mud at a moisture: stiff (0.56) where the ground first turns to mud (0.35),
 	// slurry (0.40) soaked.

@@ -21,7 +21,7 @@ extends Node3D
 #   --wear=W         leaf wear 0..1 (default the generator's 0.5)
 #   --wind=x,z       fallback wind for the plants (default none)
 #   --dump=dir       save the baked textures of the first seed as PNGs
-#   --seq=N          save N frames in a row as path_000.png... (run with --fixed-fps 30 for a clip)
+#   --seq=N          save N frames in a row as path_000.png... (runs itself with --fixed-fps 30 unless given one)
 #   --stand=S        give the litter and seedling presets the leaves of floor stand S (make_floor's FloorStand)
 #   --season=F,D     flowering stage for degree days F (base 5 C, from 1 January) on day of year D
 #   --day=D          the season of day D from a default WeatherMap3D (flowering, fronds)
@@ -66,6 +66,35 @@ var dew := -1.0 # --dew=D
 var taa := false # --taa
 var n := 0
 var fails := 0
+
+# Clips step a fixed time a frame. Shader TIME, wind and physics follow the wall clock otherwise, and a cloud
+# frame takes about 20 s, so a clip jitters. With no --fixed-fps or --write-movie given to the engine, the bench
+# runs itself again with --fixed-fps N (BENCH_WALL_CLOCK=1 keeps the real-time clock).
+func _relaunch_fixed_fps(p_fps: int) -> bool:
+	# The engine keeps the arguments it read to itself (OS.get_cmdline_args has none of them): Linux lists them all.
+	var pf := FileAccess.open("/proc/self/cmdline", FileAccess.READ)
+	var raw := pf.get_buffer(1 << 20) if pf else PackedByteArray()
+	if raw.is_empty():
+		push_warning("clip on the real-time clock: pass --fixed-fps %d to the engine (before the --)" % p_fps)
+		return false
+	var cl := PackedStringArray()
+	var start := 0
+	for i in raw.size():
+		if raw[i] == 0:
+			cl.append(raw.slice(start, i).get_string_from_utf8())
+			start = i + 1
+	cl.remove_at(0)
+	if cl.has("--fixed-fps") or cl.has("--write-movie") or OS.get_environment("BENCH_WALL_CLOCK") == "1":
+		return false
+	var full := PackedStringArray(["--fixed-fps", str(p_fps)])
+	full.append_array(cl)
+	print("clip: running again with --fixed-fps %d" % p_fps)
+	var output := []
+	var code := OS.execute(OS.get_executable_path(), full, output, true)
+	for o in output:
+		printraw(o)
+	get_tree().quit(code)
+	return true
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
@@ -113,6 +142,8 @@ func _ready() -> void:
 		elif a.begins_with("--wind="):
 			var w := a.substr(7).split(",")
 			wind = Vector2(float(w[0]), float(w[1]))
+	if seq > 0 and _relaunch_fixed_fps(30):
+		return
 	if test:
 		_checks()
 		get_tree().quit(1 if fails > 0 else 0)

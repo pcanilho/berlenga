@@ -1,2 +1,0 @@
-- Rain: splash spray, a thin white layer over the ground in a downpour that deepens and streaks in a wind (RainFall3D `spray_enabled`).
-- Weather: local haze layers such as blowing snow now lie on the terrain under each point, streaked and drifting with the wind, instead of a flat sheet at the camera's ground height.

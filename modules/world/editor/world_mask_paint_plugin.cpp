@@ -22,6 +22,7 @@
 #include "core/io/resource_saver.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/os.h"
 #include "editor/editor_interface.h"
 #include "editor/editor_undo_redo_manager.h"
 #include "editor/scene/3d/node_3d_editor_plugin.h"
@@ -202,7 +203,7 @@ WorldMaskPaintPlugin::WorldMaskPaintPlugin() {
 	paint_button->set_text(TTRC("Paint Mask"));
 	paint_button->set_toggle_mode(true);
 	paint_button->set_theme_type_variation("FlatButton");
-	paint_button->set_tooltip_text(TTRC("Paint this node's mask map on the ground.\nLMB: apply the operation. Shift+LMB: subtract. Ctrl+LMB: smooth."));
+	paint_button->set_tooltip_text(TTRC("Paint this node's mask map on the ground.\nLMB: apply the operation. Ctrl+LMB: reverse it. Shift+LMB: smooth.\nAlt+LMB: pick the value under the cursor. [ and ]: brush size. Esc or RMB: drop the stroke."));
 	paint_button->connect(SceneStringName(toggled), callable_mp(this, &WorldMaskPaintPlugin::_paint_toggled));
 	toolbar->add_child(paint_button);
 
@@ -498,17 +499,89 @@ bool WorldMaskPaintPlugin::_ground_hit(Camera3D *p_camera, const Vector2 &p_scre
 	return false;
 }
 
-void WorldMaskPaintPlugin::_dab(const Vector3 &p_world, Operation p_operation) {
+void WorldMaskPaintPlugin::_dab(const Vector3 &p_world, Operation p_operation, bool p_inverse) {
 	if (image.is_null() || !rect.has_area()) {
 		return;
 	}
 	const Vector2 px((p_world.x - rect.position.x) / rect.size.x * image->get_width(), (p_world.z - rect.position.y) / rect.size.y * image->get_height());
 	const float radius = float(radius_spin->get_value()) / rect.size.x * image->get_width();
-	const Rect2i changed = apply_dab(image, channel_option->get_selected(), p_operation, px, radius, float(strength_spin->get_value()), float(value_spin->get_value()));
+	float value = float(value_spin->get_value());
+	if (p_inverse) {
+		if (p_operation == OP_ADD) {
+			p_operation = OP_SUBTRACT;
+		} else if (p_operation == OP_SUBTRACT) {
+			p_operation = OP_ADD;
+		} else if (p_operation == OP_REPLACE) {
+			value = image->get_format() == Image::FORMAT_RF ? -value : 1.0f - value;
+		}
+	}
+	const Rect2i changed = apply_dab(image, channel_option->get_selected(), p_operation, px, radius, float(strength_spin->get_value()), value);
 	if (changed.has_area()) {
 		stroke_rect = stroke_rect.has_area() ? stroke_rect.merge(changed) : changed;
+		live_rect = live_rect.has_area() ? live_rect.merge(changed) : changed;
 		_update_overlay(changed);
+		_live_store(false);
 	}
+}
+
+// A slot whose node refreshes part of itself (notify_<slot>_changed, as VegetationField3D) takes the stroke live;
+// any other (the generator's maps, which rebuild the world) only when the stroke ends.
+bool WorldMaskPaintPlugin::_live_slot() const {
+	const int si = slot_option->get_selected();
+	if (!node || si < 0 || si >= slots.size() || slots[si].image) {
+		return false;
+	}
+	return node->has_method("notify_" + String(slots[si].property) + "_changed");
+}
+
+// Hands the stroke so far to the node, at most ten times a second unless p_now; no undo step (the stroke's end makes it).
+void WorldMaskPaintPlugin::_live_store(bool p_now) {
+	if (!live_rect.has_area() || !_live_slot()) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (!p_now && now - live_usec < 100000) {
+		return;
+	}
+	live_usec = now;
+	_store(image, live_rect);
+	live_rect = Rect2i();
+	live_stored = true;
+}
+
+// Esc or RMB mid-stroke: the map goes back to how the stroke found it, with no undo step.
+void WorldMaskPaintPlugin::_cancel_stroke() {
+	stroking = false;
+	if (stroke_before.is_null()) {
+		return;
+	}
+	const Rect2i undo = stroke_rect;
+	image = stroke_before;
+	stroke_before.unref();
+	stroke_rect = Rect2i();
+	live_rect = Rect2i();
+	if (undo.has_area()) {
+		_update_overlay(undo);
+		if (live_stored) {
+			_store(image, undo);
+		}
+	}
+	live_stored = false;
+}
+
+// Alt+LMB: Value becomes the map's value under p_world (the channel, or the height in metres).
+bool WorldMaskPaintPlugin::_pick(const Vector3 &p_world) {
+	if (image.is_null() || !rect.has_area()) {
+		return false;
+	}
+	const int x = int(Math::floor((p_world.x - rect.position.x) / rect.size.x * image->get_width()));
+	const int y = int(Math::floor((p_world.z - rect.position.y) / rect.size.y * image->get_height()));
+	if (x < 0 || y < 0 || x >= image->get_width() || y >= image->get_height()) {
+		return false;
+	}
+	const Color c = image->get_pixel(x, y);
+	value_spin->set_value(image->get_format() == Image::FORMAT_RF ? c.r : c[channel_option->get_selected()]);
+	return true;
 }
 
 // Hands the map to the node: a new Image or texture each time, so the node's setter sees a change and re-reads it.
@@ -671,26 +744,49 @@ EditorPlugin::AfterGUIInput WorldMaskPaintPlugin::forward_3d_gui_input(Camera3D 
 		return EditorPlugin::AFTER_GUI_INPUT_PASS;
 	}
 	auto op_for = [&](const Ref<InputEventWithModifiers> &p_mods) {
-		if (p_mods->is_ctrl_pressed()) {
-			return OP_SMOOTH;
-		}
-		if (p_mods->is_shift_pressed()) {
-			return OP_SUBTRACT;
-		}
-		return Operation(operation_option->get_selected_id());
+		return p_mods->is_shift_pressed() ? OP_SMOOTH : Operation(operation_option->get_selected_id());
 	};
+	Ref<InputEventKey> key = p_event;
+	if (key.is_valid() && key->is_pressed() && !key->is_echo()) {
+		const Key k = key->get_keycode();
+		if (k == Key::ESCAPE && stroking) {
+			_cancel_stroke();
+			return EditorPlugin::AFTER_GUI_INPUT_STOP;
+		}
+		if ((k == Key::BRACKETLEFT || k == Key::BRACKETRIGHT) && !key->is_command_or_control_pressed()) {
+			const double r = radius_spin->get_value() * (k == Key::BRACKETRIGHT ? 1.25 : 0.8);
+			radius_spin->set_value(CLAMP(r, radius_spin->get_min(), radius_spin->get_max()));
+			return EditorPlugin::AFTER_GUI_INPUT_STOP;
+		}
+		return EditorPlugin::AFTER_GUI_INPUT_PASS;
+	}
 	Ref<InputEventMouseButton> mb = p_event;
+	if (mb.is_valid() && mb->get_button_index() == MouseButton::RIGHT && mb->is_pressed() && stroking) {
+		_cancel_stroke();
+		return EditorPlugin::AFTER_GUI_INPUT_STOP;
+	}
 	if (mb.is_valid() && mb->get_button_index() == MouseButton::LEFT) {
 		if (mb->is_pressed()) {
+			Vector3 hit;
+			if (mb->is_alt_pressed()) {
+				if (_ground_hit(p_camera, mb->get_position(), hit)) {
+					_pick(hit);
+				}
+				return EditorPlugin::AFTER_GUI_INPUT_STOP;
+			}
 			stroking = true;
 			stroke_before = image->duplicate();
 			stroke_rect = Rect2i();
-			Vector3 hit;
+			live_rect = Rect2i();
+			live_usec = 0;
+			live_stored = false;
 			if (_ground_hit(p_camera, mb->get_position(), hit)) {
-				_dab(hit, op_for(mb));
+				_dab(hit, op_for(mb), mb->is_command_or_control_pressed());
 			}
 		} else if (stroking) {
 			stroking = false;
+			live_rect = Rect2i();
+			live_stored = false;
 			_commit(TTR("Paint Mask"));
 		}
 		return EditorPlugin::AFTER_GUI_INPUT_STOP;
@@ -699,7 +795,7 @@ EditorPlugin::AfterGUIInput WorldMaskPaintPlugin::forward_3d_gui_input(Camera3D 
 	if (mm.is_valid() && stroking) {
 		Vector3 hit;
 		if (_ground_hit(p_camera, mm->get_position(), hit)) {
-			_dab(hit, op_for(mm));
+			_dab(hit, op_for(mm), mm->is_command_or_control_pressed());
 		}
 		return EditorPlugin::AFTER_GUI_INPUT_STOP;
 	}

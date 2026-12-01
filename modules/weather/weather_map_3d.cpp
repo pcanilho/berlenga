@@ -1027,6 +1027,7 @@ void WeatherMap3D::_update_cells(double p_weather_dt) {
 	_update_orography(p_weather_dt);
 	_update_cold_pools(p_weather_dt);
 	_update_valley_fog(float(MAX(p_weather_dt, 0.0)) / 3600.0f);
+	_update_ground_mist(float(MAX(p_weather_dt, 0.0)) / 3600.0f);
 	_update_drainage(float(MAX(p_weather_dt, 0.0)) / 3600.0f);
 	_update_breeze(float(MAX(p_weather_dt, 0.0)) / 3600.0f);
 	_update_ridge_clouds(p_weather_dt);
@@ -3017,6 +3018,111 @@ void WeatherMap3D::remove_cloud_light(int p_id) {
 	_push_sky();
 }
 
+// A lamp's colour from its correlated colour temperature (Krystek's fit of the Planckian locus in CIE 1960 UCS, as
+// Light3D uses), linear Rec. 709 scaled to unit luminance, so the flux in lumens sets the brightness alone.
+Vector3 WeatherMap3D::_town_color(float p_temperature) {
+	const float t = CLAMP(p_temperature, 1000.0f, 15000.0f);
+	const float t2 = t * t;
+	const float u = (0.860117757f + 1.54118254e-4f * t + 1.28641212e-7f * t2) / (1.0f + 8.42420235e-4f * t + 7.08145163e-7f * t2);
+	const float v = (0.317398726f + 4.22806245e-5f * t + 4.20481691e-8f * t2) / (1.0f - 2.89741816e-5f * t + 1.61456053e-7f * t2);
+	const float d = 1.0f / (2.0f * u - 8.0f * v + 4.0f);
+	const float x = 3.0f * u * d;
+	const float y = 2.0f * v * d;
+	const Vector3 xyz(x / y, 1.0f, (1.0f - x - y) / y);
+	Vector3 rgb(3.2404542f * xyz.x - 1.5371385f * xyz.y - 0.4985314f * xyz.z,
+			-0.9692660f * xyz.x + 1.8760108f * xyz.y + 0.0415560f * xyz.z,
+			0.0556434f * xyz.x - 0.2040259f * xyz.y + 1.0572252f * xyz.z);
+	rgb = Vector3(MAX(rgb.x, 0.0f), MAX(rgb.y, 0.0f), MAX(rgb.z, 0.0f));
+	const float lum = 0.2126f * rgb.x + 0.7152f * rgb.y + 0.0722f * rgb.z;
+	return rgb / MAX(lum, 1e-6f);
+}
+
+int WeatherMap3D::add_town_light(Vector3 p_position, float p_radius, float p_lumens, float p_temperature) {
+	if (town_lights.size() >= WeatherClouds::MAX_TOWNS) {
+		return -1;
+	}
+	const int id = town_light_next++;
+	town_lights.insert(id, TownLight());
+	set_town_light(id, p_position, p_radius, p_lumens, p_temperature);
+	return id;
+}
+
+void WeatherMap3D::set_town_light(int p_id, Vector3 p_position, float p_radius, float p_lumens, float p_temperature) {
+	TownLight *tp = town_lights.getptr(p_id);
+	if (!tp) {
+		return;
+	}
+	tp->position = p_position;
+	tp->radius = MAX(p_radius, 10.0f);
+	tp->lumens = MAX(p_lumens, 0.0f);
+	tp->temperature = CLAMP(p_temperature, 1000.0f, 15000.0f);
+	_push_sky();
+}
+
+void WeatherMap3D::remove_town_light(int p_id) {
+	town_lights.erase(p_id);
+	_push_sky();
+}
+
+Array WeatherMap3D::get_town_lights() const {
+	Array a;
+	for (const KeyValue<int, TownLight> &kv : town_lights) {
+		Dictionary d;
+		d["id"] = kv.key;
+		d["position"] = kv.value.position;
+		d["radius"] = kv.value.radius;
+		d["lumens"] = kv.value.lumens;
+		d["temperature"] = kv.value.temperature;
+		a.push_back(d);
+	}
+	return a;
+}
+
+float WeatherMap3D::get_town_illuminance_at(Vector3 p_position) const {
+	if (town_lights.is_empty()) {
+		return 0.0f;
+	}
+	// The sky's return over the point: a cloud base (albedo 0.8, Kocifaj et al. 2025) under the cover, a uniform bright
+	// overcast lighting level ground with pi times its radiance, so 0.8 of the light reaching the base; the clear air's
+	// return a tenth of that (about its vertical scattering optical depth, 0.2, half sent back down). The light at the
+	// base as the sky computes it (town_light_at), the air's extinction taken as a 30 km visibility.
+	const float cover = get_cloud_cover_at(p_position);
+	const float back = 0.8f * cover + 0.1f * (1.0f - cover);
+	const Vector3 base(p_position.x, MAX(get_cloud_base_now(), p_position.y + 100.0f), p_position.z);
+	float e = 0.0f;
+	for (const KeyValue<int, TownLight> &kv : town_lights) {
+		const TownLight &t = kv.value;
+		const float r2 = t.radius * t.radius;
+		// Under its own lamps: their light on the ground, (1 - F) of the flux over the town's area, fading over its edge.
+		const float dist = Vector2(p_position.x - t.position.x, p_position.z - t.position.z).length();
+		e += (1.0f - town_direct_share) * t.lumens / (Math::PI * r2) * (1.0f - Math::smoothstep(0.8f * t.radius, 1.2f * t.radius, dist));
+		const Vector3 v = base - t.position;
+		const float z = v.y;
+		if (z <= 1.0f) {
+			continue;
+		}
+		const float d2 = v.length_squared();
+		const float d = Math::sqrt(d2);
+		const float cpsi = z / d;
+		const float psi = Math::acos(CLAMP(cpsi, 0.0f, 1.0f));
+		const float m = town_ground_reflectance * (1.0f - town_direct_share) * t.lumens / (Math::PI * r2);
+		const float k = t.lumens * 0.554f * town_direct_share / Math::TAU;
+		const float intensity = m * r2 * cpsi + k * psi * psi * psi * psi;
+		e += back * intensity / (d2 + r2) * Math::exp(-(3.912f / 30000.0f) * d);
+	}
+	return e;
+}
+
+void WeatherMap3D::set_town_ground_reflectance(float p_value) {
+	town_ground_reflectance = CLAMP(p_value, 0.0f, 1.0f);
+	_push_sky();
+}
+
+void WeatherMap3D::set_town_direct_share(float p_value) {
+	town_direct_share = CLAMP(p_value, 0.0f, 1.0f);
+	_push_sky();
+}
+
 int WeatherMap3D::add_cloud_effector(Vector3 p_position, float p_radius, float p_strength) {
 	if (cloud_effectors.size() >= WeatherClouds::MAX_CLOUD_EFFECTORS) {
 		return -1;
@@ -4078,6 +4184,29 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 			o[4] = c.r * l.energy;
 			o[5] = c.g * l.energy;
 			o[6] = c.b * l.energy;
+		}
+		// The towns' upward light (Garstang, "Model for artificial night-sky illumination", PASP 1986): the lamps' flux
+		// reflected by the ground, G (1 - F) of it, leaves the town's disc as a Lambertian exitance; the share F sent
+		// directly upward has an intensity rising toward the horizon, (F / 2 pi) 0.554 psi^4 of the flux per steradian.
+		for (const KeyValue<int, TownLight> &kv : town_lights) {
+			if (st.town_count >= WeatherClouds::MAX_TOWNS) {
+				break;
+			}
+			const TownLight &t = kv.value;
+			const Vector3 c = _town_color(t.temperature);
+			float *o = st.towns[st.town_count++];
+			o[0] = t.position.x;
+			o[1] = t.position.y;
+			o[2] = t.position.z;
+			o[3] = t.radius;
+			const float m = town_ground_reflectance * (1.0f - town_direct_share) * t.lumens / (Math::PI * t.radius * t.radius);
+			const float k = t.lumens * 0.554f * town_direct_share / Math::TAU;
+			o[4] = c.x * m;
+			o[5] = c.y * m;
+			o[6] = c.z * m;
+			o[7] = c.x * k;
+			o[8] = c.y * k;
+			o[9] = c.z * k;
 		}
 	}
 	if (wave_clouds && mountain_waves.derived) {
@@ -5201,6 +5330,8 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_distant_shafts"), &WeatherMap3D::is_distant_shafts);
 	ClassDB::bind_method(D_METHOD("set_traced_haze", "enabled"), &WeatherMap3D::set_traced_haze);
 	ClassDB::bind_method(D_METHOD("get_traced_haze"), &WeatherMap3D::get_traced_haze);
+	ClassDB::bind_method(D_METHOD("set_far_layers", "enabled"), &WeatherMap3D::set_far_layers);
+	ClassDB::bind_method(D_METHOD("get_far_layers"), &WeatherMap3D::get_far_layers);
 	ClassDB::bind_method(D_METHOD("set_aerosol_haze", "enabled"), &WeatherMap3D::set_aerosol_haze);
 	ClassDB::bind_method(D_METHOD("get_aerosol_haze"), &WeatherMap3D::get_aerosol_haze);
 	ClassDB::bind_method(D_METHOD("set_haze_visibility", "km"), &WeatherMap3D::set_haze_visibility);
@@ -5406,6 +5537,22 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_valley_fog_top_at", "position"), &WeatherMap3D::get_valley_fog_top_at);
 	ClassDB::bind_method(D_METHOD("get_valley_fog_depth_at", "position"), &WeatherMap3D::get_valley_fog_depth_at);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "valley_fog"), "set_valley_fog", "is_valley_fog_enabled");
+	ClassDB::bind_method(D_METHOD("set_ground_mist", "enabled"), &WeatherMap3D::set_ground_mist);
+	ClassDB::bind_method(D_METHOD("is_ground_mist_enabled"), &WeatherMap3D::is_ground_mist_enabled);
+	ClassDB::bind_method(D_METHOD("set_ground_mist_density", "sigma"), &WeatherMap3D::set_ground_mist_density);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_density"), &WeatherMap3D::get_ground_mist_density);
+	ClassDB::bind_method(D_METHOD("set_ground_mist_depth", "depth"), &WeatherMap3D::set_ground_mist_depth);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_depth"), &WeatherMap3D::get_ground_mist_depth);
+	ClassDB::bind_method(D_METHOD("set_ground_mist_override", "amount"), &WeatherMap3D::set_ground_mist_override);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_override"), &WeatherMap3D::get_ground_mist_override);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_amount"), &WeatherMap3D::get_ground_mist_amount);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_at", "position"), &WeatherMap3D::get_ground_mist_at);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_depth_at", "position"), &WeatherMap3D::get_ground_mist_depth_at);
+	ClassDB::bind_method(D_METHOD("set_ground_mist_near", "centre", "radius"), &WeatherMap3D::set_ground_mist_near);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_mist"), "set_ground_mist", "is_ground_mist_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_density", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:1/m"), "set_ground_mist_density", "get_ground_mist_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_depth", PROPERTY_HINT_RANGE, "0,20,0.1,suffix:m"), "set_ground_mist_depth", "get_ground_mist_depth");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_override", PROPERTY_HINT_RANGE, "-1,1,0.01"), "set_ground_mist_override", "get_ground_mist_override");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "valley_fog_density", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:1/m"), "set_valley_fog_density", "get_valley_fog_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cold_pool_strength", PROPERTY_HINT_RANGE, "0,15,0.1,suffix:C"), "set_cold_pool_strength", "get_cold_pool_strength");
 	ClassDB::bind_method(D_METHOD("get_cloud_cover_at", "position"), &WeatherMap3D::get_cloud_cover_at);
@@ -5415,6 +5562,16 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_cloud_light", "position", "color", "energy", "reach"), &WeatherMap3D::add_cloud_light);
 	ClassDB::bind_method(D_METHOD("set_cloud_light", "id", "position", "color", "energy", "reach"), &WeatherMap3D::set_cloud_light);
 	ClassDB::bind_method(D_METHOD("remove_cloud_light", "id"), &WeatherMap3D::remove_cloud_light);
+	ClassDB::bind_method(D_METHOD("add_town_light", "position", "radius", "lumens", "temperature"), &WeatherMap3D::add_town_light, DEFVAL(2100.0f));
+	ClassDB::bind_method(D_METHOD("set_town_light", "id", "position", "radius", "lumens", "temperature"), &WeatherMap3D::set_town_light);
+	ClassDB::bind_method(D_METHOD("remove_town_light", "id"), &WeatherMap3D::remove_town_light);
+	ClassDB::bind_method(D_METHOD("get_town_light_count"), &WeatherMap3D::get_town_light_count);
+	ClassDB::bind_method(D_METHOD("get_town_lights"), &WeatherMap3D::get_town_lights);
+	ClassDB::bind_method(D_METHOD("get_town_illuminance_at", "position"), &WeatherMap3D::get_town_illuminance_at);
+	ClassDB::bind_method(D_METHOD("set_town_ground_reflectance", "value"), &WeatherMap3D::set_town_ground_reflectance);
+	ClassDB::bind_method(D_METHOD("get_town_ground_reflectance"), &WeatherMap3D::get_town_ground_reflectance);
+	ClassDB::bind_method(D_METHOD("set_town_direct_share", "value"), &WeatherMap3D::set_town_direct_share);
+	ClassDB::bind_method(D_METHOD("get_town_direct_share"), &WeatherMap3D::get_town_direct_share);
 	ClassDB::bind_method(D_METHOD("get_cloud_light_count"), &WeatherMap3D::get_cloud_light_count);
 	ClassDB::bind_method(D_METHOD("get_cloud_lights"), &WeatherMap3D::get_cloud_lights);
 	ClassDB::bind_method(D_METHOD("add_cloud_effector", "position", "radius", "strength"), &WeatherMap3D::add_cloud_effector);
@@ -5578,6 +5735,8 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_shear", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_cloud_shear", "get_cloud_shear");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_size_mix", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_cloud_size_mix", "get_cloud_size_mix");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cloud_wind_stretch", PROPERTY_HINT_RANGE, "0,3,0.01"), "set_cloud_wind_stretch", "get_cloud_wind_stretch");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "town_ground_reflectance", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_town_ground_reflectance", "get_town_ground_reflectance");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "town_direct_share", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_town_direct_share", "get_town_direct_share");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "high_cloud_cover", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_high_cloud_cover", "get_high_cloud_cover");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "high_cloud_height", PROPERTY_HINT_RANGE, "1000,15000,10,suffix:m"), "set_high_cloud_height", "get_high_cloud_height");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "high_cloud_optical_depth", PROPERTY_HINT_RANGE, "0,5,0.01"), "set_high_cloud_optical_depth", "get_high_cloud_optical_depth");
@@ -5612,6 +5771,7 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "dew_and_frost"), "set_dew_and_frost", "get_dew_and_frost");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "aerosol_haze"), "set_aerosol_haze", "get_aerosol_haze");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "traced_haze"), "set_traced_haze", "get_traced_haze");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_layers"), "set_far_layers", "get_far_layers");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rain_curtains"), "set_rain_curtains", "is_rain_curtains");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "distant_shafts"), "set_distant_shafts", "is_distant_shafts");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "haze_visibility", PROPERTY_HINT_RANGE, "0.05,200,0.05,or_greater,suffix:km"), "set_haze_visibility", "get_haze_visibility");

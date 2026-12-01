@@ -1,0 +1,59 @@
+# Valence and path tracer: physical values against measured data (30 Nov 2026)
+
+Standing rule: every physical value comes from measured data (papers, tables, references), never a hand-tuned guess.
+This audits the values the Valence/PT side owns: rain, ripples, wet surfaces, rain on glass, the aerosol haze and the
+light units. "Checked" marks those `docs/bench/rain --test` asserts ("measured" group).
+
+## Sourced and matching
+
+| Value | Where | Source | Status |
+| --- | --- | --- | --- |
+| Drop sizes N0 8000 /m3/mm, slope 4.1 R^-0.21 | raytracing_rain_inc.glsl, RainFall3D | Marshall and Palmer 1948 | checked |
+| Terminal speed 9.65 - 10.3 exp(-0.6 D) | same | Atlas, Srivastava and Sekhon 1973 fit; within 1.4% of Gunn and Kinzer 1949 | checked |
+| Rain and snow share, logistic -10.04 + 1.41 T + 0.09 RH | rain_liquid_share(), WeatherMap3D::rain_fraction() | Jennings et al. 2018 | checked |
+| Warm nose: rain below 46 + 0.66 PA J/kg, pellets above 66 + 0.66 PA | rain_liquid_share_nose() | Bourgouin 2000 | sourced |
+| Wind-driven rain (2/9) U R^(8/9) | rain_surface_catch() | ISO 15927-3, Lacy 1965 | sourced |
+| Ring front speed 0.23 m/s, wavelength 1.7 cm | rain_ring_slope() | capillary-gravity minimum, (4 g sigma / rho)^(1/4) = 0.231 m/s, 2 pi sqrt(sigma / rho g) = 1.71 cm | theory, but see gap 1 |
+| Footstep wave 4 cm at 0.26 m/s in 1 cm of water | water_impact_ripple() | Lamb 1932 dispersion with depth (gives 0.26) | sourced |
+| Leaf drop contact angle 90 to 150 degrees | rain_surface_beads() | Wang et al. 2014 survey | sourced |
+| Glass contact angle 40 to 60 degrees, runner at 2 to 3 mm | rain_glass() | Furmidge 1962 (Bond number about 0.6) | sourced |
+| Bead spacing 9 thread radii | rain_glass() | Rayleigh-Plateau fastest-growing mode, 9.02 R | sourced |
+| Water index 1.333 | raygen water, glass drops | IAPWS, 20 C, 589 nm | glass drops were 1.33: fixed |
+| Haze extinction 3.912 / V | WeatherMap3D::aerosol_extinction() | Koschmieder 1924 (2% contrast) | checked |
+| Humidity growth (1 - RH)^-0.35 | same | Hanel 1976, Kasten 1969 (continental) | sourced |
+| Haze albedo 0.9, phase g 0.6 | weather_haze.cpp, raygen haze | d'Almeida et al. 1991 continental aerosol | sourced |
+| Sky illuminance by sun altitude | SkyClock::_sky_illuminance() | Bond and Henderson 1963, Seidelmann 1992 | sourced |
+| Star and moon light E = 10^(-0.4 (m + 14.18)) lux | SkyClock | standard magnitude to lux | sourced |
+
+## Gaps
+
+1. **Raindrop rings: wavelength, height, life (mismatch with measurement).** Craeye, Sobieski, Bliven and Guissard
+   (1999, IEEE J. Oceanic Eng. 24(3)) measured rings from 2.2 and 2.8 mm drops near terminal speed. The characteristic
+   wavenumber was 0.2 /mm (wavelength about 3 cm) for both sizes. About 0.8 s after impact the ring's peak was 11 to
+   13 cm out (about 0.15 m/s, the group speed, not the 0.23 m/s phase-speed minimum), the ring was about 6 cm wide,
+   and its height was about 0.1 mm (2.8 mm drop) or 0.05 mm (2.2 mm drop). That is a slope of about 0.02.
+   Ours: wavelengths 1.2, 1.6 and 2.2 cm by size class, lives 0.45, 0.7 and 1.0 s with a (1 - t / life)^2 fade, peak
+   slopes 0.10 to 0.28, front at 0.23 m/s. At 0.8 s the large class has a slope of about 0.003 with its front at 0.19 m:
+   rings too fine, too fast and gone too soon. A fix moves the classes to measured wavelength and speed, sets their
+   height from Craeye's amplitudes (height scaling with drop momentum, ratio 2.56 between the two sizes), and replaces
+   the fade with viscous damping of the 3 cm wave (Lamb: decay rate 2 nu k^2, about 0.09 /s: under the measured
+   1 s window, the 1/sqrt(r) spread dominates). **Changes the look of every rained-on water surface: report first.**
+2. **Wet darkening is Lagarde's game model.** Albedo x mix(1, 0.2, porosity) (Lagarde 2013) is the same ratio for a
+   bright and a dark material. Lekner and Dorf (1988) measured and derived darkening from the water film's internal
+   reflection, A_wet = (1 - r_e)(1 - r_i) A / (1 - r_i A) with r_i about 0.6 for water: a 0.6 albedo goes to 0.35 and a
+   0.2 albedo to 0.085, so dark materials darken more in proportion. **Changes the look of every wet surface: report first.**
+3. **The remaining values, sourced where a measurement exists (1 Dec).**
+
+   | Value (ours) | Measured source | Verdict |
+   | --- | --- | --- |
+   | Haze scale height 1200 m | Bruneton and Neyret 2008 take the aerosol (Mie) scale height as 1.2 km, the standard clear-day profile | matches; a fixed typical value, not the day's mixing height |
+   | Puddles hold from 20 to 8 degrees of slope | Wallingford Procedure (WASSP) depression storage, D = k / sqrt(S), k = 0.071 mm for paved and roof surfaces (InfoWorks ICM; TU Delft Hydrology 8.1, k1 0.07 impervious, 0.28 pervious): 0.5 mm at a 2% fall, 0.19 mm at 8 degrees, 0.12 mm at 20 | mismatch in form: storage falls as 1 / sqrt(slope), no cut-off. Holds less on steep faces, more on flat ones: look change, ask first |
+   | Ring size spread 0.6 to 1.4 | Craeye et al. 1999: ring height scales with drop momentum (height ratio 2.56 for a momentum ratio 2.26) | folds into gap 1 |
+   | Ring cell sizes | none needed: they follow from the measured impact flux and ring life (cell = front + packet at end of life) | derived |
+   | Wind at a face 0.6 of the 10 m wind (drop drag 0.011 U^2) | ISO 15927-3 terrain roughness factor 0.76 (town) to 0.90 (open flat) at 2 m, before the wall's own obstruction | partly: the 0.6 includes an assumed slowing at the wall; no measured wall factor found |
+   | Material porosity 0.5, sand 0.6, bark 0.3 | Soil porosity 0.43 (sand) to 0.50 (silt loam), Saxton and Rawls 2006 (Minnesota Stormwater Manual table) | not comparable: our "porosity" is Lagarde's darkening control, not pore volume. Settled with gap 2 (Lekner-Dorf darkens by the water's optics, no porosity knob) |
+   | Glass runner speed 0.06 to 0.16 m/s | Li et al. 2023 (Nat. Commun. 14:4571): water drops on glass-like surfaces slide at up to about 0.7 m/s; friction F = F0 + beta w eta U, water on ITO glass beta 82, F0/w 34 mN/m | inside the measured range; the per-drop speed could come from that friction law (drop weight along the pane against F0 + beta w eta U) |
+   | Wall water running through from 4 mm/h | none found: Blocken and Carmeliet's 2004 review has no runoff-onset intensity (porous facades run only after their absorption saturates) | open |
+   | Footstep wave height 0.3 and 1.6 s life | none found | open |
+   | Leaf bead cover 0.6 x wetness, contact radius 0.6 to 1.3 mm | leaf water-shedding reviews (e.g. PMC8866647, not readable from the cloud) | open |
+   | Glass drop occupancy and renewal times | none found | open |

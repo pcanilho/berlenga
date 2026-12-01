@@ -204,7 +204,8 @@ private:
 
 		float fog_sky_affect;
 		uint32_t frame_number;
-		float _pad_std140[2];
+		float fog_height_falloff; // 1/m; 0 keeps the legacy height fog.
+		float fog_height_start; // m; the exponential height fog starts this far along the ray.
 	};
 
 	struct UBODATA {
