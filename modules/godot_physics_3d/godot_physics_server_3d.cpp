@@ -656,6 +656,12 @@ uint32_t GodotPhysicsServer3D::body_get_user_flags(RID p_body) const {
 	return 0;
 }
 
+void GodotPhysicsServer3D::body_set_max_depenetration_velocity(RID p_body, real_t p_velocity) {
+	GodotBody3D *body = body_owner.get_or_null(p_body);
+	ERR_FAIL_NULL(body);
+	body->set_max_depenetration_velocity(p_velocity);
+}
+
 void GodotPhysicsServer3D::body_set_param(RID p_body, BodyParameter p_param, const Variant &p_value) {
 	GodotBody3D *body = body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL(body);
