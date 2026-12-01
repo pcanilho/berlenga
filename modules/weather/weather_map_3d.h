@@ -932,6 +932,7 @@ public:
 	// Share of precipitation that falls as rain at an air temperature and relative humidity (0..1), the
 	// complement of the snowfall fraction of Jennings et al. (2018).
 	static float rain_fraction(float p_celsius, float p_humidity);
+	static float depression_storage(float p_slope);
 	void set_humidity(float p_humidity);
 	float get_humidity() const { return humidity; }
 	// Background aerosol haze (docs/ideas/weather.md, "Godrays"): what lets the sun's shafts show.

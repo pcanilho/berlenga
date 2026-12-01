@@ -683,6 +683,13 @@
 				The sine of the sun's elevation (0 below the horizon): from [member sun_light], else the [member sky_clock].
 			</description>
 		</method>
+		<method name="depression_storage" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="slope" type="float" />
+			<description>
+				The water (mm over the face's mean) a paved or roofed face holds in its hollows before the rest runs off, for [param slope] in m/m: the Wallingford Procedure's depression storage, 0.071 mm / sqrt(slope), slope at least 0.002. Surfaces draw standing water up to it.
+			</description>
+		</method>
 		<method name="diurnal_shape" qualifiers="static">
 			<return type="float" />
 			<param index="0" name="solar_hour" type="float" />

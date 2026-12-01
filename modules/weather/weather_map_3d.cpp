@@ -1072,6 +1072,13 @@ void WeatherMap3D::_update_cells(double p_weather_dt) {
 	_spray_step(p_weather_dt);
 }
 
+// Water a paved or roofed face holds in its hollows before the rest runs off (mm), by its slope (m/m): the Wallingford
+// Procedure's depression storage, D = 0.071 mm / sqrt(S), S at least 0.002 (InfoWorks ICM; TU Delft Hydrology 8.1).
+// The surfaces draw the same (raytracing_rain_inc.glsl rain_surface_puddle()).
+float WeatherMap3D::depression_storage(float p_slope) {
+	return 0.071f / Math::sqrt(MAX(p_slope, 0.002f));
+}
+
 float WeatherMap3D::rain_fraction(float p_celsius, float p_humidity) {
 	// Jennings et al. (2018), coefficients from Jennings and Molotch (2019): the snowfall share is
 	// 1 / (1 + exp(-10.04 + 1.41 T + 0.09 RH)), RH in percent.
@@ -5412,6 +5419,7 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("get_dust_albedo"), &WeatherMap3D::get_dust_albedo);
 	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("penman_evaporation", "net_radiation", "wind_2m", "celsius", "humidity"), &WeatherMap3D::penman_evaporation);
 	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("rain_fraction", "celsius", "humidity"), &WeatherMap3D::rain_fraction);
+	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("depression_storage", "slope"), &WeatherMap3D::depression_storage);
 	ClassDB::bind_method(D_METHOD("get_canopy_height_at", "position"), &WeatherMap3D::get_canopy_height_at);
 	ClassDB::bind_method(D_METHOD("get_canopy_closure_at", "position"), &WeatherMap3D::get_canopy_closure_at);
 	ClassDB::bind_method(D_METHOD("set_surface_water_source", "owner", "rates", "resolution", "rect"), &WeatherMap3D::set_surface_water_source);
