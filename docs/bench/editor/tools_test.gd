@@ -215,6 +215,12 @@ func _initialize() -> void:
 			pools += 1
 		r_prev = minf(r_prev, ph)
 	check(pools > 0, "the steep run drops in falls with plunge pools (%d points climb out of a pool)" % pools)
+	# The falls are faces in the full-resolution ground, not ramps along the course: a 2 m step within half a metre.
+	var fine := river.get_course(0.25)
+	var steepest := 0.0
+	for k in range(2, fine.size()):
+		steepest = maxf(steepest, gen.get_height(Vector3(fine[k - 2].x, 0, fine[k - 2].y)) - gen.get_height(Vector3(fine[k].x, 0, fine[k].y)))
+	check(steepest > 1.5, "a fall drops as a face (%.2f m within 0.5 m)" % steepest)
 	var holder := Node3D.new()
 	world.add_child(holder)
 	var made := gen.build_river_paths(holder, 1.0e12)
