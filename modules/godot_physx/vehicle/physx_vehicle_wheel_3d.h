@@ -152,8 +152,12 @@ private:
 	real_t damping_rate = 0.25f;
 	real_t suspension_travel = 0.22f;
 	real_t suspension_stiffness = 22000.0f;
-	real_t suspension_damping = 5200.0f;
-	real_t tire_lateral_stiffness = 20000.0f;
+	// Damping ratio 0.3 with the default spring and a 375 kg corner (passenger cars 0.2 to 0.4, Gillespie 1992,
+	// "Fundamentals of Vehicle Dynamics", ch. 6): 0.3 * 2 * sqrt(22000 * 375).
+	real_t suspension_damping = 1720.0f;
+	// Cornering stiffness: cornering coefficient about 0.2 per degree of slip times the rest load (Gillespie 1992,
+	// ch. 10), 3.5 kN on a corner of a 1.4 t car: about 40 kN/rad.
+	real_t tire_lateral_stiffness = 40000.0f;
 	real_t tire_longitudinal_stiffness = 20000.0f;
 	real_t tire_camber_stiffness = 0.0f;
 	real_t tire_friction = 1.0f;

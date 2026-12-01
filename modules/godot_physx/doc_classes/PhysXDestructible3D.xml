@@ -136,6 +136,9 @@
 		<member name="blast_asset" type="PhysXBlastAsset" setter="set_blast_asset" getter="get_blast_asset">
 			The fractured mesh data to use, saved by the in-editor fracture dialog (or [PhysXBlastAuthoring] directly). Preferred over [member asset_path] / [member chunks_path] when set.
 		</member>
+		<member name="bounce" type="float" setter="set_bounce" getter="get_bounce" default="0.0">
+			Restitution of every body it makes, intact or piece, as [member PhysicsMaterial.bounce]. Set it from the material's measured coefficient of restitution (rock on rock about 0.2 to 0.5, Asteriou et al. 2012).
+		</member>
 		<member name="buried_below_y" type="float" setter="set_buried_below_y" getter="get_buried_below_y" default="-1e+09">
 			Pieces whose middle starts below this world height stay where they are: static, with no outward kick. This is for the part of an object set into the ground, such as a half-buried stone, which would otherwise start inside the terrain and be pushed down through it. The default, far below anything, turns this off.
 		</member>
@@ -159,6 +162,9 @@
 		</member>
 		<member name="freeze_when_asleep" type="bool" setter="set_freeze_when_asleep" getter="get_freeze_when_asleep" default="false">
 			When [code]true[/code], this object's moving pieces become kinematic once all of them have settled and PhysX has put them to sleep (all at once, so freezing one doesn't disturb the others while they settle): each stays exactly where it landed and never wakes again, but is still solid -- things rest on and bump into it without moving it, and a later hit still breaks it (its pieces fall loose). Use it for rubble that should stay put once it has landed, e.g. so players or vehicles can't shove a collapsed wall around. It isn't a performance setting: PhysX already makes sleeping pieces nearly free. Combine it with [member piece_lifetime] to keep settled pieces for a while and then clear them.
+		</member>
+		<member name="friction" type="float" setter="set_friction" getter="get_friction" default="1.0">
+			Friction of every body it makes, intact or piece, as [member PhysicsMaterial.friction]. Set it from the material's measured friction (rock on rock 0.85 at low normal stress, Byerlee 1978).
 		</member>
 		<member name="gi_mode" type="int" setter="set_gi_mode" getter="get_gi_mode" enum="PhysXDestructible3D.GIMode" default="1">
 			Controls VoxelGI baking for every piece's render mesh, the same two settings as [member GeometryInstance3D.gi_mode]. Defaults to [constant GI_MODE_STATIC], matching a plain [MeshInstance3D]'s default. Consider [constant GI_MODE_DYNAMIC] for an object that's expected to move once fractured -- but a single fracture can spawn many pieces at once, and a VoxelGI's dynamic-object tracking cost scales with how many it has to follow every frame, so it isn't the default.

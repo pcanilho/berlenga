@@ -3393,6 +3393,13 @@ func _test() -> void:
 				check(r["drop"] > 0.5 and r["below"] == 0, "the fall: %.1f m down, %.1f m out, top speed %.1f m/s, %d pieces, none under the ground" % [r["drop"], r["travel"], r["max_speed"], r["pieces"]])
 				# The dust over 5 s: a block that slides down the face first lands after the 2 s the fall is checked over.
 				check(r["hits"] > 0 and r["dust"] > 0.1, "rockfall dust: %.1f kg of fines from %d impacts in 5 s" % [r["dust"], r["hits"]])
+			# Its pieces are rock on rock: friction 0.85 (Byerlee 1978), restitution 0.2 to 0.5 (Asteriou et al. 2012).
+			var falling: Node = null
+			for ch in rocks.get_children(true): # (the pieces are internal children)
+				if ch.is_class("PhysXDestructible3D"):
+					falling = ch
+			if falling:
+				check(absf(float(falling.get("friction")) - 0.85) < 1e-3 and float(falling.get("bounce")) >= 0.2 and float(falling.get("bounce")) <= 0.5, "falling rock: friction %.2f, bounce %.2f" % [falling.get("friction"), falling.get("bounce")])
 			# Live: with the rate turned right up, blocks come loose by themselves (fracture on a worker first).
 			var live := [0]
 			var cb := func(_p: Vector3, _m: float) -> void: live[0] += 1
