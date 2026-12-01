@@ -104,11 +104,11 @@ that a body's snow ages as the cover's does.
 |---|---|---|---|
 | Rime density range | 100-890 kg/m3 | Macklin 1962; Makkonen 2000 | ok |
 | Rime accretion | Makkonen 2000 | paper | ok |
-| Rime melt | 4 mm/h per C | none | gap: 96 mm/day/C of rime is above Hock's 20 mm w.e. per C day for ice even at low rime density |
+| Rime melt | 4 mm/h per C | none | propose: Hock 2003 snow degree-day factor (4 mm w.e./day/C, as the clumps) over the rime's own Macklin density. At 300 kg/m3 that is 0.56 mm/h per C, 7x slower: 20 mm of rime lasts about 18 h at +2 C instead of 2.5 h. Today's rate is 85 mm w.e./day/C even for hard rime, four times Hock's top value for ice. Shedding (rime dropping off in pieces) is the real fast path and has no measured rate here yet (Mt Equinox ablation study, 1997, not readable from the cloud) |
 | Clump degree-day factor | 4 mm/day/C | Hock 2003 (3-6) | ok |
-| Clump density | 400 kg/m3 | none | gap: snowball/sintered lump densities |
+| Clump density | the pack it broke from (`get_density_at`) | mass balance, no constant | fixed (`SnowClumps3D.thaw_shrink`, bench asserts) |
 | Bekker n, kc, kphi | 1.6, 4.37, 196.72 | Wong, Theory of Ground Vehicles (snow) | ok |
 | Boot contact area, walker mass | 0.035 m2, 75 kg | anthropometric | ok |
-| Compacted density | 450 kg/m3 | none | gap: boot-packed snow densities (Abele and Gow 1975) |
+| Compacted density | 450 kg/m3 | none | propose: Abele and Gow 1975 (CRREL RR 336, uniaxial tests 0.1-75 bar): the result depends on the initial density, about rho0 + 50 kg/m3 at 0.1 bar and rho0 + 200 at 1 bar (0.1 -> 0.3, 0.2 -> 0.4, 0.3 -> 0.5 g/cm3). A boot (75 kg on 0.035 m2, 0.21 bar) packs to about rho0 + 100, a tyre (about 2 bar) to rho0 + 245. Fresh 100 kg/m3 snow under a boot packs to about 200, not 450, so prints in fresh powder bottom out at about 60% of the depth instead of 83%; settled snow barely changes. Ager 1965 one-blow tests agree (new snow 0.28-0.33 g/cm3) |
 | Rim share | 0.3 | none | gap |
 | Wall stand angles | 70, 62, 38 deg | Terzaghi / Rankine, snow repose | ok |
