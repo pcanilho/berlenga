@@ -302,7 +302,7 @@
 		<method name="get_cloud_base_now" qualifiers="const">
 			<return type="float" />
 			<description>
-				Returns the low cloud's base now (m above y = 0). With [member cloud_regime_from_weather], [member cloud_base_height] plus how far the condensation level of the day's air (125 m per kelvin of dew point depression, Espy) sits above that of the default air (15 C, humidity 0.7): lower in moist air and at night, rising through a dry afternoon; the day's air never lowers it under 30 m above the ground under the camera, but a [member cloud_base_height] set below the ground stays (a ridge in the cloud: hill fog, fog drip). Contract [code]WorldWeather.cloud_base_at[/code].
+				Returns the low cloud's base now (m above y = 0). With [member cloud_regime_from_weather], [member cloud_base_height] plus how far the condensation level of the day's mixed air (its afternoon temperature over the dew point the vapour keeps all day, 125 m per kelvin of depression, Espy) sits above that of the default air (15 C mean, humidity 0.45) on the same day: lower in moist air, higher in dry; a clear night's shallow inversion, cooled to its dew point at the ground, does not bring it down; the day's air never lowers it under 30 m above the ground under the camera, but a [member cloud_base_height] set below the ground stays (a ridge in the cloud: hill fog, fog drip). Contract [code]WorldWeather.cloud_base_at[/code].
 			</description>
 		</method>
 		<method name="get_cloud_effector_at" qualifiers="const">
@@ -689,6 +689,13 @@
 				The sine of the sun's elevation (0 below the horizon): from [member sun_light], else the [member sky_clock].
 			</description>
 		</method>
+		<method name="depression_storage" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="slope" type="float" />
+			<description>
+				The water (mm over the face's mean) a paved or roofed face holds in its hollows before the rest runs off, for [param slope] in m/m: the Wallingford Procedure's depression storage, 0.071 mm / sqrt(slope), slope at least 0.002. Surfaces draw standing water up to it.
+			</description>
+		</method>
 		<method name="diurnal_shape" qualifiers="static">
 			<return type="float" />
 			<param index="0" name="solar_hour" type="float" />
@@ -823,8 +830,17 @@
 			<param index="1" name="wind_2m" type="float" />
 			<param index="2" name="celsius" type="float" />
 			<param index="3" name="humidity" type="float" />
+			<param index="4" name="roughness" type="float" default="0.03" />
 			<description>
-				Evaporation from a wet surface (mm/h): Penman's (1948) combination of the net radiation (W/m2; below zero adds nothing) and the air's drying power (his wind function, at the wind at 2 m).
+				Evaporation from a wet surface (mm/h): Penman-Monteith (FAO-56 eq. 3, [method WorldWeather.penman_monteith]) with no surface resistance over ground of [param roughness] m, the ground heat flux 0.1 of the net radiation (W/m2) by day and 0.5 at night (FAO-56 eqs 45-46). Below zero the surface takes dew.
+			</description>
+		</method>
+		<method name="get_net_radiation_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="albedo" type="float" default="0.23" />
+			<description>
+				Net radiation (W/m2) on open ground of [param albedo] at [param position] (FAO-56 ch. 3): the clear-sky shortwave under the cloud shadow and the canopy, less the net longwave from the air's temperature and humidity there. What [method WorldWeather.net_radiation_at] answers.
 			</description>
 		</method>
 		<method name="get_canopy_closure_at" qualifiers="const">

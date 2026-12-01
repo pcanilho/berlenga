@@ -300,11 +300,17 @@ float rain_surface_wetness(float p_wet, float p_running, vec3 p_normal, vec4 p_r
 
 // Water standing on a built surface (docs/ideas/engine-gaps-from-game.md, B; Lagarde 2012, "Water drop 2a", accumulated
 // water): the weather's pooled water (WeatherMap3D's puddle, mm above what the surface film holds, filled by the rain
-// and emptied by drainage and evaporation) stands on faces level enough to hold it. Paving laid to a 2 % fall still
-// ponds in its hollows, so the hold eases from 20 degrees of slope to 8. Returns the water's depth over the face's
+// and emptied by drainage and evaporation) stands on a face up to what its hollows hold: the depression storage of
+// paved and roof surfaces, D = 0.071 mm / sqrt(S) for a slope S (m/m), at least 0.002 (Wallingford Procedure, as
+// InfoWorks ICM and TU Delft's Hydrology 8.1 give it; WeatherMap3D::depression_storage()). 1.6 mm on the flattest
+// paving, 0.5 mm at a 2 % fall, 0.12 mm at 20 degrees; the rest runs off. Returns the water's depth over the face's
 // mean (mm); the caller's relief (heightmap, AO) decides where it lies, filling the lowest first.
 float rain_surface_puddle(vec3 p_normal, float p_puddle_mm) {
-	return max(p_puddle_mm, 0.0) * smoothstep(0.94, 0.99, p_normal.y);
+	if (p_normal.y <= 0.0) {
+		return 0.0;
+	}
+	float slope = sqrt(max(1.0 - p_normal.y * p_normal.y, 0.0)) / p_normal.y;
+	return min(max(p_puddle_mm, 0.0), 0.071 / sqrt(max(slope, 0.002)));
 }
 
 // Rain on glass (docs/ideas/rain.md, step 7.4): drops and runners on a window or a windscreen, raster and path

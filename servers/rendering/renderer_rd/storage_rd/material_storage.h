@@ -46,6 +46,10 @@ namespace RendererRD {
 
 class MaterialStorage : public RendererMaterialStorage {
 public:
+	// One uniform's value in std140 layout, arrays included, as the material UBOs are filled (the path tracer's
+	// material buffers use it for arrays).
+	static void fill_std140_uniform(ShaderLanguage::DataType p_type, int p_array_size, const Variant &p_value, uint8_t *r_data, bool p_linear_color);
+
 	enum ShaderType {
 		SHADER_TYPE_2D,
 		SHADER_TYPE_3D,

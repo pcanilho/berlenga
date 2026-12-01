@@ -42,6 +42,8 @@ mist and height fog numbers below.
 | Mist calm limit | 10 m wind 1.5 to 4 m/s | LANFEX fog nights under 1.75 m/s at 10 m (Smith et al. 2021); fog only in near still air (Price 2019) | none |
 | Bank sizes, gaps | 60 m and 20 m, a third clear | submeso motions from about 10 m (Mahrt 2009); no measured fog patch sizes found | no measured value |
 | Meander drift | 0.4 m/s, 10 min swing | submeso motions often off the wind and faster than it (Mahrt and Mills 2009) | no measured value |
+| Mist off slopes | thins from 6 to 19 degrees | cold air drains off slopes and pools in hollows (Whiteman 2000); fog needs near still air (Price 2019) | no measured fog-slope limit |
+| Mist bank edges | warp 8 m at 15 m, octave at 6 m | submeso motions down to about 10 m (Mahrt 2009) | no measured value |
 | cold_pool_strength | 8 K | basin and valley inversions 5 to 10 K, up to 30 K in sinks (Whiteman 2000; Clements et al. 2003) | none |
 
 ## Ground and wind (shared with the map)

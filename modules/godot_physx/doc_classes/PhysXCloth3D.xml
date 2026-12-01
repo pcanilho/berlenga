@@ -99,8 +99,8 @@
 		<member name="anchor_path" type="NodePath" setter="set_anchor_path" getter="get_anchor_path" default="NodePath(&quot;&quot;)">
 			Optional [Node3D] the pinned vertices follow: as it moves and rotates, so do the pins, so the cloth can hang off an animated object.
 		</member>
-		<member name="bend_stiffness" type="float" setter="set_bend_stiffness" getter="get_bend_stiffness" default="0.1">
-			Resistance to folding, from 0 (limp) to 1 (stiff). Low values give soft, drapey cloth.
+		<member name="bend_stiffness" type="float" setter="set_bend_stiffness" getter="get_bend_stiffness" default="0.4">
+			Resistance to folding, from 0 (limp) to 1 (stiff), as the fabric's measured bending rigidity (Kawabata KES B), on a log scale: B = 0.01 * 1000^bend_stiffness gf·cm²/cm. 0 is thin plastic film (about 0.02 at 0.1), 0.33 to 0.67 spans shirting to coat fabric (0.1 to 1), 0.83 is paper (about 3). The default 0.4 is B 0.16. The CPU cloth bends the same at any mesh spacing; [code]wetness[/code] halves it.
 		</member>
 		<member name="burn_through_time" type="float" setter="set_burn_through_time" getter="get_burn_through_time" default="3.0">
 			Seconds from a part of the fabric catching fire to its burning through into a hole (each part varies by about 30%). Thin cotton or linen takes a few seconds; heavy canvas longer.

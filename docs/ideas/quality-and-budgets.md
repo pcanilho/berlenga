@@ -200,7 +200,9 @@ raster, so PT feedback is what keeps it. Streaming on vs off on plain textures: 
 Since (22 Nov evening): texture swaps rebuild the path tracer's texture table once a frame, not once per
 swap; volumetrics (froxel grid, traced fog shadows at Low), effects (SSAO, SSIL, subsurface quality) and
 post-processing (glow upscale) rows. Settings the renderer reads only at startup are handed over through
-the server's setters when the ladder changes them. Vegetation has no engine rows: scattering systems
+the server's setters when the ladder changes them. Ultra's volumetric fog grid is 160/128 (1 Dec; Assassin's Creed IV's froxel grid) so ground mist banks stay
+sharp: about twelve times the froxels of 64/64 (software Vulkan: the fog passes cost about eight times as much).
+Vegetation has no engine rows: scattering systems
 register theirs or follow `group_changed`.
 
 Next:

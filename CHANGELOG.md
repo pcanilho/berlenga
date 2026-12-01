@@ -6,6 +6,25 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-28751fe6 (2026-12-01)
+
+### Changed
+- Vehicles: the default moment of inertia is a measured car's (NHTSA), scaled by mass.
+- Granular volumes default to dry loose sand's bulk density; winch cables to a steel wire rope's measured axial stiffness.
+- SnowFall3D's eddies use the weather map's gust spread (WeatherMap3D.get_sigma_u), the same turbulence the rain and the plants feel.
+- SnowSurface3D packs pressed snow to its own density plus the measured increase for a boot's load (Abele and Gow 1975) by default; compacted_density can still set a fixed density, or a negative increase.
+
+### Fixed
+- Path tracer: light through rain drops on glass refracts with water's index 1.333 (was 1.33), as everywhere else.
+- Snow on objects ages, settles and freshens with the snow cover's measured relations (CLASS), so a roof's snow keeps the ground's brightness and settles without losing mass.
+- Snow clumps thaw at the density of the snow they broke from, so loose lumps go faster than packed ones.
+- Rime melts in a thaw at the measured snow rate over its own density, so soft rime goes faster than hard and neither vanishes within hours.
+- Ice falling into snow leaves pits as wide as measured low-speed impact craters.
+- PhysXWaterSurface3D: before its first height field (or headless) a body answers the water contract at its rest level instead of NaN, so its depth, flow and load are no longer read as no water.
+
+### Added
+- SnowSurface3D packs each press by its own contact pressure, so a loaded wheel packs its rut harder than a boot (press_pack overrides it).
+
 ## build-fc73ad8a (2026-11-30)
 
 ### Fixed
