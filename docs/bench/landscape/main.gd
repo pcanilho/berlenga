@@ -2363,7 +2363,7 @@ func _generate() -> void:
 	gen.size = Vector2(GEN_SIZE, GEN_SIZE)
 	gen.cell_size = float(args.get("cell", "16"))
 	if args.has("shelf-slope"):
-		gen.shelf_slope = float(args["shelf-slope"]) # --shelf-slope: the sea floor's slope past the surf zone (engine default 0.03)
+		gen.shelf_slope = float(args["shelf-slope"]) # --shelf-slope: the sea floor's slope past the surf zone (engine default 0.003)
 	if args.has("detail-crest"):
 		gen.detail_crest = float(args["detail-crest"]) # --detail-crest: the ridged noise on crests (engine default 2)
 	gen.seed = 3

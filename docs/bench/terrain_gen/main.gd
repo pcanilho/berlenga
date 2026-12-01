@@ -2694,6 +2694,8 @@ func _measured_checks() -> void:
 	_in(g.river_width_coefficient, 4.0, 9.0, "river width coefficient")
 	# Dean's equilibrium profile, A about 0.1 m^(1/3) for 0.2 mm sand (Dean 1991).
 	_in(g.seabed_profile, 0.06, 0.15, "Dean A")
+	# Past the surf zone: continental shelves average about 0.1 degree, 0.002 (Shepard 1973).
+	_in(g.shelf_slope, 0.001, 0.005, "shelf slope")
 	# Foreshore slopes of sand beaches, 0.01 to 0.1 (Bascom 1951).
 	_in(g.beach_slope, 0.01, 0.1, "beach slope")
 	# Baseflow recession constants of springs and aquifers, 10 to 200 days (Tallaksen 1995).
