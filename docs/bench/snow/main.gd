@@ -80,7 +80,8 @@ class BodySnowStub extends WorldSnow:
 #                     (sparkle) prints the share of glinting pixels and the mean luminance; --hoar=MM: surface hoar
 #                     of MM mm over the field (its upright plates flash in the low sun)
 #   --view=rime       a fence and a bare shrub after a day in freezing fog (8 m/s, -6 C, 0.25 g/m3): rime feathers into
-#                     the wind [--close: the rail and the wire]; --test=rime checks the accretion
+#                     the wind [--close: the rail and the wire]; --test=rime checks the accretion; --rime-thaw=H then
+#                     H hours of thaw at +2 C
 #   --view=shelter    a shed and young spruces after a snowfall: bare ground under the roof, snow in the
 #                     crowns and less under them (--test=shelter for the checks)
 #   --test=background updates on worker threads (follow-up 14): the same pack as updates run in the frame,
@@ -1723,9 +1724,19 @@ func _run_rime_tests() -> void:
 	var downwind := rime.get_thickness_at(Vector3(40.01, 1.0, 40.0))
 	_check("rime builds on the windward side, growing into the wind", th > 0.01 and g.x < -0.9 and upwind > 0.3 * th and downwind < 0.05 * th, "%.1f cm in 12 h (windward middle %.1f cm, lee %.1f mm), toward (%.2f, %.2f, %.2f)" % [th * 100.0, upwind * 100.0, downwind * 1000.0, g.x, g.y, g.z])
 	_check("drawn as a crust with feathers", rime.get_feather_count() > 20, "%d feathers" % rime.get_feather_count())
-	for h in 24:
-		rime.grow(1.0, 4.0, Vector3(2.0, 0.0, 0.0), 0.0)
-	_check("a thaw takes it off", rime.get_target_thickness(0) < 0.001, "%.1f mm left" % (rime.get_target_thickness(0) * 1000.0))
+	# A thaw melts it as snow does (Hock 2003: 4 mm water a day per C), as depth of its own (Macklin) density.
+	var rho_rime := rime.get_target_density(0)
+	_check("rime melts at Hock's degree-day rate over its own density", absf(SnowRime3D.melt_depth(2.0, 24.0, 400.0) - 0.004 * 2.0 * 1000.0 / 400.0) < 1e-6 and SnowRime3D.melt_depth(-1.0, 24.0, 400.0) == 0.0 and rho_rime >= 100.0 and rho_rime <= 890.0, "%.1f mm a day at +2 C in 400 kg/m3; this deposit %.0f kg/m3" % [SnowRime3D.melt_depth(2.0, 24.0, 400.0) * 1000.0, rho_rime])
+	var at_up := Vector3(39.99, 1.0, 40.0)
+	var th0 := rime.get_thickness_at(at_up)
+	var rho_up := rime.get_density_at(at_up)
+	rime.grow(6.0, 4.0, Vector3(2.0, 0.0, 0.0), 0.0)
+	var lost := th0 - rime.get_thickness_at(at_up)
+	var want := minf(SnowRime3D.melt_depth(4.0, 6.0, rho_up), th0)
+	_check("a thaw takes the windward rime off at that rate", absf(lost - want) < 0.02 * want + 1e-5, "%.1f mm of %.0f kg/m3 rime in 6 h at +4 C (expected %.1f)" % [lost * 1000.0, rho_up, want * 1000.0])
+	for h in 20:
+		rime.grow(24.0, 4.0, Vector3(2.0, 0.0, 0.0), 0.0)
+	_check("a long thaw takes it all off", rime.get_target_thickness(0) < 0.001, "%.1f mm left" % (rime.get_target_thickness(0) * 1000.0))
 	# A twig at 45 degrees: its collector is its own width, not its world box's.
 	pole.rotation_degrees = Vector3(45.0, 30.0, 0.0)
 	rime.refresh_targets()
@@ -3579,6 +3590,10 @@ func _run_icicle_print_tests() -> void:
 	var fresh := SnowIcicles3D.impact_pit_depth(0.036, v, 100.0)
 	var old := SnowIcicles3D.impact_pit_depth(0.036, v, 400.0)
 	_check("a piece of icicle from 2 m digs a few cm into new snow, half that into old", fresh > 0.03 and fresh < 0.1 and old < 0.6 * fresh, "%.1f cm new, %.1f cm old" % [fresh * 100.0, old * 100.0])
+	# Their crater diameter, 0.90 (rho_ball / rho_bed)^(1/4) D^(3/4) H^(1/4): about 15 cm for that piece into new snow.
+	var wide := SnowIcicles3D.impact_pit_width(0.036, v, 100.0)
+	var expect_w := 0.90 * pow(917.0 / 100.0, 0.25) * pow(0.036, 0.75) * pow(2.0, 0.25)
+	_check("its pit is as wide as Uehara's craters, wider in new snow than old", absf(wide - expect_w) < 0.01 * expect_w and wide > 0.1 and SnowIcicles3D.impact_pit_width(0.036, v, 400.0) < wide and SnowIcicles3D.impact_pit_width(0.036, 0.1, 400.0) >= 0.0359, "%.1f cm across in new snow, %.1f in old" % [wide * 100.0, SnowIcicles3D.impact_pit_width(0.036, v, 400.0) * 100.0])
 	await _setup("flat", 32.0, 128, -8.0)
 	snow.drift_enabled = false
 	snow.wind_transport_enabled = false
@@ -5521,6 +5536,11 @@ func _build_rime(cam: Camera3D) -> void:
 	var hours := 24
 	for h in hours:
 		rime.grow(1.0, -6.0, Vector3(8.0, 0.0, 0.0), 0.25)
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--rime-thaw="):
+			# --rime-thaw=H: then H hours at +2 C (light wind, no fog) melting it.
+			for h in int(a.substr(12)):
+				rime.grow(1.0, 2.0, Vector3(2.0, 0.0, 0.0), 0.0)
 	print("rime: %d parts, %d feathers, density %.0f kg/m3, wire %.1f cm, post %.1f cm, %.1f mm/h at the most" % [rime.get_target_count(), rime.get_feather_count(), rime.get_last_density(), rime.get_thickness_at(Vector3(-0.05, 1.25, 0.4)) * 100.0, rime.get_thickness_at(Vector3(-0.04, 0.3, 0.0)) * 100.0, rime.get_last_rate() * 1000.0])
 	# From upwind and to the side: the feathers stand out toward the camera, into the wind.
 	cam.position = Vector3(-1.7, 1.35, 1.5)

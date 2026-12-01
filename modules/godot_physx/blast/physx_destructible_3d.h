@@ -219,6 +219,14 @@ public:
 	void set_collision_mask(uint32_t p_mask);
 	uint32_t get_collision_mask() const { return collision_mask; }
 
+	// Surface friction and restitution of every body it makes (intact or piece), as PhysicsMaterial's. The defaults
+	// are PhysicsServer3D's own (1, 0); a user with measured values for its material sets them (RockField3D gives
+	// its stones rock on rock: Byerlee 1978, Asteriou et al. 2012).
+	void set_friction(float p_friction);
+	float get_friction() const { return friction; }
+	void set_bounce(float p_bounce);
+	float get_bounce() const { return bounce; }
+
 	// The whole intact object's mass (same meaning as RigidBody3D.mass).
 	// Every piece used to get PhysicsServer3D's own flat default (1.0)
 	// regardless of size -- checked how Unreal's own Blast integration
@@ -445,6 +453,8 @@ private:
 	float shatter_speed = 8.0f;
 	uint32_t collision_layer = 1;
 	uint32_t collision_mask = 1;
+	float friction = 1.0f;
+	float bounce = 0.0f;
 	float mass = 1.0f;
 	bool auto_mass = true;
 	bool dynamic = false;

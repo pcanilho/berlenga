@@ -76,6 +76,26 @@ inline uint32_t rf_hash3(int p_a, int p_b, int p_c, uint32_t p_seed) {
 // the rocks' shares
 // and mean log size within what a square's own grains already vary by chance: 1.5 standard errors (count: Poisson,
 // sqrt(n); mean log size: its spread over sqrt(n)), and never tighter than 15% and 0.12.
+// The median grain size of a beach from its slope (m). Bujan, Cox and Masselink 2019 ("From fine sand to boulders",
+// Marine Geology 417) fit 2,000+ beaches with tan b = a (D50 - 0.125)^b + c; this is that fit's median curve, read
+// at its points (D50 0.25 mm at tan b 0.06, 0.5 at 0.09, 1 at 0.11, 2 at 0.13, 4 at 0.14, 8 at 0.15, 16 at 0.16,
+// 64 at 0.18, 256 at 0.20) and inverted, log-linear in D between them. Past the data it holds the end values:
+// flatter is sand, steeper is boulder shingle that the rock floor and the 1.2 m cap take over.
+static float rf_shore_d50(float p_tanb) {
+	static const float tb[9] = { 0.06f, 0.09f, 0.11f, 0.13f, 0.14f, 0.15f, 0.16f, 0.18f, 0.20f };
+	static const float dm[9] = { 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 64.0f, 256.0f };
+	if (!(p_tanb > tb[0])) {
+		return dm[0] * 0.001f;
+	}
+	for (int i = 1; i < 9; i++) {
+		if (p_tanb <= tb[i]) {
+			const float t = (p_tanb - tb[i - 1]) / (tb[i] - tb[i - 1]);
+			return 0.001f * dm[i - 1] * Math::pow(dm[i] / dm[i - 1], t);
+		}
+	}
+	return dm[8] * 0.001f;
+}
+
 static bool rf_tile_like(uint32_t p_sig_a, int p_n_a, float p_ls_a, float p_sd_a, float p_film_a, float p_mix_a, uint32_t p_sig_b, int p_n_b, float p_ls_b, float p_sd_b, float p_film_b, float p_mix_b) {
 	if (p_sig_a != p_sig_b || Math::abs(p_film_a - p_film_b) >= 0.15f) {
 		return false;
@@ -1588,7 +1608,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 					const Vector3 n = ground_normal(gen, c.x, c.z, 1.0);
 					const float tanb = Math::sqrt(MAX(1.0f / (n.y * n.y) - 1.0f, 0.0f));
 					const float rock = float(gen->get_rock_exposure(c));
-					float d50 = 0.002f * Math::exp(tanb / 0.045f);
+					float d50 = rf_shore_d50(tanb);
 					d50 = MAX(d50, 0.5f * Math::smoothstep(0.2f, 0.7f, rock));
 					// Sorted across the beach: the swash throws the coarsest up to the storm berm, the finer stay low
 					// (Bluck 1967; Carter and Orford 1993).
@@ -2920,7 +2940,7 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 								const Vector3 n = ground_normal(gen, c.x, c.z, 1.0);
 								const float tanb = Math::sqrt(MAX(1.0f / (n.y * n.y) - 1.0f, 0.0f));
 								const float rock = float(gen->get_rock_exposure(c));
-								float d50 = 0.002f * Math::exp(tanb / 0.045f);
+								float d50 = rf_shore_d50(tanb);
 								d50 = MIN(MAX(d50, 0.5f * Math::smoothstep(0.2f, 0.7f, rock)), 1.2f);
 								const float band = Math::smoothstep(-0.6f, 0.0f, e) * (1.0f - Math::smoothstep(1.6f, 2.5f, e));
 								// The tail below the shore layer's sizes is wider than its sigma 0.35: a shingle beach is poorly
@@ -7786,6 +7806,11 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	node->set("material_override", mat);
 	node->set("auto_mass", false);
 	node->set("mass", mass);
+	// Rock on rock: friction 0.85, Byerlee's law at the low normal stress of a fall (Byerlee 1978, "Friction of
+	// rocks", Pure Appl. Geophys. 116); restitution 0.35, the middle of the 0.2 to 0.5 measured for rock blocks
+	// dropped on rock slabs (Asteriou, Saroglou and Tsiambaos 2012, Int. J. Rock Mech. Min. Sci. 54).
+	node->set("friction", 0.85);
+	node->set("bounce", 0.35);
 	// A ledge slab that fails: a cantilever breaks at its root, where the bending moment is greatest, along the joint
 	// or stress-release crack over the bench's edge (cantilever failure of undercut caprock and notched cliffs: Young
 	// and Ashford 2008, Stock et al. 2012; toppling of the joint blocks, Lamb and Dietrich 2009). Its back stays held
@@ -9561,6 +9586,10 @@ Array RockField3D::get_ledge_slabs(const Rect2 &p_rect) {
 	return out;
 }
 
+float RockField3D::shore_median_size(float p_tan_beta) {
+	return rf_shore_d50(p_tan_beta);
+}
+
 Array RockField3D::get_stones(int p_layer, const Rect2 &p_rect) {
 	Array out;
 	ERR_FAIL_INDEX_V(p_layer, LAYER_MAX, out);
@@ -10658,7 +10687,7 @@ void RockField3D::_cover_fill(CoverJob *p_job) {
 					const Vector3 nn = ground_normal(gen, c.x, c.z, MAX(1.0f, 0.5f * p_job->texel));
 					const float tanb = Math::sqrt(MAX(1.0f / (nn.y * nn.y) - 1.0f, 0.0f));
 					const float rock = float(gen->get_rock_exposure(c));
-					float d50 = 0.002f * Math::exp(MIN(tanb / 0.045f, 20.0f));
+					float d50 = rf_shore_d50(tanb);
 					d50 = MIN(MAX(d50, 0.5f * Math::smoothstep(0.2f, 0.7f, rock)), 1.2f);
 					const float band = Math::smoothstep(-0.6f, 0.0f, e) * (1.0f - Math::smoothstep(1.6f, 2.5f, e));
 					for (int k = 0; k < 3; k++) {
@@ -12477,6 +12506,7 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_ground_contact_enabled"), &RockField3D::is_ground_contact_enabled);
 	ClassDB::bind_method(D_METHOD("get_contact_texture"), &RockField3D::get_contact_texture);
 	ClassDB::bind_method(D_METHOD("get_last_contact_usec"), &RockField3D::get_last_contact_usec);
+	ClassDB::bind_static_method("RockField3D", D_METHOD("shore_median_size", "tan_beta"), &RockField3D::shore_median_size);
 	ClassDB::bind_method(D_METHOD("get_stones", "layer", "rect"), &RockField3D::get_stones);
 	ClassDB::bind_method(D_METHOD("get_ledge_slabs", "rect"), &RockField3D::get_ledge_slabs);
 	ClassDB::bind_method(D_METHOD("get_stone_caps", "layer", "rect", "tolerance"), &RockField3D::get_stone_caps, DEFVAL(0.03));
