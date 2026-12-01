@@ -25,7 +25,9 @@
 // executable's size and modification time, so a rebuilt engine never reads results of other code.
 //
 // Pieces are files in 256 folders by the first two hex digits of their name.
-// Settings: world/cache/enabled (default on) and world/cache/path (default: the OS cache folder's berlenga/world).
+// Settings: world/cache/enabled (default on), world/cache/path (default: the OS cache folder's berlenga/world) and
+// world/cache/max_mb (4096; the environment's BERLENGA_WORLD_CACHE_MB wins; 0 = no cap): over the cap a store deletes
+// the oldest pieces of its folder.
 // Thread-safe: stages call it from worker threads.
 
 #include "core/string/ustring.h"
@@ -71,4 +73,7 @@ public:
 	// Counters for the log: pieces loaded and stored since the start.
 	static uint64_t get_loaded();
 	static uint64_t get_stored();
+	// Pieces deleted to keep the cache within its cap since the start, and the cap (bytes, 0 = none).
+	static uint64_t get_evicted();
+	static uint64_t get_budget();
 };

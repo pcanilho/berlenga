@@ -685,6 +685,44 @@
 				Height (m) of the top of the valley fog over [param position]: a radiation fog filling a cold air pool to the level where its air is saturated, flat across the basin. [code]-INF[/code] where there is none or with no producer.
 			</description>
 		</method>
+		<method name="soil_evaporation_reduction" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="depletion_mm" type="float" />
+			<param index="1" name="texture" type="int" enum="WorldWeather.SoilTexture" />
+			<description>
+				The evaporation reduction coefficient Kr of FAO-56 (Allen et al. 1998, eq. 74; Ritchie 1972) for a bare soil of [param texture] ([enum SoilTexture]) depleted by [param depletion_mm] millimetres from field capacity: [code]1[/code] in stage 1, while the depletion is under the readily evaporable water, then [code](TEW - De) / (TEW - REW)[/code], [code]0[/code] at the total evaporable water. Times the Penman rate it gives the soil's own evaporation, for a model that steps its water.
+			</description>
+		</method>
+		<method name="soil_field_capacity" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="texture" type="int" enum="WorldWeather.SoilTexture" />
+			<description>
+				The volumetric water content at field capacity of [param texture] (m3/m3): the midpoint of FAO-56 table 19.
+			</description>
+		</method>
+		<method name="soil_readily_evaporable_water" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="texture" type="int" enum="WorldWeather.SoilTexture" />
+			<description>
+				The readily evaporable water (REW) of [param texture], in millimetres: what stage 1 evaporates at the full rate. The midpoint of FAO-56 table 19 (sand 2 to 7, clay 8 to 12).
+			</description>
+		</method>
+		<method name="soil_skin_drying_time" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="evaporation_mm_h" type="float" />
+			<param index="1" name="water_content" type="float" />
+			<param index="2" name="texture" type="int" enum="WorldWeather.SoilTexture" />
+			<description>
+				Seconds until the top 2 mm of a bare soil, the skin whose water sets how dark and glossy it looks (Lobell and Asner 2002), is dry: two-stage drying (Ritchie 1972; FAO-56 chapter 7). From a volumetric [param water_content] (m3/m3) and an evaporation rate [param evaporation_mm_h] (Penman's, where the caller has it), stage 1 evaporates at that rate, the surface staying wet, until the readily evaporable water is gone; stage 2 falls with [method soil_evaporation_reduction] while the skin empties (its water is 2 mm times the water content). Ground drier than field capacity starts part depleted, De = TEW (1 - theta / theta_FC). Table 19 midpoints for [param texture] ([enum SoilTexture]). At the same rate, clay at 0.4 takes about twice as long as sand at 0.2. Infinite when nothing evaporates, [code]0[/code] with no water.
+			</description>
+		</method>
+		<method name="soil_total_evaporable_water" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="texture" type="int" enum="WorldWeather.SoilTexture" />
+			<description>
+				The total evaporable water (TEW) of [param texture], in millimetres, for a 0.1 m evaporating layer: the midpoint of FAO-56 table 19 (sand 6 to 12, clay 22 to 29).
+			</description>
+		</method>
 		<method name="washout_at" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -739,4 +777,36 @@
 			</description>
 		</method>
 	</methods>
+	<constants>
+		<constant name="SOIL_SAND" value="0" enum="SoilTexture">
+			Sand (FAO-56 table 19).
+		</constant>
+		<constant name="SOIL_LOAMY_SAND" value="1" enum="SoilTexture">
+			Loamy sand.
+		</constant>
+		<constant name="SOIL_SANDY_LOAM" value="2" enum="SoilTexture">
+			Sandy loam.
+		</constant>
+		<constant name="SOIL_LOAM" value="3" enum="SoilTexture">
+			Loam.
+		</constant>
+		<constant name="SOIL_SILT_LOAM" value="4" enum="SoilTexture">
+			Silt loam.
+		</constant>
+		<constant name="SOIL_SILT" value="5" enum="SoilTexture">
+			Silt.
+		</constant>
+		<constant name="SOIL_SILT_CLAY_LOAM" value="6" enum="SoilTexture">
+			Silty clay loam.
+		</constant>
+		<constant name="SOIL_SILTY_CLAY" value="7" enum="SoilTexture">
+			Silty clay.
+		</constant>
+		<constant name="SOIL_CLAY" value="8" enum="SoilTexture">
+			Clay.
+		</constant>
+		<constant name="SOIL_TEXTURE_MAX" value="9" enum="SoilTexture">
+			The number of textures.
+		</constant>
+	</constants>
 </class>
