@@ -3449,12 +3449,15 @@ func _process(dt: float) -> void:
 							if dd > 30.0 and OS.get_environment("GRASS_DIAG").contains("bamboo"):
 								print("GRASS_BAMBOO_FAR %.0f m at %s" % [dd, cam.unproject_position(top)])
 					print("GRASS_BAMBOO_VIEW eye %s edge %s culm tops in frame: %d under 10 m, %d 10-30 m, %d past 30 m" % [cam.global_position, edge, seen[0], seen[1], seen[2]])
-					# Depth of field: the near grass and the far meadow soft (the clip's lens).
+					# Depth of field: the near grass soft (the clip's lens). No far blur: the clip's clouds keep their fine
+					# detail (band-pass 1-2 px energy 0.0123 in r0330's sky), so its lens is focused far and the soft
+					# distant trees are its haze; with the far blur ours had 0.0030, without it 0.0079.
+					# GRASS_DIAG=fardof puts the old far blur back.
 					var ca := CameraAttributesPractical.new()
 					ca.dof_blur_near_enabled = true
 					ca.dof_blur_near_distance = 0.6
 					ca.dof_blur_near_transition = 0.5
-					ca.dof_blur_far_enabled = true
+					ca.dof_blur_far_enabled = OS.get_environment("GRASS_DIAG").contains("fardof")
 					ca.dof_blur_far_distance = 40.0 # The grove across the meadow soft but legible, as the clip's tree mass.
 					ca.dof_blur_far_transition = 40.0
 					ca.dof_blur_amount = 0.08
