@@ -1,0 +1,1 @@
+- Trees: wind drag from the crown's gap-free silhouette and root-plate rotation from measured anchorage, so open crowns bend less in a breeze and big trees sway as measured.
