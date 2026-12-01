@@ -23376,10 +23376,14 @@ vec3 plant_wind(vec3 wp, float h) {
 		// Leaf flutter (TreeGenerator::_flutter_material).
 		vec3 fw = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float fs = length(plant_wind(fw, max(fw.y - MODEL_MATRIX[3].y, 1.0)));
-		float fa = flutter_amount * smoothstep(0.5, 9.0, fs);
+		// Measured leaf flutter (trees.md 8i): leaves start to flutter at about 1.4 to 4 m/s (Tadrist et al. 2015, 2018)
+		// and flutter at 6 to 14 Hz, small leaves fastest (frequency scales as the inverse of the blade's length at a
+		// given wind, de Langre 2008); each leaf its own rate within about 15 per cent.
+		float fa = flutter_amount * smoothstep(1.4, 4.0, fs);
 		if (fa > 0.0) {
 			float fph = fract(dot(COLOR.rgb, vec3(91.37, 47.13, 13.71))) * 6.2831853;
-			float fq = 5.0 + 4.0 * fract(fph * 3.17) + 0.25 * fs;
+			float fhz = clamp(0.6 / max(flutter_size, 0.01), 6.0, 14.0) * (0.85 + 0.3 * fract(fph * 3.17));
+			float fq = 6.2831853 * fhz;
 			// u across the blade; on a scanned leaf atlas (leaf_cols columns, a 3% gutter each side) from its column.
 			float fx = UV.x - 0.5;
 			if (leaf_cols > 1.5) {
@@ -23387,7 +23391,9 @@ vec3 plant_wind(vec3 wp, float h) {
 				fx = (fc - floor(fc) - 0.03) / 0.94 - 0.5;
 			}
 			float ft = UV.y;
-			VERTEX += NORMAL * (flutter_size * fa * (0.07 * ft * ft * sin(TIME * fq + fph) + 0.3 * fx * ft * sin(TIME * fq * 1.31 + fph * 2.3)));
+			// The twist: up to about 45 degrees at the tip (Tadrist et al. 2018), the blade's edge (fx 0.5, about a
+			// quarter of the leaf's length from the midrib) moved as far as it is from the midrib.
+			VERTEX += NORMAL * (flutter_size * fa * (0.07 * ft * ft * sin(TIME * fq + fph) + 0.5 * fx * ft * sin(TIME * fq * 1.31 + fph * 2.3)));
 		}
 	}
 )";

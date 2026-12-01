@@ -1,0 +1,1 @@
+- Trees: leaves flutter at the measured 6 to 14 Hz (smaller leaves faster) from about 1.4 to 4 m/s of wind, twisting up to about 45 degrees, instead of a slow 1 Hz wobble that only reached full strength at 9 m/s. TreeWind3D.get_mesh_frequencies reports a rigged tree's natural sway frequencies.
