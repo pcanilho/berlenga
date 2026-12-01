@@ -287,7 +287,7 @@ func _ready() -> void:
 			get_tree().quit()
 			return
 		if a.begins_with("--snowpress="):
-			await _snow_press_view(a.substr(12), OS.get_cmdline_user_args().has("--snow-off"))
+			await _snow_press_view(a.substr(12), OS.get_cmdline_user_args().has("--snow-off"), OS.get_cmdline_user_args().has("--pt"), OS.get_cmdline_user_args().has("--snow-wind"))
 			get_tree().quit()
 			return
 		if a.begins_with("--current="):
@@ -351,6 +351,7 @@ func _ready() -> void:
 	await _spray_tests()
 	_eddy_tests()
 	await _boundary_layer_tests()
+	await _snow_roughness_tests()
 	await _shadow_budget_tests()
 	await _flicker_tests()
 	_relief_contract_tests()
@@ -3418,6 +3419,35 @@ func _boundary_layer_tests() -> void:
 	c.queue_free()
 
 
+# Snow buries the ground's roughness: z0 goes from the ground's 0.03 m to the snow's 0.5 mm (Andreas 1987; Brock et al.
+# 2006) as the snow reaches the roughness elements' height (10 z0), and the gusts follow (sigma_u = 2.4 u*).
+func _snow_roughness_tests() -> void:
+	var bare: float = WeatherMap3D.snow_roughness(0.03, 0.0)
+	var half: float = WeatherMap3D.snow_roughness(0.03, 0.15)
+	var full: float = WeatherMap3D.snow_roughness(0.03, 0.5)
+	var m := _new_map()
+	m.wind_speed = 10.0
+	var walker := Node3D.new()
+	add_child(walker)
+	m.follow_target = m.get_path_to(walker)
+	walker.global_position = Vector3(50, 0, 0)
+	WorldContracts.set_snow(DeepSnowStub.new())
+	m.snap_to_settings()
+	m.advance(60.0)
+	var on_snow: float = m.get_roughness_now()
+	var sigma_snow: float = m.get_sigma_u(10.0)
+	walker.global_position = Vector3(-50, 0, 0)
+	m.advance(60.0)
+	var off_snow: float = m.get_roughness_now()
+	var sigma_bare: float = m.get_sigma_u(10.0)
+	WorldContracts.set_snow(null)
+	walker.queue_free()
+	m.queue_free()
+	_check("snow roughness: snow burying the ground takes z0 to 0.5 mm and the gusts calm by the log law",
+			is_equal_approx(bare, 0.03) and absf(half - sqrt(0.03 * 0.0005)) < 1e-4 and absf(full - 0.0005) < 1e-6 and absf(on_snow - 0.0005) < 1e-6 and absf(off_snow - 0.03) < 1e-6 and absf(sigma_snow - 0.96 / log(10.0 / 0.0005) * 10.0) < 0.01 and absf(sigma_bare - 0.96 / log(10.0 / 0.03) * 10.0) < 0.01,
+			"z0 %.4f bare, %.4f half buried, %.4f buried; the map %.4f on snow (sigma_u %.2f m/s), %.4f beside it (%.2f)" % [bare, half, full, on_snow, sigma_snow, off_snow, sigma_bare])
+
+
 # A slope rising 1 m in 10 along +x.
 class SlopeGround extends WorldGround:
 	func _height_at(p: Vector3) -> float:
@@ -3718,8 +3748,8 @@ func _shimmer_tests() -> void:
 
 
 # Snow on plants: a day of snowfall at -4 C, settled for a day, over grass, wheat and ferns.
-func _snow_press_view(path: String, off: bool) -> void:
-	get_viewport().size = Vector2i(1280, 720)
+func _snow_press_view(path: String, off: bool, pt := false, windy := false) -> void:
+	get_viewport().size = Vector2i(640, 360) if pt else Vector2i(1280, 720)
 	var ground_node := Node3D.new()
 	ground_node.set_script(load("res://flat_ground.gd"))
 	ground_node.name = "Ground"
@@ -3732,6 +3762,12 @@ func _snow_press_view(path: String, off: bool) -> void:
 	var m := _new_map()
 	m.temperature = -4.0
 	m.humidity = 0.9
+	if OS.get_cmdline_user_args().has("--snow-rough-off") and m.has_method("set_snow_roughness_enabled"):
+		m.snow_roughness_enabled = false
+	if windy:
+		# A fresh breeze over the snow: the grass bends with the mean wind near the ground, which the snow's
+		# roughness sets.
+		m.wind_speed = 9.0
 	m.set_physics_process_internal(false)
 	m.snap_to_settings()
 	m.advance(1.0)
@@ -3756,6 +3792,7 @@ func _snow_press_view(path: String, off: bool) -> void:
 		m.snap_to_settings()
 		m.advance(1.0)
 		snow.advance(24.0 * 3600.0)
+		m.advance(1.0)
 		print("snow depth %.2f m" % snow.get_depth_at(Vector3.ZERO))
 	var env := WorldEnvironment.new()
 	env.environment = Environment.new()
@@ -3789,10 +3826,17 @@ func _snow_press_view(path: String, off: bool) -> void:
 	cam.rotation_degrees = Vector3(-14, 0, 0)
 	add_child(cam)
 	cam.make_current()
+	if pt:
+		env.environment.pathtracing_samples_per_pixel = 16
+		env.environment.pathtracing_max_bounces = 2
 	for i in 40:
 		await RenderingServer.frame_post_draw
+	if pt:
+		env.environment.pathtracing_enabled = true
+		for i in 60:
+			await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(path)
-	print("saved ", path)
+	print("saved ", path, " z0 now ", m.get_roughness_now() if m.has_method("get_roughness_now") else m.roughness_length)
 
 
 # A stream 25 cm deep over z > 0 (towards the camera), running +x at 0.5 m/s, or still.
