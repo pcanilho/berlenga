@@ -63,6 +63,7 @@ extends Node3D
 #                         period (run with --fixed-fps 60 and --settle=N for N frames of mist)
 #   --no-moss             no moss shells on the close-up stones (the shader's moss tint only; a before frame)
 #   --rt-instanced        RockField3D.rt_instanced_cells on: cell stones path traced as instances (memory A/B)
+#   --break-density=kg  RockField3D.break_density: one density for every stone instead of each rock's (A/B)
 #   --no-lod-clusters     RockField3D.lod_clusters off: one MultiMesh per shape per cell, one LOD for it (a before frame)
 #   --mem-report          video memory at the saved frame (with the engine flag --extra-gpu-memory-tracking: by Vulkan object type)
 #   --no-close-up         the near stones keep their base shape (RockField3D.close_up_enabled off; an A/B)
@@ -725,6 +726,8 @@ func _world() -> void:
 		rocks.close_up_enabled = not args.has("no-close-up")
 		rocks.rt_instanced_cells = args.has("rt-instanced") # cell stones path traced as instances (memory A/B)
 		rocks.lod_clusters = not args.has("no-lod-clusters")
+		if args.has("break-density"):
+			rocks.break_density = float(args["break-density"]) # --break-density=kg/m3: one density for every stone (A/B)
 		rocks.rockfall_dust = not args.has("no-dust")
 		if args.has("moss"):
 			rocks.moss_cover = float(args["moss"])

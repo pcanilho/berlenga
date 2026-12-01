@@ -1527,6 +1527,8 @@ func _ready() -> void:
 			var cam4: Camera3D = get_viewport().get_camera_3d()
 			_log("height fog: density %.4f /m falloff %.3f /m start %.0f m, ground mist amount %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height_start, weather.get_ground_mist_amount()])
 			_log("aerosol haze %s /m at the camera, volumetric fog %s, length %.0f m" % [str(weather.get_precipitation_extinction_at(cam4.global_position)), env.volumetric_fog_enabled, env.volumetric_fog_length])
+			# The ground mist contract as the mist reads it (VegetationMist3D's level), and the map's banks under the camera.
+			_log("ground mist: WorldWeather.ground_mist_at %.2f, banks %.4f /m, %.2f m deep under the camera" % [WorldContracts.get_weather().ground_mist_at(cam4.global_position), weather.get_ground_mist_at(cam4.global_position), weather.get_ground_mist_depth_at(cam4.global_position)])
 			for fv in weather.get_children(true):
 				if fv is FogVolume:
 					_log("haze volume at %s size %s density %s falloff %s cam %s" % [str(fv.global_position), str(fv.size), str(fv.material.get("density")), str(fv.material.get("height_falloff")), str(cam4.global_position)])

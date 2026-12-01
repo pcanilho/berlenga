@@ -1224,6 +1224,8 @@ func _run_roof_tests() -> void:
 	var open := Vector3(0, 0, 0)
 	var max_metal := 0.0
 	var max_shingle := 0.0
+	var load_metal := 0.0 # kg/m2: what a roof holds is its load (the snow settles, so depth alone undercounts it)
+	var load_shingle := 0.0
 	var max_warm := 0.0
 	var max_steep := 0.0
 	for h in 24:
@@ -1234,13 +1236,15 @@ func _run_roof_tests() -> void:
 			print("    h%d metal %.2f shingle %.2f warm %.2f steep %.2f slides %d" % [h, sb.get_body_depth(metal), sb.get_body_depth(shingle), sb.get_body_depth(warm), sb.get_body_depth(steep), sb.get_roof_slides()])
 		max_metal = maxf(max_metal, sb.get_body_depth(metal))
 		max_shingle = maxf(max_shingle, sb.get_body_depth(shingle))
+		load_metal = maxf(load_metal, sb.get_body_depth(metal) * sb.get_body_density(metal))
+		load_shingle = maxf(load_shingle, sb.get_body_depth(shingle) * sb.get_body_density(shingle))
 		max_warm = maxf(max_warm, sb.get_body_depth(warm))
 		max_steep = maxf(max_steep, sb.get_body_depth(steep))
 	var pile := 0.0
 	for x in range(0, 9):
 		pile = maxf(pile, snow.get_depth_at(land + Vector3(x, 0, 0)))
 	print("  a day of 4 mm/h at -6 C, the most each roof held: metal %.2f m, shingles %.2f m, warm shingles %.2f m, 65 degrees %.2f m; %d slides, %.0f kg landed; bank %.2f m against %.2f m in the open" % [max_metal, max_shingle, max_warm, max_steep, sb.get_roof_slides(), sb.get_roof_landed(), pile, snow.get_depth_at(open)])
-	_check("a metal roof sheds its load sooner than a shingled one", max_metal < 0.7 * max_shingle and max_shingle > 0.8, "metal up to %.2f m, shingles up to %.2f m" % [max_metal, max_shingle])
+	_check("a metal roof sheds its load sooner than a shingled one", load_metal < 0.7 * load_shingle and max_shingle > 0.8, "metal up to %.0f kg/m2 (%.2f m), shingles up to %.0f kg/m2 (%.2f m)" % [load_metal, max_metal, load_shingle, max_shingle])
 	_check("a warm roof's wet bed lets go sooner still; a 65 degree roof holds none", max_warm < 0.5 * max_shingle and max_steep < 0.005, "warm up to %.2f m, 65 degrees %.3f m" % [max_warm, max_steep])
 	_check("what slid lands as a bank past the eave", sb.get_roof_landed() > 100.0 and pile > snow.get_depth_at(open) + 0.1, "%.0f kg; bank %.2f m against %.2f m" % [sb.get_roof_landed(), pile, snow.get_depth_at(open)])
 	weather.rain_rate = 0.0
@@ -2453,6 +2457,23 @@ func _run_body_tests() -> void:
 	var expect := 2.0 / SnowCover3D.new_snow_density(-5.0)
 	_check("falling snow builds the load at the new snow density (Hedstrom and Pomeroy 1998), not under a roof", absf(sb.get_body_depth(a) - expect) < 1e-3 and sb.get_body_depth(roofed) < 1e-4, "%.4f m in an hour (expected %.4f), %.4f m roofed" % [sb.get_body_depth(a), expect, sb.get_body_depth(roofed)])
 	w.snowfall = 0.0
+	# Ageing and settling: the cover's measured relations (CLASS, Verseghy 1991), not a copy of their own.
+	var fresh := SnowCover3D.fresh_albedo()
+	var dry_old := SnowCover3D.aged_albedo(fresh, false, 1.0e4)
+	var wet_old := SnowCover3D.aged_albedo(fresh, true, 1.0e4)
+	var e_fold := SnowCover3D.aged_albedo(fresh, false, 100.0)
+	_check("snow albedo is CLASS's: fresh 0.84, ageing toward 0.70 dry and 0.50 melting, e-folding in 100 h", absf(fresh - 0.84) < 1e-4 and absf(dry_old - 0.70) < 1e-3 and absf(wet_old - 0.50) < 1e-3 and absf(e_fold - (0.70 + 0.14 / exp(1.0))) < 1e-3, "fresh %.3f, old dry %.3f, old wet %.3f, after 100 h %.3f" % [fresh, dry_old, wet_old, e_fold])
+	sb.set_body_depth(a, 0.1)
+	var mass0 := sb.get_body_depth(a) * sb.get_body_density(a)
+	var rho0 := sb.get_body_density(a)
+	sb.step(48.0)
+	var rho_expect := SnowCover3D.settled_density(rho0, 0.1, false, 48.0)
+	_check("snow on a body settles as the cover's (CLASS) and keeps its mass", absf(sb.get_body_density(a) - rho_expect) < 0.05 * absf(rho_expect - rho0) + 0.5 and absf(sb.get_body_depth(a) * sb.get_body_density(a) - mass0) < 0.01 * mass0, "%.0f -> %.0f kg/m3 in 48 h (CLASS %.0f), %.1f -> %.1f kg/m2" % [rho0, sb.get_body_density(a), rho_expect, mass0, sb.get_body_depth(a) * sb.get_body_density(a)])
+	# Clumps melt with the snow degree-day factor (Hock 2003: 3-6 mm water/day/C), at the density of the pack they
+	# broke from: a lump of 200 kg/m3 snow loses size twice as fast as one of 400.
+	var shrink_loose: float = SnowClumps3D.thaw_shrink(2.0, 24.0, 200.0)
+	var shrink_dense: float = SnowClumps3D.thaw_shrink(2.0, 24.0, 400.0)
+	_check("a snow clump thaws at Hock's degree-day rate, as depth of its own pack's density", absf(shrink_loose - 2.0 * 0.004 * 2.0 * 1000.0 / 200.0) < 1e-5 and absf(shrink_loose - 2.0 * shrink_dense) < 1e-5 and SnowClumps3D.thaw_shrink(-1.0, 24.0, 300.0) == 0.0, "%.1f mm a day at +2 C in 200 kg/m3, %.1f in 400" % [shrink_loose * 1000.0, shrink_dense * 1000.0])
 	# Wind: calm keeps it, a gale over the blowing threshold strips it.
 	sb.set_body_depth(a, 0.1)
 	w.wind = Vector3(3, 0, 0)
@@ -5407,6 +5428,17 @@ func _build_bodies(cam: Camera3D) -> void:
 	sb.set_body_depth(crates[1], 0.006)
 	sb.set_body_depth(crates[2], 0.0)
 	sb.step(0.1)
+	# --age-days=N: N dry days after the fall, so the snow on the crates ages and settles as the ground's does.
+	var age_days := 0
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--age-days="):
+			age_days = int(arg.get_slice("=", 1))
+	for h in age_days * 24:
+		snow.advance(3600.0)
+		for k in 6:
+			sb.step(600.0)
+	if age_days > 0:
+		print("bodies after %d days: albedo on the crate %s, ground %.2f" % [age_days, str((crates[0].get_node("Mesh") as MeshInstance3D).get_instance_shader_parameter("snow_body")), snow.get_albedo_at(Vector3())])
 	print("bodies: %.3f m, %.3f m, %.3f m on the crates (ground %.3f m)" % [sb.get_body_depth(crates[0]), sb.get_body_depth(crates[1]), sb.get_body_depth(crates[2]), snow.get_depth_at(Vector3())])
 	cam.position = Vector3(0.6, ground.get_height(Vector3(0, 0, 3.4)) + 3.4, 3.4)
 	cam.look_at(Vector3(0, ground.get_height(Vector3()) + 0.6, 0))

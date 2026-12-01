@@ -2,19 +2,31 @@
 /*  snow_bodies_3d.cpp                                                    */
 /**************************************************************************/
 /*                         This file is part of:                          */
-/*                                BERLENGA                                */
-/*                          https://berlenga.dev                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
 /**************************************************************************/
 /* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
 /*                                                                        */
-/* This Source Code Form is subject to the terms of the Mozilla Public    */
-/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
-/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
 /*                                                                        */
-/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
-/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
-/* MIT license in LICENSE.txt.                                            */
-/**************************************************************************/
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 
 #include "snow_bodies_3d.h"
 
@@ -529,7 +541,7 @@ void SnowBodies3D::_step(double p_dt) {
 				const float add = swe / 1000.0f * WATER_DENSITY / rho_new;
 				b.density = (b.depth * b.density + add * rho_new) / MAX(b.depth + add, 1.0e-6f);
 				b.depth += add;
-				b.albedo = MIN(b.albedo + add * 30.0f, 0.88f); // a centimetre freshens it
+				b.albedo = SnowCover3D::refreshed_albedo(b.albedo, swe); // as the cover's snow (CLASS)
 			}
 		}
 		// Wind over the blowing threshold strips it (Li and Pomeroy 1997); wet and settled snow holds on.
@@ -631,9 +643,14 @@ void SnowBodies3D::_step(double p_dt) {
 			if (t < 0.0f) {
 				b.wet = MAX(b.wet - 0.1f * -t * dt_h, 0.0f);
 			}
-			// Settling (towards about 300 kg/m3 over two days) and ageing (albedo falls, faster when wet).
-			b.density += (300.0f - b.density) * MIN(dt_h / 48.0f, 1.0f);
-			b.albedo = MAX(b.albedo - dt_h * (0.004f + 0.02f * b.wet), 0.55f);
+			// Settling and ageing as the cover's snow (CLASS, Verseghy 1991): density toward the depth's maximum and
+			// albedo toward old dry or melting snow's, e-folding in 100 hours. Settling keeps the mass: the snow gets
+			// thinner as it gets denser.
+			const bool wet = b.wet > 0.01f || melt > 0.0f;
+			const float rho = SnowCover3D::settled_density(b.density, b.depth, wet, dt_h);
+			b.depth *= b.density / MAX(rho, 1.0f);
+			b.density = rho;
+			b.albedo = SnowCover3D::aged_albedo(b.albedo, wet, dt_h);
 		}
 		b.depth = MIN(b.depth, b.roof ? roof_max_depth : max_depth);
 		if (b.depth < MIN_DEPTH) {

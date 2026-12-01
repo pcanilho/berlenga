@@ -184,6 +184,15 @@ void WorldWeather::add_contact_wetness(const Vector3 &p_position, float p_radius
 	}
 }
 
+void WorldWeather::set_ground_mist_near(const Vector3 &p_centre, float p_radius) {
+	if (GDVIRTUAL_CALL(_set_ground_mist_near, p_centre, p_radius)) {
+		return;
+	}
+	if (provider) {
+		provider->contract_set_ground_mist_near(p_centre, p_radius);
+	}
+}
+
 float WorldWeather::dew_point_at(const Vector3 &p_position) const {
 	// Magnus inverted (Alduchov and Eskridge 1996).
 	const float t = air_temperature_at(p_position);
@@ -210,6 +219,7 @@ void WorldWeather::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("rime_at", "position"), &WorldWeather::rime_at);
 	ClassDB::bind_method(D_METHOD("valley_fog_top_at", "position"), &WorldWeather::valley_fog_top_at);
 	ClassDB::bind_method(D_METHOD("ground_mist_at", "position"), &WorldWeather::ground_mist_at);
+	ClassDB::bind_method(D_METHOD("set_ground_mist_near", "centre", "radius"), &WorldWeather::set_ground_mist_near);
 	ClassDB::bind_method(D_METHOD("mean_wind_at", "position"), &WorldWeather::mean_wind_at);
 	ClassDB::bind_method(D_METHOD("wind_aloft_at", "position", "altitude"), &WorldWeather::wind_aloft_at);
 	ClassDB::bind_method(D_METHOD("terrain_lee_at", "position"), &WorldWeather::terrain_lee_at);
@@ -264,6 +274,7 @@ void WorldWeather::_bind_methods() {
 	GDVIRTUAL_BIND(_rime_at, "position");
 	GDVIRTUAL_BIND(_valley_fog_top_at, "position");
 	GDVIRTUAL_BIND(_ground_mist_at, "position");
+	GDVIRTUAL_BIND(_set_ground_mist_near, "centre", "radius");
 	GDVIRTUAL_BIND(_mean_wind_at, "position");
 	GDVIRTUAL_BIND(_wind_aloft_at, "position", "altitude");
 	GDVIRTUAL_BIND(_terrain_lee_at, "position");
