@@ -350,6 +350,7 @@ func _ready() -> void:
 	await _near_ground_tests()
 	await _spray_tests()
 	_eddy_tests()
+	await _boundary_layer_tests()
 	await _shadow_budget_tests()
 	await _flicker_tests()
 	_relief_contract_tests()
@@ -3383,6 +3384,35 @@ func _eddy_tests() -> void:
 			absf(sigma - want) < 1e-4 and absf(sd / sigma - 1.0) < 0.08 and absf(share - 0.30) < 0.03,
 			"along-wind spread %.3f m/s at 6 m against sigma_u %.3f (%.2f); eddies %.2f of sigma_u" % [sd, sigma, sd / sigma, share])
 	m.queue_free()
+
+
+# The boundary layer through a clear July day at 46 N in a light wind: the convective layer grows to 1 to 2 km by
+# mid-afternoon (Stull 1988) and settles to a stable layer of 100 to 300 m at night; the stable depth itself against
+# Zilitinkevich's formula worked by hand.
+func _boundary_layer_tests() -> void:
+	var by_hand: float = WeatherMap3D.stable_boundary_layer_depth(0.2, -30.0, 1.03e-4, 283.0)
+	var m := _new_map()
+	m.wind_speed = 3.0
+	m.cloud_cover = 0.0
+	m.humidity = 0.6
+	var c := _new_clock(7, 4.0)
+	m.sky_clock = m.get_path_to(c)
+	m.snap_to_settings()
+	await get_tree().physics_frame
+	var at := {}
+	var h := 4.0
+	while h < 28.0:
+		c.time_of_day = fmod(h, 24.0)
+		m.advance(900.0)
+		h += 0.25
+		for k in [9.0, 12.0, 15.0, 27.0]:
+			if absf(h - k) < 0.01:
+				at[k] = m.get_boundary_layer_now()
+	_check("boundary layer: stable depth by Zilitinkevich, the day's convective growth and the night's stable layer (Stull 1988)",
+			absf(by_hand - 85.0) < 5.0 and at[15.0] > 1000.0 and at[15.0] < 2200.0 and at[9.0] < at[12.0] and at[12.0] <= at[15.0] + 1.0 and at[27.0] > 60.0 and at[27.0] < 350.0,
+			"stable %.0f m by hand (85 wanted); %.0f m at 9 h, %.0f at noon, %.0f at 15 h, %.0f at 3 h" % [by_hand, at[9.0], at[12.0], at[15.0], at[27.0]])
+	m.queue_free()
+	c.queue_free()
 
 
 # A slope rising 1 m in 10 along +x.

@@ -455,7 +455,11 @@ private:
 	float lake_timer = 0.0f;
 	Ref<ImageTexture> lake_texture;
 	float water_temperature_set = -100.0f; // C; below -99: from the climate or the air
-	float boundary_layer_height = 1000.0f; // m
+	float boundary_layer_height = 1000.0f; // m, with no sun to drive it (or boundary_layer_diurnal off)
+	bool boundary_layer_diurnal = true;
+	float cur_boundary_layer = 1000.0f; // m, the mixed layer's depth now
+	float cur_surface_heat_flux = 0.0f; // W/m2, sensible, at the followed point
+	void _update_boundary_layer(double p_weather_dt);
 	float wind_shear_aloft = 1.5f; // m/s per km above the boundary layer
 	bool terrain_wind_enabled = true;
 	NodePath terrain_source;
@@ -1209,6 +1213,15 @@ public:
 	Vector2 get_cloud_steering() const;
 	void set_boundary_layer_height(float p_height) { boundary_layer_height = MAX(p_height, 50.0f); }
 	float get_boundary_layer_height() const { return boundary_layer_height; }
+	void set_boundary_layer_diurnal(bool p_enabled);
+	bool is_boundary_layer_diurnal() const { return boundary_layer_diurnal; }
+	// The mixed layer's depth now (m): the day's convective growth and the night's stable layer, or
+	// boundary_layer_height with no sun to drive it.
+	float get_boundary_layer_now() const { return boundary_layer_diurnal && sun_known ? cur_boundary_layer : boundary_layer_height; }
+	float get_surface_heat_flux() const { return cur_surface_heat_flux; }
+	// The equilibrium stable (night) boundary layer depth (m): 0.4 sqrt(u* L / f) (Zilitinkevich 1972, Nieuwstadt
+	// 1981), at most the neutral 0.3 u* / f.
+	static float stable_boundary_layer_depth(float p_ustar, float p_heat_flux, float p_coriolis, float p_air_kelvin);
 	void set_wind_shear_aloft(float p_shear) { wind_shear_aloft = p_shear; }
 	float get_wind_shear_aloft() const { return wind_shear_aloft; }
 	// p_terrain: the terrain's speed-up, lee and turning at 10 m above the ground (false: as over flat ground).

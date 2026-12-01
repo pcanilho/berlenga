@@ -23,7 +23,7 @@ mismatch, with the next step; **look** a fix that would change the look, waiting
 | gust_patch_size | 6 m | Raupach et al. 1996, as above | gap: same, should follow the canopy height |
 | gust_patch_strength | 0.35 | Finnigan 2000: 0.3 to 0.5 at canopy top | ok |
 | gust patch drift | 1.8 U(h) | Raupach et al. 1996 (convection velocity 1.8 U_h) | ok |
-| boundary_layer_height | 1000 m | Stull 1988: 1 to 2 km by day, 100 to 300 m at night | gap: fixed; should follow the day (and the sky clock) |
+| boundary_layer_height | by the day: convective growth (Tennekes 1973, A 0.2, gamma 5 K/km), night stable 0.4 sqrt(u* L / f) (Zilitinkevich 1972; Nieuwstadt 1981); heat from FAO-56 net radiation, G 0.1 / 0.5 Rn, evaporative fraction 0.65 (Crago 1996); the fixed 1000 m only with no sun | Stull 1988: 1 to 2 km by day, 100 to 300 m at night | fixed (1 Dec) |
 | wind_shear_aloft | 1.5 m/s per km | mid-latitude troposphere averages about 2 to 3 (thermal wind, Holton 2004) | look: raising it to 2.5 leans clouds further |
 | Ekman veer | 20 deg sea, 30 land | Holton 2004 | ok |
 | downburst profile | Oseguera-Bowles | Oseguera and Bowles 1988 | ok |
