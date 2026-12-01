@@ -158,10 +158,23 @@ float GroundDust3D::get_settling_speed() const {
 	return (DUST_DENSITY - AIR_DENSITY) * 9.81f * d * d / (18.0f * AIR_VISCOSITY);
 }
 
-float GroundDust3D::get_mass_extinction() const {
+float GroundDust3D::unpaved_mass_extinction() {
 	// Geometric optics: extinction efficiency Q ~ 2 for grains much larger than the wavelength; the cross-section
-	// per kilogram of spheres of diameter d is 3 Q / (2 rho d).
-	return 3.0f * 2.0f / (2.0f * DUST_DENSITY * grain_diameter * 1e-6f);
+	// per kilogram of spheres of diameter d is 3 Q / (2 rho d). Summed over the size split of unpaved-road dust
+	// (AP-42 13.2.2, the k factors 0.15 / 1.5 / 4.9 for PM2.5 / PM10 / PM30): 3.1 % of the mass under 2.5 um,
+	// 27.6 % from 2.5 to 10 um and 69.4 % from 10 to 30 um, each at its bin's geometric mean diameter (the
+	// finest at 1.1 um). The fine share dominates what is seen, so this is about twice what one 15 um size gives.
+	static constexpr float K_FRACTION[3] = { 0.15f / 4.9f, 1.35f / 4.9f, 3.4f / 4.9f };
+	static constexpr float K_DIAMETER[3] = { 1.1e-6f, 5.0e-6f, 17.32e-6f };
+	float k = 0.0f;
+	for (int i = 0; i < 3; i++) {
+		k += K_FRACTION[i] * 3.0f * 2.0f / (2.0f * DUST_DENSITY * K_DIAMETER[i]);
+	}
+	return k;
+}
+
+float GroundDust3D::get_mass_extinction() const {
+	return unpaved_mass_extinction();
 }
 
 void GroundDust3D::_allocate() {

@@ -1056,6 +1056,8 @@ public:
 	real_t get_climate_ela() const;
 	// The ELA the ice ages use: glacial_ela, or from the climate (glacial_ela_from_climate).
 	real_t get_glacial_ela_used() const;
+	// The world cache's counters: loaded, stored, evicted (pieces since the start) and budget_mb (0 = no cap).
+	static Dictionary get_world_cache_stats();
 	void set_glacial_share(real_t p_value) { glacial_share = CLAMP(p_value, real_t(0.0), real_t(1.0)); }
 	real_t get_glacial_share() const { return glacial_share; }
 	void set_glacial_final(real_t p_value) { glacial_final = MAX(p_value, real_t(0.0)); }

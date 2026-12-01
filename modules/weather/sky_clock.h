@@ -84,6 +84,7 @@ private:
 
 	void _update();
 	void _apply_lights();
+	void _apply_exposure();
 	Vector3 _alt_az_to_world(double p_alt, double p_az) const;
 
 protected:

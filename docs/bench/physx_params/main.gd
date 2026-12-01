@@ -75,5 +75,16 @@ func _ready() -> void:
 		bd.free()
 	if rocks:
 		rocks.free()
+	var fdust := _make("PhysXGroundDust3D")
+	if fdust:
+		# 0 = measured: the Flow plume's smoke from the lifted mass and the AP-42 size split's mass extinction.
+		_check("Flow ground dust: smoke from measured dust (smoke_per_kg 0)", is_zero_approx(float(fdust.get("smoke_per_kg"))), "%.2f" % fdust.get("smoke_per_kg"))
+		fdust.free()
+	var gdust := _make("GroundDust3D")
+	if gdust:
+		# Geometric optics (Q = 2) over AP-42 13.2.2's unpaved-road PM2.5 / PM10 / PM30 split: about 139 m2/kg.
+		var k: float = gdust.get_mass_extinction()
+		_check("ground dust: mass extinction of AP-42's size split", absf(k / 139.0 - 1.0) < 0.05, "%.1f m2/kg" % k)
+		gdust.free()
 	print("RESULT: %d failed" % fails)
 	get_tree().quit(1 if fails > 0 else 0)

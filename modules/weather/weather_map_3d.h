@@ -96,7 +96,10 @@ private:
 
 	float wind_speed = 5.0f; // m/s at 10 m
 	Vector2 wind_direction = Vector2(1, 0); // the way the wind blows toward (x, z)
-	float roughness_length = 0.03f; // z0, m
+	float roughness_length = 0.03f; // z0, m, of the bare ground
+	float cur_roughness = 0.03f; // z0 now: the ground's, or the snow's where it buries it
+	bool snow_roughness_enabled = true;
+	void _update_roughness();
 	float gust_intensity = 1.0f; // scale on the log-law turbulence intensity
 	float cloud_cover = 0.4f;
 	float cloud_type = 0.3f;
@@ -154,7 +157,9 @@ private:
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();
-	float humidity = 0.7f; // relative, 0..1
+	// Relative, 0..1. The default air (15 C, 45 %) lifts a cloud base to 1.48 km (Espy's 125 m per kelvin of dew point
+	// depression), the default cloud_base_height: a fair-weather afternoon (docs/ideas/weather-parameters.md).
+	float humidity = 0.45f;
 	float surface_storage = 0.5f; // mm a surface holds before water pools
 	float puddle_max_depth = 20.0f; // mm
 	float puddle_drain_rate = 2.0f; // mm/h
@@ -204,10 +209,10 @@ private:
 	float cur_mid_cloud_cover = 0.15f;
 	float cur_rain_rate = 0.0f;
 	float cur_temperature = 15.0f;
-	float cur_humidity = 0.7f;
+	float cur_humidity = 0.45f;
 	// The air now: the eased mean above plus the day's cycle; its humidity at the mean's dew point.
 	float cur_air_temperature = 15.0f;
-	float cur_air_humidity = 0.7f;
+	float cur_air_humidity = 0.45f;
 	float cur_sun_sine = 0.0f; // sine of the sun's elevation (0 below the horizon or without a sun)
 	// The ground's convective heating, 0 (a still night) to 1 (a clear afternoon); 1 without a clock (_update_air).
 	float cur_heating = 1.0f;
@@ -298,7 +303,7 @@ private:
 		bool use_shadow = false;
 		Vector2 shadow_corner;
 		float air_temperature = 15.0f;
-		float air_humidity = 0.7f;
+		float air_humidity = 0.45f;
 		WeatherClouds::CoverNoiseFrame cover_noise; // the cover noise's constants for this pass
 	};
 	CellPass cell_pass;
@@ -879,6 +884,10 @@ public:
 	Vector2 get_wind_direction() const { return wind_direction; }
 	void set_roughness_length(float p_z0);
 	float get_roughness_length() const { return roughness_length; }
+	float get_roughness_now() const { return cur_roughness; }
+	void set_snow_roughness_enabled(bool p_enabled) { snow_roughness_enabled = p_enabled; }
+	bool is_snow_roughness_enabled() const { return snow_roughness_enabled; }
+	static float snow_roughness(float p_ground_z0, float p_snow_depth);
 	void set_gust_intensity(float p_scale);
 	float get_gust_intensity() const { return gust_intensity; }
 	void set_cloud_cover(float p_cover);
