@@ -5882,6 +5882,16 @@ real_t TerrainGenerator3D::get_height(const Vector3 &p_global_position) const {
 	return _ground(p_global_position.x, p_global_position.z);
 }
 
+// The ground a river on it measures (PhysXRiver3D.base_height_source): the final ground at full resolution, so a
+// drawn river's step pools read as the steps they are. Through the physics shape (the grid's cells) a 2 m step was a
+// ramp over several metres, which the river ran down as a chute: grey stepped slabs, no falls.
+float TerrainGenerator3D::base_height_at(const Vector2 &p_xz) const {
+	if (!has_result()) {
+		return NAN;
+	}
+	return float(_ground(p_xz.x, p_xz.y));
+}
+
 real_t TerrainGenerator3D::get_base_height(const Vector3 &p_global_position) const {
 	return _sample(heights, p_global_position.x, p_global_position.z);
 }
@@ -11594,6 +11604,10 @@ Array TerrainGenerator3D::build_river_paths(Node *p_parent, real_t p_min_area) {
 			path->set_meta("discharge", dr.discharge);
 		}
 		p_parent->add_child(path, true);
+		if (physx && is_inside_tree() && path->is_inside_tree()) {
+			// Its bed from this ground at full resolution, not the physics shape's cells (base_height_at).
+			path->set("base_height_source", path->get_path_to(this));
+		}
 		if (Engine::get_singleton()->is_editor_hint()) {
 			path->set_owner(p_parent->get_owner() ? p_parent->get_owner() : p_parent);
 		}
@@ -12680,6 +12694,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("has_result"), &TerrainGenerator3D::has_result);
 	ClassDB::bind_method(D_METHOD("clear_result"), &TerrainGenerator3D::clear_result);
 	ClassDB::bind_method(D_METHOD("get_height", "global_position"), &TerrainGenerator3D::get_height);
+	ClassDB::bind_method(D_METHOD("base_height_at", "xz"), &TerrainGenerator3D::base_height_at);
 	ClassDB::bind_method(D_METHOD("get_base_height", "global_position"), &TerrainGenerator3D::get_base_height);
 	ClassDB::bind_method(D_METHOD("sample_heights", "origin", "spacing", "size"), &TerrainGenerator3D::sample_heights);
 	ClassDB::bind_method(D_METHOD("get_tile_flow", "global_position"), &TerrainGenerator3D::get_tile_flow);

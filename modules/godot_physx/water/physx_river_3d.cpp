@@ -1942,7 +1942,8 @@ void PhysXRiver3D::_notification(int p_what) {
 			}
 			_queue_build();
 			set_physics_process_internal(true);
-			set_process_internal(!Engine::get_singleton()->is_editor_hint());
+			// In the editor too: its view needs the sky and sun the surface mirrors (below).
+			set_process_internal(true);
 			WorldContracts::register_water(this);
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
@@ -1979,6 +1980,14 @@ void PhysXRiver3D::_notification(int p_what) {
 			_sediment_update(get_physics_process_delta_time());
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
+			if (Engine::get_singleton()->is_editor_hint()) {
+				// The editor's view, through the editor's own camera: still water with the game's material, which
+				// without the reflection uniforms mirrors nothing and drew flat grey (as PhysXWaterSurface3D's).
+				if (water_material.is_valid()) {
+					raster_reflection_state.update(this, water_material, raster_reflections, WorldContracts::get_view_camera(this));
+				}
+				break;
+			}
 			water_time += get_process_delta_time();
 			if (water_material.is_valid()) {
 				water_material->set_shader_parameter(SNAME("water_time"), (float)Math::fmod(water_time, 3600.0));
