@@ -97,6 +97,10 @@ func _check_measured() -> void:
 	var r90 := WeatherMap3D.rain_fraction(1.376, 0.9)
 	var r80 := WeatherMap3D.rain_fraction(2.014, 0.8)
 	_check("rain-snow line matches Jennings et al. (2018)", absf(r90 - 0.5) < 0.01 and absf(r80 - 0.5) < 0.01, "%.3f at 1.38 C 90%%, %.3f at 2.01 C 80%%" % [r90, r80])
+	# Wallingford Procedure depression storage on paving, 0.071 mm / sqrt(S): 0.50 mm at a 2% fall, 1.59 mm flat.
+	var d2 := WeatherMap3D.depression_storage(0.02)
+	var d0 := WeatherMap3D.depression_storage(0.0)
+	_check("puddles hold the Wallingford depression storage", absf(d2 - 0.502) < 0.002 and absf(d0 - 1.588) < 0.002, "%.3f mm at 2%%, %.3f mm flat" % [d2, d0])
 	# Koschmieder (1924): extinction 3.912 / visibility for a 2% contrast threshold; dry 40 km air.
 	var s := WeatherMap3D.aerosol_extinction(40.0, 0.0)
 	_check("haze matches Koschmieder's visibility (1924)", absf(s / (3.912 / 40000.0) - 1.0) < 0.001, "%s per m for 40 km" % str(s))

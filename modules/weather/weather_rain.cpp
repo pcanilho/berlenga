@@ -254,7 +254,7 @@ void WeatherMap3D::_rain_update(double p_weather_dt) {
 	// The rain the leaves hold: the liquid share less what freezes on them (the glaze).
 	float freezing_share = 0.0f;
 	const float share = liquid_share(cur_air_temperature, cur_air_humidity, 0.0f, warm_nose_temperature, warm_nose_base, &freezing_share) - freezing_share;
-	const float z0 = MAX(roughness_length, 1e-5f);
+	const float z0 = MAX(cur_roughness, 1e-5f);
 	const float to_2m = Math::log(2.0f / z0) / Math::log(10.0f / z0);
 	const float deficit = MAX(rain_saturation_vapour_pressure(cur_air_temperature) * (1.0f - CLAMP(cur_air_humidity, 0.0f, 1.0f)), 0.0f);
 	const float dt_h = float(MAX(p_weather_dt, 0.0)) / 3600.0f;

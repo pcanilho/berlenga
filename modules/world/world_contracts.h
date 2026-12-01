@@ -252,7 +252,38 @@ public:
 	// (Kyroe et al. 2009; Zhang et al. 2013). washout_at reads rainfall_at and snowfall_at.
 	static float washout_rate(float p_rain_mm_h, float p_snow_mm_h, bool p_coarse);
 	float washout_at(const Vector3 &p_position, bool p_coarse) const;
+
+	// Soil textures of FAO-56 table 19 (Allen et al. 1998), for soil_skin_drying_time.
+	enum SoilTexture {
+		SOIL_SAND,
+		SOIL_LOAMY_SAND,
+		SOIL_SANDY_LOAM,
+		SOIL_LOAM,
+		SOIL_SILT_LOAM,
+		SOIL_SILT,
+		SOIL_SILT_CLAY_LOAM,
+		SOIL_SILTY_CLAY,
+		SOIL_CLAY,
+		SOIL_TEXTURE_MAX,
+	};
+	// Two-stage drying of a bare soil surface (Ritchie 1972; FAO-56 ch. 7, eqs 73-74): seconds until its top
+	// 2 mm, the skin whose water sets how dark and glossy it looks (Lobell and Asner 2002), is dry, from a
+	// volumetric water content p_water_content (m3/m3) under an evaporation rate p_evaporation_mm_h (Penman's,
+	// where the caller has it). Stage 1 evaporates at that rate, the surface staying wet, until the readily
+	// evaporable water (REW) is gone; stage 2 falls with Kr = (TEW - De) / (TEW - REW) while the skin empties
+	// (its water 2 mm times the water content). REW and TEW (Ze 0.1 m) and the field capacity are table 19's
+	// midpoints; ground drier than field capacity starts depleted, De = TEW (1 - theta / theta_FC). INF when
+	// nothing evaporates, 0 when there is no water.
+	static float soil_skin_drying_time(float p_evaporation_mm_h, float p_water_content, SoilTexture p_texture);
+	// Kr of FAO-56 eq. 74 for a continuous model: 1 while the depletion p_depletion_mm (De) is under REW, then
+	// (TEW - De) / (TEW - REW), 0 at TEW. Times the Penman rate, the soil's own evaporation.
+	static float soil_evaporation_reduction(float p_depletion_mm, SoilTexture p_texture);
+	static float soil_readily_evaporable_water(SoilTexture p_texture); // mm (REW)
+	static float soil_total_evaporable_water(SoilTexture p_texture); // mm (TEW)
+	static float soil_field_capacity(SoilTexture p_texture); // m3/m3
 };
+
+VARIANT_ENUM_CAST(WorldWeather::SoilTexture);
 
 // Water: open water of every kind (sea, rivers, pools, live water, standing water on the ground). Several
 // producers are live at once; the contract answers with the highest surface over a point.

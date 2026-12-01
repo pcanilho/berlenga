@@ -754,7 +754,7 @@
     "TerrainGenerator3D.cache_stages"
    ],
    "note": "",
-   "what": "ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them. Sculpt, paint and keep-out edits update the generated world as you make them; long steps show a progress dialog with their stage, and ground still loading shows in the status bar.",
+   "what": "ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them. Sculpt, paint and keep-out edits update the generated world as you make them, plant fields showing a thinned preview while you drag; long steps show a progress dialog with their stage, and ground still loading shows in the status bar.",
    "page": "level-design",
    "title": "Level design",
    "topic": "Editor tools"
@@ -766,7 +766,18 @@
     "*_mask"
    ],
    "note": "",
-   "what": "paint any `*_map` or `*_mask` slot on the ground with Add, Subtract, Replace and Smooth; each stroke is one undo step.",
+   "what": "paint any `*_map` or `*_mask` slot on the ground with Add, Subtract, Replace and Smooth; each stroke is one undo step. Ctrl reverses, Shift smooths, Alt+click picks the value, [ and ] resize, Esc or right-click cancels.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Outline fill",
+   "settings": [
+    "WorldFill3D"
+   ],
+   "note": "",
+   "what": "grows its chosen field only inside its outline and keeps other plants out.",
    "page": "level-design",
    "title": "Level design",
    "topic": "Editor tools"
@@ -824,6 +835,17 @@
    ],
    "note": "",
    "what": "generates the ground when the scene opens and writes it into the ground node on Generate.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Terrain"
+  },
+  {
+   "name": "Drawn rivers",
+   "settings": [
+    "TerrainRiver3D"
+   ],
+   "note": "",
+   "what": "a drawn curve cuts a channel that only falls, with step pools and plunge pools on steep runs, and lays a river along it.",
    "page": "level-design",
    "title": "Level design",
    "topic": "Terrain"

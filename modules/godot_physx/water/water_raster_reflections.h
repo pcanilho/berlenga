@@ -868,4 +868,9 @@ public:
 	// The first visible directional light (not sky-only), looked up again now and then.
 	DirectionalLight3D *find_sun(Node3D *p_node);
 	void update(Node3D *p_node, const Ref<ShaderMaterial> &p_material, bool p_enabled, const Camera3D *p_camera = nullptr);
+	// The sky's radiance from above (PhysXWaterSurface3D's water light), last read back by any water node: a new
+	// node takes it until its own readback lands.
+	static bool get_shared_sky_radiance(Color &r_radiance);
+	static void set_shared_sky_radiance(const Color &p_radiance);
+	static void free_shared();
 };

@@ -1352,6 +1352,13 @@ func _ready() -> void:
 		# The rain at the camera as the shot is taken: the weather's at the eye, and what RainFall3D draws from it.
 		var eye_r := get_viewport().get_camera_3d().global_position
 		_log("rain at the camera: weather %.4f mm/h (base %.2f), RainFall3D %.4f mm/h, %d drops" % [weather.get_rain_at(eye_r), weather.rain_rate, rainfall.get_rainfall_rate(), rainfall.get_visible_drops()])
+	if out != "" and clock != null:
+		# The night's light and exposure as the shot is taken (SkyClock drive_exposure: the eye adapts to it).
+		var cam_n := get_viewport().get_camera_3d()
+		var ca_n: CameraAttributes = cam_n.attributes if cam_n.attributes != null else get_viewport().find_world_3d().camera_attributes
+		_log("light: ground %s lux, exposure x%s (attributes %s, multiplier %s), sun energy %s, tonemap exposure %.2f, fog %s height density %s falloff %s, volumetric %s" % [str(clock.get_ground_illuminance()), str(clock.get_exposure_multiplier()), str(ca_n), str(ca_n.exposure_multiplier) if ca_n != null else "none", str(sun.light_energy), env.tonemap_exposure, str(env.fog_enabled), str(env.fog_height_density), str(env.fog_height_falloff), str(env.volumetric_fog_enabled)])
+		if weather != null:
+			_log("weather: ground mist %s, towns %s" % [str(weather.get_ground_mist_amount()), str(weather.get_town_lights())])
 	if out != "":
 		if rocks and rocks.has_method("get_rt_stats"):
 			_log("rocks rt: %s (rt_instanced_cells %s)" % [str(rocks.get_rt_stats()), str(rocks.rt_instanced_cells)])

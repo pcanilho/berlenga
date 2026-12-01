@@ -36,7 +36,7 @@ constexpr float AIR_DENSITY = 1.3f; // kg/m3 near -5 C
 constexpr float AIR_VISCOSITY = 1.72e-5f; // Pa s, dynamic
 constexpr float RIME_MIN_DENSITY = 100.0f; // kg/m3: soft rime
 constexpr float RIME_MAX_DENSITY = 890.0f; // kg/m3: hard rime toward glaze
-constexpr float MELT_RATE = 0.004f; // m/h of rime lost per C above 0 (sun and warm air together)
+constexpr float DEGREE_DAY = 0.004f; // m water a day per degree above 0 (snow, Hock 2003: 3-6 mm/d/C), as the clumps
 constexpr float SHOWN = 0.0008f; // m: thinner rime draws nothing
 // A wide face still rimes: its grain, splinters and the first rime grains are small collectors of their own,
 // and feathers grow from them (Makkonen 1984: rime on large structures grows from roughness elements). A
@@ -68,6 +68,12 @@ float SnowRime3D::rime_density(float p_droplet_um, float p_impact_speed, float p
 	const float ts = MIN(p_surface_celsius, -0.5f);
 	const float r = -p_droplet_um * MAX(p_impact_speed, 0.0f) / (2.0f * ts);
 	return CLAMP(110.0f * Math::pow(MAX(r, 0.0f), 0.76f), RIME_MIN_DENSITY, RIME_MAX_DENSITY);
+}
+
+// Rime lost in a thaw (m): Hock's (2003) degree-day melt for snow, 4 mm of water a day per degree above 0, as
+// depth of rime at p_density.
+float SnowRime3D::melt_depth(float p_celsius, float p_hours, float p_density) {
+	return p_celsius > 0.0f && p_hours > 0.0f ? DEGREE_DAY * p_celsius * p_hours / 24.0f * WATER_DENSITY / CLAMP(p_density, RIME_MIN_DENSITY, RIME_MAX_DENSITY) : 0.0f;
 }
 
 float SnowRime3D::accretion_rate(float p_wind, float p_fog_water, float p_celsius, float p_droplet_um, float p_diameter) {
@@ -253,9 +259,11 @@ void SnowRime3D::_add_target(Node *p_node) {
 			}
 		}
 		t.thickness.resize(t.points.size());
+		t.density.resize(t.points.size());
 		t.growth.resize(t.points.size());
 		for (uint32_t i = 0; i < t.points.size(); i++) {
 			t.thickness[i] = 0.0f;
+			t.density[i] = 0.0f;
 			t.growth[i] = Vector3();
 		}
 		if (!t.triangles.is_empty()) {
@@ -322,9 +330,18 @@ void SnowRime3D::grow(float p_hours, float p_celsius, const Vector3 &p_wind, flo
 					dt = MAX(accretion_rate(speed, p_fog_water, p_celsius, droplet_diameter, d), rough) * facing * p_hours;
 					most = MAX(most, dt / p_hours);
 					t.growth[i] += into * dt;
+					// The new layer's density, as accretion_rate deposits it (Macklin at the droplets' impact speed).
+					const float e = collision_efficiency(speed, droplet_diameter, d);
+					const float rho_new = rime_density(droplet_diameter, speed * MAX(e, 0.1f), p_celsius);
+					const float th = MIN(t.thickness[i] + dt, max_thickness);
+					if (th > 0.0f && dt > 0.0f) {
+						t.density[i] = (t.density[i] * MIN(t.thickness[i], th) + rho_new * (th - MIN(t.thickness[i], th))) / th;
+					}
 				}
-			} else {
-				dt = -MIN(MELT_RATE * p_celsius * p_hours, t.thickness[i]);
+			} else if (t.thickness[i] > 0.0f) {
+				// It melts as snow does (Hock's degree-day factor), as depth of its own density: soft rime goes fast,
+				// hard rime slowly.
+				dt = -MIN(melt_depth(p_celsius, p_hours, t.density[i]), t.thickness[i]);
 			}
 			const float before = t.thickness[i];
 			t.thickness[i] = CLAMP(before + dt, 0.0f, max_thickness);
@@ -362,6 +379,7 @@ void SnowRime3D::clear() {
 	for (Target &t : targets) {
 		for (uint32_t i = 0; i < t.points.size(); i++) {
 			t.thickness[i] = 0.0f;
+			t.density[i] = 0.0f;
 			t.growth[i] = Vector3();
 		}
 	}
@@ -558,6 +576,18 @@ int SnowRime3D::get_feather_count() const {
 	return MAX(tris - crust, 0) / 4;
 }
 
+float SnowRime3D::get_target_density(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, int(targets.size()), 0.0f);
+	const Target &t = targets[p_index];
+	float m = 0.0f;
+	float w = 0.0f;
+	for (uint32_t i = 0; i < t.thickness.size(); i++) {
+		m += t.density[i] * t.thickness[i];
+		w += t.thickness[i];
+	}
+	return w > 0.0f ? m / w : 0.0f;
+}
+
 float SnowRime3D::get_target_thickness(int p_index) const {
 	ERR_FAIL_INDEX_V(p_index, (int)targets.size(), 0.0f);
 	float m = 0.0f;
@@ -595,6 +625,22 @@ float SnowRime3D::get_thickness_at(const Vector3 &p_position) const {
 		}
 	}
 	return th;
+}
+
+float SnowRime3D::get_density_at(const Vector3 &p_position) const {
+	const Vector3 local = get_global_transform().affine_inverse().xform(p_position);
+	float best = 0.25f; // 0.5 m, squared
+	float rho = 0.0f;
+	for (const Target &t : targets) {
+		for (uint32_t i = 0; i < t.points.size(); i++) {
+			const float d = t.points[i].distance_squared_to(local);
+			if (d < best) {
+				best = d;
+				rho = t.thickness[i] > 0.0f ? t.density[i] : 0.0f;
+			}
+		}
+	}
+	return rho;
 }
 
 void SnowRime3D::set_target_paths(const TypedArray<NodePath> &p_paths) {
@@ -668,6 +714,9 @@ void SnowRime3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("refresh_targets"), &SnowRime3D::refresh_targets);
 	ClassDB::bind_method(D_METHOD("get_target_count"), &SnowRime3D::get_target_count);
 	ClassDB::bind_method(D_METHOD("get_target_thickness", "index"), &SnowRime3D::get_target_thickness);
+	ClassDB::bind_method(D_METHOD("get_target_density", "index"), &SnowRime3D::get_target_density);
+	ClassDB::bind_method(D_METHOD("get_density_at", "position"), &SnowRime3D::get_density_at);
+	ClassDB::bind_static_method("SnowRime3D", D_METHOD("melt_depth", "celsius", "hours", "density"), &SnowRime3D::melt_depth);
 	ClassDB::bind_method(D_METHOD("get_target_diameter", "index"), &SnowRime3D::get_target_diameter);
 	ClassDB::bind_method(D_METHOD("get_thickness_at", "position"), &SnowRime3D::get_thickness_at);
 	ClassDB::bind_method(D_METHOD("get_growth_direction", "index"), &SnowRime3D::get_growth_direction);

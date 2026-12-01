@@ -96,7 +96,10 @@ private:
 
 	float wind_speed = 5.0f; // m/s at 10 m
 	Vector2 wind_direction = Vector2(1, 0); // the way the wind blows toward (x, z)
-	float roughness_length = 0.03f; // z0, m
+	float roughness_length = 0.03f; // z0, m, of the bare ground
+	float cur_roughness = 0.03f; // z0 now: the ground's, or the snow's where it buries it
+	bool snow_roughness_enabled = true;
+	void _update_roughness();
 	float gust_intensity = 1.0f; // scale on the log-law turbulence intensity
 	float cloud_cover = 0.4f;
 	float cloud_type = 0.3f;
@@ -154,7 +157,9 @@ private:
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();
-	float humidity = 0.7f; // relative, 0..1
+	// Relative, 0..1. The default air (15 C, 45 %) lifts a cloud base to 1.48 km (Espy's 125 m per kelvin of dew point
+	// depression), the default cloud_base_height: a fair-weather afternoon (docs/ideas/weather-parameters.md).
+	float humidity = 0.45f;
 	float surface_storage = 0.5f; // mm a surface holds before water pools
 	float puddle_max_depth = 20.0f; // mm
 	float puddle_drain_rate = 2.0f; // mm/h
@@ -204,10 +209,10 @@ private:
 	float cur_mid_cloud_cover = 0.15f;
 	float cur_rain_rate = 0.0f;
 	float cur_temperature = 15.0f;
-	float cur_humidity = 0.7f;
+	float cur_humidity = 0.45f;
 	// The air now: the eased mean above plus the day's cycle; its humidity at the mean's dew point.
 	float cur_air_temperature = 15.0f;
-	float cur_air_humidity = 0.7f;
+	float cur_air_humidity = 0.45f;
 	float cur_sun_sine = 0.0f; // sine of the sun's elevation (0 below the horizon or without a sun)
 	// The ground's convective heating, 0 (a still night) to 1 (a clear afternoon); 1 without a clock (_update_air).
 	float cur_heating = 1.0f;
@@ -298,7 +303,7 @@ private:
 		bool use_shadow = false;
 		Vector2 shadow_corner;
 		float air_temperature = 15.0f;
-		float air_humidity = 0.7f;
+		float air_humidity = 0.45f;
 		WeatherClouds::CoverNoiseFrame cover_noise; // the cover noise's constants for this pass
 	};
 	CellPass cell_pass;
@@ -455,7 +460,11 @@ private:
 	float lake_timer = 0.0f;
 	Ref<ImageTexture> lake_texture;
 	float water_temperature_set = -100.0f; // C; below -99: from the climate or the air
-	float boundary_layer_height = 1000.0f; // m
+	float boundary_layer_height = 1000.0f; // m, with no sun to drive it (or boundary_layer_diurnal off)
+	bool boundary_layer_diurnal = true;
+	float cur_boundary_layer = 1000.0f; // m, the mixed layer's depth now
+	float cur_surface_heat_flux = 0.0f; // W/m2, sensible, at the followed point
+	void _update_boundary_layer(double p_weather_dt);
 	float wind_shear_aloft = 1.5f; // m/s per km above the boundary layer
 	bool terrain_wind_enabled = true;
 	NodePath terrain_source;
@@ -875,6 +884,10 @@ public:
 	Vector2 get_wind_direction() const { return wind_direction; }
 	void set_roughness_length(float p_z0);
 	float get_roughness_length() const { return roughness_length; }
+	float get_roughness_now() const { return cur_roughness; }
+	void set_snow_roughness_enabled(bool p_enabled) { snow_roughness_enabled = p_enabled; }
+	bool is_snow_roughness_enabled() const { return snow_roughness_enabled; }
+	static float snow_roughness(float p_ground_z0, float p_snow_depth);
 	void set_gust_intensity(float p_scale);
 	float get_gust_intensity() const { return gust_intensity; }
 	void set_cloud_cover(float p_cover);
@@ -928,6 +941,7 @@ public:
 	// Share of precipitation that falls as rain at an air temperature and relative humidity (0..1), the
 	// complement of the snowfall fraction of Jennings et al. (2018).
 	static float rain_fraction(float p_celsius, float p_humidity);
+	static float depression_storage(float p_slope);
 	void set_humidity(float p_humidity);
 	float get_humidity() const { return humidity; }
 	// Background aerosol haze (docs/ideas/weather.md, "Godrays"): what lets the sun's shafts show.
@@ -1209,6 +1223,15 @@ public:
 	Vector2 get_cloud_steering() const;
 	void set_boundary_layer_height(float p_height) { boundary_layer_height = MAX(p_height, 50.0f); }
 	float get_boundary_layer_height() const { return boundary_layer_height; }
+	void set_boundary_layer_diurnal(bool p_enabled);
+	bool is_boundary_layer_diurnal() const { return boundary_layer_diurnal; }
+	// The mixed layer's depth now (m): the day's convective growth and the night's stable layer, or
+	// boundary_layer_height with no sun to drive it.
+	float get_boundary_layer_now() const { return boundary_layer_diurnal && sun_known ? cur_boundary_layer : boundary_layer_height; }
+	float get_surface_heat_flux() const { return cur_surface_heat_flux; }
+	// The equilibrium stable (night) boundary layer depth (m): 0.4 sqrt(u* L / f) (Zilitinkevich 1972, Nieuwstadt
+	// 1981), at most the neutral 0.3 u* / f.
+	static float stable_boundary_layer_depth(float p_ustar, float p_heat_flux, float p_coriolis, float p_air_kelvin);
 	void set_wind_shear_aloft(float p_shear) { wind_shear_aloft = p_shear; }
 	float get_wind_shear_aloft() const { return wind_shear_aloft; }
 	// p_terrain: the terrain's speed-up, lee and turning at 10 m above the ground (false: as over flat ground).

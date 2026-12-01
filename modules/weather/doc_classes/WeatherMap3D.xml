@@ -189,10 +189,28 @@
 				The eddy field's velocity per unit spread at [param q] (a position in eddy sizes), [param height_over_size] eddy sizes over the ground: curl noise (Bridson et al. 2007), divergence free, 0 at the ground and above four sizes. [method get_wind_at] adds it scaled by [member eddy_strength] and the gusts' sigma_u.
 			</description>
 		</method>
+		<method name="get_boundary_layer_now" qualifiers="const">
+			<return type="float" />
+			<description>
+				The boundary layer's depth now (m): the day's convective layer or the night's stable layer with [member boundary_layer_diurnal], else [member boundary_layer_height]. The log law, the Ekman veer of [method get_wind_aloft] and the mountain waves' blend start from it.
+			</description>
+		</method>
 		<method name="get_eddy_share" qualifiers="const">
 			<return type="float" />
 			<description>
 				The eddies' spread per component over sigma_u: the IEC Kaimal spectrum's variance at wavelengths under two [member eddy_size], averaged over the three axes (about 0.3 for 4 m eddies).
+			</description>
+		</method>
+		<method name="get_roughness_now" qualifiers="const">
+			<return type="float" />
+			<description>
+				The roughness length z0 (m) the wind uses now: [member roughness_length], or toward the snow's 0.5 mm where snow buries the ground at the followed point ([method snow_roughness]).
+			</description>
+		</method>
+		<method name="get_surface_heat_flux" qualifiers="const">
+			<return type="float" />
+			<description>
+				The sensible heat flux (W/m2, up positive) at the followed point that drives [method get_boundary_layer_now]: the net radiation less the ground's share (FAO-56), split by an evaporative fraction of 0.65 by day (Crago 1996).
 			</description>
 		</method>
 		<method name="get_sigma_u" qualifiers="const">
@@ -669,6 +687,13 @@
 			<return type="float" />
 			<description>
 				The sine of the sun's elevation (0 below the horizon): from [member sun_light], else the [member sky_clock].
+			</description>
+		</method>
+		<method name="depression_storage" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="slope" type="float" />
+			<description>
+				The water (mm over the face's mean) a paved or roofed face holds in its hollows before the rest runs off, for [param slope] in m/m: the Wallingford Procedure's depression storage, 0.071 mm / sqrt(slope), slope at least 0.002. Surfaces draw standing water up to it.
 			</description>
 		</method>
 		<method name="diurnal_shape" qualifiers="static">
@@ -1248,6 +1273,24 @@
 				Jumps the eased weather to the settings at once, without a transition (for example when a scene loads).
 			</description>
 		</method>
+		<method name="snow_roughness" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="ground_z0" type="float" />
+			<param index="1" name="snow_depth" type="float" />
+			<description>
+				The roughness length (m) of ground of [param ground_z0] under [param snow_depth] m of snow: blended in log z0 toward the snow's 0.5 mm (Andreas 1987; Brock et al. 2006) as the snow reaches the roughness elements' height, about 10 z0.
+			</description>
+		</method>
+		<method name="stable_boundary_layer_depth" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="ustar" type="float" />
+			<param index="1" name="heat_flux" type="float" />
+			<param index="2" name="coriolis" type="float" />
+			<param index="3" name="air_kelvin" type="float" />
+			<description>
+				The equilibrium depth (m) of the stable night boundary layer, 0.4 sqrt(u* L / f) with L the Obukhov length of [param heat_flux] (W/m2, negative when the ground cools the air) (Zilitinkevich 1972; Nieuwstadt 1981), at most the neutral 0.3 u* / f.
+			</description>
+		</method>
 		<method name="step_contact">
 			<return type="void" />
 			<param index="0" name="seconds" type="float" />
@@ -1269,8 +1312,11 @@
 		<member name="air_follows_climate" type="bool" setter="set_air_follows_climate" getter="get_air_follows_climate" default="true">
 			With a [member climate], the day's mean air temperature is the climate's for the date at [member ground_height] plus [member season_anomaly], which then sets how warm or cold the weather runs; [member temperature] is used only without a climate or with this off.
 		</member>
+		<member name="boundary_layer_diurnal" type="bool" setter="set_boundary_layer_diurnal" getter="is_boundary_layer_diurnal" default="true">
+			With a sun to drive it ([member sky_clock] or a sun light), the boundary layer follows the day ([method get_boundary_layer_now]): by day the convective layer grows by encroachment with entrainment (Tennekes 1973) from the sensible heat of the net radiation, to 1 to 2 km by mid-afternoon in summer; at night it settles within about an hour to the stable depth [method stable_boundary_layer_depth], 100 to 300 m on a clear calm night (Stull 1988).
+		</member>
 		<member name="boundary_layer_height" type="float" setter="set_boundary_layer_height" getter="get_boundary_layer_height" default="1000.0">
-			Depth of the atmospheric boundary layer (m): the log law and the Ekman veer of [method get_wind_aloft] reach up to it.
+			Depth of the atmospheric boundary layer (m) with no sun to drive it or [member boundary_layer_diurnal] off: the log law and the Ekman veer of [method get_wind_aloft] reach up to it.
 		</member>
 		<member name="cloud_regime_from_weather" type="bool" setter="set_cloud_regime_from_weather" getter="is_cloud_regime_from_weather" default="true">
 			The low cloud follows the weather: its type eases from stratus (humid, calm, stable air) or stratocumulus (wind or drier air) at night and in the morning to [member cloud_type] as the ground heats, stays stratiform while it rains, and its base follows the condensation level (see [method get_cloud_base_now]). Stratocumulus decks break into closed cells, lined up into rolls along a mixing wind. Off, [member cloud_type] and [member cloud_base_height] are used as set.
@@ -1386,6 +1432,9 @@
 		<member name="smoke_in_pools" type="bool" setter="set_smoke_in_pools" getter="is_smoke_in_pools_enabled" default="true">
 			Smoke let out under a night's cold pool stays under its lid (Lavdas 1996; Achtemeier 2005): tens of times denser near the ground than the 2 km day layer's mix, carried down the slopes into the valleys by the drainage wind, and mixed up into the layer as the morning's mixing layer breaks the pool. Needs [member cold_pools].
 		</member>
+		<member name="snow_roughness_enabled" type="bool" setter="set_snow_roughness_enabled" getter="is_snow_roughness_enabled" default="true">
+			Snow burying the ground at the followed point (WorldSnow.depth_at) takes the roughness toward the snow's 0.5 mm ([method snow_roughness]): calmer gusts and a stronger wind near the ground over snow, as measured.
+		</member>
 		<member name="sun_drying" type="bool" setter="set_sun_drying" getter="get_sun_drying" default="true">
 			The sun dries wet surfaces: evaporation is Penman's combination of the net radiation (the sun's shortwave under the cloud shadow and the canopy, less the longwave loss; FAO-56) and the air's drying power, so puddles in sun go well before those in shade.
 		</member>
@@ -1414,7 +1463,7 @@
 			The climate of the place for [method get_season]: a [code]ClimateRecipe[/code], or any resource with its property names (temperature_january, temperature_july, lapse_rate_january, lapse_rate_july, reference_height, precipitation, precipitation_seasonality, precipitation_peak_month, rain_snow_threshold, daily_temperature_spread, melt_factor, soil_capacity, latitude). Without one, a temperate default (3 C in January, 22 C in July, 900 mm).
 		</member>
 		<member name="cloud_base_height" type="float" setter="set_cloud_base_height" getter="get_cloud_base_height" default="1500.0">
-			Height of the cloud base, in metres above y = 0.
+			Height of the cloud base, in metres above y = 0, in the default air (15 C, [member humidity] 0.45, whose condensation level it matches); with the cloud regime from the weather the base follows the air's condensation level from there.
 		</member>
 		<member name="cloud_churn" type="float" setter="set_cloud_churn" getter="get_cloud_churn" default="1.5">
 			How fast the cloud shapes change (m/s), with [member cloud_evolution]: the shape noise's two reads slide apart at this speed, so each cloud reshapes over a few minutes, and the edges' detail churns at twice it. The share of sky the clouds cover does not change with it.
@@ -1518,8 +1567,8 @@
 		<member name="haze_visibility" type="float" setter="set_haze_visibility" getter="get_haze_visibility" default="40.0">
 			Visibility (km) through the aerosol haze in dry air. Humid air lowers it as the aerosol swells.
 		</member>
-		<member name="humidity" type="float" setter="set_humidity" getter="get_humidity" default="0.7">
-			Relative humidity of the air, 0 to 1. Drier air dries surfaces faster. While it rains, the air is taken as at least 97%.
+		<member name="humidity" type="float" setter="set_humidity" getter="get_humidity" default="0.45">
+			Relative humidity of the air, 0 to 1. Drier air dries surfaces faster. While it rains, the air is taken as at least 97%. The default air (15 C, 45%) lifts a cloud base to about 1.5 km (125 m per kelvin of dew point depression), the default [member cloud_base_height]: a fair-weather afternoon.
 		</member>
 		<member name="painted_map" type="Texture2D" setter="set_painted_map" getter="get_painted_map">
 			An authored weather map over [member painted_map_rect], in the Nubis channels: R cloud cover (replaces [member cloud_cover]), G a scale on [member rain_rate], B cloud type.
@@ -1543,7 +1592,7 @@
 			Cells along each side of the map.
 		</member>
 		<member name="roughness_length" type="float" setter="set_roughness_length" getter="get_roughness_length" default="0.03">
-			Aerodynamic roughness length z0 of the ground, in metres: about 0.0002 over the sea, 0.03 over open land, 0.5 to 1 over a town. It sets how the wind slows near the ground and how gusty it is.
+			Aerodynamic roughness length z0 of the bare ground, in metres: about 0.0002 over the sea, 0.03 over open land, 0.5 to 1 over a town. It sets how the wind slows near the ground and how gusty it is. Snow burying it (WorldSnow.depth_at at the followed point) takes it toward the snow's 0.5 mm ([method get_roughness_now]).
 		</member>
 		<member name="season_anomaly" type="float" setter="set_season_anomaly" getter="get_season_anomaly" default="0.0">
 			How much warmer (K) this year runs than the [member climate]: with [member air_follows_climate] on, the air's offset from the climate's mean for the day; with it off, the live air temperature's departure from that mean, averaged over about a month of weather time while the map runs. Set it for a warm or cold spell or year.

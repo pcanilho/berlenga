@@ -221,7 +221,9 @@ render_mode blend_mix, cull_back, depth_draw_never;
 
 uniform float water_time = 0.0;
 uniform vec4 water_color : source_color = vec4(0.30, 0.40, 0.40, 0.35);
-uniform vec4 foam_color : source_color = vec4(0.92, 0.95, 0.97, 0.95);
+// Foam albedo: fresh dense whitecaps measure about 0.5, flat across the visible (Dierssen 2019, Front. Earth Sci.
+// 7:14, stage A); sRGB 0.735 is linear 0.5 (docs/ideas/water-parameters.md).
+uniform vec4 foam_color : source_color = vec4(0.735, 0.735, 0.735, 0.95);
 // Wet rock beside the water: a darkening veil, nearly matte (damp rock: roughness 0.6).
 uniform vec4 wet_color : source_color = vec4(0.02, 0.025, 0.03, 0.4);
 uniform float wet_margin = 0.6;
@@ -406,7 +408,7 @@ void PhysXWaterfalls3D::_build_face(const Dictionary &p_fall, Object *p_source) 
 	PackedFloat32Array wet_share;
 	float total = 0.0f;
 	for (int c = c0; c <= c1; c++) {
-		const float sh = MAX(share[c], 0.0f) * Math::pow(MAX(surface - lip[c].y, 0.01f), 5.0f / 3.0f);
+		const float sh = MAX(share[c], 0.0f) * Math::pow(MAX(float(surface - lip[c].y), 0.01f), 5.0f / 3.0f);
 		wet_share.push_back(sh);
 		total += sh;
 	}
@@ -706,7 +708,7 @@ void PhysXWaterfalls3D::_sky_spec(Face &r_face, int p_col, Object *p_source) {
 			for (float dist = 3.0f; dist < 400.0f; dist *= 1.6f) {
 				const Vector3 q = p + d * dist;
 				const float g = p_source->call("get_height", q);
-				hz = MAX(hz, Math::atan2(g - p.y, dist));
+				hz = MAX(hz, Math::atan2(float(g - p.y), float(dist)));
 			}
 			open += 1.0f - Math::sin(hz);
 		}

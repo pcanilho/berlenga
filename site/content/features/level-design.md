@@ -9,13 +9,14 @@ Each world system is a node set up in the inspector; systems find each other thr
 
 ## Editor tools
 
-- **Editor preview** (`generate_on_ready`, `water_on_ready`, `auto_rebuild`, `editor_preview`, `Landscape3D.quick_look`, `TerrainGenerator3D.cache_stages`): ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them. Sculpt, paint and keep-out edits update the generated world as you make them; long steps show a progress dialog with their stage, and ground still loading shows in the status bar.
+- **Editor preview** (`generate_on_ready`, `water_on_ready`, `auto_rebuild`, `editor_preview`, `Landscape3D.quick_look`, `TerrainGenerator3D.cache_stages`): ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them. Sculpt, paint and keep-out edits update the generated world as you make them, plant fields showing a thinned preview while you drag; long steps show a progress dialog with their stage, and ground still loading shows in the status bar.
 
   ![The editor with a generated world, three paint strokes on a sculpt layer raising a ridge, the painted height shown in orange](media/editor-sculpt.gif)
 
   *Sculpting a generated world in the editor: each stroke on the sculpt layer raises the ridge as it is painted.*
 
-- **Mask painting** (Paint Mask in the 3D toolbar): paint any `*_map` or `*_mask` slot on the ground with Add, Subtract, Replace and Smooth; each stroke is one undo step.
+- **Mask painting** (Paint Mask in the 3D toolbar): paint any `*_map` or `*_mask` slot on the ground with Add, Subtract, Replace and Smooth; each stroke is one undo step. Ctrl reverses, Shift smooths, Alt+click picks the value, [ and ] resize, Esc or right-click cancels.
+- **Outline fill** (`WorldFill3D`): grows its chosen field only inside its outline and keeps other plants out.
 - **Keep-out areas** (`WorldExclusion3D`): a closed curve, open track or box keeps plants, grass or stones out, with a soft edge.
 - **Hand-placed plants** (`PlacedPlant3D`): one plant of a species, with its footprint kept clear of procedural plants and stones.
 - **Biome map** (`biome_map`, `biome_channel`): fields share one painted map, a channel each; overlapping paint splits the ground.
@@ -24,6 +25,7 @@ Each world system is a node set up in the inspector; systems find each other thr
 ## Terrain
 
 - **Generate** (`TerrainGenerator3D`: `generate_on_ready`, Generate button): generates the ground when the scene opens and writes it into the ground node on Generate.
+- **Drawn rivers** (`TerrainRiver3D` under the generator): a drawn curve cuts a channel that only falls, with step pools and plunge pools on steep runs, and lays a river along it.
 - **Ranges and guides** (`ranges`, `TerrainGuide3D`: Raise, Lower, Bar, Coast, Beach): curves drawn with the Path3D editor shape the relief before erosion.
 - **Touch-ups** (`TerrainBrush3D` under the generator, `touch_up_changed`): brush nodes moved with the gizmo raise, lower or flatten ground; brush and sculpt strokes update only the ground they reach, and lakes and rivers re-solve around them.
 - **Painted maps** (`uplift_map`, `sea_map`): images over the generator's rectangle steer uplift and sea.

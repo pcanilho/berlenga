@@ -287,7 +287,7 @@ func _ready() -> void:
 			get_tree().quit()
 			return
 		if a.begins_with("--snowpress="):
-			await _snow_press_view(a.substr(12), OS.get_cmdline_user_args().has("--snow-off"))
+			await _snow_press_view(a.substr(12), OS.get_cmdline_user_args().has("--snow-off"), OS.get_cmdline_user_args().has("--pt"), OS.get_cmdline_user_args().has("--snow-wind"))
 			get_tree().quit()
 			return
 		if a.begins_with("--current="):
@@ -350,6 +350,8 @@ func _ready() -> void:
 	await _near_ground_tests()
 	await _spray_tests()
 	_eddy_tests()
+	await _boundary_layer_tests()
+	await _snow_roughness_tests()
 	await _shadow_budget_tests()
 	await _flicker_tests()
 	_relief_contract_tests()
@@ -745,6 +747,9 @@ class HillCloudStub extends WorldWeather:
 		return Vector3(6, 0, 0)
 	func _air_temperature_at(_p: Vector3) -> float:
 		return 8.0
+	# The hill cloud only: no shallow radiation mist over the valley (dry, windy, overcast).
+	func _ground_mist_at(_p: Vector3) -> float:
+		return 0.0
 
 
 class WashStub extends WorldWeather:
@@ -3385,6 +3390,64 @@ func _eddy_tests() -> void:
 	m.queue_free()
 
 
+# The boundary layer through a clear July day at 46 N in a light wind: the convective layer grows to 1 to 2 km by
+# mid-afternoon (Stull 1988) and settles to a stable layer of 100 to 300 m at night; the stable depth itself against
+# Zilitinkevich's formula worked by hand.
+func _boundary_layer_tests() -> void:
+	var by_hand: float = WeatherMap3D.stable_boundary_layer_depth(0.2, -30.0, 1.03e-4, 283.0)
+	var m := _new_map()
+	m.wind_speed = 3.0
+	m.cloud_cover = 0.0
+	m.humidity = 0.6
+	var c := _new_clock(7, 4.0)
+	m.sky_clock = m.get_path_to(c)
+	m.snap_to_settings()
+	await get_tree().physics_frame
+	var at := {}
+	var h := 4.0
+	while h < 28.0:
+		c.time_of_day = fmod(h, 24.0)
+		m.advance(900.0)
+		h += 0.25
+		for k in [9.0, 12.0, 15.0, 27.0]:
+			if absf(h - k) < 0.01:
+				at[k] = m.get_boundary_layer_now()
+	_check("boundary layer: stable depth by Zilitinkevich, the day's convective growth and the night's stable layer (Stull 1988)",
+			absf(by_hand - 85.0) < 5.0 and at[15.0] > 1000.0 and at[15.0] < 2200.0 and at[9.0] < at[12.0] and at[12.0] <= at[15.0] + 1.0 and at[27.0] > 60.0 and at[27.0] < 350.0,
+			"stable %.0f m by hand (85 wanted); %.0f m at 9 h, %.0f at noon, %.0f at 15 h, %.0f at 3 h" % [by_hand, at[9.0], at[12.0], at[15.0], at[27.0]])
+	m.queue_free()
+	c.queue_free()
+
+
+# Snow buries the ground's roughness: z0 goes from the ground's 0.03 m to the snow's 0.5 mm (Andreas 1987; Brock et al.
+# 2006) as the snow reaches the roughness elements' height (10 z0), and the gusts follow (sigma_u = 2.4 u*).
+func _snow_roughness_tests() -> void:
+	var bare: float = WeatherMap3D.snow_roughness(0.03, 0.0)
+	var half: float = WeatherMap3D.snow_roughness(0.03, 0.15)
+	var full: float = WeatherMap3D.snow_roughness(0.03, 0.5)
+	var m := _new_map()
+	m.wind_speed = 10.0
+	var walker := Node3D.new()
+	add_child(walker)
+	m.follow_target = m.get_path_to(walker)
+	walker.global_position = Vector3(50, 0, 0)
+	WorldContracts.set_snow(DeepSnowStub.new())
+	m.snap_to_settings()
+	m.advance(60.0)
+	var on_snow: float = m.get_roughness_now()
+	var sigma_snow: float = m.get_sigma_u(10.0)
+	walker.global_position = Vector3(-50, 0, 0)
+	m.advance(60.0)
+	var off_snow: float = m.get_roughness_now()
+	var sigma_bare: float = m.get_sigma_u(10.0)
+	WorldContracts.set_snow(null)
+	walker.queue_free()
+	m.queue_free()
+	_check("snow roughness: snow burying the ground takes z0 to 0.5 mm and the gusts calm by the log law",
+			is_equal_approx(bare, 0.03) and absf(half - sqrt(0.03 * 0.0005)) < 1e-4 and absf(full - 0.0005) < 1e-6 and absf(on_snow - 0.0005) < 1e-6 and absf(off_snow - 0.03) < 1e-6 and absf(sigma_snow - 0.96 / log(10.0 / 0.0005) * 10.0) < 0.01 and absf(sigma_bare - 0.96 / log(10.0 / 0.03) * 10.0) < 0.01,
+			"z0 %.4f bare, %.4f half buried, %.4f buried; the map %.4f on snow (sigma_u %.2f m/s), %.4f beside it (%.2f)" % [bare, half, full, on_snow, sigma_snow, off_snow, sigma_bare])
+
+
 # A slope rising 1 m in 10 along +x.
 class SlopeGround extends WorldGround:
 	func _height_at(p: Vector3) -> float:
@@ -3685,8 +3748,8 @@ func _shimmer_tests() -> void:
 
 
 # Snow on plants: a day of snowfall at -4 C, settled for a day, over grass, wheat and ferns.
-func _snow_press_view(path: String, off: bool) -> void:
-	get_viewport().size = Vector2i(1280, 720)
+func _snow_press_view(path: String, off: bool, pt := false, windy := false) -> void:
+	get_viewport().size = Vector2i(640, 360) if pt else Vector2i(1280, 720)
 	var ground_node := Node3D.new()
 	ground_node.set_script(load("res://flat_ground.gd"))
 	ground_node.name = "Ground"
@@ -3699,6 +3762,12 @@ func _snow_press_view(path: String, off: bool) -> void:
 	var m := _new_map()
 	m.temperature = -4.0
 	m.humidity = 0.9
+	if OS.get_cmdline_user_args().has("--snow-rough-off") and m.has_method("set_snow_roughness_enabled"):
+		m.snow_roughness_enabled = false
+	if windy:
+		# A fresh breeze over the snow: the grass bends with the mean wind near the ground, which the snow's
+		# roughness sets.
+		m.wind_speed = 9.0
 	m.set_physics_process_internal(false)
 	m.snap_to_settings()
 	m.advance(1.0)
@@ -3723,6 +3792,7 @@ func _snow_press_view(path: String, off: bool) -> void:
 		m.snap_to_settings()
 		m.advance(1.0)
 		snow.advance(24.0 * 3600.0)
+		m.advance(1.0)
 		print("snow depth %.2f m" % snow.get_depth_at(Vector3.ZERO))
 	var env := WorldEnvironment.new()
 	env.environment = Environment.new()
@@ -3756,10 +3826,17 @@ func _snow_press_view(path: String, off: bool) -> void:
 	cam.rotation_degrees = Vector3(-14, 0, 0)
 	add_child(cam)
 	cam.make_current()
+	if pt:
+		env.environment.pathtracing_samples_per_pixel = 16
+		env.environment.pathtracing_max_bounces = 2
 	for i in 40:
 		await RenderingServer.frame_post_draw
+	if pt:
+		env.environment.pathtracing_enabled = true
+		for i in 60:
+			await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(path)
-	print("saved ", path)
+	print("saved ", path, " z0 now ", m.get_roughness_now() if m.has_method("get_roughness_now") else m.roughness_length)
 
 
 # A stream 25 cm deep over z > 0 (towards the camera), running +x at 0.5 m/s, or still.
