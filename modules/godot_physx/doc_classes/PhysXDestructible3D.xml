@@ -127,6 +127,9 @@
 		<member name="anchor" type="int" setter="set_anchor" getter="get_anchor" enum="PhysXDestructible3D.Anchor" default="0">
 			Only used when [member dynamic] is [code]false[/code]: which of the remaining pieces stay in place once the object breaks. Single-chunk debris always falls. A piece counts as held when one of its chunks touches a held outer face of the intact mesh's bounds, in the node's local axes (left/right is -X/+X, bottom/top is -Y/+Y, back is -Z; the front never holds, the back only with [constant ANCHOR_BACK]). A piece that loses every held face falls, keeping its pose and velocity. See [enum Anchor].
 		</member>
+		<member name="anchored_chunks" type="PackedInt32Array" setter="set_anchored_chunks" getter="get_anchored_chunks" default="PackedInt32Array()">
+			Asset chunk indices held by the world whatever [member anchor] says, such as the chunks of a rock ledge that sit inside the hillside. A piece that carries one of them, or a chunk cut from one, stays static where it lay when the object breaks, and such a chunk broken off alone stays too (no shatter kick). Only pieces that carry none of them fall. Indices are those [method get_piece_chunks] returns.
+		</member>
 		<member name="asset_path" type="String" setter="set_asset_path" getter="get_asset_path" default="&quot;&quot;">
 			Legacy loading path: a [code].asset[/code] file (raw [code]NvBlastAsset[/code] bytes), paired with [member chunks_path]. Prefer [member blast_asset] for anything authored through the in-editor fracture dialog; this remains only for assets authored before [PhysXBlastAsset] existed as a real [Resource] type.
 		</member>
