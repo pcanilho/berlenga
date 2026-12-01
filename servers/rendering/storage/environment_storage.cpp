@@ -420,6 +420,25 @@ float RendererEnvironmentStorage::environment_get_fog_sky_affect(RID p_env) cons
 	return env->fog_sky_affect;
 }
 
+void RendererEnvironmentStorage::environment_set_fog_height_falloff(RID p_env, float p_falloff, float p_start) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->fog_height_falloff = MAX(p_falloff, 0.0f);
+	env->fog_height_start = MAX(p_start, 0.0f);
+}
+
+float RendererEnvironmentStorage::environment_get_fog_height_falloff(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.0);
+	return env->fog_height_falloff;
+}
+
+float RendererEnvironmentStorage::environment_get_fog_height_start(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.0);
+	return env->fog_height_start;
+}
+
 // Depth Fog
 
 void RendererEnvironmentStorage::environment_set_fog_depth(RID p_env, float p_curve, float p_begin, float p_end) {

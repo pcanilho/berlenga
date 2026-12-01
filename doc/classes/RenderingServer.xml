@@ -1388,6 +1388,15 @@
 				Configures fog depth for the specified environment RID. Only has an effect when the fog mode of the environment is [constant ENV_FOG_MODE_DEPTH]. See [code]fog_depth_*[/code] properties in [Environment] for more information.
 			</description>
 		</method>
+		<method name="environment_set_fog_height_falloff">
+			<return type="void" />
+			<param index="0" name="env" type="RID" />
+			<param index="1" name="falloff" type="float" />
+			<param index="2" name="start" type="float" />
+			<description>
+				Sets the exponential height fog's falloff (per meter) and start distance. Equivalent to [member Environment.fog_height_falloff] and [member Environment.fog_height_start].
+			</description>
+		</method>
 		<method name="environment_set_glow">
 			<return type="void" />
 			<param index="0" name="env" type="RID" />
