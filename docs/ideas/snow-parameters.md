@@ -1,0 +1,114 @@
+# Snow: where each physical parameter comes from (audit, 30 Nov 2026)
+
+Standing rule (30 Nov): every physical parameter comes from measured data (papers, tables, engine references),
+never a hand-tuned guess. This lists the snow module's physical values with their source, or "none" and the gap.
+Render and LOD knobs (mesh spacing, extents, update rates, budgets, particle counts) are not physical and are left out.
+
+Legend: **ok** measured source in code; **fixed** was a mismatch, now from data; **gap** no measured source yet
+(what data would set it); **propose** data exists but changing it alters the look, so it waits for a yes.
+
+## Fixed in this audit
+
+| Value | Was | Now | Source |
+|---|---|---|---|
+| Snow on bodies: fresh albedo | 0.85 | 0.84 | CLASS (Verseghy 1991), the cover's value |
+| Snow on bodies: albedo ageing | -0.004/h (+0.02/h wet), floor 0.55 | e-fold 100 h toward 0.70 dry / 0.50 wet | CLASS, the cover's relation (shared `SnowCover3D.aged_albedo`) |
+| Snow on bodies: new snow refresh | +30 per m of snow, cap 0.88 | 10 mm SWE restores fresh | CLASS, `SnowCover3D.refreshed_albedo` |
+| Snow on bodies: settling | toward 300 kg/m3 in 48 h, mass not kept | CLASS: toward the depth's maximum density, e-fold 100 h, mass kept (depth shrinks) | Verseghy 1991, `SnowCover3D.settled_density` |
+
+The bodies had a private copy of ageing and settling with made-up rates; they now call the cover's published
+relations (one snow model, per the connectivity rule). Bench: `snow --test=bodies` asserts the CLASS endpoints and
+that a body's snow ages as the cover's does.
+
+## Cover (SnowCover3D)
+
+| Parameter | Value | Source | Status |
+|---|---|---|---|
+| Fresh / old dry / old wet albedo | 0.84 / 0.70 / 0.50, e-fold 100 h | CLASS (Verseghy 1991) | ok |
+| Refresh snowfall | 10 mm SWE | CLASS | ok |
+| Settling | rho_max 450 (700 wet) - 204.7/d (1 - e^(-d/0.673)), 0.01/h | CLASS | ok |
+| New snow density | Hedstrom and Pomeroy 1998 | paper | ok |
+| Wind snow density | Crocus (Vionnet et al. 2012) | paper | ok |
+| Rain/snow split | Jennings et al. 2018 | paper | ok |
+| Melt: temperature factor, shortwave factor, threshold | 0.05 mm/(h C), 0.0094 mm m2/(h W), 1 C | ETI model, Pellicciotti et al. 2005 | ok |
+| Liquid holding capacity | 0.05 | not cited in code; within Coleou and Lesaffre 1998's measured irreducible water | ok (cite in code) |
+| Lapse rate | 6.5 C/km | standard atmosphere (ICAO) | ok |
+| Clear-sky beam | 1353 x 0.7^(AM^0.678) | Meinel and Meinel 1976 (their fit uses 1353, not today's 1361) | ok |
+| Diffuse share | 0.1 | not cited in code; clear-sky diffuse fraction is about 0.1-0.15 | gap: take it from the sky model's own diffuse (Perez et al. 1990) rather than a share |
+| Ice density, conductivity, latent heat | 917, 2.24 W/(m K), 3.34e5 J/kg | handbook (0 C) | ok |
+| Ice-air transfer | 20 W/(m2 K) | Ashton 1989: 10-30 | ok |
+| Salt freezing point | 0.0593 K per g/kg, eutectic -21.1 C | NaCl colligative, phase diagram | ok |
+| Bare lake ice decay | 5 mm ice per C day | none | gap: Hock 2003 lists 6.6-20 mm w.e. per C day for glacier ice; a lake-ice spring decay series (Bilello 1980; Ashton 1989) should set it |
+| Lake ice max | 1.5 m | none | gap: bounds from Stefan's law over a long winter; derive instead of capping |
+| Hoar: clear-sky net longwave, bulk C_E, break wind | 70 W/m2, 0.0015, 5 m/s | Hachikubo and Akitaya 1997; Colbeck 1988 | ok |
+| Hoar: pack heat to the surface | 5 W/(m2 K) | none | gap: from the pack's conductivity over its top layer (Sturm 1997), not a constant |
+| Hoar crystal height per kg/m2 | 70 mm | none | gap: Hachikubo and Akitaya 1997 measured mass vs size |
+| Crust density | 450 kg/m3 | Fierz et al. 2009 (MFcr) | ok |
+| Crust gain from refreezing | 250 kg/m3 | none | gap: from the refrozen water's mass in the layer (mass balance, no constant needed) |
+| Ponding at capillary barrier / on ice | 0.08 / 0.15 | Waldner et al. 2004 | ok |
+| Suncups: height, rate, smoothing | 0.3 m, 0.045/mm, 40 mm air, 10 mm rain | Rhodes et al. 1987; Betterton 2001 | ok |
+| Aerodynamic roughness | 0.5 mm | not cited in code; inside measured snow z0 (0.1-1 mm) | ok (cite in code) |
+| Air density | 1.3 kg/m3 | at -5 C, 1 atm | ok |
+| Drift threshold | 7 m/s | Li and Pomeroy 1997 (7.7 dry) | ok |
+| Drift repose, saturation length | 38 deg, 2 m | snow repose 35-45; saturation length not cited | gap for the length: Andreotti et al. 2010 / Sharma 2018 snow saltation saturation lengths |
+| Wind-laid snow density | 300 kg/m3 | not cited; inside wind slab densities (Crocus wind packing uses the same order) | ok (cite in code) |
+| Sastrugi: hard density, scour share | 250 kg/m3, 0.02 | none for the share | gap: Amory et al. 2016 sastrugi growth rates |
+| Cornice density / debris density | 450 / 500 kg/m3 | Vogel et al. 2012 for cornices; debris not cited | ok / gap (debris: Jomelli and Bertran 2001) |
+| Cornice crack refill rate | "as fast as" drift | none | gap |
+
+## Avalanche (SnowAvalanche3D)
+
+| Parameter | Value | Source | Status |
+|---|---|---|---|
+| Voellmy mu, xi (dry) | 0.2, 1500 m/s2 | RAMMS ranges | ok |
+| Flow density | 300 kg/m3 | RAMMS default | ok |
+| Wet mu, xi, density, cohesion | 0.4, 1000, 450, 300 Pa | RAMMS wet snow (Bartelt et al. 2012) | ok |
+| Weak layer strength | Jamieson and Johnston 2001 | paper | ok |
+| Trigger loads | Foehn 1987 | paper | ok |
+| Entrainment | 0.005 m per m/s per s | none | gap: Sovilla et al. 2006 measured erosion rates |
+| Glide rate, release glide | 0.5 m/day, 1 m | none | gap: Ancey and Bain 2015; Feick et al. 2012 glide records |
+| Powder cloud: speed, share, settle, deposit density | 10 m/s, 0.3, 6 s, 70 | none | gap: Sovilla et al. 2015 (powder cloud measurements, Vallee de la Sionne) |
+| Forest friction, detrainment | 0.2, 100 Pa | Feistl et al. 2014 | ok |
+| Stand damage pressure | 20 kPa | none | gap: tree breakage pressures (Feistl et al. 2015; Bartelt and Stoeckli 2001) |
+
+## Snow on bodies (SnowBodies3D)
+
+| Parameter | Value | Source | Status |
+|---|---|---|---|
+| Ageing, settling, refresh | see "Fixed" | CLASS | fixed |
+| Roof shape coefficient | Eurocode EN 1991-1-3 | standard | ok |
+| Slab cohesion | 250 Pa | none | gap: snow-roof adhesion (Taylor 1985) |
+| Shake shed threshold, rates | 0.5 g, 3/s/g, 0.08/s per m/s | none | gap: no measured shedding rates found yet |
+
+## Icicles (SnowIcicles3D)
+
+| Parameter | Value | Source | Status |
+|---|---|---|---|
+| Growth (tip, wall), air properties | Makkonen 1988; Short et al. 2006; handbook | papers | ok |
+| Spongy liquid fraction | 0.26 | Makkonen 1988 | ok |
+| Tip radius | 2.5 mm | Maeno et al. 1994 | ok |
+| Profile 3/4 power, root factor | Short, Baygents and Goldstein 2006; root factor holds the model's ice | paper | ok |
+| Ripples: wavelength, start length | 1 cm, 0.1 m | Chen and Morris 2010 | ok |
+| Wall wetted share | 0.25 | none | gap: Makkonen and Fujii 1993 length/diameter growth ratio |
+| Ripple slope, bulges, lumps, flutes | various | none (shape picks) | gap: Chen and Morris 2013 profiles |
+| Flexural strength | 1.7 MPa | Timco and O'Brien 1994 | ok |
+| Contact time | 10 ms | none | gap: Hertz contact time for a snowball on ice |
+| Root melt share, wet adhesion | 2, 20 kPa | none | gap: Jellinek 1959 measured adhesion vs temperature |
+| Landing break speed | 1.5 m/s | none | gap: drop tests of ice rods |
+| Impact pit depth | Uehara et al. 2003, mu = tan repose (1, the surface's loose-snow repose) | paper | ok |
+| Impact pit width | 1.3 x the piece | none | propose: Uehara et al. 2003 also measured crater diameter, 0.9 (rho_b/rho_g)^(1/4) D^(3/4) H^(1/4): about 15 cm for an 8 cm length from 2 m into new snow, three times today's |
+
+## Rime (SnowRime3D), clumps, surface
+
+| Parameter | Value | Source | Status |
+|---|---|---|---|
+| Rime density range | 100-890 kg/m3 | Macklin 1962; Makkonen 2000 | ok |
+| Rime accretion | Makkonen 2000 | paper | ok |
+| Rime melt | 4 mm/h per C | none | gap: 96 mm/day/C of rime is above Hock's 20 mm w.e. per C day for ice even at low rime density |
+| Clump degree-day factor | 4 mm/day/C | Hock 2003 (3-6) | ok |
+| Clump density | 400 kg/m3 | none | gap: snowball/sintered lump densities |
+| Bekker n, kc, kphi | 1.6, 4.37, 196.72 | Wong, Theory of Ground Vehicles (snow) | ok |
+| Boot contact area, walker mass | 0.035 m2, 75 kg | anthropometric | ok |
+| Compacted density | 450 kg/m3 | none | gap: boot-packed snow densities (Abele and Gow 1975) |
+| Rim share | 0.3 | none | gap |
+| Wall stand angles | 70, 62, 38 deg | Terzaghi / Rankine, snow repose | ok |
