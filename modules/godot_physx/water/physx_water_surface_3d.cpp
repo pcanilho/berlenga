@@ -254,10 +254,12 @@ uniform vec3 sediment_absorption = vec3(0.0);
 // blue body colour instead of black (pure water's molecular scattering is
 // about 0.001, 0.002, 0.005 from Smith and Baker 1981; fine particles in
 // coastal water add more, bluer the finer) -- and how much it keeps going
-// forward (Petzold's ocean measurements: ~0.9). Higher = milkier.
+// forward: Petzold's average-particle phase function has mean cosine 0.924 (Mobley, Ocean Optics Web Book,
+// "The Henyey-Greenstein phase function"); with pure water's own (symmetric) share of the scattering above, the
+// mix's is 0.90. Higher = milkier. Measured values: docs/ideas/water-parameters.md.
 uniform vec3 pathtraced_scattering = vec3(0.05, 0.08, 0.12);
 uniform vec3 sediment_scattering = vec3(0.0);
-uniform float pathtraced_scattering_anisotropy : hint_range(-0.9, 0.95) = 0.85;
+uniform float pathtraced_scattering_anisotropy : hint_range(-0.9, 0.95) = 0.9;
 uniform float pathtraced_roughness : hint_range(0.0, 1.0) = 0.02;
 // Under the path tracer the slopes finer than the pixel are drawn one facet per path from their Gaussian
 // (Cox and Munk 1954) instead of widening the GGX lobe, whose long tail of steep facets dimmed the grazing sea
@@ -1294,7 +1296,7 @@ float foam_at_with(vec2 world_xz, vec4 der, vec3 disp) {
 // The bubble plume's share under the water resting at world_xz, seen along view direction d through normal n:
 // the persistent foam read where the refracted view reaches the plume (two depths, so it reads soft and deep).
 float bubbles_under(vec2 world_xz, vec3 d, vec3 n) {
-	vec3 t = refract(d, n, 1.0 / 1.33);
+	vec3 t = refract(d, n, 1.0 / 1.333);
 	if (dot(t, t) < 1e-6) {
 		return 0.0;
 	}
@@ -1685,7 +1687,7 @@ vec3 uw_light_at_depth(float z) {
 
 // Fresnel reflectance of the water's underside (exact, unpolarised), 1 past the critical angle.
 float uw_fresnel_from_below(float cos_i) {
-	const float n1 = 1.33;
+	const float n1 = 1.333;
 	float sin_t2 = n1 * n1 * max(1.0 - cos_i * cos_i, 0.0);
 	if (sin_t2 >= 1.0) {
 		return 1.0;
@@ -1951,7 +1953,7 @@ void fragment() {
 		SPECULAR = 0.5;
 		METALLIC = 0.0;
 		TRANSMISSION = 1.0 - ah_foam;
-		IOR = 1.33;
+		IOR = 1.333;
 		ABSORPTION = (pathtraced_absorption + sediment_absorption);
 		SCATTERING = water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy);
 		SCATTERING_ANISOTROPY = water_medium_g(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy);
@@ -2155,7 +2157,7 @@ void fragment() {
 	float dist = distance(p_w, cam);
 	vec3 from_above = underwater_sky_radiance;
 	if (fresnel < 1.0) {
-		vec3 t = normalize(refract(d, n_w, 1.33));
+		vec3 t = normalize(refract(d, n_w, 1.333));
 		// The refracted ray read off the screen where it meets what is behind the surface (its depth
 		// straight behind; sky: far); off screen, the sky's radiance.
 		float reach = 200.0;
@@ -2299,7 +2301,7 @@ void fragment() {
 			vec3 st_w = pathtraced_absorption + sediment_absorption + water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy);
 			float lvl = MODEL_MATRIX[3].y + water_level;
 			base_rgb += seen * water_lamp_bed(bed_p, lvl, st_w, amb);
-			vec3 t_w = refract(normalize(p_s - CAMERA_POSITION_WORLD), world_normal, 1.0 / 1.33);
+			vec3 t_w = refract(normalize(p_s - CAMERA_POSITION_WORLD), world_normal, 1.0 / 1.333);
 			if (dot(t_w, t_w) > 1e-6) {
 				base_rgb += water_lamp_beams(p_s, t_w, distance(p_s, bed_p), lvl, st_w, water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy), water_medium_g(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy), water_jitter(FRAGCOORD.xy, TIME));
 			}
@@ -2427,7 +2429,7 @@ void fragment() {
 	SPECULAR = 0.5;
 	METALLIC = 0.0;
 	TRANSMISSION = 1.0 - foam;
-	IOR = 1.33;
+	IOR = 1.333;
 	ABSORPTION = (pathtraced_absorption + sediment_absorption);
 	SCATTERING = water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy) + vec3(bubble_scattering * bubbles * bubble_strength);
 	SCATTERING_ANISOTROPY = water_medium_g(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy);
@@ -7624,20 +7626,20 @@ void PhysXWaterSurface3D::_update_water_light(const Camera3D *cam) {
 	Vector3 sun_irradiance;
 	water_light_sun_travel = Vector3();
 	if (sun != nullptr && sun->is_visible_in_tree()) {
-		// Light travels along the light's -Z; refracted down into the water (Snell, IOR 1.33) and
+		// Light travels along the light's -Z; refracted down into the water (Snell, IOR 1.333) and
 		// thinned by the surface's Fresnel reflection. Raster lights are pi x energy in irradiance.
 		const Vector3 travel = -sun->get_global_transform().basis.get_column(2).normalized();
 		const float cos_i = -travel.y;
 		if (cos_i > 0.0f) {
 			water_light_sun_travel = travel;
 			const float sin_i = Math::sqrt(MAX(1.0f - cos_i * cos_i, 0.0f));
-			const float sin_t = sin_i / 1.33f;
+			const float sin_t = sin_i / 1.333f;
 			const float cos_t = Math::sqrt(MAX(1.0f - sin_t * sin_t, 0.0f));
 			Vector2 hz(travel.x, travel.z);
 			hz = hz.length() > 1e-6f ? hz.normalized() : Vector2();
 			sun_dir = Vector3(hz.x * sin_t, -cos_t, hz.y * sin_t);
-			const float rs = (cos_i - 1.33f * cos_t) / (cos_i + 1.33f * cos_t);
-			const float rp = (1.33f * cos_i - cos_t) / (1.33f * cos_i + cos_t);
+			const float rs = (cos_i - 1.333f * cos_t) / (cos_i + 1.333f * cos_t);
+			const float rp = (1.333f * cos_i - cos_t) / (1.333f * cos_i + cos_t);
 			const float transmit = 1.0f - 0.5f * (rs * rs + rp * rp);
 			const Color c = sun->get_color().srgb_to_linear() * sun->get_param(Light3D::PARAM_ENERGY) * Math::PI * transmit;
 			sun_irradiance = Vector3(c.r, c.g, c.b);

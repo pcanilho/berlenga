@@ -96,7 +96,7 @@ uniform bool sediment_on = false;
 uniform sampler2D sediment_tex : hint_default_black, filter_linear, repeat_disable;
 uniform vec2 sediment_range = vec2(0.0, 1.0);
 uniform int sediment_lanes = 1;
-uniform float pathtraced_scattering_anisotropy : hint_range(-0.9, 0.95) = 0.85;
+uniform float pathtraced_scattering_anisotropy : hint_range(-0.9, 0.95) = 0.9;
 uniform float pathtraced_roughness : hint_range(0.0, 1.0) = 0.03;
 // Ripples: cells per metre, and their slope in still water and per m/s of current
 // (faster water is rougher).
@@ -442,7 +442,7 @@ void fragment() {
 		SPECULAR = 0.5;
 		METALLIC = 0.0;
 		TRANSMISSION = 1.0 - ah_foam;
-		IOR = 1.33;
+		IOR = 1.333;
 		float ah_film = smoothstep(0.0, 0.12, ah_depth);
 		ABSORPTION = (pathtraced_absorption + ah_sed_abs) * ah_film;
 		SCATTERING = water_medium_scattering(pathtraced_scattering, ah_sed_sca, pathtraced_scattering_anisotropy) * ah_film;
@@ -632,7 +632,7 @@ void fragment() {
 	SPECULAR = 0.5;
 	METALLIC = 0.0;
 	TRANSMISSION = 1.0 - foam;
-	IOR = 1.33;
+	IOR = 1.333;
 	// Clear over the last few cm to the waterline: there the water is a film, but a ray let through it at a grazing
 	// angle can run on under the bank's ground through metres of the medium, tinting a dotted line along the shore.
 	float film = smoothstep(0.0, 0.12, depth);
@@ -677,7 +677,7 @@ void fragment() {
 			// Lamps above or in the stream: their light on the bed put right, and their beams in the water.
 			vec3 st_w = pathtraced_absorption + sed_abs + med_sca;
 			base_rgb += seen * water_lamp_bed(bed_p, v_world.y, st_w, amb);
-			vec3 t_w = refract(normalize(v_world - CAMERA_POSITION_WORLD), world_normal, 1.0 / 1.33);
+			vec3 t_w = refract(normalize(v_world - CAMERA_POSITION_WORLD), world_normal, 1.0 / 1.333);
 			if (dot(t_w, t_w) > 1e-6) {
 				base_rgb += water_lamp_beams(v_world, t_w, distance(v_world, bed_p), v_world.y, st_w, med_sca, med_g, water_jitter(FRAGCOORD.xy, TIME));
 			}
