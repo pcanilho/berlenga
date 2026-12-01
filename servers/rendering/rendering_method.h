@@ -215,6 +215,9 @@ public:
 	virtual float environment_get_fog_height_density(RID p_env) const = 0;
 	virtual float environment_get_fog_aerial_perspective(RID p_env) const = 0;
 	virtual float environment_get_fog_sky_affect(RID p_env) const = 0;
+	virtual void environment_set_fog_height_falloff(RID p_env, float p_falloff, float p_start) = 0;
+	virtual float environment_get_fog_height_falloff(RID p_env) const = 0;
+	virtual float environment_get_fog_height_start(RID p_env) const = 0;
 
 	// Depth Fog
 	virtual void environment_set_fog_depth(RID p_env, float p_curve, float p_begin, float p_end) = 0;

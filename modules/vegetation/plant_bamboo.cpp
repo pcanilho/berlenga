@@ -362,7 +362,10 @@ Ref<ArrayMesh> PlantGenerator::make_leaf_mesh(Preset p_preset, const Dictionary 
 	m->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
 	m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
 	m->set_feature(BaseMaterial3D::FEATURE_BACKLIGHT, true);
-	m->set_backlight(c * 0.6f);
+	// BACKLIGHT is transmittance relative to the albedo (raster and path traced): c * 0.6 let 1 to 2 percent through
+	// and backlit leaves flew past near-black. A thin fresh leaf transmits about as much as it reflects (PROSPECT
+	// spectra, Jacquemoud and Ustin 2019), as the trees' leaves (tree_generator.cpp, trees.md 5bj).
+	m->set_backlight(Color(0.55f, 0.85f, 0.35f).linear_to_srgb());
 	m->set_roughness(0.6f);
 	m->set_specular(0.35f);
 	mesh->surface_set_material(0, m);

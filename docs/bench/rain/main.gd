@@ -81,6 +81,27 @@ func _check(label: String, ok: bool, detail: String) -> void:
 		fails += 1
 
 
+# The rain's physical values against the measurements they come from (docs/ideas/param-audit-valence.md).
+func _check_measured() -> void:
+	# Gunn and Kinzer (1949), terminal speed of drops in still air at sea level (m/s by diameter, mm).
+	var gk := {1.0: 4.03, 2.0: 6.49, 3.0: 8.06, 4.0: 8.83, 5.0: 9.09}
+	var worst := 0.0
+	for d in gk:
+		worst = maxf(worst, absf(RainFall3D.terminal_velocity(d) / gk[d] - 1.0))
+	_check("drop speeds match Gunn and Kinzer (1949) within 2%", worst < 0.02, "worst %.1f%%" % (worst * 100.0))
+	# Marshall and Palmer (1948): N0 = 8000 per m3 per mm, slope 4.1 R^-0.21 per mm; all drops at 10 mm/h.
+	var n_mp := 8000.0 / (4.1 * pow(10.0, -0.21))
+	var n := RainFall3D.drop_number_density(10.0, 0.0)
+	_check("drop count matches Marshall and Palmer (1948)", absf(n / n_mp - 1.0) < 0.01, "%.0f per m3 at 10 mm/h (M-P %.0f)" % [n, n_mp])
+	# Jennings et al. (2018): half rain, half snow at 1.38 C in 90% humidity, 2.0 C in 80%.
+	var r90 := WeatherMap3D.rain_fraction(1.376, 0.9)
+	var r80 := WeatherMap3D.rain_fraction(2.014, 0.8)
+	_check("rain-snow line matches Jennings et al. (2018)", absf(r90 - 0.5) < 0.01 and absf(r80 - 0.5) < 0.01, "%.3f at 1.38 C 90%%, %.3f at 2.01 C 80%%" % [r90, r80])
+	# Koschmieder (1924): extinction 3.912 / visibility for a 2% contrast threshold; dry 40 km air.
+	var s := WeatherMap3D.aerosol_extinction(40.0, 0.0)
+	_check("haze matches Koschmieder's visibility (1924)", absf(s / (3.912 / 40000.0) - 1.0) < 0.001, "%s per m for 40 km" % str(s))
+
+
 func _weather(temperature: float, r: float) -> WeatherMap3D:
 	var w := WeatherMap3D.new()
 	w.extent = 4096.0
@@ -105,6 +126,7 @@ func _set_rain(w: WeatherMap3D, r: float) -> void:
 
 
 func _run_tests() -> void:
+	_check_measured()
 	var p := Vector3.ZERO
 	# Phase with height: 2 C at the ground, 6.5 K/km.
 	var w := _weather(2.0, 5.0)

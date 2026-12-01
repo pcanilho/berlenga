@@ -13,6 +13,18 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="get_climate_ela" qualifiers="const">
+			<return type="float" />
+			<description>
+				Today's equilibrium line altitude from [member climate_recipe], m: the summer (June to August) temperature at which its annual precipitation balances melt, [code]P = 645 + 296 T + 9 T²[/code] (Ohmura, Kasser and Funk 1992), at the height the recipe's summer reaches it. NAN without a recipe.
+			</description>
+		</method>
+		<method name="get_glacial_ela_used" qualifiers="const">
+			<return type="float" />
+			<description>
+				The equilibrium line the ice ages use: [member glacial_ela], or the climate's less [member glacial_ela_depression].
+			</description>
+		</method>
 		<method name="add_hole">
 			<return type="bool" />
 			<param index="0" name="box" type="Transform3D" />
@@ -992,6 +1004,13 @@
 			If [code]true[/code], the last glaciation's steady-ice solves run until the ice balances its mass to within 0.5 m a year, instead of a fixed count of pseudo steps that stop before the ice settles: nonlinear projected Gauss-Seidel with multigrid cycles, and ice thicknesses at the cell faces that conserve mass over steep beds (Jarosch, Schoof and Anslow 2013). Each solve stops after 300 cycles: next to a trench the erosion has cut deep under a cliff the ice settles slowly, and there it is left close to balance rather than exactly balanced (on the hanging valley bench, 29 m a year at the worst 0.2% of the ice nodes, against well over 1000 m a year without this). Earlier ice ages keep the quick steps. The glacial terrain changes a little and the glacial stage takes several times longer.
 		</member>
 		<member name="glacial_ela" type="float" setter="set_glacial_ela" getter="get_glacial_ela" default="500.0">
+			The ice ages' equilibrium line altitude, m, unless [member glacial_ela_from_climate] takes it from the climate.
+		</member>
+		<member name="glacial_ela_depression" type="float" setter="set_glacial_ela_depression" getter="get_glacial_ela_depression" default="900.0">
+			How far the ice ages' equilibrium line stands below today's, m (the last glacial maximum's mid-range, Hooke 2011).
+		</member>
+		<member name="glacial_ela_from_climate" type="bool" setter="set_glacial_ela_from_climate" getter="get_glacial_ela_from_climate" default="false">
+			If [code]true[/code] and a [member climate_recipe] is set, the ice ages use [method get_climate_ela] less [member glacial_ela_depression] instead of [member glacial_ela].
 		</member>
 		<member name="glacial_enabled" type="bool" setter="set_glacial_enabled" getter="is_glacial_enabled" default="true">
 			If [code]true[/code], ice ages: glaciers grow where the ground stands above the equilibrium line ([code]glacial_ela[/code]), carve troughs and cirques over part of the run ([code]glacial_share[/code]), and the last glaciation leaves its basins as lakes. Adds tens of seconds to [method generate].
@@ -1215,7 +1234,7 @@
 			When the spray map is larger than 2048 x 2048 cells, the shader global [code]terrain_spray_potential[/code] holds only 2048 x 2048 cells round the camera (block aligned, moved when the camera leaves its middle half); outside [code]terrain_spray_rect[/code] shaders read no spray. Off: the whole map as one texture. Small worlds always get the whole map.
 		</member>
 		<member name="spring_infiltration" type="float" setter="set_spring_infiltration" getter="get_spring_infiltration" default="0.35">
-			Share of the water yield that soaks into a hard band where it is at the surface, feeding [method get_contact_springs].
+			Share of the water yield that soaks into a hard band where it is at the surface, feeding [method get_contact_springs]. Measured: the base flow index of permeable sandstone catchments, 0.70 to 0.80 (Institute of Hydrology, Low Flow Studies Report 3, 1980, table 3.3; oolitic limestone 0.85 to 0.95, chalk 0.90 to 0.98).
 		</member>
 		<member name="spring_lines" type="bool" setter="set_spring_lines" getter="get_spring_lines" default="true">
 			Springs where hard bands crop out over soft rock ([method get_contact_springs]), and falls that start on a face from them and from karst resurgences, in [method get_waterfalls].
@@ -1224,7 +1243,7 @@
 			Mean discharge in m³/s below which a contact spring is a seep and is left out.
 		</member>
 		<member name="spring_recession" type="float" setter="set_spring_recession" getter="get_spring_recession" default="60.0">
-			Days, the recession constant of a band's aquifer: longer evens the springs' flow over the year.
+			Days, the recession constant of a band's aquifer: longer evens the springs' flow over the year. Measured contact springs in hard rock recede with Maillet coefficients of 0.003 to 0.043 a day, 23 to 333 days (Gargini et al. 2021, Hydrogeology Journal 29); chalk about 104 days (Wesselink and Gustard 1992).
 		</member>
 		<member name="steps" type="int" setter="set_steps" getter="get_steps" default="300">
 			Time steps to simulate (on the coarsest grid when [member coarse_levels] coarsens).

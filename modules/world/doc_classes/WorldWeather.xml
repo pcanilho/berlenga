@@ -242,6 +242,14 @@
 				Override in a stub: [method season_at].
 			</description>
 		</method>
+		<method name="_set_ground_mist_near" qualifiers="virtual">
+			<return type="void" />
+			<param index="0" name="centre" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<description>
+				Override in a stub to replace [method set_ground_mist_near].
+			</description>
+		</method>
 		<method name="_smoke_at" qualifiers="virtual const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -295,6 +303,13 @@
 			<return type="float" />
 			<description>
 				Override in a stub: [method time_scale].
+			</description>
+		</method>
+		<method name="_ground_mist_at" qualifiers="virtual const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				Override for [method ground_mist_at].
 			</description>
 		</method>
 		<method name="_valley_fog_top_at" qualifiers="virtual const">
@@ -460,6 +475,13 @@
 				The terrain height the weather sees under the point, in meters (its wind terrain, else its ground height). Default 0.
 			</description>
 		</method>
+		<method name="ground_mist_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				How far the shallow radiation mist over open ground has formed at [param position], [code]0.0[/code] to [code]1.0[/code]: it forms on humid, calm, clear nights and goes after sunrise or in a wind. [code]-1.0[/code] where the producer draws none (with no producer, or [member WeatherMap3D.ground_mist] off). [VegetationMist3D] follows it.
+			</description>
+		</method>
 		<method name="ground_water_input_at" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -591,6 +613,14 @@
 			<param index="1" name="day" type="int" default="-1" />
 			<description>
 				The season's state at the point's height on a day of the year (below 1: today), with the live departure from the climate: phenology, snowpack, soil frost (the keys of WeatherMap3D.get_season), and for today the place's latest late frost ([code]leaf_frost[/code], [code]leaf_frost_forcing[/code], [code]leaf_frost_days[/code]; WeatherMap3D.late_frost). Default: the default climate.
+			</description>
+		</method>
+		<method name="set_ground_mist_near">
+			<return type="void" />
+			<param index="0" name="centre" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<description>
+				Tells the producer where a near-field mist is (a [VegetationMist3D] fluid patch round [param centre], [param radius] m): its own ground mist ([method ground_mist_at]) leaves the inside to it. [param radius] [code]0.0[/code]: none.
 			</description>
 		</method>
 		<method name="smoke_at" qualifiers="const">

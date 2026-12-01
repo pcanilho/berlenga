@@ -356,6 +356,7 @@ global uniform vec4 terrain_canopy_rect; // x, z, width, depth (m); width 0: no 
 uniform float tm_canopy_start = 5000.0;
 uniform float tm_canopy_fade = 1000.0;
 uniform float tm_canopy_shade = 0.8;
+uniform float tm_canopy_specular = 0.42;
 )";
 		if (canopy_start_from_trees) {
 			// Where the vegetation's trees end (VegetationField3D.get_tree_reach; 0: none published).
@@ -3224,7 +3225,7 @@ void fragment() {
 		}
 		c += R"(				albedo = mix(albedo, cn_c * tm_canopy_shade, cn_k);
 				rough = mix(rough, 0.9, cn_k);
-				specular = mix(specular, 0.35, cn_k);
+				specular = mix(specular, tm_canopy_specular, cn_k);
 				sn = normalize(mix(sn, cn_nrm, cn_k));
 			}
 		}
@@ -3448,6 +3449,7 @@ void TerrainMaterial3D::_update_params() {
 		set_shader_parameter("tm_canopy_start", canopy_start);
 		set_shader_parameter("tm_canopy_fade", canopy_fade);
 		set_shader_parameter("tm_canopy_shade", canopy_shade);
+		set_shader_parameter("tm_canopy_specular", canopy_specular);
 	}
 	for (int i = 0; i < LAYER_MAX; i++) {
 		const String n = LAYER_NAMES[i];
@@ -3776,6 +3778,7 @@ MAT_SETTER(float, far_fade, MAX(p_value, 1.0f))
 MAT_SETTER(float, canopy_start, MAX(p_value, 0.0f))
 MAT_SETTER(float, canopy_fade, MAX(p_value, 1.0f))
 MAT_SETTER(float, canopy_shade, CLAMP(p_value, 0.0f, 1.0f))
+MAT_SETTER(float, canopy_specular, CLAMP(p_value, 0.0f, 1.0f))
 void TerrainMaterial3D::set_canopy_start_from_trees(bool p_value) {
 	canopy_start_from_trees = p_value;
 	update_shader();
@@ -3977,6 +3980,7 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_PROP(Variant::FLOAT, canopy_start, get_canopy_start, PROPERTY_HINT_RANGE, "0,20000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::FLOAT, canopy_fade, get_canopy_fade, PROPERTY_HINT_RANGE, "1,5000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::FLOAT, canopy_shade, get_canopy_shade, PROPERTY_HINT_RANGE, "0,1,0.01")
+	BIND_PROP(Variant::FLOAT, canopy_specular, get_canopy_specular, PROPERTY_HINT_RANGE, "0,1,0.01")
 	BIND_PROP(Variant::BOOL, cliff_self_shadow, is_cliff_self_shadow, PROPERTY_HINT_NONE, "")
 #undef BIND_PROP
 

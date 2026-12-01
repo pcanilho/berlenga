@@ -54,7 +54,7 @@ private:
 	float fuel_mass = 0.0f; // kg; 0: from the bounds (wood at 500 kg/m3, a third of the box)
 	float heat_release = 150.0f; // kW/m2 of burning surface
 	float flame_spread = 0.04f; // m/s over the surface (upward spread is fast, lateral slow)
-	float ignition_temperature = 350.0f; // C
+	float ignition_temperature = 350.0f; // C: wood's piloted ignition, about 350 C (Babrauskas, Ignition Handbook, 2003)
 	float flame_strength = 1.0f;
 	bool embers = true;
 	float ember_rate = 30.0f; // embers a second per MW

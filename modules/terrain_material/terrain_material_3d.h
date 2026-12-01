@@ -159,6 +159,9 @@ private:
 	float canopy_start = 5000.0; // without a published tree reach
 	float canopy_fade = 1000.0;
 	float canopy_shade = 0.8;
+	// Crowns' Fresnel at normal incidence as SPECULAR (F0 = 0.16 s^2): leaf material n = 1.4 (PROSPECT, Jacquemoud and
+	// Baret 1990), F0 = ((n - 1) / (n + 1))^2 = 0.028.
+	float canopy_specular = 0.42;
 	bool ground_deform_enabled = true;
 	bool sky_occlusion_enabled = true;
 	float sky_occlusion = 1.0f;
@@ -249,6 +252,8 @@ public:
 	float get_canopy_fade() const { return canopy_fade; }
 	void set_canopy_shade(float p_value);
 	float get_canopy_shade() const { return canopy_shade; }
+	void set_canopy_specular(float p_value);
+	float get_canopy_specular() const { return canopy_specular; }
 	void set_wetness_enabled(bool p_enabled);
 	bool is_wetness_enabled() const { return wetness_enabled; }
 	void set_salt_bloom(bool p_enabled);

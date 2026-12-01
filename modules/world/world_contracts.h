@@ -56,6 +56,8 @@ public:
 	virtual float contract_glaze_at(const Vector3 &p_position) const { return 0.0f; } // mm of radial clear ice on exposed twigs
 	virtual Vector3 contract_rime_at(const Vector3 &p_position) const { return Vector3(); } // mm of rime on exposed twigs, along the way it grew (into the wind)
 	virtual float contract_valley_fog_top_at(const Vector3 &p_position) const { return -Math::INF; } // m, the top of valley (radiation) fog over the point
+	virtual float contract_ground_mist_at(const Vector3 &p_position) const { return -1.0f; } // 0..1, the shallow radiation mist formed over open ground; < 0: not known
+	virtual void contract_set_ground_mist_near(const Vector3 &p_centre, float p_radius) {} // a near-field mist's patch, which the producer's own mist leaves to it; radius 0: none
 	virtual Vector3 contract_mean_wind_at(const Vector3 &p_position) const { return Vector3(); } // m/s at 10 m, no gusts
 	virtual Vector3 contract_wind_aloft_at(const Vector3 &p_position, float p_altitude) const { return Vector3(); } // m/s, free air
 	virtual float contract_terrain_lee_at(const Vector3 &p_position) const { return NAN; } // rad, Winstral's Sx; NaN: no terrain wind there
@@ -122,6 +124,8 @@ protected:
 	GDVIRTUAL1RC(float, _glaze_at, Vector3)
 	GDVIRTUAL1RC(Vector3, _rime_at, Vector3)
 	GDVIRTUAL1RC(float, _valley_fog_top_at, Vector3)
+	GDVIRTUAL1RC(float, _ground_mist_at, Vector3)
+	GDVIRTUAL2(_set_ground_mist_near, Vector3, float)
 	GDVIRTUAL1RC(Vector3, _mean_wind_at, Vector3)
 	GDVIRTUAL2RC(Vector3, _wind_aloft_at, Vector3, float)
 	GDVIRTUAL1RC(float, _terrain_lee_at, Vector3)
@@ -187,6 +191,12 @@ public:
 	// Valley fog: the absolute height of the radiation fog's top over the point (it fills the cold pools of clear calm
 	// nights where their air reaches its dew point), -INF where there is none.
 	float valley_fog_top_at(const Vector3 &p_position) const;
+	// Ground mist: how far the shallow radiation mist over open ground has formed (0..1; the night's humidity, calm,
+	// clear sky and the sun), -1 where the producer does not draw one.
+	float ground_mist_at(const Vector3 &p_position) const;
+	// A near-field mist (VegetationMist3D's fluid patch) round p_centre: the producer's ground mist leaves its inside to
+	// it. Radius 0: none.
+	void set_ground_mist_near(const Vector3 &p_centre, float p_radius);
 	Vector3 mean_wind_at(const Vector3 &p_position) const;
 	Vector3 wind_aloft_at(const Vector3 &p_position, float p_altitude) const;
 	float terrain_lee_at(const Vector3 &p_position) const;
@@ -1179,9 +1189,10 @@ public:
 	// rise 100 m up, the bands a scribble of short dashes wherever the slope varied.
 	static constexpr float TERRACETTE_SPACING = 3.4f; // Along a 36 degree slope, m (closer on steeper ground).
 	static constexpr float TERRACETTE_RISE = 2.0f; // Height from one tread to the next, m.
-	// The tread's share of each step's phase: level treads of about a metre and risers some 10 degrees steeper than the
-	// slope at 35 degrees (0.6 m steps); at 0.185 the risers stood only 4 degrees steeper and the steps barely read.
-	static constexpr float TERRACETTE_TREAD = 0.3f;
+	// The tread's share of each step's phase: treads of 0.95 m along a 36 degree slope (measured treads and risers
+	// generally under 1 m, Weihs and Shroder 2011; at 0.3 they were 1.02 m) and risers some 9 degrees steeper than the
+	// slope; at 0.185 the risers stood only 4 degrees steeper and the steps barely read.
+	static constexpr float TERRACETTE_TREAD = 0.28f;
 	static Vector3 terracette_at(const Vector3 &p_position, const Vector2 &p_gradient);
 	// The ground's steps (the relief every reader draws): the profile is level over the tread and climbs over the
 	// riser, less its mean, so the ground keeps its height on average; box-filtered over p_width metres along the fall

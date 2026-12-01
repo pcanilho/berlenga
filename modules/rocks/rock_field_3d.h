@@ -667,7 +667,7 @@ private:
 	LocalVector<ObjectID> breakables;
 	int break_pieces = 10;
 	real_t break_prepare_radius = 6.0;
-	real_t break_density = 2650.0;
+	real_t break_density = 0.0; // kg/m3; 0: each rock type's measured density (RockGenerator::get_density)
 	void _start_fracture(uint64_t p_key);
 	bool _finish_fracture(uint64_t p_key, bool p_wait);
 	void _update_breakable();
@@ -1130,7 +1130,7 @@ public:
 	int get_break_pieces() const { return break_pieces; }
 	void set_break_prepare_radius(real_t p_radius) { break_prepare_radius = MAX(p_radius, real_t(0.0)); }
 	real_t get_break_prepare_radius() const { return break_prepare_radius; }
-	void set_break_density(real_t p_density) { break_density = MAX(p_density, real_t(1.0)); }
+	void set_break_density(real_t p_density) { break_density = MAX(p_density, real_t(0.0)); }
 	real_t get_break_density() const { return break_density; }
 	Node *break_stone(const Vector3 &p_position, real_t p_damage = 10.0, real_t p_radius = 1.0);
 	void restore_broken();
