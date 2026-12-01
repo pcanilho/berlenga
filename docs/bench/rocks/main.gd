@@ -2553,11 +2553,20 @@ func _ledge_fall(cliff: Array) -> void:
 			check(under == 0, "ledge fall: the fallen part lands on the ground (%.1f m down, %d under the ground)" % [drop, under])
 
 func _pieces_centre(node: Node) -> Vector3:
+	# The pieces' centre of mass: a piece's transform origin is its actor's frame (the stone's mesh origin, shared by
+	# every piece when it splits), so their plain mean jumped by a metre or two the tick it broke (an 80 m/s "speed").
 	var c := Vector3.ZERO
+	var m := 0.0
 	var n: int = node.get_piece_count()
 	for i in n:
-		c += node.get_piece_transform(i).origin
-	return c / maxf(n, 1)
+		var pm: float = node.get_piece_mass(i)
+		c += node.get_piece_center(i) * pm
+		m += pm
+	if m <= 0.0:
+		for i in n:
+			c += node.get_piece_transform(i).origin
+		return c / maxf(n, 1)
+	return c / m
 
 
 # --plants: the stand's crevice plants between the field's stones round the spot (docs/ideas/vegetation.md,
@@ -2878,6 +2887,25 @@ func _test_parts() -> void:
 		var d: float = RockGenerator.get_density(ti)
 		var rg: Array = dens_range[TYPES[ti]]
 		check(d >= rg[0] and d <= rg[1], "%s density %.0f kg/m3 in the measured %d-%d" % [TYPES[ti], d, rg[0], rg[1]])
+	# Fresh granite fragments (no beds or cleavage) average about 2 : sqrt 2 : 1, b/a 0.71 and c/a 0.5 (Fujiwara et al.
+	# 1978; Michikami et al. 2016): the mean of 40 rockfall and scree shapes within 0.07 of it.
+	for fam in [RockGenerator.FAMILY_ROCKFALL, RockGenerator.FAMILY_SCREE]:
+		var sba := 0.0
+		var sca := 0.0
+		var nf := 40
+		for i in nf:
+			var fg := RockGenerator.new()
+			fg.rock_type = RockGenerator.ROCK_GRANITE
+			fg.family = fam
+			fg.seed = 1000 + i
+			fg.detail = 0.3
+			fg.lods = false
+			var fax: Vector3 = fg.generate().get_meta("rock_axes")
+			var fa: float = maxf(fax.x, maxf(fax.y, fax.z))
+			var fc: float = minf(fax.x, minf(fax.y, fax.z))
+			sba += (fax.x + fax.y + fax.z - fa - fc) / fa
+			sca += fc / fa
+		check(absf(sba / nf - 0.71) < 0.07 and absf(sca / nf - 0.5) < 0.07, "granite %s fragments: mean b/a %.2f, c/a %.2f (measured about 0.71, 0.5)" % [FAMILIES[fam], sba / nf, sca / nf])
 	# 0. Measured parameters: the beach median size against Bujan, Cox and Masselink 2019's slope and size curve
 	# (tan beta, D50 mm), within 5 %, rising with slope and held past the data.
 	var bujan := [[0.06, 0.25], [0.09, 0.5], [0.11, 1.0], [0.13, 2.0], [0.14, 4.0], [0.15, 8.0], [0.16, 16.0], [0.18, 64.0], [0.2, 256.0]]
@@ -3066,11 +3094,16 @@ func _test() -> void:
 	check(ctex != null and damp_n > 0 and rocks.get_last_contact_usec() > 0, "ground contact: map drawn in %d ms (%.1f ms on the worker), %d damp samples" % [Time.get_ticks_msec() - ct0, rocks.get_last_contact_usec() / 1000.0, damp_n])
 	# Landforms: hoodoo rows on the steep soft beds, pavement on flat bare limestone; each kind somewhere.
 	var kinds := {}
+	var fins_off_sandstone := 0
 	for s in rocks.get_stones(RockField3D.LAYER_LANDFORM, wr):
 		kinds[s["family"]] = int(kinds.get(s["family"], 0)) + 1
+		if int(s["family"]) == RockGenerator.FAMILY_FIN and int(s.get("rock_type", RockGenerator.ROCK_SANDSTONE)) != RockGenerator.ROCK_SANDSTONE:
+			fins_off_sandstone += 1
+	# Fins are jointed sandstone (Arches, Canyonlands): none in other rock. This granite and limestone world has none.
+	check(fins_off_sandstone == 0, "landforms: no fins outside sandstone (%d)" % fins_off_sandstone)
 	# Pavement wants flat bare limestone benches and potholes level bedrock stream beds, which this steep, coarse
-	# test world nearly lacks: they are counted, not required.
-	check(kinds.has(RockGenerator.FAMILY_HOODOO) and kinds.has(RockGenerator.FAMILY_FIN), "landforms: %d hoodoos, %d fins, %d pavement patches, %d pothole slabs, %d goblins, %d cave mouths" % [kinds.get(RockGenerator.FAMILY_HOODOO, 0), kinds.get(RockGenerator.FAMILY_FIN, 0), kinds.get(RockGenerator.FAMILY_PAVEMENT, 0), kinds.get(RockGenerator.FAMILY_POTHOLE, 0), kinds.get(RockGenerator.FAMILY_GOBLIN, 0), kinds.get(RockGenerator.FAMILY_CAVE_MOUTH, 0)])
+	# test world nearly lacks, and fins sandstone it has none of: they are counted, not required.
+	check(kinds.has(RockGenerator.FAMILY_HOODOO), "landforms: %d hoodoos, %d fins, %d pavement patches, %d pothole slabs, %d goblins, %d cave mouths" % [kinds.get(RockGenerator.FAMILY_HOODOO, 0), kinds.get(RockGenerator.FAMILY_FIN, 0), kinds.get(RockGenerator.FAMILY_PAVEMENT, 0), kinds.get(RockGenerator.FAMILY_POTHOLE, 0), kinds.get(RockGenerator.FAMILY_GOBLIN, 0), kinds.get(RockGenerator.FAMILY_CAVE_MOUTH, 0)])
 	# Cave holes: each cave mouth opens the ground inside its passage (TerrainGenerator3D.add_hole), Landscape3D leaves
 	# those quads out, and a Terrain3D (here a stand-in with the addon's calls) gets them in its control map.
 	var caves := int(kinds.get(RockGenerator.FAMILY_CAVE_MOUTH, 0))

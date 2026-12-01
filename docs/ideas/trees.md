@@ -4440,3 +4440,25 @@ from vertex() as a varying.
   Niinemets 2010). Translucency was already there (5bj, backlight 0.55/0.85/0.35 of the albedo): the docs frame is
   lit from behind the camera, so it shows the leaves' undersides in reflected light; with the sun behind the crown the
   leaves glow. The big leaf is 10-14 cm (real oak 7-14 cm), about 1 m from the camera.
+
+### 5bo. Moso grove edge shrubs (1 Dec; vegetation's gap, Paulo picked "grove edge regrowth" for the bamboo meadow)
+
+The leafy wall along a moso bamboo grove's lit edge is its shrub mantle. Measured moso understoreys in Anji, Zhejiang
+(Fu et al. 2026, Plants 15: 258, Table 1, importance values %): Camellia sinensis 26.3, Loropetalum chinense 23.8,
+Camellia japonica 23.0, Smilax 18.7, Rubus 16.0, Rhododendron simsii 12.9 (Mao et al. 2025, Forests 16: 478 as a second
+source). Four TreeGenerator presets, grown as the hedge shrubs are (`grove_shrub()` joins `hedge_shrub()`: clumped
+foliage, each variant its own habit), so `PlantGenerator.make_woody_shrub(preset, SHRUB_YOUNG | SHRUB_MATURE, ...)`
+takes them. Vegetation places them (edge band) and does Rubus itself.
+
+| Preset | Species | Flora of China | Height grown (young / mature) | Leaf (blade) | Flowers |
+|---|---|---|---|---|---|
+| PRESET_CAMELLIA (56) | Camellia japonica | 12: 367-412 (2007), sp. 84: shrubs or trees 1.5-6(-11) m | 1.6 / 2.7 m | 5-10.5 x 2.5-6 cm, leathery, dark green, pale below | 1-2, 6-10 cm, rose; Jan-Mar |
+| PRESET_LOROPETALUM (57) | Loropetalum chinense | 9: 32-34 (2003), sp. 3: shrubs or small trees 1-3 m, much branched | 0.9 / 1.8 m | 2-6.5 x 1-3 cm, stellate-hairy below | 3-16, strap petals 1-2 cm, white; Mar-Apr |
+| PRESET_AZALEA (58) | Rhododendron simsii | 14: 260-455 (2005), sp. 510: shrubs 2(-5) m | 0.8 / 1.8 m | 1.5-5 x 0.5-3 cm; summer and winter leaves differ | 2-3(-6), corolla 3.5-4 cm, rose to dark red; Apr-May |
+| PRESET_TEA (59) | Camellia sinensis | 12: 367-412 (2007), sp. 21: shrubs or trees 1-5(-9) m | 1.7 / 3.1 m | 5-14 x 2-7.5 cm, leathery, serrate | 1-3, 2.5-3.5 cm, white, gold stamens; Oct-Feb |
+
+Leaf size is the blade's mid length, leaf width half the mid width over it; the mature height is grown to the middle
+of the Flora's range. Gaps (no measured source; trees.md 8j): growth rhythm (internode, branch angle, stems), leaves
+per shoot and leaf life, leaf and bark colours, green wood strength (hazel's stands in), and the climate envelope
+(a range estimate; make_woody_shrub sets no climate rules). Flowers are drawn as the dog rose's five petals (camellia
+has six or seven, the azalea a funnel).

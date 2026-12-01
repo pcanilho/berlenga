@@ -5514,11 +5514,12 @@ func _bamboo_check() -> void:
 		var bb: AABB = m.get_aabb()
 		hs.append(snappedf(bb.end.y, 0.1))
 		var crown: Vector3 = m.get_meta("crown")
-		# No leaves on the lower culm: the branches start from about the middle.
+		# No leaves on the lower culm: the crown starts near the middle, never under the measured lowest crown base
+		# (1.4 m, Zhou et al. 2023), less what a leaf hangs below its branch.
 		for si in m.get_surface_count():
 			if String(m.surface_get_name(si)).contains("leaf") or String(m.surface_get_name(si)).contains("leaves"):
 				for v in m.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]:
-					if v.y < bb.end.y * 0.3:
+					if v.y < 1.2:
 						low_leaf += 1
 		if crown.x <= 0.0 or crown.y >= crown.x:
 			low_leaf += 100000
@@ -5526,6 +5527,29 @@ func _bamboo_check() -> void:
 	for h in hs:
 		ok_h = ok_h and h >= 8.5 and h <= 14.0
 	_check("bamboo: culms 8.5 to 14 m (moso), crowned, no leaves on the lower culm", ok_h and low_leaf == 0 and sp.canopy_radius > 0.0, [hs, low_leaf])
+	# The grove's lit edge: its shrub mantle (tea, loropetalum, camellia, azalea and Rubus corchorifolius, about 0.8 to 3.7 m
+	# from Flora of China) in a band on the
+	# grove's own patch edges, not inside the grove nor out in the meadow.
+	var edge: Array = PlantGenerator.make_bamboo_edge(sp, 2, false)
+	var ed: PlantSpecies = edge[0] if edge.size() > 0 else null
+	var eh: Array = []
+	for esp in edge:
+		for m in (esp as PlantSpecies).meshes:
+			eh.append(snappedf(m.get_aabb().end.y, 0.1))
+	var ok_eh := eh.size() > 0
+	for h in eh:
+		ok_eh = ok_eh and h >= 0.6 and h <= 4.0
+	var at_edge := 0.0
+	var deep := 1.0
+	if ed:
+		for i in 4000:
+			var p := Vector3(i % 80 * 2.0 - 80.0, 0.0, i / 80 * 2.0 - 50.0)
+			var d := sp.get_patch_depth(p)
+			if absf(d) < 1.0:
+				at_edge = maxf(at_edge, ed.get_patch_weight(p))
+			elif absf(d) > 15.0:
+				deep = minf(deep, 1.0 - ed.get_patch_weight(p))
+	_check("bamboo edge: a shrub mantle (five species, under 4 m) along the grove's edge, none deep inside or far out", edge.size() == 5 and ok_eh and ed.patch_seed == sp.patch_seed and at_edge > 0.9 and deep > 0.99, [eh, snappedf(at_edge, 0.01), snappedf(deep, 0.01)])
 	var field := VegetationField3D.new()
 	field.far_volume = false
 	field.populate_on_ready = false

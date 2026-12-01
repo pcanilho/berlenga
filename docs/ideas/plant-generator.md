@@ -486,3 +486,23 @@ Every wind parameter of the plant shader comes from a measurement, or from beam 
 
 Measured from the reference clip (30 fps, motion spectra): bamboo grove 0.5 Hz, meadow 0.7 Hz, near grass 1.2 Hz. Clips that
 check leaf flutter must be captured at 24 to 30 fps (`--fixed-fps 30`): at 12 fps anything above 6 Hz aliases.
+
+## Bamboo grove edge
+
+Measured, 1 Dec 2026, for the bamboo meadow shot (a leafy wall along a grove's lit side):
+
+- **Crown base.** Moso height to crown base, Zhou et al. 2023 (Front. Plant Sci. 14:1095126, Eq. 14, 1374 culms,
+  Yixing): HCB = H / (1 + exp(0.8407 - 0.07922 DBH - 0.0020 BAL - 0.3440 CD)), RMSE 1.13 m, measured 1.4 to 14.3 m.
+  An 11 m culm of 9.3 cm sits at about 6 m; competition barely moves it (BAL 0 to 23 m2/ha: under 0.15 m). The culm
+  builder draws each culm's crown base from it with the RMSE scatter. A grove edge does not grow leafy culms.
+- **New culms.** Moso shoots reach full size in their first season: new culms at an expanding edge average 8.2 cm DBH
+  (Song et al. 2022, Forests 13:2159), so no small young culms fill the edge.
+- **Edge shrubs.** Moso understory shrubs by importance value (Fu et al. 2026, Plants 15:258, Table 1, Anji):
+  Camellia sinensis 26.3 %, Loropetalum chinense 23.8, Camellia japonica 23.0, Smilax china 18.7, Rubus
+  corchorifolius 16.0, Rhododendron simsii 12.9. Rubus corchorifolius is PRESET_JUTE_RASPBERRY (Flora of China 9:234);
+  tea, camellia, loropetalum and azalea are TreeGenerator's shrubs (2289555a). Each at its share of the importance
+  values; Smilax, a climber, is left out.
+- **Band.** Shrub abundance and understory density run about twice the interior's at maintained edges (magnitude of
+  edge influence 0.33 to 0.38), to about 5 m in (0 to 10 m) (Harper et al. 2005, Conserv. Biol. 19:768, Appendix 1).
+  PlantGenerator.make_bamboo_edge puts the shrubs in a 5 m band (patch_ring) on the grove's own patch edges. Shrub
+  spacing and density are not measured; the band is drawn closed.

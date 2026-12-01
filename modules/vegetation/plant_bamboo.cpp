@@ -24,6 +24,7 @@
 
 #include "plant_generator.h"
 #include "plant_species.h"
+#include "tree_generator.h"
 
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
@@ -124,9 +125,15 @@ void PlantGenerator::_build_bamboo() {
 	const Vector3 lean_dir(Math::cos(lean_az), 0.0f, Math::sin(lean_az));
 	const float lean = _rand(0.02f, 0.09f);
 	const float arch = _rand(0.45f, 0.95f);
-	// Phyllostachys: no branches on the lower culm, two dominant branches at the nodes above mid-culm (genus
-	// description, Botany Brisbane after Flora of Australia / GrassBase).
-	const float branch_from = _rand(0.5f, 0.6f);
+	// Phyllostachys: no branches on the lower culm, two dominant branches at the nodes above (genus description,
+	// Botany Brisbane after Flora of Australia / GrassBase). Where the crown starts is the measured moso height to
+	// crown base (Zhou et al. 2023, Front. Plant Sci. 14:1095126, Eq. 14, 1374 culms at Yixing, Jiangsu):
+	// HCB = H / (1 + exp(0.8407 - 0.07922 DBH - 0.0020 BAL - 0.3440 CD)), DBH in cm, here at the sample's mean
+	// competition (BAL 23.44 m2/ha) and canopy density (CD 0.65); a stand edge (BAL 0) moves it under 0.15 m. The
+	// culms scatter about it by the fit's RMSE, 1.13 m, kept within the measured 1.4 to 14.3 m.
+	const float hcb_mean = height / (1.0f + Math::exp(0.8407f - 0.07922f * dbh * 100.0f - 0.002f * 23.44f - 0.344f * 0.65f));
+	const float hcb = CLAMP(hcb_mean + 1.1285f * _gauss(), 1.4f, MIN(14.3f, 0.8f * height));
+	const float branch_from = hcb / height;
 	auto axis_at = [&](float p_t) {
 		const float bend = lean + arch * Math::pow(MAX(p_t - 0.55f, 0.0f) / 0.45f, 2.0f);
 		return (Vector3(0, 1, 0) * Math::cos(bend) + lean_dir * Math::sin(bend)).normalized();
@@ -336,6 +343,78 @@ TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures
 	}
 	TypedArray<Resource> out;
 	out.push_back(sp);
+	return out;
+}
+
+// A moso grove's lit edge (docs/ideas/plant-generator.md, "Bamboo grove edge"). Moso culms come up full size in one
+// season (their crown base stays near half the culm height, edge or not: Zhou et al. 2023), so what closes a grove's
+// sunny side to the ground is its shrub mantle: the light-demanding shrubs of the moso understory (Fu et al. 2026,
+// Plants 15:258, Table 1, Anji; the woody ones from TreeGenerator's shrubs), denser along an edge than inside. Shrub abundance and understory density run about
+// twice the interior's at maintained forest edges (magnitude of edge influence 0.33 to 0.38) over a depth of about
+// 5 m (0 to 10 m; Fraver 1994, Williams-Linera 1990, Harper and Macdonald 2002, in Harper et al. 2005, Conserv. Biol.
+// 19:768, Appendix 1). So the band follows p_grove's patches (scale, cover, seed and anchors, copied now: set the
+// grove's patches first) out to about 5 m either side of its edge. Spacing and density are not measured: the band is
+// drawn closed, as the edge "mantle" of the phytosociologists.
+TypedArray<Resource> PlantGenerator::make_bamboo_edge(const Ref<PlantSpecies> &p_grove, int p_variants, bool p_textures, const Dictionary &p_season) {
+	ERR_FAIL_COND_V(p_grove.is_null(), TypedArray<Resource>());
+	TypedArray<Resource> out;
+	// Each shrub at its share of the understory's importance values (Fu et al. 2026, Table 1, averages): tea 26.3,
+	// loropetalum 23.8, camellia 23.0, jute-leaved raspberry 16.0, azalea 13.0 (Smilax china, 18.7, is a climber and
+	// is left out). The commonest at a density of 0.9.
+	auto follow_grove = [&](const Ref<PlantSpecies> &p_sp) {
+		p_sp->set_patch_scale(p_grove->get_patch_scale());
+		p_sp->set_patch_cover(p_grove->get_patch_cover());
+		p_sp->set_patch_seed(p_grove->get_patch_seed());
+		p_sp->set_patch_anchors(p_grove->get_patch_anchors());
+		p_sp->set_patch_ring(5.0f);
+		for (int r = 0; r < PlantSpecies::RULE_MAX; r++) {
+			const PlantSpecies::Rule rule = PlantSpecies::Rule(r);
+			if (rule == PlantSpecies::RULE_ARIDITY || rule == PlantSpecies::RULE_TEMPERATURE || rule == PlantSpecies::RULE_SLOPE || rule == PlantSpecies::RULE_WATER_DISTANCE || rule == PlantSpecies::RULE_ROCK) {
+				p_sp->set_rule_range(rule, p_grove->get_rule_range(rule));
+				p_sp->set_rule_fade(rule, p_grove->get_rule_fade(rule));
+			}
+		}
+		p_sp->set_meta("grove_edge", true);
+	};
+	const float top_iv = 26.3f;
+	struct Woody {
+		int preset;
+		float iv;
+	};
+	const Woody woody[] = { { TreeGenerator::PRESET_TEA, 26.3f }, { TreeGenerator::PRESET_LOROPETALUM, 23.8f }, { TreeGenerator::PRESET_CAMELLIA, 23.0f }, { TreeGenerator::PRESET_AZALEA, 12.9f } };
+	for (const Woody &w : woody) {
+		Ref<PlantSpecies> sp = make_woody_shrub(w.preset, TreeGenerator::SHRUB_MATURE, p_variants, p_season, 0.9f * w.iv / top_iv, 0.0f, 0.0f, 9960 + w.preset);
+		if (sp.is_valid()) {
+			follow_grove(sp);
+			out.push_back(sp);
+		}
+	}
+	{
+		Ref<PlantGenerator> gen;
+		gen.instantiate();
+		gen->set_textures(p_textures);
+		gen->set_preset(PRESET_JUTE_RASPBERRY);
+		gen->apply_preset_colors();
+		gen->set_seed(9950 + int(PRESET_JUTE_RASPBERRY));
+		gen->set_season(p_season);
+		Ref<PlantSpecies> sp;
+		sp.instantiate();
+		TypedArray<Mesh> meshes;
+		const TypedArray<ArrayMesh> v = gen->generate_variants(MAX(p_variants, 1));
+		for (int i = 0; i < v.size(); i++) {
+			meshes.push_back(v[i]);
+		}
+		sp->set_meshes(meshes);
+		sp->set_spacing(1.1f);
+		sp->set_footprint(0.4f);
+		sp->set_density(0.9f * 16.0f / top_iv);
+		sp->set_scale_range(Vector2(0.8f, 1.15f));
+		sp->set_sward_shade(0.5f);
+		sp->set_visibility_range(120.0f);
+		follow_grove(sp);
+		tag_species(sp, PRESET_JUTE_RASPBERRY);
+		out.push_back(sp);
+	}
 	return out;
 }
 
