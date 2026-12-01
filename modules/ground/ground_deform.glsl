@@ -232,9 +232,12 @@ vec4 pack_at(vec2 p) {
 
 // Rotten snow: wet snow (cover part 1 .z, 0..1) packs to a denser limit (to 700 kg/m3) and throws more aside (rim
 // share to 0.8), so a boot postholes a wet spring pack; dry snow (wet 0) is unchanged.
+// params.snow.x: the packed density, kg/m3; negative, what the load adds to the snow's own density (Abele and Gow
+// 1975, CRREL RR 336: about +50 kg/m3 at 0.1 bar, +200 at 1 bar, +400 at 10 bar), up to ice.
 float dent_max(float depth, float density, float wet) {
 	float w = clamp(wet, 0.0, 1.0);
-	float rc = max(params.snow.x, mix(params.snow.x, 700.0, w));
+	float rc = params.snow.x < 0.0 ? min(density - params.snow.x, 917.0) : params.snow.x;
+	rc = max(rc, mix(rc, 700.0, w));
 	float r = density / rc;
 	if (r >= 1.0 || depth <= 0.0) {
 		return 0.0;
