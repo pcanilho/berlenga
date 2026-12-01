@@ -923,12 +923,15 @@ void fragment() {
 		env.fog_sun_scatter = 0.15
 		if OS.get_environment("GRASS_DIAG").contains("nofog"):
 			env.fog_enabled = false
-		# The grade: a little more contrast, a little less saturation. No colour ramp: a per-channel 1D ramp pulled
-		# the greens to teal (the clip's grass stays yellow-green under its blue sky).
-		env.adjustment_enabled = true
-		env.adjustment_brightness = 1.0
-		env.adjustment_contrast = 1.15
-		env.adjustment_saturation = 0.9
+		# The grade: the reference clip's own colour, by statistics transfer (Reinhard, Ashikhmin, Gooch and Shirley
+		# 2001, "Color Transfer between Images", IEEE CG&A 21(5)): each channel of the shot's l-alpha-beta (log LMS,
+		# decorrelated) moved to the clip's mean and standard deviation. The light underneath stays physical; this is
+		# the camera's grade only, and also carries the clip's exposure (the l channel is log luminance). Two swatches
+		# (sky and foliage), as the paper's section 4 (constants by _reference_grade()).
+		# GRASS_DIAG=nograde renders without it, to measure the shot's own statistics (grade_stats.py prints both).
+		if not OS.get_environment("GRASS_DIAG").contains("nograde"):
+			env.adjustment_enabled = true
+			env.adjustment_color_correction = _reference_grade()
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -3813,6 +3816,55 @@ func _far_ring_checks() -> void:
 	grass.far_rings = true
 	grass.update_at(cam.global_position)
 
+
+# The bamboo shot's grade (see above), by the paper's swatches (its section 4): the frames split at l = -1.2 (log10
+# LMS) into a bright set (sky, lit cloud) and a dark set (foliage, sward), each moved to the clip's same set, a colour
+# taking each set's transfer by its distance to that set (a Gaussian in standard deviations), so the warm horizon goes
+# to the clip's sky and the grass to its grass rather than one transfer for both. Measured on 324 x 576 frames, sRGB
+# in [0, 1] taken as linear RGB as the paper does: the clip, every 50th frame of r0001..r0751 (16 frames); the shot,
+# its ungraded frame (GRASS_DIAG=nograde) at the commit that set these. Re-measure the shot's when its light changes
+# (grade_stats.py prints them).
+const GRADE_SPLIT := -1.2
+const GRADE_SRC_MEAN := [Vector3(-0.7974, 0.0323, 0.0057), Vector3(-2.2642, 0.0585, -0.0063)]
+const GRADE_SRC_STD := [Vector3(0.2163, 0.0312, 0.0046), Vector3(0.8173, 0.0994, 0.0105)]
+const GRADE_REF_MEAN := [Vector3(-0.5754, -0.0398, -0.0185), Vector3(-2.6072, 0.1073, -0.0304)]
+const GRADE_REF_STD := [Vector3(0.2785, 0.0564, 0.0087), Vector3(1.3493, 0.1535, 0.022)]
+
+func _lab_of(c: Vector3) -> Vector3:
+	var l := Vector3(0.3811 * c.x + 0.5783 * c.y + 0.0402 * c.z, 0.1967 * c.x + 0.7244 * c.y + 0.0782 * c.z, 0.0241 * c.x + 0.1288 * c.y + 0.8444 * c.z)
+	l = Vector3(log(maxf(l.x, 1e-4)), log(maxf(l.y, 1e-4)), log(maxf(l.z, 1e-4))) / log(10.0)
+	return Vector3((l.x + l.y + l.z) / sqrt(3.0), (l.x + l.y - 2.0 * l.z) / sqrt(6.0), (l.x - l.y) / sqrt(2.0))
+
+func _rgb_of(q: Vector3) -> Vector3:
+	var a := q.x / sqrt(3.0)
+	var b := q.y / sqrt(6.0)
+	var g := q.z / sqrt(2.0)
+	var l := Vector3(pow(10.0, a + b + g), pow(10.0, a + b - g), pow(10.0, a - 2.0 * b))
+	return Vector3(4.4679 * l.x - 3.5873 * l.y + 0.1193 * l.z, -1.2186 * l.x + 2.3809 * l.y - 0.1624 * l.z, 0.0497 * l.x - 0.2439 * l.y + 1.2045 * l.z)
+
+func _reference_grade() -> ImageTexture3D:
+	const N := 33
+	var slices: Array[Image] = []
+	for b in N:
+		var img := Image.create_empty(N, N, false, Image.FORMAT_RGBA8)
+		for g in N:
+			for r in N:
+				var q := _lab_of(Vector3(r, g, b) / (N - 1.0))
+				var acc := Vector3.ZERO
+				var wsum := 0.0
+				for k in 2:
+					var sm: Vector3 = GRADE_SRC_MEAN[k]
+					var ss: Vector3 = GRADE_SRC_STD[k]
+					var d := (q - sm) / ss
+					var w := exp(-0.5 * d.length_squared()) + 1e-12
+					acc += w * ((q - sm) * (GRADE_REF_STD[k] / ss) + GRADE_REF_MEAN[k])
+					wsum += w
+				var o := _rgb_of(acc / wsum).clamp(Vector3.ZERO, Vector3.ONE)
+				img.set_pixel(r, g, Color(o.x, o.y, o.z))
+		slices.append(img)
+	var tex := ImageTexture3D.new()
+	tex.create(Image.FORMAT_RGBA8, N, N, N, false, slices)
+	return tex
 
 func _hide_grass() -> void:
 	grass.visible = false
