@@ -208,6 +208,7 @@ void WeatherMap3D::_restore_fog() {
 		}
 	}
 	_apply_valley_fog(false);
+	_apply_ground_mist(false, Vector3(), 0.0f, 0.0f);
 	if (fog_environment.is_valid() && fog_base.saved) {
 		fog_environment->set_fog_enabled(fog_base.fog_enabled);
 		fog_environment->set_fog_density(fog_base.fog_density);
@@ -218,8 +219,13 @@ void WeatherMap3D::_restore_fog() {
 		fog_environment->set_volumetric_fog_ambient_inject(fog_base.volumetric_ambient_inject);
 		fog_environment->set_volumetric_fog_anisotropy(fog_base.volumetric_anisotropy);
 		fog_environment->set_volumetric_fog_ground_ambient(fog_base.volumetric_ground_ambient);
+		fog_environment->set_fog_height(fog_base.height);
+		fog_environment->set_fog_height_density(fog_base.height_density);
+		fog_environment->set_fog_height_falloff(fog_base.height_falloff);
+		fog_environment->set_fog_height_start(fog_base.height_start);
 	}
 	fog_base.saved = false;
+	applied_height_fog = Vector4(-1.0f, 0.0f, 0.0f, 0.0f);
 	fog_environment.unref();
 	applied_haze = -1.0f;
 	_apply_sky_aerosol(0.0f, 0.0f);
@@ -261,7 +267,8 @@ void WeatherMap3D::_apply_haze() {
 		}
 	}
 	const bool valley_active = valley_fog && valley_fog_max > 1.0f && valley_fog_density > 0.0f && valley_fog_texture.is_valid();
-	if (haze_sources.is_empty() && !valley_active) {
+	const bool mist_active = ground_mist && _ground_mist_effective_amount() > 0.01f && ground_mist_density > 0.0f && ground_mist_depth > 0.0f;
+	if (haze_sources.is_empty() && !valley_active && !mist_active) {
 		if (fog_base.saved) {
 			_restore_fog();
 		}
@@ -285,6 +292,10 @@ void WeatherMap3D::_apply_haze() {
 		fog_base.volumetric_ambient_inject = env->get_volumetric_fog_ambient_inject();
 		fog_base.volumetric_anisotropy = env->get_volumetric_fog_anisotropy();
 		fog_base.volumetric_ground_ambient = env->is_volumetric_fog_ground_ambient();
+		fog_base.height = env->get_fog_height();
+		fog_base.height_density = env->get_fog_height_density();
+		fog_base.height_falloff = env->get_fog_height_falloff();
+		fog_base.height_start = env->get_fog_height_start();
 		fog_base.saved = true;
 	}
 
@@ -292,7 +303,7 @@ void WeatherMap3D::_apply_haze() {
 	// rest is drawn in curtains near the camera (_apply_curtains()), its mean the same.
 	const Vector3 at = _follow_position();
 	float uniform = 0.0f;
-	bool layers = valley_active;
+	bool layers = valley_active || mist_active;
 	float curtain_sigma = 0.0f;
 	float curtain_albedo = 0.0f;
 	float curtain_fall = 0.0f;
@@ -315,18 +326,79 @@ void WeatherMap3D::_apply_haze() {
 		curtain_fall /= curtain_sigma;
 		layers = true;
 	}
+	// The map-wide layers past the froxels' reach (docs/ideas/height-fog.md): the froxels end at their length, and
+	// past it a ground layer used to stop, the far ground clear under a mist that hid the near. The environment's
+	// exponential height fog (Wenzel 2007; Unreal's Exponential Height Fog) takes them from that length on, integrated
+	// along the ray: thin near the camera, thick toward the horizon. Their densities at one base (sigma-weighted)
+	// with a sigma-weighted scale height (the column kept). The aerosol stays out: its scale height (the boundary layer,
+	// about a kilometre) is far from the ground layers' metres, and one exponential cannot hold both; the sky carries
+	// it past the froxels, and under path tracing it is traced to every hit. Only when the project has no height fog
+	// of its own.
+	float height_d0 = 0.0f;
+	float height_base = 0.0f;
+	float height_scale = 0.0f;
+	if (far_layers && fog_base.height_density == 0.0f && fog_base.height_falloff == 0.0f) {
+		float weight = 0.0f;
+		for (const HazeSource &h : haze_sources) {
+			if (h.height_scale <= 0.0f || h.sigma <= 0.0f || h.radius > 0.0f || h.source == get_instance_id()) {
+				continue;
+			}
+			weight += h.sigma;
+			height_base += h.sigma * _haze_base(h);
+			height_scale += h.sigma * h.height_scale;
+		}
+		if (weight > 0.0f) {
+			height_base /= weight;
+			height_scale /= weight;
+			for (const HazeSource &h : haze_sources) {
+				if (h.height_scale <= 0.0f || h.sigma <= 0.0f || h.radius > 0.0f || h.source == get_instance_id()) {
+					continue;
+				}
+				height_d0 += h.sigma * Math::exp(CLAMP((_haze_base(h) - height_base) / h.height_scale, -80.0f, 30.0f));
+			}
+		}
+		// The ground mist's mean past its banks: a layer of its density as deep as its mean top has the column of an
+		// exponential layer of that density at the ground and that scale height, on the ground under the camera. One
+		// base height for the whole view only holds over level ground: over relief many times the layer's depth (a
+		// hollow far below would fill solid, a hill stand clear) it stops at the froxels instead.
+		const float relief = ground_mist_hi - ground_mist_lo;
+		const float mist_scale = MAX(ground_mist_depth * Math::sqrt(_ground_mist_effective_amount()), 0.1f);
+		const float level = 1.0f - Math::smoothstep(4.0f * mist_scale, 12.0f * mist_scale, relief);
+		if (mist_active && level > 0.0f) {
+			const float amount = Math::sqrt(_ground_mist_effective_amount());
+			const float sigma = ground_mist_density * amount * level;
+			const float scale = mist_scale;
+			const float base = _ground_mist_ground_at(at).x;
+			if (height_d0 > 0.0f) {
+				// Both at the existing base: the mist's density there.
+				height_d0 += sigma * Math::exp(CLAMP((base - height_base) / scale, -80.0f, 30.0f));
+				height_scale = (weight * height_scale + sigma * scale) / (weight + sigma);
+			} else {
+				height_d0 = sigma;
+				height_base = base;
+				height_scale = scale;
+			}
+		}
+	}
+	const bool height_fog = height_d0 > 0.0f;
+	if (height_fog && !fog_base.fog_enabled && !env->is_fog_enabled()) {
+		applied_haze = -1.0f; // Turn the fog on below, at the layers' own density only.
+	}
 	if (Math::abs(uniform - applied_haze) > 1e-6f) {
 		// The environment's own density only counts when its fog was on (Environment's default
 		// density, 0.01 /m, is there whether or not fog is).
 		const float base = fog_base.fog_enabled ? fog_base.fog_density : 0.0f;
 		const float total = base + uniform;
-		env->set_fog_enabled(fog_base.fog_enabled || uniform > 0.0f);
+		env->set_fog_enabled(fog_base.fog_enabled || uniform > 0.0f || height_fog);
 		env->set_fog_density(total);
 		// Precipitation scatters the sky's light back (albedo near 1): the fog takes the sky's colour
 		// for its share of the extinction.
 		const float share = total > 0.0f ? uniform / total : 0.0f;
 		env->set_fog_aerial_perspective(fog_base.fog_enabled ? Math::lerp(fog_base.aerial_perspective, 1.0f, share) : 1.0f);
 		applied_haze = uniform;
+	}
+	if (!height_fog && !fog_base.fog_enabled && uniform <= 0.0f && env->is_fog_enabled()) {
+		env->set_fog_enabled(false);
 	}
 	env->set_volumetric_fog_enabled(fog_base.volumetric_enabled || layers);
 	// Turned on only for the layers: the environment's own volumetric density (0.05 /m by default)
@@ -345,6 +417,16 @@ void WeatherMap3D::_apply_haze() {
 	}
 	// The aerosol past the froxels' reach, in the sky's air (its shafts across the sky, its haze at the horizon).
 	_apply_sky_aerosol(aerosol_haze && applied_aerosol > 0.0f ? applied_aerosol : 0.0f, env->is_volumetric_fog_enabled() ? env->get_volumetric_fog_length() : 0.0f);
+	{
+		const Vector4 hf = height_fog ? Vector4(height_d0, height_base, 1.0f / height_scale, env->is_volumetric_fog_enabled() ? env->get_volumetric_fog_length() : 0.0f) : Vector4(0.0f, fog_base.height, fog_base.height_falloff, fog_base.height_start);
+		if (hf != applied_height_fog) {
+			env->set_fog_height(height_fog ? hf.y : fog_base.height);
+			env->set_fog_height_density(height_fog ? hf.x : fog_base.height_density);
+			env->set_fog_height_falloff(hf.z);
+			env->set_fog_height_start(hf.w);
+			applied_height_fog = hf;
+		}
+	}
 	// Falling and blowing snow is lit mostly by the sky (single-scatter albedo about 0.97), so the
 	// layers take the ambient light in full unless the project set its own share.
 	if (fog_base.volumetric_ambient_inject <= 0.0f) {
@@ -419,6 +501,7 @@ void WeatherMap3D::_apply_haze() {
 	}
 	_apply_traced_haze(traced_medium, traced_medium.x > 0.0f && env->is_volumetric_fog_enabled() ? env->get_volumetric_fog_length() : 0.0f);
 	_apply_valley_fog(valley_active);
+	_apply_ground_mist(mist_active, at, env->get_volumetric_fog_length(), float(get_physics_process_delta_time()));
 	_apply_curtains(curtain_sigma, curtain_albedo, curtain_fall, get_rainfall_at(at) + get_snowfall_at(at), at, env->get_volumetric_fog_length(), float(get_physics_process_delta_time()));
 }
 

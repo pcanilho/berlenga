@@ -507,6 +507,13 @@ double SkyClock::get_ground_illuminance() {
 		const Vector3 t = air_transmittance(sky.moon_alt / DEG, 1.0);
 		e += 1.1 * get_moon_illuminance_top() * Math::sin(sky.moon_alt) * t.y; // and its sky, a tenth more
 	}
+	// Towns' lamps and the glow their light raises in the sky (WeatherMap3D.add_town_light): in or near a lit town the
+	// eye is adapted to them, not to starlight, so their orange stays orange instead of the night-vision shift.
+	const WeatherMap3D *map = WeatherMap3D::get_active();
+	if (map != nullptr) {
+		const Rect2 r = map->get_map_rect();
+		e += map->get_town_illuminance_at(Vector3(r.get_center().x, 0.0f, r.get_center().y));
+	}
 	return e;
 }
 

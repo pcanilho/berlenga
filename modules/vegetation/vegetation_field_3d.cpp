@@ -8263,16 +8263,16 @@ bool VegetationField3D::_edit_note() {
 // A field that does not stream is populated whole, too slow to follow a drag: it waits until the burst has been quiet.
 void VegetationField3D::_edit_quiet_check() {
 	if (edit_populate_waiting || !is_inside_tree()) {
-		return; // a timer is on its way
+		return; // already looking each frame
 	}
-	const uint64_t since = OS::get_singleton()->get_ticks_usec() - edit_last_usec;
-	if (since >= EDIT_QUIET_USEC) {
+	if (OS::get_singleton()->get_ticks_usec() - edit_last_usec >= EDIT_QUIET_USEC) {
 		edit_burst = false;
 		queue_populate();
 		return;
 	}
+	// Looked at again next frame (a frame signal, as the editor runs no node processing for a field that does not stream).
 	edit_populate_waiting = true;
-	get_tree()->create_timer(double(EDIT_QUIET_USEC - since) / 1e6 + 0.02)->connect(SNAME("timeout"), callable_mp(this, &VegetationField3D::_edit_quiet_fired), CONNECT_ONE_SHOT);
+	get_tree()->connect(SNAME("process_frame"), callable_mp(this, &VegetationField3D::_edit_quiet_fired), CONNECT_ONE_SHOT);
 }
 
 void VegetationField3D::_edit_quiet_fired() {

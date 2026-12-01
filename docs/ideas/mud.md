@@ -1692,6 +1692,39 @@ floored): moist soil 0.8 to 17 / 30 m; 12 cm slurry 0.3 to 17 / 16 m; 12 cm stic
 2.1 m; 12 cm soft mud (0.7) 0.2 to 1.2 / 1.3 m, still a crawl, the mud's own strength (stiff mud crawls, as in
 MudRunner); 80 cm of soft mud 1.1 m.
 
+### Parameter audit: measured sources (30 Nov)
+
+Paulo's rule (30 Nov): every physical value comes from measured data, never a hand-tuned guess. Bench
+--test=soilparams asserts the measured ones against their sources.
+
+| Value | Where | Source | Gap |
+|---|---|---|---|
+| Dry sand n, kc, kphi, c, phi | material_cell sand | Wong table 2.2 (Land Locomotion Lab dry sand) | none |
+| Damp sand under a tyre | sand.wheel_* | Wong table 2.2, LETE sand | none |
+| Damp sand under a boot (kphi 6000, repose 65 deg) | sand | Hornbaker 1997 (capillary strength, qualitative) | kphi none |
+| Soil under a tyre, dry to wet | soil.wheel_* | Wong table 2.2, sandy loam 15% to clayey soil 38% | none |
+| Soil under a boot, wet end (n 1, kc 3.5, kphi 230) | soil | none (fitted to a print's look) | yes |
+| Soil shear c, phi | soil | Wong table 2.2 (same two rows) | none |
+| Shear deformation K (soil 2.5 cm, mud 2 cm, sand 1 to 2.5 cm) | shear_k | clayey soil 38%: 0.6 cm (Jia, Smith and Peng 2012, table VI, after Tran 2007; not yet checked in Wong's book) | soil 2.5 cm vs 0.6 cm unconfirmed; mud none |
+| Mud yield stress, viscosity | mud_yield_stress/viscosity | O'Brien and Julien 1988, Aspen Pit 1 | Cv past 0.5 extrapolated |
+| Mud solid share from moisture (Cv 0.56 to 0.40) | mud_concentration | none (a linear map) | yes |
+| Stiff mud n, kc, kphi, c, phi | mud | labelled lean clay 32% but uses the clayey soil 38% row | MISMATCH: lean clay 32% is n 0.15, kc 1.52, kphi 119.61, c 13.79, phi 11; awaiting Paulo (doubles sinkage) |
+| Slurry kphi 54, n 0.5 | mud | none (boot sinks 15 cm); Bekker has no slurry rows | yes |
+| Slurry friction 2 deg | mud | none | yes |
+| Rim share 0.97 (mud), 0.4 to 0.95 (soil) | rim_share | incompressibility (mud); soil none | soil yes |
+| Critical shear for runoff | crit_shear | Knapen et al. 2007 review, WEPP tables | none |
+| Adhesion up to 5 kPa, stickiness band | adhesion | Wong 2008 ca; Fountaine 1954 (band qualitative) | band shape none |
+| Bed load | bed_load | Meyer-Peter and Mueller 1948, Shields 0.047 | none |
+| Fresh mud darkening 0.25, gloss 0.35 to 0.7 | mud.darken/gloss | none | yes |
+| Wet darkening curve exp(-3 s) | ground_mud_wetness | Lobell and Asner 2002 (exponential form; the rate 3 not fitted) | rate |
+| Rim drying shift (crests 0.8, hollows 0.4, pore water 0.6/0.35) | ground_mud_rim_tint | none (falling-rate stage is qualitative) | yes |
+| Smear roughness 0.3 to 1.2, grooves 0.8 mm | ground_tyre_smear | none | yes |
+| Topsoil 12 cm and subsoil factor | ground_mud_subsoil | USDA A horizon range; Munsell 10YR 3/2 and 5/6, ASTM D1535 | wetting share none |
+| Wheel resistance on soft soil | terramechanics | Bekker, Brixius 1987 check | none |
+
+The look values marked none need measured BRDFs or reflectance of wet clay (field spectra such as the USGS
+spectral library's soils, or Lobell and Asner's fits) before they change; they are listed, not guessed again.
+
 ### Look (any stage)
 
 Wet mud is dark and glossy with a thin water film (the Lagarde film we have); stiff mud matte, with
