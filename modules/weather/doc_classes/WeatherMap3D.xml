@@ -1456,7 +1456,7 @@
 			The climate of the place for [method get_season]: a [code]ClimateRecipe[/code], or any resource with its property names (temperature_january, temperature_july, lapse_rate_january, lapse_rate_july, reference_height, precipitation, precipitation_seasonality, precipitation_peak_month, rain_snow_threshold, daily_temperature_spread, melt_factor, soil_capacity, latitude). Without one, a temperate default (3 C in January, 22 C in July, 900 mm).
 		</member>
 		<member name="cloud_base_height" type="float" setter="set_cloud_base_height" getter="get_cloud_base_height" default="1500.0">
-			Height of the cloud base, in metres above y = 0.
+			Height of the cloud base, in metres above y = 0, in the default air (15 C, [member humidity] 0.45, whose condensation level it matches); with the cloud regime from the weather the base follows the air's condensation level from there.
 		</member>
 		<member name="cloud_churn" type="float" setter="set_cloud_churn" getter="get_cloud_churn" default="1.5">
 			How fast the cloud shapes change (m/s), with [member cloud_evolution]: the shape noise's two reads slide apart at this speed, so each cloud reshapes over a few minutes, and the edges' detail churns at twice it. The share of sky the clouds cover does not change with it.
@@ -1560,8 +1560,8 @@
 		<member name="haze_visibility" type="float" setter="set_haze_visibility" getter="get_haze_visibility" default="40.0">
 			Visibility (km) through the aerosol haze in dry air. Humid air lowers it as the aerosol swells.
 		</member>
-		<member name="humidity" type="float" setter="set_humidity" getter="get_humidity" default="0.7">
-			Relative humidity of the air, 0 to 1. Drier air dries surfaces faster. While it rains, the air is taken as at least 97%.
+		<member name="humidity" type="float" setter="set_humidity" getter="get_humidity" default="0.45">
+			Relative humidity of the air, 0 to 1. Drier air dries surfaces faster. While it rains, the air is taken as at least 97%. The default air (15 C, 45%) lifts a cloud base to about 1.5 km (125 m per kelvin of dew point depression), the default [member cloud_base_height]: a fair-weather afternoon.
 		</member>
 		<member name="painted_map" type="Texture2D" setter="set_painted_map" getter="get_painted_map">
 			An authored weather map over [member painted_map_rect], in the Nubis channels: R cloud cover (replaces [member cloud_cover]), G a scale on [member rain_rate], B cloud type.
