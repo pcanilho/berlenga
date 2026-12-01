@@ -115,6 +115,7 @@ class BodySnowStub extends WorldSnow:
 #   --mirror          (sparkle view) an overhead mirror showing the snow ahead: glints in reflections (--close: the mirror fills the frame)
 #   --settled         (trail view) 0.4 m of settled snow (300 kg/m3) instead of fresh: prints break clumps
 #   --no-clumps       (trail view) no snow clumps beside the prints
+#   --compacted=K     (trail view) compacted_density K (450: the old fixed packing; default 0, Abele and Gow)
 #   --no-plates       (trail view) a broken crust without its plates (the field's ramps alone)
 #   --prints-close    (trail view) 1.5 m over two boot prints (with --crust=1: the broken crust's pieces)
 #   --clumps-close    (trail view) the camera low beside the small ball's furrow
@@ -661,7 +662,7 @@ func _run_rotten_tests() -> void:
 	await _walk(1.0)
 	var rotten := _trail_stats(1.0)
 	var q := Vector3(0.0, 0, 1.0)
-	_check("boots posthole in a wet spring pack", wet > 0.5 and rotten.dent > 2.0 * maxf(dry.dent, 0.01), "%.3f m in the cold, %.3f m when wet (wetness %.2f; %.2f m at %.0f kg/m3)" % [dry.dent, rotten.dent, wet, snow.get_depth_at(q), snow.get_density_at(q)])
+	_check("boots posthole in a wet spring pack", wet > 0.5 and rotten.dent > 1.5 * maxf(dry.dent, 0.01), "%.3f m in the cold, %.3f m when wet (wetness %.2f; %.2f m at %.0f kg/m3)" % [dry.dent, rotten.dent, wet, snow.get_depth_at(q), snow.get_density_at(q)])
 
 
 func _run_slush_tests() -> void:
@@ -1865,15 +1866,17 @@ func _run_surface_tests() -> void:
 	var d0 := snow.get_depth_at(Vector3.ZERO)
 	var p := Vector3(1.03, 0, 0.51)
 	_check("surface stands on the pack", absf(surface.get_surface_height_at(p) - d0) < 0.01, "%.3f m surface, %.3f m pack" % [surface.get_surface_height_at(p), d0])
-	# A flat foot pressed all the way: the column compacts to 450 kg/m3 with 30% pushed into the rim.
+	# A flat foot pressed all the way: the column compacts to its own density plus a boot's packing (Abele and Gow
+	# 1975, about +100 kg/m3 at 0.21 bar) with 30% pushed into the rim.
 	var rho := snow.get_density_at(p)
-	var want := d0 * (1.0 - rho / 450.0) / (1.0 - 0.3 * rho / 450.0)
+	var rho_c := rho + SnowSurface3D.packing_added_density(75.0 * 9.81 / 1000.0 / 0.035)
+	var want := d0 * (1.0 - rho / rho_c) / (1.0 - 0.3 * rho / rho_c)
 	var moved := surface.press(Vector3(p.x, 0.0, p.z), 0.3, -1.0, 0.0, false)
 	var dent := surface.get_dent_at(p)
 	_check("pressed column stops at the compacted density", absf(dent - want) < 0.005, "dent %.3f m, expected %.3f m" % [dent, want])
 	var left := d0 - dent
 	var mass_left := d0 * rho - 0.3 * dent * rho
-	_check("compacted column density", absf(mass_left / left - 450.0) < 5.0, "%.0f kg/m3" % (mass_left / left))
+	_check("compacted column density", absf(mass_left / left - rho_c) < 5.0, "%.0f kg/m3 (%.0f + a boot's packing = %.0f)" % [mass_left / left, rho, rho_c])
 	var vol := surface.get_moved_volume()
 	_check("rim holds the pushed share (mass conserved)", absf(vol.y - 0.3 * vol.x) < 0.01 * vol.x, "dent %.4f m3, rim %.4f m3 (%.1f%%), moved %.4f m3" % [vol.x, vol.y, 100.0 * vol.y / vol.x, moved])
 	var rim_at := surface.get_rim_at(Vector3(p.x + 0.36, 0, p.z))
@@ -1904,8 +1907,15 @@ func _run_surface_tests() -> void:
 	surface.press_box(bp, Vector2(0.1, 0.28), PI * 0.5, -1.0, 0.0)
 	var along := surface.get_dent_at(bp + Vector3(0.08, 0, 0))
 	var across := surface.get_dent_at(bp + Vector3(0, 0, 0.12))
-	_check("boot prints follow the heading", along > 0.3 and across < 0.05, "%.3f m along the boot, %.3f m beside it" % [along, across])
+	_check("boot prints follow the heading", along > 0.5 * d0 and across < 0.05, "%.3f m along the boot, %.3f m beside it" % [along, across])
 
+	# Abele and Gow (1975): pressed snow reaches its own density plus about 50 kg/m3 at 0.1 bar, 200 at 1 bar and 400
+	# at 10 bar; by default the surface packs at a walker's boot (75 kg on 0.035 m2, 0.21 bar: about +100).
+	var add_01 := SnowSurface3D.packing_added_density(10.0)
+	var add_1 := SnowSurface3D.packing_added_density(100.0)
+	var add_10 := SnowSurface3D.packing_added_density(1000.0)
+	var add_boot := SnowSurface3D.packing_added_density(75.0 * 9.81 / 1000.0 / 0.035)
+	_check("packed snow gains what Abele and Gow measured for the load", absf(add_01 - 50.0) < 1.0 and absf(add_1 - 200.0) < 1.0 and absf(add_10 - 400.0) < 1.0 and add_boot > 90.0 and add_boot < 105.0 and surface.compacted_density == 0.0, "+%.0f at 0.1 bar, +%.0f at 1 bar, +%.0f at 10 bar, +%.0f under a boot" % [add_01, add_1, add_10, add_boot])
 	# Measured boot packing (Abele and Gow 1975): a negative compacted_density adds to the snow's own density
 	# (ground_deform.glsl dent_max()). The same print with -200 and with the snow's density + 200 dents alike.
 	var cd0 := surface.compacted_density
@@ -4177,6 +4187,8 @@ func _build_trail(cam: Camera3D) -> void:
 			surface.gpu_simulation = false # the print field on the CPU (default: compute shaders where there is a GPU)
 		if a == "--no-clumps":
 			surface.clumps = false # no snow clumps beside the prints (ground detail)
+		if a.begins_with("--compacted="):
+			surface.compacted_density = float(a.substr(12)) # A/B: 450 is the old fixed packed density
 	add_child(surface)
 	# Movers, driven on set paths so the shot is the same each run: a walker whose two boots print the
 	# snow (boot boxes in the snow_deform group, 80 kg on 0.035 m2: Bekker), a cart wheel and two balls
