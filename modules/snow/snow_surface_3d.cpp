@@ -909,13 +909,50 @@ float SnowSurface3D::rotten_share(float p_wet) {
 	return 1.0f - 0.85f * CLAMP(p_wet, 0.0f, 1.0f);
 }
 
-float SnowSurface3D::_dent_max(float p_depth, float p_density, float p_wet) const {
+// Abele and Gow (1975, CRREL RR 336): snow pressed in uniaxial strain reaches its own density plus an amount set by
+// the load, nearly the same for initial densities 0.1 to 0.3 g/cm3: about 50 kg/m3 at 0.1 bar, 200 at 1 bar and
+// 400 at 10 bar (0.1 -> 0.3, 0.2 -> 0.4, 0.3 -> 0.5 g/cm3 at 1 bar; 0.1 -> 0.5 at 10 bar). Log-linear between,
+// proportional below 0.1 bar. kg/m3.
+float SnowSurface3D::packing_added_density(float p_pressure_kpa) {
+	const float bar = MAX(p_pressure_kpa, 0.0f) / 100.0f;
+	if (bar <= 0.1f) {
+		return 50.0f * bar / 0.1f;
+	}
+	if (bar <= 1.0f) {
+		return 50.0f + 150.0f * (Math::log(bar / 0.1f) / 2.302585093f);
+	}
+	return MIN(200.0f + 200.0f * (Math::log(bar) / 2.302585093f), 917.0f);
+}
+
+// The packing parameter: a set density as is, a set increase as is, or by default the increase at a walker's boot
+// (character_mass on character_contact_area).
+float SnowSurface3D::_packing_param() const {
+	if (compacted_density != 0.0f) {
+		return compacted_density;
+	}
+	const float kpa = character_mass * 9.81f / 1000.0f / MAX(character_contact_area, 1e-4f);
+	return -MAX(packing_added_density(kpa), 1.0f);
+}
+
+// A press's packing: press_pack when set, else Abele and Gow's increase at the body's contact pressure (0 unknown: the
+// surface's packing). Notes the heaviest used, so settling keeps tyre ruts at their own limit.
+float SnowSurface3D::_pack_for(float p_pressure_kpa) const {
+	const float add = press_pack > 0.0f ? press_pack : (p_pressure_kpa > 0.0f ? packing_added_density(p_pressure_kpa) : 0.0f);
+	pack_used = MAX(pack_used, add);
+	return add;
+}
+
+float SnowSurface3D::_dent_max(float p_depth, float p_density, float p_wet, float p_pack) const {
 	// A column of depth D at density rho lowered by x keeps (1 - f) of the lost mass as compaction:
 	// D - x >= (D rho - f x rho) / rho_c, so x <= D (1 - rho / rho_c) / (1 - f rho / rho_c).
 	// Wet, the grains pack closer under the load and more of the snow is pushed aside than packed (a bearing
 	// failure, not a compaction: the boot goes through).
 	const float w = CLAMP(p_wet, 0.0f, 1.0f);
-	const float rho_c = MAX(compacted_density, Math::lerp(compacted_density, 700.0f, w));
+	// As ground_deform.glsl's dent_max(): a press's own packing (p_pack > 0), else the surface's; a negative packing
+	// parameter adds to the snow's own density, up to ice.
+	const float pk = p_pack > 0.0f ? -p_pack : _packing_param();
+	const float rho_dry = pk < 0.0f ? MIN(p_density - pk, 917.0f) : pk;
+	const float rho_c = MAX(rho_dry, Math::lerp(rho_dry, 700.0f, w));
 	const float f = Math::lerp(rim_share, MAX(rim_share, 0.8f), w);
 	const float r = p_density / rho_c;
 	if (r >= 1.0f || p_depth <= 0.0f) {
@@ -1253,7 +1290,7 @@ GroundDeformField::Column SnowSurface3D::SnowColumns::column(float p_x, float p_
 	c.surface = surface->_ground_at(p_x, p_z) + depth;
 	const float density = cover->get_density_at(wp);
 	const float wet = cover->get_wetness_at(wp);
-	c.max_dent = surface->_dent_max(depth, density, wet);
+	c.max_dent = surface->_dent_max(depth, density, wet, pack);
 	c.rim_share = surface->rim_share;
 	if (held || broke) {
 		const float thickness = cover->get_crust_thickness_at(wp);
@@ -1261,7 +1298,7 @@ GroundDeformField::Column SnowSurface3D::SnowColumns::column(float p_x, float p_
 		if (thickness > 0.0f && over < depth) {
 			if (held) {
 				// Standing on the crust: only the snow over it compacts.
-				c.max_dent = MIN(c.max_dent, surface->_dent_max(over, density, wet));
+				c.max_dent = MIN(c.max_dent, surface->_dent_max(over, density, wet, pack));
 			} else if (over < 0.05f) {
 				c.crust = thickness;
 			}
@@ -1277,6 +1314,8 @@ float SnowSurface3D::SnowColumns::sinkage(const GroundDeformField::Body &p_body)
 	// Rotten snow bears less: the moduli scale with the share a wet pack keeps.
 	const float keep = rotten_share(cover->get_wetness_at(wp));
 	const float z = GroundDeformField::body_sinkage(p_body, surface->bekker_n, surface->bekker_kc * keep, surface->bekker_kphi * keep);
+	// This body's packing, from its contact pressure (Abele and Gow): a tyre packs harder than a boot.
+	pack = surface->_pack_for(GroundDeformField::body_pressure(p_body, MAX(z, 0.005f)));
 	const float strength = cover->get_crust_strength_at(wp);
 	if (strength <= 0.0f) {
 		return z;
@@ -1300,7 +1339,7 @@ float SnowSurface3D::SnowColumns::sinkage(const GroundDeformField::Body &p_body)
 		return z;
 	}
 	// Already broken here (the hole goes past the crust): it goes on breaking at the hole's edge.
-	const float above = surface->_dent_max(over, cover->get_density_at(wp));
+	const float above = surface->_dent_max(over, cover->get_density_at(wp), 0.0f, pack);
 	if (surface->field.dent_at(wp.x, wp.z) > above + 0.5f * cover->get_crust_thickness_at(wp) + 0.005f) {
 		broke = true;
 		return z;
@@ -1322,6 +1361,7 @@ float SnowSurface3D::_press(Vector3 p_position, float p_radius, Vector2 p_half, 
 	SnowColumns cols;
 	cols.surface = this;
 	cols.cover = cover;
+	cols.pack = _pack_for(0.0f); // press_pack, else the surface's packing
 	// On the GPU path the CPU copy takes the press too, so the volume returned and queries made before the
 	// next read back see it; the GPU field takes it as a stamp.
 	const float moved = field.press(cols, p_position, p_radius, p_half, p_yaw, p_box, p_bottom, p_sink, p_round, contact_tolerance, p_velocity);
@@ -1382,7 +1422,10 @@ void SnowSurface3D::_relax() {
 					dn = MAX(dn - cover->get_new_snow_at(wp) * refill_share, 0.0f) * keep;
 					rm *= keep;
 					// The pack around settles toward the compacted density: the step shrinks.
-					dn = MIN(dn, _dent_max(depth, cover->get_density_at(wp), cover->get_wetness_at(wp)));
+					// Up to the heaviest per-press packing used, as the GPU's relax: tyre ruts keep their own limit.
+					const float rho_here = cover->get_density_at(wp);
+					const float wet_here = cover->get_wetness_at(wp);
+					dn = MIN(dn, MAX(_dent_max(depth, rho_here, wet_here), pack_used > 0.0f ? _dent_max(depth, rho_here, wet_here, pack_used) : 0.0f));
 					rm = MIN(rm, depth);
 					dent[i] = dn > 1e-4f ? dn : 0.0f;
 					rim[i] = rm > 1e-4f ? rm : 0.0f;
@@ -2660,7 +2703,7 @@ void SnowSurface3D::GPUSink::stamp(const GroundDeformField::Columns &p_columns, 
 		float(p_half.x), float(p_half.y), float(p_yaw), float(p_bottom),
 		float(p_sink), float(p_contact_tolerance), float(p_velocity.x), float(p_velocity.y)
 	};
-	const float d[4] = { crack, float(flags), seed_f, 0.0f };
+	const float d[4] = { crack, float(flags), seed_f, sc->pack }; // .w: this press's packing, kg/m3 added (0: params.snow.x)
 	surface->gpu_host.add_stamp(f, v, d, x0, x1, z0, z1);
 }
 
@@ -2736,13 +2779,13 @@ PackedByteArray SnowSurface3D::_gpu_params(double p_delta, int p_cover_n, bool p
 		const Rect2 r = cover->get_map_rect();
 		put(3, r.position.x, r.position.y, r.size.x, r.size.y);
 	}
-	put(4, compacted_density, rim_share, min_depth, edge_fade);
+	put(4, _packing_param(), rim_share, min_depth, edge_fade);
 	const float half = extent * 0.5f;
 	put(5, mesh_center.x - half, mesh_center.y - half, extent, extent);
 	put(6, gpu_relax_keep, refill_share, 1.0f, LOOSE_SNOW_TAN_REPOSE);
 	put(7, mesh_center.x, mesh_center.y, _texel() * 2.0f, float(_gpu_collision_cells()));
 	put(8, GroundDeformField::BOW_SPEED, GroundDeformField::BOW_GAIN, GroundDeformField::BOW_REACH, 0.0f);
-	put(9, GroundDeformField::CRACK_LENGTH, GroundDeformField::PLATE, float(GroundDeformField::CRACK_SECTORS), 0.0f);
+	put(9, GroundDeformField::CRACK_LENGTH, GroundDeformField::PLATE, float(GroundDeformField::CRACK_SECTORS), pack_used); // .w: the heaviest per-press packing
 	return b;
 }
 
@@ -3035,6 +3078,8 @@ void SnowSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_deform_resolution"), &SnowSurface3D::get_deform_resolution);
 	ClassDB::bind_method(D_METHOD("set_deform_groups", "groups"), &SnowSurface3D::set_deform_groups);
 	ClassDB::bind_method(D_METHOD("get_deform_groups"), &SnowSurface3D::get_deform_groups);
+	ClassDB::bind_method(D_METHOD("set_press_pack", "added"), &SnowSurface3D::set_press_pack);
+	ClassDB::bind_method(D_METHOD("get_press_pack"), &SnowSurface3D::get_press_pack);
 	ClassDB::bind_method(D_METHOD("set_compacted_density", "density"), &SnowSurface3D::set_compacted_density);
 	ClassDB::bind_method(D_METHOD("get_compacted_density"), &SnowSurface3D::get_compacted_density);
 	ClassDB::bind_method(D_METHOD("set_rim_share", "share"), &SnowSurface3D::set_rim_share);
@@ -3075,6 +3120,7 @@ void SnowSurface3D::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("press", "position", "radius", "bottom", "sink", "round", "velocity"), &SnowSurface3D::press, DEFVAL(0.0f), DEFVAL(true), DEFVAL(Vector3()));
 	ClassDB::bind_method(D_METHOD("press_box", "position", "size", "yaw", "bottom", "sink", "velocity"), &SnowSurface3D::press_box, DEFVAL(0.0f), DEFVAL(Vector3()));
+	ClassDB::bind_static_method("SnowSurface3D", D_METHOD("packing_added_density", "pressure_kpa"), &SnowSurface3D::packing_added_density);
 	ClassDB::bind_static_method("SnowSurface3D", D_METHOD("bekker_sinkage", "pressure_kpa", "width", "n", "kc", "kphi"), &SnowSurface3D::bekker_sinkage);
 	ClassDB::bind_static_method("SnowSurface3D", D_METHOD("rotten_share", "wetness"), &SnowSurface3D::rotten_share);
 	ClassDB::bind_method(D_METHOD("clear_deformation"), &SnowSurface3D::clear_deformation);
@@ -3126,7 +3172,8 @@ void SnowSurface3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "deform_extent", PROPERTY_HINT_RANGE, "4,512,1,suffix:m"), "set_deform_extent", "get_deform_extent");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "deform_resolution", PROPERTY_HINT_RANGE, "128,4096,64"), "set_deform_resolution", "get_deform_resolution");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "deform_groups"), "set_deform_groups", "get_deform_groups");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "compacted_density", PROPERTY_HINT_RANGE, "100,917,1,suffix:kg/m3"), "set_compacted_density", "get_compacted_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "compacted_density", PROPERTY_HINT_RANGE, "-917,917,1,suffix:kg/m3"), "set_compacted_density", "get_compacted_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "press_pack", PROPERTY_HINT_RANGE, "0,917,1,suffix:kg/m3"), "set_press_pack", "get_press_pack");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "rim_share", PROPERTY_HINT_RANGE, "0,0.9,0.01"), "set_rim_share", "get_rim_share");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_tolerance", PROPERTY_HINT_RANGE, "0,0.5,0.005,suffix:m"), "set_contact_tolerance", "get_contact_tolerance");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bekker_n", PROPERTY_HINT_RANGE, "0.3,3,0.01"), "set_bekker_n", "get_bekker_n");

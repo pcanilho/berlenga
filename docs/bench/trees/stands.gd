@@ -12,6 +12,7 @@ extends Node3D
 #   --colonnade       taiga stilted spruce placed in rows along vanished logs (trees.md 5az)
 #   --browse          browsed trees in a placed beech stand: a WorldStand browse disc swaps the trees under it (trees.md 5az)
 #   --lightning       a fresh strike's debris round a spruce, none unstruck or three years on (trees.md 5ax)
+#   --sway-frequency  natural sway frequencies of rigged trees against measured ones (trees.md 8i)
 #   --test            place every stand, print the counts and PASS/FAIL, quit
 #   --stand-test=N    the placement checks of stand N only (TreeGenerator.Stand)
 #   --forest-edge=N   make_edge(N): mantle shrubs out in the open, edge trees one-sided toward +X (trees.md 5as)
@@ -159,6 +160,10 @@ func run(args: Dictionary) -> void:
 		return
 	if args.has("colonnade"):
 		await _colonnade_check()
+		get_tree().quit(1 if fails > 0 else 0)
+		return
+	if args.has("sway-frequency"):
+		_sway_frequency_check()
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if args.has("needle-source"):
@@ -1527,6 +1532,61 @@ func _wind_check() -> void:
 # Full needles near, on demand (trees.md 8g): a conifer species carries no near mesh up front, only a source that grows
 # a living variant with every needle as geometry (its own needle material, no LOD copies) when a cell first needs it;
 # a fire variant keeps its far mesh near.
+# Natural sway frequencies against measured trees (trees.md 8i): whole trees of 5 to 55 m sway at about 0.2 to 0.5 Hz
+# (Jackson et al. 2019, 765 field trees; 0.15 to 0.6 kept for the ends), and a tree's branches sway at or above its
+# stem's frequency, never well below it (Spatz et al. 2007, multiple resonance damping).
+func _sway_frequency_check() -> void:
+	var presets := {"sycamore": TreeGenerator.PRESET_SYCAMORE_MAPLE, "beech": TreeGenerator.PRESET_BEECH,
+			"oak": TreeGenerator.PRESET_OAK, "birch": TreeGenerator.PRESET_BIRCH, "spruce": TreeGenerator.PRESET_NORWAY_SPRUCE,
+			"scots pine": TreeGenerator.PRESET_SCOTS_PINE}
+	for name in presets:
+		var g := TreeGenerator.new()
+		g.seed = 3
+		g.rigged = true
+		g.near_leaf_range = 0.0
+		g.near_needle_range = 0.0
+		g.fire_variants = false
+		g.lightning_variants = false
+		g.set_preset(presets[name])
+		var sp := g.make_species(false, 1)
+		var m: Mesh = sp.meshes[0]
+		var f: Dictionary = TreeWind3D.get_mesh_frequencies(m)
+		var h: float = m.get_aabb().size.y
+		var limbs: PackedFloat32Array = f.get("limbs", PackedFloat32Array())
+		var sorted := Array(limbs)
+		sorted.sort()
+		var med: float = sorted[sorted.size() / 2] if sorted.size() > 0 else 0.0
+		var lo: float = sorted[sorted.size() / 10] if sorted.size() > 0 else 0.0
+		var hi: float = sorted[sorted.size() * 9 / 10] if sorted.size() > 0 else 0.0
+		var stem: float = f.get("stem", 0.0)
+		# Stem diameter low on the stem (the first bone's radius, a third of its length up: about breast height).
+		var rig: PackedFloat32Array = m.get_meta("tree_rig")
+		var dbh_cm: float = 200.0 * rig[TreeGenerator.RIG_STRIDE + TreeGenerator.RIG_RADIUS]
+		var x := dbh_cm / (h * h)
+		print("sway %-10s h %.1f m, dbh %.0f cm (dbh/H^2 %.3f): stem %.2f Hz, limbs %d (10%% %.2f, median %.2f, 90%% %.2f Hz)" % [name, h, dbh_cm, x, stem, sorted.size(), lo, med, hi])
+		# Moore and Maguire's fit over 602 measured conifers of eight species (dbh 7-83 cm, 6-35 m):
+		# f = 0.0948 + 3.4317 dbh/H^2, pines 0.7765 dbh/H^2 less (dbh cm, H m; quoted in Dargahi et al. 2020,
+		# Forests 11:915). Within 40%: the fit's scatter. Broadleaves follow the same dbh/H^2 scaling (Jackson et al.
+		# 2019, adjusted R^2 0.32-0.45) but no coefficients are published for them: checked against the conifer fit,
+		# so a stout open-grown sycamore is not held to the 0.2-0.5 Hz of forest trees.
+		var fit := 0.0948 + (3.4317 - (0.7765 if name == "scots pine" else 0.0)) * x
+		_check(absf(stem / fit - 1.0) < 0.4, "sway: %s stem %.2f Hz against the measured fit's %.2f Hz" % [name, stem, fit])
+		_check(sorted.is_empty() or med >= 0.8 * stem, "sway: %s limbs median %.2f Hz not below the stem's %.2f Hz" % [name, med, stem])
+	# Stem damping by season (Jackson et al. 2019 pull-and-release: 3.9% leafless, 8.6% in full leaf).
+	for season in [{"day_of_year": 20, "forcing": 0.0, "chilling": 80.0, "senescence": 0.0}, {"day_of_year": 190, "forcing": 1500.0, "chilling": 80.0, "senescence": 0.0}]:
+		var g := TreeGenerator.new()
+		g.seed = 3
+		g.rigged = true
+		g.near_leaf_range = 0.0
+		g.fire_variants = false
+		g.lightning_variants = false
+		g.season = season
+		g.set_preset(TreeGenerator.PRESET_BEECH)
+		var rig: PackedFloat32Array = g.make_species(false, 1).meshes[0].get_meta("tree_rig")
+		var z: float = rig[TreeGenerator.RIG_STRIDE + TreeGenerator.RIG_ZETA]
+		var want := 0.039 if season["day_of_year"] == 20 else 0.086
+		_check(absf(z - want) < 0.01, "sway: beech stem damping %.3f on day %d (measured %.3f)" % [z, season["day_of_year"], want])
+
 func _near_needles_check() -> void:
 	var needles := func(m: Mesh) -> Vector2i:
 		for i in m.get_surface_count():

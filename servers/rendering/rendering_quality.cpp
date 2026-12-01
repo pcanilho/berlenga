@@ -92,8 +92,10 @@ void RenderingQuality::_register_engine_rows() {
 	row(GROUP_REFLECTIONS, "rendering/reflections/reflection_probes/update_always_faces_per_frame", 1, 2, keep, keep);
 
 	// Volumetrics: a coarser froxel grid, and no traced fog shadows at Low (the shadow maps still shade it).
-	row(GROUP_VOLUMETRICS, "rendering/environment/volumetric_fog/volume_size", 32, 48, keep, keep);
-	row(GROUP_VOLUMETRICS, "rendering/environment/volumetric_fog/volume_depth", 32, 48, keep, keep);
+	// Ultra: a fine grid for ground mist banks (as Assassin's Creed IV's 160x90x128); about twelve times the
+	// froxels of the default 64/64 grid, and twelve times the traced fog shadow rays.
+	row(GROUP_VOLUMETRICS, "rendering/environment/volumetric_fog/volume_size", 32, 48, keep, 160);
+	row(GROUP_VOLUMETRICS, "rendering/environment/volumetric_fog/volume_depth", 32, 48, keep, 128);
 	row(GROUP_VOLUMETRICS, "rendering/pathtracing/volumetric_fog_shadows", false, keep, keep, keep);
 
 	// Effects: the screen-space passes (raster) at lower quality presets.

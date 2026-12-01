@@ -2442,12 +2442,18 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						sites.push_back({ c, bare * (0.8f + rng.randf() * 0.3f), 3 });
 					}
 					// Fins: bare sandstone on gentle ground (Arches: under 15 degrees), the joints opened by weathering.
-					static const float fin_rate[RockGenerator::ROCK_MAX] = { 0.0f, 0.1f, 1.0f, 0.0f, 0.0f };
-					if (fin_rate[type] > 0.0f && n.y > 0.95f && bare > 0.5f) {
+					// Both stand out of bedrock: not where sand covers it (a beach, a dune field, a sandy valley floor: the
+					// thin soil there read as bare, and fins 20 m long rose out of a sand flat).
+					const bool sand_cover = gen->get_sand_depth_at(Vector3(c.x, rf_height(gen, c), c.z)) > 0.05;
+					// Sandstone only: fins are jointed sandstone beds weathered along their joints (Entrada and Navajo
+					// sandstones, Arches and Canyonlands; Doelling 1985); limestone weathers by solution to pavement,
+					// karren and pinnacle karst instead, not to free-standing fins.
+					static const float fin_rate[RockGenerator::ROCK_MAX] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+					if (fin_rate[type] > 0.0f && n.y > 0.95f && bare > 0.5f && !sand_cover) {
 						sites.push_back({ c, bare * fin_rate[type] * (0.9f + rng.randf() * 0.3f), 2 });
 					}
 					static const float hoodoo_rate[RockGenerator::ROCK_MAX] = { 0.0f, 0.25f, 1.0f, 0.0f, 0.15f };
-					if (hoodoo_rate[type] > 0.0f && n.y > 0.7f && n.y < 0.94f && bare > 0.5f) {
+					if (hoodoo_rate[type] > 0.0f && n.y > 0.7f && n.y < 0.94f && bare > 0.5f && !sand_cover) {
 						sites.push_back({ c, bare * hoodoo_rate[type] * (1.0f + rng.randf() * 0.3f), 1 });
 					}
 				}
@@ -2739,6 +2745,15 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						const Vector3 at = s.p + across * off + along * real_t((rng.randf() - 0.5f) * 12.0f);
 						if (gen->get_water_depth(at) > 0.0) {
 							continue;
+						}
+						// Each fin on the bare rock of the site too: a field spreads 20 to 70 m across its joint set, and
+						// fins off the outcrop stood 20 m tall out of deep soil on the plain beside it.
+						{
+							const float ex = float(gen->get_rock_exposure(at));
+							const float th = 1.0f - Math::smoothstep(0.2f, 0.8f, float(gen->get_soil_depth(at)));
+							if (MAX(ex, th) < 0.5f || gen->get_sand_depth_at(Vector3(at.x, rf_height(gen, at), at.z)) > 0.05 || _type_at(gen, Vector3(at.x, rf_height(gen, at), at.z)) != type) {
+								continue;
+							}
 						}
 						Stone st;
 						st.layer = p_layer;
@@ -4828,6 +4843,8 @@ MultiMeshInstance3D *RockField3D::_add_group_instance(const Ref<MultiMesh> &p_mu
 	MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 	mmi->set_multimesh(p_multimesh);
 	mmi->set_material_override(_material_for(p_library, p_detail));
+	// (For probes and reports: which shapes this draws, family / rock type / bin.)
+	mmi->set_meta(SNAME("rock_library"), vformat("%s/%s/%d", RockGenerator::get_family_name(key_family(p_library)), RockGenerator::get_rock_type_name(key_type(p_library)), key_bin(p_library)));
 	mmi->set_visibility_range_end(p_visibility);
 	mmi->set_visibility_range_end_margin(p_margin);
 	add_child(mmi, false, INTERNAL_MODE_BACK);

@@ -3337,6 +3337,178 @@ void TreeGenerator::_compute_radii() {
 	}
 }
 
+// Trunks to measured height-diameter allometry and stem form (trees.md 8i; Paulo picked "fit trunks to measured
+// allometry", 1 Dec). The pipe model gave stems about twice as thick at the base as real trees of their height (a
+// 42-year-old sycamore 16.5 m tall on a 106 cm bole) and leaders a few centimetres thick six metres below the top,
+// so trees swayed at 1-1.4 Hz (measured 0.2-0.5 Hz) and their tops whipped half a radian in a breeze.
+// Diameter at 1.3 m: Pretzsch et al. 2015 (Urban For. Urban Green. 14: 466, Table 4) fit ln h = a + alpha ln d
+// (h m, d cm) as the 5% height quantile of urban, park and forest trees, the stockiest 5% of each species; a bole
+// thicker than that bound for the tree's height comes down to it.
+// Stem form: the uniform-stress rule (Metzger 1893; Morgan and Cannell 1994, Tree Physiol. 14: 49, for stems; Minamino
+// and Tateno 2014, PLoS ONE 9: e93535, Fagus crenata branching at 0.97 +- 0.02 of it): the stem's diameter cubed
+// follows the wind's bending moment from the foliage above (leafy shoots times their height over the point), scaled
+// so the bole at 1.3 m keeps its (capped) diameter, and never thinner than a cone to the top. A limb thicker than 0.85 of the stem where it leaves is scaled
+// down whole. Cut, browsed, hedged, mat and old-growth trees keep their wood (their girth is their history; the
+// power law also overshoots past about 1 m: its beech bound at 40 m, 93 cm, is under Uholka's 140 cm giants).
+void TreeGenerator::_fit_trunk_allometry() {
+	struct HD {
+		Preset preset;
+		float a, alpha; // Height: ln h = a + alpha ln d, 5% quantile (Table 4).
+		float ca, calpha; // Crown radius: ln cr = ca + calpha ln d, 95% quantile (Table 2).
+	};
+	static const HD table[] = {
+		{ PRESET_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f }, // Quercus robur, n 69.
+		{ PRESET_BEECH, -0.2154f, 0.8607f, 0.0111f, 0.4710f }, // Fagus sylvatica, n 640.
+		{ PRESET_BIRCH, 0.6952f, 0.5490f, -0.9688f, 0.6483f }, // Betula pendula, n 26.
+		{ PRESET_SCOTS_PINE, -0.3449f, 0.9326f, -1.0345f, 0.6381f }, // Pinus sylvestris, n 331.
+		{ PRESET_NORWAY_SPRUCE, -0.1753f, 0.9113f, -0.6713f, 0.5083f }, // Picea abies, n 6713.
+		{ PRESET_LIME, 1.7286f, 0.2029f, -0.3375f, 0.5728f }, // Tilia cordata, n 264.
+		{ PRESET_SYCAMORE_MAPLE, 0.9669f, 0.5858f, -0.4446f, 0.5339f }, // Acer pseudoplatanus, n 3248.
+		{ PRESET_HORSE_CHESTNUT, -0.1019f, 0.6281f, -0.5481f, 0.6011f }, // Aesculus hippocastanum, n 231.
+		{ PRESET_BLACK_ALDER, 0.0800f, 0.8645f, -0.8563f, 0.6507f }, // Alnus glutinosa, n 687.
+		{ PRESET_LARCH, 0.8585f, 0.6378f, -1.2919f, 0.7131f }, // Larix decidua, n 833.
+		{ PRESET_SILVER_FIR, 0.8278f, 0.6948f, -0.1366f, 0.4239f }, // Abies alba, n 534.
+		{ PRESET_ROWAN, 0.3818f, 0.7431f, -0.3534f, 0.4621f }, // Sorbus aucuparia, n 45.
+		{ PRESET_HORNBEAM, 0.5009f, 0.7246f, -0.1744f, 0.5470f }, // Carpinus betulus, n 9011.
+		// No measured fit for these: their genus's European species stands in (trees.md 8j lists the gap).
+		{ PRESET_RED_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
+		{ PRESET_WHITE_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
+		{ PRESET_AMERICAN_BEECH, -0.2154f, 0.8607f, 0.0111f, 0.4710f },
+	};
+	const HD *row = nullptr;
+	for (const HD &t : table) {
+		if (t.preset == preset) {
+			row = &t;
+		}
+	}
+	const int count = int(nodes.size());
+	if (!row || count < 3 || !cut_heads.is_empty() || cut_height > 0.0f || krummholz > 0.0f || browse > 0.0f || grove_vase || veteran > 0.0f || stem_girth != 1.0f) {
+		return;
+	}
+	const float base = nodes[0].start.y;
+	float h = 0.0f;
+	for (const Node &n : nodes) {
+		if (!n.removed) {
+			h = MAX(h, n.end().y - base);
+		}
+	}
+	// The bole at 1.3 m: the thickest stem there.
+	int at = -1;
+	for (int q = 1; q < count; q++) {
+		const Node &n = nodes[q];
+		if (!n.removed && !n.dead && n.order == 0 && n.start.y - base <= 1.3f && n.end().y - base > 1.3f && (at < 0 || n.radius > nodes[at].radius)) {
+			at = q;
+		}
+	}
+	if (at < 0 || h < 2.0f) {
+		return;
+	}
+	const float r_cap = 0.01f * Math::exp((Math::log(h) - row->a) / row->alpha) * 0.5f; // Radius, m.
+	// Nor can a bole outgrow its years: in the formative period rings are at most about 6 mm wide even on the best
+	// open-grown sites (White 1998, Forestry Commission Information Note 12, Tables 1a and 2: 80 years at 6 mm, a 48 cm
+	// core radius). Pretzsch's oak fit (n 69, park pollards among them) allowed a 45-year-old oak a 1.4 m bole.
+	const float r_age = 0.006f * MAX(params[PARAM_YEARS], 1.0f);
+	// But no thinner than the bole that carries a crown this wide: Pretzsch's crown radius on diameter as the 95%
+	// quantile (Table 2), the widest crowns measured for a bole. A short tree with a wide crown (most open-grown
+	// trees here) is out of both fits; the crown's bound wins, since a thin stick under a wide crown reads wrong
+	// and no measured tree carries one.
+	LocalVector<float> reach;
+	for (const Node &n : nodes) {
+		if (!n.removed && !n.dead && n.leafy) {
+			const Vector3 m = n.start + n.dir * (n.length * 0.5f) - nodes[0].start;
+			reach.push_back(Vector2(m.x, m.z).length());
+		}
+	}
+	float r_crown = 0.0f;
+	if (!reach.is_empty()) {
+		reach.sort();
+		const float cr = reach[MIN(int(reach.size()) - 1, int(0.95f * float(reach.size())))];
+		r_crown = 0.01f * Math::exp((Math::log(MAX(cr, 0.1f)) - row->ca) / row->calpha) * 0.5f;
+	}
+	const float r_at = MIN(nodes[at].radius, MIN(MAX(r_cap, r_crown), r_age));
+	// Wind moment on each stem node from the leafy shoots above its start (a horizontal wind: vertical levers).
+	LocalVector<float> cnt; // Leafy shoots in the subtree.
+	LocalVector<float> cy; // Their summed mid heights.
+	cnt.resize(count);
+	cy.resize(count);
+	for (int i = 0; i < count; i++) {
+		const Node &n = nodes[i];
+		const bool leaf = !n.removed && !n.dead && n.leafy;
+		cnt[i] = leaf ? 1.0f : 0.0f;
+		cy[i] = leaf ? n.start.y + n.dir.y * n.length * 0.5f : 0.0f;
+	}
+	for (int i = count - 1; i > 0; i--) {
+		const int pa = nodes[i].parent;
+		if (pa < 0 || nodes[i].removed) {
+			continue;
+		}
+		if (pa >= i) {
+			return; // The sums need parents first.
+		}
+		cnt[pa] += cnt[i];
+		cy[pa] += cy[i];
+	}
+	auto moment = [&](int p_i) -> float {
+		return MAX(cy[p_i] - cnt[p_i] * float(nodes[p_i].start.y), 0.0f);
+	};
+	const float m_at = moment(at);
+	if (m_at <= 0.0f) {
+		return;
+	}
+	const float c = r_at / Math::pow(m_at, 1.0f / 3.0f);
+	Vector<float> mids; // Every leafy shoot's mid height, sorted.
+	for (int i = 0; i < count; i++) {
+		if (cnt[i] > 0.0f && !nodes[i].removed && !nodes[i].dead && nodes[i].leafy) {
+			mids.push_back(nodes[i].start.y + nodes[i].dir.y * nodes[i].length * 0.5f);
+		}
+	}
+	mids.sort();
+	const float tip = params[PARAM_TIP_RADIUS];
+	LocalVector<float> was;
+	was.resize(count);
+	for (int i = 0; i < count; i++) {
+		was[i] = nodes[i].radius;
+	}
+	for (int i = 1; i < count; i++) {
+		Node &n = nodes[i];
+		if (n.removed || n.dead || n.order != 0) {
+			continue;
+		}
+		// Within the crown the uniform-stress rule thins the stem faster than real stems taper (Morgan and Cannell
+		// 1994); stems lie between a cone and a paraboloid (Gray 1956; Larson 1963), so no stem point is thinner than
+		// the cone from the bole at 1.3 m to the top.
+		// That holds on a leader that carries the crown (an excurrent stem); above a decurrent tree's main fork the
+		// stem is one limb among several, carrying a small share of the foliage, and keeps the uniform-stress form.
+		const float z = n.start.y - base;
+		const int above = int(mids.size()) - int(mids.bsearch(n.start.y, true));
+		const bool leader = above > 0 && cnt[i] >= 0.5f * float(above);
+		const float cone = leader ? r_at * MAX(h - z, 0.0f) / MAX(h - 1.3f, 0.1f) : 0.0f;
+		n.radius = MAX(tip, MAX(c * Math::pow(moment(i), 1.0f / 3.0f), cone));
+	}
+	nodes[0].radius = MAX(tip, c * Math::pow(moment(0), 1.0f / 3.0f));
+	// Limbs: each lateral off the stem no thicker than 0.85 of the stem it leaves, its whole subtree scaled with it.
+	LocalVector<float> k;
+	k.resize(count);
+	for (int i = 0; i < count; i++) {
+		k[i] = 1.0f;
+	}
+	for (int i = 1; i < count; i++) {
+		Node &n = nodes[i];
+		if (n.removed) {
+			continue;
+		}
+		const int pa = n.parent;
+		if (n.order != 0 && pa >= 0) {
+			if (nodes[pa].order == 0 && was[i] > 0.0f) {
+				k[i] = MIN(1.0f, 0.85f * nodes[pa].radius / was[i]);
+			} else {
+				k[i] = k[pa];
+			}
+			n.radius = MAX(tip, was[i] * k[i]);
+		}
+	}
+}
+
 // Branches sag under their own weight and their leaves: Euler-Bernoulli bending per internode,
 // angle = moment * length / (E * I), I = pi r^4 / 4, with the moment of the whole subtree about
 // the internode's base. Thin shoots of pendulous species droop on top of that.
@@ -17191,6 +17363,9 @@ void TreeGenerator::_build_rig() {
 		return nodes[i].start + nodes[i].dir * t;
 	};
 
+	// The leaves on (out, less fallen) for the stem's damping.
+	const LeafSeason rig_ls = _tree_leaf_season();
+	const float stem_leaves = LEAF_SEASONS[preset].deciduous ? CLAMP(rig_ls.out * (1.0f - rig_ls.fallen), 0.0f, 1.0f) : 1.0f;
 	RigBone root;
 	root.pivot = nodes[0].start;
 	root.dir = Vector3(0, 1, 0);
@@ -17239,7 +17414,10 @@ void TreeGenerator::_build_rig() {
 						}
 					}
 				}
-				b.zeta = stem ? 0.1f : 0.15f;
+				// Damping ratio from pull-and-release tests (Jackson et al. 2019, J. R. Soc. Interface 16: sycamore,
+				// ash and birch): 3.9 +- 1.3% leafless, 8.6 +- 2.2% in full leaf, the leaves adding 4.7%. Limbs keep
+				// 15%: no measured value for a limb mode in leaf (trees.md 8i).
+				b.zeta = stem ? 0.039f + 0.047f * stem_leaves : 0.15f;
 				b.stem = stem;
 				b.group = first;
 				b.axis = i;
@@ -22003,6 +22181,69 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			p.m1 += c.m1;
 			p.m2 += c.m2;
 		}
+		// Each segment's rotational compliance from the load it really carries (trees.md 8i): the bending moment
+		// along the segment, from the masses beyond each point under a sideways load, over E I, relative to the
+		// moment at the segment's base. _build_rig assumed the load spread evenly to the axis tip; on a tapering
+		// leader with the crown's mass on limbs near its base that put most of the moment on the thin tip and
+		// made the stems bend like string (whole trees at 0.1 Hz, against the measured 0.2-0.5).
+		const int nn = nodes.size();
+		LocalVector<double> sub_m;
+		LocalVector<Vector3> sub_x;
+		sub_m.resize(nn);
+		sub_x.resize(nn);
+		for (int i = 0; i < nn; i++) {
+			const Node &nd = nodes[i];
+			const double m = nd.removed || i == 0 ? 0.0 : double(node_mass[i]);
+			sub_m[i] = m;
+			sub_x[i] = (nd.start + nd.dir * (nd.length * 0.5f)) * float(m);
+		}
+		bool ordered = true;
+		for (int i = nn - 1; i > 0; i--) {
+			const int pa = nodes[i].parent;
+			if (pa < 0) {
+				continue;
+			}
+			ordered = ordered && pa < i;
+			sub_m[pa] += sub_m[i];
+			sub_x[pa] += sub_x[i];
+		}
+		// The sideways moment about point p of everything from node q on, about the axis direction d.
+		auto moment = [&](int p_q, const Vector3 &p_p, const Vector3 &p_d) -> double {
+			const Vector3 lever = sub_x[p_q] - p_p * float(sub_m[p_q]);
+			return Math::abs(double(lever.dot(p_d)));
+		};
+		for (uint32_t b = 1; ordered && b < rig.size(); b++) {
+			RigBone &rb = rig[b];
+			if (rb.axis < 0) {
+				continue;
+			}
+			const float seg = rb.length;
+			const float s0 = seg * rb.segment;
+			const float s1 = s0 + seg;
+			int q0 = -1;
+			double comp = 0.0;
+			double m_base = 0.0;
+			for (int q = rb.axis; q >= 0 && !nodes[q].removed; q = nodes[q].main) {
+				const float sm = axis_offset[q] + nodes[q].length * 0.5f;
+				if (sm < s0 - 1e-4f) {
+					continue;
+				}
+				if (sm >= s1 + 1e-4f) {
+					break;
+				}
+				if (q0 < 0) {
+					q0 = q;
+					m_base = moment(q, rb.pivot, rb.dir);
+				}
+				const Vector3 mid = nodes[q].start + nodes[q].dir * (nodes[q].length * 0.5f);
+				const float rq = MAX(nodes[q].radius, params[PARAM_TIP_RADIUS]);
+				const double ei = double(WOOD_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
+				comp += double(nodes[q].length) * moment(q, mid, rb.dir) / ei;
+			}
+			if (q0 >= 0 && m_base > 1e-9 && comp > 0.0) {
+				rb.compliance = comp / m_base;
+			}
+		}
 	}
 
 	climber_leaf_b = Builder();
@@ -23376,10 +23617,14 @@ vec3 plant_wind(vec3 wp, float h) {
 		// Leaf flutter (TreeGenerator::_flutter_material).
 		vec3 fw = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float fs = length(plant_wind(fw, max(fw.y - MODEL_MATRIX[3].y, 1.0)));
-		float fa = flutter_amount * smoothstep(0.5, 9.0, fs);
+		// Measured leaf flutter (trees.md 8i): leaves start to flutter at about 1.4 to 4 m/s (Tadrist et al. 2015, 2018)
+		// and flutter at 6 to 14 Hz, small leaves fastest (frequency scales as the inverse of the blade's length at a
+		// given wind, de Langre 2008); each leaf its own rate within about 15 per cent.
+		float fa = flutter_amount * smoothstep(1.4, 4.0, fs);
 		if (fa > 0.0) {
 			float fph = fract(dot(COLOR.rgb, vec3(91.37, 47.13, 13.71))) * 6.2831853;
-			float fq = 5.0 + 4.0 * fract(fph * 3.17) + 0.25 * fs;
+			float fhz = clamp(0.6 / max(flutter_size, 0.01), 6.0, 14.0) * (0.85 + 0.3 * fract(fph * 3.17));
+			float fq = 6.2831853 * fhz;
 			// u across the blade; on a scanned leaf atlas (leaf_cols columns, a 3% gutter each side) from its column.
 			float fx = UV.x - 0.5;
 			if (leaf_cols > 1.5) {
@@ -23387,7 +23632,9 @@ vec3 plant_wind(vec3 wp, float h) {
 				fx = (fc - floor(fc) - 0.03) / 0.94 - 0.5;
 			}
 			float ft = UV.y;
-			VERTEX += NORMAL * (flutter_size * fa * (0.07 * ft * ft * sin(TIME * fq + fph) + 0.3 * fx * ft * sin(TIME * fq * 1.31 + fph * 2.3)));
+			// The twist: up to about 45 degrees at the tip (Tadrist et al. 2018), the blade's edge (fx 0.5, about a
+			// quarter of the leaf's length from the midrib) moved as far as it is from the midrib.
+			VERTEX += NORMAL * (flutter_size * fa * (0.07 * ft * ft * sin(TIME * fq + fph) + 0.5 * fx * ft * sin(TIME * fq * 1.31 + fph * 2.3)));
 		}
 	}
 )";
@@ -28338,6 +28585,7 @@ Ref<ArrayMesh> TreeGenerator::generate() {
 		_split_trunk();
 	}
 	_compute_radii();
+	_fit_trunk_allometry();
 	bolling.clear();
 	if (!cut_heads.is_empty()) {
 		// The bolling (trees.md 5l): callus rolled over the cuts, cycle after cycle, swells the

@@ -45,6 +45,10 @@ void XPBDClothSolver::clear() {
 	indices.clear();
 	uvs.clear();
 	last_tears.clear();
+	bends.clear();
+	lra_pin.clear();
+	lra_dist.clear();
+	lra_dirty = true;
 	cols = 0;
 	rows = 0;
 	rest_volume = 0.0f;
@@ -93,7 +97,11 @@ void XPBDClothSolver::set_rest_length_scale(float p_scale) {
 	for (uint32_t i = 0; i < constraints.size(); i++) {
 		constraints[i].rest *= rel;
 	}
+	for (uint32_t i = 0; i < bends.size(); i++) {
+		bends[i].rest *= rel;
+	}
 	applied_rest_scale = p_scale;
+	lra_dirty = true;
 }
 
 void XPBDClothSolver::_add_constraint(int p_a, int p_b, float p_compliance, bool p_structural, int p_via_a, int p_via_b) {
@@ -158,10 +166,10 @@ void XPBDClothSolver::build_grid(int p_cols, int p_rows, const Vector2 &p_size) 
 				_add_constraint(i, i + cols + 1, shear, false, i + 1, i + cols); // diagonal, across the quad's split edge
 				_add_constraint(i + 1, i + cols, shear); // anti-diagonal: the split edge itself
 			}
-			if (x + 2 < cols) {
+			if (settings.bend_model == BEND_DISTANCE && x + 2 < cols) {
 				_add_constraint(i, i + 2, bend, false, i + 1); // bending, horizontal, over i + 1
 			}
-			if (y + 2 < rows) {
+			if (settings.bend_model == BEND_DISTANCE && y + 2 < rows) {
 				_add_constraint(i, i + 2 * cols, bend, false, i + cols); // bending, vertical, over i + cols
 			}
 		}
@@ -218,7 +226,7 @@ void XPBDClothSolver::build_mesh(const PackedVector3Array &p_positions, const Pa
 			HashMap<uint64_t, int>::Iterator it = edge_other.find(k);
 			if (it == edge_other.end()) {
 				edge_other[k] = opp;
-			} else if (it->value != opp) {
+			} else if (it->value != opp && settings.bend_model == BEND_DISTANCE) {
 				_add_constraint(it->value, opp, bend, false, a, b); // bend across the shared edge
 			}
 		}
@@ -263,6 +271,223 @@ void XPBDClothSolver::_finalize() {
 	}
 
 	rest_volume = _mesh_volume(rest_positions);
+	_build_bends();
+	_bend_stiffness_ratio();
+	lra_dirty = true;
+}
+
+static float _cot(const Vector3 &p_a, const Vector3 &p_b) {
+	const float s = p_a.cross(p_b).length();
+	return s > 1.0e-12f ? p_a.dot(p_b) / s : 0.0f;
+}
+
+// Bergou et al. 2006, section 4: for the edge x0-x1 with opposite corners x2 (first triangle) and x3 (second),
+// K = (c03 + c04, c01 + c02, -c01 - c03, -c02 - c04) with c_jk the cotangent of the angle between edges e_j
+// and e_k (e0 = x1 - x0, e1 = x2 - x0, e2 = x3 - x0, e3 = x2 - x1, e4 = x3 - x1), and the bending energy
+// the energy rigidity / (A0 + A1) * |sum K_i x_i|^2 / 2 per edge. That normalisation is the one under which a sheet
+// bent to curvature k stores rigidity * k^2 / 2 per area, as a plate does (checked numerically on right-triangle and
+// equilateral meshes at 2.5 to 10 mm: 0.97 to 1.0, the rest is the border); Bergou's 3 / (A0 + A1) is for their
+// mean-curvature form, three times that. Rebuilt from the current triangles after any tear.
+void XPBDClothSolver::_build_bends() {
+	bends.clear();
+	if (settings.bend_model != BEND_ISOMETRIC || indices.size() < 6) {
+		return;
+	}
+	HashMap<uint64_t, int> first_opp; // packed (min, max) edge -> opposite corner of the first triangle seen
+	for (uint32_t t = 0; t + 2 < indices.size(); t += 3) {
+		const int v[3] = { indices[t], indices[t + 1], indices[t + 2] };
+		for (int e = 0; e < 3; e++) {
+			const int a = v[e];
+			const int b = v[(e + 1) % 3];
+			const int opp = v[(e + 2) % 3];
+			const uint64_t k = ((uint64_t)MAX(a, b) << 32) | (uint32_t)MIN(a, b);
+			HashMap<uint64_t, int>::Iterator it = first_opp.find(k);
+			if (it == first_opp.end()) {
+				first_opp[k] = opp;
+				continue;
+			}
+			if (it->value == opp) {
+				continue;
+			}
+			IsoBend bend;
+			bend.v[0] = a;
+			bend.v[1] = b;
+			bend.v[2] = it->value;
+			bend.v[3] = opp;
+			const Vector3 &x0 = rest_positions[a];
+			const Vector3 &x1 = rest_positions[b];
+			const Vector3 &x2 = rest_positions[bend.v[2]];
+			const Vector3 &x3 = rest_positions[bend.v[3]];
+			const Vector3 e0 = x1 - x0;
+			const Vector3 e1 = x2 - x0;
+			const Vector3 e2 = x3 - x0;
+			const Vector3 e3 = x2 - x1;
+			const Vector3 e4 = x3 - x1;
+			const float a0 = 0.5f * e0.cross(e1).length();
+			const float a1 = 0.5f * e0.cross(e2).length();
+			if (a0 < 1.0e-12f || a1 < 1.0e-12f) {
+				continue;
+			}
+			const float c01 = _cot(e0, e1);
+			const float c02 = _cot(e0, e2);
+			const float c03 = _cot(-e0, e3);
+			const float c04 = _cot(-e0, e4);
+			bend.k[0] = c03 + c04;
+			bend.k[1] = c01 + c02;
+			bend.k[2] = -c01 - c03;
+			bend.k[3] = -c02 - c04;
+			bend.area = a0 + a1;
+			bend.rest = (x0 * bend.k[0] + x1 * bend.k[1] + x2 * bend.k[2] + x3 * bend.k[3]).length() * applied_rest_scale;
+			bends.push_back(bend);
+		}
+	}
+}
+
+// The smallest area / (sum w_i K_i^2) over the bends: with rigidity it sets the longest substep at which every
+// bend is still resolved as the compliant spring it is (see _solve_bends).
+void XPBDClothSolver::_bend_stiffness_ratio() {
+	bend_min_ratio = 1.0e30f;
+	for (uint32_t bi = 0; bi < bends.size(); bi++) {
+		const IsoBend &b = bends[bi];
+		float w = 0.0f;
+		for (int i = 0; i < 4; i++) {
+			w += base_inv_mass[b.v[i]] * b.k[i] * b.k[i];
+		}
+		if (w > 0.0f) {
+			bend_min_ratio = MIN(bend_min_ratio, b.area / w);
+		}
+	}
+}
+
+int XPBDClothSolver::substeps_for(float p_dt) const {
+	int sub = MAX(settings.substeps, 1);
+	if (!bends.is_empty() && settings.bend_rigidity > 0.0f && bend_min_ratio < 1.0e29f && p_dt > 0.0f) {
+		const float sdt_max = Math::sqrt(bend_min_ratio / settings.bend_rigidity);
+		sub = CLAMP((int)Math::ceil(p_dt / sdt_max), sub, MAX(MAX_SUBSTEPS, sub));
+	}
+	return sub;
+}
+
+// C = |sum K_i x_i| - rest, compliance alpha = area / rigidity (m/N), one pass a substep. With one Gauss-Seidel pass
+// and lambda reset each substep (small steps), a constraint settles at alpha + w * sdt^2, not alpha: the solver adds
+// w * sdt^2 of compliance of its own (w = sum w_i K_i^2). Taking it back out, the step's denominator is
+// max(w, alpha / sdt^2): exact at rest while alpha / sdt^2 >= w, which substeps_for keeps true up to MAX_SUBSTEPS,
+// and the plain projection (the stiffest one pass can be) beyond.
+void XPBDClothSolver::_solve_bends(float p_sdt) {
+	if (bends.is_empty() || settings.bend_rigidity <= 0.0f) {
+		return;
+	}
+	const float inv_rigidity_sdt2 = 1.0f / (settings.bend_rigidity * p_sdt * p_sdt);
+	for (uint32_t bi = 0; bi < bends.size(); bi++) {
+		const IsoBend &b = bends[bi];
+		Vector3 h;
+		float w = 0.0f;
+		for (int i = 0; i < 4; i++) {
+			h += positions[b.v[i]] * b.k[i];
+			w += inv_mass[b.v[i]] * b.k[i] * b.k[i];
+		}
+		const float len = h.length();
+		if (w == 0.0f || len < 1.0e-9f) {
+			continue;
+		}
+		const Vector3 n = h / len;
+		const float dlambda = -(len - b.rest) / MAX(w, b.area * inv_rigidity_sdt2);
+		for (int i = 0; i < 4; i++) {
+			positions[b.v[i]] += n * (dlambda * b.k[i] * inv_mass[b.v[i]]);
+		}
+	}
+}
+
+// Kim et al. 2012: each free vertex keeps its nearest pin by rest path length along the triangles' edges
+// (multi-source shortest paths), and may not move further from that pin than that length.
+void XPBDClothSolver::_build_lra() {
+	lra_dirty = false;
+	const int n = positions.size();
+	lra_pin.resize(n);
+	lra_dist.resize(n);
+	// Edge adjacency from the current triangles (so a tear or burn cuts the paths).
+	LocalVector<int> start;
+	LocalVector<int> adj;
+	start.resize(n + 1);
+	for (int i = 0; i <= n; i++) {
+		start[i] = 0;
+	}
+	for (uint32_t t = 0; t + 2 < indices.size(); t += 3) {
+		for (int e = 0; e < 3; e++) {
+			start[indices[t + e] + 1] += 2;
+		}
+	}
+	for (int i = 0; i < n; i++) {
+		start[i + 1] += start[i];
+	}
+	adj.resize(start[n]);
+	LocalVector<int> fill;
+	fill.resize(n);
+	for (int i = 0; i < n; i++) {
+		fill[i] = start[i];
+	}
+	for (uint32_t t = 0; t + 2 < indices.size(); t += 3) {
+		for (int e = 0; e < 3; e++) {
+			const int a = indices[t + e];
+			adj[fill[a]++] = indices[t + (e + 1) % 3];
+			adj[fill[a]++] = indices[t + (e + 2) % 3];
+		}
+	}
+	// Label-correcting shortest paths (a FIFO queue; a mesh settles in a few sweeps).
+	LocalVector<int> queue;
+	LocalVector<uint8_t> queued;
+	queued.resize(n);
+	bool any = false;
+	for (int i = 0; i < n; i++) {
+		queued[i] = 0;
+		if (pinned[i]) {
+			lra_pin[i] = i;
+			lra_dist[i] = 0.0f;
+			queue.push_back(i);
+			queued[i] = 1;
+			any = true;
+		} else {
+			lra_pin[i] = -1;
+			lra_dist[i] = 1.0e30f;
+		}
+	}
+	if (!any) {
+		return;
+	}
+	for (uint32_t head = 0; head < queue.size(); head++) {
+		const int u = queue[head];
+		queued[u] = 0;
+		for (int k = start[u]; k < start[u + 1]; k++) {
+			const int v = adj[k];
+			const float d = lra_dist[u] + (rest_positions[u] - rest_positions[v]).length() * applied_rest_scale;
+			if (d < lra_dist[v] - 1.0e-7f) {
+				lra_dist[v] = d;
+				lra_pin[v] = lra_pin[u];
+				if (!queued[v]) {
+					queued[v] = 1;
+					queue.push_back(v);
+				}
+			}
+		}
+	}
+}
+
+void XPBDClothSolver::_solve_lra() {
+	const int n = positions.size();
+	if ((int)lra_pin.size() != n) {
+		return;
+	}
+	for (int i = 0; i < n; i++) {
+		const int p = lra_pin[i];
+		if (p < 0 || p == i || inv_mass[i] == 0.0f) {
+			continue;
+		}
+		const Vector3 d = positions[i] - positions[p];
+		const float len = d.length();
+		if (len > lra_dist[i]) {
+			positions[i] = positions[p] + d * (lra_dist[i] / len);
+		}
+	}
 }
 
 void XPBDClothSolver::refresh_masses() {
@@ -288,6 +513,7 @@ void XPBDClothSolver::refresh_masses() {
 		base_inv_mass[i] = 1.0f / MAX(mass[i], 1.0e-6f);
 		inv_mass[i] = pinned[i] ? 0.0f : base_inv_mass[i];
 	}
+	_bend_stiffness_ratio();
 }
 
 // One global XPBD volume constraint: C = V(x) - pressure * rest_volume, with the
@@ -376,6 +602,9 @@ void XPBDClothSolver::set_pinned(int p_vertex, bool p_pinned) {
 	if (p_vertex < 0 || p_vertex >= (int)pinned.size()) {
 		return;
 	}
+	if ((pinned[p_vertex] != 0) != p_pinned) {
+		lra_dirty = true;
+	}
 	pinned[p_vertex] = p_pinned ? 1 : 0;
 	inv_mass[p_vertex] = p_pinned ? 0.0f : base_inv_mass[p_vertex];
 	if (!p_pinned) {
@@ -392,6 +621,9 @@ void XPBDClothSolver::set_pin_target(int p_vertex, const Vector3 &p_world_pos) {
 		return;
 	}
 	pin_target[p_vertex] = p_world_pos;
+	if (!pinned[p_vertex]) {
+		lra_dirty = true;
+	}
 	pinned[p_vertex] = 1;
 	inv_mass[p_vertex] = 0.0f;
 }
@@ -445,12 +677,17 @@ int XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &p
 	if (n == 0 || p_dt <= 0.0f) {
 		return 0;
 	}
-	const int substeps = MAX(settings.substeps, 1);
+	const int substeps = substeps_for(p_dt);
 	const float sdt = p_dt / (float)substeps;
-	const float vel_retain = MAX(1.0f - settings.damping * p_dt, 0.0f);
+	// damping is the fraction of velocity lost per second; it is applied every substep, so per substep time.
+	const float vel_retain = MAX(1.0f - settings.damping * sdt, 0.0f);
 
 	_apply_aero(p_dt, p_wind);
 	const float water_blend = 1.0f - Math::exp(-MAX(settings.water_drag, 0.0f) * sdt);
+	const bool lra = settings.long_range_attachments;
+	if (lra && lra_dirty) {
+		_build_lra();
+	}
 
 	for (int s = 0; s < substeps; s++) {
 		// Integrate.
@@ -495,8 +732,14 @@ int XPBDClothSolver::step(float p_dt, const Vector3 &p_gravity, const Vector3 &p
 			positions[c.b] -= d * (dlambda * wb);
 		}
 
+		_solve_bends(sdt);
+
 		// Optional closed-mesh volume/pressure constraint (soft bodies).
 		_solve_volume(sdt);
+
+		if (lra) {
+			_solve_lra();
+		}
 
 		// Update velocities from the constrained motion.
 		const float inv_sdt = 1.0f / sdt;
@@ -557,6 +800,9 @@ int XPBDClothSolver::tear(const Vector2 &p_from, const Vector2 &p_to) {
 		kept.push_back(c);
 	}
 	indices = kept;
+	_build_bends();
+	_bend_stiffness_ratio();
+	lra_dirty = true;
 	return removed;
 }
 
@@ -682,6 +928,9 @@ bool XPBDClothSolver::_split_vertex(int p_v, int p_toward) {
 			constraints.remove_at_unordered(ci);
 		}
 	}
+	_build_bends();
+	_bend_stiffness_ratio();
+	lra_dirty = true;
 	last_tears.push_back(positions[p_v]);
 	return true;
 }
@@ -736,6 +985,9 @@ int XPBDClothSolver::burn_away(const LocalVector<uint8_t> &p_gone) {
 			_vertex_mass(v);
 		}
 	}
+	_build_bends();
+	_bend_stiffness_ratio();
+	lra_dirty = true;
 	return removed;
 }
 

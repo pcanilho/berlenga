@@ -1532,10 +1532,13 @@ func _ready() -> void:
 			_log("landscape at the frame %s" % [landscape.get_stats()])
 		if weather != null and weather.aerosol_haze:
 			var cam4: Camera3D = get_viewport().get_camera_3d()
+			_log("low cloud: base %.0f m now, type %.2f, cover %.2f, convective heating %.2f" % [weather.get_cloud_base_now(), weather.get_cloud_type_at(cam4.global_position), weather.cloud_cover, weather.get_convective_heating()])
 			_log("height fog: density %.4f /m falloff %.3f /m start %.0f m, ground mist amount %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height_start, weather.get_ground_mist_amount()])
 			_log("aerosol haze %s /m at the camera, volumetric fog %s, length %.0f m" % [str(weather.get_precipitation_extinction_at(cam4.global_position)), env.volumetric_fog_enabled, env.volumetric_fog_length])
 			# The ground mist contract as the mist reads it (VegetationMist3D's level), and the map's banks under the camera.
-			_log("ground mist: WorldWeather.ground_mist_at %.2f, banks %.4f /m, %.2f m deep under the camera" % [WorldContracts.get_weather().ground_mist_at(cam4.global_position), weather.get_ground_mist_at(cam4.global_position), weather.get_ground_mist_depth_at(cam4.global_position)])
+			# The banks are read half a metre over the ground under the camera (the camera itself is usually over them).
+			var under4 := Vector3(cam4.global_position.x, height_at(cam4.global_position.x, cam4.global_position.z) + 0.5, cam4.global_position.z)
+			_log("ground mist: WorldWeather.ground_mist_at %.2f, banks %.4f /m half a metre over the ground under the camera, %.2f m deep; valley fog %.1f m deep there (top %.1f m)" % [WorldContracts.get_weather().ground_mist_at(cam4.global_position), weather.get_ground_mist_at(under4), weather.get_ground_mist_depth_at(under4), weather.get_valley_fog_depth_at(under4), weather.get_valley_fog_top_at(under4)])
 			for fv in weather.get_children(true):
 				if fv is FogVolume:
 					_log("haze volume at %s size %s density %s falloff %s cam %s" % [str(fv.global_position), str(fv.size), str(fv.material.get("density")), str(fv.material.get("height_falloff")), str(cam4.global_position)])
@@ -1598,6 +1601,14 @@ func _ready() -> void:
 				hit = q
 				break
 		_log("probe %s: ground at %s" % [px, hit])
+		if gen:
+			# (and --probe-ground=x,z: what the rocks read there too)
+			var qs := [hit]
+			if args.has("probe-ground"):
+				var pg := String(args["probe-ground"]).split(",")
+				qs.append(Vector3(float(pg[0]), 0, float(pg[1])))
+			for q in qs:
+				_log("  ground at %s: sand %.2f m, soil %.2f m, rock exposure %.2f" % [q, gen.get_sand_depth_at(Vector3(q.x, gen.get_height(q), q.z)), gen.get_soil_depth(q), gen.get_rock_exposure(q)])
 		var stack: Array[Node] = [self]
 		while not stack.is_empty():
 			var n: Node = stack.pop_back()
@@ -1621,7 +1632,7 @@ func _ready() -> void:
 								what += " [instance %d box %s]" % [k, ib]
 						if what == "":
 							continue
-						what = "mesh %s %s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, what]
+						what = "mesh %s %s%s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, (" rock " + str(n.get_meta("rock_library"))) if n.has_meta("rock_library") else "", what]
 					_log("  on the ray: %s (%s) box %s %s" % [n.get_path(), n.get_class(), bb, what.left(600)])
 	if args.has("river-falls"):
 		for r in rivers:
@@ -2355,7 +2366,7 @@ func _generate() -> void:
 	gen.size = Vector2(GEN_SIZE, GEN_SIZE)
 	gen.cell_size = float(args.get("cell", "16"))
 	if args.has("shelf-slope"):
-		gen.shelf_slope = float(args["shelf-slope"]) # --shelf-slope: the sea floor's slope past the surf zone (engine default 0.03)
+		gen.shelf_slope = float(args["shelf-slope"]) # --shelf-slope: the sea floor's slope past the surf zone (engine default 0.003)
 	if args.has("detail-crest"):
 		gen.detail_crest = float(args["detail-crest"]) # --detail-crest: the ridged noise on crests (engine default 2)
 	gen.seed = 3
@@ -3631,6 +3642,12 @@ func _build_weather() -> void:
 	we.environment = env
 	if args.has("ssao"):
 		env.ssao_enabled = true # --ssao: screen-space contact darkening in raster tests
+	if args.has("fog-froxels"):
+		# --fog-froxels=W,D: the volumetric fog's froxel grid, W across the screen and D deep (the project's 64 x 64;
+		# Assassin's Creed IV used 160 x 90 x 64 to 128, Wronski 2014).
+		var ff := String(args["fog-froxels"]).split(",")
+		RenderingServer.environment_set_volumetric_fog_volume_size(int(ff[0]), int(ff[1]) if ff.size() > 1 else 64)
+		_log("volumetric fog froxels %s" % args["fog-froxels"])
 	if args.has("taa"):
 		get_viewport().use_taa = true # --taa: temporal AA as the game runs it (sea glitter, foam rims)
 	add_child(we)
@@ -4095,6 +4112,12 @@ func _weather_settings() -> void:
 		# --wind-dir=x,z: the wind's direction (where it blows to), over the default onshore wind.
 		var wdp := String(args["wind-dir"]).split(",")
 		weather.wind_direction = Vector2(float(wdp[0]), float(wdp[1])).normalized()
+	if args.has("ground-fog"):
+		# --ground-fog=sigma,height_scale,albedo: a regional ground fog layer (WeatherMap3D.set_precipitation_extinction,
+		# radius 0), drawn in the froxels and past them as exponential height fog (weather_haze.cpp).
+		var gf := String(args["ground-fog"]).split(",")
+		weather.set_precipitation_extinction(self, float(gf[0]), float(gf[1]) if gf.size() > 1 else 10.0, float(gf[2]) if gf.size() > 2 else 0.9)
+		_log("ground fog layer %s /m, scale height %s m" % [gf[0], gf[1] if gf.size() > 1 else "10"])
 	if args.has("ground-mist"):
 		# --ground-mist=A: the ground mist's amount forced, 0..1 (WeatherMap3D.ground_mist_override; it forms by
 		# itself on humid calm clear nights, docs/ideas/ground-mist.md); -1 follows the weather.
@@ -5980,7 +6003,9 @@ func _build_cover() -> void:
 	if args.has("bamboo") and ClassDB.class_has_method("PlantGenerator", "make_bamboo"):
 		# --bamboo[=COVER]: running bamboo groves (PlantGenerator.make_bamboo, vegetation 60ba102f) first in the cover,
 		# so the culms claim their ground before the meadow's plants; COVER is the groves' patch_cover (0.2).
-		var bam: Array = ClassDB.class_call_static("PlantGenerator", "make_bamboo", 4, true, season)
+		# --bamboo-impostor=R: culms past R m draw as octahedral impostors in raster (PT keeps the meshes); 20 m keeps
+		# leaves under 3 px at 1080p past ~25 m and spares the cloud's memory inside a grove.
+		var bam: Array = ClassDB.class_call_static("PlantGenerator", "make_bamboo", 4, true, season, float(args.get("bamboo-impostor", "20")))
 		if not bam.is_empty():
 			bam[0].set("patch_cover", _arg_num("bamboo", 0.2))
 			# --bamboo-groves=x,z,r[;x,z,r...]: discs the groves always cover (PlantSpecies.patch_anchors,

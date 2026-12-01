@@ -1044,6 +1044,7 @@ private:
 	void _grow_year(int p_year);
 	void _shed(int p_year);
 	void _compute_radii();
+	void _fit_trunk_allometry(); // Stem to measured height-diameter data and uniform-stress form (trees.md 8i).
 	void _bend_under_gravity();
 	void _prune_collisions();
 	void _measure();

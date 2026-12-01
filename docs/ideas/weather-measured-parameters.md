@@ -64,7 +64,7 @@ mismatch, with the next step; **look** a fix that would change the look, waiting
 | surface_storage | 0.5 mm film | impervious initial wetting loss 0.5 to 1 mm; depression storage 1.3 to 2.5 mm (ASCE 1992) | ok as the film; puddles hold the depression storage |
 | puddle_max_depth | 20 mm | none | gap: depth should come from the ground's micro-relief (WorldGround) |
 | puddle_drain_rate | 2 mm/h | saturated conductivity of clay loam to loam about 2 to 13 mm/h (Rawls et al. 1982); compacted ground lower | ok |
-| evaporation | Penman 1948 wind function | | ok |
+| evaporation | Penman-Monteith, wet surface (rs 0), ra from z0 (FAO-56 eqs 3-4), G 0.1 / 0.5 Rn hourly (eqs 45-46) | Allen et al. 1998; formula checked on FAO-56 example 19 (0.63 mm/h) | fixed (1 Dec): was Penman 1948's wind function, about 50% faster with no sun |
 | saturation vapour pressure | Magnus, Alduchov and Eskridge 1996 | | ok |
 | contact_wetness_dry_time | 600 s | none | gap: no measured drying time for wet skin and clothing used |
 | curve_number | 75 | SCS TR-55: 65 to 81 for mixed pasture, woods and crops on B soils | ok |

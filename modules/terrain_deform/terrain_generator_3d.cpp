@@ -2906,6 +2906,7 @@ bool TerrainGenerator3D::generate() {
 	touch_mask.clear();
 	touch_flat.clear();
 	drawn_rivers.clear();
+	drawn_lift.clear();
 	sculpt_fine.clear();
 	sculpt_nodes.clear();
 	last_touch_cells = 0;
@@ -3153,7 +3154,8 @@ double TerrainGenerator3D::_crest_raw(int p_x, int p_z) const {
 	for (int j = 0; j < 3; j++) {
 		const int z = CLAMP(p_z - 1 + j, 0, ny - 1);
 		for (int i = 0; i < 3; i++) {
-			nh[j][i] = double(heights[z * nx + CLAMP(p_x - 1 + i, 0, nx - 1)]);
+			const int ni = z * nx + CLAMP(p_x - 1 + i, 0, nx - 1);
+			nh[j][i] = double(heights[ni]) + (drawn_lift.is_empty() ? 0.0 : double(drawn_lift[ni])); // the ground's grid (_ground_base)
 		}
 	}
 	double ngx = 0.0;
@@ -3219,7 +3221,7 @@ void TerrainGenerator3D::_bake_crest_weight() {
 }
 
 float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_ledge) const {
-	const float base = _sample(heights, p_x, p_z);
+	const float base = _ground_base(p_x, p_z);
 	if (!detail_enabled || detail_octaves <= 0 || detail_depth <= 0.0 || Math::is_nan(base)) {
 		return base;
 	}
@@ -3234,7 +3236,7 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 	double hs[3][3];
 	for (int j = 0; j < 3; j++) {
 		for (int i = 0; i < 3; i++) {
-			hs[j][i] = (i == 1 && j == 1) ? double(base) : double(_sample(heights, xs[i], zs[j]));
+			hs[j][i] = (i == 1 && j == 1) ? double(base) : double(_ground_base(xs[i], zs[j]));
 		}
 	}
 	double gx = 0.0;
@@ -3636,7 +3638,7 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 	if (!touch_flat.is_empty()) {
 		const float f = CLAMP(_sample(touch_flat, p_x, p_z), 0.0f, 1.0f);
 		if (f > 0.0f) {
-			const float base = _sample(heights, p_x, p_z);
+			const float base = _ground_base(p_x, p_z);
 			g = base + (g - base) * (1.0f - f);
 		}
 	}
@@ -3657,7 +3659,7 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 		const float residual = bury > 0.0f ? g - _tile_sample(TILE_INPUT, p_x, p_z) : 0.0f;
 		g += (td - residual * bury - _gully_cut(p_x, p_z)) * _water_fade(p_x, p_z) * keep;
 		if (has_sea) {
-			g = MAX(g, MIN(_sample(heights, p_x, p_z), result_min + 0.15f));
+			g = MAX(g, MIN(_ground_base(p_x, p_z), result_min + 0.15f));
 		}
 	}
 	if (!chan_buckets.is_empty()) {
@@ -3673,7 +3675,7 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 			// Full within a cell of the water, fading out over the next two (a hard edge at the ring left terraces with
 			// stepped walls along the cell lines).
 			const float w = CLAMP(_sample(lake_rim_weight, p_x, p_z), 0.0f, 1.0f);
-			const float hold = MIN(_sample(heights, p_x, p_z), level + 0.05f);
+			const float hold = MIN(_ground_base(p_x, p_z), level + 0.05f);
 			if (g < hold) {
 				g = Math::lerp(g, hold, w);
 			}
@@ -3690,7 +3692,7 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 		const float sand = _sea_sample(p_x, p_z);
 		if (sand > 0.0f) {
 			const float bury = float(Math::smoothstep(0.2, 2.0, double(sand)));
-			const float base = _sample(heights, p_x, p_z);
+			const float base = _ground_base(p_x, p_z);
 			g = g + (base - g) * bury;
 			g += sand;
 		}
@@ -3799,7 +3801,14 @@ float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_
 		const real_t dd = p_at.distance_to(a + ab * t);
 		if (dd < best) {
 			best = dd;
-			bed = Math::lerp(p_ch.bed[k - 1], p_ch.bed[k], t);
+			real_t tb = t;
+			if (k < p_ch.fall.size() && p_ch.fall[k]) {
+				// A fall: level to the lip, then the face over its last FALL_FACE metres.
+				const real_t len = Math::sqrt(l2);
+				const real_t face = MIN(real_t(FALL_FACE), len);
+				tb = CLAMP((t * len - (len - face)) / face, real_t(0.0), real_t(1.0));
+			}
+			bed = Math::lerp(p_ch.bed[k - 1], p_ch.bed[k], tb);
 			dep = Math::lerp(p_ch.dep[k - 1], p_ch.dep[k], t);
 		}
 	}
@@ -5880,6 +5889,16 @@ TypedArray<Transform3D> TerrainGenerator3D::get_holes() const {
 
 real_t TerrainGenerator3D::get_height(const Vector3 &p_global_position) const {
 	return _ground(p_global_position.x, p_global_position.z);
+}
+
+// The ground a river on it measures (PhysXRiver3D.base_height_source): the final ground at full resolution, so a
+// drawn river's step pools read as the steps they are. Through the physics shape (the grid's cells) a 2 m step was a
+// ramp over several metres, which the river ran down as a chute: grey stepped slabs, no falls.
+float TerrainGenerator3D::base_height_at(const Vector2 &p_xz) const {
+	if (!has_result()) {
+		return NAN;
+	}
+	return float(_ground(p_xz.x, p_xz.y));
 }
 
 real_t TerrainGenerator3D::get_base_height(const Vector3 &p_global_position) const {
@@ -10481,7 +10500,7 @@ Ref<Image> TerrainGenerator3D::get_water_image() const {
 // The water sheet's material when PhysX is not built in (no PhysXWaterSurface3D): still, clear water, as
 // PhysXParticleFluid3D's liquid. A volume (not thin-walled), so the surface refracts into the water under it and
 // the path tracer carries the ray through; its attenuation is PhysXWaterSurface3D's medium (absorption
-// 0.45, 0.09, 0.05 per metre: exp(-sigma) over the 1 m distance), so a lake shades the same either way.
+// 0.202, 0.058, 0.026 per metre, measured open sea: exp(-sigma) over the 1 m distance), so a lake shades the same either way.
 static Ref<StandardMaterial3D> make_still_water_material() {
 	Ref<StandardMaterial3D> m;
 	m.instantiate();
@@ -10492,7 +10511,7 @@ static Ref<StandardMaterial3D> make_still_water_material() {
 	m->set_transmission(1.0f);
 	m->set_transmission_thin_walled(false);
 	m->set_transmission_ior(1.333f);
-	m->set_transmission_attenuation_color(Color(0.64f, 0.91f, 0.95f));
+	m->set_transmission_attenuation_color(Color(0.817f, 0.944f, 0.974f));
 	m->set_transmission_attenuation_distance(1.0f);
 	return m;
 }
@@ -11594,6 +11613,10 @@ Array TerrainGenerator3D::build_river_paths(Node *p_parent, real_t p_min_area) {
 			path->set_meta("discharge", dr.discharge);
 		}
 		p_parent->add_child(path, true);
+		if (physx && is_inside_tree() && path->is_inside_tree()) {
+			// Its bed from this ground at full resolution, not the physics shape's cells (base_height_at).
+			path->set("base_height_source", path->get_path_to(this));
+		}
 		if (Engine::get_singleton()->is_editor_hint()) {
 			path->set_owner(p_parent->get_owner() ? p_parent->get_owner() : p_parent);
 		}
@@ -11899,9 +11922,20 @@ void TerrainGenerator3D::_drawn_river_nodes(LocalVector<TerrainRiver3D *> &r_out
 // the water routes along it.
 void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 	drawn_rivers.clear();
+	drawn_lift.clear();
 	LocalVector<TerrainRiver3D *> nodes;
 	_drawn_river_nodes(nodes);
 	const int n = nx * ny;
+	LocalVector<float> pre;
+	if (!nodes.is_empty()) {
+		pre = heights;
+	}
+	if (!nodes.is_empty()) {
+		// The ground the rivers meet: the generated channels on this touch-up's grid, no drawn river yet (the last
+		// touch-up's are dropped), so a course point reads the full-resolution ground with them (_ground).
+		channels = channels_generated;
+		_bucket_channels();
+	}
 	for (TerrainRiver3D *rv : nodes) {
 		const real_t width = rv->get_width();
 		const real_t ds = CLAMP(width * 0.5f, real_t(0.5), MAX(real_t(result_cell * 0.5f), real_t(0.5)));
@@ -11909,7 +11943,11 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 		LocalVector<Vector2> pts;
 		LocalVector<real_t> g, s;
 		for (int k = 0; k < course.size(); k++) {
-			const real_t h = _sample(heights, course[k].x, course[k].y);
+			// The lower of the grid and the ground at full resolution: a generated river's channel or the detail can
+			// lie below the grid, and a bed held above it left a pit under the river closed by a sill downstream.
+			const real_t hg = _sample(heights, course[k].x, course[k].y);
+			const real_t hf = _ground(course[k].x, course[k].y);
+			const real_t h = Math::is_nan(hf) ? hg : MIN(hg, hf);
 			if (Math::is_nan(h)) {
 				continue; // off the generated ground
 			}
@@ -11933,6 +11971,9 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 			breach[k] = k == 0 ? floor_k : MIN(breach[k - 1] - rv->get_min_slope() * (s[k] - s[k - 1]), floor_k);
 		}
 		bed = breach;
+		LocalVector<uint8_t> falls;
+		falls.resize(m);
+		memset(falls.ptr(), 0, m);
 		const real_t fall = rv->get_fall_height();
 		const real_t min_slope = rv->get_min_slope();
 		const real_t pool_len = 1.5f * width;
@@ -11952,6 +11993,9 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 						bed[k] = breach[last] + min_slope * (s[last] - s[k]);
 					}
 					const real_t drop = k0 > 0 ? bed[k0 - 1] - bed[k0] : real_t(0.0);
+					if (drop > 0.0f) {
+						falls[k0] = 1; // the segment into the run's head is the fall
+					}
 					for (int k = k0; k <= last && drop > 0.0f; k++) {
 						const real_t u = (s[k] - s[k0]) / pool_len;
 						if (u >= 1.0f) {
@@ -11967,6 +12011,7 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 		ch.points = pts;
 		ch.bed = bed;
 		ch.dep = dep;
+		ch.fall = falls;
 		ch.half_width = width * 0.5f;
 		// The grid: lowered where the channel's cut reaches a node, and the course's own nodes to the bed.
 		Rect2 box(pts[0], Vector2());
@@ -12014,6 +12059,15 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 		}
 		DrawnRiver d;
 		for (int k = 0; k < m; k++) {
+			if (k > 0 && falls[k]) {
+				// The fall's lip, as the ground has it (_channel_target): the bed holds the upper height to here.
+				const real_t len = pts[k].distance_to(pts[k - 1]);
+				if (len > FALL_FACE + 0.01f) {
+					const Vector2 lip = pts[k - 1].lerp(pts[k], (len - FALL_FACE) / len);
+					d.points.push_back(Vector3(lip.x, bed[k - 1], lip.y));
+					d.widths.push_back(float(width));
+				}
+			}
 			d.points.push_back(Vector3(pts[k].x, bed[k], pts[k].y));
 			d.widths.push_back(float(width));
 		}
@@ -12021,6 +12075,17 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 		d.node = rv->get_instance_id();
 		drawn_rivers.push_back(d);
 		r_cut.push_back(std::move(ch));
+	}
+	if (!pre.is_empty() && pre.size() == heights.size()) {
+		bool any = false;
+		drawn_lift.resize(heights.size());
+		for (uint32_t i = 0; i < heights.size(); i++) {
+			drawn_lift[i] = MAX(pre[i] - heights[i], 0.0f);
+			any = any || drawn_lift[i] > 0.0f;
+		}
+		if (!any) {
+			drawn_lift.clear();
+		}
 	}
 }
 
@@ -12149,7 +12214,7 @@ void TerrainGenerator3D::_touch_up() {
 	if (count > 0) {
 		for (Channel &ch : channels) {
 			for (uint32_t k = 0; k < ch.points.size(); k++) {
-				const real_t d = _sample(heights, ch.points[k].x, ch.points[k].y) - _sample(heights_generated, ch.points[k].x, ch.points[k].y);
+				const real_t d = _ground_base(ch.points[k].x, ch.points[k].y) - _sample(heights_generated, ch.points[k].x, ch.points[k].y); // not the drawn rivers' lowering
 				if (Math::is_nan(d) || d == 0.0) {
 					continue;
 				}
@@ -12680,6 +12745,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("has_result"), &TerrainGenerator3D::has_result);
 	ClassDB::bind_method(D_METHOD("clear_result"), &TerrainGenerator3D::clear_result);
 	ClassDB::bind_method(D_METHOD("get_height", "global_position"), &TerrainGenerator3D::get_height);
+	ClassDB::bind_method(D_METHOD("base_height_at", "xz"), &TerrainGenerator3D::base_height_at);
 	ClassDB::bind_method(D_METHOD("get_base_height", "global_position"), &TerrainGenerator3D::get_base_height);
 	ClassDB::bind_method(D_METHOD("sample_heights", "origin", "spacing", "size"), &TerrainGenerator3D::sample_heights);
 	ClassDB::bind_method(D_METHOD("get_tile_flow", "global_position"), &TerrainGenerator3D::get_tile_flow);

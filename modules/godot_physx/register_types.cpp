@@ -95,6 +95,7 @@
 #include "water/physx_water_wake_3d.h"
 #include "water/physx_waterfalls_3d.h"
 #include "water/water_ripple_probe.h"
+#include "water/water_raster_reflections.h"
 
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
@@ -229,6 +230,7 @@ void uninitialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		PhysXLensFlareEffect::free_shared();
 		PhysXGIEffect::free_shared();
 		PXTGI3D::free_shared();
+		WaterRasterReflections::free_shared();
 	}
 #ifdef GODOT_PHYSX_FLOW
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
