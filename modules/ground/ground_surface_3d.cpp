@@ -110,6 +110,23 @@ float GroundSurface3D::bed_load_shear(float p_tau) {
 	return 8.0f * Math::sqrt(1.65f * 9.81f * d * d * d) * Math::pow(theta - 0.047f, 1.5f);
 }
 
+Dictionary GroundSurface3D::soil_values(float p_sand, float p_moisture, float p_mud) {
+	const Cell c = material_cell(p_sand, p_moisture, 0.0f, -1.0f, 0.0f, p_mud);
+	Dictionary d;
+	d["n"] = c.n;
+	d["kc"] = c.kc;
+	d["kphi"] = c.kphi;
+	d["cohesion"] = c.cohesion;
+	d["phi"] = Math::rad_to_deg(Math::atan(c.tan_phi));
+	d["shear_k"] = c.shear_k;
+	d["wheel_n"] = c.wheel_n;
+	d["wheel_kc"] = c.wheel_kc;
+	d["wheel_kphi"] = c.wheel_kphi;
+	d["adhesion"] = c.adhesion;
+	d["concentration"] = mud_concentration(p_moisture);
+	return d;
+}
+
 float GroundSurface3D::mud_yield_stress(float p_cv) {
 	return 0.0181f * Math::exp(25.7f * p_cv); // 0.181 exp(25.7 Cv) dyn/cm2
 }
@@ -5435,6 +5452,10 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 // capacity over the saturation length (about 1 m for dune sand, Andreotti et al. 2010), cell by cell downwind;
 // where it falls the sand it drops is the deposition, dh/dt = -dQ/dx / bulk density (Exner), written to the
 // ground in 2 mm steps. Sand blowing in from upwind of the patch is taken as saturated over its own cell.
+float GroundSurface3D::saltation_flux_for(float p_wind10) {
+	return GroundRipples::saltation_flux(GroundRipples::friction_speed(p_wind10));
+}
+
 float GroundSurface3D::shelter_ratio_for(float p_lambda) {
 	const float lambda = CLAMP(p_lambda, 0.0f, 0.5f);
 	// m 0.5, sigma 1 (basal to frontal area), beta 150 (element to surface drag, grass: Wolfe and Nickling 1996).
@@ -10875,6 +10896,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_water_owed"), &GroundSurface3D::get_water_owed);
 	ClassDB::bind_method(D_METHOD("get_standing_water_volume", "position", "radius"), &GroundSurface3D::get_standing_water_volume);
 	ClassDB::bind_method(D_METHOD("get_water_moved"), &GroundSurface3D::get_water_moved);
+	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("soil_values", "sand", "moisture", "mud"), &GroundSurface3D::soil_values);
 	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("mud_yield_stress", "concentration"), &GroundSurface3D::mud_yield_stress);
 	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("mud_viscosity", "concentration"), &GroundSurface3D::mud_viscosity);
 	ClassDB::bind_method(D_METHOD("set_near_field", "enabled"), &GroundSurface3D::set_near_field);
@@ -10928,6 +10950,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_obstacle_lee_enabled"), &GroundSurface3D::is_obstacle_lee_enabled);
 	ClassDB::bind_method(D_METHOD("get_wind_shelters"), &GroundSurface3D::get_wind_shelters);
 	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("shelter_ratio_for", "lambda"), &GroundSurface3D::shelter_ratio_for);
+	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("saltation_flux_for", "wind10"), &GroundSurface3D::saltation_flux_for);
 	ClassDB::bind_method(D_METHOD("get_blown_at", "x", "z"), &GroundSurface3D::get_blown_at);
 	ClassDB::bind_method(D_METHOD("get_sand_flux_at", "position"), &GroundSurface3D::get_sand_flux_at);
 	ClassDB::bind_method(D_METHOD("get_deposition_rate_at", "position"), &GroundSurface3D::get_deposition_rate_at);

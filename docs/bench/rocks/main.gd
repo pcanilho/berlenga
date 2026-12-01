@@ -2842,6 +2842,13 @@ func _volume(m: ArrayMesh) -> float:
 
 
 func _test_parts() -> void:
+	# Physical parameters against measured data (docs/ideas/rocks.md, "Parameters from measured data"): each rock's
+	# density inside the range of published dry bulk densities (Daly et al. 1966; Rocscience RocFall tables).
+	var dens_range := {"granite": [2600, 2750], "limestone": [2500, 2750], "sandstone": [2200, 2600], "basalt": [2800, 3100], "slate": [2700, 2850]}
+	for ti in TYPES.size():
+		var d: float = RockGenerator.get_density(ti)
+		var rg: Array = dens_range[TYPES[ti]]
+		check(d >= rg[0] and d <= rg[1], "%s density %.0f kg/m3 in the measured %d-%d" % [TYPES[ti], d, rg[0], rg[1]])
 	# 1. Every rock type and family.
 	var worst := 0
 	for ti in TYPES.size():

@@ -510,6 +510,8 @@ builds them as relief.
 - On open soil only: none on sand or thin soil, nor in a geology cell with any rock, talus or till, where the layer
   mix lays a steep slope bare (the first test spots were steps on grey debris).
 - Setting: `Landscape3D.terracette_relief` (share, 1), published in `terrain_bank_relief.y` for the material.
+- Tread share 0.28 since 30 Nov (treads 0.95 m on a 36 degree slope; measured treads generally under 1 m, Weihs and
+  Shroder 2011); the GLSL layout takes it from the C++ constant. See terrain-parameters.md.
 - Broken up (30 Nov): the editor's sculpt shot read even zebra stripes on every slope. Real steps form parallel bands
   only on the steepest grazed slopes and a meandering, linked network with ramps between steps on gentler ones
   (Seleb, Chatterjee and Bhamla 2025, coherence rising with slope); they end abruptly and trails cut across them

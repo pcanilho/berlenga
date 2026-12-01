@@ -72,6 +72,8 @@ extends Node3D
 #                     (--strike-frames=K: K frames after the flash)
 #   --haze=uniform|layer|both  clouds view: precipitation haze pushed into the map (uniform 2 km
 #                     visibility; a blowing layer 200 m visibility at the ground, 10 m height scale)
+#   --layer=V,H       clouds view: the blowing layer's visibility at the ground (m) and scale height (m)
+#   --mist=A          clouds views: the ground mist's amount forced (WeatherMap3D.ground_mist_override, 0 to 1)
 #   --view=projector  a checker projected by the sun (DirectionalLight3D projector), raster against path traced
 #   --rain=H          hours of 5 mm/h rain before the shot (street view; 0 = dry)
 #   --dry=H           then this many hours without rain
@@ -126,6 +128,8 @@ var only_haze := false
 var only_basics := false
 var only_clouds := false
 var haze := ""
+var layer_arg := Vector2(3.912 / 200.0, 10.0) # --layer=V,H: the blowing layer's visibility at the ground (m) and scale height
+var mist_arg := -1.0
 var no_sky_shadow := false
 var no_cloud_sky := false # WeatherMap3D.cloud_sky_occlusion off: the sky light ignores the clouds
 var froxel_haze := false
@@ -225,6 +229,10 @@ func _ready() -> void:
 		elif a == "--test=basics": test = true; only_basics = true
 		elif a == "--test=clouds": test = true; only_clouds = true
 		elif a.begins_with("--haze="): haze = a.substr(7)
+		elif a.begins_with("--layer="):
+			var lv := a.substr(8).split(",")
+			layer_arg = Vector2(3.912 / float(lv[0]), float(lv[1]))
+		elif a.begins_with("--mist="): mist_arg = float(a.substr(7))
 		elif a.begins_with("--pt-from="): pt_from = int(a.substr(10))
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
@@ -857,6 +865,26 @@ func _haze_tests() -> void:
 		if c is FogVolume:
 			vols += 1
 	print("haze: fog %s density %.4f (want 0.0020: the base 0.0005 is off), aerial %.2f, volumetric %s, %d fog volume, ambient inject %.2f (want 1)" % [e.fog_enabled, e.fog_density, e.fog_aerial_perspective, e.volumetric_fog_enabled, vols, e.volumetric_fog_ambient_inject])
+	# The layer past the froxels (docs/ideas/height-fog.md): the environment's exponential height fog takes its density at
+	# the ground and its scale height, from the froxels' reach.
+	_haze_check("haze: far layer: height fog density %.4f falloff %.4f start %.0f (want 0.0200 0.1000 %.0f)" % [e.fog_height_density, e.fog_height_falloff, e.fog_height_start, e.volumetric_fog_length],
+			absf(e.fog_height_density - 0.02) < 1e-4 and absf(e.fog_height_falloff - 0.1) < 1e-4 and absf(e.fog_height_start - e.volumetric_fog_length) < 0.5)
+	# The closed form (fog_inc.glsl) against a sum along the ray: a level ray 1 m up and a ray 2 m up to a point 30 m up.
+	for ray in [[1.0, 1.0, 3000.0, 300.0], [2.0, 30.0, 2000.0, 300.0]]:
+		var cy: float = ray[0]
+		var py: float = ray[1]
+		var dist: float = ray[2]
+		var start: float = ray[3]
+		var ys := lerpf(cy, py, start / dist)
+		var u := 0.1 * absf(py - ys)
+		var g := 1.0 - 0.5 * u if u < 1e-3 else (1.0 - exp(-u)) / u
+		var closed := 0.02 * (dist - start) * exp(minf(-0.1 * (minf(ys, py) - 0.0), 60.0)) * g
+		var sum := 0.0
+		var steps := 20000
+		for i in steps:
+			var t := start + (dist - start) * (i + 0.5) / steps
+			sum += 0.02 * exp(-0.1 * lerpf(cy, py, t / dist)) * (dist - start) / steps
+		_haze_check("haze: height fog optical depth from %.0f to %.0f m, %.0f m to %.0f m up: closed %.4f, summed %.4f" % [start, dist, cy, py, closed, sum], absf(closed - sum) < 1e-3 * sum)
 	# A layer over an area takes its ground from the centre's height (snow on a mountain).
 	m.set_precipitation_extinction(b, 0.02, 10.0, 0.95, Vector3(0, 1200, 0), 150.0)
 	await get_tree().physics_frame
@@ -875,6 +903,47 @@ func _haze_tests() -> void:
 		if c is FogVolume and not c.is_queued_for_deletion():
 			vols += 1
 	print("haze: cleared: fog %s density %.4f aerial %.2f volumetric %s, %d fog volumes, ambient inject %.2f (want 0)" % [e.fog_enabled, e.fog_density, e.fog_aerial_perspective, e.volumetric_fog_enabled, vols, e.volumetric_fog_ambient_inject])
+	_haze_check("haze: cleared: height fog back to the environment's own (density %.4f falloff %.4f)" % [e.fog_height_density, e.fog_height_falloff], e.fog_height_density == 0.0 and e.fog_height_falloff == 0.0)
+	# Ground mist (docs/ideas/ground-mist.md): shallow (WMO: under 2 m), thin ground fog inside (0.01 to 0.05 /m,
+	# Kunkel 1984), none above; it forms only on a humid, calm, clear night and is gone with the sun up.
+	m.ground_mist_override = 1.0
+	for i in 40: # the haze is applied with the map's updates (update_rate a second)
+		await get_tree().physics_frame
+	var mist_low: float = m.get_ground_mist_at(Vector3(0, 0.5, 0))
+	var mist_high: float = m.get_ground_mist_at(Vector3(0, 6.0, 0))
+	var mist_top: float = m.get_ground_mist_depth_at(Vector3(0, 0, 0))
+	_haze_check("mist: extinction at 0.5 m %.4f /m, at 6 m %.4f, mean top %.1f m (want 0.01 to 0.05, 0, 2)" % [mist_low, mist_high, mist_top], mist_low >= 0.01 and mist_low <= 0.05 and mist_high < 1e-4 and absf(mist_top - 2.0) < 0.01)
+	vols = 0
+	for c in m.get_children(true):
+		if c is FogVolume and not c.is_queued_for_deletion():
+			vols += 1
+	_haze_check("mist: drawn in the froxels (%d fog volumes: it and the aerosol) and past them as height fog (density %.4f, falloff %.3f)" % [vols, e.fog_height_density, e.fog_height_falloff], vols == 2 and absf(e.fog_height_density - 0.03) < 1e-4 and absf(e.fog_height_falloff - 0.5) < 1e-3)
+	# One mist for every system: the contract gives its amount (VegetationMist3D follows it), and a near-field fluid's
+	# patch takes the banks' place inside it.
+	var contract_mist: float = (WorldContracts.get_weather() as WorldWeather).ground_mist_at(Vector3.ZERO)
+	m.set_ground_mist_near(Vector3.ZERO, 20.0)
+	var in_patch: float = m.get_ground_mist_at(Vector3(0, 0.5, 0))
+	var past_patch: float = m.get_ground_mist_at(Vector3(30, 0.5, 0))
+	m.set_ground_mist_near(Vector3.ZERO, 0.0)
+	_haze_check("mist: contract amount %.2f (want 1.00); inside a near fluid patch %.4f, past it %.4f (want 0, 0.03)" % [contract_mist, in_patch, past_patch], absf(contract_mist - 1.0) < 1e-3 and in_patch < 1e-4 and absf(past_patch - 0.03) < 1e-3)
+	m.ground_mist_override = -1.0
+	m.humidity = 0.97
+	m.wind_speed = 0.8
+	m.cloud_cover = 0.0
+	m.temperature = 6.0
+	m.snap_to_settings()
+	for i in 12:
+		m.advance(600.0)
+	var formed: float = m.get_ground_mist_amount()
+	m.wind_speed = 6.0
+	m.snap_to_settings()
+	for i in 6:
+		m.advance(600.0)
+	_haze_check("mist: a humid calm clear night with no sun forms it (%.2f after 2 h, want over 0.8); a 6 m/s wind clears it (%.2f after 1 h, want under 0.05)" % [formed, m.get_ground_mist_amount()], formed > 0.8 and m.get_ground_mist_amount() < 0.05)
+
+
+func _haze_check(what: String, ok: bool) -> void:
+	print(("PASS " if ok else "FAIL ") + what)
 
 
 # Lightning: Price and Rind's rate and ground share, a storm's flashes against that rate, a ground
@@ -1626,7 +1695,9 @@ func _build_clouds() -> void:
 	if haze == "uniform" or haze == "both":
 		weather.set_precipitation_extinction(sun, 3.912 / 2000.0, 0.0)
 	if haze == "layer" or haze == "both":
-		weather.set_precipitation_extinction(cam, 3.912 / 200.0, 10.0, 0.95)
+		weather.set_precipitation_extinction(cam, layer_arg.x, layer_arg.y, 0.95)
+	if mist_arg >= 0.0:
+		weather.ground_mist_override = mist_arg
 	print("clouds: sun visibility under the camera %.2f" % weather.get_sun_visibility_at(cam.position))
 
 
@@ -1823,6 +1894,10 @@ func _process(_delta: float) -> void:
 	if out != "" and n >= frames:
 		# The second half's frames, for cost checks (--raster, with --frames well past the warm-up).
 		print("frames %d to %d: %.1f ms a frame" % [frames / 2, frames, (Time.get_ticks_usec() - half_usec) / 1000.0 / (frames - frames / 2)])
+		if env:
+			print("fog: density %.5f, height %.1f, height density %.5f, falloff %.4f, start %.0f; volumetric %s length %.0f" % [env.fog_density, env.fog_height, env.fog_height_density, env.fog_height_falloff, env.fog_height_start, env.volumetric_fog_enabled, env.volumetric_fog_length])
+		if weather and weather.has_method("get_ground_mist_amount"):
+			print("mist: amount %.2f" % weather.get_ground_mist_amount())
 		get_viewport().get_texture().get_image().save_png(out)
 		get_tree().quit()
 

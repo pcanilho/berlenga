@@ -2398,13 +2398,20 @@ func _rime_tests() -> void:
 	m.air_follows_climate = false
 	m.snap_to_settings()
 	await get_tree().physics_frame
-	m.advance(6.0 * 3600.0)
 	var w: WorldWeather = WorldContracts.get_weather()
 	var at := Vector3(0, 1200, 0)
-	var lwc: float = w.fog_water_at(at)
+	# The deck's water varies as its cells drift over the summit (0.14 to 0.39 g/m3 here), so the expected deposit is
+	# the rate summed over the run, not six hours of whatever the last moment holds.
+	var expected := 0.0
+	var lwc_sum := 0.0
+	for k in 36:
+		m.advance(600.0)
+		var l: float = w.fog_water_at(at)
+		lwc_sum += l
+		expected += WeatherMap3D.rime_accretion_rate(l, 10.0, -6.0) / 6.0
+	var lwc: float = lwc_sum / 36.0
 	var r: Vector3 = w.rime_at(at)
-	var rate: float = WeatherMap3D.rime_accretion_rate(lwc, 10.0, -6.0)
-	_check("rime: a summit in supercooled cloud grows rime into the wind (Makkonen 2000), about the rate's worth", r.length() > 5.0 and r.x < -0.95 * r.length() and absf(r.length() - 6.0 * rate) < 0.2 * 6.0 * rate + 1.0, "%.1f mm toward (%.2f, %.2f) in 6 h of %.2f g/m3 cloud at 10 m/s (%.1f mm/h)" % [r.length(), r.x / maxf(r.length(), 1e-4), r.z / maxf(r.length(), 1e-4), lwc, rate])
+	_check("rime: a summit in supercooled cloud grows rime into the wind (Makkonen 2000), the rate summed over the run", r.length() > 5.0 and r.x < -0.95 * r.length() and absf(r.length() - expected) < 0.2 * expected + 1.0, "%.1f mm toward (%.2f, %.2f) in 6 h of %.2f g/m3 mean cloud at 10 m/s (%.1f mm expected)" % [r.length(), r.x / maxf(r.length(), 1e-4), r.z / maxf(r.length(), 1e-4), lwc, expected])
 	var warm: float = WeatherMap3D.rime_accretion_rate(lwc, 10.0, 0.5)
 	m.cloud_base_height = 2500.0
 	m.temperature = 4.0

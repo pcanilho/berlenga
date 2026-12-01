@@ -144,6 +144,9 @@
 		<member name="canopy_shade" type="float" setter="set_canopy_shade" getter="get_canopy_shade" default="0.8">
 			Albedo factor on the far crowns' colour (crowns seen across a slope show their shaded sides).
 		</member>
+		<member name="canopy_specular" type="float" setter="set_canopy_specular" getter="get_canopy_specular" default="0.42">
+			The far crowns' reflectance at normal incidence, as [member BaseMaterial3D.metallic_specular] (F0 = 0.16 x specular squared): leaf material has a refractive index of about 1.4 (PROSPECT, Jacquemoud and Baret 1990), so F0 = 0.028.
+		</member>
 		<member name="canopy_start_from_trees" type="bool" setter="set_canopy_start_from_trees" getter="is_canopy_start_from_trees" default="true">
 			The far forest band is whole where the vegetation's trees end (the global [code]vegetation_tree_reach[/code], [method VegetationField3D.get_tree_reach]: the farthest canopy species' reach), fading in over [member canopy_fade] or half that reach, whichever is shorter. Without a published reach, [member canopy_start].
 		</member>

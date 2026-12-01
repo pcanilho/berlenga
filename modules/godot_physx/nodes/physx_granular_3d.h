@@ -48,7 +48,9 @@ class PhysXGranular3D : public PhysXParticleFluid3D {
 	float friction = 35.0f; // internal friction angle, degrees -> angle of repose
 	float hardness = 150000.0f; // Young's modulus (Pa); softer piles mush, stiffer can jitter
 	float cohesion = 0.0f; // 0 = dry sand; small values pack like wet sand / snow
-	float density = 900.0f; // grain "weight" (kg/m^3) -- how hard a body ploughs through (snow ~300, sand ~1500)
+	// Bulk density (kg/m^3), how hard a body ploughs through: by default dry loose sand, 14.5 kN/m3 dry unit weight
+	// (Das, Principles of Geotechnical Engineering, loose uniform sand); powder snow about 300.
+	float density = 1480.0f;
 
 protected:
 	static void _bind_methods();

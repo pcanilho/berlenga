@@ -71,7 +71,9 @@ private:
 	real_t max_cable_length = 30.0;
 	real_t cable_mass = 0.35; // kg/m (9.5 mm steel wire rope; synthetic about 0.06)
 	real_t cable_radius = 0.0048;
-	real_t cable_stiffness = 6.0e6; // N, the rope's EA
+	// N, the rope's EA: a 6x19 wire rope's modulus about 100 GPa on its metallic area, 0.40 d^2 (Wire Rope Users
+	// Manual, Wire Rope Technical Board): 100e9 x 0.40 x 0.0095^2 = 3.6e6 N for 9.5 mm.
+	real_t cable_stiffness = 3.6e6;
 	Ref<Material> cable_material;
 
 	physx::PxDistanceJoint *joint = nullptr;
