@@ -111,7 +111,7 @@ private:
 	bool air_follows_climate = true; // with a climate: the day's mean from it plus season_anomaly
 	bool air_daily_cycle = true; // with a SkyClock: cooler nights, warmer afternoons (Parton and Logan 1981)
 	float daily_temperature_range = 10.0f; // K, clear calm day; clouds and rain narrow it
-	bool sun_drying = true; // the sun's net radiation in the evaporation (Penman 1948's combination)
+	bool sun_drying = true; // the sun's net radiation in the evaporation (Penman-Monteith)
 	bool fire_clouds = true; // fire plumes that reach the condensation level make clouds (pyrocumulus)
 	// Smoke from fires (WorldFire.smoke_sources) as a layer carried by the wind aloft (weather_smoke.cpp): g/m2 of
 	// particulate in the column over each cell.
@@ -629,7 +629,7 @@ private:
 	float _target_temperature() const;
 	float _target_high_cloud_cover() const;
 	float _target_mid_cloud_cover() const;
-	float _net_radiation(const CellPass &p_pass, Vector3 p_position, float p_cover) const;
+	float _net_radiation(const CellPass &p_pass, Vector3 p_position, float p_cover, float p_albedo = 0.1f) const;
 	void _update_air();
 	void _snap();
 	void _fill_gust_image();
@@ -935,9 +935,11 @@ public:
 	float get_surface_temperature_at(Vector3 p_position) const;
 	// Parton and Logan's (1981) day: 0 at the minimum just after sunrise, 1 at the afternoon peak.
 	static float diurnal_shape(float p_solar_hour, float p_day_length);
-	// Evaporation from a wet surface (mm/h), Penman's (1948) combination of the sun's net radiation (W/m2)
-	// and the air's drying power.
-	static float penman_evaporation(float p_net_radiation, float p_wind_2m, float p_celsius, float p_humidity);
+	// Evaporation from a wet surface (mm/h), Penman-Monteith (FAO-56 eq. 3) with no surface resistance, the
+	// ground heat FAO-56's hourly share of the net radiation (W/m2); signed (< 0: dew).
+	// Net radiation (W/m2) on open ground of an albedo at a point, for the WorldWeather contract.
+	static float penman_evaporation(float p_net_radiation, float p_wind_2m, float p_celsius, float p_humidity, float p_roughness = 0.03f);
+	float get_net_radiation_at(Vector3 p_position, float p_albedo = 0.23f) const;
 	// Share of precipitation that falls as rain at an air temperature and relative humidity (0..1), the
 	// complement of the snowfall fraction of Jennings et al. (2018).
 	static float rain_fraction(float p_celsius, float p_humidity);
@@ -1404,6 +1406,7 @@ public:
 	float contract_wave_cloud_density_at(const Vector3 &p_position) const override { return get_wave_cloud_density_at(p_position); }
 	float contract_water_temperature() const override { return get_water_temperature(); }
 	float contract_surface_temperature_at(const Vector3 &p_position) const override { return get_surface_temperature_at(p_position); }
+	float contract_net_radiation_at(const Vector3 &p_position, float p_albedo) const override { return get_net_radiation_at(p_position, p_albedo); }
 	float contract_ground_height_at(const Vector3 &p_position) const override {
 		const float g = get_terrain_ground_at(p_position);
 		return Math::is_finite(g) ? g : ground_height;
