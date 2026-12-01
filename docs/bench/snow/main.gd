@@ -2469,6 +2469,11 @@ func _run_body_tests() -> void:
 	sb.step(48.0)
 	var rho_expect := SnowCover3D.settled_density(rho0, 0.1, false, 48.0)
 	_check("snow on a body settles as the cover's (CLASS) and keeps its mass", absf(sb.get_body_density(a) - rho_expect) < 0.05 * absf(rho_expect - rho0) + 0.5 and absf(sb.get_body_depth(a) * sb.get_body_density(a) - mass0) < 0.01 * mass0, "%.0f -> %.0f kg/m3 in 48 h (CLASS %.0f), %.1f -> %.1f kg/m2" % [rho0, sb.get_body_density(a), rho_expect, mass0, sb.get_body_depth(a) * sb.get_body_density(a)])
+	# Clumps melt with the snow degree-day factor (Hock 2003: 3-6 mm water/day/C), at the density of the pack they
+	# broke from: a lump of 200 kg/m3 snow loses size twice as fast as one of 400.
+	var shrink_loose: float = SnowClumps3D.thaw_shrink(2.0, 24.0, 200.0)
+	var shrink_dense: float = SnowClumps3D.thaw_shrink(2.0, 24.0, 400.0)
+	_check("a snow clump thaws at Hock's degree-day rate, as depth of its own pack's density", absf(shrink_loose - 2.0 * 0.004 * 2.0 * 1000.0 / 200.0) < 1e-5 and absf(shrink_loose - 2.0 * shrink_dense) < 1e-5 and SnowClumps3D.thaw_shrink(-1.0, 24.0, 300.0) == 0.0, "%.1f mm a day at +2 C in 200 kg/m3, %.1f in 400" % [shrink_loose * 1000.0, shrink_dense * 1000.0])
 	# Wind: calm keeps it, a gale over the blowing threshold strips it.
 	sb.set_body_depth(a, 0.1)
 	w.wind = Vector3(3, 0, 0)

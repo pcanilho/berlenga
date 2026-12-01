@@ -73,6 +73,15 @@
 				Returns the number of updates so far.
 			</description>
 		</method>
+		<method name="thaw_shrink" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="celsius" type="float" />
+			<param index="1" name="hours" type="float" />
+			<param index="2" name="density" type="float" />
+			<description>
+				Returns how much a lump's size shrinks (m) in [param hours] at [param celsius]: degree-day melt for snow, 4 mm of water a day per degree above 0 (Hock 2003: 3 to 6), off both sides, at the [param density] (kg/m³) of the pack it broke from.
+			</description>
+		</method>
 		<method name="update_now">
 			<return type="void" />
 			<description>
