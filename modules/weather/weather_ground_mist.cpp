@@ -30,6 +30,7 @@
 #include "weather_map_3d.h"
 
 #include "scene/3d/fog_volume.h"
+#include "scene/resources/environment.h"
 #include "scene/resources/image_texture.h"
 
 float WeatherMap3D::_ground_mist_target() const {
@@ -179,7 +180,12 @@ float WeatherMap3D::get_ground_mist_at(Vector3 p_position) const {
 	if (above < -1.0f) {
 		return 0.0f;
 	}
-	return ground_mist_density * Math::sqrt(amount) * (1.0f - Math::smoothstep(top - soft, top + soft, above));
+	// The near-field fluid's share and the valley fog's pool, as the shader.
+	float e = 1.0f - Math::smoothstep(2.0f, 6.0f, get_valley_fog_depth_at(p_position));
+	if (ground_mist_near.w > 0.0f) {
+		e *= Math::smoothstep(0.6f * ground_mist_near.w, ground_mist_near.w, Vector2(p_position.x - ground_mist_near.x, p_position.z - ground_mist_near.z).length());
+	}
+	return ground_mist_density * Math::sqrt(amount) * (1.0f - Math::smoothstep(top - soft, top + soft, above)) * e;
 }
 
 static const char *GROUND_MIST_SHADER = R"(shader_type fog;
@@ -194,6 +200,10 @@ uniform float evolve;
 uniform vec2 wind_dir = vec2(1.0, 0.0);
 uniform float wisps;
 uniform vec3 ms_light;
+uniform vec4 near_field; // a near-field mist (VegetationMist3D's fluid): centre x, z, radius; z 0: none
+uniform sampler2D valley_map : filter_linear, repeat_disable; // the valley fog: its top and depth per map cell
+uniform vec4 valley_rect;
+uniform bool valley_on;
 
 float mist_hash(ivec3 c) {
 	uint h = (uint(c.x) * 73856093u) ^ (uint(c.y) * 19349663u) ^ (uint(c.z) * 83492791u);
@@ -239,6 +249,15 @@ void fog() {
 		float w = mist_noise(c) * 0.6 + mist_noise(c * 2.1 + vec3(0.31, 0.57, 0.19)) * 0.4;
 		float band = smoothstep(top - soft, top, above) * (1.0 - smoothstep(top, 2.5 * top + 1.0, above));
 		wisp = wisps * 0.7 * smoothstep(0.52, 0.8, w) * band;
+	}
+	// Inside a near-field mist the fluid carries it (its outer 40% thins as this comes in); inside the valley fog's
+	// deep pool the shallow layer is part of that fog.
+	if (near_field.z > 0.0) {
+		e *= smoothstep(0.6 * near_field.z, near_field.z, length(p.xz - near_field.xy));
+	}
+	if (valley_on) {
+		vec2 vuv = (p.xz - valley_rect.xy) / valley_rect.zw;
+		e *= 1.0 - smoothstep(2.0, 6.0, texture(valley_map, vuv).g);
 	}
 	DENSITY = density * (body + wisp) * e * step(-1.0, above);
 	ALBEDO = vec3(1.0);
@@ -302,6 +321,16 @@ void WeatherMap3D::_apply_ground_mist(bool p_active, const Vector3 &p_at, float 
 	m->set_shader_parameter("wind_dir", w2.length() > 0.05f ? w2.normalized() : Vector2(1.0f, 0.0f));
 	// A breath of air frays the top; dead calm leaves it smooth.
 	m->set_shader_parameter("wisps", Math::smoothstep(0.2f, 1.2f, float(w2.length())));
+	// The fluid is not path traced: under path tracing the banks stay in its patch.
+	const bool traced = fog_environment.is_valid() && fog_environment->is_pathtracing_enabled();
+	m->set_shader_parameter("near_field", Vector4(ground_mist_near.x, ground_mist_near.z, traced ? 0.0f : ground_mist_near.w, 0.0f));
+	{
+		const bool valley_on = valley_fog && valley_fog_max > 1.0f && valley_fog_texture.is_valid();
+		const Rect2 r = get_map_rect();
+		m->set_shader_parameter("valley_on", valley_on);
+		m->set_shader_parameter("valley_map", valley_fog_texture);
+		m->set_shader_parameter("valley_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y));
+	}
 	{
 		const float sun = sun_known ? MAX(cur_sun_sine, 0.0f) * (1.0f - 0.8f * cur_cloud_cover) : 0.3f;
 		const float ms = valley_fog_multiple_scatter * (0.2f + 1.5f * sun);

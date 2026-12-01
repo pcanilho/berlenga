@@ -469,7 +469,8 @@ private:
 	float gust_patch_strength = 0.35f; // standard deviation of the patches over the mean wind
 	Vector2 patch_drift; // m, how far the patches have travelled (wrapped to their period)
 	float eddy_size = 4.0f; // m
-	float eddy_strength = 0.4f; // the eddies' spread per component over the Kaimal gusts' sigma_u
+	float eddy_strength = 1.0f; // scale on the eddies' measured share of sigma_u (get_eddy_share())
+	float eddy_share = 0.3f;
 	Vector3 eddy_drift; // m along x and z, and the lattice's scroll in y (its evolution), wrapped to the noise's period
 	bool shelter_global_added = false;
 
@@ -607,7 +608,7 @@ private:
 	float _haze_base(const HazeSource &p_source) const;
 
 	void _allocate();
-	void _build_gusts();
+	void _build_gusts(bool p_keep_phases);
 	void _advance(double p_weather_dt, double p_real_dt);
 	void _ease_base(double p_dt);
 	void _follow(Vector3 p_center);
@@ -771,6 +772,7 @@ private:
 	Vector2 ground_mist_drift;
 	Vector2 ground_mist_meander;
 	float ground_mist_time = 0.0f;
+	Vector4 ground_mist_near; // a near-field mist's centre and radius (VegetationMist3D's fluid); w 0: none
 	float _ground_mist_target() const;
 	void _update_ground_mist(float p_dt_h);
 	void _bake_ground_mist(const Vector3 &p_at, float p_radius);
@@ -1081,6 +1083,10 @@ public:
 	float get_eddy_size() const { return eddy_size; }
 	void set_eddy_strength(float p_strength);
 	float get_eddy_strength() const { return eddy_strength; }
+	float get_eddy_share() const;
+	// sigma_u for a 10 m wind over this map's roughness: 2.4 u* (Panofsky and Dutton 1984), the one every
+	// precipitation and particle system scales its turbulence by.
+	float get_sigma_u(float p_wind10) const;
 	// Curl noise (Bridson et al. 2007): the divergence-free eddy velocity (m/s per unit spread) at a point in units of
 	// eddy_size, with the ground ramp at p_height_over_size; the shaders' weather_eddy() is the same field.
 	static Vector3 eddy_curl(const Vector3 &p_q, float p_height_over_size);
@@ -1343,6 +1349,8 @@ public:
 	float contract_glaze_at(const Vector3 &p_position) const override { return get_glaze_at(p_position); }
 	Vector3 contract_rime_at(const Vector3 &p_position) const override { return get_rime_at(p_position); }
 	float contract_valley_fog_top_at(const Vector3 &p_position) const override { return get_valley_fog_top_at(p_position); }
+	float contract_ground_mist_at(const Vector3 &p_position) const override { return ground_mist ? _ground_mist_effective_amount() : -1.0f; }
+	void contract_set_ground_mist_near(const Vector3 &p_centre, float p_radius) override { set_ground_mist_near(p_centre, p_radius); }
 	float contract_canopy_wetness_at(const Vector3 &p_position) const override { return get_canopy_wetness_at(p_position); }
 	float contract_canopy_drip_at(const Vector3 &p_position) const override { return get_canopy_drip_at(p_position); }
 	float contract_ground_water_input_at(const Vector3 &p_position) const override { return get_ground_water_input_at(p_position); }
@@ -1496,6 +1504,7 @@ public:
 	float get_ground_mist_amount() const { return _ground_mist_effective_amount(); }
 	float get_ground_mist_at(Vector3 p_position) const; // 1/m, the mean over the banks
 	float get_ground_mist_depth_at(Vector3 p_position) const; // m over the ground, the mean
+	void set_ground_mist_near(Vector3 p_centre, float p_radius) { ground_mist_near = Vector4(p_centre.x, p_centre.y, p_centre.z, MAX(p_radius, 0.0f)); }
 	float get_valley_fog_top_at(Vector3 p_position) const; // absolute height of the fog's top, -INF where none
 	float get_valley_fog_depth_at(Vector3 p_position) const; // m over the ground
 	void set_fog_drip(bool p_enabled) { fog_drip = p_enabled; }

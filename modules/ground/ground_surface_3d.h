@@ -1401,6 +1401,7 @@ public:
 	// Raupach (1993): the surface's share of the friction speed among roughness elements of frontal area index
 	// p_lambda (clamped to 0.5).
 	static float shelter_ratio_for(float p_lambda);
+	static float saltation_flux_for(float p_wind10); // kg/m/s over open dry sand (GroundRipples; a bench check)
 	Vector2 get_sand_flux_at(const Vector3 &p_position) const;
 	float get_deposition_rate_at(const Vector3 &p_position) const;
 	float get_sand_deposit_at(const Vector3 &p_position) const;

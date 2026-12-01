@@ -37,6 +37,7 @@ extends Node3D
 #   --sky-check       sky occlusion on a large world: the whole world at 8 m (as small worlds bake it) against the
 #                     32 m whole-world grid plus the 8 m window round --focus=x,z (0,-17000 by default): times, memory
 #                     and the view factor's difference inside the window
+#   --check-params    asserts the physical defaults these systems use against their measured sources, then quits
 #   --snow            a winter's snow baked over the whole world (SnowCover3D.bake_climate), --climate-res=N (256)
 
 # A karst spring on a face (--face-spring): no stream sinks, only the spring's own base flow, as a cave spring fed from
@@ -85,11 +86,45 @@ func _mem() -> String:
 	return "rss %.0f MB, peak %.0f MB" % [m[0], m[1]]
 
 
+# Physical defaults and the measured range each must sit in (Paulo, 30 Nov: every physical value from measured
+# data). One line per value: PASS or FAIL, the value, the range and the source.
+func _check_params() -> void:
+	var gen := TerrainGenerator3D.new()
+	var mat := TerrainMaterial3D.new()
+	var fails := 0
+	var checks := [
+		# [name, value, low, high, source]
+		["spring_infiltration (share of yield into a permeable band)", gen.spring_infiltration, 0.70, 0.80,
+			"base flow index, permeable sandstone: Low Flow Studies Report 3 (1980) table 3.3"],
+		["spring_recession (days)", gen.spring_recession, 1.0 / 0.043, 1.0 / 0.003,
+			"Maillet coefficients 0.003-0.043 /day, hard-rock contact springs: Gargini et al. 2021, Hydrogeol. J. 29"],
+		["canopy_specular as leaf refractive index", _ior_from_specular(mat.canopy_specular), 1.38, 1.42,
+			"leaf material n about 1.4: PROSPECT, Jacquemoud and Baret 1990"],
+	]
+	for c in checks:
+		var ok: bool = c[1] >= c[2] and c[1] <= c[3]
+		if not ok:
+			fails += 1
+		_log("param %s %s = %.3f in [%.3f, %.3f] (%s)" % ["PASS" if ok else "FAIL", c[0], c[1], c[2], c[3], c[4]])
+	_log("params: %d of %d match their sources" % [checks.size() - fails, checks.size()])
+	gen.free()
+
+
+# Godot's SPECULAR is F0 = 0.16 s^2; F0 = ((n - 1) / (n + 1))^2.
+func _ior_from_specular(s: float) -> float:
+	var r := sqrt(0.16 * s * s)
+	return (1.0 + r) / (1.0 - r)
+
+
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	_log("start, " + _mem())
+	if args.has("check-params"):
+		_check_params()
+		get_tree().quit()
+		return
 	_generate()
 	if args.has("face-spring"):
 		_face_spring()

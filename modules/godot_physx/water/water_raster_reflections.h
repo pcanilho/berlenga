@@ -172,10 +172,10 @@ vec4 water_raster_reflect_ex(vec3 p_albedo, float p_alpha, vec3 p_normal, vec3 p
 		float w_k = g_k * nv_k / max(dot(n_k, n_w), 1e-3);
 		nv_k = clamp(nv_k, 1e-3, 1.0);
 		// Exact unpolarized Fresnel, air into water.
-		float st = sqrt(max(1.0 - nv_k * nv_k, 0.0)) / 1.33;
+		float st = sqrt(max(1.0 - nv_k * nv_k, 0.0)) / 1.333;
 		float ct = sqrt(max(1.0 - st * st, 0.0));
-		float rs = (nv_k - 1.33 * ct) / (nv_k + 1.33 * ct);
-		float rp = (1.33 * nv_k - ct) / (1.33 * nv_k + ct);
+		float rs = (nv_k - 1.333 * ct) / (nv_k + 1.333 * ct);
+		float rp = (1.333 * nv_k - ct) / (1.333 * nv_k + ct);
 		float f_k = 0.5 * (rs * rs + rp * rp);
 		// A mirror ray turned down into the sea by a steep facet (far wave backs at a low sun) does not see the
 		// sky: it meets the next wave, taken as the level sea, and only that wave's Fresnel share of it goes on
@@ -185,10 +185,10 @@ vec4 water_raster_reflect_ex(vec3 p_albedo, float p_alpha, vec3 p_normal, vec3 p
 		vec3 r = reflect(-v, n_k);
 		if (r.y < 0.0) {
 			float c2 = clamp(-r.y, 1e-3, 1.0);
-			float st2 = sqrt(max(1.0 - c2 * c2, 0.0)) / 1.33;
+			float st2 = sqrt(max(1.0 - c2 * c2, 0.0)) / 1.333;
 			float ct2 = sqrt(max(1.0 - st2 * st2, 0.0));
-			float rs2 = (c2 - 1.33 * ct2) / (c2 + 1.33 * ct2);
-			float rp2 = (1.33 * c2 - ct2) / (1.33 * c2 + ct2);
+			float rs2 = (c2 - 1.333 * ct2) / (c2 + 1.333 * ct2);
+			float rp2 = (1.333 * c2 - ct2) / (1.333 * c2 + ct2);
 			f_k *= 0.5 * (rs2 * rs2 + rp2 * rp2);
 			r.y = -r.y;
 		}
@@ -230,7 +230,7 @@ vec4 water_raster_reflect(vec3 p_albedo, float p_alpha, vec3 p_normal, vec3 p_wo
 	return water_raster_reflect_ex(p_albedo, p_alpha, p_normal, p_world, p_camera, p_surface, p_roughness, p_sun_albedo, r_sun_body, r_sun_glint, r_sun_a2, sky, f);
 }
 
-// The light inside the water from this sky and sun: the sun's direction once refracted (Snell, 1.33), its
+// The light inside the water from this sky and sun: the sun's direction once refracted (Snell, 1.333), its
 // irradiance past the surface (Fresnel transmission), and the sky's radiance from above. Zero without them.
 void water_light_in_water(out vec3 r_sun_dir, out vec3 r_sun_irradiance, out vec3 r_sky_radiance) {
 	r_sun_dir = vec3(0.0, -1.0, 0.0);
@@ -245,13 +245,13 @@ void water_light_in_water(out vec3 r_sun_dir, out vec3 r_sun_irradiance, out vec
 	if (cos_i <= 0.0) {
 		return;
 	}
-	float sin_t = sqrt(max(1.0 - cos_i * cos_i, 0.0)) / 1.33;
+	float sin_t = sqrt(max(1.0 - cos_i * cos_i, 0.0)) / 1.333;
 	float cos_t = sqrt(max(1.0 - sin_t * sin_t, 0.0));
 	vec2 hz = travel.xz;
 	hz = dot(hz, hz) > 1e-12 ? normalize(hz) : vec2(0.0);
 	r_sun_dir = vec3(hz.x * sin_t, -cos_t, hz.y * sin_t);
-	float rs = (cos_i - 1.33 * cos_t) / (cos_i + 1.33 * cos_t);
-	float rp = (1.33 * cos_i - cos_t) / (1.33 * cos_i + cos_t);
+	float rs = (cos_i - 1.333 * cos_t) / (cos_i + 1.333 * cos_t);
+	float rp = (1.333 * cos_i - cos_t) / (1.333 * cos_i + cos_t);
 	r_sun_irradiance = raster_sun_irradiance * (1.0 - 0.5 * (rs * rs + rp * rp));
 }
 
@@ -297,7 +297,7 @@ float water_lamp_cone(int i, vec3 l) {
 
 // Lamp i's light at x under a level surface at p_level (per unit of its colour, on a plane facing the light, before
 // the water's extinction). A lamp above the surface reaches x along the one ray that bends at the surface (Snell,
-// 1.33: the refraction point by Newton's method on sin(i) = n sin(t), started from the paraxial point), less the
+// 1.333: the refraction point by Newton's method on sin(i) = n sin(t), started from the paraxial point), less the
 // Fresnel reflection there; its tube of rays is squeezed toward the vertical, so it spreads as from a lamp at
 // a + b/n straight overhead (the small-angle limit) and more slowly off to the side. A lamp under the water shines
 // straight. r_dir is the light's direction of travel at x, r_water its path through the water.
@@ -311,7 +311,7 @@ float water_lamp_at(int i, vec3 x, float p_level, out vec3 r_dir, out float r_wa
 		r_water = r;
 		return water_lamp_falloff(r, r * r, i) * water_lamp_cone(i, r_dir);
 	}
-	const float n = 1.33;
+	const float n = 1.333;
 	float b = max(p_level - x.y, 1e-3);
 	vec2 h = x.xz - c.xz;
 	float rho = length(h);
@@ -447,7 +447,7 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 		vec3 p_ab, vec3 p_sc, float p_g, vec3 p_sun_dir, vec3 p_sun_irr, vec3 p_sky, float p_jitter, mat4 proj,
 		mat4 view, mat4 inv_proj, mat4 inv_view, bool p_march, out vec3 r_seen, out vec3 r_bed, out float r_sun_share,
 		out vec3 r_amb) {
-	vec3 t = refract(v, n, 1.0 / 1.33);
+	vec3 t = refract(v, n, 1.0 / 1.333);
 	if (dot(t, t) < 1e-6) {
 		t = v;
 	}
@@ -607,7 +607,7 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 	vec3 scr = texture(p_screen, uv_r).rgb;
 	// The screen shows the bed lit as if in air. Under the water its light came in through the surface: the sun's
 	// beam less its Fresnel reflection, the sky's diffuse light less the mean Fresnel reflection of a uniform sky
-	// (6.6%: transmittance 0.934 into water of 1.33; Kirk, Light and Photosynthesis in Aquatic Ecosystems, ch. 2),
+	// (6.6%: transmittance 0.934 into water of 1.333; Kirk, Light and Photosynthesis in Aquatic Ecosystems, ch. 2),
 	// per channel by each one's share of the light, so the bluer sky loses the most. The path tracer refracts it.
 	vec3 into = vec3(1.0);
 	if (water_raster_lit()) {
@@ -757,10 +757,10 @@ vec4 water_screen_reflect(sampler2D p_screen, sampler2D p_depth, vec4 p_refl, ve
 	vec3 n = dot(p_n, v) > 0.0 ? normalize(p_n - 2.0 * dot(p_n, v) * v) : p_n;
 	vec3 r = reflect(v, n);
 	float nv = clamp(-dot(n, v), 1e-3, 1.0);
-	float st = sqrt(max(1.0 - nv * nv, 0.0)) / 1.33;
+	float st = sqrt(max(1.0 - nv * nv, 0.0)) / 1.333;
 	float ct = sqrt(max(1.0 - st * st, 0.0));
-	float rs = (nv - 1.33 * ct) / (nv + 1.33 * ct);
-	float rp = (1.33 * nv - ct) / (1.33 * nv + ct);
+	float rs = (nv - 1.333 * ct) / (nv + 1.333 * ct);
+	float rp = (1.333 * nv - ct) / (1.333 * nv + ct);
 	float f = 0.5 * (rs * rs + rp * rp) * p_surface;
 	if (f <= 0.0) {
 		return p_refl;
