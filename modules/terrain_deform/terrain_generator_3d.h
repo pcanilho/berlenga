@@ -429,6 +429,16 @@ private:
 		ObjectID node;
 	};
 	LocalVector<DrawnRiver> drawn_rivers;
+	// What the drawn rivers lowered the grid by (metres, >= 0; empty: nothing). The grid nodes are lowered so the water
+	// routes along a drawn river, but the ground drawn at full resolution adds it back: bilinear over a 16 m cell, a
+	// node lowered to the bed sagged the ground metres deep well outside the channel. The channel's own cut
+	// (Channel, _apply_channels) carves the river there instead.
+	LocalVector<float> drawn_lift;
+	// The grid as the full-resolution ground reads it: heights plus drawn_lift.
+	_FORCE_INLINE_ float _ground_base(real_t p_x, real_t p_z) const {
+		const float b = _sample(heights, p_x, p_z);
+		return drawn_lift.is_empty() ? b : b + _sample(drawn_lift, p_x, p_z);
+	}
 	void _drawn_river_nodes(LocalVector<class TerrainRiver3D *> &r_out, Node *p_node = nullptr) const;
 	void _carve_drawn_rivers(LocalVector<Channel> &r_cut); // lowers heights, fills drawn_rivers
 	static float _channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g);
