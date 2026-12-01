@@ -1723,7 +1723,9 @@ Paulo's rule (30 Nov): every physical value comes from measured data, never a ha
 | Wheel resistance on soft soil | terramechanics | Bekker, Brixius 1987 check | none |
 
 The look values marked none need measured BRDFs or reflectance of wet clay (field spectra such as the USGS
-spectral library's soils, or Lobell and Asner's fits) before they change; they are listed, not guessed again.
+spectral library's soils, or Lobell and Asner's fits) before they change; they are listed, not guessed again. Paulo (1 Dec): values
+without measured data stay as they are and are skipped for now (slurry sinkage and friction, mud's shear K, the
+moisture-to-solids map, the look values).
 
 ### Look (any stage)
 
