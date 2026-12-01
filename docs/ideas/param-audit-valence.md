@@ -13,7 +13,7 @@ light units. "Checked" marks those `docs/bench/rain --test` asserts ("measured" 
 | Rain and snow share, logistic -10.04 + 1.41 T + 0.09 RH | rain_liquid_share(), WeatherMap3D::rain_fraction() | Jennings et al. 2018 | checked |
 | Warm nose: rain below 46 + 0.66 PA J/kg, pellets above 66 + 0.66 PA | rain_liquid_share_nose() | Bourgouin 2000 | sourced |
 | Wind-driven rain (2/9) U R^(8/9) | rain_surface_catch() | ISO 15927-3, Lacy 1965 | sourced |
-| Ring front speed 0.23 m/s, wavelength 1.7 cm | rain_ring_slope() | capillary-gravity minimum, (4 g sigma / rho)^(1/4) = 0.231 m/s, 2 pi sqrt(sigma / rho g) = 1.71 cm | theory, but see gap 1 |
+| Ring wavelength 3.14 cm, front 0.004 + 0.15 t m, width 0.01 + 0.033 t m, height 0.1 mm at 0.8 s for a 2.8 mm drop | rain_ring_slope(), rain_ripples() | Craeye, Sobieski, Bliven and Guissard 1999 (IEEE J. Oceanic Eng. 24(3)); height scales as momentum^1.15 (their 2.2 vs 2.8 mm ratio 2.56); viscous decay 2 nu k^2 (Lamb 1932, Art. 348) | fixed 1 Dec (gap 1) |
 | Footstep wave 4 cm at 0.26 m/s in 1 cm of water | water_impact_ripple() | Lamb 1932 dispersion with depth (gives 0.26) | sourced |
 | Leaf drop contact angle 90 to 150 degrees | rain_surface_beads() | Wang et al. 2014 survey | sourced |
 | Glass contact angle 40 to 60 degrees, runner at 2 to 3 mm | rain_glass() | Furmidge 1962 (Bond number about 0.6) | sourced |
@@ -27,7 +27,7 @@ light units. "Checked" marks those `docs/bench/rain --test` asserts ("measured" 
 
 ## Gaps
 
-1. **Raindrop rings: wavelength, height, life (mismatch with measurement).** Craeye, Sobieski, Bliven and Guissard
+1. **Raindrop rings: wavelength, height, life. Fixed 1 Dec (Paulo chose measured).** Was: Craeye, Sobieski, Bliven and Guissard
    (1999, IEEE J. Oceanic Eng. 24(3)) measured rings from 2.2 and 2.8 mm drops near terminal speed. The characteristic
    wavenumber was 0.2 /mm (wavelength about 3 cm) for both sizes. About 0.8 s after impact the ring's peak was 11 to
    13 cm out (about 0.15 m/s, the group speed, not the 0.23 m/s phase-speed minimum), the ring was about 6 cm wide,
@@ -38,7 +38,7 @@ light units. "Checked" marks those `docs/bench/rain --test` asserts ("measured" 
    height from Craeye's amplitudes (height scaling with drop momentum, ratio 2.56 between the two sizes), and replaces
    the fade with viscous damping of the 3 cm wave (Lamb: decay rate 2 nu k^2, about 0.09 /s: under the measured
    1 s window, the 1/sqrt(r) spread dominates). **Changes the look of every rained-on water surface: report first.**
-2. **Wet darkening is Lagarde's game model.** Albedo x mix(1, 0.2, porosity) (Lagarde 2013) is the same ratio for a
+2. **Wet darkening. Fixed 1 Dec (Paulo chose measured): wet albedo a (1 - p) / (1 - p a), p 0.475 (Lekner and Dorf eq. 9, n 1.333), checked against Angstrom 1925 sand 0.182 to 0.091 (model 0.105) and black mould 0.141 to 0.084 (0.079). Still unmeasured: the wetted share (1 - metallic) smoothstep(0, 0.5, porosity) and Lagarde's roughness smoothing.** Was: Lagarde's game model. Albedo x mix(1, 0.2, porosity) (Lagarde 2013) is the same ratio for a
    bright and a dark material. Lekner and Dorf (1988) measured and derived darkening from the water film's internal
    reflection, A_wet = (1 - r_e)(1 - r_i) A / (1 - r_i A) with r_i about 0.6 for water: a 0.6 albedo goes to 0.35 and a
    0.2 albedo to 0.085, so dark materials darken more in proportion. **Changes the look of every wet surface: report first.**
