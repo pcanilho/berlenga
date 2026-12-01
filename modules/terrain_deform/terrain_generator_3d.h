@@ -1291,6 +1291,7 @@ public:
 	// Generated ground (bicubic between grid nodes, plus height_offset, plus the detail filter); NaN outside or
 	// before generate().
 	real_t get_height(const Vector3 &p_global_position) const;
+	float base_height_at(const Vector2 &p_xz) const; // the ground under a river (PhysXRiver3D.base_height_source)
 	// Holes: where the ground is open (a cave mouth's passage). The heights stay as they are; is_hole() says
 	// whether the ground at a point's x, z lies inside a hole, and Landscape3D leaves those samples out of its mesh
 	// and collision. p_box maps the unit cube [-1, 1]^3 onto the hole. Holes go when the terrain is generated again.
