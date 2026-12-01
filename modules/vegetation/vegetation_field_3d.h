@@ -293,6 +293,9 @@ private:
 		Transform3D global_xf;
 		float tile_size = 32.0f;
 		int seed = 0;
+		// The share of each species' density placed (editor-tools.md H): below 1 while an edit is being dragged, so
+		// the tiles there come back quickly; the lowest ranks, so the full pass only adds plants.
+		float preview_density = 1.0f;
 		float max_footprint = 0.0f;
 		float crown_max = 0.0f;
 		float grid_cell = 1.0f;
@@ -487,6 +490,16 @@ private:
 	Rect2 exclusion_dirty; // keep-out areas changed there (WorldContracts exclusions_changed)
 	void _on_exclusions_changed(const Rect2 &p_area);
 	Rect2 mask_dirty; // density mask painted there (notify_density_mask_changed): its tiles are placed again
+	// Edit preview (editor-tools.md H): mask strokes and keep-out drags come in bursts; while one lasts, streamed tiles
+	// are placed at EDIT_PREVIEW_DENSITY, and once it has been quiet for EDIT_QUIET_USEC they are placed again in full.
+	static constexpr float EDIT_PREVIEW_DENSITY = 0.25f;
+	static constexpr uint64_t EDIT_QUIET_USEC = 400000;
+	uint64_t edit_last_usec = 0;
+	bool edit_burst = false;
+	bool edit_populate_waiting = false;
+	bool _edit_note();
+	void _edit_quiet_check();
+	void _edit_quiet_fired();
 	static void _apply_canopy_losses(LocalVector<Crown> &r_crowns, const LocalVector<Vector4> &p_losses, int p_from = 0);
 	static void _compute_maps(Maps &r_maps, const LocalVector<const LocalVector<Crown> *> &p_crowns, const LocalVector<const LocalVector<FarAdd> *> &p_far);
 	void _apply_maps(Maps &p_maps);
@@ -703,11 +716,13 @@ private:
 		LocalVector<Vector3> committed_eye; // Per species: the stream centre its skyline trees were judged from (trees.md 9c).
 		LocalVector<float> committed_cell; // Per species: the heavy-mesh cell size its cells were cut at (0: not heavy).
 		bool stale = false; // Placed before the ground (holes) or burn ages changed: its replacement is on the way.
+		bool preview = false; // Placed at the edit preview's density: placed again in full once the edit stops.
 		uint64_t flood_key = 0; // The flood marks over it when placed (_flood_key), for species that read them.
 	};
 	struct StreamJob {
 		VegetationField3D *field = nullptr;
 		Vector2i tile;
+		float density = 1.0f; // stream_setup.preview_density when queued
 		VegetationObstacles rocks; // The rock_field's stones round the tile (own_rocks), fetched before it starts.
 		bool own_rocks = false;
 		LocalVector<TileOut> out;

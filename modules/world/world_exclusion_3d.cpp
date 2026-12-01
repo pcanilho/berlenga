@@ -85,6 +85,9 @@ float WorldExclusionShape::keep_out(const Vector2 &p_xz) const {
 }
 
 bool WorldExclusions::any_in(const Rect2 &p_rect) const {
+	if (!fills.is_empty()) {
+		return true; // outside its fills a filled system is kept out
+	}
 	for (const WorldExclusionShape &s : shapes) {
 		if (s.bounds.intersects(p_rect)) {
 			return true;
@@ -95,6 +98,19 @@ bool WorldExclusions::any_in(const Rect2 &p_rect) const {
 
 float WorldExclusions::keep_out(const Vector2 &p_xz) const {
 	float k = 0.0f;
+	if (!fills.is_empty()) {
+		float in = 0.0f;
+		for (const WorldExclusionShape &s : fills) {
+			in = MAX(in, s.keep_out(p_xz));
+			if (in >= 1.0f) {
+				break;
+			}
+		}
+		k = 1.0f - in;
+		if (k >= 1.0f) {
+			return k;
+		}
+	}
 	for (const WorldExclusionShape &s : shapes) {
 		k = MAX(k, s.keep_out(p_xz));
 		if (k >= 1.0f) {
@@ -104,13 +120,25 @@ float WorldExclusions::keep_out(const Vector2 &p_xz) const {
 	return k;
 }
 
-void WorldExclusions::read(uint32_t p_kind) {
+void WorldExclusions::read(uint32_t p_kind, ObjectID p_reader) {
 	shapes.clear();
-	WorldExclusion3D::read_all(p_kind, shapes);
+	fills.clear();
+	WorldExclusion3D::read_all(p_kind, shapes, p_reader, &fills);
 }
 
-void WorldExclusion3D::read_all(uint32_t p_kind, LocalVector<WorldExclusionShape> &r_shapes) {
+void WorldExclusion3D::read_all(uint32_t p_kind, LocalVector<WorldExclusionShape> &r_shapes, ObjectID p_reader, LocalVector<WorldExclusionShape> *r_fills) {
 	for (const WorldExclusion3D *e : registry) {
+		const ObjectID target = e->get_fill_target();
+		if (target.is_valid() && target == p_reader) {
+			if (r_fills) {
+				WorldExclusionShape s = e->get_shape();
+				s.fill_target = target;
+				if (s.bounds.has_area()) {
+					r_fills->push_back(s);
+				}
+			}
+			continue;
+		}
 		if (e->kinds & p_kind) {
 			WorldExclusionShape s = e->get_shape();
 			if (s.bounds.has_area()) {
@@ -287,4 +315,59 @@ void WorldExclusion3D::_bind_methods() {
 }
 
 WorldExclusion3D::WorldExclusion3D() {
+}
+
+// WorldFill3D
+
+ObjectID WorldFill3D::get_fill_target() const {
+	if (!is_inside_tree() || field.is_empty()) {
+		return ObjectID();
+	}
+	const Node *n = get_node_or_null(field);
+	return n ? n->get_instance_id() : ObjectID();
+}
+
+void WorldFill3D::set_field(const NodePath &p_field) {
+	if (field == p_field) {
+		return;
+	}
+	field = p_field;
+	update_configuration_warnings();
+	// The old field grows again outside, the new one only inside: both place the world again.
+	if (is_inside_tree() && WorldContracts::get_singleton()) {
+		WorldContracts::get_singleton()->emit_signal(SNAME("exclusions_changed"), Rect2(Vector2(-1.0e7, -1.0e7), Vector2(2.0e7, 2.0e7)));
+	}
+	_changed();
+}
+
+void WorldFill3D::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE:
+		case NOTIFICATION_EXIT_TREE: {
+			// A field gaining or losing its first fill changes outside the outline too.
+			if (!field.is_empty() && WorldContracts::get_singleton()) {
+				WorldContracts::get_singleton()->emit_signal(SNAME("exclusions_changed"), Rect2(Vector2(-1.0e7, -1.0e7), Vector2(2.0e7, 2.0e7)));
+			}
+		} break;
+	}
+}
+
+PackedStringArray WorldFill3D::get_configuration_warnings() const {
+	PackedStringArray w = Path3D::get_configuration_warnings();
+	if (field.is_empty()) {
+		w.push_back(RTR("Name the field that grows inside this outline (a VegetationField3D, GrassField3D or RockField3D)."));
+	} else if (is_inside_tree() && !get_node_or_null(field)) {
+		w.push_back(RTR("The field path does not lead to a node."));
+	}
+	return w;
+}
+
+void WorldFill3D::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_field", "field"), &WorldFill3D::set_field);
+	ClassDB::bind_method(D_METHOD("get_field"), &WorldFill3D::get_field);
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "field", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "VegetationField3D,GrassField3D,RockField3D"), "set_field", "get_field");
+}
+
+WorldFill3D::WorldFill3D() {
+	set_kinds(KIND_PLANTS | KIND_GRASS); // clears the other plants and the grass inside; stones stay
 }

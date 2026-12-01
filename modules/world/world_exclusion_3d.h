@@ -36,20 +36,24 @@ struct WorldExclusionShape {
 	real_t half_width = 0.0;
 	real_t fade = 0.0;
 	Rect2 bounds; // world (x, z), fade included
+	ObjectID fill_target; // a WorldFill3D's field (else a keep-out)
 
 	// 1 inside (past the fade), 0 outside.
 	float keep_out(const Vector2 &p_xz) const;
 };
 
-// The keep-out areas of a world, as one list for worker threads.
+// The keep-out areas of a world, as one list for worker threads, and the fill areas (WorldFill3D) of the system that
+// read them: a system named by fills grows only inside them.
 struct WorldExclusions {
 	LocalVector<WorldExclusionShape> shapes;
-	bool is_empty() const { return shapes.is_empty(); }
+	LocalVector<WorldExclusionShape> fills;
+	bool is_empty() const { return shapes.is_empty() && fills.is_empty(); }
 	bool any_in(const Rect2 &p_rect) const;
-	// The strongest keep-out at p_xz (0 none, 1 fully kept out).
+	// The strongest keep-out at p_xz (0 none, 1 fully kept out); outside the reader's fills, if it has any, 1.
 	float keep_out(const Vector2 &p_xz) const;
-	// The current areas of p_kind (WorldExclusion3D::Kind bits) from the registry. Main thread.
-	void read(uint32_t p_kind);
+	// The current areas of p_kind (WorldExclusion3D::Kind bits) from the registry, for the system p_reader (its fills;
+	// the others' fills keep it out where their kinds say). Main thread.
+	void read(uint32_t p_kind, ObjectID p_reader = ObjectID());
 };
 
 // A keep-out area for the procedural systems (after Unreal PCG Biome Core's exclusion volumes and splines): plants,
@@ -78,6 +82,7 @@ private:
 
 	static LocalVector<WorldExclusion3D *> registry;
 
+protected:
 	void _changed();
 	void _announce();
 	void _curve_changed();
@@ -87,7 +92,8 @@ protected:
 	static void _bind_methods();
 
 public:
-	static void read_all(uint32_t p_kind, LocalVector<WorldExclusionShape> &r_shapes);
+	static void read_all(uint32_t p_kind, LocalVector<WorldExclusionShape> &r_shapes, ObjectID p_reader = ObjectID(), LocalVector<WorldExclusionShape> *r_fills = nullptr);
+	virtual ObjectID get_fill_target() const { return ObjectID(); }
 
 	WorldExclusionShape get_shape() const;
 	float get_keep_out_at(const Vector3 &p_position) const;
@@ -109,3 +115,27 @@ public:
 };
 
 VARIANT_ENUM_CAST(WorldExclusion3D::Kind);
+
+// The opposite of a keep-out (after Canvas of Kings' plots, docs/ideas/editor-tools.md G): the field it names
+// (a VegetationField3D, GrassField3D or RockField3D) grows only inside the fills that name it, with its own species
+// rules there, and the other systems in kinds are kept out of it. Shape, size, width and fade as WorldExclusion3D.
+class WorldFill3D : public WorldExclusion3D {
+	GDCLASS(WorldFill3D, WorldExclusion3D);
+
+	NodePath field;
+	ObjectID announced_target;
+
+protected:
+	void _notification(int p_what);
+	static void _bind_methods();
+
+public:
+	ObjectID get_fill_target() const override;
+
+	void set_field(const NodePath &p_field);
+	NodePath get_field() const { return field; }
+
+	PackedStringArray get_configuration_warnings() const override;
+
+	WorldFill3D();
+};

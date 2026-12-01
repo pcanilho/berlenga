@@ -86,7 +86,7 @@ extends Node3D
 #   --root-pits=0                    do not dig the uprooted logs' root pits (TerrainBrush3D touch-ups); --pit-radius=M (300)
 #                         (--tree-variants=N, default 2)
 #   --atmosphere=scattering|physical   sky air: Hillaire 2020 multiple scattering (default) or the older PhysicalSky model
-#   --clip=N              with --out, N frames in a row (out_0000.png...), for clips; run with --fixed-fps 24
+#   --clip=N              with --out, N frames in a row (out_0000.png...), for clips; runs itself with --fixed-fps 24 (--clip-fps=N) unless given one
 #   --checks              with --out, run the link checks before the picture (they change the scene)
 #   --far-wait=N          stop waiting for the grass far colour bake after N frames (900); 0 for scouts and close shots
 #   --link=fog|spray|tracks [--link-off]   world-links docs frames, the link on or off (see _link_shot)
@@ -210,10 +210,42 @@ func _arg_str(p_key: String, p_default: String) -> String:
 		return p_default
 	return String(args[p_key])
 
+
+# Clips step a fixed time a frame. Shader TIME, wind and physics follow the wall clock otherwise, and a cloud
+# frame takes about 20 s, so a clip jitters. With no --fixed-fps or --write-movie given to the engine, the bench
+# runs itself again with --fixed-fps N (BENCH_WALL_CLOCK=1 keeps the real-time clock).
+func _relaunch_fixed_fps(p_fps: int) -> bool:
+	# The engine keeps the arguments it read to itself (OS.get_cmdline_args has none of them): Linux lists them all.
+	var pf := FileAccess.open("/proc/self/cmdline", FileAccess.READ)
+	var raw := pf.get_buffer(1 << 20) if pf else PackedByteArray()
+	if raw.is_empty():
+		push_warning("clip on the real-time clock: pass --fixed-fps %d to the engine (before the --)" % p_fps)
+		return false
+	var cl := PackedStringArray()
+	var start := 0
+	for i in raw.size():
+		if raw[i] == 0:
+			cl.append(raw.slice(start, i).get_string_from_utf8())
+			start = i + 1
+	cl.remove_at(0)
+	if cl.has("--fixed-fps") or cl.has("--write-movie") or OS.get_environment("BENCH_WALL_CLOCK") == "1":
+		return false
+	var full := PackedStringArray(["--fixed-fps", str(p_fps)])
+	full.append_array(cl)
+	print("clip: running again with --fixed-fps %d" % p_fps)
+	var output := []
+	var code := OS.execute(OS.get_executable_path(), full, output, true)
+	for o in output:
+		printraw(o)
+	get_tree().quit(code)
+	return true
+
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if args.has("clip") and _relaunch_fixed_fps(int(args.get("clip-fps", "24"))):
+		return
 	# One physics tick a frame through the whole setup until the capture: frames take seconds to minutes on a CPU
 	# renderer, and catching up 8 ticks of GPU sims (water, ground deformation, Flow) a frame spirals.
 	_phys_steps = Engine.max_physics_steps_per_frame
@@ -1493,6 +1525,7 @@ func _ready() -> void:
 			_log("landscape at the frame %s" % [landscape.get_stats()])
 		if weather != null and weather.aerosol_haze:
 			var cam4: Camera3D = get_viewport().get_camera_3d()
+			_log("height fog: density %.4f /m falloff %.3f /m start %.0f m, ground mist amount %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height_start, weather.get_ground_mist_amount()])
 			_log("aerosol haze %s /m at the camera, volumetric fog %s, length %.0f m" % [str(weather.get_precipitation_extinction_at(cam4.global_position)), env.volumetric_fog_enabled, env.volumetric_fog_length])
 			for fv in weather.get_children(true):
 				if fv is FogVolume:
@@ -1543,6 +1576,7 @@ func _ready() -> void:
 			_log("  line %.2f (%.2f, %.2f) gen %.3f drawn %.3f" % [a0.distance_to(q), q.x, q.y, gen.get_height(Vector3(q.x, 0, q.y)), height_at(q.x, q.y)])
 	if args.has("probe-pixel"):
 		# --probe-pixel=x,y: what is drawn there (the ground under it, and every visual whose box covers it).
+		# --probe-ray: also every visual (and multimesh instance) whose box the ray crosses before the ground.
 		var pp: PackedStringArray = args["probe-pixel"].split(",")
 		var cam3: Camera3D = get_viewport().get_camera_3d()
 		var px := Vector2(float(pp[0]), float(pp[1]))
@@ -1564,6 +1598,22 @@ func _ready() -> void:
 				var bb: AABB = n.global_transform * n.get_aabb()
 				if bb.size.x < 3000.0 and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
 					_log("  %s (%s) box %s" % [n.get_path(), n.get_class(), bb])
+				elif args.has("probe-ray") and bb.size.x < 3000.0 and bb.intersects_segment(o, hit):
+					# --probe-ray: also what stands in front of the ground along the ray (a mesh above the ground).
+					var what := ""
+					if n is MeshInstance3D and n.mesh:
+						what = "mesh %s %s" % [n.mesh.resource_name, n.mesh.resource_path]
+					elif n is MultiMeshInstance3D and n.multimesh and n.multimesh.mesh:
+						var mm: MultiMesh = n.multimesh
+						var lb := mm.mesh.get_aabb()
+						for k in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
+							var ib: AABB = n.global_transform * mm.get_instance_transform(k) * lb
+							if ib.intersects_segment(o, hit):
+								what += " [instance %d box %s]" % [k, ib]
+						if what == "":
+							continue
+						what = "mesh %s %s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, what]
+					_log("  on the ray: %s (%s) box %s %s" % [n.get_path(), n.get_class(), bb, what.left(600)])
 	if args.has("river-falls"):
 		for r in rivers:
 			var pc: Curve3D = r.curve
@@ -2295,6 +2345,8 @@ func _generate() -> void:
 	gen.name = "Generator"
 	gen.size = Vector2(GEN_SIZE, GEN_SIZE)
 	gen.cell_size = float(args.get("cell", "16"))
+	if args.has("shelf-slope"):
+		gen.shelf_slope = float(args["shelf-slope"]) # --shelf-slope: the sea floor's slope past the surf zone (engine default 0.03)
 	if args.has("detail-crest"):
 		gen.detail_crest = float(args["detail-crest"]) # --detail-crest: the ridged noise on crests (engine default 2)
 	gen.seed = 3
@@ -4034,6 +4086,21 @@ func _weather_settings() -> void:
 		# --wind-dir=x,z: the wind's direction (where it blows to), over the default onshore wind.
 		var wdp := String(args["wind-dir"]).split(",")
 		weather.wind_direction = Vector2(float(wdp[0]), float(wdp[1])).normalized()
+	if args.has("ground-mist"):
+		# --ground-mist=A: the ground mist's amount forced, 0..1 (WeatherMap3D.ground_mist_override; it forms by
+		# itself on humid calm clear nights, docs/ideas/ground-mist.md); -1 follows the weather.
+		weather.ground_mist_override = float(args["ground-mist"])
+		_log("ground mist forced to %s" % args["ground-mist"])
+	if args.has("town-light"):
+		# --town-light=x,z,radius_m,lumens[,kelvin][;...]: lit towns raising sky glow (WeatherMap3D.add_town_light,
+		# docs/ideas/skyglow.md); about 1000 lm per inhabitant, 2100 K sodium, 3500 K LED.
+		for t in String(args["town-light"]).split(";", false):
+			var tp := t.split(",")
+			var tx := float(tp[0])
+			var tz := float(tp[1])
+			var tk := float(tp[4]) if tp.size() > 4 else 2100.0
+			weather.add_town_light(Vector3(tx, height_at(tx, tz), tz), float(tp[2]), float(tp[3]), tk)
+			_log("town light at (%.0f, %.0f) r %s m, %s lm, %.0f K" % [tx, tz, tp[2], tp[3], tk])
 	if args.has("weather-props"):
 		# --weather-props=name:value[,name:value...]: any WeatherMap3D property (cloud_scale, cloud_density...).
 		for kv in String(args["weather-props"]).split(",", false):
@@ -5464,6 +5531,10 @@ func _build_camera() -> void:
 			cam.position = Vector3(40.0, 0.0, coast_z - 60.0)
 			cam.position.y = height_at(cam.position.x, cam.position.z) + 2.0
 			cam.look_at(Vector3(-60.0, 0.0, coast_z + 140.0))
+			if args.has("beach-eye"):
+				# --beach-eye=H: H m up over the beach looking out to sea, 2 km off (the sea floor's depth across the shallows).
+				cam.position.y = height_at(cam.position.x, cam.position.z) + float(args["beach-eye"])
+				cam.look_at(Vector3(-200.0, 0.0, coast_z + 2000.0))
 		"dunes":
 			# The foredune from the upper beach (docs framing): a marram-held crest --dune-min..--dune-max m of sand
 			# (3..8), the camera on the beach below it, back along the shore so the view runs 30 degrees to the

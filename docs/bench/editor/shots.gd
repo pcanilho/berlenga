@@ -2,7 +2,7 @@
 # Editor screenshots of the level-design tools (docs/ideas/editor-tools.md), for the site.
 # Opens world.tscn in the editor, sets one tool up as a designer would and saves the editor window.
 # xvfb-run -a -s "-screen 0 1920x1080x24" godot --path docs/bench/editor --editor world.tscn -- --shot=preview
-# Shots: preview, paint, plant, keepout, sculpt. Writes shots/<name>.png and quits.
+# Shots: preview, paint, plant, river, keepout, sculpt. Writes shots/<name>.png and quits.
 extends Node
 
 var args := {}
@@ -46,7 +46,7 @@ func _find(cls: String, text := "") -> Control:
 
 func _choose(opt: OptionButton, text: String) -> void:
 	for i in opt.item_count:
-		if opt.get_item_text(i) == text:
+		if opt.get_item_text(i) == text or opt.get_item_text(i) == text.capitalize():
 			opt.select(i)
 			opt.item_selected.emit(i)
 			return
@@ -157,6 +157,8 @@ func _run(shot: String) -> void:
 			await _stroke(Vector2(0.3, 0.62), Vector2(0.7, 0.55))
 		"plant":
 			# Plants painted back in: a strip is cleared first (density 0, before recording), then painted with 1.
+			var f := _focus()
+			veg.density_mask_rect = Rect2(f.x - 150.0, f.z - 150.0, 300.0, 300.0) # the brush paints a new map over it
 			_select(veg)
 			await _wait(0.5)
 			_find("Button", "Paint Mask").button_pressed = true
@@ -176,6 +178,26 @@ func _run(shot: String) -> void:
 			await _wait(0.3)
 			for k in int(args.get("passes", "1")):
 				await _stroke(a, b, int(args.get("steps", "24")))
+		"river":
+			# A river drawn point by point, spring to mouth: each point recuts the channel and lays the water again.
+			var gen = w.get_node("Generator")
+			var rv := TerrainRiver3D.new()
+			rv.name = "River"
+			rv.width = float(args.get("width", "8"))
+			rv.depth = float(args.get("depth", "2"))
+			rv.discharge = float(args.get("discharge", "6"))
+			rv.curve = Curve3D.new()
+			gen.add_child(rv)
+			rv.owner = w
+			_select(rv)
+			await _wait(1.0)
+			var pts: Array = []
+			for pair in String(args.get("path", "270,-90;150,-120;60,-150;-60,-150;-200,-120")).split(";"):
+				var xz := pair.split(",")
+				pts.append(Vector3(float(xz[0]), 0, float(xz[1])))
+			for p in pts:
+				rv.curve.add_point(Vector3(p.x, gen.get_height(p), p.z))
+				await _wait(float(args.get("point_wait", "4")))
 		"keepout":
 			var ex := WorldExclusion3D.new()
 			ex.name = "KeepOut"

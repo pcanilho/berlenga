@@ -36,6 +36,7 @@ constexpr float SHELF_DROP = 450.0f; // m, a shelf cloud's greatest drop below i
 constexpr float SCUD_DEPTH = 450.0f; // m, how far under the base cumulus fractus hangs in humid air
 constexpr float BASE_SAG = 150.0f; // m, the most a cumulus' base sags under its updraft below the condensation level
 constexpr int MAX_CLOUD_LIGHTS = 8;
+constexpr int MAX_TOWNS = 8; // towns whose upward light reaches the clouds and the night air (skyglow)
 constexpr int MAX_CLOUD_EFFECTORS = 8;
 constexpr int SHAPE_SIZE = 128; // texels across the base shape noise (tiles)
 constexpr int DETAIL_SIZE = 128; // texels across the detail noise (tiles; RGBA: wisps low, high, billows low, high)
@@ -122,6 +123,11 @@ struct State {
 	// energy. Only the sky reads them.
 	int light_count = 0;
 	float lights[MAX_CLOUD_LIGHTS][7] = {}; // x, y, z, reach, r, g, b
+	// Towns' upward light (WeatherMap3D.add_town_light; docs/ideas/skyglow.md): ground centre x, y, z, radius (m);
+	// the ground-reflected Lambertian exitance (lux, linear r, g, b), the direct up-light's intensity coefficient
+	// (cd per rad^4 of zenith angle, Garstang 1986, linear r, g, b). Only the sky reads them.
+	int town_count = 0;
+	float towns[MAX_TOWNS][10] = {}; // x, y, z, radius, exitance r, g, b, direct r, g, b
 	// Wave clouds (lenticulars; WeatherMountainWaves, docs/ideas/clouds.md): the mountain waves' vertical
 	// displacement (m) at four world heights over a square fixed to the ground, and the slab (m) where the lift
 	// can reach saturation (empty when wave_y1 <= wave_y0). The air's temperature (C) and relative humidity

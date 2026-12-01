@@ -6889,6 +6889,8 @@ uniform float roughness = 0.7;
 uniform vec3 dead_color : source_color = vec3(0.36, 0.24, 0.11);
 uniform float stiffness = 1.0; // Over the grass: 1 bends as much, 2 half as much.
 uniform float height = 0.3; // The plant's height, for the wind profile and the flutter.
+uniform float sway_hz = 1.0; // The plant's first natural frequency (PlantGenerator::_sway_of()).
+uniform float sway_damping = 0.15; // Its damping ratio.
 #ifdef PLANT_TEXTURED
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic;
@@ -7025,25 +7027,37 @@ void vertex() {
 		float keep = clamp(card_len / d * 935.0 / 4.0, 0.125, 1.0);
 		float sc = smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep);
 		VERTEX = pivot + (VERTEX - pivot) * sc;
-		// Leaf flap: each card turns rigidly about its own base in the wind, up and down across the wind and a
-		// little about the stalk, each at its own rate and phase (Crysis's detail bending, Sousa, GPU Gems 3, 16;
-		// SpeedTree's leaf ripple): the plant's main bend below moves the whole plant, this the leaves within it.
-		// Up to about 20 degrees for a 10 cm leaf in a strong wind, less for small ones; the few millimetres of
-		// flutter further down stay for the blade's own ripple.
+		// Wind in levels, slowest at the stem, fastest at the leaf (SpeedTree's games wind; Unreal's Pivot Painter 2:
+		// trunk, branch, leaf). The plant's main bend below moves the whole plant; here the leaves move within it, with
+		// measured values (Tadrist et al. 2018, a 3 m cherry in a wind tunnel; Tadrist et al. 2015, Ficus leaves):
+		// - branch: a spray's leaves (cards within about 0.35 m share a phase) swing together about their bases near
+		//   the branch mode, 1 Hz (0.8 to 1.3), the amplitude growing as U^(11/6) (their appendix B), 0.1 rad at 6 m/s;
+		// - flutter: each leaf twists about its midrib by torsional galloping near its torsion frequency (6 Hz cherry,
+		//   8 to 14 Hz Ficus; 6 to 10 Hz here, faster for smaller leaves), starting at Uc = 1.35 m/s and saturating
+		//   about 30 percent above it at about pi/4 (Ficus at 5 m/s); damping 3 to 8 percent, so two tones at
+		//   f (1 -+ 0.05) beat. A little bending about the across-wind axis at the same rate.
+		// Each card turns rigidly about its base (Crysis's detail bending, Sousa, GPU Gems 3, 16).
 		if (UV2.x > 0.0) {
 			vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(MODEL_MATRIX[3].xyz, max(height * 0.66, 0.05));
 			float lws = length(lw.xz);
 			if (lws > 0.3) {
+				vec3 cell = floor(pivot / 0.35);
+				float bph = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
 				float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-				float amp = clamp(lws / 8.0, 0.0, 1.0) * 0.35 * clamp(card_len / 0.1, 0.2, 1.0) * clamp(UV2.x, 0.0, 1.0);
-				float t = TIME * (5.0 + 6.0 * lph) + 6.2832 * lph;
+				float ab = min(0.1 * pow(lws / 6.0, 11.0 / 6.0), 0.25);
+				float fb = 0.8 + 0.5 * bph;
+				float tb = TIME * 6.2832 * fb + 6.2832 * bph;
+				float fl = (6.0 + 4.0 * lph) * clamp(sqrt(0.1 / max(card_len, 0.01)), 0.8, 1.4);
+				float tl = TIME * 6.2832 * fl + 6.2832 * lph;
+				float on = smoothstep(1.35, 1.35 * 1.3, lws);
+				float fl2 = 0.5 * (sin(tl * 0.95) + sin(tl * 1.05 + 1.3));
 				vec3 across = normalize(vec3(-lw.z, 0.0, lw.x));
 				vec3 rel_l = VERTEX - pivot;
-				float a1 = amp * (sin(t) + 0.4 * sin(2.3 * t + 1.7));
+				float a1 = ab * (sin(tb) + 0.3 * sin(2.1 * tb + 1.3)) + on * 0.1 * fl2;
 				rel_l = rotate_about(rel_l, across, a1);
 				NORMAL = rotate_about(NORMAL, across, a1);
 				vec3 stalk = length(rel_l) > 1e-5 ? normalize(rel_l) : vec3(0.0, 1.0, 0.0);
-				float a2 = amp * 0.6 * sin(1.7 * t + 0.9);
+				float a2 = on * 0.785 * 0.5 * (sin(tl * 0.95 + 0.9) + sin(tl * 1.05 + 2.4));
 				rel_l = rotate_about(rel_l, stalk, a2);
 				NORMAL = rotate_about(NORMAL, stalk, a2);
 				VERTEX = pivot + rel_l;
@@ -7123,17 +7137,27 @@ void vertex() {
 			press = snow_p;
 			push = (hl > 1e-4 ? hd : own) * 1.2 / max(sqrt(stiffness), 0.3);
 		}
-		// Sway: on top of the mean lean, each organ rocks at its own natural frequency, driven by
-		// the turbulence (de Langre 2008: herbs and grasses 0.5 to 4 Hz, lower for taller and
-		// softer stems). An ellipse, wider along the wind than across it; the phase is the organ's.
+		// Sway: on top of the mean lean, each organ rocks as a damped oscillator at its own measured natural frequency
+		// (sway_hz, sway_damping: see PlantGenerator::_sway_of()), driven by the turbulence. Davenport's resonant part, as
+		// GrassField3D's grass_weather_wind(): the Kaimal along-wind spectral density at f0 (integral length 56.7 / U, as
+		// the weather's gust waves) over the oscillator's band pi f0 / (4 zeta), as two waves at f0 (1 -+ zeta) whose
+		// beating is the lightly damped plant's gusty envelope. Turbulence intensity from the weather (0.3 without one:
+		// Finnigan 2000, canopy top). Across the wind about half as much as along it (Moore and Maguire 2004).
 		if (ws > 1e-4) {
 			vec2 wd = wl / ws;
 			vec2 org = (MODEL_MATRIX * vec4(pivot, 1.0)).xz;
 			float ph = fract(sin(dot(org, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
-			float f = clamp(0.9 * sqrt(stiffness) / pow(max(height, 0.05), 0.6), 0.5, 4.0);
-			float amp = min(ws * resp, 1.1) * 0.22 * clamp(ws * 0.25, 0.3, 1.0);
-			float t = TIME * 6.2831853 * f + ph;
-			off += (wd * sin(t) + vec2(-wd.y, wd.x) * 0.4 * sin(t * 0.83 + 1.7)) * amp;
+			float f0 = sway_hz;
+			float zeta = sway_damping;
+			float ti = weather_map_rect.z > 0.0 && weather_wind_info.z > 0.0 ? weather_wind_info.z : 0.3;
+			float sigma = ti * ws;
+			float lu = 56.7 / max(ws, 0.3);
+			float density = sigma * sigma * 4.0 * lu / pow(1.0 + 6.0 * f0 * lu, 5.0 / 3.0);
+			float res = sqrt(density * 3.1416 * f0 / (4.0 * zeta));
+			float t = TIME * 6.2831853 * f0;
+			float along = cos(t * (1.0 - zeta) + ph) + cos(t * (1.0 + zeta) + 2.1 + ph);
+			float acr = cos(t * (1.0 - 0.7 * zeta) + 1.3 + 1.7 * ph) + cos(t * (1.0 + 0.8 * zeta) + 0.4 + 1.7 * ph);
+			off += (wd * along + vec2(-wd.y, wd.x) * 0.5 * acr) * min(res * resp, 0.6);
 		}
 		// Upright parts lean about their base along the push (or the wind). Parts that spread out
 		// (fronds, arching canes, rosette leaves) cannot be leaned sideways without rolling them
@@ -8867,8 +8891,30 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 			mat->set_shader_parameter("floor_scan", preset == PRESET_LEAF_LITTER ? 1.0f : 2.0f);
 		}
 		mat->set_shader_parameter("light_response", s >= SURFACE_PETAL || is_mushroom(preset) || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS ? 0.0f : 1.0f);
-		// Stiffer the bigger and woodier: bramble canes and bracken stipes barely lean in the wind.
-		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 5.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
+		// Sway (docs/ideas/plant-generator.md, "Wind from measured values"): the first natural frequency and damping
+		// ratio from field measurements, scaled by height as f ~ L^-1/2 (beam f ~ D / L^2 with the allometry D ~ L^1.5,
+		// de Langre 2019, J. Exp. Bot. 70:3521):
+		// - grasses, sedges and rushes as wheat: 2.5 Hz at 0.68 m (Py, de Langre and Moulia 2006, JFM 568), damping
+		//   0.15 (giant reed in leaf, Speck and Spatz 2004);
+		// - herbs as alfalfa: 1.05 Hz at 0.69 m (Py et al. 2006), damping 0.30 (Doare et al. 2004);
+		// - woody shrubs on the herbs' law, damping 0.10 as trees (Watt et al. 2005);
+		// - bamboo culms: 0.5 Hz, measured from the reference footage's grove, and a hollow-culm cantilever
+		//   (D 4.5 cm, wall 4.5 mm, 7 m, E 10 GPa, 900 kg/m3: f1 = 0.56 sqrt(EI / mu) / L^2 = 0.55 Hz bare, lower
+		//   with the crown); damping 0.086 as trees in leaf (Jackson et al. 2019, JRSI 16:20190116).
+		{
+			const float ph = MAX(plant_height * size, 0.05f);
+			const bool grass = preset == PRESET_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
+			const bool woody = preset == PRESET_BRAMBLE || preset == PRESET_RASPBERRY || preset == PRESET_BILBERRY || preset == PRESET_HEATHER || preset == PRESET_BELL_HEATHER || preset == PRESET_CROSS_LEAVED_HEATH || preset == PRESET_CROWBERRY || preset == PRESET_DWARF_WILLOW || preset == PRESET_ROSEMARY || preset == PRESET_FRENCH_LAVENDER || preset == PRESET_SAGE_ROCKROSE || preset == PRESET_DRINN;
+			float hz = preset == PRESET_BAMBOO ? 0.5f : (grass ? 2.5f * Math::sqrt(0.68f / ph) : 1.05f * Math::sqrt(0.69f / ph));
+			const float damping = preset == PRESET_BAMBOO ? 0.086f : (grass ? 0.15f : (woody ? 0.1f : 0.3f));
+			mat->set_shader_parameter("sway_hz", CLAMP(hz, 0.3f, 4.0f));
+			mat->set_shader_parameter("sway_damping", damping);
+		}
+		// Stiffer the bigger and woodier: bramble canes and bracken stipes barely lean in the wind. Bamboo from the
+		// culm above: crown drag F = 0.5 rho Cd A U^2 with Cd 0.1 (tree crowns, Kerzenmacher and Gardiner 1998) on
+		// about 5 m2 of crown, 15 N at 7 m/s, at 5 m on EI 1190 N m2 tilts the top F L^2 / (2 EI) = 0.15 rad, the
+		// response 0.022 rad per m/s (linear in U: Vogel exponent about -1, Vogel 1989): 0.12 / 0.022 = 5.5.
+		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 5.5f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
 	}
 	// Distance LODs (meshoptimizer simplification, as the scene importer does): a meadow holds

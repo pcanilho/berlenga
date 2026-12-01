@@ -140,6 +140,10 @@ private:
 	// leaves its basins as lakes.
 	bool glacial_enabled = true;
 	real_t glacial_ela = 500.0; // m, equilibrium line altitude
+	// The ice ages' ELA from the climate_recipe instead (get_climate_ela() less glacial_ela_depression); glacial_ela
+	// when there is no recipe.
+	bool glacial_ela_from_climate = false;
+	real_t glacial_ela_depression = 900.0; // m, the ice ages' ELA under today's (LGM mid-range, Hooke 2011)
 	real_t glacial_share = 0.5; // share of the run's time under ice
 	real_t glacial_final = 100000.0; // years of the last glaciation, after the rivers
 	real_t glacial_erosion = 1.0; // multiplier on K_g of Herman et al. 2015
@@ -412,6 +416,18 @@ private:
 	};
 	LocalVector<SprayFall> spray_falls; // the falls the spray map was baked from, for strokes away from the rivers
 	void _brushes(LocalVector<class TerrainBrush3D *> &r_out, Node *p_node = nullptr) const;
+	// Drawn rivers (TerrainRiver3D, editor-tools.md F): their channels join the touch-ups; the auto water lays a river
+	// along each (points on the bed, spring to mouth).
+	struct DrawnRiver {
+		PackedVector3Array points;
+		PackedFloat32Array widths;
+		real_t discharge = 1.0;
+		ObjectID node;
+	};
+	LocalVector<DrawnRiver> drawn_rivers;
+	void _drawn_river_nodes(LocalVector<class TerrainRiver3D *> &r_out, Node *p_node = nullptr) const;
+	void _carve_drawn_rivers(LocalVector<Channel> &r_cut); // lowers heights, fills drawn_rivers
+	static float _channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g);
 	void _touch_up();
 	void _clear_layers();
 	struct InflowPoint {
@@ -1032,6 +1048,14 @@ public:
 	bool is_glacial_enabled() const { return glacial_enabled; }
 	void set_glacial_ela(real_t p_value) { glacial_ela = p_value; }
 	real_t get_glacial_ela() const { return glacial_ela; }
+	void set_glacial_ela_from_climate(bool p_value) { glacial_ela_from_climate = p_value; }
+	bool get_glacial_ela_from_climate() const { return glacial_ela_from_climate; }
+	void set_glacial_ela_depression(real_t p_value) { glacial_ela_depression = p_value; }
+	real_t get_glacial_ela_depression() const { return glacial_ela_depression; }
+	// Today's equilibrium line from the climate_recipe (Ohmura, Kasser and Funk 1992), NAN without one.
+	real_t get_climate_ela() const;
+	// The ELA the ice ages use: glacial_ela, or from the climate (glacial_ela_from_climate).
+	real_t get_glacial_ela_used() const;
 	void set_glacial_share(real_t p_value) { glacial_share = CLAMP(p_value, real_t(0.0), real_t(1.0)); }
 	real_t get_glacial_share() const { return glacial_share; }
 	void set_glacial_final(real_t p_value) { glacial_final = MAX(p_value, real_t(0.0)); }

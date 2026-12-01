@@ -61,8 +61,8 @@
 		<member name="cable_radius" type="float" setter="set_cable_radius" getter="get_cable_radius" default="0.0048">
 			The drawn cable's radius.
 		</member>
-		<member name="cable_stiffness" type="float" setter="set_cable_stiffness" getter="get_cable_stiffness" default="6e+06">
-			The rope's axial stiffness EA, in newtons; the joint's spring is EA over the cable's length.
+		<member name="cable_stiffness" type="float" setter="set_cable_stiffness" getter="get_cable_stiffness" default="3.6e+06">
+			The rope's axial stiffness EA, in newtons; the joint's spring is EA over the cable's length. The default is a 9.5 mm 6x19 steel wire rope (modulus about 100 GPa on a metallic area of 0.40 d², Wire Rope Users Manual).
 		</member>
 		<member name="drum" type="int" setter="set_drum" getter="get_drum" enum="PhysXWinch3D.Drum" default="0">
 			What the drum does: holds, winds in, or free spools.
