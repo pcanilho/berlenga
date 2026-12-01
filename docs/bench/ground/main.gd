@@ -4508,7 +4508,9 @@ func _run_water_tests() -> void:
 	for i in 1080:
 		await get_tree().physics_frame
 	var s_drained := surface.get_saturation_at(o)
-	_check("it drains towards field capacity (15%) in minutes", s_drained < 0.3 and s_drained >= 0.15, "saturation %.2f 3 min later" % s_drained)
+	# Field capacity of sand, FAO-56 table 19: 0.12 m3/m3, 0.30 of the 0.4 pore space.
+	var fc_s := WorldWeather.soil_field_capacity(WorldWeather.SOIL_SAND) / 0.4
+	_check("it drains towards field capacity (FAO-56 table 19) in minutes", s_drained < fc_s + 0.1 and s_drained >= fc_s, "saturation %.2f 3 min later (field capacity %.2f)" % [s_drained, fc_s])
 	Engine.time_scale = 1.0
 	var damp_mat: Dictionary = surface.get_material_at(o)
 	var dry_repose := 33.0
@@ -4521,7 +4523,8 @@ func _run_water_tests() -> void:
 		surface.clear_deformation()
 		water.depth = 0.05
 		water.flow = Vector3(speed, 0.0, 0.0)
-		for i in 60:
+		# Long enough for the sand under it to soak through (Green-Ampt: saturated in under 30 s, checked above).
+		for i in 1800:
 			await get_tree().physics_frame
 		surface.press_box(o, Vector2(0.11, 0.29), 0.3, 0.0, 0.03)
 		var d0 := surface.get_dent_at(o)
@@ -4534,6 +4537,26 @@ func _run_water_tests() -> void:
 			_check("no sand made or lost (Exner)", absf((v1.y - v1.x) - (v0.y - v0.x)) < 0.02 * maxf(v0.x, 1e-6), "net %.3f l, was %.3f l" % [(v1.y - v1.x) * 1000.0, (v0.y - v0.x) * 1000.0])
 		else:
 			_check("slow water leaves a print (under the threshold)", d1 > 0.6 * d0, "%.1f cm deep, %.1f cm after 60 s at %.2f m/s" % [d0 * 100.0, d1 * 100.0, speed])
+	# Then stage 1 (Ritchie 1972; FAO-56 ch. 7): from field capacity at the Penman rate, the surface staying wet,
+	# ds/dt = E / (porosity 0.02 m).
+	water.depth = -1.0
+	water.flow = Vector3.ZERO
+	Engine.time_scale = 10.0
+	for i in 2400:
+		await get_tree().physics_frame
+	var s_ev0 := surface.get_saturation_at(o)
+	var t_game := 0.0
+	Engine.time_scale = 200.0
+	for i in 900:
+		await get_tree().physics_frame
+		t_game += get_physics_process_delta_time()
+	Engine.time_scale = 1.0
+	var s_ev1 := surface.get_saturation_at(o)
+	var e_mps := surface.get_evaporation_rate()
+	var expect := e_mps * t_game / (0.4 * 0.02)
+	var drained := maxf(s_ev0 - fc_s, 0.0)
+	_check("stage 1 dries at the Penman rate", s_ev0 <= fc_s + 0.01 and s_ev1 < fc_s and absf((s_ev0 - s_ev1) - drained - expect) < 0.3 * expect,
+			"%.4f -> %.4f over %.2f h at %.3f mm/h (stage 1 expects -%.4f)" % [s_ev0, s_ev1, t_game / 3600.0, e_mps * 3.6e6, expect])
 	water.queue_free()
 	surface.water_sources = []
 
