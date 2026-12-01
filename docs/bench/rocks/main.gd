@@ -2852,6 +2852,16 @@ func _test_parts() -> void:
 		var d: float = RockGenerator.get_density(ti)
 		var rg: Array = dens_range[TYPES[ti]]
 		check(d >= rg[0] and d <= rg[1], "%s density %.0f kg/m3 in the measured %d-%d" % [TYPES[ti], d, rg[0], rg[1]])
+	# 0. Measured parameters: the beach median size against Bujan, Cox and Masselink 2019's slope and size curve
+	# (tan beta, D50 mm), within 5 %, rising with slope and held past the data.
+	var bujan := [[0.06, 0.25], [0.09, 0.5], [0.11, 1.0], [0.13, 2.0], [0.14, 4.0], [0.15, 8.0], [0.16, 16.0], [0.18, 64.0], [0.2, 256.0]]
+	var d_worst := 0.0
+	for pt in bujan:
+		d_worst = maxf(d_worst, absf(RockField3D.shore_median_size(pt[0]) * 1000.0 / pt[1] - 1.0))
+	var d_rise := true
+	for i in 40:
+		d_rise = d_rise and RockField3D.shore_median_size(0.005 * (i + 1)) >= RockField3D.shore_median_size(0.005 * i)
+	check(d_worst < 0.05 and d_rise and RockField3D.shore_median_size(0.0) <= 0.0003 and RockField3D.shore_median_size(0.5) <= 0.26, "beach median size follows Bujan 2019 (worst %.1f %%)" % (d_worst * 100.0))
 	# 1. Every rock type and family.
 	var worst := 0
 	for ti in TYPES.size():
