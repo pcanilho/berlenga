@@ -96,7 +96,10 @@ private:
 
 	float wind_speed = 5.0f; // m/s at 10 m
 	Vector2 wind_direction = Vector2(1, 0); // the way the wind blows toward (x, z)
-	float roughness_length = 0.03f; // z0, m
+	float roughness_length = 0.03f; // z0, m, of the bare ground
+	float cur_roughness = 0.03f; // z0 now: the ground's, or the snow's where it buries it
+	bool snow_roughness_enabled = true;
+	void _update_roughness();
 	float gust_intensity = 1.0f; // scale on the log-law turbulence intensity
 	float cloud_cover = 0.4f;
 	float cloud_type = 0.3f;
@@ -879,6 +882,10 @@ public:
 	Vector2 get_wind_direction() const { return wind_direction; }
 	void set_roughness_length(float p_z0);
 	float get_roughness_length() const { return roughness_length; }
+	float get_roughness_now() const { return cur_roughness; }
+	void set_snow_roughness_enabled(bool p_enabled) { snow_roughness_enabled = p_enabled; }
+	bool is_snow_roughness_enabled() const { return snow_roughness_enabled; }
+	static float snow_roughness(float p_ground_z0, float p_snow_depth);
 	void set_gust_intensity(float p_scale);
 	float get_gust_intensity() const { return gust_intensity; }
 	void set_cloud_cover(float p_cover);

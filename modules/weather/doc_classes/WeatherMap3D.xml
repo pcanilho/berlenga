@@ -201,6 +201,12 @@
 				The eddies' spread per component over sigma_u: the IEC Kaimal spectrum's variance at wavelengths under two [member eddy_size], averaged over the three axes (about 0.3 for 4 m eddies).
 			</description>
 		</method>
+		<method name="get_roughness_now" qualifiers="const">
+			<return type="float" />
+			<description>
+				The roughness length z0 (m) the wind uses now: [member roughness_length], or toward the snow's 0.5 mm where snow buries the ground at the followed point ([method snow_roughness]).
+			</description>
+		</method>
 		<method name="get_surface_heat_flux" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -1260,6 +1266,14 @@
 				Jumps the eased weather to the settings at once, without a transition (for example when a scene loads).
 			</description>
 		</method>
+		<method name="snow_roughness" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="ground_z0" type="float" />
+			<param index="1" name="snow_depth" type="float" />
+			<description>
+				The roughness length (m) of ground of [param ground_z0] under [param snow_depth] m of snow: blended in log z0 toward the snow's 0.5 mm (Andreas 1987; Brock et al. 2006) as the snow reaches the roughness elements' height, about 10 z0.
+			</description>
+		</method>
 		<method name="stable_boundary_layer_depth" qualifiers="static">
 			<return type="float" />
 			<param index="0" name="ustar" type="float" />
@@ -1410,6 +1424,9 @@
 		</member>
 		<member name="smoke_in_pools" type="bool" setter="set_smoke_in_pools" getter="is_smoke_in_pools_enabled" default="true">
 			Smoke let out under a night's cold pool stays under its lid (Lavdas 1996; Achtemeier 2005): tens of times denser near the ground than the 2 km day layer's mix, carried down the slopes into the valleys by the drainage wind, and mixed up into the layer as the morning's mixing layer breaks the pool. Needs [member cold_pools].
+		</member>
+		<member name="snow_roughness_enabled" type="bool" setter="set_snow_roughness_enabled" getter="is_snow_roughness_enabled" default="true">
+			Snow burying the ground at the followed point (WorldSnow.depth_at) takes the roughness toward the snow's 0.5 mm ([method snow_roughness]): calmer gusts and a stronger wind near the ground over snow, as measured.
 		</member>
 		<member name="sun_drying" type="bool" setter="set_sun_drying" getter="get_sun_drying" default="true">
 			The sun dries wet surfaces: evaporation is Penman's combination of the net radiation (the sun's shortwave under the cloud shadow and the canopy, less the longwave loss; FAO-56) and the air's drying power, so puddles in sun go well before those in shade.
@@ -1568,7 +1585,7 @@
 			Cells along each side of the map.
 		</member>
 		<member name="roughness_length" type="float" setter="set_roughness_length" getter="get_roughness_length" default="0.03">
-			Aerodynamic roughness length z0 of the ground, in metres: about 0.0002 over the sea, 0.03 over open land, 0.5 to 1 over a town. It sets how the wind slows near the ground and how gusty it is.
+			Aerodynamic roughness length z0 of the bare ground, in metres: about 0.0002 over the sea, 0.03 over open land, 0.5 to 1 over a town. It sets how the wind slows near the ground and how gusty it is. Snow burying it (WorldSnow.depth_at at the followed point) takes it toward the snow's 0.5 mm ([method get_roughness_now]).
 		</member>
 		<member name="season_anomaly" type="float" setter="set_season_anomaly" getter="get_season_anomaly" default="0.0">
 			How much warmer (K) this year runs than the [member climate]: with [member air_follows_climate] on, the air's offset from the climate's mean for the day; with it off, the live air temperature's departure from that mean, averaged over about a month of weather time while the map runs. Set it for a warm or cold spell or year.
