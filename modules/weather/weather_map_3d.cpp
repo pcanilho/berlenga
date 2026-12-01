@@ -5548,6 +5548,7 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ground_mist_amount"), &WeatherMap3D::get_ground_mist_amount);
 	ClassDB::bind_method(D_METHOD("get_ground_mist_at", "position"), &WeatherMap3D::get_ground_mist_at);
 	ClassDB::bind_method(D_METHOD("get_ground_mist_depth_at", "position"), &WeatherMap3D::get_ground_mist_depth_at);
+	ClassDB::bind_method(D_METHOD("set_ground_mist_near", "centre", "radius"), &WeatherMap3D::set_ground_mist_near);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_mist"), "set_ground_mist", "is_ground_mist_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_density", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:1/m"), "set_ground_mist_density", "get_ground_mist_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_depth", PROPERTY_HINT_RANGE, "0,20,0.1,suffix:m"), "set_ground_mist_depth", "get_ground_mist_depth");
