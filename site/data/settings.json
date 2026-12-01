@@ -735,6 +735,17 @@
    "topic": ""
   },
   {
+   "name": "Natural vignetting",
+   "settings": [
+    "CameraAttributes.natural_vignetting"
+   ],
+   "note": "",
+   "what": "corners fall off like a real lens by the field of view, raster and path traced alike.",
+   "page": "exposure",
+   "title": "Exposure",
+   "topic": ""
+  },
+  {
    "name": "Pixel antialiasing",
    "settings": [],
    "note": "",
