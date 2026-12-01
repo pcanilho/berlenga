@@ -7949,6 +7949,36 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	node->set_as_top_level(true);
 	node->set_transform(xf);
 	add_child(node, false, INTERNAL_MODE_BACK);
+	if (ledge_fall) {
+		// The crack through the root: a plane across the slab over the bench's edge, facing out.
+		node->call("apply_plane_cut", Plane(root_out, root));
+		// Each piece out past the root must start with its centre of mass over the ground, measured on the pieces
+		// themselves: a slab set in a corner of the face, a gully's side rising across it, had the middle of its box
+		// out in the air but its falling piece centred a metre off to one side, under 5 m of the wall (the fracture's
+		// chunks, not the box, decide where a piece's mass is), and it sank 150 m through the one-sided collision.
+		TerrainGenerator3D *gen = _get_generator();
+		const WorldGround *wg = WorldContracts::ground();
+		const int pieces = node->call("get_piece_count");
+		for (int i = 0; i < pieces && gen; i++) {
+			const Vector3 c = node->call("get_piece_center", i);
+			if ((c - root).dot(root_out) <= 0.0f) {
+				continue; // the back, held under the bench
+			}
+			real_t g = rf_height(gen, c);
+			const real_t hf = g;
+			if (wg) {
+				const Vector2 rl = wg->relief_at(Vector3(c.x, g, c.z));
+				if (rl.y > 0.0f && Math::is_finite(rl.x)) {
+					g += rl.x;
+				}
+			}
+			if (MAX(g, hf) > c.y) {
+				remove_child(node);
+				memdelete(node);
+				return nullptr;
+			}
+		}
+	}
 	breakables.push_back(node->get_instance_id());
 	// Hide the stone and drop its collision.
 	const Transform3D orig = p_grp.xforms[p_k];
@@ -7959,10 +7989,6 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	}
 	broken_stones.insert(Vector3i((orig.origin * 100.0f).round()));
 	close_dirty = true;
-	if (ledge_fall) {
-		// The crack through the root: a plane across the slab over the bench's edge, facing out.
-		node->call("apply_plane_cut", Plane(root_out, root));
-	}
 	if (p_fall) {
 		falls.push_back(node->get_instance_id());
 		while (int(falls.size()) > rockfall_max) {
