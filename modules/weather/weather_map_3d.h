@@ -771,6 +771,7 @@ private:
 	Vector2 ground_mist_drift;
 	Vector2 ground_mist_meander;
 	float ground_mist_time = 0.0f;
+	Vector4 ground_mist_near; // a near-field mist's centre and radius (VegetationMist3D's fluid); w 0: none
 	float _ground_mist_target() const;
 	void _update_ground_mist(float p_dt_h);
 	void _bake_ground_mist(const Vector3 &p_at, float p_radius);
@@ -1343,6 +1344,7 @@ public:
 	float contract_glaze_at(const Vector3 &p_position) const override { return get_glaze_at(p_position); }
 	Vector3 contract_rime_at(const Vector3 &p_position) const override { return get_rime_at(p_position); }
 	float contract_valley_fog_top_at(const Vector3 &p_position) const override { return get_valley_fog_top_at(p_position); }
+	float contract_ground_mist_at(const Vector3 &p_position) const override { return ground_mist ? _ground_mist_effective_amount() : -1.0f; }
 	float contract_canopy_wetness_at(const Vector3 &p_position) const override { return get_canopy_wetness_at(p_position); }
 	float contract_canopy_drip_at(const Vector3 &p_position) const override { return get_canopy_drip_at(p_position); }
 	float contract_ground_water_input_at(const Vector3 &p_position) const override { return get_ground_water_input_at(p_position); }
@@ -1496,6 +1498,7 @@ public:
 	float get_ground_mist_amount() const { return _ground_mist_effective_amount(); }
 	float get_ground_mist_at(Vector3 p_position) const; // 1/m, the mean over the banks
 	float get_ground_mist_depth_at(Vector3 p_position) const; // m over the ground, the mean
+	void set_ground_mist_near(Vector3 p_centre, float p_radius) { ground_mist_near = Vector4(p_centre.x, p_centre.y, p_centre.z, MAX(p_radius, 0.0f)); }
 	float get_valley_fog_top_at(Vector3 p_position) const; // absolute height of the fog's top, -INF where none
 	float get_valley_fog_depth_at(Vector3 p_position) const; // m over the ground
 	void set_fog_drip(bool p_enabled) { fog_drip = p_enabled; }

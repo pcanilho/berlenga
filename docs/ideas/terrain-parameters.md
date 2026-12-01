@@ -43,13 +43,26 @@ layout now takes the tread share from the C++ constant instead of its own litera
   numerical, not physical.
 - `deposition` (G of Yuan et al. 2019, 0.5): dimensionless; Yuan et al. use about 1. Needs a calibration from
   measured valley-fill ratios.
-- `detail_*` (wavelength 128 m, depth 0.08, octaves, crest 2): procedural. Gap: match the sub-grid relief to
-  measured terrain power spectra (slope of about -2, Huang and Turcotte 1989) and check it in the bench.
+- `detail_*` (wavelength 128 m, depth 0.08, octaves, crest 2): procedural. Measured now (1 Dec, terrain_gen
+  `--spectrum --spectrum-full`, 2 m samples along 24 rows of 2 km across the bench range, detrended, Hann window):
+  log-log slope of the 1D power spectrum -3.98 at 8 to 32 m, -2.15 at 32 to 128 m, -3.47 at 128 to 512 m, -1.4 at
+  512 to 2048 m (4 bins only). Measured erosional topography: S(k) ~ k^-2 (Huang and Turcotte 1989; Matsushita and
+  Ouchi 1989, H 0.55 so -2.1; reviewed by Pelletier 1997) from DEMs of about 30 m and coarser, steepening below the
+  ridge-valley spacing where creep smooths hillslopes (Perron, Kirchner and Dietrich 2008). So the gullies' band
+  (32 to 128 m) matches and is asserted; the 128 to 512 m band is too smooth (-3.5 against -2), and 8 to 32 m (-4)
+  needs lidar spectra to judge. Raising the 128 to 512 m band means more relief at valley-side scale: it changes the
+  look, so it waits for Paulo.
 - `range_width`, `uplift_noise_strength`, `base_uplift`, `initial_roughness`: the tectonic layout, a design input.
 - Strata `spacing`, `hard_fraction`, `dip`, `wobble`, `cliff_angle`: site geology; any measured section fits.
   Gap: presets from real sections (e.g. the Colorado Plateau's, Grand Canyon Supergroup).
-- `glacial_ela` 500 m: depends on climate. Gap: derive it from the climate recipe (summer temperature at the ELA
-  against annual precipitation, Ohmura, Kasser and Funk 1992) instead of a fixed height.
+- `glacial_ela` 500 m: depends on climate. Now derivable (1 Dec): `get_climate_ela()` solves Ohmura, Kasser and
+  Funk 1992 (P = 645 + 296 T + 9 T^2, P annual precipitation mm w.e. and T the June to August free-air temperature at
+  the ELA, 70 glaciers, standard error 200 mm) on the climate_recipe's precipitation, at the height where the recipe's
+  summer reaches T. The ice ages stand `glacial_ela_depression` (900 m, the LGM's mid-range, Hooke 2011, Quaternary
+  Research 75) below it when `glacial_ela_from_climate` is on. Off until Paulo sees it: the showcase's climate (July
+  17 C, January 1 C, 1100 mm) gives today's ELA at about 2310 m and the ice ages' at about 1410 m, against 500 m now,
+  so far less ice and fewer troughs. Gap: the precipitation is the recipe's flat-ground value, not the orographic
+  value at the ELA's height.
 - `river_runoff` 1000 mm/yr: used only without a climate recipe.
 - Coast (`coast_distance`, `coast_roughness`, `coast_wavelength`, `beach_width`, `max_sea_depth`): map layout.
 - Dunes and sand seas (`dune_cell`, `sand_sea_scale` with dunes about 100 m apart, `sand_sea_depth`, steps):
