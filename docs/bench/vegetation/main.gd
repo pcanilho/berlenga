@@ -5518,8 +5518,8 @@ func _bamboo_check() -> void:
 			low_leaf += 100000
 	var ok_h := true
 	for h in hs:
-		ok_h = ok_h and h >= 4.0 and h <= 11.0
-	_check("bamboo: culms 4 to 11 m, crowned, no leaves on the lower culm", ok_h and low_leaf == 0 and sp.canopy_radius > 0.0, [hs, low_leaf])
+		ok_h = ok_h and h >= 8.5 and h <= 14.0
+	_check("bamboo: culms 8.5 to 14 m (moso), crowned, no leaves on the lower culm", ok_h and low_leaf == 0 and sp.canopy_radius > 0.0, [hs, low_leaf])
 	var field := VegetationField3D.new()
 	field.far_volume = false
 	field.populate_on_ready = false
