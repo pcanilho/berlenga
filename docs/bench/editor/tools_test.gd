@@ -211,6 +211,14 @@ func _initialize() -> void:
 		if rh < river_before[k] - 0.5:
 			lowered += 1
 	check(rises == 0, "the river's bed never rises from spring to mouth (%d rises over %d points)" % [rises, course.size()])
+	var fine_rises := 0
+	var f_prev := INF
+	for fp in river.get_course(0.5):
+		var fh := gen.get_height(Vector3(fp.x, 0, fp.y))
+		if fh > f_prev + 0.05:
+			fine_rises += 1
+		f_prev = minf(f_prev, fh)
+	check(fine_rises == 0, "nor at full resolution, every half metre (%d rises)" % fine_rises)
 	check(lowered > course.size() / 2, "the river cuts its channel (%d of %d points lowered)" % [lowered, course.size()])
 	var sagged := 0.0
 	for key in side_before:
