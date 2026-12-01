@@ -1,0 +1,1 @@
+- Trees: shrubs switch to their first lighter detail level at 8 m as designed (was 18 m), with the same look.
