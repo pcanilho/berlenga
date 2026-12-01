@@ -1329,7 +1329,8 @@ values, its source, and the gap. `--test=sanddata` asserts the ones marked check
 - Turned-sand darkening 0.3 dry / 0.12 damp: no measurement of turned sand's albedo. It is the subsurface moisture
   showing; proposal: darken by the moisture under the skin through the reflectance-moisture curve already used
   (Lobell and Asner 2002; Lekner and Dorf 1988), so turned dry dune sand barely darkens and turned damp sand darkens
-  as wet sand does.
+  as wet sand does. Skipped (Paulo, 1 Dec: no data, document and skip).
 - Damp-sand boot n 1.0, kc 0.5, kphi 6000: no damp-sand plate test found (Kim et al. 2021, Sensors 21(4) 1541, has
   one dry sand only, kc 3.76, kphi 1979, n 1.07). The only measured damp sand is Wong's LETE sand, which the wheels
-  already use (n 0.79, kc 102, kphi 5301); under a 75 kg walker on 350 cm2 it sinks about 0.7 mm against 3.5 now.
+  already use (n 0.79, kc 102, kphi 5301); under a 75 kg walker on 350 cm2 it sinks about 0.7 mm against 3.5 now. Skipped (no damp-sand
+  plate data; Paulo, 1 Dec).
