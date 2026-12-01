@@ -3432,7 +3432,7 @@ Every physical parameter, its source, and the gap. "None" means no measured sour
 | Limb damping | 15% | None | No measured limb value found yet |
 | Leaf flutter | 6-14 Hz, 1.4-4 m/s, 45 deg | Tadrist et al. 2015, 2018 | Fixed 30 Nov |
 | Leaf transmission | 0.55, 0.85, 0.35 of albedo | PROSPECT (Jacquemoud and Ustin 2019) | None |
-| Leaf specular | 0.3 (F0 0.024) | Chosen by look (grey hedges, 18 Nov) | Cuticle n about 1.5 gives F0 0.04 (specular 0.5): mismatch; the grey came from roughness and sky, needs a look test before changing |
+| Leaf specular | 0.5 (F0 0.04) | Cuticle n about 1.5 (Jacquemoud and Ustin 2019) | Fixed 1 Dec after a look test: foliage saturation 0.52 to 0.50, no grey (the 18 Nov grey came with roughness 0.6) |
 | Leaf roughness | 0.75 broad, 0.5 needles | None | Measured leaf BRDF (Bousquet et al. 2005) to set it |
 | Leaf colours | per-preset sRGB picks | None, except scanned leaf atlases | Measured leaf reflectance by species (LOPEX, ANGERS) |
 | Leaf underside | 0.2 paler | Stace 2019 (qualitative) | Measured abaxial reflectance |
