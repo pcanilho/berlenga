@@ -155,7 +155,8 @@ private:
 	// trees' own forms end, the canopy map's crowns over the ground by their closure (Serious Sam 4's far forest
 	// splatted into the terrain past its impostors).
 	bool canopy_far_enabled = true;
-	float canopy_start = 5000.0;
+	bool canopy_start_from_trees = true; // the band starts where the vegetation's trees end (vegetation_tree_reach)
+	float canopy_start = 5000.0; // without a published tree reach
 	float canopy_fade = 1000.0;
 	float canopy_shade = 0.8;
 	bool ground_deform_enabled = true;
@@ -171,6 +172,7 @@ private:
 	void _queue_update();
 	void _layer_changed();
 	void _update_params();
+	void _keep_own_shader();
 
 protected:
 	static void _bind_methods();
@@ -239,6 +241,8 @@ public:
 	float get_far_fade() const { return far_fade; }
 	void set_canopy_far_enabled(bool p_value);
 	bool is_canopy_far_enabled() const { return canopy_far_enabled; }
+	void set_canopy_start_from_trees(bool p_value);
+	bool is_canopy_start_from_trees() const { return canopy_start_from_trees; }
 	void set_canopy_start(float p_value);
 	float get_canopy_start() const { return canopy_start; }
 	void set_canopy_fade(float p_value);

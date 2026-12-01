@@ -2800,8 +2800,19 @@ void Node3DEditor::_viewport_clicked(int p_viewport_idx) {
 	last_used_viewport = p_viewport_idx;
 }
 
+// A WorldEnvironment or DirectionalLight3D in a SubViewport with its own world (an offscreen bake) does not light the
+// edited scene, so it does not turn the preview sun and environment off.
+static bool _lights_edited_world(Node *p_node) {
+	Viewport *root = EditorNode::get_singleton()->get_scene_root();
+	if (!root->is_ancestor_of(p_node)) {
+		return false;
+	}
+	Viewport *vp = p_node->get_viewport();
+	return !vp || vp == root || vp->find_world_3d() == root->find_world_3d();
+}
+
 void Node3DEditor::_node_added(Node *p_node) {
-	if (EditorNode::get_singleton()->get_scene_root()->is_ancestor_of(p_node)) {
+	if (_lights_edited_world(p_node)) {
 		if (Object::cast_to<WorldEnvironment>(p_node)) {
 			world_env_count++;
 			if (world_env_count == 1) {
@@ -2817,7 +2828,7 @@ void Node3DEditor::_node_added(Node *p_node) {
 }
 
 void Node3DEditor::_node_removed(Node *p_node) {
-	if (EditorNode::get_singleton()->get_scene_root()->is_ancestor_of(p_node)) {
+	if (_lights_edited_world(p_node)) {
 		if (Object::cast_to<WorldEnvironment>(p_node)) {
 			world_env_count--;
 			if (world_env_count == 0) {

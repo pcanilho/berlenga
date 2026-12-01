@@ -1025,6 +1025,7 @@ private:
 	// Raster reflections from above (sky panorama + sun glitter), see water_raster_reflections.h.
 	bool raster_reflections = true;
 	WaterRasterReflections raster_reflection_state;
+	bool _per_pixel_normals_shown() const;
 	void _update_raster_reflections();
 	// Water clip capsules from the "water_clippers" group (each has get_water_clip_capsules()), polled.
 	double water_clip_poll = 0.0;

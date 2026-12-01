@@ -515,6 +515,17 @@ private:
 	int cloud_light_next = 1;
 	LocalVector<CloudLight> fire_cloud_lights; // the fires' own (WorldFire plumes), rebuilt each fire update
 	LocalVector<CloudLight> flash_cloud_lights; // lightning's, listed only (the sky draws flashes at full resolution)
+	// Towns lighting the clouds and the night air from below (add_town_light; docs/ideas/skyglow.md).
+	struct TownLight {
+		Vector3 position; // the town's centre on the ground
+		float radius = 1000.0f;
+		float lumens = 1.0e7f;
+		float temperature = 2100.0f; // K, the lamps' correlated colour temperature
+	};
+	HashMap<int, TownLight> town_lights;
+	int town_light_next = 1;
+	float town_ground_reflectance = 0.15f;
+	float town_direct_share = 0.1f;
 	int cloud_effector_next = 1;
 	uint32_t track_seed = 0x9e3779b9u;
 	void _tracks_step(float p_real_dt);
@@ -1185,6 +1196,23 @@ public:
 	void set_cloud_light(int p_id, Vector3 p_position, Color p_color, float p_energy, float p_reach);
 	void remove_cloud_light(int p_id);
 	int get_cloud_light_count() const { return cloud_lights.size(); }
+	// Towns lighting the clouds and the night air from below (skyglow; docs/ideas/skyglow.md): a disc of the given
+	// radius on the ground at position, its lamps' total flux (lumens; about 1000 per inhabitant, Garstang 1986) and
+	// colour temperature (K). Returns its id, or -1 when MAX_TOWNS are present.
+	static Vector3 _town_color(float p_temperature);
+	int add_town_light(Vector3 p_position, float p_radius, float p_lumens, float p_temperature = 2100.0f);
+	void set_town_light(int p_id, Vector3 p_position, float p_radius, float p_lumens, float p_temperature);
+	void remove_town_light(int p_id);
+	int get_town_light_count() const { return town_lights.size(); }
+	Array get_town_lights() const;
+	// The towns' light on level ground at p_position (lux): under a town's own lamps their mean on the ground; outside,
+	// what the sky sends back down of their upward light (a cloud base's reflection under cover, the air's much smaller
+	// share under a clear sky). SkyClock adds it to the light the eye adapts to.
+	float get_town_illuminance_at(Vector3 p_position) const;
+	void set_town_ground_reflectance(float p_value);
+	float get_town_ground_reflectance() const { return town_ground_reflectance; }
+	void set_town_direct_share(float p_value);
+	float get_town_direct_share() const { return town_direct_share; }
 	Array get_cloud_lights() const;
 	// WeatherLightning3D's flashes this frame (position, colour, energy, reach), for get_cloud_lights(): readers such
 	// as water reflections see every light over the clouds in one list. Not marched by the clouds: the sky draws a

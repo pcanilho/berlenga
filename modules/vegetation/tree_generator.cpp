@@ -23133,9 +23133,7 @@ uniform float wood_scan_strength = 0.0;
 	// without a MultiMesh instance's own transform (every tree of a field read the field's origin).
 	code = code.insert(vx + String("void vertex() {").length(), "\n	bark_tree_y = MODEL_MATRIX[3].y;\n	bark_scan_off = fract(MODEL_MATRIX[3].xz * vec2(0.1373, 0.0917));");
 	code = code.insert(vx, uniforms + "varying float bark_tree_y;\nvarying vec2 bark_scan_off;\n" + VegetationFire::SHADER_CODE + "\n");
-	Ref<Shader> sh;
-	sh.instantiate();
-	sh->set_code(code);
+	const Ref<Shader> sh = _shared_shader(code);
 	Ref<ShaderMaterial> m;
 	m.instantiate();
 	m->set_shader(sh);
@@ -23578,9 +23576,7 @@ float fire_age_years(vec2 xz) {
 	if (rm >= 0) {
 		code = code.insert(rm + String("render_mode ").length(), rigged ? "rt_vertex_frozen, " : "rt_vertex_static, ");
 	}
-	Ref<Shader> sh;
-	sh.instantiate();
-	sh->set_code(code);
+	const Ref<Shader> sh = _shared_shader(code);
 	Ref<ShaderMaterial> m;
 	m.instantiate();
 	m->set_shader(sh);
@@ -25227,8 +25223,13 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 			}
 		}
 	}
+	const Color leaf_full = leaf.srgb_to_linear(); // In leaf, for VegetationField3D's seasonal far trees.
 	leaf = leaf.lerp(bark_color.lerp(Color(0.25f, 0.23f, 0.2f), 0.3f), CLAMP(ls.fallen * 0.85f + (1.0f - ls.out) * 0.85f, 0.0f, 1.0f));
 	leaf = leaf.srgb_to_linear(); // Looks are sRGB; vertex colour is linear.
+	// Leafless crowns thin lobe by lobe as VegetationField3D's far trees do (trees.md 8h): each lobe drawn while its hashed
+	// rank is under the cover share, always the first. Every lobe keeps its 12 vertices (the far trees' recolour reads
+	// lobe = vertex / 12 and hashes that), only its faces go.
+	const float lobe_keep = crown_cover_share(ls.out * (1.0f - ls.fallen));
 	// Each lobe's leaf area: its share of the shoots.
 	PackedVector3Array verts;
 	PackedVector3Array norms;
@@ -25286,7 +25287,8 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 			norms.push_back((out + Vector3(0, 0.8f, 0)).normalized());
 			cols.push_back(col);
 		}
-		for (int f = 0; f < 20; f++) {
+		const bool drawn = lobes == 0 || lobe_keep >= 0.999f || float(hash_murmur3_one_32(uint32_t(lobes), 0x6c6f6265u) & 0xffffu) / 65535.0f < lobe_keep;
+		for (int f = 0; drawn && f < 20; f++) {
 			// Clockwise from outside (Godot's front faces).
 			idx.push_back(v0 + ICO_F[f][0]);
 			idx.push_back(v0 + ICO_F[f][2]);
@@ -25322,7 +25324,8 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 		}
 	}
 	const int s0 = verts.size();
-	const Color bark = bark_color.srgb_to_linear() * 0.55f; // In the crown's shade; at 0.8 the bare stems read pale.
+	Color bark = bark_color.srgb_to_linear() * 0.55f; // In the crown's shade; at 0.8 the bare stems read pale.
+	bark.a = 1.0f; // Scaled with the colour it read 0.55, which the far-tree impostor bake takes for withered foliage.
 	for (int k = 0; k < 4; k++) {
 		const float a = (k + 0.5f) * float(Math::TAU) / 4.0f;
 		const Vector3 d(Math::cos(a), 0.0f, Math::sin(a));
@@ -25351,6 +25354,12 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh) const {
 	Ref<ArrayMesh> mesh;
 	mesh.instantiate();
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr);
+	// For recolouring the lobes to another day of the season (VegetationField3D's far trees): the lobes are the first
+	// tree_far_hull_lobe_vertices vertices, each the leaf colour (linear, this season) times its shade.
+	mesh->set_meta(SNAME("tree_far_hull_leaf"), leaf);
+	mesh->set_meta(SNAME("tree_far_hull_leaf_full"), leaf_full);
+	mesh->set_meta(SNAME("tree_far_hull_lobe_vertices"), s0);
+	mesh->set_meta(SNAME("tree_far_hull_lobe_keep"), MIN(lobe_keep, 1.0f));
 	if (hull_material.is_null()) {
 		hull_material.instantiate();
 		hull_material->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
@@ -25811,6 +25820,30 @@ void TreeGenerator::_near_task(void *p_self) {
 
 SafeNumeric<int> TreeGenerator::near_building;
 Mutex TreeGenerator::hull_tex_mutex;
+
+// The share of a crown's lobes kept with p_leaves of its leaves on: what hides the sky, leaves and wood together under
+// Beer's law (k 0.5), against the crown in full leaf. Leaf area index 5 and wood (stem and branch) area index 0.7, as
+// measured in winter in temperate broadleaf stands (Breda 2003, "Ground-based measurements of leaf area index", J. Exp.
+// Bot. 54), so a bare crown keeps about a third of its cover: its twigs.
+float TreeGenerator::crown_cover_share(float p_leaves) {
+	constexpr float LAI = 5.0f, WAI = 0.7f;
+	const float full = 1.0f - Math::exp(-0.5f * (LAI + WAI));
+	return (1.0f - Math::exp(-0.5f * (LAI * CLAMP(p_leaves, 0.0f, 1.0f) + WAI))) / full;
+}
+Mutex TreeGenerator::shared_shader_mutex;
+HashMap<String, Ref<Shader>> TreeGenerator::shared_shaders;
+
+Ref<Shader> TreeGenerator::_shared_shader(const String &p_code) {
+	MutexLock lock(shared_shader_mutex);
+	if (const Ref<Shader> *sh = shared_shaders.getptr(p_code)) {
+		return *sh;
+	}
+	Ref<Shader> sh;
+	sh.instantiate();
+	sh->set_code(p_code);
+	shared_shaders.insert(p_code, sh);
+	return sh;
+}
 HashMap<RID, Color> TreeGenerator::hull_tex_mean;
 int TreeGenerator::near_build_limit = 0;
 

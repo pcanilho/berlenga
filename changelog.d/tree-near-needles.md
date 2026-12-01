@@ -1,1 +1,0 @@
-- Trees: conifer full-needle near meshes are built on demand for trees near the camera, like near leaves, instead of up front for every conifer form (a European woodland builds in half the time and a third of the memory); flagged and krummholz conifers keep their form near, and burnt ones stay burnt (TreeGenerator `near_needle_range`; VegetationField3D `get_near_waiting()`).

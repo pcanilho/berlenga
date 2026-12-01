@@ -754,7 +754,7 @@
     "TerrainGenerator3D.cache_stages"
    ],
    "note": "",
-   "what": "ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them.",
+   "what": "ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them. Sculpt, paint and keep-out edits update the generated world as you make them; long steps show a progress dialog with their stage, and ground still loading shows in the status bar.",
    "page": "level-design",
    "title": "Level design",
    "topic": "Editor tools"
@@ -4987,6 +4987,17 @@
    ],
    "note": "",
    "what": "the 9,100 naked-eye stars of the Yale Bright Star Catalogue, placed by the sky clock, coloured by temperature, dimmed by the air and hidden behind clouds, with glare on the brightest; the moon disc shows its real phase and earthshine; on moonless nights the faint green airglow of the upper air brightens toward the horizon and lights cloud tops; the Milky Way comes from a galactic panorama turned with the stars.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "City skyglow",
+   "settings": [
+    "WeatherMap3D.add_town_light()"
+   ],
+   "note": "",
+   "what": "towns light the cloud bases orange and raise a dome of light in the night air.",
    "page": "sky-and-clouds",
    "title": "Sky and clouds",
    "topic": ""

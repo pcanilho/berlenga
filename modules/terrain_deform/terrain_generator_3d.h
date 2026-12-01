@@ -412,6 +412,18 @@ private:
 	};
 	LocalVector<SprayFall> spray_falls; // the falls the spray map was baked from, for strokes away from the rivers
 	void _brushes(LocalVector<class TerrainBrush3D *> &r_out, Node *p_node = nullptr) const;
+	// Drawn rivers (TerrainRiver3D, editor-tools.md F): their channels join the touch-ups; the auto water lays a river
+	// along each (points on the bed, spring to mouth).
+	struct DrawnRiver {
+		PackedVector3Array points;
+		PackedFloat32Array widths;
+		real_t discharge = 1.0;
+		ObjectID node;
+	};
+	LocalVector<DrawnRiver> drawn_rivers;
+	void _drawn_river_nodes(LocalVector<class TerrainRiver3D *> &r_out, Node *p_node = nullptr) const;
+	void _carve_drawn_rivers(LocalVector<Channel> &r_cut); // lowers heights, fills drawn_rivers
+	static float _channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g);
 	void _touch_up();
 	void _clear_layers();
 	struct InflowPoint {

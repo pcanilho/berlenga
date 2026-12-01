@@ -33,7 +33,6 @@
 #include "core/object/method_bind.h"
 #include "core/object/method_bind_common.h"
 #include "core/object/object.h"
-#include "core/os/mutex.h"
 #include "core/os/rw_lock.h"
 #include "core/string/print_string.h"
 #include "core/templates/a_hash_map.h"
@@ -213,7 +212,6 @@ public:
 
 	static HashMap<StringName, HashMap<StringName, Variant>> default_values;
 	static HashSet<StringName> default_values_cached;
-	static Mutex default_values_mutex; // Guards default_values and default_values_cached.
 
 	// Native structs, used by binder
 	struct NativeStruct {
@@ -241,6 +239,9 @@ private:
 	static Object *_instantiate_internal(const StringName &p_class, bool p_require_real_class = false, bool p_notify_postinitialize = true, bool p_exposed_only = true, bool p_with_refcount = false);
 
 	static bool _can_instantiate(ClassInfo *p_class_info, bool p_exposed_only = true);
+
+	// Read-lock-only variant of class_get_default_property_value.
+	static Variant _class_get_cached_default_property_value(const StringName &p_class, const StringName &p_property, bool *r_valid = nullptr);
 
 public:
 	template <typename T>

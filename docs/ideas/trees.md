@@ -3299,8 +3299,29 @@ software rasteriser bins them in about 5.8 GB more: cliff yews (1.8M triangles a
 (29 instances, 52M triangles). With full needles on as well it passes 15 GB. The fix is the field's: far cells of a
 heavy species cut small enough that each picks its own LOD (as near cells already are), `--tree-report` logs it.
 
+The meadow's jump came on the first capture frame because the bench's waiting frames draw no 3D: it is the first 3D
+draw. Drawing the 74 species once, one instance each, cost 2.4 GB on that frame whatever the triangle count (the same
+with the camera 1.5 km off), and nothing with one material over all of them. The woodland's 289 materials held 110
+Shader objects of only 4 distinct codes (bark 65, leaves 26, needles 19): `_lichen_material` and `_flutter_material`
+built a new Shader per material, and the renderer compiles each Shader object apart (one shader version and its
+pipelines each; under lavapipe each pipeline is LLVM machine code in system memory). They now share one Shader per code
+(`_shared_shader`, freed with the module's other shared data): 4 Shader objects, first frame 2.4 GB to 0.25 GB, build
+peak 6.6 GB to 6.1 GB (near ranges 0). Same look: the materials keep their own parameters. On a GPU it saves the same
+number of shader compiles.
+
 If generated forests still overrun, the next step is the one 8b named: grow a species' far meshes when a streamed tile
 first places it (placement needs only its crown, footprint and rules), as Horizon and CryEngine keep only what is near.
+
+## 8h. Bare crown hulls thin lobe by lobe (30 Nov)
+
+The streamed crown hulls (`_crown_hull`, past `far_hull_range`) kept every lobe in winter, recoloured to twig colour,
+so a leafless beech read as a dark solid blob just past the near trees. VegetationField3D's far trees already thin
+their lobes by `crown_cover_share` (Beer's law, k 0.5, over leaves LAI 5 plus wood WAI 0.7, Breda 2003), so a bare crown
+keeps about a third of its lobes. The hull now uses the same rule: `crown_cover_share(out * (1 - fallen))`, each lobe
+drawn while `hash(lobe, 'lobe') / 65535` is under the share, the first always. Skipped lobes keep their 12 vertices
+(only their faces go), since the far trees' recolour reads lobe = vertex / 12 and hashes that index; the hull records
+`tree_far_hull_lobe_keep`. The far trees keep the lobes whose rank is under their own share in absolute terms, so a
+hull and a far tree on the same day draw the same lobes and the seam matches.
 
 ## 8a. Species, habitats and stands (as built)
 

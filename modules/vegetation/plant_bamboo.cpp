@@ -163,7 +163,7 @@ void PlantGenerator::_build_bamboo() {
 	_add_culm(rings, shape, sides, height);
 	const int branch_colors_from = builders[SURFACE_STEM].colors.size();
 
-	// The leaf: lanceolate with a short petiole-like base, held out and drooping (8 to 14 cm by 1 to 1.6 cm).
+	// The leaf: lanceolate with a short petiole-like base, held out and drooping (9 to 15 cm, about 15% as wide: Flora of China, P. edulis blades 6.5 to 12 by 1.1 to 2 cm).
 	Leaf lf;
 	lf.shape = LEAF_LANCEOLATE;
 	lf.petiole = 0.06f;
@@ -179,7 +179,7 @@ void PlantGenerator::_build_bamboo() {
 			const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.95f, -0.2f), 0)).normalized();
 			Leaf l = lf;
 			l.length = _rand(0.09f, 0.15f) * p_size;
-			l.width = l.length * _rand(0.1f, 0.13f);
+			l.width = l.length * _rand(0.13f, 0.17f);
 			l.bend = _rand(0.4f, 1.0f);
 			l.twist = _rand(-0.5f, 0.5f);
 			_add_leaf(SURFACE_LEAF, Transform3D(bam_frame(d, Vector3(0, 1, 0)), p_tip.origin), l, 0.85f);
@@ -287,6 +287,12 @@ TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures
 	sp->set_patch_scale(28.0f);
 	sp->set_patch_cover(0.45f);
 	sp->set_patch_seed(9900);
+	// The grove's margin: the rhizome front puts up younger, shorter culms, and the edge culms lean out to the open
+	// light, so the grove meets the meadow as a wall of leaves down to the grass, not bare poles under a high canopy
+	// (an estimate from grove edges; the field's margin, as bracken's advancing front).
+	sp->set_margin_width(5.0f);
+	sp->set_margin_scale(0.35f);
+	sp->set_margin_lean(6.0f);
 	// A temperate bamboo: humid, mild (Phyllostachys stand to about -18 C, a mean year from about 8 C), out of
 	// standing water and off steep and rocky ground.
 	sp->set_rule_range(PlantSpecies::RULE_ARIDITY, Vector2(0.7f, 1000.0f));
@@ -374,7 +380,7 @@ Dictionary PlantGenerator::get_leaf_physics(Preset p_preset) {
 	float lma = 0.05f;
 	if (p_preset == PRESET_BAMBOO) {
 		length = 0.12f;
-		aspect = 0.12f;
+		aspect = 0.15f;
 		lma = 0.045f;
 	}
 	const float area = 0.66f * length * length * aspect;

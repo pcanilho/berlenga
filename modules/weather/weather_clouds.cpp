@@ -1170,11 +1170,15 @@ static float storm_tower(const Vector2 &p_d, float p_y, float p_r, float p_h, fl
 	for (int k = 0; k < 17; k++) {
 		const int hk_seed = p_seed * 17 + k;
 		const float hk = k < 16 ? 0.06f + 0.052f * k : 0.86f;
+		float rk = k < 16 ? (0.26f + 0.16f * hash2(hk_seed, 3301)) * Math::lerp(1.0f, 0.75f, hk) : 0.42f;
+		rk = MIN(rk, (0.99f - hk) * p_h / p_r); // under the column's top
+		// Out of reach in height its field is zero (past 1 / 0.7 of its radius): skipped before its bearing and trig.
+		if (Math::abs(p_y - hk * p_h) / (p_r * rk) - jitter >= 1.43f) {
+			continue;
+		}
 		const float th = Math::TAU * hash2(hk_seed, 7919);
 		const float lk = 0.14f * Math::sin(3.0f * th + 4.0f * hk + sd) + 0.09f * Math::sin(5.0f * th - 7.0f * hk + 1.7f * sd) + 0.06f * Math::sin(2.0f * th + 11.0f * hk - sd);
 		const float o = k < 16 ? Math::lerp(0.95f, 0.68f, smoothstep(0.05f, 1.0f, hk)) * (1.0f + lk) * (0.72f + 0.2f * hash2(hk_seed, 104729)) : 0.1f;
-		float rk = k < 16 ? (0.26f + 0.16f * hash2(hk_seed, 3301)) * Math::lerp(1.0f, 0.75f, hk) : 0.42f;
-		rk = MIN(rk, (0.99f - hk) * p_h / p_r); // under the column's top
 		const Vector3 q(p_d.x / p_r - o * Math::cos(th), (p_y - hk * p_h) / p_r, p_d.y / p_r - o * Math::sin(th));
 		const float xk = q.length() / rk - jitter;
 		const float ck = MAX(1.0f - 0.49f * xk * xk, 0.0f);
@@ -1232,7 +1236,9 @@ float storm_body_at(const State &p_state, const Vector3 &p_pos, float p_base, fl
 			const float hj = hgt * (0.55f - 0.15f * j);
 			const float rj = r * (0.42f - 0.075f * j);
 			const Vector2 dj = d - storm_flank_dir(p_state) * (r * (1.15f + 0.7f * j));
-			if (p_pos.y > p_base && p_pos.y < p_base + hj && dj.length_squared() < 1.69f * rj * rj) {
+			// Gated at the tower's full reach (its widest turret's offset and radius, about 1.9 of its own): at 1.3 the
+			// gate cut its outer turrets off flat.
+			if (p_pos.y > p_base && p_pos.y < p_base + hj && dj.length_squared() < 3.61f * rj * rj) {
 				e = MAX(e, storm_tower(dj, p_pos.y - p_base, rj, hj, p_noise, 8 + 3 * i + j) * g);
 			}
 		}
@@ -1700,11 +1706,16 @@ float wc_storm_tower(vec2 d, float y, float r, float h, float n, int seed, out f
 	for (int k = 0; k < 17; k++) {
 		int ks = seed * 17 + k;
 		float hk = k < 16 ? 0.06 + 0.052 * float(k) : 0.86;
+		float rk = k < 16 ? (0.26 + 0.16 * wc_hash2(ks, 3301)) * mix(1.0, 0.75, hk) : 0.42;
+		rk = min(rk, (0.99 - hk) * h / r);
+		// A turret out of reach in height adds nothing (its field and its shell are both zero past these), so it is
+		// skipped before its bearing and trig: most of the seventeen at any one height (storm_tower() on the CPU).
+		if (abs(y - hk * h) / (r * rk) - jitter >= max(1.43, 1.0 + cloud_storm_shell / (r * rk))) {
+			continue;
+		}
 		float th = 6.28318531 * wc_hash2(ks, 7919);
 		float lk = 0.14 * sin(3.0 * th + 4.0 * hk + sd) + 0.09 * sin(5.0 * th - 7.0 * hk + 1.7 * sd) + 0.06 * sin(2.0 * th + 11.0 * hk - sd);
 		float o = k < 16 ? mix(0.95, 0.68, smoothstep(0.05, 1.0, hk)) * (1.0 + lk) * (0.72 + 0.2 * wc_hash2(ks, 104729)) : 0.1;
-		float rk = k < 16 ? (0.26 + 0.16 * wc_hash2(ks, 3301)) * mix(1.0, 0.75, hk) : 0.42;
-		rk = min(rk, (0.99 - hk) * h / r);
 		vec3 q = vec3(d.x / r - o * cos(th), (y - hk * h) / r, d.y / r - o * sin(th));
 		float xk = length(q) / rk - jitter;
 		float ck = max(1.0 - 0.49 * xk * xk, 0.0);
@@ -1758,7 +1769,10 @@ float wc_storm_body(vec3 p, float b, float n, float p_step, out float r_near, ou
 			float hj = hgt * (0.55 - 0.15 * fj);
 			float rj = r * (0.42 - 0.075 * fj);
 			vec2 dj = d - wc_storm_flank_dir() * (r * (1.15 + 0.7 * fj));
-			if (p.y > b && p.y < b + hj && dot(dj, dj) < 1.69 * rj * rj) {
+			// Gated at the tower's full reach (its widest turret's offset and radius, about 1.9 of its own; plus the edge
+			// shell): at 1.3 the gate cut its outer turrets off flat.
+			float reach_j = 1.9 * rj + cloud_storm_shell;
+			if (p.y > b && p.y < b + hj && dot(dj, dj) < reach_j * reach_j) {
 				float shell_j;
 				float ej = wc_storm_tower(dj, p.y - b, rj, hj, n, 8 + 3 * i + j, shell_j);
 				e = max(e, ej * s.w);

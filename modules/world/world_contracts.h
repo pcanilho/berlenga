@@ -1172,7 +1172,8 @@ public:
 	// sward (GrassField3D.terracettes) and the ground's step relief: at p (world, its height in y) on ground of
 	// gradient p_gradient (dh/dx, dh/dz), x the tread (0..1: 1 on a tread's middle), y the phase up the step (0..1,
 	// the tread from 0 to TERRACETTE_TREAD, then the riser), z how strongly the slope forms them (0 under about 25 degrees,
-	// 1 from 35 to 45, 0 past about 51). Bands follow the height, wandering a few decimetres, and fade out in places.
+	// 1 from 35 to 45, 0 past about 51). Bands follow the height, jog up to half a step on gentler slopes (a linked
+	// network there, parallel bands only on the steepest), and each step is worn in stretches and gone in others.
 	// The phase goes by height over a fixed rise (TERRACETTE_RISE), so a band keeps to one contour: a rise taken from the
 	// local slope (spacing times its sine) moved the phase by a whole step for a few hundredths of a metre's change in
 	// rise 100 m up, the bands a scribble of short dashes wherever the slope varied.

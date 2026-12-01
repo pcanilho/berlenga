@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="WorldFill3D" inherits="WorldExclusion3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An outline that a chosen field fills.
+	</brief_description>
+	<description>
+		The opposite of a [WorldExclusion3D]: draw an outline (or use the box) and name a [VegetationField3D], [GrassField3D] or [RockField3D] in [member field]. That field then grows only inside the fills that name it, following its own species rules there, so a dedicated field (a beech wood, a reed bed) can be placed by drawing where it goes. Inside the outline the other systems in [member WorldExclusion3D.kinds] are kept out (by default the other plants and the grass, so the wood replaces the meadow). Moving the outline places only the ground it covered before and after.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="field" type="NodePath" setter="set_field" getter="get_field" default="NodePath(&quot;&quot;)">
+			The field that grows inside this outline. With any fill naming it, it grows nowhere else.
+		</member>
+		<member name="kinds" type="int" setter="set_kinds" getter="get_kinds" overrides="WorldExclusion3D" default="3" />
+	</members>
+</class>

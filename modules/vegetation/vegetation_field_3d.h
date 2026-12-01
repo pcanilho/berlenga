@@ -293,6 +293,9 @@ private:
 		Transform3D global_xf;
 		float tile_size = 32.0f;
 		int seed = 0;
+		// The share of each species' density placed (editor-tools.md H): below 1 while an edit is being dragged, so
+		// the tiles there come back quickly; the lowest ranks, so the full pass only adds plants.
+		float preview_density = 1.0f;
 		float max_footprint = 0.0f;
 		float crown_max = 0.0f;
 		float grid_cell = 1.0f;
@@ -487,6 +490,16 @@ private:
 	Rect2 exclusion_dirty; // keep-out areas changed there (WorldContracts exclusions_changed)
 	void _on_exclusions_changed(const Rect2 &p_area);
 	Rect2 mask_dirty; // density mask painted there (notify_density_mask_changed): its tiles are placed again
+	// Edit preview (editor-tools.md H): mask strokes and keep-out drags come in bursts; while one lasts, streamed tiles
+	// are placed at EDIT_PREVIEW_DENSITY, and once it has been quiet for EDIT_QUIET_USEC they are placed again in full.
+	static constexpr float EDIT_PREVIEW_DENSITY = 0.25f;
+	static constexpr uint64_t EDIT_QUIET_USEC = 400000;
+	uint64_t edit_last_usec = 0;
+	bool edit_burst = false;
+	bool edit_populate_waiting = false;
+	bool _edit_note();
+	void _edit_quiet_check();
+	void _edit_quiet_fired();
 	static void _apply_canopy_losses(LocalVector<Crown> &r_crowns, const LocalVector<Vector4> &p_losses, int p_from = 0);
 	static void _compute_maps(Maps &r_maps, const LocalVector<const LocalVector<Crown> *> &p_crowns, const LocalVector<const LocalVector<FarAdd> *> &p_far);
 	void _apply_maps(Maps &p_maps);
@@ -574,6 +587,7 @@ private:
 	Ref<Texture2D> canopy_texture;
 	Ref<Texture2D> canopy_color_texture;
 	Rect2 canopy_rect;
+	float tree_reach = 0.0f; // m from the camera where the trees' own forms end (vegetation_tree_reach)
 	int canopy_w = 0;
 	int canopy_h = 0;
 	struct CanopySpecies {
@@ -583,9 +597,71 @@ private:
 		float height = 0.0f; // m: its canopy's top at its mean scale
 	};
 	LocalVector<CanopySpecies> canopy_species;
+	LocalVector<Ref<PlantSpecies>> canopy_sp; // Per canopy species: its PlantSpecies.
+	// Far trees (docs/ideas/steep-ranges.md, "Forest impostor band"): past where the streamed trees end, out to
+	// far_trees_range, the canopy map's trees drawn one by one as octahedral impostors of their crown hulls (raster;
+	// the hulls themselves when path traced), thinned with the square of the distance as the streamed tail is, the
+	// survivors widened (Cook et al. 2007). Serious Sam 4's "forest imposters" between its near trees and the forest
+	// splatted into the terrain (GDC 2019). Streaming fields only; tiles as the far shell's.
+	bool far_trees = true;
+	float far_trees_range = 4000.0f;
+	static constexpr int FAR_TREE_VARIANTS = 8; // Season looks per species at most (heights where the season differs)
+	struct FarTreeKind {
+		// Per look: the raster impostor, and the mesh drawn when path traced (the crown hull, tree_far_hull, else the
+		// species' last mesh). Broadleaves get a look per season band of the canopy map (canopy_band_color).
+		// Baked on first use (_far_tree_look): only the looks of species with trees in the band cost anything.
+		LocalVector<Ref<Mesh>> impostor;
+		LocalVector<Ref<Mesh>> traced;
+		LocalVector<Vector3> look_leaf; // Per look: the lobes' colour (linear), when recoloured
+		LocalVector<float> look_keep; // Per look: the share of lobes kept
+		Ref<Mesh> source; // The crown hull (or the species' last mesh)
+		bool recolor = false; // looks are the hull recoloured (seasonal); else the source as it is
+		bool valid = false;
+		LocalVector<uint8_t> band_look; // Per canopy season band: its look; empty: look 0 everywhere
+		float radius = 0.0f; // m: the crown at the species' mean scale
+		float opacity = 1.0f;
+		Vector2 scale = Vector2(1, 1); // The species' scale range.
+		float d0 = 0.0f; // m: where the streamed tail's inverse-square thinning starts (half the range)
+		float range = 0.0f;
+		float reach = 0.0f;
+	};
+	LocalVector<FarTreeKind> far_tree_kinds; // Per canopy species; empty until built (_far_tree_kinds).
+	bool far_tree_kinds_built = false;
+	uint32_t far_tree_season_key = 0; // The season colours the kinds were baked for (_far_tree_season_key()).
+	uint32_t _far_tree_season_key() const;
+	static Ref<Mesh> _far_hull_recolor(const Ref<Mesh> &p_hull, const Vector3 &p_leaf, float p_keep);
+	static float _crown_cover_share(float p_leaves);
+	struct FarTreeTile {
+		LocalVector<LocalVector<Transform3D>> xforms; // Per species and look (FAR_TREE_VARIANTS a species)
+		Vector2 built_at;
+		int trees = 0;
+	};
+	HashMap<Vector3i, FarTreeTile> far_tree_tiles;
+	// One MultiMesh per species and look for the whole band (not one per tile and species: a few hundred tiles of
+	// 74 species made thousands of small buffers), filled from the tiles when they change.
+	Node3D *far_tree_root = nullptr;
+	LocalVector<MultiMeshInstance3D *> far_tree_mmi;
+	bool far_tree_dirty = false;
+	int far_tree_count = 0;
+	Ref<Mesh> _far_tree_look(int p_species, int p_look);
+	void _far_trees_publish();
+	bool far_trees_traced = false;
+	float _tree_end() const;
+	float _far_tree_start(const FarTreeKind &p_kind) const;
+	void _far_tree_kinds();
+	bool _update_far_trees(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
+	void _build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, FarTreeTile &r_tile);
+	void _free_far_trees();
 	LocalVector<uint8_t> canopy_k; // Per cell and canopy species: its crowns' k, 0..CANOPY_K_MAX as 0..255
 	LocalVector<float> canopy_ground; // Per cell: the ground's height (the season is read at it)
 	Vector2 canopy_ground_range;
+	// Per season band (CANOPY_SEASON_STEP apart from canopy_ground_range.x) and canopy species: the crown colour from
+	// above (linear) and its leaves (0 bare to 1 full), as _canopy_recolor() last worked them out.
+	LocalVector<Vector3> canopy_band_color;
+	LocalVector<float> canopy_band_leaves;
+	LocalVector<Vector3> canopy_band_season; // Per band and species: leaf-out, autumn, fallen (get_leaf_season)
+	LocalVector<Vector3> canopy_autumn; // Per canopy species: its autumn colour (linear)
+	int canopy_bands = 0;
 	int64_t canopy_season_day = -1;
 	double canopy_season_check = 0.0;
 	// A canopy build: everything it reads copied, so it can run on workers while the field streams on.
@@ -638,12 +714,15 @@ private:
 		LocalVector<bool> committed;
 		LocalVector<float> committed_keep; // Per species: the share of its plants (by rank) the tile's cells hold.
 		LocalVector<Vector3> committed_eye; // Per species: the stream centre its skyline trees were judged from (trees.md 9c).
+		LocalVector<float> committed_cell; // Per species: the heavy-mesh cell size its cells were cut at (0: not heavy).
 		bool stale = false; // Placed before the ground (holes) or burn ages changed: its replacement is on the way.
+		bool preview = false; // Placed at the edit preview's density: placed again in full once the edit stops.
 		uint64_t flood_key = 0; // The flood marks over it when placed (_flood_key), for species that read them.
 	};
 	struct StreamJob {
 		VegetationField3D *field = nullptr;
 		Vector2i tile;
+		float density = 1.0f; // stream_setup.preview_density when queued
 		VegetationObstacles rocks; // The rock_field's stones round the tile (own_rocks), fetched before it starts.
 		bool own_rocks = false;
 		LocalVector<TileOut> out;
@@ -716,10 +795,11 @@ private:
 	void _lazy_near_update(const Vector3 &p_camera);
 	static real_t _lod_scale(const LocalVector<Transform3D> &p_xforms); // A plant cell's lod_bias: its biggest plant's scale.
 	static int64_t _mesh_triangles(const Ref<Mesh> &p_mesh);
-	// Species whose mesh has more triangles than this are drawn in cells of at most HEAVY_CELL metres, so each cell
-	// picks its own mesh LOD (_commit_species()).
+	// Species whose mesh has more triangles than this are drawn in cells of HEAVY_CELL metres near the camera, so
+	// each cell picks its own mesh LOD, coarser with the tile's distance (_heavy_cell(); _commit_species()).
 	static constexpr int64_t HEAVY_TRIANGLES = 50000;
 	static constexpr float HEAVY_CELL = 16.0f;
+	float _heavy_cell(const PlaceSpecies &p_species, const Vector2i &p_tile, float p_tile_size) const;
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);
 	void _lazy_near_free(LazyNear &p_cell);
 	static void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
@@ -959,6 +1039,12 @@ public:
 	Ref<Texture2D> get_canopy_texture() const { return canopy_texture; }
 	Ref<Texture2D> get_canopy_color_texture() const { return canopy_color_texture; }
 	Rect2 get_canopy_rect() const { return canopy_rect; }
+	float get_tree_reach() const { return tree_reach; }
+	void set_far_trees(bool p_on);
+	bool is_far_trees() const { return far_trees; }
+	void set_far_trees_range(float p_range);
+	float get_far_trees_range() const { return far_trees_range; }
+	int get_far_tree_count() const { return far_tree_count; }
 	// At a point: closure (0..1), height (m, the canopy's top over the ground), conifer (0..1), leaves (0..1, the
 	// season's share of a full leaf crop on the crowns), color (linear, the crowns from above). Empty off the map.
 	Dictionary get_canopy_at(const Vector3 &p_position) const;

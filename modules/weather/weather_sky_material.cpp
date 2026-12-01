@@ -253,6 +253,58 @@ float march_jitter_revisit(vec2 p_pixel, uint p_frame) {
 
 uniform float atmo_light_units = 3.14159265; // pi without physical light units, else 1
 
+// Towns lighting the clouds and the night air from below (skyglow; WeatherMap3D.add_town_light, docs/ideas/skyglow.md).
+// Each: its ground centre and radius; the Lambertian exitance its lamps' light leaves the ground with after
+// reflection (lux, linear rgb); the direct up-light's intensity coefficient (cd per rad^4 of zenith angle). Garstang
+// ("Model for artificial night-sky illumination", PASP 1986) for both. In lux, so read through star_energy_per_lux:
+// without SkyClock (0) they are off, as the stars are.
+uniform int town_count = 0;
+uniform vec4 town_pos[8];
+uniform vec3 town_exitance[8];
+uniform vec3 town_direct[8];
+// The share of the towns' light the cloud base sends back (Kocifaj et al., PNAS 2025: the base a diffuse reflector of
+// albedo alpha; a thick stratus about 0.8).
+uniform float town_cloud_albedo : hint_range(0, 1) = 0.8;
+
+// The towns' light reaching p (lux, linear rgb), on a surface facing the town (a cloud wall or base). Each town is a
+// lit disc: its ground-reflected part a Lambertian disc, intensity M R^2 cos(psi) (on its axis E = M R^2 / (R^2 +
+// z^2), exact), its direct part Garstang's psi^4 lobe toward the horizon, both over d^2 + R^2 (finite inside the
+// disc), through the air's aerosol and molecules over the slant path (their scale heights). r_dir: the luminance-
+// weighted direction the light travels in (for the air's phase functions).
+vec3 town_light_at(vec3 p, out vec3 r_dir) {
+	vec3 sum = vec3(0.0);
+	r_dir = vec3(0.0, 1e-6, 0.0);
+	for (int i = 0; i < 8; i++) {
+		if (i >= town_count) {
+			break;
+		}
+		vec4 tp = town_pos[i];
+		vec3 v = p - tp.xyz;
+		float z = v.y;
+		float d2 = dot(v, v);
+		if (z <= 1.0 || d2 > 1.6e10) { // below the ground, or past 126 km
+			continue;
+		}
+		float d = sqrt(d2);
+		float cpsi = z / d;
+		float psi = acos(clamp(cpsi, 0.0, 1.0));
+		float r2 = tp.w * tp.w;
+		vec3 intensity = town_exitance[i] * (r2 * cpsi) + town_direct[i] * (psi * psi * psi * psi);
+#ifdef ATMO_SCATTERING
+		float ha = atmo_aerosol.z * (1.0 - exp(-z / atmo_aerosol.z)) / z;
+		float hm = atmo_rayleigh_height * (1.0 - exp(-z / atmo_rayleigh_height)) / z;
+		vec3 tau = (atmo_aerosol.y * ha + atmo_rayleigh * hm) * d;
+#else
+		vec3 tau = vec3(1.0e-4 * d);
+#endif
+		vec3 e = intensity / (d2 + r2) * exp(-tau);
+		sum += e;
+		r_dir += (v / d) * dot(e, vec3(0.2126, 0.7152, 0.0722));
+	}
+	r_dir = normalize(r_dir);
+	return sum;
+}
+
 // Clouds along rd from the camera: radiance (rgb) and transmittance (a).
 // p_pixel: the angle (rad) one pixel spans. The noise is read at the pixel's footprint, t * p_pixel,
 // not at the march step: at grazing angles a step is hundreds of metres, and the shape noise read
@@ -321,6 +373,10 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	float t = t0 + jitter * ds;
 	bool fine = false;
 	int empty = 0;
+	// Where the short steps last ended: a long step's hit goes back no further, so it never walks the same clear
+	// stretch twice (with the cheap sample below, a long step in a hole the erosion opened inside the shape would
+	// otherwise have sent the march back over that hole for ever).
+	float t_back = t0;
 	int max_iter = steps * 4;
 	for (int i = 0; i < max_iter; i++) {
 		if (t > t1) {
@@ -334,12 +390,18 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		vec3 p = vec3(cam.x + rd.x * t, length(pl) - PLANET_RADIUS, cam.z + rd.z * t);
 		vec2 ct = wc_cover_type(p.xz);
 		float profile;
-		float sigma = wc_extinction_p(p, ct, true, min(st, t * p_pixel), profile);
+		// The long steps only look for cloud (on a hit they step back and walk in short steps), so they read the shape
+		// without its erosion: Schneider 2015's cheap sample, the base shape a superset of the eroded cloud, so a long
+		// step that lands in a thin eroded edge still finds it. With the eroded sample a far thin edge was found only
+		// by the steps that happened to land in it, a different few each frame: a stipple the reprojection settled
+		// slowly. It also skips the detail reads in the clear air round the clouds.
+		float sigma = wc_extinction_p(p, ct, fine || cloud_refine >= 1.0, min(st, t * p_pixel), profile);
 		if (sigma <= 1e-6) {
 			if (fine) {
 				empty++;
 				if (empty >= 4) {
 					fine = false;
+					t_back = t + st;
 				}
 			}
 			t += st;
@@ -349,7 +411,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			// The last long step was clear: go back to just after it and walk in short steps.
 			fine = true;
 			empty = 0;
-			t = max(t - ds + ds_fine * (0.5 + 0.5 * jitter), t0);
+			t = max(t - ds + ds_fine * (0.5 + 0.5 * jitter), t_back);
 			continue;
 		}
 		empty = 0;
@@ -446,13 +508,20 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// Nubis's multiple scattering as a probability field (Schneider 2022, 2023): light has had room to
 		// scatter many times only some way into a cloud, so the diffuse field fades toward its thin edge: dark
 		// edges round the billows, as photographs of cumulus show. A deck's inside (profile near 1) keeps all of it.
-		float ms_probability = mix(0.25, 1.0, smoothstep(0.0, 0.6, profile));
+		// Both as Nubis's in-scattering probability (Schneider 2017, slides on dark edges and bases): the depth term's
+		// exponent climbs with height (0.5 low down to 2 near the top, remap(h, 0.3, 0.85, 0.5, 2.0)), so the edges of
+		// the crests and turrets darken more sharply than the soft flanks lower down; and the vertical term,
+		// pow(remap(h, 0.07, 0.14, 0.1, 1.0), 0.8), dims the bottom of each cloud, where less light has scattered in
+		// from below: the dark flat base under a sunlit body.
+		float hf = clamp((p.y - wc_base_at(p.xz)) / wc_top_height(ct.y), 0.0, 1.0);
+		float depth_probability = pow(smoothstep(0.0, 0.6, profile), mix(0.5, 2.0, smoothstep(0.3, 0.85, hf)));
+		float vertical_probability = pow(mix(0.1, 1.0, clamp((hf - 0.07) / 0.07, 0.0, 1.0)), 0.8);
+		float ms_probability = mix(0.25, 1.0, depth_probability) * vertical_probability;
 		// The billows between this point and the sun (the detailed near samples) shade the scattered light too, as
 		// Nubis Cubed attenuates its scattering field by the summed density toward the sun: crests lit, creases dim.
 		light += sun_radiance * diffuse * ms_probability * exp(-cloud_surface_occlusion * tau_near) * (2.0 / (4.0 * PI));
 		// Sky light enters a cloud's outer shell only (Nubis's ambient approximation, pow(1 - profile, 0.5)),
 		// with a floor for the light the cloud's own body passes on, so a deck's inside stays lit.
-		float hf = clamp((p.y - wc_base_at(p.xz)) / wc_top_height(ct.y), 0.0, 1.0);
 		// Sky light from above is cut by the cloud over the point (Nubis Cubed scales its ambient by the summed
 		// density toward the sky; SunshineClouds2 reads the density one step up): one coarse read 100 m above,
 		// so undersides and the lee of towers darken while the tops stay open to the sky.
@@ -515,6 +584,16 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			vec3 e_l = cloud_light_colors[li] * (cloud_brightness * atmo_light_units) * (win * win / (ld2 + 100.0));
 			float through = exp(-tl);
 			light += e_l * (through * henyey_greenstein(dot(rd, to_l), 0.6) + max(1.0 / (1.0 + 0.75 * (1.0 - 0.85) * tl) - through, 0.0) * (2.0 / (4.0 * PI)));
+		}
+		// The towns' light from below (Kocifaj et al., PNAS 2025: the cloud base a diffuse reflector of the upward light
+		// that reaches it): a thick base sends back albedo E / pi, which the march's sum over the base's first optical
+		// depth returns as the light here; deeper in, the two-stream diffuse share of it that has come up through the
+		// cloud under the point (its optical depth from the base, at this point's density).
+		if (town_count > 0 && star_energy_per_lux > 0.0) {
+			vec3 t_dir;
+			vec3 e_town = town_light_at(p, t_dir);
+			float tau_up = sigma * max(p.y - wc_base_at(p.xz), 0.0);
+			light += e_town * (star_energy_per_lux * cloud_brightness * town_cloud_albedo / PI) / (1.0 + 0.75 * (1.0 - 0.85) * tau_up);
 		}
 		// Energy-conserving step (Hillaire 2016): albedo 1, so the scattering is the extinction.
 		float tr = exp(-sigma * st);
@@ -2004,6 +2083,44 @@ vec3 star_radiance(vec3 p_dir, float p_pixel_angle) {
 }
 #endif
 
+#ifdef ATMO_SCATTERING
+// The towns' light scattered by the night air toward the eye (Garstang 1986: molecules, Rayleigh's phase, and aerosol,
+// Henyey-Greenstein at Kocifaj's g = 0.65), single scattering along the view ray from the camera to t_max (the
+// clouds, the ground, or 100 km), sixteen samples closer together near the camera. Light dome over a town on the
+// horizon; its glow falls off with distance as the towns' light does (Walker's law, about d^-2.5). Radiance, in the
+// sky's energy units.
+vec3 town_air_glow(vec3 cam, vec3 rd, float t_max) {
+	vec3 sum = vec3(0.0);
+	if (town_count == 0 || star_energy_per_lux <= 0.0) {
+		return sum;
+	}
+	float t_end = min(t_max, 100000.0);
+	if (rd.y < -1e-3) {
+		t_end = min(t_end, max(cam.y, 1.0) / -rd.y);
+	}
+	vec3 tau_v = vec3(0.0);
+	float t_prev = 0.0;
+	for (int k = 0; k < 16; k++) {
+		float f = (float(k) + 1.0) / 16.0;
+		float t = t_end * f * f;
+		float dt = t - t_prev;
+		vec3 q = cam + rd * (t - 0.5 * dt);
+		t_prev = t;
+		float h = max(q.y, 0.0);
+		vec3 b_r = atmo_rayleigh * exp(-h / atmo_rayleigh_height);
+		float dens_a = exp(-max(h - atmo_aerosol.w, 0.0) / atmo_aerosol.z);
+		vec3 dir;
+		vec3 e = town_light_at(q, dir);
+		float c = -dot(dir, rd);
+		vec3 scatter = b_r * (3.0 / (16.0 * PI) * (1.0 + c * c)) + vec3(atmo_aerosol.x * dens_a * henyey_greenstein(c, 0.65));
+		vec3 ext = (b_r + vec3(atmo_aerosol.y * dens_a)) * dt;
+		sum += e * scatter * dt * exp(-tau_v - 0.5 * ext);
+		tau_v += ext;
+	}
+	return sum * star_energy_per_lux;
+}
+#endif
+
 void sky() {
 #ifdef ATMO_SCATTERING
 	vec3 l0;
@@ -2049,6 +2166,7 @@ void sky() {
 			vec3 mw = textureLod(milky_way, uv, milky_way_blur_lod).rgb;
 			air += t_view * mw * (milky_way_luminance * star_energy_per_lux);
 		}
+		air += town_air_glow(POSITION, EYEDIR, 1e12); // the towns' glow in the air (skyglow)
 		// Exposed here, ahead of the half-float buffers: a night sky's radiance in light energy units is
 		// below half floats' range (Frostbite's pre-exposure; Lagarde and de Rousiers 2014).
 		COLOR = air * exposure;
@@ -2100,7 +2218,7 @@ void sky() {
 		float pixel_angle = max(length(dir_dx), length(dir_dy));
 		vec4 clouds = vec4(0.0, 0.0, 0.0, 1.0);
 		float cloud_depth = 0.0;
-		if (dot(e0, vec3(1.0)) > 0.0 || cloud_light_count > 0) {
+		if (dot(e0, vec3(1.0)) > 0.0 || cloud_light_count > 0 || town_count > 0) {
 			clouds = march_clouds(POSITION, rd, l0, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, cloud_depth);
 		}
 		if (clouds.a < 0.999) {
@@ -2108,7 +2226,7 @@ void sky() {
 			// also scatters light toward the eye; what the clouds let through sees the whole sky behind.
 			vec3 t_front;
 			vec3 front = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, cloud_depth, atmo_cloud_air_steps, 0.5, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_front).rgb;
-			COLOR = ((1.0 - clouds.a) * front + t_front * clouds.rgb) * exposure + air.rgb * clouds.a;
+			COLOR = ((1.0 - clouds.a) * (front + town_air_glow(POSITION, rd, cloud_depth)) + t_front * clouds.rgb) * exposure + air.rgb * clouds.a;
 		} else {
 			COLOR = air.rgb;
 		}
@@ -2293,6 +2411,23 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 		rs->material_set_param(m, "cloud_light_count", p_state.light_count);
 		rs->material_set_param(m, "cloud_lights", lights);
 		rs->material_set_param(m, "cloud_light_colors", colors);
+		PackedVector4Array town_pos;
+		town_pos.resize(WeatherClouds::MAX_TOWNS);
+		PackedVector3Array town_exitance;
+		town_exitance.resize(WeatherClouds::MAX_TOWNS);
+		PackedVector3Array town_direct;
+		town_direct.resize(WeatherClouds::MAX_TOWNS);
+		for (int i = 0; i < WeatherClouds::MAX_TOWNS; i++) {
+			const float *t = p_state.towns[i];
+			const bool on = i < p_state.town_count;
+			town_pos.write[i] = on ? Vector4(t[0], t[1], t[2], MAX(t[3], 10.0f)) : Vector4(0, 0, 0, 10);
+			town_exitance.write[i] = on ? Vector3(t[4], t[5], t[6]) : Vector3();
+			town_direct.write[i] = on ? Vector3(t[7], t[8], t[9]) : Vector3();
+		}
+		rs->material_set_param(m, "town_count", p_state.town_count);
+		rs->material_set_param(m, "town_pos", town_pos);
+		rs->material_set_param(m, "town_exitance", town_exitance);
+		rs->material_set_param(m, "town_direct", town_direct);
 	}
 	rs->material_set_param(m, "cloud_sc", Vector4(p_state.sc_dir.x, p_state.sc_dir.y, p_state.sc_roll, p_state.sc_cell));
 	rs->material_set_param(m, "cloud_wave_levels", Vector4(p_state.wave_levels[0], p_state.wave_levels[1], p_state.wave_levels[2], p_state.wave_levels[3]));

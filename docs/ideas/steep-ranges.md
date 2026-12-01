@@ -618,6 +618,19 @@ Ring bench `--canopy-test` publishes a stand-in map (forest below 2,600 m on slo
 without a field; `--mset=canopy_far_enabled:false` for the off frame. Next: `canopy_start` should follow where the
 tree forms actually end (a reach global from the vegetation side), not a fixed 5 km.
 
+Built 30 Nov: `VegetationField3D.get_tree_reach()` (the farthest canopy species' reach: its range, times
+`far_reach` when its thinned tail streams) is published with the canopy map as the global `vegetation_tree_reach`;
+`TerrainMaterial3D.canopy_start_from_trees` (on) makes the band whole there, fading in over `canopy_fade` or half the
+reach, whichever is shorter; `canopy_start` only without a published reach. The canopy map already covers the whole
+data map (at most 2048 cells a side: 27 m over 56 km). Ring bench `--tree-reach=M` stands in for a field.
+
+Serious Sam 4's own tiers (GDC 2019, "Vegetation Rendering Subsystems"): near trees, then "forest imposters" (one
+two-triangle quad per tree, 8 directions blended, albedo, normal, AO and depth so they shadow), then the forest
+"splatted into terrain at distance beyond forest imposters". Here the band now starts where the meshes stop, a few
+hundred metres out, with no impostor tier between: from there to the horizon the forest is colour and shading on
+the ground, with no silhouettes. An impostor tier from the trees' reach to a few kilometres is the next step.
+
+
 ## The scaly pattern on the nest's lower faces (30 Nov, traced, not fixed)
 
 Seen on the 16 m nest's lower faces (and in a plain 16 m world): rows of cell-sized steps along every gully side.
@@ -654,4 +667,81 @@ to the rendering server only when a vertex or a hole changed. 56 km ring: a buil
 once settled; after a 600 frame fly and after the still run `check_occluder()` matches a build from scratch
 exactly, so culling (and every frame) is unchanged.
 
-Still open: a pick itself costs about 20 ms over the 765,625 chunks while the camera moves.
+A pick while the camera moves (30 Nov): timed by stage (get_stats pick_parts_usec), the quadtree tile pick took
+20-26 ms of 24 ms under lavapipe, mostly its restriction (no drawn tile beside a piece two levels finer), which
+scanned every tile until nothing changed with a hash-set lookup per cell and depth. It is now a worklist (de Berg
+et al., "Computational Geometry", ch. 14, balancing a quadtree: each tile checked once, again only when a neighbour
+splits) over a dense byte grid per depth; check_pick() matches a full scan on every check of the ring fly. Without
+a renderer competing for the cores (headless): the whole pick 14 ms, tile pick 10 ms (restriction 6, walk 2.4,
+edge masks 1.3), about 24,000 checks and 500 splits a pick.
+
+Then the remaining hash lookups went to dense grids too (the worklist's position map, the shown tiles, the
+no-merge marks and the holed chunks): the whole pick 6.7 ms headless, tile pick 4.1 ms (walk 1.4, restriction 1.5,
+edge masks 1.2), batches 1.5, tree walk 0.9; check_pick still matches. Picking only where the view changed, first
+step (ROAM, Duchaineau et al. 1997, keeps each split until its error bound is crossed): every threshold the pick
+compares against records how far it is from flipping, and a move smaller than the smallest margin skips the pick
+(stat pick_skips; check_pick_fresh() compares the held pick with a fresh one). The margin is a few centimetres in
+the ring, so a flying camera never skips; it saves the pick for a still or turning camera. A true per-subtree
+pick (re-walk only the subtrees whose margins the move crossed) is the next step if the 6.7 ms still matters.
+
+
+## Forest impostor band (Paulo, 30 Nov: "Yes, impostor band to a few km"; built)
+
+What it is, in the established engines:
+- Serious Sam 4 (Croteam, GDC 2019, "Vegetation Rendering Subsystems"): near trees, then forest imposters (one quad
+  per tree, 8 view directions blended, albedo, normal, AO and depth, so they cast and take shadows), then the forest
+  splatted into the terrain past them.
+- Octahedral impostors (Ryan Brucks, "Octahedral Impostors", 2018): views over the hemisphere in an octahedral atlas,
+  the nearest three blended. Already `PlantGenerator.make_impostor`.
+- The tail it continues is the streamed trees' own inverse-square thinning with widened survivors (Cook, Halstead,
+  Planck, Ryu, "Stochastic Simplification of Aggregate Detail", SIGGRAPH 2007), and the far form baked from each
+  species' crown hull (Livny et al. 2011; trees.md 9b).
+
+Built: `VegetationField3D.far_trees` (on) and `far_trees_range` (4000 m). While the field streams, each canopy
+species carries on past where its streamed trees end (where its tail starts fading, three quarters of its reach, or
+the stream radius when that comes first) as one impostor per tree, baked once per species from its crown hull.
+- Placement: the canopy map's shade per cell and species, k = -ln(1 - shade), as crowns at random (Poisson):
+  n = k A / (a o) trees for crowns of area a and opacity o, each at a hashed spot.
+- Density: a tree is kept while its hashed rank is under the tail's own (d0 / d)^2 less what the tail itself still
+  draws there (`_far_keep`), so the density carries on across the seam; survivors widen as the tail's do (at most
+  1.6x, a third as much upward). Past 3/4 of the range they fade out onto the ground's canopy band.
+- Tiles: the far shell's nested tiles (4x per level), rebuilt at a band edge when the centre moves a cell, else past
+  a tenth of their distance; within the stream budget.
+- Path tracing draws the crown hulls instead of the impostor cards (real geometry for shadows and sky).
+- `get_far_tree_count()`. Vegetation bench `--far-trees[=off]`: a 4 km valley of cone conifers streamed 150 m round a
+  camera 30 m up, 785 far trees to 2 km (raster and path traced frames). Landscape bench `--forest-radius=M
+  --far-trees=0` for the before frame in the showcase (too heavy for the cloud with the forest streamed).
+- `PlantGenerator.make_impostor` now bakes a `BaseMaterial3D`'s albedo colour and texture (it read only the plant
+  shader's parameters, so standard-material meshes baked white).
+
+Seasons (30 Nov, built): broadleaves follow WorldWeather.season_at as the canopy map does, per 100 m height band
+(TreeGenerator.get_leaf_season: leaf-out, autumn colour, leaf fall). The crown hull now records its leaf colour in
+leaf and this season, its lobe vertex count (meta `tree_far_hull_leaf`, `tree_far_hull_leaf_full`,
+`tree_far_hull_lobe_vertices`); the far trees recolour its lobes with the hull's own formula (in leaf, toward the
+autumn colour at its brightness, toward the bare crown's bark colour), one look per distinct colour (at most 8 a
+species), each tree taking the look of its band, and bake again when the season moves. Vegetation bench
+`VEG_FAR_BEECH=1 VEG_FAR_SEASON=winter|autumn --far-trees`: autumn 3 looks up the valley sides, winter bare. Like the
+streamed hulls, a bare crown kept its shape (twig colour, not a thinner crown), fixed next.
+
+Bare crowns thin (30 Nov, built): SpeedTree's seasons pick each leaf node's state by chance (Unity SpeedTree Modeler
+manual, "Seasons": "the Season system simply changes the probability that each material will be selected"), so a
+crown loses its leaves element by element rather than fading. The far trees do the same to the hull's lobes: each
+kept while a hashed rank is under the crown's cover share with its leaves on, leaves and wood under Beer's law
+(k 0.5, leaf area index 5, winter wood area index 0.7 as measured in temperate broadleaf stands, Breda 2003, J. Exp.
+Bot. 54), so a bare crown keeps about a third of its lobes, in twig colour. The lobes are dropped from the index
+buffer (real geometry, the same for raster and path tracing; no alpha, no discard). Meta `tree_far_hull_lobe_keep`
+records a hull's share, so a hull the trees thin themselves is thinned only by the rest. The streamed far hulls
+(TreeGenerator's crown hull, grown at the generator's season) are the trees thread's to thin the same way.
+
+Lean (30 Nov): the hero aerial at a 1500 m forest radius ran out of memory in the cloud with far trees on (12.75 GB
+against 11.3 GB). The band now keeps one MultiMesh per species and look for all its tiles (the tiles hold only
+their transforms), instead of one per tile, species and look (thousands of small buffers), and bakes a look's
+impostor only when a tree first uses it, so species absent from the band cost nothing. The same autumn frame
+differs by 0.1/255 on average. A shared impostor atlas for all species (one material) is the next step if
+textures still weigh: about 2.8 MB a look now.
+
+The far trees take the trees thread's thinned hulls (9e17fdd8: TreeGenerator.crown_cover_share, lobes hashed by
+their counter) and lay the lobe indices again from lobe 0's faces, so a band leafier than the generator's season
+gets back the lobes its hull dropped.
+
+Not yet: the skyline trees (trees.md 9c) are not a separate set.

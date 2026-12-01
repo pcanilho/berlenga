@@ -2481,3 +2481,13 @@ Sources:
 - [Grass Genera of the World, Phyllostachys](https://www-archiv.fdm.uni-hamburg.de/b-online/delta/grass/www/phyllost.htm)
 - [POWO, Phyllostachys edulis](https://powo.science.kew.org/taxon/urn:lsid:ipni.org:names:415998-1/general-information)
 - [Bridson et al. 2007, Curl-noise](https://www.cs.ubc.ca/~rbridson/docs/bridson-siggraph2007-curlnoise.pdf)
+
+## Far shell clump edges (30 Nov)
+
+The showcase's low camera read the far shell's clumps as flat dark-green decals with hard edges, on the plain and at
+a cliff foot (diagnosed by hiding layers: not the bare-soil mask, the sward or the terrain's grass tint). The shell
+was opaque, cut at the clump threshold (a band of 0.06), and where the stand ended its last cells sank into the
+ground along a line. Engines fade cover at range with dithered or hashed coverage rather than blending (hashed alpha
+testing, Wyman and McGuire 2017; discard against a stable hash, resolved by TAA), so: the vertex alpha carries the
+stand's share at the clump margin (band 0.1) and 0 at corners off the stand, and the material uses
+TRANSPARENCY_ALPHA_HASH. Check: the scene's blockfield low-on repro, before and after.

@@ -29,7 +29,7 @@ extends Node3D
 #   --snow=climate|none   the winter baked by SnowClimate (default), or a snow-free ground for stills
 #   --month=N --time=H    0-based month of the rivers and the SkyClock date (default 4, 15 May) and local time (16.5)
 #   --day=N               day of the month (default 15)
-#   --bamboo[=C]          bamboo groves in the meadow (patch cover C, 0.2), --bamboo-shed=wind_shed,rate their torn leaves
+#   --bamboo[=C]          bamboo groves in the meadow (patch cover C, 0.2), --bamboo-shed=wind_shed,rate their torn leaves, --bamboo-groves=x,z,r;... discs they always cover
 #   --leaves=0            no falling leaves (LeafFall3D); --leaf-litter=N loose leaves per m2 the gusts can lift (0.5)
 #   --cloud-shadow=0 --sun-shadow=0   no cloud shadow on the sun; no raster sun shadow map
 #   --sky-params=name:value,...   WeatherSkyMaterial shader parameters (A/B frames)
@@ -77,6 +77,8 @@ extends Node3D
 #   --map=path.png        save a top-down map of the generated land (hillshade, water, rivers, falls) and quit
 #                         (--map-clean: without the red fall markers, for docs pairs)
 #   --mesh=landscape|grid ground: Landscape3D, 1 m with LODs (default), or the 4 m grid mesh; --lod-error=px (2)
+#   --forest-radius=M     the forest streams round the camera to M m (150 with generated trees); --far-trees=0 without
+#                         the impostor trees past it (VegetationField3D.far_trees), --far-trees-range=M (4000)
 #   --trees=cones|generated|none  forest: stand-in cones (default), TreeGenerator's rigged woodland with wind, or not drawn
 #   --fungi-cover=F                 TreeGenerator fungi_cover for the generated forest (0 none, 1 default)
 #   --mushrooms[=off]              honey tuft at a sunlit log close up, fly agarics behind (off: mushrooms hidden)
@@ -84,7 +86,7 @@ extends Node3D
 #   --root-pits=0                    do not dig the uprooted logs' root pits (TerrainBrush3D touch-ups); --pit-radius=M (300)
 #                         (--tree-variants=N, default 2)
 #   --atmosphere=scattering|physical   sky air: Hillaire 2020 multiple scattering (default) or the older PhysicalSky model
-#   --clip=N              with --out, N frames in a row (out_0000.png...), for clips; run with --fixed-fps 24
+#   --clip=N              with --out, N frames in a row (out_0000.png...), for clips; runs itself with --fixed-fps 24 (--clip-fps=N) unless given one
 #   --checks              with --out, run the link checks before the picture (they change the scene)
 #   --far-wait=N          stop waiting for the grass far colour bake after N frames (900); 0 for scouts and close shots
 #   --link=fog|spray|tracks [--link-off]   world-links docs frames, the link on or off (see _link_shot)
@@ -208,10 +210,42 @@ func _arg_str(p_key: String, p_default: String) -> String:
 		return p_default
 	return String(args[p_key])
 
+
+# Clips step a fixed time a frame. Shader TIME, wind and physics follow the wall clock otherwise, and a cloud
+# frame takes about 20 s, so a clip jitters. With no --fixed-fps or --write-movie given to the engine, the bench
+# runs itself again with --fixed-fps N (BENCH_WALL_CLOCK=1 keeps the real-time clock).
+func _relaunch_fixed_fps(p_fps: int) -> bool:
+	# The engine keeps the arguments it read to itself (OS.get_cmdline_args has none of them): Linux lists them all.
+	var pf := FileAccess.open("/proc/self/cmdline", FileAccess.READ)
+	var raw := pf.get_buffer(1 << 20) if pf else PackedByteArray()
+	if raw.is_empty():
+		push_warning("clip on the real-time clock: pass --fixed-fps %d to the engine (before the --)" % p_fps)
+		return false
+	var cl := PackedStringArray()
+	var start := 0
+	for i in raw.size():
+		if raw[i] == 0:
+			cl.append(raw.slice(start, i).get_string_from_utf8())
+			start = i + 1
+	cl.remove_at(0)
+	if cl.has("--fixed-fps") or cl.has("--write-movie") or OS.get_environment("BENCH_WALL_CLOCK") == "1":
+		return false
+	var full := PackedStringArray(["--fixed-fps", str(p_fps)])
+	full.append_array(cl)
+	print("clip: running again with --fixed-fps %d" % p_fps)
+	var output := []
+	var code := OS.execute(OS.get_executable_path(), full, output, true)
+	for o in output:
+		printraw(o)
+	get_tree().quit(code)
+	return true
+
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if args.has("clip") and _relaunch_fixed_fps(int(args.get("clip-fps", "24"))):
+		return
 	# One physics tick a frame through the whole setup until the capture: frames take seconds to minutes on a CPU
 	# renderer, and catching up 8 ticks of GPU sims (water, ground deformation, Flow) a frame spirals.
 	_phys_steps = Engine.max_physics_steps_per_frame
@@ -1323,6 +1357,33 @@ func _ready() -> void:
 			_log("rocks rt: %s (rt_instanced_cells %s)" % [str(rocks.get_rt_stats()), str(rocks.rt_instanced_cells)])
 		get_viewport().get_texture().get_image().save_png(out)
 		_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
+		if args.has("hide-seq"):
+			# --hide-seq=A;B;...: after the shot, one frame per entry with every node of that class hidden (the others
+			# shown again), saved beside out as <out>_hide_<A>.png: a layer hunt in one run. An entry may join classes
+			# with "+". Lists the visible VisualInstance3D classes first.
+			var vc := {}
+			for nd in get_tree().root.find_children("*", "VisualInstance3D", true, false):
+				if nd.is_visible_in_tree():
+					var cn: String = nd.get_class()
+					var par := nd.get_parent()
+					var key := cn + "<" + (par.get_class() if par != null else "")
+					vc[key] = int(vc.get(key, 0)) + 1
+			_log("hide-seq drawables: %s" % str(vc))
+			for entry in String(args["hide-seq"]).split(";", false):
+				var hidden: Array = []
+				for nd in get_tree().root.find_children("*", "", true, false):
+					for c in entry.split("+"):
+						if nd.is_class(c) and nd.has_method("hide") and nd.visible:
+							nd.hide()
+							hidden.append(nd)
+				for i in int(args.get("hide-seq-frames", "24")):
+					await get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				var hp: String = out.get_basename() + "_hide_" + entry.replace("+", "_") + ".png"
+				get_viewport().get_texture().get_image().save_png(hp)
+				_log("saved %s (%d nodes hidden)" % [hp, hidden.size()])
+				for nd in hidden:
+					nd.show()
 		if args.has("prim-report"):
 			_prim_report()
 		if args.has("pt-pair") and not env.pathtracing_enabled:
@@ -1514,6 +1575,7 @@ func _ready() -> void:
 			_log("  line %.2f (%.2f, %.2f) gen %.3f drawn %.3f" % [a0.distance_to(q), q.x, q.y, gen.get_height(Vector3(q.x, 0, q.y)), height_at(q.x, q.y)])
 	if args.has("probe-pixel"):
 		# --probe-pixel=x,y: what is drawn there (the ground under it, and every visual whose box covers it).
+		# --probe-ray: also every visual (and multimesh instance) whose box the ray crosses before the ground.
 		var pp: PackedStringArray = args["probe-pixel"].split(",")
 		var cam3: Camera3D = get_viewport().get_camera_3d()
 		var px := Vector2(float(pp[0]), float(pp[1]))
@@ -1535,6 +1597,22 @@ func _ready() -> void:
 				var bb: AABB = n.global_transform * n.get_aabb()
 				if bb.size.x < 3000.0 and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
 					_log("  %s (%s) box %s" % [n.get_path(), n.get_class(), bb])
+				elif args.has("probe-ray") and bb.size.x < 3000.0 and bb.intersects_segment(o, hit):
+					# --probe-ray: also what stands in front of the ground along the ray (a mesh above the ground).
+					var what := ""
+					if n is MeshInstance3D and n.mesh:
+						what = "mesh %s %s" % [n.mesh.resource_name, n.mesh.resource_path]
+					elif n is MultiMeshInstance3D and n.multimesh and n.multimesh.mesh:
+						var mm: MultiMesh = n.multimesh
+						var lb := mm.mesh.get_aabb()
+						for k in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
+							var ib: AABB = n.global_transform * mm.get_instance_transform(k) * lb
+							if ib.intersects_segment(o, hit):
+								what += " [instance %d box %s]" % [k, ib]
+						if what == "":
+							continue
+						what = "mesh %s %s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, what]
+					_log("  on the ray: %s (%s) box %s %s" % [n.get_path(), n.get_class(), bb, what.left(600)])
 	if args.has("river-falls"):
 		for r in rivers:
 			var pc: Curve3D = r.curve
@@ -2105,7 +2183,7 @@ func _forest_settle() -> void:
 		n += 1
 	veg.stream_budget_msec = budget
 	get_viewport().disable_3d = false
-	_log("forest: %d plants in %d tiles after %d frames" % [veg.get_plant_count(), veg.get_stream_tile_count(), n])
+	_log("forest: %d plants in %d tiles after %d frames, %d far trees from %.0f m" % [veg.get_plant_count(), veg.get_stream_tile_count(), n, veg.get_far_tree_count(), veg.get_tree_reach()])
 
 
 # Real ground scans (Poly Haven CC0, art repository terrain/layers, fetched by docs/bench/landscape/fetch_art.sh into
@@ -4005,6 +4083,16 @@ func _weather_settings() -> void:
 		# --wind-dir=x,z: the wind's direction (where it blows to), over the default onshore wind.
 		var wdp := String(args["wind-dir"]).split(",")
 		weather.wind_direction = Vector2(float(wdp[0]), float(wdp[1])).normalized()
+	if args.has("town-light"):
+		# --town-light=x,z,radius_m,lumens[,kelvin][;...]: lit towns raising sky glow (WeatherMap3D.add_town_light,
+		# docs/ideas/skyglow.md); about 1000 lm per inhabitant, 2100 K sodium, 3500 K LED.
+		for t in String(args["town-light"]).split(";", false):
+			var tp := t.split(",")
+			var tx := float(tp[0])
+			var tz := float(tp[1])
+			var tk := float(tp[4]) if tp.size() > 4 else 2100.0
+			weather.add_town_light(Vector3(tx, height_at(tx, tz), tz), float(tp[2]), float(tp[3]), tk)
+			_log("town light at (%.0f, %.0f) r %s m, %s lm, %.0f K" % [tx, tz, tp[2], tp[3], tk])
 	if args.has("weather-props"):
 		# --weather-props=name:value[,name:value...]: any WeatherMap3D property (cloud_scale, cloud_density...).
 		for kv in String(args["weather-props"]).split(",", false):
@@ -4240,7 +4328,10 @@ func _build_vegetation() -> void:
 	if fr > 0.0:
 		veg.streaming = true
 		veg.stream_radius = fr
-		_log("forest streams round the camera, %.0f m" % fr)
+		# --far-trees=0: no impostor trees past the streamed ones (the before frame); --far-trees-range=M (4000).
+		veg.far_trees = args.get("far-trees", "1") != "0"
+		veg.far_trees_range = float(args.get("far-trees-range", "4000"))
+		_log("forest streams round the camera, %.0f m (far trees %s)" % [fr, str(veg.far_trees)])
 	else:
 		veg.populate()
 		_log("forest %d plants in %d ms" % [veg.get_plant_count(), Time.get_ticks_msec() - t])
@@ -5871,6 +5962,15 @@ func _build_cover() -> void:
 		var bam: Array = ClassDB.class_call_static("PlantGenerator", "make_bamboo", 4, true, season)
 		if not bam.is_empty():
 			bam[0].set("patch_cover", _arg_num("bamboo", 0.2))
+			# --bamboo-groves=x,z,r[;x,z,r...]: discs the groves always cover (PlantSpecies.patch_anchors,
+			# vegetation e425aa3b), to frame a grove beside the camera.
+			if args.has("bamboo-groves") and "patch_anchors" in bam[0]:
+				var anchors := PackedVector3Array()
+				for g in String(args["bamboo-groves"]).split(";", false):
+					var gp := g.split(",")
+					anchors.append(Vector3(float(gp[0]), float(gp[1]), float(gp[2]) if gp.size() > 2 else 12.0))
+				bam[0].set("patch_anchors", anchors)
+				_log("bamboo groves at %s" % str(anchors))
 		var bl: Array = []
 		for bs in bam:
 			bl.append(bs)

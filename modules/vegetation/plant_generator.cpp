@@ -5694,7 +5694,7 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 		case PRESET_BAMBOO:
 			// Lanceolate, acuminate, parallel veins with cross veins (tessellate): POWO, P. edulis.
 			l.shape = LEAF_LANCEOLATE;
-			t.aspect = 0.12f;
+			t.aspect = 0.15f;
 			t.venation = VENATION_PARALLEL;
 			t.parallel_veins = 9;
 			t.yellowing = 0.1f;
@@ -7025,6 +7025,34 @@ void vertex() {
 		float keep = clamp(card_len / d * 935.0 / 4.0, 0.125, 1.0);
 		float sc = smoothstep(rank, rank + 0.1, keep * 1.1) * inversesqrt(keep);
 		VERTEX = pivot + (VERTEX - pivot) * sc;
+		// Leaf flap: each card turns rigidly about its own base in the wind, up and down across the wind and a
+		// little about the stalk, each at its own rate and phase (Crysis's detail bending, Sousa, GPU Gems 3, 16;
+		// SpeedTree's leaf ripple): the plant's main bend below moves the whole plant, this the leaves within it.
+		// Up to about 20 degrees for a 10 cm leaf in a strong wind, less for small ones; the few millimetres of
+		// flutter further down stay for the blade's own ripple.
+		if (UV2.x > 0.0) {
+			vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(MODEL_MATRIX[3].xyz, max(height * 0.66, 0.05));
+			float lws = length(lw.xz);
+			if (lws > 0.3) {
+				float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+				// A leaf in a fresh wind flutters faster and wider than its stem sways: 2 to 5 Hz (leaf flutter, Vogel 2009,
+				// "Leaves in the lowest and highest winds"; Tadrist et al. 2014 measure blade flutter well above the
+				// plant's own frequency), up to about 30 degrees at 6 m/s and more, the same on every leaf of the plant
+				// (UV2.x only gates which vertices move: a low leaf flutters as much as a high one).
+				float amp = clamp(lws / 6.0, 0.0, 1.0) * 0.5 * clamp(card_len / 0.1, 0.2, 1.0);
+				float t = TIME * (12.0 + 18.0 * lph) + 6.2832 * lph;
+				vec3 across = normalize(vec3(-lw.z, 0.0, lw.x));
+				vec3 rel_l = VERTEX - pivot;
+				float a1 = amp * (sin(t) + 0.4 * sin(2.3 * t + 1.7));
+				rel_l = rotate_about(rel_l, across, a1);
+				NORMAL = rotate_about(NORMAL, across, a1);
+				vec3 stalk = length(rel_l) > 1e-5 ? normalize(rel_l) : vec3(0.0, 1.0, 0.0);
+				float a2 = amp * 0.6 * sin(1.7 * t + 0.9);
+				rel_l = rotate_about(rel_l, stalk, a2);
+				NORMAL = rotate_about(NORMAL, stalk, a2);
+				VERTEX = pivot + rel_l;
+			}
+		}
 	}
 	float w = clamp(UV2.x, 0.0, 1.0);
 	vec3 root = MODEL_MATRIX[3].xyz;

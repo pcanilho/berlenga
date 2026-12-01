@@ -572,6 +572,8 @@ public:
 		for (BarkSet &b : shared_bark_sets) {
 			b = BarkSet();
 		}
+		MutexLock lock(shared_shader_mutex);
+		shared_shaders.clear();
 	}
 
 private:
@@ -759,6 +761,9 @@ private:
 
 public:
 	static constexpr int MAX_BONES = 48;
+	// The share of a crown's lobes kept with p_leaves of its leaves on (Beer's law over leaves and wood, trees.md 8h);
+	// the crown hull and VegetationField3D's far trees thin by it alike.
+	static float crown_cover_share(float p_leaves);
 	// Moss on bark (docs/ideas/trees.md section 5c): a tint at every LOD and a displaced moss
 	// shell over the bark at LOD 0, by species, height, upper faces and decay.
 	float moss_cover = 1.0f;
@@ -906,6 +911,12 @@ public:
 	bool far_thinning = true;
 	mutable Ref<StandardMaterial3D> hull_material; // _crown_hull()'s: vertex colour, rough.
 	bool near_build = false; // generate() on a near-mesh worker: no hull (the far mesh carries it; no texture readback off the main thread).
+	// One Shader per distinct code (trees.md 8g): every species' bark, leaf and needle materials built their own Shader
+	// of the same few codes, and the renderer compiles each Shader object apart (110 for 4 codes in a woodland: 2.4 GB
+	// of pipelines on the first frame under the software renderer, and as many compiles on a GPU).
+	static Mutex shared_shader_mutex;
+	static HashMap<String, Ref<Shader>> shared_shaders;
+	static Ref<Shader> _shared_shader(const String &p_code);
 	static Mutex hull_tex_mutex; // Mean opaque colour of each foliage texture, read back once (texture RID -> colour, alpha = opaque share).
 	static HashMap<RID, Color> hull_tex_mean;
 	Ref<ArrayMesh> _crown_hull(const Ref<ArrayMesh> &p_mesh) const;

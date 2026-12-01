@@ -99,7 +99,7 @@
 		<method name="get_ground_illuminance">
 			<return type="float" />
 			<description>
-				Illuminance on level ground, in lux: the sun and the moon through the air, the sky's light through twilight (published values from day to astronomical twilight), and a floor of 0.002 lux of starlight and airglow.
+				Illuminance on level ground, in lux: the sun and the moon through the air, the sky's light through twilight (published values from day to astronomical twilight), a floor of 0.002 lux of starlight and airglow, and the light of lit towns and their sky glow at the active [WeatherMap3D] ([method WeatherMap3D.get_town_illuminance_at]).
 			</description>
 		</method>
 		<method name="get_moon_magnitude">

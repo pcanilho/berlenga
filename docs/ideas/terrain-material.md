@@ -510,6 +510,17 @@ builds them as relief.
 - On open soil only: none on sand or thin soil, nor in a geology cell with any rock, talus or till, where the layer
   mix lays a steep slope bare (the first test spots were steps on grey debris).
 - Setting: `Landscape3D.terracette_relief` (share, 1), published in `terrain_bank_relief.y` for the material.
+- Broken up (30 Nov): the editor's sculpt shot read even zebra stripes on every slope. Real steps form parallel bands
+  only on the steepest grazed slopes and a meandering, linked network with ramps between steps on gentler ones
+  (Seleb, Chatterjee and Bhamla 2025, coherence rising with slope); they end abruptly and trails cut across them
+  (Buckhouse and Krueger 1981). The layout now jogs the phase by up to half a step over 14 m on gentler slopes (a
+  fifth at 45 degrees), gives each step its own worn and missing stretches (noise keyed by the step's index, 22 m),
+  and grazes in 20 m patches inside a 125 m grazing pressure, on rotated lattices so no edge follows the world axes.
+  About half of a formed slope carries steps now. Check: top-down layout map on a cone (slopes 0 to 60 degrees).
+- Second pass (30 Nov, editor reshoot): faint even bands stayed on gentler slopes, every step still present at half
+  strength at one spacing. The phase now runs faster and slower up the slope (a quasi-periodic warp, monotonic, so
+  neighbouring steps stand 0.7 to 1.8 rises apart), and each step is gone over about half its length rather than
+  weakened.
 
 ## Burn scars (25 Nov, world-links)
 
@@ -617,3 +628,14 @@ and the lichen rosettes take the plane's depth.
 - Setting: `TerrainMaterial3D.face_multiplanar` (on); off is the biplanar before frame.
 - Check: landscape bench `--layout=valley --hanging --view=cliff --cam=54,175,-1654 --look=112,140,-1792 --rocks=off
   --mat-pair=off.png --mat-pair-prop=face_multiplanar:false`.
+
+## Grain cover's rock type filtered (30 Nov)
+
+The showcase's low frame showed stepped, straight-edged lighter and darker blocks over the open ground behind the
+blockfield. A layer hunt in one run (landscape bench `--hide-seq`, one frame per hidden class, and `--mat-pair` with
+`tm_gc_on:false`) left them with rocks, grass and vegetation hidden and removed them with the grain cover off. The
+cover's rock type (the alpha's top bits) was read from the nearest texel of the 8 m far map, so the stones' colour
+switched along the texels' edges. A type is a category, never filtered as a number: the four texels round a point now
+each give their type's colour, weighted bilinearly and by their cover (manual filtering of an index map, as
+index-map terrains blend material ids; Terrain3D's shader design reads its control map four times). The near and far
+maps' colours hand over with the same weight as their cover.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Editor screenshots for the site: shots.sh <shot> <focus x> <focus y> <focus z> <distance> <pitch> <yaw> [godot args...]
 # Writes the editor's view state for world.tscn (where the 3D view looks), then runs shots.gd in the editor under Xvfb.
+# RES=1280x720 sizes the window (lavapipe frames cost by the pixel).
 # Needs the CC0 art (docs/bench/landscape/fetch_art.sh) linked as art/terrain_layers and art/trees_scans.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -24,5 +25,5 @@ cat > ".godot/editor/world.tscn-editstate-$MD5.cfg" <<CFG
 }]
 }
 CFG
-VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json} xvfb-run -a -s "-screen 0 1920x1080x24" \
-	"$G" ${GODOT_ARGS:-} --path . --editor world.tscn --resolution 1920x1080 --position 0,0 -- --shot="$SHOT" "$@"
+VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json} xvfb-run -a -s "-screen 0 ${RES:-1920x1080}x24" \
+	"$G" ${GODOT_ARGS:-} --audio-driver Dummy --path . --editor world.tscn --resolution ${RES:-1920x1080} --position 0,0 -- --shot="$SHOT" "$@"

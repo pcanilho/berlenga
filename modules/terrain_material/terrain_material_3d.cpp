@@ -357,6 +357,10 @@ uniform float tm_canopy_start = 5000.0;
 uniform float tm_canopy_fade = 1000.0;
 uniform float tm_canopy_shade = 0.8;
 )";
+		if (canopy_start_from_trees) {
+			// Where the vegetation's trees end (VegetationField3D.get_tree_reach; 0: none published).
+			c += "global uniform float vegetation_tree_reach;\n";
+		}
 	}
 	// Landscape3D's cliff relief share round the camera (its face weight): no soil on a shelf between walls.
 	c += "global uniform sampler2D terrain_cliff_map : hint_default_black, filter_linear;\nglobal uniform vec4 terrain_cliff_rect; // origin (x, z), size (m); size 0 = none\n";
@@ -444,9 +448,33 @@ float tm_gc_noise(vec2 p) {
 	return mix(mix(tm_gc_hash3(i).x, tm_gc_hash3(i + vec2(1.0, 0.0)).x, f.x), mix(tm_gc_hash3(i + vec2(0.0, 1.0)).x, tm_gc_hash3(i + vec2(1.0, 1.0)).x, f.x), f.y);
 }
 
-// The cover (rgb: pebbles, gravel, fine, as area fractions) and the rock type at xz: the near map, faded into the far
-// one over its outer eighth.
-vec3 tm_gc_cover(vec2 xz, out int type) {
+// The rock type's colour at uv in a cover map: the type is a category (alpha's top bits), so it is never filtered
+// as a number; the four texels round uv each give their type's colour, weighted bilinearly and by their cover (a
+// texel with no stones has no say). Read from the nearest texel alone, the type switched colour along the 8 m texels'
+// edges: stepped blocks lighter and darker over the open ground. Manual bilinear filtering of an index map, as
+// index-map terrains blend their material ids (Terrain3D's shader design: four control-map reads, weighted by hand).
+vec3 tm_gc_type_color(sampler2D m, vec2 uv) {
+	ivec2 sz = textureSize(m, 0);
+	vec2 t = clamp(uv, 0.0, 1.0) * vec2(sz) - 0.5;
+	vec2 b = floor(t);
+	vec2 f = t - b;
+	vec3 c = vec3(0.0);
+	float w = 0.0;
+	for (int j = 0; j < 2; j++) {
+		for (int i = 0; i < 2; i++) {
+			ivec2 q = clamp(ivec2(b) + ivec2(i, j), ivec2(0), sz - 1);
+			vec4 s = texelFetch(m, q, 0);
+			float wb = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y) * (s.r + s.g + s.b + 1e-3);
+			c += tm_gc_colors[clamp(int(s.a * 255.0 + 0.5) / 32, 0, 7)] * wb;
+			w += wb;
+		}
+	}
+	return c / max(w, 1e-6);
+}
+
+// The cover (rgb: pebbles, gravel, fine, as area fractions) and the stones' colour at xz: the near map, faded into the
+// far one over its outer eighth.
+vec3 tm_gc_cover(vec2 xz, out vec3 stone) {
 	vec2 un = (xz - tm_gc_near_rect.xy) / tm_gc_near_rect.zw;
 	vec2 uf = (xz - tm_gc_far_rect.xy) / tm_gc_far_rect.zw;
 	vec2 en = min(un, 1.0 - un);
@@ -454,11 +482,10 @@ vec3 tm_gc_cover(vec2 xz, out int type) {
 	vec2 ef = min(uf, 1.0 - uf);
 	float wf = smoothstep(0.0, 0.03, min(ef.x, ef.y));
 	vec3 c = texture(tm_gc_far, uf).rgb * wf;
+	stone = wn < 1.0 ? tm_gc_type_color(tm_gc_far, uf) : vec3(0.0);
 	if (wn > 0.0) {
 		c = mix(c, texture(tm_gc_near, un).rgb, wn);
-		type = int(texelFetch(tm_gc_near, ivec2(clamp(un, 0.0, 0.999) * vec2(textureSize(tm_gc_near, 0))), 0).a * 255.0 + 0.5) / 32;
-	} else {
-		type = int(texelFetch(tm_gc_far, ivec2(clamp(uf, 0.0, 0.999) * vec2(textureSize(tm_gc_far, 0))), 0).a * 255.0 + 0.5) / 32;
+		stone = mix(stone, tm_gc_type_color(tm_gc_near, un), wn);
 	}
 	return c * 0.5;
 }
@@ -2691,10 +2718,10 @@ void fragment() {
 		float gc_d = length(gc_v);
 		vec3 gc_hid = smoothstep(tm_gc_reach - 0.25 * tm_gc_band, tm_gc_reach + 0.75 * tm_gc_band, vec3(gc_d));
 		if (max(gc_hid.x, max(gc_hid.y, gc_hid.z)) > 0.0) {
-			int gc_type;
+			vec3 gc_type_col;
 			// Patchy below the map's metre (two octaves): a deposit is never an even smear.
 			float gc_patch = 0.7 + 0.45 * tm_gc_noise(wp.xz * 0.9) + 0.2 * (tm_gc_noise(wp.xz * 3.1 + 7.0) - 0.5);
-			vec3 gc_cov = tm_gc_cover(wp.xz, gc_type) * gc_hid * gc_patch;
+			vec3 gc_cov = tm_gc_cover(wp.xz, gc_type_col) * gc_hid * gc_patch;
 			// Where a deposit thins out its edge is ragged, not a smooth fade: the thin cover is cut by the same patch
 			// noise (with a finer octave), so the aggregate's edge breaks up as the stones' own does.
 			float gc_rag = tm_gc_noise(wp.xz * 0.6 + 3.0) - 0.5 + 0.6 * (tm_gc_noise(wp.xz * 1.7 + 11.0) - 0.5);
@@ -2721,7 +2748,7 @@ void fragment() {
 					gc_back = max(dot(normalize(lf + 1e-5), normalize(vf + 1e-5)), 0.0) * min(gc_ts / 2.0, 1.0);
 				}
 				// The grains carry the ground's dust (as the field's own grains do: half their colour from far off).
-				vec3 gc_stone = mix(tm_gc_colors[clamp(gc_type, 0, 7)], albedo, 0.5);
+				vec3 gc_stone = mix(gc_type_col, albedo, 0.5);
 				vec3 gc_n = vec3(0.0);
 				float gc_any = 0.0;
 				float gc_shade = 1.0;
@@ -3166,8 +3193,15 @@ void fragment() {
 		// layer's top (dominant height x closure) is a surface of its own: its slope across stand edges and gaps tilts
 		// the normal, so edges catch the sun or fall into shade. tm_canopy_shade: crowns seen across the slope show
 		// their shaded sides and the gaps between them darker than the crowns' colour from above.
+		// canopy_start_from_trees: the band is whole where the trees' thinned tail ends (the ground under the tail is
+		// crowned too, under the trees), fading in over at most half that reach.
+		c += canopy_start_from_trees ? R"(	float cn_fade = vegetation_tree_reach > 0.0 ? min(tm_canopy_fade, 0.5 * vegetation_tree_reach) : tm_canopy_fade;
+	float cn_start = vegetation_tree_reach > 0.0 ? vegetation_tree_reach - cn_fade : tm_canopy_start;
+)" : R"(	float cn_fade = tm_canopy_fade;
+	float cn_start = tm_canopy_start;
+)";
 		c += R"(	if (terrain_canopy_rect.z > 0.0) {
-		float cn_t = smoothstep(tm_canopy_start, tm_canopy_start + tm_canopy_fade, length(wp - CAMERA_POSITION_WORLD));
+		float cn_t = smoothstep(cn_start, cn_start + cn_fade, length(wp - CAMERA_POSITION_WORLD));
 		vec2 cn_uv = (wp.xz - terrain_canopy_rect.xy) / terrain_canopy_rect.zw;
 		if (cn_t > 0.0 && all(greaterThanEqual(cn_uv, vec2(0.0))) && all(lessThanEqual(cn_uv, vec2(1.0)))) {
 			vec4 cn_m = textureLod(terrain_canopy_map, cn_uv, 0.0);
@@ -3742,6 +3776,12 @@ MAT_SETTER(float, far_fade, MAX(p_value, 1.0f))
 MAT_SETTER(float, canopy_start, MAX(p_value, 0.0f))
 MAT_SETTER(float, canopy_fade, MAX(p_value, 1.0f))
 MAT_SETTER(float, canopy_shade, CLAMP(p_value, 0.0f, 1.0f))
+void TerrainMaterial3D::set_canopy_start_from_trees(bool p_value) {
+	canopy_start_from_trees = p_value;
+	update_shader();
+	_update_params();
+}
+
 void TerrainMaterial3D::set_canopy_far_enabled(bool p_value) {
 	canopy_far_enabled = p_value;
 	update_shader();
@@ -3933,6 +3973,7 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_PROP(Variant::FLOAT, far_fade, get_far_fade, PROPERTY_HINT_RANGE, "1,2000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::BOOL, far_start_from_vegetation, is_far_start_from_vegetation, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::BOOL, canopy_far_enabled, is_canopy_far_enabled, PROPERTY_HINT_NONE, "")
+	BIND_PROP(Variant::BOOL, canopy_start_from_trees, is_canopy_start_from_trees, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::FLOAT, canopy_start, get_canopy_start, PROPERTY_HINT_RANGE, "0,20000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::FLOAT, canopy_fade, get_canopy_fade, PROPERTY_HINT_RANGE, "1,5000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::FLOAT, canopy_shade, get_canopy_shade, PROPERTY_HINT_RANGE, "0,1,0.01")
@@ -3959,12 +4000,35 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(OVERLAY_BARE_COLD);
 	BIND_ENUM_CONSTANT(OVERLAY_SNOW);
 	BIND_ENUM_CONSTANT(OVERLAY_MAX);
+
+	// Every instance builds its own shader, which is not a default: without this the default-value cache would
+	// hold the first instance's (and warn about an instantiated object as a default).
+	ADD_PROPERTY_DEFAULT("shader", Variant());
+}
+
+// The shader is generated from this material's own properties, but a scene stores it like any ShaderMaterial's,
+// so loading one saved by an older build sets stale GLSL that hides every later change to the generated code.
+// On any shader that is not this material's own: take it when it holds the code these properties generate (a
+// duplicate() copy, which shares its source's shader), else go back to the own shader with fresh parameters.
+void TerrainMaterial3D::_keep_own_shader() {
+	const Ref<Shader> current = get_shader();
+	if (current == shader) {
+		return;
+	}
+	const String code = get_shader_code();
+	if (current.is_valid() && current->get_code() == code) {
+		shader = current;
+		return;
+	}
+	set_shader(shader);
+	update_shader();
 }
 
 TerrainMaterial3D::TerrainMaterial3D() {
 	shader.instantiate();
 	set_shader(shader);
 	update_shader();
+	connect_changed(callable_mp(this, &TerrainMaterial3D::_keep_own_shader), CONNECT_DEFERRED);
 }
 
 TerrainMaterial3D::~TerrainMaterial3D() {

@@ -1180,6 +1180,7 @@ varying float v_trod; // Trodden flat on a worn path (its rest lean past any swa
 
 uniform float color_variation;
 uniform float fibre_shading = 0.8;
+uniform float blade_arch = 0.0;
 )";
 		code += GRASS_COLOR_CODE;
 		code += VegetationLight::SHADER_CODE;
@@ -1552,7 +1553,26 @@ void vertex() {
 	vec3 mid = vec3(0.0, h * 0.62 * cos(ang * 0.35), 0.0) + vec3(dir.x, 0.0, dir.y) * h * 0.18 * sin(ang);
 	vec3 p = 2.0 * t * (1.0 - t) * mid + t * t * tip;
 	vec3 tangent = normalize(2.0 * (1.0 - t) * mid + 2.0 * t * (tip - mid) + vec3(0.0, 1e-4, 0.0));
+	// Long leaves arch over (blade_arch; docs/ideas/grass.md, "Arching leaves"): a leaf is a cantilever under its own
+	// weight, its tip deflection growing with the cube of its length (Niklas 1992), so past about 30 cm the lamina
+	// turns over and its tip hangs (Imperata, Miscanthus: leaves to 1 m, GrassBase). The blade then follows a circular
+	// arc of its own length (length preserving, as the bend above) from a stiff base at a third of the lean to a tip
+	// turned past it by the arch; the wind still sets the lean, so the arch rides on it. A blade's own curvature as
+	// well as its tilt (Ghost of Tsushima, Wohllaib GDC 2021).
+	if (blade_arch > 0.0 && v_hay < 0.0) {
+		float arch = blade_arch * (0.5 + fract(rnd * 23.7)) * smoothstep(0.15, 0.8, h) * 1.6;
+		float b0 = ang * 0.3;
+		float b1 = min(ang + arch, 2.5);
+		float db = b1 - b0;
+		float bt = b0 + db * t;
+		vec2 arc = abs(db) > 1e-3 ? vec2(cos(b0) - cos(bt), sin(bt) - sin(b0)) / db : vec2(sin(b0), cos(b0)) * t;
+		p = (vec3(dir.x, 0.0, dir.y) * arc.x + vec3(0.0, arc.y, 0.0)) * h;
+		tangent = vec3(dir.x * sin(bt), cos(bt), dir.y * sin(bt));
+	}
 	vec3 across = bed_face_up > 0.5 ? vec3(dir.y, 0.0, -dir.x) : vec3(1.0, 0.0, 0.0);
+	if (blade_arch > 0.0 && v_hay < 0.0) {
+		across = vec3(dir.y, 0.0, -dir.x); // An arched leaf turns its face up, its width across its bending plane.
+	}
 	// Nearly parallel edges, then a short taper to the tip, as a real leaf blade.
 	float taper = 1.0 - 0.9 * t * t;
 	p += across * side * w * taper;
@@ -1862,6 +1882,7 @@ void fragment() {
 	_publish_mow();
 	material->set_shader_parameter("view_facing", view_facing);
 	material->set_shader_parameter("fibre_shading", fibre_shading);
+	material->set_shader_parameter("blade_arch", blade_arch);
 	material->set_shader_parameter("fade_band", fade_band);
 	material->set_shader_parameter("ring_band", ring_band);
 	material->set_shader_parameter("ground_data_map", ground_data_tex);
@@ -7293,6 +7314,13 @@ void GrassField3D::set_fibre_shading(float p_amount) {
 	}
 }
 
+void GrassField3D::set_blade_arch(float p_arch) {
+	blade_arch = CLAMP(p_arch, 0.0f, 1.0f);
+	if (material.is_valid()) {
+		material->set_shader_parameter("blade_arch", blade_arch);
+	}
+}
+
 void GrassField3D::set_ground_tint(const Color &p_color) {
 	ground_tint = p_color;
 	ground_baked = false;
@@ -7619,7 +7647,7 @@ void GrassField3D::_notification(int p_what) {
 					wc->connect(SNAME("exclusions_changed"), cb);
 				}
 			}
-			exclusions.read(WorldExclusion3D::KIND_GRASS);
+			exclusions.read(WorldExclusion3D::KIND_GRASS, get_instance_id());
 			add_to_group(SNAME("grass_trample_field")); // keeps the trample field (VegetationField3D stands in without one)
 			_hay_register();
 			if (!meadows.is_empty()) {
@@ -7781,7 +7809,7 @@ void GrassField3D::_follow_holes(TerrainDataMap3D *p_map) {
 }
 
 void GrassField3D::_on_exclusions_changed(const Rect2 &p_area) {
-	exclusions.read(WorldExclusion3D::KIND_GRASS);
+	exclusions.read(WorldExclusion3D::KIND_GRASS, get_instance_id());
 	for (KeyValue<Vector2i, Tile> &kv : tiles) {
 		if (Rect2(Vector2(kv.key) * tile_size, Vector2(tile_size, tile_size)).intersects(p_area)) {
 			kv.value.generation = generation - 1; // built again, the old one drawn until then
@@ -8338,6 +8366,7 @@ void GrassField3D::_bind_methods() {
 	GRASS_BIND(set_blade_segments, get_blade_segments, "segments")
 	GRASS_BIND(set_view_facing, get_view_facing, "facing")
 	GRASS_BIND(set_fibre_shading, get_fibre_shading, "amount")
+	GRASS_BIND(set_blade_arch, get_blade_arch, "arch")
 	ClassDB::bind_method(D_METHOD("set_still_shot", "enabled"), &GrassField3D::set_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_shot"), &GrassField3D::is_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_frozen"), &GrassField3D::is_still_frozen);
@@ -8442,6 +8471,7 @@ void GrassField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "view_facing", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_view_facing", "get_view_facing");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "still_shot"), "set_still_shot", "is_still_shot");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fibre_shading", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_fibre_shading", "get_fibre_shading");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "blade_arch", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_blade_arch", "get_blade_arch");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lean", PROPERTY_HINT_RANGE, "0,1.4,0.01,radians_as_degrees"), "set_lean", "get_lean");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "base_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_base_color", "get_base_color");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "tip_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_tip_color", "get_tip_color");

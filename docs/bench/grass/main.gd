@@ -47,7 +47,10 @@ extends Node3D
 #   --hay=D          the meadow round the camera mown D days ago (GrassField3D.hay_meadows): 0 swaths, 1-2 tedded,
 #                    3 windrows, 4 and on stubble growing back; --hay-rain=MM: rained on while it lay (dull, bleached)
 #   --out=path.png   save the last frame
-#   --clip=dir       save every frame from 20 on as PNGs (for a GIF)
+#   --clip=dir       save every frame from 20 (or --clip-from=N) on as PNGs (for a GIF); runs
+#                    itself with --fixed-fps 12 unless given one
+#                    so each frame steps 1/12 s: a cloud frame takes
+#                    about 20 s, and on the real-time clock every frame jumped 20 s of wind and flutter ahead (jitter)
 #   --layers=0       only the tall blades (no undercoat, ground tint, view facing, clover, flowers)
 #   --close          the closer view used by --trample
 #   --ruts           with a GroundSurface3D of wet soil: a pair of tyre ruts in the close view; the blades lie
@@ -81,6 +84,10 @@ extends Node3D
 #   --deer-bed       looks at the freshest deer bed near the default view (GrassField3D.deer_beds), from 3 m off and 1.6 m up
 #                    (the bed's day: --day's, else 180; GRASS_DEER_DAY=D another)
 #   --bamboo         running bamboo groves in the meadow (PlantGenerator.make_bamboo)
+#   --bamboo-shot    with --bamboo: the bamboo meadow test shot (a reference clip): from 0.5 m at a grove's downwind
+#                    edge looking out over the meadow, the culms overhead at the left, a storm sky
+#                    (WeatherSkyMaterial), low mist (height fog), a dark AgX grade and depth of field; use --weather
+#                    --wind=7,0 and a portrait --resolution
 #   --fog            flowering Yorkshire fog in drifts through the meadow (PlantGenerator.make_flowering_grasses, by the
 #                    season of --day: heads from late May, seed heads into August)
 #   --grazed         the tall grass grazed short (5 to 14 cm), as on upland pasture
@@ -137,6 +144,7 @@ static var steep := false # --steep: a 35 degree hillside (GrassField3D.terracet
 var frames := 20
 var out := ""
 var clip := ""
+var clip_from := 20 # --clip-from=N: the first frame the clip saves (time for leaves and gusts to build up first).
 var n := 0
 var dm: TerrainDataMap3D
 var grass: GrassField3D
@@ -154,6 +162,7 @@ var flood := Vector2(-1, 10) # --flood: metres over the pond, days since
 var season_map: WeatherMap3D
 var bench_season := {}
 var fog := false # --fog: PlantGenerator.make_flowering_grasses in the meadow.
+var bamboo_shot := false # --bamboo-shot: the bamboo meadow test shot (see the header).
 var bamboo := false # --bamboo: PlantGenerator.make_bamboo groves in the meadow, with LeafFall3D tearing their leaves off.
 var cam: Camera3D
 var fails := 0
@@ -277,6 +286,35 @@ static func height(x: float, z: float) -> float:
 		return bed + 1.1 * smoothstep(1.5, 4.5, d) + 0.05 * maxf(d - 4.5, 0.0) + 0.25 * sin(x * 0.08) * cos(z * 0.06) * smoothstep(4.0, 10.0, d)
 	return 0.6 * sin(x * 0.08) * cos(z * 0.06) + 0.4 * sin((x + z) * 0.05) + 0.02 * (x * x + (z + 12.0) * (z + 12.0)) / 40.0 - 0.6
 
+# Clips step a fixed time a frame. Shader TIME, wind and physics follow the wall clock otherwise, and a cloud
+# frame takes about 20 s, so a clip jitters. With no --fixed-fps or --write-movie given to the engine, the bench
+# runs itself again with --fixed-fps N (BENCH_WALL_CLOCK=1 keeps the real-time clock).
+func _relaunch_fixed_fps(p_fps: int) -> bool:
+	# The engine keeps the arguments it read to itself (OS.get_cmdline_args has none of them): Linux lists them all.
+	var pf := FileAccess.open("/proc/self/cmdline", FileAccess.READ)
+	var raw := pf.get_buffer(1 << 20) if pf else PackedByteArray()
+	if raw.is_empty():
+		push_warning("clip on the real-time clock: pass --fixed-fps %d to the engine (before the --)" % p_fps)
+		return false
+	var cl := PackedStringArray()
+	var start := 0
+	for i in raw.size():
+		if raw[i] == 0:
+			cl.append(raw.slice(start, i).get_string_from_utf8())
+			start = i + 1
+	cl.remove_at(0)
+	if cl.has("--fixed-fps") or cl.has("--write-movie") or OS.get_environment("BENCH_WALL_CLOCK") == "1":
+		return false
+	var full := PackedStringArray(["--fixed-fps", str(p_fps)])
+	full.append_array(cl)
+	print("clip: running again with --fixed-fps %d" % p_fps)
+	var output := []
+	var code := OS.execute(OS.get_executable_path(), full, output, true)
+	for o in output:
+		printraw(o)
+	get_tree().quit(code)
+	return true
+
 func _ready() -> void:
 	if OS.get_environment("GRASS_BARE") == "0":
 		# The before frame for drylands: the fields ignore the climate's bare soil patches (climate_bare).
@@ -336,6 +374,9 @@ func _ready() -> void:
 		elif a == "--grazed": grazed = true
 		elif a == "--fog": fog = true
 		elif a == "--bamboo": bamboo = true
+		elif a == "--bamboo-shot":
+			bamboo = true
+			bamboo_shot = true
 		elif a == "--path": path_passes = 3000.0
 		elif a.begins_with("--path="): path_passes = float(a.get_slice("=", 1))
 		elif a.begins_with("--burn="): burn_age = float(a.get_slice("=", 1))
@@ -422,9 +463,12 @@ func _ready() -> void:
 		elif a.begins_with("--tundra="): tundra = float(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--clip="): clip = a.substr(7)
+		elif a.begins_with("--clip-from="): clip_from = int(a.substr(12))
 		elif a.begins_with("--wind="):
 			var p := a.substr(7).split(",")
 			wind = Vector2(float(p[0]), float(p[1]))
+	if not clip.is_empty() and _relaunch_fixed_fps(12):
+		return
 	if season_day > 0:
 		season_map = WeatherMap3D.new()
 		season_map.name = "Season"
@@ -502,6 +546,16 @@ func _ready() -> void:
 		grass.radius = float(OS.get_environment("GRASS_RADIUS")) # Which level of detail the far-match region sees.
 	if grazed:
 		grass.blade_height = Vector2(0.05, 0.14) # Grazed pasture: bracken stands over a short sward.
+	if bamboo_shot:
+		# The reference's sward: a tall rank meadow of long arching leaves, the camera at 0.5 m inside it (cogon
+		# grass, Imperata cylindrica: leaves 3 to 100 cm by 2 to 20 mm, culms to 1.2 m; Kew GrassBase).
+		grass.blade_height = Vector2(0.3, 0.8)
+		grass.blade_width = 0.011
+		grass.blade_arch = 0.75
+		grass.lean = 0.55
+		grass.blade_segments = 6
+		grass.base_color = Color(0.04, 0.08, 0.025) # Dark at the foot, yellow-green at the lit tips (the clip's sward).
+		grass.tip_color = Color(0.3, 0.42, 0.1)
 	if grass_density > 0.0:
 		grass.density = grass_density
 	if OS.get_environment("GRASS_DIAG").contains("vf1"):
@@ -632,6 +686,13 @@ func _ready() -> void:
 			lf.name = "LeafFall"
 			lf.wind_shed = 80.0
 			lf.shed_rate = 3.0 # A gale stripping the groves: at 0.05 only about 10 leaves a frame left 670 crowns, and a 12 m/s wind takes a leaf across the frame in half a second (the scene sets its own).
+			if bamboo_shot:
+				# At 7 m/s the gusts tear about a tenth as many as at 12 (wind_shed's cube): the clip's steady stream.
+				lf.shed_rate = 20.0 # At true speed (fixed 1/12 s frames) 7 left about 5 leaves in the frame.
+				# The budget on the groves round the eye (the near grove's leaves cross the frame), not spread over every
+				# crown out to 60 m where most leaves are a pixel or out of view.
+				lf.range = 30.0
+				lf.max_leaves = 6000
 			add_child(lf)
 			lf.vegetation_field = lf.get_path_to(cover)
 		if far_cover:
@@ -721,6 +782,25 @@ func _ready() -> void:
 	if weather:
 		var wm := WeatherMap3D.new()
 		wm.wind_speed = wind.length()
+		if bamboo_shot:
+			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
+			# At 7 m/s the wind barely draws the cloud out, so cloud_wind_stretch 3 (about 1.3).
+			wm.cloud_regime_from_weather = false
+			wm.cloud_cover = 0.65 # Broken: the reference's blue gaps and bright band under the deck.
+			wm.cloud_type = 0.3
+			wm.cloud_variation = 0.5
+			wm.cloud_scale = 15000.0
+			wm.cloud_density = 1.5
+			wm.mid_cloud_cover = 0.0
+			wm.humidity = 0.6
+			wm.cloud_wind_stretch = 3.0
+			wm.eddy_size = 8.0
+			# No valley fog: the shot's eye stands in the low ground by the bench pond, where the fog pools a metre deep
+			# and hid every grove past 15 m (the clip's haze is a thin veil far off, not a fog bank round the eye).
+			wm.valley_fog = false
+			wm.rain_curtains = false # No rain in the clip: the deck's showers stay off the shot's air.
+			if OS.get_environment("GRASS_DIAG").contains("noaerosol"):
+				wm.aerosol_haze = false
 		add_child(wm)
 
 	# Soil, tinted towards the grass where grass grows (GrassField3D.get_ground_shader_code()).
@@ -803,6 +883,36 @@ void fragment() {
 	env.pathtracing_sky_shader_enabled = true
 	env.pathtracing_samples_per_pixel = spp
 	env.pathtracing_max_bounces = 2
+	if bamboo_shot:
+		# The sun low ahead and to the right (the view looks toward +x, +z on its right): the greens lit from the
+		# side, a bright horizon under a dark sky.
+		sun_yaw = 65.0
+		sun_elev = 30.0
+		# The storm sky: the engine's weather sky, heavy cover, drawn whole each frame (no reprojection to settle).
+		var ws := WeatherSkyMaterial.new()
+		ws.cloud_reprojection = false
+		ws.set_shader_parameter("cloud_cover", 0.6)
+		ws.set_shader_parameter("cloud_steps", 128)
+		sky.sky_material = ws
+		# Haze over the meadow: distance fog, light enough that the far groves show through it as the clip's tree
+		# mass does. Godot's height fog takes 1 - exp((y - fog_height) * height_density) below fog_height whatever
+		# the distance, so it sits just under the eye's ground (set again once the eye is placed): only the lower
+		# ground off in the distance takes it, never the sward round the eye.
+		env.fog_enabled = true
+		env.fog_light_color = Color(0.68, 0.76, 0.78)
+		env.fog_density = 0.0015
+		env.fog_height = height(0, 0) - 0.2
+		env.fog_height_density = 0.3
+		env.fog_sky_affect = 0.0
+		env.fog_sun_scatter = 0.15
+		if OS.get_environment("GRASS_DIAG").contains("nofog"):
+			env.fog_enabled = false
+		# The grade: a little more contrast, a little less saturation. No colour ramp: a per-channel 1D ramp pulled
+		# the greens to teal (the clip's grass stays yellow-green under its blue sky).
+		env.adjustment_enabled = true
+		env.adjustment_brightness = 1.0
+		env.adjustment_contrast = 1.15
+		env.adjustment_saturation = 0.9
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -1601,6 +1711,11 @@ func _cover_biome() -> Biome:
 		# Bamboo groves first: the culms claim their ground before the meadow's plants.
 		var bam: Array = PlantGenerator.make_bamboo(4, not notex, bench_season)
 		(bam[0] as PlantSpecies).patch_cover = 0.2 # A few groves in the meadow, not a bamboo forest (cloud renders).
+		if bamboo_shot:
+			# The reference clip's meadow: groves all round it, one long arching sward and low herbs under it, no tall
+			# flowers standing out of it.
+			(bam[0] as PlantSpecies).patch_cover = 0.45
+			b.species = [plantain, clover]
 		b.species = bam + b.species
 	if graze >= 0.0:
 		# Deer grazing (PlantSpecies.RULE_BROWSE, as make_floor's sets): the tall grasses and palatable herbs go where
@@ -3102,7 +3217,103 @@ func _process(dt: float) -> void:
 						near += 1
 				print("GRASS_BAMBOO %d culms, %d within 30 m, nearest %.1f m" % [bp.size(), near, nearest])
 				# GRASS_BAMBOO_LOOK=1: turn the view so the nearest grove frames its left side (the bamboo meadow shot).
-				if OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
+				if bamboo_shot and bp.size() > 0:
+					# The grove's downwind edge (the wind blows toward +x), looking out over the meadow downwind and a
+					# little up, the culms overhead at the left, their torn leaves flying past against the sky.
+					# An edge culm: none ahead of it toward +x within 25 m and 8 m to the side (open meadow beyond),
+					# the nearest such to the default eye.
+					# The eye a few metres inside a grove's edge, its edge culm 15 degrees left of the view (its crown
+					# framing the left side), looking out over open meadow (no culm 6 to 22 m ahead in the frame's
+					# middle) at another grove 25 to 70 m off across it (the clip's far tree mass), and downwind
+					# (within 60 degrees of +x) so the torn leaves fly across the frame. The nearest such to the
+					# default eye; the nearest open edge if none has a grove across.
+					var bn: Array = [] # Culms within 110 m of the eye: the search is quadratic in them.
+					for q in bp:
+						if Vector2(q.x - cam.global_position.x, q.z - cam.global_position.z).length() < 110.0:
+							bn.append(q)
+					var eye0 := Vector2(cam.global_position.x, cam.global_position.z)
+					bn.sort_custom(func(u, v): return Vector2(u.x, u.z).distance_squared_to(eye0) < Vector2(v.x, v.z).distance_squared_to(eye0))
+					var edge: Vector3 = bp[0]
+					var at2 := Vector2(edge.x - 3.5, edge.z + 2.2)
+					var look2 := Vector2(1.0, -0.3).normalized()
+					var best_far := -1
+					# The eye out in the meadow beside the grove (no culm within 1.8 m: one beside the lens sweeps its crown
+					# across the view), the edge culm 3 to 5 m off and 15 degrees left of the view.
+					var cells := {} # Culms by 2 m cell: the clearance test first, the full search only where it passes.
+					for r in bn:
+						var ck := Vector2i(floori(r.x / 2.0), floori(r.z / 2.0))
+						if not cells.has(ck):
+							cells[ck] = []
+						cells[ck].append(Vector2(r.x, r.z))
+					for need in [15, 0]:
+						for qi in bn.size():
+							var q: Vector3 = bn[qi]
+							for dist in [4.0, 3.0, 5.0]:
+								for yaw in [-15.0, 0.0, 15.0, -30.0, 30.0, -45.0, 45.0]:
+									var lk: Vector2 = Vector2(1.0, 0.0).rotated(deg_to_rad(float(yaw)))
+									var to_q: Vector2 = lk.rotated(deg_to_rad(-15.0)) # 15 degrees left of the view (-z is left of +x).
+									var cand: Vector2 = Vector2(q.x, q.z) - to_q * float(dist)
+									var clear := true
+									var cc := Vector2i(floori(cand.x / 2.0), floori(cand.y / 2.0))
+									for gx in range(-1, 2):
+										for gz in range(-1, 2):
+											for r2 in cells.get(cc + Vector2i(gx, gz), []):
+												if (r2 as Vector2).distance_to(cand) < 1.8:
+													clear = false
+									if not clear:
+										continue
+									var ok := true
+									var far := 0
+									for r in bn:
+										var rel: Vector2 = Vector2(r.x, r.z) - cand
+										var ahead: float = rel.dot(lk)
+										var lat: float = absf(rel.dot(Vector2(-lk.y, lk.x)))
+										if rel.length() < 1.8 or (ahead > 0.2 and ahead < 3.0 and lat < 0.25 + 0.3 * ahead) or (ahead > 6.0 and ahead < 22.0 and lat < 0.15 * ahead):
+											ok = false
+											break
+										if ahead > 25.0 and ahead < 70.0 and lat < 0.2 * ahead:
+											far += 1
+									if ok and far >= need:
+										edge = q
+										at2 = cand
+										look2 = lk
+										best_far = far
+										break
+								if best_far >= 0:
+									break
+							if best_far >= 0:
+								break
+						if best_far >= 0:
+							break
+					print("GRASS_BAMBOO_EDGE %d culms of a grove across the meadow" % best_far)
+					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.5, at2.y)
+					cam.look_at(cam.global_position + Vector3(look2.x, 0.22 * 1.044, look2.y))
+					# The mist lies in the meadow round the eye (its height from the ground there, not the map's centre).
+					var wenv := cam.get_world_3d().environment
+					if wenv and wenv.fog_enabled:
+						wenv.fog_height = height(at2.x, at2.y) - 0.2
+					cam.fov = 72.0
+					# What the view holds of the groves: culm tops (5 m up) in the frame, by distance.
+					var seen := [0, 0, 0]
+					for q in bn:
+						var top := Vector3(q.x, q.y + 5.0, q.z)
+						if cam.is_position_in_frustum(top):
+							var dd := top.distance_to(cam.global_position)
+							seen[0 if dd < 10.0 else (1 if dd < 30.0 else 2)] += 1
+							if dd > 30.0 and OS.get_environment("GRASS_DIAG").contains("bamboo"):
+								print("GRASS_BAMBOO_FAR %.0f m at %s" % [dd, cam.unproject_position(top)])
+					print("GRASS_BAMBOO_VIEW eye %s edge %s culm tops in frame: %d under 10 m, %d 10-30 m, %d past 30 m" % [cam.global_position, edge, seen[0], seen[1], seen[2]])
+					# Depth of field: the near grass and the far meadow soft (the clip's lens).
+					var ca := CameraAttributesPractical.new()
+					ca.dof_blur_near_enabled = true
+					ca.dof_blur_near_distance = 0.6
+					ca.dof_blur_near_transition = 0.5
+					ca.dof_blur_far_enabled = true
+					ca.dof_blur_far_distance = 40.0 # The grove across the meadow soft but legible, as the clip's tree mass.
+					ca.dof_blur_far_transition = 40.0
+					ca.dof_blur_amount = 0.08
+					cam.attributes = ca
+				elif OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
 					var best: Vector3 = bp[0]
 					for q in bp:
 						if Vector2(q.x - cam.global_position.x, q.z - cam.global_position.z).length() < Vector2(best.x - cam.global_position.x, best.z - cam.global_position.z).length():
@@ -3250,6 +3461,12 @@ func _process(dt: float) -> void:
 		var dl := grass.dry_color.srgb_to_linear()
 		var hand := bl.lerp(tl, 0.65).lerp(dl, grass.dryness * 0.35) * 0.355
 		RenderingServer.global_shader_parameter_set("grass_ground_far", Vector4(hand.r, hand.g, hand.b, 1.0))
+	if bamboo_shot and n == 20:
+		var fe := get_viewport().get_camera_3d().get_world_3d().environment
+		for wn in get_children():
+			if wn is WeatherMap3D:
+				print("GRASS_BAMBOO_RAIN %.2f mm/h, extinction %.4f /m" % [wn.get_rain_at(cam.global_position), wn.get_precipitation_extinction_at(cam.global_position)])
+		print("GRASS_BAMBOO_AIR fog %s %.4f /m aerial %.2f height %.2f, volumetric %s %.4f /m" % [fe.fog_enabled, fe.fog_density, fe.fog_aerial_perspective, fe.fog_height, fe.volumetric_fog_enabled, fe.volumetric_fog_density])
 	if bamboo and n % 10 == 0 and has_node("LeafFall"):
 		var lfn: LeafFall3D = get_node("LeafFall")
 		# Leaves in the air in the frame, and those within 15 m of the eye.
@@ -3268,9 +3485,11 @@ func _process(dt: float) -> void:
 				if lp.distance_to(cam.global_position) < 15.0:
 					near_frame += 1
 		print("GRASS_BAMBOO_LEAVES frame %d: crowns %d kinds %d leaves %d lifted %d, in the air %d (mean %.1f m up), in frame %d, within 15 m %d" % [n, lfn.get_crown_count(), lfn.get_kind_count(), lfn.get_leaf_count(), lfn.get_lifted_count(), in_air, air_h / maxf(in_air, 1), in_frame, near_frame])
-	if not clip.is_empty() and n >= 20:
+	if not clip.is_empty() and n == clip_from and get_process_delta_time() > 0.25:
+		push_warning("--clip on the real-time clock (%.1f s a frame): the clip will jitter; pass --fixed-fps 12" % get_process_delta_time())
+	if not clip.is_empty() and n >= clip_from:
 		await RenderingServer.frame_post_draw
-		get_viewport().get_texture().get_image().save_png(clip.path_join("f%03d.png" % (n - 20)))
+		get_viewport().get_texture().get_image().save_png(clip.path_join("f%03d.png" % (n - clip_from)))
 		if n >= frames:
 			get_tree().quit()
 		return

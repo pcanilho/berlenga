@@ -1,6 +1,6 @@
 # Vanilla Godot fixes worth picking before the next NVIDIA sync
 
-Status: proposal. Nothing is picked yet; picks wait for approval.
+Status: tiers 1 to 5 picked on 2026-11-30 (see "What went in" at the end).
 Date: 2026-11-30.
 
 ## Where the bases stand
@@ -109,3 +109,27 @@ Worth it only where scenes still run on Jolt.
 One commit per PR, `git cherry-pick -m 1 -x`, subject kept, body naming the vanilla PR and its author. Clang
 syntax pass on touched C++ (plain and `-DREAL_T_IS_DOUBLE`), full build, then the editor bench
 (`docs/bench/editor`) before and after the tier 1 picks.
+
+## What went in (2026-11-30)
+
+- 28 clean picks from tiers 1 to 5, one commit each, subject prefixed `Upstream:`, body naming the vanilla PR,
+  its authors and merge commit.
+- ClassDB: our `c8d72b46d` reverted for #123546 + #124892 (same fix, upstream's shape).
+- `CommandQueueMT`: #124990 merged by hand with our pump-wake change.
+- Dropped: #122996 (Jolt motor state) needs Jolt 5.6's `EMotorState::PositionAndVelocity`; it comes with #121260
+  at the sync.
+- Checked: clang `-fsyntax-only` on every touched file that the editor build compiles (plain and
+  `-DREAL_T_IS_DOUBLE`), full editor build, `docs/bench/editor` check in the editor and the game: all pass.
+
+## Default-value cache reading required virtuals (2026-11-30)
+
+- Before the move to background threads, `ClassDB::class_get_default_property_value()` skipped properties that
+  already had an explicit default (`ADD_PROPERTY_DEFAULT`). Both our old fix (`c8d72b46d`) and upstream's
+  #123546 + #124892 read every property from a bare instance, so the editor's doc cache rebuild made
+  `MultiplayerPeerExtension` and `WebRTCDataChannelExtension` call required virtuals and log errors.
+- Upstream reported it as godotengine/godot#125453 and fixed the symptom in #125495 (16 Nov, after NVIDIA's dev
+  base): those classes are registered virtual, so they are never instantiated. `class_db.cpp` on vanilla master
+  still reads every property.
+- Fork main has both: `b6f5ce42a` (skip explicit defaults again, for any class) and #125495 picked.
+- At the NVIDIA sync: `class_db.cpp` conflicts only in that hunk; keep `b6f5ce42a`'s skip on top of upstream's
+  version. If upstream restores the skip itself, take theirs and drop ours.
