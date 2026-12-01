@@ -3280,7 +3280,8 @@ func _process(dt: float) -> void:
 						cells[ck].append(Vector2(r.x, r.z))
 					var half_w := rad_to_deg(atan(tan(deg_to_rad(36.0)) * 324.0 / 576.0)) # The portrait frame's half width.
 					var split := -half_w + 0.8 * half_w # The left 40 percent ends here.
-					var best_score := -1.0
+					var best_score := -1e9
+					var best_rise := 0.0
 					# The groves' shrub mantle (make_bamboo_edge) is a band about 5 m either side of the edge: the eye
 					# stands out of it in the meadow, so the shrubs and culms make the wall at the left.
 					var mantle := false
@@ -3376,13 +3377,29 @@ func _process(dt: float) -> void:
 											bins[k] = true
 								var cover_left: float = float(bins.size()) / ceil((split + half_w) / 2.0)
 								var score: float = minf(cover_left, 1.0) * 100.0 + minf(far, 30)
+								# The meadow rises to the right: in the clip (frame r0330) the sward's skyline climbs from
+								# 318 px at the frame's centre to 290 px at its right edge, 3.5 degrees over the 22 degrees
+								# out to it. The ground's own skyline here, 2 to 60 m out, against that rise.
+								var eye_y: float = height(cand.x, cand.y) + 0.5
+								var sky_at := func(deg: float) -> float:
+									var dirv: Vector2 = lk.rotated(deg_to_rad(deg))
+									var top := -90.0
+									for sd2 in range(2, 61, 2):
+										var sp: Vector2 = cand + dirv * float(sd2)
+										top = maxf(top, rad_to_deg(atan2(height(sp.x, sp.y) - eye_y, float(sd2))))
+									return top
+								var rise: float = sky_at.call(22.0) - sky_at.call(0.0)
+								# A tie-breaker only (at most a few points): weighed harder, it traded the left wall of culms
+								# for a slope beside a lone shrub, the bench's ground having little relief by its groves.
+								score -= 1.5 * minf(absf(rise - 3.5), 3.5)
 								if score > best_score:
 									best_score = score
 									edge = q
 									at2 = cand
 									look2 = lk
 									best_far = far
-					print("GRASS_BAMBOO_FRAME left-wall cover score %.0f" % best_score)
+									best_rise = rise
+					print("GRASS_BAMBOO_FRAME left-wall cover score %.0f, skyline rise to the right %.1f deg (clip 3.5)" % [best_score, best_rise])
 					print("GRASS_BAMBOO_EDGE %d culms of a grove across the meadow" % best_far)
 					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.5, at2.y)
 					cam.look_at(cam.global_position + Vector3(look2.x, 0.22 * 1.044, look2.y))
