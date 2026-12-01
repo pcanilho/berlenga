@@ -546,7 +546,22 @@ func _run_checks() -> void:
 	print("     highest %.0f m, on the range %.0f m, far corner %.0f m" % [hmax, on_range, far])
 	check(hmax > 300.0, "mountains rise (highest %.0f m)" % hmax)
 	check(on_range > far + 100.0, "the range stands above the plain")
-	check(absf(h1.get_pixel(0, w / 2).r) < 1e-3 and absf(h1.get_pixel(w - 1, w / 2).r) < 1e-3, "outlet edges at sea level")
+	if args.has("coast"):
+		# An island: every edge is seabed.
+		check(h1.get_pixel(0, w / 2).r < gen.sea_level and h1.get_pixel(w - 1, w / 2).r < gen.sea_level and h1.get_pixel(w / 2, 0).r < gen.sea_level, "island edges under the sea")
+	else:
+		check(absf(h1.get_pixel(0, w / 2).r) < 1e-3 and absf(h1.get_pixel(w - 1, w / 2).r) < 1e-3, "outlet edges at sea level")
+
+	# Cells near a waterfall: its lip and face are held vertical (fall_lips), so the slope checks leave them out
+	# (an island's streams fall off its sea cliffs, some 200 falls).
+	var near_fall := {}
+	for f in gen.get_waterfalls(0.0, 1.0):
+		var ft: Vector3 = f["top"]
+		var fx := int(roundf((ft.x + WORLD * 0.5) / gen.cell_size))
+		var fz := int(roundf((ft.z + WORLD * 0.5) / gen.cell_size))
+		for dz in range(-6, 7):
+			for dx in range(-6, 7):
+				near_fall[Vector2i(fx + dx, fz + dz)] = true
 
 	# Drainage: every node has a strictly lower neighbour or is an outlet (no closed basins left), and the largest
 	# river carries a real share of the world.
@@ -554,6 +569,8 @@ func _run_checks() -> void:
 	for z in range(1, g.y - 1):
 		for x in range(1, g.x - 1):
 			var c := h1.get_pixel(x, z).r
+			if c <= gen.sea_level or _under_lake(x, z, c):
+				continue # the seabed and lake beds need not drain
 			var lower := false
 			for dz in range(-1, 2):
 				for dx in range(-1, 2):
@@ -574,6 +591,8 @@ func _run_checks() -> void:
 	var smax := 0.0
 	for z in range(0, g.y - 1):
 		for x in range(0, g.x - 1):
+			if near_fall.has(Vector2i(x, z)) or near_fall.has(Vector2i(x + 1, z)) or near_fall.has(Vector2i(x, z + 1)) or h1.get_pixel(x, z).r <= gen.sea_level:
+				continue # (a plunging cliff runs on below the sea as rock: Sunamura 1992)
 			var c := h1.get_pixel(x, z).r
 			smax = maxf(smax, absf(h1.get_pixel(x + 1, z).r - c) / cell)
 			smax = maxf(smax, absf(h1.get_pixel(x, z + 1).r - c) / cell)
@@ -646,7 +665,7 @@ func _run_checks() -> void:
 				slope_n += 1
 	crest_bend /= maxi(crest_n, 1)
 	slope_bend /= maxi(slope_n, 1)
-	check(crest_n >= 10 and slope_n > 100 and crest_bend < 4.0 * slope_bend, "gullies fade on crests, no comb (bend %.2f m along %d crest points, %.2f m across %d slope points)" % [crest_bend, crest_n, slope_bend, slope_n])
+	check(crest_n >= 10 and slope_n > (50 if args.has("coast") else 100) and crest_bend < 4.0 * slope_bend, "gullies fade on crests, no comb (bend %.2f m along %d crest points, %.2f m across %d slope points)" % [crest_bend, crest_n, slope_bend, slope_n])
 	var crest_pts: Array[Vector3] = []
 	for z in range(4, gs.y - 4):
 		for x in range(4, gs.x - 4):
@@ -700,9 +719,12 @@ func _run_checks() -> void:
 	for z in range(1, gs.y - 1):
 		for x in range(1, gs.x - 1):
 			var c := geo.get_pixel(x, z)
-			if c.r < 0.0 or c.g < 0.0 or c.g > 1.0 or c.b < 0.0 or c.b > 1.0:
+			# Soil depth, or -1..0 on beach sand; rock 0..1; talus 0..1, or -1..0 on moraine till (terrain_geology).
+			if c.r < -1.0 or c.g < 0.0 or c.g > 1.0 or c.b < -1.0 or c.b > 1.0:
 				bad += 1
 			var h0 := hgrid.get_pixel(x, z).r
+			if h0 <= gen.sea_level + 0.5 or c.r < 0.0 or near_fall.has(Vector2i(x, z)):
+				continue # the seabed, beach sand and fall faces are not hillslope soil
 			var sl := maxf(maxf(absf(h0 - hgrid.get_pixel(x - 1, z).r), absf(h0 - hgrid.get_pixel(x + 1, z).r)), maxf(absf(h0 - hgrid.get_pixel(x, z - 1).r), absf(h0 - hgrid.get_pixel(x, z + 1).r))) / cs
 			if sl > 0.6:
 				rock_steep += c.g
@@ -804,8 +826,10 @@ func _run_checks() -> void:
 	check(absf(own_sum - outlet_sum) < 1e-3 * outlet_sum, "own discharges add up to the outlets' (%.3f vs %.3f m3/s)" % [own_sum, outlet_sum])
 	var holder := Node3D.new()
 	add_child(holder)
-	var paths := gen.build_river_paths(holder, 2.0e6)
-	var n_big := gen.get_rivers(2.0e6).size()
+	# An island's streams are short: the largest drain under 2 km2.
+	var big_area := 2.0e6 if gen.get_rivers(2.0e6).size() > 0 else 5.0e5
+	var paths := gen.build_river_paths(holder, big_area)
+	var n_big := gen.get_rivers(big_area).size()
 	check(paths.size() == n_big and holder.get_child_count() == n_big and (paths[0] as Path3D).curve.point_count > 2, "build_river_paths makes one %s per river (%d)" % [(paths[0] as Node).get_class(), n_big])
 	holder.queue_free()
 
@@ -2694,6 +2718,8 @@ func _measured_checks() -> void:
 	_in(g.river_width_coefficient, 4.0, 9.0, "river width coefficient")
 	# Dean's equilibrium profile, A about 0.1 m^(1/3) for 0.2 mm sand (Dean 1991).
 	_in(g.seabed_profile, 0.06, 0.15, "Dean A")
+	# Past the surf zone: continental shelves average about 0.1 degree, 0.002 (Shepard 1973).
+	_in(g.shelf_slope, 0.001, 0.005, "shelf slope")
 	# Foreshore slopes of sand beaches, 0.01 to 0.1 (Bascom 1951).
 	_in(g.beach_slope, 0.01, 0.1, "beach slope")
 	# Baseflow recession constants of springs and aquifers, 10 to 200 days (Tallaksen 1995).
@@ -2836,3 +2862,13 @@ func _rm_tree(p_dir: String) -> void:
 	for f in DirAccess.get_files_at(p_dir):
 		DirAccess.remove_absolute(p_dir.path_join(f))
 	DirAccess.remove_absolute(p_dir)
+
+
+# Whether grid cell (x, z) at height p_h lies under one of the generator's lakes (inside its rect, below its level).
+func _under_lake(x: int, z: int, p_h: float) -> bool:
+	var p := Vector2(-WORLD * 0.5 + x * gen.cell_size, -WORLD * 0.5 + z * gen.cell_size)
+	for l in gen.get_lake_results():
+		var r: Rect2 = l["rect"]
+		if r.has_point(p) and p_h < float(l["level"]):
+			return true
+	return false

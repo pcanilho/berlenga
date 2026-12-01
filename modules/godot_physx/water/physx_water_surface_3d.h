@@ -1017,7 +1017,9 @@ private:
 	void _update_underwater_lamps();
 	RID underwater_sky_baked;
 	int underwater_sky_rebake = 0;
+	int underwater_sky_black_reads = 0; // readbacks in a row with a black sky (3: a dark sky, not an undrawn one)
 	Color underwater_sky_radiance;
+	bool underwater_sky_read = false; // a readback (lit, or dark three times) was taken
 	Ref<WaterSkyReadback> underwater_sky_readback;
 	void _update_water_light(const Camera3D *p_camera);
 	void _update_underwater();

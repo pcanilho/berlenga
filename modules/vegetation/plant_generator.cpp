@@ -27,6 +27,7 @@
 #include "modules/weather/weather_map_3d.h"
 #include "modules/world/world_contracts.h"
 
+#include "core/math/face3.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/templates/safe_refcount.h"
@@ -6642,40 +6643,154 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 	// not simplified further: meshoptimizer collapses any blade narrower than the error, so at an
 	// error of a card length every narrow leaf (bamboo, 0.5 to 1.2 cm wide) vanished and far crowns
 	// went bare while the shader still grew the survivors to hold the area.
-	const bool simplify = false;
-	const float extent = simplify ? SurfaceTool::simplify_scale_func((const float *)vr, nv, sizeof(Vector3)) : 1.0f;
-	LocalVector<unsigned int> src;
-	LocalVector<unsigned int> dst;
+	// Each card also flattened to four triangles (base, the two widest points with the midrib between, tip), on its own vertices so every
+	// attribute holds: a leaf's bend and fold are under a pixel once the level's error covers them, and the leaf
+	// keeps its place, length and width (a geometric LOD by screen size: no leaf is dropped for it). Its error is
+	// the farthest any card's vertex lies from its two triangles; Godot switches to it when that error is under
+	// mesh_lod threshold_pixels (1 by default). Cards of four triangles or fewer keep theirs.
+	LocalVector<LocalVector<int>> card_tris;
+	card_tris.resize(cards);
+	for (int i = 0; i < ni; i += 3) {
+		card_tris[card_of[ix[i]]].push_back(i);
+	}
+	LocalVector<LocalVector<int>> card_verts;
+	card_verts.resize(cards);
+	for (int i = 0; i < nv; i++) {
+		card_verts[card_of[i]].push_back(i);
+	}
+	LocalVector<int> flat; // Indices of the flattened cards, card by card.
+	LocalVector<int> flat_start; // Each card's first index in flat.
+	flat_start.resize(cards + 1);
+	float flat_error = 0.0f;
+	for (int c = 0; c < cards; c++) {
+		flat_start[c] = flat.size();
+		const LocalVector<int> &tris = card_tris[c];
+		const LocalVector<int> &vs = card_verts[c];
+		if (tris.size() <= 2 || vs.size() < 4) {
+			for (int t : tris) {
+				flat.push_back(ix[t]);
+				flat.push_back(ix[t + 1]);
+				flat.push_back(ix[t + 2]);
+			}
+			continue;
+		}
+		const int pv = card_pivot[c];
+		const Vector3 base = vr[pv];
+		int tip = pv;
+		for (int v : vs) {
+			if (vr[v].distance_squared_to(base) > vr[tip].distance_squared_to(base)) {
+				tip = v;
+			}
+		}
+		const Vector3 axis = (vr[tip] - base).normalized();
+		// The card's facing, from its own triangles, to keep the winding.
+		Vector3 facing;
+		for (int t : tris) {
+			facing += (vr[ix[t + 1]] - vr[ix[t]]).cross(vr[ix[t + 2]] - vr[ix[t]]);
+		}
+		Vector3 side = facing.cross(axis);
+		if (side.length_squared() < 1e-12f) {
+			side = axis.cross(Vector3(0, 1, 0));
+		}
+		side.normalize();
+		int lv = pv, rv = pv;
+		float lo = 0.0f, hi = 0.0f;
+		for (int v : vs) {
+			const float o = (vr[v] - base).dot(side);
+			if (o > hi) {
+				hi = o;
+				lv = v;
+			}
+			if (o < lo) {
+				lo = o;
+				rv = v;
+			}
+		}
+		if (lv == pv || rv == pv || lv == tip || rv == tip) {
+			for (int t : tris) {
+				flat.push_back(ix[t]);
+				flat.push_back(ix[t + 1]);
+				flat.push_back(ix[t + 2]);
+			}
+			continue;
+		}
+		// The midrib vertex of the widest row (nearest the middle of the two widest points) stays: the blade's
+		// normals are cupped toward its edges, and without the midrib's own normal the whole leaf shaded darker.
+		const Vector3 wide_mid = (vr[lv] + vr[rv]) * 0.5f;
+		int mid = pv;
+		for (int v : vs) {
+			if (v != lv && v != rv && vr[v].distance_squared_to(wide_mid) < vr[mid].distance_squared_to(wide_mid)) {
+				mid = v;
+			}
+		}
+		if (mid == pv || mid == tip || tris.size() <= 4) {
+			for (int t : tris) {
+				flat.push_back(ix[t]);
+				flat.push_back(ix[t + 1]);
+				flat.push_back(ix[t + 2]);
+			}
+			continue;
+		}
+		int tri[12] = { pv, lv, mid, lv, tip, mid, pv, mid, rv, mid, tip, rv };
+		if ((vr[lv] - base).cross(vr[tip] - base).dot(facing) < 0.0f) {
+			for (int k = 0; k < 12; k += 3) {
+				SWAP(tri[k + 1], tri[k + 2]);
+			}
+		}
+		for (int k = 0; k < 12; k++) {
+			flat.push_back(tri[k]);
+		}
+		Face3 fs[4];
+		for (int k = 0; k < 4; k++) {
+			fs[k] = Face3(vr[tri[k * 3]], vr[tri[k * 3 + 1]], vr[tri[k * 3 + 2]]);
+		}
+		for (int v : vs) {
+			float d = 1e20f;
+			for (int k = 0; k < 4; k++) {
+				d = MIN(d, vr[v].distance_to(fs[k].get_closest_point_to(vr[v])));
+			}
+			flat_error = MAX(flat_error, d);
+		}
+	}
+	flat_start[cards] = flat.size();
 	int prev = ni;
-	float e = mean_len * 0.125f;
+	if (int(flat.size()) <= ni * 4 / 5 && flat_error > 0.0f) {
+		PackedInt32Array lod;
+		lod.resize(flat.size());
+		for (uint32_t k = 0; k < flat.size(); k++) {
+			lod.set(k, flat[k]);
+		}
+		r_cards.lods[flat_error] = lod;
+		prev = flat.size();
+	}
+	// Then levels at errors from an eighth of a card up: each keeps the (flattened) cards the shader still draws
+	// there (a half of them at an error of one card length, an eighth at four). They are not run through
+	// meshoptimizer: it collapses any blade narrower than the error, so at an error of a card length every narrow
+	// leaf (bamboo, 0.5 to 1.2 cm wide) vanished and far crowns went bare while the shader still grew the survivors
+	// to hold the area.
+	LocalVector<int> src;
+	float e = MAX(mean_len * 0.125f, flat_error * 2.0f);
 	for (int level = 0; level < 10; level++, e *= 2.0f) {
 		const float keep = CLAMP(mean_len / (2.0f * e), 0.125f, 1.0f);
 		src.clear();
-		for (int i = 0; i < ni; i += 3) {
-			if (keep >= 1.0f || rank[card_of[ix[i]]] < keep) {
-				src.push_back(ix[i]);
-				src.push_back(ix[i + 1]);
-				src.push_back(ix[i + 2]);
+		for (int c = 0; c < cards; c++) {
+			if (keep >= 1.0f || rank[c] < keep) {
+				for (int k = flat_start[c]; k < flat_start[c + 1]; k++) {
+					src.push_back(flat[k]);
+				}
 			}
 		}
-		size_t n = src.size();
-		if (simplify && n > 0) {
-			dst.resize(n);
-			float err = 0.0f;
-			n = SurfaceTool::simplify_func(dst.ptr(), src.ptr(), src.size(), (const float *)vr, nv, sizeof(Vector3), 0, e / MAX(extent, 1e-6f), 0, &err);
-		} else {
-			dst = src;
-		}
+		const int n = src.size();
 		if (n < 3) {
 			break;
 		}
-		if (int(n) > prev * 4 / 5) {
+		if (n > prev * 4 / 5) {
 			continue; // Not worth a level.
 		}
 		PackedInt32Array lod;
 		lod.resize(n);
-		for (size_t k = 0; k < n; k++) {
-			lod.set(k, dst[k]);
+		for (int k = 0; k < n; k++) {
+			lod.set(k, src[k]);
 		}
 		r_cards.lods[e] = lod;
 		prev = n;
