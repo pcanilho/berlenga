@@ -157,11 +157,12 @@ constexpr uint32_t DEBRIS_LAYER = 1u << 19; // layer 20, with the roof slab chun
 // Where a piece lands in snow it leaves a pit. Low-speed impact craters in loose granular beds (Uehara et al. 2003,
 // PRL 90 194301) go d = 0.14 / mu (rho_ball / rho_bed)^(1/2) D^(2/3) H^(1/3), D the ball's diameter, H the total drop
 // (here v^2 / 2g at contact) and mu the bed's tan of repose: 1 for fresh snow (45 degrees, cohesive, our pick). A piece
-// marks the snow when it lands faster than PRINT_MIN_SPEED; the pit is a little wider than the piece (PRINT_WIDEN).
+// marks the snow when it lands faster than PRINT_MIN_SPEED. The crater's diameter is theirs too:
+// D_c = 0.90 (rho_ball / rho_bed)^(1/4) D^(3/4) H^(1/4), never narrower than the piece.
 constexpr float CRATER_K = 0.14f;
+constexpr float CRATER_WIDTH_K = 0.90f;
 constexpr float CRATER_MU = 1.0f;
 constexpr float PRINT_MIN_SPEED = 1.0f; // m/s
-constexpr float PRINT_WIDEN = 1.3f;
 constexpr float GRAVITY_ACCEL = 9.81f;
 
 // The icicle's own irregularity (see BULGE_MIN): its radius's factor p_z below the root, and round it at angle p_a.
@@ -1318,6 +1319,16 @@ float SnowIcicles3D::impact_pit_depth(float p_diameter, float p_speed, float p_s
 	return CRATER_K / CRATER_MU * Math::sqrt(ratio) * Math::pow(p_diameter, 2.0f / 3.0f) * Math::pow(h, 1.0f / 3.0f);
 }
 
+// Uehara et al. (2003): the same crater's diameter, 0.90 (rho / rho_bed)^(1/4) D^(3/4) H^(1/4), at least the ball's.
+float SnowIcicles3D::impact_pit_width(float p_diameter, float p_speed, float p_snow_density) {
+	if (p_diameter <= 0.0f || p_speed <= 0.0f) {
+		return 0.0f;
+	}
+	const float h = p_speed * p_speed / (2.0f * GRAVITY_ACCEL);
+	const float ratio = ICE_DENSITY / MAX(p_snow_density, 30.0f);
+	return MAX(CRATER_WIDTH_K * Math::pow(ratio, 0.25f) * Math::pow(p_diameter, 0.75f) * Math::pow(h, 0.25f), p_diameter);
+}
+
 // Each falling piece that reaches the snow faster than PRINT_MIN_SPEED leaves a pit (impact_pit_depth): when it
 // crosses the snow's top in a step (snow too soft to hold it, or a fast piece through a thin collider), or when it
 // loses most of its fall in one step down at the snow. One that shatters on landing leaves new pieces in place of
@@ -1383,7 +1394,7 @@ void SnowIcicles3D::_print_step(Debris &r_debris, float p_delta) {
 		if (d <= 0.0f || pit <= 0.002f) {
 			continue;
 		}
-		surface->press(Vector3(c.x, top, c.z), 0.5f * d * PRINT_WIDEN, top - pit, 0.0f, true, Vector3());
+		surface->press(Vector3(c.x, top, c.z), 0.5f * impact_pit_width(d, speed, density), top - pit, 0.0f, true, Vector3());
 		debris_prints++;
 	}
 	r_debris.bodies = bodies;
@@ -2063,6 +2074,7 @@ void SnowIcicles3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_debris_pending"), &SnowIcicles3D::get_debris_pending);
 	ClassDB::bind_method(D_METHOD("get_hit_checks"), &SnowIcicles3D::get_hit_checks);
 	ClassDB::bind_static_method("SnowIcicles3D", D_METHOD("impact_pit_depth", "diameter", "speed", "snow_density"), &SnowIcicles3D::impact_pit_depth);
+	ClassDB::bind_static_method("SnowIcicles3D", D_METHOD("impact_pit_width", "diameter", "speed", "snow_density"), &SnowIcicles3D::impact_pit_width);
 	ClassDB::bind_method(D_METHOD("get_icicle_root_radius", "index"), &SnowIcicles3D::get_icicle_root_radius);
 	ClassDB::bind_method(D_METHOD("get_icicle_sheet", "index"), &SnowIcicles3D::get_icicle_sheet);
 	ClassDB::bind_method(D_METHOD("get_icicle_end_radius", "index"), &SnowIcicles3D::get_icicle_end_radius);

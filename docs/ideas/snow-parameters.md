@@ -4,6 +4,8 @@ Standing rule (30 Nov): every physical parameter comes from measured data (paper
 never a hand-tuned guess. This lists the snow module's physical values with their source, or "none" and the gap.
 Render and LOD knobs (mesh spacing, extents, update rates, budgets, particle counts) are not physical and are left out.
 
+Paulo (1 Dec): where no measured data exists, the value stays, is documented here as a gap, and is skipped until data turns up.
+
 Legend: **ok** measured source in code; **fixed** was a mismatch, now from data; **gap** no measured source yet
 (what data would set it); **propose** data exists but changing it alters the look, so it waits for a yes.
 
@@ -96,7 +98,7 @@ that a body's snow ages as the cover's does.
 | Root melt share, wet adhesion | 2, 20 kPa | none | gap: Jellinek 1959 measured adhesion vs temperature |
 | Landing break speed | 1.5 m/s | none | gap: drop tests of ice rods |
 | Impact pit depth | Uehara et al. 2003, mu = tan repose (1, the surface's loose-snow repose) | paper | ok |
-| Impact pit width | 1.3 x the piece | none | propose: Uehara et al. 2003 also measured crater diameter, 0.9 (rho_b/rho_g)^(1/4) D^(3/4) H^(1/4): about 15 cm for an 8 cm length from 2 m into new snow, three times today's |
+| Impact pit width | 0.90 (rho_ice/rho_snow)^(1/4) D^(3/4) H^(1/4), at least the piece | Uehara et al. 2003 | fixed (was 1.3 x the piece; Paulo said yes 1 Dec) |
 
 ## Rime (SnowRime3D), clumps, surface
 
@@ -104,11 +106,12 @@ that a body's snow ages as the cover's does.
 |---|---|---|---|
 | Rime density range | 100-890 kg/m3 | Macklin 1962; Makkonen 2000 | ok |
 | Rime accretion | Makkonen 2000 | paper | ok |
-| Rime melt | 4 mm/h per C | none | propose: Hock 2003 snow degree-day factor (4 mm w.e./day/C, as the clumps) over the rime's own Macklin density. At 300 kg/m3 that is 0.56 mm/h per C, 7x slower: 20 mm of rime lasts about 18 h at +2 C instead of 2.5 h. Today's rate is 85 mm w.e./day/C even for hard rime, four times Hock's top value for ice. Shedding (rime dropping off in pieces) is the real fast path and has no measured rate here yet (Mt Equinox ablation study, 1997, not readable from the cloud) |
+| Rime melt | Hock 2003 snow degree-day factor, 4 mm w.e./day/C, as depth of each point's own Macklin density (`SnowRime3D.melt_depth`) | Hock 2003; Macklin 1962 | fixed (was 4 mm/h per C, 85 mm w.e./day/C even for hard rime) |
+| Rime shedding | none (rime only melts) | none | gap: no readable measured shedding rate (Mt Equinox ablation study 1997); skipped until data |
 | Clump degree-day factor | 4 mm/day/C | Hock 2003 (3-6) | ok |
 | Clump density | the pack it broke from (`get_density_at`) | mass balance, no constant | fixed (`SnowClumps3D.thaw_shrink`, bench asserts) |
 | Bekker n, kc, kphi | 1.6, 4.37, 196.72 | Wong, Theory of Ground Vehicles (snow) | ok |
 | Boot contact area, walker mass | 0.035 m2, 75 kg | anthropometric | ok |
-| Compacted density | 450 kg/m3 | none | propose: Abele and Gow 1975 (CRREL RR 336, uniaxial tests 0.1-75 bar): the result depends on the initial density, about rho0 + 50 kg/m3 at 0.1 bar and rho0 + 200 at 1 bar (0.1 -> 0.3, 0.2 -> 0.4, 0.3 -> 0.5 g/cm3). A boot (75 kg on 0.035 m2, 0.21 bar) packs to about rho0 + 100, a tyre (about 2 bar) to rho0 + 245. Fresh 100 kg/m3 snow under a boot packs to about 200, not 450, so prints in fresh powder bottom out at about 60% of the depth instead of 83%; settled snow barely changes. Ager 1965 one-blow tests agree (new snow 0.28-0.33 g/cm3) |
+| Compacted density | 450 kg/m3 | none | approved (Paulo, 1 Dec): Abele and Gow 1975 (CRREL RR 336), the snow's own density plus about 50 kg/m3 at 0.1 bar, 200 at 1 bar, 400 at 10 bar; a boot (0.21 bar) adds about 100, a tyre (about 2 bar) 245. Waits on the ground module's print shader taking an added density (asked of its owner) |
 | Rim share | 0.3 | none | gap |
 | Wall stand angles | 70, 62, 38 deg | Terzaghi / Rankine, snow repose | ok |
