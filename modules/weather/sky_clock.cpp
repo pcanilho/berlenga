@@ -448,6 +448,16 @@ void SkyClock::_apply_lights() {
 		// The fires' smoke on the sun, as on the light: the sky's disc and the light its air scatters.
 		sky_mat->set_sun_smoke(applied_smoke);
 	}
+	_apply_exposure();
+}
+
+// The camera's exposure from the light on the ground. Every frame while the clock is held too: the camera, its
+// attributes or the towns' light may come after the clock's last change (a still whose camera is made or given new
+// attributes later would otherwise keep a multiplier of 1, and a night scene underflows the half floats to black).
+void SkyClock::_apply_exposure() {
+	if (!is_inside_tree()) {
+		return;
+	}
 	if (drive_exposure && !Engine::get_singleton()->is_editor_hint()) {
 		Viewport *vp = get_viewport();
 		Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
@@ -463,7 +473,10 @@ void SkyClock::_apply_lights() {
 				attributes = practical;
 				cam->set_attributes(attributes);
 			}
-			attributes->set_exposure_multiplier(float(get_exposure_multiplier()));
+			const float multiplier = float(get_exposure_multiplier());
+			if (attributes->get_exposure_multiplier() != multiplier) {
+				attributes->set_exposure_multiplier(multiplier);
+			}
 			// The scene's luminance, for night vision: a white surface under E lux is E / pi cd/m2 and E
 			// energy_per_lux of light energy.
 			const float per_energy = float(1.0 / (Math::PI * energy_per_lux));
@@ -542,14 +555,17 @@ void SkyClock::_notification(int p_what) {
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			if (time_scale != 0.0 && !Engine::get_singleton()->is_editor_hint()) {
 				advance(get_process_delta_time() * time_scale);
-			} else if (drive_light_energy) {
-				// The clock held (a still): the lights still follow a new sky, and the fires' smoke drifting over or
-				// added (WeatherMap3D.add_smoke), which would otherwise dim and redden the sun only once time moves.
-				Ref<WeatherSkyMaterial> sky_mat = WeatherSkyMaterial::find_for(this);
-				const Vector3 smoke = _sun_smoke();
-				if ((sky_mat.is_valid() && sky_mat->get_instance_id() != sky_material_id) || (smoke - applied_smoke).length() > 0.005f) {
-					_apply_lights();
+			} else {
+				if (drive_light_energy) {
+					// The clock held (a still): the lights still follow a new sky, and the fires' smoke drifting over or
+					// added (WeatherMap3D.add_smoke), which would otherwise dim and redden the sun only once time moves.
+					Ref<WeatherSkyMaterial> sky_mat = WeatherSkyMaterial::find_for(this);
+					const Vector3 smoke = _sun_smoke();
+					if ((sky_mat.is_valid() && sky_mat->get_instance_id() != sky_material_id) || (smoke - applied_smoke).length() > 0.005f) {
+						_apply_lights();
+					}
 				}
+				_apply_exposure();
 			}
 		} break;
 	}
