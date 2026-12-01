@@ -9,6 +9,9 @@ extends Node3D
 #            [--exposure=k] [--pitch=deg --yaw=deg --fov=deg] [--no-stars] [--no-airglow] [--milky-way=path] [--month=M --day=D] [--look-moon]
 #            [--smoke=tau]  fires' smoke of that optical depth overhead (WeatherMap3D smoke haze): the sun reddens
 #            [--pt]  path traced (camera rays that miss run the sky shader), for raster/PT pairs of the clouds
+#            [--town=x,z,radius,lumens[,kelvin]]  a town lighting the clouds and the night air (WeatherMap3D.add_town_light,
+#                       docs/ideas/skyglow.md); with --map-cover=c [--map-type=t --map-base=m] for the map's low cloud,
+#                       [--linear] a linear tone map so pixel values compare as luminance; prints the zenith pixel
 
 var fails := 0
 var smoke_map: Node = null
@@ -110,6 +113,23 @@ func _sky(kv: Dictionary) -> void:
 				for gx in range(-cells, cells):
 					map.add_smoke(Vector3((gx + 0.5) * cs, 0.0, (gz + 0.5) * cs), kg)
 		print("[sky] smoke optical depth overhead %.2f" % map.get_smoke_optical_depth_at(Vector3()))
+	if kv.has("town"):
+		# --town=x,z,radius,lumens[,kelvin]: a town under the sky (WeatherMap3D.add_town_light), the map's low cloud from
+		# --map-cover / --map-type / --map-base.
+		var map := WeatherMap3D.new()
+		map.follow_target = NodePath("")
+		add_child(map)
+		map.cloud_cover = float(kv.get("map-cover", "0"))
+		map.cloud_type = float(kv.get("map-type", "0.2"))
+		map.cloud_base_height = float(kv.get("map-base", "1000"))
+		map.time_scale = 0.0
+		var tv: PackedStringArray = String(kv["town"]).split(",")
+		var town_id: int = map.add_town_light(Vector3(float(tv[0]), 0.0, float(tv[1])), float(tv[2]), float(tv[3]), float(tv[4]) if tv.size() > 4 else 2100.0)
+		map.snap_to_settings()
+		await get_tree().physics_frame
+		print("[sky] town %d: %s, cover %.2f" % [town_id, str(map.get_town_lights()), map.cloud_cover])
+	if kv.has("linear"):
+		env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	if kv.has("chart"):
 		# --chart: a colour chart on grey ground under the clock's sun and moon (night vision checks).
 		var moon := DirectionalLight3D.new()
@@ -176,7 +196,11 @@ func _sky(kv: Dictionary) -> void:
 	if kv.has("smoke"):
 		print("[sky] smoke on the sun %s, sun light %s" % [str(smoke_map.get_smoke_transmittance(Vector3(), clock.get_sun_direction())), str(sun.light_color)])
 	if kv.has("out"):
-		get_viewport().get_texture().get_image().save_png(kv["out"])
+		var img := get_viewport().get_texture().get_image()
+		img.save_png(kv["out"])
+		if kv.has("town"):
+			var c := img.get_pixel(img.get_width() / 2, img.get_height() / 2).srgb_to_linear()
+			print("[sky] centre pixel linear %.5f %.5f %.5f, luminance %.5f" % [c.r, c.g, c.b, 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b])
 
 
 func check(ok: bool, what: String) -> void:

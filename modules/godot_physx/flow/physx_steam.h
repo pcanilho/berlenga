@@ -60,7 +60,7 @@ class PhysXSteam {
 
 public:
 	static constexpr int MAX_EMITTERS = 8;
-	static constexpr float BOIL_HEAT = 2.6e6f; // J/kg, heating to 100 C and boiling
+	static constexpr float BOIL_HEAT = 2.6e6f; // J/kg, heating to 100 C and boiling: 4186 J/kg K x 80 K + 2.257 MJ/kg latent
 
 	// Steam from water taking p_heat joules out of hot fuel at p_position, given off over about p_tau seconds.
 	void add_heat(const Vector3 &p_position, float p_heat, float p_radius, float p_tau = 3.0f);

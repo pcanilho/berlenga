@@ -1965,7 +1965,7 @@ bool VegetationField3D::_make_setup(PlaceSetup &r_setup) {
 		}
 		r_setup.mask_rect = density_mask_rect;
 	}
-	r_setup.exclusions.read(WorldExclusion3D::KIND_PLANTS);
+	r_setup.exclusions.read(WorldExclusion3D::KIND_PLANTS, get_instance_id());
 	_read_biome(r_setup);
 	r_setup.obstacles = obstacle_grid;
 	r_setup.rocks_any = !obstacle_grid.is_empty() || _get_rock_field() != nullptr;
@@ -2573,7 +2573,7 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 		const float range = ps.range;
 		const bool is_log = ps.deadwood_reach > 0.0f;
 		// The most a point can keep: the density, raised at rock feet (rock_foot).
-		const float max_keep = sp->get_density() * (!p_setup.rocks_any ? 1.0f : sp->rock_foot_weight(0.0f));
+		const float max_keep = sp->get_density() * p_setup.preview_density * (!p_setup.rocks_any ? 1.0f : sp->rock_foot_weight(0.0f));
 		const PlantSpecies::DeadwoodRule dw_rule = is_log ? PlantSpecies::DEADWOOD_IGNORE : sp->get_deadwood_rule();
 		const bool dw_near = dw_rule == PlantSpecies::DEADWOOD_ON || dw_rule == PlantSpecies::DEADWOOD_BESIDE;
 		const float dw_band = sp->get_deadwood_band();
@@ -3091,7 +3091,7 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 					if (suit > 0.0f && !field_rule && !p_setup.crop_fields.is_empty() && !on_top && p_setup.crop_fields.contains(xz)) {
 						suit = 0.0f;
 					}
-					const float keep = sp->get_density() * suit;
+					const float keep = sp->get_density() * p_setup.preview_density * suit;
 					if (rank >= keep) {
 						continue;
 					}
@@ -5504,7 +5504,7 @@ float VegetationField3D::_far_tree_start(const FarTreeKind &p_kind) const {
 float VegetationField3D::_tree_end() const {
 	float start = 1e30f;
 	for (const FarTreeKind &kind : far_tree_kinds) {
-		if (!kind.impostor.is_empty()) {
+		if (kind.valid) {
 			start = MIN(start, _far_tree_start(kind));
 		}
 	}
@@ -5512,14 +5512,108 @@ float VegetationField3D::_tree_end() const {
 }
 
 void VegetationField3D::_free_far_trees() {
-	for (KeyValue<Vector3i, FarTreeTile> &kv : far_tree_tiles) {
-		if (kv.value.node) {
-			remove_child(kv.value.node);
-			memdelete(kv.value.node);
+	far_tree_tiles.clear();
+	if (far_tree_root) {
+		remove_child(far_tree_root);
+		memdelete(far_tree_root); // and its MultiMeshInstance3D children
+		far_tree_root = nullptr;
+	}
+	far_tree_mmi.clear();
+	far_tree_dirty = false;
+	far_tree_count = 0;
+}
+
+// A species' look, recoloured and baked the first time a tree uses it: the raster impostor, or with p_traced the
+// mesh the path tracer draws.
+Ref<Mesh> VegetationField3D::_far_tree_look(int p_species, int p_look) {
+	FarTreeKind &kind = far_tree_kinds[p_species];
+	if (!kind.valid || p_look < 0 || p_look >= int(kind.impostor.size())) {
+		return Ref<Mesh>();
+	}
+	if (kind.traced[p_look].is_null()) {
+		kind.traced[p_look] = kind.recolor ? _far_hull_recolor(kind.source, kind.look_leaf[p_look], kind.look_keep[p_look]) : kind.source;
+	}
+	if (far_trees_traced) {
+		return kind.traced[p_look];
+	}
+	if (kind.impostor[p_look].is_null()) {
+		Ref<ArrayMesh> imp = PlantGenerator::make_impostor(kind.traced[p_look], 8, 64);
+		if (imp.is_valid()) {
+			imp->set_meta(SNAME("impostor_of"), kind.traced[p_look]);
+			kind.impostor[p_look] = imp;
 		}
 	}
-	far_tree_tiles.clear();
+	return kind.impostor[p_look];
+}
+
+// The tiles' trees into one MultiMesh per species and look.
+void VegetationField3D::_far_trees_publish() {
+	if (!far_tree_dirty) {
+		return;
+	}
+	far_tree_dirty = false;
+	const int SV = int(far_tree_kinds.size()) * FAR_TREE_VARIANTS;
+	if (int(far_tree_mmi.size()) != SV) {
+		for (MultiMeshInstance3D *mmi : far_tree_mmi) {
+			if (mmi) {
+				mmi->get_parent()->remove_child(mmi);
+				memdelete(mmi);
+			}
+		}
+		far_tree_mmi.clear();
+		far_tree_mmi.resize(SV);
+		for (int i = 0; i < SV; i++) {
+			far_tree_mmi[i] = nullptr;
+		}
+	}
 	far_tree_count = 0;
+	for (int sv = 0; sv < SV; sv++) {
+		int n = 0;
+		for (const KeyValue<Vector3i, FarTreeTile> &kv : far_tree_tiles) {
+			if (uint32_t(sv) < kv.value.xforms.size()) {
+				n += kv.value.xforms[sv].size();
+			}
+		}
+		MultiMeshInstance3D *mmi = far_tree_mmi[sv];
+		const Ref<Mesh> mesh = n > 0 ? _far_tree_look(sv / FAR_TREE_VARIANTS, sv % FAR_TREE_VARIANTS) : Ref<Mesh>();
+		if (n == 0 || mesh.is_null()) {
+			if (mmi) {
+				mmi->get_multimesh()->set_instance_count(0);
+			}
+			continue;
+		}
+		if (!far_tree_root) {
+			far_tree_root = memnew(Node3D);
+			far_tree_root->set_name("FarTrees");
+			add_child(far_tree_root, false, INTERNAL_MODE_BACK);
+			far_tree_root->set_as_top_level(true);
+			far_tree_root->set_global_transform(Transform3D());
+		}
+		if (!mmi) {
+			mmi = memnew(MultiMeshInstance3D);
+			Ref<MultiMesh> mm;
+			mm.instantiate();
+			mm->set_transform_format(MultiMesh::TRANSFORM_3D);
+			mmi->set_multimesh(mm);
+			far_tree_root->add_child(mmi);
+			far_tree_mmi[sv] = mmi;
+		}
+		const Ref<MultiMesh> mm = mmi->get_multimesh();
+		if (mm->get_mesh() != mesh) {
+			mm->set_mesh(mesh);
+		}
+		mm->set_instance_count(n);
+		int i = 0;
+		for (const KeyValue<Vector3i, FarTreeTile> &kv : far_tree_tiles) {
+			if (uint32_t(sv) >= kv.value.xforms.size()) {
+				continue;
+			}
+			for (const Transform3D &t : kv.value.xforms[sv]) {
+				mm->set_instance_transform(i++, t);
+			}
+		}
+		far_tree_count += n;
+	}
 }
 
 // The share of a crown's lobes kept with p_leaves of its leaves on: what hides the sky, leaves and wood together under
@@ -5552,31 +5646,43 @@ Ref<Mesh> VegetationField3D::_far_hull_recolor(const Ref<Mesh> &p_hull, const Ve
 		w[i] = Color(w[i].r * k.x, w[i].g * k.y, w[i].b * k.z, w[i].a);
 	}
 	arr[Mesh::ARRAY_COLOR] = cols;
-	// The lobes thinned past the share the hull already keeps (tree_far_hull_lobe_keep, 1 when whole). The hull kept the
-	// lobes whose hashed rank is under its share, by the same hash, so the far trees keep those under p_keep: the same
-	// lobes as a hull built for p_keep, and the seam matches (a ratio p_keep / hull_keep would test other ranks).
+	// The lobes kept: those whose hashed rank is under p_keep, by the hull's own hash (TreeGenerator's crown hull keeps
+	// those under its share, tree_far_hull_lobe_keep, and leaves every lobe's vertices in place), so the far trees keep
+	// the same lobes a hull built for p_keep would, and the seam matches. Every lobe has the same 20 faces on its 12
+	// vertices, so the lobe indices are laid again from lobe 0's (always kept): a far tree in a leafier band than the
+	// generator's season gets back the lobes its hull dropped. The stem's faces stay as they are.
 	const float hull_keep = p_hull->get_meta(SNAME("tree_far_hull_lobe_keep"), 1.0f);
 	const float keep = CLAMP(p_keep, 0.0f, 1.0f);
-	if (keep < hull_keep - 0.001f) {
+	if (Math::abs(keep - hull_keep) > 0.001f) {
 		const PackedInt32Array idx = arr[Mesh::ARRAY_INDEX];
-		PackedInt32Array kept;
-		kept.resize(idx.size());
-		int k_n = 0;
+		LocalVector<int> pattern; // lobe 0's faces
+		PackedInt32Array out;
 		for (int t = 0; t + 2 < idx.size(); t += 3) {
-			const int v = idx[t];
-			if (v < lobes) {
-				const int lobe = v / 12;
+			if (idx[t] < 12) {
+				pattern.push_back(idx[t]);
+				pattern.push_back(idx[t + 1]);
+				pattern.push_back(idx[t + 2]);
+			}
+		}
+		if (pattern.size() == 60) {
+			for (int lobe = 0; lobe < lobes / 12; lobe++) {
 				// At least one lobe stays: a crown never vanishes whole.
 				if (lobe > 0 && float(hash_murmur3_one_32(uint32_t(lobe), 0x6c6f6265u) & 0xffffu) / 65535.0f >= keep) {
 					continue;
 				}
+				for (const int v : pattern) {
+					out.push_back(v + lobe * 12);
+				}
 			}
-			kept.set(k_n++, idx[t]);
-			kept.set(k_n++, idx[t + 1]);
-			kept.set(k_n++, idx[t + 2]);
+			for (int t = 0; t + 2 < idx.size(); t += 3) {
+				if (idx[t] >= lobes) {
+					out.push_back(idx[t]);
+					out.push_back(idx[t + 1]);
+					out.push_back(idx[t + 2]);
+				}
+			}
+			arr[Mesh::ARRAY_INDEX] = out;
 		}
-		kept.resize(k_n);
-		arr[Mesh::ARRAY_INDEX] = kept;
 	}
 	Ref<ArrayMesh> m;
 	m.instantiate();
@@ -5585,7 +5691,7 @@ Ref<Mesh> VegetationField3D::_far_hull_recolor(const Ref<Mesh> &p_hull, const Ve
 	m->set_meta(SNAME("tree_far_hull_leaf"), Color(p_leaf.x, p_leaf.y, p_leaf.z));
 	m->set_meta(SNAME("tree_far_hull_leaf_full"), p_hull->get_meta(SNAME("tree_far_hull_leaf_full"), Color()));
 	m->set_meta(SNAME("tree_far_hull_lobe_vertices"), lobes);
-	m->set_meta(SNAME("tree_far_hull_lobe_keep"), MIN(p_keep, hull_keep));
+	m->set_meta(SNAME("tree_far_hull_lobe_keep"), keep);
 	return m;
 }
 
@@ -5629,8 +5735,8 @@ void VegetationField3D::_far_tree_kinds() {
 		if (traced.is_null()) {
 			traced = ps->meshes[ps->meshes.size() - 1];
 		}
-		// The looks: one per distinct season colour over the bands (3/32 of the crown's colour in leaf apart).
-		LocalVector<Ref<Mesh>> looks;
+		// The looks: one per distinct season colour and lobe share over the bands (3/32 of the crown's colour in
+		// leaf apart); baked when a tree first uses one (_far_tree_look).
 		LocalVector<Vector3> look_leaf;
 		LocalVector<float> look_keep;
 		const bool seasonal = banded && canopy_species[s].preset >= 0 && traced->has_meta(SNAME("tree_far_hull_lobe_vertices"));
@@ -5667,28 +5773,19 @@ void VegetationField3D::_far_tree_kinds() {
 					best = look_leaf.size();
 					look_leaf.push_back(leaf);
 					look_keep.push_back(keep);
-					looks.push_back(_far_hull_recolor(traced, leaf, keep));
 				}
 				kind.band_look[b] = uint8_t(best);
 			}
+			kind.recolor = true;
+			kind.look_leaf = look_leaf;
+			kind.look_keep = look_keep;
 		} else {
-			looks.push_back(traced);
+			look_leaf.push_back(Vector3());
 		}
-		for (const Ref<Mesh> &look : looks) {
-			Ref<ArrayMesh> imp = PlantGenerator::make_impostor(look, 8, 64);
-			if (imp.is_null()) {
-				break;
-			}
-			imp->set_meta(SNAME("impostor_of"), look);
-			kind.impostor.push_back(imp);
-			kind.traced.push_back(look);
-		}
-		if (kind.impostor.size() != looks.size()) {
-			kind.impostor.clear();
-			kind.traced.clear();
-			kind.band_look.clear();
-			continue;
-		}
+		kind.source = traced;
+		kind.impostor.resize(look_leaf.size());
+		kind.traced.resize(look_leaf.size());
+		kind.valid = true;
 		kind.scale = ps->sp->get_scale_range();
 		kind.radius = ps->sp->get_canopy_radius() * 0.5f * (kind.scale.x + kind.scale.y);
 		kind.opacity = CLAMP(ps->sp->get_canopy_opacity(), 0.05f, 1.0f);
@@ -5774,19 +5871,14 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 		}
 		FarTreeTile tile;
 		tile.built_at = p_centre;
-		tile.node = _build_far_tree_tile(w.key, p_centre, start, tile.trees);
+		_build_far_tree_tile(w.key, p_centre, start, tile);
 		FarTreeTile *have = far_tree_tiles.getptr(w.key);
 		if (have) {
-			far_tree_count -= have->trees;
-			if (have->node) {
-				remove_child(have->node);
-				memdelete(have->node);
-			}
 			*have = tile;
 		} else {
 			far_tree_tiles.insert(w.key, tile);
 		}
-		far_tree_count += tile.trees;
+		far_tree_dirty = true;
 	}
 	LocalVector<Vector3i> drop;
 	for (const KeyValue<Vector3i, FarTreeTile> &kv : far_tree_tiles) {
@@ -5795,14 +5887,10 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 		}
 	}
 	for (const Vector3i &k : drop) {
-		FarTreeTile &t = far_tree_tiles[k];
-		far_tree_count -= t.trees;
-		if (t.node) {
-			remove_child(t.node);
-			memdelete(t.node);
-		}
 		far_tree_tiles.erase(k);
+		far_tree_dirty = true;
 	}
+	_far_trees_publish();
 	return busy;
 }
 
@@ -5814,12 +5902,12 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 // tail has faded out is drawn here. Survivors widen by 1 / sqrt(keep) (at most 1.6, a third as much upward so the
 // skyline does not rise), as the tail's do; past 3/4 of far_trees_range they fade out without widening, onto the
 // ground's canopy band.
-Node3D *VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, int &r_trees) {
-	r_trees = 0;
+void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, FarTreeTile &r_tile) {
+	r_tile.trees = 0;
 	TerrainDataMap3D *map = stream_setup.map;
 	const int S = canopy_species.size();
 	if (!map || S == 0 || int(far_tree_kinds.size()) != S) {
-		return nullptr;
+		return;
 	}
 	const float size = FAR_SHELL_TILE * float(1 << (2 * p_key.z));
 	const Rect2 tile(Vector2(p_key.x, p_key.y) * size, Vector2(size, size));
@@ -5836,7 +5924,7 @@ Node3D *VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vec
 	for (int s = 0; s < S; s++) {
 		kind_start[s] = _far_tree_start(far_tree_kinds[s]);
 	}
-	LocalVector<LocalVector<Transform3D>> xforms; // Per species and look
+	LocalVector<LocalVector<Transform3D>> &xforms = r_tile.xforms; // Per species and look
 	xforms.resize(S * FAR_TREE_VARIANTS);
 	for (int tz = z0; tz <= z1; tz++) {
 		for (int tx = x0; tx <= x1; tx++) {
@@ -5851,7 +5939,7 @@ Node3D *VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vec
 			for (int s = 0; s < S; s++) {
 				const FarTreeKind &kind = far_tree_kinds[s];
 				const uint8_t kb = canopy_k[(int64_t(tz) * canopy_w + tx) * S + s];
-				if (kb == 0 || kind.impostor.is_empty() || kind.radius <= 0.0f) {
+				if (kb == 0 || !kind.valid || kind.radius <= 0.0f) {
 					continue;
 				}
 				const float k = kb / 255.0f * CANOPY_K_MAX;
@@ -5897,34 +5985,9 @@ Node3D *VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vec
 			}
 		}
 	}
-	Node3D *root = nullptr;
-	for (int sv = 0; sv < S * FAR_TREE_VARIANTS; sv++) {
-		const int s = sv / FAR_TREE_VARIANTS;
-		const int look = sv % FAR_TREE_VARIANTS;
-		if (xforms[sv].is_empty()) {
-			continue;
-		}
-		if (!root) {
-			root = memnew(Node3D);
-			root->set_name(vformat("FarTrees_%d_%d_%d", p_key.x, p_key.y, p_key.z));
-			add_child(root, false, INTERNAL_MODE_BACK);
-			root->set_as_top_level(true);
-			root->set_global_transform(Transform3D());
-		}
-		Ref<MultiMesh> mm;
-		mm.instantiate();
-		mm->set_transform_format(MultiMesh::TRANSFORM_3D);
-		mm->set_mesh(far_trees_traced ? far_tree_kinds[s].traced[look] : far_tree_kinds[s].impostor[look]);
-		mm->set_instance_count(xforms[sv].size());
-		for (uint32_t i = 0; i < xforms[sv].size(); i++) {
-			mm->set_instance_transform(i, xforms[sv][i]);
-		}
-		MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
-		mmi->set_multimesh(mm);
-		root->add_child(mmi);
-		r_trees += xforms[sv].size();
+	for (const LocalVector<Transform3D> &x : xforms) {
+		r_tile.trees += x.size();
 	}
-	return root;
 }
 
 void VegetationField3D::_build_canopy(const PlaceSetup &p_setup, bool p_async) {
@@ -7715,6 +7778,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 				stream_tiles.insert(job->tile, t);
 			}
 			t->flood_key = flood_follow ? _flood_key(job->tile, ts) : 0;
+			t->preview = job->density < 1.0f;
 			plant_count += t->out.count;
 			stream_maps_dirty = true;
 			shelter_dirty = true;
@@ -7730,7 +7794,26 @@ void VegetationField3D::_stream_update(double p_delta) {
 	// setup), the setup takes the new holes and the tiles near them are placed again.
 	// Plants taken away (add_plant_removal): once no tile is being placed, the setup takes the new list and the tiles
 	// there are placed again without them.
-	if (removal_dirty.has_area() && stream_jobs.is_empty()) {
+	if (stream_jobs.is_empty()) {
+		// Edit preview (editor-tools.md H): thin while an edit is dragged, then the thinned tiles are placed again in
+		// full. Switched only while no tile is being placed, as the workers read the setup.
+		if (edit_burst && OS::get_singleton()->get_ticks_usec() - edit_last_usec >= EDIT_QUIET_USEC) {
+			edit_burst = false;
+		}
+		const float want = edit_burst ? EDIT_PREVIEW_DENSITY : 1.0f;
+		if (want != stream_setup.preview_density) {
+			stream_setup.preview_density = want;
+		}
+		if (want >= 1.0f) {
+			for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
+				if (kv.value->preview) {
+					kv.value->preview = false;
+					kv.value->stale = true; // Placed again in full; the preview shows until then.
+				}
+			}
+		}
+	}
+		if (removal_dirty.has_area() && stream_jobs.is_empty()) {
 		stream_setup.removals = plant_removals;
 		const Rect2 near = removal_dirty.grow(stream_setup.max_footprint + 0.5f);
 		for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
@@ -7742,7 +7825,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 	}
 	if (exclusion_dirty.has_area() && stream_jobs.is_empty()) {
 		// Keep-out areas moved (editor-tools.md C): the setup reads them again and the tiles there are placed again.
-		stream_setup.exclusions.read(WorldExclusion3D::KIND_PLANTS);
+		stream_setup.exclusions.read(WorldExclusion3D::KIND_PLANTS, get_instance_id());
 		const Rect2 near = exclusion_dirty.grow(stream_setup.max_footprint + 0.5f);
 		for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
 			if (Rect2(Vector2(kv.key) * ts, Vector2(ts, ts)).intersects(near)) {
@@ -7978,6 +8061,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			StreamJob *job = memnew(StreamJob);
 			job->field = this;
 			job->tile = missing[i].tile;
+			job->density = stream_setup.preview_density;
 			// A rock_field's stones round the tile, fetched here on the main thread (RockField3D places its cells here).
 			job->own_rocks = _rocks_for(stream_setup, Rect2(Vector2(job->tile) * ts, Vector2(ts, ts)), job->rocks);
 			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_stream_job, job, false, "VegetationField3D tile");
@@ -8150,11 +8234,50 @@ void VegetationField3D::_on_exclusions_changed(const Rect2 &p_area) {
 	if (!is_inside_tree() || (Engine::get_singleton()->is_editor_hint() && !editor_preview)) {
 		return;
 	}
+	const bool burst = _edit_note();
 	if (streaming) {
 		exclusion_dirty = exclusion_dirty.has_area() ? exclusion_dirty.merge(p_area) : p_area;
 	} else if (populate_on_ready) {
-		queue_populate();
+		if (burst) {
+			_edit_quiet_check(); // populated once the drag stops
+		} else {
+			queue_populate();
+		}
 	}
+}
+
+// An edit came in (a mask stroke, a keep-out moved): true when it follows another within EDIT_QUIET_USEC, a burst
+// (editor-tools.md H). Only in the editor; a game's edits are placed in full.
+bool VegetationField3D::_edit_note() {
+	if (!Engine::get_singleton()->is_editor_hint()) {
+		return false;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (edit_last_usec != 0 && now - edit_last_usec < EDIT_QUIET_USEC) {
+		edit_burst = true;
+	}
+	edit_last_usec = now;
+	return edit_burst;
+}
+
+// A field that does not stream is populated whole, too slow to follow a drag: it waits until the burst has been quiet.
+void VegetationField3D::_edit_quiet_check() {
+	if (edit_populate_waiting || !is_inside_tree()) {
+		return; // already looking each frame
+	}
+	if (OS::get_singleton()->get_ticks_usec() - edit_last_usec >= EDIT_QUIET_USEC) {
+		edit_burst = false;
+		queue_populate();
+		return;
+	}
+	// Looked at again next frame (a frame signal, as the editor runs no node processing for a field that does not stream).
+	edit_populate_waiting = true;
+	get_tree()->connect(SNAME("process_frame"), callable_mp(this, &VegetationField3D::_edit_quiet_fired), CONNECT_ONE_SHOT);
+}
+
+void VegetationField3D::_edit_quiet_fired() {
+	edit_populate_waiting = false;
+	_edit_quiet_check();
 }
 
 void VegetationField3D::_read_biome(PlaceSetup &r_setup) const {
@@ -8183,9 +8306,12 @@ void VegetationField3D::notify_density_mask_changed(const Rect2 &p_area) {
 	if (!is_inside_tree()) {
 		return;
 	}
+	const bool burst = _edit_note();
 	if (streaming) {
 		const Rect2 area = p_area.has_area() ? p_area : Rect2(Vector2(-1e7, -1e7), Vector2(2e7, 2e7));
 		mask_dirty = mask_dirty.has_area() ? mask_dirty.merge(area) : area;
+	} else if (burst) {
+		_edit_quiet_check(); // populated once the stroke stops
 	} else {
 		queue_populate();
 	}

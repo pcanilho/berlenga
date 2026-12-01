@@ -39,6 +39,7 @@ void initialize_world_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(WorldBurnScar3D); // a producer node: scene level
 		GDREGISTER_CLASS(WorldBeaverDam3D);
 		GDREGISTER_CLASS(WorldExclusion3D);
+		GDREGISTER_CLASS(WorldFill3D);
 		GDREGISTER_CLASS(FootPlacementModifier3D);
 		return;
 	}

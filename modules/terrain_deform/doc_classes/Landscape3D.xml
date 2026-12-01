@@ -20,6 +20,18 @@
 				Tests: whether the terrain occluder as kept (its cells worked out again only where chunks changed since the last build) equals one built from scratch. Rebuilds it in full.
 			</description>
 		</method>
+		<method name="check_pick">
+			<return type="bool" />
+			<description>
+				Tests: whether the tile pick's restriction worked out from a worklist equals one from a full scan, for the last camera.
+			</description>
+		</method>
+		<method name="check_pick_fresh">
+			<return type="bool" />
+			<description>
+				Tests: whether the levels held from the last pick (kept while the camera moved less than the pick's margin) equal a fresh pick from the current camera.
+			</description>
+		</method>
 		<method name="clear">
 			<return type="void" />
 			<description>

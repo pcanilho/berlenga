@@ -7647,7 +7647,7 @@ void GrassField3D::_notification(int p_what) {
 					wc->connect(SNAME("exclusions_changed"), cb);
 				}
 			}
-			exclusions.read(WorldExclusion3D::KIND_GRASS);
+			exclusions.read(WorldExclusion3D::KIND_GRASS, get_instance_id());
 			add_to_group(SNAME("grass_trample_field")); // keeps the trample field (VegetationField3D stands in without one)
 			_hay_register();
 			if (!meadows.is_empty()) {
@@ -7809,7 +7809,7 @@ void GrassField3D::_follow_holes(TerrainDataMap3D *p_map) {
 }
 
 void GrassField3D::_on_exclusions_changed(const Rect2 &p_area) {
-	exclusions.read(WorldExclusion3D::KIND_GRASS);
+	exclusions.read(WorldExclusion3D::KIND_GRASS, get_instance_id());
 	for (KeyValue<Vector2i, Tile> &kv : tiles) {
 		if (Rect2(Vector2(kv.key) * tile_size, Vector2(tile_size, tile_size)).intersects(p_area)) {
 			kv.value.generation = generation - 1; // built again, the old one drawn until then

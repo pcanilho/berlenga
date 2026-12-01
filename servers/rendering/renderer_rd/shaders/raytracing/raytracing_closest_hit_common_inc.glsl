@@ -961,18 +961,18 @@ float transmission_lobe_probability(MaterialProperties material, vec3 N, vec3 V)
 	return lum > 0.0 ? clamp(trans_lum / lum, 0.01, 0.99) : 0.0;
 }
 
-// Light through a drop on a thin pane (rain on glass, raytracing_rain_inc.glsl rain_glass()): in through the drop's curved surface (air to water, n 1.33), out through the
+// Light through a drop on a thin pane (rain on glass, raytracing_rain_inc.glsl rain_glass()): in through the drop's curved surface (air to water, n 1.333), out through the
 // flat pane (water to glass to air: a thin parallel pane leaves only water to air). p_dir: the ray's direction;
 // p_drop: the drop's outward normal; p_flat: the pane's normal on the drop's side. Total internal reflection at the
 // pane sends the light back out (the dark rim a drop shows); then the result points to the drop's side.
 vec3 rain_drop_refract(vec3 p_dir, vec3 p_drop, vec3 p_flat) {
 	vec3 nd = dot(p_dir, p_drop) < 0.0 ? p_drop : -p_drop;
-	vec3 t1 = refract(p_dir, nd, 1.0 / 1.33);
+	vec3 t1 = refract(p_dir, nd, 1.0 / 1.333);
 	if (dot(t1, t1) <= 0.0) {
 		return reflect(p_dir, nd);
 	}
 	vec3 nf = dot(t1, p_flat) < 0.0 ? p_flat : -p_flat;
-	vec3 t2 = refract(t1, nf, 1.33);
+	vec3 t2 = refract(t1, nf, 1.333);
 	return dot(t2, t2) > 0.0 ? normalize(t2) : normalize(reflect(t1, nf));
 }
 

@@ -46,6 +46,7 @@ extends Node3D
 #                         --cam=x,y,z,tx,ty,tz in the car's frame (default from its right rear); --spray: the
 #                         frame mid-throw, the clods in the air
 #   --test=splash       a 4x4 through rut water past Froude 1 (mud stage 4c): sheets thrown, landed back, volume kept
+#   --test=soilparams   the soils' values against their measured sources (Wong's table, O'Brien and Julien)
 #   --test=shallowmud   a 4x4 over wet soil and through 12 cm of mud (sticky clay to slurry) against 80 cm, half
 #                         throttle and floored; --probe prints the wheel-soil terms instead
 #   --test=ruts         kept ruts (mud round 3): a print back after the field drives 600 m off and in a new node
@@ -148,6 +149,7 @@ var runoff_test := false
 var burnscar_test := false
 var drift_test := false
 var shallow_mud_test := false
+var soil_params_test := false
 var avalanche_test := false
 var infill_test := false
 var fringe_test := false
@@ -244,6 +246,7 @@ func _ready() -> void:
 		elif a == "--test=splash": splash_test = true
 		elif a == "--test=drift": drift_test = true
 		elif a == "--test=shallowmud": shallow_mud_test = true
+		elif a == "--test=soilparams": soil_params_test = true
 		elif a == "--test=avalanche": avalanche_test = true
 		elif a == "--test=infill": infill_test = true
 		elif a == "--test=fringe": fringe_test = true
@@ -473,6 +476,11 @@ func _ready() -> void:
 		return
 	if view == "fringe":
 		await _build_fringe()
+		return
+	if soil_params_test:
+		_run_soil_params_tests()
+		print("RESULT: %d failed" % fails)
+		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if shallow_mud_test:
 		await _run_shallow_mud_tests()
@@ -3717,6 +3725,36 @@ func _make_car(mass: float, torque: float, at: Vector3) -> PhysXVehicle3D:
 # index 300 to 700 kPa) at a tenth to a seventh of its load, so it drives on; in MudRunner shallow mud slows a truck,
 # sticky clay worse than soup, and deep mud bogs it. A hand's depth of mud lies on the soil: the tyre sinks through
 # it to the soil and claws on. Printed per case: distance, mean sinkage and slip.
+# The soils' values against the measured data they come from (every physical value from a measurement, 30 Nov):
+# Wong, "Theory of Ground Vehicles", table 2.2 (Bekker's pressure-sinkage n, kc, kphi and Mohr-Coulomb c, phi);
+# O'Brien and Julien 1988 (Aspen Pit 1 mudflow: yield stress 0.181 exp(25.7 Cv) dyn/cm2, viscosity 0.0360
+# exp(22.1 Cv) poise); Wong 2008's clay-rubber adhesion, up to about 5 kPa.
+func _run_soil_params_tests() -> void:
+	var rows := [
+		# [label, sand, moisture, mud, key prefix ("" the boot's, "wheel_" the tyre's), n, kc, kphi, c, phi]
+		["dry sand (Land Locomotion Lab)", 1.0, 0.0, 0.0, "", 1.1, 0.99, 1528.43, 1.04, 28.0],
+		["damp sand under a tyre (LETE sand)", 1.0, 0.5, 0.0, "wheel_", 0.79, 102.0, 5301.0, 1.3, 31.1],
+		["dry soil under a tyre (sandy loam 15%)", 0.0, 0.0, 0.0, "wheel_", 0.7, 5.27, 1515.04, 1.72, 29.0],
+		["wet soil under a tyre (clayey soil 38%)", 0.0, 1.0, 0.0, "wheel_", 0.5, 13.19, 692.15, 4.14, 13.0],
+	]
+	for r in rows:
+		var v: Dictionary = GroundSurface3D.soil_values(r[1], r[2], r[3])
+		var p: String = r[4]
+		var ok: bool = absf(v[p + "n"] - r[5]) < 0.01 and absf(v[p + "kc"] - r[6]) < 0.01 * r[6] + 0.01 \
+				and absf(v[p + "kphi"] - r[7]) < 0.01 * r[7] and absf(v["cohesion"] - r[8]) < 0.01 and absf(v["phi"] - r[9]) < 0.1
+		_check("soil values: %s" % r[0], ok, "n %.2f kc %.2f kphi %.1f c %.2f phi %.1f (Wong: %.2f %.2f %.1f %.2f %.1f)" % [v[p + "n"], v[p + "kc"], v[p + "kphi"], v["cohesion"], v["phi"], r[5], r[6], r[7], r[8], r[9]])
+	for cv in [0.3, 0.45, 0.535]:
+		var ty: float = GroundSurface3D.mud_yield_stress(cv)
+		var mu: float = GroundSurface3D.mud_viscosity(cv)
+		var ty0: float = 0.1 * 0.181 * exp(25.7 * cv)
+		var mu0: float = 0.1 * 0.0360 * exp(22.1 * cv)
+		_check("mud at Cv %.3f: O'Brien and Julien's yield stress and viscosity" % cv, absf(ty - ty0) < 0.001 * ty0 and absf(mu - mu0) < 0.001 * mu0, "%.1f Pa, %.2f Pa s (%.1f, %.2f)" % [ty, mu, ty0, mu0])
+	var amax := 0.0
+	for i in 21:
+		amax = maxf(amax, GroundSurface3D.soil_values(0.0, i / 20.0, 0.0)["adhesion"])
+	_check("clay's adhesion to rubber at most about 5 kPa (Wong 2008)", amax <= 5.0 and amax > 3.0, "%.2f kPa" % amax)
+
+
 #   --test=shallowmud [--probe: GroundSurface3D.get_wheel_soil's parts per case, no driving]
 func _run_shallow_mud_tests() -> void:
 	if not ClassDB.class_exists("PhysXVehicle3D"):

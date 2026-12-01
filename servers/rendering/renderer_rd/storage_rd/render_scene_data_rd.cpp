@@ -145,6 +145,8 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.screen_pixel_size[1] = screen_pixel_size.y;
 
 	ubo.frame_number = frame_number;
+	ubo.fog_height_falloff = 0.0f;
+	ubo.fog_height_start = 0.0f;
 
 	ubo.shadow_atlas_pixel_size[0] = shadow_atlas_pixel_size.x;
 	ubo.shadow_atlas_pixel_size[1] = shadow_atlas_pixel_size.y;
@@ -246,6 +248,8 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 
 		ubo.fog_sun_scatter = render_scene_render->environment_get_fog_sun_scatter(p_env);
 		ubo.fog_sky_affect = render_scene_render->environment_get_fog_sky_affect(p_env);
+		ubo.fog_height_falloff = render_scene_render->environment_get_fog_height_falloff(p_env);
+		ubo.fog_height_start = render_scene_render->environment_get_fog_height_start(p_env);
 	} else {
 		if (!(p_reflection_probe_instance.is_valid() && RendererRD::LightStorage::get_singleton()->reflection_probe_is_interior(p_reflection_probe_instance))) {
 			ubo.flags |= SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT;

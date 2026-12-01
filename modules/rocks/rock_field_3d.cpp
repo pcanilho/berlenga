@@ -3656,7 +3656,7 @@ void RockField3D::_watch_holes() {
 }
 
 void RockField3D::_on_exclusions_changed(const Rect2 &p_area) {
-	exclusions.read(WorldExclusion3D::KIND_ROCKS);
+	exclusions.read(WorldExclusion3D::KIND_ROCKS, get_instance_id());
 	if (Engine::get_singleton()->is_editor_hint() && !editor_preview) {
 		return;
 	}
@@ -7778,7 +7778,10 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 		mat->set_shader_parameter("rock_instance", Vector4(cd.r, cd.g, cd.b, cd.a));
 	}
 	const real_t s = xf.basis.get_scale().x;
-	const real_t mass = MAX(real_t(f->volume) * s * s * s * break_density, real_t(0.01));
+	// The rock's own measured density (granite 2670, basalt 2950, sandstone 2350 kg/m3...), unless break_density sets one.
+	const real_t rho = break_density > 0.0 ? break_density : RockGenerator::get_density(key_type(p_grp.library));
+	const real_t mass = MAX(real_t(f->volume) * s * s * s * rho, real_t(0.01));
+	node->set_meta(SNAME("rock_density"), rho);
 	node->set("blast_asset", f->asset);
 	node->set("material_override", mat);
 	node->set("auto_mass", false);
@@ -8722,6 +8725,7 @@ void RockField3D::_update_dust(double p_delta) {
 		live.insert(key);
 		DustTrack &tr = dust_tracks[key];
 		const int n = node->call("get_piece_count");
+		const float rho = float(node->get_meta(SNAME("rock_density"), 2650.0));
 		for (int i = 0; i < n; i++) {
 			const uint32_t chunk = uint32_t(int64_t(node->call("get_piece_chunk", i)));
 			const float m = node->call("get_piece_mass", i);
@@ -8730,7 +8734,7 @@ void RockField3D::_update_dust(double p_delta) {
 			}
 			const Vector3 v = node->call("get_piece_linear_velocity", i);
 			const Vector3 c = node->call("get_piece_center", i);
-			const float r = Math::pow(3.0f * m / (4.0f * float(Math::PI) * float(break_density)), 1.0f / 3.0f);
+			const float r = Math::pow(3.0f * m / (4.0f * float(Math::PI) * rho), 1.0f / 3.0f);
 			const float wet = w ? 1.0f / (1.0f + MAX(float(w->get_rain_at(c)), 0.0f) / 2.0f) : 1.0f;
 			const Vector3 under = c - Vector3(0, r * 0.8f, 0);
 			PieceTrack *pt = tr.pieces.getptr(chunk);
@@ -12185,7 +12189,7 @@ void RockField3D::_notification(int p_what) {
 					wc->connect(SNAME("exclusions_changed"), cb);
 				}
 			}
-			exclusions.read(WorldExclusion3D::KIND_ROCKS);
+			exclusions.read(WorldExclusion3D::KIND_ROCKS, get_instance_id());
 		} break;
 		case NOTIFICATION_READY: {
 			auto_ground_found = false;
@@ -12549,7 +12553,7 @@ void RockField3D::_bind_methods() {
 	ADD_GROUP("Breaking", "break_");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "break_pieces", PROPERTY_HINT_RANGE, "2,48,1"), "set_break_pieces", "get_break_pieces");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "break_prepare_radius", PROPERTY_HINT_RANGE, "0,50,0.5,suffix:m"), "set_break_prepare_radius", "get_break_prepare_radius");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "break_density", PROPERTY_HINT_RANGE, "500,4000,10,suffix:kg/m³"), "set_break_density", "get_break_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "break_density", PROPERTY_HINT_RANGE, "0,4000,10,suffix:kg/m³"), "set_break_density", "get_break_density");
 	ADD_GROUP("Live Rockfall", "live_rockfall_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "live_rockfall"), "set_live_rockfall", "is_live_rockfall");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "live_rockfall_rate", PROPERTY_HINT_RANGE, "0,60,0.1,or_greater"), "set_live_rockfall_rate", "get_live_rockfall_rate");

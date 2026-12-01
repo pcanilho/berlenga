@@ -287,6 +287,12 @@ TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures
 	sp->set_patch_scale(28.0f);
 	sp->set_patch_cover(0.45f);
 	sp->set_patch_seed(9900);
+	// The grove's margin: the rhizome front puts up younger, shorter culms, and the edge culms lean out to the open
+	// light, so the grove meets the meadow as a wall of leaves down to the grass, not bare poles under a high canopy
+	// (an estimate from grove edges; the field's margin, as bracken's advancing front).
+	sp->set_margin_width(5.0f);
+	sp->set_margin_scale(0.35f);
+	sp->set_margin_lean(6.0f);
 	// A temperate bamboo: humid, mild (Phyllostachys stand to about -18 C, a mean year from about 8 C), out of
 	// standing water and off steep and rocky ground.
 	sp->set_rule_range(PlantSpecies::RULE_ARIDITY, Vector2(0.7f, 1000.0f));
@@ -356,7 +362,10 @@ Ref<ArrayMesh> PlantGenerator::make_leaf_mesh(Preset p_preset, const Dictionary 
 	m->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
 	m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
 	m->set_feature(BaseMaterial3D::FEATURE_BACKLIGHT, true);
-	m->set_backlight(c * 0.6f);
+	// BACKLIGHT is transmittance relative to the albedo (raster and path traced): c * 0.6 let 1 to 2 percent through
+	// and backlit leaves flew past near-black. A thin fresh leaf transmits about as much as it reflects (PROSPECT
+	// spectra, Jacquemoud and Ustin 2019), as the trees' leaves (tree_generator.cpp, trees.md 5bj).
+	m->set_backlight(Color(0.55f, 0.85f, 0.35f).linear_to_srgb());
 	m->set_roughness(0.6f);
 	m->set_specular(0.35f);
 	mesh->surface_set_material(0, m);
