@@ -189,10 +189,22 @@
 				The eddy field's velocity per unit spread at [param q] (a position in eddy sizes), [param height_over_size] eddy sizes over the ground: curl noise (Bridson et al. 2007), divergence free, 0 at the ground and above four sizes. [method get_wind_at] adds it scaled by [member eddy_strength] and the gusts' sigma_u.
 			</description>
 		</method>
+		<method name="get_boundary_layer_now" qualifiers="const">
+			<return type="float" />
+			<description>
+				The boundary layer's depth now (m): the day's convective layer or the night's stable layer with [member boundary_layer_diurnal], else [member boundary_layer_height]. The log law, the Ekman veer of [method get_wind_aloft] and the mountain waves' blend start from it.
+			</description>
+		</method>
 		<method name="get_eddy_share" qualifiers="const">
 			<return type="float" />
 			<description>
 				The eddies' spread per component over sigma_u: the IEC Kaimal spectrum's variance at wavelengths under two [member eddy_size], averaged over the three axes (about 0.3 for 4 m eddies).
+			</description>
+		</method>
+		<method name="get_surface_heat_flux" qualifiers="const">
+			<return type="float" />
+			<description>
+				The sensible heat flux (W/m2, up positive) at the followed point that drives [method get_boundary_layer_now]: the net radiation less the ground's share (FAO-56), split by an evaporative fraction of 0.65 by day (Crago 1996).
 			</description>
 		</method>
 		<method name="get_sigma_u" qualifiers="const">
@@ -1248,6 +1260,16 @@
 				Jumps the eased weather to the settings at once, without a transition (for example when a scene loads).
 			</description>
 		</method>
+		<method name="stable_boundary_layer_depth" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="ustar" type="float" />
+			<param index="1" name="heat_flux" type="float" />
+			<param index="2" name="coriolis" type="float" />
+			<param index="3" name="air_kelvin" type="float" />
+			<description>
+				The equilibrium depth (m) of the stable night boundary layer, 0.4 sqrt(u* L / f) with L the Obukhov length of [param heat_flux] (W/m2, negative when the ground cools the air) (Zilitinkevich 1972; Nieuwstadt 1981), at most the neutral 0.3 u* / f.
+			</description>
+		</method>
 		<method name="step_contact">
 			<return type="void" />
 			<param index="0" name="seconds" type="float" />
@@ -1269,8 +1291,11 @@
 		<member name="air_follows_climate" type="bool" setter="set_air_follows_climate" getter="get_air_follows_climate" default="true">
 			With a [member climate], the day's mean air temperature is the climate's for the date at [member ground_height] plus [member season_anomaly], which then sets how warm or cold the weather runs; [member temperature] is used only without a climate or with this off.
 		</member>
+		<member name="boundary_layer_diurnal" type="bool" setter="set_boundary_layer_diurnal" getter="is_boundary_layer_diurnal" default="true">
+			With a sun to drive it ([member sky_clock] or a sun light), the boundary layer follows the day ([method get_boundary_layer_now]): by day the convective layer grows by encroachment with entrainment (Tennekes 1973) from the sensible heat of the net radiation, to 1 to 2 km by mid-afternoon in summer; at night it settles within about an hour to the stable depth [method stable_boundary_layer_depth], 100 to 300 m on a clear calm night (Stull 1988).
+		</member>
 		<member name="boundary_layer_height" type="float" setter="set_boundary_layer_height" getter="get_boundary_layer_height" default="1000.0">
-			Depth of the atmospheric boundary layer (m): the log law and the Ekman veer of [method get_wind_aloft] reach up to it.
+			Depth of the atmospheric boundary layer (m) with no sun to drive it or [member boundary_layer_diurnal] off: the log law and the Ekman veer of [method get_wind_aloft] reach up to it.
 		</member>
 		<member name="cloud_regime_from_weather" type="bool" setter="set_cloud_regime_from_weather" getter="is_cloud_regime_from_weather" default="true">
 			The low cloud follows the weather: its type eases from stratus (humid, calm, stable air) or stratocumulus (wind or drier air) at night and in the morning to [member cloud_type] as the ground heats, stays stratiform while it rains, and its base follows the condensation level (see [method get_cloud_base_now]). Stratocumulus decks break into closed cells, lined up into rolls along a mixing wind. Off, [member cloud_type] and [member cloud_base_height] are used as set.
