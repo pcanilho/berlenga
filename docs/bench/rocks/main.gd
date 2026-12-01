@@ -6,6 +6,7 @@ extends Node3D
 #                         wear flattens, then the field's six layers on a generated world; prints PASS/FAIL, quits
 #                         (sea caves: the sea surges in under the cliff, blowholes blow in a storm swell; boulders as
 #                         wind obstacles)
+#   --test --test-world / --test-parts   only the world checks / only the shape and fracture checks
 #   --world --height-check  the generator's heights at fixed points and a hash of its height image against a reference
 #                         (seed 5, 2048 m world): the same on every platform; prints PASS/FAIL, quits
 #   --gallery             every family (columns) of every rock type (rows), each scaled to a 1 m b axis
@@ -2420,7 +2421,9 @@ func _rockfall_run(p_at: Vector3, p_radius: float, p_ticks: int, p_log: bool, p_
 	for i in p_ticks:
 		await get_tree().physics_frame
 		var c := _pieces_centre(node)
-		max_speed = maxf(max_speed, c.distance_to(last) * Engine.physics_ticks_per_second)
+		# Top speed from the bodies' own velocities: a centre's step across the tick it breaks is not a motion.
+		for k in node.get_piece_count():
+			max_speed = maxf(max_speed, node.get_piece_linear_velocity(k).length())
 		last = c
 		if broke_at < 0 and node.is_fractured():
 			broke_at = i
@@ -2937,6 +2940,8 @@ func _test_parts() -> void:
 func _test() -> void:
 	if not args.has("test-world"): # --test-world: only part 3 (the field on a generated world)
 		_test_parts()
+	if args.has("test-parts"): # --test-parts: only parts 1 and 2 (the shapes and the fracture), no world
+		return
 	# 3. The field on a generated world.
 	_world()
 	var wr := Rect2(-1000, -1000, 2000, 2000)
