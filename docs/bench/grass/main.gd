@@ -20,6 +20,8 @@ extends Node3D
 #   --grass-density=N  blades per m2 of the tall grass near the camera (default: the field's, 120)
 #   --sun-yaw=D      sun heading in degrees (default 150, against the light; -30 lights the view from behind)
 #   --sun-elev=D     sun elevation in degrees (default 28)
+#   --sun-right=D    with --bamboo-shot: the sun's heading right of the view (default: behind the thickest cloud 22 to
+#                    50 degrees right and 12 to 22 up, where the clip's glow is)
 #   --ambient=K      the sky light's energy times K
 #   --sun-energy=E   the sun's energy (1; a scene's may be brighter)
 #   --shadow-max=M   the sun's shadow distance (default 100; a landscape's is thousands of metres)
@@ -185,6 +187,9 @@ var grass_density := 0.0
 var gpu_fill := true
 var sun_yaw := 150.0
 var sun_elev := 28.0
+var sun_elev_set := false
+var sun_right_set := false
+var sun_right := 22.0 # --sun-right=D: with --bamboo-shot, the sun's heading right of the view.
 var sun_node: DirectionalLight3D
 var forest_in := false
 var stand := "beech"
@@ -424,7 +429,12 @@ func _ready() -> void:
 		elif a.begins_with("--grass-density="): grass_density = float(a.substr(16))
 		elif a == "--cpu-fill": gpu_fill = false
 		elif a.begins_with("--sun-yaw="): sun_yaw = float(a.substr(10))
-		elif a.begins_with("--sun-elev="): sun_elev = float(a.substr(11))
+		elif a.begins_with("--sun-elev="):
+			sun_elev = float(a.substr(11))
+			sun_elev_set = true
+		elif a.begins_with("--sun-right="):
+			sun_right = float(a.substr(12))
+			sun_right_set = true
 		elif a.begins_with("--litter-wind="):
 			var lw := a.substr(14).split(",")
 			litter_wind = Vector2(float(lw[0]), float(lw[1]))
@@ -781,7 +791,9 @@ func _ready() -> void:
 		WorldContracts.set_weather(StormWeather.new())
 		grass.advance_lodging.call_deferred(storm_hours * 3600.0)
 	if weather:
-		var wm := WeatherMap3D.new()
+		# One weather system: with --day the season's map is the weather too (two maps drew two cloud decks, the
+		# sky from one and the sun's cloud shadow from the other).
+		var wm: WeatherMap3D = season_map if season_map else WeatherMap3D.new()
 		wm.wind_speed = wind.length()
 		if bamboo_shot:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
@@ -802,7 +814,10 @@ func _ready() -> void:
 			wm.rain_curtains = false # No rain in the clip: the deck's showers stay off the shot's air.
 			if OS.get_environment("GRASS_DIAG").contains("noaerosol"):
 				wm.aerosol_haze = false
-		add_child(wm)
+		if wm != season_map:
+			add_child(wm)
+		else:
+			wm.snap_to_settings() # Already running for the season: take the weather now, not over its 10 min easing.
 
 	# Soil, tinted towards the grass where grass grows (GrassField3D.get_ground_shader_code()).
 	var gm := ShaderMaterial.new()
@@ -887,8 +902,8 @@ void fragment() {
 	if bamboo_shot:
 		# The sun low ahead and to the right (the view looks toward +x, +z on its right): the greens lit from the
 		# side, a bright horizon under a dark sky.
-		sun_yaw = 65.0
-		sun_elev = 30.0
+		sun_yaw = 65.0 # Turned to the view once the eye is placed (below).
+		sun_elev = 17.0 if not sun_elev_set else sun_elev
 		# The storm sky: the engine's weather sky, heavy cover, drawn whole each frame (no reprojection to settle).
 		var ws := WeatherSkyMaterial.new()
 		ws.cloud_reprojection = false
@@ -940,6 +955,13 @@ void fragment() {
 	if OS.get_environment("GRASS_DIAG").contains("bounce0"):
 		env.pathtracing_max_bounces = 0
 	add_child(sun)
+	if bamboo_shot and weather:
+		# The deck's shadow on the land (WeatherMap3D.sun_light: the sun's projector): the reference's sun is behind
+		# the cloud, the sward round the eye under its shadow, lit by the sky alone. Without it the sun lit the meadow
+		# through the deck.
+		for wn in get_children():
+			if wn is WeatherMap3D:
+				wn.sun_light = wn.get_path_to(sun)
 	# Movers: a ball (radius from its SphereShape3D) and a walker (radius from its meta).
 	ball = StaticBody3D.new()
 	var bcs := CollisionShape3D.new()
@@ -3366,6 +3388,37 @@ func _process(dt: float) -> void:
 					if wenv and wenv.fog_enabled:
 						wenv.fog_height = height(at2.x, at2.y) - 0.2
 					cam.fov = 72.0
+					# The sun where the reference's glow is: its brightest sky (61 px mean, frame r0330) sits at the
+					# frame's right edge, 4.8 degrees over the centre of a 72 degree frame pitched up 12.4, so about
+					# 17 degrees up and 22 or more to the right of the view: a low sun ahead, the sward seen from its
+					# shaded side. GRASS_SUN_FREE=1 keeps the fixed sun.
+					if sun_node and OS.get_environment("GRASS_SUN_FREE") != "1":
+						var fw := Vector2(look2.x, look2.y).normalized()
+						var rt := Vector2(-fw.y, fw.x)
+						# The glow is the sun behind the deck: among the headings the frame allows (its edge, 22 degrees,
+						# out to 50) and 12 to 22 degrees up, the one whose ray meets the thickest cloud where it crosses
+						# the deck's base, so the eye stands in the deck's shadow as the clip's does (unless --sun-right
+						# or --sun-elev was given).
+						var wmap: WeatherMap3D = null
+						for wn in get_children():
+							if wn is WeatherMap3D:
+								wmap = wn
+						if wmap and not sun_elev_set and not sun_right_set:
+							var best_c := -1.0
+							for hr in range(22, 51, 4):
+								for el in range(12, 23, 2):
+									var h2 := fw * cos(deg_to_rad(hr)) + rt * sin(deg_to_rad(hr))
+									var run := wmap.cloud_base_height / tan(deg_to_rad(el))
+									var at3 := cam.global_position + Vector3(h2.x, 0.0, h2.y) * run
+									var cc := wmap.get_cloud_cover_at(at3)
+									if cc > best_c + 1e-3:
+										best_c = cc
+										sun_right = hr
+										sun_elev = el
+							print("GRASS_BAMBOO_SUN behind cover %.2f" % best_c)
+						var sd := fw * cos(deg_to_rad(sun_right)) + rt * sin(deg_to_rad(sun_right))
+						sun_node.rotation_degrees = Vector3(-sun_elev, rad_to_deg(atan2(sd.x, sd.y)), 0)
+						print("GRASS_BAMBOO_SUN %.0f deg up, %.0f deg right of the view" % [sun_elev, sun_right])
 					# What the view holds of the groves: culm tops (5 m up) in the frame, by distance.
 					var seen := [0, 0, 0]
 					for q in bn:
@@ -3385,6 +3438,9 @@ func _process(dt: float) -> void:
 					ca.dof_blur_far_distance = 40.0 # The grove across the meadow soft but legible, as the clip's tree mass.
 					ca.dof_blur_far_transition = 40.0
 					ca.dof_blur_amount = 0.08
+					# The lens's own falloff to the corners (CameraAttributes.natural_vignetting, cos^4 of the field angle):
+					# the clip's corners are 0.4 of its centre, a real lens's natural falloff and its sensor's.
+					ca.natural_vignetting = true
 					cam.attributes = ca
 				elif OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
 					var best: Vector3 = bp[0]
@@ -3539,6 +3595,13 @@ func _process(dt: float) -> void:
 		for wn in get_children():
 			if wn is WeatherMap3D:
 				print("GRASS_BAMBOO_RAIN %.2f mm/h, extinction %.4f /m" % [wn.get_rain_at(cam.global_position), wn.get_precipitation_extinction_at(cam.global_position)])
+				# The sun through the deck at the eye, and the share of the land round it (500 m) in the deck's shadow.
+				var lit := 0.0
+				for k in 64:
+					var ang := k * 2.399963
+					var rr := 500.0 * sqrt((k + 0.5) / 64.0)
+					lit += wn.get_sun_visibility_at(cam.global_position + Vector3(cos(ang) * rr, 0.0, sin(ang) * rr)) / 64.0
+				print("GRASS_BAMBOO_SUNLIT eye %.2f, land round it %.2f, cover %.2f" % [wn.get_sun_visibility_at(cam.global_position), lit, wn.get_cloud_cover_at(cam.global_position)])
 		print("GRASS_BAMBOO_AIR fog %s %.4f /m aerial %.2f height %.2f, volumetric %s %.4f /m" % [fe.fog_enabled, fe.fog_density, fe.fog_aerial_perspective, fe.fog_height, fe.volumetric_fog_enabled, fe.volumetric_fog_density])
 	if bamboo and n % 10 == 0 and has_node("LeafFall"):
 		var lfn: LeafFall3D = get_node("LeafFall")
