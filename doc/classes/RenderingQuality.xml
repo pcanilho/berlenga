@@ -104,7 +104,7 @@
 			Every setting as the project has it.
 		</constant>
 		<constant name="LEVEL_ULTRA" value="3" enum="Level">
-			Above the project's settings: full meshes at every distance, no texture cap.
+			Above the project's settings: full meshes at every distance, no texture cap, a finer volumetric fog grid.
 		</constant>
 		<constant name="LEVEL_MAX" value="4" enum="Level">
 		</constant>
