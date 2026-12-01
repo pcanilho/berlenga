@@ -27,6 +27,7 @@
 #ifdef TOOLS_ENABLED
 #include "editor/plugins/editor_plugin.h"
 #include "editor/world_mask_paint_plugin.h"
+#include "editor/world_sun_plugin.h"
 #endif
 
 #include "core/config/engine.h"
@@ -46,6 +47,7 @@ void initialize_world_module(ModuleInitializationLevel p_level) {
 #ifdef TOOLS_ENABLED
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
 		EditorPlugins::add_by_type<WorldMaskPaintPlugin>();
+		EditorPlugins::add_by_type<WorldSunPlugin>();
 		return;
 	}
 #endif
