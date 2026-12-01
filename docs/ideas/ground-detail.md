@@ -1148,3 +1148,31 @@ view could have shown):
 - The bare strip was full rubble ground whose near cells were not drawn. The cells are laid by distance across the
   ground but drawn to a 3D range (the class's reach plus a cell); from a camera some 30 m above the ground at the reach,
   the last ring of cells fell outside it, a bare arc round the camera. The draw range is now twice that.
+
+## Parameters against measured data (audit, 30 Nov)
+
+Rule (30 Nov): every physical parameter comes from measured data, never a guess. Each value the ground detail uses,
+its source, and what is still missing. Bench: rocks `--test` part 0 asserts the curves marked "checked".
+
+| Parameter | Value | Source | Gap |
+| --- | --- | --- | --- |
+| Beach median grain size from slope | Bujan curve (tan b 0.06 = 0.25 mm, 0.11 = 1 mm, 0.16 = 16 mm, 0.20 = 256 mm) | Bujan, Cox and Masselink 2019, Marine Geology 417 (median curve, 2,000+ beaches); checked | Was `0.002 exp(tan b / 0.045)` m, labelled Bujan but 20x too coarse at tan b 0.11 and 3x at 0.15; now the curve. Coefficients of the paper's fit not found in open text: points read off its median curve |
+| Berm sorting across the beach | coarsest to the storm berm, x0.75 to x1.3 | Bluck 1967; Carter and Orford 1993 (direction) | Factor not measured |
+| Shingle fine tail sigma | wider than 0.35 | Kirk 1980; Jennings and Shulmeister 2002 (poorly sorted MSG beaches) | Sigma not from a table |
+| Talus and scree size law | power law, exponent 2.5 | Turcotte 1986 (fragmentation D about 2.5) | none |
+| Till boulders | exponent 2.2, 0.5 to 3 m, 1 per 250 m2 | exponent near Turcotte's range | Density not measured |
+| Sorted patterns slope limit | full to 9, gone by 16 degrees (ragged) | Goldthwait 1976 (polygons 2 to 4, stripes 4 to 11); Washburn 1979 (stripes to about 15) | Within the data |
+| Active sorting climate | MAAT under about -1 C | Washburn 1979; Ballantyne 2018 | Size of forms against MAAT not tabulated |
+| Frost rubble climate | MAAT under +2 to -1 C with lapse rate | Hales and Roering 2007; Matsuoka and Murton 2008 (frost-cracking window -3 to -8 C in rock) | Air to rock offset not modelled |
+| Frost rubble cover shares | 0.22 / 0.14 / 0.08 (pebble, gravel, fines) | none | No measured surface clast cover for periglacial diamicton found yet |
+| Rubble slope limit | 30 to 38 degrees | angle of repose 34 to 37 degrees | Within the data |
+| Rubble fabric | long axis down the fall line, dip 5 to 20 degrees | Benedict 1970; Nelson 1985 | Within the data |
+| Solifluction lobes | slopes 5 to 20 degrees, fronts 0.25 to 1.2 m, 6 to 17 m wide | Matsuoka 2001 (5 to 20, risers 0.2 to 1.5 m); gelifluction lobes 10 to 20 degrees, risers to 5 m | Within the data; riser angle 38 degrees is the repose angle, not a measured riser |
+| Lobe front stone share | 3.5x, a third cobbles | Benedict 1970 (stony openwork banks, direction) | Factors not measured |
+| Rain pedestals | a few cm, cap 0.35 of the stone | Verheijen 2024 (means 2.3 to 4.7 cm, max 8 cm) | Within the data; 75% standing is not measured |
+| Bare share from rainfall | 0.9 bare at 200 mm to none at 700 mm | Le Houerou curve | Within the data |
+| Stones through snow | depth CV 0.3 | Clark et al. 2011; Lopez-Moreno et al. 2011 | Within the data |
+| Snow caps on stones | slide off past 50 to 55 degrees | snow repose on rock | Within the data |
+
+The only plain mismatch was the beach grain size. With the curve, mid-steep beaches (tan b 0.08 to 0.15) carry sand
+and fine gravel instead of pebbles; steep ones (0.17 and up) and beaches under rock keep their shingle and boulders.

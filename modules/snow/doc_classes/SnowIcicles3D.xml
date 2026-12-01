@@ -157,6 +157,15 @@
 				Depth in metres of the pit a ball of ice [param diameter] across digs landing at [param speed] (m/s) in snow of [param snow_density] (kg/m3), after Uehara et al. (2003).
 			</description>
 		</method>
+		<method name="impact_pit_width" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="diameter" type="float" />
+			<param index="1" name="speed" type="float" />
+			<param index="2" name="snow_density" type="float" />
+			<description>
+				Returns the width (m) of the pit a piece of ice of ball [param diameter] (m) leaves landing at [param speed] (m/s) in snow of [param snow_density] (kg/m³): the crater diameter of low-speed impacts into granular beds, 0.90 (ρ_ice / ρ_snow)^(1/4) D^(3/4) H^(1/4) with H = v²/2g (Uehara et al. 2003), never narrower than the piece.
+			</description>
+		</method>
 		<method name="root_bending_stress" qualifiers="static">
 			<return type="float" />
 			<param index="0" name="force" type="float" />

@@ -12574,6 +12574,15 @@ real_t TerrainGenerator3D::get_climate_ela() const {
 	return real_t(p.reference_height + (t0 - t_ela) * 1000.0 / MAX(lapse, 0.1));
 }
 
+Dictionary TerrainGenerator3D::get_world_cache_stats() {
+	Dictionary d;
+	d["loaded"] = int64_t(WorldCache::get_loaded());
+	d["stored"] = int64_t(WorldCache::get_stored());
+	d["evicted"] = int64_t(WorldCache::get_evicted());
+	d["budget_mb"] = int64_t(WorldCache::get_budget() / (1024 * 1024));
+	return d;
+}
+
 real_t TerrainGenerator3D::get_glacial_ela_used() const {
 	if (glacial_ela_from_climate) {
 		const real_t e = get_climate_ela();
@@ -12724,6 +12733,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_glacial_ela_depression"), &TerrainGenerator3D::get_glacial_ela_depression);
 	ClassDB::bind_method(D_METHOD("get_climate_ela"), &TerrainGenerator3D::get_climate_ela);
 	ClassDB::bind_method(D_METHOD("get_glacial_ela_used"), &TerrainGenerator3D::get_glacial_ela_used);
+	ClassDB::bind_static_method("TerrainGenerator3D", D_METHOD("get_world_cache_stats"), &TerrainGenerator3D::get_world_cache_stats);
 	ClassDB::bind_method(D_METHOD("set_glacial_share", "value"), &TerrainGenerator3D::set_glacial_share);
 	ClassDB::bind_method(D_METHOD("get_glacial_share"), &TerrainGenerator3D::get_glacial_share);
 	ClassDB::bind_method(D_METHOD("set_glacial_final", "value"), &TerrainGenerator3D::set_glacial_final);
