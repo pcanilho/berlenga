@@ -1205,7 +1205,7 @@
 			<param index="0" name="centre" type="Vector3" />
 			<param index="1" name="radius" type="float" />
 			<description>
-				A near-field mist (a [VegetationMist3D] patch) round [param centre]: the [member ground_mist] banks thin out over its outer 40% and leave its inside to it. [param radius] [code]0.0[/code]: none. Ignored under path tracing.
+				A near-field mist (a [VegetationMist3D] patch) round [param centre], as [method WorldWeather.set_ground_mist_near] passes it: the [member ground_mist] banks thin out over its outer 40% and leave its inside to it. [param radius] [code]0.0[/code]: none. Ignored under path tracing.
 			</description>
 		</method>
 		<method name="set_precipitation_extinction">
