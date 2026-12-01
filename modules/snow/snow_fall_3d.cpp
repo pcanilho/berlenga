@@ -65,7 +65,7 @@ uniform float turb_sigma = 0.0; // m/s, standard deviation of each component nea
 uniform float turb_time = 0.0;
 // Turbulent eddies on top of the weather wind: Kraichnan's random Fourier modes (Kraichnan 1970), each
 // a divergence-free wave (its amplitude across its wavenumber) of 2 to 14 m, frozen in the mean wind
-// (Taylor's hypothesis) and slowly turning over. sigma_u is about 2.5 u* near the surface (Panofsky
+// (Taylor's hypothesis) and slowly turning over. sigma_u is the weather map's (WeatherMap3D.get_sigma_u, 2.4 u*; Panofsky
 // and Dutton 1984).
 vec3 snow_eddies(vec3 p, vec3 mean) {
 	if (turb_sigma <= 0.0) {
@@ -613,8 +613,9 @@ void SnowFall3D::_update(double p_delta) {
 	const float lift = MAX(0.3f + 0.08f * MAX(cur_wind10 - cur_threshold, 0.0f), MIN(cur_blow_scale, 6.0f));
 	blow_process->set_shader_parameter("lift_height", lift);
 	blow_process->set_shader_parameter("box_size", Vector3(blow_extent, MAX(4.0f, 4.0f * lift), blow_extent));
-	// Gusts and eddies: sigma_u = 2.5 u* (Panofsky and Dutton 1984).
-	const float turb = turbulence * 2.5f * ustar;
+	// Gusts and eddies: the weather map's sigma_u (2.4 u* over its roughness, Panofsky and Dutton 1984), the gusts' own.
+	const WeatherMap3D *wm = WeatherMap3D::get_active();
+	const float turb = turbulence * (wm ? wm->get_sigma_u(cur_wind10) : 0.0f);
 	fall_process->set_shader_parameter("turb_sigma", turb);
 	blow_process->set_shader_parameter("turb_sigma", turb);
 	turb_clock += p_delta;
