@@ -382,3 +382,23 @@ Totals: 4 fixed, 2 report first, 91 sourced, 277 gaps.
 | vehicle/physx_tank_3d.h | max_engine_torque | 4000.0f | none | gap: none; vehicle data gap |
 | vehicle/physx_tank_3d.h | max_brake_torque | 8000.0f | none | gap: none; vehicle data gap |
 | blast/physx_destructible_3d.h | mass | 1.0f | cpp:298 // editable but silently reverting) regardless of which way you'd just | ok (cited in code) |
+
+## Cloth weights in fabric units (1 Dec)
+
+`modules/godot_physx/tests/test_xpbd_cloth_kes.h` runs the textile lab tests on the CPU cloth (PhysXCloth3D's
+XPBD solver, its own 12 substeps at 60 Hz) and reports Kawabata units: bending B by the ASTM D1388 cantilever
+and Peirce's relation, in-plane shear G, and EMT from a hung strip. It also fits bend_stiffness to a target B.
+Run: `godot --headless --test --test-case="*KES*"`.
+
+Defaults (stretch 0.9, shear 0.4, bend 0.1, 0.2 kg/m², 1 cm mesh): B 0.15 gf.cm²/cm, G 0.055 gf/cm/deg,
+E 27 N/m (EMT far past 100 %). Woven apparel fabrics measure B about 0.04 to 0.5, G about 0.5 to 3 and EMT
+about 3 to 10 % (E around 10^4 N/m) [Kawabata 1980; Wang et al. 2018, Materials 11, 2466].
+
+The weights barely move the result: stretch 0.5 to 1.0 changes nothing, shear 0 to 1 doubles G, bend 0 to 1
+less than doubles B, while mesh spacing changes B fivefold per doubling. One Gauss-Seidel pass per substep
+leaves every constraint a solver compliance of about sdt²/m (Macklin et al. 2019, "Small Steps in Physics
+Simulation"), so vertex mass and substeps set the stiffness: 48 substeps make E 8x stiffer, a 0.48 kg/m² fabric
+2x stiffer than 0.2. The bending constraints are skip-one distances, which have no linear bending stiffness.
+Matching measured fabric needs a solver change first (long-range attachments, Kim et al. 2012, or strain
+limiting, Provot 1995, for stretch; a dihedral or isometric bending energy, Bergou et al. 2006, with
+spacing-scaled compliance for bending), then the fit. Reported before anything changes the look.
