@@ -5408,7 +5408,7 @@ func _render_later() -> void:
 # off), recut as the camera moves; per-cell LOD where it matters without cutting every tile finely (trees 30 Nov: 1 GB).
 func _heavy_stream_check() -> void:
 	var b := Biome.new()
-	b.species = [PlantGenerator.make_bamboo(2, false)[0]]
+	b.species = [PlantGenerator.make_bamboo(2, false, {}, 0.0)[0]] # the meshes themselves, no far impostors
 	var target := Node3D.new()
 	add_child(target)
 	var sf := VegetationField3D.new()
@@ -5500,8 +5500,14 @@ func _patch_anchor_check() -> void:
 	_check("patch anchors: a disc in a gap between patches fills, the patches elsewhere unchanged, the inverted meadow kept out", gap.x < INF and mid > 0.99 and inner > 0.99 and absf(far_after - far_before) < 1e-6 and kept < 0.01, [gap, mid, inner, far_before, far_after, kept])
 
 func _bamboo_check() -> void:
-	var sps: Array = PlantGenerator.make_bamboo(3, false)
+	var sps: Array = PlantGenerator.make_bamboo(3, false, {}, 0.0)
 	var sp: PlantSpecies = sps[0]
+	# By default the far culms are octahedral impostors: the culm meshes near, an impostor as tall as the culm far.
+	var spi: PlantSpecies = PlantGenerator.make_bamboo(1, false)[0]
+	var imp: Mesh = spi.meshes[0]
+	var nm: Mesh = spi.near_meshes[0] if spi.near_meshes.size() > 0 else null
+	var imp_h: float = (imp as ArrayMesh).custom_aabb.end.y if imp is ArrayMesh else 0.0
+	_check("bamboo: far culms drawn as impostors of the culm, the mesh near", nm != null and spi.near_range > 30.0 and imp_h > 0.8 * nm.get_aabb().end.y and imp.get_meta("crown", Vector3.ZERO).x > 0.0, [spi.near_range, snappedf(imp_h, 0.1), snappedf(nm.get_aabb().end.y if nm else 0.0, 0.1)])
 	var hs: Array = []
 	var low_leaf := 0
 	for m in sp.meshes:
