@@ -8475,7 +8475,13 @@ func _run_mud_crust_tests() -> void:
 	wm.humidity = 0.3
 	wm.temperature = 28.0
 	wm.season_day = 200
+	# Sun at its day-long mean height: the mean of sin(elevation) over a mid-July day at 46 N, night included,
+	# (sin(lat) sin(dec) H0 + cos(lat) cos(dec) sin(H0)) / pi = 0.35, about 20 degrees (declination 20.6).
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-20.4, 30.0, 0.0)
+	add_child(sun)
 	add_child(wm)
+	wm.sun_light = wm.get_path_to(sun)
 	wm.snap_to_settings()
 	for i in 150: # the cells take the wet mud
 		await get_tree().physics_frame
@@ -8498,7 +8504,8 @@ func _run_mud_crust_tests() -> void:
 	surface.runoff_time_scale = 1.0
 	var days := frames / 60.0 * 20000.0 / 86400.0
 	var skin_h := skin_frame / 60.0 * 20000.0 / 3600.0
-	_check("the crust starts only once the skin has dried (Ritchie's two stages)", not early and skin_frame > 0 and skin_h < 24.0, "skin dry after %.1f h of sun" % skin_h)
+	# Stage 1 on clay lasts REW / E: 8 to 12 mm (FAO-56 table 19) at a summer day's 4 to 8 mm, so one to three days.
+	_check("the crust starts only once the skin has dried (Ritchie's two stages)", not early and skin_frame > 0 and skin_h > 12.0 and skin_h < 72.0, "skin dry after %.1f h of sun (FAO-56: 1 to 3 days on clay)" % skin_h)
 	for i in 150:
 		await get_tree().physics_frame
 	var cr := surface.get_mud_crust_at(p)
