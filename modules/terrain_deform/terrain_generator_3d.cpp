@@ -11930,6 +11930,12 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 	if (!nodes.is_empty()) {
 		pre = heights;
 	}
+	if (!nodes.is_empty()) {
+		// The ground the rivers meet: the generated channels on this touch-up's grid, no drawn river yet (the last
+		// touch-up's are dropped), so a course point reads the full-resolution ground with them (_ground).
+		channels = channels_generated;
+		_bucket_channels();
+	}
 	for (TerrainRiver3D *rv : nodes) {
 		const real_t width = rv->get_width();
 		const real_t ds = CLAMP(width * 0.5f, real_t(0.5), MAX(real_t(result_cell * 0.5f), real_t(0.5)));
@@ -11937,7 +11943,11 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 		LocalVector<Vector2> pts;
 		LocalVector<real_t> g, s;
 		for (int k = 0; k < course.size(); k++) {
-			const real_t h = _sample(heights, course[k].x, course[k].y);
+			// The lower of the grid and the ground at full resolution: a generated river's channel or the detail can
+			// lie below the grid, and a bed held above it left a pit under the river closed by a sill downstream.
+			const real_t hg = _sample(heights, course[k].x, course[k].y);
+			const real_t hf = _ground(course[k].x, course[k].y);
+			const real_t h = Math::is_nan(hf) ? hg : MIN(hg, hf);
 			if (Math::is_nan(h)) {
 				continue; // off the generated ground
 			}
