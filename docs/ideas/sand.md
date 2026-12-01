@@ -1312,3 +1312,24 @@ values, its source, and the gap. `--test=sanddata` asserts the ones marked check
 | Scan relief 8 mm (puddles, drying) | ground_mud_prepare | none (the scans carry no displacement scale) | gap |
 | Puddle/drying rim (shared with mud) | ground_mud_rim_tint, ground_mud_wetness | Edwards and Namikas 2009; mud thread's sources | none |
 | dust_emission 0.06 kg/s per m per m/s | tyre dust | none | gap |
+
+### Remaining gaps: sources found and proposals (1 Dec 2026; each changes the look, so reported first)
+- dust_emission 0.06 kg/m2 swept: AP-42 13.2.2 (EPA 2006), equation 1a, PM-30 (TSP): E = 4.9 (s/12)^0.7 (W/3)^0.45
+  lb/VMT (1 lb/VMT = 281.9 g/VKT). A 1.5 t car on a sand-and-gravel road (silt 4.8%, the table's mean) lifts about
+  0.56 g a metre; over four 0.25 m tyres, 5.6e-4 kg/m2: the current value is about 100 times the data (it was set for
+  the look, the plume modelled as 15 um silt alone). Proposal: the AP-42 factor with the ground's silt share, and the
+  plume's optics from AP-42's size split (PM-2.5 : PM-10 : PM-30 = 0.15 : 1.5 : 4.9) instead of one 15 um size, about
+  120 m2/kg against 75. Even so the plume is some 70 times thinner on sand; silty dirt (10 to 25%) gives 2 to 4 times
+  more.
+- drying_time 900 s: no field drying rate for a sand surface after wetting found (Namikas et al. 2010 and Schmutz and
+  Namikas 2013, 2018 tie surface moisture to the water table and the tide; Hallin et al. 2023 model a 2 mm surface
+  layer with Penman evaporation and a 1.5 h percolation half-time). Proposal: the skin's water over the weather's
+  Penman evaporation (WeatherMap3D.penman_evaporation): a 2 mm skin at 0.15 holds 0.3 mm, so 0.3 to 0.6 mm/h at
+  midday gives 30 to 60 min, and none at night or in fog. Shared with soil: through the mud thread.
+- Turned-sand darkening 0.3 dry / 0.12 damp: no measurement of turned sand's albedo. It is the subsurface moisture
+  showing; proposal: darken by the moisture under the skin through the reflectance-moisture curve already used
+  (Lobell and Asner 2002; Lekner and Dorf 1988), so turned dry dune sand barely darkens and turned damp sand darkens
+  as wet sand does.
+- Damp-sand boot n 1.0, kc 0.5, kphi 6000: no damp-sand plate test found (Kim et al. 2021, Sensors 21(4) 1541, has
+  one dry sand only, kc 3.76, kphi 1979, n 1.07). The only measured damp sand is Wong's LETE sand, which the wheels
+  already use (n 0.79, kc 102, kphi 5301); under a 75 kg walker on 350 cm2 it sinks about 0.7 mm against 3.5 now.
