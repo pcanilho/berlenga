@@ -4103,6 +4103,12 @@ func _weather_settings() -> void:
 		# --wind-dir=x,z: the wind's direction (where it blows to), over the default onshore wind.
 		var wdp := String(args["wind-dir"]).split(",")
 		weather.wind_direction = Vector2(float(wdp[0]), float(wdp[1])).normalized()
+	if args.has("ground-fog"):
+		# --ground-fog=sigma,height_scale,albedo: a regional ground fog layer (WeatherMap3D.set_precipitation_extinction,
+		# radius 0), drawn in the froxels and past them as exponential height fog (weather_haze.cpp).
+		var gf := String(args["ground-fog"]).split(",")
+		weather.set_precipitation_extinction(self, float(gf[0]), float(gf[1]) if gf.size() > 1 else 10.0, float(gf[2]) if gf.size() > 2 else 0.9)
+		_log("ground fog layer %s /m, scale height %s m" % [gf[0], gf[1] if gf.size() > 1 else "10"])
 	if args.has("ground-mist"):
 		# --ground-mist=A: the ground mist's amount forced, 0..1 (WeatherMap3D.ground_mist_override; it forms by
 		# itself on humid calm clear nights, docs/ideas/ground-mist.md); -1 follows the weather.
