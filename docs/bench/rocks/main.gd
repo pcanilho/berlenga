@@ -2852,6 +2852,16 @@ func _test_parts() -> void:
 		var d: float = RockGenerator.get_density(ti)
 		var rg: Array = dens_range[TYPES[ti]]
 		check(d >= rg[0] and d <= rg[1], "%s density %.0f kg/m3 in the measured %d-%d" % [TYPES[ti], d, rg[0], rg[1]])
+	# 0. Measured parameters: the beach median size against Bujan, Cox and Masselink 2019's slope and size curve
+	# (tan beta, D50 mm), within 5 %, rising with slope and held past the data.
+	var bujan := [[0.06, 0.25], [0.09, 0.5], [0.11, 1.0], [0.13, 2.0], [0.14, 4.0], [0.15, 8.0], [0.16, 16.0], [0.18, 64.0], [0.2, 256.0]]
+	var d_worst := 0.0
+	for pt in bujan:
+		d_worst = maxf(d_worst, absf(RockField3D.shore_median_size(pt[0]) * 1000.0 / pt[1] - 1.0))
+	var d_rise := true
+	for i in 40:
+		d_rise = d_rise and RockField3D.shore_median_size(0.005 * (i + 1)) >= RockField3D.shore_median_size(0.005 * i)
+	check(d_worst < 0.05 and d_rise and RockField3D.shore_median_size(0.0) <= 0.0003 and RockField3D.shore_median_size(0.5) <= 0.26, "beach median size follows Bujan 2019 (worst %.1f %%)" % (d_worst * 100.0))
 	# 1. Every rock type and family.
 	var worst := 0
 	for ti in TYPES.size():
@@ -3396,6 +3406,13 @@ func _test() -> void:
 				check(r["drop"] > 0.5 and r["below"] == 0, "the fall: %.1f m down, %.1f m out, top speed %.1f m/s, %d pieces, none under the ground" % [r["drop"], r["travel"], r["max_speed"], r["pieces"]])
 				# The dust over 5 s: a block that slides down the face first lands after the 2 s the fall is checked over.
 				check(r["hits"] > 0 and r["dust"] > 0.1, "rockfall dust: %.1f kg of fines from %d impacts in 5 s" % [r["dust"], r["hits"]])
+			# Its pieces are rock on rock: friction 0.85 (Byerlee 1978), restitution 0.2 to 0.5 (Asteriou et al. 2012).
+			var falling: Node = null
+			for ch in rocks.get_children(true): # (the pieces are internal children)
+				if ch.is_class("PhysXDestructible3D"):
+					falling = ch
+			if falling:
+				check(absf(float(falling.get("friction")) - 0.85) < 1e-3 and float(falling.get("bounce")) >= 0.2 and float(falling.get("bounce")) <= 0.5, "falling rock: friction %.2f, bounce %.2f" % [falling.get("friction"), falling.get("bounce")])
 			# Live: with the rate turned right up, blocks come loose by themselves (fracture on a worker first).
 			var live := [0]
 			var cb := func(_p: Vector3, _m: float) -> void: live[0] += 1

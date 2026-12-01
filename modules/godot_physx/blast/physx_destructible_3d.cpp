@@ -117,6 +117,10 @@ void PhysXDestructible3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_collision_layer", "layer"), &PhysXDestructible3D::set_collision_layer);
 	ClassDB::bind_method(D_METHOD("get_collision_layer"), &PhysXDestructible3D::get_collision_layer);
 	ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &PhysXDestructible3D::set_collision_mask);
+	ClassDB::bind_method(D_METHOD("set_friction", "friction"), &PhysXDestructible3D::set_friction);
+	ClassDB::bind_method(D_METHOD("get_friction"), &PhysXDestructible3D::get_friction);
+	ClassDB::bind_method(D_METHOD("set_bounce", "bounce"), &PhysXDestructible3D::set_bounce);
+	ClassDB::bind_method(D_METHOD("get_bounce"), &PhysXDestructible3D::get_bounce);
 	ClassDB::bind_method(D_METHOD("get_collision_mask"), &PhysXDestructible3D::get_collision_mask);
 	ClassDB::bind_method(D_METHOD("set_mass", "mass"), &PhysXDestructible3D::set_mass);
 	ClassDB::bind_method(D_METHOD("set_auto_mass", "auto_mass"), &PhysXDestructible3D::set_auto_mass);
@@ -178,6 +182,8 @@ void PhysXDestructible3D::_bind_methods() {
 	ADD_GROUP("Physics", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_layer", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_collision_layer", "get_collision_layer");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_collision_mask", "get_collision_mask");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "friction", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_friction", "get_friction");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bounce", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_bounce", "get_bounce");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_mass"), "set_auto_mass", "get_auto_mass");
 	// Widened well past a typical auto-computed value (density * volume
 	// easily lands in the thousands for a wall-sized object) -- or_greater
@@ -345,6 +351,26 @@ void PhysXDestructible3D::set_collision_mask(uint32_t p_mask) {
 	for (const ChunkVisual &piece : pieces) {
 		if (piece.body.is_valid() && !piece.shrinking) {
 			ps->body_set_collision_mask(piece.body, collision_mask);
+		}
+	}
+}
+
+void PhysXDestructible3D::set_friction(float p_friction) {
+	friction = MAX(p_friction, 0.0f);
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	for (const ChunkVisual &piece : pieces) {
+		if (piece.body.is_valid()) {
+			ps->body_set_param(piece.body, PhysicsServer3D::BODY_PARAM_FRICTION, friction);
+		}
+	}
+}
+
+void PhysXDestructible3D::set_bounce(float p_bounce) {
+	bounce = CLAMP(p_bounce, 0.0f, 1.0f);
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	for (const ChunkVisual &piece : pieces) {
+		if (piece.body.is_valid()) {
+			ps->body_set_param(piece.body, PhysicsServer3D::BODY_PARAM_BOUNCE, bounce);
 		}
 	}
 }
@@ -1252,6 +1278,8 @@ int PhysXDestructible3D::_spawn_piece(const LocalVector<uint32_t> &p_chunk_indic
 			piece_mass += _chunk_mass(ci);
 		}
 		ps->body_set_param(body, PhysicsServer3D::BODY_PARAM_MASS, piece_mass);
+		ps->body_set_param(body, PhysicsServer3D::BODY_PARAM_FRICTION, friction);
+		ps->body_set_param(body, PhysicsServer3D::BODY_PARAM_BOUNCE, bounce);
 		// The piece's centre of mass at its chunks' mass-weighted solid centroid, in body space (shapes carry
 		// spawn_scale, the body none). PhysX finds it from the hulls itself; Godot Physics puts it at the shapes'
 		// origins, which for every piece is the asset's origin, so pieces rocked about that point and came to rest

@@ -39,6 +39,7 @@ class SnowRime3D : public Node3D {
 		LocalVector<Vector3> normals; // per welded point
 		LocalVector<float> sharpness; // 0 flat .. 1 a sharp edge or corner
 		LocalVector<float> thickness; // m
+		LocalVector<float> density; // kg/m3, the deposit's, thickness-weighted over its growth (Macklin)
 		LocalVector<Vector3> growth; // the way the deposit grew (local), weighted by thickness
 		LocalVector<int> triangles; // welded point indices, three per triangle
 	};
@@ -78,6 +79,7 @@ public:
 	static float rime_density(float p_droplet_um, float p_impact_speed, float p_surface_celsius);
 	// Rime thickness growth (m/h) on a surface facing the wind, for a collector of p_diameter.
 	static float accretion_rate(float p_wind, float p_fog_water, float p_celsius, float p_droplet_um, float p_diameter);
+	static float melt_depth(float p_celsius, float p_hours, float p_density);
 
 	void advance(float p_hours);
 	// Grows (p_celsius < 0) or melts (> 0) for p_hours in a wind (local to the world, m/s) through fog of
@@ -87,9 +89,11 @@ public:
 	void refresh_targets();
 
 	int get_target_count() const { return targets.size(); }
-	float get_target_thickness(int p_index) const; // m, the thickest point
+	float get_target_thickness(int p_index) const;
+	float get_target_density(int p_index) const; // m, the thickest point
 	float get_target_diameter(int p_index) const { return p_index >= 0 && p_index < (int)targets.size() ? targets[p_index].diameter : 0.0f; }
 	float get_thickness_at(const Vector3 &p_position) const; // m, the nearest rimed point within 0.5 m
+	float get_density_at(const Vector3 &p_position) const;
 	Vector3 get_growth_direction(int p_index) const; // world, the thickest point's
 	int get_feather_count() const;
 	float get_last_rate() const { return last_rate; }

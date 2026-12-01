@@ -77,7 +77,7 @@ class SnowSurface3D : public Node3D {
 	float deform_extent = 32.0f;
 	int deform_resolution = 512;
 	PackedStringArray deform_groups;
-	float compacted_density = 450.0f; // kg/m3 under a boot or a wheel
+	float compacted_density = 0.0f; // kg/m3; 0: the snow's own plus Abele and Gow's increase at a boot's pressure; < 0: that much added
 	float rim_share = 0.3f;
 	float contact_tolerance = 0.03f;
 	float bekker_n = 1.6f;
@@ -192,6 +192,7 @@ class SnowSurface3D : public Node3D {
 	void _shift_deform(Vector2i p_origin);
 	float _ground_at(float p_x, float p_z) const;
 	float _dent_max(float p_depth, float p_density, float p_wet = 0.0f) const;
+	float _packing_param() const; // what the GPU field gets as params.snow.x: > 0 a fixed density, < 0 added to the snow's own
 	static float rotten_share(float p_wet); // the share of the dry pack's bearing a wet one keeps
 	float _press(Vector3 p_position, float p_radius, Vector2 p_half, float p_yaw, bool p_box, float p_bottom, float p_sink, bool p_round, Vector2 p_velocity = Vector2());
 	void _press_movers(double p_delta);
@@ -275,7 +276,7 @@ public:
 	int get_deform_resolution() const { return deform_resolution; }
 	void set_deform_groups(const PackedStringArray &p_groups) { deform_groups = p_groups; }
 	PackedStringArray get_deform_groups() const { return deform_groups; }
-	void set_compacted_density(float p_density) { compacted_density = CLAMP(p_density, 100.0f, 917.0f); }
+	void set_compacted_density(float p_density) { compacted_density = p_density > 0.0f ? CLAMP(p_density, 100.0f, 917.0f) : MAX(p_density, -917.0f); }
 	float get_compacted_density() const { return compacted_density; }
 	void set_rim_share(float p_share) { rim_share = CLAMP(p_share, 0.0f, 0.9f); }
 	float get_rim_share() const { return rim_share; }
@@ -316,6 +317,7 @@ public:
 	// The same with a flat rectangular print p_size wide (x) and long (z), turned by p_yaw about up:
 	// a boot, a sled runner, a crate.
 	float press_box(Vector3 p_position, Vector2 p_size, float p_yaw, float p_bottom, float p_sink = 0.0f, Vector3 p_velocity = Vector3());
+	static float packing_added_density(float p_pressure_kpa);
 	static float bekker_sinkage(float p_pressure_kpa, float p_width, float p_n, float p_kc, float p_kphi); // m
 	void clear_deformation();
 	// The print field runs in compute shaders where there is a RenderingDevice (Forward+ and Mobile), with

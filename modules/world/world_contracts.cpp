@@ -121,6 +121,55 @@ float WorldWeather::washout_at(const Vector3 &p_position, bool p_coarse) const {
 	return washout_rate(rainfall_at(p_position), snowfall_at(p_position), p_coarse);
 }
 
+// FAO-56 table 19 (Allen et al. 1998), midpoints of each range: field capacity (m3/m3), REW (mm, stage 1) and
+// TEW (mm, both stages, Ze = 0.10 m).
+static constexpr float SOIL_FC[WorldWeather::SOIL_TEXTURE_MAX] = { 0.12f, 0.15f, 0.23f, 0.25f, 0.29f, 0.32f, 0.335f, 0.36f, 0.36f };
+static constexpr float SOIL_REW[WorldWeather::SOIL_TEXTURE_MAX] = { 4.5f, 6.0f, 8.0f, 9.0f, 9.5f, 9.5f, 9.5f, 10.0f, 10.0f };
+static constexpr float SOIL_TEW[WorldWeather::SOIL_TEXTURE_MAX] = { 9.0f, 11.5f, 17.5f, 19.0f, 21.5f, 24.0f, 24.5f, 25.0f, 25.5f };
+static constexpr float SOIL_SKIN_MM = 2.0f; // the optical skin (Lobell and Asner 2002)
+
+float WorldWeather::soil_readily_evaporable_water(SoilTexture p_texture) {
+	return SOIL_REW[CLAMP(int(p_texture), 0, int(SOIL_TEXTURE_MAX) - 1)];
+}
+
+float WorldWeather::soil_total_evaporable_water(SoilTexture p_texture) {
+	return SOIL_TEW[CLAMP(int(p_texture), 0, int(SOIL_TEXTURE_MAX) - 1)];
+}
+
+float WorldWeather::soil_field_capacity(SoilTexture p_texture) {
+	return SOIL_FC[CLAMP(int(p_texture), 0, int(SOIL_TEXTURE_MAX) - 1)];
+}
+
+float WorldWeather::soil_evaporation_reduction(float p_depletion_mm, SoilTexture p_texture) {
+	const int k = CLAMP(int(p_texture), 0, int(SOIL_TEXTURE_MAX) - 1);
+	if (p_depletion_mm <= SOIL_REW[k]) {
+		return 1.0f;
+	}
+	return CLAMP((SOIL_TEW[k] - p_depletion_mm) / (SOIL_TEW[k] - SOIL_REW[k]), 0.0f, 1.0f);
+}
+
+float WorldWeather::soil_skin_drying_time(float p_evaporation_mm_h, float p_water_content, SoilTexture p_texture) {
+	const int k = CLAMP(int(p_texture), 0, int(SOIL_TEXTURE_MAX) - 1);
+	const float theta = MAX(p_water_content, 0.0f);
+	if (theta <= 0.0f) {
+		return 0.0f;
+	}
+	if (p_evaporation_mm_h <= 0.0f) {
+		return float(Math::INF);
+	}
+	const float rew = SOIL_REW[k], tew = SOIL_TEW[k];
+	const float skin = SOIL_SKIN_MM * theta; // mm of water in the skin
+	const float de0 = tew * CLAMP(1.0f - theta / SOIL_FC[k], 0.0f, 1.0f); // depletion it starts at
+	// Stage 1: the potential rate until REW has gone.
+	const float t1 = MAX(rew - de0, 0.0f) / p_evaporation_mm_h;
+	// Stage 2: dDe/dt = E (TEW - De) / (TEW - REW), from De_s while the skin's water goes.
+	const float ds = MAX(de0, rew);
+	const float left = tew - ds;
+	const float take = MIN(skin, 0.99f * left);
+	const float t2 = take > 0.0f ? (tew - rew) / p_evaporation_mm_h * Math::log(left / (left - take)) : 0.0f;
+	return (t1 + t2) * 3600.0f;
+}
+
 float WorldWeather::surface_temperature_at(const Vector3 &p_position) const {
 	float r = 0.0f;
 	if (GDVIRTUAL_CALL(_surface_temperature_at, p_position, r)) {
@@ -226,6 +275,21 @@ void WorldWeather::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("rainfall_at", "position"), &WorldWeather::rainfall_at);
 	ClassDB::bind_method(D_METHOD("snowfall_at", "position"), &WorldWeather::snowfall_at);
 	ClassDB::bind_static_method("WorldWeather", D_METHOD("washout_rate", "rain_mm_h", "snow_mm_h", "coarse"), &WorldWeather::washout_rate);
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("soil_skin_drying_time", "evaporation_mm_h", "water_content", "texture"), &WorldWeather::soil_skin_drying_time);
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("soil_evaporation_reduction", "depletion_mm", "texture"), &WorldWeather::soil_evaporation_reduction);
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("soil_readily_evaporable_water", "texture"), &WorldWeather::soil_readily_evaporable_water);
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("soil_total_evaporable_water", "texture"), &WorldWeather::soil_total_evaporable_water);
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("soil_field_capacity", "texture"), &WorldWeather::soil_field_capacity);
+	BIND_ENUM_CONSTANT(SOIL_SAND);
+	BIND_ENUM_CONSTANT(SOIL_LOAMY_SAND);
+	BIND_ENUM_CONSTANT(SOIL_SANDY_LOAM);
+	BIND_ENUM_CONSTANT(SOIL_LOAM);
+	BIND_ENUM_CONSTANT(SOIL_SILT_LOAM);
+	BIND_ENUM_CONSTANT(SOIL_SILT);
+	BIND_ENUM_CONSTANT(SOIL_SILT_CLAY_LOAM);
+	BIND_ENUM_CONSTANT(SOIL_SILTY_CLAY);
+	BIND_ENUM_CONSTANT(SOIL_CLAY);
+	BIND_ENUM_CONSTANT(SOIL_TEXTURE_MAX);
 	ClassDB::bind_method(D_METHOD("washout_at", "position", "coarse"), &WorldWeather::washout_at);
 	ClassDB::bind_method(D_METHOD("smoke_at", "position"), &WorldWeather::smoke_at);
 	ClassDB::bind_method(D_METHOD("smoke_concentration_at", "position"), &WorldWeather::smoke_concentration_at);
