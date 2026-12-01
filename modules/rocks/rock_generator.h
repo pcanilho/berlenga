@@ -95,9 +95,11 @@ public:
 		Color rind;
 		float roughness;
 		float porosity;
+		float density; // kg/m3, dry bulk (measured means: see the table)
 	};
 
 	static const Lithology &get_lithology(RockType p_type);
+	static real_t get_density(RockType p_type) { return get_lithology(p_type).density; }
 	static String get_rock_type_name(RockType p_type);
 	static String get_family_name(Family p_family);
 

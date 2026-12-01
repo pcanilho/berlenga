@@ -617,7 +617,7 @@ bool TerrainGenerator3D::generate() {
 	// Ice ages between the rivers' steps (Cordonnier et al. 2023 alternate glacial and fluvial periods): every
 	// eighth step the glaciers of the ground as it stands erode for glacial_share of those steps' time.
 	TerrainGlacial glac;
-	glac.p.ela = glacial_ela;
+	glac.p.ela = get_glacial_ela_used();
 	glac.p.erodibility *= double(glacial_erosion);
 	glac.p.sliding = glacial_sliding;
 	glac.p.converged = glacial_converged;
@@ -12555,6 +12555,35 @@ PackedStringArray TerrainGenerator3D::get_configuration_warnings() const {
 	return warnings;
 }
 
+// The climate at the equilibrium line of 70 glaciers (Ohmura, Kasser and Funk 1992): annual precipitation P (mm w.e.)
+// against the mean June to August free-air temperature T (C) at the ELA, P = 645 + 296 T + 9 T^2 (standard error
+// 200 mm). Solved for T at the recipe's precipitation, then the height where the recipe's summer reaches it.
+real_t TerrainGenerator3D::get_climate_ela() const {
+	if (climate_recipe.is_null()) {
+		return NAN;
+	}
+	const TerrainClimate::Params &p = climate_recipe->get_params();
+	const double pr = MAX(double(p.precipitation), 1.0);
+	const double t_ela = (-296.0 + Math::sqrt(296.0 * 296.0 - 4.0 * 9.0 * (645.0 - pr))) / (2.0 * 9.0);
+	// June, July and August on the recipe's harmonic, and their mean lapse rate.
+	double t0 = 0.0, lapse = 0.0;
+	for (int m = 5; m <= 7; m++) {
+		t0 += TerrainClimate::month_value(p.temperature_january, p.temperature_july, m) / 3.0;
+		lapse += TerrainClimate::month_value(p.lapse_rate_january, p.lapse_rate_july, m) / 3.0;
+	}
+	return real_t(p.reference_height + (t0 - t_ela) * 1000.0 / MAX(lapse, 0.1));
+}
+
+real_t TerrainGenerator3D::get_glacial_ela_used() const {
+	if (glacial_ela_from_climate) {
+		const real_t e = get_climate_ela();
+		if (!Math::is_nan(e)) {
+			return e - glacial_ela_depression;
+		}
+	}
+	return glacial_ela;
+}
+
 void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_size", "size"), &TerrainGenerator3D::set_size);
 	ClassDB::bind_method(D_METHOD("get_size"), &TerrainGenerator3D::get_size);
@@ -12689,6 +12718,12 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_glacial_enabled"), &TerrainGenerator3D::is_glacial_enabled);
 	ClassDB::bind_method(D_METHOD("set_glacial_ela", "value"), &TerrainGenerator3D::set_glacial_ela);
 	ClassDB::bind_method(D_METHOD("get_glacial_ela"), &TerrainGenerator3D::get_glacial_ela);
+	ClassDB::bind_method(D_METHOD("set_glacial_ela_from_climate", "value"), &TerrainGenerator3D::set_glacial_ela_from_climate);
+	ClassDB::bind_method(D_METHOD("get_glacial_ela_from_climate"), &TerrainGenerator3D::get_glacial_ela_from_climate);
+	ClassDB::bind_method(D_METHOD("set_glacial_ela_depression", "value"), &TerrainGenerator3D::set_glacial_ela_depression);
+	ClassDB::bind_method(D_METHOD("get_glacial_ela_depression"), &TerrainGenerator3D::get_glacial_ela_depression);
+	ClassDB::bind_method(D_METHOD("get_climate_ela"), &TerrainGenerator3D::get_climate_ela);
+	ClassDB::bind_method(D_METHOD("get_glacial_ela_used"), &TerrainGenerator3D::get_glacial_ela_used);
 	ClassDB::bind_method(D_METHOD("set_glacial_share", "value"), &TerrainGenerator3D::set_glacial_share);
 	ClassDB::bind_method(D_METHOD("get_glacial_share"), &TerrainGenerator3D::get_glacial_share);
 	ClassDB::bind_method(D_METHOD("set_glacial_final", "value"), &TerrainGenerator3D::set_glacial_final);
@@ -13083,6 +13118,8 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_GROUP("Glacial", "glacial_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "glacial_enabled"), "set_glacial_enabled", "is_glacial_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "glacial_ela", PROPERTY_HINT_RANGE, "-1000,5000,1,or_greater,or_less,suffix:m"), "set_glacial_ela", "get_glacial_ela");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "glacial_ela_from_climate"), "set_glacial_ela_from_climate", "get_glacial_ela_from_climate");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "glacial_ela_depression", PROPERTY_HINT_RANGE, "0,2000,1,or_greater,suffix:m"), "set_glacial_ela_depression", "get_glacial_ela_depression");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "glacial_share", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_glacial_share", "get_glacial_share");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "glacial_final", PROPERTY_HINT_RANGE, "0,1000000,100,or_greater,suffix:yr"), "set_glacial_final", "get_glacial_final");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "glacial_erosion", PROPERTY_HINT_RANGE, "0,100,0.01,or_greater,exp"), "set_glacial_erosion", "get_glacial_erosion");
