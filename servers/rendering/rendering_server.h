@@ -745,6 +745,7 @@ public:
 	virtual void camera_attributes_set_exposure(RID p_camera_attributes, float p_multiplier, float p_exposure_normalization) = 0;
 	virtual void camera_attributes_set_auto_exposure(RID p_camera_attributes, bool p_enable, float p_min_sensitivity, float p_max_sensitivity, float p_speed, float p_scale) = 0;
 	virtual void camera_attributes_set_night_vision(RID p_camera_attributes, float p_luminance_per_energy) = 0;
+	virtual void camera_attributes_set_natural_vignetting(RID p_camera_attributes, bool p_enable) = 0;
 
 	/* SCENARIO API */
 
