@@ -57,3 +57,25 @@ light units. "Checked" marks those `docs/bench/rain --test` asserts ("measured" 
    | Footstep wave height 0.3 and 1.6 s life | none found | open |
    | Leaf bead cover 0.6 x wetness, contact radius 0.6 to 1.3 mm | leaf water-shedding reviews (e.g. PMC8866647, not readable from the cloud) | open |
    | Glass drop occupancy and renewal times | none found | open |
+
+## Rime shedding (weather_rain.cpp, 1 Dec)
+
+Ours: rime falls away at an exponential rate of 0.7 /h per degree above 0 C (capped at 3 C), plus 0.5 /h times the
+clear-sky sun's sine, plus 0.2 /h per mm/h of rain above freezing. None of the three is sourced. ISO 12494 and Makkonen
+(2000) model accretion only. Shedding studies (Druez et al. 1995; Kollar and Farzaneh) model how a sleeve breaks off a
+cable, not a rate.
+
+What measured physics gives instead, by energy balance on a 1 cm twig with a rime density of 300 kg/m3 (latent heat
+334 kJ/kg):
+- **Air above 0 C:** Hilpert's cylinder correlation (Re about 3800 at 5 m/s) gives Nu about 28 and h about 70 W/m2K. That melts
+  about 2.4 mm/h of rime per degree: a thickness loss, not a share. A 20 mm deposit loses about 0.12 of itself per hour
+  per degree by melting, a sixth of our 0.7. Real deposits drop sooner than they melt, because the thin layer at the twig
+  melts first and the deposit falls off whole. That timing is mechanical and has no measured rate.
+- **Sun:** about 900 W/m2 on rime with albedo about 0.7 absorbs about 270 W/m2, which melts about 2.7 mm/h facing the sun.
+  That is the same order as our term for a 20 mm deposit.
+- **Rain:** 5 mm/h of rain at 2 C brings about 12 W/m2, which melts about 0.1 mm/h. That is far less than our 0.2 /h per
+  mm/h (1 /h at 5 mm/h). Rain sheds rime mechanically, by wetting the twig layer and adding weight, not by heat.
+
+Verdict: the melt and sun terms could come from this energy balance: melt depth = (h dT + absorbed sun) / (rho L),
+with the deposit dropping when the twig layer melts. That moves the look (rime would stay longer in a mild thaw and
+go with the sun), so it waits for a yes. The rain term has no measured source either way.
