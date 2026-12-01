@@ -1692,6 +1692,12 @@ floored): moist soil 0.8 to 17 / 30 m; 12 cm slurry 0.3 to 17 / 16 m; 12 cm stic
 2.1 m; 12 cm soft mud (0.7) 0.2 to 1.2 / 1.3 m, still a crawl, the mud's own strength (stiff mud crawls, as in
 MudRunner); 80 cm of soft mud 1.1 m.
 
+**Crusts wait for the skin (1 Dec).** A dried crust (round 26.2) used to start growing the moment the mud stopped
+being soaked. Now it waits for the 2 mm surface skin to dry by the shared two-stage rule
+(WorldWeather.soil_skin_drying_time(): Ritchie 1972, FAO-56 ch. 7, clay's REW and TEW from table 19) at the same
+Penman rate, from saturated mud's water (1 - Cv); no evaporation (night, fog), no progress. Bench --test=mudcrust:
+the skin dries after about 12 h of hot sun, then the crust grows to 5 cm in about 2.4 days as before.
+
 ### Parameter audit: measured sources (30 Nov)
 
 Paulo's rule (30 Nov): every physical value comes from measured data, never a hand-tuned guess. Bench
@@ -1723,7 +1729,9 @@ Paulo's rule (30 Nov): every physical value comes from measured data, never a ha
 | Wheel resistance on soft soil | terramechanics | Bekker, Brixius 1987 check | none |
 
 The look values marked none need measured BRDFs or reflectance of wet clay (field spectra such as the USGS
-spectral library's soils, or Lobell and Asner's fits) before they change; they are listed, not guessed again.
+spectral library's soils, or Lobell and Asner's fits) before they change; they are listed, not guessed again. Paulo (1 Dec): values
+without measured data stay as they are and are skipped for now (slurry sinkage and friction, mud's shear K, the
+moisture-to-solids map, the look values).
 
 ### Look (any stage)
 

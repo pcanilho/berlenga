@@ -181,9 +181,10 @@ private:
 	int mat_tears = 0;
 	bool frozen_crusts = true; // round 26.1
 	int crust_breaks = 0;
-	// Dried mud crusts (round 26.2): per lattice cell the soft mud left under the crust (m) and the crust (m).
+	// Dried mud crusts (round 26.2): per lattice cell the soft mud left under the crust (m), the crust (m) and how far
+	// the surface skin has dried since the mud was last soaked (0 to 1, WorldWeather::soil_skin_drying_time()).
 	bool mud_crusts = true;
-	static constexpr int CRUST_FLOATS = 2;
+	static constexpr int CRUST_FLOATS = 3;
 	LocalVector<float> crust_state;
 	void _crust_update(double p_delta);
 	float _peat_bog_at(const Vector3 &p_position, float p_moisture, const Node *p_data_map) const;
@@ -488,7 +489,7 @@ private:
 	Vector3 dust_claim_center;
 	float dust_claim_radius = 0.0f;
 	uint64_t dust_claim_frame = 0;
-	float dust_emission = 0.06f; // kg/s per metre of tyre width per m/s over fully dry, bare sand
+	float dust_emission = 1.0f; // scale on AP-42's unpaved-road factor (1: measured)
 	uint64_t spray_frame = 0;
 	LocalVector<ClodDrop> clod_drops;
 	uint64_t clod_frame = 0;
@@ -1013,7 +1014,10 @@ public:
 	// (position, velocity, width, slip_speed, reach_center, reach_radius). For a grains node to dig and spawn (sand stage 2).
 	// Dust from a tyre: p_strength is tyre width times (ground speed + 2 slip speed), m2/s; scaled by how much
 	// of the ground there the wind could move (dry, bare sand; none from damp sand). Taken by GroundDust3D.
-	void add_dust(Vector3 p_position, Vector3 p_velocity, float p_strength);
+	void add_dust(Vector3 p_position, Vector3 p_velocity, float p_strength, float p_weight = 1500.0f);
+	// AP-42 13.2.2's unpaved-road dust (equation 1a, PM-30): kg per metre a vehicle of p_weight kg travels over a
+	// surface of p_silt_percent silt (clamped to the equation's tested 1.8 to 25.2%).
+	static float unpaved_dust_per_metre(float p_silt_percent, float p_weight);
 	void take_dust(LocalVector<Dust> &r_dust);
 	// A near-field dust node (PhysXGroundDust3D) claims the dust lifted within p_radius of p_center, renewed each
 	// physics frame; that dust goes to take_near_dust() instead of take_dust(). A claim not renewed for two
@@ -1083,6 +1087,7 @@ public:
 	bool is_mud_crusts() const { return mud_crusts; }
 	// (the soft mud left under the crust m, the crust's thickness m)
 	Vector2 get_mud_crust_at(Vector3 p_position) const;
+	float get_mud_skin_dried_at(Vector3 p_position) const; // 0 to 1: the surface skin dried since last soaked (the crust waits for 1)
 	void set_peat_water(bool p_enabled) { peat_water = p_enabled; }
 	bool is_peat_water() const { return peat_water; }
 	float get_peat_water_seeped() const { return float(peat_water_seeped); } // m3 seeped into torn ruts, net

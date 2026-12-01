@@ -86,7 +86,9 @@ uniform float flow_period = 1.5;
 uniform float fade_in_length = 0.0;
 uniform vec4 water_color : source_color = vec4(0.10, 0.25, 0.24, 0.72);
 uniform vec4 shallow_color : source_color = vec4(0.32, 0.42, 0.34, 0.35);
-uniform vec4 foam_color : source_color = vec4(0.92, 0.95, 0.97, 0.95);
+// Foam albedo: fresh dense whitecaps measure about 0.5, flat across the visible (Dierssen 2019, Front. Earth Sci.
+// 7:14, stage A); sRGB 0.735 is linear 0.5 (docs/ideas/water-parameters.md).
+uniform vec4 foam_color : source_color = vec4(0.735, 0.735, 0.735, 0.95);
 // Path tracing only: river water is murkier than the sea (more red and
 // green taken out per metre, more fine silt scattering).
 uniform vec3 pathtraced_absorption = vec3(0.6, 0.14, 0.1);
@@ -801,7 +803,9 @@ render_mode blend_mix, cull_back;
 
 uniform float water_time = 0.0;
 uniform vec4 water_color : source_color = vec4(0.30, 0.42, 0.42, 0.45);
-uniform vec4 foam_color : source_color = vec4(0.92, 0.95, 0.97, 0.95);
+// Foam albedo: fresh dense whitecaps measure about 0.5, flat across the visible (Dierssen 2019, Front. Earth Sci.
+// 7:14, stage A); sRGB 0.735 is linear 0.5 (docs/ideas/water-parameters.md).
+uniform vec4 foam_color : source_color = vec4(0.735, 0.735, 0.735, 0.95);
 uniform vec3 pathtraced_absorption = vec3(0.6, 0.14, 0.1);
 // The load the river carries (silt, ash: water_sediment.h), its absorption: the sheet and its white water take its colour.
 uniform vec3 sediment_absorption = vec3(0.0);

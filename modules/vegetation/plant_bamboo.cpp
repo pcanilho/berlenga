@@ -54,10 +54,13 @@ void PlantGenerator::_add_culm(const LocalVector<Transform3D> &p_rings, const Lo
 	const int first = b.verts.size();
 	const float h = MAX(p_height, 0.01f);
 	float run = 0.0f;
-	// The culm's age (Flora of China, P. edulis: internodes purple-green at first, becoming grey-green, white
-	// powdery): a young culm darker and purplish, an old one paler grey-green, the stem colour the powdery mean.
-	const float age = _rand(0.0f, 1.0f);
-	const Color tint = Color(0.5f, 0.6f, 0.4f).lerp(Color(0.66f, 0.74f, 0.56f), age * age);
+	// The culm's age, 1 to 10 years, as the moso foresters' key (Zhang et al. 2018, PLoS ONE 13:e0193024): 1-2 dark
+	// green with white powder under the sheath, 3-4 green with grey powder, 5-6 yellowish green, 7-8 greenish yellow
+	// with wax, 9-10 bronze. Stands are cut at 6 to 8 years, so few reach bronze.
+	const float age = _rand(0.0f, 1.0f) * _rand(0.6f, 1.0f);
+	static const Color age_key[5] = { Color(0.42f, 0.56f, 0.36f), Color(0.5f, 0.62f, 0.38f), Color(0.6f, 0.66f, 0.36f), Color(0.68f, 0.68f, 0.34f), Color(0.7f, 0.58f, 0.32f) };
+	const float ak = CLAMP(age, 0.0f, 0.999f) * 4.0f;
+	const Color tint = age_key[int(ak)].lerp(age_key[MIN(int(ak) + 1, 4)], ak - int(ak));
 	for (uint32_t i = 0; i < p_rings.size(); i++) {
 		if (i > 0) {
 			run += p_rings[i].origin.distance_to(p_rings[i - 1].origin);
@@ -95,13 +98,18 @@ void PlantGenerator::_add_culm(const LocalVector<Transform3D> &p_rings, const Lo
 
 void PlantGenerator::_build_bamboo() {
 	// One culm a plant: a running bamboo's culms rise singly from the rhizome, so the grove is the field's pattern.
-	const float height = _rand(5.5f, 9.0f);
-	// Basal diameter about 0.55% of the height (garden Phyllostachys: P. aurea 6 to 8 m by 2 to 4 cm, P. aureosulcata
-	// 6 to 8 m by 3 to 4 cm; an estimate from nursery and flora figures).
-	const float r0 = height * _rand(0.0027f, 0.0035f);
-	// Internodes: short at the foot, longest in the middle of the culm, shorter again to the top (as measured along
-	// moso culms; the longest 35 to 50 cm in P. edulis, here scaled to the culm).
-	const int nodes = int(_rand(24.0f, 30.0f));
+	// Moso (P. edulis): culms to 20 m and more (Flora of China); managed stands measure a mean breast-height diameter of
+	// 8.4 to 10.1 cm, sd 1.6 (Zhang et al. 2018, PLoS ONE 13:e0193024, four sites). No measured height-diameter law was
+	// found. The base a little
+	// thicker than at breast height ("basal ones gradually shortened and thickened toward base", FoC).
+	// At Anji (Zhejiang) the stand measures DBH 9.3 cm (6.9 to 11.3) under a canopy about 11 m high (Xu et al. 2018,
+	// Ann. For. Sci. 75:33): 9 to 13 m here, the thicker culms the taller.
+	const float height = _rand(9.0f, 13.0f);
+	const float dbh = Math::lerp(0.069f, 0.113f, (height - 9.0f) / 4.0f) * _rand(0.93f, 1.07f);
+	const float r0 = 0.5f * dbh * 1.08f;
+	// Internodes "to 40 cm or more" (FoC): short at the foot, longest in the middle, shorter again to the top, about
+	// 0.3 m on average.
+	const int nodes = int(height / _rand(0.28f, 0.34f));
 	LocalVector<float> len;
 	float sum = 0.0f;
 	for (int i = 0; i < nodes; i++) {
@@ -116,7 +124,9 @@ void PlantGenerator::_build_bamboo() {
 	const Vector3 lean_dir(Math::cos(lean_az), 0.0f, Math::sin(lean_az));
 	const float lean = _rand(0.02f, 0.09f);
 	const float arch = _rand(0.45f, 0.95f);
-	const float branch_from = _rand(0.38f, 0.5f);
+	// Phyllostachys: no branches on the lower culm, two dominant branches at the nodes above mid-culm (genus
+	// description, Botany Brisbane after Flora of Australia / GrassBase).
+	const float branch_from = _rand(0.5f, 0.6f);
 	auto axis_at = [&](float p_t) {
 		const float bend = lean + arch * Math::pow(MAX(p_t - 0.55f, 0.0f) / 0.45f, 2.0f);
 		return (Vector3(0, 1, 0) * Math::cos(bend) + lean_dir * Math::sin(bend)).normalized();
@@ -163,23 +173,24 @@ void PlantGenerator::_build_bamboo() {
 	_add_culm(rings, shape, sides, height);
 	const int branch_colors_from = builders[SURFACE_STEM].colors.size();
 
-	// The leaf: lanceolate with a short petiole-like base, held out and drooping (9 to 15 cm, about 15% as wide: Flora of China, P. edulis blades 6.5 to 12 by 1.1 to 2 cm).
+	// The leaf: lanceolate with a short petiole-like base, held out and drooping (Flora of China, P. edulis: blades 4 to 11 by 0.5 to 1.2 cm).
 	Leaf lf;
 	lf.shape = LEAF_LANCEOLATE;
 	lf.petiole = 0.06f;
 	lf.fold = 0.25f;
-	lf.segments = 4;
-	auto leaf_fan = [&](const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min = 3, int p_max = 6) {
-		// 3 to 6 blades a branchlet (GrassBase; P. edulis 2 to 4), set two-ranked near its tip, the blades hanging
-		// below the twig from their pseudo-petioles: a Phyllostachys crown reads as drooping layered sprays.
+	lf.segments = 2;
+	auto leaf_fan = [&](const Transform3D &p_tip, const Vector3 &p_out, float p_size, int p_min = 2, int p_max = 4) {
+		// "Leaves 2-4 per ultimate branch", blades "small, thin, 4-11 x 0.5-1.2 cm" (Flora of China, P. edulis), set
+		// two-ranked near its tip. Held near level: moso leaf angles are planophile (Wu et al. 2019, Forests 10:686,
+		// 312 inclinations a crown, the share falling as the blade steepens), so the crown reads as layered sprays.
 		const int n = int(_rand(float(p_min), float(p_max) + 0.99f));
 		const Vector3 side = p_out.cross(Vector3(0, 1, 0)).normalized();
 		for (int k = 0; k < n; k++) {
 			const float spread = (n > 1 ? (float(k) / (n - 1) - 0.5f) : 0.0f) * _rand(1.2f, 1.9f);
-			const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.95f, -0.2f), 0)).normalized();
+			const Vector3 d = (p_out * Math::cos(spread) + side * Math::sin(spread) + Vector3(0, _rand(-0.3f, 0.1f), 0)).normalized();
 			Leaf l = lf;
-			l.length = _rand(0.09f, 0.15f) * p_size;
-			l.width = l.length * _rand(0.13f, 0.17f);
+			l.length = _rand(0.04f, 0.11f) * p_size;
+			l.width = CLAMP(l.length * _rand(0.1f, 0.14f), 0.005f, 0.012f);
 			l.bend = _rand(0.4f, 1.0f);
 			l.twist = _rand(-0.5f, 0.5f);
 			_add_leaf(SURFACE_LEAF, Transform3D(bam_frame(d, Vector3(0, 1, 0)), p_tip.origin), l, 0.85f);
@@ -208,25 +219,31 @@ void PlantGenerator::_build_bamboo() {
 			const LocalVector<Transform3D> bf = _stem_frames(bb, blen, droop, 6);
 			(void)_add_stem(bb, blen, r0 * (bi == 0 ? 0.17f : 0.12f), r0 * 0.05f, droop, 6, 0.3f);
 			// Phyllostachys branches rebranch densely: a branchlet at every few centimetres, many forking again.
-			const int twigs = MAX(3, int(blen / _rand(0.04f, 0.06f)));
+			const int twigs = MAX(3, int(blen / _rand(0.02f, 0.03f)));
 			for (int k = 1; k <= twigs; k++) {
 				const float bu = float(k) / twigs;
 				const Transform3D at = _frame_at(bf, MIN(bu, 0.99f));
 				const Vector3 bz = at.basis.get_column(2);
 				const Vector3 side = at.basis.get_column(0) * (k % 2 ? 1.0f : -1.0f);
 				const Vector3 td = (bz * 0.7f + side * 0.6f + Vector3(0, _rand(-0.2f, 0.25f), 0)).normalized();
-				const float tl = _rand(0.06f, 0.18f) * (k == twigs ? 0.6f : 1.0f);
+				const float tl = _rand(0.15f, 0.4f) * (1.0f - 0.6f * bu) * (k == twigs ? 0.6f : 1.0f);
 				const Transform3D tb(bam_frame(td, Vector3(0, 1, 0)), at.origin);
 				const Transform3D tip = _add_stem(tb, tl, 0.0012f, 0.0006f, 0.3f, 2, 0.6f);
 				Vector3 fo = tip.basis.get_column(2);
 				fo.y *= 0.3f;
 				leaf_fan(tip, fo.length_squared() > 1e-6f ? fo.normalized() : out, 1.0f - 0.2f * u);
-				// Older leaves along the branchlet below its tip, alternating sides.
-				for (int q = 1; q <= (tl > 0.1f ? 2 : 1); q++) {
-					const float qa = float(q) / 3.0f;
-					Vector3 qo = (td + at.basis.get_column(0) * (q % 2 ? 0.9f : -0.9f));
-					qo.y *= 0.3f;
-					leaf_fan(Transform3D(tb.basis, tb.origin + td * tl * (1.0f - qa)), qo.length_squared() > 1e-6f ? qo.normalized() : out, 0.85f, 1, 2);
+				// Ultimate branchlets along the twig, alternating sides every 2 to 3 cm, each with its own 2 to 4
+				// leaves. A culm's crown carries the leaf area moso crowns were measured to hold: LA = 6.0 H - 41 m2 (29
+				// crowns felled and scanned, Wu et al. 2019, Forests 10:686; 7 to 74 m2), some 20 to 35 m2 at 10 to 13 m.
+				const int ult = MAX(1, int(tl / _rand(0.02f, 0.03f)));
+				for (int q = 1; q <= ult; q++) {
+					const float qa = float(q) / (ult + 1);
+					// A pair at each node of the twig, one each side.
+					for (int sd = -1; sd <= 1; sd += 2) {
+						Vector3 qo = (td + at.basis.get_column(0) * (0.9f * sd));
+						qo.y *= 0.3f;
+						leaf_fan(Transform3D(tb.basis, tb.origin + td * tl * qa), qo.length_squared() > 1e-6f ? qo.normalized() : out, 1.0f);
+					}
 				}
 				if (tl > 0.08f && rng.randf() < 0.75f) {
 					// A fork half way along with its own fan.
@@ -254,7 +271,7 @@ void PlantGenerator::_build_bamboo() {
 	}
 }
 
-TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season) {
+TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season, float p_impostor_range) {
 	Ref<PlantGenerator> gen;
 	gen.instantiate();
 	gen->set_textures(p_textures);
@@ -272,14 +289,14 @@ TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures
 			// The crown for the shade, the canopy maps and LeafFall3D: height, crown base, radius.
 			const AABB box = m->get_aabb();
 			const float r = 0.5f * MAX(box.size.x, box.size.z);
-			m->set_meta("crown", Vector3(box.position.y + box.size.y, (box.position.y + box.size.y) * 0.42f, r));
+			m->set_meta("crown", Vector3(box.position.y + box.size.y, (box.position.y + box.size.y) * 0.5f, r));
 		}
 		meshes.push_back(m);
 	}
 	sp->set_meshes(meshes);
-	// Culms of a running bamboo stand 0.3 to 1 m apart in a grove (an estimate from managed Phyllostachys stands of
-	// some 5,000 to 10,000 culms a hectare), in clonal patches with sharp edges where the rhizomes stopped.
-	sp->set_spacing(0.55f);
+	// Moso stands hold 3,400 to 4,700 culms a hectare (four managed sites, Zhang et al. 2018; 1,350 to 4,545 in the
+	// literature they cite): about 1.5 m apart, in clonal patches with sharp edges where the rhizomes stopped.
+	sp->set_spacing(1.5f);
 	sp->set_footprint(0.06f);
 	sp->set_density(0.9f);
 	sp->set_scale_range(Vector2(0.8f, 1.2f));
@@ -287,12 +304,6 @@ TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures
 	sp->set_patch_scale(28.0f);
 	sp->set_patch_cover(0.45f);
 	sp->set_patch_seed(9900);
-	// The grove's margin: the rhizome front puts up younger, shorter culms, and the edge culms lean out to the open
-	// light, so the grove meets the meadow as a wall of leaves down to the grass, not bare poles under a high canopy
-	// (an estimate from grove edges; the field's margin, as bracken's advancing front).
-	sp->set_margin_width(5.0f);
-	sp->set_margin_scale(0.35f);
-	sp->set_margin_lean(6.0f);
 	// A temperate bamboo: humid, mild (Phyllostachys stand to about -18 C, a mean year from about 8 C), out of
 	// standing water and off steep and rocky ground.
 	sp->set_rule_range(PlantSpecies::RULE_ARIDITY, Vector2(0.7f, 1000.0f));
@@ -308,6 +319,21 @@ TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures
 	sp->set_canopy_radius(0.9f);
 	sp->set_visibility_range(250.0f);
 	tag_species(sp, PRESET_BAMBOO);
+	// Far culms as octahedral impostors (Brucks 2018; plant_impostor.cpp): a culm carries 350k to 600k triangles of
+	// measured leaf area, and past p_impostor_range its 7 cm leaves are under 2 px at 1080p, so the baked views hold
+	// what the mesh would draw. 256 px frames: a 12 m culm fills one at about 45 m. The path tracer keeps the mesh.
+	if (p_impostor_range > 0.0f) {
+		add_impostors(sp, p_impostor_range, 8, 256);
+		const TypedArray<Mesh> near = sp->get_near_meshes();
+		const TypedArray<Mesh> far = sp->get_meshes();
+		for (int i = 0; i < far.size() && i < near.size(); i++) {
+			Ref<Mesh> f = far[i];
+			Ref<Mesh> n = near[i];
+			if (f.is_valid() && n.is_valid() && n->has_meta("crown")) {
+				f->set_meta("crown", n->get_meta("crown"));
+			}
+		}
+	}
 	TypedArray<Resource> out;
 	out.push_back(sp);
 	return out;
@@ -376,14 +402,14 @@ Ref<ArrayMesh> PlantGenerator::make_leaf_mesh(Preset p_preset, const Dictionary 
 // As TreeGenerator::get_leaf_physics: the blade's one-sided area (a lanceolate blade about two thirds of its length
 // times width), dry mass at the leaf mass per area, fresh 2.5 times that, and flutter 1 (thin flat blades tumble).
 // Bamboo blades are thin: about 45 g/m2 dry (an estimate in the range of thin-leaved grasses and shade leaves,
-// Poorter et al. 2009), so a fresh 12 cm blade falls at about 1.2 m/s and rides any eddy stronger than that.
+// Poorter et al. 2009), so a fresh blade falls at about 1.2 m/s and rides any eddy stronger than that.
 Dictionary PlantGenerator::get_leaf_physics(Preset p_preset) {
 	float length = 0.1f;
 	float aspect = 0.25f;
 	float lma = 0.05f;
 	if (p_preset == PRESET_BAMBOO) {
-		length = 0.12f;
-		aspect = 0.15f;
+		length = 0.075f; // Flora of China: 4 to 11 by 0.5 to 1.2 cm, the middle.
+		aspect = 0.12f;
 		lma = 0.045f;
 	}
 	const float area = 0.66f * length * length * aspect;

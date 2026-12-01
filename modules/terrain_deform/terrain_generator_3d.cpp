@@ -10481,7 +10481,7 @@ Ref<Image> TerrainGenerator3D::get_water_image() const {
 // The water sheet's material when PhysX is not built in (no PhysXWaterSurface3D): still, clear water, as
 // PhysXParticleFluid3D's liquid. A volume (not thin-walled), so the surface refracts into the water under it and
 // the path tracer carries the ray through; its attenuation is PhysXWaterSurface3D's medium (absorption
-// 0.45, 0.09, 0.05 per metre: exp(-sigma) over the 1 m distance), so a lake shades the same either way.
+// 0.202, 0.058, 0.026 per metre, measured open sea: exp(-sigma) over the 1 m distance), so a lake shades the same either way.
 static Ref<StandardMaterial3D> make_still_water_material() {
 	Ref<StandardMaterial3D> m;
 	m.instantiate();
@@ -10492,7 +10492,7 @@ static Ref<StandardMaterial3D> make_still_water_material() {
 	m->set_transmission(1.0f);
 	m->set_transmission_thin_walled(false);
 	m->set_transmission_ior(1.333f);
-	m->set_transmission_attenuation_color(Color(0.64f, 0.91f, 0.95f));
+	m->set_transmission_attenuation_color(Color(0.817f, 0.944f, 0.974f));
 	m->set_transmission_attenuation_distance(1.0f);
 	return m;
 }
@@ -12574,6 +12574,15 @@ real_t TerrainGenerator3D::get_climate_ela() const {
 	return real_t(p.reference_height + (t0 - t_ela) * 1000.0 / MAX(lapse, 0.1));
 }
 
+Dictionary TerrainGenerator3D::get_world_cache_stats() {
+	Dictionary d;
+	d["loaded"] = int64_t(WorldCache::get_loaded());
+	d["stored"] = int64_t(WorldCache::get_stored());
+	d["evicted"] = int64_t(WorldCache::get_evicted());
+	d["budget_mb"] = int64_t(WorldCache::get_budget() / (1024 * 1024));
+	return d;
+}
+
 real_t TerrainGenerator3D::get_glacial_ela_used() const {
 	if (glacial_ela_from_climate) {
 		const real_t e = get_climate_ela();
@@ -12724,6 +12733,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_glacial_ela_depression"), &TerrainGenerator3D::get_glacial_ela_depression);
 	ClassDB::bind_method(D_METHOD("get_climate_ela"), &TerrainGenerator3D::get_climate_ela);
 	ClassDB::bind_method(D_METHOD("get_glacial_ela_used"), &TerrainGenerator3D::get_glacial_ela_used);
+	ClassDB::bind_static_method("TerrainGenerator3D", D_METHOD("get_world_cache_stats"), &TerrainGenerator3D::get_world_cache_stats);
 	ClassDB::bind_method(D_METHOD("set_glacial_share", "value"), &TerrainGenerator3D::set_glacial_share);
 	ClassDB::bind_method(D_METHOD("get_glacial_share"), &TerrainGenerator3D::get_glacial_share);
 	ClassDB::bind_method(D_METHOD("set_glacial_final", "value"), &TerrainGenerator3D::set_glacial_final);

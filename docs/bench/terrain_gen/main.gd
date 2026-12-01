@@ -58,6 +58,51 @@ func _ready() -> void:
 		print("PASS" if failures == 0 else "FAIL")
 		get_tree().quit(1 if failures else 0)
 		return
+	if args.has("cache-budget"):
+		# --cache-budget: the world cache within its cap (BERLENGA_WORLD_CACHE_MB, here 4) in a scratch folder: every
+		# folder of pieces at most its 1/256 share, or down to the one piece just stored, and pieces evicted.
+		var dir := OS.get_cache_dir().path_join("berlenga_cache_budget_bench")
+		_rm_tree(dir)
+		ProjectSettings.set_setting("world/cache/enabled", true)
+		ProjectSettings.set_setting("world/cache/path", dir)
+		OS.set_environment("BERLENGA_WORLD_CACHE_MB", "4")
+		_build_generator(float(args.get("cell", "16")))
+		gen.tile_erosion_enabled = true
+		gen.cache_stages = true
+		for i in 3:
+			gen.seed = 50 + i
+			gen.generate()
+		var st: Dictionary = TerrainGenerator3D.get_world_cache_stats()
+		print("world cache: %s" % str(st))
+		check(int(st["budget_mb"]) == 4, "cache cap read from BERLENGA_WORLD_CACHE_MB")
+		check(int(st["evicted"]) > 0, "pieces evicted over the cap (%d of %d stored)" % [st["evicted"], st["stored"]])
+		var share := 4 * 1024 * 1024 / 256
+		var over := 0
+		var total := 0
+		var largest := 0
+		var folders := 0
+		for sd in DirAccess.get_directories_at(dir):
+			var bytes := 0
+			var n := 0
+			for f in DirAccess.get_files_at(dir.path_join(sd)):
+				var fa := FileAccess.open(dir.path_join(sd).path_join(f), FileAccess.READ)
+				if fa:
+					bytes += fa.get_length()
+					largest = maxi(largest, fa.get_length())
+					n += 1
+			total += bytes
+			folders += 1 if n > 0 else 0
+			if bytes > share and n > 1:
+				over += 1
+		check(over == 0, "every folder within its share or one piece (%d over, %.1f MB in all)" % [over, total / 1048576.0])
+		# So the whole cache is held to its cap plus at most one piece a folder (a cap under 256 pieces' worth is not
+		# held exactly; the default 4096 MB is 16 MB a folder).
+		check(total <= share * 256 + folders * largest, "cache within its cap plus one piece a folder")
+		_rm_tree(dir)
+		print("%d checks, %d failed" % [checks, failures])
+		print("PASS" if failures == 0 else "FAIL")
+		get_tree().quit(1 if failures else 0)
+		return
 	if args.has("spectrum"):
 		_build_generator(float(args.get("cell", "16")))
 		await _spectrum()
@@ -2781,3 +2826,13 @@ func _spectrum() -> void:
 			# The gullies' band: measured -2 (Huang and Turcotte 1989), within the spread of measured profiles.
 			_in(num / den, -2.6, -1.6, "spectrum slope 32-128 m")
 	print("%d checks, %d failed" % [checks, failures])
+
+
+func _rm_tree(p_dir: String) -> void:
+	if not DirAccess.dir_exists_absolute(p_dir):
+		return
+	for sd in DirAccess.get_directories_at(p_dir):
+		_rm_tree(p_dir.path_join(sd))
+	for f in DirAccess.get_files_at(p_dir):
+		DirAccess.remove_absolute(p_dir.path_join(f))
+	DirAccess.remove_absolute(p_dir)

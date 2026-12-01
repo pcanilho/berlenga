@@ -39,6 +39,10 @@ String root;
 uint64_t exe_stamp[2] = { 0, 0 };
 SafeNumeric<uint64_t> loaded_count;
 SafeNumeric<uint64_t> stored_count;
+SafeNumeric<uint64_t> evicted_count;
+SafeNumeric<uint64_t> evicted_bytes;
+uint64_t budget = 0; // bytes, 0 = no cap
+const int64_t DEFAULT_BUDGET_MB = 4096;
 const uint32_t FILE_MAGIC = 0x31435742; // "BWC1"
 const uint64_t HEADER_SIZE = 20; // magic, raw size (u64), packed size, reserved
 
@@ -68,6 +72,13 @@ void resolve() {
 		return;
 	}
 	root = path;
+	// The size cap: BERLENGA_WORLD_CACHE_MB, else world/cache/max_mb (4096; 0 = none).
+	int64_t mb = int64_t(ps->get_setting("world/cache/max_mb", DEFAULT_BUDGET_MB));
+	const String env = OS::get_singleton()->get_environment("BERLENGA_WORLD_CACHE_MB");
+	if (!env.is_empty() && env.is_valid_int()) {
+		mb = env.to_int();
+	}
+	budget = uint64_t(MAX(mb, int64_t(0))) * 1024 * 1024;
 }
 
 // Pieces in 256 folders by the first two hex digits of their name, so a stage with hundreds of thousands of pieces
@@ -90,6 +101,95 @@ bool make_shard(const String &p_name) {
 		shard_made[s].set();
 	}
 	return true;
+}
+
+// The size cap, kept per shard as ccache does (each of its 16 top folders held to a sixteenth of max_size, cleaned
+// oldest first to 80% when over; ccache manual, "Cache size management"): each of the 256 folders holds its share,
+// and a store that takes a folder over it deletes that folder's oldest pieces (by write time) down to 80% of it.
+// Pieces of an older engine are never read again (the key holds the executable's stamp), so they go first.
+Mutex shard_mutex[256];
+bool shard_counted[256] = {};
+uint64_t shard_bytes[256] = {};
+uint64_t last_log_usec = 0;
+
+struct PieceFile {
+	uint64_t time = 0;
+	uint64_t size = 0;
+	String path;
+	bool operator<(const PieceFile &p_other) const { return time < p_other.time; }
+};
+
+void list_shard(int p_shard, LocalVector<PieceFile> &r_files) {
+	const String dir = root.path_join(String::num_int64(p_shard, 16).lpad(2, "0"));
+	Ref<DirAccess> da = DirAccess::open(dir);
+	if (da.is_null()) {
+		return;
+	}
+	da->list_dir_begin();
+	for (String f = da->get_next(); !f.is_empty(); f = da->get_next()) {
+		if (da->current_is_dir() || !f.ends_with(".bin")) {
+			continue;
+		}
+		PieceFile pf;
+		pf.path = dir.path_join(f);
+		pf.time = FileAccess::get_modified_time(pf.path);
+		Ref<FileAccess> fa = FileAccess::open(pf.path, FileAccess::READ);
+		pf.size = fa.is_valid() ? fa->get_length() : 0;
+		r_files.push_back(pf);
+	}
+	da->list_dir_end();
+}
+
+// After a piece of p_size bytes went into p_shard (at p_path): keep the folder within its share.
+void keep_budget(int p_shard, const String &p_path, uint64_t p_size) {
+	if (budget == 0) {
+		return;
+	}
+	const uint64_t share = MAX(budget / 256, uint64_t(1));
+	MutexLock lock(shard_mutex[p_shard]);
+	if (!shard_counted[p_shard]) {
+		LocalVector<PieceFile> files;
+		list_shard(p_shard, files);
+		shard_bytes[p_shard] = 0;
+		for (const PieceFile &pf : files) {
+			shard_bytes[p_shard] += pf.size;
+		}
+		shard_counted[p_shard] = true;
+	} else {
+		shard_bytes[p_shard] += p_size;
+	}
+	if (shard_bytes[p_shard] <= share) {
+		return;
+	}
+	LocalVector<PieceFile> files;
+	list_shard(p_shard, files);
+	files.sort();
+	uint64_t total = 0;
+	for (const PieceFile &pf : files) {
+		total += pf.size;
+	}
+	uint64_t n = 0, freed = 0;
+	for (const PieceFile &pf : files) {
+		if (total <= share * 8 / 10) {
+			break;
+		}
+		if (pf.path == p_path) {
+			continue; // never the piece just stored
+		}
+		if (DirAccess::remove_absolute(pf.path) == OK) {
+			total -= pf.size;
+			freed += pf.size;
+			n++;
+		}
+	}
+	shard_bytes[p_shard] = total;
+	evicted_count.add(n);
+	evicted_bytes.add(freed);
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (n > 0 && (last_log_usec == 0 || now - last_log_usec > 30000000)) {
+		last_log_usec = now;
+		print_line(vformat("WorldCache: over its %d MB cap, %d pieces (%.1f MB) evicted oldest first so far (BERLENGA_WORLD_CACHE_MB or world/cache/max_mb).", int64_t(budget / (1024 * 1024)), int64_t(evicted_count.get()), double(evicted_bytes.get()) / (1024.0 * 1024.0)));
+	}
 }
 
 } // namespace
@@ -231,6 +331,7 @@ void WorldCache::store(const char *p_stage, const String &p_name, const uint8_t 
 		return;
 	}
 	stored_count.increment();
+	keep_budget(p_name.substr(0, 2).hex_to_int(), path, HEADER_SIZE + uint64_t(packed));
 }
 
 uint64_t WorldCache::get_loaded() {
@@ -239,4 +340,13 @@ uint64_t WorldCache::get_loaded() {
 
 uint64_t WorldCache::get_stored() {
 	return stored_count.get();
+}
+
+uint64_t WorldCache::get_evicted() {
+	return evicted_count.get();
+}
+
+uint64_t WorldCache::get_budget() {
+	resolve();
+	return budget;
 }

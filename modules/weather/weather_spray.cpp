@@ -262,7 +262,7 @@ void WeatherMap3D::_spray_step(double p_weather_dt) {
 	if (dt <= 0.0f) {
 		return;
 	}
-	const float z0 = MAX(roughness_length, 1e-5f);
+	const float z0 = MAX(cur_roughness, 1e-5f);
 	const float u2 = cur_wind_speed * Math::log(2.0f / z0) / Math::log(10.0f / z0);
 	const float evap = penman_evaporation(0.0f, u2, cur_air_temperature, MIN(cur_air_humidity, 0.98f)); // mm/h
 	const float keep = Math::exp(-dt / SALT_LIFETIME);

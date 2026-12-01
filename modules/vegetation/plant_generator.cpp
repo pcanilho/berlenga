@@ -6410,9 +6410,15 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 			aw[i * 3 + 0] = uint8_t(CLAMP(c.get_r8(), 0, 255));
 			aw[i * 3 + 1] = uint8_t(CLAMP(c.get_g8(), 0, 255));
 			aw[i * 3 + 2] = uint8_t(CLAMP(c.get_b8(), 0, 255));
-			// Translucency: thin blade glows, veins block, as through a real leaf against the sun.
-			const Color t = Color(p_spec.lamina.r * 1.1f + 0.05f, p_spec.lamina.g * 1.15f + 0.06f, p_spec.lamina.b * 0.6f) * (1.0f - 0.65f * vn) * (0.8f + 0.2f * n1);
-			const Color tb = p_spec.base_tint.a > 0.0f || p_spec.yellowing == 0.0f ? c * (1.0f - 0.4f * vn) * 0.8f : t;
+			// Translucency: thin blade glows, veins block, as through a real leaf against the sun. BACKLIGHT is the
+			// transmittance as a share of the albedo (the light shader multiplies it by the albedo), so it is the
+			// measured transmittance over reflectance: a fresh leaf transmits about as much as it reflects, a little
+			// less where chlorophyll absorbs (PROSPECT spectra, Jacquemoud and Ustin 2019: about 0.55, 0.85 and 0.35 in
+			// red, green and blue; as the trees' leaves, tree_generator.cpp). The old c * 0.8 was the albedo squared,
+			// 1 to 2 percent, and backlit leaves read near black. Dry margins and spots let less through.
+			// Dry tissue (red over green past fresh green's ~0.6) lets through 70% less, as the shader's dead tissue.
+			const float dry_t = 1.0f - 0.7f * CLAMP((c.r / MAX(c.g, 1e-3f) - 0.7f) / 0.45f, 0.0f, 1.0f);
+			const Color tb = Color(0.55f, 0.85f, 0.35f) * (1.0f - 0.65f * vn) * (0.8f + 0.2f * n1) * dry_t;
 			bw[i * 3 + 0] = uint8_t(CLAMP(int(tb.r * 255.0f), 0, 255));
 			bw[i * 3 + 1] = uint8_t(CLAMP(int(tb.g * 255.0f), 0, 255));
 			bw[i * 3 + 2] = uint8_t(CLAMP(int(tb.b * 255.0f), 0, 255));
@@ -6632,9 +6638,11 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 	}
 	r_cards.custom = custom;
 	// Levels at errors from an eighth of a card up: each keeps the cards the shader still draws
-	// there (a half of them at an error of one card length, an eighth at four), then lets
-	// meshoptimizer simplify what is left within the same error, as the stock chain does.
-	const bool simplify = SurfaceTool::simplify_func && SurfaceTool::simplify_scale_func;
+	// there (a half of them at an error of one card length, an eighth at four). The kept cards are
+	// not simplified further: meshoptimizer collapses any blade narrower than the error, so at an
+	// error of a card length every narrow leaf (bamboo, 0.5 to 1.2 cm wide) vanished and far crowns
+	// went bare while the shader still grew the survivors to hold the area.
+	const bool simplify = false;
 	const float extent = simplify ? SurfaceTool::simplify_scale_func((const float *)vr, nv, sizeof(Vector3)) : 1.0f;
 	LocalVector<unsigned int> src;
 	LocalVector<unsigned int> dst;
@@ -7531,7 +7539,8 @@ Ref<ShaderMaterial> PlantGenerator::_material(const Color &p_color, float p_roug
 	m->set_shader_parameter("base_color", p_color);
 	m->set_shader_parameter("roughness", p_roughness);
 	// Thin leaves and petals pass light through (the engine's back lighting, raster and traced).
-	m->set_shader_parameter("backlight_color", p_backlight ? p_color * 0.6f : Color(0, 0, 0));
+	// Transmittance over reflectance of a fresh leaf (PROSPECT, see _bake_leaf_texture()); the uniform is sRGB.
+	m->set_shader_parameter("backlight_color", p_backlight ? Color(0.55f, 0.85f, 0.35f).linear_to_srgb() : Color(0, 0, 0));
 	return m;
 }
 
@@ -8898,9 +8907,9 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		//   0.15 (giant reed in leaf, Speck and Spatz 2004);
 		// - herbs as alfalfa: 1.05 Hz at 0.69 m (Py et al. 2006), damping 0.30 (Doare et al. 2004);
 		// - woody shrubs on the herbs' law, damping 0.10 as trees (Watt et al. 2005);
-		// - bamboo culms: 0.5 Hz, measured from the reference footage's grove, and a hollow-culm cantilever
-		//   (D 4.5 cm, wall 4.5 mm, 7 m, E 10 GPa, 900 kg/m3: f1 = 0.56 sqrt(EI / mu) / L^2 = 0.55 Hz bare, lower
-		//   with the crown); damping 0.086 as trees in leaf (Jackson et al. 2019, JRSI 16:20190116).
+		// - bamboo culms: 0.5 Hz, measured from the reference footage's grove; a hollow moso culm as a uniform
+		//   cantilever (D 9.5 cm, wall 8 mm, 13 m, E 10 GPa, 900 kg/m3: f1 = 0.56 sqrt(EI / mu) / L^2 = 0.34 Hz bare)
+		//   is lower, its taper raising it; damping 0.086 as trees in leaf (Jackson et al. 2019, JRSI 16:20190116).
 		{
 			const float ph = MAX(plant_height * size, 0.05f);
 			const bool grass = preset == PRESET_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
@@ -8912,9 +8921,9 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		}
 		// Stiffer the bigger and woodier: bramble canes and bracken stipes barely lean in the wind. Bamboo from the
 		// culm above: crown drag F = 0.5 rho Cd A U^2 with Cd 0.1 (tree crowns, Kerzenmacher and Gardiner 1998) on
-		// about 5 m2 of crown, 15 N at 7 m/s, at 5 m on EI 1190 N m2 tilts the top F L^2 / (2 EI) = 0.15 rad, the
-		// response 0.022 rad per m/s (linear in U: Vogel exponent about -1, Vogel 1989): 0.12 / 0.022 = 5.5.
-		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 5.5f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
+		// about 12 m2 of crown, 35 N at 7 m/s, at 10 m on EI 2.1e4 N m2 tilts the top F L^2 / (2 EI) = 0.084 rad, the
+		// response 0.012 rad per m/s (linear in U: Vogel exponent about -1, Vogel 1989): 0.12 / 0.012 = 10.
+		mat->set_shader_parameter("stiffness", preset == PRESET_BAMBOO ? 10.0f : (preset == PRESET_BRAMBLE ? 4.0f : (preset == PRESET_RASPBERRY ? 3.0f : (preset == PRESET_BRACKEN || preset == PRESET_CATTAIL || preset == PRESET_MARRAM || preset == PRESET_SEA_HOLLY || preset == PRESET_CORD_GRASS || preset == PRESET_GLASSWORT ? 2.5f : (preset == PRESET_MOSS || preset == PRESET_FEATHER_MOSS || preset == PRESET_PINCUSHION_MOSS || preset == PRESET_SOIL_CRUST || preset == PRESET_FIRE_MOSS || preset == PRESET_CHARRED_STEMS || preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER || preset == PRESET_TWIGS || preset == PRESET_WATER_LILY || preset == PRESET_STONECROP || preset == PRESET_RIVER_MOSS || preset == PRESET_LIVERWORT || preset == PRESET_SPHAGNUM || is_mushroom(preset) ? 50.0f : 1.5f)))));
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
 	}
 	// Distance LODs (meshoptimizer simplification, as the scene importer does): a meadow holds
@@ -10245,7 +10254,7 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_dew_webs", "variants", "textures", "season"), &PlantGenerator::make_dew_webs, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_grazing", "set", "variants", "textures", "season"), &PlantGenerator::make_grazing, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_alpine", "stand", "variants", "textures", "season"), &PlantGenerator::make_alpine, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
-	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_bamboo", "variants", "textures", "season"), &PlantGenerator::make_bamboo, DEFVAL(4), DEFVAL(true), DEFVAL(Dictionary()));
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_bamboo", "variants", "textures", "season", "impostor_range"), &PlantGenerator::make_bamboo, DEFVAL(4), DEFVAL(true), DEFVAL(Dictionary()), DEFVAL(45.0f));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_leaf_mesh", "preset", "season", "variant"), &PlantGenerator::make_leaf_mesh, DEFVAL(Dictionary()), DEFVAL(0));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_leaf_physics", "preset"), &PlantGenerator::get_leaf_physics);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_saltmarsh", "stand", "variants", "textures", "season"), &PlantGenerator::make_saltmarsh, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));

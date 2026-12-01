@@ -1192,6 +1192,7 @@ public:
 	bool is_wind_obstacles_enabled() const { return wind_obstacles; }
 	// The stones of one layer in p_rect, each a Dictionary (position, basis, scale, footprint, film, rock_type,
 	// family, variant): what the layer would place, for tests.
+	static float shore_median_size(float p_tan_beta);
 	Array get_stones(int p_layer, const Rect2 &p_rect);
 	Array get_ledge_slabs(const Rect2 &p_rect);
 	Array get_stone_caps(int p_layer, const Rect2 &p_rect, real_t p_tolerance = 0.03);

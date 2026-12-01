@@ -18,12 +18,13 @@ mismatch, with the next step; **look** a fix that would change the look, waiting
 | Kaimal integral lengths | 8.1, 2.7, 0.66 Lambda | IEC 61400-1 | ok |
 | Kaimal waves' band range | n 0.004 to 25 | the spectrum's variance past n = 25 (3.5%) was dropped | fixed: the eddies now carry the variance past two eddy sizes |
 | roughness_length | 0.03 m | Davenport-Wieringa class "open" (Wieringa 1992) | ok |
+| roughness under snow | blends in log z0 to 0.5 mm as snow depth reaches 10 z0 (WorldSnow.depth_at) | snow z0 0.1 to 1 mm (Andreas 1987; Brock et al. 2006); elements about 10 z0 tall (Raupach 1994) | fixed (1 Dec): was the bare ground's 0.03 m under any snow |
 | eddy_strength | was 0.4 of sigma_u, on top of the waves | none: total turbulence was 8% over sigma_u | fixed: the eddies carry the Kaimal variance under two eddy sizes (0.28 / 0.32 / 0.30 of sigma_u for 4 m), the waves stop there, total = 2.4 u* (bench check) |
 | eddy_size | 4 m | Raupach, Finnigan and Brunet 1996: canopy eddies' spacing about 3 to 5 canopy heights | gap: fixed size; should follow the canopy height under each point (shelter map) |
 | gust_patch_size | 6 m | Raupach et al. 1996, as above | gap: same, should follow the canopy height |
 | gust_patch_strength | 0.35 | Finnigan 2000: 0.3 to 0.5 at canopy top | ok |
 | gust patch drift | 1.8 U(h) | Raupach et al. 1996 (convection velocity 1.8 U_h) | ok |
-| boundary_layer_height | 1000 m | Stull 1988: 1 to 2 km by day, 100 to 300 m at night | gap: fixed; should follow the day (and the sky clock) |
+| boundary_layer_height | by the day: convective growth (Tennekes 1973, A 0.2, gamma 5 K/km), night stable 0.4 sqrt(u* L / f) (Zilitinkevich 1972; Nieuwstadt 1981); heat from FAO-56 net radiation, G 0.1 / 0.5 Rn, evaporative fraction 0.65 (Crago 1996); the fixed 1000 m only with no sun | Stull 1988: 1 to 2 km by day, 100 to 300 m at night | fixed (1 Dec) |
 | wind_shear_aloft | 1.5 m/s per km | mid-latitude troposphere averages about 2 to 3 (thermal wind, Holton 2004) | look: raising it to 2.5 leans clouds further |
 | Ekman veer | 20 deg sea, 30 land | Holton 2004 | ok |
 | downburst profile | Oseguera-Bowles | Oseguera and Bowles 1988 | ok |
@@ -86,4 +87,4 @@ mismatch, with the next step; **look** a fix that would change the look, waiting
 
 The contracts carry quantities between producers and readers; their own numbers are the neutral answers with no
 producer (lee 1, obstacle height 0, ground height 0), not physical parameters. Readers now share one sigma_u
-(`WeatherMap3D.get_sigma_u`). Gap: SnowFall3D still uses 2.5 x 0.41 u* over its own snow roughness (snow thread's).
+(`WeatherMap3D.get_sigma_u`). Gap: SnowFall3D still uses 2.5 x 0.41 u* over its own snow roughness (snow thread's); the map's `get_roughness_now` now gives the snow z0 to share.
