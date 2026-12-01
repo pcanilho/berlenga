@@ -244,20 +244,21 @@ uniform float water_level = 0.0;
 // is a static preview there anyway).
 uniform float water_time = 0.0;
 uniform vec4 water_color : source_color = vec4(0.09, 0.32, 0.42, 0.65);
-// Path tracing only: light absorbed per metre of water, red, green and blue
-// (default: clear coastal water, a little more than pure water's 0.35, 0.06,
-// 0.01 from Pope and Fry 1997), and the surface's roughness.
-uniform vec3 pathtraced_absorption = vec3(0.45, 0.09, 0.05);
+// Light absorbed per metre of water, red, green and blue (the path tracer's medium; raster's clear water uses it
+// too): open sea of chlorophyll 0.16 mg/m3 (Babin et al. 2003's Atlantic mean), from pure water (Pope and Fry
+// 1997), its particles (Bricaud et al. 1998) and CDOM at 0.2 of their absorption at 440 nm, slope 0.014 (the
+// Case 1 model, Mobley's Ocean Optics Web Book), each spectrum taken over the sRGB channels under sunlight
+// along a 2 m path (docs/ideas/water-parameters.md).
+uniform vec3 pathtraced_absorption = vec3(0.202, 0.058, 0.026);
 // The body's suspended load (WorldWater sediment) in the medium, added to the water's own (water_sediment.h).
 uniform vec3 sediment_absorption = vec3(0.0);
-// Path tracing only: light scattered per metre -- what gives deep water its
-// blue body colour instead of black (pure water's molecular scattering is
-// about 0.001, 0.002, 0.005 from Smith and Baker 1981; fine particles in
-// coastal water add more, bluer the finer) -- and how much it keeps going
+// Light scattered per metre -- what gives deep water its blue body colour instead of black: pure sea water's
+// (Morel 1974) and the same sea's particles, 0.30 Chl^0.62 (550 / lambda) (Gordon and Morel 1983), over the
+// sRGB channels as the absorption above -- and how much it keeps going
 // forward: Petzold's average-particle phase function has mean cosine 0.924 (Mobley, Ocean Optics Web Book,
 // "The Henyey-Greenstein phase function"); with pure water's own (symmetric) share of the scattering above, the
 // mix's is 0.90. Higher = milkier. Measured values: docs/ideas/water-parameters.md.
-uniform vec3 pathtraced_scattering = vec3(0.05, 0.08, 0.12);
+uniform vec3 pathtraced_scattering = vec3(0.092, 0.102, 0.124);
 uniform vec3 sediment_scattering = vec3(0.0);
 uniform float pathtraced_scattering_anisotropy : hint_range(-0.9, 0.95) = 0.9;
 uniform float pathtraced_roughness : hint_range(0.0, 1.0) = 0.02;
@@ -269,7 +270,9 @@ uniform float pathtraced_glint_roughness : hint_range(0.0, 1.0) = 0.1;
 // waves fold and fading over the node's foam_persistence (set by
 // PhysXWaterSurface3D).
 uniform sampler2D ocean_foam_tex : hint_default_black, filter_linear, repeat_enable;
-uniform vec4 foam_color : source_color = vec4(0.92, 0.95, 0.97, 0.95);
+// Foam albedo: fresh dense whitecaps measure about 0.5, flat across the visible (Dierssen 2019, Front. Earth Sci.
+// 7:14, stage A); sRGB 0.735 is linear 0.5 (docs/ideas/water-parameters.md).
+uniform vec4 foam_color : source_color = vec4(0.735, 0.735, 0.735, 0.95);
 // How much fading foam breaks up into lace instead of thinning evenly
 // (0 = solid sheet until it's gone).
 uniform float foam_breakup : hint_range(0.0, 1.0) = 0.6;
@@ -340,9 +343,10 @@ uniform float swash_edge_breakup : hint_range(0.0, 0.2, 0.005) = 0.035;
 // the fingering of the swash edge and the ragged wet-sand line, which
 // foam_detail_scale doesn't reach. 1 = default; higher = finer.
 uniform float shore_detail_scale : hint_range(0.1, 5.0, 0.05) = 1.0;
-// Wet sand: rgb blended over the ground where the water has been, alpha the
-// strength -- darkens it, fading as it dries.
-uniform vec4 wet_sand_color : source_color = vec4(0.16, 0.12, 0.07, 0.45);
+// Wet sand (rgb blended over the ground where the water has been, alpha the strength, fading as it dries) is the dry sand darkened, not a colour of its own: water in the pores sends light back into the grains
+// (Lekner and Dorf 1988, which reproduces Angstrom's measured sand, 0.182 dry to 0.091 wet). Beach sand of dry
+// albedo 0.25 to 0.45 keeps 0.53 to 0.63 of it: black blended at alpha 0.42 keeps 0.58.
+uniform vec4 wet_sand_color : source_color = vec4(0.0, 0.0, 0.0, 0.42);
 // Wave height (m) that pushes the waterline all the way in.
 uniform float swash_wave_height = 0.3;
 // Thin bright foam rim just behind the moving edge.
