@@ -525,9 +525,12 @@ struct Vehicle4WWheelConfig {
 	// failure mode VehicleWheel3D's own default (5.88) had. Returned so static
 	// jounce sits around 30% of travel instead, leaving real margin.
 	real_t suspension_stiffness = 90000.0f;
-	real_t suspension_damping = 4500.0f;
+	// Damping ratio 0.3 with the default spring and a quarter of the default 1500 kg (Gillespie 1992, ch. 6):
+	// 0.3 * 2 * sqrt(90000 * 375).
+	real_t suspension_damping = 3490.0f;
 
-	real_t tire_lateral_stiffness = 20000.0f;
+	// Cornering coefficient about 0.2 per degree times the rest load of a 1500 kg car's corner (Gillespie 1992, ch. 10).
+	real_t tire_lateral_stiffness = 42000.0f;
 	real_t tire_longitudinal_stiffness = 20000.0f;
 	real_t tire_camber_stiffness = 0.0f;
 	real_t tire_friction = 1.0f;
@@ -570,7 +573,10 @@ struct Vehicle4WEngineConfig : VehicleEngineConfig {
 // own node structure instead of flat scalar properties on the body).
 struct Vehicle4WConfig {
 	real_t mass = 1500.0f;
-	Vector3 moment_of_inertia = Vector3(2000.0f, 2200.0f, 1000.0f);
+	// Pitch, yaw, roll (kg m2) of a 1500 kg car: NHTSA's measured large passenger car (Heydinger et al. 1999, SAE
+	// 1999-01-1336: 1403 kg, roll 632, pitch 2750, yaw 2893) scaled by mass. Yaw and pitch about 4.6 times roll, as
+	// that data's whole fleet (4.2 to 6.0).
+	Vector3 moment_of_inertia = Vector3(2940.0f, 3090.0f, 680.0f);
 
 	Vector3 chassis_half_extents = Vector3(0.95f, 0.4f, 1.85f);
 	Vector3 chassis_box_center_local = Vector3(0.0f, 0.4f, 0.0f);

@@ -754,7 +754,7 @@
     "TerrainGenerator3D.cache_stages"
    ],
    "note": "",
-   "what": "ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them. Sculpt, paint and keep-out edits update the generated world as you make them; long steps show a progress dialog with their stage, and ground still loading shows in the status bar.",
+   "what": "ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them. Sculpt, paint and keep-out edits update the generated world as you make them, plant fields showing a thinned preview while you drag; long steps show a progress dialog with their stage, and ground still loading shows in the status bar.",
    "page": "level-design",
    "title": "Level design",
    "topic": "Editor tools"
@@ -766,7 +766,18 @@
     "*_mask"
    ],
    "note": "",
-   "what": "paint any `*_map` or `*_mask` slot on the ground with Add, Subtract, Replace and Smooth; each stroke is one undo step.",
+   "what": "paint any `*_map` or `*_mask` slot on the ground with Add, Subtract, Replace and Smooth; each stroke is one undo step. Ctrl reverses, Shift smooths, Alt+click picks the value, [ and ] resize, Esc or right-click cancels.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Outline fill",
+   "settings": [
+    "WorldFill3D"
+   ],
+   "note": "",
+   "what": "grows its chosen field only inside its outline and keeps other plants out.",
    "page": "level-design",
    "title": "Level design",
    "topic": "Editor tools"
@@ -824,6 +835,17 @@
    ],
    "note": "",
    "what": "generates the ground when the scene opens and writes it into the ground node on Generate.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Terrain"
+  },
+  {
+   "name": "Drawn rivers",
+   "settings": [
+    "TerrainRiver3D"
+   ],
+   "note": "",
+   "what": "a drawn curve cuts a channel that only falls, with step pools and plunge pools on steep runs, and lays a river along it.",
    "page": "level-design",
    "title": "Level design",
    "topic": "Terrain"
@@ -3463,18 +3485,6 @@
    "topic": "Plants"
   },
   {
-   "name": "Ground mist",
-   "settings": [
-    "VegetationMist3D",
-    "mist_amount"
-   ],
-   "note": "",
-   "what": "at dawn, low mist pools in hollows and drifts through the grass, set by the weather and sun; bodies part it, and it burns off as the sun climbs.",
-   "page": "vegetation",
-   "title": "Vegetation",
-   "topic": "Plants"
-  },
-  {
    "name": "Pollen puffs",
    "settings": [
     "VegetationPollen3D"
@@ -4753,6 +4763,18 @@
    "topic": ""
   },
   {
+   "name": "Height fog",
+   "settings": [
+    "Environment.fog_height_falloff",
+    "fog_height_start"
+   ],
+   "note": "",
+   "what": "fog thins with height and is integrated along the view ray, thin near the camera and thick toward the horizon.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
    "name": "Precipitation haze",
    "settings": [
     "WeatherMap3D.set_precipitation_extinction()"
@@ -4869,6 +4891,18 @@
    ],
    "note": "",
    "what": "clear calm nights bring dew, and hoarfrost below freezing on ground, grass, plants and rocks; cold air pools in valleys and hollows, so frost forms there first, and saturated pools fill with a flat fog sea that lifts after sunrise or in a wind, wetting the trees standing in it and riming them below freezing; smoke stays low in the pools and drains down the slopes until the sun mixes it up.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Ground mist",
+   "settings": [
+    "WeatherMap3D.ground_mist",
+    "VegetationMist3D"
+   ],
+   "note": "",
+   "what": "on calm, humid nights shallow fog banks form, drift with the air, pool in hollows, fray into wisps and lift after sunrise; near the camera the mist drifts through the grass and bodies part it.",
    "page": "weather",
    "title": "Weather",
    "topic": ""

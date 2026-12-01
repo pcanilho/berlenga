@@ -350,6 +350,7 @@ func _ready() -> void:
 	await _near_ground_tests()
 	await _spray_tests()
 	_eddy_tests()
+	await _boundary_layer_tests()
 	await _shadow_budget_tests()
 	await _flicker_tests()
 	_relief_contract_tests()
@@ -745,6 +746,9 @@ class HillCloudStub extends WorldWeather:
 		return Vector3(6, 0, 0)
 	func _air_temperature_at(_p: Vector3) -> float:
 		return 8.0
+	# The hill cloud only: no shallow radiation mist over the valley (dry, windy, overcast).
+	func _ground_mist_at(_p: Vector3) -> float:
+		return 0.0
 
 
 class WashStub extends WorldWeather:
@@ -2398,13 +2402,20 @@ func _rime_tests() -> void:
 	m.air_follows_climate = false
 	m.snap_to_settings()
 	await get_tree().physics_frame
-	m.advance(6.0 * 3600.0)
 	var w: WorldWeather = WorldContracts.get_weather()
 	var at := Vector3(0, 1200, 0)
-	var lwc: float = w.fog_water_at(at)
+	# The deck's water varies as its cells drift over the summit (0.14 to 0.39 g/m3 here), so the expected deposit is
+	# the rate summed over the run, not six hours of whatever the last moment holds.
+	var expected := 0.0
+	var lwc_sum := 0.0
+	for k in 36:
+		m.advance(600.0)
+		var l: float = w.fog_water_at(at)
+		lwc_sum += l
+		expected += WeatherMap3D.rime_accretion_rate(l, 10.0, -6.0) / 6.0
+	var lwc: float = lwc_sum / 36.0
 	var r: Vector3 = w.rime_at(at)
-	var rate: float = WeatherMap3D.rime_accretion_rate(lwc, 10.0, -6.0)
-	_check("rime: a summit in supercooled cloud grows rime into the wind (Makkonen 2000), about the rate's worth", r.length() > 5.0 and r.x < -0.95 * r.length() and absf(r.length() - 6.0 * rate) < 0.2 * 6.0 * rate + 1.0, "%.1f mm toward (%.2f, %.2f) in 6 h of %.2f g/m3 cloud at 10 m/s (%.1f mm/h)" % [r.length(), r.x / maxf(r.length(), 1e-4), r.z / maxf(r.length(), 1e-4), lwc, rate])
+	_check("rime: a summit in supercooled cloud grows rime into the wind (Makkonen 2000), the rate summed over the run", r.length() > 5.0 and r.x < -0.95 * r.length() and absf(r.length() - expected) < 0.2 * expected + 1.0, "%.1f mm toward (%.2f, %.2f) in 6 h of %.2f g/m3 mean cloud at 10 m/s (%.1f mm expected)" % [r.length(), r.x / maxf(r.length(), 1e-4), r.z / maxf(r.length(), 1e-4), lwc, expected])
 	var warm: float = WeatherMap3D.rime_accretion_rate(lwc, 10.0, 0.5)
 	m.cloud_base_height = 2500.0
 	m.temperature = 4.0
@@ -3351,27 +3362,60 @@ func _eddy_tests() -> void:
 	_check("eddies: curl noise is divergence free with its ground ramp, no air flows into the ground, spread 1",
 			worst < 0.01 * mean_abs + 1e-3 and at_ground < 0.01 and absf(sqrt(sum2) - 1.0) < 0.25,
 			"worst divergence %.5f against derivatives of %.3f; vertical at the ground %.4f; spread %.2f" % [worst, mean_abs, at_ground, sqrt(sum2)])
+	# Measured: sigma_u = 2.4 u* in the surface layer (Panofsky and Dutton 1984). The Kaimal waves stop at two eddy
+	# sizes and the eddies carry the spectrum's variance past it, so the two together give sigma_u, no more.
 	var m := _new_map()
 	m.wind_speed = 10.0
 	m.gust_intensity = 1.0
+	m.gust_patch_strength = 0.0
 	m.snap_to_settings()
-	var d := PackedFloat32Array()
-	var hi := 0.0
-	for i in 2000:
-		var p := Vector3(i * 1.37, 0, 500.0 + float(i % 13) * 7.0)
-		m.eddy_strength = 0.4
-		var a: Vector3 = m.get_wind_at(p, 6.0)
-		var top: Vector3 = m.get_wind_at(p, 40.0)
-		m.eddy_strength = 0.0
-		d.append((a - m.get_wind_at(p, 6.0)).x)
-		hi = max(hi, (top - m.get_wind_at(p, 40.0)).length())
+	var sigma: float = m.get_sigma_u(10.0)
+	var want: float = 2.4 * 0.4 / log(10.0 / m.roughness_length) * 10.0
+	var u := PackedFloat32Array()
+	for line in 8:
+		for i in 6000:
+			u.append(m.get_wind_at(Vector3(i * 1.7, 0, line * 900.0), 6.0).x)
+	var mu := 0.0
+	for v in u:
+		mu += v / u.size()
 	var sd := 0.0
-	for v in d:
-		sd += v * v
-	sd = sqrt(sd / d.size())
-	var sigma: float = 2.4 * 0.4 / log(10.0 / m.roughness_length) * 10.0
-	_check("eddies: get_wind_at carries them near the ground (eddy_strength of sigma_u), none above four sizes", absf(sd / sigma - 0.4) < 0.15 and hi < 1e-4, "spread %.2f m/s at 6 m (%.2f of sigma_u %.2f); %.5f at 40 m" % [sd, sd / sigma, sigma, hi])
+	for v in u:
+		sd += (v - mu) * (v - mu) / u.size()
+	sd = sqrt(sd)
+	var share: float = m.get_eddy_share()
+	_check("eddies: Kaimal waves and eddies together give the measured sigma_u (2.4 u*), the eddies the spectrum's share under two sizes",
+			absf(sigma - want) < 1e-4 and absf(sd / sigma - 1.0) < 0.08 and absf(share - 0.30) < 0.03,
+			"along-wind spread %.3f m/s at 6 m against sigma_u %.3f (%.2f); eddies %.2f of sigma_u" % [sd, sigma, sd / sigma, share])
 	m.queue_free()
+
+
+# The boundary layer through a clear July day at 46 N in a light wind: the convective layer grows to 1 to 2 km by
+# mid-afternoon (Stull 1988) and settles to a stable layer of 100 to 300 m at night; the stable depth itself against
+# Zilitinkevich's formula worked by hand.
+func _boundary_layer_tests() -> void:
+	var by_hand: float = WeatherMap3D.stable_boundary_layer_depth(0.2, -30.0, 1.03e-4, 283.0)
+	var m := _new_map()
+	m.wind_speed = 3.0
+	m.cloud_cover = 0.0
+	m.humidity = 0.6
+	var c := _new_clock(7, 4.0)
+	m.sky_clock = m.get_path_to(c)
+	m.snap_to_settings()
+	await get_tree().physics_frame
+	var at := {}
+	var h := 4.0
+	while h < 28.0:
+		c.time_of_day = fmod(h, 24.0)
+		m.advance(900.0)
+		h += 0.25
+		for k in [9.0, 12.0, 15.0, 27.0]:
+			if absf(h - k) < 0.01:
+				at[k] = m.get_boundary_layer_now()
+	_check("boundary layer: stable depth by Zilitinkevich, the day's convective growth and the night's stable layer (Stull 1988)",
+			absf(by_hand - 85.0) < 5.0 and at[15.0] > 1000.0 and at[15.0] < 2200.0 and at[9.0] < at[12.0] and at[12.0] <= at[15.0] + 1.0 and at[27.0] > 60.0 and at[27.0] < 350.0,
+			"stable %.0f m by hand (85 wanted); %.0f m at 9 h, %.0f at noon, %.0f at 15 h, %.0f at 3 h" % [by_hand, at[9.0], at[12.0], at[15.0], at[27.0]])
+	m.queue_free()
+	c.queue_free()
 
 
 # A slope rising 1 m in 10 along +x.

@@ -95,6 +95,7 @@ protected:
 public:
 	static Ref<ArrayMesh> make_shape(int p_seed);
 	static float cohesion(float p_density, float p_wetness, float p_temperature);
+	static float thaw_shrink(float p_celsius, float p_hours, float p_density);
 
 	void set_surface(const NodePath &p_path);
 	NodePath get_surface() const { return surface_path; }

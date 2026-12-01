@@ -18,6 +18,7 @@ extends Node3D
 #                         a wind shift turns them, none under the threshold or when damp, a print wipes
 #                         them and they grow back, the layer keeps its sand; blowing grains: speed, hop,
 #                         streamer cover, flux at 12 m/s, none under the threshold, drawn
+#   --test=sanddata     sand's physical parameters against their measured sources (headless)
 #   --test=water        sand and water (stage 4): bed load against the Shields threshold, pore water filling
 #                         under water and draining after, a damp wall holding where dry and saturated slump,
 #                         a print rounded off under flowing water and kept under slow water, volume kept
@@ -46,6 +47,7 @@ extends Node3D
 #                         --cam=x,y,z,tx,ty,tz in the car's frame (default from its right rear); --spray: the
 #                         frame mid-throw, the clods in the air
 #   --test=splash       a 4x4 through rut water past Froude 1 (mud stage 4c): sheets thrown, landed back, volume kept
+#   --test=soilparams   the soils' values against their measured sources (Wong's table, O'Brien and Julien)
 #   --test=shallowmud   a 4x4 over wet soil and through 12 cm of mud (sticky clay to slurry) against 80 cm, half
 #                         throttle and floored; --probe prints the wheel-soil terms instead
 #   --test=ruts         kept ruts (mud round 3): a print back after the field drives 600 m off and in a new node
@@ -143,11 +145,13 @@ var soil_test := false
 var grains_test := false
 var wind_test := false
 var water_test := false
+var sanddata_test := false
 var shelter_test := false
 var runoff_test := false
 var burnscar_test := false
 var drift_test := false
 var shallow_mud_test := false
+var soil_params_test := false
 var avalanche_test := false
 var infill_test := false
 var fringe_test := false
@@ -238,12 +242,14 @@ func _ready() -> void:
 		elif a == "--test=grains": grains_test = true
 		elif a == "--test=wind": wind_test = true
 		elif a == "--test=water": water_test = true
+		elif a == "--test=sanddata": sanddata_test = true
 		elif a == "--test=shelter": shelter_test = true
 		elif a == "--test=runoff": runoff_test = true
 		elif a == "--test=burnscar": burnscar_test = true
 		elif a == "--test=splash": splash_test = true
 		elif a == "--test=drift": drift_test = true
 		elif a == "--test=shallowmud": shallow_mud_test = true
+		elif a == "--test=soilparams": soil_params_test = true
 		elif a == "--test=avalanche": avalanche_test = true
 		elif a == "--test=infill": infill_test = true
 		elif a == "--test=fringe": fringe_test = true
@@ -474,6 +480,11 @@ func _ready() -> void:
 	if view == "fringe":
 		await _build_fringe()
 		return
+	if soil_params_test:
+		_run_soil_params_tests()
+		print("RESULT: %d failed" % fails)
+		get_tree().quit(1 if fails > 0 else 0)
+		return
 	if shallow_mud_test:
 		await _run_shallow_mud_tests()
 		print("RESULT: %d failed" % fails)
@@ -498,6 +509,11 @@ func _ready() -> void:
 		return
 	if burnscar_test:
 		await _run_burnscar_tests()
+		print("RESULT: %d failed" % fails)
+		get_tree().quit(1 if fails > 0 else 0)
+		return
+	if sanddata_test:
+		await _run_sanddata_tests()
 		print("RESULT: %d failed" % fails)
 		get_tree().quit(1 if fails > 0 else 0)
 		return
@@ -3717,6 +3733,36 @@ func _make_car(mass: float, torque: float, at: Vector3) -> PhysXVehicle3D:
 # index 300 to 700 kPa) at a tenth to a seventh of its load, so it drives on; in MudRunner shallow mud slows a truck,
 # sticky clay worse than soup, and deep mud bogs it. A hand's depth of mud lies on the soil: the tyre sinks through
 # it to the soil and claws on. Printed per case: distance, mean sinkage and slip.
+# The soils' values against the measured data they come from (every physical value from a measurement, 30 Nov):
+# Wong, "Theory of Ground Vehicles", table 2.2 (Bekker's pressure-sinkage n, kc, kphi and Mohr-Coulomb c, phi);
+# O'Brien and Julien 1988 (Aspen Pit 1 mudflow: yield stress 0.181 exp(25.7 Cv) dyn/cm2, viscosity 0.0360
+# exp(22.1 Cv) poise); Wong 2008's clay-rubber adhesion, up to about 5 kPa.
+func _run_soil_params_tests() -> void:
+	var rows := [
+		# [label, sand, moisture, mud, key prefix ("" the boot's, "wheel_" the tyre's), n, kc, kphi, c, phi]
+		["dry sand (Land Locomotion Lab)", 1.0, 0.0, 0.0, "", 1.1, 0.99, 1528.43, 1.04, 28.0],
+		["damp sand under a tyre (LETE sand)", 1.0, 0.5, 0.0, "wheel_", 0.79, 102.0, 5301.0, 1.3, 31.1],
+		["dry soil under a tyre (sandy loam 15%)", 0.0, 0.0, 0.0, "wheel_", 0.7, 5.27, 1515.04, 1.72, 29.0],
+		["wet soil under a tyre (clayey soil 38%)", 0.0, 1.0, 0.0, "wheel_", 0.5, 13.19, 692.15, 4.14, 13.0],
+	]
+	for r in rows:
+		var v: Dictionary = GroundSurface3D.soil_values(r[1], r[2], r[3])
+		var p: String = r[4]
+		var ok: bool = absf(v[p + "n"] - r[5]) < 0.01 and absf(v[p + "kc"] - r[6]) < 0.01 * r[6] + 0.01 \
+				and absf(v[p + "kphi"] - r[7]) < 0.01 * r[7] and absf(v["cohesion"] - r[8]) < 0.01 and absf(v["phi"] - r[9]) < 0.1
+		_check("soil values: %s" % r[0], ok, "n %.2f kc %.2f kphi %.1f c %.2f phi %.1f (Wong: %.2f %.2f %.1f %.2f %.1f)" % [v[p + "n"], v[p + "kc"], v[p + "kphi"], v["cohesion"], v["phi"], r[5], r[6], r[7], r[8], r[9]])
+	for cv in [0.3, 0.45, 0.535]:
+		var ty: float = GroundSurface3D.mud_yield_stress(cv)
+		var mu: float = GroundSurface3D.mud_viscosity(cv)
+		var ty0: float = 0.1 * 0.181 * exp(25.7 * cv)
+		var mu0: float = 0.1 * 0.0360 * exp(22.1 * cv)
+		_check("mud at Cv %.3f: O'Brien and Julien's yield stress and viscosity" % cv, absf(ty - ty0) < 0.001 * ty0 and absf(mu - mu0) < 0.001 * mu0, "%.1f Pa, %.2f Pa s (%.1f, %.2f)" % [ty, mu, ty0, mu0])
+	var amax := 0.0
+	for i in 21:
+		amax = maxf(amax, GroundSurface3D.soil_values(0.0, i / 20.0, 0.0)["adhesion"])
+	_check("clay's adhesion to rubber at most about 5 kPa (Wong 2008)", amax <= 5.0 and amax > 3.0, "%.2f kPa" % amax)
+
+
 #   --test=shallowmud [--probe: GroundSurface3D.get_wheel_soil's parts per case, no driving]
 func _run_shallow_mud_tests() -> void:
 	if not ClassDB.class_exists("PhysXVehicle3D"):
@@ -4119,13 +4165,14 @@ func _run_shelter_tests() -> void:
 	var inside := Vector3(0.5, 0, 0)
 	var q_up := surface.get_sand_flux_at(up)
 	var q_in := surface.get_sand_flux_at(inside).length()
-	var q_open: float = 2.6 * (1.2 / 9.81) * ustar * ustar * (ustar - 0.2)
-	_check("open sand upwind carries the saturated flux, along the wind (Lettau and Lettau)", absf(q_up.length() - q_open) < 0.05 * q_open and q_up.x > 0.0, "%.4f kg/m/s, expected %.4f" % [q_up.length(), q_open])
+	var q_open: float = 2.61 * (1.2 / 9.81) * (ustar - 0.2) * pow(ustar + 0.2, 2.0)
+	_check("open sand upwind carries the saturated flux, along the wind (White 1979)", absf(q_up.length() - q_open) < 0.05 * q_open and q_up.x > 0.0, "%.4f kg/m/s, expected %.4f" % [q_up.length(), q_open])
 	_check("the flux dies out inside the tuft (saturation length about 1 m)", q_in < 0.4 * q_open, "%.4f kg/m/s 1.25 m in" % q_in)
 	var d_edge := surface.get_deposition_rate_at(edge)
 	var d_up := surface.get_deposition_rate_at(up)
 	print("  deposition: %.2f mm/h on the tuft's windward edge, %.3f mm/h upwind" % [d_edge * 3.6e6, d_up * 3.6e6])
-	_check("sand lands at the tuft's windward edge, at Q / (rho l) (1 to 40 mm/h in a gale)", d_edge * 3.6e6 > 1.0 and d_edge * 3.6e6 < 40.0, "%.2f mm/h" % (d_edge * 3.6e6))
+	var d_max := q_open / (1600.0 * 1.0) * 3.6e6 # Q / (rho l), the saturation length 1 m
+	_check("sand lands at the tuft's windward edge, at up to Q / (rho l) in a gale", d_edge * 3.6e6 > 1.0 and d_edge * 3.6e6 < d_max, "%.2f mm/h (Q / (rho l) %.0f)" % [d_edge * 3.6e6, d_max])
 	_check("none on open sand in equilibrium", absf(d_up) < 0.02 * d_edge, "%.4f mm/h" % (d_up * 3.6e6))
 	_check("the streamers thin among the grass (the wind's share of the sand)", surface.get_blown_at(inside.x, inside.z) < 0.2 * surface.get_blown_at(up.x, up.z), "%.2f inside, %.2f outside" % [surface.get_blown_at(inside.x, inside.z), surface.get_blown_at(up.x, up.z)])
 	# Two hours of gale (time scaled): a mound builds in the tuft.
@@ -4371,6 +4418,33 @@ func _run_runoff_tests() -> void:
 	_check("dry sand runs nothing and costs little", surface.get_runoff_at(face).x == 0.0 and surface.get_runoff_step_usec() < 2000.0, "%.2f mm, %.2f ms" % [surface.get_runoff_at(face).x * 1000.0, surface.get_runoff_step_usec() / 1000.0])
 
 # Sand and water (stage 4), with a stand-in for the water module.
+# Sand's physical parameters against their measured sources (docs/ideas/sand.md, "Sand parameters against data"):
+# the saltation flux (White 1979), Bagnold's impact threshold, and dry sand's soil values (Wong's table 2.2, the Land
+# Locomotion Lab's dry sand) and angle of repose.
+func _run_sanddata_tests() -> void:
+	# Bagnold's impact threshold for 0.25 mm quartz in air: u*t = A sqrt((rho_s - rho) / rho g d), A 0.082.
+	var ut := 0.082 * sqrt((2650.0 - 1.2) / 1.2 * 9.81 * 0.00025)
+	var us10 := 0.4 * 10.0 / log(10.0 / 1e-4)
+	var white := 2.61 * 1.2 / 9.81 * (us10 - 0.2) * pow(us10 + 0.2, 2.0)
+	var q10 := GroundSurface3D.saltation_flux_for(10.0)
+	_check("saltation threshold", absf(ut - 0.2) < 0.015 and GroundSurface3D.saltation_flux_for(0.2 / 0.4 * log(10.0 / 1e-4) * 0.99) == 0.0,
+			"Bagnold's impact threshold %.3f m/s, the model's 0.2; nothing under it" % ut)
+	_check("saltation flux (White 1979)", absf(q10 - white) < 0.01 * white,
+			"%.4f kg/m/s at 10 m/s, White's %.4f" % [q10, white])
+	# The field flux the prints' wind filling was set from: about 1e-5 m2/s of sand at 10 m/s (docs/ideas/sand.md).
+	_check("saltation flux as the prints' filling takes it", absf(q10 / 1600.0 - 1e-5) < 0.5e-5,
+			"%.4f kg/m/s, %.1f e-6 m2/s" % [q10, q10 / 1600.0 * 1e6])
+	await _setup("meadow", GroundSurface3D.GROUND_SAND, 0.0, 0.0)
+	_apply("dry_sand")
+	for i in 5:
+		await get_tree().physics_frame
+	var m: Dictionary = surface.get_material_at(Vector3(0.5, 0.0, 0.5))
+	_check("dry sand's pressure-sinkage values (Wong table 2.2)", absf(m["n"] - 1.1) < 0.02 and absf(m["kc"] - 0.99) < 0.02 and absf(m["kphi"] - 1528.43) < 20.0,
+			"n %.2f, kc %.2f, kphi %.0f (dry sand, Land Locomotion Lab: 1.1, 0.99, 1528.43)" % [m["n"], m["kc"], m["kphi"]])
+	# Dry sand stands at 30 to 35 degrees (Al-Hashemi and Al-Amoudi 2018's review of the angle of repose).
+	_check("dry sand's angle of repose", m["repose"] >= 30.0 and m["repose"] <= 35.0, "%.1f degrees" % m["repose"])
+
+
 func _run_water_tests() -> void:
 	await _soil_scene("dry_sand")
 	var o := Vector3.ZERO

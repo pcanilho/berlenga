@@ -130,6 +130,10 @@ func _run(shot: String) -> void:
 		quiet = 0 if busy else quiet + 1
 		await get_tree().process_frame
 	print("SHOT world ready: ", w != null and _ready_world(w), " fps ", Engine.get_frames_per_second())
+	if args.has("watch_env"):
+		_watch_env()
+	if args.get("water", "1") == "0":
+		w.get_node("Generator").water_on_ready = false # debug: no generated sea or lakes
 	await _wait(float(args.get("settle", "6")))
 	var veg = w.get_node("Vegetation")
 	if shot == "probe":
@@ -159,6 +163,8 @@ func _run(shot: String) -> void:
 			# Plants painted back in: a strip is cleared first (density 0, before recording), then painted with 1.
 			var f := _focus()
 			veg.density_mask_rect = Rect2(f.x - 150.0, f.z - 150.0, 300.0, 300.0) # the brush paints a new map over it
+			if args.has("stream_radius"):
+				veg.stream_radius = float(args["stream_radius"]) # fewer trees to draw under software rendering
 			_select(veg)
 			await _wait(0.5)
 			_find("Button", "Paint Mask").button_pressed = true
@@ -340,3 +346,21 @@ func _dress(w: Node) -> void:
 		veg.notify_density_mask_changed(Rect2()) # every tile again, with the new species
 	print("SHOT dressed")
 	await _wait(float(args.get("dress_wait", "20")))
+
+
+# Debug (--watch_env): lists the lights and environments in the edited scene's tree and the view's environment, each second.
+func _watch_env() -> void:
+	var last := ""
+	while true:
+		await _wait(1.0)
+		var root: Node = _ei().get_edited_scene_root()
+		if root == null:
+			continue
+		var vp: Viewport = root.get_viewport()
+		var s := "env=%s fallback=%s" % [vp.find_world_3d().environment, vp.find_world_3d().fallback_environment]
+		for n in vp.find_children("*", "WorldEnvironment", true, false) + vp.find_children("*", "DirectionalLight3D", true, false):
+			s += " | %s in %s" % [n.get_class(), n.get_viewport().name]
+		if s != last:
+			print("ENV ", Time.get_ticks_msec() / 1000, " ", s)
+			last = s
+
