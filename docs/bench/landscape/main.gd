@@ -2245,8 +2245,26 @@ func _apply_ground_scans(tm: TerrainMaterial3D, dir: String, only := "1") -> int
 # --dof-far=D[,T]: blur past D m over T m (default 8); --dof-near=D[,T]: blur nearer than D m over T m (default 0.4);
 # --dof-amount=A (0.1). --grade=dark: crushed shadows, lower saturation and exposure (the environment's adjustments);
 # --vignette=S (0..1): the frame's corners darkened, drawn on a canvas layer over the 3D view.
+# --lens=MM: a CameraAttributesPhysical lens of that focal length on the 36 mm frame (its field of view replaces --fov;
+# natural vignetting on, focused past the hyperfocal distance so nothing far blurs; the camera keeps its near and far
+# planes and the sky clock's exposure); --natural-vignetting=0 for the A/B.
 func _apply_film_look(env: Environment) -> void:
 	var c: Camera3D = get_viewport().get_camera_3d()
+	if c != null and args.has("lens"):
+		var pa := CameraAttributesPhysical.new()
+		pa.frustum_near = c.near
+		pa.frustum_far = c.far
+		pa.frustum_focal_length = float(args["lens"])
+		# Focus a tenth past the hyperfocal distance H = f^2 / (N c) + f (default f/16, 0.03 mm circle) plus f, where
+		# Godot's far depth-of-field limit H u / (H - (u - f)) goes past infinity: no far blur, only the nearest
+		# half metre or so in front of the lens.
+		var fl := pa.frustum_focal_length
+		pa.frustum_focus_distance = (fl * fl / (pa.exposure_aperture * 0.03) + 2.0 * fl) * 0.0011
+		pa.natural_vignetting = args.get("natural-vignetting", "1") != "0"
+		if c.attributes != null:
+			pa.exposure_multiplier = c.attributes.exposure_multiplier
+		c.attributes = pa
+		_log("film: %s mm physical lens, field of view %.1f deg, natural vignetting %s" % [args["lens"], c.fov, str(pa.natural_vignetting)])
 	if c != null and (args.has("dof-far") or args.has("dof-near")):
 		var ca := CameraAttributesPractical.new()
 		if c.attributes is CameraAttributesPractical:
@@ -3648,7 +3666,7 @@ func _build_weather() -> void:
 	env.pathtracing_sky_shader_enabled = true
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.pathtracing_enabled = not args.has("raster")
-	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette"):
+	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens"):
 		_apply_film_look.call_deferred(env)
 	if args.has("raster") and args.get("aa", "1") != "0":
 		# Raster stills anti-aliased as a game would draw them: TAA over the frames before the shot (the camera
