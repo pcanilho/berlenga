@@ -1179,9 +1179,10 @@ public:
 	// rise 100 m up, the bands a scribble of short dashes wherever the slope varied.
 	static constexpr float TERRACETTE_SPACING = 3.4f; // Along a 36 degree slope, m (closer on steeper ground).
 	static constexpr float TERRACETTE_RISE = 2.0f; // Height from one tread to the next, m.
-	// The tread's share of each step's phase: level treads of about a metre and risers some 10 degrees steeper than the
-	// slope at 35 degrees (0.6 m steps); at 0.185 the risers stood only 4 degrees steeper and the steps barely read.
-	static constexpr float TERRACETTE_TREAD = 0.3f;
+	// The tread's share of each step's phase: treads of 0.95 m along a 36 degree slope (measured treads and risers
+	// generally under 1 m, Weihs and Shroder 2011; at 0.3 they were 1.02 m) and risers some 9 degrees steeper than the
+	// slope; at 0.185 the risers stood only 4 degrees steeper and the steps barely read.
+	static constexpr float TERRACETTE_TREAD = 0.28f;
 	static Vector3 terracette_at(const Vector3 &p_position, const Vector2 &p_gradient);
 	// The ground's steps (the relief every reader draws): the profile is level over the tread and climbs over the
 	// riser, less its mean, so the ground keeps its height on average; box-filtered over p_width metres along the fall

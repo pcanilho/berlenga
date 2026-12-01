@@ -77,7 +77,7 @@ private:
 	};
 	struct Room {
 		AABB box; // node-local
-		float fuel_load = 780.0f; // MJ/m2 of floor
+		float fuel_load = 780.0f; // MJ/m2 of floor: EN 1991-1-2 Annex E, dwellings (mean)
 		LocalVector<Opening> openings;
 		RoomState state = ROOM_COLD;
 		float t = 0.0f; // s since it lit

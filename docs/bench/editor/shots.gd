@@ -46,7 +46,7 @@ func _find(cls: String, text := "") -> Control:
 
 func _choose(opt: OptionButton, text: String) -> void:
 	for i in opt.item_count:
-		if opt.get_item_text(i) == text:
+		if opt.get_item_text(i) == text or opt.get_item_text(i) == text.capitalize():
 			opt.select(i)
 			opt.item_selected.emit(i)
 			return

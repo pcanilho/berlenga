@@ -1706,3 +1706,15 @@ Live rockfall: a loosed block was moved off the face plane by its reach (its far
 it turned dynamic. For a kit pillar 20 m tall that is 12 m, which started it inside the far side of a gully or a spur,
 and the solver threw it out sideways and it stopped. It now moves out by its own extent along the face normal (its
 ellipsoid's support there), so the 1500 t pillar the test looses slides and falls down the face.
+
+## Parameters from measured data (30 Nov)
+Standing rule: physical parameters come from measured data, not hand-set guesses. The audit table is in the 30 Nov
+report (rocks-parameter-audit.md). Fixed: the density that gives broken and falling stones their mass was 2650 kg/m3
+for every rock; it is now each rock's dry bulk mean (Daly, Manger and Clark 1966; Rocscience RocFall tables): granite
+2670, limestone 2600, sandstone 2350, basalt 2950, slate 2790 (RockGenerator.get_density; break_density 0 by default,
+above 0 an override). The rocks bench --test checks each against its published range. Waiting for a yes, as they
+change the look or the play: fresh granite fragments are flatter than measured (c/b 0.53 against about 0.71 for
+fracture fragments, Fujiwara et al. 1978, Michikami et al. 2016; 77% Zingg discs), and falling stones use PhysX's
+default material (friction 0.5, no bounce) where rock on rock measures 0.6 to 0.85 friction (Byerlee 1978) and a
+normal restitution of about 0.2 to 0.5 (Asteriou et al. 2012). Still hand-set, no measured source found: tufa lump
+proportions, rockfall dust per joule, the fall break threshold, stone sink depths.

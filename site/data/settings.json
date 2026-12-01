@@ -4753,6 +4753,18 @@
    "topic": ""
   },
   {
+   "name": "Height fog",
+   "settings": [
+    "Environment.fog_height_falloff",
+    "fog_height_start"
+   ],
+   "note": "",
+   "what": "fog thins with height and is integrated along the view ray, thin near the camera and thick toward the horizon.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
    "name": "Precipitation haze",
    "settings": [
     "WeatherMap3D.set_precipitation_extinction()"
@@ -4874,6 +4886,17 @@
    "topic": ""
   },
   {
+   "name": "Ground mist",
+   "settings": [
+    "WeatherMap3D.ground_mist"
+   ],
+   "note": "",
+   "what": "on calm, humid nights shallow fog banks form, drift with the air, pool in hollows, fray into wisps and lift after sunrise.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
    "name": "Fog drip",
    "settings": [
     "WeatherMap3D.fog_drip"
@@ -4987,6 +5010,17 @@
    ],
    "note": "",
    "what": "the 9,100 naked-eye stars of the Yale Bright Star Catalogue, placed by the sky clock, coloured by temperature, dimmed by the air and hidden behind clouds, with glare on the brightest; the moon disc shows its real phase and earthshine; on moonless nights the faint green airglow of the upper air brightens toward the horizon and lights cloud tops; the Milky Way comes from a galactic panorama turned with the stars.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "City skyglow",
+   "settings": [
+    "WeatherMap3D.add_town_light()"
+   ],
+   "note": "",
+   "what": "towns light the cloud bases orange and raise a dome of light in the night air.",
    "page": "sky-and-clouds",
    "title": "Sky and clouds",
    "topic": ""
