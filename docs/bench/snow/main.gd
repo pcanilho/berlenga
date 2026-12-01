@@ -1906,6 +1906,34 @@ func _run_surface_tests() -> void:
 	var across := surface.get_dent_at(bp + Vector3(0, 0, 0.12))
 	_check("boot prints follow the heading", along > 0.3 and across < 0.05, "%.3f m along the boot, %.3f m beside it" % [along, across])
 
+	# Measured boot packing (Abele and Gow 1975): a negative compacted_density adds to the snow's own density
+	# (ground_deform.glsl dent_max()). The same print with -200 and with the snow's density + 200 dents alike.
+	var cd0 := surface.compacted_density
+	surface.compacted_density = -200.0
+	if surface.compacted_density >= 0.0 or not surface.is_gpu_active():
+		print("SKIP packing added to the snow's own density: needs SnowSurface3D to pass a negative compacted_density on the GPU")
+	else:
+		var pa := Vector3(-6.0, 0, 6.0)
+		var pb := Vector3(-6.0, 0, 3.0)
+		var rho_pk: float = snow.get_density_at(pa)
+		for i in 4:
+			await get_tree().physics_frame
+		surface.press_box(pa, Vector2(0.1, 0.28), 0.0, -1.0, 0.0)
+		for i in 4:
+			await get_tree().physics_frame
+		surface.sync_deformation()
+		var da := surface.get_dent_at(pa)
+		surface.compacted_density = rho_pk + 200.0
+		for i in 4:
+			await get_tree().physics_frame
+		surface.press_box(pb, Vector2(0.1, 0.28), 0.0, -1.0, 0.0)
+		for i in 4:
+			await get_tree().physics_frame
+		surface.sync_deformation()
+		var db := surface.get_dent_at(pb)
+		_check("packing added to the snow's own density (Abele and Gow)", da > 0.0 and absf(da - db) < 0.1 * db + 0.002, "%.3f m at -200, %.3f m at %.0f kg/m3" % [da, db, rho_pk + 200.0])
+	surface.compacted_density = cd0
+
 	# Collision follows the deformed surface.
 	await get_tree().create_timer(0.2).timeout
 	surface.sync_deformation() # on the GPU the heights come back a few rendered frames late
