@@ -6632,9 +6632,11 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 	}
 	r_cards.custom = custom;
 	// Levels at errors from an eighth of a card up: each keeps the cards the shader still draws
-	// there (a half of them at an error of one card length, an eighth at four), then lets
-	// meshoptimizer simplify what is left within the same error, as the stock chain does.
-	const bool simplify = SurfaceTool::simplify_func && SurfaceTool::simplify_scale_func;
+	// there (a half of them at an error of one card length, an eighth at four). The kept cards are
+	// not simplified further: meshoptimizer collapses any blade narrower than the error, so at an
+	// error of a card length every narrow leaf (bamboo, 0.5 to 1.2 cm wide) vanished and far crowns
+	// went bare while the shader still grew the survivors to hold the area.
+	const bool simplify = false;
 	const float extent = simplify ? SurfaceTool::simplify_scale_func((const float *)vr, nv, sizeof(Vector3)) : 1.0f;
 	LocalVector<unsigned int> src;
 	LocalVector<unsigned int> dst;
