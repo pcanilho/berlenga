@@ -1355,6 +1355,19 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 
 	int max_processing_layer = sky_use_octmap_array ? sky->reflection.layers.size() : sky->reflection.layers[0].mipmaps.size();
 
+	// The map is drawn pre-exposed (the brightness multiplier holds the camera's exposure), so its texels hold the sky
+	// at the exposure it was baked with. When the exposure moves a long way (an eye adapting to the night, x1e5 and
+	// more), the old map's values are what half floats hold at the old exposure: a night sky baked before the
+	// camera's multiplier was set is zero there, and IBL_exposure_normalization cannot scale zero back up (the ground
+	// went black under a lit overcast, raster and the path tracer's secondary rays both). Bake again past a stop.
+	{
+		const float bg_energy = RendererSceneRenderRD::get_singleton()->environment_get_bg_energy_multiplier(p_env);
+		const float exposure_now = p_luminance_multiplier * (bg_energy > 0.0f ? p_brightness_multiplier / bg_energy : 1.0f);
+		if (sky->baked_exposure > 0.0f && exposure_now > 0.0f && (exposure_now > 2.0f * sky->baked_exposure || exposure_now < 0.5f * sky->baked_exposure)) {
+			sky->reflection.dirty = true;
+		}
+	}
+
 	// Update radiance octmap
 	if (sky->reflection.dirty && (sky->processing_layer >= max_processing_layer || update_single_frame)) {
 		Projection cm;

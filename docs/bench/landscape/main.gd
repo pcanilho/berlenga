@@ -1253,6 +1253,26 @@ func _ready() -> void:
 			var q: Vector3 = cam.global_position + fwd * d
 			q.y = height_at(q.x, q.z)
 			_log("light probe %d m at %s: get_light_at %.4f, shade %.4f" % [int(d), str(q.round()), veg.get_light_at(q), veg.get_shade_at(q)])
+	if args.has("grey-card"):
+		# --grey-card=D: a sphere of 18 % grey (StandardMaterial3D, rough, the engine's own lighting) on the ground D m
+		# along the view, radius D / 10: splits the ground's shading from the light that reaches it.
+		var gd := float(args["grey-card"]) if String(args["grey-card"]).is_valid_float() else 60.0
+		var gfw := -cam.global_transform.basis.z
+		gfw.y = 0.0
+		gfw = gfw.normalized()
+		var gq: Vector3 = cam.global_position + gfw * gd
+		var gs := MeshInstance3D.new()
+		var gm := SphereMesh.new()
+		gm.radius = gd / 10.0
+		gm.height = gd / 5.0
+		gs.mesh = gm
+		var gmat := StandardMaterial3D.new()
+		gmat.albedo_color = Color(0.18, 0.18, 0.18)
+		gmat.roughness = 1.0
+		gs.material_override = gmat
+		add_child(gs)
+		gs.global_position = Vector3(gq.x, height_at(gq.x, gq.z) + gd / 10.0, gq.z)
+		_log("grey card sphere at %s, radius %.1f m" % [str(gs.global_position.round()), gd / 10.0])
 	if args.has("unshaded"):
 		# --unshaded: albedo only, no light, on the capture frames (splits colour from lighting).
 		get_viewport().debug_draw = Viewport.DEBUG_DRAW_UNSHADED
