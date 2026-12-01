@@ -4753,6 +4753,18 @@
    "topic": ""
   },
   {
+   "name": "Height fog",
+   "settings": [
+    "Environment.fog_height_falloff",
+    "fog_height_start"
+   ],
+   "note": "",
+   "what": "fog thins with height and is integrated along the view ray, thin near the camera and thick toward the horizon.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
    "name": "Precipitation haze",
    "settings": [
     "WeatherMap3D.set_precipitation_extinction()"
@@ -4869,6 +4881,17 @@
    ],
    "note": "",
    "what": "clear calm nights bring dew, and hoarfrost below freezing on ground, grass, plants and rocks; cold air pools in valleys and hollows, so frost forms there first, and saturated pools fill with a flat fog sea that lifts after sunrise or in a wind, wetting the trees standing in it and riming them below freezing; smoke stays low in the pools and drains down the slopes until the sun mixes it up.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Ground mist",
+   "settings": [
+    "WeatherMap3D.ground_mist"
+   ],
+   "note": "",
+   "what": "on calm, humid nights shallow fog banks form, drift with the air, pool in hollows, fray into wisps and lift after sunrise.",
    "page": "weather",
    "title": "Weather",
    "topic": ""

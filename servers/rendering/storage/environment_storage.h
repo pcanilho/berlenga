@@ -97,6 +97,8 @@ private:
 		float fog_sun_scatter = 0.0;
 		float fog_density = 0.01;
 		float fog_sky_affect = 1.0;
+		float fog_height_falloff = 0.0;
+		float fog_height_start = 0.0;
 		float fog_height = 0.0;
 		float fog_height_density = 0.0; //can be negative to invert effect
 		float fog_aerial_perspective = 0.0;
@@ -251,6 +253,9 @@ public:
 	float environment_get_fog_sun_scatter(RID p_env) const;
 	float environment_get_fog_density(RID p_env) const;
 	float environment_get_fog_sky_affect(RID p_env) const;
+	void environment_set_fog_height_falloff(RID p_env, float p_falloff, float p_start);
+	float environment_get_fog_height_falloff(RID p_env) const;
+	float environment_get_fog_height_start(RID p_env) const;
 	float environment_get_fog_height(RID p_env) const;
 	float environment_get_fog_height_density(RID p_env) const;
 	float environment_get_fog_aerial_perspective(RID p_env) const;
