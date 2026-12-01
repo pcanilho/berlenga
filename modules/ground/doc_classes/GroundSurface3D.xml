@@ -533,7 +533,7 @@
 			<return type="Vector2" />
 			<param index="0" name="position" type="Vector3" />
 			<description>
-				The saltation flux over [param position], in kg of sand per metre across the wind per second, along the wind (x, z). Open dry sand carries the Lettau and Lettau flux for the wind; it falls to nothing over about a metre among plants.
+				The saltation flux over [param position], in kg of sand per metre across the wind per second, along the wind (x, z). Open dry sand carries White's (1979) flux for the wind; it falls to nothing over about a metre among plants.
 			</description>
 		</method>
 		<method name="get_salt_crust_at" qualifiers="const">
@@ -801,6 +801,13 @@
 			<return type="void" />
 			<description>
 				Raises the ground by the deposits added since the last refresh ([method add_mud_deposit] with [code]update[/code] false) and refreshes the cells. The deposit buries the relief under it: ruts fill and rims are levelled.
+			</description>
+		</method>
+		<method name="saltation_flux_for" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="wind10" type="float" />
+			<description>
+				The saltation flux over open dry sand for a wind of [param wind10] m/s at 10 m, in kg per metre across the wind per second: White's (1979) wind-tunnel flux at the log-law friction speed (roughness 0.1 mm), nothing under Bagnold's threshold (0.2 m/s friction speed). About 0.014 kg/m/s at 10 m/s.
 			</description>
 		</method>
 		<method name="settle">

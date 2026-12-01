@@ -304,7 +304,7 @@ kc 102, kphi 5301), while the boot values (and so the prints' look) stay as they
   (4 m, 320 squared, by default; 8 m is four times the vertices). At 8 m/s it settles near 11 cm and 6 to 7 mm crest to trough, crests across the wind,
   within the 5 to 15 cm and 0.5 to 1 cm of field ripples.
 - Flux from the weather map's 10 m wind (`wind_override` for scenes): a log-law friction speed (z0 0.1 mm),
-  Bagnold's threshold 0.2 m/s, Lettau and Lettau's flux. Nothing moves under the threshold. Real time is
+  Bagnold's threshold 0.2 m/s, White's (1979) flux (2.61 (rho/g) (u* - u*t)(u* + u*t)^2; Lettau and Lettau's form with White's constant before 1 Dec). Nothing moves under the threshold. Real time is
   slow (a few steps in 10 s), so a field grown on a worker (500 steps, about 2 s) fills cells entering the
   window, regrown when the wind turns past 35 degrees; `ripple_time_scale` speeds the rest.
 - Only dry, bare sand moves (`Cell.blown`: sand times dryness, damp grains hold from 5% to 20% moisture,
@@ -425,7 +425,7 @@ Built for the vegetation module's dune grass. Plants take a share of the wind's 
 partition gives the friction speed left on the sand, u*s/u* = 1 / sqrt((1 - m sigma lambda)(1 + m beta lambda)),
 m 0.5, sigma 1, beta 150 (grass, Wolfe and Nickling 1996), lambda the frontal area index from `wind_shelters`
 (VegetationField3D answers `sample_lateral_cover`, clamped at 0.5). At marram's 0.3 the surface keeps 0.22 of
-u*, under the threshold in any gale. The flux each cell can carry is the Lettau and Lettau flux at that u*
+u*, under the threshold in any gale. The flux each cell can carry is White's (1979) flux at that u*
 times its blown share; the flux carried relaxes to it over the saturation length (1 m, Andreotti et al. 2010),
 swept downwind cell by cell, and where it falls the sand lands (Exner, dh/dt = -dQ/dx / 1600 kg/m3), written
 to the field in 2 mm steps. A 12 m/s wind piles about 2 cm an hour on a tuft's windward edge: the nebkha.
@@ -1274,3 +1274,41 @@ the mud's), and ground_mud_rim() gives the rim and what dries by it (the mud's a
 TerrainMaterial3D publishes the two scans' height maps (ground_sand_scan_height, ground_beach_scan_height); the path
 tracer reads them through rt_params 122 and 123 and the ripple window through rt_ground_ripple().
 Bench: docs/bench/ground --view=ruts --pair --scans=<scan set> --water=10 (puddles) or --moisture=0.35 (drying).
+
+## Sand parameters against data (audit, 1 Dec 2026)
+
+Paulo's rule (30 Nov): every physical parameter from measured data, never a hand-tuned guess. Each of the sand's
+values, its source, and the gap. `--test=sanddata` asserts the ones marked checked.
+
+| Value | Where | Source | Gap |
+| --- | --- | --- | --- |
+| Grain 0.25 mm quartz, 2650 kg/m3 | bed load, threshold | typical dune sand median 0.2 to 0.3 mm | none |
+| Impact threshold u*t 0.2 m/s | GroundRipples | Bagnold 1937/1941, A 0.082: 0.19 for 0.25 mm | checked |
+| Roughness z0 0.1 mm | GroundRipples | rippled sand under saltation, 0.05 to 0.5 mm | range, no single source |
+| Saltation flux | GroundRipples | White 1979 (JGR 84): 2.61 rho/g (u*-u*t)(u*+u*t)^2 | FIXED: was White's constant on Lettau's shape, 2.5x too little; checked |
+| Ripples: L0 8 cm, b 3, hs 3 mm | GroundRipples | Nishimori and Ouchi 1993; settle at 11 cm, 6 to 7 mm (field 5 to 15 cm, 0.5 to 1 cm) | fit to the field range (--test=wind) |
+| Hops: mean height 4 cm | GroundStreamers3D | Namikas 2003; Kok et al. 2012 | none |
+| Streamers 20 cm x 2 to 3 m, 15% cover at threshold | GroundStreamers3D | Baas and Sherman 2005; Stout and Zobeck 1997 | none |
+| Damp sand holds from 5 to 20% moisture | Cell.blown | Belly 1964 | none |
+| Saturation length 1 m | sand transport | Andreotti et al. 2010 | none |
+| Drag partition m 0.5, sigma 1, beta 150 | shelter | Raupach 1993; Wolfe and Nickling 1996 | none |
+| Lee r0 0.3, C 6 | plant_wake | Okin 2008; Li et al. 2013 | none |
+| Lateral spread 0.2 m per m | plant_wake | none (stated modelling choice) | gap |
+| plant_wake_height 1 m | plant_wake | none (vegetation gives no heights) | gap: read plant height from vegetation |
+| Dry sand n 1.1, kc 0.99, kphi 1528.43 | material_cell | Wong table 2.2, LLL dry sand | checked |
+| Damp sand c 1.3 kPa, phi 31.1, K 1 cm; wheel n 0.79, kc 102, kphi 5301 | material_cell | Wong table 2.2, LETE sand | none |
+| Damp sand boot n 1.0, kc 0.5, kphi 6000 | material_cell | none | gap: no measured damp-sand plate test found yet |
+| Repose dry 33 deg | material_cell | 30 to 35 deg (Al-Hashemi and Al-Amoudi 2018 review) | checked |
+| Repose damp 65 deg | material_cell | wet sand stands steep to vertical (Nowak et al. 2005; Pakpour et al. 2012) | value inside the range, not a fit |
+| Slump rate 4/s dry, 0.02/s damp; rim share 0.8/0.7 | material_cell | none | gap |
+| Unit weight 15.7 to 17.5 kN/m3; bulk 1600 kg/m3 | material_cell, Exner | dry to damp sand, standard tables | none |
+| Turned-sand darkening 0.3 dry, 0.12 damp | material_cell | none | gap |
+| Wet margin 15 cm capillary rise, 35% darker | water_fringe | Lu and Likos 2004; Lekner and Dorf 1988 | none |
+| Rain craters 2.5x drop, 0.12 deep; cover 1 - exp(-mm / 0.03) | rain_pits | Katsuragi 2010; Zhao et al. 2015 | none |
+| Rain crust from 0.5 mm, whole by 3 mm | rain_pits | Valentin and Bresson 1992 | thresholds read from the description, not a table |
+| Adhesion warts 2 to 5 mm; an hour at 2x threshold | adhesion_warts | Hunter 1973; Kocurek and Fielder 1982 | growth time none |
+| drying_time 900 s (fresh-ground darkening) | GroundSurface3D | none (shared with soil) | gap |
+| sand_drift_rate 2 / h at 10 m/s | wind fills prints | field flux 1e-5 m2/s over a 2 cm print | none (matches the corrected flux) |
+| Scan relief 8 mm (puddles, drying) | ground_mud_prepare | none (the scans carry no displacement scale) | gap |
+| Puddle/drying rim (shared with mud) | ground_mud_rim_tint, ground_mud_wetness | Edwards and Namikas 2009; mud thread's sources | none |
+| dust_emission 0.06 kg/s per m per m/s | tyre dust | none | gap |
