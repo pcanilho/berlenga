@@ -2,7 +2,7 @@
 # Editor screenshots of the level-design tools (docs/ideas/editor-tools.md), for the site.
 # Opens world.tscn in the editor, sets one tool up as a designer would and saves the editor window.
 # xvfb-run -a -s "-screen 0 1920x1080x24" godot --path docs/bench/editor --editor world.tscn -- --shot=preview
-# Shots: preview, paint, plant, river, keepout, sculpt, sun. Writes shots/<name>.png and quits.
+# Shots: preview, paint, plant, river, keepout, sculpt, sun, mix. Writes shots/<name>.png and quits.
 extends Node
 
 var args := {}
@@ -264,6 +264,31 @@ func _run(shot: String) -> void:
 			EditorInterface.get_editor_undo_redo().get_history_undo_redo(EditorInterface.get_editor_undo_redo().get_object_history_id(sun)).undo()
 			await _wait(0.3)
 			print("SUN undo restores: ", sun.global_transform.basis.is_equal_approx(before.basis))
+		"mix":
+			# Species mix in the field's inspector (editor-tools.md J): a slider drag sets a species' frequency, one undo
+			# puts it back; the placed share shows beside it. Run on mix.tscn (SCENE=mix.tscn).
+			_select(veg)
+			await _wait(1.0)
+			var eds: Array = _ei().get_base_control().find_children("*", "WorldMixEditor", true, false)
+			print("MIX inspector shown: ", eds.size() == 1)
+			if eds.size() == 1:
+				var sliders: Array = eds[0].find_children("*", "HSlider", true, false)
+				var mix = veg.biome.mix
+				for l in eds[0].find_children("*", "Label", true, false):
+					print("MIX label: ", l.text)
+				var s: HSlider = sliders[1]
+				s.drag_started.emit()
+				for v in [0.4, 0.3, 0.2]:
+					s.value = v
+					await _wait(0.3)
+				s.drag_ended.emit(true)
+				await _wait(1.0)
+				print("MIX dragged to 0.2: ", is_equal_approx(mix.get_frequency(1), 0.2))
+				await _wait(float(args.get("after", "4")))
+				var ur = EditorInterface.get_editor_undo_redo()
+				ur.get_history_undo_redo(ur.get_object_history_id(veg)).undo()
+				await _wait(0.5)
+				print("MIX undo restores: ", is_equal_approx(mix.get_frequency(1), 0.505), " slider ", s.value)
 		"keepout":
 			var ex := WorldExclusion3D.new()
 			ex.name = "KeepOut"
