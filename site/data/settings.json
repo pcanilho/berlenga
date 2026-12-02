@@ -783,6 +783,17 @@
    "topic": "Editor tools"
   },
   {
+   "name": "Point Sun",
+   "settings": [
+    "WeatherMap3D"
+   ],
+   "note": "",
+   "what": "drag in the view to aim the sun at the cursor; the toolbar shows its heading and elevation. Right-click cancels; each drag is one undo step.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
    "name": "Outline fill",
    "settings": [
     "WorldFill3D"

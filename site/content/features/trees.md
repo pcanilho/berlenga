@@ -2,7 +2,7 @@
 title: "Trees"
 weight: 70
 group: "World"
-summary: "Trees and woody shrubs grown by light competition, 55 species in twenty-four stand types; bark, moss, lichen, climbers, seasons, pollards, old trees, deadwood and fungi; weather wind out to 1 km, colliders and touch."
+summary: "Trees and woody shrubs grown by light competition, 60 species in twenty-four stand types; bark, moss, lichen, climbers, seasons, pollards, old trees, deadwood and fungi; weather wind out to 1 km, colliders and touch."
 ---
 
 ## Growth

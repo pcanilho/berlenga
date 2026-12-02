@@ -2,7 +2,7 @@
 # Editor screenshots of the level-design tools (docs/ideas/editor-tools.md), for the site.
 # Opens world.tscn in the editor, sets one tool up as a designer would and saves the editor window.
 # xvfb-run -a -s "-screen 0 1920x1080x24" godot --path docs/bench/editor --editor world.tscn -- --shot=preview
-# Shots: preview, paint, plant, river, keepout, sculpt. Writes shots/<name>.png and quits.
+# Shots: preview, paint, plant, river, keepout, sculpt, sun. Writes shots/<name>.png and quits.
 extends Node
 
 var args := {}
@@ -108,6 +108,8 @@ func _stroke(from: Vector2, to: Vector2, steps := 24) -> void:
 
 
 func _ready_world(w: Node) -> bool:
+	if w.get_node_or_null("Generator") == null:
+		return true # a bare scene (sun.tscn)
 	var veg = w.get_node_or_null("Vegetation")
 	var land = w.get_node_or_null("Landscape")
 	return veg != null and land != null and w.get_node("Generator").has_result() and int(land.get_stats().get("chunks", 0)) > 0
@@ -118,7 +120,8 @@ func _run(shot: String) -> void:
 	var w: Node = null
 	for i in 600:
 		w = _ei().get_edited_scene_root()
-		if w and _ready_world(w):
+		# The editor may first reopen the last session's scene: wait for the one shots.sh opened.
+		if w and w.scene_file_path == "res://" + String(args.get("scene", "world.tscn")) and _ready_world(w):
 			break
 		await get_tree().process_frame
 	# The editor finishes loading its layout after the scene opens (a progress dialog runs the frames meanwhile).
@@ -132,15 +135,16 @@ func _run(shot: String) -> void:
 	print("SHOT world ready: ", w != null and _ready_world(w), " fps ", Engine.get_frames_per_second())
 	if args.has("watch_env"):
 		_watch_env()
-	if args.get("water", "1") == "0":
+	var bare: bool = w.get_node_or_null("Generator") == null
+	if args.get("water", "1") == "0" and not bare:
 		w.get_node("Generator").water_on_ready = false # debug: no generated sea or lakes
 	await _wait(float(args.get("settle", "6")))
-	var veg = w.get_node("Vegetation")
+	var veg = w.get_node_or_null("Vegetation")
 	if shot == "probe":
 		_probe(w)
 		get_tree().quit()
 		return
-	if args.get("dress", "1") == "1":
+	if args.get("dress", "1") == "1" and not bare:
 		await _dress(w)
 	if args.has("record") and shot != "plant":
 		_record(args["record"]) # frames of the editor window from here until the shot is saved
@@ -204,6 +208,34 @@ func _run(shot: String) -> void:
 			for p in pts:
 				rv.curve.add_point(Vector3(p.x, gen.get_height(p), p.z))
 				await _wait(float(args.get("point_wait", "4")))
+		"sun":
+			# Point Sun (editor-tools.md K): a drag puts the sun where the cursor points; one undo puts it back.
+			var sun := DirectionalLight3D.new()
+			sun.name = "Sun"
+			sun.shadow_enabled = true
+			sun.rotation_degrees = Vector3(-60, 30, 0)
+			w.add_child(sun)
+			sun.owner = w
+			_select(sun)
+			await _wait(0.5)
+			var before: Transform3D = sun.global_transform
+			_find("Button", "Point Sun").button_pressed = true
+			await _wait(0.3)
+			var end := Vector2(float(args.get("bx", "0.7")), float(args.get("by", "0.3")))
+			await _stroke(Vector2(float(args.get("ax", "0.3")), float(args.get("ay", "0.3"))), end, int(args.get("steps", "12")))
+			await _wait(0.5)
+			var vp = _ei().get_editor_viewport_3d(0)
+			var cam: Camera3D = vp.get_camera_3d()
+			var want: Vector3 = cam.project_ray_normal(vp.get_visible_rect().size * end)
+			if want.y < 0.0:
+				want.y = 0.0
+				want = want.normalized()
+			var got: Vector3 = sun.global_transform.basis.z.normalized()
+			print("SUN aimed dot %.4f (want %s got %s)" % [got.dot(want), want, got])
+			await _wait(float(args.get("after", "4")))
+			EditorInterface.get_editor_undo_redo().get_history_undo_redo(EditorInterface.get_editor_undo_redo().get_object_history_id(sun)).undo()
+			await _wait(0.3)
+			print("SUN undo restores: ", sun.global_transform.basis.is_equal_approx(before.basis))
 		"keepout":
 			var ex := WorldExclusion3D.new()
 			ex.name = "KeepOut"
