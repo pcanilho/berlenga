@@ -403,3 +403,47 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
     c.innerHTML = c.textContent.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/([/_.])/g, '$1<wbr>');
   });
 })();
+
+// Long feature lines: show the first sentence or two, fold the rest behind "More".
+(() => {
+  const words = (t) => (t.match(/\S+/g) || []).length;
+  document.querySelectorAll('.prose.blocks li.feat > p:first-of-type').forEach((p) => {
+    const text = p.textContent;
+    if (words(text) <= 45) return;
+    // Walk text nodes to find a cut after at least 18 words: a sentence end, else "; ".
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    let seen = 0, cut = null;
+    for (const pass of [/[.!?](?=\s+[A-Z])/g, /;(?=\s)/g]) {
+      walker.currentNode = p; seen = 0;
+      let n;
+      while ((n = walker.nextNode())) {
+        if (n.parentElement.closest('code')) { seen += words(n.data); continue; }
+        pass.lastIndex = 0; let m;
+        while ((m = pass.exec(n.data))) {
+          const before = seen + words(n.data.slice(0, m.index + 1));
+          if (before >= 18 && words(text) - before >= 12) { cut = { node: n, at: m.index + 1 }; break; }
+        }
+        if (cut) break;
+        seen += words(n.data);
+      }
+      if (cut) break;
+    }
+    if (!cut) return;
+    const range = document.createRange();
+    range.setStart(cut.node, cut.at);
+    range.setEnd(p, p.childNodes.length);
+    const rest = document.createElement('span');
+    rest.className = 'f-rest';
+    rest.append(range.extractContents());
+    rest.hidden = true;
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'f-more'; btn.textContent = 'More';
+    btn.setAttribute('aria-expanded', 'false');
+    btn.addEventListener('click', () => {
+      rest.hidden = !rest.hidden;
+      btn.textContent = rest.hidden ? 'More' : 'Less';
+      btn.setAttribute('aria-expanded', String(!rest.hidden));
+    });
+    p.append(rest, ' ', btn);
+  });
+})();
