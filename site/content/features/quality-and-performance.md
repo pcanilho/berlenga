@@ -1,8 +1,9 @@
 ---
-title: "Other"
-weight: 110
-group: "Engine"
-summary: "Cached shadows, time-sliced reflection probes, video memory queries, fixes."
+title: "Quality and performance"
+weight: 104
+group: "Large worlds"
+summary: "Quality levels, background shader compiles, long stills and engine fixes."
+aliases: ["/features/other/"]
 ---
 
 - Cached shadows, time-sliced reflection probes; `is_pathtracing_ready()`, video memory queries; leak, crash and device-fault fixes.

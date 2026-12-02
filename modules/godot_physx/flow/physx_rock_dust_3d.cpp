@@ -252,6 +252,13 @@ void PhysXRockDust3D::_step(float p_delta) {
 	if (const WorldFire *fire = WorldContracts::fire(); fire->has_provider()) {
 		wind += fire->wind_at(at); // a fire nearby draws the dust in
 	}
+	if (weight > 0.0f) {
+		gas_at = at;
+		gas_left = true;
+	} else if (gas_left && gas_at.distance_to(c) > near_range) {
+		gas_left = false;
+		flow->clear_gas();
+	}
 	air->set_enabled(weight > 0.0f && wind.length_squared() > 1e-4f);
 	air->set_global_position(at + Vector3(0, 2.0f, 0));
 	air->set_velocity(wind);

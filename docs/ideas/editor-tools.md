@@ -448,9 +448,13 @@ How others do it:
 
 ### K. Sun behind cloud, and the grade
 
-- "Point the sun" in the 3D toolbar: Ctrl+drag in the sky moves the scene's sun (the `DirectionalLight3D` the
-  weather and sky read) to the point under the cursor. With Shift, it snaps behind the thickest cloud along that
-  heading, read from the shared cloud deck (`WeatherMap3D`), which is what the bamboo shot does in code.
+- "Point Sun" (built 1 Dec, `modules/world/editor/world_sun_plugin.cpp`): a toggle in the 3D toolbar when a
+  `DirectionalLight3D` or a `WeatherMap3D` is selected. With it on, a left drag in the view aims the sun (the selected
+  light, else the weather map's `sun_light`, else the scene's first directional light) at the point under the
+  cursor, kept at or above the horizon; the toolbar reads its heading and elevation. Holding Shift asks the cloud deck
+  (`WeatherMap3D.find_sun_behind_cloud`, from the clouds thread) for the thickest cloud within 12 degrees of heading
+  and 8 of elevation and puts the sun there, which is what the bamboo shot does in code. Right click drops the drag;
+  a whole drag is one undo. Shot: `SCENE=sun.tscn bash shots.sh sun ...` (a bare plane, no generated world).
 - The grade travels with the shot as a camera or environment preset (vegetation's grade feature); the editor only
   picks and applies it, with an A/B toggle in the toolbar.
 - Path tracing must not remove detail: the toolbar's A/B shows raster and path traced at the same view.

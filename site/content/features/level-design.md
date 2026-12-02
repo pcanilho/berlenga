@@ -1,7 +1,7 @@
 ---
 title: "Level design"
-weight: 48
-group: "World"
+weight: 102
+group: "Large worlds"
 summary: "How the world systems are set up in the editor: nodes, curves, brush nodes and painted maps."
 ---
 
@@ -16,6 +16,7 @@ Each world system is a node set up in the inspector; systems find each other thr
   *Sculpting a generated world in the editor: each stroke on the sculpt layer raises the ridge as it is painted.*
 
 - **Mask painting** (Paint Mask in the 3D toolbar): paint any `*_map` or `*_mask` slot on the ground with Add, Subtract, Replace and Smooth; each stroke is one undo step. Ctrl reverses, Shift smooths, Alt+click picks the value, [ and ] resize, Esc or right-click cancels.
+- **Point Sun** (Point Sun in the 3D toolbar, with a sun or `WeatherMap3D` selected): drag in the view to aim the sun at the cursor; the toolbar shows its heading and elevation. Right-click cancels; each drag is one undo step.
 - **Outline fill** (`WorldFill3D`): grows its chosen field only inside its outline and keeps other plants out.
 - **Keep-out areas** (`WorldExclusion3D`): a closed curve, open track or box keeps plants, grass or stones out, with a soft edge.
 - **Hand-placed plants** (`PlacedPlant3D`): one plant of a species, with its footprint kept clear of procedural plants and stones.
