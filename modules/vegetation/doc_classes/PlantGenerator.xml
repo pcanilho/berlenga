@@ -621,6 +621,24 @@
 		<constant name="PRESET_HORSETAIL" value="131" enum="Preset">
 			Field horsetail (Equisetum arvense), the green sterile shoots of summer: one to three ribbed stems 15 to 60 cm with 11 to 19 nodes, each with a whorl of ten to twelve thin, simple branches, spreading to drooping, longest low down (British pteridophytes DELTA; Malekpour Irde-Mousa 2021). Damp meadows, banks and field edges.
 		</constant>
+		<constant name="PRESET_LOOSESTRIFE" value="132" enum="Preset">
+			Lysimachia japonica: three to six prostrate stems 7 to 15 (30) cm from the base, opposite, broadly ovate leaves 1 to 2.5 cm on 2 to 5 mm stalks, solitary yellow flowers 5 to 8 mm in the axils (March, April; Flora of China). Lawns, levees and field edges.
+		</constant>
+		<constant name="PRESET_CINQUEFOIL" value="133" enum="Preset">
+			Potentilla freyniana: three-leaflet basal leaves 4 to 30 cm with their stalks, slender flowering stems 8 to 25 cm with a lax corymb of pale yellow flowers 8 to 10 mm (March to June), stolons after flowering (Flora of China). Grassy banks.
+		</constant>
+		<constant name="PRESET_PASPALUM" value="134" enum="Preset">
+			Paspalum thunbergii: a tuft of erect culms 50 to 100 cm, linear blades 10 to 25 by 0.5 to 0.8 cm, 2 to 6 spreading racemes 3 to 10 cm at the top (May to October; Flora of China). Levees and roadsides.
+		</constant>
+		<constant name="PRESET_YELLOW_SORREL" value="135" enum="Preset">
+			Oxalis corniculata: several creeping stems rooting at the nodes, three obcordate leaflets 0.3 to 1.8 cm on stalks 1 to 8 cm, umbels of 1 to 5 bright yellow flowers, petals 6 to 8 mm (February to October; Flora of China).
+		</constant>
+		<constant name="PRESET_GOLDENROD" value="136" enum="Preset">
+			Solidago virgaurea subsp. asiatica: one to three stems 40 to 112 cm, 1.5 to 4.7 mm thick, toothed leaves 6 to 13 by 1.8 to 5 cm, smaller up the stem, the top quarter crowded with 9 to 230 yellow heads of 5 to 7 rays (August, September; Jang, Yang and Oh 2012).
+		</constant>
+		<constant name="PRESET_BUSH_CLOVER" value="137" enum="Preset">
+			Lespedeza pilosa: two to four slender procumbent stems 60 to 100 cm, three-leaflet leaves with the end leaflet 1.5 to 2 by 1 to 1.5 cm, short axillary racemes of yellowish white flowers 7 to 8 mm (July to September; Flora of China).
+		</constant>
 		<constant name="PRESET_IVY" value="31" enum="Preset">
 			Ivy as ground cover: creeping runners along the floor with glossy, dark, lobed leaves on stalks turned up to the light, overlapping into a low carpet; oak and ash woods.
 		</constant>
@@ -1127,7 +1145,7 @@
 		<constant name="SCRUB_MAX" value="2" enum="ScrubStand">
 			Number of scrub stand types.
 		</constant>
-		<constant name="PRESET_MAX" value="132" enum="Preset">
+		<constant name="PRESET_MAX" value="138" enum="Preset">
 			Number of presets.
 		</constant>
 	</constants>

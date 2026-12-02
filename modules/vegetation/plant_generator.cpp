@@ -379,6 +379,24 @@ bool PlantGenerator::_phenology(Preset p_preset, Phenology &r_phenology) {
 		case PRESET_WOOD_SORREL:
 			r_phenology = { 130.0f, 420.0f, 80.0f, true };
 			return true;
+		case PRESET_LOOSESTRIFE:
+			r_phenology = { 90.0f, 330.0f, 60.0f, true }; // March and April (Flora of China).
+			return true;
+		case PRESET_CINQUEFOIL:
+			r_phenology = { 90.0f, 700.0f, 100.0f, true }; // March to June (Flora of China).
+			return true;
+		case PRESET_YELLOW_SORREL:
+			r_phenology = { 60.0f, 1750.0f, 60.0f, false }; // February to October (Flora of China).
+			return true;
+		case PRESET_PASPALUM:
+			r_phenology = { 280.0f, 1750.0f, 300.0f, false }; // May to October (Flora of China).
+			return true;
+		case PRESET_GOLDENROD:
+			r_phenology = { 1150.0f, 1700.0f, -1.0f, true }; // August and September (Jang et al. 2012).
+			return true;
+		case PRESET_BUSH_CLOVER:
+			r_phenology = { 900.0f, 1700.0f, -1.0f, true }; // July to September (Flora of China).
+			return true;
 		case PRESET_WOODRUFF:
 			r_phenology = { 170.0f, 600.0f, 150.0f, true };
 			return true;
@@ -5344,6 +5362,295 @@ void PlantGenerator::_build_horsetail() {
 	}
 }
 
+// A small open flower: p_petals petals round the tip of p_top's stalk, cupped by p_cup, with a small centre.
+void PlantGenerator::_add_star_flower(const Transform3D &p_top, int p_petals, float p_length, float p_width, float p_wind, float p_cup) {
+	const Vector3 ax = p_top.basis.get_column(2);
+	const float spin = _rand(0.0f, Math::TAU);
+	Leaf p;
+	p.shape = LEAF_SPATULATE;
+	p.length = p_length;
+	p.width = p_width;
+	p.fold = 0.15f;
+	p.bend = -0.2f;
+	p.segments = 3;
+	for (int k = 0; k < p_petals; k++) {
+		const float a = spin + k * Math::TAU / p_petals;
+		const Vector3 d = (ax * p_cup + p_top.basis.get_column(0) * Math::cos(a) + p_top.basis.get_column(1) * Math::sin(a)).normalized();
+		_add_leaf(SURFACE_PETAL, Transform3D(organ_frame(d, ax), p_top.origin), p, p_wind);
+	}
+	_add_head(SURFACE_CENTRE, p_top, p_length * 0.25f, p_length * 0.2f, Color(1, 1, 1), 2, 6);
+}
+
+// Creeping jenny's lawn cousin (Lysimachia japonica). Flora of China: stems prostrate to decumbent, 7-15(-30) cm,
+// usually branched from the base; leaves opposite, blade broadly ovate to suborbicular, 1-2.5 x 0.7-2 cm, petiole
+// 2-5(-10) mm; flowers solitary, axillary, corolla yellow, 5-8 mm across (March, April). Internodes 2-5 cm (Flora
+// Reipublicae Popularis Sinicae). Not found, drawn: the number of stems (3 to 6).
+void PlantGenerator::_build_loosestrife() {
+	const int stems = int(_rand(3.0f, 6.99f));
+	const float spin0 = _rand(0.0f, Math::TAU);
+	for (int s = 0; s < stems; s++) {
+		const Transform3D base = stem_base(spin0 + s * Math::TAU / stems + _rand(-0.3f, 0.3f), _rand(0.12f, 0.45f));
+		const float len = _rand(0.07f, 0.15f) * (rng.randf() < 0.15f ? 2.0f : 1.0f);
+		const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.05f, 6);
+		(void)_add_stem(base, len, 0.0011f, 0.0008f, 0.05f, 6, 0.0f);
+		const int nodes = MAX(2, int(len / _rand(0.02f, 0.05f)));
+		for (int k = 0; k < nodes; k++) {
+			const float u = (k + 0.8f) / nodes;
+			const Transform3D at = _frame_at(fr, MIN(u, 1.0f));
+			for (int side = 0; side < 2; side++) {
+				const Vector3 side_dir = at.basis.get_column(0) * (side ? 1.0f : -1.0f);
+				const Vector3 d = (side_dir + Vector3(0, 0.35f, 0) + at.basis.get_column(2) * 0.3f).normalized();
+				Leaf l;
+				l.shape = LEAF_OVATE;
+				l.length = _rand(0.01f, 0.025f);
+				l.width = MIN(l.length * _rand(0.7f, 0.85f), 0.02f);
+				l.petiole = _rand(0.12f, 0.2f);
+				l.fold = 0.15f;
+				l.bend = 0.3f;
+				l.segments = 5;
+				_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(d, Vector3(0, 1, 0)), at.origin), l, 0.5f + 0.5f * u);
+				if (rng.randf() < 0.3f && _bloom() == BLOOM_FLOWER) {
+					const Transform3D ft = _add_stem(Transform3D(organ_frame((side_dir + Vector3(0, 1.2f, 0)).normalized(), Vector3(0, 1, 0)), at.origin), _rand(0.003f, 0.008f), 0.0005f, 0.0005f, 0.0f, 2, 0.8f);
+					_add_star_flower(ft, 5, _rand(0.0025f, 0.004f), 0.0025f, 0.9f, 0.35f);
+				}
+			}
+		}
+	}
+}
+
+// Potentilla freyniana. Flora of China: slender or inconspicuous stolons; basal leaves 4-30 x 1-4 cm with the
+// petiole, three leaflets; flowering stems slender, erect or ascending, 8-25 cm, one or two stem leaves; flowers
+// 0.8-1 cm across, petals pale yellow, pedicels 1-1.5 cm, a lax many-flowered corymb (March to June); stolons
+// after flowering (Hokkaido University flora pages). Leaflets 2-5 x 1-3 cm (a Korean flora blog: weaker).
+void PlantGenerator::_build_cinquefoil() {
+	const int leaves = int(_rand(5.0f, 11.99f));
+	const float spin = _rand(0.0f, Math::TAU);
+	for (int i = 0; i < leaves; i++) {
+		const float t = float(i) / leaves;
+		const Transform3D base = stem_base(spin + i * GOLDEN_ANGLE, _rand(0.7f, 1.2f));
+		const float plen = _rand(0.03f, 0.18f) * Math::lerp(1.0f, 0.6f, t);
+		const Transform3D top = _add_stem(base, plen, 0.0008f, 0.0006f, 0.3f, 4, 0.0f);
+		Leaf l;
+		l.shape = LEAF_OVATE;
+		l.length = _rand(0.02f, 0.05f);
+		l.width = l.length * _rand(0.5f, 0.6f);
+		l.lobes = 6;
+		l.lobe_depth = 0.12f;
+		l.fold = 0.2f;
+		l.bend = 0.4f;
+		l.segments = 6;
+		const Vector3 fwd = top.basis.get_column(2);
+		const Vector3 side = fwd.cross(Vector3(0, 1, 0)).normalized();
+		for (int k = -1; k <= 1; k++) {
+			const Vector3 d = (fwd + side * (0.9f * k) + Vector3(0, 0.15f, 0)).normalized();
+			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(d, Vector3(0, 1, 0)), top.origin), l, 1.0f);
+		}
+	}
+	const int flowering = int(_rand(0.0f, 3.99f));
+	for (int f = 0; f < flowering; f++) {
+		const Bloom bloom = _bloom();
+		if (bloom != BLOOM_FLOWER) {
+			continue;
+		}
+		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.0f, 1.4f));
+		const float len = _rand(0.08f, 0.25f);
+		const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.3f, 6);
+		const Transform3D top = _add_stem(base, len, 0.001f, 0.0006f, 0.3f, 6, 0.0f);
+		const int flowers = int(_rand(3.0f, 8.99f));
+		for (int k = 0; k < flowers; k++) {
+			const float u = Math::lerp(0.75f, 1.0f, _rand(0.0f, 1.0f));
+			const Transform3D at = k == 0 ? top : _frame_at(fr, u);
+			const Vector3 d = (Vector3(0, 1.0f, 0) + polar_dir(_rand(0.0f, Math::TAU), 0.0f) * 0.8f).normalized();
+			const Transform3D ft = _add_stem(Transform3D(organ_frame(d, Vector3(0, 1, 0)), at.origin), _rand(0.01f, 0.015f), 0.0004f, 0.0004f, 0.2f, 2, 1.0f);
+			_add_star_flower(ft, 5, _rand(0.004f, 0.005f), 0.0045f, 1.0f, 0.2f);
+		}
+	}
+	const int stolons = int(_rand(0.0f, 2.99f));
+	for (int k = 0; k < stolons; k++) {
+		(void)_add_stem(stem_base(_rand(0.0f, Math::TAU), 0.05f), _rand(0.1f, 0.3f), 0.0007f, 0.0005f, -0.05f, 6, 0.0f);
+	}
+}
+
+// Paspalum thunbergii. Flora of China: culms tufted, erect, 50-100 cm; blades linear, 10-25 x 0.5-0.8 cm;
+// inflorescence axis 1-9 cm, racemes 2-6, 3-10 cm; spikelets 2.5-3 mm (May to October). Not found, drawn: culms a
+// tuft (4 to 10), culm thickness.
+void PlantGenerator::_build_paspalum() {
+	const int culms = int(_rand(4.0f, 10.99f));
+	for (int c = 0; c < culms; c++) {
+		const Vector2 off = Vector2(_rand(0.0f, 0.05f), 0.0f).rotated(_rand(0.0f, Math::TAU));
+		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.35f, 1.55f));
+		base.origin = Vector3(off.x, 0.0f, off.y);
+		const float len = _rand(0.5f, 1.0f);
+		const float bend = _rand(0.05f, 0.2f);
+		const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, 10);
+		const Transform3D top = _add_stem(base, len, 0.0016f, 0.0008f, bend, 10, 0.0f);
+		const int blades = int(_rand(3.0f, 5.99f));
+		for (int k = 0; k < blades; k++) {
+			const float u = Math::lerp(0.03f, 0.6f, float(k) / blades);
+			const Transform3D at = _frame_at(fr, u);
+			const float a = _rand(0.0f, Math::TAU);
+			const Vector3 d = (at.basis.get_column(2) * _rand(1.0f, 1.8f) + polar_dir(a, 0.0f)).normalized();
+			Leaf l;
+			l.shape = LEAF_LINEAR;
+			l.length = _rand(0.1f, 0.25f);
+			l.width = _rand(0.005f, 0.008f);
+			l.fold = 0.25f;
+			l.bend = _rand(0.8f, 1.6f);
+			l.twist = _rand(-0.5f, 0.5f);
+			l.segments = 8;
+			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(d, Vector3(0, 1, 0)), at.origin), l, u, 0.9f);
+		}
+		if (_bloom() != BLOOM_FLOWER) {
+			continue;
+		}
+		// The racemes alternate up an axis 1 to 9 cm at the culm's tip, spreading.
+		const float axis = _rand(0.01f, 0.09f);
+		const int racemes = int(_rand(2.0f, 6.99f));
+		const LocalVector<Transform3D> af = _stem_frames(top, axis, 0.0f, 3);
+		(void)_add_stem(top, axis, 0.0008f, 0.0006f, 0.0f, 3, 1.0f);
+		for (int r = 0; r < racemes; r++) {
+			const Transform3D at = _frame_at(af, float(r) / MAX(racemes - 1, 1));
+			const float a = r * Math::PI + _rand(-0.3f, 0.3f);
+			const Vector3 d = (at.basis.get_column(2) * 0.8f + at.basis.get_column(0) * Math::cos(a) + at.basis.get_column(1) * Math::sin(a)).normalized();
+			(void)_add_stem(Transform3D(organ_frame(d, Vector3(0, 1, 0)), at.origin), _rand(0.03f, 0.1f), 0.0014f, 0.0012f, 0.4f, 4, 1.0f, SURFACE_CENTRE);
+		}
+	}
+}
+
+// Oxalis corniculata. Flora of China: stems to 50 cm but often shorter, creeping, ascending to semierect, several,
+// freely rooting at nodes; petiole 1-8(-13) cm; leaflets obcordate, 0.3-1.8 x 0.4-2.3 cm; umbels (1-)1-5(-7)
+// flowered, pedicel 4-15(-20) mm; petals bright yellow, 6-8 x 3-4 mm (February to October). Drawn: stems 10-30 cm.
+void PlantGenerator::_build_yellow_sorrel() {
+	const int stems = int(_rand(3.0f, 6.99f));
+	for (int s = 0; s < stems; s++) {
+		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(0.1f, 0.35f));
+		const float len = _rand(0.1f, 0.3f);
+		const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.05f, 6);
+		(void)_add_stem(base, len, 0.0009f, 0.0007f, 0.05f, 6, 0.0f);
+		const int nodes = int(len / _rand(0.02f, 0.035f));
+		for (int k = 0; k < nodes; k++) {
+			const float u = (k + 0.7f) / MAX(nodes, 1);
+			const Transform3D at = _frame_at(fr, MIN(u, 1.0f));
+			const Transform3D top = _add_stem(Transform3D(organ_frame((Vector3(0, 1, 0) + polar_dir(_rand(0.0f, Math::TAU), 0.0f) * 0.3f).normalized(), Vector3(0, 1, 0)), at.origin), _rand(0.01f, 0.08f), 0.0005f, 0.0004f, 0.15f, 3, 0.5f);
+			Leaf l;
+			l.shape = LEAF_SPATULATE; // Obcordate: widest at the notched tip.
+			l.lobes = 1;
+			l.lobe_depth = 0.25f;
+			l.width = _rand(0.004f, 0.018f);
+			l.length = l.width * 0.85f;
+			l.fold = _rand(0.15f, 0.4f);
+			l.bend = 0.3f;
+			l.segments = 4;
+			const float spin = _rand(0.0f, Math::TAU);
+			for (int j = 0; j < 3; j++) {
+				_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(spin + j * Math::TAU / 3.0f, _rand(-0.25f, 0.1f)), Vector3(0, 1, 0)), top.origin), l, 1.0f);
+			}
+			if (rng.randf() < 0.2f && _bloom() == BLOOM_FLOWER) {
+				const Transform3D ped = _add_stem(Transform3D(organ_frame(Vector3(0, 1, 0), Vector3(1, 0, 0)), at.origin), _rand(0.03f, 0.09f), 0.0004f, 0.0004f, 0.2f, 3, 0.6f);
+				const int fl = int(_rand(1.0f, 5.99f));
+				for (int j = 0; j < fl; j++) {
+					const Vector3 d = (Vector3(0, 1, 0) + polar_dir(_rand(0.0f, Math::TAU), 0.0f) * 0.6f).normalized();
+					const Transform3D ft = _add_stem(Transform3D(organ_frame(d, Vector3(0, 1, 0)), ped.origin), _rand(0.004f, 0.015f), 0.0003f, 0.0003f, 0.2f, 2, 1.0f);
+					_add_star_flower(ft, 5, _rand(0.006f, 0.008f), 0.0035f, 1.0f, 0.5f);
+				}
+			}
+		}
+	}
+}
+
+// Solidago virgaurea subsp. asiatica, Jang, Yang and Oh 2012 (Korean J. Pl. Taxon. 42:40, Table 3): plant height
+// 40-112 cm, stem 1.5-4.7 mm; middle stem leaves 6-13 x 1.8-5 cm on 2.2-11 cm stalks, upper ones 4-9 x 0.7-3 cm;
+// 9-230 heads, 5-7 yellow rays 3.5-6 mm (August, September); grows singly or clumped. Heads 6-8 mm (Flora
+// Reipublicae Popularis Sinicae, for S. decurrens).
+void PlantGenerator::_build_goldenrod() {
+	const int stems = int(_rand(1.0f, 3.99f));
+	for (int s = 0; s < stems; s++) {
+		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.45f, 1.57f));
+		base.origin = Vector3(_rand(-0.05f, 0.05f), 0.0f, _rand(-0.05f, 0.05f));
+		const float len = _rand(0.4f, 1.12f);
+		const float r = _rand(0.00075f, 0.00235f);
+		const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.05f, 10);
+		(void)_add_stem(base, len, r, r * 0.5f, 0.05f, 10, 0.0f);
+		const int leaves = int(_rand(10.0f, 18.99f));
+		const float spin = _rand(0.0f, Math::TAU);
+		for (int k = 0; k < leaves; k++) {
+			const float u = Math::lerp(0.05f, 0.72f, float(k) / leaves);
+			const Transform3D at = _frame_at(fr, u);
+			const Vector3 radial = polar_dir(spin + k * GOLDEN_ANGLE, 0.0f);
+			const Vector3 d = (radial + at.basis.get_column(2) * _rand(0.4f, 0.8f)).normalized();
+			Leaf l;
+			l.shape = LEAF_LANCEOLATE;
+			const bool upper = u > 0.45f;
+			l.length = upper ? _rand(0.04f, 0.09f) : _rand(0.06f, 0.13f);
+			l.width = upper ? _rand(0.007f, 0.03f) : _rand(0.018f, 0.05f);
+			l.width = MIN(l.width, l.length * 0.45f);
+			l.petiole = upper ? 0.05f : 0.3f;
+			l.lobes = 5;
+			l.lobe_depth = 0.06f;
+			l.fold = 0.2f;
+			l.bend = _rand(0.4f, 0.9f);
+			l.segments = 7;
+			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(d, at.basis.get_column(2)), at.origin), l, u, Math::lerp(0.75f, 1.0f, u));
+		}
+		if (_bloom() != BLOOM_FLOWER) {
+			continue;
+		}
+		// The heads crowd the top quarter on short stalks.
+		const int heads = int(Math::lerp(9.0f, 230.0f, Math::pow(_rand(0.0f, 1.0f), 1.6f)));
+		for (int h = 0; h < heads; h++) {
+			const float u = Math::lerp(0.75f, 1.0f, _rand(0.0f, 1.0f));
+			const Transform3D at = _frame_at(fr, u);
+			const Vector3 d = (Vector3(0, 1.0f, 0) + polar_dir(_rand(0.0f, Math::TAU), 0.0f) * 0.7f).normalized();
+			const Transform3D ft = _add_stem(Transform3D(organ_frame(d, Vector3(0, 1, 0)), at.origin), _rand(0.005f, 0.015f), 0.0004f, 0.0004f, 0.1f, 2, u);
+			_add_star_flower(ft, int(_rand(5.0f, 7.99f)), _rand(0.0035f, 0.006f), 0.0015f, u, 0.15f);
+		}
+	}
+}
+
+// Lespedeza pilosa. Flora of China: stems procumbent, 60-100 cm, slender, few branches; leaves 3-foliolate, petiole
+// 0.6-1.5 cm, terminal leaflet 1.5-2 x 1-1.5 cm; racemes axillary, shorter than the leaves; corolla yellowish white
+// or white, standard 7-8 mm (July to September). Not found, drawn: stems a plant (2 to 4), leaf spacing.
+void PlantGenerator::_build_bush_clover() {
+	const int stems = int(_rand(2.0f, 4.99f));
+	for (int s = 0; s < stems; s++) {
+		const Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(0.15f, 0.4f));
+		const float len = _rand(0.6f, 1.0f);
+		const LocalVector<Transform3D> fr = _stem_frames(base, len, 0.12f, 10);
+		(void)_add_stem(base, len, 0.0012f, 0.0007f, 0.12f, 10, 0.0f);
+		const int nodes = int(len / _rand(0.03f, 0.05f));
+		for (int k = 0; k < nodes; k++) {
+			const float u = (k + 0.6f) / nodes;
+			const Transform3D at = _frame_at(fr, u);
+			const Vector3 side = at.basis.get_column(0) * ((k & 1) ? 1.0f : -1.0f);
+			const Transform3D top = _add_stem(Transform3D(organ_frame((side + Vector3(0, 0.8f, 0)).normalized(), Vector3(0, 1, 0)), at.origin), _rand(0.006f, 0.015f), 0.0004f, 0.0004f, 0.1f, 2, u);
+			Leaf l;
+			l.shape = LEAF_OVATE;
+			l.length = _rand(0.015f, 0.02f);
+			l.width = _rand(0.01f, 0.015f);
+			l.fold = 0.2f;
+			l.bend = 0.3f;
+			l.segments = 5;
+			const Vector3 fwd = top.basis.get_column(2);
+			const Vector3 sd = fwd.cross(Vector3(0, 1, 0)).normalized();
+			for (int j = -1; j <= 1; j++) {
+				Leaf lj = l;
+				if (j != 0) {
+					lj.length *= 0.8f;
+					lj.width *= 0.8f;
+				}
+				const Vector3 d = (fwd * (j == 0 ? 1.0f : 0.3f) + sd * float(j) + Vector3(0, 0.25f, 0)).normalized();
+				_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(d, Vector3(0, 1, 0)), top.origin), lj, u);
+			}
+			if (u > 0.4f && rng.randf() < 0.3f && _bloom() == BLOOM_FLOWER) {
+				const Transform3D rt = _add_stem(Transform3D(organ_frame((side + Vector3(0, 1.0f, 0)).normalized(), Vector3(0, 1, 0)), at.origin), _rand(0.005f, 0.012f), 0.0003f, 0.0003f, 0.1f, 2, u);
+				for (int j = 0; j < 3; j++) {
+					_add_star_flower(Transform3D(rt.basis, rt.origin + rt.basis.get_column(2) * (0.003f * j)), 3, _rand(0.007f, 0.008f), 0.003f, u, 0.6f);
+				}
+			}
+		}
+	}
+}
+
 void PlantGenerator::_build_reed() {
 	// Common reed (Phragmites australis): a clone of many culms from one rhizome patch, splaying outwards and arching
 	// (the outer culms lean out, as in a stand's edge), each with long, broad, drooping blades held out from the culm
@@ -5749,6 +6056,29 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 			t.venation = VENATION_PALMATE;
 			t.spots = 0.5f;
 			break;
+		case PRESET_LOOSESTRIFE:
+		case PRESET_BUSH_CLOVER:
+			l.shape = LEAF_OVATE;
+			t.aspect = 0.75f;
+			t.yellowing = 0.1f;
+			t.spots = 0.15f;
+			break;
+		case PRESET_CINQUEFOIL:
+			l.shape = LEAF_OVATE;
+			l.lobes = 6;
+			l.lobe_depth = 0.12f;
+			t.aspect = 0.55f;
+			t.yellowing = 0.15f;
+			t.spots = 0.2f;
+			break;
+		case PRESET_GOLDENROD:
+			l.shape = LEAF_LANCEOLATE;
+			l.lobes = 5;
+			l.lobe_depth = 0.06f;
+			t.aspect = 0.35f;
+			t.yellowing = 0.15f;
+			t.spots = 0.2f;
+			break;
 		case PRESET_MUGWORT:
 			l.shape = LEAF_OVATE;
 			l.lobes = 3;
@@ -5875,6 +6205,7 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 			break;
 		case PRESET_REED:
 		case PRESET_SILVER_GRASS:
+		case PRESET_PASPALUM:
 		case PRESET_CATTAIL:
 			l.shape = LEAF_LINEAR;
 			t.aspect = 0.04f;
@@ -5896,6 +6227,7 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 			t.parallel_veins = 2;
 			t.yellowing = 0.0f;
 			break;
+		case PRESET_YELLOW_SORREL:
 		case PRESET_WOOD_SORREL:
 			l.shape = LEAF_SPATULATE;
 			l.lobes = 1;
@@ -8103,6 +8435,38 @@ void PlantGenerator::apply_preset_colors() {
 			stem_color = Color(0.32f, 0.22f, 0.16f); // Purplish brown.
 			petal_color = Color(0.5f, 0.45f, 0.3f);
 			break;
+		case PRESET_LOOSESTRIFE:
+			leaf_color = Color(0.2f, 0.34f, 0.12f);
+			stem_color = Color(0.3f, 0.3f, 0.15f);
+			petal_color = Color(0.85f, 0.7f, 0.12f); // Yellow corolla.
+			centre_color = Color(0.8f, 0.6f, 0.1f);
+			break;
+		case PRESET_CINQUEFOIL:
+			leaf_color = Color(0.17f, 0.32f, 0.1f);
+			stem_color = Color(0.3f, 0.25f, 0.15f);
+			petal_color = Color(0.9f, 0.82f, 0.35f); // Pale yellow.
+			break;
+		case PRESET_PASPALUM:
+			leaf_color = Color(0.2f, 0.32f, 0.12f);
+			stem_color = Color(0.3f, 0.34f, 0.16f);
+			petal_color = Color(0.3f, 0.3f, 0.2f);
+			centre_color = Color(0.32f, 0.34f, 0.2f); // Green-grey spikelets along the racemes.
+			break;
+		case PRESET_YELLOW_SORREL:
+			leaf_color = Color(0.22f, 0.36f, 0.12f);
+			stem_color = Color(0.35f, 0.25f, 0.15f);
+			petal_color = Color(0.95f, 0.8f, 0.1f); // Bright yellow.
+			break;
+		case PRESET_GOLDENROD:
+			leaf_color = Color(0.17f, 0.3f, 0.1f);
+			stem_color = Color(0.3f, 0.28f, 0.15f);
+			petal_color = Color(0.92f, 0.75f, 0.12f); // Yellow rays.
+			break;
+		case PRESET_BUSH_CLOVER:
+			leaf_color = Color(0.2f, 0.32f, 0.12f);
+			stem_color = Color(0.32f, 0.26f, 0.16f);
+			petal_color = Color(0.9f, 0.88f, 0.75f); // Yellowish white.
+			break;
 		case PRESET_HORSETAIL:
 			leaf_color = Color(0.2f, 0.33f, 0.1f);
 			stem_color = Color(0.2f, 0.33f, 0.1f); // Green, photosynthetic stems and branches.
@@ -8856,6 +9220,24 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		case PRESET_HORSETAIL:
 			_build_horsetail();
 			break;
+		case PRESET_LOOSESTRIFE:
+			_build_loosestrife();
+			break;
+		case PRESET_CINQUEFOIL:
+			_build_cinquefoil();
+			break;
+		case PRESET_PASPALUM:
+			_build_paspalum();
+			break;
+		case PRESET_YELLOW_SORREL:
+			_build_yellow_sorrel();
+			break;
+		case PRESET_GOLDENROD:
+			_build_goldenrod();
+			break;
+		case PRESET_BUSH_CLOVER:
+			_build_bush_clover();
+			break;
 		case PRESET_CATTAIL:
 			_build_cattail();
 			break;
@@ -9289,7 +9671,7 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		//   is lower, its taper raising it; damping 0.086 as trees in leaf (Jackson et al. 2019, JRSI 16:20190116).
 		{
 			const float ph = MAX(plant_height * size, 0.05f);
-			const bool grass = preset == PRESET_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_SILVER_GRASS || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
+			const bool grass = preset == PRESET_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_SILVER_GRASS || preset == PRESET_PASPALUM || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
 			const bool woody = preset == PRESET_BRAMBLE || preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY || preset == PRESET_BILBERRY || preset == PRESET_HEATHER || preset == PRESET_BELL_HEATHER || preset == PRESET_CROSS_LEAVED_HEATH || preset == PRESET_CROWBERRY || preset == PRESET_DWARF_WILLOW || preset == PRESET_ROSEMARY || preset == PRESET_FRENCH_LAVENDER || preset == PRESET_SAGE_ROCKROSE || preset == PRESET_DRINN;
 			float hz = preset == PRESET_BAMBOO ? 0.5f : (grass ? 2.5f * Math::sqrt(0.68f / ph) : 1.05f * Math::sqrt(0.69f / ph));
 			const float damping = preset == PRESET_BAMBOO ? 0.086f : (grass ? 0.15f : (woody ? 0.1f : 0.3f));
@@ -10518,6 +10900,12 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(PRESET_SILVER_GRASS);
 	BIND_ENUM_CONSTANT(PRESET_MUGWORT);
 	BIND_ENUM_CONSTANT(PRESET_HORSETAIL);
+	BIND_ENUM_CONSTANT(PRESET_LOOSESTRIFE);
+	BIND_ENUM_CONSTANT(PRESET_CINQUEFOIL);
+	BIND_ENUM_CONSTANT(PRESET_PASPALUM);
+	BIND_ENUM_CONSTANT(PRESET_YELLOW_SORREL);
+	BIND_ENUM_CONSTANT(PRESET_GOLDENROD);
+	BIND_ENUM_CONSTANT(PRESET_BUSH_CLOVER);
 	BIND_ENUM_CONSTANT(PRESET_IVY);
 	BIND_ENUM_CONSTANT(PRESET_HEATHER);
 	BIND_ENUM_CONSTANT(PRESET_VIOLET);
