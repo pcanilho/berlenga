@@ -25,9 +25,11 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 
 - **[Level design](https://berlenga.dev/features/level-design/)**: how the world systems are set up in the editor: nodes, curves, brush nodes and painted maps.
 - **[Terrain](https://berlenga.dev/features/terrain/)**: mountain ranges raised and eroded per seed, with rivers, coasts, lakes, ground material and prints.
+- **[Prints, mud and sand](https://berlenga.dev/features/ground/)**: prints, ruts and tracks in soft ground; vehicles in mud and water; mud, frozen and cracked ground; sand.
 - **[Rocks](https://berlenga.dev/features/rocks/)**: rocks broken along their rock type's joints and weathered, placed by the process that put them there.
 - **[Rock types](https://berlenga.dev/features/rock-types/)**: every rock type, stone form and rock landform the generators make.
 - **[Water](https://berlenga.dev/features/water/)**: refraction, caustics, open and storm seas, shore waves, rivers, waterfalls and floods.
+- **[Rivers and currents](https://berlenga.dev/features/rivers/)**: rivers, currents, white water, waterfalls, floods and live water that fills and drains.
 - **[Vegetation](https://berlenga.dev/features/vegetation/)**: plants placed by habitat from terrain maps: grass, meadows, forest floor and wetland, in the wind.
 - **[Trees](https://berlenga.dev/features/trees/)**: sixty tree and shrub species grown by light competition, with stands, seasons, old trees and wind.
 - **[Plant species](https://berlenga.dev/features/plant-species/)**: every tree, shrub, plant, moss and fungus the generators grow, by habitat.

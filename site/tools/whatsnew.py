@@ -71,11 +71,16 @@ def features(ref):
 
 def diff(old, new):
     added, changed = [], []
+    # A line that moved to another page keeps its history: match by name.
+    by_name = {}
+    for (pg, name), v in old.items():
+        by_name.setdefault(name, v)
     for k, (title, text) in new.items():
         e = {'page': k[0], 'title': title, 'name': k[1]}
-        if k not in old:
+        prev = old.get(k) or by_name.get(k[1])
+        if prev is None:
             added.append(e)
-        elif old[k][1] != text:
+        elif prev[1] != text:
             changed.append(e)
     return added, changed
 
@@ -93,6 +98,14 @@ def main():
                         'new': added, 'changed': changed})
         newer, newer_ref, newer_date = old, tag, date
     entries = [e for e in entries if e['new'] or e['changed']][:KEEP]
+    # Link every feature to the page it is on now.
+    now = {}
+    for (pg, name), (title, _) in head.items():
+        now.setdefault(name, (pg, title))
+    for e in entries:
+        for f in e['new'] + e['changed']:
+            if (f['page'], f['name']) not in head and f['name'] in now:
+                f['page'], f['title'] = now[f['name']]
     OUT.write_text(json.dumps(entries, indent=1) + '\n')
     print(f'{OUT.relative_to(ROOT)}: {len(entries)} entries')
 
