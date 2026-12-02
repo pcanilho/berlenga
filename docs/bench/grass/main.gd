@@ -274,6 +274,7 @@ class Pond extends Node3D:
 
 static var farmland := false # --fields: gently rolling farmland, no pond.
 static var river := false # --river: a valley with a meandering channel, no pond.
+static var bamboo_rise := false # The bamboo shot's meadow rising to the right (see height()); GRASS_DIAG=norise without.
 var river_node: Node3D
 
 static func river_x(z: float) -> float:
@@ -291,7 +292,14 @@ static func height(x: float, z: float) -> float:
 		var d := absf(x - river_x(z))
 		var bed := -0.006 * z - 1.1
 		return bed + 1.1 * smoothstep(1.5, 4.5, d) + 0.05 * maxf(d - 4.5, 0.0) + 0.25 * sin(x * 0.08) * cos(z * 0.06) * smoothstep(4.0, 10.0, d)
-	return 0.6 * sin(x * 0.08) * cos(z * 0.06) + 0.4 * sin((x + z) * 0.05) + 0.02 * (x * x + (z + 12.0) * (z + 12.0)) / 40.0 - 0.6
+	var h := 0.6 * sin(x * 0.08) * cos(z * 0.06) + 0.4 * sin((x + z) * 0.05) + 0.02 * (x * x + (z + 12.0) * (z + 12.0)) / 40.0 - 0.6
+	if bamboo_rise:
+		# The bamboo shot's meadow rising to the right, past the groves' map (the shot's eye stands at its +x edge
+		# looking along -z): in the clip (frame r0330) the sward's skyline climbs 3.5 degrees from the frame's centre to
+		# its right edge, 22 degrees out; the bench's own bowl gives 1.1. A swell from x 52 to 100 m (its shape drawn),
+		# 5.2 m high, solved for the 3.5 degrees along the eye's rays out to the ground's end.
+		h += 5.2 * smoothstep(52.0, 100.0, x)
+	return h
 
 # Clips step a fixed time a frame. Shader TIME, wind and physics follow the wall clock otherwise, and a cloud
 # frame takes about 20 s, so a clip jitters. With no --fixed-fps or --write-movie given to the engine, the bench
@@ -387,6 +395,7 @@ func _ready() -> void:
 			# The meadow across to the clip's far trees: the frame's eye stands at the groves' 96 m map's edge looking
 			# out over open meadow, so the ground (not the groves' map) runs on to carry the coppice there.
 			GROUND = 176.0
+			bamboo_rise = not OS.get_environment("GRASS_DIAG").contains("norise")
 		elif a == "--path": path_passes = 3000.0
 		elif a.begins_with("--path="): path_passes = float(a.get_slice("=", 1))
 		elif a.begins_with("--burn="): burn_age = float(a.get_slice("=", 1))
@@ -1808,6 +1817,12 @@ func _cover_biome() -> Biome:
 				hs.scale_range = h[2]
 				hs.visibility_range = h[3]
 				herbs.append([hs, h[4], h[5]])
+			# The upright plants that stand out of the sward near the eye, which the shot's framing looks for.
+			silver.set_meta("near_upright", true)
+			mugwort.set_meta("near_upright", true)
+			for h in herbs:
+				if h[0].scale_range.x < 1.0:
+					h[0].set_meta("near_upright", true) # Paspalum and goldenrod, cut to the sward's height.
 			var mix := SpeciesMix.new()
 			mix.seed = 3100
 			mix.add_species(silver, SpeciesMix.constancy_frequency("V"), 4.0, "Ishida et al. 2022, Veg. Sci. 39:93, Table 2 (A1)")
@@ -3455,6 +3470,7 @@ func _process(dt: float) -> void:
 					var at2 := Vector2(edge.x - 3.5, edge.z + 2.2)
 					var look2 := Vector2(1.0, -0.3).normalized()
 					var best_far := -1
+					var best_near := 0
 					# The reference's framing, measured from its frames: a grove wall fills the left 40 percent of the
 					# frame from the lens out, the meadow opens on the right 60 percent to trees 25 to 70 m off, and the
 					# wind blows across the view out of the grove (torn leaves cross the sky left to right). So the eye
@@ -3474,6 +3490,17 @@ func _process(dt: float) -> void:
 					var best_rise := 0.0
 					# The groves' shrub mantle (make_bamboo_edge) is a band about 5 m either side of the edge: the eye
 					# stands out of it in the meadow, so the shrubs and culms make the wall at the left.
+					# Plants close by (Paulo, 2 Dec: "some closer vegetation"): the survey's upright plants (silver grass,
+					# mugwort, paspalum, goldenrod) 1 to 6 m off in the open right side, a bonus of a point each up to 10.
+					var upright_cells := {}
+					for si in cover.biome.species.size():
+						if (cover.biome.species[si] as PlantSpecies).has_meta("near_upright"):
+							for r in cover.get_placements(si):
+								if Vector2(r.x - cam.global_position.x, r.z - cam.global_position.z).length() < 110.0:
+									var uk := Vector2i(floori(r.x / 4.0), floori(r.z / 4.0))
+									if not upright_cells.has(uk):
+										upright_cells[uk] = []
+									upright_cells[uk].append(Vector2(r.x, r.z))
 					var mantle := false
 					var shrubs: Array = [] # The mantle's shrubs within 110 m of the eye.
 					var shrub_cells := {}
@@ -3566,7 +3593,17 @@ func _process(dt: float) -> void:
 										for k in range(maxi(sb0 - sw, 0), mini(sb0 + sw + 1, int(ceil((split + half_w) / 2.0)))):
 											bins[k] = true
 								var cover_left: float = float(bins.size()) / ceil((split + half_w) / 2.0)
-								var score: float = minf(cover_left, 1.0) * 100.0 + minf(far, 30)
+								var near_up := 0
+								var uc := Vector2i(floori(cand.x / 4.0), floori(cand.y / 4.0))
+								for gx in range(-2, 3):
+									for gz in range(-2, 3):
+										for u in upright_cells.get(uc + Vector2i(gx, gz), []):
+											var urel: Vector2 = (u as Vector2) - cand
+											var uah: float = urel.dot(lk)
+											var uang: float = rad_to_deg(atan2(urel.dot(right), uah))
+											if uah > 0.5 and urel.length() > 1.0 and urel.length() < 6.0 and uang > split and uang < half_w:
+												near_up += 1
+								var score: float = minf(cover_left, 1.0) * 100.0 + minf(far, 30) + minf(near_up, 10)
 								# The meadow rises to the right: in the clip (frame r0330) the sward's skyline climbs from
 								# 318 px at the frame's centre to 290 px at its right edge, 3.5 degrees over the 22 degrees
 								# out to it. The ground's own skyline here, 2 to 60 m out, against that rise.
@@ -3588,8 +3625,9 @@ func _process(dt: float) -> void:
 									at2 = cand
 									look2 = lk
 									best_far = far
+									best_near = near_up
 									best_rise = rise
-					print("GRASS_BAMBOO_FRAME left-wall cover score %.0f, skyline rise to the right %.1f deg (clip 3.5)" % [best_score, best_rise])
+					print("GRASS_BAMBOO_FRAME left-wall cover score %.0f, skyline rise to the right %.1f deg (clip 3.5), %d upright plants 1-6 m off on the right" % [best_score, best_rise, best_near])
 					print("GRASS_BAMBOO_EDGE %d culms of a grove across the meadow" % best_far)
 					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.5, at2.y)
 					cam.look_at(cam.global_position + Vector3(look2.x, 0.22 * 1.044, look2.y))
@@ -3631,7 +3669,8 @@ func _process(dt: float) -> void:
 						# The clip's far trees: small broadleaf trees across the meadow, centre to right of the frame, about
 						# 5 to 8 m. Here the satoyama coppice that borders such meadows: konara oak with some sawtooth oak,
 						# coupes 8 and 10 years after the cut (6.4 to 8.6 m; trees.md 5bp), in discs 30 to 40 m out.
-						if not OS.get_environment("GRASS_DIAG").contains("nooaks"):
+						# Off by default: Paulo prefers the open horizon (2 Dec); GRASS_DIAG=oaks puts the coppice in.
+						if OS.get_environment("GRASS_DIAG").contains("oaks"):
 							_far_oaks(Vector2(cam.global_position.x, cam.global_position.z), fw, rt)
 						var sd := fw * cos(deg_to_rad(sun_right)) + rt * sin(deg_to_rad(sun_right))
 						sun_node.rotation_degrees = Vector3(-sun_elev, rad_to_deg(atan2(sd.x, sd.y)), 0)
