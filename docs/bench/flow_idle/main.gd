@@ -10,6 +10,10 @@ extends Node3D
 # Run with --fixed-fps 30. Render: VK_ICD_FILENAMES=.../lvp_icd.json xvfb-run -a godot --path . --rendering-driver
 # vulkan --resolution 320x180 --fixed-fps 30 -- [--secs=S]
 # PASS when the blocks are all freed by the end and the grid stops stepping after.
+#   --rockfall  a rockfall's dust as PhysXRockDust3D drives it: 8 impacts 0.5 s apart down a 45 m slope (6 m along,
+#               3.5 m down each), each a 1 s burst (the first again at 17 s, after the idle grid was released: --secs=20), its own 30x8x30 m wind box over them and the weather's 4 m/s wind
+#               through the grid. Prints the most blocks and the grid's memory; PASS under max_blocks (no cut-off).
+#               --air-reserve lets the wind box reserve its blocks (as it did before 2 Dec).
 
 var secs := 60.0
 var flow: PhysXFlow3D
@@ -91,6 +95,9 @@ func _ready() -> void:
 		flow.scattering_anisotropy = da.w
 		cam.position = Vector3(0, 2.5, 7)
 		cam.look_at(Vector3(0, 1.2, 0))
+	if "--rockfall" in OS.get_cmdline_user_args():
+		await _rockfall()
+		return
 	var clear := "--clear" in OS.get_cmdline_user_args()
 	var cleared_at := -1
 	var frames := int(secs * 30)
@@ -140,4 +147,71 @@ func _ready() -> void:
 			t_sec = now
 	var ok := freed_at >= 0.0 and steps_after == 0
 	print("%s plume freed its blocks at %.0f s, %d frames stepped after" % ["PASS" if ok else "FAIL", freed_at, steps_after])
+	get_tree().quit(0 if ok else 1)
+
+
+func _rockfall() -> void:
+	emitter.enabled = false
+	var m: Node3D = ClassDB.instantiate("WeatherMap3D")
+	m.extent = 2048.0
+	m.resolution = 64
+	m.wind_speed = 4.0
+	m.wind_direction = Vector2(1, 0)
+	m.cloud_cover = 0.0
+	m.transition_time = 0.0
+	add_child(m)
+	flow.collision_range = 10.0 # as PhysXRockDust3D
+	var air := PhysXFlowEmitter3D.new()
+	air.shape = PhysXFlowEmitter3D.SHAPE_BOX
+	air.size = Vector3(30, 8, 30)
+	air.smoke = 0.0
+	air.temperature = 0.0
+	air.couple_rate = 0.4
+	air.velocity = Vector3(4, 0, 0)
+	air.reserve_blocks = "--air-reserve" in OS.get_cmdline_user_args() # PhysXRockDust3D's reserves none
+	air.enabled = false
+	flow.add_child(air)
+	air.flow = air.get_path_to(flow)
+	var hits: Array[PhysXFlowEmitter3D] = []
+	for i in 8:
+		var e := PhysXFlowEmitter3D.new()
+		e.radius = 0.9
+		e.smoke = 20.0
+		e.temperature = 0.0
+		e.divergence = 18.0
+		e.couple_rate = 4.0
+		e.velocity = Vector3(3, 2, 0)
+		e.enabled = false
+		flow.add_child(e)
+		e.flow = e.get_path_to(flow)
+		e.position = Vector3(6.0 * i, 30.0 - 3.5 * i, 0)
+		hits.append(e)
+	var most := 0
+	var most_bytes := 0
+	var frame_ms := Time.get_ticks_usec() / 1000.0
+	var frames := int(secs * 30)
+	for f in frames:
+		var t := f / 30.0
+		var live := 0
+		var mid := Vector3()
+		for i in 8:
+			var on := (t >= 0.5 * i and t < 0.5 * i + 1.0) or (i == 0 and t >= 17.0 and t < 18.0) # a second fall after the release
+			hits[i].enabled = on
+			if on:
+				live += 1
+				mid += hits[i].position
+		air.enabled = live > 0
+		if live > 0:
+			air.position = mid / live + Vector3(0, 2, 0)
+		await get_tree().process_frame
+		var st: Dictionary = flow.get_stats()
+		if f >= 510 and f <= 514:
+			print("remade: frame %.0f ms, start %.1f ms, step %.1f ms, running %s" % [Time.get_ticks_usec() / 1000.0 - frame_ms, float(st.get("start_ms", 0.0)), float(st.get("step_ms", 0.0)), str(st.get("running", "?"))])
+		frame_ms = Time.get_ticks_usec() / 1000.0
+		most = maxi(most, int(st.get("active_blocks", 0)))
+		most_bytes = maxi(most_bytes, int(st.get("gpu_bytes", 0)))
+		if f % 30 == 29:
+			print("t %2d s: %4d blocks, %d corridors, %.0f MB, running %s, idle %s" % [(f + 1) / 30, int(st.get("active_blocks", -1)), int(st.get("corridors", 0)), int(st.get("gpu_bytes", 0)) / 1048576.0, str(st.get("running", "?")), str(st.get("idle", "?"))])
+	var ok := most < flow.max_blocks
+	print("%s rockfall dust: at most %d of %d blocks, %.0f MB of Flow memory at most" % ["PASS" if ok else "FAIL", most, flow.max_blocks, most_bytes / 1048576.0])
 	get_tree().quit(0 if ok else 1)

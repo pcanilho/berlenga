@@ -1790,3 +1790,13 @@ and Williams, Karst Hydrogeology and Geomorphology (2007), ch. 5 (recharge, sink
 - Motta, D., Abad, J. D., Langendoen, E. J. and Garcia, M. H. (2012). The effects of floodplain soil heterogeneity on meander planform shape. Water Resources Research 48.
 - Leopold, L. B. and Wolman, M. G. (1960). River meanders. GSA Bulletin 71.
 - Constantine, J. A., Dunne, T., Piégay, H. and Kondolf, G. M. (2010). Controls on the alluviation of oxbow lakes by bed-material load. Sedimentology 57.
+
+## Crest pinnacles only on rocky crests (2 Dec)
+
+The storm frame's low foreground ridge grew a row of cones about 15 m tall: the crest pinnacle noise (detail_crest
+2.0) acted on every crest with low flow coherence, including soft, rounded ones. Soil-mantled hilltops are convex and
+smooth (Gilbert 1909; Roering, Perron and Kirchner 2007); bare rock, and so tors and pinnacles, appears only where
+the flanks steepen past about 30 degrees and climbs toward the threshold slope (DiBiase et al. 2012; Heimsath et al.
+2012). Now a crest's pinnacle amplitude scales with a rock factor, a smoothstep of its flanks' mean slope from 30 to
+38 degrees, baked with the crest weight (`crest_rock`). Rounded ridges stay smooth; the bench range's steep crests
+keep their pinnacles (terrain_gen `--test`: mean 0.5 m at 59 of 279 crest points, coast mode).

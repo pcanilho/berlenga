@@ -677,8 +677,8 @@ func _run_checks() -> void:
 		before.append(gen.get_height(q))
 	gen.detail_crest = crest_amount
 	# The noise is centred on its mean (raised as a whole it stood as needle spires on pointed summits), so where it
-	# acts it must both raise pinnacles and cut cols, by half a metre or more on average. A mean over every crest
-	# point only counted that old raise.
+	# acts it must both raise pinnacles and cut cols, by a third of a metre or more on average (only rocky crests with
+	# steep flanks get it). A mean over every crest point only counted that old raise.
 	var moved := 0.0
 	var acted := 0
 	var raised := 0
@@ -691,7 +691,7 @@ func _run_checks() -> void:
 				raised += 1
 	moved /= maxi(acted, 1)
 	var up_share := float(raised) / maxi(acted, 1)
-	check(acted >= 20 and moved > 0.5 and up_share > 0.2 and up_share < 0.8, "crest noise shapes the crests (mean %.1f m at %d of %d crest points, %d%% raised)" % [moved, acted, crest_pts.size(), roundi(100.0 * up_share)])
+	check(acted >= 20 and moved > 0.3 and up_share > 0.2 and up_share < 0.8, "crest noise shapes the crests (mean %.1f m at %d of %d crest points, %d%% raised)" % [moved, acted, crest_pts.size(), roundi(100.0 * up_share)])
 	# sample_heights gives the same ground as get_height.
 	var tile := gen.sample_heights(Vector2(-300, 200), 2.0, Vector2i(16, 8))
 	var tile_worst := 0.0

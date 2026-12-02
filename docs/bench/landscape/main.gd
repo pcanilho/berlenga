@@ -21,6 +21,7 @@ extends Node3D
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
 #   --ev100=auto|N  meter the still like a camera (incident meter, ISO 2720 C=250: EV100 = log2(E/2.5) for the
 #                   ground lux E); daylight at 100 klux (EV100 15.3) is the bench's unmetered exposure
+#   --ev-comp=EV    exposure compensation on top of the meter (a storm is shot about -0.8 EV under it)
 #   --rockfall=auto|x,z[,r]  a live PhysX rockfall with its dust where the camera looks (see _rockfall_cam)
 #   --rockfall-pick=ledge|block|ledge,block  with --rockfall=x,z,r: the biggest such cliff stone within r (the same each run)
 #   --rockfall-trace  with --rockfall: every 0.1 s the pieces, their speed, height over the ground and place in the frame
@@ -1658,9 +1659,10 @@ func _ready() -> void:
 				stack.append(ch)
 			if n is VisualInstance3D and n.is_visible_in_tree():
 				var bb: AABB = n.global_transform * n.get_aabb()
-				if bb.size.x < 3000.0 and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
+				var rock_mm: bool = n is MultiMeshInstance3D and n.has_meta("rock_library")
+				if bb.size.x < 3000.0 and not rock_mm and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
 					_log("  %s (%s) box %s" % [n.get_path(), n.get_class(), bb])
-				elif args.has("probe-ray") and bb.size.x < 3000.0 and bb.intersects_segment(o, hit):
+				elif args.has("probe-ray") and (bb.size.x < 3000.0 or rock_mm) and bb.intersects_segment(o, hit + dv * 4.0):
 					# --probe-ray: also what stands in front of the ground along the ray (a mesh above the ground).
 					var what := ""
 					if n is MeshInstance3D and n.mesh:
@@ -1670,11 +1672,32 @@ func _ready() -> void:
 						var lb := mm.mesh.get_aabb()
 						for k in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
 							var ib: AABB = n.global_transform * mm.get_instance_transform(k) * lb
-							if ib.intersects_segment(o, hit):
-								what += " [instance %d box %s]" % [k, ib]
+							if ib.intersects_segment(o, hit + dv * 4.0):
+								what += " [instance %d box %s%s]" % [k, ib, (" custom %s" % mm.get_instance_custom_data(k)) if mm.use_custom_data else ""]
 						if what == "":
 							continue
 						what = "mesh %s %s%s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, (" rock " + str(n.get_meta("rock_library"))) if n.has_meta("rock_library") else "", what]
+						if rock_mm:
+							# The stone's material and mesh: what its shading reads (scans, lichen, age, varnish).
+							var rm: Material = n.material_override
+							if rm is ShaderMaterial:
+								var ps := ""
+								for p in ["stone_scan", "cliff_match", "lichen_cover", "surface_age", "varnish", "varnish_wall", "moss_cover", "small_linear", "ground_blend", "ground_blend_height", "base_color", "rind_color", "speck_share"]:
+									ps += " %s=%s" % [p, str(rm.get_shader_parameter(p))]
+								_log("    rock material%s" % ps)
+							var arr: Array = mm.mesh.surface_get_arrays(0)
+							var cols = arr[Mesh.ARRAY_COLOR]
+							var cs := "no colours"
+							if cols is PackedColorArray and cols.size() > 0:
+								var lo := Color(1, 1, 1, 1)
+								var hi := Color(0, 0, 0, 0)
+								var sum := Color(0, 0, 0, 0)
+								for c in cols:
+									lo = Color(minf(lo.r, c.r), minf(lo.g, c.g), minf(lo.b, c.b), minf(lo.a, c.a))
+									hi = Color(maxf(hi.r, c.r), maxf(hi.g, c.g), maxf(hi.b, c.b), maxf(hi.a, c.a))
+									sum += c
+								cs = "colours %d min %s max %s mean %s" % [cols.size(), lo, hi, sum / cols.size()]
+							_log("    rock mesh: %d vertices, uv %s, uv2 %s, %s" % [arr[Mesh.ARRAY_VERTEX].size(), arr[Mesh.ARRAY_TEX_UV] != null, arr[Mesh.ARRAY_TEX_UV2] != null, cs])
 					_log("  on the ray: %s (%s) box %s %s" % [n.get_path(), n.get_class(), bb, what.left(600)])
 	if args.has("river-falls"):
 		for r in rivers:
@@ -2289,6 +2312,9 @@ func _apply_film_look(env: Environment) -> void:
 		var gain := pow(2.0, ev_ref - ev) / maxf(clock.get_exposure_multiplier(), 1.0)
 		env.tonemap_exposure *= gain
 		_log("film: metered EV100 %.2f (ground %.0f lux), tonemap exposure x%.2f -> %.2f" % [ev, e_lux, gain, env.tonemap_exposure])
+	if args.has("ev-comp"):
+		env.tonemap_exposure *= pow(2.0, float(args["ev-comp"]))
+		_log("film: exposure compensation %s EV, tonemap exposure %.2f" % [args["ev-comp"], env.tonemap_exposure])
 	if c != null and args.has("lens"):
 		var pa := CameraAttributesPhysical.new()
 		pa.frustum_near = c.near
@@ -3705,7 +3731,7 @@ func _build_weather() -> void:
 	env.pathtracing_sky_shader_enabled = true
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.pathtracing_enabled = not args.has("raster")
-	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens") or args.has("ev100"):
+	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens") or args.has("ev100") or args.has("ev-comp"):
 		_apply_film_look.call_deferred(env)
 	if args.has("raster") and args.get("aa", "1") != "0":
 		# Raster stills anti-aliased as a game would draw them: TAA over the frames before the shot (the camera
