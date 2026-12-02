@@ -35,6 +35,111 @@ int SpeciesMix::add_species(const Ref<PlantSpecies> &p_species, float p_frequenc
 	return entries.size() - 1;
 }
 
+void SpeciesMix::set_species_count(int p_count) {
+	ERR_FAIL_COND(p_count < 0);
+	if (p_count == entries.size()) {
+		return;
+	}
+	entries.resize(p_count);
+	notify_property_list_changed();
+	emit_changed();
+}
+
+void SpeciesMix::set_species(int p_index, const Ref<PlantSpecies> &p_species) {
+	ERR_FAIL_INDEX(p_index, entries.size());
+	entries.write[p_index].species = p_species;
+	emit_changed();
+}
+
+void SpeciesMix::set_frequency(int p_index, float p_frequency) {
+	ERR_FAIL_INDEX(p_index, entries.size());
+	entries.write[p_index].frequency = CLAMP(p_frequency, 0.0f, 1.0f);
+	emit_changed();
+}
+
+void SpeciesMix::set_clump_size(int p_index, float p_clump_size) {
+	ERR_FAIL_INDEX(p_index, entries.size());
+	entries.write[p_index].clump_size = MAX(p_clump_size, 0.0f);
+	emit_changed();
+}
+
+void SpeciesMix::set_source(int p_index, const String &p_source) {
+	ERR_FAIL_INDEX(p_index, entries.size());
+	entries.write[p_index].source = p_source;
+	emit_changed();
+}
+
+static bool _mix_entry_name(const StringName &p_name, int &r_index, String &r_what) {
+	const String name = p_name;
+	if (!name.begins_with("species_")) {
+		return false;
+	}
+	const int slash = name.find_char('/');
+	if (slash < 0) {
+		return false;
+	}
+	const String idx = name.substr(8, slash - 8);
+	if (!idx.is_valid_int()) {
+		return false;
+	}
+	r_index = idx.to_int();
+	r_what = name.substr(slash + 1);
+	return true;
+}
+
+bool SpeciesMix::_set(const StringName &p_name, const Variant &p_value) {
+	int i = 0;
+	String what;
+	if (!_mix_entry_name(p_name, i, what)) {
+		return false;
+	}
+	if (i < 0 || i >= entries.size()) {
+		return false;
+	}
+	if (what == "plant") {
+		set_species(i, p_value);
+	} else if (what == "frequency") {
+		set_frequency(i, p_value);
+	} else if (what == "clump_size") {
+		set_clump_size(i, p_value);
+	} else if (what == "source") {
+		set_source(i, p_value);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+bool SpeciesMix::_get(const StringName &p_name, Variant &r_ret) const {
+	int i = 0;
+	String what;
+	if (!_mix_entry_name(p_name, i, what) || i < 0 || i >= entries.size()) {
+		return false;
+	}
+	if (what == "plant") {
+		r_ret = entries[i].species;
+	} else if (what == "frequency") {
+		r_ret = entries[i].frequency;
+	} else if (what == "clump_size") {
+		r_ret = entries[i].clump_size;
+	} else if (what == "source") {
+		r_ret = entries[i].source;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+void SpeciesMix::_get_property_list(List<PropertyInfo> *p_list) const {
+	for (int i = 0; i < entries.size(); i++) {
+		const String pre = vformat("species_%d/", i);
+		p_list->push_back(PropertyInfo(Variant::OBJECT, pre + "plant", PROPERTY_HINT_RESOURCE_TYPE, "PlantSpecies"));
+		p_list->push_back(PropertyInfo(Variant::FLOAT, pre + "frequency", PROPERTY_HINT_RANGE, "0,1,0.001"));
+		p_list->push_back(PropertyInfo(Variant::FLOAT, pre + "clump_size", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"));
+		p_list->push_back(PropertyInfo(Variant::STRING, pre + "source"));
+	}
+}
+
 void SpeciesMix::clear() {
 	entries.clear();
 	emit_changed();
@@ -69,6 +174,9 @@ TypedArray<PlantSpecies> SpeciesMix::apply() {
 	TypedArray<PlantSpecies> out;
 	for (int i = 0; i < entries.size(); i++) {
 		const Entry &e = entries[i];
+		if (e.species.is_null()) {
+			continue; // An empty slot (being set up in the inspector).
+		}
 		// A species found everywhere (frequency 1) or with no clump size keeps its own placement.
 		if (e.frequency < 0.999f && e.clump_size > 0.0f) {
 			e.species->set_patch_scale(e.clump_size);
@@ -97,8 +205,10 @@ PackedFloat32Array SpeciesMix::get_placed_frequencies(const Node *p_field) const
 		all.push_back(field->get_placements(s));
 	}
 	for (int i = 0; i < entries.size(); i++) {
-		// A quarter of the clump size: cells as large as the patches nearly all touch one, whatever the cover.
-		const float cell = MAX(entries[i].clump_size * 0.25f, 0.5f);
+		// A quarter of the clump size: cells as large as the patches nearly all touch one, whatever the cover. But
+		// at least two of the species' spacings, or a sparse plant (one a metre) misses cells inside its patches.
+		const float spacing = entries[i].species.is_valid() ? entries[i].species->get_spacing() : 0.0f;
+		const float cell = MAX(MAX(entries[i].clump_size * 0.25f, 2.0f * spacing), 0.5f);
 		int si = -1;
 		for (int s = 0; s < list.size(); s++) {
 			if (Ref<PlantSpecies>(list[s]) == entries[i].species) {
@@ -148,7 +258,12 @@ float SpeciesMix::constancy_frequency(const String &p_class) {
 void SpeciesMix::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_species", "species", "frequency", "clump_size", "source"), &SpeciesMix::add_species, DEFVAL(String()));
 	ClassDB::bind_method(D_METHOD("clear"), &SpeciesMix::clear);
+	ClassDB::bind_method(D_METHOD("set_species_count", "count"), &SpeciesMix::set_species_count);
 	ClassDB::bind_method(D_METHOD("get_species_count"), &SpeciesMix::get_species_count);
+	ClassDB::bind_method(D_METHOD("set_species", "index", "species"), &SpeciesMix::set_species);
+	ClassDB::bind_method(D_METHOD("set_frequency", "index", "frequency"), &SpeciesMix::set_frequency);
+	ClassDB::bind_method(D_METHOD("set_clump_size", "index", "clump_size"), &SpeciesMix::set_clump_size);
+	ClassDB::bind_method(D_METHOD("set_source", "index", "source"), &SpeciesMix::set_source);
 	ClassDB::bind_method(D_METHOD("get_species", "index"), &SpeciesMix::get_species);
 	ClassDB::bind_method(D_METHOD("get_frequency", "index"), &SpeciesMix::get_frequency);
 	ClassDB::bind_method(D_METHOD("get_clump_size", "index"), &SpeciesMix::get_clump_size);
@@ -159,4 +274,5 @@ void SpeciesMix::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_placed_frequencies", "field"), &SpeciesMix::get_placed_frequencies);
 	ClassDB::bind_static_method("SpeciesMix", D_METHOD("constancy_frequency", "class"), &SpeciesMix::constancy_frequency);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "seed"), "set_seed", "get_seed");
+	ADD_ARRAY_COUNT("Species", "species_count", "set_species_count", "get_species_count", "species_");
 }

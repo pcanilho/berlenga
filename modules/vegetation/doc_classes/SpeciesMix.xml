@@ -56,7 +56,7 @@
 			<return type="PackedFloat32Array" />
 			<param index="0" name="field" type="Node" />
 			<description>
-				For each entry, the share of the ground [param field] (a [VegetationField3D]) placed it on: the share of cells a quarter of its clump size (at least 0.5 m) holding it, over the cells holding any plant. -1 for a species the field does not grow.
+				For each entry, the share of the ground [param field] (a [VegetationField3D]) placed it on: the share of cells a quarter of its clump size (at least two of its spacings and 0.5 m) holding it, over the cells holding any plant. -1 for a species the field does not grow.
 			</description>
 		</method>
 		<method name="get_source" qualifiers="const">
@@ -73,16 +73,45 @@
 				The species of the entry at [param index].
 			</description>
 		</method>
-		<method name="get_species_count" qualifiers="const">
-			<return type="int" />
+		<method name="set_clump_size">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="clump_size" type="float" />
 			<description>
-				The number of species.
+				Sets the patch size in metres of the entry at [param index].
+			</description>
+		</method>
+		<method name="set_frequency">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="frequency" type="float" />
+			<description>
+				Sets the share of the ground (0 to 1) of the entry at [param index].
+			</description>
+		</method>
+		<method name="set_source">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="source" type="String" />
+			<description>
+				Sets the survey the share of the entry at [param index] comes from.
+			</description>
+		</method>
+		<method name="set_species">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="species" type="PlantSpecies" />
+			<description>
+				Sets the species of the entry at [param index].
 			</description>
 		</method>
 	</methods>
 	<members>
 		<member name="seed" type="int" setter="set_seed" getter="get_seed" default="0">
 			Seeds the species' patches, so two mixes with the same species and seed place the same patches.
+		</member>
+		<member name="species_count" type="int" setter="set_species_count" getter="get_species_count" default="0">
+			The number of species. Each entry is stored as [code]species_N/plant[/code], [code]frequency[/code], [code]clump_size[/code] and [code]source[/code], so a mix keeps its entries when saved.
 		</member>
 	</members>
 </class>
