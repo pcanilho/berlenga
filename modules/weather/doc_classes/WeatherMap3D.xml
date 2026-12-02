@@ -189,6 +189,16 @@
 				The eddy field's velocity per unit spread at [param q] (a position in eddy sizes), [param height_over_size] eddy sizes over the ground: curl noise (Bridson et al. 2007), divergence free, 0 at the ground and above four sizes. [method get_wind_at] adds it scaled by [member eddy_strength] and the gusts' sigma_u.
 			</description>
 		</method>
+		<method name="find_sun_behind_cloud" qualifiers="const">
+			<return type="Vector2" />
+			<param index="0" name="eye" type="Vector3" />
+			<param index="1" name="view_dir" type="Vector3" />
+			<param index="2" name="heading_range_deg" type="Vector2" />
+			<param index="3" name="elevation_range_deg" type="Vector2" />
+			<description>
+				A sun direction behind the cloud, as [code]Vector2(heading, elevation)[/code] in degrees: heading right of [param view_dir] (its horizontal part), elevation up. Over a 2 by 1 degree grid of [param heading_range_deg] and [param elevation_range_deg], it keeps the direction whose ray from [param eye] crosses the cloud base ([method get_cloud_base_now]) where [method get_cloud_cover_at] is thickest, so the eye stands in that cloud's shadow with its glow ahead.
+			</description>
+		</method>
 		<method name="get_boundary_layer_now" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -1369,6 +1379,9 @@
 		<member name="eddy_strength" type="float" setter="set_eddy_strength" getter="get_eddy_strength" default="1.0">
 			Scale on the eddies' measured share of sigma_u ([method get_eddy_share]): at 1 the Kaimal gust waves stop at wavelengths of two [member eddy_size] and the eddies carry the spectrum's variance past them, so the turbulence totals sigma_u = 2.4 u* as measured (Panofsky and Dutton 1984). 0 turns the eddies off and gives the waves the whole spectrum.
 		</member>
+		<member name="editor_preview" type="bool" setter="set_editor_preview" getter="is_editor_preview" default="true">
+			In the editor, lay the weather's cells out once when the node is ready and again when a setting changes (checked twice a second), snapped to the settings round the editor's camera, so [method get_cloud_cover_at], [method find_sun_behind_cloud] and the other reads answer in the editor as in the game. No time passes in the editor, so nothing eases or moves.
+		</member>
 		<member name="far_layers" type="bool" setter="set_far_layers" getter="get_far_layers" default="true">
 			If [code]true[/code], the map-wide haze layers that fall off with height (blowing snow and other ground layers pushed with [method set_precipitation_extinction], and the [member ground_mist]) go on past the volumetric fog's reach as the environment's exponential height fog ([member Environment.fog_height_falloff], from [member Environment.fog_height_start] at that reach): a ground mist thins near the camera and thickens toward the horizon instead of stopping where the volumetric fog ends. The [member aerosol_haze] stays out: its scale height of about a kilometre cannot share one exponential with layers metres deep, and the sky carries it past the volumetric fog. Left alone if the environment has a height fog of its own.
 		</member>
@@ -1386,6 +1399,9 @@
 		</member>
 		<member name="ground_mist_depth" type="float" setter="set_ground_mist_depth" getter="get_ground_mist_depth" default="2.0">
 			The layer's mean depth (m) over level ground, fully formed (the WMO's shallow fog is under 2 m).
+		</member>
+		<member name="ground_mist_pixel_distance" type="float" setter="set_ground_mist_pixel_distance" getter="get_ground_mist_pixel_distance" default="3000.0">
+			Within this distance from the camera the mist is ray marched per pixel, so the banks' edges and wisps stay sharp (see [member FogVolume.pixel_distance]); past it the volumetric fog's froxels draw it. [code]0.0[/code] leaves it all to the froxels.
 		</member>
 		<member name="ground_mist_override" type="float" setter="set_ground_mist_override" getter="get_ground_mist_override" default="-1.0">
 			Forces the mist's amount, [code]0.0[/code] to [code]1.0[/code]. Below [code]0.0[/code] it follows the weather.

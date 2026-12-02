@@ -36,6 +36,7 @@
 #include "core/os/mutex.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/paged_array.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/gradient.h"
@@ -193,6 +194,10 @@ private:
 	// Stats.
 	double stat_start_ms = 0.0;
 	double stat_step_ms = 0.0;
+	uint32_t stat_active_blocks = 0; // after the last step (step_mutex)
+	// No source and no block: the grid neither steps nor draws until a source comes back (an old plume, faded,
+	// cost a full step and draw every frame: seconds a frame on a software GPU).
+	SafeFlag idle;
 	uint64_t stat_render_calls = 0;
 	uint64_t stat_render_outputs = 0;
 	int64_t stat_readback_bytes = 0;
@@ -313,6 +318,8 @@ protected:
 public:
 	void set_cell_size(float p_v) { cell_size = MAX(p_v, 0.005f); }
 	float get_cell_size() const { return cell_size; }
+	// Drops all the gas at once (the grid is made again, empty): an owner's plume that has gone out of anyone's view.
+	void clear_gas();
 	void set_max_blocks(int p_v);
 	int get_max_blocks() const { return max_blocks; }
 	void set_buoyancy(float p_v) { buoyancy = p_v; }

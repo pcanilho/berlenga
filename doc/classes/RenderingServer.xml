@@ -111,6 +111,14 @@
 				[/codeblock]
 			</description>
 		</method>
+		<method name="camera_attributes_set_natural_vignetting">
+			<return type="void" />
+			<param index="0" name="camera_attributes" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				Turns the lens's natural cos⁴ falloff toward the image corners on or off (see [member CameraAttributes.natural_vignetting]).
+			</description>
+		</method>
 		<method name="camera_attributes_set_night_vision">
 			<return type="void" />
 			<param index="0" name="camera_attributes" type="RID" />
@@ -1637,6 +1645,14 @@
 			<param index="1" name="material" type="RID" />
 			<description>
 				Sets the [Material] of the fog volume. Can be either a [FogMaterial] or a custom [ShaderMaterial].
+			</description>
+		</method>
+		<method name="fog_volume_set_pixel_distance">
+			<return type="void" />
+			<param index="0" name="fog_volume" type="RID" />
+			<param index="1" name="distance" type="float" />
+			<description>
+				Sets the distance from the camera within which the fog volume is ray marched per pixel instead of drawn in the volumetric fog's froxels. See [member FogVolume.pixel_distance].
 			</description>
 		</method>
 		<method name="fog_volume_set_shape">

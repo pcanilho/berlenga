@@ -20,6 +20,8 @@ extends Node3D
 #   --grass-density=N  blades per m2 of the tall grass near the camera (default: the field's, 120)
 #   --sun-yaw=D      sun heading in degrees (default 150, against the light; -30 lights the view from behind)
 #   --sun-elev=D     sun elevation in degrees (default 28)
+#   --sun-right=D    with --bamboo-shot: the sun's heading right of the view (default: behind the thickest cloud 22 to
+#                    50 degrees right and 12 to 22 up, where the clip's glow is)
 #   --ambient=K      the sky light's energy times K
 #   --sun-energy=E   the sun's energy (1; a scene's may be brighter)
 #   --shadow-max=M   the sun's shadow distance (default 100; a landscape's is thousands of metres)
@@ -162,6 +164,7 @@ var flood := Vector2(-1, 10) # --flood: metres over the pond, days since
 var season_map: WeatherMap3D
 var bench_season := {}
 var fog := false # --fog: PlantGenerator.make_flowering_grasses in the meadow.
+var bamboo_mix: SpeciesMix # The shot's sward mix, to report placed against measured.
 var bamboo_shot := false # --bamboo-shot: the bamboo meadow test shot (see the header).
 var bamboo := false # --bamboo: PlantGenerator.make_bamboo groves in the meadow, with LeafFall3D tearing their leaves off.
 var cam: Camera3D
@@ -185,6 +188,9 @@ var grass_density := 0.0
 var gpu_fill := true
 var sun_yaw := 150.0
 var sun_elev := 28.0
+var sun_elev_set := false
+var sun_right_set := false
+var sun_right := 22.0 # --sun-right=D: with --bamboo-shot, the sun's heading right of the view.
 var sun_node: DirectionalLight3D
 var forest_in := false
 var stand := "beech"
@@ -424,7 +430,12 @@ func _ready() -> void:
 		elif a.begins_with("--grass-density="): grass_density = float(a.substr(16))
 		elif a == "--cpu-fill": gpu_fill = false
 		elif a.begins_with("--sun-yaw="): sun_yaw = float(a.substr(10))
-		elif a.begins_with("--sun-elev="): sun_elev = float(a.substr(11))
+		elif a.begins_with("--sun-elev="):
+			sun_elev = float(a.substr(11))
+			sun_elev_set = true
+		elif a.begins_with("--sun-right="):
+			sun_right = float(a.substr(12))
+			sun_right_set = true
 		elif a.begins_with("--litter-wind="):
 			var lw := a.substr(14).split(",")
 			litter_wind = Vector2(float(lw[0]), float(lw[1]))
@@ -548,9 +559,10 @@ func _ready() -> void:
 		grass.blade_height = Vector2(0.05, 0.14) # Grazed pasture: bracken stands over a short sward.
 	if bamboo_shot:
 		# The reference's sward: a tall rank meadow of long arching leaves, the camera at 0.5 m inside it (cogon
-		# grass, Imperata cylindrica: leaves 3 to 100 cm by 2 to 20 mm, culms to 1.2 m; Kew GrassBase).
+		# grass, Imperata cylindrica: leaves 3 to 100 cm by 2 to 20 mm, culms to 1.2 m, Kew GrassBase; basal leaves
+		# 1 to 2 cm wide, plants to 1 m, Howard 2005, USDA FEIS).
 		grass.blade_height = Vector2(0.3, 0.8)
-		grass.blade_width = 0.011
+		grass.blade_width = 0.015
 		grass.blade_arch = 0.75
 		grass.lean = 0.55
 		grass.blade_segments = 6
@@ -780,7 +792,9 @@ func _ready() -> void:
 		WorldContracts.set_weather(StormWeather.new())
 		grass.advance_lodging.call_deferred(storm_hours * 3600.0)
 	if weather:
-		var wm := WeatherMap3D.new()
+		# One weather system: with --day the season's map is the weather too (two maps drew two cloud decks, the
+		# sky from one and the sun's cloud shadow from the other).
+		var wm: WeatherMap3D = season_map if season_map else WeatherMap3D.new()
 		wm.wind_speed = wind.length()
 		if bamboo_shot:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
@@ -801,7 +815,10 @@ func _ready() -> void:
 			wm.rain_curtains = false # No rain in the clip: the deck's showers stay off the shot's air.
 			if OS.get_environment("GRASS_DIAG").contains("noaerosol"):
 				wm.aerosol_haze = false
-		add_child(wm)
+		if wm != season_map:
+			add_child(wm)
+		else:
+			wm.snap_to_settings() # Already running for the season: take the weather now, not over its 10 min easing.
 
 	# Soil, tinted towards the grass where grass grows (GrassField3D.get_ground_shader_code()).
 	var gm := ShaderMaterial.new()
@@ -886,8 +903,8 @@ void fragment() {
 	if bamboo_shot:
 		# The sun low ahead and to the right (the view looks toward +x, +z on its right): the greens lit from the
 		# side, a bright horizon under a dark sky.
-		sun_yaw = 65.0
-		sun_elev = 30.0
+		sun_yaw = 65.0 # Turned to the view once the eye is placed (below).
+		sun_elev = 17.0 if not sun_elev_set else sun_elev
 		# The storm sky: the engine's weather sky, heavy cover, drawn whole each frame (no reprojection to settle).
 		var ws := WeatherSkyMaterial.new()
 		ws.cloud_reprojection = false
@@ -907,12 +924,15 @@ void fragment() {
 		env.fog_sun_scatter = 0.15
 		if OS.get_environment("GRASS_DIAG").contains("nofog"):
 			env.fog_enabled = false
-		# The grade: a little more contrast, a little less saturation. No colour ramp: a per-channel 1D ramp pulled
-		# the greens to teal (the clip's grass stays yellow-green under its blue sky).
-		env.adjustment_enabled = true
-		env.adjustment_brightness = 1.0
-		env.adjustment_contrast = 1.15
-		env.adjustment_saturation = 0.9
+		# The grade: the reference clip's own colour, by statistics transfer (Reinhard, Ashikhmin, Gooch and Shirley
+		# 2001, "Color Transfer between Images", IEEE CG&A 21(5)): each channel of the shot's l-alpha-beta (log LMS,
+		# decorrelated) moved to the clip's mean and standard deviation. The light underneath stays physical; this is
+		# the camera's grade only, and also carries the clip's exposure (the l channel is log luminance). Two swatches
+		# (sky and foliage), as the paper's section 4 (constants by _reference_grade()).
+		# GRASS_DIAG=nograde renders without it, to measure the shot's own statistics (grade_stats.py prints both).
+		if not OS.get_environment("GRASS_DIAG").contains("nograde"):
+			env.adjustment_enabled = true
+			env.adjustment_color_correction = _reference_grade()
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -939,6 +959,13 @@ void fragment() {
 	if OS.get_environment("GRASS_DIAG").contains("bounce0"):
 		env.pathtracing_max_bounces = 0
 	add_child(sun)
+	if bamboo_shot and weather:
+		# The deck's shadow on the land (WeatherMap3D.sun_light: the sun's projector): the reference's sun is behind
+		# the cloud, the sward round the eye under its shadow, lit by the sky alone. Without it the sun lit the meadow
+		# through the deck.
+		for wn in get_children():
+			if wn is WeatherMap3D:
+				wn.sun_light = wn.get_path_to(sun)
 	# Movers: a ball (radius from its SphereShape3D) and a walker (radius from its meta).
 	ball = StaticBody3D.new()
 	var bcs := CollisionShape3D.new()
@@ -1715,8 +1742,78 @@ func _cover_biome() -> Biome:
 			# The reference clip's meadow: groves all round it, one long arching sward and low herbs under it, no tall
 			# flowers standing out of it.
 			(bam[0] as PlantSpecies).patch_cover = 0.45
-			b.species = [plantain, clover]
-		b.species = bam + b.species
+			# The sward's plants by how often a survey finds them (SpeciesMix): grassland dominated by cogon grass, the
+			# shot's sward, on 112 stands in Hyogo (Ishida, Ema and Kuroda 2022, Vegetation Science 39:93, Table 2,
+			# type A1): silver grass and mugwort V; horsetail and loosestrife IV; cinquefoil, paspalum, yellow sorrel,
+			# violets, goldenrod and bush clover III; plantain r. Each on its own patches (cogon grass, the sward
+			# itself, is the blade field). Clumps 4 m: the survey's stands are not sized in it (drawn).
+			var silver := PlantSpecies.new()
+			silver.meshes = _variants(PlantGenerator.PRESET_SILVER_GRASS, 3)
+			# A clump of 29 to 43 tillers (Front. Plant Sci. 7:802) where a stand holds about 40 tillers a square metre
+			# (natural Miscanthus stands, measured for M. sacchariflorus x lutarioriparius, PMC9885154): a clump a metre.
+			silver.spacing = 1.0
+			silver.footprint = 0.3
+			silver.density = 0.9
+			# Kept short: these levee grasslands are mown several times a year and stand about 0.5 m tall (Ema et
+			# al. 2021, cited by Ishida et al. 2022 p. 96), against more than 1 m for uncut silver-grass meadow
+			# (Itow 1974). The clumps are built 1.1 to 2.4 m tall, so a third to two fifths: 0.4 to 0.9 m.
+			silver.scale_range = Vector2(0.33, 0.4)
+			silver.visibility_range = 60.0
+			var violet := PlantSpecies.new()
+			violet.meshes = _variants(PlantGenerator.PRESET_VIOLET, 3)
+			violet.spacing = 0.3
+			violet.footprint = 0.05
+			violet.density = 0.7
+			violet.visibility_range = 10.0
+			# Mugwort, cut with the sward like the silver grass: 0.6 to 1.9 m stems (Flora of North America) at two
+			# fifths, about 0.5 m. Ramets 30 to 55 a square metre (Barney et al. 2005), two to four a plant.
+			var mugwort := PlantSpecies.new()
+			mugwort.meshes = _variants(PlantGenerator.PRESET_MUGWORT, 3)
+			mugwort.spacing = 0.3
+			mugwort.footprint = 0.1
+			mugwort.density = 0.9
+			mugwort.scale_range = Vector2(0.37, 0.45)
+			mugwort.visibility_range = 25.0
+			# Field horsetail's green shoots, under the cut height already (15 to 60 cm). Fields hold 180 to 280
+			# shoots a square metre (Pratt et al. 2024); a grassland less: about 90 here (one to three a plant at
+			# 0.15 m, drawn), and only near the eye, where the thin whorls show.
+			var horsetail := PlantSpecies.new()
+			horsetail.meshes = _variants(PlantGenerator.PRESET_HORSETAIL, 3)
+			horsetail.spacing = 0.15
+			horsetail.footprint = 0.0
+			horsetail.density = 0.9
+			horsetail.visibility_range = 7.0
+			# The survey's other herbs, sized from Flora of China (goldenrod: Jang, Yang and Oh 2012). The upright ones
+			# cut to the sward's 0.5 m like the silver grass; spacings and densities not found (drawn).
+			var herbs := []
+			for h in [[PlantGenerator.PRESET_LOOSESTRIFE, 0.25, Vector2(1, 1), 12.0, "IV", "Lysimachia japonica"],
+					[PlantGenerator.PRESET_CINQUEFOIL, 0.3, Vector2(1, 1), 12.0, "III", "Potentilla freyniana"],
+					[PlantGenerator.PRESET_PASPALUM, 0.3, Vector2(0.5, 0.7), 25.0, "III", "Paspalum thunbergii"],
+					[PlantGenerator.PRESET_YELLOW_SORREL, 0.3, Vector2(1, 1), 10.0, "III", "Oxalis corniculata"],
+					[PlantGenerator.PRESET_GOLDENROD, 0.4, Vector2(0.45, 0.6), 25.0, "III", "Solidago virgaurea"],
+					[PlantGenerator.PRESET_BUSH_CLOVER, 0.6, Vector2(1, 1), 12.0, "III", "Lespedeza pilosa"]]:
+				var hs := PlantSpecies.new()
+				hs.meshes = _variants(h[0], 3)
+				hs.spacing = h[1]
+				hs.footprint = 0.05
+				hs.density = 0.8
+				hs.scale_range = h[2]
+				hs.visibility_range = h[3]
+				herbs.append([hs, h[4], h[5]])
+			var mix := SpeciesMix.new()
+			mix.seed = 3100
+			mix.add_species(silver, SpeciesMix.constancy_frequency("V"), 4.0, "Ishida et al. 2022, Veg. Sci. 39:93, Table 2 (A1)")
+			mix.add_species(mugwort, SpeciesMix.constancy_frequency("V"), 4.0, "Ishida et al. 2022 (Artemisia indica)")
+			mix.add_species(horsetail, SpeciesMix.constancy_frequency("IV"), 4.0, "Ishida et al. 2022 (Equisetum arvense)")
+			for h in herbs:
+				mix.add_species(h[0], SpeciesMix.constancy_frequency(h[1]), 4.0, "Ishida et al. 2022 (%s)" % h[2])
+			mix.add_species(violet, SpeciesMix.constancy_frequency("III"), 4.0, "Ishida et al. 2022 (Viola grypoceras)")
+			mix.add_species(plantain, SpeciesMix.constancy_frequency("r"), 4.0, "Ishida et al. 2022 (Plantago asiatica)")
+			b.species = Array(mix.apply())
+			bamboo_mix = mix
+		# The groves' lit edges: their shrub mantle (PlantGenerator.make_bamboo_edge), after the culms' patches are set.
+		var edge: Array = PlantGenerator.make_bamboo_edge(bam[0], 3, not notex, bench_season)
+		b.species = bam + edge + b.species
 	if graze >= 0.0:
 		# Deer grazing (PlantSpecies.RULE_BROWSE, as make_floor's sets): the tall grasses and palatable herbs go where
 		# the pressure is high; rosettes (plantain, clover, sedge) and the unpalatable nettle, dock and thistle stay.
@@ -3237,54 +3334,141 @@ func _process(dt: float) -> void:
 					var at2 := Vector2(edge.x - 3.5, edge.z + 2.2)
 					var look2 := Vector2(1.0, -0.3).normalized()
 					var best_far := -1
-					# The eye out in the meadow beside the grove (no culm within 1.8 m: one beside the lens sweeps its crown
-					# across the view), the edge culm 3 to 5 m off and 15 degrees left of the view.
-					var cells := {} # Culms by 2 m cell: the clearance test first, the full search only where it passes.
+					# The reference's framing, measured from its frames: a grove wall fills the left 40 percent of the
+					# frame from the lens out, the meadow opens on the right 60 percent to trees 25 to 70 m off, and the
+					# wind blows across the view out of the grove (torn leaves cross the sky left to right). So the eye
+					# stands in the meadow 2.5 to 4 m right of a grove's edge culm (3.5 to 6.5 m, clear of its shrub mantle, when it has one; the shrubs close the left side too), looking within 25 degrees of square to
+					# the wind (the wind, +x, is the view's right), and the candidate whose grove covers most of the left
+					# 40 percent (2-degree bins of the frame's width, culms 2 to 15 m off, so their stems stand in the frame) with the right 60 percent clear
+					# to 25 m wins; trees across the meadow break ties.
+					var cells := {} # Culms by 2 m cell: the clearance test first, the scoring only where it passes.
 					for r in bn:
 						var ck := Vector2i(floori(r.x / 2.0), floori(r.z / 2.0))
 						if not cells.has(ck):
 							cells[ck] = []
 						cells[ck].append(Vector2(r.x, r.z))
-					for need in [15, 0]:
-						for qi in bn.size():
-							var q: Vector3 = bn[qi]
-							for dist in [4.0, 3.0, 5.0]:
-								for yaw in [-15.0, 0.0, 15.0, -30.0, 30.0, -45.0, 45.0]:
-									var lk: Vector2 = Vector2(1.0, 0.0).rotated(deg_to_rad(float(yaw)))
-									var to_q: Vector2 = lk.rotated(deg_to_rad(-15.0)) # 15 degrees left of the view (-z is left of +x).
-									var cand: Vector2 = Vector2(q.x, q.z) - to_q * float(dist)
-									var clear := true
-									var cc := Vector2i(floori(cand.x / 2.0), floori(cand.y / 2.0))
-									for gx in range(-1, 2):
-										for gz in range(-1, 2):
-											for r2 in cells.get(cc + Vector2i(gx, gz), []):
-												if (r2 as Vector2).distance_to(cand) < 1.8:
-													clear = false
-									if not clear:
+					var half_w := rad_to_deg(atan(tan(deg_to_rad(36.0)) * 324.0 / 576.0)) # The portrait frame's half width.
+					var split := -half_w + 0.8 * half_w # The left 40 percent ends here.
+					var best_score := -1e9
+					var best_rise := 0.0
+					# The groves' shrub mantle (make_bamboo_edge) is a band about 5 m either side of the edge: the eye
+					# stands out of it in the meadow, so the shrubs and culms make the wall at the left.
+					var mantle := false
+					var shrubs: Array = [] # The mantle's shrubs within 110 m of the eye.
+					var shrub_cells := {}
+					for si in cover.biome.species.size():
+						if (cover.biome.species[si] as PlantSpecies).has_meta("grove_edge"):
+							mantle = true
+							for r in cover.get_placements(si):
+								if Vector2(r.x - cam.global_position.x, r.z - cam.global_position.z).length() < 110.0:
+									shrubs.append(r)
+									var sk := Vector2i(floori(r.x / 2.0), floori(r.z / 2.0))
+									if not shrub_cells.has(sk):
+										shrub_cells[sk] = []
+									shrub_cells[sk].append(Vector2(r.x, r.z))
+					for qi in mini(bn.size(), 600):
+						var q: Vector3 = bn[qi]
+						for dist in ([3.5, 5.0, 6.5] if mantle else [2.5, 3.2, 4.0]):
+							for yaw in [-90.0, -80.0, -100.0, -70.0, -110.0]:
+								var lk: Vector2 = Vector2(1.0, 0.0).rotated(deg_to_rad(float(yaw)))
+								var right: Vector2 = Vector2(-lk.y, lk.x)
+								var cand: Vector2 = Vector2(q.x, q.z) + right * float(dist) - lk * 1.0
+								var clear := true
+								var cc := Vector2i(floori(cand.x / 2.0), floori(cand.y / 2.0))
+								for gx in range(-1, 2):
+									for gz in range(-1, 2):
+										for r2 in cells.get(cc + Vector2i(gx, gz), []):
+											if (r2 as Vector2).distance_to(cand) < 1.8:
+												clear = false
+								for gx in range(-1, 2):
+									for gz in range(-1, 2):
+										for r2 in shrub_cells.get(cc + Vector2i(gx, gz), []):
+											if (r2 as Vector2).distance_to(cand) < 1.5:
+												clear = false
+								# No pond in the open right side within 40 m: the reference looks over meadow to the trees.
+								for wa in [split + 2.0, (split + half_w) * 0.5, half_w - 2.0]:
+									var wdir: Vector2 = lk.rotated(deg_to_rad(float(wa)))
+									for wd in range(4, 44, 4):
+										var wp: Vector2 = cand + wdir * float(wd)
+										if not river and not farmland and height(wp.x, wp.y) < -0.5:
+											clear = false
+								if not clear:
+									continue
+								# The mantle's shrubs: they close the left side like the culms, and none may stand in
+								# the open right side within 12 m.
+								for r in shrubs:
+									var srel: Vector2 = Vector2(r.x, r.z) - cand
+									var sah: float = srel.dot(lk)
+									if sah < 0.5 or sah > 40.0:
 										continue
-									var ok := true
-									var far := 0
-									for r in bn:
-										var rel: Vector2 = Vector2(r.x, r.z) - cand
-										var ahead: float = rel.dot(lk)
-										var lat: float = absf(rel.dot(Vector2(-lk.y, lk.x)))
-										if rel.length() < 1.8 or (ahead > 0.2 and ahead < 3.0 and lat < 0.25 + 0.3 * ahead) or (ahead > 6.0 and ahead < 22.0 and lat < 0.15 * ahead):
-											ok = false
-											break
-										if ahead > 25.0 and ahead < 70.0 and lat < 0.2 * ahead:
-											far += 1
-									if ok and far >= need:
-										edge = q
-										at2 = cand
-										look2 = lk
-										best_far = far
+									var sang: float = rad_to_deg(atan2(srel.dot(right), sah))
+									var sdd: float = srel.length()
+									if sang > split and sang < half_w and sdd < 12.0:
+										clear = false
 										break
-								if best_far >= 0:
-									break
-							if best_far >= 0:
-								break
-						if best_far >= 0:
-							break
+								if not clear:
+									continue
+								var bins := {}
+								var blocked := false
+								var far := 0
+								for r in bn:
+									var rel: Vector2 = Vector2(r.x, r.z) - cand
+									var ahead: float = rel.dot(lk)
+									if ahead < 0.5 or ahead > 70.0:
+										continue
+									var side: float = rel.dot(right)
+									var ang: float = rad_to_deg(atan2(side, ahead))
+									var dd: float = rel.length()
+									if ang > split and ang < half_w and dd < 25.0:
+										blocked = true
+										break
+									if ang >= -half_w and ang <= split and dd > 2.0 and dd < 15.0:
+										# A crown about 1.5 m across covers this many 2-degree bins.
+										var w: int = maxi(1, int(rad_to_deg(atan(0.75 / dd)) / 1.0))
+										var b0: int = int((ang + half_w) / 2.0)
+										for k in range(maxi(b0 - w, 0), mini(b0 + w + 1, int(ceil((split + half_w) / 2.0)))):
+											bins[k] = true
+									if ang > split and ang < half_w and dd > 25.0 and dd < 70.0:
+										far += 1
+								if blocked:
+									continue
+								for r in shrubs:
+									var srel2: Vector2 = Vector2(r.x, r.z) - cand
+									var sah2: float = srel2.dot(lk)
+									if sah2 < 0.5 or sah2 > 40.0:
+										continue
+									var sang2: float = rad_to_deg(atan2(srel2.dot(right), sah2))
+									var sdd2: float = srel2.length()
+									if sang2 >= -half_w and sang2 <= split and sdd2 > 1.5:
+										var sw: int = maxi(1, int(rad_to_deg(atan(1.0 / sdd2)) / 1.0))
+										var sb0: int = int((sang2 + half_w) / 2.0)
+										for k in range(maxi(sb0 - sw, 0), mini(sb0 + sw + 1, int(ceil((split + half_w) / 2.0)))):
+											bins[k] = true
+								var cover_left: float = float(bins.size()) / ceil((split + half_w) / 2.0)
+								var score: float = minf(cover_left, 1.0) * 100.0 + minf(far, 30)
+								# The meadow rises to the right: in the clip (frame r0330) the sward's skyline climbs from
+								# 318 px at the frame's centre to 290 px at its right edge, 3.5 degrees over the 22 degrees
+								# out to it. The ground's own skyline here, 2 to 60 m out, against that rise.
+								var eye_y: float = height(cand.x, cand.y) + 0.5
+								var sky_at := func(deg: float) -> float:
+									var dirv: Vector2 = lk.rotated(deg_to_rad(deg))
+									var top := -90.0
+									for sd2 in range(2, 61, 2):
+										var sp: Vector2 = cand + dirv * float(sd2)
+										top = maxf(top, rad_to_deg(atan2(height(sp.x, sp.y) - eye_y, float(sd2))))
+									return top
+								var rise: float = sky_at.call(22.0) - sky_at.call(0.0)
+								# A tie-breaker only (at most a few points): weighed harder, it traded the left wall of culms
+								# for a slope beside a lone shrub, the bench's ground having little relief by its groves.
+								score -= 1.5 * minf(absf(rise - 3.5), 3.5)
+								if score > best_score:
+									best_score = score
+									edge = q
+									at2 = cand
+									look2 = lk
+									best_far = far
+									best_rise = rise
+					print("GRASS_BAMBOO_FRAME left-wall cover score %.0f, skyline rise to the right %.1f deg (clip 3.5)" % [best_score, best_rise])
 					print("GRASS_BAMBOO_EDGE %d culms of a grove across the meadow" % best_far)
 					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.5, at2.y)
 					cam.look_at(cam.global_position + Vector3(look2.x, 0.22 * 1.044, look2.y))
@@ -3293,6 +3477,31 @@ func _process(dt: float) -> void:
 					if wenv and wenv.fog_enabled:
 						wenv.fog_height = height(at2.x, at2.y) - 0.2
 					cam.fov = 72.0
+					# The sun where the reference's glow is: its brightest sky (61 px mean, frame r0330) sits at the
+					# frame's right edge, 4.8 degrees over the centre of a 72 degree frame pitched up 12.4, so about
+					# 17 degrees up and 22 or more to the right of the view: a low sun ahead, the sward seen from its
+					# shaded side. GRASS_SUN_FREE=1 keeps the fixed sun.
+					if sun_node and OS.get_environment("GRASS_SUN_FREE") != "1":
+						var fw := Vector2(look2.x, look2.y).normalized()
+						var rt := Vector2(-fw.y, fw.x)
+						# The glow is the sun behind the deck: among the headings the frame allows (its edge, 22 degrees,
+						# out to 50) and 12 to 22 degrees up, the one whose ray meets the thickest cloud where it crosses
+						# the deck's base (WeatherMap3D.find_sun_behind_cloud), so the eye stands in the deck's shadow as the
+						# clip's does (unless --sun-right or --sun-elev was given).
+						var wmap: WeatherMap3D = null
+						for wn in get_children():
+							if wn is WeatherMap3D:
+								wmap = wn
+						if wmap and not sun_elev_set and not sun_right_set:
+							var hs := wmap.find_sun_behind_cloud(cam.global_position, Vector3(fw.x, 0.0, fw.y), Vector2(22, 50), Vector2(12, 22))
+							sun_right = hs.x
+							sun_elev = hs.y
+							var sd0 := fw * cos(deg_to_rad(hs.x)) + rt * sin(deg_to_rad(hs.x))
+							var run0 := maxf(wmap.get_cloud_base_now() - cam.global_position.y, 1.0) / tan(deg_to_rad(hs.y))
+							print("GRASS_BAMBOO_SUN behind cover %.2f" % wmap.get_cloud_cover_at(cam.global_position + Vector3(sd0.x, 0.0, sd0.y) * run0))
+						var sd := fw * cos(deg_to_rad(sun_right)) + rt * sin(deg_to_rad(sun_right))
+						sun_node.rotation_degrees = Vector3(-sun_elev, rad_to_deg(atan2(sd.x, sd.y)), 0)
+						print("GRASS_BAMBOO_SUN %.0f deg up, %.0f deg right of the view" % [sun_elev, sun_right])
 					# What the view holds of the groves: culm tops (5 m up) in the frame, by distance.
 					var seen := [0, 0, 0]
 					for q in bn:
@@ -3303,15 +3512,21 @@ func _process(dt: float) -> void:
 							if dd > 30.0 and OS.get_environment("GRASS_DIAG").contains("bamboo"):
 								print("GRASS_BAMBOO_FAR %.0f m at %s" % [dd, cam.unproject_position(top)])
 					print("GRASS_BAMBOO_VIEW eye %s edge %s culm tops in frame: %d under 10 m, %d 10-30 m, %d past 30 m" % [cam.global_position, edge, seen[0], seen[1], seen[2]])
-					# Depth of field: the near grass and the far meadow soft (the clip's lens).
+					# Depth of field: the near grass and the far meadow soft. The clip's clouds keep finer detail (band-pass
+					# 1-2 px energy 0.0123 in r0330's sky; ours 0.0030 with the far blur, 0.0079 without), but without it
+					# the cloud march's stair steps show along the deck's lower edge, so the blur stays until the clouds
+					# thread removes them. GRASS_DIAG=nofardof renders without it.
 					var ca := CameraAttributesPractical.new()
 					ca.dof_blur_near_enabled = true
 					ca.dof_blur_near_distance = 0.6
 					ca.dof_blur_near_transition = 0.5
-					ca.dof_blur_far_enabled = true
+					ca.dof_blur_far_enabled = not OS.get_environment("GRASS_DIAG").contains("nofardof")
 					ca.dof_blur_far_distance = 40.0 # The grove across the meadow soft but legible, as the clip's tree mass.
 					ca.dof_blur_far_transition = 40.0
 					ca.dof_blur_amount = 0.08
+					# The lens's own falloff to the corners (CameraAttributes.natural_vignetting, cos^4 of the field angle):
+					# the clip's corners are 0.4 of its centre, a real lens's natural falloff and its sensor's.
+					ca.natural_vignetting = true
 					cam.attributes = ca
 				elif OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
 					var best: Vector3 = bp[0]
@@ -3461,11 +3676,23 @@ func _process(dt: float) -> void:
 		var dl := grass.dry_color.srgb_to_linear()
 		var hand := bl.lerp(tl, 0.65).lerp(dl, grass.dryness * 0.35) * 0.355
 		RenderingServer.global_shader_parameter_set("grass_ground_far", Vector4(hand.r, hand.g, hand.b, 1.0))
+	if bamboo_shot and n == 20 and bamboo_mix and has_node("Cover"):
+		var want := []
+		for k in bamboo_mix.get_species_count():
+			want.append(bamboo_mix.get_frequency(k))
+		print("GRASS_BAMBOO_MIX placed %s against measured %s" % [bamboo_mix.get_placed_frequencies(get_node("Cover")), want])
 	if bamboo_shot and n == 20:
 		var fe := get_viewport().get_camera_3d().get_world_3d().environment
 		for wn in get_children():
 			if wn is WeatherMap3D:
 				print("GRASS_BAMBOO_RAIN %.2f mm/h, extinction %.4f /m" % [wn.get_rain_at(cam.global_position), wn.get_precipitation_extinction_at(cam.global_position)])
+				# The sun through the deck at the eye, and the share of the land round it (500 m) in the deck's shadow.
+				var lit := 0.0
+				for k in 64:
+					var ang := k * 2.399963
+					var rr := 500.0 * sqrt((k + 0.5) / 64.0)
+					lit += wn.get_sun_visibility_at(cam.global_position + Vector3(cos(ang) * rr, 0.0, sin(ang) * rr)) / 64.0
+				print("GRASS_BAMBOO_SUNLIT eye %.2f, land round it %.2f, cover %.2f" % [wn.get_sun_visibility_at(cam.global_position), lit, wn.get_cloud_cover_at(cam.global_position)])
 		print("GRASS_BAMBOO_AIR fog %s %.4f /m aerial %.2f height %.2f, volumetric %s %.4f /m" % [fe.fog_enabled, fe.fog_density, fe.fog_aerial_perspective, fe.fog_height, fe.volumetric_fog_enabled, fe.volumetric_fog_density])
 	if bamboo and n % 10 == 0 and has_node("LeafFall"):
 		var lfn: LeafFall3D = get_node("LeafFall")
@@ -3677,6 +3904,55 @@ func _far_ring_checks() -> void:
 	grass.far_rings = true
 	grass.update_at(cam.global_position)
 
+
+# The bamboo shot's grade (see above), by the paper's swatches (its section 4): the frames split at l = -1.2 (log10
+# LMS) into a bright set (sky, lit cloud) and a dark set (foliage, sward), each moved to the clip's same set, a colour
+# taking each set's transfer by its distance to that set (a Gaussian in standard deviations), so the warm horizon goes
+# to the clip's sky and the grass to its grass rather than one transfer for both. Measured on 324 x 576 frames, sRGB
+# in [0, 1] taken as linear RGB as the paper does: the clip, every 50th frame of r0001..r0751 (16 frames); the shot,
+# its ungraded frame (GRASS_DIAG=nograde) at the commit that set these. Re-measure the shot's when its light changes
+# (grade_stats.py prints them).
+const GRADE_SPLIT := -1.2
+const GRADE_SRC_MEAN := [Vector3(-0.7974, 0.0323, 0.0057), Vector3(-2.2642, 0.0585, -0.0063)]
+const GRADE_SRC_STD := [Vector3(0.2163, 0.0312, 0.0046), Vector3(0.8173, 0.0994, 0.0105)]
+const GRADE_REF_MEAN := [Vector3(-0.5754, -0.0398, -0.0185), Vector3(-2.6072, 0.1073, -0.0304)]
+const GRADE_REF_STD := [Vector3(0.2785, 0.0564, 0.0087), Vector3(1.3493, 0.1535, 0.022)]
+
+func _lab_of(c: Vector3) -> Vector3:
+	var l := Vector3(0.3811 * c.x + 0.5783 * c.y + 0.0402 * c.z, 0.1967 * c.x + 0.7244 * c.y + 0.0782 * c.z, 0.0241 * c.x + 0.1288 * c.y + 0.8444 * c.z)
+	l = Vector3(log(maxf(l.x, 1e-4)), log(maxf(l.y, 1e-4)), log(maxf(l.z, 1e-4))) / log(10.0)
+	return Vector3((l.x + l.y + l.z) / sqrt(3.0), (l.x + l.y - 2.0 * l.z) / sqrt(6.0), (l.x - l.y) / sqrt(2.0))
+
+func _rgb_of(q: Vector3) -> Vector3:
+	var a := q.x / sqrt(3.0)
+	var b := q.y / sqrt(6.0)
+	var g := q.z / sqrt(2.0)
+	var l := Vector3(pow(10.0, a + b + g), pow(10.0, a + b - g), pow(10.0, a - 2.0 * b))
+	return Vector3(4.4679 * l.x - 3.5873 * l.y + 0.1193 * l.z, -1.2186 * l.x + 2.3809 * l.y - 0.1624 * l.z, 0.0497 * l.x - 0.2439 * l.y + 1.2045 * l.z)
+
+func _reference_grade() -> ImageTexture3D:
+	const N := 33
+	var slices: Array[Image] = []
+	for b in N:
+		var img := Image.create_empty(N, N, false, Image.FORMAT_RGBA8)
+		for g in N:
+			for r in N:
+				var q := _lab_of(Vector3(r, g, b) / (N - 1.0))
+				var acc := Vector3.ZERO
+				var wsum := 0.0
+				for k in 2:
+					var sm: Vector3 = GRADE_SRC_MEAN[k]
+					var ss: Vector3 = GRADE_SRC_STD[k]
+					var d := (q - sm) / ss
+					var w := exp(-0.5 * d.length_squared()) + 1e-12
+					acc += w * ((q - sm) * (GRADE_REF_STD[k] / ss) + GRADE_REF_MEAN[k])
+					wsum += w
+				var o := _rgb_of(acc / wsum).clamp(Vector3.ZERO, Vector3.ONE)
+				img.set_pixel(r, g, Color(o.x, o.y, o.z))
+		slices.append(img)
+	var tex := ImageTexture3D.new()
+	tex.create(Image.FORMAT_RGBA8, N, N, N, false, slices)
+	return tex
 
 func _hide_grass() -> void:
 	grass.visible = false

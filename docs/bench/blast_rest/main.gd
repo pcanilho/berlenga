@@ -5,6 +5,8 @@ extends Node3D
 # piece), so the pieces rocked about that point and came to rest standing on end.
 #   godot --headless --path docs/bench/blast_rest
 # Prints each piece's tilt after --secs (default 5) and PASS when every piece lies within 15 degrees of flat.
+# --anchored: the same slab held 2 m up (static, anchor None) with one quarter's chunk in anchored_chunks, cracked
+# along both midlines: PASS when that quarter stays where it was and the other three fall to the floor.
 
 var secs := 5.0
 
@@ -50,6 +52,9 @@ func _ready() -> void:
 		print("FAIL build_prefractured: ", authoring.call("get_last_error"))
 		get_tree().quit(1)
 		return
+	if "--anchored" in OS.get_cmdline_user_args():
+		await _anchored(asset)
+		return
 	var d: Node3D = ClassDB.instantiate("PhysXDestructible3D")
 	d.set("blast_asset", asset)
 	d.set("dynamic", true)
@@ -71,6 +76,39 @@ func _ready() -> void:
 		print("  piece %d: tilt %.1f deg, at y %.2f" % [p, tilt, t.origin.y])
 	var ok := n > 1 and worst < 15.0
 	print("%s %d pieces lie flat (worst tilt %.1f deg)" % ["PASS" if ok else "FAIL", n, worst])
+	get_tree().quit(0 if ok else 1)
+
+
+func _anchored(asset: Resource) -> void:
+	var d: Node3D = ClassDB.instantiate("PhysXDestructible3D")
+	d.set("blast_asset", asset)
+	d.set("dynamic", false)
+	d.set("anchor", 2) # ANCHOR_NONE: every piece would fall
+	d.set("anchored_chunks", PackedInt32Array([1])) # the -x -z quarter (chunk 0 is the whole slab)
+	add_child(d)
+	d.global_position = Vector3(0, 2.0, 0)
+	for f in 5:
+		await get_tree().physics_frame
+	var cut_x: int = d.call("apply_plane_cut", Plane(Vector3.RIGHT, 0.0))
+	for f in 5:
+		await get_tree().physics_frame
+	var cut_z: int = d.call("apply_plane_cut", Plane(Vector3.BACK, 0.0))
+	for f in int(secs * Engine.physics_ticks_per_second):
+		await get_tree().physics_frame
+	var held := 0
+	var fell := 0
+	var held_right := false
+	for p in d.call("get_piece_count"):
+		var c: Vector3 = d.call("get_piece_center", p)
+		var chunks: PackedInt32Array = d.call("get_piece_chunks", p)
+		print("  piece %d: chunks %s, centre %s" % [p, chunks, c])
+		if c.y > 1.9:
+			held += 1
+			held_right = chunks == PackedInt32Array([1]) and c.distance_to(Vector3(-0.3, 2.0, -0.225)) < 0.05
+		elif c.y < 0.2:
+			fell += 1
+	var ok := cut_x > 0 and cut_z > 0 and held == 1 and held_right and fell == 3
+	print("%s anchored chunk stays, the rest falls (%d held, %d on the floor)" % ["PASS" if ok else "FAIL", held, fell])
 	get_tree().quit(0 if ok else 1)
 
 

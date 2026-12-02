@@ -12,6 +12,10 @@ extends Node3D
 #            [--town=x,z,radius,lumens[,kelvin]]  a town lighting the clouds and the night air (WeatherMap3D.add_town_light,
 #                       docs/ideas/skyglow.md); with --map-cover=c [--map-type=t --map-base=m] for the map's low cloud,
 #                       [--linear] a linear tone map so pixel values compare as luminance; prints the zenith pixel
+#            [--lens=mm] a CameraAttributesPhysical lens of that focal length (its field of view, natural vignetting on;
+#                       --no-vignette for the A/B)
+#   --vignette-test  (needs a renderer, e.g. xvfb-run) a uniform grey background through a 35 mm physical lens: the
+#            corners must fall to cos^4 of their field angle (CameraAttributes.natural_vignetting), PASS/FAIL, quit
 
 var fails := 0
 var smoke_map: Node = null
@@ -29,6 +33,9 @@ func _ready() -> void:
 			kv[p[0]] = p[1] if p.size() > 1 else "1"
 		await _sky(kv)
 		get_tree().quit()
+	elif args.has("--vignette-test"):
+		await _vignette_test()
+		get_tree().quit(1 if fails > 0 else 0)
 
 
 func _sky(kv: Dictionary) -> void:
@@ -74,6 +81,13 @@ func _sky(kv: Dictionary) -> void:
 	add_child(cam)
 	cam.rotation_degrees = Vector3(float(kv.get("pitch", "12")), float(kv.get("yaw", "135")), 0) # south-west
 	cam.make_current()
+	if kv.has("lens"):
+		# --lens=mm: a real lens (CameraAttributesPhysical sets the field of view from the focal length on its
+		# 36 mm frame, and turns natural vignetting on).
+		var pa := CameraAttributesPhysical.new()
+		pa.frustum_focal_length = float(kv["lens"])
+		pa.natural_vignetting = not kv.has("no-vignette")
+		cam.attributes = pa
 	if kv.has("pre-exposure"):
 		# --pre-exposure=k: the camera's exposure multiplier (Godot scales lights and the sky by it before the
 		# buffers), instead of the sky's own exposure.
@@ -360,3 +374,46 @@ func _test() -> void:
 	print("[sky] one update: %.1f us" % us)
 	check(us < 50.0, "one clock update costs %.1f us" % us)
 	print("[sky] %d failed" % fails)
+
+
+# Natural vignetting: a 35 mm lens on the 36 mm frame looks at a uniform grey background through a linear tone map.
+# Each probed pixel must keep cos^4 of its field angle (tan from the camera's own projection), and a practical
+# camera (vignetting off by default) must stay flat.
+func _vignette_test() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.5, 0.5, 0.5)
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var cam := Camera3D.new()
+	add_child(cam)
+	cam.make_current()
+	var pa := CameraAttributesPhysical.new()
+	pa.frustum_focal_length = 35.0
+	check(pa.natural_vignetting, "physical cameras have natural vignetting on")
+	check(not CameraAttributesPractical.new().natural_vignetting, "practical cameras have it off")
+	cam.attributes = pa
+	for i in 8:
+		await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	var size := Vector2(img.get_width(), img.get_height())
+	var tan_y := tan(deg_to_rad(cam.fov) * 0.5) # The physical lens sets the camera's vertical field of view.
+	var centre := img.get_pixelv(Vector2i(size / 2)).srgb_to_linear().r
+	var worst := 0.0
+	for p in [Vector2i(0, 0), Vector2i(int(size.x) - 1, int(size.y) - 1), Vector2i(0, int(size.y) / 2), Vector2i(int(size.x) / 2, 0), Vector2i(int(size.x) / 4, int(size.y) / 4)]:
+		var ndc := (Vector2(p) + Vector2(0.5, 0.5)) / size * 2.0 - Vector2.ONE
+		var t := ndc * tan_y * Vector2(size.x / size.y, 1.0)
+		var c2 := 1.0 / (1.0 + t.length_squared())
+		var want := c2 * c2
+		var got := img.get_pixelv(p).srgb_to_linear().r / centre
+		worst = maxf(worst, absf(got - want))
+		print("  pixel %s: %.3f of the centre, cos^4 %.3f" % [p, got, want])
+	check(worst < 0.02, "corners fall by cos^4 of the field angle (worst %.3f off)" % worst)
+	pa.natural_vignetting = false
+	for i in 4:
+		await RenderingServer.frame_post_draw
+	img = get_viewport().get_texture().get_image()
+	var flat := img.get_pixel(0, 0).srgb_to_linear().r / img.get_pixelv(Vector2i(size / 2)).srgb_to_linear().r
+	check(absf(flat - 1.0) < 0.01, "off: the corner keeps the centre's light (%.3f)" % flat)

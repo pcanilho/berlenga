@@ -1,8 +1,9 @@
 ---
 title: "Lighting"
 weight: 10
-group: "Rendering"
-summary: "4096 path-traced lights (upstream 64); emissive surfaces count as lights; light visibility memory, radiance cache, light reuse."
+group: "Path tracing"
+summary: "Thousands of path-traced lights, emissive surfaces as lights, and light caching and reuse."
+share: "home-lights.jpg"
 ---
 
 - **4096 lights** (upstream 64): camera-following light grid with resampled importance sampling.

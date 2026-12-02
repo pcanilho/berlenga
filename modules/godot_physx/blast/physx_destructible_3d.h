@@ -33,6 +33,7 @@
 #include "physx_blast_asset.h"
 
 #include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/material.h"
@@ -290,6 +291,12 @@ public:
 	void set_anchor(Anchor p_anchor) { anchor = p_anchor; }
 	Anchor get_anchor() const { return anchor; }
 
+	// Chunks held by the world whatever `anchor` says (a ledge's chunks set into the hillside): an island carrying
+	// one of them, or a descendant of one, stays static, and such a chunk broken off alone stays where it is. Asset
+	// chunk indices, as get_piece_chunks() returns them.
+	void set_anchored_chunks(const PackedInt32Array &p_chunks);
+	PackedInt32Array get_anchored_chunks() const;
+
 	// Initial NvBlast bond/chunk health (both, uniformly) -- how much
 	// cumulative damage the support structure can absorb before bonds start
 	// breaking. Higher health needs more damage (a harder impact, or more of
@@ -459,6 +466,8 @@ private:
 	bool auto_mass = true;
 	bool dynamic = false;
 	Anchor anchor = ANCHOR_FRAMED;
+	HashSet<uint32_t> anchored_chunks;
+	bool _chunk_anchored(uint32_t p_chunk) const;
 	float health = 1.0f;
 	float impact_strength = 5.0f;
 	float impact_damage_scale = 1.0f;

@@ -188,7 +188,17 @@ public:
 		PRESET_THATCHING_GRASS, // Hyparrhenia hirta: a tuft of narrow grey-green leaves 20 to 40 cm under culms 30 to 100 cm carrying paired hairy racemes with dark bent awns; cures straw-red. Dry Mediterranean slopes.
 		PRESET_BLUEBELL, // Hyacinthoides non-scripta: glossy strap leaves 20 to 45 cm, a scape 20 to 50 cm nodding at the top to one side with 4 to 16 narrow violet-blue bells 14 to 20 mm, tips curled back (April, May). Carpets deciduous woods.
 		PRESET_WILD_GARLIC, // Allium ursinum (ramsons): two or three broad elliptic leaves 10 to 25 cm on stalks, a three-angled stem 10 to 45 cm under a loose umbel of 6 to 20 white starry flowers 12 to 20 mm (April to June). Carpets damp woods.
-		PRESET_BAMBOO, // Phyllostachys (running bamboo): culms 5 to 9 m (to 20 m in the big species), 3 to 5 cm, swollen nodes with a ridge above, a groove (sulcus) above each branch, two branches a node from about the middle up, one dominant; lanceolate leaves 8 to 14 cm by 1 to 1.6 cm in fans of 2 to 5 at the branchlet tips. Evergreen groves.
+		PRESET_BAMBOO, // Phyllostachys edulis (moso, running bamboo): culms 9 to 13 m (to 20 m), 7 to 11 cm, swollen nodes with a ridge above, a groove (sulcus) above each branch, two branches a node from about the middle up, one dominant; lanceolate leaves 8 to 14 cm by 1 to 1.6 cm in fans of 2 to 5 at the branchlet tips. Evergreen groves.
+		PRESET_JUTE_RASPBERRY, // Rubus corchorifolius (shan mei): an erect prickly shrub 1 to 3 m with simple ovate, sharply serrate leaves 5 to 12 cm (3-lobed on sterile shoots), white flowers February to April, red fruit 1 to 1.2 cm April to June. Sunny thickets and bamboo grove edges in east Asia.
+		PRESET_SILVER_GRASS, // Miscanthus sinensis: a clump of 20 to 45 leafy culms 1.2 to 3 m with arching blades to 80 cm by 1.8 cm, the common tall grass of East Asian grasslands and their edges (Front. Plant Sci. 7:802, 2016). Its autumn plumes are not built yet.
+		PRESET_MUGWORT, // Artemisia (A. vulgaris, A. indica): clonal stems 0.6 to 1.9 m with alternate pinnately cut leaves 3 to 10 cm by 1.8 to 8 cm, reduced and entire up the stem (Flora of North America). Meadows, banks and levees.
+		PRESET_HORSETAIL, // Equisetum arvense, sterile summer shoots: a ribbed green stem 15 to 60 cm, 1 to 3 mm across, with 11 to 19 nodes, each with a toothed sheath and a whorl of about ten to twelve simple, spreading to drooping green branches (British pteridophytes DELTA; Malekpour Irde-Mousa 2021). Damp meadows, banks and field edges.
+		PRESET_LOOSESTRIFE, // Lysimachia japonica: prostrate stems 7 to 15 (30) cm branching from the base, opposite broadly ovate leaves 1 to 2.5 cm on 2 to 5 mm stalks, solitary yellow flowers 5 to 8 mm in the axils (March, April; Flora of China). Lawns, levees and field edges.
+		PRESET_CINQUEFOIL, // Potentilla freyniana: three-leaflet basal leaves 4 to 30 cm with their stalks, slender flowering stems 8 to 25 cm with pale yellow flowers 8 to 10 mm (March to June), stolons after flowering (Flora of China). Grassy banks.
+		PRESET_PASPALUM, // Paspalum thunbergii: tufted culms 50 to 100 cm, linear blades 10 to 25 by 0.5 to 0.8 cm, 2 to 6 racemes 3 to 10 cm (May to October; Flora of China). Levees and roadsides.
+		PRESET_YELLOW_SORREL, // Oxalis corniculata: several creeping stems rooting at the nodes, three obcordate leaflets 0.3 to 1.8 cm on stalks 1 to 8 cm, umbels of 1 to 5 bright yellow flowers, petals 6 to 8 mm (February to October; Flora of China).
+		PRESET_GOLDENROD, // Solidago virgaurea subsp. asiatica: a stem 40 to 112 cm, 1.5 to 4.7 mm thick, leaves 6 to 13 by 1.8 to 5 cm, a spike of 9 to 230 yellow heads with 5 to 7 rays (August, September; Jang, Yang and Oh 2012).
+		PRESET_BUSH_CLOVER, // Lespedeza pilosa: slender procumbent stems 60 to 100 cm, three-leaflet leaves, the end leaflet 1.5 to 2 by 1 to 1.5 cm, short axillary racemes of yellowish white flowers 7 to 8 mm (July to September; Flora of China).
 		PRESET_MAX,
 	};
 
@@ -290,6 +300,7 @@ private:
 	void _tag_organ(Builder &p_builder) const;
 
 	float _rand(float p_from, float p_to) { return Math::lerp(p_from, p_to, rng.randf()); }
+	float _gauss() { return rng.randfn(0.0f, 1.0f); } // A standard normal draw.
 	static float _leaf_width(const Leaf &p_leaf, float p_t);
 	void _add_leaf(Surface p_surface, const Transform3D &p_base, const Leaf &p_leaf, float p_wind_base, float p_ao = 1.0f, const Color &p_tint = Color(1, 1, 1));
 	LocalVector<Transform3D> _stem_frames(const Transform3D &p_base, float p_length, float p_bend, int p_segments) const;
@@ -369,6 +380,17 @@ private:
 	void _build_fire_moss();
 	void _build_reindeer_lichen();
 	void _build_raspberry();
+	void _build_jute_raspberry();
+	void _build_silver_grass();
+	void _build_mugwort();
+	void _build_horsetail();
+	void _build_loosestrife();
+	void _build_cinquefoil();
+	void _build_paspalum();
+	void _build_yellow_sorrel();
+	void _build_goldenrod();
+	void _build_bush_clover();
+	void _add_star_flower(const Transform3D &p_top, int p_petals, float p_length, float p_width, float p_wind, float p_cup = 0.3f);
 	void _build_grazed_lawn();
 	void _build_charred_stems();
 	void _build_burnt_tussock();
@@ -762,6 +784,7 @@ public:
 	static TypedArray<Resource> make_alpine(AlpineStand p_stand, int p_variants = 3, bool p_textures = true, const Dictionary &p_season = Dictionary());
 	// A running bamboo grove (Phyllostachys, plant_bamboo.cpp): culms in clonal patches, crowns for the shade and LeafFall3D.
 	static TypedArray<Resource> make_bamboo(int p_variants = 4, bool p_textures = true, const Dictionary &p_season = Dictionary(), float p_impostor_range = 45.0f);
+	static TypedArray<Resource> make_bamboo_edge(const Ref<PlantSpecies> &p_grove, int p_variants = 3, bool p_textures = true, const Dictionary &p_season = Dictionary());
 	// One loose leaf of a preset (its main leaf), for LeafFall3D: vertex-coloured, two-sided; variant 2, 5 ... old and
 	// yellowed (an evergreen's oldest leaves are the ones the wind takes first). And its figures for the falling-plate
 	// model, as TreeGenerator.get_leaf_physics: length, area, mass_fresh, mass_dry, flutter.

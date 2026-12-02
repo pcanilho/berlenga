@@ -661,11 +661,63 @@ void WeatherMap3D::_ease_base(double p_dt) {
 	_update_air();
 }
 
+// Every stored property, hashed: a change made in the inspector (or by a tool script) shows as a new stamp.
+uint32_t WeatherMap3D::_editor_settings_stamp() const {
+	List<PropertyInfo> props;
+	get_property_list(&props);
+	uint32_t h = hash_murmur3_one_32(0);
+	for (const PropertyInfo &pi : props) {
+		if (!(pi.usage & PROPERTY_USAGE_STORAGE)) {
+			continue;
+		}
+		h = hash_murmur3_one_32(get(pi.name).hash(), h);
+	}
+	return hash_fmix32(h);
+}
+
+// The editor preview: the weather snapped to its settings and its cells laid out round the editor's camera, so the
+// contract reads (cloud cover, wind, rain) answer in the editor as in the game. No time passes: nothing eases.
+void WeatherMap3D::_editor_refresh() {
+	editor_stamp = _editor_settings_stamp();
+	if (!is_inside_tree()) {
+		return;
+	}
+	if (cell_film.size() != resolution * resolution) {
+		_allocate();
+	}
+	_snap();
+	_follow(_follow_position());
+	_ease_base(0.0);
+	_update_cells(0.0);
+	_upload();
+}
+
+void WeatherMap3D::set_editor_preview(bool p_enable) {
+	editor_preview = p_enable;
+	_editor_preview_changed();
+}
+
+void WeatherMap3D::_editor_preview_changed() {
+	if (!is_inside_tree() || !Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+	set_process_internal(editor_preview);
+	if (editor_preview) {
+		_editor_refresh();
+	}
+}
+
 void WeatherMap3D::snap_to_settings() {
 	_snap();
+	if (Engine::get_singleton()->is_editor_hint()) {
+		if (editor_preview) {
+			_editor_refresh();
+		}
+		return;
+	}
 	// Refresh the cells now, so what reads them (the sea's wind) sees the snapped state at once
 	// rather than at the next update, by when the base may have eased on toward newer settings.
-	if (is_inside_tree() && !Engine::get_singleton()->is_editor_hint()) {
+	if (is_inside_tree()) {
 		if (cell_film.size() != resolution * resolution) {
 			_allocate();
 		}
@@ -1727,6 +1779,8 @@ void WeatherMap3D::_notification(int p_what) {
 			}
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				set_physics_process_internal(true);
+			} else {
+				set_process_internal(editor_preview);
 			}
 		} break;
 		case NOTIFICATION_READY: {
@@ -1739,6 +1793,20 @@ void WeatherMap3D::_notification(int p_what) {
 				_upload();
 				_push_sky();
 				update_cloud_shadow();
+			} else if (editor_preview) {
+				_editor_refresh();
+			}
+		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			// The editor preview: lay the cells out again when a setting has changed.
+			if (Engine::get_singleton()->is_editor_hint() && editor_preview) {
+				editor_poll += get_process_delta_time();
+				if (editor_poll >= 0.5) {
+					editor_poll = 0.0;
+					if (_editor_settings_stamp() != editor_stamp) {
+						_editor_refresh();
+					}
+				}
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
@@ -4070,6 +4138,38 @@ float WeatherMap3D::_target_cloud_type() const {
 // The base at the condensation level: 125 m per kelvin of dew point depression (Espy), from the day's air, taken
 // relative to that of the default air (15 C, humidity 0.45: its condensation level is 1.48 km, about the default
 // cloud_base_height) so cloud_base_height stays the base in that air.
+// A sun direction behind the cloud: over a 2 x 1 degree grid of the ranges (heading right of the view, elevation up),
+// the one whose ray from the eye crosses the cloud base where the cover is thickest (the first of equals, so the
+// lowest heading and elevation win a tie). Used to stand a shot in a cloud's shadow with the sun's glow in frame.
+Vector2 WeatherMap3D::find_sun_behind_cloud(Vector3 p_eye, Vector3 p_view_dir, Vector2 p_heading_range_deg, Vector2 p_elevation_range_deg) const {
+	Vector2 fw(p_view_dir.x, p_view_dir.z);
+	fw = fw.length() > 1e-6f ? fw.normalized() : Vector2(0.0f, -1.0f);
+	const Vector2 rt(-fw.y, fw.x);
+	const float h0 = MIN(p_heading_range_deg.x, p_heading_range_deg.y);
+	const float h1 = MAX(p_heading_range_deg.x, p_heading_range_deg.y);
+	const float e0 = CLAMP(MIN(p_elevation_range_deg.x, p_elevation_range_deg.y), 0.5f, 89.5f);
+	const float e1 = CLAMP(MAX(p_elevation_range_deg.x, p_elevation_range_deg.y), 0.5f, 89.5f);
+	const float rise = MAX(get_cloud_base_now() - p_eye.y, 1.0f);
+	const int nh = MAX(1, int(Math::ceil((h1 - h0) / 2.0f)));
+	const int ne = MAX(1, int(Math::ceil(e1 - e0)));
+	float best = -1.0f;
+	Vector2 out(h0, e0);
+	for (int i = 0; i <= nh; i++) {
+		const float hr = Math::lerp(h0, h1, float(i) / float(nh));
+		const Vector2 dir = fw * Math::cos(Math::deg_to_rad(hr)) + rt * Math::sin(Math::deg_to_rad(hr));
+		for (int j = 0; j <= ne; j++) {
+			const float el = Math::lerp(e0, e1, float(j) / float(ne));
+			const float run = rise / Math::tan(Math::deg_to_rad(el));
+			const float c = get_cloud_cover_at(p_eye + Vector3(dir.x, 0.0f, dir.y) * run);
+			if (c > best + 1e-3f) {
+				best = c;
+				out = Vector2(hr, el);
+			}
+		}
+	}
+	return out;
+}
+
 float WeatherMap3D::get_cloud_base_now() const {
 	if (!cloud_regime_from_weather) {
 		return cloud_base_height;
@@ -5692,6 +5792,8 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ground_mist_density"), &WeatherMap3D::get_ground_mist_density);
 	ClassDB::bind_method(D_METHOD("set_ground_mist_depth", "depth"), &WeatherMap3D::set_ground_mist_depth);
 	ClassDB::bind_method(D_METHOD("get_ground_mist_depth"), &WeatherMap3D::get_ground_mist_depth);
+	ClassDB::bind_method(D_METHOD("set_ground_mist_pixel_distance", "distance"), &WeatherMap3D::set_ground_mist_pixel_distance);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_pixel_distance"), &WeatherMap3D::get_ground_mist_pixel_distance);
 	ClassDB::bind_method(D_METHOD("set_ground_mist_override", "amount"), &WeatherMap3D::set_ground_mist_override);
 	ClassDB::bind_method(D_METHOD("get_ground_mist_override"), &WeatherMap3D::get_ground_mist_override);
 	ClassDB::bind_method(D_METHOD("get_ground_mist_amount"), &WeatherMap3D::get_ground_mist_amount);
@@ -5701,10 +5803,15 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_mist"), "set_ground_mist", "is_ground_mist_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_density", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:1/m"), "set_ground_mist_density", "get_ground_mist_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_depth", PROPERTY_HINT_RANGE, "0,20,0.1,suffix:m"), "set_ground_mist_depth", "get_ground_mist_depth");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_pixel_distance", PROPERTY_HINT_RANGE, "0,2000,1,or_greater,suffix:m"), "set_ground_mist_pixel_distance", "get_ground_mist_pixel_distance");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_override", PROPERTY_HINT_RANGE, "-1,1,0.01"), "set_ground_mist_override", "get_ground_mist_override");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "valley_fog_density", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:1/m"), "set_valley_fog_density", "get_valley_fog_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cold_pool_strength", PROPERTY_HINT_RANGE, "0,15,0.1,suffix:C"), "set_cold_pool_strength", "get_cold_pool_strength");
 	ClassDB::bind_method(D_METHOD("get_cloud_cover_at", "position"), &WeatherMap3D::get_cloud_cover_at);
+	ClassDB::bind_method(D_METHOD("set_editor_preview", "enable"), &WeatherMap3D::set_editor_preview);
+	ClassDB::bind_method(D_METHOD("is_editor_preview"), &WeatherMap3D::is_editor_preview);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "editor_preview"), "set_editor_preview", "is_editor_preview");
+	ClassDB::bind_method(D_METHOD("find_sun_behind_cloud", "eye", "view_dir", "heading_range_deg", "elevation_range_deg"), &WeatherMap3D::find_sun_behind_cloud);
 	ClassDB::bind_method(D_METHOD("get_high_cloud_cover_at", "position"), &WeatherMap3D::get_high_cloud_cover_at);
 	ClassDB::bind_method(D_METHOD("get_mid_cloud_cover_at", "position"), &WeatherMap3D::get_mid_cloud_cover_at);
 	ClassDB::bind_method(D_METHOD("get_mid_cloud_optical_depth_at", "position"), &WeatherMap3D::get_mid_cloud_optical_depth_at);

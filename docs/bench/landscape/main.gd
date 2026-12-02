@@ -19,6 +19,7 @@ extends Node3D
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
+#   --rockfall=auto|x,z[,r]  a live PhysX rockfall with its dust where the camera looks (see _rockfall_cam)
 #   --view=wide|lake|lakewater|valley|fall|beach|peak|alpine|treeline|meadow|gully   camera (default wide; lakewater: low over the lake;
 #                         valley: from behind the high lake down to the clearing; treeline: the clearing's edge)
 #   --strike[=1] [--strike-x= --strike-z=]   force a lightning strike just before the frame is saved
@@ -1171,6 +1172,8 @@ func _ready() -> void:
 		await _lens_cam()
 	if args.has("sea-effect"):
 		await _sea_effect()
+	if args.has("rockfall"):
+		await _rockfall_cam()
 	await _docs_links_setup()
 	if args.has("ped-burn") and veg != null and veg.has_method("get_stream_pending"):
 		# The pedestals' burn scar went in after the vegetation was built: its plants thin and shrink under it once
@@ -1253,6 +1256,26 @@ func _ready() -> void:
 			var q: Vector3 = cam.global_position + fwd * d
 			q.y = height_at(q.x, q.z)
 			_log("light probe %d m at %s: get_light_at %.4f, shade %.4f" % [int(d), str(q.round()), veg.get_light_at(q), veg.get_shade_at(q)])
+	if args.has("grey-card"):
+		# --grey-card=D: a sphere of 18 % grey (StandardMaterial3D, rough, the engine's own lighting) on the ground D m
+		# along the view, radius D / 10: splits the ground's shading from the light that reaches it.
+		var gd := float(args["grey-card"]) if String(args["grey-card"]).is_valid_float() else 60.0
+		var gfw := -cam.global_transform.basis.z
+		gfw.y = 0.0
+		gfw = gfw.normalized()
+		var gq: Vector3 = cam.global_position + gfw * gd
+		var gs := MeshInstance3D.new()
+		var gm := SphereMesh.new()
+		gm.radius = gd / 10.0
+		gm.height = gd / 5.0
+		gs.mesh = gm
+		var gmat := StandardMaterial3D.new()
+		gmat.albedo_color = Color(0.18, 0.18, 0.18)
+		gmat.roughness = 1.0
+		gs.material_override = gmat
+		add_child(gs)
+		gs.global_position = Vector3(gq.x, height_at(gq.x, gq.z) + gd / 10.0, gq.z)
+		_log("grey card sphere at %s, radius %.1f m" % [str(gs.global_position.round()), gd / 10.0])
 	if args.has("unshaded"):
 		# --unshaded: albedo only, no light, on the capture frames (splits colour from lighting).
 		get_viewport().debug_draw = Viewport.DEBUG_DRAW_UNSHADED
@@ -2225,8 +2248,32 @@ func _apply_ground_scans(tm: TerrainMaterial3D, dir: String, only := "1") -> int
 # --dof-far=D[,T]: blur past D m over T m (default 8); --dof-near=D[,T]: blur nearer than D m over T m (default 0.4);
 # --dof-amount=A (0.1). --grade=dark: crushed shadows, lower saturation and exposure (the environment's adjustments);
 # --vignette=S (0..1): the frame's corners darkened, drawn on a canvas layer over the 3D view.
+# --lens=MM: a CameraAttributesPhysical lens of that focal length on the 36 mm frame (its field of view replaces --fov;
+# natural vignetting on, focused past the hyperfocal distance so nothing far blurs; the camera keeps its near and far
+# planes and the sky clock's exposure); --natural-vignetting=0 for the A/B.
 func _apply_film_look(env: Environment) -> void:
+	# The weather is built before the camera: wait for it (until now the lens, depth of field and vignette found none).
+	var fw := 0
+	while get_viewport().get_camera_3d() == null and fw < 36000:
+		await get_tree().process_frame
+		fw += 1
+	await get_tree().process_frame # --fov and the placement land the frame the camera is made
 	var c: Camera3D = get_viewport().get_camera_3d()
+	if c != null and args.has("lens"):
+		var pa := CameraAttributesPhysical.new()
+		pa.frustum_near = c.near
+		pa.frustum_far = c.far
+		pa.frustum_focal_length = float(args["lens"])
+		# Focus a tenth past the hyperfocal distance H = f^2 / (N c) + f (default f/16, 0.03 mm circle) plus f, where
+		# Godot's far depth-of-field limit H u / (H - (u - f)) goes past infinity: no far blur, only the nearest
+		# half metre or so in front of the lens.
+		var fl := pa.frustum_focal_length
+		pa.frustum_focus_distance = (fl * fl / (pa.exposure_aperture * 0.03) + 2.0 * fl) * 0.0011
+		pa.natural_vignetting = args.get("natural-vignetting", "1") != "0"
+		if c.attributes != null:
+			pa.exposure_multiplier = c.attributes.exposure_multiplier
+		c.attributes = pa
+		_log("film: %s mm physical lens, field of view %.1f deg, natural vignetting %s" % [args["lens"], c.fov, str(pa.natural_vignetting)])
 	if c != null and (args.has("dof-far") or args.has("dof-near")):
 		var ca := CameraAttributesPractical.new()
 		if c.attributes is CameraAttributesPractical:
@@ -3628,7 +3675,7 @@ func _build_weather() -> void:
 	env.pathtracing_sky_shader_enabled = true
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.pathtracing_enabled = not args.has("raster")
-	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette"):
+	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens"):
 		_apply_film_look.call_deferred(env)
 	if args.has("raster") and args.get("aa", "1") != "0":
 		# Raster stills anti-aliased as a game would draw them: TAA over the frames before the shot (the camera
@@ -10531,3 +10578,46 @@ func _prim_report() -> void:
 	for i in min(30, rows.size()):
 		_log("  %12d = %6d x %7d tris, dist %.1f m, lod %s, %s (lod_bias %.2f)" % rows[i])
 
+
+
+# --rockfall=auto|x,z[,radius]: a live rockfall (RockField3D.trigger_rockfall: PhysX Blast fragments, with the field's
+# rockfall dust) where the camera's centre ray meets the ground (auto, radius --rockfall-radius 60 m) or at x,z; then
+# --rockfall-wait (2.5) s of physics steps, so the blocks are mid-fall in their dust, and the physics is frozen there
+# (--rockfall-freeze=0 lets it run on through the shot frames).
+func _rockfall_cam() -> void:
+	var spec := String(args["rockfall"])
+	var r := _arg_num("rockfall-radius", 60.0)
+	var p := Vector3(INF, INF, INF)
+	if spec == "auto" or spec == "" or spec == "1":
+		var c := get_viewport().get_camera_3d()
+		var o := c.global_position
+		var d := -c.global_basis.z
+		var t := 0.0
+		while t < 8000.0:
+			var q := o + d * t
+			if q.y <= height_at(q.x, q.z):
+				p = q
+				break
+			t += 2.0
+	else:
+		var sp := spec.split(",")
+		p = Vector3(float(sp[0]), 0.0, float(sp[1]))
+		p.y = height_at(p.x, p.z)
+		if sp.size() > 2:
+			r = float(sp[2])
+	if not p.is_finite() or rocks == null or not rocks.has_method("trigger_rockfall"):
+		_log("rockfall: no target or no RockField3D.trigger_rockfall (%s)" % str(p))
+		return
+	var n: Node = rocks.trigger_rockfall(p, r)
+	if n == null:
+		n = rocks.trigger_rockfall(p, r * 3.0)
+		r *= 3.0
+	_log("rockfall at %s radius %.0f m: %s" % [str(p), r, str(n)])
+	if n == null:
+		return
+	var steps := int(_arg_num("rockfall-wait", 2.5) * Engine.physics_ticks_per_second)
+	for i in steps:
+		await get_tree().physics_frame
+	if args.get("rockfall-freeze", "1") != "0":
+		PhysicsServer3D.set_active(false)
+	_log("rockfall: %d physics steps run, physics %s" % [steps, "frozen" if args.get("rockfall-freeze", "1") != "0" else "running"])

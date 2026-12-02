@@ -116,9 +116,18 @@ func _test() -> void:
 				if absf(sum - 1.0) > 1e-3 or bones[v * 4] >= n or bones[v * 4 + 1] >= n:
 					ok = false
 		_check(ok, "%s: skin weights" % name)
-		# Sway frequencies (Moore and Maguire 2004: 0.15-0.8 Hz for mature trunks; shrubs higher).
+		# Sway frequencies: trees against Moore and Maguire's measured fit f = 0.0948 + 3.4317 dbh/H^2 (pines 0.7765
+		# dbh/H^2 less; dbh cm, H m) within 50%, as stands.gd --sway-frequency (trees.md 8i); shrubs 0.3-6 Hz.
 		var shrub: bool = p == 5
-		_check(f[1] >= (0.15 if not shrub else 0.3) and f[1] <= (0.9 if not shrub else 6.0), "%s: stem sways at %.2f Hz" % [name, f[1]])
+		if shrub:
+			_check(f[1] >= 0.3 and f[1] <= 6.0, "%s: stem sways at %.2f Hz" % [name, f[1]])
+		else:
+			var th := 0.0
+			for b in range(1, n):
+				th = maxf(th, rig[b * S + 2] + rig[b * S + 14] * rig[b * S + 12])
+			var x: float = 200.0 * rig[S + TreeGenerator.RIG_RADIUS] / (th * th)
+			var fit := 0.0948 + (3.4317 - (0.7765 if name.to_lower().contains("pine") else 0.0)) * x
+			_check(absf(f[1] / fit - 1.0) < 0.5, "%s: stem sways at %.2f Hz (measured fit %.2f Hz)" % [name, f[1], fit])
 		var fmax := 0.0
 		for b in range(1, n):
 			fmax = maxf(fmax, f[b])

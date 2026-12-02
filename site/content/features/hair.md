@@ -1,7 +1,7 @@
 ---
 title: "Hair"
-weight: 95
-group: "Simulation"
+weight: 112
+group: "PhysX and characters"
 summary: "Fibre shading, strand grooms, TressFX strand simulation with body collision."
 ---
 

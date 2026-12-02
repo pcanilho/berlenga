@@ -17,6 +17,43 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="add_impostors" qualifiers="static">
+			<return type="void" />
+			<param index="0" name="species" type="Resource" />
+			<param index="1" name="range" type="float" />
+			<param index="2" name="frames" type="int" default="8" />
+			<param index="3" name="frame_size" type="int" default="64" />
+			<description>
+				Gives a [PlantSpecies] impostors of its meshes ([method make_impostor]): its meshes move to [member PlantSpecies.near_meshes] and are drawn up to [param range] metres, the impostors beyond, with a dithered crossfade. Raster only: under path tracing [VegetationField3D] draws the meshes at every distance, so path tracing keeps the plants' depth and shadows. The species must not have near meshes yet.
+			</description>
+		</method>
+		<method name="apply_preset_colors">
+			<return type="void" />
+			<description>
+				Sets the colours to the [member preset]'s natural ones.
+			</description>
+		</method>
+		<method name="apply_scrub_rules" qualifiers="static">
+			<return type="void" />
+			<param index="0" name="species" type="PlantSpecies" />
+			<param index="1" name="stand" type="int" enum="PlantGenerator.ScrubStand" />
+			<description>
+				Gives [param species] the climate and soil rules of a Mediterranean scrub stand, as [method make_scrub] does for its own plants, and sets its meta [code]scrub[/code] to the stand. Use it to place other scrub shrubs, such as a [code]TreeGenerator[/code] shrub species (gum rockrose, kermes oak, lentisk, dwarf fan palm), in the same garrigue or maquis.
+			</description>
+		</method>
+		<method name="generate">
+			<return type="ArrayMesh" />
+			<description>
+				Builds the plant for the current [member preset] and [member seed].
+			</description>
+		</method>
+		<method name="generate_variants">
+			<return type="ArrayMesh[]" />
+			<param index="0" name="count" type="int" />
+			<description>
+				Builds [param count] plants with seeds [member seed], [member seed] + 1, and so on.
+			</description>
+		</method>
 		<method name="get_bloom_shares" qualifiers="static">
 			<return type="Vector3" />
 			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
@@ -25,12 +62,33 @@
 				The shares of a preset's flowering stems on the day of [param season] ([member season]): [code]x[/code] none (leaves only), [code]y[/code] in flower, [code]z[/code] in seed. Use it to tell when a species' look has moved enough to generate its meshes again. Presets without a flowering window, and a season without [code]forcing[/code], give [code]Vector3(0, 1, 0)[/code].
 			</description>
 		</method>
+		<method name="get_burn_recovery" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
+			<description>
+				Returns the years a preset takes to full cover after a fire ([member PlantSpecies.burn_recovery]): grasses and sedges 0.7 (they resprout from their crowns within weeks), bracken, nettle and bramble 1.2, most herbs 1.5, litter 3, woodland herbs and ferns 4, bilberry 4, Mediterranean scrub 5, heaths 8, mosses 10, alpine cushions 15, soil crust 30. 0 for water plants and the burn presets, which [constant PlantSpecies.RULE_BURN_AGE] places instead.
+			</description>
+		</method>
 		<method name="get_drought_cure" qualifiers="static">
 			<return type="float" />
 			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
 			<param index="1" name="season" type="Dictionary" />
 			<description>
 				The dead-tissue share summer drought gives a preset's leaves and stems on [param season] (its [code]soil_moisture[/code] and [code]temperature[/code]), the same soil-water ramp as [method GrassField3D.season_greenness]: open-ground grasses cure to straw, shallow-rooted forbs brown, deep-rooted forbs only yellow. [code]0[/code] for the evergreen shrubs, plants of wet ground, shade and the coast, in a frozen winter, and for a season without [code]soil_moisture[/code]. [method generate] applies it per plant.
+			</description>
+		</method>
+		<method name="get_flower_drift" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="preset" type="int" />
+			<description>
+				The drift size in metres ([member PlantSpecies.drift_scale]) a showy meadow flower forms, 0 for other presets: clover 25; daisy, dandelion, yarrow and red campion 35; buttercup, sorrel and meadow cranesbill 45; ox-eye daisy, knapweed, scabious and wild carrot 60; corn poppy and cornflower 80. Clonal spread and seed falling near the parent build clumps of a few metres; the field's soil and history sets which flower dominates over tens of metres.
+			</description>
+		</method>
+		<method name="get_leaf_physics" qualifiers="static">
+			<return type="Dictionary" />
+			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
+			<description>
+				The shed leaf's length, aspect, area, dry and fresh mass and flutter for [param preset], in the form [method LeafFall3D.add_kind] takes.
 			</description>
 		</method>
 		<method name="get_pollen_amount" qualifiers="static">
@@ -48,13 +106,6 @@
 				The share of a wind-pollinated preset's plants shedding pollen on the day of [param season]: its flowering share ([method get_bloom_shares]) where its look has a flowering window, else its anthesis months by day of year (grasses late May to July, nettle and docks June to September). [code]0[/code] for insect-pollinated presets.
 			</description>
 		</method>
-		<method name="get_flower_drift" qualifiers="static">
-			<return type="float" />
-			<param index="0" name="preset" type="int" />
-			<description>
-				The drift size in metres ([member PlantSpecies.drift_scale]) a showy meadow flower forms, 0 for other presets: clover 25; daisy, dandelion, yarrow and red campion 35; buttercup, sorrel and meadow cranesbill 45; ox-eye daisy, knapweed, scabious and wild carrot 60; corn poppy and cornflower 80. Clonal spread and seed falling near the parent build clumps of a few metres; the field's soil and history sets which flower dominates over tens of metres.
-			</description>
-		</method>
 		<method name="get_presence" qualifiers="static">
 			<return type="float" />
 			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
@@ -63,27 +114,56 @@
 				The share of a preset's plants above ground on the day of [param season]: wood anemone, a spring plant, comes up in late winter and dies down by early summer; spider webs from spring (sheets) or late July (orbs) to late autumn, most in autumn; the mushrooms fruit from late summer to the first frost, more after rain (soil moisture) and most in autumn; every other preset is 1. [method make_floor] scales its densities by it.
 			</description>
 		</method>
+		<method name="get_trample_resistance" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
+			<description>
+				Returns the walkers a year that halve a preset's cover on a worn path, from trampling studies (Cole 1995). Plantain 1000, grasses 300, heaths and scrub 40, ferns 30; 0 for presets that are not ground plants.
+			</description>
+		</method>
 		<method name="is_parallel_sets" qualifiers="static">
 			<return type="bool" />
 			<description>
 				Whether [method make_sets] runs its calls on the worker threads ([method set_parallel_sets]).
 			</description>
 		</method>
-		<method name="make_dew_webs" qualifiers="static">
+		<method name="make_alpine" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="stand" type="int" enum="PlantGenerator.AlpineStand" />
+			<param index="1" name="variants" type="int" default="3" />
+			<param index="2" name="textures" type="bool" default="true" />
+			<param index="3" name="season" type="Dictionary" default="{}" />
+			<description>
+				Returns the plants of an alpine zone above the treeline as [PlantSpecies]. They grow above the treeline, where the growing season averages under 6.4 C ([constant PlantSpecies.RULE_SEASON_TEMPERATURE], faded over 0.8 C; Paulsen and Körner 2014), so the map needs a climate. That follows the map's own treeline: low on an oceanic mountain with mild winters and cool summers, high on a continental one. Fellfield reaches 1 C of season lower, as wind-blasted ridges hold alpine heath below the treeline. The stands sort by snow lie and ground: fellfield cushions on convex ridges blown free of snow ([constant PlantSpecies.RULE_CURVATURE]), the sedge sward on slopes with soil ([constant PlantSpecies.RULE_SOIL_DEPTH]), dwarf willow and moss in concave, shaded snowbeds ([constant PlantSpecies.RULE_SUNLIGHT]), and the scree set on talus ([constant PlantSpecies.RULE_TALUS]). They do not colour the far ground. Each species has the meta [code]alpine[/code] set to [code]true[/code]. [param season] is a season state as [code]WeatherMap3D.get_season()[/code] returns it, for flowering and seed heads.
+			</description>
+		</method>
+		<method name="make_avalanche_track" qualifiers="static">
 			<return type="Resource[]" />
 			<param index="0" name="variants" type="int" default="3" />
 			<param index="1" name="textures" type="bool" default="true" />
 			<param index="2" name="season" type="Dictionary" default="{}" />
 			<description>
-				Spider webs in open grassland as [PlantSpecies]: [constant PRESET_SHEET_WEB] over the sward and [constant PRESET_ORB_WEB] a few metres apart, in their season ([method get_presence]). The silk is drawn by the plant shader and shows only where dew or hoarfrost beads it ([WeatherMap3D] surface wetness and frost); a [code]"dew"[/code] key (0 to 1) in [param season] sets the dew instead, for scenes without a weather map.
+				The ground layer of avalanche tracks as [PlantSpecies], placed only where [WorldStand] marks [constant DISTURBANCE_AVALANCHE_KIND] and by the years since the avalanche ([constant PlantSpecies.RULE_STAND_AGE]): torn turf, broken twigs and shed needles in the first years, then fireweed, lady fern, raspberry, a broad-leaved tall forb and bilberry, on slopes up to 45 degrees. The bent shrubs are the trees'.
 			</description>
 		</method>
-		<method name="make_hay_bale" qualifiers="static">
-			<return type="ArrayMesh" />
-			<param index="0" name="seed" type="int" default="0" />
+		<method name="make_bamboo" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="variants" type="int" default="4" />
 			<param index="1" name="textures" type="bool" default="true" />
+			<param index="2" name="season" type="Dictionary" default="{}" />
+			<param index="3" name="impostor_range" type="float" default="45.0" />
 			<description>
-				A round hay bale ([constant PRESET_HAY_BALE]) for the seed: 4 x 4, 4 x 5 or 5 x 5 ft, lying on its side with the axis along +X.
+				A grove of [constant PRESET_BAMBOO] culms in clumps (patches), on warm, moist, gentle ground near water. Each mesh carries a [code]crown[/code] meta, so [LeafFall3D] reading a [VegetationField3D] sheds bamboo leaves from it. Past [param impostor_range] metres the culms are drawn as octahedral impostors ([method add_impostors]); 0 keeps the meshes at every distance.
+			</description>
+		</method>
+		<method name="make_bamboo_edge" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="grove" type="PlantSpecies" />
+			<param index="1" name="variants" type="int" default="3" />
+			<param index="2" name="textures" type="bool" default="true" />
+			<param index="3" name="season" type="Dictionary" default="{}" />
+			<description>
+				The shrub mantle along the lit edges of a [method make_bamboo] [param grove]: shrubs of the moso understory (tea, loropetalum, camellia and azalea from [TreeGenerator], and [constant PRESET_JUTE_RASPBERRY]) at their shares of its importance values, in a band about 5 m either side of the grove's patch edges. The band copies the grove's patch scale, cover, seed and anchors when called, so set those on [param grove] first, and list these species after the grove.
 			</description>
 		</method>
 		<method name="make_bank_roots" qualifiers="static">
@@ -104,44 +184,6 @@
 				Turf overhangs as one [PlantSpecies] of [constant PRESET_TURF_LIP]: sod lips along the top edge of cut banks and scarps where the drawn ground drops 0.35 m or more past a steep edge ([constant PlantSpecies.RULE_BANK_EDGE]; the field stands each on the edge, mesh +X over the drop), on grassy ground under 35 degrees.
 			</description>
 		</method>
-		<method name="make_flowering_grasses" qualifiers="static">
-			<return type="Resource[]" />
-			<param index="0" name="variants" type="int" default="3" />
-			<param index="1" name="textures" type="bool" default="true" />
-			<param index="2" name="season" type="Dictionary" default="{}" />
-			<description>
-				Flowering meadow grasses for a sward: Yorkshire fog ([constant PRESET_YORKSHIRE_FOG]) in loose drifts through open grassland, and over it the waist-high heads of the tall meadow in their own drifts: false oat-grass ([constant PRESET_FALSE_OAT_GRASS]), and meadow foxtail ([constant PRESET_MEADOW_FOXTAIL]) and tufted hair-grass ([constant PRESET_TUFTED_HAIR_GRASS]) on the damper ground (RULE_WETNESS), and the tall flowers in their own drifts: ox-eye daisy ([constant PRESET_OX_EYE_DAISY]), meadow cranesbill ([constant PRESET_MEADOW_CRANESBILL]) and red campion ([constant PRESET_RED_CAMPION], also under part shade); heads by the [param season] (as [member season]): grasses none before heading, tinted in flower, straw in seed; flowers open by their own warmth. The species' far colour takes the heads' tint while they stand (none outside the season). Species carry the meta [code]flowering_grass[/code]. Place them ahead of a field's own tall grass so the drifts claim their room.
-			</description>
-		</method>
-		<method name="make_flood_wrack" qualifiers="static">
-			<return type="Resource[]" />
-			<param index="0" name="variants" type="int" default="3" />
-			<param index="1" name="textures" type="bool" default="true" />
-			<param index="2" name="season" type="Dictionary" default="{}" />
-			<description>
-				A flood's leavings as [PlantSpecies] of [constant PRESET_FLOOD_WRACK]: the main strand line within 8 cm under the last flood's crest and thinner, sparser lines 0.35 to 0.9 m lower where the falling water left them ([constant PlantSpecies.RULE_HIGH_WATER] from [method WorldWater.high_water_at]), laid along the contour ([member PlantSpecies.follow_flow]), for a year after the flood ([constant PlantSpecies.RULE_FLOOD_AGE]). A [code]"flood_age"[/code] key (years) in [param season] ages the meshes. Put them ahead of the ground cover in [member Biome.species]: later species keep clear of earlier ones' footprints, and wrack lies over the sward.
-			</description>
-		</method>
-		<method name="make_fairy_rings" qualifiers="static">
-			<return type="Resource[]" />
-			<param index="0" name="variants" type="int" default="3" />
-			<param index="1" name="textures" type="bool" default="true" />
-			<param index="2" name="season" type="Dictionary" default="{}" />
-			<description>
-				The mushrooms of meadow fairy rings as [PlantSpecies]: [constant PRESET_FAIRY_RING_MUSHROOM] along the rings' line ([constant PlantSpecies.RULE_FAIRY_RING] -0.25 to 0.1 m), on the same world rings [member GrassField3D.fairy_rings] draws in the grass, out of deep shade, in their season ([method get_presence]).
-			</description>
-		</method>
-		<method name="make_floor" qualifiers="static">
-			<return type="Resource[]" />
-			<param index="0" name="stand" type="int" enum="PlantGenerator.FloorStand" />
-			<param index="1" name="variants" type="int" default="3" />
-			<param index="2" name="textures" type="bool" default="true" />
-			<param index="3" name="impostor_range" type="float" default="15.0" />
-			<param index="4" name="season" type="Dictionary" default="{}" />
-			<description>
-				Returns the forest floor for a stand type as [PlantSpecies], bigger plants first: gap and edge plants in the half-light, shade herbs, mosses, twigs and litter on the closed floor. Each is placed by [constant PlantSpecies.RULE_SHADE] from the placed canopy and, where the stand matters, by [constant PlantSpecies.RULE_CONIFER] (leaf litter under broadleaves, needle litter and bilberry under conifers), so a mixed stand sorts its own floor. Append them to a [Biome] after its trees. The stands match the tree generator's stand types. Each species has the meta [code]floor[/code] set to [code]true[/code]. Brambles and bracken draw impostors past [param impostor_range] metres ([method add_impostors]); 0 keeps their meshes at every distance. The leaf litter is the stand's own fallen leaves ([method stand_litter_leaves]); [param season] is a season state as [code]WeatherMap3D.get_season()[/code] returns it, for the fallen colours, the share of fresh leaves and the flowering ([member season]). Broadleaf floors end with [constant PRESET_LEAF_BANK], leaf drifts where the wind gathers the litter ([constant PlantSpecies.RULE_LITTER_DRIFT]); the leaf litter itself thins on crests and fills hollows by the same drift.
-			</description>
-		</method>
 		<method name="make_banks" qualifiers="static">
 			<return type="Resource[]" />
 			<param index="0" name="stand" type="int" enum="PlantGenerator.BankStand" />
@@ -152,14 +194,14 @@
 				Returns the waterside plants for a stream, a lake or a waterfall's spray zone as [PlantSpecies], placed by their distance to the water ([constant PlantSpecies.RULE_WATER_DISTANCE]) in clonal patches: marsh marigold at the water's edge, butterbur colonies on stream banks, meadowsweet in the tall-herb band behind, and in spray ([constant PlantSpecies.RULE_SPRAY]) thallose liverworts on the wet ground. The plants of the stones in the water are in [method make_stones] with [constant STONES_RIVER]. They do not colour the far ground. Each species has the meta [code]banks[/code] set to [code]true[/code]. [param season] is a season state as [code]WeatherMap3D.get_season()[/code] returns it, for flowering and the leaves' year.
 			</description>
 		</method>
-		<method name="make_alpine" qualifiers="static">
+		<method name="make_beaver" qualifiers="static">
 			<return type="Resource[]" />
-			<param index="0" name="stand" type="int" enum="PlantGenerator.AlpineStand" />
+			<param index="0" name="stand" type="int" enum="PlantGenerator.BeaverStand" />
 			<param index="1" name="variants" type="int" default="3" />
 			<param index="2" name="textures" type="bool" default="true" />
 			<param index="3" name="season" type="Dictionary" default="{}" />
 			<description>
-				Returns the plants of an alpine zone above the treeline as [PlantSpecies]. They grow above the treeline, where the growing season averages under 6.4 C ([constant PlantSpecies.RULE_SEASON_TEMPERATURE], faded over 0.8 C; Paulsen and Körner 2014), so the map needs a climate. That follows the map's own treeline: low on an oceanic mountain with mild winters and cool summers, high on a continental one. Fellfield reaches 1 C of season lower, as wind-blasted ridges hold alpine heath below the treeline. The stands sort by snow lie and ground: fellfield cushions on convex ridges blown free of snow ([constant PlantSpecies.RULE_CURVATURE]), the sedge sward on slopes with soil ([constant PlantSpecies.RULE_SOIL_DEPTH]), dwarf willow and moss in concave, shaded snowbeds ([constant PlantSpecies.RULE_SUNLIGHT]), and the scree set on talus ([constant PlantSpecies.RULE_TALUS]). They do not colour the far ground. Each species has the meta [code]alpine[/code] set to [code]true[/code]. [param season] is a season state as [code]WeatherMap3D.get_season()[/code] returns it, for flowering and seed heads.
+				The plants of a beaver pond or of the meadow it leaves as [PlantSpecies] for a [Biome]. [constant BEAVER_POND] zones by water depth and distance from the shore: floating water lilies over 0.4 to 2 m, bulrush in the shallows, tussock sedge along the flooded margin, then soft rush, marsh marigold and meadowsweet up the shore. [constant BEAVER_MEADOW] grows on a drained pond bed, placed by [constant PlantSpecies.RULE_STAND_AGE] and [constant PlantSpecies.RULE_DISTURBANCE] on ground [method WorldStand.add_disturbance] marks with kind [constant DISTURBANCE_BEAVER_KIND] and an age of years since the pond drained: rush and small sedge on the mud for the first four years, then a dense sedge and tall-grass meadow with meadowsweet, marsh marigold and buttercup. Neither set takes shade over 0.4 to 0.6; the willow and alder that close an old meadow come from the trees.
 			</description>
 		</method>
 		<method name="make_bog" qualifiers="static">
@@ -170,6 +212,44 @@
 			<param index="3" name="season" type="Dictionary" default="{}" />
 			<description>
 				Returns the plants of a bog as [PlantSpecies]: sphagnum hummocks and lawns, cotton grass, bog asphodel and sundew, with heather on the hummocks of a blanket bog. They keep to wet, nearly level ground ([constant PlantSpecies.RULE_WETNESS], [constant PlantSpecies.RULE_SLOPE]) and share one patch noise per stand, the hummock species in its patches and the hollow species outside them ([member PlantSpecies.patch_invert]), so hummocks and hollows sort themselves. They do not colour the far ground. Each species has the meta [code]bog[/code] set to [code]true[/code]. [param season] is a season state as [code]WeatherMap3D.get_season()[/code] returns it, for flowering, the cotton and the autumn colours.
+			</description>
+		</method>
+		<method name="make_burn" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="stand" type="int" enum="PlantGenerator.BurnStand" />
+			<param index="1" name="variants" type="int" default="3" />
+			<param index="2" name="textures" type="bool" default="true" />
+			<param index="3" name="season" type="Dictionary" default="{}" />
+			<description>
+				The plants of burnt ground as [PlantSpecies] for a [Biome], placed by [constant PlantSpecies.RULE_BURN_AGE] from [method WorldFire.burn_age_at]: each burn preset in bands of the years since the fire, its meshes built at that band's age (the season's [code]burn_age[/code]). Black stems with ash, then weathering silver-grey and falling; fire moss from three months to three years; fireweed as leafy shoots in the first year and flowering spikes from the second; tussocks green from the second week. Ground that never burnt takes none of them; the stand's other plants come back by their [member PlantSpecies.burn_recovery]. List these after the stand's own species in the [Biome]: a field places species in order, so the recovering plants claim their ground first and the burn plants fill what they leave.
+			</description>
+		</method>
+		<method name="make_climber_leaves" qualifiers="static">
+			<return type="Array" />
+			<param index="0" name="climber" type="int" />
+			<param index="1" name="variants" type="int" default="4" />
+			<description>
+				Returns [param variants] single-leaf [ArrayMesh]es of a climber ([constant CLIMBER_IVY], [constant CLIMBER_IVY_ADULT], [constant CLIMBER_CLEMATIS] or [constant CLIMBER_HONEYSUCKLE]; [constant PRESET_IVY] reads as ivy), for vines grown by other generators. Each leaf lies in the local XZ plane with its base at the origin, points +Z and is 1 m long; scale it per instance. Each carries the plant material, so it sways, wears, wets and takes snow and light like the ground plants.
+			</description>
+		</method>
+		<method name="make_desert" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="stand" type="int" enum="PlantGenerator.DesertStand" />
+			<param index="1" name="variants" type="int" default="3" />
+			<param index="2" name="textures" type="bool" default="true" />
+			<param index="3" name="season" type="Dictionary" default="{}" />
+			<param index="4" name="shrubs" type="bool" default="true" />
+			<description>
+				The plants of a desert sand sea ([member TerrainGenerator3D.sand_sea_rect]) as [PlantSpecies] for a [Biome], placed by [constant PlantSpecies.RULE_SAND_MOBILITY]: nothing on the moving crests and slip faces, drinn on the flanks and plinths, and on the stable interdune sand soil crust and the annuals, green after rain when [param season] has a soil moisture. With [param shrubs], [TreeGenerator]'s desert shrubs too: calligonum on the flanks' moving sand and young in the corridors, white broom and saltbush (the lowest, most stable flats) between the dunes.
+			</description>
+		</method>
+		<method name="make_dew_webs" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="variants" type="int" default="3" />
+			<param index="1" name="textures" type="bool" default="true" />
+			<param index="2" name="season" type="Dictionary" default="{}" />
+			<description>
+				Spider webs in open grassland as [PlantSpecies]: [constant PRESET_SHEET_WEB] over the sward and [constant PRESET_ORB_WEB] a few metres apart, in their season ([method get_presence]). The silk is drawn by the plant shader and shows only where dew or hoarfrost beads it ([WeatherMap3D] surface wetness and frost); a [code]"dew"[/code] key (0 to 1) in [param season] sets the dew instead, for scenes without a weather map.
 			</description>
 		</method>
 		<method name="make_dry_tussocks" qualifiers="static">
@@ -191,6 +271,62 @@
 				Returns the plants of a sand dune zone as [PlantSpecies], placed by distance to the water ([constant PlantSpecies.RULE_WATER_DISTANCE]) on slopes under dry sand's angle of repose: lyme grass and a little marram on the embryo dunes of the strandline, marram tussocks with lyme grass and sea holly on the mobile foredunes, thinning marram with a dry sward and moss on the fixed dunes behind. Grasses grow in clonal patches. Put the [VegetationField3D] in [code]GroundSurface3D.wind_shelters[/code] and the plants shelter the sand and trap it ([method VegetationField3D.sample_lateral_cover]). They do not colour the far ground. Each species has the meta [code]dunes[/code] set to [code]true[/code]. [param season] is a season state as [code]WeatherMap3D.get_season()[/code] returns it, for flowering.
 			</description>
 		</method>
+		<method name="make_fairy_rings" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="variants" type="int" default="3" />
+			<param index="1" name="textures" type="bool" default="true" />
+			<param index="2" name="season" type="Dictionary" default="{}" />
+			<description>
+				The mushrooms of meadow fairy rings as [PlantSpecies]: [constant PRESET_FAIRY_RING_MUSHROOM] along the rings' line ([constant PlantSpecies.RULE_FAIRY_RING] -0.25 to 0.1 m), on the same world rings [member GrassField3D.fairy_rings] draws in the grass, out of deep shade, in their season ([method get_presence]).
+			</description>
+		</method>
+		<method name="make_flood_wrack" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="variants" type="int" default="3" />
+			<param index="1" name="textures" type="bool" default="true" />
+			<param index="2" name="season" type="Dictionary" default="{}" />
+			<description>
+				A flood's leavings as [PlantSpecies] of [constant PRESET_FLOOD_WRACK]: the main strand line within 8 cm under the last flood's crest and thinner, sparser lines 0.35 to 0.9 m lower where the falling water left them ([constant PlantSpecies.RULE_HIGH_WATER] from [method WorldWater.high_water_at]), laid along the contour ([member PlantSpecies.follow_flow]), for a year after the flood ([constant PlantSpecies.RULE_FLOOD_AGE]). A [code]"flood_age"[/code] key (years) in [param season] ages the meshes. Put them ahead of the ground cover in [member Biome.species]: later species keep clear of earlier ones' footprints, and wrack lies over the sward.
+			</description>
+		</method>
+		<method name="make_floor" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="stand" type="int" enum="PlantGenerator.FloorStand" />
+			<param index="1" name="variants" type="int" default="3" />
+			<param index="2" name="textures" type="bool" default="true" />
+			<param index="3" name="impostor_range" type="float" default="15.0" />
+			<param index="4" name="season" type="Dictionary" default="{}" />
+			<description>
+				Returns the forest floor for a stand type as [PlantSpecies], bigger plants first: gap and edge plants in the half-light, shade herbs, mosses, twigs and litter on the closed floor. Each is placed by [constant PlantSpecies.RULE_SHADE] from the placed canopy and, where the stand matters, by [constant PlantSpecies.RULE_CONIFER] (leaf litter under broadleaves, needle litter and bilberry under conifers), so a mixed stand sorts its own floor. Append them to a [Biome] after its trees. The stands match the tree generator's stand types. Each species has the meta [code]floor[/code] set to [code]true[/code]. Brambles and bracken draw impostors past [param impostor_range] metres ([method add_impostors]); 0 keeps their meshes at every distance. The leaf litter is the stand's own fallen leaves ([method stand_litter_leaves]); [param season] is a season state as [code]WeatherMap3D.get_season()[/code] returns it, for the fallen colours, the share of fresh leaves and the flowering ([member season]). Broadleaf floors end with [constant PRESET_LEAF_BANK], leaf drifts where the wind gathers the litter ([constant PlantSpecies.RULE_LITTER_DRIFT]); the leaf litter itself thins on crests and fills hollows by the same drift.
+			</description>
+		</method>
+		<method name="make_flowering_grasses" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="variants" type="int" default="3" />
+			<param index="1" name="textures" type="bool" default="true" />
+			<param index="2" name="season" type="Dictionary" default="{}" />
+			<description>
+				Flowering meadow grasses for a sward: Yorkshire fog ([constant PRESET_YORKSHIRE_FOG]) in loose drifts through open grassland, and over it the waist-high heads of the tall meadow in their own drifts: false oat-grass ([constant PRESET_FALSE_OAT_GRASS]), and meadow foxtail ([constant PRESET_MEADOW_FOXTAIL]) and tufted hair-grass ([constant PRESET_TUFTED_HAIR_GRASS]) on the damper ground (RULE_WETNESS), and the tall flowers in their own drifts: ox-eye daisy ([constant PRESET_OX_EYE_DAISY]), meadow cranesbill ([constant PRESET_MEADOW_CRANESBILL]) and red campion ([constant PRESET_RED_CAMPION], also under part shade); heads by the [param season] (as [member season]): grasses none before heading, tinted in flower, straw in seed; flowers open by their own warmth. The species' far colour takes the heads' tint while they stand (none outside the season). Species carry the meta [code]flowering_grass[/code]. Place them ahead of a field's own tall grass so the drifts claim their room.
+			</description>
+		</method>
+		<method name="make_grazing" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="set" type="int" enum="PlantGenerator.GrazeSet" />
+			<param index="1" name="variants" type="int" default="3" />
+			<param index="2" name="textures" type="bool" default="true" />
+			<param index="3" name="season" type="Dictionary" default="{}" />
+			<description>
+				What grazing animals leave on their pasture, as [PlantSpecies]: dung ([constant PRESET_COW_PAT], [constant PRESET_HORSE_DUNG], [constant PRESET_DEER_PELLETS] at several [code]dung_age[/code]s, meta [code]dung_age[/code]) and the ungrazed roughs round it ([constant PRESET_DUNG_ROUGH]), with the weeds of enriched ground. Cattle reject the grass round their pats for months, so the lawn is dotted with rank tufts; horses dung in latrines and never graze them, so the paddock is a mosaic of lawns and roughs; deer leave pellet groups on their lawns. Every set keeps to the grazing pressure ([constant PlantSpecies.RULE_BROWSE] 0.3 and up): mark the pasture with [method WorldStand.add_browse] (pressure about 0.9), which also crops [GrassField3D]'s sward to its lawn ([member GrassField3D.graze_height]), so the lawn, dung and roughs come from one disc. All keep to the light (crown shade under 0.4, deer 0.9), slopes under 30 degrees and 2 m from water. Roughs and pats carry the meta [code]sward_mound[/code] (radius, m), so a [GrassField3D] whose [member GrassField3D.undergrowth_field] places them keeps its blades from under them. List it after the stand's trees and shrubs but before the meadow's herbs and grasses: earlier species are placed first and later ones keep clear of their footprints, so listed after a dense herb layer the dung finds no room.
+			</description>
+		</method>
+		<method name="make_hay_bale" qualifiers="static">
+			<return type="ArrayMesh" />
+			<param index="0" name="seed" type="int" default="0" />
+			<param index="1" name="textures" type="bool" default="true" />
+			<description>
+				A round hay bale ([constant PRESET_HAY_BALE]) for the seed: 4 x 4, 4 x 5 or 5 x 5 ft, lying on its side with the axis along +X.
+			</description>
+		</method>
 		<method name="make_heath" qualifiers="static">
 			<return type="Resource[]" />
 			<param index="0" name="stand" type="int" enum="PlantGenerator.HeathStand" />
@@ -201,6 +337,53 @@
 			<description>
 				Returns the dwarf shrubs of an Atlantic heath zone as [PlantSpecies] (Gimingham 1972; Rodwell 1991). Heath is oceanic and open: over about 700 mm of rain a year ([constant PlantSpecies.RULE_PRECIPITATION]), January means over about -4 C ([constant PlantSpecies.RULE_JANUARY_TEMPERATURE]), out of the shade of crowns ([constant PlantSpecies.RULE_SHADE] under 0.3), off bare rock, and below the alpine belt (growing season over 6.4 C, [constant PlantSpecies.RULE_SEASON_TEMPERATURE], where [method make_alpine] takes over). Dry heath (heather in patches of different ages, bell heather on the sunniest slopes, crowberry on the shaded ones, wiry grasses) keeps to free-draining ground ([constant PlantSpecies.RULE_WETNESS] under 7.5); wet heath (cross-leaved heath, heather, cottongrass, sphagnum) to where water gathers, short of the bog (7 to 10); maritime heath (wind-pruned heather and bell heather, thrift, crowberry) to cliff tops open to the sea ([constant PlantSpecies.RULE_COAST_EXPOSURE] over 0.4, 6 to 150 m above it, needing a geology source with a sea). They do not colour the far ground. Each species has the meta [code]heath[/code] set to [code]true[/code]. [param season] is a season state as [code]WeatherMap3D.get_season()[/code] returns it, for flowering and berries.
 				With [param shrubs], TreeGenerator's gorse (mature and young, in clumps) and broom lead the dry set and wind-clipped gorse cushions the maritime one, two variants each ([method make_woody_shrub]); they are heavy meshes, so tests can leave them out.
+			</description>
+		</method>
+		<method name="make_impostor" qualifiers="static">
+			<return type="ArrayMesh" />
+			<param index="0" name="mesh" type="Mesh" />
+			<param index="1" name="frames" type="int" default="8" />
+			<param index="2" name="frame_size" type="int" default="64" />
+			<description>
+				Bakes an octahedral impostor of a plant (Brucks, 2018): the plant seen from [param frames] by [param frames] directions over the upper hemisphere, each [param frame_size] texels square and fitted to the plant, into an albedo and coverage atlas and a normal, depth and back light atlas. Returns a quad whose shader turns it to the view, blends the three nearest views, and moves each pixel to the plant's surface by the baked depth, so it meets the ground and casts and receives shadows like the mesh. Wind, wetness, snow and [VegetationField3D]'s far thinning work as on the plant shader. Colours come from the plant shader's parameters or, for a [BaseMaterial3D], its albedo colour and texture. The quad has the meta [code]impostor_of[/code] set to [param mesh]. About 2.8 MB of textures with the defaults; baking runs on all cores.
+			</description>
+		</method>
+		<method name="make_leaf_mesh" qualifiers="static">
+			<return type="ArrayMesh" />
+			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
+			<param index="1" name="season" type="Dictionary" default="{}" />
+			<param index="2" name="variant" type="int" default="0" />
+			<description>
+				One loose two-sided leaf of [param preset], coloured for [param season]; every third [param variant] is yellowed. Used for leaves shed by [LeafFall3D].
+			</description>
+		</method>
+		<method name="make_margin" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="stand" type="int" enum="PlantGenerator.MarginStand" />
+			<param index="1" name="variants" type="int" default="3" />
+			<param index="2" name="textures" type="bool" default="true" />
+			<param index="3" name="season" type="Dictionary" default="{}" />
+			<description>
+			</description>
+		</method>
+		<method name="make_mounds" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="set" type="int" enum="PlantGenerator.MoundSet" />
+			<param index="1" name="variants" type="int" default="3" />
+			<param index="2" name="textures" type="bool" default="true" />
+			<param index="3" name="season" type="Dictionary" default="{}" />
+			<description>
+				Anthills and molehills as [PlantSpecies]. [constant MOUNDS_MEADOW]: [constant PRESET_ANTHILL] in groups out of the shade (their crest east, so they are not turned at random), and [constant PRESET_MOLEHILL] fresh, crusted and grassing over, in lines and arcs (patch rings, a mole's runs). [constant MOUNDS_WOOD]: [constant PRESET_WOOD_ANT_NEST] at sunny gaps and edges of conifer and mixed stands ([constant PlantSpecies.RULE_FOREST_EDGE] -2 to 40 m, crown shade 0.15 to 0.7) and a few molehills under broadleaves. None on waterlogged ground or steep slopes. Each species carries the meta [code]sward_mound[/code] (its radius at scale 1, metres): a [GrassField3D] whose [member GrassField3D.undergrowth_field] or [member GrassField3D.canopy_field] places them keeps its blades from under them.
+			</description>
+		</method>
+		<method name="make_rooting" qualifiers="static">
+			<return type="Resource[]" />
+			<param index="0" name="stand" type="int" enum="PlantGenerator.RootingStand" />
+			<param index="1" name="variants" type="int" default="3" />
+			<param index="2" name="textures" type="bool" default="true" />
+			<param index="3" name="season" type="Dictionary" default="{}" />
+			<description>
+				What wild boar leave where they root, as [PlantSpecies] placed by [constant PlantSpecies.RULE_ROOTING] (years since the ground was rooted, from [code]WorldStand.rooting_age_at()[/code]; patches are [code]WorldStand.add_disturbance()[/code] discs of kind [code]DISTURBANCE_ROOTING[/code]): [constant PRESET_ROOTED_SOD] in three age bands (fresh, drying, slumped and greening) for the first year, then the first herbs on the turned soil, herb Robert, nettle and dock in [constant ROOTING_WOOD], mayweed, dock, thistle and plantain in [constant ROOTING_MEADOW]. List the set after the stand's own species. [method make_floor] gives its field layer rooting rules, so it is gone from fresh rooting and back over one to two years.
 			</description>
 		</method>
 		<method name="make_saltmarsh" qualifiers="static">
@@ -245,6 +428,20 @@
 				Returns the plants between stones for scree, river gravel or shingle as [PlantSpecies]. The crevice plants keep to the gaps between the field's obstacles ([member PlantSpecies.stone_gap] 1), so they grow only where a [VegetationField3D] has stones in [member VegetationField3D.obstacles]; on river gravel moss, sedges and rushes gather at the stones' feet ([member PlantSpecies.rock_foot]), and on scree and river stones moss cushions grow on the stones' tops ([member PlantSpecies.stone_top], from [member VegetationField3D.stone_tops]): green ones on the low, shaded, north-tilted tops, smaller yellow-olive ones on the high, sunlit tops ([member PlantSpecies.stone_top_damp]). River stones sort by their tops' height over the water ([member PlantSpecies.stone_top_water]): aquatic moss trailing downstream on those under and just over the surface, liverworts on damp tops in the splash band, land mosses above the flood line. They do not colour the far ground. Each species has the meta [code]stones[/code] set to [code]true[/code]. [param season] is a season state as [code]WeatherMap3D.get_season()[/code] returns it, for flowering and the ferns' year.
 			</description>
 		</method>
+		<method name="make_woody_shrub" qualifiers="static">
+			<return type="PlantSpecies" />
+			<param index="0" name="tree_preset" type="int" />
+			<param index="1" name="form" type="int" />
+			<param index="2" name="variants" type="int" />
+			<param index="3" name="season" type="Dictionary" />
+			<param index="4" name="density" type="float" />
+			<param index="5" name="patch_scale" type="float" />
+			<param index="6" name="patch_cover" type="float" />
+			<param index="7" name="seed" type="int" />
+			<description>
+				A [TreeGenerator] shrub ([enum TreeGenerator.Preset], [enum TreeGenerator.ShrubForm]) for a heath or scrub set: [method TreeGenerator.make_shrub_species] with at most two variants, the given density and clumps (patches); its climate and terrain rules are the caller's.
+			</description>
+		</method>
 		<method name="set_parallel_sets" qualifiers="static">
 			<return type="void" />
 			<param index="0" name="enable" type="bool" />
@@ -260,186 +457,11 @@
 				The leaves a stand drops, for [member litter_leaves]: one [Dictionary] per broadleaf species with its share of the litter ([code]share[/code]), its leaf form as the tree generator's [code]get_leaf_form()[/code] gives it ([code]kind[/code], [code]count[/code], [code]depth[/code], [code]width[/code], [code]size[/code]), its fallen colour ([code]color[/code]) and the share of fresh leaves among the older litter ([code]fresh[/code]). Forms and, with [param season], colours come from the tree generator when that class is present.
 			</description>
 		</method>
-		<method name="add_impostors" qualifiers="static">
-			<return type="void" />
-			<param index="0" name="species" type="Resource" />
-			<param index="1" name="range" type="float" />
-			<param index="2" name="frames" type="int" default="8" />
-			<param index="3" name="frame_size" type="int" default="64" />
-			<description>
-				Gives a [PlantSpecies] impostors of its meshes ([method make_impostor]): its meshes move to [member PlantSpecies.near_meshes] and are drawn up to [param range] metres, the impostors beyond, with a dithered crossfade. Raster only: under path tracing [VegetationField3D] draws the meshes at every distance, so path tracing keeps the plants' depth and shadows. The species must not have near meshes yet.
-			</description>
-		</method>
-		<method name="apply_preset_colors">
-			<return type="void" />
-			<description>
-				Sets the colours to the [member preset]'s natural ones.
-			</description>
-		</method>
-		<method name="apply_scrub_rules" qualifiers="static">
-			<return type="void" />
-			<param index="0" name="species" type="PlantSpecies" />
-			<param index="1" name="stand" type="int" enum="PlantGenerator.ScrubStand" />
-			<description>
-				Gives [param species] the climate and soil rules of a Mediterranean scrub stand, as [method make_scrub] does for its own plants, and sets its meta [code]scrub[/code] to the stand. Use it to place other scrub shrubs, such as a [code]TreeGenerator[/code] shrub species (gum rockrose, kermes oak, lentisk, dwarf fan palm), in the same garrigue or maquis.
-			</description>
-		</method>
-		<method name="generate">
-			<return type="ArrayMesh" />
-			<description>
-				Builds the plant for the current [member preset] and [member seed].
-			</description>
-		</method>
-		<method name="generate_variants">
-			<return type="ArrayMesh[]" />
-			<param index="0" name="count" type="int" />
-			<description>
-				Builds [param count] plants with seeds [member seed], [member seed] + 1, and so on.
-			</description>
-		</method>
-		<method name="make_climber_leaves" qualifiers="static">
-			<return type="Array" />
-			<param index="0" name="climber" type="int" />
-			<param index="1" name="variants" type="int" default="4" />
-			<description>
-				Returns [param variants] single-leaf [ArrayMesh]es of a climber ([constant CLIMBER_IVY], [constant CLIMBER_IVY_ADULT], [constant CLIMBER_CLEMATIS] or [constant CLIMBER_HONEYSUCKLE]; [constant PRESET_IVY] reads as ivy), for vines grown by other generators. Each leaf lies in the local XZ plane with its base at the origin, points +Z and is 1 m long; scale it per instance. Each carries the plant material, so it sways, wears, wets and takes snow and light like the ground plants.
-			</description>
-		</method>
-		<method name="make_impostor" qualifiers="static">
-			<return type="ArrayMesh" />
-			<param index="0" name="mesh" type="Mesh" />
-			<param index="1" name="frames" type="int" default="8" />
-			<param index="2" name="frame_size" type="int" default="64" />
-			<description>
-				Bakes an octahedral impostor of a plant (Brucks, 2018): the plant seen from [param frames] by [param frames] directions over the upper hemisphere, each [param frame_size] texels square and fitted to the plant, into an albedo and coverage atlas and a normal, depth and back light atlas. Returns a quad whose shader turns it to the view, blends the three nearest views, and moves each pixel to the plant's surface by the baked depth, so it meets the ground and casts and receives shadows like the mesh. Wind, wetness, snow and [VegetationField3D]'s far thinning work as on the plant shader. Colours come from the plant shader's parameters or, for a [BaseMaterial3D], its albedo colour and texture. The quad has the meta [code]impostor_of[/code] set to [param mesh]. About 2.8 MB of textures with the defaults; baking runs on all cores.
-			</description>
-		</method>
-		<method name="get_burn_recovery" qualifiers="static">
-			<return type="float" />
-			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
-			<description>
-				Returns the years a preset takes to full cover after a fire ([member PlantSpecies.burn_recovery]): grasses and sedges 0.7 (they resprout from their crowns within weeks), bracken, nettle and bramble 1.2, most herbs 1.5, litter 3, woodland herbs and ferns 4, bilberry 4, Mediterranean scrub 5, heaths 8, mosses 10, alpine cushions 15, soil crust 30. 0 for water plants and the burn presets, which [constant PlantSpecies.RULE_BURN_AGE] places instead.
-			</description>
-		</method>
-		<method name="get_trample_resistance" qualifiers="static">
-			<return type="float" />
-			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
-			<description>
-				Returns the walkers a year that halve a preset's cover on a worn path, from trampling studies (Cole 1995). Plantain 1000, grasses 300, heaths and scrub 40, ferns 30; 0 for presets that are not ground plants.
-			</description>
-		</method>
-		<method name="make_avalanche_track" qualifiers="static">
-			<return type="Resource[]" />
-			<param index="0" name="variants" type="int" default="3" />
-			<param index="1" name="textures" type="bool" default="true" />
-			<param index="2" name="season" type="Dictionary" default="{}" />
-			<description>
-				The ground layer of avalanche tracks as [PlantSpecies], placed only where [WorldStand] marks [constant DISTURBANCE_AVALANCHE_KIND] and by the years since the avalanche ([constant PlantSpecies.RULE_STAND_AGE]): torn turf, broken twigs and shed needles in the first years, then fireweed, lady fern, raspberry, a broad-leaved tall forb and bilberry, on slopes up to 45 degrees. The bent shrubs are the trees'.
-			</description>
-		</method>
-		<method name="make_bamboo" qualifiers="static">
-			<return type="PlantSpecies" />
-			<param index="0" name="variants" type="int" default="4" />
-			<param index="1" name="textures" type="bool" default="true" />
-			<param index="2" name="season" type="Dictionary" default="{}" />
-			<param index="3" name="impostor_range" type="float" default="45.0" />
-			<description>
-				A grove of [constant PRESET_BAMBOO] culms in clumps (patches), on warm, moist, gentle ground near water. Each mesh carries a [code]crown[/code] meta, so [LeafFall3D] reading a [VegetationField3D] sheds bamboo leaves from it. Past [param impostor_range] metres the culms are drawn as octahedral impostors ([method add_impostors]); 0 keeps the meshes at every distance.
-			</description>
-		</method>
-		<method name="make_leaf_mesh" qualifiers="static">
-			<return type="ArrayMesh" />
-			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
-			<param index="1" name="season" type="Dictionary" default="{}" />
-			<param index="2" name="variant" type="int" default="0" />
-			<description>
-				One loose two-sided leaf of [param preset], coloured for [param season]; every third [param variant] is yellowed. Used for leaves shed by [LeafFall3D].
-			</description>
-		</method>
-		<method name="get_leaf_physics" qualifiers="static">
-			<return type="Dictionary" />
-			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
-			<description>
-				The shed leaf's length, aspect, area, dry and fresh mass and flutter for [param preset], in the form [method LeafFall3D.add_kind] takes.
-			</description>
-		</method>
-		<method name="make_beaver" qualifiers="static">
-			<return type="Resource[]" />
-			<param index="0" name="stand" type="int" enum="PlantGenerator.BeaverStand" />
-			<param index="1" name="variants" type="int" default="3" />
-			<param index="2" name="textures" type="bool" default="true" />
-			<param index="3" name="season" type="Dictionary" default="{}" />
-			<description>
-				The plants of a beaver pond or of the meadow it leaves as [PlantSpecies] for a [Biome]. [constant BEAVER_POND] zones by water depth and distance from the shore: floating water lilies over 0.4 to 2 m, bulrush in the shallows, tussock sedge along the flooded margin, then soft rush, marsh marigold and meadowsweet up the shore. [constant BEAVER_MEADOW] grows on a drained pond bed, placed by [constant PlantSpecies.RULE_STAND_AGE] and [constant PlantSpecies.RULE_DISTURBANCE] on ground [method WorldStand.add_disturbance] marks with kind [constant DISTURBANCE_BEAVER_KIND] and an age of years since the pond drained: rush and small sedge on the mud for the first four years, then a dense sedge and tall-grass meadow with meadowsweet, marsh marigold and buttercup. Neither set takes shade over 0.4 to 0.6; the willow and alder that close an old meadow come from the trees.
-			</description>
-		</method>
-		<method name="make_rooting" qualifiers="static">
-			<return type="Resource[]" />
-			<param index="0" name="stand" type="int" enum="PlantGenerator.RootingStand" />
-			<param index="1" name="variants" type="int" default="3" />
-			<param index="2" name="textures" type="bool" default="true" />
-			<param index="3" name="season" type="Dictionary" default="{}" />
-			<description>
-				What wild boar leave where they root, as [PlantSpecies] placed by [constant PlantSpecies.RULE_ROOTING] (years since the ground was rooted, from [code]WorldStand.rooting_age_at()[/code]; patches are [code]WorldStand.add_disturbance()[/code] discs of kind [code]DISTURBANCE_ROOTING[/code]): [constant PRESET_ROOTED_SOD] in three age bands (fresh, drying, slumped and greening) for the first year, then the first herbs on the turned soil, herb Robert, nettle and dock in [constant ROOTING_WOOD], mayweed, dock, thistle and plantain in [constant ROOTING_MEADOW]. List the set after the stand's own species. [method make_floor] gives its field layer rooting rules, so it is gone from fresh rooting and back over one to two years.
-			</description>
-		</method>
-		<method name="make_grazing" qualifiers="static">
-			<return type="Resource[]" />
-			<param index="0" name="set" type="int" enum="PlantGenerator.GrazeSet" />
-			<param index="1" name="variants" type="int" default="3" />
-			<param index="2" name="textures" type="bool" default="true" />
-			<param index="3" name="season" type="Dictionary" default="{}" />
-			<description>
-				What grazing animals leave on their pasture, as [PlantSpecies]: dung ([constant PRESET_COW_PAT], [constant PRESET_HORSE_DUNG], [constant PRESET_DEER_PELLETS] at several [code]dung_age[/code]s, meta [code]dung_age[/code]) and the ungrazed roughs round it ([constant PRESET_DUNG_ROUGH]), with the weeds of enriched ground. Cattle reject the grass round their pats for months, so the lawn is dotted with rank tufts; horses dung in latrines and never graze them, so the paddock is a mosaic of lawns and roughs; deer leave pellet groups on their lawns. Every set keeps to the grazing pressure ([constant PlantSpecies.RULE_BROWSE] 0.3 and up): mark the pasture with [method WorldStand.add_browse] (pressure about 0.9), which also crops [GrassField3D]'s sward to its lawn ([member GrassField3D.graze_height]), so the lawn, dung and roughs come from one disc. All keep to the light (crown shade under 0.4, deer 0.9), slopes under 30 degrees and 2 m from water. Roughs and pats carry the meta [code]sward_mound[/code] (radius, m), so a [GrassField3D] whose [member GrassField3D.undergrowth_field] places them keeps its blades from under them. List it after the stand's trees and shrubs but before the meadow's herbs and grasses: earlier species are placed first and later ones keep clear of their footprints, so listed after a dense herb layer the dung finds no room.
-			</description>
-		</method>
-		<method name="make_mounds" qualifiers="static">
-			<return type="Resource[]" />
-			<param index="0" name="set" type="int" enum="PlantGenerator.MoundSet" />
-			<param index="1" name="variants" type="int" default="3" />
-			<param index="2" name="textures" type="bool" default="true" />
-			<param index="3" name="season" type="Dictionary" default="{}" />
-			<description>
-				Anthills and molehills as [PlantSpecies]. [constant MOUNDS_MEADOW]: [constant PRESET_ANTHILL] in groups out of the shade (their crest east, so they are not turned at random), and [constant PRESET_MOLEHILL] fresh, crusted and grassing over, in lines and arcs (patch rings, a mole's runs). [constant MOUNDS_WOOD]: [constant PRESET_WOOD_ANT_NEST] at sunny gaps and edges of conifer and mixed stands ([constant PlantSpecies.RULE_FOREST_EDGE] -2 to 40 m, crown shade 0.15 to 0.7) and a few molehills under broadleaves. None on waterlogged ground or steep slopes. Each species carries the meta [code]sward_mound[/code] (its radius at scale 1, metres): a [GrassField3D] whose [member GrassField3D.undergrowth_field] or [member GrassField3D.canopy_field] places them keeps its blades from under them.
-			</description>
-		</method>
-		<method name="make_burn" qualifiers="static">
-			<return type="Resource[]" />
-			<param index="0" name="stand" type="int" enum="PlantGenerator.BurnStand" />
-			<param index="1" name="variants" type="int" default="3" />
-			<param index="2" name="textures" type="bool" default="true" />
-			<param index="3" name="season" type="Dictionary" default="{}" />
-			<description>
-				The plants of burnt ground as [PlantSpecies] for a [Biome], placed by [constant PlantSpecies.RULE_BURN_AGE] from [method WorldFire.burn_age_at]: each burn preset in bands of the years since the fire, its meshes built at that band's age (the season's [code]burn_age[/code]). Black stems with ash, then weathering silver-grey and falling; fire moss from three months to three years; fireweed as leafy shoots in the first year and flowering spikes from the second; tussocks green from the second week. Ground that never burnt takes none of them; the stand's other plants come back by their [member PlantSpecies.burn_recovery]. List these after the stand's own species in the [Biome]: a field places species in order, so the recovering plants claim their ground first and the burn plants fill what they leave.
-			</description>
-		</method>
-		<method name="make_desert" qualifiers="static">
-			<return type="Resource[]" />
-			<param index="0" name="stand" type="int" enum="PlantGenerator.DesertStand" />
-			<param index="1" name="variants" type="int" default="3" />
-			<param index="2" name="textures" type="bool" default="true" />
-			<param index="3" name="season" type="Dictionary" default="{}" />
-			<param index="4" name="shrubs" type="bool" default="true" />
-			<description>
-				The plants of a desert sand sea ([member TerrainGenerator3D.sand_sea_rect]) as [PlantSpecies] for a [Biome], placed by [constant PlantSpecies.RULE_SAND_MOBILITY]: nothing on the moving crests and slip faces, drinn on the flanks and plinths, and on the stable interdune sand soil crust and the annuals, green after rain when [param season] has a soil moisture. With [param shrubs], [TreeGenerator]'s desert shrubs too: calligonum on the flanks' moving sand and young in the corridors, white broom and saltbush (the lowest, most stable flats) between the dunes.
-			</description>
-		</method>
-		<method name="make_woody_shrub" qualifiers="static">
-			<return type="PlantSpecies" />
-			<param index="0" name="tree_preset" type="int" />
-			<param index="1" name="form" type="int" />
-			<param index="2" name="variants" type="int" />
-			<param index="3" name="season" type="Dictionary" />
-			<param index="4" name="density" type="float" />
-			<param index="5" name="patch_scale" type="float" />
-			<param index="6" name="patch_cover" type="float" />
-			<param index="7" name="seed" type="int" />
-			<description>
-				A [TreeGenerator] shrub ([enum TreeGenerator.Preset], [enum TreeGenerator.ShrubForm]) for a heath or scrub set: [method TreeGenerator.make_shrub_species] with at most two variants, the given density and clumps (patches); its climate and terrain rules are the caller's.
-			</description>
-		</method>
 	</methods>
 	<members>
+		<member name="bank_face" type="float" setter="set_bank_face" getter="get_bank_face" default="1.3">
+			[constant PRESET_BANK_ROOTS] and [constant PRESET_BANK_ROOTS_WOODY]: the angle of the bank face the roots are grown on, in radians from level.
+		</member>
 		<member name="centre_color" type="Color" setter="set_centre_color" getter="get_centre_color" default="Color(0.95, 0.65, 0.05, 1)">
 			Colour of flower centres, heads and spikes.
 		</member>
@@ -467,9 +489,6 @@
 		</member>
 		<member name="season" type="Dictionary" setter="set_season" getter="get_season" default="{}">
 			The season state as [code]WeatherMap3D.get_season()[/code] returns it; its [code]forcing[/code] (degree days above 5 C since 1 January) and [code]day_of_year[/code] set the flowering of the flowering presets. Each has a window in degree days from the British flowering records: wood anemone, violet and dandelion in early spring, wood sorrel and woodruff in spring, buttercup and sorrel in early summer, foxglove, clover, yarrow, knapweed, wild carrot, scabious and thistle through summer, heather late; daisy, clover, yarrow and herb Robert flower on and off through theirs. Before the window a plant is leaves only (tall flowers are rosettes); each stem then opens in its turn, goes to seed (dandelion clocks, thistledown, buttercup and anemone achenes, foxglove capsules filling the spike from the bottom, wild carrot nests) and, for the tall flowers, dies back to a brown stalk that stands through winter, a share of them into the next spring. Bracken and the woodland fern follow it too: croziers rise and unroll in spring, the fronds stand green through summer, yellow and die with the season's [code]senescence[/code] sum (or a hard frost), lodge under autumn storms and snow, and last year's dead fronds lie flat until the new ones have unrolled. Empty: every stem in flower or, for the tall meadow flowers, a quarter in seed; ferns full and green. A [code]browse[/code] entry (0 to 1) is deer browsing pressure: bramble keeps low spreading canes bitten back with blunt ends and short side shoots, raspberry canes are bitten at the leader and bush out below the bite, leaves are eaten whole or torn, and flowers and fruit grow scarce.
-		</member>
-		<member name="bank_face" type="float" setter="set_bank_face" getter="get_bank_face" default="1.3">
-			[constant PRESET_BANK_ROOTS] and [constant PRESET_BANK_ROOTS_WOODY]: the angle of the bank face the roots are grown on, in radians from level.
 		</member>
 		<member name="seed" type="int" setter="set_seed" getter="get_seed" default="0">
 			Seed of the random variation: each seed gives another plant of the same kind.
@@ -581,6 +600,45 @@
 		<constant name="PRESET_WOOD_ANEMONE" value="30" enum="Preset">
 			Wood anemone: single stems with a whorl of three deeply three-lobed leaves two thirds up and one nodding white flower of six or seven tepals; the spring carpet of broadleaf woods.
 		</constant>
+		<constant name="PRESET_BLUEBELL" value="125" enum="Preset">
+			Bluebell (Hyacinthoides non-scripta): a tuft of glossy strap leaves 20 to 45 cm arching over, and a scape 20 to 50 cm nodding at the top to one side with 4 to 16 narrow violet-blue bells 14 to 20 mm, their tips curled back; flowers April and May, leaves gone by July. The spring carpets of oak and beech woods ([method make_floor]).
+		</constant>
+		<constant name="PRESET_WILD_GARLIC" value="126" enum="Preset">
+			Ramsons, wild garlic (Allium ursinum): two or three broad elliptic leaves 10 to 25 cm on twisted stalks, and a stem 10 to 45 cm under a loose umbel of 6 to 20 white six-tepalled stars; flowers April to June, leaves gone by early July. Carpets of damp, rich woods and stream sides ([method make_floor]).
+		</constant>
+		<constant name="PRESET_BAMBOO" value="127" enum="Preset">
+			Bamboo, a running temperate bamboo (moso, Phyllostachys edulis, from field measurements): a culm 9 to 13 m and 7 to 11 cm thick, hollow, ringed at each node by a sheath scar and ridge, with a groove above each branch; bare below mid-culm, then two unequal branches per node, sprays of branchlets with 2 to 4 small level leaves each, carrying the measured crown leaf area. Groves by water ([method make_bamboo]).
+		</constant>
+		<constant name="PRESET_JUTE_RASPBERRY" value="128" enum="Preset">
+			Rubus corchorifolius (shan mei): an erect prickly shrub 1 to 3 m with simple ovate, sharply serrate leaves 5 to 12 cm (3-lobed on sterile shoots), white flowers February to April, red fruit 1 to 1.2 cm April to June. Sunny thickets and bamboo grove edges in east Asia.
+		</constant>
+		<constant name="PRESET_SILVER_GRASS" value="129" enum="Preset">
+			Chinese silver grass (Miscanthus sinensis): a clump of 20 to 45 culms 1.1 to 2.4 m tall with long arching linear leaves along them, widest a third of the way up. Measured on wild stands (Front. Plant Sci. 7:802). Meadows, banks and levees of East Asia. The flower plumes are not built yet.
+		</constant>
+		<constant name="PRESET_MUGWORT" value="130" enum="Preset">
+			Mugwort (Artemisia vulgaris, A. indica): two to four clonal stems 0.6 to 1.9 m with alternate, pinnately cut leaves 3 to 10 cm, reduced and entire up the stem, and leafy side shoots near the top (Flora of North America). Meadows, banks and levees. The flower heads are not built yet.
+		</constant>
+		<constant name="PRESET_HORSETAIL" value="131" enum="Preset">
+			Field horsetail (Equisetum arvense), the green sterile shoots of summer: one to three ribbed stems 15 to 60 cm with 11 to 19 nodes, each with a whorl of ten to twelve thin, simple branches, spreading to drooping, longest low down (British pteridophytes DELTA; Malekpour Irde-Mousa 2021). Damp meadows, banks and field edges.
+		</constant>
+		<constant name="PRESET_LOOSESTRIFE" value="132" enum="Preset">
+			Lysimachia japonica: three to six prostrate stems 7 to 15 (30) cm from the base, opposite, broadly ovate leaves 1 to 2.5 cm on 2 to 5 mm stalks, solitary yellow flowers 5 to 8 mm in the axils (March, April; Flora of China). Lawns, levees and field edges.
+		</constant>
+		<constant name="PRESET_CINQUEFOIL" value="133" enum="Preset">
+			Potentilla freyniana: three-leaflet basal leaves 4 to 30 cm with their stalks, slender flowering stems 8 to 25 cm with a lax corymb of pale yellow flowers 8 to 10 mm (March to June), stolons after flowering (Flora of China). Grassy banks.
+		</constant>
+		<constant name="PRESET_PASPALUM" value="134" enum="Preset">
+			Paspalum thunbergii: a tuft of erect culms 50 to 100 cm, linear blades 10 to 25 by 0.5 to 0.8 cm, 2 to 6 spreading racemes 3 to 10 cm at the top (May to October; Flora of China). Levees and roadsides.
+		</constant>
+		<constant name="PRESET_YELLOW_SORREL" value="135" enum="Preset">
+			Oxalis corniculata: several creeping stems rooting at the nodes, three obcordate leaflets 0.3 to 1.8 cm on stalks 1 to 8 cm, umbels of 1 to 5 bright yellow flowers, petals 6 to 8 mm (February to October; Flora of China).
+		</constant>
+		<constant name="PRESET_GOLDENROD" value="136" enum="Preset">
+			Solidago virgaurea subsp. asiatica: one to three stems 40 to 112 cm, 1.5 to 4.7 mm thick, toothed leaves 6 to 13 by 1.8 to 5 cm, smaller up the stem, the top quarter crowded with 9 to 230 yellow heads of 5 to 7 rays (August, September; Jang, Yang and Oh 2012).
+		</constant>
+		<constant name="PRESET_BUSH_CLOVER" value="137" enum="Preset">
+			Lespedeza pilosa: two to four slender procumbent stems 60 to 100 cm, three-leaflet leaves with the end leaflet 1.5 to 2 by 1 to 1.5 cm, short axillary racemes of yellowish white flowers 7 to 8 mm (July to September; Flora of China).
+		</constant>
 		<constant name="PRESET_IVY" value="31" enum="Preset">
 			Ivy as ground cover: creeping runners along the floor with glossy, dark, lobed leaves on stalks turned up to the light, overlapping into a low carpet; oak and ash woods.
 		</constant>
@@ -622,18 +680,6 @@
 		</constant>
 		<constant name="PRESET_HONEY_FUNGUS" value="44" enum="Preset">
 			Honey fungus ([i]Armillaria[/i]): a tuft of 6 to 15 fused at the base, honey-brown caps with dark scales and a ring; beside stumps and logs.
-		</constant>
-		<constant name="CLIMBER_IVY" value="0" enum="Climber">
-			Ivy (Hedera helix): palmate, shallow lobes, dark and glossy with pale veins.
-		</constant>
-		<constant name="CLIMBER_CLEMATIS" value="1" enum="Climber">
-			Old man's beard (Clematis vitalba): pinnate, two pairs of ovate leaflets and one at the tip.
-		</constant>
-		<constant name="CLIMBER_HONEYSUCKLE" value="2" enum="Climber">
-			Honeysuckle (Lonicera periclymenum): ovate, short-stalked, dull green.
-		</constant>
-		<constant name="CLIMBER_IVY_ADULT" value="3" enum="Climber">
-			Ivy's adult shoots (Hedera helix), grown where an old stem reaches the light high on its support: ovate to rhombic, unlobed, tapering to a point, a little paler and glossier than [constant CLIMBER_IVY].
 		</constant>
 		<constant name="PRESET_PARSLEY_FERN" value="45" enum="Preset">
 			Parsley fern ([i]Cryptogramma crispa[/i]): a bright green tuft of finely cut fronds on acid scree, the fertile fronds taller and narrower; rusty after autumn.
@@ -875,29 +921,17 @@
 		<constant name="PRESET_THATCHING_GRASS" value="124" enum="Preset">
 			Thatching grass (Hyparrhenia hirta): a tuft of narrow grey-green leaves 20 to 45 cm under culms 40 to 95 cm, branched above, each branch with a reddish spathe and a pair of short racemes of white-hairy spikelets with dark bent awns; spring to autumn, curing straw. Dry Mediterranean slopes.
 		</constant>
-		<constant name="PRESET_BLUEBELL" value="125" enum="Preset">
-			Bluebell (Hyacinthoides non-scripta): a tuft of glossy strap leaves 20 to 45 cm arching over, and a scape 20 to 50 cm nodding at the top to one side with 4 to 16 narrow violet-blue bells 14 to 20 mm, their tips curled back; flowers April and May, leaves gone by July. The spring carpets of oak and beech woods ([method make_floor]).
+		<constant name="CLIMBER_IVY" value="0" enum="Climber">
+			Ivy (Hedera helix): palmate, shallow lobes, dark and glossy with pale veins.
 		</constant>
-		<constant name="PRESET_WILD_GARLIC" value="126" enum="Preset">
-			Ramsons, wild garlic (Allium ursinum): two or three broad elliptic leaves 10 to 25 cm on twisted stalks, and a stem 10 to 45 cm under a loose umbel of 6 to 20 white six-tepalled stars; flowers April to June, leaves gone by early July. Carpets of damp, rich woods and stream sides ([method make_floor]).
+		<constant name="CLIMBER_CLEMATIS" value="1" enum="Climber">
+			Old man's beard (Clematis vitalba): pinnate, two pairs of ovate leaflets and one at the tip.
 		</constant>
-		<constant name="PRESET_BAMBOO" value="127" enum="Preset">
-			Bamboo, a running temperate bamboo (moso, Phyllostachys edulis, from field measurements): a culm 9 to 13 m and 7 to 11 cm thick, hollow, ringed at each node by a sheath scar and ridge, with a groove above each branch; bare below mid-culm, then two unequal branches per node, sprays of branchlets with 2 to 4 small level leaves each, carrying the measured crown leaf area. Groves by water ([method make_bamboo]).
+		<constant name="CLIMBER_HONEYSUCKLE" value="2" enum="Climber">
+			Honeysuckle (Lonicera periclymenum): ovate, short-stalked, dull green.
 		</constant>
-		<constant name="PRESET_MAX" value="128" enum="Preset">
-			Number of presets.
-		</constant>
-		<constant name="GRAZE_CATTLE" value="0" enum="GrazeSet">
-			Cattle pasture: pats fresh, crusted and old, an ungrazed rough round older pats, docks and nettles on rich spots.
-		</constant>
-		<constant name="GRAZE_HORSE" value="1" enum="GrazeSet">
-			Horse pasture: latrines (a quarter of the paddock in clumps, one patch layout for the set) with roughs, piles of droppings, nettles and thistles.
-		</constant>
-		<constant name="GRAZE_DEER" value="2" enum="GrazeSet">
-			Deer lawns: pellet groups where [constant PlantSpecies.RULE_BROWSE] is 0.3 or more.
-		</constant>
-		<constant name="GRAZE_MAX" value="3" enum="GrazeSet">
-			Number of grazing sets.
+		<constant name="CLIMBER_IVY_ADULT" value="3" enum="Climber">
+			Ivy's adult shoots (Hedera helix), grown where an old stem reaches the light high on its support: ovate to rhombic, unlobed, tapering to a point, a little paler and glossier than [constant CLIMBER_IVY].
 		</constant>
 		<constant name="FLOOR_BEECH" value="0" enum="FloorStand">
 			Beech wood: deep leaf litter, beech seedlings, woodruff, wood sorrel, wood anemone, few ferns.
@@ -1025,6 +1059,18 @@
 		<constant name="MOUNDS_MAX" value="2" enum="MoundSet">
 			Number of mound sets.
 		</constant>
+		<constant name="GRAZE_CATTLE" value="0" enum="GrazeSet">
+			Cattle pasture: pats fresh, crusted and old, an ungrazed rough round older pats, docks and nettles on rich spots.
+		</constant>
+		<constant name="GRAZE_HORSE" value="1" enum="GrazeSet">
+			Horse pasture: latrines (a quarter of the paddock in clumps, one patch layout for the set) with roughs, piles of droppings, nettles and thistles.
+		</constant>
+		<constant name="GRAZE_DEER" value="2" enum="GrazeSet">
+			Deer lawns: pellet groups where [constant PlantSpecies.RULE_BROWSE] is 0.3 or more.
+		</constant>
+		<constant name="GRAZE_MAX" value="3" enum="GrazeSet">
+			Number of grazing sets.
+		</constant>
 		<constant name="BEAVER_POND" value="0" enum="BeaverStand">
 			An active beaver pond and its shore.
 		</constant>
@@ -1034,11 +1080,11 @@
 		<constant name="BEAVER_MAX" value="2" enum="BeaverStand">
 			Number of beaver stands.
 		</constant>
-		<constant name="DISTURBANCE_AVALANCHE_KIND" value="6">
-			The [WorldStand] disturbance kind of an avalanche track ([constant WorldStand.DISTURBANCE_AVALANCHE]), which [method make_avalanche_track] grows on.
-		</constant>
 		<constant name="DISTURBANCE_BEAVER_KIND" value="4">
 			The [WorldStand] disturbance kind of a drained beaver pond, which [constant BEAVER_MEADOW] grows on.
+		</constant>
+		<constant name="DISTURBANCE_AVALANCHE_KIND" value="6">
+			The [WorldStand] disturbance kind of an avalanche track ([constant WorldStand.DISTURBANCE_AVALANCHE]), which [method make_avalanche_track] grows on.
 		</constant>
 		<constant name="ALPINE_FELLFIELD" value="0" enum="AlpineStand">
 			Fellfield on exposed ridges blown free of snow: moss campion cushions, purple saxifrage and mountain avens mats far apart on gravel, curved sedge in the lee.
@@ -1070,6 +1116,14 @@
 		<constant name="SALTMARSH_MAX" value="4" enum="SaltmarshStand">
 			Number of salt marsh stand types.
 		</constant>
+		<constant name="MARGIN_HEADLAND" value="0" enum="MarginStand">
+		</constant>
+		<constant name="MARGIN_VERGE" value="1" enum="MarginStand">
+		</constant>
+		<constant name="MARGIN_POPPY_FIELD" value="2" enum="MarginStand">
+		</constant>
+		<constant name="MARGIN_MAX" value="3" enum="MarginStand">
+		</constant>
 		<constant name="HEATH_DRY" value="0" enum="HeathStand">
 			Dry heath on free-draining ground: heather, bell heather, crowberry and wiry grasses.
 		</constant>
@@ -1090,6 +1144,9 @@
 		</constant>
 		<constant name="SCRUB_MAX" value="2" enum="ScrubStand">
 			Number of scrub stand types.
+		</constant>
+		<constant name="PRESET_MAX" value="138" enum="Preset">
+			Number of presets.
 		</constant>
 	</constants>
 </class>

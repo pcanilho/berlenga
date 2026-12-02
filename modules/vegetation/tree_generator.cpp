@@ -46,7 +46,8 @@ static const char *preset_names[TreeGenerator::PRESET_MAX] = {
 	"Stone Pine", "Cork Oak", "Holm Oak", "Wild Olive", "Maritime Pine", "Carob",
 	"Blackthorn", "Field Maple", "Dog Rose",
 	"Calligonum", "White Broom", "Mediterranean Saltbush", "Date Palm",
-	"Aspen", "Black Poplar", "Wild Cherry", "Hornbeam", "Sweet Chestnut", "Green Alder"
+	"Aspen", "Black Poplar", "Wild Cherry", "Hornbeam", "Sweet Chestnut", "Green Alder",
+	"Camellia", "Loropetalum", "Azalea", "Tea"
 };
 
 // The woody shrubs vegetation places through make_shrub_species (trees.md 5u, 5v): Atlantic heath
@@ -85,9 +86,15 @@ static bool desert_shrub(TreeGenerator::Preset p_preset) {
 }
 
 // Woody hedge shrubs (trees.md 5ad): make_shrub_species takes them too, with the cut hedge form.
+// The moso grove's edge shrubs (trees.md 5bo): grown as the hedge shrubs are (clumped foliage, each variant its own habit).
+static bool grove_shrub(TreeGenerator::Preset p_preset) {
+	return p_preset == TreeGenerator::PRESET_CAMELLIA || p_preset == TreeGenerator::PRESET_LOROPETALUM || p_preset == TreeGenerator::PRESET_AZALEA ||
+			p_preset == TreeGenerator::PRESET_TEA;
+}
+
 static bool hedge_shrub(TreeGenerator::Preset p_preset) {
 	return p_preset == TreeGenerator::PRESET_HAWTHORN || p_preset == TreeGenerator::PRESET_BLACKTHORN || p_preset == TreeGenerator::PRESET_HAZEL ||
-			p_preset == TreeGenerator::PRESET_FIELD_MAPLE || p_preset == TreeGenerator::PRESET_DOG_ROSE;
+			p_preset == TreeGenerator::PRESET_FIELD_MAPLE || p_preset == TreeGenerator::PRESET_DOG_ROSE || grove_shrub(p_preset);
 }
 
 static const char *stand_names[TreeGenerator::STAND_MAX] = {
@@ -1192,6 +1199,100 @@ void TreeGenerator::set_preset(Preset p_preset) {
 			p[PARAM_LEAVES_PER_INTERNODE] = 24;
 			bark_color = Color(0.37f, 0.34f, 0.31f); // Smooth grey-brown, pale lenticels.
 			leaf_color = Color(0.12f, 0.28f, 0.06f);
+			break;
+		// The moso grove's edge shrubs (trees.md 5bo). Size, leaves, flowers and season from the Flora of China (FoC):
+		// Camellia 12: 367-412 (2007), Loropetalum 9: 32-34 (2003), Rhododendron 14: 260-455 (2005). PARAM_LEAF_SIZE is the
+		// blade's mid length, PARAM_LEAF_WIDTH half its mid width over that; height targets the middle of the FoC range.
+		// Growth rhythm (internode, angles, stems), leaf life and colour have no measured source yet (trees.md 8j).
+		case PRESET_CAMELLIA: // Camellia japonica (FoC 84): shrubs or trees 1.5-6(-11) m; young branches greyish brown.
+			p[PARAM_YEARS] = 14;
+			p[PARAM_INTERNODE_LENGTH] = 0.13f;
+			p[PARAM_APICAL_DOMINANCE] = 0.5f;
+			p[PARAM_APICAL_DOMINANCE_OLD] = 0.48f;
+			p[PARAM_BRANCH_ANGLE] = 45;
+			p[PARAM_DIRECTION_NOISE] = 12;
+			p[PARAM_TRUNK_GRAVITROPISM] = 0.6f;
+			p[PARAM_SHED_RATIO] = 0.008f;
+			p[PARAM_BUD_LIGHT_MIN] = 0.0f; // Shade tolerant (an understorey of evergreen forests): leafy to the inside.
+			p[PARAM_STEMS] = 4;
+			p[PARAM_STEM_SPREAD] = 18;
+			p[PARAM_ROOT_FLARE] = 0.25f;
+			p[PARAM_LEAF_SIZE] = 0.0775f; // Blade 5-10.5(-12) x 2.5-6(-7) cm, leathery.
+			p[PARAM_LEAF_WIDTH] = 0.27f;
+			p[PARAM_LEAVES_PER_INTERNODE] = 14;
+			p[PARAM_LEAF_YEARS] = 3;
+			bark_color = Color(0.47f, 0.44f, 0.39f); // Smooth, grey-brown.
+			leaf_color = Color(0.05f, 0.15f, 0.05f); // Adaxially dark green, glossy; abaxially pale green.
+			break;
+		case PRESET_LOROPETALUM: // Loropetalum chinense (FoC 3): shrubs or small trees 1-3 m, much branched, stellately hairy.
+			p[PARAM_YEARS] = 16;
+			p[PARAM_INTERNODE_LENGTH] = 0.09f;
+			p[PARAM_INTERNODE_LENGTH_AGE] = 0.97f;
+			p[PARAM_APICAL_DOMINANCE] = 0.5f;
+			p[PARAM_APICAL_DOMINANCE_OLD] = 0.48f;
+			p[PARAM_BRANCH_ANGLE] = 55;
+			p[PARAM_DIRECTION_NOISE] = 16;
+			p[PARAM_TRUNK_GRAVITROPISM] = 0.35f;
+			p[PARAM_SHED_RATIO] = 0.015f;
+			p[PARAM_BUD_LIGHT_MIN] = 0.0f;
+			p[PARAM_STEMS] = 5;
+			p[PARAM_STEM_SPREAD] = 35;
+			p[PARAM_BASAL_SPROUTS] = 0.3f;
+			p[PARAM_ROOT_FLARE] = 0.15f;
+			p[PARAM_TIP_RADIUS] = 0.0016f;
+			p[PARAM_PIPE_EXPONENT] = 2.6f;
+			p[PARAM_LEAF_SIZE] = 0.0425f; // Blade 2-6.5 x 1-3 cm, ovate, base asymmetric.
+			p[PARAM_LEAF_WIDTH] = 0.24f;
+			p[PARAM_LEAVES_PER_INTERNODE] = 10;
+			p[PARAM_LEAF_YEARS] = 2;
+			bark_color = Color(0.42f, 0.38f, 0.33f);
+			leaf_color = Color(0.09f, 0.18f, 0.06f); // Discolorous: densely stellate-hairy and paler below.
+			break;
+		case PRESET_AZALEA: // Rhododendron simsii (FoC 510): shrubs 2(-5) m; branches many and fine, appressed brown setae.
+			p[PARAM_YEARS] = 16;
+			p[PARAM_INTERNODE_LENGTH] = 0.08f;
+			p[PARAM_INTERNODE_LENGTH_AGE] = 0.97f;
+			p[PARAM_APICAL_DOMINANCE] = 0.48f;
+			p[PARAM_APICAL_DOMINANCE_OLD] = 0.46f;
+			p[PARAM_BRANCH_ANGLE] = 40;
+			p[PARAM_DIRECTION_NOISE] = 14;
+			p[PARAM_TRUNK_GRAVITROPISM] = 0.4f;
+			p[PARAM_SHED_RATIO] = 0.02f;
+			p[PARAM_BUD_LIGHT_MIN] = 0.01f; // Forest margins and open thickets.
+			p[PARAM_STEMS] = 6;
+			p[PARAM_STEM_SPREAD] = 28;
+			p[PARAM_BASAL_SPROUTS] = 0.3f;
+			p[PARAM_ROOT_FLARE] = 0.12f;
+			p[PARAM_TIP_RADIUS] = 0.0014f;
+			p[PARAM_PIPE_EXPONENT] = 2.7f;
+			p[PARAM_LEAF_SIZE] = 0.0325f; // Blade 1.5-5 x 0.5-3 cm, crowded toward the shoot tips.
+			p[PARAM_LEAF_WIDTH] = 0.27f;
+			p[PARAM_LEAVES_PER_INTERNODE] = 14;
+			// Summer and winter leaves differ (FoC): the spring leaves fall in autumn, the summer ones overwinter.
+			p[PARAM_LEAF_YEARS] = 1;
+			bark_color = Color(0.4f, 0.32f, 0.26f); // Shiny brown setae on the branches.
+			leaf_color = Color(0.1f, 0.19f, 0.06f);
+			break;
+		case PRESET_TEA: // Camellia sinensis (FoC 21): shrubs or trees 1-5(-9) m; young branches greyish yellow.
+			p[PARAM_YEARS] = 16;
+			p[PARAM_INTERNODE_LENGTH] = 0.12f;
+			p[PARAM_APICAL_DOMINANCE] = 0.52f;
+			p[PARAM_APICAL_DOMINANCE_OLD] = 0.5f;
+			p[PARAM_BRANCH_ANGLE] = 50;
+			p[PARAM_DIRECTION_NOISE] = 12;
+			p[PARAM_TRUNK_GRAVITROPISM] = 0.45f;
+			p[PARAM_SHED_RATIO] = 0.008f;
+			p[PARAM_BUD_LIGHT_MIN] = 0.0f;
+			p[PARAM_STEMS] = 3;
+			p[PARAM_STEM_SPREAD] = 25;
+			p[PARAM_BASAL_SPROUTS] = 0.2f;
+			p[PARAM_ROOT_FLARE] = 0.2f;
+			p[PARAM_LEAF_SIZE] = 0.095f; // Blade 5-14 x 2-7.5 cm, leathery, serrate.
+			p[PARAM_LEAF_WIDTH] = 0.25f;
+			p[PARAM_LEAVES_PER_INTERNODE] = 10;
+			p[PARAM_LEAF_YEARS] = 2;
+			bark_color = Color(0.5f, 0.47f, 0.4f); // Greyish yellow young branches, smooth grey stems.
+			leaf_color = Color(0.06f, 0.17f, 0.05f); // Adaxially dark green, shiny.
 			break;
 		case PRESET_MAX:
 			break;
@@ -3337,6 +3438,178 @@ void TreeGenerator::_compute_radii() {
 	}
 }
 
+// Trunks to measured height-diameter allometry and stem form (trees.md 8i; Paulo picked "fit trunks to measured
+// allometry", 1 Dec). The pipe model gave stems about twice as thick at the base as real trees of their height (a
+// 42-year-old sycamore 16.5 m tall on a 106 cm bole) and leaders a few centimetres thick six metres below the top,
+// so trees swayed at 1-1.4 Hz (measured 0.2-0.5 Hz) and their tops whipped half a radian in a breeze.
+// Diameter at 1.3 m: Pretzsch et al. 2015 (Urban For. Urban Green. 14: 466, Table 4) fit ln h = a + alpha ln d
+// (h m, d cm) as the 5% height quantile of urban, park and forest trees, the stockiest 5% of each species; a bole
+// thicker than that bound for the tree's height comes down to it.
+// Stem form: the uniform-stress rule (Metzger 1893; Morgan and Cannell 1994, Tree Physiol. 14: 49, for stems; Minamino
+// and Tateno 2014, PLoS ONE 9: e93535, Fagus crenata branching at 0.97 +- 0.02 of it): the stem's diameter cubed
+// follows the wind's bending moment from the foliage above (leafy shoots times their height over the point), scaled
+// so the bole at 1.3 m keeps its (capped) diameter, and never thinner than a cone to the top. A limb thicker than 0.85 of the stem where it leaves is scaled
+// down whole. Cut, browsed, hedged, mat and old-growth trees keep their wood (their girth is their history; the
+// power law also overshoots past about 1 m: its beech bound at 40 m, 93 cm, is under Uholka's 140 cm giants).
+void TreeGenerator::_fit_trunk_allometry() {
+	struct HD {
+		Preset preset;
+		float a, alpha; // Height: ln h = a + alpha ln d, 5% quantile (Table 4).
+		float ca, calpha; // Crown radius: ln cr = ca + calpha ln d, 95% quantile (Table 2).
+	};
+	static const HD table[] = {
+		{ PRESET_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f }, // Quercus robur, n 69.
+		{ PRESET_BEECH, -0.2154f, 0.8607f, 0.0111f, 0.4710f }, // Fagus sylvatica, n 640.
+		{ PRESET_BIRCH, 0.6952f, 0.5490f, -0.9688f, 0.6483f }, // Betula pendula, n 26.
+		{ PRESET_SCOTS_PINE, -0.3449f, 0.9326f, -1.0345f, 0.6381f }, // Pinus sylvestris, n 331.
+		{ PRESET_NORWAY_SPRUCE, -0.1753f, 0.9113f, -0.6713f, 0.5083f }, // Picea abies, n 6713.
+		{ PRESET_LIME, 1.7286f, 0.2029f, -0.3375f, 0.5728f }, // Tilia cordata, n 264.
+		{ PRESET_SYCAMORE_MAPLE, 0.9669f, 0.5858f, -0.4446f, 0.5339f }, // Acer pseudoplatanus, n 3248.
+		{ PRESET_HORSE_CHESTNUT, -0.1019f, 0.6281f, -0.5481f, 0.6011f }, // Aesculus hippocastanum, n 231.
+		{ PRESET_BLACK_ALDER, 0.0800f, 0.8645f, -0.8563f, 0.6507f }, // Alnus glutinosa, n 687.
+		{ PRESET_LARCH, 0.8585f, 0.6378f, -1.2919f, 0.7131f }, // Larix decidua, n 833.
+		{ PRESET_SILVER_FIR, 0.8278f, 0.6948f, -0.1366f, 0.4239f }, // Abies alba, n 534.
+		{ PRESET_ROWAN, 0.3818f, 0.7431f, -0.3534f, 0.4621f }, // Sorbus aucuparia, n 45.
+		{ PRESET_HORNBEAM, 0.5009f, 0.7246f, -0.1744f, 0.5470f }, // Carpinus betulus, n 9011.
+		// No measured fit for these: their genus's European species stands in (trees.md 8j lists the gap).
+		{ PRESET_RED_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
+		{ PRESET_WHITE_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
+		{ PRESET_AMERICAN_BEECH, -0.2154f, 0.8607f, 0.0111f, 0.4710f },
+	};
+	const HD *row = nullptr;
+	for (const HD &t : table) {
+		if (t.preset == preset) {
+			row = &t;
+		}
+	}
+	const int count = int(nodes.size());
+	if (!row || count < 3 || !cut_heads.is_empty() || cut_height > 0.0f || krummholz > 0.0f || browse > 0.0f || grove_vase || veteran > 0.0f || stem_girth != 1.0f) {
+		return;
+	}
+	const float base = nodes[0].start.y;
+	float h = 0.0f;
+	for (const Node &n : nodes) {
+		if (!n.removed) {
+			h = MAX(h, n.end().y - base);
+		}
+	}
+	// The bole at 1.3 m: the thickest stem there.
+	int at = -1;
+	for (int q = 1; q < count; q++) {
+		const Node &n = nodes[q];
+		if (!n.removed && !n.dead && n.order == 0 && n.start.y - base <= 1.3f && n.end().y - base > 1.3f && (at < 0 || n.radius > nodes[at].radius)) {
+			at = q;
+		}
+	}
+	if (at < 0 || h < 2.0f) {
+		return;
+	}
+	const float r_cap = 0.01f * Math::exp((Math::log(h) - row->a) / row->alpha) * 0.5f; // Radius, m.
+	// Nor can a bole outgrow its years: in the formative period rings are at most about 6 mm wide even on the best
+	// open-grown sites (White 1998, Forestry Commission Information Note 12, Tables 1a and 2: 80 years at 6 mm, a 48 cm
+	// core radius). Pretzsch's oak fit (n 69, park pollards among them) allowed a 45-year-old oak a 1.4 m bole.
+	const float r_age = 0.006f * MAX(params[PARAM_YEARS], 1.0f);
+	// But no thinner than the bole that carries a crown this wide: Pretzsch's crown radius on diameter as the 95%
+	// quantile (Table 2), the widest crowns measured for a bole. A short tree with a wide crown (most open-grown
+	// trees here) is out of both fits; the crown's bound wins, since a thin stick under a wide crown reads wrong
+	// and no measured tree carries one.
+	LocalVector<float> reach;
+	for (const Node &n : nodes) {
+		if (!n.removed && !n.dead && n.leafy) {
+			const Vector3 m = n.start + n.dir * (n.length * 0.5f) - nodes[0].start;
+			reach.push_back(Vector2(m.x, m.z).length());
+		}
+	}
+	float r_crown = 0.0f;
+	if (!reach.is_empty()) {
+		reach.sort();
+		const float cr = reach[MIN(int(reach.size()) - 1, int(0.95f * float(reach.size())))];
+		r_crown = 0.01f * Math::exp((Math::log(MAX(cr, 0.1f)) - row->ca) / row->calpha) * 0.5f;
+	}
+	const float r_at = MIN(nodes[at].radius, MIN(MAX(r_cap, r_crown), r_age));
+	// Wind moment on each stem node from the leafy shoots above its start (a horizontal wind: vertical levers).
+	LocalVector<float> cnt; // Leafy shoots in the subtree.
+	LocalVector<float> cy; // Their summed mid heights.
+	cnt.resize(count);
+	cy.resize(count);
+	for (int i = 0; i < count; i++) {
+		const Node &n = nodes[i];
+		const bool leaf = !n.removed && !n.dead && n.leafy;
+		cnt[i] = leaf ? 1.0f : 0.0f;
+		cy[i] = leaf ? n.start.y + n.dir.y * n.length * 0.5f : 0.0f;
+	}
+	for (int i = count - 1; i > 0; i--) {
+		const int pa = nodes[i].parent;
+		if (pa < 0 || nodes[i].removed) {
+			continue;
+		}
+		if (pa >= i) {
+			return; // The sums need parents first.
+		}
+		cnt[pa] += cnt[i];
+		cy[pa] += cy[i];
+	}
+	auto moment = [&](int p_i) -> float {
+		return MAX(cy[p_i] - cnt[p_i] * float(nodes[p_i].start.y), 0.0f);
+	};
+	const float m_at = moment(at);
+	if (m_at <= 0.0f) {
+		return;
+	}
+	const float c = r_at / Math::pow(m_at, 1.0f / 3.0f);
+	Vector<float> mids; // Every leafy shoot's mid height, sorted.
+	for (int i = 0; i < count; i++) {
+		if (cnt[i] > 0.0f && !nodes[i].removed && !nodes[i].dead && nodes[i].leafy) {
+			mids.push_back(nodes[i].start.y + nodes[i].dir.y * nodes[i].length * 0.5f);
+		}
+	}
+	mids.sort();
+	const float tip = params[PARAM_TIP_RADIUS];
+	LocalVector<float> was;
+	was.resize(count);
+	for (int i = 0; i < count; i++) {
+		was[i] = nodes[i].radius;
+	}
+	for (int i = 1; i < count; i++) {
+		Node &n = nodes[i];
+		if (n.removed || n.dead || n.order != 0) {
+			continue;
+		}
+		// Within the crown the uniform-stress rule thins the stem faster than real stems taper (Morgan and Cannell
+		// 1994); stems lie between a cone and a paraboloid (Gray 1956; Larson 1963), so no stem point is thinner than
+		// the cone from the bole at 1.3 m to the top.
+		// That holds on a leader that carries the crown (an excurrent stem); above a decurrent tree's main fork the
+		// stem is one limb among several, carrying a small share of the foliage, and keeps the uniform-stress form.
+		const float z = n.start.y - base;
+		const int above = int(mids.size()) - int(mids.bsearch(n.start.y, true));
+		const bool leader = above > 0 && cnt[i] >= 0.5f * float(above);
+		const float cone = leader ? r_at * MAX(h - z, 0.0f) / MAX(h - 1.3f, 0.1f) : 0.0f;
+		n.radius = MAX(tip, MAX(c * Math::pow(moment(i), 1.0f / 3.0f), cone));
+	}
+	nodes[0].radius = MAX(tip, c * Math::pow(moment(0), 1.0f / 3.0f));
+	// Limbs: each lateral off the stem no thicker than 0.85 of the stem it leaves, its whole subtree scaled with it.
+	LocalVector<float> k;
+	k.resize(count);
+	for (int i = 0; i < count; i++) {
+		k[i] = 1.0f;
+	}
+	for (int i = 1; i < count; i++) {
+		Node &n = nodes[i];
+		if (n.removed) {
+			continue;
+		}
+		const int pa = n.parent;
+		if (n.order != 0 && pa >= 0) {
+			if (nodes[pa].order == 0 && was[i] > 0.0f) {
+				k[i] = MIN(1.0f, 0.85f * nodes[pa].radius / was[i]);
+			} else {
+				k[i] = k[pa];
+			}
+			n.radius = MAX(tip, was[i] * k[i]);
+		}
+	}
+}
+
 // Branches sag under their own weight and their leaves: Euler-Bernoulli bending per internode,
 // angle = moment * length / (E * I), I = pi r^4 / 4, with the moment of the whole subtree about
 // the internode's base. Thin shoots of pendulous species droop on top of that.
@@ -4395,6 +4668,10 @@ static const LeafFormSpec LEAF_FORMS[TreeGenerator::PRESET_MAX] = {
 	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Hornbeam: ovate, doubly toothed, pleated.
 	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Sweet chestnut: long lanceolate, bristle-toothed.
 	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Green alder: ovate, sharply double-toothed.
+	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Camellia: broadly elliptic, serrulate.
+	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Loropetalum: ovate, entire.
+	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Azalea: elliptic-ovate, finely toothed.
+	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Tea: elliptic to oblong, serrate.
 };
 
 Dictionary TreeGenerator::get_leaf_form(Preset p_preset) {
@@ -4494,7 +4771,7 @@ Ref<ArrayMesh> TreeGenerator::make_leaf_mesh(Preset p_preset, const Dictionary &
 	m->set_wetness_canopy(true);
 	m->set_glaze(true); // Clear ice from freezing rain (trees.md 5be).
 	if (!needles) {
-		m->set_specular(0.3f); // As the canopy's (leaf sheen, 18 Nov).
+		m->set_specular(0.5f); // As the canopy's (cuticle n 1.5, trees.md 8j).
 		if (LEAF_FORMS[p_preset].kind == LEAF_PINNATE) {
 			m->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, g->_leaflet_texture());
 			m->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA_SCISSOR);
@@ -4618,6 +4895,10 @@ static const LeafSeasonSpec LEAF_SEASONS[TreeGenerator::PRESET_MAX] = {
 	{ true, 230.0f, 280.0f, 220.0f, 160.0f, Color(0.45f, 0.33f, 0.06f) }, // Hornbeam: yellow, then held brown.
 	{ true, 280.0f, 300.0f, 220.0f, 120.0f, Color(0.45f, 0.32f, 0.05f) }, // Sweet chestnut: late; yellow-brown.
 	{ true, 190.0f, 280.0f, 150.0f, 40.0f, Color(0.33f, 0.31f, 0.07f) }, // Green alder: falls green to dull yellow.
+	{ false, 0.0f, 0.0f, 1.0f, 0.0f, Color() }, // Camellia: evergreen.
+	{ false, 0.0f, 0.0f, 1.0f, 0.0f, Color() }, // Loropetalum: evergreen.
+	{ false, 0.0f, 0.0f, 1.0f, 0.0f, Color() }, // Azalea: semi-evergreen (its winter leaves hold).
+	{ false, 0.0f, 0.0f, 1.0f, 0.0f, Color() }, // Tea: evergreen.
 };
 
 TreeGenerator::LeafSeason TreeGenerator::_tree_leaf_season() const {
@@ -5605,6 +5886,10 @@ TreeGenerator::BarkKind TreeGenerator::_bark_kind(Preset p_preset) {
 		case PRESET_BOX:
 		case PRESET_KERMES_OAK: // Smooth grey, finely fissured only at the base of old stems.
 		case PRESET_LENTISK:
+		case PRESET_CAMELLIA: // Smooth grey-brown (FoC).
+		case PRESET_LOROPETALUM:
+		case PRESET_AZALEA:
+		case PRESET_TEA:
 		case PRESET_RED_MAPLE:
 		case PRESET_WITCH_HAZEL:
 			return BARK_SMOOTH;
@@ -6822,6 +7107,10 @@ static const float MOSS_AFFINITY[TreeGenerator::PRESET_MAX] = {
 	0.45f, // Hornbeam: smooth but shady and damp.
 	0.6f, // Sweet chestnut: deep ridges.
 	0.5f, // Green alder: smooth, but low and in snow-fed damp.
+	0.35f, // Camellia: smooth, in humid forest shade.
+	0.3f, // Loropetalum.
+	0.25f, // Azalea: fine bristly twigs.
+	0.3f, // Tea.
 };
 
 float TreeGenerator::_moss_amount() const {
@@ -7015,6 +7304,10 @@ static const LichenAffinity LICHEN_AFFINITY[TreeGenerator::PRESET_MAX] = {
 	{ 0.85f, 0.15f, 0.0f }, // Hornbeam: smooth, script lichens as on beech.
 	{ 0.7f, 0.5f, 0.05f }, // Sweet chestnut.
 	{ 0.75f, 0.35f, 0.03f }, // Green alder.
+	{ 0.7f, 0.2f, 0.0f }, // Camellia: smooth, crustose lichens.
+	{ 0.6f, 0.3f, 0.0f }, // Loropetalum.
+	{ 0.5f, 0.3f, 0.0f }, // Azalea.
+	{ 0.6f, 0.2f, 0.0f }, // Tea.
 };
 
 float TreeGenerator::_lichen_amount() const {
@@ -9791,6 +10084,11 @@ static const struct {
 	{ 60.0f, 160.0f }, // hornbeam (hard, tough wood)
 	{ 39.0f, 180.0f }, // sweet chestnut (American chestnut; deep rooted)
 	{ 45.0f, 150.0f }, // green alder (as red alder; whippy, it bends under snow)
+	// The grove shrubs: no measured green strength found; hazel's (a shrub of like wood) stands in (trees.md 8j).
+	{ 50.0f, 200.0f }, // camellia
+	{ 50.0f, 200.0f }, // loropetalum
+	{ 50.0f, 200.0f }, // azalea
+	{ 50.0f, 200.0f }, // tea
 };
 static_assert(sizeof(STORM_WOOD) / sizeof(STORM_WOOD[0]) == TreeGenerator::PRESET_MAX, "one storm row per preset");
 
@@ -10087,6 +10385,21 @@ float TreeGenerator::get_bloom(Preset p_preset, float p_day) {
 		// Flora Palaestina: fl. 2-4).
 		case PRESET_CALLIGONUM:
 			return ramp(35.0f, 55.0f, 80.0f, 92.0f);
+		// The moso grove's shrubs, by the Flora of China's months (trees.md 5bo): camellia Jan-Mar, loropetalum Mar-Apr,
+		// azalea Apr-May, tea Oct-Feb (over New Year).
+		case PRESET_CAMELLIA:
+			return ramp(-10.0f, 15.0f, 75.0f, 95.0f);
+		case PRESET_LOROPETALUM:
+			return ramp(58.0f, 72.0f, 110.0f, 122.0f);
+		case PRESET_AZALEA:
+			return ramp(90.0f, 104.0f, 140.0f, 153.0f);
+		case PRESET_TEA: {
+			const float d = p_day < 180.0f ? p_day + 365.0f : p_day; // Days past New Year count on from 365.
+			if (d <= 272.0f || d >= 426.0f) {
+				return 0.0f;
+			}
+			return d < 290.0f ? (d - 272.0f) / 18.0f : (d <= 400.0f ? 1.0f : (426.0f - d) / 26.0f);
+		}
 		default:
 			return 0.0f;
 	}
@@ -11572,10 +11885,10 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b) {
 	// Hedge shrubs flower from the same tips that later fruit (trees.md 5ad): hawthorn white over
 	// the whole bush in May, blackthorn white along its bare twigs in March and April, dog rose
 	// pale pink in June.
-	const float blossom = (preset == PRESET_HAWTHORN || preset == PRESET_BLACKTHORN || preset == PRESET_DOG_ROSE || preset == PRESET_CALLIGONUM || preset == PRESET_WILD_CHERRY) ? get_bloom(preset, day) : 0.0f;
+	const float blossom = (preset == PRESET_HAWTHORN || preset == PRESET_BLACKTHORN || preset == PRESET_DOG_ROSE || preset == PRESET_CALLIGONUM || preset == PRESET_WILD_CHERRY || grove_shrub(preset)) ? get_bloom(preset, day) : 0.0f;
 	if (blossom > 0.0f) {
 		kind = BLOSSOM;
-		share = preset == PRESET_DOG_ROSE ? 0.4f : 1.0f;
+		share = preset == PRESET_DOG_ROSE || grove_shrub(preset) ? 0.4f : 1.0f;
 		low = 0.0f;
 	}
 	// Dioecious species: only the female trees fruit (holly, yew), by seed.
@@ -12147,12 +12460,18 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b) {
 				// 1996), the bush pale with them from a few metres.
 				// Wild cherry: umbels of two to six (two umbels a spur here) on long stalks from the spurs, each flower 2.5-3.5 cm, pure white,
 				// yellow anthers (Russell 2003); a tree in flower is white from afar.
-				const bool haw = preset == PRESET_HAWTHORN, rose = preset == PRESET_DOG_ROSE, cal = preset == PRESET_CALLIGONUM, cherry = preset == PRESET_WILD_CHERRY;
-				const int k = haw ? 16 + int(cr.randf() * 16.0f) : (rose ? 1 + int(cr.randf() * 2.5f) : (cal ? 6 + int(cr.randf() * 7.0f) : (cherry ? 5 + int(cr.randf() * 6.0f) : 8 + int(cr.randf() * 9.0f))));
-				const float fr = haw ? Math::lerp(0.0055f, 0.0075f, cr.randf()) : (rose ? Math::lerp(0.022f, 0.028f, cr.randf()) : (cal ? Math::lerp(0.0028f, 0.0036f, cr.randf()) : (cherry ? Math::lerp(0.013f, 0.018f, cr.randf()) : Math::lerp(0.006f, 0.0075f, cr.randf()))));
-				const Color petal_c = rose ? lin(0.97f, 0.8f, 0.84f) : (haw ? lin(0.97f, 0.94f, 0.84f) : (cal ? lin(0.95f, 0.92f, 0.88f) : lin(0.96f, 0.95f, 0.91f)));
-				const Color eye_c = rose ? lin(0.99f, 0.95f, 0.88f) : petal_c;
-				const Color boss_c = haw ? lin(0.55f, 0.22f, 0.32f) : (cal ? lin(0.7f, 0.3f, 0.3f) : lin(0.95f, 0.75f, 0.2f));
+				// The moso grove's shrubs (FoC; trees.md 5bo): camellia 1-2 flowers 6-10 cm across, rose; tea 1-3, 2.5-3.5 cm,
+				// white with a gold boss of many stamens; azalea 2-3(-6), the corolla 3.5-4 cm, rose to dark red; loropetalum
+				// 3-16 in a short head, strap petals 1-2 cm, white. Drawn as the dog rose's five petals (camellia has six or
+				// seven, the azalea a funnel: the flat five read from the distances the grove edge is seen at).
+				const bool camellia = preset == PRESET_CAMELLIA, tea = preset == PRESET_TEA, azalea = preset == PRESET_AZALEA, loro = preset == PRESET_LOROPETALUM;
+				const bool big_flower = camellia || tea || azalea;
+				const bool haw = preset == PRESET_HAWTHORN, rose = preset == PRESET_DOG_ROSE || big_flower, cal = preset == PRESET_CALLIGONUM, cherry = preset == PRESET_WILD_CHERRY;
+				const int k = haw ? 16 + int(cr.randf() * 16.0f) : (rose ? 1 + int(cr.randf() * (azalea ? 2.99f : (tea ? 2.5f : (camellia ? 1.99f : 2.5f)))) : (cal ? 6 + int(cr.randf() * 7.0f) : (cherry ? 5 + int(cr.randf() * 6.0f) : (loro ? 3 + int(cr.randf() * 13.99f) : 8 + int(cr.randf() * 9.0f)))));
+				const float fr = haw ? Math::lerp(0.0055f, 0.0075f, cr.randf()) : (camellia ? Math::lerp(0.03f, 0.05f, cr.randf()) : (tea ? Math::lerp(0.0125f, 0.0175f, cr.randf()) : (azalea ? Math::lerp(0.0175f, 0.02f, cr.randf()) : (rose ? Math::lerp(0.022f, 0.028f, cr.randf()) : (cal ? Math::lerp(0.0028f, 0.0036f, cr.randf()) : (cherry ? Math::lerp(0.013f, 0.018f, cr.randf()) : (loro ? Math::lerp(0.01f, 0.02f, cr.randf()) : Math::lerp(0.006f, 0.0075f, cr.randf()))))))));
+				const Color petal_c = camellia ? lin(0.8f, 0.16f, 0.28f) : (azalea ? lin(0.78f, 0.12f, 0.2f) : (tea ? lin(0.96f, 0.95f, 0.91f) : (rose ? lin(0.97f, 0.8f, 0.84f) : (haw ? lin(0.97f, 0.94f, 0.84f) : (cal ? lin(0.95f, 0.92f, 0.88f) : lin(0.96f, 0.95f, 0.91f))))));
+				const Color eye_c = big_flower ? petal_c : (rose ? lin(0.99f, 0.95f, 0.88f) : petal_c);
+				const Color boss_c = haw ? lin(0.55f, 0.22f, 0.32f) : (cal ? lin(0.7f, 0.3f, 0.3f) : (loro ? lin(0.9f, 0.88f, 0.75f) : lin(0.95f, 0.75f, 0.2f)));
 				for (int q = 0; q < k; q++) {
 					Vector3 fc;
 					if (haw) {
@@ -12218,7 +12537,7 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b) {
 					}
 					tri(b0, prev, first);
 				}
-				size = haw ? 0.06f : (rose ? 0.08f : 0.04f);
+				size = haw ? 0.06f : (camellia ? 0.12f : (rose ? 0.08f : 0.04f));
 			} break;
 			case NUT_CALLIGONUM: {
 				// One to three along the twig behind its tip: an ellipsoid nut 8-12 mm with four
@@ -17359,14 +17678,15 @@ static const TreeLod TREE_LODS[] = {
 	{ 0.2f, 0.15f, 0.03f },
 	{ 0.8f, 0.04f, 0.08f },
 };
-// A shrub's full mesh adds a first level at 1.2 cm of error (about 8 m at 1080p): stems as plain
+// A shrub's full mesh adds a first level at 5.4 mm of error (8 m at 1080p: Godot compares the error with the
+// pixel threshold over the screen's width, so the 1.2 cm first used came in at 18 m; optimisation.md): stems as plain
 // tubes (the bark relief, millimetres deep on stems a few centimetres across, is under a pixel
-// there), the twigs under 3 mm across left out (a quarter pixel there) and 70% of leaves, flowers and pods, grown by 1/sqrt(0.7) to keep the leaf
+// there), the twigs under 3 mm across left out (half a pixel there) and 70% of leaves, flowers and pods, grown by 1/sqrt(0.7) to keep the leaf
 // area (Cook et al. 2007). Close up nothing changes; it carries the shrubs between there and the
 // 0.05 level, where their full meshes cost most (vegetation desert bench, 19 Nov). Far meshes
 // (split off, starting at their LOD 1) keep TREE_LODS.
 static const TreeLod SHRUB_LODS[] = {
-	{ 0.012f, 0.7f, 0.0015f },
+	{ 0.0054f, 0.7f, 0.0015f },
 	{ 0.05f, 0.5f, 0.01f },
 	{ 0.2f, 0.15f, 0.03f },
 	{ 0.8f, 0.04f, 0.08f },
@@ -21960,7 +22280,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		// model distributes them. Mass: green stem volume pi r^2 H times a form factor of 0.5 for
 		// the taper, plus 40% for the crown's branches (Zianis et al., Silva Fennica Monographs 4,
 		// 2005: branch biomass 15-40% of the stem in temperate trees). Drag: the crown's frontal
-		// silhouette, an ellipse of its width and depth, so Cd is a whole-crown coefficient (0.2-0.3
+		// silhouette (below), so Cd is a whole-crown coefficient (0.2-0.3
 		// at 20 m/s in wind tunnel tests of whole trees; Vollsinger et al., Can. J. For. Res. 35,
 		// 2005), reached here through Vogel's reconfiguration in TreeWind3D.
 		double drag_total = 0.0, mass_total = 0.0;
@@ -21978,8 +22298,80 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			}
 		}
 		const float mass_target = WOOD_DENSITY * 0.5f * float(Math::PI) * MAX(basal_r2, 1e-6f) * MAX(height, 1.0f) * 1.4f;
+		// The drag area is the crown's frontal area as the drag measurements define it: the projected silhouette of
+		// leaves and wood with the gaps left out, from photographs segmented against the background (Vollsinger et
+		// al. 2005; Pavlis et al. 2008, Arboric. Urban For. 34:207; Koizumi et al. 2016, J. Wood Sci. 62:363). The
+		// crown's outline ellipse counted the gaps as well, so an open birch crown caught the wind of a solid one
+		// (trees.md 8k). Leaves and bark are drawn into a coverage grid from two sides, along X and along Z, and
+		// averaged; a triangle under a cell adds its share of the cell, so twigs and needles count by their area.
 		const float depth = MAX(height - crown_base, height * 0.3f);
-		const float drag_target = float(Math::PI) * 0.25f * (2.0f * MAX(crown_radius, 0.3f)) * depth;
+		float drag_target = float(Math::PI) * 0.25f * (2.0f * MAX(crown_radius, 0.3f)) * depth;
+		{
+			const float cell = CLAMP(MAX(height, 0.5f) / 800.0f, 0.005f, 0.04f);
+			const float inv_cell = 1.0f / cell;
+			const float half = MAX(crown_radius, 0.3f) * 1.6f + 1.0f;
+			const int gw = int(2.0f * half * inv_cell) + 1;
+			const int gh = int((MAX(height, 0.5f) + 1.0f) * inv_cell) + 1;
+			double area_sum = 0.0;
+			int views = 0;
+			if (int64_t(gw) * gh <= 16 * 1024 * 1024) {
+				LocalVector<float> cov;
+				cov.resize(uint32_t(gw) * gh);
+				for (int axis = 0; axis < 2; axis++) {
+					memset(cov.ptr(), 0, cov.size() * sizeof(float));
+					const Builder *srcs[2] = { &bark, &leaves };
+					for (const Builder *bd : srcs) {
+						const Vector3 *v = bd->verts.ptr();
+						const int *idx = bd->indices.ptr();
+						for (int t = 0; t + 2 < bd->indices.size(); t += 3) {
+							Vector2 p[3];
+							bool above = false;
+							for (int k = 0; k < 3; k++) {
+								const Vector3 &q = v[idx[t + k]];
+								p[k] = Vector2(((axis == 0 ? q.z : q.x) + half) * inv_cell, q.y * inv_cell);
+								above = above || q.y > 0.0f;
+							}
+							if (!above) {
+								continue;
+							}
+							const float a2 = Math::abs((p[1] - p[0]).cross(p[2] - p[0]));
+							const Vector2 lo = p[0].min(p[1]).min(p[2]);
+							const Vector2 hi = p[0].max(p[1]).max(p[2]);
+							if (a2 < 2.0f || hi.x - lo.x < 1.0f || hi.y - lo.y < 1.0f) {
+								// Under a cell: its area as a share of the cell it falls in.
+								const Vector2 c = (p[0] + p[1] + p[2]) / 3.0f;
+								const int cx = int(c.x), cy = int(c.y);
+								if (cx >= 0 && cy >= 0 && cx < gw && cy < gh) {
+									cov[uint32_t(cy) * gw + cx] += 0.5f * a2;
+								}
+								continue;
+							}
+							// Cells whose centres fall inside the triangle.
+							const float sgn = (p[1] - p[0]).cross(p[2] - p[0]) > 0.0f ? 1.0f : -1.0f;
+							const int x0 = MAX(int(Math::floor(lo.x)), 0), x1 = MIN(int(Math::ceil(hi.x)), gw - 1);
+							const int y0 = MAX(int(Math::floor(lo.y)), 0), y1 = MIN(int(Math::ceil(hi.y)), gh - 1);
+							for (int y = y0; y <= y1; y++) {
+								for (int x = x0; x <= x1; x++) {
+									const Vector2 c(x + 0.5f, y + 0.5f);
+									if (sgn * (p[1] - p[0]).cross(c - p[0]) >= 0.0f && sgn * (p[2] - p[1]).cross(c - p[1]) >= 0.0f && sgn * (p[0] - p[2]).cross(c - p[2]) >= 0.0f) {
+										cov[uint32_t(y) * gw + x] = 1.0f;
+									}
+								}
+							}
+						}
+					}
+					double covered = 0.0;
+					for (uint32_t i = 0; i < cov.size(); i++) {
+						covered += MIN(cov[i], 1.0f);
+					}
+					area_sum += covered * double(cell) * double(cell);
+					views++;
+				}
+			}
+			if (views > 0 && area_sum > 0.0) {
+				drag_target = float(area_sum / views);
+			}
+		}
 		const float mass_k = mass_total > 0.0 ? float(mass_target / mass_total) : 1.0f;
 		const float drag_k = drag_total > 0.0 ? float(drag_target / drag_total) : 1.0f;
 		for (uint32_t i = 1; i < nodes.size(); i++) {
@@ -22008,6 +22400,92 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			p.m0 += c.m0;
 			p.m1 += c.m1;
 			p.m2 += c.m2;
+		}
+		// Each segment's rotational compliance from the load it really carries (trees.md 8i): the bending moment
+		// along the segment, from the masses beyond each point under a sideways load, over E I, relative to the
+		// moment at the segment's base. _build_rig assumed the load spread evenly to the axis tip; on a tapering
+		// leader with the crown's mass on limbs near its base that put most of the moment on the thin tip and
+		// made the stems bend like string (whole trees at 0.1 Hz, against the measured 0.2-0.5).
+		const int nn = nodes.size();
+		LocalVector<double> sub_m;
+		LocalVector<Vector3> sub_x;
+		sub_m.resize(nn);
+		sub_x.resize(nn);
+		for (int i = 0; i < nn; i++) {
+			const Node &nd = nodes[i];
+			const double m = nd.removed || i == 0 ? 0.0 : double(node_mass[i]);
+			sub_m[i] = m;
+			sub_x[i] = (nd.start + nd.dir * (nd.length * 0.5f)) * float(m);
+		}
+		bool ordered = true;
+		for (int i = nn - 1; i > 0; i--) {
+			const int pa = nodes[i].parent;
+			if (pa < 0) {
+				continue;
+			}
+			ordered = ordered && pa < i;
+			sub_m[pa] += sub_m[i];
+			sub_x[pa] += sub_x[i];
+		}
+		// The sideways moment about point p of everything from node q on, about the axis direction d.
+		auto moment = [&](int p_q, const Vector3 &p_p, const Vector3 &p_d) -> double {
+			const Vector3 lever = sub_x[p_q] - p_p * float(sub_m[p_q]);
+			return Math::abs(double(lever.dot(p_d)));
+		};
+		for (uint32_t b = 1; ordered && b < rig.size(); b++) {
+			RigBone &rb = rig[b];
+			if (rb.axis < 0) {
+				continue;
+			}
+			const float seg = rb.length;
+			const float s0 = seg * rb.segment;
+			const float s1 = s0 + seg;
+			int q0 = -1;
+			double comp = 0.0;
+			double m_base = 0.0;
+			for (int q = rb.axis; q >= 0 && !nodes[q].removed; q = nodes[q].main) {
+				const float sm = axis_offset[q] + nodes[q].length * 0.5f;
+				if (sm < s0 - 1e-4f) {
+					continue;
+				}
+				if (sm >= s1 + 1e-4f) {
+					break;
+				}
+				if (q0 < 0) {
+					q0 = q;
+					m_base = moment(q, rb.pivot, rb.dir);
+				}
+				const Vector3 mid = nodes[q].start + nodes[q].dir * (nodes[q].length * 0.5f);
+				const float rq = MAX(nodes[q].radius, params[PARAM_TIP_RADIUS]);
+				const double ei = double(WOOD_MODULUS) * Math::PI * double(rq) * rq * rq * rq * 0.25;
+				comp += double(nodes[q].length) * moment(q, mid, rb.dir) / ei;
+			}
+			if (q0 >= 0 && m_base > 1e-9 && comp > 0.0) {
+				rb.compliance = comp / m_base;
+			}
+		}
+		// The root plate turns under the stem's foot (trees.md 8k). Detter et al. 2023 (Forests 14:533; 280 trees
+		// pulled to failure, 15 species) measure the anchorage stiffness k_r as the moment at 0.25 degrees of
+		// base tilt, and the anchorage strength M_a as 2.95 k_r (their fitted slope); M_a is the critical turning
+		// moment, C_reg times the stem's fresh mass (Nicoll et al. 2006, Can. J. For. Res. 36:1871; STORM_WOOD).
+		// So the plate's rotational stiffness is M_a / (2.95 x 0.25 degrees), in series with the first stem segment.
+		const float creg = STORM_WOOD[preset].creg;
+		const float tilt = 2.95f * Math::deg_to_rad(0.25f);
+		for (uint32_t b = 1; b < rig.size(); b++) {
+			RigBone &rb = rig[b];
+			if (rb.parent != 0 || rb.segment != 0) {
+				continue;
+			}
+			const float r_bh = 0.9f * rb.radius;
+			const float stem_mass = WOOD_DENSITY * 0.5f * float(Math::PI) * r_bh * r_bh * MAX(height, 1.0f);
+			const double k_root = double(creg) * stem_mass / tilt;
+			if (k_root <= 0.0) {
+				continue;
+			}
+			const float r = rb.radius;
+			const double ei = double(WOOD_MODULUS) * Math::PI * double(r) * r * r * r * 0.25;
+			const double stem_c = rb.compliance > 0.0 ? rb.compliance : double(MAX(rb.length, 0.05f)) / (2.0 * ei);
+			rb.compliance = stem_c + 1.0 / k_root;
 		}
 	}
 
@@ -22550,7 +23028,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				// the same leaves use 0.3 and read green). Leaf reflectance at normal incidence is a
 				// few percent (Jacquemoud and Ustin, Leaf Optical Properties, 2019).
 				// Saltbush leaves are mealy with salt bladders, matte (trees.md 5ae).
-				m->set_specular(preset == PRESET_SALTBUSH ? 0.12f : 0.3f);
+				// Measured (1 Dec, Paulo's real-data rule): a cuticle's refractive index is about 1.5 (Jacquemoud and
+				// Ustin 2019), F0 0.04, which is specular 0.5; the grey of 18 Nov came from roughness 0.6 (now 0.75).
+				m->set_specular(preset == PRESET_SALTBUSH ? 0.12f : 0.5f);
 			}
 			if (needles && needle_sprays) {
 				m->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, _spray_texture());
@@ -23431,6 +23911,14 @@ vec3 plant_wind(vec3 wp, float h) {
 		case PRESET_SYCAMORE_MAPLE:
 		case PRESET_LIME:
 			leaf_underside = 0.35f;
+			break;
+		case PRESET_CAMELLIA: // Abaxially pale green (FoC).
+		case PRESET_TEA:
+		case PRESET_AZALEA:
+			leaf_underside = 0.3f;
+			break;
+		case PRESET_LOROPETALUM: // Discolorous, densely stellate-hairy below (FoC).
+			leaf_underside = 0.45f;
 			break;
 		case PRESET_BEECH:
 		case PRESET_AMERICAN_BEECH:
@@ -24409,13 +24897,21 @@ static const Habitat HABITATS[TreeGenerator::PRESET_MAX] = {
 	// Green alder (trees.md 5bh): subalpine, 1,200-2,300 m in the Alps, on snowy, wet, steep slopes and avalanche tracks
 	// up to 45 degrees and more; light demanding (Caudullo et al. 2016, Atlas).
 	{ -2, 7, -15, -1, 800, 2500, 0.9f, 50, 0.1f, 0, 0.3f, 0.75f, 2.0f, 0.8f }, // Green alder
+	// The moso grove shrubs (trees.md 5bo): subtropical China (FoC: Anhui to Yunnan, Zhejiang, Taiwan; camellia also S Japan
+	// and Korea, 300-1100 m; azalea 500-2700 m; tea 100-2200 m), monsoon rain. A range estimate, not a fitted envelope
+	// (trees.md 8j); make_woody_shrub(), which the grove edge uses, sets no climate rules.
+	{ 12, 22, 0, 14, 1000, 2500, 0.9f, 40, 0.2f, 0, 0.85f, 0.9f, 2.5f, 0.8f }, // Camellia
+	{ 13, 22, 1, 14, 1000, 2500, 0.9f, 40, 0.2f, 0, 0.6f, 0.8f, 2.0f, 0.6f }, // Loropetalum
+	{ 10, 22, -2, 14, 1000, 2500, 0.9f, 45, 0.15f, 0, 0.5f, 0.75f, 2.0f, 0.6f }, // Azalea
+	{ 12, 22, 0, 14, 1000, 2500, 0.9f, 40, 0.2f, 0, 0.7f, 0.85f, 2.0f, 0.6f }, // Tea
 };
 
 static bool is_shrub(TreeGenerator::Preset p_preset) {
 	return p_preset == TreeGenerator::PRESET_HAZEL || p_preset == TreeGenerator::PRESET_HAWTHORN || p_preset == TreeGenerator::PRESET_ELDER || p_preset == TreeGenerator::PRESET_HOLLY || p_preset == TreeGenerator::PRESET_BOX ||
 			p_preset == TreeGenerator::PRESET_WITCH_HAZEL || p_preset == TreeGenerator::PRESET_MOUNTAIN_LAUREL || p_preset == TreeGenerator::PRESET_GORSE ||
 			p_preset == TreeGenerator::PRESET_BROOM || p_preset == TreeGenerator::PRESET_GUM_ROCKROSE || p_preset == TreeGenerator::PRESET_KERMES_OAK ||
-			p_preset == TreeGenerator::PRESET_LENTISK || p_preset == TreeGenerator::PRESET_BLACKTHORN || p_preset == TreeGenerator::PRESET_DOG_ROSE || desert_shrub(p_preset);
+			p_preset == TreeGenerator::PRESET_LENTISK || p_preset == TreeGenerator::PRESET_BLACKTHORN || p_preset == TreeGenerator::PRESET_DOG_ROSE || desert_shrub(p_preset) ||
+			grove_shrub(p_preset);
 }
 
 void TreeGenerator::apply_habitat(const Ref<PlantSpecies> &p_species) const {
@@ -26456,6 +26952,13 @@ Ref<PlantSpecies> TreeGenerator::_stand_species(Preset p_preset, bool p_stand_gr
 			far = far.lerp(Color(0.93f, 0.92f, 0.9f), bloom);
 			far.a = a;
 		}
+		if (grove_shrub(p_preset)) {
+			// The grove's edge in flower from afar (trees.md 5bo): camellia and azalea flecked red, tea and loropetalum white,
+			// on about a share of the shoot tips as the near mesh draws them.
+			const float bloom = get_bloom(p_preset, season.get("day_of_year", 182.0f)) * 0.25f;
+			const bool red = p_preset == PRESET_CAMELLIA || p_preset == PRESET_AZALEA;
+			far = Color(far.r, far.g, far.b, far.a).lerp(red ? Color(0.62f, 0.1f, 0.16f, far.a) : Color(0.92f, 0.91f, 0.86f, far.a), bloom);
+		}
 		if (p_preset == PRESET_GUM_ROCKROSE) {
 			// A jara in flower is speckled white from afar: a flower 7 cm across on about a third
 			// of the shoot tips at the peak (trees.md 5v).
@@ -28350,6 +28853,7 @@ Ref<ArrayMesh> TreeGenerator::generate() {
 		_split_trunk();
 	}
 	_compute_radii();
+	_fit_trunk_allometry();
 	bolling.clear();
 	if (!cut_heads.is_empty()) {
 		// The bolling (trees.md 5l): callus rolled over the cuts, cycle after cycle, swells the
@@ -29162,6 +29666,10 @@ void TreeGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(PRESET_HORNBEAM);
 	BIND_ENUM_CONSTANT(PRESET_SWEET_CHESTNUT);
 	BIND_ENUM_CONSTANT(PRESET_GREEN_ALDER);
+	BIND_ENUM_CONSTANT(PRESET_CAMELLIA);
+	BIND_ENUM_CONSTANT(PRESET_LOROPETALUM);
+	BIND_ENUM_CONSTANT(PRESET_AZALEA);
+	BIND_ENUM_CONSTANT(PRESET_TEA);
 	BIND_ENUM_CONSTANT(SHRUB_YOUNG);
 	BIND_ENUM_CONSTANT(SHRUB_MATURE);
 	BIND_ENUM_CONSTANT(SHRUB_OLD);

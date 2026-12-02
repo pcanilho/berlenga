@@ -7837,6 +7837,7 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	Vector3 root;
 	real_t root_thick = 0.0;
 	Vector3 root_out;
+	PackedInt32Array held; // a ledge's chunks still in the hill (anchored_chunks)
 	if (ledge_fall) {
 		const Library *lib = libraries.getptr(p_grp.library);
 		TerrainGenerator3D *gen = _get_generator();
@@ -7878,15 +7879,35 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 		// (A slab whose front stands on the bench all along still breaks a fifth of the way in: its joint.)
 		t = CLAMP(t, depth * 0.2, depth * 0.6);
 		root = front - za * t - ya * (root_thick * 0.5);
-		// The part that falls must start out over the face below the lip, not in the ground: its middle in the air.
-		// (A convex body whose middle starts under the collision's one-sided surface falls through it.)
-		// (The drawn ground, heightfield plus the landscape's relief: what the collision follows.)
-		const Vector3 free_mid = front - za * (t * 0.5) - ya * (root_thick * 0.5);
-		// (Clear of the heightfield as well: the collision may follow it without the relief's undercut.)
-		if (MAX(drawn(free_mid), rf_height(gen, free_mid)) > free_mid.y) {
+		// The rock still in the hill stays held by it: every chunk whose middle starts under the ground is anchored
+		// (anchored_chunks), and with it any island it belongs to, so only the parts out in the air fall. Bodies whose
+		// middles start under the one-sided heightfield fall through it: a slab set in a corner of the face, a gully's
+		// side rising across it, had chunks of its falling part 2 to 5 m inside the hill, and they sank 20 to 150 m;
+		// refused instead, every one of the forty biggest slabs on the bench's world was. A slab with no chunk out past
+		// the root in the air has nothing to fall. (Chunk 0 is the whole stone, the parent.)
+		const Array chunk_points = f->asset->call("get_chunk_points");
+		int free_chunks = 0;
+		for (int c = 1; c < chunk_points.size(); c++) {
+			const PackedVector3Array pts = chunk_points[c];
+			if (pts.is_empty()) {
+				continue;
+			}
+			Vector3 mid;
+			for (int i = 0; i < pts.size(); i++) {
+				mid += pts[i];
+			}
+			mid = xf.xform(mid / real_t(pts.size()));
+			if (MAX(drawn(mid), rf_height(gen, mid)) > mid.y) {
+				held.push_back(c);
+			} else if ((mid - root).dot(za) > 0.0f) {
+				free_chunks++;
+			}
+		}
+		if (free_chunks == 0) {
 			node->queue_free();
 			return nullptr;
 		}
+		node->set("anchored_chunks", held);
 		node->set("dynamic", false);
 		node->set("anchor", 3); // ANCHOR_BACK
 		node->set("kill_y", rf_height(gen, xf.origin) - 400.0);
@@ -7930,6 +7951,43 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 			}
 		}
 		xf.origin += out * (clear * 1.05f + 0.05f);
+		// Then out until none of it starts under the ground: the ellipsoid is not the stone, and a 1462 t kit block on
+		// a convex spur started 5 m into the hill. Every chunk's points, not only their middles: with the middles
+		// clear, the ground still stood up into the intact block's hull between its contacts, and when it broke at
+		// the first knock a 247 t piece began with its middle under the one-sided heightfield and fell 10 m through
+		// it. (Chunk 0 is the whole stone, the parent; up to 64 points a chunk.)
+		if (TerrainGenerator3D *gen = _get_generator()) {
+			const WorldGround *wg = WorldContracts::ground();
+			const Array chunk_points = f->asset->call("get_chunk_points");
+			LocalVector<Vector3> mids;
+			for (int c = 1; c < chunk_points.size(); c++) {
+				const PackedVector3Array pts = chunk_points[c];
+				const int stride = MAX(1, pts.size() / 64);
+				for (int i = 0; i < pts.size(); i += stride) {
+					mids.push_back(pts[i]);
+				}
+			}
+			for (int pass = 0; pass < 8; pass++) {
+				real_t deepest = 0.0;
+				for (const Vector3 &m : mids) {
+					const Vector3 q = xf.xform(m);
+					real_t g = rf_height(gen, q);
+					const real_t hf = g;
+					if (wg) {
+						const Vector2 rl = wg->relief_at(Vector3(q.x, g, q.z));
+						if (rl.y > 0.0f && Math::is_finite(rl.x)) {
+							g += rl.x;
+						}
+					}
+					deepest = MAX(deepest, MAX(g, hf) - q.y);
+				}
+				if (deepest <= 0.0) {
+					break;
+				}
+				// Out along the face's normal by the depth over it (a vertical depth d is d * out.y along the normal).
+				xf.origin += out * (deepest * MAX(out.y, real_t(0.2)) + 0.1f);
+			}
+		}
 		node->set("dynamic", true);
 		node->set("anchor", 2); // ANCHOR_NONE
 		node->set("impact_strength", mass * 3.0);
@@ -7949,6 +8007,31 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	node->set_as_top_level(true);
 	node->set_transform(xf);
 	add_child(node, false, INTERNAL_MODE_BACK);
+	if (ledge_fall) {
+		// The crack through the root: a plane across the slab over the bench's edge, facing out.
+		node->call("apply_plane_cut", Plane(root_out, root));
+		// Something must fall: a piece out past the root with none of the held chunks. (Chunks out in the air bonded to one in the hill
+		// stay with it: a slab in a corner of the face, its outer part joined to the gully's side, does not fall.)
+		bool falls_free = false;
+		const int pieces = node->call("get_piece_count");
+		for (int i = 0; i < pieces && !falls_free; i++) {
+			const PackedInt32Array chunks = node->call("get_piece_chunks", i);
+			bool anchored = false;
+			for (int c : chunks) {
+				if (held.has(c)) {
+					anchored = true;
+					break;
+				}
+			}
+			const Vector3 c = node->call("get_piece_center", i);
+			falls_free = !anchored && !chunks.is_empty() && (c - root).dot(root_out) > 0.0f; // (not the back, held under the bench)
+		}
+		if (!falls_free) {
+			remove_child(node);
+			memdelete(node);
+			return nullptr;
+		}
+	}
 	breakables.push_back(node->get_instance_id());
 	// Hide the stone and drop its collision.
 	const Transform3D orig = p_grp.xforms[p_k];
@@ -7959,10 +8042,6 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	}
 	broken_stones.insert(Vector3i((orig.origin * 100.0f).round()));
 	close_dirty = true;
-	if (ledge_fall) {
-		// The crack through the root: a plane across the slab over the bench's edge, facing out.
-		node->call("apply_plane_cut", Plane(root_out, root));
-	}
 	if (p_fall) {
 		falls.push_back(node->get_instance_id());
 		while (int(falls.size()) > rockfall_max) {

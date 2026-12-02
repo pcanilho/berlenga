@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SpeciesMix" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Mixes plant species by how often a vegetation survey finds them.
+	</brief_description>
+	<description>
+		A list of [PlantSpecies], each with the share of the ground it is found on and the size of its patches. [method apply] gives each species patches ([member PlantSpecies.patch_scale], [member PlantSpecies.patch_cover], [member PlantSpecies.patch_seed]) so it grows on that share of the ground, on its own patches, the way a meadow's plants stand in clumps rather than evenly. Shares come from survey tables: [method constancy_frequency] turns a phytosociological constancy class into a share. [method get_placed_frequencies] measures what a field actually placed, to check it against the survey.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add_species">
+			<return type="int" />
+			<param index="0" name="species" type="PlantSpecies" />
+			<param index="1" name="frequency" type="float" />
+			<param index="2" name="clump_size" type="float" />
+			<param index="3" name="source" type="String" default="&quot;&quot;" />
+			<description>
+				Adds [param species], found on [param frequency] (0 to 1) of the ground, in patches about [param clump_size] metres across. [param source] names the survey the share comes from. Returns the entry's index.
+			</description>
+		</method>
+		<method name="apply">
+			<return type="PlantSpecies[]" />
+			<description>
+				Sets each species' patches from its share and clump size and returns the species, ready for [member VegetationField3D.species]. A species found everywhere (share 1) or with no clump size keeps its own patches.
+			</description>
+		</method>
+		<method name="clear">
+			<return type="void" />
+			<description>
+				Removes every species.
+			</description>
+		</method>
+		<method name="constancy_frequency" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="class" type="String" />
+			<description>
+				The share of the ground for a constancy class of a phytosociological table (Braun-Blanquet 1964): the middle of the class's range of stands, V 0.905 (81-100%), IV 0.705, III 0.505, II 0.305, I 0.105, + 0.03, r 0.01. Unknown classes give 0.
+			</description>
+		</method>
+		<method name="get_clump_size" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				The patch size in metres of the entry at [param index].
+			</description>
+		</method>
+		<method name="get_frequency" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				The share of the ground of the entry at [param index].
+			</description>
+		</method>
+		<method name="get_placed_frequencies" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<param index="0" name="field" type="Node" />
+			<description>
+				For each entry, the share of the ground [param field] (a [VegetationField3D]) placed it on: the share of cells a quarter of its clump size (at least two of its spacings and 0.5 m) holding it, over the cells holding any plant. -1 for a species the field does not grow.
+			</description>
+		</method>
+		<method name="get_source" qualifiers="const">
+			<return type="String" />
+			<param index="0" name="index" type="int" />
+			<description>
+				The survey the share of the entry at [param index] comes from.
+			</description>
+		</method>
+		<method name="get_species" qualifiers="const">
+			<return type="PlantSpecies" />
+			<param index="0" name="index" type="int" />
+			<description>
+				The species of the entry at [param index].
+			</description>
+		</method>
+		<method name="set_clump_size">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="clump_size" type="float" />
+			<description>
+				Sets the patch size in metres of the entry at [param index].
+			</description>
+		</method>
+		<method name="set_frequency">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="frequency" type="float" />
+			<description>
+				Sets the share of the ground (0 to 1) of the entry at [param index].
+			</description>
+		</method>
+		<method name="set_source">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="source" type="String" />
+			<description>
+				Sets the survey the share of the entry at [param index] comes from.
+			</description>
+		</method>
+		<method name="set_species">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="species" type="PlantSpecies" />
+			<description>
+				Sets the species of the entry at [param index].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="seed" type="int" setter="set_seed" getter="get_seed" default="0">
+			Seeds the species' patches, so two mixes with the same species and seed place the same patches.
+		</member>
+		<member name="species_count" type="int" setter="set_species_count" getter="get_species_count" default="0">
+			The number of species. Each entry is stored as [code]species_N/plant[/code], [code]frequency[/code], [code]clump_size[/code] and [code]source[/code], so a mix keeps its entries when saved.
+		</member>
+	</members>
+</class>

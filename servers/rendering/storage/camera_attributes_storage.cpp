@@ -152,6 +152,17 @@ float RendererCameraAttributes::camera_attributes_get_night_vision(RID p_camera_
 	return cam_attributes ? cam_attributes->night_vision_luminance : 0.0f;
 }
 
+void RendererCameraAttributes::camera_attributes_set_natural_vignetting(RID p_camera_attributes, bool p_enable) {
+	CameraAttributes *cam_attributes = camera_attributes_owner.get_or_null(p_camera_attributes);
+	ERR_FAIL_NULL(cam_attributes);
+	cam_attributes->natural_vignetting = p_enable;
+}
+
+bool RendererCameraAttributes::camera_attributes_get_natural_vignetting(RID p_camera_attributes) {
+	CameraAttributes *cam_attributes = camera_attributes_owner.get_or_null(p_camera_attributes);
+	return cam_attributes && cam_attributes->natural_vignetting;
+}
+
 void RendererCameraAttributes::camera_attributes_set_auto_exposure(RID p_camera_attributes, bool p_enable, float p_min_sensitivity, float p_max_sensitivity, float p_speed, float p_scale) {
 	CameraAttributes *cam_attributes = camera_attributes_owner.get_or_null(p_camera_attributes);
 	ERR_FAIL_NULL(cam_attributes);
