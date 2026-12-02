@@ -661,11 +661,63 @@ void WeatherMap3D::_ease_base(double p_dt) {
 	_update_air();
 }
 
+// Every stored property, hashed: a change made in the inspector (or by a tool script) shows as a new stamp.
+uint32_t WeatherMap3D::_editor_settings_stamp() const {
+	List<PropertyInfo> props;
+	get_property_list(&props);
+	uint32_t h = hash_murmur3_one_32(0);
+	for (const PropertyInfo &pi : props) {
+		if (!(pi.usage & PROPERTY_USAGE_STORAGE)) {
+			continue;
+		}
+		h = hash_murmur3_one_32(get(pi.name).hash(), h);
+	}
+	return hash_fmix32(h);
+}
+
+// The editor preview: the weather snapped to its settings and its cells laid out round the editor's camera, so the
+// contract reads (cloud cover, wind, rain) answer in the editor as in the game. No time passes: nothing eases.
+void WeatherMap3D::_editor_refresh() {
+	editor_stamp = _editor_settings_stamp();
+	if (!is_inside_tree()) {
+		return;
+	}
+	if (cell_film.size() != resolution * resolution) {
+		_allocate();
+	}
+	_snap();
+	_follow(_follow_position());
+	_ease_base(0.0);
+	_update_cells(0.0);
+	_upload();
+}
+
+void WeatherMap3D::set_editor_preview(bool p_enable) {
+	editor_preview = p_enable;
+	_editor_preview_changed();
+}
+
+void WeatherMap3D::_editor_preview_changed() {
+	if (!is_inside_tree() || !Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+	set_process_internal(editor_preview);
+	if (editor_preview) {
+		_editor_refresh();
+	}
+}
+
 void WeatherMap3D::snap_to_settings() {
 	_snap();
+	if (Engine::get_singleton()->is_editor_hint()) {
+		if (editor_preview) {
+			_editor_refresh();
+		}
+		return;
+	}
 	// Refresh the cells now, so what reads them (the sea's wind) sees the snapped state at once
 	// rather than at the next update, by when the base may have eased on toward newer settings.
-	if (is_inside_tree() && !Engine::get_singleton()->is_editor_hint()) {
+	if (is_inside_tree()) {
 		if (cell_film.size() != resolution * resolution) {
 			_allocate();
 		}
@@ -1727,6 +1779,8 @@ void WeatherMap3D::_notification(int p_what) {
 			}
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				set_physics_process_internal(true);
+			} else {
+				set_process_internal(editor_preview);
 			}
 		} break;
 		case NOTIFICATION_READY: {
@@ -1739,6 +1793,20 @@ void WeatherMap3D::_notification(int p_what) {
 				_upload();
 				_push_sky();
 				update_cloud_shadow();
+			} else if (editor_preview) {
+				_editor_refresh();
+			}
+		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			// The editor preview: lay the cells out again when a setting has changed.
+			if (Engine::get_singleton()->is_editor_hint() && editor_preview) {
+				editor_poll += get_process_delta_time();
+				if (editor_poll >= 0.5) {
+					editor_poll = 0.0;
+					if (_editor_settings_stamp() != editor_stamp) {
+						_editor_refresh();
+					}
+				}
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
@@ -5740,6 +5808,9 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "valley_fog_density", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:1/m"), "set_valley_fog_density", "get_valley_fog_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cold_pool_strength", PROPERTY_HINT_RANGE, "0,15,0.1,suffix:C"), "set_cold_pool_strength", "get_cold_pool_strength");
 	ClassDB::bind_method(D_METHOD("get_cloud_cover_at", "position"), &WeatherMap3D::get_cloud_cover_at);
+	ClassDB::bind_method(D_METHOD("set_editor_preview", "enable"), &WeatherMap3D::set_editor_preview);
+	ClassDB::bind_method(D_METHOD("is_editor_preview"), &WeatherMap3D::is_editor_preview);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "editor_preview"), "set_editor_preview", "is_editor_preview");
 	ClassDB::bind_method(D_METHOD("find_sun_behind_cloud", "eye", "view_dir", "heading_range_deg", "elevation_range_deg"), &WeatherMap3D::find_sun_behind_cloud);
 	ClassDB::bind_method(D_METHOD("get_high_cloud_cover_at", "position"), &WeatherMap3D::get_high_cloud_cover_at);
 	ClassDB::bind_method(D_METHOD("get_mid_cloud_cover_at", "position"), &WeatherMap3D::get_mid_cloud_cover_at);

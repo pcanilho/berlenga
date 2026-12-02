@@ -66,7 +66,7 @@ func _spin_after(label: String, value: float) -> void:
 
 
 # A left-button drag across the editor's 3D view, in its own pixels (0..1 of its size).
-func _stroke(from: Vector2, to: Vector2, steps := 24) -> void:
+func _stroke(from: Vector2, to: Vector2, steps := 24, shift := false) -> void:
 	var vp = _ei().get_editor_viewport_3d(0)
 	var container := vp.get_parent() as Control
 	var r := container.get_global_rect()
@@ -81,6 +81,7 @@ func _stroke(from: Vector2, to: Vector2, steps := 24) -> void:
 	mb.button_index = MOUSE_BUTTON_LEFT
 	mb.pressed = true
 	mb.button_mask = MOUSE_BUTTON_MASK_LEFT
+	mb.shift_pressed = shift
 	mb.position = a
 	mb.global_position = a
 	Input.parse_input_event(mb)
@@ -90,6 +91,7 @@ func _stroke(from: Vector2, to: Vector2, steps := 24) -> void:
 		m.position = a.lerp(b, float(i) / steps)
 		m.global_position = m.position
 		m.button_mask = MOUSE_BUTTON_MASK_LEFT
+		m.shift_pressed = shift
 		m.relative = (b - a) / steps
 		Input.parse_input_event(m)
 	await get_tree().process_frame
@@ -216,13 +218,23 @@ func _run(shot: String) -> void:
 			sun.rotation_degrees = Vector3(-60, 30, 0)
 			w.add_child(sun)
 			sun.owner = w
+			# --cloud=1: a weather map with a broken deck, and a Shift drag puts the sun behind its thickest cloud.
+			var cloud: bool = args.get("cloud", "0") == "1"
+			var weather: Node3D = null
+			if cloud:
+				weather = ClassDB.instantiate("WeatherMap3D")
+				weather.name = "Weather"
+				w.add_child(weather)
+				weather.owner = w
+				weather.set("cloud_cover", float(args.get("cover", "0.5")))
+				weather.set("sun_light", weather.get_path_to(sun))
 			_select(sun)
 			await _wait(0.5)
 			var before: Transform3D = sun.global_transform
 			_find("Button", "Point Sun").button_pressed = true
 			await _wait(0.3)
 			var end := Vector2(float(args.get("bx", "0.7")), float(args.get("by", "0.3")))
-			await _stroke(Vector2(float(args.get("ax", "0.3")), float(args.get("ay", "0.3"))), end, int(args.get("steps", "12")))
+			await _stroke(Vector2(float(args.get("ax", "0.3")), float(args.get("ay", "0.3"))), end, int(args.get("steps", "12")), cloud)
 			await _wait(0.5)
 			var vp = _ei().get_editor_viewport_3d(0)
 			var cam: Camera3D = vp.get_camera_3d()
@@ -231,6 +243,22 @@ func _run(shot: String) -> void:
 				want.y = 0.0
 				want = want.normalized()
 			var got: Vector3 = sun.global_transform.basis.z.normalized()
+			if cloud:
+				# The tool's search: 12 degrees either side of the pointed heading, 8 above and below its elevation.
+				var view: Vector3 = -cam.global_transform.basis.z
+				var f := Vector3(view.x, 0, view.z).normalized()
+				var right := f.cross(Vector3.UP)
+				var h := rad_to_deg(atan2(want.dot(right), want.dot(f)))
+				var e := rad_to_deg(asin(clampf(want.y, -1, 1)))
+				var found: Vector2 = weather.call("find_sun_behind_cloud", cam.global_position, view, Vector2(h - 12, h + 12), Vector2(maxf(e - 8, 1), e + 8))
+				var hd := f.rotated(Vector3.UP, -deg_to_rad(found.x))
+				var cloud_dir := (hd * cos(deg_to_rad(found.y)) + Vector3.UP * sin(deg_to_rad(found.y))).normalized()
+				var base: float = weather.call("get_cloud_base_now")
+				var cover_at := func(d: Vector3) -> float:
+					return weather.call("get_cloud_cover_at", cam.global_position + Vector3(d.x, 0, d.z).normalized() * maxf(base - cam.global_position.y, 1.0) / tan(asin(clampf(d.y, 0.01, 1))))
+				print("SUN cloud pointed (%.1f, %.1f) found (%.1f, %.1f) cover pointed %.3f found %.3f" % [h, e, found.x, found.y, cover_at.call(want), cover_at.call(cloud_dir)])
+				if cover_at.call(cloud_dir) > cover_at.call(want) + 0.01:
+					want = cloud_dir # else no thicker cloud near there: the sun stays where pointed
 			print("SUN aimed dot %.4f (want %s got %s)" % [got.dot(want), want, got])
 			await _wait(float(args.get("after", "4")))
 			EditorInterface.get_editor_undo_redo().get_history_undo_redo(EditorInterface.get_editor_undo_redo().get_object_history_id(sun)).undo()

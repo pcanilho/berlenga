@@ -224,6 +224,12 @@ private:
 	float diurnal_cache_day_length = -1.0f;
 	float diurnal_cache_mean = 0.5f;
 	bool eased_once = false;
+	// The editor: the cells laid out once on ready and again when a setting changes (polled twice a second).
+	bool editor_preview = true;
+	uint32_t editor_stamp = 0;
+	double editor_poll = 0.0;
+	uint32_t _editor_settings_stamp() const;
+	void _editor_refresh();
 	// Followers (the sea's lag) watch these: cells refreshed, the base snapped, and weather time skipped
 	// by advance().
 	uint64_t cells_serial = 0;
@@ -633,6 +639,7 @@ private:
 	float _net_radiation(const CellPass &p_pass, Vector3 p_position, float p_cover, float p_albedo = 0.1f) const;
 	void _update_air();
 	void _snap();
+	void _editor_preview_changed();
 	void _fill_gust_image();
 	void _upload();
 	HashSet<StringName> published_rects; // its rect globals, zeroed when it leaves the tree
@@ -1267,6 +1274,8 @@ public:
 	float get_base_wind_speed() const { return cur_wind_speed; }
 	float get_rain_at(Vector3 p_position) const; // mm/h
 	float get_cloud_cover_at(Vector3 p_position) const;
+	void set_editor_preview(bool p_enable);
+	bool is_editor_preview() const { return editor_preview; }
 	Vector2 find_sun_behind_cloud(Vector3 p_eye, Vector3 p_view_dir, Vector2 p_heading_range_deg, Vector2 p_elevation_range_deg) const;
 	// The high layer's cover (0..1) over a point: its patches and the storms' anvil shields.
 	float get_high_cloud_cover_at(Vector3 p_position) const;
