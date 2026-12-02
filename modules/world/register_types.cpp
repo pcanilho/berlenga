@@ -28,6 +28,7 @@
 #include "editor/plugins/editor_plugin.h"
 #include "editor/world_mask_paint_plugin.h"
 #include "editor/world_mix_plugin.h"
+#include "editor/world_setup_plugin.h"
 #include "editor/world_sun_plugin.h"
 #endif
 
@@ -50,6 +51,7 @@ void initialize_world_module(ModuleInitializationLevel p_level) {
 		EditorPlugins::add_by_type<WorldMaskPaintPlugin>();
 		EditorPlugins::add_by_type<WorldSunPlugin>();
 		EditorPlugins::add_by_type<WorldMixPlugin>();
+		EditorPlugins::add_by_type<WorldSetupPlugin>();
 		return;
 	}
 #endif
