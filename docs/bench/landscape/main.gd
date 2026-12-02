@@ -19,6 +19,7 @@ extends Node3D
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
+#   --rockfall=auto|x,z[,r]  a live PhysX rockfall with its dust where the camera looks (see _rockfall_cam)
 #   --view=wide|lake|lakewater|valley|fall|beach|peak|alpine|treeline|meadow|gully   camera (default wide; lakewater: low over the lake;
 #                         valley: from behind the high lake down to the clearing; treeline: the clearing's edge)
 #   --strike[=1] [--strike-x= --strike-z=]   force a lightning strike just before the frame is saved
@@ -1171,6 +1172,8 @@ func _ready() -> void:
 		await _lens_cam()
 	if args.has("sea-effect"):
 		await _sea_effect()
+	if args.has("rockfall"):
+		await _rockfall_cam()
 	await _docs_links_setup()
 	if args.has("ped-burn") and veg != null and veg.has_method("get_stream_pending"):
 		# The pedestals' burn scar went in after the vegetation was built: its plants thin and shrink under it once
@@ -10575,3 +10578,46 @@ func _prim_report() -> void:
 	for i in min(30, rows.size()):
 		_log("  %12d = %6d x %7d tris, dist %.1f m, lod %s, %s (lod_bias %.2f)" % rows[i])
 
+
+
+# --rockfall=auto|x,z[,radius]: a live rockfall (RockField3D.trigger_rockfall: PhysX Blast fragments, with the field's
+# rockfall dust) where the camera's centre ray meets the ground (auto, radius --rockfall-radius 60 m) or at x,z; then
+# --rockfall-wait (2.5) s of physics steps, so the blocks are mid-fall in their dust, and the physics is frozen there
+# (--rockfall-freeze=0 lets it run on through the shot frames).
+func _rockfall_cam() -> void:
+	var spec := String(args["rockfall"])
+	var r := _arg_num("rockfall-radius", 60.0)
+	var p := Vector3(INF, INF, INF)
+	if spec == "auto" or spec == "" or spec == "1":
+		var c := get_viewport().get_camera_3d()
+		var o := c.global_position
+		var d := -c.global_basis.z
+		var t := 0.0
+		while t < 8000.0:
+			var q := o + d * t
+			if q.y <= height_at(q.x, q.z):
+				p = q
+				break
+			t += 2.0
+	else:
+		var sp := spec.split(",")
+		p = Vector3(float(sp[0]), 0.0, float(sp[1]))
+		p.y = height_at(p.x, p.z)
+		if sp.size() > 2:
+			r = float(sp[2])
+	if not p.is_finite() or rocks == null or not rocks.has_method("trigger_rockfall"):
+		_log("rockfall: no target or no RockField3D.trigger_rockfall (%s)" % str(p))
+		return
+	var n: Node = rocks.trigger_rockfall(p, r)
+	if n == null:
+		n = rocks.trigger_rockfall(p, r * 3.0)
+		r *= 3.0
+	_log("rockfall at %s radius %.0f m: %s" % [str(p), r, str(n)])
+	if n == null:
+		return
+	var steps := int(_arg_num("rockfall-wait", 2.5) * Engine.physics_ticks_per_second)
+	for i in steps:
+		await get_tree().physics_frame
+	if args.get("rockfall-freeze", "1") != "0":
+		PhysicsServer3D.set_active(false)
+	_log("rockfall: %d physics steps run, physics %s" % [steps, "frozen" if args.get("rockfall-freeze", "1") != "0" else "running"])
