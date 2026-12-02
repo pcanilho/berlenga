@@ -4581,6 +4581,150 @@
    "topic": "Mosses, lichens and fungi"
   },
   {
+   "name": "Broadleaf",
+   "settings": [],
+   "note": "",
+   "what": "beech, oak-lime, old-growth beech, northern hardwood, eastern oak, deer-browsed wood.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Forests"
+  },
+  {
+   "name": "Conifer",
+   "settings": [],
+   "note": "",
+   "what": "montane conifer, subalpine larch, pine heath, pine-hemlock, stone pine, beetle-killed spruce, boreal taiga.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Forests"
+  },
+  {
+   "name": "Wet",
+   "settings": [],
+   "note": "",
+   "what": "riparian alder, alder carr, floodplain willow, beaver ponds and their meadows.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Forests"
+  },
+  {
+   "name": "Managed",
+   "settings": [],
+   "note": "",
+   "what": "coppice with standards, wood pasture, pollard rows, hedgerows.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Forests"
+  },
+  {
+   "name": "Other",
+   "settings": [],
+   "note": "",
+   "what": "date palm oases, ice-storm damage, bamboo groves, East Asian groves.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Forests"
+  },
+  {
+   "name": "Grassland",
+   "settings": [],
+   "note": "",
+   "what": "hay meadows, flower meadows, tall meadows, pastures, cereal fields with margins, dry tussock grassland.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Open ground"
+  },
+  {
+   "name": "Heath and scrub",
+   "settings": [],
+   "note": "",
+   "what": "Atlantic heath, Mediterranean scrub.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Open ground"
+  },
+  {
+   "name": "Wetland",
+   "settings": [],
+   "note": "",
+   "what": "blanket and valley bogs, reed beds, waterside plants.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Open ground"
+  },
+  {
+   "name": "Mountain",
+   "settings": [],
+   "note": "",
+   "what": "alpine grassland, fellfield, snowbeds, scree, block fields, avalanche tracks.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Open ground"
+  },
+  {
+   "name": "Coast",
+   "settings": [],
+   "note": "",
+   "what": "dunes, salt marsh, shingle, cliffs.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Open ground"
+  },
+  {
+   "name": "Desert",
+   "settings": [],
+   "note": "",
+   "what": "sand seas of transverse, barchan, linear and star dunes, oases, soil crust.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Open ground"
+  },
+  {
+   "name": "Disturbed",
+   "settings": [],
+   "note": "",
+   "what": "fresh burns, windthrow, boar rooting, game trails, flood wrack.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Open ground"
+  },
+  {
+   "name": "Clouds",
+   "settings": [],
+   "note": "",
+   "what": "cumulus, stratus, stratocumulus, cumulonimbus with anvil and cirrus shield, lenticular clouds, a broken mid layer.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Sky and weather"
+  },
+  {
+   "name": "Precipitation",
+   "settings": [],
+   "note": "",
+   "what": "rain, drizzle, sleet, snow, freezing rain, ice pellets.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Sky and weather"
+  },
+  {
+   "name": "Air",
+   "settings": [],
+   "note": "",
+   "what": "fog, ground mist, valley fog, haze, dust storms and haboobs, smoke haze, city skyglow.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Sky and weather"
+  },
+  {
+   "name": "Surface",
+   "settings": [],
+   "note": "",
+   "what": "dew, hoarfrost, rime, wet surfaces and puddles, snow cover.",
+   "page": "habitats",
+   "title": "Habitats",
+   "topic": "Sky and weather"
+  },
+  {
    "name": "Snow cover",
    "settings": [
     "SnowCover3D"
