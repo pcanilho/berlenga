@@ -10,6 +10,10 @@ tagline = "Path tracing and procedural natural worlds"
 repo = "https://github.com/pcanilho/berlenga"
 groups = ["Path tracing", "Terrain, rock and plants", "Weather and water", "Large worlds", "PhysX and characters"]
 
+[imaging]
+quality = 86
+resampleFilter = "lanczos"
+
 [markup.goldmark.renderer]
 unsafe = true
 
@@ -28,6 +32,9 @@ target = "static"
 [[module.mounts]]
 source = "../docs/media"
 target = "static/media"
+[[module.mounts]]
+source = "../docs/media"
+target = "assets/media"
 [[module.mounts]]
 source = "../misc/dist/linux/berlenga.svg"
 target = "static/berlenga.svg"
