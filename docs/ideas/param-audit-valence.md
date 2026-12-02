@@ -79,3 +79,16 @@ What measured physics gives instead, by energy balance on a 1 cm twig with a rim
 Verdict: the melt and sun terms could come from this energy balance: melt depth = (h dT + absorbed sun) / (rho L),
 with the deposit dropping when the twig layer melts. That moves the look (rime would stay longer in a mild thaw and
 go with the sun), so it waits for a yes. The rain term has no measured source either way.
+
+## The young ring (2 Dec, search for data before 0.8 s)
+
+No measurement of a raindrop ring before about 0.7 s was found. Craeye et al. (1999) state their slope method cannot
+see the early rings (first frames at 720 ms); Le Mehaute (1988, JFM 197) is linear theory; Liu, Liu and Duncan
+(UMD, APS DFD 2016) measured crowns, stalks and rings by laser-induced fluorescence but published only an abstract.
+What is measured and constrains the young ring:
+- Ring waves carry about 2% of the drop's kinetic energy (2.8 mm drop near terminal speed; under 1% for 2.2 mm),
+  Craeye et al. section IV.
+- The crown and stalk collapse about 100 ms apart and send short waves (about 25 mm) ahead of the main rings.
+Ours spreads the measured 0.8 s height back in time as 1/sqrt(front x width) (energy kept in a widening ring) but
+caps it at 3x, which is not measured. A derived alternative: drop the cap and hold the 2% energy from the crown
+collapse (about 0.1 s) on. That is physics from measured inputs, not a measurement of the young ring.
