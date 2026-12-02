@@ -2612,6 +2612,7 @@ bool TerrainGenerator3D::generate() {
 	result_max = float(sea_level + (hmax - sea_level) * scale + height_offset);
 	heights.resize(n);
 	crest_weight.clear();
+	crest_rock.clear();
 	drainage.resize(n);
 	sediment.resize(n);
 	uplift_field.resize(n);
@@ -3012,6 +3013,7 @@ void TerrainGenerator3D::_clear_layers() {
 	tile_flow_texture.unref();
 	heights_generated.clear();
 	crest_weight.clear();
+	crest_rock.clear();
 	receivers_generated.clear();
 	channel_area_generated.clear();
 	water_body_generated.clear();
@@ -3148,7 +3150,7 @@ constexpr real_t LIP_END = 8.0; // m before the lip and past the foot over which
 
 // The detail's crest weight at a grid node, from the node heights: low slope coherence (opposite slopes meeting) on
 // convex ground. The quarter gradients' mean length over their mean (Kass and Witkin 1987) as in _ground_detail.
-double TerrainGenerator3D::_crest_raw(int p_x, int p_z) const {
+double TerrainGenerator3D::_crest_raw(int p_x, int p_z, double *r_rock) const {
 	const real_t e = result_cell;
 	double nh[3][3];
 	for (int j = 0; j < 3; j++) {
@@ -3170,6 +3172,15 @@ double TerrainGenerator3D::_crest_raw(int p_x, int p_z) const {
 			nlen += 0.25 * Math::sqrt(qx * qx + qz * qz);
 		}
 	}
+	if (r_rock) {
+		// The crest's rocky share from its flanks' mean steepness. Soil-mantled ridges are rounded, convex hilltops
+		// (creep: Gilbert 1909; Roering, Perron and Kirchner 2007); bedrock, and with it tors, pinnacles and broken
+		// crest lines, comes out as hillslopes near their threshold, rock exposure rising steeply from about 30
+		// degrees mean slope (DiBiase et al. 2012, San Gabriel Mountains; Heimsath et al. 2012). Full from 38.
+		const double lo = TerrainDMath::tan(Math::deg_to_rad(30.0)), hi = TerrainDMath::tan(Math::deg_to_rad(38.0));
+		const double r = CLAMP((nlen - lo) / (hi - lo), 0.0, 1.0);
+		*r_rock = r * r * (3.0 - 2.0 * r);
+	}
 	const double c = CLAMP(nlen > 1e-9 ? (Math::sqrt(ngx * ngx + ngz * ngz) / nlen - 0.3) / 0.6 : 0.0, 0.0, 1.0);
 	const double convex = -(nh[1][0] + nh[1][2] + nh[0][1] + nh[2][1] - 4.0 * nh[1][1]) / (4.0 * e);
 	const double t = CLAMP(convex / 0.05, 0.0, 1.0);
@@ -3178,12 +3189,17 @@ double TerrainGenerator3D::_crest_raw(int p_x, int p_z) const {
 
 // The largest raw weight of the node and the nodes round it, so a summit standing between nodes has its full weight
 // on all four.
-double TerrainGenerator3D::_crest_node(int p_x, int p_z) const {
-	double m = 0.0;
+double TerrainGenerator3D::_crest_node(int p_x, int p_z, double *r_rock) const {
+	double m = 0.0, rk = 0.0;
 	for (int dz = -1; dz <= 1; dz++) {
 		for (int dx = -1; dx <= 1; dx++) {
-			m = MAX(m, _crest_raw(CLAMP(p_x + dx, 0, nx - 1), CLAMP(p_z + dz, 0, ny - 1)));
+			double r = 0.0;
+			m = MAX(m, _crest_raw(CLAMP(p_x + dx, 0, nx - 1), CLAMP(p_z + dz, 0, ny - 1), &r));
+			rk = MAX(rk, r);
 		}
+	}
+	if (r_rock) {
+		*r_rock = rk;
 	}
 	return m;
 }
@@ -3193,31 +3209,39 @@ double TerrainGenerator3D::_crest_node(int p_x, int p_z) const {
 void TerrainGenerator3D::_bake_crest_weight() {
 	const int n = nx * ny;
 	crest_weight.clear();
+	crest_rock.clear();
 	if (nx < 2 || ny < 2 || heights.size() != uint32_t(n)) {
 		return;
 	}
-	LocalVector<float> raw;
+	LocalVector<float> raw, raw_rock;
 	raw.resize(n);
+	raw_rock.resize(n);
 	TerrainClimate::parallel_for(ny, [&](int z) {
 		for (int x = 0; x < nx; x++) {
-			raw[z * nx + x] = float(_crest_raw(x, z));
+			double r = 0.0;
+			raw[z * nx + x] = float(_crest_raw(x, z, &r));
+			raw_rock[z * nx + x] = float(r);
 		}
 	});
-	LocalVector<float> out;
+	LocalVector<float> out, out_rock;
 	out.resize(n);
+	out_rock.resize(n);
 	TerrainClimate::parallel_for(ny, [&](int z) {
 		for (int x = 0; x < nx; x++) {
-			float m = 0.0f;
+			float m = 0.0f, mr = 0.0f;
 			for (int dz = -1; dz <= 1; dz++) {
 				const int zz = CLAMP(z + dz, 0, ny - 1);
 				for (int dx = -1; dx <= 1; dx++) {
 					m = MAX(m, raw[zz * nx + CLAMP(x + dx, 0, nx - 1)]);
+					mr = MAX(mr, raw_rock[zz * nx + CLAMP(x + dx, 0, nx - 1)]);
 				}
 			}
 			out[z * nx + x] = m;
+			out_rock[z * nx + x] = mr;
 		}
 	});
 	crest_weight = std::move(out);
+	crest_rock = std::move(out_rock);
 }
 
 float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_ledge) const {
@@ -3275,6 +3299,7 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 	// along every crest; linear between the nodes it kinked at each one. Each node takes the largest weight of the
 	// nodes round it, so a summit standing between nodes still has its full weight on all four.
 	double w = 0.0;
+	double rock = 0.0; // the crest's rocky share (_crest_raw): pinnacles only on rocky crests
 	{
 		const real_t fgx = CLAMP((p_x - rect.position.x) / e, real_t(0.0), real_t(nx - 1));
 		const real_t fgz = CLAMP((p_z - rect.position.y) / e, real_t(0.0), real_t(ny - 1));
@@ -3286,26 +3311,37 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 			return p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
 		};
 		// The baked grid when the ground is final, else the same weights from the heights.
-		const bool baked = crest_weight.size() == heights.size();
-		double rows[4];
+		const bool baked = crest_weight.size() == heights.size() && crest_rock.size() == heights.size();
+		double rows[4], rows_rock[4];
 		for (int j = 0; j < 4; j++) {
 			const int z = CLAMP(iz - 1 + j, 0, ny - 1);
-			double d[4];
+			double d[4], dr[4];
 			for (int i = 0; i < 4; i++) {
 				const int x = CLAMP(ix - 1 + i, 0, nx - 1);
-				d[i] = baked ? double(crest_weight[z * nx + x]) : double(float(_crest_node(x, z)));
+				if (baked) {
+					d[i] = double(crest_weight[z * nx + x]);
+					dr[i] = double(crest_rock[z * nx + x]);
+				} else {
+					double r = 0.0;
+					d[i] = double(float(_crest_node(x, z, &r)));
+					dr[i] = double(float(r));
+				}
 			}
 			rows[j] = cr(d[0], d[1], d[2], d[3], tx);
+			rows_rock[j] = cr(dr[0], dr[1], dr[2], dr[3], tx);
 		}
 		w = CLAMP(cr(rows[0], rows[1], rows[2], rows[3], tz), 0.0, 1.0);
+		rock = CLAMP(cr(rows_rock[0], rows_rock[1], rows_rock[2], rows_rock[3], tz), 0.0, 1.0);
 	}
 	ep.fade_scale = 1.0 - w;
 	double off = TerrainErosionFilter::offset(ep, p_x, p_z, base, gx, gz, coherence);
 	// An irregular ridged noise on the crests, so a crest line keeps pinnacles and cols of varied size instead of
 	// turning straight (or a regular comb).
 	if (detail_crest > 0.0) {
-		if (w > 0.0) {
-			const double amp = double(detail_crest) * 2.0 * detail_depth / MAX(double(detail_gully_weight), 1e-3) * detail_wavelength;
+		if (w > 0.0 && rock > 0.0) {
+			// Only on rocky crests: a soil-mantled ridge stays rounded (a low foreground ridge grew a row of 15 m
+			// cones). Scaled by the crest's rocky share, from its flanks' steepness (_crest_raw).
+			const double amp = rock * double(detail_crest) * 2.0 * detail_depth / MAX(double(detail_gully_weight), 1e-3) * detail_wavelength;
 			// No octave finer than 8 m: a pinnacle a few metres across is all a 1 m grid holds (finer ones drew
 			// one-sample spikes along the crests).
 			const int crest_oct = MAX(1, MIN(MAX(detail_octaves, 1) + 2, 1 + int(Math::floor(TerrainDMath::log2(MAX(detail_wavelength * 2.0 / 8.0, 1.0))))));
@@ -9208,6 +9244,7 @@ static constexpr double PLUNGE_DEPTH = 25.0; // m below the sea the face runs be
 void TerrainGenerator3D::_shape_coast(const LocalVector<uint8_t> &p_sea) {
 	const int n = nx * ny;
 	crest_weight.clear();
+	crest_rock.clear();
 	std::vector<uint8_t> land(n);
 	for (int i = 0; i < n; i++) {
 		land[i] = p_sea[i] ? 0 : 1;
@@ -9982,6 +10019,7 @@ Array TerrainGenerator3D::get_inflow_cells() const {
 void TerrainGenerator3D::_make_lakes(const LocalVector<uint8_t> &p_sea) {
 	const int n = nx * ny;
 	crest_weight.clear();
+	crest_rock.clear();
 	lake_info.clear();
 	water_body.resize(n);
 	water_depth.clear();
@@ -12113,6 +12151,7 @@ void TerrainGenerator3D::_touch_up() {
 	}
 	heights = heights_generated;
 	crest_weight.clear();
+	crest_rock.clear();
 	touch_mask.clear();
 	touch_flat.clear();
 	LocalVector<TerrainBrush3D *> brushes;
