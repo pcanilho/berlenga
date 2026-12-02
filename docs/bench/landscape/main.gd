@@ -245,6 +245,8 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if args.has("no-draw"):
+		get_viewport().disable_3d = true
 	if args.has("clip") and _relaunch_fixed_fps(int(args.get("clip-fps", "24"))):
 		return
 	# One physics tick a frame through the whole setup until the capture: frames take seconds to minutes on a CPU
@@ -10521,7 +10523,7 @@ func _prim_report() -> void:
 	if cam == null:
 		return
 	var cp := cam.global_position
-	var th: float = get_viewport().mesh_lod_threshold / float(get_viewport().size.x)
+	var th: float = get_viewport().mesh_lod_threshold / float(int(args.get("prim-width", str(get_viewport().size.x))))
 	var lodmul: float = 2.0 / cam.get_camera_projection().x.x
 	var rows := []
 	var per := {}
@@ -10590,6 +10592,19 @@ func _prim_report() -> void:
 		_log("  system %12d %s" % sl[i])
 	for i in min(30, rows.size()):
 		_log("  %12d = %6d x %7d tris, dist %.1f m, lod %s, %s (lod_bias %.2f)" % rows[i])
+	var spc := {}
+	var rx := RegEx.create_from_string("Plants[A-Za-z]*_(\\d+)_")
+	for r in rows:
+		var m := rx.search(r[5])
+		if m:
+			var k := m.get_string(0)
+			spc[k] = int(spc.get(k, 0)) + int(r[0])
+	var sl2 := []
+	for k in spc:
+		sl2.append([spc[k], k])
+	sl2.sort_custom(func(a, b): return a[0] > b[0])
+	for i in min(25, sl2.size()):
+		_log("  species %12d %s" % sl2[i])
 
 
 
