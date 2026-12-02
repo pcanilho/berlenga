@@ -1,7 +1,7 @@
 ---
 title: "Lighting"
 weight: 10
-group: "Rendering"
+group: "Path tracing"
 summary: "4096 path-traced lights (upstream 64); emissive surfaces count as lights; light visibility memory, radiance cache, light reuse."
 ---
 

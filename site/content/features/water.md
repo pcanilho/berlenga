@@ -1,7 +1,7 @@
 ---
 title: "Water"
-weight: 60
-group: "World"
+weight: 84
+group: "Weather and water"
 summary: "Refraction, murky water, caustics, ocean and storm seas, currents, boat wakes, white water, rivers and waterfalls, live water that floods and drains, shore waves, camera under water."
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: "Weather"
 weight: 80
-group: "World"
+group: "Weather and water"
 summary: "One weather map for wind, storms, rain, wet surfaces and puddles, driving water, cloth and hair."
 ---
 

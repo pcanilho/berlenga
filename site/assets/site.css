@@ -297,6 +297,13 @@ dialog::backdrop{background:rgba(5,9,14,.72);backdrop-filter:blur(4px)}
 .side .navgroup summary.group:hover{opacity:.9}
 .navgroup ul{margin:0 0 6px 12px;padding-left:8px;border-left:1px solid var(--line)}
 .navgroup li a{padding-left:10px}
+.side .navhead{margin:20px 0 6px;padding:0 12px;font-size:12px;font-weight:650;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+.side .navgroup summary.group{margin:1px 0;padding:6px 12px;font-size:14.5px;font-weight:600;letter-spacing:0;text-transform:none;opacity:1;color:var(--text);gap:8px}
+.side .navgroup summary.group span:first-child{flex:1}
+.side .navgroup summary .n{font:500 12px "JetBrains Mono",monospace;color:var(--muted)}
+.side .navgroup[open] summary .n{visibility:hidden}
+.side .navgroup summary.group:hover{background:var(--bg2);opacity:1}
+.side .navgroup li.sub a{padding-left:22px;font-size:13.5px}
 
 /* Per-feature links */
 .prose li.feat{scroll-margin-top:84px}

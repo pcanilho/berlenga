@@ -1,7 +1,7 @@
 ---
 title: "Open worlds"
 weight: 100
-group: "Engine"
+group: "Large worlds"
 summary: "Streamed ground, plants and rocks, far forms, culling and path tracing at scale."
 ---
 
