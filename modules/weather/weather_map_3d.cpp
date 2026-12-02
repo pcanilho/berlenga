@@ -1272,7 +1272,7 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 			r += s.rain_rate * Math::exp(-x2) * env;
 			const float wide = Math::exp(-x2 / (1.6f * 1.6f)) * env;
 			cover = 1.0f - (1.0f - cover) * (1.0f - s.cloud_cover * wide);
-			t = MAX(t, 0.9f * wide); // cumulonimbus
+			t = MAX(t, s.type * wide); // cumulonimbus (a shower's congestus)
 			if (rr > 1e-3f && s.outflow > 0.0f) {
 				// Downburst outflow (Oseguera and Bowles 1988): radial, zero at the core, peaking just
 				// outside the rain shaft, falling as 1 / r beyond.
@@ -2808,6 +2808,7 @@ void WeatherMap3D::_update_ridge_clouds(double p_dt) {
 			s.id = next_storm_id++;
 			s.ridge = true;
 			s.deep = 0.0f;
+			s.type = SHOWER_TYPE; // a cumulus, as tall as a congestus at most (it was raised to a cumulonimbus' 0.9)
 			s.fade = 0.0f;
 			s.lifetime = 0.0f;
 			s.rain_rate = 0.0f;
@@ -3736,6 +3737,7 @@ void WeatherMap3D::_update_fire_clouds(double p_weather_dt) {
 		s.outflow = 10.0f * deep;
 		s.rain_rate = 2.0f * deep;
 		s.deep = deep;
+		s.type = Math::lerp(SHOWER_TYPE, 0.9f, deep); // a cumulus until it goes deep
 		s.fade_target = MAX(s.fade_target, MIN(cloud.z, 1.0f));
 	}
 	// Grows over about five minutes of weather time while the plume feeds it; once it stops, the cap drifts off
@@ -3771,6 +3773,27 @@ void WeatherMap3D::set_storm_age(int p_id, float p_seconds) {
 			return;
 		}
 	}
+}
+
+// A passing shower: a storm with no deep convection (no tower, anvil or shield: deep 0), whose cloud is a cumulus
+// congestus (SHOWER_TYPE) over its rain core, with no outflow (a shower's weak downdraft is not a downburst), drifting
+// with the steering wind as storms do. Its rain draws as a curtain under the base from afar.
+int WeatherMap3D::add_shower(Vector2 p_position, float p_radius, float p_rain_rate, float p_lifetime, float p_age) {
+	Storm s;
+	s.id = next_storm_id++;
+	s.position = p_position;
+	s.radius = MAX(p_radius, 1.0f);
+	s.rain_rate = MAX(p_rain_rate, 0.0f);
+	s.outflow = 0.0f;
+	s.lifetime = p_lifetime;
+	s.age = MAX(p_age, 0.0f);
+	s.deep = 0.0f;
+	s.type = SHOWER_TYPE;
+	// The cover it raises: a congestus over the core, open sky round it (no measurement of a shower's cloud fraction
+	// was found; the core's cloud is near solid in photographs of single showers).
+	s.cloud_cover = 0.85f;
+	storms.push_back(s);
+	return s.id;
 }
 
 float WeatherMap3D::get_storm_age(int p_id) const {
@@ -4527,6 +4550,7 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 		st.storm_rain[st.storm_count - 1] = s.rain_rate * env;
 		st.storm_outflow[st.storm_count - 1] = s.fire ? 0.0f : s.outflow;
 		st.storm_deep[st.storm_count - 1] = s.deep;
+		st.storm_type[st.storm_count - 1] = s.type;
 		// The weather's one rain/snow split (rain_fraction of the air's temperature and humidity), at the ground under it.
 		const float share = get_rain_share_at(Vector3(s.position.x, ground_height, s.position.y));
 		st.storm_snow[st.storm_count - 1] = Math::is_finite(share) ? CLAMP(1.0f - share, 0.0f, 1.0f) : 0.0f;
@@ -5629,6 +5653,7 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("advance", "seconds"), &WeatherMap3D::advance);
 	ClassDB::bind_method(D_METHOD("add_storm", "position", "radius", "rain_rate", "outflow", "lifetime", "age"), &WeatherMap3D::add_storm, DEFVAL(1500.0f), DEFVAL(30.0f), DEFVAL(10.0f), DEFVAL(3600.0f), DEFVAL(0.0f));
 	ClassDB::bind_method(D_METHOD("set_storm_age", "id", "seconds"), &WeatherMap3D::set_storm_age);
+	ClassDB::bind_method(D_METHOD("add_shower", "position", "radius", "rain_rate", "lifetime", "age"), &WeatherMap3D::add_shower, DEFVAL(SHOWER_RADIUS), DEFVAL(SHOWER_RAIN), DEFVAL(SHOWER_LIFETIME), DEFVAL(0.0f));
 	ClassDB::bind_method(D_METHOD("get_storm_age", "id"), &WeatherMap3D::get_storm_age);
 	ClassDB::bind_method(D_METHOD("remove_storm", "id"), &WeatherMap3D::remove_storm);
 	ClassDB::bind_method(D_METHOD("add_vortex", "position", "radius", "swirl", "updraft", "spin"), &WeatherMap3D::add_vortex, DEFVAL(1.0f));

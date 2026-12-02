@@ -76,6 +76,8 @@ public:
 		// How far it has gone deep (0 to 1): a cumulonimbus with its tower, anvil and cirrus shield. A ridge cumulus
 		// never does; a fire cloud once it becomes a pyrocumulonimbus; storms added with add_storm() are.
 		float deep = 1.0f;
+		// The cloud type it raises the sky to round it: a cumulonimbus 0.9; a shower's cumulus congestus 0.8 (add_shower).
+		float type = 0.9f;
 	};
 
 private:
@@ -1164,9 +1166,19 @@ public:
 	// Run the weather forward by p_seconds of weather time at once (wetting, drying, storms).
 	void advance(float p_seconds);
 
+	// A passing shower (add_shower): one convective rain cell under a cumulus congestus, no anvil and no downburst.
+	// Radar-tracked convective cells: rain above 1 mm/h over an effective radius of 2 to 4 km (Moseley et al. 2019's
+	// tracks; the rain rate falling off from the core, von Hardenberg et al. 2003); a cell is counted from 40 dBZ,
+	// about 12 mm/h by Z = 300 R^1.4 (Goudenhoofdt and Delobbe 2013), and a single cell lives 25 min on average
+	// (their simple tracks). The Gaussian core's 1/e radius of 1300 m puts the 1 mm/h edge 2 km out.
+	static constexpr float SHOWER_RADIUS = 1300.0f; // m
+	static constexpr float SHOWER_RAIN = 12.0f; // mm/h, peak
+	static constexpr float SHOWER_LIFETIME = 1500.0f; // s
+	static constexpr float SHOWER_TYPE = 0.8f; // cumulus congestus: the tallest type short of a cumulonimbus
 	int add_storm(Vector2 p_position, float p_radius, float p_rain_rate, float p_outflow, float p_lifetime, float p_age = 0.0f);
 	void remove_storm(int p_id);
 	void set_storm_age(int p_id, float p_seconds);
+	int add_shower(Vector2 p_position, float p_radius = SHOWER_RADIUS, float p_rain_rate = SHOWER_RAIN, float p_lifetime = SHOWER_LIFETIME, float p_age = 0.0f);
 	float get_storm_age(int p_id) const;
 	void clear_storms();
 	int get_storm_count() const { return storms.size(); }

@@ -3770,6 +3770,32 @@ thinned tail shows gaps first.
 - Bench: RIDGE=1 raises the plot to a 25 m crest at its -z edge; NO_SKYLINE=1 turns the keep off. From 650 m at eye
   height 4 m, --far=400: 717 trees drawn without, 907 with, the extras along the crest against the sky.
 
+### 9d. Far LODs that cut primitives without changing the look (2 Dec)
+
+The cloud aerial hero (1920x1080, 150 m up, generated woodland, 300 m stream radius) drew 587 million primitives and
+its foreground Scots pines showed flat plates on bare stems. A primitive report with Godot's own LOD choice at 1920
+(945 million forest triangles before frustum culling) showed three causes:
+
+- Bark: the levels only dropped wood thinner than their radius; every kept limb kept all its rings and sides. A
+  stand beech drew 110 thousand bark triangles at 400 m and 51 thousand at 1 km. Each kept piece is now simplified
+  with meshoptimizer within the level's error (as Godot's scene importer builds LODs; Kapoulkine's meshoptimizer,
+  after Garland and Heckbert 1997, Surface Simplification Using Quadric Error Metrics), the error absolute and the
+  level's own (the size Godot compares with a pixel), capped at half the piece's radius so a limb keeps at least three
+  sides and stays in the crown. Stand beech bark: 201k / 19.4k / 3.6k / 0.7k at LOD 0 / 0.05 / 0.2 / 0.8.
+- Mistletoe: a ball (hundreds of stems and leaves) stayed whole at every level: 46 thousand triangles on a Scots pine
+  at 400 m, three quarters of the tree. A ball now thins as the tree does: stems by the bark's radius per level,
+  berries with LOD 0, leaves pruned stochastically and grown by 1/sqrt(keep) (Cook et al. 2007).
+- Needle brushes: a brush is two crossed sprays, pruned one at a time, so nearly every survivor at the 0.2 level was a
+  lone flat spray grown 2.6 times: from above, plates. The pair is now pruned together and grows about its shared
+  base, and every leaf level keeps at least 1 / (1 + error / L)^2 of its elements (L their mean length), so the
+  growth moves an element's far edge by no more than the level's error (Cook et al. bound the pruning by its
+  screen-space error). Broadleaf leaves (L 6-13 cm) are unchanged; brushes (L 6-24 cm) keep a little more.
+
+Result in the hero view: forest 945M to 402M triangles before culling (stand beech 312M to 147M, its rest now the
+far mesh's leaves; Scots pine 66M to 8M). Beech and pine stands at 70 and 250 m, raster with TAA at 1920, LOD against
+full detail: the crop's mean colour within 0.5 of 255, the crowns read the same at 100% crop. The path tracer draws
+LOD 0.
+
 ## Next-round options (card 19 Nov evening)
 **Snow-laden crowns.** Conifer crowns catch snow (up to 30-60% of a storm's snowfall in a closed spruce stand; Hedstrom and Pomeroy 1998, Pomeroy et al. 1998 interception model): the load bends branch tips down (spruce and fir laterals droop 10-30 degrees under a few kg; Schmidt and Pomeroy 1990 branch bending), white caps sit on the upper side of each spray as real geometry, and it unloads in gusts, sun and thaw as falling clumps (Storck et al. 2002; Roesch et al. 2012 unloading rates). Heavy wet snow breaks tops and stems (snow breakage, Nykanen et al. 1997; Peltola et al. 1999 critical loads), through the TreeWind3D storm path. Reads the snow/weather contracts (snowfall, air temperature, wind); load per tree kept in TreeWind3D, released as Flow/particle clumps. Needs a WorldSnow line agreed with the snow thread (who owns snow on crowns).
 **Windthrow fields.** What a winter storm leaves (Lothar 1999, Kyrill 2007): gaps of thrown trees lying in drifts along the storm's track, root plates standing up with their pits beside them, snapped stems, leaning survivors, and over the years the plates crumbling into pit-and-mound ground while pioneers fill the gap (Schelhaas et al. 2003; Ulanova 2000; Peterson 2007 pit-mound microtopography). A `STAND_WINDTHROW` with a storm direction and age: stems baked fallen (not run through physics, for open-world scale) from the storm kit's plates and breaks, pits handed to the ground contract (tree_root_pit, as storm_damage does).

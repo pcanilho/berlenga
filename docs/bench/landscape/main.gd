@@ -247,6 +247,8 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if args.has("no-draw"):
+		get_viewport().disable_3d = true
 	if args.has("clip") and _relaunch_fixed_fps(int(args.get("clip-fps", "24"))):
 		return
 	# One physics tick a frame through the whole setup until the capture: frames take seconds to minutes on a CPU
@@ -1558,6 +1560,19 @@ func _ready() -> void:
 		if weather != null and weather.aerosol_haze:
 			var cam4: Camera3D = get_viewport().get_camera_3d()
 			_log("low cloud: base %.0f m now, type %.2f, cover %.2f, convective heating %.2f" % [weather.get_cloud_base_now(), weather.get_cloud_type_at(cam4.global_position), weather.cloud_cover, weather.get_convective_heating()])
+			if args.has("cloud-ray"):
+				# --cloud-ray=X,Y: the clouds along the camera ray through pixel (X, Y): density, base and type where it is cloud.
+				var cr := String(args["cloud-ray"]).split(",")
+				var vs: Vector2 = get_viewport().get_visible_rect().size
+				var ro := cam4.project_ray_origin(Vector2(float(cr[0]), float(cr[1])) * vs / Vector2(float(cr[2]) if cr.size() > 2 else vs.x, float(cr[3]) if cr.size() > 3 else vs.y))
+				var rd := cam4.project_ray_normal(Vector2(float(cr[0]), float(cr[1])) * vs / Vector2(float(cr[2]) if cr.size() > 2 else vs.x, float(cr[3]) if cr.size() > 3 else vs.y))
+				var t := 100.0
+				while t < 40000.0:
+					var q := ro + rd * t
+					var dn: float = weather.get_cloud_density_at(q)
+					if dn > 0.0:
+						_log("cloud ray t %.0f at %s density %.5f base %.0f type %.2f cover %.2f" % [t, str(q.round()), dn, weather.get_cloud_base_at(q), weather.get_cloud_type_at(q), weather.get_cloud_cover_at(q)])
+					t += 25.0
 			_log("height fog: density %.4f /m falloff %.3f /m start %.0f m, ground mist amount %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height_start, weather.get_ground_mist_amount()])
 			_log("aerosol haze %s /m at the camera, volumetric fog %s, length %.0f m" % [str(weather.get_precipitation_extinction_at(cam4.global_position)), env.volumetric_fog_enabled, env.volumetric_fog_length])
 			# The ground mist contract as the mist reads it (VegetationMist3D's level), and the map's banks under the camera.
@@ -10510,7 +10525,7 @@ func _prim_report() -> void:
 	if cam == null:
 		return
 	var cp := cam.global_position
-	var th: float = get_viewport().mesh_lod_threshold / float(get_viewport().size.x)
+	var th: float = get_viewport().mesh_lod_threshold / float(int(args.get("prim-width", str(get_viewport().size.x))))
 	var lodmul: float = 2.0 / cam.get_camera_projection().x.x
 	var rows := []
 	var per := {}
@@ -10579,6 +10594,19 @@ func _prim_report() -> void:
 		_log("  system %12d %s" % sl[i])
 	for i in min(30, rows.size()):
 		_log("  %12d = %6d x %7d tris, dist %.1f m, lod %s, %s (lod_bias %.2f)" % rows[i])
+	var spc := {}
+	var rx := RegEx.create_from_string("Plants[A-Za-z]*_(\\d+)_")
+	for r in rows:
+		var m := rx.search(r[5])
+		if m:
+			var k := m.get_string(0)
+			spc[k] = int(spc.get(k, 0)) + int(r[0])
+	var sl2 := []
+	for k in spc:
+		sl2.append([spc[k], k])
+	sl2.sort_custom(func(a, b): return a[0] > b[0])
+	for i in min(25, sl2.size()):
+		_log("  species %12d %s" % sl2[i])
 
 
 

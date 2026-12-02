@@ -31,6 +31,7 @@
 #include "core/os/os.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/shader.h"
+#include "scene/resources/surface_tool.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/scan_texture_limit.h"
 
@@ -10431,8 +10432,11 @@ float TreeGenerator::get_bloom(Preset p_preset, float p_day) {
 	}
 }
 
-int TreeGenerator::_grow_crown_parts(Builder &r_b) {
+int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_units) {
 	r_b = Builder();
+	if (r_units) {
+		r_units->clear();
+	}
 	if (nodes.size() < 2 || fallen || fallen_branch || decay_class >= 2 || (fruit_cover <= 0.0f && mistletoe <= 0.0f && witches_brooms <= 0.0f)) {
 		return 0;
 	}
@@ -10558,6 +10562,19 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b) {
 			const int a = v0 + i * 2;
 			tri(a, a + 2, a + 1);
 			tri(a + 1, a + 2, a + 3);
+		}
+	};
+	// A mistletoe ball's piece, for its LODs (trees.md 9d).
+	auto unit = [&](int p_i0, int p_v0, float p_r, uint8_t p_kind) {
+		if (r_units) {
+			CrownUnit u;
+			u.i0 = p_i0;
+			u.in = r_b.indices.size() - p_i0;
+			u.v0 = p_v0;
+			u.vn = r_b.verts.size() - p_v0;
+			u.r = p_r;
+			u.kind = p_kind;
+			r_units->push_back(u);
 		}
 	};
 	// A cone of spiral scales (phyllotaxis 137.5 degrees): p_axis from the stalk to the tip, a
@@ -10784,7 +10801,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b) {
 				// under old balls (the sinkers widen the wood for decades).
 				{
 					const float sw = hn.radius * Math::lerp(1.15f, 1.6f, MIN(1.0f, levels / 20.0f));
+					const int i0 = r_b.indices.size(), v0 = r_b.verts.size();
 					spindle(at, hn.dir, sw * 2.5f, hn.radius, sw, swell_c);
+					unit(i0, v0, sw, 0);
 				}
 				// Stems a ball may draw: an old ball needs more for its size, a heavily infected tree less each.
 				struct Spot {
@@ -10829,7 +10848,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b) {
 					rr.push_back(r * 0.9f);
 					cc.push_back(stem_c);
 					cc.push_back(stem_c);
+					const int ti0 = r_b.indices.size(), tv0 = r_b.verts.size();
 					tube(cp, rr, 4, cc);
+					unit(ti0, tv0, r, 0);
 					const Vector3 side = perp(d).rotated(d, sg.roll);
 					const bool grows_on = sg.level + 1 < levels && seg_budget > 0;
 					if (grows_on) {
@@ -10863,11 +10884,15 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b) {
 					for (int q = 0; q < 2; q++) {
 						const Vector3 ld = sp.d.rotated(sp.side, (q ? 1.0f : -1.0f) * Math::deg_to_rad(Math::lerp(20.0f, 40.0f, cr.randf())));
 						const float ll = (american ? 0.035f : (conifer_race ? 0.03f : 0.045f)) * Math::lerp(0.8f, 1.2f, cr.randf());
+						const int li0 = r_b.indices.size(), lv0 = r_b.verts.size();
 						blade(sp.e, ld, sp.side.cross(ld).normalized(), ll, ll * (american ? 0.45f : (conifer_race ? 0.2f : 0.28f)), prof, 0.3f * (cr.randf() - 0.5f), 0.15f, leaf0, leaf1);
+						unit(li0, lv0, 0.0f, 1);
 					}
 					// Berries in the forks of the year's shoots, female plants only (dioecious: half the balls).
 					if (berries && female && !sp.tip && cr.randf() < 0.35f) {
+						const int bi0 = r_b.indices.size(), bv0 = r_b.verts.size();
 						ball(sp.e + sp.side.cross(sp.d) * 0.004f, 0.0045f, berry);
+						unit(bi0, bv0, 0.0045f, 2);
 					}
 				}
 				close_part(part, MAX(reach, 0.2f));
@@ -22527,7 +22552,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	Builder fungi;
 	_grow_fungi(bark, fungi);
 	Builder crown_parts;
-	const int crown_big_end = _grow_crown_parts(crown_parts);
+	LocalVector<CrownUnit> crown_units;
+	const int crown_big_end = _grow_crown_parts(crown_parts, &crown_units);
 	if (beetle_active && decay_class <= 1) {
 		_grow_beetle_signs(bark, crown_parts);
 	}
@@ -22697,6 +22723,80 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					}
 					if (far_leaves && far_lod1) {
 						// A far mesh starts at the first thinned level, as its leaves do (8d).
+						_promote_lod1(b, lods);
+					}
+				} else if (!crown_units.is_empty()) {
+					// Mistletoe (trees.md 9d): a ball is hundreds of stems and leaves, and it stayed whole at every level (46
+					// thousand triangles on a heavily infected Scots pine at 400 m, three quarters of the tree there; hero
+					// aerial, 2 Dec). A ball now thins as the tree does: its stems leave by the bark's radius per level
+					// (the inner bare stems, hidden by the leafy shell from outside), its berries (9 mm) with LOD 0 as the
+					// other centimetre parts, and its leaves are pruned stochastically with the survivors grown by
+					// 1/sqrt(keep) about their base (Cook et al. 2007), so the ball keeps its leaf area and colour.
+					// Brooms and the other big parts stay whole; the small parts after big_end are LOD 0 only.
+					const int full = b.indices.size();
+					const int vbase = b.verts.size();
+					const bool skinned = b.bones.size() >= vbase * 4 && b.weights.size() >= vbase * 4;
+					for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
+						const float grow = 1.0f / Math::sqrt(level.keep);
+						PackedInt32Array idx;
+						int pos = 0;
+						auto whole = [&](int p_to) {
+							for (int k = pos; k < p_to; k++) {
+								idx.push_back(b.indices[k]);
+							}
+						};
+						for (uint32_t ui = 0; ui < crown_units.size(); ui++) {
+							const CrownUnit &u = crown_units[ui];
+							if (u.i0 >= crown_big_end) {
+								break;
+							}
+							whole(u.i0);
+							pos = u.i0 + u.in;
+							if (u.kind == 2 || (u.kind == 0 && u.r < level.min_radius)) {
+								continue;
+							}
+							if (u.kind == 0) {
+								for (int k = u.i0; k < u.i0 + u.in; k++) {
+									idx.push_back(b.indices[k]);
+								}
+								continue;
+							}
+							// A fixed hash per leaf, so each level's survivors are a subset of the level before.
+							const float h = float((ui * 2654435761u) >> 8) / 16777216.0f;
+							if (h >= level.keep) {
+								continue;
+							}
+							const int nv = b.verts.size();
+							const Vector3 pivot = b.verts[u.v0];
+							for (int v = 0; v < u.vn; v++) {
+								b.verts.push_back(pivot + (b.verts[u.v0 + v] - pivot) * grow);
+								b.normals.push_back(b.normals[u.v0 + v]);
+								b.uvs.push_back(b.uvs[u.v0 + v]);
+								b.colors.push_back(b.colors[u.v0 + v]);
+								if (skinned) {
+									for (int q = 0; q < 4; q++) {
+										b.bones.push_back(b.bones[(u.v0 + v) * 4 + q]);
+										b.weights.push_back(b.weights[(u.v0 + v) * 4 + q]);
+									}
+								}
+							}
+							for (int k = u.i0; k < u.i0 + u.in; k++) {
+								idx.push_back(b.indices[k] - u.v0 + nv);
+							}
+						}
+						whole(crown_big_end);
+						if (idx.size() >= full) {
+							continue;
+						}
+						if (idx.is_empty()) {
+							idx.push_back(0);
+							idx.push_back(0);
+							idx.push_back(0);
+						}
+						lods[level.error] = idx;
+					}
+					if (far_leaves && far_lod1) {
+						// A far mesh starts at the first level (8d), as its leaves do.
 						_promote_lod1(b, lods);
 					}
 				} else if (crown_big_end < b.indices.size()) {
@@ -23268,6 +23368,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 	Dictionary lods;
 	const int s_full_count = p_bark.indices.size();
+	LocalVector<float> positions;
 	for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
 		PackedInt32Array idx;
 		for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
@@ -23281,6 +23382,50 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		}
 		if (idx.is_empty()) {
 			break;
+		}
+		if (SurfaceTool::simplify_func && level.error >= 0.05f) {
+			// The kept wood simplified within the level's error (meshoptimizer, as Godot's scene importer builds its
+			// LODs; Kapoulkine, meshoptimizer, after Garland and Heckbert 1997): dropping the thin wood alone left every
+			// kept limb at full rings and sides, and a stand beech drew 110 thousand bark triangles at 400 m, 51
+			// thousand at 1 km (hero aerial, 2 Dec). The error is absolute and the level's own, the size Godot compares
+			// with a pixel; the path tracer keeps LOD 0. Each piece of wood on its own, its error at most half its
+			// radius: a limb keeps a cross-section of at least three sides and its place in the crown (the whole surface
+			// at the level's error collapsed limbs thinner than it and left a pine a few hundred triangles).
+			if (positions.is_empty()) {
+				positions.resize(p_bark.verts.size() * 3);
+				for (int v = 0; v < p_bark.verts.size(); v++) {
+					positions[v * 3 + 0] = float(p_bark.verts[v].x);
+					positions[v * 3 + 1] = float(p_bark.verts[v].y);
+					positions[v * 3 + 2] = float(p_bark.verts[v].z);
+				}
+			}
+			PackedInt32Array simplified;
+			LocalVector<unsigned int> out;
+			for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
+				if (p_bark.part_size[i] < level.min_radius || p_bark.part_role[i] == Builder::ROLE_RELIEF) {
+					continue;
+				}
+				const Vector4i &pt = p_bark.parts[i];
+				const float err = MIN(level.error, 0.5f * p_bark.part_size[i]);
+				out.resize(pt.y);
+				float got = 0.0f;
+				size_t n = pt.y;
+				if (pt.y > 24) {
+					n = SurfaceTool::simplify_func(out.ptr(), (const unsigned int *)p_bark.indices.ptr() + pt.x, pt.y, positions.ptr(), p_bark.verts.size(), sizeof(float) * 3, 0, err,
+							SurfaceTool::SIMPLIFY_SPARSE | SurfaceTool::SIMPLIFY_ERROR_ABSOLUTE, &got);
+				}
+				const int at = simplified.size();
+				if (n >= 3 && n < size_t(pt.y)) {
+					simplified.resize(at + n);
+					memcpy(simplified.ptrw() + at, out.ptr(), sizeof(int32_t) * n);
+				} else {
+					simplified.resize(at + pt.y);
+					memcpy(simplified.ptrw() + at, p_bark.indices.ptr() + pt.x, sizeof(int32_t) * pt.y);
+				}
+			}
+			if (!simplified.is_empty() && simplified.size() < idx.size()) {
+				idx = simplified;
+			}
 		}
 		if (idx.size() >= (s_full_count)) {
 			continue; // Nothing to drop at this level (deadwood keeps only thick wood).
@@ -24705,6 +24850,39 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 	for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
 		levels.push_back(level);
 	}
+	// A conifer's needle brush is two crossed sprays, consecutive parts: they are kept or pruned together and grow
+	// about their shared base, so a survivor stays a brush. Pruned one by one, nearly every brush left at the 0.2
+	// level was a single flat spray grown 2.6 times, and from above a pine stand read as flat plates on bare stems
+	// (hero aerial, 2 Dec). Cook et al. 2007 prune such groups as one element.
+	const bool brushes = p_twins && needle_sprays && params[PARAM_NEEDLES] > 0.5f;
+	// The survivors' growth moves their far edge by (grow - 1) times their length, which must stay within the
+	// level's error (Cook et al. 2007 bound the pruning by its screen-space error). Leaves a few centimetres long
+	// stay well inside it; a brush half a metre long grown 2.6 times at the 0.2 level moved 0.8 m. So a level keeps
+	// at least 1 / (1 + error / length)^2 of the elements, by their mean length.
+	float elem_len = 0.0f;
+	{
+		const uint32_t step = MAX(1u, count / 4096u);
+		int n = 0;
+		for (uint32_t i = 0; i < count; i += step) {
+			if (i < r_leaves.part_size.size() && r_leaves.part_size[i] != 0.0f) {
+				continue; // A palm's fan stays whole and a spine leaves with LOD 0.
+			}
+			const Vector4i pt = r_leaves.parts[i];
+			const Vector3 pivot = r_leaves.verts[pt.z];
+			float l = 0.0f;
+			for (int v = 1; v < pt.w; v++) {
+				l = MAX(l, r_leaves.verts[pt.z + v].distance_to(pivot));
+			}
+			elem_len += l;
+			n++;
+		}
+		elem_len = n > 0 ? elem_len / n : 0.0f;
+	}
+	for (TreeLod &level : levels) {
+		if (elem_len > 0.0f && !level.flat_only) {
+			level.keep = MAX(level.keep, 1.0f / Math::pow(1.0f + level.error / elem_len, 2.0f));
+		}
+	}
 	for (const TreeLod &level : levels) {
 		// Survivors grow about their base by 1/sqrt(keep), so the kept leaf area matches.
 		const float grow = 1.0f / Math::sqrt(level.keep);
@@ -24722,7 +24900,7 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		int bones_size = r_leaves.bones.size();
 		for (uint32_t i = 0; i < count; i++) {
 			// A fixed hash per leaf, so each level's survivors are a subset of the level before.
-			const float u = float((uint32_t(i) * 2654435761u) >> 8) / 16777216.0f;
+			const float u = float(((brushes ? uint32_t(i) >> 1 : uint32_t(i)) * 2654435761u) >> 8) / 16777216.0f;
 			// A palm's fan (sized; a fan of a dozen and more segments) stays whole and at its size:
 			// grown about its base it would reach metres out.
 			// Its spines (sized negative) are LOD 0 only.
@@ -24776,7 +24954,8 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		int vn = v_start, bn = b_start, in = 0, an = 0;
 		for (const Kept &k : kept) {
 			const int v0 = vn;
-			const Vector3 pivot = own_v[k.pt.z];
+			// A brush grows about its base's middle (both sprays share it), a leaf about its first vertex.
+			const Vector3 pivot = brushes && k.pt.w == 4 ? (own_v[k.pt.z] + own_v[k.pt.z + 1]) * 0.5f : own_v[k.pt.z];
 			const Vector3 *sv = k.src ? k.src->verts.ptr() : own_v;
 			const Vector3 *sn = k.src ? k.src->normals.ptr() : own_n;
 			const Vector2 *su = k.src ? k.src->uvs.ptr() : own_u;
