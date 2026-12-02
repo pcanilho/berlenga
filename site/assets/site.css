@@ -421,3 +421,38 @@ dialog::backdrop{background:rgba(5,9,14,.72);backdrop-filter:blur(4px)}
   .h-ref{grid-template-columns:repeat(2,minmax(0,1fr))}
   .h-table table{display:block}
 }
+.h-table tr:last-child th{border-bottom:0}
+
+/* Area pages */
+@media (min-width:861px){body.area-page .side{display:none}body.area-page .content{border-left:0}}
+body.area-page .content{max-width:1120px;margin:0 auto}
+.a-head{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px 48px;align-items:start;padding-bottom:12px}
+.a-head h1{font-size:clamp(36px,5.5vw,52px);margin:4px 0 0}
+.a-head .eyebrow a{color:inherit}
+.a-lead{font-size:18.5px;margin:12px 0 0;max-width:48ch}
+.a-spec{margin:8px 0 0;border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:4px 18px;font-size:14.5px}
+.a-spec div{display:grid;grid-template-columns:108px minmax(0,1fr);gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.a-spec div:last-child{border-bottom:0}
+.a-spec dt{color:var(--muted)}
+.a-spec dd{margin:0;min-width:0}
+.a-spec dd p{margin:0}
+.a-row{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:32px;align-items:center;padding:32px 0;border-top:1px solid var(--line);scroll-margin-top:84px}
+.a-row:first-of-type{margin-top:24px}
+.content .a-media img,.content .a-media video.clip{margin:0;width:100%}
+.a-cap{font-size:13.5px;color:var(--muted);margin:8px 0 0}
+.a-txt{min-width:0}
+.a-txt h2{font-size:22px;margin:0;border:0;padding:0}
+.a-txt p{margin:8px 0 0;max-width:44ch}
+.a-txt dl{margin:14px 0 0;font-size:14.5px;display:grid;gap:6px}
+.a-txt dl div{display:flex;flex-wrap:wrap;gap:2px 10px}
+.a-txt dt{color:var(--muted);min-width:60px}
+.a-txt dd{margin:0;min-width:0}
+.a-txt dd p{margin:0}
+.a-boxes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:36px}
+.a-box{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:18px 22px}
+.a-box h2{font-size:18px;margin:0;border:0;padding:0}
+.a-box ol,.a-box ul{margin:10px 0 0;padding-left:20px;display:grid;gap:6px;font-size:15px}
+.a-box ul{list-style:none;padding-left:0}
+.a-box li{margin:0;padding:0}
+.a-box ul li::before{display:none}
+@media (max-width:860px){.a-head,.a-row,.a-boxes{grid-template-columns:minmax(0,1fr)}.a-row{gap:16px}}
