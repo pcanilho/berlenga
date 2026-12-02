@@ -7478,6 +7478,9 @@ PackedVector3Array VegetationField3D::get_placements(int p_species) const {
 		}
 		return res;
 	}
+	if (placements.is_empty()) {
+		return res; // nothing placed yet (no ground under the field, or before its first build)
+	}
 	ERR_FAIL_INDEX_V(p_species, int(placements.size()), res);
 	for (const Vector3 &p : placements[p_species]) {
 		res.push_back(p);
