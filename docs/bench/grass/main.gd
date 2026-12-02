@@ -3720,7 +3720,8 @@ func _process(dt: float) -> void:
 					# The lens 0.35 m up, down in the sward (its leaves arch over to 0.3 to 0.45 m): at 0.5 m it looked over
 					# the leaf tips, and the ground falling away ahead of this spot hid the plants close by in the dark sward
 					# (round 19, tried); the clip's near leaves stand over its skyline. The spot is still chosen at 0.5 m.
-					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.35, at2.y)
+					var lens := float(OS.get_environment("GRASS_LENS")) if OS.get_environment("GRASS_LENS") != "" else 0.35 # GRASS_LENS=h tries another height.
+					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + lens, at2.y)
 					cam.look_at(cam.global_position + Vector3(look2.x, 0.22 * 1.044, look2.y))
 					# The mist lies in the meadow round the eye (its height from the ground there, not the map's centre).
 					var wenv := cam.get_world_3d().environment
