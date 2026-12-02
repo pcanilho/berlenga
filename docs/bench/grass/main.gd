@@ -383,6 +383,9 @@ func _ready() -> void:
 		elif a == "--bamboo-shot":
 			bamboo = true
 			bamboo_shot = true
+			# The meadow across to the clip's far trees: the frame's eye stands at the 96 m map's edge looking out, so
+			# its centre-right 20 to 45 m out was off the ground (and the coppice with it).
+			SIZE = 144.0
 		elif a == "--path": path_passes = 3000.0
 		elif a.begins_with("--path="): path_passes = float(a.get_slice("=", 1))
 		elif a.begins_with("--burn="): burn_age = float(a.get_slice("=", 1))
@@ -542,7 +545,7 @@ func _ready() -> void:
 	dm = TerrainDataMap3D.new()
 	dm.name = "Map"
 	dm.size = SIZE
-	dm.resolution = 192
+	dm.resolution = int(192.0 * SIZE / 96.0) if bamboo_shot else 192 # The bamboo shot's larger ground at the same 0.5 m cells.
 	dm.water_sources = [] if river else [NodePath("../Pond")]
 	add_child(dm)
 	grass = GrassField3D.new()
@@ -812,7 +815,10 @@ func _ready() -> void:
 			# No valley fog: the shot's eye stands in the low ground by the bench pond, where the fog pools a metre deep
 			# and hid every grove past 15 m (the clip's haze is a thin veil far off, not a fog bank round the eye).
 			wm.valley_fog = false
-			wm.rain_curtains = false # No rain in the clip: the deck's showers stay off the shot's air.
+			# A shower's rain curtains for the haze at the far trees' feet: GRASS_DIAG=shower (placed below). Tried 2 Dec:
+			# a storm's rain core is kilometres wide, so it greys the whole sky, rains 10 mm/h on the eye and its outflow
+			# strips the groves. Off until a shower of tens of metres exists.
+			wm.rain_curtains = OS.get_environment("GRASS_DIAG").contains("shower")
 			if OS.get_environment("GRASS_DIAG").contains("noaerosol"):
 				wm.aerosol_haze = false
 		if wm != season_map:
@@ -1912,6 +1918,108 @@ func _wetland_species() -> Array:
 	return [lily, cattail, reed, rush]
 
 # Stand-in trees (trunk and a crown blob) until stage 3b grows real ones: they only cast the shade.
+# The bamboo shot's coppice across the meadow (see the eye search): its own field, placed once the view is known.
+func _far_oaks(eye: Vector2, fw: Vector2, rt: Vector2) -> void:
+	# The coppice's discs, picked in the frame: the reference's oaks stand centre-right across the meadow, 20 to 45 m
+	# out. Each target is a fraction of the frame's width; its disc is the nearest open meadow (no bamboo: the groves'
+	# culms keep other trees off their ground) on the map (the bench's ground ends at SIZE / 2), 10 m from the others.
+	# Where a point falls across the frame (0 left, 1 right), from the camera's own basis and vertical field of view.
+	var vs: Vector2 = cam.get_viewport().get_visible_rect().size
+	var half_w: float = tan(deg_to_rad(cam.fov * 0.5)) * vs.x / vs.y
+	var inv: Transform3D = cam.global_transform.affine_inverse()
+	var grove: PlantSpecies = get_node("Cover").biome.species[0] if has_node("Cover") else null
+	var cands := []
+	var gx := -SIZE * 0.5 + 6.0
+	while gx < SIZE * 0.5 - 6.0:
+		var gz := -SIZE * 0.5 + 6.0
+		while gz < SIZE * 0.5 - 6.0:
+			var c := Vector2(gx, gz)
+			var d := c.distance_to(eye)
+			var p := Vector3(c.x, height(c.x, c.y), c.y)
+			var lp: Vector3 = inv * p
+			# Dry ground: oaks stand off the pond's shore (none within 6 m of the water).
+			if d > 20.0 and d < 46.0 and lp.z < -1.0 and dm.get_water_distance_at(p) > 6.0:
+				var open := true
+				for k in 5:
+					var o := Vector2.ZERO if k == 0 else Vector2(4.0, 0.0).rotated(k * PI * 0.5)
+					if grove and grove.get_patch_weight(Vector3(c.x + o.x, 0.0, c.y + o.y)) > 0.05:
+						open = false
+				if open:
+					cands.append([c, 0.5 + 0.5 * (lp.x / -lp.z) / half_w, d])
+			gz += 2.0
+		gx += 2.0
+	var discs := [[], []]
+	var picked := []
+	var i := 0
+	for t in [0.55, 0.68, 0.8, 0.62, 0.9]:
+		var best = null
+		var best_cost := INF
+		for cd in cands:
+			var far_enough := true
+			for q in picked:
+				if (cd[0] as Vector2).distance_to(q) < 10.0:
+					far_enough = false
+			var cost: float = absf(cd[1] - t) + absf(cd[2] - 34.0) / 100.0
+			if far_enough and cost < best_cost:
+				best_cost = cost
+				best = cd
+		if best == null:
+			print("GRASS_BAMBOO_OAK_DISC none open near %.2f of the frame" % t)
+			continue
+		picked.append(best[0])
+		discs[i % 2].append(best)
+		i += 1
+	var species := []
+	for spec in [[TreeGenerator.PRESET_KONARA_OAK, 8, discs[0], 8.0], [TreeGenerator.PRESET_SAWTOOTH_OAK, 10, discs[1], 6.0]]:
+		var tg := TreeGenerator.new()
+		tg.preset = spec[0]
+		tg.cut_height = 0.2
+		tg.cut_cycle = 18
+		tg.cut_since = spec[1]
+		tg.fire_variants = false
+		tg.lightning_variants = false
+		# Its meshes only: make_species' climate envelope (a range estimate) is for the bench's own latitude.
+		var sp := PlantSpecies.new()
+		var ms: Array[Mesh] = []
+		for v in 2:
+			tg.seed = 11 + v
+			ms.append(tg.generate())
+		sp.meshes = ms
+		sp.spacing = 4.0 # Coppice stools (drawn: no measured stool density found).
+		sp.footprint = 1.0
+		sp.density = 0.9
+		sp.scale_range = Vector2(0.9, 1.1)
+		sp.visibility_range = 200.0
+		var anchors := PackedVector3Array()
+		for cd in spec[2]:
+			anchors.append(Vector3(cd[0].x, cd[0].y, spec[3]))
+		sp.patch_scale = 20.0
+		sp.patch_cover = 0.0
+		sp.patch_anchors = anchors
+		for cd in spec[2]:
+			var c: Vector2 = cd[0]
+			print("GRASS_BAMBOO_OAK_DISC frame x %.2f (%.0f, %.0f) %.0f m out, ground %.2f m, water %.1f m away, grove %.2f" % [cd[1], c.x, c.y, c.distance_to(eye), height(c.x, c.y), dm.get_water_distance_at(Vector3(c.x, 0.0, c.y)), (get_node("Cover").biome.species[0] as PlantSpecies).get_patch_weight(Vector3(c.x, 0.0, c.y))])
+		species.append(sp)
+	var f := VegetationField3D.new()
+	f.name = "FarOaks"
+	f.far_volume = false
+	f.populate_on_ready = false
+	var b := Biome.new()
+	b.species = species
+	f.biome = b
+	add_child(f)
+	f.data_map = f.get_path_to(dm)
+	f.populate()
+	for _w in 30:
+		await get_tree().process_frame
+	print("GRASS_BAMBOO_OAKS %d konara, %d sawtooth" % [f.get_placements(0).size(), f.get_placements(1).size()])
+	for si in 2:
+		for t in f.get_placements(si):
+			var o: Vector3 = t
+			var top := o + Vector3(0, 6, 0)
+			print("GRASS_BAMBOO_OAK_AT %s base px %s top px %s behind %s" % [o.round(), cam.unproject_position(o).round(), cam.unproject_position(top).round(), cam.is_position_behind(o)])
+
+
 func _tree_species() -> PlantSpecies:
 	var st := SurfaceTool.new()
 	var am := ArrayMesh.new()
@@ -3366,7 +3474,9 @@ func _process(dt: float) -> void:
 									if not shrub_cells.has(sk):
 										shrub_cells[sk] = []
 									shrub_cells[sk].append(Vector2(r.x, r.z))
-					for qi in mini(bn.size(), 600):
+					# Every grove edge within reach: the 96 m ground's old pick (its open right side was the ground's end, no
+					# culms past 48 m) fails on the 144 m ground, and the first 600 culms hold no wall as good.
+					for qi in bn.size():
 						var q: Vector3 = bn[qi]
 						for dist in ([3.5, 5.0, 6.5] if mantle else [2.5, 3.2, 4.0]):
 							for yaw in [-90.0, -80.0, -100.0, -70.0, -110.0]:
@@ -3391,6 +3501,9 @@ func _process(dt: float) -> void:
 									for wd in range(4, 44, 4):
 										var wp: Vector2 = cand + wdir * float(wd)
 										if not river and not farmland and height(wp.x, wp.y) < -0.5:
+											clear = false
+										# On the ground: past its end no culm stands, so the open side would be the map's edge.
+										if bamboo_shot and (absf(wp.x) > SIZE * 0.5 - 2.0 or absf(wp.y) > SIZE * 0.5 - 2.0):
 											clear = false
 								if not clear:
 									continue
@@ -3499,6 +3612,17 @@ func _process(dt: float) -> void:
 							var sd0 := fw * cos(deg_to_rad(hs.x)) + rt * sin(deg_to_rad(hs.x))
 							var run0 := maxf(wmap.get_cloud_base_now() - cam.global_position.y, 1.0) / tan(deg_to_rad(hs.y))
 							print("GRASS_BAMBOO_SUN behind cover %.2f" % wmap.get_cloud_cover_at(cam.global_position + Vector3(sd0.x, 0.0, sd0.y) * run0))
+						# A shower ahead: a storm whose rain core's edge (its radius, 1500 m) lies just past the eye along the
+						# view, so the far meadow is in its fringe and the eye at its edge.
+						if wmap and wmap.rain_curtains:
+							var ctr := Vector2(cam.global_position.x, cam.global_position.z) + fw * 1560.0
+							wmap.add_storm(ctr, 1500.0, 30.0, 10.0, 0.0, 600.0) # mature: raining already
+							wmap.snap_to_settings()
+						# The clip's far trees: small broadleaf trees across the meadow, centre to right of the frame, about
+						# 5 to 8 m. Here the satoyama coppice that borders such meadows: konara oak with some sawtooth oak,
+						# coupes 8 and 10 years after the cut (6.4 to 8.6 m; trees.md 5bp), in discs 30 to 40 m out.
+						if not OS.get_environment("GRASS_DIAG").contains("nooaks"):
+							_far_oaks(Vector2(cam.global_position.x, cam.global_position.z), fw, rt)
 						var sd := fw * cos(deg_to_rad(sun_right)) + rt * sin(deg_to_rad(sun_right))
 						sun_node.rotation_degrees = Vector3(-sun_elev, rad_to_deg(atan2(sd.x, sd.y)), 0)
 						print("GRASS_BAMBOO_SUN %.0f deg up, %.0f deg right of the view" % [sun_elev, sun_right])
@@ -3686,6 +3810,12 @@ func _process(dt: float) -> void:
 		for wn in get_children():
 			if wn is WeatherMap3D:
 				print("GRASS_BAMBOO_RAIN %.2f mm/h, extinction %.4f /m" % [wn.get_rain_at(cam.global_position), wn.get_precipitation_extinction_at(cam.global_position)])
+				var ahead := []
+				var fwd3 := -cam.global_transform.basis.z
+				fwd3 = Vector3(fwd3.x, 0.0, fwd3.z).normalized()
+				for dd in [20.0, 50.0, 100.0, 300.0]:
+					ahead.append(snappedf(wn.get_rain_at(cam.global_position + fwd3 * dd), 0.01))
+				print("GRASS_BAMBOO_RAIN_AHEAD mm/h at 20, 50, 100, 300 m: %s, storms %d" % [ahead, wn.get_storm_count() if wn.has_method("get_storm_count") else -1])
 				# The sun through the deck at the eye, and the share of the land round it (500 m) in the deck's shadow.
 				var lit := 0.0
 				for k in 64:
