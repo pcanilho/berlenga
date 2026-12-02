@@ -1494,7 +1494,10 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 			}
 			// Curtains: three octaves (1.2 km, 400 m, 130 m), thresholded so lighter gaps open between the
 			// heavier sheets; the finest stretched across the view so its streaks stand upright.
-			float curt = 0.5 * wc_value_noise(qn / 1200.0 + vec2(float(i) * 13.7, 3.1)) + 0.3 * wc_value_noise(qn / 400.0 + vec2(7.3, float(i) * 5.9)) + 0.2 * wc_value_noise(qn / 130.0 + vec2(1.9, 8.3));
+			// A cell under a kilometre in radius (a passing shower) takes them in proportion: at a storm's 1.2 km a
+			// whole shower's core read one value of the coarse octave, and below the threshold the shaft vanished.
+			float cs = min(s.z / 1000.0, 1.0);
+			float curt = 0.5 * wc_value_noise(qn / (1200.0 * cs) + vec2(float(i) * 13.7, 3.1)) + 0.3 * wc_value_noise(qn / (400.0 * cs) + vec2(7.3, float(i) * 5.9)) + 0.2 * wc_value_noise(qn / (130.0 * cs) + vec2(1.9, 8.3));
 			// Snow's veils are softer than rain's curtains (flakes drift and spread as they fall).
 			r *= mix(0.0, 2.6, smoothstep(mix(0.45, 0.38, snow), mix(0.62, 0.72, snow), curt)) * smoothstep(0.0, mix(120.0, 500.0, snow), base - p.y);
 			// Snow's extinction: SnowFall3D.snowfall_extinction (Gunn and Marshall flakes) gives about 2 km of

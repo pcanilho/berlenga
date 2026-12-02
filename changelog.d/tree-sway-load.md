@@ -1,1 +1,0 @@
-- Trees: each branch bends under the weight it actually carries, by beam theory with the wood's stiffness, so trees sway at physically derived frequencies; the hand-set stiffness floor is gone.
