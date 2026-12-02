@@ -765,6 +765,9 @@ sites of each callee's size); the remedy is one call site per heavy function.
   pixel across; the bush's mean colour moves 0.3 of 255 and the stochastic pattern no more than at the existing
   switch at 30 m. Frame primitives for one bush at 12-17 m: 13.3M to 8.9M. The path tracer draws full detail
   (rendering/pathtracing/mesh_lod off), so it is unchanged. Shrubs bench: --lod-report, frame primitives on --out.
+- Far tree LODs (2 Dec, trees.md 9d): bark levels simplified within their error (meshoptimizer, per piece, error at
+  most half its radius), mistletoe balls thinned per level, needle brushes pruned in pairs and grown within the
+  level's error. Aerial hero view: forest 945M to 402M triangles before culling; same look at 100% crop.
 - Shrub first LOD at 8 m (1 Dec): every shrub now takes the 0.7 level at 5.4 mm of error as gorse does, the 8 m
   it was designed for, not 18 m. Measured first: a mature camellia's full mesh is 286k bark triangles (most 1-10 cm2,
   twigs already Douglas-Peucker simplified), 113k leaf and 83k crown-part (bud, flower) triangles, so the gain is the
