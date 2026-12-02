@@ -2,9 +2,20 @@
 
 A camera grade measured from a reference image or clip: the shot's colour distribution is moved to the
 reference's and baked into a 3D LUT for `Environment.adjustment_color_correction`. The light underneath
-stays physical; only the camera's grade changes. Today it is built in bench script
-(`docs/bench/grass/main.gd`, `_reference_grade()`, constants `GRADE_*`); it should become an engine
-resource (`ColorTransferGrade`: reference statistics in, LUT out).
+stays physical; only the camera's grade changes. It was first built in bench script
+(`docs/bench/grass/main.gd`, `_reference_grade()`, constants `GRADE_*`).
+
+**Engine resource (2 Dec): `ColorTransferGrade`** (modules/color_grade). `fit(source_images, reference_images)`
+measures both methods from the shot's ungraded frames and the reference frames; `get_lut()` gives the 33^3 LUT for
+`Environment.adjustment_color_correction`. `method` picks Reinhard (two swatches, `reinhard_split` -1.2) or the
+distribution transfer (default; 9 quantiles, 6 rotations from a fixed seed). The fitted statistics are stored
+properties, so a grade saves as a .tres, and the bench's `GRADE_*` constants can be assigned to `source_means`,
+`source_deviations`, `reference_means` and `reference_deviations` directly. Checked by `docs/bench/sky --grade-test`
+(the Reinhard transfer matches `_reference_grade()`, the distribution transfer moves a synthetic shot onto its
+reference, the LUT holds the direct transfer). On that synthetic test, 6 rotations take the reference's mean but
+leave one channel's spread up to about a fifth off, depending on the rotations; 20 rotations bring it within 1%.
+So `distribution_iterations` trades the coarse maps' safety against full convergence: re-check the neon share
+if it is raised.
 
 ## Methods tried
 
