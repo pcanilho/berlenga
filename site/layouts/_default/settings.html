@@ -14,6 +14,8 @@
       <button data-set-tab="project">Project</button>
       <button data-set-tab="environment">Environment</button>
     </div>
+    <label class="set-area"><span class="sr-only">Area</span><select data-set-area aria-label="Area"><option value="">All areas</option>{{ range site.Params.groups }}<option>{{ . }}</option>{{ end }}</select></label>
+    <label class="set-off"><input type="checkbox" data-set-off> Off by default only</label>
     <p class="set-count" data-set-count aria-live="polite"></p>
   </div>
 
@@ -25,7 +27,8 @@
       {{ range $d.features }}
         {{ $href := (site.GetPage (printf "/features/%s" .page)).RelPermalink }}{{ $href = printf "%s#%s" $href (anchorize .name) }}
         {{ $id := anchorize (printf "%s-%s" .page .name) }}
-        <tr id="{{ $id }}">
+        {{ $pg := site.GetPage (printf "/features/%s" .page) }}{{ $off := or (findRE `(?i)off by default` (printf "%s %s" .note .what)) false }}
+        <tr id="{{ $id }}" data-area="{{ $pg.Params.group }}"{{ if $off }} data-off{{ end }}>
           <td data-label="Feature"><a href="{{ $href }}"><strong>{{ .name }}</strong></a><a class="anchor" href="#{{ $id }}" aria-label="Link to this setting">#</a>{{ with .what }}<span class="set-what">{{ . | markdownify }}</span>{{ end }}</td>
           <td data-label="Setting">{{ range .settings }}<code>{{ . }}</code> {{ else }}<span class="set-muted">{{ or .note "no setting" }}</span>{{ end }}</td>
           <td data-label="Page"><a class="set-page" href="{{ $href }}">{{ .title }}</a></td>
@@ -45,7 +48,8 @@
       {{ range .rows }}
         {{ $parts := split .name "/" }}{{ $t := .title }}
         {{ $id := anchorize .name }}
-        <tr id="{{ $id }}">
+        {{ $grp := "" }}{{ with .page }}{{ with site.GetPage (printf "/features/%s" .) }}{{ $grp = .Params.group }}{{ end }}{{ end }}
+        <tr id="{{ $id }}"{{ with $grp }} data-area="{{ . }}"{{ end }}{{ if eq (printf "%v" .default) "false" }} data-off{{ end }}>
           <td data-label="Setting"><a class="anchor" href="#{{ $id }}" aria-label="Link to this setting">#</a><code class="set-name">{{ if gt (len $parts) 2 }}<span>{{ delimit (first (sub (len $parts) 1) $parts) "/" }}/</span>{{ end }}{{ index $parts (sub (len $parts) 1) }}</code></td>
           <td data-label="Default"><code>{{ replace .default `"` "" }}</code></td>
           <td data-label="What it does">{{ .about | markdownify }}{{ with .page }} <a class="set-page" href="{{ (site.GetPage (printf "/features/%s" .)).RelPermalink }}">{{ $t }}</a>{{ end }}</td>
