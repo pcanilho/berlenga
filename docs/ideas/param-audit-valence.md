@@ -38,7 +38,7 @@ light units. "Checked" marks those `docs/bench/rain --test` asserts ("measured" 
    height from Craeye's amplitudes (height scaling with drop momentum, ratio 2.56 between the two sizes), and replaces
    the fade with viscous damping of the 3 cm wave (Lamb: decay rate 2 nu k^2, about 0.09 /s: under the measured
    1 s window, the 1/sqrt(r) spread dominates). **Changes the look of every rained-on water surface: report first.**
-2. **Wet darkening. Fixed 1 Dec (Paulo chose measured): wet albedo a (1 - p) / (1 - p a), p 0.475 (Lekner and Dorf eq. 9, n 1.333), checked against Angstrom 1925 sand 0.182 to 0.091 (model 0.105) and black mould 0.141 to 0.084 (0.079). Still unmeasured: the wetted share (1 - metallic) smoothstep(0, 0.5, porosity) and Lagarde's roughness smoothing.** Was: Lagarde's game model. Albedo x mix(1, 0.2, porosity) (Lagarde 2013) is the same ratio for a
+2. **Wet darkening. Fixed 2 Dec (Paulo chose measured): wet albedo a (1 - p) / (1 - p a), p 0.475 (Lekner and Dorf eq. 9, n 1.333), checked against Angstrom 1925 sand 0.182 to 0.091 (model 0.105) and black mould 0.141 to 0.084 (0.079). Still unmeasured: the wetted share (1 - metallic) smoothstep(0, 0.5, porosity) and Lagarde's roughness smoothing.** Was: Lagarde's game model. Albedo x mix(1, 0.2, porosity) (Lagarde 2013) is the same ratio for a
    bright and a dark material. Lekner and Dorf (1988) measured and derived darkening from the water film's internal
    reflection, A_wet = (1 - r_e)(1 - r_i) A / (1 - r_i A) with r_i about 0.6 for water: a 0.6 albedo goes to 0.35 and a
    0.2 albedo to 0.085, so dark materials darken more in proportion. **Changes the look of every wet surface: report first.**
