@@ -2,7 +2,7 @@
 # Editor screenshots of the level-design tools (docs/ideas/editor-tools.md), for the site.
 # Opens world.tscn in the editor, sets one tool up as a designer would and saves the editor window.
 # xvfb-run -a -s "-screen 0 1920x1080x24" godot --path docs/bench/editor --editor world.tscn -- --shot=preview
-# Shots: preview, paint, plant, river, keepout, sculpt, sun, mix. Writes shots/<name>.png and quits.
+# Shots: preview, paint, plant, river, keepout, sculpt, sun, mix, setup. Writes shots/<name>.png and quits.
 extends Node
 
 var args := {}
@@ -289,6 +289,21 @@ func _run(shot: String) -> void:
 				ur.get_history_undo_redo(ur.get_object_history_id(veg)).undo()
 				await _wait(0.5)
 				print("MIX undo restores: ", is_equal_approx(mix.get_frequency(1), 0.505), " slider ", s.value)
+		"setup":
+			# Place Setup (editor-tools.md I): the bamboo meadow from the toolbar menu, then one undo. Run on mix.tscn.
+			_select(veg)
+			await _wait(1.0)
+			var old_biome = veg.biome
+			var mb := _find("MenuButton", "Place Setup") as MenuButton
+			print("SETUP menu shown: ", mb != null)
+			var t0 := Time.get_ticks_msec()
+			mb.get_popup().id_pressed.emit(0)
+			print("SETUP placed in %d ms: species %d, mix %d" % [Time.get_ticks_msec() - t0, veg.biome.get_listed_species().size(), veg.biome.mix.get_species_count() if veg.biome.mix else -1])
+			await _wait(float(args.get("after", "4")))
+			var ur = EditorInterface.get_editor_undo_redo()
+			ur.get_history_undo_redo(ur.get_object_history_id(veg)).undo()
+			await _wait(0.5)
+			print("SETUP undo restores: ", veg.biome == old_biome)
 		"keepout":
 			var ex := WorldExclusion3D.new()
 			ex.name = "KeepOut"
