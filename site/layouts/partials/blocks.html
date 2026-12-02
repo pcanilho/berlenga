@@ -24,7 +24,7 @@
       {{- $set = printf `<div class="fset">%s</div>` . -}}
     {{- end -}}
   {{- end -}}
-  {{- $new := printf `<li class="feat" id="%s"><h3 class="fname">%s<a class="anchor" href="#%s" aria-label="Link to this feature" data-pagefind-ignore>#</a></h3>%s%s` $id $name $id $set "<p>" -}}
+  {{- $new := printf `<li class="feat" id="%s"><h3 class="fname">%s%s<a class="anchor" href="#%s" aria-label="Link to this feature" data-pagefind-ignore>#</a></h3>%s%s` $id $name (cond (in $.new (htmlUnescape $name)) `<span class="tag-new" data-pagefind-ignore>New</span>` "") $id $set "<p>" -}}
   {{- $c = replace $c $m $new -}}
   {{- end -}}
 {{- end -}}
