@@ -3,6 +3,7 @@ title: "Weather"
 weight: 80
 group: "Weather and water"
 summary: "One weather map for wind, storms, rain, wet surfaces and puddles, driving water, cloth and hair."
+share: "sky-clouds.jpg"
 ---
 
 - **Weather map** (`WeatherMap3D`): one weather state round the camera (wind, cloud cover, rain, wetness, puddles), read by every shader through global uniforms, raster and path traced.

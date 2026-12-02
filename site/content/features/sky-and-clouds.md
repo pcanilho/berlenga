@@ -3,6 +3,7 @@ title: "Sky and clouds"
 weight: 82
 group: "Weather and water"
 summary: "Sun, moon and stars by date and place, a scattering atmosphere, and clouds from the weather map."
+share: "sky-clouds.jpg"
 ---
 
 - **Sun and moon clock** (`SkyClock`): date, time and place point the sun and moon lights, with moon phases (Meeus); the sun is within 0.0004 degrees of the ephemeris and sunrise within half a minute of the almanac (`docs/bench/sky --test`).

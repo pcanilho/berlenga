@@ -3,6 +3,7 @@ title: "Vegetation"
 weight: 65
 group: "Terrain, rock and plants"
 summary: "Plants placed by habitat from terrain maps: grass, meadows, forest floor and wetland, in the wind."
+share: "tall-meadow.jpg"
 ---
 
 ## Placement

@@ -3,6 +3,7 @@ title: "Lighting"
 weight: 10
 group: "Path tracing"
 summary: "Thousands of path-traced lights, emissive surfaces as lights, and light caching and reuse."
+share: "home-lights.jpg"
 ---
 
 - **4096 lights** (upstream 64): camera-following light grid with resampled importance sampling.
