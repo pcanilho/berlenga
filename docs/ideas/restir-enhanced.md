@@ -27,7 +27,8 @@ Built, measured on lavapipe, off by default, compiled in only while on (28ab5ba8
 - `indirect_reuse_enhanced` (f4bece2d): Enhanced's footprint reconnection and duplication-map history cap.
 Notes: light-reuse.md, indirect-reuse.md.
 
-Unverified: GPU cost (PC offline since 23 Nov), behaviour under DLSS Ray Reconstruction, city and plaza with
+Measured once on the PC (RTX 4090, 23 Nov, metro and roof at night): indirect reuse, plain and enhanced, about
+1.7 ms slower per frame than off. Unverified: the other shots' cost, behaviour under DLSS Ray Reconstruction, city and plaza with
 Enhanced (crash in lavapipe).
 
 Never implemented: full ReSTIR PT (hybrid shift, random replay), unified reservoirs, reciprocal spatial reuse,
@@ -39,7 +40,8 @@ rejected review, never run on a GPU; not ours.
 
 PC queue: the room, plaza, city street and a foliage shot, each with the three switches off and on, under DLSS
 RR: GPU ms, PSNR against 1024 spp, and 100% crops of foliage and soft shadows. Turn on by default what improves
-quality at small cost and loses no detail.
+quality at small cost and loses no detail. Paulo (22 Nov): the Enhanced rules go on by default once their cost is
+small; the rest of ReSTIR PT Enhanced, if ever, in slices after the profile.
 
 ## Sources
 
