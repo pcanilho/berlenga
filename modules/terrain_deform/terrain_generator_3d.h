@@ -228,6 +228,7 @@ private:
 	LocalVector<float> drainage;
 	LocalVector<float> sediment;
 	LocalVector<float> crest_weight; // per node: the detail's crest weight (see _crest_node); empty while the ground changes
+	LocalVector<float> crest_rock; // per node: the crest's rocky share from its flanks' steepness (see _crest_node), baked with crest_weight
 	LocalVector<float> alluvium_reach; // alluvium depth (to 0.5 m) carried past the deposit's edge; fades the detail
 	LocalVector<float> uplift_field;
 	LocalVector<float> soil;
@@ -850,8 +851,8 @@ private:
 	void _fall_contract(Dictionary &r_fall, const PackedVector3Array &p_pts, int p_k, int p_e, const PackedInt32Array &p_cells, real_t p_width, real_t p_v0) const;
 	void _route_runoff(const LocalVector<int32_t> &p_receivers, const LocalVector<int32_t> &p_order);
 	void _alluvium_reach();
-	double _crest_raw(int p_x, int p_z) const;
-	double _crest_node(int p_x, int p_z) const;
+	double _crest_raw(int p_x, int p_z, double *r_rock = nullptr) const;
+	double _crest_node(int p_x, int p_z, double *r_rock = nullptr) const;
 	void _bake_crest_weight();
 	void _bake_detail_keep();
 	void _fill(real_t p_x0, real_t p_z0, real_t p_spacing, int p_width, int p_rows, float *r_out) const;
