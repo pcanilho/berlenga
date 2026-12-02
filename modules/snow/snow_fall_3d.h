@@ -72,6 +72,7 @@ class SnowFall3D : public Node3D {
 	GPUParticles3D *fall = nullptr;
 	GPUParticles3D *blow = nullptr;
 	GPUParticlesCollisionHeightField3D *shelter = nullptr;
+	double shelter_live = 0.0; // seconds the shelter keeps being redrawn each frame after flakes last fell or blew
 	Ref<ShaderMaterial> fall_process;
 	Ref<ShaderMaterial> blow_process;
 	Ref<Shader> fall_shader;
