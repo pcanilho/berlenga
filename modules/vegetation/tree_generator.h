@@ -440,6 +440,7 @@ private:
 	PackedFloat32Array _rig_data() const;
 	Dictionary _bark_lods(const Builder &p_bark) const;
 	Dictionary _leaf_lods(Builder &r_leaves, bool p_twins = true) const;
+	float _brush_coverage(const Builder &p_leaves, const LocalVector<Vector4i> &p_parts, float p_grow) const;
 	void _promote_lod1(Builder &r_b, Dictionary &r_lods) const;
 	void _compact_vertices(Builder &r_b, Dictionary &r_lods, PackedVector2Array *r_uv2) const;
 	// Climber leaves from PlantGenerator.make_climber_leaves (one baked set per climber, shared),
