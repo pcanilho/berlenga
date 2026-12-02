@@ -459,8 +459,15 @@ private:
 	void _grow_fungi(const Builder &p_bark, Builder &r_fungi);
 	// Small woody and evergreen parts in the crown (section 5n): cones, catkins, seed keys,
 	// mistletoe, witches' brooms. Returns the index count of the large parts (mistletoe, brooms),
-	// which the coarser LODs keep.
-	int _grow_crown_parts(Builder &r_b);
+	// which the coarser LODs keep. r_units: a mistletoe ball's pieces (stems, leaves, berries, the swelling), each an
+	// index range, so the coarser levels thin a ball as the tree's own bark and leaves thin (trees.md 9d).
+	struct CrownUnit {
+		int i0 = 0, in = 0; // Index range.
+		int v0 = 0, vn = 0; // Vertex range (a leaf's, grown about its first vertex).
+		float r = 0.0f; // A stem's or swelling's radius.
+		uint8_t kind = 0; // 0 stem or swelling, 1 leaf, 2 berry.
+	};
+	int _grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_units = nullptr);
 	Ref<Texture2D> fungus_texture;
 	Ref<Texture2D> wood_texture;
 	Ref<Texture2D> wood_normal_texture;
