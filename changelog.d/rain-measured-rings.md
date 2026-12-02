@@ -1,1 +1,1 @@
-- Rain: raindrop rings follow Craeye et al. 1999's measurements (3 cm wavelength, front at 0.15 m/s, height from drop momentum, viscous decay), with the young ring holding the ring's measured share of the drop's energy from the crown's collapse on.
+- Rain: raindrop rings are the linear-theory wave train of a drop's crater (Cauchy-Poisson with surface tension), sized to Craeye et al. 1999's measured ring (0.2 /mm, 6 cm wide, 0.1 mm at 0.8 s): the crest group at the minimum group speed with short capillary ripples running ahead and multiplying as the ring spreads.
