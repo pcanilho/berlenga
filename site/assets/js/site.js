@@ -382,3 +382,11 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
   const el = id && document.getElementById(id);
   if (el && el.classList.contains('feat')) requestAnimationFrame(() => el.scrollIntoView({ block: 'start' }));
 })();
+
+// Long setting names break after "/" and "_" instead of mid-word.
+(() => {
+  document.querySelectorAll('.prose code, .set-table code').forEach((c) => {
+    if (c.children.length || c.textContent.length < 24 || c.closest('pre')) return;
+    c.innerHTML = c.textContent.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/([/_.])/g, '$1<wbr>');
+  });
+})();

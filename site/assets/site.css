@@ -337,3 +337,29 @@ dialog::backdrop{background:rgba(5,9,14,.72);backdrop-filter:blur(4px)}
 .hl-links .hl-area{font-size:12px;font-weight:700;color:var(--text)}
 @media (max-width:860px){.hl{grid-template-columns:1fr 1fr}}
 @media (max-width:520px){.hl{grid-template-columns:1fr}}
+
+/* Feature blocks on reference pages */
+.prose.blocks>ul{list-style:none;padding:0;margin:8px 0 0}
+.prose.blocks>ul>li.feat{padding:18px 0 4px;margin:0;border-top:1px solid var(--line)}
+.prose.blocks>ul>li.feat:first-child{border-top:0;padding-top:6px}
+.prose.blocks>ul>li:not(.feat){margin-left:20px;list-style:disc}
+.prose.blocks h3.fname{margin:0;font-size:17.5px;line-height:1.35;letter-spacing:-.01em}
+.prose.blocks h3.fname .anchor{font-size:15px}
+.prose.blocks li.feat:hover h3.fname .anchor{opacity:1}
+.prose.blocks .fset{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px 6px;align-items:baseline;color:var(--muted);font-size:14.5px;line-height:1.55}
+.prose.blocks .fset+p,.prose.blocks .fmore+p,.prose.blocks h3.fname+p{margin-top:8px}
+.prose.blocks li.feat>p:first-of-type::first-letter{text-transform:uppercase}
+.prose.blocks .fmore{margin-top:8px;border:1px solid var(--line);border-radius:9px;background:var(--panel);font-size:14px}
+.prose.blocks .fmore summary{cursor:pointer;padding:6px 12px;color:var(--muted);font-weight:600;list-style:none;display:flex;align-items:center;gap:8px}
+.prose.blocks .fmore summary::-webkit-details-marker{display:none}
+.prose.blocks .fmore summary::before{content:"";width:6px;height:6px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg);transition:transform .15s}
+.prose.blocks .fmore[open] summary::before{transform:rotate(45deg)}
+.prose.blocks .fmore summary:hover{color:var(--text)}
+.prose.blocks .fmore ul{margin:0;padding:6px 12px 10px 30px;border-top:1px solid var(--line);color:var(--muted)}
+.prose.blocks .fmore li{margin:3px 0}
+.prose.blocks code{overflow-wrap:anywhere}
+.prose.blocks>ul>li.feat{padding-left:0}
+.prose.blocks>ul>li.feat::before{display:none}
+.prose.blocks>ul>li:not(.feat){margin-left:0;list-style:none}
+.prose.blocks .fmore ul{padding-left:12px}
+.prose.blocks li.feat:target h3.fname{background:var(--code);border-radius:4px;box-shadow:0 0 0 4px var(--code)}
