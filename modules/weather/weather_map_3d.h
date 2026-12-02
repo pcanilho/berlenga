@@ -1164,8 +1164,10 @@ public:
 	// Run the weather forward by p_seconds of weather time at once (wetting, drying, storms).
 	void advance(float p_seconds);
 
-	int add_storm(Vector2 p_position, float p_radius, float p_rain_rate, float p_outflow, float p_lifetime);
+	int add_storm(Vector2 p_position, float p_radius, float p_rain_rate, float p_outflow, float p_lifetime, float p_age = 0.0f);
 	void remove_storm(int p_id);
+	void set_storm_age(int p_id, float p_seconds);
+	float get_storm_age(int p_id) const;
 	void clear_storms();
 	int get_storm_count() const { return storms.size(); }
 	int add_vortex(const Vector3 &p_position, float p_radius, float p_swirl, float p_updraft, float p_spin = 1.0f);

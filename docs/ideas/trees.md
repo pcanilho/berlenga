@@ -4496,3 +4496,25 @@ stand-grown trees; Moore and Maguire also found debranched trees sway faster and
 points at crown mass and its height. The stand forms run at 0.56-0.69 of the fit for every conifer and birch
 (forest pine 16 cm at 23 m). Next: measured crown base of open-grown light-demanding conifers, and a source for
 Scots pine branch and needle mass (Repola 2009 component equations) to replace the x1.4 factor.
+
+### 5bp. Satoyama coppice oaks (2 Dec; vegetation's gap for the bamboo meadow's small broadleaf trees)
+
+PRESET_KONARA_OAK (Quercus serrata) and PRESET_SAWTOOTH_OAK (Q. acutissima), the coppice oaks of Japanese
+satoyama, grown from pedunculate oak (european_relative) with their own leaves.
+
+| | Konara oak | Sawtooth oak | Source |
+|---|---|---|---|
+| Height | to 25 m | to 30 m | FoC 4: 370-380 (1999) |
+| Leaf blade | (5-)7-17 x (1.5-)3-9 cm, obovate to elliptic-ovate, glandular serrate, 7-12 veins a side | 8-19 x 2-6 cm, narrowly elliptic-lanceolate, spiniform teeth, 13-18 veins | FoC |
+| PARAM_LEAF_SIZE / WIDTH | 0.12 / 0.25 | 0.135 / 0.15 | middle of FoC's ranges |
+| Nut | 1.7-2 x 0.8-1.2 cm, shallow cup, annual | 1.5-2 x 1.7-2.2 cm, cup of reflexed bracts, ripe the following year | FoC (acorns not drawn yet) |
+| Coppice | cut every 15-20 years (cut_cycle 18), stools at 0.2 m | same | Takeuchi and Brown 2003 (Satoyama, p. 53); Terada et al. 2010; Yamase et al. 2021 (Ecol. Eng. 162: 106169, stumps ~0.2 m) |
+
+Coppiced (cut_height 0.2, cut_cycle 18, cut_since N), seed 1: konara 3.8 m at 4 years, 6.4 m at 8, 8.2 m at 12,
+10.6 m at 17; sawtooth 4.0, 6.3, 8.6, 10.9 m. The meadow's 5-8 m trees are coupes 6-11 years after the cut.
+Open-grown 17 m, stand-grown 26 m.
+
+Gaps (no measured source found): sprout height by year (Dinh et al. 2019, For. Ecol. Manage. 435: 45-56, was not
+readable), phenology and autumn colour (oak's row), green MOR and anchorage (oak's), height-diameter allometry (oak's
+Pretzsch row), climate envelope (range estimate), sawtooth oak's marcescent winter leaves, acorns, and scanned bark
+(the art-src scans.cfg could list both under oak's bark).

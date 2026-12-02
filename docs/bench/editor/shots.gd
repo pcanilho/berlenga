@@ -2,7 +2,7 @@
 # Editor screenshots of the level-design tools (docs/ideas/editor-tools.md), for the site.
 # Opens world.tscn in the editor, sets one tool up as a designer would and saves the editor window.
 # xvfb-run -a -s "-screen 0 1920x1080x24" godot --path docs/bench/editor --editor world.tscn -- --shot=preview
-# Shots: preview, paint, plant, river, keepout, sculpt, sun, mix. Writes shots/<name>.png and quits.
+# Shots: preview, paint, plant, river, keepout, sculpt, sun, mix, setup. Writes shots/<name>.png and quits.
 extends Node
 
 var args := {}
@@ -289,6 +289,46 @@ func _run(shot: String) -> void:
 				ur.get_history_undo_redo(ur.get_object_history_id(veg)).undo()
 				await _wait(0.5)
 				print("MIX undo restores: ", is_equal_approx(mix.get_frequency(1), 0.505), " slider ", s.value)
+		"setup":
+			# Place Setup (editor-tools.md I): the bamboo meadow from the toolbar menu, dropped by a click inside an outline
+			# (WorldFill3D); then a grove anchor disc dragged by its centre handle; each one undo. Run on mix.tscn.
+			_select(veg)
+			await _wait(1.0)
+			var old_biome = veg.biome
+			var mb := _find("MenuButton", "Place Setup") as MenuButton
+			print("SETUP menu shown: ", mb != null)
+			var t0 := Time.get_ticks_msec()
+			mb.get_popup().id_pressed.emit(0)
+			print("SETUP built in %d ms" % [Time.get_ticks_msec() - t0])
+			await _wait(0.5)
+			await _stroke(Vector2(0.5, 0.6), Vector2(0.5, 0.6), 1)
+			await _wait(1.0)
+			var fill := w.get_node_or_null("BambooMeadow")
+			print("SETUP dropped: outline ", fill != null, " at ", fill.global_position if fill else Vector3(), ", species %d, mix %d" % [veg.biome.get_listed_species().size(), veg.biome.mix.get_species_count() if veg.biome.mix else -1])
+			# A grove anchor under the drop, then its centre handle dragged 8 m along +x on screen.
+			var grove = veg.biome.get_listed_species()[0]
+			var c: Vector3 = fill.global_position if fill else Vector3()
+			grove.patch_anchors = PackedVector3Array([Vector3(c.x, c.z, 10.0)])
+			veg.biome.emit_changed()
+			veg.update_gizmos()
+			await _wait(1.0)
+			var vp = _ei().get_editor_viewport_3d(0)
+			var cam: Camera3D = vp.get_camera_3d()
+			var rect: Rect2 = vp.get_visible_rect()
+			var from := cam.unproject_position(Vector3(c.x, 0.3, c.z)) / rect.size
+			var to := cam.unproject_position(Vector3(c.x + 8.0, 0.3, c.z)) / rect.size
+			await _stroke(from, to, 8)
+			await _wait(1.0)
+			print("SETUP anchor dragged: ", grove.patch_anchors)
+			var ur = EditorInterface.get_editor_undo_redo()
+			var hist = ur.get_history_undo_redo(ur.get_object_history_id(veg))
+			hist.undo()
+			await _wait(0.5)
+			print("SETUP anchor undo: ", grove.patch_anchors)
+			await _wait(float(args.get("after", "4")))
+			hist.undo()
+			await _wait(0.5)
+			print("SETUP undo restores: biome ", veg.biome == old_biome, ", outline gone ", w.get_node_or_null("BambooMeadow") == null)
 		"keepout":
 			var ex := WorldExclusion3D.new()
 			ex.name = "KeepOut"

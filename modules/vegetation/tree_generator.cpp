@@ -47,7 +47,7 @@ static const char *preset_names[TreeGenerator::PRESET_MAX] = {
 	"Blackthorn", "Field Maple", "Dog Rose",
 	"Calligonum", "White Broom", "Mediterranean Saltbush", "Date Palm",
 	"Aspen", "Black Poplar", "Wild Cherry", "Hornbeam", "Sweet Chestnut", "Green Alder",
-	"Camellia", "Loropetalum", "Azalea", "Tea"
+	"Camellia", "Loropetalum", "Azalea", "Tea", "Konara Oak", "Sawtooth Oak"
 };
 
 // The woody shrubs vegetation places through make_shrub_species (trees.md 5u, 5v): Atlantic heath
@@ -122,6 +122,8 @@ static TreeGenerator::Preset european_relative(TreeGenerator::Preset p_preset) {
 			return TreeGenerator::PRESET_SYCAMORE_MAPLE;
 		case TreeGenerator::PRESET_RED_OAK:
 		case TreeGenerator::PRESET_WHITE_OAK:
+		case TreeGenerator::PRESET_KONARA_OAK: // The satoyama oaks too (trees.md 5bp): same genus, grown from it.
+		case TreeGenerator::PRESET_SAWTOOTH_OAK:
 			return TreeGenerator::PRESET_OAK;
 		case TreeGenerator::PRESET_WHITE_PINE:
 			return TreeGenerator::PRESET_SCOTS_PINE;
@@ -1442,6 +1444,17 @@ void TreeGenerator::_set_north_american(Preset p_preset) {
 			p[PARAM_LEAF_YEARS] = 2;
 			bark_color = Color(0.4f, 0.3f, 0.24f);
 			leaf_color = Color(0.08f, 0.2f, 0.07f);
+			break;
+		// The satoyama coppice oaks of Japan, Korea and China (trees.md 5bp), grown from pedunculate oak with their own
+		// leaves from the Flora of China (Huang, Chang and Bartholomew, Fagaceae, FoC 4: 370-380, 1999). PARAM_LEAF_SIZE
+		// is the blade's length and PARAM_LEAF_WIDTH half its width over that, each the middle of FoC's range.
+		case PRESET_KONARA_OAK: // Quercus serrata: trees to 25 m, deciduous.
+			p[PARAM_LEAF_SIZE] = 0.12f; // Blade (5-)7-17 x (1.5-)3-9 cm, narrowly elliptic-ovate to obovate.
+			p[PARAM_LEAF_WIDTH] = 0.25f;
+			break;
+		case PRESET_SAWTOOTH_OAK: // Quercus acutissima: trees to 30 m, deciduous.
+			p[PARAM_LEAF_SIZE] = 0.135f; // Blade narrowly elliptic-lanceolate, 8-19 x 2-6 cm, spiniform teeth.
+			p[PARAM_LEAF_WIDTH] = 0.15f;
 			break;
 		default:
 			break;
@@ -3474,6 +3487,8 @@ void TreeGenerator::_fit_trunk_allometry() {
 		// No measured fit for these: their genus's European species stands in (trees.md 8j lists the gap).
 		{ PRESET_RED_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
 		{ PRESET_WHITE_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
+		{ PRESET_KONARA_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
+		{ PRESET_SAWTOOTH_OAK, -0.5239f, 0.7163f, -1.4370f, 0.8157f },
 		{ PRESET_AMERICAN_BEECH, -0.2154f, 0.8607f, 0.0111f, 0.4710f },
 	};
 	const HD *row = nullptr;
@@ -4672,6 +4687,8 @@ static const LeafFormSpec LEAF_FORMS[TreeGenerator::PRESET_MAX] = {
 	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Loropetalum: ovate, entire.
 	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Azalea: elliptic-ovate, finely toothed.
 	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Tea: elliptic to oblong, serrate.
+	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Konara oak: obovate, glandular-serrate, 7-12 veins a side (FoC).
+	{ TreeGenerator::LEAF_SIMPLE, 0, 0.0f }, // Sawtooth oak: lanceolate, a bristle tooth at each of 13-18 veins (FoC).
 };
 
 Dictionary TreeGenerator::get_leaf_form(Preset p_preset) {
@@ -4899,6 +4916,9 @@ static const LeafSeasonSpec LEAF_SEASONS[TreeGenerator::PRESET_MAX] = {
 	{ false, 0.0f, 0.0f, 1.0f, 0.0f, Color() }, // Loropetalum: evergreen.
 	{ false, 0.0f, 0.0f, 1.0f, 0.0f, Color() }, // Azalea: semi-evergreen (its winter leaves hold).
 	{ false, 0.0f, 0.0f, 1.0f, 0.0f, Color() }, // Tea: evergreen.
+	// The satoyama oaks (5bp) keep pedunculate oak's phenology: no measured forcing or senescence sums for them yet.
+	{ true, 270.0f, 330.0f, 260.0f, 140.0f, Color(0.3f, 0.18f, 0.05f) }, // Konara oak.
+	{ true, 270.0f, 330.0f, 260.0f, 140.0f, Color(0.3f, 0.18f, 0.05f) }, // Sawtooth oak.
 };
 
 TreeGenerator::LeafSeason TreeGenerator::_tree_leaf_season() const {
@@ -7111,6 +7131,8 @@ static const float MOSS_AFFINITY[TreeGenerator::PRESET_MAX] = {
 	0.3f, // Loropetalum.
 	0.25f, // Azalea: fine bristly twigs.
 	0.3f, // Tea.
+	0.8f, // Konara oak: as oak.
+	0.8f, // Sawtooth oak.
 };
 
 float TreeGenerator::_moss_amount() const {
@@ -7308,6 +7330,8 @@ static const LichenAffinity LICHEN_AFFINITY[TreeGenerator::PRESET_MAX] = {
 	{ 0.6f, 0.3f, 0.0f }, // Loropetalum.
 	{ 0.5f, 0.3f, 0.0f }, // Azalea.
 	{ 0.6f, 0.2f, 0.0f }, // Tea.
+	{ 0.8f, 0.6f, 0.03f }, // Konara oak: as oak.
+	{ 0.8f, 0.6f, 0.03f }, // Sawtooth oak.
 };
 
 float TreeGenerator::_lichen_amount() const {
@@ -10089,6 +10113,8 @@ static const struct {
 	{ 50.0f, 200.0f }, // loropetalum
 	{ 50.0f, 200.0f }, // azalea
 	{ 50.0f, 200.0f }, // tea
+	{ 57.0f, 190.0f }, // konara oak (pedunculate oak's row: no measured green MOR or C_reg yet)
+	{ 57.0f, 190.0f }, // sawtooth oak
 };
 static_assert(sizeof(STORM_WOOD) / sizeof(STORM_WOOD[0]) == TreeGenerator::PRESET_MAX, "one storm row per preset");
 
@@ -11695,6 +11721,8 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b) {
 			case PRESET_OAK:
 			case PRESET_RED_OAK:
 			case PRESET_WHITE_OAK:
+			case PRESET_KONARA_OAK:
+			case PRESET_SAWTOOTH_OAK:
 				blen = 0.006f, bwr = 0.45f, bc = lin(0.55f, 0.33f, 0.17f), bt = lin(0.4f, 0.24f, 0.13f), cluster = 3;
 				break;
 			case PRESET_HORSE_CHESTNUT:
@@ -24904,6 +24932,10 @@ static const Habitat HABITATS[TreeGenerator::PRESET_MAX] = {
 	{ 13, 22, 1, 14, 1000, 2500, 0.9f, 40, 0.2f, 0, 0.6f, 0.8f, 2.0f, 0.6f }, // Loropetalum
 	{ 10, 22, -2, 14, 1000, 2500, 0.9f, 45, 0.15f, 0, 0.5f, 0.75f, 2.0f, 0.6f }, // Azalea
 	{ 12, 22, 0, 14, 1000, 2500, 0.9f, 40, 0.2f, 0, 0.7f, 0.85f, 2.0f, 0.6f }, // Tea
+	// The satoyama oaks (trees.md 5bp): deciduous forests below 100-2000 m (konara) and 2200 m (sawtooth), from S
+	// Liaoning to Yunnan, Japan and Korea (FoC 4); light demanding coppice trees. A range estimate, not a fitted envelope.
+	{ 8, 18, -8, 8, 900, 2500, 0.7f, 40, 0.3f, 0, 0.3f, 0.7f, 6.0f, 1.0f }, // Konara oak
+	{ 8, 19, -8, 9, 800, 2500, 0.6f, 40, 0.3f, 0, 0.25f, 0.65f, 6.0f, 1.0f }, // Sawtooth oak
 };
 
 static bool is_shrub(TreeGenerator::Preset p_preset) {
@@ -24977,6 +25009,12 @@ void TreeGenerator::_setup_variant(Preset p_preset, Form p_form, int p_variant, 
 		const uint32_t h = uint32_t(seed) * 2654435761u;
 		cut_height = 0.15f;
 		cut_cycle = p_preset == PRESET_HAZEL ? 8 : 10;
+		if (p_preset == PRESET_KONARA_OAK || p_preset == PRESET_SAWTOOTH_OAK) {
+			// Satoyama coppice (trees.md 5bp): cut for fuel and charcoal every 15-20 years (Takeuchi and Brown,
+			// Satoyama, 2003; Terada et al. 2010), stools cut at about 0.2 m (Yamase et al. 2021, Ecol. Eng. 162).
+			cut_height = 0.2f;
+			cut_cycle = 18;
+		}
 		cut_since = p_form == FORM_COPPICE_YOUNG ? 1 + int((h >> 8) % 3) : 4 + int((h >> 8) % MAX(cut_cycle - 3, 1));
 		if (coppice_ages.x >= 0) {
 			// A coupe's age band (coppice with standards): the variants spread over its years.
@@ -29670,6 +29708,8 @@ void TreeGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(PRESET_LOROPETALUM);
 	BIND_ENUM_CONSTANT(PRESET_AZALEA);
 	BIND_ENUM_CONSTANT(PRESET_TEA);
+	BIND_ENUM_CONSTANT(PRESET_KONARA_OAK);
+	BIND_ENUM_CONSTANT(PRESET_SAWTOOTH_OAK);
 	BIND_ENUM_CONSTANT(SHRUB_YOUNG);
 	BIND_ENUM_CONSTANT(SHRUB_MATURE);
 	BIND_ENUM_CONSTANT(SHRUB_OLD);

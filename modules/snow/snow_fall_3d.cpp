@@ -31,6 +31,7 @@
 #include "scene/main/viewport.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/gradient_texture.h"
+#include "servers/rendering/rendering_server.h"
 
 // Shared by both particle shaders: a hash, the ground under the box and the snowpack.
 static const char *SNOW_PARTICLE_COMMON = R"(
@@ -478,8 +479,14 @@ void SnowFall3D::_ensure_children() {
 	blow->set_visible(blowing_enabled);
 	blow->set_visibility_aabb(AABB(Vector3(-blow_extent * 0.5f, -50.0f, -blow_extent * 0.5f), Vector3(blow_extent, 100.0f, blow_extent)));
 	if (shelter) {
-		shelter->set_size(Vector3(fall_extent.x, fall_extent.y * 2.0f, fall_extent.z));
-		shelter->set_heightfield_mask(shelter_mask);
+		// Only on a change: setting the size redraws the heightfield (the frame's whole scene from above).
+		const Vector3 size(fall_extent.x, fall_extent.y * 2.0f, fall_extent.z);
+		if (shelter->get_size() != size) {
+			shelter->set_size(size);
+		}
+		if (shelter->get_heightfield_mask() != shelter_mask) {
+			shelter->set_heightfield_mask(shelter_mask);
+		}
 	}
 }
 
@@ -579,7 +586,8 @@ void SnowFall3D::_update(double p_delta) {
 	}
 	fall_process->set_shader_parameter("streak_time", streak_time);
 	blow_process->set_shader_parameter("streak_time", streak_time);
-	if (shelter) {
+	if (shelter && shelter->get_global_position() != center) {
+		// Only on a move: any transform change redraws the heightfield.
 		shelter->set_global_position(center);
 	}
 
@@ -630,6 +638,16 @@ void SnowFall3D::_update(double p_delta) {
 		blow_process->set_shader_parameter("snow_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y));
 	} else {
 		blow_process->set_shader_parameter("snow_rect", Vector4());
+	}
+	// While flakes fall or blow (and a few seconds after) the shelter is drawn again every frame, so they stop on
+	// whatever stands under them now; with nothing in the air it is redrawn only when it moves or changes size.
+	if (cur_ratio > 0.0f || cur_blow > 0.0f) {
+		shelter_live = 10.0;
+	} else {
+		shelter_live = MAX(shelter_live - p_delta, 0.0);
+	}
+	if (shelter && shelter_live > 0.0) {
+		RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
 	}
 }
 

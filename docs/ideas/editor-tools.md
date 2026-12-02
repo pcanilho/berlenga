@@ -421,6 +421,16 @@ How others do it:
 
 ### I. Place a setup (the bamboo meadow and the next ones)
 
+- Built 2 Dec (`modules/world/editor/world_setup_plugin.cpp`): "Place Setup" in the 3D toolbar of a selected
+  `VegetationField3D` lists the setups (Bamboo Meadow). Choosing one builds it once a session under a progress dialog
+  shown at once (`WorldProgress.show_now`; the bamboo meadow takes about 20 s in the cloud), then
+  `VegetationSetup.apply` gives the field its species and mix and sets the shared systems' settings; one undo calls
+  `VegetationSetup.restore`. Settings with no node in the scene show a warning naming the missing classes. Shot:
+  `SCENE=mix.tscn bash shots.sh setup ...`. Then a click on the ground drops it inside a 40 m `WorldFill3D` box
+  there (the field grows only inside; its curve reshapes it; Esc or right-click cancels), one undo with the setup.
+  Anchor discs (`PlantSpecies.patch_anchors`) draw on the ground for a selected field, with a centre handle to move
+  and a rim handle to size; a disc shared by several species (grove and edge) moves for all; one undo per drag.
+- Plan:
 - A setup is a resource (proposed `VegetationSetup`): its species, their mix, its patch anchors, and the wind, mist
   and leaf settings it expects from the shared systems. Vegetation owns it and its `apply`.
 - Editor: a "Place Setup" menu in the 3D toolbar of a selected `VegetationField3D` lists the setups. Clicking the
@@ -474,3 +484,9 @@ How others do it:
 
 Each gets a `tools_test.gd` check (the setup's species grow inside its outline only; a mix's placed shares match its
 targets within a tolerance; the sun ends behind the cloud the tool picked) and an editor shot for the site.
+
+- I, the setup resource, built 2 Dec (vegetation, `modules/vegetation/vegetation_setup.cpp`): `VegetationSetup`
+  with `species`, `mix` (SpeciesMix), `settings` ("Class:property" -> value, set on that system's first node in the
+  field's scene) and `source`; `apply(field)` returns `{biome, settings, missing}` and `VegetationSetup.restore(field,
+  previous)` undoes it; `VegetationSetup.make_bamboo_meadow(variants, textures, season)` is the bamboo meadow (groves
+  at 45%, their shrub mantle, the A1 survey mix cut to 0.5 m, blade width 0.015, LeafFall3D wind_shed 80).
