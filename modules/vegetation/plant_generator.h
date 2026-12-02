@@ -190,6 +190,9 @@ public:
 		PRESET_WILD_GARLIC, // Allium ursinum (ramsons): two or three broad elliptic leaves 10 to 25 cm on stalks, a three-angled stem 10 to 45 cm under a loose umbel of 6 to 20 white starry flowers 12 to 20 mm (April to June). Carpets damp woods.
 		PRESET_BAMBOO, // Phyllostachys edulis (moso, running bamboo): culms 9 to 13 m (to 20 m), 7 to 11 cm, swollen nodes with a ridge above, a groove (sulcus) above each branch, two branches a node from about the middle up, one dominant; lanceolate leaves 8 to 14 cm by 1 to 1.6 cm in fans of 2 to 5 at the branchlet tips. Evergreen groves.
 		PRESET_JUTE_RASPBERRY, // Rubus corchorifolius (shan mei): an erect prickly shrub 1 to 3 m with simple ovate, sharply serrate leaves 5 to 12 cm (3-lobed on sterile shoots), white flowers February to April, red fruit 1 to 1.2 cm April to June. Sunny thickets and bamboo grove edges in east Asia.
+		PRESET_SILVER_GRASS, // Miscanthus sinensis: a clump of 20 to 45 leafy culms 1.2 to 3 m with arching blades to 80 cm by 1.8 cm, the common tall grass of East Asian grasslands and their edges (Front. Plant Sci. 7:802, 2016). Its autumn plumes are not built yet.
+		PRESET_MUGWORT, // Artemisia (A. vulgaris, A. indica): clonal stems 0.6 to 1.9 m with alternate pinnately cut leaves 3 to 10 cm by 1.8 to 8 cm, reduced and entire up the stem (Flora of North America). Meadows, banks and levees.
+		PRESET_HORSETAIL, // Equisetum arvense, sterile summer shoots: a ribbed green stem 15 to 60 cm, 1 to 3 mm across, with 11 to 19 nodes, each with a toothed sheath and a whorl of about ten to twelve simple, spreading to drooping green branches (British pteridophytes DELTA; Malekpour Irde-Mousa 2021). Damp meadows, banks and field edges.
 		PRESET_MAX,
 	};
 
@@ -372,6 +375,9 @@ private:
 	void _build_reindeer_lichen();
 	void _build_raspberry();
 	void _build_jute_raspberry();
+	void _build_silver_grass();
+	void _build_mugwort();
+	void _build_horsetail();
 	void _build_grazed_lawn();
 	void _build_charred_stems();
 	void _build_burnt_tussock();

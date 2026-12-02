@@ -164,6 +164,7 @@ var flood := Vector2(-1, 10) # --flood: metres over the pond, days since
 var season_map: WeatherMap3D
 var bench_season := {}
 var fog := false # --fog: PlantGenerator.make_flowering_grasses in the meadow.
+var bamboo_mix: SpeciesMix # The shot's sward mix, to report placed against measured.
 var bamboo_shot := false # --bamboo-shot: the bamboo meadow test shot (see the header).
 var bamboo := false # --bamboo: PlantGenerator.make_bamboo groves in the meadow, with LeafFall3D tearing their leaves off.
 var cam: Camera3D
@@ -1741,7 +1742,56 @@ func _cover_biome() -> Biome:
 			# The reference clip's meadow: groves all round it, one long arching sward and low herbs under it, no tall
 			# flowers standing out of it.
 			(bam[0] as PlantSpecies).patch_cover = 0.45
-			b.species = [plantain, clover]
+			# The sward's plants by how often a survey finds them (SpeciesMix): grassland dominated by cogon grass, the
+			# shot's sward, on 112 stands in Hyogo (Ishida, Ema and Kuroda 2022, Vegetation Science 39:93, Table 2,
+			# type A1): silver grass and mugwort V, horsetail IV, violets III, plantain r. Each on its own patches; the
+			# rest of its list (loosestrife IV, cinquefoil, paspalum, yellow sorrel, goldenrod, bush clover III) waits for
+			# its plants. Clumps 4 m: the survey's stands are not sized in it (drawn).
+			var silver := PlantSpecies.new()
+			silver.meshes = _variants(PlantGenerator.PRESET_SILVER_GRASS, 3)
+			# A clump of 29 to 43 tillers (Front. Plant Sci. 7:802) where a stand holds about 40 tillers a square metre
+			# (natural Miscanthus stands, measured for M. sacchariflorus x lutarioriparius, PMC9885154): a clump a metre.
+			silver.spacing = 1.0
+			silver.footprint = 0.3
+			silver.density = 0.9
+			# Kept short: these levee grasslands are mown several times a year and stand about 0.5 m tall (Ema et
+			# al. 2021, cited by Ishida et al. 2022 p. 96), against more than 1 m for uncut silver-grass meadow
+			# (Itow 1974). The clumps are built 1.1 to 2.4 m tall, so a third to two fifths: 0.4 to 0.9 m.
+			silver.scale_range = Vector2(0.33, 0.4)
+			silver.visibility_range = 60.0
+			var violet := PlantSpecies.new()
+			violet.meshes = _variants(PlantGenerator.PRESET_VIOLET, 3)
+			violet.spacing = 0.3
+			violet.footprint = 0.05
+			violet.density = 0.7
+			violet.visibility_range = 10.0
+			# Mugwort, cut with the sward like the silver grass: 0.6 to 1.9 m stems (Flora of North America) at two
+			# fifths, about 0.5 m. Ramets 30 to 55 a square metre (Barney et al. 2005), two to four a plant.
+			var mugwort := PlantSpecies.new()
+			mugwort.meshes = _variants(PlantGenerator.PRESET_MUGWORT, 3)
+			mugwort.spacing = 0.3
+			mugwort.footprint = 0.1
+			mugwort.density = 0.9
+			mugwort.scale_range = Vector2(0.37, 0.45)
+			mugwort.visibility_range = 25.0
+			# Field horsetail's green shoots, under the cut height already (15 to 60 cm). Fields hold 180 to 280
+			# shoots a square metre (Pratt et al. 2024); a grassland less: about 90 here (one to three a plant at
+			# 0.15 m, drawn), and only near the eye, where the thin whorls show.
+			var horsetail := PlantSpecies.new()
+			horsetail.meshes = _variants(PlantGenerator.PRESET_HORSETAIL, 3)
+			horsetail.spacing = 0.15
+			horsetail.footprint = 0.0
+			horsetail.density = 0.9
+			horsetail.visibility_range = 7.0
+			var mix := SpeciesMix.new()
+			mix.seed = 3100
+			mix.add_species(silver, SpeciesMix.constancy_frequency("V"), 4.0, "Ishida et al. 2022, Veg. Sci. 39:93, Table 2 (A1)")
+			mix.add_species(mugwort, SpeciesMix.constancy_frequency("V"), 4.0, "Ishida et al. 2022 (Artemisia indica)")
+			mix.add_species(horsetail, SpeciesMix.constancy_frequency("IV"), 4.0, "Ishida et al. 2022 (Equisetum arvense)")
+			mix.add_species(violet, SpeciesMix.constancy_frequency("III"), 4.0, "Ishida et al. 2022 (Viola grypoceras)")
+			mix.add_species(plantain, SpeciesMix.constancy_frequency("r"), 4.0, "Ishida et al. 2022 (Plantago asiatica)")
+			b.species = Array(mix.apply())
+			bamboo_mix = mix
 		# The groves' lit edges: their shrub mantle (PlantGenerator.make_bamboo_edge), after the culms' patches are set.
 		var edge: Array = PlantGenerator.make_bamboo_edge(bam[0], 3, not notex, bench_season)
 		b.species = bam + edge + b.species
@@ -3613,6 +3663,11 @@ func _process(dt: float) -> void:
 		var dl := grass.dry_color.srgb_to_linear()
 		var hand := bl.lerp(tl, 0.65).lerp(dl, grass.dryness * 0.35) * 0.355
 		RenderingServer.global_shader_parameter_set("grass_ground_far", Vector4(hand.r, hand.g, hand.b, 1.0))
+	if bamboo_shot and n == 20 and bamboo_mix and has_node("Cover"):
+		var want := []
+		for k in bamboo_mix.get_species_count():
+			want.append(bamboo_mix.get_frequency(k))
+		print("GRASS_BAMBOO_MIX placed %s against measured %s" % [bamboo_mix.get_placed_frequencies(get_node("Cover")), want])
 	if bamboo_shot and n == 20:
 		var fe := get_viewport().get_camera_3d().get_world_3d().environment
 		for wn in get_children():

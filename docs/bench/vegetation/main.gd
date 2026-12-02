@@ -521,6 +521,7 @@ func _physics_process(_d: float) -> void:
 		await _lazy_near_checks()
 		_deadwood_checks()
 		await _place_form_checks()
+		_species_mix_check()
 		_trunk_checks()
 		await _blowing_checks()
 		_bamboo_check()
@@ -3634,6 +3635,37 @@ func _min_spacing(pts: PackedVector3Array, r: float) -> float:
 
 # Trees shaped by their place (trees module, 627a91de): wind-flagged species turned with mesh +X
 # downwind; bank forms (mesh meta tree_ground_slope) picked by the ground's slope, +Z downhill.
+# SpeciesMix: each species grows on about the share of the ground the survey gives it, on its own patches.
+func _species_mix_check() -> void:
+	var mix := SpeciesMix.new()
+	mix.seed = 11
+	var shares := [SpeciesMix.constancy_frequency("V"), SpeciesMix.constancy_frequency("III"), SpeciesMix.constancy_frequency("I")]
+	_check("species mix: constancy classes V, III, I, r as their ranges' middles (Braun-Blanquet 1964)", is_equal_approx(shares[0], 0.905) and is_equal_approx(shares[1], 0.505) and is_equal_approx(shares[2], 0.105) and is_equal_approx(SpeciesMix.constancy_frequency("r"), 0.01) and SpeciesMix.constancy_frequency("X") == 0.0, shares)
+	for k in 3:
+		var box := BoxMesh.new()
+		box.size = Vector3(0.1, 0.3, 0.1)
+		var sp := PlantSpecies.new()
+		sp.meshes = [box]
+		sp.spacing = 0.5
+		sp.footprint = 0.0
+		mix.add_species(sp, shares[k], 4.0, "test")
+	var f := VegetationField3D.new()
+	f.far_volume = false # Not under test here.
+	f.populate_on_ready = false
+	var b := Biome.new()
+	b.species = Array(mix.apply())
+	f.biome = b
+	add_child(f)
+	f.data_map = f.get_path_to(dm)
+	f.populate()
+	var placed: PackedFloat32Array = mix.get_placed_frequencies(f)
+	var ok := placed.size() == 3
+	for k in placed.size():
+		ok = ok and absf(placed[k] - shares[k]) < 0.15
+	_check("species mix: placed shares within 0.15 of the survey's (0.905, 0.505, 0.105)", ok, placed)
+	f.queue_free()
+
+
 func _place_form_checks() -> void:
 	var box := BoxMesh.new()
 	box.size = Vector3(0.4, 1.0, 0.2)
