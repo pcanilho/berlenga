@@ -109,3 +109,47 @@ Dome cloud over the same dawn (clouds): the lee-wave lenses read the column's hu
 which at a humid dawn is saturated by the night's cooling; the whole profile read moist and a lens a kilometre deep
 stood over the sea. The column and the cumulus base now read the day's air (its mean, and the afternoon peak over
 the dew point the vapour keeps; Stull 1988): the residual layer keeps the day's air while a shallow inversion cools.
+
+## Per-pixel mist near the camera (plan, 1 Dec)
+
+Even at 160 x 128 froxels a froxel is 12 px wide at 1920, and the mist's banks (a 2 m layer, edges frayed at 6 m)
+still read as soft blobs close to the camera. Paulo chose to draw the near part per pixel.
+
+What others do:
+- **Unreal Local Fog Volumes** (UE 5.3+ docs, "Local Fog Volumes"): spheres of height fog plus radial fog integrated
+  analytically per pixel, culled in 128 px screen tiles, lit by "fast analytical integrals" with no shadows. With
+  volumetric fog on they are voxelised into the froxels instead (r.LocalFogVolume.RenderIntoVolumetricFog). No noise:
+  the analytic form is what makes it per pixel, so it cannot carry banks.
+- **Per-pixel ray marching of a noise field** is how real-time clouds keep their detail: Schneider, "The real-time
+  volumetric cloudscapes of Horizon Zero Dawn" (SIGGRAPH 2015 Advances), and Hillaire, "Physically Based Sky,
+  Atmosphere and Cloud Rendering in Frostbite" (SIGGRAPH 2016 PBS course): a jittered march per pixel, the noise
+  evaluated at every step, the jitter resolved by temporal accumulation.
+- **Froxels** (Wronski 2014; Hillaire 2015) keep the lighting and shadowing of every light at low cost, but blur
+  the density to the grid.
+
+What we build: a generic FogVolume option, `pixel_distance`. Inside that distance from the camera the volume's own
+fog shader is marched per pixel at full resolution against the depth buffer; past it the froxels carry it, with a
+cross-fade over the last 20% so the two sum to one. The density is high frequency and the light is not, so each
+march step reads its light from the froxels (every light, shadows, sky, multiple scattering, as the froxel pass
+computed it, stored per unit scattering in a light cache) and only the density, albedo and emission come from the
+shader per pixel. This split is our choice; no source above describes it, but it keeps the near mist lit exactly as
+the far mist. The pass runs after the sky and the specular merge and before the screen copy, so refraction sees the
+mist behind it. Under path tracing it runs over the traced image (the froxels the trace reads leave the volume out
+within the distance), so the path traced mist keeps the same detail; its light cache is then the traced froxel light.
+
+Limits: overlapping per-pixel volumes are composited in turn, not marched together; transparent surfaces inside the
+distance are drawn over the near mist.
+
+As built (1 Dec): `FogVolume.pixel_distance` (RenderingServer.fog_volume_set_pixel_distance), the MODE_PIXEL variant of
+the fog volume shader (the material's fog() moved into a function both variants call), the light cache written by the
+froxel density pass (every froxel within the distance is lit, as the march needs light where the froxels now hold no
+density). Steps are cosine spaced over the clipped segment (dense at the camera and at the surface the ray ends on,
+where a ground layer lies), 8 to 48, jittered per pixel and frame by interleaved gradient noise (Jimenez 2014) for TAA.
+`WeatherMap3D.ground_mist_pixel_distance` 3000 m (the whole mist: the step count does not grow with the distance, so
+the cost is per pixel, not per metre).
+
+The march showed what the froxels hid: the bank field's lognormal tail (8 times its mean at the 99th percentile) drew
+the tops as cones up to 16 m. A shallow fog lies under the surface inversion that cooled it (Stull 1988), so the field
+now sets where the mist lies and a bank is flat topped: rising over its edge to 0.75 of the depth, to 1.25 where the
+field is four times its mean, scaled to keep the mean depth (0.452, numpy over the noise). No measured profile of
+bank tops was found.
