@@ -757,6 +757,9 @@ private:
 	bool valley_fog = true;
 	float valley_fog_density = 0.02f; // 1/m: about 200 m visibility inside (Koschmieder 3.9 / V)
 	float valley_fog_multiple_scatter = 1.0f; // scale of the multiple-scattering light added inside
+	// The higher octaves' share of the scattered light: Wrenninge et al. 2013 scale the scattering by a per octave
+	// (a <= b keeps energy; 0.5 their example), summed from the second octave on: a / (1 - a) = 1.
+	static constexpr float VALLEY_FOG_MS_OCTAVES = 1.0f;
 	Vector<float> cell_valley_fog; // m of fog over the cell's ground
 	float valley_fog_max = 0.0f; // m, the deepest this update (0: none)
 	Vector2 valley_fog_span; // the fog's lowest ground and highest top, m
