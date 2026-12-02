@@ -20,6 +20,7 @@
 
 #ifdef MODULE_ROCKS_ENABLED
 
+#include "physx_dust_optics.h"
 #include "physx_flow_3d.h"
 #include "physx_flow_emitter_3d.h"
 
@@ -63,8 +64,8 @@ void PhysXRockDust3D::_build() {
 	// Pale and translucent: mineral dust scatters most of the light it catches (single-scattering albedo above 0.9),
 	// so it reads light grey in the sun and soft at its edges, not as a dark smoke.
 	flow->set_smoke_density(1.5f);
-	flow->set_scattering_strength(3.0f);
-	flow->set_smoke_color(dust_color);
+	flow->set_scattering_strength(1.0f); // 1 keeps raster and the path tracer alike (3 lit the raster dust only)
+	physx_apply_dust_optics(flow, dust_color); // the weather's measured dust albedo and asymmetry, dust_color a tint
 	flow->set_collide_with_bodies(true);
 	flow->set_collision_range(10.0f);
 	flow->set_terrain_floor(true);
@@ -117,9 +118,7 @@ void PhysXRockDust3D::set_dust_heaviness(float p_v) {
 
 void PhysXRockDust3D::set_dust_color(const Color &p_c) {
 	dust_color = p_c;
-	if (flow) {
-		flow->set_smoke_color(p_c);
-	}
+	physx_apply_dust_optics(flow, dust_color);
 }
 
 int PhysXRockDust3D::get_active_sources() const {
