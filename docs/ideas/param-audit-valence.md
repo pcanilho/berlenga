@@ -136,3 +136,9 @@ Rain", drum.lib.umd.edu 1903/19397) is the full LIF study behind the 2016 abstra
   measured aggregate for the roughness split, still to read in full.
 - Radar sees the rain field's crowns, stalks, craters and secondary droplets strongly and the rings ahead of it
   weakly, the same ranking as the optics here: single rings are faint, the splash features are what show.
+- The rings one sees are the big drops'. Marshall-Palmer at 10 mm/h gives about 130 impacts per m2 per second of 2-3 mm
+  drops, 12 of 3-4 mm and 1 of 4-8 mm; by momentum their rings stand 0.05, 0.19 and 0.56 mm at 0.8 s. The shader
+  drew everything above 2 mm at one mean size (2.4 mm), which hid the tail. Split into 2-3, 3-4 and 4-8 mm classes
+  (0.5-1 mm rings, under a micrometre, now only roughen): the rings show in the rain bench, with the derived train's
+  many crests. Height above 2.8 mm is extrapolated by Craeye's two-size ratio (momentum^1.15); Le Mehaute's theory
+  (momentum^1) gives 0.18 and 0.45 mm, within 20%. Cost: four drawn classes instead of three.
