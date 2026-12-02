@@ -294,12 +294,26 @@ jobs:
           (cd pkg && zip -9 -r "../berlenga-linux-${{ matrix.arch }}-$short.zip" .)
           echo "- $bin: $(sha256sum bin/$bin | cut -d' ' -f1)" > hashes-linux-${{ matrix.arch }}.md
 
+      - name: GDExtension API files
+        # The API description godot-cpp and godot-rust build against, with every Berlenga class.
+        # Same on every platform, so one runner dumps it.
+        if: matrix.arch == 'x86_64'
+        run: |
+          short=$SHORT
+          mkdir api && cd api
+          ../bin/godot.linuxbsd.editor.x86_64 --headless --dump-extension-api --dump-gdextension-interface
+          ../bin/godot.linuxbsd.editor.x86_64 --headless --dump-gdextension-interface-json
+          ls extension_api.json gdextension_interface.h gdextension_interface.json
+          python3 ../.github/scripts/extension_api_check.py extension_api.json || echo "::warning::extension_api.json has entries godot-rust rejects (see above)."
+          zip -9 "../berlenga-gdextension-api-$short.zip" extension_api.json gdextension_interface.h gdextension_interface.json
+
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}
           path: |
             berlenga-linux-*.zip
+            berlenga-gdextension-api-*.zip
             hashes-linux-*.md
 
   # Export templates for Windows x86_64 and Linux x86_64/arm64, debug and release, with the same
