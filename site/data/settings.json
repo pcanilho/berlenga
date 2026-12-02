@@ -2026,6 +2026,19 @@
    "topic": "Placement"
   },
   {
+   "name": "Survey species mix",
+   "settings": [
+    "SpeciesMix",
+    "PlantSpecies.patch_scale",
+    "patch_cover"
+   ],
+   "note": "",
+   "what": "each species grows on the share of the ground a vegetation survey finds it on, in patches of its measured size, instead of evenly; `get_placed_frequencies()` checks a field against the survey.",
+   "page": "vegetation",
+   "title": "Vegetation",
+   "topic": "Placement"
+  },
+  {
    "name": "Density masks",
    "settings": [
     "density_mask",
