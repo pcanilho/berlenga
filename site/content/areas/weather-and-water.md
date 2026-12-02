@@ -50,4 +50,5 @@ setup:
   - "Add a `WeatherMap3D` to the scene."
   - "Set the date and climate; the season follows."
   - "Add a sky with `WeatherSkyMaterial`, a `SnowCover3D` or water nodes as needed; each reads the same map."
+share: "sky-clouds.jpg"
 ---

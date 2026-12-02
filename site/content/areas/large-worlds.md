@@ -38,4 +38,5 @@ setup:
   - "Add a `Landscape3D` with its source set to the terrain generator."
   - "Turn on `VegetationField3D.streaming`."
   - "Pick a level under `rendering/quality/level`."
+share: "home-coast.jpg"
 ---

@@ -3,6 +3,7 @@ title: "Physics (PhysX 5)"
 weight: 110
 group: "PhysX and characters"
 summary: "PhysX 5 alongside Jolt: cloth, tearing, destruction, path-traced smoke, lit smoke in raster."
+share: "physx-campfire.jpg"
 ---
 
 ![PhysX, path traced: cloth flag in wind, a Blast wall broken by a ball, rigid crates, Flow smoke lit by a lamp](media/physx-pathtraced.webp)

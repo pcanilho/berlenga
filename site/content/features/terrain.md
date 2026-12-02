@@ -3,6 +3,7 @@ title: "Terrain"
 weight: 50
 group: "Terrain, rock and plants"
 summary: "Mountain ranges raised and eroded per seed, with rivers, coasts, lakes, ground material and prints."
+share: "terrain-coast-guide.jpg"
 ---
 
 ## Generation

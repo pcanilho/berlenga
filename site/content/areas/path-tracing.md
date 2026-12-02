@@ -45,4 +45,5 @@ setup:
   - "Select the scene's `Environment` and turn on `pathtracing_enabled`."
   - "For Ray Reconstruction, set the viewport's `scaling_3d_mode` to DLSS and add the DLSS libraries next to the editor (Windows)."
   - "Raise `pathtracing_samples_per_pixel` and `pathtracing_max_bounces` for stills."
+share: "home-lights.jpg"
 ---
