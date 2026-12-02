@@ -2,7 +2,7 @@
 title: "Terrain"
 weight: 50
 group: "Terrain, rock and plants"
-summary: "Mountain ranges raised and eroded per seed, with geology, river networks, coasts and lakes; non-destructive height brushes; terrain data maps."
+summary: "Mountain ranges raised and eroded per seed, with rivers, coasts, lakes, ground material and prints."
 ---
 
 ## Generation
