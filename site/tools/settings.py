@@ -16,8 +16,14 @@ def clean(t):
     t = re.sub(r'\[([A-Z]\w+)\]', r'\1', t)
     t = re.sub(r'\[/?[a-z]+[^\]]*\]', '', t)
     t = ' '.join(t.split())
-    m = re.match(r'(.+?[.!?])(\s|$)', t)
-    return m.group(1) if m else t
+    # First sentence: stop at . ! ? before a capital or the end, but not
+    # inside brackets or after "et al." / "e.g." / "i.e.".
+    for m in re.finditer(r'[.!?](?=\s+[A-Z`]|$)', t):
+        head = t[:m.end()]
+        if head.count('(') > head.count(')') or re.search(r'(et al|e\.g|i\.e)\.$', head):
+            continue
+        return head
+    return t
 
 def slug(s):
     return re.sub(r'[^a-z0-9]+', '-', s.lower()).strip('-')
@@ -32,6 +38,8 @@ for p in sorted(FEAT.glob('*.md'), key=weight):
     if p.name == '_index.md':
         continue
     text = p.read_text()
+    if re.search(r'^settings:\s*false', text, re.M):
+        continue  # catalogue pages list names, not settings
     title = re.search(r'^title:\s*"(.+?)"', text, re.M).group(1)
     pages[p.stem] = (title, text)
     topic = ''

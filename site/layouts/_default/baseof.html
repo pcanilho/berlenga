@@ -7,16 +7,18 @@
 <meta name="description" content="{{ with .Description }}{{ . }}{{ else }}{{ with .Params.summary }}{{ . }}{{ else }}{{ site.Params.description }}{{ end }}{{ end }}">
 <meta name="color-scheme" content="light dark">
 {{ $desc := or .Params.summary .Description site.Params.description }}
-{{ $img := "media/berlenga-social.png" }}
+{{ $img := "media/berlenga-social.png" }}{{ $iw := 1280 }}{{ $ih := 640 }}{{ $it := "image/png" }}
+{{ $own := "" }}{{ with .Params.share }}{{ $own = printf "media/%s" . }}{{ end }}{{ if $own }}{{ else if eq .Section "areas" }}{{ with index (.Params.rows | default slice) 0 }}{{ $own = printf "media/%s" .img }}{{ end }}{{ else if not .IsHome }}{{ range findRE `media/[a-z0-9-]+\.jpg` .RawContent }}{{ if not $own }}{{ with resources.Get . }}{{ $a := div (float .Width) .Height }}{{ if and (ge .Width 600) (ge $a 1.3) (le $a 2.5) }}{{ $own = .Name }}{{ end }}{{ end }}{{ end }}{{ end }}{{ end }}
+{{ with $own }}{{ with resources.Get . }}{{ $ar := div (float .Width) .Height }}{{ if and (ge .Width 600) (ge $ar 1.3) (le $ar 2.5) }}{{ $img = $own }}{{ $iw = .Width }}{{ $ih = .Height }}{{ $it = "image/jpeg" }}{{ end }}{{ end }}{{ end }}
 <link rel="canonical" href="{{ .Permalink }}">
 <meta property="og:title" content="{{ if .IsHome }}{{ site.Title }}{{ else }}{{ .Title }} · {{ site.Title }}{{ end }}">
 <meta property="og:description" content="{{ $desc }}">
 <meta property="og:url" content="{{ .Permalink }}">
 <meta property="og:image" content="{{ $img | absURL }}">
-<meta property="og:image:type" content="image/png">
-<meta property="og:image:width" content="1280">
-<meta property="og:image:height" content="640">
-<meta property="og:image:alt" content="Berlenga: path tracing for large open worlds">
+<meta property="og:image:type" content="{{ $it }}">
+<meta property="og:image:width" content="{{ $iw }}">
+<meta property="og:image:height" content="{{ $ih }}">
+<meta property="og:image:alt" content="{{ if eq $it "image/png" }}Berlenga: path tracing for large open worlds{{ else }}{{ .Title }}{{ end }}">
 <meta property="og:site_name" content="{{ site.Title }}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="{{ $img | absURL }}">
@@ -29,14 +31,12 @@
 <link rel="apple-touch-icon" href="{{ "apple-touch-icon.png" | relURL }}">
 <meta name="theme-color" content="#fbfcfd" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0b0c0e" media="(prefers-color-scheme: dark)">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="preload" href="{{ "fonts/inter-latin-260c81.woff2" | relURL }}" as="font" type="font/woff2" crossorigin>
 {{ $css := resources.Get "site.css" | minify | fingerprint }}
 <link rel="stylesheet" href="{{ $css.RelPermalink }}">
 <link rel="stylesheet" href="{{ "pagefind/pagefind-ui.css" | relURL }}">
 </head>
-<body{{ if .IsHome }} class="home"{{ end }}>
+<body{{ if .IsHome }} class="home"{{ else if eq .Section "areas" }} class="area-page"{{ end }}>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <button class="iconbtn menu" aria-label="Open menu" aria-expanded="false" data-menu>

@@ -1,8 +1,8 @@
 ---
 title: "Snow"
-weight: 75
-group: "World"
-summary: "A snowpack from the weather map that falls, settles, melts, slides and drifts; deep snow with tracks; baked winters and cornices."
+weight: 86
+group: "Weather and water"
+summary: "A snowpack from the weather that falls, settles, melts, slides and drifts, with tracks and cornices."
 ---
 
 ## Snowpack

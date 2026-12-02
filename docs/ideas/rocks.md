@@ -1736,3 +1736,23 @@ mean b/a 0.83, c/b 0.53, c/a 0.44, 77% Zingg discs (60 shapes each). Granite fra
 1.45 times thicker (RK_GRANITE_FRAGMENT_A, _C): b/a 0.76, c/b 0.66, c/a 0.50, about a third discs and the rest equant,
 blades and rods. Basalt already sat there (b/a 0.78, c/b 0.68); limestone, sandstone and slate stay platy along their
 beds and cleavage. The rocks bench --test checks the granite means within 0.07 of the measured ones.
+
+## Falls that start in the hill (1 Dec)
+
+A ledge slab sank 147 m and a 1462 t loosed block reached 16.8 m/s from a 3.4 m drop. Both had the same cause:
+placement, not the cut. Chunks of the falling part started with their middles under the ground. The heightfield
+is one-sided with no thickness, so a body whose middle starts under it falls through.
+
+- **Ledges.** Every chunk whose middle starts in the ground is anchored (`PhysXDestructible3D.anchored_chunks`,
+  fork 7fa8d95e). An island holding one stays where it lies, as rock still in the hill is held by it. A slab
+  falls only if some piece out past the root crack holds no anchored chunk. Refusing slabs instead refused all
+  40 of the bench world's biggest.
+- **Loosed cliff blocks.** After the ellipsoid clearance, the block is moved out along the face normal until no
+  chunk's middle starts in the ground (up to 8 passes).
+- **Bench.**
+  - Now runs on PhysX, like the other benches.
+  - The fall's "under the ground" count uses each piece's centre; the transform origin is the shared mesh origin.
+  - Top speed comes from the bodies' own velocities.
+  - The ground-detail streaming check pauses the Flow dust left by earlier falls. Its plumes cost seconds a frame
+    on a software GPU, and the 180 s budget ran out after 58 frames.
+  - New flags: `--ledge-at=x,z`, `--test-parts`, and `--test-ground-detail`.

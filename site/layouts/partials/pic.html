@@ -1,0 +1,17 @@
+{{- /* An image from docs/media with WebP copies at smaller widths; the
+     original stays as src for the lightbox and old browsers.
+     Args: src ("media/x.jpg"), alt, sizes, eager, class */ -}}
+{{- $src := .src -}}{{- $alt := .alt -}}
+{{- $sizes := .sizes | default "(max-width: 860px) 100vw, 720px" -}}
+{{- $r := resources.Get (strings.TrimPrefix "/" $src) -}}
+{{- if and $r (in (slice "image/jpeg" "image/png") $r.MediaType.Type) -}}
+  {{- $set := slice -}}
+  {{- range slice 480 800 1200 1600 -}}
+    {{- if lt . $r.Width -}}{{- $w := $r.Resize (printf "%dx webp" .) -}}{{- $set = $set | append (printf "%s %dw" $w.RelPermalink .) -}}{{- end -}}
+  {{- end -}}
+  {{- $full := $r.Resize (printf "%dx webp" $r.Width) -}}
+  {{- $set = $set | append (printf "%s %dw" $full.RelPermalink $r.Width) -}}
+<img src="{{ $src | relURL }}" srcset="{{ delimit $set ", " }}" sizes="{{ $sizes }}" width="{{ $r.Width }}" height="{{ $r.Height }}" alt="{{ $alt }}"{{ with .class }} class="{{ . }}"{{ end }}{{ if not .eager }} loading="lazy"{{ end }} decoding="async" data-full="{{ $src | relURL }}">
+{{- else -}}
+<img src="{{ $src | relURL }}" alt="{{ $alt }}"{{ with .class }} class="{{ . }}"{{ end }}{{ if not .eager }} loading="lazy"{{ end }} decoding="async">
+{{- end -}}

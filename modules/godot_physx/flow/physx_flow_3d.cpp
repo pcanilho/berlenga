@@ -154,10 +154,12 @@ void PhysXFlow3D::_rt_step() {
 	if (!FlowBackend::grid_step(grid, st.time, st.delta, st.settings, st.emitters.ptr(), (int)st.emitters.size())) {
 		return;
 	}
-	const bool full = FlowBackend::grid_active_blocks(grid) >= (uint32_t)max_blocks;
+	const uint32_t active = FlowBackend::grid_active_blocks(grid);
+	const bool full = active >= (uint32_t)max_blocks;
 	const double step_ms = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	MutexLock lock(step_mutex);
 	stat_step_ms = step_ms;
+	stat_active_blocks = active;
 	blocks_full = blocks_full || full;
 	if (st.readback) {
 		_read_back();
@@ -329,8 +331,8 @@ void PhysXFlow3D::_fill_scatter_shadows(LocalVector<FlowScatterRD::Light> &r_lig
 
 bool PhysXFlow3D::prepare_traced() {
 	traced_this_frame = false;
-	if (grid == nullptr) {
-		return false;
+	if (grid == nullptr || idle.is_set()) {
+		return false; // idle: no gas to trace
 	}
 	FlowBackend::ScatterSource source;
 	if (!FlowBackend::grid_prepare_rd(grid, &source)) {
@@ -412,6 +414,9 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 			FlowBackend::grid_render_rd_finish(grid);
 		}
 		return;
+	}
+	if (idle.is_set()) {
+		return; // no gas to draw
 	}
 	LocalVector<FlowScatterRD::Light> lights;
 	if (light_scattering) {
@@ -1336,6 +1341,20 @@ void PhysXFlow3D::_step(double p_delta) {
 	LocalVector<FlowBackend::Emitter> emitters;
 	AABB emitter_bounds;
 	_gather_emitters(emitters, emitter_bounds);
+	{
+		// Nothing to simulate: no source this frame, no gas left (every block freed), no step still queued.
+		bool empty = emitters.is_empty();
+		if (empty) {
+			MutexLock lock(step_mutex);
+			empty = stat_active_blocks == 0 && steps->queue.is_empty();
+		}
+		if (empty) {
+			idle.set();
+			sim_time += p_delta;
+			return;
+		}
+		idle.clear();
+	}
 	draw_center = emitters.is_empty() ? get_global_position() : emitter_bounds.get_center();
 	{
 		// Heat shimmer only where an emitter brings heat (or fuel to burn): dust and mist skip the pass.
@@ -1491,6 +1510,19 @@ void PhysXFlow3D::_read_back() {
 	}
 }
 
+void PhysXFlow3D::clear_gas() {
+	if (grid == nullptr) {
+		return;
+	}
+	_stop();
+	{
+		MutexLock lock(step_mutex);
+		steps->queue.clear();
+		stat_active_blocks = 0;
+	}
+	_start();
+}
+
 void PhysXFlow3D::set_max_blocks(int p_v) {
 	p_v = CLAMP(p_v, 64, 16384);
 	if (p_v == max_blocks) {
@@ -1599,6 +1631,7 @@ Dictionary PhysXFlow3D::get_stats() const {
 		d["frame_completed"] = completed;
 		d["active_blocks"] = FlowBackend::grid_active_blocks(grid);
 	}
+	d["idle"] = idle.is_set();
 	d["corridors"] = corridor_clusters;
 	return d;
 }
@@ -1839,6 +1872,7 @@ void PhysXFlow3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_smoke_buoyancy"), &PhysXFlow3D::get_smoke_buoyancy);
 	ClassDB::bind_method(D_METHOD("set_cooling_rate", "rate"), &PhysXFlow3D::set_cooling_rate);
 	ClassDB::bind_method(D_METHOD("get_cooling_rate"), &PhysXFlow3D::get_cooling_rate);
+	ClassDB::bind_method(D_METHOD("clear_gas"), &PhysXFlow3D::clear_gas);
 	ClassDB::bind_method(D_METHOD("set_smoke_fade", "fade"), &PhysXFlow3D::set_smoke_fade);
 	ClassDB::bind_method(D_METHOD("get_smoke_fade"), &PhysXFlow3D::get_smoke_fade);
 	ClassDB::bind_method(D_METHOD("set_allocation_smoke", "smoke"), &PhysXFlow3D::set_allocation_smoke);
