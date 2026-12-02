@@ -1936,18 +1936,92 @@ func _wetland_species() -> Array:
 
 # Stand-in trees (trunk and a crown blob) until stage 3b grows real ones: they only cast the shade.
 # The bamboo shot's coppice across the meadow (see the eye search): its own field, placed once the view is known.
-func _far_oaks(eye: Vector2, fw: Vector2, rt: Vector2) -> void:
-	# The coppice's discs, picked in the frame: the reference's oaks stand centre-right across the meadow, 20 to 45 m
-	# out. Each target is a fraction of the frame's width; its disc is the nearest open meadow (no bamboo: the groves'
-	# culms keep other trees off their ground) on the ground, off the pond's shore, 10 m from the others. The ground
-	# runs past the groves' map (GROUND), so the coppice gets its own map over the whole of it.
+# The ground's own data map over the whole ground (GROUND runs past the groves' map), for what stands past it.
+func _ground_map() -> TerrainDataMap3D:
+	if has_node("GroundMap"):
+		return get_node("GroundMap")
 	var fm := TerrainDataMap3D.new()
-	fm.name = "FarMap"
+	fm.name = "GroundMap"
 	fm.size = maxf(SIZE, GROUND)
 	fm.resolution = int(fm.size)
 	fm.water_sources = [] if river else [NodePath("../Pond")]
 	add_child(fm)
 	fm.bake()
+	return fm
+
+# Plants close by (Paulo, 2 Dec: "some closer vegetation", kept with round 16's bamboo tree line): the survey's
+# upright plants (silver grass, mugwort, paspalum, goldenrod, the species the meadow's mix already holds, at its own
+# spacings and sizes) in small patches 1.5 to 3 m off in the frame's open right side, where the eye's own patches left
+# none. Their own field and map: the eye stands at the groves' map's edge. Patch sizes and places drawn.
+func _near_plants() -> void:
+	var b3 := cam.global_transform.basis
+	var fw := Vector2(-b3.z.x, -b3.z.z).normalized()
+	var rt := Vector2(b3.x.x, b3.x.z).normalized()
+	var eye := Vector2(cam.global_position.x, cam.global_position.z)
+	var ups := []
+	for sp in cover.biome.species:
+		if (sp as PlantSpecies).has_meta("near_upright"):
+			ups.append(sp)
+	# [ahead, right, radius] per species in the list's order (silver grass, mugwort, paspalum, goldenrod).
+	# The portrait frame is 22 degrees each side of the view: a point stays in it while right / ahead < 0.41. Within
+	# about 3 m: the ground falls away ahead of this eye, so the cut plants (0.4 to 0.9 m) only stand over the skyline,
+	# against the sky as in the clip, close by; further out they sink into the dark sward unseen (tried 2 to 6 m).
+	var discs := [[[2.2, 0.5, 1.5], [3.2, 1.0, 1.5]], [[1.5, 0.3, 0.9]], [[1.8, 0.6, 0.8]], [[2.6, 0.7, 0.9]]]
+	var species := []
+	for i in mini(ups.size(), discs.size()):
+		var sp: PlantSpecies = (ups[i] as PlantSpecies).duplicate()
+		var anchors := PackedVector3Array()
+		for d in discs[i]:
+			var c: Vector2 = eye + fw * d[0] + rt * d[1]
+			anchors.append(Vector3(c.x, c.y, d[2]))
+		sp.patch_scale = 20.0
+		sp.patch_cover = 0.0
+		sp.drift_scale = 0.0
+		sp.patch_anchors = anchors
+		species.append(sp)
+	var f := VegetationField3D.new()
+	f.name = "NearPlants"
+	f.far_volume = false
+	f.populate_on_ready = false
+	f.tile_size = 4.0
+	var b := Biome.new()
+	b.species = species
+	f.biome = b
+	add_child(f)
+	# Its own small map round the eye: patch_cover 0 still leaves the noise's rare peaks, which over the whole ground
+	# came to hundreds of plants.
+	var nm := TerrainDataMap3D.new()
+	nm.name = "NearMap"
+	nm.size = 16.0
+	nm.resolution = 32
+	nm.water_sources = [] if river else [NodePath("../Pond")]
+	add_child(nm)
+	nm.global_position = Vector3(eye.x + fw.x * 4.0, 0.0, eye.y + fw.y * 4.0)
+	nm.bake()
+	f.data_map = f.get_path_to(nm)
+	f.populate()
+	var counts := []
+	for i in species.size():
+		counts.append(f.get_placements(i).size())
+	print("GRASS_BAMBOO_NEAR plants by the eye (silver grass, mugwort, paspalum, goldenrod): %s" % [counts])
+	if species.size() > 0 and f.get_placements(0).size() > 0:
+		var p0: Vector3 = f.get_placements(0)[0]
+		print("GRASS_BAMBOO_NEAR first silver grass at %s (ground %.2f), on screen %s, eye %s" % [p0, height(p0.x, p0.z), cam.unproject_position(p0 + Vector3(0, 0.3, 0)).round(), cam.global_position])
+	for _w in 25:
+		await get_tree().process_frame
+	var mmi := 0
+	var inst := 0
+	for ch in f.find_children("*", "MultiMeshInstance3D", true, false):
+		mmi += 1
+		inst += (ch as MultiMeshInstance3D).multimesh.instance_count if (ch as MultiMeshInstance3D).multimesh else 0
+	print("GRASS_BAMBOO_NEAR drawn: %d multimeshes, %d instances, field visible %s" % [mmi, inst, f.is_visible_in_tree()])
+
+func _far_oaks(eye: Vector2, fw: Vector2, rt: Vector2) -> void:
+	# The coppice's discs, picked in the frame: the reference's oaks stand centre-right across the meadow, 20 to 45 m
+	# out. Each target is a fraction of the frame's width; its disc is the nearest open meadow (no bamboo: the groves'
+	# culms keep other trees off their ground) on the ground, off the pond's shore, 10 m from the others. The ground
+	# runs past the groves' map (GROUND), so the coppice gets its own map over the whole of it.
+	var fm := _ground_map()
 	# Where a point falls across the frame (0 left, 1 right), from the camera's own basis and vertical field of view.
 	var vs: Vector2 = cam.get_viewport().get_visible_rect().size
 	var half_w: float = tan(deg_to_rad(cam.fov * 0.5)) * vs.x / vs.y
@@ -3603,7 +3677,9 @@ func _process(dt: float) -> void:
 											var uang: float = rad_to_deg(atan2(urel.dot(right), uah))
 											if uah > 0.5 and urel.length() > 1.0 and urel.length() < 6.0 and uang > split and uang < half_w:
 												near_up += 1
-								var score: float = minf(cover_left, 1.0) * 100.0 + minf(far, 30) + minf(near_up, 10)
+								# The upright plants near the eye are counted, not scored: weighed in, they moved the eye off the
+								# bamboo wall (round 18); _near_plants() sets them by the eye instead.
+								var score: float = minf(cover_left, 1.0) * 100.0 + minf(far, 30)
 								# The meadow rises to the right: in the clip (frame r0330) the sward's skyline climbs from
 								# 318 px at the frame's centre to 290 px at its right edge, 3.5 degrees over the 22 degrees
 								# out to it. The ground's own skyline here, 2 to 60 m out, against that rise.
@@ -3629,7 +3705,10 @@ func _process(dt: float) -> void:
 									best_rise = rise
 					print("GRASS_BAMBOO_FRAME left-wall cover score %.0f, skyline rise to the right %.1f deg (clip 3.5), %d upright plants 1-6 m off on the right" % [best_score, best_rise, best_near])
 					print("GRASS_BAMBOO_EDGE %d culms of a grove across the meadow" % best_far)
-					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.5, at2.y)
+					# The lens 0.35 m up, down in the sward (its leaves arch over to 0.3 to 0.45 m): at 0.5 m it looked over
+					# the leaf tips, and the ground falling away ahead of this spot hid the plants close by in the dark sward
+					# (round 19, tried); the clip's near leaves stand over its skyline. The spot is still chosen at 0.5 m.
+					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.35, at2.y)
 					cam.look_at(cam.global_position + Vector3(look2.x, 0.22 * 1.044, look2.y))
 					# The mist lies in the meadow round the eye (its height from the ground there, not the map's centre).
 					var wenv := cam.get_world_3d().environment
@@ -3672,6 +3751,8 @@ func _process(dt: float) -> void:
 						# Off by default: Paulo prefers the open horizon (2 Dec); GRASS_DIAG=oaks puts the coppice in.
 						if OS.get_environment("GRASS_DIAG").contains("oaks"):
 							_far_oaks(Vector2(cam.global_position.x, cam.global_position.z), fw, rt)
+						if not OS.get_environment("GRASS_DIAG").contains("nonear"):
+							_near_plants()
 						var sd := fw * cos(deg_to_rad(sun_right)) + rt * sin(deg_to_rad(sun_right))
 						sun_node.rotation_degrees = Vector3(-sun_elev, rad_to_deg(atan2(sd.x, sd.y)), 0)
 						print("GRASS_BAMBOO_SUN %.0f deg up, %.0f deg right of the view" % [sun_elev, sun_right])
