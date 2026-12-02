@@ -8,6 +8,11 @@ enableRobotsTXT = true
 description = "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics."
 tagline = "Path tracing and procedural natural worlds"
 repo = "https://github.com/pcanilho/berlenga"
+groups = ["Path tracing", "Terrain, rock and plants", "Weather and water", "Large worlds", "PhysX and characters"]
+
+[imaging]
+quality = 86
+resampleFilter = "lanczos"
 
 [markup.goldmark.renderer]
 unsafe = true
@@ -27,6 +32,9 @@ target = "static"
 [[module.mounts]]
 source = "../docs/media"
 target = "static/media"
+[[module.mounts]]
+source = "../docs/media"
+target = "assets/media"
 [[module.mounts]]
 source = "../misc/dist/linux/berlenga.svg"
 target = "static/berlenga.svg"

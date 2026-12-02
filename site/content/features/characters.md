@@ -1,7 +1,7 @@
 ---
 title: "Characters"
-weight: 96
-group: "Simulation"
+weight: 114
+group: "PhysX and characters"
 summary: "Procedural gaze and foot placement on deforming ground, spring followers."
 ---
 
