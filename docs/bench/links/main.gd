@@ -4021,8 +4021,8 @@ func _ground_color_tests() -> void:
 	var a_snow_far: Color = g.albedo_at(Vector3(5000, 0, 5000))
 	var a_bare: Color = g.albedo_at(Vector3(-absf(flat_p.x) - 1.0, 0, flat_p.z))
 	WorldContracts.set_snow(null)
-	# Porosity 0.5: soaked keeps mix(1, 0.2, 0.5) = 0.6 of the dry albedo.
-	_check("ground colour: rain darkens it by porosity (0.6 of dry soaked at porosity 0.5), snow covers it with its albedo, snow beyond the terrain answers alone", is_equal_approx(a_wet.r, a_flat.r * 0.6) and is_equal_approx(a_snow.r, 0.7) and is_equal_approx(a_snow.b, 0.7) and a_snow.a == 1.0 and is_equal_approx(a_snow_far.r, 0.7) and a_snow_far.a == 1.0 and a_bare.a == 1.0 and a_bare.r < 0.6, "wet %s (dry %s), snow %s, snow past the terrain %s, bare %s" % [a_wet, a_flat, a_snow, a_snow_far, a_bare])
+	# Porosity 0.5 wets through: soaked, a (1 - p) / (1 - p a) with p = 0.475 (Lekner and Dorf 1988).
+	_check("ground colour: rain darkens it (Lekner and Dorf 1988), snow covers it with its albedo, snow beyond the terrain answers alone", absf(a_wet.r - a_flat.r * 0.525 / (1.0 - 0.475 * a_flat.r)) < 1e-4 and is_equal_approx(a_snow.r, 0.7) and is_equal_approx(a_snow.b, 0.7) and a_snow.a == 1.0 and is_equal_approx(a_snow_far.r, 0.7) and a_snow_far.a == 1.0 and a_bare.a == 1.0 and a_bare.r < 0.6, "wet %s (dry %s), snow %s, snow past the terrain %s, bare %s" % [a_wet, a_flat, a_snow, a_snow_far, a_bare])
 	tm = null
 	gen.queue_free()
 	await _ground_color_meadow_tests()

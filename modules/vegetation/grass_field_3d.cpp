@@ -1119,8 +1119,6 @@ void fragment() {
 	rough = sqrt(clamp(rough * rough + spread, 0.0, 1.0));
 	rough = mix(rough, max(rough, 0.85), far_t);
 	spec *= mix(1.0, 0.6, far_t);
-	// Wet (Lagarde 2013, low porosity): a little darker and glossier.
-	float wet_factor = mix(1.0, 0.2, 0.25);
 	// Fire: charred stubble with ash flecks, its top glowing in the burning band. Read at this point (the path
 	// tracer reruns vertex() for a merged MultiMesh with the field's transform).
 	vec2 fire_xz = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz;
@@ -1147,7 +1145,8 @@ void fragment() {
 	// Under the snow surface the blade is the snow's (the pack's albedo stands for it).
 	c = mix(c, vec3(0.85), v_snow);
 	rough = mix(rough, 0.7, v_snow);
-	ALBEDO = c * mix(1.0, wet_factor, v_wet * (1.0 - frost_c));
+	// Darkening: Lekner and Dorf 1988 (weather_wetness_apply()), porosity 0.25 wetting half the blade.
+	ALBEDO = mix(c, c * 0.525 / (1.0 - 0.475 * c), 0.5 * v_wet * (1.0 - frost_c));
 	ROUGHNESS = rough * mix(1.0, 0.4, v_wet * (1.0 - frost_c));
 	SPECULAR = spec;
 	BACKLIGHT = ALBEDO * back;
@@ -1810,7 +1809,7 @@ void fragment() {
 	float wet_c = v_wet * (1.0 - frost_c);
 	// Under the snow surface the blade is the snow's (the pack's albedo stands for it).
 	c = mix(c, vec3(0.85), v_snow);
-	ALBEDO = c * mix(1.0, wet_factor, wet_c);
+	ALBEDO = mix(c, c * 0.525 / (1.0 - 0.475 * c), 0.5 * wet_c); // Lekner and Dorf 1988, as above
 	ROUGHNESS = mix(mix(mix(mix(0.55, 0.75, v_trod) * mix(1.0, wet_factor, 0.5 * wet_c) * mix(1.0, 0.4, wet_c), 0.85, mud_c), 0.95, smoothstep(0.0, 0.5, v_burn)), 0.85, frost_c);
 	ROUGHNESS = mix(ROUGHNESS, 0.7, v_snow);
 	// Cut hay lying face up: dry and matt, so it does not mirror the sky into a grey-white sheet (the windrows of the
