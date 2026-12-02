@@ -1,1 +1,0 @@
-- Weather: puddles hold the measured depression storage of a sloped surface (Wallingford Procedure, 0.071 mm / sqrt(slope)) instead of a cut-off between 8 and 20 degrees, so steep faces keep a thin film and flat ones pool deeper (WeatherMap3D `depression_storage`).

@@ -1,1 +1,0 @@
-- Rain: raindrop rings are the linear-theory wave train of a drop's crater (Cauchy-Poisson with surface tension), sized to Craeye et al. 1999's measured ring (0.2 /mm, 6 cm wide, 0.1 mm at 0.8 s), with short capillary ripples running ahead; the few large drops (3-8 mm) of the Marshall-Palmer spectrum get their own classes, and their taller rings are the ones that show.
