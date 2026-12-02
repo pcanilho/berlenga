@@ -32,6 +32,8 @@ def releases():
     rows = git('for-each-ref', '--sort=-creatordate', '--format=%(refname:short) %(creatordate:short)', 'refs/tags/build-*')
     return [tuple(l.split()) for l in rows.splitlines() if l.strip()]
 
+RENAMED = {'other': 'quality-and-performance'}  # old page names, so a rename is not news
+
 LINE = re.compile(r'^(\s*)- \*\*(.+?)\*\*(.*)$')
 
 _blobs = {}
@@ -56,12 +58,15 @@ def features(ref):
             text = _blobs[blob]
         else:
             text = (ROOT / FEAT / f).read_text()
+        if re.search(r'^settings:\s*false', text, re.M):
+            continue  # catalogue pages list names, not features
         m = re.search(r'^title:\s*"(.+?)"', text, re.M)
         title = m.group(1) if m else f[:-3]
+        page = RENAMED.get(f[:-3], f[:-3])
         for line in text.split('\n'):
             m = LINE.match(line)
             if m and not m.group(1):
-                out[(f[:-3], m.group(2).strip())] = (title, ' '.join(m.group(3).split()))
+                out[(page, m.group(2).strip())] = (title, ' '.join(m.group(3).split()))
     return out
 
 def diff(old, new):
