@@ -518,6 +518,21 @@ float base_at(const State &p_state, Vector2 p_xz) {
 	return b;
 }
 
+// How much of the cover over p_xz a cumulus-type storm (a ridge cumulus, a shower: storm_type under 0.85) raises: its
+// fall-off as cover_type_at's, at full strength.
+float cumulus_storm_share(const State &p_state, Vector2 p_xz) {
+	float c = 0.0f;
+	for (int i = 0; i < p_state.storm_count; i++) {
+		if (p_state.storm_type[i] >= 0.85f) {
+			continue;
+		}
+		const float *s = p_state.storms[i];
+		const float x2 = ((p_xz.x - s[0]) * (p_xz.x - s[0]) + (p_xz.y - s[1]) * (p_xz.y - s[1])) / (s[2] * s[2]);
+		c = MAX(c, MIN(Math::exp(-x2 / (1.6f * 1.6f)) * 4.0f, 1.0f));
+	}
+	return c;
+}
+
 // The lowest and highest base the cells within p_reach of p_xz sit on (each reads base_at at its middle): the map's
 // base, and each storm's own base wherever its levelling reaches (four shield radii, as base_at).
 Vector2 base_range(const State &p_state, Vector2 p_xz, float p_base, float p_reach) {
@@ -1440,7 +1455,9 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 		cell = Math::lerp(1.0f, (1.0f - smoothstep(0.5f * ht, ht, h)) * smoothstep(lift, lift + 0.08f, h) * (0.5f + 0.7f * cv), sc);
 	}
 	const float nd = lay > 0.0f ? Math::lerp(n, (0.5f + 0.5f * n) * cell, lay) : n;
-	const float deck = own * MAX(nd * dome - (1.0f - ct.x), 0.0f) / MAX(ct.x, 0.001f) * base * smoothstep(Math::lerp(0.55f, 0.15f, lay), Math::lerp(0.85f, 0.45f, lay), ct.x);
+	// The cover a ridge cumulus or a shower raises is its cumulus' (cells), not a deck's: read as a deck where it crossed
+	// the deck's threshold it drew a dark stratiform slab under the cumulus (cumulus_storm_share).
+	const float deck = own * MAX(nd * dome - (1.0f - ct.x), 0.0f) / MAX(ct.x, 0.001f) * base * smoothstep(Math::lerp(0.55f, 0.15f, lay), Math::lerp(0.85f, 0.45f, lay), ct.x) * (1.0f - cumulus_storm_share(p_state, Vector2(p_pos.x, p_pos.z)));
 	// Stratocumulus cells dense through their middles (liquid water 0.2 to 0.5 g/m3, extinction about 0.03 to 0.06
 	// per metre; Wood 2012) with a soft thin rim: the linear remap left each cell an even, faint disc.
 	const float deck_sc = sc > 0.0f ? Math::lerp(deck, MIN(deck * 3.0f, 1.0f), sc) : deck;
@@ -2260,6 +2277,23 @@ float wc_wave_extinction(vec3 p, float p_jitter, out float r_lift) {
 // r_profile: the cloud's depth there before erosion, 0 at its edge to 1 at its core (Nubis Cubed's
 // dimensional profile), which the lighting reads for dark edges, the inner glow and the ambient shell.
 // Cumulus as single clouds (cells_at() on the CPU, which explains it).
+// How much of the cover over xz a cumulus-type storm raises (cumulus_storm_share() on the CPU).
+float wc_cumulus_storm_share(vec2 xz) {
+	float c = 0.0;
+	for (int i = 0; i < 8; i++) {
+		if (i >= cloud_storm_count) {
+			break;
+		}
+		if (cloud_storm_type[i] >= 0.85) {
+			continue;
+		}
+		vec4 s = cloud_storms[i];
+		vec2 d = xz - s.xy;
+		c = max(c, min(exp(-dot(d, d) / (s.z * s.z) / (1.6 * 1.6)) * 4.0, 1.0));
+	}
+	return c;
+}
+
 // The lowest and highest base the cells within p_reach of xz sit on (base_range() on the CPU).
 vec2 wc_base_range(vec2 xz, float p_base, float p_reach) {
 	vec2 r = vec2(min(p_base, cloud_base_height), max(p_base, cloud_base_height));
@@ -2464,7 +2498,8 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 		cell = mix(1.0, (1.0 - smoothstep(0.5 * ht, ht, h)) * smoothstep(lift, lift + 0.08, h) * (0.5 + 0.7 * cv), sc);
 	}
 	float nd = lay > 0.0 ? mix(n, (0.5 + 0.5 * n) * cell, lay) : n;
-	float deck = own * max(nd * dome - (1.0 - ct.x), 0.0) / max(ct.x, 0.001) * base * smoothstep(mix(0.55, 0.15, lay), mix(0.85, 0.45, lay), ct.x);
+	// Not under a ridge cumulus or a shower: the cover it raises is its cumulus' (cumulus_storm_share() on the CPU).
+	float deck = own * max(nd * dome - (1.0 - ct.x), 0.0) / max(ct.x, 0.001) * base * smoothstep(mix(0.55, 0.15, lay), mix(0.85, 0.45, lay), ct.x) * (1.0 - wc_cumulus_storm_share(p.xz));
 	deck = sc > 0.0 ? mix(deck, min(deck * 3.0, 1.0), sc) : deck; // dense cell middles, as on the CPU
 	// The shelf: a solid wedge from its lowered base up past the storm's base (shelf_drop() + 400 m), smooth under,
 	// its upper face the noise's (extinction_at() on the CPU).

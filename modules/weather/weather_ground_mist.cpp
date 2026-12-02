@@ -284,7 +284,7 @@ uniform vec2 meander;
 uniform float evolve;
 uniform vec2 wind_dir = vec2(1.0, 0.0);
 uniform float wisps;
-uniform vec3 ms_light;
+uniform float ms_gain = 1.0;
 uniform vec4 near_field; // a near-field mist (VegetationMist3D's fluid): centre x, z, radius; z 0: none
 uniform sampler2D valley_map : filter_linear, repeat_disable; // the valley fog: its top and depth per map cell
 uniform vec4 valley_rect;
@@ -354,10 +354,10 @@ void fog() {
 		e *= 1.0 - smoothstep(2.0, 6.0, texture(valley_map, vuv).g);
 	}
 	DENSITY = density * (body + wisp) * e * step(-1.0, above);
-	ALBEDO = vec3(1.0);
-	// The light scattered many times inside (optical depths of a few), as the valley fog adds it. The froxel pass
-	// multiplies EMISSION by DENSITY itself.
-	EMISSION = ms_light;
+	// Droplets scatter white (single-scatter albedo near 1). The light scattered many times inside (optical depths of a
+	// few) is the froxel's own light (sun through its shadows, sky, GI) carried on by further octaves, as the valley fog
+	// adds it: a gain on the albedo, so it can never outshine what lights it.
+	ALBEDO = vec3(1.0 + ms_gain);
 }
 )";
 
@@ -428,11 +428,7 @@ void WeatherMap3D::_apply_ground_mist(bool p_active, const Vector3 &p_at, float 
 		m->set_shader_parameter("valley_map", valley_fog_texture);
 		m->set_shader_parameter("valley_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y));
 	}
-	{
-		const float sun = sun_known ? MAX(cur_sun_sine, 0.0f) * (1.0f - 0.8f * cur_cloud_cover) : 0.3f;
-		const float ms = valley_fog_multiple_scatter * (0.2f + 1.5f * sun);
-		m->set_shader_parameter("ms_light", Vector3(ms, ms, ms * 1.04f));
-	}
+	m->set_shader_parameter("ms_gain", valley_fog_multiple_scatter * VALLEY_FOG_MS_OCTAVES);
 	// From under the lowest ground to the deepest bank's wisps over the highest.
 	const float bottom = ground_mist_lo - 2.0f;
 	const float top = ground_mist_hi + ground_mist_depth * 4.0f * 3.0f * 2.5f + 2.0f;
