@@ -1309,3 +1309,26 @@ Research and the recommended build: [skyglow.md](skyglow.md).
 - **Bench.** Weather `--view=clouds_wide --cam=0,2,0,0,200,-2000 --shower=0,-1800,500` (new `--shower=x,z[,R]`, aged
   10 min). The shaft is drawn by the same functions in the sky and in the distant-shafts pass over the scene, from
   1.5 km out.
+
+## A storm's shaft leans by the shear, not the wind (2 Dec 2026; the bamboo shot again)
+
+- **Fault.** After the curtain fix the bamboo shot still drew no shaft, and the sky bench showed none under the shot's
+  0.65 deck either.
+- **Cause.** The shafts leaned by the ground wind over the drops' fall speed (7 m/s), so at 7 m/s the drops of a 1.5 km
+  base landed 1.5 km downwind of the cell. In the bamboo view the wind blows toward the eye: the shaft hung from 1.8 km
+  out at the base to 300 m at the ground and crossed the view only above about 42 degrees, out of the frame. It also
+  landed 1.5 km from the rain the ground gets (WeatherMap3D puts a storm's rain under its cell).
+- **Physics.** Each drop falls with the air round it, and the cell rides the steering wind (get_cloud_steering, the
+  log profile at 1 km). Against the cell a drop drifts by the difference between the wind it falls through and the
+  cell's motion, so the trail slopes by the shear alone (Marshall, "Precipitation trajectories and patterns", J.
+  Meteor. 10, 1953). The virga already lean this way (low wind against the mid layer's).
+- **Fix.** New `cloud_storm_slant`: the mean of the log profile from the ground to the base, u10 (ln(H / z0) - 1) /
+  ln(10 / z0), less the steering wind, over 7 m/s. At 7 m/s over grass (z0 0.03 m) with a 1.5 km base the foot
+  trails about 150 m upwind of the cell, so the shaft hangs under its cloud and lands on the ground's rain. Snow keeps
+  its 3.5 times longer trail. `cloud_rain_slant` (the ground wind's, for the virga and the lake bands, which are tied
+  to the ground) is unchanged.
+- **Seen.** Sky bench, the bamboo weather (cover 0.65, type 0.3, scale 15000, sun 12 degrees up), eye 0.42 m up, a
+  500 m shower 1.8 km out: the shaft now stands in the frame and darkens the horizon behind it by about 20%. Looking
+  toward a low sun the air in front glows and the shaft's own light (the sky's light under its shield) is near the
+  darker sky's, so a shower this close reads as a grey veil over the horizon rather than a hard column; a 500 m
+  shower 1.8 km away also spans about 30 degrees of the view.
