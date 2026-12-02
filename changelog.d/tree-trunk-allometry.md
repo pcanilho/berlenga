@@ -1,1 +1,0 @@
-- Trees: trunks follow measured height-diameter data and the uniform-stress stem form, so stems are no thicker than real trees of their height and age, and leaders no longer whip; most trees now sway at the frequencies measured for their size.
