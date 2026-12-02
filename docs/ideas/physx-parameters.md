@@ -454,3 +454,18 @@ engine's video counters.
   1024 blocks and cut off before; 609 at most after (corridor from the source's own extent + 2 m, boxes merged only
   when they mostly overlap, wind boxes reserve nothing with reserve_blocks off).
 - Not changed: max_blocks 1024 for rock dust (609 leaves room for a busier fall); the 12 s corridor lead.
+
+Retest on the showcase (828c886a, 2 Dec evening) still cut off, twice:
+- At load, before any rock fell: PhysXRiver3D's waterfall mist emitters have no `flow` path and fed "the scene's only
+  PhysXFlow3D", which at that moment was the rockfall dust's own grid (18 falls across the map). Path-less emitters
+  now feed only a grid the scene placed itself, never a system's internal grid (PhysXFlowEmitter3D.find_public_flow),
+  and the waterfall mist names its grid. flow_idle --rockfall --falls: 0 blocks before the fall.
+- During the fall: the corridor lead. At 10 m/s it reserved 120 m ahead of each source at once (660 blocks in the
+  first second, 1024 by the third). The blocks holding gas ended at x = 64 m with a 12 s or a 1 s lead alike, so the
+  rest was empty air. Lead now 1 s (513 blocks at most at 10 m/s), and the ambient wind now reaches 2 s past the
+  gas's blocks (taken from Flow's allocated extent every step, no read-back needed), so a plume keeps drifting after
+  its sources stop.
+- The cut-off warning now names the emitters feeding the grid, their spread, the corridors and the gas size.
+- Memory outside the engine's counters: Flow's pool and buffers are RenderingDevice allocations, inside the video
+  counters (textures rose 1035 -> 1848 MB at the fall). The resident growth before the fall follows the PIPE lines
+  (software Vulkan compiling the scene's material pipelines, 6.7 -> 9.1 GB); not measured further here.
