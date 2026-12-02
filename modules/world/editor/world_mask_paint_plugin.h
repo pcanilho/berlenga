@@ -98,8 +98,8 @@ private:
 	void _update_overlay(const Rect2i &p_rect);
 	void _clear_overlay();
 	void _fill();
-	bool _ground_hit(Camera3D *p_camera, const Vector2 &p_screen, Vector3 &r_hit) const;
-	float _ground_height(const Vector3 &p_position) const;
+	bool _ground_hit(Camera3D *p_camera, const Vector2 &p_screen, Vector3 &r_hit) const { return ground_hit(node, p_camera, p_screen, r_hit); }
+	float _ground_height(const Vector3 &p_position) const { return ground_height(node, p_position); }
 	void _dab(const Vector3 &p_world, Operation p_operation, bool p_inverse);
 	bool _live_slot() const;
 	void _live_store(bool p_now);
@@ -114,6 +114,12 @@ protected:
 	void _undo_blit(Object *p_node, const StringName &p_property, const Ref<Image> &p_part, const Vector2i &p_at);
 
 public:
+	// The ground under p_position: the highest generated terrain in the edited scene, else the first collider below,
+	// else p_near's height. Shared with the other world tools (Place Setup's drop).
+	static float ground_height(Node3D *p_near, const Vector3 &p_position);
+	// Where the view ray under p_screen meets that ground.
+	static bool ground_hit(Node3D *p_near, Camera3D *p_camera, const Vector2 &p_screen, Vector3 &r_hit);
+
 	virtual String get_plugin_name() const override { return "WorldMaskPaint"; }
 	virtual bool handles(Object *p_object) const override;
 	virtual void edit(Object *p_object) override;

@@ -426,7 +426,10 @@ How others do it:
   shown at once (`WorldProgress.show_now`; the bamboo meadow takes about 20 s in the cloud), then
   `VegetationSetup.apply` gives the field its species and mix and sets the shared systems' settings; one undo calls
   `VegetationSetup.restore`. Settings with no node in the scene show a warning naming the missing classes. Shot:
-  `SCENE=mix.tscn bash shots.sh setup ...`. Still to do from the plan: dropping an outline on click, anchor discs.
+  `SCENE=mix.tscn bash shots.sh setup ...`. Then a click on the ground drops it inside a 40 m `WorldFill3D` box
+  there (the field grows only inside; its curve reshapes it; Esc or right-click cancels), one undo with the setup.
+  Anchor discs (`PlantSpecies.patch_anchors`) draw on the ground for a selected field, with a centre handle to move
+  and a rim handle to size; a disc shared by several species (grove and edge) moves for all; one undo per drag.
 - Plan:
 - A setup is a resource (proposed `VegetationSetup`): its species, their mix, its patch anchors, and the wind, mist
   and leaf settings it expects from the shared systems. Vegetation owns it and its `apply`.
