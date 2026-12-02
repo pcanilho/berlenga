@@ -191,7 +191,9 @@ void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p
 				shared_sky_bake.texture = sky_texture;
 				shared_sky_bake.irradiance = sky_irradiance;
 			}
-			sky_rebake = lit || sky_black_reads >= 3 ? 240 : 10;
+			// A black bake is read again soon, taken or not: a sky that was only not drawn yet (the first frames of a
+			// slow start) lights up on the next read, where waiting the lit sky's 240 frames left the day's sea black.
+			sky_rebake = lit ? 240 : 10;
 		}
 		// A new water node (a lake just dug in the editor, one streamed in, the sea rebuilt by a re-solve) has no
 		// bake of its own for its first frames: it takes the last one any water node baked (of this sky if it
