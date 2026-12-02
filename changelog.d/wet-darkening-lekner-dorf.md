@@ -1,0 +1,1 @@
+- Weather: wet surfaces darken by the water film's internal reflection (Lekner and Dorf 1988), so dark materials darken more than bright ones, in raster and path tracing alike (materials, terrain, grass, the ground colour contract).

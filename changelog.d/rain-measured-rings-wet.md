@@ -1,1 +1,0 @@
-- Rain: raindrop rings follow Craeye et al. 1999's measurements (3 cm wavelength, front at 0.15 m/s, height from drop momentum, viscous decay) and wet surfaces darken by the water film's internal reflection (Lekner and Dorf 1988), so dark materials darken more than bright ones, in raster and path tracing alike.

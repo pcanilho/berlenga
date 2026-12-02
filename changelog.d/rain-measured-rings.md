@@ -1,0 +1,1 @@
+- Rain: raindrop rings follow Craeye et al. 1999's measurements (3 cm wavelength, front at 0.15 m/s, height from drop momentum, viscous decay), with the young ring holding the ring's measured share of the drop's energy from the crown's collapse on.
