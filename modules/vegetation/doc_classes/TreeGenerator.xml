@@ -694,7 +694,13 @@
 		<constant name="PRESET_TEA" value="59" enum="Preset">
 			Camellia sinensis: evergreen tea shrub, long serrate leaves, white flowers October to February.
 		</constant>
-		<constant name="PRESET_MAX" value="60" enum="Preset">
+		<constant name="PRESET_KONARA_OAK" value="60" enum="Preset">
+			Quercus serrata: deciduous oak of the satoyama coppices of Japan, Korea and China, obovate glandular-serrate leaves. Its satoyama coppice: [member cut_height] 0.2, [member cut_cycle] 18 (cut every 15-20 years) and [member cut_since] the years since the last cut.
+		</constant>
+		<constant name="PRESET_SAWTOOTH_OAK" value="61" enum="Preset">
+			Quercus acutissima: deciduous satoyama coppice oak with narrow, bristle-toothed leaves. Its satoyama coppice: [member cut_height] 0.2, [member cut_cycle] 18 (cut every 15-20 years) and [member cut_since] the years since the last cut.
+		</constant>
+		<constant name="PRESET_MAX" value="62" enum="Preset">
 			Size of the [enum Preset] enum.
 		</constant>
 		<constant name="STAND_BEECH" value="0" enum="Stand">
