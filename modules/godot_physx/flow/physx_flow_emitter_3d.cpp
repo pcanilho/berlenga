@@ -217,6 +217,8 @@ void PhysXFlowEmitter3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_divergence"), &PhysXFlowEmitter3D::get_divergence);
 	ClassDB::bind_method(D_METHOD("set_couple_rate", "rate"), &PhysXFlowEmitter3D::set_couple_rate);
 	ClassDB::bind_method(D_METHOD("get_couple_rate"), &PhysXFlowEmitter3D::get_couple_rate);
+	ClassDB::bind_method(D_METHOD("set_reserve_blocks", "reserve"), &PhysXFlowEmitter3D::set_reserve_blocks);
+	ClassDB::bind_method(D_METHOD("is_reserve_blocks"), &PhysXFlowEmitter3D::is_reserve_blocks);
 	ClassDB::bind_method(D_METHOD("set_collision", "collision"), &PhysXFlowEmitter3D::set_collision);
 	ClassDB::bind_method(D_METHOD("is_collision"), &PhysXFlowEmitter3D::is_collision);
 	ClassDB::bind_method(D_METHOD("get_motion_velocity"), &PhysXFlowEmitter3D::get_motion_velocity);
@@ -239,6 +241,7 @@ void PhysXFlowEmitter3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "smoke", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"), "set_smoke", "get_smoke");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "divergence", PROPERTY_HINT_RANGE, "-10,10,0.01"), "set_divergence", "get_divergence");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "couple_rate", PROPERTY_HINT_RANGE, "0,20,0.01,or_greater"), "set_couple_rate", "get_couple_rate");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reserve_blocks"), "set_reserve_blocks", "is_reserve_blocks");
 
 	BIND_ENUM_CONSTANT(SHAPE_SPHERE);
 	BIND_ENUM_CONSTANT(SHAPE_BOX);

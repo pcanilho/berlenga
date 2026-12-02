@@ -81,6 +81,7 @@ void PhysXRockDust3D::_build() {
 	air->set_smoke(0.0f);
 	air->set_temperature(0.0f);
 	air->set_couple_rate(wind_coupling);
+	air->set_reserve_blocks(false); // the wind acts where the dust is: its 30 m box reserved blocks of empty air
 	air->set_enabled(false);
 	flow->add_child(air);
 	air->set_flow_path(air->get_path_to(flow));
