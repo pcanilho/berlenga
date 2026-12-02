@@ -43,8 +43,18 @@ class SpeciesMix : public Resource {
 
 protected:
 	static void _bind_methods();
+	// Stored per entry as species_<i>/plant, frequency, clump_size and source, so a mix saves and shows in the
+	// inspector.
+	bool _set(const StringName &p_name, const Variant &p_value);
+	bool _get(const StringName &p_name, Variant &r_ret) const;
+	void _get_property_list(List<PropertyInfo> *p_list) const;
 
 public:
+	void set_species_count(int p_count);
+	void set_species(int p_index, const Ref<PlantSpecies> &p_species);
+	void set_frequency(int p_index, float p_frequency);
+	void set_clump_size(int p_index, float p_clump_size);
+	void set_source(int p_index, const String &p_source);
 	int add_species(const Ref<PlantSpecies> &p_species, float p_frequency, float p_clump_size, const String &p_source);
 	void clear();
 	int get_species_count() const { return entries.size(); }

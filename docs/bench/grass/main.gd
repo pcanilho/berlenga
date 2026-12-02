@@ -3467,25 +3467,19 @@ func _process(dt: float) -> void:
 						var rt := Vector2(-fw.y, fw.x)
 						# The glow is the sun behind the deck: among the headings the frame allows (its edge, 22 degrees,
 						# out to 50) and 12 to 22 degrees up, the one whose ray meets the thickest cloud where it crosses
-						# the deck's base, so the eye stands in the deck's shadow as the clip's does (unless --sun-right
-						# or --sun-elev was given).
+						# the deck's base (WeatherMap3D.find_sun_behind_cloud), so the eye stands in the deck's shadow as the
+						# clip's does (unless --sun-right or --sun-elev was given).
 						var wmap: WeatherMap3D = null
 						for wn in get_children():
 							if wn is WeatherMap3D:
 								wmap = wn
 						if wmap and not sun_elev_set and not sun_right_set:
-							var best_c := -1.0
-							for hr in range(22, 51, 4):
-								for el in range(12, 23, 2):
-									var h2 := fw * cos(deg_to_rad(hr)) + rt * sin(deg_to_rad(hr))
-									var run := wmap.cloud_base_height / tan(deg_to_rad(el))
-									var at3 := cam.global_position + Vector3(h2.x, 0.0, h2.y) * run
-									var cc := wmap.get_cloud_cover_at(at3)
-									if cc > best_c + 1e-3:
-										best_c = cc
-										sun_right = hr
-										sun_elev = el
-							print("GRASS_BAMBOO_SUN behind cover %.2f" % best_c)
+							var hs := wmap.find_sun_behind_cloud(cam.global_position, Vector3(fw.x, 0.0, fw.y), Vector2(22, 50), Vector2(12, 22))
+							sun_right = hs.x
+							sun_elev = hs.y
+							var sd0 := fw * cos(deg_to_rad(hs.x)) + rt * sin(deg_to_rad(hs.x))
+							var run0 := maxf(wmap.get_cloud_base_now() - cam.global_position.y, 1.0) / tan(deg_to_rad(hs.y))
+							print("GRASS_BAMBOO_SUN behind cover %.2f" % wmap.get_cloud_cover_at(cam.global_position + Vector3(sd0.x, 0.0, sd0.y) * run0))
 						var sd := fw * cos(deg_to_rad(sun_right)) + rt * sin(deg_to_rad(sun_right))
 						sun_node.rotation_degrees = Vector3(-sun_elev, rad_to_deg(atan2(sd.x, sd.y)), 0)
 						print("GRASS_BAMBOO_SUN %.0f deg up, %.0f deg right of the view" % [sun_elev, sun_right])

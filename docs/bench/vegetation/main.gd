@@ -521,7 +521,7 @@ func _physics_process(_d: float) -> void:
 		await _lazy_near_checks()
 		_deadwood_checks()
 		await _place_form_checks()
-		_species_mix_check()
+		await _species_mix_check()
 		_trunk_checks()
 		await _blowing_checks()
 		_bamboo_check()
@@ -3663,6 +3663,23 @@ func _species_mix_check() -> void:
 	for k in placed.size():
 		ok = ok and absf(placed[k] - shares[k]) < 0.15
 	_check("species mix: placed shares within 0.15 of the survey's (0.905, 0.505, 0.105)", ok, placed)
+	# Saved with its entries: a mix set up in the editor comes back from disk whole.
+	var path := "user://species_mix_test.tres"
+	ResourceSaver.save(mix, path)
+	var back: SpeciesMix = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	_check("species mix: saved and loaded with its species, shares, clump sizes and sources", back != null and back.get_species_count() == 3 and is_equal_approx(back.get_frequency(1), 0.505) and is_equal_approx(back.get_clump_size(2), 4.0) and back.get_source(0) == "test" and back.get_species(2) != null and back.seed == 11, [back.get_species_count() if back else -1])
+	# Held by a biome (Biome.mix): its species follow the biome's list, and an edit to the mix places them again.
+	var b2 := Biome.new()
+	b2.mix = mix
+	f.biome = b2
+	f.populate()
+	var before: int = f.get_placements(2).size()
+	_check("species mix: a biome's mix adds its species after the list (not saved in the list)", b2.get_species().size() == 3 and b2.get_listed_species().is_empty(), b2.get_species().size())
+	mix.set_frequency(2, 0.9)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var after: int = f.get_placements(2).size()
+	_check("species mix: raising a share in the mix places that species again, on more ground", after > before * 3, [before, after])
 	f.queue_free()
 
 

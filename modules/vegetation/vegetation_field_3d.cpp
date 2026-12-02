@@ -8770,7 +8770,34 @@ void VegetationField3D::_contact_trample_step(double p_delta) {
 }
 
 void VegetationField3D::set_biome(const Ref<Biome> &p_biome) {
+	const Callable cb = callable_mp(this, &VegetationField3D::_on_biome_changed);
+	if (biome.is_valid() && biome->is_connected(CoreStringName(changed), cb)) {
+		biome->disconnect(CoreStringName(changed), cb);
+	}
 	biome = p_biome;
+	if (biome.is_valid()) {
+		biome->connect(CoreStringName(changed), cb);
+	}
+	_update_bark_detail();
+}
+
+// The biome's species or its mix changed (Biome.mix, SpeciesMix): a placed field places its plants again, a
+// streaming one from scratch with the new list. A field not placed yet waits for its own populate.
+void VegetationField3D::_on_biome_changed() {
+	if (!is_inside_tree() || (Engine::get_singleton()->is_editor_hint() && !editor_preview)) {
+		return;
+	}
+	if (streaming) {
+		if (stream_setup_valid) {
+			_clear_generated();
+		}
+	} else if (plant_count > 0) {
+		if (_edit_note()) {
+			_edit_quiet_check(); // placed once the edits stop
+		} else {
+			queue_populate();
+		}
+	}
 	_update_bark_detail();
 }
 
