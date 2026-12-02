@@ -3465,7 +3465,7 @@ func _process(dt: float) -> void:
 				var z := 16.0 - k * 0.42
 				for o in [-0.45, -0.75, 0.45, 0.75]:
 					var x: float = 0.2 - 0.08 * k + o
-					ruts_ground.track_mud(Vector3(x, height(x, z), z), 0.25, 0.0004 if absf(o) < 0.6 else 0.00015, 1.0)
+					ruts_ground.track_mud(Vector3(x, height(x, z), z), 0.25, 0.0004 if absf(o) < 0.6 else 0.00015, 1.0, Vector4())
 				for o in [-0.5, 0.5]:
 					var x: float = 1.8 - 0.08 * k + o
 					ruts_ground.add_water(Vector3(x, height(x, z), z), 0.3, 0.0006, 60.0)

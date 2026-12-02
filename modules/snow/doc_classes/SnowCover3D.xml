@@ -63,7 +63,7 @@
 			<param index="1" name="radius" type="float" />
 			<param index="2" name="volume" type="float" />
 			<param index="3" name="density" type="float" default="300.0" />
-			<param index="4" name="ceiling" type="float" default="inf" />
+			<param index="4" name="ceiling" type="float" default="1e+30" />
 			<param index="5" name="taper" type="float" default="0.8" />
 			<description>
 				Lays a rounded heap of [param volume] m³ of snow at [param density] kg/m³ around [param position]: a smooth dome [param radius] metres across (at least 2.5 cells), for debris that came to rest. Cells under anything higher than [param ceiling] (a roof, a wall top) get none, and the heap tapers toward them over [param taper] metres (at least two cells); the whole volume lands on the cells that take it.

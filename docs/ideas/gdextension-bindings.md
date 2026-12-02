@@ -1,6 +1,6 @@
 # C++ and Rust through GDExtension
 
-Status: built 2 Dec 2026. Releases publish the API files; godot-cpp and godot-rust test extensions run against them.
+Status: built 2 Dec 2026. Releases publish the API files; godot-cpp and godot-rust (crates.io 0.5.6) test extensions run against main.
 
 ## Why
 
@@ -32,10 +32,15 @@ TerrainGenerator3D, PhysX nodes and so on), so each release has to publish its o
 
 - Release workflow: the Linux x86_64 job dumps the three files and publishes
   `berlenga-gdextension-api-<sha>.zip`; `.github/scripts/extension_api_check.py` warns on entries godot-rust rejects.
-- Two engine bindings godot-rust rejected (godot-cpp accepted both):
+- Four engine bindings godot-rust rejected (godot-cpp accepted all):
   `PhysX.joint_set_slerp_drive(torque_limit = inf)`: Rust has no `inf` literal; now -1.0, negative meaning no limit.
   `Streamline` enums were global C++ enums bound inside the class, so the API named a global enum that did not exist;
   now `VARIANT_ENUM_CAST_EXT(..., Streamline::...)`.
+  `SnowCover3D.add_mound(ceiling = inf)`: now 1e30 (a height, so no negative sentinel).
+  `GroundSurface3D.track_mud(wet = 1.0, print = Vector4())`: godot-rust 0.5.6 emits constructor defaults only for
+  Vector2/3(i), Rect2(i), Transform2D/3D, Color and a few more (`godot-codegen/src/conv/type_conversions.rs`), so the
+  bound defaults were dropped; C++ callers keep theirs. A one-line godot-rust change (add Vector4/Vector4i to that
+  list) also fixes it, tested locally.
 - Test extensions (not committed): a godot-cpp and a godot-rust `Node` that create a `WeatherMap3D` and a
   `TreeGenerator`, set and read back properties, and quit. Both print the expected values headless.
 
