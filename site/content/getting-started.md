@@ -20,6 +20,55 @@ description: "Download Berlenga, turn on path tracing and find the settings."
 - **Scripts and plugins**: GDScript, addons and GDExtensions built for Godot 4 work as in Godot 4.8. C# is not in the release builds.
 - **Look**: path tracing is off until you turn it on, so a plain project renders as in Godot. Berlenga's sky, weather, terrain, water and vegetation appear when their nodes are in the scene, and render in raster too.
 
+## C++ and Rust
+
+Game code can be written in C++ ([godot-cpp](https://github.com/godotengine/godot-cpp)) or Rust ([godot-rust](https://godot-rust.github.io)) as a GDExtension, with every Berlenga class available.
+
+- **API files**: the editor writes `extension_api.json`, `gdextension_interface.json` and `gdextension_interface.h` into the current folder. Use the files from the same build as the editor.
+
+  ```sh
+  godot --headless --dump-extension-api \
+    --dump-gdextension-interface --dump-gdextension-interface-json
+  ```
+
+- **C++**: put `extension_api.json` and `gdextension_interface.json` in one folder and pass it to godot-cpp's SCons build.
+
+  ```sh
+  scons gdextension_dir=path/to/api target=template_debug
+  ```
+
+  ```cpp
+  #include <godot_cpp/classes/weather_map3d.hpp>
+
+  WeatherMap3D *weather = memnew(WeatherMap3D);
+  weather->set_cloud_cover(0.65);
+  add_child(weather);
+  ```
+
+- **Rust**: turn on `api-custom-json` and `experimental-godot-api` (some Berlenga classes extend experimental Godot classes), and point the build at the files.
+
+  ```toml
+  [dependencies]
+  godot = { version = "0.5", features = ["api-custom-json", "experimental-godot-api"] }
+  ```
+
+  ```sh
+  export GDRUST_GODOT_API_JSON=path/to/api/extension_api.json
+  export GDRUST_GODOT_INTERFACE_JSON=path/to/api/gdextension_interface.json
+  cargo build
+  ```
+
+  ```rust
+  use godot::classes::WeatherMap3D;
+
+  let mut weather = WeatherMap3D::new_alloc();
+  weather.set_cloud_cover(0.65);
+  self.base_mut().add_child(&weather);
+  ```
+
+- **Precision**: release builds are single precision. For `precision=double`, build the editor with it, dump its files, and build godot-cpp with `precision=double` or godot-rust with `double-precision`.
+- **After an editor update**: dump the new files and rebuild the extension.
+
 ## Turn on path tracing
 
 Path tracing needs a Vulkan GPU with hardware ray tracing. It is set per `Environment`:
