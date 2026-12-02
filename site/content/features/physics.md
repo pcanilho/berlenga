@@ -1,7 +1,7 @@
 ---
 title: "Physics (PhysX 5)"
-weight: 90
-group: "Simulation"
+weight: 110
+group: "PhysX and characters"
 summary: "PhysX 5 alongside Jolt: cloth, tearing, destruction, path-traced smoke, lit smoke in raster."
 ---
 

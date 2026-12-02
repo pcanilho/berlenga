@@ -8,6 +8,7 @@ enableRobotsTXT = true
 description = "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics."
 tagline = "Path tracing and procedural natural worlds"
 repo = "https://github.com/pcanilho/berlenga"
+groups = ["Path tracing", "Terrain, rock and plants", "Weather and water", "Large worlds", "PhysX and characters"]
 
 [markup.goldmark.renderer]
 unsafe = true

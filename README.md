@@ -44,7 +44,7 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 **Engine**
 
 - **[Open worlds](https://berlenga.dev/features/open-worlds/)**: streamed ground, plants and rocks, far forms, culling and path tracing at scale.
-- **[Other](https://berlenga.dev/features/other/)**: cached shadows, time-sliced reflection probes, video memory queries, fixes.
+- **[Quality and performance](https://berlenga.dev/features/quality-and-performance/)**: quality levels, background shader compiles, long stills and engine fixes.
 
 Every feature with its setting and images: [features](https://berlenga.dev/features/).
 

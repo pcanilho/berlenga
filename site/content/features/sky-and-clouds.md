@@ -1,7 +1,7 @@
 ---
 title: "Sky and clouds"
-weight: 85
-group: "World"
+weight: 82
+group: "Weather and water"
 summary: "Sun and moon set by date, time and place; a scattering atmosphere with twilight; a cloud layer from the weather map, reprojected, path traced, with shadows on the ground."
 ---
 

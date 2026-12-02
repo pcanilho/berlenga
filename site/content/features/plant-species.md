@@ -1,8 +1,9 @@
 ---
 title: "Plant species"
 weight: 72
-group: "World"
+group: "Terrain, rock and plants"
 settings: false
+parent: "trees"
 summary: "Every tree, shrub, plant, moss and fungus the generators grow, by habitat."
 ---
 

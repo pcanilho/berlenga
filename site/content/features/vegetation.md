@@ -1,7 +1,7 @@
 ---
 title: "Vegetation"
 weight: 65
-group: "World"
+group: "Terrain, rock and plants"
 summary: "Biome plant placement from terrain maps; grass and generated meadow, forest floor, mushroom, stone and wetland plants in the weather's wind; GPU-placed instances seen by path tracing; per-instance bones."
 ---
 
