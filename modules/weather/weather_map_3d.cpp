@@ -3602,7 +3602,7 @@ float WeatherMap3D::get_puddle_at(Vector3 p_position) const {
 // ---------------------------------------------------------------------------------------------------------
 // Storms
 
-int WeatherMap3D::add_storm(Vector2 p_position, float p_radius, float p_rain_rate, float p_outflow, float p_lifetime) {
+int WeatherMap3D::add_storm(Vector2 p_position, float p_radius, float p_rain_rate, float p_outflow, float p_lifetime, float p_age) {
 	Storm s;
 	s.id = next_storm_id++;
 	s.position = p_position;
@@ -3610,6 +3610,7 @@ int WeatherMap3D::add_storm(Vector2 p_position, float p_radius, float p_rain_rat
 	s.rain_rate = MAX(p_rain_rate, 0.0f);
 	s.outflow = MAX(p_outflow, 0.0f);
 	s.lifetime = p_lifetime;
+	s.age = MAX(p_age, 0.0f);
 	storms.push_back(s);
 	return s.id;
 }
@@ -3759,6 +3760,26 @@ void WeatherMap3D::remove_storm(int p_id) {
 			return;
 		}
 	}
+}
+
+// A storm's age (seconds of weather time since it was added): its growth and decay follow it, so a shot can start with
+// a mature storm already raining (past 600 s, or 15% of its lifetime) instead of waiting for it to grow.
+void WeatherMap3D::set_storm_age(int p_id, float p_seconds) {
+	for (Storm &s : storms) {
+		if (s.id == p_id) {
+			s.age = MAX(p_seconds, 0.0f);
+			return;
+		}
+	}
+}
+
+float WeatherMap3D::get_storm_age(int p_id) const {
+	for (const Storm &s : storms) {
+		if (s.id == p_id) {
+			return s.age;
+		}
+	}
+	return -1.0f;
 }
 
 void WeatherMap3D::clear_storms() {
@@ -5606,7 +5627,9 @@ void WeatherMap3D::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("snap_to_settings"), &WeatherMap3D::snap_to_settings);
 	ClassDB::bind_method(D_METHOD("advance", "seconds"), &WeatherMap3D::advance);
-	ClassDB::bind_method(D_METHOD("add_storm", "position", "radius", "rain_rate", "outflow", "lifetime"), &WeatherMap3D::add_storm, DEFVAL(1500.0f), DEFVAL(30.0f), DEFVAL(10.0f), DEFVAL(3600.0f));
+	ClassDB::bind_method(D_METHOD("add_storm", "position", "radius", "rain_rate", "outflow", "lifetime", "age"), &WeatherMap3D::add_storm, DEFVAL(1500.0f), DEFVAL(30.0f), DEFVAL(10.0f), DEFVAL(3600.0f), DEFVAL(0.0f));
+	ClassDB::bind_method(D_METHOD("set_storm_age", "id", "seconds"), &WeatherMap3D::set_storm_age);
+	ClassDB::bind_method(D_METHOD("get_storm_age", "id"), &WeatherMap3D::get_storm_age);
 	ClassDB::bind_method(D_METHOD("remove_storm", "id"), &WeatherMap3D::remove_storm);
 	ClassDB::bind_method(D_METHOD("add_vortex", "position", "radius", "swirl", "updraft", "spin"), &WeatherMap3D::add_vortex, DEFVAL(1.0f));
 	ClassDB::bind_method(D_METHOD("set_vortex", "id", "position", "radius", "swirl", "updraft"), &WeatherMap3D::set_vortex);
