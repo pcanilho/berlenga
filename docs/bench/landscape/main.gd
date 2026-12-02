@@ -21,6 +21,7 @@ extends Node3D
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
 #   --ev100=auto|N  meter the still like a camera (incident meter, ISO 2720 C=250: EV100 = log2(E/2.5) for the
 #                   ground lux E); daylight at 100 klux (EV100 15.3) is the bench's unmetered exposure
+#   --ev-comp=EV    exposure compensation on top of the meter (a storm is shot about -0.8 EV under it)
 #   --rockfall=auto|x,z[,r]  a live PhysX rockfall with its dust where the camera looks (see _rockfall_cam)
 #   --rockfall-pick=ledge|block|ledge,block  with --rockfall=x,z,r: the biggest such cliff stone within r (the same each run)
 #   --rockfall-trace  with --rockfall: every 0.1 s the pieces, their speed, height over the ground and place in the frame
@@ -2289,6 +2290,9 @@ func _apply_film_look(env: Environment) -> void:
 		var gain := pow(2.0, ev_ref - ev) / maxf(clock.get_exposure_multiplier(), 1.0)
 		env.tonemap_exposure *= gain
 		_log("film: metered EV100 %.2f (ground %.0f lux), tonemap exposure x%.2f -> %.2f" % [ev, e_lux, gain, env.tonemap_exposure])
+	if args.has("ev-comp"):
+		env.tonemap_exposure *= pow(2.0, float(args["ev-comp"]))
+		_log("film: exposure compensation %s EV, tonemap exposure %.2f" % [args["ev-comp"], env.tonemap_exposure])
 	if c != null and args.has("lens"):
 		var pa := CameraAttributesPhysical.new()
 		pa.frustum_near = c.near
@@ -3705,7 +3709,7 @@ func _build_weather() -> void:
 	env.pathtracing_sky_shader_enabled = true
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.pathtracing_enabled = not args.has("raster")
-	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens") or args.has("ev100"):
+	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens") or args.has("ev100") or args.has("ev-comp"):
 		_apply_film_look.call_deferred(env)
 	if args.has("raster") and args.get("aa", "1") != "0":
 		# Raster stills anti-aliased as a game would draw them: TAA over the frames before the shot (the camera
