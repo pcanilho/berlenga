@@ -10796,6 +10796,8 @@ func _rockfall_cam() -> void:
 		_log("rockfall: library %s, %d pieces" % [str(n.get_meta("rock_library", "?")), n.get_piece_count()])
 	for i in steps:
 		await get_tree().physics_frame
+		if i % 30 == 29:
+			_mem_log("rockfall step %d" % (i + 1)) # the fall's dust and pieces in memory (cloud runs sit near 15 GB)
 		if trace and (i % 6 == 5 or i == steps - 1):
 			_rockfall_trace(n, i + 1)
 	if trace:
