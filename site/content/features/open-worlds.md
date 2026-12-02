@@ -1,8 +1,9 @@
 ---
 title: "Open worlds"
 weight: 100
-group: "Engine"
+group: "Large worlds"
 summary: "Streamed ground, plants and rocks, far forms, culling and path tracing at scale."
+share: "home-coast.jpg"
 ---
 
 Kilometres of world with tens of thousands of objects: streamed, drawn coarser with distance, and traced only where it shows.

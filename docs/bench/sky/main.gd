@@ -12,6 +12,12 @@ extends Node3D
 #            [--town=x,z,radius,lumens[,kelvin]]  a town lighting the clouds and the night air (WeatherMap3D.add_town_light,
 #                       docs/ideas/skyglow.md); with --map-cover=c [--map-type=t --map-base=m] for the map's low cloud,
 #                       [--linear] a linear tone map so pixel values compare as luminance; prints the zenith pixel
+#            [--lens=mm] a CameraAttributesPhysical lens of that focal length (its field of view, natural vignetting on;
+#                       --no-vignette for the A/B)
+#   --grade-test  ColorTransferGrade: the Reinhard transfer reproduces the grass bench's bamboo grade, the distribution
+#            transfer moves a synthetic shot's colours onto a reference's, the LUT holds the direct transfer, PASS/FAIL, quit
+#   --vignette-test  (needs a renderer, e.g. xvfb-run) a uniform grey background through a 35 mm physical lens: the
+#            corners must fall to cos^4 of their field angle (CameraAttributes.natural_vignetting), PASS/FAIL, quit
 
 var fails := 0
 var smoke_map: Node = null
@@ -29,6 +35,12 @@ func _ready() -> void:
 			kv[p[0]] = p[1] if p.size() > 1 else "1"
 		await _sky(kv)
 		get_tree().quit()
+	elif args.has("--grade-test"):
+		_grade_test()
+		get_tree().quit(1 if fails > 0 else 0)
+	elif args.has("--vignette-test"):
+		await _vignette_test()
+		get_tree().quit(1 if fails > 0 else 0)
 
 
 func _sky(kv: Dictionary) -> void:
@@ -74,6 +86,13 @@ func _sky(kv: Dictionary) -> void:
 	add_child(cam)
 	cam.rotation_degrees = Vector3(float(kv.get("pitch", "12")), float(kv.get("yaw", "135")), 0) # south-west
 	cam.make_current()
+	if kv.has("lens"):
+		# --lens=mm: a real lens (CameraAttributesPhysical sets the field of view from the focal length on its
+		# 36 mm frame, and turns natural vignetting on).
+		var pa := CameraAttributesPhysical.new()
+		pa.frustum_focal_length = float(kv["lens"])
+		pa.natural_vignetting = not kv.has("no-vignette")
+		cam.attributes = pa
 	if kv.has("pre-exposure"):
 		# --pre-exposure=k: the camera's exposure multiplier (Godot scales lights and the sky by it before the
 		# buffers), instead of the sky's own exposure.
@@ -360,3 +379,150 @@ func _test() -> void:
 	print("[sky] one update: %.1f us" % us)
 	check(us < 50.0, "one clock update costs %.1f us" % us)
 	print("[sky] %d failed" % fails)
+
+
+# Natural vignetting: a 35 mm lens on the 36 mm frame looks at a uniform grey background through a linear tone map.
+# Each probed pixel must keep cos^4 of its field angle (tan from the camera's own projection), and a practical
+# camera (vignetting off by default) must stay flat.
+func _vignette_test() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.5, 0.5, 0.5)
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var cam := Camera3D.new()
+	add_child(cam)
+	cam.make_current()
+	var pa := CameraAttributesPhysical.new()
+	pa.frustum_focal_length = 35.0
+	check(pa.natural_vignetting, "physical cameras have natural vignetting on")
+	check(not CameraAttributesPractical.new().natural_vignetting, "practical cameras have it off")
+	cam.attributes = pa
+	for i in 8:
+		await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	var size := Vector2(img.get_width(), img.get_height())
+	var tan_y := tan(deg_to_rad(cam.fov) * 0.5) # The physical lens sets the camera's vertical field of view.
+	var centre := img.get_pixelv(Vector2i(size / 2)).srgb_to_linear().r
+	var worst := 0.0
+	for p in [Vector2i(0, 0), Vector2i(int(size.x) - 1, int(size.y) - 1), Vector2i(0, int(size.y) / 2), Vector2i(int(size.x) / 2, 0), Vector2i(int(size.x) / 4, int(size.y) / 4)]:
+		var ndc := (Vector2(p) + Vector2(0.5, 0.5)) / size * 2.0 - Vector2.ONE
+		var t := ndc * tan_y * Vector2(size.x / size.y, 1.0)
+		var c2 := 1.0 / (1.0 + t.length_squared())
+		var want := c2 * c2
+		var got := img.get_pixelv(p).srgb_to_linear().r / centre
+		worst = maxf(worst, absf(got - want))
+		print("  pixel %s: %.3f of the centre, cos^4 %.3f" % [p, got, want])
+	check(worst < 0.02, "corners fall by cos^4 of the field angle (worst %.3f off)" % worst)
+	pa.natural_vignetting = false
+	for i in 4:
+		await RenderingServer.frame_post_draw
+	img = get_viewport().get_texture().get_image()
+	var flat := img.get_pixel(0, 0).srgb_to_linear().r / img.get_pixelv(Vector2i(size / 2)).srgb_to_linear().r
+	check(absf(flat - 1.0) < 0.01, "off: the corner keeps the centre's light (%.3f)" % flat)
+
+
+# ColorTransferGrade (modules/color_grade, docs/ideas/color-transfer-grade.md).
+func _grade_test() -> void:
+	var grade := ColorTransferGrade.new()
+	check(grade.transfer_color(Color(0.3, 0.5, 0.7)).is_equal_approx(Color(0.3, 0.5, 0.7)), "unfitted: the identity")
+	# The bamboo shot's two-swatch statistics (docs/bench/grass/main.gd GRADE_*) and that bench's own transfer.
+	grade.method = ColorTransferGrade.METHOD_REINHARD
+	grade.source_means = PackedVector3Array([Vector3(-0.7974, 0.0323, 0.0057), Vector3(-2.2642, 0.0585, -0.0063)])
+	grade.source_deviations = PackedVector3Array([Vector3(0.2163, 0.0312, 0.0046), Vector3(0.8173, 0.0994, 0.0105)])
+	grade.reference_means = PackedVector3Array([Vector3(-0.5754, -0.0398, -0.0185), Vector3(-2.6072, 0.1073, -0.0304)])
+	grade.reference_deviations = PackedVector3Array([Vector3(0.2785, 0.0564, 0.0087), Vector3(1.3493, 0.1535, 0.022)])
+	var worst := 0.0
+	for c in [Color(0.1, 0.3, 0.05), Color(0.6, 0.7, 0.9), Color(0.9, 0.6, 0.3), Color(0.02, 0.02, 0.02), Color(0.5, 0.5, 0.5)]:
+		var want := _bench_reinhard(grade, Vector3(c.r, c.g, c.b))
+		var got := grade.transfer_color(c)
+		var e := (Vector3(got.r, got.g, got.b) - want).abs()
+		worst = maxf(worst, maxf(e.x, maxf(e.y, e.z)))
+	check(worst < 1e-3, "Reinhard: the grass bench's bamboo grade, within %.5f" % worst)
+	# A synthetic shot and a reference: the reference is the shot darkened, warmed and given more contrast.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	var src := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
+	var ref := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
+	for y in 256:
+		for x in 256:
+			var c := Color(rng.randf_range(0.05, 0.6), rng.randf_range(0.1, 0.8), rng.randf_range(0.05, 0.5))
+			src.set_pixel(x, y, c)
+	for y in 256:
+		for x in 256:
+			var c := Color(rng.randf_range(0.05, 0.6), rng.randf_range(0.1, 0.8), rng.randf_range(0.05, 0.5))
+			ref.set_pixel(x, y, Color(clampf(pow(c.r, 1.3) * 1.2, 0, 1), clampf(pow(c.g, 1.4), 0, 1), clampf(pow(c.b, 1.6) * 0.8, 0, 1)))
+	# The shipped maps (9 quantiles, 6 rotations) take the reference's mean; given more rotations, the method
+	# converges on its whole distribution (Pitie et al.: the spread too).
+	for iterations in [6, 20]:
+		grade = ColorTransferGrade.new()
+		grade.distribution_iterations = iterations
+		check(grade.fit([src], [ref]) == OK and grade.is_fitted(), "fit (%d rotations): the statistics are measured" % iterations)
+		var st := _grade_stats(grade, src, ref)
+		if iterations == 6:
+			check(st[0] < 0.01, "distribution transfer: the shot takes the reference's mean (%.4f off)" % st[0])
+		else:
+			check(st[0] < 0.01 and st[1] < 0.05, "distribution transfer, 20 rotations: mean (%.4f off) and spread (%.3f of it off)" % [st[0], st[1]])
+	grade.distribution_iterations = 6
+	grade.fit([src], [ref])
+	var lut := grade.get_lut()
+	var data := lut.get_data()
+	if data.size() != 33:
+		check(lut.get_width() == 33 and lut.get_depth() == 33, "LUT: 33 a side (its texels need a renderer to read back)")
+		return
+	var direct := grade.transfer_color(Color(8 / 32.0, 24 / 32.0, 16 / 32.0))
+	var texel := data[16].get_pixel(8, 24)
+	check(lut.get_width() == 33 and absf(texel.r - direct.r) < 1.5 / 255.0 and absf(texel.g - direct.g) < 1.5 / 255.0 and absf(texel.b - direct.b) < 1.5 / 255.0, "LUT: 33 a side, holding the direct transfer (%s vs %s)" % [texel, direct])
+
+
+# The grass bench's _reference_grade() transfer for one colour, copied with its _lab_of and _rgb_of.
+func _bench_lab_of(c: Vector3) -> Vector3:
+	var l := Vector3(0.3811 * c.x + 0.5783 * c.y + 0.0402 * c.z, 0.1967 * c.x + 0.7244 * c.y + 0.0782 * c.z, 0.0241 * c.x + 0.1288 * c.y + 0.8444 * c.z)
+	l = Vector3(log(maxf(l.x, 1e-4)), log(maxf(l.y, 1e-4)), log(maxf(l.z, 1e-4))) / log(10.0)
+	return Vector3((l.x + l.y + l.z) / sqrt(3.0), (l.x + l.y - 2.0 * l.z) / sqrt(6.0), (l.x - l.y) / sqrt(2.0))
+
+func _bench_rgb_of(q: Vector3) -> Vector3:
+	var a := q.x / sqrt(3.0)
+	var b := q.y / sqrt(6.0)
+	var g := q.z / sqrt(2.0)
+	var l := Vector3(pow(10.0, a + b + g), pow(10.0, a + b - g), pow(10.0, a - 2.0 * b))
+	return Vector3(4.4679 * l.x - 3.5873 * l.y + 0.1193 * l.z, -1.2186 * l.x + 2.3809 * l.y - 0.1624 * l.z, 0.0497 * l.x - 0.2439 * l.y + 1.2045 * l.z)
+
+func _bench_reinhard(g: ColorTransferGrade, c: Vector3) -> Vector3:
+	var q := _bench_lab_of(c)
+	var acc := Vector3.ZERO
+	var wsum := 0.0
+	for k in 2:
+		var sm: Vector3 = g.source_means[k]
+		var ss: Vector3 = g.source_deviations[k]
+		var d := (q - sm) / ss
+		var w := exp(-0.5 * d.length_squared()) + 1e-12
+		acc += w * ((q - sm) * (g.reference_deviations[k] / ss) + g.reference_means[k])
+		wsum += w
+	return _bench_rgb_of(acc / wsum).clamp(Vector3.ZERO, Vector3.ONE)
+
+
+# The worst channel's error in mean and in relative standard deviation, the graded shot against the reference.
+func _grade_stats(grade: ColorTransferGrade, src: Image, ref: Image) -> Array:
+	var m := [Vector3.ZERO, Vector3.ZERO]
+	var q := [Vector3.ZERO, Vector3.ZERO]
+	var n := 0
+	for y in range(0, src.get_height(), 4):
+		for x in range(0, src.get_width(), 4):
+			var g := grade.transfer_color(src.get_pixel(x, y))
+			var r := ref.get_pixel(x, y)
+			for k in 2:
+				var v := Vector3(g.r, g.g, g.b) if k == 0 else Vector3(r.r, r.g, r.b)
+				m[k] += v
+				q[k] += v * v
+			n += 1
+	var sd := [Vector3.ZERO, Vector3.ZERO]
+	for k in 2:
+		m[k] /= n
+		var v: Vector3 = q[k] / n - m[k] * m[k]
+		sd[k] = Vector3(sqrt(v.x), sqrt(v.y), sqrt(v.z))
+	var dm: Vector3 = (m[0] - m[1]).abs()
+	var ds: Vector3 = (sd[0] - sd[1]).abs() / sd[1]
+	return [maxf(dm.x, maxf(dm.y, dm.z)), maxf(ds.x, maxf(ds.y, ds.z))]

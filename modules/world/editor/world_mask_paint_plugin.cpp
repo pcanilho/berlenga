@@ -431,7 +431,7 @@ void WorldMaskPaintPlugin::_clear_overlay() {
 
 // The ground under p_position: the highest generated terrain in the edited scene (read by name, as the generator is in
 // another module), else the first collider, else the painted node's own height.
-float WorldMaskPaintPlugin::_ground_height(const Vector3 &p_position) const {
+float WorldMaskPaintPlugin::ground_height(Node3D *p_near, const Vector3 &p_position) {
 	float best = -Math::INF;
 	Node *root = EditorInterface::get_singleton()->get_edited_scene_root();
 	if (root) {
@@ -454,7 +454,7 @@ float WorldMaskPaintPlugin::_ground_height(const Vector3 &p_position) const {
 	if (Math::is_finite(best)) {
 		return best;
 	}
-	Ref<World3D> world = node ? node->get_world_3d() : Ref<World3D>();
+	Ref<World3D> world = p_near ? p_near->get_world_3d() : Ref<World3D>();
 	PhysicsDirectSpaceState3D *space = world.is_valid() ? world->get_direct_space_state() : nullptr;
 	if (space) {
 		PhysicsDirectSpaceState3D::RayParameters ray;
@@ -465,11 +465,11 @@ float WorldMaskPaintPlugin::_ground_height(const Vector3 &p_position) const {
 			return hit.position.y;
 		}
 	}
-	return node ? node->get_global_position().y : 0.0f;
+	return p_near ? p_near->get_global_position().y : 0.0f;
 }
 
 // Marches the view ray down to the ground (steps shrinking with the height above it), then bisects the crossing.
-bool WorldMaskPaintPlugin::_ground_hit(Camera3D *p_camera, const Vector2 &p_screen, Vector3 &r_hit) const {
+bool WorldMaskPaintPlugin::ground_hit(Node3D *p_near, Camera3D *p_camera, const Vector2 &p_screen, Vector3 &r_hit) {
 	const Vector3 from = p_camera->project_ray_origin(p_screen);
 	const Vector3 dir = p_camera->project_ray_normal(p_screen);
 	float t = 0.0f;
@@ -477,14 +477,17 @@ bool WorldMaskPaintPlugin::_ground_hit(Camera3D *p_camera, const Vector2 &p_scre
 	const float far = 40000.0f;
 	while (t < far) {
 		const Vector3 p = from + dir * t;
-		const float above = p.y - _ground_height(p);
+		const float above = p.y - ground_height(p_near, p);
+		if (above <= 0.0f && t == 0.0f) {
+			return false; // the camera is under the ground: no ground in front of it to pick
+		}
 		if (above <= 0.0f) {
 			float lo = prev;
 			float hi = t;
 			for (int i = 0; i < 16; i++) {
 				const float mid = (lo + hi) * 0.5f;
 				const Vector3 q = from + dir * mid;
-				if (q.y - _ground_height(q) > 0.0f) {
+				if (q.y - ground_height(p_near, q) > 0.0f) {
 					lo = mid;
 				} else {
 					hi = mid;

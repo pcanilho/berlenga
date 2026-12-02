@@ -1257,3 +1257,42 @@ frame, but the grain rose to 5.23 (from 4.63): the coarser read swings more with
 ## City skyglow on clouds (30 Nov; waiting on Paulo's pick)
 
 Research and the recommended build: [skyglow.md](skyglow.md).
+
+## Clouds sheared by a ridge cumulus' own base (2 Dec 2026; docs hero aerial)
+
+- **Fault.** Over the mountains the hero frame showed a cumulus cut by a straight vertical wall, a flat grey disc under
+  it, and a dark flat lens floating under a dissolving cloud. With upslope_winds off all three went away, so the ridge
+  cumulus were the cause.
+- **Cause.** A ridge cumulus sets its own base (ground plus half the lifting condensation level over its crest), here
+  kilometres above the map's 990 m, and base_at() levels the sky's base to it over about a shield radius. The single
+  clouds (cells_at) measured their height from the base at each sample, so a cloud straddling that step was sheared:
+  part of it lifted by the step (the wall), its lower part left as a slab (the disc, the lens).
+- **Fix.** Each cloud reads the base, and the cloud type (which storms and ridge cumulus also raise), at its own
+  middle, so the whole cloud has one base and one height. The early-out bounds take the range of bases and the highest
+  type within the cells' reach (three cells), and the march's top reaches the type each storm raises. Ridge cumulus
+  raise the type to a congestus (0.8, a cloud as tall as the layer) instead of a cumulonimbus' 0.9 (three times it):
+  they have no tower or anvil (deep 0). A fire cloud goes from 0.8 to 0.9 as it goes deep.
+- **Result** (hero aerial repro without trees, 960x540): the wall and the disc are gone; the central cumulus is one
+  cloud on one base.
+- **The dark lens** under a dissolving ridge cumulus (not the flat-base stretch: tying that to the cloud's life changed
+  nothing). Probed with the bench's `--cloud-ray=X,Y,W,H` (the density along one pixel's ray): it was the deck, the
+  stratiform layer a storm spreads round its core, drawn under a cumulus-type cell that has none. A congestus or a
+  ridge cumulus has no shield or anvil to spread (WMO International Cloud Atlas, cumulus congestus; deep 0 here), so
+  the deck now gives way under storms of cumulus type (below 0.85), over the same Gaussian reach as their cover, on
+  the CPU and GPU alike. The lens and the wisp of deck over it are gone; cumulonimbus keep their deck.
+
+## Passing shower (2 Dec 2026; vegetation shot)
+
+- `WeatherMap3D.add_shower(position, radius = 1300, rain_rate = 12, lifetime = 1500, age = 0)`: one convective cell
+  under a cumulus congestus (type 0.8), no tower, anvil or shield (deep 0), no downburst outflow, drifting with the
+  steering wind as storms do. Its rain draws as the storms' curtains under the base from afar.
+- Data:
+  - Radar-tracked convective cells carry rain above 1 mm/h over an effective radius of 2 to 4 km, with peak and size
+    growing with duration (Moseley, Henneberg and Haerter 2019, from LES tracks matched to radar detection limits).
+  - A cell is counted from 40 dBZ, about 12 mm/h by Z = 300 R^1.4, and a single cell lives 25 min on average
+    (Goudenhoofdt and Delobbe 2013, Belgian radar).
+  - Rain falls off from the core roughly exponentially (von Hardenberg, Ferraris and Provenzale 2003). The map keeps
+    its Gaussian core for every storm; its 1/e radius of 1300 m puts the 1 mm/h edge 2 km out.
+- Not measured: no figure for a single shower's cloud fraction was found, so the core's cover is 0.85 (near solid, as
+  photographs of single showers show).
+- A smaller radius gives a narrower shaft; a few hundred metres is below what radar resolves as a cell.

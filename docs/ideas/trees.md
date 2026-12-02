@@ -3323,6 +3323,123 @@ drawn while `hash(lobe, 'lobe') / 65535` is under the share, the first always. S
 `tree_far_hull_lobe_keep`. The far trees keep the lobes whose rank is under their own share in absolute terms, so a
 hull and a far tree on the same day draw the same lobes and the seam matches.
 
+## 8i. Wind motion against measured trees (30 Nov)
+
+Paulo's rule (30 Nov): physical parameters come from measured data. Measured values: whole trees sway at 0.2 to
+0.5 Hz (Jackson et al. 2019, "An architectural understanding of natural sway frequencies in trees", J. R. Soc.
+Interface 16: 765 field trees, 4.7 to 55.7 m; f0 scales with dbh/H^2, adjusted R^2 0.77 for conifers, 0.32 to 0.45
+for broadleaves; summer damping 8.6 +- 2.2%, winter 3.9 +- 1.3%), branches at or above their stem's frequency
+(Spatz, Bruchert and Pfisterer 2007, multiple resonance damping), leaves flutter at 6 to 14 Hz from about 1.4 to
+4 m/s, twisting up to about 45 degrees (Tadrist et al. 2015, 2018; de Langre 2008, 2019). The often quoted
+sycamore 0.26 Hz in Jackson et al. is a simulated tree, not a target.
+
+**Leaf flutter (fixed).** `_flutter_material` fluttered at 0.8 to 1.4 Hz (5 to 9 rad/s read as Hz), full only at
+9 m/s. Now each leaf flutters at 0.6 / leaf length Hz clamped to 6 to 14 (small leaves fastest), +-15% per leaf, from
+smoothstep(1.4, 4) m/s, and the blade's edge twists up to about 45 degrees.
+
+**Sway (load-based stiffness, 1 Dec; Paulo picked "use measured").** `--stands --sway-frequency` prints each rigged
+species' stem mode and its limbs' (TreeWind3D.get_mesh_frequencies, the Rayleigh quotient of parse_rig). Each rig bone's
+compliance used to assume a uniform load out to its axis tip; the bone was then held by parse_rig's stiffness floor
+(each segment turns at most 0.03 rad in a 15 m/s wind and sags at most 0.25 rad), a design rule with no source. Now
+each bone bends by Euler-Bernoulli beam theory under the load it actually carries: the mass of every node beyond each
+of its segments (summed over the subtree, so side branches count where they join) times its lever, over the
+segment's own EI (green modulus, the segment's radius). The floor is gone; only the snow sag guard (mass x g x lever
+over 0.5 rad) stays. Raw and floored frequencies now agree within a few percent.
+
+| Species | H (m) | DBH (cm) | Stem (Hz) | Limbs median (Hz) | Measured |
+|---|---|---|---|---|---|
+| Sycamore | 16.5 | 106 | 1.42 | 0.59 | 0.2-0.5 band |
+| Beech | 18 | 74 | 0.87 | 0.42 | 0.2-0.5 band |
+| Oak | 20.5 | 118 | 1.00 | 0.75 | 0.2-0.5 band |
+| Birch | 25 | 36 | 0.28 | 1.24 | 0.2-0.5 band |
+| Norway spruce | 34.4 | 143 | 0.81 | 1.17 | 0.51 (Moore and Maguire fit) |
+| Scots pine | 25 | 87 | 0.40 | 0.79 | 0.48 (Moore and Maguire fit) |
+
+Conifers are checked against Moore and Maguire's fit f = 0.0948 + 3.4317 DBH(cm)/H^2 (minus 0.7765 x that term for
+pines; 602 trees, DBH 7-83 cm, H 6-35 m, quoted in Dargahi et al. 2020, Forests 11: 915) within 40%; broadleaves,
+for which Jackson et al. publish no coefficients, against the 0.15-0.6 Hz band. The table above was the first build:
+the pipe-model trunks were about twice as thick as real trees of their height (DBH/H^2 0.39 sycamore, 0.28 oak, 0.23
+beech) and their leaders a few centimetres thick six metres under the top, so stems were stiff and tops whipped.
+
+**Trunks to measured allometry (1 Dec; Paulo picked "fit trunks to measured allometry").** `_fit_trunk_allometry()`
+runs after the last `_compute_radii()` in generate():
+- *Diameter at 1.3 m* no larger than (a) the stockiest 5% of measured trees of that height: Pretzsch et al. 2015
+  (Urban For. Urban Green. 14: 466, Table 4), ln h = a + alpha ln d as the 5% height quantile over 39,057 urban, park
+  and forest trees, 13 of our species (red and white oak and American beech use their genus's row); and (b) the
+  widest formative rings, about 6 mm a year even on the best open sites (White 1998, Forestry Commission Information
+  Note 12, Tables 1a and 2). Pretzsch's oak row (n 69, park pollards among them) allowed a 45-year-old oak a 1.4 m
+  bole; White's rings cap it at 54 cm.
+- *Stem form*: the uniform-stress rule, diameter cubed following the wind moment of the foliage above (Metzger 1893;
+  Morgan and Cannell 1994, Tree Physiol. 14: 49; Minamino and Tateno 2014, PLoS ONE 9: e93535: Fagus crenata
+  branching 0.97 +- 0.02 of it), scaled to the capped bole. Within an excurrent crown it thins faster than real stems
+  (Morgan and Cannell), and stems lie between a cone and a paraboloid (Gray 1956; Larson 1963), so where the stem
+  still carries at least half the foliage above it, it is no thinner than the cone from the bole to the top.
+- *Limbs* no thicker than 0.85 of the stem where they leave, each scaled whole.
+- Cut, browsed, hedged, mat, grove and old-growth trees keep their wood (the power law overshoots past about 1 m: its
+  beech bound at 40 m, 93 cm, is under Uholka's measured 140 cm giants).
+
+- *But no thinner than the bole that carries the crown*: Pretzsch's crown radius on diameter as the 95% quantile
+  (Table 2), the widest crowns measured for a bole, read from the drip line. Our open-grown trees are short for their
+  crowns and fall outside both fits; the crown bound wins, since a thin stick under a wide crown reads wrong (it did,
+  on the first try: a 22 cm sycamore under a 10 m crown) and no measured tree carries one.
+
+| Species (stand bench) | H (m) | DBH (cm) | DBH/H^2 | Stem (Hz) | Measured fit (Hz) | Limbs median (Hz) |
+|---|---|---|---|---|---|---|
+| Sycamore | 16.5 | 51 | 0.188 | 0.78 | 0.74 | 0.97 |
+| Beech | 18.0 | 60 | 0.184 | 0.88 | 0.73 | 0.54 |
+| Oak | 20.5 | 54 | 0.128 | 0.48 | 0.53 | 0.74 |
+| Birch | 24.8 | 33 | 0.054 | 0.27 | 0.28 | 1.53 |
+| Norway spruce | 34.2 | 57 | 0.049 | 0.34 | 0.26 | 1.87 |
+| Scots pine | 24.2 | 40 | 0.068 | 0.55 | 0.28 | 1.53 |
+
+The checks (stands `--sway-frequency`, wind `--test`) now hold every tree to Moore and Maguire's dbh/H^2 fit (40% and
+50%), broadleaves included: Jackson et al. found the same scaling for them but publish no coefficients, and a stout
+open-grown tree is not held to the 0.2-0.5 Hz of forest trees. Open (failing checks, kept as the record): Scots pine
+and larch sway about 1.8 times their fit (light crowns, rigid base: no root-plate rotation in the rig, and anchorage
+compliance lowers measured frequencies); beech limbs sit below its stem; in a steady 5 m/s breeze birch tops move
+7.8% of the height, pine and larch just over the old 3% design check. The rig's drag area sums half the leaf area
+(sheltered by Beer-Lambert) plus all wood silhouettes, several times the crown silhouette Vollsinger's Cd 0.6 refers
+to (birch: 184 m2): next, drag area from the crown's frontal silhouette, and measured anchorage stiffness.
+
+**Crown mass (checked, skipped).** Zianis et al. 2005 (Silva Fennica Monographs 4) gives beech branch, stem and
+foliage equations (Sweden: log10 BR = -3.2114 + 1.2481 log10(H D^2); stem 0.494 D^2.07; foliage
+0.0167 D^2.951 H^-1.101): branches plus foliage come to about 0.35 of the stem, inside the 15-40% the x1.4 factor
+assumes. Sycamore and ash have only whole-tree equations, pedunculate oak none, and the pine and spruce component
+rows were not readable. Per the rule (no measured data, document and skip), the mass factor stays.
+
+**Stem damping (fixed, 1 Dec).** Stems damped at 10% all year. Now 3.9% leafless rising to 8.6% in full leaf with
+the leaves on (Jackson et al. 2019 pull-and-release: 3.9 +- 1.3% in February, 8.6 +- 2.2% in June), so bare winter
+trees ring on after a gust as measured. Limbs keep 15% (no measured limb value). Checked in --sway-frequency.
+
+### 8j. Real-data audit of TreeGenerator (1 Dec)
+
+Every physical parameter, its source, and the gap. "None" means no measured source yet.
+
+| Parameter | Value | Source | Gap |
+|---|---|---|---|
+| Wood modulus | 8.5 GPa, all species | Wood Handbook (FPL 2010), green | Species differ (birch ~8, beech ~10, oak ~9 GPa green): per-species table |
+| Wood density | 900 kg/m3 green, all species | None cited (within green densities 800-1000) | Per species from basic density x moisture (Wood Handbook) |
+| Tree mass | stem paraboloid x 1.4 | Zianis et al. 2005 (beech branches + foliage 0.35 of stem) | Other species lack component equations; skipped (8i) |
+| Leaf fresh mass | 0.2 kg/m2 | None cited | Fits LMA 50-90 g/m2 dry x 2.5 (Poorter et al. 2009); cite or per species |
+| Shoot mass (conifers) | 0.5 kg/m2 of silhouette | None | Needs a source |
+| Leaf LMA (falling leaves) | 0.06 broad, 0.2 needles kg/m2 dry | None cited | Poorter et al. 2009 ranges agree; cite |
+| Crown drag | Cd 0.6 under 4 m/s, Vogel -0.7 | Vollsinger et al. 2005, Vogel 1989 | Cd at 20 m/s 0.19: matches Vollsinger's 0.2-0.3 low end |
+| Stiffness floor | Removed 1 Dec | Load-based beam bending (8i) | None |
+| Trunk diameter and form | 5% H-D quantile, 95% crown quantile, 6 mm rings, uniform stress + cone | Pretzsch et al. 2015, White 1998, Morgan and Cannell 1994, Gray 1956 | Genus stand-ins for red/white oak, American beech; other species keep the pipe model |
+| Root anchorage | M_a / (2.95 x 0.25 deg) in series with the foot (8k) | Detter et al. 2023, Nicoll et al. 2006 (C_reg) | C_reg rows outside Nicoll's species are estimates |
+| Drag area | Gap-free frontal silhouette of leaves and wood, two sides averaged (8k) | Vollsinger 2005, Pavlis 2008, Koizumi 2016 (photo silhouettes) | Needle sprays count as solid cards |
+| Stem damping | 3.9-8.6% by leaves | Jackson et al. 2019 | Fixed 1 Dec |
+| Limb damping | 15% | None | No measured limb value found yet |
+| Leaf flutter | 6-14 Hz, 1.4-4 m/s, 45 deg | Tadrist et al. 2015, 2018 | Fixed 30 Nov |
+| Leaf transmission | 0.55, 0.85, 0.35 of albedo | PROSPECT (Jacquemoud and Ustin 2019) | None |
+| Leaf specular | 0.5 (F0 0.04) | Cuticle n about 1.5 (Jacquemoud and Ustin 2019) | Fixed 1 Dec after a look test: foliage saturation 0.52 to 0.50, no grey (the 18 Nov grey came with roughness 0.6) |
+| Leaf roughness | 0.75 broad, 0.5 needles | None | Measured leaf BRDF (Bousquet et al. 2005) to set it |
+| Leaf colours | per-preset sRGB picks | None, except scanned leaf atlases | Measured leaf reflectance by species (LOPEX, ANGERS) |
+| Leaf underside | 0.2 paler | Stace 2019 (qualitative) | Measured abaxial reflectance |
+| Phenology model | thermal time, chilling, senescence sums | Cannell and Smith 1983, Murray et al. 1989, Delpierre et al. 2009 | Per-species F* and onset numbers order species (Vitasse 2009) but are not fitted values; fit to PEP725 means |
+| Autumn colours | per-preset picks | None | Measured senescent leaf spectra |
+| Bark colours | scans where present, else picks | Scans (CC0) | Picks need scans |
+
 ## 8a. Species, habitats and stands (as built)
 
 Seventeen presets: oak, beech, birch, Scots pine, Norway spruce, hazel, hawthorn, small-leaved
@@ -3652,6 +3769,32 @@ thinned tail shows gaps first.
   on level ground the front test leaves after one. Species meta `far_skyline = false` thins them too.
 - Bench: RIDGE=1 raises the plot to a 25 m crest at its -z edge; NO_SKYLINE=1 turns the keep off. From 650 m at eye
   height 4 m, --far=400: 717 trees drawn without, 907 with, the extras along the crest against the sky.
+
+### 9d. Far LODs that cut primitives without changing the look (2 Dec)
+
+The cloud aerial hero (1920x1080, 150 m up, generated woodland, 300 m stream radius) drew 587 million primitives and
+its foreground Scots pines showed flat plates on bare stems. A primitive report with Godot's own LOD choice at 1920
+(945 million forest triangles before frustum culling) showed three causes:
+
+- Bark: the levels only dropped wood thinner than their radius; every kept limb kept all its rings and sides. A
+  stand beech drew 110 thousand bark triangles at 400 m and 51 thousand at 1 km. Each kept piece is now simplified
+  with meshoptimizer within the level's error (as Godot's scene importer builds LODs; Kapoulkine's meshoptimizer,
+  after Garland and Heckbert 1997, Surface Simplification Using Quadric Error Metrics), the error absolute and the
+  level's own (the size Godot compares with a pixel), capped at half the piece's radius so a limb keeps at least three
+  sides and stays in the crown. Stand beech bark: 201k / 19.4k / 3.6k / 0.7k at LOD 0 / 0.05 / 0.2 / 0.8.
+- Mistletoe: a ball (hundreds of stems and leaves) stayed whole at every level: 46 thousand triangles on a Scots pine
+  at 400 m, three quarters of the tree. A ball now thins as the tree does: stems by the bark's radius per level,
+  berries with LOD 0, leaves pruned stochastically and grown by 1/sqrt(keep) (Cook et al. 2007).
+- Needle brushes: a brush is two crossed sprays, pruned one at a time, so nearly every survivor at the 0.2 level was a
+  lone flat spray grown 2.6 times: from above, plates. The pair is now pruned together and grows about its shared
+  base, and every leaf level keeps at least 1 / (1 + error / L)^2 of its elements (L their mean length), so the
+  growth moves an element's far edge by no more than the level's error (Cook et al. bound the pruning by its
+  screen-space error). Broadleaf leaves (L 6-13 cm) are unchanged; brushes (L 6-24 cm) keep a little more.
+
+Result in the hero view: forest 945M to 402M triangles before culling (stand beech 312M to 147M, its rest now the
+far mesh's leaves; Scots pine 66M to 8M). Beech and pine stands at 70 and 250 m, raster with TAA at 1920, LOD against
+full detail: the crop's mean colour within 0.5 of 255, the crowns read the same at 100% crop. The path tracer draws
+LOD 0.
 
 ## Next-round options (card 19 Nov evening)
 **Snow-laden crowns.** Conifer crowns catch snow (up to 30-60% of a storm's snowfall in a closed spruce stand; Hedstrom and Pomeroy 1998, Pomeroy et al. 1998 interception model): the load bends branch tips down (spruce and fir laterals droop 10-30 degrees under a few kg; Schmidt and Pomeroy 1990 branch bending), white caps sit on the upper side of each spray as real geometry, and it unloads in gusts, sun and thaw as falling clumps (Storck et al. 2002; Roesch et al. 2012 unloading rates). Heavy wet snow breaks tops and stems (snow breakage, Nykanen et al. 1997; Peltola et al. 1999 critical loads), through the TreeWind3D storm path. Reads the snow/weather contracts (snowfall, air temperature, wind); load per tree kept in TreeWind3D, released as Flow/particle clumps. Needs a WorldSnow line agreed with the snow thread (who owns snow on crowns).
@@ -4323,3 +4466,81 @@ from vertex() as a varying.
   Niinemets 2010). Translucency was already there (5bj, backlight 0.55/0.85/0.35 of the albedo): the docs frame is
   lit from behind the camera, so it shows the leaves' undersides in reflected light; with the sun behind the crown the
   leaves glow. The big leaf is 10-14 cm (real oak 7-14 cm), about 1 m from the camera.
+
+### 5bo. Moso grove edge shrubs (1 Dec; vegetation's gap, Paulo picked "grove edge regrowth" for the bamboo meadow)
+
+The leafy wall along a moso bamboo grove's lit edge is its shrub mantle. Measured moso understoreys in Anji, Zhejiang
+(Fu et al. 2026, Plants 15: 258, Table 1, importance values %): Camellia sinensis 26.3, Loropetalum chinense 23.8,
+Camellia japonica 23.0, Smilax 18.7, Rubus 16.0, Rhododendron simsii 12.9 (Mao et al. 2025, Forests 16: 478 as a second
+source). Four TreeGenerator presets, grown as the hedge shrubs are (`grove_shrub()` joins `hedge_shrub()`: clumped
+foliage, each variant its own habit), so `PlantGenerator.make_woody_shrub(preset, SHRUB_YOUNG | SHRUB_MATURE, ...)`
+takes them. Vegetation places them (edge band) and does Rubus itself.
+
+| Preset | Species | Flora of China | Height grown (young / mature) | Leaf (blade) | Flowers |
+|---|---|---|---|---|---|
+| PRESET_CAMELLIA (56) | Camellia japonica | 12: 367-412 (2007), sp. 84: shrubs or trees 1.5-6(-11) m | 1.6 / 2.7 m | 5-10.5 x 2.5-6 cm, leathery, dark green, pale below | 1-2, 6-10 cm, rose; Jan-Mar |
+| PRESET_LOROPETALUM (57) | Loropetalum chinense | 9: 32-34 (2003), sp. 3: shrubs or small trees 1-3 m, much branched | 0.9 / 1.8 m | 2-6.5 x 1-3 cm, stellate-hairy below | 3-16, strap petals 1-2 cm, white; Mar-Apr |
+| PRESET_AZALEA (58) | Rhododendron simsii | 14: 260-455 (2005), sp. 510: shrubs 2(-5) m | 0.8 / 1.8 m | 1.5-5 x 0.5-3 cm; summer and winter leaves differ | 2-3(-6), corolla 3.5-4 cm, rose to dark red; Apr-May |
+| PRESET_TEA (59) | Camellia sinensis | 12: 367-412 (2007), sp. 21: shrubs or trees 1-5(-9) m | 1.7 / 3.1 m | 5-14 x 2-7.5 cm, leathery, serrate | 1-3, 2.5-3.5 cm, white, gold stamens; Oct-Feb |
+
+Leaf size is the blade's mid length, leaf width half the mid width over it; the mature height is grown to the middle
+of the Flora's range. Gaps (no measured source; trees.md 8j): growth rhythm (internode, branch angle, stems), leaves
+per shoot and leaf life, leaf and bark colours, green wood strength (hazel's stands in), and the climate envelope
+(a range estimate; make_woody_shrub sets no climate rules). Flowers are drawn as the dog rose's five petals (camellia
+has six or seven, the azalea a funnel).
+
+### 8k. Crown drag area and root-plate rotation (1 Dec; Paulo picked "All three, wind first")
+
+**Drag area.** Whole-tree drag measurements define the frontal area as the projected silhouette with the gaps left
+out: photographs of the crown segmented against the background (Vollsinger et al. 2005, Can. J. For. Res. 35:1238;
+Pavlis et al. 2008, Arboric. Urban For. 34:207, ImageJ on still-air photos; Koizumi et al. 2016, J. Wood Sci.
+62:363, binarized photos, gaps excluded for a pruned birch). The rig used the crown's outline ellipse, gaps
+included. Now the generator draws leaves and bark into a coverage grid (height/800 cells, 0.5-4 cm) from the X and
+Z sides and averages them; a triangle smaller than a cell adds its area as a share of the cell.
+
+| Tree (open) | Ellipse (m2) | Silhouette (m2) |
+|---|---|---|
+| Oak | 214 | 229 |
+| Beech | 200 | 200 |
+| Birch | 184 | 50 |
+| Scots pine | 265 | 75 |
+| European larch | 343 | 133 |
+
+Dense broadleaf crowns keep their area; the open birch, pine and larch crowns drop to a quarter to a third.
+Breeze bend at 5 m/s: birch 7.8% -> 2.4%, pine 3.1% -> 0.9%, larch 3.3% -> 1.3% of the height.
+
+**Root plate.** Detter et al. 2023 (Forests 14:533; over 280 trees of 15 species winched to failure) take the
+anchorage stiffness k_r as the moment at 0.25 degrees of stem-base tilt and find the anchorage strength
+M_a = 2.95 k_r (fitted slope; 2.5 in their method). M_a is the critical turning moment, C_reg times the stem's
+fresh mass (Nicoll et al. 2006, STORM_WOOD). The plate's rotational stiffness M_a / (2.95 x 0.25 deg) now sits in
+series with each stem's first segment. Stems: oak 1.02 -> 0.83 Hz (fit 0.96), beech 0.94 -> 0.71 (fit 0.78),
+birch 0.26 -> 0.25 (0.28); beech limbs (median 0.54 Hz) are no longer below 0.8 of the stem.
+
+**Still open.** Open-grown Scots pine (0.49 Hz) and larch (0.48 Hz) sway 1.7x Moore and Maguire's fit. Their
+open crowns reach down to 1 m, so most of the crown's mass sits on the lowest segment, while the fit comes from
+stand-grown trees; Moore and Maguire also found debranched trees sway faster and pines slower than spruce, which
+points at crown mass and its height. The stand forms run at 0.56-0.69 of the fit for every conifer and birch
+(forest pine 16 cm at 23 m). Next: measured crown base of open-grown light-demanding conifers, and a source for
+Scots pine branch and needle mass (Repola 2009 component equations) to replace the x1.4 factor.
+
+### 5bp. Satoyama coppice oaks (2 Dec; vegetation's gap for the bamboo meadow's small broadleaf trees)
+
+PRESET_KONARA_OAK (Quercus serrata) and PRESET_SAWTOOTH_OAK (Q. acutissima), the coppice oaks of Japanese
+satoyama, grown from pedunculate oak (european_relative) with their own leaves.
+
+| | Konara oak | Sawtooth oak | Source |
+|---|---|---|---|
+| Height | to 25 m | to 30 m | FoC 4: 370-380 (1999) |
+| Leaf blade | (5-)7-17 x (1.5-)3-9 cm, obovate to elliptic-ovate, glandular serrate, 7-12 veins a side | 8-19 x 2-6 cm, narrowly elliptic-lanceolate, spiniform teeth, 13-18 veins | FoC |
+| PARAM_LEAF_SIZE / WIDTH | 0.12 / 0.25 | 0.135 / 0.15 | middle of FoC's ranges |
+| Nut | 1.7-2 x 0.8-1.2 cm, shallow cup, annual | 1.5-2 x 1.7-2.2 cm, cup of reflexed bracts, ripe the following year | FoC (acorns not drawn yet) |
+| Coppice | cut every 15-20 years (cut_cycle 18), stools at 0.2 m | same | Takeuchi and Brown 2003 (Satoyama, p. 53); Terada et al. 2010; Yamase et al. 2021 (Ecol. Eng. 162: 106169, stumps ~0.2 m) |
+
+Coppiced (cut_height 0.2, cut_cycle 18, cut_since N), seed 1: konara 3.8 m at 4 years, 6.4 m at 8, 8.2 m at 12,
+10.6 m at 17; sawtooth 4.0, 6.3, 8.6, 10.9 m. The meadow's 5-8 m trees are coupes 6-11 years after the cut.
+Open-grown 17 m, stand-grown 26 m.
+
+Gaps (no measured source found): sprout height by year (Dinh et al. 2019, For. Ecol. Manage. 435: 45-56, was not
+readable), phenology and autumn colour (oak's row), green MOR and anchorage (oak's), height-diameter allometry (oak's
+Pretzsch row), climate envelope (range estimate), sawtooth oak's marcescent winter leaves, acorns, and scanned bark
+(the art-src scans.cfg could list both under oak's bark).

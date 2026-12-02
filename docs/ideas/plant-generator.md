@@ -486,3 +486,96 @@ Every wind parameter of the plant shader comes from a measurement, or from beam 
 
 Measured from the reference clip (30 fps, motion spectra): bamboo grove 0.5 Hz, meadow 0.7 Hz, near grass 1.2 Hz. Clips that
 check leaf flutter must be captured at 24 to 30 fps (`--fixed-fps 30`): at 12 fps anything above 6 Hz aliases.
+
+## Bamboo grove edge
+
+Measured, 1 Dec 2026, for the bamboo meadow shot (a leafy wall along a grove's lit side):
+
+- **Crown base.** Moso height to crown base, Zhou et al. 2023 (Front. Plant Sci. 14:1095126, Eq. 14, 1374 culms,
+  Yixing): HCB = H / (1 + exp(0.8407 - 0.07922 DBH - 0.0020 BAL - 0.3440 CD)), RMSE 1.13 m, measured 1.4 to 14.3 m.
+  An 11 m culm of 9.3 cm sits at about 6 m; competition barely moves it (BAL 0 to 23 m2/ha: under 0.15 m). The culm
+  builder draws each culm's crown base from it with the RMSE scatter. A grove edge does not grow leafy culms.
+- **New culms.** Moso shoots reach full size in their first season: new culms at an expanding edge average 8.2 cm DBH
+  (Song et al. 2022, Forests 13:2159), so no small young culms fill the edge.
+- **Edge shrubs.** Moso understory shrubs by importance value (Fu et al. 2026, Plants 15:258, Table 1, Anji):
+  Camellia sinensis 26.3 %, Loropetalum chinense 23.8, Camellia japonica 23.0, Smilax china 18.7, Rubus
+  corchorifolius 16.0, Rhododendron simsii 12.9. Rubus corchorifolius is PRESET_JUTE_RASPBERRY (Flora of China 9:234);
+  tea, camellia, loropetalum and azalea are TreeGenerator's shrubs (2289555a). Each at its share of the importance
+  values; Smilax, a climber, is left out.
+- **Band.** Shrub abundance and understory density run about twice the interior's at maintained edges (magnitude of
+  edge influence 0.33 to 0.38), to about 5 m in (0 to 10 m) (Harper et al. 2005, Conserv. Biol. 19:768, Appendix 1).
+  PlantGenerator.make_bamboo_edge puts the shrubs in a 5 m band (patch_ring) on the grove's own patch edges. Shrub
+  spacing and density are not measured; the band is drawn closed.
+
+## Grass blades from measured canopy motion (GrassField3D)
+
+1 Dec 2026. The blade's own frequency is 2.5 Hz at 0.68 m (wheat, Py et al. 2006, JFM 568, Table 1), going as the
+height to the -1/2 (de Langre 2019), with damping 0.15. The bend was linear in the wind with a hand-set response and a
+hand-set flutter on top, and the meadow moved 3 to 4 times as much as the reference. The bend is now quadratic in the
+wind (drag), scaled to the measured tip motion of a 0.69 m canopy: standard deviation 0.0232 of the height at 2.9 m/s
+at the canopy top (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al.'s field records), so
+k = 0.0021 per (m/s)^2 of tip offset over height. The flutter is gone. wind_response (default 0.12) still scales it;
+the plants' shader also reads it as their response (rad per m/s), which is still a hand value to replace.
+
+LeafFall3D looked for the fields' crowns every 2 s. The fields stream their crowns in over the first frames, so a
+short clip could end before the first leaf tore off (the impostors only made the first look land earlier, on an empty
+field). It now looks again every 0.25 s until it finds some.
+
+## Species mix from survey tables (SpeciesMix)
+
+A meadow is not one grass with flowers sprinkled evenly: each plant grows in its own patches, and how often a
+survey finds it says how much ground those patches take. `SpeciesMix` holds a list of `PlantSpecies`, each with
+its share of the ground, a patch size and the survey it comes from; `apply()` sets each species' patches
+(`patch_scale`, `patch_cover`, `patch_seed`) and `get_placed_frequencies(field)` measures what a field placed
+(cells a quarter of the patch size, over the cells holding any plant), to check against the survey.
+
+- Shares from phytosociological tables: `constancy_frequency()` turns a constancy class into the middle of its
+  range of stands (Braun-Blanquet 1964): V 0.905, IV 0.705, III 0.505, II 0.305, I 0.105, + 0.03, r 0.01.
+- Bamboo meadow: cogon-grass levee grassland, type A1 of Ishida, Ema and Kuroda 2022 (Vegetation Science 39:93,
+  Table 2, 112 stands in Hyogo): silver grass, cogon grass and mugwort V; loosestrife and field horsetail IV;
+  cinquefoil, paspalum, yellow sorrel, violets, goldenrod and bush clover III; plantain r. These grasslands are
+  mown several times a year and stand about 0.5 m tall (Ema et al. 2021, cited there), against more than 1 m
+  for uncut silver-grass meadow (Itow 1974).
+- Not found: patch sizes (the survey does not size its stands; 4 m drawn) and cover per species.
+
+### Silver grass (PRESET_SILVER_GRASS)
+
+Miscanthus sinensis, 138 wild genotypes from south-west China (Front. Plant Sci. 7:802, 2016, Table 2): height
+188-205 cm (111-331), 29-43 tillers (4-138), main tiller 5.4-5.8 mm across, 10.5-12.3 internodes, longest leaf
+78-82 x 1.6-1.8 cm, flag leaf 32-35 x 0.9-1.0 cm. Lim et al. 2021 (Agronomy 11:900): stems 178-277 cm, 4-6.8 mm.
+Built as 20-45 culms 1.1-2.4 m in a 0.25 m radius, 10-12 nodes with alternate linear leaves widest a third of
+the way up. Plumes not built yet; clump diameter and panicle length not found.
+
+### Mugwort and field horsetail (PRESET_MUGWORT, PRESET_HORSETAIL)
+
+- Mugwort: Flora of North America (via OregonFlora): stems (40-)60-190 cm, blades (2-)3-10(-12) x 1.8-8 cm,
+  pinnately cut, lobes to 20 mm wide; Go Botany: blades 20-120 x 18-80 mm. Barney et al. 2005 (J. Appl. Ecol.
+  42:567): ramets 0.89-1.75 m, 30-55 a square metre. Built as two to four stems with a leaf every 3-4 cm,
+  pinnately lobed below, small and entire in the top quarter, leafy side shoots up top. Not found: stem
+  thickness, leaves per stem, lobe counts (drawn). Flower heads not built.
+- Field horsetail, sterile shoots: British pteridophytes DELTA: 20-80 cm, 3-5 mm, 6-19 grooves, about ten or
+  twelve simple branches a whorl, spreading to drooping. Malekpour Irde-Mousa 2021: 15.8-39.7 cm, 1.13-1.82 mm,
+  11.5-18.9 nodes. Pratt et al. 2024 (Weed Technol., doi 10.1017/wet.2024.62): 180-280 shoots a square metre in
+  infested fields. Not found: branch length and angle (drawn: a quarter to a third of the stem low down, short at
+  the top). Sheaths not built.
+
+### The rest of the cogon-grass survey list
+
+From Flora of China (iplant.cn mirror) unless noted; flowers built where in season (phenology entries by month).
+- Loosestrife (Lysimachia japonica, PRESET_LOOSESTRIFE): stems prostrate 7-15(-30) cm, branched from the base;
+  leaves opposite, 1-2.5 x 0.7-2 cm, petiole 2-5 mm; flowers solitary, yellow, 5-8 mm (March, April); internodes
+  2-5 cm (Flora Reipublicae Popularis Sinicae).
+- Cinquefoil (Potentilla freyniana, PRESET_CINQUEFOIL): basal leaves 4-30 cm with petiole, three leaflets
+  (2-5 x 1-3 cm, a Korean flora blog: weaker); flowering stems 8-25 cm, flowers 8-10 mm pale yellow (March to
+  June); stolons after flowering.
+- Paspalum thunbergii (PRESET_PASPALUM): culms tufted 50-100 cm; blades 10-25 x 0.5-0.8 cm; axis 1-9 cm, racemes
+  2-6 of 3-10 cm (May to October).
+- Yellow sorrel (Oxalis corniculata, PRESET_YELLOW_SORREL): stems several, creeping, rooting at nodes, to 50 cm;
+  petiole 1-8 cm; leaflets obcordate 0.3-1.8 x 0.4-2.3 cm; umbels 1-5 flowers, petals 6-8 mm (February to October).
+- Goldenrod (Solidago virgaurea subsp. asiatica, PRESET_GOLDENROD): Jang, Yang and Oh 2012 (Korean J. Pl. Taxon.
+  42:40, Table 3): height 40-112 cm, stem 1.5-4.7 mm, middle leaves 6-13 x 1.8-5 cm, upper 4-9 x 0.7-3 cm, heads
+  9-230, rays 5-7 of 3.5-6 mm (August, September).
+- Bush clover (Lespedeza pilosa, PRESET_BUSH_CLOVER): stems procumbent 60-100 cm, few branches; three leaflets,
+  terminal 1.5-2 x 1-1.5 cm, petiole 0.6-1.5 cm; racemes axillary, shorter than the leaves; corolla yellowish white,
+  standard 7-8 mm (July to September).
+- Not found for any: stems a plant, stem thickness (but goldenrod), plant spacing: drawn.

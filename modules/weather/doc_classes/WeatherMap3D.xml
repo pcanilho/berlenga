@@ -88,6 +88,17 @@
 				Adds a solid obstacle (a building, a wall) as a world box and returns its id. Downwind of it the wind near the ground drops to 0.15 of the open wind in a cavity about 2 heights long (Hosker 1984), then recovers over about 6 heights: 0.8 at 10 heights, nearly all at 20 (Heisler and DeWalle 1988). The lee fades out above the obstacle's height. Visible [VisualInstance3D] nodes in the [code]weather_shelter[/code] group are added the same way, from their bounding boxes, at each bake; a node in the group with a [code]get_wind_obstacles(rect: Rect2) -&gt; Array[/code] method gives its own world boxes instead (RockField3D gives its boulders, PhysXVehicle3D its chassis). Each box counts its height from the terrain under its middle. A node with a few boxes (a vehicle) is checked every 2 seconds and the square bakes again when it has moved.
 			</description>
 		</method>
+		<method name="add_shower">
+			<return type="int" />
+			<param index="0" name="position" type="Vector2" />
+			<param index="1" name="radius" type="float" default="1300.0" />
+			<param index="2" name="rain_rate" type="float" default="12.0" />
+			<param index="3" name="lifetime" type="float" default="1500.0" />
+			<param index="4" name="age" type="float" default="0.0" />
+			<description>
+				Adds a passing shower centred on [param position] (world x, z) and returns its id (a storm id: [method remove_storm] and [method set_storm_age] work on it). It is one convective rain cell under a cumulus congestus: a rain core of [param radius] metres peaking at [param rain_rate] mm/h, seen from afar as a rain curtain under its base, with open sky round it, no anvil and no outflow gust. It drifts with the wind aloft and grows in and fades out over [param lifetime] seconds of weather time, starting [param age] seconds old. The defaults are a typical single cell from radar studies (rain above 1 mm/h about 2 km out, about 12 mm/h at the core, 25 minutes of life); a smaller [param radius] gives a narrower shaft.
+			</description>
+		</method>
 		<method name="add_storm">
 			<return type="int" />
 			<param index="0" name="position" type="Vector2" />
@@ -95,8 +106,9 @@
 			<param index="2" name="rain_rate" type="float" default="30.0" />
 			<param index="3" name="outflow" type="float" default="10.0" />
 			<param index="4" name="lifetime" type="float" default="3600.0" />
+			<param index="5" name="age" type="float" default="0.0" />
 			<description>
-				Adds a storm centred on [param position] (world x, z) and returns its id. Its rain core has [param radius] metres and peaks at [param rain_rate] mm/h; its downburst outflow (Oseguera and Bowles 1988) blows outward, strongest at about 1.12 times [param radius] with [param outflow] m/s. It drifts with the wind aloft, grows in and fades out over [param lifetime] seconds of weather time ([code]0[/code] or less: until removed).
+				Adds a storm centred on [param position] (world x, z) and returns its id. Its rain core has [param radius] metres and peaks at [param rain_rate] mm/h; its downburst outflow (Oseguera and Bowles 1988) blows outward, strongest at about 1.12 times [param radius] with [param outflow] m/s. It drifts with the wind aloft, grows in and fades out over [param lifetime] seconds of weather time ([code]0[/code] or less: until removed). It starts [param age] seconds old: past 15% of its lifetime (600 s without one) it is fully grown and raining at once (see [method set_storm_age]).
 			</description>
 		</method>
 		<method name="add_town_light">
@@ -189,6 +201,16 @@
 				The eddy field's velocity per unit spread at [param q] (a position in eddy sizes), [param height_over_size] eddy sizes over the ground: curl noise (Bridson et al. 2007), divergence free, 0 at the ground and above four sizes. [method get_wind_at] adds it scaled by [member eddy_strength] and the gusts' sigma_u.
 			</description>
 		</method>
+		<method name="find_sun_behind_cloud" qualifiers="const">
+			<return type="Vector2" />
+			<param index="0" name="eye" type="Vector3" />
+			<param index="1" name="view_dir" type="Vector3" />
+			<param index="2" name="heading_range_deg" type="Vector2" />
+			<param index="3" name="elevation_range_deg" type="Vector2" />
+			<description>
+				A sun direction behind the cloud, as [code]Vector2(heading, elevation)[/code] in degrees: heading right of [param view_dir] (its horizontal part), elevation up. Over a 2 by 1 degree grid of [param heading_range_deg] and [param elevation_range_deg], it keeps the direction whose ray from [param eye] crosses the cloud base ([method get_cloud_base_now]) where [method get_cloud_cover_at] is thickest, so the eye stands in that cloud's shadow with its glow ahead.
+			</description>
+		</method>
 		<method name="get_boundary_layer_now" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -205,6 +227,13 @@
 			<return type="float" />
 			<description>
 				The roughness length z0 (m) the wind uses now: [member roughness_length], or toward the snow's 0.5 mm where snow buries the ground at the followed point ([method snow_roughness]).
+			</description>
+		</method>
+		<method name="get_storm_age" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="id" type="int" />
+			<description>
+				The storm's age in seconds of weather time, [code]-1[/code] if [param id] is not a storm.
 			</description>
 		</method>
 		<method name="get_surface_heat_flux" qualifiers="const">
@@ -302,7 +331,7 @@
 		<method name="get_cloud_base_now" qualifiers="const">
 			<return type="float" />
 			<description>
-				Returns the low cloud's base now (m above y = 0). With [member cloud_regime_from_weather], [member cloud_base_height] plus how far the condensation level of the day's air (125 m per kelvin of dew point depression, Espy) sits above that of the default air (15 C, humidity 0.7): lower in moist air and at night, rising through a dry afternoon; the day's air never lowers it under 30 m above the ground under the camera, but a [member cloud_base_height] set below the ground stays (a ridge in the cloud: hill fog, fog drip). Contract [code]WorldWeather.cloud_base_at[/code].
+				Returns the low cloud's base now (m above y = 0). With [member cloud_regime_from_weather], [member cloud_base_height] plus how far the condensation level of the day's mixed air (its afternoon temperature over the dew point the vapour keeps all day, 125 m per kelvin of depression, Espy) sits above that of the default air (15 C mean, humidity 0.45) on the same day: lower in moist air, higher in dry; a clear night's shallow inversion, cooled to its dew point at the ground, does not bring it down; the day's air never lowers it under 30 m above the ground under the camera, but a [member cloud_base_height] set below the ground stays (a ridge in the cloud: hill fog, fog drip). Contract [code]WorldWeather.cloud_base_at[/code].
 			</description>
 		</method>
 		<method name="get_cloud_effector_at" qualifiers="const">
@@ -830,8 +859,17 @@
 			<param index="1" name="wind_2m" type="float" />
 			<param index="2" name="celsius" type="float" />
 			<param index="3" name="humidity" type="float" />
+			<param index="4" name="roughness" type="float" default="0.03" />
 			<description>
-				Evaporation from a wet surface (mm/h): Penman's (1948) combination of the net radiation (W/m2; below zero adds nothing) and the air's drying power (his wind function, at the wind at 2 m).
+				Evaporation from a wet surface (mm/h): Penman-Monteith (FAO-56 eq. 3, [method WorldWeather.penman_monteith]) with no surface resistance over ground of [param roughness] m, the ground heat flux 0.1 of the net radiation (W/m2) by day and 0.5 at night (FAO-56 eqs 45-46). Below zero the surface takes dew.
+			</description>
+		</method>
+		<method name="get_net_radiation_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="albedo" type="float" default="0.23" />
+			<description>
+				Net radiation (W/m2) on open ground of [param albedo] at [param position] (FAO-56 ch. 3): the clear-sky shortwave under the cloud shadow and the canopy, less the net longwave from the air's temperature and humidity there. What [method WorldWeather.net_radiation_at] answers.
 			</description>
 		</method>
 		<method name="get_canopy_closure_at" qualifiers="const">
@@ -1235,6 +1273,14 @@
 				With [member drive_environment_fog], the uniform part goes into the environment's exponential fog, coloured by the sky, and each layer into a lit [FogVolume] that the volumetric fog draws within 300 m of the camera. The path tracer reads both. With [param fall_speed] above 0 (the precipitation's fall speed, m/s), no height scale and no radius, the haze falls in curtains near the camera while [member rain_curtains] is on. See [code]docs/ideas/weather.md[/code], "Precipitation haze".
 			</description>
 		</method>
+		<method name="set_storm_age">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<param index="1" name="seconds" type="float" />
+			<description>
+				Sets the storm's age in seconds of weather time. Its growth and decay follow it: past 15% of its lifetime (600 s without one) it is fully grown, so a shot can start with a mature storm already raining.
+			</description>
+		</method>
 		<method name="set_surface_water_source">
 			<return type="void" />
 			<param index="0" name="owner" type="Object" />
@@ -1360,6 +1406,9 @@
 		<member name="eddy_strength" type="float" setter="set_eddy_strength" getter="get_eddy_strength" default="1.0">
 			Scale on the eddies' measured share of sigma_u ([method get_eddy_share]): at 1 the Kaimal gust waves stop at wavelengths of two [member eddy_size] and the eddies carry the spectrum's variance past them, so the turbulence totals sigma_u = 2.4 u* as measured (Panofsky and Dutton 1984). 0 turns the eddies off and gives the waves the whole spectrum.
 		</member>
+		<member name="editor_preview" type="bool" setter="set_editor_preview" getter="is_editor_preview" default="true">
+			In the editor, lay the weather's cells out once when the node is ready and again when a setting changes (checked twice a second), snapped to the settings round the editor's camera, so [method get_cloud_cover_at], [method find_sun_behind_cloud] and the other reads answer in the editor as in the game. No time passes in the editor, so nothing eases or moves.
+		</member>
 		<member name="far_layers" type="bool" setter="set_far_layers" getter="get_far_layers" default="true">
 			If [code]true[/code], the map-wide haze layers that fall off with height (blowing snow and other ground layers pushed with [method set_precipitation_extinction], and the [member ground_mist]) go on past the volumetric fog's reach as the environment's exponential height fog ([member Environment.fog_height_falloff], from [member Environment.fog_height_start] at that reach): a ground mist thins near the camera and thickens toward the horizon instead of stopping where the volumetric fog ends. The [member aerosol_haze] stays out: its scale height of about a kilometre cannot share one exponential with layers metres deep, and the sky carries it past the volumetric fog. Left alone if the environment has a height fog of its own.
 		</member>
@@ -1377,6 +1426,9 @@
 		</member>
 		<member name="ground_mist_depth" type="float" setter="set_ground_mist_depth" getter="get_ground_mist_depth" default="2.0">
 			The layer's mean depth (m) over level ground, fully formed (the WMO's shallow fog is under 2 m).
+		</member>
+		<member name="ground_mist_pixel_distance" type="float" setter="set_ground_mist_pixel_distance" getter="get_ground_mist_pixel_distance" default="3000.0">
+			Within this distance from the camera the mist is ray marched per pixel, so the banks' edges and wisps stay sharp (see [member FogVolume.pixel_distance]); past it the volumetric fog's froxels draw it. [code]0.0[/code] leaves it all to the froxels.
 		</member>
 		<member name="ground_mist_override" type="float" setter="set_ground_mist_override" getter="get_ground_mist_override" default="-1.0">
 			Forces the mist's amount, [code]0.0[/code] to [code]1.0[/code]. Below [code]0.0[/code] it follows the weather.

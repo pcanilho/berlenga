@@ -7,9 +7,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 SHOT=$1; FX=$2; FY=$3; FZ=$4; DIST=$5; PITCH=$6; YAW=$7; shift 7
 G=${GODOT:-godot}
-MD5=$(printf '%s' "res://world.tscn" | md5sum | cut -d' ' -f1)
+SCENE=${SCENE:-world.tscn} # sun.tscn: a bare plane, for tools that need no generated world
+MD5=$(printf '%s' "res://$SCENE" | md5sum | cut -d' ' -f1)
 mkdir -p .godot/editor
-cat > ".godot/editor/world.tscn-editstate-$MD5.cfg" <<CFG
+cat > ".godot/editor/$SCENE-editstate-$MD5.cfg" <<CFG
 [editor_states]
 
 3D={
@@ -26,4 +27,4 @@ cat > ".godot/editor/world.tscn-editstate-$MD5.cfg" <<CFG
 }
 CFG
 VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json} xvfb-run -a -s "-screen 0 ${RES:-1920x1080}x24" \
-	"$G" ${GODOT_ARGS:-} --audio-driver Dummy --path . --editor world.tscn --resolution ${RES:-1920x1080} --position 0,0 -- --shot="$SHOT" "$@"
+	"$G" ${GODOT_ARGS:-} --audio-driver Dummy --path . --editor "$SCENE" --resolution ${RES:-1920x1080} --position 0,0 -- --shot="$SHOT" --scene="$SCENE" "$@"

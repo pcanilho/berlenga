@@ -1355,6 +1355,19 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 
 	int max_processing_layer = sky_use_octmap_array ? sky->reflection.layers.size() : sky->reflection.layers[0].mipmaps.size();
 
+	// The map is drawn pre-exposed (the brightness multiplier holds the camera's exposure), so its texels hold the sky
+	// at the exposure it was baked with. When the exposure moves a long way (an eye adapting to the night, x1e5 and
+	// more), the old map's values are what half floats hold at the old exposure: a night sky baked before the
+	// camera's multiplier was set is zero there, and IBL_exposure_normalization cannot scale zero back up (the ground
+	// went black under a lit overcast, raster and the path tracer's secondary rays both). Bake again past a stop.
+	{
+		const float bg_energy = RendererSceneRenderRD::get_singleton()->environment_get_bg_energy_multiplier(p_env);
+		const float exposure_now = p_luminance_multiplier * (bg_energy > 0.0f ? p_brightness_multiplier / bg_energy : 1.0f);
+		if (sky->baked_exposure > 0.0f && exposure_now > 0.0f && (exposure_now > 2.0f * sky->baked_exposure || exposure_now < 0.5f * sky->baked_exposure)) {
+			sky->reflection.dirty = true;
+		}
+	}
+
 	// Update radiance octmap
 	if (sky->reflection.dirty && (sky->processing_layer >= max_processing_layer || update_single_frame)) {
 		Projection cm;
@@ -2010,7 +2023,11 @@ Ref<Image> SkyRD::sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irrad
 
 	update_dirty_skys();
 
-	return sky->bake_panorama(p_energy, p_bake_irradiance ? roughness_layers : 0, p_size);
+	// The map holds the sky times the exposure it was drawn under (baked_exposure, see update_radiance_buffers()):
+	// the panorama is the sky's own radiance, so the exposure is taken back out. At 1 (no physical units, no
+	// exposure multiplier) nothing changes; under a night's x1e5 exposure the map's values were that much too bright
+	// for anything reading them as radiance (water lit by its sky, the lightmapper's environment).
+	return sky->bake_panorama(p_energy / MAX(sky->baked_exposure, 1e-30f), p_bake_irradiance ? roughness_layers : 0, p_size);
 }
 
 void SkyRD::sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback) {
@@ -2022,7 +2039,7 @@ void SkyRD::sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irrad
 
 	update_dirty_skys();
 
-	sky->bake_panorama_async(p_energy, p_bake_irradiance ? roughness_layers : 0, p_size, p_callback);
+	sky->bake_panorama_async(p_energy / MAX(sky->baked_exposure, 1e-30f), p_bake_irradiance ? roughness_layers : 0, p_size, p_callback); // (as sky_bake_panorama())
 }
 
 RID SkyRD::sky_get_radiance_texture_rd(RID p_sky) const {

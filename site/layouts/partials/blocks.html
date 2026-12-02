@@ -1,0 +1,32 @@
+{{- /* Turns each top-level feature bullet "**Name** (settings): text" into a block:
+     a heading line with its own anchor, the settings on their own line (four or
+     more settings fold behind "N more settings"), then the text. */ -}}
+{{- $c := .content -}}
+{{- $re := `<li>\s*(<p>)?<strong>([^<]+)</strong>(?:\s*\(((?:<code>[^<]*</code>|[^()])*)\))?\s*:?\s*` -}}
+{{- $seen := dict -}}
+{{- range findRE $re $c -}}
+  {{- $m := . -}}
+  {{- $sub := index (findRESubmatch $re $m 1) 0 -}}
+  {{- $p := index $sub 1 -}}{{- $name := index $sub 2 -}}{{- $par := index $sub 3 -}}
+  {{- $id := anchorize (htmlUnescape $name) -}}
+  {{- if not (index $seen $m) -}}
+  {{- $seen = merge $seen (dict $m true) -}}
+  {{- $set := "" -}}
+  {{- with $par -}}
+    {{- $codes := findRE `<code>[^<]*</code>` . -}}
+    {{- if ge (len $codes) 4 -}}
+      {{- $main := index $codes 0 -}}
+      {{- $rest := strings.TrimLeft ":;, " (replace . $main "" 1) -}}
+      {{- $n := sub (len $codes) 1 -}}
+      {{- $items := slice -}}{{- range split $rest "; " -}}{{- $items = $items | append (printf "<li>%s</li>" .) -}}{{- end -}}
+      {{- $set = printf `<div class="fset">%s</div><details class="fmore"><summary>%d more settings</summary><ul>%s</ul></details>` $main $n (delimit $items "") -}}
+    {{- else -}}
+      {{- $set = printf `<div class="fset">%s</div>` . -}}
+    {{- end -}}
+  {{- end -}}
+  {{- $new := printf `<li class="feat" id="%s"><h3 class="fname">%s%s<a class="anchor" href="#%s" aria-label="Link to this feature" data-pagefind-ignore>#</a></h3>%s%s` $id $name (cond (in $.new (htmlUnescape $name)) `<span class="tag-new" data-pagefind-ignore>New</span>` "") $id $set "<p>" -}}
+  {{- $c = replace $c $m $new -}}
+  {{- end -}}
+{{- end -}}
+{{- $c = replaceRE `<p>\.\s*(</p>)?` "" $c -}}
+{{- $c | safeHTML -}}

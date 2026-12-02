@@ -24,8 +24,8 @@
 		</method>
 	</methods>
 	<members>
-		<member name="dust_color" type="Color" setter="set_dust_color" getter="get_dust_color" default="Color(0.82, 0.72, 0.56, 1)">
-			Colour of the dust.
+		<member name="dust_color" type="Color" setter="set_dust_color" getter="get_dust_color" default="Color(1, 1, 1, 1)">
+			A tint over the weather's measured mineral dust albedo and asymmetry ([method WeatherMap3D.get_dust_albedo], the one dust the sky, the haze, dust devils and haboobs use too). White is that dust as it is.
 		</member>
 		<member name="dust_heaviness" type="float" setter="set_dust_heaviness" getter="get_dust_heaviness" default="0.3">
 			How heavy the dust is in the air: the flow's [member PhysXFlow3D.smoke_buoyancy] is set to minus this, so thick dust sinks and spreads along the ground.

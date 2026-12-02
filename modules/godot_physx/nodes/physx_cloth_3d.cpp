@@ -53,8 +53,11 @@ void PhysXCloth3D::_apply_solver_settings() {
 	s.substeps = MAX(substeps, 1);
 	s.stretch_compliance = XPBDClothSolver::stiffness_to_compliance(stiffness, XPBDClothSolver::STRETCH_COMPLIANCE_MAX);
 	s.shear_compliance = XPBDClothSolver::stiffness_to_compliance(shear_stiffness, XPBDClothSolver::SHEAR_COMPLIANCE_MAX);
+	// Bending as the fabric's measured flexural rigidity (isometric bending, so it holds at any mesh spacing).
 	// Water softens the fibres (it plasticises cellulose: wet cotton bends about half as stiffly) and adds its weight.
-	s.bend_compliance = XPBDClothSolver::stiffness_to_compliance(bend_stiffness * (1.0f - 0.5f * wet.effective()), XPBDClothSolver::BEND_COMPLIANCE_MAX);
+	s.bend_model = XPBDClothSolver::BEND_ISOMETRIC;
+	s.bend_rigidity = XPBDClothSolver::bend_stiffness_to_rigidity(bend_stiffness) * (1.0f - 0.5f * wet.effective());
+	s.long_range_attachments = true;
 	s.damping = MAX(damping, 0.0f);
 	s.drag = MAX(drag, 0.0f);
 	s.lift = MAX(lift, 0.0f);

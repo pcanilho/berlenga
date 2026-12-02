@@ -12,6 +12,7 @@ extends Node3D
 #   --view=creek     low, upstream of the middle boulder (with --live): its pillow, the seam and eddies behind it
 #   --shadow-bar=Y  a board hung over the view's centre at height Y (the water) toward the sun: its shadow across the water
 #   --raster         raster only, for comparison
+#   --night          a night sky (1e-5 of the day's) under a night exposure (x136,000): the water must stay dark
 #   --spp=N --bounces=N  path tracing samples and bounces (default 16, 3)
 #   --frames=N       frames rendered before --out is saved (default 12)
 #   --pt-from=N      rasterize until frame N, path trace from then on
@@ -98,6 +99,7 @@ var debug_mode := 0
 var river_params := {}
 var water_params := {}
 var bench_env: Environment
+var night_attributes: CameraAttributesPractical
 var river: Node3D
 var boxes: Array[RigidBody3D] = []
 var n := 0
@@ -210,12 +212,24 @@ func _ready() -> void:
 	# The falls' mist (PhysXWaterMist3D) turns the volumetric fog on itself, with no fog of its own.
 	env.volumetric_fog_anisotropy = 0.6
 	bench_env = env
+	if "--night" in OS.get_cmdline_user_args():
+		# A moonless night: a sky 1e-5 of the day's and the eye's exposure for 0.07 lux (x136,000, as the landscape's
+		# eye adaptation sets it). Water must stay as dark as what it mirrors.
+		# The night sky's own glow (airglow and starlight) about 1e-5 of the day sky's, with no sun disc.
+		env.background_energy_multiplier = 1e-5
+		sky_mat.sun_angle_max = 0.0
+		var cam_attr := CameraAttributesPractical.new()
+		cam_attr.exposure_multiplier = 136000.0
+		night_attributes = cam_attr
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = sun_rot
+	if night_attributes:
+		sun.light_energy = 1e-6 # starlight and airglow, about 1e-3 lux
+		we.camera_attributes = night_attributes
 	sun.shadow_enabled = true
 	add_child(sun)
 

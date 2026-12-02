@@ -525,6 +525,7 @@ public:
 
 	virtual void fog_volume_set_shape(RID p_fog_volume, RSE::FogVolumeShape p_shape) = 0;
 	virtual void fog_volume_set_size(RID p_fog_volume, const Vector3 &p_size) = 0;
+	virtual void fog_volume_set_pixel_distance(RID p_fog_volume, float p_distance) = 0;
 	virtual void fog_volume_set_material(RID p_fog_volume, RID p_material) = 0;
 
 	/* VISIBILITY NOTIFIER API */
@@ -745,6 +746,7 @@ public:
 	virtual void camera_attributes_set_exposure(RID p_camera_attributes, float p_multiplier, float p_exposure_normalization) = 0;
 	virtual void camera_attributes_set_auto_exposure(RID p_camera_attributes, bool p_enable, float p_min_sensitivity, float p_max_sensitivity, float p_speed, float p_scale) = 0;
 	virtual void camera_attributes_set_night_vision(RID p_camera_attributes, float p_luminance_per_energy) = 0;
+	virtual void camera_attributes_set_natural_vignetting(RID p_camera_attributes, bool p_enable) = 0;
 
 	/* SCENARIO API */
 

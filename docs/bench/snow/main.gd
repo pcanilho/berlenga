@@ -116,6 +116,8 @@ class BodySnowStub extends WorldSnow:
 #   --settled         (trail view) 0.4 m of settled snow (300 kg/m3) instead of fresh: prints break clumps
 #   --no-clumps       (trail view) no snow clumps beside the prints
 #   --compacted=K     (trail view) compacted_density K (450: the old fixed packing; default 0, Abele and Gow)
+#   --wheel-load=KG   (trail view) the wheel carries KG (Bekker sinkage, packing by its pressure); --press-pack=K: every
+#                     press adds K kg/m3 (98: as a boot)
 #   --no-plates       (trail view) a broken crust without its plates (the field's ramps alone)
 #   --prints-close    (trail view) 1.5 m over two boot prints (with --crust=1: the broken crust's pieces)
 #   --clumps-close    (trail view) the camera low beside the small ball's furrow
@@ -1943,6 +1945,26 @@ func _run_surface_tests() -> void:
 		var db := surface.get_dent_at(pb)
 		_check("packing added to the snow's own density (Abele and Gow)", da > 0.0 and absf(da - db) < 0.1 * db + 0.002, "%.3f m at -200, %.3f m at %.0f kg/m3" % [da, db, rho_pk + 200.0])
 	surface.compacted_density = cd0
+	# Per-press packing (ground_deform.glsl: a snow stamp's d.w, kg/m3 added): a tyre at 2 bar (+245, Abele and Gow)
+	# packs the snow denser, so sinks deeper, than a boot (+100) in the same snow, and as deep as the whole field set to +245.
+	if not ("press_pack" in surface) or not surface.is_gpu_active():
+		print("SKIP per-press packing: needs SnowSurface3D.press_pack (a stamp's d.w) on the GPU")
+	else:
+		var pp := [Vector3(-3.0, 0, 6.0), Vector3(-3.0, 0, 3.0), Vector3(-3.0, 0, 0.0)]
+		var dd := []
+		for k in 3:
+			surface.set("press_pack", [100.0, 245.0, 0.0][k])
+			surface.compacted_density = cd0 if k < 2 else -245.0
+			for i in 4:
+				await get_tree().physics_frame
+			surface.press_box(pp[k], Vector2(0.1, 0.28), 0.0, -1.0, 0.0)
+			for i in 4:
+				await get_tree().physics_frame
+			surface.sync_deformation()
+			dd.append(surface.get_dent_at(pp[k]))
+		surface.set("press_pack", 0.0)
+		surface.compacted_density = cd0
+		_check("a tyre's press packs harder than a boot's (per-press packing)", dd[1] > dd[0] and dd[0] > 0.0 and absf(dd[1] - dd[2]) < 0.1 * dd[2] + 0.002, "boot +100: %.3f m, tyre +245: %.3f m, field +245: %.3f m" % dd)
 
 	# Collision follows the deformed surface.
 	await get_tree().create_timer(0.2).timeout
@@ -4189,6 +4211,8 @@ func _build_trail(cam: Camera3D) -> void:
 			surface.clumps = false # no snow clumps beside the prints (ground detail)
 		if a.begins_with("--compacted="):
 			surface.compacted_density = float(a.substr(12)) # A/B: 450 is the old fixed packed density
+		if a.begins_with("--press-pack="):
+			surface.press_pack = float(a.substr(13)) # A/B: 98 packs every press as a boot does
 	add_child(surface)
 	# Movers, driven on set paths so the shot is the same each run: a walker whose two boots print the
 	# snow (boot boxes in the snow_deform group, 80 kg on 0.035 m2: Bekker), a cart wheel and two balls
@@ -4265,6 +4289,9 @@ func _build_trail(cam: Camera3D) -> void:
 	wmi.material_override = dark
 	wheel.add_child(wmi)
 	wheel.add_to_group("snow_deform")
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--wheel-load="):
+			wheel.set_meta("snow_mass", float(a.substr(13))) # a loaded wheel sinks by Bekker and packs by its pressure
 	add_child(wheel)
 	if OS.get_cmdline_user_args().has("--sled"):
 		# A sled pulled fast (4 m/s) through the snow, its underside 15 cm down: a bow wave rides ahead and

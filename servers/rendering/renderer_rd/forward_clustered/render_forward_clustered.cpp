@@ -2886,6 +2886,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		RD::get_singleton()->draw_list_end();
 	}
 
+	if (!use_msaa && !is_reflection_probe && rb.is_valid() && rb->has_internal_texture() && rb->get_view_count() == 1 && rb->get_base_data_format() == RD::DATA_FORMAT_R16G16B16A16_SFLOAT) {
+		// Fog volumes marched per pixel near the camera (FogVolume.pixel_distance), over the opaque scene and the sky,
+		// before the screen copy so refraction sees them.
+		Ref<RendererRD::Fog::VolumetricFog> pixel_fog = RendererRD::Fog::get_active(rb.ptr(), p_render_data->environment);
+		if (pixel_fog.is_valid() && !pixel_fog->pixel_volumes.is_empty()) {
+			RendererRD::Fog::get_singleton()->volumetric_fog_pixel_pass(pixel_fog, rb->get_internal_texture(), rb->get_depth_texture(), rb->get_internal_size());
+		}
+	}
+
 	if (rb_data.is_valid() && using_upscaling) {
 		// Make sure the upscaled texture is initialized, but not necessarily filled, before running screen copies
 		// so it properly detect if a dedicated copy texture should be used.

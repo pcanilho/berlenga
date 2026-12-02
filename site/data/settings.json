@@ -5,8 +5,8 @@
    "type": "bool",
    "default": "true",
    "about": "If `true`, path tracing ray hit shaders are compiled asynchronously in the background.",
-   "page": "other",
-   "title": "Other"
+   "page": "quality-and-performance",
+   "title": "Quality and performance"
   },
   {
    "name": "rendering/pathtracing/debug_heatmap_max_ticks",
@@ -88,7 +88,7 @@
    "name": "rendering/pathtracing/indirect_reuse",
    "type": "bool",
    "default": "false",
-   "about": "Where a camera ray's first hit sends its first bounce through the diffuse lobe, that bounce is kept per pixel (ReSTIR GI: Ouyang et al.",
+   "about": "Where a camera ray's first hit sends its first bounce through the diffuse lobe, that bounce is kept per pixel (ReSTIR GI: Ouyang et al. 2021): the point it reached and the light that came back from there.",
    "page": "lighting",
    "title": "Lighting"
   },
@@ -102,7 +102,7 @@
    "name": "rendering/pathtracing/light_reuse",
    "type": "bool",
    "default": "false",
-   "about": "Where a camera ray first hits a surface, the positional light it picks is kept per pixel (ReSTIR DI: spatiotemporal reservoir resampling, Bitterli et al.",
+   "about": "Where a camera ray first hits a surface, the positional light it picks is kept per pixel (ReSTIR DI: spatiotemporal reservoir resampling, Bitterli et al. 2020) and resampled the next frame together with the pixel's own pick from the frame before and two neighbours' picks, each weighted by the balance heuristic over the surfaces' unshadowed contributions.",
    "page": "lighting",
    "title": "Lighting"
   },
@@ -317,8 +317,8 @@
    "type": "int",
    "default": "4194304",
    "about": "The most pixel samples (pixels times `Environment.pathtracing_samples_per_pixel`) one path tracing dispatch traces, an upper bound on what `rendering/pathtracing/max_dispatch_time_ms` allows.",
-   "page": "other",
-   "title": "Other"
+   "page": "quality-and-performance",
+   "title": "Quality and performance"
   },
   {
    "name": "rendering/pathtracing/multimesh_merged_blas_max_triangles",
@@ -735,6 +735,17 @@
    "topic": ""
   },
   {
+   "name": "Natural vignetting",
+   "settings": [
+    "CameraAttributes.natural_vignetting"
+   ],
+   "note": "",
+   "what": "corners fall off like a real lens by the field of view, raster and path traced alike.",
+   "page": "exposure",
+   "title": "Exposure",
+   "topic": ""
+  },
+  {
    "name": "Pixel antialiasing",
    "settings": [],
    "note": "",
@@ -742,245 +753,6 @@
    "page": "dlss-ray-reconstruction",
    "title": "DLSS Ray Reconstruction",
    "topic": ""
-  },
-  {
-   "name": "Editor preview",
-   "settings": [
-    "generate_on_ready",
-    "water_on_ready",
-    "auto_rebuild",
-    "editor_preview",
-    "Landscape3D.quick_look",
-    "TerrainGenerator3D.cache_stages"
-   ],
-   "note": "",
-   "what": "ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them. Sculpt, paint and keep-out edits update the generated world as you make them, plant fields showing a thinned preview while you drag; long steps show a progress dialog with their stage, and ground still loading shows in the status bar.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Editor tools"
-  },
-  {
-   "name": "Mask painting",
-   "settings": [
-    "*_map",
-    "*_mask"
-   ],
-   "note": "",
-   "what": "paint any `*_map` or `*_mask` slot on the ground with Add, Subtract, Replace and Smooth; each stroke is one undo step. Ctrl reverses, Shift smooths, Alt+click picks the value, [ and ] resize, Esc or right-click cancels.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Editor tools"
-  },
-  {
-   "name": "Outline fill",
-   "settings": [
-    "WorldFill3D"
-   ],
-   "note": "",
-   "what": "grows its chosen field only inside its outline and keeps other plants out.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Editor tools"
-  },
-  {
-   "name": "Keep-out areas",
-   "settings": [
-    "WorldExclusion3D"
-   ],
-   "note": "",
-   "what": "a closed curve, open track or box keeps plants, grass or stones out, with a soft edge.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Editor tools"
-  },
-  {
-   "name": "Hand-placed plants",
-   "settings": [
-    "PlacedPlant3D"
-   ],
-   "note": "",
-   "what": "one plant of a species, with its footprint kept clear of procedural plants and stones.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Editor tools"
-  },
-  {
-   "name": "Biome map",
-   "settings": [
-    "biome_map",
-    "biome_channel"
-   ],
-   "note": "",
-   "what": "fields share one painted map, a channel each; overlapping paint splits the ground.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Editor tools"
-  },
-  {
-   "name": "Sculpt layers",
-   "settings": [
-    "TerrainSculptLayer3D"
-   ],
-   "note": "",
-   "what": "painted height offsets over the generated ground; lakes and rivers settle round them, and turning a layer off restores the ground.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Editor tools"
-  },
-  {
-   "name": "Generate",
-   "settings": [
-    "TerrainGenerator3D",
-    "generate_on_ready"
-   ],
-   "note": "",
-   "what": "generates the ground when the scene opens and writes it into the ground node on Generate.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Terrain"
-  },
-  {
-   "name": "Drawn rivers",
-   "settings": [
-    "TerrainRiver3D"
-   ],
-   "note": "",
-   "what": "a drawn curve cuts a channel that only falls, with step pools and plunge pools on steep runs, and lays a river along it.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Terrain"
-  },
-  {
-   "name": "Ranges and guides",
-   "settings": [
-    "ranges",
-    "TerrainGuide3D"
-   ],
-   "note": "",
-   "what": "curves drawn with the Path3D editor shape the relief before erosion.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Terrain"
-  },
-  {
-   "name": "Touch-ups",
-   "settings": [
-    "TerrainBrush3D",
-    "touch_up_changed"
-   ],
-   "note": "",
-   "what": "brush nodes moved with the gizmo raise, lower or flatten ground; brush and sculpt strokes update only the ground they reach, and lakes and rivers re-solve around them.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Terrain"
-  },
-  {
-   "name": "Painted maps",
-   "settings": [
-    "uplift_map",
-    "sea_map"
-   ],
-   "note": "",
-   "what": "images over the generator's rectangle steer uplift and sea.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Terrain"
-  },
-  {
-   "name": "Ground material",
-   "settings": [
-    "TerrainMaterial3D"
-   ],
-   "note": "",
-   "what": "rock, scree, soil, alluvium and sand follow the generator's geology; no splat painting.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Terrain"
-  },
-  {
-   "name": "Data maps",
-   "settings": [
-    "TerrainDataMap3D"
-   ],
-   "note": "",
-   "what": "slope, curvature, wetness and water distance, baked once for placement rules.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Terrain"
-  },
-  {
-   "name": "Placement rules",
-   "settings": [
-    "PlantSpecies",
-    "slope_range",
-    "height_range",
-    "wetness_range"
-   ],
-   "note": "",
-   "what": "each species is kept where its rules allow.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Plants, rocks and ground"
-  },
-  {
-   "name": "Density masks",
-   "settings": [
-    "VegetationField3D.density_mask",
-    "PlantSpecies.mask_channel"
-   ],
-   "note": "",
-   "what": "a painted image thins or clears species by channel.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Plants, rocks and ground"
-  },
-  {
-   "name": "Rocks",
-   "settings": [
-    "RockField3D"
-   ],
-   "note": "",
-   "what": "scree, river cobbles, shore stones, erratics and cliff blocks placed from the terrain.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Plants, rocks and ground"
-  },
-  {
-   "name": "Ground type",
-   "settings": [
-    "GroundSurface3D",
-    "type_map",
-    "mud_map"
-   ],
-   "note": "",
-   "what": "sand, soil and mud follow painted maps and the weather.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Plants, rocks and ground"
-  },
-  {
-   "name": "Weather",
-   "settings": [
-    "WeatherMap3D",
-    "painted_map"
-   ],
-   "note": "",
-   "what": "painted cloud and rain over a region; the rest follows the base settings.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Weather and snow"
-  },
-  {
-   "name": "Snow",
-   "settings": [
-    "SnowCover3D",
-    "SnowSurface3D"
-   ],
-   "note": "",
-   "what": "the snowpack builds from the weather and the terrain.",
-   "page": "level-design",
-   "title": "Level design",
-   "topic": "Weather and snow"
   },
   {
    "name": "Mountain generation",
@@ -1462,6 +1234,18 @@
    "topic": "Ground"
   },
   {
+   "name": "Terrain deformation",
+   "settings": [
+    "TerrainDeformer3D",
+    "TerrainBrush3D"
+   ],
+   "note": "",
+   "what": "non-destructive height brushes (rivers, craters, plots) over Terrain3D or a height map; moving a brush restores the ground.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Footprints in ground",
    "settings": [
     "GroundSurface3D",
@@ -1469,9 +1253,9 @@
    ],
    "note": "",
    "what": "prints in sand, soil, mud and leaf litter; moisture from the weather map, walls slump to the angle of repose, a step on a dry dune slip face sets off a grain flow down it (`slip_avalanches`), and wind fills prints from the upwind side (`wind_fills_prints`). The prints simulate on the GPU (`gpu_simulation`). Within 8 m of the camera a 1.6 cm field (`near_field`) keeps print rims and lips crisp and matches the ground beyond its edge; boot prints show heel, toe and tread, and wet ground carries on past the deform patch.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Prints and soft ground"
   },
   {
    "name": "Soft ground",
@@ -1483,9 +1267,9 @@
    ],
    "note": "",
    "what": "vehicles sink into soft ground, print ruts and feel its grip and resistance (Bekker-Wong); tyres aired down flatten into a longer contact patch and sink less in sand and mud, but roll harder on firm ground; bodies sliding through sand slow as they plough it; `get_footing_at()` gives walkers effort, speed and slide; old ruts steer the wheels, which slide down a rut wall into it and shove the wall when steering out; wheels sliding sideways across a slope dig in; lugs and chains cut clods out of stiff clay and fling them, or drop them behind the wheel when slow; a vehicle left standing in wet mud keeps settling, and suction holds its tyres as it pulls away.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Prints and soft ground"
   },
   {
    "name": "Deep mud",
@@ -1496,9 +1280,9 @@
    ],
    "note": "",
    "what": "wet ground, painted or wherever water gathers, gets a soft clay layer that flows as a Bingham fluid (O'Brien and Julien), holds ruts when stiff and lets a car sink to its axles as slurry. It lies on a firm base of varying depth that wheels can dig down to for grip (`subsoil`), and logs and branches settled in it become corduroy that spreads wheel load and snaps when too thin (`mats`). Liquid mud a wheel shoves aside runs on as a wave and the rut closes behind it (`mud_waves`).",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Prints and soft ground"
   },
   {
    "name": "Scans in prints and ruts",
@@ -1507,9 +1291,9 @@
    ],
    "note": "",
    "what": "ruts, berms, digs, wallows and old mud carry the mud scan, raster and path traced, its relief fading where tyres smear the mud glossy, in streaks along the rut where they slipped, or water stands; ruts cut past the topsoil show a lighter, warmer subsoil on their walls; shallow water fills the mud's own hollows first, leaving soaked, glossy crests round each puddle, and crests and rut lips dry duller than the floors and hollows, on the terrain material's deforming ground too. Prints and ruts in sand carry the sand or beach scan, by the terrain's own beach band. On sand, puddles fill the ripple troughs and the grain's hollows first, with a wet ring at the edge, and damp sand dries unevenly, ripple crests and print lips paling while floors and troughs stay dark.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Prints and soft ground"
   },
   {
    "name": "Peat bogs",
@@ -1519,9 +1303,9 @@
    ],
    "note": "",
    "what": "a root mat over soft peat bears light vehicles and tears under heavy ones, which drop in; torn ruts fill with dark peat water up to the bog's water table.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Prints and soft ground"
   },
   {
    "name": "Hidden and loose stones",
@@ -1533,9 +1317,9 @@
    ],
    "note": "",
    "what": "stones and roots hidden in mud lift a sinking wheel and show as ruts deepen, and liquid mud flows round them. Tyres press the mud out round a stone, knock an uncovered one loose, push a stone low in the rut into its floor or squeeze it out under the shoulder, and shove loose stones ahead with a furrow and a heap. Loose stones settle as deep as the mud bears them and become hidden again once out of sight; slurry and debris flows carry them along, and streams roll them on once the current beats their weight, dropping them in slack water, with stones sunk in mud holding harder. The current scours a hole round a stone on a stream bed and leaves a tail of sediment behind it, and stones rolled over a muddy bed stir up silt that drifts downstream.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Prints and soft ground"
   },
   {
    "name": "Tyre clogging",
@@ -1544,9 +1328,9 @@
    ],
    "note": "",
    "what": "sticky clay packs the tread until it grips like a slick and balls up on the tyre, shedding in chunks; a lopsided tyre shakes the vehicle until spinning throws it clean, and clay building up inside the arches rubs the tyre once it closes the gap (`arch_clearance`).",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Vehicles"
   },
   {
    "name": "Treads and chains",
@@ -1555,9 +1339,9 @@
    ],
    "note": "",
    "what": "road, all-terrain, mud or chains per wheel; mud tyres and chains bite deeper and clog less in sticky clay, and each prints its own pattern in the rut.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Vehicles"
   },
   {
    "name": "Belly drag",
@@ -1566,9 +1350,9 @@
    ],
    "note": "",
    "what": "a car sunk past its clearance rides on its belly, is dragged by the soil and can high-centre.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Vehicles"
   },
   {
    "name": "Winch",
@@ -1580,9 +1364,9 @@
    ],
    "note": "",
    "what": "a cable winch that slows under load, stalls at its rated pull and slips its brake; the cable sags and lies on the ground.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Vehicles"
   },
   {
    "name": "Worn tracks",
@@ -1592,9 +1376,9 @@
    ],
    "note": "",
    "what": "repeated wheel passes pack the soil firmer so it sheds rain, flatten the grass and then wear it bare, and it all regrows over weeks; wheels and wallowing animals knead wet clay into a seal, so rain stands in ruts and wallows for days.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Vehicles"
   },
   {
    "name": "Stream fords",
@@ -1603,9 +1387,9 @@
    ],
    "note": "",
    "what": "wheels crossing a stream scour its bed and its soft banks give way under them.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Vehicles"
   },
   {
    "name": "Vehicles in water",
@@ -1619,9 +1403,9 @@
    ],
    "note": "",
    "what": "rivers, fords and floods buoy a vehicle by how much of its body keeps water out and push it with the current, carrying it off when the water is deep and fast; a wading vehicle pushes a bow wave and wake that grow with speed and break on the banks, wetting the strip they run up and slowly wearing it away; at a steady pace the trough behind the bow keeps the water low at the air intake, but too fast the bow wave climbs over it; its cab floods through door and floor gaps until it settles and sinks, then drains on land, and the engine stalls once water reaches the air intake, which a snorkel lifts over the roof.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Vehicles"
   },
   {
    "name": "Mud on vehicles",
@@ -1632,9 +1416,9 @@
    ],
    "note": "",
    "what": "tyres, arches and bellies cake with the clay they drive through, in the ground's own clay colour, wet at first; it dries with the weather, cracks into curling plates, shakes off on rough tracks and blows off at speed.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Vehicles"
   },
   {
    "name": "Mud spray",
@@ -1643,9 +1427,9 @@
    ],
    "note": "",
    "what": "spinning wheels fling clods of wet clay that land back in the ground.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Mud"
   },
   {
    "name": "Mud splats",
@@ -1654,9 +1438,9 @@
    ],
    "note": "",
    "what": "clods that hit a vehicle stick as domed splats that drip, dry and wash off in water.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Mud"
   },
   {
    "name": "Mud on plants",
@@ -1665,9 +1449,9 @@
    ],
    "note": "",
    "what": "thrown clay and muddy splashes spatter grass and plants, and rain washes it off.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Mud"
   },
   {
    "name": "Muddy water",
@@ -1676,9 +1460,9 @@
    ],
    "note": "",
    "what": "tyres and boots churn clay into standing water, which turns milky brown, drifts with the flow and settles out over minutes; tyre spray flies brown and stains the wheel arches.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Mud"
   },
   {
    "name": "Tracked mud",
@@ -1687,9 +1471,9 @@
    ],
    "note": "",
    "what": "tyres, boots and other bodies leaving clay lay a film of mud on firm ground, printed with the tyre's chevron lugs or the boot's heel and forefoot, that fades as they clean and dries pale in place, then lifts as dust under tyres and in the wind, also after a reload, until the trail fades in patches; thrown clods land as cakes of wet clay that dry where they lie.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Mud"
   },
   {
    "name": "Ruts that stay",
@@ -1701,9 +1485,9 @@
    ],
    "note": "",
    "what": "prints, ruts, worn tracks, puddles, flood silt, debris fans and loose stones (where they lie, how deep and how turned) are saved per tile as the ground streams out and are still there on return, in the same session or the next, aged by the time away: mud dries, rain softens ruts and puddles evaporate; grass grows back over them with the growing season, stalling in winter and drought; kept puddles keep the clay in their water and the cracks a dried pool left.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Mud"
   },
   {
    "name": "Flood silt",
@@ -1712,9 +1496,9 @@
    ],
    "note": "",
    "what": "rivers over their banks and other floodwater soak the ground and leave their silt behind as fresh mud: a thin skin, slick while wet, that dries pale and cracks, and once its crust is broken gives dust under tyres and in the wind.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Mud"
   },
   {
    "name": "Mud slides",
@@ -1723,9 +1507,9 @@
    ],
    "note": "",
    "what": "soaked mud runs off slopes it can no longer hold and fills the ruts below.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Mud"
   },
   {
    "name": "Mud on legs",
@@ -1735,9 +1519,9 @@
    ],
    "note": "",
    "what": "each leg is coated to the depth its foot sank and flecked by the stride; the mud dries over minutes and rinses off in standing water; sticky mud grips a lifting foot, slows the stride and can keep the boot.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Mud"
   },
   {
    "name": "Standing water",
@@ -1748,9 +1532,9 @@
    ],
    "note": "",
    "what": "rain the ground cannot take and ground water gather level in ruts and prints, then soak in and dry, as real geometry in raster and path tracing; puddles form in hollows and wet flats and stay as dry hollows in dry weather; `add_puddle()` digs and fills an irregular clay puddle that stays level on slopes; below 0 C puddles freeze (`puddle_ice`), bearing a foot and breaking into plates under a wheel.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Mud"
   },
   {
    "name": "Frozen ground",
@@ -1761,9 +1545,9 @@
    ],
    "note": "",
    "what": "soil freezes from the top, holds ruts rigid and stands water; frozen bogs and mud bear loads by the frozen layer's thickness and break through under heavy or long-parked vehicles; after the thaw it stays soft for days. Frosty nights lift wet bare soil on ice needles, and the thaw leaves loose crumbs that print deep; needle ice and puddle ice follow the ground's own surface temperature, so clear calm nights just above freezing still grow them.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Frozen and cracked ground"
   },
   {
    "name": "Desiccation cracks",
@@ -1773,9 +1557,9 @@
    ],
    "note": "",
    "what": "soaked clay dries to a pale matte crust that cracks into plates; light vehicles ride the crust and heavy ones break through to the soft mud below; rain closes the cracks, and each wet-dry cycle makes the pattern more regular.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Frozen and cracked ground"
   },
   {
    "name": "Thrown sand",
@@ -1786,9 +1570,9 @@
    ],
    "note": "",
    "what": "spinning wheels and kicks throw sand that flies and lands back in the ground as fans, with the volume kept; a drifting car throws sand out of the turn, heaps a berm on the outside and scuffs a wide track, and the sand pushes back on the sliding tyre.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Sand"
   },
   {
    "name": "Wind ripples",
@@ -1798,9 +1582,9 @@
    ],
    "note": "",
    "what": "the wind grows ripples about 11 cm apart on dry sand, as geometry in raster and path tracing near the camera and as surface detail beyond it that varies in warp and height with no repeating tile, fading in and out over fields some 16 m across with smooth sand between; heavy minerals gather as dark lines in the troughs under paler coarse crests (`ripple_sorting`); on dry interdune flats, long low granule ripples with coarse crests run across the dune-building wind (TerrainMaterial3D `sand_granule_ripples`, GroundSurface3D `granule_ripples`); past that, the ripples carry on as shading over all sand terrain, leaving steep slip faces bare (`far_ripples`); prints wipe them and they form again, and passing dust devils (`PhysXDustDevils3D`) sweep a band clean that blowing sand fills in again; the calm lee behind obstacles stays smooth (`lee_calm_ripples`), blown sand settles in a tapering tail downwind of shrubs and grass tufts (`plant_wake`), and pebbles and gravel stop sand blowing and rippling (`coarse_armour`).",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Sand"
   },
   {
    "name": "Blowing sand",
@@ -1810,9 +1594,9 @@
    ],
    "note": "",
    "what": "grains hop over dry sand as densely as the wind carries it, in streamers near the threshold wind, and drop in the lee of boulders, walls and parked vehicles.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Sand"
   },
   {
    "name": "Dust",
@@ -1822,9 +1606,9 @@
    ],
    "note": "",
    "what": "the wind lifts dust off dry sand, and sliding tyres lift billowing clouds of it, carried on the wind until it settles; needs volumetric fog.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Sand"
   },
   {
    "name": "Sand glints",
@@ -1833,9 +1617,9 @@
    ],
    "note": "",
    "what": "up close, dry sand shows the colours of its grains and the odd grain flashing in the sun; in low sun, sun-aligned grain facets glitter across dry sand.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Sand"
   },
   {
    "name": "Rain pits",
@@ -1844,9 +1628,9 @@
    ],
    "note": "",
    "what": "raindrops pit dry sand with small rimmed craters, a new pattern each shower, and the wetted skin dries into a crust that holds off the wind.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Sand"
   },
   {
    "name": "Adhesion warts",
@@ -1855,9 +1639,9 @@
    ],
    "note": "",
    "what": "blown dry sand sticks to damp sand at water edges and builds small rough lumps with pale dry tops; rain flattens them.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Sand"
   },
   {
    "name": "Wet sand",
@@ -1867,9 +1651,9 @@
    ],
    "note": "",
    "what": "water fills the pores of sand below it, wets a margin up to 15 cm above still water (`water_fringe`), topped in a dry climate by a pale, patchy salt crust (`salt_crusts`), and drains after, darkening and glossing it, drying back up the beach; damp sand holds steep walls; water faster than the Shields threshold rounds off prints as bed load, keeping the sand volume.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Sand"
   },
   {
    "name": "Swash marks",
@@ -1878,9 +1662,9 @@
    ],
    "note": "",
    "what": "each wave leaves a thin scalloped ridge of sand at its highest reach, and higher waves smooth older lines.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Sand"
   },
   {
    "name": "Runoff channels",
@@ -1889,21 +1673,9 @@
    ],
    "note": "",
    "what": "water seeping out of a beach after the tide, and rain the ground cannot take, cuts a braided net of rills from the top of the seepage face and lays the sand down at their foot on a low-tide terrace; on soil it cuts gullies along ruts and spreads a fan below, faster on softer ground.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
-  },
-  {
-   "name": "Terrain deformation",
-   "settings": [
-    "TerrainDeformer3D",
-    "TerrainBrush3D"
-   ],
-   "note": "",
-   "what": "non-destructive height brushes (rivers, craters, plots) over Terrain3D or a height map; moving a brush restores the ground.",
-   "page": "terrain",
-   "title": "Terrain",
-   "topic": "Ground"
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Sand"
   },
   {
    "name": "Rock generator",
@@ -2196,524 +1968,6 @@
    "topic": "Placement"
   },
   {
-   "name": "Shadows on water",
-   "settings": [
-    "wave_shadows"
-   ],
-   "note": "",
-   "what": "rivers, lakes and the sea take shadows from terrain, objects and clouds in raster, as they already do under path tracing, on the surface and inside the water, seen from above or below; path traced shadows pass through the water, so a shallow bed takes the depth's tint on the way down as well as up. The open sea's raster colour matches the path tracer's. At a low sun, waves shade their own lee sides (`wave_shadows`).",
-   "page": "water",
-   "title": "Water",
-   "topic": "Light in water"
-  },
-  {
-   "name": "Refraction",
-   "settings": [
-    "rendering/pathtracing/refraction"
-   ],
-   "note": "",
-   "what": "water and glass blocks bend light by their IOR, with total internal reflection and depth tint; glTF `KHR_materials_volume`, `KHR_materials_ior`.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Light in water"
-  },
-  {
-   "name": "Two-layer refraction",
-   "settings": [
-    "rendering/transparency/refraction_second_layer"
-   ],
-   "note": "",
-   "what": "in raster, water and glass refract the water or glass behind them, so a pool shows through a falling stream.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Light in water"
-  },
-  {
-   "name": "Murky water",
-   "settings": [
-    "IOR",
-    "ABSORPTION",
-    "SCATTERING",
-    "KHR_materials_scatter"
-   ],
-   "note": "",
-   "what": "scattering media; `IOR`, `ABSORPTION` and `SCATTERING` in shaders; glTF `KHR_materials_scatter` draft.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Light in water"
-  },
-  {
-   "name": "Caustics",
-   "settings": [
-    "rendering/pathtracing/caustics",
-    "caustics_enabled",
-    "foam_shade"
-   ],
-   "note": "",
-   "what": "sunlight lines under rippled water. In raster, sunlight focused by the waves moves over the bed under clear water, following the scene's sun, and foam shades the sand beneath it while gaps in the swash lace stay lit, as under path tracing.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Light in water"
-  },
-  {
-   "name": "Caustic cascades",
-   "settings": [
-    "rendering/pathtracing/caustics_cascades"
-   ],
-   "note": "",
-   "what": "sun caustics out to 256 m, near lines unchanged.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Light in water"
-  },
-  {
-   "name": "Clear water",
-   "settings": [
-    "clear_water",
-    "shore_depth_fade"
-   ],
-   "note": "",
-   "what": "in raster, as under path tracing, the bed shows through the shallows of sea, lakes and rivers, refracted, and fades with depth; rivers fade softly into the bank at the waterline.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Path-traced ocean",
-   "settings": [
-    "PhysXWaterSurface3D",
-    "pathtraced_absorption",
-    "pathtraced_scattering",
-    "pathtraced_roughness"
-   ],
-   "note": "",
-   "what": "waves refract, tint and scatter, with caustics on the seabed.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Ocean swell",
-   "settings": [
-    "wave_cascades",
-    "wave_tile_breakup"
-   ],
-   "note": "",
-   "what": "up to four wave layers give long swell under the chop, each layer blended so its tile never repeats (Heitz and Neyret 2018), whitecaps where they add up, on a shallow-water (TMA) spectrum; set `depth` to the real depth for open sea (the 3 m default damps long waves).",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Measured wave spreading",
-   "settings": [
-    "wave_spreading",
-    "swell"
-   ],
-   "note": "",
-   "what": "Donelan-Banner spreading as Horvath (2015) fits it, with swell; slopes at 14 m/s match Cox and Munk's measurements.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Whitecaps by wind speed",
-   "settings": [
-    "whitecap_auto",
-    "whitecap_cover_scale"
-   ],
-   "note": "",
-   "what": "whitecap cover follows the wind speed as measured at sea (Monahan 1980), whatever the wave settings.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Storm seas",
-   "settings": [
-    "crest_spray",
-    "crest_spray_amount"
-   ],
-   "note": "",
-   "what": "above 9 m/s of wind, breaking crests throw puffs of spume downwind; above 14 m/s, gale foam lies in thin broken streaks along the wind.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Torn spray sheets",
-   "settings": [
-    "crest_sheets"
-   ],
-   "note": "",
-   "what": "in a gale the wind tears thin sheets of water off folding crests, in raster and path tracing.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Crisp sea foam",
-   "settings": [
-    "foam_crisp",
-    "foam_relief"
-   ],
-   "note": "",
-   "what": "sharp patch edges, torn lobed holes and bubble relief, up close and at range; distant foam keeps its lace in raster instead of turning to flat white sheets.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Crest glow",
-   "settings": [
-    "crest_glow"
-   ],
-   "note": "",
-   "what": "low sun shines through a thin line along the high crest tops in the water's own colour, scaled to the sea's chop, in raster; path tracing already scatters through them.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Spilling rollers",
-   "settings": [
-    "roller_strength"
-   ],
-   "note": "",
-   "what": "breaking crests carry a raised, churning roller of white water.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Ocean detail",
-   "settings": [
-    "detail_waves",
-    "far_filter",
-    "bubble_strength"
-   ],
-   "note": "",
-   "what": "short ripples down to 8 cm; on every wave cascade, waves smaller than a pixel pass into the surface roughness, so near and far sun glitter keeps the right width, and the far sea mirrors the sky through their mean Fresnel instead of turning into a pale sheet; whitecaps age into lace with bubble grain, and a turquoise bubble plume glows under fresh foam.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Lake ripples",
-   "settings": [
-    "fetch"
-   ],
-   "note": "",
-   "what": "on short fetches the wave grid gets finer, up to 256 points, so lakes keep their short wind ripples and sun glitter; open sea is unchanged.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Impulse waves",
-   "settings": [
-    "WorldWater.wave()"
-   ],
-   "note": "",
-   "what": "avalanches, slides and calving ice send waves across lakes that shoal and reflect off the shores.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Oasis springs",
-   "settings": [
-    "OasisSprings3D"
-   ],
-   "note": "",
-   "what": "still spring pools in the desert, each sized by its spring's water balance and with its own outline, with sand boils heaving at the vents, in clear spring water, and only where the ground is hollowed.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Sea caves",
-   "settings": [
-    "PhysXSeaCaveWater3D",
-    "wavelets"
-   ],
-   "note": "",
-   "what": "the sea's own water runs inside sea caves, handed over softly at the arch, with waves reflecting off the walls and small wavelets rippling the water inside.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Cave pools",
-   "settings": [
-    "seabed_probe_height"
-   ],
-   "note": "",
-   "what": "pool water under a cave roof measures the real floor beneath it, so a shallow pool thins out to its rim.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Underground reflections",
-   "settings": [
-    "screen_reflections"
-   ],
-   "note": "",
-   "what": "with `raster_reflections` off, still water and streams mirror the cave around them in raster; rivers keep clear water.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Raster reflections",
-   "settings": [
-    "raster_reflections"
-   ],
-   "note": "",
-   "what": "raster sea and rivers reflect the sky and the sun's glitter by the exact Fresnel term, matching the path tracer, and omni and spot lights glint on all raster water; raster waterfalls, white water, sea foam and wet sand take the scene's shadows, sky light and cloud shadows; the water's own colour is lit by sun and sky, so the sea darkens at dusk, and the bed is lit through the surface's Fresnel transmission, as under path tracing.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Finer water mesh up close",
-   "settings": [
-    "mesh_detail"
-   ],
-   "note": "",
-   "what": "",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Boat wakes",
-   "settings": [
-    "PhysXWaterWake3D.dispersive",
-    "breaking_slope"
-   ],
-   "note": "",
-   "what": "waves stepped with deep-water dispersion in Fourier space form the Kelvin pattern, a 19.5 degree wedge of transverse and diverging waves.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Sea and lakes"
-  },
-  {
-   "name": "Shore waves",
-   "settings": [
-    "shore_waves",
-    "open_sea_beyond",
-    "terrain_source"
-   ],
-   "note": "",
-   "what": "swell turns with the seabed, grows in the shallows, breaks and runs up the sand (Stockdon run-up); lakes get shore waves from their own wind only, and a generated world's sea breaks on every coast, in sections that spill, show lit faces under the lip and tear open into lace foam.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Shore"
-  },
-  {
-   "name": "Wave groups",
-   "settings": [
-    "shore_wave_groups"
-   ],
-   "note": "",
-   "what": "shore waves arrive in sets with their own Rayleigh heights, so each breaks at its own place.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Shore"
-  },
-  {
-   "name": "Plunging breakers",
-   "settings": [
-    "shore_wave_curl",
-    "shore_spray",
-    "shore_spray_amount"
-   ],
-   "note": "",
-   "what": "the crest throws a sheet of water that lands ahead and sinks into the bore, with spray where it is thin and where it lands.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Shore"
-  },
-  {
-   "name": "Shore wetness",
-   "settings": [
-    "contact_wetness"
-   ],
-   "note": "",
-   "what": "sand, rocks and plants stay wet up to where the waves ran or the river reached, and dry with the weather.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Shore"
-  },
-  {
-   "name": "Rock contact foam",
-   "settings": [
-    "contact_foam"
-   ],
-   "note": "",
-   "what": "white water rings where the sea meets stacks, boulders and cliff feet, widening as each wave arrives, and washes over rock tops just under the surface.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Shore"
-  },
-  {
-   "name": "Currents",
-   "settings": [
-    "current",
-    "flow_period"
-   ],
-   "note": "",
-   "what": "flow round rocks and along shores carries waves, foam and floating objects.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Currents and rivers"
-  },
-  {
-   "name": "Live flow",
-   "settings": [
-    "live_flow",
-    "wall_friction"
-   ],
-   "note": "",
-   "what": "near the player, rocks and banks shed wakes and eddies. Splashes and wakes near the camera wash up beaches and banks and drain back.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Currents and rivers"
-  },
-  {
-   "name": "Live water",
-   "settings": [
-    "PhysXLiveWater3D",
-    "streaming"
-   ],
-   "note": "",
-   "what": "water from springs, rain or a breaking dam runs downhill over any ground, fills hollows and floods. The live area follows the camera; water left behind stays in place and flows again on return.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Currents and rivers"
-  },
-  {
-   "name": "Buoyancy from shapes",
-   "settings": [
-    "volume_mode",
-    "mass_from_densities"
-   ],
-   "note": "",
-   "what": "bodies take their volume from their collision shapes and their mass from per-shape densities, so wood, ice and steel hulls float at their real drafts.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Currents and rivers"
-  },
-  {
-   "name": "Bodies push water",
-   "settings": [
-    "PhysXWaterPusher3D"
-   ],
-   "note": "",
-   "what": "legs, hulls and props push live water, seas and rivers aside as they move, heaping water ahead and leaving a wake behind.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Currents and rivers"
-  },
-  {
-   "name": "White water",
-   "settings": [
-    "flow_foam"
-   ],
-   "note": "",
-   "what": "foam in fast water, trailing rocks and drifting downstream.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Currents and rivers"
-  },
-  {
-   "name": "Rivers",
-   "settings": [
-    "PhysXRiver3D",
-    "discharge",
-    "roughness",
-    "max_slope",
-    "gradually_varied_flow",
-    "bend_superelevation",
-    "standing_waves",
-    "source_lake",
-    "level_from_flows",
-    "carve",
-    "foam_crisp",
-    "ripple_detail",
-    "caustics_strength",
-    "live_surface_waves",
-    "live_near_mesh_spacing",
-    "obstacle_collision_mask",
-    "live_flow",
-    "mouth_target",
-    "fall_min_height",
-    "fall_mist_amount",
-    "PhysXWaterMist3D",
-    "wet_surfaces",
-    "PhysXRiver3D.fall_sound",
-    "edge_lap_height",
-    "edge_relief",
-    "edge_foam"
-   ],
-   "note": "",
-   "what": "drawn as a curve; finds its depth and never runs uphill.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Currents and rivers"
-  },
-  {
-   "name": "Contact waterfalls",
-   "settings": [
-    "PhysXWaterfalls3D",
-    "contact_falls",
-    "wet_margin",
-    "surface"
-   ],
-   "note": "",
-   "what": "water that clings to steep rock, as wide as its flow, clear at the lip and white below the inception point, with soft wandering edges, wet rock beside it and spray off ledges. Thin falls over stepped rock run ledge to ledge as threads with wet rock between them, as their flow sets (`rock_step`); big flows stay fully covered. The sheets follow cliff relief ledge by ledge. Falling water counts as water for everything it touches: bodies and clothes in a fall get wet and are pushed down.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Currents and rivers"
-  },
-  {
-   "name": "Plunging waterfalls",
-   "settings": [
-    "plunge_falls",
-    "column_density",
-    "wind_exposure"
-   ],
-   "note": "",
-   "what": "tall falls break up into a falling column of clumps slowed by the air, inside a spray veil and soft mist; where the face leans into the jet, the fall keeps to the rock and fans out down it.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Currents and rivers"
-  },
-  {
-   "name": "Faster flow bakes",
-   "settings": [
-    "physics/physx_3d/water/multigrid_flow"
-   ],
-   "note": "",
-   "what": "multigrid-preconditioned conjugate gradients bake the flow 7 to 10 times faster than SOR.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Currents and rivers"
-  },
-  {
-   "name": "Camera under water",
-   "settings": [
-    "underwater_enabled"
-   ],
-   "note": "",
-   "what": "fog, scattering, Snell's window, image split at the water line. In raster, omni and spot lights glow and scatter in the water, as under path tracing.",
-   "page": "water",
-   "title": "Water",
-   "topic": "Under water"
-  },
-  {
    "name": "Plant placement",
    "settings": [
     "VegetationField3D",
@@ -2767,6 +2021,31 @@
    ],
    "note": "",
    "what": "species by temperature, winter frost, rain, aridity and sunlight; cold summers thin and lower the cover into open, low tundra.",
+   "page": "vegetation",
+   "title": "Vegetation",
+   "topic": "Placement"
+  },
+  {
+   "name": "Survey species mix",
+   "settings": [
+    "SpeciesMix",
+    "PlantSpecies.patch_scale",
+    "patch_cover"
+   ],
+   "note": "",
+   "what": "each species grows on the share of the ground a vegetation survey finds it on, in patches of its measured size, instead of evenly; `get_placed_frequencies()` checks a field against the survey.",
+   "page": "vegetation",
+   "title": "Vegetation",
+   "topic": "Placement"
+  },
+  {
+   "name": "Ready-made setups",
+   "settings": [
+    "VegetationSetup",
+    "make_bamboo_meadow()"
+   ],
+   "note": "",
+   "what": "a field's species, surveyed mix and the shared systems' settings in one resource; the bamboo meadow puts bamboo groves with their shrub edge in a mown levee meadow, and `restore()` undoes it.",
    "page": "vegetation",
    "title": "Vegetation",
    "topic": "Placement"
@@ -4214,6 +3493,1037 @@
    "topic": "Wind and touch"
   },
   {
+   "name": "Weather map",
+   "settings": [
+    "WeatherMap3D"
+   ],
+   "note": "",
+   "what": "one weather state round the camera (wind, cloud cover, rain, wetness, puddles), read by every shader through global uniforms, raster and path traced.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Wind",
+   "settings": [
+    "roughness_length",
+    "eddy_size",
+    "eddy_strength"
+   ],
+   "note": "",
+   "what": "slows near the ground; gusts follow the measured spectrum and travel with the wind, and small eddies near the ground twist neighbouring plants, leaves and cloth differently.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Wind over terrain",
+   "settings": [
+    "terrain_wind_enabled",
+    "drainage_winds",
+    "upslope_winds",
+    "valley_winds",
+    "foehn_winds"
+   ],
+   "note": "",
+   "what": "faster over crests, calm in lees, turned along valleys and rising up slopes; on clear calm nights cold air runs down the slopes near the ground, and on sunny calm afternoons the air runs up them and, when moist, gathers fair-weather cumulus over the crests; valleys blow up-valley on sunny calm afternoons and down-valley on clear calm nights, carrying smoke and fog along them; wind across a range comes down the lee warmer and drier once the windward side has rained out, under a gap in the cloud.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Wind near the ground",
+   "settings": [
+    "add_canopy",
+    "add_shelter_box",
+    "gust_patch_size",
+    "wind_obstacles",
+    "wind_obstacle"
+   ],
+   "note": "",
+   "what": "shelter inside plant canopies and behind buildings, boulders and vehicles; gust patches sweep across fields.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Season state",
+   "settings": [
+    "WeatherMap3D.get_season()"
+   ],
+   "note": "",
+   "what": "day length, budburst and leaf-colour sums, snow line, soil frost and moisture from the date and climate, for every system.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Late frost",
+   "settings": [
+    "WeatherMap3D.late_frost"
+   ],
+   "note": "",
+   "what": "a hard spring frost browns the young leaves of species already out, first in cold hollows, until a second flush replaces them weeks later.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Storms",
+   "settings": [
+    "add_storm"
+   ],
+   "note": "",
+   "what": "drift with the wind, with a rain core and a downdraft.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Falling rain",
+   "settings": [
+    "RainFall3D",
+    "spray_enabled"
+   ],
+   "note": "",
+   "what": "drops sized and falling like real rain, slanting in the wind, with splashes, haze, and drips from leaves and eaves after it stops; in a downpour splash spray lies over the ground as a thin white layer that deepens and streaks in the wind.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Rain or snow by height",
+   "settings": [
+    "WeatherMap3D.get_rain_share_at()",
+    "warm_nose_temperature",
+    "warm_nose_base"
+   ],
+   "note": "",
+   "what": "rain turns to sleet and then snow as the air cools with height; under a warm layer aloft it falls as freezing rain, or as ice pellets when the cold layer below is deep, and every system reads the same split.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Lake-effect snow",
+   "settings": [
+    "WeatherMap3D.lake_effect_snow"
+   ],
+   "note": "",
+   "what": "cold air crossing open water builds snow bands downwind, reaching some 60 km inland.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Lightning and thunder",
+   "settings": [
+    "WeatherLightning3D"
+   ],
+   "note": "",
+   "what": "strikes from storm cells at a rate set by cloud-top height, hitting tall things first and starting fires in dry fuel (`PhysXFireSpread3D.lightning_ignition`), lit by their own channel under path tracing, with sharp shadows in raster too (`raster_shadow_distance`) and thunder made from the channel.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Height fog",
+   "settings": [
+    "Environment.fog_height_falloff",
+    "fog_height_start"
+   ],
+   "note": "",
+   "what": "fog thins with height and is integrated along the view ray, thin near the camera and thick toward the horizon.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Precipitation haze",
+   "settings": [
+    "WeatherMap3D.set_precipitation_extinction()"
+   ],
+   "note": "",
+   "what": "snow and rain haze the air in raster fog and the path traced medium; blowing snow is a lit layer near the ground; near the camera the haze falls in wind-carried curtains, lit by lamps (`rain_curtains`).",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Haze and cloud shadow in fog",
+   "settings": [
+    "aerosol_haze",
+    "haze_visibility"
+   ],
+   "note": "",
+   "what": "volumetric fog takes the cloud shadow, and the weather adds haze from visibility and humidity.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Shafts across the sky",
+   "settings": [
+    "atmo_cloud_shadow_steps"
+   ],
+   "note": "",
+   "what": "the air under the clouds reads a baked cloud shadow map, so light shafts reach across the whole sky, and the weather's haze carries on past the volumetric fog.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Path traced haze",
+   "settings": [
+    "WeatherMap3D.traced_haze"
+   ],
+   "note": "",
+   "what": "under path tracing the haze is a traced medium lit through shadows and the clouds' direct beam, so shafts stay sharp at any distance and show in reflections.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Dust storms",
+   "settings": [
+    "WeatherMap3D.dust_storms"
+   ],
+   "note": "",
+   "what": "strong dry wind over loose ground raises mineral dust that dims the sun orange-brown, settles out and washes out in rain, and a storm's outflow piles it into a haboob: a lobed, billowing wall lit tan by the sun, in raster and path tracing.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Smoke haze",
+   "settings": [
+    "WeatherMap3D.smoke_haze",
+    "smoke_washout",
+    "PhysXFlow3D.rain_washout",
+    "PhysXFlowEmitter3D.regional_smoke"
+   ],
+   "note": "",
+   "what": "smoke from fires, campfires and chimneys drifts on the wind past the Flow box as a haze layer that dims and reddens the sun's disc and glow, turns the sky brown under a plume and cools the day; rain and snow wash smoke and dust out of the air.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Wet surfaces and puddles",
+   "settings": [
+    "surface_storage",
+    "puddle_drain_rate",
+    "temperature",
+    "humidity"
+   ],
+   "note": "",
+   "what": "fill with rain and dry by evaporation, faster in sun than in shade or at night (`sun_drying`); materials with Wetness on darken and gloss up, walls facing the wind catch the driven rain, roofs the falling rain and lee faces none, and pooled water stands on level built faces, raster and path traced; leaves hold rain as beads and stay wet after the ground dries (`wetness_canopy`, `canopy_storage`).",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Raindrop rings",
+   "settings": [
+    "rain_rings"
+   ],
+   "note": "",
+   "what": "rings on sea, lakes, pools, rivers and puddles; heavy rain dulls reflections.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Runoff",
+   "settings": [
+    "WeatherRunoff3D",
+    "PhysXRiver3D.rain_response"
+   ],
+   "note": "",
+   "what": "rain runs off the land and wets the ground it crosses, and rivers and lakes rise with it.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Dew and frost",
+   "settings": [
+    "dew_and_frost",
+    "cold_pools",
+    "valley_fog",
+    "smoke_in_pools"
+   ],
+   "note": "",
+   "what": "clear calm nights bring dew, and hoarfrost below freezing on ground, grass, plants and rocks; cold air pools in valleys and hollows, so frost forms there first, and saturated pools fill with a flat fog sea that lifts after sunrise or in a wind, wetting the trees standing in it and riming them below freezing; smoke stays low in the pools and drains down the slopes until the sun mixes it up.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Ground mist",
+   "settings": [
+    "WeatherMap3D.ground_mist",
+    "VegetationMist3D"
+   ],
+   "note": "",
+   "what": "on calm, humid nights shallow fog banks form, drift with the air, pool in hollows and on lakes, thin off slopes, fray into wisps at their edges and lift after sunrise; near the camera the mist drifts through the grass and bodies part it.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Fog drip",
+   "settings": [
+    "WeatherMap3D.fog_drip"
+   ],
+   "note": "",
+   "what": "cloud lying on wooded ground drips from the trees and wets the ground beneath them.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Sea spray",
+   "settings": [
+    "WeatherMap3D.sea_spray"
+   ],
+   "note": "",
+   "what": "breaking waves wet the shore and cliff faces downwind and leave salt that rain washes off; salted grass browns at the tips, and shrubs and trees brown leaf by leaf.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Wet tracks",
+   "settings": [
+    "WeatherMap3D.wet_tracks"
+   ],
+   "note": "",
+   "what": "bodies and vehicles coming out of water, wet mud or puddles leave wet footprints and tyre tracks that fade along the way, drip where they stand, and dry with the weather.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Contact wetness",
+   "settings": [
+    "contact_wetness_enabled"
+   ],
+   "note": "",
+   "what": "ground that running water crossed stays dark after it drains, then dries with the weather.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Rain on rock",
+   "settings": [
+    "rain_rivulets"
+   ],
+   "note": "",
+   "what": "rivulets run down rock faces while it rains, and the rock dries in patches after.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Air temperature",
+   "settings": [
+    "air_follows_climate",
+    "air_daily_cycle"
+   ],
+   "note": "",
+   "what": "follows the season and the time of day.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Followers",
+   "settings": [
+    "follow_weather",
+    "cats_paws",
+    "weather_wind",
+    "wind_drag"
+   ],
+   "note": "",
+   "what": "water waves grow with the weather's wind (`follow_weather`) and gusts darken the ripples in moving cat's paws (`cats_paws` shader uniform); cloth, hair and smoke move in it (`weather_wind`); particles drift with it and its gusts (`wind_drag`); tyres lose grip on wet, flooded and icy ground and aquaplane at speed, and slip on lying snow (most on powder and slush, almost as on ice on a hard crust) and on bare lake ice, where chains and lugs win it back.",
+   "page": "weather",
+   "title": "Weather",
+   "topic": ""
+  },
+  {
+   "name": "Sun and moon clock",
+   "settings": [
+    "SkyClock"
+   ],
+   "note": "",
+   "what": "date, time and place point the sun and moon lights, with moon phases (Meeus); the sun is within 0.0004 degrees of the ephemeris and sunrise within half a minute of the almanac (`docs/bench/sky --test`).",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Sky atmosphere",
+   "settings": [
+    "WeatherSkyMaterial.atmosphere_model",
+    "SkyClock.drive_light_energy"
+   ],
+   "note": "",
+   "what": "multiple scattering (Hillaire 2020) lit by sun and moon, with twilight, the Earth's shadow and clouds hazed to the horizon; `atmo_far_water` hazes far sea, `energy_per_lux` scales the lights.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Night sky",
+   "settings": [
+    "stars_enabled",
+    "moon_disc_enabled",
+    "airglow_enabled",
+    "milky_way"
+   ],
+   "note": "",
+   "what": "the 9,100 naked-eye stars of the Yale Bright Star Catalogue, placed by the sky clock, coloured by temperature, dimmed by the air and hidden behind clouds, with glare on the brightest; the moon disc shows its real phase and earthshine; on moonless nights the faint green airglow of the upper air brightens toward the horizon and lights cloud tops; the Milky Way comes from a galactic panorama turned with the stars.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "City skyglow",
+   "settings": [
+    "WeatherMap3D.add_town_light()"
+   ],
+   "note": "",
+   "what": "towns light the cloud bases orange and raise a dome of light in the night air.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Eye adaptation",
+   "settings": [
+    "SkyClock.drive_exposure",
+    "adaptation"
+   ],
+   "note": "",
+   "what": "exposure follows the light on the ground like an adapting eye, so twilight, moonlit and starlit scenes stay readable.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Night vision",
+   "settings": [
+    "CameraAttributes.night_vision"
+   ],
+   "note": "",
+   "what": "in dim light colour fades to the eye's blue-grey night vision (Purkinje shift) while lamps, lit windows and the moon keep theirs, from the scene's real luminance, in raster and path tracing.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Cloud layer",
+   "settings": [
+    "cloud_base_height",
+    "cloud_thickness",
+    "cloud_density"
+   ],
+   "note": "",
+   "what": "shaped from the weather map's cover, cloud type and storms, with fair skies carrying fewer, thinner clouds as density and patchiness follow `cloud_cover`; cumulus sit on flat bases, come in mixed sizes with uneven gaps at the same cover (`cloud_size_mix`), fray into wisps and fade into the horizon haze, and lean with the wind shear as their tops drift downwind and veer with height (`cloud_shear`; `WeatherMap3D.wind_shear_aloft`, `get_wind_aloft()`); low stratus and stratocumulus follow the day's heating, wind, humidity and rain, with their base at the condensation level (`WeatherMap3D.cloud_regime_from_weather`); storms (`WeatherMap3D.add_storm()`) tower into a leaning cumulonimbus about as wide as it is tall, with a flat anvil spreading downwind, a thin cirrus shield beyond it and mammatus beneath, a tenuous edge shell that glows as a silver rim against the sun (`cloud_storm_shell`, `cloud_storm_shell_density`) and turret relief that reads in shade from how much sky each part sees (`cloud_sky_occlusion_reach`), and hang rain shafts under their base, slanted by the low wind, as dense as the rain is heavy and drawn in front of far terrain (`WeatherMap3D.distant_shafts`), or in cold storms snow shafts that trail long soft veils downwind, and a moving storm drops a shelf cloud along its gust front; high up, shear aloft breaks the cirrus into cirrocumulus grains and a spreading high sheet merges into a cirrostratus veil that carries halos, and its oriented ice crystals throw sun dogs and tangent arcs (`cloud_parhelia_strength`); sunlight through gaps in a broken mid layer reaches the ground and the clouds below, and each layer takes the sun's colour at its own height, so high clouds stay lit after sunset; lenticular clouds have a crisp rim and stack in plates with sky between them, and their thin edges near the sun show iridescence (`cloud_iridescence`); drawn by `WeatherSkyMaterial` and seen by path traced rays (`pathtracing_sky_shader_enabled`).",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Clouds that never repeat",
+   "settings": [],
+   "note": "always on",
+   "what": "shape noise read at two scales with an irrational ratio; mid-level cloudlets are warped and gathered into groups of varied size, so they never line up in rows.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Evolving clouds",
+   "settings": [
+    "cloud_evolution",
+    "cloud_lifetime",
+    "cloud_churn"
+   ],
+   "note": "",
+   "what": "clouds form, clear and reshape over time instead of only drifting.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Cloud reprojection",
+   "settings": [
+    "WeatherSkyMaterial.cloud_reprojection"
+   ],
+   "note": "",
+   "what": "clouds draw a sixteenth of their pixels each frame and reproject the rest (Nubis), still full resolution.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Cloud shadows",
+   "settings": [
+    "sun_light",
+    "cloud_light_grid_enabled"
+   ],
+   "note": "",
+   "what": "the clouds' shadow is baked into the sun's projector, matching in raster and path tracing, and clouds shade each other across the whole layer, with long shadows at low sun.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Sky light under clouds",
+   "settings": [
+    "WeatherMap3D.cloud_sky_occlusion"
+   ],
+   "note": "",
+   "what": "surfaces under thick cloud lose the sky light the cloud hides, matching in raster and path tracing.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Sun projector",
+   "settings": [
+    "light_projector",
+    "projector_size",
+    "projector_offset"
+   ],
+   "note": "",
+   "what": "`light_projector` works on DirectionalLight3D (`projector_size`, `projector_offset`), raster and path traced.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
+   "name": "Shadows on water",
+   "settings": [
+    "wave_shadows"
+   ],
+   "note": "",
+   "what": "rivers, lakes and the sea take shadows from terrain, objects and clouds in raster, as they already do under path tracing, on the surface and inside the water, seen from above or below; path traced shadows pass through the water, so a shallow bed takes the depth's tint on the way down as well as up. The open sea's raster colour matches the path tracer's. At a low sun, waves shade their own lee sides (`wave_shadows`).",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
+   "name": "Refraction",
+   "settings": [
+    "rendering/pathtracing/refraction"
+   ],
+   "note": "",
+   "what": "water and glass blocks bend light by their IOR, with total internal reflection and depth tint; glTF `KHR_materials_volume`, `KHR_materials_ior`.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
+   "name": "Two-layer refraction",
+   "settings": [
+    "rendering/transparency/refraction_second_layer"
+   ],
+   "note": "",
+   "what": "in raster, water and glass refract the water or glass behind them, so a pool shows through a falling stream.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
+   "name": "Murky water",
+   "settings": [
+    "IOR",
+    "ABSORPTION",
+    "SCATTERING",
+    "KHR_materials_scatter"
+   ],
+   "note": "",
+   "what": "scattering media; `IOR`, `ABSORPTION` and `SCATTERING` in shaders; glTF `KHR_materials_scatter` draft.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
+   "name": "Caustics",
+   "settings": [
+    "rendering/pathtracing/caustics",
+    "caustics_enabled",
+    "foam_shade"
+   ],
+   "note": "",
+   "what": "sunlight lines under rippled water. In raster, sunlight focused by the waves moves over the bed under clear water, following the scene's sun, and foam shades the sand beneath it while gaps in the swash lace stay lit, as under path tracing.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
+   "name": "Caustic cascades",
+   "settings": [
+    "rendering/pathtracing/caustics_cascades"
+   ],
+   "note": "",
+   "what": "sun caustics out to 256 m, near lines unchanged.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
+   "name": "Clear water",
+   "settings": [
+    "clear_water",
+    "shore_depth_fade"
+   ],
+   "note": "",
+   "what": "in raster, as under path tracing, the bed shows through the shallows of sea, lakes and rivers, refracted, and fades with depth; rivers fade softly into the bank at the waterline.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Path-traced ocean",
+   "settings": [
+    "PhysXWaterSurface3D",
+    "pathtraced_absorption",
+    "pathtraced_scattering",
+    "pathtraced_roughness"
+   ],
+   "note": "",
+   "what": "waves refract, tint and scatter, with caustics on the seabed.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Ocean swell",
+   "settings": [
+    "wave_cascades",
+    "wave_tile_breakup"
+   ],
+   "note": "",
+   "what": "up to four wave layers give long swell under the chop, each layer blended so its tile never repeats (Heitz and Neyret 2018), whitecaps where they add up, on a shallow-water (TMA) spectrum; set `depth` to the real depth for open sea (the 3 m default damps long waves).",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Measured wave spreading",
+   "settings": [
+    "wave_spreading",
+    "swell"
+   ],
+   "note": "",
+   "what": "Donelan-Banner spreading as Horvath (2015) fits it, with swell; slopes at 14 m/s match Cox and Munk's measurements.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Whitecaps by wind speed",
+   "settings": [
+    "whitecap_auto",
+    "whitecap_cover_scale"
+   ],
+   "note": "",
+   "what": "whitecap cover follows the wind speed as measured at sea (Monahan 1980), whatever the wave settings.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Storm seas",
+   "settings": [
+    "crest_spray",
+    "crest_spray_amount"
+   ],
+   "note": "",
+   "what": "above 9 m/s of wind, breaking crests throw puffs of spume downwind; above 14 m/s, gale foam lies in thin broken streaks along the wind.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Torn spray sheets",
+   "settings": [
+    "crest_sheets"
+   ],
+   "note": "",
+   "what": "in a gale the wind tears thin sheets of water off folding crests, in raster and path tracing.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Crisp sea foam",
+   "settings": [
+    "foam_crisp",
+    "foam_relief"
+   ],
+   "note": "",
+   "what": "sharp patch edges, torn lobed holes and bubble relief, up close and at range; distant foam keeps its lace in raster instead of turning to flat white sheets.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Crest glow",
+   "settings": [
+    "crest_glow"
+   ],
+   "note": "",
+   "what": "low sun shines through a thin line along the high crest tops in the water's own colour, scaled to the sea's chop, in raster; path tracing already scatters through them.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Spilling rollers",
+   "settings": [
+    "roller_strength"
+   ],
+   "note": "",
+   "what": "breaking crests carry a raised, churning roller of white water.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Ocean detail",
+   "settings": [
+    "detail_waves",
+    "far_filter",
+    "bubble_strength"
+   ],
+   "note": "",
+   "what": "short ripples down to 8 cm; on every wave cascade, waves smaller than a pixel pass into the surface roughness, so near and far sun glitter keeps the right width, and the far sea mirrors the sky through their mean Fresnel instead of turning into a pale sheet; whitecaps age into lace with bubble grain, and a turquoise bubble plume glows under fresh foam.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Lake ripples",
+   "settings": [
+    "fetch"
+   ],
+   "note": "",
+   "what": "on short fetches the wave grid gets finer, up to 256 points, so lakes keep their short wind ripples and sun glitter; open sea is unchanged.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Impulse waves",
+   "settings": [
+    "WorldWater.wave()"
+   ],
+   "note": "",
+   "what": "avalanches, slides and calving ice send waves across lakes that shoal and reflect off the shores.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Oasis springs",
+   "settings": [
+    "OasisSprings3D"
+   ],
+   "note": "",
+   "what": "still spring pools in the desert, each sized by its spring's water balance and with its own outline, with sand boils heaving at the vents, in clear spring water, and only where the ground is hollowed.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Sea caves",
+   "settings": [
+    "PhysXSeaCaveWater3D",
+    "wavelets"
+   ],
+   "note": "",
+   "what": "the sea's own water runs inside sea caves, handed over softly at the arch, with waves reflecting off the walls and small wavelets rippling the water inside.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Cave pools",
+   "settings": [
+    "seabed_probe_height"
+   ],
+   "note": "",
+   "what": "pool water under a cave roof measures the real floor beneath it, so a shallow pool thins out to its rim.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Underground reflections",
+   "settings": [
+    "screen_reflections"
+   ],
+   "note": "",
+   "what": "with `raster_reflections` off, still water and streams mirror the cave around them in raster; rivers keep clear water.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Raster reflections",
+   "settings": [
+    "raster_reflections"
+   ],
+   "note": "",
+   "what": "raster sea and rivers reflect the sky and the sun's glitter by the exact Fresnel term, matching the path tracer, and omni and spot lights glint on all raster water; raster waterfalls, white water, sea foam and wet sand take the scene's shadows, sky light and cloud shadows; the water's own colour is lit by sun and sky, so the sea darkens at dusk, and the bed is lit through the surface's Fresnel transmission, as under path tracing.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Finer water mesh up close",
+   "settings": [
+    "mesh_detail"
+   ],
+   "note": "",
+   "what": "",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Boat wakes",
+   "settings": [
+    "PhysXWaterWake3D.dispersive",
+    "breaking_slope"
+   ],
+   "note": "",
+   "what": "waves stepped with deep-water dispersion in Fourier space form the Kelvin pattern, a 19.5 degree wedge of transverse and diverging waves.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Sea and lakes"
+  },
+  {
+   "name": "Shore waves",
+   "settings": [
+    "shore_waves",
+    "open_sea_beyond",
+    "terrain_source"
+   ],
+   "note": "",
+   "what": "swell turns with the seabed, grows in the shallows, breaks and runs up the sand (Stockdon run-up); lakes get shore waves from their own wind only, and a generated world's sea breaks on every coast, in sections that spill, show lit faces under the lip and tear open into lace foam.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
+   "name": "Wave groups",
+   "settings": [
+    "shore_wave_groups"
+   ],
+   "note": "",
+   "what": "shore waves arrive in sets with their own Rayleigh heights, so each breaks at its own place.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
+   "name": "Plunging breakers",
+   "settings": [
+    "shore_wave_curl",
+    "shore_spray",
+    "shore_spray_amount"
+   ],
+   "note": "",
+   "what": "the crest throws a sheet of water that lands ahead and sinks into the bore, with spray where it is thin and where it lands.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
+   "name": "Shore wetness",
+   "settings": [
+    "contact_wetness"
+   ],
+   "note": "",
+   "what": "sand, rocks and plants stay wet up to where the waves ran or the river reached, and dry with the weather.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
+   "name": "Rock contact foam",
+   "settings": [
+    "contact_foam"
+   ],
+   "note": "",
+   "what": "white water rings where the sea meets stacks, boulders and cliff feet, widening as each wave arrives, and washes over rock tops just under the surface.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
+  },
+  {
+   "name": "Camera under water",
+   "settings": [
+    "underwater_enabled"
+   ],
+   "note": "",
+   "what": "fog, scattering, Snell's window, image split at the water line. In raster, omni and spot lights glow and scatter in the water, as under path tracing.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Under water"
+  },
+  {
+   "name": "Currents",
+   "settings": [
+    "current",
+    "flow_period"
+   ],
+   "note": "",
+   "what": "flow round rocks and along shores carries waves, foam and floating objects.",
+   "page": "rivers",
+   "title": "Rivers and currents",
+   "topic": "Currents and rivers"
+  },
+  {
+   "name": "Live flow",
+   "settings": [
+    "live_flow",
+    "wall_friction"
+   ],
+   "note": "",
+   "what": "near the player, rocks and banks shed wakes and eddies. Splashes and wakes near the camera wash up beaches and banks and drain back.",
+   "page": "rivers",
+   "title": "Rivers and currents",
+   "topic": "Currents and rivers"
+  },
+  {
+   "name": "Live water",
+   "settings": [
+    "PhysXLiveWater3D",
+    "streaming"
+   ],
+   "note": "",
+   "what": "water from springs, rain or a breaking dam runs downhill over any ground, fills hollows and floods. The live area follows the camera; water left behind stays in place and flows again on return.",
+   "page": "rivers",
+   "title": "Rivers and currents",
+   "topic": "Currents and rivers"
+  },
+  {
+   "name": "Buoyancy from shapes",
+   "settings": [
+    "volume_mode",
+    "mass_from_densities"
+   ],
+   "note": "",
+   "what": "bodies take their volume from their collision shapes and their mass from per-shape densities, so wood, ice and steel hulls float at their real drafts.",
+   "page": "rivers",
+   "title": "Rivers and currents",
+   "topic": "Currents and rivers"
+  },
+  {
+   "name": "Bodies push water",
+   "settings": [
+    "PhysXWaterPusher3D"
+   ],
+   "note": "",
+   "what": "legs, hulls and props push live water, seas and rivers aside as they move, heaping water ahead and leaving a wake behind.",
+   "page": "rivers",
+   "title": "Rivers and currents",
+   "topic": "Currents and rivers"
+  },
+  {
+   "name": "White water",
+   "settings": [
+    "flow_foam"
+   ],
+   "note": "",
+   "what": "foam in fast water, trailing rocks and drifting downstream.",
+   "page": "rivers",
+   "title": "Rivers and currents",
+   "topic": "Currents and rivers"
+  },
+  {
+   "name": "Rivers",
+   "settings": [
+    "PhysXRiver3D",
+    "discharge",
+    "roughness",
+    "max_slope",
+    "gradually_varied_flow",
+    "bend_superelevation",
+    "standing_waves",
+    "source_lake",
+    "level_from_flows",
+    "carve",
+    "foam_crisp",
+    "ripple_detail",
+    "caustics_strength",
+    "live_surface_waves",
+    "live_near_mesh_spacing",
+    "obstacle_collision_mask",
+    "live_flow",
+    "mouth_target",
+    "fall_min_height",
+    "fall_mist_amount",
+    "PhysXWaterMist3D",
+    "wet_surfaces",
+    "PhysXRiver3D.fall_sound",
+    "edge_lap_height",
+    "edge_relief",
+    "edge_foam"
+   ],
+   "note": "",
+   "what": "drawn as a curve; finds its depth and never runs uphill.",
+   "page": "rivers",
+   "title": "Rivers and currents",
+   "topic": "Currents and rivers"
+  },
+  {
+   "name": "Contact waterfalls",
+   "settings": [
+    "PhysXWaterfalls3D",
+    "contact_falls",
+    "wet_margin",
+    "surface"
+   ],
+   "note": "",
+   "what": "water that clings to steep rock, as wide as its flow, clear at the lip and white below the inception point, with soft wandering edges, wet rock beside it and spray off ledges. Thin falls over stepped rock run ledge to ledge as threads with wet rock between them, as their flow sets (`rock_step`); big flows stay fully covered. The sheets follow cliff relief ledge by ledge. Falling water counts as water for everything it touches: bodies and clothes in a fall get wet and are pushed down.",
+   "page": "rivers",
+   "title": "Rivers and currents",
+   "topic": "Currents and rivers"
+  },
+  {
+   "name": "Plunging waterfalls",
+   "settings": [
+    "plunge_falls",
+    "column_density",
+    "wind_exposure"
+   ],
+   "note": "",
+   "what": "tall falls break up into a falling column of clumps slowed by the air, inside a spray veil and soft mist; where the face leans into the jet, the fall keeps to the rock and fans out down it.",
+   "page": "rivers",
+   "title": "Rivers and currents",
+   "topic": "Currents and rivers"
+  },
+  {
+   "name": "Faster flow bakes",
+   "settings": [
+    "physics/physx_3d/water/multigrid_flow"
+   ],
+   "note": "",
+   "what": "multigrid-preconditioned conjugate gradients bake the flow 7 to 10 times faster than SOR.",
+   "page": "rivers",
+   "title": "Rivers and currents",
+   "topic": "Currents and rivers"
+  },
+  {
    "name": "Snow cover",
    "settings": [
     "SnowCover3D"
@@ -4629,516 +4939,561 @@
    "topic": "Sparkle"
   },
   {
-   "name": "Weather map",
+   "name": "Ground LOD tree",
+   "settings": [
+    "Landscape3D.lod_tree",
+    "lod_error"
+   ],
+   "note": "",
+   "what": "far ground draws as a few large tiles, within a pixel of full detail.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "Streamed heights",
+   "settings": [
+    "Landscape3D.stream_heights"
+   ],
+   "note": "",
+   "what": "heights load per piece as the camera needs them, on worker threads.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "Batched ground",
+   "settings": [
+    "Landscape3D.batch_quads"
+   ],
+   "note": "",
+   "what": "ground pieces at the same resolution share one draw.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "Ground as occluder",
+   "settings": [
+    "Landscape3D.terrain_occluder"
+   ],
+   "note": "",
+   "what": "ridges and hills hide what lies behind them.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "Erosion on demand",
+   "settings": [
+    "TerrainGenerator3D.tile_erosion_on_demand_side"
+   ],
+   "note": "",
+   "what": "on large worlds the ground erodes tile by tile where it is read, with the same result.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "World cache",
+   "settings": [
+    "world/cache/enabled"
+   ],
+   "note": "",
+   "what": "generated ground is stored and reloaded on the next launch.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
+   "name": "Streamed placement",
+   "settings": [
+    "VegetationField3D.streaming",
+    "stream_radius"
+   ],
+   "note": "",
+   "what": "plants, grass and rocks are placed in cells round the camera on worker threads.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
+  },
+  {
+   "name": "Far forms",
+   "settings": [
+    "VegetationField3D.far_shell",
+    "far_volume",
+    "GrassField3D.far_bake",
+    "RockField3D.far_thinning"
+   ],
+   "note": "",
+   "what": "past their range, plants keep a porous volume, grass a baked colour and rocks only the larger stones.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
+  },
+  {
+   "name": "Canopy map",
+   "settings": [
+    "VegetationField3D.canopy_map_enabled"
+   ],
+   "note": "",
+   "what": "canopy closure, top height and seasonal crown colour per cell for the far ground.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
+  },
+  {
+   "name": "Stone clusters",
+   "settings": [
+    "RockField3D.lod_clusters"
+   ],
+   "note": "",
+   "what": "stones pick their level of detail in small clusters.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
+  },
+  {
+   "name": "Far stand-ins",
+   "settings": [
+    "HLOD3D",
+    "cell_size",
+    "error_pixels",
+    "hull_shadows",
+    "occluders",
+    "bake_path"
+   ],
+   "note": "",
+   "what": "static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out; cells hide what stands behind them, and saved bakes reload unchanged cells.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
+  },
+  {
+   "name": "Cached far sun shadows",
+   "settings": [
+    "rendering/lights_and_shadows/directional_shadow/far_cascades_cached"
+   ],
+   "note": "",
+   "what": "still casters redraw only when they change.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Shadow caster culling",
+   "settings": [
+    "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters"
+   ],
+   "note": "",
+   "what": "casters whose shadows fall only where nothing is seen are skipped.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Texture streaming",
+   "settings": [
+    "rendering/textures/streaming/enabled"
+   ],
+   "note": "",
+   "what": "mip levels stream in by what is on screen, within a memory budget.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Physics streaming",
+   "settings": [
+    "physics/physx_3d/streaming/statics_per_step"
+   ],
+   "note": "",
+   "what": "static bodies enter over a few frames, nearest first.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Camera-relative tracing",
+   "settings": [
+    "rendering/pathtracing/relative_origin_grid"
+   ],
+   "note": "",
+   "what": "shadows, reflections and fine detail stay exact far from the world origin.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Persistent instances",
+   "settings": [
+    "rendering/pathtracing/persistent_instances"
+   ],
+   "note": "",
+   "what": "unchanged objects cost no per-frame work.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Off-screen culling",
+   "settings": [
+    "rendering/pathtracing/cull_max_distance",
+    "cull_min_size"
+   ],
+   "note": "",
+   "what": "small or distant unseen objects leave the trace.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Opacity micromaps",
+   "settings": [
+    "rendering/pathtracing/opacity_micromaps"
+   ],
+   "note": "",
+   "what": "cut-out foliage traced without any-hit shaders.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Mesh LOD in the path tracer",
+   "settings": [
+    "rendering/pathtracing/mesh_lod"
+   ],
+   "note": "",
+   "what": "",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Compacted ray tracing structures",
+   "settings": [
+    "rendering/rendering_device/acceleration_structure/compaction"
+   ],
+   "note": "",
+   "what": "static structures shrink in video memory.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Editor preview",
+   "settings": [
+    "generate_on_ready",
+    "water_on_ready",
+    "auto_rebuild",
+    "editor_preview",
+    "Landscape3D.quick_look",
+    "TerrainGenerator3D.cache_stages"
+   ],
+   "note": "",
+   "what": "ground, water, material, data maps, plants, grass and stones appear in the editor as in the game; nothing generated is saved. On large worlds rough ground shows at once and fills in, nearest first, and the slowest stages are cached, so reopening a level or setting a property back skips them. Sculpt, paint and keep-out edits update the generated world as you make them, plant fields showing a thinned preview while you drag; long steps show a progress dialog with their stage, and ground still loading shows in the status bar.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Mask painting",
+   "settings": [
+    "*_map",
+    "*_mask"
+   ],
+   "note": "",
+   "what": "paint any `*_map` or `*_mask` slot on the ground with Add, Subtract, Replace and Smooth; each stroke is one undo step. Ctrl reverses, Shift smooths, Alt+click picks the value, [ and ] resize, Esc or right-click cancels.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Point Sun",
    "settings": [
     "WeatherMap3D"
    ],
    "note": "",
-   "what": "one weather state round the camera (wind, cloud cover, rain, wetness, puddles), read by every shader through global uniforms, raster and path traced.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
+   "what": "drag in the view to aim the sun at the cursor; the toolbar shows its heading and elevation. Shift puts it behind the thickest cloud nearby, right-click cancels; each drag is one undo step.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
   },
   {
-   "name": "Wind",
-   "settings": [
-    "roughness_length",
-    "eddy_size",
-    "eddy_strength"
-   ],
-   "note": "",
-   "what": "slows near the ground; gusts follow the measured spectrum and travel with the wind, and small eddies near the ground twist neighbouring plants, leaves and cloth differently.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Wind over terrain",
-   "settings": [
-    "terrain_wind_enabled",
-    "drainage_winds",
-    "upslope_winds",
-    "valley_winds",
-    "foehn_winds"
-   ],
-   "note": "",
-   "what": "faster over crests, calm in lees, turned along valleys and rising up slopes; on clear calm nights cold air runs down the slopes near the ground, and on sunny calm afternoons the air runs up them and, when moist, gathers fair-weather cumulus over the crests; valleys blow up-valley on sunny calm afternoons and down-valley on clear calm nights, carrying smoke and fog along them; wind across a range comes down the lee warmer and drier once the windward side has rained out, under a gap in the cloud.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Wind near the ground",
-   "settings": [
-    "add_canopy",
-    "add_shelter_box",
-    "gust_patch_size",
-    "wind_obstacles",
-    "wind_obstacle"
-   ],
-   "note": "",
-   "what": "shelter inside plant canopies and behind buildings, boulders and vehicles; gust patches sweep across fields.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Season state",
-   "settings": [
-    "WeatherMap3D.get_season()"
-   ],
-   "note": "",
-   "what": "day length, budburst and leaf-colour sums, snow line, soil frost and moisture from the date and climate, for every system.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Late frost",
-   "settings": [
-    "WeatherMap3D.late_frost"
-   ],
-   "note": "",
-   "what": "a hard spring frost browns the young leaves of species already out, first in cold hollows, until a second flush replaces them weeks later.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Storms",
-   "settings": [
-    "add_storm"
-   ],
-   "note": "",
-   "what": "drift with the wind, with a rain core and a downdraft.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Falling rain",
-   "settings": [
-    "RainFall3D",
-    "spray_enabled"
-   ],
-   "note": "",
-   "what": "drops sized and falling like real rain, slanting in the wind, with splashes, haze, and drips from leaves and eaves after it stops; in a downpour splash spray lies over the ground as a thin white layer that deepens and streaks in the wind.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Rain or snow by height",
-   "settings": [
-    "WeatherMap3D.get_rain_share_at()",
-    "warm_nose_temperature",
-    "warm_nose_base"
-   ],
-   "note": "",
-   "what": "rain turns to sleet and then snow as the air cools with height; under a warm layer aloft it falls as freezing rain, or as ice pellets when the cold layer below is deep, and every system reads the same split.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Lake-effect snow",
-   "settings": [
-    "WeatherMap3D.lake_effect_snow"
-   ],
-   "note": "",
-   "what": "cold air crossing open water builds snow bands downwind, reaching some 60 km inland.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Lightning and thunder",
-   "settings": [
-    "WeatherLightning3D"
-   ],
-   "note": "",
-   "what": "strikes from storm cells at a rate set by cloud-top height, hitting tall things first and starting fires in dry fuel (`PhysXFireSpread3D.lightning_ignition`), lit by their own channel under path tracing, with sharp shadows in raster too (`raster_shadow_distance`) and thunder made from the channel.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Height fog",
-   "settings": [
-    "Environment.fog_height_falloff",
-    "fog_height_start"
-   ],
-   "note": "",
-   "what": "fog thins with height and is integrated along the view ray, thin near the camera and thick toward the horizon.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Precipitation haze",
-   "settings": [
-    "WeatherMap3D.set_precipitation_extinction()"
-   ],
-   "note": "",
-   "what": "snow and rain haze the air in raster fog and the path traced medium; blowing snow is a lit layer near the ground; near the camera the haze falls in wind-carried curtains, lit by lamps (`rain_curtains`).",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Haze and cloud shadow in fog",
-   "settings": [
-    "aerosol_haze",
-    "haze_visibility"
-   ],
-   "note": "",
-   "what": "volumetric fog takes the cloud shadow, and the weather adds haze from visibility and humidity.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Shafts across the sky",
-   "settings": [
-    "atmo_cloud_shadow_steps"
-   ],
-   "note": "",
-   "what": "the air under the clouds reads a baked cloud shadow map, so light shafts reach across the whole sky, and the weather's haze carries on past the volumetric fog.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Path traced haze",
-   "settings": [
-    "WeatherMap3D.traced_haze"
-   ],
-   "note": "",
-   "what": "under path tracing the haze is a traced medium lit through shadows and the clouds' direct beam, so shafts stay sharp at any distance and show in reflections.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Dust storms",
-   "settings": [
-    "WeatherMap3D.dust_storms"
-   ],
-   "note": "",
-   "what": "strong dry wind over loose ground raises mineral dust that dims the sun orange-brown, settles out and washes out in rain, and a storm's outflow piles it into a haboob: a lobed, billowing wall lit tan by the sun, in raster and path tracing.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Smoke haze",
-   "settings": [
-    "WeatherMap3D.smoke_haze",
-    "smoke_washout",
-    "PhysXFlow3D.rain_washout",
-    "PhysXFlowEmitter3D.regional_smoke"
-   ],
-   "note": "",
-   "what": "smoke from fires, campfires and chimneys drifts on the wind past the Flow box as a haze layer that dims and reddens the sun's disc and glow, turns the sky brown under a plume and cools the day; rain and snow wash smoke and dust out of the air.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Wet surfaces and puddles",
-   "settings": [
-    "surface_storage",
-    "puddle_drain_rate",
-    "temperature",
-    "humidity"
-   ],
-   "note": "",
-   "what": "fill with rain and dry by evaporation, faster in sun than in shade or at night (`sun_drying`); materials with Wetness on darken and gloss up, walls facing the wind catch the driven rain, roofs the falling rain and lee faces none, and pooled water stands on level built faces, raster and path traced; leaves hold rain as beads and stay wet after the ground dries (`wetness_canopy`, `canopy_storage`).",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Raindrop rings",
-   "settings": [
-    "rain_rings"
-   ],
-   "note": "",
-   "what": "rings on sea, lakes, pools, rivers and puddles; heavy rain dulls reflections.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Runoff",
-   "settings": [
-    "WeatherRunoff3D",
-    "PhysXRiver3D.rain_response"
-   ],
-   "note": "",
-   "what": "rain runs off the land and wets the ground it crosses, and rivers and lakes rise with it.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Dew and frost",
-   "settings": [
-    "dew_and_frost",
-    "cold_pools",
-    "valley_fog",
-    "smoke_in_pools"
-   ],
-   "note": "",
-   "what": "clear calm nights bring dew, and hoarfrost below freezing on ground, grass, plants and rocks; cold air pools in valleys and hollows, so frost forms there first, and saturated pools fill with a flat fog sea that lifts after sunrise or in a wind, wetting the trees standing in it and riming them below freezing; smoke stays low in the pools and drains down the slopes until the sun mixes it up.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Ground mist",
-   "settings": [
-    "WeatherMap3D.ground_mist",
-    "VegetationMist3D"
-   ],
-   "note": "",
-   "what": "on calm, humid nights shallow fog banks form, drift with the air, pool in hollows, fray into wisps and lift after sunrise; near the camera the mist drifts through the grass and bodies part it.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Fog drip",
-   "settings": [
-    "WeatherMap3D.fog_drip"
-   ],
-   "note": "",
-   "what": "cloud lying on wooded ground drips from the trees and wets the ground beneath them.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Sea spray",
-   "settings": [
-    "WeatherMap3D.sea_spray"
-   ],
-   "note": "",
-   "what": "breaking waves wet the shore and cliff faces downwind and leave salt that rain washes off; salted grass browns at the tips, and shrubs and trees brown leaf by leaf.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Wet tracks",
-   "settings": [
-    "WeatherMap3D.wet_tracks"
-   ],
-   "note": "",
-   "what": "bodies and vehicles coming out of water, wet mud or puddles leave wet footprints and tyre tracks that fade along the way, drip where they stand, and dry with the weather.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Contact wetness",
-   "settings": [
-    "contact_wetness_enabled"
-   ],
-   "note": "",
-   "what": "ground that running water crossed stays dark after it drains, then dries with the weather.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Rain on rock",
-   "settings": [
-    "rain_rivulets"
-   ],
-   "note": "",
-   "what": "rivulets run down rock faces while it rains, and the rock dries in patches after.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Air temperature",
-   "settings": [
-    "air_follows_climate",
-    "air_daily_cycle"
-   ],
-   "note": "",
-   "what": "follows the season and the time of day.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Followers",
-   "settings": [
-    "follow_weather",
-    "cats_paws",
-    "weather_wind",
-    "wind_drag"
-   ],
-   "note": "",
-   "what": "water waves grow with the weather's wind (`follow_weather`) and gusts darken the ripples in moving cat's paws (`cats_paws` shader uniform); cloth, hair and smoke move in it (`weather_wind`); particles drift with it and its gusts (`wind_drag`); tyres lose grip on wet, flooded and icy ground and aquaplane at speed, and slip on lying snow (most on powder and slush, almost as on ice on a hard crust) and on bare lake ice, where chains and lugs win it back.",
-   "page": "weather",
-   "title": "Weather",
-   "topic": ""
-  },
-  {
-   "name": "Sun and moon clock",
-   "settings": [
-    "SkyClock"
-   ],
-   "note": "",
-   "what": "date, time and place point the sun and moon lights, with moon phases (Meeus); the sun is within 0.0004 degrees of the ephemeris and sunrise within half a minute of the almanac (`docs/bench/sky --test`).",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
-   "topic": ""
-  },
-  {
-   "name": "Sky atmosphere",
-   "settings": [
-    "WeatherSkyMaterial.atmosphere_model",
-    "SkyClock.drive_light_energy"
-   ],
-   "note": "",
-   "what": "multiple scattering (Hillaire 2020) lit by sun and moon, with twilight, the Earth's shadow and clouds hazed to the horizon; `atmo_far_water` hazes far sea, `energy_per_lux` scales the lights.",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
-   "topic": ""
-  },
-  {
-   "name": "Night sky",
-   "settings": [
-    "stars_enabled",
-    "moon_disc_enabled",
-    "airglow_enabled",
-    "milky_way"
-   ],
-   "note": "",
-   "what": "the 9,100 naked-eye stars of the Yale Bright Star Catalogue, placed by the sky clock, coloured by temperature, dimmed by the air and hidden behind clouds, with glare on the brightest; the moon disc shows its real phase and earthshine; on moonless nights the faint green airglow of the upper air brightens toward the horizon and lights cloud tops; the Milky Way comes from a galactic panorama turned with the stars.",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
-   "topic": ""
-  },
-  {
-   "name": "City skyglow",
-   "settings": [
-    "WeatherMap3D.add_town_light()"
-   ],
-   "note": "",
-   "what": "towns light the cloud bases orange and raise a dome of light in the night air.",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
-   "topic": ""
-  },
-  {
-   "name": "Eye adaptation",
-   "settings": [
-    "SkyClock.drive_exposure",
-    "adaptation"
-   ],
-   "note": "",
-   "what": "exposure follows the light on the ground like an adapting eye, so twilight, moonlit and starlit scenes stay readable.",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
-   "topic": ""
-  },
-  {
-   "name": "Night vision",
-   "settings": [
-    "CameraAttributes.night_vision"
-   ],
-   "note": "",
-   "what": "in dim light colour fades to the eye's blue-grey night vision (Purkinje shift) while lamps, lit windows and the moon keep theirs, from the scene's real luminance, in raster and path tracing.",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
-   "topic": ""
-  },
-  {
-   "name": "Cloud layer",
-   "settings": [
-    "cloud_base_height",
-    "cloud_thickness",
-    "cloud_density"
-   ],
-   "note": "",
-   "what": "shaped from the weather map's cover, cloud type and storms, with fair skies carrying fewer, thinner clouds as density and patchiness follow `cloud_cover`; cumulus sit on flat bases, come in mixed sizes with uneven gaps at the same cover (`cloud_size_mix`), fray into wisps and fade into the horizon haze, and lean with the wind shear as their tops drift downwind and veer with height (`cloud_shear`; `WeatherMap3D.wind_shear_aloft`, `get_wind_aloft()`); low stratus and stratocumulus follow the day's heating, wind, humidity and rain, with their base at the condensation level (`WeatherMap3D.cloud_regime_from_weather`); storms (`WeatherMap3D.add_storm()`) tower into a leaning cumulonimbus about as wide as it is tall, with a flat anvil spreading downwind, a thin cirrus shield beyond it and mammatus beneath, a tenuous edge shell that glows as a silver rim against the sun (`cloud_storm_shell`, `cloud_storm_shell_density`) and turret relief that reads in shade from how much sky each part sees (`cloud_sky_occlusion_reach`), and hang rain shafts under their base, slanted by the low wind, as dense as the rain is heavy and drawn in front of far terrain (`WeatherMap3D.distant_shafts`), or in cold storms snow shafts that trail long soft veils downwind, and a moving storm drops a shelf cloud along its gust front; high up, shear aloft breaks the cirrus into cirrocumulus grains and a spreading high sheet merges into a cirrostratus veil that carries halos, and its oriented ice crystals throw sun dogs and tangent arcs (`cloud_parhelia_strength`); sunlight through gaps in a broken mid layer reaches the ground and the clouds below, and each layer takes the sun's colour at its own height, so high clouds stay lit after sunset; lenticular clouds have a crisp rim and stack in plates with sky between them, and their thin edges near the sun show iridescence (`cloud_iridescence`); drawn by `WeatherSkyMaterial` and seen by path traced rays (`pathtracing_sky_shader_enabled`).",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
-   "topic": ""
-  },
-  {
-   "name": "Clouds that never repeat",
+   "name": "Place Setup",
    "settings": [],
-   "note": "always on",
-   "what": "shape noise read at two scales with an irrational ratio; mid-level cloudlets are warped and gathered into groups of varied size, so they never line up in rows.",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
+   "note": "Place Setup in the 3D toolbar, with a plant field selected",
+   "what": "gives the field a ready-made setup, such as the bamboo meadow, with its species, surveyed mix and the shared systems' settings; click the ground to drop it inside an outline, Esc or right-click cancels, one undo puts it back. Grove anchor discs show on the ground with handles to move and size them. The setups are on [Vegetation]({{< relref \"vegetation#ready-made-setups\" >}}).",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Species mix",
+   "settings": [
+    "Biome.mix"
+   ],
+   "note": "",
+   "what": "the field's inspector shows each species' surveyed frequency as a slider beside how often it was placed, with its source; each drag is one undo step. The mix itself is on [Vegetation]({{< relref \"vegetation#survey-species-mix\" >}}).",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Outline fill",
+   "settings": [
+    "WorldFill3D"
+   ],
+   "note": "",
+   "what": "grows its chosen field only inside its outline and keeps other plants out.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Keep-out areas",
+   "settings": [
+    "WorldExclusion3D"
+   ],
+   "note": "",
+   "what": "a closed curve, open track or box keeps plants, grass or stones out, with a soft edge.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Hand-placed plants",
+   "settings": [
+    "PlacedPlant3D"
+   ],
+   "note": "",
+   "what": "one plant of a species, with its footprint kept clear of procedural plants and stones.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Biome map",
+   "settings": [
+    "biome_map",
+    "biome_channel"
+   ],
+   "note": "",
+   "what": "fields share one painted map, a channel each; overlapping paint splits the ground.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Sculpt layers",
+   "settings": [
+    "TerrainSculptLayer3D"
+   ],
+   "note": "",
+   "what": "painted height offsets over the generated ground; lakes and rivers settle round them, and turning a layer off restores the ground.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Generate",
+   "settings": [
+    "TerrainGenerator3D",
+    "generate_on_ready"
+   ],
+   "note": "",
+   "what": "generates the ground when the scene opens and writes it into the ground node on Generate.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Terrain"
+  },
+  {
+   "name": "Drawn rivers",
+   "settings": [
+    "TerrainRiver3D"
+   ],
+   "note": "",
+   "what": "a drawn curve cuts a channel that only falls, with step pools and plunge pools on steep runs, and lays a river along it.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Terrain"
+  },
+  {
+   "name": "Ranges and guides",
+   "settings": [
+    "ranges",
+    "TerrainGuide3D"
+   ],
+   "note": "",
+   "what": "curves drawn with the Path3D editor shape the relief before erosion.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Terrain"
+  },
+  {
+   "name": "Touch-ups",
+   "settings": [
+    "TerrainBrush3D",
+    "touch_up_changed"
+   ],
+   "note": "",
+   "what": "brush nodes moved with the gizmo raise, lower or flatten ground; brush and sculpt strokes update only the ground they reach, and lakes and rivers re-solve around them.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Terrain"
+  },
+  {
+   "name": "Painted maps",
+   "settings": [
+    "uplift_map",
+    "sea_map"
+   ],
+   "note": "",
+   "what": "images over the generator's rectangle steer uplift and sea.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Terrain"
+  },
+  {
+   "name": "Ground material",
+   "settings": [
+    "TerrainMaterial3D"
+   ],
+   "note": "",
+   "what": "rock, scree, soil, alluvium and sand follow the generator's geology; no splat painting.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Terrain"
+  },
+  {
+   "name": "Data maps",
+   "settings": [
+    "TerrainDataMap3D"
+   ],
+   "note": "",
+   "what": "slope, curvature, wetness and water distance, baked once for placement rules.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Terrain"
+  },
+  {
+   "name": "Placement rules",
+   "settings": [
+    "PlantSpecies",
+    "slope_range",
+    "height_range",
+    "wetness_range"
+   ],
+   "note": "",
+   "what": "each species is kept where its rules allow.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Plants, rocks and ground"
+  },
+  {
+   "name": "Density masks",
+   "settings": [
+    "VegetationField3D.density_mask",
+    "PlantSpecies.mask_channel"
+   ],
+   "note": "",
+   "what": "a painted image thins or clears species by channel.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Plants, rocks and ground"
+  },
+  {
+   "name": "Rocks",
+   "settings": [
+    "RockField3D"
+   ],
+   "note": "",
+   "what": "scree, river cobbles, shore stones, erratics and cliff blocks placed from the terrain.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Plants, rocks and ground"
+  },
+  {
+   "name": "Ground type",
+   "settings": [
+    "GroundSurface3D",
+    "type_map",
+    "mud_map"
+   ],
+   "note": "",
+   "what": "sand, soil and mud follow painted maps and the weather.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Plants, rocks and ground"
+  },
+  {
+   "name": "Weather",
+   "settings": [
+    "WeatherMap3D",
+    "painted_map"
+   ],
+   "note": "",
+   "what": "painted cloud and rain over a region; the rest follows the base settings.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Weather and snow"
+  },
+  {
+   "name": "Snow",
+   "settings": [
+    "SnowCover3D",
+    "SnowSurface3D"
+   ],
+   "note": "",
+   "what": "the snowpack builds from the weather and the terrain.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Weather and snow"
+  },
+  {
+   "name": "Quality levels",
+   "settings": [
+    "rendering/quality/level",
+    "RenderingQuality"
+   ],
+   "note": "",
+   "what": "one Low, Medium, High and Ultra ladder, with per-group overrides for textures, geometry, shadows, path tracing and reflections.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
    "topic": ""
   },
   {
-   "name": "Evolving clouds",
+   "name": "Shaders compile in the background",
    "settings": [
-    "cloud_evolution",
-    "cloud_lifetime",
-    "cloud_churn"
+    "rendering/pathtracing/async_shader_compilation"
    ],
    "note": "",
-   "what": "clouds form, clear and reshape over time instead of only drifting.",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
+   "what": "path tracing draws a surface with the default material while its own shader compiles, instead of leaving it out.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
    "topic": ""
   },
   {
-   "name": "Cloud reprojection",
+   "name": "Fewer shader compiles",
    "settings": [
-    "WeatherSkyMaterial.cloud_reprojection"
+    "rendering/shader_compiler/share_identical_compiles",
+    "early_variant_groups"
    ],
    "note": "",
-   "what": "clouds draw a sixteenth of their pixels each frame and reproject the rest (Nubis), still full resolution.",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
+   "what": "identical shader code compiles once, and motion-vector variants start compiling as soon as TAA or a temporal upscaler turns on.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
    "topic": ""
   },
   {
-   "name": "Cloud shadows",
+   "name": "Long stills in bands",
    "settings": [
-    "sun_light",
-    "cloud_light_grid_enabled"
+    "rendering/pathtracing/max_samples_per_dispatch"
    ],
    "note": "",
-   "what": "the clouds' shadow is baked into the sun's projector, matching in raster and path tracing, and clouds shade each other across the whole layer, with long shadows at low sun.",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
-   "topic": ""
-  },
-  {
-   "name": "Sky light under clouds",
-   "settings": [
-    "WeatherMap3D.cloud_sky_occlusion"
-   ],
-   "note": "",
-   "what": "surfaces under thick cloud lose the sky light the cloud hides, matching in raster and path tracing.",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
-   "topic": ""
-  },
-  {
-   "name": "Sun projector",
-   "settings": [
-    "light_projector",
-    "projector_size",
-    "projector_offset"
-   ],
-   "note": "",
-   "what": "`light_projector` works on DirectionalLight3D (`projector_size`, `projector_offset`), raster and path traced.",
-   "page": "sky-and-clouds",
-   "title": "Sky and clouds",
+   "what": "high-sample path traced stills trace in short bands, so the GPU never times out.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
    "topic": ""
   },
   {
@@ -5702,294 +6057,6 @@
    "what": "a spring-damper follower for procedural motion.",
    "page": "characters",
    "title": "Characters",
-   "topic": ""
-  },
-  {
-   "name": "Ground LOD tree",
-   "settings": [
-    "Landscape3D.lod_tree",
-    "lod_error"
-   ],
-   "note": "",
-   "what": "far ground draws as a few large tiles, within a pixel of full detail.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Ground"
-  },
-  {
-   "name": "Streamed heights",
-   "settings": [
-    "Landscape3D.stream_heights"
-   ],
-   "note": "",
-   "what": "heights load per piece as the camera needs them, on worker threads.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Ground"
-  },
-  {
-   "name": "Batched ground",
-   "settings": [
-    "Landscape3D.batch_quads"
-   ],
-   "note": "",
-   "what": "ground pieces at the same resolution share one draw.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Ground"
-  },
-  {
-   "name": "Ground as occluder",
-   "settings": [
-    "Landscape3D.terrain_occluder"
-   ],
-   "note": "",
-   "what": "ridges and hills hide what lies behind them.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Ground"
-  },
-  {
-   "name": "Erosion on demand",
-   "settings": [
-    "TerrainGenerator3D.tile_erosion_on_demand_side"
-   ],
-   "note": "",
-   "what": "on large worlds the ground erodes tile by tile where it is read, with the same result.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Ground"
-  },
-  {
-   "name": "World cache",
-   "settings": [
-    "world/cache/enabled"
-   ],
-   "note": "",
-   "what": "generated ground is stored and reloaded on the next launch.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Ground"
-  },
-  {
-   "name": "Streamed placement",
-   "settings": [
-    "VegetationField3D.streaming",
-    "stream_radius"
-   ],
-   "note": "",
-   "what": "plants, grass and rocks are placed in cells round the camera on worker threads.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Plants, rocks and props"
-  },
-  {
-   "name": "Far forms",
-   "settings": [
-    "VegetationField3D.far_shell",
-    "far_volume",
-    "GrassField3D.far_bake",
-    "RockField3D.far_thinning"
-   ],
-   "note": "",
-   "what": "past their range, plants keep a porous volume, grass a baked colour and rocks only the larger stones.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Plants, rocks and props"
-  },
-  {
-   "name": "Canopy map",
-   "settings": [
-    "VegetationField3D.canopy_map_enabled"
-   ],
-   "note": "",
-   "what": "canopy closure, top height and seasonal crown colour per cell for the far ground.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Plants, rocks and props"
-  },
-  {
-   "name": "Stone clusters",
-   "settings": [
-    "RockField3D.lod_clusters"
-   ],
-   "note": "",
-   "what": "stones pick their level of detail in small clusters.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Plants, rocks and props"
-  },
-  {
-   "name": "Far stand-ins",
-   "settings": [
-    "HLOD3D",
-    "cell_size",
-    "error_pixels",
-    "hull_shadows",
-    "occluders",
-    "bake_path"
-   ],
-   "note": "",
-   "what": "static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out; cells hide what stands behind them, and saved bakes reload unchanged cells.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Plants, rocks and props"
-  },
-  {
-   "name": "Cached far sun shadows",
-   "settings": [
-    "rendering/lights_and_shadows/directional_shadow/far_cascades_cached"
-   ],
-   "note": "",
-   "what": "still casters redraw only when they change.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Rendering"
-  },
-  {
-   "name": "Shadow caster culling",
-   "settings": [
-    "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters"
-   ],
-   "note": "",
-   "what": "casters whose shadows fall only where nothing is seen are skipped.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Rendering"
-  },
-  {
-   "name": "Texture streaming",
-   "settings": [
-    "rendering/textures/streaming/enabled"
-   ],
-   "note": "",
-   "what": "mip levels stream in by what is on screen, within a memory budget.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Rendering"
-  },
-  {
-   "name": "Physics streaming",
-   "settings": [
-    "physics/physx_3d/streaming/statics_per_step"
-   ],
-   "note": "",
-   "what": "static bodies enter over a few frames, nearest first.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Rendering"
-  },
-  {
-   "name": "Camera-relative tracing",
-   "settings": [
-    "rendering/pathtracing/relative_origin_grid"
-   ],
-   "note": "",
-   "what": "shadows, reflections and fine detail stay exact far from the world origin.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Path tracing"
-  },
-  {
-   "name": "Persistent instances",
-   "settings": [
-    "rendering/pathtracing/persistent_instances"
-   ],
-   "note": "",
-   "what": "unchanged objects cost no per-frame work.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Path tracing"
-  },
-  {
-   "name": "Off-screen culling",
-   "settings": [
-    "rendering/pathtracing/cull_max_distance",
-    "cull_min_size"
-   ],
-   "note": "",
-   "what": "small or distant unseen objects leave the trace.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Path tracing"
-  },
-  {
-   "name": "Opacity micromaps",
-   "settings": [
-    "rendering/pathtracing/opacity_micromaps"
-   ],
-   "note": "",
-   "what": "cut-out foliage traced without any-hit shaders.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Path tracing"
-  },
-  {
-   "name": "Mesh LOD in the path tracer",
-   "settings": [
-    "rendering/pathtracing/mesh_lod"
-   ],
-   "note": "",
-   "what": "",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Path tracing"
-  },
-  {
-   "name": "Compacted ray tracing structures",
-   "settings": [
-    "rendering/rendering_device/acceleration_structure/compaction"
-   ],
-   "note": "",
-   "what": "static structures shrink in video memory.",
-   "page": "open-worlds",
-   "title": "Open worlds",
-   "topic": "Path tracing"
-  },
-  {
-   "name": "Quality levels",
-   "settings": [
-    "rendering/quality/level",
-    "RenderingQuality"
-   ],
-   "note": "",
-   "what": "one Low, Medium, High and Ultra ladder, with per-group overrides for textures, geometry, shadows, path tracing and reflections.",
-   "page": "other",
-   "title": "Other",
-   "topic": ""
-  },
-  {
-   "name": "Shaders compile in the background",
-   "settings": [
-    "rendering/pathtracing/async_shader_compilation"
-   ],
-   "note": "",
-   "what": "path tracing draws a surface with the default material while its own shader compiles, instead of leaving it out.",
-   "page": "other",
-   "title": "Other",
-   "topic": ""
-  },
-  {
-   "name": "Fewer shader compiles",
-   "settings": [
-    "rendering/shader_compiler/share_identical_compiles",
-    "early_variant_groups"
-   ],
-   "note": "",
-   "what": "identical shader code compiles once, and motion-vector variants start compiling as soon as TAA or a temporal upscaler turns on.",
-   "page": "other",
-   "title": "Other",
-   "topic": ""
-  },
-  {
-   "name": "Long stills in bands",
-   "settings": [
-    "rendering/pathtracing/max_samples_per_dispatch"
-   ],
-   "note": "",
-   "what": "high-sample path traced stills trace in short bands, so the GPU never times out.",
-   "page": "other",
-   "title": "Other",
    "topic": ""
   }
  ]

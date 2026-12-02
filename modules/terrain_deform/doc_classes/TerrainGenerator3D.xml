@@ -1200,7 +1200,7 @@
 		<member name="seed" type="int" setter="set_seed" getter="get_seed" default="0">
 			Seed of the starting roughness. Different seeds give different drainage networks on the same uplift.
 		</member>
-		<member name="shelf_slope" type="float" setter="set_shelf_slope" getter="get_shelf_slope" default="0.03">
+		<member name="shelf_slope" type="float" setter="set_shelf_slope" getter="get_shelf_slope" default="0.003">
 			Slope added to the seabed past the surf zone (300 m offshore).
 		</member>
 		<member name="size" type="Vector2" setter="set_size" getter="get_size" default="Vector2(4096, 4096)">
@@ -1239,8 +1239,8 @@
 		<member name="spray_window" type="bool" setter="set_spray_window" getter="get_spray_window" default="true">
 			When the spray map is larger than 2048 x 2048 cells, the shader global [code]terrain_spray_potential[/code] holds only 2048 x 2048 cells round the camera (block aligned, moved when the camera leaves its middle half); outside [code]terrain_spray_rect[/code] shaders read no spray. Off: the whole map as one texture. Small worlds always get the whole map.
 		</member>
-		<member name="spring_infiltration" type="float" setter="set_spring_infiltration" getter="get_spring_infiltration" default="0.35">
-			Share of the water yield that soaks into a hard band where it is at the surface, feeding [method get_contact_springs]. Measured: the base flow index of permeable sandstone catchments, 0.70 to 0.80 (Institute of Hydrology, Low Flow Studies Report 3, 1980, table 3.3; oolitic limestone 0.85 to 0.95, chalk 0.90 to 0.98).
+		<member name="spring_infiltration" type="float" setter="set_spring_infiltration" getter="get_spring_infiltration" default="0.75">
+			Share of the water yield that soaks into a hard band where it is at the surface, feeding [method get_contact_springs]. The default is the base flow index of permeable sandstone catchments, 0.70 to 0.80 (Institute of Hydrology, Low Flow Studies Report 3, 1980, table 3.3; oolitic limestone 0.85 to 0.95, chalk 0.90 to 0.98).
 		</member>
 		<member name="spring_lines" type="bool" setter="set_spring_lines" getter="get_spring_lines" default="true">
 			Springs where hard bands crop out over soft rock ([method get_contact_springs]), and falls that start on a face from them and from karst resurgences, in [method get_waterfalls].

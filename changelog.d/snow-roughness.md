@@ -1,1 +1,0 @@
-- Weather: snow smooths the wind's ground; as it buries grass and stones the roughness falls to the snow's own 0.5 mm, so the wind near the ground is stronger and steadier over snow (WeatherMap3D `snow_roughness_enabled`, `get_roughness_now`).

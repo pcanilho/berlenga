@@ -57,6 +57,9 @@ layout(set = 0, binding = 8) uniform sampler linear_sampler;
 
 #ifdef MODE_DENSITY
 layout(rgba16f, set = 0, binding = 9) uniform restrict writeonly image3D density_map;
+// The light per unit scattering of each froxel (phase, shadows, ambient and GI included), for fog volumes marched per
+// pixel near the camera (volumetric_fog.glsl MODE_PIXEL).
+layout(rgba16f, set = 0, binding = 23) uniform restrict writeonly image3D light_cache;
 #endif
 
 #ifdef MODE_FOG
@@ -219,7 +222,7 @@ layout(set = 0, binding = 15, std140) uniform Params {
 
 	vec2 sky_border_size;
 	bool ground_ambient;
-	float pad;
+	float pixel_reach; // light every froxel this close (per-pixel fog volumes need light where the froxels hold none)
 
 	mat3x4 cam_rotation;
 	mat4 to_prev_view;
@@ -432,7 +435,7 @@ void main() {
 	float cell_depth_size = abs(view_pos.z - get_depth_at_pos(fog_cell_size.z, pos.z + 1));
 	//compute directional lights
 
-	if (total_density > 0.00005) {
+	if (total_density > 0.00005 || length(view_pos) < params.pixel_reach) {
 #ifdef USE_RAY_QUERY_SHADOWS
 		FogShadowReservoir fog_shadows = fog_shadows_begin(view_pos, pos);
 #endif
@@ -875,6 +878,8 @@ void main() {
 
 #endif
 	}
+
+	imageStore(light_cache, pos, vec4(total_light, 0.0));
 
 	vec4 final_density = vec4(total_light * scattering + emission, total_density);
 	bool is_reprojected_density_invalid = any(isnan(reprojected_density)) || any(isinf(reprojected_density));

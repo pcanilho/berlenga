@@ -65,14 +65,6 @@ float saturation_vapour_pressure(float p_celsius) {
 	return 6.112f * Math::exp(17.62f * p_celsius / (243.12f + p_celsius));
 }
 
-// Evaporation from a wet surface (mm/h): Penman's (1948) open-water wind function,
-// E = 0.26 (1 + 0.54 u) (e_s - e_a) mm/day, u the wind at 2 m (m/s), vapour pressures in hPa.
-float evaporation_rate(float p_wind_2m, float p_celsius, float p_humidity) {
-	const float es = saturation_vapour_pressure(p_celsius);
-	const float deficit = MAX(es * (1.0f - CLAMP(p_humidity, 0.0f, 1.0f)), 0.0f);
-	return 0.26f * (1.0f + 0.54f * p_wind_2m) * deficit / 24.0f;
-}
-
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------
@@ -669,11 +661,63 @@ void WeatherMap3D::_ease_base(double p_dt) {
 	_update_air();
 }
 
+// Every stored property, hashed: a change made in the inspector (or by a tool script) shows as a new stamp.
+uint32_t WeatherMap3D::_editor_settings_stamp() const {
+	List<PropertyInfo> props;
+	get_property_list(&props);
+	uint32_t h = hash_murmur3_one_32(0);
+	for (const PropertyInfo &pi : props) {
+		if (!(pi.usage & PROPERTY_USAGE_STORAGE)) {
+			continue;
+		}
+		h = hash_murmur3_one_32(get(pi.name).hash(), h);
+	}
+	return hash_fmix32(h);
+}
+
+// The editor preview: the weather snapped to its settings and its cells laid out round the editor's camera, so the
+// contract reads (cloud cover, wind, rain) answer in the editor as in the game. No time passes: nothing eases.
+void WeatherMap3D::_editor_refresh() {
+	editor_stamp = _editor_settings_stamp();
+	if (!is_inside_tree()) {
+		return;
+	}
+	if (cell_film.size() != resolution * resolution) {
+		_allocate();
+	}
+	_snap();
+	_follow(_follow_position());
+	_ease_base(0.0);
+	_update_cells(0.0);
+	_upload();
+}
+
+void WeatherMap3D::set_editor_preview(bool p_enable) {
+	editor_preview = p_enable;
+	_editor_preview_changed();
+}
+
+void WeatherMap3D::_editor_preview_changed() {
+	if (!is_inside_tree() || !Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+	set_process_internal(editor_preview);
+	if (editor_preview) {
+		_editor_refresh();
+	}
+}
+
 void WeatherMap3D::snap_to_settings() {
 	_snap();
+	if (Engine::get_singleton()->is_editor_hint()) {
+		if (editor_preview) {
+			_editor_refresh();
+		}
+		return;
+	}
 	// Refresh the cells now, so what reads them (the sea's wind) sees the snapped state at once
 	// rather than at the next update, by when the base may have eased on toward newer settings.
-	if (is_inside_tree() && !Engine::get_singleton()->is_editor_hint()) {
+	if (is_inside_tree()) {
 		if (cell_film.size() != resolution * resolution) {
 			_allocate();
 		}
@@ -749,6 +793,7 @@ float WeatherMap3D::diurnal_shape(float p_solar_hour, float p_day_length) {
 
 void WeatherMap3D::_update_air() {
 	cur_air_temperature = cur_temperature;
+	cur_day_max_temperature = cur_temperature;
 	cur_air_humidity = cur_humidity;
 	cur_heating = 1.0f;
 	cur_sun_sine = 0.0f;
@@ -786,6 +831,7 @@ void WeatherMap3D::_update_air() {
 	const float range = daily_temperature_range * (1.0f - 0.5f * CLAMP(cur_cloud_cover, 0.0f, 1.0f)) * (1.0f - 0.3f * Math::smoothstep(0.0f, 2.0f, cur_rain_rate)) * Math::exp(-0.35f * smoke_tau);
 	const float shape = diurnal_shape(Math::fposmod(hour, 24.0f), y);
 	cur_air_temperature = cur_temperature + range * (shape - diurnal_cache_mean);
+	cur_day_max_temperature = cur_temperature + range * (1.0f - diurnal_cache_mean);
 	// Convective heating follows the day's warming (the surface heat flux leads the air's peak by a couple of
 	// hours, which the cumulus' own lag covers), less under cloud that keeps the sun off the ground.
 	cur_heating = CLAMP(shape * (1.0f - 0.7f * CLAMP(cur_cloud_cover, 0.0f, 1.0f)), 0.0f, 1.0f);
@@ -798,7 +844,7 @@ void WeatherMap3D::_update_air() {
 // 0.1 when wet) under the cloud shadow (a shadowed spot keeps the diffuse quarter) or, without a shadow bake,
 // the cover (Kasten and Czeplak 1980), and under the canopy's closure; less the net longwave loss (eq. 39,
 // the cloud factor from the same sky), which a canopy overhead mostly returns.
-float WeatherMap3D::_net_radiation(const CellPass &p_pass, Vector3 p_position, float p_cover) const {
+float WeatherMap3D::_net_radiation(const CellPass &p_pass, Vector3 p_position, float p_cover, float p_albedo) const {
 	const float cover = CLAMP(p_cover, 0.0f, 1.0f);
 	const float clear_share = 1.0f - 0.75f * Math::pow(cover, 3.4f);
 	float rs = 0.0f;
@@ -819,7 +865,7 @@ float WeatherMap3D::_net_radiation(const CellPass &p_pass, Vector3 p_position, f
 	const float tk = p_pass.air_temperature + 273.16f;
 	const float ea = saturation_vapour_pressure(p_pass.air_temperature) * 0.1f * CLAMP(p_pass.air_humidity, 0.0f, 1.0f); // kPa
 	const float lw = 5.670e-8f * tk * tk * tk * tk * (0.34f - 0.14f * Math::sqrt(ea)) * (1.35f * clear_share - 0.35f);
-	return ((1.0f - 0.1f) * rs - lw) * (1.0f - canopy);
+	return ((1.0f - CLAMP(p_albedo, 0.0f, 1.0f)) * rs - lw) * (1.0f - canopy);
 }
 
 float WeatherMap3D::get_air_temperature_at(Vector3 p_position) const {
@@ -843,16 +889,26 @@ float WeatherMap3D::get_air_dew_point() const {
 	return 243.12f * g / (17.62f - g);
 }
 
-// Penman (1948): E = (D Rn + g Ea) / (D + g), D the slope of the saturation curve and g the psychrometric
-// constant (kPa/K), Rn the net radiation as evaporation (1 mm/h of water takes 681 W/m2, latent heat 2.45
-// MJ/kg) and Ea the air's drying power, the wind function above. Rn below zero (a clear night) gives no
-// drying from it; what it deposits is dew.
-float WeatherMap3D::penman_evaporation(float p_net_radiation, float p_wind_2m, float p_celsius, float p_humidity) {
-	const float es = saturation_vapour_pressure(p_celsius) * 0.1f; // kPa
-	const float delta = 4098.0f * es / ((p_celsius + 237.3f) * (p_celsius + 237.3f));
-	const float gamma = 0.0665f;
-	const float ea = evaporation_rate(p_wind_2m, p_celsius, p_humidity);
-	return (delta * MAX(p_net_radiation, 0.0f) / 681.0f + gamma * ea) / (delta + gamma);
+// Penman-Monteith (FAO-56 eq. 3) over a wet surface (no surface resistance) of roughness p_roughness, the
+// ground heat flux by FAO-56's hourly rule (eqs 45-46: 0.1 Rn by day, 0.5 Rn at night). Signed: below zero the
+// surface takes vapour (dew); WorldWeather.penman_monteith carries the formula. Replaces Penman's 1948 open-water
+// combination and its empirical wind function, which ran about 50% faster than this with no sun.
+float WeatherMap3D::penman_evaporation(float p_net_radiation, float p_wind_2m, float p_celsius, float p_humidity, float p_roughness) {
+	const float g = p_net_radiation > 0.0f ? 0.1f * p_net_radiation : 0.5f * p_net_radiation;
+	return WorldWeather::penman_monteith(p_net_radiation, g, p_wind_2m, p_celsius, p_humidity, p_roughness, 0.0f);
+}
+
+float WeatherMap3D::get_net_radiation_at(Vector3 p_position, float p_albedo) const {
+	CellPass c;
+	c.sun = cur_sun_sine > 0.0f;
+	c.shortwave_clear = c.sun ? 0.75f * 1361.0f * cur_sun_sine : 0.0f;
+	c.use_shadow = c.sun && shadow_res >= 2 && shadow_values.size() == shadow_res * shadow_res;
+	if (c.use_shadow) {
+		c.shadow_corner = _shadow_corner_now();
+	}
+	c.air_temperature = get_air_temperature_at(p_position);
+	c.air_humidity = get_air_humidity_at(p_position);
+	return _net_radiation(c, p_position, get_cloud_cover_at(p_position), p_albedo);
 }
 
 // The contact square is a near-field picture (prints, drips, splashes seen up close): it stays round the camera even
@@ -1216,7 +1272,7 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 			r += s.rain_rate * Math::exp(-x2) * env;
 			const float wide = Math::exp(-x2 / (1.6f * 1.6f)) * env;
 			cover = 1.0f - (1.0f - cover) * (1.0f - s.cloud_cover * wide);
-			t = MAX(t, 0.9f * wide); // cumulonimbus
+			t = MAX(t, s.type * wide); // cumulonimbus (a shower's congestus)
 			if (rr > 1e-3f && s.outflow > 0.0f) {
 				// Downburst outflow (Oseguera and Bowles 1988): radial, zero at the core, peaking just
 				// outside the rain shaft, falling as 1 / r beyond.
@@ -1262,7 +1318,7 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 			const float u2 = w.length() * c.to_2m;
 			const bool radiation = c.sun || c.dew;
 			const float rn = radiation ? _net_radiation(c, Vector3(p.x, ground_height, p.y), cover) : 0.0f;
-			float evap = (c.sun ? penman_evaporation(rn, u2, ta, rh) : evaporation_rate(u2, ta, rh)) * c.dt_h;
+			float evap = MAX(penman_evaporation(rn, u2, ta, rh, cur_roughness), 0.0f) * c.dt_h;
 			// A fire over the cell boils the surface water off: a share of its heat release (a tenth here)
 			// reaches the ground, 681 W/m2 a millimetre an hour.
 			if (c.fire && c.dt_h > 0.0f) {
@@ -1282,10 +1338,7 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 				const float ts = ta + rn / exchange;
 				c.cooling[i] = ts - ta;
 				if (c.dew && rn < 0.0f && r <= 0.01f) {
-					const float es = saturation_vapour_pressure(ta) * 0.1f;
-					const float delta = 4098.0f * es / ((ta + 237.3f) * (ta + 237.3f));
-					const float gamma = 0.0665f;
-					const float net = (delta * rn / 681.0f + gamma * evaporation_rate(u2, ta, rh)) / (delta + gamma); // mm/h, < 0 condenses
+					const float net = penman_evaporation(rn, u2, ta, rh, cur_roughness); // mm/h, < 0 condenses
 					if (net < 0.0f) {
 						const float cond = -net * c.dt_h;
 						if (ts < 0.0f) {
@@ -1726,6 +1779,8 @@ void WeatherMap3D::_notification(int p_what) {
 			}
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				set_physics_process_internal(true);
+			} else {
+				set_process_internal(editor_preview);
 			}
 		} break;
 		case NOTIFICATION_READY: {
@@ -1738,6 +1793,20 @@ void WeatherMap3D::_notification(int p_what) {
 				_upload();
 				_push_sky();
 				update_cloud_shadow();
+			} else if (editor_preview) {
+				_editor_refresh();
+			}
+		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			// The editor preview: lay the cells out again when a setting has changed.
+			if (Engine::get_singleton()->is_editor_hint() && editor_preview) {
+				editor_poll += get_process_delta_time();
+				if (editor_poll >= 0.5) {
+					editor_poll = 0.0;
+					if (_editor_settings_stamp() != editor_stamp) {
+						_editor_refresh();
+					}
+				}
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
@@ -2739,6 +2808,7 @@ void WeatherMap3D::_update_ridge_clouds(double p_dt) {
 			s.id = next_storm_id++;
 			s.ridge = true;
 			s.deep = 0.0f;
+			s.type = SHOWER_TYPE; // a cumulus, as tall as a congestus at most (it was raised to a cumulonimbus' 0.9)
 			s.fade = 0.0f;
 			s.lifetime = 0.0f;
 			s.rain_rate = 0.0f;
@@ -3533,7 +3603,7 @@ float WeatherMap3D::get_puddle_at(Vector3 p_position) const {
 // ---------------------------------------------------------------------------------------------------------
 // Storms
 
-int WeatherMap3D::add_storm(Vector2 p_position, float p_radius, float p_rain_rate, float p_outflow, float p_lifetime) {
+int WeatherMap3D::add_storm(Vector2 p_position, float p_radius, float p_rain_rate, float p_outflow, float p_lifetime, float p_age) {
 	Storm s;
 	s.id = next_storm_id++;
 	s.position = p_position;
@@ -3541,6 +3611,7 @@ int WeatherMap3D::add_storm(Vector2 p_position, float p_radius, float p_rain_rat
 	s.rain_rate = MAX(p_rain_rate, 0.0f);
 	s.outflow = MAX(p_outflow, 0.0f);
 	s.lifetime = p_lifetime;
+	s.age = MAX(p_age, 0.0f);
 	storms.push_back(s);
 	return s.id;
 }
@@ -3666,6 +3737,7 @@ void WeatherMap3D::_update_fire_clouds(double p_weather_dt) {
 		s.outflow = 10.0f * deep;
 		s.rain_rate = 2.0f * deep;
 		s.deep = deep;
+		s.type = Math::lerp(SHOWER_TYPE, 0.9f, deep); // a cumulus until it goes deep
 		s.fade_target = MAX(s.fade_target, MIN(cloud.z, 1.0f));
 	}
 	// Grows over about five minutes of weather time while the plume feeds it; once it stops, the cap drifts off
@@ -3690,6 +3762,47 @@ void WeatherMap3D::remove_storm(int p_id) {
 			return;
 		}
 	}
+}
+
+// A storm's age (seconds of weather time since it was added): its growth and decay follow it, so a shot can start with
+// a mature storm already raining (past 600 s, or 15% of its lifetime) instead of waiting for it to grow.
+void WeatherMap3D::set_storm_age(int p_id, float p_seconds) {
+	for (Storm &s : storms) {
+		if (s.id == p_id) {
+			s.age = MAX(p_seconds, 0.0f);
+			return;
+		}
+	}
+}
+
+// A passing shower: a storm with no deep convection (no tower, anvil or shield: deep 0), whose cloud is a cumulus
+// congestus (SHOWER_TYPE) over its rain core, with no outflow (a shower's weak downdraft is not a downburst), drifting
+// with the steering wind as storms do. Its rain draws as a curtain under the base from afar.
+int WeatherMap3D::add_shower(Vector2 p_position, float p_radius, float p_rain_rate, float p_lifetime, float p_age) {
+	Storm s;
+	s.id = next_storm_id++;
+	s.position = p_position;
+	s.radius = MAX(p_radius, 1.0f);
+	s.rain_rate = MAX(p_rain_rate, 0.0f);
+	s.outflow = 0.0f;
+	s.lifetime = p_lifetime;
+	s.age = MAX(p_age, 0.0f);
+	s.deep = 0.0f;
+	s.type = SHOWER_TYPE;
+	// The cover it raises: a congestus over the core, open sky round it (no measurement of a shower's cloud fraction
+	// was found; the core's cloud is near solid in photographs of single showers).
+	s.cloud_cover = 0.85f;
+	storms.push_back(s);
+	return s.id;
+}
+
+float WeatherMap3D::get_storm_age(int p_id) const {
+	for (const Storm &s : storms) {
+		if (s.id == p_id) {
+			return s.age;
+		}
+	}
+	return -1.0f;
 }
 
 void WeatherMap3D::clear_storms() {
@@ -4007,8 +4120,8 @@ float WeatherMap3D::get_contact_drying_time() const {
 		c.air_humidity = cur_air_humidity;
 		const Vector3 at = _follow_position();
 		const float u2 = cur_wind_speed * 0.75f;
-		const float lit = penman_evaporation(_net_radiation(c, at, get_cloud_cover_at(at)), u2, cur_air_temperature, MIN(cur_air_humidity, 0.98f));
-		const float shade = penman_evaporation(0.0f, u2, cur_air_temperature, MIN(cur_air_humidity, 0.98f));
+		const float lit = MAX(penman_evaporation(_net_radiation(c, at, get_cloud_cover_at(at)), u2, cur_air_temperature, MIN(cur_air_humidity, 0.98f), cur_roughness), 0.0f);
+		const float shade = penman_evaporation(0.0f, u2, cur_air_temperature, MIN(cur_air_humidity, 0.98f), cur_roughness);
 		t *= shade / MAX(lit, 1e-6f);
 	}
 	return t;
@@ -4069,13 +4182,52 @@ float WeatherMap3D::_target_cloud_type() const {
 // The base at the condensation level: 125 m per kelvin of dew point depression (Espy), from the day's air, taken
 // relative to that of the default air (15 C, humidity 0.45: its condensation level is 1.48 km, about the default
 // cloud_base_height) so cloud_base_height stays the base in that air.
+// A sun direction behind the cloud: over a 2 x 1 degree grid of the ranges (heading right of the view, elevation up),
+// the one whose ray from the eye crosses the cloud base where the cover is thickest (the first of equals, so the
+// lowest heading and elevation win a tie). Used to stand a shot in a cloud's shadow with the sun's glow in frame.
+Vector2 WeatherMap3D::find_sun_behind_cloud(Vector3 p_eye, Vector3 p_view_dir, Vector2 p_heading_range_deg, Vector2 p_elevation_range_deg) const {
+	Vector2 fw(p_view_dir.x, p_view_dir.z);
+	fw = fw.length() > 1e-6f ? fw.normalized() : Vector2(0.0f, -1.0f);
+	const Vector2 rt(-fw.y, fw.x);
+	const float h0 = MIN(p_heading_range_deg.x, p_heading_range_deg.y);
+	const float h1 = MAX(p_heading_range_deg.x, p_heading_range_deg.y);
+	const float e0 = CLAMP(MIN(p_elevation_range_deg.x, p_elevation_range_deg.y), 0.5f, 89.5f);
+	const float e1 = CLAMP(MAX(p_elevation_range_deg.x, p_elevation_range_deg.y), 0.5f, 89.5f);
+	const float rise = MAX(get_cloud_base_now() - p_eye.y, 1.0f);
+	const int nh = MAX(1, int(Math::ceil((h1 - h0) / 2.0f)));
+	const int ne = MAX(1, int(Math::ceil(e1 - e0)));
+	float best = -1.0f;
+	Vector2 out(h0, e0);
+	for (int i = 0; i <= nh; i++) {
+		const float hr = Math::lerp(h0, h1, float(i) / float(nh));
+		const Vector2 dir = fw * Math::cos(Math::deg_to_rad(hr)) + rt * Math::sin(Math::deg_to_rad(hr));
+		for (int j = 0; j <= ne; j++) {
+			const float el = Math::lerp(e0, e1, float(j) / float(ne));
+			const float run = rise / Math::tan(Math::deg_to_rad(el));
+			const float c = get_cloud_cover_at(p_eye + Vector3(dir.x, 0.0f, dir.y) * run);
+			if (c > best + 1e-3f) {
+				best = c;
+				out = Vector2(hr, el);
+			}
+		}
+	}
+	return out;
+}
+
 float WeatherMap3D::get_cloud_base_now() const {
 	if (!cloud_regime_from_weather) {
 		return cloud_base_height;
 	}
+	// Cumulus stand on the mixed layer's condensation level: the day's air as convection mixes it, its afternoon
+	// temperature over the dew point the vapour keeps all day (Stull 1988). Not the air at the ground now: on a clear
+	// night that cools to its dew point inside a shallow inversion (the mist's, the dew's), while the residual layer
+	// above keeps the day's air, so the base does not come down to the ground at dawn. The reference is the default
+	// air (15 C mean, 45 % humidity) on this day's cycle, whose base cloud_base_height is.
+	const float peak = cur_day_max_temperature - cur_temperature;
 	const float g0 = Math::log(0.45f) + 17.62f * 15.0f / (243.12f + 15.0f);
-	const float lcl_ref = 125.0f * (15.0f - 243.12f * g0 / (17.62f - g0));
-	const float lcl = 125.0f * MAX(cur_air_temperature - get_air_dew_point(), 0.0f);
+	const float lcl_ref = 125.0f * (15.0f + peak - 243.12f * g0 / (17.62f - g0));
+	const float gd = Math::log(MAX(cur_humidity, 0.01f)) + 17.62f * cur_temperature / (243.12f + cur_temperature);
+	const float lcl = 125.0f * MAX(cur_day_max_temperature - 243.12f * gd / (17.62f - gd), 0.0f);
 	// The day's air never lowers it below the ground under the camera (30 m over it; a base at the ground is fog,
 	// the mist's), but an authored base below the ground stays: a ridge or plateau in the cloud (hill fog, fog drip).
 	float ground = ground_height;
@@ -4363,8 +4515,12 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 			}
 		}
 	}
-	st.air_t0 = cur_air_temperature;
-	st.air_rh0 = CLAMP(cur_air_humidity, 0.01f, 1.0f);
+	// The column's reference air is the day's mean at the ground, not the air there now: the day's cycle stays in the
+	// boundary layer, and on a clear night only a shallow inversion cools to its dew point while the air above keeps
+	// the day's vapour (Stull 1988). Read from the air now, every humid dawn saturated the whole profile and the lee
+	// waves raised a mountain of lenses.
+	st.air_t0 = cur_temperature;
+	st.air_rh0 = CLAMP(cur_humidity, 0.01f, 1.0f);
 	st.scud = WeatherClouds::scud_share(st.air_rh0, cur_rain_rate);
 	// Stratocumulus cells line up along the boundary layer's wind into rolls once it mixes the layer.
 	st.sc_dir = cur_wind_direction.length_squared() > 1e-8f ? cur_wind_direction.normalized() : Vector2(1, 0);
@@ -4394,6 +4550,7 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 		st.storm_rain[st.storm_count - 1] = s.rain_rate * env;
 		st.storm_outflow[st.storm_count - 1] = s.fire ? 0.0f : s.outflow;
 		st.storm_deep[st.storm_count - 1] = s.deep;
+		st.storm_type[st.storm_count - 1] = s.type;
 		// The weather's one rain/snow split (rain_fraction of the air's temperature and humidity), at the ground under it.
 		const float share = get_rain_share_at(Vector3(s.position.x, ground_height, s.position.y));
 		st.storm_snow[st.storm_count - 1] = Math::is_finite(share) ? CLAMP(1.0f - share, 0.0f, 1.0f) : 0.0f;
@@ -5443,7 +5600,8 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_sun_drying"), &WeatherMap3D::get_sun_drying);
 	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("diurnal_shape", "solar_hour", "day_length"), &WeatherMap3D::diurnal_shape);
 	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("get_dust_albedo"), &WeatherMap3D::get_dust_albedo);
-	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("penman_evaporation", "net_radiation", "wind_2m", "celsius", "humidity"), &WeatherMap3D::penman_evaporation);
+	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("penman_evaporation", "net_radiation", "wind_2m", "celsius", "humidity", "roughness"), &WeatherMap3D::penman_evaporation, DEFVAL(0.03f));
+	ClassDB::bind_method(D_METHOD("get_net_radiation_at", "position", "albedo"), &WeatherMap3D::get_net_radiation_at, DEFVAL(0.23f));
 	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("rain_fraction", "celsius", "humidity"), &WeatherMap3D::rain_fraction);
 	ClassDB::bind_static_method("WeatherMap3D", D_METHOD("depression_storage", "slope"), &WeatherMap3D::depression_storage);
 	ClassDB::bind_method(D_METHOD("get_canopy_height_at", "position"), &WeatherMap3D::get_canopy_height_at);
@@ -5493,7 +5651,10 @@ void WeatherMap3D::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("snap_to_settings"), &WeatherMap3D::snap_to_settings);
 	ClassDB::bind_method(D_METHOD("advance", "seconds"), &WeatherMap3D::advance);
-	ClassDB::bind_method(D_METHOD("add_storm", "position", "radius", "rain_rate", "outflow", "lifetime"), &WeatherMap3D::add_storm, DEFVAL(1500.0f), DEFVAL(30.0f), DEFVAL(10.0f), DEFVAL(3600.0f));
+	ClassDB::bind_method(D_METHOD("add_storm", "position", "radius", "rain_rate", "outflow", "lifetime", "age"), &WeatherMap3D::add_storm, DEFVAL(1500.0f), DEFVAL(30.0f), DEFVAL(10.0f), DEFVAL(3600.0f), DEFVAL(0.0f));
+	ClassDB::bind_method(D_METHOD("set_storm_age", "id", "seconds"), &WeatherMap3D::set_storm_age);
+	ClassDB::bind_method(D_METHOD("add_shower", "position", "radius", "rain_rate", "lifetime", "age"), &WeatherMap3D::add_shower, DEFVAL(SHOWER_RADIUS), DEFVAL(SHOWER_RAIN), DEFVAL(SHOWER_LIFETIME), DEFVAL(0.0f));
+	ClassDB::bind_method(D_METHOD("get_storm_age", "id"), &WeatherMap3D::get_storm_age);
 	ClassDB::bind_method(D_METHOD("remove_storm", "id"), &WeatherMap3D::remove_storm);
 	ClassDB::bind_method(D_METHOD("add_vortex", "position", "radius", "swirl", "updraft", "spin"), &WeatherMap3D::add_vortex, DEFVAL(1.0f));
 	ClassDB::bind_method(D_METHOD("set_vortex", "id", "position", "radius", "swirl", "updraft"), &WeatherMap3D::set_vortex);
@@ -5679,6 +5840,8 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ground_mist_density"), &WeatherMap3D::get_ground_mist_density);
 	ClassDB::bind_method(D_METHOD("set_ground_mist_depth", "depth"), &WeatherMap3D::set_ground_mist_depth);
 	ClassDB::bind_method(D_METHOD("get_ground_mist_depth"), &WeatherMap3D::get_ground_mist_depth);
+	ClassDB::bind_method(D_METHOD("set_ground_mist_pixel_distance", "distance"), &WeatherMap3D::set_ground_mist_pixel_distance);
+	ClassDB::bind_method(D_METHOD("get_ground_mist_pixel_distance"), &WeatherMap3D::get_ground_mist_pixel_distance);
 	ClassDB::bind_method(D_METHOD("set_ground_mist_override", "amount"), &WeatherMap3D::set_ground_mist_override);
 	ClassDB::bind_method(D_METHOD("get_ground_mist_override"), &WeatherMap3D::get_ground_mist_override);
 	ClassDB::bind_method(D_METHOD("get_ground_mist_amount"), &WeatherMap3D::get_ground_mist_amount);
@@ -5688,10 +5851,15 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ground_mist"), "set_ground_mist", "is_ground_mist_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_density", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:1/m"), "set_ground_mist_density", "get_ground_mist_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_depth", PROPERTY_HINT_RANGE, "0,20,0.1,suffix:m"), "set_ground_mist_depth", "get_ground_mist_depth");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_pixel_distance", PROPERTY_HINT_RANGE, "0,2000,1,or_greater,suffix:m"), "set_ground_mist_pixel_distance", "get_ground_mist_pixel_distance");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ground_mist_override", PROPERTY_HINT_RANGE, "-1,1,0.01"), "set_ground_mist_override", "get_ground_mist_override");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "valley_fog_density", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:1/m"), "set_valley_fog_density", "get_valley_fog_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cold_pool_strength", PROPERTY_HINT_RANGE, "0,15,0.1,suffix:C"), "set_cold_pool_strength", "get_cold_pool_strength");
 	ClassDB::bind_method(D_METHOD("get_cloud_cover_at", "position"), &WeatherMap3D::get_cloud_cover_at);
+	ClassDB::bind_method(D_METHOD("set_editor_preview", "enable"), &WeatherMap3D::set_editor_preview);
+	ClassDB::bind_method(D_METHOD("is_editor_preview"), &WeatherMap3D::is_editor_preview);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "editor_preview"), "set_editor_preview", "is_editor_preview");
+	ClassDB::bind_method(D_METHOD("find_sun_behind_cloud", "eye", "view_dir", "heading_range_deg", "elevation_range_deg"), &WeatherMap3D::find_sun_behind_cloud);
 	ClassDB::bind_method(D_METHOD("get_high_cloud_cover_at", "position"), &WeatherMap3D::get_high_cloud_cover_at);
 	ClassDB::bind_method(D_METHOD("get_mid_cloud_cover_at", "position"), &WeatherMap3D::get_mid_cloud_cover_at);
 	ClassDB::bind_method(D_METHOD("get_mid_cloud_optical_depth_at", "position"), &WeatherMap3D::get_mid_cloud_optical_depth_at);

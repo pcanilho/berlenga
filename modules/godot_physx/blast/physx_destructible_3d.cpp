@@ -38,10 +38,15 @@
 #include "core/math/triangle_mesh.h"
 #include "core/object/class_db.h"
 #include "core/templates/hash_set.h"
+#include "modules/modules_enabled.gen.h" // For godot_physics_3d.
 #include "scene/resources/3d/world_3d.h"
 #include "scene/resources/mesh.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
+
+#ifdef MODULE_GODOT_PHYSICS_3D_ENABLED
+#include "modules/godot_physics_3d/godot_physics_server_3d.h"
+#endif
 
 #include <NvBlast.h>
 #include <NvBlastExtDamageShaders.h>
@@ -195,6 +200,9 @@ void PhysXDestructible3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_anchor", "anchor"), &PhysXDestructible3D::set_anchor);
 	ClassDB::bind_method(D_METHOD("get_anchor"), &PhysXDestructible3D::get_anchor);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "anchor", PROPERTY_HINT_ENUM, "Framed,Grounded,None,Back"), "set_anchor", "get_anchor");
+	ClassDB::bind_method(D_METHOD("set_anchored_chunks", "chunks"), &PhysXDestructible3D::set_anchored_chunks);
+	ClassDB::bind_method(D_METHOD("get_anchored_chunks"), &PhysXDestructible3D::get_anchored_chunks);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "anchored_chunks"), "set_anchored_chunks", "get_anchored_chunks");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "health", PROPERTY_HINT_RANGE, "0.01,20,0.01"), "set_health", "get_health");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impact_strength", PROPERTY_HINT_RANGE, "0,200,0.1"), "set_impact_strength", "get_impact_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impact_damage_scale", PROPERTY_HINT_RANGE, "0,10,0.01"), "set_impact_damage_scale", "get_impact_damage_scale");
@@ -273,7 +281,16 @@ void PhysXDestructible3D::_apply_depenetration_cap(RID p_body) const {
 	if (body) {
 		// 0 hands it back to the project setting (itself 0, uncapped, by default).
 		body->set_max_depenetration_velocity(max_depenetration_velocity > 0.0f ? max_depenetration_velocity : -1.0f);
+		return;
 	}
+#ifdef MODULE_GODOT_PHYSICS_3D_ENABLED
+	// Godot Physics: the same cap (it pushes a body out of an overlap at 0.8 of the depth a tick, so a piece that
+	// starts a metre inside the stones it was set among moved most of a metre in its first tick, into the wall
+	// beside it and through the ground).
+	if (server == nullptr && p_body.is_valid() && GodotPhysicsServer3D::get_godot_singleton()) {
+		GodotPhysicsServer3D::get_godot_singleton()->body_set_max_depenetration_velocity(p_body, max_depenetration_velocity);
+	}
+#endif
 }
 
 void PhysXDestructible3D::set_mass(float p_mass) {
@@ -820,6 +837,43 @@ void PhysXDestructible3D::_compute_chunk_faces() {
 		}
 		chunk_faces[c] = faces;
 	}
+}
+
+void PhysXDestructible3D::set_anchored_chunks(const PackedInt32Array &p_chunks) {
+	anchored_chunks.clear();
+	for (int32_t c : p_chunks) {
+		if (c >= 0) {
+			anchored_chunks.insert(uint32_t(c));
+		}
+	}
+}
+
+PackedInt32Array PhysXDestructible3D::get_anchored_chunks() const {
+	PackedInt32Array out;
+	for (const uint32_t c : anchored_chunks) {
+		out.push_back(int32_t(c));
+	}
+	out.sort();
+	return out;
+}
+
+bool PhysXDestructible3D::_chunk_anchored(uint32_t p_chunk) const {
+	if (anchored_chunks.is_empty()) {
+		return false;
+	}
+	// The chunk or any chunk it was cut from (a support chunk anchored, its subchunks visible after a deeper break).
+	const NvBlastChunk *chunks = asset_mem ? NvBlastAssetGetChunks(reinterpret_cast<const NvBlastAsset *>(asset_mem), blast_log) : nullptr;
+	uint32_t c = p_chunk;
+	for (uint32_t depth = 0; depth < 64 && c < asset_chunk_count; depth++) {
+		if (anchored_chunks.has(c)) {
+			return true;
+		}
+		if (chunks == nullptr) {
+			break;
+		}
+		c = chunks[c].parentChunkIndex;
+	}
+	return false;
 }
 
 bool PhysXDestructible3D::_island_anchored(const LocalVector<uint32_t> &p_chunks) const {
@@ -1720,6 +1774,16 @@ int PhysXDestructible3D::_spawn_island_piece(NvBlastActor *p_actor, PhysicsServe
 		const Vector3 dir = dist > 0.001 ? (offset / dist) : Vector3(0, 1, 0);
 		const real_t falloff = CLAMP(1.0 - dist / p_max_radius, 0.0, 1.0);
 		spawn_linear += (dir + Vector3(0, 0.3, 0)).normalized() * shatter_speed * falloff;
+	}
+
+	// Held by the world (anchored_chunks): it stays, as it lay, whatever the rest does (a leaf too: no kick).
+	for (uint32_t ci : visible) {
+		if (_chunk_anchored(ci)) {
+			child_mode = PhysicsServer3D::BODY_MODE_STATIC;
+			spawn_linear = Vector3();
+			piece_angular = Vector3();
+			break;
+		}
 	}
 
 	// Buried: its middle below buried_below_y, it stays in the ground.

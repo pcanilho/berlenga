@@ -51,7 +51,7 @@ class PhysXRockDust3D : public Node3D {
 	float turbulence = 5.0f;
 	float wind_coupling = 0.4f;
 	uint32_t gust_seed = 7;
-	Color dust_color = Color(0.72, 0.69, 0.64);
+	Color dust_color = Color(1, 1, 1); // a tint over the weather's dust albedo (physx_apply_dust_optics)
 
 	PhysXFlow3D *flow = nullptr;
 	PhysXFlowEmitter3D *air = nullptr;
@@ -65,6 +65,11 @@ class PhysXRockDust3D : public Node3D {
 	};
 	LocalVector<Source> sources;
 	float total = 0.0f; // kg taken into Flow
+	// The dust's middle while it was last fed, and whether gas may be left there: once nothing feeds it and the view
+	// is beyond near_range of it, the plume is dropped (a faded cloud no one can see still cost a Flow step and draw
+	// every frame, seconds a frame on a software GPU, until it thinned out).
+	Vector3 gas_at;
+	bool gas_left = false;
 
 	RockField3D *_field() const;
 	Node3D *_target() const;

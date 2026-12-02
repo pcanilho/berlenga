@@ -75,7 +75,7 @@ private:
 	int substeps = 12;
 	float stiffness = 0.9; // 0..1, maps to structural XPBD compliance
 	float shear_stiffness = 0.4;
-	float bend_stiffness = 0.1;
+	float bend_stiffness = 0.4; // KES B 0.16 gf.cm^2/cm, see XPBDClothSolver::bend_stiffness_to_rigidity
 	float damping = 0.03;
 	float density = 0.2;
 

@@ -173,7 +173,7 @@ private:
 	real_t coast_wavelength = 1200.0; // m, of its largest bays and headlands
 	Ref<Texture2D> sea_map;
 	real_t seabed_profile = 0.1; // A in the Dean profile depth = A x^(2/3) (m^(1/3)); fine sand ~0.1
-	real_t shelf_slope = 0.03; // added past the surf zone (300 m)
+	real_t shelf_slope = 0.003; // added past the surf zone (300 m): continental shelves average about 0.1 degree (Shepard 1973)
 	real_t max_sea_depth = 60.0; // m
 	bool plunging_cliffs = true; // steep coasts without a beach run on below the sea (no strip at the swash line)
 	real_t beach_width = 80.0; // m, mean; it varies along the coast
@@ -288,7 +288,7 @@ private:
 	// Spring lines (docs/ideas/steep-ranges.md, "Falls that start on the face"): groundwater perched on the soft rock
 	// under each hard band runs down the band's base and leaves where the base crops out on a slope.
 	bool spring_lines = true;
-	real_t spring_infiltration = 0.35; // share of the water yield that soaks into a hard band where it crops out; measured 0.70 to 0.80 for permeable sandstone (Low Flow Studies Report 3, 1980, table 3.3): change waits on Paulo (it nearly doubles the spring falls)
+	real_t spring_infiltration = 0.75; // share of the water yield that soaks into a hard band where it crops out: base flow index of permeable sandstone, 0.70 to 0.80 (Low Flow Studies Report 3, 1980, table 3.3)
 	real_t spring_recession = 60.0; // days, the aquifer's recession constant (Q = S / k); measured 23 to 333 (Gargini et al. 2021)
 	real_t spring_min_discharge = 0.0005; // m3/s, mean (0.5 l/s): less is a seep that only darkens the rock
 	struct ContactSpring {
@@ -316,6 +316,9 @@ private:
 		LocalVector<Vector2> points;
 		LocalVector<real_t> bed; // bed height at each point
 		LocalVector<real_t> dep; // channel depth at each point (eased in and out at the ends)
+		// A drawn river's falls (TerrainRiver3D step pools): 1 where the segment ending at a point drops over a lip, so the
+		// bed holds its height and falls in a near-vertical face at the segment's end instead of ramping down it.
+		LocalVector<uint8_t> fall;
 		real_t half_width = 5.0, depth = 1.0;
 		bool reach = false; // the river's course (else an oxbow)
 		int foot_cell = -1; // a reach's last cell: the river's course below it is cut once the rivers are routed
@@ -330,6 +333,7 @@ private:
 		int head_cell = -1; // the river cell at the plain's head (its discharge)
 	};
 	static constexpr real_t CHANNEL_BUCKET = 32.0;
+	static constexpr real_t FALL_FACE = 0.4; // a drawn river's fall face, metres along the course (Channel.fall)
 	LocalVector<Channel> channels;
 	LocalVector<LocalVector<int>> chan_buckets;
 	int chan_bx = 0, chan_bz = 0;
@@ -425,6 +429,16 @@ private:
 		ObjectID node;
 	};
 	LocalVector<DrawnRiver> drawn_rivers;
+	// What the drawn rivers lowered the grid by (metres, >= 0; empty: nothing). The grid nodes are lowered so the water
+	// routes along a drawn river, but the ground drawn at full resolution adds it back: bilinear over a 16 m cell, a
+	// node lowered to the bed sagged the ground metres deep well outside the channel. The channel's own cut
+	// (Channel, _apply_channels) carves the river there instead.
+	LocalVector<float> drawn_lift;
+	// The grid as the full-resolution ground reads it: heights plus drawn_lift.
+	_FORCE_INLINE_ float _ground_base(real_t p_x, real_t p_z) const {
+		const float b = _sample(heights, p_x, p_z);
+		return drawn_lift.is_empty() ? b : b + _sample(drawn_lift, p_x, p_z);
+	}
 	void _drawn_river_nodes(LocalVector<class TerrainRiver3D *> &r_out, Node *p_node = nullptr) const;
 	void _carve_drawn_rivers(LocalVector<Channel> &r_cut); // lowers heights, fills drawn_rivers
 	static float _channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g);
@@ -1291,6 +1305,7 @@ public:
 	// Generated ground (bicubic between grid nodes, plus height_offset, plus the detail filter); NaN outside or
 	// before generate().
 	real_t get_height(const Vector3 &p_global_position) const;
+	float base_height_at(const Vector2 &p_xz) const; // the ground under a river (PhysXRiver3D.base_height_source)
 	// Holes: where the ground is open (a cave mouth's passage). The heights stay as they are; is_hole() says
 	// whether the ground at a point's x, z lies inside a hole, and Landscape3D leaves those samples out of its mesh
 	// and collision. p_box maps the unit cube [-1, 1]^3 onto the hole. Holes go when the terrain is generated again.

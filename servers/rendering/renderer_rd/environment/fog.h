@@ -61,6 +61,7 @@ private:
 		Vector3 size = Vector3(2, 2, 2);
 
 		RSE::FogVolumeShape shape = RSE::FOG_VOLUME_SHAPE_BOX;
+		float pixel_distance = 0.0f; // Marched per pixel this close to the camera (raster); 0: froxels only.
 
 		Dependency dependency;
 	};
@@ -96,7 +97,7 @@ private:
 
 		struct FogPushConstant {
 			float position[3];
-			float pad;
+			float pixel_distance;
 
 			float size[3];
 			float pad2;
@@ -126,6 +127,11 @@ private:
 
 			float to_prev_view[16];
 			float transform[16];
+
+			float inv_projection[16];
+			float screen_size[2];
+			uint32_t frame;
+			uint32_t pad;
 		};
 
 		ShaderCompiler compiler;
@@ -187,7 +193,7 @@ private:
 
 			float sky_border_size[2];
 			uint32_t ground_ambient;
-			float pad;
+			float pixel_reach;
 
 			float cam_rotation[12];
 			float to_prev_view[16];
@@ -209,6 +215,7 @@ private:
 		RID version;
 
 		PipelineDeferredRD pipeline;
+		PipelineDeferredRD pixel_pipeline; // MODE_PIXEL: marched per pixel near the camera
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
 
 		Vector<uint32_t> ubo_offsets;
@@ -262,6 +269,8 @@ public:
 
 	virtual void fog_volume_set_shape(RID p_fog_volume, RSE::FogVolumeShape p_shape) override;
 	virtual void fog_volume_set_size(RID p_fog_volume, const Vector3 &p_size) override;
+	virtual void fog_volume_set_pixel_distance(RID p_fog_volume, float p_distance) override;
+	float fog_volume_get_pixel_distance(RID p_fog_volume) const;
 	virtual void fog_volume_set_material(RID p_fog_volume, RID p_material) override;
 	virtual RSE::FogVolumeShape fog_volume_get_shape(RID p_fog_volume) const override;
 	RID fog_volume_get_material(RID p_fog_volume) const;
@@ -321,6 +330,11 @@ public:
 		RID density_map;
 		RID light_map;
 		RID emissive_map;
+		RID light_cache; // light per unit scattering per froxel, for per-pixel fog volumes
+
+		// Per-pixel fog volumes this frame (FogVolume.pixel_distance), drawn by volumetric_fog_pixel_pass().
+		LocalVector<RID> pixel_volumes;
+		float pixel_reach = 0.0f;
 
 		RID fog_uniform_set;
 		RID copy_uniform_set;
@@ -400,6 +414,9 @@ public:
 
 		const VolumetricFogRayQueryShadows *ray_query_shadows = nullptr;
 	};
+	/// Marches this frame's per-pixel fog volumes (FogVolume.pixel_distance) against p_depth and composites them over
+	/// p_color (RGBA16F, storage). Call after the opaque pass, the sky and the specular merge, before transparents.
+	void volumetric_fog_pixel_pass(const Ref<VolumetricFog> &p_fog, RID p_color, RID p_depth, const Size2i &p_size);
 	void volumetric_fog_update(const VolumetricFogSettings &p_settings, const Projection &p_cam_projection, const Transform3D &p_cam_transform, const Transform3D &p_prev_cam_inv_transform, RID p_shadow_atlas, int p_directional_light_count, bool p_use_directional_shadows, int p_positional_light_count, int p_voxel_gi_count, const PagedArray<RID> &p_fog_volumes);
 };
 

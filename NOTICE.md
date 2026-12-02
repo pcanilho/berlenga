@@ -11,6 +11,7 @@ Berlenga is a fork of Godot Engine (https://godotengine.org) and of NVIDIA-RTX/g
 - **Berlenga's own files** (modules, shaders, tools, benches, docs and site that exist only in this fork, listed in [COPYRIGHT.txt](COPYRIGHT.txt) under "Berlenga"): [Mozilla Public License 2.0](LICENSE-MPL-2.0.txt).
 - **Godot Engine files**, including those Berlenga changed: MIT, [LICENSE.txt](LICENSE.txt).
 - **Third-party code** in `thirdparty/` and elsewhere: its own license, listed in [COPYRIGHT.txt](COPYRIGHT.txt).
+- **Website fonts** (Inter, JetBrains Mono in `site/static/fonts/`): SIL Open Font License 1.1, license files beside them.
 - **NVIDIA DLSS, Streamline and Reflex libraries**: NVIDIA's terms; not shipped with Berlenga.
 - **Berlenga name and logo**: not licensed, see [TRADEMARKS.md](TRADEMARKS.md).
 

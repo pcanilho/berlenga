@@ -489,6 +489,7 @@ private:
 	void _read_biome(PlaceSetup &r_setup) const;
 	Rect2 exclusion_dirty; // keep-out areas changed there (WorldContracts exclusions_changed)
 	void _on_exclusions_changed(const Rect2 &p_area);
+	void _on_biome_changed();
 	Rect2 mask_dirty; // density mask painted there (notify_density_mask_changed): its tiles are placed again
 	// Edit preview (editor-tools.md H): mask strokes and keep-out drags come in bursts; while one lasts, streamed tiles
 	// are placed at EDIT_PREVIEW_DENSITY, and once it has been quiet for EDIT_QUIET_USEC they are placed again in full.

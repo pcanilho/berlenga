@@ -1718,3 +1718,46 @@ fracture fragments, Fujiwara et al. 1978, Michikami et al. 2016; 77% Zingg discs
 default material (friction 0.5, no bounce) where rock on rock measures 0.6 to 0.85 friction (Byerlee 1978) and a
 normal restitution of about 0.2 to 0.5 (Asteriou et al. 2012). Still hand-set, no measured source found: tufa lump
 proportions, rockfall dust per joule, the fall break threshold, stone sink depths.
+
+## Fins only on sandstone outcrop (1 Dec)
+The scene's low valley shot showed two smooth 20 m "loaves" on a sandy plain: limestone fins. A fin field spreads 20 to
+70 m across its joint set from one bare-rock site, and these stood on 45 m of soil beside it. Each fin now tests its own
+spot (bare rock or thin soil, no sand cover, the same rock), and fins and hoodoos are not sited on sand. Fins form only
+in sandstone, as in the field (jointed Entrada and Navajo sandstone, Arches and Canyonlands; Doelling 1985); limestone
+weathers by solution to pavement, karren and pinnacles instead (the 0.1 limestone fin rate had no source). Rock
+MultiMeshes carry a rock_library meta (family/type/bin) so the landscape bench's --probe-ray names them;
+--probe-ground=x,z prints the sand, soil and rock exposure the rocks read there.
+
+## Granite fragments to measured proportions (1 Dec)
+Paulo's yes on the 30 Nov audit. Fresh fracture and impact fragments of rock without beds or cleavage average about
+2 : sqrt 2 : 1 (a : b : c; Fujiwara et al. 1978, Capaccioni et al. 1984, Michikami et al. 2016), b/a 0.71 and c/a 0.5.
+Granite rockfall and scree took the joint block's proportions and the fragment forms on top, and came out flatter:
+mean b/a 0.83, c/b 0.53, c/a 0.44, 77% Zingg discs (60 shapes each). Granite fragments now start 1.3 times longer and
+1.45 times thicker (RK_GRANITE_FRAGMENT_A, _C): b/a 0.76, c/b 0.66, c/a 0.50, about a third discs and the rest equant,
+blades and rods. Basalt already sat there (b/a 0.78, c/b 0.68); limestone, sandstone and slate stay platy along their
+beds and cleavage. The rocks bench --test checks the granite means within 0.07 of the measured ones.
+
+## Falls that start in the hill (1 Dec)
+
+A ledge slab sank 147 m and a 1462 t loosed block reached 16.8 m/s from a 3.4 m drop. Both had the same cause:
+placement, not the cut. Chunks of the falling part started with their middles under the ground. The heightfield
+is one-sided with no thickness, so a body whose middle starts under it falls through.
+
+- **Ledges.** Every chunk whose middle starts in the ground is anchored (`PhysXDestructible3D.anchored_chunks`,
+  fork 7fa8d95e). An island holding one stays where it lies, as rock still in the hill is held by it. A slab
+  falls only if some piece out past the root crack holds no anchored chunk. Refusing slabs instead refused all
+  40 of the bench world's biggest. Live rockfall now looses ledges too (left out before because they sank).
+- **Loosed cliff blocks.** After the ellipsoid clearance, the block is moved out along the face normal until none
+  of its chunk points starts in the ground (up to 8 passes). Clearing only the chunks' middles was not enough: the
+  ground stood up into the intact hull, and a 247 t piece started under it when the block broke. Cost: a big kit
+  block set deep in a convex spur starts well off the face. The 1462 t block on the bench world started about 14 m
+  out. The better fix is a socket: cut the block's box out of the ground collision where it sat (as cave mouths cut
+  holes), so it can fall from where it lay.
+- **Bench.**
+  - Now runs on PhysX, like the other benches.
+  - The fall's "under the ground" count uses each piece's centre; the transform origin is the shared mesh origin.
+  - Top speed comes from the bodies' own velocities.
+  - The ground-detail streaming check ran out of its 180 s budget after 58 frames. The Flow dust left by earlier
+    falls was costing seconds a frame on a software GPU. Fixed in the engine (d26d079d): unfed plumes far from the
+    camera are dropped, and idle Flow no longer steps.
+  - New flags: `--ledge-at=x,z`, `--test-parts`, and `--test-ground-detail`.

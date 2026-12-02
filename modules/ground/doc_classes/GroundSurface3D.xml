@@ -165,6 +165,12 @@
 				The field's world XZ rectangle.
 			</description>
 		</method>
+		<method name="get_evaporation_rate" qualifiers="const">
+			<return type="float" />
+			<description>
+				The evaporation rate from open ground at the weather point, in metres of water per second: Penman-Monteith over wet bare ground (FAO-56 equation 3) with the weather's net radiation ([method WorldWeather.net_radiation_at], albedo 0.15) and the soil heat flux of FAO-56 (0.1 of it by day, 0.5 at night), roughness 1 mm, no surface resistance; the aerodynamic term alone where the weather gives no radiation; none while it rains. Bare sand dries its pore water at this rate in stage 1, then slower as it nears air-dry (FAO-56 chapter 7; [method WorldWeather.soil_evaporation_reduction]).
+			</description>
+		</method>
 		<method name="get_mat_at" qualifiers="const">
 			<return type="int" />
 			<param index="0" name="contact" type="Vector3" />

@@ -50,6 +50,7 @@ protected:
 	bool night_vision = true;
 	float luminance_per_energy = 0.0; // cd/m2 of one unit of light energy; 0: the scene's units are unknown
 	void _update_night_vision();
+	bool natural_vignetting = false;
 
 	bool auto_exposure_enabled = false;
 	float auto_exposure_min = 0.01;
@@ -71,6 +72,8 @@ public:
 	bool is_night_vision_enabled() const;
 	void set_luminance_per_energy(float p_luminance);
 	float get_luminance_per_energy() const;
+	void set_natural_vignetting(bool p_enabled);
+	bool is_natural_vignetting_enabled() const;
 
 	void set_auto_exposure_enabled(bool p_enabled);
 	bool is_auto_exposure_enabled() const;
