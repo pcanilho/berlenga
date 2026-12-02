@@ -4,9 +4,11 @@
   extension_api_check.py <extension_api.json>
 
 godot-cpp and godot-rust generate their engine classes from this file. godot-rust
-stops on two things that GDScript and godot-cpp accept:
+stops on three things that GDScript and godot-cpp accept:
 
-- a float default that is not a number literal ("inf", "nan"), and
+- a float default that is not a number literal ("inf", "nan"),
+- a default built by a constructor godot-rust cannot emit (Vector4, Basis, Plane, ...; see
+  godot-codegen/src/conv/type_conversions.rs), and
 - an argument or return typed "enum::Name" or "bitfield::Name" where Name is neither a
   global enum nor "Class.Enum" (a global C++ enum bound inside a class: use
   VARIANT_ENUM_CAST_EXT(Enum, Class::Enum)).
@@ -16,7 +18,14 @@ Prints one line per problem and exits 1 if there is any.
 
 import json
 import math
+import re
 import sys
+
+# Constructor defaults godot-rust 0.5 can generate (godot-codegen, type_conversions.rs).
+RUST_CTOR_DEFAULTS = {
+    "Callable", "Color", "NodePath", "RID", "Rect2", "Rect2i", "String", "StringName",
+    "Transform2D", "Transform3D", "Vector2", "Vector2i", "Vector3", "Vector3i",
+}
 
 
 def main(path):
@@ -41,6 +50,9 @@ def main(path):
             for a in m.get("arguments", []):
                 check_type(f"{where}({a['name']})", a["type"])
                 v = a.get("default_value")
+                ctor = re.match(r"^([A-Za-z0-9]+)\(", v or "")
+                if ctor and not (ctor.group(1) in RUST_CTOR_DEFAULTS or ctor.group(1).startswith("Packed")):
+                    problems.append(f"{where}({a['name']}): default {v} is a constructor godot-rust cannot emit")
                 if v is not None and a["type"] == "float":
                     try:
                         ok = math.isfinite(float(v))
