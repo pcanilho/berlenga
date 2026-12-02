@@ -2249,6 +2249,12 @@ func _apply_ground_scans(tm: TerrainMaterial3D, dir: String, only := "1") -> int
 # natural vignetting on, focused past the hyperfocal distance so nothing far blurs; the camera keeps its near and far
 # planes and the sky clock's exposure); --natural-vignetting=0 for the A/B.
 func _apply_film_look(env: Environment) -> void:
+	# The weather is built before the camera: wait for it (until now the lens, depth of field and vignette found none).
+	var fw := 0
+	while get_viewport().get_camera_3d() == null and fw < 36000:
+		await get_tree().process_frame
+		fw += 1
+	await get_tree().process_frame # --fov and the placement land the frame the camera is made
 	var c: Camera3D = get_viewport().get_camera_3d()
 	if c != null and args.has("lens"):
 		var pa := CameraAttributesPhysical.new()
