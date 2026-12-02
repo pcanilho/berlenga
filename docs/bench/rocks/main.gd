@@ -506,9 +506,18 @@ func _one_rock() -> void:
 		cam.position = Vector3(1.2, top * 0.45, top * 2.6 + 3.0)
 		cam.look_at(Vector3(0, top * 0.4, 0))
 		return
-	_place_mesh(m, 1.0, Vector3.ZERO, 0.6)
-	cam.position = Vector3(0.9, 0.75, 1.5)
-	cam.look_at(Vector3(0, 0.2, 0))
+	# --rock-b=metres: the stone's b axis (1 m); --rock-dist=metres --rock-fov=degrees: the camera backed off along the
+	# same line, so a frame can match the pixel footprint of a far view (a stone at 100 m through a 5 degree lens).
+	var rb := float(args.get("rock-b", "1.0"))
+	_place_mesh(m, rb, Vector3.ZERO, 0.6)
+	var look := Vector3(0, 0.2 * rb, 0)
+	var eye := Vector3(0.9, 0.75, 1.5) * rb
+	if args.has("rock-dist"):
+		eye = look + (eye - look).normalized() * float(args["rock-dist"])
+	if args.has("rock-fov"):
+		cam.fov = float(args["rock-fov"])
+	cam.position = eye
+	cam.look_at(look)
 
 
 func _world() -> void:
