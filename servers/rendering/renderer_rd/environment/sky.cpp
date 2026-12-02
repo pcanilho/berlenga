@@ -2023,7 +2023,11 @@ Ref<Image> SkyRD::sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irrad
 
 	update_dirty_skys();
 
-	return sky->bake_panorama(p_energy, p_bake_irradiance ? roughness_layers : 0, p_size);
+	// The map holds the sky times the exposure it was drawn under (baked_exposure, see update_radiance_buffers()):
+	// the panorama is the sky's own radiance, so the exposure is taken back out. At 1 (no physical units, no
+	// exposure multiplier) nothing changes; under a night's x1e5 exposure the map's values were that much too bright
+	// for anything reading them as radiance (water lit by its sky, the lightmapper's environment).
+	return sky->bake_panorama(p_energy / MAX(sky->baked_exposure, 1e-30f), p_bake_irradiance ? roughness_layers : 0, p_size);
 }
 
 void SkyRD::sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback) {
@@ -2035,7 +2039,7 @@ void SkyRD::sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irrad
 
 	update_dirty_skys();
 
-	sky->bake_panorama_async(p_energy, p_bake_irradiance ? roughness_layers : 0, p_size, p_callback);
+	sky->bake_panorama_async(p_energy / MAX(sky->baked_exposure, 1e-30f), p_bake_irradiance ? roughness_layers : 0, p_size, p_callback); // (as sky_bake_panorama())
 }
 
 RID SkyRD::sky_get_radiance_texture_rd(RID p_sky) const {

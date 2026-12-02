@@ -7698,7 +7698,7 @@ void PhysXWaterSurface3D::_update_water_light(const Camera3D *cam) {
 				const bool lit = radiance.get_luminance() > 0.0f;
 				underwater_sky_black_reads = lit ? 0 : underwater_sky_black_reads + 1;
 				const bool dark = underwater_sky_black_reads >= 3;
-				underwater_sky_rebake = lit || dark ? 240 : 10;
+				underwater_sky_rebake = lit ? 240 : 10; // a black read is read again soon (as the reflections' bake)
 				if (lit || dark) {
 					underwater_sky_radiance = radiance;
 					underwater_sky_read = true;
