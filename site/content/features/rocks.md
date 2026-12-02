@@ -2,7 +2,7 @@
 title: "Rocks"
 weight: 55
 group: "Terrain, rock and plants"
-summary: "Rocks and stones as geometry, broken along each rock type's joints and weathered; placed by rockfall, scree, glacial till, rivers, shores and cliffs."
+summary: "Rocks broken along their rock type's joints and weathered, placed by the process that put them there."
 ---
 
 ## Shapes
