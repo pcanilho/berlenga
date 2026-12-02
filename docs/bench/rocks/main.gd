@@ -7,6 +7,7 @@ extends Node3D
 #                         (sea caves: the sea surges in under the cliff, blowholes blow in a storm swell; boulders as
 #                         wind obstacles)
 #   --test --test-world / --test-parts   only the world checks / only the shape and fracture checks
+#   --test --test-world --test-ground-detail   only the ground detail checks on the world
 #   --world --height-check  the generator's heights at fixed points and a hash of its height image against a reference
 #                         (seed 5, 2048 m world): the same on every platform; prints PASS/FAIL, quits
 #   --gallery             every family (columns) of every rock type (rows), each scaled to a 1 m b axis
@@ -2440,8 +2441,10 @@ func _rockfall_run(p_at: Vector3, p_radius: float, p_ticks: int, p_log: bool, p_
 		if p_log and i % 60 == 59:
 			print("  tick %d: %d pieces, centre %s, %.1f m below the start, ground there %.1f" % [i + 1, node.get_piece_count(), c, top - c.y, gen.get_height(c)])
 	var below := 0
+	# (By each piece's own centre: a piece's transform origin is the stone's mesh origin, shared by every piece, and can
+	# sit under the ground while the piece lies on it.)
 	for i in node.get_piece_count():
-		var o: Vector3 = node.get_piece_transform(i).origin
+		var o: Vector3 = node.get_piece_center(i)
 		if o.y < gen.get_height(o) - 1.0:
 			below += 1
 	# p_dust_ticks more ticks for the dust alone (a block that slides down the face lands after the fall is measured).
@@ -2469,7 +2472,8 @@ func _rockfall_run(p_at: Vector3, p_radius: float, p_ticks: int, p_log: bool, p_
 func _ledge_fall(cliff: Array) -> void:
 	# A ledge slab fails as a cantilever: cut at its root over the bench's edge, its back stays under the bench and
 	# the part out over the lip falls.
-	# (The biggest slabs first: one whose free part would start in the ground is refused, and the next is tried.)
+	# (The biggest slabs first: one with no part out past the root in the air is refused, and the next is tried; parts
+	# still in the hill stay held by it.)
 	var slabs := []
 	for st in cliff:
 		if int(st["family"]) == RockGenerator.FAMILY_LEDGE:
@@ -2504,7 +2508,7 @@ func _ledge_fall(cliff: Array) -> void:
 			slab = st
 			break
 		refused += 1
-	print("ledge fall: %d of the biggest slabs refused (their free part would start in the ground), %d ms" % [refused, Time.get_ticks_msec() - t_try])
+	print("ledge fall: %d of the biggest slabs refused (no part out past the root in the air), %d ms" % [refused, Time.get_ticks_msec() - t_try])
 	check(not slab.is_empty(), "ledge fall: one of the 40 biggest slabs can fall (%d refused)" % refused)
 	if not slab.is_empty():
 		var sp: Vector3 = slab["position"]
@@ -2993,6 +2997,9 @@ func _test() -> void:
 		return
 	# 3. The field on a generated world.
 	_world()
+	if args.has("test-ground-detail"): # --test --test-world --test-ground-detail: only part 6
+		await _test_ground_detail()
+		return
 	var wr := Rect2(-1000, -1000, 2000, 2000)
 	var scree_at := _densest(RockField3D.LAYER_SCREE)
 	for l in LAYERS.size():
@@ -3464,7 +3471,7 @@ func _test() -> void:
 			var r := await _rockfall_run(bp, 1.0, 120, true, 180)
 			check(not r.is_empty() and r["fired"] == 1 and rocks.get_broken_count() == before + 1, "trigger_rockfall: a block loosed (signal %d, broken %d), %.1f ms" % [r.get("fired", 0), rocks.get_broken_count() - before, r.get("ms", 0.0)])
 			if not r.is_empty():
-				check(r["drop"] > 0.5 and r["below"] == 0, "the fall: %.1f m down, %.1f m out, top speed %.1f m/s, %d pieces, none under the ground" % [r["drop"], r["travel"], r["max_speed"], r["pieces"]])
+				check(r["drop"] > 0.5 and r["below"] == 0, "the fall: %.1f m down, %.1f m out, top speed %.1f m/s, %d pieces, %d under the ground" % [r["drop"], r["travel"], r["max_speed"], r["pieces"], r["below"]])
 				# The dust over 5 s: a block that slides down the face first lands after the 2 s the fall is checked over.
 				check(r["hits"] > 0 and r["dust"] > 0.1, "rockfall dust: %.1f kg of fines from %d impacts in 5 s" % [r["dust"], r["hits"]])
 			# Its pieces are rock on rock: friction 0.85 (Byerlee 1978), restitution 0.2 to 0.5 (Asteriou et al. 2012).
@@ -3489,6 +3496,10 @@ func _test() -> void:
 			rocks.rockfall.disconnect(cb)
 			check(live[0] > 0, "live_rockfall: %d falls by themselves in 6 frames" % live[0])
 		await _ledge_fall(cliff)
+	await _test_ground_detail()
+
+
+func _test_ground_detail() -> void:
 	# 6. Ground detail (on by default; off above for speed): every size class on the shingle beach, placed on workers
 	# while streaming as on the main thread.
 	var shore_at := _densest(RockField3D.LAYER_SHORE)
@@ -3507,6 +3518,12 @@ func _test() -> void:
 	rocks.ground_detail_threads = true
 	rocks.build_budget_msec = 1000.0 # the coarse layers' cells in a few frames
 	get_viewport().disable_3d = true # frames without drawing the world (software Vulkan takes seconds a frame)
+	# The rockfall dust's Flow plumes still running from the falls above step their grid each frame (seconds a frame
+	# on a software GPU under PhysX): the 180 s ran out in 58 frames, before the grains landed. Paused here.
+	var dust_node: Node = rocks.get_rockfall_dust_node()
+	var dust_mode := dust_node.process_mode if dust_node else Node.PROCESS_MODE_INHERIT
+	if dust_node:
+		dust_node.process_mode = Node.PROCESS_MODE_DISABLED
 	rocks.streaming = true
 	var frames := 0
 	var still := 0
@@ -3518,15 +3535,19 @@ func _test() -> void:
 		await get_tree().process_frame
 		frames += 1
 		var n := rocks.get_ground_detail_count()
+		if args.has("test-ground-detail") and frames <= 80:
+			print("  frame %d: detail %d, detail pending %d, cells pending %d" % [frames, n, rocks.get_ground_detail_pending(), rocks.get_cells_pending()])
 		still = still + 1 if n == last and n > 0 and rocks.get_ground_detail_pending() == 0 and rocks.get_cells_pending() == 0 else 0
 		last = n
 	rocks.streaming = false
 	get_viewport().disable_3d = false
+	if dust_node:
+		dust_node.process_mode = dust_mode
 	rocks.build_budget_msec = 4.0
 	var thr_counts := []
 	for l in [RockField3D.LAYER_DETAIL_PEBBLE, RockField3D.LAYER_DETAIL_GRAVEL, RockField3D.LAYER_DETAIL_FINE]:
 		thr_counts.append(rocks.get_ground_detail_count(l))
-	check(thr_counts.min() > 0, "ground detail streamed on workers in %d frames: pebbles %d, gravel %d, fine gravel %d" % ([frames] + thr_counts))
+	check(thr_counts.min() > 0, "ground detail streamed on workers in %d frames, %d s: pebbles %d, gravel %d, fine gravel %d" % ([frames, (Time.get_ticks_msec() - t0) / 1000] + thr_counts))
 	rocks.ground_detail = false
 
 
