@@ -558,3 +558,24 @@ the way up. Plumes not built yet; clump diameter and panicle length not found.
   11.5-18.9 nodes. Pratt et al. 2024 (Weed Technol., doi 10.1017/wet.2024.62): 180-280 shoots a square metre in
   infested fields. Not found: branch length and angle (drawn: a quarter to a third of the stem low down, short at
   the top). Sheaths not built.
+
+### The rest of the cogon-grass survey list
+
+From Flora of China (iplant.cn mirror) unless noted; flowers built where in season (phenology entries by month).
+- Loosestrife (Lysimachia japonica, PRESET_LOOSESTRIFE): stems prostrate 7-15(-30) cm, branched from the base;
+  leaves opposite, 1-2.5 x 0.7-2 cm, petiole 2-5 mm; flowers solitary, yellow, 5-8 mm (March, April); internodes
+  2-5 cm (Flora Reipublicae Popularis Sinicae).
+- Cinquefoil (Potentilla freyniana, PRESET_CINQUEFOIL): basal leaves 4-30 cm with petiole, three leaflets
+  (2-5 x 1-3 cm, a Korean flora blog: weaker); flowering stems 8-25 cm, flowers 8-10 mm pale yellow (March to
+  June); stolons after flowering.
+- Paspalum thunbergii (PRESET_PASPALUM): culms tufted 50-100 cm; blades 10-25 x 0.5-0.8 cm; axis 1-9 cm, racemes
+  2-6 of 3-10 cm (May to October).
+- Yellow sorrel (Oxalis corniculata, PRESET_YELLOW_SORREL): stems several, creeping, rooting at nodes, to 50 cm;
+  petiole 1-8 cm; leaflets obcordate 0.3-1.8 x 0.4-2.3 cm; umbels 1-5 flowers, petals 6-8 mm (February to October).
+- Goldenrod (Solidago virgaurea subsp. asiatica, PRESET_GOLDENROD): Jang, Yang and Oh 2012 (Korean J. Pl. Taxon.
+  42:40, Table 3): height 40-112 cm, stem 1.5-4.7 mm, middle leaves 6-13 x 1.8-5 cm, upper 4-9 x 0.7-3 cm, heads
+  9-230, rays 5-7 of 3.5-6 mm (August, September).
+- Bush clover (Lespedeza pilosa, PRESET_BUSH_CLOVER): stems procumbent 60-100 cm, few branches; three leaflets,
+  terminal 1.5-2 x 1-1.5 cm, petiole 0.6-1.5 cm; racemes axillary, shorter than the leaves; corolla yellowish white,
+  standard 7-8 mm (July to September).
+- Not found for any: stems a plant, stem thickness (but goldenrod), plant spacing: drawn.
