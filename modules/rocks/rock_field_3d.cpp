@@ -8223,8 +8223,6 @@ bool RockField3D::_pick_fall(const Vector3 &p_center, real_t p_min, real_t p_max
 			continue;
 		}
 		for (const Group &grp : kv.value.groups) {
-			// Ledge slabs only by trigger_rockfall for now: in the bench the falling part still drops through the
-			// collision ground (docs/ideas/rocks.md, "Falling ledges").
 			if (!p_ledges && key_family(grp.library) == RockGenerator::FAMILY_LEDGE) {
 				continue;
 			}
@@ -8284,7 +8282,8 @@ void RockField3D::_update_rockfall(double p_delta) {
 		return;
 	}
 	PendingFall pf;
-	if (_pick_fall(tp, MIN(real_t(20.0), rockfall_radius * 0.5f), rockfall_radius, pf.origin, pf.key)) {
+	// (Ledge slabs too: their parts still in the hill stay anchored and only the part out in the air falls.)
+	if (_pick_fall(tp, MIN(real_t(20.0), rockfall_radius * 0.5f), rockfall_radius, pf.origin, pf.key, true)) {
 		_start_fracture(pf.key);
 		pending_falls.push_back(pf);
 	}
