@@ -54,6 +54,8 @@ extends Node3D
 #   --temp=C          clouds views: the air temperature (below about 1 C a storm's precipitation falls as snow)
 #   --humidity=H      clouds views: the air's relative humidity at the ground (0 to 1; above 0.82 scud hangs under bases)
 #   --cam=x,y,z,tx,ty,tz  the camera at x,y,z looking at tx,ty,tz (after the view's own placement)
+#   --height-fog=d0,k,h0[,s[,a]]  an exponential height fog (Environment.fog_height_density, _falloff, fog_height, _start,
+#                     fog_aerial_perspective)
 #   --fov=D           the camera's vertical field of view (degrees), to frame a whole storm
 #   --storm=x,z,R,mm,out  clouds views: a storm (WeatherMap3D.add_storm, held), grown 15 min: its rain shafts under the
 #                     base and the shelf cloud on its gust front ahead of it (it moves with the wind, about 9 km in the 15 min); repeatable
@@ -180,6 +182,7 @@ var sun_spin := 0.0
 var mirror := false
 var save_every := 0
 var spin_sun: DirectionalLight3D
+var height_fog := "" # --height-fog=d0,k,h0,start
 
 
 func _ready() -> void:
@@ -192,6 +195,7 @@ func _ready() -> void:
 		elif a == "--frozen": frozen = true
 		elif a.begins_with("--sun-spin="): sun_spin = float(a.substr(11))
 		elif a == "--mirror": mirror = true
+		elif a.begins_with("--height-fog="): height_fog = a.substr(13)
 		elif a.begins_with("--save-every="): save_every = int(a.substr(13))
 		elif a.begins_with("--fire="): fire_w = float(a.substr(7))
 		elif a == "--no-sky-shadow": no_sky_shadow = true
@@ -1879,6 +1883,19 @@ func _process(_delta: float) -> void:
 	if test or env == null:
 		return
 	n += 1
+	if n >= 1 and height_fog != "" and env:
+		# A ground layer as WeatherMap3D's far layers hand it on (docs/ideas/height-fog.md), to check it against the sky;
+		# every frame, as the weather sets the environment's fog each tick.
+		var hf := height_fog.split_floats(",")
+		env.fog_enabled = true
+		env.fog_height_density = hf[0]
+		env.fog_height_falloff = hf[1]
+		env.fog_height = hf[2]
+		env.fog_height_start = hf[3] if hf.size() > 3 else 0.0
+		if hf.size() > 4:
+			env.fog_aerial_perspective = hf[4]
+		if n == 1:
+			print("height fog: density %.4f falloff %.4f height %.0f start %.0f, aerial perspective %.2f, sky affect %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height, env.fog_height_start, env.fog_aerial_perspective, env.fog_sky_affect])
 	if pan != 0.0 and pan_cam:
 		pan_cam.rotate_y(deg_to_rad(pan) * _delta)
 	if pt_from > 0 and n == pt_from:

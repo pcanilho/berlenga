@@ -3644,6 +3644,7 @@ Ref<ShaderMaterial> RockField3D::_material(RockGenerator::RockType p_type, RockG
 		return *m;
 	}
 	Ref<ShaderMaterial> m = RockGenerator::get_material(p_type)->duplicate();
+	m->set_meta(SNAME("rock_type"), int(p_type)); // its scans (_apply_ground)
 	m->set_shader_parameter("cliff_match", p_cliff);
 	m->set_shader_parameter("lichen_cover", lichen_cover);
 	m->set_shader_parameter("varnish", varnish_amount);
@@ -10029,12 +10030,15 @@ void RockField3D::_apply_ground(const Ref<ShaderMaterial> &p_material) const {
 	p_material->set_shader_parameter("mineral_glints", mineral_glints);
 	// The stone scans (load_scan_set); not on the ground detail grains (a scan's metre-scale detail on a 2 cm grain
 	// is a flat tint).
-	const bool scans = stone_scans[0].is_valid() && !bool(p_material->get_shader_parameter("small_linear"));
+	// The rock type's own pair where the set has one (_material tags each material with its type).
+	const Variant mt = p_material->get_meta(SNAME("rock_type"), -1);
+	const int st = (int(mt) >= 0 && int(mt) < RockGenerator::ROCK_MAX) ? int(mt) : int(RockGenerator::ROCK_MAX);
+	const bool scans = stone_scans[st][0].is_valid() && !bool(p_material->get_shader_parameter("small_linear"));
 	p_material->set_shader_parameter("stone_scan", scans);
 	if (scans) {
 		static const char *sfx[2] = { "a", "b" };
 		for (int i = 0; i < 2; i++) {
-			const RockScan &sc = stone_scans[i];
+			const RockScan &sc = stone_scans[st][i];
 			p_material->set_shader_parameter(StringName(String("stone_scan_albedo_") + sfx[i]), sc.albedo);
 			p_material->set_shader_parameter(StringName(String("stone_scan_mean_") + sfx[i]), sc.mean);
 			p_material->set_shader_parameter(StringName(String("stone_scan_scale_") + sfx[i]), 1.0f / sc.tile);
@@ -10187,14 +10191,29 @@ void RockField3D::set_cave_mouths(bool p_enabled) {
 int RockField3D::load_scan_set(const String &p_dir) {
 	scan_dir = p_dir;
 	int n = 0;
-	n += rock_scan_load(p_dir, "stone", stone_scans[0]) ? 1 : 0;
-	n += rock_scan_load(p_dir, "stone_variant", stone_scans[1]) ? 1 : 0;
+	// The shared pair, then each rock type's own: a scan of the stone itself (a weathered granite on the granite) where
+	// the set has one, the shared one in the slot it leaves empty.
+	RockScan(&shared)[2] = stone_scans[RockGenerator::ROCK_MAX];
+	n += rock_scan_load(p_dir, "stone", shared[0]) ? 1 : 0;
+	n += rock_scan_load(p_dir, "stone_variant", shared[1]) ? 1 : 0;
+	if (!shared[1].is_valid()) {
+		shared[1] = shared[0];
+	} else if (!shared[0].is_valid()) {
+		shared[0] = shared[1];
+	}
+	for (int t = 0; t < RockGenerator::ROCK_MAX; t++) {
+		const String name = RockGenerator::get_rock_type_name(RockGenerator::RockType(t));
+		RockScan(&own)[2] = stone_scans[t];
+		const int k = (rock_scan_load(p_dir, "stone_" + name, own[0]) ? 1 : 0) + (rock_scan_load(p_dir, "stone_variant_" + name, own[1]) ? 1 : 0);
+		n += k;
+		for (int i = 0; i < 2; i++) {
+			if (!own[i].is_valid()) {
+				own[i] = shared[i];
+			}
+		}
+	}
 	if (n == 0) {
 		WARN_PRINT(vformat("RockField3D: no [stone] scans in '%s' (fetch the art first): the stones keep their procedural surface only.", p_dir.path_join("scans.cfg")));
-	} else if (!stone_scans[1].is_valid()) {
-		stone_scans[1] = stone_scans[0];
-	} else if (!stone_scans[0].is_valid()) {
-		stone_scans[0] = stone_scans[1];
 	}
 	for (KeyValue<int, Ref<ShaderMaterial>> &kv : materials) {
 		_apply_ground(kv.value);

@@ -435,3 +435,22 @@ as dirt); the PM10 part hangs for many minutes and fades by dilution, not by set
 make the plume last longer, so it costs more and looks different. It is logged here and not applied. Cost
 instead: an empty grid idles (no step, no draw), and the rockfall dust drops a plume once nothing feeds it and
 the view is beyond near_range of it (a long cloud run spent seconds a frame on a faded plume nobody saw).
+
+## Flow block budget and memory (2 Dec)
+
+Gap from the showcase rockfall: "RockfallDust/Flow: the gas has used all 1024 max_blocks", and 2.5-3 GB outside the
+engine's video counters.
+
+- Memory is fixed by max_blocks, not by use: Flow's sparse pool sizes its textures for maxLocations when the grid is
+  made (NvFlowSparse, Sparse.cpp pool-dim loop). Measured on the cloud (flow_idle, 25 cm cells): process peak 708 MB
+  at 64 blocks, 1133 MB at 1024, 2198 MB at 4096, so about 0.37 MB a block; get_stats().gpu_bytes reads 490-565 MB
+  for a 1024 grid with its transients. Each Flow node in a scene held its whole budget from load, used or not.
+- Fix: idle_release (5 s). An idle grid is destroyed and made again by its next emitter; in a game a grid is first
+  made by its first emitter. Remaking cost a 1.1 s first step on lavapipe (every grid built its own ~120 pipelines);
+  pipelines are now shared by all grids for the process, and the first step after a remake is 10 ms.
+- The cut-off: _cluster_sources grew each source by collision_range (10 m for rock dust), so every impact reserved a
+  20 m box swept 12 s downwind; impacts down a slope merged into one box round the slope. The rock dust's own 30x8x30
+  m wind box reserved blocks too. flow_idle --rockfall (8 impacts 0.5 s apart down a 45 m slope, 4 m/s wind): 1024 of
+  1024 blocks and cut off before; 609 at most after (corridor from the source's own extent + 2 m, boxes merged only
+  when they mostly overlap, wind boxes reserve nothing with reserve_blocks off).
+- Not changed: max_blocks 1024 for rock dust (609 leaves room for a busier fall); the 12 s corridor lead.

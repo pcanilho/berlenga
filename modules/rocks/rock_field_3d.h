@@ -225,7 +225,9 @@ private:
 	void _remeasure_sea();
 	real_t ground_blend_height = 0.45;
 	Ref<ShaderMaterial> ground_material;
-	RockScan stone_scans[2]; // scans.cfg [stone] and [stone_variant] (load_scan_set): detail on the stones
+	// scans.cfg [stone] and [stone_variant] (load_scan_set): detail on the stones; per rock type from
+	// [stone_<type>] and [stone_variant_<type>] where the set has them (the last row: the shared pair).
+	RockScan stone_scans[RockGenerator::ROCK_MAX + 1][2];
 	String scan_dir;
 	bool cliff_kit = true; // tall joint-bounded pillars wrap the fluted 50 degree and steeper faces (fitted to each footprint)
 	bool cliff_recess = true; // the drawn face steps back under the kit's pillars (WorldRecessProvider), so they are the wall
