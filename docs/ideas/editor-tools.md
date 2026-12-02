@@ -437,6 +437,13 @@ How others do it:
 
 ### J. Paint a species mix
 
+- Built 2 Dec (`modules/world/editor/world_mix_plugin.cpp`): a field whose biome has a mix (`Biome.mix`) shows
+  "Species mix" at the top of its inspector: each species with its frequency as a slider, "target, placed" from
+  `SpeciesMix.get_placed_frequencies` (refreshed twice a second), and its source under it. A drag re-places as it
+  moves (the field's edit burst) and is one undo step. Shot: `SCENE=mix.tscn bash shots.sh mix ...`. Where the mix
+  grows is painted with Paint Mask (B) as before; Alt+click "pick mix" across fields is left for later, as Paint Mask
+  already uses Alt+click to pick a value.
+- Plan:
 - The mix is one paintable layer: the existing density mask or biome map channel selects where the mix grows, and
   the mix (proposed `SpeciesMix`: species, measured shares, clump size and cover per species, the source of the
   measurement) decides what grows there. Painting never edits per-species maps.

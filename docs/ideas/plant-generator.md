@@ -520,3 +520,62 @@ the plants' shader also reads it as their response (rad per m/s), which is still
 LeafFall3D looked for the fields' crowns every 2 s. The fields stream their crowns in over the first frames, so a
 short clip could end before the first leaf tore off (the impostors only made the first look land earlier, on an empty
 field). It now looks again every 0.25 s until it finds some.
+
+## Species mix from survey tables (SpeciesMix)
+
+A meadow is not one grass with flowers sprinkled evenly: each plant grows in its own patches, and how often a
+survey finds it says how much ground those patches take. `SpeciesMix` holds a list of `PlantSpecies`, each with
+its share of the ground, a patch size and the survey it comes from; `apply()` sets each species' patches
+(`patch_scale`, `patch_cover`, `patch_seed`) and `get_placed_frequencies(field)` measures what a field placed
+(cells a quarter of the patch size, over the cells holding any plant), to check against the survey.
+
+- Shares from phytosociological tables: `constancy_frequency()` turns a constancy class into the middle of its
+  range of stands (Braun-Blanquet 1964): V 0.905, IV 0.705, III 0.505, II 0.305, I 0.105, + 0.03, r 0.01.
+- Bamboo meadow: cogon-grass levee grassland, type A1 of Ishida, Ema and Kuroda 2022 (Vegetation Science 39:93,
+  Table 2, 112 stands in Hyogo): silver grass, cogon grass and mugwort V; loosestrife and field horsetail IV;
+  cinquefoil, paspalum, yellow sorrel, violets, goldenrod and bush clover III; plantain r. These grasslands are
+  mown several times a year and stand about 0.5 m tall (Ema et al. 2021, cited there), against more than 1 m
+  for uncut silver-grass meadow (Itow 1974).
+- Not found: patch sizes (the survey does not size its stands; 4 m drawn) and cover per species.
+
+### Silver grass (PRESET_SILVER_GRASS)
+
+Miscanthus sinensis, 138 wild genotypes from south-west China (Front. Plant Sci. 7:802, 2016, Table 2): height
+188-205 cm (111-331), 29-43 tillers (4-138), main tiller 5.4-5.8 mm across, 10.5-12.3 internodes, longest leaf
+78-82 x 1.6-1.8 cm, flag leaf 32-35 x 0.9-1.0 cm. Lim et al. 2021 (Agronomy 11:900): stems 178-277 cm, 4-6.8 mm.
+Built as 20-45 culms 1.1-2.4 m in a 0.25 m radius, 10-12 nodes with alternate linear leaves widest a third of
+the way up. Plumes not built yet; clump diameter and panicle length not found.
+
+### Mugwort and field horsetail (PRESET_MUGWORT, PRESET_HORSETAIL)
+
+- Mugwort: Flora of North America (via OregonFlora): stems (40-)60-190 cm, blades (2-)3-10(-12) x 1.8-8 cm,
+  pinnately cut, lobes to 20 mm wide; Go Botany: blades 20-120 x 18-80 mm. Barney et al. 2005 (J. Appl. Ecol.
+  42:567): ramets 0.89-1.75 m, 30-55 a square metre. Built as two to four stems with a leaf every 3-4 cm,
+  pinnately lobed below, small and entire in the top quarter, leafy side shoots up top. Not found: stem
+  thickness, leaves per stem, lobe counts (drawn). Flower heads not built.
+- Field horsetail, sterile shoots: British pteridophytes DELTA: 20-80 cm, 3-5 mm, 6-19 grooves, about ten or
+  twelve simple branches a whorl, spreading to drooping. Malekpour Irde-Mousa 2021: 15.8-39.7 cm, 1.13-1.82 mm,
+  11.5-18.9 nodes. Pratt et al. 2024 (Weed Technol., doi 10.1017/wet.2024.62): 180-280 shoots a square metre in
+  infested fields. Not found: branch length and angle (drawn: a quarter to a third of the stem low down, short at
+  the top). Sheaths not built.
+
+### The rest of the cogon-grass survey list
+
+From Flora of China (iplant.cn mirror) unless noted; flowers built where in season (phenology entries by month).
+- Loosestrife (Lysimachia japonica, PRESET_LOOSESTRIFE): stems prostrate 7-15(-30) cm, branched from the base;
+  leaves opposite, 1-2.5 x 0.7-2 cm, petiole 2-5 mm; flowers solitary, yellow, 5-8 mm (March, April); internodes
+  2-5 cm (Flora Reipublicae Popularis Sinicae).
+- Cinquefoil (Potentilla freyniana, PRESET_CINQUEFOIL): basal leaves 4-30 cm with petiole, three leaflets
+  (2-5 x 1-3 cm, a Korean flora blog: weaker); flowering stems 8-25 cm, flowers 8-10 mm pale yellow (March to
+  June); stolons after flowering.
+- Paspalum thunbergii (PRESET_PASPALUM): culms tufted 50-100 cm; blades 10-25 x 0.5-0.8 cm; axis 1-9 cm, racemes
+  2-6 of 3-10 cm (May to October).
+- Yellow sorrel (Oxalis corniculata, PRESET_YELLOW_SORREL): stems several, creeping, rooting at nodes, to 50 cm;
+  petiole 1-8 cm; leaflets obcordate 0.3-1.8 x 0.4-2.3 cm; umbels 1-5 flowers, petals 6-8 mm (February to October).
+- Goldenrod (Solidago virgaurea subsp. asiatica, PRESET_GOLDENROD): Jang, Yang and Oh 2012 (Korean J. Pl. Taxon.
+  42:40, Table 3): height 40-112 cm, stem 1.5-4.7 mm, middle leaves 6-13 x 1.8-5 cm, upper 4-9 x 0.7-3 cm, heads
+  9-230, rays 5-7 of 3.5-6 mm (August, September).
+- Bush clover (Lespedeza pilosa, PRESET_BUSH_CLOVER): stems procumbent 60-100 cm, few branches; three leaflets,
+  terminal 1.5-2 x 1-1.5 cm, petiole 0.6-1.5 cm; racemes axillary, shorter than the leaves; corolla yellowish white,
+  standard 7-8 mm (July to September).
+- Not found for any: stems a plant, stem thickness (but goldenrod), plant spacing: drawn.

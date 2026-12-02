@@ -8,7 +8,11 @@
 #pragma use_vulkan_memory_model
 #endif
 
+#ifdef MODE_PIXEL
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+#else
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#endif
 
 // Fixed point for the density sums (an atomic int per froxel). 1/1024 per metre cut off any fog thinner
 // than about 4 km visibility (aerosol haze, 1e-4 to 1e-3 /m, rounded to nothing); 1/65536 resolves down to
@@ -42,7 +46,7 @@ global_shader_uniforms;
 
 layout(push_constant, std430) uniform Params {
 	vec3 position;
-	float pad;
+	float pixel_distance; // Marched per pixel this close to the camera (FogVolume.pixel_distance); 0: froxels only.
 
 	vec3 size;
 	float pad2;
@@ -54,7 +58,8 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
-#ifdef NO_IMAGE_ATOMICS
+#ifdef MODE_PIXEL
+#elif defined(NO_IMAGE_ATOMICS)
 layout(set = 1, binding = 1) volatile buffer emissive_only_map_buffer {
 	uint emissive_only_map[];
 };
@@ -81,10 +86,19 @@ layout(set = 1, binding = 2, std140) uniform SceneParams {
 
 	mat4 to_prev_view;
 	mat4 transform;
+
+	mat4 inv_projection; // depth buffer NDC to view
+	vec2 screen_size;
+	uint frame;
+	uint pad;
 }
 scene_params;
 
-#ifdef NO_IMAGE_ATOMICS
+#ifdef MODE_PIXEL
+layout(set = 1, binding = 5) uniform texture2D depth_buffer;
+layout(rgba16f, set = 1, binding = 6) uniform restrict image2D color_buffer;
+layout(set = 1, binding = 7) uniform texture3D light_cache; // light per unit scattering, per froxel
+#elif defined(NO_IMAGE_ATOMICS)
 layout(set = 1, binding = 3) volatile buffer density_only_map_buffer {
 	uint density_only_map[];
 };
@@ -131,6 +145,169 @@ const vec3 halton_map[TEMPORAL_FRAMES] = vec3[](
 		vec3(0.4375, 0.81481481, 0.88),
 		vec3(0.9375, 0.25925926, 0.12),
 		vec3(0.03125, 0.59259259, 0.32));
+
+float fog_shape_sdf(vec3 local_pos, vec3 half_size) {
+	float sdf = -1.0;
+	if (params.shape == 0) {
+		// Ellipsoid
+		// https://www.shadertoy.com/view/tdS3DG
+		float k0 = length(local_pos.xyz / half_size);
+		float k1 = length(local_pos.xyz / (half_size * half_size));
+		sdf = k0 * (k0 - 1.0) / k1;
+	} else if (params.shape == 1) {
+		// Cone
+		// https://iquilezles.org/www/articles/distfunctions/distfunctions.htm
+
+		// Compute the cone angle automatically to fit within the volume's size.
+		float inv_height = 1.0 / max(0.001, half_size.y);
+		float radius = 1.0 / max(0.001, (min(half_size.x, half_size.z) * 0.5));
+		float hypotenuse = sqrt(radius * radius + inv_height * inv_height);
+		float rsin = radius / hypotenuse;
+		float rcos = inv_height / hypotenuse;
+		vec2 c = vec2(rsin, rcos);
+
+		float q = length(local_pos.xz);
+		sdf = max(dot(c, vec2(q, local_pos.y - half_size.y)), -half_size.y - local_pos.y);
+	} else if (params.shape == 2) {
+		// Cylinder
+		// https://iquilezles.org/www/articles/distfunctions/distfunctions.htm
+		vec2 d = abs(vec2(length(local_pos.xz), local_pos.y)) - vec2(min(half_size.x, half_size.z), half_size.y);
+		sdf = min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+	} else if (params.shape == 3) {
+		// Box
+		// https://iquilezles.org/www/articles/distfunctions/distfunctions.htm
+		vec3 q = abs(local_pos.xyz) - half_size;
+		sdf = length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+	}
+	return sdf;
+}
+
+// The material's fog(), with the built-ins it reads.
+void fog_eval(vec4 world, vec3 uvw, float sdf, inout float density, inout vec3 albedo, inout vec3 emission) {
+#CODE : FOG
+}
+
+// The share the froxels draw: none within 80% of the per-pixel distance, all past it (the march takes the rest).
+float fog_froxel_share(float p_distance) {
+	return params.pixel_distance > 0.0 ? smoothstep(0.8 * params.pixel_distance, params.pixel_distance, p_distance) : 1.0;
+}
+
+#ifdef MODE_PIXEL
+
+// Interleaved gradient noise (Jimenez 2014), offset by frame.
+float fog_ign(vec2 p, uint f) {
+	p += 5.588238 * float(f & 63u);
+	return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+vec3 fog_view_at(vec2 ndc, float depth) {
+	vec4 v = scene_params.inv_projection * vec4(ndc, depth, 1.0);
+	return v.xyz / v.w;
+}
+
+// The light cache texel coordinate of a view position (the froxels' mapping, inverted).
+vec3 fog_froxel_uvw(vec3 view) {
+	float zl = clamp(-view.z / scene_params.fog_frustum_end, 0.0, 1.0);
+	vec2 size = mix(scene_params.fog_frustum_size_begin, scene_params.fog_frustum_size_end, vec2(zl));
+	vec2 xy = vec2(view.x, -view.y) / max(size, vec2(1e-6)) * 0.5 + 0.5;
+	return vec3(xy, pow(zl, 1.0 / scene_params.detail_spread));
+}
+
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, ivec2(scene_params.screen_size)))) {
+		return;
+	}
+	vec2 ndc = (vec2(px) + 0.5) / scene_params.screen_size * 2.0 - 1.0;
+	float depth = texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), px, 0).r;
+	// Reverse Z: 1 is the near plane.
+	vec3 o = fog_view_at(ndc, 1.0);
+	vec3 e = fog_view_at(ndc, depth);
+	float t_end = length(e - o);
+	vec3 d = (e - o) / max(t_end, 1e-6);
+	t_end = min(t_end, params.pixel_distance);
+
+	// Clip the ray to the volume's box (its local space; every shape fits in it).
+	mat4 to_local = params.transform * scene_params.transform;
+	vec3 lo = (to_local * vec4(o, 1.0)).xyz;
+	vec3 ld = mat3(to_local) * d;
+	vec3 half_size = params.size * 0.5;
+	float t0 = 0.0;
+	float t1 = t_end;
+	if (params.shape <= 3) {
+		vec3 inv = 1.0 / mix(ld, vec3(1e-9), equal(ld, vec3(0.0)));
+		vec3 ta = (-half_size - lo) * inv;
+		vec3 tb = (half_size - lo) * inv;
+		vec3 tmin = min(ta, tb);
+		vec3 tmax = max(ta, tb);
+		t0 = max(t0, max(tmin.x, max(tmin.y, tmin.z)));
+		t1 = min(t1, min(tmax.x, min(tmax.y, tmax.z)));
+	}
+	if (t1 <= t0) {
+		return;
+	}
+
+	// Cosine-spaced steps, dense at both ends of the segment (the fog at the camera, and the layer lying on the surface
+	// the ray ends at, e.g. ground mist) and coarse in the middle: about 0.5 m a step over short segments, 8 to 48 of
+	// them; jittered per pixel and frame (TAA averages it).
+	float len = t1 - t0;
+	int steps = clamp(int(ceil(len / 0.5)), 8, 48);
+	float jitter = fog_ign(vec2(px), scene_params.frame);
+
+	vec3 scatter = vec3(0.0);
+	float transmittance = 1.0;
+	float ta = t0;
+	for (int i = 0; i < steps; i++) {
+		float tb = t0 + len * (0.5 - 0.5 * cos(3.14159265 * float(i + 1) / float(steps)));
+		float dt = tb - ta;
+		float t = ta + jitter * dt;
+		ta = tb;
+		vec3 view = o + d * t;
+		float share = 1.0 - fog_froxel_share(length(view));
+		if (share <= 0.0) {
+			break;
+		}
+		vec4 world = scene_params.transform * vec4(view, 1.0);
+		vec3 local_pos = (params.transform * world).xyz;
+		float sdf = fog_shape_sdf(local_pos, half_size);
+		float cull_mask = 1.0;
+		vec3 uvw = vec3(0.0);
+		if (params.shape <= 3) {
+#ifndef SDF_USED
+			cull_mask = 1.0 - smoothstep(-0.1, 0.0, sdf);
+#endif
+			uvw = clamp((local_pos + half_size) / params.size, 0.0, 1.0);
+		}
+		if (cull_mask <= 0.0) {
+			continue;
+		}
+		float density = 0.0;
+		vec3 albedo = vec3(0.0);
+		vec3 emission = vec3(0.0);
+		fog_eval(world, uvw, sdf, density, albedo, emission);
+		float sigma = max(density, 0.0) * cull_mask * share;
+		if (sigma < 1e-6) {
+			continue;
+		}
+		// As the froxels: scattering = albedo x density and emission x density, both with density clamped to 1.
+		vec3 light = textureLod(sampler3D(light_cache, SAMPLER_LINEAR_CLAMP), fog_froxel_uvw(view), 0.0).rgb;
+		vec3 source = (light * albedo + clamp(emission, vec3(0.0), vec3(4.0))) * min(sigma, 1.0);
+		float step_t = exp(-sigma * dt);
+		scatter += transmittance * source * (1.0 - step_t) / sigma;
+		transmittance *= step_t;
+		if (transmittance < 0.002) {
+			break;
+		}
+	}
+	if (transmittance >= 0.9999) {
+		return;
+	}
+	vec4 c = imageLoad(color_buffer, px);
+	c.rgb = scatter + c.rgb * transmittance;
+	imageStore(color_buffer, px, c);
+}
+
+#else
 
 void main() {
 	vec3 fog_cell_size = 1.0 / vec3(scene_params.fog_volume_size);
@@ -194,38 +371,7 @@ void main() {
 	local_pos.xyz /= local_pos.w;
 
 	vec3 half_size = params.size / 2.0;
-	float sdf = -1.0;
-	if (params.shape == 0) {
-		// Ellipsoid
-		// https://www.shadertoy.com/view/tdS3DG
-		float k0 = length(local_pos.xyz / half_size);
-		float k1 = length(local_pos.xyz / (half_size * half_size));
-		sdf = k0 * (k0 - 1.0) / k1;
-	} else if (params.shape == 1) {
-		// Cone
-		// https://iquilezles.org/www/articles/distfunctions/distfunctions.htm
-
-		// Compute the cone angle automatically to fit within the volume's size.
-		float inv_height = 1.0 / max(0.001, half_size.y);
-		float radius = 1.0 / max(0.001, (min(half_size.x, half_size.z) * 0.5));
-		float hypotenuse = sqrt(radius * radius + inv_height * inv_height);
-		float rsin = radius / hypotenuse;
-		float rcos = inv_height / hypotenuse;
-		vec2 c = vec2(rsin, rcos);
-
-		float q = length(local_pos.xz);
-		sdf = max(dot(c, vec2(q, local_pos.y - half_size.y)), -half_size.y - local_pos.y);
-	} else if (params.shape == 2) {
-		// Cylinder
-		// https://iquilezles.org/www/articles/distfunctions/distfunctions.htm
-		vec2 d = abs(vec2(length(local_pos.xz), local_pos.y)) - vec2(min(half_size.x, half_size.z), half_size.y);
-		sdf = min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
-	} else if (params.shape == 3) {
-		// Box
-		// https://iquilezles.org/www/articles/distfunctions/distfunctions.htm
-		vec3 q = abs(local_pos.xyz) - half_size;
-		sdf = length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
-	}
+	float sdf = fog_shape_sdf(local_pos.xyz, half_size);
 
 	float cull_mask = 1.0; //used to cull cells that do not contribute
 	if (params.shape <= 3) {
@@ -236,12 +382,10 @@ void main() {
 	}
 
 	if (cull_mask > 0.0) {
-		{
-#CODE : FOG
-		}
+		fog_eval(world, uvw, sdf, density, albedo, emission);
 
 #ifdef DENSITY_USED
-		density *= cull_mask;
+		density *= cull_mask * fog_froxel_share(length(view_pos));
 		if (abs(density) > 1e-7) {
 			int final_density = int(floor(clamp(density, -16384.0, 16384.0) * DENSITY_SCALE + fog_dither(pos, scene_params.temporal_frame, 0u)));
 #ifdef NO_IMAGE_ATOMICS
@@ -319,3 +463,5 @@ void main() {
 #endif // DENSITY_USED
 	}
 }
+
+#endif // MODE_PIXEL
