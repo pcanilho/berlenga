@@ -4423,6 +4423,19 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 	}
 	st.high_cc = get_cirrocumulus_share();
 	st.rain_slant = cur_wind_direction * (cur_wind_speed / 7.0f);
+	{
+		// A storm's shaft is the trail of drops its cell let go while it rode the steering wind (get_cloud_steering): each
+		// drop falls with the air round it, so against the cell it drifts by the difference between the wind it falls
+		// through and the cell's own motion, and the trail slopes by the shear alone (Marshall 1953, "Precipitation
+		// trajectories and patterns"). With the logarithmic profile, the mean wind from the ground to the base H is
+		// u10 (ln(H / z0) - 1) / ln(10 / z0), a little under the steering wind at 1 km: the foot trails a few hundred
+		// metres upwind of the cell, where the drops' full fall in the wind put it kilometres downwind of the rain the
+		// ground gets (the ground's rain is under the cell).
+		const float z0 = MAX(cur_roughness, 1e-5f);
+		const float h = MAX(st.base_height - ground_height, 50.0f);
+		const float u_mean = cur_wind_speed * (Math::log(h / z0) - 1.0f) / Math::log(10.0f / z0);
+		st.storm_slant = cur_wind_direction * ((u_mean - get_cloud_steering().length()) / 7.0f);
+	}
 	st.storm_dir = cur_wind_direction.length_squared() > 1e-8f ? cur_wind_direction.normalized() : Vector2(1, 0);
 	{
 		// The strongest effectors and the brightest lights, at most eight of each.

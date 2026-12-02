@@ -1442,9 +1442,10 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 		vec4 s = cloud_storms[i];
 		float base = (cloud_storm_base[i] > 0.0 ? cloud_storm_base[i] : cloud_base_height);
 		// Snow (the weather's rain/snow split under the storm) falls at about 1 m/s against rain's 7 (SnowFall3D's
-		// fall speeds; nearer 2 m/s through the stirred air under the base), so its shaft trails 3.5 times further downwind: slanting veils.
+		// fall speeds; nearer 2 m/s through the stirred air under the base), so the shear draws its trail out 3.5 times further:
+		// slanting veils (cloud_storm_slant: the trail against the cell, which rides the steering wind).
 		float snow = cloud_storm_snow[i];
-		vec2 slant = cloud_rain_slant * mix(1.0, 3.5, snow); // about 2 m/s through the stirred air under the base
+		vec2 slant = cloud_storm_slant * mix(1.0, 3.5, snow); // about 2 m/s through the stirred air under the base
 		// The chord of the ray through a column 2.2 core radii wide (centred where the drops at mid-height are).
 		vec2 c = s.xy - slant * (0.5 * base);
 		vec2 o2 = cam.xz - c;
@@ -2388,6 +2389,7 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 		rs->material_set_param(m, "cloud_storm_outflow", outflow);
 		rs->material_set_param(m, "cloud_storm_snow", snow);
 		rs->material_set_param(m, "cloud_rain_slant", p_state.rain_slant);
+		rs->material_set_param(m, "cloud_storm_slant", p_state.storm_slant);
 		rs->material_set_param(m, "cloud_storm_dir", p_state.storm_dir);
 	}
 	rs->material_set_param(m, "cloud_base_min", p_state.base_min);

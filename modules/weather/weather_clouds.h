@@ -80,6 +80,7 @@ struct State {
 	float storm_snow[MAX_STORMS] = {}; // share of the storm's precipitation falling as snow at the ground (rain_fraction)
 	Vector2 storm_dir = Vector2(1, 0); // unit, the way the storms move (the steering wind)
 	Vector2 rain_slant; // horizontal m per m of fall: the low wind over the drops' fall speed (about 7 m/s)
+	Vector2 storm_slant; // the same for a storm's shaft, against the cell (which rides the steering wind): the shear's lean
 	// The high cloud layer (cirrus, cirrostratus; docs/ideas/clouds.md): a thin sheet at high_height, its cover
 	// eased by the weather map (get_high_cloud_cover_at), its optical depth at full cover high_tau (ice clouds
 	// are 0.03 to 3), drifting with the faster wind aloft and streaked along high_dir. Storm cells spread an
