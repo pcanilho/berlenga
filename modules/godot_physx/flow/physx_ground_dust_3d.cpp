@@ -20,6 +20,7 @@
 
 #ifdef MODULE_GROUND_ENABLED
 
+#include "physx_dust_optics.h"
 #include "physx_flow_3d.h"
 #include "physx_flow_emitter_3d.h"
 
@@ -62,7 +63,7 @@ void PhysXGroundDust3D::_build() {
 	flow->set_vorticity(2.0f);
 	flow->set_emission_strength(0.0f);
 	flow->set_smoke_density(3.0f);
-	flow->set_smoke_color(dust_color);
+	physx_apply_dust_optics(flow, dust_color); // the weather's measured dust albedo and asymmetry, dust_color a tint
 	flow->set_collide_with_bodies(true);
 	flow->set_collision_range(6.0f);
 	flow->set_terrain_floor(true);
@@ -118,9 +119,7 @@ void PhysXGroundDust3D::set_dust_heaviness(float p_v) {
 
 void PhysXGroundDust3D::set_dust_color(const Color &p_c) {
 	dust_color = p_c;
-	if (flow) {
-		flow->set_smoke_color(p_c);
-	}
+	physx_apply_dust_optics(flow, dust_color);
 }
 
 int PhysXGroundDust3D::get_active_sources() const {

@@ -51,7 +51,7 @@ class PhysXRockDust3D : public Node3D {
 	float turbulence = 5.0f;
 	float wind_coupling = 0.4f;
 	uint32_t gust_seed = 7;
-	Color dust_color = Color(0.72, 0.69, 0.64);
+	Color dust_color = Color(1, 1, 1); // a tint over the weather's dust albedo (physx_apply_dust_optics)
 
 	PhysXFlow3D *flow = nullptr;
 	PhysXFlowEmitter3D *air = nullptr;
