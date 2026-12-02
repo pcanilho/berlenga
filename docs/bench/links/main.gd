@@ -351,6 +351,7 @@ func _ready() -> void:
 	await _spray_tests()
 	_eddy_tests()
 	await _boundary_layer_tests()
+	await _net_radiation_tests()
 	await _snow_roughness_tests()
 	await _shadow_budget_tests()
 	await _flicker_tests()
@@ -1614,7 +1615,9 @@ func _dew_tests() -> void:
 	var dew_open: float = m.get_wetness_at(open_p)
 	var dew_shade: float = m.get_wetness_at(shade_p)
 	var cool: float = m.get_surface_temperature_at(open_p) - m.get_air_temperature_at(open_p)
-	_check("dew: a clear calm night wets open ground, not under a canopy", dew_open > 0.3 and dew_shade < 0.1 and m.get_frost_at(open_p) == 0.0, "film %.2f open, %.2f under the canopy; surface %.1f K under the air" % [dew_open, dew_shade, -cool])
+	# Dew forms at 0.02 to 0.07 mm/h on a clear calm night (Monteith 1957; Garratt and Segal 1988): 4 h on the
+	# 0.5 mm film storage is a wetness of 0.16 to 0.56.
+	_check("dew: a clear calm night wets open ground, not under a canopy", dew_open > 0.15 and dew_shade < 0.1 and m.get_frost_at(open_p) == 0.0, "film %.2f open, %.2f under the canopy; surface %.1f K under the air" % [dew_open, dew_shade, -cool])
 	# A cold clear night: hoarfrost; an overcast one: none.
 	m.temperature = 1.0
 	m.snap_to_settings()
@@ -2885,8 +2888,11 @@ void fragment() {
 	var level: float = img.get_pixel(int(img.get_width() * 0.125), img.get_height() / 2).srgb_to_linear().r * 20.0
 	var steep: float = img.get_pixel(int(img.get_width() * 0.375), img.get_height() / 2).srgb_to_linear().r * 20.0
 	var pooled: float = m.get_puddle_at(Vector3())
-	_check("surface rain: the weather's pooled water stands on a level face, not on a 27 degree one", absf(level - pooled) < 0.15 * pooled + 0.1 and pooled > 1.0 and steep < 0.1,
-			"pooled %.2f mm; level face %.2f mm, steep face %.2f mm" % [pooled, level, steep])
+	# Each face holds its depression storage of the pool (Wallingford Procedure, 0.071 mm / sqrt(slope)).
+	var hold_level: float = minf(pooled, WeatherMap3D.depression_storage(0.0))
+	var hold_steep: float = minf(pooled, WeatherMap3D.depression_storage(0.5))
+	_check("surface rain: the weather's pooled water stands on a face to its depression storage, deeper on a level face than a 27 degree one", absf(level - hold_level) < 0.15 * hold_level + 0.1 and pooled > 1.0 and absf(steep - hold_steep) < 0.05 and steep < 0.5 * level,
+			"pooled %.2f mm; level face %.2f mm (holds %.2f), steep face %.2f mm (holds %.2f)" % [pooled, level, hold_level, steep, hold_steep])
 	quad.queue_free()
 	cam.queue_free()
 	m.queue_free()
@@ -3415,6 +3421,43 @@ func _boundary_layer_tests() -> void:
 	_check("boundary layer: stable depth by Zilitinkevich, the day's convective growth and the night's stable layer (Stull 1988)",
 			absf(by_hand - 85.0) < 5.0 and at[15.0] > 1000.0 and at[15.0] < 2200.0 and at[9.0] < at[12.0] and at[12.0] <= at[15.0] + 1.0 and at[27.0] > 60.0 and at[27.0] < 350.0,
 			"stable %.0f m by hand (85 wanted); %.0f m at 9 h, %.0f at noon, %.0f at 15 h, %.0f at 3 h" % [by_hand, at[9.0], at[12.0], at[15.0], at[27.0]])
+	m.queue_free()
+	c.queue_free()
+
+
+# Net radiation through the weather contract and Penman-Monteith drying (FAO-56). The formula against FAO-56's hourly
+# example 19 (N'Diaye, 1 Oct, 14-15 h: Rn 1.749 MJ/m2/h, G 0.175, 38 C, 52%, u2 3.3 m/s, the reference grass: 0.63
+# mm/h); the map's net radiation on a clear noon, under overcast and on a clear night; and the sun drying a wet
+# surface faster than the air alone.
+func _net_radiation_tests() -> void:
+	var et0: float = WorldWeather.penman_monteith(1.749e6 / 3600.0, 0.175e6 / 3600.0, 3.3, 38.0, 0.52, 0.123 * 0.12, 70.0, 101.2)
+	var m := _new_map()
+	m.wind_speed = 3.0
+	m.cloud_cover = 0.0
+	m.humidity = 0.5
+	var c := _new_clock(6, 12.0)
+	m.sky_clock = m.get_path_to(c)
+	m.snap_to_settings()
+	await get_tree().physics_frame
+	m.advance(60.0)
+	var at := Vector3(0, m.get_ground_height(), 0) if m.has_method("get_ground_height") else Vector3.ZERO
+	var w := WorldContracts.get_weather()
+	var noon: float = w.net_radiation_at(at) if w else NAN
+	var noon_wet: float = m.get_net_radiation_at(at, 0.1)
+	m.cloud_cover = 1.0
+	m.snap_to_settings()
+	m.advance(60.0)
+	var overcast: float = m.get_net_radiation_at(at)
+	m.cloud_cover = 0.0
+	c.time_of_day = 1.0
+	m.snap_to_settings()
+	m.advance(60.0)
+	var night: float = m.get_net_radiation_at(at)
+	var sun: float = WeatherMap3D.penman_evaporation(noon_wet, 2.0, 20.0, 0.5)
+	var shade: float = WeatherMap3D.penman_evaporation(0.0, 2.0, 20.0, 0.5)
+	_check("net radiation: the contract answers FAO-56's balance and Penman-Monteith dries by it (FAO-56 example 19: 0.63 mm/h)",
+			absf(et0 - 0.63) < 0.02 and noon > 350.0 and noon < 750.0 and noon_wet > noon and overcast < 0.5 * noon and night < -30.0 and night > -120.0 and sun > 3.0 * shade,
+			"ET0 %.3f mm/h; Rn %.0f W/m2 clear noon (albedo 0.23), %.0f wet, %.0f overcast, %.0f clear night; wet surface %.2f mm/h in sun, %.2f without" % [et0, noon, noon_wet, overcast, night, sun, shade])
 	m.queue_free()
 	c.queue_free()
 

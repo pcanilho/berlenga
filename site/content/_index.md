@@ -3,26 +3,58 @@ title: "Berlenga"
 description: "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics."
 ---
 
-<section class="hero">
-<h1><img src="media/berlenga-512.png" alt="" width="72" height="72"><span>Berlenga</span></h1>
-<p class="lead">A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics. Based on <a href="https://github.com/NVIDIA-RTX/godot">NVIDIA-RTX/godot</a>.</p>
-<div class="btns"><a class="btn primary" href="getting-started/#download" data-dl-hero>Download</a><a class="btn" href="getting-started/">Getting started</a><a class="btn" href="https://github.com/pcanilho/berlenga">Source</a></div>
+<section class="h-hero">
+<div>
+<h1><span>Berlenga</span></h1>
+<p class="h-lead">A Godot 4 fork with path tracing, procedural natural worlds and a linked weather simulation.</p>
+</div>
+<div class="h-btns"><a class="btn primary" href="getting-started/#download" data-dl-hero>Download</a><a class="btn" href="getting-started/">Getting started</a><a class="btn" href="https://github.com/pcanilho/berlenga">Source</a></div>
 </section>
 
-![Breaking waves open into torn lace foam over sand ripples in the shallows](media/shore-surf.jpg)
+<figure class="h-reel">{{< pic "media/shore-surf.jpg" "Breaking waves open into torn lace foam over sand ripples in the shallows" "(max-width: 1160px) 100vw, 1120px" "eager" >}}<figcaption>Surf over sand ripples. Raw renderer output, no denoiser.</figcaption></figure>
 
-*Surf: breakers open into torn lace foam over sand ripples in the shallows. Images on this site are raw renderer output, without denoiser or Ray Reconstruction.*
+<dl class="h-facts">
+<div><dt>Based on</dt><dd>Godot 4.8-dev and <a href="https://github.com/NVIDIA-RTX/godot">NVIDIA-RTX/godot</a></dd></div>
+<div><dt>Projects</dt><dd>Godot 4 projects, GDScript and addons open as they are</dd></div>
+<div><dt>Platforms</dt><dd>Windows and Linux; macOS raster only</dd></div>
+<div><dt>License</dt><dd><a href="license/">MPL 2.0 and MIT</a></dd></div>
+</dl>
 
-<div class="stats"><div><b>4096</b><span>path-traced lights (upstream 64)</span></div><div><b>DLSS 4.5</b><span>Ray Reconstruction</span></div><div><b>PhysX 5</b><span>cloth, Flow smoke and fire, Blast, fluids</span></div><div><b>One world</b><span>wind, rain, snow and fire reach every system</span></div></div>
+## Features
 
-## Highlights
+<p class="h-sub">Each feature is off or absent until you use it. A project without Berlenga nodes renders as in Godot.</p>
 
-<ul class="hl"><li><a href="features/lighting/"><img src="media/many-lights.jpg" alt="1024 street lamps, upstream left and Berlenga right" loading="lazy"><span class="hl-area">Lighting</span><b>Thousands of path-traced lights</b><span class="hl-text">1024 lamps at 16 samples per pixel: upstream keeps 64 of them (left), Berlenga lights them all (right).</span></a></li><li><a href="features/physics/"><img src="media/physx-campfire.jpg" alt="Fire that spreads" loading="lazy"><span class="hl-area">Physics</span><b>Fire that spreads</b><span class="hl-text">Flames light the scene, throw embers, spread through grass and crowns, char wood and leave a burn scar.</span></a></li><li><a href="features/terrain/"><img src="media/sand-shore.jpg" alt="Ground that remembers" loading="lazy"><span class="hl-area">Terrain</span><b>Ground that remembers</b><span class="hl-text">Sand, mud and snow take prints, ruts and tracks that wet, freeze, slump and regrow.</span></a></li><li><a href="features/sky-and-clouds/"><img src="media/sky-clouds.jpg" alt="A sky that follows the weather" loading="lazy"><span class="hl-area">Sky and clouds</span><b>A sky that follows the weather</b><span class="hl-text">Cumulus, cloud shadows and haze from one weather map, raster and path traced.</span></a></li><li><a href="features/water/"><img src="media/ocean-swell.jpg" alt="Deep open sea under overcast sky" loading="lazy"><span class="hl-area">Water</span><b>Open ocean</b><span class="hl-text">Long swell under wind chop, built from the weather.</span></a></li><li><a href="features/physics/"><img src="media/physx-fluid-pour.jpg" alt="Clear water as particles" loading="lazy"><span class="hl-area">Physics</span><b>Clear water as particles</b><span class="hl-text">PhysX fluid with a real surface; foam and bubbles only where water strikes water.</span></a></li></ul>
+<div class="h-grid">
+<a class="h-card wide" href="path-tracing/"><span class="h-media">{{< pic "media/home-lights.jpg" "A grid of street lamps, every one lit" "(max-width: 860px) 100vw, 540px" >}}</span><span class="h-body"><b>Path tracing</b><span class="h-one">Vulkan path tracer with DLSS Ray Reconstruction.</span><span class="h-pts"><span>Thousands of lights</span><span>Emissive surfaces light the scene</span><span>Refraction through glass, water and ice</span></span></span></a>
+<a class="h-card wide" href="terrain-rock-and-plants/"><span class="h-media">{{< pic "media/sky-clouds.jpg" "Cumulus over grassland and mountains" "(max-width: 860px) 100vw, 540px" >}}</span><span class="h-body"><b>Terrain, rock and plants</b><span class="h-one">Generated from geology, climate and plant data.</span><span class="h-pts"><span>Eroded terrain, rivers and coasts</span><span>Sixty-two tree species and over a hundred plants</span><span>Rock types with their own joints and weathering</span></span></span></a>
+<a class="h-card" href="weather-and-water/"><span class="h-media">{{< pic "media/sand-shore.jpg" "Footprints in wet sand at the waterline" "(max-width: 860px) 100vw, 540px" >}}</span><span class="h-body"><b>Weather and water</b><span class="h-one">One weather map read by every system.</span><span class="h-pts"><span>Rain, snow, wind and seasons</span><span>Ground keeps prints and ruts</span><span>Ocean, rivers and lakes</span></span></span></a>
+<a class="h-card" href="large-worlds/"><span class="h-media">{{< pic "media/home-coast.jpg" "A bay below a mountain range" "(max-width: 860px) 100vw, 540px" >}}</span><span class="h-body"><b>Large worlds</b><span class="h-one">Streaming, far stand-ins and editor tools.</span><span class="h-pts"><span>Streamed ground, plants and rock</span><span>Sculpt, paint and draw rivers</span><span>Quality levels from Low to Ultra</span></span></span></a>
+<a class="h-card" href="physx/"><span class="h-media">{{< pic "media/physx-campfire.jpg" "A campfire at night" "(max-width: 860px) 100vw, 540px" >}}</span><span class="h-body"><b>PhysX</b><span class="h-one">PhysX 5, Flow and Blast as nodes.</span><span class="h-pts"><span>Fire that spreads</span><span>Smoke, fluids and cloth</span><span>Breakable rock and props</span></span></span></a>
+</div>
 
-## One connected world
+## Compared with Godot 4
 
-<p>One weather map drives every system, and each system acts on the others.</p>
+<p class="h-sub">What Berlenga adds to a stock Godot 4.8 editor without addons.</p>
 
-<ul class="hl hl-links"><li><a href="features/vegetation/"><img src="media/grass-drought.jpg" alt="Weather → grass: In a summer drought whole blades die back to straw." loading="lazy"><span class="hl-area">Weather → grass</span><span class="hl-text">In a summer drought whole blades die back to straw.</span></a></li><li><a href="features/trees/"><img src="media/trees-seasons.jpg" alt="Season → trees: By November the beech turns, maple and birch drop their leaves, the larch goes gold." loading="lazy"><span class="hl-area">Season → trees</span><span class="hl-text">By November the beech turns, maple and birch drop their leaves, the larch goes gold.</span></a></li><li><a href="features/weather/"><img src="media/weather-wet.jpg" alt="Rain → ground: Sand darkens and puddles form and catch the sky." loading="lazy"><span class="hl-area">Rain → ground</span><span class="hl-text">Sand darkens and puddles form and catch the sky.</span></a></li><li><a href="features/hair/"><img src="media/hair-snow.jpg" alt="Snow → hair: Flakes settle through the outer strands." loading="lazy"><span class="hl-area">Snow → hair</span><span class="hl-text">Flakes settle through the outer strands.</span></a></li><li><a href="features/vegetation/"><img src="media/plants-bend.jpg" alt="Bodies → plants: Nettles part round a passing body." loading="lazy"><span class="hl-area">Bodies → plants</span><span class="hl-text">Nettles part round a passing body.</span></a></li><li><a href="features/water/"><img src="media/lake-ripples.jpg" alt="Wind → water: Short wind waves and sun glitter on a lake." loading="lazy"><span class="hl-area">Wind → water</span><span class="hl-text">Short wind waves and sun glitter on a lake.</span></a></li></ul>
+<div class="h-table"><table>
+<thead><tr><th scope="col">Area</th><th scope="col">Godot 4</th><th scope="col">Berlenga</th></tr></thead>
+<tbody>
+<tr><th scope="row">Rendering</th><td>Forward+, Mobile, Compatibility</td><td>Adds a Vulkan path tracer, per Environment</td></tr>
+<tr><th scope="row">Denoising</th><td>None for path tracing</td><td>DLSS Ray Reconstruction on Windows</td></tr>
+<tr><th scope="row">Terrain</th><td>Not built in</td><td>Generated terrain with erosion, rivers, coasts and editor tools</td></tr>
+<tr><th scope="row">Trees and plants</th><td>Placed by hand or MultiMesh</td><td>Generated species, placed by climate and terrain</td></tr>
+<tr><th scope="row">Sky and weather</th><td>Procedural and physical sky</td><td>Clouds, rain, snow, wind and seasons from one weather map</td></tr>
+<tr><th scope="row">Water</th><td>Not built in</td><td>Ocean, shore waves, rivers, lakes and waterfalls</td></tr>
+<tr><th scope="row">Physics</th><td>Godot Physics, Jolt</td><td>Adds PhysX 5: cloth, Flow smoke and fire, Blast, fluids</td></tr>
+<tr><th scope="row">Large worlds</th><td>Double-precision builds</td><td>Streaming, far stand-ins, terrain as occluder</td></tr>
+<tr><th scope="row">Scripting</th><td>GDScript, C#, GDExtension</td><td>GDScript, GDExtension; no C# in release builds</td></tr>
+</tbody>
+</table></div>
 
-Each feature that changes the look or the cost can be turned off with the setting shown on its page; off is upstream behaviour.
+## Start
+
+<div class="h-start">
+<a href="getting-started/"><b>Getting started</b><span>Download, open a project, turn on path tracing.</span></a>
+<a href="settings/"><b>All settings</b><span>Every setting with its default, searchable.</span></a>
+<a href="comparisons/"><b>Comparisons</b><span>Side by side with upstream.</span></a>
+</div>

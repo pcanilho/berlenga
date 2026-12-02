@@ -36,6 +36,10 @@ static inline float rg_pow(float p_x, float p_y) { return Math::pow(p_x, p_y); }
 #define ROCK_SIMPLIFY_ERROR 0.03f
 #endif
 
+// Granite fragment proportions to the measured mean (see the fragment forms in generate()).
+constexpr float RK_GRANITE_FRAGMENT_A = 1.3f;
+constexpr float RK_GRANITE_FRAGMENT_C = 1.45f;
+
 HashMap<int, Ref<ShaderMaterial>> RockGenerator::material_cache;
 Ref<Shader> RockGenerator::shared_shader;
 
@@ -838,6 +842,14 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 	// slabs and blades, rods and wedges as well as blocks (Domokos et al. 2020 give the mean, not the spread).
 	int fragment_form = 0; // 0 block, 1 slab, 2 rod, 3 wedge
 	if (family == FAMILY_ROCKFALL || family == FAMILY_SCREE) {
+		// Fresh fragments of a rock without beds or cleavage (granite) average about 2 : sqrt 2 : 1 (a : b : c), the
+		// mean of fracture and impact fragments over many experiments (Fujiwara et al. 1978; Capaccioni et al. 1984;
+		// Michikami et al. 2016): the joint block's proportions alone made them too flat (mean c/b 0.53, 77% Zingg
+		// discs). Measured with the bench's --test fragment check; basalt already falls there, bedded rocks stay platy.
+		if (rock_type == ROCK_GRANITE) {
+			a *= RK_GRANITE_FRAGMENT_A;
+			c *= RK_GRANITE_FRAGMENT_C;
+		}
 		const float f = rng.randf();
 		fragment_form = f < 0.32f ? 1 : (f < 0.55f ? 2 : (f < 0.75f ? 3 : 0));
 		// Each form over a wide spread of its own ratios (frost-shattered talus runs from near cubes to thin plates

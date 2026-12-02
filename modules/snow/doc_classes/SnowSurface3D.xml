@@ -274,6 +274,9 @@
 		<member name="min_depth" type="float" setter="set_min_depth" getter="get_min_depth" default="0.03">
 			Snow thinner than this, in metres, is left to the materials ([member BaseMaterial3D.snow_enabled]); the surface tucks under the ground there.
 		</member>
+		<member name="press_pack" type="float" setter="set_press_pack" getter="get_press_pack" default="0.0">
+			How much the presses that follow add to the snow's own density, in kg/m³. At 0 (the default) each body packs by its own contact pressure ([method packing_added_density], Abele and Gow 1975): a walker's boot at 0.21 bar adds about 100, a tyre at 2 bar about 260, so a tyre's rut is packed denser and sinks deeper than a boot print in the same snow; presses with no body (the press methods) use [member compacted_density]. Settling keeps every print to the heaviest packing used.
+		</member>
 		<member name="refill_share" type="float" setter="set_refill_share" getter="get_refill_share" default="0.5">
 			The share of each new snowfall that settles into prints, on top of the snow that covers everything evenly.
 		</member>

@@ -21,6 +21,8 @@
 #include "grass_field_3d.h"
 #include "plant_generator.h"
 #include "plant_species.h"
+#include "species_mix.h"
+#include "vegetation_setup.h"
 #include "tree_bark_detail.h"
 #include "tree_generator.h"
 #include "tree_wind_3d.h"
@@ -42,6 +44,8 @@ void initialize_vegetation_module(ModuleInitializationLevel p_level) {
 	}
 	GDREGISTER_CLASS(PlantSpecies);
 	GDREGISTER_CLASS(Biome);
+	GDREGISTER_CLASS(SpeciesMix);
+	GDREGISTER_CLASS(VegetationSetup);
 	GDREGISTER_CLASS(VegetationField3D);
 	GDREGISTER_CLASS(PlacedPlant3D);
 	GDREGISTER_CLASS(VegetationMist3D);

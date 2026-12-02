@@ -122,31 +122,22 @@ TreeWind3D::Rig TreeWind3D::parse_rig(const PackedFloat32Array &p_data, float p_
 		}
 	}
 	rig.crown_radius = _crown_radius(rig);
-	// Trees build their wood to the loads they meet (Mattheck's axiom of uniform stress, "Trees:
-	// the mechanical design", 1991; thigmomorphogenesis, Telewski 2006): a branch holds its own
-	// weight, and a stem or limb thickens until a strong breeze bends each part only a little.
-	// The growth model sizes wood by the pipe model alone, and its thinnest leaders (a spent tip
-	// the crown overtook) would bend like string. So each segment is at least stiff enough to
-	// sag no more than 0.25 rad under its carried load turned sideways, and to turn no more than
-	// 0.03 rad in a 15 m/s wind.
+	// Each segment bends by its own wood under the load it carries (TreeGenerator's compliance from the carried
+	// load, trees.md 8i): green wood's modulus over the real radii, no floor. A floor that held every segment to
+	// 0.03 rad in a 15 m/s wind and 0.25 rad of sag (a design rule, not measured) stood in for leaders the old
+	// uniform-load compliance made bend like string; with the load-based compliance it changed the modes by a few
+	// per cent and is gone (Paulo's measured-data rule, 1 Dec).
 	const float gravity = 9.81f;
-	const float max_sag = 0.25f;
-	const float design_wind = 15.0f;
-	const float design_turn = 0.03f;
-	const float design_cd = DRAG_COEFFICIENT * Math::pow(design_wind / RECONFIGURATION_SPEED, p_vogel);
 	LocalVector<float> mass;
 	mass.resize(count);
 	for (int b = 0; b < count; b++) {
 		mass[b] = d[b * stride + TreeGenerator::RIG_MASS];
 		Bone &bone = rig.bones[b];
 		if (b > 0) {
+			// Under a slow, held load (snow): the wood alone, kept from sagging over 0.5 rad under its own weight
+			// turned sideways (the pipe model's thin spent leaders).
 			const float lever = bone.centroid.length();
-			const float wind_moment = 0.5f * AIR_DENSITY * design_cd * bone.area * design_wind * design_wind * lever;
-			bone.stiffness = MAX(bone.stiffness, MAX(mass[b] * gravity * lever / max_sag, wind_moment / design_turn));
-			// Under a slow, held load (snow) the wood bends by its own stiffness: the wind's floor stands in for
-			// the gust-stiffened, reconfiguring crown, not for the wood. Kept from sagging over 0.5 rad under its
-			// own weight turned sideways (the pipe model's thin spent leaders).
-			bone.snow_stiffness = MIN(MAX(bone.snow_stiffness, mass[b] * gravity * lever / 0.5f), bone.stiffness);
+			bone.snow_stiffness = MAX(bone.snow_stiffness, mass[b] * gravity * lever / 0.5f);
 		}
 	}
 	// Each axis (a stem or a limb, split in segments) sways as one mode. Its frequency by
@@ -203,6 +194,30 @@ int TreeWind3D::get_mesh_bone_count(const Ref<Mesh> &p_mesh) {
 	}
 	const PackedFloat32Array d = p_mesh->get_meta(SNAME("tree_rig"));
 	return d.size() / TreeGenerator::RIG_STRIDE;
+}
+
+// The natural frequencies (Hz) of a rigged tree's modes, as parse_rig sets them: "stem" the main stem's (the first
+// bone's axis), "limbs" each other axis's, for checking against measured sway (trees.md 8i).
+Dictionary TreeWind3D::get_mesh_frequencies(const Ref<Mesh> &p_mesh) {
+	Dictionary r;
+	if (p_mesh.is_null() || !p_mesh->has_meta(SNAME("tree_rig"))) {
+		return r;
+	}
+	const float vogel = p_mesh->has_meta(SNAME("tree_vogel")) ? float(p_mesh->get_meta(SNAME("tree_vogel"))) : -0.7f;
+	const Rig rig = parse_rig(p_mesh->get_meta(SNAME("tree_rig")), vogel);
+	if (rig.bones.size() < 2) {
+		return r;
+	}
+	const int stem = rig.groups[1];
+	PackedFloat32Array limbs;
+	for (uint32_t b = 1; b < rig.bones.size(); b++) {
+		if (rig.groups[b] == int(b) && int(b) != stem) {
+			limbs.push_back(rig.bones[b].omega / float(Math::TAU));
+		}
+	}
+	r["stem"] = rig.bones[stem].omega / float(Math::TAU);
+	r["limbs"] = limbs;
+	return r;
 }
 
 const TreeWind3D::Rig *TreeWind3D::_rig_for(const Ref<Mesh> &p_mesh) {
@@ -3741,6 +3756,7 @@ void TreeWind3D::_bind_methods() {
 	ClassDB::bind_static_method("TreeWind3D", D_METHOD("get_rig_frequencies", "mesh"), &TreeWind3D::get_rig_frequencies);
 	ClassDB::bind_static_method("TreeWind3D", D_METHOD("make_multimesh", "mesh", "transforms", "custom_data"), &TreeWind3D::make_multimesh, DEFVAL(PackedColorArray()));
 	ClassDB::bind_static_method("TreeWind3D", D_METHOD("get_mesh_bone_count", "mesh"), &TreeWind3D::get_mesh_bone_count);
+	ClassDB::bind_static_method("TreeWind3D", D_METHOD("get_mesh_frequencies", "mesh"), &TreeWind3D::get_mesh_frequencies);
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "target"), "set_target", "get_target");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "weather_map", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "WeatherMap3D"), "set_weather_map", "get_weather_map");

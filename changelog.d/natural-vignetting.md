@@ -1,0 +1,1 @@
+- Camera: `CameraAttributes.natural_vignetting` darkens the image toward its corners by the cos^4 law of the field angle, the falloff of a real lens, from the camera's own field of view; identical in raster and path tracing, on by default for `CameraAttributesPhysical`.

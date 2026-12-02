@@ -394,19 +394,44 @@ asserts them. Tracked vehicle suspension and tyre values stay gaps (Gillespie's 
 ## Cloth weights in fabric units (1 Dec)
 
 `modules/godot_physx/tests/test_xpbd_cloth_kes.h` runs the textile lab tests on the CPU cloth (PhysXCloth3D's
-XPBD solver, its own 12 substeps at 60 Hz) and reports Kawabata units: bending B by the ASTM D1388 cantilever
-and Peirce's relation, in-plane shear G, and EMT from a hung strip. It also fits bend_stiffness to a target B.
-Run: `godot --headless --test --test-case="*KES*"`.
+XPBD solver at its own substeps and 60 Hz) in Kawabata units: bending B by the ASTM D1388 cantilever with
+Peirce's relation, in-plane shear G, and EMT from a hung strip. Run: `godot --headless --test --test-case="*KES*"`.
 
-Defaults (stretch 0.9, shear 0.4, bend 0.1, 0.2 kg/m², 1 cm mesh): B 0.15 gf.cm²/cm, G 0.055 gf/cm/deg,
-E 27 N/m (EMT far past 100 %). Woven apparel fabrics measure B about 0.04 to 0.5, G about 0.5 to 3 and EMT
-about 3 to 10 % (E around 10^4 N/m) [Kawabata 1980; Wang et al. 2018, Materials 11, 2466].
+What it found on the old solver: the 0..1 weights barely moved the cloth. One Gauss-Seidel pass a substep adds
+a compliance of about w * sdt^2 to each constraint (Macklin et al. 2019, "Small Steps in Physics Simulation"),
+so vertex mass and substeps, not the weights, set the stiffness: E 27 N/m (woven fabric about 10^4), G 0.055
+gf/cm/deg (woven 0.5 to 3), and skip-one distance "bending" with no linear bending stiffness, fivefold
+different per doubling of mesh spacing. Damping was also applied per substep, so cloth lost 12x more motion a
+second than its setting.
 
-The weights barely move the result: stretch 0.5 to 1.0 changes nothing, shear 0 to 1 doubles G, bend 0 to 1
-less than doubles B, while mesh spacing changes B fivefold per doubling. One Gauss-Seidel pass per substep
-leaves every constraint a solver compliance of about sdt²/m (Macklin et al. 2019, "Small Steps in Physics
-Simulation"), so vertex mass and substeps set the stiffness: 48 substeps make E 8x stiffer, a 0.48 kg/m² fabric
-2x stiffer than 0.2. The bending constraints are skip-one distances, which have no linear bending stiffness.
-Matching measured fabric needs a solver change first (long-range attachments, Kim et al. 2012, or strain
-limiting, Provot 1995, for stretch; a dihedral or isometric bending energy, Bergou et al. 2006, with
-spacing-scaled compliance for bending), then the fit. Reported before anything changes the look.
+The solver now (PhysXCloth3D; soft bodies keep the old model):
+- Bending: Bergou, Wardetzky, Harmon, Zorin and Grinspun 2006 isometric bending at the fabric's flexural
+  rigidity. bend_stiffness maps to KES B = 0.01 * 1000^s gf.cm^2/cm (film 0.02, shirting to coat fabric 0.1
+  to 1, measured 0.13 to 0.98 in Wang et al. 2018; paper about 3, derived from its modulus and thickness).
+  The energy's scale is normalised so a sheet bent to curvature k stores B k^2 / 2 per area (checked
+  numerically). The step's denominator is max(w, alpha / sdt^2), which takes the solver's own w * sdt^2 back
+  out, and the cloth takes more substeps (up to 64) where the mesh is too fine for its stiffness. A cantilever
+  reads back 0.4 to 0.8 of the set B on 0.25 to 1 cm meshes: the same discrete energy solved exactly as a
+  linear plate gives 0.5 to 0.8 (a cantilever a few segments long), so it is the discretisation.
+- Stretch: long-range attachments (Kim, Chentanez and Mueller 2012): each free vertex stays within its rest
+  path length of its nearest pin, rebuilt after tears, burns and pin changes. A hung strip stays inside
+  woven EMT.
+- Damping per substep time.
+
+Gaps (no measured data yet; skipped per Paulo, 1 Dec): per-fabric KES values for the wool coat, cotton shirt
+and puffer nylon (only weights and thicknesses are open: Clyde, Teran and Tamstorf 2017 cotton 103.6 g/m2,
+0.18 mm); in-plane shear (still solver-limited, 0.05 to 0.2 gf/cm/deg); the GPU cloth (PhysX deformable
+surface) and PhysXSkinnedCloth3D and hair, which run on a GPU only. Game cloth that sets bend_stiffness by
+hand (police tape, paper flyers) needs values from data under the new mapping.
+
+## Rockfall dust lifetime (2 Dec)
+
+The Flow plume fades by max(30 %/s, 0.08 smoke/s) (PhysXFlow3D's generic smoke damping and PhysXRockDust3D's
+smoke_fade): one 1 s burst frees its last block 9 s after it ends (docs/bench/flow_idle). Neither number is
+measured. What the dust does is set by Stokes settling, v = (rho_p - rho_air) g d^2 / (18 mu), mu = 1.81e-5 Pa s:
+for quartz-density grains 2.5 um settle at 0.5 mm/s, 10 um at 8 mm/s, 30 um at 7 cm/s and 100 um at about
+0.6 m/s (past Stokes). The coarse part lands within metres in seconds (RockField3D already hands it to the snow
+as dirt); the PM10 part hangs for many minutes and fades by dilution, not by settling. A measured fade would
+make the plume last longer, so it costs more and looks different. It is logged here and not applied. Cost
+instead: an empty grid idles (no step, no draw), and the rockfall dust drops a plume once nothing feeds it and
+the view is beyond near_range of it (a long cloud run spent seconds a frame on a faded plume nobody saw).

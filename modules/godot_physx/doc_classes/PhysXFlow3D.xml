@@ -22,10 +22,16 @@
 				Adds a sphere solid moving at [param velocity] (m/s) for the next simulation step only: the gas cannot enter it and takes on its velocity there. [PhysXCloth3D] calls it for some of its moving particles when its [member PhysXCloth3D.flow] is set, so a flapping flag stirs and parts the smoke.
 			</description>
 		</method>
+		<method name="clear_gas">
+			<return type="void" />
+			<description>
+				Drops all the gas at once: the grid is made again, empty (a few milliseconds). For an owner whose plume has gone out of anyone's view, which would otherwise cost a full step and draw every frame until it thinned out.
+			</description>
+		</method>
 		<method name="get_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				Diagnostics: [code]running[/code], [code]error[/code], [code]start_ms[/code] (grid creation), [code]step_ms[/code], [code]render_calls[/code], [code]render_outputs[/code], [code]readback_bytes[/code], [code]bounds[/code] (the gas, with [member cpu_readback]), [code]active_blocks[/code] (sparse blocks in use, of [member max_blocks]), [code]scatter_lights[/code] / [code]scatter_passes[/code] / [code]scatter_no_source[/code] (see [member light_scattering]: lights picked last step, scattering passes run, frames Flow had no volume to hand over), and Flow's pipeline / pass / resource counts.
+				Diagnostics: [code]running[/code], [code]error[/code], [code]start_ms[/code] (grid creation), [code]step_ms[/code], [code]render_calls[/code], [code]render_outputs[/code], [code]readback_bytes[/code], [code]bounds[/code] (the gas, with [member cpu_readback]), [code]active_blocks[/code] (sparse blocks in use, of [member max_blocks]), [code]idle[/code] (no enabled emitter and no block: the grid neither steps nor draws until an emitter comes back), [code]scatter_lights[/code] / [code]scatter_passes[/code] / [code]scatter_no_source[/code] (see [member light_scattering]: lights picked last step, scattering passes run, frames Flow had no volume to hand over), and Flow's pipeline / pass / resource counts.
 			</description>
 		</method>
 		<method name="get_washout_rate" qualifiers="const">

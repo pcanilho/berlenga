@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VegetationSetup" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A ready-made vegetation setup: its species, their measured mix and the settings it expects from the shared systems.
+	</brief_description>
+	<description>
+		Holds the plants a [VegetationField3D] grows ([member species], then the [member mix]'s species on their own patches) and the settings the setup expects from shared systems such as [LeafFall3D] or [GrassField3D] ([member settings]). [method apply] gives a field a new [Biome] and sets each setting on that system's own node, never a copy, and returns what it replaced, so [method restore] can undo it. [method make_bamboo_meadow] builds the bamboo meadow from measured data.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="apply" qualifiers="const">
+			<return type="Dictionary" />
+			<param index="0" name="field" type="Node" />
+			<description>
+				Gives [param field] (a [VegetationField3D]) a new [Biome] of [member species] and [member mix], and sets each of [member settings] on the first node of its class in the field's scene. Returns [code]{"biome": the old biome, "settings": the old values, "missing": the classes with no node}[/code], for [method restore].
+			</description>
+		</method>
+		<method name="make_bamboo_meadow" qualifiers="static">
+			<return type="VegetationSetup" />
+			<param index="0" name="variants" type="int" default="3" />
+			<param index="1" name="textures" type="bool" default="true" />
+			<param index="2" name="season" type="Dictionary" default="{}" />
+			<description>
+				The bamboo meadow: moso groves ([method PlantGenerator.make_bamboo]) on about 45% of the ground with their shrub mantle ([method PlantGenerator.make_bamboo_edge]), in a cogon-grass levee sward mixed by its survey (Ishida, Ema and Kuroda 2022, type A1: silver grass, mugwort, horsetail, loosestrife, cinquefoil, paspalum, yellow sorrel, goldenrod, bush clover, violets, plantain), the tall plants cut to the 0.5 m canopy of these mown meadows. Settings: [member GrassField3D.blade_width] 0.015 (cogon grass's basal blades) and [member LeafFall3D.wind_shed] 80.
+			</description>
+		</method>
+		<method name="restore" qualifiers="static">
+			<return type="void" />
+			<param index="0" name="field" type="Node" />
+			<param index="1" name="previous" type="Dictionary" />
+			<description>
+				Puts back what [method apply] returned: the field's old biome and the old settings.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="mix" type="SpeciesMix" setter="set_mix" getter="get_mix">
+			The measured mix, placed after [member species].
+		</member>
+		<member name="settings" type="Dictionary" setter="set_settings" getter="get_settings" default="{}">
+			Settings for the shared systems, as [code]"Class:property": value[/code], for example [code]"LeafFall3D:wind_shed": 80.0[/code].
+		</member>
+		<member name="source" type="String" setter="set_source" getter="get_source" default="&quot;&quot;">
+			Where the setup's numbers come from.
+		</member>
+		<member name="species" type="PlantSpecies[]" setter="set_species" getter="get_species" default="[]">
+			The species placed first, in priority order (groves, then their edges).
+		</member>
+	</members>
+</class>

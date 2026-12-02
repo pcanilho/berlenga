@@ -682,7 +682,25 @@
 		<constant name="PRESET_GREEN_ALDER" value="55" enum="Preset">
 			Alnus alnobetula: the many-stemmed green alder scrub of subalpine avalanche tracks; elastic stems that lie under the snow and rise again.
 		</constant>
-		<constant name="PRESET_MAX" value="56" enum="Preset">
+		<constant name="PRESET_CAMELLIA" value="56" enum="Preset">
+			Camellia japonica: evergreen shrub of the moso bamboo grove's edge, leathery dark leaves, rose flowers January to March (Flora of China).
+		</constant>
+		<constant name="PRESET_LOROPETALUM" value="57" enum="Preset">
+			Loropetalum chinense: much-branched evergreen shrub of the grove's edge, small hairy leaves, white strap petals in March and April.
+		</constant>
+		<constant name="PRESET_AZALEA" value="58" enum="Preset">
+			Rhododendron simsii: many-branched azalea of forest margins and thickets, small leaves, red funnel flowers in April and May.
+		</constant>
+		<constant name="PRESET_TEA" value="59" enum="Preset">
+			Camellia sinensis: evergreen tea shrub, long serrate leaves, white flowers October to February.
+		</constant>
+		<constant name="PRESET_KONARA_OAK" value="60" enum="Preset">
+			Quercus serrata: deciduous oak of the satoyama coppices of Japan, Korea and China, obovate glandular-serrate leaves. Its satoyama coppice: [member cut_height] 0.2, [member cut_cycle] 18 (cut every 15-20 years) and [member cut_since] the years since the last cut.
+		</constant>
+		<constant name="PRESET_SAWTOOTH_OAK" value="61" enum="Preset">
+			Quercus acutissima: deciduous satoyama coppice oak with narrow, bristle-toothed leaves. Its satoyama coppice: [member cut_height] 0.2, [member cut_cycle] 18 (cut every 15-20 years) and [member cut_since] the years since the last cut.
+		</constant>
+		<constant name="PRESET_MAX" value="62" enum="Preset">
 			Size of the [enum Preset] enum.
 		</constant>
 		<constant name="STAND_BEECH" value="0" enum="Stand">

@@ -3846,7 +3846,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 				}
 
 				uint32_t offset = cse->uniform_offsets[u.order];
-				uint32_t size = ShaderLanguage::get_datatype_size(u.type);
+				uint32_t size = SceneShaderRaytracing::material_buffer_uniform_size(u);
 				if (offset + size > cse->uniform_total_size) {
 					continue;
 				}
@@ -3857,6 +3857,13 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 					int32_t idx = material_storage->global_shader_uniform_get_buffer_index(kv.key);
 					uint32_t uidx = (idx >= 0) ? (uint32_t)idx : 0;
 					memcpy(dst, &uidx, sizeof(uint32_t));
+				} else if (u.array_size > 0) {
+					// Arrays: the raster UBO's own std140 fill (16-byte element stride, linear colours as the forward
+					// renderers ask), so a uniform array reads the same values in both renderers. Unset: zeros, as raster.
+					Variant val = material_storage->material_get_param(p_material_rid, kv.key);
+					if (val.get_type() != Variant::NIL) {
+						RendererRD::MaterialStorage::fill_std140_uniform(u.type, u.array_size, val, dst, u.hint != ShaderLanguage::ShaderNode::Uniform::HINT_COLOR_CONVERSION_DISABLED);
+					}
 				} else {
 					Variant val = material_storage->material_get_param(p_material_rid, kv.key);
 					pack_uniform(u, val, dst);

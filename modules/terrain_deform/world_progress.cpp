@@ -96,7 +96,7 @@ void WorldProgress::step(const String &p_state, int p_step) {
 	}
 #ifdef TOOLS_ENABLED
 	if (!shown) {
-		if (OS::get_singleton()->get_ticks_usec() - start < 500000) {
+		if (!show_at_once && OS::get_singleton()->get_ticks_usec() - start < 500000) {
 			return; // short steps show nothing
 		}
 		_show();
@@ -115,6 +115,15 @@ void WorldProgress::step(const String &p_state, int p_step) {
 
 bool WorldProgress::is_busy() {
 	return innermost != nullptr;
+}
+
+void WorldProgress::show_now(const String &p_state) {
+	if (!live || outer || shown) {
+		step(p_state);
+		return;
+	}
+	show_at_once = true;
+	step(p_state);
 }
 
 void WorldProgress::call_soon(const Callable &p_callable) {

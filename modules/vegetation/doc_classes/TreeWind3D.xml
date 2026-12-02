@@ -47,6 +47,13 @@
 				Bones of a rigged mesh (0 if it has no rig).
 			</description>
 		</method>
+		<method name="get_mesh_frequencies" qualifiers="static">
+			<return type="Dictionary" />
+			<param index="0" name="mesh" type="Mesh" />
+			<description>
+				Natural sway frequencies (Hz) of a rigged mesh: [code]"stem"[/code] the main stem's mode, [code]"limbs"[/code] a [PackedFloat32Array] of each other axis's. Empty if the mesh has no rig.
+			</description>
+		</method>
 		<method name="get_piece_count" qualifiers="const">
 			<return type="int" />
 			<description>

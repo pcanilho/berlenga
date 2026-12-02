@@ -51,7 +51,7 @@ class PhysXGroundDust3D : public Node3D {
 	float expansion = 3.0f; // the puff swells as it leaves the tyre (emitter divergence, 1/s)
 	float turbulence = 4.0f; // m/s of gusting jet: the wake's eddies, so the plume rolls instead of streaming
 	uint32_t gust_seed = 1;
-	Color dust_color = Color(0.82, 0.72, 0.56);
+	Color dust_color = Color(1, 1, 1); // a tint over the weather's dust albedo (physx_apply_dust_optics)
 
 	PhysXFlow3D *flow = nullptr;
 	PhysXFlowEmitter3D *air = nullptr;

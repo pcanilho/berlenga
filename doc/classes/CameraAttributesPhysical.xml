@@ -48,5 +48,6 @@
 		<member name="frustum_near" type="float" setter="set_near" getter="get_near" default="0.05">
 			Override value for [member Camera3D.near]. Used internally when calculating depth of field. When attached to a [Camera3D] as its [member Camera3D.attributes], it will override the [member Camera3D.near] property.
 		</member>
+		<member name="natural_vignetting" type="bool" setter="set_natural_vignetting" getter="is_natural_vignetting_enabled" overrides="CameraAttributes" default="true" />
 	</members>
 </class>

@@ -1,7 +1,7 @@
 ---
 title: "DLSS Ray Reconstruction"
 weight: 40
-group: "Rendering"
+group: "Path tracing"
 summary: "DLSS 4.5 Ray Reconstruction; pixel antialiasing when it is off."
 ---
 

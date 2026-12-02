@@ -1,1 +1,0 @@
-- Weather: the boundary layer follows the day, growing to 1 to 2 km on a sunny afternoon and settling to a shallow stable layer at night; the wind aloft, its veer and the mountain waves start from it (WeatherMap3D `boundary_layer_diurnal`, `get_boundary_layer_now`).

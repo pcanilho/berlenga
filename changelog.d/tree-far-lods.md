@@ -1,0 +1,1 @@
+- Trees: distant trees draw far fewer triangles (bark simplified, mistletoe thinned) with the same look, and distant pines no longer show flat needle plates.

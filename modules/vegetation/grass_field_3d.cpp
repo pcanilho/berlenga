@@ -705,7 +705,7 @@ vec3 grass_weather_wind(vec3 wp, float height, float omega0, float zeta, float j
 // The weather map's wind; without one, fallback_wind with gusts rolling downwind. A fire's indraft adds to either.
 vec3 grass_wind_ambient(vec3 wp, float h, float time, float omega0, float jitter) {
 	if (weather_map_rect.z > 0.0) {
-		return grass_weather_wind(wp, h, omega0, 0.1, jitter, time);
+		return grass_weather_wind(wp, h, omega0, 0.15, jitter, time); // Damping 0.15 (de Langre 2008, Annu. Rev. Fluid Mech. 40).
 	}
 	float s = length(fallback_wind);
 	if (s < 1e-4) {
@@ -1395,14 +1395,21 @@ void vertex() {
 		ring_s = smoothstep(1.0, 1.4, rk * (1.0 - near_keep) * far_keep / rank);
 	}
 
-	// Wind at two thirds of the blade, in the blade's frame; flutter on top.
-	// A blade's own frequency: about 2 Hz at 0.4 m, slower when taller and softer (de Langre 2008).
-	float omega0 = 6.2832 * clamp(2.0 * sqrt(0.4 / max(h, 0.05)), 1.0, 4.0);
+	// Wind at two thirds of the blade, in the blade's frame.
+	// A blade's own frequency: measured 2.5 Hz (2 to 3) for a 0.68 m wheat canopy (Py, de Langre and Moulia 2006, JFM
+	// 568, Table 1), going as the height to the -1/2 across plants (de Langre 2019, J. Exp. Bot. 70:3521).
+	float omega0 = 6.2832 * clamp(2.5 * sqrt(0.68 / max(h, 0.05)), 1.0, 4.0);
 	vec3 wind_l = to_local * grass_wind(base_w, max(h * 0.66, 0.05), TIME, omega0, rnd);
 	vec2 wl = wind_l.xz;
 	float ws = length(wl);
-	float flutter = sin(TIME * (2.5 + 2.0 * rnd) + rnd * 6.2832 + dot(base_w.xz, vec2(0.7, 0.5))) * 0.25 * clamp(ws * 0.15, 0.0, 1.0);
-	vec2 off = vec2(0.0, rest_lean) + (ws > 1e-4 ? wl / ws : vec2(0.0)) * clamp(ws * wind_response, 0.0, 1.3) * (1.0 + flutter);
+	// How far the blade bends: drag goes as the wind squared, so the tip's offset (a share of the height) does too.
+	// Measured on a 0.69 m canopy (Dupont et al. 2010, JFM 652, Table 2, LES checked against Py et al. 2006's field
+	// motion): the tip's standard deviation along the wind is 0.0232 of the height at 2.9 m/s at the canopy top, where
+	// the wind's own is 0.65 of its mean. With offset k U^2 that standard deviation is 2 k U (0.65 U), so k = 0.0021
+	// per (m/s)^2; across the wind it is half (0.0082 vs 0.0160 m). wind_response scales it (0.12, the default, is the
+	// measured canopy). No flutter on top: the gusts through the blade's oscillator are its motion.
+	float bend = 0.0021 * (wind_response / 0.12) * ws * ws;
+	vec2 off = vec2(0.0, rest_lean) + (ws > 1e-4 ? wl / ws : vec2(0.0)) * min(bend, 1.3);
 	// Trampled: the trample field's bend replaces the wind, laying the blade down along it.
 	if (trample_rect.z > 0.0) {
 		vec2 tuv = (base_w.xz - trample_rect.xy) / trample_rect.zw;

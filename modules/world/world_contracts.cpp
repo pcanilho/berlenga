@@ -170,6 +170,29 @@ float WorldWeather::soil_skin_drying_time(float p_evaporation_mm_h, float p_wate
 	return (t1 + t2) * 3600.0f;
 }
 
+float WorldWeather::net_radiation_at(const Vector3 &p_position, float p_albedo) const {
+	float r = NAN;
+	if (GDVIRTUAL_CALL(_net_radiation_at, p_position, p_albedo, r)) {
+		return r;
+	}
+	return provider ? provider->contract_net_radiation_at(p_position, p_albedo) : NAN;
+}
+
+float WorldWeather::penman_monteith(float p_net_radiation, float p_ground_heat, float p_wind_2m, float p_celsius, float p_humidity, float p_roughness, float p_surface_resistance, float p_pressure_kpa) {
+	const float t = p_celsius;
+	const float es = 0.6108f * Math::exp(17.27f * t / (t + 237.3f)); // kPa, FAO-56 eq. 11
+	const float ea = es * CLAMP(p_humidity, 0.0f, 1.0f);
+	const float delta = 4098.0f * es / ((t + 237.3f) * (t + 237.3f)); // kPa/K, eq. 13
+	const float gamma = 0.000665f * p_pressure_kpa; // kPa/K, eq. 8
+	const float zom = CLAMP(p_roughness, 1e-5f, 0.3f);
+	const float d = 5.45f * zom; // 0.67 h over 0.123 h (eq. 4's crop relations)
+	const float u = MAX(p_wind_2m, 0.1f);
+	const float ra = Math::log((2.0f - d) / zom) * Math::log((2.0f - d) / (0.1f * zom)) / (0.41f * 0.41f * u); // s/m, eq. 4
+	const float rho = 3.486f * p_pressure_kpa / (1.01f * (t + 273.0f)); // kg/m3, box 6
+	const float le = (delta * (p_net_radiation - p_ground_heat) + rho * 1013.0f * (es - ea) / ra) / (delta + gamma * (1.0f + MAX(p_surface_resistance, 0.0f) / ra)); // W/m2
+	return le * 3600.0f / 2.45e6f; // mm/h, latent heat 2.45 MJ/kg
+}
+
 float WorldWeather::surface_temperature_at(const Vector3 &p_position) const {
 	float r = 0.0f;
 	if (GDVIRTUAL_CALL(_surface_temperature_at, p_position, r)) {
@@ -319,6 +342,8 @@ void WorldWeather::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("wave_cloud_density_at", "position"), &WorldWeather::wave_cloud_density_at);
 	ClassDB::bind_method(D_METHOD("water_temperature"), &WorldWeather::water_temperature);
 	ClassDB::bind_method(D_METHOD("surface_temperature_at", "position"), &WorldWeather::surface_temperature_at);
+	ClassDB::bind_method(D_METHOD("net_radiation_at", "position", "albedo"), &WorldWeather::net_radiation_at, DEFVAL(0.23f));
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("penman_monteith", "net_radiation", "ground_heat", "wind_2m", "celsius", "humidity", "roughness", "surface_resistance", "pressure_kpa"), &WorldWeather::penman_monteith, DEFVAL(101.3f));
 	ClassDB::bind_method(D_METHOD("ground_height_at", "position"), &WorldWeather::ground_height_at);
 	ClassDB::bind_method(D_METHOD("time_scale"), &WorldWeather::time_scale);
 
@@ -372,6 +397,7 @@ void WorldWeather::_bind_methods() {
 	GDVIRTUAL_BIND(_wave_cloud_density_at, "position");
 	GDVIRTUAL_BIND(_water_temperature);
 	GDVIRTUAL_BIND(_surface_temperature_at, "position");
+	GDVIRTUAL_BIND(_net_radiation_at, "position", "albedo");
 	GDVIRTUAL_BIND(_ground_height_at, "position");
 	GDVIRTUAL_BIND(_time_scale);
 }

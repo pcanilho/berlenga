@@ -90,7 +90,7 @@ layout(push_constant, std430) uniform Params {
 	float local_highlight_contrast;
 	float local_shadow_contrast;
 	float night_luminance; // cd/m2 per unit of the source buffer; 0: no night vision
-	float local_pad;
+	float vignette_tan_half_fov; // tan of the vertical half field of view; 0: no natural vignetting
 }
 params;
 
@@ -866,6 +866,24 @@ vec3 do_fxaa(vec3 color, float exposure, vec2 uv_interp) {
 #endif
 }
 
+// Natural vignetting: the cos^4 law. An image point at field angle theta off the lens axis gets
+// cos^4(theta) of the light of the centre: one cos from the tilt of the light onto the sensor, one from the
+// aperture seen obliquely, and two from the inverse square of the longer path to the off-axis point (Kingslake,
+// "Lens Design Fundamentals" 1978; Smith, "Modern Optical Engineering" 4th ed., 2008, 2.7; Aggarwal, Hua and
+// Ahuja 2001, "On Cosine-fourth and Vignetting Effects in Real Lenses", ICCV). The angle comes from the camera's
+// own projection, tan(theta) = |ndc| tan(half field). Real lenses add mechanical vignetting at wide apertures
+// (gone above about f/4 in Aggarwal's measurements), which is not modelled.
+float natural_vignetting(vec2 p_uv) {
+	if (params.vignette_tan_half_fov <= 0.0) {
+		return 1.0;
+	}
+	vec2 ndc = p_uv * 2.0 - 1.0;
+	float aspect = params.pixel_size.y / params.pixel_size.x; // Width over height.
+	vec2 tan_xy = ndc * params.vignette_tan_half_fov * vec2(aspect, 1.0);
+	float cos2 = 1.0 / (1.0 + dot(tan_xy, tan_xy));
+	return cos2 * cos2;
+}
+
 // From https://alex.vlachos.com/graphics/Alex_Vlachos_Advanced_VR_Rendering_GDC2015.pdf
 // and https://www.shadertoy.com/view/MslGR8 (5th one starting from the bottom)
 // NOTE: `frag_coord` is in pixels (i.e. not normalized UV).
@@ -939,6 +957,10 @@ void main() {
 			color.rgb = apply_glow(color.rgb, glow, params.white);
 		}
 	}
+
+	// The lens' natural falloff toward the corners, on everything the lens images (glow included), before
+	// the tonemap so it acts on light, not on display values.
+	color.rgb *= natural_vignetting(uv_interp);
 
 	// Tonemap to lower dynamic range.
 

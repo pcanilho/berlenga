@@ -82,6 +82,19 @@ bool CameraAttributes::is_night_vision_enabled() const {
 	return night_vision;
 }
 
+// Natural vignetting: a real lens images an off-axis point with less light, by the cos^4 law of the field angle
+// (tonemap.glsl, natural_vignetting()). The angle comes from the camera's own projection, so the falloff follows
+// the field of view. CameraAttributesPhysical turns it on, since it models a real lens.
+void CameraAttributes::set_natural_vignetting(bool p_enabled) {
+	natural_vignetting = p_enabled;
+	RS::get_singleton()->camera_attributes_set_natural_vignetting(camera_attributes, p_enabled);
+	emit_changed();
+}
+
+bool CameraAttributes::is_natural_vignetting_enabled() const {
+	return natural_vignetting;
+}
+
 void CameraAttributes::set_luminance_per_energy(float p_luminance) {
 	luminance_per_energy = MAX(p_luminance, 0.0f);
 	_update_night_vision();
@@ -149,6 +162,8 @@ void CameraAttributes::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_night_vision_enabled"), &CameraAttributes::is_night_vision_enabled);
 	ClassDB::bind_method(D_METHOD("set_luminance_per_energy", "luminance"), &CameraAttributes::set_luminance_per_energy);
 	ClassDB::bind_method(D_METHOD("get_luminance_per_energy"), &CameraAttributes::get_luminance_per_energy);
+	ClassDB::bind_method(D_METHOD("set_natural_vignetting", "enabled"), &CameraAttributes::set_natural_vignetting);
+	ClassDB::bind_method(D_METHOD("is_natural_vignetting_enabled"), &CameraAttributes::is_natural_vignetting_enabled);
 
 	ClassDB::bind_method(D_METHOD("set_auto_exposure_enabled", "enabled"), &CameraAttributes::set_auto_exposure_enabled);
 	ClassDB::bind_method(D_METHOD("is_auto_exposure_enabled"), &CameraAttributes::is_auto_exposure_enabled);
@@ -164,6 +179,7 @@ void CameraAttributes::_bind_methods() {
 	ADD_GROUP("", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "night_vision"), "set_night_vision", "is_night_vision_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "luminance_per_energy", PROPERTY_HINT_RANGE, "0,100000,0.1,or_greater,suffix:cd/m²"), "set_luminance_per_energy", "get_luminance_per_energy");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "natural_vignetting"), "set_natural_vignetting", "is_natural_vignetting_enabled");
 
 	ADD_GROUP("Auto Exposure", "auto_exposure_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_exposure_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_auto_exposure_enabled", "is_auto_exposure_enabled");
@@ -540,6 +556,7 @@ CameraAttributesPhysical::CameraAttributesPhysical() {
 	_update_frustum();
 	set_auto_exposure_min_exposure_value(-8);
 	set_auto_exposure_max_exposure_value(10); // Use a wide range by default to feel more like a real camera.
+	set_natural_vignetting(true); // A real lens: cos^4 falloff toward the corners.
 	notify_property_list_changed();
 }
 

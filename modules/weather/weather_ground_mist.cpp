@@ -29,6 +29,8 @@
 
 #include "weather_map_3d.h"
 
+#include "core/os/os.h"
+
 #include "scene/3d/fog_volume.h"
 #include "scene/resources/environment.h"
 #include "scene/resources/image_texture.h"
@@ -70,32 +72,107 @@ float WeatherMap3D::_ground_mist_effective_amount() const {
 }
 
 // The ground round the camera on a grid (WorldGround.height_at, else the terrain the weather sees, else the map's
-// ground), and each texel's hollow: how far it lies under the mean of the ground about 30 m round it.
+// ground), and each texel's hollow: how far it lies under the mean of the ground about 30 m round it. Over lakes and
+// deep pools the mist lies on the water (steam fog over the warmer water, and the cold air draining down the same
+// valleys); not on the sea, whose surface does not cool through the night (a sea fog is advected, not this). Rivers
+// need no water query: their channels are hollows and the mist stands deeper over them than their water.
+// The bake runs a few rows a frame into a second grid (the water queries cost about 16 us each, a 512 x 512 grid of
+// them seconds) and takes over when done; only the first one runs at once.
 void WeatherMap3D::_bake_ground_mist(const Vector3 &p_at, float p_radius) {
+	GroundMistBake &bk = ground_mist_bake;
 	const int n = GROUND_MIST_N;
-	ground_mist_step = 2.0f * p_radius / (n - 1);
-	ground_mist_origin = Vector2(p_at.x, p_at.z) - Vector2(p_radius, p_radius);
-	LocalVector<float> g;
-	g.resize(n * n);
+	bk.active = true;
+	bk.step = 2.0f * p_radius / (n - 1);
+	bk.origin = Vector2(p_at.x, p_at.z) - Vector2(p_radius, p_radius);
+	bk.at_y = p_at.y;
+	bk.row = -GROUND_MIST_WATER_N; // the coarse water rows first
+	bk.lo = 1e30f;
+	bk.hi = -1e30f;
+	bk.g.resize(n * n);
+	bk.lake.resize(GROUND_MIST_WATER_N * GROUND_MIST_WATER_N);
+	// The first bake runs at once, so without the water (a few hundred milliseconds of queries; the terrain's sea may
+	// not be known yet either); a second one with it follows over the next frames.
+	bk.water = ground_mist_texture.is_valid();
+}
+
+bool WeatherMap3D::_step_ground_mist_bake(uint64_t p_budget_usec) {
+	GroundMistBake &bk = ground_mist_bake;
+	if (!bk.active) {
+		return false;
+	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	const int n = GROUND_MIST_N;
+	const int cn = GROUND_MIST_WATER_N;
+	const int per = n / cn; // texels a coarse water cell
 	const WorldGround *wg = WorldContracts::ground();
 	const bool contract = wg && (wg->has_provider() || wg->get_script_instance());
-	float lo = 1e30f;
-	float hi = -1e30f;
-	for (int z = 0; z < n; z++) {
-		for (int x = 0; x < n; x++) {
-			const Vector3 p(ground_mist_origin.x + x * ground_mist_step, p_at.y + 50.0f, ground_mist_origin.y + z * ground_mist_step);
-			float y = contract ? wg->height_at(p) : (terrain_wind.valid ? get_terrain_ground_at(p) : ground_height);
-			if (!Math::is_finite(y)) {
-				y = ground_height;
+	const WorldWater *ww = bk.water ? WorldContracts::water() : nullptr;
+	if (ww && !ww->has_provider()) {
+		ww = nullptr;
+	}
+	const float sea = terrain_wind.valid && terrain_wind.floor > -1.0e8f ? terrain_wind.floor : -Math::INF;
+	auto ground = [&](float p_x, float p_z) {
+		const Vector3 p(p_x, bk.at_y + 50.0f, p_z);
+		float y = contract ? wg->height_at(p) : (terrain_wind.valid ? get_terrain_ground_at(p) : ground_height);
+		return Math::is_finite(y) ? y : ground_height;
+	};
+	auto water = [&](float p_x, float p_y, float p_z) {
+		const float wy = ww->height_at(Vector3(p_x, p_y + 0.5f, p_z));
+		return Math::is_finite(wy) && wy > p_y && wy > sea + 0.5f ? wy : -Math::INF;
+	};
+	while (bk.row < n) {
+		if (bk.row < 0) {
+			// A coarse row: water over 2 m deep at the cell's centre marks a lake (or a deep pool).
+			const int cz = bk.row + cn;
+			for (int cx = 0; cx < cn; cx++) {
+				bool lake = false;
+				if (ww) {
+					const float x = bk.origin.x + (cx * per + 0.5f * per) * bk.step;
+					const float z = bk.origin.y + (cz * per + 0.5f * per) * bk.step;
+					const float y = ground(x, z);
+					lake = water(x, y, z) > y + 2.0f;
+				}
+				bk.lake[cz * cn + cx] = lake ? 1 : 0;
 			}
-			g[z * n + x] = y;
-			lo = MIN(lo, y);
-			hi = MAX(hi, y);
+		} else {
+			const int z = bk.row;
+			const int cz = z / per;
+			for (int x = 0; x < n; x++) {
+				const float px = bk.origin.x + x * bk.step;
+				const float pz = bk.origin.y + z * bk.step;
+				float y = ground(px, pz);
+				if (ww) {
+					// Each texel by its own query only in and next to a lake's cells.
+					const int cx = x / per;
+					bool near = false;
+					for (int dz = -1; dz <= 1 && !near; dz++) {
+						for (int dx = -1; dx <= 1 && !near; dx++) {
+							const int ax = cx + dx, az = cz + dz;
+							near = ax >= 0 && az >= 0 && ax < cn && az < cn && bk.lake[az * cn + ax];
+						}
+					}
+					if (near) {
+						y = MAX(y, water(px, y, pz));
+					}
+				}
+				bk.g[z * n + x] = y;
+				bk.lo = MIN(bk.lo, y);
+				bk.hi = MAX(bk.hi, y);
+			}
+		}
+		bk.row++;
+		if (bk.row < n && OS::get_singleton()->get_ticks_usec() - t0 > p_budget_usec) {
+			return false;
 		}
 	}
-	ground_mist_lo = lo;
-	ground_mist_hi = hi;
-	// Box mean by a summed-area table.
+	// Done: the hollows (box mean by a summed-area table) and the texture.
+	bk.active = false;
+	ground_mist_watered = bk.water;
+	ground_mist_step = bk.step;
+	ground_mist_origin = bk.origin;
+	ground_mist_lo = bk.lo;
+	ground_mist_hi = bk.hi;
+	const LocalVector<float> &g = bk.g;
 	const int k = MAX(1, int(Math::round(30.0f / ground_mist_step)));
 	LocalVector<double> sat;
 	sat.resize((n + 1) * (n + 1));
@@ -119,10 +196,18 @@ void WeatherMap3D::_bake_ground_mist(const Vector3 &p_at, float p_radius) {
 			const float mean = float(sum / double((x1 - x0) * (z1 - z0)));
 			const int i = z * n + x;
 			const float hollow = MAX(mean - g[i], 0.0f);
+			// The cold air drains off slopes as a katabatic flow (a metre or two a second) and pools on the flat and
+			// in the hollows (Whiteman 2000), where the air is still enough for fog (Price 2019): the layer thins
+			// from 6 to 19 degrees (a grade of 0.1 to 0.35; no measured fog-slope limit found, the drainage onset).
+			const float gx = (g[z * n + MIN(x + 1, n - 1)] - g[z * n + MAX(x - 1, 0)]) / (float(MIN(x + 1, n - 1) - MAX(x - 1, 0)) * ground_mist_step);
+			const float gz = (g[MIN(z + 1, n - 1) * n + x] - g[MAX(z - 1, 0) * n + x]) / (float(MIN(z + 1, n - 1) - MAX(z - 1, 0)) * ground_mist_step);
+			const float flat = 1.0f - Math::smoothstep(0.1f, 0.35f, Math::sqrt(gx * gx + gz * gz));
+			// The depth's factor: half as much again per metre of hollow (to four times), on the flat.
+			const float factor = (1.0f + 0.5f * MIN(hollow, 6.0f)) * flat;
 			ground_mist_ground[i * 2 + 0] = g[i];
-			ground_mist_ground[i * 2 + 1] = hollow;
+			ground_mist_ground[i * 2 + 1] = factor;
 			b[i * 2 + 0] = g[i];
-			b[i * 2 + 1] = hollow;
+			b[i * 2 + 1] = factor;
 		}
 	}
 	Ref<Image> img = Image::create_from_data(n, n, false, Image::FORMAT_RGF, bytes);
@@ -131,17 +216,18 @@ void WeatherMap3D::_bake_ground_mist(const Vector3 &p_at, float p_radius) {
 	} else {
 		ground_mist_texture = ImageTexture::create_from_image(img);
 	}
+	return true;
 }
 
 Vector2 WeatherMap3D::_ground_mist_ground_at(const Vector3 &p_position) const {
 	const int n = GROUND_MIST_N;
 	if (ground_mist_ground.size() != uint32_t(n * n * 2) || ground_mist_step <= 0.0f) {
-		return Vector2(terrain_wind.valid ? get_terrain_ground_at(p_position) : ground_height, 0.0f);
+		return Vector2(terrain_wind.valid ? get_terrain_ground_at(p_position) : ground_height, 1.0f);
 	}
 	const float fx = (p_position.x - ground_mist_origin.x) / ground_mist_step;
 	const float fz = (p_position.z - ground_mist_origin.y) / ground_mist_step;
 	if (fx < 0.0f || fz < 0.0f || fx > float(n - 1) || fz > float(n - 1)) {
-		return Vector2(terrain_wind.valid ? get_terrain_ground_at(p_position) : ground_height, 0.0f);
+		return Vector2(terrain_wind.valid ? get_terrain_ground_at(p_position) : ground_height, 1.0f);
 	}
 	const int x0 = MIN(int(fx), n - 2);
 	const int z0 = MIN(int(fz), n - 2);
@@ -157,15 +243,14 @@ Vector2 WeatherMap3D::_ground_mist_ground_at(const Vector3 &p_position) const {
 	return r;
 }
 
-// The mean top: the depth on the flat, half as much again per metre of hollow (to four times), the amount's square
+// The mean top: the depth times the grid's factor (hollows and slopes, _step_ground_mist_bake), the amount's square
 // root (a forming mist deepens and thickens together).
 float WeatherMap3D::get_ground_mist_depth_at(Vector3 p_position) const {
 	const float amount = _ground_mist_effective_amount();
 	if (amount <= 0.0f) {
 		return 0.0f;
 	}
-	const float hollow = _ground_mist_ground_at(p_position).y;
-	return ground_mist_depth * Math::sqrt(amount) * (1.0f + 0.5f * MIN(hollow, 6.0f));
+	return ground_mist_depth * Math::sqrt(amount) * _ground_mist_ground_at(p_position).y;
 }
 
 float WeatherMap3D::get_ground_mist_at(Vector3 p_position) const {
@@ -174,7 +259,7 @@ float WeatherMap3D::get_ground_mist_at(Vector3 p_position) const {
 		return 0.0f;
 	}
 	const Vector2 gh = _ground_mist_ground_at(p_position);
-	const float top = ground_mist_depth * Math::sqrt(amount) * (1.0f + 0.5f * MIN(gh.y, 6.0f));
+	const float top = ground_mist_depth * Math::sqrt(amount) * gh.y;
 	const float soft = 0.15f + 0.25f * top;
 	const float above = p_position.y - gh.x;
 	if (above < -1.0f) {
@@ -199,7 +284,7 @@ uniform vec2 meander;
 uniform float evolve;
 uniform vec2 wind_dir = vec2(1.0, 0.0);
 uniform float wisps;
-uniform vec3 ms_light;
+uniform float ms_gain = 1.0;
 uniform vec4 near_field; // a near-field mist (VegetationMist3D's fluid): centre x, z, radius; z 0: none
 uniform sampler2D valley_map : filter_linear, repeat_disable; // the valley fog: its top and depth per map cell
 uniform vec4 valley_rect;
@@ -236,10 +321,19 @@ void fog() {
 	// off it; each evolves over a time that grows with its size (2 min, 40 s). Lognormal, cut at 0.4 of its mean so
 	// about a third of the ground lies clear between banks (patches, BCFG), scaled back to mean 1 (both constants
 	// fitted over this noise: log mean 0.526, mean of the cut 0.664).
+	// The edges fray at the smaller scales the stable layer carries (its submeso motions reach down to about 10 m, its
+	// turbulence below): the banks' outline is warped by up to 8 m at 15 m and roughened by a third octave at 6 m,
+	// the octaves' weights keeping the field's variance (so the two constants above still hold).
 	vec2 q = p.xz - drift;
-	float n = mist_noise(vec3(q / 60.0, evolve / 120.0)) * 0.65 + mist_noise(vec3((q - meander) / 20.0, evolve / 40.0 + 7.3)) * 0.35;
+	vec2 qw = q - meander + 8.0 * vec2(mist_noise(vec3(q / 15.0, evolve / 30.0 + 3.1)) - 0.5, mist_noise(vec3(q / 15.0 + 17.7, evolve / 30.0 + 5.9)) - 0.5) * 2.0;
+	float n = 0.5 + 0.644 * (mist_noise(vec3(q / 60.0, evolve / 120.0)) - 0.5) + 0.322 * (mist_noise(vec3(qw / 20.0, evolve / 40.0 + 7.3)) - 0.5) + 0.161 * (mist_noise(vec3(qw / 6.0, evolve / 12.0 + 2.2)) - 0.5);
 	float bank = max(exp(1.3 * 0.9 * (n - 0.5) * 6.0 - 0.526) - 0.4, 0.0) / 0.664;
-	float top = depth * (1.0 + 0.5 * min(gh.y, 6.0)) * bank;
+	// The lognormal sets where the mist lies, not how high: a shallow fog lies under the surface inversion that
+	// cooled it (Stull 1988), so a bank is flat topped (no measured profile of bank tops found), rising over its edge
+	// (bank 0 to 0.8) to 0.75 of its depth and to 1.25 where the field is four times its mean; 0.452 keeps the mean
+	// depth. The field's tail reaches 8 times its mean (99th percentile): cones the froxels hid and the per-pixel march
+	// showed. Constants checked in numpy over this noise.
+	float top = depth * gh.y * smoothstep(0.0, 0.8, bank) * (0.75 + 0.5 * clamp(bank / 4.0, 0.0, 1.0)) / 0.452;
 	float soft = 0.15 + 0.25 * top;
 	float body = (1.0 - smoothstep(top - soft, top + soft, above)) * smoothstep(0.0, 0.3, top);
 	// Wisps: tendrils about 6 m along the wind and 1.5 m across, rising off the top and thinning as they go.
@@ -260,10 +354,10 @@ void fog() {
 		e *= 1.0 - smoothstep(2.0, 6.0, texture(valley_map, vuv).g);
 	}
 	DENSITY = density * (body + wisp) * e * step(-1.0, above);
-	ALBEDO = vec3(1.0);
-	// The light scattered many times inside (optical depths of a few), as the valley fog adds it. The froxel pass
-	// multiplies EMISSION by DENSITY itself.
-	EMISSION = ms_light;
+	// Droplets scatter white (single-scatter albedo near 1). The light scattered many times inside (optical depths of a
+	// few) is the froxel's own light (sun through its shadows, sky, GI) carried on by further octaves, as the valley fog
+	// adds it: a gain on the albedo, so it can never outshine what lights it.
+	ALBEDO = vec3(1.0 + ms_gain);
 }
 )";
 
@@ -279,9 +373,12 @@ void WeatherMap3D::_apply_ground_mist(bool p_active, const Vector3 &p_at, float 
 	{
 		const float baked = ground_mist_step * 0.5f * (GROUND_MIST_N - 1);
 		const Vector2 baked_centre = ground_mist_origin + Vector2(baked, baked);
-		if (ground_mist_texture.is_null() || Math::abs(baked - radius) > 0.1f * radius || Vector2(p_at.x, p_at.z).distance_to(baked_centre) > 0.125f * radius) {
+		const bool first = ground_mist_texture.is_null();
+		if (!ground_mist_bake.active && (first || !ground_mist_watered || Math::abs(baked - radius) > 0.1f * radius || Vector2(p_at.x, p_at.z).distance_to(baked_centre) > 0.125f * radius)) {
 			_bake_ground_mist(p_at, radius);
 		}
+		// The first bake at once (nothing to draw yet), then about 2 ms a frame.
+		_step_ground_mist_bake(first ? UINT64_MAX : 2000);
 	}
 	const Vector2 baked_centre = ground_mist_origin + Vector2(0.5f, 0.5f) * ground_mist_step * (GROUND_MIST_N - 1);
 	if (!ground_mist_volume) {
@@ -331,15 +428,12 @@ void WeatherMap3D::_apply_ground_mist(bool p_active, const Vector3 &p_at, float 
 		m->set_shader_parameter("valley_map", valley_fog_texture);
 		m->set_shader_parameter("valley_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y));
 	}
-	{
-		const float sun = sun_known ? MAX(cur_sun_sine, 0.0f) * (1.0f - 0.8f * cur_cloud_cover) : 0.3f;
-		const float ms = valley_fog_multiple_scatter * (0.2f + 1.5f * sun);
-		m->set_shader_parameter("ms_light", Vector3(ms, ms, ms * 1.04f));
-	}
+	m->set_shader_parameter("ms_gain", valley_fog_multiple_scatter * VALLEY_FOG_MS_OCTAVES);
 	// From under the lowest ground to the deepest bank's wisps over the highest.
 	const float bottom = ground_mist_lo - 2.0f;
 	const float top = ground_mist_hi + ground_mist_depth * 4.0f * 3.0f * 2.5f + 2.0f;
 	const Vector2 c = ground_mist_origin + Vector2(0.5f * span, 0.5f * span);
 	ground_mist_volume->set_size(Vector3(span, top - bottom, span));
+	ground_mist_volume->set_pixel_distance(ground_mist_pixel_distance);
 	ground_mist_volume->set_global_position(Vector3(c.x, 0.5f * (bottom + top), c.y));
 }

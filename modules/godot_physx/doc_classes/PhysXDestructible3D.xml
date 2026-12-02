@@ -127,6 +127,9 @@
 		<member name="anchor" type="int" setter="set_anchor" getter="get_anchor" enum="PhysXDestructible3D.Anchor" default="0">
 			Only used when [member dynamic] is [code]false[/code]: which of the remaining pieces stay in place once the object breaks. Single-chunk debris always falls. A piece counts as held when one of its chunks touches a held outer face of the intact mesh's bounds, in the node's local axes (left/right is -X/+X, bottom/top is -Y/+Y, back is -Z; the front never holds, the back only with [constant ANCHOR_BACK]). A piece that loses every held face falls, keeping its pose and velocity. See [enum Anchor].
 		</member>
+		<member name="anchored_chunks" type="PackedInt32Array" setter="set_anchored_chunks" getter="get_anchored_chunks" default="PackedInt32Array()">
+			Asset chunk indices held by the world whatever [member anchor] says, such as the chunks of a rock ledge that sit inside the hillside. A piece that carries one of them, or a chunk cut from one, stays static where it lay when the object breaks, and such a chunk broken off alone stays too (no shatter kick). Only pieces that carry none of them fall. Indices are those [method get_piece_chunks] returns.
+		</member>
 		<member name="asset_path" type="String" setter="set_asset_path" getter="get_asset_path" default="&quot;&quot;">
 			Legacy loading path: a [code].asset[/code] file (raw [code]NvBlastAsset[/code] bytes), paired with [member chunks_path]. Prefer [member blast_asset] for anything authored through the in-editor fracture dialog; this remains only for assets authored before [PhysXBlastAsset] existed as a real [Resource] type.
 		</member>
@@ -197,7 +200,7 @@
 			Mesh LOD selection bias for every piece, the same as [member GeometryInstance3D.lod_bias]. Higher values keep more detail at a distance.
 		</member>
 		<member name="max_depenetration_velocity" type="float" setter="set_max_depenetration_velocity" getter="get_max_depenetration_velocity" default="3.0">
-			How fast, in m/s, the PhysX engine may push this destructible's pieces out of an overlap. Pieces split at a break start touching, and with no cap they were thrown apart at tens of m/s, through the ground. [code]0[/code] leaves it to [member ProjectSettings.physics/physx_3d/simulation/max_depenetration_velocity] (uncapped by default). Other physics engines ignore it.
+			How fast, in m/s, the physics engine may push this destructible's pieces out of an overlap. Pieces split at a break start touching, and with no cap they were thrown apart at tens of m/s, through the ground. Under PhysX, [code]0[/code] leaves it to [member ProjectSettings.physics/physx_3d/simulation/max_depenetration_velocity] (uncapped by default). Godot Physics honours it too ([code]0[/code] uncapped); other physics engines ignore it.
 		</member>
 		<member name="mass" type="float" setter="set_mass" getter="get_mass" default="1.0">
 			The whole intact object's mass, same meaning as [member RigidBody3D.mass]. Read-only while [member auto_mass] is on (see its own note). Once fractured, each piece gets a share of this proportional to its own volume -- a large remaining chunk and a tiny sliver don't get the same weight.

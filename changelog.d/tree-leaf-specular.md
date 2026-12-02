@@ -1,0 +1,1 @@
+- Trees: broadleaf leaves reflect as a measured leaf cuticle does (specular 0.5), a faint sky sheen on the canopy.

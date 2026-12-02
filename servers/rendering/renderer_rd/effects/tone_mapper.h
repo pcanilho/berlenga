@@ -127,7 +127,7 @@ private:
 		float local_highlight_contrast; //  4 - 116
 		float local_shadow_contrast; //  4 - 120
 		float night_luminance; //  4 - 124 (cd/m2 per buffer unit; 0: no night vision)
-		float local_pad; //  4 - 128
+		float vignette_tan_half_fov; //  4 - 128 (tan of the vertical half field of view; 0: no natural vignetting)
 	};
 
 	struct TonemapPushConstantMobile {
@@ -191,6 +191,7 @@ public:
 		RID exposure_texture;
 		float luminance_multiplier = 1.0;
 		float night_luminance = 0.0f; // cd/m2 per unit of the source buffer; 0: no night vision
+		float vignette_tan_half_fov = 0.0f; // tan of the vertical half field of view; 0: no natural vignetting
 
 		// Local exposure (needs auto exposure): bilateral grid from Luminance::local_exposure_grid().
 		bool use_local_exposure = false;
