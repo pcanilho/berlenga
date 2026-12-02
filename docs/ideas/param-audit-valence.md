@@ -92,3 +92,32 @@ What is measured and constrains the young ring:
 Ours spreads the measured 0.8 s height back in time as 1/sqrt(front x width) (energy kept in a widening ring) but
 caps it at 3x, which is not measured. A derived alternative: drop the cap and hold the 2% energy from the crown
 collapse (about 0.1 s) on. That is physics from measured inputs, not a measurement of the young ring.
+
+## The leading ripples (2 Dec, Paulo picked "Derive the leading ripples")
+
+The ring is now derived rather than a fixed Gaussian packet: the Cauchy-Poisson problem on deep water with surface
+tension (Lamb 1932 sec. 255; Le Mehaute 1988 for drops), omega^2 = g k + (sigma/rho) k^3, viscosity 2 nu k^2. The
+source is a sunk crater, a Gaussian at rest. Its radius is the one input not measured directly; it is fitted to
+Craeye et al. 1999's ring at 0.8 s by the exact Hankel integral (scratch scripts cp.py / fit.py):
+
+| crater radius | ring wavenumber | ring width (2 sd) |
+|---|---|---|
+| 4 mm | 0.25 /mm | 5.6 cm |
+| **5 mm** | **0.20 /mm** | **4.8 cm** |
+| 6 mm | 0.18 /mm | 4.6 cm |
+| measured | 0.2 /mm | about 6 cm |
+
+What follows from it, with nothing tuned:
+- The crest group rides the minimum group speed, 0.178 m/s at k 144 /m. That is why Craeye found the same
+  wavenumber for both drop sizes.
+- Ahead of it run capillary ripples, shorter and faster towards the front (1 to 2 cm), as tall as the main crest at
+  first and losing to viscosity (2 nu k^2, 3 to 9 /s). The train gains crests with time and distance (Le Mehaute).
+- Height is anchored to the measured 0.1 mm at 0.8 s. The energy that implies is 0.9% of a 2.8 mm drop's kinetic
+  energy, against Craeye's "about 2%": the same order, so both measurements hold.
+- The shader evaluates it in closed form within 10% (rms) of the exact integral from 0.2 to 1.6 s: an Airy function
+  at the caustic of minimum group speed (uniform asymptotics), blending into stationary phase on the capillary branch
+  (Newton's method for c_g(k) = r/t). The ring's slope-squared integral for the roughness split is 0.0425 (was
+  0.0247), so rain dulls distant water 1.7x more.
+Not modelled (no data): the long gravity waves the crater also sends (heights under a tenth of the ring's, slopes
+negligible), the crown and stalk as separate sources (Craeye's 25 mm leading wave), and non-linear effects before
+0.1 s.
