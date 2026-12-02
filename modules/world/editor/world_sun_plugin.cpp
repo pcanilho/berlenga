@@ -105,8 +105,20 @@ bool WorldSunPlugin::_aim(Camera3D *p_camera, const Vector2 &p_screen, bool p_be
 		Node *weather = _weather();
 		if (weather && weather->has_method("find_sun_behind_cloud")) {
 			const Vector2 at = view_angles(view, to_sun);
-			const Vector2 found = weather->call("find_sun_behind_cloud", p_camera->get_global_position(), view, Vector2(at.x - 12.0f, at.x + 12.0f), Vector2(MAX(at.y - 8.0f, 1.0f), at.y + 8.0f));
-			to_sun = sun_from_view(view, found.x, found.y);
+			const Vector3 eye = p_camera->get_global_position();
+			const Vector2 found = weather->call("find_sun_behind_cloud", eye, view, Vector2(at.x - 12.0f, at.x + 12.0f), Vector2(MAX(at.y - 8.0f, 1.0f), at.y + 8.0f));
+			const Vector3 cloud_dir = sun_from_view(view, found.x, found.y);
+			// The cover where a ray towards the sun meets the cloud base, as the query reads it.
+			const float rise = MAX(float(weather->call("get_cloud_base_now")) - float(eye.y), 1.0f);
+			auto cover = [&](const Vector3 &p_dir) -> float {
+				const Vector3 flat = Vector3(p_dir.x, 0.0f, p_dir.z).normalized();
+				const float run = rise / Math::tan(Math::asin(CLAMP(float(p_dir.y), 0.01f, 1.0f)));
+				return weather->call("get_cloud_cover_at", eye + flat * run);
+			};
+			// No thicker cloud near there (a clear sky): the sun stays where pointed.
+			if (cover(cloud_dir) > cover(to_sun) + 0.01f) {
+				to_sun = cloud_dir;
+			}
 		} else if (!warned_query) {
 			warned_query = true;
 			WARN_PRINT("Point Sun: no WeatherMap3D with find_sun_behind_cloud in the scene; the sun goes where pointed.");
