@@ -20,6 +20,8 @@ extends Node3D
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
 #   --rockfall=auto|x,z[,r]  a live PhysX rockfall with its dust where the camera looks (see _rockfall_cam)
+#   --rockfall-pick=ledge|block|ledge,block  with --rockfall=x,z,r: the biggest such cliff stone within r (the same each run)
+#   --rockfall-trace  with --rockfall: every 0.1 s the pieces, their speed, height over the ground and place in the frame
 #   --view=wide|lake|lakewater|valley|fall|beach|peak|alpine|treeline|meadow|gully   camera (default wide; lakewater: low over the lake;
 #                         valley: from behind the high lake down to the clearing; treeline: the clearing's edge)
 #   --strike[=1] [--strike-x= --strike-z=]   force a lightning strike just before the frame is saved
@@ -10584,6 +10586,110 @@ func _prim_report() -> void:
 # rockfall dust) where the camera's centre ray meets the ground (auto, radius --rockfall-radius 60 m) or at x,z; then
 # --rockfall-wait (2.5) s of physics steps, so the blocks are mid-fall in their dust, and the physics is frozen there
 # (--rockfall-freeze=0 lets it run on through the shot frames).
+var _rf_samples := []
+
+
+# --rockfall-trace: side-on cameras 50 to 100 m from the fall that see every traced centre over the ground and frame
+# them in the middle 80% of a 16:9 shot, by the heights here and the camera's own projection.
+func _rockfall_suggest() -> void:
+	if _rf_samples.is_empty():
+		return
+	var lo := Vector3(INF, INF, INF)
+	var hi := -lo
+	var first: Vector3 = _rf_samples[0][1]
+	var heavy := Vector3()
+	var hm := 0.0
+	for smp in _rf_samples:
+		lo = lo.min(smp[1])
+		hi = hi.max(smp[1])
+	for smp in _rf_samples.slice(_rf_samples.size() - 8):
+		heavy += smp[1] * float(smp[2])
+		hm += float(smp[2])
+	var last := heavy / maxf(hm, 1.0)
+	var mid := (lo + hi) * 0.5
+	var fall := Vector3(last.x - first.x, 0, last.z - first.z)
+	if fall.length() < 0.5:
+		fall = Vector3(1, 0, 0)
+	var side := Vector3(-fall.z, 0, fall.x).normalized()
+	_log("rockfall path: from %s to %s, box %s to %s" % [first, last, lo, hi])
+	# The shot's moment: the last second traced (the frozen frame) and where the block started.
+	var t_end: float = _rf_samples[_rf_samples.size() - 1][0]
+	var shot := [_rf_samples[0]]
+	for smp in _rf_samples:
+		if float(smp[0]) >= t_end - 1.0:
+			shot.append(smp)
+	lo = Vector3(INF, INF, INF)
+	hi = -lo
+	for smp in shot:
+		lo = lo.min(smp[1])
+		hi = hi.max(smp[1])
+	mid = (lo + hi) * 0.5
+	var cam := Camera3D.new()
+	add_child(cam)
+	cam.fov = float(args.get("fov", "60"))
+	var found := 0
+	var why := {"behind": 0, "frame": 0, "ground": 0}
+	for dist in [60.0, 75.0, 90.0, 50.0, 100.0]:
+		for sgn in [1.0, -1.0]:
+			for lift in [5.0, 15.0, 30.0, 50.0]:
+				for yaw in [0.0, 0.35, -0.35, 0.7, -0.7]:
+					var dir: Vector3 = side.rotated(Vector3.UP, yaw) * sgn
+					var o: Vector3 = mid + dir * dist
+					o.y = maxf(height_at(o.x, o.z) + 2.0, mid.y) + lift
+					cam.global_position = o
+					cam.look_at(mid)
+					var ok := true
+					for smp in shot:
+						var q: Vector3 = smp[1]
+						if cam.is_position_behind(q):
+							ok = false
+							why["behind"] += 1
+							break
+						var f := cam.unproject_position(q) / get_viewport().get_visible_rect().size
+						# (Projection at the viewport's own size; the frame shares its 16:9 shape.)
+						if f.x < 0.1 or f.x > 0.9 or f.y < 0.1 or f.y > 0.9:
+							ok = false
+							why["frame"] += 1
+							break
+						for k in range(1, 48):
+							var w: Vector3 = o.lerp(q, float(k) / 48.0)
+							if w.y < height_at(w.x, w.z) + 0.5:
+								ok = false
+								why["ground"] += 1
+								break
+						if not ok:
+							break
+					if ok and found < 6:
+						found += 1
+						_log("rockfall camera: --cam=%.1f,%.1f,%.1f --look=%.1f,%.1f,%.1f (%.0f m out, %.0f m over the ground)" % [o.x, o.y, o.z, mid.x, mid.y, mid.z, dist, o.y - height_at(o.x, o.z)])
+	if found == 0:
+		_log("rockfall camera: none 50 to 100 m out sees the start and the last second (%s)" % str(why))
+	cam.queue_free()
+
+
+func _rockfall_trace(n: Node, step: int) -> void:
+	var c := get_viewport().get_camera_3d()
+	var vs := get_viewport().get_visible_rect().size
+	var line := "  t %.2f s:" % (float(step) / Engine.physics_ticks_per_second)
+	for i in n.get_piece_count():
+		var q: Vector3 = n.get_piece_center(i)
+		var v: Vector3 = n.get_piece_linear_velocity(i)
+		var sx := Vector2(-1, -1)
+		var seen := "behind"
+		if c and not c.is_position_behind(q):
+			sx = c.unproject_position(q) / vs
+			seen = "seen"
+			var o := c.global_position
+			for k in range(1, 64):
+				var w := o.lerp(q, float(k) / 64.0)
+				if w.y < height_at(w.x, w.z):
+					seen = "hidden by ground %.0f m out" % o.distance_to(w)
+					break
+		_rf_samples.append([float(step) / Engine.physics_ticks_per_second, q, n.get_piece_mass(i)])
+		line += "\n    piece %d %.0f kg at %s, %.1f m/s, %.1f m over the ground, frame %.2f,%.2f %s" % [i, n.get_piece_mass(i), q, v.length(), q.y - height_at(q.x, q.z), sx.x, sx.y, seen]
+	_log(line)
+
+
 func _rockfall_cam() -> void:
 	var spec := String(args["rockfall"])
 	var r := _arg_num("rockfall-radius", 60.0)
@@ -10608,16 +10714,51 @@ func _rockfall_cam() -> void:
 	if not p.is_finite() or rocks == null or not rocks.has_method("trigger_rockfall"):
 		_log("rockfall: no target or no RockField3D.trigger_rockfall (%s)" % str(p))
 		return
-	var n: Node = rocks.trigger_rockfall(p, r)
-	if n == null:
-		n = rocks.trigger_rockfall(p, r * 3.0)
-		r *= 3.0
+	var n: Node = null
+	# --rockfall-pick=ledge|block: the biggest cliff stone of that kind within the radius, tried biggest first (the
+	# field picks at random among all within it, so the same arguments loosed a different block each run).
+	var pick := String(args.get("rockfall-pick", ""))
+	if pick != "":
+		var stones := rocks.get_stones(RockField3D.LAYER_CLIFF, Rect2(p.x - r, p.z - r, 2.0 * r, 2.0 * r))
+		for kind in pick.split(","):
+			var want := RockGenerator.FAMILY_LEDGE if kind == "ledge" else -1
+			var cands := []
+			for st in stones:
+				var sp: Vector3 = st["position"]
+				var fam := int(st["family"])
+				if Vector2(sp.x - p.x, sp.z - p.z).length() <= r and ((want < 0 and fam != RockGenerator.FAMILY_LEDGE) or fam == want):
+					cands.append(st)
+			cands.sort_custom(func(a, b): return float(a["scale"]) > float(b["scale"]))
+			var tried := 0
+			for st in cands.slice(0, 20):
+				tried += 1
+				n = rocks.trigger_rockfall(st["position"], 0.3)
+				if n != null:
+					_log("rockfall pick: %s family %d at %s, scale %.2f (%d candidates, %d tried)" % [kind, int(st["family"]), st["position"], float(st["scale"]), cands.size(), tried])
+					break
+			if n != null:
+				break
+			_log("rockfall pick: no %s loosed (%d candidates of %d cliff stones within %.0f m, %d tried)" % [kind, cands.size(), stones.size(), r, tried])
+	else:
+		n = rocks.trigger_rockfall(p, r)
+		if n == null:
+			n = rocks.trigger_rockfall(p, r * 3.0)
+			r *= 3.0
 	_log("rockfall at %s radius %.0f m: %s" % [str(p), r, str(n)])
 	if n == null:
 		return
 	var steps := int(_arg_num("rockfall-wait", 2.5) * Engine.physics_ticks_per_second)
+	# --rockfall-trace: every 6th step, the pieces' centres, their speeds, the ground under them and (with the shot's
+	# camera) where they fall in the frame and whether the ground hides them from it, to choose a camera and a wait.
+	var trace := args.has("rockfall-trace")
+	if trace:
+		_log("rockfall: library %s, %d pieces" % [str(n.get_meta("rock_library", "?")), n.get_piece_count()])
 	for i in steps:
 		await get_tree().physics_frame
+		if trace and (i % 6 == 5 or i == steps - 1):
+			_rockfall_trace(n, i + 1)
+	if trace:
+		_rockfall_suggest()
 	if args.get("rockfall-freeze", "1") != "0":
 		PhysicsServer3D.set_active(false)
 	_log("rockfall: %d physics steps run, physics %s" % [steps, "frozen" if args.get("rockfall-freeze", "1") != "0" else "running"])
