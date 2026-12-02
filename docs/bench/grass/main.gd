@@ -294,11 +294,12 @@ static func height(x: float, z: float) -> float:
 		return bed + 1.1 * smoothstep(1.5, 4.5, d) + 0.05 * maxf(d - 4.5, 0.0) + 0.25 * sin(x * 0.08) * cos(z * 0.06) * smoothstep(4.0, 10.0, d)
 	var h := 0.6 * sin(x * 0.08) * cos(z * 0.06) + 0.4 * sin((x + z) * 0.05) + 0.02 * (x * x + (z + 12.0) * (z + 12.0)) / 40.0 - 0.6
 	if bamboo_rise:
-		# The bamboo shot's meadow rising to the right, past the groves' map (the shot's eye stands at its +x edge
-		# looking along -z): in the clip (frame r0330) the sward's skyline climbs 3.5 degrees from the frame's centre to
-		# its right edge, 22 degrees out; the bench's own bowl gives 1.1. A swell from x 52 to 100 m (its shape drawn),
-		# 5.2 m high, solved for the 3.5 degrees along the eye's rays out to the ground's end.
-		h += 5.2 * smoothstep(52.0, 100.0, x)
+		# The bamboo shot's meadow rising to the right (the shot's eye stands at the groves' map's +x edge looking
+		# along -z): in the clip (frame r0330) the sward's skyline climbs about evenly, 3.5 degrees from the frame's
+		# centre to its right edge, 22 degrees out; the bench's own bowl gives 1.1, its rise 100 m off. A swell from
+		# x 49 to 70 m (its shape drawn), 3.6 m high, solved for the 3.5 degrees from the 0.35 m lens with the rise
+		# 50 to 90 m off: the meadow itself climbs across the right half, not a far hill at the edge (Paulo, 2 Dec).
+		h += 3.6 * smoothstep(49.0, 70.0, x)
 	return h
 
 # Clips step a fixed time a frame. Shader TIME, wind and physics follow the wall clock otherwise, and a cloud
@@ -617,6 +618,10 @@ func _ready() -> void:
 		far_mem0 = OS.get_static_memory_usage()
 	add_child(grass)
 	grass.data_map = grass.get_path_to(dm)
+	if bamboo_shot and GROUND > SIZE:
+		# The sward runs on over the ground past the groves' map (the meadow rising on the right is sward, not bare
+		# ground): its own map over the whole ground, at the plants' 0.5 m cells, baked with the plants' at frame 2.
+		grass.data_map = grass.get_path_to(_ground_map(false))
 	if crop_fields:
 		# The meadow round the fields (it keeps out of them by itself).
 		var meadow := GrassField3D.new()
@@ -714,11 +719,15 @@ func _ready() -> void:
 			lf.shed_rate = 3.0 # A gale stripping the groves: at 0.05 only about 10 leaves a frame left 670 crowns, and a 12 m/s wind takes a leaf across the frame in half a second (the scene sets its own).
 			if bamboo_shot:
 				# At 7 m/s the gusts tear about a tenth as many as at 12 (wind_shed's cube): the clip's steady stream.
-				lf.shed_rate = 20.0 # At true speed (fixed 1/12 s frames) 7 left about 5 leaves in the frame.
+				# Fitted to the clip (no measured shedding rate for bamboo in a gale was found): in a sky patch right of
+				# the grove (x 200-320, y 80-260 of 324 x 576) the clip shows 13 leaves on average over 16 frames
+				# (r0001..r0751, every 50th; dark specks 2 to 40 px against the median-filtered sky), the shot 1 to 2 at
+				# 20, so about 8 times as many.
+				lf.shed_rate = 160.0
 				# The budget on the groves round the eye (the near grove's leaves cross the frame), not spread over every
 				# crown out to 60 m where most leaves are a pixel or out of view.
 				lf.range = 30.0
-				lf.max_leaves = 6000
+				lf.max_leaves = 12000
 			add_child(lf)
 			lf.vegetation_field = lf.get_path_to(cover)
 		if far_cover:
@@ -1937,16 +1946,17 @@ func _wetland_species() -> Array:
 # Stand-in trees (trunk and a crown blob) until stage 3b grows real ones: they only cast the shade.
 # The bamboo shot's coppice across the meadow (see the eye search): its own field, placed once the view is known.
 # The ground's own data map over the whole ground (GROUND runs past the groves' map), for what stands past it.
-func _ground_map() -> TerrainDataMap3D:
-	if has_node("GroundMap"):
-		return get_node("GroundMap")
-	var fm := TerrainDataMap3D.new()
-	fm.name = "GroundMap"
-	fm.size = maxf(SIZE, GROUND)
-	fm.resolution = int(fm.size)
-	fm.water_sources = [] if river else [NodePath("../Pond")]
-	add_child(fm)
-	fm.bake()
+func _ground_map(p_bake := true) -> TerrainDataMap3D:
+	var fm: TerrainDataMap3D = get_node_or_null("GroundMap")
+	if not fm:
+		fm = TerrainDataMap3D.new()
+		fm.name = "GroundMap"
+		fm.size = maxf(SIZE, GROUND)
+		fm.resolution = int(fm.size * 2.0)
+		fm.water_sources = [] if river else [NodePath("../Pond")]
+		add_child(fm)
+	if p_bake and not fm.is_baked():
+		fm.bake()
 	return fm
 
 # Plants close by (Paulo, 2 Dec: "some closer vegetation", kept with round 16's bamboo tree line): the survey's
@@ -3477,6 +3487,8 @@ func _process(dt: float) -> void:
 			print("GRASS_RUT ", [q, ruts_ground.get_dent_at(q), ruts_ground.get_rim_at(q), ruts_ground.get_fresh_at(q), ruts_ground.get_standing_water_at(q), ruts_ground.get_tracked_mud_at(q)])
 	if n == 2:
 		dm.bake()
+		if has_node("GroundMap"):
+			(get_node("GroundMap") as TerrainDataMap3D).bake()
 		if steep:
 			print("GRASS_STEEP map height at z 4, 14: ", dm.get_height_at(Vector3(2, 0, 4)), " ", dm.get_height_at(Vector3(2, 0, 14)), " (ground ", height(2, 4), " ", height(2, 14), ")")
 		if rocks > 0 and not forest:
