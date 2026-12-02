@@ -1744,9 +1744,9 @@ func _cover_biome() -> Biome:
 			(bam[0] as PlantSpecies).patch_cover = 0.45
 			# The sward's plants by how often a survey finds them (SpeciesMix): grassland dominated by cogon grass, the
 			# shot's sward, on 112 stands in Hyogo (Ishida, Ema and Kuroda 2022, Vegetation Science 39:93, Table 2,
-			# type A1): silver grass and mugwort V, horsetail IV, violets III, plantain r. Each on its own patches; the
-			# rest of its list (loosestrife IV, cinquefoil, paspalum, yellow sorrel, goldenrod, bush clover III) waits for
-			# its plants. Clumps 4 m: the survey's stands are not sized in it (drawn).
+			# type A1): silver grass and mugwort V; horsetail and loosestrife IV; cinquefoil, paspalum, yellow sorrel,
+			# violets, goldenrod and bush clover III; plantain r. Each on its own patches (cogon grass, the sward
+			# itself, is the blade field). Clumps 4 m: the survey's stands are not sized in it (drawn).
 			var silver := PlantSpecies.new()
 			silver.meshes = _variants(PlantGenerator.PRESET_SILVER_GRASS, 3)
 			# A clump of 29 to 43 tillers (Front. Plant Sci. 7:802) where a stand holds about 40 tillers a square metre
@@ -1783,11 +1783,30 @@ func _cover_biome() -> Biome:
 			horsetail.footprint = 0.0
 			horsetail.density = 0.9
 			horsetail.visibility_range = 7.0
+			# The survey's other herbs, sized from Flora of China (goldenrod: Jang, Yang and Oh 2012). The upright ones
+			# cut to the sward's 0.5 m like the silver grass; spacings and densities not found (drawn).
+			var herbs := []
+			for h in [[PlantGenerator.PRESET_LOOSESTRIFE, 0.25, Vector2(1, 1), 12.0, "IV", "Lysimachia japonica"],
+					[PlantGenerator.PRESET_CINQUEFOIL, 0.3, Vector2(1, 1), 12.0, "III", "Potentilla freyniana"],
+					[PlantGenerator.PRESET_PASPALUM, 0.3, Vector2(0.5, 0.7), 25.0, "III", "Paspalum thunbergii"],
+					[PlantGenerator.PRESET_YELLOW_SORREL, 0.3, Vector2(1, 1), 10.0, "III", "Oxalis corniculata"],
+					[PlantGenerator.PRESET_GOLDENROD, 0.4, Vector2(0.45, 0.6), 25.0, "III", "Solidago virgaurea"],
+					[PlantGenerator.PRESET_BUSH_CLOVER, 0.6, Vector2(1, 1), 12.0, "III", "Lespedeza pilosa"]]:
+				var hs := PlantSpecies.new()
+				hs.meshes = _variants(h[0], 3)
+				hs.spacing = h[1]
+				hs.footprint = 0.05
+				hs.density = 0.8
+				hs.scale_range = h[2]
+				hs.visibility_range = h[3]
+				herbs.append([hs, h[4], h[5]])
 			var mix := SpeciesMix.new()
 			mix.seed = 3100
 			mix.add_species(silver, SpeciesMix.constancy_frequency("V"), 4.0, "Ishida et al. 2022, Veg. Sci. 39:93, Table 2 (A1)")
 			mix.add_species(mugwort, SpeciesMix.constancy_frequency("V"), 4.0, "Ishida et al. 2022 (Artemisia indica)")
 			mix.add_species(horsetail, SpeciesMix.constancy_frequency("IV"), 4.0, "Ishida et al. 2022 (Equisetum arvense)")
+			for h in herbs:
+				mix.add_species(h[0], SpeciesMix.constancy_frequency(h[1]), 4.0, "Ishida et al. 2022 (%s)" % h[2])
 			mix.add_species(violet, SpeciesMix.constancy_frequency("III"), 4.0, "Ishida et al. 2022 (Viola grypoceras)")
 			mix.add_species(plantain, SpeciesMix.constancy_frequency("r"), 4.0, "Ishida et al. 2022 (Plantago asiatica)")
 			b.species = Array(mix.apply())
