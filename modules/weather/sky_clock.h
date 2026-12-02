@@ -75,6 +75,7 @@ private:
 	double energy_per_lux = 1e-5; // light_energy for one lux above the air (sun at noon about 1.1)
 	bool drive_exposure = true;
 	double adaptation = 1.0;
+	bool metered = false;
 
 	Sky sky;
 	bool dirty = true;
@@ -136,6 +137,9 @@ public:
 	bool get_drive_exposure() const { return drive_exposure; }
 	void set_adaptation(double p_adaptation);
 	double get_adaptation() const { return adaptation; }
+	// A camera's incident meter instead of the eye: every light level shown as the daylight exposure (100 klux).
+	void set_metered(bool p_metered);
+	bool is_metered() const { return metered; }
 	// Illuminance on level ground (lux): the sun and the moon through the air, the sky's light (twilight
 	// included) and the night's floor of starlight and airglow.
 	double get_ground_illuminance();

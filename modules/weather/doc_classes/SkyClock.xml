@@ -93,7 +93,7 @@
 		<method name="get_exposure_multiplier">
 			<return type="float" />
 			<description>
-				The exposure multiplier [member drive_exposure] puts on the camera: 1 at 10,000 lux and above (daylight keeps the scene's own exposure), rising as [method get_ground_illuminance] falls, to the power [member adaptation].
+				The exposure multiplier [member drive_exposure] puts on the camera, against the scene's own exposure, which stands for full sun (100,000 lux, EV100 15.3 by an incident meter). With [member metered] it is 100,000 / [method get_ground_illuminance]. Otherwise it follows an adapting eye: Ward's contrast-based scale factor (from Blackwell's threshold data) for an 18% grey card under that light, close to the meter down to a few thousand lux and giving way below; at night it keeps a floor of 10,000 / lux (a white surface under moonlight shows as under an overcast day). 1 above 100,000 lux. Raised to the power [member adaptation].
 			</description>
 		</method>
 		<method name="get_ground_illuminance">
@@ -169,7 +169,7 @@
 			The clock sets each light's colour and [member Light3D.light_energy] from its body's brightness above the air ([method get_sun_illuminance_top], [method get_moon_illuminance_top]) times [method air_transmittance] at its altitude, scaled by [member energy_per_lux]. It also gives both bodies to the [WeatherSkyMaterial] of the scene's environment, whose scattering atmosphere then lights the sky, twilight and the Earth's shadow from them. Off, the lights keep the colour and energy set by hand.
 		</member>
 		<member name="adaptation" type="float" setter="set_adaptation" getter="get_adaptation" default="1.0">
-			How fully the exposure adapts below 10,000 lux: 1 shows a white surface under twilight, moonlight or starlight as under an overcast day (about a twelfth of a sunny noon), lower values keep the night darker.
+			How fully the exposure adapts to the light (see [method get_exposure_multiplier]), as a power: 1 follows the eye, 0 keeps the scene's own exposure at every light; values between keep dim scenes darker.
 		</member>
 		<member name="drive_exposure" type="bool" setter="set_drive_exposure" getter="get_drive_exposure" default="true">
 			Sets [member CameraAttributes.exposure_multiplier] on the current camera's attributes (the camera's, else the world's; a [CameraAttributesPractical] is added to the camera when it has none) to [method get_exposure_multiplier]. Godot applies that multiplier to lights, emission and the sky before the frame buffers (a pre-exposure), so night scenes stay inside half floats; auto exposure, if on, works on top of it. Not in the editor.
@@ -194,6 +194,9 @@
 		</member>
 		<member name="north_offset" type="float" setter="set_north_offset" getter="get_north_offset" default="0.0">
 			How far north is turned from world -Z toward +X, in degrees.
+		</member>
+		<member name="metered" type="bool" setter="set_metered" getter="is_metered" default="false">
+			The exposure as a camera's incident meter sets it (ISO 2720, C = 250): every light level shows as full sun, so a dusk or moonlit still reads as a day. Off, the exposure follows an adapting eye.
 		</member>
 		<member name="refraction" type="bool" setter="set_refraction" getter="get_refraction" default="true">
 			Lift bodies near the horizon by atmospheric refraction (about 0.57 deg at the horizon), as seen.

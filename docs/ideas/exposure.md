@@ -72,3 +72,20 @@ stays black.
 
 Order: histogram metering first (largest change for night scenes with visible
 lamps), then the key curve, then local exposure.
+
+## Daylight below full sun (2 Dec 2026; scene: low-sun frames several stops under)
+
+- **Fault.** The eye's multiplier was 1 from 10 klux up, so a 7 degree sun (8.1 klux on the ground) took x1.23 where an
+  incident meter wants x12.3 against full sun: low-sun and overcast frames came out three to four stops under noon's.
+- **Reference.** The scene's own exposure (multiplier 1) is a meter's at full sun: 100 klux, EV100 15.3 by an incident
+  meter (ISO 2720, C = 250, EV100 = log2(E / 2.5)).
+- **Metered** (`SkyClock.metered`, for stills): 1e5 / E, every light shown as full sun, as a camera's meter does.
+- **Eye** (default): Ward's contrast-based scale factor (Ward 1994, "A contrast-based scalefactor for luminance
+  display", Graphics Gems IV), built on Blackwell's contrast thresholds against adaptation luminance (CIE 19/2.1, 1981):
+  (1.219 + La^0.4)^2.5 against the same at full sun, La the luminance of the meter's 18 % grey under E (0.18 E / pi).
+  It tracks the meter through daylight (30 klux x3.2 vs 3.3; 10 klux x8.7 vs 10; 8.1 klux x10.6 vs 12.3) and gives way
+  below, as the eye does (1 klux x64 vs 100; 15 lux x920 vs 6700), so dusk reads darker than day.
+- **Night** keeps the existing floor, 1e4 / E (a white surface under moonlight or starlight shows as under 10 klux),
+  which lies above Ward's curve from about 3 lux down: no change below. Not from data: Ward's model shows moonlit
+  ground near black on a display, as it is to the eye; the floor is the fork's earlier choice, kept.
+- Above 100 klux the multiplier stays 1, as before, so noon frames do not change.
