@@ -14,7 +14,10 @@
 // 0.1 mm high for 2.8 mm drops, 0.05 mm for 2.2 mm (the height goes as the drop's momentum to the 1.15th power, their
 // two sizes' ratio). Away from that time the packet keeps its energy over a growing ring: its height falls as
 // 1 / sqrt(radius x width), the width spreading by dispersion, and viscosity takes 2 nu k^2 = 0.087 /s (Lamb 1932,
-// 348). Drawn out to 1.75 s, where the ring is down to half its height at 0.8 s.
+// 348). That holds back to the ring's birth as the crown and stalk collapse, about 0.1 s after impact (Craeye et al.;
+// no measurement sees the ring earlier): the young ring is the same energy in a smaller ring, about 4x the 0.8 s height.
+// Their measured energy, about 2% of the drop's, gives 0.15 mm at 0.8 s for the 2.8 mm drop by linear wave energy,
+// against the 0.1 mm they measured (rain bench). Drawn out to 1.75 s, where the ring is down to half its 0.8 s height.
 //
 // Drawn as Lagarde's (2013, Remember Me) ring layers: a jittered grid per drop-size class where each
 // cell runs one ring at a time, period its life, at a random phase. The rate sets how many cells are
@@ -60,7 +63,8 @@ vec2 rain_ring_slope(vec2 p_d, float p_age, float p_life, float p_wavelength, fl
 		return vec2(0.0);
 	}
 	float k = 6.2831853 / p_wavelength;
-	float g = min(sqrt(0.124 * 0.0364 / (front * sig)), 3.0) * exp(-0.087 * (p_age - 0.8)) * (1.0 - smoothstep(0.7, 1.0, p_age / p_life));
+	// The packet's energy held over the ring from the crown's collapse (0.1 s) on, scaled from the measured 0.8 s height.
+	float g = sqrt(0.124 * 0.0364 / (front * sig)) * exp(-0.087 * (p_age - 0.8)) * smoothstep(0.0, 0.1, p_age) * (1.0 - smoothstep(0.7, 1.0, p_age / p_life));
 	float s = p_slope * g * (-sin(k * x) - 2.0 * x / (k * sig * sig) * cos(k * x)) * exp(-x * x / (sig * sig));
 	return s * p_d / max(r, 1e-4);
 }
