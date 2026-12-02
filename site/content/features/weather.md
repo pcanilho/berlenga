@@ -28,6 +28,10 @@ share: "sky-clouds.jpg"
   *Lightning: the channel lights the ground and casts sharp shadows from the blocks, raster and path traced.*
 
 - **Height fog** (`Environment.fog_height_falloff`, `fog_height_start`): fog thins with height and is integrated along the view ray, thin near the camera and thick toward the horizon.
+
+  ![The far sea and coast with height fog off and on](media/weather-height-fog.jpg)
+
+  *Height fog: the far sea fades into the sky instead of ending at a hard horizon line.*
 - **Precipitation haze** (`WeatherMap3D.set_precipitation_extinction()`): snow and rain haze the air in raster fog and the path traced medium; blowing snow is a lit layer near the ground; near the camera the haze falls in wind-carried curtains, lit by lamps (`rain_curtains`).
 
   ![A shelter in calm weather, then in a blizzard, raster and path traced](media/weather-blizzard.jpg)
