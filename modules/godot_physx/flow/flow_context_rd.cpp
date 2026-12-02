@@ -66,6 +66,7 @@ struct Buffer {
 	RID uniform;
 	uint32_t storage_size = 0;
 	uint32_t uniform_size = 0;
+	uint64_t bytes = 0; // counted in Stats::bytes
 	// Upload: what Flow writes between map and unmap. Readback: the last
 	// copy the GPU finished.
 	Vector<uint8_t> shadow;
@@ -91,6 +92,7 @@ struct Texture {
 	NvFlowTextureDesc desc = {};
 	RID rid;
 	bool external = false; // Godot's; never freed here
+	uint64_t bytes = 0; // counted in Stats::bytes
 	int refs = 0;
 	bool pooled = false;
 	uint64_t last_frame = 0;
@@ -121,6 +123,7 @@ struct Pipeline {
 	bool built = false;
 	RID shader;
 	RID pipeline;
+	bool shared = false; // shader and pipeline belong to shared_pipelines
 };
 
 } // namespace
@@ -197,6 +200,46 @@ void NV_FLOW_ABI log_print(NvFlowLogLevel p_level, const char *p_format, ...) {
 		ERR_PRINT(vformat("Flow: %s", buf));
 	} else {
 		WARN_PRINT(vformat("Flow: %s", buf));
+	}
+}
+
+// Bytes a texel of a Flow format holds (for Stats::bytes).
+uint32_t format_bytes(NvFlowFormat p_format) {
+	switch (p_format) {
+		case eNvFlowFormat_r32g32b32a32_float:
+		case eNvFlowFormat_r32g32b32a32_uint:
+		case eNvFlowFormat_r32g32b32a32_sint:
+			return 16;
+		case eNvFlowFormat_r32g32b32_float:
+		case eNvFlowFormat_r32g32b32_uint:
+		case eNvFlowFormat_r32g32b32_sint:
+			return 12;
+		case eNvFlowFormat_r16g16b16a16_float:
+		case eNvFlowFormat_r16g16b16a16_unorm:
+		case eNvFlowFormat_r16g16b16a16_uint:
+		case eNvFlowFormat_r16g16b16a16_snorm:
+		case eNvFlowFormat_r16g16b16a16_sint:
+		case eNvFlowFormat_r32g32_float:
+		case eNvFlowFormat_r32g32_uint:
+		case eNvFlowFormat_r32g32_sint:
+			return 8;
+		case eNvFlowFormat_r8g8_unorm:
+		case eNvFlowFormat_r8g8_uint:
+		case eNvFlowFormat_r8g8_snorm:
+		case eNvFlowFormat_r8g8_sint:
+		case eNvFlowFormat_r16_float:
+		case eNvFlowFormat_r16_unorm:
+		case eNvFlowFormat_r16_uint:
+		case eNvFlowFormat_r16_snorm:
+		case eNvFlowFormat_r16_sint:
+			return 2;
+		case eNvFlowFormat_r8_unorm:
+		case eNvFlowFormat_r8_uint:
+		case eNvFlowFormat_r8_snorm:
+		case eNvFlowFormat_r8_sint:
+			return 1;
+		default:
+			return 4;
 	}
 }
 
@@ -335,6 +378,8 @@ Buffer *buffer_create(Context *c, NvFlowMemoryType p_memory, const NvFlowBufferD
 	c->buffers.push_back(b);
 	c->buffers_by_id.insert(b->id, b);
 	c->stats.buffers++;
+	b->bytes = (uint64_t)b->storage_size + b->uniform_size;
+	c->stats.bytes += b->bytes;
 	return b;
 }
 
@@ -348,6 +393,7 @@ void buffer_free(Context *c, Buffer *b) {
 	c->buffers_by_id.erase(b->id);
 	c->buffers.erase(b);
 	c->stats.buffers--;
+	c->stats.bytes -= b->bytes;
 	memdelete(b);
 }
 
@@ -528,6 +574,8 @@ Texture *texture_create(Context *c, const NvFlowTextureDesc &p_desc) {
 	}
 	c->textures.push_back(t);
 	c->stats.textures++;
+	t->bytes = (uint64_t)tf.width * tf.height * tf.depth * format_bytes(p_desc.format); // the top level (Flow's textures have one)
+	c->stats.bytes += t->bytes;
 	return t;
 }
 
@@ -537,6 +585,7 @@ void texture_free(Context *c, Texture *t) {
 	}
 	c->textures.erase(t);
 	c->stats.textures--;
+	c->stats.bytes -= t->bytes;
 	memdelete(t);
 }
 
@@ -672,10 +721,16 @@ void NV_FLOW_ABI destroySampler(NvFlowContext *p_context, NvFlowSampler *p_sampl
 // .godot/shader_cache, user://shader_cache in a running game; none when the
 // project disables shader caching) -- per graphics API and engine build,
 // keyed by the SPIR-V's hash.
+uint64_t spirv_key(const Vector<uint8_t> &p_spirv) {
+	const uint8_t *bytes = p_spirv.ptr();
+	const int size = p_spirv.size();
+	return ((uint64_t)hash_murmur3_buffer(bytes, size, 0x464c4f57) << 32) | hash_murmur3_buffer(bytes, size, 0x524e4456);
+}
+
 RID shader_from_spirv_cached(Context *c, const Vector<uint8_t> &p_spirv) {
 	const uint8_t *bytes = p_spirv.ptr();
 	const int size = p_spirv.size();
-	const uint64_t key = ((uint64_t)hash_murmur3_buffer(bytes, size, 0x464c4f57) << 32) | hash_murmur3_buffer(bytes, size, 0x524e4456);
+	const uint64_t key = spirv_key(p_spirv);
 	const String &cache_root = ShaderRD::get_shader_cache_user_dir();
 	// Per engine version, not per build: RenderingDevice rejects a binary
 	// whose container format it doesn't know, and that falls back to compiling.
@@ -707,6 +762,17 @@ RID shader_from_spirv_cached(Context *c, const Vector<uint8_t> &p_spirv) {
 	return c->rd->shader_create_from_bytecode(binary);
 }
 
+// SHARED PIPELINES: every grid's context asks for the same ~120 pipelines. Built once a process (on the render
+// thread, by SPIR-V hash) and kept while any Flow node holds the library (FlowBackend::release_library frees them),
+// so a second grid, or a grid made again after PhysXFlow3D.idle_release, starts without building them: on the
+// cloud's software Vulkan that first step took over a second.
+struct SharedPipeline {
+	RID shader;
+	RID pipeline;
+};
+HashMap<uint64_t, SharedPipeline> shared_pipelines;
+RenderingDevice *shared_rd = nullptr;
+
 NvFlowComputePipeline *NV_FLOW_ABI createComputePipeline(NvFlowContext *p_context, const NvFlowComputePipelineDesc *p_desc) {
 	Context *c = ctx(p_context);
 	Pipeline *p = memnew(Pipeline);
@@ -720,10 +786,12 @@ void NV_FLOW_ABI destroyComputePipeline(NvFlowContext *p_context, NvFlowComputeP
 	Context *c = ctx(p_context);
 	Pipeline *p = reinterpret_cast<Pipeline *>(p_pipeline);
 	if (p->pipeline.is_valid()) {
-		c->rd->free_rid(p->pipeline);
+		if (!p->shared) {
+			c->rd->free_rid(p->pipeline);
+		}
 		c->stats.pipelines--;
 	}
-	if (p->shader.is_valid()) {
+	if (p->shader.is_valid() && !p->shared) {
 		c->rd->free_rid(p->shader);
 	}
 	c->pipelines.erase(p);
@@ -737,9 +805,23 @@ void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComput
 	Pipeline *p = reinterpret_cast<Pipeline *>(p_params->pipeline);
 	if (p != nullptr && !p->built) {
 		p->built = true;
-		p->shader = shader_from_spirv_cached(c, p->spirv);
-		if (p->shader.is_valid()) {
-			p->pipeline = c->rd->compute_pipeline_create(p->shader);
+		const bool share = shared_rd == nullptr || shared_rd == c->rd;
+		const uint64_t key = spirv_key(p->spirv);
+		const SharedPipeline *found = share ? shared_pipelines.getptr(key) : nullptr;
+		if (found != nullptr) {
+			p->shader = found->shader;
+			p->pipeline = found->pipeline;
+			p->shared = true;
+		} else {
+			p->shader = shader_from_spirv_cached(c, p->spirv);
+			if (p->shader.is_valid()) {
+				p->pipeline = c->rd->compute_pipeline_create(p->shader);
+			}
+			if (share && p->pipeline.is_valid()) {
+				shared_rd = c->rd;
+				shared_pipelines.insert(key, { p->shader, p->pipeline });
+				p->shared = true;
+			}
 		}
 		if (p->pipeline.is_valid()) {
 			c->stats.pipelines++;
@@ -956,10 +1038,10 @@ void destroy(Context *p_context) {
 		memdelete(s);
 	}
 	for (Pipeline *p : c->pipelines) {
-		if (p->pipeline.is_valid()) {
+		if (p->pipeline.is_valid() && !p->shared) {
 			c->rd->free_rid(p->pipeline);
 		}
-		if (p->shader.is_valid()) {
+		if (p->shader.is_valid() && !p->shared) {
 			c->rd->free_rid(p->shader);
 		}
 		memdelete(p);
@@ -1130,6 +1212,21 @@ uint64_t transient_buffer_rid(void *p_transient) {
 	}
 	const BufferTransient *t = reinterpret_cast<BufferTransient *>(p_transient);
 	return t->buffer != nullptr ? t->buffer->storage.get_id() : 0;
+}
+
+void free_shared_pipelines() {
+	if (shared_rd != nullptr) {
+		for (const KeyValue<uint64_t, SharedPipeline> &kv : shared_pipelines) {
+			if (kv.value.pipeline.is_valid()) {
+				shared_rd->free_rid(kv.value.pipeline);
+			}
+			if (kv.value.shader.is_valid()) {
+				shared_rd->free_rid(kv.value.shader);
+			}
+		}
+	}
+	shared_pipelines.clear();
+	shared_rd = nullptr;
 }
 
 Stats get_stats(Context *p_context) {

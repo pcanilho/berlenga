@@ -52,3 +52,19 @@ The integral from a start distance s instead of the camera: d0 exp(-k (c_y - h0)
 - **Checks** (`--test=haze`): the hand-off's numbers, the closed form against a sum along two rays (to 1e-4), the
   environment's own height fog back when the layers go. Raster: a 15 m layer seen from 40 m now carries on past
   the froxels' 1.5 km instead of stopping in a clear band at the horizon.
+
+## The far sea under the layer (2 Dec; measured, no change)
+
+- **Report** (scene's height fog pair, `--ground-fog=0.0005,60,0.9` from 15 m over the coast): the far sea does not
+  melt into the horizon.
+- **Measured** on the scene's 1920 pair (mean grey over the frame's middle, rows under the horizon): with the layer the
+  sea rises from 128 a few degrees down to 150 at the horizon (125 without it), against 155 for the sky just above. So
+  the layer does carry the far sea toward the horizon, over its last 25 rows; what is left is a step of about 5 grey.
+- **Where the step comes from.** Under aerial perspective the layer's colour is the sky map (radiance) in the view
+  direction, and the map's horizon is a little darker than the sky drawn on screen.
+- **Tried and dropped** (each rendered at 480 on the same view, no visible change):
+  - The layer's depth in Godot's own sky fog. Its colour under aerial perspective is the pixel itself.
+  - The layer over the sky's far water. Past the camera's 20 km far plane that water is under a pixel high.
+  - The layer's colour read just above the horizon, instead of in the view direction. The map there is already
+    about the same colour.
+- **Bench.** The weather bench takes `--height-fog=d0,k,h0[,start[,aerial]]` to check a layer against its sky.

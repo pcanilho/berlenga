@@ -530,13 +530,32 @@ double SkyClock::get_ground_illuminance() {
 	return e;
 }
 
-// An adapting eye: daylight (10,000 lux and up, an overcast day) keeps the scene's own exposure; below that
-// the multiplier rises as the light falls, to the power `adaptation`. At 1 (full adaptation) a white surface
-// under twilight, moonlight or starlight reads as under an overcast day, about a twelfth of a sunny noon, so
-// night stays darker than day; lower values keep night darker still.
+// The exposure against the scene's own (multiplier 1), which is a meter's at full sun: 100 klux, EV100 15.3 by an
+// incident meter (ISO 2720, C = 250: EV100 = log2(E / 2.5)).
+// - Metered (a camera on a tripod): every light level is shown as full sun, 1e5 / E.
+// - An adapting eye: Ward's contrast-based scale factor (Ward 1994, Graphics Gems IV), fitted to Blackwell's
+//   contrast thresholds against adaptation luminance (CIE 19/2.1, 1981), (1.219 + La^0.4)^2.5 / (1.219 +
+//   La_ref^0.4)^2.5, with La the luminance of an 18 % grey card under E (0.18 E / pi cd/m2, the meter's
+//   calibration grey). Down to a few thousand lux it follows the meter (8 klux: x11.6 against the meter's x12.3;
+//   an overcast day reads as a day), then gives way as the eye does, so dusk reads darker than day. Above 100 klux
+//   it stays at 1, as before.
+// - The night keeps the project's floor: a white surface under twilight, moonlight or starlight shows as under
+//   10,000 lux (1e4 / E), above Ward's curve from about 3 lux down. No measured figure sets it: Ward's curve shows
+//   moonlit ground near black on a display, as it is to the eye; games and night photography lift it.
+// `adaptation` scales the whole in log (0: the scene's own exposure at every light).
+static double _ward_scale(double p_lux) {
+	const double la = 0.18 * MAX(p_lux, 1e-6) / Math::PI;
+	return Math::pow(1.219 + Math::pow(la, 0.4), 2.5);
+}
+
 double SkyClock::get_exposure_multiplier() {
 	const double e = MAX(get_ground_illuminance(), 1e-4);
-	return MAX(1.0, Math::pow(1e4 / e, adaptation));
+	if (metered) {
+		return 1e5 / e;
+	}
+	// Above full sun (a high summer sun with its sky reaches some 120 klux) the scene's own exposure stays.
+	const double eye = MAX(MAX(_ward_scale(1e5) / _ward_scale(e), 1e4 / e), 1.0);
+	return Math::pow(eye, adaptation);
 }
 
 Vector3 SkyClock::air_transmittance(double p_altitude_deg, double p_height) {
@@ -585,6 +604,11 @@ SKY_CLOCK_SETTER(drive_light_energy, bool, drive_light_energy)
 SKY_CLOCK_SETTER(energy_per_lux, double, energy_per_lux)
 SKY_CLOCK_SETTER(drive_exposure, bool, drive_exposure)
 SKY_CLOCK_SETTER(adaptation, double, adaptation)
+
+void SkyClock::set_metered(bool p_metered) {
+	metered = p_metered;
+	_apply_exposure();
+}
 
 void SkyClock::set_year(int p_year) {
 	year = p_year;
@@ -818,8 +842,11 @@ void SkyClock::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_drive_exposure"), &SkyClock::get_drive_exposure);
 	ClassDB::bind_method(D_METHOD("set_adaptation", "adaptation"), &SkyClock::set_adaptation);
 	ClassDB::bind_method(D_METHOD("get_adaptation"), &SkyClock::get_adaptation);
+	ClassDB::bind_method(D_METHOD("set_metered", "metered"), &SkyClock::set_metered);
+	ClassDB::bind_method(D_METHOD("is_metered"), &SkyClock::is_metered);
 	ClassDB::bind_method(D_METHOD("get_ground_illuminance"), &SkyClock::get_ground_illuminance);
 	ClassDB::bind_method(D_METHOD("get_exposure_multiplier"), &SkyClock::get_exposure_multiplier);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "drive_exposure"), "set_drive_exposure", "get_drive_exposure");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adaptation", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_adaptation", "get_adaptation");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "metered"), "set_metered", "is_metered");
 }

@@ -377,7 +377,8 @@ Comment: PhysX 5 physics module for Godot
 Copyright: 2026, Wild Ox Studios
 License: Expat
 
-Files: modules/ground/*
+Files: modules/color_grade/*
+ modules/ground/*
  modules/hlod/*
  modules/rocks/*
  modules/snow/*

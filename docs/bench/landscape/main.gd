@@ -19,6 +19,9 @@ extends Node3D
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
+#   --ev100=auto|N  meter the still like a camera (incident meter, ISO 2720 C=250: EV100 = log2(E/2.5) for the
+#                   ground lux E); daylight at 100 klux (EV100 15.3) is the bench's unmetered exposure
+#   --ev-comp=EV    exposure compensation on top of the meter (a storm is shot about -0.8 EV under it)
 #   --rockfall=auto|x,z[,r]  a live PhysX rockfall with its dust where the camera looks (see _rockfall_cam)
 #   --rockfall-pick=ledge|block|ledge,block  with --rockfall=x,z,r: the biggest such cliff stone within r (the same each run)
 #   --rockfall-trace  with --rockfall: every 0.1 s the pieces, their speed, height over the ground and place in the frame
@@ -2298,6 +2301,20 @@ func _apply_film_look(env: Environment) -> void:
 		fw += 1
 	await get_tree().process_frame # --fov and the placement land the frame the camera is made
 	var c: Camera3D = get_viewport().get_camera_3d()
+	if args.has("ev100") and clock != null:
+		# A metered still: SkyClock's eye only adapts below 10 klux, so a 7 deg sun (8 klux) renders some three stops
+		# under noon. An incident meter (ISO 2720, C = 250) reads EV100 = log2(E * 100 / 250); the bench's daylight
+		# exposure is a meter at 100 klux (EV100 15.3, sunny 16). The difference goes on the tonemap exposure, on top
+		# of the clock's own multiplier.
+		var e_lux := maxf(clock.get_ground_illuminance(), 1e-4)
+		var ev := log(e_lux / 2.5) / log(2.0) if args["ev100"] == "auto" else float(args["ev100"])
+		var ev_ref := log(1e5 / 2.5) / log(2.0)
+		var gain := pow(2.0, ev_ref - ev) / maxf(clock.get_exposure_multiplier(), 1.0)
+		env.tonemap_exposure *= gain
+		_log("film: metered EV100 %.2f (ground %.0f lux), tonemap exposure x%.2f -> %.2f" % [ev, e_lux, gain, env.tonemap_exposure])
+	if args.has("ev-comp"):
+		env.tonemap_exposure *= pow(2.0, float(args["ev-comp"]))
+		_log("film: exposure compensation %s EV, tonemap exposure %.2f" % [args["ev-comp"], env.tonemap_exposure])
 	if c != null and args.has("lens"):
 		var pa := CameraAttributesPhysical.new()
 		pa.frustum_near = c.near
@@ -3714,7 +3731,7 @@ func _build_weather() -> void:
 	env.pathtracing_sky_shader_enabled = true
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.pathtracing_enabled = not args.has("raster")
-	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens"):
+	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens") or args.has("ev100") or args.has("ev-comp"):
 		_apply_film_look.call_deferred(env)
 	if args.has("raster") and args.get("aa", "1") != "0":
 		# Raster stills anti-aliased as a game would draw them: TAA over the frames before the shot (the camera
@@ -10805,6 +10822,8 @@ func _rockfall_cam() -> void:
 		_log("rockfall: library %s, %d pieces" % [str(n.get_meta("rock_library", "?")), n.get_piece_count()])
 	for i in steps:
 		await get_tree().physics_frame
+		if i % 30 == 29:
+			_mem_log("rockfall step %d" % (i + 1)) # the fall's dust and pieces in memory (cloud runs sit near 15 GB)
 		if trace and (i % 6 == 5 or i == steps - 1):
 			_rockfall_trace(n, i + 1)
 	if trace:

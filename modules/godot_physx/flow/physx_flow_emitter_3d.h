@@ -62,6 +62,7 @@ private:
 	float smoke = 1.0f;
 	float divergence = 0.0f;
 	float couple_rate = 2.0f;
+	bool reserve_blocks = true;
 	bool collision = false;
 	NodePath flow_path;
 	// Its smoke for the weather's regional field (WorldFire.smoke_sources): a hot emitter's particulate leaves the
@@ -107,6 +108,8 @@ public:
 	float get_divergence() const { return divergence; }
 	void set_couple_rate(float p_v) { couple_rate = MAX(p_v, 0.0f); }
 	float get_couple_rate() const { return couple_rate; }
+	void set_reserve_blocks(bool p_v) { reserve_blocks = p_v; }
+	bool is_reserve_blocks() const { return reserve_blocks; }
 	void set_collision(bool p_collision);
 	bool is_collision() const { return collision; }
 

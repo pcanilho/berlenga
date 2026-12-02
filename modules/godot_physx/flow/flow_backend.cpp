@@ -33,6 +33,9 @@
 #include "NvFlowLoader.h"
 #include "flow_context_rd.h"
 
+#include "core/object/callable_mp.h"
+#include "servers/rendering/rendering_server.h"
+
 #define PNANOVDB_C
 #include "nvflow/nanovdb/PNanoVDB.h"
 
@@ -231,6 +234,10 @@ void release_library() {
 	NvFlowLoaderDestroy(&library->loader);
 	delete library;
 	library = nullptr;
+	// The shared pipelines go with the last Flow node, on the render thread (after its queued grid work).
+	if (RenderingServer::get_singleton() != nullptr) {
+		RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&FlowContextRD::free_shared_pipelines));
+	}
 }
 
 Grid *grid_create_rd(RenderingDevice *p_rd, uint32_t p_max_blocks) {
@@ -343,7 +350,7 @@ uint32_t grid_active_blocks(Grid *p_grid) {
 	return p_grid->loader->gridInterface.getActiveBlockCount(p_grid->grid);
 }
 
-bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_frame, uint64_t &r_completed) {
+bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_frame, uint64_t &r_completed) {
 	if (p_grid == nullptr) {
 		return false;
 	}
@@ -353,6 +360,7 @@ bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int
 	r_passes = st.passes;
 	r_buffers = st.buffers;
 	r_textures = st.textures;
+	r_bytes = st.bytes;
 	r_frame = st.current_frame;
 	r_completed = st.last_completed_frame;
 	return true;

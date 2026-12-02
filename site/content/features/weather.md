@@ -28,6 +28,10 @@ share: "sky-clouds.jpg"
   *Lightning: the channel lights the ground and casts sharp shadows from the blocks, raster and path traced.*
 
 - **Height fog** (`Environment.fog_height_falloff`, `fog_height_start`): fog thins with height and is integrated along the view ray, thin near the camera and thick toward the horizon.
+
+  ![The far sea and coast with height fog off and on](media/weather-height-fog.jpg)
+
+  *Height fog: the far sea fades into the sky instead of ending at a hard horizon line.*
 - **Precipitation haze** (`WeatherMap3D.set_precipitation_extinction()`): snow and rain haze the air in raster fog and the path traced medium; blowing snow is a lit layer near the ground; near the camera the haze falls in wind-carried curtains, lit by lamps (`rain_curtains`).
 
   ![A shelter in calm weather, then in a blizzard, raster and path traced](media/weather-blizzard.jpg)
@@ -51,6 +55,10 @@ share: "sky-clouds.jpg"
 
 - **Dew and frost** (`dew_and_frost`, `cold_pools`, `valley_fog`, `smoke_in_pools`): clear calm nights bring dew, and hoarfrost below freezing on ground, grass, plants and rocks; cold air pools in valleys and hollows, so frost forms there first, and saturated pools fill with a flat fog sea that lifts after sunrise or in a wind, wetting the trees standing in it and riming them below freezing; smoke stays low in the pools and drains down the slopes until the sun mixes it up.
 - **Ground mist** (`WeatherMap3D.ground_mist`; `VegetationMist3D`, needs PhysX Flow): on calm, humid nights shallow fog banks form, drift with the air, pool in hollows and on lakes, thin off slopes, fray into wisps at their edges and lift after sunrise; near the camera the mist drifts through the grass and bodies part it.
+
+  ![Shallow mist banks lying over a plain below a mountain ridge at dawn](media/weather-ground-mist.jpg)
+
+  *Ground mist at dawn: shallow banks lie in the hollows of the plain and fray at their edges.*
 - **Fog drip** (`WeatherMap3D.fog_drip`): cloud lying on wooded ground drips from the trees and wets the ground beneath them.
 - **Sea spray** (`WeatherMap3D.sea_spray`): breaking waves wet the shore and cliff faces downwind and leave salt that rain washes off; salted grass browns at the tips, and shrubs and trees brown leaf by leaf.
 - **Wet tracks** (`WeatherMap3D.wet_tracks`): bodies and vehicles coming out of water, wet mud or puddles leave wet footprints and tyre tracks that fade along the way, drip where they stand, and dry with the weather.
