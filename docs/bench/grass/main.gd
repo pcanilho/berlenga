@@ -165,6 +165,7 @@ var flood := Vector2(-1, 10) # --flood: metres over the pond, days since
 var season_map: WeatherMap3D
 var bench_season := {}
 var fog := false # --fog: PlantGenerator.make_flowering_grasses in the meadow.
+var docs_view := OS.get_environment("GRASS_DOCS") == "1" # The bamboo shot's site frame for the species mix (see below).
 var bamboo_mix: SpeciesMix # The shot's sward mix, to report placed against measured.
 var bamboo_shot := false # --bamboo-shot: the bamboo meadow test shot (see the header).
 var bamboo := false # --bamboo: PlantGenerator.make_bamboo groves in the meadow, with LeafFall3D tearing their leaves off.
@@ -294,11 +295,12 @@ static func height(x: float, z: float) -> float:
 		return bed + 1.1 * smoothstep(1.5, 4.5, d) + 0.05 * maxf(d - 4.5, 0.0) + 0.25 * sin(x * 0.08) * cos(z * 0.06) * smoothstep(4.0, 10.0, d)
 	var h := 0.6 * sin(x * 0.08) * cos(z * 0.06) + 0.4 * sin((x + z) * 0.05) + 0.02 * (x * x + (z + 12.0) * (z + 12.0)) / 40.0 - 0.6
 	if bamboo_rise:
-		# The bamboo shot's meadow rising to the right, past the groves' map (the shot's eye stands at its +x edge
-		# looking along -z): in the clip (frame r0330) the sward's skyline climbs 3.5 degrees from the frame's centre to
-		# its right edge, 22 degrees out; the bench's own bowl gives 1.1. A swell from x 52 to 100 m (its shape drawn),
-		# 5.2 m high, solved for the 3.5 degrees along the eye's rays out to the ground's end.
-		h += 5.2 * smoothstep(52.0, 100.0, x)
+		# The bamboo shot's meadow rising to the right (the shot's eye stands at the groves' map's +x edge looking
+		# along -z): in the clip (frame r0330) the sward's skyline climbs about evenly, 3.5 degrees from the frame's
+		# centre to its right edge, 22 degrees out; the bench's own bowl gives 1.1, its rise 100 m off. A swell from
+		# x 49 to 70 m (its shape drawn), 3.6 m high, solved for the 3.5 degrees from the 0.35 m lens with the rise
+		# 50 to 90 m off: the meadow itself climbs across the right half, not a far hill at the edge (Paulo, 2 Dec).
+		h += 3.6 * smoothstep(49.0, 70.0, x)
 	return h
 
 # Clips step a fixed time a frame. Shader TIME, wind and physics follow the wall clock otherwise, and a cloud
@@ -617,6 +619,10 @@ func _ready() -> void:
 		far_mem0 = OS.get_static_memory_usage()
 	add_child(grass)
 	grass.data_map = grass.get_path_to(dm)
+	if bamboo_shot and GROUND > SIZE:
+		# The sward runs on over the ground past the groves' map (the meadow rising on the right is sward, not bare
+		# ground): its own map over the whole ground, at the plants' 0.5 m cells, baked with the plants' at frame 2.
+		grass.data_map = grass.get_path_to(_ground_map(false))
 	if crop_fields:
 		# The meadow round the fields (it keeps out of them by itself).
 		var meadow := GrassField3D.new()
@@ -714,11 +720,15 @@ func _ready() -> void:
 			lf.shed_rate = 3.0 # A gale stripping the groves: at 0.05 only about 10 leaves a frame left 670 crowns, and a 12 m/s wind takes a leaf across the frame in half a second (the scene sets its own).
 			if bamboo_shot:
 				# At 7 m/s the gusts tear about a tenth as many as at 12 (wind_shed's cube): the clip's steady stream.
-				lf.shed_rate = 20.0 # At true speed (fixed 1/12 s frames) 7 left about 5 leaves in the frame.
+				# Fitted to the clip (no measured shedding rate for bamboo in a gale was found): in a sky patch right of
+				# the grove (x 200-320, y 80-260 of 324 x 576) the clip shows 13 leaves on average over 16 frames
+				# (r0001..r0751, every 50th; dark specks 2 to 40 px against the median-filtered sky), the shot 1 to 2 at
+				# 20, so about 8 times as many.
+				lf.shed_rate = 160.0
 				# The budget on the groves round the eye (the near grove's leaves cross the frame), not spread over every
 				# crown out to 60 m where most leaves are a pixel or out of view.
 				lf.range = 30.0
-				lf.max_leaves = 6000
+				lf.max_leaves = 12000
 			add_child(lf)
 			lf.vegetation_field = lf.get_path_to(cover)
 		if far_cover:
@@ -1833,6 +1843,14 @@ func _cover_biome() -> Biome:
 			mix.add_species(violet, SpeciesMix.constancy_frequency("III"), 4.0, "Ishida et al. 2022 (Viola grypoceras)")
 			mix.add_species(plantain, SpeciesMix.constancy_frequency("r"), 4.0, "Ishida et al. 2022 (Plantago asiatica)")
 			b.species = Array(mix.apply())
+			if OS.get_environment("GRASS_DIAG").contains("evenmix"):
+				# The slider's other side: the same shares spread evenly, no clumps (each at its share of its density).
+				for k in mix.get_species_count():
+					var esp: PlantSpecies = mix.get_species(k)
+					if esp:
+						esp.density *= mix.get_frequency(k)
+						esp.patch_scale = 0.0
+						esp.drift_scale = 0.0
 			bamboo_mix = mix
 		# The groves' lit edges: their shrub mantle (PlantGenerator.make_bamboo_edge), after the culms' patches are set.
 		var edge: Array = PlantGenerator.make_bamboo_edge(bam[0], 3, not notex, bench_season)
@@ -1936,18 +1954,93 @@ func _wetland_species() -> Array:
 
 # Stand-in trees (trunk and a crown blob) until stage 3b grows real ones: they only cast the shade.
 # The bamboo shot's coppice across the meadow (see the eye search): its own field, placed once the view is known.
+# The ground's own data map over the whole ground (GROUND runs past the groves' map), for what stands past it.
+func _ground_map(p_bake := true) -> TerrainDataMap3D:
+	var fm: TerrainDataMap3D = get_node_or_null("GroundMap")
+	if not fm:
+		fm = TerrainDataMap3D.new()
+		fm.name = "GroundMap"
+		fm.size = maxf(SIZE, GROUND)
+		fm.resolution = int(fm.size * 2.0)
+		fm.water_sources = [] if river else [NodePath("../Pond")]
+		add_child(fm)
+	if p_bake and not fm.is_baked():
+		fm.bake()
+	return fm
+
+# Plants close by (Paulo, 2 Dec: "some closer vegetation", kept with round 16's bamboo tree line): the survey's
+# upright plants (silver grass, mugwort, paspalum, goldenrod, the species the meadow's mix already holds, at its own
+# spacings and sizes) in small patches 1.5 to 3 m off in the frame's open right side, where the eye's own patches left
+# none. Their own field and map: the eye stands at the groves' map's edge. Patch sizes and places drawn.
+func _near_plants() -> void:
+	var b3 := cam.global_transform.basis
+	var fw := Vector2(-b3.z.x, -b3.z.z).normalized()
+	var rt := Vector2(b3.x.x, b3.x.z).normalized()
+	var eye := Vector2(cam.global_position.x, cam.global_position.z)
+	var ups := []
+	for sp in cover.biome.species:
+		if (sp as PlantSpecies).has_meta("near_upright"):
+			ups.append(sp)
+	# [ahead, right, radius] per species in the list's order (silver grass, mugwort, paspalum, goldenrod).
+	# The portrait frame is 22 degrees each side of the view: a point stays in it while right / ahead < 0.41. Within
+	# about 3 m: the ground falls away ahead of this eye, so the cut plants (0.4 to 0.9 m) only stand over the skyline,
+	# against the sky as in the clip, close by; further out they sink into the dark sward unseen (tried 2 to 6 m).
+	var discs := [[[2.2, 0.5, 1.5], [3.2, 1.0, 1.5]], [[1.5, 0.3, 0.9]], [[1.8, 0.6, 0.8]], [[2.6, 0.7, 0.9]]]
+	var species := []
+	for i in mini(ups.size(), discs.size()):
+		var sp: PlantSpecies = (ups[i] as PlantSpecies).duplicate()
+		var anchors := PackedVector3Array()
+		for d in discs[i]:
+			var c: Vector2 = eye + fw * d[0] + rt * d[1]
+			anchors.append(Vector3(c.x, c.y, d[2]))
+		sp.patch_scale = 20.0
+		sp.patch_cover = 0.0
+		sp.drift_scale = 0.0
+		sp.patch_anchors = anchors
+		species.append(sp)
+	var f := VegetationField3D.new()
+	f.name = "NearPlants"
+	f.far_volume = false
+	f.populate_on_ready = false
+	f.tile_size = 4.0
+	var b := Biome.new()
+	b.species = species
+	f.biome = b
+	add_child(f)
+	# Its own small map round the eye: patch_cover 0 still leaves the noise's rare peaks, which over the whole ground
+	# came to hundreds of plants.
+	var nm := TerrainDataMap3D.new()
+	nm.name = "NearMap"
+	nm.size = 16.0
+	nm.resolution = 32
+	nm.water_sources = [] if river else [NodePath("../Pond")]
+	add_child(nm)
+	nm.global_position = Vector3(eye.x + fw.x * 4.0, 0.0, eye.y + fw.y * 4.0)
+	nm.bake()
+	f.data_map = f.get_path_to(nm)
+	f.populate()
+	var counts := []
+	for i in species.size():
+		counts.append(f.get_placements(i).size())
+	print("GRASS_BAMBOO_NEAR plants by the eye (silver grass, mugwort, paspalum, goldenrod): %s" % [counts])
+	if species.size() > 0 and f.get_placements(0).size() > 0:
+		var p0: Vector3 = f.get_placements(0)[0]
+		print("GRASS_BAMBOO_NEAR first silver grass at %s (ground %.2f), on screen %s, eye %s" % [p0, height(p0.x, p0.z), cam.unproject_position(p0 + Vector3(0, 0.3, 0)).round(), cam.global_position])
+	for _w in 25:
+		await get_tree().process_frame
+	var mmi := 0
+	var inst := 0
+	for ch in f.find_children("*", "MultiMeshInstance3D", true, false):
+		mmi += 1
+		inst += (ch as MultiMeshInstance3D).multimesh.instance_count if (ch as MultiMeshInstance3D).multimesh else 0
+	print("GRASS_BAMBOO_NEAR drawn: %d multimeshes, %d instances, field visible %s" % [mmi, inst, f.is_visible_in_tree()])
+
 func _far_oaks(eye: Vector2, fw: Vector2, rt: Vector2) -> void:
 	# The coppice's discs, picked in the frame: the reference's oaks stand centre-right across the meadow, 20 to 45 m
 	# out. Each target is a fraction of the frame's width; its disc is the nearest open meadow (no bamboo: the groves'
 	# culms keep other trees off their ground) on the ground, off the pond's shore, 10 m from the others. The ground
 	# runs past the groves' map (GROUND), so the coppice gets its own map over the whole of it.
-	var fm := TerrainDataMap3D.new()
-	fm.name = "FarMap"
-	fm.size = maxf(SIZE, GROUND)
-	fm.resolution = int(fm.size)
-	fm.water_sources = [] if river else [NodePath("../Pond")]
-	add_child(fm)
-	fm.bake()
+	var fm := _ground_map()
 	# Where a point falls across the frame (0 left, 1 right), from the camera's own basis and vertical field of view.
 	var vs: Vector2 = cam.get_viewport().get_visible_rect().size
 	var half_w: float = tan(deg_to_rad(cam.fov * 0.5)) * vs.x / vs.y
@@ -3403,6 +3496,8 @@ func _process(dt: float) -> void:
 			print("GRASS_RUT ", [q, ruts_ground.get_dent_at(q), ruts_ground.get_rim_at(q), ruts_ground.get_fresh_at(q), ruts_ground.get_standing_water_at(q), ruts_ground.get_tracked_mud_at(q)])
 	if n == 2:
 		dm.bake()
+		if has_node("GroundMap"):
+			(get_node("GroundMap") as TerrainDataMap3D).bake()
 		if steep:
 			print("GRASS_STEEP map height at z 4, 14: ", dm.get_height_at(Vector3(2, 0, 4)), " ", dm.get_height_at(Vector3(2, 0, 14)), " (ground ", height(2, 4), " ", height(2, 14), ")")
 		if rocks > 0 and not forest:
@@ -3603,7 +3698,9 @@ func _process(dt: float) -> void:
 											var uang: float = rad_to_deg(atan2(urel.dot(right), uah))
 											if uah > 0.5 and urel.length() > 1.0 and urel.length() < 6.0 and uang > split and uang < half_w:
 												near_up += 1
-								var score: float = minf(cover_left, 1.0) * 100.0 + minf(far, 30) + minf(near_up, 10)
+								# The upright plants near the eye are counted, not scored: weighed in, they moved the eye off the
+								# bamboo wall (round 18); _near_plants() sets them by the eye instead.
+								var score: float = minf(cover_left, 1.0) * 100.0 + minf(far, 30)
 								# The meadow rises to the right: in the clip (frame r0330) the sward's skyline climbs from
 								# 318 px at the frame's centre to 290 px at its right edge, 3.5 degrees over the 22 degrees
 								# out to it. The ground's own skyline here, 2 to 60 m out, against that rise.
@@ -3629,7 +3726,11 @@ func _process(dt: float) -> void:
 									best_rise = rise
 					print("GRASS_BAMBOO_FRAME left-wall cover score %.0f, skyline rise to the right %.1f deg (clip 3.5), %d upright plants 1-6 m off on the right" % [best_score, best_rise, best_near])
 					print("GRASS_BAMBOO_EDGE %d culms of a grove across the meadow" % best_far)
-					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + 0.5, at2.y)
+					# The lens 0.42 m up, in the sward's top (its leaves arch over to 0.3 to 0.45 m): at 0.5 m it looked over
+					# the leaf tips, and the ground falling away ahead of this spot hid the plants close by in the dark sward
+					# (round 19, tried); the clip's near leaves stand over its skyline. The spot is still chosen at 0.5 m.
+					var lens := float(OS.get_environment("GRASS_LENS")) if OS.get_environment("GRASS_LENS") != "" else 0.42 # Paulo's pick (2 Dec) between 0.35 and 0.5; GRASS_LENS=h tries another height.
+					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + lens, at2.y)
 					cam.look_at(cam.global_position + Vector3(look2.x, 0.22 * 1.044, look2.y))
 					# The mist lies in the meadow round the eye (its height from the ground there, not the map's centre).
 					var wenv := cam.get_world_3d().environment
@@ -3672,6 +3773,8 @@ func _process(dt: float) -> void:
 						# Off by default: Paulo prefers the open horizon (2 Dec); GRASS_DIAG=oaks puts the coppice in.
 						if OS.get_environment("GRASS_DIAG").contains("oaks"):
 							_far_oaks(Vector2(cam.global_position.x, cam.global_position.z), fw, rt)
+						if not OS.get_environment("GRASS_DIAG").contains("nonear") and not docs_view:
+							_near_plants()
 						var sd := fw * cos(deg_to_rad(sun_right)) + rt * sin(deg_to_rad(sun_right))
 						sun_node.rotation_degrees = Vector3(-sun_elev, rad_to_deg(atan2(sd.x, sd.y)), 0)
 						print("GRASS_BAMBOO_SUN %.0f deg up, %.0f deg right of the view" % [sun_elev, sun_right])
@@ -3701,6 +3804,45 @@ func _process(dt: float) -> void:
 					# the clip's corners are 0.4 of its centre, a real lens's natural falloff and its sensor's.
 					ca.natural_vignetting = true
 					cam.attributes = ca
+					if docs_view:
+						# The site's species-mix frame (GRASS_DOCS=1, 1920 x 1080): from 1.5 m, looking across open meadow
+						# 8 degrees down at a grove, a 40 degree frame (nothing nearer than about 3 m); no lens blur.
+						# The spot: on the plants' map, open meadow (no grove) 3 to 22 m ahead across the frame, a grove
+						# 24 to 36 m ahead; the nearest such to the map's middle.
+						var gsp: PlantSpecies = cover.biome.species[0]
+						var dat := Vector2.ZERO
+						var dlk := Vector2(0, -1)
+						var dbest := INF
+						for gx in range(-36, 37, 3):
+							for gz in range(-36, 37, 3):
+								for yaw in range(0, 360, 30):
+									var lk := Vector2(1, 0).rotated(deg_to_rad(float(yaw)))
+									var c := Vector2(gx, gz)
+									var ok := true
+									for side in [-0.5, 0.0, 0.5]:
+										for d in range(3, 23, 2):
+											var q: Vector2 = c + lk.rotated(side) * float(d)
+											if gsp.get_patch_weight(Vector3(q.x, 0, q.y)) > 0.05 or height(q.x, q.y) < -0.4:
+												ok = false
+									var far := 0
+									for d in range(24, 37, 3):
+										var q2: Vector2 = c + lk * float(d)
+										if absf(q2.x) < 46.0 and absf(q2.y) < 46.0 and gsp.get_patch_weight(Vector3(q2.x, 0, q2.y)) > 0.5:
+											far += 1
+									if ok and far >= 2 and c.length() < dbest:
+										dbest = c.length()
+										dat = c
+										dlk = lk
+						cam.global_position = Vector3(dat.x, height(dat.x, dat.y) + 1.5, dat.y)
+						cam.look_at(cam.global_position + Vector3(dlk.x, -tan(deg_to_rad(8.0)), dlk.y))
+						cam.fov = 40.0
+						# No height fog: the shot's low mist sits by the lens's spot's ground and drowned this lower
+						# meadow under a grey sheet.
+						if wenv:
+							wenv.fog_enabled = false
+						ca.dof_blur_near_enabled = false
+						ca.dof_blur_far_enabled = false
+						print("GRASS_BAMBOO_DOCS view from %s along %s (%s)" % [cam.global_position, dlk, "found" if dbest < INF else "none found"])
 				elif OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
 					var best: Vector3 = bp[0]
 					for q in bp:
@@ -4097,41 +4239,18 @@ const GRADE_SRC_STD := [Vector3(0.2163, 0.0312, 0.0046), Vector3(0.8173, 0.0994,
 const GRADE_REF_MEAN := [Vector3(-0.5754, -0.0398, -0.0185), Vector3(-2.6072, 0.1073, -0.0304)]
 const GRADE_REF_STD := [Vector3(0.2785, 0.0564, 0.0087), Vector3(1.3493, 0.1535, 0.022)]
 
-func _lab_of(c: Vector3) -> Vector3:
-	var l := Vector3(0.3811 * c.x + 0.5783 * c.y + 0.0402 * c.z, 0.1967 * c.x + 0.7244 * c.y + 0.0782 * c.z, 0.0241 * c.x + 0.1288 * c.y + 0.8444 * c.z)
-	l = Vector3(log(maxf(l.x, 1e-4)), log(maxf(l.y, 1e-4)), log(maxf(l.z, 1e-4))) / log(10.0)
-	return Vector3((l.x + l.y + l.z) / sqrt(3.0), (l.x + l.y - 2.0 * l.z) / sqrt(6.0), (l.x - l.y) / sqrt(2.0))
-
-func _rgb_of(q: Vector3) -> Vector3:
-	var a := q.x / sqrt(3.0)
-	var b := q.y / sqrt(6.0)
-	var g := q.z / sqrt(2.0)
-	var l := Vector3(pow(10.0, a + b + g), pow(10.0, a + b - g), pow(10.0, a - 2.0 * b))
-	return Vector3(4.4679 * l.x - 3.5873 * l.y + 0.1193 * l.z, -1.2186 * l.x + 2.3809 * l.y - 0.1624 * l.z, 0.0497 * l.x - 0.2439 * l.y + 1.2045 * l.z)
-
-func _reference_grade() -> ImageTexture3D:
-	const N := 33
-	var slices: Array[Image] = []
-	for b in N:
-		var img := Image.create_empty(N, N, false, Image.FORMAT_RGBA8)
-		for g in N:
-			for r in N:
-				var q := _lab_of(Vector3(r, g, b) / (N - 1.0))
-				var acc := Vector3.ZERO
-				var wsum := 0.0
-				for k in 2:
-					var sm: Vector3 = GRADE_SRC_MEAN[k]
-					var ss: Vector3 = GRADE_SRC_STD[k]
-					var d := (q - sm) / ss
-					var w := exp(-0.5 * d.length_squared()) + 1e-12
-					acc += w * ((q - sm) * (GRADE_REF_STD[k] / ss) + GRADE_REF_MEAN[k])
-					wsum += w
-				var o := _rgb_of(acc / wsum).clamp(Vector3.ZERO, Vector3.ONE)
-				img.set_pixel(r, g, Color(o.x, o.y, o.z))
-		slices.append(img)
-	var tex := ImageTexture3D.new()
-	tex.create(Image.FORMAT_RGBA8, N, N, N, false, slices)
-	return tex
+# The engine's ColorTransferGrade (modules/color_grade) with the constants above: its METHOD_REINHARD is this
+# two-swatch transfer, reproducing the bench's own LUT exactly. Its default, distribution transfer (Pitie et al.
+# 2005), fits from frames; the shot keeps the measured Reinhard look Paulo approved (round 16).
+func _reference_grade() -> Texture3D:
+	var g := ColorTransferGrade.new()
+	g.method = ColorTransferGrade.METHOD_REINHARD
+	g.reinhard_split = GRADE_SPLIT
+	g.source_means = PackedVector3Array(GRADE_SRC_MEAN)
+	g.source_deviations = PackedVector3Array(GRADE_SRC_STD)
+	g.reference_means = PackedVector3Array(GRADE_REF_MEAN)
+	g.reference_deviations = PackedVector3Array(GRADE_REF_STD)
+	return g.get_lut()
 
 func _hide_grass() -> void:
 	grass.visible = false

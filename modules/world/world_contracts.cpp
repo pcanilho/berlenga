@@ -1202,10 +1202,11 @@ Color WorldGround::albedo_at(const Vector3 &p_position) const {
 			const Color v = g->contract_ground_albedo_at(p_position);
 			if (v.a >= 0.0f) {
 				// Rain soaks the ground by its porosity, as the materials draw it (weather_wetness_apply on level
-				// ground, Lagarde 2013): a saturated porous soil keeps 0.2 of its dry albedo.
+				// ground): a wet albedo a (1 - p) / (1 - p a), p = 0.475 (Lekner and Dorf 1988).
 				const float wet = CLAMP(WorldContracts::weather()->surface_wetness_at(p_position), 0.0f, 1.0f);
-				const float f = Math::lerp(1.0f, Math::lerp(1.0f, 0.2f, CLAMP(v.a, 0.0f, 1.0f)), wet);
-				c = Color(v.r * f, v.g * f, v.b * f, 1.0f);
+				const float soak = wet * Math::smoothstep(0.0f, 0.5f, CLAMP(v.a, 0.0f, 1.0f));
+				auto wet_of = [soak](float p_a) { return Math::lerp(p_a, p_a * 0.525f / (1.0f - 0.475f * p_a), soak); };
+				c = Color(wet_of(v.r), wet_of(v.g), wet_of(v.b), 1.0f);
 				break;
 			}
 		}

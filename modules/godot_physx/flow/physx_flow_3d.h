@@ -82,6 +82,12 @@ private:
 	// budget: Flow's own default of 4096 is ~1.9 GB per flow.
 	int max_blocks = 1024;
 	bool max_blocks_warned = false;
+	// IDLE RELEASE: Flow sizes its block pool to max_blocks when the grid is made (some 0.37 MB a block), so a grid
+	// with nothing in it held its whole budget. Idle for idle_release seconds, the grid is destroyed; it is made
+	// again by the first emitter. A grid is first made by its first emitter too.
+	float idle_release = 5.0f;
+	double idle_time = 0.0;
+	bool released = false;
 	float buoyancy = 2.0f;
 	float smoke_buoyancy = 0.0f; // Flow's buoyancyPerSmoke: below 0 the smoke itself is heavy (dust), whatever its temperature
 	float cooling_rate = 1.5f;
@@ -127,6 +133,7 @@ private:
 	float weather_wind_coupling = 1.0f;
 	void _gather_weather_wind(const AABB &p_region, const LocalVector<AABB> &p_sources, LocalVector<FlowBackend::Emitter> &r_emitters) const;
 	// The sources' regions, nearby ones merged: each gets its own downwind corridor (_gather_weather_wind).
+	static constexpr float CORRIDOR_MARGIN = 2.0f; // m round each source's own extent
 	static void _cluster_sources(const LocalVector<FlowBackend::Emitter> &p_emitters, float p_grow, LocalVector<AABB> &r_clusters);
 	// How many downwind corridors the last step reserved, one per source cluster (get_stats "corridors").
 	mutable int corridor_clusters = 0;
@@ -322,6 +329,8 @@ public:
 	void clear_gas();
 	void set_max_blocks(int p_v);
 	int get_max_blocks() const { return max_blocks; }
+	void set_idle_release(float p_v) { idle_release = MAX(p_v, 0.0f); }
+	float get_idle_release() const { return idle_release; }
 	void set_buoyancy(float p_v) { buoyancy = p_v; }
 	float get_buoyancy() const { return buoyancy; }
 	void set_smoke_buoyancy(float p_v) { smoke_buoyancy = p_v; }
