@@ -30,7 +30,7 @@ const box = document.querySelector('[data-lightbox]');
 const boxImg = box.querySelector('img');
 const boxCap = box.querySelector('p');
 function openBox(img) {
-  boxImg.src = img.currentSrc || img.src;
+  boxImg.src = img.dataset.full || img.currentSrc || img.src;
   boxImg.alt = img.alt;
   const host = img.closest('.pair') || img;
   const cap = host.closest('p')?.nextElementSibling || host.nextElementSibling;
@@ -205,8 +205,8 @@ function makeCompare(img, split) {
 }
 
 const pairMode = (() => { try { return localStorage.getItem('pairs') || 'slider'; } catch (e) { return 'slider'; } })();
-function setupPair(img) {
-  const split = findSplit(img);
+function setupPair(img, probe) {
+  const split = findSplit(probe || img);
   if (!split) return;
   const wrap = document.createElement('div');
   wrap.className = 'pair';
@@ -231,8 +231,17 @@ function setupPair(img) {
   });
 }
 document.querySelectorAll('.content img.zoomable').forEach((img) => {
-  if (img.complete && img.naturalWidth) setupPair(img);
-  else img.addEventListener('load', () => setupPair(img), { once: true });
+  // Find the split on the original frame: resized copies blur the divider.
+  const go = () => {
+    if (!img.dataset.full || img.naturalWidth >= +img.getAttribute('width')) { setupPair(img); return; }
+    if (img.naturalWidth / img.naturalHeight < 1.6) return;
+    if (findSplit(img)) { setupPair(img); return; }
+    const probe = new Image();
+    probe.onload = () => setupPair(img, probe);
+    probe.src = img.dataset.full;
+  };
+  if (img.complete && img.naturalWidth) go();
+  else img.addEventListener('load', go, { once: true });
 });
 
 // On this page: highlight the topic being read.
