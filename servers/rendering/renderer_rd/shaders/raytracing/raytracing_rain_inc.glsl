@@ -130,29 +130,33 @@ vec2 rain_ring_layer(vec2 p_xz, float p_time, float p_cell, float p_life, float 
 }
 
 // Rings from rain at p_rate mm/h (liquid) at world p_xz and time p_time (s): (dh/dx, dh/dz, the slope
-// variance left to the roughness). Three classes: drops 0.5 to 1 mm, 1 to 2 mm and above 2 mm, each at its mean
-// Marshall-Palmer size at 10 mm/h (0.70, 1.31 and 2.4 mm). Crest slope k h at 0.8 s: h from Craeye's 0.1 mm at 2.8 mm
-// by momentum (D^3 v)^1.15: 0.054 mm at 2.4 mm, 0.0044 at 1.31, 0.00027 at 0.70 (the last two extrapolated below their
-// sizes). The cell (0.41 m) holds the whole train, which is faded out from 0.38 to 0.46 m, inside the 3 x 3 cells
-// around the point (1.15 cells from any impact); the variance constant is the ring's integral of slope squared over area and life
-// (numerically, at unit crest slope), times the mean square of the 0.6 to 1.4 size spread.
+// variance left to the roughness). Five classes of drop, 0.5-1, 1-2, 2-3, 3-4 and 4-8 mm, each at its mean
+// Marshall-Palmer size at 10 mm/h (0.73, 1.34, 2.32, 3.31 and 4.40 mm). Crest slope k h at 0.8 s: h from Craeye's
+// 0.1 mm at 2.8 mm by momentum (D^3 v)^1.15 (their two sizes' ratio; Le Mehaute's theory has the first power, within
+// 20% here): 0.0003, 0.0048, 0.047, 0.19 and 0.56 mm. The large drops are few (at 10 mm/h about 12 3-4 mm impacts and 1
+// 4-8 mm impact per square metre each second, against 130 of 2-3 mm) but their rings are 4 to 12 times taller than
+// the 2-3 mm drops': they are the rings one sees on a pond in rain, so they keep their own classes rather than
+// vanish into a mean size. The 0.5-1 mm rings (under a micrometre) are left to the roughness only. The cell (0.41 m)
+// holds the whole train, which is faded out from 0.38 to 0.46 m, inside the 3 x 3 cells around the point (1.15 cells
+// from any impact); the variance constant is the ring's integral of slope squared over area and life (numerically,
+// at unit crest slope), times the mean square of the 0.6 to 1.4 size spread.
 vec3 rain_ripples(vec2 p_xz, float p_time, float p_rate, float p_footprint) {
 	if (p_rate < 0.01) {
 		return vec3(0.0);
 	}
 	vec3 r = vec3(0.0);
-	for (int i = 0; i < 3; i++) {
-		float d1 = i == 0 ? 0.5 : (i == 1 ? 1.0 : 2.0);
-		float d2 = i == 0 ? 1.0 : (i == 1 ? 2.0 : 8.0);
+	for (int i = 0; i < 5; i++) {
+		float d1 = i == 0 ? 0.5 : (i == 1 ? 1.0 : (i == 2 ? 2.0 : (i == 3 ? 3.0 : 4.0)));
+		float d2 = i == 0 ? 1.0 : (i == 1 ? 2.0 : (i == 2 ? 3.0 : (i == 3 ? 4.0 : 8.0)));
 		const float life = 1.75;
 		const float wl = 0.0314;
-		float s0 = i == 0 ? 5.4e-5 : (i == 1 ? 8.8e-4 : 0.0108);
+		float s0 = i == 0 ? 6.3e-5 : (i == 1 ? 9.7e-4 : (i == 2 ? 0.0095 : (i == 3 ? 0.0385 : 0.112)));
 		const float cell = 0.41;
 		const float kappa = 0.0425;
 		float flux = rain_impact_flux(p_rate, d1, d2);
 		float n = flux * cell * cell * life; // impacts per cell and period
 		float variance = flux * s0 * s0 * kappa * 1.0533;
-		float shown = 1.0 - smoothstep(0.3 * wl, wl, p_footprint);
+		float shown = i == 0 ? 0.0 : 1.0 - smoothstep(0.3 * wl, wl, p_footprint);
 		float live = min(n, 1.0);
 		r.z += variance * ((1.0 - shown) + shown * max(n - 1.0, 0.0) / max(n, 1e-6));
 		if (shown > 0.01 && live > 1e-4) {
