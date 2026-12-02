@@ -342,6 +342,27 @@ void grid_render_rd_finish(Grid *p_grid) {
 	}
 }
 
+bool grid_block_bounds(Grid *p_grid, float r_min[3], float r_max[3]) {
+	if (p_grid == nullptr || p_grid->grid == nullptr) {
+		return false;
+	}
+	NvFlowGridRenderData data = {};
+	p_grid->loader->gridInterface.getRenderData(p_grid->context, p_grid->grid, &data);
+	const NvFlowSparseParams &sp = data.sparseParams;
+	if (sp.layerCount == 0 || sp.levelCount == 0 || sp.levels[0].numLocations == 0) {
+		return false;
+	}
+	const NvFlowSparseLayerParams &layer = sp.layers[0];
+	const float inv = 1.0f / UNITS_PER_METER;
+	r_min[0] = layer.worldMin.x * inv;
+	r_min[1] = layer.worldMin.y * inv;
+	r_min[2] = layer.worldMin.z * inv;
+	r_max[0] = layer.worldMax.x * inv;
+	r_max[1] = layer.worldMax.y * inv;
+	r_max[2] = layer.worldMax.z * inv;
+	return r_max[0] > r_min[0] && r_max[1] > r_min[1] && r_max[2] > r_min[2];
+}
+
 uint32_t grid_active_blocks(Grid *p_grid) {
 	std::lock_guard<std::mutex> lock(device_mutex);
 	if (p_grid == nullptr || p_grid->grid == nullptr) {

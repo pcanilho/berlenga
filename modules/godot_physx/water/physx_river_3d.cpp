@@ -53,6 +53,7 @@
 #include "servers/physics_3d/physics_server_3d.h"
 
 #ifdef GODOT_PHYSX_FLOW
+#include "../flow/physx_flow_3d.h"
 #include "../flow/physx_flow_emitter_3d.h"
 #endif
 
@@ -4463,8 +4464,10 @@ void PhysXRiver3D::_build_fall_effects() {
 		if (fall_mist) {
 			bool to_flow = false;
 #ifdef GODOT_PHYSX_FLOW
-			// A scene with a PhysXFlow3D simulates the mist in its own gas grid (a full fluid solve).
-			to_flow = is_inside_tree() && !get_tree()->get_root()->find_children("*", "PhysXFlow3D", true, false).is_empty();
+			// A scene with its own PhysXFlow3D (one, not a system's private grid such as the rockfall dust's) simulates
+			// the mist in that gas grid (a full fluid solve).
+			PhysXFlow3D *scene_flow = is_inside_tree() ? PhysXFlowEmitter3D::find_public_flow(get_tree()) : nullptr;
+			to_flow = scene_flow != nullptr;
 			if (to_flow) {
 				PhysXFlowEmitter3D *mist = memnew(PhysXFlowEmitter3D);
 				mist->set_regional_smoke(false); // its smoke is reported by its owner, or is not smoke
@@ -4479,6 +4482,7 @@ void PhysXRiver3D::_build_fall_effects() {
 				mist->set_temperature(0.0f);
 				mist->set_smoke(CLAMP(power / 100000.0f, 0.2f, 2.0f));
 				add_child(mist, false, INTERNAL_MODE_BACK);
+				mist->set_flow_path(mist->get_path_to(scene_flow)); // that grid, even if another is added later
 				fall_effects.push_back(mist);
 			}
 #endif
