@@ -50,7 +50,7 @@ share: "sky-clouds.jpg"
 
   *Wet surfaces: the sand darkens, puddles form and catch the sky.*
 
-- **Raindrop rings** (`rain_rings` water uniform): rings on sea, lakes, pools, rivers and puddles; heavy rain dulls reflections.
+- **Raindrop rings** (`rain_rings` water uniform): rings on sea, lakes, pools, rivers and puddles spread as measured wave trains, with large drops in their own size classes; heavy rain dulls reflections.
 - **Runoff** (`WeatherRunoff3D`, `PhysXRiver3D.rain_response`): rain runs off the land and wets the ground it crosses, and rivers and lakes rise with it.
 
 - **Dew and frost** (`dew_and_frost`, `cold_pools`, `valley_fog`, `smoke_in_pools`): clear calm nights bring dew, and hoarfrost below freezing on ground, grass, plants and rocks; cold air pools in valleys and hollows, so frost forms there first, and saturated pools fill with a flat fog sea that lifts after sunrise or in a wind, wetting the trees standing in it and riming them below freezing; smoke stays low in the pools and drains down the slopes until the sun mixes it up.
