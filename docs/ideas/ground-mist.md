@@ -153,3 +153,16 @@ the tops as cones up to 16 m. A shallow fog lies under the surface inversion tha
 now sets where the mist lies and a bank is flat topped: rising over its edge to 0.75 of the depth, to 1.25 where the
 field is four times its mean, scaled to keep the mean depth (0.452, numpy over the noise). No measured profile of
 bank tops was found.
+
+## Banks brighter than the dawn (2 Dec)
+
+- **Fault** (scene, e680d86a, sun 7 degrees up): the banks were near-white flat patches over near-black ground, far
+  brighter than the sky.
+- **Cause.** The light scattered many times inside a bank came in as a fixed emission, valley_fog_multiple_scatter x
+  (0.2 + 1.5 sun sine): an absolute radiance that ignored the scene's light, its shadows and its exposure. At a low
+  sun it was several times the single scattering the froxels lit the bank with (the same term lit the valley fog).
+- **Fix.** The higher octaves are carried on the froxel's own light (sun through its shadows, sky, GI) as a gain on
+  the albedo: ALBEDO = 1 + ms. Wrenninge et al.'s octaves (2013) scale the scattering by a per octave, a <= b to keep
+  energy and 0.5 their example; summed from the second octave on that is a / (1 - a) = 1
+  (WeatherMap3D::VALLEY_FOG_MS_OCTAVES). No measured figure for a ground fog bank's multiple-scattering share was
+  found; the octave sum is the production approximation. A bank can no longer outshine what lights it.

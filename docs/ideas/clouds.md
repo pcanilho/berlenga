@@ -1273,8 +1273,13 @@ Research and the recommended build: [skyglow.md](skyglow.md).
   raise the type to a congestus (0.8, a cloud as tall as the layer) instead of a cumulonimbus' 0.9 (three times it):
   they have no tower or anvil (deep 0). A fire cloud goes from 0.8 to 0.9 as it goes deep.
 - **Result** (hero aerial repro without trees, 960x540): the wall and the disc are gone; the central cumulus is one
-  cloud on one base. Still open: a dark flat lens under a dissolving ridge cumulus (not the flat-base stretch: tying
-  that to the cloud's life changed nothing); probed next with the bench's `--cloud-ray=X,Y,W,H`.
+  cloud on one base.
+- **The dark lens** under a dissolving ridge cumulus (not the flat-base stretch: tying that to the cloud's life changed
+  nothing). Probed with the bench's `--cloud-ray=X,Y,W,H` (the density along one pixel's ray): it was the deck, the
+  stratiform layer a storm spreads round its core, drawn under a cumulus-type cell that has none. A congestus or a
+  ridge cumulus has no shield or anvil to spread (WMO International Cloud Atlas, cumulus congestus; deep 0 here), so
+  the deck now gives way under storms of cumulus type (below 0.85), over the same Gaussian reach as their cover, on
+  the CPU and GPU alike. The lens and the wisp of deck over it are gone; cumulonimbus keep their deck.
 
 ## Passing shower (2 Dec 2026; vegetation shot)
 
