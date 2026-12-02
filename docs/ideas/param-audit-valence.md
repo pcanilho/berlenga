@@ -142,3 +142,9 @@ Rain", drum.lib.umd.edu 1903/19397) is the full LIF study behind the 2016 abstra
   (0.5-1 mm rings, under a micrometre, now only roughen): the rings show in the rain bench, with the derived train's
   many crests. Height above 2.8 mm is extrapolated by Craeye's two-size ratio (momentum^1.15); Le Mehaute's theory
   (momentum^1) gives 0.18 and 0.45 mm, within 20%. Cost: four drawn classes instead of three.
+- Rain-field check (Bliven, NASA RP-1322, 1993, Rain-Sea Interaction Facility, terminal-speed drops): the measured
+  elevation spectrum of a rained-on tank peaks at 6.4 Hz, k 1.43 rad/cm, near the minimum phase speed. The derived
+  ring's crest group sits at k 1.44 rad/cm: the independent rain-field measurement lands on the same wavenumber.
+  Their elevation variance grows as sqrt(R), not R as independent rings would add: heavy rain damps its own waves
+  (rain-induced turbulence; Liu 2017 and Braun et al.). No absolute variance could be read from the report's
+  figures, so the roughness term still adds rings linearly: document and skip until a table is found.
