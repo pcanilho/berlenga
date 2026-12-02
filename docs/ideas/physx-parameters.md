@@ -423,3 +423,15 @@ and puffer nylon (only weights and thicknesses are open: Clyde, Teran and Tamsto
 0.18 mm); in-plane shear (still solver-limited, 0.05 to 0.2 gf/cm/deg); the GPU cloth (PhysX deformable
 surface) and PhysXSkinnedCloth3D and hair, which run on a GPU only. Game cloth that sets bend_stiffness by
 hand (police tape, paper flyers) needs values from data under the new mapping.
+
+## Rockfall dust lifetime (2 Dec)
+
+The Flow plume fades by max(30 %/s, 0.08 smoke/s) (PhysXFlow3D's generic smoke damping and PhysXRockDust3D's
+smoke_fade): one 1 s burst frees its last block 9 s after it ends (docs/bench/flow_idle). Neither number is
+measured. What the dust does is set by Stokes settling, v = (rho_p - rho_air) g d^2 / (18 mu), mu = 1.81e-5 Pa s:
+for quartz-density grains 2.5 um settle at 0.5 mm/s, 10 um at 8 mm/s, 30 um at 7 cm/s and 100 um at about
+0.6 m/s (past Stokes). The coarse part lands within metres in seconds (RockField3D already hands it to the snow
+as dirt); the PM10 part hangs for many minutes and fades by dilution, not by settling. A measured fade would
+make the plume last longer, so it costs more and looks different. It is logged here and not applied. Cost
+instead: an empty grid idles (no step, no draw), and the rockfall dust drops a plume once nothing feeds it and
+the view is beyond near_range of it (a long cloud run spent seconds a frame on a faded plume nobody saw).
