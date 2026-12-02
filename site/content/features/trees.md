@@ -2,7 +2,7 @@
 title: "Trees"
 weight: 70
 group: "Terrain, rock and plants"
-summary: "Sixty tree and shrub species grown by light competition, with stands, seasons, old trees and wind."
+summary: "Sixty-two tree and shrub species grown by light competition, with stands, seasons, old trees and wind."
 ---
 
 ## Growth

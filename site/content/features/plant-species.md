@@ -17,7 +17,7 @@ Each species is a preset grown from its own botany: shape, leaves, flowers, frui
 - **Mediterranean**: cork oak, holm oak, kermes oak, stone pine, maritime pine, wild olive, carob, lentisk, gum rockrose, dwarf fan palm.
 - **Desert**: date palm, calligonum, white broom, saltbush.
 - **Shrubs and hedges**: hazel, hawthorn, blackthorn, elder, dog rose, holly, box, gorse, broom, green alder, witch hazel, mountain laurel.
-- **East Asian groves**: camellia, tea, azalea, loropetalum.
+- **East Asian**: konara oak, sawtooth oak, camellia, tea, azalea, loropetalum.
 - **On trees**: ivy, clematis and honeysuckle climbers; mistletoe.
 
 ## Grasses and crops
