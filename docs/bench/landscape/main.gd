@@ -24,6 +24,7 @@ extends Node3D
 #   --ev-comp=EV    exposure compensation on top of the meter (a storm is shot about -0.8 EV under it)
 #   --rockfall=auto|x,z[,r]  a live PhysX rockfall with its dust where the camera looks (see _rockfall_cam)
 #   --rockfall-pick=ledge|block|ledge,block  with --rockfall=x,z,r: the biggest such cliff stone within r (the same each run)
+#   --rockfall-warmup=N  with --rockfall: drawn frames before the fall (default 1)
 #   --rockfall-trace  with --rockfall: every 0.1 s the pieces, their speed, height over the ground and place in the frame
 #   --view=wide|lake|lakewater|valley|fall|beach|peak|alpine|treeline|meadow|gully   camera (default wide; lakewater: low over the lake;
 #                         valley: from behind the high lake down to the clearing; treeline: the clearing's edge)
@@ -10781,6 +10782,9 @@ func _rockfall_cam() -> void:
 	if not p.is_finite() or rocks == null or not rocks.has_method("trigger_rockfall"):
 		_log("rockfall: no target or no RockField3D.trigger_rockfall (%s)" % str(p))
 		return
+	# --rockfall-warmup=N (default 1): drawn frames before the fall, so the view's pipelines are compiled first.
+	for _w in int(args.get("rockfall-warmup", "1")):
+		await RenderingServer.frame_post_draw
 	var n: Node = null
 	# --rockfall-pick=ledge|block: the biggest cliff stone of that kind within the radius, tried biggest first (the
 	# field picks at random among all within it, so the same arguments loosed a different block each run).

@@ -1,1 +1,0 @@
-- Trees: four shrubs of the moso bamboo grove's edge (camellia, loropetalum, azalea, tea), sized and flowering by the Flora of China.

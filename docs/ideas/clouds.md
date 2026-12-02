@@ -1296,3 +1296,16 @@ Research and the recommended build: [skyglow.md](skyglow.md).
 - Not measured: no figure for a single shower's cloud fraction was found, so the core's cover is 0.85 (near solid, as
   photographs of single showers show).
 - A smaller radius gives a narrower shaft; a few hundred metres is below what radar resolves as a cell.
+
+## A shower's shaft from a dry eye (2 Dec 2026; vegetation's bamboo shot)
+
+- **Fault.** A 500 m shower (add_shower) 1.8 km ahead darkened the deck but drew no rain shaft, only a hairline.
+- **Cause.** The shafts' curtains threshold three noise octaves at 1.2 km, 400 m and 130 m, sized for storms a few
+  kilometres across. A shower's whole core (about 900 m) read a single value of the coarse octave, and below the
+  threshold the shaft was cut away except for a sliver.
+- **Fix.** Under 1 km of radius a cell's curtains scale with it (radius / 1000), so a shower keeps several sheets with
+  gaps between them. Storms of 1 km and more are unchanged. No measured spacing for a single shower's curtains was
+  found. The proportion keeps the storms' look, which came from photographs of shafts.
+- **Bench.** Weather `--view=clouds_wide --cam=0,2,0,0,200,-2000 --shower=0,-1800,500` (new `--shower=x,z[,R]`, aged
+  10 min). The shaft is drawn by the same functions in the sky and in the distant-shafts pass over the scene, from
+  1.5 km out.

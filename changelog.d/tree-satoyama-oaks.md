@@ -1,1 +1,0 @@
-- Trees: konara and sawtooth oak, the satoyama coppice oaks, with Flora of China leaves and an 18-year coppice cycle.

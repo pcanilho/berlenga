@@ -179,16 +179,50 @@ float VegetationMist3D::weather_mist_level() const {
 	return MAX(shared >= 0.0f ? shared : humid * calm * clear * dark, hill);
 }
 
+int VegetationMist3D::_blocks_for(const Vector3 &p_centre) {
+	// NVIDIA Flow's grid is sparse: blocks of 32x16x16 cells are allocated where gas or its air is, from a pool of
+	// max_blocks fixed when the grid is made. Over flat ground the layer (mist_depth, with as much again drifting
+	// up and past) crosses two block rows, and three times that pool held it with the gas drifting past the
+	// cells' edge. Over a slope the layer follows the ground, so under each block footprint (32 cells long) it
+	// stacks over as many more block rows (16 cells tall) as the ground rises there.
+	const float span = 2.0f * mist_range + mist_cell;
+	const float block_long = 32.0f * flow_cell_size;
+	const float block_area = block_long * (16.0f * flow_cell_size);
+	const float block_h = 16.0f * flow_cell_size;
+	const Vector2i mid = mist_key(p_centre, mist_cell);
+	const int r = int(Math::ceil(mist_range / mist_cell));
+	double layers = 0.0;
+	int n = 0;
+	for (int dz = -r; dz <= r; dz++) {
+		for (int dx = -r; dx <= r; dx++) {
+			const Vector2i key = mid + Vector2i(dx, dz);
+			const float g = _ground_cell(key).x;
+			// The steepest rise to a neighbour, over a block's length.
+			float rise = 0.0f;
+			for (const Vector2i &d : { Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1), Vector2i(1, -1) }) {
+				const float step = d.x != 0 && d.y != 0 ? Math::SQRT2 * mist_cell : mist_cell;
+				const float gn = _ground_cell(key + d).x;
+				if (Math::is_finite(g) && Math::is_finite(gn)) {
+					rise = MAX(rise, Math::abs(gn - g) / step * block_long);
+				}
+			}
+			layers += Math::ceil((rise + 2.0f * mist_depth) / block_h) + 1.0f;
+			n++;
+		}
+	}
+	const float mean_layers = n > 0 ? float(layers / n) : 2.0f;
+	return CLAMP(int(Math::ceil(span * span / block_area * 3.0f * MAX(mean_layers, 2.0f))), 64, 4096);
+}
+
 void VegetationMist3D::_apply_flow_settings() {
 	if (!flow) {
 		return;
 	}
 	flow->set("cell_size", flow_cell_size);
-	const float span = 2.0f * mist_range + mist_cell;
-	const float block_area = (32.0f * flow_cell_size) * (16.0f * flow_cell_size);
-	// Blocks are 32x16x16 cells; the layer crosses two or three block rows over uneven ground,
-	// and the gas drifts past the cells' edge.
-	flow->set("max_blocks", CLAMP(int(Math::ceil(span * span / block_area * 6.0f)), 64, 1024));
+	const Node3D *target = _target();
+	const Vector3 at = target ? target->get_global_position() : get_global_position();
+	blocks_key = mist_key(at, mist_cell);
+	flow->set("max_blocks", _blocks_for(at));
 	flow->set("combustion", false);
 	flow->set("buoyancy", 0.0f);
 	flow->set("smoke_buoyancy", -heaviness); // Air a few degrees colder: 1 to 2 % denser, it drains downhill.
@@ -285,6 +319,15 @@ void VegetationMist3D::_step(float p_delta) {
 	}
 	const Vector2i mid = mist_key(centre, mist_cell);
 	const int r = int(Math::ceil(mist_range / mist_cell));
+	if (MAX(Math::abs(mid.x - blocks_key.x), Math::abs(mid.y - blocks_key.y)) > r) {
+		// Moved a patch away: grow the pool if this ground needs a quarter more (a new pool restarts the grid, so
+		// only for steeper ground; it never shrinks).
+		blocks_key = mid;
+		const int need = _blocks_for(centre);
+		if (need > int(flow->get("max_blocks")) * 5 / 4) {
+			flow->set("max_blocks", need);
+		}
+	}
 	Vector3 wind;
 	const WorldWeather *wm = weather_map.is_empty() || !WorldContracts::weather()->has_provider() ? nullptr : WorldContracts::weather(); // weather_map set: follow the weather contract
 	if (wm) {
