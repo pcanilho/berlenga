@@ -1,1 +1,0 @@
-- Rendering: `ColorTransferGrade`, a camera grade measured from reference images (Reinhard et al. 2001 two-swatch transfer, or Pitié et al. 2005 distribution transfer), fitted from the shot's ungraded frames and baked into a 3D LUT for `Environment.adjustment_color_correction`.
