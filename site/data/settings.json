@@ -88,7 +88,7 @@
    "name": "rendering/pathtracing/indirect_reuse",
    "type": "bool",
    "default": "false",
-   "about": "Where a camera ray's first hit sends its first bounce through the diffuse lobe, that bounce is kept per pixel (ReSTIR GI: Ouyang et al.",
+   "about": "Where a camera ray's first hit sends its first bounce through the diffuse lobe, that bounce is kept per pixel (ReSTIR GI: Ouyang et al. 2021): the point it reached and the light that came back from there.",
    "page": "lighting",
    "title": "Lighting"
   },
@@ -102,7 +102,7 @@
    "name": "rendering/pathtracing/light_reuse",
    "type": "bool",
    "default": "false",
-   "about": "Where a camera ray first hits a surface, the positional light it picks is kept per pixel (ReSTIR DI: spatiotemporal reservoir resampling, Bitterli et al.",
+   "about": "Where a camera ray first hits a surface, the positional light it picks is kept per pixel (ReSTIR DI: spatiotemporal reservoir resampling, Bitterli et al. 2020) and resampled the next frame together with the pixel's own pick from the frame before and two neighbours' picks, each weighted by the balance heuristic over the surfaces' unshadowed contributions.",
    "page": "lighting",
    "title": "Lighting"
   },

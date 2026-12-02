@@ -258,6 +258,8 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
   const tabs = [...document.querySelectorAll('[data-set-tab]')];
   const count = document.querySelector('[data-set-count]');
   const empty = document.querySelector('[data-set-empty]');
+  const area = document.querySelector('[data-set-area]');
+  const off = document.querySelector('[data-set-off]');
   let tab = 'all';
   const run = () => {
     const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -268,15 +270,17 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
       for (const r of s.querySelectorAll('tbody tr')) {
         total += on ? 1 : 0;
         const t = r.dataset.text || (r.dataset.text = r.textContent.toLowerCase().replace(/_/g, ' ') + ' ' + r.textContent.toLowerCase());
-        const ok = on && words.every(w => t.includes(w));
+        const ok = on && words.every(w => t.includes(w)) && (!area.value || r.dataset.area === area.value) && (!off.checked || r.hasAttribute('data-off'));
         r.hidden = !ok; n += ok ? 1 : 0;
       }
       s.hidden = !n; shown += n;
     }
-    count.textContent = words.length ? `${shown} of ${total} settings` : `${total} settings`;
+    count.textContent = (words.length || area.value || off.checked) ? `${shown} of ${total} settings` : `${total} settings`;
     empty.hidden = shown > 0;
   };
   box.addEventListener('input', run);
+  area.addEventListener('change', run);
+  off.addEventListener('change', run);
   tabs.forEach(b => b.addEventListener('click', () => {
     tab = b.dataset.setTab; tabs.forEach(x => x.classList.toggle('on', x === b)); run();
   }));
