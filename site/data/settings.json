@@ -783,6 +783,17 @@
    "topic": "Editor tools"
   },
   {
+   "name": "Point Sun",
+   "settings": [
+    "WeatherMap3D"
+   ],
+   "note": "",
+   "what": "drag in the view to aim the sun at the cursor; the toolbar shows its heading and elevation. Right-click cancels; each drag is one undo step.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
    "name": "Outline fill",
    "settings": [
     "WorldFill3D"
@@ -4223,6 +4234,204 @@
    "page": "trees",
    "title": "Trees",
    "topic": "Wind and touch"
+  },
+  {
+   "name": "European broadleaf",
+   "settings": [],
+   "note": "",
+   "what": "oak, beech, birch, lime, sycamore maple, field maple, ash, horse chestnut, hornbeam, sweet chestnut, wild cherry, aspen, black poplar, black alder, white willow, rowan.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Trees and shrubs"
+  },
+  {
+   "name": "European conifers",
+   "settings": [],
+   "note": "",
+   "what": "Scots pine, Norway spruce, larch, silver fir, yew.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Trees and shrubs"
+  },
+  {
+   "name": "North American",
+   "settings": [],
+   "note": "",
+   "what": "sugar maple, red maple, red oak, white oak, American beech, paper birch, yellow birch, white pine, hemlock.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Trees and shrubs"
+  },
+  {
+   "name": "Mediterranean",
+   "settings": [],
+   "note": "",
+   "what": "cork oak, holm oak, kermes oak, stone pine, maritime pine, wild olive, carob, lentisk, gum rockrose, dwarf fan palm.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Trees and shrubs"
+  },
+  {
+   "name": "Desert",
+   "settings": [],
+   "note": "",
+   "what": "date palm, calligonum, white broom, saltbush.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Trees and shrubs"
+  },
+  {
+   "name": "Shrubs and hedges",
+   "settings": [],
+   "note": "",
+   "what": "hazel, hawthorn, blackthorn, elder, dog rose, holly, box, gorse, broom, green alder, witch hazel, mountain laurel.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Trees and shrubs"
+  },
+  {
+   "name": "East Asian groves",
+   "settings": [],
+   "note": "",
+   "what": "camellia, tea, azalea, loropetalum.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Trees and shrubs"
+  },
+  {
+   "name": "On trees",
+   "settings": [],
+   "note": "",
+   "what": "ivy, clematis and honeysuckle climbers; mistletoe.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Trees and shrubs"
+  },
+  {
+   "name": "Meadow grasses",
+   "settings": [],
+   "note": "",
+   "what": "cocksfoot, timothy, Yorkshire fog, false oat-grass, meadow foxtail, tufted hair-grass.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Grasses and crops"
+  },
+  {
+   "name": "Sedges, rushes and reeds",
+   "settings": [],
+   "note": "",
+   "what": "sedge, rush, reed, bulrush, cottongrass.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Grasses and crops"
+  },
+  {
+   "name": "Dry and coastal grasses",
+   "settings": [],
+   "note": "",
+   "what": "marram, lyme grass, cord-grass, esparto, thatching grass, drinn.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Grasses and crops"
+  },
+  {
+   "name": "Bamboo",
+   "settings": [],
+   "note": "",
+   "what": "",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Grasses and crops"
+  },
+  {
+   "name": "Cereals",
+   "settings": [],
+   "note": "",
+   "what": "wheat, barley, oats, rye.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Grasses and crops"
+  },
+  {
+   "name": "Meadow and field",
+   "settings": [],
+   "note": "",
+   "what": "dandelion, daisy, ox-eye daisy, buttercup, clover, plantain, yarrow, dock, sorrel, knapweed, scabious, wild carrot, cow parsley, meadow cranesbill, red campion, meadowsweet, corn poppy, cornflower, mayweed, nettle, thistle, foxglove, fireweed.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Flowering plants"
+  },
+  {
+   "name": "Woodland floor",
+   "settings": [],
+   "note": "",
+   "what": "bilberry, bramble, raspberry, Asian raspberry, bracken, wood sorrel, woodruff, wood anemone, bluebell, wild garlic, violet, herb robert, ground ivy, ivy, fern, tree seedlings.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Flowering plants"
+  },
+  {
+   "name": "Heath and scrub",
+   "settings": [],
+   "note": "",
+   "what": "heather, bell heather, cross-leaved heath, crowberry, rosemary, French lavender, thyme, sage-leaved rockrose.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Flowering plants"
+  },
+  {
+   "name": "Wetland and bog",
+   "settings": [],
+   "note": "",
+   "what": "water lily, marsh marigold, butterbur, bog asphodel, sundew.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Flowering plants"
+  },
+  {
+   "name": "Rock and alpine",
+   "settings": [],
+   "note": "",
+   "what": "parsley fern, spleenwort, stonecrop, saxifrage, purple saxifrage, moss campion, mountain avens, dwarf willow, alpine sedge, alpine toadflax.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Flowering plants"
+  },
+  {
+   "name": "Coast and salt marsh",
+   "settings": [],
+   "note": "",
+   "what": "thrift, sea holly, glasswort, sea purslane, sea aster, sea lavender, sea kale, sea campion, yellow horned poppy.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Flowering plants"
+  },
+  {
+   "name": "Desert",
+   "settings": [],
+   "note": "",
+   "what": "rain-flush annuals.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Flowering plants"
+  },
+  {
+   "name": "Mosses and lichens",
+   "settings": [],
+   "note": "",
+   "what": "moss cushions, feather moss, pincushion moss, river moss, fire moss, sphagnum, liverwort, reindeer lichen, biological soil crust.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Mosses, lichens and fungi"
+  },
+  {
+   "name": "Fungi",
+   "settings": [],
+   "note": "",
+   "what": "fly agaric, cep, chanterelle, brittlegill, clouded agaric, honey fungus, fairy ring mushroom.",
+   "page": "plant-species",
+   "title": "Plant species",
+   "topic": "Mosses, lichens and fungi"
   },
   {
    "name": "Snow cover",
