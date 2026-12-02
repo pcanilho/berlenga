@@ -103,6 +103,8 @@ public:
 		PRESET_LOROPETALUM, // Loropetalum chinense: much-branched, small hairy leaves, white strap petals in spring.
 		PRESET_AZALEA, // Rhododendron simsii: many fine bristly branches, small leaves, red funnel flowers in spring.
 		PRESET_TEA, // Camellia sinensis: evergreen, long serrate leaves, white flowers in autumn and winter.
+		PRESET_KONARA_OAK, // Quercus serrata (trees.md 5bp): satoyama coppice oak, glandular-serrate obovate leaves.
+		PRESET_SAWTOOTH_OAK, // Quercus acutissima (trees.md 5bp): satoyama coppice oak, narrow leaves with bristle teeth.
 		PRESET_MAX,
 	};
 
