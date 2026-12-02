@@ -7,10 +7,11 @@
 {{ with site.GetPage "/features" }}{{ $pages := .Pages.ByWeight }}
 <p class="navhead">Reference</p>
 {{ range site.Params.groups }}{{ $g := . }}
-{{ $in := where $pages "Params.group" $g }}{{ $here := false }}{{ range $in }}{{ if eq $cur . }}{{ $here = true }}{{ end }}{{ end }}
+{{ $in := where $pages "Params.group" $g }}{{ $here := false }}{{ range $in }}{{ if eq $cur . }}{{ $here = true }}{{ end }}{{ end }}{{ if and (eq $cur.Section "areas") (eq $cur.Params.group $g) }}{{ $here = true }}{{ end }}
 <details class="navgroup" data-group="{{ $g }}"{{ if $here }} open data-here{{ end }}>
 <summary class="group"><span>{{ $g }}</span><span class="n">{{ len $in }}</span>{{ $chev | safeHTML }}</summary>
 <ul>
+  {{ range where (where site.RegularPages "Section" "areas") "Params.group" $g }}<li><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on" aria-current="page"{{ end }}>Overview</a></li>{{ end }}
   {{ range $in }}<li{{ with .Params.parent }} class="sub"{{ end }}><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on" aria-current="page"{{ end }}>{{ .Title }}</a></li>{{ end }}
 </ul>
 </details>
