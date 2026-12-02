@@ -2039,6 +2039,18 @@
    "topic": "Placement"
   },
   {
+   "name": "Ready-made setups",
+   "settings": [
+    "VegetationSetup",
+    "make_bamboo_meadow()"
+   ],
+   "note": "",
+   "what": "a field's species, surveyed mix and the shared systems' settings in one resource; the bamboo meadow puts bamboo groves with their shrub edge in a mown levee meadow, and `restore()` undoes it.",
+   "page": "vegetation",
+   "title": "Vegetation",
+   "topic": "Placement"
+  },
+  {
    "name": "Density masks",
    "settings": [
     "density_mask",
@@ -5202,7 +5214,27 @@
     "WeatherMap3D"
    ],
    "note": "",
-   "what": "drag in the view to aim the sun at the cursor; the toolbar shows its heading and elevation. Right-click cancels; each drag is one undo step.",
+   "what": "drag in the view to aim the sun at the cursor; the toolbar shows its heading and elevation. Shift puts it behind the thickest cloud nearby, right-click cancels; each drag is one undo step.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Place Setup",
+   "settings": [],
+   "note": "Place Setup in the 3D toolbar, with a plant field selected",
+   "what": "gives the field a ready-made setup, such as the bamboo meadow, with its species, surveyed mix and the shared systems' settings; one undo puts it back. The setups are on [Vegetation]({{< relref \"vegetation#ready-made-setups\" >}}).",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Species mix",
+   "settings": [
+    "Biome.mix"
+   ],
+   "note": "",
+   "what": "the field's inspector shows each species' surveyed frequency as a slider beside how often it was placed, with its source; each drag is one undo step. The mix itself is on [Vegetation]({{< relref \"vegetation#survey-species-mix\" >}}).",
    "page": "level-design",
    "title": "Level design",
    "topic": "Editor tools"
