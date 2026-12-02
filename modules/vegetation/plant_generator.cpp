@@ -939,6 +939,7 @@ float PlantGenerator::get_trample_resistance(Preset p_preset) {
 		case PRESET_CORNFLOWER:
 			return 50.0f;
 		case PRESET_NETTLE:
+		case PRESET_MUGWORT:
 		case PRESET_HERB_ROBERT:
 		case PRESET_WOODRUFF:
 		case PRESET_WOOD_ANEMONE:
@@ -953,6 +954,7 @@ float PlantGenerator::get_trample_resistance(Preset p_preset) {
 		case PRESET_FRENCH_LAVENDER:
 		case PRESET_SAGE_ROCKROSE:
 		case PRESET_REED:
+		case PRESET_SILVER_GRASS:
 		case PRESET_CATTAIL:
 		case PRESET_COW_PARSLEY:
 			return 40.0f;
@@ -1039,10 +1041,12 @@ float PlantGenerator::get_burn_recovery(Preset p_preset) {
 		case PRESET_DRINN:
 		case PRESET_ESPARTO:
 		case PRESET_THATCHING_GRASS:
+		case PRESET_SILVER_GRASS:
 		case PRESET_DESERT_ANNUALS:
 			return 2.0f; // Resprout in weeks, but a year on bare ground is up by half; largely closed by 2.5 (Parker et al. 2024).
 		case PRESET_BRACKEN:
 		case PRESET_NETTLE:
+		case PRESET_MUGWORT:
 		case PRESET_BRAMBLE:
 		case PRESET_JUTE_RASPBERRY:
 		case PRESET_RASPBERRY:
@@ -5200,6 +5204,146 @@ void PlantGenerator::_build_heather() {
 // Common reed (Phragmites australis): a clonal stand of tall hollow culms from creeping rhizomes;
 // flat grey-green leaves set alternately in two ranks up the culm, leaning out and drooping at
 // the tip; a large soft plume of purplish-brown spikelets nodding to one side.
+// Chinese silver grass (Miscanthus sinensis): a clump of leafy culms, each with one blade a node on alternate sides, held
+// out and arching over. Measured on 138 wild south-west Chinese genotypes in a common garden (Front. Plant Sci. 7:802,
+// 2016, Table 2): 29 to 43 tillers a plant (4 to 138), height 1.9 to 2.1 m (1.1 to 3.3), main tiller 5.4 to 5.8 mm
+// across, 10.5 to 12.3 internodes; the longest blade 78 to 82 cm by 1.6 to 1.8 cm, the flag blade 32 to 35 cm by 0.9 to
+// 1.0 cm. The clump's width is not measured: the culms come up from about 0.5 m across (drawn). The plumes (August to
+// October) are not built: in leaf only.
+void PlantGenerator::_build_silver_grass() {
+	const int culms = int(_rand(20.0f, 45.99f));
+	for (int c = 0; c < culms; c++) {
+		const Vector2 off = Vector2(_rand(0.0f, 0.25f), 0.0f).rotated(_rand(0.0f, Math::TAU));
+		const float out_t = CLAMP(off.length() / 0.25f, 0.0f, 1.0f);
+		const float az = off.length_squared() > 1e-6f ? Math::atan2(off.y, off.x) : _rand(0.0f, Math::TAU);
+		// Outer culms lean out further and arch over more (as in the reed's clump).
+		Transform3D base = stem_base(az + _rand(-0.4f, 0.4f), Math::lerp(_rand(1.45f, 1.55f), _rand(1.2f, 1.35f), out_t));
+		base.origin = Vector3(off.x, 0.0f, off.y);
+		const float len = _rand(1.1f, 2.4f) * (1.0f - 0.15f * out_t); // In leaf: the culm under its plume.
+		const float bend = _rand(0.1f, 0.25f) + 0.2f * out_t;
+		const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, 14);
+		(void)_add_stem(base, len, 0.0029f, 0.0012f, bend, 14, 0.0f);
+		const int nodes = int(_rand(10.0f, 13.0f));
+		const float side0 = _rand(0.0f, Math::TAU);
+		for (int k = 0; k < nodes; k++) {
+			const float u = Math::lerp(0.08f, 0.92f, (k + _rand(0.0f, 0.6f)) / nodes);
+			const Transform3D at = _frame_at(fr, u);
+			const float laz = side0 + (k % 2) * Math::PI + _rand(-0.3f, 0.3f);
+			const Vector3 out(Math::cos(laz), 0.0f, Math::sin(laz));
+			const Vector3 d = (at.basis.get_column(2) * _rand(0.9f, 1.4f) + out).normalized();
+			// The longest blades a third of the way up, the flag blade at the top a little over 40% of them.
+			const float peak = 1.0f - Math::abs(u - 0.35f) / 0.65f;
+			Leaf l;
+			l.shape = LEAF_LINEAR;
+			l.length = _rand(0.7f, 0.85f) * Math::lerp(0.42f, 1.0f, CLAMP(peak, 0.0f, 1.0f));
+			l.width = _rand(0.016f, 0.019f) * Math::lerp(0.55f, 1.0f, CLAMP(peak, 0.0f, 1.0f));
+			l.fold = 0.25f;
+			l.bend = _rand(1.6f, 2.4f);
+			l.twist = _rand(-0.6f, 0.6f);
+			l.segments = 10;
+			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(d, Vector3(0, 1, 0)), at.origin), l, u * 0.9f, 0.9f);
+		}
+	}
+}
+
+// Mugwort (Artemisia vulgaris; A. indica in East Asia): a few clonal stems with alternate, pinnately cut leaves,
+// largest low down and reduced to small entire ones up the stem. Flora of North America (via OregonFlora): stems
+// (40-)60-190 cm, blades (2-)3-10(-12) by 1.8-8 cm, lobes to 20 mm wide. Ramets 30 to 55 a square metre (Barney et
+// al. 2005, J. Appl. Ecol. 42:567): two to four in a plant's 0.15 m. Not found, drawn: stem thickness, leaves per
+// stem (one every 3 to 4 cm), lobe counts, the leafy side shoots up top. The flower heads are not built yet.
+void PlantGenerator::_build_mugwort() {
+	const int stems = int(_rand(2.0f, 4.99f));
+	for (int s = 0; s < stems; s++) {
+		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.42f, 1.56f));
+		base.origin = Vector3(_rand(-0.15f, 0.15f), 0.0f, _rand(-0.15f, 0.15f));
+		const float len = _rand(0.6f, 1.9f);
+		const float bend = _rand(-0.15f, 0.15f);
+		const LocalVector<Transform3D> frames = _stem_frames(base, len, bend, 12);
+		(void)_add_stem(base, len, 0.0035f, 0.0012f, bend, 12, 0.0f);
+		const int leaves = int(len / _rand(0.03f, 0.04f)); // A leaf every 3 to 4 cm (drawn).
+		const float spin = _rand(0.0f, Math::TAU);
+		for (int k = 0; k < leaves; k++) {
+			const float u = Math::lerp(0.12f, 0.97f, (k + _rand(0.0f, 0.5f)) / leaves);
+			const Transform3D at = _frame_at(frames, u);
+			const float a = spin + k * GOLDEN_ANGLE;
+			const Vector3 radial = at.basis.get_column(0) * Math::cos(a) + at.basis.get_column(1) * Math::sin(a);
+			const Vector3 fwd = (radial + at.basis.get_column(2) * _rand(0.25f, 0.6f)).normalized();
+			const bool entire = u > 0.75f; // Reduced and entire up the stem.
+			Leaf l;
+			l.shape = entire ? LEAF_LANCEOLATE : LEAF_OVATE;
+			l.length = Math::lerp(_rand(0.07f, 0.11f), 0.03f, u * u);
+			l.width = l.length * (entire ? _rand(0.2f, 0.3f) : _rand(0.6f, 0.8f));
+			l.petiole = entire ? 0.0f : 0.12f;
+			l.lobes = entire ? 0 : int(_rand(2.0f, 4.99f));
+			l.lobe_depth = entire ? 0.0f : _rand(0.55f, 0.75f);
+			l.fold = 0.25f;
+			l.bend = _rand(0.4f, 0.9f);
+			l.twist = _rand(-0.3f, 0.3f);
+			l.segments = 10;
+			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(fwd, at.basis.get_column(2)), at.origin), l, u * 0.85f, Math::lerp(0.75f, 1.0f, u));
+			if (u > 0.5f && rng.randf() < 0.5f) {
+				// A leafy side shoot from the axil in the upper half, where the panicle branches (drawn).
+				const Transform3D sb(organ_frame((radial + at.basis.get_column(2) * 1.2f).normalized(), Vector3(0, 1, 0)), at.origin);
+				const float slen = len * _rand(0.08f, 0.16f) * (1.2f - u);
+				const LocalVector<Transform3D> sf = _stem_frames(sb, slen, 0.2f, 4);
+				(void)_add_stem(sb, slen, 0.0012f, 0.0006f, 0.2f, 4, u * 0.85f);
+				const int sl = int(_rand(3.0f, 6.99f));
+				for (int j = 0; j < sl; j++) {
+					const float v = (j + 0.5f) / sl;
+					const Transform3D sat = _frame_at(sf, v);
+					const float sa = spin + (k + j) * GOLDEN_ANGLE;
+					const Vector3 sr = sat.basis.get_column(0) * Math::cos(sa) + sat.basis.get_column(1) * Math::sin(sa);
+					Leaf ll;
+					ll.shape = LEAF_LANCEOLATE;
+					ll.length = _rand(0.02f, 0.035f);
+					ll.width = ll.length * _rand(0.2f, 0.3f);
+					ll.bend = _rand(0.3f, 0.7f);
+					ll.segments = 6;
+					_add_leaf(SURFACE_LEAF, Transform3D(organ_frame((sr + sat.basis.get_column(2) * 0.5f).normalized(), sat.basis.get_column(2)), sat.origin), ll, u * 0.9f, 1.0f);
+				}
+			}
+		}
+	}
+}
+
+// Field horsetail (Equisetum arvense), the green sterile shoots of summer: a ribbed stem with a whorl of thin,
+// simple branches at each node, longest low down. British pteridophytes (DELTA): 20-80 cm, 3-5 mm, branches
+// "about ten or twelve" a whorl, "spreading to drooping"; Malekpour Irde-Mousa 2021: 15.8-39.7 cm, 1.13-1.82 mm,
+// 11.5-18.9 nodes. Shoots 180 to 280 a square metre in fields (Pratt et al. 2024, Weed Technol.). Not found,
+// drawn: branch length (the first branch internode at least the sheath's 3-8 mm), angle, bare lower nodes.
+void PlantGenerator::_build_horsetail() {
+	const int shoots = int(_rand(1.0f, 3.99f));
+	for (int s = 0; s < shoots; s++) {
+		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.48f, 1.57f));
+		base.origin = Vector3(_rand(-0.06f, 0.06f), 0.0f, _rand(-0.06f, 0.06f));
+		const float len = _rand(0.15f, 0.6f);
+		const float r0 = _rand(0.00055f, 0.0015f);
+		const float bend = _rand(-0.1f, 0.1f);
+		const LocalVector<Transform3D> frames = _stem_frames(base, len, bend, 10);
+		(void)_add_stem(base, len, r0, r0 * 0.4f, bend, 10, 0.0f);
+		const int nodes = int(_rand(11.5f, 18.99f));
+		const int bare = int(_rand(2.0f, 3.99f));
+		for (int k = bare; k < nodes; k++) {
+			const float u = float(k) / nodes;
+			const Transform3D at = _frame_at(frames, u);
+			const int branches = int(_rand(10.0f, 12.99f));
+			const float spin = _rand(0.0f, Math::TAU);
+			// Longest a third of the way up the branched part, short at the top: the shoot's spire.
+			const float t = float(k - bare) / MAX(nodes - bare, 1);
+			const float blen = len * _rand(0.25f, 0.32f) * (1.0f - 0.85f * t) * Math::lerp(0.8f, 1.0f, MIN(t * 3.0f, 1.0f));
+			for (int b = 0; b < branches; b++) {
+				const float a = spin + b * Math::TAU / branches + _rand(-0.15f, 0.15f);
+				const Vector3 radial = at.basis.get_column(0) * Math::cos(a) + at.basis.get_column(1) * Math::sin(a);
+				// Spreading to drooping: from a little above level to well below it.
+				const float rise = _rand(-0.35f, 0.25f);
+				const Vector3 dir = (radial + Vector3(0, Math::tan(rise), 0)).normalized();
+				const Transform3D bb(organ_frame(dir, Vector3(0, 1, 0)), at.origin);
+				(void)_add_stem(bb, blen * _rand(0.85f, 1.1f), 0.0005f, 0.0003f, _rand(0.2f, 0.5f), 3, u);
+			}
+		}
+	}
+}
+
 void PlantGenerator::_build_reed() {
 	// Common reed (Phragmites australis): a clone of many culms from one rhizome patch, splaying outwards and arching
 	// (the outer culms lean out, as in a stand's edge), each with long, broad, drooping blades held out from the culm
@@ -5605,6 +5749,15 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 			t.venation = VENATION_PALMATE;
 			t.spots = 0.5f;
 			break;
+		case PRESET_MUGWORT:
+			l.shape = LEAF_OVATE;
+			l.lobes = 3;
+			l.lobe_depth = 0.65f;
+			t.aspect = 0.7f;
+			t.vein = leaf_color.lerp(Color(0.6f, 0.62f, 0.55f), 0.35f);
+			t.yellowing = 0.15f;
+			t.spots = 0.2f;
+			break;
 		case PRESET_NETTLE:
 			l.shape = LEAF_OVATE;
 			l.lobes = 9;
@@ -5721,6 +5874,7 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 			t.spots = 0.2f;
 			break;
 		case PRESET_REED:
+		case PRESET_SILVER_GRASS:
 		case PRESET_CATTAIL:
 			l.shape = LEAF_LINEAR;
 			t.aspect = 0.04f;
@@ -7944,6 +8098,21 @@ void PlantGenerator::apply_preset_colors() {
 			stem_color = Color(0.2f, 0.3f, 0.12f);
 			petal_color = Color(0.55f, 0.16f, 0.42f);
 			break;
+		case PRESET_MUGWORT:
+			leaf_color = Color(0.17f, 0.27f, 0.12f); // Dark green above; the white-felted undersides read grey-green.
+			stem_color = Color(0.32f, 0.22f, 0.16f); // Purplish brown.
+			petal_color = Color(0.5f, 0.45f, 0.3f);
+			break;
+		case PRESET_HORSETAIL:
+			leaf_color = Color(0.2f, 0.33f, 0.1f);
+			stem_color = Color(0.2f, 0.33f, 0.1f); // Green, photosynthetic stems and branches.
+			petal_color = Color(0.3f, 0.3f, 0.2f);
+			break;
+		case PRESET_SILVER_GRASS:
+			leaf_color = Color(0.2f, 0.3f, 0.12f); // Mid green, the white midrib in the texture's vein.
+			stem_color = Color(0.3f, 0.34f, 0.16f);
+			petal_color = Color(0.55f, 0.45f, 0.42f);
+			break;
 		case PRESET_REED:
 			leaf_color = Color(0.2f, 0.32f, 0.14f); // Grey-green.
 			stem_color = Color(0.3f, 0.36f, 0.16f);
@@ -8472,6 +8641,7 @@ float PlantGenerator::get_drought_cure(Preset p_preset, const Dictionary &p_seas
 		case PRESET_KNAPWEED:
 		case PRESET_WILD_CARROT:
 		case PRESET_NETTLE:
+		case PRESET_MUGWORT:
 		case PRESET_FIREWEED:
 		case PRESET_OX_EYE_DAISY:
 		case PRESET_MEADOW_CRANESBILL:
@@ -8676,6 +8846,15 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 			break;
 		case PRESET_REED:
 			_build_reed();
+			break;
+		case PRESET_SILVER_GRASS:
+			_build_silver_grass();
+			break;
+		case PRESET_MUGWORT:
+			_build_mugwort();
+			break;
+		case PRESET_HORSETAIL:
+			_build_horsetail();
 			break;
 		case PRESET_CATTAIL:
 			_build_cattail();
@@ -9110,7 +9289,7 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		//   is lower, its taper raising it; damping 0.086 as trees in leaf (Jackson et al. 2019, JRSI 16:20190116).
 		{
 			const float ph = MAX(plant_height * size, 0.05f);
-			const bool grass = preset == PRESET_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
+			const bool grass = preset == PRESET_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_SILVER_GRASS || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
 			const bool woody = preset == PRESET_BRAMBLE || preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY || preset == PRESET_BILBERRY || preset == PRESET_HEATHER || preset == PRESET_BELL_HEATHER || preset == PRESET_CROSS_LEAVED_HEATH || preset == PRESET_CROWBERRY || preset == PRESET_DWARF_WILLOW || preset == PRESET_ROSEMARY || preset == PRESET_FRENCH_LAVENDER || preset == PRESET_SAGE_ROCKROSE || preset == PRESET_DRINN;
 			float hz = preset == PRESET_BAMBOO ? 0.5f : (grass ? 2.5f * Math::sqrt(0.68f / ph) : 1.05f * Math::sqrt(0.69f / ph));
 			const float damping = preset == PRESET_BAMBOO ? 0.086f : (grass ? 0.15f : (woody ? 0.1f : 0.3f));
@@ -10336,6 +10515,9 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(PRESET_WILD_GARLIC);
 	BIND_ENUM_CONSTANT(PRESET_BAMBOO);
 	BIND_ENUM_CONSTANT(PRESET_JUTE_RASPBERRY);
+	BIND_ENUM_CONSTANT(PRESET_SILVER_GRASS);
+	BIND_ENUM_CONSTANT(PRESET_MUGWORT);
+	BIND_ENUM_CONSTANT(PRESET_HORSETAIL);
 	BIND_ENUM_CONSTANT(PRESET_IVY);
 	BIND_ENUM_CONSTANT(PRESET_HEATHER);
 	BIND_ENUM_CONSTANT(PRESET_VIOLET);
