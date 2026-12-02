@@ -81,7 +81,10 @@ static T _get_from_joint(const RID &p_joint, const T &p_default, const F &p_func
 }
 
 void PhysX::joint_set_slerp_drive(const RID &p_joint, bool p_enabled, real_t p_stiffness, real_t p_damping, real_t p_torque_limit) {
-	_set_on_joint(p_joint, [=](GodotPhysXJoint3D *p_j) { p_j->set_slerp_drive(p_enabled, p_stiffness, p_damping, p_torque_limit); });
+	// A negative limit means no limit. The bound default is -1.0, not INF, because "inf" is not a
+	// literal the GDExtension binding generators (godot-cpp, godot-rust) can emit as a default.
+	const real_t torque_limit = p_torque_limit < 0.0 ? real_t(Math::INF) : p_torque_limit;
+	_set_on_joint(p_joint, [=](GodotPhysXJoint3D *p_j) { p_j->set_slerp_drive(p_enabled, p_stiffness, p_damping, torque_limit); });
 }
 
 bool PhysX::joint_is_slerp_drive_enabled(const RID &p_joint) {
@@ -154,7 +157,7 @@ void PhysX::_bind_methods() {
 	ClassDB::bind_static_method("PhysX", D_METHOD("is_gpu_available"), &PhysX::is_gpu_available);
 	ClassDB::bind_static_method("PhysX", D_METHOD("get_gpu_device_name"), &PhysX::get_gpu_device_name);
 
-	ClassDB::bind_static_method("PhysX", D_METHOD("joint_set_slerp_drive", "joint", "enabled", "stiffness", "damping", "torque_limit"), &PhysX::joint_set_slerp_drive, DEFVAL(0.0), DEFVAL(0.0), DEFVAL(Math::INF));
+	ClassDB::bind_static_method("PhysX", D_METHOD("joint_set_slerp_drive", "joint", "enabled", "stiffness", "damping", "torque_limit"), &PhysX::joint_set_slerp_drive, DEFVAL(0.0), DEFVAL(0.0), DEFVAL(-1.0));
 	ClassDB::bind_static_method("PhysX", D_METHOD("joint_is_slerp_drive_enabled", "joint"), &PhysX::joint_is_slerp_drive_enabled);
 	ClassDB::bind_static_method("PhysX", D_METHOD("joint_set_drive_acceleration", "joint", "enabled"), &PhysX::joint_set_drive_acceleration);
 	ClassDB::bind_static_method("PhysX", D_METHOD("joint_is_drive_acceleration", "joint"), &PhysX::joint_is_drive_acceleration);
