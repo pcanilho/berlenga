@@ -122,6 +122,8 @@ public:
 	// The PhysXFlow3D this feeds: flow_path's, or with it empty, the scene's
 	// only one; null if neither applies.
 	PhysXFlow3D *get_flow() const;
+	// The scene's one PhysXFlow3D that is not a system's own (internal) grid, or null: what an emitter without `flow` feeds.
+	static PhysXFlow3D *find_public_flow(SceneTree *p_tree);
 
 	PackedStringArray get_configuration_warnings() const override;
 };
