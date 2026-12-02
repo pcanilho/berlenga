@@ -25,6 +25,8 @@
 #include "plant_species.h"
 #include "vegetation_field_3d.h"
 
+#include "modules/terrain_deform/world_progress.h"
+
 void VegetationSetup::set_species(const TypedArray<PlantSpecies> &p_species) {
 	species = p_species;
 	emit_changed();
@@ -149,11 +151,15 @@ Ref<VegetationSetup> VegetationSetup::make_bamboo_meadow(int p_variants, bool p_
 	using P = PlantGenerator;
 	Ref<VegetationSetup> s;
 	s.instantiate();
+	// Every mesh is built here, on the main thread (about 20 s in the editor): a stage per species, so the bar moves.
+	WorldProgress progress("vegetation_setup", "Bamboo meadow", 13);
+	progress.step("Bamboo groves");
 	// The groves on about 45% of the ground, with their lit edges' shrub mantle.
 	TypedArray<Resource> bam = PlantGenerator::make_bamboo(MAX(p_variants, 1) + 1, p_textures, p_season);
 	ERR_FAIL_COND_V(bam.is_empty(), s);
 	Ref<PlantSpecies> grove = bam[0];
 	grove->set_patch_cover(0.45f);
+	progress.step("Grove edge shrubs");
 	const TypedArray<Resource> edge = PlantGenerator::make_bamboo_edge(grove, p_variants, p_textures, p_season);
 	TypedArray<PlantSpecies> list;
 	for (int i = 0; i < bam.size(); i++) {
@@ -192,6 +198,7 @@ Ref<VegetationSetup> VegetationSetup::make_bamboo_meadow(int p_variants, bool p_
 	m.instantiate();
 	m->set_seed(3100);
 	for (const Entry &e : entries) {
+		progress.step(e.name);
 		const Ref<PlantSpecies> sp = _setup_species(e.preset, p_variants, p_textures, p_season, e.spacing, e.footprint, e.density, e.scale, e.visibility);
 		m->add_species(sp, SpeciesMix::constancy_frequency(e.cls), 4.0f, vformat("Ishida, Ema and Kuroda 2022, Vegetation Science 39:93, Table 2, A1 (%s, %s)", e.name, e.cls));
 	}
