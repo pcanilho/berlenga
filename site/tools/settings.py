@@ -32,6 +32,8 @@ for p in sorted(FEAT.glob('*.md'), key=weight):
     if p.name == '_index.md':
         continue
     text = p.read_text()
+    if re.search(r'^settings:\s*false', text, re.M):
+        continue  # catalogue pages list names, not settings
     title = re.search(r'^title:\s*"(.+?)"', text, re.M).group(1)
     pages[p.stem] = (title, text)
     topic = ''

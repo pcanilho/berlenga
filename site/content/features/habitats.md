@@ -2,6 +2,7 @@
 title: "Habitats"
 weight: 73
 group: "World"
+settings: false
 summary: "The forests, open ground, water, sky and weather the world systems make."
 ---
 
