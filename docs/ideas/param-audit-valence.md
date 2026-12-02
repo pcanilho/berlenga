@@ -121,3 +121,18 @@ What follows from it, with nothing tuned:
 Not modelled (no data): the long gravity waves the crater also sends (heights under a tenth of the ring's, slopes
 negligible), the crown and stalk as separate sources (Craeye's 25 mm leading wave), and non-linear effects before
 0.1 s.
+
+### What makes rain visible on a pond (2 Dec, first pass)
+
+Ren Liu's thesis (UMD 2017, advisor J. H. Duncan, "An Experimental Study of Water Surface Features in Response to
+Rain", drum.lib.umd.edu 1903/19397) is the full LIF study behind the 2016 abstract. Measured, 2.5 to 2.8 mm drops,
+85 to 300 mm/h:
+- Stalks (Worthington jets): single drops follow H/D = 0.8 x 1.43 Fr^(1/4) (Fedorchenko and Wang's model scaled by the
+  measured 80% of the crater's added mass); inside a rain field they are lower, about 15 mm on average, with a wide
+  spread that follows rain intensity rather than impact speed. RainFall3D's jet rule (about 1 cm per mm of drop)
+  should be checked against this.
+- Bliven, Sobieski and Craeye (cited there): rain waves from 2.8 mm drops at 5 to 200 mm/h carry their energy at 2
+  to 15 cm wavelength, peak 5.3 cm. Houk and Green: rms height goes as the rain's kinetic energy flux. These are the
+  measured aggregate for the roughness split, still to read in full.
+- Radar sees the rain field's crowns, stalks, craters and secondary droplets strongly and the rings ahead of it
+  weakly, the same ranking as the optics here: single rings are faint, the splash features are what show.
