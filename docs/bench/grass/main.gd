@@ -3717,10 +3717,10 @@ func _process(dt: float) -> void:
 									best_rise = rise
 					print("GRASS_BAMBOO_FRAME left-wall cover score %.0f, skyline rise to the right %.1f deg (clip 3.5), %d upright plants 1-6 m off on the right" % [best_score, best_rise, best_near])
 					print("GRASS_BAMBOO_EDGE %d culms of a grove across the meadow" % best_far)
-					# The lens 0.35 m up, down in the sward (its leaves arch over to 0.3 to 0.45 m): at 0.5 m it looked over
+					# The lens 0.42 m up, in the sward's top (its leaves arch over to 0.3 to 0.45 m): at 0.5 m it looked over
 					# the leaf tips, and the ground falling away ahead of this spot hid the plants close by in the dark sward
 					# (round 19, tried); the clip's near leaves stand over its skyline. The spot is still chosen at 0.5 m.
-					var lens := float(OS.get_environment("GRASS_LENS")) if OS.get_environment("GRASS_LENS") != "" else 0.35 # GRASS_LENS=h tries another height.
+					var lens := float(OS.get_environment("GRASS_LENS")) if OS.get_environment("GRASS_LENS") != "" else 0.42 # Paulo's pick (2 Dec) between 0.35 and 0.5; GRASS_LENS=h tries another height.
 					cam.global_position = Vector3(at2.x, height(at2.x, at2.y) + lens, at2.y)
 					cam.look_at(cam.global_position + Vector3(look2.x, 0.22 * 1.044, look2.y))
 					# The mist lies in the meadow round the eye (its height from the ground there, not the map's centre).
