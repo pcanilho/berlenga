@@ -165,6 +165,7 @@ var flood := Vector2(-1, 10) # --flood: metres over the pond, days since
 var season_map: WeatherMap3D
 var bench_season := {}
 var fog := false # --fog: PlantGenerator.make_flowering_grasses in the meadow.
+var docs_view := OS.get_environment("GRASS_DOCS") == "1" # The bamboo shot's site frame for the species mix (see below).
 var bamboo_mix: SpeciesMix # The shot's sward mix, to report placed against measured.
 var bamboo_shot := false # --bamboo-shot: the bamboo meadow test shot (see the header).
 var bamboo := false # --bamboo: PlantGenerator.make_bamboo groves in the meadow, with LeafFall3D tearing their leaves off.
@@ -1842,6 +1843,14 @@ func _cover_biome() -> Biome:
 			mix.add_species(violet, SpeciesMix.constancy_frequency("III"), 4.0, "Ishida et al. 2022 (Viola grypoceras)")
 			mix.add_species(plantain, SpeciesMix.constancy_frequency("r"), 4.0, "Ishida et al. 2022 (Plantago asiatica)")
 			b.species = Array(mix.apply())
+			if OS.get_environment("GRASS_DIAG").contains("evenmix"):
+				# The slider's other side: the same shares spread evenly, no clumps (each at its share of its density).
+				for k in mix.get_species_count():
+					var esp: PlantSpecies = mix.get_species(k)
+					if esp:
+						esp.density *= mix.get_frequency(k)
+						esp.patch_scale = 0.0
+						esp.drift_scale = 0.0
 			bamboo_mix = mix
 		# The groves' lit edges: their shrub mantle (PlantGenerator.make_bamboo_edge), after the culms' patches are set.
 		var edge: Array = PlantGenerator.make_bamboo_edge(bam[0], 3, not notex, bench_season)
@@ -3764,7 +3773,7 @@ func _process(dt: float) -> void:
 						# Off by default: Paulo prefers the open horizon (2 Dec); GRASS_DIAG=oaks puts the coppice in.
 						if OS.get_environment("GRASS_DIAG").contains("oaks"):
 							_far_oaks(Vector2(cam.global_position.x, cam.global_position.z), fw, rt)
-						if not OS.get_environment("GRASS_DIAG").contains("nonear"):
+						if not OS.get_environment("GRASS_DIAG").contains("nonear") and not docs_view:
 							_near_plants()
 						var sd := fw * cos(deg_to_rad(sun_right)) + rt * sin(deg_to_rad(sun_right))
 						sun_node.rotation_degrees = Vector3(-sun_elev, rad_to_deg(atan2(sd.x, sd.y)), 0)
@@ -3795,6 +3804,45 @@ func _process(dt: float) -> void:
 					# the clip's corners are 0.4 of its centre, a real lens's natural falloff and its sensor's.
 					ca.natural_vignetting = true
 					cam.attributes = ca
+					if docs_view:
+						# The site's species-mix frame (GRASS_DOCS=1, 1920 x 1080): from 1.5 m, looking across open meadow
+						# 8 degrees down at a grove, a 40 degree frame (nothing nearer than about 3 m); no lens blur.
+						# The spot: on the plants' map, open meadow (no grove) 3 to 22 m ahead across the frame, a grove
+						# 24 to 36 m ahead; the nearest such to the map's middle.
+						var gsp: PlantSpecies = cover.biome.species[0]
+						var dat := Vector2.ZERO
+						var dlk := Vector2(0, -1)
+						var dbest := INF
+						for gx in range(-36, 37, 3):
+							for gz in range(-36, 37, 3):
+								for yaw in range(0, 360, 30):
+									var lk := Vector2(1, 0).rotated(deg_to_rad(float(yaw)))
+									var c := Vector2(gx, gz)
+									var ok := true
+									for side in [-0.5, 0.0, 0.5]:
+										for d in range(3, 23, 2):
+											var q: Vector2 = c + lk.rotated(side) * float(d)
+											if gsp.get_patch_weight(Vector3(q.x, 0, q.y)) > 0.05 or height(q.x, q.y) < -0.4:
+												ok = false
+									var far := 0
+									for d in range(24, 37, 3):
+										var q2: Vector2 = c + lk * float(d)
+										if absf(q2.x) < 46.0 and absf(q2.y) < 46.0 and gsp.get_patch_weight(Vector3(q2.x, 0, q2.y)) > 0.5:
+											far += 1
+									if ok and far >= 2 and c.length() < dbest:
+										dbest = c.length()
+										dat = c
+										dlk = lk
+						cam.global_position = Vector3(dat.x, height(dat.x, dat.y) + 1.5, dat.y)
+						cam.look_at(cam.global_position + Vector3(dlk.x, -tan(deg_to_rad(8.0)), dlk.y))
+						cam.fov = 40.0
+						# No height fog: the shot's low mist sits by the lens's spot's ground and drowned this lower
+						# meadow under a grey sheet.
+						if wenv:
+							wenv.fog_enabled = false
+						ca.dof_blur_near_enabled = false
+						ca.dof_blur_far_enabled = false
+						print("GRASS_BAMBOO_DOCS view from %s along %s (%s)" % [cam.global_position, dlk, "found" if dbest < INF else "none found"])
 				elif OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
 					var best: Vector3 = bp[0]
 					for q in bp:
@@ -4191,41 +4239,18 @@ const GRADE_SRC_STD := [Vector3(0.2163, 0.0312, 0.0046), Vector3(0.8173, 0.0994,
 const GRADE_REF_MEAN := [Vector3(-0.5754, -0.0398, -0.0185), Vector3(-2.6072, 0.1073, -0.0304)]
 const GRADE_REF_STD := [Vector3(0.2785, 0.0564, 0.0087), Vector3(1.3493, 0.1535, 0.022)]
 
-func _lab_of(c: Vector3) -> Vector3:
-	var l := Vector3(0.3811 * c.x + 0.5783 * c.y + 0.0402 * c.z, 0.1967 * c.x + 0.7244 * c.y + 0.0782 * c.z, 0.0241 * c.x + 0.1288 * c.y + 0.8444 * c.z)
-	l = Vector3(log(maxf(l.x, 1e-4)), log(maxf(l.y, 1e-4)), log(maxf(l.z, 1e-4))) / log(10.0)
-	return Vector3((l.x + l.y + l.z) / sqrt(3.0), (l.x + l.y - 2.0 * l.z) / sqrt(6.0), (l.x - l.y) / sqrt(2.0))
-
-func _rgb_of(q: Vector3) -> Vector3:
-	var a := q.x / sqrt(3.0)
-	var b := q.y / sqrt(6.0)
-	var g := q.z / sqrt(2.0)
-	var l := Vector3(pow(10.0, a + b + g), pow(10.0, a + b - g), pow(10.0, a - 2.0 * b))
-	return Vector3(4.4679 * l.x - 3.5873 * l.y + 0.1193 * l.z, -1.2186 * l.x + 2.3809 * l.y - 0.1624 * l.z, 0.0497 * l.x - 0.2439 * l.y + 1.2045 * l.z)
-
-func _reference_grade() -> ImageTexture3D:
-	const N := 33
-	var slices: Array[Image] = []
-	for b in N:
-		var img := Image.create_empty(N, N, false, Image.FORMAT_RGBA8)
-		for g in N:
-			for r in N:
-				var q := _lab_of(Vector3(r, g, b) / (N - 1.0))
-				var acc := Vector3.ZERO
-				var wsum := 0.0
-				for k in 2:
-					var sm: Vector3 = GRADE_SRC_MEAN[k]
-					var ss: Vector3 = GRADE_SRC_STD[k]
-					var d := (q - sm) / ss
-					var w := exp(-0.5 * d.length_squared()) + 1e-12
-					acc += w * ((q - sm) * (GRADE_REF_STD[k] / ss) + GRADE_REF_MEAN[k])
-					wsum += w
-				var o := _rgb_of(acc / wsum).clamp(Vector3.ZERO, Vector3.ONE)
-				img.set_pixel(r, g, Color(o.x, o.y, o.z))
-		slices.append(img)
-	var tex := ImageTexture3D.new()
-	tex.create(Image.FORMAT_RGBA8, N, N, N, false, slices)
-	return tex
+# The engine's ColorTransferGrade (modules/color_grade) with the constants above: its METHOD_REINHARD is this
+# two-swatch transfer, reproducing the bench's own LUT exactly. Its default, distribution transfer (Pitie et al.
+# 2005), fits from frames; the shot keeps the measured Reinhard look Paulo approved (round 16).
+func _reference_grade() -> Texture3D:
+	var g := ColorTransferGrade.new()
+	g.method = ColorTransferGrade.METHOD_REINHARD
+	g.reinhard_split = GRADE_SPLIT
+	g.source_means = PackedVector3Array(GRADE_SRC_MEAN)
+	g.source_deviations = PackedVector3Array(GRADE_SRC_STD)
+	g.reference_means = PackedVector3Array(GRADE_REF_MEAN)
+	g.reference_deviations = PackedVector3Array(GRADE_REF_STD)
+	return g.get_lut()
 
 func _hide_grass() -> void:
 	grass.visible = false
