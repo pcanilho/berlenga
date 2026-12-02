@@ -31,7 +31,7 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 - **[Water](https://berlenga.dev/features/water/)**: refraction, caustics, open and storm seas, shore waves, rivers, waterfalls and floods.
 - **[Rivers and currents](https://berlenga.dev/features/rivers/)**: rivers, currents, white water, waterfalls, floods and live water that fills and drains.
 - **[Vegetation](https://berlenga.dev/features/vegetation/)**: plants placed by habitat from terrain maps: grass, meadows, forest floor and wetland, in the wind.
-- **[Trees](https://berlenga.dev/features/trees/)**: sixty tree and shrub species grown by light competition, with stands, seasons, old trees and wind.
+- **[Trees](https://berlenga.dev/features/trees/)**: sixty-two tree and shrub species grown by light competition, with stands, seasons, old trees and wind.
 - **[Plant species](https://berlenga.dev/features/plant-species/)**: every tree, shrub, plant, moss and fungus the generators grow, by habitat.
 - **[Habitats](https://berlenga.dev/features/habitats/)**: the forests, open ground, water, sky and weather the world systems make.
 - **[Snow](https://berlenga.dev/features/snow/)**: a snowpack from the weather that falls, settles, melts, slides and drifts, with tracks and cornices.
