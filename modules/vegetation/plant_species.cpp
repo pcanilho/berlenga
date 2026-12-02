@@ -17,7 +17,9 @@
 /**************************************************************************/
 
 #include "plant_species.h"
+#include "species_mix.h"
 
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 
 #include "modules/terrain_deform/terrain_data_map_3d.h"
@@ -850,8 +852,44 @@ void Biome::set_species(const TypedArray<PlantSpecies> &p_species) {
 	emit_changed();
 }
 
+TypedArray<PlantSpecies> Biome::get_species() const {
+	if (mixed.is_empty()) {
+		return species;
+	}
+	TypedArray<PlantSpecies> out = species.duplicate();
+	out.append_array(mixed);
+	return out;
+}
+
+void Biome::set_mix(const Ref<Resource> &p_mix) {
+	ERR_FAIL_COND_MSG(p_mix.is_valid() && !Object::cast_to<SpeciesMix>(p_mix.ptr()), "Biome.mix takes a SpeciesMix.");
+	if (mix == p_mix) {
+		return;
+	}
+	const Callable cb = callable_mp(this, &Biome::_on_mix_changed);
+	if (mix.is_valid() && mix->is_connected(CoreStringName(changed), cb)) {
+		mix->disconnect(CoreStringName(changed), cb);
+	}
+	mix = p_mix;
+	if (mix.is_valid()) {
+		mix->connect(CoreStringName(changed), cb);
+	}
+	_on_mix_changed();
+}
+
+// The mix's entries or seed changed: apply it again and tell the fields (VegetationField3D places its plants again).
+void Biome::_on_mix_changed() {
+	SpeciesMix *m = Object::cast_to<SpeciesMix>(mix.ptr());
+	mixed = m ? m->apply() : TypedArray<PlantSpecies>();
+	emit_changed();
+}
+
 void Biome::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_species", "species"), &Biome::set_species);
 	ClassDB::bind_method(D_METHOD("get_species"), &Biome::get_species);
-	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "species", PROPERTY_HINT_ARRAY_TYPE, MAKE_RESOURCE_TYPE_HINT("PlantSpecies")), "set_species", "get_species");
+	ClassDB::bind_method(D_METHOD("get_listed_species"), &Biome::get_listed_species);
+	ClassDB::bind_method(D_METHOD("set_mix", "mix"), &Biome::set_mix);
+	ClassDB::bind_method(D_METHOD("get_mix"), &Biome::get_mix);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "species", PROPERTY_HINT_ARRAY_TYPE, MAKE_RESOURCE_TYPE_HINT("PlantSpecies")), "set_species", "get_listed_species");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "mix", PROPERTY_HINT_RESOURCE_TYPE, "SpeciesMix"), "set_mix", "get_mix");
 }

@@ -328,7 +328,12 @@ void fog() {
 	vec2 qw = q - meander + 8.0 * vec2(mist_noise(vec3(q / 15.0, evolve / 30.0 + 3.1)) - 0.5, mist_noise(vec3(q / 15.0 + 17.7, evolve / 30.0 + 5.9)) - 0.5) * 2.0;
 	float n = 0.5 + 0.644 * (mist_noise(vec3(q / 60.0, evolve / 120.0)) - 0.5) + 0.322 * (mist_noise(vec3(qw / 20.0, evolve / 40.0 + 7.3)) - 0.5) + 0.161 * (mist_noise(vec3(qw / 6.0, evolve / 12.0 + 2.2)) - 0.5);
 	float bank = max(exp(1.3 * 0.9 * (n - 0.5) * 6.0 - 0.526) - 0.4, 0.0) / 0.664;
-	float top = depth * gh.y * bank;
+	// The lognormal sets where the mist lies, not how high: a shallow fog lies under the surface inversion that
+	// cooled it (Stull 1988), so a bank is flat topped (no measured profile of bank tops found), rising over its edge
+	// (bank 0 to 0.8) to 0.75 of its depth and to 1.25 where the field is four times its mean; 0.452 keeps the mean
+	// depth. The field's tail reaches 8 times its mean (99th percentile): cones the froxels hid and the per-pixel march
+	// showed. Constants checked in numpy over this noise.
+	float top = depth * gh.y * smoothstep(0.0, 0.8, bank) * (0.75 + 0.5 * clamp(bank / 4.0, 0.0, 1.0)) / 0.452;
 	float soft = 0.15 + 0.25 * top;
 	float body = (1.0 - smoothstep(top - soft, top + soft, above)) * smoothstep(0.0, 0.3, top);
 	// Wisps: tendrils about 6 m along the wind and 1.5 m across, rising off the top and thinning as they go.
@@ -433,5 +438,6 @@ void WeatherMap3D::_apply_ground_mist(bool p_active, const Vector3 &p_at, float 
 	const float top = ground_mist_hi + ground_mist_depth * 4.0f * 3.0f * 2.5f + 2.0f;
 	const Vector2 c = ground_mist_origin + Vector2(0.5f * span, 0.5f * span);
 	ground_mist_volume->set_size(Vector3(span, top - bottom, span));
+	ground_mist_volume->set_pixel_distance(ground_mist_pixel_distance);
 	ground_mist_volume->set_global_position(Vector3(c.x, 0.5f * (bottom + top), c.y));
 }

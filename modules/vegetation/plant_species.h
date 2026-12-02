@@ -457,11 +457,18 @@ class Biome : public Resource {
 	GDCLASS(Biome, Resource);
 
 	TypedArray<PlantSpecies> species;
+	Ref<Resource> mix; // A SpeciesMix: its species follow the list above, each on its own patches.
+	TypedArray<PlantSpecies> mixed; // The mix applied, kept until it changes.
+	void _on_mix_changed();
 
 protected:
 	static void _bind_methods();
 
 public:
 	void set_species(const TypedArray<PlantSpecies> &p_species);
-	TypedArray<PlantSpecies> get_species() const { return species; }
+	// The list, then the mix's species with their patches set (SpeciesMix.apply).
+	TypedArray<PlantSpecies> get_species() const;
+	TypedArray<PlantSpecies> get_listed_species() const { return species; } // The list alone (the saved property).
+	void set_mix(const Ref<Resource> &p_mix);
+	Ref<Resource> get_mix() const { return mix; }
 };
