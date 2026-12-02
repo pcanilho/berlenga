@@ -522,6 +522,7 @@ func _physics_process(_d: float) -> void:
 		_deadwood_checks()
 		await _place_form_checks()
 		await _species_mix_check()
+		_setup_check()
 		_trunk_checks()
 		await _blowing_checks()
 		_bamboo_check()
@@ -3635,6 +3636,33 @@ func _min_spacing(pts: PackedVector3Array, r: float) -> float:
 
 # Trees shaped by their place (trees module, 627a91de): wind-flagged species turned with mesh +X
 # downwind; bank forms (mesh meta tree_ground_slope) picked by the ground's slope, +Z downhill.
+# VegetationSetup: the bamboo meadow's species, its surveyed mix and its shared settings, applied to a field and undone.
+func _setup_check() -> void:
+	var s := VegetationSetup.make_bamboo_meadow(1, false)
+	var mix := s.mix
+	var sourced := mix != null
+	if mix:
+		for k in mix.get_species_count():
+			sourced = sourced and mix.get_source(k).begins_with("Ishida")
+	_check("setup: bamboo meadow holds the groves and their edge, and the survey's 11 species, each sourced", s.species.size() >= 2 and mix != null and mix.get_species_count() == 11 and sourced, [s.species.size(), mix.get_species_count() if mix else -1])
+	var holder := Node3D.new()
+	add_child(holder)
+	var lf := LeafFall3D.new()
+	lf.wind_shed = 5.0
+	holder.add_child(lf)
+	var f := VegetationField3D.new()
+	f.far_volume = false
+	f.populate_on_ready = false
+	holder.add_child(f)
+	var old_biome := Biome.new()
+	f.biome = old_biome
+	var prev: Dictionary = s.apply(f)
+	_check("setup: apply gives the field the setup's biome (list then mix) and sets the leaves' shedding through LeafFall3D", f.biome != old_biome and f.biome.get_species().size() == s.species.size() + 11 and is_equal_approx(lf.wind_shed, 80.0) and Array(prev["missing"]).has("GrassField3D"), [f.biome.get_species().size(), lf.wind_shed, prev["missing"]])
+	VegetationSetup.restore(f, prev)
+	_check("setup: restore puts the old biome and setting back (an undo)", f.biome == old_biome and is_equal_approx(lf.wind_shed, 5.0), [lf.wind_shed])
+	holder.queue_free()
+
+
 # SpeciesMix: each species grows on about the share of the ground the survey gives it, on its own patches.
 func _species_mix_check() -> void:
 	var mix := SpeciesMix.new()

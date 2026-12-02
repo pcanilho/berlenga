@@ -474,3 +474,9 @@ How others do it:
 
 Each gets a `tools_test.gd` check (the setup's species grow inside its outline only; a mix's placed shares match its
 targets within a tolerance; the sun ends behind the cloud the tool picked) and an editor shot for the site.
+
+- I, the setup resource, built 2 Dec (vegetation, `modules/vegetation/vegetation_setup.cpp`): `VegetationSetup`
+  with `species`, `mix` (SpeciesMix), `settings` ("Class:property" -> value, set on that system's first node in the
+  field's scene) and `source`; `apply(field)` returns `{biome, settings, missing}` and `VegetationSetup.restore(field,
+  previous)` undoes it; `VegetationSetup.make_bamboo_meadow(variants, textures, season)` is the bamboo meadow (groves
+  at 45%, their shrub mantle, the A1 survey mix cut to 0.5 m, blade width 0.015, LeafFall3D wind_shed 80).
