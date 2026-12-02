@@ -7951,23 +7951,21 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 			}
 		}
 		xf.origin += out * (clear * 1.05f + 0.05f);
-		// Then out until no chunk of it starts with its middle under the ground: the ellipsoid is not the stone, and a
-		// 1462 t kit block on a convex spur started 5 m into the hill; the chunk under the one-sided heightfield fell
-		// through it when the block broke (16.8 m/s from a 3.4 m drop). (Chunk 0 is the whole stone, the parent.)
+		// Then out until none of it starts under the ground: the ellipsoid is not the stone, and a 1462 t kit block on
+		// a convex spur started 5 m into the hill. Every chunk's points, not only their middles: with the middles
+		// clear, the ground still stood up into the intact block's hull between its contacts, and when it broke at
+		// the first knock a 247 t piece began with its middle under the one-sided heightfield and fell 10 m through
+		// it. (Chunk 0 is the whole stone, the parent; up to 64 points a chunk.)
 		if (TerrainGenerator3D *gen = _get_generator()) {
 			const WorldGround *wg = WorldContracts::ground();
 			const Array chunk_points = f->asset->call("get_chunk_points");
 			LocalVector<Vector3> mids;
 			for (int c = 1; c < chunk_points.size(); c++) {
 				const PackedVector3Array pts = chunk_points[c];
-				if (pts.is_empty()) {
-					continue;
+				const int stride = MAX(1, pts.size() / 64);
+				for (int i = 0; i < pts.size(); i += stride) {
+					mids.push_back(pts[i]);
 				}
-				Vector3 m;
-				for (int i = 0; i < pts.size(); i++) {
-					m += pts[i];
-				}
-				mids.push_back(m / real_t(pts.size()));
 			}
 			for (int pass = 0; pass < 8; pass++) {
 				real_t deepest = 0.0;

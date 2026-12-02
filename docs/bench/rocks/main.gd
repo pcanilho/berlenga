@@ -2443,10 +2443,17 @@ func _rockfall_run(p_at: Vector3, p_radius: float, p_ticks: int, p_log: bool, p_
 	var below := 0
 	# (By each piece's own centre: a piece's transform origin is the stone's mesh origin, shared by every piece, and can
 	# sit under the ground while the piece lies on it.)
+	# (Under the lowest ground 3 m round, as the ledge fall: beside a cliff the height at the very spot can be the
+	# face's top.)
 	for i in node.get_piece_count():
 		var o: Vector3 = node.get_piece_center(i)
-		if o.y < gen.get_height(o) - 1.0:
+		var low := gen.get_height(o)
+		for k in 8:
+			low = minf(low, gen.get_height(o + Vector3(cos(k * PI / 4.0), 0, sin(k * PI / 4.0)) * 3.0))
+		if o.y < low - 1.0:
 			below += 1
+		if p_log:
+			print("  piece %d at %s, %.0f kg, ground there %.1f, lowest 3 m round %.1f" % [i, o, node.get_piece_mass(i), gen.get_height(o), low])
 	# p_dust_ticks more ticks for the dust alone (a block that slides down the face lands after the fall is measured).
 	for i in p_dust_ticks:
 		if rocks.get_rockfall_dust_impacts() > hits0:
@@ -3518,12 +3525,6 @@ func _test_ground_detail() -> void:
 	rocks.ground_detail_threads = true
 	rocks.build_budget_msec = 1000.0 # the coarse layers' cells in a few frames
 	get_viewport().disable_3d = true # frames without drawing the world (software Vulkan takes seconds a frame)
-	# The rockfall dust's Flow plumes still running from the falls above step their grid each frame (seconds a frame
-	# on a software GPU under PhysX): the 180 s ran out in 58 frames, before the grains landed. Paused here.
-	var dust_node: Node = rocks.get_rockfall_dust_node()
-	var dust_mode := dust_node.process_mode if dust_node else Node.PROCESS_MODE_INHERIT
-	if dust_node:
-		dust_node.process_mode = Node.PROCESS_MODE_DISABLED
 	rocks.streaming = true
 	var frames := 0
 	var still := 0
@@ -3541,8 +3542,6 @@ func _test_ground_detail() -> void:
 		last = n
 	rocks.streaming = false
 	get_viewport().disable_3d = false
-	if dust_node:
-		dust_node.process_mode = dust_mode
 	rocks.build_budget_msec = 4.0
 	var thr_counts := []
 	for l in [RockField3D.LAYER_DETAIL_PEBBLE, RockField3D.LAYER_DETAIL_GRAVEL, RockField3D.LAYER_DETAIL_FINE]:

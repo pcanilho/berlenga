@@ -1747,12 +1747,17 @@ is one-sided with no thickness, so a body whose middle starts under it falls thr
   fork 7fa8d95e). An island holding one stays where it lies, as rock still in the hill is held by it. A slab
   falls only if some piece out past the root crack holds no anchored chunk. Refusing slabs instead refused all
   40 of the bench world's biggest.
-- **Loosed cliff blocks.** After the ellipsoid clearance, the block is moved out along the face normal until no
-  chunk's middle starts in the ground (up to 8 passes).
+- **Loosed cliff blocks.** After the ellipsoid clearance, the block is moved out along the face normal until none
+  of its chunk points starts in the ground (up to 8 passes). Clearing only the chunks' middles was not enough: the
+  ground stood up into the intact hull, and a 247 t piece started under it when the block broke. Cost: a big kit
+  block set deep in a convex spur starts well off the face. The 1462 t block on the bench world started about 14 m
+  out. The better fix is a socket: cut the block's box out of the ground collision where it sat (as cave mouths cut
+  holes), so it can fall from where it lay.
 - **Bench.**
   - Now runs on PhysX, like the other benches.
   - The fall's "under the ground" count uses each piece's centre; the transform origin is the shared mesh origin.
   - Top speed comes from the bodies' own velocities.
-  - The ground-detail streaming check pauses the Flow dust left by earlier falls. Its plumes cost seconds a frame
-    on a software GPU, and the 180 s budget ran out after 58 frames.
+  - The ground-detail streaming check ran out of its 180 s budget after 58 frames. The Flow dust left by earlier
+    falls was costing seconds a frame on a software GPU. Fixed in the engine (d26d079d): unfed plumes far from the
+    camera are dropped, and idle Flow no longer steps.
   - New flags: `--ledge-at=x,z`, `--test-parts`, and `--test-ground-detail`.
