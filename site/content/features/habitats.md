@@ -1,8 +1,9 @@
 ---
 title: "Habitats"
-weight: 73
-group: "World"
+weight: 66
+group: "Terrain, rock and plants"
 settings: false
+parent: "vegetation"
 summary: "The forests, open ground, water, sky and weather the world systems make."
 ---
 

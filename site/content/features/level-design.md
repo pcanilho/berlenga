@@ -1,7 +1,7 @@
 ---
 title: "Level design"
-weight: 48
-group: "World"
+weight: 102
+group: "Large worlds"
 summary: "How the world systems are set up in the editor: nodes, curves, brush nodes and painted maps."
 ---
 

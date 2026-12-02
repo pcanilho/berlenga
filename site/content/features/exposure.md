@@ -1,7 +1,7 @@
 ---
 title: "Exposure"
 weight: 30
-group: "Rendering"
+group: "Path tracing"
 summary: "Histogram metering, dark-scene key, local exposure."
 ---
 
