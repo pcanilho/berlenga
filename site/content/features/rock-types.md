@@ -2,6 +2,7 @@
 title: "Rock types"
 weight: 57
 group: "World"
+settings: false
 summary: "Every rock type, stone form and rock landform the generators make, and where each lies."
 ---
 
