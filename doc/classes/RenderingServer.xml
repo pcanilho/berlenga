@@ -1647,6 +1647,14 @@
 				Sets the [Material] of the fog volume. Can be either a [FogMaterial] or a custom [ShaderMaterial].
 			</description>
 		</method>
+		<method name="fog_volume_set_pixel_distance">
+			<return type="void" />
+			<param index="0" name="fog_volume" type="RID" />
+			<param index="1" name="distance" type="float" />
+			<description>
+				Sets the distance from the camera within which the fog volume is ray marched per pixel instead of drawn in the volumetric fog's froxels. See [member FogVolume.pixel_distance].
+			</description>
+		</method>
 		<method name="fog_volume_set_shape">
 			<return type="void" />
 			<param index="0" name="fog_volume" type="RID" />

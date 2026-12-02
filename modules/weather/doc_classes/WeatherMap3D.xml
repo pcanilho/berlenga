@@ -189,6 +189,16 @@
 				The eddy field's velocity per unit spread at [param q] (a position in eddy sizes), [param height_over_size] eddy sizes over the ground: curl noise (Bridson et al. 2007), divergence free, 0 at the ground and above four sizes. [method get_wind_at] adds it scaled by [member eddy_strength] and the gusts' sigma_u.
 			</description>
 		</method>
+		<method name="find_sun_behind_cloud" qualifiers="const">
+			<return type="Vector2" />
+			<param index="0" name="eye" type="Vector3" />
+			<param index="1" name="view_dir" type="Vector3" />
+			<param index="2" name="heading_range_deg" type="Vector2" />
+			<param index="3" name="elevation_range_deg" type="Vector2" />
+			<description>
+				A sun direction behind the cloud, as [code]Vector2(heading, elevation)[/code] in degrees: heading right of [param view_dir] (its horizontal part), elevation up. Over a 2 by 1 degree grid of [param heading_range_deg] and [param elevation_range_deg], it keeps the direction whose ray from [param eye] crosses the cloud base ([method get_cloud_base_now]) where [method get_cloud_cover_at] is thickest, so the eye stands in that cloud's shadow with its glow ahead.
+			</description>
+		</method>
 		<method name="get_boundary_layer_now" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -1386,6 +1396,9 @@
 		</member>
 		<member name="ground_mist_depth" type="float" setter="set_ground_mist_depth" getter="get_ground_mist_depth" default="2.0">
 			The layer's mean depth (m) over level ground, fully formed (the WMO's shallow fog is under 2 m).
+		</member>
+		<member name="ground_mist_pixel_distance" type="float" setter="set_ground_mist_pixel_distance" getter="get_ground_mist_pixel_distance" default="3000.0">
+			Within this distance from the camera the mist is ray marched per pixel, so the banks' edges and wisps stay sharp (see [member FogVolume.pixel_distance]); past it the volumetric fog's froxels draw it. [code]0.0[/code] leaves it all to the froxels.
 		</member>
 		<member name="ground_mist_override" type="float" setter="set_ground_mist_override" getter="get_ground_mist_override" default="-1.0">
 			Forces the mist's amount, [code]0.0[/code] to [code]1.0[/code]. Below [code]0.0[/code] it follows the weather.
