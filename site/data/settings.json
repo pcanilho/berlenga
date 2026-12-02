@@ -2218,6 +2218,153 @@
    "topic": "Placement"
   },
   {
+   "name": "Granite",
+   "settings": [
+    "rock_type",
+    "soft_rock_type"
+   ],
+   "note": "",
+   "what": ", **limestone**, **sandstone**, **basalt**, **slate**: each breaks along its own joints, weathers in its own way and colours its stones; layered ground mixes a hard and a soft type (`rock_type`, `soft_rock_type`).",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Rock types"
+  },
+  {
+   "name": "Rockfall blocks",
+   "settings": [],
+   "note": "",
+   "what": "and **scree**: fresh angular blocks and slope debris below cliffs.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Stones"
+  },
+  {
+   "name": "Glacial erratics",
+   "settings": [],
+   "note": "",
+   "what": "rounded, scratched boulders left by ice.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Stones"
+  },
+  {
+   "name": "Cobbles",
+   "settings": [],
+   "note": "",
+   "what": "and **pebbles**: rounded by rivers and waves, sized and sorted by the bed.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Stones"
+  },
+  {
+   "name": "Cliff blocks",
+   "settings": [],
+   "note": "",
+   "what": "and **cliff pillars**: joint-bounded blocks and columns that build steep faces.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Stones"
+  },
+  {
+   "name": "Ledge slabs",
+   "settings": [],
+   "note": "",
+   "what": "caprock lips standing out over softer beds.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Stones"
+  },
+  {
+   "name": "Block fields",
+   "settings": [],
+   "note": "",
+   "what": "and **frost rubble**: frost-shattered blocks and stones on cold ground.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Stones"
+  },
+  {
+   "name": "Ground detail",
+   "settings": [],
+   "note": "",
+   "what": "pebbles and gravel round the camera.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Stones"
+  },
+  {
+   "name": "Tors",
+   "settings": [],
+   "note": "",
+   "what": "joint blocks rounded in place on crests, most with a weathering pan.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Landforms"
+  },
+  {
+   "name": "Sea stacks",
+   "settings": [],
+   "note": "",
+   "what": ", **sea arches** and **wave-cut platforms** on cliffed coasts.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Landforms"
+  },
+  {
+   "name": "Limestone pavement",
+   "settings": [],
+   "note": "",
+   "what": "clints and grykes on flat bare limestone.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Landforms"
+  },
+  {
+   "name": "Hoodoos",
+   "settings": [],
+   "note": "",
+   "what": "soft rock columns under a harder cap.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Landforms"
+  },
+  {
+   "name": "Sandstone fins",
+   "settings": [],
+   "note": "",
+   "what": ", some holed by arches, and **goblins**: rounded sandstone knobs.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Landforms"
+  },
+  {
+   "name": "River potholes",
+   "settings": [],
+   "note": "",
+   "what": "round, undercut holes drilled into bedrock beds.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Landforms"
+  },
+  {
+   "name": "Cave mouths",
+   "settings": [],
+   "note": "",
+   "what": "passages opening into limestone outcrops.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Landforms"
+  },
+  {
+   "name": "Tufa",
+   "settings": [],
+   "note": "",
+   "what": "mounds and dams at karst springs.",
+   "page": "rock-types",
+   "title": "Rock types",
+   "topic": "Landforms"
+  },
+  {
    "name": "Shadows on water",
    "settings": [
     "wave_shadows"
