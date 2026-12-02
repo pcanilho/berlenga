@@ -1746,7 +1746,7 @@ is one-sided with no thickness, so a body whose middle starts under it falls thr
 - **Ledges.** Every chunk whose middle starts in the ground is anchored (`PhysXDestructible3D.anchored_chunks`,
   fork 7fa8d95e). An island holding one stays where it lies, as rock still in the hill is held by it. A slab
   falls only if some piece out past the root crack holds no anchored chunk. Refusing slabs instead refused all
-  40 of the bench world's biggest.
+  40 of the bench world's biggest. Live rockfall now looses ledges too (left out before because they sank).
 - **Loosed cliff blocks.** After the ellipsoid clearance, the block is moved out along the face normal until none
   of its chunk points starts in the ground (up to 8 passes). Clearing only the chunks' middles was not enough: the
   ground stood up into the intact hull, and a 247 t piece started under it when the block broke. Cost: a big kit
