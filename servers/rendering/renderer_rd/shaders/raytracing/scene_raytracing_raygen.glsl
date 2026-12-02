@@ -4602,7 +4602,7 @@ void main() {
 		wet = clamp(wet, 0.0, 1.0) * smoothstep(-0.6, 0.2, h.geometry_normal.y);
 		wet = max(wet, g_wet); // the ground's own pore water: never wetted twice
 		float wet_factor = mix(1.0, 0.2, (1.0 - m.metalness) * wetness.x);
-		m.albedo *= mix(1.0, wet_factor, wet);
+		m.albedo = mix(m.albedo, rain_wet_albedo(m.albedo), wet * rain_wet_share(wetness.x, m.metalness));
 		m.roughness *= mix(1.0, wet_factor, 0.5 * wet);
 		if (rt_material_wetness_canopy(mat) && wetness.w > 0.5) {
 			// Water beaded on a waxy leaf, at full detail (footprint 0), as the raster's rain_surface_beads().
@@ -4677,9 +4677,9 @@ void main() {
 			}
 		}
 	} else if (g_wet > 0.0) {
-		// A ground material without wetness: sand's porosity (0.6).
+		// A ground material without wetness: sand's porosity (0.6), which wets through.
 		float wet_factor = mix(1.0, 0.2, (1.0 - m.metalness) * 0.6);
-		m.albedo *= mix(1.0, wet_factor, g_wet);
+		m.albedo = mix(m.albedo, rain_wet_albedo(m.albedo), g_wet * rain_wet_share(0.6, m.metalness));
 		m.roughness *= mix(1.0, wet_factor, 0.5 * g_wet);
 	}
 	// Saturated ground under a film of water: the film's smooth surface hides the sand's relief (Lagarde 2013's
@@ -4888,7 +4888,7 @@ void main() {
 			if (gzcover > 0.0) {
 				vec4 gzwet = rt_material_wetness(mat);
 				float gzpor = gzwet.z > 0.5 ? gzwet.x : 0.3; // Without Wetness: bark, a middling porosity (birch bark barely soaks).
-				m.albedo *= mix(1.0, mix(1.0, 0.2, (1.0 - m.metalness) * gzpor), gzcover);
+				m.albedo = mix(m.albedo, rain_wet_albedo(m.albedo), gzcover * rain_wet_share(gzpor, m.metalness));
 				m.roughness = mix(m.roughness, 0.06, gzcover);
 				m.specular = mix(m.specular, 0.225, gzcover);
 				m.normal = normalize(mix(m.normal, h.geometry_normal, gzcover * smoothstep(0.5, 6.0, gzmm)));

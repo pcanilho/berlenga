@@ -149,6 +149,21 @@ vec2 water_impact_ripple(vec2 p_xz, vec4 p_impact, float p_footprint) {
 	return s * d / max(r, 1e-4);
 }
 
+// Wet darkening (Lekner and Dorf 1988, Appl. Opt. 27, 1278): light the wet surface scatters back meets the water's
+// surface from below, and a share p of it is reflected back down to be absorbed again. For a dry albedo a, the wet one
+// is a (1 - p) / (1 - p a) (their eq. 1; the film's own front reflection is the BRDF's specular). p = 0.475 for water
+// (their eq. 9, isotropic light, n 1.333). Dark materials darken more in proportion: 0.6 goes to 0.44, 0.2 to 0.12.
+// It matches Angstrom's (1925) measured dry and wet sand (0.182 to 0.091; this gives 0.105) and black mould (0.141
+// to 0.084; 0.079). The share of the surface the water wets: porosity from 0.5 up wets through; below, a waxy or
+// hydrophobic face beads instead (not measured: a mapping, docs/ideas/param-audit-valence.md).
+vec3 rain_wet_albedo(vec3 p_albedo) {
+	return p_albedo * 0.525 / (1.0 - 0.475 * p_albedo);
+}
+
+float rain_wet_share(float p_porosity, float p_metallic) {
+	return (1.0 - p_metallic) * smoothstep(0.0, 0.5, p_porosity);
+}
+
 // A roughness that also carries p_variance of unresolved slope (Beckmann alpha^2 = 2 sigma^2, added to
 // the surface's own alpha^2; alpha is roughness squared).
 float rain_ripple_roughness(float p_roughness, float p_variance) {
