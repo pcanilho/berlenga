@@ -1556,6 +1556,19 @@ func _ready() -> void:
 		if weather != null and weather.aerosol_haze:
 			var cam4: Camera3D = get_viewport().get_camera_3d()
 			_log("low cloud: base %.0f m now, type %.2f, cover %.2f, convective heating %.2f" % [weather.get_cloud_base_now(), weather.get_cloud_type_at(cam4.global_position), weather.cloud_cover, weather.get_convective_heating()])
+			if args.has("cloud-ray"):
+				# --cloud-ray=X,Y: the clouds along the camera ray through pixel (X, Y): density, base and type where it is cloud.
+				var cr := String(args["cloud-ray"]).split(",")
+				var vs: Vector2 = get_viewport().get_visible_rect().size
+				var ro := cam4.project_ray_origin(Vector2(float(cr[0]), float(cr[1])) * vs / Vector2(float(cr[2]) if cr.size() > 2 else vs.x, float(cr[3]) if cr.size() > 3 else vs.y))
+				var rd := cam4.project_ray_normal(Vector2(float(cr[0]), float(cr[1])) * vs / Vector2(float(cr[2]) if cr.size() > 2 else vs.x, float(cr[3]) if cr.size() > 3 else vs.y))
+				var t := 100.0
+				while t < 40000.0:
+					var q := ro + rd * t
+					var dn: float = weather.get_cloud_density_at(q)
+					if dn > 0.0:
+						_log("cloud ray t %.0f at %s density %.5f base %.0f type %.2f cover %.2f" % [t, str(q.round()), dn, weather.get_cloud_base_at(q), weather.get_cloud_type_at(q), weather.get_cloud_cover_at(q)])
+					t += 25.0
 			_log("height fog: density %.4f /m falloff %.3f /m start %.0f m, ground mist amount %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height_start, weather.get_ground_mist_amount()])
 			_log("aerosol haze %s /m at the camera, volumetric fog %s, length %.0f m" % [str(weather.get_precipitation_extinction_at(cam4.global_position)), env.volumetric_fog_enabled, env.volumetric_fog_length])
 			# The ground mist contract as the mist reads it (VegetationMist3D's level), and the map's banks under the camera.

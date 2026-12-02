@@ -88,6 +88,17 @@
 				Adds a solid obstacle (a building, a wall) as a world box and returns its id. Downwind of it the wind near the ground drops to 0.15 of the open wind in a cavity about 2 heights long (Hosker 1984), then recovers over about 6 heights: 0.8 at 10 heights, nearly all at 20 (Heisler and DeWalle 1988). The lee fades out above the obstacle's height. Visible [VisualInstance3D] nodes in the [code]weather_shelter[/code] group are added the same way, from their bounding boxes, at each bake; a node in the group with a [code]get_wind_obstacles(rect: Rect2) -&gt; Array[/code] method gives its own world boxes instead (RockField3D gives its boulders, PhysXVehicle3D its chassis). Each box counts its height from the terrain under its middle. A node with a few boxes (a vehicle) is checked every 2 seconds and the square bakes again when it has moved.
 			</description>
 		</method>
+		<method name="add_shower">
+			<return type="int" />
+			<param index="0" name="position" type="Vector2" />
+			<param index="1" name="radius" type="float" default="1300.0" />
+			<param index="2" name="rain_rate" type="float" default="12.0" />
+			<param index="3" name="lifetime" type="float" default="1500.0" />
+			<param index="4" name="age" type="float" default="0.0" />
+			<description>
+				Adds a passing shower centred on [param position] (world x, z) and returns its id (a storm id: [method remove_storm] and [method set_storm_age] work on it). It is one convective rain cell under a cumulus congestus: a rain core of [param radius] metres peaking at [param rain_rate] mm/h, seen from afar as a rain curtain under its base, with open sky round it, no anvil and no outflow gust. It drifts with the wind aloft and grows in and fades out over [param lifetime] seconds of weather time, starting [param age] seconds old. The defaults are a typical single cell from radar studies (rain above 1 mm/h about 2 km out, about 12 mm/h at the core, 25 minutes of life); a smaller [param radius] gives a narrower shaft.
+			</description>
+		</method>
 		<method name="add_storm">
 			<return type="int" />
 			<param index="0" name="position" type="Vector2" />
