@@ -5223,7 +5223,7 @@
    "name": "Place Setup",
    "settings": [],
    "note": "Place Setup in the 3D toolbar, with a plant field selected",
-   "what": "gives the field a ready-made setup, such as the bamboo meadow, with its species, surveyed mix and the shared systems' settings; one undo puts it back. The setups are on [Vegetation]({{< relref \"vegetation#ready-made-setups\" >}}).",
+   "what": "gives the field a ready-made setup, such as the bamboo meadow, with its species, surveyed mix and the shared systems' settings; click the ground to drop it inside an outline, Esc or right-click cancels, one undo puts it back. Grove anchor discs show on the ground with handles to move and size them. The setups are on [Vegetation]({{< relref \"vegetation#ready-made-setups\" >}}).",
    "page": "level-design",
    "title": "Level design",
    "topic": "Editor tools"
