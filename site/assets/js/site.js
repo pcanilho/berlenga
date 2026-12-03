@@ -448,6 +448,39 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
   });
 })();
 
+// Home hero: crossfade through the shots every 7 s; bars jump, hover pauses.
+// Reduced motion: no timer, the first shot holds and the bars still switch.
+document.querySelectorAll('[data-fade]').forEach(fig => {
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const shots = [...fig.querySelectorAll('.h-shot')], cap = fig.querySelector('figcaption');
+  if (shots.length < 2) return;
+  const dots = document.createElement('div'); dots.className = 'h-dots';
+  fig.querySelector('.h-frame').append(dots);
+  let cur = 0, timer = null, hover = false, left = 7000, since = 0;
+  const bars = shots.map((s, i) => {
+    const b = document.createElement('button'); b.type = 'button';
+    b.setAttribute('aria-label', 'Show shot ' + (i + 1) + ': ' + s.dataset.area);
+    b.onclick = () => show(i); dots.append(b); return b;
+  });
+  const next = (ms) => { clearTimeout(timer); left = ms; since = Date.now(); if (!still && !hover) timer = setTimeout(() => show((cur + 1) % shots.length), ms); };
+  function show(i) {
+    cur = i;
+    shots.forEach((s, j) => {
+      s.classList.toggle('on', j === i);
+      const v = s.querySelector('video');
+      if (v) { if (j === i && !still) v.play().catch(() => {}); else if (j !== i) v.pause(); }
+    });
+    bars.forEach((b, j) => { b.classList.toggle('done', j < i); b.classList.remove('on'); });
+    void bars[i].offsetWidth; bars[i].classList.add('on');
+    const s = shots[i]; cap.textContent = s.dataset.cap + ' ';
+    const a = document.createElement('a'); a.href = s.dataset.href; a.textContent = s.dataset.area + ' \u2192'; cap.append(a);
+    next(7000);
+  }
+  fig.addEventListener('mouseenter', () => { hover = true; fig.classList.add('paused'); clearTimeout(timer); left = Math.max(0, left - (Date.now() - since)); });
+  fig.addEventListener('mouseleave', () => { hover = false; fig.classList.remove('paused'); next(left); });
+  show(0);
+});
+
 // Reduced motion: hold looping clips on their first frame.
 if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
   document.querySelectorAll('video[autoplay]').forEach(v => { v.removeAttribute('autoplay'); v.pause(); });
