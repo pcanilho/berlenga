@@ -4523,6 +4523,36 @@ points at crown mass and its height. The stand forms run at 0.56-0.69 of the fit
 (forest pine 16 cm at 23 m). Next: measured crown base of open-grown light-demanding conifers, and a source for
 Scots pine branch and needle mass (Repola 2009 component equations) to replace the x1.4 factor.
 
+### 8l. Conifer crown mass from measured equations; far brushes by coverage (2 Dec; Paulo: "all three")
+
+**Crown mass.** The rig took the crown as 40% of the stem's green mass for every tree (Zianis et al. 2005's range).
+Repola (Silva Fennica 43(4), 2009, model 2a/2b, Tables A1-A2; 908 Scots pines and 674 Norway spruces in Finland,
+crown ratios 0.18-0.90) gives living branches and needles by diameter, height and crown length:
+ln y = b0 + b1 dS/(dS + n1) + b2 h/(h + n2) + b3 ln(cl), dS = 2 + 1.25 d. Over the stem wood from the same model, a
+crown carries about 0.08-0.16 of its stem on a forest pine and 0.5-0.65 on an open-grown one with a long crown. The
+crown and stem are now scaled apart for Scots pine and Norway spruce (dry ratios for green: wood and needles hold
+about their dry weight in water). Open-grown Scots pine 0.49 -> 0.33 Hz (Moore and Maguire fit 0.28); Norway spruce
+0.30 (fit 0.27).
+
+European larch stays at 0.48 Hz (fit 0.28). The only measured larch equations found (Minerbi and Cescatti 2015, Forest
+Observer 7: 5-34, Table 5, 20-53 South Tyrol trees) have no crown term: leaves 0.009514 d h, living branches
+0.068074 d^2, stem 0.01156 d^2 h + 0.169109 d h (kg dry, d cm, h m). They give a forest larch's crown about 0.2 of
+its stem, lighter than the 0.4 used, so crown mass does not explain the open larch's fast sway: left open until a
+source with crown length (or measured open-grown larch frequencies) turns up.
+
+**Far brushes by coverage.** Growing the kept brushes by 1/sqrt(keep) kept their summed area, but the full crown's
+brushes overlap one another and the thinned crown's fewer, larger ones overlap less, so far pines read denser and
+bluer at 250 m. The growth is now cut (never raised) until the kept brushes cover as much of the crown as all of them
+do, measured on a 160-cell grid along X, along Z and from above. Pine stands at 250 and 450 m, LOD against full detail:
+crop mean colour within 0.6 of 255, the same density at 100% crop.
+
+### 9e. A 0.4 level
+
+TREE_LODS gains { 0.4, 0.078, 0.05 } between 0.2 and 0.8: the geometric middle, its keep and thinnest tube on the
+ladder's own curve. A far broadleaf held its 0.2 leaves (95 thousand triangles on a stand beech) from 215 m to 860 m;
+now 49 thousand past about 430 m. Hero aerial view: forest 402M -> 361M triangles before culling. Beech stands at 420
+and 600 m: crop mean colour within 0.4 of 255.
+
 ### 5bp. Satoyama coppice oaks (2 Dec; vegetation's gap for the bamboo meadow's small broadleaf trees)
 
 PRESET_KONARA_OAK (Quercus serrata) and PRESET_SAWTOOTH_OAK (Q. acutissima), the coppice oaks of Japanese

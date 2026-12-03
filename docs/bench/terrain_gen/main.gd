@@ -233,6 +233,10 @@ func _ready() -> void:
 	elif args.has("landscape-time"):
 		await _landscape_time()
 		get_tree().quit()
+	elif args.has("walk-gap"):
+		gen.generate()
+		await _walk_gap()
+		get_tree().quit()
 	elif args.has("landscape-test"):
 		gen.generate()
 		_landscape_checks()
@@ -468,6 +472,110 @@ func _stage_cache_checks() -> void:
 	gen.generate()
 
 
+
+func _import_checks() -> void:
+	# An imported relief (base_height_map): a small eroded run's grid saved as EXR (metres) and as a 16-bit PNG, read
+	# back as the relief. With the history-dependent passes off (strata lie by uplift history; scree, meanders and
+	# outwash would run twice), the EXR comes back exactly and its ground, drainage, soil and rivers match the run's.
+	var mk := func(path: String, rng: Vector2) -> TerrainGenerator3D:
+		var g := TerrainGenerator3D.new()
+		g.size = Vector2(1024, 1024)
+		g.cell_size = 16.0
+		g.generate_on_ready = false
+		g.water_on_ready = false
+		g.outlet_edges = 8
+		g.ocean_edges = 0
+		g.base_uplift = 0.6
+		g.strata_enabled = false
+		g.tile_erosion_enabled = false
+		g.scree_age = 0.0
+		g.meander_age = 0.0
+		g.outwash_age = 0.0
+		g.moraine_age = 0.0
+		g.glacial_enabled = false
+		if path != "":
+			g.base_height_map = path
+			g.base_height_range = rng
+		add_child(g)
+		g.generate()
+		return g
+	var ref: TerrainGenerator3D = mk.call("", Vector2())
+	var img: Image = ref.get_height_image()
+	var exr := OS.get_user_data_dir().path_join("import_check.exr")
+	img.save_exr(exr, true)
+	# The 16-bit PNG, written by hand (Godot writes 8-bit only).
+	var lo := 1e9
+	var hi := -1e9
+	for y in img.get_height():
+		for x in img.get_width():
+			lo = minf(lo, img.get_pixel(x, y).r)
+			hi = maxf(hi, img.get_pixel(x, y).r)
+	var w := img.get_width()
+	var raw := PackedByteArray()
+	for y in img.get_height():
+		raw.append(0)
+		for x in w:
+			var q := int(round((img.get_pixel(x, y).r - lo) / (hi - lo) * 65535.0))
+			raw.append(q >> 8)
+			raw.append(q & 255)
+	var png := OS.get_user_data_dir().path_join("import_check.png")
+	var f := FileAccess.open(png, FileAccess.WRITE)
+	f.store_buffer(PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10]))
+	var chunk := func(t: String, body: PackedByteArray) -> void:
+		var tb := t.to_ascii_buffer() + body
+		f.big_endian = true
+		f.store_32(body.size())
+		f.store_buffer(tb)
+		f.store_32(_crc32(tb))
+	var be := func(v: int) -> PackedByteArray: return PackedByteArray([(v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255])
+	var ihdr: PackedByteArray = be.call(w) + be.call(img.get_height()) + PackedByteArray([16, 0, 0, 0, 0]) # 16-bit grey
+	chunk.call("IHDR", ihdr)
+	chunk.call("IDAT", raw.compress(FileAccess.COMPRESSION_DEFLATE))
+	chunk.call("IEND", PackedByteArray())
+	f.close()
+	var worst := [0.0, 0.0]
+	var dworst := 0.0
+	var soil := 0.0
+	var rivers := []
+	var holder := Node3D.new()
+	add_child(holder)
+	for k in 2:
+		var g: TerrainGenerator3D = mk.call(exr if k == 0 else png, Vector2(0, 1) if k == 0 else Vector2(lo, hi))
+		for z in range(-480, 481, 40):
+			for x in range(-480, 481, 40):
+				var q := Vector3(x, 0, z)
+				worst[k] = maxf(worst[k], absf(g.get_height(q) - ref.get_height(q)))
+				if k == 0:
+					var da: float = ref.get_drainage_area(q)
+					if da > 1e5:
+						dworst = maxf(dworst, absf(g.get_drainage_area(q) - da) / da)
+					soil = maxf(soil, absf(g.get_soil_depth(q) - ref.get_soil_depth(q)))
+		if k == 0:
+			rivers = [g.build_river_paths(holder, 1e5).size(), ref.build_river_paths(holder, 1e5).size()]
+		g.queue_free()
+	holder.queue_free()
+	var step := (hi - lo) / 65535.0
+	check(worst[0] < 0.01 and dworst < 0.01 and soil < 0.01 and rivers[0] == rivers[1] and rivers[0] > 0, "an imported EXR relief reads as the run it came from (ground %.3f m, drainage %.1f%%, soil %.3f m, rivers %d of %d)" % [worst[0], 100.0 * dworst, soil, rivers[0], rivers[1]])
+	check(worst[1] < 0.5, "a 16-bit PNG relief keeps full precision (ground within %.3f m; one level is %.4f m)" % [worst[1], step])
+	var bad := TerrainGenerator3D.new()
+	bad.generate_on_ready = false
+	bad.water_on_ready = false
+	bad.base_height_map = "res://no_such_map.png"
+	add_child(bad)
+	var ok := bad.generate()
+	check(not ok and bad.get_base_height_error() != "", "a missing base_height_map fails with its reason (%s)" % bad.get_base_height_error())
+	bad.queue_free()
+	ref.queue_free()
+
+
+func _crc32(b: PackedByteArray) -> int:
+	var c := 0xffffffff
+	for v in b:
+		c ^= v
+		for k in 8:
+			c = (c >> 1) ^ (0xedb88320 if (c & 1) else 0)
+	return c ^ 0xffffffff
+
 func _nest_checks() -> void:
 	# Nest (nest_parent): a finer run over part of the world, the world's heights read it there and meet it at its
 	# edges; outside it nothing changes.
@@ -677,8 +785,8 @@ func _run_checks() -> void:
 		before.append(gen.get_height(q))
 	gen.detail_crest = crest_amount
 	# The noise is centred on its mean (raised as a whole it stood as needle spires on pointed summits), so where it
-	# acts it must both raise pinnacles and cut cols, by half a metre or more on average. A mean over every crest
-	# point only counted that old raise.
+	# acts it must both raise pinnacles and cut cols, by a third of a metre or more on average (only rocky crests with
+	# steep flanks get it). A mean over every crest point only counted that old raise.
 	var moved := 0.0
 	var acted := 0
 	var raised := 0
@@ -691,7 +799,7 @@ func _run_checks() -> void:
 				raised += 1
 	moved /= maxi(acted, 1)
 	var up_share := float(raised) / maxi(acted, 1)
-	check(acted >= 20 and moved > 0.5 and up_share > 0.2 and up_share < 0.8, "crest noise shapes the crests (mean %.1f m at %d of %d crest points, %d%% raised)" % [moved, acted, crest_pts.size(), roundi(100.0 * up_share)])
+	check(acted >= 20 and moved > 0.3 and up_share > 0.2 and up_share < 0.8, "crest noise shapes the crests (mean %.1f m at %d of %d crest points, %d%% raised)" % [moved, acted, crest_pts.size(), roundi(100.0 * up_share)])
 	# sample_heights gives the same ground as get_height.
 	var tile := gen.sample_heights(Vector2(-300, 200), 2.0, Vector2i(16, 8))
 	var tile_worst := 0.0
@@ -915,6 +1023,7 @@ func _run_checks() -> void:
 	_runoff_checks()
 	_deposition_checks()
 	_stage_cache_checks()
+	_import_checks()
 	_sand_sea_checks()
 	_landscape_checks()
 
@@ -1576,6 +1685,21 @@ func _landscape_checks() -> void:
 	check(lods.size() >= 3, "near chunks fine, far ones coarse (%d levels in use)" % lods.size())
 	check(apart, "neighbouring chunks are at most one level apart")
 	check(masks_ok, "edges are stitched exactly where the neighbour is coarser")
+	# A StreamingSource3D driving terrain far behind the camera: the ground round it takes the levels a viewer there
+	# needs (the nearest view's distance), and goes back once the source is gone.
+	var far_at := Vector3(1200.0, 0.0, -1200.0)
+	var fc := Vector2i(floori((far_at.x + 2048.0) / (ls.chunk_quads * ls.spacing)), floori((far_at.z + 2048.0) / (ls.chunk_quads * ls.spacing)))
+	var before_src := ls.get_chunk_lod(fc)
+	var src := StreamingSource3D.new()
+	src.systems = StreamingSource3D.SYSTEM_TERRAIN
+	add_child(src)
+	src.global_position = far_at + Vector3(0, gen.get_height(far_at) + 2.0, 0)
+	ls.update_lods(eye, proj, 540.0)
+	var with_src := ls.get_chunk_lod(fc)
+	src.queue_free()
+	remove_child(src)
+	ls.update_lods(eye, proj, 540.0)
+	check(with_src < before_src and with_src <= 1 and ls.get_chunk_lod(fc) == before_src, "a terrain streaming source far from the camera gets fine ground round it (level %d there, %d without it)" % [with_src, before_src])
 	# Watertight: every triangle edge inside the ground is shared by exactly two triangles, at every level and mask.
 	var edges := {}
 	var tris := 0
@@ -1730,6 +1854,7 @@ func _landscape_collision_checks() -> void:
 	# Ground collision: static heightfields at full detail around a target, split like the drawn level 0 mesh.
 	var ls := Landscape3D.new()
 	ls.cliff_relief = 0.0 # on by default; this bench measures without it
+	ls.collision_relief = false # the bare triangles here (--walk-gap measures the drawn relief in the collision)
 	ls.spacing = 2.0
 	ls.chunk_quads = 32
 	ls.collision_radius = 100.0
@@ -1823,6 +1948,102 @@ func _landscape_collision_checks() -> void:
 	ls.queue_free()
 	target.queue_free()
 
+
+
+func _walk_gap() -> void:
+	# --walk-gap: what a foot stands on against what is drawn, along walks over the bench range. At each step: the
+	# drawn ground (the heightfield's triangles, split as the mesh is, plus WorldGround.relief_at: the cliff, bank and
+	# terracette relief the vertex shader adds) and the physics collision under it (a ray on the PhysX heightfield
+	# tiles). Gaps by slope class: under 30 degrees (paths, meadows), 30 to 45 (steep grass, where the terracettes are;
+	# a character controller's default floor limit is 45), over 45 (faces nobody walks). Run with the collision's relief
+	# off (the bare heightfield, as before 3 Dec) and on (Landscape3D.collision_relief).
+	for with_relief in [false, true]:
+		var ls := Landscape3D.new()
+		ls.collision_radius = 700.0
+		ls.collision_layer = 1 << 5
+		ls.collision_relief = with_relief
+		ls.collision_relief_radius = 700.0 # the whole walk, to measure the gap (the default 64 m is the near ring)
+		var target := Node3D.new()
+		add_child(target)
+		target.position = Vector3(0, gen.get_height(Vector3()) + 2.0, 0)
+		add_child(ls)
+		ls.source = ls.get_path_to(gen)
+		ls.collision_target = ls.get_path_to(target)
+		ls.stream_heights = false
+		ls.rebuild()
+		ls.load_all_heights()
+		ls.collision_enabled = false
+		var t0 := Time.get_ticks_usec()
+		ls.collision_enabled = true
+		ls.update_collision()
+		var build_ms := (Time.get_ticks_usec() - t0) / 1000.0
+		var tiles: int = ls.get_stats()["collision_tiles"]
+		for i in 3:
+			await get_tree().physics_frame
+		var space := get_world_3d().direct_space_state
+		var ground: Object = WorldContracts.get_ground()
+		var o := Vector2(-2048.0, -2048.0)
+		var sp := ls.spacing
+		var gh := func(i: int, j: int) -> float: return ls.get_height(Vector3(o.x + i * sp, 0, o.y + j * sp))
+		var tri := func(p: Vector3) -> float:
+			var fx := (p.x - o.x) / sp
+			var fz := (p.z - o.y) / sp
+			var i := floori(fx)
+			var j := floori(fz)
+			var u := fx - i
+			var v := fz - j
+			var h00: float = gh.call(i, j)
+			var h10: float = gh.call(i + 1, j)
+			var h01: float = gh.call(i, j + 1)
+			var h11: float = gh.call(i + 1, j + 1)
+			if (i + j) % 2 == 0:
+				# diagonal (i, j) to (i + 1, j + 1)
+				return h00 + u * (h10 - h00) + v * (h11 - h10) if u >= v else h00 + v * (h01 - h00) + u * (h11 - h01)
+			# diagonal (i + 1, j) to (i, j + 1)
+			return h00 + u * (h10 - h00) + v * (h01 - h00) if u + v <= 1.0 else h11 + (1.0 - u) * (h01 - h11) + (1.0 - v) * (h10 - h11)
+		var classes := ["under 30", "30 to 45", "over 45"]
+		var worst := [0.0, 0.0, 0.0]
+		var gsum := [0.0, 0.0, 0.0]
+		var over5 := [0, 0, 0]
+		var count := [0, 0, 0]
+		var worst_at := [Vector3(), Vector3(), Vector3()]
+		var missed := 0
+		var step := float(args.get("walk-step", "0.5"))
+		for w in 6:
+			var a := deg_to_rad(30.0 * w + 7.0)
+			var dir := Vector3(cos(a), 0, sin(a))
+			var t := -600.0
+			while t <= 600.0:
+				var p := dir * t
+				t += step
+				var hf: float = tri.call(p)
+				if is_nan(hf):
+					continue
+				var e := 0.5
+				var gx: float = (ls.get_height(p + Vector3(e, 0, 0)) - ls.get_height(p - Vector3(e, 0, 0))) / (2.0 * e)
+				var gz: float = (ls.get_height(p + Vector3(0, 0, e)) - ls.get_height(p - Vector3(0, 0, e))) / (2.0 * e)
+				var slope := rad_to_deg(atan(sqrt(gx * gx + gz * gz)))
+				var k := 0 if slope < 30.0 else (1 if slope < 45.0 else 2)
+				var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(Vector3(p.x, hf + 30.0, p.z), Vector3(p.x, hf - 30.0, p.z), 1 << 5))
+				if hit.is_empty():
+					missed += 1
+					continue
+				var r: Vector2 = ground.relief_at(Vector3(p.x, hf, p.z), true, false) if ground else Vector2()
+				var drawn := hf + (r.x if is_finite(r.x) else 0.0)
+				var g := absf(drawn - float(hit["position"].y))
+				count[k] += 1
+				gsum[k] += g
+				if g > 0.05:
+					over5[k] += 1
+				if g > worst[k]:
+					worst[k] = g
+					worst_at[k] = Vector3(p.x, hf, p.z)
+		print("     collision relief %s: %d tiles in %.0f ms; 6 walks of 1.2 km at %.2f m steps, %d rays missed" % ["on" if with_relief else "off", tiles, build_ms, step, missed])
+		for k in 3:
+			print("       slope %s: %d steps, drawn vs collision worst %.3f m (at %s), mean %.3f m, %.1f%% over 5 cm" % [classes[k], count[k], worst[k], worst_at[k], gsum[k] / maxi(count[k], 1), 100.0 * over5[k] / maxi(count[k], 1)])
+		ls.queue_free()
+		target.queue_free()
+		await get_tree().process_frame
 
 func _deposition_checks() -> void:
 	# Deposition (Yuan et al. 2019): off changes nothing. On, with the ranges rising out of ground that does not rise

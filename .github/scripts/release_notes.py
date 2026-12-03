@@ -62,6 +62,14 @@ def main():
             f"| Export templates | Windows x86_64, Linux x86_64 and arm64; debug and release; PhysX libraries included | [{tpz_name}]({url}) | `{sha256(tpz[0])}` |"
         )
 
+    api = glob.glob(os.path.join(dist, "berlenga-gdextension-api-*.zip"))
+    if api:
+        api_name = os.path.basename(api[0])
+        url = f"https://github.com/{repo}/releases/download/build-{short}/{api_name}"
+        rows.append(
+            f"| GDExtension API | extension_api.json and the interface files, for godot-cpp and godot-rust | [{api_name}]({url}) | `{sha256(api[0])}` |"
+        )
+
     out = [changes, "", "## Downloads", "", f"Editor builds and export templates from `main` at `{short}`.", ""]
     out += ["| Build | Runs | Download | SHA-256 of the file |", "| --- | --- | --- | --- |"] + rows
     out += [
@@ -70,6 +78,8 @@ def main():
     ]
     if tpz:
         out.append("- Export templates: in the editor, Editor > Manage Export Templates > Install from File, and pick the .tpz. Exports to Windows and Linux then carry the PhysX libraries the game needs.")
+    if api:
+        out.append("- GDExtension API: build C++ (godot-cpp) or Rust (godot-rust) extensions against it to use Berlenga's classes; see Getting started on berlenga.dev.")
     if any("macOS" in r for r in rows):
         out.append("- macOS: ad-hoc signed, not notarized. On first launch right-click Berlenga.app and choose Open, or run `xattr -cr Berlenga.app`.")
     if exe_hashes:

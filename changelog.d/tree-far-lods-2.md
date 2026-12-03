@@ -1,0 +1,1 @@
+- Trees: distant broadleaf trees get one more lighter level, distant pines keep their full-detail density, and pines and spruces sway at their measured rates.

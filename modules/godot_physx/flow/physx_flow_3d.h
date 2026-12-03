@@ -196,6 +196,7 @@ private:
 	Vector<uint8_t> last_velocity;
 	const uint8_t *last_smoke_source = nullptr; // the mapped readback they were copied from
 	AABB gas_bounds;
+	AABB block_bounds; // round the allocated blocks, every step (gas_bounds needs cpu_readback)
 	bool blocks_full = false; // seen on the render thread, warned about on this one
 
 	// Stats.

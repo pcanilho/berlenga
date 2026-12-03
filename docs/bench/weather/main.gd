@@ -59,6 +59,7 @@ extends Node3D
 #   --fov=D           the camera's vertical field of view (degrees), to frame a whole storm
 #   --storm=x,z,R,mm,out  clouds views: a storm (WeatherMap3D.add_storm, held), grown 15 min: its rain shafts under the
 #                     base and the shelf cloud on its gust front ahead of it (it moves with the wind, about 9 km in the 15 min); repeatable
+#   --shower=x,z[,R[,mm]]  clouds views: a passing shower (WeatherMap3D.add_shower), aged 10 min; repeatable
 #   --wind-dir=x,z    clouds views: wind_direction (default 0.6,-0.8; 0,1 blows toward the camera)
 #   --shear-aloft=S   clouds views: wind_shear_aloft (m/s per km); 5 and up gives cirrocumulus (get_cirrocumulus_share)
 #   --weather-props=name:v,...  clouds views: WeatherMap3D float properties (cloud_scale, cloud_variation, cloud_shear...)
@@ -182,6 +183,7 @@ var sun_spin := 0.0
 var mirror := false
 var save_every := 0
 var spin_sun: DirectionalLight3D
+var showers_arg: Array = [] # --shower=x,z[,R]
 var height_fog := "" # --height-fog=d0,k,h0,start
 
 
@@ -212,6 +214,7 @@ func _ready() -> void:
 			var wd := a.substr(11).split_floats(",")
 			wind_dir_arg = Vector2(wd[0], wd[1])
 		elif a.begins_with("--storm="): storms_arg.append(a.substr(8).split_floats(","))
+		elif a.begins_with("--shower="): showers_arg.append(a.substr(9).split_floats(","))
 		elif a.begins_with("--cloud-effector="): cloud_effectors_arg.append(a.substr(17).split_floats(","))
 		elif a.begins_with("--sun-energy="): sun_energy = float(a.substr(13))
 		elif a == "--no-wave-clouds": wave_clouds_off = true
@@ -1458,6 +1461,9 @@ func _build_clouds() -> void:
 		weather.high_cloud_cover = high_cover
 	if wind_dir_arg != Vector2.ZERO:
 		weather.wind_direction = wind_dir_arg
+	for sh in showers_arg: # x, z[, radius]: a passing shower (WeatherMap3D.add_shower), aged past its ramp
+		var sid: int = weather.add_shower(Vector2(sh[0], sh[1]), sh[2] if sh.size() > 2 else 1300.0, sh[3] if sh.size() > 3 else 12.0)
+		weather.set_storm_age(sid, 600.0)
 	for st in storms_arg: # x, z, radius, rain mm/h, outflow m/s: grown (15 min), then held
 		weather.add_storm(Vector2(st[0], st[1]), st[2], st[3], st[4], 0.0)
 	if not storms_arg.is_empty():

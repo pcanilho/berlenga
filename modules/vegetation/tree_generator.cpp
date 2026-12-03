@@ -17726,9 +17726,13 @@ struct TreeLod {
 	float min_radius;
 	bool flat_only = false; // Leaves (trees.md 5bn): every leaf, the curved close-up blades as their flat copies.
 };
+// The 0.4 level (trees.md 9e): the geometric middle of 0.2 and 0.8, its keep and thinnest tube on the ladder's own
+// curve (keep about error^-0.95, tubes the geometric mean); a far broadleaf held its 0.2 leaves (95 thousand
+// triangles on a stand beech) from 215 m to 860 m.
 static const TreeLod TREE_LODS[] = {
 	{ 0.05f, 0.5f, 0.01f },
 	{ 0.2f, 0.15f, 0.03f },
+	{ 0.4f, 0.078f, 0.05f },
 	{ 0.8f, 0.04f, 0.08f },
 };
 // A shrub's full mesh adds a first level at 5.4 mm of error (8 m at 1080p: Godot compares the error with the
@@ -17742,6 +17746,7 @@ static const TreeLod SHRUB_LODS[] = {
 	{ 0.0054f, 0.7f, 0.0015f },
 	{ 0.05f, 0.5f, 0.01f },
 	{ 0.2f, 0.15f, 0.03f },
+	{ 0.4f, 0.078f, 0.05f },
 	{ 0.8f, 0.04f, 0.08f },
 };
 // Gorse (trees.md 5u): its foliage is spines 1.5-4 cm long and under 2 mm thick, and flowers under 2 cm, some half
@@ -17755,6 +17760,7 @@ static const TreeLod GORSE_LODS[] = {
 	{ 0.0054f, 0.7f, 0.0015f },
 	{ 0.05f, 0.5f, 0.01f },
 	{ 0.2f, 0.15f, 0.03f },
+	{ 0.4f, 0.078f, 0.05f },
 	{ 0.8f, 0.04f, 0.08f },
 };
 static Span<TreeLod> tree_lods(bool p_shrub, bool p_gorse = false) {
@@ -22427,8 +22433,42 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		}
 		const float mass_k = mass_total > 0.0 ? float(mass_target / mass_total) : 1.0f;
 		const float drag_k = drag_total > 0.0 ? float(drag_target / drag_total) : 1.0f;
+		// Scots pine and Norway spruce (trees.md 8l): the crown's mass from Repola's measured component equations (Silva
+		// Fennica 43(4), 2009, model 2a/2b, Tables A1-A2: 908 pines and 674 spruces in Finland, crown ratios 0.18-0.90):
+		// living branches and needles by diameter, height and crown length, over the stem wood by the same model. A
+		// crown carries 0.08 of its stem on a forest pine and 0.5-0.65 on an open-grown one with a long crown, where the
+		// flat 40% made the forest trees sway slow and the open ones fast (8k). Dry mass ratios stand for green ones:
+		// wood and needles hold about as much water as they weigh dry. Stem and crown are scaled apart.
+		float crown_share = -1.0f;
+		double stem_sum = 0.0, crown_sum = 0.0;
 		for (uint32_t i = 1; i < nodes.size(); i++) {
-			node_mass[i] *= mass_k;
+			if (!nodes[i].removed) {
+				(nodes[i].order == 0 ? stem_sum : crown_sum) += node_mass[i];
+			}
+		}
+		if ((preset == PRESET_SCOTS_PINE || preset == PRESET_NORWAY_SPRUCE) && stem_sum > 0.0 && crown_sum > 0.0 && height > 2.0f) {
+			const double d = 200.0 * Math::sqrt(double(basal_r2)); // cm at breast height
+			const double ds = 2.0 + 1.25 * d;
+			const double h = height;
+			const double cl = MAX(double(height - crown_base), 0.3);
+			const double t13 = MAX(double(params[PARAM_YEARS]) - 8.0, 3.0);
+			double stem, crown;
+			if (preset == PRESET_SCOTS_PINE) {
+				stem = Math::exp(-4.018 + 8.358 * ds / (ds + 14.0) + 4.646 * h / (h + 10.0) + 0.041 * Math::log(t13) + (0.001 + 0.008) * 0.5);
+				crown = Math::exp(-5.166 + 13.085 * ds / (ds + 12.0) - 5.189 * h / (h + 8.0) + 1.110 * Math::log(cl) + (0.020 + 0.063) * 0.5) +
+						Math::exp(-1.748 + 14.824 * ds / (ds + 4.0) - 12.684 * h / (h + 1.0) + 1.209 * Math::log(cl) + (0.032 + 0.093) * 0.5);
+			} else {
+				stem = Math::exp(-4.000 + 8.881 * ds / (ds + 12.0) + 0.728 * Math::log(h) + 0.022 * h - 0.273 * ds / t13 + (0.003 + 0.008) * 0.5);
+				crown = Math::exp(-3.023 + 12.017 * ds / (ds + 14.0) - 5.722 * h / (h + 5.0) + 1.033 * Math::log(cl) + (0.017 + 0.068) * 0.5) +
+						Math::exp(-0.085 + 15.222 * ds / (ds + 4.0) - 14.446 * h / (h + 1.0) + 1.273 * Math::log(cl) + (0.028 + 0.087) * 0.5);
+			}
+			crown_share = float(crown / MAX(stem, 1e-6));
+		}
+		const float stem_target = mass_target / 1.4f;
+		const float stem_k = crown_share >= 0.0f ? float(stem_target / stem_sum) : mass_k;
+		const float crown_k = crown_share >= 0.0f ? float(stem_target * crown_share / crown_sum) : mass_k;
+		for (uint32_t i = 1; i < nodes.size(); i++) {
+			node_mass[i] *= nodes[i].order == 0 ? stem_k : crown_k;
 			node_drag[i] *= drag_k;
 		}
 		// Each bone carries its own nodes and everything on its child bones.
@@ -24832,6 +24872,65 @@ void TreeGenerator::_compact_vertices(Builder &r_b, Dictionary &r_lods, PackedVe
 	r_b.part_size.clear();
 }
 
+// The share of the crown's box that the brushes p_parts cover, each grown by p_grow about its base's middle, averaged
+// over three views (along X, along Z, from above) on a grid of 160 cells across the box (trees.md 8l).
+float TreeGenerator::_brush_coverage(const Builder &p_leaves, const LocalVector<Vector4i> &p_parts, float p_grow) const {
+	AABB box;
+	bool any = false;
+	for (const Vector3 &v : p_leaves.verts) {
+		if (!any) {
+			box = AABB(v, Vector3());
+			any = true;
+		}
+		box.expand_to(v);
+	}
+	if (!any) {
+		return 0.0f;
+	}
+	box = box.grow(MAX(box.get_longest_axis_size() * 0.25f, 0.1f));
+	const float cell = box.get_longest_axis_size() / 160.0f;
+	double sum = 0.0;
+	for (int view = 0; view < 3; view++) {
+		const int ax = view == 0 ? 2 : 0;
+		const int ay = view == 2 ? 2 : 1;
+		const int gw = MAX(1, int(box.size[ax] / cell) + 1), gh = MAX(1, int(box.size[ay] / cell) + 1);
+		LocalVector<uint8_t> grid;
+		grid.resize(gw * gh);
+		memset(grid.ptr(), 0, grid.size());
+		for (const Vector4i &pt : p_parts) {
+			const Vector3 pivot = pt.w == 4 ? (p_leaves.verts[pt.z] + p_leaves.verts[pt.z + 1]) * 0.5f : p_leaves.verts[pt.z];
+			for (int t = pt.x; t + 2 < pt.x + pt.y; t += 3) {
+				Vector2 p[3];
+				for (int k = 0; k < 3; k++) {
+					const Vector3 q = pivot + (p_leaves.verts[p_leaves.indices[t + k]] - pivot) * p_grow - box.position;
+					p[k] = Vector2(q[ax], q[ay]) / cell;
+				}
+				const float area = (p[1] - p[0]).cross(p[2] - p[0]);
+				if (Math::abs(area) < 1e-8f) {
+					continue;
+				}
+				const int x0 = CLAMP(int(Math::floor(MIN(p[0].x, MIN(p[1].x, p[2].x)))), 0, gw - 1), x1 = CLAMP(int(Math::ceil(MAX(p[0].x, MAX(p[1].x, p[2].x)))), 0, gw - 1);
+				const int y0 = CLAMP(int(Math::floor(MIN(p[0].y, MIN(p[1].y, p[2].y)))), 0, gh - 1), y1 = CLAMP(int(Math::ceil(MAX(p[0].y, MAX(p[1].y, p[2].y)))), 0, gh - 1);
+				for (int y = y0; y <= y1; y++) {
+					for (int x = x0; x <= x1; x++) {
+						const Vector2 c(x + 0.5f, y + 0.5f);
+						const float w0 = (p[1] - p[0]).cross(c - p[0]), w1 = (p[2] - p[1]).cross(c - p[1]), w2 = (p[0] - p[2]).cross(c - p[2]);
+						if ((w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) || (w0 <= 0.0f && w1 <= 0.0f && w2 <= 0.0f)) {
+							grid[y * gw + x] = 1;
+						}
+					}
+				}
+			}
+		}
+		int n = 0;
+		for (uint8_t g : grid) {
+			n += g;
+		}
+		sum += double(n) / double(grid.size());
+	}
+	return float(sum / 3.0);
+}
+
 Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 	Dictionary lods;
 	const int s_full_count = r_leaves.indices.size();
@@ -24926,6 +25025,38 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 				bones_size += k.sp.w * 4;
 			}
 			kept.push_back(k);
+		}
+		if (brushes && !kept.is_empty() && kept.size() < count) {
+			// Growth by 1/sqrt(keep) keeps the brushes' summed area, but in the full crown the brushes overlap one
+			// another and the thinned crown's fewer, larger ones overlap less: it covered more and read denser and
+			// bluer at 250 m (trees.md 8l). The growth is cut (never raised) until the kept brushes cover as much of the
+			// crown, seen along X, along Z and from above, as all of them do.
+			LocalVector<Vector4i> all_parts;
+			LocalVector<Vector4i> kept_parts;
+			for (uint32_t i = 0; i < count; i++) {
+				if (i >= r_leaves.part_size.size() || r_leaves.part_size[i] == 0.0f) {
+					all_parts.push_back(r_leaves.parts[i]);
+				}
+			}
+			for (const Kept &k : kept) {
+				if (k.g == grow) {
+					kept_parts.push_back(k.pt);
+				}
+			}
+			const float c_full = _brush_coverage(r_leaves, all_parts, 1.0f);
+			float lo = 1.0f, hi = grow;
+			if (c_full > 0.0f && _brush_coverage(r_leaves, kept_parts, hi) > c_full) {
+				for (int it = 0; it < 8; it++) {
+					const float mid = 0.5f * (lo + hi);
+					(_brush_coverage(r_leaves, kept_parts, mid) > c_full ? hi : lo) = mid;
+				}
+				const float g = 0.5f * (lo + hi);
+				for (Kept &k : kept) {
+					if (k.g == grow) {
+						k.g = g;
+					}
+				}
+			}
 		}
 		const int v_start = r_leaves.verts.size();
 		r_leaves.verts.resize(v_start + add_v);

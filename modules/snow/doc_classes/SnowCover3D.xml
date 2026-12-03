@@ -63,7 +63,7 @@
 			<param index="1" name="radius" type="float" />
 			<param index="2" name="volume" type="float" />
 			<param index="3" name="density" type="float" default="300.0" />
-			<param index="4" name="ceiling" type="float" default="inf" />
+			<param index="4" name="ceiling" type="float" default="1e+30" />
 			<param index="5" name="taper" type="float" default="0.8" />
 			<description>
 				Lays a rounded heap of [param volume] m³ of snow at [param density] kg/m³ around [param position]: a smooth dome [param radius] metres across (at least 2.5 cells), for debris that came to rest. Cells under anything higher than [param ceiling] (a roof, a wall top) get none, and the heap tapers toward them over [param taper] metres (at least two cells); the whole volume lands on the cells that take it.
@@ -991,17 +991,19 @@
 			The width of the square map, in metres.
 		</member>
 		<member name="follow_target" type="NodePath" setter="set_follow_target" getter="get_follow_target" default="NodePath(&quot;&quot;)">
-			The physics layers cast against for ground heights where [member height_source] gives none.
+			The node the map's square stays centred on (usually the camera or the player); it moves in whole cells and keeps the snow already lying. Empty: the viewport's camera.
 		</member>
 		<member name="ground_collision_mask" type="int" setter="set_ground_collision_mask" getter="get_ground_collision_mask" default="1">
+			The physics layers cast against for ground heights where [member height_source] gives none.
 		</member>
 		<member name="height_source" type="NodePath" setter="set_height_source" getter="get_height_source" default="NodePath(&quot;&quot;)">
-			Relative humidity (0 to 1) used when no [code]WeatherMap3D[/code] is in the scene.
+			A node that answers ground heights: any node with a [code]get_height(position)[/code] method (a heightfield or landscape), or a Terrain3D through its data. Empty or no answer: rays against [member ground_collision_mask].
 		</member>
 		<member name="hoar_enabled" type="bool" setter="set_hoar_enabled" getter="is_hoar_enabled" default="true">
 			Surface hoar: feathery ice crystals deposit on the snow on clear calm nights, flash as glints in a low sun, break up in wind and melt, and once snowed over become a buried weak layer that avalanches release on.
 		</member>
 		<member name="humidity" type="float" setter="set_humidity" getter="get_humidity" default="0.85">
+			Relative humidity (0 to 1) used when no [WeatherMap3D] is in the scene.
 		</member>
 		<member name="impurities_enabled" type="bool" setter="set_impurities_enabled" getter="is_impurities_enabled" default="true">
 			Soot from the smoke haze ([method WorldWeather.smoke_at]), charred debris under burnt forest ([method WorldFire.burn_age_at]) and dust that producers add ([method add_impurity]) darken the snow and speed its melt (light-absorbing particles; Warren and Wiscombe 1980, Painter et al. 2007, Gleason et al. 2013). Fresh snow buries them; the melt brings them back up.
@@ -1076,19 +1078,22 @@
 			Spindrift: in wind over the blowing threshold, loose dry snow streams off sharp lee crests (the ground falling 30 degrees or more downwind) as plumes of PhysX Flow gas that drift on the weather's wind, settle slowly and sublimate. Needs the PhysX module with Flow to show.
 		</member>
 		<member name="sun_light" type="NodePath" setter="set_sun_light" getter="get_sun_light" default="NodePath(&quot;&quot;)">
-			Updates per real second.
+			The sun for melt and hoar. Empty: the [WeatherMap3D]'s [member WeatherMap3D.sun_light], else none.
 		</member>
 		<member name="suncups_enabled" type="bool" setter="set_suncups_enabled" getter="is_suncups_enabled" default="true">
 			Suncups: ablation hollows that grow in sunny melt and are drawn by [SnowSurface3D].
 		</member>
 		<member name="temperature" type="float" setter="set_temperature" getter="get_temperature" default="-2.0">
+			Air temperature (°C) at the cover's height used when no [WeatherMap3D] is in the scene; it falls with height by [member lapse_rate].
 		</member>
 		<member name="time_scale" type="float" setter="set_time_scale" getter="get_time_scale" default="1.0">
+			Weather seconds per real second when no [WeatherMap3D] is in the scene (with one, the map's [member WeatherMap3D.time_scale]).
 		</member>
 		<member name="traffic_enabled" type="bool" setter="set_traffic_enabled" getter="is_traffic_enabled" default="true">
 			Packed-snow roads: bodies rolling over the snow pack it, slipping wheels polish an ice glaze, and [method get_grip_at] gives the friction. [SnowSurface3D] draws packed snow smoother and greyer, and glaze as dark clear ice.
 		</member>
 		<member name="update_rate" type="float" setter="set_update_rate" getter="get_update_rate" default="2.0">
+			Updates per real second.
 		</member>
 		<member name="wind_curvature_length" type="float" setter="set_wind_curvature_length" getter="get_wind_curvature_length" default="20.0">
 			The distance, in metres, over which [member wind_transport_enabled] measures the ground's curvature (MicroMet's length scale; at least two cells).
