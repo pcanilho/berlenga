@@ -438,7 +438,7 @@ void OasisSprings3D::_place_vents() {
 			Vector3 *vw = verts.ptrw();
 			for (int i = 0; i < verts.size(); i++) {
 				const Vector3 p = vent + Vector3(vw[i].x, 0.0f, vw[i].z);
-				const float lift = Math::lerp(BOIL_LIFT, BOIL_EDGE_LIFT, Vector2(vw[i].x, vw[i].z).length() / rmax);
+				const float lift = Math::lerp(BOIL_LIFT, BOIL_EDGE_LIFT, float(Vector2(vw[i].x, vw[i].z).length() / rmax));
 				vw[i].y = MIN(bed_at(p), s.position.y - 0.02f) - vent.y + lift;
 			}
 			normals.resize(verts.size());

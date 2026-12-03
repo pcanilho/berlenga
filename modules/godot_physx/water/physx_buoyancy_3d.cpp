@@ -192,8 +192,8 @@ void PhysXBuoyancy3D::_resolve() {
 			for (int a = 0; a < 2; a++) {
 				const float tl = l / 2.0f;
 				const float ta = (float)a;
-				const float x = long_z ? Math::lerp(bounds.position.x + inset.x, bounds.get_end().x - inset.x, ta) : Math::lerp(bounds.position.x + inset.x, bounds.get_end().x - inset.x, tl);
-				const float z = long_z ? Math::lerp(bounds.position.z + inset.z, bounds.get_end().z - inset.z, tl) : Math::lerp(bounds.position.z + inset.z, bounds.get_end().z - inset.z, ta);
+				const real_t x = long_z ? Math::lerp(bounds.position.x + inset.x, bounds.get_end().x - inset.x, real_t(ta)) : Math::lerp(bounds.position.x + inset.x, bounds.get_end().x - inset.x, real_t(tl));
+				const real_t z = long_z ? Math::lerp(bounds.position.z + inset.z, bounds.get_end().z - inset.z, real_t(tl)) : Math::lerp(bounds.position.z + inset.z, bounds.get_end().z - inset.z, real_t(ta));
 				points.push_back(Vector3(x, y, z));
 			}
 		}
@@ -293,7 +293,7 @@ void PhysXBuoyancy3D::_build_cells(RigidBody3D *p_body) {
 				exact = 0.75f * size.x * size.y * size.z;
 			}
 			// Cells about cube shaped: n along each axis in proportion to its length, n.x n.y n.z <= budget.
-			const float cell = Math::pow(MAX(size.x * size.y * size.z, 1e-9f) / budget, 1.0f / 3.0f);
+			const float cell = Math::pow(float(MAX(size.x * size.y * size.z, real_t(1e-9f)) / budget), 1.0f / 3.0f);
 			int n[3];
 			for (int a = 0; a < 3; a++) {
 				n[a] = CLAMP((int)Math::round(size[a] / MAX(cell, 1e-4f)), 1, budget);

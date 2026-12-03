@@ -154,7 +154,7 @@ void GroundLumpStore::flush() {
 		}
 		f->store_32(list->size());
 		for (const GroundLump &l : *list) {
-			const float v[FLOATS] = { l.position.x, l.position.y, l.position.z, l.basis.rows[0].x, l.basis.rows[0].y, l.basis.rows[0].z, l.basis.rows[1].x, l.basis.rows[1].y, l.basis.rows[1].z, l.basis.rows[2].x, l.basis.rows[2].y, l.basis.rows[2].z, l.size, l.relief, l.buried, l.color.r, l.color.g, l.color.b, float(l.shape), 0.0f };
+			const float v[FLOATS] = { float(l.position.x), float(l.position.y), float(l.position.z), float(l.basis.rows[0].x), float(l.basis.rows[0].y), float(l.basis.rows[0].z), float(l.basis.rows[1].x), float(l.basis.rows[1].y), float(l.basis.rows[1].z), float(l.basis.rows[2].x), float(l.basis.rows[2].y), float(l.basis.rows[2].z), l.size, l.relief, l.buried, l.color.r, l.color.g, l.color.b, float(l.shape), 0.0f };
 			for (int k = 0; k < FLOATS; k++) {
 				f->store_float(v[k]);
 			}
