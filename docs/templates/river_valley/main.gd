@@ -9,6 +9,8 @@ extends Node3D
 
 var args := {}
 var wetness_knob := Vector2(-1, -1)
+# The trees' maker stays alive with the scene: it builds the near leaves on demand as the camera moves.
+var tree_maker := TreeGenerator.new()
 
 # Before the children are ready: the generator builds the ground and its water in its own _ready, so the knobs
 # and steps that change them are set first.
@@ -40,17 +42,21 @@ func _ready() -> void:
 # The plants' species are built by their makers on load: a saved species would carry its meshes in the scene.
 func _grow_bank_plants() -> void:
 	var data: TerrainDataMap3D = $DataMap
-	# The rivers are the generator's own, unsaved children: the data map takes them once they exist.
-	var rivers: Array[NodePath] = []
-	for r in find_children("*", "PhysXRiver3D", true, false):
-		rivers.append(data.get_path_to(r))
-	data.water_sources = rivers
+	# The rivers and the sea are the generator's own, unsaved children: the data map takes them once they exist,
+	# so the plants know where the water is (the sea floor is not dry land).
+	var water: Array[NodePath] = []
+	for w in $Terrain.find_children("*", "", true, false):
+		if w is PhysXRiver3D or w.has_method("get_water_level"):
+			water.append(data.get_path_to(w))
+	data.water_sources = water
 	data.bake()
-	var trees := TreeGenerator.new()
-	var biome := trees.make_stand(TreeGenerator.STAND_ALDER_CARR, 3)
-	for sp in trees.make_stand(TreeGenerator.STAND_FLOODPLAIN_WILLOW, 3).species:
+	# Leaves and flowers for the scene's date.
+	var season: Dictionary = $Weather.get_season()
+	tree_maker.set_season(season)
+	var biome := tree_maker.make_stand(TreeGenerator.STAND_ALDER_CARR, 3)
+	for sp in tree_maker.make_stand(TreeGenerator.STAND_FLOODPLAIN_WILLOW, 3).species:
 		biome.species.append(sp)
-	for sp in PlantGenerator.make_banks(PlantGenerator.BANKS_STREAM, 3, true):
+	for sp in PlantGenerator.make_banks(PlantGenerator.BANKS_STREAM, 3, true, season):
 		biome.species.append(sp)
 	for sp in biome.species:
 		if sp is PlantSpecies and wetness_knob.x >= 0.0:

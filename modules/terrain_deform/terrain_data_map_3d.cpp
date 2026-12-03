@@ -347,6 +347,21 @@ void TerrainDataMap3D::_sample_water(const Rect2 &p_rect, int p_n, const LocalVe
 			}
 		}
 	}
+	// A TerrainGenerator3D as the geology source brings its own water: its sea and lakes (get_water_level), as the
+	// climate bake reads them. Without it a generated sea floor read as dry land (plants on the seabed) unless the
+	// scene also listed the sea surface in water_sources.
+	Node *gs = geology_source.is_empty() ? nullptr : get_node_or_null(geology_source);
+	if (TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(gs)) {
+		for (int z = 0; z < n; z++) {
+			for (int x = 0; x < n; x++) {
+				const int i = z * n + x;
+				const float level = gen->get_water_level(Vector3(rect.position.x + (x + 0.5f) * cell, p_h[i], rect.position.y + (z + 0.5f) * cell));
+				if (Math::is_finite(level)) {
+					r_surface[i] = MAX(r_surface[i], level);
+				}
+			}
+		}
+	}
 }
 
 Error TerrainDataMap3D::bake() {

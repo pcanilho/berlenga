@@ -3434,7 +3434,7 @@ Every physical parameter, its source, and the gap. "None" means no measured sour
 | Leaf transmission | 0.55, 0.85, 0.35 of albedo | PROSPECT (Jacquemoud and Ustin 2019) | None |
 | Leaf specular | 0.5 (F0 0.04) | Cuticle n about 1.5 (Jacquemoud and Ustin 2019) | Fixed 1 Dec after a look test: foliage saturation 0.52 to 0.50, no grey (the 18 Nov grey came with roughness 0.6) |
 | Leaf roughness | 0.75 broad, 0.5 needles | None | Measured leaf BRDF (Bousquet et al. 2005) to set it |
-| Leaf colours | per-preset sRGB picks | None, except scanned leaf atlases | Measured leaf reflectance by species (LOPEX, ANGERS) |
+| Leaf colours | Measured for black and green alder, aspen, white willow (5bq); other presets picks | Kuusinen et al. 2022 spectra | Other species: Hovi et al. 2017, LOPEX, ANGERS |
 | Leaf underside | 0.2 paler | Stace 2019 (qualitative) | Measured abaxial reflectance |
 | Phenology model | thermal time, chilling, senescence sums | Cannell and Smith 1983, Murray et al. 1989, Delpierre et al. 2009 | Per-species F* and onset numbers order species (Vitasse 2009) but are not fitted values; fit to PEP725 means |
 | Autumn colours | per-preset picks | None | Measured senescent leaf spectra |
@@ -4574,3 +4574,46 @@ Gaps (no measured source found): sprout height by year (Dinh et al. 2019, For. E
 readable), phenology and autumn colour (oak's row), green MOR and anchorage (oak's), height-diameter allometry (oak's
 Pretzsch row), climate envelope (range estimate), sawtooth oak's marcescent winter leaves, acorns, and scanned bark
 (the art-src scans.cfg could list both under oak's bark).
+
+### 5bq. Measured leaf colour: alder, willow, aspen (3 Dec; scene's river valley: alder carr and floodplain willow crowns pale lime)
+
+Fault: alder carr and floodplain willow crowns read pale lime near and as pale dots far off; real alder and willow
+crowns are dark. Two causes:
+
+- **Leaf albedo factor passed as sRGB.** The leaf texture's venation factor averages about 0.85 (linear) and the
+  material's albedo, 1.17 (1.28 for leaflet cards), was meant to give it back; the albedo colour is sRGB, so it came
+  back as 1.43 and every broadleaf drew 18% too bright (the bark's 1.5x of 1888 was the same slip). Now passed
+  encoded, as the bark's headroom is. Hulls and far trees follow, as they read the material.
+- **Picked leaf colours.** Black alder was (0.10, 0.22, 0.06) linear, white willow (0.25, 0.33, 0.20): green 1.7-2.5
+  times the measured leaf, red to green far from it.
+
+Data: Kuusinen, Lakaniemi, Hovi and Rautiainen 2022, Leaf spectra of four broadleaved deciduous tree species in
+Finland (Mendeley Data, doi 10.17632/3hswxj5nff.1, CC BY 4.0): directional-hemispherical reflectance of both faces and
+transmittance, ASD integrating sphere, 48 leaves a species (8 trees, sunlit and shaded crown halves), June 2022, for
+Alnus glutinosa, A. incana, Salix caprea and Populus tremula. Methods as Hovi et al. 2017 (Silva Fennica 51(4) 7753).
+Each mean spectrum weighted by the CIE 1931 observer (Wyman, Sloan and Shirley 2013 fit) under a 6504 K illuminant,
+to linear sRGB with white 1 (check: the ColorChecker's foliage patch is 0.095, 0.15, 0.056; alder's upper face
+0.094, 0.128, 0.047):
+
+| Species | Upper face R | Lower face R | Transmittance |
+|---|---|---|---|
+| Alnus glutinosa | 0.094, 0.128, 0.047 | 0.142, 0.178, 0.069 | 0.108, 0.140, 0.004 |
+| Alnus incana | 0.069, 0.100, 0.038 | 0.121, 0.160, 0.068 | 0.091, 0.128, 0.001 |
+| Populus tremula | 0.074, 0.111, 0.025 | 0.152, 0.187, 0.068 | 0.176, 0.208, 0.022 |
+| Salix caprea | 0.071, 0.105, 0.037 | 0.146, 0.185, 0.104 | 0.106, 0.146, 0.001 |
+
+As built (`measured_leaf_optics()`): black alder, aspen and white willow (goat willow for the genus; no Salix alba
+spectra found) and green alder (mean of the two alders):
+- Albedo (vertex colour, linear) = upper-face reflectance less 0.04, the cuticle's surface reflection the sphere takes
+  and the material adds again (specular 0.5). Kept in, the crowns drew olive-yellow.
+- Lower face = measured lower over upper albedo, in place of the grey mix; light through on a lower face is divided
+  by it, so a leaf passes its measured transmittance whichever face is seen.
+- BACKLIGHT = transmittance over the whole upper-face reflectance. Over the albedo alone the ratios were 2-5 and raster's
+  backlight, which also lights the sun side by 1 - N.L, drew lit crowns cream; the path tracer passes about 0.6-0.7 of
+  the measured transmittance in red and green.
+- Blown leaves (`make_leaf_mesh`) took leaf_color through srgb_to_linear while the canopy uses it as linear: now linear,
+  with the canopy's backlight.
+
+Bench (carr probe, sun 40 deg, filmic): alder crown mean (82, 104, 64) sRGB before, (75, 83, 51) after; lime gone.
+Not done: every other preset keeps its picked colour, most with green 2-3 times measured leaves; a retune needs
+spectra per species (Hovi et al. 2017's 25 boreal species; LOPEX; ANGERS).
