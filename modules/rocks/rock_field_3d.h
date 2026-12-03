@@ -732,6 +732,21 @@ private:
 	int rockfall_max = 16;
 	LocalVector<PendingFall> pending_falls;
 	LocalVector<ObjectID> falls;
+	// A loosed block's socket (docs/ideas/rocks.md, "Falls that start in the hill"): while some of it is still in the
+	// hill the block collides only with this, the ground round it with the block's own seat cut into it, so it leaves
+	// from where it lay; each piece goes back to the world's collision once none of it is under the ground.
+	struct Socket {
+		ObjectID node;
+		RID body;
+		RID shape;
+		uint32_t mask = 1;
+		double age = 0.0;
+	};
+	LocalVector<Socket> sockets;
+	bool _socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> &p_mesh, real_t p_reach, Socket &r_socket);
+	void _update_sockets(double p_delta);
+	void _free_socket(Socket &r_socket);
+	bool _under_ground(const Vector3 &p_point) const;
 	double thaw_left = 0.0; // game seconds of thaw left
 	real_t last_air = 1e9;
 	RandomPCG fall_rng;

@@ -135,6 +135,8 @@ constexpr int RF_DETAIL_BIN = 8;
 // A coarse stone's bin for an old surface: the same shapes as bin 0, weathered and lichened as a stone lying for
 // millennia (block fields' blocks, relict since the last cold stage: Ballantyne 2018; Rea et al. 1996).
 constexpr int RF_OLD_BIN = 4;
+// The physics layer a loosed block's socket is on (layer 30): the block collides with nothing else while it is seated.
+constexpr uint32_t RF_SOCKET_LAYER = 1u << 29;
 // Detail grains off screen that look smaller than this many degrees stay out of the path tracer (multimesh_set_rt_offscreen_cull).
 constexpr float RF_DETAIL_RT_CULL_DEG = 0.5f;
 // Triangles a ground detail stone is drawn with per class: a 1 cm grain a few pixels tall needs no more. (A MultiMesh
@@ -7936,57 +7938,75 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 			out = Vector3(-gx, 1, -gz).normalized();
 			node->set("kill_y", rf_height(gen, c) - 400.0);
 		}
-		// Clear of the face plane by its own extent along the normal (the support of its ellipsoid there), not by its
-		// reach: a kit pillar 20 m tall moved out by its length started 12 m off the wall, inside the far side of a
-		// gully or a neighbouring spur, and the solver threw it out of that at 150 m/s.
-		real_t clear = p_grp.reach[p_k];
-		if (const Library *lib = libraries.getptr(p_grp.library)) {
-			if (p_grp.variant < int(lib->axes.size())) {
-				const Vector3 ax = lib->axes[p_grp.variant];
-				real_t sum = 0.0;
-				for (int i = 0; i < 3; i++) {
-					const real_t e = ax[i] * xf.basis.get_column(i).dot(out);
-					sum += e * e;
-				}
-				clear = MIN(clear, Math::sqrt(sum));
-			}
-		}
-		xf.origin += out * (clear * 1.05f + 0.05f);
-		// Then out until none of it starts under the ground: the ellipsoid is not the stone, and a 1462 t kit block on
-		// a convex spur started 5 m into the hill. Every chunk's points, not only their middles: with the middles
-		// clear, the ground still stood up into the intact block's hull between its contacts, and when it broke at
-		// the first knock a 247 t piece began with its middle under the one-sided heightfield and fell 10 m through
-		// it. (Chunk 0 is the whole stone, the parent; up to 64 points a chunk.)
-		if (TerrainGenerator3D *gen = _get_generator()) {
-			const WorldGround *wg = WorldContracts::ground();
-			const Array chunk_points = f->asset->call("get_chunk_points");
-			LocalVector<Vector3> mids;
-			for (int c = 1; c < chunk_points.size(); c++) {
-				const PackedVector3Array pts = chunk_points[c];
-				const int stride = MAX(1, pts.size() / 64);
-				for (int i = 0; i < pts.size(); i += stride) {
-					mids.push_back(pts[i]);
-				}
-			}
-			for (int pass = 0; pass < 8; pass++) {
-				real_t deepest = 0.0;
-				for (const Vector3 &m : mids) {
-					const Vector3 q = xf.xform(m);
-					real_t g = rf_height(gen, q);
-					const real_t hf = g;
-					if (wg) {
-						const Vector2 rl = wg->relief_at(Vector3(q.x, g, q.z));
-						if (rl.y > 0.0f && Math::is_finite(rl.x)) {
-							g += rl.x;
-						}
+		// From its seat (Paulo, 2 Dec: "cut a socket, fall from seat"): the block starts where it lay, and until it has
+		// left the hill it collides only with its socket, the ground round it with the block's own underside cut into it
+		// (the heightfield is one-sided and has no undercut, so a block that starts in it falls through or is thrown
+		// out). Without a mesh to cut the seat from, it is moved out of the face as before.
+		Socket sk;
+		const Library *slib = libraries.getptr(p_grp.library);
+		const bool seated = slib && p_grp.variant < int(slib->meshes.size()) && _socket_build(xf, slib->meshes[p_grp.variant], p_grp.reach[p_k], sk);
+		if (seated) {
+			sk.node = node->get_instance_id();
+			sk.mask = uint32_t(int(node->get("collision_mask")));
+			node->set("collision_mask", int(RF_SOCKET_LAYER));
+			sockets.push_back(sk);
+			_update_process(); // (the sockets are let go on the physics step)
+			// Out of the seat it slides and topples: the contact with the seat's walls pushes no harder than a few metres
+			// a second where a corner starts a hair inside.
+			node->set("max_depenetration_velocity", 2.0);
+		} else {
+			// Clear of the face plane by its own extent along the normal (the support of its ellipsoid there), not by its
+			// reach: a kit pillar 20 m tall moved out by its length started 12 m off the wall, inside the far side of a
+			// gully or a neighbouring spur, and the solver threw it out of that at 150 m/s.
+			real_t clear = p_grp.reach[p_k];
+			if (const Library *lib = libraries.getptr(p_grp.library)) {
+				if (p_grp.variant < int(lib->axes.size())) {
+					const Vector3 ax = lib->axes[p_grp.variant];
+					real_t sum = 0.0;
+					for (int i = 0; i < 3; i++) {
+						const real_t e = ax[i] * xf.basis.get_column(i).dot(out);
+						sum += e * e;
 					}
-					deepest = MAX(deepest, MAX(g, hf) - q.y);
+					clear = MIN(clear, Math::sqrt(sum));
 				}
-				if (deepest <= 0.0) {
-					break;
+			}
+			xf.origin += out * (clear * 1.05f + 0.05f);
+			// Then out until none of it starts under the ground: the ellipsoid is not the stone, and a 1462 t kit block on
+			// a convex spur started 5 m into the hill. Every chunk's points, not only their middles: with the middles
+			// clear, the ground still stood up into the intact block's hull between its contacts, and when it broke at
+			// the first knock a 247 t piece began with its middle under the one-sided heightfield and fell 10 m through
+			// it. (Chunk 0 is the whole stone, the parent; up to 64 points a chunk.)
+			if (TerrainGenerator3D *gen = _get_generator()) {
+				const WorldGround *wg = WorldContracts::ground();
+				const Array chunk_points = f->asset->call("get_chunk_points");
+				LocalVector<Vector3> mids;
+				for (int c = 1; c < chunk_points.size(); c++) {
+					const PackedVector3Array pts = chunk_points[c];
+					const int stride = MAX(1, pts.size() / 64);
+					for (int i = 0; i < pts.size(); i += stride) {
+						mids.push_back(pts[i]);
+					}
 				}
-				// Out along the face's normal by the depth over it (a vertical depth d is d * out.y along the normal).
-				xf.origin += out * (deepest * MAX(out.y, real_t(0.2)) + 0.1f);
+				for (int pass = 0; pass < 8; pass++) {
+					real_t deepest = 0.0;
+					for (const Vector3 &m : mids) {
+						const Vector3 q = xf.xform(m);
+						real_t g = rf_height(gen, q);
+						const real_t hf = g;
+						if (wg) {
+							const Vector2 rl = wg->relief_at(Vector3(q.x, g, q.z));
+							if (rl.y > 0.0f && Math::is_finite(rl.x)) {
+								g += rl.x;
+							}
+						}
+						deepest = MAX(deepest, MAX(g, hf) - q.y);
+					}
+					if (deepest <= 0.0) {
+						break;
+					}
+					// Out along the face's normal by the depth over it (a vertical depth d is d * out.y along the normal).
+					xf.origin += out * (deepest * MAX(out.y, real_t(0.2)) + 0.1f);
+				}
 			}
 		}
 		node->set("dynamic", true);
@@ -8054,6 +8074,212 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 		emit_signal(SNAME("rockfall"), xf.origin, mass);
 	}
 	return node;
+}
+
+// The ground a body meets at p (the heightfield the landscape's collision is built from, with the ground detail's
+// relief over it): how far p lies under it (negative: over it).
+bool RockField3D::_under_ground(const Vector3 &p_point) const {
+	const TerrainGenerator3D *gen = const_cast<RockField3D *>(this)->_get_generator();
+	if (!gen) {
+		return false;
+	}
+	real_t g = rf_height(gen, p_point);
+	const real_t hf = g;
+	if (const WorldGround *wg = WorldContracts::ground()) {
+		const Vector2 rl = wg->relief_at(Vector3(p_point.x, g, p_point.z));
+		if (rl.y > 0.0f && Math::is_finite(rl.x)) {
+			g += rl.x;
+		}
+	}
+	return MAX(g, hf) > p_point.y;
+}
+
+// The socket under a loosed block at its seat: a grid over the block's footprint and a margin round it, each sample the
+// ground, or the block's lowest surface where that lies under the ground (its seat), a couple of centimetres lower so
+// the block does not start pressed into it. One concave shape on a static body on RF_SOCKET_LAYER. False when no part
+// of the block is in the ground (nothing to cut) or there is no ground.
+bool RockField3D::_socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> &p_mesh, real_t p_reach, Socket &r_socket) {
+	TerrainGenerator3D *gen = _get_generator();
+	if (!gen || p_mesh.is_null() || p_mesh->get_surface_count() == 0 || !is_inside_tree()) {
+		return false;
+	}
+	const Array arr = p_mesh->surface_get_arrays(0);
+	const PackedVector3Array verts = arr[Mesh::ARRAY_VERTEX];
+	const PackedInt32Array idx = arr[Mesh::ARRAY_INDEX];
+	if (verts.is_empty()) {
+		return false;
+	}
+	LocalVector<Vector3> wv;
+	wv.resize(verts.size());
+	AABB box(p_seat.xform(verts[0]), Vector3());
+	for (int i = 0; i < verts.size(); i++) {
+		wv[i] = p_seat.xform(verts[i]);
+		box.expand_to(wv[i]);
+	}
+	// A sample every reach / 24 (15 to 50 cm), out to a margin the block crosses in its first moments out of the seat.
+	const real_t step = CLAMP(p_reach / 24.0f, real_t(0.15), real_t(0.5));
+	const real_t margin = MAX(real_t(2.0), p_reach * 0.75f);
+	const Vector2 lo(box.position.x - margin, box.position.z - margin);
+	const int nx = int(Math::ceil((box.size.x + 2.0f * margin) / step)) + 1;
+	const int nz = int(Math::ceil((box.size.z + 2.0f * margin) / step)) + 1;
+	if (nx * nz > 400000) {
+		return false; // (a kit pillar 60 m long: too many samples; it is moved out instead)
+	}
+	// The block's lowest surface over each sample: every triangle over the samples under its plan.
+	LocalVector<float> low;
+	low.resize(nx * nz);
+	for (int i = 0; i < nx * nz; i++) {
+		low[i] = 1e30f;
+	}
+	const int tris = idx.is_empty() ? wv.size() / 3 : idx.size() / 3;
+	for (int t = 0; t < tris; t++) {
+		const Vector3 &a = wv[idx.is_empty() ? t * 3 : idx[t * 3]];
+		const Vector3 &b = wv[idx.is_empty() ? t * 3 + 1 : idx[t * 3 + 1]];
+		const Vector3 &c = wv[idx.is_empty() ? t * 3 + 2 : idx[t * 3 + 2]];
+		const real_t det = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+		if (Math::abs(det) < 1e-12) {
+			continue; // seen edge on from above
+		}
+		const int i0 = MAX(0, int(Math::floor((MIN(a.x, MIN(b.x, c.x)) - lo.x) / step))), i1 = MIN(nx - 1, int(Math::ceil((MAX(a.x, MAX(b.x, c.x)) - lo.x) / step)));
+		const int j0 = MAX(0, int(Math::floor((MIN(a.z, MIN(b.z, c.z)) - lo.y) / step))), j1 = MIN(nz - 1, int(Math::ceil((MAX(a.z, MAX(b.z, c.z)) - lo.y) / step)));
+		for (int j = j0; j <= j1; j++) {
+			for (int i = i0; i <= i1; i++) {
+				const real_t x = lo.x + i * step, z = lo.y + j * step;
+				const real_t l1 = ((b.z - c.z) * (x - c.x) + (c.x - b.x) * (z - c.z)) / det;
+				const real_t l2 = ((c.z - a.z) * (x - c.x) + (a.x - c.x) * (z - c.z)) / det;
+				const real_t l3 = 1.0 - l1 - l2;
+				if (l1 < -1e-4 || l2 < -1e-4 || l3 < -1e-4) {
+					continue;
+				}
+				low[j * nx + i] = MIN(low[j * nx + i], float(l1 * a.y + l2 * b.y + l3 * c.y));
+			}
+		}
+	}
+	const WorldGround *wg = WorldContracts::ground();
+	LocalVector<Vector3> pts;
+	pts.resize(nx * nz);
+	int cut = 0;
+	for (int j = 0; j < nz; j++) {
+		for (int i = 0; i < nx; i++) {
+			const real_t x = lo.x + i * step, z = lo.y + j * step;
+			real_t g = rf_height(gen, Vector3(x, 0, z));
+			const real_t hf = g;
+			if (wg) {
+				const Vector2 rl = wg->relief_at(Vector3(x, g, z));
+				if (rl.y > 0.0f && Math::is_finite(rl.x)) {
+					g += rl.x;
+				}
+			}
+			g = MAX(g, hf);
+			const float l = low[j * nx + i];
+			if (l < 1e29f && l < g) {
+				g = l - 0.02f;
+				cut++;
+			}
+			pts[j * nx + i] = Vector3(x, g, z);
+		}
+	}
+	if (cut == 0) {
+		return false;
+	}
+	Vector<Vector3> faces;
+	faces.resize((nx - 1) * (nz - 1) * 6);
+	Vector3 *fw = faces.ptrw();
+	int f = 0;
+	for (int j = 0; j < nz - 1; j++) {
+		for (int i = 0; i < nx - 1; i++) {
+			const Vector3 &p00 = pts[j * nx + i], &p10 = pts[j * nx + i + 1], &p01 = pts[(j + 1) * nx + i], &p11 = pts[(j + 1) * nx + i + 1];
+			// Wound to face up (+y), as the landscape's.
+			fw[f++] = p00;
+			fw[f++] = p10;
+			fw[f++] = p01;
+			fw[f++] = p10;
+			fw[f++] = p11;
+			fw[f++] = p01;
+		}
+	}
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	r_socket.shape = ps->concave_polygon_shape_create();
+	Dictionary d;
+	d["faces"] = faces;
+	d["backface_collision"] = true;
+	ps->shape_set_data(r_socket.shape, d);
+	r_socket.body = ps->body_create();
+	ps->body_set_mode(r_socket.body, PhysicsServer3D::BODY_MODE_STATIC);
+	ps->body_add_shape(r_socket.body, r_socket.shape);
+	ps->body_set_collision_layer(r_socket.body, RF_SOCKET_LAYER);
+	ps->body_set_collision_mask(r_socket.body, 0);
+	ps->body_set_space(r_socket.body, get_world_3d()->get_space());
+	return true;
+}
+
+void RockField3D::_free_socket(Socket &r_socket) {
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	if (r_socket.body.is_valid()) {
+		ps->free_rid(r_socket.body);
+		r_socket.body = RID();
+	}
+	if (r_socket.shape.is_valid()) {
+		ps->free_rid(r_socket.shape);
+		r_socket.shape = RID();
+	}
+}
+
+// Each physics step: a piece of a seated block none of whose points is under the ground goes back to the world's
+// collision; once every piece has, the block does (pieces it breaks into later take its mask) and the socket goes.
+// A block that stays in its seat keeps it while it lasts.
+void RockField3D::_update_sockets(double p_delta) {
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	for (uint32_t s = 0; s < sockets.size();) {
+		Socket &sk = sockets[s];
+		Node3D *node = Object::cast_to<Node3D>(ObjectDB::get_instance(sk.node));
+		if (!node) {
+			_free_socket(sk);
+			sockets.remove_at(s);
+			continue;
+		}
+		sk.age += p_delta;
+		Object *asset = node->get("blast_asset");
+		const Array chunk_points = asset ? Array(asset->call("get_chunk_points")) : Array();
+		const Vector3 scale = node->get_global_transform().basis.get_scale();
+		const int pieces = node->call("get_piece_count");
+		bool all_out = true;
+		for (int i = 0; i < pieces; i++) {
+			const RID body = node->call("get_piece_body", i);
+			if (!body.is_valid() || uint32_t(ps->body_get_collision_mask(body)) == sk.mask) {
+				continue;
+			}
+			const Transform3D bx = ps->body_get_state(body, PhysicsServer3D::BODY_STATE_TRANSFORM);
+			const Transform3D px(bx.basis.orthonormalized().scaled_local(scale), bx.origin);
+			const PackedInt32Array chunks = node->call("get_piece_chunks", i);
+			bool in = false;
+			for (int c : chunks) {
+				if (c < 0 || c >= chunk_points.size()) {
+					continue;
+				}
+				const PackedVector3Array cp = chunk_points[c];
+				const int stride = MAX(1, cp.size() / 32);
+				for (int q = 0; q < cp.size() && !in; q += stride) {
+					in = _under_ground(px.xform(cp[q]));
+				}
+				if (in) {
+					break;
+				}
+			}
+			if (in) {
+				all_out = false;
+			} else {
+				ps->body_set_collision_mask(body, sk.mask);
+			}
+		}
+		if (all_out && pieces > 0) {
+			node->set("collision_mask", int(sk.mask));
+			_free_socket(sk);
+			sockets.remove_at(s);
+			continue;
+		}
+		s++;
+	}
 }
 
 /* Terrain3D */
@@ -8235,6 +8461,13 @@ bool RockField3D::_pick_fall(const Vector3 &p_center, real_t p_min, real_t p_max
 				if (d < p_min || d > p_max) {
 					continue;
 				}
+				// A block with its middle in the hill has no free face to leave by: it slides or topples only where the
+				// face below it is open (Hoek and Bray 1981, Rock Slope Engineering, kinematic analysis), and from its
+				// seat it would only settle there. (A ledge's part in the hill stays anchored; only its part in the air
+				// falls.)
+				if (key_family(grp.library) != RockGenerator::FAMILY_LEDGE && _under_ground(grp.xforms[k].origin)) {
+					continue;
+				}
 				seen++;
 				if (fall_rng.rand() % uint32_t(seen) == 0) {
 					r_origin = grp.xforms[k].origin;
@@ -8324,7 +8557,7 @@ void RockField3D::_update_process() {
 		return;
 	}
 	set_process_internal(streaming || live_rockfall || ground_contact || frost_sorting || desert_varnish);
-	set_physics_process_internal(rockfall_dust || stones_react);
+	set_physics_process_internal(rockfall_dust || stones_react || !sockets.is_empty());
 }
 
 void RockField3D::set_editor_preview(bool p_enable) {
@@ -12366,6 +12599,9 @@ void RockField3D::_notification(int p_what) {
 				_update_dust(get_physics_process_delta_time());
 			}
 			_update_react(get_physics_process_delta_time());
+			if (!sockets.is_empty()) {
+				_update_sockets(get_physics_process_delta_time());
+			}
 		} break;
 		case NOTIFICATION_VISIBILITY_CHANGED: {
 			const bool vis = is_visible_in_tree();
@@ -12378,6 +12614,10 @@ void RockField3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			for (Socket &sk : sockets) {
+				_free_socket(sk);
+			}
+			sockets.clear();
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
 				const Callable cb = callable_mp(this, &RockField3D::_on_exclusions_changed);
 				if (wc->is_connected(SNAME("exclusions_changed"), cb)) {
