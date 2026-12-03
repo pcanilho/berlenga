@@ -152,8 +152,9 @@
 			<param index="1" name="textures" type="bool" default="true" />
 			<param index="2" name="season" type="Dictionary" default="{}" />
 			<param index="3" name="impostor_range" type="float" default="45.0" />
+			<param index="4" name="crown_base" type="float" default="0.0" />
 			<description>
-				A grove of [constant PRESET_BAMBOO] culms in clumps (patches), on warm, moist, gentle ground near water. Each mesh carries a [code]crown[/code] meta, so [LeafFall3D] reading a [VegetationField3D] sheds bamboo leaves from it. Past [param impostor_range] metres the culms are drawn as octahedral impostors ([method add_impostors]); 0 keeps the meshes at every distance.
+				A grove of [constant PRESET_BAMBOO] culms in clumps (patches), on warm, moist, gentle ground near water. Each mesh carries a [code]crown[/code] meta, so [LeafFall3D] reading a [VegetationField3D] sheds bamboo leaves from it. Past [param impostor_range] metres the culms are drawn as octahedral impostors ([method add_impostors]); 0 keeps the meshes at every distance. [param crown_base] above 0 sets where the crowns start as a fraction of the culm's height (with the measured scatter), for a stand whose culms are bare higher up; 0 uses the measured height to crown base.
 			</description>
 		</method>
 		<method name="make_bamboo_edge" qualifiers="static">

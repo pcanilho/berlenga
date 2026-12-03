@@ -1772,7 +1772,10 @@ func _cover_biome() -> Biome:
 		b.species = b.species.slice(0, 10) + Array(PlantGenerator.make_flowering_grasses(3, not notex, bench_season)) + b.species.slice(10)
 	if bamboo:
 		# Bamboo groves first: the culms claim their ground before the meadow's plants.
-		var bam: Array = PlantGenerator.make_bamboo(4, not notex, bench_season)
+		# The shot's crowns start about two thirds up the culm, as in the clip (Paulo, 3 Dec): one sd above the measured mean
+		# (make_bamboo's crown_base). GRASS_DIAG=lowcrown keeps the measured height to crown base.
+		var crown_base := 0.0 if (not bamboo_shot or OS.get_environment("GRASS_DIAG").contains("lowcrown")) else 0.68
+		var bam: Array = PlantGenerator.make_bamboo(4, not notex, bench_season, 45.0, crown_base)
 		(bam[0] as PlantSpecies).patch_cover = 0.2 # A few groves in the meadow, not a bamboo forest (cloud renders).
 		if bamboo_shot:
 			# The reference clip's meadow: groves all round it, one long arching sward and low herbs under it, no tall
