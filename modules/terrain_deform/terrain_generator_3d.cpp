@@ -5820,10 +5820,17 @@ float TerrainGenerator3D::_gully_cut(real_t p_x, real_t p_z) const {
 	if (gully_incision <= 0.0 || !_tile_on() || nx < 2) {
 		return 0.0f;
 	}
+	// The slope by central differences, one-sided at the map's edges (a read past the grid is NaN, and a NaN normal
+	// passed the channel test below: a high edge, as on an imported map, came back as NaN ground).
 	const real_t e = result_cell;
-	const real_t hx = _sample(heights, p_x + e, p_z) - _sample(heights, p_x - e, p_z);
-	const real_t hz = _sample(heights, p_x, p_z + e) - _sample(heights, p_x, p_z - e);
+	const real_t xl = MAX(p_x - e, result_rect.position.x), xh = MIN(p_x + e, result_rect.position.x + (nx - 1) * result_cell);
+	const real_t zl = MAX(p_z - e, result_rect.position.y), zh = MIN(p_z + e, result_rect.position.y + (ny - 1) * result_cell);
+	const real_t hx = (_sample(heights, xh, p_z) - _sample(heights, xl, p_z)) * 2.0f * e / MAX(xh - xl, real_t(1.0e-3));
+	const real_t hz = (_sample(heights, p_x, zh) - _sample(heights, p_x, zl)) * 2.0f * e / MAX(zh - zl, real_t(1.0e-3));
 	const real_t ny = 2.0f * e / Math::sqrt(hx * hx + hz * hz + 4.0f * e * e);
+	if (!(ny > 0.0f)) {
+		return 0.0f;
+	}
 	const real_t ch = _gully_channel(p_x, p_z, ny);
 	if (ch <= 0.0) {
 		return 0.0f;
