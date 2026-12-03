@@ -22,6 +22,12 @@ func _enter_tree() -> void:
 	var step := int(args.get("step", "4"))
 	if step < 2:
 		$Rocks.free()
+	else:
+		# The stones' scanned rock (the landscape bench's art, fetched by its fetch_art.sh), where it is there; without
+		# it they take the field's procedural rock alone.
+		var art := ProjectSettings.globalize_path("res://").path_join("../../bench/landscape/art/terrain_layers").simplify_path()
+		if DirAccess.dir_exists_absolute(art):
+			print("stone scans: ", $Rocks.load_scan_set(art))
 	if step < 3:
 		for n in ["Snow", "SnowSurface", "Cornices"]:
 			get_node(n).free()
