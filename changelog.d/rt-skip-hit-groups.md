@@ -1,1 +1,0 @@
-- Path tracing: the BERLENGA_RT_SKIP_HIT_GROUPS environment variable draws all custom materials, or those whose shader ids it lists, with the standard hit group, and each custom material's hit group id is printed once, for narrowing a lost device down to one material.

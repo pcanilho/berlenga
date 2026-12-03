@@ -1,1 +1,0 @@
-- Snow: the near snow square samples its ground again once a terrain generator finishes building, instead of keeping flat ground at 0 m.
