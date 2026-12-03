@@ -514,6 +514,7 @@ func _physics_process(_d: float) -> void:
 	if test:
 		_checks()
 		await _stream_checks()
+		await _streaming_source_check()
 		await _rock_field_check()
 		await _climate_bare_check()
 		_deer_bed_check()
@@ -2153,7 +2154,16 @@ func _grazing_check() -> void:
 		var pre: int = sp.get_meta("plant_preset", -1)
 		var top: float = (sp.meshes[0] as Mesh).get_aabb().end.y
 		if pre == PlantGenerator.PRESET_COW_PAT:
-			pat_h[float(sp.get_meta("dung_age"))] = top
+			# The pat's own surface: the rim's grass stands up through it, above it.
+			var m: Mesh = sp.meshes[0]
+			var low := INF
+			for si in m.get_surface_count():
+				var vs: PackedVector3Array = m.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+				var hi := -INF
+				for v in vs:
+					hi = maxf(hi, v.y)
+				low = minf(low, hi)
+			pat_h[float(sp.get_meta("dung_age"))] = low
 		elif pre == PlantGenerator.PRESET_DUNG_ROUGH:
 			rough_h = top
 			rough_tag = sp.has_meta("sward_mound")
@@ -4805,6 +4815,77 @@ func _sand_shelter_check(spots: Array) -> void:
 	sand.queue_free()
 	height.queue_free()
 	probe.queue_free()
+
+# Streaming sources (docs/ideas/world-links.md): a StreamingSource3D far from the stream target gets the plants a
+# populated field has round it, at the field's radius (radius 0) or its own; one for other systems adds none; and
+# disabling it frees them. The sward the same: its near tiles round the source, gone with it.
+func _streaming_source_check() -> void:
+	field.populate()
+	var full := []
+	for s in 3:
+		full.append(field.get_placements(s))
+	var target := Node3D.new()
+	add_child(target)
+	target.global_position = Vector3(-70, 0, -70)
+	var src := StreamingSource3D.new()
+	src.priority = 64
+	add_child(src)
+	src.global_position = Vector3(60, 0, 60)
+	var sf := VegetationField3D.new()
+	sf.far_volume = false
+	sf.populate_on_ready = false
+	sf.biome = field.biome
+	add_child(sf)
+	sf.data_map = sf.get_path_to(dm)
+	sf.stream_target = sf.get_path_to(target)
+	sf.stream_radius = 30.0
+	sf.streaming = true
+	var ok := await _stream_wait(sf) >= 0
+	var near := func(c: Vector2, r: float) -> Array:
+		var res := [0, 0]
+		for s in 3:
+			res[0] += _streamed_set(sf.get_placements(s), c, r, sf.tile_size).size()
+			res[1] += _streamed_set(full[s], c, r, sf.tile_size).size()
+		return res
+	var both: Array = near.call(Vector2(60, 60), 30.0)
+	var at_target: Array = near.call(Vector2(-70, -70), 30.0)
+	ok = ok and both[1] > 0 and both[0] == both[1] and at_target[0] == at_target[1]
+	src.systems = StreamingSource3D.SYSTEM_ROCKS
+	ok = ok and await _stream_wait(sf) >= 0
+	var other: Array = near.call(Vector2(60, 60), 10.0)
+	src.systems = StreamingSource3D.SYSTEM_ALL
+	src.radius = 50.0
+	ok = ok and await _stream_wait(sf) >= 0
+	var wide: Array = near.call(Vector2(60, 60) + Vector2(-45, 0), 4.0)
+	src.enabled = false
+	ok = ok and await _stream_wait(sf) >= 0
+	var freed: Array = near.call(Vector2(60, 60), 10.0)
+	ok = ok and other[0] == 0 and wide[0] == wide[1] and freed[0] == 0
+	# The sward: near tiles round the eye and the source.
+	src.enabled = true
+	src.radius = 0.0
+	var g := GrassField3D.new()
+	g.radius = 16.0
+	g.far_shell = false
+	g.rules = PlantSpecies.new()
+	add_child(g)
+	g.data_map = g.get_path_to(dm)
+	for i in 6:
+		g.update_at(Vector3(-70, 0, -70))
+		await get_tree().process_frame
+	var tiles_two := g.get_tile_count()
+	src.enabled = false
+	for i in 6:
+		g.update_at(Vector3(-70, 0, -70))
+		await get_tree().process_frame
+	var tiles_one := g.get_tile_count()
+	ok = ok and tiles_one > 0 and tiles_two >= tiles_one * 2 - 2
+	_check("streaming sources: plants and sward load round a StreamingSource3D as round the stream target, at its radius, none for a source of other systems, freed when it goes",
+			ok, "at the source %s, at the target %s, rocks-only %s, 50 m radius %s, disabled %s; grass tiles %d with the source, %d without" % [both, at_target, other, wide, freed, tiles_two, tiles_one])
+	g.free()
+	sf.free()
+	src.free()
+	target.free()
 
 func _stream_checks() -> void:
 	field.weather_map = NodePath()

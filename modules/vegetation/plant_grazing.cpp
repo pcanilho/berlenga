@@ -72,21 +72,31 @@ void PlantGenerator::_build_cow_pat() {
 	const float r = _rand(0.1f, 0.15f);
 	const float h = Math::lerp(_rand(0.025f, 0.04f), 0.012f, broken);
 	Builder &cb = builders[SURFACE_CENTRE];
-	const int rings = 9;
-	const int sectors = 28;
+	// Fine enough for the coils and the crust's bumps to shade (9 rings of 28 read as a flat brown disc).
+	const int rings = 18;
+	const int sectors = 56;
 	const int first = cb.verts.size();
 	const float wob = _rand(0.0f, Math::TAU);
+	const float p1 = _rand(0.0f, Math::TAU);
+	const float p2 = _rand(0.0f, Math::TAU);
+	const float p3 = _rand(0.0f, Math::TAU);
 	for (int k = 0; k <= rings; k++) {
 		const float t = float(k) / rings;
 		for (int s = 0; s < sectors; s++) {
 			const float a = s * Math::TAU / sectors;
-			// An uneven outline and the pat's coils (ridges a centimetre or two apart), smoothed as it slumps.
-			const float edge = 1.0f + 0.12f * Math::sin(a * 3.0f + wob) + 0.06f * Math::sin(a * 7.0f - wob);
+			// An uneven outline and the pat's coils (ridges a centimetre or two apart: the dung lands as a rope that
+			// folds on itself), smoothed as it slumps.
+			const float edge = 1.0f + 0.12f * Math::sin(a * 3.0f + wob) + 0.06f * Math::sin(a * 7.0f - wob) + 0.03f * Math::sin(a * 13.0f + p1);
 			const float rr = r * t * edge;
-			const float coil = 0.004f * Math::sin(t * 18.0f + a * 0.5f) * (1.0f - 0.7f * crust);
-			float y = h * Math::pow(MAX(1.0f - t * t, 0.0f), 0.6f) + coil * (1.0f - t);
+			const float fold = Math::sin(t * 22.0f + a * 0.5f + 0.8f * Math::sin(a * 4.0f + p2));
+			const float coil = 0.006f * fold * (1.0f - 0.6f * crust);
+			// Lumps and the crust's blisters, a few millimetres at two scales (drawn).
+			const float lumps = 0.003f * Math::sin(a * 9.0f + t * 11.0f + p3) * Math::sin(a * 5.0f - t * 17.0f + p1) + 0.0015f * Math::sin(a * 23.0f + t * 31.0f + p2);
+			// The rim thins to a feather edge lying on the sward.
+			float y = h * Math::pow(MAX(1.0f - t * t, 0.0f), 0.6f) + (coil + lumps) * Math::smoothstep(1.0f, 0.75f, t);
 			// Broken: cracks into plates, the middle sunk and gone in places.
 			float shade = 0.9f + 0.2f * Math::sin(a * 11.0f + t * 9.0f) * Math::sin(t * 13.0f);
+			shade *= 1.0f - 0.18f * Math::smoothstep(-0.2f, -0.9f, fold); // The folds' troughs stay wet and dark.
 			if (broken > 0.0f) {
 				const float plate = Math::sin(a * 5.0f + wob) * Math::sin(t * 8.0f + a);
 				y *= 1.0f - broken * 0.6f * Math::smoothstep(0.5f, 0.9f, plate);
@@ -95,11 +105,16 @@ void PlantGenerator::_build_cow_pat() {
 			cb.verts.push_back(Vector3(Math::cos(a) * rr, y + 0.002f, Math::sin(a) * rr));
 			cb.uvs.push_back(Vector2(float(s) / sectors, t));
 			cb.uv2s.push_back(Vector2(0.0f, 0.0f));
-			// The crust pales to grey-brown from the top and the rim; the old pat is straw-pale fibre.
-			const Color fresh(1.0f, 1.0f, 1.0f);
-			const Color crusted(1.9f, 1.75f, 1.7f);
-			const Color old(2.6f, 2.4f, 2.0f);
-			Color c = fresh.lerp(crusted, crust * (0.6f + 0.4f * t)).lerp(old, broken);
+			// The crust pales to grey-brown from the top and the rim; the old pat is straw-pale fibre. Even fresh, the
+			// thin rim dries first: a paler band a centimetre or so wide.
+			// Over the pale crust colour (centre_color): fresh olive-brown dung (0.17, 0.125, 0.04), the crust a pale
+			// grey-tan, paler than the sward round it, the old pat straw-grey fibre (drawn from photographs: no
+			// measured dung albedo found).
+			const Color fresh(0.227f, 0.189f, 0.083f);
+			const Color crusted(0.81f, 0.8f, 0.75f);
+			const Color old(1.0f, 0.98f, 0.96f);
+			const float pale = MAX(crust * (0.6f + 0.4f * t), 0.5f * Math::smoothstep(0.85f, 1.0f, t));
+			Color c = fresh.lerp(crusted, pale).lerp(old, broken);
 			cb.colors.push_back(c * shade);
 		}
 	}
@@ -112,19 +127,27 @@ void PlantGenerator::_build_cow_pat() {
 	}
 	_tag_organ(cb);
 	plant_height = MAX(plant_height, h);
-	// Grass through an old pat and round its rim (the pat smothered the sward under it; it comes back from the edge).
-	const int blades = int(Math::lerp(0.0f, 160.0f, broken) + (broken > 0.0f ? _rand(0.0f, 20.0f) : 0.0f));
+	// The sward round and through the pat. A pat lands on standing grass, so the blades along its rim stand up through
+	// the feather edge from the first day (the field's own blades keep out of its footprint, sward_mound); with age
+	// the grass comes back across it from the edge (MacDiarmid and Watkin 1972). Rim blades: drawn, a lawn's
+	// blades along the rim's 0.6 to 0.9 m.
+	const int rim = int(_rand(50.0f, 80.99f));
+	const int blades = rim + int(Math::lerp(0.0f, 160.0f, broken) + (broken > 0.0f ? _rand(0.0f, 20.0f) : 0.0f));
 	for (int i = 0; i < blades; i++) {
 		const float a = _rand(0.0f, Math::TAU);
-		const float rr = r * Math::sqrt(_rand(0.0f, 1.0f)) * 1.1f;
+		const bool on_rim = i < rim;
+		const float edge = 1.0f + 0.12f * Math::sin(a * 3.0f + wob) + 0.06f * Math::sin(a * 7.0f - wob) + 0.03f * Math::sin(a * 13.0f + p1);
+		const float rr = on_rim ? r * edge * _rand(0.82f, 1.08f) : r * Math::sqrt(_rand(0.0f, 1.0f)) * 1.1f;
 		Leaf l;
 		l.shape = LEAF_LINEAR;
-		l.length = _rand(0.03f, 0.09f);
+		l.length = _rand(0.03f, on_rim ? 0.08f : 0.09f);
 		l.width = _rand(0.002f, 0.004f);
 		l.fold = 0.4f;
 		l.bend = _rand(0.3f, 0.9f);
 		l.segments = 3;
-		const Vector3 d = (Vector3(0, 1, 0) + graze_dir(_rand(0.0f, Math::TAU), 0.0f) * _rand(0.1f, 0.5f)).normalized();
+		const Vector3 out(Math::cos(a), 0.0f, Math::sin(a));
+		const Vector3 lean = on_rim ? out * _rand(0.2f, 0.6f) : graze_dir(_rand(0.0f, Math::TAU), 0.0f) * _rand(0.1f, 0.5f);
+		const Vector3 d = (Vector3(0, 1, 0) + lean).normalized();
 		_add_leaf(SURFACE_LEAF, Transform3D(graze_frame(d, Vector3(0, 1, 0)), Vector3(Math::cos(a) * rr, 0.0f, Math::sin(a) * rr)), l, 0.0f, 0.8f, Color(1, 1, 1) * _rand(0.85f, 1.1f));
 	}
 	dung_still(cb.uv2s, still_from, cb.colors);

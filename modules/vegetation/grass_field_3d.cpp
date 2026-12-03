@@ -19,6 +19,7 @@
 #include "grass_field_3d.h"
 
 #include "core/templates/hash_set.h"
+#include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_contracts.h"
 #include "tree_generator.h"
 #include "vegetation_voxel_lod.h"
@@ -1160,7 +1161,9 @@ void fragment() {
 varying float v_t;
 varying float v_dry;
 varying float v_flush; // Regrowth on burnt ground (burn_flush_map).
-varying float v_graze; // Grazed down to a lawn (graze_map).
+// Grazed down to a lawn (graze_map), with the bitten blade's height over its ungrazed height packed in (the shader is
+// at the 32 varying limit): v_graze + 2 * round(crop * 255); both are constant along a blade.
+varying float v_graze;
 varying float v_hay; // Cut hay lying in the meadow: days since mown; below 0 none.
 // A mown meadow (one varying: the shader is at the 32 limit): x the sward's leaf area left over this blade's ground
 // (1 uncut; the stubble less), y the cut stub's share of a stubble blade's height now, z how fresh the cut (1 just cut).
@@ -1213,6 +1216,7 @@ void vertex() {
 	// Deer lawns (Putman 1986; Kuijper et al. 2009): where deer graze hard the blades are bitten down to about
 	// graze_height, a few new leaves a little over it; the blade keeps its width, so the turf reads dense and even.
 	v_graze = 0.0;
+	float crop = 1.0;
 	if (graze_rect.z > 0.0) {
 		vec2 guv = (base_w.xz - graze_rect.xy) / graze_rect.zw;
 		if (all(greaterThanEqual(guv, vec2(0.0))) && all(lessThanEqual(guv, vec2(1.0)))) {
@@ -1232,10 +1236,14 @@ void vertex() {
 			float patch_h = mix(0.65, 1.5, smoothstep(0.3, 0.75, mosaic)) * (1.0 + 1.2 * smoothstep(0.72, 0.86, mosaic));
 			float bite = fract(rnd * 5.31);
 			float crop_h = graze_height * patch_h * (0.5 + 0.8 * bite * bite + (fract(rnd * 3.17) < 0.12 ? 0.6 : 0.0));
+			float h_full = h;
 			h = mix(h, min(h, crop_h), v_graze);
-			// Regrowth after a bite is fine young leaf: narrower blades keep the short turf from reading as teeth. The
-			// turf ground under the sward (get_ground_shader_code()) closes it between them.
-			w *= 1.0 - 0.35 * v_graze * (0.4 + fract(rnd * 9.13));
+			crop = clamp(h / max(h_full, 1e-4), 0.0, 1.0);
+			// Regrowth after a bite is fine young leaf: narrower blades keep the short turf from reading as teeth. A
+			// grazed sward is mostly perennial ryegrass, leaves 2 to 6 mm wide (Lolium perenne, Flora of China 22): 0.35
+			// to 0.55 of the meadow blade. The turf ground under the sward (get_ground_shader_code()) closes it between
+			// them.
+			w *= 1.0 - v_graze * (0.45 + 0.2 * fract(rnd * 9.13));
 		}
 	}
 	// Drylands (climate_bare, WorldContracts::bare_patch): the sward grows in the clumps of cover, none on the bare soil
@@ -1579,8 +1587,10 @@ void vertex() {
 	if (blade_arch > 0.0 && v_hay < 0.0) {
 		across = vec3(dir.y, 0.0, -dir.x); // An arched leaf turns its face up, its width across its bending plane.
 	}
-	// Nearly parallel edges, then a short taper to the tip, as a real leaf blade.
-	float taper = 1.0 - 0.9 * t * t;
+	// Nearly parallel edges, then a short taper to the tip, as a real leaf blade. A bitten blade is the lower part of
+	// its leaf, so it keeps that part's width to a blunt, torn end (not a whole leaf shrunk to a short pointed tooth).
+	float tl = t * crop;
+	float taper = 1.0 - 0.9 * tl * tl;
 	p += across * side * w * taper;
 	// Seen edge-on a blade is a line: widen it across the view instead (Ghost of Tsushima's
 	// view-space thickening), so the field stays full from every side. Always towards the main
@@ -1691,24 +1701,34 @@ void vertex() {
 			v_wet = max(v_wet, textureLod(weather_contact_map, cuv, 0.0).r * edge);
 		}
 	}
+	v_graze += 2.0 * round(crop * 255.0);
 }
 
 uniform float dryness;
 uniform float sward_lai = 1.0;
 
 void fragment() {
+	float crop_q = floor((v_graze + 0.5) * 0.5);
+	float graze = v_graze - 2.0 * crop_q;
+	float crop = crop_q / 255.0;
 	float t = smoothstep(0.0, 1.0, v_t);
+	// A bitten blade is the lower part of its leaf, standing in a canopy as shallow as itself: its colour runs from the
+	// base only as far as its own top reached up the uncut gradient's height, so short turf is not a field of dark
+	// teeth with light tips (the base's darkness is the canopy's depth, not the blade's fraction).
+	t = 1.0 - (1.0 - t) * crop;
 	// Shade keeps grass green; a sunny slope dries it first.
 	float dry_share = clamp(dryness * (1.0 - 0.7 * (1.0 - clamp(v_light, 0.0, 1.0))) + 0.25 * smoothstep(1.0, 1.3, v_light), 0.0, 1.0);
 	// The fire took the old growth: regrowth carries no dry tips or thatch yet (a burn reads greener than the sward
 	// around it through its first season).
 	dry_share *= 1.0 - 0.85 * v_flush;
 	// Grazed turf is mostly fresh regrowth: few dry tips survive the bites.
-	dry_share *= 1.0 - 0.7 * v_graze;
+	dry_share *= 1.0 - 0.7 * graze;
 	vec3 tipc = mix(tip_color, dry_color, step(1.0 - dry_share, v_dry) * smoothstep(0.3, 1.0, v_t));
 	vec3 c = mix(base_color, tipc, t) * v_tint;
 	// The bitten ends: torn, not cut (deer have no upper incisors), they dry pale over a few days.
-	c = mix(c, mix(dry_color, vec3(0.62, 0.6, 0.45), 0.4), v_graze * smoothstep(0.82, 1.0, v_t) * step(0.3, fract(v_dry * 17.3)) * 0.7);
+	// Only the recently bitten show it: under continuous stocking a tiller is bitten every 10 to 20 days (Mazzanti and
+	// Lemaire 1994) and the torn end browns for a few of them, so about one blade in five.
+	c = mix(c, mix(dry_color, vec3(0.62, 0.6, 0.45), 0.6), graze * smoothstep(0.82, 1.0, v_t) * step(0.8, fract(v_dry * 17.3)) * 0.6);
 	// Some blades of the dry fraction are dead from the root (thatch), straw that greys with age.
 	float dead = step(1.0 - max(dry_share * 0.3, dormant * 0.85 * (1.0 - v_flush)), v_dry);
 	// Dead leaves bleach to a pale grey buff, not the warm straw of a dry tip (a saturated straw read
@@ -5239,8 +5259,36 @@ void GrassField3D::_read_sand_sea(TerrainDataMap3D *p_map) {
 	sea_nx = 0;
 	sea_ny = 0;
 	springs.clear();
+	coast_sand = false;
 	const TerrainGenerator3D *gen = p_map ? VegetationHoles::source_of(p_map) : nullptr;
-	if (!gen || crop != CROP_NONE || !gen->get_sand_sea_rect().has_area()) {
+	if (!gen || crop != CROP_NONE) {
+		return;
+	}
+	if (!gen->get_sand_sea_rect().has_area()) {
+		// No sand sea: the geology's loose sand (beach and dune sand, TerrainGenerator3D::get_geology_image(), R below
+		// 0), so the sward thins out over it as the plants do (VegetationField3D: from 5 cm of sand, gone by 30 cm;
+		// dune and coast rules take the sand instead).
+		const Ref<Image> img = gen->get_geology_image();
+		if (img.is_null() || img->get_width() < 2 || img->get_height() < 2 || img->get_format() != Image::FORMAT_RGBAF) {
+			return;
+		}
+		const int w = img->get_width(), h = img->get_height();
+		const PackedByteArray data = img->get_data();
+		const float *src = reinterpret_cast<const float *>(data.ptr());
+		LocalVector<float> sand;
+		sand.resize(w * h);
+		bool any = false;
+		for (int i = 0; i < w * h; i++) {
+			sand[i] = MAX(-src[i * 4], 0.0f);
+			any = any || sand[i] > 0.05f;
+		}
+		if (any) {
+			sea_depth = sand;
+			sea_rect = gen->get_world_rect();
+			sea_nx = w;
+			sea_ny = h;
+			coast_sand = true;
+		}
 		return;
 	}
 	const Rect2 rect = gen->get_sand_sea_rect();
@@ -5321,7 +5369,7 @@ float GrassField3D::_burn_cover(const PlantSpecies *p_rules, float p_x, float p_
 			const float *r1 = r0 + sea_nx;
 			const float d = Math::lerp(Math::lerp(r0[0], r0[1], fx), Math::lerp(r1[0], r1[1], fx), fz);
 			sand = 1.0f - Math::smoothstep(0.05f, 0.3f, d);
-			if (p_rules && p_rules->uses_spring()) {
+			if (p_rules && p_rules->uses_spring() && !coast_sand) {
 				// An oasis sward (rules with PlantSpecies.spring_range): only round the springs, by its own range.
 				sand = p_rules->rule_weight(PlantSpecies::RULE_SPRING, springs.at(Vector2(p_x, p_z))) * (1.0f - Math::smoothstep(1.0f, 3.0f, d));
 			} else if (sand < 1.0f && !springs.is_empty()) {
@@ -5331,7 +5379,7 @@ float GrassField3D::_burn_cover(const PlantSpecies *p_rules, float p_x, float p_
 			}
 		}
 	}
-	if (p_rules && p_rules->uses_spring() && sea_depth.is_empty()) {
+	if (p_rules && p_rules->uses_spring() && (sea_depth.is_empty() || coast_sand)) {
 		sand = 0.0f; // An oasis sward with no sand sea to hold springs.
 	}
 	if (burn_ages.is_empty() || sand <= 0.0f) {
@@ -6414,7 +6462,6 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const Vector2 c(p_center.x, p_center.z);
-	const float reach = radius + tile_size * 0.75f;
 	_update_fade(c);
 	if (crop != CROP_NONE && is_inside_tree()) {
 		// The fields' ground also needs the eye's height: seen low, the canopy hides the soil.
@@ -6427,35 +6474,59 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 			_publish_crop_sun();
 		}
 	}
+	// The viewers the near tiles stream round (docs/ideas/world-links.md, "Streaming sources"): this eye at the
+	// radius, plus every StreamingSource3D driving grass. A tile is kept within reach of any of them, at the LOD of
+	// the nearest, and built by priority then distance.
+	StreamingViews views;
+	views.read(StreamingSource3D::SYSTEM_GRASS, radius, nullptr);
+	{
+		StreamingView own;
+		own.from = p_center;
+		own.to = p_center;
+		own.reach = radius;
+		views.views.insert(0, own);
+	}
+	auto tile_centre = [this](const Vector2i &p_tile) { return (Vector2(p_tile) + Vector2(0.5f, 0.5f)) * tile_size; };
 	// Drop tiles out of range or at the wrong level.
 	LocalVector<Vector2i> drop;
 	for (KeyValue<Vector2i, Tile> &kv : tiles) {
-		const Vector2 tc = (Vector2(kv.key) + Vector2(0.5f, 0.5f)) * tile_size;
-		const float d = tc.distance_to(c);
-		if (d > reach || _lod_for(d) != kv.value.lod) {
+		const Vector2 tc = tile_centre(kv.key);
+		const float d = float(views.distance_xz(Rect2(tc, Vector2())));
+		if (views.margin_xz(tc) > tile_size * 0.75f || _lod_for(d) != kv.value.lod) {
 			drop.push_back(kv.key);
 		}
 	}
-	// Wanted tiles, nearest first.
+	// Wanted tiles, by the views' priority, then nearest first.
 	struct Want {
 		Vector2i tile;
 		float d;
-		bool operator<(const Want &o) const { return d < o.d; }
+		real_t order = 0.0;
+		bool operator<(const Want &o) const { return order < o.order; }
 	};
 	LocalVector<Want> want;
-	const int r = int(Math::ceil(reach / tile_size));
-	const Vector2i ct(int(Math::floor(c.x / tile_size)), int(Math::floor(c.y / tile_size)));
-	for (int dz = -r; dz <= r; dz++) {
-		for (int dx = -r; dx <= r; dx++) {
-			const Vector2i t = ct + Vector2i(dx, dz);
-			const Vector2 tc = (Vector2(t) + Vector2(0.5f, 0.5f)) * tile_size;
-			const float d = tc.distance_to(c);
-			if (d > radius + tile_size * 0.5f) {
-				continue;
-			}
-			const Tile *existing = tiles.getptr(t);
-			if (!existing || existing->lod != _lod_for(d) || existing->generation != generation) {
-				want.push_back({ t, d });
+	HashSet<Vector2i> seen;
+	for (const StreamingView &v : views.views) {
+		const Vector2 lo(MIN(v.from.x, v.to.x) - v.reach, MIN(v.from.z, v.to.z) - v.reach);
+		const Vector2 hi(MAX(v.from.x, v.to.x) + v.reach, MAX(v.from.z, v.to.z) + v.reach);
+		const Vector2i first_tile(int(Math::floor(lo.x / tile_size)) - 1, int(Math::floor(lo.y / tile_size)) - 1);
+		const Vector2i end_tile(int(Math::ceil(hi.x / tile_size)) + 1, int(Math::ceil(hi.y / tile_size)) + 1);
+		for (int tz = first_tile.y; tz < end_tile.y; tz++) {
+			for (int tx = first_tile.x; tx < end_tile.x; tx++) {
+				const Vector2i t(tx, tz);
+				if (seen.has(t)) {
+					continue;
+				}
+				seen.insert(t);
+				const Vector2 tc = tile_centre(t);
+				if (views.margin_xz(tc) > tile_size * 0.5f) {
+					continue;
+				}
+				const float d = float(views.distance_xz(Rect2(tc, Vector2())));
+				const Tile *existing = tiles.getptr(t);
+				if (!existing || existing->lod != _lod_for(d) || existing->generation != generation) {
+					const real_t o = views.order_xz(Rect2(tc, Vector2()));
+					want.push_back({ t, d, o < Math::INF ? o : real_t(256.0) + d });
+				}
 			}
 		}
 	}
@@ -6480,8 +6551,7 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 		if (!existing) {
 			continue;
 		}
-		const Vector2 tc = (Vector2(t) + Vector2(0.5f, 0.5f)) * tile_size;
-		if (tc.distance_to(c) > reach) {
+		if (views.margin_xz(tile_centre(t)) > tile_size * 0.75f) {
 			_free_tile(*existing);
 			tiles.erase(t);
 		}

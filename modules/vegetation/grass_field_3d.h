@@ -389,6 +389,7 @@ private:
 	// Desert sand seas (TerrainGenerator3D sand sea): the sward keeps off loose sand as it deepens from 5 to 30 cm,
 	// like VegetationField3D's non-sand species, unless the rules are a sand plant's (dune, coast, sand mobility).
 	LocalVector<float> sea_depth;
+	bool coast_sand = false; // sea_depth holds the geology's beach and dune sand, not a sand sea.
 	Rect2 sea_rect;
 	int sea_nx = 0;
 	int sea_ny = 0;
