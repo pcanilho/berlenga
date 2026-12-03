@@ -407,3 +407,4 @@ $RECYCLE.BIN/
 
 # Benches: the editor cache Godot writes on each run
 docs/bench/*/.godot/
+docs/templates/*/.godot/
