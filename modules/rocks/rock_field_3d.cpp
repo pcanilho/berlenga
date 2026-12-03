@@ -22,6 +22,7 @@
 #include "modules/terrain_deform/terrain_generator_3d.h"
 #include "modules/terrain_deform/world_cache.h"
 #include "modules/weather/weather_map_3d.h"
+#include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_contracts.h"
 #include "modules/world/world_walker_steps.h"
 
@@ -622,6 +623,48 @@ Vector3 RockField3D::_detail_center() const {
 		return cam->get_global_position();
 	}
 	return _target_position();
+}
+
+// The default viewer the cells stream round (docs/ideas/world-links.md, "Streaming sources"): the follow target, else
+// the view camera. StreamingSource3D nodes with SYSTEM_ROCKS add to it.
+const Node3D *RockField3D::_default_viewer() const {
+	if (!follow_target_path.is_empty()) {
+		if (const Node3D *n = Object::cast_to<Node3D>(get_node_or_null(follow_target_path))) {
+			return n;
+		}
+	}
+	return WorldContracts::get_view_camera(this);
+}
+
+// Each coarse layer's views at its own radius, and the far tier's at far_radius (the field's stones are in world space).
+void RockField3D::_read_views() {
+	const Node3D *def = _default_viewer();
+	auto read = [&](StreamingViews &r_views, real_t p_range) {
+		r_views.read(StreamingSource3D::SYSTEM_ROCKS, p_range, def);
+		if (r_views.is_empty()) {
+			StreamingView v; // no camera and no target: the field's own position, as before
+			v.from = v.to = get_global_position();
+			v.reach = p_range;
+			r_views.views.push_back(v);
+		}
+	};
+	for (int l = 0; l < LAYER_MAX; l++) {
+		read(stream_views[l], layer_radius[l]);
+	}
+	read(far_views, far_radius);
+}
+
+// Load order of a coarse cell: the best priority among the views that reach it, then metres to that view (so with one
+// viewer the order is the plain nearest-first it always was). INF when none reaches it.
+static real_t rf_view_order(const StreamingViews &p_views, const Rect2 &p_rect) {
+	real_t best = Math::INF;
+	for (const StreamingView &v : p_views.views) {
+		const real_t d = v.distance_xz(p_rect);
+		if (d <= v.reach) {
+			best = MIN(best, real_t(v.priority) * real_t(1e7) + d);
+		}
+	}
+	return best;
 }
 
 real_t RockField3D::_cell_size(Layer p_layer) const {
@@ -5976,7 +6019,7 @@ void RockField3D::_coarse_finish(bool p_wait, real_t p_budget_msec) {
 					start.push_back(k);
 				}
 			}
-		} else if (_layer_on(layer) && !cells.has(kv.key) && c.distance_to(Vector2(tp.x, tp.z)) <= layer_radius[layer] + cs * 1.5f) {
+		} else if (_layer_on(layer) && !cells.has(kv.key) && (stream_views[layer].is_empty() ? c.distance_to(Vector2(tp.x, tp.z)) - layer_radius[layer] : stream_views[layer].margin_xz(c)) <= cs * 1.5f) {
 			_apply_holes(job->holes);
 			_coarse_commit(kv.key, job->stones, job->groups);
 		}
@@ -6484,7 +6527,9 @@ void RockField3D::_update_thinning(const Vector3 &p_target) {
 		if (far_thinning && layer != LAYER_TOR && layer != LAYER_COAST && layer != LAYER_LANDFORM) {
 			const real_t cs = _cell_size(layer);
 			const real_t r = layer_radius[layer];
-			const real_t d = Vector2((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs).distance_to(Vector2(p_target.x, p_target.z));
+			// How far out of the nearest view it lies, as a distance at the layer's own radius (one viewer: the plain
+			// distance to it).
+			const real_t d = stream_views[layer].is_empty() ? Vector2((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs).distance_to(Vector2(p_target.x, p_target.z)) : stream_views[layer].margin_xz(Vector2((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs)) + r;
 			if (d > 0.5 * r) {
 				keep = (0.5 * r / d) * (0.5 * r / d) * (1.0 - Math::smoothstep(real_t(0.8 * r), real_t(r + cs), real_t(d)));
 				keep = Math::ceil(keep * 8.0) / 8.0;
@@ -6811,6 +6856,7 @@ void RockField3D::_far_cancel() {
 
 void RockField3D::build_far() {
 	far_last_cells = -1;
+	_read_views();
 	_update_far_cover(_target_position(), true);
 	far_fill = true; // (no streaming: the cells inside the radius that are not built get their big stones too)
 	_update_far(_target_position(), true);
@@ -6885,10 +6931,20 @@ void RockField3D::_update_far(const Vector3 &p_target, bool p_all) {
 		}
 		return;
 	}
-	if (!p_all && int(cells.size()) == far_last_cells && Vector2(p_target.x, p_target.z).distance_to(Vector2(far_last_target.x, far_last_target.z)) < 8.0) {
+	// The views' middle and count stand for where they all are: placed again once one has moved 8 m (a source added or
+	// gone changes the count).
+	Vector3 vmid;
+	for (const StreamingView &v : far_views.views) {
+		vmid += v.from + v.to;
+	}
+	if (far_views.is_empty()) {
+		vmid = p_target;
+	}
+	if (!p_all && int(cells.size()) == far_last_cells && int(far_views.views.size()) == far_last_views && Vector2(vmid.x, vmid.z).distance_to(Vector2(far_last_target.x, far_last_target.z)) < 8.0) {
 		return;
 	}
-	far_last_target = p_target;
+	far_last_target = vmid;
+	far_last_views = int(far_views.views.size());
 	far_last_cells = int(cells.size());
 	struct Want {
 		Vector3i key;
@@ -6898,24 +6954,34 @@ void RockField3D::_update_far(const Vector3 &p_target, bool p_all) {
 	};
 	LocalVector<Want> want;
 	HashSet<Vector3i> keep;
-	const Vector2 t2(p_target.x, p_target.z);
-	auto nearest_to = [&](const Rect2 &p_r) {
-		return Vector2(CLAMP(t2.x, p_r.position.x, p_r.get_end().x), CLAMP(t2.y, p_r.position.y, p_r.get_end().y)).distance_to(t2);
-	};
+	// Round every view (docs/ideas/world-links.md, "Streaming sources"): the blocks within far_radius of one, less the
+	// cells a near view keeps.
+	if (far_views.is_empty()) {
+		StreamingView v;
+		v.from = v.to = p_target;
+		v.reach = far_radius;
+		far_views.views.push_back(v);
+	}
+	Rect2 span;
+	for (uint32_t i = 0; i < far_views.views.size(); i++) {
+		const StreamingView &v = far_views.views[i];
+		const Rect2 vr = Rect2(Vector2(v.from.x, v.from.z), Vector2()).expand(Vector2(v.to.x, v.to.z)).grow(v.reach);
+		span = i == 0 ? vr : span.merge(vr);
+	}
 	for (int l = 0; l < LAYER_MAX; l++) {
 		if (!_far_layer(l)) {
 			continue;
 		}
 		const real_t cs = _cell_size(Layer(l));
 		const real_t bs = cs * FAR_BLOCK;
-		const real_t r = layer_radius[l];
-		const int bx0 = int(Math::floor((t2.x - far_radius) / bs)), bx1 = int(Math::floor((t2.x + far_radius) / bs));
-		const int bz0 = int(Math::floor((t2.y - far_radius) / bs)), bz1 = int(Math::floor((t2.y + far_radius) / bs));
+		const StreamingViews &near_views = stream_views[l];
+		const int bx0 = int(Math::floor(span.position.x / bs)), bx1 = int(Math::floor(span.get_end().x / bs));
+		const int bz0 = int(Math::floor(span.position.y / bs)), bz1 = int(Math::floor(span.get_end().y / bs));
 		for (int bz = bz0; bz <= bz1; bz++) {
 			for (int bx = bx0; bx <= bx1; bx++) {
 				const Rect2 br(bx * bs, bz * bs, bs, bs);
-				const real_t bd = nearest_to(br);
-				if (bd > far_radius) {
+				const real_t bd = rf_view_order(far_views, br);
+				if (bd == Math::INF) {
 					continue;
 				}
 				Want w;
@@ -6924,9 +6990,9 @@ void RockField3D::_update_far(const Vector3 &p_target, bool p_all) {
 				w.sig = 0xcbf29ce484222325ull;
 				for (int cz = bz * FAR_BLOCK; cz < (bz + 1) * FAR_BLOCK; cz++) {
 					for (int cx = bx * FAR_BLOCK; cx < (bx + 1) * FAR_BLOCK; cx++) {
-						const real_t d = nearest_to(Rect2(cx * cs, cz * cs, cs, cs));
+						const Rect2 crect(cx * cs, cz * cs, cs, cs);
 						const Vector3i ck(l, cx, cz);
-						if (d > far_radius || (d <= r && !far_fill) || cells.has(ck) || coarse_jobs.has(ck)) {
+						if (far_views.margin_xz(crect) > 0.0 || (!far_fill && !near_views.is_empty() && near_views.margin_xz(crect) <= 0.0) || cells.has(ck) || coarse_jobs.has(ck)) {
 							continue; // out of reach, or a near cell's
 						}
 						w.in.push_back(ck);
@@ -7003,17 +7069,18 @@ void RockField3D::_update_streaming(bool p_all) {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	_update_detail_radii();
 	_update_cover(p_all);
-	// Drop cells out of reach (with a cell of slack, so a target on a border does not churn).
+	_read_views();
+	// Drop cells out of reach of every view (with a cell of slack, so a viewer on a border does not churn); the ground
+	// detail round the camera only.
 	const Vector3 dc = _detail_center();
 	LocalVector<Vector3i> drop;
 	for (KeyValue<Vector3i, Cell> &kv : cells) {
 		const Layer layer = Layer(kv.key.x);
 		const real_t cs = _cell_size(layer);
 		const Vector2 c((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs);
-		const Vector3 lc = _is_detail(layer) ? dc : tp;
-		const real_t dist = c.distance_to(Vector2(lc.x, lc.z));
-		bool out = !_layer_on(layer) || dist > layer_radius[layer] + cs * 1.5f;
-		if (out && layer == LAYER_DETAIL_PEBBLE && _layer_on(layer) && dist <= detail_tail_radius) {
+		const real_t dist = _is_detail(layer) ? c.distance_to(Vector2(dc.x, dc.z)) - layer_radius[layer] : stream_views[layer].margin_xz(c);
+		bool out = !_layer_on(layer) || dist > cs * 1.5f;
+		if (out && layer == LAYER_DETAIL_PEBBLE && _layer_on(layer) && dist + layer_radius[layer] <= detail_tail_radius) {
 			// Kept until its tail block holds its big stones (no gap while the block is laid again).
 			const Vector3i bk(LAYER_MAX, int(Math::floor(float(kv.key.y) / TAIL_BLOCK)), int(Math::floor(float(kv.key.z) / TAIL_BLOCK)));
 			const Cell *b = tail_cells.getptr(bk);
@@ -7074,20 +7141,45 @@ void RockField3D::_update_streaming(bool p_all) {
 		}
 		const real_t cs = _cell_size(Layer(l));
 		const real_t r = layer_radius[l];
-		const Vector3 lc = _is_detail(l) ? dc : tp;
-		const int x0 = int(Math::floor((lc.x - r) / cs)), x1 = int(Math::floor((lc.x + r) / cs));
-		const int z0 = int(Math::floor((lc.z - r) / cs)), z1 = int(Math::floor((lc.z + r) / cs));
-		for (int z = z0; z <= z1; z++) {
-			for (int x = x0; x <= x1; x++) {
-				const Vector3i key(l, x, z);
-				if (cells.has(key)) {
-					continue;
+		if (_is_detail(l)) {
+			const int x0 = int(Math::floor((dc.x - r) / cs)), x1 = int(Math::floor((dc.x + r) / cs));
+			const int z0 = int(Math::floor((dc.z - r) / cs)), z1 = int(Math::floor((dc.z + r) / cs));
+			for (int z = z0; z <= z1; z++) {
+				for (int x = x0; x <= x1; x++) {
+					const Vector3i key(l, x, z);
+					if (cells.has(key)) {
+						continue;
+					}
+					const Rect2 rect(x * cs, z * cs, cs, cs);
+					const Vector2 nearest(CLAMP(dc.x, rect.position.x, rect.get_end().x), CLAMP(dc.z, rect.position.y, rect.get_end().y));
+					const real_t d = nearest.distance_to(Vector2(dc.x, dc.z));
+					if (d <= r) {
+						want.push_back({ key, d });
+					}
 				}
-				const Rect2 rect(x * cs, z * cs, cs, cs);
-				const Vector2 nearest(CLAMP(lc.x, rect.position.x, rect.get_end().x), CLAMP(lc.z, rect.position.y, rect.get_end().y));
-				const real_t d = nearest.distance_to(Vector2(lc.x, lc.z));
-				if (d <= r) {
-					want.push_back({ key, d });
+			}
+			continue;
+		}
+		// The coarse layers round every view (the camera or target, and each StreamingSource3D with SYSTEM_ROCKS),
+		// the best priority first, then the nearest.
+		HashSet<Vector3i> seen;
+		for (const StreamingView &v : stream_views[l].views) {
+			const real_t vr = v.reach;
+			const real_t ax = MIN(v.from.x, v.to.x) - vr, bx = MAX(v.from.x, v.to.x) + vr;
+			const real_t az = MIN(v.from.z, v.to.z) - vr, bz = MAX(v.from.z, v.to.z) + vr;
+			const int x0 = int(Math::floor(ax / cs)), x1 = int(Math::floor(bx / cs));
+			const int z0 = int(Math::floor(az / cs)), z1 = int(Math::floor(bz / cs));
+			for (int z = z0; z <= z1; z++) {
+				for (int x = x0; x <= x1; x++) {
+					const Vector3i key(l, x, z);
+					if (cells.has(key) || seen.has(key)) {
+						continue;
+					}
+					const real_t o = rf_view_order(stream_views[l], Rect2(x * cs, z * cs, cs, cs));
+					if (o < Math::INF) {
+						seen.insert(key);
+						want.push_back({ key, o });
+					}
 				}
 			}
 		}
@@ -8280,6 +8372,20 @@ void RockField3D::_update_sockets(double p_delta) {
 		}
 		s++;
 	}
+}
+
+int RockField3D::get_cell_count_in(const Rect2 &p_rect, int p_layer) const {
+	int n = 0;
+	for (const KeyValue<Vector3i, Cell> &kv : cells) {
+		if (p_layer >= 0 && kv.key.x != p_layer) {
+			continue;
+		}
+		const real_t cs = _cell_size(Layer(kv.key.x));
+		if (Rect2(kv.key.y * cs, kv.key.z * cs, cs, cs).intersects(p_rect)) {
+			n++;
+		}
+	}
+	return n;
 }
 
 /* Terrain3D */
@@ -12866,6 +12972,7 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stone_caps", "layer", "rect", "tolerance"), &RockField3D::get_stone_caps, DEFVAL(0.03));
 	ClassDB::bind_method(D_METHOD("get_stone_count"), &RockField3D::get_stone_count);
 	ClassDB::bind_method(D_METHOD("get_cell_count"), &RockField3D::get_cell_count);
+	ClassDB::bind_method(D_METHOD("get_cell_count_in", "rect", "layer"), &RockField3D::get_cell_count_in, DEFVAL(-1));
 	ClassDB::bind_method(D_METHOD("get_last_build_msec"), &RockField3D::get_last_build_msec);
 	ClassDB::bind_method(D_METHOD("get_last_library_msec"), &RockField3D::get_last_library_msec);
 	ClassDB::bind_method(D_METHOD("get_library_triangle_count"), &RockField3D::get_library_triangle_count);

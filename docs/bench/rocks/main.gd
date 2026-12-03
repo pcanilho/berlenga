@@ -8,6 +8,7 @@ extends Node3D
 #                         wind obstacles)
 #   --test --test-world / --test-parts   only the world checks / only the shape and fracture checks
 #   --test --test-world --test-ground-detail   only the ground detail checks on the world
+#   --test --test-world --test-streaming   only the streaming sources check (StreamingSource3D)
 #   --world --height-check  the generator's heights at fixed points and a hash of its height image against a reference
 #                         (seed 5, 2048 m world): the same on every platform; prints PASS/FAIL, quits
 #   --gallery             every family (columns) of every rock type (rows), each scaled to a 1 m b axis
@@ -3016,6 +3017,9 @@ func _test() -> void:
 	if args.has("test-ground-detail"): # --test --test-world --test-ground-detail: only part 6
 		await _test_ground_detail()
 		return
+	if args.has("test-streaming"): # --test --test-world --test-streaming: only the streaming sources check
+		await _test_streaming()
+		return
 	var wr := Rect2(-1000, -1000, 2000, 2000)
 	var scree_at := _densest(RockField3D.LAYER_SCREE)
 	for l in LAYERS.size():
@@ -3516,6 +3520,51 @@ func _test() -> void:
 			check(live[0] > 0, "live_rockfall: %d falls by themselves in 6 frames" % live[0])
 		await _ledge_fall(cliff)
 	await _test_ground_detail()
+
+
+# Streaming sources (docs/ideas/world-links.md): a StreamingSource3D with SYSTEM_ROCKS 800 m from the camera gets the
+# coarse cells round it too; one for another system adds none; disabled, its cells go again.
+func _test_streaming() -> void:
+	rocks.collision_enabled = false
+	rocks.ground_detail = false
+	rocks.build_budget_msec = 1000.0
+	get_viewport().disable_3d = true # frames without drawing the world (software Vulkan takes seconds a frame)
+	cam.position = Vector3(-400, gen.get_height(Vector3(-400, 0, -200)) + 2.0, -200)
+	(rocks.get_node(rocks.follow_target) as Node3D).global_position = cam.position # (the field follows the focus)
+	rocks.streaming = true
+	var spot := Rect2(380, 280, 40, 40) # round the source, 800 m from the camera 
+	# The layers whose reach is well short of 800 m (rockfall 600, scree 60, glacial 300, river 120, shore 100).
+	var near_count := func() -> int:
+		var c := 0
+		for l in [RockField3D.LAYER_ROCKFALL, RockField3D.LAYER_SCREE, RockField3D.LAYER_GLACIAL, RockField3D.LAYER_RIVER, RockField3D.LAYER_SHORE]:
+			c += rocks.get_cell_count_in(spot, l)
+		return c
+	var settle := func(label: String, want_some: bool) -> int:
+		var t0 := Time.get_ticks_msec()
+		var n: int = near_count.call()
+		while Time.get_ticks_msec() - t0 < 240000:
+			await get_tree().process_frame
+			n = near_count.call()
+			if (n > 0) == want_some and rocks.get_cells_pending() == 0 and Time.get_ticks_msec() - t0 > 3000:
+				break
+		var per := []
+		for l in LAYERS.size():
+			per.append(rocks.get_cell_count_in(Rect2(0, -100, 800, 800), l))
+		print("  streaming %s: cells per layer within 400 m of the source %s" % [label, per])
+		print("  streaming %s: %d near-layer cells round the spot (%d in all) after %d ms" % [label, n, rocks.get_cell_count(), Time.get_ticks_msec() - t0])
+		return n
+	var base: int = await settle.call("camera only", false)
+	var src := StreamingSource3D.new()
+	src.systems = StreamingSource3D.SYSTEM_GRASS
+	add_child(src)
+	src.global_position = Vector3(400, 0, 300)
+	var other: int = await settle.call("grass-only source 800 m off", false)
+	src.systems = StreamingSource3D.SYSTEM_ROCKS
+	var both: int = await settle.call("rocks source 800 m off", true)
+	src.enabled = false
+	var after: int = await settle.call("source disabled", false)
+	check(base == 0 and other == 0 and both > 0 and after == 0, "streaming sources, near-layer cells round a spot 800 m off: camera only %d, grass-only source %d, rocks source %d, disabled %d" % [base, other, both, after])
+	src.queue_free()
 
 
 func _test_ground_detail() -> void:

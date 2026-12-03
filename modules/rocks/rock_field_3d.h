@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "modules/world/streaming_source_3d.h"
+
 #include "modules/world/world_exclusion_3d.h"
 
 #include "rock_generator.h"
@@ -894,6 +896,7 @@ private:
 	HashMap<Vector3i, FarBlock> far_blocks;
 	HashMap<Vector3i, FarJob *> far_jobs;
 	Vector3 far_last_target = Vector3(1e20, 0, 1e20);
+	int far_last_views = -1;
 	int far_last_cells = -1;
 	bool far_fill = false;
 	bool _far_layer(int p_layer) const;
@@ -916,6 +919,12 @@ private:
 	Ref<ImageTexture> far_reach_texture;
 	Vector2 far_cover_origin = Vector2(1e20, 1e20);
 	void _update_far_cover(const Vector3 &p_target, bool p_force);
+	// The viewers the cells and the far tier stream round (StreamingSource3D, SYSTEM_ROCKS, plus the default viewer),
+	// read once per streaming update; the ground detail stays round the camera (_detail_center).
+	StreamingViews stream_views[LAYER_MAX];
+	StreamingViews far_views;
+	const Node3D *_default_viewer() const;
+	void _read_views();
 	void _update_streaming(bool p_all);
 	void _update_close_up(bool p_wait);
 	void _clear_close_up();
@@ -1215,6 +1224,7 @@ public:
 	Array get_stone_caps(int p_layer, const Rect2 &p_rect, real_t p_tolerance = 0.03);
 	int get_stone_count() const { return stone_count; }
 	int get_cell_count() const { return cells.size(); }
+	int get_cell_count_in(const Rect2 &p_rect, int p_layer = -1) const; // the built cells over a ground rect, of one layer or all (streaming checks)
 	double get_last_build_msec() const { return last_build_msec; }
 	double get_last_library_msec() const { return last_library_msec; }
 	int get_library_triangle_count() const;

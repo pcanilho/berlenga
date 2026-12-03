@@ -10798,6 +10798,8 @@ func _rockfall_cam() -> void:
 				var sp: Vector3 = st["position"]
 				var fam := int(st["family"])
 				if Vector2(sp.x - p.x, sp.z - p.z).length() <= r and ((want < 0 and fam != RockGenerator.FAMILY_LEDGE) or fam == want):
+					if want < 0 and sp.y < gen.get_height(sp):
+						continue # (a block with its middle in the hill is not loosed: the field refuses it)
 					cands.append(st)
 			cands.sort_custom(func(a, b): return float(a["scale"]) > float(b["scale"]))
 			var tried := 0
