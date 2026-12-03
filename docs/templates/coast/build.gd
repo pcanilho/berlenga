@@ -103,6 +103,15 @@ func _init() -> void:
 	_own(root, ground)
 	ground.source = NodePath("../Terrain")
 
+	# The beach close up: sand grain, wind ripples and footprints as real relief round the camera.
+	var sand := GroundSurface3D.new()
+	sand.name = "Sand"
+	sand.ground_type = GroundSurface3D.GROUND_SAND
+	sand.wind_ripples = true
+	_own(root, sand)
+	sand.height_source = NodePath("../Terrain")
+	sand.follow_target = NodePath("../Hero")
+
 	# What the plants read: distance to the water, exposure to the sea, soil and climate, baked from the generated
 	# ground (its geology carries the sea).
 	var data := TerrainDataMap3D.new()
