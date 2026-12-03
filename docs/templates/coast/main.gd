@@ -68,6 +68,9 @@ func _knob(name: String, value: String) -> void:
 	match name:
 		"wind":
 			$Weather.wind_speed = float(value)
+		"day":
+			# The sea's measured tide follows the clock: day 21 is low water at 16:00, day 15 high water.
+			$SkyClock.day = int(value)
 		"swell_height":
 			swell_knob = float(value)
 		"exposure":
