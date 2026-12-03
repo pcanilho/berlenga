@@ -218,29 +218,29 @@ TypedArray<Resource> PlantGenerator::make_dunes(DuneStand p_stand, int p_variant
 		Vector2 stability; // Dune stability (PlantSpecies.RULE_DUNE, marram cover) where a generator built the dunes.
 		float patch_scale; // 0: no patches (rhizome clones in patches otherwise).
 		float patch_cover;
-		float visibility;
+		float visibility; // Metres: drawn till about 3 px tall at 1080p through a 60 degree lens (about 310 times its height), the tussocks to 250 m.
 	};
 	LocalVector<DuneSpec> set;
 	switch (p_stand) {
 		case DUNES_EMBRYO:
 			// Embryo dunes on the strandline: lyme grass first, sea couch's role; a few marram.
-			set = LocalVector<DuneSpec>({ { P::PRESET_LYME_GRASS, 0.6f, 0.2f, 0.7f, 0.8f, 1.2f, Vector2(2.0f, 40.0f), Vector2(0.0f, 0.3f), 5.0f, 0.45f, 70.0f },
-					{ P::PRESET_MARRAM, 0.7f, 0.25f, 0.35f, 0.7f, 1.0f, Vector2(6.0f, 60.0f), Vector2(0.0f, 0.3f), 6.0f, 0.4f, 80.0f },
-					{ P::PRESET_SEA_HOLLY, 0.9f, 0.15f, 0.25f, 0.8f, 1.1f, Vector2(4.0f, 60.0f), Vector2(0.0f, 0.3f), 0.0f, 0.0f, 40.0f } });
+			set = LocalVector<DuneSpec>({ { P::PRESET_LYME_GRASS, 0.6f, 0.2f, 0.7f, 0.8f, 1.2f, Vector2(2.0f, 40.0f), Vector2(0.0f, 0.3f), 5.0f, 0.45f, 250.0f },
+					{ P::PRESET_MARRAM, 0.7f, 0.25f, 0.35f, 0.7f, 1.0f, Vector2(6.0f, 60.0f), Vector2(0.0f, 0.3f), 6.0f, 0.4f, 250.0f },
+					{ P::PRESET_SEA_HOLLY, 0.9f, 0.15f, 0.25f, 0.8f, 1.1f, Vector2(4.0f, 60.0f), Vector2(0.0f, 0.3f), 0.0f, 0.0f, 100.0f } });
 			break;
 		case DUNES_MOBILE:
 			// Mobile (yellow) foredunes: marram dominant, its tussocks with bare sand between, lyme
 			// grass on the seaward foot, sea holly.
-			set = LocalVector<DuneSpec>({ { P::PRESET_MARRAM, 0.45f, 0.2f, 0.85f, 0.8f, 1.3f, Vector2(8.0f, 250.0f), Vector2(0.15f, 0.8f), 7.0f, 0.65f, 80.0f },
-					{ P::PRESET_LYME_GRASS, 0.6f, 0.2f, 0.4f, 0.8f, 1.1f, Vector2(5.0f, 60.0f), Vector2(0.15f, 0.8f), 5.0f, 0.35f, 70.0f },
-					{ P::PRESET_SEA_HOLLY, 0.8f, 0.15f, 0.35f, 0.8f, 1.2f, Vector2(8.0f, 250.0f), Vector2(0.15f, 0.8f), 0.0f, 0.0f, 40.0f } });
+			set = LocalVector<DuneSpec>({ { P::PRESET_MARRAM, 0.45f, 0.2f, 0.85f, 0.8f, 1.3f, Vector2(8.0f, 250.0f), Vector2(0.15f, 0.8f), 7.0f, 0.65f, 250.0f },
+					{ P::PRESET_LYME_GRASS, 0.6f, 0.2f, 0.4f, 0.8f, 1.1f, Vector2(5.0f, 60.0f), Vector2(0.15f, 0.8f), 5.0f, 0.35f, 250.0f },
+					{ P::PRESET_SEA_HOLLY, 0.8f, 0.15f, 0.35f, 0.8f, 1.2f, Vector2(8.0f, 250.0f), Vector2(0.15f, 0.8f), 0.0f, 0.0f, 100.0f } });
 			break;
 		case DUNES_FIXED:
 			// Fixed (grey) dunes behind: marram thinning out without fresh sand, a dry sward,
 			// moss between.
-			set = LocalVector<DuneSpec>({ { P::PRESET_MARRAM, 0.9f, 0.2f, 0.4f, 0.6f, 0.95f, Vector2(30.0f, 400.0f), Vector2(0.6f, 1.0f), 6.0f, 0.4f, 80.0f },
+			set = LocalVector<DuneSpec>({ { P::PRESET_MARRAM, 0.9f, 0.2f, 0.4f, 0.6f, 0.95f, Vector2(30.0f, 400.0f), Vector2(0.6f, 1.0f), 6.0f, 0.4f, 250.0f },
 					{ P::PRESET_DRY_GRASS, 0.18f, 0.05f, 0.8f, 0.6f, 0.9f, Vector2(30.0f, 400.0f), Vector2(0.6f, 1.0f), 0.0f, 0.0f, 30.0f },
-					{ P::PRESET_SEA_HOLLY, 1.2f, 0.15f, 0.2f, 0.7f, 1.0f, Vector2(30.0f, 300.0f), Vector2(0.6f, 1.0f), 0.0f, 0.0f, 40.0f },
+					{ P::PRESET_SEA_HOLLY, 1.2f, 0.15f, 0.2f, 0.7f, 1.0f, Vector2(30.0f, 300.0f), Vector2(0.6f, 1.0f), 0.0f, 0.0f, 100.0f },
 					{ P::PRESET_MOSS, 0.3f, 0.0f, 0.5f, 0.8f, 1.4f, Vector2(30.0f, 400.0f), Vector2(0.6f, 1.0f), 4.0f, 0.5f, 25.0f } });
 			break;
 		case DUNES_MAX:
@@ -284,6 +284,13 @@ TypedArray<Resource> PlantGenerator::make_dunes(DuneStand p_stand, int p_variant
 			sp->set_patch_seed(seed_base);
 		}
 		sp->set_visibility_range(f.visibility);
+		// Past their drawn range the tussocks colour the far dune (the cover map): marram's grey-green, lyme grass's
+		// blue-grey (both glaucous leaves; tones drawn from photographs), each hiding about 0.6 of its disc of sand.
+		if (f.preset == P::PRESET_MARRAM) {
+			sp->set_far_color(Color(0.5f, 0.53f, 0.4f, 0.6f));
+		} else if (f.preset == P::PRESET_LYME_GRASS) {
+			sp->set_far_color(Color(0.47f, 0.53f, 0.5f, 0.6f));
+		}
 		sp->set_meta("dunes", true);
 		tag_species(sp, f.preset);
 		out.push_back(sp);
