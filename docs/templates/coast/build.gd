@@ -85,6 +85,17 @@ func _init() -> void:
 		cc.add_point(p)
 	coast.curve = cc
 	_own(terrain, coast)
+	# Low ground behind the bay: dunes only build from a beach with gentle land behind it.
+	var backshore := TerrainGuide3D.new()
+	backshore.name = "Backshore"
+	backshore.mode = TerrainGuide3D.MODE_LOWER
+	backshore.width = 300.0
+	backshore.strength = 0.4
+	var bc := Curve3D.new()
+	for p in [Vector3(-1000, 0, 180), Vector3(-500, 0, 170), Vector3(-100, 0, 200)]:
+		bc.add_point(p)
+	backshore.curve = bc
+	_own(terrain, backshore)
 
 	var ground := Landscape3D.new()
 	ground.name = "Ground"
@@ -101,6 +112,20 @@ func _init() -> void:
 	_own(root, data)
 	data.height_source = NodePath("../Terrain")
 	data.geology_source = NodePath("../Terrain")
+
+	# The backshore sward behind the beach: blades near the camera, a baked far shell and a ground tint.
+	# It thins itself over the beach and dune sand.
+	var grass_rules := PlantSpecies.new()
+	grass_rules.slope_range = Vector2(0, 35)
+	var grass := GrassField3D.new()
+	grass.name = "Grass"
+	grass.rules = grass_rules
+	grass.ground_tint_enabled = true
+	grass.far_shell = true
+	grass.far_shell_range = 500.0
+	grass.far_bake = true
+	_own(root, grass)
+	grass.data_map = NodePath("../DataMap")
 
 	# The dune plants: lyme grass, marram and sea holly, grown from their makers on load.
 	var plants := VegetationField3D.new()
