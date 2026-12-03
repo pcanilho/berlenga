@@ -218,6 +218,7 @@ private:
 	Vector<float> cell_hoar_burial;
 	Vector<float> cell_hoar_age;
 	Vector<uint8_t> cell_height_valid;
+	bool heights_missing = false; // some cells sampled before the ground answered: _retry_heights()
 	Vector<float> cell_shelter; // 1 where the cell's ground is a roof, overhang or water surface over the ground below (the catch map's shelter)
 	Vector2 sx_direction;
 	bool sx_valid = false;
@@ -265,6 +266,7 @@ private:
 	void _shift(Vector2i p_new_origin);
 	using GroundQuery = GroundHeightQuery;
 	GroundQuery _ground_query() const;
+	void _retry_heights();
 	static float _query_ground(const GroundQuery &p_q, Vector3 p_position);
 	void _sample_heights(int p_from_row, int p_to_row, const Vector<uint8_t> *p_only = nullptr);
 	void _start_sx(Vector2 p_wind_dir);
