@@ -144,6 +144,59 @@ static TreeGenerator::Preset european_relative(TreeGenerator::Preset p_preset) {
 	}
 }
 
+// Measured leaf optics (trees.md 5bq). Directional-hemispherical reflectance of the upper (adaxial) and lower (abaxial)
+// face and transmittance through the leaf, integrating sphere, 350-2500 nm, 48 leaves a species, sunlit and shaded
+// crown halves, June (Kuusinen, Lakaniemi, Hovi and Rautiainen 2022, Leaf spectra of four broadleaved deciduous tree
+// species in Finland, Mendeley Data, doi 10.17632/3hswxj5nff.1). Each spectrum weighted by the CIE 1931 observer under a
+// 6504 K illuminant and taken to linear sRGB, so a perfect white is 1. The sphere takes the cuticle's surface reflection
+// too, which the leaf material adds again (specular 0.5, F0 0.04), so the albedo is the reflectance less 0.04: kept in, the
+// crowns drew olive-yellow (the grey sheen counted twice). Light through is over the whole reflectance, not the albedo:
+// raster's backlight also lights the sun side, by 1 - N.L of it, and the ratios over the albedo alone (2-5) drew lit
+// crowns cream; the path tracer passes about 0.6-0.7 of the measured transmittance in red and green.
+// top: the upper face's albedo (linear, the vertex colour); under: the lower face's over the upper's; through:
+// transmittance over the upper face's reflectance (the material's BACKLIGHT, light through = albedo x backlight).
+// Green alder takes the mean of the two measured alders; white willow takes goat willow's (Salix caprea), the one
+// willow measured.
+struct LeafOptics {
+	Color top, under, through;
+};
+
+static bool measured_leaf_optics(int p_preset, LeafOptics &r_optics) {
+	// Reflectance upper face, reflectance lower face, transmittance (light in through the upper face). Linear sRGB.
+	Color ra, rb, t;
+	switch (p_preset) {
+		case TreeGenerator::PRESET_BLACK_ALDER: // Alnus glutinosa.
+			ra = Color(0.094f, 0.128f, 0.047f);
+			rb = Color(0.142f, 0.178f, 0.069f);
+			t = Color(0.108f, 0.140f, 0.004f);
+			break;
+		case TreeGenerator::PRESET_GREEN_ALDER: // Mean of Alnus glutinosa and A. incana.
+			ra = Color(0.082f, 0.114f, 0.043f);
+			rb = Color(0.132f, 0.169f, 0.069f);
+			t = Color(0.100f, 0.134f, 0.003f);
+			break;
+		case TreeGenerator::PRESET_ASPEN: // Populus tremula.
+			ra = Color(0.074f, 0.111f, 0.025f);
+			rb = Color(0.152f, 0.187f, 0.068f);
+			t = Color(0.176f, 0.208f, 0.022f);
+			break;
+		case TreeGenerator::PRESET_WHITE_WILLOW: // Salix caprea for the genus.
+			ra = Color(0.071f, 0.105f, 0.037f);
+			rb = Color(0.146f, 0.185f, 0.104f);
+			t = Color(0.106f, 0.146f, 0.001f);
+			break;
+		default:
+			return false;
+	}
+	const float sheen = 0.04f;
+	const auto albedo = [sheen](const Color &c) { return Color(MAX(c.r - sheen, 0.004f), MAX(c.g - sheen, 0.004f), MAX(c.b - sheen, 0.004f)); };
+	const Color top = albedo(ra), under = albedo(rb);
+	r_optics.top = top;
+	r_optics.under = Color(under.r / top.r, under.g / top.g, under.b / top.b);
+	r_optics.through = Color(MAX(t.r, 0.0f) / ra.r, MAX(t.g, 0.0f) / ra.g, MAX(t.b, 0.0f) / ra.b);
+	return true;
+}
+
 void TreeGenerator::set_preset(Preset p_preset) {
 	ERR_FAIL_INDEX(int(p_preset), int(PRESET_MAX));
 	const Preset relative = european_relative(p_preset);
@@ -1303,6 +1356,10 @@ void TreeGenerator::set_preset(Preset p_preset) {
 			// The North American presets: set_preset() grows them from their European relative
 			// (european_relative()) and returns before this switch.
 			break;
+	}
+	LeafOptics optics;
+	if (measured_leaf_optics(p_preset, optics)) {
+		leaf_color = optics.top; // Measured (trees.md 5bq), in place of the pick above.
 	}
 	emit_changed();
 	notify_property_list_changed();
@@ -4720,7 +4777,7 @@ Ref<ArrayMesh> TreeGenerator::make_leaf_mesh(Preset p_preset, const Dictionary &
 	const bool needles = g->params[PARAM_NEEDLES] > 0.5f;
 	const uint32_t h = hash_murmur3_one_32(uint32_t(p_variant) * 2654435761u + uint32_t(p_preset));
 	const float r0 = float(h & 0xffff) / 65535.0f;
-	Color c = g->leaf_color.srgb_to_linear();
+	Color c = g->leaf_color; // Linear, the canopy's vertex colour (srgb_to_linear here drew blown leaves darker than the tree).
 	const LeafSeason ls = _leaf_season(p_preset, p_season);
 	if (!p_season.is_empty() && ls.autumn > 0.0f) {
 		c = c.lerp(ls.color, CLAMP(ls.autumn * 1.5f, 0.0f, 1.0f));
@@ -4781,7 +4838,14 @@ Ref<ArrayMesh> TreeGenerator::make_leaf_mesh(Preset p_preset, const Dictionary &
 	m->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
 	m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
 	m->set_feature(BaseMaterial3D::FEATURE_BACKLIGHT, true);
-	m->set_backlight(c * 0.6f);
+	LeafOptics optics;
+	if (needles) {
+		m->set_backlight(c * 0.6f); // As the canopy's needles.
+	} else if (measured_leaf_optics(p_preset, optics)) {
+		m->set_backlight(optics.through.linear_to_srgb()); // As the canopy's leaves.
+	} else {
+		m->set_backlight(Color(0.55f, 0.85f, 0.35f).linear_to_srgb());
+	}
 	m->set_roughness(needles ? 0.5f : 0.75f);
 	// Wet while the canopy holds the rain it caught, with the water beaded on the leaves (docs/ideas/rain.md, step 5).
 	m->set_feature(BaseMaterial3D::FEATURE_WETNESS, true);
@@ -4795,7 +4859,7 @@ Ref<ArrayMesh> TreeGenerator::make_leaf_mesh(Preset p_preset, const Dictionary &
 			m->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA_SCISSOR);
 			m->set_alpha_scissor_threshold(0.5f);
 			m->set_alpha_antialiasing(BaseMaterial3D::ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE);
-			m->set_albedo(Color(1.28f, 1.28f, 1.28f));
+			m->set_albedo(Color(1.28f, 1.28f, 1.28f).linear_to_srgb()); // Linear headroom; the albedo colour is sRGB (trees.md 5bq).
 		} else {
 			m->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, g->_leaf_albedo());
 			if (leaf_scan_aspect[p_preset] > 0.0f && leaf_scan_image[p_preset].is_valid()) {
@@ -4803,7 +4867,7 @@ Ref<ArrayMesh> TreeGenerator::make_leaf_mesh(Preset p_preset, const Dictionary &
 				m->set_alpha_scissor_threshold(0.5f);
 				m->set_alpha_antialiasing(BaseMaterial3D::ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE);
 			}
-			m->set_albedo(Color(1.17f, 1.17f, 1.17f));
+			m->set_albedo(Color(1.17f, 1.17f, 1.17f).linear_to_srgb()); // Linear headroom; the albedo colour is sRGB (trees.md 5bq).
 		}
 	}
 	mesh->surface_set_material(0, m);
@@ -23219,7 +23283,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					m->set_alpha_scissor_threshold(0.5f);
 					m->set_alpha_antialiasing(BaseMaterial3D::ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE);
 					// Its venation factor averages about 0.78.
-					m->set_albedo(Color(1.28f, 1.28f, 1.28f));
+					m->set_albedo(Color(1.28f, 1.28f, 1.28f).linear_to_srgb()); // Linear headroom; the albedo colour is sRGB (trees.md 5bq).
 				} else {
 					m->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, _leaf_albedo());
 					if (leaf_scan_aspect[preset] > 0.0f && leaf_scan_image[preset].is_valid()) {
@@ -23228,7 +23292,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						m->set_alpha_scissor_threshold(0.5f);
 						m->set_alpha_antialiasing(BaseMaterial3D::ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE);
 					}
-					m->set_albedo(Color(1.17f, 1.17f, 1.17f));
+					m->set_albedo(Color(1.17f, 1.17f, 1.17f).linear_to_srgb()); // Linear headroom; the albedo colour is sRGB (trees.md 5bq).
 				}
 			}
 			m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
@@ -23246,7 +23310,13 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			if (needles) {
 				m->set_backlight(leaf_color * (beetle_active && decay_class >= 1 ? 0.15f : 0.6f));
 			} else {
-				m->set_backlight(Color(0.55f, 0.85f, 0.35f).linear_to_srgb());
+				LeafOptics optics;
+				if (measured_leaf_optics(preset, optics)) {
+					// Measured light through, over the measured albedo (trees.md 5bq): blue is nearly all absorbed.
+					m->set_backlight(optics.through.linear_to_srgb());
+				} else {
+					m->set_backlight(Color(0.55f, 0.85f, 0.35f).linear_to_srgb());
+				}
 			}
 			mesh->surface_set_name(mesh->get_surface_count() - 1, needles ? "needles" : "leaves");
 		}
@@ -24221,7 +24291,20 @@ vec3 plant_wind(vec3 wp, float h) {
 			code = code.insert(sb + salt_back.length(), "	BACKLIGHT *= salt_leaf_back;\n");
 		}
 	}
-	if (al >= 0 && leaf_underside > 0.0f) {
+	LeafOptics optics;
+	if (al >= 0 && measured_leaf_optics(preset, optics)) {
+		// Measured lower face over upper (trees.md 5bq).
+		code = code.insert(al + albedo_line.length(), vformat(R"(
+	if (!FRONT_FACING) {
+		ALBEDO *= vec3(%.3f, %.3f, %.3f);
+	})", optics.under.r, optics.under.g, optics.under.b));
+		// Light through is the leaf's whatever face is seen: over the lower face's albedo there.
+		const String under_back = "	BACKLIGHT = (backlight.rgb + backlight_tex);\n";
+		const int ub = code.find(under_back);
+		if (ub >= 0) {
+			code = code.insert(ub + under_back.length(), vformat("	if (!FRONT_FACING) {\n		BACKLIGHT /= vec3(%.3f, %.3f, %.3f);\n	}\n", optics.under.r, optics.under.g, optics.under.b));
+		}
+	} else if (al >= 0 && leaf_underside > 0.0f) {
 		code = code.insert(al + albedo_line.length(), R"(
 	if (!FRONT_FACING) {
 		float leaf_lum = dot(ALBEDO, vec3(0.299, 0.587, 0.114));

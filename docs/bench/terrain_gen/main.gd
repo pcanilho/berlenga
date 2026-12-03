@@ -2604,6 +2604,36 @@ func _climate_checks() -> void:
 	dm2.geology_source = dm2.get_path_to(gen)
 	dm2.climate_recipe = ClimateRecipe.new()
 	check(dm2.bake_climate() == OK, "bake_climate() on the generated world: %.0f ms at 256 x 256 cells" % dm2.get_climate_bake_time_msec())
+	# The bake's water depth counts the geology source's own sea and lakes (no water_sources listed): a small island.
+	var isl := TerrainGenerator3D.new()
+	isl.size = Vector2(1024, 1024)
+	isl.cell_size = 16.0
+	isl.generate_on_ready = false
+	isl.water_on_ready = false
+	isl.ocean_edges = 15
+	isl.tile_erosion_enabled = false
+	add_child(isl)
+	isl.generate()
+	var dm3 := TerrainDataMap3D.new()
+	dm3.bake_on_ready = false
+	dm3.size = 1024.0
+	dm3.resolution = 64
+	add_child(dm3)
+	dm3.height_source = dm3.get_path_to(isl)
+	dm3.geology_source = dm3.get_path_to(isl)
+	var baked := dm3.bake() == OK
+	var wet := 0
+	var deep := 0
+	for z in range(-496, 497, 32):
+		for x in range(-496, 497, 32):
+			var q := Vector3(x, 0, z)
+			if isl.get_water_depth(q) > 2.0:
+				wet += 1
+				if dm3.get_water_depth_at(q) > 1.0:
+					deep += 1
+	check(baked and wet > 0 and deep == wet, "the data map's water depth holds the generator's sea and lakes (%d of %d wet points)" % [deep, wet])
+	dm3.queue_free()
+	isl.queue_free()
 	dm.queue_free()
 	dm2.queue_free()
 	hill.queue_free()
