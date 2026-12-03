@@ -14,6 +14,7 @@ def get_doc_classes():
         "WorldCaves",
         "WorldContracts",
         "WorldExclusion3D",
+        "StreamingSource3D",
         "WorldFill3D",
         "WorldFire",
         "WorldGround",
