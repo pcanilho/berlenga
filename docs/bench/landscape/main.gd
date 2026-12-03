@@ -628,7 +628,7 @@ func _ready() -> void:
 	if args.get("prints", "1") != "0":
 		_build_prints()
 	_build_camera()
-	if args.has("fov"):
+	if args.has("fov") and not args.has("zoom-pixel"): # (--zoom-pixel sets its own)
 		get_viewport().get_camera_3d().fov = float(args["fov"]) # --fov=DEG: a wider or narrower lens
 	if args.has("deer-lawn"):
 		# --deer-lawn[=P]: deer browse a disc --lawn-dist (25) m ahead of the camera, --lawn-radius (22) m, pressure P
@@ -6033,6 +6033,16 @@ func _build_camera() -> void:
 		_log("cam %.1f,%.1f,%.1f look %.1f,%.1f,%.1f" % [cv.x, cv.y, cv.z, lv.x, lv.y, lv.z])
 		if clock != null:
 			_log("sun toward %s (altitude %.1f deg)" % [clock.get_sun_direction(), clock.get_sun_altitude()])
+		if args.has("zoom-pixel"):
+			# --zoom-pixel=x,y,fov: aim at pixel (x, y) of the 1920x1080 frame this --cam/--look/--fov gives and narrow
+			# the field of view to fov degrees: a 100% crop's detail at a lower resolution, for quick checks.
+			var zp := String(args["zoom-pixel"]).split(",")
+			var th := tan(deg_to_rad(float(args.get("fov", "75")) * 0.5))
+			var ndc := Vector2(float(zp[0]) / 960.0 - 1.0, 1.0 - float(zp[1]) / 540.0)
+			var dir := (cam.global_basis * Vector3(ndc.x * th * 1920.0 / 1080.0, ndc.y * th, -1.0)).normalized()
+			cam.look_at(cam.global_position + dir)
+			cam.fov = float(zp[2])
+			_log("zoom to pixel %s, fov %s" % [zp[0] + "," + zp[1], zp[2]])
 	if args.has("pitch"):
 		# --pitch=DEG: the camera tilted to DEG above the horizontal (a sky shot), keeping its heading.
 		var hf := -cam.global_basis.z
