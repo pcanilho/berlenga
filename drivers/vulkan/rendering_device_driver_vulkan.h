@@ -43,6 +43,7 @@
 #endif
 #endif
 #include <thirdparty/re-spirv/re-spirv.h>
+#include <memory>
 #include <thirdparty/vulkan/vk_mem_alloc.h>
 
 #include <drivers/vulkan/godot_vulkan.h>
@@ -517,6 +518,9 @@ private:
 		TightLocalVector<uint64_t> original_stage_size;
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
+
+	static std::shared_ptr<respv::Shader> _respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage);
+	static void _respv_parse_cache_release_idle();
 
 public:
 	virtual ShaderID shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) override final;

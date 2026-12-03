@@ -4007,7 +4007,11 @@ void SnowCover3D::_grow_cornices(float p_dt_h, Vector2 p_wind) {
 			const int id2 = cell(x + int(Math::round(2.0f * dir.x)), z + int(Math::round(2.0f * dir.y)));
 			const float step = cs * Vector2(Math::round(dir.x), Math::round(dir.y)).length();
 			const bool edge = cell_ground[iu] <= h + 0.25f * step && cell_ground[id1] <= h && (h - cell_ground[id2]) >= tan_lee * 2.0f * step;
-			if (!edge) {
+			// A crest, not a rim on a face: nothing upwind within dmax stands above it, Winstral's exposed side
+			// (Sx at or below 0). Snow blown up the windward slope is what overtops it; a gully rim with the
+			// face still rising upwind sits in that face's lee and takes drift, not a cornice.
+			const bool exposed = cell_sx.size() != n * n || cell_sx[i] <= 0.0f;
+			if (!edge || !exposed) {
 				continue;
 			}
 			// The wind speeds up over the crest: Taylor and Lee (1984), 1.6 H / L for a ridge of height H

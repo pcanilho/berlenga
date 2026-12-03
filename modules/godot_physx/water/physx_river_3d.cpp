@@ -229,6 +229,27 @@ vec2 ripple_slope(vec2 p) {
 	return s;
 }
 
+// ripple_slope with each octave faded by the pixel's footprint fp (in p's units), as ripple_detail_slope fades the
+// capillaries: an octave whose cells are finer than a pixel aliases into a per-pixel speckle of sky and bank (from
+// 150 m up a river read as grey grain), so it leaves the normal and its mean square slope goes to r_hidden for the
+// roughness instead (Toksvig 2005; Olano and Baker, LEAN mapping, 2010): far water keeps the ripples' blur of the
+// sky, not their aliases.
+vec2 ripple_slope_fp(vec2 p, float fp, out float r_hidden) {
+	const float F[3] = float[3](1.7, 3.9, 8.6);
+	const float A[3] = float[3](0.5, 0.3, 0.2);
+	const vec2 O[3] = vec2[3](vec2(0.0), vec2(11.0), vec2(-7.0));
+	vec2 s = vec2(0.0);
+	r_hidden = 0.0;
+	for (int i = 0; i < 3; i++) {
+		float shown = 1.0 - smoothstep(0.25, 1.0, fp * F[i]);
+		if (shown > 0.0) {
+			s += r_noise_grad(p * F[i] + O[i]) * A[i] * shown;
+		}
+		r_hidden += 0.5 * A[i] * A[i] * (1.0 - shown);
+	}
+	return s;
+}
+
 // Gust ripples (docs/ideas/wind.md): the shared wind roughens the water where it blows. The short waves' mean
 // square slope follows the local wind as Cox and Munk (1954) measured it (0.00512 U10 beyond the calm), and
 // vanishes below the capillary onset (about 1 m/s), so lulls leave glassy patches and gusts sweep darker cat's
@@ -236,7 +257,8 @@ vec2 ripple_slope(vec2 p) {
 // about the slowest capillary-gravity phase speed (0.23 m/s). Narrow water is fetch-limited: wind_ripple_strength.
 uniform bool wind_ripples = true;
 uniform float wind_ripple_strength : hint_range(0.0, 2.0, 0.01) = 0.5;
-vec2 river_wind_slope(vec2 xz, vec2 flow) {
+vec2 river_wind_slope(vec2 xz, vec2 flow, float footprint, out float r_hidden) {
+	r_hidden = 0.0;
 #ifdef RIVER_WEATHER
 	if (!wind_ripples || weather_map_rect.z <= 0.0) {
 		return vec2(0.0);
@@ -252,9 +274,15 @@ vec2 river_wind_slope(vec2 xz, vec2 flow) {
 	vec2 c = vec2(-d.y, d.x);
 	vec2 q = xz - (flow + d * 0.23) * water_time;
 	// Short along the wind (crests across it), longer across it.
-	vec2 g = ripple_slope(vec2(dot(q, d) * 9.0, dot(q, c) * 4.0) + vec2(31.7, 3.3));
+	// Footprint along the wind, the finer axis (the cross-wind octaves fade a little early).
+	float g_hidden;
+	vec2 g = ripple_slope_fp(vec2(dot(q, d) * 9.0, dot(q, c) * 4.0) + vec2(31.7, 3.3), footprint * 9.0, g_hidden);
 	// ripple_slope's rms is about 0.35 per axis: scale it to the Cox-Munk rms.
-	return (d * g.x + c * g.y * 0.6) * (sqrt(var) * wind_ripple_strength / 0.35);
+	float k = sqrt(var) * wind_ripple_strength / 0.35;
+	// The faded wavelets' slope variance (both axes; the cross-wind one at 0.6 squared): far water reads the gusts
+	// as rougher, duller patches, the cat's paws seen from a height.
+	r_hidden = k * k * g_hidden * 0.68;
+	return (d * g.x + c * g.y * 0.6) * k;
 #else
 	return vec2(0.0);
 #endif
@@ -454,11 +482,6 @@ void fragment() {
 		ALPHA_SCISSOR_THRESHOLD = 0.5;
 	} else {
 #endif
-	// Surface-gradient blend of the two phases, renormalised so the crossover
-	// doesn't flatten the ripples (phase B is shifted half a tile, so the two are
-	// close to independent).
-	vec2 slope = (ripple_slope(p - o_a * ripple_scale) * w + ripple_slope(p - o_b * ripple_scale + vec2(13.1, 7.7)) * (1.0 - w))
-			/ sqrt(w * w + (1.0 - w) * (1.0 - w));
 	// The pixel's footprint on the water (m). The path tracer's is its ray cone's: drawing every octave there left the
 	// ripples finer than a pixel to the samples, a speckle of sky and bank glints over distant water that raster
 	// filters into the roughness (Toksvig; the hidden slope variance below).
@@ -479,14 +502,26 @@ void fragment() {
 	float footprint = (ortho ? 1.0 : eye_d) * pix / max(abs(dot(eye_dir, normalize(v_normal))), 0.15);
 	float foam_fp = footprint;
 #endif
-	float ripple_hidden = 0.0;
+	float ripple_hidden;
+	vec2 slope;
+	{
+		// Surface-gradient blend of the two phases, renormalised so the crossover
+		// doesn't flatten the ripples (phase B is shifted half a tile, so the two are
+		// close to independent).
+		float h_a;
+		float h_b;
+		vec2 s_a = ripple_slope_fp(p - o_a * ripple_scale, footprint * ripple_scale, h_a);
+		vec2 s_b = ripple_slope_fp(p - o_b * ripple_scale + vec2(13.1, 7.7), footprint * ripple_scale, h_b);
+		slope = (s_a * w + s_b * (1.0 - w)) / sqrt(w * w + (1.0 - w) * (1.0 - w));
+		ripple_hidden = h_a * w + h_b * (1.0 - w);
+	}
 	if (ripple_detail > 0.0) {
 		float h_a;
 		float h_b;
 		vec2 d_a = ripple_detail_slope(p - o_a * ripple_scale, footprint, h_a);
 		vec2 d_b = ripple_detail_slope(p - o_b * ripple_scale + vec2(13.1, 7.7), footprint, h_b);
 		slope += ripple_detail * (d_a * w + d_b * (1.0 - w)) / sqrt(w * w + (1.0 - w) * (1.0 - w));
-		ripple_hidden = ripple_detail * ripple_detail * (h_a * w + h_b * (1.0 - w));
+		ripple_hidden += ripple_detail * ripple_detail * (h_a * w + h_b * (1.0 - w));
 	}
 	float speed = length(flow);
 	float depth = v_info.r * 4.0 - 1.0;
@@ -504,7 +539,12 @@ void fragment() {
 	float ripple_amp = (ripple_strength + ripple_speed_strength * speed) * smoothstep(0.0, 0.15, depth);
 	slope *= ripple_amp;
 	ripple_hidden *= ripple_amp * ripple_amp;
-	slope += river_wind_slope(v_world.xz, flow) * smoothstep(0.0, 0.15, depth);
+	{
+		float wind_hidden;
+		float calm = smoothstep(0.0, 0.15, depth);
+		slope += river_wind_slope(v_world.xz, flow, footprint, wind_hidden) * calm;
+		ripple_hidden += wind_hidden * calm * calm;
+	}
 	vec3 n_mesh = normalize(v_normal);
 	if (n_mesh.y < 0.0) {
 		n_mesh = -n_mesh;
