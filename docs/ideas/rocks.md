@@ -1751,8 +1751,19 @@ is one-sided with no thickness, so a body whose middle starts under it falls thr
   of its chunk points starts in the ground (up to 8 passes). Clearing only the chunks' middles was not enough: the
   ground stood up into the intact hull, and a 247 t piece started under it when the block broke. Cost: a big kit
   block set deep in a convex spur starts well off the face. The 1462 t block on the bench world started about 14 m
-  out. The better fix is a socket: cut the block's box out of the ground collision where it sat (as cave mouths cut
-  holes), so it can fall from where it lay.
+  out. The better fix is a socket, so the block can fall from where it lay.
+- **Sockets (2 Dec, Paulo's pick).** A loosed block now starts at its seat. A static concave shape on its own physics
+  layer (30) is built from the ground round the block, from a grid at a twenty-fourth of its reach (15 to 50 cm) out
+  to a margin. Where the block's lowest surface lies under the ground, the grid takes that surface, 2 cm lower. While
+  seated, the block collides only with this socket, which acts as the ground with the block's own seat cut into it.
+  Each piece goes back to the world's collision on the first physics step where none of its points is under the
+  ground. When every piece has gone back, the socket is freed. A block too big to grid (over 400,000 samples) is
+  still moved out as before. The drawn ground keeps no scar: the seat was always under the drawn surface.
+  Rockfall now only looses blocks whose middle stands out of the face. A block with its middle in the hill has no
+  open face to leave by: it slides or topples only where the face below it is open (Hoek and Bray 1981, kinematic
+  analysis). The bench's first socket run picked a 1462 t block whose middle was 5 m inside the hill. It settled and
+  broke in its seat. With the rule, the bench looses a 454 t block: 3.4 m down, 2.6 m out, 10 pieces, none through
+  the ground, and the pieces still in the seat stay in it.
 - **Bench.**
   - Now runs on PhysX, like the other benches.
   - The fall's "under the ground" count uses each piece's centre; the transform origin is the shared mesh origin.
