@@ -5,6 +5,8 @@ extends Node3D
 # godot --path docs/bench/grass --rendering-driver vulkan -- [options]
 #   --test           checks, print PASS/FAIL, quit
 #   --raster         raster only (default path traced)
+#   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
+#                    --taa, --spp, --frames, --out (e.g. a raster and a path traced pair); the scene args stay on the command line
 #   --spp=N          path tracing samples (default 16)
 #   --wind=x,z       fallback wind in m/s (default 3,1); 0,0 for still grass
 #   --weather        a WeatherMap3D drives the wind instead
@@ -234,6 +236,15 @@ var terrain_mat := false
 var far_cover := false # --far-cover
 var notex := false
 var t_frames := 0
+# --shots=FILE: several pictures of one built scene in one launch. Each non-empty line of FILE (# a comment) holds one
+# shot's render arguments (GRASS_SHOT_KEYS), e.g. "--raster --taa --frames=40 --out=a.png" then "--frames=20
+# --spp=64 --out=a_pt.png": the scene is built once from the command line, each later shot draws --frames more frames
+# (path traced: and then until no surface waits) and saves. A key a line leaves out takes the command line's value.
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out"]
+var _shots: Array = []
+var _shot_i := 0
+var _shot_cmd := {} # the render arguments as the command line gave them
+var _shot_env: Environment
 var under: GrassField3D
 var cover: VegetationField3D
 var far_match := false
@@ -497,6 +508,11 @@ func _ready() -> void:
 			wind = Vector2(float(p[0]), float(p[1]))
 	if not clip.is_empty() and _relaunch_fixed_fps(30):
 		return
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--shots="):
+			if not _load_shots(a.substr(8)):
+				get_tree().quit(2)
+				return
 	if season_day > 0:
 		season_map = WeatherMap3D.new()
 		season_map.name = "Season"
@@ -907,6 +923,7 @@ void fragment() {
 	if deer_wood < 0.0: # The deer wood's view looks away from the pond: no lake plane to the horizon.
 		add_child(water)
 	var env := Environment.new()
+	_shot_env = env
 	# A sky, not a flat colour: raster ambient and path traced sky light then come from the same place.
 	var sky := Sky.new()
 	var psm := ProceduralSkyMaterial.new()
@@ -4225,7 +4242,9 @@ func _process(dt: float) -> void:
 	set_process(false)
 	if t_frames > 0:
 		var blades := grass.get_blade_count() + (under.get_blade_count() if under else 0)
-		print("GRASS_FRAME_MS %.1f blades=%d" % [(Time.get_ticks_usec() - t_frames) / 30000.0, blades])
+		# Over the frames since the clock started: path traced, that runs on past --frames until every surface is ready.
+		var timed := maxi(n - (frames - 30), 1)
+		print("GRASS_FRAME_MS %.1f blades=%d (over %d frames)" % [(Time.get_ticks_usec() - t_frames) / (1000.0 * timed), blades, timed])
 	if far_grass > 0:
 		print("GRASS_FAR_RINGS %s: ring blades %d in %d tiles, last build %.1f ms, shell columns %d in %d tiles, near blades %d, memory +%.1f MB, primitives %d, draw calls %d" % [
 			["", "on", "off", "rings"][far_grass], grass.get_ring_blade_count(), grass.get_ring_tile_count(), grass.get_ring_build_msec(), grass.get_shell_column_count(), grass.get_shell_tile_count(), grass.get_blade_count(),
@@ -4280,7 +4299,9 @@ func _process(dt: float) -> void:
 			for i in 30:
 				await RenderingServer.frame_post_draw
 			get_viewport().get_texture().get_image().save_png(out.get_basename() + "_nofibre.png")
-
+	if _shot_i + 1 < _shots.size():
+		_next_shot()
+		return
 	get_tree().quit()
 
 
@@ -4372,3 +4393,57 @@ func _no_view_facing() -> void:
 func _hide_under() -> void:
 	if under:
 		under.visible = false
+
+
+func _load_shots(p_path: String) -> bool:
+	var f := FileAccess.open(p_path, FileAccess.READ)
+	if f == null:
+		push_error("--shots: cannot open %s" % p_path)
+		return false
+	if test or far_match or not clip.is_empty():
+		push_error("--shots: not with --test, --far-match or --clip (one-run features)")
+		return false
+	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out}
+	var ln := 0
+	while not f.eof_reached():
+		var line := f.get_line().strip_edges()
+		ln += 1
+		if line == "" or line.begins_with("#"):
+			continue
+		var shot := {}
+		for tok in line.split(" ", false):
+			var kv := tok.trim_prefix("--").split("=", true, 1)
+			if not tok.begins_with("--") or not GRASS_SHOT_KEYS.has(kv[0]):
+				push_error("--shots: %s line %d: '%s' is not a shot key (%s); scene arguments go on the command line, one launch per scene" % [p_path, ln, tok, ", ".join(GRASS_SHOT_KEYS)])
+				return false
+			shot[kv[0]] = kv[1] if kv.size() > 1 else "1"
+		if not shot.has("out") and out.is_empty():
+			push_error("--shots: %s line %d needs --out" % [p_path, ln])
+			return false
+		_shots.append(shot)
+	if _shots.is_empty():
+		push_error("--shots: no shots in %s" % p_path)
+		return false
+	_apply_shot(_shots[0], 0)
+	print("GRASS_SHOTS %d from %s" % [_shots.size(), p_path])
+	return true
+
+
+# A shot's render arguments over the command line's. p_from: the frame the shot's --frames count from.
+func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
+	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
+	get_viewport().use_taa = p_shot.has("taa") or bool(_shot_cmd["taa"])
+	spp = int(p_shot.get("spp", _shot_cmd["spp"]))
+	frames = p_from + int(p_shot.get("frames", _shot_cmd["frames"]))
+	out = String(p_shot.get("out", _shot_cmd["out"]))
+
+
+func _next_shot() -> void:
+	_shot_i += 1
+	_apply_shot(_shots[_shot_i], n)
+	if _shot_env != null:
+		_shot_env.pathtracing_enabled = not raster
+		_shot_env.pathtracing_samples_per_pixel = spp
+	t_frames = 0
+	print("GRASS_SHOT %d of %d: %s" % [_shot_i + 1, _shots.size(), str(_shots[_shot_i])])
+	set_process(true)

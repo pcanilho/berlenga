@@ -10,6 +10,9 @@ extends Node3D
 #   --test            run the link checks, print PASS/FAIL/GAP, quit
 #   --out=path.png    render a view (path traced unless --raster)
 #   --raster          raster only (TAA + SMAA; --aa=0 without)
+#   --shots=FILE      several shots of one built world in one launch: each line of FILE holds one shot's --cam, --look,
+#                     --time, --raster, --frames, --out... (SHOT_KEYS, see _load_shots); the world args stay on the command line
+#   --frame-times     log each capture frame's milliseconds
 #   --prim-report     with --out: every mesh and MultiMesh ranked by the triangles it draws at its LOD (perf hunts)
 #   --spp=N           path tracing samples (default 16)
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
@@ -184,6 +187,12 @@ var slip_walk: PackedVector3Array # --view=slipface: the walk across the slip fa
 var sun: DirectionalLight3D
 var boulder_obstacles := PackedVector4Array() # (x, ground y, z, radius at the soil) for the plant fields
 var boulder_spot := Vector3.ZERO
+var _shots: Array = [] # --shots=FILE: each line's per-shot arguments (the first is merged into args at start)
+var _shot_base := {} # args before the first shot's were merged in
+var _weather_prop0 := {} # the WeatherMap3D properties any shot's --weather-props sets, as the bench built them
+var _sky_param0 := {} # the same for --sky-params
+var _cloud_cover0 := -1.0 # the weather's cloud cover before --cloud-cover (a shot without it goes back to this)
+var _rocks_center := Vector3.INF # where the stones were built round (shots far from it build there too)
 var global_overrides := {} # --global-param values, re-set each capture frame with --global-every
 var rocks: RockField3D # real rock geometry (rockfall, scree, glacial, river, shore, cliff); --rocks=off: grey stand-ins
 var cover_tex: ImageTexture
@@ -252,6 +261,9 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if args.has("shots") and not _load_shots():
+		get_tree().quit(2)
+		return
 	if args.has("no-draw"):
 		get_viewport().disable_3d = true
 	if args.has("clip") and _relaunch_fixed_fps(int(args.get("clip-fps", "24"))):
@@ -949,6 +961,7 @@ func _ready() -> void:
 			get_tree().quit()
 			return
 		var built := rocks.build_area(Rect2(rc.x - ra * 0.5, rc.z - ra * 0.5, ra, ra))
+		_rocks_center = rc
 		if args.has("dump-stones"):
 			# --dump-stones=x,z,r: every stone over 0.4 m within r m of (x, z), by layer, then quit (placement checks).
 			var dz := String(args["dump-stones"]).split(",")
@@ -1363,7 +1376,10 @@ func _ready() -> void:
 			_hide_mushrooms() # streamed tiles rebuilt since keep their mushrooms otherwise
 		if no_till_tex != null:
 			RenderingServer.global_shader_parameter_set("terrain_geology_map", no_till_tex.get_rid())
+		var tf := Time.get_ticks_msec()
 		await get_tree().process_frame
+		if args.has("frame-times"):
+			_log("capture frame %d: %d ms" % [i, Time.get_ticks_msec() - tf]) # --frame-times: each capture frame's time
 	if prints != null and prints.has_method("is_ripples_ready"):
 		# Wind ripples grow on the sand round the camera: wait for them, then about 2 s for the sand mask.
 		var rw := 0
@@ -1778,6 +1794,8 @@ func _ready() -> void:
 		for ch in wf.get_children(true):
 			if ch.name.begins_with("FallVeil") or ch.name.begins_with("FallMist"):
 				_log("  %s max density %.3f g/m3, size %s" % [ch.name, ch.get_max_density(), ch.size])
+	if _shots.size() > 1:
+		await _more_shots()
 	get_tree().quit(0)
 
 
@@ -2821,6 +2839,10 @@ func _generate() -> void:
 			_log("high lake marker %.0f m up the river from the %.0f m fall at %s" % [run, tall["height"], tall["top"]])
 			gen.generate()
 	_log("generate %d ms, grid %s, last change %.3f m, fan slots filled %d, sky occlusion %.0f ms" % [Time.get_ticks_msec() - t, gen.get_grid_size(), gen.get_last_change(), gen.get_last_slots_filled(), gen.get_last_sky_msec()])
+	if ClassDB.class_has_method("TerrainGenerator3D", "get_world_cache_stats"):
+		# Pieces read from the disk cache against computed and stored (a launch after the first with the same build
+		# and arguments should load nearly everything: issue 431).
+		_log("world cache after generate: %s" % str(TerrainGenerator3D.get_world_cache_stats()))
 	if gen.moraine_age > 0.0:
 		_log("moraines: %.0f m3 of debris" % gen.get_last_moraine_volume())
 	if gen.meander_age > 0.0:
@@ -3784,6 +3806,11 @@ func _build_weather() -> void:
 		# steps), so a single frame has no stipple that TAA would hide in play.
 		sky_mat.set("cloud_reprojection", false)
 		sky_mat.set("cloud_steps", int(args["cloud-still"]) if String(args["cloud-still"]).is_valid_int() else 256)
+	for sh in _shots:
+		for pair in String(sh.get("sky-params", "")).split(",", false):
+			var sn := pair.split(":")[0]
+			if not _sky_param0.has(sn):
+				_sky_param0[sn] = sky_mat.get_shader_parameter(sn)
 	if args.has("sky-params"):
 		# --sky-params=name:value,...: the sky's shader parameters, for A/B docs frames (e.g. cloud_light_grid_enabled:0).
 		for pair in String(args["sky-params"]).split(","):
@@ -4252,6 +4279,7 @@ func _weather_settings() -> void:
 	weather.haze_visibility = float(args.get("haze-visibility", "40"))
 	if args.has("dew-frost"):
 		weather.set("dew_and_frost", args["dew-frost"] != "0") # --dew-frost=0: no dew or hoarfrost (a docs pair)
+	_cloud_cover0 = weather.cloud_cover
 	if args.has("cloud-cover"):
 		weather.cloud_cover = float(args["cloud-cover"])
 	# --high-cover=C, --mid-cover=C: the cirrus and the mid (altocumulus) layers' cover.
@@ -4306,6 +4334,12 @@ func _weather_settings() -> void:
 			var tk := float(tp[4]) if tp.size() > 4 else 2100.0
 			weather.add_town_light(Vector3(tx, height_at(tx, tz), tz), float(tp[2]), float(tp[3]), tk)
 			_log("town light at (%.0f, %.0f) r %s m, %s lm, %.0f K" % [tx, tz, tp[2], tp[3], tk])
+	for sh in _shots:
+		# The bench's own values of every property a --shots line sets: a later shot without it goes back to them.
+		for kv in String(sh.get("weather-props", "")).split(",", false):
+			var pn := kv.split(":")[0]
+			if not _weather_prop0.has(pn):
+				_weather_prop0[pn] = weather.get(pn)
 	if args.has("weather-props"):
 		# --weather-props=name:value[,name:value...]: any WeatherMap3D property (cloud_scale, cloud_density...).
 		for kv in String(args["weather-props"]).split(",", false):
@@ -4374,6 +4408,8 @@ func _run_weather() -> void:
 		weather.snap_to_settings()
 		weather.advance(float(args.get("dry-hours", "1")) * 3600.0)
 	_log("weather + snow %.0f h in %d ms" % [hours, Time.get_ticks_msec() - t])
+	if ClassDB.class_has_method("TerrainGenerator3D", "get_world_cache_stats"):
+		_log("world cache after setup: %s" % str(TerrainGenerator3D.get_world_cache_stats()))
 	# Snowfall beyond the particle box is haze: SnowFall3D pushes it into the weather map's precipitation
 	# extinction, which the volumetric fog reads; nothing is wired here.
 
@@ -6049,6 +6085,15 @@ func _build_camera() -> void:
 		_:
 			cam.position = Vector3(300, 520, coast_z + 900.0)
 			cam.look_at(Vector3(-100, 250, -700))
+	_aim_from_args()
+	for g in sward:
+		g.update_at(cam.global_position)
+	if sward.is_empty():
+		grass.update_at(cam.global_position)
+
+
+# --cam/--look (and --pitch/--heading): the fixed shot's camera. Shared by the first shot and each --shots line.
+func _aim_from_args() -> void:
 	if args.has("cam") and args.has("look"):
 		# A fixed shot for before/after pairs: --cam=x,y,z --look=x,y,z (y of either below 0: that far above the ground;
 		# the camera's above the sea where the ground is under water).
@@ -6085,10 +6130,6 @@ func _build_camera() -> void:
 			hf = Vector3(sin(hd), 0.0, -cos(hd))
 		var pr := deg_to_rad(float(args["pitch"]))
 		cam.look_at(cam.global_position + hf * cos(pr) + Vector3.UP * sin(pr))
-	for g in sward:
-		g.update_at(cam.global_position)
-	if sward.is_empty():
-		grass.update_at(cam.global_position)
 
 
 # Herbs, flowers and waterside plants from PlantGenerator, streamed round the camera on the world's data map
@@ -10916,3 +10957,192 @@ func _rockfall_cam() -> void:
 	if args.get("rockfall-freeze", "1") != "0":
 		PhysicsServer3D.set_active(false)
 	_log("rockfall: %d physics steps run, physics %s" % [steps, "frozen" if args.get("rockfall-freeze", "1") != "0" else "running"])
+
+
+# --shots=FILE: several pictures of one built world in one launch. Each non-empty line of FILE (# starts a comment)
+# holds one shot's arguments, e.g.
+#   --cam=200,-150,700 --look=-300,-20,-1800 --time=15 --taa --raster --frames=48 --out=heroes/hero_aerial.png
+#   --cam=200,-150,700 --look=-300,-20,-1800 --time=9.5 --frames=512 --out=pt/pt_hero.png
+# The world (layout, trees, month, scans, weather kind...) comes from the command line and is built once round the
+# first shot. A line may hold only the keys in SHOT_KEYS; a key a line leaves out takes the command line's value,
+# else the bench default (so --raster belongs on the lines, not the command line, when some shots are path traced).
+# Each later shot moves the camera, re-sets the light and sky, waits for every stream round the new camera
+# (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
+const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
+		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max"]
+# One-run features that do not repeat per shot: refused with --shots.
+const SHOT_CLASH := ["clip", "pt-pair", "water-ab", "hide-seq", "rockfall", "final-res", "view", "face-sun", "face-away"]
+
+
+func _load_shots() -> bool:
+	var path := String(args["shots"])
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		push_error("--shots: cannot open %s" % path)
+		return false
+	for k in SHOT_CLASH:
+		if args.has(k):
+			push_error("--shots: --%s is a one-run feature; give it its own launch" % k)
+			return false
+	var n := 0
+	while not f.eof_reached():
+		var line := f.get_line().strip_edges()
+		n += 1
+		if line == "" or line.begins_with("#"):
+			continue
+		var shot := {}
+		for tok in line.split(" ", false):
+			if not tok.begins_with("--"):
+				push_error("--shots: %s line %d: '%s' is not an --argument" % [path, n, tok])
+				return false
+			var kv := tok.trim_prefix("--").split("=", true, 1)
+			if not SHOT_KEYS.has(kv[0]):
+				push_error("--shots: %s line %d: --%s shapes the world, not the shot; put it on the command line (one launch per world). Shot keys: %s" % [path, n, kv[0], ", ".join(SHOT_KEYS)])
+				return false
+			shot[kv[0]] = kv[1] if kv.size() > 1 else "1"
+		for need in ["cam", "look", "out"]:
+			if not shot.has(need) and not args.has(need):
+				push_error("--shots: %s line %d needs --%s" % [path, n, need])
+				return false
+		_shots.append(shot)
+	if _shots.is_empty():
+		push_error("--shots: no shots in %s" % path)
+		return false
+	_shot_base = args.duplicate()
+	args.merge(_shots[0], true)
+	_log("shots: %d from %s; shot 1: %s" % [_shots.size(), path, str(_shots[0])])
+	return true
+
+
+func _more_shots() -> void:
+	for si in range(1, _shots.size()):
+		var t0 := Time.get_ticks_msec()
+		args = _shot_base.duplicate()
+		args.merge(_shots[si], true)
+		_log("shot %d of %d: %s" % [si + 1, _shots.size(), str(_shots[si])])
+		await _shot_setup()
+		_log("shot %d set up in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
+		await _shot_capture()
+		_log("shot %d done in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
+
+
+# The shot's camera, light, sky and render mode, then every stream round the new camera.
+func _shot_setup() -> void:
+	if clock != null:
+		var stand_view := args.has("stand-in") or (args.has("meadow-eye") and not args.has("hay"))
+		clock.time_of_day = float(args.get("time", "12.5" if stand_view else "16.5"))
+	cam.fov = float(args.get("fov", "55"))
+	_aim_from_args()
+	for g in sward:
+		g.update_at(cam.global_position)
+	if sward.is_empty() and grass != null:
+		grass.update_at(cam.global_position)
+	if weather != null:
+		weather.cloud_cover = float(args["cloud-cover"]) if args.has("cloud-cover") else _cloud_cover0
+		for pn in _weather_prop0:
+			weather.set(pn, _weather_prop0[pn])
+		for kv in String(args.get("weather-props", "")).split(",", false):
+			var pv := kv.split(":")
+			weather.set(pv[0], str_to_var(pv[1]))
+		weather.snap_to_settings()
+	if sky_mat != null:
+		for sn in _sky_param0:
+			sky_mat.set_shader_parameter(sn, _sky_param0[sn])
+		for pair in String(args.get("sky-params", "")).split(",", false):
+			var nv := pair.split(":")
+			sky_mat.set_shader_parameter(nv[0], float(nv[1]))
+	var raster := args.has("raster")
+	var aa: bool = raster and args.get("aa", "1") != "0"
+	env.pathtracing_enabled = not raster
+	env.pathtracing_samples_per_pixel = int(args.get("spp", "16"))
+	get_viewport().use_taa = aa or args.has("taa")
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA if aa else Viewport.SCREEN_SPACE_AA_DISABLED
+	var cp := cam.global_position
+	if rocks != null:
+		var ra := float(args.get("rocks-area", "1200"))
+		if not _rocks_center.is_finite() or Vector2(cp.x - _rocks_center.x, cp.z - _rocks_center.z).length() > ra * 0.25:
+			var rb := Time.get_ticks_msec()
+			var built := rocks.build_area(Rect2(cp.x - ra * 0.5, cp.z - ra * 0.5, ra, ra))
+			_rocks_center = cp
+			_log("shot: stones built round the camera, %d cells in %d ms" % [built, Time.get_ticks_msec() - rb])
+	if veg != null and veg.streaming:
+		await _forest_settle()
+	var sw := 0
+	get_viewport().disable_3d = true
+	var tw := Time.get_ticks_msec()
+	# A camera that jumped rebuilds the far shell and far trees under the stream's per-frame budget (only the first
+	# build after load ignores it): a still waits anyway, so let each frame place for longer.
+	var cover_budget: float = cover.stream_budget_msec if cover != null else 0.0
+	if cover != null:
+		cover.stream_budget_msec = 500.0
+	while cover != null and not cover.is_stream_idle() and sw < 1200:
+		await get_tree().process_frame
+		sw += 1
+		if sw % 50 == 0:
+			_log("shot: cover settle %d frames, %d s, %s" % [sw, (Time.get_ticks_msec() - tw) / 1000, str(cover.get_stream_stats())])
+	if cover != null:
+		cover.stream_budget_msec = cover_budget
+	# The far grass colours bake again when the sun has moved (only layers with the bake on: see the first shot).
+	var layers_bake: Array = sward if not sward.is_empty() else ([grass] if grass != null else [])
+	var bw := 0
+	var far_wait := int(args.get("far-wait", "900"))
+	while bw < far_wait:
+		var done := cover == null or cover.is_stream_idle()
+		for g in layers_bake:
+			if g.has_method("is_far_color_baked") and not g.is_far_color_baked() and (not g.has_method("is_far_bake") or g.is_far_bake()):
+				done = false
+		if done:
+			break
+		await get_tree().process_frame
+		bw += 1
+	var waited := 0
+	while snow != null and snow.has_method("is_updating") and snow.is_updating() and waited < 600:
+		await get_tree().process_frame
+		waited += 1
+	get_viewport().disable_3d = false
+	_log("shot: cover settled in %d frames, far colours in %d, snow in %d" % [sw, bw, waited])
+	if landscape != null:
+		landscape.load_all_heights()
+		landscape.update_lods_from_camera()
+		_mem_log("shot after update_lods_from_camera")
+
+
+# The capture as the first shot draws it: path tracer surfaces, the frames, the tracer and near trees ready, then save.
+func _shot_capture() -> void:
+	var frames := int(args.get("frames", "160" if args.has("raster") else "40"))
+	if not args.has("raster"):
+		var pt_waited := 0
+		while pt_waited < int(args.get("pt-wait-max", "400")) and get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_PENDING_SURFACES) > 0:
+			await RenderingServer.frame_post_draw
+			pt_waited += 1
+		_log("path tracer: surfaces ready after %d frames (%d pending)" % [pt_waited, get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_PENDING_SURFACES)])
+	for i in frames:
+		if args.has("global-every"):
+			for gk in global_overrides:
+				RenderingServer.global_shader_parameter_set(gk, global_overrides[gk])
+		if args.get("mushrooms", "") == "off" and i % 20 == 0:
+			_hide_mushrooms()
+		if no_till_tex != null:
+			RenderingServer.global_shader_parameter_set("terrain_geology_map", no_till_tex.get_rid())
+		var tf := Time.get_ticks_msec()
+		await get_tree().process_frame
+		if args.has("frame-times"):
+			_log("capture frame %d: %d ms" % [i, Time.get_ticks_msec() - tf])
+	if env.pathtracing_enabled:
+		var w := 0
+		while RenderingServer.has_method("is_pathtracing_ready") and w < 400 and not RenderingServer.call("is_pathtracing_ready"):
+			await get_tree().process_frame
+			w += 1
+		for i in int(args.get("spp-frames", "4")):
+			await get_tree().process_frame
+	if _tree_gen != null and _tree_gen.has_method("get_near_builds"):
+		var nb := 0
+		while nb < 3600 and (int(_tree_gen.call("get_near_builds")) > 0 or (veg != null and veg.has_method("get_near_waiting") and int(veg.call("get_near_waiting")) > 0)):
+			await get_tree().process_frame
+			nb += 1
+		if nb > 0:
+			_log("near tree meshes: waited %d frames" % nb)
+	await RenderingServer.frame_post_draw
+	var out: String = args["out"]
+	get_viewport().get_texture().get_image().save_png(out)
+	_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
