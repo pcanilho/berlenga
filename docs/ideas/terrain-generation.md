@@ -1907,10 +1907,19 @@ meandered or braided reach, once the rivers are routed:
   gravel-bed rivers (Parker, Wilcock, Paola, Dietrich and Pitlick 2007, JGR 112, F04005, eqs. 10a-b: B~ = 4.63
   Q^0.0667, H~ = 0.382; 72 reaches, 5-280 m wide, 0.25-7 m deep). The Q^0.067 factor needs the bed's median grain,
   which the generator does not carry: left out (it is 1.5 to 2.5 over their data), so these channels are on the
-  deep side. No shallower than their shallowest reach, 0.25 m.
-- Bed: the ground less the depth, never rising downstream (cut through a bump down to the bed above less 1e-4 a
-  metre); the mean-flow surface 0.6 of the depth over it (as on the meandered reaches), never rising either, and in
-  the last reach to the sea or a lake no lower than that water. The rivers' points stand on that surface.
+  deep side. Their reaches are 5 m wide and up; brooks keep the same ratio (centimetres deep), outside their data.
+- Bed: the closest never-rising profile to the ground less the depth (pool adjacent violators, as the braidplains'
+  stage), falling at least 1e-4 a metre: a bump is cut through by half its height and the pit behind it half filled
+  (a pool behind a sill). The first version cut every bump down to the bed above it, a canal metres deep between
+  steep walls in the valley and a black slot down a gorge.
+- Banks: where the bed runs under the ground's bankfull top, they lie back at no more than 35 degrees (gravel's angle
+  of repose; loose bank material stands at its repose).
+- Water: the mean-flow surface 0.6 of the depth over the bed (as on the meandered reaches), never rising, held 5 cm
+  under the banks, and in the last reach to the sea or a lake no lower than that water.
+- No meanders on the template's trunk, by the data: the solver's floor there falls 5 to 23 % (cells 64,64 to 58,89),
+  against Leopold and Wolman's (1957) meandering threshold S = 0.012 Q^-0.44, about 0.5 % for its flow. At those
+  gradients a channel is step-pool or cascade (Montgomery and Buffington 1997), straight, with no point bars. A
+  meandering floor needs a flatter valley (a graded floor or coastal plain in the scene).
 
 Floodplain relief for a river this size, looked up and skipped for want of data at this scale:
 
