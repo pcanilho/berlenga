@@ -1,0 +1,1 @@
+- Trees: stand-grown broadleaf crowns carry their measured leaf area, so stands of alder, birch and poplar no longer look see-through.
