@@ -5038,7 +5038,7 @@
     "systems"
    ],
    "note": "",
-   "what": "terrain detail and collision stay loaded round extra viewers, such as a second camera, a fast-travel destination or a vehicle out of view, by priority and with lead time.",
+   "what": "terrain detail, collision and PhysX static bodies stay loaded round extra viewers, such as a second camera, a fast-travel destination or a vehicle out of view, by priority and with lead time.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Ground"
@@ -5262,6 +5262,26 @@
    "settings": [],
    "note": "Place Setup in the 3D toolbar, with a plant field selected",
    "what": "gives the field a ready-made setup, such as the bamboo meadow, with its species, surveyed mix and the shared systems' settings; click the ground to drop it inside an outline, Esc or right-click cancels, one undo puts it back. Grove anchor discs show on the ground with handles to move and size them. The setups are on [Vegetation]({{< relref \"vegetation#ready-made-setups\" >}}).",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "World Map",
+   "settings": [],
+   "note": "bottom panel",
+   "what": "the whole world from above in layers: relief, rivers, water, geology, sediment, biome maps and the map being painted. Double-click moves the 3D view there; with Paint Mask on, strokes on the map paint and undo as in 3D.",
+   "page": "level-design",
+   "title": "Level design",
+   "topic": "Editor tools"
+  },
+  {
+   "name": "Shot list",
+   "settings": [
+    "ShotList"
+   ],
+   "note": "",
+   "what": "named camera shots on an `AnimationPlayer`, added from the editor view (Add Shot, Add Key) and rendered by name with Movie Maker at the `--resolution` size, raster or as a raster and path-traced pair.",
    "page": "level-design",
    "title": "Level design",
    "topic": "Editor tools"
