@@ -1343,3 +1343,25 @@ boxes where slots had not filled in (the light rectangles by the sun in the bamb
 render mode's last entry with its comma, and the scattering model's quarter pass is added after
 `render_mode use_half_res_pass` either way. Sky bench, raster, low sun behind a stratocumulus deck: edge
 high-pass 4.94 before, 2.34 after (2x supersampling had given 2.71); the path-traced frame matches.
+
+## Fibrous low decks, the clip's look (3 Dec 2026; research only, waits on Paulo's card)
+
+The bamboo clip's sky against ours (frame 330, sky patch): fine detail energy at 1 to 2 px is 0.0096 in the clip
+and 0.0145 in ours, and both have streaks along a similar direction (structure-tensor anisotropy about 2). So the
+detail is not missing. What differs is its character: the clip's deck breaks into soft streaks drawn along the wind,
+ours into lumpy, bright-rimmed bodies.
+
+- Today the wind stretch (`wind_stretch()`, cloud_wind_stretch) stretches the cover and shape noise only. The
+  Curly-Alligator wisps (Nubis 2017; Schneider, "Nubis: Authoring Real-Time Volumetric Cloudscapes with the Decima
+  Engine", SIGGRAPH Advances 2017) are read unstretched in low cloud. Only the cirrus sheet reads them stretched
+  (8:1 along the wind).
+- Measured at stratocumulus top (Malinowski et al. 2013, "Physics of Stratocumulus Top (POST)", ACP 13, 12171):
+  - The entrainment interfacial layer is a few metres to tens of metres deep: 12 and 18 m in TO10, 67 and 127 m in
+    TO13 (Sect. 4.1).
+  - Shear across it is about 4 m/s per 30 m, or 0.133 1/s (Sect. 3.1).
+  - Temperature filaments are about 20 cm wide (Sect. 3.3).
+  - The paper gives no along-wind to across-wind ratio for filaments or holes.
+- Candidate: read the low deck's wisp channels in the same stretched frame as its shape, with the stretch set by
+  the shear across the layer times a filament's life (a passive line sheared at rate S for time t lengthens by
+  about S t). Neither a measured filament lifetime at deck edges nor a measured aspect ratio has been found yet,
+  so no number goes in until one is.
