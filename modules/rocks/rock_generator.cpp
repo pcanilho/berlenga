@@ -3886,7 +3886,7 @@ void fragment() {
 	// is drawn as that surface: snow, with the ground's normal, its top edge ragged by a few centimetres and drifted
 	// higher on the faces turned up, where the snow settles against a stone.
 	if (snow > 0.0 && ground_above < 1e5) {
-		float depth = snow_pack_at(v_world).x * snow * snow_subgrid(v_world);
+		float depth = snow_pack_at(v_world).x * snow * snow_subgrid(v_world, snow_map_cell_at(v_world));
 		if (depth > 0.005) {
 			float edge = (ground_above - depth) / max(0.15 * depth, 0.02) + 1.5 * (rk_fbm3(mp * 3.1 + 41.0) - 0.5) - 0.6 * clamp(wn.y, 0.0, 1.0);
 			float bury = 1.0 - smoothstep(-0.6, 0.6, edge);
