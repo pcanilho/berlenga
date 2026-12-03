@@ -1064,7 +1064,8 @@ func _ready() -> void:
 		for g in layers_bake:
 			if bw >= far_wait:
 				break
-			if g.has_method("is_far_color_baked") and not g.is_far_color_baked():
+			# A layer with its bake off (--far-bake=0) never bakes: waiting on it cost the full 900 frames.
+			if g.has_method("is_far_color_baked") and not g.is_far_color_baked() and (not g.has_method("is_far_bake") or g.is_far_bake()):
 				done = false
 		if done:
 			break
