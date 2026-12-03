@@ -63,8 +63,6 @@ func _knob(name: String, value: String) -> void:
 	match name:
 		"wind":
 			$Weather.wind_speed = float(value)
-		"sea_level":
-			$Terrain.sea_level = float(value)
 		"exposure":
 			var e := value.split(",")
 			exposure_knob = Vector2(float(e[0]), float(e[1]))
