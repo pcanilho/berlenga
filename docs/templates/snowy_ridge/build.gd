@@ -91,12 +91,11 @@ func _init() -> void:
 	_own(root, ground)
 	ground.source = NodePath("../Terrain")
 
-	# Granite outcrops, boulders and scree from the generated ground, built once round the hero view.
+	# Granite outcrops, boulders and scree from the generated ground, streamed round the camera.
 	var rocks := RockField3D.new()
 	rocks.name = "Rocks"
 	rocks.rock_type = RockGenerator.ROCK_GRANITE
 	rocks.ground_material = ground_mat
-	rocks.streaming = false
 	rocks.live_rockfall = false
 	rocks.rockfall_dust = false
 	_own(root, rocks)
