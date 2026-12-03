@@ -1,7 +1,9 @@
 name: Release (editor builds)
 
 # Builds the Windows, macOS and Linux editors and the Windows and Linux export templates from main
-# and publishes them as the latest release.
+# and publishes them as the latest release. Windows, Linux, the templates and the GDExtension API
+# are also built with precision=double (Large World Coordinates) as extra "-double" downloads;
+# single precision stays the default. A failed double build only leaves the double downloads out.
 # Another branch or commit can be built on demand; its zips stay workflow artifacts.
 # Runs on demand, and every Monday when main has moved since the last release.
 on:
@@ -102,11 +104,23 @@ jobs:
       contents: read
     needs: check
     if: needs.check.outputs.publish == 'true'
+    name: windows${{ matrix.precision == 'double' && ' (double)' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Build-only test runs build single precision only.
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
+    # A failed double build leaves the double zip out; it never holds up the release.
+    continue-on-error: ${{ matrix.precision == 'double' }}
     runs-on: windows-latest
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
       SHORT: ${{ needs.check.outputs.short }}
+      # upstream's names: precision=double builds godot.<platform>.<target>.double.<arch>
+      PRECISION: ${{ matrix.precision }}
+      BIN_SUFFIX: ${{ matrix.precision == 'double' && '.double' || '' }}
+      NAME_TAG: ${{ matrix.precision == 'double' && '-double' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -118,8 +132,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-windows-editor|${{ needs.check.outputs.sha }}
-          restore-keys: release-windows-editor|
+          key: release-windows-editor-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+          restore-keys: release-windows-editor-${{ matrix.precision }}|
 
       - name: Setup Python and SCons
         uses: ./.github/actions/godot-deps
@@ -129,36 +143,39 @@ jobs:
 
       - name: Build
         shell: bash
-        run: scons platform=windows target=editor optimize=speed lto=none debug_symbols=no accesskit=no d3d12=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+        run: scons platform=windows target=editor precision=$PRECISION optimize=speed lto=none debug_symbols=no accesskit=no d3d12=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-windows-editor|${{ needs.check.outputs.sha }}
+          key: release-windows-editor-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
         continue-on-error: true
 
       - name: Package
         shell: pwsh
         run: |
           $short = $env:SHORT
+          $tag = $env:NAME_TAG
+          $exe = "godot.windows.editor$($env:BIN_SUFFIX).x86_64.exe"
+          $con = "godot.windows.editor$($env:BIN_SUFFIX).x86_64.console.exe"
           New-Item -ItemType Directory -Force pkg | Out-Null
-          Copy-Item bin/godot.windows.editor.x86_64.exe, bin/godot.windows.editor.x86_64.console.exe, LICENSE.txt, COPYRIGHT.txt pkg/
+          Copy-Item "bin/$exe", "bin/$con", LICENSE.txt, COPYRIGHT.txt pkg/
           # PhysX module runtime libraries (Blast, Flow), copied next to the editor by the module's SCsub.
           Get-ChildItem bin -Filter *.dll | Copy-Item -Destination pkg/
-          Compress-Archive -Path pkg/* -DestinationPath "berlenga-windows-x86_64-$short.zip"
-          $editor = (Get-FileHash bin/godot.windows.editor.x86_64.exe -Algorithm SHA256).Hash
-          $console = (Get-FileHash bin/godot.windows.editor.x86_64.console.exe -Algorithm SHA256).Hash
-          "- godot.windows.editor.x86_64.exe: $editor`n- godot.windows.editor.x86_64.console.exe: $console" | Set-Content hashes-windows.md
+          Compress-Archive -Path pkg/* -DestinationPath "berlenga-windows-x86_64$tag-$short.zip"
+          $editor = (Get-FileHash "bin/$exe" -Algorithm SHA256).Hash
+          $console = (Get-FileHash "bin/$con" -Algorithm SHA256).Hash
+          "- ${exe}: $editor`n- ${con}: $console" | Set-Content "hashes-windows$tag.md"
 
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows
+          name: windows${{ matrix.precision == 'double' && '-double' || '' }}
           path: |
             berlenga-windows-*.zip
-            hashes-windows.md
+            hashes-windows*.md
 
   macos:
     permissions:
@@ -232,19 +249,26 @@ jobs:
       contents: read
     needs: check
     if: needs.check.outputs.publish == 'true'
+    name: linux (${{ matrix.arch }}${{ matrix.precision == 'double' && ', double' || '' }})
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, arm64]
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
         include:
           - arch: x86_64
             runner: ubuntu-22.04
           - arch: arm64
             runner: ubuntu-22.04-arm
+    continue-on-error: ${{ matrix.precision == 'double' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
       SHORT: ${{ needs.check.outputs.short }}
+      PRECISION: ${{ matrix.precision }}
+      BIN_SUFFIX: ${{ matrix.precision == 'double' && '.double' || '' }}
+      NAME_TAG: ${{ matrix.precision == 'double' && '-double' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -256,8 +280,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-linux-${{ matrix.arch }}-editor|${{ needs.check.outputs.sha }}
-          restore-keys: release-linux-${{ matrix.arch }}-editor|
+          key: release-linux-${{ matrix.arch }}-editor-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+          restore-keys: release-linux-${{ matrix.arch }}-editor-${{ matrix.precision }}|
 
       - name: Install build dependencies
         run: |
@@ -271,46 +295,47 @@ jobs:
         uses: ./.github/actions/physx-sdk
 
       - name: Build
-        run: scons platform=linuxbsd arch=${{ matrix.arch }} target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+        run: scons platform=linuxbsd arch=${{ matrix.arch }} target=editor precision=$PRECISION optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-linux-${{ matrix.arch }}-editor|${{ needs.check.outputs.sha }}
+          key: release-linux-${{ matrix.arch }}-editor-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
         continue-on-error: true
 
       - name: Package
         run: |
           short=$SHORT
-          bin=godot.linuxbsd.editor.${{ matrix.arch }}
+          bin=godot.linuxbsd.editor$BIN_SUFFIX.${{ matrix.arch }}
           strip bin/$bin
           mkdir pkg
           cp bin/$bin LICENSE.txt COPYRIGHT.txt pkg/
           # PhysX module runtime libraries (Blast, Flow), found through the editor's $ORIGIN rpath.
           cp bin/*.so pkg/ 2>/dev/null || true
           chmod +x pkg/$bin
-          (cd pkg && zip -9 -r "../berlenga-linux-${{ matrix.arch }}-$short.zip" .)
-          echo "- $bin: $(sha256sum bin/$bin | cut -d' ' -f1)" > hashes-linux-${{ matrix.arch }}.md
+          (cd pkg && zip -9 -r "../berlenga-linux-${{ matrix.arch }}$NAME_TAG-$short.zip" .)
+          echo "- $bin: $(sha256sum bin/$bin | cut -d' ' -f1)" > hashes-linux-${{ matrix.arch }}$NAME_TAG.md
 
       - name: GDExtension API files
         # The API description godot-cpp and godot-rust build against, with every Berlenga class.
-        # Same on every platform, so one runner dumps it.
+        # Same on every platform, so one runner per precision dumps it (a double build's
+        # extension_api.json says "precision": "double", for godot-cpp precision=double).
         if: matrix.arch == 'x86_64'
         run: |
           short=$SHORT
           mkdir api && cd api
-          ../bin/godot.linuxbsd.editor.x86_64 --headless --dump-extension-api --dump-gdextension-interface
-          ../bin/godot.linuxbsd.editor.x86_64 --headless --dump-gdextension-interface-json
+          ../bin/godot.linuxbsd.editor$BIN_SUFFIX.x86_64 --headless --dump-extension-api --dump-gdextension-interface
+          ../bin/godot.linuxbsd.editor$BIN_SUFFIX.x86_64 --headless --dump-gdextension-interface-json
           ls extension_api.json gdextension_interface.h gdextension_interface.json
           python3 ../.github/scripts/extension_api_check.py extension_api.json || echo "::warning::extension_api.json has entries godot-rust rejects (see above)."
-          zip -9 "../berlenga-gdextension-api-$short.zip" extension_api.json gdextension_interface.h gdextension_interface.json
+          zip -9 "../berlenga-gdextension-api$NAME_TAG-$short.zip" extension_api.json gdextension_interface.h gdextension_interface.json
 
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-${{ matrix.arch }}
+          name: linux-${{ matrix.arch }}${{ matrix.precision == 'double' && '-double' || '' }}
           path: |
             berlenga-linux-*.zip
             berlenga-gdextension-api-*.zip
@@ -323,21 +348,27 @@ jobs:
       contents: read
     needs: check
     if: needs.check.outputs.publish == 'true'
-    name: template (${{ matrix.platform }} ${{ matrix.arch }} ${{ matrix.target }})
+    name: template (${{ matrix.b.platform }} ${{ matrix.b.arch }} ${{ matrix.b.target }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
       matrix:
-        include:
+        b:
           - { platform: windows, arch: x86_64, runner: windows-latest, target: template_release }
           - { platform: windows, arch: x86_64, runner: windows-latest, target: template_debug }
           - { platform: linuxbsd, arch: x86_64, runner: ubuntu-22.04, target: template_release }
           - { platform: linuxbsd, arch: x86_64, runner: ubuntu-22.04, target: template_debug }
           - { platform: linuxbsd, arch: arm64, runner: ubuntu-22.04-arm, target: template_release }
           - { platform: linuxbsd, arch: arm64, runner: ubuntu-22.04-arm, target: template_debug }
-    runs-on: ${{ matrix.runner }}
+        precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
+    continue-on-error: ${{ matrix.precision == 'double' }}
+    runs-on: ${{ matrix.b.runner }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+      PRECISION: ${{ matrix.precision }}
+      BIN_SUFFIX: ${{ matrix.precision == 'double' && '.double' || '' }}
+      # each precision's templates go to their own folder; the publish job packs one .tpz each
+      TPL_DIR: tpl/templates${{ matrix.precision == 'double' && '-double' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -349,11 +380,11 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.target }}|${{ needs.check.outputs.sha }}
-          restore-keys: release-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.target }}|
+          key: release-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
+          restore-keys: release-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}-${{ matrix.precision }}|
 
       - name: Install build dependencies
-        if: matrix.platform == 'linuxbsd'
+        if: matrix.b.platform == 'linuxbsd'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin
@@ -368,44 +399,44 @@ jobs:
         shell: bash
         run: |
           extra=""
-          if [ "${{ matrix.platform }}" = "windows" ]; then extra="d3d12=no"; fi
-          scons platform=${{ matrix.platform }} arch=${{ matrix.arch }} target=${{ matrix.target }} optimize=speed lto=none debug_symbols=no accesskit=no $extra cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+          if [ "${{ matrix.b.platform }}" = "windows" ]; then extra="d3d12=no"; fi
+          scons platform=${{ matrix.b.platform }} arch=${{ matrix.b.arch }} target=${{ matrix.b.target }} precision=$PRECISION optimize=speed lto=none debug_symbols=no accesskit=no $extra cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.target }}|${{ needs.check.outputs.sha }}
+          key: release-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}-${{ matrix.precision }}|${{ needs.check.outputs.sha }}
         continue-on-error: true
 
       - name: Package
         shell: bash
         run: |
           # Named as the editor's Export Templates manager expects them.
-          kind=${{ matrix.target }}; kind=${kind#template_}
-          arch=${{ matrix.arch }}
-          mkdir -p tpl/templates
-          if [ "${{ matrix.platform }}" = "windows" ]; then
-            cp bin/godot.windows.${{ matrix.target }}.$arch.exe tpl/templates/windows_${kind}_$arch.exe
-            cp bin/godot.windows.${{ matrix.target }}.$arch.console.exe tpl/templates/windows_${kind}_${arch}_console.exe
+          kind=${{ matrix.b.target }}; kind=${kind#template_}
+          arch=${{ matrix.b.arch }}
+          mkdir -p "$TPL_DIR"
+          if [ "${{ matrix.b.platform }}" = "windows" ]; then
+            cp bin/godot.windows.${{ matrix.b.target }}$BIN_SUFFIX.$arch.exe "$TPL_DIR"/windows_${kind}_$arch.exe
+            cp bin/godot.windows.${{ matrix.b.target }}$BIN_SUFFIX.$arch.console.exe "$TPL_DIR"/windows_${kind}_${arch}_console.exe
             # PhysX module runtime libraries (Blast, Flow): the export ships them from here.
-            cp bin/*.dll tpl/templates/ 2>/dev/null || true
+            cp bin/*.dll "$TPL_DIR"/ 2>/dev/null || true
           else
-            bin=bin/godot.linuxbsd.${{ matrix.target }}.$arch
+            bin=bin/godot.linuxbsd.${{ matrix.b.target }}$BIN_SUFFIX.$arch
             strip "$bin"
-            cp "$bin" tpl/templates/linux_$kind.$arch
-            chmod +x tpl/templates/linux_$kind.$arch
+            cp "$bin" "$TPL_DIR"/linux_$kind.$arch
+            chmod +x "$TPL_DIR"/linux_$kind.$arch
             # Same names on every Linux arch, so each arch's libraries get their own folder.
-            mkdir -p tpl/templates/linux_$arch
-            cp bin/*.so tpl/templates/linux_$arch/ 2>/dev/null || true
+            mkdir -p "$TPL_DIR"/linux_$arch
+            cp bin/*.so "$TPL_DIR"/linux_$arch/ 2>/dev/null || true
           fi
-          ls -la tpl/templates
+          ls -la "$TPL_DIR"
 
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: template-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.target }}
+          name: template-${{ matrix.b.platform }}-${{ matrix.b.arch }}-${{ matrix.b.target }}${{ matrix.precision == 'double' && '-double' || '' }}
           path: tpl/
 
   publish:
@@ -435,20 +466,29 @@ jobs:
         env:
           SHORT: ${{ needs.check.outputs.short }}
           SHA: ${{ needs.check.outputs.sha }}
-          TEMPLATES: ${{ needs.templates.result }}
         run: |
-          if [ -d dist/templates ]; then
-            if [ "$TEMPLATES" = "success" ]; then
-              # The editor installs templates for the version they name, which must match its own.
-              mkdir -p /tmp/built && git show "$SHA:version.py" > /tmp/built/version.py
-              python3 -c "import sys; sys.path.insert(0, '/tmp/built'); import version as v; n = '%d.%d' % (v.major, v.minor) + ('.%d' % v.patch if v.patch else ''); print(n + '.' + v.status + v.module_config)" > dist/templates/version.txt
-              echo "Templates for $(cat dist/templates/version.txt)"
-              (cd dist && zip -9 -r "berlenga-export-templates-$SHORT.tpz" templates)
+          # The editor installs templates for the version they name, which must match its own;
+          # a double build names itself <version>.double, so its templates get their own folder.
+          mkdir -p /tmp/built && git show "$SHA:version.py" > /tmp/built/version.py
+          version=$(python3 -c "import sys; sys.path.insert(0, '/tmp/built'); import version as v; n = '%d.%d' % (v.major, v.minor) + ('.%d' % v.patch if v.patch else ''); print(n + '.' + v.status + v.module_config)")
+          expected="windows_release_x86_64.exe windows_debug_x86_64.exe linux_release.x86_64 linux_debug.x86_64 linux_release.arm64 linux_debug.arm64"
+          for precision in single double; do
+            dir=dist/templates; tag=""; ver=$version
+            if [ $precision = double ]; then dir=dist/templates-double; tag="-double"; ver="$version.double"; fi
+            [ -d "$dir" ] || continue
+            missing=""
+            for f in $expected; do [ -f "$dir/$f" ] || missing="$missing $f"; done
+            if [ -n "$missing" ]; then
+              echo "::warning::Export templates ($precision) incomplete, missing:$missing; this release has no $precision templates."
             else
-              echo "::warning::An export template build failed; this release has no export templates."
+              echo "$ver" > "$dir/version.txt"
+              echo "Templates ($precision) for $ver"
+              # the .tpz holds a folder named templates
+              rm -rf /tmp/pack && mkdir /tmp/pack && cp -R "$dir" /tmp/pack/templates
+              (cd /tmp/pack && zip -9 -r "$GITHUB_WORKSPACE/dist/berlenga-export-templates$tag-$SHORT.tpz" templates)
             fi
-            rm -rf dist/templates
-          fi
+            rm -rf "$dir"
+          done
 
       - name: Publish
         id: publish

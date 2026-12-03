@@ -19,6 +19,10 @@ BUILDS = [
     ("macos-universal", "macOS universal", "Apple Silicon and Intel; raster only"),
     ("linux-x86_64", "Linux x86_64", "Vulkan, path tracing (no DLSS)"),
     ("linux-arm64", "Linux arm64", "Vulkan, path tracing (no DLSS)"),
+    # precision=double (Large World Coordinates): the same builds with 64-bit positions
+    ("windows-x86_64-double", "Windows x86_64, double precision", "as Windows x86_64, with 64-bit positions for very large worlds"),
+    ("linux-x86_64-double", "Linux x86_64, double precision", "as Linux x86_64, with 64-bit positions for very large worlds"),
+    ("linux-arm64-double", "Linux arm64, double precision", "as Linux arm64, with 64-bit positions for very large worlds"),
 ]
 
 
@@ -30,21 +34,31 @@ def sha256(path):
     return h.hexdigest()
 
 
+REPO = SHORT = ""
+
+
+def row(name, runs, path):
+    file = os.path.basename(path)
+    url = f"https://github.com/{REPO}/releases/download/build-{SHORT}/{file}"
+    return f"| {name} | {runs} | [{file}]({url}) | `{sha256(path)}` |"
+
+
 def main():
+    global REPO, SHORT
     if len(sys.argv) != 5:
         sys.exit(__doc__)
     changes_path, dist, short, repo = sys.argv[1:]
+    REPO, SHORT = repo, short
     with open(changes_path, encoding="utf-8") as f:
         changes = f.read().strip()
 
     rows = []
     for key, name, runs in BUILDS:
-        zips = glob.glob(os.path.join(dist, f"berlenga-{key}-*.zip"))
-        if not zips:
+        # exact names: "linux-x86_64" must not pick up "linux-x86_64-double"
+        path = os.path.join(dist, f"berlenga-{key}-{short}.zip")
+        if not os.path.exists(path):
             continue
-        zip_name = os.path.basename(zips[0])
-        url = f"https://github.com/{repo}/releases/download/build-{short}/{zip_name}"
-        rows.append(f"| {name} | {runs} | [{zip_name}]({url}) | `{sha256(zips[0])}` |")
+        rows.append(row(name, runs, path))
 
     exe_hashes = []
     for path in sorted(glob.glob(os.path.join(dist, "hashes-*.md"))):
@@ -54,21 +68,19 @@ def main():
                     file, digest = line[2:].rsplit(": ", 1)
                     exe_hashes.append(f"| `{file}` | `{digest.strip()}` |")
 
-    tpz = glob.glob(os.path.join(dist, "berlenga-export-templates-*.tpz"))
-    if tpz:
-        tpz_name = os.path.basename(tpz[0])
-        url = f"https://github.com/{repo}/releases/download/build-{short}/{tpz_name}"
-        rows.append(
-            f"| Export templates | Windows x86_64, Linux x86_64 and arm64; debug and release; PhysX libraries included | [{tpz_name}]({url}) | `{sha256(tpz[0])}` |"
-        )
-
-    api = glob.glob(os.path.join(dist, "berlenga-gdextension-api-*.zip"))
-    if api:
-        api_name = os.path.basename(api[0])
-        url = f"https://github.com/{repo}/releases/download/build-{short}/{api_name}"
-        rows.append(
-            f"| GDExtension API | extension_api.json and the interface files, for godot-cpp and godot-rust | [{api_name}]({url}) | `{sha256(api[0])}` |"
-        )
+    tpz = os.path.exists(os.path.join(dist, f"berlenga-export-templates-{short}.tpz"))
+    api = os.path.exists(os.path.join(dist, f"berlenga-gdextension-api-{short}.zip"))
+    double = False
+    for tag, label in (("", ""), ("-double", ", double precision")):
+        path = os.path.join(dist, f"berlenga-export-templates{tag}-{short}.tpz")
+        if os.path.exists(path):
+            rows.append(row(f"Export templates{label}", "Windows x86_64, Linux x86_64 and arm64; debug and release; PhysX libraries included", path))
+            double |= bool(tag)
+        path = os.path.join(dist, f"berlenga-gdextension-api{tag}-{short}.zip")
+        if os.path.exists(path):
+            rows.append(row(f"GDExtension API{label}", "extension_api.json and the interface files, for godot-cpp and godot-rust", path))
+            double |= bool(tag)
+    double |= any("double precision" in r for r in rows)
 
     out = [changes, "", "## Downloads", "", f"Editor builds and export templates from `main` at `{short}`.", ""]
     out += ["| Build | Runs | Download | SHA-256 of the file |", "| --- | --- | --- | --- |"] + rows
@@ -80,6 +92,8 @@ def main():
         out.append("- Export templates: in the editor, Editor > Manage Export Templates > Install from File, and pick the .tpz. Exports to Windows and Linux then carry the PhysX libraries the game needs.")
     if api:
         out.append("- GDExtension API: build C++ (godot-cpp) or Rust (godot-rust) extensions against it to use Berlenga's classes; see Getting started on berlenga.dev.")
+    if double:
+        out.append("- Double precision: the `-double` downloads are built with `precision=double` (Large World Coordinates). Use their export templates with their editor (they install as their own version, `.double`), and build GDExtensions for them with `precision=double`. Projects open in either.")
     if any("macOS" in r for r in rows):
         out.append("- macOS: ad-hoc signed, not notarized. On first launch right-click Berlenga.app and choose Open, or run `xattr -cr Berlenga.app`.")
     if exe_hashes:
