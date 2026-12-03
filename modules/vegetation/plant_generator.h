@@ -199,6 +199,7 @@ public:
 		PRESET_YELLOW_SORREL, // Oxalis corniculata: several creeping stems rooting at the nodes, three obcordate leaflets 0.3 to 1.8 cm on stalks 1 to 8 cm, umbels of 1 to 5 bright yellow flowers, petals 6 to 8 mm (February to October; Flora of China).
 		PRESET_GOLDENROD, // Solidago virgaurea subsp. asiatica: a stem 40 to 112 cm, 1.5 to 4.7 mm thick, leaves 6 to 13 by 1.8 to 5 cm, a spike of 9 to 230 yellow heads with 5 to 7 rays (August, September; Jang, Yang and Oh 2012).
 		PRESET_BUSH_CLOVER, // Lespedeza pilosa: slender procumbent stems 60 to 100 cm, three-leaflet leaves, the end leaflet 1.5 to 2 by 1 to 1.5 cm, short axillary racemes of yellowish white flowers 7 to 8 mm (July to September; Flora of China).
+		PRESET_NODDING_SEDGE, // Carex dimorpholepis, the paddy-levee sedge: a tussock of flat blades 3 to 10 mm wide, as long as the 30 to 90 cm culms or longer, so they arch over, and 4 to 10 cylindrical spikes 2.5 to 6 cm hanging on stalks to 5 cm (Flora of Pakistan; botanic.jp; Noda City). Paddy levees and wet ground.
 		PRESET_MAX,
 	};
 
@@ -390,6 +391,7 @@ private:
 	void _build_yellow_sorrel();
 	void _build_goldenrod();
 	void _build_bush_clover();
+	void _build_nodding_sedge();
 	void _add_star_flower(const Transform3D &p_top, int p_petals, float p_length, float p_width, float p_wind, float p_cup = 0.3f);
 	void _build_grazed_lawn();
 	void _build_charred_stems();

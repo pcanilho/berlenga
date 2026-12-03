@@ -536,7 +536,20 @@ its share of the ground, a patch size and the survey it comes from; `apply()` se
   cinquefoil, paspalum, yellow sorrel, violets, goldenrod and bush clover III; plantain r. These grasslands are
   mown several times a year and stand about 0.5 m tall (Ema et al. 2021, cited there), against more than 1 m
   for uncut silver-grass meadow (Itow 1974).
-- Not found: patch sizes (the survey does not size its stands; 4 m drawn) and cover per species.
+- Not found: patch sizes (the survey does not size its stands; 4 m drawn).
+- Constancy is the share of stands a species turns up in, not how much ground it takes inside one: used as patch
+  cover it gave the common species 70-90% of the ground, so the frame looked even. Cover inside a stand comes from
+  quadrat tables: Tsutsumi et al. 2022 (PLOS ONE 17:e0275808, S2 Table) list every species' cover (%) in twenty
+  1 m quadrats 12.5 m apart in a native semi-natural grassland on Chiburi Island (2019). Most species are thin in
+  nearly every quadrat and dense in a few: silver grass in 19 of 20, mean 4.7%, but 25-30% in two and 0.5-3% in
+  most; cogon grass 20 of 20, 0.5% in nine, 10-15% in seven; paspalum 1-30%; mugwort 0-10%.
+- `set_covers(i, covers)` takes those values; `apply()` then grows the species thin everywhere and dense in
+  clumps (drifts, no fine patches): `cover_clumping()` calls the quadrats above the mean cover the clumps, their
+  share the drift cover, and the mean cover between them over the mean in them the drift floor (silver grass:
+  0.25 and 0.07). The bamboo meadow uses it for silver grass, mugwort, paspalum, loosestrife, yellow sorrel,
+  violet and bush clover; horsetail, goldenrod and cinquefoil were not in those quadrats and keep the constancy
+  patches. The quadrats are 12.5 m apart, so they give no clump size (still 4 m, drawn). Their grassland is a
+  grazed Zoysia pasture, not a mown levee: the species list stays Ishida's, the clumping is Tsutsumi's.
 
 ### Silver grass (PRESET_SILVER_GRASS)
 

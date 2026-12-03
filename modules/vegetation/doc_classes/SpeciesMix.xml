@@ -22,7 +22,7 @@
 		<method name="apply">
 			<return type="PlantSpecies[]" />
 			<description>
-				Sets each species' patches from its share and clump size and returns the species, ready for [member VegetationField3D.species]. A species found everywhere (share 1) or with no clump size keeps its own patches.
+				Sets each species' patches from its share and clump size and returns the species, ready for [member VegetationField3D.species]. A species with measured covers ([method set_covers]) gets drifts instead: [member PlantSpecies.drift_scale] the clump size, drift cover and floor from [method cover_clumping], no fine patches. A species found everywhere (share 1) or with no clump size keeps its own patches.
 			</description>
 		</method>
 		<method name="clear">
@@ -38,11 +38,25 @@
 				The share of the ground for a constancy class of a phytosociological table (Braun-Blanquet 1964): the middle of the class's range of stands, V 0.905 (81-100%), IV 0.705, III 0.505, II 0.305, I 0.105, + 0.03, r 0.01. Unknown classes give 0.
 			</description>
 		</method>
+		<method name="cover_clumping" qualifiers="static">
+			<return type="Vector2" />
+			<param index="0" name="covers" type="PackedFloat32Array" />
+			<description>
+				A species' clumping inside one stand from its cover (percent, 0 where absent) in each quadrat of a survey: the quadrats above its mean cover are its clumps. Returns the clumps' share of the quadrats (x) and the cover between the clumps as a share of the cover in them (y). [method apply] uses these as the species' [member PlantSpecies.drift_cover] and [member PlantSpecies.drift_floor].
+			</description>
+		</method>
 		<method name="get_clump_size" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="index" type="int" />
 			<description>
 				The patch size in metres of the entry at [param index].
+			</description>
+		</method>
+		<method name="get_covers" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<param index="0" name="index" type="int" />
+			<description>
+				The measured cover per quadrat of the entry at [param index], empty if none.
 			</description>
 		</method>
 		<method name="get_frequency" qualifiers="const">
@@ -79,6 +93,14 @@
 			<param index="1" name="clump_size" type="float" />
 			<description>
 				Sets the patch size in metres of the entry at [param index].
+			</description>
+		</method>
+		<method name="set_covers">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="covers" type="PackedFloat32Array" />
+			<description>
+				Gives the entry at [param index] its cover (percent) in each quadrat of a measured stand. With two or more values [method apply] grows the species thinly everywhere and densely in clumps [method get_clump_size] across, as [method cover_clumping] measures, instead of on patches over its frequency.
 			</description>
 		</method>
 		<method name="set_frequency">

@@ -333,6 +333,8 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	return true
 
 func _ready() -> void:
+	if OS.get_environment("GRASS_DIAG").contains("nolod"):
+		get_viewport().mesh_lod_threshold = 0.0 # Full meshes at every distance (to tell mesh LOD faults apart).
 	if OS.get_environment("GRASS_BARE") == "0":
 		# The before frame for drylands: the fields ignore the climate's bare soil patches (climate_bare).
 		get_tree().node_added.connect(func(n: Node) -> void:
@@ -1040,6 +1042,13 @@ void fragment() {
 	if graze >= 0.0 and not far_view:
 		cam.position = Vector3(6, height(6, 20) + 1.6, 20)
 		cam.look_at(Vector3(4.5, height(4.5, 11.0), 11.0))
+		# GRASS_LOOK=x,z,d,e: close on a point of the disc (a dung pat), from d metres back towards the eye, e up.
+		var lk := OS.get_environment("GRASS_LOOK").split_floats(",")
+		if lk.size() == 4:
+			var at := Vector3(lk[0], height(lk[0], lk[1]), lk[1])
+			var back := Vector2(6.0 - lk[0], 20.0 - lk[1]).normalized() * lk[2]
+			cam.position = Vector3(lk[0] + back.x, height(lk[0] + back.x, lk[1] + back.y) + lk[3], lk[1] + back.y)
+			cam.look_at(at)
 	if flood.x >= 0.0:
 		# The mark: the first point down the view's line under the flood's peak; seen from 3.5 m up the slope.
 		var peak := -0.6 + flood.x
@@ -1835,22 +1844,42 @@ func _cover_biome() -> Biome:
 					h[0].set_meta("near_upright", true) # Paspalum and goldenrod, cut to the sward's height.
 			var mix := SpeciesMix.new()
 			mix.seed = 3100
-			mix.add_species(silver, SpeciesMix.constancy_frequency("V"), 4.0, "Ishida et al. 2022, Veg. Sci. 39:93, Table 2 (A1)")
-			mix.add_species(mugwort, SpeciesMix.constancy_frequency("V"), 4.0, "Ishida et al. 2022 (Artemisia indica)")
-			mix.add_species(horsetail, SpeciesMix.constancy_frequency("IV"), 4.0, "Ishida et al. 2022 (Equisetum arvense)")
+			# Within the stand: each species' cover (%) in the twenty 1 m quadrats of a native semi-natural grassland
+			# (Tsutsumi et al. 2022, PLOS ONE 17:e0275808, S2 Table, native pasture 2019). Most species stand thin in
+			# nearly every quadrat and dense in a few: those clumps are what SpeciesMix.set_covers grows. Horsetail,
+			# goldenrod, cinquefoil and plantain were not in its quadrats: they keep the constancy classes' patches.
+			var quadrats := {
+				"Miscanthus sinensis": [3, 30, 25, 0.5, 5, 0.5, 1, 0.5, 0.5, 0, 2, 0.5, 2, 8, 3, 1, 10, 0.5, 0.5, 1],
+				"Artemisia indica": [0, 0, 5, 0, 1, 3, 0, 8, 0.5, 1, 2, 1, 2, 10, 3, 3, 1, 10, 0.5, 2],
+				"Paspalum thunbergii": [2, 15, 5, 30, 25, 3, 10, 15, 2, 10, 5, 1, 1, 10, 5, 1, 30, 1, 5, 2],
+				"Lysimachia japonica": [0.5, 0.5, 0.5, 0.5, 1, 0.5, 15, 2, 1, 0.5, 0.5, 0.5, 1, 0.5, 1, 0.5, 2, 0.5, 0.5, 0.5],
+				"Oxalis corniculata": [1, 1, 0.5, 1, 0, 1, 0.5, 1, 15, 1, 0, 0.5, 3, 1, 4, 0.5, 2, 2, 1, 1],
+				"Viola grypoceras": [0, 0, 5, 0.5, 25, 0, 1, 0.5, 0, 0.5, 0.5, 0, 0.5, 0.5, 2, 0.5, 1, 0.5, 0.5, 0],
+				"Lespedeza pilosa": [0, 15, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0.5, 15],
+			}
+			var nofit := OS.get_environment("GRASS_DIAG").contains("constancy") # The old constancy-only patches.
+			var add := func(sp: PlantSpecies, cls: String, latin: String, src: String) -> void:
+				var k := mix.add_species(sp, SpeciesMix.constancy_frequency(cls), 4.0, src)
+				if quadrats.has(latin) and not nofit:
+					mix.set_covers(k, PackedFloat32Array(quadrats[latin]))
+					mix.set_source(k, src + "; cover: Tsutsumi et al. 2022, S2 Table")
+			add.call(silver, "V", "Miscanthus sinensis", "Ishida et al. 2022, Veg. Sci. 39:93, Table 2 (A1)")
+			add.call(mugwort, "V", "Artemisia indica", "Ishida et al. 2022 (Artemisia indica)")
+			add.call(horsetail, "IV", "Equisetum arvense", "Ishida et al. 2022 (Equisetum arvense)")
 			for h in herbs:
-				mix.add_species(h[0], SpeciesMix.constancy_frequency(h[1]), 4.0, "Ishida et al. 2022 (%s)" % h[2])
-			mix.add_species(violet, SpeciesMix.constancy_frequency("III"), 4.0, "Ishida et al. 2022 (Viola grypoceras)")
-			mix.add_species(plantain, SpeciesMix.constancy_frequency("r"), 4.0, "Ishida et al. 2022 (Plantago asiatica)")
+				add.call(h[0], h[1], h[2], "Ishida et al. 2022 (%s)" % h[2])
+			add.call(violet, "III", "Viola grypoceras", "Ishida et al. 2022 (Viola grypoceras)")
+			add.call(plantain, "r", "Plantago asiatica", "Ishida et al. 2022 (Plantago asiatica)")
 			b.species = Array(mix.apply())
 			if OS.get_environment("GRASS_DIAG").contains("evenmix"):
 				# The slider's other side: the same shares spread evenly, no clumps (each at its share of its density).
 				for k in mix.get_species_count():
 					var esp: PlantSpecies = mix.get_species(k)
 					if esp:
-						esp.density *= mix.get_frequency(k)
+						if mix.get_covers(k).is_empty():
+							esp.density *= mix.get_frequency(k)
 						esp.patch_scale = 0.0
-						esp.drift_scale = 0.0
+						esp.drift_scale = 0.0 # Measured-cover species: the same count (drifts only gather it), spread out.
 			bamboo_mix = mix
 		# The groves' lit edges: their shrub mantle (PlantGenerator.make_bamboo_edge), after the culms' patches are set.
 		var edge: Array = PlantGenerator.make_bamboo_edge(bam[0], 3, not notex, bench_season)
@@ -1998,6 +2027,25 @@ func _near_plants() -> void:
 		sp.drift_scale = 0.0
 		sp.patch_anchors = anchors
 		species.append(sp)
+	# The clip's nearest clumps: long flat blades arching over, a sedge's habit. Here the paddy-levee sedge (Carex
+	# dimorpholepis, PlantGenerator.PRESET_NODDING_SEDGE), a tussock of paddy levees (botanic.jp). Not in Ishida's
+	# levee-grassland list (no share measured): placed by the eye only, where the clip shows such clumps (Paulo, 2 Dec).
+	# Spacing a tussock's 0.35 m and density drawn.
+	if not OS.get_environment("GRASS_DIAG").contains("nosedge"):
+		var sedge := PlantSpecies.new()
+		sedge.meshes = _variants(PlantGenerator.PRESET_NODDING_SEDGE, 3)
+		sedge.spacing = 0.35
+		sedge.footprint = 0.1
+		sedge.density = 0.8
+		sedge.visibility_range = 15.0
+		var sa := PackedVector3Array()
+		for d in [[1.4, -0.35, 0.8], [2.4, 0.3, 0.9], [3.4, -0.9, 0.9]]:
+			var c: Vector2 = eye + fw * d[0] + rt * d[1]
+			sa.append(Vector3(c.x, c.y, d[2]))
+		sedge.patch_scale = 20.0
+		sedge.patch_cover = 0.0
+		sedge.patch_anchors = sa
+		species.append(sedge)
 	var f := VegetationField3D.new()
 	f.name = "NearPlants"
 	f.far_volume = false
@@ -2022,7 +2070,7 @@ func _near_plants() -> void:
 	var counts := []
 	for i in species.size():
 		counts.append(f.get_placements(i).size())
-	print("GRASS_BAMBOO_NEAR plants by the eye (silver grass, mugwort, paspalum, goldenrod): %s" % [counts])
+	print("GRASS_BAMBOO_NEAR plants by the eye (silver grass, mugwort, paspalum, goldenrod, sedge): %s" % [counts])
 	if species.size() > 0 and f.get_placements(0).size() > 0:
 		var p0: Vector3 = f.get_placements(0)[0]
 		print("GRASS_BAMBOO_NEAR first silver grass at %s (ground %.2f), on screen %s, eye %s" % [p0, height(p0.x, p0.z), cam.unproject_position(p0 + Vector3(0, 0.3, 0)).round(), cam.global_position])
@@ -3829,7 +3877,20 @@ func _process(dt: float) -> void:
 										var q2: Vector2 = c + lk * float(d)
 										if absf(q2.x) < 46.0 and absf(q2.y) < 46.0 and gsp.get_patch_weight(Vector3(q2.x, 0, q2.y)) > 0.5:
 											far += 1
-									if ok and far >= 2 and c.length() < dbest:
+									# The grove across the whole back of the frame (its edges 33 degrees off axis at 40 vertical, 16:9): past the
+									# plants' map the ground is bare, so no ray may reach it over open meadow.
+									var walled := true
+									for side in [-0.57, -0.38, -0.19, 0.19, 0.38, 0.57]:
+										var hit := false
+										for d in range(20, 41, 2):
+											var q3: Vector2 = c + lk.rotated(side) * float(d)
+											if absf(q3.x) > 46.0 or absf(q3.y) > 46.0:
+												break
+											if gsp.get_patch_weight(Vector3(q3.x, 0, q3.y)) > 0.5:
+												hit = true
+												break
+										walled = walled and hit
+									if ok and walled and far >= 2 and c.length() < dbest:
 										dbest = c.length()
 										dat = c
 										dlk = lk
@@ -3842,7 +3903,32 @@ func _process(dt: float) -> void:
 							wenv.fog_enabled = false
 						ca.dof_blur_near_enabled = false
 						ca.dof_blur_far_enabled = false
+						# Exposed as a camera meters a scene: its mean luminance at 12.7% (a reflected-light meter's
+						# calibration, ISO 2720, K = 12.5). The first daylight frame metered 2.4%: x5.3 (GRASS_DOCS_EV
+						# overrides).
+						ca.exposure_multiplier = float(OS.get_environment("GRASS_DOCS_EV")) if OS.get_environment("GRASS_DOCS_EV") != "" else 5.3
 						print("GRASS_BAMBOO_DOCS view from %s along %s (%s)" % [cam.global_position, dlk, "found" if dbest < INF else "none found"])
+						if OS.get_environment("GRASS_DIAG").contains("topdown"):
+							# Diagnostic: straight down from 9 m over the meadow 6 m ahead (+x right of frame = world +x).
+							var tgt := cam.global_position + Vector3(dlk.x, 0, dlk.y) * 6.0
+							cam.global_position = Vector3(tgt.x, height(tgt.x, tgt.z) + float(OS.get_environment("GRASS_TOP_H") if OS.get_environment("GRASS_TOP_H") != "" else "9"), tgt.z)
+							cam.look_at(cam.global_position + Vector3(0, -1, 0), Vector3(0, 0, -1))
+						if OS.get_environment("GRASS_DIAG").contains("dumpplace"):
+							# Diagnostic: every species' placements within 20 m of the eye, for a pattern check.
+							var dump := {}
+							for si in cover.biome.species.size():
+								var pts: PackedVector3Array = cover.get_placements(si)
+								var near_pts := []
+								for q in pts:
+									if Vector2(q.x - cam.global_position.x, q.z - cam.global_position.z).length() < 20.0:
+										near_pts.append([q.x, q.z])
+								var spn: PlantSpecies = cover.biome.species[si]
+								dump["%d %s" % [si, spn.meshes[0].resource_name if spn.meshes.size() > 0 and spn.meshes[0] else ""]] = near_pts
+							var fdump := FileAccess.open(OS.get_environment("GRASS_DUMP"), FileAccess.WRITE)
+							fdump.store_string(JSON.stringify(dump))
+							fdump.close()
+							print("GRASS_DUMPED")
+							get_tree().quit()
 				elif OS.get_environment("GRASS_BAMBOO_LOOK") != "" and bp.size() > 0:
 					var best: Vector3 = bp[0]
 					for q in bp:

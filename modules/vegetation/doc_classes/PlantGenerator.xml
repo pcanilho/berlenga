@@ -639,6 +639,9 @@
 		<constant name="PRESET_BUSH_CLOVER" value="137" enum="Preset">
 			Lespedeza pilosa: two to four slender procumbent stems 60 to 100 cm, three-leaflet leaves with the end leaflet 1.5 to 2 by 1 to 1.5 cm, short axillary racemes of yellowish white flowers 7 to 8 mm (July to September; Flora of China).
 		</constant>
+		<constant name="PRESET_NODDING_SEDGE" value="138" enum="Preset">
+			Carex dimorpholepis, the paddy-levee sedge: a tussock of flat blades 3 to 10 mm wide, as long as the 30 to 90 cm culms or longer, so they arch over, and 4 to 10 cylindrical spikes 2.5 to 6 cm hanging on stalks to 5 cm (Flora of Pakistan; botanic.jp; Noda City). Paddy levees and wet ground.
+		</constant>
 		<constant name="PRESET_IVY" value="31" enum="Preset">
 			Ivy as ground cover: creeping runners along the floor with glossy, dark, lobed leaves on stalks turned up to the light, overlapping into a low carpet; oak and ash woods.
 		</constant>
@@ -1145,7 +1148,7 @@
 		<constant name="SCRUB_MAX" value="2" enum="ScrubStand">
 			Number of scrub stand types.
 		</constant>
-		<constant name="PRESET_MAX" value="138" enum="Preset">
+		<constant name="PRESET_MAX" value="139" enum="Preset">
 			Number of presets.
 		</constant>
 	</constants>
