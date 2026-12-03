@@ -785,6 +785,18 @@
    "topic": "Generation"
   },
   {
+   "name": "Imported heightmaps",
+   "settings": [
+    "base_height_map",
+    "base_height_range"
+   ],
+   "note": "",
+   "what": "a 16-bit PNG, EXR or RAW from another terrain tool becomes the ground, and rivers, rock and soil, erosion detail and the data maps are worked out on it.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Generation"
+  },
+  {
    "name": "Terrain guides",
    "settings": [
     "TerrainGuide3D",
@@ -3728,7 +3740,7 @@
     "rain_rings"
    ],
    "note": "",
-   "what": "rings on sea, lakes, pools, rivers and puddles; heavy rain dulls reflections.",
+   "what": "rings on sea, lakes, pools, rivers and puddles spread as measured wave trains, with large drops in their own size classes; heavy rain dulls reflections.",
    "page": "weather",
    "title": "Weather",
    "topic": ""
