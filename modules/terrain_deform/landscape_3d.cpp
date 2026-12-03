@@ -23,6 +23,7 @@
 #include "terrain_climate.h"
 #include "world_cache.h"
 
+#include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_contracts.h"
 
 #include "core/math/geometry_2d.h"
@@ -1980,41 +1981,54 @@ Node3D *Landscape3D::_collision_node() const {
 
 // One static heightfield per chunk within collision_radius of the target, at full detail (level 0, whatever level
 // the chunk is drawn at), split like the drawn level 0 mesh. Tiles are freed past 1.25 x the radius. A chunk not read
-// in full yet gets its tile once read; the target's own chunk and its neighbours are read at once.
+// in full yet gets its tile once read; the target's own chunk and its neighbours are read at once. Every
+// StreamingSource3D driving SYSTEM_TERRAIN_COLLISION gets the same round it (its radius, else collision_radius times
+// its range_scale), so a vehicle or a second camera out of view still has ground under it.
 void Landscape3D::_update_collision() {
 	const bool on = collision_enabled && !chunks.is_empty() && is_inside_tree() && get_world_3d().is_valid() && !Engine::get_singleton()->is_editor_hint();
 	Node3D *tn = on ? _collision_node() : nullptr;
-	if (!tn) {
+	StreamingViews sv;
+	if (on) {
+		sv.read(StreamingSource3D::SYSTEM_TERRAIN_COLLISION, collision_radius, tn, get_global_transform().affine_inverse());
+	}
+	if (sv.is_empty()) {
 		if (collision_tiles > 0) {
 			_free_all_collision();
 		}
 		return;
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
-	const Vector3 t = get_global_transform().affine_inverse().xform(tn->get_global_position());
 	const real_t size = chunk_quads * spacing;
-	const real_t keep = collision_radius * 1.25f;
-	auto dist = [&](int p_cx, int p_cz) {
-		const real_t x0 = origin.x + p_cx * size, z0 = origin.y + p_cz * size;
-		const Vector2 q(CLAMP(real_t(t.x), x0, x0 + size), CLAMP(real_t(t.z), z0, z0 + size));
-		return q.distance_to(Vector2(t.x, t.z));
+	auto rect = [&](int p_cx, int p_cz) {
+		return Rect2(origin.x + p_cx * size, origin.y + p_cz * size, size, size);
 	};
-	// Tiles out of reach go.
+	// Tiles out of every view's reach (1.25 x, so a viewer on the edge does not churn them) go.
 	for (uint32_t i = 0; i < chunks.size() && collision_tiles > 0; i++) {
-		if (chunks[i].body.is_valid() && dist(i % cw, i / cw) > keep) {
-			_free_collision(int(i));
+		if (chunks[i].body.is_valid()) {
+			const Rect2 r = rect(i % cw, i / cw);
+			bool keep = false;
+			for (const StreamingView &v : sv.views) {
+				if (v.distance_xz(r) <= v.reach * 1.25f) {
+					keep = true;
+					break;
+				}
+			}
+			if (!keep) {
+				_free_collision(int(i));
+			}
 		}
 	}
-	const int tx = int(Math::floor((t.x - origin.x) / size));
-	const int tz = int(Math::floor((t.z - origin.y) / size));
-	const int reach = int(Math::ceil(collision_radius / size)) + 1;
-	// The ground right under the target cannot wait for the stream.
+	// The ground right under each viewer cannot wait for the stream.
 	LocalVector<int> urgent;
-	for (int z = MAX(0, tz - 1); z <= MIN(ch - 1, tz + 1); z++) {
-		for (int x = MAX(0, tx - 1); x <= MIN(cw - 1, tx + 1); x++) {
-			const int i = z * cw + x;
-			if (!chunks[i].fine && dist(x, z) <= collision_radius) {
-				urgent.push_back(i);
+	for (const StreamingView &v : sv.views) {
+		const int tx = int(Math::floor((v.from.x - origin.x) / size));
+		const int tz = int(Math::floor((v.from.z - origin.y) / size));
+		for (int z = MAX(0, tz - 1); z <= MIN(ch - 1, tz + 1); z++) {
+			for (int x = MAX(0, tx - 1); x <= MIN(cw - 1, tx + 1); x++) {
+				const int i = z * cw + x;
+				if (!chunks[i].fine && v.distance_xz(rect(x, z)) <= v.reach && urgent.find(i) < 0) {
+					urgent.push_back(i);
+				}
 			}
 		}
 	}
@@ -2029,13 +2043,30 @@ void Landscape3D::_update_collision() {
 		}
 		_read_chunks(left);
 	}
-	for (int z = MAX(0, tz - reach); z <= MIN(ch - 1, tz + reach); z++) {
-		for (int x = MAX(0, tx - reach); x <= MIN(cw - 1, tx + reach); x++) {
-			const int i = z * cw + x;
-			if (!chunks[i].body.is_valid() && chunks[i].fine && dist(x, z) <= collision_radius) {
-				_collision_tile(i);
+	// New tiles, by the views' priority then distance (StreamingViews::order_xz).
+	LocalVector<Pair<real_t, int>> wanted;
+	HashSet<int> seen;
+	for (const StreamingView &v : sv.views) {
+		const Vector3 lo(MIN(v.from.x, v.to.x) - v.reach, 0, MIN(v.from.z, v.to.z) - v.reach);
+		const Vector3 hi(MAX(v.from.x, v.to.x) + v.reach, 0, MAX(v.from.z, v.to.z) + v.reach);
+		// One chunk more each way: a chunk whose edge lies exactly at the reach is in.
+		const int x0 = MAX(0, int(Math::floor((lo.x - origin.x) / size)) - 1);
+		const int x1 = MIN(cw - 1, int(Math::floor((hi.x - origin.x) / size)) + 1);
+		const int z0 = MAX(0, int(Math::floor((lo.z - origin.y) / size)) - 1);
+		const int z1 = MIN(ch - 1, int(Math::floor((hi.z - origin.y) / size)) + 1);
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				const int i = z * cw + x;
+				if (!chunks[i].body.is_valid() && chunks[i].fine && v.distance_xz(rect(x, z)) <= v.reach && !seen.has(i)) {
+					seen.insert(i);
+					wanted.push_back(Pair<real_t, int>(sv.order_xz(rect(x, z)), i));
+				}
 			}
 		}
+	}
+	wanted.sort_custom<PairSort<real_t, int>>();
+	for (const Pair<real_t, int> &w : wanted) {
+		_collision_tile(w.second);
 	}
 	last_collision_usec = double(OS::get_singleton()->get_ticks_usec() - t0);
 }

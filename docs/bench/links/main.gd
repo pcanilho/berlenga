@@ -352,6 +352,7 @@ func _ready() -> void:
 	_eddy_tests()
 	await _boundary_layer_tests()
 	await _net_radiation_tests()
+	await _streaming_source_tests()
 	await _snow_roughness_tests()
 	await _shadow_budget_tests()
 	await _flicker_tests()
@@ -3423,6 +3424,55 @@ func _boundary_layer_tests() -> void:
 			"stable %.0f m by hand (85 wanted); %.0f m at 9 h, %.0f at noon, %.0f at 15 h, %.0f at 3 h" % [by_hand, at[9.0], at[12.0], at[15.0], at[27.0]])
 	m.queue_free()
 	c.queue_free()
+
+
+# Streaming sources (after Unreal World Partition's): every system streams round the union of its own viewer and the
+# StreamingSource3D nodes that drive it. Landscape3D's collision is the reference reader: a second viewer 800 m from
+# the target gets its own collision tiles, a source for other systems adds none, and a disabled one frees its tiles.
+func _streaming_source_tests() -> void:
+	var img := Image.create(512, 512, false, Image.FORMAT_RF)
+	img.fill(Color(5.0, 0, 0))
+	var land := Landscape3D.new()
+	land.height_image = img
+	land.spacing = 2.0
+	land.chunk_quads = 32
+	land.collision_radius = 100.0
+	land.collision_layer = 1 << 6
+	var target := Node3D.new()
+	target.position = Vector3(100, 6, 100)
+	add_child(target)
+	add_child(land)
+	land.collision_target = land.get_path_to(target)
+	land.rebuild()
+	land.load_all_heights()
+	var src := StreamingSource3D.new()
+	src.position = Vector3(900, 6, 900)
+	src.priority = 64
+	add_child(src)
+	var size := 64.0
+	var at := func(p: Vector3) -> Vector2i: return Vector2i(floori(p.x / size), floori(p.z / size))
+	land.update_collision()
+	var both: bool = land.has_chunk_collision(at.call(target.position)) and land.has_chunk_collision(at.call(src.position))
+	var tiles_two: int = land.get_stats()["collision_tiles"]
+	var views: Array = StreamingSource3D.get_views(StreamingSource3D.SYSTEM_TERRAIN_COLLISION, 100.0, target)
+	src.systems = StreamingSource3D.SYSTEM_ROCKS
+	land.update_collision()
+	var other_only: bool = not land.has_chunk_collision(at.call(src.position))
+	var views_rocks: int = StreamingSource3D.get_views(StreamingSource3D.SYSTEM_TERRAIN_COLLISION, 100.0, target).size()
+	src.systems = StreamingSource3D.SYSTEM_ALL
+	src.radius = 300.0
+	land.update_collision()
+	var wide: bool = land.has_chunk_collision(at.call(src.position - Vector3(250, 0, 0)))
+	src.enabled = false
+	land.update_collision()
+	var freed: bool = not land.has_chunk_collision(at.call(src.position)) and land.has_chunk_collision(at.call(target.position))
+	var tiles_one: int = land.get_stats()["collision_tiles"]
+	_check("streaming sources: terrain collision loads round every viewer that drives it, at its own radius or the system's range, and frees it when the source goes",
+			both and other_only and wide and freed and views.size() == 2 and views_rocks == 1 and float(views[1]["reach"]) == 100.0 and int(views[1]["priority"]) == 64 and tiles_two > tiles_one,
+			"under both %s (%d tiles, %d with the target alone); rocks-only source adds none %s; 300 m radius reaches 250 m out %s; disabled frees %s; views %d" % [both, tiles_two, tiles_one, other_only, wide, freed, views.size()])
+	src.queue_free()
+	land.queue_free()
+	target.queue_free()
 
 
 # Net radiation through the weather contract and Penman-Monteith drying (FAO-56). The formula against FAO-56's hourly
