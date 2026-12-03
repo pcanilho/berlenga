@@ -643,6 +643,9 @@
 		<constant name="PRESET_NODDING_SEDGE" value="138" enum="Preset">
 			Carex dimorpholepis, the paddy-levee sedge: a tussock of flat blades 3 to 10 mm wide, as long as the 30 to 90 cm culms or longer, so they arch over, and 4 to 10 cylindrical spikes 2.5 to 6 cm hanging on stalks to 5 cm (Flora of Pakistan; botanic.jp; Noda City). Paddy levees and wet ground.
 		</constant>
+		<constant name="PRESET_CREEPING_WILLOW" value="139" enum="Preset">
+			Creeping willow (Salix repens) of the dune slacks: stems creeping in the sand and rising 10 to 50 cm, small elliptic grey-green leaves silky silver beneath, catkins in April and May.
+		</constant>
 		<constant name="PRESET_IVY" value="31" enum="Preset">
 			Ivy as ground cover: creeping runners along the floor with glossy, dark, lobed leaves on stalks turned up to the light, overlapping into a low carpet; oak and ash woods.
 		</constant>
@@ -1019,7 +1022,7 @@
 			Fixed (grey) dunes, 80 to 400 m from the water: thinning marram, a dry sward, moss, a little sea holly.
 		</constant>
 		<constant name="DUNES_SLACK" value="3" enum="DuneStand">
-			Dune slacks, the wet hollows over the summer water table ([member PlantSpecies.water_table_range], from [method TerrainGenerator3D.get_water_table_depth_at]): common sedge, jointed rush and the slack's moss carpet.
+			Dune slacks, the wet hollows over the summer water table ([member PlantSpecies.water_table_range], from [method TerrainGenerator3D.get_water_table_depth_at]): common sedge, jointed rush, the slack's moss carpet and creeping willow.
 		</constant>
 		<constant name="DUNES_MAX" value="4" enum="DuneStand">
 			Number of dune stand types.
@@ -1152,7 +1155,7 @@
 		<constant name="SCRUB_MAX" value="2" enum="ScrubStand">
 			Number of scrub stand types.
 		</constant>
-		<constant name="PRESET_MAX" value="139" enum="Preset">
+		<constant name="PRESET_MAX" value="140" enum="Preset">
 			Number of presets.
 		</constant>
 	</constants>

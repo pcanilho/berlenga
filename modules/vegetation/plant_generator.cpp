@@ -526,6 +526,9 @@ bool PlantGenerator::_phenology(Preset p_preset, Phenology &r_phenology) {
 		case PRESET_DWARF_WILLOW:
 			r_phenology = { 400.0f, 800.0f, 300.0f, true }; // June and July catkins.
 			return true;
+		case PRESET_CREEPING_WILLOW:
+			r_phenology = { 150.0f, 450.0f, 350.0f, true }; // April and May catkins; the woolly capsules into July.
+			return true;
 		case PRESET_ALPINE_TOADFLAX:
 			r_phenology = { 450.0f, 1400.0f, 300.0f, false }; // June to September.
 			return true;
@@ -948,6 +951,7 @@ float PlantGenerator::get_trample_resistance(Preset p_preset) {
 		case PRESET_JUTE_RASPBERRY:
 		case PRESET_RASPBERRY:
 		case PRESET_DWARF_WILLOW:
+		case PRESET_CREEPING_WILLOW:
 		case PRESET_MOSS_CAMPION:
 		case PRESET_SAXIFRAGE:
 		case PRESET_PURPLE_SAXIFRAGE:
@@ -1089,6 +1093,8 @@ float PlantGenerator::get_burn_recovery(Preset p_preset) {
 		case PRESET_MOSS_CAMPION:
 		case PRESET_PURPLE_SAXIFRAGE:
 			return 15.0f; // Slow alpine cushions and mats.
+		case PRESET_CREEPING_WILLOW:
+			return 4.0f; // Resprouts from its buried stems.
 		case PRESET_MOSS:
 		case PRESET_FEATHER_MOSS:
 		case PRESET_PINCUSHION_MOSS:
@@ -6619,6 +6625,13 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 			t.yellowing = 0.55f; // The browned, curled tips.
 			t.spots = 0.1f;
 			break;
+		case PRESET_CREEPING_WILLOW:
+			l.shape = LEAF_OVATE;
+			t.aspect = 0.4f;
+			t.vein = Color(0.55f, 0.58f, 0.5f); // Pinnate veins, pale under the silky hairs.
+			t.yellowing = 0.1f;
+			t.spots = 0.1f;
+			break;
 		case PRESET_DWARF_WILLOW:
 			l.shape = LEAF_ROUND;
 			t.aspect = 0.95f;
@@ -8929,6 +8942,11 @@ void PlantGenerator::apply_preset_colors() {
 			stem_color = Color(0.4f, 0.36f, 0.2f);
 			centre_color = Color(0.32f, 0.22f, 0.12f); // Brown spikes.
 			break;
+		case PRESET_CREEPING_WILLOW:
+			leaf_color = Color(0.34f, 0.4f, 0.28f); // Grey-green, silvered by the silky hairs (drawn from photographs of dune slack plants).
+			stem_color = Color(0.36f, 0.24f, 0.16f);
+			centre_color = Color(0.78f, 0.7f, 0.36f); // Yellow male catkins, the female grey-green.
+			break;
 		case PRESET_DWARF_WILLOW:
 			leaf_color = Color(0.17f, 0.36f, 0.08f); // Bright, glossy.
 			stem_color = Color(0.38f, 0.24f, 0.14f);
@@ -9445,6 +9463,9 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		case PRESET_DWARF_WILLOW:
 			_build_dwarf_willow();
 			break;
+		case PRESET_CREEPING_WILLOW:
+			_build_creeping_willow();
+			break;
 		case PRESET_ALPINE_TOADFLAX:
 			_build_alpine_toadflax();
 			break;
@@ -9764,7 +9785,7 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		{
 			const float ph = MAX(plant_height * size, 0.05f);
 			const bool grass = preset == PRESET_SEDGE || preset == PRESET_NODDING_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_SILVER_GRASS || preset == PRESET_PASPALUM || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
-			const bool woody = preset == PRESET_BRAMBLE || preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY || preset == PRESET_BILBERRY || preset == PRESET_HEATHER || preset == PRESET_BELL_HEATHER || preset == PRESET_CROSS_LEAVED_HEATH || preset == PRESET_CROWBERRY || preset == PRESET_DWARF_WILLOW || preset == PRESET_ROSEMARY || preset == PRESET_FRENCH_LAVENDER || preset == PRESET_SAGE_ROCKROSE || preset == PRESET_DRINN;
+			const bool woody = preset == PRESET_BRAMBLE || preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY || preset == PRESET_BILBERRY || preset == PRESET_HEATHER || preset == PRESET_BELL_HEATHER || preset == PRESET_CROSS_LEAVED_HEATH || preset == PRESET_CROWBERRY || preset == PRESET_DWARF_WILLOW || preset == PRESET_CREEPING_WILLOW || preset == PRESET_ROSEMARY || preset == PRESET_FRENCH_LAVENDER || preset == PRESET_SAGE_ROCKROSE || preset == PRESET_DRINN;
 			float hz = preset == PRESET_BAMBOO ? 0.5f : (grass ? 2.5f * Math::sqrt(0.68f / ph) : 1.05f * Math::sqrt(0.69f / ph));
 			const float damping = preset == PRESET_BAMBOO ? 0.086f : (grass ? 0.15f : (woody ? 0.1f : 0.3f));
 			mat->set_shader_parameter("sway_hz", CLAMP(hz, 0.3f, 4.0f));
@@ -10999,6 +11020,7 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(PRESET_GOLDENROD);
 	BIND_ENUM_CONSTANT(PRESET_BUSH_CLOVER);
 	BIND_ENUM_CONSTANT(PRESET_NODDING_SEDGE);
+	BIND_ENUM_CONSTANT(PRESET_CREEPING_WILLOW);
 	BIND_ENUM_CONSTANT(PRESET_IVY);
 	BIND_ENUM_CONSTANT(PRESET_HEATHER);
 	BIND_ENUM_CONSTANT(PRESET_VIOLET);
