@@ -1764,6 +1764,15 @@ is one-sided with no thickness, so a body whose middle starts under it falls thr
   analysis). The bench's first socket run picked a 1462 t block whose middle was 5 m inside the hill. It settled and
   broke in its seat. With the rule, the bench looses a 454 t block: 3.4 m down, 2.6 m out, 10 pieces, none through
   the ground, and the pieces still in the seat stay in it.
+  3 Dec: the seat is cut from the chunks' collision hulls, not the render mesh, whose hollows the hulls bridge (a
+  scanned block's hulls started inside a mesh-cut seat and the pieces were pushed up out of it). It is swept down the
+  fall line for twice the block's reach, so it opens down the face like a joint's bed: cut as a mould of the
+  underside it locked the block every way but up, and on a 71 degree face a 270 t block broke in its seat with most
+  of its pieces hung there. Each sample also takes the lowest of its neighbours and of any hull corner by it, so the
+  seat lies under the hulls between samples (measured: no hull corner under it). A piece is let go only once every
+  hull corner is out of the ground. On that face 7 of 9 pieces now slide and fall, up to 24 m/s in 5 s; two upper
+  pieces (72 t) come to rest on the face. `RF_FALL_DEBUG=1` prints why a fall was refused and each seat's fit;
+  the landscape bench's `--find-falls[=x,z,r]` lists cliff blocks that can fall.
 - **Bench.**
   - Now runs on PhysX, like the other benches.
   - The fall's "under the ground" count uses each piece's centre; the transform origin is the shared mesh origin.

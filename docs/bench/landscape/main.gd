@@ -25,6 +25,7 @@ extends Node3D
 #   --rockfall=auto|x,z[,r]  a live PhysX rockfall with its dust where the camera looks (see _rockfall_cam)
 #   --rockfall-pick=ledge|block|ledge,block  with --rockfall=x,z,r: the biggest such cliff stone within r (the same each run)
 #   --rockfall-warmup=N  with --rockfall: drawn frames before the fall (default 1)
+#   --find-falls[=x,z,r]  the 12 biggest cliff blocks that can fall (free middle, face over 35 degrees, 15 m drop), then quit
 #   --rockfall-trace  with --rockfall: every 0.1 s the pieces, their speed, height over the ground and place in the frame
 #   --view=wide|lake|lakewater|valley|fall|beach|peak|alpine|treeline|meadow|gully   camera (default wide; lakewater: low over the lake;
 #                         valley: from behind the high lake down to the clearing; treeline: the clearing's edge)
@@ -909,6 +910,37 @@ func _ready() -> void:
 			for k in mini(12, all.size()):
 				var q: Vector3 = all[k]["position"]
 				_log("  stone %d at (%.0f, %.1f, %.0f) scale %s, sea +%.1f m" % [k, q.x, height_at(q.x, q.z), q.z, str(all[k].get("scale")), height_at(q.x, q.z) - gen.sea_level])
+			get_tree().quit()
+			return
+		if args.has("find-falls"):
+			# --find-falls[=x,z,r]: cliff blocks that can fall (their middle out of the hill, the ground under them steeper
+			# than rock's friction angle, about 35 degrees: Hoek and Bray 1981, kinematic analysis) with a clear drop
+			# below, the 12 biggest, for a rockfall shot; then quit. Default: the whole world.
+			var fr: Rect2 = gen.get_world_rect()
+			var fs := String(args["find-falls"]).split(",")
+			if fs.size() == 3:
+				fr = Rect2(float(fs[0]) - float(fs[2]), float(fs[1]) - float(fs[2]), 2.0 * float(fs[2]), 2.0 * float(fs[2]))
+			var falls := []
+			for st in rocks.get_stones(RockField3D.LAYER_CLIFF, fr):
+				var q: Vector3 = st["position"]
+				if int(st["family"]) == RockGenerator.FAMILY_LEDGE or not is_finite(height_at(q.x, q.z)) or q.y < gen.get_height(q):
+					continue
+				var gx := (height_at(q.x + 1.0, q.z) - height_at(q.x - 1.0, q.z)) * 0.5
+				var gz := (height_at(q.x, q.z + 1.0) - height_at(q.x, q.z - 1.0)) * 0.5
+				var grad := Vector2(gx, gz)
+				if rad_to_deg(atan(grad.length())) < 35.0:
+					continue
+				# The drop over the next 30 m downhill.
+				var down := -grad.normalized()
+				var drop := height_at(q.x, q.z) - height_at(q.x + down.x * 30.0, q.z + down.y * 30.0)
+				if drop < 15.0:
+					continue
+				falls.append([float(st["scale"]), q, drop, rad_to_deg(atan(grad.length()))])
+			falls.sort_custom(func(a, b): return a[0] > b[0])
+			_log("find-falls: %d free cliff blocks over a 35 degree face with a 15 m drop" % falls.size())
+			for k in mini(12, falls.size()):
+				var q: Vector3 = falls[k][1]
+				_log("  fall %d at (%.1f, %.1f, %.1f) scale %.2f, face %.0f deg, drop %.0f m in 30 m" % [k, q.x, q.y, q.z, falls[k][0], falls[k][3], falls[k][2]])
 			get_tree().quit()
 			return
 		var built := rocks.build_area(Rect2(rc.x - ra * 0.5, rc.z - ra * 0.5, ra, ra))
