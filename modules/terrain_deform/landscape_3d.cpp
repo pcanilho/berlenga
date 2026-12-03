@@ -2043,6 +2043,25 @@ void Landscape3D::_update_collision() {
 		}
 		_read_chunks(left);
 	}
+	// The drawn relief within collision_relief_radius of the nearest view (it costs about 4,000 relief reads a tile): a
+	// tile that comes into that reach, or leaves it by a chunk's width, is built again.
+	const bool relief_on = collision_relief && (cliff_relief > 0.0 || bank_relief > 0.0 || terracette_relief > 0.0);
+	auto near_view = [&](const Rect2 &p_r) {
+		real_t d = 1e30f;
+		for (const StreamingView &v : sv.views) {
+			d = MIN(d, v.distance_xz(p_r));
+		}
+		return d;
+	};
+	for (uint32_t i = 0; i < chunks.size() && collision_tiles > 0; i++) {
+		if (chunks[i].body.is_valid()) {
+			const real_t d = near_view(rect(i % cw, i / cw));
+			const bool want = relief_on && d <= collision_relief_radius;
+			if (chunks[i].shape_relief != want && (want || d > collision_relief_radius + size)) {
+				_free_collision(int(i));
+			}
+		}
+	}
 	// New tiles, by the views' priority then distance (StreamingViews::order_xz).
 	LocalVector<Pair<real_t, int>> wanted;
 	HashSet<int> seen;
@@ -2066,12 +2085,12 @@ void Landscape3D::_update_collision() {
 	}
 	wanted.sort_custom<PairSort<real_t, int>>();
 	for (const Pair<real_t, int> &w : wanted) {
-		_collision_tile(w.second);
+		_collision_tile(w.second, relief_on && near_view(rect(w.second % cw, w.second / cw)) <= collision_relief_radius);
 	}
 	last_collision_usec = double(OS::get_singleton()->get_ticks_usec() - t0);
 }
 
-void Landscape3D::_collision_tile(int p_chunk) {
+void Landscape3D::_collision_tile(int p_chunk, bool p_relief) {
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
 	Chunk &c = chunks[p_chunk];
 	const int cx = p_chunk % cw, cz = p_chunk / cw;
@@ -2106,12 +2125,47 @@ void Landscape3D::_collision_tile(int p_chunk) {
 			}
 		}
 	}
+	float lo = c.min_h, hi = c.max_h;
+	c.shape_relief = p_relief;
+	if (p_relief) {
+		// The relief the vertex shader adds (cliff ledges, bank slumps, terracette steps: WorldGround.relief_at) in the
+		// collision too, at each sample: without it a foot on steep grass floated or sank by the step's height (up to
+		// about half a metre on 30 to 45 degree slopes, terrain_gen --walk-gap). The vertical share of the drawn push,
+		// as the contract gives it; the cliff kit's recess is the kit's own collision. Rows in parallel (about 18 ms a
+		// 64-quad tile on one core).
+		RWLockRead hl(heights_lock);
+		LocalVector<float> rlo, rhi;
+		rlo.resize(row);
+		rhi.resize(row);
+		TerrainClimate::parallel_for(row, [&](int j) {
+			float l = 1e30f, u = -1e30f;
+			for (int i = 0; i < row; i++) {
+				float &v = w[j * row + i];
+				if (Math::is_nan(v)) {
+					continue;
+				}
+				const Vector3 p(origin.x + (cx * chunk_quads + i) * spacing, v, origin.y + (cz * chunk_quads + j) * spacing);
+				const Vector2 r = _relief_at_local(p, true, nullptr, nullptr, nullptr);
+				if (Math::is_finite(r.x)) {
+					v += float(r.x);
+				}
+				l = MIN(l, v);
+				u = MAX(u, v);
+			}
+			rlo[j] = l;
+			rhi[j] = u;
+		});
+		for (int j = 0; j < row; j++) {
+			lo = MIN(lo, rlo[j]);
+			hi = MAX(hi, rhi[j]);
+		}
+	}
 	Dictionary d;
 	d["width"] = row;
 	d["depth"] = row;
 	d["heights"] = h;
-	d["min_height"] = c.min_h;
-	d["max_height"] = MAX(c.max_h, c.min_h + 0.001f);
+	d["min_height"] = lo;
+	d["max_height"] = MAX(hi, lo + 0.001f);
 	d["fan_blocks"] = true;
 	c.shape = ps->heightmap_shape_create();
 	ps->shape_set_data(c.shape, d);
@@ -2131,6 +2185,17 @@ void Landscape3D::_collision_tile(int p_chunk) {
 	ps->body_set_state(c.body, PhysicsServer3D::BODY_STATE_TRANSFORM, get_global_transform());
 	ps->body_set_space(c.body, get_world_3d()->get_space());
 	collision_tiles++;
+}
+
+void Landscape3D::set_collision_relief(bool p_enable) {
+	if (collision_relief == p_enable) {
+		return;
+	}
+	collision_relief = p_enable;
+	if (collision_tiles > 0) {
+		_free_all_collision(); // built again with or without it
+		_update_collision();
+	}
 }
 
 void Landscape3D::_free_collision(int p_chunk) {
@@ -2649,9 +2714,30 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	const Transform3D inv = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
 	const Vector3 eye = inv.xform(p_camera.origin);
 	const bool ortho = p_projection.is_orthogonal();
+	// The StreamingSource3D views driving SYSTEM_TERRAIN besides the camera (docs/ideas/world-links.md, "Streaming
+	// sources"): a chunk's level and reads go by its distance to the nearest of them all (the finest any viewer
+	// needs), at the camera's pixels per metre; what is drawn is still culled by the camera's frustum. A source moves
+	// on its own, so with any the pick is made again every update (no eye slack).
+	StreamingViews terrain_views;
+	if (is_inside_tree()) {
+		terrain_views.read(StreamingSource3D::SYSTEM_TERRAIN, 0.0, nullptr, inv);
+	}
+	auto view_dist = [&](const Vector3 &p_lo, const Vector3 &p_hi) {
+		real_t d = (eye.clamp(p_lo, p_hi) - eye).length();
+		for (const StreamingView &v : terrain_views.views) {
+			d = MIN(d, v.distance_to(v.from.clamp(p_lo, p_hi)));
+			if (v.to != v.from) {
+				d = MIN(d, v.distance_to(v.to.clamp(p_lo, p_hi)));
+			}
+		}
+		return d;
+	};
 	// Pixels per metre at distance 1 (perspective) or anywhere (orthogonal).
 	const real_t k = Math::abs(p_projection.columns[1][1]) * p_viewport_height * 0.5;
 	pick_slack = real_t(1e30); // an orthogonal view's decisions do not depend on the eye: none lowers it
+	if (!terrain_views.is_empty() && !ortho) {
+		pick_slack = 0.0; // the sources move on their own
+	}
 	pick_eye = eye;
 	const real_t inv_err = lod_error > 0.0 ? real_t(1.0) / lod_error : real_t(0.0);
 	const real_t size = chunk_quads * spacing;
@@ -2719,7 +2805,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			const real_t tsize = size * real_t(1 << d);
 			const Vector3 lo(origin.x + tx * tsize, t.min_h, origin.y + tz * tsize);
 			const Vector3 hi(lo.x + tsize, t.max_h, lo.z + tsize);
-			const real_t dist = (eye.clamp(lo, hi) - eye).length();
+			const real_t dist = view_dist(lo, hi);
 			const real_t scale = ortho ? k : k / MAX(dist, real_t(0.001));
 			const bool hole = holed.has(id);
 			if (!ortho && !hole) {
@@ -2763,7 +2849,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		}
 		const Vector3 lo(origin.x + x * size, c.min_h, origin.y + z * size);
 		const Vector3 hi(lo.x + size, c.max_h, lo.z + size);
-		const real_t dist = (eye.clamp(lo, hi) - eye).length();
+		const real_t dist = view_dist(lo, hi);
 		const real_t scale = ortho ? k : k / MAX(dist, real_t(0.001));
 		last_scale[i] = scale;
 		int loose = 0, strict = 0;
@@ -6073,6 +6159,10 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_collision_enabled", "enable"), &Landscape3D::set_collision_enabled);
 	ClassDB::bind_method(D_METHOD("is_collision_enabled"), &Landscape3D::is_collision_enabled);
 	ClassDB::bind_method(D_METHOD("set_collision_radius", "radius"), &Landscape3D::set_collision_radius);
+	ClassDB::bind_method(D_METHOD("set_collision_relief", "enable"), &Landscape3D::set_collision_relief);
+	ClassDB::bind_method(D_METHOD("is_collision_relief"), &Landscape3D::is_collision_relief);
+	ClassDB::bind_method(D_METHOD("set_collision_relief_radius", "radius"), &Landscape3D::set_collision_relief_radius);
+	ClassDB::bind_method(D_METHOD("get_collision_relief_radius"), &Landscape3D::get_collision_relief_radius);
 	ClassDB::bind_method(D_METHOD("get_collision_radius"), &Landscape3D::get_collision_radius);
 	ClassDB::bind_method(D_METHOD("set_collision_target", "path"), &Landscape3D::set_collision_target);
 	ClassDB::bind_method(D_METHOD("get_collision_target"), &Landscape3D::get_collision_target);
@@ -6133,6 +6223,8 @@ void Landscape3D::_bind_methods() {
 	ADD_GROUP("Collision", "collision_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "collision_enabled"), "set_collision_enabled", "is_collision_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "collision_radius", PROPERTY_HINT_RANGE, "0,2048,1,or_greater,suffix:m"), "set_collision_radius", "get_collision_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "collision_relief"), "set_collision_relief", "is_collision_relief");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "collision_relief_radius", PROPERTY_HINT_RANGE, "0,1024,1,or_greater,suffix:m"), "set_collision_relief_radius", "get_collision_relief_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "collision_target", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Node3D"), "set_collision_target", "get_collision_target");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_layer", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_collision_layer", "get_collision_layer");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_collision_mask", "get_collision_mask");

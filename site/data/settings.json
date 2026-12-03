@@ -1246,6 +1246,18 @@
    "topic": "Ground"
   },
   {
+   "name": "Collision on drawn relief",
+   "settings": [
+    "Landscape3D.collision_relief",
+    "collision_relief_radius"
+   ],
+   "note": "",
+   "what": "near the player, ground collision follows the drawn ledges, slumps and grazing steps, so feet and wheels stand on them.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Terrain deformation",
    "settings": [
     "TerrainDeformer3D",
@@ -5026,7 +5038,7 @@
     "systems"
    ],
    "note": "",
-   "what": "terrain collision stays loaded round extra viewers, such as a second camera, a fast-travel destination or a vehicle out of view, by priority and with lead time.",
+   "what": "terrain detail and collision stay loaded round extra viewers, such as a second camera, a fast-travel destination or a vehicle out of view, by priority and with lead time.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Ground"
