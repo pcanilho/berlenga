@@ -629,6 +629,9 @@ void BaseMaterial3D::init_shaders() {
 			cut_floor["type"] = "float";
 			cut_floor["value"] = 0.0;
 			GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/camera_cutout_floor", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), cut_floor);
+			// The sea's tide now (PhysXWaterSurface3D.get_tide_height(), m over its mean level): what follows the live
+			// sea level and not the generator's mean one (TerrainMaterial3D's soaked beach band).
+			GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/sea_tide", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), cut_floor);
 		}
 		// Its 10 m wind (get_surface_rain_functions_code(); the weather module declares it too).
 		GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/weather_wind_map", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), state_map);
