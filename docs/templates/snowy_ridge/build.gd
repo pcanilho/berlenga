@@ -95,6 +95,8 @@ func _init() -> void:
 	var rocks := RockField3D.new()
 	rocks.name = "Rocks"
 	rocks.rock_type = RockGenerator.ROCK_GRANITE
+	# Granite has no beds: without this the terrain's soft strata turn part of the wall into bedded columns.
+	rocks.use_strata = false
 	rocks.ground_material = ground_mat
 	rocks.live_rockfall = false
 	rocks.rockfall_dust = false

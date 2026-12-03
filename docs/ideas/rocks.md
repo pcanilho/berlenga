@@ -1610,6 +1610,14 @@ column differently. The kit's world-cache key and recess contract now include th
 Not done: a sheeting-joint spacing measured on cliff faces (no source gave one in metres); the kit's own face-parallel
 boxes stand for the sheets.
 
+The first cut barely showed on the template: the kit's segments were near-cubic, but each was filled with a pillar
+from the shared library, whose shapes are 2.4 to 4 times as tall as wide for every rock. The field scales a shape to
+fit its segment's height or width, whichever is smaller, so a cubic segment still got a column, only a narrower one.
+The granite library's pillars are now 1 to 1.6 times as tall as wide too (RockGenerator, FAMILY_CLIFF_PILLAR).
+On the snowy ridge template about 40% of the wall's pillars were still limestone: the field's strata are on by
+default, and the terrain's soft beds take the soft rock type. A granite massif has no beds, so a granite scene sets
+RockField3D.use_strata to false; with it the template's wall is near-cubic granite blocks throughout.
+
 ## Hoodoos only on soft beds under a cap (3 Dec)
 
 Hoodoos stood on any bare 20 to 45 degree limestone, sandstone or slate in one cell in four, so rows of them lined the
