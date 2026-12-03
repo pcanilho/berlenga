@@ -8346,6 +8346,10 @@ void PhysXWaterSurface3D::_apply_tide(float p_tide) {
 	if (water_material.is_valid()) {
 		water_material->set_shader_parameter("water_level", _level());
 	}
+	// For what follows the live sea level in other materials (TerrainMaterial3D's soaked beach band).
+	if (RenderingServer *rs = RenderingServer::get_singleton()) {
+		rs->global_shader_parameter_set(SNAME("sea_tide"), p_tide);
+	}
 }
 
 void PhysXWaterSurface3D::_update(double p_delta) {
