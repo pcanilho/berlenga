@@ -78,6 +78,8 @@ func _init() -> void:
 	var coast := TerrainGuide3D.new()
 	coast.name = "Headland"
 	coast.mode = TerrainGuide3D.MODE_COAST
+	# A sandy beach along the bay for the dunes to build behind; the headland keeps its cliffs.
+	coast.beach_width = 80.0
 	var cc := Curve3D.new()
 	for p in [Vector3(1000, 0, 250), Vector3(450, 0, 250), Vector3(320, 0, 700), Vector3(150, 0, 760), Vector3(40, 0, 320), Vector3(-1000, 0, 380)]:
 		cc.add_point(p)
@@ -112,9 +114,9 @@ func _init() -> void:
 	cam.name = "Hero"
 	cam.fov = 60.0
 	cam.far = 20000.0
-	cam.position = Vector3(-550, 14, 240)
+	cam.position = Vector3(-300, 9, 330)
 	_own(root, cam)
-	cam.look_at_from_position(cam.position, Vector3(250, 60, 380))
+	cam.look_at_from_position(cam.position, Vector3(250, 50, 400))
 
 	var ps := PackedScene.new()
 	var err := ps.pack(root)
