@@ -64,6 +64,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		bool loading = false;
 		RID body; // static heightfield near the collision target, at full detail
 		RID shape;
+		bool shape_relief = false; // its collision carries the drawn relief (collision_relief, within collision_relief_radius)
 		// Paged heights (fix 2): the chunk's (chunk_quads + 1)^2 heights when read in full, else empty (the 4 m grid
 		// stands in). Errors and range from the 4 m grid, put back when the page is dropped.
 		LocalVector<float> page;
@@ -174,6 +175,8 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	int quick_look = 1; // 0 off, 1 in the editor, 2 always: rough 4 m grid first on paged worlds, read in full behind
 	bool collision_enabled = true;
 	real_t collision_radius = 192.0;
+	bool collision_relief = true; // the drawn relief (cliff, bank, terracettes) in the collision heights too
+	real_t collision_relief_radius = 64.0; // m round the target where the collision tiles carry it
 	NodePath collision_target;
 	uint32_t collision_layer = 1;
 	uint32_t collision_mask = 1;
@@ -605,7 +608,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	void _on_source_changing();
 	Node3D *_collision_node() const;
 	void _update_collision();
-	void _collision_tile(int p_chunk);
+	void _collision_tile(int p_chunk, bool p_relief);
 	void _free_collision(int p_chunk);
 	void _free_all_collision();
 	void _update_lods(const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height, int p_read);
@@ -667,6 +670,10 @@ public:
 	bool is_collision_enabled() const { return collision_enabled; }
 	void set_collision_radius(real_t p_radius) { collision_radius = MAX(p_radius, real_t(0.0)); }
 	real_t get_collision_radius() const { return collision_radius; }
+	void set_collision_relief(bool p_enable);
+	bool is_collision_relief() const { return collision_relief; }
+	void set_collision_relief_radius(real_t p_radius) { collision_relief_radius = MAX(p_radius, real_t(0.0)); }
+	real_t get_collision_relief_radius() const { return collision_relief_radius; }
 	void set_collision_target(const NodePath &p_path) { collision_target = p_path; }
 	NodePath get_collision_target() const { return collision_target; }
 	void set_collision_layer(uint32_t p_layer);

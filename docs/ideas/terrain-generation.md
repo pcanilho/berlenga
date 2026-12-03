@@ -1837,3 +1837,23 @@ leaves the last result (`get_base_height_error()`).
 
 Checked by terrain_gen `--test`: a run's grid saved as EXR comes back exactly (ground, drainage, soil and rivers
 identical, with the history-dependent passes off), and as a 16-bit PNG within 2 cm (one level 8 mm).
+
+## Collision against the drawn ground (3 Dec)
+
+The collision tiles were the bare heightfield, while the drawn ground adds cliff, bank and terracette relief in the
+vertex shader (WorldGround.relief_at). This is the known mismatch of displaced terrain: Unreal's Nanite tessellation
+displacement is visual only and its landscape collision stays the heightfield (Epic, "Nanite Tessellation" docs),
+so feet traced to collision float or sink by the displacement. terrain_gen `--walk-gap` (6 walks of 1.2 km over the
+bench range, 0.5 m steps, drawn = the mesh's triangles plus relief_at, collision = a ray on the PhysX tiles) measured:
+
+| Slope | Bare heightfield: mean, share over 5 cm, worst | With `collision_relief` |
+|---|---|---|
+| under 30 deg | 0.7 cm, 2.6%, 0.24 m | 0.5 cm, 1.7% |
+| 30 to 45 deg (terracettes, walkable) | 4.8 cm, 30.8%, 0.51 m | 2.4 cm, 14.6%, 0.37 m |
+| over 45 deg (faces) | 15 cm, 66%, 3.6 m | 5 cm, 31% |
+
+So a foot on steep grass was visibly off (half the steps over 5 cm). `Landscape3D.collision_relief` (on) adds the
+relief at each collision sample within `collision_relief_radius` (64 m) of the nearest terrain-collision view; tiles
+are rebuilt as they enter or leave that ring. Cost: about 4.9 ms a 64-quad tile on 4 cores (rows in parallel); at
+game settings 49 tiles in 27 ms at once, 10 ms for a 64 m step. What remains is relief finer than the 1 m samples
+(terracette risers, ledge lips); closing it needs a finer near collision grid (0.5 m), not done.

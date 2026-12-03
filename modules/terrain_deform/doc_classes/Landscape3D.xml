@@ -220,6 +220,9 @@
 		<member name="collision_radius" type="float" setter="set_collision_radius" getter="get_collision_radius" default="192.0">
 			Chunks this close to the target (nearest point of the chunk, horizontally) get bodies.
 		</member>
+		<member name="collision_relief" type="bool" setter="set_collision_relief" getter="is_collision_relief" default="true">
+			Builds the collision tiles from the drawn ground: the heights plus the relief the material draws on them ([member cliff_relief], [member bank_relief], [member terracette_relief]; [method WorldGround.relief_at]), so feet and wheels stand on the steps and ledges that are drawn. Off: the bare heightfield.
+		</member>
 		<member name="collision_target" type="NodePath" setter="set_collision_target" getter="get_collision_target" default="NodePath(&quot;&quot;)">
 			The node the bodies follow, usually the player. Empty: the camera.
 		</member>
