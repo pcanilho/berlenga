@@ -37,6 +37,9 @@ class SpeciesMix : public Resource {
 		float frequency = 1.0f; // 0..1: the share of patches it grows in.
 		float clump_size = 4.0f; // m across.
 		String source; // Where the numbers come from.
+		// Optional: the species' cover (%) in each quadrat of one stand, from a survey's quadrat table. With it the
+		// species grows everywhere thinly and densely in clumps, as measured, instead of on frequency's patches.
+		PackedFloat32Array covers;
 	};
 	Vector<Entry> entries;
 	int seed = 0;
@@ -55,6 +58,8 @@ public:
 	void set_frequency(int p_index, float p_frequency);
 	void set_clump_size(int p_index, float p_clump_size);
 	void set_source(int p_index, const String &p_source);
+	void set_covers(int p_index, const PackedFloat32Array &p_covers);
+	PackedFloat32Array get_covers(int p_index) const;
 	int add_species(const Ref<PlantSpecies> &p_species, float p_frequency, float p_clump_size, const String &p_source);
 	void clear();
 	int get_species_count() const { return entries.size(); }
@@ -76,4 +81,9 @@ public:
 	// A phytosociological constancy class as the middle of its range (Braun-Blanquet 1964, Pflanzensoziologie):
 	// V 81-100% of stands, IV 61-80, III 41-60, II 21-40, I 1-20, + and r rarer still.
 	static float constancy_frequency(const String &p_class);
+	// A species' clumping inside one stand from its cover in each quadrat (percent, 0 where absent): the quadrats
+	// above its mean cover are its clumps. Returns (the clumps' share of the quadrats, the cover between the clumps
+	// as a share of the cover in them). Quadrat surveys find most species thin nearly everywhere and dense in a few
+	// quadrats (e.g. Tsutsumi et al. 2022, PLOS ONE 17:e0275808, S2 Table).
+	static Vector2 cover_clumping(const PackedFloat32Array &p_covers);
 };

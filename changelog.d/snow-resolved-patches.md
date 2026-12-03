@@ -1,0 +1,1 @@
+- Snow: on ground the near snow map resolves, snow follows its own drifts, scour and slides instead of a fixed patch pattern.

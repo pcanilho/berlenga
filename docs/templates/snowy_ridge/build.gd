@@ -144,7 +144,7 @@ func _init() -> void:
 	cam.far = 20000.0
 	cam.position = Vector3(-380, 540, -280)
 	_own(root, cam)
-	cam.look_at_from_position(cam.position, Vector3(300, 500, -360))
+	cam.look_at_from_position(cam.position, Vector3(236, 500, -567))
 
 	var ps := PackedScene.new()
 	var err := ps.pack(root)

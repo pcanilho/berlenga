@@ -3597,14 +3597,23 @@ float snow_value_noise(vec3 p_p) {
 }
 
 // Depth within a cell over the cell's mean, lognormal (CV 0.5, Liston 2004): as snow_subgrid() in raster.
-float snow_subgrid(vec3 p_pos) {
-	float n = 0.55 * snow_value_noise(p_pos / 9.0) + 0.3 * snow_value_noise(p_pos / 3.5 + 17.0) + 0.15 * snow_value_noise(p_pos / 1.3 + 5.0);
-	float z = clamp((n - 0.5) / 0.15, -3.0, 3.0);
+float snow_subgrid(vec3 p_pos, float p_cell) {
+	// Only what the map does not resolve: a grid holds wavelengths of two cells and up (Nyquist), and the
+	// noise's octaves have wavelengths of about twice their lattice, so an octave counts in full when its lattice
+	// is at most the cell, and not at all from two cells up. On a 1 m square the drifts and hollows are the
+	// map's own (lee loading, scour, Sx); only the 1.3 m octave is left under the cell.
+	float w0 = clamp(2.0 - 9.0 / p_cell, 0.0, 1.0);
+	float w1 = clamp(2.0 - 3.5 / p_cell, 0.0, 1.0);
+	float w2 = clamp(2.0 - 1.3 / p_cell, 0.0, 1.0);
+	float n = 0.55 * w0 * (snow_value_noise(p_pos / 9.0) - 0.5) + 0.3 * w1 * (snow_value_noise(p_pos / 3.5 + 17.0) - 0.5) + 0.15 * w2 * (snow_value_noise(p_pos / 1.3 + 5.0) - 0.5);
+	float z = clamp(n / 0.15, -3.0, 3.0);
 	// The thinning fringe: near the melt-out line the last centimetres break up at the scale of stones and
 	// tussocks under them, so the edge goes over a metre or so of speckle, not at once.
 	float m = 0.6 * snow_value_noise(p_pos / 1.1 + 3.0) + 0.4 * snow_value_noise(p_pos / 0.45 + 9.0);
 	float zf = clamp((m - 0.5) / 0.17, -3.0, 3.0);
-	return exp(0.47 * z + 0.5 * zf - 0.235);
+	// The mean stays the cell's: the lognormal's -sigma^2/2, with the share of the spread the octaves left keep.
+	float kept = length(vec3(0.55 * w0, 0.3 * w1, 0.15 * w2)) / length(vec3(0.55, 0.3, 0.15));
+	return exp(0.47 * z + 0.5 * zf - 0.5 * (0.47 * kept) * (0.47 * kept) - 0.125);
 }
 
 vec4 snow_glint(vec3 p_pos, vec3 p_n, float p_footprint, float p_hoar) {
@@ -4914,12 +4923,14 @@ void main() {
 			float snow_under = 0.0;
 			float snow_crown = 0.0;
 			float snow_crown_load = 0.0;
+			float snow_cell = 1.0; // m, as the raster shader
 			// The world tier, then the near square faded in over its outer tenth (as the raster shader).
 			if (wrect.z > 0.0) {
 				vec2 wuv = (spos.xz - wrect.xy) / wrect.zw;
 				if (all(greaterThanEqual(wuv, vec2(0.0))) && all(lessThanEqual(wuv, vec2(1.0)))) {
 					uint wmap = uint(get_rt_param(RT_PARAM_SNOW_WORLD_MAP));
 					s = snow_map_bspline(wmap, wuv);
+					snow_cell = wrect.z / float(textureSize(sampler2D(bindless_textures[nonuniformEXT(wmap)], SAMPLER_LINEAR_CLAMP), 0).x);
 					have = true;
 				}
 			}
@@ -4933,6 +4944,7 @@ void main() {
 					vec2 ssize = vec2(textureSize(sampler2D(bindless_textures[nonuniformEXT(smap)], SAMPLER_LINEAR_CLAMP), 0));
 					vec2 half_texel = 0.5 / max(ssize, vec2(1.0));
 					s = mix(s, snow_map_bspline(smap, nuv), nw);
+					snow_cell = mix(have ? snow_cell : 1.0, srect.z / max(ssize.x, 1.0), nw);
 					have = true;
 					// Shelter and tree crowns from the catch map, as the raster shader.
 					uint cmap = uint(get_rt_param(RT_PARAM_SNOW_CATCH_MAP));
@@ -4952,7 +4964,7 @@ void main() {
 			if (have) {
 				// Niu and Yang (2007) snow-covered fraction, z0 the pixel's ground roughness (as snow_cover_at()).
 				float snow_amt = snow_cover;
-				snow_cover *= tanh(max(s.r, 0.0) * snow_subgrid(spos) / (0.01 * max(s.a * 10.0, 0.5))) * (1.0 - snow_under);
+				snow_cover *= tanh(max(s.r, 0.0) * snow_subgrid(spos, snow_cell) / (0.01 * max(s.a * 10.0, 0.5))) * (1.0 - snow_under);
 				snow_cover = mix(snow_cover, snow_amt * min(snow_crown_load * 2.0, 1.0), snow_crown);
 				snow_albedo = s.g;
 				snow_wet = clamp(s.b, 0.0, 1.0);

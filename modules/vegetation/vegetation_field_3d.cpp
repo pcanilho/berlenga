@@ -7636,15 +7636,37 @@ bool VegetationField3D::_on_skyline(const TerrainDataMap3D *p_map, const Vector3
 	return true;
 }
 
-Vector3 VegetationField3D::_stream_centre() const {
+Node3D *VegetationField3D::_stream_default_viewer() const {
 	if (!stream_target.is_empty()) {
-		const Node3D *n = Object::cast_to<Node3D>(get_node_or_null(stream_target));
+		Node3D *n = Object::cast_to<Node3D>(get_node_or_null(stream_target));
 		if (n) {
-			return n->get_global_position();
+			return n;
 		}
 	}
-	const Camera3D *cam = WorldContracts::get_view_camera(this);
-	return cam ? cam->get_global_position() : get_global_position();
+	Camera3D *cam = WorldContracts::get_view_camera(this);
+	return cam ? static_cast<Node3D *>(cam) : const_cast<VegetationField3D *>(this);
+}
+
+Vector3 VegetationField3D::_stream_centre() const {
+	return _stream_default_viewer()->get_global_position();
+}
+
+real_t VegetationField3D::_stream_order(const Rect2 &p_rect) const {
+	const real_t o = stream_views.order_xz(p_rect);
+	return o < Math::INF ? o : real_t(256.0) + MAX(stream_views.margin_xz(p_rect), real_t(0.0));
+}
+
+Vector3 VegetationField3D::_stream_nearest_eye(const Rect2 &p_rect) const {
+	real_t best = Math::INF;
+	Vector3 eye = _stream_centre();
+	for (const StreamingView &v : stream_views.views) {
+		const real_t d = v.distance_xz(p_rect);
+		if (d < best) {
+			best = d;
+			eye = v.from;
+		}
+	}
+	return eye;
 }
 
 void VegetationField3D::_stream_free_species(StreamTile *p_tile, int p_species) {
@@ -7698,12 +7720,6 @@ static float _stream_rank(float p_range, float p_reach, float p_distance, float 
 	return k >= 1.0f ? 1.0f : k;
 }
 
-static float _tile_distance(const Vector2i &p_tile, float p_size, const Vector2 &p_xz) {
-	const Vector2 lo = Vector2(p_tile) * p_size;
-	const Vector2 d(MAX(MAX(lo.x - p_xz.x, p_xz.x - (lo.x + p_size)), 0.0f), MAX(MAX(lo.y - p_xz.y, p_xz.y - (lo.y + p_size)), 0.0f));
-	return d.length();
-}
-
 void VegetationField3D::_stream_update(double p_delta) {
 	if (!stream_setup_valid) {
 		TerrainDataMap3D *map = Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map));
@@ -7729,6 +7745,10 @@ void VegetationField3D::_stream_update(double p_delta) {
 	stream_eye_valid = true;
 	const Vector2 centre(c3.x, c3.z);
 	const float ts = stream_setup.tile_size;
+	// Tiles are kept within reach of any view (the camera's or a StreamingSource3D's), placed and committed by
+	// priority then distance; per species ranges and the skyline's eye go by the nearest view.
+	stream_views.read(StreamingSource3D::SYSTEM_VEGETATION, stream_radius, _stream_default_viewer());
+	auto tile_rect = [ts](const Vector2i &p_tile) { return Rect2(Vector2(p_tile) * ts, Vector2(ts, ts)); };
 	const Rect2 &rect = stream_setup.rect;
 	const int species_count = stream_setup.species.size();
 	bool busy = false;
@@ -7744,7 +7764,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
 		StreamTile **existing = stream_tiles.getptr(job->tile);
 		StreamTile *old_tile = (existing && (*existing)->stale) ? *existing : nullptr;
-		if (_tile_distance(job->tile, ts, centre) <= stream_radius + ts * 1.5f && (!existing || old_tile)) {
+		if (stream_views.margin_xz(tile_rect(job->tile)) <= ts * 1.5f && (!existing || old_tile)) {
 			StreamTile *t = memnew(StreamTile);
 			t->out = job->out[0];
 			t->nodes.resize(species_count);
@@ -7755,7 +7775,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			for (int s = 0; s < species_count; s++) {
 				t->committed[s] = false;
 				t->committed_keep[s] = 1.0f;
-				t->committed_eye[s] = c3;
+				t->committed_eye[s] = _stream_nearest_eye(tile_rect(job->tile));
 				t->committed_cell[s] = 0.0f;
 			}
 			if (old_tile) {
@@ -7939,14 +7959,18 @@ void VegetationField3D::_stream_update(double p_delta) {
 		_copy_context(su);
 	}
 	struct Pending {
-		float d;
+		float d; // to the nearest view
 		Vector2i tile;
-		bool operator<(const Pending &p_o) const { return d < p_o.d; }
+		real_t order = 0.0; // _stream_order
+		bool operator<(const Pending &p_o) const { return order < p_o.order; }
 	};
 	LocalVector<Pending> pending;
 	for (KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
-		const float d = _tile_distance(kv.key, ts, centre);
-		if (d > stream_radius + ts * 1.5f) {
+		const Rect2 tr = tile_rect(kv.key);
+		const float d = stream_views.distance_xz(tr);
+		const real_t order = _stream_order(tr);
+		const Vector3 eye = _stream_nearest_eye(tr);
+		if (stream_views.margin_xz(tr) > ts * 1.5f) {
 			if (!gone.has(kv.key)) {
 				gone.push_back(kv.key);
 			}
@@ -7964,13 +7988,13 @@ void VegetationField3D::_stream_update(double p_delta) {
 			if (kv.value->committed[s] && !keep) {
 				_stream_free_species(kv.value, s);
 			} else if (!kv.value->committed[s] && wanted) {
-				pending.push_back({ d, kv.key });
+				pending.push_back({ d, kv.key, order });
 			} else if (kv.value->committed[s] && reach > range && kv.value->committed_keep[s] < 1.0f && _stream_rank(range, reach, d, ts) > kv.value->committed_keep[s] * 1.3f) {
-				pending.push_back({ d, kv.key }); // Closer: its cells need more of the tail's plants.
-			} else if (kv.value->committed[s] && ps.far_top > 0.0f && kv.value->committed_keep[s] < 1.0f && c3.distance_to(kv.value->committed_eye[s]) > 0.1f * d) {
-				pending.push_back({ d, kv.key }); // The eye moved a tenth of the way: the skyline from it is another.
+				pending.push_back({ d, kv.key, order }); // Closer: its cells need more of the tail's plants.
+			} else if (kv.value->committed[s] && ps.far_top > 0.0f && kv.value->committed_keep[s] < 1.0f && eye.distance_to(kv.value->committed_eye[s]) > 0.1f * d) {
+				pending.push_back({ d, kv.key, order }); // The eye moved a tenth of the way: the skyline from it is another.
 			} else if (kv.value->committed[s] && kv.value->committed_cell[s] > 0.0f && _heavy_cell(ps, kv.key, ts) != kv.value->committed_cell[s]) {
-				pending.push_back({ d, kv.key }); // A heavy species' tile changed distance band: cut finer or coarser.
+				pending.push_back({ d, kv.key, order }); // A heavy species' tile changed distance band: cut finer or coarser.
 			}
 		}
 	}
@@ -7992,6 +8016,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 	pending.sort();
 	for (const Pending &p : pending) {
 		StreamTile *t = stream_tiles[p.tile];
+		const Vector3 eye = _stream_nearest_eye(tile_rect(p.tile));
 		for (int s = 0; s < species_count; s++) {
 			const float range = stream_setup.species[s].range;
 			const float reach = MAX(stream_setup.species[s].reach, range);
@@ -8000,7 +8025,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 			float rank = reach > range ? _stream_rank(range, reach, p.d, ts) : 1.0f;
 			if (t->committed[s]) {
-				const bool skyline_moved = stream_setup.species[s].far_top > 0.0f && t->committed_keep[s] < 1.0f && c3.distance_to(t->committed_eye[s]) > 0.1f * p.d;
+				const bool skyline_moved = stream_setup.species[s].far_top > 0.0f && t->committed_keep[s] < 1.0f && eye.distance_to(t->committed_eye[s]) > 0.1f * p.d;
 				const bool cell_changed = t->committed_cell[s] > 0.0f && _heavy_cell(stream_setup.species[s], p.tile, ts) != t->committed_cell[s];
 				if (!skyline_moved && !cell_changed && (rank <= t->committed_keep[s] * 1.3f || t->committed_keep[s] >= 1.0f)) {
 					continue;
@@ -8018,7 +8043,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 			t->committed[s] = true;
 			t->committed_keep[s] = rank;
-			t->committed_eye[s] = c3;
+			t->committed_eye[s] = eye;
 			t->committed_cell[s] = _heavy_cell(stream_setup.species[s], p.tile, ts);
 		}
 		if (OS::get_singleton()->get_ticks_usec() - t0 > budget) {
@@ -8031,29 +8056,40 @@ void VegetationField3D::_stream_update(double p_delta) {
 	// Missing tiles within the radius, nearest first, as many at once as there are workers.
 	const int max_jobs = MAX(1, WorkerThreadPool::get_singleton()->get_thread_count());
 	if (int(stream_jobs.size()) < max_jobs && !holes_dirty.has_area() && !burn_dirty.has_area() && !stand_dirty.has_area() && !removal_dirty.has_area()) {
-		const int r = int(Math::ceil(stream_radius / ts)) + 2;
-		const Vector2i ct(int(Math::floor(centre.x / ts)), int(Math::floor(centre.y / ts)));
 		const Rect2i map_tiles(Vector2i(int(Math::floor(rect.position.x / ts)), int(Math::floor(rect.position.y / ts))),
 				Vector2i(int(Math::ceil((rect.position.x + rect.size.x) / ts)) - int(Math::floor(rect.position.x / ts)),
 						int(Math::ceil((rect.position.y + rect.size.y) / ts)) - int(Math::floor(rect.position.y / ts))));
 		LocalVector<Pending> missing;
-		for (int dz = -r; dz <= r; dz++) {
-			for (int dx = -r; dx <= r; dx++) {
-				const Vector2i tile = ct + Vector2i(dx, dz);
-				const StreamTile *const *have = stream_tiles.getptr(tile);
-				if (!map_tiles.has_point(tile) || (have && !(*have)->stale)) {
-					continue;
-				}
-				const float d = _tile_distance(tile, ts, centre);
-				if (d > stream_radius + (have ? ts * 1.5f : 0.0f)) {
-					continue; // A stale tile is replaced as far out as tiles are kept.
-				}
-				bool queued = false;
-				for (const StreamJob *job : stream_jobs) {
-					queued = queued || job->tile == tile;
-				}
-				if (!queued) {
-					missing.push_back({ d, tile });
+		HashSet<Vector2i> seen;
+		for (const StreamingView &v : stream_views.views) {
+			// The tiles round each view's reach (a capsule from its position to where it leads).
+			const Vector2 lo(MIN(v.from.x, v.to.x) - v.reach, MIN(v.from.z, v.to.z) - v.reach);
+			const Vector2 hi(MAX(v.from.x, v.to.x) + v.reach, MAX(v.from.z, v.to.z) + v.reach);
+			const Vector2i first_tile(int(Math::floor(lo.x / ts)) - 1, int(Math::floor(lo.y / ts)) - 1);
+			const Vector2i end_tile(int(Math::ceil(hi.x / ts)) + 1, int(Math::ceil(hi.y / ts)) + 1);
+			const Rect2i span = Rect2i(first_tile, end_tile - first_tile).intersection(map_tiles);
+			for (int tz = span.position.y; tz < span.get_end().y; tz++) {
+				for (int tx = span.position.x; tx < span.get_end().x; tx++) {
+					const Vector2i tile(tx, tz);
+					if (seen.has(tile)) {
+						continue;
+					}
+					seen.insert(tile);
+					const StreamTile *const *have = stream_tiles.getptr(tile);
+					if (have && !(*have)->stale) {
+						continue;
+					}
+					const Rect2 tr = tile_rect(tile);
+					if (stream_views.margin_xz(tr) > (have ? ts * 1.5f : 0.0f)) {
+						continue; // A stale tile is replaced as far out as tiles are kept.
+					}
+					bool queued = false;
+					for (const StreamJob *job : stream_jobs) {
+						queued = queued || job->tile == tile;
+					}
+					if (!queued) {
+						missing.push_back({ float(stream_views.distance_xz(tr)), tile, _stream_order(tr) });
+					}
 				}
 			}
 		}
