@@ -480,6 +480,10 @@ private:
 		Ref<Image> far;
 		float far_range = 0.0f;
 		LocalVector<Vector4> canopy_losses; // Snapshot of the field's (x, z, radius, leaf area kept).
+		// Where the forest floor can lie (the floor map only): the data map's slope and the geology's loose sand,
+		// as the last placement's context holds it (PlaceSetup.sand).
+		const TerrainDataMap3D *ground = nullptr;
+		PlaceSetup sand;
 	};
 	void _maps_wants(Maps &r_maps) const;
 	// Felled crowns (add_canopy_loss()): x, z, radius, the share of leaf area kept. Every repaint of the canopy

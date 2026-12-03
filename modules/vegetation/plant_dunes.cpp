@@ -219,6 +219,7 @@ TypedArray<Resource> PlantGenerator::make_dunes(DuneStand p_stand, int p_variant
 		float patch_scale; // 0: no patches (rhizome clones in patches otherwise).
 		float patch_cover;
 		float visibility; // Metres: drawn till about 3 px tall at 1080p through a 60 degree lens (about 310 times its height), the tussocks to 250 m.
+		Vector2 table = Vector2(-10000.0f, 10000.0f); // The summer water table's depth (PlantSpecies.RULE_WATER_TABLE): the slack set only.
 	};
 	LocalVector<DuneSpec> set;
 	switch (p_stand) {
@@ -243,11 +244,24 @@ TypedArray<Resource> PlantGenerator::make_dunes(DuneStand p_stand, int p_variant
 					{ P::PRESET_SEA_HOLLY, 1.2f, 0.15f, 0.2f, 0.7f, 1.0f, Vector2(30.0f, 300.0f), Vector2(0.6f, 1.0f), 0.0f, 0.0f, 100.0f },
 					{ P::PRESET_MOSS, 0.3f, 0.0f, 0.5f, 0.8f, 1.4f, Vector2(30.0f, 400.0f), Vector2(0.6f, 1.0f), 4.0f, 0.5f, 25.0f } });
 			break;
+		case DUNES_SLACK:
+			// Dune slacks (NVC SD14 to SD17; Davy, Grootjans, Hiscock and Petersen 2006, "Development of eco-
+			// hydrological guidelines for dune habitats", English Nature Research Report 696): the hollows where the
+			// summer water table lies 10 to 60 cm down and winter floods them. Common sedge (Carex nigra) and jointed
+			// rush (Juncus articulatus, 20 to 60 cm, Stace 2019) in the wettest (SD17 floods longest), the slack's
+			// moss carpet (SD14 Campylium stellatum, SD15 Calliergonella cuspidata) where the table is a little
+			// deeper. Their split of the 10 to 60 cm range is drawn from that ordering. Creeping willow (Salix
+			// repens), the slacks' shrub, needs its own plant and follows.
+			set = LocalVector<DuneSpec>({ { P::PRESET_SEDGE, 0.3f, 0.06f, 0.75f, 0.6f, 1.0f, Vector2(), Vector2(), 4.0f, 0.6f, 120.0f, Vector2(-0.1f, 0.4f) },
+					{ P::PRESET_RUSH, 0.45f, 0.1f, 0.5f, 0.4f, 0.65f, Vector2(), Vector2(), 5.0f, 0.5f, 120.0f, Vector2(-0.15f, 0.35f) },
+					{ P::PRESET_MOSS, 0.3f, 0.0f, 0.55f, 0.8f, 1.4f, Vector2(), Vector2(), 4.0f, 0.55f, 25.0f, Vector2(0.0f, 0.5f) } });
+			break;
 		case DUNES_MAX:
 			break;
 	}
 	TypedArray<Resource> out;
 	int seed_base = 9000 + int(p_stand) * 100;
+	const bool slack = p_stand == DUNES_SLACK;
 	for (const DuneSpec &f : set) {
 		Ref<PlantGenerator> gen;
 		gen.instantiate();
@@ -269,15 +283,25 @@ TypedArray<Resource> PlantGenerator::make_dunes(DuneStand p_stand, int p_variant
 		sp->set_density(f.density * get_presence(f.preset, p_season));
 		sp->set_scale_range(Vector2(f.scale_min, f.scale_max));
 		sp->set_align_to_ground(0.3f);
-		sp->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, f.distance);
-		sp->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 2.0f);
-		// On a generator's dunes, the dune's stability under marram places the sets: embryo and
-		// mobile dunes where the sand still moves, fixed (grey) dunes where marram has held it.
-		// Off the dune sand (RULE_DUNE -1) none of them grow.
-		sp->set_rule_range(PlantSpecies::RULE_DUNE, f.stability);
-		sp->set_rule_fade(PlantSpecies::RULE_DUNE, 0.1f);
-		sp->set_rule_range(PlantSpecies::RULE_SLOPE, Vector2(0.0f, 34.0f)); // Dry sand's angle of repose.
-		sp->set_rule_fade(PlantSpecies::RULE_SLOPE, 4.0f);
+		if (slack) {
+			// The slack's floor: by its water table alone, on the flat hollow floor.
+			sp->set_rule_range(PlantSpecies::RULE_WATER_TABLE, f.table);
+			sp->set_rule_fade(PlantSpecies::RULE_WATER_TABLE, 0.1f);
+			sp->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.15f)); // Its winter pools dry by summer.
+			sp->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.05f);
+			sp->set_rule_range(PlantSpecies::RULE_SLOPE, Vector2(0.0f, 15.0f));
+			sp->set_rule_fade(PlantSpecies::RULE_SLOPE, 4.0f);
+		} else {
+			sp->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, f.distance);
+			sp->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 2.0f);
+			// On a generator's dunes, the dune's stability under marram places the sets: embryo and
+			// mobile dunes where the sand still moves, fixed (grey) dunes where marram has held it.
+			// Off the dune sand (RULE_DUNE -1) none of them grow.
+			sp->set_rule_range(PlantSpecies::RULE_DUNE, f.stability);
+			sp->set_rule_fade(PlantSpecies::RULE_DUNE, 0.1f);
+			sp->set_rule_range(PlantSpecies::RULE_SLOPE, Vector2(0.0f, 34.0f)); // Dry sand's angle of repose.
+			sp->set_rule_fade(PlantSpecies::RULE_SLOPE, 4.0f);
+		}
 		if (f.patch_scale > 0.0f) {
 			sp->set_patch_scale(f.patch_scale);
 			sp->set_patch_cover(f.patch_cover);

@@ -1400,3 +1400,5 @@ ours into lumpy, bright-rimmed bodies.
   sheared case), falling to 1 with no shear, the same frame as the shape noise. A passive line sheared at POST's
   0.13 1/s for a 15 min life would stretch about 120 times, far past any measured cloud aspect, so the shear-times-
   life estimate is dropped: mixing ends a filament long before that, and the measured 2 to 3 is the bound.
+- Adopted (Paulo, 3 Dec, from a before/after on the sky bench): _cloud_stretch() ramps from 3 m/s to 2.5 times at
+  10 m/s (was 5 to 15 m/s), times cloud_wind_stretch, held to 3. At the default, 7 m/s gives 1.9 (was 1.16).

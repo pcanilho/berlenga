@@ -1564,6 +1564,10 @@ void VegetationField3D::_copy_context(const PlaceSetup &p_setup) {
 	context.edge_nx = p_setup.edge_nx;
 	context.edge_ny = p_setup.edge_ny;
 	context.edge_rect = p_setup.edge_rect;
+	_copy_vector(context.sand, p_setup.sand);
+	context.sand_nx = p_setup.sand_nx;
+	context.sand_ny = p_setup.sand_ny;
+	context.sand_rect = p_setup.sand_rect;
 	context_valid = true;
 }
 
@@ -2219,6 +2223,30 @@ bool stem_in(const Grid &p_grid, const Crowns &p_crowns, const Vector2 &p_xz, fl
 	return false;
 }
 
+// Plants that are not salt or sand plants (no coast, dune, slack or sand sea rule) keep off the sea and its shore: the
+// sea floor (the data map's water depth lets bank plants stand in up to 0.5 to 0.7 m of fresh water, as alder carr does,
+// but sea water kills them) and the beach face the swash and spring tides wet. Faded over the first metre above the
+// generator's sea level and over its beach mask's 0.3 to 0.7 (both widths drawn, for a coast whose tidal range the
+// generator does not model).
+static float _salt_keep(const TerrainGenerator3D *p_coast, float p_sea_y, const Vector2 &p_xz) {
+	const Vector3 cp(p_xz.x, 0.0f, p_xz.y);
+	const float above = float(p_coast->get_height(cp)) - p_sea_y;
+	if (above <= 0.0f) {
+		return 0.0f;
+	}
+	return Math::smoothstep(0.0f, 1.0f, above) * (1.0f - Math::smoothstep(0.3f, 0.7f, float(p_coast->get_beach_at(cp))));
+}
+
+// The summer water table's depth under a dune slack (TerrainGenerator3D.get_water_table_depth_at), m down from the
+// ground, - for standing water; 1000 off the dune belt (NaN there) or without a dune generator.
+static float _water_table_at(const TerrainGenerator3D *p_dunes, const Vector2 &p_xz) {
+	if (!p_dunes) {
+		return 1000.0f;
+	}
+	const float d = float(p_dunes->get_water_table_depth_at(Vector3(p_xz.x, 0.0f, p_xz.y)));
+	return Math::is_nan(d) ? 1000.0f : d;
+}
+
 // Leaf fall from the crowns (docs/ideas/forest-floor.md, step 6, "Where it lands"): every crown
 // drops its leaves under itself and, with an exponential tail (Ferrari and Sugita 1996), past its
 // edge over LITTER_SPREAD metres, so edges and clearings get a drift that thins outwards. Summed
@@ -2560,8 +2588,10 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 		const bool burn_recovery = burn_years > 0.0f && !p_setup.burn.is_empty();
 		const bool spring_rule = sp->uses_spring();
 		const bool pool_rule = sp->uses_pool();
-		// Nebkha shrubs grow on the sand they gathered; a pool's reeds on its wet sand.
-		const bool sand_plant = sp->uses_dune() || coast_rule || mobility_rule || spring_rule || pool_rule || ps.nebkha_slot >= 0;
+		const bool water_table_rule = sp->uses_water_table();
+		// Nebkha shrubs grow on the sand they gathered; a pool's reeds on its wet sand; slack plants on the damp sand
+		// over a dune slack's water table.
+		const bool sand_plant = sp->uses_dune() || coast_rule || mobility_rule || spring_rule || pool_rule || water_table_rule || ps.nebkha_slot >= 0;
 		if (coast_rule && !p_setup.coast) {
 			continue; // Coast plants need a sea to measure from.
 		}
@@ -2754,6 +2784,11 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 						const float dune = p_setup.dunes->get_dune_height(dp) >= DUNE_SAND_MIN ? float(p_setup.dunes->get_dune_stability(dp)) : -1.0f;
 						suit *= sp->rule_weight(PlantSpecies::RULE_DUNE, dune);
 					}
+					if (water_table_rule && suit > 0.0f) {
+						// Dune slacks: the summer water table's depth under the ground (TerrainGenerator3D), 1000 off
+						// the dune belt or without dunes.
+						suit *= sp->rule_weight(PlantSpecies::RULE_WATER_TABLE, _water_table_at(p_setup.dunes, xz));
+					}
 					if (mobility_rule && suit > 0.0f) {
 						// Desert sand seas: slip faces past 20 to 30 degrees avalanche and stay bare.
 						float m = p_setup.mobility_at(xz);
@@ -2817,6 +2852,9 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 						if (suit > 0.0f) {
 							suit *= sp->rule_weight(PlantSpecies::RULE_BEACH, float(p_setup.coast->get_beach_at(cp)));
 						}
+					}
+					if (!sand_plant && p_setup.coast && suit > 0.0f) {
+						suit *= _salt_keep(p_setup.coast, p_setup.sea_y, xz);
 					}
 					if (litter_rule && suit > 0.0f) {
 						float litter = crown_litter(local_crown_grid, local_crowns, p_setup.crown_max + p_setup.litter_reach, CROWN_CELL, xz, p_setup.litter_skew);
@@ -4574,7 +4612,7 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			continue;
 		}
 		const PlantSpecies *sp = ps.sp.ptr();
-		if (sp->get_rule_range(PlantSpecies::RULE_SHADE).x > 0.0f || sp->uses_dune() || sp->uses_coast() || sp->uses_spring() || sp->uses_pool() || ps.deadwood_reach > 0.0f || _context_only(sp)) {
+		if (sp->get_rule_range(PlantSpecies::RULE_SHADE).x > 0.0f || sp->uses_dune() || sp->uses_coast() || sp->uses_spring() || sp->uses_pool() || sp->uses_water_table() || ps.deadwood_reach > 0.0f || _context_only(sp)) {
 			continue;
 		}
 		// A species whose own far form takes over past its plants (meta "far_shell" false: the trees module's crown
@@ -4986,10 +5024,15 @@ void VegetationField3D::_compute_maps(Maps &r_maps, const LocalVector<const Loca
 		if (r_maps.want_floor) {
 			// The forest floor for the ground's shader (get_floor_shader_code()): litter cover in
 			// red and the conifer share of the cover in green.
-			// Needles and leaves fall under every crown, not only in a closed stand: an open stand
-			// (stone pine, parkland oaks) keeps a mat under and just past each crown, thinning into
-			// drifts between them (litterfall falls off within about a crown's height of the stem;
-			// Ferrari and Sugita 1996). The shade blurred over about 2 m carries it past the crown.
+			// Needles fall under every crown, not only in a closed stand: an open pine stand (stone
+			// pine, Scots pine on heath) keeps a needle mat under and just past each crown, thinning
+			// into drifts between them (litterfall falls off within about a crown's height of the
+			// stem; Ferrari and Sugita 1996), as needles last two to four years (decay constant k
+			// 0.2 to 0.3, Hobbie et al. 2006). Broad leaves under an open-grown tree fall into a sward
+			// that keeps growing and rot in it, most within the year (alder, ash, lime, maple: k about
+			// 1 or more), so only the closed stand's shade (stand) gives them a mat: no brown disc
+			// under a lone alder or willow. The needle-leaved shade blurred over about 2 m carries it
+			// past the crown.
 			const int lr_x = MAX(1, int(Math::round(2.0f * w / rect.size.x)));
 			const int lr_y = MAX(1, int(Math::round(2.0f * h / rect.size.y)));
 			LocalVector<float> fall;
@@ -5001,7 +5044,7 @@ void VegetationField3D::_compute_maps(Maps &r_maps, const LocalVector<const Loca
 					for (int dx = -lr_x; dx <= lr_x; dx++) {
 						const int xx = x + dx;
 						if (xx >= 0 && xx < w) {
-							sum += shade[y * w + xx];
+							sum += shade[y * w + xx] * conifer[y * w + xx];
 							n++;
 						}
 					}
@@ -5025,8 +5068,25 @@ void VegetationField3D::_compute_maps(Maps &r_maps, const LocalVector<const Loca
 			Vector<uint8_t> data;
 			data.resize(w * h * 2);
 			uint8_t *d = data.ptrw();
+			// Where litter can lie: not on loose sand (beach, dune, sand sea: the wind and the swash
+			// take it, and no stand roots there; as placement thins non-sand plants over 5 to 30 cm of
+			// it), nor on faces past the ground's rock slope, where the ground material shows bare
+			// rock (soil and sward to 40 degrees, rock past 50) and leaves slide off. Both fade over
+			// their range, so the mat thins out rather than ending on a line.
+			const TerrainDataMap3D *gm = r_maps.ground;
+			const bool any_sand = !r_maps.sand.sand.is_empty();
+			const float slope_lo = Math::deg_to_rad(40.0f), slope_hi = Math::deg_to_rad(50.0f);
 			for (int i = 0; i < w * h; i++) {
-				const float litter = MAX(stand[i], 0.9f * Math::smoothstep(0.04f, 0.3f, fall[i]));
+				float litter = MAX(stand[i], 0.9f * Math::smoothstep(0.04f, 0.3f, fall[i]));
+				if (litter > 0.0f && (gm || any_sand)) {
+					const Vector2 p = rect.position + Vector2((i % w + 0.5f) * rect.size.x / w, (i / w + 0.5f) * rect.size.y / h);
+					if (any_sand) {
+						litter *= 1.0f - CLAMP((r_maps.sand.sand_at(p) - 0.05f) / 0.25f, 0.0f, 1.0f);
+					}
+					if (gm && litter > 0.0f) {
+						litter *= 1.0f - Math::smoothstep(slope_lo, slope_hi, gm->get_slope_at(Vector3(p.x, 0.0f, p.y)));
+					}
+				}
 				d[i * 2 + 0] = uint8_t(CLAMP(litter, 0.0f, 1.0f) * 255.0f + 0.5f);
 				d[i * 2 + 1] = uint8_t(CLAMP(conifer[i], 0.0f, 1.0f) * 255.0f + 0.5f);
 			}
@@ -5091,6 +5151,16 @@ void VegetationField3D::_maps_wants(Maps &r_maps) const {
 	r_maps.want_canopy = !weather_map.is_empty() && is_inside_tree();
 	r_maps.want_floor = forest_floor_enabled && is_inside_tree();
 	r_maps.want_far = true;
+	if (r_maps.want_floor) {
+		const TerrainDataMap3D *map = Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map));
+		r_maps.ground = (map && map->is_baked()) ? map : nullptr;
+		if (context_valid) {
+			_copy_vector(r_maps.sand.sand, context.sand);
+			r_maps.sand.sand_nx = context.sand_nx;
+			r_maps.sand.sand_ny = context.sand_ny;
+			r_maps.sand.sand_rect = context.sand_rect;
+		}
+	}
 }
 
 void VegetationField3D::_apply_maps(Maps &p_maps) {
@@ -5256,7 +5326,13 @@ void VegetationField3D::_cover_row(void *p_job, uint32_t p_row) {
 						}
 					}
 				}
-				if (suit > 0.0f && !setup.sand.is_empty() && !p_ps.sp->uses_dune() && !p_ps.sp->uses_coast() && !p_ps.sp->uses_sand_mobility()) {
+				if (suit > 0.0f && setup.coast && !p_ps.sp->uses_dune() && !p_ps.sp->uses_coast() && !p_ps.sp->uses_sand_mobility() && !p_ps.sp->uses_water_table()) {
+					suit *= _salt_keep(setup.coast, setup.sea_y, Vector2(q.x, q.z));
+				}
+				if (suit > 0.0f && p_ps.sp->uses_water_table()) {
+					suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_WATER_TABLE, _water_table_at(setup.dunes, Vector2(q.x, q.z)));
+				}
+				if (suit > 0.0f && !setup.sand.is_empty() && !p_ps.sp->uses_dune() && !p_ps.sp->uses_coast() && !p_ps.sp->uses_sand_mobility() && !p_ps.sp->uses_water_table()) {
 					suit *= 1.0f - CLAMP((setup.sand_at(Vector2(q.x, q.z)) - 0.05f) / 0.25f, 0.0f, 1.0f);
 				}
 				sum += suit;
@@ -6927,6 +7003,12 @@ float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_lit
 	float bare = 1.0f;
 	Color litter_sum(0, 0, 0, 0);
 	float shade = -1.0f;
+	// Loose sand (the last setup's geology, as placement reads it): only sand plants stand on it, so no
+	// undergrowth's shade or litter there. Read once, when a species needs it.
+	float sand_keep = -1.0f;
+	// Litter on faces past the ground's rock slope slides off, as on the forest floor (soil and sward to 40
+	// degrees, rock past 50).
+	float slope_keep = -1.0f;
 	for (int i = 0; i < species.size(); i++) {
 		const Ref<PlantSpecies> sp = species[i];
 		if (sp.is_null() || sp->get_density() <= 0.0f) {
@@ -6959,10 +7041,19 @@ float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_lit
 		// plants stand apart, grass keeps growing between them and no litter mat forms, so the
 		// shade and litter follow the stand's cover, not its density linearly.
 		v = Math::smoothstep(0.25f, 0.85f, CLAMP(v, 0.0f, 1.0f));
+		if (v > 0.0f && context_valid && !context.sand.is_empty() && !sp->uses_dune() && !sp->uses_coast() && !sp->uses_sand_mobility() && !sp->uses_water_table()) {
+			if (sand_keep < 0.0f) {
+				sand_keep = 1.0f - CLAMP((context.sand_at(Vector2(p_global_position.x, p_global_position.z)) - 0.05f) / 0.25f, 0.0f, 1.0f);
+			}
+			v *= sand_keep;
+		}
 		transmit *= 1.0f - sp->get_sward_shade() * v;
 		if (lit > 0.0f && v > 0.0f) {
+			if (slope_keep < 0.0f) {
+				slope_keep = 1.0f - Math::smoothstep(Math::deg_to_rad(40.0f), Math::deg_to_rad(50.0f), map->get_slope_at(p_global_position));
+			}
 			const Color lc = sp->get_litter_color();
-			const float c = lit * v;
+			const float c = lit * v * slope_keep;
 			bare *= 1.0f - c;
 			litter_sum += Color(lc.r * c, lc.g * c, lc.b * c, c);
 		}

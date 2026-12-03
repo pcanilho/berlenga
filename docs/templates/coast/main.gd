@@ -64,7 +64,8 @@ func _grow_dune_plants() -> void:
 	_t("data map")
 	var season: Dictionary = $Weather.get_season()
 	var biome := Biome.new()
-	for stand in [PlantGenerator.DUNES_EMBRYO, PlantGenerator.DUNES_MOBILE, PlantGenerator.DUNES_FIXED]:
+	# The dune line by its sand's stability, and the slacks behind it by their summer water table.
+	for stand in [PlantGenerator.DUNES_EMBRYO, PlantGenerator.DUNES_MOBILE, PlantGenerator.DUNES_FIXED, PlantGenerator.DUNES_SLACK]:
 		for sp in PlantGenerator.make_dunes(stand, 3, true, season):
 			if exposure_knob.x >= 0.0:
 				sp.coast_exposure_range = exposure_knob

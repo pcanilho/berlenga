@@ -608,9 +608,11 @@ float WeatherMap3D::_cloud_noise(Vector2 p_xz) const {
 // Wind-drawn cloud: in a strong wind the boundary layer's cloud streams out along it, its elements and patches
 // longer along the wind than across (cloud streets and wind-row stratocumulus: LeMone 1973, Etling and Brown 1993,
 // the rolls' clouds 2 to 4 times longer than wide in winds of 10 m/s and more; the stratocumulus cells' sc_roll
-// is the same). From none at 5 m/s to 2.5 times at 15 m/s, scaled by cloud_wind_stretch.
+// is the same; sheared trade cumulus 2 to 3 times longer along the shear in moderate wind, under 2 without shear:
+// Denby et al. 2022, QJRMS 148, Sect. 4.1). From none at 3 m/s to 2.5 times at 10 m/s, scaled by cloud_wind_stretch
+// and held to the measured 3.
 float WeatherMap3D::_cloud_stretch() const {
-	return 1.0f + 1.5f * cloud_wind_stretch * Math::smoothstep(5.0f, 15.0f, cur_wind_speed);
+	return MIN(1.0f + 1.5f * cloud_wind_stretch * Math::smoothstep(3.0f, 10.0f, cur_wind_speed), 3.0f);
 }
 
 Vector2 WeatherMap3D::_cloud_stretched(Vector2 p_xz) const {

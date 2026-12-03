@@ -1368,7 +1368,7 @@
 			The low cloud follows the weather: its type eases from stratus (humid, calm, stable air) or stratocumulus (wind or drier air) at night and in the morning to [member cloud_type] as the ground heats, stays stratiform while it rains, and its base follows the condensation level (see [method get_cloud_base_now]). Stratocumulus decks break into closed cells, lined up into rolls along a mixing wind. Off, [member cloud_type] and [member cloud_base_height] are used as set.
 		</member>
 		<member name="cloud_wind_stretch" type="float" setter="set_cloud_wind_stretch" getter="get_cloud_wind_stretch" default="1.0">
-			How far a strong wind draws the low cloud out along it. From 5 m/s of wind the cover patches, the shape noise and the cumulus cells are read in a frame squeezed along the wind, so the cloud streams in streaks and rows (cloud streets and wind-row stratocumulus run 2 to 4 times longer than wide in winds of 10 m/s and more); at 15 m/s they are 2.5 times longer along the wind. [code]0[/code] keeps them round in any wind.
+			How far the wind draws the low cloud out along it. From 3 m/s of wind the cover patches, the shape noise and the cumulus cells are read in a frame squeezed along the wind, so the cloud streams in streaks and rows (cloud streets and wind-row stratocumulus run 2 to 4 times longer than wide in winds of 10 m/s and more; sheared boundary-layer cloud 2 to 3 times in moderate wind); at 10 m/s they are 2.5 times longer along the wind, never more than 3. [code]0[/code] keeps them round in any wind.
 		</member>
 		<member name="cold_pool_strength" type="float" setter="set_cold_pool_strength" getter="get_cold_pool_strength" default="8.0">
 			Celsius below the free air at a deep basin's floor on a clear calm night.

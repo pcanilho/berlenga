@@ -1018,7 +1018,10 @@
 		<constant name="DUNES_FIXED" value="2" enum="DuneStand">
 			Fixed (grey) dunes, 80 to 400 m from the water: thinning marram, a dry sward, moss, a little sea holly.
 		</constant>
-		<constant name="DUNES_MAX" value="3" enum="DuneStand">
+		<constant name="DUNES_SLACK" value="3" enum="DuneStand">
+			Dune slacks, the wet hollows over the summer water table ([member PlantSpecies.water_table_range], from [method TerrainGenerator3D.get_water_table_depth_at]): common sedge, jointed rush and the slack's moss carpet.
+		</constant>
+		<constant name="DUNES_MAX" value="4" enum="DuneStand">
 			Number of dune stand types.
 		</constant>
 		<constant name="DESERT_FLANKS" value="0" enum="DesertStand">
