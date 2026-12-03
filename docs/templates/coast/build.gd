@@ -85,17 +85,20 @@ func _init() -> void:
 		cc.add_point(p)
 	coast.curve = cc
 	_own(terrain, coast)
-	# Low ground behind the bay: dunes only build from a beach with gentle land behind it.
-	var backshore := TerrainGuide3D.new()
-	backshore.name = "Backshore"
-	backshore.mode = TerrainGuide3D.MODE_LOWER
-	backshore.width = 300.0
-	backshore.strength = 0.4
+	# The bay's beach with a low coastal plain behind it (0-3 m over the sea for about 300 m, then a bluff), so the
+	# generator builds dunes from the beach. Drawn for the bay only: on the coast line it would flatten the headland.
+	var bay := TerrainGuide3D.new()
+	bay.name = "BayBeach"
+	bay.mode = TerrainGuide3D.MODE_BEACH
+	bay.width = 500.0
+	bay.beach_width = 80.0
+	bay.plain_width = 300.0
+	bay.plain_height = 2.0
 	var bc := Curve3D.new()
-	for p in [Vector3(-1000, 0, 180), Vector3(-500, 0, 170), Vector3(-100, 0, 200)]:
+	for p in [Vector3(-1000, 0, 380), Vector3(40, 0, 320)]:
 		bc.add_point(p)
-	backshore.curve = bc
-	_own(terrain, backshore)
+	bay.curve = bc
+	_own(terrain, bay)
 
 	var ground := Landscape3D.new()
 	ground.name = "Ground"
