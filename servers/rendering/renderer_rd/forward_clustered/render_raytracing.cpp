@@ -931,6 +931,56 @@ constexpr uint32_t MAT_UBO_POOL_CAPACITY = 100000;
 constexpr uint64_t MAT_UBO_POOL_TOTAL_BYTES = uint64_t(MAT_UBO_POOL_SLOT_SIZE) * MAT_UBO_POOL_CAPACITY;
 } // namespace
 
+// BERLENGA_RT_SKIP_HIT_GROUPS (environment), for hunting a device loss down to one custom material's hit group:
+// "all" draws every custom material with the standard hit group; a comma list of shader ids (the 16 hex digits
+// the "RT hit group" lines print, stable from launch to launch; a prefix will do) skips only those. Read once. Each custom material's slot, uniform size
+// and first shader line are printed the first time it is seen, with or without the variable.
+bool RenderRaytracing::_debug_skip_custom_hit_group(RID p_material) {
+	static Mutex mutex;
+	MutexLock lock(mutex);
+	static int mode = -1; // 0 off, 1 all, 2 list
+	static Vector<String> skip_ids;
+	if (mode < 0) {
+		const String v = OS::get_singleton()->get_environment("BERLENGA_RT_SKIP_HIT_GROUPS").strip_edges();
+		mode = v.is_empty() ? 0 : (v == "all" ? 1 : 2);
+		if (mode == 2) {
+			for (const String &n : v.split(",", false)) {
+				if (!n.strip_edges().is_empty()) {
+					skip_ids.push_back(n.strip_edges().to_lower());
+				}
+			}
+		}
+		if (mode != 0) {
+			WARN_PRINT(vformat("BERLENGA_RT_SKIP_HIT_GROUPS=%s: those custom materials use the standard hit group.", v));
+		}
+	}
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	const uint32_t slot = SceneShaderRaytracing::get_singleton()->register_custom_shader(material_storage->material_get_shader_id(p_material), p_material);
+	const String id = String::num_uint64(material_storage->material_get_shader_code_rt_hash(p_material), 16).lpad(16, "0");
+	static HashSet<String> printed;
+	if (!printed.has(id)) {
+		printed.insert(id);
+		const SceneShaderRaytracing::CustomShaderEntry *cse = SceneShaderRaytracing::get_singleton()->get_custom_shader_entry(slot);
+		String first;
+		for (const String &line : material_storage->material_get_shader_code_rt(p_material).split("\n", false)) {
+			const String l = line.strip_edges();
+			if (!l.is_empty() && !l.begins_with("shader_type") && !l.begins_with("render_mode")) {
+				first = l.substr(0, 100);
+				break;
+			}
+		}
+		print_line(vformat("RT hit group %s (slot %d): uniforms %d B, %s", id, slot, cse ? cse->uniform_total_size : 0, first));
+	}
+	if (mode == 2) {
+		for (const String &s : skip_ids) {
+			if (id.begins_with(s)) {
+				return true;
+			}
+		}
+	}
+	return mode == 1;
+}
+
 void RenderRaytracing::mat_ubo_pool_ensure_initialized() {
 	if (mat_ubo_pool_buffer.is_valid()) {
 		return;
@@ -3816,6 +3866,9 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 
 	const bool is_builtin_standard = material_storage->material_is_builtin_standard_3d(p_material_rid);
 	mat_data->is_custom_shader = !is_builtin_standard || material_storage->material_requires_custom_rt_hit_group(p_material_rid);
+	if (mat_data->is_custom_shader && _debug_skip_custom_hit_group(p_material_rid)) {
+		mat_data->is_custom_shader = false; // BERLENGA_RT_SKIP_HIT_GROUPS: drawn with the standard hit group instead
+	}
 
 	if (!mat_data->is_custom_shader) {
 		mat_data->rt_sbt_offset = 0;
