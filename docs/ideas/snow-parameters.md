@@ -57,6 +57,9 @@ that a body's snow ages as the cover's does.
 | Sastrugi: hard density, scour share | 250 kg/m3, 0.02 | none for the share | gap: Amory et al. 2016 sastrugi growth rates |
 | Cornice density / debris density | 450 / 500 kg/m3 | Vogel et al. 2012 for cornices; debris not cited | ok / gap (debris: Jomelli and Bertran 2001) |
 | Cornice crack refill rate | "as fast as" drift | none | gap |
+| Cornice crest test | edge cell exposed: Sx at or below 0 over dmax 100 m | Winstral, Elder and Davis 2002 (Sx sign: exposed vs sheltered) | ok |
+| Cornice drawn only over a lee drop | fine ground 30 deg or more down to the lip | same 30 deg lee test as the world tier | ok |
+| Subgrid depth spread and steep-face patches (shader) | CV 0.5; patches 6 m x 2.5 m | Liston 2004; Mott et al. 2010, Sommer et al. 2015 | ok; each noise octave counts only below the map cell (Nyquist), so a 1 m square shows its own drift and scour |
 
 ## Avalanche (SnowAvalanche3D)
 

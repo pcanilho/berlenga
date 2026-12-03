@@ -37,6 +37,9 @@
 #include "core/io/file_access.h"
 #include "core/os/os.h"
 #include "core/templates/fixed_vector.h"
+
+#include <atomic>
+#include <memory>
 #include "drivers/vulkan/vulkan_hooks.h"
 
 #include <thirdparty/misc/smolv.h>
@@ -4720,15 +4723,24 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 
 		Aftermath::get_singleton()->register_shader(AFTERMATH_SHADER_SPIRV, decoded_spirv.ptr(), decoded_spirv.size());
 
-		VkShaderModuleCreateInfo shader_module_create_info = {};
-		shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-		shader_module_create_info.codeSize = decoded_spirv.size();
-		shader_module_create_info.pCode = (const uint32_t *)(decoded_spirv.ptr());
+		// A graphics stage that re-spirv specializes never builds a pipeline from this module: every pipeline gets a
+		// module of its own specialized SPIR-V (render_pipeline_create()), which makes one from respv_stage_spirv in
+		// the rare case re-spirv fails. The module only held the driver's copy of the SPIR-V, for every material
+		// variant loaded (about 180 MB on a CPU device in the landscape bench), so it is not made.
+		const ShaderStage rd_stage = shader_refl.stages_vector[i];
+		const bool module_deferred = store_respv && rd_stage != SHADER_STAGE_COMPUTE && !shader_info.respv_stage_spirv.is_empty() && !shader_info.respv_stage_spirv[shader_info.respv_stage_spirv.size() - 1].is_empty();
+		vk_module = VK_NULL_HANDLE;
+		if (!module_deferred) {
+			VkShaderModuleCreateInfo shader_module_create_info = {};
+			shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+			shader_module_create_info.codeSize = decoded_spirv.size();
+			shader_module_create_info.pCode = (const uint32_t *)(decoded_spirv.ptr());
 
-		res = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &vk_module);
-		if (res != VK_SUCCESS) {
-			error_text = vformat("Error (%d) creating module for shader stage %s.", res, String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
-			break;
+			res = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &vk_module);
+			if (res != VK_SUCCESS) {
+				error_text = vformat("Error (%d) creating module for shader stage %s.", res, String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
+				break;
+			}
 		}
 
 		VkPipelineShaderStageCreateInfo create_info = {};
@@ -6255,6 +6267,57 @@ static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_REV
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_MINIMUM, VK_BLEND_OP_MIN));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_MAXIMUM, VK_BLEND_OP_MAX));
 
+// The last stage re-spirv parsed on each pipeline thread, kept while pipelines are being made (a shader's variants
+// come one after another), then let go once no pipeline has been made for a few seconds (begin_segment()): a parsed
+// stage is many times its SPIR-V, and holding one per worker thread kept up to ~170 MB after the first frames.
+static struct {
+	Mutex mutex;
+	struct Entry {
+		uint64_t serial = 0;
+		uint32_t stage = UINT32_MAX;
+		std::shared_ptr<respv::Shader> shader;
+	};
+	HashMap<Thread::ID, Entry> entries;
+	std::atomic<uint64_t> last_use_usec{ 0 };
+	std::atomic<bool> held{ false };
+} respv_parse_cache;
+
+std::shared_ptr<respv::Shader> RenderingDeviceDriverVulkan::_respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage) {
+	const Thread::ID thread = Thread::get_caller_id();
+	respv_parse_cache.last_use_usec.store(OS::get_singleton()->get_ticks_usec(), std::memory_order_relaxed);
+	{
+		MutexLock lock(respv_parse_cache.mutex);
+		const auto *e = respv_parse_cache.entries.getptr(thread);
+		if (e && e->serial == p_shader_info->respv_serial && e->stage == p_stage && e->shader) {
+			return e->shader;
+		}
+	}
+	const Vector<uint8_t> &spirv = p_shader_info->respv_stage_spirv[p_stage];
+	std::shared_ptr<respv::Shader> parsed = std::make_shared<respv::Shader>(spirv.ptr(), spirv.size(), true);
+	{
+		MutexLock lock(respv_parse_cache.mutex);
+		auto &e = respv_parse_cache.entries[thread];
+		e.serial = p_shader_info->respv_serial;
+		e.stage = p_stage;
+		e.shader = parsed; // the one it replaces is freed here, or by its last user
+		respv_parse_cache.held.store(true, std::memory_order_relaxed);
+	}
+	return parsed;
+}
+
+void RenderingDeviceDriverVulkan::_respv_parse_cache_release_idle() {
+	if (!respv_parse_cache.held.load(std::memory_order_relaxed)) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (now - respv_parse_cache.last_use_usec.load(std::memory_order_relaxed) < 3000000) {
+		return;
+	}
+	MutexLock lock(respv_parse_cache.mutex);
+	respv_parse_cache.entries.clear(); // a thread still using one keeps its own reference
+	respv_parse_cache.held.store(false, std::memory_order_relaxed);
+}
+
 RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		ShaderID p_shader,
 		VertexFormatID p_vertex_format,
@@ -6508,18 +6571,10 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		if (p_specialization_constants.size()) {
 			bool use_pipeline_spec_constants = true;
 			const respv::Shader *respv_shader = nullptr;
+			std::shared_ptr<respv::Shader> respv_parsed;
 			if ((i < shader_info->respv_stage_spirv.size()) && !shader_info->respv_stage_spirv[i].is_empty()) {
-				// The last stage parsed on this thread, kept: a shader's variants come one after another.
-				thread_local respv::Shader respv_parsed;
-				thread_local uint64_t respv_parsed_serial = 0;
-				thread_local uint32_t respv_parsed_stage = UINT32_MAX;
-				if (respv_parsed_serial != shader_info->respv_serial || respv_parsed_stage != i) {
-					const Vector<uint8_t> &spirv = shader_info->respv_stage_spirv[i];
-					respv_parsed = respv::Shader(spirv.ptr(), spirv.size(), true);
-					respv_parsed_serial = shader_info->respv_serial;
-					respv_parsed_stage = i;
-				}
-				respv_shader = respv_parsed.empty() ? nullptr : &respv_parsed;
+				respv_parsed = _respv_parsed_stage(shader_info, i);
+				respv_shader = respv_parsed->empty() ? nullptr : respv_parsed.get();
 			}
 			if (respv_shader) {
 #if RECORD_PIPELINE_STATISTICS
@@ -6598,6 +6653,27 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 
 				vk_pipeline_stages[i].pSpecializationInfo = specialization_info;
 			}
+		}
+
+		if (vk_pipeline_stages[i].module == VK_NULL_HANDLE) {
+			// No re-spirv module for a stage whose plain module was never made (shader_create_from_container()): make
+			// it now from the kept SPIR-V, for this pipeline only.
+			const Vector<uint8_t> &spirv = shader_info->respv_stage_spirv[i];
+			VkShaderModuleCreateInfo shader_module_create_info = {};
+			shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+			shader_module_create_info.codeSize = spirv.size();
+			shader_module_create_info.pCode = (const uint32_t *)(spirv.ptr());
+			VkShaderModule shader_module = VK_NULL_HANDLE;
+			VkResult err = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &shader_module);
+			if (err != VK_SUCCESS) {
+				for (VkShaderModule vk_module : respv_shader_modules) {
+					vkDestroyShaderModule(vk_device, vk_module, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE));
+				}
+				respv_shader_modules.clear();
+				ERR_FAIL_V_MSG(PipelineID(), vformat("Error (%d) creating a deferred shader module.", err));
+			}
+			vk_pipeline_stages[i].module = shader_module;
+			respv_shader_modules.push_back(shader_module);
 		}
 	}
 
@@ -8193,6 +8269,7 @@ inline String RenderingDeviceDriverVulkan::get_vulkan_result(VkResult err) {
 
 void RenderingDeviceDriverVulkan::begin_segment(uint32_t p_frame_index, uint32_t p_frames_drawn) {
 	// Per-frame segments are not required in Vulkan.
+	_respv_parse_cache_release_idle();
 }
 
 void RenderingDeviceDriverVulkan::end_segment() {

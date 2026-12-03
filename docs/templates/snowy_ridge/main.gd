@@ -74,6 +74,11 @@ func _knob(name: String, value: String) -> void:
 			push_warning("unknown knob %s" % name)
 
 func _shoot(out: String) -> void:
+	# The rocks stream in round the camera over a few frames: the frame waits for the cells in view.
+	var wait := 0
+	while has_node("Rocks") and $Rocks.get_cells_pending() > 0 and wait < 600:
+		await get_tree().process_frame
+		wait += 1
 	for i in int(args.get("frames", "32")):
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw

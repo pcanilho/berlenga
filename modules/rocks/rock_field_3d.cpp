@@ -8250,6 +8250,23 @@ bool RockField3D::_socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> 
 	for (const Vector3 &v : wv) {
 		box.expand_to(v);
 	}
+	// The seat is cut along the way out, not as a mould of the underside: a block leaves its seat by sliding down the
+	// face on its base or toppling over its toe (Hoek and Bray 1981, Rock Slope Engineering, kinematic analysis), and a
+	// mould locks it every way but up (on a 71 degree face a 70 t block sat in its mould and broke there). So the
+	// underside is swept down the fall line, the face's steepest descent through the seat, for twice its reach,
+	// past its own length; the seat then opens down the face like the bed of a joint plane.
+	Vector3 slide;
+	{
+		const Vector3 c = p_seat.origin;
+		const real_t gx = (rf_height(gen, c + Vector3(1, 0, 0)) - rf_height(gen, c - Vector3(1, 0, 0))) * 0.5f;
+		const real_t gz = (rf_height(gen, c + Vector3(0, 0, 1)) - rf_height(gen, c - Vector3(0, 0, 1))) * 0.5f;
+		const real_t g = Math::sqrt(gx * gx + gz * gz);
+		if (g > 0.05f) {
+			slide = Vector3(-gx / g, -g, -gz / g).normalized();
+		}
+	}
+	const real_t sweep = slide == Vector3() ? real_t(0.0) : p_reach * 2.0f;
+	box = box.merge(AABB(box.position + slide * sweep, box.size));
 	// A sample every reach / 24 (15 to 50 cm), out to a margin the block crosses in its first moments out of the seat.
 	const real_t step = CLAMP(p_reach / 24.0f, real_t(0.15), real_t(0.5));
 	const real_t margin = MAX(real_t(2.0), p_reach * 0.75f);
@@ -8266,10 +8283,12 @@ bool RockField3D::_socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> 
 		low[i] = 1e30f;
 	}
 	const int tris = int(wv.size()) / 3;
-	for (int t = 0; t < tris; t++) {
-		const Vector3 &a = wv[t * 3];
-		const Vector3 &b = wv[t * 3 + 1];
-		const Vector3 &c = wv[t * 3 + 2];
+	const int moves = sweep > 0.0f ? int(Math::ceil(sweep / step)) : 0;
+	for (int t = 0; t < tris * (moves + 1); t++) {
+		const Vector3 o = slide * (sweep * real_t(t / tris) / real_t(MAX(moves, 1)));
+		const Vector3 a = wv[(t % tris) * 3] + o;
+		const Vector3 b = wv[(t % tris) * 3 + 1] + o;
+		const Vector3 c = wv[(t % tris) * 3 + 2] + o;
 		const real_t det = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
 		if (Math::abs(det) < 1e-12) {
 			continue; // seen edge on from above
@@ -8288,6 +8307,39 @@ bool RockField3D::_socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> 
 				low[j * nx + i] = MIN(low[j * nx + i], float(l1 * a.y + l2 * b.y + l3 * c.y));
 			}
 		}
+		// Each corner on the four samples round it: a hull corner pointing down between the samples.
+		for (const Vector3 &v : { a, b, c }) {
+			const int vi = int(Math::floor((v.x - lo.x) / step)), vj = int(Math::floor((v.z - lo.y) / step));
+			for (int dj = 0; dj < 2; dj++) {
+				for (int di = 0; di < 2; di++) {
+					if (vi + di >= 0 && vi + di < nx && vj + dj >= 0 && vj + dj < nz) {
+						float &lv = low[(vj + dj) * nx + vi + di];
+						lv = MIN(lv, float(v.y));
+					}
+				}
+			}
+		}
+	}
+	// The seat between its samples is their plane, which on the block's steep flanks stood up to half a step's rise
+	// into the hulls, and the first contact broke a block in its seat on a 71 degree face. Each sample takes the lowest
+	// of itself and its neighbours, so the seat lies under the hulls between them too.
+	{
+		LocalVector<float> spread;
+		spread.resize(nx * nz);
+		for (int j = 0; j < nz; j++) {
+			for (int i = 0; i < nx; i++) {
+				float m = low[j * nx + i];
+				for (int dj = -1; dj <= 1; dj++) {
+					for (int di = -1; di <= 1; di++) {
+						if (i + di >= 0 && i + di < nx && j + dj >= 0 && j + dj < nz) {
+							m = MIN(m, low[(j + dj) * nx + i + di]);
+						}
+					}
+				}
+				spread[j * nx + i] = m;
+			}
+		}
+		low = spread;
 	}
 	const WorldGround *wg = WorldContracts::ground();
 	LocalVector<Vector3> pts;
@@ -8315,6 +8367,20 @@ bool RockField3D::_socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> 
 	}
 	if (cut == 0) {
 		return false;
+	}
+	if (OS::get_singleton()->get_environment("RF_FALL_DEBUG") == "1") {
+		// How far the block's hull corners start under the seat (it should be none).
+		real_t worst = 0.0;
+		for (int t = 0; t < tris * 3; t++) {
+			const Vector3 &v = wv[t];
+			const real_t fx = (v.x - lo.x) / step, fz = (v.z - lo.y) / step;
+			const int i = CLAMP(int(Math::floor(fx)), 0, nx - 2), j = CLAMP(int(Math::floor(fz)), 0, nz - 2);
+			const real_t u = fx - i, w = fz - j;
+			const real_t y00 = pts[j * nx + i].y, y10 = pts[j * nx + i + 1].y, y01 = pts[(j + 1) * nx + i].y, y11 = pts[(j + 1) * nx + i + 1].y;
+			const real_t sy = u + w <= 1.0f ? y00 + (y10 - y00) * u + (y01 - y00) * w : y11 + (y01 - y11) * (1.0f - u) + (y10 - y11) * (1.0f - w);
+			worst = MAX(worst, sy - v.y);
+		}
+		print_line(vformat("RockField3D socket at %s: %dx%d samples, %d cut, slide %s, hull corners up to %.3f m under the seat", p_seat.origin, nx, nz, cut, slide, worst));
 	}
 	Vector<Vector3> faces;
 	faces.resize((nx - 1) * (nz - 1) * 6);
