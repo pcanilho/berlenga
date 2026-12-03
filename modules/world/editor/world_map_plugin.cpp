@@ -18,6 +18,7 @@
 
 #include "world_map_plugin.h"
 
+#include "core/config/engine.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "editor/editor_interface.h"
@@ -304,6 +305,13 @@ void WorldMapView::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_PROCESS: {
 			queue_redraw(); // the 3D camera and the live strokes move
+			// Ground that arrived since (a scene opened before its generator finished, a generator added): compose it.
+			if (!base.is_valid() && Engine::get_singleton()->get_process_frames() % 30 == 0) {
+				TerrainGenerator3D *g = _find_generator();
+				if (g && g->has_result() && !WorldProgress::is_busy()) {
+					rebuild();
+				}
+			}
 		} break;
 		case NOTIFICATION_MOUSE_EXIT: {
 			hover = Vector2(Math::NaN, Math::NaN);
