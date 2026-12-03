@@ -844,7 +844,9 @@ bool TerrainGenerator3D::generate() {
 		const double lo = double(base_height_range.x), hi = double(base_height_range.y);
 		for (int z = 0; z < ny; z++) {
 			for (int x = 0; x < nx; x++) {
-				const double v = TerrainHeightImport::sample(imported_grid, nx > 1 ? double(x) / (nx - 1) : 0.0, ny > 1 ? double(z) / (ny - 1) : 0.0);
+				// By the node's place in the rectangle: the grid's last node can fall short of the far edge (size not a
+				// multiple of the cell), and stretching the map over the nodes shifted it by up to a cell there.
+				const double v = TerrainHeightImport::sample(imported_grid, double(x) * cell_size / MAX(double(size.x), 1e-6), double(z) * cell_size / MAX(double(size.y), 1e-6));
 				const int i = z * nx + x;
 				h[i] = lo + v * (hi - lo) - double(height_offset);
 				sed[i] = 0.0;
@@ -1245,7 +1247,11 @@ bool TerrainGenerator3D::generate() {
 		scree_cover.resize(n);
 		for (int i = 0; i < n; i++) {
 			scree_cover[i] = float(MAX(top[i] - h[i], 0.0)); // for the ground material: scree, not soil
-			h[i] = top[i];
+			// An imported map already holds its talus cones (measured relief): the scree is only the ground's cover
+			// there. Laid on again it stood up to 12 m proud of the map in lumps and steps on every wall.
+			if (!imported) {
+				h[i] = top[i];
+			}
 		}
 	};
 	// Meanders: on the flat alluvial floors the main rivers bend and migrate for meander_age years (Howard and Knutson
