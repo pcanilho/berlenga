@@ -237,9 +237,9 @@ public:
 	void set_shore_waves(bool p_enabled);
 	bool get_shore_waves() const { return shore_waves; }
 	void set_shore_wave_height(float p_height);
-	float get_shore_wave_height() const { return shore_wave_height; }
+	float get_shore_wave_height() const;
 	void set_shore_wave_period(float p_period);
-	float get_shore_wave_period() const { return shore_wave_period; }
+	float get_shore_wave_period() const;
 	void set_shore_wave_direction(Vector2 p_direction);
 	Vector2 get_shore_wave_direction() const { return shore_wave_direction; }
 	// How strongly plunging breakers curl over (0 = none, the crests only
@@ -649,8 +649,6 @@ private:
 	float wave_cascade_ratio = 6.0f;
 	bool wave_tile_breakup = true;
 	bool shore_waves = true;
-	float shore_wave_height = 0.8f; // m, offshore
-	float shore_wave_period = 8.0f; // s
 	float shore_wave_curl = 1.0f;
 	float shore_wave_groups = 1.0f;
 	Vector2 shore_wave_direction; // (0, 0) = wind_direction
@@ -993,7 +991,7 @@ private:
 	float flood_storm = -Math::INF; // world y
 	double flood_storm_t = 0.0;
 	// The sea's strandline (no outlets, shore_waves on): the 2% wave run-up (Stockdon et al. 2006) of the year's storm
-	// waves (storm_wave_ratio times shore_wave_height, on storm_day) or of higher waves seen in the last year.
+	// waves (storm_wave_ratio times the swell's rms height, on storm_day) or of higher waves seen in the last year.
 	float storm_wave_ratio = 4.0f;
 	int storm_day = 15;
 	float sea_storm_h = 0.0f; // m, the highest offshore wave height seen
