@@ -1817,3 +1817,23 @@ Tried and reverted (no better): discs a quarter of the bar's width apart (one ja
 degree wear between the bar's own cells (no change: the wall is between bar and non-bar cells). Next: a measured rock
 wall angle for the sill face instead of 85 degrees (rock-mass strength, Selby 1980: strong rock 60 to 70 degrees), and
 the face spread over more than one cell; it changes the bar's look, so it goes to Paulo with a raster pair.
+
+## Imported relief: base_height_map (3 Dec)
+
+`TerrainGenerator3D.base_height_map` takes a heightmap from Gaea, World Machine or Houdini as the relief, in place
+of the uplift and stream power run; `base_height_range` maps it to metres (x + v (y - x); integer maps run 0 to 1,
+float maps are used as stored). Formats, as those tools export them: 16-bit PNG (read by hand at full precision,
+PNG specification W3C 2003 sections 9 and 11, since Godot's loader reduces 16-bit to 8; an 8-bit map has 256 levels,
+terraces on every slope), EXR (float), and square raw files `.r16`/`.raw` (unsigned 16-bit little-endian, World
+Machine's and Gaea's RAW16) and `.r32` (float). Corner pixels on the rectangle's corners, rows along +Z, as
+`Landscape3D.height_image`.
+
+Everything after the run reads it as eroded ground: drainage on a Priority-Flood filled copy (Barnes, Lehman and
+Mulla 2014; imported DEMs have pits, and the map's own hollows are kept in the ground), rivers and
+`build_river_paths`, geology and soil, scree, meanders, outwash, tile erosion, detail and the data maps. Skipped: the
+uplift, the stream power steps, the ice ages (they would re-carve the imported relief) and `max_height`. Strata lie
+by height and dip only, since an imported map has no uplift history. A map that does not load fails `generate()` and
+leaves the last result (`get_base_height_error()`).
+
+Checked by terrain_gen `--test`: a run's grid saved as EXR comes back exactly (ground, drainage, soil and rivers
+identical, with the history-dependent passes off), and as a 16-bit PNG within 2 cm (one level 8 mm).

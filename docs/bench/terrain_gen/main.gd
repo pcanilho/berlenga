@@ -468,6 +468,110 @@ func _stage_cache_checks() -> void:
 	gen.generate()
 
 
+
+func _import_checks() -> void:
+	# An imported relief (base_height_map): a small eroded run's grid saved as EXR (metres) and as a 16-bit PNG, read
+	# back as the relief. With the history-dependent passes off (strata lie by uplift history; scree, meanders and
+	# outwash would run twice), the EXR comes back exactly and its ground, drainage, soil and rivers match the run's.
+	var mk := func(path: String, rng: Vector2) -> TerrainGenerator3D:
+		var g := TerrainGenerator3D.new()
+		g.size = Vector2(1024, 1024)
+		g.cell_size = 16.0
+		g.generate_on_ready = false
+		g.water_on_ready = false
+		g.outlet_edges = 8
+		g.ocean_edges = 0
+		g.base_uplift = 0.6
+		g.strata_enabled = false
+		g.tile_erosion_enabled = false
+		g.scree_age = 0.0
+		g.meander_age = 0.0
+		g.outwash_age = 0.0
+		g.moraine_age = 0.0
+		g.glacial_enabled = false
+		if path != "":
+			g.base_height_map = path
+			g.base_height_range = rng
+		add_child(g)
+		g.generate()
+		return g
+	var ref: TerrainGenerator3D = mk.call("", Vector2())
+	var img: Image = ref.get_height_image()
+	var exr := OS.get_user_data_dir().path_join("import_check.exr")
+	img.save_exr(exr, true)
+	# The 16-bit PNG, written by hand (Godot writes 8-bit only).
+	var lo := 1e9
+	var hi := -1e9
+	for y in img.get_height():
+		for x in img.get_width():
+			lo = minf(lo, img.get_pixel(x, y).r)
+			hi = maxf(hi, img.get_pixel(x, y).r)
+	var w := img.get_width()
+	var raw := PackedByteArray()
+	for y in img.get_height():
+		raw.append(0)
+		for x in w:
+			var q := int(round((img.get_pixel(x, y).r - lo) / (hi - lo) * 65535.0))
+			raw.append(q >> 8)
+			raw.append(q & 255)
+	var png := OS.get_user_data_dir().path_join("import_check.png")
+	var f := FileAccess.open(png, FileAccess.WRITE)
+	f.store_buffer(PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10]))
+	var chunk := func(t: String, body: PackedByteArray) -> void:
+		var tb := t.to_ascii_buffer() + body
+		f.big_endian = true
+		f.store_32(body.size())
+		f.store_buffer(tb)
+		f.store_32(_crc32(tb))
+	var be := func(v: int) -> PackedByteArray: return PackedByteArray([(v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255])
+	var ihdr: PackedByteArray = be.call(w) + be.call(img.get_height()) + PackedByteArray([16, 0, 0, 0, 0]) # 16-bit grey
+	chunk.call("IHDR", ihdr)
+	chunk.call("IDAT", raw.compress(FileAccess.COMPRESSION_DEFLATE))
+	chunk.call("IEND", PackedByteArray())
+	f.close()
+	var worst := [0.0, 0.0]
+	var dworst := 0.0
+	var soil := 0.0
+	var rivers := []
+	var holder := Node3D.new()
+	add_child(holder)
+	for k in 2:
+		var g: TerrainGenerator3D = mk.call(exr if k == 0 else png, Vector2(0, 1) if k == 0 else Vector2(lo, hi))
+		for z in range(-480, 481, 40):
+			for x in range(-480, 481, 40):
+				var q := Vector3(x, 0, z)
+				worst[k] = maxf(worst[k], absf(g.get_height(q) - ref.get_height(q)))
+				if k == 0:
+					var da: float = ref.get_drainage_area(q)
+					if da > 1e5:
+						dworst = maxf(dworst, absf(g.get_drainage_area(q) - da) / da)
+					soil = maxf(soil, absf(g.get_soil_depth(q) - ref.get_soil_depth(q)))
+		if k == 0:
+			rivers = [g.build_river_paths(holder, 1e5).size(), ref.build_river_paths(holder, 1e5).size()]
+		g.queue_free()
+	holder.queue_free()
+	var step := (hi - lo) / 65535.0
+	check(worst[0] < 0.01 and dworst < 0.01 and soil < 0.01 and rivers[0] == rivers[1] and rivers[0] > 0, "an imported EXR relief reads as the run it came from (ground %.3f m, drainage %.1f%%, soil %.3f m, rivers %d of %d)" % [worst[0], 100.0 * dworst, soil, rivers[0], rivers[1]])
+	check(worst[1] < 0.5, "a 16-bit PNG relief keeps full precision (ground within %.3f m; one level is %.4f m)" % [worst[1], step])
+	var bad := TerrainGenerator3D.new()
+	bad.generate_on_ready = false
+	bad.water_on_ready = false
+	bad.base_height_map = "res://no_such_map.png"
+	add_child(bad)
+	var ok := bad.generate()
+	check(not ok and bad.get_base_height_error() != "", "a missing base_height_map fails with its reason (%s)" % bad.get_base_height_error())
+	bad.queue_free()
+	ref.queue_free()
+
+
+func _crc32(b: PackedByteArray) -> int:
+	var c := 0xffffffff
+	for v in b:
+		c ^= v
+		for k in 8:
+			c = (c >> 1) ^ (0xedb88320 if (c & 1) else 0)
+	return c ^ 0xffffffff
+
 func _nest_checks() -> void:
 	# Nest (nest_parent): a finer run over part of the world, the world's heights read it there and meet it at its
 	# edges; outside it nothing changes.
@@ -915,6 +1019,7 @@ func _run_checks() -> void:
 	_runoff_checks()
 	_deposition_checks()
 	_stage_cache_checks()
+	_import_checks()
 	_sand_sea_checks()
 	_landscape_checks()
 
