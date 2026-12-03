@@ -1,1 +1,0 @@
-- World: streaming sources (StreamingSource3D) let the terrain, plants, grass, rocks and PhysX load round several viewers, not just the camera; terrain collision follows them first (`radius`, `priority`, `systems`, `lead_time`).

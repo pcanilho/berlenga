@@ -124,7 +124,7 @@
 			The soil layer's bare patches (the climate's bare share): dry crusted soil.
 		</member>
 		<member name="beach_height" type="float" setter="set_beach_height" getter="get_beach_height" default="2.5">
-			Height above [member sea_level] that sand reaches when there is no generator geology. With [member geology_enabled] and a [TerrainGenerator3D], sand follows the generator's beaches instead (and covers ground under the sea), so a low coastal plain behind a beach keeps its soil.
+			Height above [member sea_level] that sand reaches when there is no generator geology. With a [TerrainGenerator3D] (whether or not [member geology_enabled]), sand follows the generator's beaches instead (and covers ground under the sea), so a low coastal plain behind a beach keeps its soil.
 		</member>
 		<member name="beach_scan" type="TerrainMaterialLayer" setter="set_overlay" getter="get_overlay">
 			The sand layer within a few metres of the sea (swash, berm, seabed); dunes inland keep the sand layer's own scan. Below the swash's reach over the live sea level (the mean one plus the tide, [code]sea_tide[/code]) the sand is drawn wet through.
@@ -199,7 +199,7 @@
 			If [code]true[/code], ledges of a [Landscape3D]'s [member Landscape3D.cliff_relief] shadow each other per pixel under the first directional light: a short march toward the sun through the same relief that bends the faces' normals. The shadow map holds the ledges only near the camera and too coarsely for half-metre steps; the march keeps their shadow lines sharp at any distance where the relief is wider than a pixel. Forward+ and Mobile; the path tracer traces the real shadows instead.
 		</member>
 		<member name="geology_enabled" type="bool" setter="set_geology_enabled" getter="is_geology_enabled" default="true">
-			Follow the generator's geology maps when they are set.
+			Follow the generator's geology maps when they are set. Off, the layers go by slope, but sand still follows the generator's beaches (the beach mask the plants read) when it has a result.
 		</member>
 		<member name="grass_tint_enabled" type="bool" setter="set_grass_tint_enabled" getter="is_grass_tint_enabled" default="true">
 			Tint the ground where [GrassField3D] grows, as [method GrassField3D.get_ground_shader_code] does.

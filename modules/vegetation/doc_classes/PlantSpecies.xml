@@ -473,6 +473,12 @@
 		<member name="water_distance_range" type="Vector2" setter="set_rule_range" getter="get_rule_range" default="Vector2(-1000000, 1000000)">
 			Signed distance to the shoreline range in metres: positive on land, negative under water.
 		</member>
+		<member name="water_table_fade" type="float" setter="set_rule_fade" getter="get_rule_fade" default="0.0">
+			Soft edge of [member water_table_range], in metres.
+		</member>
+		<member name="water_table_range" type="Vector2" setter="set_rule_range" getter="get_rule_range" default="Vector2(-10000, 10000)">
+			Depth to the summer water table where this species grows, in metres from the ground down, negative for standing water ([method TerrainGenerator3D.get_water_table_depth_at]: the dune slacks of a generator's coastal dunes). Off the dune belt the depth reads 1000, so a range below that keeps the species to the slacks.
+		</member>
 		<member name="wetness_fade" type="float" setter="set_rule_fade" getter="get_rule_fade" default="0.0">
 			Soft edge of [member wetness_range].
 		</member>
@@ -601,7 +607,10 @@
 		<constant name="RULE_BANK_EDGE" value="37" enum="Rule">
 			Metres the drawn ground drops past a steep edge within 1 m of the point (bank_edge_range).
 		</constant>
-		<constant name="RULE_MAX" value="38" enum="Rule">
+		<constant name="RULE_WATER_TABLE" value="38" enum="Rule">
+			Metres from the ground down to the summer water table in a dune slack, - standing water (water_table_range); 1000 off the dune belt.
+		</constant>
+		<constant name="RULE_MAX" value="39" enum="Rule">
 			Number of rules.
 		</constant>
 		<constant name="DEADWOOD_AVOID" value="0" enum="DeadwoodRule">

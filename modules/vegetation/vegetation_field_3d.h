@@ -480,6 +480,10 @@ private:
 		Ref<Image> far;
 		float far_range = 0.0f;
 		LocalVector<Vector4> canopy_losses; // Snapshot of the field's (x, z, radius, leaf area kept).
+		// Where the forest floor can lie (the floor map only): the data map's slope and the geology's loose sand,
+		// as the last placement's context holds it (PlaceSetup.sand).
+		const TerrainDataMap3D *ground = nullptr;
+		PlaceSetup sand;
 	};
 	void _maps_wants(Maps &r_maps) const;
 	// Felled crowns (add_canopy_loss()): x, z, radius, the share of leaf area kept. Every repaint of the canopy
@@ -561,6 +565,7 @@ private:
 		// The grass layers, top down (cover_grass, then cover_grass_layers): rules and far colour (linear).
 		LocalVector<Ref<PlantSpecies>> grass;
 		LocalVector<Color> grass_far;
+		LocalVector<const GrassField3D *> grass_nodes; // Their sand, tide and burn thinning (get_burn_cover_at()).
 		float dry_season = 0.0f; // 0 to 1: how far the first grass field's season is dry (its effective dryness).
 		Vector3 cured = Vector3(0.24f, 0.18f, 0.06f); // Linear: the far sward cured to straw (the first grass field's dry_color, shaded).
 		Rect2 rect;

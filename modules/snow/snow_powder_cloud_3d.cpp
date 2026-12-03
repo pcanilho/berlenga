@@ -130,7 +130,18 @@ void SnowPowderCloud3D::feed(const LocalVector<Source> &p_sources) {
 		e->set_global_position(s.position);
 		e->set("velocity", v);
 		e->set("divergence", divergence);
-		e->set("smoke", MIN(MAX(s.rate, strongest / 3.0f) * smoke_per_kg, 20.0f));
+		float smoke;
+		if (mass_extinction > 0.0f) {
+			// Measured: the snow lifted each second leaves through the sphere's cross-section at the source's speed,
+			// so the concentration there is rate / (pi r^2 v); its extinction is that times the grains' mass
+			// extinction, and Flow's smoke is extinction / smoke_density. Each source on its own (no front wall).
+			const float r = CLAMP(s.radius, 0.5f, 6.0f);
+			const float sigma = flow ? MAX(float(flow->get("smoke_density")), 1e-3f) : 1.0f;
+			smoke = s.rate * mass_extinction / (sigma * Math::PI * r * r * MAX(s.velocity.length(), 1.0f));
+		} else {
+			smoke = MIN(MAX(s.rate, strongest / 3.0f) * smoke_per_kg, 20.0f);
+		}
+		e->set("smoke", Math::is_finite(smoke) ? smoke : 0.0f);
 		e->set("temperature", 0.0f);
 		e->set("couple_rate", 4.0f);
 		active++;
@@ -149,6 +160,8 @@ void SnowPowderCloud3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_max_sources"), &SnowPowderCloud3D::get_max_sources);
 	ClassDB::bind_method(D_METHOD("set_smoke_per_kg", "value"), &SnowPowderCloud3D::set_smoke_per_kg);
 	ClassDB::bind_method(D_METHOD("get_smoke_per_kg"), &SnowPowderCloud3D::get_smoke_per_kg);
+	ClassDB::bind_method(D_METHOD("set_mass_extinction", "value"), &SnowPowderCloud3D::set_mass_extinction);
+	ClassDB::bind_method(D_METHOD("get_mass_extinction"), &SnowPowderCloud3D::get_mass_extinction);
 	ClassDB::bind_method(D_METHOD("set_heaviness", "value"), &SnowPowderCloud3D::set_heaviness);
 	ClassDB::bind_method(D_METHOD("get_heaviness"), &SnowPowderCloud3D::get_heaviness);
 	ClassDB::bind_method(D_METHOD("set_updraft", "value"), &SnowPowderCloud3D::set_updraft);
@@ -159,6 +172,7 @@ void SnowPowderCloud3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "is_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_sources", PROPERTY_HINT_RANGE, "1,32,1"), "set_max_sources", "get_max_sources");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "smoke_per_kg", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_smoke_per_kg", "get_smoke_per_kg");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mass_extinction", PROPERTY_HINT_RANGE, "0,1000,0.1,suffix:m2/kg"), "set_mass_extinction", "get_mass_extinction");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "heaviness", PROPERTY_HINT_RANGE, "0,5,0.01"), "set_heaviness", "get_heaviness");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "updraft", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_updraft", "get_updraft");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "color"), "set_color", "get_color");

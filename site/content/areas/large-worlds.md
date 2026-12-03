@@ -9,6 +9,10 @@ spec:
   - {k: "Far objects", v: "`HLOD3D`"}
   - {k: "Quality", v: "`rendering/quality/level`"}
   - {k: "Editor", v: "Long builds show their progress"}
+hero:
+  img: "large-worlds-coast.jpg"
+  alt: "A coastal plain with trees and a river below a mountain ridge, the sea running to the horizon"
+  cap: "A generated coast: ridge, plain, river and sea in one world. Raster."
 rows:
   - t: "Streamed ground"
     img: "landscape3d.jpg"
@@ -38,5 +42,5 @@ setup:
   - "Add a `Landscape3D` with its source set to the terrain generator."
   - "Turn on `VegetationField3D.streaming`."
   - "Pick a level under `rendering/quality/level`."
-share: "home-coast.jpg"
+share: "large-worlds-coast.jpg"
 ---

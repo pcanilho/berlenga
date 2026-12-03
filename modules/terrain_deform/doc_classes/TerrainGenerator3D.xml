@@ -550,7 +550,7 @@
 			<param index="0" name="min_area" type="float" />
 			<param index="1" name="karst" type="bool" default="true" />
 			<description>
-				Rivers draining at least [param min_area] m², trunk rivers first. Channels follow the receivers of the erosion run (D8 area, so it grows downstream); each river runs upstream from an outlet or junction along the donor with the largest area (Hack's main stem), and the other donors start tributaries. Each river is a [Dictionary]: [code]points[/code] ([PackedVector3Array], world, head to mouth, on the ground, smoothed), [code]widths[/code] (m, from the discharge: [code]width = river_width_coefficient * discharge^0.5[/code], Leopold and Maddock 1953), [code]areas[/code], [code]discharge[/code] (m³/s at the mouth, in [member river_month]), [code]monthly_discharge[/code] ([PackedFloat32Array], the twelve months at the mouth), [code]own_discharge[/code] (that minus its tributaries'), [code]joins[/code] (index of the river it joins, -1 at an outlet), [code]ends_in[/code] ([code]"sea"[/code], [code]"lake"[/code], [code]"river"[/code] or [code]"edge"[/code]), [code]lake[/code] (the lake it ends in, else -1) and [code]from_lake[/code] (the lake whose outflow it is, else -1). A tributary's last point is the junction on the river it joins. Rivers end at the first cell of the sea or a lake, on the water; a lake's outflow starts at its outlet and carries its whole catchment.
+				Rivers draining at least [param min_area] m², trunk rivers first. Channels follow the receivers of the erosion run (D8 area, so it grows downstream); each river runs upstream from an outlet or junction along the donor with the largest area (Hack's main stem), and the other donors start tributaries. Each river is a [Dictionary]: [code]points[/code] ([PackedVector3Array], world, head to mouth, smoothed; on the water surface: rivers from [member water_river_min_area] up run in channels cut for them, the surface never rising downstream, the others on the ground), [code]widths[/code] (m, from the discharge: [code]width = river_width_coefficient * discharge^0.5[/code], Leopold and Maddock 1953), [code]areas[/code], [code]discharge[/code] (m³/s at the mouth, in [member river_month]), [code]monthly_discharge[/code] ([PackedFloat32Array], the twelve months at the mouth), [code]own_discharge[/code] (that minus its tributaries'), [code]joins[/code] (index of the river it joins, -1 at an outlet), [code]ends_in[/code] ([code]"sea"[/code], [code]"lake"[/code], [code]"river"[/code] or [code]"edge"[/code]), [code]lake[/code] (the lake it ends in, else -1) and [code]from_lake[/code] (the lake whose outflow it is, else -1). A tributary's last point is the junction on the river it joins. Rivers end at the first cell of the sea or a lake, on the water; a lake's outflow starts at its outlet and carries its whole catchment.
 				With [param karst] (the default) and a [WorldCaves] producer, rivers sink at its swallets and rise at its resurgences: below a swallet each month carries its flow less what the swallet takes (up to its capacity), below a resurgence that much more (its swallets' water, lagged, plus its base flow). Reaches left dry are cut out, so a river may end with [code]ends_in[/code] [code]"swallet"[/code] ([code]swallet[/code] the id, [code]sink_taken[/code] m³/s) or [code]"dry"[/code], and a river rising at a spring has [code]resurgence[/code] (the id) and [code]spring_flow[/code] (m³/s). Heights and channels do not change. [code]karst[/code] false: the rivers as the ground drains, which a cave producer fits its swallets to; other river indices (waterfalls, river sites) refer to that list.
 			</description>
 		</method>
@@ -759,6 +759,13 @@
 			<param index="0" name="global_position" type="Vector3" />
 			<description>
 				Height of the water surface (the sea's or a lake's) over a point; NaN on dry ground or outside.
+			</description>
+		</method>
+		<method name="get_water_table_depth_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				How far the summer water table lies under the ground at [param global_position] (x and z), in metres; below 0, water stands over it. NaN off the dune belt or with [member dune_slacks] off. Dune slacks are where it is small (0.1 to 0.6 m): for slack plants and damp sand.
 			</description>
 		</method>
 		<method name="get_waterfalls" qualifiers="const">
@@ -983,6 +990,9 @@
 		</member>
 		<member name="dune_cell" type="float" setter="set_dune_cell" getter="get_dune_cell" default="2.0">
 			Cell size (m) of the dunes' own grid. It grows if the belt would need more than four million cells.
+		</member>
+		<member name="dune_slacks" type="bool" setter="set_dune_slacks" getter="is_dune_slacks" default="true">
+			A water table under the dune belt, fed by the rain that soaks into the sand and held by the sea and lakes. The wind cannot lift wet sand, so blowouts stop at it and leave damp slack floors. Read it with [method get_water_table_depth_at].
 		</member>
 		<member name="dune_steps" type="int" setter="set_dune_steps" getter="get_dune_steps" default="1500">
 			Steps of the dune run. [member dune_supply] is spread over them, so more steps give the same sand longer to shape and travel, at more cost.
@@ -1354,7 +1364,7 @@
 			After generating, builds the sea, lakes and rivers as internal children that are never saved, and rebuilds them after the Generate button and after touch-ups.
 		</member>
 		<member name="water_river_min_area" type="float" setter="set_water_river_min_area" getter="get_water_river_min_area" default="1500000.0">
-			The smallest drainage area, in square metres, that [member water_on_ready] draws a river for.
+			The smallest drainage area, in square metres, that [member water_on_ready] draws a river for. Each such river runs in a channel the generator cuts for it: as wide as its widest month's water, deep by a twelfth of that (Parker et al. 2007, single-thread gravel-bed rivers), its bed the closest never-rising profile to the ground (a bump cut through by half its height, a pool behind it), its banks no steeper than gravel's 35 degree repose where it is cut deeper, its water never rising downstream.
 		</member>
 	</members>
 	<signals>
