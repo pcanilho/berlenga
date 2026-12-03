@@ -1,0 +1,1 @@
+- Snow: cornices grow only on exposed crests, so gully rims on a steep face no longer carry slabs.

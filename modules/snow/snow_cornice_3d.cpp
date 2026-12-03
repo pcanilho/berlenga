@@ -210,6 +210,17 @@ void SnowCornice3D::rebuild() {
 					at = p;
 				}
 			}
+			// The world tier found the lee edge on its coarse cells; the slab overhangs only where the fine
+			// ground under it falls away at the same 30 degrees or more out to its lip. Where it does not (a
+			// coarse edge the fine ground smooths over) the slab would lie on the slope as a plank: not drawn.
+			const Vector2 lip = at + cr.dir * len;
+			float under = cover->sample_ground_height(Vector3(lip.x, 0.0f, lip.y));
+			if (!Math::is_finite(under)) {
+				under = w->_sample(w->cell_ground, lip);
+			}
+			if (best - under < Math::tan(Math::deg_to_rad(30.0f)) * len) {
+				continue;
+			}
 			const float depth = w->get_depth_at(Vector3(at.x, 0.0f, at.y));
 			cr.top = Vector3(at.x, best + depth, at.y);
 			cr.depth = depth;
