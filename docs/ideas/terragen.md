@@ -76,6 +76,11 @@ technique is named below without a source from the thread, the source is the est
    bench over a fixed fly-through, timed per tier and kept in the user's settings, would pick the highest tier
    that holds the frame-rate target and never overrides a hand choice.
 
+## Decision
+
+Paulo picked all four (3 Dec 2026). Idea 2 is written into `SkyClock` in `day-night.md`. Ideas 1, 3 and 4 go to
+their owners (streaming, terrain, presets) to plan and build with research first.
+
 ## What we already do as well or better
 
 - Atmosphere: Hillaire's tables (EGSR 2020) with aerial perspective and Bruneton transmittance for cloud layers,
