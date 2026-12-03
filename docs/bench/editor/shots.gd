@@ -2,7 +2,7 @@
 # Editor screenshots of the level-design tools (docs/ideas/editor-tools.md), for the site.
 # Opens world.tscn in the editor, sets one tool up as a designer would and saves the editor window.
 # xvfb-run -a -s "-screen 0 1920x1080x24" godot --path docs/bench/editor --editor world.tscn -- --shot=preview
-# Shots: preview, paint, plant, river, keepout, sculpt, sun, mix, setup. Writes shots/<name>.png and quits.
+# Shots: preview, paint, plant, river, keepout, sculpt, sun, mix, setup, shotlist, map. Writes shots/<name>.png and quits.
 extends Node
 
 var args := {}
@@ -66,9 +66,9 @@ func _spin_after(label: String, value: float) -> void:
 
 
 # A left-button drag across the editor's 3D view, in its own pixels (0..1 of its size).
-func _stroke(from: Vector2, to: Vector2, steps := 24, shift := false) -> void:
+func _stroke(from: Vector2, to: Vector2, steps := 24, shift := false, on: Control = null) -> void:
 	var vp = _ei().get_editor_viewport_3d(0)
-	var container := vp.get_parent() as Control
+	var container := (on if on else vp.get_parent()) as Control
 	var r := container.get_global_rect()
 	var a := r.position + r.size * from
 	var b := r.position + r.size * to
@@ -329,6 +329,80 @@ func _run(shot: String) -> void:
 			hist.undo()
 			await _wait(0.5)
 			print("SETUP undo restores: biome ", veg.biome == old_biome, ", outline gone ", w.get_node_or_null("BambooMeadow") == null)
+		"shotlist":
+			# Shot list (editor-tools.md round 4): a shot from the view, a second key, then a raster render (and with
+			# --pair, the path-traced one) by name. Run on shot.tscn (SCENE=shot.tscn); restore it from git after.
+			var sl = w.get_node("Shots")
+			_select(sl)
+			await _wait(1.0)
+			var ne := _find("LineEdit") as LineEdit
+			for le in _ei().get_base_control().find_children("*", "LineEdit", true, false):
+				if le.is_visible_in_tree() and le.placeholder_text == "Shot name":
+					ne = le
+			ne.text = "hero"
+			_find("Button", "Add Shot").pressed.emit()
+			await _wait(0.5)
+			print("SHOTLIST added: ", sl.get_shot_names(), " length ", sl.get_shot_length("hero"))
+			var cam: Camera3D = _ei().get_editor_viewport_3d(0).get_camera_3d()
+			cam.global_position += Vector3(6, 0, 0) # the editor view moves; the next key keeps it
+			_find("Button", "Add Key").pressed.emit()
+			await _wait(0.5)
+			print("SHOTLIST keyed: length ", sl.get_shot_length("hero"), " frames ", sl.get_frame_count("hero"))
+			var pair: bool = args.has("pair")
+			_find("Button", "PT Pair" if pair else "Render").pressed.emit()
+			var t0 := Time.get_ticks_msec()
+			var rb := _find("Button", "Render") as Button
+			await _wait(1.0)
+			while rb.disabled and Time.get_ticks_msec() - t0 < 1200000:
+				await _wait(1.0)
+			for kind in (["raster", "pt"] if pair else ["raster"]):
+				var dir := ProjectSettings.globalize_path("res://shots/hero/" + kind)
+				var pngs := Array(DirAccess.get_files_at(dir)).filter(func(f): return f.ends_with(".png"))
+				print("SHOTLIST rendered %s: %d frames (want %d) in %d s" % [kind, pngs.size(), sl.get_frame_count("hero"), (Time.get_ticks_msec() - t0) / 1000])
+		"map":
+			# World Map (editor-tools.md round 4): the bottom panel composes the generator's layers; a Paint Mask stroke
+			# drawn on the map paints the vegetation's density mask; one undo puts it back.
+			var view: Control = _ei().get_base_control().find_children("*", "WorldMapView", true, false)[0]
+			view.show_panel()
+			await _wait(1.0)
+			var t0 := Time.get_ticks_msec()
+			while not view.get_base_rect().has_area() and Time.get_ticks_msec() - t0 < 120000:
+				await _wait(0.5)
+			print("MAP composed: ", view.get_base_rect(), " in %d ms, view %s" % [Time.get_ticks_msec() - t0, view.size])
+			veg.density_mask_rect = Rect2(-300.0, -300.0, 600.0, 600.0) # the brush paints a new map over it
+			_select(veg)
+			await _wait(0.5)
+			_find("Button", "Paint Mask").button_pressed = true
+			await _wait(0.3)
+			_choose(_slot_option(), "density_mask")
+			_spin_after("Value", 0.0)
+			_spin_after("Radius", 30.0)
+			_spin_after("Strength", 1.0)
+			await _wait(0.5)
+			var before: Image = veg.density_mask.get_image() if veg.density_mask else null
+			await _stroke(Vector2(0.35, 0.5), Vector2(0.65, 0.5), 16, false, view)
+			await _wait(1.0)
+			var after: Image = veg.density_mask.get_image() if veg.density_mask else Image.create(2, 2, false, Image.FORMAT_RGBA8)
+			var changed := 0
+			for y in range(0, after.get_height(), 2):
+				for x in range(0, after.get_width(), 2):
+					if before == null or not after.get_pixel(x, y).is_equal_approx(before.get_pixel(x, y)):
+						changed += 1
+			print("MAP stroke changed %d sampled pixels of the density mask" % changed)
+			await _wait(float(args.get("after", "2")))
+			var ur = EditorInterface.get_editor_undo_redo()
+			ur.get_history_undo_redo(ur.get_object_history_id(veg)).undo()
+			await _wait(1.0)
+			var undone: Image = veg.density_mask.get_image() if veg.density_mask else null
+			var back := 0
+			if before and undone:
+				for y in range(0, undone.get_height(), 2):
+					for x in range(0, undone.get_width(), 2):
+						if not undone.get_pixel(x, y).is_equal_approx(before.get_pixel(x, y)):
+							back += 1
+			print("MAP undo leaves %d sampled pixels changed" % back)
+			_find("Button", "Paint Mask").button_pressed = false
+			await _wait(1.0)
 		"keepout":
 			var ex := WorldExclusion3D.new()
 			ex.name = "KeepOut"

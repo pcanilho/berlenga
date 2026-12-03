@@ -4904,6 +4904,11 @@ int Main::start() {
 				movie_size.height = window_height_override;
 			}
 		}
+		// Berlenga: --resolution sizes the movie too, so a render (ShotList) picks its size without editing the
+		// project's settings.
+		if (force_res) {
+			movie_size = window_size;
+		}
 		movie_writer->begin(movie_size, fixed_fps, Engine::get_singleton()->get_write_movie_path());
 	}
 
