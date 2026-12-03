@@ -1332,3 +1332,14 @@ Research and the recommended build: [skyglow.md](skyglow.md).
   toward a low sun the air in front glows and the shaft's own light (the sky's light under its shield) is near the
   darker sky's, so a shower this close reads as a grey veil over the horizon rather than a hard column; a 500 m
   shower 1.8 km away also spans about 30 degrees of the view.
+
+## Reprojection off was never off (3 Dec 2026; the bamboo shot's light boxes)
+
+`cloud_reprojection = false` took the CLOUD_REPROJECTION define out but cut `"half_res_reprojection, "` from the
+render mode, which ends `half_res_reprojection;`: the cut never matched. So every sky with it off still drew a
+sixteenth of its pixels a frame at full resolution and reprojected the rest, with a march start fixed per pixel
+(the define's per-frame step was gone): a 4-pixel lattice at cloud edges, and over short clips straight-edged
+boxes where slots had not filled in (the light rectangles by the sun in the bamboo shot). Now the cut takes the
+render mode's last entry with its comma, and the scattering model's quarter pass is added after
+`render_mode use_half_res_pass` either way. Sky bench, raster, low sun behind a stratocumulus deck: edge
+high-pass 4.94 before, 2.34 after (2x supersampling had given 2.71); the path-traced frame matches.
