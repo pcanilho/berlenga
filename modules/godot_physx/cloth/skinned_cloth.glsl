@@ -62,7 +62,7 @@ layout(set = 0, binding = 0, std140) uniform Params {
 	vec4 out_x;
 	vec4 out_y;
 	vec4 out_z;
-	vec4 self_params; // x self-collision thickness (m), 0 = off
+	vec4 self_params; // x self-collision thickness (m), 0 = off; y this substep over the reference one (1/480 s), for rate-independent stiffness
 	vec4 water; // x the water's surface (world y; very low = none), y drag rate toward the current (1/s), z share of gravity left under water (the fabric's weight less its buoyancy)
 	vec4 water_flow; // xyz the current (m/s)
 };
@@ -328,7 +328,9 @@ void main() {
 		if (len < 1e-7) {
 			return;
 		}
-		vec3 corr = d * ((len - c.z) / (len * wsum)) * c.w * step.w;
+		// stiffness at the reference rate, corrected to this substep (self_params.y = dt / dt_ref; Mueller et al. 2007)
+		float k = 1.0 - pow(max(1.0 - c.w * step.w, 0.0), self_params.y);
+		vec3 corr = d * ((len - c.z) / (len * wsum)) * k;
 		vec3 qa = pa.xyz + corr * pa.w;
 		vec3 qb = pb.xyz - corr * pb.w;
 		// Edge collision (structural edges): keep the fabric between two
