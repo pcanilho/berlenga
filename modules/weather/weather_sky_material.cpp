@@ -2545,11 +2545,13 @@ void WeatherSkyMaterial::_update_shader() {
 		if (cloud_reprojection) {
 			defines += "#define CLOUD_REPROJECTION\n";
 		} else {
-			head = head.replace("half_res_reprojection, ", "");
+			// The render mode's last entry, so it is cut with the comma before it (cutting "half_res_reprojection, "
+			// never matched: every sky drew a sixteenth of its pixels a frame, the rest reprojected, with this off too).
+			head = head.replace(", half_res_reprojection;", ";");
 		}
 		if (atmosphere_model == ATMOSPHERE_SCATTERING) {
 			defines += "#define ATMO_SCATTERING\n";
-			head = head.replace("use_half_res_pass, ", "use_half_res_pass, use_quarter_res_pass, ");
+			head = head.replace("render_mode use_half_res_pass", "render_mode use_half_res_pass, use_quarter_res_pass");
 		}
 		head = head.replace("shader_type sky;\n", "shader_type sky;\n" + defines);
 		shader->set_code(head + String(WeatherClouds::GLSL) + String(WeatherAtmosphere::GLSL) + String(SKY_BODY) + String(SHAFTS_GLSL) + String(SKY_BODY_B));
