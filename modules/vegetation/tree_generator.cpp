@@ -21974,7 +21974,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	const bool birch_twigs = preset == PRESET_BIRCH || preset == PRESET_PAPER_BIRCH || preset == PRESET_YELLOW_BIRCH;
 	const Color twig_col = (birch_twigs ? Color(0.3f, 0.18f, 0.14f) : (preset == PRESET_BROOM ? Color(0.28f, 0.42f, 0.16f) : (preset == PRESET_GORSE ? Color(0.3f, 0.42f, 0.22f) : (preset == PRESET_WHITE_BROOM ? Color(0.46f, 0.5f, 0.4f) : bark_color)))).srgb_to_linear();
 	// A mat's dwarfed shoots carry their needles close: more to a shoot (trees.md 5s).
-	const int per = MAX(0, int(params[PARAM_LEAVES_PER_INTERNODE] * (1.0f + 0.9f * krummholz)));
+	int per = MAX(0, int(params[PARAM_LEAVES_PER_INTERNODE] * (1.0f + 0.9f * krummholz)));
 	const float size = params[PARAM_LEAF_SIZE];
 	RandomPCG lr;
 	lr.seed(uint64_t(seed) * 7919u + 13u);
@@ -21995,7 +21995,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	if (!needles && per > 0 && crown_radius > 0.0f) {
 		// Blade area: 2 * width * size^2 * integral of sin(pi t^0.75) over t (0.656).
 		const float blade = 2.0f * params[PARAM_LEAF_WIDTH] * size * size * 0.656f;
-		const float voxel = 1.0f; // Metres.
+		float voxel = 1.0f; // Metres.
 		// A clipped hedge packs its leaves into a shell a hand deep: leaf area density there runs
 		// several times a free crown's, and the hedge's own leaf area index 8-12 (trimmed hedges;
 		// Wolton et al., Hedgerow Management, 2014; trimmed shrubs, Ishii et al. 2004). At the
@@ -22003,35 +22003,56 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		const bool clipped = envelope.size != Vector3();
 		const float lad_max = clipped ? MAX_LEAF_AREA_DENSITY * 4.0f : MAX_LEAF_AREA_DENSITY;
 		const float lai_max = clipped ? MAX_LEAF_AREA_INDEX * 2.0f : MAX_LEAF_AREA_INDEX;
-		HashMap<Vector3i, float> density;
-		LocalVector<float> node_area;
-		node_area.resize(nodes.size());
-		for (int i = 1; i < int(nodes.size()); i++) {
-			const Node &n = nodes[i];
-			node_area[i] = 0.0f;
-			if ((!n.leafy && !spurs[i]) || n.removed || n.dead) {
+		// A floor too, for crowns grown in a stand (trees.md 5br): their competition-narrowed crowns came out near LAI
+		// 1.3-1.9 (the alder carr's), where a closed stand's crowns hold the stand's leaf area. Measured: black alder
+		// 4.8 at full leaf (Eschenbach and Kappen, J. Exp. Bot. 47, 1996: leaf counts and litter fall agreed); other
+		// temperate broadleaves about 5-6 (Breda 2003), the floor 5. The twigs then carry more leaves each, the leaf
+		// area density limit above still holding where they crowd.
+		const bool alder = preset == PRESET_BLACK_ALDER || preset == PRESET_GREEN_ALDER;
+		const float lai_min = forest_shade > 0.0f && !clipped && crown_radius >= 2.0f && !is_shrub(preset) ? (alder ? 4.8f : 5.0f) : 0.0f;
+		for (int pass = 0; pass < 2; pass++) {
+			HashMap<Vector3i, float> density;
+			LocalVector<float> node_area;
+			node_area.resize(nodes.size());
+			for (int i = 1; i < int(nodes.size()); i++) {
+				const Node &n = nodes[i];
+				node_area[i] = 0.0f;
+				if ((!n.leafy && !spurs[i]) || n.removed || n.dead) {
+					continue;
+				}
+				const int tw = spurs[i] ? MAX(1, per / 12) : MAX(1, per / 4);
+				node_area[i] = float(tw * MAX(1, per / tw)) * blade;
+				const Vector3i v = Vector3i((n.end() / voxel).floor());
+				density[v] = (density.has(v) ? density[v] : 0.0f) + node_area[i];
+			}
+			double area = 0.0;
+			for (int i = 1; i < int(nodes.size()); i++) {
+				if (node_area[i] <= 0.0f) {
+					continue;
+				}
+				const float d = density[Vector3i((nodes[i].end() / voxel).floor())] / (voxel * voxel * voxel);
+				node_keep[i] = d > lad_max ? lad_max / d : 1.0f;
+				area += double(node_area[i] * node_keep[i]);
+			}
+			const float lai = float(area / (Math::PI * crown_radius * crown_radius));
+			if (pass == 0 && lai > 0.0f && lai < lai_min) {
+				// More leaves a shoot, at most 2.5 times (the triangle cost; trees.md 5br).
+				per = MAX(per + 1, int(Math::ceil(per * MIN(lai_min / lai, 2.5f))));
+				// Over 2 m cells: a shoot's twigs reach a metre round its end, and the measured densities are means over
+				// canopy layers metres deep; on 1 m cells the extra leaves all fell to the crowding limit.
+				voxel = 2.0f;
+				for (float &k : node_keep) {
+					k = 1.0f;
+				}
 				continue;
 			}
-			const int tw = spurs[i] ? MAX(1, per / 12) : MAX(1, per / 4);
-			node_area[i] = float(tw * MAX(1, per / tw)) * blade;
-			const Vector3i v = Vector3i((n.end() / voxel).floor());
-			density[v] = (density.has(v) ? density[v] : 0.0f) + node_area[i];
-		}
-		double area = 0.0;
-		for (int i = 1; i < int(nodes.size()); i++) {
-			if (node_area[i] <= 0.0f) {
-				continue;
+			const float keep = lai > lai_max ? lai_max / lai : 1.0f;
+			for (float &k : node_keep) {
+				k *= keep;
 			}
-			const float d = density[Vector3i((nodes[i].end() / voxel).floor())] / (voxel * voxel * voxel);
-			node_keep[i] = d > lad_max ? lad_max / d : 1.0f;
-			area += double(node_area[i] * node_keep[i]);
+			leaf_area_index = lai * keep;
+			break;
 		}
-		const float lai = float(area / (Math::PI * crown_radius * crown_radius));
-		const float keep = lai > lai_max ? lai_max / lai : 1.0f;
-		for (float &k : node_keep) {
-			k *= keep;
-		}
-		leaf_area_index = lai * keep;
 	}
 	// Foliage clumping (trees.md 5ad, docs 18 Nov: hedge shrubs from above read as one even
 	// green carpet). Shrub crowns hold their leaves in clumps round the short shoots and spurs,
