@@ -451,7 +451,7 @@ void PhysXBuildingFire3D::_sample_fluids(const Transform3D &p_inv) {
 				// The face it is outside of.
 				const Vector3 lo = r.box.position - p;
 				const Vector3 hi = p - (r.box.position + r.box.size);
-				const float d[FACE_COUNT] = { lo.x, hi.x, lo.z, hi.z, hi.y };
+				const float d[FACE_COUNT] = { float(lo.x), float(hi.x), float(lo.z), float(hi.z), float(hi.y) };
 				int best = -1;
 				for (int f = 0; f < FACE_COUNT; f++) {
 					if (d[f] > 0.0f && r.exterior[f] && (best < 0 || d[f] > d[best])) {

@@ -281,9 +281,10 @@ static float _eddy_noise(const Vector3 &p_p, uint32_t p_seed) {
 		return float((n ^ (n >> 16)) & 0xffff) / 32767.5f - 1.0f;
 	};
 	const int x = (int)i.x, y = (int)i.y, z = (int)i.z;
-	const float a = Math::lerp(Math::lerp(h(x, y, z), h(x + 1, y, z), u.x), Math::lerp(h(x, y + 1, z), h(x + 1, y + 1, z), u.x), u.y);
-	const float b = Math::lerp(Math::lerp(h(x, y, z + 1), h(x + 1, y, z + 1), u.x), Math::lerp(h(x, y + 1, z + 1), h(x + 1, y + 1, z + 1), u.x), u.y);
-	return Math::lerp(a, b, u.z);
+	const float ux = float(u.x), uy = float(u.y), uz = float(u.z);
+	const float a = Math::lerp(Math::lerp(h(x, y, z), h(x + 1, y, z), ux), Math::lerp(h(x, y + 1, z), h(x + 1, y + 1, z), ux), uy);
+	const float b = Math::lerp(Math::lerp(h(x, y, z + 1), h(x + 1, y, z + 1), ux), Math::lerp(h(x, y + 1, z + 1), h(x + 1, y + 1, z + 1), ux), uy);
+	return Math::lerp(a, b, uz);
 }
 
 // Turbulence varies over the cloth, not only in time: eddies carried along by the mean wind (Taylor's frozen

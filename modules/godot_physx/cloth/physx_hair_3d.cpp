@@ -2243,8 +2243,8 @@ void PhysXHair3D::_deep_shadow_local_lights(const Vector3 &p_center, float p_rad
 		nd = nd * nd;
 		nd = nd * nd;
 		const float window = (1.0f - nd) * (1.0f - nd);
-		const float falloff = window * Math::pow(MAX(d, 1e-4f), -light->get_param(Light3D::PARAM_ATTENUATION));
-		lit.push_back({ light, light->get_param(Light3D::PARAM_ENERGY) * falloff });
+		const float falloff = window * Math::pow(float(MAX(d, 1e-4f)), -float(light->get_param(Light3D::PARAM_ATTENUATION)));
+		lit.push_back({ light, float(light->get_param(Light3D::PARAM_ENERGY)) * falloff });
 	}
 	for (uint32_t i = 1; i < lit.size(); i++) {
 		for (uint32_t j = i; j > 0 && lit[j].weight > lit[j - 1].weight; j--) {

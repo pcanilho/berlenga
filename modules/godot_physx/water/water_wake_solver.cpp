@@ -395,13 +395,13 @@ void WaterWakeSolver::step(double p_delta, const Vector2 &p_center, const Vector
 	const float k = MIN(p_wave_speed * p_wave_speed * dt * dt / (dx * dx), 0.45f);
 	const float wave[4] = { k, p_damping * dt, p_border_damping * dt, p_border_width };
 	const Vector2 origin = get_origin();
-	const float cell[4] = { dx, CLAMP(6.0f * dt, 0.0f, 1.0f), origin.x, origin.y };
+	const float cell[4] = { dx, CLAMP(6.0f * dt, 0.0f, 1.0f), float(origin.x), float(origin.y) };
 	memcpy(w, grid, 16);
 	memcpy(w + 16, wave, 16);
 	memcpy(w + 32, cell, 16);
 	const float foam[4] = { Math::exp(-dt / MAX(p_foam_persistence, 0.01f)), dt, p_foam_slope, p_foam_slope_gain };
 	memcpy(w + 48, foam, 16);
-	const float track[4] = { p_bow.x, p_bow.y, p_stern.x, p_stern.y };
+	const float track[4] = { float(p_bow.x), float(p_bow.y), float(p_stern.x), float(p_stern.y) };
 	memcpy(w + 64, track, 16);
 	const float spread[4] = { p_foam_spread, p_foam_spread_falloff, p_hull_half_beam, p_hull_foam };
 	memcpy(w + 80, spread, 16);

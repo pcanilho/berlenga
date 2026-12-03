@@ -121,7 +121,7 @@ void PhysXWaterPusher3D::_gather_shapes(Node *p_node) {
 		const Transform3D xf = cs->get_global_transform();
 		const Ref<Shape3D> shape = cs->get_shape();
 		if (Ref<SphereShape3D> s = shape; s.is_valid()) {
-			spheres.push_back({ xf.origin, s->get_radius() * xf.basis.get_scale().x });
+			spheres.push_back({ xf.origin, float(s->get_radius() * xf.basis.get_scale().x) });
 		} else if (Ref<CapsuleShape3D> c = shape; c.is_valid()) {
 			const float r = c->get_radius();
 			const float h = MAX(c->get_height() * 0.5f - r, 0.0f);
