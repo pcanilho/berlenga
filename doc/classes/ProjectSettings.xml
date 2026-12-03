@@ -3515,6 +3515,9 @@
 			If [code]true[/code], volumetric fog traces ray query shadows for shadowed lights when path tracing. If [code]false[/code], those lights scatter into the fog unoccluded, which is faster and useful to check whether geometry is blocking the fog lighting.
 			[b]Note:[/b] Only has an effect when path tracing and [member Environment.volumetric_fog_enabled] are enabled on the active [Environment].
 		</member>
+		<member name="rendering/quality/auto_detect" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [method RenderingQuality.needs_auto_detect] is [code]true[/code] on a first run and after the video adapter changed, so a [QualityBenchmark] picks the level. Never after the player chose by hand.
+		</member>
 		<member name="rendering/quality/groups/effects" type="int" setter="" getter="" default="-1">
 			The effects group's quality level, or [code]-1[/code] to follow [member rendering/quality/level]. See [RenderingQuality].
 		</member>
@@ -3544,6 +3547,9 @@
 		</member>
 		<member name="rendering/quality/level" type="int" setter="" getter="" default="2">
 			The overall quality level (Low, Medium, High, Ultra) that [RenderingQuality] applies to every group when the project runs. High keeps every setting as the project has it; Ultra draws every mesh at full detail at any distance.
+		</member>
+		<member name="rendering/quality/remember_choice" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [RenderingQuality] keeps the player's choice, or an automatic pick, in [code]user://rendering_quality.cfg[/code] and applies it on the next run over [member rendering/quality/level].
 		</member>
 		<member name="rendering/reflections/reflection_atlas/reflection_count" type="int" setter="" getter="" default="64">
 			Number of cubemaps to store in the reflection atlas. The number of [ReflectionProbe]s in a scene will be limited by this amount. A higher number requires more VRAM.
