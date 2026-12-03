@@ -1596,6 +1596,33 @@ Agreed with terrain on 25 Nov.
     Landscape3D uses it.
 
 
+## Granite walls in blocks (3 Dec, Paulo's pick)
+
+The cliff kit cut every wall into pillars 2.4 to 3.8 times as tall as wide, a bedded or columnar look. On the snowy
+ridge template's granite they read as columns standing out of the snow. Granite has no beds. It is cut by two
+sub-vertical joint sets near perpendicular (the ideal granite pattern in 80 outcrops and 14 quarries, Sousa 2010,
+Q. J. Eng. Geol. Hydrogeol. 43(1)), crossed by sheeting joints parallel to the surface, whose spacing grows from a few
+centimetres at the surface to a few metres, down to 50 to 100 m (Burg, ETH Structural Geology, "Joints", 2020). Together
+they dissect it into near-cubic blocks (same). Palmstrom's block shape factor, 20 + 7 a3/a1, is 36 for rock blocks in
+general (a3/a1 about 2.3). So on granite each kit segment is now 1 to 1.6 times its width; other rocks keep their
+columns. The rock type is read at each 3 m square of the kit; where two types meet, neighbouring squares may cut one
+column differently. The kit's world-cache key and recess contract now include the rock types (RF_KIT_VERSION 2).
+Not done: a sheeting-joint spacing measured on cliff faces (no source gave one in metres); the kit's own face-parallel
+boxes stand for the sheets.
+
+## Hoodoos only on soft beds under a cap (3 Dec)
+
+Hoodoos stood on any bare 20 to 45 degree limestone, sandstone or slate in one cell in four, so rows of them lined the
+terrain hero's alpine limestone crests. A hoodoo is relatively soft rock (mudstone, poorly cemented sandstone, tuff)
+under a harder cap that shields a cone of it (Wikipedia, "Hoodoo (geology)"); Bryce Canyon's are lake and floodplain
+limestones, mudstones and siltstones whose layers jut or indent with their calcium carbonate cement, with over 170
+nights a year that freeze and thaw (NPS, Bryce Canyon, "Hoodoos", 2021). Now a site needs the generator's strata, a
+soft bed (hardness under 0.5) and a hard bed outcropping within 16 m upslope for the cap, and its bed must be
+sandstone, the field's only weak sedimentary type (limestone, granite, basalt and slate make no pedestal). On the
+landscape bench's valley world (limestone) the cap check alone still left 1193 hoodoos; with the sandstone rule none (pavement 187 to 179). The rocks
+bench counts hoodoos instead of requiring them and checks none stand outside sandstone. Not done: a dry-climate gate
+(the sources give no rainfall limit).
+
 ## Cliff kit in the world cache (26 Nov)
 The kit's boxes are fixed by the world (hashes of positions, the unrecessed face), so they go in the world cache
 (world_cache.h) like the obstacle cells: zones of 4 by 4 squares (32 m), keyed by the generator's result, every
