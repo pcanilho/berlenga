@@ -490,3 +490,48 @@ targets within a tolerance; the sun ends behind the cloud the tool picked) and a
   field's scene) and `source`; `apply(field)` returns `{biome, settings, missing}` and `VegetationSetup.restore(field,
   previous)` undoes it; `VegetationSetup.make_bamboo_meadow(variants, textures, season)` is the bamboo meadow (groves
   at 45%, their shrub mantle, the A1 survey mix cut to 0.5 m, blade width 0.015, LeafFall3D wind_shed 80).
+
+## Round 4 (3 Dec): shot list and top-down map
+
+Two ideas from the Veld note (`veld.md`, ideas 2 and 3), picked by Paulo.
+
+### Research
+
+- **Sequencers render named shots by command line.** Unreal's Sequencer keeps each shot as a sequence whose Camera
+  Cut track picks the camera
+  ([camera cut track](https://dev.epicgames.com/documentation/en-us/unreal-engine/cinematic-camera-cut-track-in-unreal-engine));
+  Movie Render Queue renders a sequence from the command line with fixed timing and warm-up frames for temporal
+  effects ([command line rendering](https://dev.epicgames.com/documentation/unreal-engine/using-command-line-rendering-with-move-render-queue-in-unreal-engine)).
+  Unity's Timeline drives cameras and the Recorder captures them at a fixed frame rate
+  ([Recorder concepts](https://docs.unity3d.com/Packages/com.unity.recorder@5.1/manual/concepts-and-features.html)).
+  Godot already has both halves: an `AnimationPlayer` track on a `Camera3D`, and Movie Maker (`--write-movie`,
+  `--fixed-fps`), which runs the game at a fixed step whatever the render costs and quits with the scene
+  ([Creating movies](https://docs.godotengine.org/en/stable/tutorials/animation/creating_movies.html)). What is
+  missing is the naming, the editor buttons and the warm-up: path tracing and TAA need frames before the first kept
+  one (as MRQ's warm-up), so the shot waits for `is_pathtracing_ready` and settles before it plays.
+- **Large-world editors give a 2D map beside the 3D view.** Unreal's World Partition editor is a 2D grid of the
+  whole world over a baked minimap, used to load regions and jump the view
+  ([World Partition](https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine),
+  `SWorldPartitionEditorGrid2D`). Gaea's viewport switches to a 2D view with its data maps (flow, erosion, masks) as
+  overlays ([Gaea viewport](https://docs.quadspinner.com/Guide/Interface/Viewport.html)); World Machine and Veld do
+  the same. Painting a mask in 2D over a 44 km world is faster than in perspective, where far ground is foreshortened.
+
+### Shot list
+
+- `ShotList` node: an `AnimationPlayer` (its "shots" library: one animation per shot, a still is one key) driving a
+  `Camera3D`, with `fps`, `resolution`, `warmup_frames` and `spp`. Run with `-- --shot=NAME` (and `--pt` for path
+  traced), it makes the camera current, waits for the path tracer, warms up, plays the shot and quits.
+- Editor: selecting the node gives "Add Shot" (the editor view as a new shot), "Add Key" (the view as the next key of
+  the chosen shot), "View" (the editor camera to the shot's start) and "Render" / "Render PT pair", which run Movie
+  Maker in a separate process into `shots/NAME/raster` and `shots/NAME/pt`, the warm-up frames removed. Progress in
+  the status bar; no freeze.
+
+### Map
+
+- "World Map" bottom panel beside the 3D view, so the Paint Mask toolbar stays in reach. It draws the generator's
+  grid as layers: relief (hillshade), rivers and drainage, geology, sediment, water, biome maps, and the map being
+  painted, live. Pan with the middle button, zoom with the wheel, double-click moves the 3D view there; the 3D
+  camera shows as a marker.
+- With Paint Mask on, strokes on the map paint the same slot through the same code (one undo per stroke, Ctrl
+  reverses, Shift smooths, Alt picks, Esc or right-click cancels).
+- Layers are built once per generate, under `WorldProgress` when slow.
