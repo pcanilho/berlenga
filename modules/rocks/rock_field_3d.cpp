@@ -395,7 +395,8 @@ static float rf_block_stripe(float p_x, float p_z, const Vector3 &p_fall, float 
 // The cliff kit's boxes (docs/ideas/rocks.md, "Cliff kit recess contract"): fixed by the world (hashes of world
 // positions, no cell's random state), so the pillars a cell lays and the recess a mesh worker reads agree.
 static const float RF_KIT_SQUARE = 8.0f;
-static const uint32_t RF_KIT_VERSION = 1; // the kit's rules: bump with any change to _kit_square (the recess contract and the world cache key)
+static const uint32_t RF_PLACE_VERSION = 2; // the placement rules the obstacle cache keeps (bump with any change; 2: hoodoos need a soft sandstone bed under a cap)
+static const uint32_t RF_KIT_VERSION = 2; // the kit's rules: bump with any change to _kit_square (the recess contract and the world cache key)
 static float box_recess_probe(float p_tmean, float p_width) {
 	return p_tmean + 0.15f - CLAMP(0.35f * p_width, 0.5f, 1.1f); // the step back's plane (its least front)
 }
@@ -2497,8 +2498,25 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 					if (fin_rate[type] > 0.0f && n.y > 0.95f && bare > 0.5f && !sand_cover) {
 						sites.push_back({ c, bare * fin_rate[type] * (0.9f + rng.randf() * 0.3f), 2 });
 					}
-					static const float hoodoo_rate[RockGenerator::ROCK_MAX] = { 0.0f, 0.25f, 1.0f, 0.0f, 0.15f };
-					if (hoodoo_rate[type] > 0.0f && n.y > 0.7f && n.y < 0.94f && bare > 0.5f && !sand_cover) {
+					// The pedestal is the soft bed: mudstone, poorly cemented sandstone or tuff; limestone, well-cemented
+					// sandstone and basalt are the caps (Wikipedia, "Hoodoo (geology)"). Of the field's types only sandstone
+					// stands for a weak sedimentary bed; limestone, granite, basalt and slate make no pedestal (an alpine
+					// limestone crest weathers to scree and karst).
+					static const float hoodoo_rate[RockGenerator::ROCK_MAX] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+					// Hoodoos are soft rock (mudstone, siltstone, weakly cemented beds) under a harder cap that shields a
+					// cone of it from erosion (Wikipedia, "Hoodoo (geology)"; Bryce Canyon's lake and floodplain limestones,
+					// mudstones and siltstones, jutting or indenting by their calcium carbonate cement, NPS 2021). Not hard
+					// massive rock: an alpine limestone crest weathers to scree and karst, and hoodoos had lined them. So the
+					// site's bed must be soft (the generator's strata, hardness under 0.5) with a hard bed outcropping just
+					// upslope to make the cap; without strata there is no bedding to read and none stand.
+					bool capped = false;
+					if (gen->is_strata_enabled() && gen->get_rock_hardness(c) < 0.5 && n.y < 0.999f) {
+						const Vector2 upd = -Vector2(n.x, n.z).normalized();
+						for (real_t u = 4.0; u <= 16.0 && !capped; u += 4.0) {
+							capped = gen->get_rock_hardness(c + Vector3(upd.x, 0, upd.y) * u) >= 0.5;
+						}
+					}
+					if (capped && hoodoo_rate[type] > 0.0f && n.y > 0.7f && n.y < 0.94f && bare > 0.5f && !sand_cover) {
 						sites.push_back({ c, bare * hoodoo_rate[type] * (1.0f + rng.randf() * 0.3f), 1 });
 					}
 				}
@@ -9761,6 +9779,7 @@ bool RockField3D::_obstacle_cache_base(const TerrainGenerator3D *p_gen, String &
 	if (!key.object(this) || !key.object(p_gen)) {
 		return false;
 	}
+	key.value(RF_PLACE_VERSION);
 	// The climate (the scree layer's block fields read it).
 	BlockClimate bc;
 	_block_climate(bc);
@@ -10392,12 +10411,14 @@ void RockField3D::set_seed(int p_seed) {
 void RockField3D::set_rock_type(RockGenerator::RockType p_type) {
 	rock_type = RockGenerator::RockType(CLAMP(int(p_type), 0, int(RockGenerator::ROCK_MAX) - 1));
 	_karst_reset(true);
+	_kit_reset(true); // (granite cuts the kit differently)
 	rebuild();
 }
 
 void RockField3D::set_soft_rock_type(RockGenerator::RockType p_type) {
 	soft_rock_type = RockGenerator::RockType(CLAMP(int(p_type), 0, int(RockGenerator::ROCK_MAX) - 1));
 	_karst_reset(true);
+	_kit_reset(true); // (granite cuts the kit differently)
 	rebuild();
 }
 
@@ -10409,6 +10430,7 @@ void RockField3D::set_erratic_rock_type(RockGenerator::RockType p_type) {
 void RockField3D::set_use_strata(bool p_use) {
 	use_strata = p_use;
 	_karst_reset(true);
+	_kit_reset(true); // (granite cuts the kit differently)
 	rebuild();
 }
 
@@ -11664,6 +11686,7 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 			if (rock < (gl > sheer_tan ? 0.15f : 0.5f)) {
 				continue; // soil does not hold on a sheer face: bare rock there whatever the exposure's blend says
 			}
+			const bool granite_kit = _type_at(p_gen, c) == RockGenerator::ROCK_GRANITE;
 			const real_t ek = 2.5; // the face's plane over a flute's width, not one flank of it
 			const Vector2 gk((rf_height(p_gen, c + Vector3(ek, 0, 0)) - rf_height(p_gen, c - Vector3(ek, 0, 0))) / (2.0 * ek), (rf_height(p_gen, c + Vector3(0, 0, ek)) - rf_height(p_gen, c - Vector3(0, 0, ek))) / (2.0 * ek));
 			const float glk = gk.length();
@@ -11688,7 +11711,14 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 				const float ja = (float(j) + 0.45f * (rf_kit_u01(rf_kit_hash(j, 0x2d71u)) - 0.5f)) * col_s;
 				const float jb = (float(j + 1) + 0.45f * (rf_kit_u01(rf_kit_hash(j + 1, 0x2d71u)) - 0.5f)) * col_s;
 				const float width = (jb - ja) * Math::abs(kcomp); // across the face, metres
-				const float seg = width * (2.4f + 1.4f * rf_kit_u01(cid)); // the column's own segment length and phase
+				// The column's own segment length and phase. Bedded and columnar rock part into pillars 2.4 to 3.8 times as
+				// tall as wide. Granite has no beds: two sub-vertical joint sets near perpendicular (the ideal granite
+				// pattern, Sousa 2010, Q. J. Eng. Geol. Hydrogeol. 43) crossed by sheeting joints, which dissect it into
+				// near-cubic blocks (Burg, ETH Structural Geology, "Joints", 2020). So a granite segment is 1 to 1.6
+				// times its width, under the common longest-to-shortest ratio of 2.3 for rock blocks in general
+				// (Palmstrom's block shape factor 36 = 20 + 7 a3/a1). (The type is read at the proposing square; where
+				// two types meet, neighbouring squares may cut one column differently.)
+				const float seg = width * (granite_kit ? 1.0f + 0.6f * rf_kit_u01(cid) : 2.4f + 1.4f * rf_kit_u01(cid));
 				const float phase = rf_kit_u01(rf_kit_hash(j, 0x61f0u)) * seg;
 				const float lean = (rf_kit_u01(rf_kit_hash(j, 0x0b5eu)) - 0.5f) * 0.07f; // the column's own tilt, all the way up
 				const int64_t k0 = int64_t(Math::floor((ky0 - phase) / seg)) - 1, k1 = int64_t(Math::floor((ky1 - phase) / seg)) + 1;
@@ -12013,6 +12043,9 @@ String RockField3D::_kit_zone_name(const String &p_base, const Vector2i &p_zone)
 	key.value(float(cliff_block_max_slope));
 	key.value(uint8_t(cliff_recess));
 	key.value(RF_KIT_SQUARE);
+	key.value(int32_t(rock_type)); // granite cuts its columns into near-cubic blocks
+	key.value(int32_t(soft_rock_type));
+	key.value(uint8_t(use_strata));
 	key.value(p_zone);
 	return key.finish();
 }
@@ -12413,6 +12446,8 @@ void RockField3D::contract_recess_state(void (*p_add)(void *p_user, const void *
 	const float slope = float(cliff_block_max_slope);
 	p_add(p_user, &slope, sizeof(slope));
 	p_add(p_user, &RF_KIT_VERSION, sizeof(RF_KIT_VERSION));
+	const int32_t types[3] = { int32_t(rock_type), int32_t(soft_rock_type), int32_t(use_strata) };
+	p_add(p_user, types, sizeof(types));
 }
 
 Vector3 RockField3D::contract_cover_at(const Vector3 &p_position) const {
