@@ -2972,8 +2972,9 @@ void PhysXWaterSurface3D::_bind_methods() {
 
 	ADD_GROUP("Shore waves", "shore_wave");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shore_waves"), "set_shore_waves", "get_shore_waves");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shore_wave_height", PROPERTY_HINT_RANGE, "0,5,0.01,or_greater,suffix:m"), "set_shore_wave_height", "get_shore_wave_height");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shore_wave_period", PROPERTY_HINT_RANGE, "1,30,0.1,suffix:s"), "set_shore_wave_period", "get_shore_wave_period");
+	// Deprecated: aliases of swell_height (as an rms height) and swell_period, kept for old scenes, not saved.
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shore_wave_height", PROPERTY_HINT_RANGE, "0,5,0.01,or_greater,suffix:m", PROPERTY_USAGE_NONE), "set_shore_wave_height", "get_shore_wave_height");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shore_wave_period", PROPERTY_HINT_RANGE, "1,30,0.1,suffix:s", PROPERTY_USAGE_NONE), "set_shore_wave_period", "get_shore_wave_period");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shore_wave_curl", PROPERTY_HINT_RANGE, "0,1.5,0.01"), "set_shore_wave_curl", "get_shore_wave_curl");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shore_wave_groups", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_shore_wave_groups", "get_shore_wave_groups");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shore_spray"), "set_shore_spray", "get_shore_spray");
@@ -3217,18 +3218,19 @@ float PhysXWaterSurface3D::_wind_sea_sigma(float p_k_lo, float p_k_hi) const {
 	return Math::sqrt((float)sum) * wave_amplitude;
 }
 
-// The swell that reaches the shore (m, rms train height): shore_wave_height on open water; enclosed water (a
-// surface_mesh outline) has no swell from outside, so there it is at most its own wind sea's rms wave
-// (H_rms = 2 sqrt(2) sigma), and a still pond gets none.
+// The waves that reach the shore (m, rms train height). One swell describes the sea: swell_height is its
+// significant height H_s, and the shore trains carry rms heights, H_rms = H_s / sqrt(2) for Rayleigh-distributed
+// waves (Longuet-Higgins 1952). Open sea: that swell and the local wind sea reach the beach together; independent
+// trains add by variance (H_rms^2 sums), and the wind follows the weather (follow_weather), so an onshore gale
+// raises the surf as well as the open sea's chop (one weather system). Enclosed water (a surface_mesh outline) has
+// no swell from outside: its shore waves are its own wind sea, and a still pond gets none.
 float PhysXWaterSurface3D::_shore_height() const {
+	const float hw = _shore_wind_sea_height();
 	if (surface_mesh.is_null()) {
-		// Open sea: the swell (shore_wave_height) and the local wind sea reach the beach together; independent
-		// trains add by variance (H_rms^2 sums). The wind follows the weather (follow_weather), so an onshore gale
-		// raises the surf as well as the open sea's chop (one weather system).
-		const float hw = _shore_wind_sea_height();
-		return Math::sqrt(shore_wave_height * shore_wave_height + hw * hw);
+		const float hs = swell_height / Math::SQRT2;
+		return Math::sqrt(hs * hs + hw * hw);
 	}
-	return MIN(shore_wave_height, 2.828f * _wind_sea_sigma(0.001f, 100.0f));
+	return hw;
 }
 
 // The local wind sea's rms height (m) for the shore trains: the ocean's own JONSWAP spectrum (H_rms = 2 sqrt(2)
@@ -3240,20 +3242,22 @@ float PhysXWaterSurface3D::_shore_wind_sea_height() const {
 	return MIN(2.828f * _wind_sea_sigma(0.001f, 100.0f), pm * wave_amplitude);
 }
 
-// The shore trains' period (s): shore_wave_period for the swell; on open sea weighted by energy with the wind sea's
-// peak period (JONSWAP w_p = 22 (g^2 / (U F))^(1/3), no lower than the fully developed 0.877 g / U).
+// The shore trains' period (s): the wind sea's peak period (JONSWAP w_p = 22 (g^2 / (U F))^(1/3), no lower than
+// the fully developed 0.877 g / U) weighted by energy with swell_period on open sea; the wind sea's alone on
+// enclosed water.
 float PhysXWaterSurface3D::_shore_period() const {
-	if (surface_mesh.is_valid()) {
-		return shore_wave_period;
-	}
 	const float g = 9.81f;
 	const float u = MAX(wind_speed, 0.5f);
 	const float wp = MAX(22.0f * Math::pow(g * g / (u * MAX(get_effective_fetch(), 1.0f)), 1.0f / 3.0f), 0.877f * g / u);
 	const float tw = Math::TAU / wp;
-	const float es = shore_wave_height * shore_wave_height;
+	if (surface_mesh.is_valid()) {
+		return CLAMP(tw, 1.0f, 30.0f);
+	}
+	const float hs = swell_height / Math::SQRT2;
+	const float es = hs * hs;
 	const float hw = _shore_wind_sea_height();
 	const float ew = hw * hw;
-	return es + ew > 1e-8f ? CLAMP((es * shore_wave_period + ew * tw) / (es + ew), 1.0f, 30.0f) : shore_wave_period;
+	return es + ew > 1e-8f ? CLAMP((es * swell_period + ew * tw) / (es + ew), 1.0f, 30.0f) : swell_period;
 }
 
 void PhysXWaterSurface3D::_update_detail_material() {
@@ -3594,14 +3598,22 @@ void PhysXWaterSurface3D::set_shore_waves(bool p_enabled) {
 	_bake_shore_waves();
 }
 
+// Deprecated aliases of the one swell (swell_height, swell_period): shore_wave_height was the shore trains' rms
+// height, H_rms = H_s / sqrt(2).
 void PhysXWaterSurface3D::set_shore_wave_height(float p_height) {
-	shore_wave_height = MAX(p_height, 0.0f);
-	_bake_shore_waves();
+	set_swell_height(MAX(p_height, 0.0f) * Math::SQRT2);
+}
+
+float PhysXWaterSurface3D::get_shore_wave_height() const {
+	return swell_height / Math::SQRT2;
 }
 
 void PhysXWaterSurface3D::set_shore_wave_period(float p_period) {
-	shore_wave_period = CLAMP(p_period, 1.0f, 30.0f);
-	_bake_shore_waves();
+	set_swell_period(p_period);
+}
+
+float PhysXWaterSurface3D::get_shore_wave_period() const {
+	return swell_period;
 }
 
 void PhysXWaterSurface3D::set_shore_wave_curl(float p_curl) {
@@ -3682,7 +3694,9 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 	}
 	const Vector2 cell = active_domain_size / (real_t)n;
 	const float h_cell = 0.5f * (cell.x + cell.y);
-	Vector2 dir0 = shore_wave_direction.length_squared() > 1e-8f ? shore_wave_direction.normalized() : wind_direction.normalized();
+	// The surf comes in with the swell (open sea) or the wind (enclosed water's own wind sea).
+	const Vector2 sea_dir = surface_mesh.is_null() && swell_direction.length_squared() > 1e-8f ? swell_direction : wind_direction;
+	Vector2 dir0 = shore_wave_direction.length_squared() > 1e-8f ? shore_wave_direction.normalized() : sea_dir.normalized();
 	if (dir0.length_squared() < 1e-8f) {
 		dir0 = Vector2(1, 0);
 	}
@@ -6147,13 +6161,13 @@ Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const
 		}
 		const float level = get_global_position().y + water_level;
 		// The year's storm: storm_wave_ratio times the waves the shore gets now (its fetch caps a lake's).
-		const float h_now = sea_wave_h >= 0.0f ? sea_wave_h : shore_wave_height;
+		const float h_now = sea_wave_h >= 0.0f ? sea_wave_h : swell_height / Math::SQRT2;
 		const float h0 = h_now * storm_wave_ratio;
 		// Storm seas keep their steepness (about 1 in 25 offshore), so the period grows as the square root of the height.
-		float runup = wave_runup(h0, shore_wave_period * Math::sqrt(storm_wave_ratio), slope);
+		float runup = wave_runup(h0, swell_period * Math::sqrt(storm_wave_ratio), slope);
 		float age = float(Math::posmod(doy - storm_day, 365));
 		if (sea_storm_h > h0 && flood_clock - sea_storm_t < 365.0) {
-			runup = wave_runup(sea_storm_h, shore_wave_period * Math::sqrt(sea_storm_h / MAX(h_now, 0.01f)), slope);
+			runup = wave_runup(sea_storm_h, swell_period * Math::sqrt(sea_storm_h / MAX(h_now, 0.01f)), slope);
 			age = float(flood_clock - sea_storm_t);
 		}
 		return Vector4(level + runup, age, up.x, up.y);
@@ -7344,19 +7358,29 @@ void PhysXWaterSurface3D::set_swell(float p_swell) {
 	_set_spreading();
 }
 
+// One swell for the open sea's waves and the surf: the shore trains are baked from it as well.
 void PhysXWaterSurface3D::set_swell_height(float p_height) {
 	swell_height = MAX(p_height, 0.0f);
 	_apply_remote_swell();
+	if (shore_baked_height >= 0.0f) {
+		_bake_shore_waves();
+	}
 }
 
 void PhysXWaterSurface3D::set_swell_period(float p_period) {
 	swell_period = CLAMP(p_period, 4.0f, 25.0f);
 	_apply_remote_swell();
+	if (shore_baked_height >= 0.0f) {
+		_bake_shore_waves();
+	}
 }
 
 void PhysXWaterSurface3D::set_swell_direction(Vector2 p_direction) {
 	swell_direction = p_direction;
 	_apply_remote_swell();
+	if (shore_baked_height >= 0.0f && shore_wave_direction.length_squared() < 1e-8f) {
+		_bake_shore_waves();
+	}
 }
 
 // Open sea only: a lake or pool (a surface_mesh outline) has no swell from outside.
