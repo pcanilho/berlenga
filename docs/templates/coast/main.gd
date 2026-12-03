@@ -38,10 +38,18 @@ func _ready() -> void:
 # The plants' species are built by their makers on load: a saved species would carry its meshes in the scene.
 func _grow_dune_plants() -> void:
 	var data: TerrainDataMap3D = $DataMap
+	# The rivers and the sea are the generator's own, unsaved children: the data map takes them once they exist,
+	# so the plants know where the water is (the sea floor is not dry land).
+	var water: Array[NodePath] = []
+	for w in $Terrain.find_children("*", "", true, false):
+		if w is PhysXRiver3D or w.has_method("get_water_level"):
+			water.append(data.get_path_to(w))
+	data.water_sources = water
 	data.bake()
+	var season: Dictionary = $Weather.get_season()
 	var biome := Biome.new()
 	for stand in [PlantGenerator.DUNES_EMBRYO, PlantGenerator.DUNES_MOBILE, PlantGenerator.DUNES_FIXED]:
-		for sp in PlantGenerator.make_dunes(stand, 3, true):
+		for sp in PlantGenerator.make_dunes(stand, 3, true, season):
 			if exposure_knob.x >= 0.0:
 				sp.coast_exposure_range = exposure_knob
 			biome.species.append(sp)
