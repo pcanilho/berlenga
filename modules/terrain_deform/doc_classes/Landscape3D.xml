@@ -223,6 +223,9 @@
 		<member name="collision_relief" type="bool" setter="set_collision_relief" getter="is_collision_relief" default="true">
 			Builds the collision tiles from the drawn ground: the heights plus the relief the material draws on them ([member cliff_relief], [member bank_relief], [member terracette_relief]; [method WorldGround.relief_at]), so feet and wheels stand on the steps and ledges that are drawn. Off: the bare heightfield.
 		</member>
+		<member name="collision_relief_radius" type="float" setter="set_collision_relief_radius" getter="get_collision_relief_radius" default="64.0">
+			Metres round the nearest terrain-collision view (the [member collision_target] and any [StreamingSource3D] driving terrain collision) within which the collision tiles carry the drawn relief ([member collision_relief]). A tile is built again as it enters or leaves that ring; each costs about 4,000 relief reads.
+		</member>
 		<member name="collision_target" type="NodePath" setter="set_collision_target" getter="get_collision_target" default="NodePath(&quot;&quot;)">
 			The node the bodies follow, usually the player. Empty: the camera.
 		</member>
@@ -233,7 +236,7 @@
 			Streamed from a [TerrainGenerator3D], a grid larger than this many megabytes is paged: the every-4th-point grid is kept whole and each chunk's full heights only while the view needs them, the least recently needed dropped first when the pool is full (Frostbite and virtual height map streaming). A smaller grid is kept whole as before.
 		</member>
 		<member name="lod_error" type="float" setter="set_lod_error" getter="get_lod_error" default="1.0">
-			The largest height error a level may show, in pixels. 1 keeps the ground within a pixel of full detail.
+			The largest height error a level may show, in pixels. 1 keeps the ground within a pixel of full detail. Distances are to the nearest viewer: the camera and any [StreamingSource3D] driving terrain ([constant StreamingSource3D.SYSTEM_TERRAIN]), so ground round a second camera or a vehicle out of view keeps its detail and is read in full.
 		</member>
 		<member name="lod_tree" type="bool" setter="set_lod_tree" getter="is_lod_tree" default="true">
 			A quadtree over the chunks (chunked LOD, Ulrich 2002): where every chunk of a square of 2^d x 2^d is at its coarsest level and the square's error allows, it is drawn as one mesh a level coarser per depth, with as many quads as one coarsest chunk. Far ground is then a few large tiles instead of thousands of chunks. Neighbouring pieces stay within one level and the finer side drops its odd edge vertices, so the ground stays watertight.

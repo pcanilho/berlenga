@@ -2714,9 +2714,30 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	const Transform3D inv = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
 	const Vector3 eye = inv.xform(p_camera.origin);
 	const bool ortho = p_projection.is_orthogonal();
+	// The StreamingSource3D views driving SYSTEM_TERRAIN besides the camera (docs/ideas/world-links.md, "Streaming
+	// sources"): a chunk's level and reads go by its distance to the nearest of them all (the finest any viewer
+	// needs), at the camera's pixels per metre; what is drawn is still culled by the camera's frustum. A source moves
+	// on its own, so with any the pick is made again every update (no eye slack).
+	StreamingViews terrain_views;
+	if (is_inside_tree()) {
+		terrain_views.read(StreamingSource3D::SYSTEM_TERRAIN, 0.0, nullptr, inv);
+	}
+	auto view_dist = [&](const Vector3 &p_lo, const Vector3 &p_hi) {
+		real_t d = (eye.clamp(p_lo, p_hi) - eye).length();
+		for (const StreamingView &v : terrain_views.views) {
+			d = MIN(d, v.distance_to(v.from.clamp(p_lo, p_hi)));
+			if (v.to != v.from) {
+				d = MIN(d, v.distance_to(v.to.clamp(p_lo, p_hi)));
+			}
+		}
+		return d;
+	};
 	// Pixels per metre at distance 1 (perspective) or anywhere (orthogonal).
 	const real_t k = Math::abs(p_projection.columns[1][1]) * p_viewport_height * 0.5;
 	pick_slack = real_t(1e30); // an orthogonal view's decisions do not depend on the eye: none lowers it
+	if (!terrain_views.is_empty() && !ortho) {
+		pick_slack = 0.0; // the sources move on their own
+	}
 	pick_eye = eye;
 	const real_t inv_err = lod_error > 0.0 ? real_t(1.0) / lod_error : real_t(0.0);
 	const real_t size = chunk_quads * spacing;
@@ -2784,7 +2805,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			const real_t tsize = size * real_t(1 << d);
 			const Vector3 lo(origin.x + tx * tsize, t.min_h, origin.y + tz * tsize);
 			const Vector3 hi(lo.x + tsize, t.max_h, lo.z + tsize);
-			const real_t dist = (eye.clamp(lo, hi) - eye).length();
+			const real_t dist = view_dist(lo, hi);
 			const real_t scale = ortho ? k : k / MAX(dist, real_t(0.001));
 			const bool hole = holed.has(id);
 			if (!ortho && !hole) {
@@ -2828,7 +2849,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		}
 		const Vector3 lo(origin.x + x * size, c.min_h, origin.y + z * size);
 		const Vector3 hi(lo.x + size, c.max_h, lo.z + size);
-		const real_t dist = (eye.clamp(lo, hi) - eye).length();
+		const real_t dist = view_dist(lo, hi);
 		const real_t scale = ortho ? k : k / MAX(dist, real_t(0.001));
 		last_scale[i] = scale;
 		int loose = 0, strict = 0;

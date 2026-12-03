@@ -1841,9 +1841,7 @@ identical, with the history-dependent passes off), and as a 16-bit PNG within 2 
 ## Collision against the drawn ground (3 Dec)
 
 The collision tiles were the bare heightfield, while the drawn ground adds cliff, bank and terracette relief in the
-vertex shader (WorldGround.relief_at). This is the known mismatch of displaced terrain: Unreal's Nanite tessellation
-displacement is visual only and its landscape collision stays the heightfield (Epic, "Nanite Tessellation" docs),
-so feet traced to collision float or sink by the displacement. terrain_gen `--walk-gap` (6 walks of 1.2 km over the
+vertex shader (WorldGround.relief_at), so feet traced to collision float or sink by that displacement. terrain_gen `--walk-gap` (6 walks of 1.2 km over the
 bench range, 0.5 m steps, drawn = the mesh's triangles plus relief_at, collision = a ray on the PhysX tiles) measured:
 
 | Slope | Bare heightfield: mean, share over 5 cm, worst | With `collision_relief` |
