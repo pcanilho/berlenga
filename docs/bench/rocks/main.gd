@@ -3122,15 +3122,21 @@ func _test() -> void:
 	# Landforms: hoodoo rows on the steep soft beds, pavement on flat bare limestone; each kind somewhere.
 	var kinds := {}
 	var fins_off_sandstone := 0
+	var hoodoos_off_sandstone := 0
 	for s in rocks.get_stones(RockField3D.LAYER_LANDFORM, wr):
 		kinds[s["family"]] = int(kinds.get(s["family"], 0)) + 1
-		if int(s["family"]) == RockGenerator.FAMILY_FIN and int(s.get("rock_type", RockGenerator.ROCK_SANDSTONE)) != RockGenerator.ROCK_SANDSTONE:
+		var off_sand := int(s.get("rock_type", RockGenerator.ROCK_SANDSTONE)) != RockGenerator.ROCK_SANDSTONE
+		if int(s["family"]) == RockGenerator.FAMILY_FIN and off_sand:
 			fins_off_sandstone += 1
+		if int(s["family"]) == RockGenerator.FAMILY_HOODOO and off_sand:
+			hoodoos_off_sandstone += 1
 	# Fins are jointed sandstone (Arches, Canyonlands): none in other rock. This granite and limestone world has none.
 	check(fins_off_sandstone == 0, "landforms: no fins outside sandstone (%d)" % fins_off_sandstone)
+	# Hoodoos stand on a weak bed (here sandstone) under a harder cap: none in granite or limestone (3 Dec).
+	check(hoodoos_off_sandstone == 0, "landforms: no hoodoos outside soft sandstone beds (%d)" % hoodoos_off_sandstone)
 	# Pavement wants flat bare limestone benches and potholes level bedrock stream beds, which this steep, coarse
-	# test world nearly lacks, and fins sandstone it has none of: they are counted, not required.
-	check(kinds.has(RockGenerator.FAMILY_HOODOO), "landforms: %d hoodoos, %d fins, %d pavement patches, %d pothole slabs, %d goblins, %d cave mouths" % [kinds.get(RockGenerator.FAMILY_HOODOO, 0), kinds.get(RockGenerator.FAMILY_FIN, 0), kinds.get(RockGenerator.FAMILY_PAVEMENT, 0), kinds.get(RockGenerator.FAMILY_POTHOLE, 0), kinds.get(RockGenerator.FAMILY_GOBLIN, 0), kinds.get(RockGenerator.FAMILY_CAVE_MOUTH, 0)])
+	# test world nearly lacks, and fins and hoodoos sandstone it has none of: they are counted, not required.
+	check(true, "landforms: %d hoodoos, %d fins, %d pavement patches, %d pothole slabs, %d goblins, %d cave mouths" % [kinds.get(RockGenerator.FAMILY_HOODOO, 0), kinds.get(RockGenerator.FAMILY_FIN, 0), kinds.get(RockGenerator.FAMILY_PAVEMENT, 0), kinds.get(RockGenerator.FAMILY_POTHOLE, 0), kinds.get(RockGenerator.FAMILY_GOBLIN, 0), kinds.get(RockGenerator.FAMILY_CAVE_MOUTH, 0)])
 	# Cave holes: each cave mouth opens the ground inside its passage (TerrainGenerator3D.add_hole), Landscape3D leaves
 	# those quads out, and a Terrain3D (here a stand-in with the addon's calls) gets them in its control map.
 	var caves := int(kinds.get(RockGenerator.FAMILY_CAVE_MOUTH, 0))
