@@ -796,6 +796,13 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 			// columns), shallower into the wall than across it.
 			a = 2.4f + 1.6f * rng.randf();
 			c = 0.6f + 0.25f * rng.randf();
+			if (rock_type == ROCK_GRANITE) {
+				// Granite has no beds: two sub-vertical joint sets near perpendicular and the sheeting joints cut it into
+				// near-cubic blocks (Sousa 2010, Q. J. Eng. Geol. Hydrogeol. 43(1); docs/ideas/rocks.md, "Granite walls in
+				// blocks"), so its pillar is one to 1.6 times as tall as wide (wide: the y axis, which the field lays across the
+				// face), as the kit cuts its segments.
+				a = c * (1.0f + 0.6f * rng.randf());
+			}
 		}
 	} else if (family == FAMILY_SEA_ARCH) {
 		a = 1.5f + 0.4f * rng.randf(); // x: the span along the coast; y: its height, as much as its thickness
