@@ -47,6 +47,12 @@
 #include "core/math/math_defs.h"
 #include "core/object/object.h"
 #include "core/os/mutex.h"
+#include "core/os/thread.h"
+#include "modules/world/streaming_source_3d.h"
+#include "modules/world/world_contracts.h"
+#include "scene/3d/camera_3d.h"
+#include "scene/main/scene_tree.h"
+#include "scene/main/window.h"
 
 #include <PxPhysicsAPI.h>
 
@@ -386,8 +392,36 @@ void GodotPhysXSpace3D::flush_pending_actors(const PxBounds3 &p_bounds) {
 	_add_statics(reached.ptr(), reached.size(), false);
 }
 
+// STREAMING VIEWS (docs/ideas/world-links.md, "Streaming sources"): the statics waiting to go in are taken in load
+// order, those within reach of a view first (best priority, then the share of that view's reach: order_xz), the
+// rest oldest first. The view camera is the default viewer, at STREAM_VIEW_RANGE.
+static constexpr real_t STREAM_VIEW_RANGE = 500.0; // m
+static StreamingViews stream_views;
+static BinaryMutex stream_views_mutex;
+
+void GodotPhysXSpace3D::refresh_stream_views() {
+	if (!Thread::is_main_thread()) {
+		return; // nodes are read on the main thread only
+	}
+	StreamingViews views;
+	SceneTree *tree = SceneTree::get_singleton();
+	const Node *root = tree ? tree->get_root() : nullptr;
+	views.read(StreamingSource3D::SYSTEM_PHYSX, STREAM_VIEW_RANGE, root ? WorldContracts::get_view_camera(root) : nullptr);
+	MutexLock lock(stream_views_mutex);
+	stream_views = views;
+}
+
+int GodotPhysXSpace3D::count_pending_statics(const Vector3 &p_center, real_t p_radius) const {
+	int n = 0;
+	for (const PendingStatic &ps : pending_statics) {
+		const PxVec3 c = ps.bounds.getCenter();
+		n += (p_radius < 0 || Vector2(c.x - p_center.x, c.z - p_center.z).length() <= p_radius) ? 1 : 0;
+	}
+	return n;
+}
+
 // Before a step: removals, then the waiting statics. A few go in whole; a streamed region goes in over several
-// steps (statics_per_step a step, oldest first), except that any static a moving body may reach before then goes in
+// steps (statics_per_step a step, nearest a streaming view first, then oldest), except that any static a moving body may reach before then goes in
 // now, so nothing falls through ground that is still waiting.
 void GodotPhysXSpace3D::_flush_pending_step() {
 	partial_flushes = 0;
@@ -431,10 +465,46 @@ void GodotPhysXSpace3D::_flush_pending_step() {
 		return;
 	}
 	_refresh_pending_bounds();
+	// The budget's picks: within a view first, in load order; then the oldest (stable: equal orders keep their age).
+	LocalVector<uint8_t> picked;
+	picked.resize(pending_statics.size());
+	memset(picked.ptr(), 0, picked.size());
+	{
+		struct Ranked {
+			real_t order;
+			uint32_t index;
+			bool operator<(const Ranked &p_other) const { return order < p_other.order || (order == p_other.order && index < p_other.index); }
+		};
+		LocalVector<Ranked> ranked;
+		{
+			MutexLock lock(stream_views_mutex);
+			if (!stream_views.is_empty()) {
+				for (uint32_t i = 0; i < pending_statics.size(); i++) {
+					const PxBounds3 &b = pending_statics[i].bounds;
+					const Rect2 rect(b.minimum.x, b.minimum.z, b.maximum.x - b.minimum.x, b.maximum.z - b.minimum.z);
+					const real_t order = stream_views.order_xz(rect);
+					if (Math::is_finite(order)) {
+						ranked.push_back({ order, i });
+					}
+				}
+			}
+		}
+		ranked.sort();
+		uint32_t taken = 0;
+		for (uint32_t r = 0; r < ranked.size() && (int)taken < budget; r++, taken++) {
+			picked[ranked[r].index] = 1;
+		}
+		for (uint32_t i = 0; i < pending_statics.size() && (int)taken < budget; i++) {
+			if (!picked[i]) {
+				picked[i] = 1;
+				taken++;
+			}
+		}
+	}
 	LocalVector<PxRigidActor *> now;
 	uint32_t keep = 0;
 	for (uint32_t i = 0; i < pending_statics.size(); i++) {
-		bool reached = (int)now.size() < budget; // the oldest, up to the budget
+		bool reached = picked[i] != 0;
 		for (uint32_t g = 0; !reached && g < guards.size(); g++) {
 			reached = pending_statics[i].bounds.intersects(guards[g]);
 		}
