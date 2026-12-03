@@ -1929,3 +1929,11 @@ Floodplain relief for a river this size, looked up and skipped for want of data 
   Lewin 2018, Geomorphology 310, 57-68); scroll bars carry only the top 12% of the inner bank's relief (Trinity
   River, ESPL 44(13), 2019). No heights at 10 m scale.
 - Riffle-pool and alternate bars: not added yet.
+
+### Fix: channels move with the droplet tiles (3 Dec)
+
+The cut runs before the droplet tiles, which on the river valley template fill the valley floor up to about 9 m
+deep. With the bed pinned at the old floor, a 0.75 m stream ran 9 to 10 m down a 25 m trench with walls near 56
+degrees, and the trunk's water stood 3 to 4 m under its banks (the dark band along the far bank). A cut channel's bed,
+and its water, now move with what the tiles add at each point (`_droplet_term`), never under the sea or lake the river
+ends in. Same section, stream at z -120: floor 58.4 to 58.9 m with the banks easing up to 59.8 (was 50.2 with walls).
