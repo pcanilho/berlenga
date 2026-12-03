@@ -58,7 +58,7 @@ camera (open-world-geometry.md); this decides only what is loaded.
 | Landscape3D chunk reads and LOD | 1 | terrain: `_pick_lods` takes one camera's projection; needs the nearest view's distance for the chunk's error, the frustum test for the camera only |
 | VegetationField3D / GrassField3D tiles | 4, 8 | vegetation: `_stream_centre` and the grass tile ring to `StreamingViews` (keep = margin, order = order_xz, per-species ranges as own_range) |
 | RockField3D cells | 16 | rocks: `_target_position` users (cell keep and far cover) to `StreamingViews`; `_detail_center` stays the camera (detail is a near-view picture) |
-| PhysX streamed statics | 32 | PhysX: `_flush_pending_step` adds the oldest first; take pending statics within a view's reach first in `order` order (needs a world-module read or a server-side list of view segments) |
+| PhysX streamed statics | 32 | linked (3 Dec): views read on the main thread at each physics sync (GodotPhysXServer3D::sync, camera as the default viewer at 500 m); `_flush_pending_step` takes the waiting statics within a view first in `order_xz` order, then oldest first. physx_openworld `--only=views`: a source 1.1 km from the middle has all its statics in after the first step (9 still waiting without it) |
 
 ## Pairs
 
