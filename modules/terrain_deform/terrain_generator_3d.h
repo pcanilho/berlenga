@@ -325,6 +325,10 @@ private:
 		// A drawn river's falls (TerrainRiver3D step pools): 1 where the segment ending at a point drops over a lip, so the
 		// bed holds its height and falls in a near-vertical face at the segment's end instead of ramping down it.
 		LocalVector<uint8_t> fall;
+		// Extra bank run at each point (m, empty: none): where the channel is cut below its bankfull top (a bump the
+		// never-rising bed went through) the banks lie back over this much more than the half width.
+		LocalVector<real_t> bank;
+		real_t bank_max = 0.0;
 		real_t half_width = 5.0, depth = 1.0;
 		bool reach = false; // the river's course (else an oxbow)
 		int foot_cell = -1; // a reach's last cell: the river's course below it is cut once the rivers are routed
@@ -353,6 +357,7 @@ private:
 	LocalVector<float> river_cut_half; // the channel's half width over those cells
 	void _cut_river_channels();
 	int lip_bx = 0, lip_bz = 0;
+	void _wait_ground_readers();
 	void _bake_lips(bool p_same_rivers = false); // p_same_rivers: the water is as at the last call (touch-ups)
 	Array lips_rivers; // the rivers the last _bake_lips read (cells and widths)
 	float _apply_lips(real_t p_x, real_t p_z, float p_g) const;
