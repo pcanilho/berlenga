@@ -1,0 +1,75 @@
+extends Node3D
+# River valley template (docs/ideas/how-to-guides.md). Open main.tscn in the editor, or render its frames:
+#   godot --path docs/templates/river_valley -- [--step=N] [--knob=name=value] [--frames=N] [--raster] --out=frame.png
+#   --step=N           only the guide's first N steps (1 terrain and valley, 2 river, 3 bank plants, 4 light and
+#                      weather); the default is all of them
+#   --knob=name=value  one "Change it" setting, as the guide lists it
+#   --frames=N         frames drawn before --out is saved (default 32)
+#   --raster           raster only (the scene path traces otherwise)
+
+var args := {}
+var wetness_knob := Vector2(-1, -1)
+
+# Before the children are ready: the generator builds the ground and its water in its own _ready, so the knobs
+# and steps that change them are set first.
+func _enter_tree() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--"):
+			var kv := a.substr(2).split("=", true, 1)
+			args[kv[0]] = kv[1] if kv.size() > 1 else ""
+	if args.has("knob"):
+		var kv := String(args["knob"]).split("=", true, 1)
+		_knob(kv[0], kv[1] if kv.size() > 1 else "")
+	var step := int(args.get("step", "4"))
+	# Steps not yet taken are switched off, in the guide's order.
+	if step < 2:
+		$Terrain.water_on_ready = false
+	if step < 4:
+		$Weather.cloud_cover = 0.0
+
+func _ready() -> void:
+	var env: Environment = $Environment.environment
+	env.pathtracing_enabled = not args.has("raster") and not Engine.is_editor_hint()
+	if int(args.get("step", "4")) >= 3:
+		_grow_bank_plants.call_deferred()
+	if args.has("out"):
+		_shoot.call_deferred(String(args["out"]))
+
+# The plants' species are built by their makers on load: a saved species would carry its meshes in the scene.
+func _grow_bank_plants() -> void:
+	var data: TerrainDataMap3D = $DataMap
+	# The rivers are the generator's own, unsaved children: the data map takes them once they exist.
+	var rivers: Array[NodePath] = []
+	for r in find_children("*", "PhysXRiver3D", true, false):
+		rivers.append(data.get_path_to(r))
+	data.water_sources = rivers
+	data.bake()
+	var biome := TreeGenerator.new().make_stand(TreeGenerator.STAND_RIPARIAN, 3)
+	for sp in PlantGenerator.make_banks(PlantGenerator.BANKS_STREAM, 3, true):
+		biome.species.append(sp)
+	for sp in biome.species:
+		if sp is PlantSpecies and wetness_knob.x >= 0.0:
+			sp.wetness_range = wetness_knob
+	var plants: VegetationField3D = $BankPlants
+	plants.biome = biome
+	plants.populate()
+
+func _knob(name: String, value: String) -> void:
+	match name:
+		"season":
+			$SkyClock.month = int(value)
+		"river_runoff":
+			$Terrain.river_runoff = float(value)
+		"wetness":
+			var w := value.split(",")
+			wetness_knob = Vector2(float(w[0]), float(w[1]))
+		_:
+			push_warning("unknown knob %s" % name)
+
+func _shoot(out: String) -> void:
+	for i in int(args.get("frames", "32")):
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(out)
+	print("saved ", out)
+	get_tree().quit(0)

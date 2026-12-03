@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="StreamingSource3D" inherits="Node3D" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A point the streaming systems load round, besides the view camera.
+	</brief_description>
+	<description>
+		After Unreal World Partition's streaming sources. The terrain's chunks and collision, the plant, grass and rock tiles and the PhysX statics stay resident within reach of any enabled source that drives them, as well as round each system's own viewer (its follow target, else the view camera). A second camera, a preloaded fast-travel destination or a vehicle out of view finds its ground loaded. Systems keep the union of the sources and load the highest [member priority] first, then the nearest. LOD takes the nearest source, so every viewer sees fine ground where it stands.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_source_count" qualifiers="static">
+			<return type="int" />
+			<description>
+				How many sources are in the tree.
+			</description>
+		</method>
+		<method name="get_streaming_velocity" qualifiers="const">
+			<return type="Vector3" />
+			<description>
+				The source's velocity in m/s, eased over about a quarter second. With [member lead_time] it stretches the reach ahead.
+			</description>
+		</method>
+		<method name="get_views" qualifiers="static">
+			<return type="Array" />
+			<param index="0" name="system" type="int" />
+			<param index="1" name="own_range" type="float" />
+			<param index="2" name="default_viewer" type="Node3D" />
+			<description>
+				The views a system of [param system] bits with its own loading range [param own_range] streams round: [param default_viewer] (if not null) and every enabled source driving it, as dictionaries with [code]from[/code], [code]to[/code] (the lead's end), [code]reach[/code], [code]priority[/code] and [code]source[/code].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
+			Off: the systems ignore the source.
+		</member>
+		<member name="lead_time" type="float" setter="set_lead_time" getter="get_lead_time" default="0.0">
+			Seconds of travel the reach stretches ahead along the source's velocity, so a fast vehicle or a camera move loads before it arrives.
+		</member>
+		<member name="priority" type="int" setter="set_priority" getter="get_priority" default="128">
+			Load order, 0 first and 255 last (Unreal's values: 0 highest, 64 high, 128 normal, 192 low, 255 lowest). A system's own viewer is 128.
+		</member>
+		<member name="radius" type="float" setter="set_radius" getter="get_radius" default="0.0">
+			Reach in m for every system it drives. [code]0.0[/code]: each system's own loading range times [member range_scale].
+		</member>
+		<member name="range_scale" type="float" setter="set_range_scale" getter="get_range_scale" default="1.0">
+			Scale on each system's own loading range, used while [member radius] is [code]0.0[/code].
+		</member>
+		<member name="systems" type="int" setter="set_systems" getter="get_systems" enum="StreamingSource3D.System" is_bitfield="true" default="63">
+			The systems the source drives.
+		</member>
+	</members>
+	<constants>
+		<constant name="SYSTEM_TERRAIN" value="1" enum="System" is_bitfield="true">
+			Landscape3D chunk heights and their LOD.
+		</constant>
+		<constant name="SYSTEM_TERRAIN_COLLISION" value="2" enum="System" is_bitfield="true">
+			Landscape3D collision tiles.
+		</constant>
+		<constant name="SYSTEM_VEGETATION" value="4" enum="System" is_bitfield="true">
+			VegetationField3D tiles.
+		</constant>
+		<constant name="SYSTEM_GRASS" value="8" enum="System" is_bitfield="true">
+			GrassField3D tiles.
+		</constant>
+		<constant name="SYSTEM_ROCKS" value="16" enum="System" is_bitfield="true">
+			RockField3D cells.
+		</constant>
+		<constant name="SYSTEM_PHYSX" value="32" enum="System" is_bitfield="true">
+			The order PhysX adds streamed statics in.
+		</constant>
+		<constant name="SYSTEM_ALL" value="63" enum="System" is_bitfield="true">
+			All of them.
+		</constant>
+	</constants>
+</class>

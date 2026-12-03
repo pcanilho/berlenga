@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<class name="RenderingQuality" inherits="Object" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+<class name="RenderingQuality" inherits="Object" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
 	<brief_description>
 		One quality ladder (Low, Medium, High, Ultra) for every rendering setting, by group.
 	</brief_description>
@@ -14,10 +14,30 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="apply_auto_level">
+			<return type="bool" />
+			<param index="0" name="level" type="int" enum="RenderingQuality.Level" />
+			<param index="1" name="results" type="Dictionary" />
+			<description>
+				An automatic pick, as [QualityBenchmark] makes: applies [param level] to every group and remembers it with [param results] (see [method get_auto_results]). Returns [code]false[/code] and changes nothing when the player chose by hand.
+			</description>
+		</method>
 		<method name="apply_project_settings">
 			<return type="void" />
 			<description>
 				Reads [member ProjectSettings.rendering/quality/level] and [code]rendering/quality/groups/*[/code] and applies them. Runs once at startup.
+			</description>
+		</method>
+		<method name="forget_choice">
+			<return type="void" />
+			<description>
+				Forgets the remembered choice, by hand or automatic, as an "Auto" entry in an options menu would. The levels in force stay until the next pick; [method needs_auto_detect] becomes [code]true[/code].
+			</description>
+		</method>
+		<method name="get_auto_results" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				The frame times the last automatic pick measured: [code]frame_ms[/code] (level to milliseconds), [code]target_ms[/code] and [code]percentile[/code].
 			</description>
 		</method>
 		<method name="get_effective_group_level" qualifiers="const">
@@ -48,6 +68,18 @@
 				The overall level.
 			</description>
 		</method>
+		<method name="get_level_source" qualifiers="const">
+			<return type="int" enum="RenderingQuality.Source" />
+			<description>
+				Who chose the levels in force: the project's settings, the player by hand, or an automatic pick.
+			</description>
+		</method>
+		<method name="needs_auto_detect" qualifiers="const">
+			<return type="bool" />
+			<description>
+				[code]true[/code] when a [QualityBenchmark] should pick the level: on a first run, and after an automatic pick measured on another video adapter. Never after a hand choice, in the editor, or with [member ProjectSettings.rendering/quality/auto_detect] off.
+			</description>
+		</method>
 		<method name="register_setting">
 			<return type="void" />
 			<param index="0" name="group" type="int" enum="RenderingQuality.Group" />
@@ -62,14 +94,14 @@
 			<param index="0" name="group" type="int" enum="RenderingQuality.Group" />
 			<param index="1" name="level" type="int" />
 			<description>
-				Sets [param group] to [param level] alone; [code]-1[/code] makes it follow the overall level again.
+				Sets [param group] to [param level] alone; [code]-1[/code] makes it follow the overall level again. Like [method set_level], a choice by the player.
 			</description>
 		</method>
 		<method name="set_level">
 			<return type="void" />
 			<param index="0" name="level" type="int" enum="RenderingQuality.Level" />
 			<description>
-				Sets the overall level and applies it to every group that follows it.
+				Sets the overall level and applies it to every group that follows it. This is the player's choice: it is remembered (see [member ProjectSettings.rendering/quality/remember_choice]) and an automatic pick never overrides it. Call it when the player changes the level, not at startup from a game's own save.
 			</description>
 		</method>
 		<method name="unregister_setting">
@@ -127,6 +159,15 @@
 		<constant name="GROUP_POST_PROCESS" value="8" enum="Group">
 		</constant>
 		<constant name="GROUP_MAX" value="9" enum="Group">
+		</constant>
+		<constant name="SOURCE_PROJECT" value="0" enum="Source">
+			The project's settings ([member ProjectSettings.rendering/quality/level] and its groups).
+		</constant>
+		<constant name="SOURCE_USER" value="1" enum="Source">
+			The player, by [method set_level] or [method set_group_level]. Never overridden by an automatic pick.
+		</constant>
+		<constant name="SOURCE_AUTO" value="2" enum="Source">
+			An automatic pick ([method apply_auto_level]).
 		</constant>
 	</constants>
 </class>
