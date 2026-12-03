@@ -534,6 +534,7 @@ func _import_checks() -> void:
 	chunk.call("IEND", PackedByteArray())
 	f.close()
 	var worst := [0.0, 0.0]
+	var fine := [0.0, 0.0]
 	var dworst := 0.0
 	var soil := 0.0
 	var rivers := []
@@ -544,7 +545,12 @@ func _import_checks() -> void:
 		for z in range(-480, 481, 40):
 			for x in range(-480, 481, 40):
 				var q := Vector3(x, 0, z)
-				worst[k] = maxf(worst[k], absf(g.get_height(q) - ref.get_height(q)))
+				# The grid: the ground's erosion detail differs by design (an imported map takes only the octaves
+				# finer than it holds, while the run's own ground took all of them).
+				worst[k] = maxf(worst[k], absf(g.get_base_height(q) - ref.get_base_height(q)))
+				if k == 0:
+					fine[0] += pow(g.get_height(q) - g.get_base_height(q), 2.0)
+					fine[1] += pow(ref.get_height(q) - ref.get_base_height(q), 2.0)
 				if k == 0:
 					var da: float = ref.get_drainage_area(q)
 					if da > 1e5:
@@ -555,8 +561,11 @@ func _import_checks() -> void:
 		g.queue_free()
 	holder.queue_free()
 	var step := (hi - lo) / 65535.0
-	check(worst[0] < 0.01 and dworst < 0.01 and soil < 0.01 and rivers[0] == rivers[1] and rivers[0] > 0, "an imported EXR relief reads as the run it came from (ground %.3f m, drainage %.1f%%, soil %.3f m, rivers %d of %d)" % [worst[0], 100.0 * dworst, soil, rivers[0], rivers[1]])
-	check(worst[1] < 0.5, "a 16-bit PNG relief keeps full precision (ground within %.3f m; one level is %.4f m)" % [worst[1], step])
+	check(worst[0] < 0.01 and dworst < 0.01 and soil < 0.01 and rivers[0] == rivers[1] and rivers[0] > 0, "an imported EXR relief reads as the run it came from (grid %.3f m, drainage %.1f%%, soil %.3f m, rivers %d of %d)" % [worst[0], 100.0 * dworst, soil, rivers[0], rivers[1]])
+	check(worst[1] < 0.5, "a 16-bit PNG relief keeps full precision (grid within %.3f m; one level is %.4f m)" % [worst[1], step])
+	# The map holds every wavelength down to two cells: the detail adds only the finer octaves, so it is a fraction of
+	# the run's own (a second set of gullies on measured slopes drew a comb of ribs).
+	check(fine[0] < 0.5 * fine[1] and fine[1] > 0.0, "an imported relief's detail adds only what the map cannot hold (rms %.2f m against the run's %.2f m)" % [sqrt(fine[0] / 625.0), sqrt(fine[1] / 625.0)])
 	var bad := TerrainGenerator3D.new()
 	bad.generate_on_ready = false
 	bad.water_on_ready = false

@@ -288,6 +288,7 @@ vec3 tm_dune_tone(vec2 p_xz, float p_normal_y, float p_interdune) {
 	c += R"(
 global uniform sampler2D terrain_climate_map : hint_default_black, filter_linear; // TerrainDataMap3D: g precipitation m a year
 global uniform vec4 terrain_climate_rect;
+global uniform float sea_tide; // the sea's tide now, m over the mean level (PhysXWaterSurface3D)
 global uniform vec4 weather_climate; // WeatherMap3D's season climate: x precipitation mm a year, y soil moisture, z air temperature C, w 1 when set
 uniform bool tm_bare_on = true;
 uniform vec4 tm_bare_soil_color : source_color = vec4(0.49, 0.40, 0.33, 1.0);
@@ -3024,10 +3025,11 @@ void fragment() {
 )";
 	// Saturated sand: below the swash's reach (some 0.4 to 0.9 m over the still sea, wandering with the waves' runup)
 	// and under the sea, beach and bar sand is wet through: darker and glossier (porous darkening, Lagarde 2013), so a
-	// bar just awash reads as the sea's wet floor and not a pale dry plate laid on the water.
+	// bar just awash reads as the sea's wet floor and not a pale dry plate laid on the water. Over the live sea level:
+	// the mean one plus the tide now (sea_tide), so the band rises and falls with it.
 	c += R"(	{
 		float runup = mix(0.4, 0.9, tm_vn(vec3(wp.x / 23.0, 0.0, wp.z / 23.0)));
-		float soaked = w[4] * (1.0 - smoothstep(runup * 0.6, runup, wp.y - tm_sea_level));
+		float soaked = w[4] * (1.0 - smoothstep(runup * 0.6, runup, wp.y - tm_sea_level - sea_tide));
 		albedo *= mix(1.0, 0.55, soaked);
 		rough = mix(rough, rough * 0.45, soaked);
 		tm_sand_dry = 1.0 - soaked;

@@ -95,6 +95,7 @@ private:
 	String base_height_map; // an outside heightmap (16-bit PNG, EXR, .r16/.r32): the relief instead of uplift and erosion
 	Vector2 base_height_range = Vector2(0.0, 1000.0); // metres at 0 and at full scale (float maps: v -> x + v (y - x))
 	String last_base_height_error;
+	real_t import_pixel = 0.0; // the imported map's pixel, m (0: no map); its relief already holds every wavelength down to two of them
 
 	// Detail: erosion filter over the simulated ground (stage 3).
 	bool detail_enabled = true;
@@ -1015,6 +1016,8 @@ public:
 	void set_base_height_range(const Vector2 &p_range) { base_height_range = p_range; }
 	Vector2 get_base_height_range() const { return base_height_range; }
 	String get_base_height_error() const { return last_base_height_error; }
+	// The finest wavelength an imported map holds (two of its pixels or two grid cells, the coarser), m; 0 without one.
+	real_t _import_band() const { return import_pixel > 0.0 ? 2.0 * MAX(import_pixel, result_cell) : 0.0; }
 
 	void set_detail_enabled(bool p_enable) { detail_enabled = p_enable; }
 	bool is_detail_enabled() const { return detail_enabled; }

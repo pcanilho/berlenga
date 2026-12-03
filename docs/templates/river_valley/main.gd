@@ -24,6 +24,8 @@ func _enter_tree() -> void:
 	# Steps not yet taken are switched off, in the guide's order.
 	if step < 2:
 		$Terrain.water_on_ready = false
+	if step < 3:
+		$Grass.free()
 	if step < 4:
 		$Weather.cloud_cover = 0.0
 
@@ -44,7 +46,10 @@ func _grow_bank_plants() -> void:
 		rivers.append(data.get_path_to(r))
 	data.water_sources = rivers
 	data.bake()
-	var biome := TreeGenerator.new().make_stand(TreeGenerator.STAND_RIPARIAN, 3)
+	var trees := TreeGenerator.new()
+	var biome := trees.make_stand(TreeGenerator.STAND_ALDER_CARR, 3)
+	for sp in trees.make_stand(TreeGenerator.STAND_FLOODPLAIN_WILLOW, 3).species:
+		biome.species.append(sp)
 	for sp in PlantGenerator.make_banks(PlantGenerator.BANKS_STREAM, 3, true):
 		biome.species.append(sp)
 	for sp in biome.species:

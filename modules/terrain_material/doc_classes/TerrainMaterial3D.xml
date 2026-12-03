@@ -127,7 +127,7 @@
 			Height above [member sea_level] that sand reaches when there is no generator geology. With [member geology_enabled] and a [TerrainGenerator3D], sand follows the generator's beaches instead (and covers ground under the sea), so a low coastal plain behind a beach keeps its soil.
 		</member>
 		<member name="beach_scan" type="TerrainMaterialLayer" setter="set_overlay" getter="get_overlay">
-			The sand layer within a few metres of the sea (swash, berm, seabed); dunes inland keep the sand layer's own scan.
+			The sand layer within a few metres of the sea (swash, berm, seabed); dunes inland keep the sand layer's own scan. Below the swash's reach over the live sea level (the mean one plus the tide, [code]sea_tide[/code]) the sand is drawn wet through.
 		</member>
 		<member name="bed_scan" type="TerrainMaterialLayer" setter="set_overlay" getter="get_overlay">
 			Channel beds on the alluvium: where the generator's drainage area is a hundred times [member alluvium_area]'s and the ground is gentle, rounded river gravel.

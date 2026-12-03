@@ -194,7 +194,7 @@
 		<method name="get_tide_height" qualifiers="const">
 			<return type="float" />
 			<description>
-				The tide the sea is drawn at now, m above [member water_level]; 0 with [member tide_enabled] off or without a [SkyClock].
+				The tide the sea is drawn at now, m above [member water_level]; 0 with [member tide_enabled] off or without a [SkyClock]. Also published as the shader global [code]sea_tide[/code], so materials that follow the live sea level ([TerrainMaterial3D]'s soaked beach sand) rise and fall with it.
 			</description>
 		</method>
 		<method name="get_tide_phase" qualifiers="const">
