@@ -1,1 +1,0 @@
-- Snow: wind transport runs on all cores, and spindrift plumes take a measured optical depth.
