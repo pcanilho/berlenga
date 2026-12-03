@@ -69,6 +69,12 @@ public:
 	int wind_period = 40;
 	bool periodic = false; // the grid wraps (a sand sea: what blows out one side comes in the other)
 	std::vector<float> initial; // m of sand at the start (empty: none)
+	// The ground water's level, m in the base's heights (empty: none). The wind lifts no sand at or under it and sand
+	// landing there stays: deflation stops at the water table and leaves wet slack floors, and sand blown into a slack
+	// fills it (Luna, Parteli and Herrmann 2012, "Model for a dune field with exposed water table", Sect. 3: sand moves
+	// only above the water level, and incoming sand is caught at the first cell under it). The capillary fringe over
+	// it is left out, as theirs is (Sect. 6): no measured height of it.
+	std::vector<float> water_table;
 
 	std::vector<float> sand; // m of sand over the base
 	std::vector<float> plants; // 0..1 cover
@@ -128,7 +134,13 @@ public:
 				if (!inside[i] || water[i] || shadow[i] || sand[i] < 0.001f) {
 					continue;
 				}
-				const float a = std::min(sand[i], float(p.slab * speed[i] * (1.0 - p.plant_hold * plants[i])));
+				float a = std::min(sand[i], float(p.slab * speed[i] * (1.0 - p.plant_hold * plants[i])));
+				if (!water_table.empty()) {
+					a = std::min(a, std::max(base[i] + sand[i] - water_table[i], 0.0f)); // wet sand stays
+					if (a <= 0.0f) {
+						continue;
+					}
+				}
 				sand[i] -= a;
 				moved[i] = a;
 			}
@@ -159,7 +171,7 @@ public:
 			const double v[3] = { wd.x, wd.z, wd.share };
 			p_add(v, sizeof(v));
 		}
-		const uint64_t sizes[] = { base.size(), inside.size(), water.size(), supply.size(), plant_ok.size(), initial.size() };
+		const uint64_t sizes[] = { base.size(), inside.size(), water.size(), supply.size(), plant_ok.size(), initial.size(), water_table.size() };
 		p_add(sizes, sizeof(sizes));
 		p_add(base.data(), base.size() * sizeof(float));
 		p_add(inside.data(), inside.size());
@@ -167,6 +179,7 @@ public:
 		p_add(supply.data(), supply.size() * sizeof(float));
 		p_add(plant_ok.data(), plant_ok.size() * sizeof(float));
 		p_add(initial.data(), initial.size() * sizeof(float));
+		p_add(water_table.data(), water_table.size() * sizeof(float));
 	}
 
 private:
@@ -287,7 +300,8 @@ private:
 					settled += part;
 					continue;
 				}
-				double chance = last || shadow[j] ? 1.0 : (sand[j] > 0.01f ? p.settle_sand : p.settle_bare) + p.settle_plants * plants[j];
+				const bool wet = !water_table.empty() && base[j] + sand[j] <= water_table[j];
+				double chance = last || shadow[j] || wet ? 1.0 : (sand[j] > 0.01f ? p.settle_sand : p.settle_bare) + p.settle_plants * plants[j];
 				chance = std::min(chance, 1.0);
 				sand[j] += float(part * chance);
 				settled += part * chance;

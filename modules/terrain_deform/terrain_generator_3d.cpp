@@ -2993,6 +2993,7 @@ void TerrainGenerator3D::_clear_layers() {
 	dune_sand.clear();
 	dune_plants.clear();
 	dune_cover.clear();
+	dune_water_table.clear();
 	dune_nx = dune_nz = 0;
 	sea_sand.clear();
 	sea_cover.clear();
@@ -4007,6 +4008,10 @@ float TerrainGenerator3D::_dune_sample(const LocalVector<float> &p_grid, real_t 
 // parallel; the result does not depend on the threads) with the wind blowing up its own beaches on average, turned by
 // dune_wind_angle, and blended across the aprons. The sea, lakes and river channels take the sand that lands on them.
 // The sand is added to the ground in _ground.
+namespace {
+constexpr float DUNE_SUMMER_DROP = 0.35f; // m, the summer water table under the mean (Kenfig, see _dune_tile)
+} // namespace
+
 struct TerrainGenerator3D::DuneJob {
 	const TerrainGenerator3D *gen;
 	Vector2 lo; // the grid's first node
@@ -4067,6 +4072,9 @@ void TerrainGenerator3D::_dune_tile(void *p_job, uint32_t p_tile) {
 	d.water.assign(m, 0);
 	d.supply.assign(m, 0.0f);
 	d.plant_ok.assign(m, 0.0f);
+	if (!gen->dune_water_table.is_empty()) {
+		d.water_table.assign(m, -1.0e9f);
+	}
 	const uint32_t s = uint32_t(gen->seed) * 0x9E3779B1u + 0x2545F491u;
 	LocalVector<float> to_face;
 	to_face.resize(nx * ny);
@@ -4078,6 +4086,13 @@ void TerrainGenerator3D::_dune_tile(void *p_job, uint32_t p_tile) {
 			const real_t px = job->lo.x + (x0 + x) * job->dc, pz = job->lo.y + (z0 + z) * job->dc;
 			const float g = gen->_ground(px, pz);
 			d.base[i] = Math::is_nan(g) ? gen->result_min : g;
+			if (!d.water_table.empty()) {
+				// The summer table, the year's lowest, sets how deep the wind digs: Kenfig's slack levels run from some
+				// 25 cm over the ground in winter to 45 cm under it in summer (Jones et al., Sect. 3.2), so the summer
+				// level lies 0.35 m under the mean.
+				const float wt = gen->_sample(gen->dune_water_table, px, pz);
+				d.water_table[i] = Math::is_nan(wt) ? -1.0e9f : wt - DUNE_SUMMER_DROP;
+			}
 			const int cx = CLAMP(int(Math::round((px - rp.x) / cs)), 0, nx - 1);
 			const int cz = CLAMP(int(Math::round((pz - rp.y) / cs)), 0, ny - 1);
 			if (gen->water_body[cz * nx + cx] != 0 || !(g > gen->sea_level + 0.2f) || (!gen->chan_buckets.is_empty() && gen->_apply_channels(px, pz, 1.0e6f) < 1.0e6f - 0.5f)) {
@@ -4136,6 +4151,9 @@ void TerrainGenerator3D::_dune_tile(void *p_job, uint32_t p_tile) {
 	c.water.resize(cm);
 	c.supply.resize(cm);
 	c.plant_ok.resize(cm);
+	if (!d.water_table.empty()) {
+		c.water_table.resize(cm);
+	}
 	for (int z = 0; z < c.h; z++) {
 		for (int x = 0; x < c.w; x++) {
 			const int j = (z + iz0) * d.w + x + ix0, k = z * c.w + x;
@@ -4144,6 +4162,9 @@ void TerrainGenerator3D::_dune_tile(void *p_job, uint32_t p_tile) {
 			c.water[k] = d.water[j];
 			c.supply[k] = d.supply[j];
 			c.plant_ok[k] = d.plant_ok[j];
+			if (!c.water_table.empty()) {
+				c.water_table[k] = d.water_table[j];
+			}
 		}
 	}
 	// The tile's sand and plants, from the world cache when this tile's inputs ran before (world_cache.h).
@@ -4173,11 +4194,101 @@ void TerrainGenerator3D::_dune_tile(void *p_job, uint32_t p_tile) {
 	}
 }
 
+// The ground water under the dune belt (docs/ideas/dunes.md "Dune slacks over a water table"): the steady recharge
+// mound of an unconfined aquifer, Dupuit-Forchheimer (Bear 1972): with phi = h^2 (h the water table over the sea, the
+// aquifer's base taken at sea level), laplacian(phi) = -2 R / K. The sea holds h = 0 and lakes their level; the belt's
+// inland edge and the grid's edges pass no water (a divide); the table cannot rise over the ground (it seeps out
+// there: the cap). Recharge R is the climate's water surplus (the monthly runoff of the water balance: dune sand sheds
+// none over its surface, so all of it soaks in) or river_runoff without a climate. K is measured dune sand (Jones,
+// Farr, Low and Etherington, Kenfig: 9.16 m/day, 3.36 to 21.18). Rivers crossing the belt are not drains here (left
+// out: no measured bed conductance).
+void TerrainGenerator3D::_dune_water_table(const double *p_to_face, double p_belt) {
+	dune_water_table.clear();
+	const int n = nx * ny;
+	constexpr double K = 9.16; // m/day
+	const double h2 = double(cell_size) * cell_size;
+	LocalVector<int32_t> cells;
+	LocalVector<double> phi, cap, src;
+	phi.resize(n);
+	cap.resize(n);
+	src.resize(n);
+	LocalVector<int8_t> kind; // 0 off (no flow), 1 solved, 2 fixed
+	kind.resize(n);
+	for (int i = 0; i < n; i++) {
+		phi[i] = 0.0;
+		cap[i] = 0.0;
+		src[i] = 0.0;
+		kind[i] = 0;
+		const int wb = water_body[i];
+		if (wb == 1) {
+			kind[i] = 2;
+		} else if (wb >= 2 && wb - 2 < int(lake_info.size())) {
+			const double lv = MAX(double(lake_info[wb - 2].level) - double(sea_level), 0.0);
+			phi[i] = lv * lv;
+			kind[i] = 2;
+		} else if (wb == 0 && p_to_face[i] <= p_belt) {
+			const int x = i % nx, z = i / nx;
+			const real_t px = result_rect.position.x + x * cell_size, pz = result_rect.position.y + z * cell_size;
+			double r = 0.0; // mm a year
+			if (runoff_n > 0) {
+				for (int m = 0; m < 12; m++) {
+					r += MAX(double(_runoff_sample(m, px, pz)), 0.0);
+				}
+			} else {
+				r = double(river_runoff);
+			}
+			// The cap: the final ground under the node (the coast's shaping and plains sit in it, not in heights).
+			const float gf = _ground(px, pz);
+			const double g = MAX(double(Math::is_nan(gf) ? heights[i] : MIN(heights[i], gf)) - double(sea_level), 0.0);
+			cap[i] = g * g;
+			src[i] = 2.0 * (r * 1.0e-3 / 365.25) / K * h2;
+			kind[i] = 1;
+			cells.push_back(i);
+		}
+	}
+	if (cells.is_empty()) {
+		return;
+	}
+	// Successive over-relaxation; the belt is a few hundred metres across, so it settles in some hundreds of sweeps.
+	constexpr double OMEGA = 1.85;
+	for (int it = 0; it < 20000; it++) {
+		double change = 0.0;
+		for (const int32_t i : cells) {
+			const int x = i % nx, z = i / nx;
+			const int nb[4] = { x > 0 ? i - 1 : -1, x < nx - 1 ? i + 1 : -1, z > 0 ? i - nx : -1, z < ny - 1 ? i + nx : -1 };
+			// A no-flow neighbour mirrors phi[i]: the stencil solved for phi[i] keeps only the open ones.
+			int open = 0;
+			double fixed = 0.0;
+			for (const int j : nb) {
+				if (j >= 0 && kind[j] != 0) {
+					open++;
+					fixed += phi[j];
+				}
+			}
+			if (open == 0) {
+				continue;
+			}
+			const double next = MIN(MAX((fixed + src[i]) / open, 0.0), cap[i]);
+			const double v = MIN(MAX(phi[i] + OMEGA * (next - phi[i]), 0.0), cap[i]);
+			change = MAX(change, Math::abs(v - phi[i]));
+			phi[i] = v;
+		}
+		if (change < 1.0e-6) {
+			break;
+		}
+	}
+	dune_water_table.resize(n);
+	for (int i = 0; i < n; i++) {
+		dune_water_table[i] = kind[i] == 0 ? NAN : float(double(sea_level) + Math::sqrt(phi[i])); // the sea and lakes: their level
+	}
+}
+
 void TerrainGenerator3D::_build_dunes() {
 	sand_interdune_dirty = true;
 	dune_sand.clear();
 	dune_plants.clear();
 	dune_cover.clear();
+	dune_water_table.clear();
 	dune_nx = dune_nz = 0;
 	last_dune_msec = 0.0;
 	last_dune_volume = 0.0;
@@ -4219,6 +4330,9 @@ void TerrainGenerator3D::_build_dunes() {
 	}
 	if (bx1 < bx0) {
 		return;
+	}
+	if (dune_slacks) {
+		_dune_water_table(to_face.data(), belt);
 	}
 	// The grid: the belt's box, a cell beyond it on every side; coarser if it would pass sixteen million nodes.
 	const Vector2 lo = result_rect.position + Vector2(MAX(bx0 - 1, 0), MAX(bz0 - 1, 0)) * cell_size;
@@ -6062,6 +6176,19 @@ TypedArray<Transform3D> TerrainGenerator3D::get_holes() const {
 
 real_t TerrainGenerator3D::get_height(const Vector3 &p_global_position) const {
 	return _ground(p_global_position.x, p_global_position.z);
+}
+
+// How far the summer water table lies under the final ground (m; under 0: standing water over it), NaN off the
+// dune belt or with dune_slacks off. Slacks are where it is small: the vegetation's slack stand and the damp sand.
+real_t TerrainGenerator3D::get_water_table_depth_at(const Vector3 &p_global_position) const {
+	if (dune_water_table.size() != uint32_t(nx * ny) || nx < 2 || ny < 2) {
+		return NAN;
+	}
+	const float wt = _sample(dune_water_table, p_global_position.x, p_global_position.z);
+	if (Math::is_nan(wt)) {
+		return NAN;
+	}
+	return _ground(p_global_position.x, p_global_position.z) - (wt - DUNE_SUMMER_DROP);
 }
 
 // The ground a river on it measures (PhysXRiver3D.base_height_source): the final ground at full resolution, so a
@@ -13364,6 +13491,9 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_dune_vegetation"), &TerrainGenerator3D::get_dune_vegetation);
 	ClassDB::bind_method(D_METHOD("get_dune_height", "global_position"), &TerrainGenerator3D::get_dune_height);
 	ClassDB::bind_method(D_METHOD("get_dune_stability", "global_position"), &TerrainGenerator3D::get_dune_stability);
+	ClassDB::bind_method(D_METHOD("set_dune_slacks", "enable"), &TerrainGenerator3D::set_dune_slacks);
+	ClassDB::bind_method(D_METHOD("is_dune_slacks"), &TerrainGenerator3D::is_dune_slacks);
+	ClassDB::bind_method(D_METHOD("get_water_table_depth_at", "global_position"), &TerrainGenerator3D::get_water_table_depth_at);
 	ClassDB::bind_method(D_METHOD("get_beach_at", "global_position"), &TerrainGenerator3D::get_beach_at);
 	ClassDB::bind_method(D_METHOD("get_coast_exposure_at", "global_position"), &TerrainGenerator3D::get_coast_exposure_at);
 	ClassDB::bind_method(D_METHOD("get_dune_rect"), &TerrainGenerator3D::get_dune_rect);
@@ -13694,6 +13824,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "dune_steps", PROPERTY_HINT_RANGE, "0,20000,1,or_greater"), "set_dune_steps", "get_dune_steps");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "dune_wind_angle", PROPERTY_HINT_RANGE, "-180,180,0.1,degrees"), "set_dune_wind_angle", "get_dune_wind_angle");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "dune_vegetation", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_dune_vegetation", "get_dune_vegetation");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "dune_slacks"), "set_dune_slacks", "is_dune_slacks");
 	ADD_SUBGROUP("Sand Seas", "sand_sea");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sand_seas_enabled"), "set_sand_seas_enabled", "is_sand_seas_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::RECT2, "sand_sea_rect", PROPERTY_HINT_NONE, "suffix:m"), "set_sand_sea_rect", "get_sand_sea_rect");

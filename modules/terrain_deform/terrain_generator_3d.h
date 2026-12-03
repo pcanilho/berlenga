@@ -190,6 +190,7 @@ private:
 	int dune_steps = 1500;
 	real_t dune_wind_angle = 0.0; // degrees from onshore
 	real_t dune_vegetation = 1.0; // marram: 0 none (bare sand), 1 where it can grow
+	bool dune_slacks = true; // a rain-fed water table under the belt stops deflation: wet slacks
 	// Desert sand seas (TerrainDuneSea in terrain_dunes.h): dune fields over sand_sea_rect (none while it is empty).
 	bool sand_seas_enabled = true;
 	Rect2 sand_sea_rect;
@@ -713,6 +714,8 @@ private:
 	LocalVector<float> dune_sand; // m of sand
 	LocalVector<float> dune_plants; // 0..1 marram cover
 	LocalVector<float> dune_cover; // 0..1 loose sand at the surface, per node of the result (the geology's sand)
+	LocalVector<float> dune_water_table; // the mean water table under the belt, m, per node of the result (NaN: none)
+	void _dune_water_table(const double *p_to_face, double p_belt);
 	double last_dune_msec = 0.0;
 	double last_dune_volume = 0.0;
 	double last_dune_max = 0.0;
@@ -928,6 +931,7 @@ public:
 		grid(dune_sand);
 		grid(dune_plants);
 		grid(dune_cover);
+		grid(dune_water_table);
 		grid(sea_sand);
 		grid(sea_cover);
 		for (const Channel &c : channels) {
@@ -1192,6 +1196,9 @@ public:
 	real_t get_dune_vegetation() const { return dune_vegetation; }
 	real_t get_dune_height(const Vector3 &p_global_position) const { return _dune_sample(dune_sand, p_global_position.x, p_global_position.z); }
 	real_t get_dune_stability(const Vector3 &p_global_position) const { return _dune_sample(dune_plants, p_global_position.x, p_global_position.z); }
+	void set_dune_slacks(bool p_value) { dune_slacks = p_value; }
+	bool is_dune_slacks() const { return dune_slacks; }
+	real_t get_water_table_depth_at(const Vector3 &p_global_position) const;
 	real_t get_beach_at(const Vector3 &p_global_position) const;
 	real_t get_coast_exposure_at(const Vector3 &p_global_position) const;
 	Rect2 get_dune_rect() const;
