@@ -13,6 +13,7 @@ description: "Download Berlenga, turn on path tracing and find the settings."
 - **Linux** x86_64 and arm64: no Ray Reconstruction.
 - **macOS**: raster only, no PhysX. Not notarized: on first launch right-click `Berlenga.app` and choose Open, or run `xattr -cr Berlenga.app`.
 - **Export templates** for Windows and Linux (x86_64, arm64), with PhysX and its libraries: install the `.tpz` from Editor > Manage Export Templates > Install from File.
+- **GDExtension API**: the files for building C++ and Rust extensions, see [C++ and Rust](#c-and-rust).
 
 ## Coming from Godot
 
@@ -24,7 +25,7 @@ description: "Download Berlenga, turn on path tracing and find the settings."
 
 Game code can be written in C++ ([godot-cpp](https://github.com/godotengine/godot-cpp)) or Rust ([godot-rust](https://godot-rust.github.io)) as a GDExtension, with every Berlenga class available.
 
-- **API files**: the editor writes `extension_api.json`, `gdextension_interface.json` and `gdextension_interface.h` into the current folder. Use the files from the same build as the editor.
+- **API files**: `extension_api.json`, `gdextension_interface.json` and `gdextension_interface.h`, from the same build as the editor. Each release has them as `berlenga-gdextension-api-<build>.zip` ([Download](#download)), or the editor writes them into the current folder:
 
   ```sh
   godot --headless --dump-extension-api \

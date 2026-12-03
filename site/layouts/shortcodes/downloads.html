@@ -6,6 +6,7 @@
   (dict "key" "linux-arm64" "re" `-linux-arm64-` "label" "Linux" "arch" "arm64")
   (dict "key" "macos" "re" `-macos-` "label" "macOS" "arch" "universal, raster only")
   (dict "key" "templates" "re" `export-templates.*\.tpz$` "label" "Export templates" "arch" "Windows and Linux")
+  (dict "key" "gdextension" "re" `gdextension-api-.*\.zip$` "label" "GDExtension API" "arch" "for C++ and Rust")
 -}}
 <div class="dl" data-pagefind-ignore>
 {{- range $kinds -}}
