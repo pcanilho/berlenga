@@ -9,6 +9,7 @@ extends Node3D
 
 var args := {}
 var exposure_knob := Vector2(-1, -1)
+var swell_knob := -1.0
 
 # Before the children are ready: the generator builds the ground and its water in its own _ready, so the knobs
 # and steps that change them are set first.
@@ -30,6 +31,10 @@ func _enter_tree() -> void:
 		$Weather.cloud_cover = 0.0
 
 func _ready() -> void:
+	# The sea is the generator's own, unsaved child: its swell is set once it exists.
+	if swell_knob >= 0.0:
+		for sea in $Terrain.find_children("*", "PhysXWaterSurface3D", true, false):
+			sea.swell_height = swell_knob
 	var env: Environment = $Environment.environment
 	env.pathtracing_enabled = not args.has("raster") and not Engine.is_editor_hint()
 	if int(args.get("step", "4")) >= 3:
@@ -63,6 +68,8 @@ func _knob(name: String, value: String) -> void:
 	match name:
 		"wind":
 			$Weather.wind_speed = float(value)
+		"swell_height":
+			swell_knob = float(value)
 		"exposure":
 			var e := value.split(",")
 			exposure_knob = Vector2(float(e[0]), float(e[1]))
