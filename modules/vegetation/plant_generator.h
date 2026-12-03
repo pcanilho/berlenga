@@ -700,6 +700,7 @@ public:
 		DUNES_EMBRYO,
 		DUNES_MOBILE,
 		DUNES_FIXED,
+		DUNES_SLACK,
 		DUNES_MAX,
 	};
 	static TypedArray<Resource> make_dunes(DuneStand p_stand, int p_variants = 3, bool p_textures = true, const Dictionary &p_season = Dictionary());
