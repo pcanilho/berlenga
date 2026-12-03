@@ -69,6 +69,14 @@ public:
 		GROUP_MAX,
 	};
 
+	// Who chose the levels in force: the project's settings, the player by hand (set_level, set_group_level), or
+	// the first-run benchmark (QualityBenchmark, apply_auto_level). A hand choice is never overridden.
+	enum Source {
+		SOURCE_PROJECT,
+		SOURCE_USER,
+		SOURCE_AUTO,
+	};
+
 private:
 	static RenderingQuality *singleton;
 
@@ -90,8 +98,21 @@ private:
 	int seen_group_levels[GROUP_MAX];
 	bool _read_project_levels(int &r_level, int *r_groups) const;
 
+	// The choice kept in user://rendering_quality.cfg (rendering/quality/remember_choice): source, levels, the
+	// video adapter an automatic pick was measured on and its frame times.
+	Source source = SOURCE_PROJECT;
+	String auto_adapter;
+	Dictionary auto_results;
+	bool _can_remember() const;
+	void _save_choice();
+	void _load_choice(bool p_apply);
+	static String _adapter_id();
+	void _apply_levels(Level p_level, const int *p_groups);
+
 	void _register_engine_rows();
 	void _apply_group(Group p_group);
+	void _apply_group_at(Group p_group, Level p_level);
+	bool transient = false; // apply_level_transient() in force.
 	void _push_startup_settings(Group p_group);
 	void _on_settings_changed();
 	void _startup();
@@ -104,8 +125,24 @@ public:
 
 	static const char *get_group_name(Group p_group);
 
+	// The player's choice (an options menu): remembered, and never overridden by an automatic pick.
 	void set_level(Level p_level);
 	Level get_level() const { return level; }
+
+	Source get_level_source() const { return source; }
+	// True on a first run (nothing chosen yet), and after an automatic pick when the video adapter changed;
+	// never after a hand choice. rendering/quality/auto_detect off: always false.
+	bool needs_auto_detect() const;
+	// An automatic pick (QualityBenchmark): applied and remembered unless the player chose by hand (returns false).
+	bool apply_auto_level(Level p_level, const Dictionary &p_results);
+	Dictionary get_auto_results() const { return auto_results; }
+	// Forgets the remembered choice, by hand or automatic (an "Auto" entry in an options menu): the levels in force
+	// stay until the next pick, and needs_auto_detect() is true.
+	void forget_choice();
+	// For measuring (QualityBenchmark): applies p_level to every group, neither as a choice nor remembered.
+	void apply_level_transient(Level p_level);
+	// Puts back the levels that were chosen (after apply_level_transient).
+	void restore_chosen_levels();
 
 	// p_level -1: the group follows the overall level again.
 	void set_group_level(Group p_group, int p_level);
@@ -128,3 +165,4 @@ public:
 
 VARIANT_ENUM_CAST(RenderingQuality::Level);
 VARIANT_ENUM_CAST(RenderingQuality::Group);
+VARIANT_ENUM_CAST(RenderingQuality::Source);
