@@ -88,6 +88,16 @@ void TerrainGuide3D::set_beach_width(real_t p_width) {
 	_changed();
 }
 
+void TerrainGuide3D::set_plain_width(real_t p_width) {
+	plain_width = MAX(p_width, real_t(0.0));
+	_changed();
+}
+
+void TerrainGuide3D::set_plain_height(real_t p_height) {
+	plain_height = MAX(p_height, real_t(0.2));
+	_changed();
+}
+
 void TerrainGuide3D::set_roughness(real_t p_roughness) {
 	roughness = MAX(p_roughness, real_t(0.0));
 	_changed();
@@ -248,7 +258,7 @@ void TerrainGuide3D::_validate_property(PropertyInfo &p_property) const {
 	if (mode == MODE_BEACH && p_property.name == "strength") {
 		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 	}
-	if (mode != MODE_COAST && mode != MODE_BEACH && p_property.name == "beach_width") {
+	if (mode != MODE_COAST && mode != MODE_BEACH && (p_property.name == "beach_width" || p_property.name == "plain_width" || p_property.name == "plain_height")) {
 		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 	}
 	if (mode != MODE_COAST && (p_property.name == "invert" || p_property.name == "roughness")) {
@@ -274,6 +284,10 @@ void TerrainGuide3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_lip_clear"), &TerrainGuide3D::get_lip_clear);
 	ClassDB::bind_method(D_METHOD("set_beach_width", "width"), &TerrainGuide3D::set_beach_width);
 	ClassDB::bind_method(D_METHOD("get_beach_width"), &TerrainGuide3D::get_beach_width);
+	ClassDB::bind_method(D_METHOD("set_plain_width", "width"), &TerrainGuide3D::set_plain_width);
+	ClassDB::bind_method(D_METHOD("get_plain_width"), &TerrainGuide3D::get_plain_width);
+	ClassDB::bind_method(D_METHOD("set_plain_height", "height"), &TerrainGuide3D::set_plain_height);
+	ClassDB::bind_method(D_METHOD("get_plain_height"), &TerrainGuide3D::get_plain_height);
 	ClassDB::bind_method(D_METHOD("set_roughness", "roughness"), &TerrainGuide3D::set_roughness);
 	ClassDB::bind_method(D_METHOD("get_roughness"), &TerrainGuide3D::get_roughness);
 	ClassDB::bind_method(D_METHOD("set_invert", "invert"), &TerrainGuide3D::set_invert);
@@ -292,6 +306,8 @@ void TerrainGuide3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "apron_slope", PROPERTY_HINT_RANGE, "0,10,0.01"), "set_apron_slope", "get_apron_slope");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lip_clear", PROPERTY_HINT_RANGE, "0,1000,1,suffix:m"), "set_lip_clear", "get_lip_clear");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "beach_width", PROPERTY_HINT_RANGE, "-1,500,0.1,or_greater,suffix:m"), "set_beach_width", "get_beach_width");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "plain_width", PROPERTY_HINT_RANGE, "0,3000,1,or_greater,suffix:m"), "set_plain_width", "get_plain_width");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "plain_height", PROPERTY_HINT_RANGE, "0.2,10,0.1,or_greater,suffix:m"), "set_plain_height", "get_plain_height");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "roughness", PROPERTY_HINT_RANGE, "0,2000,1,or_greater,suffix:m"), "set_roughness", "get_roughness");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "invert"), "set_invert", "is_invert");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "is_enabled");

@@ -473,6 +473,52 @@ func _stage_cache_checks() -> void:
 
 
 
+func _plain_checks() -> void:
+	# A coastal plain (TerrainGuide3D.plain_width): low land at plain_height over the sea behind the beach, where the
+	# same run without it has hills. Measured strandplains lie 0.5 to 3.5 m above sea level (Nooren et al. 2017).
+	var mk := func(plain: float) -> TerrainGenerator3D:
+		var g := TerrainGenerator3D.new()
+		g.size = Vector2(1024, 1024)
+		g.cell_size = 16.0
+		g.generate_on_ready = false
+		g.water_on_ready = false
+		g.outlet_edges = 0
+		g.ocean_edges = 0 # the guide's sea only: its shore stays by its line
+		g.dunes_enabled = false # the plain itself (a foredune grows on it)
+		g.base_uplift = 0.6
+		g.tile_erosion_enabled = false
+		var c := TerrainGuide3D.new()
+		c.mode = TerrainGuide3D.MODE_COAST
+		c.beach_width = 60.0
+		c.plain_width = plain
+		var cc := Curve3D.new()
+		cc.add_point(Vector3(600, 0, 300))
+		cc.add_point(Vector3(-600, 0, 300))
+		c.curve = cc
+		g.add_child(c)
+		add_child(g)
+		g.generate()
+		return g
+	var bare: TerrainGenerator3D = mk.call(0.0)
+	var flat: TerrainGenerator3D = mk.call(250.0)
+	var worst := 0.0
+	var hills := 0.0
+	var n := 0
+	for x in range(-400, 401, 40):
+		# The shore: the first dry point coming in from the sea.
+		var shore := 500.0
+		while shore > -500.0 and flat.get_water_depth(Vector3(x, 0, shore)) > 0.0:
+			shore -= 4.0
+		for d in range(70, 240, 20): # inside the plain (beach 60 m, plain 250 m), clear of a cove's bluff
+			var q := Vector3(x, 0, shore - d)
+			worst = maxf(worst, flat.get_height(q) - flat.get_sea_level())
+			hills += bare.get_height(q) - bare.get_sea_level()
+			n += 1
+	check(worst < 2.0 + 0.002 * 300.0 + 1.5 and hills / n > 10.0, "a coastal plain lies low behind the beach (highest %.1f m over the sea; %.0f m mean without it)" % [worst, hills / n])
+	bare.queue_free()
+	flat.queue_free()
+
+
 func _import_checks() -> void:
 	# An imported relief (base_height_map): a small eroded run's grid saved as EXR (metres) and as a 16-bit PNG, read
 	# back as the relief. With the history-dependent passes off (strata lie by uplift history; scree, meanders and
@@ -1033,6 +1079,7 @@ func _run_checks() -> void:
 	_deposition_checks()
 	_stage_cache_checks()
 	_import_checks()
+	_plain_checks()
 	_sand_sea_checks()
 	_landscape_checks()
 

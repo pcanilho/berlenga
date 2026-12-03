@@ -68,6 +68,8 @@ private:
 	real_t apron_slope = 0.0;
 	real_t lip_clear = 160.0;
 	real_t beach_width = -1.0;
+	real_t plain_width = 0.0; // m of low coastal plain inland of the beach (0: none)
+	real_t plain_height = 2.0; // m over the sea at the plain's seaward edge
 	real_t roughness = 120.0;
 	bool invert = false;
 	bool enabled = true;
@@ -94,6 +96,10 @@ public:
 	real_t get_lip_clear() const { return lip_clear; }
 	void set_beach_width(real_t p_width);
 	real_t get_beach_width() const { return beach_width; }
+	void set_plain_width(real_t p_width);
+	real_t get_plain_width() const { return plain_width; }
+	void set_plain_height(real_t p_height);
+	real_t get_plain_height() const { return plain_height; }
 	void set_roughness(real_t p_roughness);
 	real_t get_roughness() const { return roughness; }
 	void set_invert(bool p_invert);
