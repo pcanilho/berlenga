@@ -6,6 +6,8 @@ extends Node3D
 #   --knob=name=value  one "Change it" setting, as the guide lists it
 #   --frames=N         frames drawn before --out is saved (default 32)
 #   --raster           raster only (the scene path traces otherwise)
+#   --scans=DIR        the optional last step: load the CC0 scanned textures from DIR (the art repository's
+#                      terrain_layers folder) over the engine's own materials
 
 var args := {}
 var wetness_knob := Vector2(-1, -1)
@@ -32,6 +34,11 @@ func _enter_tree() -> void:
 		$Weather.cloud_cover = 0.0
 
 func _ready() -> void:
+	# The optional last step: scanned textures, where the reader has fetched them. Without them the scene keeps the
+	# engine's procedural materials, which every frame of the guide before this step shows.
+	if args.has("scans"):
+		var dir := String(args["scans"])
+		$Ground.material.load_scan_set(dir)
 	var env: Environment = $Environment.environment
 	env.pathtracing_enabled = not args.has("raster") and not Engine.is_editor_hint()
 	if int(args.get("step", "4")) >= 3:
