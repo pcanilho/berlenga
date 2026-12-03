@@ -5475,6 +5475,18 @@
    "topic": ""
   },
   {
+   "name": "First-run quality pick",
+   "settings": [
+    "rendering/quality/auto_detect",
+    "QualityBenchmark"
+   ],
+   "note": "",
+   "what": "a timed fly-through picks the highest level that holds the frame rate, on a first run and after a graphics card change, never over the player's own choice.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
    "name": "Shaders compile in the background",
    "settings": [
     "rendering/pathtracing/async_shader_compilation"
