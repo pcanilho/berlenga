@@ -5018,6 +5018,20 @@
    "topic": "Ground"
   },
   {
+   "name": "Streaming sources",
+   "settings": [
+    "StreamingSource3D",
+    "priority",
+    "lead_time",
+    "systems"
+   ],
+   "note": "",
+   "what": "terrain collision stays loaded round extra viewers, such as a second camera, a fast-travel destination or a vehicle out of view, by priority and with lead time.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Ground"
+  },
+  {
    "name": "Streamed placement",
    "settings": [
     "VegetationField3D.streaming",
