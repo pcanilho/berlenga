@@ -907,6 +907,11 @@ func _ready() -> void:
 				var sb: Variant = b.get("scale", 1.0)
 				return (sa.x if sa is Vector3 else float(sa)) > (sb.x if sb is Vector3 else float(sb)))
 			_log("find-stones: %d of layer %s on the ground" % [all.size(), String(args["find-stones"])])
+			var fams := {}
+			for st in all:
+				var fname := int(st.get("family", -1)) # RockGenerator.Family (10: hoodoo, 11: pavement)
+				fams[fname] = int(fams.get(fname, 0)) + 1
+			_log("find-stones: by family %s" % str(fams))
 			for k in mini(12, all.size()):
 				var q: Vector3 = all[k]["position"]
 				_log("  stone %d at (%.0f, %.1f, %.0f) scale %s, sea +%.1f m" % [k, q.x, height_at(q.x, q.z), q.z, str(all[k].get("scale")), height_at(q.x, q.z) - gen.sea_level])
