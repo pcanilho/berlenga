@@ -824,7 +824,7 @@ func _ready() -> void:
 		wm.wind_speed = wind.length()
 		if bamboo_shot:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
-			# At 7 m/s the wind barely draws the cloud out, so cloud_wind_stretch 3 (about 1.3).
+			# cloud_wind_stretch 3: at 7 m/s the deck drawn out to the measured most, 3 times along the wind.
 			wm.cloud_regime_from_weather = false
 			wm.cloud_cover = 0.65 # Broken: the reference's blue gaps and bright band under the deck.
 			wm.cloud_type = 0.3
