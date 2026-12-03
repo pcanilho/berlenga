@@ -226,8 +226,9 @@ when to call it.
 
 Ours times the game's own content instead, so it needs no thresholds:
 - `QualityBenchmark` (node): flies a camera along a `Path3D` once per level, untimed warmup first (pipelines,
-  streamed mips, temporal history), vsync and frame cap off while it runs. A frame costs the wall time between
-  frames (CPU and GPU overlap) or the GPU's own viewport time when longer. A level holds when its 95th percentile
+  streamed mips, temporal history), vsync and frame cap off while it runs. A frame costs the longer of the GPU's
+  viewport time and the CPU's work (main loop steps plus render thread), not the wall time between frames: a
+  forced vsync holds that at the display's interval (#434, every level read 5.8 ms at 171 Hz and missed). A level holds when its 95th percentile
   frame time is within the target less a 10% margin; the target is the screen's refresh rate unless set. It
   starts at High and goes up to Ultra or down to Medium and Low: two or three passes. Nothing holds: Low.
 - `RenderingQuality` remembers who chose (`get_level_source`: project, user, auto) in

@@ -60,6 +60,7 @@ class QualityBenchmark : public Node {
 	void _finish_level();
 	void _finish();
 	void _process_frame(double p_delta);
+	float _frame_cost_ms(float p_wall_ms) const;
 
 protected:
 	void _notification(int p_what);

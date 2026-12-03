@@ -109,6 +109,29 @@ void QualityBenchmark::_start_level(int p_level) {
 	RenderingQuality::get_singleton()->apply_level_transient(RenderingQuality::Level(p_level));
 }
 
+// The frame's cost, not its pace: the wall time between frames is the display's interval whenever presentation
+// waits for it (a driver or compositor can force vsync on whatever the window asks; pcanilho/berlenga#434), so a
+// machine that renders far faster than the screen would read as just missing it. Instead: the GPU's time for the
+// viewport, or the CPU's (the main loop's process and physics steps plus the render thread's frame setup and
+// viewport work, counted as one chain, which is conservative when they overlap), whichever is longer. Only when the
+// GPU reports nothing (no timestamp queries) does the wall time stand in.
+float QualityBenchmark::_frame_cost_ms(float p_wall_ms) const {
+	RenderingServer *rs = RS::get_singleton();
+	const RID vp = get_viewport()->get_viewport_rid();
+	const float gpu_ms = float(rs->viewport_get_measured_render_time_gpu(vp));
+	if (gpu_ms <= 0.0f) {
+		return p_wall_ms;
+	}
+	float main_ms = 0.0f;
+	Object *performance = Engine::get_singleton()->get_singleton_object("Performance");
+	if (performance) {
+		// Performance.TIME_PROCESS (1) and TIME_PHYSICS_PROCESS (2), in seconds.
+		main_ms = float(double(performance->call(SNAME("get_monitor"), 1)) + double(performance->call(SNAME("get_monitor"), 2))) * 1000.0f;
+	}
+	const float render_cpu_ms = float(rs->get_frame_setup_time_cpu() + rs->viewport_get_measured_render_time_cpu(vp));
+	return MAX(gpu_ms, main_ms + render_cpu_ms);
+}
+
 void QualityBenchmark::_process_frame(double p_delta) {
 	const uint64_t now = OS::get_singleton()->get_ticks_usec();
 	const float frame_ms = last_ticks ? float(now - last_ticks) / 1000.0f : 0.0f;
@@ -141,10 +164,7 @@ void QualityBenchmark::_process_frame(double p_delta) {
 	camera->set_global_transform(path->get_global_transform() * curve->sample_baked_with_rotation(offset, true, true));
 
 	if (!warming && frame_ms > 0.0f) {
-		// The frame's cost: wall time between frames (CPU and GPU overlap; no vsync or cap), or the GPU's own time
-		// for the viewport when that is longer.
-		const float gpu_ms = float(RS::get_singleton()->viewport_get_measured_render_time_gpu(get_viewport()->get_viewport_rid()));
-		samples.push_back(MAX(frame_ms, gpu_ms));
+		samples.push_back(_frame_cost_ms(frame_ms));
 	}
 	if (!warming && level_time >= period) {
 		_finish_level();
