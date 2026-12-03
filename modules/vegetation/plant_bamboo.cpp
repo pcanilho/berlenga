@@ -244,7 +244,10 @@ void PlantGenerator::_build_bamboo() {
 				const float bu = float(k) / twigs;
 				const Transform3D at = _frame_at(bf, MIN(bu, 0.99f));
 				const Vector3 bz = at.basis.get_column(2);
-				const Vector3 side = at.basis.get_column(0) * (k % 2 ? 1.0f : -1.0f);
+				// Branchlets leave all round the branch, not in its plane: a flat two-ranked spray reads as a fern frond, where
+				// a moso crown hangs in loose clusters (drawn from photographs).
+				const float roll = _rand(-1.1f, 1.1f);
+				const Vector3 side = (at.basis.get_column(0) * Math::cos(roll) + at.basis.get_column(1) * Math::sin(roll)) * (k % 2 ? 1.0f : -1.0f);
 				const Vector3 td = (bz * 0.7f + side * 0.6f + Vector3(0, _rand(-0.2f, 0.25f), 0)).normalized();
 				const float tl = _rand(0.15f, 0.4f) * (1.0f - 0.6f * bu) * (k == twigs ? 0.6f : 1.0f);
 				const Transform3D tb(bam_frame(td, Vector3(0, 1, 0)), at.origin);
@@ -260,7 +263,7 @@ void PlantGenerator::_build_bamboo() {
 					const float qa = float(q) / (ult + 1);
 					// A pair at each node of the twig, one each side.
 					for (int sd = -1; sd <= 1; sd += 2) {
-						Vector3 qo = (td + at.basis.get_column(0) * (0.9f * sd));
+						Vector3 qo = (td + side * (0.9f * sd) + Vector3(0, _rand(-0.6f, 0.1f), 0));
 						qo.y *= 0.3f;
 						leaf_fan(Transform3D(tb.basis, tb.origin + td * tl * qa), qo.length_squared() > 1e-6f ? qo.normalized() : out, 1.0f);
 					}
