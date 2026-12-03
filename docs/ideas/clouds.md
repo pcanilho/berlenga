@@ -1344,6 +1344,27 @@ render mode's last entry with its comma, and the scattering model's quarter pass
 `render_mode use_half_res_pass` either way. Sky bench, raster, low sun behind a stratocumulus deck: edge
 high-pass 4.94 before, 2.34 after (2x supersampling had given 2.71); the path-traced frame matches.
 
+## The storm hero's streaks, cumulus bottoms and base (3 Dec 2026; a docs storm-approach frame)
+
+Four faults in the docs' storm hero (landscape bench, storm 17 km ahead, sun 16:30 in July, 960x540 repro):
+- Diagonal, even banding top left: the cirrus sheet's fibres were read at the mip of the ray's own footprint, but a
+  pixel seen at a slant covers 1 / cos(angle to the sheet's normal) more of the sheet (ray differentials; Igehy,
+  "Tracing Ray Differentials", SIGGRAPH 1999). Under-filtered, the fibrils aliased into parallel bands. Both fibre
+  reads now take that slant factor (capped at 20). At 960 wide they read as soft fibres, no comb.
+- Round cumulus bottoms: a base sag of up to 150 m and base lumps up to 220 m deep. Measured: cumulus bases are level
+  to tens of metres over a field (Stull, Practical Meteorology 2017, ch. 6; WMO International Cloud Atlas, cumulus:
+  base "nearly horizontal"). Now BASE_SAG 40 m and lumps 50 m, under 90 m together; the CPU mirror and the march's
+  early-out follow.
+- The flat disc under the tower: probed with the landscape bench's --cloud-ray (now several rays and runs of cloud)
+  and the new --cloud-side side view. It is the storm body's own flat base at 1500 m, seen from below at 2.8 degrees
+  through 17 km of air, the tower being widest low down. Removing the outflow (no shelf) did not change it. Lighting
+  the base by the ground in the cloud's own shadow (cover over the point instead of the sky's mean) changed 154
+  pixels by at most 16/255, so it was not kept: the disc's tone is the air in front, not the cloud's light.
+- Fair-weather white tower: a sunlit cumulonimbus top is white by measurement (deep convective clouds, optical depth
+  over 100, reflect about 0.9 and are a standard bright calibration target), and 17 km of haze lifts a dark base
+  toward the horizon's grey (Koschmieder: contrast falls as exp(-3.912 d / V), about 19% left at 17 km with 40 km
+  visibility). The faint rain shaft is the open point (owned by the precipitation shafts, not the cloud shape).
+
 ## Fibrous low decks, the clip's look (3 Dec 2026; research only, waits on Paulo's card)
 
 The bamboo clip's sky against ours (frame 330, sky patch): fine detail energy at 1 to 2 px is 0.0096 in the clip
@@ -1365,3 +1386,19 @@ ours into lumpy, bright-rimmed bodies.
   the shear across the layer times a filament's life (a passive line sheared at rate S for time t lengthens by
   about S t). Neither a measured filament lifetime at deck edges nor a measured aspect ratio has been found yet,
   so no number goes in until one is.
+- Measured anisotropy under shear (Denby et al. 2022, "Characterising the shape, size and orientation of
+  cloud-feeding coherent boundary-layer structures", QJRMS 148, LES of RICO trade cumulus, 25 m grid):
+  - With the RICO wind (about 2 m/s change over the sub-cloud layer) the moisture and updraft structures are about
+    1500 m along the shear against 500 m across (Fig. 3), an along-to-across ratio of 2 to 3; without shear under 2
+    at all heights and with no lasting direction (Sect. 4.1, Fig. 9).
+  - They lie along the ambient wind, which is also the shear direction (Sect. 4.1), and tilt about 40 degrees from
+    vertical with shear against about 15 without (Sect. 4.5).
+- Lifetime of a shallow cloud (Romps et al. 2021, "On the Life Cycle of a Shallow Cumulus Cloud", JAS 78, 2823):
+  median 15 +/- 2 min from stereo cameras and LES alike (Sect. 3a); the last remnants sit aloft, the base rising as
+  the cloud dies (Sect. 4). The paper measures no tilt or stretch.
+- What this sets: the low deck's wisp channels may be read stretched along the wind by at most 3 to 1 (Denby's
+  sheared case), falling to 1 with no shear, the same frame as the shape noise. A passive line sheared at POST's
+  0.13 1/s for a 15 min life would stretch about 120 times, far past any measured cloud aspect, so the shear-times-
+  life estimate is dropped: mixing ends a filament long before that, and the measured 2 to 3 is the bound.
+- Adopted (Paulo, 3 Dec, from a before/after on the sky bench): _cloud_stretch() ramps from 3 m/s to 2.5 times at
+  10 m/s (was 5 to 15 m/s), times cloud_wind_stretch, held to 3. At the default, 7 m/s gives 1.9 (was 1.16).

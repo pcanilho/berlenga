@@ -218,6 +218,7 @@ private:
 	Vector<float> cell_hoar_burial;
 	Vector<float> cell_hoar_age;
 	Vector<uint8_t> cell_height_valid;
+	bool blow_parallel = false; // _blow may farm rows to the pool (the update runs on the calling thread)
 	bool heights_missing = false; // some cells sampled before the ground answered: _retry_heights()
 	Vector<float> cell_shelter; // 1 where the cell's ground is a roof, overhang or water surface over the ground below (the catch map's shelter)
 	Vector2 sx_direction;
@@ -643,6 +644,7 @@ public:
 	Array get_spindrift_sources() const; // [{position, velocity, rate}] strongest first
 	SnowPowderCloud3D *get_spindrift() const { return spindrift_node; }
 	static float spindrift_fade(float p_humidity); // 1/s, Flow smoke_fade: the plume sublimating
+	static float blowing_snow_mass_extinction(); // m2/kg of suspended blowing snow
 	void set_avalanches_enabled(bool p_enabled);
 	bool is_avalanches_enabled() const { return avalanches_enabled; }
 	void set_bodies_enabled(bool p_enabled);

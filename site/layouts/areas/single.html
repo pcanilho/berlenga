@@ -8,6 +8,7 @@
     </div>
     {{ with .Params.spec }}<dl class="a-spec">{{ range . }}<div><dt>{{ .k }}</dt><dd>{{ .v | markdownify }}</dd></div>{{ end }}</dl>{{ end }}
   </div>
+  {{ with .Params.hero }}<figure class="a-hero">{{ partial "pic.html" (dict "src" (printf "media/%s" .img) "alt" .alt "sizes" "(max-width: 1160px) 100vw, 1120px" "eager" true) }}{{ with .cap }}<figcaption>{{ . }}</figcaption>{{ end }}</figure>{{ end }}
   {{ range .Params.rows }}
   <section class="a-row" id="{{ anchorize .t }}">
     <div class="a-media">{{ if strings.HasSuffix .img ".gif" }}<video class="clip" autoplay muted loop playsinline preload="metadata" aria-label="{{ .alt }}"><source src="{{ replaceRE `\.gif$` ".mp4" (printf "media/%s" .img) | relURL }}" type="video/mp4"></video>{{ else }}{{ partial "pic.html" (dict "src" (printf "media/%s" .img) "alt" .alt "sizes" "(max-width: 860px) 100vw, 640px") }}{{ end }}{{ with .cap }}<p class="a-cap">{{ . }}</p>{{ end }}</div>

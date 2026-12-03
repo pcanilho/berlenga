@@ -1364,7 +1364,7 @@
 			After generating, builds the sea, lakes and rivers as internal children that are never saved, and rebuilds them after the Generate button and after touch-ups.
 		</member>
 		<member name="water_river_min_area" type="float" setter="set_water_river_min_area" getter="get_water_river_min_area" default="1500000.0">
-			The smallest drainage area, in square metres, that [member water_on_ready] draws a river for. Each such river runs in a channel the generator cuts for it: as wide as its widest month's water, deep by a twelfth of that (Parker et al. 2007, single-thread gravel-bed rivers; at least 0.25 m), its bed and its water never rising downstream.
+			The smallest drainage area, in square metres, that [member water_on_ready] draws a river for. Each such river runs in a channel the generator cuts for it: as wide as its widest month's water, deep by a twelfth of that (Parker et al. 2007, single-thread gravel-bed rivers), its bed the closest never-rising profile to the ground (a bump cut through by half its height, a pool behind it), its banks no steeper than gravel's 35 degree repose where it is cut deeper, its water never rising downstream.
 		</member>
 	</members>
 	<signals>
