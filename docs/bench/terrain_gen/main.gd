@@ -519,6 +519,60 @@ func _plain_checks() -> void:
 	flat.queue_free()
 
 
+func _slack_checks() -> void:
+	# Dune slacks (dune_slacks): the rain-fed water table under the belt (Dupuit mound, Kenfig sand K 9.16 m/day) stops
+	# deflation. Behind a 250 m plain 2 m over the sea the mound would rise some 3 m, so the table meets the plain's
+	# ground and the bare plain is a slack: summer table 0.35 m down (Kenfig: +25 cm winter to -45 cm summer), within
+	# the slack plants' 0.1 to 0.6 m. Off, there is no table.
+	var mk := func(slacks: bool) -> TerrainGenerator3D:
+		var g := TerrainGenerator3D.new()
+		g.size = Vector2(1024, 1024)
+		g.cell_size = 16.0
+		g.generate_on_ready = false
+		g.water_on_ready = false
+		g.outlet_edges = 0
+		g.ocean_edges = 0
+		g.dune_steps = 300
+		g.dune_slacks = slacks
+		g.base_uplift = 0.6
+		g.tile_erosion_enabled = false
+		var c := TerrainGuide3D.new()
+		c.mode = TerrainGuide3D.MODE_COAST
+		c.beach_width = 60.0
+		c.plain_width = 250.0
+		var cc := Curve3D.new()
+		cc.add_point(Vector3(600, 0, 300))
+		cc.add_point(Vector3(-600, 0, 300))
+		c.curve = cc
+		g.add_child(c)
+		add_child(g)
+		g.generate()
+		return g
+	var wet: TerrainGenerator3D = mk.call(true)
+	var slack := 0
+	var bare := 0
+	var above := 0
+	for x in range(-400, 401, 40):
+		var shore := 500.0
+		while shore > -500.0 and wet.get_water_depth(Vector3(x, 0, shore)) > 0.0:
+			shore -= 4.0
+		for d in range(70, 240, 20):
+			var q := Vector3(x, 0, shore - d)
+			var depth := wet.get_water_table_depth_at(q)
+			if is_nan(depth) or wet.get_dune_height(q) > 0.05:
+				continue
+			bare += 1
+			if depth >= 0.1 and depth <= 0.6:
+				slack += 1
+			if depth < 0.3:
+				above += 1
+	check(bare > 20 and slack > bare * 0.8 and above < bare * 0.1, "a water table under a low plain makes dune slacks: %d of %d bare plain points 0.1 to 0.6 m over the summer table, %d nearer" % [slack, bare, above])
+	wet.queue_free()
+	var dry: TerrainGenerator3D = mk.call(false)
+	check(is_nan(dry.get_water_table_depth_at(Vector3(0, 0, 150))), "no water table with dune_slacks off")
+	dry.queue_free()
+
+
 func _import_checks() -> void:
 	# An imported relief (base_height_map): a small eroded run's grid saved as EXR (metres) and as a 16-bit PNG, read
 	# back as the relief. With the history-dependent passes off (strata lie by uplift history; scree, meanders and
@@ -1106,6 +1160,7 @@ func _run_checks() -> void:
 	_stage_cache_checks()
 	_import_checks()
 	_plain_checks()
+	_slack_checks()
 	_sand_sea_checks()
 	_landscape_checks()
 
