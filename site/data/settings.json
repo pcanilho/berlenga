@@ -1246,6 +1246,18 @@
    "topic": "Ground"
   },
   {
+   "name": "Collision on drawn relief",
+   "settings": [
+    "Landscape3D.collision_relief",
+    "collision_relief_radius"
+   ],
+   "note": "",
+   "what": "near the player, ground collision follows the drawn ledges, slumps and grazing steps, so feet and wheels stand on them.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Ground"
+  },
+  {
    "name": "Terrain deformation",
    "settings": [
     "TerrainDeformer3D",
