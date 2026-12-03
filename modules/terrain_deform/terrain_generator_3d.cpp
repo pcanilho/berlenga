@@ -2892,6 +2892,7 @@ bool TerrainGenerator3D::generate() {
 	const uint64_t tr = OS::get_singleton()->get_ticks_usec();
 	progress.step(RTR("Rivers"), 76);
 	_route_rivers();
+	_cut_river_channels();
 	channels_generated = channels;
 	_cut_tails();
 	progress.step(RTR("Waterfalls"), 78);
@@ -3028,6 +3029,8 @@ void TerrainGenerator3D::_clear_layers() {
 	channels.clear();
 	chan_buckets.clear();
 	channel_of_cell.clear();
+	river_stage.clear();
+	river_cut_half.clear();
 	lips.clear();
 	lips_rivers.clear();
 	lip_buckets.clear();
@@ -9234,6 +9237,163 @@ void TerrainGenerator3D::_cut_tails() {
 	}
 }
 
+// Every river the water draws (water_river_min_area and up) runs in a channel of its own, as the meandered reaches
+// do: on the grid it is only a valley line a cell or more across, and its water lay on the ground's detail, rising
+// over each bump. The channel takes the width the water reaches in its highest month (a bankfull channel carries
+// the floods: it is at least as wide as any monthly mean) and a bankfull depth from the single-thread gravel-bed
+// relations of Parker et al. 2007 (JGR 112, F04005, eqs. 10a-b): width over depth is 4.63 / 0.382 = 12.1 times
+// Q^0.067 in the discharge made dimensionless by the bed's median grain, which the generator does not know (that
+// factor is left out: about 1.5 to 2.5 over their data, so these channels are on the deep side); no shallower than
+// their shallowest reach, 0.25 m. Parabolic across, banks easing back over a half width (_channel_target). The bed
+// never rises downstream: it is the ground less the depth, cut through any bump down to the bed above it less
+// RIVER_MIN_SLOPE a metre, and the mean-flow surface (0.6 of the depth over the bed, as on the meandered reaches)
+// never rises either; in the last reach to the sea or a lake it stands no lower than that water.
+static constexpr real_t RIVER_MIN_SLOPE = 1.0e-4;
+void TerrainGenerator3D::_cut_river_channels() {
+	const int n = nx * ny;
+	river_stage.clear();
+	river_cut_half.clear();
+	if (n <= 0 || river_receivers.size() != uint32_t(n) || water_body.size() != uint32_t(n)) {
+		return;
+	}
+	const Array rv = _rivers(water_river_min_area, true, false);
+	if (rv.is_empty()) {
+		return;
+	}
+	river_stage.resize(n);
+	river_cut_half.resize(n);
+	for (int i = 0; i < n; i++) {
+		river_stage[i] = Math::NaN;
+		river_cut_half[i] = 0.0f;
+	}
+	auto on_braid = [&](const Vector2 &p) {
+		if (chan_buckets.is_empty()) {
+			return false;
+		}
+		const int bx = int(Math::floor((p.x - result_rect.position.x) / CHANNEL_BUCKET));
+		const int bz = int(Math::floor((p.y - result_rect.position.y) / CHANNEL_BUCKET));
+		if (bx < 0 || bz < 0 || bx >= chan_bx || bz >= chan_bz) {
+			return false;
+		}
+		for (int ci : chan_buckets[bz * chan_bx + bx]) {
+			const Channel &ch = channels[ci];
+			if (ch.braid.is_empty()) {
+				continue;
+			}
+			for (uint32_t k = 1; k < ch.points.size(); k++) {
+				const Vector2 a = ch.points[k - 1], ab = ch.points[k] - a;
+				const real_t t = CLAMP((p - a).dot(ab) / MAX(ab.length_squared(), real_t(1e-6)), real_t(0.0), real_t(1.0));
+				if (p.distance_to(a + ab * t) < ch.braid_half) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+	LocalVector<Channel> cut;
+	for (int r = 0; r < rv.size(); r++) {
+		const Dictionary d = rv[r];
+		const PackedVector3Array pts = d["points"];
+		const PackedInt32Array cells = d["cells"];
+		const int m = MIN(pts.size(), cells.size());
+		if (m < 2) {
+			continue;
+		}
+		const int32_t end_body = water_body[cells[m - 1]];
+		const real_t end_level = end_body == 1 ? real_t(result_min) : (end_body >= 2 ? real_t(lake_info[end_body - 2].level) : -1e30f);
+		// Runs of cells the river crosses on dry ground, off the meandered and braided reaches.
+		int k = 0;
+		bool head = int(d["from_lake"]) < 0; // a river rising on land: its channel deepens from nothing over two widths
+		while (k < m) {
+			auto free_cell = [&](int q) {
+				const int c = cells[q];
+				return water_body[c] == 0 && (channel_of_cell.size() != uint32_t(n) || channel_of_cell[c] < 0) && !on_braid(Vector2(pts[q].x, pts[q].z));
+			};
+			if (!free_cell(k)) {
+				k++;
+				head = false;
+				continue;
+			}
+			int e = k;
+			while (e + 1 < m && free_cell(e + 1)) {
+				e++;
+			}
+			// One cell more into the water at the mouth, so the channel opens into it.
+			const int last = (e + 1 < m && water_body[cells[e + 1]] != 0) ? e + 1 : e;
+			if (last - k + 1 >= 2) {
+				LocalVector<Vector2> p2;
+				LocalVector<real_t> wv, sv;
+				real_t s = 0.0;
+				for (int q = k; q <= last; q++) {
+					const Vector2 p(pts[q].x, pts[q].z);
+					if (!p2.is_empty()) {
+						s += p.distance_to(p2[p2.size() - 1]);
+					}
+					real_t wmax = 0.0;
+					for (int mo = 0; mo < 12; mo++) {
+						wmax = MAX(wmax, river_width_coefficient * Math::sqrt(MAX(_flow(cells[q], mo), 0.0f)));
+					}
+					p2.push_back(p);
+					wv.push_back(MAX(wmax, real_t(result_cell * 0.05f)));
+					sv.push_back(s);
+				}
+				const int cm = int(p2.size());
+				LocalVector<real_t> bed, dep;
+				bed.resize(cm);
+				dep.resize(cm);
+				real_t stage_up = 1e30f;
+				for (int q = 0; q < cm; q++) {
+					real_t dq = MAX(wv[q] / 12.1f, real_t(0.25));
+					if (head) {
+						const real_t t = CLAMP(sv[q] / (2.0f * wv[q]), real_t(0.0), real_t(1.0));
+						dq *= t * t * (3.0f - 2.0f * t);
+					}
+					const real_t gq = _ground(p2[q].x, p2[q].y);
+					real_t b = Math::is_finite(gq) ? gq - dq : (q > 0 ? bed[q - 1] : real_t(result_min));
+					if (q > 0) {
+						const real_t ds = sv[q] - sv[q - 1];
+						b = MIN(b, bed[q - 1] - RIVER_MIN_SLOPE * ds);
+						b = MIN(b, stage_up - RIVER_MIN_SLOPE * ds - 0.6f * dq);
+					}
+					bed[q] = b;
+					dep[q] = dq;
+					stage_up = b + 0.6f * dq;
+					real_t st = stage_up;
+					if (end_level > -1e29f) {
+						st = MAX(st, end_level);
+					}
+					const int c = cells[k + q];
+					if (water_body[c] == 0) {
+						float &rs = river_stage[c];
+						rs = Math::is_nan(rs) ? float(st) : MIN(rs, float(st));
+						river_cut_half[c] = MAX(river_cut_half[c], float(0.5f * wv[q]));
+					}
+				}
+				// In pieces of 48 points (overlapping by one): each ground read near a channel walks all its points.
+				for (int a = 0; a < cm - 1; a += 47) {
+					const int b = MIN(a + 47, cm - 1);
+					Channel ch;
+					ch.half_width = 0.0;
+					for (int q = a; q <= b; q++) {
+						ch.points.push_back(p2[q]);
+						ch.bed.push_back(bed[q]);
+						ch.dep.push_back(dep[q]);
+						ch.half_width = MAX(ch.half_width, 0.5f * wv[q]);
+					}
+					ch.depth = dep[b];
+					cut.push_back(std::move(ch));
+				}
+			}
+			head = false;
+			k = e + 1;
+		}
+	}
+	for (Channel &ch : cut) {
+		channels.push_back(std::move(ch));
+	}
+	_bucket_channels();
+}
+
 // The braidplains outwash_age made, for the water (a sheet over the plain at its stage: threads are wherever the bed
 // dips below it, Peytavie et al. 2019) and for placement (no plants on the active gravel).
 Array TerrainGenerator3D::get_braidplains() const {
@@ -11017,11 +11177,31 @@ Array TerrainGenerator3D::_rivers(real_t p_min_area, bool p_cells, bool p_karst)
 		widths.resize(sm);
 		areas.resize(sm);
 		real_t last_y = Math::NaN; // a NaN point (ground read past the map) breaks every curve sampler: the last good height
+		bool staged = false; // the point before was on a cut channel's surface
 		for (int k = 0; k < sm; k++) {
 			const real_t a = river_area[scell[k]];
 			Vector3 p = spts[k];
+			bool staged_now = false;
 			if (!son[k]) {
 				p.y = _ground(p.x, p.z);
+				// On a cut channel: its mean-flow surface (not where a touch-up moved the ground since), held under the
+				// banks: the droplet tiles, run after the cut, may have worn the ground beside it lower (a beach at the
+				// mouth); the run below keeps it from rising again.
+				if (river_stage.size() == uint32_t(n) && river_cut_half.size() == uint32_t(n)) {
+					const int c = scell[k];
+					const float st = river_stage[c];
+					if (!Math::is_nan(st) && (touch_mask.size() != uint32_t(n) || touch_mask[c] <= 0.0f)) {
+						const Vector3 a = spts[MAX(k - 1, 0)], b = spts[MIN(k + 1, sm - 1)];
+						Vector2 side(-(b.z - a.z), b.x - a.x);
+						side = side.length() > 1e-4f ? side.normalized() * (2.0f * river_cut_half[c]) : Vector2();
+						const float bank = MIN(_ground(p.x + side.x, p.z + side.y), _ground(p.x - side.x, p.z - side.y));
+						p.y = Math::is_finite(bank) ? MIN(st, bank - 0.05f) : st;
+						if (Math::is_finite(last_y) && staged) {
+							p.y = MIN(p.y, last_y);
+						}
+						staged_now = true;
+					}
+				}
 			}
 			// At a mouth in the sea or a lake, on the water rather than its bed. The last point sits on the water even
 			// where the shore's erosion detail (full strength in the shallowest margin) lifts the ground above it.
@@ -11035,6 +11215,7 @@ Array TerrainGenerator3D::_rivers(real_t p_min_area, bool p_cells, bool p_karst)
 				p.y = Math::is_finite(g) ? g : (Math::is_finite(last_y) ? last_y : real_t(result_min));
 			}
 			last_y = p.y;
+			staged = staged_now;
 			points.set(k, p);
 			areas.set(k, a);
 			widths.set(k, river_width_coefficient * Math::sqrt(_flow(scell[k], river_month)));

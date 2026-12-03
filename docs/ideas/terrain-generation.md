@@ -1891,3 +1891,32 @@ relaxed to its debris' repose). No plunge on a plain. Coast template, beach guid
 300: land 0 to 3 m over the sea for 300 m (was 9 to 125 m). Test plain: a 5 to 7 m foredune about 50 m behind the
 beach. Not measured here: plain widths (strandplains run from hundreds of metres to kilometres), so the width is the
 scene's choice.
+
+## A channel for every drawn river (3 Dec, river valley template)
+
+The river valley template's trunk (10 m wide, 150 km² upstream) ran with no channel: only the meandered reaches
+were cut, and elsewhere the water lay on the ground's detail, 1 m under its banks and rising over each bump
+(53 m, then 58 m, 53 m, 55 m down the valley). On a 16 m grid a river is only the valley line.
+
+Now `_cut_river_channels()` cuts every river from `water_river_min_area` up, wherever it crosses dry ground off a
+meandered or braided reach, once the rivers are routed:
+
+- Width: the water's widest month (`river_width_coefficient * sqrt(Q)`). A bankfull channel carries the floods, so
+  it is at least as wide as any monthly mean.
+- Depth: bankfull width over depth 4.63 / 0.382 = 12.1 from the quasi-universal relations for single-thread
+  gravel-bed rivers (Parker, Wilcock, Paola, Dietrich and Pitlick 2007, JGR 112, F04005, eqs. 10a-b: B~ = 4.63
+  Q^0.0667, H~ = 0.382; 72 reaches, 5-280 m wide, 0.25-7 m deep). The Q^0.067 factor needs the bed's median grain,
+  which the generator does not carry: left out (it is 1.5 to 2.5 over their data), so these channels are on the
+  deep side. No shallower than their shallowest reach, 0.25 m.
+- Bed: the ground less the depth, never rising downstream (cut through a bump down to the bed above less 1e-4 a
+  metre); the mean-flow surface 0.6 of the depth over it (as on the meandered reaches), never rising either, and in
+  the last reach to the sea or a lake no lower than that water. The rivers' points stand on that surface.
+
+Floodplain relief for a river this size, looked up and skipped for want of data at this scale:
+
+- Natural levees: 0.4-1.5 m high, 7.6-26.5 m wide, on channels 25-83 m wide; height does not follow channel size
+  (Adams, Slingerland and Smith 2004, Geomorphology, Table 1). Nothing measured under 25 m.
+- Scroll bars: spacing about half the channel width over 19 rivers 55-2042 m wide (Strick, Ashworth, Awcock and
+  Lewin 2018, Geomorphology 310, 57-68); scroll bars carry only the top 12% of the inner bank's relief (Trinity
+  River, ESPL 44(13), 2019). No heights at 10 m scale.
+- Riffle-pool and alternate bars: not added yet.
