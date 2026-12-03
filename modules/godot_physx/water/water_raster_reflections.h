@@ -711,6 +711,13 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 	float MAX_D = p_max_d;
 	float t_prev = 0.0;
 	float t_hit = -1.0;
+	// Whether the last step was in front of the scene: a step that lands behind it from there crossed a surface,
+	// thin window or not. Testing only a thickness window at each step made the hit depend on where the jittered
+	// step happened to land, so neighbouring pixels flipped between the mirrored beach and the sky (a checker of
+	// bright speckles over a cove without TAA to resolve it). A crossing is bisected below and kept if the
+	// refined point lies on the surface; one that passes behind a foreground edge refines onto the edge's depth
+	// jump and is dropped (McGuire and Mara 2014: hits from a crossing, not a sample, then refined).
+	bool front_prev = true;
 	for (int i = 0; i < N; i++) {
 		float u = (float(i) + p_jitter) / float(N);
 		float t = 0.03 + MAX_D * u * u;
@@ -725,10 +732,12 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 		}
 		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, textureLod(p_depth, uv, 0.0).r, 1.0);
 		float dz = b.z / b.w - q.z; // > 0: the scene there is nearer the eye than the ray
-		if (dz > 0.0 && dz < 0.15 + 0.12 * (t - t_prev) / max(-r.z, 0.1) + 0.05 * t) {
+		float thick = 0.15 + 0.12 * (t - t_prev) / max(-r.z, 0.1) + 0.05 * t;
+		if (dz > 0.0 && (dz < thick || front_prev)) {
 			t_hit = t;
 			break;
 		}
+		front_prev = dz <= 0.0;
 		t_prev = t;
 	}
 	if (t_hit < 0.0) {
@@ -736,7 +745,7 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 	}
 	float lo = t_prev;
 	float hi = t_hit;
-	for (int k = 0; k < 5; k++) {
+	for (int k = 0; k < 6; k++) {
 		float m = 0.5 * (lo + hi);
 		vec4 c = proj * vec4(p_vtx + r * m, 1.0);
 		vec2 uv = c.xy / c.w * 0.5 + 0.5;
@@ -745,6 +754,18 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 			hi = m;
 		} else {
 			lo = m;
+		}
+	}
+	{
+		// The refined crossing must lie on the surface (within a thickness of a sixty-fourth of the stretch): at a
+		// foreground edge the ray stays behind a depth jump however far it is refined.
+		vec3 q = p_vtx + r * hi;
+		vec4 c = proj * vec4(q, 1.0);
+		vec2 uv = c.xy / c.w * 0.5 + 0.5;
+		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, textureLod(p_depth, uv, 0.0).r, 1.0);
+		float dz = b.z / b.w - q.z;
+		if (dz > 0.15 + 0.12 * (t_hit - t_prev) / max(-r.z, 0.1) + 0.05 * hi) {
+			return false;
 		}
 	}
 	vec4 c = proj * vec4(p_vtx + r * hi, 1.0);
