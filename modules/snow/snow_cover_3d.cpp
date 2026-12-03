@@ -28,6 +28,7 @@
 #include "snow_fall_3d.h"
 
 #include "modules/terrain_deform/terrain_data_map_3d.h"
+#include "modules/terrain_deform/terrain_generator_3d.h"
 #include "modules/terrain_deform/terrain_dunes.h"
 #include "modules/world/world_contracts.h"
 #include "modules/terrain_deform/terrain_deformer_3d.h"
@@ -360,7 +361,10 @@ void SnowCover3D::_sample_heights(int p_from_row, int p_to_row, const Vector<uin
 				continue;
 			}
 			const Vector3 at((origin_cell.x + x + 0.5f) * cs, 0.0f, (origin_cell.y + z + 0.5f) * cs);
-			float h = _query_ground(q, at);
+			// A generator that has not built its ground yet answers 0 everywhere: no ground yet, not flat ground at 0.
+			const bool waiting = q.generator && !q.generator->has_result();
+			heights_missing = heights_missing || waiting;
+			float h = waiting ? NAN : _query_ground(q, at);
 			float shelter = 0.0f;
 			// With a height source, roofs and other overhead colliders on shelter_collision_mask catch the snow
 			// over the ground below them (the pack lies on top; materials under them stay bare).
@@ -2162,7 +2166,32 @@ const TerrainDataMap3D *SnowCover3D::_terrain_map() const {
 }
 
 // Main thread: the inputs (weather, sun, wind, Sx) for one update.
+void SnowCover3D::_retry_heights() {
+	// Cells sampled while the generator was still building its ground (the square placed on the first frame) took
+	// the fallback height: sample them again once it answers, or the pack lies, slides and drifts on flat ground.
+	if (!heights_missing || !origin_valid || cell_height_valid.size() != resolution * resolution) {
+		return;
+	}
+	const GroundQuery q = _ground_query();
+	if (!q.has_source() || (q.generator && !q.generator->has_result())) {
+		return;
+	}
+	_finish_sx(true);
+	Vector<uint8_t> missing;
+	missing.resize(resolution * resolution);
+	for (int i = 0; i < missing.size(); i++) {
+		missing.write[i] = cell_height_valid[i] ? 0 : 1;
+	}
+	heights_missing = false;
+	_sample_heights(0, resolution, &missing);
+	sx_valid = false;
+}
+
 void SnowCover3D::_update_begin(double p_weather_dt, bool p_blocking) {
+	_retry_heights();
+	if (world) {
+		world->_retry_heights();
+	}
 	_prepare_inputs(p_weather_dt, p_blocking);
 	inputs.weather_dt = p_weather_dt;
 	const int band = MAX(resolution / 16, 1);
