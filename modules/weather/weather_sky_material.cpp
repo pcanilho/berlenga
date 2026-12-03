@@ -2335,6 +2335,28 @@ void WeatherSkyMaterial::_validate_property(PropertyInfo &p_property) const {
 	}
 }
 
+// Only the parameters set away from the shader's defaults are saved. ShaderMaterial lists every uniform for storage, so
+// a scene with this sky wrote all of them (about 140 lines), and under a headless or dummy renderer, whose defaults are
+// null, as nulls. The weather's own state (set_cloud_state and the rest) goes to the renderer directly and is never
+// part of the material's saved values.
+void WeatherSkyMaterial::_get_property_list(List<PropertyInfo> *p_list) const {
+	const Ref<Shader> sh = get_shader();
+	if (sh.is_null()) {
+		return;
+	}
+	for (PropertyInfo &pi : *p_list) {
+		if (!(pi.usage & PROPERTY_USAGE_STORAGE) || !pi.name.begins_with("shader_parameter/")) {
+			continue;
+		}
+		const StringName param = pi.name.substr(17);
+		const Variant v = get_shader_parameter(param);
+		const Variant d = RS::get_singleton()->shader_get_parameter_default(sh->get_rid(), param);
+		if (v.get_type() == Variant::NIL || v == d) {
+			pi.usage &= ~PROPERTY_USAGE_STORAGE;
+		}
+	}
+}
+
 void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
