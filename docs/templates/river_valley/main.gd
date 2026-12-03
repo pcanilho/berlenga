@@ -64,9 +64,9 @@ func _grow_bank_plants() -> void:
 	# Leaves and flowers for the scene's date.
 	var season: Dictionary = $Weather.get_season()
 	tree_maker.set_season(season)
-	var biome := tree_maker.make_stand(TreeGenerator.STAND_ALDER_CARR, 3)
-	for sp in tree_maker.make_stand(TreeGenerator.STAND_FLOODPLAIN_WILLOW, 3).species:
-		biome.species.append(sp)
+	# The floodplain stand's open-grown alder and willow on the banks: an alder carr is a closed stand of
+	# drawn-up stems that reads as bare poles when spread over an open valley floor.
+	var biome := tree_maker.make_stand(TreeGenerator.STAND_FLOODPLAIN_WILLOW, 3)
 	for sp in PlantGenerator.make_banks(PlantGenerator.BANKS_STREAM, 3, true, season):
 		biome.species.append(sp)
 	for sp in biome.species:
