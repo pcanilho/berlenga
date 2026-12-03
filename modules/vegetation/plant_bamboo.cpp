@@ -133,7 +133,15 @@ void PlantGenerator::_build_bamboo() {
 	// culms scatter about it by the fit's RMSE, 1.13 m, kept within the measured 1.4 to 14.3 m.
 	const float hcb_mean = height / (1.0f + Math::exp(0.8407f - 0.07922f * dbh * 100.0f - 0.002f * 23.44f - 0.344f * 0.65f));
 	const float hcb = CLAMP(hcb_mean + 1.1285f * _gauss(), 1.4f, MIN(14.3f, 0.8f * height));
-	const float branch_from = hcb / height;
+	const float model_from = hcb / height;
+	// make_bamboo(crown_base): a stand's crowns set higher, as a fraction of the culm, with the fit's scatter (still
+	// within the measured 1.4 to 14.3 m; Fan et al. 2023, Front. Plant Sci. 14:1139448, Table 2: HCB 6.75 m, sd 1.89,
+	// under culms 11.9 m, so 0.57 of the height on average and about 0.73 one sd above it).
+	const float crown_base = has_meta("bamboo_crown_base") ? float(get_meta("bamboo_crown_base")) : 0.0f;
+	const float branch_from = crown_base > 0.0f ? CLAMP(crown_base + 1.1285f * _gauss() / height, 1.4f / height, MIN(14.3f / height, 0.85f)) : model_from;
+	// The leaves the crown holds stay the measured leaf area (LA = 6.0 H - 41 m2, Wu et al. 2019; below): a shorter
+	// crown carries its branchlets closer.
+	const float la_gain = CLAMP((1.0f - model_from) / MAX(1.0f - branch_from, 0.1f), 1.0f, 2.5f);
 	auto axis_at = [&](float p_t) {
 		const float bend = lean + arch * Math::pow(MAX(p_t - 0.55f, 0.0f) / 0.45f, 2.0f);
 		return (Vector3(0, 1, 0) * Math::cos(bend) + lean_dir * Math::sin(bend)).normalized();
@@ -205,7 +213,11 @@ void PlantGenerator::_build_bamboo() {
 	};
 	// Branches: two at each node from about the middle up, one dominant (GrassBase: complement two, one dominant),
 	// out at 35 to 55 degrees from the culm, drooping; each sends branchlets left and right at its own nodes, a fan of
-	// leaves at each branchlet's tip. Longest a third of the way up the branched part, short near the top.
+	// leaves at each branchlet's tip. The crown is widest in its upper middle, short at its foot and near the top (a
+	// moso crown reads as a narrow, top-heavy plume over a bare culm, not a tiered cone; drawn from photographs, no
+	// measured branch-length profile was found). Its spread is the measured crown width, 3.09 m across, sd 0.38
+	// (Fan et al. 2023, Table 2, 1,374 culms): the dominant branch about 0.1 of the culm, held out at 35 to 55 degrees,
+	// its twigs and leaves reaching about 1.5 m from the culm.
 	for (int i = 0; i < nodes; i++) {
 		const Transform3D &nf = node_frames[i];
 		const float t = nf.origin.y / height;
@@ -220,13 +232,14 @@ void PlantGenerator::_build_bamboo() {
 			const Vector3 out = (cx * Math::cos(baz) + cy * Math::sin(baz)).normalized();
 			const float ang = Math::deg_to_rad(_rand(35.0f, 55.0f)) + 0.25f * u;
 			const Vector3 d = (cz * Math::cos(ang) + out * Math::sin(ang)).normalized();
-			const float blen = height * (bi == 0 ? 0.16f : 0.1f) * (0.35f + 0.65f * Math::sin(float(Math::PI) * MIN(0.3f + u * 0.85f, 1.0f))) * _rand(0.8f, 1.15f);
+			const float blen = height * (bi == 0 ? 0.1f : 0.065f) * (0.3f + 0.7f * Math::sin(float(Math::PI) * MIN(0.1f + u * 0.8f, 1.0f))) * _rand(0.85f, 1.15f);
 			const Transform3D bb(bam_frame(d, Vector3(0, 1, 0)), nf.origin + out * shape[0].x * 0.6f);
-			const float droop = _rand(0.7f, 1.2f);
+			// The branches bow under their leaves, so the sprays hang (drawn from photographs).
+			const float droop = _rand(1.0f, 1.6f);
 			const LocalVector<Transform3D> bf = _stem_frames(bb, blen, droop, 6);
 			(void)_add_stem(bb, blen, r0 * (bi == 0 ? 0.17f : 0.12f), r0 * 0.05f, droop, 6, 0.3f);
 			// Phyllostachys branches rebranch densely: a branchlet at every few centimetres, many forking again.
-			const int twigs = MAX(3, int(blen / _rand(0.02f, 0.03f)));
+			const int twigs = MAX(3, int(la_gain * blen / _rand(0.02f, 0.03f)));
 			for (int k = 1; k <= twigs; k++) {
 				const float bu = float(k) / twigs;
 				const Transform3D at = _frame_at(bf, MIN(bu, 0.99f));
@@ -278,9 +291,12 @@ void PlantGenerator::_build_bamboo() {
 	}
 }
 
-TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season, float p_impostor_range) {
+TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures, const Dictionary &p_season, float p_impostor_range, float p_crown_base) {
 	Ref<PlantGenerator> gen;
 	gen.instantiate();
+	if (p_crown_base > 0.0f) {
+		gen->set_meta("bamboo_crown_base", p_crown_base);
+	}
 	gen->set_textures(p_textures);
 	gen->set_preset(PRESET_BAMBOO);
 	gen->apply_preset_colors();
@@ -296,7 +312,7 @@ TypedArray<Resource> PlantGenerator::make_bamboo(int p_variants, bool p_textures
 			// The crown for the shade, the canopy maps and LeafFall3D: height, crown base, radius.
 			const AABB box = m->get_aabb();
 			const float r = 0.5f * MAX(box.size.x, box.size.z);
-			m->set_meta("crown", Vector3(box.position.y + box.size.y, (box.position.y + box.size.y) * 0.5f, r));
+			m->set_meta("crown", Vector3(box.position.y + box.size.y, (box.position.y + box.size.y) * MAX(0.5f, p_crown_base), r));
 		}
 		meshes.push_back(m);
 	}

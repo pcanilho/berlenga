@@ -785,7 +785,7 @@ public:
 	};
 	static TypedArray<Resource> make_alpine(AlpineStand p_stand, int p_variants = 3, bool p_textures = true, const Dictionary &p_season = Dictionary());
 	// A running bamboo grove (Phyllostachys, plant_bamboo.cpp): culms in clonal patches, crowns for the shade and LeafFall3D.
-	static TypedArray<Resource> make_bamboo(int p_variants = 4, bool p_textures = true, const Dictionary &p_season = Dictionary(), float p_impostor_range = 45.0f);
+	static TypedArray<Resource> make_bamboo(int p_variants = 4, bool p_textures = true, const Dictionary &p_season = Dictionary(), float p_impostor_range = 45.0f, float p_crown_base = 0.0f);
 	static TypedArray<Resource> make_bamboo_edge(const Ref<PlantSpecies> &p_grove, int p_variants = 3, bool p_textures = true, const Dictionary &p_season = Dictionary());
 	// One loose leaf of a preset (its main leaf), for LeafFall3D: vertex-coloured, two-sided; variant 2, 5 ... old and
 	// yellowed (an evergreen's oldest leaves are the ones the wind takes first). And its figures for the falling-plate
