@@ -805,9 +805,12 @@ private:
 	float _detail_k_min() const; // the finest cascade's Nyquist wavenumber (rad/m)
 	float _wind_sea_sigma(float p_k_lo, float p_k_hi) const;
 	float _shore_height() const;
+	float _shore_wind_sea_height() const;
+	float _shore_period() const;
 	float measured_sigma = -1.0f; // the simulated sea's rms height (m), from the CPU grids; < 0 until read
 	int sigma_countdown = 0;
 	float shore_baked_height = -1.0f; // the swell height the shore waves were last baked for (m)
+	float shore_baked_period = 8.0f; // and their period (s)
 	void _configure_cascades(const WaterSolver::Settings &p_base);
 	void _clear_cascades();
 	// The wavenumber where cascade i hands over to cascade i + 1 (rad/m).
