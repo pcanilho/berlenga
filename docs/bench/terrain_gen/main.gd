@@ -233,6 +233,10 @@ func _ready() -> void:
 	elif args.has("landscape-time"):
 		await _landscape_time()
 		get_tree().quit()
+	elif args.has("walk-gap"):
+		gen.generate()
+		await _walk_gap()
+		get_tree().quit()
 	elif args.has("landscape-test"):
 		gen.generate()
 		_landscape_checks()
@@ -1835,6 +1839,7 @@ func _landscape_collision_checks() -> void:
 	# Ground collision: static heightfields at full detail around a target, split like the drawn level 0 mesh.
 	var ls := Landscape3D.new()
 	ls.cliff_relief = 0.0 # on by default; this bench measures without it
+	ls.collision_relief = false # the bare triangles here (--walk-gap measures the drawn relief in the collision)
 	ls.spacing = 2.0
 	ls.chunk_quads = 32
 	ls.collision_radius = 100.0
@@ -1928,6 +1933,102 @@ func _landscape_collision_checks() -> void:
 	ls.queue_free()
 	target.queue_free()
 
+
+
+func _walk_gap() -> void:
+	# --walk-gap: what a foot stands on against what is drawn, along walks over the bench range. At each step: the
+	# drawn ground (the heightfield's triangles, split as the mesh is, plus WorldGround.relief_at: the cliff, bank and
+	# terracette relief the vertex shader adds) and the physics collision under it (a ray on the PhysX heightfield
+	# tiles). Gaps by slope class: under 30 degrees (paths, meadows), 30 to 45 (steep grass, where the terracettes are;
+	# a character controller's default floor limit is 45), over 45 (faces nobody walks). Run with the collision's relief
+	# off (the bare heightfield, as before 3 Dec) and on (Landscape3D.collision_relief).
+	for with_relief in [false, true]:
+		var ls := Landscape3D.new()
+		ls.collision_radius = 700.0
+		ls.collision_layer = 1 << 5
+		ls.collision_relief = with_relief
+		ls.collision_relief_radius = 700.0 # the whole walk, to measure the gap (the default 64 m is the near ring)
+		var target := Node3D.new()
+		add_child(target)
+		target.position = Vector3(0, gen.get_height(Vector3()) + 2.0, 0)
+		add_child(ls)
+		ls.source = ls.get_path_to(gen)
+		ls.collision_target = ls.get_path_to(target)
+		ls.stream_heights = false
+		ls.rebuild()
+		ls.load_all_heights()
+		ls.collision_enabled = false
+		var t0 := Time.get_ticks_usec()
+		ls.collision_enabled = true
+		ls.update_collision()
+		var build_ms := (Time.get_ticks_usec() - t0) / 1000.0
+		var tiles: int = ls.get_stats()["collision_tiles"]
+		for i in 3:
+			await get_tree().physics_frame
+		var space := get_world_3d().direct_space_state
+		var ground: Object = WorldContracts.get_ground()
+		var o := Vector2(-2048.0, -2048.0)
+		var sp := ls.spacing
+		var gh := func(i: int, j: int) -> float: return ls.get_height(Vector3(o.x + i * sp, 0, o.y + j * sp))
+		var tri := func(p: Vector3) -> float:
+			var fx := (p.x - o.x) / sp
+			var fz := (p.z - o.y) / sp
+			var i := floori(fx)
+			var j := floori(fz)
+			var u := fx - i
+			var v := fz - j
+			var h00: float = gh.call(i, j)
+			var h10: float = gh.call(i + 1, j)
+			var h01: float = gh.call(i, j + 1)
+			var h11: float = gh.call(i + 1, j + 1)
+			if (i + j) % 2 == 0:
+				# diagonal (i, j) to (i + 1, j + 1)
+				return h00 + u * (h10 - h00) + v * (h11 - h10) if u >= v else h00 + v * (h01 - h00) + u * (h11 - h01)
+			# diagonal (i + 1, j) to (i, j + 1)
+			return h00 + u * (h10 - h00) + v * (h01 - h00) if u + v <= 1.0 else h11 + (1.0 - u) * (h01 - h11) + (1.0 - v) * (h10 - h11)
+		var classes := ["under 30", "30 to 45", "over 45"]
+		var worst := [0.0, 0.0, 0.0]
+		var gsum := [0.0, 0.0, 0.0]
+		var over5 := [0, 0, 0]
+		var count := [0, 0, 0]
+		var worst_at := [Vector3(), Vector3(), Vector3()]
+		var missed := 0
+		var step := float(args.get("walk-step", "0.5"))
+		for w in 6:
+			var a := deg_to_rad(30.0 * w + 7.0)
+			var dir := Vector3(cos(a), 0, sin(a))
+			var t := -600.0
+			while t <= 600.0:
+				var p := dir * t
+				t += step
+				var hf: float = tri.call(p)
+				if is_nan(hf):
+					continue
+				var e := 0.5
+				var gx: float = (ls.get_height(p + Vector3(e, 0, 0)) - ls.get_height(p - Vector3(e, 0, 0))) / (2.0 * e)
+				var gz: float = (ls.get_height(p + Vector3(0, 0, e)) - ls.get_height(p - Vector3(0, 0, e))) / (2.0 * e)
+				var slope := rad_to_deg(atan(sqrt(gx * gx + gz * gz)))
+				var k := 0 if slope < 30.0 else (1 if slope < 45.0 else 2)
+				var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(Vector3(p.x, hf + 30.0, p.z), Vector3(p.x, hf - 30.0, p.z), 1 << 5))
+				if hit.is_empty():
+					missed += 1
+					continue
+				var r: Vector2 = ground.relief_at(Vector3(p.x, hf, p.z), true, false) if ground else Vector2()
+				var drawn := hf + (r.x if is_finite(r.x) else 0.0)
+				var g := absf(drawn - float(hit["position"].y))
+				count[k] += 1
+				gsum[k] += g
+				if g > 0.05:
+					over5[k] += 1
+				if g > worst[k]:
+					worst[k] = g
+					worst_at[k] = Vector3(p.x, hf, p.z)
+		print("     collision relief %s: %d tiles in %.0f ms; 6 walks of 1.2 km at %.2f m steps, %d rays missed" % ["on" if with_relief else "off", tiles, build_ms, step, missed])
+		for k in 3:
+			print("       slope %s: %d steps, drawn vs collision worst %.3f m (at %s), mean %.3f m, %.1f%% over 5 cm" % [classes[k], count[k], worst[k], worst_at[k], gsum[k] / maxi(count[k], 1), 100.0 * over5[k] / maxi(count[k], 1)])
+		ls.queue_free()
+		target.queue_free()
+		await get_tree().process_frame
 
 func _deposition_checks() -> void:
 	# Deposition (Yuan et al. 2019): off changes nothing. On, with the ranges rising out of ground that does not rise
