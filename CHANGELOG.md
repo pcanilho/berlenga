@@ -6,6 +6,11 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-008fba76 (2026-12-03)
+
+### Changed
+- PhysX: streamed static bodies enter nearest a StreamingSource3D (PhysX) or the view camera first; PhysX.space_count_pending_statics() reports those still waiting.
+
 ## build-f6d9fb8a (2026-12-02)
 
 ### Fixed
