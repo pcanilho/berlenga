@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="QualityBenchmark" inherits="Node" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Picks the [RenderingQuality] level on a first run by timing a fly-through at each level.
+	</brief_description>
+	<description>
+		Flies [member camera] along [member path] once per level, starting at High and going up to Ultra or down to Medium and Low, and picks the highest level whose frame time (the [member percentile] of the timed frames) holds the target frame rate with [member margin] to spare. Each pass first flies untimed for at least [member warmup_seconds], until pipelines and path tracer surfaces are ready. While it runs, vsync and [member Engine.max_fps] are off. A frame's cost is the time between frames, or the viewport's GPU time when longer. Nothing holds: Low.
+		The pick is applied with [method RenderingQuality.apply_auto_level], which never overrides a level the player chose by hand. With [member run_on_first_launch], the node starts by itself when [method RenderingQuality.needs_auto_detect] is [code]true[/code].
+		Unlike a synthetic hardware benchmark, it times the game's own content, so no score thresholds need tuning. Without a rendering device (headless, the Compatibility renderer) it measures nothing and [signal finished] reports [code]-1[/code].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_results" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				The frame time measured at each level so far, in milliseconds, keyed by level.
+			</description>
+		</method>
+		<method name="is_running" qualifiers="const">
+			<return type="bool" />
+			<description>
+				[code]true[/code] while measuring.
+			</description>
+		</method>
+		<method name="start">
+			<return type="void" />
+			<description>
+				Starts measuring from the next frame. [signal finished] reports the pick.
+			</description>
+		</method>
+		<method name="stop">
+			<return type="void" />
+			<description>
+				Stops measuring without a pick, and puts back the camera, vsync, [member Engine.max_fps] and the chosen levels.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="apply_result" type="bool" setter="set_apply_result" getter="get_apply_result" default="true">
+			If [code]true[/code], the pick is applied and remembered (unless the player chose by hand). If [code]false[/code], it is only reported.
+		</member>
+		<member name="camera" type="NodePath" setter="set_camera_path" getter="get_camera_path" default="NodePath(&quot;&quot;)">
+			The [Camera3D] to fly. It is made current while measuring and put back after.
+		</member>
+		<member name="margin" type="float" setter="set_margin" getter="get_margin" default="0.1">
+			Headroom for scenes heavier than the fly-through: a level holds when its frame time is within the target times [code]1 - margin[/code].
+		</member>
+		<member name="path" type="NodePath" setter="set_path_path" getter="get_path_path" default="NodePath(&quot;&quot;)">
+			The [Path3D] to fly along, in its curve's frame (tilt applied), looking along its -Z.
+		</member>
+		<member name="percentile" type="float" setter="set_percentile" getter="get_percentile" default="0.95">
+			The share of timed frames that must hold the target. The default 95th percentile ignores rare hitches but not regular slow frames.
+		</member>
+		<member name="run_on_first_launch" type="bool" setter="set_run_on_first_launch" getter="get_run_on_first_launch" default="true">
+			If [code]true[/code], starts by itself when the node is ready and [method RenderingQuality.needs_auto_detect] is [code]true[/code].
+		</member>
+		<member name="seconds_per_level" type="float" setter="set_seconds_per_level" getter="get_seconds_per_level" default="6.0">
+			How long each level's timed pass lasts: one trip along [member path].
+		</member>
+		<member name="target_frame_rate" type="float" setter="set_target_frame_rate" getter="get_target_frame_rate" default="0.0">
+			The frame rate a level must hold. [code]0[/code] uses the screen's refresh rate (60 when unknown).
+		</member>
+		<member name="warmup_seconds" type="float" setter="set_warmup_seconds" getter="get_warmup_seconds" default="2.0">
+			The least untimed flying before each pass. The warmup goes on while pipelines compile or path tracer surfaces are pending, up to five times this and ten seconds more.
+		</member>
+	</members>
+	<signals>
+		<signal name="finished">
+			<param index="0" name="level" type="int" />
+			<param index="1" name="frame_ms" type="Dictionary" />
+			<description>
+				Measuring finished: [param level] is the pick ([code]-1[/code] when nothing could be measured), [param frame_ms] the frame time per level.
+			</description>
+		</signal>
+		<signal name="level_measured">
+			<param index="0" name="level" type="int" />
+			<param index="1" name="frame_ms" type="float" />
+			<param index="2" name="holds" type="bool" />
+			<description>
+				A level's pass finished: [param frame_ms] is its percentile frame time, [param holds] whether it holds the target.
+			</description>
+		</signal>
+	</signals>
+</class>
