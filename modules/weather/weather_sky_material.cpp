@@ -737,7 +737,11 @@ vec4 march_cirrus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambie
 	// all run parallel and converge on one vanishing point (which read as motion blur), at 3.5 to 1 rather than 8.
 	aw += (vec2(wc_value_noise(q / 20000.0 + vec2(5.3, 1.7)), wc_value_noise(q / 20000.0 + vec2(11.9, 7.1))) - 0.5) * vec2(9000.0, 6000.0);
 	vec3 fq = vec3(aw.x / 7000.0, aw.y / 2000.0, 0.37 + cloud_churn.z * 0.25);
-	float lod = max(log2(t * p_pixel / (2000.0 / 128.0)), 0.0);
+	// The pixel's footprint on the sheet, not across the ray: seen at a slant it stretches by 1 / cos of the angle to the
+	// sheet's normal (ray differentials, Igehy 1999). Read at the ray's own footprint, the fine fibrils aliased into
+	// even, parallel bands low over the horizon and under a storm's shield.
+	float slant = 1.0 / max(abs(dot(rd, up)), 0.05);
+	float lod = max(log2(t * p_pixel * slant / (2000.0 / 128.0)), 0.0);
 	vec4 dn = textureLod(cloud_detail, fq, lod);
 	float fib = smoothstep(0.25, 0.85, mix(dn.r, dn.g, 0.4));
 	// Fine fibrils inside each streak (a read 3.3 times finer, along the warped streak), so a streak has the
@@ -761,7 +765,7 @@ vec4 march_cirrus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambie
 			// break into gaps in places and run together in others (Atlas: Cc in patches, of irregular grains).
 			vec2 aq = aw + (textureLod(cloud_detail, vec3(aw / 9000.0, 0.29), 0.0).rg - 0.5) * 700.0;
 			vec2 aq2 = mat2(vec2(0.921, 0.391), vec2(-0.391, 0.921)) * aq * 1.37 + vec2(517.0, 1301.0);
-			float glod = max(log2(t * p_pixel / (1800.0 / 128.0)) + 0.5, 0.0);
+			float glod = max(log2(t * p_pixel * slant / (1800.0 / 128.0)) + 0.5, 0.0);
 			vec4 ga = textureLod(cloud_detail, vec3(aq.x / 1800.0, aq.y / 2700.0, 0.83 + cloud_churn.z * 0.3), glod);
 			vec4 gb = textureLod(cloud_detail, vec3(aq2.x / 1800.0, aq2.y / 2700.0, 0.47 + cloud_churn.z * 0.3), glod + 0.45);
 			vec2 nq = (xz - cloud_high_drift) / 6000.0;
