@@ -447,3 +447,8 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
     p.append(rest, ' ', btn);
   });
 })();
+
+// Reduced motion: hold looping clips on their first frame.
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  document.querySelectorAll('video[autoplay]').forEach(v => { v.removeAttribute('autoplay'); v.pause(); });
+}
