@@ -745,7 +745,7 @@ private:
 		double age = 0.0;
 	};
 	LocalVector<Socket> sockets;
-	bool _socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> &p_mesh, real_t p_reach, Socket &r_socket);
+	bool _socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> &p_mesh, const Array &p_hulls, real_t p_reach, Socket &r_socket);
 	void _update_sockets(double p_delta);
 	void _free_socket(Socket &r_socket);
 	bool _under_ground(const Vector3 &p_point) const;

@@ -7885,11 +7885,20 @@ Node *RockField3D::break_stone(const Vector3 &p_position, real_t p_damage, real_
 	return node;
 }
 
+// Why a fall was refused, for benches hunting a spot (RF_FALL_DEBUG=1 prints it).
+static void rf_fall_debug(const String &p_why, const Vector3 &p_at) {
+	static const bool on = OS::get_singleton()->get_environment("RF_FALL_DEBUG") == "1";
+	if (on) {
+		print_line(vformat("RockField3D fall refused at %s: %s", p_at, p_why));
+	}
+}
+
 // Swap stone p_k of p_grp for a PhysXDestructible3D of its pieces (its fracture p_key must be ready). A struck stone
 // keeps its bottom pieces where they sit; a fall comes loose whole, out of the wall, and breaks where it lands.
 Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, bool p_fall) {
 	const Fracture *f = fractures.getptr(p_key);
 	if (!f || f->state != 2) {
+		rf_fall_debug(vformat("fracture not ready (state %d)", f ? int(f->state) : -1), p_grp.xforms[p_k].origin);
 		return nullptr;
 	}
 	Object *obj = ClassDB::instantiate("PhysXDestructible3D");
@@ -7937,6 +7946,7 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 		const Library *lib = libraries.getptr(p_grp.library);
 		TerrainGenerator3D *gen = _get_generator();
 		if (!lib || p_grp.variant >= lib->axes.size() || !gen) {
+			rf_fall_debug("ledge without library axes or generator", p_grp.xforms[p_k].origin);
 			node->queue_free();
 			return nullptr;
 		}
@@ -7968,6 +7978,7 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 			}
 		}
 		if (t >= depth * 0.8) {
+			rf_fall_debug("ledge with no bench under it", p_grp.xforms[p_k].origin);
 			node->queue_free();
 			return nullptr; // no bench under it to break off from
 		}
@@ -7999,6 +8010,7 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 			}
 		}
 		if (free_chunks == 0) {
+			rf_fall_debug(vformat("ledge with no chunk out in the air (%d held)", held.size()), p_grp.xforms[p_k].origin);
 			node->queue_free();
 			return nullptr;
 		}
@@ -8036,7 +8048,7 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 		// out). Without a mesh to cut the seat from, it is moved out of the face as before.
 		Socket sk;
 		const Library *slib = libraries.getptr(p_grp.library);
-		const bool seated = slib && p_grp.variant < int(slib->meshes.size()) && _socket_build(xf, slib->meshes[p_grp.variant], p_grp.reach[p_k], sk);
+		const bool seated = slib && p_grp.variant < int(slib->meshes.size()) && _socket_build(xf, slib->meshes[p_grp.variant], f->asset->call("get_chunk_hulls"), p_grp.reach[p_k], sk);
 		if (seated) {
 			sk.node = node->get_instance_id();
 			sk.mask = uint32_t(int(node->get("collision_mask")));
@@ -8140,6 +8152,7 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 			falls_free = !anchored && !chunks.is_empty() && (c - root).dot(root_out) > 0.0f; // (not the back, held under the bench)
 		}
 		if (!falls_free) {
+			rf_fall_debug("ledge whose pieces are all held", p_grp.xforms[p_k].origin);
 			remove_child(node);
 			memdelete(node);
 			return nullptr;
@@ -8190,23 +8203,52 @@ bool RockField3D::_under_ground(const Vector3 &p_point) const {
 // ground, or the block's lowest surface where that lies under the ground (its seat), a couple of centimetres lower so
 // the block does not start pressed into it. One concave shape on a static body on RF_SOCKET_LAYER. False when no part
 // of the block is in the ground (nothing to cut) or there is no ground.
-bool RockField3D::_socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> &p_mesh, real_t p_reach, Socket &r_socket) {
+bool RockField3D::_socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> &p_mesh, const Array &p_hulls, real_t p_reach, Socket &r_socket) {
 	TerrainGenerator3D *gen = _get_generator();
 	if (!gen || p_mesh.is_null() || p_mesh->get_surface_count() == 0 || !is_inside_tree()) {
 		return false;
 	}
-	const Array arr = p_mesh->surface_get_arrays(0);
-	const PackedVector3Array verts = arr[Mesh::ARRAY_VERTEX];
-	const PackedInt32Array idx = arr[Mesh::ARRAY_INDEX];
-	if (verts.is_empty()) {
+	// The block's underside as it collides: the convex hull of each of its chunks (the shapes its pieces collide
+	// with), not the render mesh, whose hollows the hulls bridge. Cut from the mesh, a seat under a scanned block's
+	// rough underside stood up into its hulls, and the contact pushed the pieces up out of the seat for seconds.
+	LocalVector<Vector3> wv; // world triangles, three corners each
+	for (int c = 0; c < p_hulls.size(); c++) {
+		const PackedVector3Array hp = p_hulls[c];
+		if (hp.size() < 4) {
+			continue;
+		}
+		Vector<Vector3> hv;
+		hv.resize(hp.size());
+		for (int i = 0; i < hp.size(); i++) {
+			hv.write[i] = p_seat.xform(hp[i]);
+		}
+		Geometry3D::MeshData md;
+		if (ConvexHullComputer::convex_hull(hv, md) != OK) {
+			continue;
+		}
+		for (const Geometry3D::MeshData::Face &fc : md.faces) {
+			for (uint32_t k = 2; k < fc.indices.size(); k++) {
+				wv.push_back(md.vertices[fc.indices[0]]);
+				wv.push_back(md.vertices[fc.indices[k - 1]]);
+				wv.push_back(md.vertices[fc.indices[k]]);
+			}
+		}
+	}
+	if (wv.is_empty()) {
+		const Array arr = p_mesh->surface_get_arrays(0);
+		const PackedVector3Array verts = arr[Mesh::ARRAY_VERTEX];
+		const PackedInt32Array idx = arr[Mesh::ARRAY_INDEX];
+		const int n = idx.is_empty() ? verts.size() : idx.size();
+		for (int i = 0; i < n; i++) {
+			wv.push_back(p_seat.xform(verts[idx.is_empty() ? i : idx[i]]));
+		}
+	}
+	if (wv.size() < 3) {
 		return false;
 	}
-	LocalVector<Vector3> wv;
-	wv.resize(verts.size());
-	AABB box(p_seat.xform(verts[0]), Vector3());
-	for (int i = 0; i < verts.size(); i++) {
-		wv[i] = p_seat.xform(verts[i]);
-		box.expand_to(wv[i]);
+	AABB box(wv[0], Vector3());
+	for (const Vector3 &v : wv) {
+		box.expand_to(v);
 	}
 	// A sample every reach / 24 (15 to 50 cm), out to a margin the block crosses in its first moments out of the seat.
 	const real_t step = CLAMP(p_reach / 24.0f, real_t(0.15), real_t(0.5));
@@ -8223,11 +8265,11 @@ bool RockField3D::_socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> 
 	for (int i = 0; i < nx * nz; i++) {
 		low[i] = 1e30f;
 	}
-	const int tris = idx.is_empty() ? wv.size() / 3 : idx.size() / 3;
+	const int tris = int(wv.size()) / 3;
 	for (int t = 0; t < tris; t++) {
-		const Vector3 &a = wv[idx.is_empty() ? t * 3 : idx[t * 3]];
-		const Vector3 &b = wv[idx.is_empty() ? t * 3 + 1 : idx[t * 3 + 1]];
-		const Vector3 &c = wv[idx.is_empty() ? t * 3 + 2 : idx[t * 3 + 2]];
+		const Vector3 &a = wv[t * 3];
+		const Vector3 &b = wv[t * 3 + 1];
+		const Vector3 &c = wv[t * 3 + 2];
 		const real_t det = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
 		if (Math::abs(det) < 1e-12) {
 			continue; // seen edge on from above
@@ -8332,7 +8374,11 @@ void RockField3D::_update_sockets(double p_delta) {
 		}
 		sk.age += p_delta;
 		Object *asset = node->get("blast_asset");
+		// The points that collide: each chunk's hull (few points, every one tested), else its render points. A strided
+		// sample of the render points missed hull corners still under the ground, the piece met the heightfield with
+		// them inside it, and was pushed up out of the hill for seconds.
 		const Array chunk_points = asset ? Array(asset->call("get_chunk_points")) : Array();
+		const Array chunk_hulls = asset ? Array(asset->call("get_chunk_hulls")) : Array();
 		const Vector3 scale = node->get_global_transform().basis.get_scale();
 		const int pieces = node->call("get_piece_count");
 		bool all_out = true;
@@ -8349,8 +8395,9 @@ void RockField3D::_update_sockets(double p_delta) {
 				if (c < 0 || c >= chunk_points.size()) {
 					continue;
 				}
-				const PackedVector3Array cp = chunk_points[c];
-				const int stride = MAX(1, cp.size() / 32);
+				const PackedVector3Array hp = c < chunk_hulls.size() ? PackedVector3Array(chunk_hulls[c]) : PackedVector3Array();
+				const PackedVector3Array cp = hp.size() >= 4 ? hp : PackedVector3Array(chunk_points[c]);
+				const int stride = hp.size() >= 4 ? 1 : MAX(1, cp.size() / 32);
 				for (int q = 0; q < cp.size() && !in; q += stride) {
 					in = _under_ground(px.xform(cp[q]));
 				}
@@ -8635,15 +8682,38 @@ Node *RockField3D::trigger_rockfall(const Vector3 &p_position, real_t p_radius) 
 	Vector3 origin;
 	uint64_t key = 0;
 	if (!_pick_fall(p_position, 0.0, p_radius, origin, key, true)) {
+		if (OS::get_singleton()->get_environment("RF_FALL_DEBUG") == "1") {
+			int cliff_cells = 0, cliff_stones = 0, buried = 0;
+			real_t nearest = 1e9;
+			for (const KeyValue<Vector3i, Cell> &kv : cells) {
+				if (kv.key.x != LAYER_CLIFF) {
+					continue;
+				}
+				cliff_cells++;
+				for (const Group &grp : kv.value.groups) {
+					for (uint32_t k = 0; k < grp.xforms.size(); k++) {
+						cliff_stones++;
+						const real_t d = grp.xforms[k].origin.distance_to(p_position);
+						if (d < nearest) {
+							nearest = d;
+							buried = _under_ground(grp.xforms[k].origin) ? 1 : 0;
+						}
+					}
+				}
+			}
+			rf_fall_debug(vformat("no free cliff stone within %.1f m (%d cliff cells, %d stones loaded, nearest %.2f m, under ground %d)", p_radius, cliff_cells, cliff_stones, nearest, buried), p_position);
+		}
 		return nullptr;
 	}
 	_start_fracture(key);
 	if (!_finish_fracture(key, true)) {
+		rf_fall_debug("its shape did not fracture", origin);
 		return nullptr;
 	}
 	Cell *cell = nullptr;
 	int g = -1, k = -1;
 	if (!_find_stone(origin, cell, g, k)) {
+		rf_fall_debug("stone gone from its cell", origin);
 		return nullptr;
 	}
 	return _spawn_breakable(cell->groups[g], k, key, true);
