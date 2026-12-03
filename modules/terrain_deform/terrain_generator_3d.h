@@ -613,6 +613,9 @@ private:
 	bool generate_on_ready = true;
 	bool cache_stages = true; // the erosion run and the falls in the world cache
 	bool water_on_ready = true;
+	bool knob_regenerate_queued = false;
+	void _knob_changed();
+	void _knob_regenerate();
 	real_t water_river_min_area = 1500000.0;
 	ObjectID auto_water; // the internal holder of the water generate_on_ready built
 	void _auto_generate();
@@ -1001,7 +1004,7 @@ public:
 	real_t get_initial_roughness() const { return initial_roughness; }
 	void set_outlet_edges(int p_edges) { outlet_edges = p_edges & 15; }
 	int get_outlet_edges() const { return outlet_edges; }
-	void set_sea_level(real_t p_value) { sea_level = p_value; }
+	void set_sea_level(real_t p_value);
 	real_t get_sea_level() const { return sea_level; }
 	void set_height_offset(real_t p_value) { height_offset = p_value; }
 	real_t get_height_offset() const { return height_offset; }
@@ -1125,11 +1128,11 @@ public:
 	real_t get_strata_dip_direction() const { return strata_dip_direction; }
 	void set_strata_wobble(real_t p_value) { strata_wobble = MAX(p_value, real_t(0.0)); }
 	real_t get_strata_wobble() const { return strata_wobble; }
-	void set_river_runoff(real_t p_value) { river_runoff = MAX(p_value, real_t(0.0)); }
+	void set_river_runoff(real_t p_value);
 	real_t get_river_runoff() const { return river_runoff; }
 	void set_climate_recipe(const Ref<ClimateRecipe> &p_recipe) { climate_recipe = p_recipe; }
 	Ref<ClimateRecipe> get_climate_recipe() const { return climate_recipe; }
-	void set_river_month(int p_month) { river_month = CLAMP(p_month, -1, 11); }
+	void set_river_month(int p_month);
 	int get_river_month() const { return river_month; }
 	bool has_runoff() const { return !flow_index.is_empty(); }
 	double get_last_runoff_msec() const { return runoff_msec; }

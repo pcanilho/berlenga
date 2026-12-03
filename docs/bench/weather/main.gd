@@ -1352,10 +1352,12 @@ func _build_clouds() -> void:
 		sky_mat.set_shader_parameter("atmo_cloud_shadow_steps", 0)
 	for a in OS.get_cmdline_user_args():
 		# --sky-params=name:value,...: the sky's shader parameters, for A/B checks of the cloud lighting.
+		# A vec4 as a|b|c|d (parameters the weather map sets each frame are overwritten).
 		if a.begins_with("--sky-params="):
 			for pair in a.substr(13).split(","):
 				var nv := pair.split(":")
-				sky_mat.set_shader_parameter(nv[0], float(nv[1]))
+				var vv := nv[1].split("|")
+				sky_mat.set_shader_parameter(nv[0], float(nv[1]) if vv.size() == 1 else Vector4(float(vv[0]), float(vv[1]), float(vv[2]), float(vv[3])))
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	sky.process_mode = Sky.PROCESS_MODE_REALTIME

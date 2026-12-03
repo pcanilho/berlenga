@@ -171,6 +171,29 @@ public:
 	float get_outflow_discharge() const;
 	void set_water_level(float p_level);
 	float get_water_level() const { return water_level; }
+	// Tide (docs/ideas/water.md "Tide"): the astronomical tide by harmonic prediction from a tide gauge's five largest
+	// constituents (M2, S2, N2 semidiurnal; K1, O1 diurnal), sum f H cos(V + u - g), at the time of the weather's
+	// SkyClock (no clock: the mean level). Amplitudes H (m) and Greenwich phase lags g (deg) are the gauge's harmonic
+	// constants; the defaults are NOAA CO-OPS station 8443970, Boston (5-year vector average 2015-2019). The level
+	// moves the drawn surface, the shore waves, swash, foam band and wet sand without a rebuild.
+	enum TideConstituent {
+		TIDE_M2,
+		TIDE_S2,
+		TIDE_N2,
+		TIDE_K1,
+		TIDE_O1,
+		TIDE_CONSTITUENTS,
+	};
+	void set_tide_enabled(bool p_enabled);
+	bool get_tide_enabled() const { return tide_enabled; }
+	void set_tide_amplitude(int p_constituent, float p_m);
+	float get_tide_amplitude(int p_constituent) const;
+	void set_tide_phase(int p_constituent, float p_deg);
+	float get_tide_phase(int p_constituent) const;
+	// The tide (m above the mean level) at a Julian day (UT), and the one the surface stands at now.
+	float get_tide_at_julian_day(double p_jd_ut) const;
+	float get_tide_height() const { return tide_applied; }
+	static float tide_height(double p_jd_ut, const float *p_amplitudes, const float *p_phases_deg);
 	void set_damping(float p_damping);
 	float get_damping() const { return damping; }
 	void set_ripple_amplitude(float p_amplitude);
@@ -601,6 +624,17 @@ private:
 	int grid_resolution = 96;
 	float depth = 3.0f;
 	float water_level = 0.0f;
+	bool tide_enabled = false;
+	// NOAA CO-OPS 8443970 Boston, harcon (m, phase_GMT deg): M2, S2, N2, K1, O1.
+	float tide_amplitudes[TIDE_CONSTITUENTS] = { 1.371f, 0.208f, 0.305f, 0.143f, 0.116f };
+	float tide_phases[TIDE_CONSTITUENTS] = { 109.2f, 146.2f, 76.7f, 205.6f, 187.1f };
+	float tide_applied = 0.0f; // the tide the surface, depths and solver stand at now (m)
+	PackedFloat32Array cell_depth_mean; // cell_depth at the mean level (the tide adds to it)
+	// The surface's mean level with the tide on it (relative to the node).
+	float _level() const { return water_level + tide_applied; }
+	void _tide_capture_mean();
+	void _update_tide();
+	void _apply_tide(float p_tide);
 	float damping = 0.08f; // see WaterSolver::Settings::damping's own note on this value
 	float ripple_amplitude = 1.0f;
 
@@ -1100,3 +1134,4 @@ private:
 VARIANT_ENUM_CAST(PhysXWaterSurface3D::NormalMode);
 VARIANT_ENUM_CAST(PhysXWaterSurface3D::WaveSpreading);
 VARIANT_ENUM_CAST(PhysXWaterSurface3D::StepMode);
+VARIANT_ENUM_CAST(PhysXWaterSurface3D::TideConstituent);

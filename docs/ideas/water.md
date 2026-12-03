@@ -4082,3 +4082,43 @@ IOR 1.33, attenuation from the same absorption) in place of a bare grey mesh.
 A new water node (a lake just dug) has no sky bake of its own for its first frames: it takes the last panorama any
 water node baked of the same sky, and while none has landed yet it draws unmirrored (its own colour, as with
 raster_reflections off) instead of a black mirror of the missing sky.
+
+## Tide (3 Dec, Paulo's pick: "Build a measured tide")
+
+The sea had one still level. A real coast rises and falls twice a day and its range swings between springs and
+neaps every 14.77 days, which moves the waterline, the surf zone and the band of wet sand.
+
+Technique: harmonic tide prediction, the method every national tide table uses (Pugh 1987, "Tides, Surges and
+Mean Sea-Level", ch. 4; Schureman 1958, "Manual of Harmonic Analysis and Prediction of Tides"). The height is a sum
+of constituents f H cos(V + u - g):
+- H and g: a tide gauge's measured amplitude and Greenwich phase lag for each constituent (its harmonic constants).
+- V: the equilibrium argument at Greenwich from the Doodson numbers, built from the mean sun's hour angle
+  T = 180 deg + 15 deg/h UT and the mean longitudes of the moon (s), sun (h) and lunar perigee (p) (Meeus 1998,
+  ch. 25 and 47). M2 V = 2T - 2s + 2h; S2 2T; N2 2T - 3s + 2h + p; K1 T + h - 90; O1 T - 2s + h + 90.
+- f and u: the nodal modulation over the moon's 18.61-year node cycle N (Pugh 1987, Table 4.3).
+
+Five constituents (M2, S2, N2, K1, O1). Their defaults are a real gauge's: NOAA CO-OPS station 8443970, Boston
+(harcon, 5-year vector average 2015-2019): M2 1.371 m / 109.2 deg, S2 0.208 / 146.2, N2 0.305 / 76.7,
+K1 0.143 / 205.6, O1 0.116 / 187.1. Another coast uses its own gauge's constants in the tide_* properties.
+
+Checked against NOAA's own prediction for Boston (28 high and low waters in December 2026). With M2 + S2 only, the
+turns were 25 min rms and the heights 0.27 m rms. N2 brings in the perigee springs (NOAA's largest daily range that
+month is 4.11 m on 25 Dec, against 2.39 m at the 17 Dec neap), and K1 + O1 bring in the diurnal inequality. With
+all five the turns are 11 min rms and the heights 8 cm rms. The spring range comes out at 4.03 m. The neap range
+comes out 0.35 m low at 2.04 m, which the smaller constituents left out would close (docs/bench/water_surface/tide_test.gd).
+
+Wiring (PhysXWaterSurface3D tide_enabled, on for the generated sea):
+- The time is the active WeatherMap3D's SkyClock (get_julian_day, UT). With no clock the sea stays at its mean level.
+- The surface follows in 2 cm steps. A 1.4 m semidiurnal tide moves at most 0.2 mm/s, so at real time that is one
+  step every couple of minutes. Each step is one pass over the ripple grid, with no rebuild:
+  - The per-cell depths are the mean level's plus the tide, so the waterline, swash, shore foam band, wet sand,
+    is_wet and sample_depth all follow.
+  - The shore waves' shoaling is baked again.
+  - The solver's rest level and the material's water_level move.
+- The seabed is measured once at the mean level and kept. A remeasure or a footprint resets that copy.
+- Left out: storm surge (the weather's pressure and wind set-up), and shallow-water constituents (M4 is 0.02 m at
+  Boston).
+
+TerrainGenerator3D knobs (same day): changing sea_level, river_runoff or river_month after the auto generation built
+its water now generates the ground again and rebuilds the water, once per frame at most. The coast follows the sea
+level, and the channels are cut to the flows.

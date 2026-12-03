@@ -1,0 +1,41 @@
+[gd_scene format=3]
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_s1"]
+size = Vector2(200, 200)
+
+[sub_resource type="BoxMesh" id="BoxMesh_s1"]
+size = Vector3(4, 4, 4)
+
+[sub_resource type="Environment" id="Environment_s1"]
+background_mode = 1
+background_color = Color(0.45, 0.6, 0.8, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.5, 0.55, 0.6, 1)
+
+[node name="ShotTest" type="Node3D"]
+
+[node name="Ground" type="MeshInstance3D" parent="."]
+mesh = SubResource("PlaneMesh_s1")
+
+[node name="Box" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0)
+mesh = SubResource("BoxMesh_s1")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.5, 0.866, 0, -0.866, 0.5, 0, 10, 0)
+
+[node name="Env" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_s1")
+
+[node name="Camera" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 12)
+
+[node name="Player" type="AnimationPlayer" parent="."]
+
+[node name="Shots" type="ShotList" parent="."]
+player = NodePath("../Player")
+camera = NodePath("../Camera")
+fps = 12
+resolution = Vector2i(320, 180)
+warmup_frames = 4
+spp = 1

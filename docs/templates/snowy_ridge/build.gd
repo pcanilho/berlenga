@@ -68,6 +68,8 @@ func _init() -> void:
 	terrain.base_uplift = 0.6
 	terrain.outlet_edges = TerrainGenerator3D.OUTLET_POSITIVE_Z
 	terrain.dunes_enabled = false
+	# Frozen ground: no rivers or lakes built on load (the winter holds its water as snow).
+	terrain.water_on_ready = false
 	terrain.climate_recipe = climate
 	_own(root, terrain)
 	var ridge := TerrainGuide3D.new()
@@ -141,9 +143,9 @@ func _init() -> void:
 	cam.name = "Hero"
 	cam.fov = 60.0
 	cam.far = 20000.0
-	cam.position = Vector3(-200, 400, 300)
+	cam.position = Vector3(-300, 492, -300)
 	_own(root, cam)
-	cam.look_at_from_position(cam.position, Vector3(100, 450, -200))
+	cam.look_at_from_position(cam.position, Vector3(300, 500, -360))
 
 	var ps := PackedScene.new()
 	var err := ps.pack(root)

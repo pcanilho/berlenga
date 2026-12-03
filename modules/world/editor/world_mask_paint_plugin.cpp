@@ -194,7 +194,16 @@ Rect2i WorldMaskPaintPlugin::apply_dab(const Ref<Image> &p_image, int p_channel,
 	return Rect2i(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
 }
 
+WorldMaskPaintPlugin *WorldMaskPaintPlugin::singleton = nullptr;
+
+WorldMaskPaintPlugin::~WorldMaskPaintPlugin() {
+	if (singleton == this) {
+		singleton = nullptr;
+	}
+}
+
 WorldMaskPaintPlugin::WorldMaskPaintPlugin() {
+	singleton = this;
 	toolbar = memnew(HBoxContainer);
 	toolbar->hide();
 	toolbar->add_child(memnew(VSeparator));
@@ -743,8 +752,30 @@ void WorldMaskPaintPlugin::save_external_data() {
 }
 
 EditorPlugin::AfterGUIInput WorldMaskPaintPlugin::forward_3d_gui_input(Camera3D *p_camera, const Ref<InputEvent> &p_event) {
-	if (!node || !paint_button->is_pressed() || image.is_null()) {
+	if (!is_painting()) {
 		return EditorPlugin::AFTER_GUI_INPUT_PASS;
+	}
+	// Mouse events reach the ground under the cursor; keys need no point.
+	Vector3 hit;
+	bool has_hit = false;
+	const Ref<InputEventMouse> m = p_event;
+	if (m.is_valid() && (Ref<InputEventMouseButton>(p_event).is_valid() || stroking)) {
+		has_hit = _ground_hit(p_camera, m->get_position(), hit); // not on every hover: the march costs
+	}
+	return paint_event(p_event, has_hit, hit) ? EditorPlugin::AFTER_GUI_INPUT_STOP : EditorPlugin::AFTER_GUI_INPUT_PASS;
+}
+
+bool WorldMaskPaintPlugin::is_painting() const {
+	return node && paint_button->is_pressed() && image.is_valid();
+}
+
+float WorldMaskPaintPlugin::get_brush_radius() const {
+	return float(radius_spin->get_value());
+}
+
+bool WorldMaskPaintPlugin::paint_event(const Ref<InputEvent> &p_event, bool p_has_hit, const Vector3 &p_hit) {
+	if (!is_painting()) {
+		return false;
 	}
 	auto op_for = [&](const Ref<InputEventWithModifiers> &p_mods) {
 		return p_mods->is_shift_pressed() ? OP_SMOOTH : Operation(operation_option->get_selected_id());
@@ -754,28 +785,27 @@ EditorPlugin::AfterGUIInput WorldMaskPaintPlugin::forward_3d_gui_input(Camera3D 
 		const Key k = key->get_keycode();
 		if (k == Key::ESCAPE && stroking) {
 			_cancel_stroke();
-			return EditorPlugin::AFTER_GUI_INPUT_STOP;
+			return true;
 		}
 		if ((k == Key::BRACKETLEFT || k == Key::BRACKETRIGHT) && !key->is_command_or_control_pressed()) {
 			const double r = radius_spin->get_value() * (k == Key::BRACKETRIGHT ? 1.25 : 0.8);
 			radius_spin->set_value(CLAMP(r, radius_spin->get_min(), radius_spin->get_max()));
-			return EditorPlugin::AFTER_GUI_INPUT_STOP;
+			return true;
 		}
-		return EditorPlugin::AFTER_GUI_INPUT_PASS;
+		return false;
 	}
 	Ref<InputEventMouseButton> mb = p_event;
 	if (mb.is_valid() && mb->get_button_index() == MouseButton::RIGHT && mb->is_pressed() && stroking) {
 		_cancel_stroke();
-		return EditorPlugin::AFTER_GUI_INPUT_STOP;
+		return true;
 	}
 	if (mb.is_valid() && mb->get_button_index() == MouseButton::LEFT) {
 		if (mb->is_pressed()) {
-			Vector3 hit;
 			if (mb->is_alt_pressed()) {
-				if (_ground_hit(p_camera, mb->get_position(), hit)) {
-					_pick(hit);
+				if (p_has_hit) {
+					_pick(p_hit);
 				}
-				return EditorPlugin::AFTER_GUI_INPUT_STOP;
+				return true;
 			}
 			stroking = true;
 			stroke_before = image->duplicate();
@@ -783,8 +813,8 @@ EditorPlugin::AfterGUIInput WorldMaskPaintPlugin::forward_3d_gui_input(Camera3D 
 			live_rect = Rect2i();
 			live_usec = 0;
 			live_stored = false;
-			if (_ground_hit(p_camera, mb->get_position(), hit)) {
-				_dab(hit, op_for(mb), mb->is_command_or_control_pressed());
+			if (p_has_hit) {
+				_dab(p_hit, op_for(mb), mb->is_command_or_control_pressed());
 			}
 		} else if (stroking) {
 			stroking = false;
@@ -792,15 +822,14 @@ EditorPlugin::AfterGUIInput WorldMaskPaintPlugin::forward_3d_gui_input(Camera3D 
 			live_stored = false;
 			_commit(TTR("Paint Mask"));
 		}
-		return EditorPlugin::AFTER_GUI_INPUT_STOP;
+		return true;
 	}
 	Ref<InputEventMouseMotion> mm = p_event;
 	if (mm.is_valid() && stroking) {
-		Vector3 hit;
-		if (_ground_hit(p_camera, mm->get_position(), hit)) {
-			_dab(hit, op_for(mm), mm->is_command_or_control_pressed());
+		if (p_has_hit) {
+			_dab(p_hit, op_for(mm), mm->is_command_or_control_pressed());
 		}
-		return EditorPlugin::AFTER_GUI_INPUT_STOP;
+		return true;
 	}
-	return EditorPlugin::AFTER_GUI_INPUT_PASS;
+	return false;
 }
