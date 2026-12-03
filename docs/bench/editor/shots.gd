@@ -369,7 +369,10 @@ func _run(shot: String) -> void:
 			while not view.get_base_rect().has_area() and Time.get_ticks_msec() - t0 < 120000:
 				await _wait(0.5)
 			print("MAP composed: ", view.get_base_rect(), " in %d ms, view %s" % [Time.get_ticks_msec() - t0, view.size])
-			veg.density_mask_rect = Rect2(-300.0, -300.0, 600.0, 600.0) # the brush paints a new map over it
+			veg.density_mask_rect = Rect2(-300.0, -300.0, 600.0, 600.0)
+			var full := Image.create(300, 300, false, Image.FORMAT_RGBA8)
+			full.fill(Color(1, 1, 1, 1))
+			veg.density_mask = ImageTexture.create_from_image(full) # full density: the stroke clears a strip
 			_select(veg)
 			await _wait(0.5)
 			_find("Button", "Paint Mask").button_pressed = true
