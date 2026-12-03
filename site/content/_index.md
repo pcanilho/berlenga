@@ -11,7 +11,7 @@ description: "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstructio
 <div class="h-btns"><a class="btn primary" href="getting-started/#download" data-dl-hero>Download</a><a class="btn" href="getting-started/">Getting started</a><a class="btn" href="https://github.com/pcanilho/berlenga">Source</a></div>
 </section>
 
-<figure class="h-reel"><video autoplay muted loop playsinline preload="auto" poster="media/home-loop.jpg" aria-label="A mountain range above a valley of grassland and trees, with clouds drifting over it"><source src="media/home-loop.mp4" type="video/mp4"></video><figcaption>A generated valley under a moving sky. Raster.</figcaption></figure>
+<figure class="h-reel">{{< pic "media/shore-surf.jpg" "Breaking waves open into torn lace foam over sand ripples in the shallows" "(max-width: 1160px) 100vw, 1120px" "eager" >}}<figcaption>Surf over sand ripples. Raw renderer output, no denoiser.</figcaption></figure>
 
 <dl class="h-facts">
 <div><dt>Based on</dt><dd>Godot 4.8-dev and <a href="https://github.com/NVIDIA-RTX/godot">NVIDIA-RTX/godot</a></dd></div>
