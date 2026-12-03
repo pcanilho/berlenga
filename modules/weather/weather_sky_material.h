@@ -54,6 +54,7 @@ private:
 	AtmosphereModel atmosphere_model = ATMOSPHERE_SCATTERING;
 	RID cloud_shadow_map; // the last one given, so a moving corner does not rebind the texture
 	RID cloud_light_grid; // likewise
+	RID cloud_light_grid_prev; // the bake fading out
 	RID cloud_wave_field; // likewise
 	RID cloud_lake_field; // likewise
 	void _update_shader();
@@ -97,6 +98,8 @@ public:
 	// The clouds' light grid (WeatherMap3D): optical depth toward the sun past 64 m, a box p_size across from
 	// p_corner (world x, z), p_y0 to p_y1 high. A null grid turns it off (the sky marches toward the sun itself).
 	void set_cloud_light_grid(const Ref<Texture3D> &p_grid, const Vector2 &p_corner, float p_size, float p_y0, float p_y1);
+	// The bake before the grid's last, still fading out with weight p_weight (null or 0: none).
+	void set_cloud_light_grid_prev(const Ref<Texture3D> &p_grid, const Vector2 &p_corner, float p_size, float p_weight);
 	// The mountain waves' displacement at four heights (WeatherMountainWaves), over the square at p_corner.
 	void set_cloud_wave_field(const Ref<Texture2D> &p_field, const Vector2 &p_corner, float p_size, int p_texels);
 	void set_cloud_lake_field(const Ref<Texture2D> &p_field, const Vector2 &p_corner, float p_size, int p_texels);

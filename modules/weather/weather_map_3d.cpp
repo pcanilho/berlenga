@@ -1880,6 +1880,7 @@ void WeatherMap3D::_notification(int p_what) {
 			}
 			_apply_sky_shadow();
 			light_grid_timer += dt;
+			light_grid_fade = MAX(light_grid_fade - float(dt) / kLightGridFade, 0.0f);
 			if (light_grid_task != WorkerThreadPool::INVALID_TASK_ID) {
 				_step_light_grid_bake();
 			} else if (light_grid_timer >= 4.0 * cloud_shadow_interval) {
@@ -5078,11 +5079,28 @@ void WeatherMap3D::_build_light_grid_texture() {
 		levels.push_back(Image::create_from_data(n, n, false, Image::FORMAT_RGF, bytes));
 	}
 	if (light_grid_texture.is_null() || light_grid_y0 != lb.y0 || light_grid_y1 != lb.y1) {
-		// A new texture whenever the box's height changes too, so the sky never reads one level against another's.
+		// A new texture whenever the box's height changes too, so the sky never reads one level against another's
+		// (and no fade from the old one, whose levels differ).
 		light_grid_texture.instantiate();
 		light_grid_texture->create(Image::FORMAT_RGF, n, n, kLightGridLevels, false, levels);
+		light_grid_prev_texture.unref();
+		light_grid_fade = 0.0f;
 	} else {
-		light_grid_texture->update(levels);
+		// The new bake fades in over the old one instead of replacing it at once: swapped in one frame, the clouds'
+		// shaded sides lit up or darkened in that frame wherever the clouds had changed since the old bake (a
+		// visible click in a home-page loop, 3 Dec 2026). The new bake goes into the texture the fade before used.
+		Ref<ImageTexture3D> next = light_grid_prev_texture;
+		if (next.is_null()) {
+			next.instantiate();
+			next->create(Image::FORMAT_RGF, n, n, kLightGridLevels, false, levels);
+		} else {
+			next->update(levels);
+		}
+		light_grid_prev_texture = light_grid_texture;
+		light_grid_prev_corner = light_grid_corner;
+		light_grid_prev_drift = light_grid_drift;
+		light_grid_texture = next;
+		light_grid_fade = 1.0f;
 	}
 	light_grid_corner = lb.corner;
 	light_grid_drift = lb.state.drift;
@@ -5229,6 +5247,7 @@ void WeatherMap3D::_apply_light_grid() {
 	}
 	// Between bakes the grid slides with the clouds.
 	sky_material->set_cloud_light_grid(light_grid_texture, light_grid_corner + (cloud_drift - light_grid_drift), kLightGridExtent, light_grid_y0, light_grid_y1);
+	sky_material->set_cloud_light_grid_prev(light_grid_fade > 0.0f ? Ref<Texture3D>(light_grid_prev_texture) : Ref<Texture3D>(), light_grid_prev_corner + (cloud_drift - light_grid_prev_drift), kLightGridExtent, light_grid_fade);
 	if (cloud_sky_texture.is_valid() && publish_shader_globals) {
 		const Vector2 corner = light_grid_corner + (cloud_drift - light_grid_drift);
 		_set_global("weather_cloud_sky_map", cloud_sky_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);

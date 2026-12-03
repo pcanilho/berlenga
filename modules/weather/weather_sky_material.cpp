@@ -91,6 +91,11 @@ uniform sampler3D cloud_light_grid : filter_linear, repeat_disable;
 uniform vec4 cloud_light_grid_box = vec4(0.0);
 uniform vec2 cloud_light_grid_y = vec2(0.0, 1.0);
 uniform bool cloud_light_grid_enabled = true;
+// The bake before, faded out over a second after each new bake is swapped in (as probe updates are blended in over
+// frames): swapped at once, every cloud's shaded side lit up or darkened in one frame. Box: corner x, corner z, size,
+// the old bake's weight (0 once faded). Same levels as the new one (WeatherMap3D skips the fade when they differ).
+uniform sampler3D cloud_light_grid_prev : filter_linear, repeat_disable;
+uniform vec4 cloud_light_grid_prev_box = vec4(0.0);
 // Scale on the light the sunlit clouds bounce onto their neighbours (from the light grid; 0: none).
 uniform float cloud_bounce : hint_range(0, 4) = 1.0;
 // Clouds fade into the atmosphere from half this distance (m).
@@ -305,6 +310,37 @@ vec3 town_light_at(vec3 p, out vec3 r_dir) {
 	return sum;
 }
 
+// The light grid at world xz and level coordinate z: optical depth toward the sun (r) and bounce (g), the bake
+// before blended in while it fades out.
+vec2 light_grid_read(vec2 xz, float z) {
+	vec2 v = textureLod(cloud_light_grid, vec3(clamp((xz - cloud_light_grid_box.xy) / cloud_light_grid_box.z, vec2(0.0), vec2(1.0)), z), 0.0).rg;
+	if (cloud_light_grid_prev_box.w > 0.0) {
+		vec2 uv = (xz - cloud_light_grid_prev_box.xy) / cloud_light_grid_prev_box.z;
+		if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
+			v = mix(v, textureLod(cloud_light_grid_prev, vec3(uv, z), 0.0).rg, cloud_light_grid_prev_box.w);
+		}
+	}
+	return v;
+}
+
+// Optical depth toward the sun from p, marched on from d (steps doubling from p_step) to the top of the cumulus
+// layer: past the light grid's box, where the grid's column is not there to read. The coarse march alone stopped
+// some 2 km along the path, short of a big cloud's top behind its base, so far bases came out lighter than near
+// ones, with a line where the box ended (a home-page loop, 3 Dec 2026).
+float light_march_to_top(vec3 p, vec3 sun_dir, float d, float p_step) {
+	float d_top = (cloud_top_max - p.y) / max(sun_dir.y, 0.02);
+	float tau = 0.0;
+	float step_l = p_step;
+	for (int k = 0; k < 8 && d < d_top; k++) {
+		float s = min(step_l, d_top - d);
+		vec3 lp = p + sun_dir * (d + 0.5 * s);
+		tau += wc_extinction(lp, wc_cover_type(lp.xz), false, s) * s;
+		d += s;
+		step_l *= 2.0;
+	}
+	return tau;
+}
+
 // Clouds along rd from the camera: radiance (rgb) and transmittance (a).
 // p_pixel: the angle (rad) one pixel spans. The noise is read at the pixel's footprint, t * p_pixel,
 // not at the march step: at grazing angles a step is hundreds of metres, and the shape noise read
@@ -448,6 +484,10 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		vec3 gp = p + sun_dir * grid_d;
 		vec3 grid_uvw = vec3((gp.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (gp.z - cloud_light_grid_box.y) / cloud_light_grid_box.z, (gp.y - cloud_light_grid_y.x) / (cloud_light_grid_y.y - cloud_light_grid_y.x));
 		bool grid = cloud_light_grid_enabled && cloud_light_grid_box.w > 0.5 && all(greaterThanEqual(grid_uvw, vec3(0.0))) && all(lessThanEqual(grid_uvw.xy, vec2(1.0)));
+		// Over the box's outer tenth the grid hands over to the march to the layer's top that stands in for it past
+		// the box, so no line rings the camera there.
+		vec2 grid_e = abs(grid_uvw.xy * 2.0 - 1.0);
+		float far_w = grid ? smoothstep(0.8, 1.0, max(grid_e.x, grid_e.y)) : 1.0;
 		if (grid) {
 			coarse = 6;
 			if (!near_detailed) {
@@ -482,13 +522,15 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			vec3 mp = p + sun_dir * (grid_d + 0.5 * k_l);
 			float tau_b = tau + wc_extinction(mp, wc_cover_type(mp.xz), false, k_l) * k_l;
 			vec3 gp_b = gp + sun_dir * k_l;
-			vec2 uv_b = vec2((gp_b.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (gp_b.z - cloud_light_grid_box.y) / cloud_light_grid_box.z);
 			float z_b = grid_z + grid_dy / (cloud_light_grid_y.y - cloud_light_grid_y.x);
 			if (z_b < 1.0) {
-				tau_b += textureLod(cloud_light_grid, vec3(clamp(uv_b, vec2(0.0), vec2(1.0)), z_b), 0.0).r;
+				tau_b += light_grid_read(gp_b.xz, z_b).r;
 			}
-			float tau_a = tau + (grid_z < 1.0 ? textureLod(cloud_light_grid, vec3(grid_uvw.xy, grid_z), 0.0).r : 0.0);
-			tau = mix(tau_b, tau_a, ceil(grid_f) - grid_f);
+			float tau_a = tau + (grid_z < 1.0 ? light_grid_read(gp.xz, grid_z).r : 0.0);
+			float tau_grid = mix(tau_b, tau_a, ceil(grid_f) - grid_f);
+			tau = far_w > 0.0 ? mix(tau_grid, tau + light_march_to_top(p, sun_dir, d, max(step_l, 64.0)), far_w) : tau_grid;
+		} else if (cloud_light_grid_enabled) {
+			tau += light_march_to_top(p, sun_dir, d, step_l);
 		}
 		// Multiple scattering by Wrenninge's octaves: scattering, extinction and phase eccentricity
 		// each halved per octave.
@@ -554,7 +596,9 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		vec3 bp = p - vec3(cloud_light_grid_box.x, cloud_light_grid_y.x, cloud_light_grid_box.y);
 		vec3 b_uvw = vec3(bp.x / cloud_light_grid_box.z, bp.z / cloud_light_grid_box.z, bp.y / (cloud_light_grid_y.y - cloud_light_grid_y.x));
 		if (cloud_bounce > 0.0 && cloud_light_grid_enabled && cloud_light_grid_box.w > 0.5 && all(greaterThanEqual(b_uvw, vec3(0.0))) && all(lessThanEqual(b_uvw, vec3(1.0)))) {
-			light += sun_radiance * (cloud_bounce * 0.7 * textureLod(cloud_light_grid, b_uvw, 0.0).g * (2.0 / (4.0 * PI))) * mix(0.5, 1.0, sqrt(1.0 - profile));
+			// Faded out over the box's outer tenth, as the sun's path hands over to the march there.
+			vec2 be = abs(b_uvw.xy * 2.0 - 1.0);
+			light += sun_radiance * (cloud_bounce * 0.7 * light_grid_read(p.xz, b_uvw.z).g * (2.0 / (4.0 * PI))) * mix(0.5, 1.0, sqrt(1.0 - profile)) * (1.0 - smoothstep(0.8, 1.0, max(be.x, be.y)));
 		}
 		// Point lights in the clouds (WeatherMap3D.add_cloud_light; Sunshine Clouds 2 lights its clouds with point
 		// lights the same way, Bonkahe 2025): fires, a town's glow, flares lighting the cloud from below. Each within
@@ -2743,6 +2787,17 @@ void WeatherSkyMaterial::set_cloud_light_grid(const Ref<Texture3D> &p_grid, cons
 	}
 	rs->material_set_param(m, "cloud_light_grid_box", Vector4(p_corner.x, p_corner.y, MAX(p_size, 1.0f), grid.is_valid() ? 1.0f : 0.0f));
 	rs->material_set_param(m, "cloud_light_grid_y", Vector2(p_y0, MAX(p_y1, p_y0 + 1.0f)));
+}
+
+void WeatherSkyMaterial::set_cloud_light_grid_prev(const Ref<Texture3D> &p_grid, const Vector2 &p_corner, float p_size, float p_weight) {
+	RenderingServer *rs = RS::get_singleton();
+	const RID m = get_rid();
+	const RID grid = p_grid.is_valid() && p_weight > 0.0f ? p_grid->get_rid() : RID();
+	if (grid != cloud_light_grid_prev) {
+		rs->material_set_param(m, "cloud_light_grid_prev", grid.is_valid() ? Variant(grid) : Variant());
+		cloud_light_grid_prev = grid;
+	}
+	rs->material_set_param(m, "cloud_light_grid_prev_box", Vector4(p_corner.x, p_corner.y, MAX(p_size, 1.0f), grid.is_valid() ? CLAMP(p_weight, 0.0f, 1.0f) : 0.0f));
 }
 
 void WeatherSkyMaterial::set_cloud_wave_field(const Ref<Texture2D> &p_field, const Vector2 &p_corner, float p_size, int p_texels) {
