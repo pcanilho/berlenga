@@ -85,9 +85,13 @@ func _init() -> void:
 	valley.curve = vc
 	_own(terrain, valley)
 
+	# Ground layers by slope (soil and sward on the floor and lower slopes, rock past 40-50 degrees) rather than by
+	# the generator's geology, which reads this young, steep valley as thin-soiled rock almost everywhere.
+	var ground_mat := TerrainMaterial3D.new()
+	ground_mat.geology_enabled = false
 	var ground := Landscape3D.new()
 	ground.name = "Ground"
-	ground.material = TerrainMaterial3D.new()
+	ground.material = ground_mat
 	_own(root, ground)
 	ground.source = NodePath("../Terrain")
 
@@ -100,7 +104,21 @@ func _init() -> void:
 	data.height_source = NodePath("../Terrain")
 	data.geology_source = NodePath("../Terrain")
 
-	# The bank plants: a riparian stand (alder, willow) and the stream-bank herbs, grown from their makers on load.
+	# The sward on the valley floor and lower slopes: blades near the camera, a baked far shell and a ground tint
+	# so it still reads as grass from far off.
+	var grass_rules := PlantSpecies.new()
+	grass_rules.slope_range = Vector2(0, 35)
+	var grass := GrassField3D.new()
+	grass.name = "Grass"
+	grass.rules = grass_rules
+	grass.ground_tint_enabled = true
+	grass.far_shell = true
+	grass.far_shell_range = 500.0
+	grass.far_bake = true
+	_own(root, grass)
+	grass.data_map = NodePath("../DataMap")
+
+	# The bank plants: alder carr and floodplain willows along the river and the stream-bank herbs, grown from their makers on load.
 	var plants := VegetationField3D.new()
 	plants.name = "BankPlants"
 	plants.populate_on_ready = false
@@ -112,9 +130,9 @@ func _init() -> void:
 	cam.name = "Hero"
 	cam.fov = 60.0
 	cam.far = 20000.0
-	cam.position = Vector3(-70, 20, 340)
+	cam.position = Vector3(-100, 117, 600)
 	_own(root, cam)
-	cam.look_at_from_position(cam.position, Vector3(30, 95, -400))
+	cam.look_at_from_position(cam.position, Vector3(0, 80, -160))
 
 	var ps := PackedScene.new()
 	var err := ps.pack(root)

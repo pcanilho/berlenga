@@ -354,6 +354,7 @@ bool TerrainGenerator3D::generate() {
 			ERR_FAIL_V_MSG(false, vformat("TerrainGenerator3D: base_height_map \"%s\": %s.", base_height_map, err));
 		}
 	}
+	import_pixel = imported ? MAX(size.x / MAX(imported_grid.width - 1, 1), size.y / MAX(imported_grid.height - 1, 1)) : 0.0;
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	// A parent's nests read this world: they leave it now and come back when they are made again on it.
 	_nest_detach_all();
@@ -843,7 +844,9 @@ bool TerrainGenerator3D::generate() {
 		const double lo = double(base_height_range.x), hi = double(base_height_range.y);
 		for (int z = 0; z < ny; z++) {
 			for (int x = 0; x < nx; x++) {
-				const double v = TerrainHeightImport::sample(imported_grid, nx > 1 ? double(x) / (nx - 1) : 0.0, ny > 1 ? double(z) / (ny - 1) : 0.0);
+				// By the node's place in the rectangle: the grid's last node can fall short of the far edge (size not a
+				// multiple of the cell), and stretching the map over the nodes shifted it by up to a cell there.
+				const double v = TerrainHeightImport::sample(imported_grid, double(x) * cell_size / MAX(double(size.x), 1e-6), double(z) * cell_size / MAX(double(size.y), 1e-6));
 				const int i = z * nx + x;
 				h[i] = lo + v * (hi - lo) - double(height_offset);
 				sed[i] = 0.0;
@@ -1244,7 +1247,11 @@ bool TerrainGenerator3D::generate() {
 		scree_cover.resize(n);
 		for (int i = 0; i < n; i++) {
 			scree_cover[i] = float(MAX(top[i] - h[i], 0.0)); // for the ground material: scree, not soil
-			h[i] = top[i];
+			// An imported map already holds its talus cones (measured relief): the scree is only the ground's cover
+			// there. Laid on again it stood up to 12 m proud of the map in lumps and steps on every wall.
+			if (!imported) {
+				h[i] = top[i];
+			}
 		}
 	};
 	// Meanders: on the flat alluvial floors the main rivers bend and migrate for meander_age years (Howard and Knutson
@@ -3329,6 +3336,19 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 	ep.seed = uint32_t(seed) * 0x2545F491u + 1u;
 	ep.wavelength = detail_wavelength;
 	ep.octaves = detail_octaves;
+	// An imported map is measured relief: it already holds its gullies and spurs at every wavelength down to its
+	// Nyquist limit (two of its pixels, or two grid cells if those are coarser). The filter adds only the octaves
+	// finer than that (band-limited amplification), as a DEM super-resolution adds only what the survey could not
+	// resolve; its coarser octaves cut a second set of gullies into slopes that had their own, a comb of parallel
+	// ribs some 20 m apart on every wall of an imported range.
+	const real_t import_band = _import_band();
+	while (import_band > 0.0 && ep.octaves > 0 && ep.wavelength >= import_band * 0.999) {
+		ep.wavelength *= 0.5;
+		ep.octaves--;
+	}
+	if (ep.octaves <= 0) {
+		return base;
+	}
 	ep.depth = detail_depth;
 	ep.detail = detail_reach;
 	ep.gully_weight = detail_gully_weight;
@@ -3387,14 +3407,14 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 		if (w > 0.0 && rock > 0.0) {
 			// Only on rocky crests: a soil-mantled ridge stays rounded (a low foreground ridge grew a row of 15 m
 			// cones). Scaled by the crest's rocky share, from its flanks' steepness (_crest_raw).
-			const double amp = rock * double(detail_crest) * 2.0 * detail_depth / MAX(double(detail_gully_weight), 1e-3) * detail_wavelength;
+			const double amp = rock * double(detail_crest) * 2.0 * detail_depth / MAX(double(detail_gully_weight), 1e-3) * ep.wavelength;
 			// No octave finer than 8 m: a pinnacle a few metres across is all a 1 m grid holds (finer ones drew
 			// one-sample spikes along the crests).
-			const int crest_oct = MAX(1, MIN(MAX(detail_octaves, 1) + 2, 1 + int(Math::floor(TerrainDMath::log2(MAX(detail_wavelength * 2.0 / 8.0, 1.0))))));
+			const int crest_oct = MAX(1, MIN(MAX(ep.octaves, 1) + 2, 1 + int(Math::floor(TerrainDMath::log2(MAX(ep.wavelength * 2.0 / 8.0, 1.0))))));
 			// About its mean (0.36): the noise is 0.07 to 0.5, so as it was it raised the whole crest band by some
 			// 15 m, and on a pointed summit, where that band is the last few metres round the top, the raise stood
 			// as a needle spire. Centred, it only breaks the crest line into pinnacles and cols.
-			off += w * amp * (TerrainErosionFilter::crest_noise(ep.seed ^ 0x5bd1e995u, p_x, p_z, detail_wavelength * 2.0, crest_oct) - 0.36);
+			off += w * amp * (TerrainErosionFilter::crest_noise(ep.seed ^ 0x5bd1e995u, p_x, p_z, ep.wavelength * 2.0, crest_oct) - 0.36);
 		}
 	}
 	// Not under water (the seabed and lake beds stay smooth), and never down to the outlets: land the filter cuts
@@ -5567,6 +5587,67 @@ void TerrainGenerator3D::_erode_tile_raw(int p_tx, int p_tz, LocalVector<float> 
 		memcpy(packed.data() + n, flow.data(), sizeof(float) * n);
 		memcpy(packed.data() + 2 * n, dep.data(), sizeof(float) * n);
 		WorldCache::store("erosion", name, reinterpret_cast<const uint8_t *>(packed.data()), sizeof(float) * packed.size());
+	}
+	// On an imported map the droplets add only what the map cannot hold (see _ground_detail): their cut less its
+	// average over a box one import band wide (twice, near Gaussian), so the measured relief keeps its own gullies.
+	// And no more of it than the relief's own spectrum carries on: topography is close to a fractal with profile power
+	// falling as wavenumber^-2 (Turcotte 1997, Fractals and Chaos in Geology and Geophysics, ch. 7), so each octave's
+	// amplitude is 1/sqrt(2) of the next coarser one's and all the octaves under the band together come to about the
+	// map's own amplitude in the octave just above it. The droplets on a 2 m grid cut rills metres deep into every
+	// wall of an imported range (2.5 m rms against the map's 0.9 m in the octave above): a comb of parallel ribs.
+	const real_t import_band = gen->_import_band();
+	if (import_band > 0.0) {
+		// Box radius one band (a box two bands wide, twice): it holds the band's own wavelength back, so what is left
+		// is the finer part.
+		const int rad = int(Math::round(import_band / gen->tile_cell));
+		if (rad >= 2) {
+			auto blur = [&](const std::vector<float> &p_src, int p_rad) {
+				std::vector<float> low = p_src, tmp(n);
+				for (int pass = 0; pass < 2; pass++) {
+					for (int z = 0; z < hp.ny; z++) {
+						for (int x = 0; x < hp.nx; x++) {
+							double s = 0.0;
+							int c = 0;
+							for (int k = MAX(x - p_rad, 0); k <= MIN(x + p_rad, hp.nx - 1); k++, c++) {
+								s += low[z * hp.nx + k];
+							}
+							tmp[z * hp.nx + x] = float(s / c);
+						}
+					}
+					for (int z = 0; z < hp.ny; z++) {
+						for (int x = 0; x < hp.nx; x++) {
+							double s = 0.0;
+							int c = 0;
+							for (int k = MAX(z - p_rad, 0); k <= MIN(z + p_rad, hp.ny - 1); k++, c++) {
+								s += tmp[k * hp.nx + x];
+							}
+							low[z * hp.nx + x] = float(s / c);
+						}
+					}
+				}
+				return low;
+			};
+			std::vector<float> d(n);
+			for (int i = 0; i < n; i++) {
+				d[i] = out[i] - in[i];
+			}
+			const std::vector<float> d_low = blur(d, rad);
+			const std::vector<float> in_1 = blur(in, rad / 2);
+			const std::vector<float> in_2 = blur(in, rad);
+			// Both energies over a neighbourhood a few bands across, so a quiet slope beside a rough one keeps its own.
+			std::vector<float> cut2(n), map2(n);
+			for (int i = 0; i < n; i++) {
+				d[i] -= d_low[i];
+				cut2[i] = d[i] * d[i];
+				map2[i] = (in_1[i] - in_2[i]) * (in_1[i] - in_2[i]);
+			}
+			cut2 = blur(cut2, 2 * rad);
+			map2 = blur(map2, 2 * rad);
+			for (int i = 0; i < n; i++) {
+				const double k = cut2[i] > 1e-12f ? MIN(1.0, Math::sqrt(double(map2[i]) / double(cut2[i]))) : 1.0;
+				out[i] = in[i] + float(k * d[i]);
+			}
+		}
 	}
 	LocalVector<float> &r = r_out;
 	r.resize(n * 4);
@@ -10890,6 +10971,7 @@ Array TerrainGenerator3D::_rivers(real_t p_min_area, bool p_cells, bool p_karst)
 		points.resize(sm);
 		widths.resize(sm);
 		areas.resize(sm);
+		real_t last_y = Math::NaN; // a NaN point (ground read past the map) breaks every curve sampler: the last good height
 		for (int k = 0; k < sm; k++) {
 			const real_t a = river_area[scell[k]];
 			Vector3 p = spts[k];
@@ -10903,6 +10985,11 @@ Array TerrainGenerator3D::_rivers(real_t p_min_area, bool p_cells, bool p_karst)
 				const real_t level = b == 1 ? real_t(result_min) : lake_info[b - 2].level;
 				p.y = k == sm - 1 ? level : MAX(p.y, level);
 			}
+			if (!Math::is_finite(p.y)) {
+				const real_t g = _sample(heights, p.x, p.z);
+				p.y = Math::is_finite(g) ? g : (Math::is_finite(last_y) ? last_y : real_t(result_min));
+			}
+			last_y = p.y;
 			points.set(k, p);
 			areas.set(k, a);
 			widths.set(k, river_width_coefficient * Math::sqrt(_flow(scell[k], river_month)));
