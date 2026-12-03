@@ -10926,7 +10926,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("stir_water", "position", "radius", "mass"), &GroundSurface3D::stir_water);
 	ClassDB::bind_method(D_METHOD("get_water_mud_at", "position"), &GroundSurface3D::get_water_mud_at);
 	ClassDB::bind_method(D_METHOD("get_regrown_at", "position"), &GroundSurface3D::get_regrown_at);
-	ClassDB::bind_method(D_METHOD("track_mud", "position", "radius", "depth", "wet", "print"), &GroundSurface3D::track_mud, DEFVAL(1.0f), DEFVAL(Vector4()));
+	ClassDB::bind_method(D_METHOD("track_mud", "position", "radius", "depth", "wet", "print"), &GroundSurface3D::track_mud); // No defaults: godot-rust cannot emit a Vector4 default.
 	ClassDB::bind_method(D_METHOD("set_clods", "enabled"), &GroundSurface3D::set_clods);
 	ClassDB::bind_method(D_METHOD("is_clods"), &GroundSurface3D::is_clods);
 	ClassDB::bind_method(D_METHOD("get_clods_node"), &GroundSurface3D::get_clods_node);

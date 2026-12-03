@@ -11,7 +11,7 @@
 	<methods>
 		<method name="get_capability">
 			<return type="bool" />
-			<param index="0" name="capability_type" type="int" enum="StreamlineCapabilityType" />
+			<param index="0" name="capability_type" type="int" enum="Streamline.StreamlineCapabilityType" />
 			<description>
 				Enumerate various capabilities related to Streamline. See [enum StreamlineCapabilityType] for types.
 			</description>
@@ -45,7 +45,7 @@
 		</method>
 		<method name="set_parameter">
 			<return type="void" />
-			<param index="0" name="parameter_type" type="int" enum="StreamlineParameterType" />
+			<param index="0" name="parameter_type" type="int" enum="Streamline.StreamlineParameterType" />
 			<param index="1" name="value" type="Variant" />
 			<description>
 				Set various parameters related to Streamline. See [enum StreamlineParameterType] for types.

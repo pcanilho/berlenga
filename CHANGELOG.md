@@ -6,6 +6,38 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-f6d9fb8a (2026-12-02)
+
+### Fixed
+- PhysXFlowEmitter3D: an emitter without a `flow` path no longer feeds a system's own grid (waterfall mist filled the rockfall dust's grid at load).
+- PhysXFlow3D: the downwind corridor leads by 1 s and the ambient wind follows the gas's own blocks, so strong wind no longer reserves empty air until the grid is full.
+- `PhysX.joint_set_slerp_drive`: `torque_limit` defaults to -1.0 (no limit) instead of infinity, which godot-rust could not generate.
+- `Streamline` enums are bound to their class, so godot-rust can generate `Streamline.set_parameter` and `get_capability`.
+- `SnowCover3D.add_mound`: `ceiling` defaults to 1e30 instead of infinity, for godot-rust.
+- `GroundSurface3D.track_mud`: `wet` and `print` have no default any more (godot-rust cannot generate a `Vector4` default); pass `1.0, Vector4()` for the old behaviour.
+
+### Added
+- Each release carries the GDExtension API files (`extension_api.json`, `gdextension_interface.h` and `.json`), so C++ (godot-cpp) and Rust (godot-rust) extensions can use Berlenga's classes.
+
+## build-af8fd885 (2026-12-02)
+
+### Added
+- PhysXDestructible3D.anchored_chunks: chunks held by the world (a ledge's chunks set into a hillside); a piece carrying one stays where it lay when the object breaks.
+- PhysXFlow3D.idle_release: an idle grid gives its memory back after a few seconds and is made again by its next emitter; get_stats() reports gpu_bytes and released.
+- PhysXFlowEmitter3D.reserve_blocks: a wind-only emitter can act on the gas without reserving blocks.
+
+### Fixed
+- Godot Physics honours PhysXDestructible3D.max_depenetration_velocity: pieces split inside their surroundings are eased out instead of thrown.
+- Rockfall and ground dust scatter with the weather's measured dust albedo: dense clouds no longer draw near black, and raster matches the path tracer.
+- Dust devils and haboobs: their dust colour is no longer darkened twice (the per-scatter ratios were read as sRGB).
+- Materials with the camera cut-out compile one shadow pipeline instead of two, so a scene's first frames compile fewer pipelines.
+
+### Changed
+- PhysXFlow3D: the downwind corridor is sized from each source's own extent, so rockfall dust no longer runs out of blocks.
+- Flow grids share their compute pipelines, so a second or remade grid starts without a stall.
+- PhysXFlow3D: a grid with no enabled emitter and no gas neither steps nor draws; clear_gas() drops all its gas.
+- PhysXRockDust3D: a plume nothing feeds is dropped once the view is beyond near_range of it.
+
 ## build-28751fe6 (2026-12-01)
 
 ### Changed

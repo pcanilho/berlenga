@@ -13,7 +13,10 @@ extends Node3D
 #   --rockfall  a rockfall's dust as PhysXRockDust3D drives it: 8 impacts 0.5 s apart down a 45 m slope (6 m along,
 #               3.5 m down each), each a 1 s burst (the first again at 17 s, after the idle grid was released: --secs=20), its own 30x8x30 m wind box over them and the weather's 4 m/s wind
 #               through the grid. Prints the most blocks and the grid's memory; PASS under max_blocks (no cut-off).
-#               --air-reserve lets the wind box reserve its blocks (as it did before 2 Dec).
+#               --air-reserve lets the wind box reserve its blocks (as it did before 2 Dec). --wind=W m/s (default 4).
+#               --falls: the grid is a system's own (an internal child) and 18 waterfall mists without a `flow` path
+#               stand 100 m apart: they must not feed it (they did, and filled it at load). FAIL if it has blocks
+#               before the first impact.
 
 var secs := 60.0
 var flow: PhysXFlow3D
@@ -40,7 +43,10 @@ func _ready() -> void:
 	flow.vorticity = 5.0
 	flow.emission_strength = 0.0
 	flow.smoke_density = 1.5
-	add_child(flow)
+	if "--falls" in OS.get_cmdline_user_args():
+		add_child(flow, false, Node.INTERNAL_MODE_FRONT) # a system's own grid, as PhysXRockDust3D makes it
+	else:
+		add_child(flow)
 	emitter = PhysXFlowEmitter3D.new()
 	emitter.radius = 0.6
 	emitter.smoke = 20.0
@@ -156,6 +162,8 @@ func _rockfall() -> void:
 	m.extent = 2048.0
 	m.resolution = 64
 	m.wind_speed = 4.0
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--wind="): m.wind_speed = float(a.substr(7))
 	m.wind_direction = Vector2(1, 0)
 	m.cloud_cover = 0.0
 	m.transition_time = 0.0
@@ -186,6 +194,24 @@ func _rockfall() -> void:
 		e.flow = e.get_path_to(flow)
 		e.position = Vector3(6.0 * i, 30.0 - 3.5 * i, 0)
 		hits.append(e)
+	var falls := "--falls" in OS.get_cmdline_user_args()
+	if falls:
+		for i in 18:
+			var fm := PhysXFlowEmitter3D.new() # as PhysXRiver3D's FallMist, before it named its grid
+			fm.shape = PhysXFlowEmitter3D.SHAPE_BOX
+			fm.size = Vector3(4, 1.2, 2)
+			fm.temperature = 0.0
+			fm.smoke = 1.0
+			add_child(fm)
+			fm.position = Vector3(100.0 * (i % 6) - 250.0, 0.6, 100.0 * (i / 6) - 100.0)
+		for i in 30:
+			await get_tree().process_frame
+		var early: Dictionary = flow.get_stats()
+		var fed := int(early.get("active_blocks", 0)) > 0
+		print("%s falls: %d blocks before the rockfall, running %s" % ["FAIL" if fed else "PASS", int(early.get("active_blocks", 0)), str(early.get("running", "?"))])
+		if fed:
+			get_tree().quit(1)
+			return
 	var most := 0
 	var most_bytes := 0
 	var frame_ms := Time.get_ticks_usec() / 1000.0
@@ -211,7 +237,8 @@ func _rockfall() -> void:
 		most = maxi(most, int(st.get("active_blocks", 0)))
 		most_bytes = maxi(most_bytes, int(st.get("gpu_bytes", 0)))
 		if f % 30 == 29:
-			print("t %2d s: %4d blocks, %d corridors, %.0f MB, running %s, idle %s" % [(f + 1) / 30, int(st.get("active_blocks", -1)), int(st.get("corridors", 0)), int(st.get("gpu_bytes", 0)) / 1048576.0, str(st.get("running", "?")), str(st.get("idle", "?"))])
+			var b: AABB = st.get("block_bounds", AABB()) # how far downwind the gas's blocks reach
+			print("t %2d s: %4d blocks, %d corridors, %.0f MB, running %s, idle %s, blocks x %.0f..%.0f m" % [(f + 1) / 30, int(st.get("active_blocks", -1)), int(st.get("corridors", 0)), int(st.get("gpu_bytes", 0)) / 1048576.0, str(st.get("running", "?")), str(st.get("idle", "?")), b.position.x, b.end.x])
 	var ok := most < flow.max_blocks
 	print("%s rockfall dust: at most %d of %d blocks, %.0f MB of Flow memory at most" % ["PASS" if ok else "FAIL", most, flow.max_blocks, most_bytes / 1048576.0])
 	get_tree().quit(0 if ok else 1)

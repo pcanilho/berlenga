@@ -121,9 +121,9 @@
 			<param index="1" name="enabled" type="bool" />
 			<param index="2" name="stiffness" type="float" default="0.0" />
 			<param index="3" name="damping" type="float" default="0.0" />
-			<param index="4" name="torque_limit" type="float" default="inf" />
+			<param index="4" name="torque_limit" type="float" default="-1.0" />
 			<description>
-				Turns the joint's SLERP drive on or off: one spring that turns body B toward the drive target's rotation (see [method joint_set_drive_target]) along the shortest path, all three angles at once, with [param stiffness] (N m per radian), [param damping] (N m s per radian) and at most [param torque_limit] (N m). It replaces a Generic6DOF joint's per-axis angular springs and motors while on, and works within the joint's angular limits; a 6DOF axis without a valid limit range is freed, as for its springs. On a hinge it drives the hinge angle: the hinge is rebuilt as a PhysX D6 joint the first time, with the same limits and motor.
+				Turns the joint's SLERP drive on or off: one spring that turns body B toward the drive target's rotation (see [method joint_set_drive_target]) along the shortest path, all three angles at once, with [param stiffness] (N m per radian), [param damping] (N m s per radian) and at most [param torque_limit] (N m; negative means no limit). It replaces a Generic6DOF joint's per-axis angular springs and motors while on, and works within the joint's angular limits; a 6DOF axis without a valid limit range is freed, as for its springs. On a hinge it drives the hinge angle: the hinge is rebuilt as a PhysX D6 joint the first time, with the same limits and motor.
 			</description>
 		</method>
 		<method name="physical_bone_get_joint" qualifiers="static">
@@ -131,6 +131,15 @@
 			<param index="0" name="bone" type="PhysicalBone3D" />
 			<description>
 				Returns the RID of the joint between [param bone] and its parent bone, for the [code]joint_*[/code] drive calls. Empty for a bone without one: the root bone, or [constant PhysicalBone3D.JOINT_TYPE_NONE]. The joint exists once the bone is in the tree; the RID stays the same, and keeps its drive settings, when the bone's joint properties change.
+			</description>
+		</method>
+		<method name="space_count_pending_statics" qualifiers="static">
+			<return type="int" />
+			<param index="0" name="space" type="RID" />
+			<param index="1" name="center" type="Vector3" />
+			<param index="2" name="radius" type="float" default="-1.0" />
+			<description>
+				Returns how many streamed static bodies are still waiting to enter [param space] within [param radius] meters (on the ground plane) of [param center], or all of them when [param radius] is negative. A region of statics larger than [code]physics/physx_3d/streaming/statics_per_step[/code] enters over several steps: those within reach of a [StreamingSource3D] that drives PhysX ([constant StreamingSource3D.SYSTEM_PHYSX]) or of the view camera go first, nearest and highest priority first, then the rest oldest first.
 			</description>
 		</method>
 	</methods>

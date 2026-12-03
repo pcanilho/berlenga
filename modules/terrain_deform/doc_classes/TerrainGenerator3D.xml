@@ -108,6 +108,12 @@
 				The simulated ground at a world position, without the detail filter. NaN outside the rectangle or before [method generate].
 			</description>
 		</method>
+		<method name="get_base_height_error" qualifiers="const">
+			<return type="String" />
+			<description>
+				Why the last [method generate] could not read [member base_height_map] (empty when it did or when none is set).
+			</description>
+		</method>
 		<method name="get_beach_at" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
@@ -896,6 +902,12 @@
 		</member>
 		<member name="base_uplift" type="float" setter="set_base_uplift" getter="get_base_uplift" default="0.1">
 			Uplift strength everywhere, 0 to 1, under the map and ranges. Low values give foothills between ranges.
+		</member>
+		<member name="base_height_map" type="String" setter="set_base_height_map" getter="get_base_height_map" default="&quot;&quot;">
+			A heightmap from an outside terrain tool (Gaea, World Machine, Houdini) used as the relief instead of the uplift and erosion run: a 16-bit PNG (read at full precision; an 8-bit one gives 256 levels, terraces on every slope), an EXR, or a square raw file, .r16 or .raw (unsigned 16-bit little-endian) or .r32 (32-bit float). Its corner pixels sit on the rectangle's corners, image rows along +Z. Everything after the run reads it as it would eroded ground: the drainage (on a Priority-Flood filled copy, so its hollows are kept), rivers and [method build_river_paths], geology and soil, scree, meanders, tile erosion, detail and the data maps. Uplift, the stream power steps, the ice ages and [member max_height] are skipped. A map that does not load leaves the last result; see [method get_base_height_error].
+		</member>
+		<member name="base_height_range" type="Vector2" setter="set_base_height_range" getter="get_base_height_range" default="Vector2(0, 1000)">
+			Heights in metres for a [member base_height_map] value of 0 (x) and of full scale (y): a value v becomes x + v (y - x). Integer maps run 0 to 1; float maps (EXR, .r32) are used as stored, so Vector2(0, 1) keeps a float map in metres. Match the tool's export height range.
 		</member>
 		<member name="beach_slope" type="float" setter="set_beach_slope" getter="get_beach_slope" default="0.03">
 			Slope of the beach face.

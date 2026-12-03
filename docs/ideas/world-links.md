@@ -28,6 +28,37 @@ copy of shared state is listed under "Private copies" until it moves onto the so
 | Contact groups | each system | `world_contact` (every physics body and wheel) read by all, plus the old `grass_trample`, `tree_touch`, `ground_deform`, `snow_deform` |
 | `WorldCaves` | rocks (RockField3D `karst`) | karst sinks and springs: `get_swallets(rect)` (position on the bed, capacity m3/s, resurgence id, lag_days), `get_resurgences(rect)` (spring pool, direction, base_flow); signal `karst_changed(rect)` (26 Nov, dd8e6009) |
 | Contracts | world | `WorldContracts.get_weather()`, `get_water()`, `get_ground()`, `get_fire()`, `describe_body()`: see world-contracts.md |
+| `StreamingSource3D` | world | the viewers every streaming system loads round: see "Streaming sources" below (3 Dec) |
+
+## Streaming sources
+
+Contract for what is resident and at which LOD on a 44 km world, after Unreal World Partition's streaming sources
+(`FWorldPartitionStreamingSource`, `FStreamingSourceShape`, `EStreamingSourcePriority`; Roblox's
+`RequestStreamAroundAsync` is the same idea for preloading a destination). The TLAS box round the camera stays per
+camera (open-world-geometry.md); this decides only what is loaded.
+
+- **Node**: `StreamingSource3D` (modules/world): `enabled`, `radius` (m; 0 = each system's own range times
+  `range_scale`, as Unreal's `bUseGridLoadingRange` and `LoadingRangeScale`), `priority` (0 first, 255 last; 128
+  normal, Unreal's values), `systems` (bits: terrain 1, terrain collision 2, vegetation 4, grass 8, rocks 16, PhysX
+  32), `lead_time` (s: the reach stretches ahead along the source's eased velocity, a capsule, so fast travel loads
+  before it arrives).
+- **Default viewer**: each system keeps its own follow target (`collision_target`, `stream_target`,
+  `follow_target_path`), else the view camera (`WorldContracts::get_view_camera`), at its own range and priority 128.
+  Sources add to it; none replaces it.
+- **Reader**: `StreamingViews::read(system, own_range, default_viewer, to_local)` on the main thread each update
+  (copyable to workers). A system keeps what is within reach of any view (`margin_xz <= 0`; drop past 1.25 x so a
+  viewer on the edge does not churn), loads in `order_xz` order (best priority, then share of that view's reach),
+  and picks LOD by `distance` to the nearest view (the finest any viewer needs). Scripts: `StreamingSource3D.get_views`.
+- **Large worlds**: positions are `real_t` (double builds hold 1 mm at 44 km); views are a handful of segments, so a
+  per-tile test is a few multiplies; a system with an origin shift passes it in `to_local`.
+
+| System | Bit | Status |
+| --- | --- | --- |
+| Landscape3D collision tiles | 2 | linked (3 Dec): tiles round every view, urgent reads under each, built by priority then distance. Links bench asserts two viewers 800 m apart, a rocks-only source adding none, a 300 m radius and a disabled source freeing its tiles |
+| Landscape3D chunk reads and LOD | 1 | terrain: `_pick_lods` takes one camera's projection; needs the nearest view's distance for the chunk's error, the frustum test for the camera only |
+| VegetationField3D / GrassField3D tiles | 4, 8 | vegetation: `_stream_centre` and the grass tile ring to `StreamingViews` (keep = margin, order = order_xz, per-species ranges as own_range) |
+| RockField3D cells | 16 | rocks: `_target_position` users (cell keep and far cover) to `StreamingViews`; `_detail_center` stays the camera (detail is a near-view picture) |
+| PhysX streamed statics | 32 | linked (3 Dec): views read on the main thread at each physics sync (GodotPhysXServer3D::sync, camera as the default viewer at 500 m); `_flush_pending_step` takes the waiting statics within a view first in `order_xz` order, then oldest first. physx_openworld `--only=views`: a source 1.1 km from the middle has all its statics in after the first step (9 still waiting without it) |
 
 ## Pairs
 

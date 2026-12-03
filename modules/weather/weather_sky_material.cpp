@@ -1442,9 +1442,10 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 		vec4 s = cloud_storms[i];
 		float base = (cloud_storm_base[i] > 0.0 ? cloud_storm_base[i] : cloud_base_height);
 		// Snow (the weather's rain/snow split under the storm) falls at about 1 m/s against rain's 7 (SnowFall3D's
-		// fall speeds; nearer 2 m/s through the stirred air under the base), so its shaft trails 3.5 times further downwind: slanting veils.
+		// fall speeds; nearer 2 m/s through the stirred air under the base), so the shear draws its trail out 3.5 times further:
+		// slanting veils (cloud_storm_slant: the trail against the cell, which rides the steering wind).
 		float snow = cloud_storm_snow[i];
-		vec2 slant = cloud_rain_slant * mix(1.0, 3.5, snow); // about 2 m/s through the stirred air under the base
+		vec2 slant = cloud_storm_slant * mix(1.0, 3.5, snow); // about 2 m/s through the stirred air under the base
 		// The chord of the ray through a column 2.2 core radii wide (centred where the drops at mid-height are).
 		vec2 c = s.xy - slant * (0.5 * base);
 		vec2 o2 = cam.xz - c;
@@ -1494,7 +1495,10 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 			}
 			// Curtains: three octaves (1.2 km, 400 m, 130 m), thresholded so lighter gaps open between the
 			// heavier sheets; the finest stretched across the view so its streaks stand upright.
-			float curt = 0.5 * wc_value_noise(qn / 1200.0 + vec2(float(i) * 13.7, 3.1)) + 0.3 * wc_value_noise(qn / 400.0 + vec2(7.3, float(i) * 5.9)) + 0.2 * wc_value_noise(qn / 130.0 + vec2(1.9, 8.3));
+			// A cell under a kilometre in radius (a passing shower) takes them in proportion: at a storm's 1.2 km a
+			// whole shower's core read one value of the coarse octave, and below the threshold the shaft vanished.
+			float cs = min(s.z / 1000.0, 1.0);
+			float curt = 0.5 * wc_value_noise(qn / (1200.0 * cs) + vec2(float(i) * 13.7, 3.1)) + 0.3 * wc_value_noise(qn / (400.0 * cs) + vec2(7.3, float(i) * 5.9)) + 0.2 * wc_value_noise(qn / (130.0 * cs) + vec2(1.9, 8.3));
 			// Snow's veils are softer than rain's curtains (flakes drift and spread as they fall).
 			r *= mix(0.0, 2.6, smoothstep(mix(0.45, 0.38, snow), mix(0.62, 0.72, snow), curt)) * smoothstep(0.0, mix(120.0, 500.0, snow), base - p.y);
 			// Snow's extinction: SnowFall3D.snowfall_extinction (Gunn and Marshall flakes) gives about 2 km of
@@ -2331,6 +2335,28 @@ void WeatherSkyMaterial::_validate_property(PropertyInfo &p_property) const {
 	}
 }
 
+// Only the parameters set away from the shader's defaults are saved. ShaderMaterial lists every uniform for storage, so
+// a scene with this sky wrote all of them (about 140 lines), and under a headless or dummy renderer, whose defaults are
+// null, as nulls. The weather's own state (set_cloud_state and the rest) goes to the renderer directly and is never
+// part of the material's saved values.
+void WeatherSkyMaterial::_get_property_list(List<PropertyInfo> *p_list) const {
+	const Ref<Shader> sh = get_shader();
+	if (sh.is_null()) {
+		return;
+	}
+	for (PropertyInfo &pi : *p_list) {
+		if (!(pi.usage & PROPERTY_USAGE_STORAGE) || !pi.name.begins_with("shader_parameter/")) {
+			continue;
+		}
+		const StringName param = pi.name.substr(17);
+		const Variant v = get_shader_parameter(param);
+		const Variant d = RS::get_singleton()->shader_get_parameter_default(sh->get_rid(), param);
+		if (v.get_type() == Variant::NIL || v == d) {
+			pi.usage &= ~PROPERTY_USAGE_STORAGE;
+		}
+	}
+}
+
 void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
@@ -2385,6 +2411,7 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 		rs->material_set_param(m, "cloud_storm_outflow", outflow);
 		rs->material_set_param(m, "cloud_storm_snow", snow);
 		rs->material_set_param(m, "cloud_rain_slant", p_state.rain_slant);
+		rs->material_set_param(m, "cloud_storm_slant", p_state.storm_slant);
 		rs->material_set_param(m, "cloud_storm_dir", p_state.storm_dir);
 	}
 	rs->material_set_param(m, "cloud_base_min", p_state.base_min);

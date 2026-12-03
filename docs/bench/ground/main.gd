@@ -1706,7 +1706,7 @@ func _run_plant_mud_tests() -> void:
 	var a := Vector3(1.0, 0, 0.0)
 	var b := Vector3(-1.5, 0, 0.0)
 	var c := Vector3(0.0, 0, 2.0)
-	surface.track_mud(a, 0.25, 0.0004, 1.0)
+	surface.track_mud(a, 0.25, 0.0004, 1.0, Vector4())
 	surface.add_water(b, 0.3, 0.0006, 60.0)
 	surface.track_mud(c, 0.25, 0.0004, 1.0, Vector4(1.0, 0.0, 0.0, 0.0))
 	for i in 4:
@@ -7483,7 +7483,7 @@ func _run_trackdust_tests() -> void:
 	surface.drying_time = 1.0
 	var x := -2.0
 	while x <= 2.0:
-		surface.track_mud(Vector3(x, 0, 2.0), 0.15, 0.001, 1.0)
+		surface.track_mud(Vector3(x, 0, 2.0), 0.15, 0.001, 1.0, Vector4())
 		x += 0.1
 	for i in 5:
 		await get_tree().physics_frame
@@ -7530,7 +7530,7 @@ func _run_trackdust_tests() -> void:
 	surface.drying_time = 1.0
 	x = -2.0
 	while x <= 2.0:
-		surface.track_mud(Vector3(x, 0, 2.0), 0.15, 0.001, 1.0)
+		surface.track_mud(Vector3(x, 0, 2.0), 0.15, 0.001, 1.0, Vector4())
 		x += 0.1
 	for i in 245:
 		await get_tree().physics_frame

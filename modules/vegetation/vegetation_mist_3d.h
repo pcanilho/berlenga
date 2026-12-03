@@ -70,6 +70,10 @@ class VegetationMist3D : public Node3D {
 	Node3D *_target() const;
 	float _ground_height(const Vector3 &p_at) const;
 	Vector2 _ground_cell(const Vector2i &p_key);
+	// The fluid's block budget for the patch round p_centre: the flat layer's, times the block layers the ground's
+	// relief under each block adds (a slope stacks the layer over several block rows).
+	int _blocks_for(const Vector3 &p_centre);
+	Vector2i blocks_key = Vector2i(INT32_MAX, INT32_MAX); // The patch the budget was sized for.
 	void _build();
 	void _apply_flow_settings();
 	void _resize_pool();

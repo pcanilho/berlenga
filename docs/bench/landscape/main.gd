@@ -24,6 +24,7 @@ extends Node3D
 #   --ev-comp=EV    exposure compensation on top of the meter (a storm is shot about -0.8 EV under it)
 #   --rockfall=auto|x,z[,r]  a live PhysX rockfall with its dust where the camera looks (see _rockfall_cam)
 #   --rockfall-pick=ledge|block|ledge,block  with --rockfall=x,z,r: the biggest such cliff stone within r (the same each run)
+#   --rockfall-warmup=N  with --rockfall: drawn frames before the fall (default 1)
 #   --rockfall-trace  with --rockfall: every 0.1 s the pieces, their speed, height over the ground and place in the frame
 #   --view=wide|lake|lakewater|valley|fall|beach|peak|alpine|treeline|meadow|gully   camera (default wide; lakewater: low over the lake;
 #                         valley: from behind the high lake down to the clearing; treeline: the clearing's edge)
@@ -1628,7 +1629,7 @@ func _ready() -> void:
 		var hn := int(hl[4])
 		for k in hn + 1:
 			var q := a0.lerp(a1, float(k) / hn)
-			_log("  line %.2f (%.2f, %.2f) gen %.3f drawn %.3f" % [a0.distance_to(q), q.x, q.y, gen.get_height(Vector3(q.x, 0, q.y)), height_at(q.x, q.y)])
+			_log("  line %.2f (%.2f, %.2f) gen %.3f drawn %.3f grid %.3f" % [a0.distance_to(q), q.x, q.y, gen.get_height(Vector3(q.x, 0, q.y)), height_at(q.x, q.y), gen.get_base_height(Vector3(q.x, 0, q.y))])
 	if args.has("probe-pixel"):
 		# --probe-pixel=x,y: what is drawn there (the ground under it, and every visual whose box covers it).
 		# --probe-ray: also every visual (and multimesh instance) whose box the ray crosses before the ground.
@@ -10781,6 +10782,9 @@ func _rockfall_cam() -> void:
 	if not p.is_finite() or rocks == null or not rocks.has_method("trigger_rockfall"):
 		_log("rockfall: no target or no RockField3D.trigger_rockfall (%s)" % str(p))
 		return
+	# --rockfall-warmup=N (default 1): drawn frames before the fall, so the view's pipelines are compiled first.
+	for _w in int(args.get("rockfall-warmup", "1")):
+		await RenderingServer.frame_post_draw
 	var n: Node = null
 	# --rockfall-pick=ledge|block: the biggest cliff stone of that kind within the radius, tried biggest first (the
 	# field picks at random among all within it, so the same arguments loosed a different block each run).

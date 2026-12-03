@@ -92,6 +92,9 @@ private:
 	real_t sea_level = 0.0;
 	real_t height_offset = 0.0;
 	real_t max_height = 0.0; // 0 = as eroded; otherwise relief scaled so the highest point is this
+	String base_height_map; // an outside heightmap (16-bit PNG, EXR, .r16/.r32): the relief instead of uplift and erosion
+	Vector2 base_height_range = Vector2(0.0, 1000.0); // metres at 0 and at full scale (float maps: v -> x + v (y - x))
+	String last_base_height_error;
 
 	// Detail: erosion filter over the simulated ground (stage 3).
 	bool detail_enabled = true;
@@ -228,6 +231,7 @@ private:
 	LocalVector<float> drainage;
 	LocalVector<float> sediment;
 	LocalVector<float> crest_weight; // per node: the detail's crest weight (see _crest_node); empty while the ground changes
+	LocalVector<float> crest_rock; // per node: the crest's rocky share from its flanks' steepness (see _crest_node), baked with crest_weight
 	LocalVector<float> alluvium_reach; // alluvium depth (to 0.5 m) carried past the deposit's edge; fades the detail
 	LocalVector<float> uplift_field;
 	LocalVector<float> soil;
@@ -850,8 +854,8 @@ private:
 	void _fall_contract(Dictionary &r_fall, const PackedVector3Array &p_pts, int p_k, int p_e, const PackedInt32Array &p_cells, real_t p_width, real_t p_v0) const;
 	void _route_runoff(const LocalVector<int32_t> &p_receivers, const LocalVector<int32_t> &p_order);
 	void _alluvium_reach();
-	double _crest_raw(int p_x, int p_z) const;
-	double _crest_node(int p_x, int p_z) const;
+	double _crest_raw(int p_x, int p_z, double *r_rock = nullptr) const;
+	double _crest_node(int p_x, int p_z, double *r_rock = nullptr) const;
 	void _bake_crest_weight();
 	void _bake_detail_keep();
 	void _fill(real_t p_x0, real_t p_z0, real_t p_spacing, int p_width, int p_rows, float *r_out) const;
@@ -1003,6 +1007,11 @@ public:
 	real_t get_height_offset() const { return height_offset; }
 	void set_max_height(real_t p_value) { max_height = MAX(p_value, real_t(0.0)); }
 	real_t get_max_height() const { return max_height; }
+	void set_base_height_map(const String &p_path) { base_height_map = p_path; }
+	String get_base_height_map() const { return base_height_map; }
+	void set_base_height_range(const Vector2 &p_range) { base_height_range = p_range; }
+	Vector2 get_base_height_range() const { return base_height_range; }
+	String get_base_height_error() const { return last_base_height_error; }
 
 	void set_detail_enabled(bool p_enable) { detail_enabled = p_enable; }
 	bool is_detail_enabled() const { return detail_enabled; }

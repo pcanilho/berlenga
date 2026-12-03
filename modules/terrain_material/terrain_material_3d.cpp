@@ -4028,6 +4028,17 @@ void TerrainMaterial3D::_keep_own_shader() {
 	update_shader();
 }
 
+// The shader and its parameters are written from this material's own properties (and the generator it reads), so a
+// saved scene keeps only those: the generated shader is about 6,300 lines, and the parameters hold the generator's
+// maps. Both are made again on load.
+void TerrainMaterial3D::_get_property_list(List<PropertyInfo> *p_list) const {
+	for (PropertyInfo &pi : *p_list) {
+		if (pi.name == "shader" || pi.name.begins_with("shader_parameter/")) {
+			pi.usage &= ~PROPERTY_USAGE_STORAGE;
+		}
+	}
+}
+
 TerrainMaterial3D::TerrainMaterial3D() {
 	shader.instantiate();
 	set_shader(shader);

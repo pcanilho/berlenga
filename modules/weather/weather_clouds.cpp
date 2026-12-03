@@ -1573,6 +1573,7 @@ uniform vec2 cloud_storm_dir = vec2(1.0, 0.0); // the way the storms move
 uniform vec3 cloud_air = vec3(15.0, 0.6, 0.0); // ground temperature (C), relative humidity, its height (m)
 uniform float cloud_scud = 0.0; // State::scud
 uniform vec2 cloud_rain_slant = vec2(0.0); // horizontal metres per metre of fall (the low wind over the drops' 7 m/s)
+uniform vec2 cloud_storm_slant = vec2(0.0); // the same against a storm cell riding the steering wind (WeatherMap3D)
 uniform float cloud_base_min = 1500.0;
 // Density effectors (WeatherMap3D.add_cloud_effector): world centre and radius (m), strength (> 0 adds cloud).
 uniform int cloud_effector_count = 0;

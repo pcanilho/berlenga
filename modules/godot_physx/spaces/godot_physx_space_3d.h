@@ -136,6 +136,10 @@ public:
 	void flush_pending_actors(const physx::PxBounds3 &p_bounds);
 	int get_pending_static_count() const { return pending_statics.size(); }
 	static void defer_material_release(physx::PxMaterial *p_material);
+	// The streaming views (StreamingSource3D, SYSTEM_PHYSX, and the view camera) the waiting statics are added
+	// round, read on the main thread while the physics is parked (GodotPhysXServer3D::sync).
+	static void refresh_stream_views();
+	int count_pending_statics(const Vector3 &p_center, real_t p_radius) const;
 	// Bodies share one PxMaterial per (friction, bounce): every new material is an event each scene processes at its
 	// next simulate (a streamed region of 5,000 bodies made 5,000 of them, several ms growing with the world, and
 	// PhysX handles stop at 65,535). Released (deferred, as above) when the last body lets go.

@@ -166,3 +166,18 @@ bank tops was found.
   energy and 0.5 their example; summed from the second octave on that is a / (1 - a) = 1
   (WeatherMap3D::VALLEY_FOG_MS_OCTAVES). No measured figure for a ground fog bank's multiple-scattering share was
   found; the octave sum is the production approximation. A bank can no longer outshine what lights it.
+
+## The fluid's block budget on slopes (2 Dec)
+
+- **Fault.** The showcase rockfall run: "Main/Mist/Flow: the gas has used all 547 max_blocks and is being cut off",
+  63 cells over 48 x 39.7 x 48 m. The pool was sized for flat ground (span squared over a block's footprint, times
+  6: two block rows of layer, three times over for the gas drifting past the cells).
+- **Cause.** NVIDIA Flow's grid is sparse: 32x16x16-cell blocks are allocated where gas or its air is, from a pool
+  fixed when the grid is made (max_blocks; a new size restarts the grid). The mist follows the ground, so on a
+  slope it stacks over as many more block rows (4 m tall at 0.25 m cells) as the ground rises under each 8 m block
+  footprint: on that 40 m slope about four rows, not two.
+- **Fix.** VegetationMist3D sizes the pool from the ground under its cells: per cell the steepest rise to a
+  neighbour over a block's length, plus twice mist_depth, in block rows plus one; the flat pool times the mean of
+  those over two (at least the old pool; at most 4096). When the patch moves a full range onto ground that needs a
+  quarter more it regrows the pool once (never shrinks, since each resize restarts the grid). That slope: about
+  1100 blocks.
