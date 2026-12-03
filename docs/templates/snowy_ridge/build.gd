@@ -143,7 +143,7 @@ func _init() -> void:
 	cam.name = "Hero"
 	cam.fov = 60.0
 	cam.far = 20000.0
-	cam.position = Vector3(-300, 492, -300)
+	cam.position = Vector3(-380, 540, -280)
 	_own(root, cam)
 	cam.look_at_from_position(cam.position, Vector3(300, 500, -360))
 
