@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ShotList" inherits="Node" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Named camera shots, rendered by name.
+	</brief_description>
+	<description>
+		Keeps stills and clips as named shots: each shot is an animation in the [AnimationPlayer] [member player]'s [code]shots[/code] library that keys the [member camera]'s transform and field of view. A still has one key; a clip has several.
+		In the editor, select the node to get its toolbar: [b]Add Shot[/b] keeps the editor's view as a new shot, [b]Add Key[/b] adds the view as the chosen shot's next key, [b]View[/b] puts the camera at the shot's start, and [b]Render[/b] or [b]PT Pair[/b] render the shot with Movie Maker in a separate process into [code]res://shots/NAME/raster[/code] (and [code]/pt[/code]), keeping only the shot's own frames.
+		To render without the editor, run the scene under Movie Maker with the shot's name after [code]--[/code]:
+		[codeblock lang=text]
+		godot --path project --write-movie out/frame.png --fixed-fps 24 --resolution 1920x1080 res://scene.tscn -- --shot=NAME [--pt]
+		[/codeblock]
+		[code]--shot=NAME[/code] makes the camera current and plays shot NAME; [code]--pt[/code] path traces it with [member spp] samples a pixel. The node waits until the path tracer is ready, renders [member warmup_frames] frames so temporal effects settle, plays the shot and quits. The last frame is the still, or the last [method get_frame_count] frames are the clip.
+	</description>
+	<tutorials>
+		<link title="Creating movies">$DOCS_URL/tutorials/animation/creating_movies.html</link>
+	</tutorials>
+	<methods>
+		<method name="add_key">
+			<return type="void" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="transform" type="Transform3D" />
+			<param index="2" name="fov" type="float" />
+			<param index="3" name="after" type="float" default="2.0" />
+			<description>
+				Adds the camera [param transform] and [param fov] as the next key of shot [param name], [param after] seconds after its last key.
+			</description>
+		</method>
+		<method name="add_shot">
+			<return type="bool" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="transform" type="Transform3D" />
+			<param index="2" name="fov" type="float" />
+			<description>
+				Adds a shot with one key (a still). Returns [code]false[/code] if [param name] is taken or not a valid animation name.
+			</description>
+		</method>
+		<method name="get_frame_count" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="name" type="String" />
+			<description>
+				The frames a render of shot [param name] keeps: 1 for a still, or the clip's length at [member fps] plus its first frame.
+			</description>
+		</method>
+		<method name="get_shot_length" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="name" type="String" />
+			<description>
+				The shot's length in seconds (0 for a still).
+			</description>
+		</method>
+		<method name="get_shot_names" qualifiers="const">
+			<return type="PackedStringArray" />
+			<description>
+				The shots' names.
+			</description>
+		</method>
+		<method name="get_shot_start" qualifiers="const">
+			<return type="Transform3D" />
+			<param index="0" name="name" type="String" />
+			<description>
+				The camera transform at the shot's first key.
+			</description>
+		</method>
+		<method name="has_shot" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns [code]true[/code] if there is a shot named [param name].
+			</description>
+		</method>
+		<method name="remove_last_key">
+			<return type="void" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Removes the last key of shot [param name], never its first.
+			</description>
+		</method>
+		<method name="remove_shot">
+			<return type="void" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Removes shot [param name].
+			</description>
+		</method>
+		<method name="seek">
+			<return type="void" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="time" type="float" />
+			<description>
+				Puts the camera where shot [param name] has it at [param time] seconds.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="camera" type="NodePath" setter="set_camera" getter="get_camera" default="NodePath(&quot;&quot;)">
+			The [Camera3D] the shots move.
+		</member>
+		<member name="fps" type="int" setter="set_fps" getter="get_fps" default="24">
+			Frames a second of a render; pass the same value to [code]--fixed-fps[/code].
+		</member>
+		<member name="player" type="NodePath" setter="set_player" getter="get_player" default="NodePath(&quot;&quot;)">
+			The [AnimationPlayer] whose [code]shots[/code] library holds the shots.
+		</member>
+		<member name="resolution" type="Vector2i" setter="set_resolution" getter="get_resolution" default="Vector2i(1920, 1080)">
+			The size the editor's renders use (passed as [code]--resolution[/code]).
+		</member>
+		<member name="spp" type="int" setter="set_spp" getter="get_spp" default="16">
+			Path tracing samples a pixel when run with [code]--pt[/code].
+		</member>
+		<member name="warmup_frames" type="int" setter="set_warmup_frames" getter="get_warmup_frames" default="24">
+			Frames rendered before the shot starts, so temporal anti-aliasing and other temporal effects settle. They are not kept.
+		</member>
+	</members>
+</class>
