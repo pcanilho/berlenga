@@ -3762,28 +3762,19 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 			g = base + (g - base) * (1.0f - f);
 		}
 	}
+	// The droplet tiles' work. A river's cut channel (_cut_river_channels) was laid on the ground before them, so
+	// it moves with what they add here: where they filled a valley floor metres deep, a bed pinned at the old floor
+	// stood as a trench with near-vertical walls along the whole stream.
+	float dterm = 0.0f;
 	if (tile_erosion_enabled && _tile_on() && !_droplets_skipped()) {
-		// The tile erosion's gullies belong to the ground before the touch-ups: they fade where a brush moved it.
-		const float keep = touch_mask.is_empty() ? 1.0f : 1.0f - CLAMP(_sample(touch_mask, p_x, p_z), 0.0f, 1.0f);
-		// The droplets ran on the tile grid (tile_cell, 2 m) over the detailed ground sampled at its nodes; the
-		// detail between the nodes (gullies a few metres across, the erosion filter's finer octaves) is the residual
-		// against the nodes' bilinear surface. Where the droplets laid sediment down it buries that residual: an
-		// aggrading surface is smooth (as the alluvium fade in _ground_detail). Added back in full, a filled gully's
-		// sub-grid V came back as a step up to a metre high wherever its floor fell between two nodes (the eroded
-		// surface is the bilinear nodes plus the residual, and a kink in one met a kink off the node in the other).
-		const float td = _tile_sample(TILE_DELTA, p_x, p_z);
-		float bury = 0.0f;
-		if (td > 0.0f) {
-			bury = float(Math::smoothstep(0.1, 0.6, double(td)));
-		}
-		const float residual = bury > 0.0f ? g - _tile_sample(TILE_INPUT, p_x, p_z) : 0.0f;
-		g += (td - residual * bury - _gully_cut(p_x, p_z)) * _water_fade(p_x, p_z) * keep;
+		dterm = _droplet_term(p_x, p_z, g);
+		g += dterm;
 		if (has_sea) {
 			g = MAX(g, MIN(_ground_base(p_x, p_z), result_min + 0.15f));
 		}
 	}
 	if (!chan_buckets.is_empty()) {
-		g = _apply_channels(p_x, p_z, g);
+		g = _apply_channels(p_x, p_z, g, dterm);
 	}
 	// Around a lake the detail and the tile erosion may not take ground that was above the water below it: the
 	// shore and the dam hold the lake, and its surface ends where they rise.
@@ -3867,7 +3858,26 @@ void TerrainGenerator3D::_bucket_channels() {
 
 // The meandered channels at full resolution: a parabolic bed within the half width, its banks easing back to the
 // ground over a half width more. Only lowers the ground.
-float TerrainGenerator3D::_apply_channels(real_t p_x, real_t p_z, float p_g) const {
+// What the droplet tiles add to the ground at a point, given the ground before them (they must be on).
+float TerrainGenerator3D::_droplet_term(real_t p_x, real_t p_z, float p_g) const {
+	// The tile erosion's gullies belong to the ground before the touch-ups: they fade where a brush moved it.
+	const float keep = touch_mask.is_empty() ? 1.0f : 1.0f - CLAMP(_sample(touch_mask, p_x, p_z), 0.0f, 1.0f);
+	// The droplets ran on the tile grid (tile_cell, 2 m) over the detailed ground sampled at its nodes; the
+	// detail between the nodes (gullies a few metres across, the erosion filter's finer octaves) is the residual
+	// against the nodes' bilinear surface. Where the droplets laid sediment down it buries that residual: an
+	// aggrading surface is smooth (as the alluvium fade in _ground_detail). Added back in full, a filled gully's
+	// sub-grid V came back as a step up to a metre high wherever its floor fell between two nodes (the eroded
+	// surface is the bilinear nodes plus the residual, and a kink in one met a kink off the node in the other).
+	const float td = _tile_sample(TILE_DELTA, p_x, p_z);
+	float bury = 0.0f;
+	if (td > 0.0f) {
+		bury = float(Math::smoothstep(0.1, 0.6, double(td)));
+	}
+	const float residual = bury > 0.0f ? p_g - _tile_sample(TILE_INPUT, p_x, p_z) : 0.0f;
+	return (td - residual * bury - _gully_cut(p_x, p_z)) * _water_fade(p_x, p_z) * keep;
+}
+
+float TerrainGenerator3D::_apply_channels(real_t p_x, real_t p_z, float p_g, float p_shift) const {
 	const int bx = int(Math::floor((p_x - result_rect.position.x) / CHANNEL_BUCKET));
 	const int bz = int(Math::floor((p_z - result_rect.position.y) / CHANNEL_BUCKET));
 	if (bx < 0 || bz < 0 || bx >= chan_bx || bz >= chan_bz) {
@@ -3905,13 +3915,13 @@ float TerrainGenerator3D::_apply_channels(real_t p_x, real_t p_z, float p_g) con
 			g += v;
 			continue;
 		}
-		g = _channel_target(ch, pp, g);
+		g = _channel_target(ch, pp, g, p_shift);
 	}
 	return g;
 }
 
 // One plain channel's cut at a point: a parabolic bed within the half width, the banks easing back to the ground.
-float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g) {
+float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g, float p_shift) {
 	real_t best = 1e30f, bed = 0.0, dep = 0.0, bank = 0.0;
 	const bool banks = p_ch.bank.size() == p_ch.points.size();
 	for (uint32_t k = 1; k < p_ch.points.size(); k++) {
@@ -3933,6 +3943,9 @@ float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_
 			dep = Math::lerp(p_ch.dep[k - 1], p_ch.dep[k], t);
 			bank = banks ? Math::lerp(p_ch.bank[k - 1], p_ch.bank[k], t) : real_t(0.0);
 		}
+	}
+	if (banks) {
+		bed += p_shift; // a river's cut channel moves with the droplet tiles' work here (_ground_own)
 	}
 	const real_t hw = p_ch.half_width;
 	const real_t run = MAX(hw, bank);
@@ -11360,6 +11373,11 @@ Array TerrainGenerator3D::_rivers(real_t p_min_area, bool p_cells, bool p_karst)
 		widths.resize(sm);
 		areas.resize(sm);
 		real_t last_y = Math::NaN; // a NaN point (ground read past the map) breaks every curve sampler: the last good height
+		float end_level = -1e30f; // the sea's or lake's level where the river ends in one
+		if (water_body.size() == uint32_t(n) && sm > 0) {
+			const int32_t eb = water_body[scell[sm - 1]];
+			end_level = eb == 1 ? float(result_min) : (eb >= 2 ? float(lake_info[eb - 2].level) : -1e30f);
+		}
 		bool staged = false; // the point before was on a cut channel's surface
 		for (int k = 0; k < sm; k++) {
 			const real_t a = river_area[scell[k]];
@@ -11378,7 +11396,15 @@ Array TerrainGenerator3D::_rivers(real_t p_min_area, bool p_cells, bool p_karst)
 						Vector2 side(-(b.z - a.z), b.x - a.x);
 						side = side.length() > 1e-4f ? side.normalized() * (2.0f * river_cut_half[c]) : Vector2();
 						const float bank = MIN(_ground(p.x + side.x, p.z + side.y), _ground(p.x - side.x, p.z - side.y));
-						p.y = Math::is_finite(bank) ? MIN(st, bank - 0.05f) : st;
+						// The channel moves with the droplet tiles' work (_ground_own), its surface with it.
+						float sh = 0.0f;
+						if (tile_erosion_enabled && _tile_on() && !_droplets_skipped()) {
+							sh = _droplet_term(p.x, p.z, _tile_sample(TILE_INPUT, p.x, p.z));
+						}
+						// Never under the sea or lake it runs to (the tiles wear the ground near a mouth below it).
+						const float floor_st = MIN(st, end_level);
+						p.y = Math::is_finite(bank) ? MIN(st + sh, bank - 0.05f) : st + sh;
+						p.y = MAX(p.y, floor_st);
 						if (Math::is_finite(last_y) && staged) {
 							p.y = MIN(p.y, last_y);
 						}
