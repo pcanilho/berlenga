@@ -785,6 +785,19 @@
    "topic": "Generation"
   },
   {
+   "name": "Live water edits",
+   "settings": [
+    "sea_level",
+    "river_runoff",
+    "river_month"
+   ],
+   "note": "",
+   "what": "changing them after generation rebuilds the ground and its water.",
+   "page": "terrain",
+   "title": "Terrain",
+   "topic": "Generation"
+  },
+  {
    "name": "Imported heightmaps",
    "settings": [
     "base_height_map",
@@ -4332,6 +4345,19 @@
    "page": "water",
    "title": "Water",
    "topic": "Sea and lakes"
+  },
+  {
+   "name": "Sea tide",
+   "settings": [
+    "PhysXWaterSurface3D.tide_enabled",
+    "tide_m2_amplitude",
+    "tide_m2_phase"
+   ],
+   "note": "",
+   "what": "the sea rises and falls by a tide gauge's harmonic constants on the weather's clock, and the shore and swash follow the level without a rebuild.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Shore"
   },
   {
    "name": "Shore waves",
