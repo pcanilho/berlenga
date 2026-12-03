@@ -1685,6 +1685,21 @@ func _landscape_checks() -> void:
 	check(lods.size() >= 3, "near chunks fine, far ones coarse (%d levels in use)" % lods.size())
 	check(apart, "neighbouring chunks are at most one level apart")
 	check(masks_ok, "edges are stitched exactly where the neighbour is coarser")
+	# A StreamingSource3D driving terrain far behind the camera: the ground round it takes the levels a viewer there
+	# needs (the nearest view's distance), and goes back once the source is gone.
+	var far_at := Vector3(1200.0, 0.0, -1200.0)
+	var fc := Vector2i(floori((far_at.x + 2048.0) / (ls.chunk_quads * ls.spacing)), floori((far_at.z + 2048.0) / (ls.chunk_quads * ls.spacing)))
+	var before_src := ls.get_chunk_lod(fc)
+	var src := StreamingSource3D.new()
+	src.systems = StreamingSource3D.SYSTEM_TERRAIN
+	add_child(src)
+	src.global_position = far_at + Vector3(0, gen.get_height(far_at) + 2.0, 0)
+	ls.update_lods(eye, proj, 540.0)
+	var with_src := ls.get_chunk_lod(fc)
+	src.queue_free()
+	remove_child(src)
+	ls.update_lods(eye, proj, 540.0)
+	check(with_src < before_src and with_src <= 1 and ls.get_chunk_lod(fc) == before_src, "a terrain streaming source far from the camera gets fine ground round it (level %d there, %d without it)" % [with_src, before_src])
 	# Watertight: every triangle edge inside the ground is shared by exactly two triangles, at every level and mask.
 	var edges := {}
 	var tris := 0
