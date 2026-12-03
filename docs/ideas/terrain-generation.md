@@ -1838,6 +1838,22 @@ leaves the last result (`get_base_height_error()`).
 Checked by terrain_gen `--test`: a run's grid saved as EXR comes back exactly (ground, drainage, soil and rivers
 identical, with the history-dependent passes off), and as a 16-bit PNG within 2 cm (one level 8 mm).
 
+
+### Detail on measured relief (3 Dec)
+
+A real map (USGS 3DEP, Cascade Canyon in the Tetons, 6.9 m pixels, 8 m grid) came out with a comb of parallel ribs
+some 16 to 25 m apart on every wall. The 16-bit source was clean (3 cm levels, no terraces); strata, ledges and crest
+noise changed nothing. Two passes re-cut gullies the map already had: the erosion detail filter (octaves 128 to 16 m,
+some 20 m deep at 128 m) and the 2 m droplet tiles (up to 15 m deep). Roughness finer than 21 m on the walls: map 0.94 m
+rms, ground 3.23 m, with detail off 2.67 m, tiles off 2.23 m, both off 0.92 m.
+
+Fix, band-limited amplification: the map holds every wavelength down to its Nyquist limit (two pixels or two cells,
+the coarser), so the filter keeps only its octaves finer than that, and the droplet cut keeps only its part finer than
+that (less a box blur one band wide), scaled so its local amplitude is no more than the map's own in the octave just
+above. Topography is close to fractal with profile power falling as k^-2 (Turcotte 1997, Fractals and Chaos in Geology
+and Geophysics, ch. 7): each finer octave carries 1/sqrt(2) of the one above, and all of them together about the
+amplitude of the octave above. After: fall-line profile within about 1 m of the map instead of 15 m; walls 1.6 m rms.
+
 ## Collision against the drawn ground (3 Dec)
 
 The collision tiles were the bare heightfield, while the drawn ground adds cliff, bank and terracette relief in the
