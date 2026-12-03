@@ -9,7 +9,10 @@ extends Node3D
 #   --rays=N          raycasts per query check (default 20000)
 #   --debris=N        dynamic boxes dropped for the debris check (default 2000)
 #   --far=M,M,...     offsets for the precision check (default 0,1000,10000,50000)
-#   --only=a,b        run only these checks: stream, debris, precision
+#   --only=a,b        run only these checks: stream, debris, precision, views
+# views: 3000 statics land at once over 2 km (more than statics_per_step, 1024); a StreamingSource3D (PhysX, 150 m)
+# far from the middle must have every static within its reach in after the first step (they go in in view order,
+# not oldest first). The control without the source leaves some of them waiting.
 var regions := 4
 var per_region := 3000
 var region_size := 500.0
@@ -49,6 +52,8 @@ func _ready():
 		await _debris()
 	if only.is_empty() or "precision" in only:
 		await _precision()
+	if only.is_empty() or "views" in only:
+		await _views()
 	get_tree().quit()
 
 func _physics_ms(frames: int) -> Array:
@@ -167,3 +172,33 @@ func _precision():
 		print("precision offset_m=%.0f rest_y=%.4f drift_mm=%.3f step_jitter_mm=%.3f" % [off, p0.y - o.y, drift * 1000.0, jitter * 1000.0])
 		rb.queue_free(); ground.queue_free()
 		await get_tree().process_frame
+
+func _views_run(with_source: bool) -> Array:
+	var src := StreamingSource3D.new()
+	src.systems = StreamingSource3D.SYSTEM_PHYSX
+	src.radius = 150.0
+	src.enabled = with_source
+	src.position = Vector3(800, 0, 800)
+	add_child(src)
+	var old := region_size
+	region_size = 2000.0
+	var root := _region(Vector3.ZERO)
+	region_size = old
+	await get_tree().physics_frame # the source is read at the next step's sync
+	add_child(root)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var space := get_world_3d().space
+	var near := PhysX.space_count_pending_statics(space, src.position, 150.0)
+	var all := PhysX.space_count_pending_statics(space, Vector3(), -1.0)
+	root.queue_free()
+	src.queue_free()
+	for i in 30:
+		await get_tree().physics_frame
+	return [near, all]
+
+func _views():
+	var with_v: Array = await _views_run(true)
+	var without: Array = await _views_run(false)
+	var ok: bool = int(with_v[0]) == 0 and int(with_v[1]) > 0 and int(without[0]) > 0
+	print("%s views: after the first step, %d of the source's statics still waiting (%d in all); %d without the source" % ["PASS" if ok else "FAIL", with_v[0], with_v[1], without[0]])

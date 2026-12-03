@@ -24,6 +24,7 @@
 #include "world_contracts.h"
 #include "world_exclusion_3d.h"
 #include "shot_list.h"
+#include "streaming_source_3d.h"
 
 #ifdef TOOLS_ENABLED
 #include "editor/plugins/editor_plugin.h"
@@ -46,6 +47,7 @@ void initialize_world_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(WorldBeaverDam3D);
 		GDREGISTER_CLASS(WorldExclusion3D);
 		GDREGISTER_CLASS(WorldFill3D);
+		GDREGISTER_CLASS(StreamingSource3D);
 		GDREGISTER_CLASS(FootPlacementModifier3D);
 		GDREGISTER_CLASS(ShotList);
 		return;

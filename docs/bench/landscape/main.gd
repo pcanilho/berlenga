@@ -1629,7 +1629,7 @@ func _ready() -> void:
 		var hn := int(hl[4])
 		for k in hn + 1:
 			var q := a0.lerp(a1, float(k) / hn)
-			_log("  line %.2f (%.2f, %.2f) gen %.3f drawn %.3f" % [a0.distance_to(q), q.x, q.y, gen.get_height(Vector3(q.x, 0, q.y)), height_at(q.x, q.y)])
+			_log("  line %.2f (%.2f, %.2f) gen %.3f drawn %.3f grid %.3f" % [a0.distance_to(q), q.x, q.y, gen.get_height(Vector3(q.x, 0, q.y)), height_at(q.x, q.y), gen.get_base_height(Vector3(q.x, 0, q.y))])
 	if args.has("probe-pixel"):
 		# --probe-pixel=x,y: what is drawn there (the ground under it, and every visual whose box covers it).
 		# --probe-ray: also every visual (and multimesh instance) whose box the ray crosses before the ground.

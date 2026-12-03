@@ -1,0 +1,82 @@
+extends Node3D
+# Snowy ridge template (docs/ideas/how-to-guides.md). Open main.tscn in the editor, or render its frames:
+#   godot --path docs/templates/snowy_ridge -- [--step=N] [--knob=name=value] [--frames=N] [--raster] --out=frame.png
+#   --step=N           only the guide's first N steps (1 terrain and ridge, 2 rocks, 3 snow, 4 light and weather);
+#                      the default is all of them
+#   --knob=name=value  one "Change it" setting, as the guide lists it
+#   --frames=N         frames drawn before --out is saved (default 32)
+#   --raster           raster only (the scene path traces otherwise)
+
+var args := {}
+var storm_wind := 15.0 # m/s while the fresh snow drifts
+var crust := 0.0 # m of wind or sun crust on top, 0 for none
+
+func _enter_tree() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--"):
+			var kv := a.substr(2).split("=", true, 1)
+			args[kv[0]] = kv[1] if kv.size() > 1 else ""
+	if args.has("knob"):
+		var kv := String(args["knob"]).split("=", true, 1)
+		_knob(kv[0], kv[1] if kv.size() > 1 else "")
+	var step := int(args.get("step", "4"))
+	if step < 2:
+		$Rocks.free()
+	if step < 3:
+		for n in ["Snow", "SnowSurface", "Cornices"]:
+			get_node(n).free()
+	if step < 4:
+		$Weather.cloud_cover = 0.0
+
+func _ready() -> void:
+	var env: Environment = $Environment.environment
+	env.pathtracing_enabled = not args.has("raster") and not Engine.is_editor_hint()
+	if has_node("Snow"):
+		_lay_snow.call_deferred()
+	elif args.has("out"):
+		_shoot.call_deferred(String(args["out"]))
+
+# The winter, then the last storm: the baked season lays the snow line and the lee loading over the whole map,
+# 60 mm of water as fresh snow falls on it, and twelve hours of storm wind drift it before the frame.
+func _lay_snow() -> void:
+	var data: TerrainDataMap3D = $DataMap
+	data.bake()
+	var snow: SnowCover3D = $Snow
+	var half: Vector2 = $Terrain.size * 0.5
+	snow.bake_climate(Rect2(-half, $Terrain.size), 256)
+	snow.add_snow(60.0, 100.0, true)
+	var weather: WeatherMap3D = $Weather
+	var calm: float = weather.wind_speed
+	weather.wind_speed = storm_wind
+	weather.snap_to_settings()
+	for i in 4:
+		snow.advance(3.0 * 3600.0)
+		while snow.is_updating():
+			await get_tree().process_frame
+	if crust > 0.0:
+		snow.add_crust(crust, 2.0)
+	weather.wind_speed = calm
+	weather.snap_to_settings()
+	if args.has("out"):
+		_shoot(String(args["out"]))
+
+func _knob(name: String, value: String) -> void:
+	match name:
+		"wind":
+			storm_wind = float(value)
+		"curvature":
+			$Snow.wind_curvature_length = float(value)
+		"crust":
+			crust = float(value)
+		"time":
+			$SkyClock.time_of_day = float(value)
+		_:
+			push_warning("unknown knob %s" % name)
+
+func _shoot(out: String) -> void:
+	for i in int(args.get("frames", "32")):
+		await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(out)
+	print("saved ", out)
+	get_tree().quit(0)

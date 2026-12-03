@@ -34,6 +34,7 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/io/config_file.h"
 #include "servers/rendering/rendering_server.h"
 
 RenderingQuality *RenderingQuality::singleton = nullptr;
@@ -133,11 +134,15 @@ void RenderingQuality::_push_startup_settings(Group p_group) {
 }
 
 void RenderingQuality::_apply_group(Group p_group) {
+	_apply_group_at(p_group, get_effective_group_level(p_group));
+}
+
+void RenderingQuality::_apply_group_at(Group p_group, Level p_level) {
 	if (Engine::get_singleton()->is_editor_hint()) {
 		return; // The editor keeps the project's settings as written; the ladder applies when the project runs.
 	}
 	ProjectSettings *ps = ProjectSettings::get_singleton();
-	const Level group_level = get_effective_group_level(p_group);
+	const Level group_level = p_level;
 	applying = true;
 	bool changed = false;
 	for (const Row &r : rows) {
@@ -163,11 +168,152 @@ void RenderingQuality::_apply_group(Group p_group) {
 void RenderingQuality::set_level(Level p_level) {
 	ERR_FAIL_INDEX(p_level, LEVEL_MAX);
 	set_by_call = true;
+	transient = false;
 	level = p_level;
+	source = SOURCE_USER;
 	for (int g = 0; g < GROUP_MAX; g++) {
 		_apply_group(Group(g));
 	}
+	_save_choice();
 	emit_signal(SNAME("level_changed"), level);
+}
+
+void RenderingQuality::_apply_levels(Level p_level, const int *p_groups) {
+	transient = false;
+	level = p_level;
+	for (int g = 0; g < GROUP_MAX; g++) {
+		group_levels[g] = p_groups[g];
+		_apply_group(Group(g));
+	}
+	emit_signal(SNAME("level_changed"), level);
+}
+
+// Automatic levels (docs/ideas/quality-and-budgets.md, "First-run pick").
+
+bool RenderingQuality::_can_remember() const {
+	return !Engine::get_singleton()->is_editor_hint() && bool(GLOBAL_GET("rendering/quality/remember_choice"));
+}
+
+String RenderingQuality::_adapter_id() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (!rs) {
+		return String();
+	}
+	return rs->get_video_adapter_vendor() + " " + rs->get_video_adapter_name();
+}
+
+void RenderingQuality::_save_choice() {
+	if (!_can_remember()) {
+		return;
+	}
+	Ref<ConfigFile> cf;
+	cf.instantiate();
+	static const char *source_names[] = { "project", "user", "auto" };
+	cf->set_value("quality", "source", source_names[source]);
+	cf->set_value("quality", "level", int(level));
+	for (int g = 0; g < GROUP_MAX; g++) {
+		cf->set_value("groups", _group_names[g], group_levels[g]);
+	}
+	if (source == SOURCE_AUTO) {
+		cf->set_value("auto", "adapter", auto_adapter);
+		cf->set_value("auto", "results", auto_results);
+	}
+	const Error err = cf->save("user://rendering_quality.cfg");
+	if (err != OK) {
+		WARN_PRINT("RenderingQuality: could not save user://rendering_quality.cfg.");
+	}
+}
+
+void RenderingQuality::_load_choice(bool p_apply) {
+	if (!_can_remember()) {
+		return;
+	}
+	Ref<ConfigFile> cf;
+	cf.instantiate();
+	if (cf->load("user://rendering_quality.cfg") != OK) {
+		return;
+	}
+	const String src = cf->get_value("quality", "source", "project");
+	if (src == "user") {
+		source = SOURCE_USER;
+	} else if (src == "auto") {
+		source = SOURCE_AUTO;
+		auto_adapter = cf->get_value("auto", "adapter", String());
+		auto_results = cf->get_value("auto", "results", Dictionary());
+	} else {
+		return;
+	}
+	if (!p_apply) {
+		return;
+	}
+	int groups[GROUP_MAX];
+	for (int g = 0; g < GROUP_MAX; g++) {
+		groups[g] = CLAMP(int(cf->get_value("groups", _group_names[g], -1)), -1, LEVEL_MAX - 1);
+	}
+	_apply_levels(Level(CLAMP(int(cf->get_value("quality", "level", int(level))), 0, LEVEL_MAX - 1)), groups);
+}
+
+bool RenderingQuality::needs_auto_detect() const {
+	if (Engine::get_singleton()->is_editor_hint() || !bool(GLOBAL_GET("rendering/quality/auto_detect"))) {
+		return false;
+	}
+	switch (source) {
+		case SOURCE_USER:
+			return false;
+		case SOURCE_AUTO:
+			return auto_adapter != _adapter_id(); // Measured on another video adapter: measure again.
+		default:
+			return true;
+	}
+}
+
+bool RenderingQuality::apply_auto_level(Level p_level, const Dictionary &p_results) {
+	ERR_FAIL_INDEX_V(p_level, LEVEL_MAX, false);
+	if (source == SOURCE_USER) {
+		restore_chosen_levels();
+		return false; // The player chose by hand.
+	}
+	set_by_call = true;
+	source = SOURCE_AUTO;
+	auto_adapter = _adapter_id();
+	auto_results = p_results;
+	int groups[GROUP_MAX];
+	for (int g = 0; g < GROUP_MAX; g++) {
+		groups[g] = -1; // The pick is one level; the project's per-group levels do not survive it.
+	}
+	_apply_levels(p_level, groups);
+	_save_choice();
+	return true;
+}
+
+void RenderingQuality::forget_choice() {
+	source = SOURCE_PROJECT;
+	auto_adapter = String();
+	auto_results = Dictionary();
+	if (_can_remember()) {
+		Ref<ConfigFile> cf;
+		cf.instantiate();
+		cf->set_value("quality", "source", "project");
+		cf->save("user://rendering_quality.cfg");
+	}
+}
+
+void RenderingQuality::apply_level_transient(Level p_level) {
+	ERR_FAIL_INDEX(p_level, LEVEL_MAX);
+	transient = true;
+	for (int g = 0; g < GROUP_MAX; g++) {
+		_apply_group_at(Group(g), p_level);
+	}
+}
+
+void RenderingQuality::restore_chosen_levels() {
+	if (!transient) {
+		return;
+	}
+	transient = false;
+	for (int g = 0; g < GROUP_MAX; g++) {
+		_apply_group(Group(g));
+	}
 }
 
 void RenderingQuality::set_group_level(Group p_group, int p_level) {
@@ -175,7 +321,12 @@ void RenderingQuality::set_group_level(Group p_group, int p_level) {
 	ERR_FAIL_COND(p_level < -1 || p_level >= LEVEL_MAX);
 	set_by_call = true;
 	group_levels[p_group] = p_level;
+	if (source != SOURCE_USER) {
+		// A hand change to one group makes the whole set the player's: keep the other groups where they are.
+		source = SOURCE_USER;
+	}
 	_apply_group(p_group);
+	_save_choice();
 }
 
 int RenderingQuality::get_group_level(Group p_group) const {
@@ -261,6 +412,7 @@ void RenderingQuality::apply_project_settings() {
 void RenderingQuality::_startup() {
 	if (!set_by_call) {
 		apply_project_settings();
+		_load_choice(true); // The player's (or an automatic) choice from an earlier run, over the project's.
 		return;
 	}
 	int groups[GROUP_MAX];
@@ -292,6 +444,11 @@ void RenderingQuality::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("unregister_setting", "setting"), &RenderingQuality::unregister_setting);
 	ClassDB::bind_method(D_METHOD("get_group_settings", "group", "level"), &RenderingQuality::get_group_settings);
 	ClassDB::bind_method(D_METHOD("apply_project_settings"), &RenderingQuality::apply_project_settings);
+	ClassDB::bind_method(D_METHOD("get_level_source"), &RenderingQuality::get_level_source);
+	ClassDB::bind_method(D_METHOD("needs_auto_detect"), &RenderingQuality::needs_auto_detect);
+	ClassDB::bind_method(D_METHOD("apply_auto_level", "level", "results"), &RenderingQuality::apply_auto_level);
+	ClassDB::bind_method(D_METHOD("get_auto_results"), &RenderingQuality::get_auto_results);
+	ClassDB::bind_method(D_METHOD("forget_choice"), &RenderingQuality::forget_choice);
 
 	ADD_SIGNAL(MethodInfo("level_changed", PropertyInfo(Variant::INT, "level", PROPERTY_HINT_ENUM, "Low,Medium,High,Ultra")));
 	ADD_SIGNAL(MethodInfo("group_changed", PropertyInfo(Variant::INT, "group"), PropertyInfo(Variant::INT, "level")));
@@ -312,6 +469,10 @@ void RenderingQuality::_bind_methods() {
 	BIND_ENUM_CONSTANT(GROUP_EFFECTS);
 	BIND_ENUM_CONSTANT(GROUP_POST_PROCESS);
 	BIND_ENUM_CONSTANT(GROUP_MAX);
+
+	BIND_ENUM_CONSTANT(SOURCE_PROJECT);
+	BIND_ENUM_CONSTANT(SOURCE_USER);
+	BIND_ENUM_CONSTANT(SOURCE_AUTO);
 }
 
 RenderingQuality::RenderingQuality() {
@@ -324,7 +485,12 @@ RenderingQuality::RenderingQuality() {
 	for (int g = 0; g < GROUP_MAX; g++) {
 		GLOBAL_DEF(PropertyInfo(Variant::INT, vformat("rendering/quality/groups/%s", _group_names[g]), PROPERTY_HINT_ENUM, "Follow Level:-1,Low:0,Medium:1,High:2,Ultra:3"), -1);
 	}
+	// The first-run pick (QualityBenchmark) and keeping the player's choice between runs.
+	GLOBAL_DEF("rendering/quality/auto_detect", true);
+	GLOBAL_DEF("rendering/quality/remember_choice", true);
 	_register_engine_rows();
+	// Who chose, known before the first scene runs (needs_auto_detect); the levels apply at _startup().
+	_load_choice(false);
 	ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &RenderingQuality::_on_settings_changed));
 	// Once every server and module has defined the settings the rows write.
 	callable_mp(this, &RenderingQuality::_startup).call_deferred();

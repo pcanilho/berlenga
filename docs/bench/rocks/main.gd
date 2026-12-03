@@ -3468,6 +3468,9 @@ func _test() -> void:
 		for st in cliff:
 			if int(st["family"]) == RockGenerator.FAMILY_LEDGE:
 				continue # (ledge slabs are not loosed)
+			var sp: Vector3 = st["position"]
+			if sp.y < gen.get_height(sp):
+				continue # (a block with its middle in the hill is not loosed: no open face to leave by)
 			if block.is_empty() or float(st["scale"]) > float(block["scale"]):
 				block = st
 		check(not block.is_empty(), "cliff blocks to loose: %d" % cliff.size())
