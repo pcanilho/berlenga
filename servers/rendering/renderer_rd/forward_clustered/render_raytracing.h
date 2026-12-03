@@ -1910,6 +1910,7 @@ class RenderRaytracing {
 	uint32_t mat_ubo_pool_next_slot = 0;
 
 	void mat_ubo_pool_ensure_initialized();
+	static bool _debug_skip_custom_hit_group(RID p_material);
 	uint32_t mat_ubo_pool_allocate(); // Returns slot index or UINT32_MAX if pool is exhausted.
 	void mat_ubo_pool_release(uint32_t p_slot);
 	void mat_ubo_pool_update(uint32_t p_slot, const void *p_data, uint32_t p_size);
