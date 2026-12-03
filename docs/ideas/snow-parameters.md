@@ -60,6 +60,7 @@ that a body's snow ages as the cover's does.
 | Cornice crest test | edge cell exposed: Sx at or below 0 over dmax 100 m | Winstral, Elder and Davis 2002 (Sx sign: exposed vs sheltered) | ok |
 | Cornice drawn only over a lee drop | fine ground 30 deg or more down to the lip | same 30 deg lee test as the world tier | ok |
 | Subgrid depth spread and steep-face patches (shader) | CV 0.5; patches 6 m x 2.5 m | Liston 2004; Mott et al. 2010, Sommer et al. 2015 | ok; each noise octave counts only below the map cell (Nyquist), so a 1 m square shows its own drift and scour |
+| Spindrift optical depth | 36 m2/kg (grain radius 46 um at 1 m) from rate / (pi r^2 v) at the source | Pomeroy and Male 1992 radius profile; Q_ext = 2 | ok (was a picked smoke amount, 0.1 per kg/s, with the avalanche front floor) |
 
 ## Avalanche (SnowAvalanche3D)
 
