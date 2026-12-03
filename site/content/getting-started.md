@@ -14,6 +14,7 @@ description: "Download Berlenga, turn on path tracing and find the settings."
 - **macOS**: raster only, no PhysX. Not notarized: on first launch right-click `Berlenga.app` and choose Open, or run `xattr -cr Berlenga.app`.
 - **Export templates** for Windows and Linux (x86_64, arm64), with PhysX and its libraries: install the `.tpz` from Editor > Manage Export Templates > Install from File.
 - **GDExtension API**: the files for building C++ and Rust extensions, see [C++ and Rust](#c-and-rust).
+- **Double precision** builds: for very large worlds, where single precision jitters far from the origin. Use double export templates with the double editor and build GDExtensions with `precision=double`; projects open in either.
 
 ## Coming from Godot
 
