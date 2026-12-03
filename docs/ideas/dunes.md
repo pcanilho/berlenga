@@ -243,3 +243,51 @@ ground under them; OasisSprings3D (Valence) sizes each pool by its water balance
 - A pit 0.35 m deep and 0.7 m in radius under each get_vents(i) point (x and z only; the vents' heights land on the
   measured bed a frame later).
 
+
+## Built: dune slacks over a water table (3 Dec)
+
+Slacks are the wet hollows of a coastal dune field, where the ground lies close to the water table for much of the
+year. The dune model has no water table, so deflation never stops and no slack forms. The established treatment:
+
+- **Deflation stops at the water table** (the "Stokes surface"). Luna, Parteli and Herrmann (2012, "Model for a
+  dune field with exposed water table", arXiv 1109.0278, Sect. 3): the wind sees max(ground, water table); sand
+  moves only above the water table, sand below it moves only by avalanching and incoming deposition, and sand arriving
+  at the water is caught at the first cell below it. The cut-off is the water table itself. They name the capillary
+  fringe as missing (Sect. 6), and there is no measured offset above it, so the fringe is documented here and skipped.
+- **The water table as a recharge mound** (Dupuit-Forchheimer, the textbook unconfined-aquifer solution, e.g. Bear
+  1972): between the sea (head = sea level) and a no-flow divide inland at distance L, steady recharge R through sand of
+  conductivity K gives h(x)^2 = h0^2 + (R / K) x (2L - x), with h0 the sea level and x the distance from the shore. The
+  mound is highest at the divide: about L sqrt(R / K) above the sea. Recharge is the climate's precipitation less
+  evapotranspiration (WorldWeather.penman_monteith, already in the engine). Seasons move it by the specific yield:
+  dh = dR / Sy.
+- **Measured dune-sand values** (Jones, Farr, Low and Etherington, Kenfig dune slacks, Sects. 3.1-3.2): K = 9.16 m/day
+  (3.36 to 21.18; literature 8, 10, 11 m/day); specific yield 0.26 (0.25 to 0.35 for coastal dunes); slack water
+  levels from about 25 cm over the ground in winter to 45 cm below it in summer (extremes +100 to -100 cm); summer
+  from April to mid October.
+- **A slack**: ground within the summer water table's reach (the vegetation thread's 10 to 60 cm, from slack ecology),
+  flooded in winter. It is exported as a map (depth to the summer water table) for the slack stand (Salix repens, Carex
+  nigra, Juncus articulatus) and the material's damp sand.
+
+On the coast template (plain 300 m wide, about 2 m over the sea; R about 300 mm a year, K 9 m/day) the mound rises to
+some 2.9 m over the sea at the divide. That is close under the plain's hollows behind the foredune, which is where real
+slacks sit.
+
+**As built** (TerrainGenerator3D.dune_slacks, on by default; `_dune_water_table`, terrain_dunes.h `water_table`):
+
+- The mound is solved on the generator's grid over the dune belt: phi = h^2, laplacian(phi) = -2R/K by SOR, the sea at
+  h = 0 and lakes at their level, no flow across the belt's inland edge, and h capped at the final ground (seepage).
+  The aquifer's base is taken at sea level.
+- R is the water balance's annual runoff (the monthly surplus; dune sand sheds none over its surface, so all of it
+  soaks in), or river_runoff without a climate. K = 9.16 m/day (Kenfig).
+- The dune run reads the summer table (mean - 0.35 m, half the Kenfig range): no lift at or under it, and sand landing
+  there stays.
+- `get_water_table_depth_at(position)`: depth of the summer table under the final ground (negative: standing water;
+  NaN off the belt). Slacks are 0.1 to 0.6 m.
+- Coast template probe: the 1.5 m plain behind the foredune comes out as one slack (table at the ground on average,
+  0.35 m down in summer); the foredune ridges lie 3 to 9 m over it. The mound uncapped would reach about 5 m (R from the
+  template's climate), so the plain is waterlogged, which is what a plain this low over the sea is.
+- Skipped (no measured data): the capillary fringe over the table, rivers as drains (bed conductance), a seasonal
+  swing from the climate's months (Kenfig's measured range used instead), the fresh-salt interface (Ghyben-Herzberg)
+  under a deep sand body.
+- Follow-ups: vegetation's slack stand reads the depth; the material's damp sand could read it too.
+- Bench: docs/bench/terrain_gen `--test` ("a water table under a low plain makes dune slacks").

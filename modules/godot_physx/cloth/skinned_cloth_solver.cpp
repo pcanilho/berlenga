@@ -433,13 +433,21 @@ void SkinnedClothSolver::step(const PackedFloat32Array &p_bones, const PackedFlo
 	// Animation drive given per 1/60 s, applied per substep.
 	w[2] = 1.0f - Math::pow(1.0f - CLAMP(p_settings.animation_drive, 0.0f, 0.999f), dt * 60.0f);
 	w[3] = p_settings.stiffness;
+	// Position-based stiffness and friction act per substep, so the same values were stiffer and stickier the
+	// more substeps ran each second: a fast-frame machine took several times the steps of a slow one, and a
+	// raincoat that swung 2.6 cm in a gust at 20 fps swung 0.2 cm at 160 (game coat test, 3 Dec). Each is
+	// given at the reference rate (8 substeps a 1/60 s frame) and corrected to the substep actually taken,
+	// k' = 1 - (1 - k)^(dt / dt_ref): Mueller et al. 2007, "Position Based Dynamics", sec. 3.3, and the
+	// animation drive above. Constraint stiffness is per constraint, so the shader takes the exponent.
+	const float rate = dt * 480.0f;
+	w[25] = rate;
 	w[4] = p_settings.gravity.x;
 	w[5] = p_settings.gravity.y;
 	w[6] = p_settings.gravity.z;
 	w[7] = p_settings.thickness;
 	w[8] = p_settings.tether_slack;
-	w[9] = p_settings.tether_stiffness;
-	w[10] = p_settings.friction;
+	w[9] = 1.0f - Math::pow(1.0f - CLAMP(p_settings.tether_stiffness, 0.0f, 1.0f), rate);
+	w[10] = 1.0f - Math::pow(1.0f - CLAMP(p_settings.friction, 0.0f, 1.0f), rate);
 	w[11] = p_settings.backstop;
 	w[24] = MAX(p_settings.self_collision_thickness, 0.0f);
 	w[28] = p_settings.water_height;

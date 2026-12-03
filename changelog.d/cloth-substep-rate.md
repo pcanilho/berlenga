@@ -1,0 +1,1 @@
+- Skinned cloth (`PhysXSkinnedCloth3D`): stiffness, tether stiffness and capsule friction are now given at a reference rate (8 substeps per 1/60 s) and corrected to the substep taken, so cloth behaves the same at any frame rate and substep count.

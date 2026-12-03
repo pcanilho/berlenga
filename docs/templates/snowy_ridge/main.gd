@@ -60,7 +60,9 @@ func _lay_snow() -> void:
 	_t("data map")
 	var snow: SnowCover3D = $Snow
 	var half: Vector2 = $Terrain.size * 0.5
-	snow.bake_climate(Rect2(-half, $Terrain.size), 256)
+	# The winter on 16 m cells: the snow line and the lee loading at the ridge's scale. The close drifts come from
+	# the cover's own 1 m cells round Hero; 8 m cells here took four times as long to open for the same picture.
+	snow.bake_climate(Rect2(-half, $Terrain.size), int(args.get("climate-res", "128")))
 	_t("snow climate")
 	snow.add_snow(60.0, 100.0, true)
 	_t("fresh snow")
@@ -94,14 +96,24 @@ func _knob(name: String, value: String) -> void:
 			push_warning("unknown knob %s" % name)
 
 func _shoot(out: String) -> void:
-	# The rocks stream in round the camera over a few frames: the frame waits for the cells in view.
+	# The rocks stream in round the camera, a few milliseconds of building a frame so a game never stalls. A still
+	# waits for the cells in view, so the budget is raised meanwhile: on a slow renderer (software Vulkan takes
+	# seconds a frame) the default budget left the start waiting hundreds of frames.
 	var wait := 0
-	while has_node("Rocks") and $Rocks.get_cells_pending() > 0 and wait < 600:
-		await get_tree().process_frame
-		wait += 1
+	if has_node("Rocks"):
+		var rocks: RockField3D = $Rocks
+		var budget := rocks.build_budget_msec
+		rocks.build_budget_msec = 500.0
+		while rocks.get_cells_pending() > 0 and wait < 600:
+			await get_tree().process_frame
+			wait += 1
+		rocks.build_budget_msec = budget
 	_t("rocks (%d frames)" % wait)
-	for i in int(args.get("frames", "32")):
+	var t0 := Time.get_ticks_msec()
+	var n := int(args.get("frames", "32"))
+	for i in n:
 		await get_tree().process_frame
+	_t("%d frames, %.1f s each" % [n, (Time.get_ticks_msec() - t0) / 1000.0 / maxf(n, 1)])
 	await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(out)
 	print("saved ", out)

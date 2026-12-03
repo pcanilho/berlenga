@@ -519,6 +519,60 @@ func _plain_checks() -> void:
 	flat.queue_free()
 
 
+func _slack_checks() -> void:
+	# Dune slacks (dune_slacks): the rain-fed water table under the belt (Dupuit mound, Kenfig sand K 9.16 m/day) stops
+	# deflation. Behind a 250 m plain 2 m over the sea the mound would rise some 3 m, so the table meets the plain's
+	# ground and the bare plain is a slack: summer table 0.35 m down (Kenfig: +25 cm winter to -45 cm summer), within
+	# the slack plants' 0.1 to 0.6 m. Off, there is no table.
+	var mk := func(slacks: bool) -> TerrainGenerator3D:
+		var g := TerrainGenerator3D.new()
+		g.size = Vector2(1024, 1024)
+		g.cell_size = 16.0
+		g.generate_on_ready = false
+		g.water_on_ready = false
+		g.outlet_edges = 0
+		g.ocean_edges = 0
+		g.dune_steps = 300
+		g.dune_slacks = slacks
+		g.base_uplift = 0.6
+		g.tile_erosion_enabled = false
+		var c := TerrainGuide3D.new()
+		c.mode = TerrainGuide3D.MODE_COAST
+		c.beach_width = 60.0
+		c.plain_width = 250.0
+		var cc := Curve3D.new()
+		cc.add_point(Vector3(600, 0, 300))
+		cc.add_point(Vector3(-600, 0, 300))
+		c.curve = cc
+		g.add_child(c)
+		add_child(g)
+		g.generate()
+		return g
+	var wet: TerrainGenerator3D = mk.call(true)
+	var slack := 0
+	var bare := 0
+	var above := 0
+	for x in range(-400, 401, 40):
+		var shore := 500.0
+		while shore > -500.0 and wet.get_water_depth(Vector3(x, 0, shore)) > 0.0:
+			shore -= 4.0
+		for d in range(70, 240, 20):
+			var q := Vector3(x, 0, shore - d)
+			var depth := wet.get_water_table_depth_at(q)
+			if is_nan(depth) or wet.get_dune_height(q) > 0.05:
+				continue
+			bare += 1
+			if depth >= 0.1 and depth <= 0.6:
+				slack += 1
+			if depth < 0.3:
+				above += 1
+	check(bare > 20 and slack > bare * 0.8 and above < bare * 0.1, "a water table under a low plain makes dune slacks: %d of %d bare plain points 0.1 to 0.6 m over the summer table, %d nearer" % [slack, bare, above])
+	wet.queue_free()
+	var dry: TerrainGenerator3D = mk.call(false)
+	check(is_nan(dry.get_water_table_depth_at(Vector3(0, 0, 150))), "no water table with dune_slacks off")
+	dry.queue_free()
+
+
 func _import_checks() -> void:
 	# An imported relief (base_height_map): a small eroded run's grid saved as EXR (metres) and as a 16-bit PNG, read
 	# back as the relief. With the history-dependent passes off (strata lie by uplift history; scree, meanders and
@@ -982,6 +1036,32 @@ func _run_checks() -> void:
 	check(downhill, "every river ends lower than it starts")
 	check(widening, "widths never shrink downstream")
 	check(joined, "every tributary ends on the river it joins")
+	# The rivers the water draws run in channels of their own: their surface never rises downstream, stands over the
+	# bed at the centre and under the banks a width out (most points: a gorge or a junction can hold it level).
+	var rises := 0
+	var in_banks := 0
+	var probed := 0
+	for r in gen.get_rivers(gen.water_river_min_area):
+		var pts: PackedVector3Array = r["points"]
+		var wd: PackedFloat32Array = r["widths"]
+		for k in range(1, pts.size()):
+			if pts[k].y > pts[k - 1].y + 0.01:
+				rises += 1
+		for k in range(2, pts.size() - 2, 3):
+			var t := Vector3(pts[k + 1] - pts[k - 1])
+			t.y = 0.0
+			if t.length() < 1e-3:
+				continue
+			var side := Vector3(-t.z, 0, t.x).normalized() * maxf(wd[k], 2.0)
+			var c := gen.get_height(pts[k])
+			var b := minf(gen.get_height(pts[k] + side), gen.get_height(pts[k] - side))
+			if gen.get_water_level(pts[k]) > c + 0.5:
+				continue # in a lake or the sea
+			probed += 1
+			if c < pts[k].y - 0.05 and b > pts[k].y + 0.05:
+				in_banks += 1
+	check(rises == 0, "the rivers' water never rises downstream (%d rises)" % rises)
+	check(probed > 20 and in_banks > 0.8 * probed, "the rivers run in channels: bed under the water, banks over it a width out (%d of %d points)" % [in_banks, probed])
 	var outlet_sum := 0.0
 	for r in rivers:
 		if r["joins"] == -1:
@@ -1080,6 +1160,7 @@ func _run_checks() -> void:
 	_stage_cache_checks()
 	_import_checks()
 	_plain_checks()
+	_slack_checks()
 	_sand_sea_checks()
 	_landscape_checks()
 

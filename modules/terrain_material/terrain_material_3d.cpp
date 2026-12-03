@@ -2327,10 +2327,24 @@ void fragment() {
 		w[1] = 0.0;
 		w[2] = 1.0 - steep;
 		w[3] = 0.0;
+		// Layers by slope, but the beaches are still the generator's where it has a result: sand by height alone
+		// covered every low floor near the sea, where the plants (which read the beach mask) found soil and grew.
+		if (terrain_geology_rect.z > 0.0) {
+			beach_sand = clamp(-terrain_geology(wp).x, 0.0, 1.0);
+		}
 	}
 	// Sand under the sea, and on land where the generator made a beach (its geology's soil channel is -1..0 there);
 	// without a generator, on anything below beach_height. A low coastal plain behind the beach keeps its soil.
 	float sand = beach_sand >= 0.0 ? max(beach_sand, 1.0 - smoothstep(-0.2, 0.3, wp.y - tm_sea_level)) : 1.0 - smoothstep(tm_beach_height * 0.6, tm_beach_height, wp.y - tm_sea_level);
+	// Loose ground within the swash's reach over the live sea level (the soaked band's runup, below) is wave-worked
+	// beach sand: no topsoil holds where the swash and tide reach. The generator's beach can stop short of it on a
+	// near-flat foreshore (its beach field ends along a contour a little over the 0.3 m above), which left a thin strip
+	// of soil and alluvium meandering along the beach, drawn as a dark olive line. Soil and alluvium there are sand,
+	// soaked with the band; rock and stones keep their own.
+	if (beach_sand >= 0.0) {
+		float reach = mix(0.4, 0.9, tm_vn(vec3(wp.x / 23.0, 0.0, wp.z / 23.0)));
+		sand = max(sand, (w[2] + w[3]) * (1.0 - smoothstep(reach, reach + 0.4, wp.y - tm_sea_level - sea_tide)));
+	}
 	// Sand before steep faces shed it: no scree stones stand in the parallax on beaches, seabed or dunes, even where
 	// a talus apron reaches under them (the stones would take the sand's colour and read as cracked sand plates).
 	float tm_sand_all = sand;
@@ -3893,6 +3907,10 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 		w[LAYER_SOIL] = 1.0f - steep;
 	}
 	float sand = beach_sand >= 0.0f ? MAX(beach_sand, 1.0f - Math::smoothstep(-0.2f, 0.3f, y - sea_level)) : 1.0f - Math::smoothstep(beach_height * 0.6f, beach_height, y - sea_level);
+	if (beach_sand >= 0.0f) {
+		// The swash's reach is sand, as the shader has it (its mean reach, 0.65 m over the mean sea).
+		sand = MAX(sand, (w[LAYER_SOIL] + w[LAYER_ALLUVIUM]) * (1.0f - Math::smoothstep(0.65f, 1.05f, y - sea_level)));
+	}
 	const float sand_steep = beach_sand > 0.0f ? Math::lerp(steep, 1.0f - Math::smoothstep(0.682f, 0.719f, ny), beach_sand) : steep;
 	sand *= 1.0f - sand_steep;
 	for (int i = 0; i < LAYER_SAND; i++) {

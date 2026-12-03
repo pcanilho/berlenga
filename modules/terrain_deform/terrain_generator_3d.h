@@ -190,6 +190,7 @@ private:
 	int dune_steps = 1500;
 	real_t dune_wind_angle = 0.0; // degrees from onshore
 	real_t dune_vegetation = 1.0; // marram: 0 none (bare sand), 1 where it can grow
+	bool dune_slacks = true; // a rain-fed water table under the belt stops deflation: wet slacks
 	// Desert sand seas (TerrainDuneSea in terrain_dunes.h): dune fields over sand_sea_rect (none while it is empty).
 	bool sand_seas_enabled = true;
 	Rect2 sand_sea_rect;
@@ -324,6 +325,10 @@ private:
 		// A drawn river's falls (TerrainRiver3D step pools): 1 where the segment ending at a point drops over a lip, so the
 		// bed holds its height and falls in a near-vertical face at the segment's end instead of ramping down it.
 		LocalVector<uint8_t> fall;
+		// Extra bank run at each point (m, empty: none): where the channel is cut below its bankfull top (a bump the
+		// never-rising bed went through) the banks lie back over this much more than the half width.
+		LocalVector<real_t> bank;
+		real_t bank_max = 0.0;
 		real_t half_width = 5.0, depth = 1.0;
 		bool reach = false; // the river's course (else an oxbow)
 		int foot_cell = -1; // a reach's last cell: the river's course below it is cut once the rivers are routed
@@ -346,7 +351,13 @@ private:
 	float _apply_channels(real_t p_x, real_t p_z, float p_g) const;
 	void _bucket_channels();
 	void _cut_tails();
+	// The mean-flow water surface over each river cell cut by _cut_river_channels (NaN elsewhere): the rivers' points
+	// stand on it rather than on the ground (the channel's bed).
+	LocalVector<float> river_stage;
+	LocalVector<float> river_cut_half; // the channel's half width over those cells
+	void _cut_river_channels();
 	int lip_bx = 0, lip_bz = 0;
+	void _wait_ground_readers();
 	void _bake_lips(bool p_same_rivers = false); // p_same_rivers: the water is as at the last call (touch-ups)
 	Array lips_rivers; // the rivers the last _bake_lips read (cells and widths)
 	float _apply_lips(real_t p_x, real_t p_z, float p_g) const;
@@ -708,6 +719,8 @@ private:
 	LocalVector<float> dune_sand; // m of sand
 	LocalVector<float> dune_plants; // 0..1 marram cover
 	LocalVector<float> dune_cover; // 0..1 loose sand at the surface, per node of the result (the geology's sand)
+	LocalVector<float> dune_water_table; // the mean water table under the belt, m, per node of the result (NaN: none)
+	void _dune_water_table(const double *p_to_face, double p_belt);
 	double last_dune_msec = 0.0;
 	double last_dune_volume = 0.0;
 	double last_dune_max = 0.0;
@@ -923,6 +936,7 @@ public:
 		grid(dune_sand);
 		grid(dune_plants);
 		grid(dune_cover);
+		grid(dune_water_table);
 		grid(sea_sand);
 		grid(sea_cover);
 		for (const Channel &c : channels) {
@@ -1187,6 +1201,9 @@ public:
 	real_t get_dune_vegetation() const { return dune_vegetation; }
 	real_t get_dune_height(const Vector3 &p_global_position) const { return _dune_sample(dune_sand, p_global_position.x, p_global_position.z); }
 	real_t get_dune_stability(const Vector3 &p_global_position) const { return _dune_sample(dune_plants, p_global_position.x, p_global_position.z); }
+	void set_dune_slacks(bool p_value) { dune_slacks = p_value; }
+	bool is_dune_slacks() const { return dune_slacks; }
+	real_t get_water_table_depth_at(const Vector3 &p_global_position) const;
 	real_t get_beach_at(const Vector3 &p_global_position) const;
 	real_t get_coast_exposure_at(const Vector3 &p_global_position) const;
 	Rect2 get_dune_rect() const;

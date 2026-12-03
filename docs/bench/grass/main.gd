@@ -824,7 +824,7 @@ func _ready() -> void:
 		wm.wind_speed = wind.length()
 		if bamboo_shot:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
-			# At 7 m/s the wind barely draws the cloud out, so cloud_wind_stretch 3 (about 1.3).
+			# cloud_wind_stretch 3: at 7 m/s the deck drawn out to the measured most, 3 times along the wind.
 			wm.cloud_regime_from_weather = false
 			wm.cloud_cover = 0.65 # Broken: the reference's blue gaps and bright band under the deck.
 			wm.cloud_type = 0.3
@@ -951,6 +951,12 @@ void fragment() {
 		env.fog_height_density = 0.3
 		env.fog_sky_affect = 0.0
 		env.fog_sun_scatter = 0.15
+		# The haze scatters the sky's own light into the view (aerial perspective, the sky radiance behind the haze),
+		# not a fixed bright colour: with fog_light_color alone the groves 30 to 70 m off came out as bright as the sky
+		# behind them (1.1 of it), where the clip's far trees are about half (0.52); without the fog 0.51.
+		# GRASS_DIAG=fixedfog keeps the fixed colour.
+		if not OS.get_environment("GRASS_DIAG").contains("fixedfog"):
+			env.fog_aerial_perspective = 1.0
 		if OS.get_environment("GRASS_DIAG").contains("nofog"):
 			env.fog_enabled = false
 		# The grade: the reference clip's own colour, by statistics transfer (Reinhard, Ashikhmin, Gooch and Shirley
@@ -1775,7 +1781,7 @@ func _cover_biome() -> Biome:
 		# The shot's crowns start about two thirds up the culm, as in the clip (Paulo, 3 Dec): one sd above the measured mean
 		# (make_bamboo's crown_base). GRASS_DIAG=lowcrown keeps the measured height to crown base.
 		var crown_base := 0.0 if (not bamboo_shot or OS.get_environment("GRASS_DIAG").contains("lowcrown")) else 0.68
-		var bam: Array = PlantGenerator.make_bamboo(4, not notex, bench_season, 45.0, crown_base)
+		var bam: Array = PlantGenerator.make_bamboo(4, not notex, bench_season, 0.0 if no_impostors else 45.0, crown_base)
 		(bam[0] as PlantSpecies).patch_cover = 0.2 # A few groves in the meadow, not a bamboo forest (cloud renders).
 		if bamboo_shot:
 			# The reference clip's meadow: groves all round it, one long arching sward and low herbs under it, no tall
@@ -4205,6 +4211,10 @@ func _process(dt: float) -> void:
 		return
 	if far_match or n < frames:
 		return
+	# The scene's clock stops at the shot's frame (wind, clouds, falling leaves), so a path traced frame, which waits
+	# below, shows the same moment as the raster one: a raster/PT pair is then a true A/B (3 Dec: an r24 pair taken
+	# at different cloud times showed shafts and backlit grass in one mode only).
+	Engine.time_scale = 0.0
 	# Path traced: wait for every surface's first vertex capture and BLAS (built under a per-frame
 	# budget, so a dense meadow takes more than the default frames; captured too early the grass
 	# blades were missing from the frame).
