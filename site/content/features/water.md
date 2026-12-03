@@ -141,6 +141,10 @@ share: "ocean-swell.jpg"
 ## Shore
 
 - **Sea tide** (`PhysXWaterSurface3D.tide_enabled`, `tide_m2_amplitude`, `tide_m2_phase` and the other constituents): the sea rises and falls by a tide gauge's harmonic constants on the weather's clock, and the shore, swash and wet beach sand follow the level without a rebuild.
+
+  ![A beach and the sea from above at low and high tide, raster](media/water-tide.jpg)
+
+  *Sea tide: at high water the sea covers most of the beach.*
 - **Shore waves** (`shore_waves`; `open_sea_beyond`, `terrain_source`): swell turns with the seabed, grows in the shallows, breaks and runs up the sand (Stockdon run-up); lakes get shore waves from their own wind only, and a generated world's sea breaks on every coast, in sections that spill, show lit faces under the lip and tear open into lace foam.
 
   ![Waves breaking on a beach, raster](media/shore-waves.gif)
