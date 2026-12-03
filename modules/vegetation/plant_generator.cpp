@@ -784,6 +784,7 @@ float PlantGenerator::get_pollen_amount(Preset p_preset) {
 		case PRESET_SORREL:
 			return 0.5f;
 		case PRESET_SEDGE:
+		case PRESET_NODDING_SEDGE:
 		case PRESET_ALPINE_SEDGE:
 			return 0.4f;
 		case PRESET_RUSH:
@@ -849,6 +850,7 @@ float PlantGenerator::get_trample_resistance(Preset p_preset) {
 		case PRESET_GRAZED_LAWN: // Bent and red fescue lawns take treading as they take grazing.
 			return 500.0f;
 		case PRESET_SEDGE:
+		case PRESET_NODDING_SEDGE:
 		case PRESET_COCKSFOOT:
 		case PRESET_DRY_GRASS:
 		case PRESET_ALPINE_SEDGE:
@@ -1039,6 +1041,7 @@ float PlantGenerator::get_burn_recovery(Preset p_preset) {
 		case PRESET_MAX:
 			return 0.0f;
 		case PRESET_SEDGE:
+		case PRESET_NODDING_SEDGE:
 		case PRESET_DUNG_ROUGH:
 		case PRESET_COCKSFOOT:
 		case PRESET_GRAZED_LAWN:
@@ -5610,6 +5613,63 @@ void PlantGenerator::_build_goldenrod() {
 // Lespedeza pilosa. Flora of China: stems procumbent, 60-100 cm, slender, few branches; leaves 3-foliolate, petiole
 // 0.6-1.5 cm, terminal leaflet 1.5-2 x 1-1.5 cm; racemes axillary, shorter than the leaves; corolla yellowish white
 // or white, standard 7-8 mm (July to September). Not found, drawn: stems a plant (2 to 4), leaf spacing.
+// The paddy-levee sedge (Carex dimorpholepis, azenaruko): a tussock perennial of paddy levees and wet ground
+// (botanic.jp). Flora of Pakistan (via EOL): culms 30-90 cm, sharply three-angled; leaves as long as the culm or
+// longer, blades 3-6 mm wide, flat; 5 to 11 spikes, the terminal one with female flowers above the male, 4 to 10
+// female spikes 25-60 mm, cylindrical and pendulous on peduncles to 50 mm; bracts far longer than the inflorescence.
+// Japanese sources: culms 40-70 cm, 4 to 7 hanging spikes 3-6 cm (botanic.jp), blades 4-10 mm (Noda City). Blades as
+// long as the culm or longer and a few millimetres wide cannot stand: they arch over (the bend is drawn). Not found,
+// drawn: culms and blades a tussock, culm and spike thickness. In fruit by July: the spikes stay, green-brown.
+void PlantGenerator::_build_nodding_sedge() {
+	const int blades = int(_rand(18.0f, 36.99f)); // Drawn.
+	const float spin = _rand(0.0f, Math::TAU);
+	for (int i = 0; i < blades; i++) {
+		Leaf l;
+		l.shape = LEAF_LINEAR;
+		l.length = _rand(0.4f, 0.9f);
+		l.width = _rand(0.004f, 0.007f);
+		l.fold = 0.5f; // Flat, a little keeled.
+		l.bend = _rand(2.0f, 3.2f); // Long and narrow: arched over, the tips hanging.
+		l.twist = _rand(-0.5f, 0.5f);
+		l.segments = 12;
+		const Vector3 at(_rand(-0.04f, 0.04f), 0.0f, _rand(-0.04f, 0.04f));
+		_add_leaf(SURFACE_LEAF, Transform3D(organ_frame(polar_dir(spin + i * GOLDEN_ANGLE, _rand(1.05f, 1.4f)), Vector3(0, 1, 0)), at), l, 0.0f, 0.9f);
+	}
+	const int culms = int(_rand(2.0f, 6.99f)); // Drawn.
+	for (int c = 0; c < culms; c++) {
+		Transform3D base = stem_base(_rand(0.0f, Math::TAU), _rand(1.3f, 1.5f));
+		base.origin = Vector3(_rand(-0.03f, 0.03f), 0.0f, _rand(-0.03f, 0.03f));
+		const float len = _rand(0.3f, 0.9f);
+		const float bend = _rand(0.1f, 0.35f);
+		const LocalVector<Transform3D> fr = _stem_frames(base, len, bend, 10);
+		const Transform3D top = _add_stem(base, len, 0.0016f, 0.0009f, bend, 10, 0.0f);
+		// The terminal spike, upright at the tip.
+		_add_head(SURFACE_CENTRE, top, 0.0025f, _rand(0.025f, 0.05f));
+		// The female spikes down the top third, each hanging on its peduncle, each with its long leafy bract.
+		const int spikes = int(_rand(4.0f, 7.99f));
+		for (int k = 0; k < spikes; k++) {
+			const float u = Math::lerp(0.97f, 0.62f, (k + _rand(0.0f, 0.4f)) / spikes);
+			const Transform3D at = _frame_at(fr, u);
+			const float a = _rand(0.0f, Math::TAU);
+			const Vector3 radial = at.basis.get_column(0) * Math::cos(a) + at.basis.get_column(1) * Math::sin(a);
+			const float plen = _rand(0.01f, 0.05f);
+			const Transform3D pb(organ_frame((radial + at.basis.get_column(2) * 0.6f).normalized(), Vector3(0, 1, 0)), at.origin);
+			const Transform3D pt = _add_stem(pb, plen, 0.0005f, 0.0004f, 0.9f, 4, u);
+			// Hanging: from the peduncle's end, down and a little out.
+			const Vector3 down = (Vector3(0, -1, 0) + radial * 0.25f).normalized();
+			_add_head(SURFACE_CENTRE, Transform3D(organ_frame(down, radial), pt.origin), 0.0028f, _rand(0.025f, 0.06f));
+			Leaf br;
+			br.shape = LEAF_LINEAR;
+			br.length = _rand(0.15f, 0.35f);
+			br.width = _rand(0.003f, 0.005f);
+			br.fold = 0.4f;
+			br.bend = _rand(1.2f, 2.2f);
+			br.segments = 8;
+			_add_leaf(SURFACE_LEAF, Transform3D(organ_frame((radial + at.basis.get_column(2) * 1.2f).normalized(), Vector3(0, 1, 0)), at.origin), br, u, 0.95f);
+		}
+	}
+}
+
 void PlantGenerator::_build_bush_clover() {
 	const int stems = int(_rand(2.0f, 4.99f));
 	for (int s = 0; s < stems; s++) {
@@ -6036,6 +6096,7 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 			t.spots = 0.15f;
 			break;
 		case PRESET_SEDGE:
+		case PRESET_NODDING_SEDGE:
 			l.shape = LEAF_LINEAR;
 			t.aspect = 0.04f;
 			t.venation = VENATION_PARALLEL;
@@ -8250,6 +8311,11 @@ void PlantGenerator::apply_preset_colors() {
 			leaf_color = Color(0.2f, 0.3f, 0.1f);
 			centre_color = Color(0.3f, 0.22f, 0.1f);
 			break;
+		case PRESET_NODDING_SEDGE:
+			leaf_color = Color(0.19f, 0.3f, 0.11f);
+			stem_color = Color(0.24f, 0.3f, 0.13f);
+			centre_color = Color(0.3f, 0.28f, 0.14f); // Fruiting spikes, green-brown.
+			break;
 		case PRESET_DAISY:
 			petal_color = Color(0.95f, 0.95f, 0.92f);
 			centre_color = Color(1.0f, 0.75f, 0.05f);
@@ -8366,7 +8432,7 @@ void PlantGenerator::apply_preset_colors() {
 			stem_color = Color(0.22f, 0.16f, 0.1f);
 			break;
 		case PRESET_COW_PAT:
-			centre_color = Color(0.17f, 0.125f, 0.04f); // Olive-brown dung; the crust pales by age (vertex colours).
+			centre_color = Color(0.75f, 0.66f, 0.48f); // The dry crust; fresh olive-brown dung and the crust's age are vertex colours under it.
 			leaf_color = Color(0.13f, 0.27f, 0.07f); // Grass coming through an old pat.
 			stem_color = Color(0.3f, 0.28f, 0.18f);
 			break;
@@ -9238,6 +9304,9 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		case PRESET_BUSH_CLOVER:
 			_build_bush_clover();
 			break;
+		case PRESET_NODDING_SEDGE:
+			_build_nodding_sedge();
+			break;
 		case PRESET_CATTAIL:
 			_build_cattail();
 			break;
@@ -9597,6 +9666,22 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 			nw[i] = nw[i].length_squared() > 0.0f ? nw[i].normalized() : Vector3(0, 1, 0);
 			vw[i] *= size;
 		}
+		// Vertex colours are stored as 8-bit, clamped to 1: a tint over 1 (old dung or a dead leaf paler than the
+		// surface's colour) is lost. For the grazing set the surface's brightest tint moves into the material's base
+		// colour instead. Other presets' tints over 1 (about thirty) are clamped as they were tuned; each wants a
+		// look before it gets the same.
+		float tint_gain = 1.0f;
+		if (preset == PRESET_COW_PAT || preset == PRESET_HORSE_DUNG || preset == PRESET_DEER_PELLETS || preset == PRESET_DUNG_ROUGH) {
+			for (const Color &c : b.colors) {
+				tint_gain = MAX(tint_gain, MAX(c.r, MAX(c.g, c.b)));
+			}
+		}
+		if (tint_gain > 1.0f) {
+			Color *cw = b.colors.ptrw();
+			for (int i = 0; i < b.colors.size(); i++) {
+				cw[i] = Color(cw[i].r / tint_gain, cw[i].g / tint_gain, cw[i].b / tint_gain, cw[i].a);
+			}
+		}
 		Array arrays;
 		arrays.resize(Mesh::ARRAY_MAX);
 		arrays[Mesh::ARRAY_VERTEX] = b.verts;
@@ -9653,6 +9738,13 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		} else {
 			mat = _material(colors[s], roughness[s], s != SURFACE_CENTRE);
 		}
+		if (tint_gain > 1.0f) {
+			// A copy: the textured materials are shared through the texture cache.
+			mat = mat->duplicate();
+			const Variant bc = mat->get_shader_parameter("base_color");
+			const Color base = bc.get_type() == Variant::COLOR ? Color(bc) : Color(1, 1, 1);
+			mat->set_shader_parameter("base_color", Color(base.r * tint_gain, base.g * tint_gain, base.b * tint_gain, base.a));
+		}
 		mat->set_shader_parameter("height", MAX(plant_height * size, 0.05f));
 		// Sun and shade leaves: leaves and stems change colour with their light, petals and litter do not.
 		if (preset == PRESET_LEAF_LITTER || preset == PRESET_NEEDLE_LITTER) {
@@ -9671,7 +9763,7 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		//   is lower, its taper raising it; damping 0.086 as trees in leaf (Jackson et al. 2019, JRSI 16:20190116).
 		{
 			const float ph = MAX(plant_height * size, 0.05f);
-			const bool grass = preset == PRESET_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_SILVER_GRASS || preset == PRESET_PASPALUM || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
+			const bool grass = preset == PRESET_SEDGE || preset == PRESET_NODDING_SEDGE || preset == PRESET_COCKSFOOT || preset == PRESET_TIMOTHY || preset == PRESET_DRY_GRASS || preset == PRESET_REED || preset == PRESET_SILVER_GRASS || preset == PRESET_PASPALUM || preset == PRESET_CATTAIL || preset == PRESET_RUSH || preset == PRESET_COTTONGRASS || preset == PRESET_MARRAM || preset == PRESET_LYME_GRASS || preset == PRESET_ALPINE_SEDGE || preset == PRESET_CORD_GRASS || preset == PRESET_YORKSHIRE_FOG || preset == PRESET_FALSE_OAT_GRASS || preset == PRESET_MEADOW_FOXTAIL || preset == PRESET_TUFTED_HAIR_GRASS || preset == PRESET_ESPARTO || preset == PRESET_THATCHING_GRASS || preset == PRESET_BURNT_TUSSOCK || preset == PRESET_GRAZED_LAWN;
 			const bool woody = preset == PRESET_BRAMBLE || preset == PRESET_RASPBERRY || preset == PRESET_JUTE_RASPBERRY || preset == PRESET_BILBERRY || preset == PRESET_HEATHER || preset == PRESET_BELL_HEATHER || preset == PRESET_CROSS_LEAVED_HEATH || preset == PRESET_CROWBERRY || preset == PRESET_DWARF_WILLOW || preset == PRESET_ROSEMARY || preset == PRESET_FRENCH_LAVENDER || preset == PRESET_SAGE_ROCKROSE || preset == PRESET_DRINN;
 			float hz = preset == PRESET_BAMBOO ? 0.5f : (grass ? 2.5f * Math::sqrt(0.68f / ph) : 1.05f * Math::sqrt(0.69f / ph));
 			const float damping = preset == PRESET_BAMBOO ? 0.086f : (grass ? 0.15f : (woody ? 0.1f : 0.3f));
@@ -10906,6 +10998,7 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(PRESET_YELLOW_SORREL);
 	BIND_ENUM_CONSTANT(PRESET_GOLDENROD);
 	BIND_ENUM_CONSTANT(PRESET_BUSH_CLOVER);
+	BIND_ENUM_CONSTANT(PRESET_NODDING_SEDGE);
 	BIND_ENUM_CONSTANT(PRESET_IVY);
 	BIND_ENUM_CONSTANT(PRESET_HEATHER);
 	BIND_ENUM_CONSTANT(PRESET_VIOLET);

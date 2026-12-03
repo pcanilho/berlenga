@@ -25,6 +25,7 @@
 #include "vegetation_holes.h"
 #include "vegetation_obstacles.h"
 #include "vegetation_paths.h"
+#include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_exclusion_3d.h"
 
 #include "core/object/worker_thread_pool.h"
@@ -768,6 +769,14 @@ private:
 	void _stream_clear();
 	void _stream_publish(const Vector2 &p_centre);
 	Vector3 _stream_centre() const;
+	// The viewers the tiles stream round (docs/ideas/world-links.md, "Streaming sources"): the stream centre at
+	// stream_radius plus every StreamingSource3D driving vegetation; read once per _stream_update().
+	StreamingViews stream_views;
+	Node3D *_stream_default_viewer() const;
+	// The order a tile is placed or committed in, lower first: the best priority of the views reaching it, then the
+	// share of that view's reach; past every reach (kept by the hysteresis), after them by margin.
+	real_t _stream_order(const Rect2 &p_rect) const;
+	Vector3 _stream_nearest_eye(const Rect2 &p_rect) const;
 	LocalVector<MultiMeshInstance3D *> generated;
 	// Far cells drawing impostors (PlantGenerator.make_impostor): raster only, so under path
 	// tracing they draw the plant's mesh instead (the impostor's "impostor_of").

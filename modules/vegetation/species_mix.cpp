@@ -69,6 +69,17 @@ void SpeciesMix::set_source(int p_index, const String &p_source) {
 	emit_changed();
 }
 
+void SpeciesMix::set_covers(int p_index, const PackedFloat32Array &p_covers) {
+	ERR_FAIL_INDEX(p_index, entries.size());
+	entries.write[p_index].covers = p_covers;
+	emit_changed();
+}
+
+PackedFloat32Array SpeciesMix::get_covers(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, entries.size(), PackedFloat32Array());
+	return entries[p_index].covers;
+}
+
 static bool _mix_entry_name(const StringName &p_name, int &r_index, String &r_what) {
 	const String name = p_name;
 	if (!name.begins_with("species_")) {
@@ -104,6 +115,8 @@ bool SpeciesMix::_set(const StringName &p_name, const Variant &p_value) {
 		set_clump_size(i, p_value);
 	} else if (what == "source") {
 		set_source(i, p_value);
+	} else if (what == "covers") {
+		set_covers(i, p_value);
 	} else {
 		return false;
 	}
@@ -124,6 +137,8 @@ bool SpeciesMix::_get(const StringName &p_name, Variant &r_ret) const {
 		r_ret = entries[i].clump_size;
 	} else if (what == "source") {
 		r_ret = entries[i].source;
+	} else if (what == "covers") {
+		r_ret = entries[i].covers;
 	} else {
 		return false;
 	}
@@ -137,6 +152,7 @@ void SpeciesMix::_get_property_list(List<PropertyInfo> *p_list) const {
 		p_list->push_back(PropertyInfo(Variant::FLOAT, pre + "frequency", PROPERTY_HINT_RANGE, "0,1,0.001"));
 		p_list->push_back(PropertyInfo(Variant::FLOAT, pre + "clump_size", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"));
 		p_list->push_back(PropertyInfo(Variant::STRING, pre + "source"));
+		p_list->push_back(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, pre + "covers"));
 	}
 }
 
@@ -177,8 +193,16 @@ TypedArray<PlantSpecies> SpeciesMix::apply() {
 		if (e.species.is_null()) {
 			continue; // An empty slot (being set up in the inspector).
 		}
-		// A species found everywhere (frequency 1) or with no clump size keeps its own placement.
-		if (e.frequency < 0.999f && e.clump_size > 0.0f) {
+		if (e.covers.size() >= 2 && e.clump_size > 0.0f) {
+			// Measured cover per quadrat: thin everywhere, dense in clumps (drifts with a floor), no fine patches.
+			const Vector2 cl = cover_clumping(e.covers);
+			e.species->set_patch_scale(0.0f);
+			e.species->set_drift_scale(e.clump_size);
+			e.species->set_drift_cover(cl.x);
+			e.species->set_drift_floor(cl.y);
+			e.species->set_patch_seed(seed + 7919 * (i + 1));
+		} else if (e.frequency < 0.999f && e.clump_size > 0.0f) {
+			// A species found everywhere (frequency 1) or with no clump size keeps its own placement.
 			e.species->set_patch_scale(e.clump_size);
 			e.species->set_patch_cover(e.frequency);
 			e.species->set_patch_seed(seed + 7919 * (i + 1)); // Its own patches, not its neighbours'.
@@ -255,6 +279,31 @@ float SpeciesMix::constancy_frequency(const String &p_class) {
 	ERR_FAIL_V_MSG(0.0f, vformat("Unknown constancy class '%s' (V, IV, III, II, I, + or r).", p_class));
 }
 
+Vector2 SpeciesMix::cover_clumping(const PackedFloat32Array &p_covers) {
+	const int n = p_covers.size();
+	ERR_FAIL_COND_V_MSG(n < 2, Vector2(1.0f, 1.0f), "Needs at least two quadrats.");
+	double mean = 0.0;
+	for (int i = 0; i < n; i++) {
+		mean += MAX(p_covers[i], 0.0f);
+	}
+	mean /= n;
+	double hi = 0.0, lo = 0.0;
+	int nh = 0;
+	for (int i = 0; i < n; i++) {
+		const float v = MAX(p_covers[i], 0.0f);
+		if (v > mean) {
+			hi += v;
+			nh++;
+		} else {
+			lo += v;
+		}
+	}
+	if (nh == 0 || nh == n) {
+		return Vector2(1.0f, 1.0f); // Even cover: no clumps.
+	}
+	return Vector2(float(nh) / n, float((lo / (n - nh)) / (hi / nh)));
+}
+
 void SpeciesMix::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_species", "species", "frequency", "clump_size", "source"), &SpeciesMix::add_species, DEFVAL(String()));
 	ClassDB::bind_method(D_METHOD("clear"), &SpeciesMix::clear);
@@ -268,11 +317,14 @@ void SpeciesMix::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_frequency", "index"), &SpeciesMix::get_frequency);
 	ClassDB::bind_method(D_METHOD("get_clump_size", "index"), &SpeciesMix::get_clump_size);
 	ClassDB::bind_method(D_METHOD("get_source", "index"), &SpeciesMix::get_source);
+	ClassDB::bind_method(D_METHOD("set_covers", "index", "covers"), &SpeciesMix::set_covers);
+	ClassDB::bind_method(D_METHOD("get_covers", "index"), &SpeciesMix::get_covers);
 	ClassDB::bind_method(D_METHOD("set_seed", "seed"), &SpeciesMix::set_seed);
 	ClassDB::bind_method(D_METHOD("get_seed"), &SpeciesMix::get_seed);
 	ClassDB::bind_method(D_METHOD("apply"), &SpeciesMix::apply);
 	ClassDB::bind_method(D_METHOD("get_placed_frequencies", "field"), &SpeciesMix::get_placed_frequencies);
 	ClassDB::bind_static_method("SpeciesMix", D_METHOD("constancy_frequency", "class"), &SpeciesMix::constancy_frequency);
+	ClassDB::bind_static_method("SpeciesMix", D_METHOD("cover_clumping", "covers"), &SpeciesMix::cover_clumping);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "seed"), "set_seed", "get_seed");
 	ADD_ARRAY_COUNT("Species", "species_count", "set_species_count", "get_species_count", "species_");
 }
