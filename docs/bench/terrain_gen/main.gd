@@ -982,6 +982,32 @@ func _run_checks() -> void:
 	check(downhill, "every river ends lower than it starts")
 	check(widening, "widths never shrink downstream")
 	check(joined, "every tributary ends on the river it joins")
+	# The rivers the water draws run in channels of their own: their surface never rises downstream, stands over the
+	# bed at the centre and under the banks a width out (most points: a gorge or a junction can hold it level).
+	var rises := 0
+	var in_banks := 0
+	var probed := 0
+	for r in gen.get_rivers(gen.water_river_min_area):
+		var pts: PackedVector3Array = r["points"]
+		var wd: PackedFloat32Array = r["widths"]
+		for k in range(1, pts.size()):
+			if pts[k].y > pts[k - 1].y + 0.01:
+				rises += 1
+		for k in range(2, pts.size() - 2, 3):
+			var t := Vector3(pts[k + 1] - pts[k - 1])
+			t.y = 0.0
+			if t.length() < 1e-3:
+				continue
+			var side := Vector3(-t.z, 0, t.x).normalized() * maxf(wd[k], 2.0)
+			var c := gen.get_height(pts[k])
+			var b := minf(gen.get_height(pts[k] + side), gen.get_height(pts[k] - side))
+			if gen.get_water_level(pts[k]) > c + 0.5:
+				continue # in a lake or the sea
+			probed += 1
+			if c < pts[k].y - 0.05 and b > pts[k].y + 0.05:
+				in_banks += 1
+	check(rises == 0, "the rivers' water never rises downstream (%d rises)" % rises)
+	check(probed > 20 and in_banks > 0.8 * probed, "the rivers run in channels: bed under the water, banks over it a width out (%d of %d points)" % [in_banks, probed])
 	var outlet_sum := 0.0
 	for r in rivers:
 		if r["joins"] == -1:
