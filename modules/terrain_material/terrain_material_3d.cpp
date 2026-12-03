@@ -2327,6 +2327,11 @@ void fragment() {
 		w[1] = 0.0;
 		w[2] = 1.0 - steep;
 		w[3] = 0.0;
+		// Layers by slope, but the beaches are still the generator's where it has a result: sand by height alone
+		// covered every low floor near the sea, where the plants (which read the beach mask) found soil and grew.
+		if (terrain_geology_rect.z > 0.0) {
+			beach_sand = clamp(-terrain_geology(wp).x, 0.0, 1.0);
+		}
 	}
 	// Sand under the sea, and on land where the generator made a beach (its geology's soil channel is -1..0 there);
 	// without a generator, on anything below beach_height. A low coastal plain behind the beach keeps its soil.
