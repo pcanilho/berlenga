@@ -1195,7 +1195,17 @@ vec2 tm_terracette(vec3 p, vec2 grad, float width) {
 			float below = 10.0 * (1.0 - fract(sy / 10.0)); // metres under the band's top
 			float sk = tm_drip(p, n, below / (3.0 + 7.0 * tm_vn_hash(vec3(band, 61.0, 0.0))), fp, band * 1.7 + 71.0, 2.0, 0.1, 0.8);
 			sk *= smoothstep(0.3, 0.55, tm_vn(vec3(p.x / 6.0, band * 3.1, p.z / 6.0) + 17.0));
+			// From afar the streaks' mean: the same at every height. Each band's own mean (strongest at its top, fading
+			// down its run, its own share of stained columns) changed at every band top, 10 m apart round the whole
+			// face: a regular stack of horizontal lines from a distance (read as a texture stretched from above).
+			// Their average over the bands: present 0.6 (h1 past 0.4), mean width 0.45 m in 2 m cells at 0.6 tone,
+			// run 0.65 of the band (3 to 10 m of 10) with the mean fade 0.675 along it, column share about 0.4.
+			sk = mix(sk, 0.6 * 0.6 * 0.45 / 2.0 * 0.65 * 0.675 * 0.4, smoothstep(0.6, 2.0, fp));
 			float bed = tm_vn(vec3(p.x / 40.0, p.y / 0.9, p.z / 40.0) + 5.0);
+			// The beds are 0.9 m: once a pixel spans a quarter of one they alias into a regular hatch of fine
+			// horizontal lines across the whole face (it read as a texture stretched down the wall from above). They
+			// fade to their mean by half a bed a pixel, as the streaks above are filtered by their footprint.
+			bed = mix(bed, 0.5, smoothstep(0.225, 0.45, fp));
 			// The scan (rock seen from above) drew soft wrinkles that read as draped cloth on a face: half its tone and
 			// most of its bump give way there, the face's relief (Landscape3D cliff relief and its joint steps) shapes it.
 			// With a face scan (the cliff overlay, om.x) the detail is a face's own (beds, joints, fractures, photographed
@@ -2533,7 +2543,12 @@ void fragment() {
 	if (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0) {
 		// Cliff and bank relief: the face's normal per pixel (see tm_cl_normal), with the layers' own detail on top.
 		float cl_fp = length(wp - CAMERA_POSITION_WORLD) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
-		vec3 cl_n = tm_cl_normal(tm_cl_p.xyz, normalize(tm_cl_n.xyz), vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj), max(0.15, cl_fp));
+		// The beds (2.4 m and thicker, with 0.6 m lips) and joint blocks cannot be drawn once a pixel spans half the
+		// thinnest of them: differenced over the footprint, each lip still turned a band of normals, and from a
+		// kilometre the face drew as a regular stack of horizontal lines (read as a texture stretched from above).
+		// The relief gives way to the face's own normal between a lip a pixel and half a thin bed a pixel.
+		vec3 cl_kk = vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj) * (1.0 - smoothstep(0.6, 1.2, cl_fp));
+		vec3 cl_n = tm_cl_normal(tm_cl_p.xyz, normalize(tm_cl_n.xyz), cl_kk, max(0.15, cl_fp));
 		cl_n = normalize(mat3(MODEL_MATRIX) * cl_n);
 		sn = normalize(cl_n + dn);
 		tm_macro_n = cl_n;
@@ -2542,11 +2557,11 @@ void fragment() {
 		// Where the relief is still wider than a pixel and the pixel faces the sun. sun_direction() is zero under
 		// the path tracer, which traces the displaced faces' own shadows.
 		c += R"(		vec3 cl_l = sun_direction();
-		float cl_k = tm_cl_p.w + tm_cl_n.w + tm_cl_kj;
+		float cl_k = cl_kk.x + cl_kk.y + cl_kk.z;
 		if (dot(cl_l, cl_l) > 0.5 && dot(sn, cl_l) > 0.0 && cl_k > 0.5 * cl_fp) {
 			vec3 cl_ll = normalize(inverse(mat3(MODEL_MATRIX)) * cl_l);
 			float cl_j = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))));
-			float cl_v = tm_cl_shadow(tm_cl_p.xyz, normalize(tm_cl_n.xyz), vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj), cl_ll, cl_fp, cl_j);
+			float cl_v = tm_cl_shadow(tm_cl_p.xyz, normalize(tm_cl_n.xyz), cl_kk, cl_ll, cl_fp, cl_j);
 			SUN_SHADOW = mix(1.0, cl_v, smoothstep(0.5 * cl_fp, cl_fp, cl_k));
 		}
 )";
