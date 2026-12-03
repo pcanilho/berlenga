@@ -184,5 +184,6 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
   *Landscape3D: a 1 m heightfield with sharp ridges and a narrow valley floor, the same in raster and path tracing.*
 
 - **Landscape3D collision** (`collision_enabled`, `collision_radius`, `collision_target`): full-detail heightfield tiles follow the player and match the drawn triangles.
+- **Collision on drawn relief** (`Landscape3D.collision_relief`, `collision_relief_radius`): near the player, ground collision follows the drawn ledges, slumps and grazing steps, so feet and wheels stand on them.
 
 - **Terrain deformation** (`TerrainDeformer3D`, `TerrainBrush3D`): non-destructive height brushes (rivers, craters, plots) over Terrain3D or a height map; moving a brush restores the ground.
