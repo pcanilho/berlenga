@@ -132,6 +132,12 @@
 				Runs [member climate]'s season over the square [param rect] at [param resolution] cells a side, on this cover's ground and settings, and stores the snowpack it leaves in the climate. The world tier then starts from it and the near square is seeded from it. Blocking: a 182-day winter on 256 x 256 cells takes a few seconds.
 			</description>
 		</method>
+		<method name="blowing_snow_mass_extinction" qualifiers="static">
+			<return type="float" />
+			<description>
+				Returns the extinction (m²/kg) of suspended blowing snow: grains of mean radius 46 µm at a metre over the snow (Pomeroy and Male 1992) take 3 / (2 ρ_ice r). The spindrift plumes' optical depth comes from it.
+			</description>
+		</method>
 		<method name="buried_hoar_strength" qualifiers="static">
 			<return type="float" />
 			<param index="0" name="size_mm" type="float" />

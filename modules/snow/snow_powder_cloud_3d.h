@@ -42,6 +42,7 @@ private:
 	bool enabled = true;
 	int max_sources = 24;
 	float smoke_per_kg = 0.05f; // emitter smoke per kg/s
+	float mass_extinction = 0.0f; // m2/kg; over 0 the smoke is measured from it instead of smoke_per_kg
 	float heaviness = 0.8f; // Flow smoke_buoyancy = -this (3-10 kg/m3 of suspended snow against air's 1.2)
 	float updraft = 0.3f; // share of the front's speed blown up out of it (the eruption current)
 	Color color = Color(0.98, 0.99, 1.0);
@@ -75,6 +76,8 @@ public:
 	int get_max_sources() const { return max_sources; }
 	void set_smoke_per_kg(float p_value) { smoke_per_kg = MAX(p_value, 0.0f); }
 	float get_smoke_per_kg() const { return smoke_per_kg; }
+	void set_mass_extinction(float p_value) { mass_extinction = MAX(p_value, 0.0f); }
+	float get_mass_extinction() const { return mass_extinction; }
 	void set_heaviness(float p_value);
 	float get_heaviness() const { return heaviness; }
 	void set_updraft(float p_value) { updraft = MAX(p_value, 0.0f); }
