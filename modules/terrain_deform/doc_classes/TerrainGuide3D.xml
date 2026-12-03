@@ -44,6 +44,12 @@
 		<member name="beach_width" type="float" setter="set_beach_width" getter="get_beach_width" default="-1.0">
 			Coast and beach modes: the beach's width in metres along the line (0: none, the land meets the sea). -1 on a coast guide keeps the generator's own beaches.
 		</member>
+		<member name="plain_height" type="float" setter="set_plain_height" getter="get_plain_height" default="2.0">
+			Coast and beach modes: the coastal plain's height in metres over the sea at its seaward edge (see [member plain_width]). Measured strandplains lie 0.5 to 3.5 m above mean sea level.
+		</member>
+		<member name="plain_width" type="float" setter="set_plain_width" getter="get_plain_width" default="0.0">
+			Coast and beach modes: metres of low coastal plain inland of the beach (0: none). The land there is lowered to [member plain_height] over the sea, rising 2 m a km, so a foredune has a dry backshore to build on; behind it the land rises again as a bluff no steeper than 35 degrees. A plain is never a plunging cliff coast. On a coast guide it applies along the whole line; for one bay, use a beach guide along it.
+		</member>
 		<member name="bar_width" type="float" setter="set_bar_width" getter="get_bar_width" default="40.0">
 			Bar mode: radius of hard rock round each point of the line, in metres.
 		</member>

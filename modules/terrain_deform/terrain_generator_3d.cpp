@@ -9420,6 +9420,30 @@ void TerrainGenerator3D::_shape_coast(const LocalVector<uint8_t> &p_sea) {
 		}
 		return w;
 	};
+	// Coastal plains: a guide's plain_width of low land inland of its beach at plain_height over the sea, rising 2 m a
+	// km, so a foredune has a backshore to build on instead of banking against the hills. Measured strandplains (beach
+	// ridge plains) lie 0.5 to 3.5 m above mean sea level, their ridges up to 5 m (Nooren et al. 2017, Earth Surf.
+	// Dynam. 5, 529, the Usumacinta-Grijalva plain); a foredune needs a dry backshore above storm swash behind the beach
+	// (Hesp 2002). x: width, y: height, blended over the guide's band as the beach width.
+	auto plain_at = [&](double px, double pz) {
+		Vector2 r;
+		for (const TerrainGuide3D *g : beach_guides) {
+			if (g->get_plain_width() <= 0.0) {
+				continue;
+			}
+			const bool coast_g = g->get_mode() == TerrainGuide3D::MODE_COAST;
+			const double reach = coast_g ? 2.0 * MAX(double(g->get_beach_width()), 0.0) + 2.0 * double(g->get_plain_width()) + 120.0 + cell_size : double(g->get_width());
+			const double d = g->distance_to(Vector2(px, pz));
+			if (d >= reach) {
+				continue;
+			}
+			const double tb = CLAMP((reach - d) / (0.25 * reach), 0.0, 1.0);
+			const double k = tb * tb * (3.0 - 2.0 * tb);
+			r.x = Math::lerp(r.x, real_t(g->get_plain_width()), real_t(k));
+			r.y = r.y > 0.0f ? Math::lerp(r.y, real_t(g->get_plain_height()), real_t(k)) : real_t(g->get_plain_height());
+		}
+		return r;
+	};
 	// Plunging cliffs (Sunamura 1992, Geomorphology of Rocky Coasts; Trenhaile 1987): where steep rock meets deep
 	// water the waves reflect off the face instead of breaking, cut no platform, and the cliff runs on below the sea
 	// (a drowned steep coast, as the Holocene rise left many). The run grades every coast to a beach-like foot: a
@@ -9513,7 +9537,7 @@ void TerrainGenerator3D::_shape_coast(const LocalVector<uint8_t> &p_sea) {
 			const double x = to_land[i] < 1e29 ? MAX(to_land[i] - half, 0.25 * cell_size) : 1e9;
 			double depth = seabed_profile * TerrainDMath::pow(x, 2.0 / 3.0) + shelf_slope * MAX(x - surf, 0.0);
 			depth *= 1.0 + 0.2 * TerrainErosionFilter::fbm(s, px, pz, 400.0, 3);
-			const double pl = plunge[i] > 0.0f ? double(plunge[i]) * (1.0 - CLAMP(beach_w(px, pz) * (1.0 - Math::smoothstep(0.0, 0.5, double(plunge[i]))) / 10.0, 0.0, 1.0)) : 0.0;
+			const double pl = plunge[i] > 0.0f && plain_at(px, pz).x <= 0.0f ? double(plunge[i]) * (1.0 - CLAMP(beach_w(px, pz) * (1.0 - Math::smoothstep(0.0, 0.5, double(plunge[i]))) / 10.0, 0.0, 1.0)) : 0.0;
 			if (pl > 0.0 && x < PLUNGE_SEA) {
 				// The face goes on below the water to PLUNGE_DEPTH, then the floor eases into the profile by PLUNGE_SEA.
 				const double face = MIN(double(plunge_slope[i]) * x, PLUNGE_DEPTH);
@@ -9527,12 +9551,33 @@ void TerrainGenerator3D::_shape_coast(const LocalVector<uint8_t> &p_sea) {
 			// beach rising at beach_slope over beach_width, then 2 m per km inland, so it stays dry above the swash.
 			const double floor_h = water + 0.15 + beach_slope * MIN(x, double(beach_width)) + 0.002 * MAX(x - double(beach_width), 0.0);
 			heights[i] = float(MAX(double(heights[i]), floor_h));
+			const Vector2 plain = plain_at(px, pz);
+			if (plain.x > 0.0f) {
+				// The plain: from the beach face's top at the guide's beach width out to plain_width, then the land it cut
+				// back into, an old sea cliff degraded to a bluff: no steeper than 35 degrees (abandoned cliffs relax to
+				// their debris' angle of repose; the blend's steepest point is 1.5 times its mean), and over at least a
+				// third of the plain's width.
+				const double bw = MAX(beach_w(px, pz), 0.0);
+				const double edge = bw + double(plain.x);
+				const double rel = MAX(double(heights[i]) - water - double(plain.y), 0.0);
+				const double back = MAX(MAX(double(plain.x) / 3.0, 60.0), 1.5 * rel / TerrainDMath::tan(Math::deg_to_rad(35.0)));
+				if (x < edge + back) {
+					const double top = water + MAX(double(plain.y), beach_slope * bw + 0.15);
+					const double rise = Math::smoothstep(0.0, MAX(bw, 1.0), x); // the berm to the plain over the beach
+					const double ph = Math::lerp(water + MAX(beach_slope * x, 0.15), top, rise) + 0.002 * MAX(x - bw, 0.0);
+					const double t = CLAMP((x - edge) / back, 0.0, 1.0);
+					const double blend = t * t * (3.0 - 2.0 * t);
+					heights[i] = float(MIN(double(heights[i]), Math::lerp(ph, double(heights[i]), blend)));
+				}
+			}
 			// Beaches along some stretches of the coast and none along others (cliffs), from low noise: a beach
 			// face of beach_slope up to w from the waterline, then a backshore blending into the land over 60 m.
 			// A plunging stretch has no beach: the waves reflect off the face and carry the sand away.
-			const double w = beach_w(px, pz) * (1.0 - Math::smoothstep(0.0, 0.5, double(plunge[i])));
+			// A coastal plain is no cliff: no plunge there.
+			const double pk = plain.x > 0.0f ? 0.0 : double(plunge[i]);
+			const double w = beach_w(px, pz) * (1.0 - Math::smoothstep(0.0, 0.5, pk));
 			// Plunging cliffs: the cliff's slope carried down to the water (no strip at the swash line).
-			const double pl = double(plunge[i]) * (1.0 - CLAMP(w / 10.0, 0.0, 1.0));
+			const double pl = pk * (1.0 - CLAMP(w / 10.0, 0.0, 1.0));
 			if (pl > 0.0 && x < PLUNGE_LAND) {
 				heights[i] = float(MAX(double(heights[i]), water + 0.15 + pl * double(plunge_slope[i]) * x));
 			}

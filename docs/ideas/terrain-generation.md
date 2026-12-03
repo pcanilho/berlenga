@@ -1878,3 +1878,16 @@ relief at each collision sample within `collision_relief_radius` (64 m) of the n
 are rebuilt as they enter or leave that ring. Cost: about 4.9 ms a 64-quad tile on 4 cores (rows in parallel); at
 game settings 49 tiles in 27 ms at once, 10 ms for a 64 m step. What remains is relief finer than the 1 m samples
 (terracette risers, ledge lips); closing it needs a finer near collision grid (0.5 m), not done.
+
+## Coastal plains behind beaches (3 Dec)
+
+The coast template's 80 m beach ran straight into hills 30 to 150 m high within 100 m, so dunes banked on the slope
+instead of building a foredune, and most of the bay read as a plunging cliff coast (no beach at all). A foredune needs
+a dry backshore above storm swash behind the beach (Hesp 2002). Measured strandplains (beach-ridge plains) lie 0.5 to
+3.5 m above mean sea level, ridges up to 5 m, 20 to 100 m apart (Nooren et al. 2017, Earth Surf. Dynam. 5, 529).
+TerrainGuide3D.plain_width and plain_height (coast and beach modes): the land inland of the beach is lowered to
+plain_height (2 m) rising 2 m a km, then rises as a bluff no steeper than 35 degrees (an abandoned sea cliff
+relaxed to its debris' repose). No plunge on a plain. Coast template, beach guide along the bay with plain_width
+300: land 0 to 3 m over the sea for 300 m (was 9 to 125 m). Test plain: a 5 to 7 m foredune about 50 m behind the
+beach. Not measured here: plain widths (strandplains run from hundreds of metres to kilometres), so the width is the
+scene's choice.
