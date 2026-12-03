@@ -4211,6 +4211,10 @@ func _process(dt: float) -> void:
 		return
 	if far_match or n < frames:
 		return
+	# The scene's clock stops at the shot's frame (wind, clouds, falling leaves), so a path traced frame, which waits
+	# below, shows the same moment as the raster one: a raster/PT pair is then a true A/B (3 Dec: an r24 pair taken
+	# at different cloud times showed shafts and backlit grass in one mode only).
+	Engine.time_scale = 0.0
 	# Path traced: wait for every surface's first vertex capture and BLAS (built under a per-frame
 	# budget, so a dense meadow takes more than the default frames; captured too early the grass
 	# blades were missing from the frame).
