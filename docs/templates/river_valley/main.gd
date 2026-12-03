@@ -43,6 +43,10 @@ func _ready() -> void:
 	env.pathtracing_enabled = not args.has("raster") and not Engine.is_editor_hint()
 	if int(args.get("step", "4")) >= 3:
 		_grow_bank_plants.call_deferred()
+	if args.has("cam"):
+		var c := String(args["cam"]).split_floats(",")
+		var l := String(args.get("look", "0,0,0")).split_floats(",")
+		$Hero.look_at_from_position(Vector3(c[0], c[1], c[2]), Vector3(l[0], l[1], l[2]))
 	if args.has("out"):
 		_shoot.call_deferred(String(args["out"]))
 

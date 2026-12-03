@@ -84,6 +84,15 @@ func _init() -> void:
 		vc.add_point(p)
 	valley.curve = vc
 	_own(terrain, valley)
+	# The land upstream, beyond the map's -z edge: 150 km2 of mountains draining in at the valley head. A 2 km map's
+	# own catchment only feeds brooks under a metre wide (width = 7 * discharge^0.5); with the upstream land the
+	# trunk river carries a few cubic metres a second and runs some 10-15 m wide, as a mountain river this size does.
+	var upstream := Marker3D.new()
+	upstream.name = "Upstream"
+	upstream.position = Vector3(-150, 0, -1000)
+	upstream.set_meta("area", 150.0)
+	_own(terrain, upstream)
+	terrain.inflows = [NodePath("Upstream")]
 
 	# Ground layers by slope (soil and sward on the floor and lower slopes, rock past 40-50 degrees) rather than by
 	# the generator's geology, which reads this young, steep valley as thin-soiled rock almost everywhere.
