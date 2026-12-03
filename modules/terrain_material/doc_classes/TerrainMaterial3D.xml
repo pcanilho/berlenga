@@ -85,7 +85,7 @@
 			<return type="void" />
 			<param index="0" name="generator" type="Object" />
 			<description>
-				Takes [member sea_level] and the erosion detail code from a [TerrainGenerator3D] that has generated. The geology maps reach the shader through the generator's global uniforms.
+				Takes [member sea_level] and the erosion detail code from a [TerrainGenerator3D] that has generated. The geology maps reach the shader through the generator's global uniforms. A [Landscape3D] with this material and a generator [member Landscape3D.source] calls it itself (with [member Landscape3D.auto_rebuild] on), so a saved scene needs no script. The generated shader and its parameters are not saved: they are made again on load.
 			</description>
 		</method>
 		<method name="get_generator" qualifiers="const">

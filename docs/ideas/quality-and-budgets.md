@@ -212,6 +212,34 @@ Next:
   `RenderingQuality`, register an 8K-at-Ultra row for character textures, drop the per-level 2K/1K
   texture copies and per-level mesh threshold scripts.
 
+## First-run pick (3 Dec 2026)
+
+Paulo picked TerraGen idea 4 (`terragen.md`): choose the level automatically on first run, never over a hand
+choice.
+
+Prior art: Unreal's `UGameUserSettings::RunHardwareBenchmark` runs a synthetic CPU and GPU test (a few seconds,
+the game frozen), turns it into performance indices (100 = a typical good machine) and maps them to each
+scalability group through `PerfIndexThresholds_*` in `Scalability.ini`; `ApplyHardwareBenchmarkResults` applies
+and saves to `GameUserSettings.ini`. The thresholds must be tuned per project late, on many machines, and the
+synthetic load does not draw the game's content. Nothing in it guards a player's own choice: the game decides
+when to call it.
+
+Ours times the game's own content instead, so it needs no thresholds:
+- `QualityBenchmark` (node): flies a camera along a `Path3D` once per level, untimed warmup first (pipelines,
+  streamed mips, temporal history), vsync and frame cap off while it runs. A frame costs the wall time between
+  frames (CPU and GPU overlap) or the GPU's own viewport time when longer. A level holds when its 95th percentile
+  frame time is within the target less a 10% margin; the target is the screen's refresh rate unless set. It
+  starts at High and goes up to Ultra or down to Medium and Low: two or three passes. Nothing holds: Low.
+- `RenderingQuality` remembers who chose (`get_level_source`: project, user, auto) in
+  `user://rendering_quality.cfg` (`rendering/quality/remember_choice`). `set_level` and `set_group_level` are the
+  player's; `apply_auto_level` refuses after a hand choice. `needs_auto_detect` is true on a first run and when the
+  video adapter changed since an automatic pick, never after a hand choice; `forget_choice` backs an "Auto"
+  menu entry. `rendering/quality/auto_detect` turns it off.
+- With `run_on_first_launch`, a `QualityBenchmark` in the first scene runs by itself when `needs_auto_detect`.
+
+Game side: the options menu should call `set_level` only when the player changes it (calling it at startup from
+its own save marks every run as a hand choice); an "Auto" entry calls `forget_choice` and reruns the bench.
+
 ## Sources
 
 - Unreal Engine docs: Texture Streaming Overview, Texture Streaming Configuration, Scalability
@@ -221,5 +249,7 @@ Next:
 - Microsoft DirectX spec: Sampler Feedback; Intel GDC 2021 "Sampler Feedback Streaming".
 - J. M. P. van Waveren, "id Tech 5 Challenges: From Texture Virtualization to Massive Parallelization",
   SIGGRAPH 2009; Barrett, "Sparse Virtual Textures", GDC 2008.
+- Epic Games, `UGameUserSettings::RunHardwareBenchmark` API reference; Tom Looman, "Determine Optimal
+  Scalability Settings for Players Hardware" (tomlooman.com).
 - Akenine-Moller et al., "Texture Level of Detail Strategies for Real-Time Ray Tracing", Ray Tracing
   Gems 2019, ch. 20; "Improved Shader and Texture Level of Detail Using Ray Cones", JCGT 2021.

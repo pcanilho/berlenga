@@ -4585,6 +4585,9 @@ void Landscape3D::_relief_changed(const Rect2 &p_area) {
 void Landscape3D::set_material(const Ref<Material> &p_material) {
 	material = p_material;
 	_apply_material();
+	if (is_inside_tree() && auto_rebuild && !source.is_empty()) {
+		_auto_material(get_node_or_null(source)); // a material swapped in after the build reads the generator too
+	}
 }
 
 void Landscape3D::set_cast_shadows(bool p_enable) {

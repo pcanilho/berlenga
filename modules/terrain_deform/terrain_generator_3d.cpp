@@ -17,6 +17,7 @@
 /**************************************************************************/
 
 #include "terrain_generator_3d.h"
+#include "terrain_height_import.h"
 #include "terrain_river_3d.h"
 #include "terrain_sculpt_layer_3d.h"
 
@@ -340,6 +341,18 @@ bool TerrainGenerator3D::generate() {
 	if (size.x <= 0.0 || size.y <= 0.0) {
 		clear_result();
 		return false;
+	}
+	// An imported relief (base_height_map), read before anything is replaced: a map that does not load leaves the
+	// last result as it was.
+	TerrainHeightImport::Grid imported_grid;
+	last_base_height_error = String();
+	const bool imported = !base_height_map.is_empty() && nest_parent.is_empty();
+	if (imported) {
+		String err;
+		if (!TerrainHeightImport::load(base_height_map, imported_grid, err)) {
+			last_base_height_error = err;
+			ERR_FAIL_V_MSG(false, vformat("TerrainGenerator3D: base_height_map \"%s\": %s.", base_height_map, err));
+		}
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	// A parent's nests read this world: they leave it now and come back when they are made again on it.
@@ -721,13 +734,24 @@ bool TerrainGenerator3D::generate() {
 	}
 	erosion_total = levels == 0 ? (nest_up ? refine_steps : steps) : (nest_up ? 0 : steps) + levels * refine_steps;
 	double change = 0.0;
+	// An imported relief (base_height_map) takes the place of the uplift and stream power run; everything after it
+	// (routing, rivers, geology, scree, meanders, detail, the data maps) reads it as it would an eroded one. Its routing
+	// reads a filled copy (Priority-Flood, Barnes et al. 2014): receivers and areas cross its hollows, the ground keeps
+	// them.
+	LocalVector<double> route_copy;
+	auto route_kept = [&](LocalVector<double> &p_h) {
+		route_copy = p_h;
+		sp.b.height = route_copy.ptr();
+		sp.route();
+		sp.b.height = p_h.ptr();
+	};
 	sp.b.base_height = nest_up ? nest_base.ptr() : nullptr;
 	// The erosion run in the world cache (the longest stage): keyed by the stored properties and the grids the run
 	// reads, it keeps the state before the fine level's last step, and that step is run again from it, so the stream
 	// power solver's buffers come out as a full run leaves them. Not for nests (they read the parent's run).
 	String run_key;
 	Vector<uint8_t> run_hit;
-	if (cache_stages && WorldCache::is_enabled() && levels > 0 && !nest_up && refine_steps > 0) {
+	if (cache_stages && WorldCache::is_enabled() && levels > 0 && !nest_up && !imported && refine_steps > 0) {
 		WorldCacheKey key("erosion_run");
 		if (key.object(this)) {
 			const int32_t dims[] = { nx, ny, levels, 1 };
@@ -812,7 +836,25 @@ bool TerrainGenerator3D::generate() {
 		memcpy(rec.ptr(), r, sizeof(int32_t) * n);
 		return true;
 	};
-	if (levels == 0) {
+	if (imported) {
+		// Row z of the map along +z, column x along +x, its corner pixels on the rectangle's corners (Landscape3D's
+		// height_image and the tools' exports alike). The routing reads a filled copy (Priority-Flood, Barnes et al.
+		// 2014): the map's own hollows are kept.
+		const double lo = double(base_height_range.x), hi = double(base_height_range.y);
+		for (int z = 0; z < ny; z++) {
+			for (int x = 0; x < nx; x++) {
+				const double v = TerrainHeightImport::sample(imported_grid, nx > 1 ? double(x) / (nx - 1) : 0.0, ny > 1 ? double(z) / (ny - 1) : 0.0);
+				const int i = z * nx + x;
+				h[i] = lo + v * (hi - lo) - double(height_offset);
+				sed[i] = 0.0;
+			}
+		}
+		imported_grid.values.clear();
+		levels = 0;
+		strata_prepare(nx, ny, cell_size);
+		route_kept(h);
+		strata_update(n, h.ptr(), up.ptr());
+	} else if (levels == 0) {
 		strata_prepare(nx, ny, cell_size);
 		// A nest that cannot refine level by level (its cell is not a power of two below the parent's, or its size not
 		// a multiple): refine_steps on its own grid from the parent's ground.
@@ -2122,7 +2164,7 @@ bool TerrainGenerator3D::generate() {
 		}
 		_bucket_channels();
 	};
-	if (glacial && glacial_final > 0.0) {
+	if (glacial && glacial_final > 0.0 && !imported) {
 		progress.step(RTR("Last glaciation"), 56);
 		const uint64_t tg = OS::get_singleton()->get_ticks_usec();
 		glac.erode(h.ptr(), nx, ny, cell_size, double(glacial_final), sed.ptr(), sp.b.outlet, sill_fine.is_empty() ? nullptr : sill_fine.ptr(), level_fine.is_empty() ? nullptr : level_fine.ptr(), glacial_scale(nx, ny, cell_size));
@@ -2512,7 +2554,11 @@ bool TerrainGenerator3D::generate() {
 			}
 		}
 	}
-	sp.route();
+	if (imported) {
+		route_kept(h);
+	} else {
+		sp.route();
+	}
 	if (!unfilled.is_empty()) {
 		// The basins the ice wore stay: the receivers and areas come from the filled surface (water crosses the
 		// lakes), the ground and its sediment go back to what the ice left. Other hollows stay filled.
@@ -2605,7 +2651,7 @@ bool TerrainGenerator3D::generate() {
 	}
 	progress.step(RTR("Ground"), 64);
 	// A nest takes the parent's relief scale, so its ground meets the parent's at the edges.
-	const double scale = nest_up ? nest_scale : ((max_height > 0.0 && hmax > sea_level) ? (double(max_height) - sea_level) / (hmax - sea_level) : 1.0);
+	const double scale = nest_up ? nest_scale : ((max_height > 0.0 && hmax > sea_level && !imported) ? (double(max_height) - sea_level) / (hmax - sea_level) : 1.0);
 	result_scale = scale;
 
 	result_min = float(sea_level + height_offset);
@@ -12751,6 +12797,11 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_height_offset"), &TerrainGenerator3D::get_height_offset);
 	ClassDB::bind_method(D_METHOD("set_max_height", "height"), &TerrainGenerator3D::set_max_height);
 	ClassDB::bind_method(D_METHOD("get_max_height"), &TerrainGenerator3D::get_max_height);
+	ClassDB::bind_method(D_METHOD("set_base_height_map", "path"), &TerrainGenerator3D::set_base_height_map);
+	ClassDB::bind_method(D_METHOD("get_base_height_map"), &TerrainGenerator3D::get_base_height_map);
+	ClassDB::bind_method(D_METHOD("set_base_height_range", "range"), &TerrainGenerator3D::set_base_height_range);
+	ClassDB::bind_method(D_METHOD("get_base_height_range"), &TerrainGenerator3D::get_base_height_range);
+	ClassDB::bind_method(D_METHOD("get_base_height_error"), &TerrainGenerator3D::get_base_height_error);
 
 	ClassDB::bind_method(D_METHOD("set_detail_enabled", "enabled"), &TerrainGenerator3D::set_detail_enabled);
 	ClassDB::bind_method(D_METHOD("is_detail_enabled"), &TerrainGenerator3D::is_detail_enabled);
@@ -13181,6 +13232,9 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sea_level", PROPERTY_HINT_NONE, "suffix:m"), "set_sea_level", "get_sea_level");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "height_offset", PROPERTY_HINT_NONE, "suffix:m"), "set_height_offset", "get_height_offset");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_height", PROPERTY_HINT_RANGE, "0,10000,1,or_greater,suffix:m"), "set_max_height", "get_max_height");
+	ADD_GROUP("Imported relief", "base_height_");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "base_height_map", PROPERTY_HINT_FILE, "*.png,*.exr,*.r16,*.raw,*.r32,*.hdr"), "set_base_height_map", "get_base_height_map");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "base_height_range", PROPERTY_HINT_NONE, "suffix:m"), "set_base_height_range", "get_base_height_range");
 
 	ADD_GROUP("Cliffs", "cliff_");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cliff_ledge_spacing", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_cliff_ledge_spacing", "get_cliff_ledge_spacing");

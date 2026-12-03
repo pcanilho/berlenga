@@ -28,6 +28,7 @@ share: "terrain-coast-guide.jpg"
 
 - **World cache** (`world/cache/enabled`, `world/cache/path`): generated terrain and dunes are stored by their inputs and reloaded on the next launch.
 
+- **Imported heightmaps** (`base_height_map`, `base_height_range`): a 16-bit PNG, EXR or RAW from another terrain tool becomes the ground, and rivers, rock and soil, erosion detail and the data maps are worked out on it.
 - **Terrain guides** (`TerrainGuide3D`: Raise, Lower, Bar, `apron_slope`): paths drawn under the generator raise ridges, cut valleys and place rock bars, read before erosion. With `guide_preview`, a 4x coarser run follows a guide in the editor as it is drawn.
 
   ![A generated valley from above, without and with a drawn ridge guide](media/terrain-guide.jpg)
