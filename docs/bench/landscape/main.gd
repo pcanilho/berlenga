@@ -3796,7 +3796,9 @@ func _build_weather() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.pathtracing_sky_shader_enabled = true
+	# --pt-sky=0: the path tracer reads the sky from the radiance map instead of drawing the sky shader per screen pixel
+	# (an A/B for device-loss hunts that end at the sky pass, berlenga#432).
+	env.pathtracing_sky_shader_enabled = args.get("pt-sky", "1") != "0"
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.pathtracing_enabled = not args.has("raster")
 	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens") or args.has("ev100") or args.has("ev-comp"):
