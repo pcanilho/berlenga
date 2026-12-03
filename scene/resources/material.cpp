@@ -1173,14 +1173,44 @@ float snow_value_noise(vec3 p_p) {
 // cover heterogeneities in regional and global models"), laid out by a fixed field of drifts and hollows some
 // metres across. So a thinning cell melts out in patches that follow that field, its covered share falling
 // along the depletion curve, not all at once along the cell's edge.
-float snow_subgrid(vec3 p_pos) {
-	float n = 0.55 * snow_value_noise(p_pos / 9.0) + 0.3 * snow_value_noise(p_pos / 3.5 + 17.0) + 0.15 * snow_value_noise(p_pos / 1.3 + 5.0);
-	float z = clamp((n - 0.5) / 0.15, -3.0, 3.0);
+float snow_subgrid(vec3 p_pos, float p_cell) {
+	// Only what the map does not resolve: a grid holds wavelengths of two cells and up (Nyquist), and the
+	// noise's octaves have wavelengths of about twice their lattice, so an octave counts in full when its lattice
+	// is at most the cell, and not at all from two cells up. On a 1 m square the drifts and hollows are the
+	// map's own (lee loading, scour, Sx); only the 1.3 m octave is left under the cell.
+	float w0 = clamp(2.0 - 9.0 / p_cell, 0.0, 1.0);
+	float w1 = clamp(2.0 - 3.5 / p_cell, 0.0, 1.0);
+	float w2 = clamp(2.0 - 1.3 / p_cell, 0.0, 1.0);
+	float n = 0.55 * w0 * (snow_value_noise(p_pos / 9.0) - 0.5) + 0.3 * w1 * (snow_value_noise(p_pos / 3.5 + 17.0) - 0.5) + 0.15 * w2 * (snow_value_noise(p_pos / 1.3 + 5.0) - 0.5);
+	float z = clamp(n / 0.15, -3.0, 3.0);
 	// The thinning fringe: near the melt-out line the last centimetres break up at the scale of stones and
 	// tussocks under them, so the edge goes over a metre or so of speckle, not at once.
 	float m = 0.6 * snow_value_noise(p_pos / 1.1 + 3.0) + 0.4 * snow_value_noise(p_pos / 0.45 + 9.0);
 	float zf = clamp((m - 0.5) / 0.17, -3.0, 3.0);
-	return exp(0.47 * z + 0.5 * zf - 0.235);
+	// The mean stays the cell's: the lognormal's -sigma^2/2, with the share of the spread the octaves left keep.
+	float kept = length(vec3(0.55 * w0, 0.3 * w1, 0.15 * w2)) / length(vec3(0.55, 0.3, 0.15));
+	return exp(0.47 * z + 0.5 * zf - 0.5 * (0.47 * kept) * (0.47 * kept) - 0.125);
+}
+
+// The cell size (m) of the snow map that answers at a world position: the near square's, faded to the world
+// tier's across its outer tenth, as snow_cover_at() blends them; 1e6 where no map answers (nothing resolved).
+float snow_map_cell_at(vec3 p_world_pos) {
+	float cell = 1e6;
+	if (snow_world_rect.z > 0.0) {
+		vec2 wuv = (p_world_pos.xz - snow_world_rect.xy) / snow_world_rect.zw;
+		if (all(greaterThanEqual(wuv, vec2(0.0))) && all(lessThanEqual(wuv, vec2(1.0)))) {
+			cell = snow_world_rect.z / float(textureSize(snow_world_map, 0).x);
+		}
+	}
+	if (snow_map_rect.z > 0.0) {
+		vec2 nuv = (p_world_pos.xz - snow_map_rect.xy) / snow_map_rect.zw;
+		vec2 ne = min(nuv, 1.0 - nuv);
+		float nw = snow_world_rect.z > 0.0 ? clamp(min(ne.x, ne.y) * 10.0, 0.0, 1.0) : step(0.0, min(ne.x, ne.y));
+		if (nw > 0.0) {
+			cell = mix(min(cell, 1e4), snow_map_rect.z / float(textureSize(snow_map, 0).x), nw);
+		}
+	}
+	return cell;
 }
 
 // The snowpack at a world position: (covered share, albedo, melt water, 1 where a pack answers). The world tier
@@ -1191,10 +1221,12 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 	float under = 0.0;
 	float crown = 0.0;
 	float crown_load = 0.0;
+	float cell = 1.0; // m, the cell of the map that answers (blended across the square's fade)
 	if (snow_world_rect.z > 0.0) {
 		vec2 wuv = (p_world_pos.xz - snow_world_rect.xy) / snow_world_rect.zw;
 		if (all(greaterThanEqual(wuv, vec2(0.0))) && all(lessThanEqual(wuv, vec2(1.0)))) {
 			s = snow_map_bspline(snow_world_map, wuv);
+			cell = snow_world_rect.z / float(textureSize(snow_world_map, 0).x);
 			have = true;
 		}
 	}
@@ -1206,6 +1238,7 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 		if (nw > 0.0) {
 			vec2 half_texel = 0.5 / vec2(textureSize(snow_map, 0));
 			s = mix(s, snow_map_bspline(snow_map, nuv), nw);
+			cell = mix(have ? cell : 1.0, snow_map_rect.z / float(textureSize(snow_map, 0).x), nw);
 			have = true;
 			// Shelter: well under the surface the pack lies on (a roof, an overhang) stays bare; well above it,
 			// in a tree crown, the snow is what the canopy holds (docs/ideas/snow.md, follow-ups).
@@ -1227,7 +1260,7 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 	// tanh(depth / (2.5 z0 (rho / rho_new)^m)), rho_new 100 kg/m3, m 1. Their z0 of 0.01 m is a model cell's: it
 	// holds the cell's spread of depths. Here that spread is drawn (snow_subgrid), so what is left is the ground's
 	// own roughness under the pixel (grains, clods, small stones): z0 0.004 m.
-	float cover = tanh(max(s.r, 0.0) * snow_subgrid(p_world_pos) / (0.01 * max(s.a * 10.0, 0.5))) * (1.0 - under);
+	float cover = tanh(max(s.r, 0.0) * snow_subgrid(p_world_pos, cell) / (0.01 * max(s.a * 10.0, 0.5))) * (1.0 - under);
 	// A crown shows its load: half its capacity whitens the upward needles.
 	cover = mix(cover, min(crown_load * 2.0, 1.0), crown);
 	return vec4(cover, s.g, clamp(s.b, 0.0, 1.0), 1.0);
@@ -1289,6 +1322,7 @@ float snow_hoar_at(vec3 p_world_pos) {
 )";
 	} else {
 		code += "float snow_hoar_at(vec3 p_world_pos) {\n\treturn 0.0;\n}\n";
+		code += "float snow_map_cell_at(vec3 p_world_pos) {\n\treturn 1e6;\n}\n";
 	}
 	code += R"(
 // Snow weight on a surface from the covered share. Snow slides off past p_max_slope (its angle of repose) and
@@ -1330,12 +1364,18 @@ float snow_cover_weight(float p_cover, float p_max_slope, vec3 p_geo_normal, vec
 	}
 	float cover = clamp(p_cover, 0.0, 1.0);
 	float v = 0.65 * snow_patch_noise(vec3(p_pos.x / 6.0, p_pos.y / 2.5, p_pos.z / 6.0)) + 0.35 * snow_patch_noise(vec3(p_pos.x / 2.0, p_pos.y / 1.2, p_pos.z / 2.0) + 31.0);
+	// The noise stands in for scour and lee loading the map does not resolve. Where its cells are finer than the
+	// patches (a 1 m near square), the map's own drift, scour and slides already lay the snow along the face's
+	// ribs and hollows, and the noise would only print a fixed camouflage over them: each octave counts as in
+	// snow_subgrid(), by its lattice against the cell.
+	float cell = snow_map_cell_at(p_pos);
+	float gate = 0.65 * clamp(2.0 - 6.0 / cell, 0.0, 1.0) + 0.35 * clamp(2.0 - 2.0 / cell, 0.0, 1.0);
 	// Held where the noise is over 1.05 - 0.6 cover: a few patches at half cover, about two thirds of the ledges'
 	// length under a full cover (the snow that slides off a face is what loads its ledges, but the wind scours the
 	// lips of a face whatever the season: a bedded face under deep snow is lined, not ruled).
 	float bare = 1.05 - 0.6 * cover;
 	float patch = smoothstep(bare - 0.05, bare + 0.05, v);
-	return w * mix(1.0, patch, steep);
+	return w * mix(1.0, patch, steep * gate);
 }
 
 // Snow over a surface: albedo from the pack's age, ice F0 0.018 (specular 0.335, as F0 = 0.16 specular squared),
