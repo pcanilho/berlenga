@@ -23,12 +23,15 @@
 #include "world_burn_scar_3d.h"
 #include "world_contracts.h"
 #include "world_exclusion_3d.h"
+#include "shot_list.h"
 
 #ifdef TOOLS_ENABLED
 #include "editor/plugins/editor_plugin.h"
 #include "editor/world_mask_paint_plugin.h"
 #include "editor/world_mix_plugin.h"
 #include "editor/world_setup_plugin.h"
+#include "editor/shot_list_plugin.h"
+#include "editor/world_map_plugin.h"
 #include "editor/world_sun_plugin.h"
 #endif
 
@@ -44,6 +47,7 @@ void initialize_world_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(WorldExclusion3D);
 		GDREGISTER_CLASS(WorldFill3D);
 		GDREGISTER_CLASS(FootPlacementModifier3D);
+		GDREGISTER_CLASS(ShotList);
 		return;
 	}
 #ifdef TOOLS_ENABLED
@@ -52,6 +56,8 @@ void initialize_world_module(ModuleInitializationLevel p_level) {
 		EditorPlugins::add_by_type<WorldSunPlugin>();
 		EditorPlugins::add_by_type<WorldMixPlugin>();
 		EditorPlugins::add_by_type<WorldSetupPlugin>();
+		EditorPlugins::add_by_type<ShotListPlugin>();
+		EditorPlugins::add_by_type<WorldMapPlugin>();
 		return;
 	}
 #endif
