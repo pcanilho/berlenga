@@ -5,6 +5,7 @@ extends Node3D
 #                      the default is all of them
 #   --knob=name=value  one "Change it" setting, as the guide lists it
 #   --frames=N         frames drawn before --out is saved (default 32)
+#   --detail           the close view of a lee slope the knobs are judged from
 #   --raster           raster only (the scene path traces otherwise)
 #   --scans=DIR        the optional last step: load the CC0 scanned textures from DIR (the art repository's
 #                      terrain_layers folder) over the engine's own materials
@@ -29,8 +30,13 @@ func _enter_tree() -> void:
 			get_node(n).free()
 	if step < 4:
 		$Weather.cloud_cover = 0.0
+	# The close view the knobs and the scans are judged from: a lee slope 260 m along from the hero view. The snow
+	# follows Hero (its drift relief covers 96 m round it), so Hero itself moves.
+	if args.has("detail"):
+		$Hero.look_at_from_position(Vector3(-135, 545, -320), Vector3(-110, 528, -298))
 
 func _ready() -> void:
+	_t("terrain")
 	# The optional last step: scanned textures, where the reader has fetched them. Without them the scene keeps the
 	# engine's procedural materials, which every frame of the guide before this step shows.
 	if args.has("scans"):
@@ -48,12 +54,16 @@ func _ready() -> void:
 # The winter, then the last storm: the baked season lays the snow line and the lee loading over the whole map,
 # 60 mm of water as fresh snow falls on it, and twelve hours of storm wind drift it before the frame.
 func _lay_snow() -> void:
+	_t("ready")
 	var data: TerrainDataMap3D = $DataMap
 	data.bake()
+	_t("data map")
 	var snow: SnowCover3D = $Snow
 	var half: Vector2 = $Terrain.size * 0.5
 	snow.bake_climate(Rect2(-half, $Terrain.size), 256)
+	_t("snow climate")
 	snow.add_snow(60.0, 100.0, true)
+	_t("fresh snow")
 	var weather: WeatherMap3D = $Weather
 	var calm: float = weather.wind_speed
 	weather.wind_speed = storm_wind
@@ -62,6 +72,7 @@ func _lay_snow() -> void:
 		snow.advance(3.0 * 3600.0)
 		while snow.is_updating():
 			await get_tree().process_frame
+		_t("drift %d of 4" % (i + 1))
 	if crust > 0.0:
 		snow.add_crust(crust, 2.0)
 	weather.wind_speed = calm
@@ -88,9 +99,14 @@ func _shoot(out: String) -> void:
 	while has_node("Rocks") and $Rocks.get_cells_pending() > 0 and wait < 600:
 		await get_tree().process_frame
 		wait += 1
+	_t("rocks (%d frames)" % wait)
 	for i in int(args.get("frames", "32")):
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(out)
 	print("saved ", out)
 	get_tree().quit(0)
+
+# Startup timing, printed as each stage ends (seconds since launch).
+func _t(stage: String) -> void:
+	print("%7.1f s  %s" % [Time.get_ticks_msec() / 1000.0, stage])
