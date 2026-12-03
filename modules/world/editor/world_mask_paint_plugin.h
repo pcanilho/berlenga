@@ -66,6 +66,7 @@ public:
 	static Rect2i apply_dab(const Ref<Image> &p_image, int p_channel, Operation p_operation, const Vector2 &p_center, float p_radius, float p_strength, float p_value);
 
 private:
+	static WorldMaskPaintPlugin *singleton;
 	Node3D *node = nullptr;
 	Vector<Slot> slots;
 	HBoxContainer *toolbar = nullptr;
@@ -127,7 +128,21 @@ public:
 	virtual EditorPlugin::AfterGUIInput forward_3d_gui_input(Camera3D *p_camera, const Ref<InputEvent> &p_event) override;
 	virtual void save_external_data() override;
 
+	// The painter, for the other views that paint through it (the World Map panel).
+	static WorldMaskPaintPlugin *get_singleton() { return singleton; }
+	// Paint Mask is on with a map open.
+	bool is_painting() const;
+	// One input event of a stroke, with the ground point under the cursor (p_has_hit false off the ground): the 3D
+	// view and the World Map both paint through it, so keys, undo and live stores are the same. True when used.
+	bool paint_event(const Ref<InputEvent> &p_event, bool p_has_hit, const Vector3 &p_hit);
+	// The map being painted, as the 3D view's overlay shows it, and its world rect (x, z).
+	Ref<Texture2D> get_overlay_texture() const { return overlay_texture; }
+	Rect2 get_paint_rect() const { return rect; }
+	float get_brush_radius() const;
+	Node3D *get_painted_node() const { return node; }
+
 	WorldMaskPaintPlugin();
+	~WorldMaskPaintPlugin();
 };
 
 VARIANT_ENUM_CAST(WorldMaskPaintPlugin::Operation);

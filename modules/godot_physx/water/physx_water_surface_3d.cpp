@@ -2682,6 +2682,19 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_depth"), &PhysXWaterSurface3D::get_depth);
 	ClassDB::bind_method(D_METHOD("set_water_level", "level"), &PhysXWaterSurface3D::set_water_level);
 	ClassDB::bind_method(D_METHOD("get_water_level"), &PhysXWaterSurface3D::get_water_level);
+	ClassDB::bind_method(D_METHOD("set_tide_enabled", "enabled"), &PhysXWaterSurface3D::set_tide_enabled);
+	ClassDB::bind_method(D_METHOD("get_tide_enabled"), &PhysXWaterSurface3D::get_tide_enabled);
+	ClassDB::bind_method(D_METHOD("set_tide_amplitude", "constituent", "metres"), &PhysXWaterSurface3D::set_tide_amplitude);
+	ClassDB::bind_method(D_METHOD("get_tide_amplitude", "constituent"), &PhysXWaterSurface3D::get_tide_amplitude);
+	ClassDB::bind_method(D_METHOD("set_tide_phase", "constituent", "degrees"), &PhysXWaterSurface3D::set_tide_phase);
+	ClassDB::bind_method(D_METHOD("get_tide_phase", "constituent"), &PhysXWaterSurface3D::get_tide_phase);
+	ClassDB::bind_method(D_METHOD("get_tide_at_julian_day", "jd_ut"), &PhysXWaterSurface3D::get_tide_at_julian_day);
+	ClassDB::bind_method(D_METHOD("get_tide_height"), &PhysXWaterSurface3D::get_tide_height);
+	BIND_ENUM_CONSTANT(TIDE_M2);
+	BIND_ENUM_CONSTANT(TIDE_S2);
+	BIND_ENUM_CONSTANT(TIDE_N2);
+	BIND_ENUM_CONSTANT(TIDE_K1);
+	BIND_ENUM_CONSTANT(TIDE_O1);
 	ClassDB::bind_method(D_METHOD("set_damping", "damping"), &PhysXWaterSurface3D::set_damping);
 	ClassDB::bind_method(D_METHOD("get_damping"), &PhysXWaterSurface3D::get_damping);
 	ClassDB::bind_method(D_METHOD("set_ripple_amplitude", "amplitude"), &PhysXWaterSurface3D::set_ripple_amplitude);
@@ -2933,6 +2946,19 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "grid_resolution"), "set_grid_resolution", "get_grid_resolution");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "depth"), "set_depth", "get_depth");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "water_level"), "set_water_level", "get_water_level");
+	ADD_GROUP("Tide", "tide_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "tide_enabled"), "set_tide_enabled", "get_tide_enabled");
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "tide_m2_amplitude", PROPERTY_HINT_RANGE, "0,8,0.001,or_greater,suffix:m"), "set_tide_amplitude", "get_tide_amplitude", TIDE_M2);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "tide_m2_phase", PROPERTY_HINT_RANGE, "0,360,0.1,suffix:°"), "set_tide_phase", "get_tide_phase", TIDE_M2);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "tide_s2_amplitude", PROPERTY_HINT_RANGE, "0,8,0.001,or_greater,suffix:m"), "set_tide_amplitude", "get_tide_amplitude", TIDE_S2);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "tide_s2_phase", PROPERTY_HINT_RANGE, "0,360,0.1,suffix:°"), "set_tide_phase", "get_tide_phase", TIDE_S2);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "tide_n2_amplitude", PROPERTY_HINT_RANGE, "0,8,0.001,or_greater,suffix:m"), "set_tide_amplitude", "get_tide_amplitude", TIDE_N2);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "tide_n2_phase", PROPERTY_HINT_RANGE, "0,360,0.1,suffix:°"), "set_tide_phase", "get_tide_phase", TIDE_N2);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "tide_k1_amplitude", PROPERTY_HINT_RANGE, "0,8,0.001,or_greater,suffix:m"), "set_tide_amplitude", "get_tide_amplitude", TIDE_K1);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "tide_k1_phase", PROPERTY_HINT_RANGE, "0,360,0.1,suffix:°"), "set_tide_phase", "get_tide_phase", TIDE_K1);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "tide_o1_amplitude", PROPERTY_HINT_RANGE, "0,8,0.001,or_greater,suffix:m"), "set_tide_amplitude", "get_tide_amplitude", TIDE_O1);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "tide_o1_phase", PROPERTY_HINT_RANGE, "0,360,0.1,suffix:°"), "set_tide_phase", "get_tide_phase", TIDE_O1);
+	ADD_GROUP("", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "level_from_flows"), "set_level_from_flows", "get_level_from_flows");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "catchment_inflow", PROPERTY_HINT_RANGE, "0,50,0.01,or_greater,suffix:m³/s"), "set_catchment_inflow", "get_catchment_inflow");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "flood_peak_ratio", PROPERTY_HINT_RANGE, "1,50,0.1,or_greater"), "set_flood_peak_ratio", "get_flood_peak_ratio");
@@ -3403,7 +3429,7 @@ float PhysXWaterSurface3D::contract_water_height_at(const Vector3 &p_position) c
 	// Before the solver's first height field (or with none, headless) the surface is at rest, as sample_depth() takes
 	// it: a NaN here dropped the body from the water contract, so its depth, flow and load read as no water at all.
 	const float h = sample_height(p_position);
-	return Math::is_finite(h) ? h : get_global_position().y + water_level;
+	return Math::is_finite(h) ? h : get_global_position().y + _level();
 }
 
 float PhysXWaterSurface3D::contract_water_breaking_at(const Vector3 &p_position) const {
@@ -4196,7 +4222,7 @@ void PhysXWaterSurface3D::_update_breakers() {
 		r_dir = dir;
 		r_tangent = dir;
 		const float crest_y = _sample_height_at(Vector3(wx, 0.0f, wz), ObjectID(), origin_y);
-		const Vector3 crest(wx, Math::is_finite(crest_y) ? crest_y : origin_y + water_level, wz);
+		const Vector3 crest(wx, Math::is_finite(crest_y) ? crest_y : origin_y + _level(), wz);
 		const Vector3 crest_local = to_local.xform(crest);
 		const Vector3 up_local = to_local.basis.xform(up).normalized();
 		// Tangents along the crest: the path tracer's hit rebuilds the vertex frame from normal and tangent.
@@ -4836,7 +4862,7 @@ void PhysXWaterSurface3D::_update_crest_sheets(float p_dt) {
 	constexpr float NEAR = 8.0f;
 	constexpr float FAR = 30.0f;
 	const float mean_life = 1.05f;
-	if (wind_f > 0.0f && cam_pos.y - (origin.y + water_level) < 4.0f * FAR) {
+	if (wind_f > 0.0f && cam_pos.y - (origin.y + _level()) < 4.0f * FAR) {
 		const float threshold = _live_foam_threshold();
 		const Vector3 fwd = -cam->get_global_transform().basis.get_column(2);
 		const float cam_yaw = Math::atan2(fwd.z, fwd.x);
@@ -5049,7 +5075,7 @@ float PhysXWaterSurface3D::_ocean_jacobian_at(float p_x, float p_z, float p_fade
 		dzz += (at(*L.dz, p_x, p_z + e) - at(*L.dz, p_x, p_z - e)) / (2.0f * e);
 		dxz += (at(*L.dx, p_x, p_z + e) - at(*L.dx, p_x, p_z - e)) / (2.0f * e);
 	}
-	r_point = Vector3(p_x + grid_center.x + s * d.x, water_level + h * p_fade, p_z + grid_center.y + s * d.y);
+	r_point = Vector3(p_x + grid_center.x + s * d.x, _level() + h * p_fade, p_z + grid_center.y + s * d.y);
 	return (1.0f + s * dxx) * (1.0f + s * dzz) - s * s * dxz * dxz;
 }
 
@@ -5124,7 +5150,7 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 	constexpr float RADIUS = 90.0f;
 	constexpr float GRAVITY = 9.81f;
 	const Vector3 origin = get_global_position();
-	const float level = origin.y + water_level;
+	const float level = origin.y + _level();
 	const Vector3 cam_pos = cam->get_global_position();
 	// The sea's significant height and the way its energy travels (both systems, by variance).
 	const float u = MAX(wind_speed, 0.5f);
@@ -5324,7 +5350,7 @@ void PhysXWaterSurface3D::_update_crest_spray() {
 	const Vector3 origin = get_global_position();
 	const Vector3 cam_pos = cam->get_global_position();
 	// Out of reach of the sea (high above it): nothing to see.
-	if (cam_pos.y - (origin.y + water_level) > 4.0f * RADIUS) {
+	if (cam_pos.y - (origin.y + _level()) > 4.0f * RADIUS) {
 		crest_spray_rate = 0.0f;
 		if (crest_spray_node != nullptr) {
 			crest_spray_node->set_emitting(false);
@@ -7111,7 +7137,7 @@ void PhysXWaterSurface3D::_update_contact_foam() {
 	if (cam == nullptr) {
 		return;
 	}
-	const float level = get_global_position().y + water_level;
+	const float level = get_global_position().y + _level();
 	const Vector3 eye = cam->get_global_position();
 	// Re-centred in eighths of the square, a little ahead of the camera along its view (what it looks at).
 	Vector3 fwd = -cam->get_global_transform().basis.get_column(2);
@@ -7516,7 +7542,7 @@ void PhysXWaterSurface3D::_update_underwater() {
 		return;
 	}
 	const Vector3 cp = cam->get_global_position();
-	const float level = get_global_position().y + water_level;
+	const float level = get_global_position().y + _level();
 	// The waves reach a few amplitudes up; the near plane a little further.
 	const float reach = MAX(wave_amplitude * 4.0f, 2.0f) + (float)cam->get_near() * 2.0f;
 	const bool wet_here = is_wet(cp);
@@ -7910,6 +7936,7 @@ void PhysXWaterSurface3D::_rebuild() {
 	active_domain_size = domain_size;
 	footprint_mask.clear();
 	cell_depth.clear();
+	cell_depth_mean.clear();
 	footprint_extent = 0.0;
 	water_mesh.unref();
 	if (surface_mesh.is_valid()) {
@@ -7956,7 +7983,7 @@ void PhysXWaterSurface3D::_rebuild() {
 	_update_foam_streaks();
 	water_material->set_shader_parameter("grid_center", grid_center);
 	water_material->set_shader_parameter("open_sea_beyond", open_sea_beyond);
-	water_material->set_shader_parameter("water_level", water_level);
+	water_material->set_shader_parameter("water_level", _level());
 	water_material->set_shader_parameter("choppiness", choppiness);
 	water_material->set_shader_parameter("per_pixel_normals", _per_pixel_normals_shown());
 	flow_cells.clear(); // solved again for the new square once its seabed is known (_configure_solver())
@@ -7998,6 +8025,7 @@ void PhysXWaterSurface3D::_rebuild() {
 		for (int i = 0; i < cells; i++) {
 			dw[i] = footprint_mask[i] ? depth : WaterSolver::WALL_DEPTH;
 		}
+		_tide_capture_mean();
 	}
 	_configure_solver();
 }
@@ -8069,6 +8097,7 @@ int PhysXWaterSurface3D::_sample_seabed(bool p_quiet) {
 	if (hits == 0 && !p_quiet) {
 		WARN_PRINT("PhysXWaterSurface3D: seabed_from_floor found no static body under the water (check seabed_collision_mask); using the constant depth.");
 	}
+	_tide_capture_mean();
 	return hits;
 }
 
@@ -8093,7 +8122,7 @@ void PhysXWaterSurface3D::_configure_solver() {
 	s.damping = damping;
 	s.ripple_amplitude = ripple_amplitude;
 	s.gravity = 9.81f;
-	s.water_level = water_level;
+	s.water_level = _level();
 	s.ocean_grid_resolution = _resolved_ocean_grid_resolution();
 	s.ocean_domain_size = ocean_domain_size;
 	s.wind_speed = wind_speed;
@@ -8202,6 +8231,123 @@ void PhysXWaterSurface3D::_update_cull_box() {
 	mesh_instance->set_custom_aabb(box.grow(MAX(wave_amplitude * 4.0f, 2.0f) * wave_cascades + cull_margin));
 }
 
+// The astronomical tide by harmonic prediction (Pugh 1987, "Tides, Surges and Mean Sea-Level", ch. 4; Schureman
+// 1958, "Manual of Harmonic Analysis and Prediction of Tides"): each constituent f H cos(V + u - g), V its
+// equilibrium argument at Greenwich from the mean sun's hour angle T = 180 deg + 15 deg/h UT and the mean
+// longitudes of the moon (s), sun (h) and lunar perigee (p) (Meeus 1998, ch. 25 and 47), by its Doodson number:
+// M2 255.555 V = 2T - 2s + 2h; S2 273.555 V = 2T; N2 245.655 V = 2T - 3s + 2h + p; K1 165.555 V = T + h - 90;
+// O1 145.555 V = T - 2s + h + 90. The nodal factors over the moon's 18.61-year node cycle N (Pugh 1987, Table 4.3):
+// M2 and N2 f = 1.000 - 0.037 cos N, u = -2.1 sin N; K1 f = 1.006 + 0.115 cos N, u = -8.9 sin N; O1 f = 1.009 +
+// 0.187 cos N, u = 10.8 sin N; S2 none. Against NOAA's own prediction for Boston (hilo, December 2026, 28 turns)
+// these five give the turns within 11 min rms and 8 cm rms (docs/bench/water_surface/tide_test.gd).
+float PhysXWaterSurface3D::tide_height(double p_jd_ut, const float *p_amplitudes, const float *p_phases_deg) {
+	const double t = (p_jd_ut - 2451545.0) / 36525.0; // Julian centuries from J2000
+	const double s = 218.3164477 + 481267.88123421 * t; // moon's mean longitude (deg)
+	const double h = 280.46646 + 36000.76983 * t; // sun's mean longitude
+	const double p = 83.3532465 + 4069.0137287 * t; // lunar perigee's mean longitude
+	const double n = 125.04452 - 1934.136261 * t; // longitude of the moon's ascending node
+	const double ut_h = Math::fmod(p_jd_ut + 0.5, 1.0) * 24.0;
+	const double tt = 180.0 + 15.0 * ut_h; // T, the mean sun's hour angle at Greenwich
+	const double n_rad = Math::deg_to_rad(Math::fmod(n, 360.0));
+	const double cn = Math::cos(n_rad);
+	const double sn = Math::sin(n_rad);
+	const double f_m2 = 1.0 - 0.037 * cn;
+	const double u_m2 = -2.1 * sn;
+	const double v[TIDE_CONSTITUENTS] = { 2.0 * tt - 2.0 * s + 2.0 * h, 2.0 * tt, 2.0 * tt - 3.0 * s + 2.0 * h + p, tt + h - 90.0, tt - 2.0 * s + h + 90.0 };
+	const double f[TIDE_CONSTITUENTS] = { f_m2, 1.0, f_m2, 1.006 + 0.115 * cn, 1.009 + 0.187 * cn };
+	const double u[TIDE_CONSTITUENTS] = { u_m2, 0.0, u_m2, -8.9 * sn, 10.8 * sn };
+	double sum = 0.0;
+	for (int i = 0; i < TIDE_CONSTITUENTS; i++) {
+		sum += f[i] * p_amplitudes[i] * Math::cos(Math::deg_to_rad(Math::fmod(v[i] + u[i] - p_phases_deg[i], 360.0)));
+	}
+	return float(sum);
+}
+
+float PhysXWaterSurface3D::get_tide_at_julian_day(double p_jd_ut) const {
+	return tide_height(p_jd_ut, tide_amplitudes, tide_phases);
+}
+
+void PhysXWaterSurface3D::set_tide_amplitude(int p_constituent, float p_m) {
+	ERR_FAIL_INDEX(p_constituent, TIDE_CONSTITUENTS);
+	tide_amplitudes[p_constituent] = MAX(p_m, 0.0f);
+}
+
+float PhysXWaterSurface3D::get_tide_amplitude(int p_constituent) const {
+	ERR_FAIL_INDEX_V(p_constituent, TIDE_CONSTITUENTS, 0.0f);
+	return tide_amplitudes[p_constituent];
+}
+
+void PhysXWaterSurface3D::set_tide_phase(int p_constituent, float p_deg) {
+	ERR_FAIL_INDEX(p_constituent, TIDE_CONSTITUENTS);
+	tide_phases[p_constituent] = p_deg;
+}
+
+float PhysXWaterSurface3D::get_tide_phase(int p_constituent) const {
+	ERR_FAIL_INDEX_V(p_constituent, TIDE_CONSTITUENTS, 0.0f);
+	return tide_phases[p_constituent];
+}
+
+void PhysXWaterSurface3D::set_tide_enabled(bool p_enabled) {
+	tide_enabled = p_enabled;
+	if (!tide_enabled && tide_applied != 0.0f) {
+		_apply_tide(0.0f);
+	}
+}
+
+// The depths just measured or set are the mean level's: the tide adds to them from here.
+void PhysXWaterSurface3D::_tide_capture_mean() {
+	cell_depth_mean = cell_depth;
+	if (tide_applied != 0.0f) {
+		tide_applied = 0.0f;
+		solver.set_water_level(_level());
+		if (water_material.is_valid()) {
+			water_material->set_shader_parameter("water_level", _level());
+		}
+	}
+}
+
+// Each tick: the tide at the weather's clock. The surface follows it in steps of 2 cm (a semidiurnal tide of 1.4 m
+// moves at most 0.2 mm/s, a step every two minutes or so at real time), each step one pass over the grid: the depths
+// (so the waterline, swash, shore foam band and wet sand all follow), the shore waves' shoaling, and the level the
+// solver and the drawn surface stand at. No rebuild.
+void PhysXWaterSurface3D::_update_tide() {
+	float target = 0.0f;
+#ifdef MODULE_WEATHER_ENABLED
+	if (tide_enabled) {
+		const WeatherMap3D *weather = WeatherMap3D::get_active();
+		Node *clock = weather != nullptr && weather->is_inside_tree() && !weather->get_sky_clock().is_empty() ? weather->get_node_or_null(weather->get_sky_clock()) : nullptr;
+		if (clock != nullptr && clock->has_method(SNAME("get_julian_day"))) {
+			target = get_tide_at_julian_day(double(clock->call(SNAME("get_julian_day"))));
+		}
+	}
+#endif
+	if (Math::abs(target - tide_applied) < 0.02f && !(target == 0.0f && tide_applied != 0.0f)) {
+		return;
+	}
+	_apply_tide(target);
+}
+
+void PhysXWaterSurface3D::_apply_tide(float p_tide) {
+	tide_applied = p_tide;
+	const int cells = cell_depth.size();
+	if (cells > 0 && cell_depth_mean.size() == cells) {
+		const float *m = cell_depth_mean.ptr();
+		float *dw = cell_depth.ptrw();
+		for (int i = 0; i < cells; i++) {
+			dw[i] = m[i] <= 0.5f * WaterSolver::WALL_DEPTH ? m[i] : m[i] + p_tide; // walls stay walls
+		}
+		_update_cell_fade();
+		if (solver.is_available()) {
+			solver.update_seabed(cell_depth);
+		}
+		_bake_shore_waves();
+	}
+	solver.set_water_level(_level());
+	if (water_material.is_valid()) {
+		water_material->set_shader_parameter("water_level", _level());
+	}
+}
+
 void PhysXWaterSurface3D::_update(double p_delta) {
 	if (Engine::get_singleton()->is_editor_hint()) {
 		return;
@@ -8243,6 +8389,7 @@ void PhysXWaterSurface3D::_update(double p_delta) {
 			_bake_shore_waves(); // (their refraction and breaking read the same depths)
 		}
 	}
+	_update_tide();
 	if (shore_waves) {
 		// The swash reads the shore waves on the render thread, at this clock.
 		solver.set_shore_clock(water_time, grid_center);
@@ -8305,7 +8452,7 @@ void PhysXWaterSurface3D::_render_caustics() {
 			water_material->set_shader_parameter("caustics_on", true);
 			water_material->set_shader_parameter("caustics_tex", caustics_texture);
 			// The map's heights are about the node's origin, the drawn surface's about water_level above it.
-			water_material->set_shader_parameter("caustics_origin", origin + Vector3(0.0f, water_level, 0.0f));
+			water_material->set_shader_parameter("caustics_origin", origin + Vector3(0.0f, _level(), 0.0f));
 			water_material->set_shader_parameter("caustics_right", solver.get_caustics_light_right());
 			water_material->set_shader_parameter("caustics_up", solver.get_caustics_light_up());
 			water_material->set_shader_parameter("caustics_half_extent", solver.get_caustics_half_extent());
@@ -8577,7 +8724,7 @@ float PhysXWaterSurface3D::sample_height(Vector3 p_world_pos) const {
 float PhysXWaterSurface3D::_ripple_height_at(const Vector<float> &p_height, float p_x, float p_z) const {
 	const float from_center = MAX(Math::abs(p_x / cached_ripple_domain.x), Math::abs(p_z / cached_ripple_domain.y));
 	const float inside = 1.0f - Math::smoothstep(0.46f, 0.5f, from_center);
-	return Math::lerp(water_level, _bilinear_sample(p_height, cached_ripple_n, cached_ripple_domain, p_x, p_z), inside);
+	return Math::lerp(_level(), _bilinear_sample(p_height, cached_ripple_n, cached_ripple_domain, p_x, p_z), inside);
 }
 
 float PhysXWaterSurface3D::_ocean_fade_at(float p_x, float p_z) const {
@@ -8715,7 +8862,7 @@ float PhysXWaterSurface3D::_sample_height_at(Vector3 p_world_pos, ObjectID p_wak
 	// The ripple readback already includes water_level (it's the composed
 	// height the renderer draws), so only fall back to it before the first
 	// readback lands. Both are relative to the node, like the rendered mesh.
-	const float ripple = cached_ripple_height.is_empty() ? water_level : _ripple_height_at(cached_ripple_height, x, z);
+	const float ripple = cached_ripple_height.is_empty() ? _level() : _ripple_height_at(cached_ripple_height, x, z);
 	const float fade = _ocean_fade_at(x, z);
 	float ocean = _ocean_height_at(false, x, z, fade);
 	// The waves reflected off a steep face nearby: the incident sea read at the point's mirror image behind it.
@@ -8811,7 +8958,7 @@ float PhysXWaterSurface3D::_rest_depth_at(float p_rel_x, float p_rel_z) const {
 }
 
 float PhysXWaterSurface3D::sample_depth(Vector3 p_world_pos) const {
-	const float rest_y = get_global_position().y + water_level;
+	const float rest_y = get_global_position().y + _level();
 	float h = sample_height(p_world_pos);
 	if (!Math::is_finite(h)) {
 		h = rest_y;

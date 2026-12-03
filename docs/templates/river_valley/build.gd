@@ -59,14 +59,15 @@ func _init() -> void:
 	we.environment = env
 	_own(root, we)
 
-	# The valley (the terrain thread's smallest setup): rock lifted everywhere, one outlet on the +z edge so a single
-	# trunk river drains the map, and a lowered guide line where the valley runs.
+	# The valley (the terrain thread's smallest setup): rock lifted everywhere, the sea along the +z edge as the
+	# only outlet so a trunk river drains the map into it, and a lowered guide line where the valley runs.
 	var terrain := TerrainGenerator3D.new()
 	terrain.name = "Terrain"
 	terrain.size = Vector2(2048, 2048)
 	terrain.seed = 7
 	terrain.base_uplift = 0.6
-	terrain.outlet_edges = TerrainGenerator3D.OUTLET_POSITIVE_Z
+	terrain.outlet_edges = 0
+	terrain.ocean_edges = TerrainGenerator3D.OUTLET_POSITIVE_Z
 	terrain.water_river_min_area = 200000.0
 	terrain.glacial_enabled = false
 	terrain.dunes_enabled = false
@@ -111,9 +112,9 @@ func _init() -> void:
 	cam.name = "Hero"
 	cam.fov = 60.0
 	cam.far = 20000.0
-	cam.position = Vector3(70, 72, 880)
+	cam.position = Vector3(-70, 20, 340)
 	_own(root, cam)
-	cam.look_at_from_position(cam.position, Vector3(-60, 90, 300))
+	cam.look_at_from_position(cam.position, Vector3(30, 95, -400))
 
 	var ps := PackedScene.new()
 	var err := ps.pack(root)

@@ -5820,10 +5820,17 @@ float TerrainGenerator3D::_gully_cut(real_t p_x, real_t p_z) const {
 	if (gully_incision <= 0.0 || !_tile_on() || nx < 2) {
 		return 0.0f;
 	}
+	// The slope by central differences, one-sided at the map's edges (a read past the grid is NaN, and a NaN normal
+	// passed the channel test below: a high edge, as on an imported map, came back as NaN ground).
 	const real_t e = result_cell;
-	const real_t hx = _sample(heights, p_x + e, p_z) - _sample(heights, p_x - e, p_z);
-	const real_t hz = _sample(heights, p_x, p_z + e) - _sample(heights, p_x, p_z - e);
+	const real_t xl = MAX(p_x - e, result_rect.position.x), xh = MIN(p_x + e, result_rect.position.x + (nx - 1) * result_cell);
+	const real_t zl = MAX(p_z - e, result_rect.position.y), zh = MIN(p_z + e, result_rect.position.y + (ny - 1) * result_cell);
+	const real_t hx = (_sample(heights, xh, p_z) - _sample(heights, xl, p_z)) * 2.0f * e / MAX(xh - xl, real_t(1.0e-3));
+	const real_t hz = (_sample(heights, p_x, zh) - _sample(heights, p_x, zl)) * 2.0f * e / MAX(zh - zl, real_t(1.0e-3));
 	const real_t ny = 2.0f * e / Math::sqrt(hx * hx + hz * hz + 4.0f * e * e);
+	if (!(ny > 0.0f)) {
+		return 0.0f;
+	}
 	const real_t ch = _gully_channel(p_x, p_z, ny);
 	if (ch <= 0.0) {
 		return 0.0f;
@@ -10661,6 +10668,8 @@ Array TerrainGenerator3D::build_water(Node *p_parent) {
 			sea->set("open_sea_beyond", true);
 			sea->set("wave_cascades", 3);
 			sea->set("follow_weather", true);
+			// The astronomical tide at the weather's clock (PhysXWaterSurface3D tide_*, a tide gauge's harmonic constants).
+			sea->set("tide_enabled", true);
 		}
 		attach(sea);
 		if (physx && is_inside_tree() && sea->is_inside_tree()) {
@@ -12663,6 +12672,58 @@ void TerrainGenerator3D::_karst_rebuild() {
 
 void TerrainGenerator3D::set_generate_on_ready(bool p_enable) {
 	generate_on_ready = p_enable;
+}
+
+void TerrainGenerator3D::set_sea_level(real_t p_value) {
+	if (sea_level == p_value) {
+		return;
+	}
+	sea_level = p_value;
+	_knob_changed();
+}
+
+void TerrainGenerator3D::set_river_runoff(real_t p_value) {
+	p_value = MAX(p_value, real_t(0.0));
+	if (river_runoff == p_value) {
+		return;
+	}
+	river_runoff = p_value;
+	_knob_changed();
+}
+
+void TerrainGenerator3D::set_river_month(int p_month) {
+	p_month = CLAMP(p_month, -1, 11);
+	if (river_month == p_month) {
+		return;
+	}
+	river_month = p_month;
+	_knob_changed();
+}
+
+// sea_level, river_runoff or river_month changed after the auto generation built its water: the ground is generated
+// again (the coast follows the sea level, the channels are cut to the flows) and its water rebuilt, once per frame at
+// most however many knobs moved. Water a scene built by hand (build_water) is left to it.
+void TerrainGenerator3D::_knob_changed() {
+	if (knob_regenerate_queued || !auto_water.is_valid() || !has_result() || !is_inside_tree()) {
+		return;
+	}
+	knob_regenerate_queued = true;
+	callable_mp(this, &TerrainGenerator3D::_knob_regenerate).call_deferred();
+}
+
+void TerrainGenerator3D::_knob_regenerate() {
+	if (WorldProgress::is_busy()) {
+		WorldProgress::call_soon(callable_mp(this, &TerrainGenerator3D::_knob_regenerate)); // after the long step drawing
+		return;
+	}
+	knob_regenerate_queued = false;
+	if (!auto_water.is_valid() || !is_inside_tree() || !generate()) {
+		return;
+	}
+	if (_get_terrain_node()) {
+		write_to_terrain();
+	}
+	_auto_water();
 }
 
 void TerrainGenerator3D::set_water_on_ready(bool p_enable) {
