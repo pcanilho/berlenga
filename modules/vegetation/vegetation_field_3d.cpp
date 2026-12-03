@@ -5237,6 +5237,28 @@ void VegetationField3D::_cover_row(void *p_job, uint32_t p_row) {
 				if (suit > 0.0f && setup.biome_channel >= 0) {
 					suit *= biome_share_at(setup.biome_img.ptr(), setup.biome_rect, Vector2(q.x, q.z), setup.biome_channel);
 				}
+				// The geology rules placement applies too (dunes, the tidal frame, loose sand), so a plant's far colour
+				// lies where the plants stand.
+				if (suit > 0.0f && setup.dunes && p_ps.sp->uses_dune()) {
+					const float dune = setup.dunes->get_dune_height(q) >= DUNE_SAND_MIN ? float(setup.dunes->get_dune_stability(q)) : -1.0f;
+					suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_DUNE, dune);
+				}
+				if (suit > 0.0f && p_ps.sp->uses_coast()) {
+					if (!setup.coast) {
+						suit = 0.0f;
+					} else {
+						suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_TIDE_HEIGHT, float(setup.coast->get_height(q)) - setup.sea_y);
+						if (suit > 0.0f) {
+							suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_COAST_EXPOSURE, float(setup.coast->get_coast_exposure_at(q)));
+						}
+						if (suit > 0.0f) {
+							suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_BEACH, float(setup.coast->get_beach_at(q)));
+						}
+					}
+				}
+				if (suit > 0.0f && !setup.sand.is_empty() && !p_ps.sp->uses_dune() && !p_ps.sp->uses_coast() && !p_ps.sp->uses_sand_mobility()) {
+					suit *= 1.0f - CLAMP((setup.sand_at(Vector2(q.x, q.z)) - 0.05f) / 0.25f, 0.0f, 1.0f);
+				}
 				sum += suit;
 			}
 			return sum * 0.25f * p_ps.sp->get_density();
@@ -5324,7 +5346,8 @@ void VegetationField3D::_cover_row(void *p_job, uint32_t p_row) {
 		for (uint32_t l = 0; l < job.grass.size(); l++) {
 			float gl = 0.0f;
 			for (const Vector3 &q : subs) {
-				gl += CLAMP(job.grass[l]->get_suitability(map, q), 0.0f, 1.0f) * 0.25f;
+				// The sward's own thinning too (loose sand, the tides, burns), so the far colour stops where its blades do.
+				gl += CLAMP(job.grass[l]->get_suitability(map, q), 0.0f, 1.0f) * job.grass_nodes[l]->get_burn_cover_at(q) * 0.25f;
 			}
 			if (job.grass[l]->uses_shade()) {
 				gl *= job.grass[l]->rule_weight(PlantSpecies::RULE_SHADE, closure);
@@ -6352,6 +6375,7 @@ void VegetationField3D::_build_cover(const PlaceSetup &p_setup) {
 		}
 		job.grass.push_back(rules);
 		job.grass_far.push_back(grass->get_far_color());
+		job.grass_nodes.push_back(grass);
 		if (job.grass_far.size() == 1) {
 			const Color d = grass->get_dry_color().srgb_to_linear() * 0.8f;
 			job.cured = Vector3(d.r, d.g, d.b);
