@@ -2388,7 +2388,7 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 				bc = cloud_storm_count > 0 ? wc_base_at(cc) : b0;
 			}
 			float hgt = min(top_c, mix(0.3, 1.0, smoothstep(0.0, 0.3, age)) * 2.0 * r * cloud_cell_size * mix(0.3, 1.1, smoothstep(0.2, 0.9, ty)) * mix(0.75, 1.25, wc_hash2(sx + 5, sz + 11)));
-			float sag = min(0.05 * hgt, 150.0) * mix(0.4, 1.0, wc_hash2(sx + 71, sz - 19)) * (1.0 - u * u) / hgt; // BASE_SAG, cells_at() on the CPU
+			float sag = min(0.05 * hgt, 40.0) * mix(0.4, 1.0, wc_hash2(sx + 71, sz - 19)) * (1.0 - u * u) / hgt; // BASE_SAG, cells_at() on the CPU
 			float hh = (p.y - bc) / hgt / (1.0 + sag) + sag / (1.0 + sag);
 			if (hh <= 0.0 || hh >= 1.0) {
 				continue;
@@ -2440,7 +2440,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	// The cells take the type at their middles (wc_cells): bound by the highest type within their reach.
 	float tcell = cloud_storm_count > 0 || cloud_lake.x > 0.0 ? max(ct.y, wc_type_at(p.xz, 3.0 * cloud_cell_size)) : ct.y;
 	vec2 br = cloud_storm_count > 0 ? wc_base_range(p.xz, b0, 3.0 * cloud_cell_size) : vec2(b0);
-	if (p.y <= br.x - (scud_share > 0.0 ? 450.0 : 150.0) || p.y >= br.y + wc_top_height(max(tcol, tcell))) {
+	if (p.y <= br.x - (scud_share > 0.0 ? 450.0 : 40.0) || p.y >= br.y + wc_top_height(max(tcol, tcell))) {
 		return 0.0;
 	}
 	float h = min((p.y - b0) / wc_top_height(ct.y), 1.0);
@@ -2576,10 +2576,10 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 		// from below as a textureless grey lump).
 		// Measured from the cloud's own (sagged) base, inside its envelope only: from b0 it missed the sag, the whole
 		// underside of a big cumulus, which hangs up to 150 m below b0.
-		// Two scales of lumps (the coarse billows, 100 to 400 m, and half that), up to 220 m deep: shallower, the dents
-		// did not change the light enough to read from below.
+		// Two scales of lumps (the coarse billows, 100 to 400 m, and half that), up to 50 m deep: bases are level to tens of
+		// metres (Stull 2017, ch. 6; BASE_SAG). 220 m deep, they rounded every cumulus' underside seen from the side.
 		float lobes2 = textureLod(cloud_detail, qd * 0.5 + vec3(0.71, 0.23, 0.47), lod_w).b;
-		float lump_dz = hc * wc_top_height(ct.y) - 220.0 * cu * (1.0 - decay) * clamp(1.15 - 0.8 * lobes - 0.5 * lobes2, 0.0, 1.0);
+		float lump_dz = hc * wc_top_height(ct.y) - 50.0 * cu * (1.0 - decay) * clamp(1.15 - 0.8 * lobes - 0.5 * lobes2, 0.0, 1.0);
 		shape *= storm_body || ero < 0.5 || env <= 0.0 ? 1.0 : smoothstep(0.0, 25.0, lump_dz + 40.0 * (1.0 - cu)); // not the scud under it, nor the shelf
 		// Mip by the footprint: an eighth of the shape's tile in 128 texels, so a texel is an eighth of the shape's
 		// (2.9 m at the default scale), read at the step's footprint so far billows average instead of aliasing.

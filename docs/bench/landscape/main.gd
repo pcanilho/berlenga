@@ -1604,17 +1604,46 @@ func _ready() -> void:
 			_log("low cloud: base %.0f m now, type %.2f, cover %.2f, convective heating %.2f" % [weather.get_cloud_base_now(), weather.get_cloud_type_at(cam4.global_position), weather.cloud_cover, weather.get_convective_heating()])
 			if args.has("cloud-ray"):
 				# --cloud-ray=X,Y: the clouds along the camera ray through pixel (X, Y): density, base and type where it is cloud.
-				var cr := String(args["cloud-ray"]).split(",")
-				var vs: Vector2 = get_viewport().get_visible_rect().size
-				var ro := cam4.project_ray_origin(Vector2(float(cr[0]), float(cr[1])) * vs / Vector2(float(cr[2]) if cr.size() > 2 else vs.x, float(cr[3]) if cr.size() > 3 else vs.y))
-				var rd := cam4.project_ray_normal(Vector2(float(cr[0]), float(cr[1])) * vs / Vector2(float(cr[2]) if cr.size() > 2 else vs.x, float(cr[3]) if cr.size() > 3 else vs.y))
-				var t := 100.0
-				while t < 40000.0:
-					var q := ro + rd * t
-					var dn: float = weather.get_cloud_density_at(q)
-					if dn > 0.0:
-						_log("cloud ray t %.0f at %s density %.5f base %.0f type %.2f cover %.2f" % [t, str(q.round()), dn, weather.get_cloud_base_at(q), weather.get_cloud_type_at(q), weather.get_cloud_cover_at(q)])
-					t += 25.0
+				# Several rays as X,Y,W,H;X,Y,W,H; each logs its runs of cloud (start, end, peak density, base, type, cover).
+				for cr_s in String(args["cloud-ray"]).split(";"):
+					var cr := cr_s.split(",")
+					var vs: Vector2 = get_viewport().get_visible_rect().size
+					var px := Vector2(float(cr[0]), float(cr[1])) * vs / Vector2(float(cr[2]) if cr.size() > 2 else vs.x, float(cr[3]) if cr.size() > 3 else vs.y)
+					var ro := cam4.project_ray_origin(px)
+					var rd := cam4.project_ray_normal(px)
+					var t := 100.0
+					var run_from := -1.0
+					var peak := 0.0
+					var peak_q := Vector3()
+					while t < 40000.0:
+						var q := ro + rd * t
+						var dn: float = weather.get_cloud_density_at(q)
+						if dn > 0.0:
+							if run_from < 0.0:
+								run_from = t
+								peak = 0.0
+							if dn > peak:
+								peak = dn
+								peak_q = q
+						elif run_from >= 0.0:
+							_log("cloud ray %s: t %.0f-%.0f, peak %.5f at %s (height %.0f) base %.0f type %.2f cover %.2f" % [cr_s, run_from, t, peak, str(peak_q.round()), peak_q.y, weather.get_cloud_base_at(peak_q), weather.get_cloud_type_at(peak_q), weather.get_cloud_cover_at(peak_q)])
+							run_from = -1.0
+						t += 25.0
+			if args.has("cloud-side"):
+				# --cloud-side=X,Z,DEG[,STEP]: a side view of the cloud density (CPU, get_cloud_density_at) through (X, Z) along
+				# DEG, 50 m rows from 1200 m to 5200 m: '#' over 0.05 /m, '+' over 0.01, '.' over 0.0005.
+				var cs := String(args["cloud-side"]).split(",")
+				var cc := Vector2(float(cs[0]), float(cs[1]))
+				var cax := Vector2.from_angle(deg_to_rad(float(cs[2])))
+				var cstep := float(cs[3]) if cs.size() > 3 else 150.0
+				for yy in range(80, -1, -1):
+					var cy := 1200.0 + yy * 50.0
+					var cl := "cloud side %5d " % int(cy)
+					for k in range(-60, 61):
+						var cq: Vector2 = cc + cax * (k * cstep)
+						var cd: float = weather.get_cloud_density_at(Vector3(cq.x, cy, cq.y))
+						cl += "#" if cd > 0.05 else ("+" if cd > 0.01 else ("." if cd > 0.0005 else " "))
+					_log(cl)
 			_log("height fog: density %.4f /m falloff %.3f /m start %.0f m, ground mist amount %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height_start, weather.get_ground_mist_amount()])
 			_log("aerosol haze %s /m at the camera, volumetric fog %s, length %.0f m" % [str(weather.get_precipitation_extinction_at(cam4.global_position)), env.volumetric_fog_enabled, env.volumetric_fog_length])
 			# The ground mist contract as the mist reads it (VegetationMist3D's level), and the map's banks under the camera.
