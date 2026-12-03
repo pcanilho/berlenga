@@ -1201,7 +1201,7 @@
 			Years the cliffs have shed scree onto cones and aprons at their feet. 0 builds none.
 		</member>
 		<member name="sea_level" type="float" setter="set_sea_level" getter="get_sea_level" default="0.0">
-			Height of the outlets and of the flat start.
+			Height of the outlets and of the flat start: the world's base level. The whole relief is built on it, so moving it moves the land and the sea together (the same coast, a few metres higher or lower in the scene); it does not flood or drain the coast. To raise the water against fixed land, change the water surface's own level instead.
 		</member>
 		<member name="sea_map" type="Texture2D" setter="set_sea_map" getter="get_sea_map">
 			Optional map over the rectangle: sea where it is white (red above 0.5), added to [member ocean_edges].

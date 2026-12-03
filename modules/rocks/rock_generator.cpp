@@ -3586,6 +3586,8 @@ void fragment() {
 	// Ground contact: soil splashed up and damp where the stone sits in it.
 	float contact = 0.0;
 	float ground_cover = 0.0;
+	float ground_above = 1e6; // m over the ground under this point (none known: far over it)
+	vec3 ground_n = vec3(0.0, 1.0, 0.0);
 	if (v_custom.z > 0.0) {
 		// The ground under this point: the plane through the stone's foot along the slope there (a tile's: its plane).
 		vec2 g_slope = v_slope;
@@ -3594,6 +3596,8 @@ void fragment() {
 			g_slope = -rock_tile_plane.xz / rock_tile_plane.y;
 			above = (dot(rock_tile_plane.xyz, v_world) + rock_tile_plane.w) / rock_tile_plane.y;
 		}
+		ground_above = above;
+		ground_n = normalize(vec3(-g_slope.x, 1.0, -g_slope.y));
 		float sc = small_linear ? max(v_scale, 0.002) : max(v_scale, 0.25);
 		float bk = small_linear && v_scale < 0.25 ? 2.0 * sc : sqrt(sc); // continuous at 0.25 (0.5 both ways)
 		contact = 1.0 - smoothstep(0.0, contact_height * sc, above);
@@ -3876,6 +3880,23 @@ void fragment() {
 
 	vec4 snow_s = snow_cover_at(v_world);
 	float sw = snow_cover_weight(snow_s.x * snow, snow_max_slope, wn, wn);
+	// Bedded in the pack: the snow cover is drawn on the ground as a material, not as a layer of that depth, so a
+	// stone stood on it whole and read as set on the snow. The part of the stone under the pack's surface (the ground
+	// under it plus the pack's depth, spread over the cell as the cover's own subgrid drifts and hollows, Liston 2004)
+	// is drawn as that surface: snow, with the ground's normal, its top edge ragged by a few centimetres and drifted
+	// higher on the faces turned up, where the snow settles against a stone.
+	if (snow > 0.0 && ground_above < 1e5) {
+		float depth = snow_pack_at(v_world).x * snow * snow_subgrid(v_world, snow_map_cell_at(v_world));
+		if (depth > 0.005) {
+			float edge = (ground_above - depth) / max(0.15 * depth, 0.02) + 1.5 * (rk_fbm3(mp * 3.1 + 41.0) - 0.5) - 0.6 * clamp(wn.y, 0.0, 1.0);
+			float bury = 1.0 - smoothstep(-0.6, 0.6, edge);
+			if (bury > 0.0) {
+				sw = max(sw, bury);
+				snow_cover_apply(bury, snow_s.y, snow_s.z, col, rough, metallic, specular);
+				wn = normalize(mix(wn, ground_n, bury));
+			}
+		}
+	}
 	snow_cover_apply(sw, snow_s.y, snow_s.z, col, rough, metallic, specular);
 
 	vec3 n_view = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);

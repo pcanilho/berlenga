@@ -788,3 +788,6 @@ sites of each callee's size); the remedy is one call site per heavy function.
 - Close rock views on a CPU device: the block-field meadow draws about 75 M primitives a frame (rocks 31 M in the
   camera pass, small detail stones of 430 to 590 triangles with no LODs, 850 to 960 a multimesh), about 2 min a
   frame on lavapipe. That, not a hang, is the "stall" of the bench's rock pair: 98 drawn rebuild frames.
+- Cost (trees.md 5br, 3 Dec): stand-grown broadleaf crowns under their measured leaf area now carry up to 2.5x the
+  leaves: leaf triangles of a stand alder 59k to 102k, birch 130k to 343k, poplar 171k to 406k in the near mesh;
+  far LODs thin by their own error, so the far cost grows less. Check on the PC with the woodland hero view.

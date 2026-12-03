@@ -4617,3 +4617,27 @@ spectra found) and green alder (mean of the two alders):
 Bench (carr probe, sun 40 deg, filmic): alder crown mean (82, 104, 64) sRGB before, (75, 83, 51) after; lime gone.
 Not done: every other preset keeps its picked colour, most with green 2-3 times measured leaves; a retune needs
 spectra per species (Hovi et al. 2017's 25 boreal species; LOPEX; ANGERS).
+
+### 5br. Stand crowns filled to measured leaf area (3 Dec; Paulo picked "Fill to measured density")
+
+Fault (scene's river valley): stand alder crowns see-through. The leaf budget (2e) only capped leaf area: leaf area
+density 1.5 m2/m3, crown LAI 5.5. Stand-grown crowns, narrowed by competition, came out well under a stand's
+leaf area index by the generator's own measure (blade area over the 95% crown radius): carr alder 2.6, stand birch
+1.3, stand black poplar 2.2.
+
+Measured: black alder stand LAI 4.8 at full leaf, from leaf counts and from litter fall, which agreed (Eschenbach and
+Kappen 1996, J. Exp. Bot. 47: 1457-1462; LAI-2000 read 11% low). Other temperate broadleaves about 5-6 (Breda 2003).
+
+As built: a stand-grown crown (forest shade, crown radius 2 m or more, not a shrub, not clipped) under its floor
+(alder 4.8, others 5) carries more leaves a shoot, at most 2.5 times, and the crowding limit is then taken over 2 m
+cells (a shoot's twigs reach a metre round its end, and measured densities are canopy layer means; on 1 m cells the
+added leaves all fell to the limit). The 5.5 cap still holds.
+
+| Tree (bench, stand) | LAI before | after | Leaf triangles |
+|---|---|---|---|
+| Black alder (carr) | 2.6 | 4.4 | 59k to 102k |
+| Birch | 1.3 | 3.5 (2.5x limit) | 130k to 343k |
+| Black poplar | 2.2 | 5.2 | 171k to 406k |
+
+Beech, sycamore, ash stands were already over 5 and are unchanged; open-grown and old forms (the floodplain's old
+willows) are unchanged: no measured willow stand LAI found yet.

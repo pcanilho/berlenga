@@ -3222,9 +3222,38 @@ float PhysXWaterSurface3D::_wind_sea_sigma(float p_k_lo, float p_k_hi) const {
 // (H_rms = 2 sqrt(2) sigma), and a still pond gets none.
 float PhysXWaterSurface3D::_shore_height() const {
 	if (surface_mesh.is_null()) {
-		return shore_wave_height;
+		// Open sea: the swell (shore_wave_height) and the local wind sea reach the beach together; independent
+		// trains add by variance (H_rms^2 sums). The wind follows the weather (follow_weather), so an onshore gale
+		// raises the surf as well as the open sea's chop (one weather system).
+		const float hw = _shore_wind_sea_height();
+		return Math::sqrt(shore_wave_height * shore_wave_height + hw * hw);
 	}
 	return MIN(shore_wave_height, 2.828f * _wind_sea_sigma(0.001f, 100.0f));
+}
+
+// The local wind sea's rms height (m) for the shore trains: the ocean's own JONSWAP spectrum (H_rms = 2 sqrt(2)
+// sigma), held to a fully developed sea (Pierson and Moskowitz 1964: H_s = 0.21 U^2 / g, so H_rms = H_s / sqrt(2)),
+// since JONSWAP's fetch law (Hasselmann et al. 1973) holds only while the sea is still growing.
+float PhysXWaterSurface3D::_shore_wind_sea_height() const {
+	const float u = MAX(wind_speed, 0.5f);
+	const float pm = 0.21f * u * u / 9.81f / Math::SQRT2;
+	return MIN(2.828f * _wind_sea_sigma(0.001f, 100.0f), pm * wave_amplitude);
+}
+
+// The shore trains' period (s): shore_wave_period for the swell; on open sea weighted by energy with the wind sea's
+// peak period (JONSWAP w_p = 22 (g^2 / (U F))^(1/3), no lower than the fully developed 0.877 g / U).
+float PhysXWaterSurface3D::_shore_period() const {
+	if (surface_mesh.is_valid()) {
+		return shore_wave_period;
+	}
+	const float g = 9.81f;
+	const float u = MAX(wind_speed, 0.5f);
+	const float wp = MAX(22.0f * Math::pow(g * g / (u * MAX(get_effective_fetch(), 1.0f)), 1.0f / 3.0f), 0.877f * g / u);
+	const float tw = Math::TAU / wp;
+	const float es = shore_wave_height * shore_wave_height;
+	const float hw = _shore_wind_sea_height();
+	const float ew = hw * hw;
+	return es + ew > 1e-8f ? CLAMP((es * shore_wave_period + ew * tw) / (es + ew), 1.0f, 30.0f) : shore_wave_period;
 }
 
 void PhysXWaterSurface3D::_update_detail_material() {
@@ -3659,11 +3688,12 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 	}
 	const float *dw = cell_depth.ptr();
 	shore_baked_height = _shore_height();
+	shore_baked_period = _shore_period();
 	const bool open_from_all_sides = open_sea_beyond && shore_wave_direction.length_squared() < 1e-8f;
 	for (int t = 0; t < SHORE_TRAINS; t++) {
 		// The second train: a little longer, lower and from a few degrees round,
 		// so the two beat into sets.
-		const float period = shore_wave_period * (t == 0 ? 1.0f : 1.13f);
+		const float period = shore_baked_period * (t == 0 ? 1.0f : 1.13f);
 		const float h0 = shore_baked_height * (t == 0 ? 1.0f : 0.6f);
 		const Vector2 dir = t == 0 ? dir0 : dir0.rotated(0.14f);
 		const float omega = Math::TAU / period;
@@ -3831,7 +3861,7 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 	// Surf similarity (Iribarren) number per cell, xi = tan(beta) / sqrt(H0 / L0),
 	// from the beach slope over the cell and its neighbours (Battjes 1974).
 	{
-		const float l0 = 9.81f * shore_wave_period * shore_wave_period / Math::TAU;
+		const float l0 = 9.81f * shore_baked_period * shore_baked_period / Math::TAU;
 		const float steep = Math::sqrt(MAX(shore_baked_height, 0.01f) / MAX(l0, 0.1f));
 		LocalVector<float> slope;
 		slope.resize(n * n);
@@ -3922,7 +3952,7 @@ void PhysXWaterSurface3D::_update_shore_material() {
 	water_material->set_shader_parameter("shore_wave_omega", Vector2(shore_omega[0], shore_omega[1]));
 	// The swash runs the breaking waves up the sand: it reads the same
 	// phases and heights, on the render thread.
-	const float l0 = 9.81f * shore_wave_period * shore_wave_period / Math::TAU;
+	const float l0 = 9.81f * shore_baked_period * shore_baked_period / Math::TAU;
 	solver.set_shore_waves(RS::get_singleton()->texture_get_rd_texture(shore_wave_tex_a->get_rid()), true,
 			Vector2(shore_omega[0], shore_omega[1]), shore_baked_height, l0);
 }
@@ -5736,8 +5766,9 @@ void PhysXWaterSurface3D::_reinit_spectrum() {
 		}
 		_update_detail_material();
 		_update_cull_box();
-		// Enclosed water's shore waves are its own wind sea: a new wind re-bakes them once the height has moved.
-		if (shore_waves && surface_mesh.is_valid() && Math::abs(_shore_height() - shore_baked_height) > 0.1f * MAX(shore_baked_height, 0.05f)) {
+		// The shore waves carry the wind sea (all of it on enclosed water, on top of the swell on open sea): a new
+		// wind re-bakes them once the height has moved by a tenth.
+		if (shore_waves && shore_baked_height >= 0.0f && Math::abs(_shore_height() - shore_baked_height) > 0.1f * MAX(shore_baked_height, 0.05f)) {
 			_bake_shore_waves();
 		}
 		return;

@@ -24,6 +24,8 @@ func _enter_tree() -> void:
 	# Steps not yet taken are switched off, in the guide's order.
 	if step < 2:
 		$Terrain.water_on_ready = false
+	if step < 3:
+		$Grass.free()
 	if step < 4:
 		$Weather.cloud_cover = 0.0
 
@@ -61,8 +63,6 @@ func _knob(name: String, value: String) -> void:
 	match name:
 		"wind":
 			$Weather.wind_speed = float(value)
-		"sea_level":
-			$Terrain.sea_level = float(value)
 		"exposure":
 			var e := value.split(",")
 			exposure_knob = Vector2(float(e[0]), float(e[1]))
