@@ -11,7 +11,15 @@ description: "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstructio
 <div class="h-btns"><a class="btn primary" href="getting-started/#download" data-dl-hero>Download</a><a class="btn" href="getting-started/">Getting started</a><a class="btn" href="https://github.com/pcanilho/berlenga">Source</a></div>
 </section>
 
-<figure class="h-reel"><video autoplay muted loop playsinline preload="auto" poster="media/home-loop.jpg" aria-label="A mountain range above a valley of grassland and trees, with clouds drifting over it"><source src="media/home-loop.mp4" type="video/mp4"></video><figcaption>A generated valley under a moving sky. Raster.</figcaption></figure>
+<figure class="h-reel h-fade" data-fade>
+<div class="h-frame">
+<div class="h-shot on" data-cap="A generated valley under a moving sky. Raster." data-area="Terrain, rock and plants" data-href="terrain-rock-and-plants/"><video autoplay muted loop playsinline preload="auto" poster="media/home-loop.jpg" aria-label="A mountain range above a valley of grassland and trees, with clouds drifting over it"><source src="media/home-loop.mp4" type="video/mp4"></video></div>
+<div class="h-shot" data-cap="Surf over sand ripples. Raw renderer output, no denoiser." data-area="Weather and water" data-href="weather-and-water/">{{< pic "media/shore-surf.jpg" "Breaking waves open into torn lace foam over sand ripples in the shallows" "(max-width: 1160px) 100vw, 1120px" >}}</div>
+<div class="h-shot" data-cap="A generated coast: ridge, plain, river and sea in one world. Raster." data-area="Large worlds" data-href="large-worlds/">{{< pic "media/large-worlds-coast.jpg" "A coastal plain with trees and a river below a mountain ridge, the sea running to the horizon" "(max-width: 1160px) 100vw, 1120px" >}}</div>
+<div class="h-shot" data-cap="Cumulus over grassland, shaped by the weather map." data-area="Weather and water" data-href="weather-and-water/">{{< pic "media/sky-clouds.jpg" "Cumulus over grassland and mountains" "(max-width: 1160px) 100vw, 1120px" >}}</div>
+</div>
+<figcaption>A generated valley under a moving sky. Raster. <a href="terrain-rock-and-plants/">Terrain, rock and plants &rarr;</a></figcaption>
+</figure>
 
 <dl class="h-facts">
 <div><dt>Based on</dt><dd>Godot 4.8-dev and <a href="https://github.com/NVIDIA-RTX/godot">NVIDIA-RTX/godot</a></dd></div>
