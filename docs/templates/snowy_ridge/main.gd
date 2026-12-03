@@ -109,8 +109,11 @@ func _shoot(out: String) -> void:
 			wait += 1
 		rocks.build_budget_msec = budget
 	_t("rocks (%d frames)" % wait)
-	for i in int(args.get("frames", "32")):
+	var t0 := Time.get_ticks_msec()
+	var n := int(args.get("frames", "32"))
+	for i in n:
 		await get_tree().process_frame
+	_t("%d frames, %.1f s each" % [n, (Time.get_ticks_msec() - t0) / 1000.0 / maxf(n, 1)])
 	await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(out)
 	print("saved ", out)

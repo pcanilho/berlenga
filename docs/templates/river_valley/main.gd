@@ -34,6 +34,7 @@ func _enter_tree() -> void:
 		$Weather.cloud_cover = 0.0
 
 func _ready() -> void:
+	_t("terrain")
 	# The optional last step: scanned textures, where the reader has fetched them. Without them the scene keeps the
 	# engine's procedural materials, which every frame of the guide before this step shows.
 	if args.has("scans"):
@@ -61,6 +62,7 @@ func _grow_bank_plants() -> void:
 			water.append(data.get_path_to(w))
 	data.water_sources = water
 	data.bake()
+	_t("data map")
 	# Leaves and flowers for the scene's date.
 	var season: Dictionary = $Weather.get_season()
 	tree_maker.set_season(season)
@@ -75,6 +77,7 @@ func _grow_bank_plants() -> void:
 	var plants: VegetationField3D = $BankPlants
 	plants.biome = biome
 	plants.populate()
+	_t("plants")
 
 func _knob(name: String, value: String) -> void:
 	match name:
@@ -89,9 +92,16 @@ func _knob(name: String, value: String) -> void:
 			push_warning("unknown knob %s" % name)
 
 func _shoot(out: String) -> void:
-	for i in int(args.get("frames", "32")):
+	var t0 := Time.get_ticks_msec()
+	var n := int(args.get("frames", "32"))
+	for i in n:
 		await get_tree().process_frame
+	_t("%d frames, %.1f s each" % [n, (Time.get_ticks_msec() - t0) / 1000.0 / maxf(n, 1)])
 	await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(out)
 	print("saved ", out)
 	get_tree().quit(0)
+
+# Startup timing, printed as each stage ends (seconds since launch).
+func _t(stage: String) -> void:
+	print("%7.1f s  %s" % [Time.get_ticks_msec() / 1000.0, stage])
