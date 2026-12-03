@@ -10668,6 +10668,8 @@ Array TerrainGenerator3D::build_water(Node *p_parent) {
 			sea->set("open_sea_beyond", true);
 			sea->set("wave_cascades", 3);
 			sea->set("follow_weather", true);
+			// The astronomical tide at the weather's clock (PhysXWaterSurface3D tide_*, a tide gauge's harmonic constants).
+			sea->set("tide_enabled", true);
 		}
 		attach(sea);
 		if (physx && is_inside_tree() && sea->is_inside_tree()) {
@@ -12670,6 +12672,58 @@ void TerrainGenerator3D::_karst_rebuild() {
 
 void TerrainGenerator3D::set_generate_on_ready(bool p_enable) {
 	generate_on_ready = p_enable;
+}
+
+void TerrainGenerator3D::set_sea_level(real_t p_value) {
+	if (sea_level == p_value) {
+		return;
+	}
+	sea_level = p_value;
+	_knob_changed();
+}
+
+void TerrainGenerator3D::set_river_runoff(real_t p_value) {
+	p_value = MAX(p_value, real_t(0.0));
+	if (river_runoff == p_value) {
+		return;
+	}
+	river_runoff = p_value;
+	_knob_changed();
+}
+
+void TerrainGenerator3D::set_river_month(int p_month) {
+	p_month = CLAMP(p_month, -1, 11);
+	if (river_month == p_month) {
+		return;
+	}
+	river_month = p_month;
+	_knob_changed();
+}
+
+// sea_level, river_runoff or river_month changed after the auto generation built its water: the ground is generated
+// again (the coast follows the sea level, the channels are cut to the flows) and its water rebuilt, once per frame at
+// most however many knobs moved. Water a scene built by hand (build_water) is left to it.
+void TerrainGenerator3D::_knob_changed() {
+	if (knob_regenerate_queued || !auto_water.is_valid() || !has_result() || !is_inside_tree()) {
+		return;
+	}
+	knob_regenerate_queued = true;
+	callable_mp(this, &TerrainGenerator3D::_knob_regenerate).call_deferred();
+}
+
+void TerrainGenerator3D::_knob_regenerate() {
+	if (WorldProgress::is_busy()) {
+		WorldProgress::call_soon(callable_mp(this, &TerrainGenerator3D::_knob_regenerate)); // after the long step drawing
+		return;
+	}
+	knob_regenerate_queued = false;
+	if (!auto_water.is_valid() || !is_inside_tree() || !generate()) {
+		return;
+	}
+	if (_get_terrain_node()) {
+		write_to_terrain();
+	}
+	_auto_water();
 }
 
 void TerrainGenerator3D::set_water_on_ready(bool p_enable) {
