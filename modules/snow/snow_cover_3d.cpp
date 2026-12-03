@@ -39,6 +39,8 @@
 #include "core/config/project_settings.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
+
+#include <functional>
 #include "core/templates/sort_array.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/physics/character_body_3d.h"
@@ -87,6 +89,23 @@ constexpr int SX_DIRECTIONS = 7;
 constexpr float SX_STEP_DEGREES = 5.0f;
 // Sx at which drift reaches full strength, degrees.
 constexpr float SX_FULL = 15.0f;
+
+// Rows 0..p_count-1 through p_fn, on the worker pool when p_parallel (the caller is not a pool thread itself).
+void snow_rows(bool p_parallel, int p_count, const std::function<void(int)> &p_fn) {
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (!p_parallel || !pool || p_count < 4) {
+		for (int i = 0; i < p_count; i++) {
+			p_fn(i);
+		}
+		return;
+	}
+	struct Job {
+		const std::function<void(int)> *fn;
+		static void run(void *p_ud, uint32_t p_i) { (*static_cast<Job *>(p_ud)->fn)(int(p_i)); }
+	} job{ &p_fn };
+	WorkerThreadPool::GroupID g = pool->add_native_group_task(&Job::run, &job, p_count, -1, true, SNAME("SnowCover3D rows"));
+	pool->wait_for_group_task_completion(g);
+}
 
 } // namespace
 
@@ -2662,6 +2681,7 @@ void SnowCover3D::_update_cells(bool p_parallel) {
 	cell_cornice_crack.ptrw();
 	cell_ice.ptrw();
 	cell_white_ice.ptrw();
+	blow_parallel = p_parallel;
 	if (p_parallel) {
 		WorkerThreadPool::GroupID task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &SnowCover3D::_update_row, (void *)nullptr, resolution, -1, true, String("SnowCover3D cells"));
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(task);
@@ -3521,99 +3541,108 @@ void SnowCover3D::_blow(float p_dt_h, Vector2 p_wind) {
 	LocalVector<float> gain;
 	gain.resize(nn);
 	double moved = 0.0;
+	// The rows in parallel when the update runs on the calling thread (a background update is on a worker already
+	// and steps them in turn): the donor-cell scheme gathered, each cell taking what its upwind neighbours send.
+	float *liq = cell_liquid.ptrw();
+	float *hoar_burial = cell_hoar_burial.size() == nn ? cell_hoar_burial.ptrw() : nullptr;
+	float *slab_cover = cell_slab_cover.size() == nn ? cell_slab_cover.ptrw() : nullptr;
+	LocalVector<float> sent;
+	sent.resize(nn);
+	LocalVector<double> row_moved;
+	row_moved.resize(n);
+	for (int z = 0; z < n; z++) {
+		row_moved[z] = 0.0;
+	}
 	for (int k = 0; k < sub; k++) {
-		for (int i = 0; i < nn; i++) {
-			gain[i] = 0.0f;
-		}
-		for (int z = 0; z < n; z++) {
+		snow_rows(blow_parallel, n, [&](int z) {
 			for (int x = 0; x < n; x++) {
 				const int i = z * n + x;
-				if (flux[i] <= 0.0f) {
-					continue;
-				}
 				// mm of snow water (kg/m2) through the downwind faces, at most what the cell can give.
-				const float out = MIN(flux[i] * dts * faces / cs, loose[i]);
+				sent[i] = flux[i] > 0.0f ? MIN(flux[i] * dts * faces / cs, loose[i]) : 0.0f;
+			}
+		});
+		snow_rows(blow_parallel, n, [&](int z) {
+			double m = 0.0;
+			for (int x = 0; x < n; x++) {
+				const int i = z * n + x;
+				const float out = sent[i];
+				// What the upwind neighbours send; at the upwind edge snow comes in from outside as from a cell like
+				// this one.
+				const int xu = x - sx, zu = z - sz;
+				const float in_x = (xu >= 0 && xu < n ? sent[z * n + xu] : out) * ax / faces;
+				const float in_z = (zu >= 0 && zu < n ? sent[zu * n + x] : out) * az / faces;
+				gain[i] = in_x + in_z - out;
 				if (sas) {
 					scour[i] += out;
 				}
-				const float to_x = out * ax / faces;
-				const float to_z = out * az / faces;
-				gain[i] -= out;
-				const int xn = x + sx, zn = z + sz;
-				if (xn >= 0 && xn < n) {
-					gain[z * n + xn] += to_x;
-				}
-				if (zn >= 0 && zn < n) {
-					gain[zn * n + x] += to_z;
-				}
-				// The upwind edge: snow comes in from outside as from a cell like this one.
-				if (x - sx < 0 || x - sx >= n) {
-					gain[i] += to_x;
-				}
-				if (z - sz < 0 || z - sz >= n) {
-					gain[i] += to_z;
-				}
-				moved += out;
+				m += out;
 			}
-		}
-		for (int i = 0; i < nn; i++) {
-			const float g = gain[i];
-			if (g == 0.0f) {
-				continue;
-			}
-			const float old = swe[i] > SWE_MIN ? swe[i] : 0.0f;
-			if (g > 0.0f) {
-				// Laid down wind-packed (wind slab); it buries a crust.
-				const float depth_old = old > 0.0f ? old / rho[i] : 0.0f;
-				if (slab) {
-					slab[i] = (old > 0.0f ? slab[i] : 0.0f) + g / WIND_SNOW_DENSITY;
-					cell_slab_cover.write[i] = 0.0f;
+			row_moved[z] += m;
+		});
+		snow_rows(blow_parallel, n, [&](int z) {
+			for (int x = 0; x < n; x++) {
+				const int i = z * n + x;
+				const float g = gain[i];
+				if (g == 0.0f) {
+					continue;
 				}
-				if (cell_hoar_layer.size() == nn && cell_hoar_layer[i] > 0.0f) {
-					cell_hoar_burial.write[i] += g / WIND_SNOW_DENSITY; // wind loading over buried surface hoar
-				}
-				if (sas) {
-					const Vector2 v = sastrugi_step(Vector2(sas[i * 2], sas[i * 2 + 1]), Vector2(), 0.0f, g / WIND_SNOW_DENSITY, depth_old + g / WIND_SNOW_DENSITY, false);
-					sas[i * 2] = v.x;
-					sas[i * 2 + 1] = v.y;
-				}
-				swe[i] = old + g;
-				rho[i] = swe[i] / MAX(depth_old + g / WIND_SNOW_DENSITY, 1e-6f);
-				if (g > 0.05f) {
-					_layers_push(i, g, WIND_SNOW_DENSITY, LAYER_WIND); // a trace is left to the next update's match
-				}
-				if (cell_crust[i] > 0.0f) {
-					burial[i] += g / WIND_SNOW_DENSITY;
-				}
-				// A fresh deposit can blow on.
-				if (flux[i] > 0.0f || cell_crust[i] <= 0.0f) {
-					loose[i] += g;
-				}
-			} else {
-				// Taken from the top: the pack below keeps its density. A slab under softer snow loses what the
-				// wind takes past that snow.
-				if (cell_hoar_layer.size() == nn && cell_hoar_layer[i] > 0.0f) {
-					cell_hoar_burial.write[i] = MAX(cell_hoar_burial[i] + g / MAX(rho[i], 30.0f), 0.0f);
-				}
-				if (slab && old > 0.0f) {
-					const float eroded = -g / MAX(rho[i], 30.0f);
-					const float soft = cell_slab_cover[i];
-					slab[i] = MAX(slab[i] - MAX(eroded - soft, 0.0f), 0.0f);
-					cell_slab_cover.write[i] = MAX(soft - eroded, 0.0f);
-				}
-				swe[i] = MAX(old + g, 0.0f);
-				_layers_take(i, MIN(-g, old));
-				loose[i] = MAX(loose[i] + g, 0.0f);
-				if (cell_crust[i] > 0.0f) {
-					burial[i] = MAX(burial[i] + g / MAX(rho[i], 30.0f), 0.0f);
-				}
-				if (swe[i] <= SWE_MIN) {
-					swe[i] = 0.0f;
-					cell_liquid.write[i] = 0.0f;
-					rho[i] = 100.0f;
+				const float old = swe[i] > SWE_MIN ? swe[i] : 0.0f;
+				if (g > 0.0f) {
+					// Laid down wind-packed (wind slab); it buries a crust.
+					const float depth_old = old > 0.0f ? old / rho[i] : 0.0f;
+					if (slab) {
+						slab[i] = (old > 0.0f ? slab[i] : 0.0f) + g / WIND_SNOW_DENSITY;
+						slab_cover[i] = 0.0f;
+					}
+					if (cell_hoar_layer.size() == nn && cell_hoar_layer[i] > 0.0f) {
+						hoar_burial[i] += g / WIND_SNOW_DENSITY; // wind loading over buried surface hoar
+					}
+					if (sas) {
+						const Vector2 v = sastrugi_step(Vector2(sas[i * 2], sas[i * 2 + 1]), Vector2(), 0.0f, g / WIND_SNOW_DENSITY, depth_old + g / WIND_SNOW_DENSITY, false);
+						sas[i * 2] = v.x;
+						sas[i * 2 + 1] = v.y;
+					}
+					swe[i] = old + g;
+					rho[i] = swe[i] / MAX(depth_old + g / WIND_SNOW_DENSITY, 1e-6f);
+					if (g > 0.05f) {
+						_layers_push(i, g, WIND_SNOW_DENSITY, LAYER_WIND); // a trace is left to the next update's match
+					}
+					if (cell_crust[i] > 0.0f) {
+						burial[i] += g / WIND_SNOW_DENSITY;
+					}
+					// A fresh deposit can blow on.
+					if (flux[i] > 0.0f || cell_crust[i] <= 0.0f) {
+						loose[i] += g;
+					}
+				} else {
+					// Taken from the top: the pack below keeps its density. A slab under softer snow loses what the
+					// wind takes past that snow.
+					if (cell_hoar_layer.size() == nn && cell_hoar_layer[i] > 0.0f) {
+						hoar_burial[i] = MAX(hoar_burial[i] + g / MAX(rho[i], 30.0f), 0.0f);
+					}
+					if (slab && old > 0.0f) {
+						const float eroded = -g / MAX(rho[i], 30.0f);
+						const float soft = slab_cover[i];
+						slab[i] = MAX(slab[i] - MAX(eroded - soft, 0.0f), 0.0f);
+						slab_cover[i] = MAX(soft - eroded, 0.0f);
+					}
+					swe[i] = MAX(old + g, 0.0f);
+					_layers_take(i, MIN(-g, old));
+					loose[i] = MAX(loose[i] + g, 0.0f);
+					if (cell_crust[i] > 0.0f) {
+						burial[i] = MAX(burial[i] + g / MAX(rho[i], 30.0f), 0.0f);
+					}
+					if (swe[i] <= SWE_MIN) {
+						swe[i] = 0.0f;
+						liq[i] = 0.0f;
+						rho[i] = 100.0f;
+					}
 				}
 			}
-		}
+		});
+	}
+	for (int z = 0; z < n; z++) {
+		moved += row_moved[z];
 	}
 	last_blown = float(moved / nn);
 	if (drift_relief) {
@@ -3909,6 +3938,11 @@ void SnowCover3D::_find_spindrift(Vector2 p_wind) {
 
 // Sublimation of the suspended grains: a 100 um grain in air at 70% humidity lasts about a minute (Schmidt
 // 1972), faster in drier air, so the plume thins over tens of seconds to a few minutes.
+float SnowCover3D::blowing_snow_mass_extinction() {
+	constexpr float RADIUS = 4.6e-5f; // m at 1 m, Pomeroy and Male (1992)
+	return 3.0f / (2.0f * 917.0f * RADIUS);
+}
+
 float SnowCover3D::spindrift_fade(float p_humidity) {
 	return 0.01f + 0.08f * CLAMP(1.0f - p_humidity, 0.0f, 1.0f);
 }
@@ -3931,7 +3965,10 @@ void SnowCover3D::_feed_spindrift() {
 		// slowly, so the gas barely sinks and drifts far on the wind.
 		spindrift_node->set_heaviness(0.05f);
 		spindrift_node->set_updraft(0.0f);
-		spindrift_node->set_smoke_per_kg(0.1f);
+		// Its optical depth measured: suspended grains of mean radius 4.6e-5 z^-0.258 m (Pomeroy and Male 1992, the
+		// PBSM's profile), 46 um at a metre, take 3 / (2 rho_ice r) = 36 m2 of extinction per kg (geometric optics:
+		// twice the cross-section, Q_ext = 2). A thin plume casts a faint shadow, not a dark one.
+		spindrift_node->set_mass_extinction(blowing_snow_mass_extinction());
 		spindrift_node->set_max_sources(max_spindrift);
 		spindrift_node->set_divergence(0.0f);
 		// Plumes hundreds of metres long: coarser cells than the powder cloud's 0.75 m. At most 1024 blocks (the
@@ -5661,6 +5698,7 @@ void SnowCover3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_spindrift_sources"), &SnowCover3D::get_spindrift_sources);
 	ClassDB::bind_method(D_METHOD("get_spindrift"), &SnowCover3D::get_spindrift);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("spindrift_fade", "humidity"), &SnowCover3D::spindrift_fade);
+	ClassDB::bind_static_method("SnowCover3D", D_METHOD("blowing_snow_mass_extinction"), &SnowCover3D::blowing_snow_mass_extinction);
 	ClassDB::bind_method(D_METHOD("get_slush_at", "position"), &SnowCover3D::get_slush_at);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("ground_seal", "frost"), &SnowCover3D::ground_seal);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("slush_height", "swe", "liquid", "density", "slush"), &SnowCover3D::slush_height);

@@ -330,8 +330,22 @@ void TerrainGenerator3D::_build_uplift(LocalVector<double> &r_uplift) const {
 	}
 }
 
+// The sky and sun windows near the camera (_sky_near_launch, _sun_near_update) read the ground on worker threads:
+// every stage that replaces what _ground() reads waits for them first. The sky job's result is dropped (its tiles
+// are launched again once the ground is final); the sun's is taken as it finished.
+void TerrainGenerator3D::_wait_ground_readers() {
+	_sun_near_finish(true);
+	if (sky_near_group >= 0) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sky_near_group);
+		sky_near_group = -1;
+		memdelete_notnull(sky_near_job);
+		sky_near_job = nullptr;
+	}
+}
+
 bool TerrainGenerator3D::generate() {
 	// Readers on other threads (Landscape3D streaming heights) finish before any grid is replaced.
+	_wait_ground_readers();
 	holes.clear();
 	touching_up = false;
 	last_touch_rect = Rect2(); // a new world: everything changed
@@ -3829,7 +3843,7 @@ void TerrainGenerator3D::_bucket_channels() {
 			for (const Vector2 &q : ch.points) {
 				box.expand_to(q);
 			}
-			box = box.grow(2.0f * ch.half_width + 1.0f);
+			box = box.grow(2.0f * ch.half_width + ch.bank_max + 1.0f);
 			const int x0 = CLAMP(int(Math::floor((box.position.x - world0.x) / CHANNEL_BUCKET)), 0, chan_bx - 1);
 			const int x1 = CLAMP(int(Math::floor((box.get_end().x - world0.x) / CHANNEL_BUCKET)), 0, chan_bx - 1);
 			const int z0 = CLAMP(int(Math::floor((box.position.y - world0.y) / CHANNEL_BUCKET)), 0, chan_bz - 1);
@@ -3840,7 +3854,7 @@ void TerrainGenerator3D::_bucket_channels() {
 					const Rect2 cell(bx0, bz0, CHANNEL_BUCKET, CHANNEL_BUCKET);
 					bool near = false;
 					for (uint32_t k = 0; k < ch.points.size() && !near; k++) {
-						near = cell.grow(2.0f * ch.half_width + 1.0f).has_point(ch.points[k]);
+						near = cell.grow(2.0f * ch.half_width + ch.bank_max + 1.0f).has_point(ch.points[k]);
 					}
 					if (near) {
 						chan_buckets[z * chan_bx + x].push_back(int(ci));
@@ -3898,7 +3912,8 @@ float TerrainGenerator3D::_apply_channels(real_t p_x, real_t p_z, float p_g) con
 
 // One plain channel's cut at a point: a parabolic bed within the half width, the banks easing back to the ground.
 float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g) {
-	real_t best = 1e30f, bed = 0.0, dep = 0.0;
+	real_t best = 1e30f, bed = 0.0, dep = 0.0, bank = 0.0;
+	const bool banks = p_ch.bank.size() == p_ch.points.size();
 	for (uint32_t k = 1; k < p_ch.points.size(); k++) {
 		const Vector2 a = p_ch.points[k - 1], b = p_ch.points[k];
 		const Vector2 ab = b - a;
@@ -3916,10 +3931,12 @@ float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_
 			}
 			bed = Math::lerp(p_ch.bed[k - 1], p_ch.bed[k], tb);
 			dep = Math::lerp(p_ch.dep[k - 1], p_ch.dep[k], t);
+			bank = banks ? Math::lerp(p_ch.bank[k - 1], p_ch.bank[k], t) : real_t(0.0);
 		}
 	}
 	const real_t hw = p_ch.half_width;
-	if (best >= 2.0f * hw) {
+	const real_t run = MAX(hw, bank);
+	if (best >= hw + run) {
 		return p_g;
 	}
 	const real_t top = bed + dep;
@@ -3928,7 +3945,7 @@ float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_
 		const real_t u = best / hw;
 		target = bed + dep * u * u;
 	} else {
-		const real_t t = (best - hw) / hw;
+		const real_t t = (best - hw) / run;
 		target = Math::lerp(top, real_t(p_g), t * t * (3.0f - 2.0f * t));
 	}
 	return MIN(p_g, float(target));
@@ -9370,10 +9387,10 @@ void TerrainGenerator3D::_cut_tails() {
 // the floods: it is at least as wide as any monthly mean) and a bankfull depth from the single-thread gravel-bed
 // relations of Parker et al. 2007 (JGR 112, F04005, eqs. 10a-b): width over depth is 4.63 / 0.382 = 12.1 times
 // Q^0.067 in the discharge made dimensionless by the bed's median grain, which the generator does not know (that
-// factor is left out: about 1.5 to 2.5 over their data, so these channels are on the deep side); no shallower than
-// their shallowest reach, 0.25 m. Parabolic across, banks easing back over a half width (_channel_target). The bed
-// never rises downstream: it is the ground less the depth, cut through any bump down to the bed above it less
-// RIVER_MIN_SLOPE a metre, and the mean-flow surface (0.6 of the depth over the bed, as on the meandered reaches)
+// factor is left out: about 1.5 to 2.5 over their data, so these channels are on the deep side). Their reaches are 5 m
+// wide and up; a brook keeps the same ratio, centimetres deep. Parabolic across, banks easing back over a half width (_channel_target). The bed
+// never rises downstream: the closest such profile to the ground less the depth, falling at least RIVER_MIN_SLOPE a
+// metre, and the mean-flow surface (0.6 of the depth over the bed, as on the meandered reaches)
 // never rises either; in the last reach to the sea or a lake it stands no lower than that water.
 static constexpr real_t RIVER_MIN_SLOPE = 1.0e-4;
 void TerrainGenerator3D::_cut_river_channels() {
@@ -9468,23 +9485,46 @@ void TerrainGenerator3D::_cut_river_channels() {
 				LocalVector<real_t> bed, dep;
 				bed.resize(cm);
 				dep.resize(cm);
-				real_t stage_up = 1e30f;
+				// The bed: the closest never-rising profile to the ground less the depth (pool adjacent violators, the
+				// braidplains' stage rule): a bump on the floor is cut through by half its height and the pit behind it
+				// half filled, a pool behind a sill, rather than the whole bump trenched down to the bed above it (a
+				// canal metres deep between steep walls).
+				LocalVector<real_t> val, wt;
+				LocalVector<int> len;
 				for (int q = 0; q < cm; q++) {
-					real_t dq = MAX(wv[q] / 12.1f, real_t(0.25));
+					real_t dq = wv[q] / 12.1f;
 					if (head) {
 						const real_t t = CLAMP(sv[q] / (2.0f * wv[q]), real_t(0.0), real_t(1.0));
 						dq *= t * t * (3.0f - 2.0f * t);
 					}
-					const real_t gq = _ground(p2[q].x, p2[q].y);
-					real_t b = Math::is_finite(gq) ? gq - dq : (q > 0 ? bed[q - 1] : real_t(result_min));
-					if (q > 0) {
-						const real_t ds = sv[q] - sv[q - 1];
-						b = MIN(b, bed[q - 1] - RIVER_MIN_SLOPE * ds);
-						b = MIN(b, stage_up - RIVER_MIN_SLOPE * ds - 0.6f * dq);
-					}
-					bed[q] = b;
 					dep[q] = dq;
-					stage_up = b + 0.6f * dq;
+					const real_t gq = _ground(p2[q].x, p2[q].y);
+					const real_t tq = Math::is_finite(gq) ? gq - dq : (val.is_empty() ? real_t(result_min) : val[val.size() - 1]);
+					val.push_back(tq);
+					wt.push_back(1.0);
+					len.push_back(1);
+					while (val.size() > 1 && val[val.size() - 1] > val[val.size() - 2]) {
+						const uint32_t u = val.size() - 2, v = val.size() - 1;
+						val[u] = (val[u] * wt[u] + val[v] * wt[v]) / (wt[u] + wt[v]);
+						wt[u] += wt[v];
+						len[u] += len[v];
+						val.resize(v);
+						wt.resize(v);
+						len.resize(v);
+					}
+				}
+				for (uint32_t blk = 0, q = 0; blk < val.size(); blk++) {
+					for (int t = 0; t < len[blk]; t++) {
+						bed[q++] = val[blk];
+					}
+				}
+				// Falling at least RIVER_MIN_SLOPE, and the mean-flow surface (0.6 of the depth over the bed) never rising.
+				real_t stage_up = 1e30f;
+				for (int q = 0; q < cm; q++) {
+					if (q > 0) {
+						bed[q] = MIN(bed[q], bed[q - 1] - RIVER_MIN_SLOPE * (sv[q] - sv[q - 1]));
+					}
+					stage_up = MIN(bed[q] + 0.6f * dep[q], stage_up - (q > 0 ? RIVER_MIN_SLOPE * (sv[q] - sv[q - 1]) : real_t(0.0)));
 					real_t st = stage_up;
 					if (end_level > -1e29f) {
 						st = MAX(st, end_level);
@@ -9496,6 +9536,16 @@ void TerrainGenerator3D::_cut_river_channels() {
 						river_cut_half[c] = MAX(river_cut_half[c], float(0.5f * wv[q]));
 					}
 				}
+				// Where the bed runs under the ground's bankfull top (through a bump), the banks lie back at no more than
+				// gravel's angle of repose, 35 degrees (loose bank material stands at its repose; the ease's steepest
+				// point is 1.5 times its mean): a slot cut a metre wide and metres deep read as a black canal.
+				LocalVector<real_t> bankv;
+				bankv.resize(cm);
+				const real_t repose = real_t(1.5 / TerrainDMath::tan(Math::deg_to_rad(35.0)));
+				for (int q = 0; q < cm; q++) {
+					const real_t gq = _ground(p2[q].x, p2[q].y);
+					bankv[q] = Math::is_finite(gq) ? MAX(gq - (bed[q] + dep[q]), real_t(0.0)) * repose : real_t(0.0);
+				}
 				// In pieces of 48 points (overlapping by one): each ground read near a channel walks all its points.
 				for (int a = 0; a < cm - 1; a += 47) {
 					const int b = MIN(a + 47, cm - 1);
@@ -9505,6 +9555,8 @@ void TerrainGenerator3D::_cut_river_channels() {
 						ch.points.push_back(p2[q]);
 						ch.bed.push_back(bed[q]);
 						ch.dep.push_back(dep[q]);
+						ch.bank.push_back(bankv[q]);
+						ch.bank_max = MAX(ch.bank_max, bankv[q]);
 						ch.half_width = MAX(ch.half_width, 0.5f * wv[q]);
 					}
 					ch.depth = dep[b];
@@ -10009,6 +10061,10 @@ double TerrainGenerator3D::_marker_face_slope(const Node3D *p_marker) {
 // hard rock (at least 4 m, rock at the lip at least half hard) is kept here, and _ground holds the lip's height to the
 // middle of the drop and the foot's after it, the step taking LIP_FACE metres.
 void TerrainGenerator3D::_bake_lips(bool p_same_rivers) {
+	// The near sky and sun windows read the ground (lips, pools and gorges included) on worker threads: a read of a
+	// bucket while the lists were cleared indexed an empty gorge list (issue #433).
+	_wait_ground_readers();
+	lip_bx = lip_bz = 0;
 	lips.clear();
 	pools.clear();
 	gorges.clear();
@@ -10211,7 +10267,7 @@ float TerrainGenerator3D::_apply_lips(real_t p_x, real_t p_z, float p_g) const {
 	int last_gorge = -1;
 	for (int i : bucket) {
 		const int gi = i - int(lips.size() + pools.size());
-		if (gi < 0 || gi == last_gorge) {
+		if (gi < 0 || gi >= int(gorges.size()) || gi == last_gorge) {
 			continue;
 		}
 		last_gorge = gi;
@@ -12632,6 +12688,7 @@ void TerrainGenerator3D::_touch_up() {
 	if (n <= 0 || heights_generated.size() != uint32_t(n)) {
 		return;
 	}
+	_wait_ground_readers();
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	// A pass with a known area compares the water with the last pass's, to add where it moved (a pond dug, a river
 	// turned) to what changed.

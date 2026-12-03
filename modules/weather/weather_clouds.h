@@ -34,7 +34,11 @@ namespace WeatherClouds {
 constexpr int MAX_STORMS = 8;
 constexpr float SHELF_DROP = 450.0f; // m, a shelf cloud's greatest drop below its storm's base
 constexpr float SCUD_DEPTH = 450.0f; // m, how far under the base cumulus fractus hangs in humid air
-constexpr float BASE_SAG = 150.0f; // m, the most a cumulus' base sags under its updraft below the condensation level
+// m, the most a cumulus' base sags under its updraft below the condensation level. Bases are level to tens of metres
+// over a field (Stull, Practical Meteorology 2017, ch. 6; the WMO Atlas: a cumulus base "nearly horizontal"): this
+// and the base lumps (wc_extinction_p, 50 m) together stay under 90 m. At 150 m and 220 m of lumps, cumulus seen
+// from the side had round bottoms (docs' storm hero, 3 Dec 2026).
+constexpr float BASE_SAG = 40.0f;
 constexpr int MAX_CLOUD_LIGHTS = 8;
 constexpr int MAX_TOWNS = 8; // towns whose upward light reaches the clouds and the night air (skyglow)
 constexpr int MAX_CLOUD_EFFECTORS = 8;
