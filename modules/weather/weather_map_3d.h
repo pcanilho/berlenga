@@ -420,6 +420,13 @@ private:
 	float light_grid_y0 = 0.0f;
 	float light_grid_y1 = 1.0f;
 	Ref<ImageTexture3D> light_grid_texture;
+	// The bake before, fading out over kLightGridFade seconds after each swap (its corner and drift as it was baked),
+	// and the weight it still has. Two textures take turns, so the one fading is never the one rewritten.
+	Ref<ImageTexture3D> light_grid_prev_texture;
+	Vector2 light_grid_prev_corner;
+	Vector2 light_grid_prev_drift;
+	float light_grid_fade = 0.0f;
+	static constexpr float kLightGridFade = 1.0f; // s
 	// The clouds' sky visibility (WeatherMap3D._build_cloud_sky_map()), over the light grid's box: published as
 	// weather_cloud_sky_map and weather_cloud_sky_rect for the surfaces' sky light, raster and path traced.
 	Ref<ImageTexture> cloud_sky_texture;

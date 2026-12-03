@@ -1365,6 +1365,23 @@ Four faults in the docs' storm hero (landscape bench, storm 17 km ahead, sun 16:
   toward the horizon's grey (Koschmieder: contrast falls as exp(-3.912 d / V), about 19% left at 17 km with 40 km
   visibility). The faint rain shaft is the open point (owned by the precipitation shafts, not the cloud shape).
 
+## A click on the cloud bases (3 Dec 2026; the home page's valley loop)
+
+In the docs' valley loop every cloud's shaded underside brightened by about 9/255 in one frame (frame 122 of 264;
+a smaller step at 248), and far bases read lighter and flatter than near ones. Two hard edges in the cloud light
+grid (the baked optical depth toward the sun, Nubis Cubed's light voxel grid):
+- In time: each new bake (every 4 s of game time) replaced the old at once, while the clouds had evolved since the
+  old one was baked. Now the new bake fades in over 1 s (kLightGridFade) with the old one still read and blended,
+  as probe and voxel lighting updates are blended over frames instead of swapped. Two textures take turns, so the
+  one fading is never rewritten. Skipped when the box's levels change (the old reads would not line up).
+- In distance: the grid spans 32.8 km round the camera. Past it the light march stopped after its doubling steps,
+  some 2 km toward the sun, short of a big cloud's top behind its base. It now carries on to the cumulus layer's top
+  (light_march_to_top(), up to 8 more doubling steps), and over the box's outer tenth the grid hands over to that
+  march (and the bounce fades), so no line rings the camera.
+Sky bench, 35 degree sun, cumulus out past the box: far bases within 4/255 of before (the effect is small in a still
+with a high sun); path traced frame matches. The fade is checked in code; the loop's re-render on the PC is the
+moving check.
+
 ## Fibrous low decks, the clip's look (3 Dec 2026; research only, waits on Paulo's card)
 
 The bamboo clip's sky against ours (frame 330, sky patch): fine detail energy at 1 to 2 px is 0.0096 in the clip
