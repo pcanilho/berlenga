@@ -313,7 +313,7 @@ uniform float slick_damping : hint_range(1.0, 10.0, 0.1) = 5.0;
 // Foam lines: foam and bubbles gathered where the surface water converges, over the downwelling sides of the
 // secondary-current cells, which stand about two flow depths apart (Nezu & Nakagawa 1993, Turbulence in Open-Channel
 // Flows, IAHR). foam_line_amount: how much foam a line holds (a guess, as the coverage).
-uniform float foam_line_amount : hint_range(0.0, 1.0, 0.01) = 0.5;
+uniform float foam_line_amount : hint_range(0.0, 1.0, 0.01) = 0.35;
 
 // Both ride the current along the channel (s) with two long phases (20 s each, cross-faded like the ripples'):
 // a streak tens of metres long moves on with the water instead of rocking back and forth.
@@ -343,10 +343,12 @@ float river_foam_line(float s, float n, float spacing, float meander, float half
 	// Only some convergence lanes hold foam at a time (a third), each in reaches some tens of metres long with gaps,
 	// torn finer along the current.
 	float held = step(r_hash(vec2(lane, floor(s / 60.0 + r_hash(vec2(lane, 3.0))))), 0.33);
-	float reach = smoothstep(0.42, 0.62, r_noise(vec2(s * 0.05, lane * 3.7)));
-	float torn = smoothstep(0.25, 0.6, r_noise(vec2(s * 0.45, lane * 5.3 + 11.0)));
+	float reach = smoothstep(0.5, 0.68, r_noise(vec2(s * 0.05, lane * 3.7)));
+	// Torn into rafts a metre or two long, then into flecks: a line of separate patches, not a painted stripe.
+	float torn = smoothstep(0.42, 0.62, r_noise(vec2(s * 0.6, lane * 5.3 + 11.0)));
+	float fleck = smoothstep(0.3, 0.75, r_noise(vec2(s * 3.1, n * 9.0 + lane * 2.1)));
 	float d = abs(fract(q) - 0.5) * spacing;
-	return (1.0 - smoothstep(0.0, half_w, d)) * held * reach * torn;
+	return (1.0 - smoothstep(0.0, half_w, d)) * held * reach * torn * fleck;
 }
 
 float river_foam_lines(float s, float n, float speed, float depth, float footprint) {
