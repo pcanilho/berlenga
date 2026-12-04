@@ -288,6 +288,88 @@ vec2 river_wind_slope(vec2 xz, vec2 flow, float footprint, out float r_hidden) {
 #endif
 }
 
+// The 10 m wind over the water (m/s), or -1 with no weather map (docs/ideas/wind.md).
+float river_wind_u10(vec2 xz) {
+#ifdef RIVER_WEATHER
+	if (weather_map_rect.z <= 0.0) {
+		return -1.0;
+	}
+	float z0 = max(weather_wind_info.w, 1e-5);
+	vec3 wv = weather_wind(vec3(xz.x, 0.0, xz.y), 2.0);
+	return length(wv.xz) / max(weather_open_profile(2.0, z0), 1e-3);
+#else
+	return -1.0;
+#endif
+}
+
+// Calm water's slicks and foam lines (docs/ideas/river-calm-surface.md).
+// Slicks: a natural surface film (plant and microbial surfactants) damps the capillary and short gravity waves by its
+// elasticity (the Marangoni effect): natural slicks cut the wave spectrum 2 to 10 times at 3 to 30 cm wavelengths
+// (Huhnerfuss et al. 1983, JGR 88(C14); Alpers & Huhnerfuss 1989, JGR 94(C5)), slick_damping the ratio used. The
+// current draws them out into streaks along it, and wind of 7 to 10 m/s breaks them up (Alpers & Huhnerfuss 1989).
+// slick_coverage: the share of the water they cover (no river survey measures it: a guess, docs say so).
+uniform float slick_coverage : hint_range(0.0, 1.0, 0.01) = 0.3;
+uniform float slick_damping : hint_range(1.0, 10.0, 0.1) = 5.0;
+// Foam lines: foam and bubbles gathered where the surface water converges, over the downwelling sides of the
+// secondary-current cells, which stand about two flow depths apart (Nezu & Nakagawa 1993, Turbulence in Open-Channel
+// Flows, IAHR). foam_line_amount: how much foam a line holds (a guess, as the coverage).
+uniform float foam_line_amount : hint_range(0.0, 1.0, 0.01) = 0.5;
+
+// Both ride the current along the channel (s) with two long phases (20 s each, cross-faded like the ripples'):
+// a streak tens of metres long moves on with the water instead of rocking back and forth.
+float river_slick(float s, float n, float speed, float u10) {
+	if (slick_coverage <= 0.0) {
+		return 0.0;
+	}
+	const float T = 20.0;
+	float t = water_time / T;
+	float pa = fract(t);
+	float pb = fract(t + 0.5);
+	float wa = 1.0 - abs(1.0 - 2.0 * pa);
+	float sa = s - speed * (pa - 0.5) * T;
+	float sb = s - speed * (pb - 0.5) * T + 53.0;
+	// Streaks about 40 m along and 3 m across, with finer edges.
+	float na = 0.7 * r_noise(vec2(sa * 0.025, n * 0.33)) + 0.3 * r_noise(vec2(sa * 0.08, n * 1.1) + 7.0);
+	float nb = 0.7 * r_noise(vec2(sb * 0.025, n * 0.33)) + 0.3 * r_noise(vec2(sb * 0.08, n * 1.1) + 7.0);
+	float nz = na * wa + nb * (1.0 - wa);
+	float c = slick_coverage;
+	float m = smoothstep(0.62 - 0.3 * c - 0.04, 0.62 - 0.3 * c + 0.04, nz) * min(c * 4.0, 1.0);
+	return u10 < 0.0 ? m : m * (1.0 - smoothstep(7.0, 10.0, u10));
+}
+
+float river_foam_line(float s, float n, float spacing, float meander, float half_w) {
+	float q = n / spacing + meander;
+	float lane = floor(q);
+	// Only some convergence lanes hold foam at a time (a third), each in reaches some tens of metres long with gaps,
+	// torn finer along the current.
+	float held = step(r_hash(vec2(lane, floor(s / 60.0 + r_hash(vec2(lane, 3.0))))), 0.33);
+	float reach = smoothstep(0.42, 0.62, r_noise(vec2(s * 0.05, lane * 3.7)));
+	float torn = smoothstep(0.25, 0.6, r_noise(vec2(s * 0.45, lane * 5.3 + 11.0)));
+	float d = abs(fract(q) - 0.5) * spacing;
+	return (1.0 - smoothstep(0.0, half_w, d)) * held * reach * torn;
+}
+
+float river_foam_lines(float s, float n, float speed, float depth, float footprint) {
+	if (foam_line_amount <= 0.0) {
+		return 0.0;
+	}
+	const float T = 20.0;
+	float t = water_time / T;
+	float pa = fract(t);
+	float pb = fract(t + 0.5);
+	float wa = 1.0 - abs(1.0 - 2.0 * pa);
+	float sa = s - speed * (pa - 0.5) * T;
+	float sb = s - speed * (pb - 0.5) * T;
+	float spacing = 2.0 * max(depth, 0.4);
+	// About 15 cm wide (path tracing samples it as it is); past a raster pixel's footprint the band widens and
+	// thins, keeping the foam's area. The lines wander across as the cells drift and merge.
+	float half_w = max(0.075, footprint);
+	float keep = 0.075 / half_w;
+	float l_a = river_foam_line(sa, n, spacing, 0.6 * (r_noise(vec2(sa * 0.03, n * 0.15)) - 0.5), half_w);
+	float l_b = river_foam_line(sb, n, spacing, 0.6 * (r_noise(vec2(sb * 0.03, n * 0.15)) - 0.5), half_w);
+	return (l_a * wa + l_b * (1.0 - wa)) * keep * foam_line_amount;
+}
+
 // Capillary octaves under ripple_slope (wavelengths of about 5, 2.3 and 1 cm at ripple_scale 1), each faded by the
 // pixel's footprint (m); r_hidden: the mean square slope faded out, for the roughness.
 const float RIPPLE_DETAIL_FREQ[3] = float[3](19.0, 41.0, 88.0);
@@ -537,11 +619,15 @@ void fragment() {
 	depth += edge_relief * (relief - 0.5) * 2.0;
 	// Calm at the waterline: ripples die out over the last 15 cm.
 	float ripple_amp = (ripple_strength + ripple_speed_strength * speed) * smoothstep(0.0, 0.15, depth);
+	// Under a slick the short waves keep 1/sqrt(slick_damping) of their slope (the ratio is of the spectrum).
+	float slick = river_slick(v_s, v_n, speed, river_wind_u10(v_world.xz));
+	float slick_keep = mix(1.0, inversesqrt(max(slick_damping, 1.0)), slick);
+	ripple_amp *= slick_keep;
 	slope *= ripple_amp;
 	ripple_hidden *= ripple_amp * ripple_amp;
 	{
 		float wind_hidden;
-		float calm = smoothstep(0.0, 0.15, depth);
+		float calm = smoothstep(0.0, 0.15, depth) * slick_keep;
 		slope += river_wind_slope(v_world.xz, flow, footprint, wind_hidden) * calm;
 		ripple_hidden += wind_hidden * calm * calm;
 	}
@@ -583,6 +669,7 @@ void fragment() {
 	float edge_band = edge_foam * (1.0 - smoothstep(0.0, 0.12, depth)) * smoothstep(-0.01, 0.02, depth);
 	// Capped below 1 so the lace always opens: at full strength the white water would cover whole sections of
 	// the ribbon as solid blocks with straight ends.
+	float lines = river_foam_lines(v_s, v_n, speed, depth, foam_fp) * smoothstep(0.05, 0.2, depth);
 	float foam = clamp(min(max(max(v_info.g, live_foam), edge_band), 0.85) * (1.0 + foam_breakup) - lace * foam_breakup, 0.0, 1.0);
 	foam = foam * foam * (3.0 - 2.0 * foam);
 	if (foam_crisp > 0.0) {
@@ -625,6 +712,8 @@ void fragment() {
 		// The milky haze thin white water leaves between the patches stays (a third of the soft foam).
 		crisp = max(crisp, 0.35 * foam);
 		foam = mix(foam, crisp, foam_crisp);
+		// The foam lines are already thin, broken threads, their amount the pixel's share of foam: past the lace.
+		foam = max(foam, lines);
 		if (foam > 0.01) {
 			// Foam damps the ripples under it (the film's elasticity, as slicks do), its bubbles' domes catch the
 			// light, and its rims stand up as a thin skin.
