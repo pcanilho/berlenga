@@ -147,11 +147,11 @@ func _init() -> void:
 	cam.name = "Hero"
 	cam.fov = 60.0
 	cam.far = 20000.0
-	# From the floor of a side valley, 4 m over the ground, looking north up it to the crest; the low December
-	# sun comes from the left, so the drifts in front throw long shadows across the view.
-	cam.position = Vector3(200, 84, 600)
+	# Down a side valley, 32 m over its floor, looking north up it: the valley walls lead the eye to the crest, and
+	# the low December sun from the left throws the near drifts' shadows across the view.
+	cam.position = Vector3(200, 85, 900)
 	_own(root, cam)
-	cam.look_at_from_position(cam.position, Vector3(150, 520, -350))
+	cam.look_at_from_position(cam.position, Vector3(150, 305, -350))
 
 	var ps := PackedScene.new()
 	var err := ps.pack(root)

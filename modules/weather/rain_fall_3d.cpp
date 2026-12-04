@@ -1029,7 +1029,15 @@ void RainFall3D::_update_bodies(Vector3 p_center) {
 			if (count >= MAX_BODIES) {
 				break;
 			}
+			// The query's shape index may be stale: a body can lose or change its shapes (a breaking chunk) between the
+			// query and here. Skip it rather than read a shape it no longer has.
+			if (f.shape < 0 || f.shape >= ps->body_get_shape_count(f.body)) {
+				continue;
+			}
 			const RID shape = ps->body_get_shape(f.body, f.shape);
+			if (!shape.is_valid()) {
+				continue;
+			}
 			const Transform3D xf = Transform3D(ps->body_get_state(f.body, PhysicsServer3D::BODY_STATE_TRANSFORM)) * ps->body_get_shape_transform(f.body, f.shape);
 			const Variant d = ps->shape_get_data(shape);
 			Vector4 *w = data.ptrw() + count * 4;

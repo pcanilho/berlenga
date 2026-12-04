@@ -255,7 +255,7 @@
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
 			<description>
-				Generated ground height at a world position: the simulation (bicubic between grid nodes, including [member height_offset]) plus the detail filter. This is exactly what [method write_to_terrain] writes at a vertex. NaN outside the rectangle or before [method generate].
+				Generated ground height at a world position: the simulation (bicubic between grid nodes, including [member height_offset]) plus the detail filter. This is exactly what [method write_to_terrain] writes at a vertex. NaN outside the rectangle, and NaN with an error (once until a result exists) before [method generate] has run: check [method has_result] or wait for [signal generated] before reading heights, for example in [method Node._ready], which runs before [member generate_on_ready]'s run.
 			</description>
 		</method>
 		<method name="get_height_image" qualifiers="const">

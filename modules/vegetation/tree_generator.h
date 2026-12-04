@@ -601,6 +601,9 @@ private:
 	// neighbours' shade is gone and side light keeps the low branches.
 	float edge_open = 0.0f;
 	float forest_spacing = 4.0f;
+	// A measured crown width for open-standing trees in a stand (trees.md 5bs): the crown keeps to it beside its
+	// neighbours, without the closed stand's shade under it. 0: off.
+	float crown_room = 0.0f;
 	int mask_channel = -1; // Passed to every PlantSpecies the stand methods build.
 	bool needle_sprays = false;
 	float near_needle_range = 30.0f; // Metres; > 0 gives placed conifers a full-needle near mesh (on by default: every feature on, the desktop tunes cost).

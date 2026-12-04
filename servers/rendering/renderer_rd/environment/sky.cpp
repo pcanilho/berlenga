@@ -1653,6 +1653,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 2, acc_tex);
 	RID uniform_set = UniformSetCacheRD::get_singleton()->get_cache(sky_reproject.shader_rd, 0, u_new, u_history, u_dest);
 
+	RENDER_TIMESTAMP("Sky Half Res Resolve");
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, sky_reproject.pipeline);
 	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
@@ -1757,6 +1758,9 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 	sky_transform = sky_transform * sky_scene_state.cam_transform.basis;
 
 	if (shader_data->uses_quarter_res) {
+		// Each pass under its own timestamp: the label's one figure could not tell the quarter resolution pass (a
+		// weather sky's air) from the half resolution one (its clouds).
+		RENDER_TIMESTAMP("Sky Quarter Res");
 		PipelineCacheRD *pipeline = &shader_data->pipelines[sky_scene_state.view_count > 1 ? SKY_VERSION_QUARTER_RES_MULTIVIEW : SKY_VERSION_QUARTER_RES];
 
 		// Grab texture and framebuffer from cache, create if needed...
@@ -1773,8 +1777,10 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 	}
 
 	if (reproject) {
+		RENDER_TIMESTAMP("Sky Half Res (Reprojected)");
 		_reproject_half_res(p_render_buffers, sky, shader_data, material, p_time, projection, sky_transform, p_luminance_multiplier, p_brightness_multiplier);
 	} else if (shader_data->uses_half_res) {
+		RENDER_TIMESTAMP("Sky Half Res");
 		PipelineCacheRD *pipeline = &shader_data->pipelines[sky_scene_state.view_count > 1 ? SKY_VERSION_HALF_RES_MULTIVIEW : SKY_VERSION_HALF_RES];
 
 		// Grab texture and framebuffer from cache, create if needed...

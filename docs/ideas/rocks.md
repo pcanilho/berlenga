@@ -1819,3 +1819,12 @@ is one-sided with no thickness, so a body whose middle starts under it falls thr
     falls was costing seconds a frame on a software GPU. Fixed in the engine (d26d079d): unfed plumes far from the
     camera are dropped, and idle Flow no longer steps.
   - New flags: `--ledge-at=x,z`, `--test-parts`, and `--test-ground-detail`.
+
+## Stills wait for the cells in view (4 Dec)
+
+get_cells_pending counted only the cell jobs already on workers, so a still that waited on it right after start-up
+found 0 before any cell had been asked for and was taken with the cliff kit's recessed face bare (smooth
+"tombstones" where the wall blocks were still to come). It now counts the coarse layers' cells wanted round the views
+at the last streaming pass, and is 1 until the first pass. The snowy ridge side-valley still waits 291 frames for
+them in the cloud. The far tier's placement jobs are now also waited for when the generator announces a change
+(touch-ups): they read its heights and rivers on workers, as the cell jobs that were already stopped do.

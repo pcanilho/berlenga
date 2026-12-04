@@ -46,6 +46,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_device.h"
 
@@ -1052,6 +1053,7 @@ struct RTCaptureRequest {
 	uint32_t arena_offset = 0; // Byte offset of the capture in the capture arena.
 	bool recorded = false; // Set by the renderer once the capture draw is recorded; unrecorded requests count as pending.
 	bool committed = false; // Set by build_tlas once the recorded capture replaced the surface's kept capture.
+	void *cage_corners = nullptr; // Mesh surface drawn in place of the surface's own: its tetrahedral cage's corners.
 };
 
 // Inputs of the plan passes of one view, read once per frame. Plans read engine state only through these and
@@ -1629,6 +1631,83 @@ class RenderRaytracing {
 		Vector3 camera;
 		float distance = 0.0f; // rendering/pathtracing/vertex_capture_rest_distance; 0 never rests.
 	} rest_view;
+	// Tetrahedral cages (render_raytracing_tet_cage.h, docs/ideas/tetrahedral-cages.md): per mesh surface, its pieces
+	// as one internal mesh, tet by tet, and one BLAS per tet over that tet's triangles, shared by every instance traced
+	// through the cage. Each tet is one TLAS instance.
+	struct RTCageSurface {
+		RID mesh; // Internal mesh of the pieces; each tet's range holds an even number of triangles.
+		RTSurfaceData surface; // The whole piece mesh's geometry.
+		LocalVector<RID> tet_blas;
+		LocalVector<RT_GeometryData> tet_geometry; // surface.geometry narrowed to each tet's triangles.
+		LocalVector<Vector3> tet_center; // Rest centroid of each tet, in mesh space.
+		// Animation: the cage's corners as a point mesh carrying their nearest mesh vertex's vertex() inputs, padded to
+		// whole triangles for the capture draw; four corners and the rest inverse (3x4, mesh space to the tet's unit
+		// frame) per tet.
+		RID point_mesh;
+		uint32_t corner_count = 0;
+		LocalVector<uint32_t> tet_corners;
+		LocalVector<float> tet_rest_inverse;
+		uint32_t table_first = 0; // First tet in the shared tet table (cage_tet_buffer).
+		uint32_t rid_version = 0;
+		uint32_t surface_counter = 0;
+		uint32_t last_used_frame = 0;
+		uint64_t piece_triangles = 0;
+		bool tried = false; // Its build ran (false while queued).
+		bool built = false; // Its build ran and gave a cage; else the plain mesh is traced.
+	};
+	struct CageRequest {
+		uint32_t cache_key = 0;
+		RID mesh;
+		uint32_t surface_index = 0;
+	};
+	HashMap<uint32_t, RTCageSurface *> cage_surfaces; // By surface cache key.
+	LocalVector<CageRequest> cage_requests;
+	bool tet_cages = false; // rendering/pathtracing/tet_cages.
+	// Animated cages: per view, the rested surfaces whose cage corners are captured this frame.
+	struct CageCapture {
+		uint32_t request = 0;
+		uint32_t arena_word = 0; // First float of its corners in the capture arena.
+		uint32_t corner_stride = 0; // Points per drawn instance.
+	};
+	HashMap<const void *, CageCapture> cage_captures;
+	// Per drawn instance of an animated cage, the inputs of its tets' transforms (tet_cage_transforms.glsl).
+	struct CageJob {
+		float o[12] = {}; // Capture space to trace space, rows.
+		uint32_t corner_word = 0;
+		uint32_t tet_first = 0;
+		uint32_t tet_count = 0;
+		uint32_t patch_first = 0;
+	};
+	static_assert(sizeof(CageJob) == 64, "Must match Job in tet_cage_transforms.glsl.");
+	LocalVector<CageJob> cage_jobs;
+	LocalVector<uint32_t> cage_patch_instances; // Per animated tet, its entry in tlas_instances.
+	LocalVector<uint32_t> cage_patch_keys; // The same, as keys of the TLAS build.
+	LocalVector<uint32_t> cage_table_corners; // Scratch for the shared tet table.
+	LocalVector<float> cage_table_rest;
+	RID cage_tet_buffer;
+	RID cage_rest_buffer;
+	RID cage_job_buffer;
+	RID cage_patch_buffer;
+	uint32_t cage_tet_capacity = 0;
+	uint32_t cage_rest_capacity = 0;
+	uint32_t cage_job_capacity = 0;
+	uint32_t cage_patch_capacity = 0;
+	uint64_t cage_table_version = UINT64_MAX;
+	struct CageShader {
+		TetCageTransformsShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} cage_shader;
+	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
+	void _update_cage_table();
+	void _write_cage_transforms();
+	void _free_cage_buffers();
+	uint64_t cage_version = 0; // Changes whenever a cage lands or goes, or cages are switched: instances trace anew.
+	void _build_cage_surface(const CageRequest &p_request, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list);
+	void _build_requested_cages(LocalVector<RID> &r_dirty_blas_list);
+	void _free_cage_surface(RTCageSurface &r_cage);
+	void _evict_cage_surfaces(uint32_t p_frame);
 	void _clear_capture_bindings();
 	void _bind_capture(const void *p_surf, const CaptureBinding &p_binding);
 	CaptureBinding *_capture_binding(const void *p_surf);
@@ -2067,6 +2146,16 @@ public:
 	bool is_rest_surface(const void *p_surf, bool p_off_view) const;
 	// The view is_rest_surface() measures against: the camera of p_render_data.
 	void set_rest_view(const RenderDataRD *p_render_data);
+	// The cage p_surf (a static surface whose shader has rt_vertex_far_rest) is traced through while
+	// rendering/pathtracing/tet_cages is on, or null: not caged, or its cage is queued (r_pending) and the plain mesh
+	// stands in meanwhile.
+	RTCageSurface *get_cage_surface(const void *p_surf, uint32_t p_surface_counter, bool &r_pending);
+	// The capture of p_surf's cage corners this view, when its draw was recorded, else null.
+	const CageCapture *get_cage_capture(const void *p_surf, const LocalVector<RTCaptureRequest> &p_requests) const;
+	// Animates the tets just pushed for p_cage (tlas_instances from p_first_instance on) from its corners captured for
+	// drawn instance p_drawn_instance; p_capture_to_world takes capture space to world space.
+	void add_cage_job(const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_first_instance);
+	bool is_cage_animated_surface(const void *p_surf, RTVertexCapture::Mode p_mode) const;
 	// Changes whenever the vertex capture mode does; surfaces eligible for capture change with it.
 	uint32_t get_capture_mode_version() const { return capture_mode_version; }
 

@@ -1072,7 +1072,7 @@
 			The leaf litter under a closed canopy, in metres; less under a thinner one.
 		</member>
 		<member name="material" type="Material" setter="set_material" getter="get_material">
-			The terrain's material. The patch is drawn with a copy of it; turn on [member BaseMaterial3D.ground_deform_enabled] on the original (or call the shader code from a [ShaderMaterial]) so the terrain is lowered under the patch. Map it by world position so the two line up.
+			The terrain's material. The patch is drawn with a copy of it; turn on [member BaseMaterial3D.ground_deform_enabled] on the original (or call the shader code from a [ShaderMaterial]) so the terrain is lowered under the patch. Map it by world position so the two line up. Without one the patch is drawn in a plain brown stand-in, so set it to the terrain's own material.
 		</member>
 		<member name="mats" type="bool" setter="set_mats" getter="is_mats" default="true">
 			Logs and branches laid on soft ground act as a corduroy road. Put a [RigidBody3D] with a [CylinderShape3D] or [CapsuleShape3D] in the [code]ground_mats[/code] group: once it settles on soft ground the ground takes it (frozen, lying on the deformed surface, in the ruts). A wheel that touches it rests on the wood and grips with its friction; the log spreads the load along the length a beam on soft ground bends over (Hetényi 1946), presses its print into the soil and sinks with it. A branch too thin for the load snaps ([method is_mat_broken]).

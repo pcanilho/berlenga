@@ -31,6 +31,7 @@
 #include "physx_water_surface_3d.h"
 
 #include "core/object/callable_mp.h"
+#include "core/os/thread.h"
 
 #include "flow_poisson.h"
 #include "physx_water_wake_3d.h"
@@ -3479,7 +3480,7 @@ float PhysXWaterSurface3D::contract_water_height_at(const Vector3 &p_position) c
 	// Before the solver's first height field (or with none, headless) the surface is at rest, as sample_depth() takes
 	// it: a NaN here dropped the body from the water contract, so its depth, flow and load read as no water at all.
 	const float h = sample_height(p_position);
-	return Math::is_finite(h) ? h : get_global_position().y + _level();
+	return Math::is_finite(h) ? h : _origin_y() + _level();
 }
 
 float PhysXWaterSurface3D::contract_water_breaking_at(const Vector3 &p_position) const {
@@ -5746,7 +5747,10 @@ void PhysXWaterSurface3D::_connect_terrain() {
 	if (terrain == nullptr || !terrain->has_signal(SNAME("holes_changed"))) {
 		return;
 	}
-	terrain->connect(SNAME("holes_changed"), callable_mp(this, &PhysXWaterSurface3D::_on_terrain_holes_changed));
+	const Callable cb = callable_mp(this, &PhysXWaterSurface3D::_on_terrain_holes_changed);
+	if (!terrain->is_connected(SNAME("holes_changed"), cb)) { // connected before terrain_connected was set (a rebuild's re-wiring)
+		terrain->connect(SNAME("holes_changed"), cb);
+	}
 	terrain_connected = terrain->get_instance_id();
 }
 
@@ -7846,6 +7850,7 @@ Ref<Texture2D> PhysXWaterSurface3D::get_caustics_texture() const {
 void PhysXWaterSurface3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_WORLD: {
+			_origin_y(); // before the contract can hand this node to a worker
 			WorldContracts::register_water(this);
 			_connect_terrain();
 			_rebuild();
@@ -7864,6 +7869,7 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			_clear_body_foam();
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
+			_origin_y();
 			_follow_weather(get_physics_process_delta_time());
 			_rain_inflow_update(get_physics_process_delta_time());
 			_sediment_update(get_physics_process_delta_time());
@@ -9011,7 +9017,14 @@ float PhysXWaterSurface3D::_sample_height_excluding_wake_bind(Vector3 p_world_po
 }
 
 float PhysXWaterSurface3D::sample_height_excluding_wake(Vector3 p_world_pos, ObjectID p_wake) const {
-	return _sample_height_at(p_world_pos, p_wake, get_global_position().y);
+	return _sample_height_at(p_world_pos, p_wake, _origin_y());
+}
+
+float PhysXWaterSurface3D::_origin_y() const {
+	if (Thread::is_main_thread() && is_inside_tree()) {
+		origin_y_cache.store(float(get_global_position().y), std::memory_order_relaxed);
+	}
+	return origin_y_cache.load(std::memory_order_relaxed);
 }
 
 // sample_height_excluding_wake with the node's height given (safe off the main thread).
@@ -9128,7 +9141,7 @@ float PhysXWaterSurface3D::_rest_depth_at(float p_rel_x, float p_rel_z) const {
 }
 
 float PhysXWaterSurface3D::sample_depth(Vector3 p_world_pos) const {
-	const float rest_y = get_global_position().y + _level();
+	const float rest_y = _origin_y() + _level();
 	float h = sample_height(p_world_pos);
 	if (!Math::is_finite(h)) {
 		h = rest_y;

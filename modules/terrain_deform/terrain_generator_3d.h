@@ -234,6 +234,7 @@ private:
 	LocalVector<float> sediment;
 	LocalVector<float> crest_weight; // per node: the detail's crest weight (see _crest_node); empty while the ground changes
 	LocalVector<float> crest_rock; // per node: the crest's rocky share from its flanks' steepness (see _crest_node), baked with crest_weight
+	std::atomic<bool> crest_baked{ false }; // crest_weight and crest_rock hold the current ground (readers on other threads check it once)
 	LocalVector<float> alluvium_reach; // alluvium depth (to 0.5 m) carried past the deposit's edge; fades the detail
 	LocalVector<float> uplift_field;
 	LocalVector<float> soil;
@@ -486,6 +487,12 @@ private:
 	Ref<ImageTexture> sand_interdune_texture;
 	bool sand_interdune_dirty = true;
 	void _bake_sand_interdune();
+	// The dunes' loose sand share 0..1 on their own grid (_bake_dune_cover_map), finer than the geology's: a hummock a
+	// geology cell or two across would otherwise take the soil round it on its top.
+	Ref<ImageTexture> dune_cover_texture;
+	Vector4 dune_cover_rect;
+	bool dune_cover_dirty = true;
+	void _bake_dune_cover_map();
 	// Static spray potential of the falls (0..1) on its own finer grid over the result (_bake_spray). Sparse
 	// (docs/ideas/steep-ranges.md, "Spray map: sparse blocks and a window"): the grid is cut into SPRAY_BLOCK² blocks and
 	// only those a fall's reach touches hold cells (spray_block_at: index into spray, -1 for an empty block that
@@ -1333,6 +1340,8 @@ public:
 	// generate() then write_to_terrain(); the inspector's Generate button.
 	int bake();
 	bool has_result() const { return nx > 0; }
+	mutable bool warned_no_result = false; // get_height() from a script before a result: one error, not one a call
+	real_t _get_height_bind(const Vector3 &p_global_position) const;
 	void clear_result();
 
 	// Generated ground (bicubic between grid nodes, plus height_offset, plus the detail filter); NaN outside or
@@ -1475,6 +1484,8 @@ public:
 	Color get_geology_at(const Vector3 &p_global_position) const;
 	// get_geology_image()'s channels at a point (sand as a negative soil depth, till as a negative talus), the map
 	// the materials lay their layers by; NaN in r outside the result.
+	// The dunes' loose sand share 0..1 at a point on the dune grid's own spacing (full at 20 cm); 0 off the dunes.
+	float get_dune_cover_at(real_t p_x, real_t p_z) const;
 	Color get_material_geology_at(const Vector3 &p_global_position) const;
 	Ref<Image> get_geology_image() const;
 	Ref<Texture2D> get_geology_texture() const { return geology_texture; }

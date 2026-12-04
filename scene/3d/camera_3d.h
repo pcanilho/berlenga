@@ -40,6 +40,9 @@
 class Camera3D : public Node3D {
 	GDCLASS(Camera3D, Node3D);
 
+	bool non_finite_reported = false; // one error per run of non-finite transforms
+	Transform3D last_finite_transform; // what a non-finite transform goes back to
+
 public:
 	enum ProjectionType {
 		PROJECTION_PERSPECTIVE,
