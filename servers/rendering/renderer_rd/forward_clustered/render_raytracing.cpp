@@ -2067,6 +2067,37 @@ bool RenderRaytracing::is_capture_surface(const void *p_surf, RTVertexCapture::M
 	}
 }
 
+// Unreal Engine's ray tracing stops evaluating world position offset past a culling radius
+// (r.RayTracing.Geometry.StaticMeshes.WPO.CullingRadius, 120 m): each displaced instance needs a BLAS of its own,
+// rebuilt every frame. Here only surfaces out of the view rest, so all the sway the camera sees stays; the rested
+// ones share their mesh's BLAS, and only their shadows and bounced light stop moving.
+void RenderRaytracing::set_rest_view(const RenderDataRD *p_render_data) {
+	rest_view.distance = MAX(float(GLOBAL_GET_CACHED(float, "rendering/pathtracing/vertex_capture_rest_distance")), 0.0f);
+	rest_view.planes.clear();
+	if (!p_render_data || !p_render_data->scene_data) {
+		rest_view.distance = 0.0f;
+		return;
+	}
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	rest_view.camera = scene_data->cam_transform.origin;
+	rest_view.planes = scene_data->cam_projection.get_projection_planes(scene_data->cam_transform);
+	scene_data->cam_projection.get_endpoints(scene_data->cam_transform, rest_view.points);
+}
+
+bool RenderRaytracing::is_rest_surface(const void *p_surf, bool p_off_view) const {
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	if (rest_view.distance <= 0.0f || !surf->shader || !surf->shader->rt_capture.far_rest || !surf->owner) {
+		return false;
+	}
+	const AABB &aabb = surf->owner->transformed_aabb;
+	const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
+	if (nearest.distance_squared_to(rest_view.camera) <= rest_view.distance * rest_view.distance) {
+		return false;
+	}
+	return !p_off_view || rest_view.planes.is_empty() || !aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
+}
+
 // Captures taken under another mode may belong to surfaces that aren't captured anymore, so all are dropped.
 void RenderRaytracing::_update_capture_mode(RTVertexCapture::Mode p_mode) {
 	if (int32_t(p_mode) == capture_mode) {
@@ -2638,7 +2669,10 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 		if (!is_capture_surface(surf, p_ctx.capture_mode)) {
 			continue;
 		}
-		has_capture_surface = true;
+		has_capture_surface = true; // Kept for rested surfaces too: they can need a capture again next frame.
+		if (is_rest_surface(surf, true)) {
+			continue; // Traced from its rest mesh.
+		}
 		// Captures can only be committed once the surface's hit group is traced, so they aren't recorded before.
 		uint32_t material_slot = UINT32_MAX;
 		uint16_t material_counter = 0;
@@ -2761,6 +2795,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 	const RTViewFrustum frustum(p_render_data);
+	set_rest_view(p_render_data);
 	RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, nullptr);
 	ctx.frustum = &frustum;
 	RTPlanArena &arena = _open_plan_arena(state, p_render_data, ctx);
@@ -6007,9 +6042,16 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		// left out until it has one: its bare mesh can be far from what vertex() makes of it (a grass blade's mesh is a
 		// unit strip that the shader bends into a blade), and a missing surface for a frame is better than a wrong one.
 		if (!captured && !is_particles && RenderRaytracing::is_capture_surface(mm_surf, RenderRaytracing::read_capture_mode())) {
-			pending_surface_count++;
 			persistable = false;
-			continue;
+			// rt_vertex_far_rest past the rest distance: its rest mesh is a true stand-in, out of view for good and in
+			// view until its first capture comes (so a plant turning into view never drops out for a frame). In view it
+			// still counts as pending, so stills wait for its capture.
+			if (!rt.is_rest_surface(mm_surf, true)) {
+				pending_surface_count++;
+				if (!rt.is_rest_surface(mm_surf, false)) {
+					continue;
+				}
+			}
 		}
 		pending.source = _rt_drawn_instances(source, uses_trails);
 		pending.mm_surf = mm_surf;
@@ -6821,6 +6863,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	SceneShaderRaytracing::get_singleton()->ensure_pipeline_bundle(p_rt_flags);
 
 	_refresh_custom_shader_slots();
+	set_rest_view(p_render_data);
 	const RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, &r_captures);
 	RTTlasBuilder builder(*this, p_render_data, ctx, r_captures, state);
 	builder.gather_instances(_open_plan_arena(state, p_render_data, ctx));
