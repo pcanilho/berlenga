@@ -1,1 +1,0 @@
-- Snow: wind-exposed steep ribs shed their snow while sheltered gullies keep it, and distant crests no longer speckle white.
