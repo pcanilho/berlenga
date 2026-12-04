@@ -1,1 +1,0 @@
-- Vulkan: with --gpu-markers, every GPU label also writes a breadcrumb, and a device loss prints the label's name ("GPU_LABEL \"Raytracing\""), so compute and ray tracing passes, which have no breadcrumbs of their own, show where the GPU stopped.
