@@ -5278,8 +5278,19 @@ void GrassField3D::_read_sand_sea(TerrainDataMap3D *p_map) {
 		LocalVector<float> sand;
 		sand.resize(w * h);
 		bool any = false;
+		// Dune slacks (TerrainGenerator3D.get_water_table_depth_at): over a summer water table 10 to 60 cm down the
+		// damp sand carries a closed sward of creeping bent and sedges (NVC SD14 to SD17; Davy et al. 2006), so the sward
+		// keeps it, fading out as the table drops past 60 to 80 cm or stands over 20 cm deep.
+		const Rect2 wr = gen->get_world_rect();
 		for (int i = 0; i < w * h; i++) {
 			sand[i] = MAX(-src[i * 4], 0.0f);
+			if (sand[i] > 0.05f) {
+				const Vector3 q(wr.position.x + wr.size.x * (i % w) / (w - 1), 0.0f, wr.position.y + wr.size.y * (i / w) / (h - 1));
+				const float d = float(gen->get_water_table_depth_at(q));
+				if (!Math::is_nan(d)) {
+					sand[i] *= Math::smoothstep(0.6f, 0.8f, d) + (1.0f - Math::smoothstep(-0.3f, -0.1f, d));
+				}
+			}
 			any = any || sand[i] > 0.05f;
 		}
 		if (any) {
