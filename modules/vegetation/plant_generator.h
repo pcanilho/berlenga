@@ -668,8 +668,12 @@ public:
 	static Array make_sets(const Array &p_calls);
 	static void set_parallel_sets(bool p_enable) { parallel_sets = p_enable; }
 	static bool is_parallel_sets() { return parallel_sets; }
+	// How many of the last make_sets() call's sets came from the world cache (issue 431).
+	static int get_last_sets_cached() { return last_sets_cached; }
 	static bool parallel_sets;
 	static void _make_set_job(void *p_jobs, uint32_t p_index);
+	static void _make_set_job_run(void *p_job);
+	static inline int last_sets_cached = 0;
 	static TypedArray<Resource> make_floor(FloorStand p_stand, int p_variants = 3, bool p_textures = true, float p_impostor_range = 15.0f, const Dictionary &p_season = Dictionary());
 
 	// Plants between stones (docs/ideas/vegetation.md, "Plants between stones").

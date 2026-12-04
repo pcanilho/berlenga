@@ -2491,3 +2491,21 @@ ground along a line. Engines fade cover at range with dithered or hashed coverag
 testing, Wyman and McGuire 2017; discard against a stable hash, resolved by TAA), so: the vertex alpha carries the
 stand's share at the clump margin (band 0.1) and 0 at corners off the stand, and the material uses
 TRANSPARENCY_ALPHA_HASH. Check: the scene's blockfield low-on repro, before and after.
+
+## Far shell over relief finer than its cells (4 Dec)
+
+The fault: on the landscape bench's home loop, the meadow 430 to 750 m out showed tan and green strips along the
+contours of low hummocks (2 to 16 degrees). The ground material's layers are not banded there (a per-layer debug view
+showed soil throughout); with the material in a debug colour the meadow past 400 m is drawn by the far shell, and the
+ground shows through it in contour-shaped holes. Hiding GrassField3D leaves them, hiding VegetationField3D removes
+them. Past FAR_SHELL_SPLIT (400 m) the shell's cells are 8 m (32 m past 1600 m), each drawn as two flat triangles
+between corners set on the ground: every rise inside a cell stands above those triangles, so the ground cuts through
+the stand wherever its relief is convex.
+
+The technique: the bound a coarse surface keeps over the fine one it stands for, ROAM's nested "wedgie" thickness
+(Duchaineau et al. 1997, "ROAMing terrain: real-time optimally adapting meshes", IEEE Visualization), the same
+conservative bound as maximum mipmaps for height fields (Tevs, Ihrke and Seidel 2008, I3D). Each corner is lifted by
+the most the ground rises above the shell's own triangles (as drawn, split along corner 0 to 2) over the cells round
+it, the ground sampled about every 2 m. A plain slope lifts nothing; the first level (2 m cells) is unchanged. The
+lift is held to the stand's own height at the corner: unbounded, a steep convex foot under a wall lifted it by metres
+and the shell floated over the rock and scree there as a smooth sheet.

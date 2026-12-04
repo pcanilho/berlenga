@@ -62,6 +62,12 @@
 				How far the plant shader's wind can move [param mesh] from its rest shape, for sizing ray tracing cages: [code]angle[/code] the largest bend (radians) of any part, [code]offset[/code] the largest distance (m) any vertex moves, [code]reach[/code] the largest distance from a vertex to the base it bends about. The bound follows the shader's own terms (the main bend about each organ's base, the leaf cards' spray swing and flutter, the flutter along the normal) with the stiffness and sway of each surface's material. [param wind_speed] (m/s) gives the bound at that wind; 0 gives the hard caps, which pressing (trample, snow) also reaches.
 			</description>
 		</method>
+		<method name="get_last_sets_cached" qualifiers="static">
+			<return type="int" />
+			<description>
+				How many of the sets the last [method make_sets] call returned were loaded from the world cache, not grown.
+			</description>
+		</method>
 		<method name="get_bloom_shares" qualifiers="static">
 			<return type="Vector3" />
 			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
@@ -422,6 +428,7 @@
 			<param index="0" name="calls" type="Array" />
 			<description>
 				Makes several species sets at once on the worker threads and returns their results in the calls' order, the same, resource for resource, as making them one after another. Each call is [code][method, args][/code], [code]method[/code] one of the static [code]make_*[/code] methods and [code]args[/code] its arguments as an [Array] (the ones left out take their defaults), or [code]["variants", preset, count][/code] for [method generate_variants] of a generator with that preset and its preset colours. The calls run on all workers but one (the main thread's rendering work needs one free); the slowest calls are best listed first. Call it from the main thread; [method set_parallel_sets] turns the threads off.
+				Each set is kept in the world cache ([code]world/cache/enabled[/code]) under its call and the engine build, so a later launch with the same call loads it instead of growing it again; the loaded sets share the live plant shaders. [method get_last_sets_cached] says how many came from the cache.
 				[codeblock]
 				var sets := PlantGenerator.make_sets([["make_heath", [PlantGenerator.HEATH_DRY, 3, true, season]], ["make_floor", [PlantGenerator.FLOOR_BEECH]], ["variants", PlantGenerator.PRESET_DAISY, 3]])
 				[/codeblock]

@@ -297,6 +297,10 @@ class Pond extends Node3D:
 
 static var farmland := false # --fields: gently rolling farmland, no pond.
 static var river := false # --river: a valley with a meandering channel, no pond.
+# --river with env GRASS_RIVER_PLANTS=1: the river is the map's water and the pond plants grow along it, kept to its
+# slow margins by the current rule (PlantSpecies.RULE_WATER_FLOW; GRASS_FLOW=0: the before frame, no current rule).
+static var river_plants := false
+var wet_sp: Array = []
 static var bamboo_rise := false # The bamboo shot's meadow rising to the right (see height()); GRASS_DIAG=norise without.
 var river_node: Node3D
 
@@ -598,7 +602,8 @@ func _ready() -> void:
 	dm.name = "Map"
 	dm.size = SIZE
 	dm.resolution = 192
-	dm.water_sources = [] if river else [NodePath("../Pond")]
+	river_plants = river and OS.get_environment("GRASS_RIVER_PLANTS") == "1"
+	dm.water_sources = [NodePath("../River")] if river_plants else ([] if river else [NodePath("../Pond")])
 	add_child(dm)
 	grass = GrassField3D.new()
 	if OS.get_environment("GRASS_STILL") == "1":
@@ -1966,8 +1971,9 @@ func _cover_biome() -> Biome:
 			k += 1
 		var ms := Array(PlantGenerator.make_mounds(PlantGenerator.MOUNDS_WOOD if mounds_view == "wood" else PlantGenerator.MOUNDS_MEADOW, 3, not notex))
 		b.species = b.species.slice(0, k) + ms + b.species.slice(k)
-	if swamp:
-		b.species = _wetland_species() + b.species
+	if swamp or river_plants:
+		wet_sp = _wetland_species()
+		b.species = wet_sp + b.species
 	if no_far:
 		for sp in b.species:
 			(sp as PlantSpecies).far_color = Color(0, 0, 0, 0)
@@ -1998,6 +2004,11 @@ func _wetland_species() -> Array:
 	lily.set_rule_range(PlantSpecies.RULE_WATER_DEPTH, Vector2(0.35, 2.5))
 	lily.set_rule_fade(PlantSpecies.RULE_WATER_DEPTH, 0.2)
 	lily.visibility_range = 50.0
+	if OS.get_environment("GRASS_FLOW") != "0" and "water_flow_range" in lily:
+		# Rooted water plants thin as the current rises over 0.01 to 1 m/s and are rare above it (Chambers et al.
+		# 1991, Bow River): still water and a river's slow margins only.
+		lily.set_rule_range(PlantSpecies.RULE_WATER_FLOW, Vector2(0.0, 0.01))
+		lily.set_rule_fade(PlantSpecies.RULE_WATER_FLOW, 0.99)
 	var cattail := PlantSpecies.new()
 	cattail.meshes = _variants(PlantGenerator.PRESET_CATTAIL, 3)
 	cattail.spacing = 0.7
@@ -2009,6 +2020,9 @@ func _wetland_species() -> Array:
 	cattail.set_rule_range(PlantSpecies.RULE_WATER_DEPTH, Vector2(0.1, 0.5))
 	cattail.set_rule_fade(PlantSpecies.RULE_WATER_DEPTH, 0.05)
 	cattail.visibility_range = 60.0
+	if lily.has_method("uses_water_flow") or "water_flow_range" in lily:
+		cattail.set("water_flow_range", lily.get("water_flow_range"))
+		cattail.set("water_flow_fade", lily.get("water_flow_fade"))
 	var reed := PlantSpecies.new()
 	reed.meshes = _variants(PlantGenerator.PRESET_REED, 3)
 	reed.spacing = 0.6
@@ -2024,6 +2038,9 @@ func _wetland_species() -> Array:
 	reed.set_rule_range(PlantSpecies.RULE_WATER_DISTANCE, Vector2(-100.0, 3.0))
 	reed.set_rule_fade(PlantSpecies.RULE_WATER_DISTANCE, 1.5)
 	reed.visibility_range = 60.0
+	if "water_flow_range" in lily:
+		reed.set("water_flow_range", lily.get("water_flow_range"))
+		reed.set("water_flow_fade", lily.get("water_flow_fade"))
 	var rush := PlantSpecies.new()
 	rush.meshes = _variants(PlantGenerator.PRESET_RUSH, 3)
 	rush.spacing = 0.8
@@ -3246,6 +3263,11 @@ func _river_settle() -> void:
 	for i in 4:
 		await get_tree().physics_frame
 	river_node.rebuild()
+	if river_plants:
+		# The channel's sections exist now: the map takes the river's water and the plants place again.
+		for i in 2:
+			await get_tree().physics_frame
+		dm.bake()
 
 # Where the mark lies across the floodplain at the view's section, the wrack placed against it, and the eye on the
 # bank above it looking back over the strand line to the river.
@@ -3274,6 +3296,25 @@ func _river_wrack_report() -> void:
 		for q in pl:
 			zs = Vector2(minf(zs.x, q.z), maxf(zs.y, q.z))
 		print("GRASS_WRACK %d placed, ground minus peak %.2f..%.2f m, z %.1f..%.1f" % [pl.size(), dmin, dmax, zs.x, zs.y])
+	if river_plants:
+		# The pond plants along the river: how fast the water is where each one stands (WorldWater.flow_at).
+		for sp in wet_sp:
+			var k: int = cover.biome.species.find(sp)
+			var pl: PackedVector3Array = cover.get_placements(k)
+			var bins := [0, 0, 0, 0] # m/s: under 0.1, 0.1..0.3, 0.3..0.7, over 0.7
+			var vmax := 0.0
+			for q in pl:
+				var f: Vector3 = water.flow_at(Vector3(q.x, height(q.x, q.z), q.z))
+				var v := Vector2(f.x, f.z).length()
+				vmax = maxf(vmax, v)
+				bins[0 if v < 0.1 else (1 if v < 0.3 else (2 if v < 0.7 else 3))] += 1
+			print("GRASS_RIVER_PLANTS %s: %d placed, current <0.1 %d, 0.1-0.3 %d, 0.3-0.7 %d, >0.7 %d m/s, max %.2f" % [sp.meshes[0].resource_name if sp.meshes.size() > 0 else str(k), pl.size(), bins[0], bins[1], bins[2], bins[3], vmax])
+		var cx := river_x(z0)
+		var line := ""
+		for i in range(-12, 13):
+			var f: Vector3 = water.flow_at(Vector3(cx + i * 0.5, height(cx + i * 0.5, z0), z0))
+			line += "%.2f " % Vector2(f.x, f.z).length()
+		print("GRASS_RIVER_SECTION current across the channel at z %.0f, every 0.5 m: %s" % [z0, line])
 	var back := Vector2(mark_x + 2.2, z0 + 2.0)
 	cam.position = Vector3(back.x, height(back.x, back.y) + 1.6, back.y)
 	cam.look_at(Vector3(mark_x - 0.6, hw.x - 0.1, z0 - 1.5))
