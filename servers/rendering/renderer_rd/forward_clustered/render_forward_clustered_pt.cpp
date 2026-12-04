@@ -179,7 +179,21 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// still fits this view (and leaves out no feature the scene now holds),
 		// otherwise draw this frame raster.
 		SceneShaderRaytracing *rt_shader = raytracing->get_shader();
+		const uint32_t elision_mask = SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK;
+		const bool last_fits = last_traced_rt_flags != UINT32_MAX && last_traced_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(last_traced_rt_flags) &&
+				(!(last_traced_rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) || scale_is_dlss) &&
+				(last_traced_rt_flags & elision_mask & ~rt_flags) == 0;
 		if (rt_shader->request_pipeline_bundle(rt_flags)) {
+			// A variant that has just been built holds no material's hit group yet: its surfaces would stay out of
+			// the scene until its rebuild lands (seconds to minutes). Until then trace with a variant that holds
+			// them all, when one fits.
+			if (!rt_shader->is_pipeline_bundle_complete(rt_flags)) {
+				if (full_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_complete(full_rt_flags)) {
+					rt_flags = full_rt_flags;
+				} else if (last_fits && rt_shader->is_pipeline_bundle_complete(last_traced_rt_flags)) {
+					rt_flags = last_traced_rt_flags;
+				}
+			}
 			// Keep the variant that leaves nothing out built, so a material that brings a left-out feature back (a
 			// snowy area streamed in) is traced with it at once, not drawn raster while it builds. Not on a CPU device:
 			// its driver keeps every hit group's compiled code in system memory and links the whole pipeline into one
@@ -190,10 +204,6 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				rt_shader->request_pipeline_bundle(full_rt_flags);
 			}
 		} else {
-			const uint32_t elision_mask = SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK;
-			const bool last_fits = last_traced_rt_flags != UINT32_MAX && rt_shader->is_pipeline_bundle_ready(last_traced_rt_flags) &&
-					(!(last_traced_rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) || scale_is_dlss) &&
-					(last_traced_rt_flags & elision_mask & ~rt_flags) == 0;
 			if (full_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(full_rt_flags)) {
 				rt_flags = full_rt_flags;
 			} else if (last_fits) {
@@ -204,6 +214,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 		if (use_rt) {
 			last_traced_rt_flags = rt_flags;
+			rt_shader->set_traced_variant(rt_flags);
 		}
 	}
 	const bool timing_enabled = use_rt &&

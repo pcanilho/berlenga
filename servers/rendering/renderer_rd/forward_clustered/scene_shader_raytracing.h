@@ -679,6 +679,7 @@ public:
 
 	HashMap<uint32_t, PipelineBundle> pipeline_bundles;
 	uint64_t bundle_tick = 2; // Advanced once per traced frame by drain_completed_compiles().
+	uint32_t traced_rt_flags = UINT32_MAX;
 	void _mark_bundle_used(PipelineBundle &r_bundle);
 	void _evict_unused_bundles();
 
@@ -700,6 +701,10 @@ public:
 	bool is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const;
 	uint32_t get_ready_version() const { return ready_version; }
 	bool is_compiling();
+	// Built, and no rebuild waits or runs for it: every material that has arrived is in its pipeline.
+	bool is_pipeline_bundle_complete(uint32_t p_rt_flags);
+	// The variant this frame is traced with: its rebuild goes first.
+	void set_traced_variant(uint32_t p_rt_flags);
 	void drain_completed_compiles();
 	void finalize_custom_shaders();
 
