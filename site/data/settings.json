@@ -205,6 +205,12 @@
    "about": "If `true` and `rendering/pathtracing/use_shader_execution_reordering` is in use, each path's hit is reordered with a hint from its material (light passing through it, hair fibres), so threads that shade alike run together."
   },
   {
+   "name": "rendering/pathtracing/tet_cages",
+   "type": "bool",
+   "default": "false",
+   "about": "Path traces static surfaces whose shader has `render_mode rt_vertex_far_rest` through a tetrahedral cage (Gruen et al., \"Ray Tracing Massive Amounts of Animated Geometry\", HPG 2026): the mesh's bounds are cut into a grid, each cell holding geometry into six tetrahedra, and each tetrahedron's piece of the mesh gets one BLAS, built once and shared by every instance of the mesh."
+  },
+  {
    "name": "rendering/pathtracing/transmission",
    "type": "bool",
    "default": "true",
@@ -439,6 +445,12 @@
    "type": "int",
    "default": "0",
    "about": "Controls which surfaces the path tracer vertex-captures: it runs the material's raster `vertex()` function and traces the resulting geometry, so custom vertex displacement, hand-written `MODELVIEW_MATRIX` billboards and particle trails match the rasterized image."
+  },
+  {
+   "name": "rendering/pathtracing/vertex_capture_rest_distance",
+   "type": "float",
+   "default": "10.0",
+   "about": "Past this distance from the camera, surfaces whose shader has `render_mode rt_vertex_far_rest` (a `vertex()` that only sways a real mesh, such as wind on plants) are path traced from their rest mesh while they are outside the camera's view, instead of from a vertex capture."
   },
   {
    "name": "rendering/pathtracing/volumetric_fog_positional_shadow_rays",
@@ -4354,7 +4366,7 @@
     "tide_m2_phase"
    ],
    "note": "",
-   "what": "the sea rises and falls by a tide gauge's harmonic constants on the weather's clock, and the shore and swash follow the level without a rebuild.",
+   "what": "the sea rises and falls by a tide gauge's harmonic constants on the weather's clock, and the shore, swash and wet beach sand follow the level without a rebuild.",
    "page": "water",
    "title": "Water",
    "topic": "Shore"
@@ -5064,7 +5076,7 @@
     "systems"
    ],
    "note": "",
-   "what": "terrain detail, collision and PhysX static bodies stay loaded round extra viewers, such as a second camera, a fast-travel destination or a vehicle out of view, by priority and with lead time.",
+   "what": "terrain detail and collision, plants, grass, rocks and PhysX static bodies stay loaded round extra viewers, such as a second camera, a fast-travel destination or a vehicle out of view, by priority and with lead time.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Ground"
