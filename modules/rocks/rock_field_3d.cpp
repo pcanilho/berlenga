@@ -396,7 +396,7 @@ static float rf_block_stripe(float p_x, float p_z, const Vector3 &p_fall, float 
 // positions, no cell's random state), so the pillars a cell lays and the recess a mesh worker reads agree.
 static const float RF_KIT_SQUARE = 8.0f;
 static const uint32_t RF_PLACE_VERSION = 2; // the placement rules the obstacle cache keeps (bump with any change; 2: hoodoos need a soft sandstone bed under a cap)
-static const uint32_t RF_KIT_VERSION = 2; // the kit's rules: bump with any change to _kit_square (the recess contract and the world cache key)
+static const uint32_t RF_KIT_VERSION = 3; // the kit's rules: bump with any change to _kit_square (the recess contract and the world cache key; 3: drops zones stored empty before the terrain had a result)
 static float box_recess_probe(float p_tmean, float p_width) {
 	return p_tmean + 0.15f - CLAMP(0.35f * p_width, 0.5f, 1.1f); // the step back's plane (its least front)
 }
