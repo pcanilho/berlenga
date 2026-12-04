@@ -13,12 +13,13 @@ description: "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstructio
 
 <figure class="h-reel h-fade" data-fade>
 <div class="h-frame">
-<div class="h-shot on" data-cap="A generated valley in a world 4 by 5 km, under a moving sky. Raster." data-area="Terrain, rock and plants" data-href="terrain-rock-and-plants/"><video autoplay muted loop playsinline preload="auto" poster="media/home-loop.jpg" aria-label="A mountain range above a valley of grassland and trees, with clouds drifting over it"><source src="media/home-loop.mp4" type="video/mp4"></video></div>
+<div class="h-shot on" data-cap="Bamboo and grass in a gusting wind under a storm sky. Path traced." data-area="Vegetation" data-href="features/vegetation/#ready-made-setups">{{< pic "media/home-bamboo.jpg" "Bamboo stems and meadow grass bending in the wind against a stormy evening sky" "(max-width: 1160px) 100vw, 1120px" "eager" >}}</div>
+<div class="h-shot" data-cap="A generated valley in a world 4 by 5 km, under a moving sky. Raster." data-area="Terrain, rock and plants" data-href="terrain-rock-and-plants/"><video muted loop playsinline preload="auto" poster="media/home-loop.jpg" aria-label="A mountain range above a valley of grassland and trees, with clouds drifting over it"><source src="media/home-loop.mp4" type="video/mp4"></video></div>
 <div class="h-shot" data-cap="Surf over sand ripples. Raw renderer output, no denoiser." data-area="Weather and water" data-href="weather-and-water/">{{< pic "media/shore-surf.jpg" "Breaking waves open into torn lace foam over sand ripples in the shallows" "(max-width: 1160px) 100vw, 1120px" >}}</div>
 <div class="h-shot" data-cap="A generated coast: ridge, plain, river and sea in one world. Raster." data-area="Large worlds" data-href="large-worlds/">{{< pic "media/large-worlds-coast.jpg" "A coastal plain with trees and a river below a mountain ridge, the sea running to the horizon" "(max-width: 1160px) 100vw, 1120px" >}}</div>
 <div class="h-shot" data-cap="Cumulus over grassland, shaped by the weather map." data-area="Weather and water" data-href="weather-and-water/">{{< pic "media/sky-clouds.jpg" "Cumulus over grassland and mountains" "(max-width: 1160px) 100vw, 1120px" >}}</div>
 </div>
-<figcaption>A generated valley in a world 4 by 5 km, under a moving sky. Raster. <a href="terrain-rock-and-plants/">Terrain, rock and plants &rarr;</a></figcaption>
+<figcaption>Bamboo and grass in a gusting wind under a storm sky. Path traced. <a href="features/vegetation/#ready-made-setups">Vegetation &rarr;</a></figcaption>
 </figure>
 
 <dl class="h-facts">
