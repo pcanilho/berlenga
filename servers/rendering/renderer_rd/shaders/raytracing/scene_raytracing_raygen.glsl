@@ -1165,6 +1165,52 @@ float rt_cutout_tmin(vec3 p_origin, vec3 p_dir, inout uint r_rng) {
 	return max(hi, 0.001);
 }
 
+// ReSTIR PT random replay (docs/ideas/restir-pt.md, step 3): the path of a reservoir sample replayed from the camera
+// hit of p_pixel: its camera ray again, the hit sampling its BSDF with the sample's lobe numbers (RT_PASS_IR_REPLAY in
+// the closest hit), then the bounce. Returns whether the bounce hit a surface; r_x2 and r_n2 the point and its
+// geometric normal, r_dir the direction from x1 and r_pdf its density there (solid angle).
+bool rt_ir_replay(ivec2 p_pixel, uint p_lobe_rng, out vec3 r_x2, out vec3 r_n2, out vec3 r_dir, out float r_pdf) {
+	r_x2 = vec3(0.0);
+	r_n2 = vec3(0.0, 0.0, 1.0);
+	r_dir = r_n2;
+	r_pdf = 0.0;
+	uint b = rt_ir_record_base(p_pixel);
+	float eye = uintBitsToFloat(rt_ir.data[b + 8u]);
+	vec3 V = rt_ir_unpack_dir(rt_ir.data[b + 7u]);
+	IRReservoir own = rt_ir_load(rt_ir_state() & 1u, p_pixel); // x1 is the pixel's in every slot of this frame
+	vec3 o = own.x1 + V * eye;
+	PathState ps;
+	ps.bsdf_pdf = 0.0;
+	ps.radiance = vec3(0.0);
+	ps.throughput = vec3(1.0);
+	ps.packed_bounces_flags = 0u;
+	ps.rng_state = p_lobe_rng;
+	ps.hit_t = -1.0;
+	ps.offset_normal = vec3(0.0, 0.0, 1.0);
+	ps.next_ray_dir = -V;
+	path_pack(payload, ps);
+	traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, 0, 0, 0, o, max(eye * 0.99 - 0.01, 0.0), -V, eye * 1.01 + 0.01, 0);
+	ps = path_unpack(payload);
+	if (!(ps.hit_t > 0.0) || is_path_terminated(ps.packed_bounces_flags) || !(ps.bsdf_pdf > 0.0)) {
+		return false;
+	}
+	r_dir = ps.next_ray_dir;
+	r_pdf = ps.bsdf_pdf;
+	vec3 x1 = o - V * ps.hit_t;
+	vec3 ro = offset_ray_origin(x1, ps.offset_normal, ps.hit_t);
+	ps.hit_t = -1.0;
+	ps.bsdf_pdf = 0.0;
+	path_pack(payload, ps);
+	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, ro, 0.001, r_dir, 10000.0, 0);
+	ps = path_unpack(payload);
+	if (!(ps.hit_t > 0.0)) {
+		return false;
+	}
+	r_x2 = ro + r_dir * ps.hit_t;
+	r_n2 = ps.offset_normal;
+	return true;
+}
+
 void main() {
 	// The reuse passes after the trace (render_forward_clustered_pt.cpp).
 	if (rt_launch_band.pass != RT_PASS_TRACE) {

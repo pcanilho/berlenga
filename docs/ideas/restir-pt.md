@@ -314,6 +314,17 @@ not reconnectable, then reconnects at the first pair that is.
 This needs a replay mode in the closest hit (raytracing_closest_hit_common_inc.glsl) and per-bounce streams in the
 path loop, both the path tracing core owner's code; it lands after agreeing them there.
 
+## Step 3a and 3b-1: streams and the replay pass
+
+- 3a (raygen): past a reused camera hit each segment draws from pcg_hash(path seed ^ segment * phi), so a replay
+  stays in step however many numbers a vertex takes. Night street 1 spp unchanged (26.15 dB).
+- 3b-1: the camera hit's random number state before its lobe pick goes to the record (rt_pt_lobe_begin(), at the top
+  of sample_surface_continuation()) and into the reservoir with its sample. The replay runs as its own dispatch,
+  rt_launch_band.pass = RT_PASS_IR_REPLAY (4): the closest hit then samples its BSDF with the numbers raygen hands it
+  through the payload, reports the density, and shades and writes nothing (a uniform branch). rt_ir_replay() in raygen
+  retraces a pixel's camera ray and the replayed bounce. Self-test: replaying each pixel's own sample from its own
+  surface landed on the same x2 for every pixel tested (room, 1 spp). Reuse off byte-identical.
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
