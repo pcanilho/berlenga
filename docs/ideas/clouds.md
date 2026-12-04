@@ -1394,6 +1394,30 @@ saturation 3 d / (1 + 2 d): as steep at the rim, full at the middle, no crease. 
 0.65, sun 12 degrees, looking 35 degrees up: the rims now grade into the cells and the flat inner discs are gone;
 raster and path traced agree.
 
+## The haze sky, raster against path traced (4 Dec 2026; the sky bench, 12 degree sun)
+
+Raster's sky came out brighter than the path tracer's (the shafts view at 12 degrees, 40 km dry visibility,
+humidity 0.6). The reference is the sky shader drawing all of the haze itself (froxels cut to 1 m), whose
+single scattering was checked against an independent integral of the same air to 2%, and a plane-parallel
+Monte Carlo of the same air, haze (Henyey-Greenstein g 0.6, albedo 0.9) and ground (albedo 0.3), all orders,
+next event to the sun. Under the game's own sun (SkyClock), PT lands within 1 to 4% of that reference over
+the sky. Raster is 7 to 23% over it.
+
+- The sun light was never dimmed by the haze, only by smoke and dust. The light at the ground is the beam
+  through the haze's column: exp(-sigma H air mass), 0.48 at 12 degrees for 40 km (Chapman's thin-layer air mass,
+  as the sky takes it). The near haze and the ground were lit by the sun above the haze, twice too bright at a
+  low sun. SkyClock now takes WeatherMap3D.get_aerosol_transmittance (from the camera's height) with the smoke.
+- The multiple scattering table (Hillaire 2020, Psi_ms) was baked for clean air, so the haze's higher orders
+  were missing from the sky. WeatherSkyMaterial now bakes that table and the sky irradiance table with the
+  haze's grey share in the air, on a worker, whenever the haze moves by a tenth. Small effect here (+3 to 6%).
+- Still open: raster's froxels scatter about 2.1x the sun's light that the sky shader's own maths and the path
+  tracer (0.85x) give for the same first 1.5 km of haze (each drawn alone, the sky black). Not the light's units
+  (both carry pi), the phase (HG against Cornette-Shanks, 8%), the ambient or the cloud shadow. Being traced.
+  An SH-style ambient (Hillaire 2015) made it worse and was not kept.
+
+Bench: docs/bench/weather --view=shafts --sky-clock, --env-props=tonemap_mode:0,tonemap_exposure:0.25 for linear
+frames; --env-props=volumetric_fog_enabled:1,volumetric_fog_length:1 hands the whole haze to the sky.
+
 ## Fibrous low decks, the clip's look (3 Dec 2026; research only, waits on Paulo's card)
 
 The bamboo clip's sky against ours (frame 330, sky patch): fine detail energy at 1 to 2 px is 0.0096 in the clip

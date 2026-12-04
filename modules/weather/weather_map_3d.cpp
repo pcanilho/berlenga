@@ -5727,6 +5727,7 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "smoke_in_pools"), "set_smoke_in_pools", "is_smoke_in_pools_enabled");
 	ClassDB::bind_method(D_METHOD("get_smoke_optical_depth_at", "position"), &WeatherMap3D::get_smoke_optical_depth_at);
 	ClassDB::bind_method(D_METHOD("get_smoke_transmittance", "position", "to_sun"), &WeatherMap3D::get_smoke_transmittance);
+	ClassDB::bind_method(D_METHOD("get_aerosol_transmittance", "position", "to_sun"), &WeatherMap3D::get_aerosol_transmittance);
 	ClassDB::bind_method(D_METHOD("add_smoke", "position", "kg"), &WeatherMap3D::add_smoke);
 	ClassDB::bind_method(D_METHOD("clear_smoke"), &WeatherMap3D::clear_smoke);
 	ClassDB::bind_method(D_METHOD("set_fire_clouds", "enabled"), &WeatherMap3D::set_fire_clouds);

@@ -18,7 +18,10 @@
 
 #pragma once
 
+#include "atmosphere.h"
 #include "weather_clouds.h"
+
+#include "core/object/worker_thread_pool.h"
 
 #include "scene/resources/environment.h"
 #include "scene/resources/image_texture.h"
@@ -59,6 +62,22 @@ private:
 	RID cloud_lake_field; // likewise
 	void _update_shader();
 	void _update_atmosphere_textures();
+	// The multiple scattering and sky irradiance tables with the weather's aerosol in the air (set_aerosol), baked
+	// on a worker (about half a second) when the haze changes by a tenth, the clean air's tables until then.
+	struct AerosolBake {
+		WeatherAtmosphere::Params params;
+		Ref<Image> multiscatter;
+		Ref<Image> sky_irradiance;
+	};
+	static void _bake_aerosol_tables(void *p_bake);
+	void _poll_aerosol_bake();
+	void _request_aerosol_tables(float p_scattering, float p_extinction, float p_height);
+	Vector3 aerosol_tables_key; // scattering, extinction, height of the tables bound (0: the clean air's)
+	Vector3 aerosol_tables_want;
+	AerosolBake *aerosol_bake = nullptr;
+	WorkerThreadPool::TaskID aerosol_task = WorkerThreadPool::INVALID_TASK_ID;
+	Ref<ImageTexture> aerosol_multiscatter_tex;
+	Ref<ImageTexture> aerosol_sky_irradiance_tex;
 
 protected:
 	void _validate_property(PropertyInfo &p_property) const;
@@ -117,6 +136,7 @@ public:
 	static void cleanup();
 
 	WeatherSkyMaterial();
+	~WeatherSkyMaterial();
 };
 
 VARIANT_ENUM_CAST(WeatherSkyMaterial::AtmosphereModel);

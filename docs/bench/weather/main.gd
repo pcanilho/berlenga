@@ -63,6 +63,7 @@ extends Node3D
 #   --wind-dir=x,z    clouds views: wind_direction (default 0.6,-0.8; 0,1 blows toward the camera)
 #   --shear-aloft=S   clouds views: wind_shear_aloft (m/s per km); 5 and up gives cirrocumulus (get_cirrocumulus_share)
 #   --weather-props=name:v,...  clouds views: WeatherMap3D float properties (cloud_scale, cloud_variation, cloud_shear...)
+#   --env-props=name:v,...  clouds views: Environment float properties (volumetric_fog_ambient_inject...)
 #   --no-wave-clouds  lenticular view: WeatherMap3D.wave_clouds off (cost A/B)
 #   --no-distant-shafts  clouds views: WeatherMap3D.distant_shafts off (shafts only where the sky shows; A/B)
 #   --sun-energy=E    clouds views: the sun's light_energy (0: night, for cloud lights)
@@ -1508,6 +1509,11 @@ func _build_clouds() -> void:
 			for pair in a.substr(16).split(","):
 				var nv := pair.split(":")
 				weather.set(nv[0], float(nv[1]))
+		# --env-props=name:value,...: Environment properties (floats), for raster/PT checks of one term at a time.
+		if a.begins_with("--env-props="):
+			for pair in a.substr(12).split(","):
+				var nv := pair.split(":")
+				env.set(nv[0], float(nv[1]))
 	weather.transition_time = 0.0
 	weather.cloud_shadow_extent = 8192.0
 	weather.cloud_shadow_resolution = 256
