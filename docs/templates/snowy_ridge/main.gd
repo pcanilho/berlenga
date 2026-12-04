@@ -126,6 +126,11 @@ func _shoot(out: String) -> void:
 		var rocks: RockField3D = $Rocks
 		var budget := rocks.build_budget_msec
 		rocks.build_budget_msec = 500.0
+		# Placed now without drawing frames (the workers still place them); the frame loop below takes what is left.
+		await get_tree().process_frame
+		var tf := Time.get_ticks_msec()
+		rocks.finish_streaming()
+		_t("rocks placed without frames in %.1f s" % ((Time.get_ticks_msec() - tf) / 1000.0))
 		while rocks.get_cells_pending() > 0 and wait < 600:
 			await get_tree().process_frame
 			wait += 1

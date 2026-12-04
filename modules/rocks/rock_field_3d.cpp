@@ -9471,6 +9471,34 @@ void RockField3D::clear() {
 	_clear_close_up();
 }
 
+// Streams until every coarse cell wanted round the views is down (or p_max_msec has passed), on the main thread
+// without drawing frames: the workers place cells as in a frame, and finished ones are taken in at once. For a still or
+// a loading screen: waiting on get_cells_pending() frame by frame starts only a few cells a frame, so on a slow
+// renderer (software Vulkan, seconds a frame) the wait was mostly frames drawn. Returns the cells still pending.
+int RockField3D::finish_streaming(double p_max_msec) {
+	if (!is_inside_tree()) {
+		return get_cells_pending();
+	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	const real_t budget = build_budget_msec;
+	build_budget_msec = 1e6; // take in every finished cell each pass
+	// Then the ground detail round the camera, the far tier and the shapes they wait on, which start only once the
+	// coarse cells under them are down: left to the frames, they kept the workers busy through every frame of the
+	// still. Done when a few passes in a row find nothing pending and nothing started.
+	int quiet = 0;
+	while (double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0 < p_max_msec) {
+		_update_streaming(false);
+		const bool busy = get_cells_pending() > 0 || !detail_jobs.is_empty() || !far_jobs.is_empty() || !library_builds.is_empty();
+		quiet = busy ? 0 : quiet + 1;
+		if (quiet >= 3) {
+			break;
+		}
+		OS::get_singleton()->delay_usec(2000);
+	}
+	build_budget_msec = budget;
+	return get_cells_pending();
+}
+
 int RockField3D::build_area(const Rect2 &p_rect) {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	_watch_holes();
@@ -13076,6 +13104,7 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_editor_preview"), &RockField3D::is_editor_preview);
 	ClassDB::bind_method(D_METHOD("get_rebuild_button"), &RockField3D::get_rebuild_button);
 	ClassDB::bind_method(D_METHOD("build_area", "rect"), &RockField3D::build_area);
+	ClassDB::bind_method(D_METHOD("finish_streaming", "max_msec"), &RockField3D::finish_streaming, DEFVAL(600000.0));
 	ClassDB::bind_method(D_METHOD("clear"), &RockField3D::clear);
 	ClassDB::bind_method(D_METHOD("get_obstacles", "rect", "min_size"), &RockField3D::get_obstacles, DEFVAL(0.25));
 	ClassDB::bind_method(D_METHOD("get_wind_obstacles", "rect"), &RockField3D::get_wind_obstacles);
