@@ -71,6 +71,7 @@ private:
 	double _game_time_scale = 1.0;
 	double _user_time_scale = 1.0;
 	uint64_t _physics_frames = 0;
+	uint64_t _main_thread_work_usec = 0; // The last frame's physics steps and process step, before rendering's sync and draw.
 	int max_physics_steps_per_frame = 8;
 	int max_user_physics_steps_per_frame = 8;
 	double _physics_interpolation_fraction = 0.0f;
@@ -138,6 +139,9 @@ public:
 	uint64_t get_frames_drawn();
 
 	uint64_t get_physics_frames() const { return _physics_frames; }
+	// The main thread's own work in the last frame (physics steps, then process and navigation), without the wait for
+	// rendering (RenderingServer::sync and draw, which hold for the display's interval under vsync). QualityBenchmark.
+	uint64_t get_main_thread_work_usec() const { return _main_thread_work_usec; }
 	uint64_t get_process_frames() const { return _process_frames; }
 	bool is_in_physics_frame() const { return _in_physics; }
 	uint64_t get_frame_ticks() const { return _frame_ticks; }
