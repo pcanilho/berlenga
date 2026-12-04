@@ -76,6 +76,8 @@ public:
 		// How far it has gone deep (0 to 1): a cumulonimbus with its tower, anvil and cirrus shield. A ridge cumulus
 		// never does; a fire cloud once it becomes a pyrocumulonimbus; storms added with add_storm() are.
 		float deep = 1.0f;
+		// The cloud type it raises the sky to round it: a cumulonimbus 0.9; a shower's cumulus congestus 0.8 (add_shower).
+		float type = 0.9f;
 	};
 
 private:
@@ -96,7 +98,10 @@ private:
 
 	float wind_speed = 5.0f; // m/s at 10 m
 	Vector2 wind_direction = Vector2(1, 0); // the way the wind blows toward (x, z)
-	float roughness_length = 0.03f; // z0, m
+	float roughness_length = 0.03f; // z0, m, of the bare ground
+	float cur_roughness = 0.03f; // z0 now: the ground's, or the snow's where it buries it
+	bool snow_roughness_enabled = true;
+	void _update_roughness();
 	float gust_intensity = 1.0f; // scale on the log-law turbulence intensity
 	float cloud_cover = 0.4f;
 	float cloud_type = 0.3f;
@@ -108,7 +113,7 @@ private:
 	bool air_follows_climate = true; // with a climate: the day's mean from it plus season_anomaly
 	bool air_daily_cycle = true; // with a SkyClock: cooler nights, warmer afternoons (Parton and Logan 1981)
 	float daily_temperature_range = 10.0f; // K, clear calm day; clouds and rain narrow it
-	bool sun_drying = true; // the sun's net radiation in the evaporation (Penman 1948's combination)
+	bool sun_drying = true; // the sun's net radiation in the evaporation (Penman-Monteith)
 	bool fire_clouds = true; // fire plumes that reach the condensation level make clouds (pyrocumulus)
 	// Smoke from fires (WorldFire.smoke_sources) as a layer carried by the wind aloft (weather_smoke.cpp): g/m2 of
 	// particulate in the column over each cell.
@@ -154,7 +159,9 @@ private:
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();
-	float humidity = 0.7f; // relative, 0..1
+	// Relative, 0..1. The default air (15 C, 45 %) lifts a cloud base to 1.48 km (Espy's 125 m per kelvin of dew point
+	// depression), the default cloud_base_height: a fair-weather afternoon (docs/ideas/weather-parameters.md).
+	float humidity = 0.45f;
 	float surface_storage = 0.5f; // mm a surface holds before water pools
 	float puddle_max_depth = 20.0f; // mm
 	float puddle_drain_rate = 2.0f; // mm/h
@@ -204,10 +211,11 @@ private:
 	float cur_mid_cloud_cover = 0.15f;
 	float cur_rain_rate = 0.0f;
 	float cur_temperature = 15.0f;
-	float cur_humidity = 0.7f;
+	float cur_humidity = 0.45f;
 	// The air now: the eased mean above plus the day's cycle; its humidity at the mean's dew point.
 	float cur_air_temperature = 15.0f;
-	float cur_air_humidity = 0.7f;
+	float cur_air_humidity = 0.45f;
+	float cur_day_max_temperature = 15.0f; // the day's afternoon peak: the mixed layer's air, the cumulus' base
 	float cur_sun_sine = 0.0f; // sine of the sun's elevation (0 below the horizon or without a sun)
 	// The ground's convective heating, 0 (a still night) to 1 (a clear afternoon); 1 without a clock (_update_air).
 	float cur_heating = 1.0f;
@@ -218,6 +226,12 @@ private:
 	float diurnal_cache_day_length = -1.0f;
 	float diurnal_cache_mean = 0.5f;
 	bool eased_once = false;
+	// The editor: the cells laid out once on ready and again when a setting changes (polled twice a second).
+	bool editor_preview = true;
+	uint32_t editor_stamp = 0;
+	double editor_poll = 0.0;
+	uint32_t _editor_settings_stamp() const;
+	void _editor_refresh();
 	// Followers (the sea's lag) watch these: cells refreshed, the base snapped, and weather time skipped
 	// by advance().
 	uint64_t cells_serial = 0;
@@ -298,7 +312,7 @@ private:
 		bool use_shadow = false;
 		Vector2 shadow_corner;
 		float air_temperature = 15.0f;
-		float air_humidity = 0.7f;
+		float air_humidity = 0.45f;
 		WeatherClouds::CoverNoiseFrame cover_noise; // the cover noise's constants for this pass
 	};
 	CellPass cell_pass;
@@ -406,6 +420,13 @@ private:
 	float light_grid_y0 = 0.0f;
 	float light_grid_y1 = 1.0f;
 	Ref<ImageTexture3D> light_grid_texture;
+	// The bake before, fading out over kLightGridFade seconds after each swap (its corner and drift as it was baked),
+	// and the weight it still has. Two textures take turns, so the one fading is never the one rewritten.
+	Ref<ImageTexture3D> light_grid_prev_texture;
+	Vector2 light_grid_prev_corner;
+	Vector2 light_grid_prev_drift;
+	float light_grid_fade = 0.0f;
+	static constexpr float kLightGridFade = 1.0f; // s
 	// The clouds' sky visibility (WeatherMap3D._build_cloud_sky_map()), over the light grid's box: published as
 	// weather_cloud_sky_map and weather_cloud_sky_rect for the surfaces' sky light, raster and path traced.
 	Ref<ImageTexture> cloud_sky_texture;
@@ -624,9 +645,10 @@ private:
 	float _target_temperature() const;
 	float _target_high_cloud_cover() const;
 	float _target_mid_cloud_cover() const;
-	float _net_radiation(const CellPass &p_pass, Vector3 p_position, float p_cover) const;
+	float _net_radiation(const CellPass &p_pass, Vector3 p_position, float p_cover, float p_albedo = 0.1f) const;
 	void _update_air();
 	void _snap();
+	void _editor_preview_changed();
 	void _fill_gust_image();
 	void _upload();
 	HashSet<StringName> published_rects; // its rect globals, zeroed when it leaves the tree
@@ -636,6 +658,7 @@ private:
 	// The follow position as the main thread last found it: a contract read from a worker thread (snow, vegetation,
 	// rocks laying out cells) must not touch the scene tree, so it takes this.
 	mutable SpinLock follow_lock;
+	mutable bool follow_non_finite_reported = false;
 	mutable Vector3 follow_cache;
 	mutable Vector3 self_cache;
 	mutable ObjectID sky_clock_id;
@@ -742,6 +765,9 @@ private:
 	bool valley_fog = true;
 	float valley_fog_density = 0.02f; // 1/m: about 200 m visibility inside (Koschmieder 3.9 / V)
 	float valley_fog_multiple_scatter = 1.0f; // scale of the multiple-scattering light added inside
+	// The higher octaves' share of the scattered light: Wrenninge et al. 2013 scale the scattering by a per octave
+	// (a <= b keeps energy; 0.5 their example), summed from the second octave on: a / (1 - a) = 1.
+	static constexpr float VALLEY_FOG_MS_OCTAVES = 1.0f;
 	Vector<float> cell_valley_fog; // m of fog over the cell's ground
 	float valley_fog_max = 0.0f; // m, the deepest this update (0: none)
 	Vector2 valley_fog_span; // the fog's lowest ground and highest top, m
@@ -762,10 +788,11 @@ private:
 	bool ground_mist = true;
 	float ground_mist_density = 0.03f; // 1/m inside a bank: thin ground fog (Kunkel 1984)
 	float ground_mist_depth = 2.0f; // m, the layer's mean top over flat ground (shallow fog)
+	float ground_mist_pixel_distance = 3000.0f; // m, drawn per pixel this close (FogVolume.pixel_distance)
 	float ground_mist_override = -1.0f; // the amount forced, 0..1; < 0 follows the weather
 	float ground_mist_amount = 0.0f; // 0..1, the mist formed so far
-	static constexpr int GROUND_MIST_N = 128;
-	LocalVector<float> ground_mist_ground; // per texel: ground height, hollow depth (m)
+	static constexpr int GROUND_MIST_N = 512; // over the froxels' reach (1.5 km: 5.9 m texels, fine enough for hollows)
+	LocalVector<float> ground_mist_ground; // per texel: ground height (m), the depth's factor (hollow, slope)
 	Vector2 ground_mist_origin;
 	float ground_mist_step = 0.0f;
 	float ground_mist_lo = 0.0f;
@@ -779,8 +806,23 @@ private:
 	Vector4 ground_mist_near; // a near-field mist's centre and radius (VegetationMist3D's fluid); w 0: none
 	float _ground_mist_target() const;
 	void _update_ground_mist(float p_dt_h);
-	void _bake_ground_mist(const Vector3 &p_at, float p_radius);
-	Vector2 _ground_mist_ground_at(const Vector3 &p_position) const; // ground height, hollow depth
+	static constexpr int GROUND_MIST_WATER_N = 64; // the coarse grid the lakes are found on (23 m cells)
+	struct GroundMistBake {
+		bool active = false;
+		Vector2 origin;
+		float step = 0.0f;
+		float at_y = 0.0f;
+		int row = 0; // < 0: coarse water rows
+		bool water = false; // lakes read (not on the first, immediate bake)
+		float lo = 0.0f;
+		float hi = 0.0f;
+		LocalVector<float> g;
+		LocalVector<uint8_t> lake;
+	} ground_mist_bake;
+	bool ground_mist_watered = false; // the grid in use read the lakes
+	void _bake_ground_mist(const Vector3 &p_at, float p_radius); // starts a bake
+	bool _step_ground_mist_bake(uint64_t p_budget_usec); // true when it finished
+	Vector2 _ground_mist_ground_at(const Vector3 &p_position) const; // ground height, the depth's factor (hollow, slope)
 	float _ground_mist_effective_amount() const;
 	void _apply_ground_mist(bool p_active, const Vector3 &p_at, float p_reach, float p_dt);
 	float _cold_pool_at(const Vector3 &p_position) const;
@@ -879,6 +921,10 @@ public:
 	Vector2 get_wind_direction() const { return wind_direction; }
 	void set_roughness_length(float p_z0);
 	float get_roughness_length() const { return roughness_length; }
+	float get_roughness_now() const { return cur_roughness; }
+	void set_snow_roughness_enabled(bool p_enabled) { snow_roughness_enabled = p_enabled; }
+	bool is_snow_roughness_enabled() const { return snow_roughness_enabled; }
+	static float snow_roughness(float p_ground_z0, float p_snow_depth);
 	void set_gust_intensity(float p_scale);
 	float get_gust_intensity() const { return gust_intensity; }
 	void set_cloud_cover(float p_cover);
@@ -926,12 +972,15 @@ public:
 	float get_surface_temperature_at(Vector3 p_position) const;
 	// Parton and Logan's (1981) day: 0 at the minimum just after sunrise, 1 at the afternoon peak.
 	static float diurnal_shape(float p_solar_hour, float p_day_length);
-	// Evaporation from a wet surface (mm/h), Penman's (1948) combination of the sun's net radiation (W/m2)
-	// and the air's drying power.
-	static float penman_evaporation(float p_net_radiation, float p_wind_2m, float p_celsius, float p_humidity);
+	// Evaporation from a wet surface (mm/h), Penman-Monteith (FAO-56 eq. 3) with no surface resistance, the
+	// ground heat FAO-56's hourly share of the net radiation (W/m2); signed (< 0: dew).
+	// Net radiation (W/m2) on open ground of an albedo at a point, for the WorldWeather contract.
+	static float penman_evaporation(float p_net_radiation, float p_wind_2m, float p_celsius, float p_humidity, float p_roughness = 0.03f);
+	float get_net_radiation_at(Vector3 p_position, float p_albedo = 0.23f) const;
 	// Share of precipitation that falls as rain at an air temperature and relative humidity (0..1), the
 	// complement of the snowfall fraction of Jennings et al. (2018).
 	static float rain_fraction(float p_celsius, float p_humidity);
+	static float depression_storage(float p_slope);
 	void set_humidity(float p_humidity);
 	float get_humidity() const { return humidity; }
 	// Background aerosol haze (docs/ideas/weather.md, "Godrays"): what lets the sun's shafts show.
@@ -1128,8 +1177,20 @@ public:
 	// Run the weather forward by p_seconds of weather time at once (wetting, drying, storms).
 	void advance(float p_seconds);
 
-	int add_storm(Vector2 p_position, float p_radius, float p_rain_rate, float p_outflow, float p_lifetime);
+	// A passing shower (add_shower): one convective rain cell under a cumulus congestus, no anvil and no downburst.
+	// Radar-tracked convective cells: rain above 1 mm/h over an effective radius of 2 to 4 km (Moseley et al. 2019's
+	// tracks; the rain rate falling off from the core, von Hardenberg et al. 2003); a cell is counted from 40 dBZ,
+	// about 12 mm/h by Z = 300 R^1.4 (Goudenhoofdt and Delobbe 2013), and a single cell lives 25 min on average
+	// (their simple tracks). The Gaussian core's 1/e radius of 1300 m puts the 1 mm/h edge 2 km out.
+	static constexpr float SHOWER_RADIUS = 1300.0f; // m
+	static constexpr float SHOWER_RAIN = 12.0f; // mm/h, peak
+	static constexpr float SHOWER_LIFETIME = 1500.0f; // s
+	static constexpr float SHOWER_TYPE = 0.8f; // cumulus congestus: the tallest type short of a cumulonimbus
+	int add_storm(Vector2 p_position, float p_radius, float p_rain_rate, float p_outflow, float p_lifetime, float p_age = 0.0f);
 	void remove_storm(int p_id);
+	void set_storm_age(int p_id, float p_seconds);
+	int add_shower(Vector2 p_position, float p_radius = SHOWER_RADIUS, float p_rain_rate = SHOWER_RAIN, float p_lifetime = SHOWER_LIFETIME, float p_age = 0.0f);
+	float get_storm_age(int p_id) const;
 	void clear_storms();
 	int get_storm_count() const { return storms.size(); }
 	int add_vortex(const Vector3 &p_position, float p_radius, float p_swirl, float p_updraft, float p_spin = 1.0f);
@@ -1170,6 +1231,9 @@ public:
 	float get_smoke_optical_depth_at(Vector3 p_position) const; // at 550 nm
 	// The direct sun's transmittance through the smoke layer (RGB) at a point, for a sun along p_to_sun.
 	Vector3 get_smoke_transmittance(Vector3 p_position, Vector3 p_to_sun) const;
+	// The direct sun's transmittance through the aerosol haze (aerosol_haze, grey) from a height (p_position.y) up
+	// toward p_to_sun: the column above by the air mass of an exponential layer, as the sky's air takes it.
+	float get_aerosol_transmittance(Vector3 p_position, Vector3 p_to_sun) const;
 	void add_smoke(Vector3 p_position, float p_kg);
 	void clear_smoke();
 	void set_fire_clouds(bool p_enabled) { fire_clouds = p_enabled; }
@@ -1238,6 +1302,9 @@ public:
 	float get_base_wind_speed() const { return cur_wind_speed; }
 	float get_rain_at(Vector3 p_position) const; // mm/h
 	float get_cloud_cover_at(Vector3 p_position) const;
+	void set_editor_preview(bool p_enable);
+	bool is_editor_preview() const { return editor_preview; }
+	Vector2 find_sun_behind_cloud(Vector3 p_eye, Vector3 p_view_dir, Vector2 p_heading_range_deg, Vector2 p_elevation_range_deg) const;
 	// The high layer's cover (0..1) over a point: its patches and the storms' anvil shields.
 	float get_high_cloud_cover_at(Vector3 p_position) const;
 	float get_mid_cloud_cover_at(Vector3 p_position) const;
@@ -1394,6 +1461,7 @@ public:
 	float contract_wave_cloud_density_at(const Vector3 &p_position) const override { return get_wave_cloud_density_at(p_position); }
 	float contract_water_temperature() const override { return get_water_temperature(); }
 	float contract_surface_temperature_at(const Vector3 &p_position) const override { return get_surface_temperature_at(p_position); }
+	float contract_net_radiation_at(const Vector3 &p_position, float p_albedo) const override { return get_net_radiation_at(p_position, p_albedo); }
 	float contract_ground_height_at(const Vector3 &p_position) const override {
 		const float g = get_terrain_ground_at(p_position);
 		return Math::is_finite(g) ? g : ground_height;
@@ -1512,6 +1580,8 @@ public:
 	float get_ground_mist_density() const { return ground_mist_density; }
 	void set_ground_mist_depth(float p_depth) { ground_mist_depth = MAX(p_depth, 0.0f); }
 	float get_ground_mist_depth() const { return ground_mist_depth; }
+	void set_ground_mist_pixel_distance(float p_distance) { ground_mist_pixel_distance = MAX(p_distance, 0.0f); }
+	float get_ground_mist_pixel_distance() const { return ground_mist_pixel_distance; }
 	void set_ground_mist_override(float p_amount) { ground_mist_override = MIN(p_amount, 1.0f); }
 	float get_ground_mist_override() const { return ground_mist_override; }
 	float get_ground_mist_amount() const { return _ground_mist_effective_amount(); }

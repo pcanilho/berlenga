@@ -198,7 +198,7 @@ vec4 water_raster_reflect_ex(vec3 p_albedo, float p_alpha, vec3 p_normal, vec3 p
 			r.y = max(r.y, 0.01);
 			r = normalize(r);
 			vec2 pc = vec2(atan(r.x, -r.z) + PI, acos(clamp(r.y, -1.0, 1.0))) / vec2(2.0 * PI, PI);
-			add += w_k * f_k * textureLod(raster_sky_panorama, pc, 0.0).rgb * raster_sky_energy;
+			add += w_k * f_k * max(textureLod(raster_sky_panorama, pc, 0.0).rgb, vec3(0.0)) * raster_sky_energy; // (a black sky bakes to tiny negatives)
 		}
 	}
 	f_eff = f_eff / max(wsum, 1e-6) * p_surface;
@@ -443,10 +443,13 @@ vec3 water_lamp_bed(vec3 p_bed, float p_level, vec3 p_st, vec3 p_amb) {
 // r_seen is the bed's share of the result, r_bed the point seen there and r_sun_share the part of the bed's light
 // that came from the sun (the rest from the sky), for caustics; r_amb the factor the sun and sky's way in and down
 // put on the bed's light (water_lamp_bed).
+// p_exposure (here and in the screen reflections): the fragment's EXPOSURE. The screen holds the scene already
+// scaled by the camera's exposure, and EMISSION is scaled by it again: re-emitted as it was, the bed and the mirrored
+// banks were scaled twice, 136,000 times too bright under a night's exposure (pure white rivers).
 vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec3 v, vec3 n, vec2 uv, float z_bed,
 		vec3 p_ab, vec3 p_sc, float p_g, vec3 p_sun_dir, vec3 p_sun_irr, vec3 p_sky, float p_jitter, mat4 proj,
 		mat4 view, mat4 inv_proj, mat4 inv_view, bool p_march, out vec3 r_seen, out vec3 r_bed, out float r_sun_share,
-		out vec3 r_amb) {
+		out vec3 r_amb, float p_exposure) {
 	vec3 t = refract(v, n, 1.0 / 1.333);
 	if (dot(t, t) < 1e-6) {
 		t = v;
@@ -604,7 +607,7 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 	float w_sun = dot(p_sun_irr, vec3(1.0 / 3.0)) * mu / PI;
 	float w_sky = dot(p_sky, vec3(1.0 / 3.0));
 	vec3 down = w_sun + w_sky > 0.0 ? (w_sun * exp(-st * z_b / mu) + w_sky * exp(-st * 1.2 * z_b)) / (w_sun + w_sky) : exp(-st * z_b);
-	vec3 scr = texture(p_screen, uv_r).rgb;
+	vec3 scr = texture(p_screen, uv_r).rgb * p_exposure;
 	// The screen shows the bed lit as if in air. Under the water its light came in through the surface: the sun's
 	// beam less its Fresnel reflection, the sky's diffuse light less the mean Fresnel reflection of a uniform sky
 	// (6.6%: transmittance 0.934 into water of 1.333; Kirk, Light and Photosynthesis in Aquatic Ecosystems, ch. 2),
@@ -701,13 +704,20 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 // water_raster_reflect() does (written for blend_mix); a miss or the screen's edge fades to the dark around.
 // The march alone: whether mirror ray r from p_vtx (view space) meets the screen's depth, the colour there and how
 // much of it to trust (faded at the screen's edge and at the march's range, p_max_d metres).
-bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 r, float p_jitter, float p_max_d, mat4 proj, mat4 inv_proj, out vec3 r_seen, out float r_fade) {
+bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 r, float p_jitter, float p_max_d, mat4 proj, mat4 inv_proj, out vec3 r_seen, out float r_fade, float p_exposure) {
 	r_seen = vec3(0.0);
 	r_fade = 0.0;
 	const int N = 24;
 	float MAX_D = p_max_d;
 	float t_prev = 0.0;
 	float t_hit = -1.0;
+	// Whether the last step was in front of the scene: a step that lands behind it from there crossed a surface,
+	// thin window or not. Testing only a thickness window at each step made the hit depend on where the jittered
+	// step happened to land, so neighbouring pixels flipped between the mirrored beach and the sky (a checker of
+	// bright speckles over a cove without TAA to resolve it). A crossing is bisected below and kept if the
+	// refined point lies on the surface; one that passes behind a foreground edge refines onto the edge's depth
+	// jump and is dropped (McGuire and Mara 2014: hits from a crossing, not a sample, then refined).
+	bool front_prev = true;
 	for (int i = 0; i < N; i++) {
 		float u = (float(i) + p_jitter) / float(N);
 		float t = 0.03 + MAX_D * u * u;
@@ -722,10 +732,12 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 		}
 		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, textureLod(p_depth, uv, 0.0).r, 1.0);
 		float dz = b.z / b.w - q.z; // > 0: the scene there is nearer the eye than the ray
-		if (dz > 0.0 && dz < 0.15 + 0.12 * (t - t_prev) / max(-r.z, 0.1) + 0.05 * t) {
+		float thick = 0.15 + 0.12 * (t - t_prev) / max(-r.z, 0.1) + 0.05 * t;
+		if (dz > 0.0 && (dz < thick || front_prev)) {
 			t_hit = t;
 			break;
 		}
+		front_prev = dz <= 0.0;
 		t_prev = t;
 	}
 	if (t_hit < 0.0) {
@@ -733,7 +745,7 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 	}
 	float lo = t_prev;
 	float hi = t_hit;
-	for (int k = 0; k < 5; k++) {
+	for (int k = 0; k < 6; k++) {
 		float m = 0.5 * (lo + hi);
 		vec4 c = proj * vec4(p_vtx + r * m, 1.0);
 		vec2 uv = c.xy / c.w * 0.5 + 0.5;
@@ -744,15 +756,27 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 			lo = m;
 		}
 	}
+	{
+		// The refined crossing must lie on the surface (within a thickness of a sixty-fourth of the stretch): at a
+		// foreground edge the ray stays behind a depth jump however far it is refined.
+		vec3 q = p_vtx + r * hi;
+		vec4 c = proj * vec4(q, 1.0);
+		vec2 uv = c.xy / c.w * 0.5 + 0.5;
+		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, textureLod(p_depth, uv, 0.0).r, 1.0);
+		float dz = b.z / b.w - q.z;
+		if (dz > 0.15 + 0.12 * (t_hit - t_prev) / max(-r.z, 0.1) + 0.05 * hi) {
+			return false;
+		}
+	}
 	vec4 c = proj * vec4(p_vtx + r * hi, 1.0);
 	vec2 huv = c.xy / c.w * 0.5 + 0.5;
 	vec2 e = min(huv, 1.0 - huv);
 	r_fade = smoothstep(0.0, 0.06, min(e.x, e.y)) * (1.0 - smoothstep(0.7 * MAX_D, MAX_D, hi));
-	r_seen = textureLod(p_screen, huv, 0.0).rgb;
+	r_seen = textureLod(p_screen, huv, 0.0).rgb * p_exposure;
 	return true;
 }
 
-vec4 water_screen_reflect(sampler2D p_screen, sampler2D p_depth, vec4 p_refl, vec3 p_n, vec3 p_vtx, vec2 p_uv, float p_surface, float p_jitter, mat4 proj, mat4 inv_proj) {
+vec4 water_screen_reflect(sampler2D p_screen, sampler2D p_depth, vec4 p_refl, vec3 p_n, vec3 p_vtx, vec2 p_uv, float p_surface, float p_jitter, mat4 proj, mat4 inv_proj, float p_exposure) {
 	vec3 v = normalize(p_vtx);
 	vec3 n = dot(p_n, v) > 0.0 ? normalize(p_n - 2.0 * dot(p_n, v) * v) : p_n;
 	vec3 r = reflect(v, n);
@@ -767,7 +791,7 @@ vec4 water_screen_reflect(sampler2D p_screen, sampler2D p_depth, vec4 p_refl, ve
 	}
 	vec3 seen;
 	float fade;
-	if (!water_screen_march(p_screen, p_depth, p_vtx, r, p_jitter, 24.0, proj, inv_proj, seen, fade)) {
+	if (!water_screen_march(p_screen, p_depth, p_vtx, r, p_jitter, 24.0, proj, inv_proj, seen, fade, p_exposure)) {
 		vec3 dark = p_refl.rgb * p_refl.a * (1.0 - f);
 		float a_d = 1.0 - (1.0 - p_refl.a) * (1.0 - f);
 		return vec4(dark / max(a_d, 1e-4), a_d);
@@ -782,7 +806,7 @@ vec4 water_screen_reflect(sampler2D p_screen, sampler2D p_depth, vec4 p_refl, ve
 // banks stand (a blue-grey sheen over brown flood water at grazing views, where the path tracer mirrors the
 // banks). Screen-space reflections over the environment as their fallback, as engines layer them (Frostbite,
 // Unreal: SSR, then probes and sky).
-vec4 water_screen_over_sky(sampler2D p_screen, sampler2D p_depth, vec4 p_refl, vec3 p_sky, float p_f, vec3 p_n, vec3 p_vtx, float p_jitter, float p_max_d, mat4 proj, mat4 inv_proj) {
+vec4 water_screen_over_sky(sampler2D p_screen, sampler2D p_depth, vec4 p_refl, vec3 p_sky, float p_f, vec3 p_n, vec3 p_vtx, float p_jitter, float p_max_d, mat4 proj, mat4 inv_proj, float p_exposure) {
 	if (p_f <= 0.0) {
 		return p_refl;
 	}
@@ -791,7 +815,7 @@ vec4 water_screen_over_sky(sampler2D p_screen, sampler2D p_depth, vec4 p_refl, v
 	vec3 r = reflect(v, n);
 	vec3 seen;
 	float fade;
-	if (!water_screen_march(p_screen, p_depth, p_vtx, r, p_jitter, p_max_d, proj, inv_proj, seen, fade)) {
+	if (!water_screen_march(p_screen, p_depth, p_vtx, r, p_jitter, p_max_d, proj, inv_proj, seen, fade, p_exposure)) {
 		return p_refl;
 	}
 	vec3 pre = p_refl.rgb * p_refl.a + (seen * p_f - p_sky) * fade;
@@ -801,13 +825,13 @@ vec4 water_screen_over_sky(sampler2D p_screen, sampler2D p_depth, vec4 p_refl, v
 
 vec3 water_clear_through(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec3 v, vec3 n, vec2 uv, float z_bed,
 		vec3 p_ab, vec3 p_sc, float p_g, vec3 p_sun_dir, vec3 p_sun_irr, vec3 p_sky, float p_jitter, mat4 proj,
-		mat4 view, mat4 inv_proj, mat4 inv_view) {
+		mat4 view, mat4 inv_proj, mat4 inv_view, float p_exposure) {
 	vec3 seen;
 	vec3 bed;
 	float share;
 	vec3 amb;
 	return water_clear_through_ex(p_screen, p_depth, p_s, v, n, uv, z_bed, p_ab, p_sc, p_g, p_sun_dir, p_sun_irr, p_sky,
-			p_jitter, proj, view, inv_proj, inv_view, true, seen, bed, share, amb);
+			p_jitter, proj, view, inv_proj, inv_view, true, seen, bed, share, amb, p_exposure);
 }
 #endif
 )";
@@ -856,6 +880,7 @@ class WaterRasterReflections {
 	int sun_search = 0;
 	RID sky_baked;
 	int sky_rebake = 0;
+	int sky_black_reads = 0; // readbacks in a row that came back black
 	Ref<WaterSkyReadback> sky_readback;
 	Ref<ImageTexture> sky_texture;
 	float sky_energy = 0.0f;
@@ -868,4 +893,9 @@ public:
 	// The first visible directional light (not sky-only), looked up again now and then.
 	DirectionalLight3D *find_sun(Node3D *p_node);
 	void update(Node3D *p_node, const Ref<ShaderMaterial> &p_material, bool p_enabled, const Camera3D *p_camera = nullptr);
+	// The sky's radiance from above (PhysXWaterSurface3D's water light), last read back by any water node: a new
+	// node takes it until its own readback lands.
+	static bool get_shared_sky_radiance(Color &r_radiance);
+	static void set_shared_sky_radiance(const Color &p_radiance);
+	static void free_shared();
 };

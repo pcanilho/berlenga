@@ -197,3 +197,14 @@ retire once fires report through WorldFire burn_changed / burn_age_at.
 
 Next on the tree side: a leaf normal map from the scans (leaves carry no tangents yet), leaflet cards for the
 compound leaves, more species as CC0 leaf scans appear.
+
+## Stone scans per rock type (2 Dec)
+
+The far sea view's granite corestones read as pale, smooth stand-ins. They had the [stone_variant] scan, Rock Surface,
+which half of all stones draw, and it is nearly flat: 9 to 12% luminance variation (std over mean, linear) at the mips
+seen past about 10 m, against 19 to 27% for Rock Boulder Dry (measured on the 2K albedos at 256 and 32 px). Past a
+pixel a scan rightly averages out, so a scan with little structure above a few centimetres shows nothing there.
+RockField3D.load_scan_set now also reads [stone_<type>] and [stone_variant_<type>] (granite, limestone, sandstone,
+basalt, slate); a type without its own keeps the shared pair. Granite's second scan is Poly Haven's Tiger Rock (Dario
+Barresi, CC0, 2.55 m), a weathered granite face: 24% at 32 px, 44% at 256 px. Rock Surface stays the terrain's
+rock_variant overlay. Other rock types: no scan of their own yet (document and skip until a scan of the rock is found).

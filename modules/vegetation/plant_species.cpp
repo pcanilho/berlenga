@@ -17,7 +17,9 @@
 /**************************************************************************/
 
 #include "plant_species.h"
+#include "species_mix.h"
 
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 
 #include "modules/terrain_deform/terrain_data_map_3d.h"
@@ -66,6 +68,8 @@ PlantSpecies::PlantSpecies() {
 	ranges[RULE_HIGH_WATER] = Vector2(-10000.0f, 10000.0f);
 	ranges[RULE_FLOOD_AGE] = Vector2(0.0f, 10000.0f);
 	ranges[RULE_BANK_EDGE] = Vector2(-10000.0f, 10000.0f);
+	ranges[RULE_WATER_TABLE] = Vector2(-10000.0f, 10000.0f);
+	ranges[RULE_WATER_FLOW] = Vector2(0.0f, 10000.0f);
 }
 
 bool PlantSpecies::uses_forest_edge() const {
@@ -799,6 +803,10 @@ void PlantSpecies::_bind_methods() {
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "flood_age_fade", PROPERTY_HINT_RANGE, "0,5,0.01,suffix:yr"), "set_rule_fade", "get_rule_fade", RULE_FLOOD_AGE);
 	ADD_PROPERTYI(PropertyInfo(Variant::VECTOR2, "bank_edge_range", PROPERTY_HINT_NONE, "suffix:m"), "set_rule_range", "get_rule_range", RULE_BANK_EDGE);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "bank_edge_fade", PROPERTY_HINT_RANGE, "0,2,0.01,suffix:m"), "set_rule_fade", "get_rule_fade", RULE_BANK_EDGE);
+	ADD_PROPERTYI(PropertyInfo(Variant::VECTOR2, "water_table_range", PROPERTY_HINT_NONE, "suffix:m"), "set_rule_range", "get_rule_range", RULE_WATER_TABLE);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "water_table_fade", PROPERTY_HINT_RANGE, "0,2,0.01,suffix:m"), "set_rule_fade", "get_rule_fade", RULE_WATER_TABLE);
+	ADD_PROPERTYI(PropertyInfo(Variant::VECTOR2, "water_flow_range", PROPERTY_HINT_NONE, "suffix:m/s"), "set_rule_range", "get_rule_range", RULE_WATER_FLOW);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "water_flow_fade", PROPERTY_HINT_RANGE, "0,2,0.01,suffix:m/s"), "set_rule_fade", "get_rule_fade", RULE_WATER_FLOW);
 
 	BIND_ENUM_CONSTANT(RULE_SLOPE);
 	BIND_ENUM_CONSTANT(RULE_HEIGHT);
@@ -838,6 +846,8 @@ void PlantSpecies::_bind_methods() {
 	BIND_ENUM_CONSTANT(RULE_HIGH_WATER);
 	BIND_ENUM_CONSTANT(RULE_FLOOD_AGE);
 	BIND_ENUM_CONSTANT(RULE_BANK_EDGE);
+	BIND_ENUM_CONSTANT(RULE_WATER_TABLE);
+	BIND_ENUM_CONSTANT(RULE_WATER_FLOW);
 	BIND_ENUM_CONSTANT(RULE_MAX);
 	BIND_ENUM_CONSTANT(DEADWOOD_AVOID);
 	BIND_ENUM_CONSTANT(DEADWOOD_ON);
@@ -850,8 +860,44 @@ void Biome::set_species(const TypedArray<PlantSpecies> &p_species) {
 	emit_changed();
 }
 
+TypedArray<PlantSpecies> Biome::get_species() const {
+	if (mixed.is_empty()) {
+		return species;
+	}
+	TypedArray<PlantSpecies> out = species.duplicate();
+	out.append_array(mixed);
+	return out;
+}
+
+void Biome::set_mix(const Ref<Resource> &p_mix) {
+	ERR_FAIL_COND_MSG(p_mix.is_valid() && !Object::cast_to<SpeciesMix>(p_mix.ptr()), "Biome.mix takes a SpeciesMix.");
+	if (mix == p_mix) {
+		return;
+	}
+	const Callable cb = callable_mp(this, &Biome::_on_mix_changed);
+	if (mix.is_valid() && mix->is_connected(CoreStringName(changed), cb)) {
+		mix->disconnect(CoreStringName(changed), cb);
+	}
+	mix = p_mix;
+	if (mix.is_valid()) {
+		mix->connect(CoreStringName(changed), cb);
+	}
+	_on_mix_changed();
+}
+
+// The mix's entries or seed changed: apply it again and tell the fields (VegetationField3D places its plants again).
+void Biome::_on_mix_changed() {
+	SpeciesMix *m = Object::cast_to<SpeciesMix>(mix.ptr());
+	mixed = m ? m->apply() : TypedArray<PlantSpecies>();
+	emit_changed();
+}
+
 void Biome::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_species", "species"), &Biome::set_species);
 	ClassDB::bind_method(D_METHOD("get_species"), &Biome::get_species);
-	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "species", PROPERTY_HINT_ARRAY_TYPE, MAKE_RESOURCE_TYPE_HINT("PlantSpecies")), "set_species", "get_species");
+	ClassDB::bind_method(D_METHOD("get_listed_species"), &Biome::get_listed_species);
+	ClassDB::bind_method(D_METHOD("set_mix", "mix"), &Biome::set_mix);
+	ClassDB::bind_method(D_METHOD("get_mix"), &Biome::get_mix);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "species", PROPERTY_HINT_ARRAY_TYPE, MAKE_RESOURCE_TYPE_HINT("PlantSpecies")), "set_species", "get_listed_species");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "mix", PROPERTY_HINT_RESOURCE_TYPE, "SpeciesMix"), "set_mix", "get_mix");
 }

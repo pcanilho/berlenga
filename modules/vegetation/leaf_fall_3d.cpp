@@ -474,6 +474,15 @@ void LeafFall3D::_step(float p_delta) {
 		if (auto_timer <= 0.0f) {
 			auto_timer = 2.0f;
 			_refresh_auto_crowns(wm, cam);
+			// The fields stream their crowns in after the first frames: look again soon till some are found, so
+			// the leaves start tearing as soon as the groves stand (not 2 s later).
+			bool any = false;
+			for (const Crown &c : crowns) {
+				any = any || c.automatic;
+			}
+			if (!any) {
+				auto_timer = 0.25f;
+			}
 		}
 	}
 

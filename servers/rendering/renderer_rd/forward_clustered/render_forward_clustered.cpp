@@ -511,8 +511,16 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		pipeline_specialization.multimesh_has_color = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
 		pipeline_specialization.multimesh_has_custom_data = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
 		pipeline_specialization.material_feedback = p_params->use_material_feedback && surf->material->material_feedback_rid.is_valid();
-		// Out of the camera cut-out's reach (_fill_render_list): its discard compiles out, early depth tests stay.
-		pipeline_specialization.camera_cutout_off = shader->has_camera_cutout && !surf->owner->in_camera_cutout;
+		// Out of the camera cut-out's reach (_fill_render_list): its discard compiles out, early depth tests stay. Shadow
+		// passes never cut (every camera_cutout_discard() call is guarded by !IN_SHADOW_PASS), so they always take the
+		// cut-free variant: one shadow pipeline per material instead of two (in_camera_cutout is only refreshed for the
+		// camera's list, so a shadow caster out of view kept its default and split the shadow pass in two). On a CPU
+		// device (no ubershaders) each such pipeline cost a large material 7-75 s and ~80 MB at its first draw.
+		if constexpr (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP) {
+			pipeline_specialization.camera_cutout_off = shader->has_camera_cutout;
+		} else {
+			pipeline_specialization.camera_cutout_off = shader->has_camera_cutout && !surf->owner->in_camera_cutout;
+		}
 
 		if constexpr (p_pass_mode == PASS_MODE_COLOR) {
 			pipeline_specialization.use_light_soft_shadows = element_info.uses_softshadow;
@@ -2884,6 +2892,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		blank_clear_color.push_back(Color(0.0, 0.0, 0.0));
 		RD::get_singleton()->draw_list_begin(rb_data->get_specular_only_fb(), RD::DRAW_CLEAR_ALL, blank_clear_color);
 		RD::get_singleton()->draw_list_end();
+	}
+
+	if (!use_msaa && !is_reflection_probe && rb.is_valid() && rb->has_internal_texture() && rb->get_view_count() == 1 && rb->get_base_data_format() == RD::DATA_FORMAT_R16G16B16A16_SFLOAT) {
+		// Fog volumes marched per pixel near the camera (FogVolume.pixel_distance), over the opaque scene and the sky,
+		// before the screen copy so refraction sees them.
+		Ref<RendererRD::Fog::VolumetricFog> pixel_fog = RendererRD::Fog::get_active(rb.ptr(), p_render_data->environment);
+		if (pixel_fog.is_valid() && !pixel_fog->pixel_volumes.is_empty()) {
+			RendererRD::Fog::get_singleton()->volumetric_fog_pixel_pass(pixel_fog, rb->get_internal_texture(), rb->get_depth_texture(), rb->get_internal_size());
+		}
 	}
 
 	if (rb_data.is_valid() && using_upscaling) {

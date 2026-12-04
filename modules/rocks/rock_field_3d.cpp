@@ -22,6 +22,7 @@
 #include "modules/terrain_deform/terrain_generator_3d.h"
 #include "modules/terrain_deform/world_cache.h"
 #include "modules/weather/weather_map_3d.h"
+#include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_contracts.h"
 #include "modules/world/world_walker_steps.h"
 
@@ -135,6 +136,8 @@ constexpr int RF_DETAIL_BIN = 8;
 // A coarse stone's bin for an old surface: the same shapes as bin 0, weathered and lichened as a stone lying for
 // millennia (block fields' blocks, relict since the last cold stage: Ballantyne 2018; Rea et al. 1996).
 constexpr int RF_OLD_BIN = 4;
+// The physics layer a loosed block's socket is on (layer 30): the block collides with nothing else while it is seated.
+constexpr uint32_t RF_SOCKET_LAYER = 1u << 29;
 // Detail grains off screen that look smaller than this many degrees stay out of the path tracer (multimesh_set_rt_offscreen_cull).
 constexpr float RF_DETAIL_RT_CULL_DEG = 0.5f;
 // Triangles a ground detail stone is drawn with per class: a 1 cm grain a few pixels tall needs no more. (A MultiMesh
@@ -392,7 +395,8 @@ static float rf_block_stripe(float p_x, float p_z, const Vector3 &p_fall, float 
 // The cliff kit's boxes (docs/ideas/rocks.md, "Cliff kit recess contract"): fixed by the world (hashes of world
 // positions, no cell's random state), so the pillars a cell lays and the recess a mesh worker reads agree.
 static const float RF_KIT_SQUARE = 8.0f;
-static const uint32_t RF_KIT_VERSION = 1; // the kit's rules: bump with any change to _kit_square (the recess contract and the world cache key)
+static const uint32_t RF_PLACE_VERSION = 2; // the placement rules the obstacle cache keeps (bump with any change; 2: hoodoos need a soft sandstone bed under a cap)
+static const uint32_t RF_KIT_VERSION = 3; // the kit's rules: bump with any change to _kit_square (the recess contract and the world cache key; 3: drops zones stored empty before the terrain had a result)
 static float box_recess_probe(float p_tmean, float p_width) {
 	return p_tmean + 0.15f - CLAMP(0.35f * p_width, 0.5f, 1.1f); // the step back's plane (its least front)
 }
@@ -620,6 +624,48 @@ Vector3 RockField3D::_detail_center() const {
 		return cam->get_global_position();
 	}
 	return _target_position();
+}
+
+// The default viewer the cells stream round (docs/ideas/world-links.md, "Streaming sources"): the follow target, else
+// the view camera. StreamingSource3D nodes with SYSTEM_ROCKS add to it.
+const Node3D *RockField3D::_default_viewer() const {
+	if (!follow_target_path.is_empty()) {
+		if (const Node3D *n = Object::cast_to<Node3D>(get_node_or_null(follow_target_path))) {
+			return n;
+		}
+	}
+	return WorldContracts::get_view_camera(this);
+}
+
+// Each coarse layer's views at its own radius, and the far tier's at far_radius (the field's stones are in world space).
+void RockField3D::_read_views() {
+	const Node3D *def = _default_viewer();
+	auto read = [&](StreamingViews &r_views, real_t p_range) {
+		r_views.read(StreamingSource3D::SYSTEM_ROCKS, p_range, def);
+		if (r_views.is_empty()) {
+			StreamingView v; // no camera and no target: the field's own position, as before
+			v.from = v.to = get_global_position();
+			v.reach = p_range;
+			r_views.views.push_back(v);
+		}
+	};
+	for (int l = 0; l < LAYER_MAX; l++) {
+		read(stream_views[l], layer_radius[l]);
+	}
+	read(far_views, far_radius);
+}
+
+// Load order of a coarse cell: the best priority among the views that reach it, then metres to that view (so with one
+// viewer the order is the plain nearest-first it always was). INF when none reaches it.
+static real_t rf_view_order(const StreamingViews &p_views, const Rect2 &p_rect) {
+	real_t best = Math::INF;
+	for (const StreamingView &v : p_views.views) {
+		const real_t d = v.distance_xz(p_rect);
+		if (d <= v.reach) {
+			best = MIN(best, real_t(v.priority) * real_t(1e7) + d);
+		}
+	}
+	return best;
 }
 
 real_t RockField3D::_cell_size(Layer p_layer) const {
@@ -2442,12 +2488,35 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						sites.push_back({ c, bare * (0.8f + rng.randf() * 0.3f), 3 });
 					}
 					// Fins: bare sandstone on gentle ground (Arches: under 15 degrees), the joints opened by weathering.
-					static const float fin_rate[RockGenerator::ROCK_MAX] = { 0.0f, 0.1f, 1.0f, 0.0f, 0.0f };
-					if (fin_rate[type] > 0.0f && n.y > 0.95f && bare > 0.5f) {
+					// Both stand out of bedrock: not where sand covers it (a beach, a dune field, a sandy valley floor: the
+					// thin soil there read as bare, and fins 20 m long rose out of a sand flat).
+					const bool sand_cover = gen->get_sand_depth_at(Vector3(c.x, rf_height(gen, c), c.z)) > 0.05;
+					// Sandstone only: fins are jointed sandstone beds weathered along their joints (Entrada and Navajo
+					// sandstones, Arches and Canyonlands; Doelling 1985); limestone weathers by solution to pavement,
+					// karren and pinnacle karst instead, not to free-standing fins.
+					static const float fin_rate[RockGenerator::ROCK_MAX] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+					if (fin_rate[type] > 0.0f && n.y > 0.95f && bare > 0.5f && !sand_cover) {
 						sites.push_back({ c, bare * fin_rate[type] * (0.9f + rng.randf() * 0.3f), 2 });
 					}
-					static const float hoodoo_rate[RockGenerator::ROCK_MAX] = { 0.0f, 0.25f, 1.0f, 0.0f, 0.15f };
-					if (hoodoo_rate[type] > 0.0f && n.y > 0.7f && n.y < 0.94f && bare > 0.5f) {
+					// The pedestal is the soft bed: mudstone, poorly cemented sandstone or tuff; limestone, well-cemented
+					// sandstone and basalt are the caps (Wikipedia, "Hoodoo (geology)"). Of the field's types only sandstone
+					// stands for a weak sedimentary bed; limestone, granite, basalt and slate make no pedestal (an alpine
+					// limestone crest weathers to scree and karst).
+					static const float hoodoo_rate[RockGenerator::ROCK_MAX] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+					// Hoodoos are soft rock (mudstone, siltstone, weakly cemented beds) under a harder cap that shields a
+					// cone of it from erosion (Wikipedia, "Hoodoo (geology)"; Bryce Canyon's lake and floodplain limestones,
+					// mudstones and siltstones, jutting or indenting by their calcium carbonate cement, NPS 2021). Not hard
+					// massive rock: an alpine limestone crest weathers to scree and karst, and hoodoos had lined them. So the
+					// site's bed must be soft (the generator's strata, hardness under 0.5) with a hard bed outcropping just
+					// upslope to make the cap; without strata there is no bedding to read and none stand.
+					bool capped = false;
+					if (gen->is_strata_enabled() && gen->get_rock_hardness(c) < 0.5 && n.y < 0.999f) {
+						const Vector2 upd = -Vector2(n.x, n.z).normalized();
+						for (real_t u = 4.0; u <= 16.0 && !capped; u += 4.0) {
+							capped = gen->get_rock_hardness(c + Vector3(upd.x, 0, upd.y) * u) >= 0.5;
+						}
+					}
+					if (capped && hoodoo_rate[type] > 0.0f && n.y > 0.7f && n.y < 0.94f && bare > 0.5f && !sand_cover) {
 						sites.push_back({ c, bare * hoodoo_rate[type] * (1.0f + rng.randf() * 0.3f), 1 });
 					}
 				}
@@ -2739,6 +2808,15 @@ void RockField3D::_place(Layer p_layer, const Rect2 &p_cell_rect, uint32_t p_see
 						const Vector3 at = s.p + across * off + along * real_t((rng.randf() - 0.5f) * 12.0f);
 						if (gen->get_water_depth(at) > 0.0) {
 							continue;
+						}
+						// Each fin on the bare rock of the site too: a field spreads 20 to 70 m across its joint set, and
+						// fins off the outcrop stood 20 m tall out of deep soil on the plain beside it.
+						{
+							const float ex = float(gen->get_rock_exposure(at));
+							const float th = 1.0f - Math::smoothstep(0.2f, 0.8f, float(gen->get_soil_depth(at)));
+							if (MAX(ex, th) < 0.5f || gen->get_sand_depth_at(Vector3(at.x, rf_height(gen, at), at.z)) > 0.05 || _type_at(gen, Vector3(at.x, rf_height(gen, at), at.z)) != type) {
+								continue;
+							}
 						}
 						Stone st;
 						st.layer = p_layer;
@@ -3629,6 +3707,7 @@ Ref<ShaderMaterial> RockField3D::_material(RockGenerator::RockType p_type, RockG
 		return *m;
 	}
 	Ref<ShaderMaterial> m = RockGenerator::get_material(p_type)->duplicate();
+	m->set_meta(SNAME("rock_type"), int(p_type)); // its scans (_apply_ground)
 	m->set_shader_parameter("cliff_match", p_cliff);
 	m->set_shader_parameter("lichen_cover", lichen_cover);
 	m->set_shader_parameter("varnish", varnish_amount);
@@ -4828,6 +4907,8 @@ MultiMeshInstance3D *RockField3D::_add_group_instance(const Ref<MultiMesh> &p_mu
 	MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
 	mmi->set_multimesh(p_multimesh);
 	mmi->set_material_override(_material_for(p_library, p_detail));
+	// (For probes and reports: which shapes this draws, family / rock type / bin.)
+	mmi->set_meta(SNAME("rock_library"), vformat("%s/%s/%d", RockGenerator::get_family_name(key_family(p_library)), RockGenerator::get_rock_type_name(key_type(p_library)), key_bin(p_library)));
 	mmi->set_visibility_range_end(p_visibility);
 	mmi->set_visibility_range_end_margin(p_margin);
 	add_child(mmi, false, INTERNAL_MODE_BACK);
@@ -5956,7 +6037,7 @@ void RockField3D::_coarse_finish(bool p_wait, real_t p_budget_msec) {
 					start.push_back(k);
 				}
 			}
-		} else if (_layer_on(layer) && !cells.has(kv.key) && c.distance_to(Vector2(tp.x, tp.z)) <= layer_radius[layer] + cs * 1.5f) {
+		} else if (_layer_on(layer) && !cells.has(kv.key) && (stream_views[layer].is_empty() ? c.distance_to(Vector2(tp.x, tp.z)) - layer_radius[layer] : stream_views[layer].margin_xz(c)) <= cs * 1.5f) {
 			_apply_holes(job->holes);
 			_coarse_commit(kv.key, job->stones, job->groups);
 		}
@@ -6464,7 +6545,9 @@ void RockField3D::_update_thinning(const Vector3 &p_target) {
 		if (far_thinning && layer != LAYER_TOR && layer != LAYER_COAST && layer != LAYER_LANDFORM) {
 			const real_t cs = _cell_size(layer);
 			const real_t r = layer_radius[layer];
-			const real_t d = Vector2((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs).distance_to(Vector2(p_target.x, p_target.z));
+			// How far out of the nearest view it lies, as a distance at the layer's own radius (one viewer: the plain
+			// distance to it).
+			const real_t d = stream_views[layer].is_empty() ? Vector2((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs).distance_to(Vector2(p_target.x, p_target.z)) : stream_views[layer].margin_xz(Vector2((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs)) + r;
 			if (d > 0.5 * r) {
 				keep = (0.5 * r / d) * (0.5 * r / d) * (1.0 - Math::smoothstep(real_t(0.8 * r), real_t(r + cs), real_t(d)));
 				keep = Math::ceil(keep * 8.0) / 8.0;
@@ -6791,6 +6874,7 @@ void RockField3D::_far_cancel() {
 
 void RockField3D::build_far() {
 	far_last_cells = -1;
+	_read_views();
 	_update_far_cover(_target_position(), true);
 	far_fill = true; // (no streaming: the cells inside the radius that are not built get their big stones too)
 	_update_far(_target_position(), true);
@@ -6865,10 +6949,20 @@ void RockField3D::_update_far(const Vector3 &p_target, bool p_all) {
 		}
 		return;
 	}
-	if (!p_all && int(cells.size()) == far_last_cells && Vector2(p_target.x, p_target.z).distance_to(Vector2(far_last_target.x, far_last_target.z)) < 8.0) {
+	// The views' middle and count stand for where they all are: placed again once one has moved 8 m (a source added or
+	// gone changes the count).
+	Vector3 vmid;
+	for (const StreamingView &v : far_views.views) {
+		vmid += v.from + v.to;
+	}
+	if (far_views.is_empty()) {
+		vmid = p_target;
+	}
+	if (!p_all && int(cells.size()) == far_last_cells && int(far_views.views.size()) == far_last_views && Vector2(vmid.x, vmid.z).distance_to(Vector2(far_last_target.x, far_last_target.z)) < 8.0) {
 		return;
 	}
-	far_last_target = p_target;
+	far_last_target = vmid;
+	far_last_views = int(far_views.views.size());
 	far_last_cells = int(cells.size());
 	struct Want {
 		Vector3i key;
@@ -6878,24 +6972,34 @@ void RockField3D::_update_far(const Vector3 &p_target, bool p_all) {
 	};
 	LocalVector<Want> want;
 	HashSet<Vector3i> keep;
-	const Vector2 t2(p_target.x, p_target.z);
-	auto nearest_to = [&](const Rect2 &p_r) {
-		return Vector2(CLAMP(t2.x, p_r.position.x, p_r.get_end().x), CLAMP(t2.y, p_r.position.y, p_r.get_end().y)).distance_to(t2);
-	};
+	// Round every view (docs/ideas/world-links.md, "Streaming sources"): the blocks within far_radius of one, less the
+	// cells a near view keeps.
+	if (far_views.is_empty()) {
+		StreamingView v;
+		v.from = v.to = p_target;
+		v.reach = far_radius;
+		far_views.views.push_back(v);
+	}
+	Rect2 span;
+	for (uint32_t i = 0; i < far_views.views.size(); i++) {
+		const StreamingView &v = far_views.views[i];
+		const Rect2 vr = Rect2(Vector2(v.from.x, v.from.z), Vector2()).expand(Vector2(v.to.x, v.to.z)).grow(v.reach);
+		span = i == 0 ? vr : span.merge(vr);
+	}
 	for (int l = 0; l < LAYER_MAX; l++) {
 		if (!_far_layer(l)) {
 			continue;
 		}
 		const real_t cs = _cell_size(Layer(l));
 		const real_t bs = cs * FAR_BLOCK;
-		const real_t r = layer_radius[l];
-		const int bx0 = int(Math::floor((t2.x - far_radius) / bs)), bx1 = int(Math::floor((t2.x + far_radius) / bs));
-		const int bz0 = int(Math::floor((t2.y - far_radius) / bs)), bz1 = int(Math::floor((t2.y + far_radius) / bs));
+		const StreamingViews &near_views = stream_views[l];
+		const int bx0 = int(Math::floor(span.position.x / bs)), bx1 = int(Math::floor(span.get_end().x / bs));
+		const int bz0 = int(Math::floor(span.position.y / bs)), bz1 = int(Math::floor(span.get_end().y / bs));
 		for (int bz = bz0; bz <= bz1; bz++) {
 			for (int bx = bx0; bx <= bx1; bx++) {
 				const Rect2 br(bx * bs, bz * bs, bs, bs);
-				const real_t bd = nearest_to(br);
-				if (bd > far_radius) {
+				const real_t bd = rf_view_order(far_views, br);
+				if (bd == Math::INF) {
 					continue;
 				}
 				Want w;
@@ -6904,9 +7008,9 @@ void RockField3D::_update_far(const Vector3 &p_target, bool p_all) {
 				w.sig = 0xcbf29ce484222325ull;
 				for (int cz = bz * FAR_BLOCK; cz < (bz + 1) * FAR_BLOCK; cz++) {
 					for (int cx = bx * FAR_BLOCK; cx < (bx + 1) * FAR_BLOCK; cx++) {
-						const real_t d = nearest_to(Rect2(cx * cs, cz * cs, cs, cs));
+						const Rect2 crect(cx * cs, cz * cs, cs, cs);
 						const Vector3i ck(l, cx, cz);
-						if (d > far_radius || (d <= r && !far_fill) || cells.has(ck) || coarse_jobs.has(ck)) {
+						if (far_views.margin_xz(crect) > 0.0 || (!far_fill && !near_views.is_empty() && near_views.margin_xz(crect) <= 0.0) || cells.has(ck) || coarse_jobs.has(ck)) {
 							continue; // out of reach, or a near cell's
 						}
 						w.in.push_back(ck);
@@ -6983,17 +7087,18 @@ void RockField3D::_update_streaming(bool p_all) {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	_update_detail_radii();
 	_update_cover(p_all);
-	// Drop cells out of reach (with a cell of slack, so a target on a border does not churn).
+	_read_views();
+	// Drop cells out of reach of every view (with a cell of slack, so a viewer on a border does not churn); the ground
+	// detail round the camera only.
 	const Vector3 dc = _detail_center();
 	LocalVector<Vector3i> drop;
 	for (KeyValue<Vector3i, Cell> &kv : cells) {
 		const Layer layer = Layer(kv.key.x);
 		const real_t cs = _cell_size(layer);
 		const Vector2 c((kv.key.y + 0.5f) * cs, (kv.key.z + 0.5f) * cs);
-		const Vector3 lc = _is_detail(layer) ? dc : tp;
-		const real_t dist = c.distance_to(Vector2(lc.x, lc.z));
-		bool out = !_layer_on(layer) || dist > layer_radius[layer] + cs * 1.5f;
-		if (out && layer == LAYER_DETAIL_PEBBLE && _layer_on(layer) && dist <= detail_tail_radius) {
+		const real_t dist = _is_detail(layer) ? c.distance_to(Vector2(dc.x, dc.z)) - layer_radius[layer] : stream_views[layer].margin_xz(c);
+		bool out = !_layer_on(layer) || dist > cs * 1.5f;
+		if (out && layer == LAYER_DETAIL_PEBBLE && _layer_on(layer) && dist + layer_radius[layer] <= detail_tail_radius) {
 			// Kept until its tail block holds its big stones (no gap while the block is laid again).
 			const Vector3i bk(LAYER_MAX, int(Math::floor(float(kv.key.y) / TAIL_BLOCK)), int(Math::floor(float(kv.key.z) / TAIL_BLOCK)));
 			const Cell *b = tail_cells.getptr(bk);
@@ -7054,20 +7159,45 @@ void RockField3D::_update_streaming(bool p_all) {
 		}
 		const real_t cs = _cell_size(Layer(l));
 		const real_t r = layer_radius[l];
-		const Vector3 lc = _is_detail(l) ? dc : tp;
-		const int x0 = int(Math::floor((lc.x - r) / cs)), x1 = int(Math::floor((lc.x + r) / cs));
-		const int z0 = int(Math::floor((lc.z - r) / cs)), z1 = int(Math::floor((lc.z + r) / cs));
-		for (int z = z0; z <= z1; z++) {
-			for (int x = x0; x <= x1; x++) {
-				const Vector3i key(l, x, z);
-				if (cells.has(key)) {
-					continue;
+		if (_is_detail(l)) {
+			const int x0 = int(Math::floor((dc.x - r) / cs)), x1 = int(Math::floor((dc.x + r) / cs));
+			const int z0 = int(Math::floor((dc.z - r) / cs)), z1 = int(Math::floor((dc.z + r) / cs));
+			for (int z = z0; z <= z1; z++) {
+				for (int x = x0; x <= x1; x++) {
+					const Vector3i key(l, x, z);
+					if (cells.has(key)) {
+						continue;
+					}
+					const Rect2 rect(x * cs, z * cs, cs, cs);
+					const Vector2 nearest(CLAMP(dc.x, rect.position.x, rect.get_end().x), CLAMP(dc.z, rect.position.y, rect.get_end().y));
+					const real_t d = nearest.distance_to(Vector2(dc.x, dc.z));
+					if (d <= r) {
+						want.push_back({ key, d });
+					}
 				}
-				const Rect2 rect(x * cs, z * cs, cs, cs);
-				const Vector2 nearest(CLAMP(lc.x, rect.position.x, rect.get_end().x), CLAMP(lc.z, rect.position.y, rect.get_end().y));
-				const real_t d = nearest.distance_to(Vector2(lc.x, lc.z));
-				if (d <= r) {
-					want.push_back({ key, d });
+			}
+			continue;
+		}
+		// The coarse layers round every view (the camera or target, and each StreamingSource3D with SYSTEM_ROCKS),
+		// the best priority first, then the nearest.
+		HashSet<Vector3i> seen;
+		for (const StreamingView &v : stream_views[l].views) {
+			const real_t vr = v.reach;
+			const real_t ax = MIN(v.from.x, v.to.x) - vr, bx = MAX(v.from.x, v.to.x) + vr;
+			const real_t az = MIN(v.from.z, v.to.z) - vr, bz = MAX(v.from.z, v.to.z) + vr;
+			const int x0 = int(Math::floor(ax / cs)), x1 = int(Math::floor(bx / cs));
+			const int z0 = int(Math::floor(az / cs)), z1 = int(Math::floor(bz / cs));
+			for (int z = z0; z <= z1; z++) {
+				for (int x = x0; x <= x1; x++) {
+					const Vector3i key(l, x, z);
+					if (cells.has(key) || seen.has(key)) {
+						continue;
+					}
+					const real_t o = rf_view_order(stream_views[l], Rect2(x * cs, z * cs, cs, cs));
+					if (o < Math::INF) {
+						seen.insert(key);
+						want.push_back({ key, o });
+					}
 				}
 			}
 		}
@@ -7119,6 +7249,7 @@ void RockField3D::_update_streaming(bool p_all) {
 			unbuilt.push_back(Rect2(w.key.y * cs, w.key.z * cs, cs, cs));
 		}
 	}
+	stream_coarse_wanted = int(unbuilt.size());
 	bool over_budget = false;
 	auto out_of_budget = [&]() {
 		over_budget = over_budget || (!p_all && double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0 > build_budget_msec);
@@ -7773,11 +7904,20 @@ Node *RockField3D::break_stone(const Vector3 &p_position, real_t p_damage, real_
 	return node;
 }
 
+// Why a fall was refused, for benches hunting a spot (RF_FALL_DEBUG=1 prints it).
+static void rf_fall_debug(const String &p_why, const Vector3 &p_at) {
+	static const bool on = OS::get_singleton()->get_environment("RF_FALL_DEBUG") == "1";
+	if (on) {
+		print_line(vformat("RockField3D fall refused at %s: %s", p_at, p_why));
+	}
+}
+
 // Swap stone p_k of p_grp for a PhysXDestructible3D of its pieces (its fracture p_key must be ready). A struck stone
 // keeps its bottom pieces where they sit; a fall comes loose whole, out of the wall, and breaks where it lands.
 Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, bool p_fall) {
 	const Fracture *f = fractures.getptr(p_key);
 	if (!f || f->state != 2) {
+		rf_fall_debug(vformat("fracture not ready (state %d)", f ? int(f->state) : -1), p_grp.xforms[p_k].origin);
 		return nullptr;
 	}
 	Object *obj = ClassDB::instantiate("PhysXDestructible3D");
@@ -7820,10 +7960,12 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	Vector3 root;
 	real_t root_thick = 0.0;
 	Vector3 root_out;
+	PackedInt32Array held; // a ledge's chunks still in the hill (anchored_chunks)
 	if (ledge_fall) {
 		const Library *lib = libraries.getptr(p_grp.library);
 		TerrainGenerator3D *gen = _get_generator();
 		if (!lib || p_grp.variant >= lib->axes.size() || !gen) {
+			rf_fall_debug("ledge without library axes or generator", p_grp.xforms[p_k].origin);
 			node->queue_free();
 			return nullptr;
 		}
@@ -7855,21 +7997,43 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 			}
 		}
 		if (t >= depth * 0.8) {
+			rf_fall_debug("ledge with no bench under it", p_grp.xforms[p_k].origin);
 			node->queue_free();
 			return nullptr; // no bench under it to break off from
 		}
 		// (A slab whose front stands on the bench all along still breaks a fifth of the way in: its joint.)
 		t = CLAMP(t, depth * 0.2, depth * 0.6);
 		root = front - za * t - ya * (root_thick * 0.5);
-		// The part that falls must start out over the face below the lip, not in the ground: its middle in the air.
-		// (A convex body whose middle starts under the collision's one-sided surface falls through it.)
-		// (The drawn ground, heightfield plus the landscape's relief: what the collision follows.)
-		const Vector3 free_mid = front - za * (t * 0.5) - ya * (root_thick * 0.5);
-		// (Clear of the heightfield as well: the collision may follow it without the relief's undercut.)
-		if (MAX(drawn(free_mid), rf_height(gen, free_mid)) > free_mid.y) {
+		// The rock still in the hill stays held by it: every chunk whose middle starts under the ground is anchored
+		// (anchored_chunks), and with it any island it belongs to, so only the parts out in the air fall. Bodies whose
+		// middles start under the one-sided heightfield fall through it: a slab set in a corner of the face, a gully's
+		// side rising across it, had chunks of its falling part 2 to 5 m inside the hill, and they sank 20 to 150 m;
+		// refused instead, every one of the forty biggest slabs on the bench's world was. A slab with no chunk out past
+		// the root in the air has nothing to fall. (Chunk 0 is the whole stone, the parent.)
+		const Array chunk_points = f->asset->call("get_chunk_points");
+		int free_chunks = 0;
+		for (int c = 1; c < chunk_points.size(); c++) {
+			const PackedVector3Array pts = chunk_points[c];
+			if (pts.is_empty()) {
+				continue;
+			}
+			Vector3 mid;
+			for (int i = 0; i < pts.size(); i++) {
+				mid += pts[i];
+			}
+			mid = xf.xform(mid / real_t(pts.size()));
+			if (MAX(drawn(mid), rf_height(gen, mid)) > mid.y) {
+				held.push_back(c);
+			} else if ((mid - root).dot(za) > 0.0f) {
+				free_chunks++;
+			}
+		}
+		if (free_chunks == 0) {
+			rf_fall_debug(vformat("ledge with no chunk out in the air (%d held)", held.size()), p_grp.xforms[p_k].origin);
 			node->queue_free();
 			return nullptr;
 		}
+		node->set("anchored_chunks", held);
 		node->set("dynamic", false);
 		node->set("anchor", 3); // ANCHOR_BACK
 		node->set("kill_y", rf_height(gen, xf.origin) - 400.0);
@@ -7897,22 +8061,77 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 			out = Vector3(-gx, 1, -gz).normalized();
 			node->set("kill_y", rf_height(gen, c) - 400.0);
 		}
-		// Clear of the face plane by its own extent along the normal (the support of its ellipsoid there), not by its
-		// reach: a kit pillar 20 m tall moved out by its length started 12 m off the wall, inside the far side of a
-		// gully or a neighbouring spur, and the solver threw it out of that at 150 m/s.
-		real_t clear = p_grp.reach[p_k];
-		if (const Library *lib = libraries.getptr(p_grp.library)) {
-			if (p_grp.variant < int(lib->axes.size())) {
-				const Vector3 ax = lib->axes[p_grp.variant];
-				real_t sum = 0.0;
-				for (int i = 0; i < 3; i++) {
-					const real_t e = ax[i] * xf.basis.get_column(i).dot(out);
-					sum += e * e;
+		// From its seat (Paulo, 2 Dec: "cut a socket, fall from seat"): the block starts where it lay, and until it has
+		// left the hill it collides only with its socket, the ground round it with the block's own underside cut into it
+		// (the heightfield is one-sided and has no undercut, so a block that starts in it falls through or is thrown
+		// out). Without a mesh to cut the seat from, it is moved out of the face as before.
+		Socket sk;
+		const Library *slib = libraries.getptr(p_grp.library);
+		const bool seated = slib && p_grp.variant < int(slib->meshes.size()) && _socket_build(xf, slib->meshes[p_grp.variant], f->asset->call("get_chunk_hulls"), p_grp.reach[p_k], sk);
+		if (seated) {
+			sk.node = node->get_instance_id();
+			sk.mask = uint32_t(int(node->get("collision_mask")));
+			node->set("collision_mask", int(RF_SOCKET_LAYER));
+			sockets.push_back(sk);
+			_update_process(); // (the sockets are let go on the physics step)
+			// Out of the seat it slides and topples: the contact with the seat's walls pushes no harder than a few metres
+			// a second where a corner starts a hair inside.
+			node->set("max_depenetration_velocity", 2.0);
+		} else {
+			// Clear of the face plane by its own extent along the normal (the support of its ellipsoid there), not by its
+			// reach: a kit pillar 20 m tall moved out by its length started 12 m off the wall, inside the far side of a
+			// gully or a neighbouring spur, and the solver threw it out of that at 150 m/s.
+			real_t clear = p_grp.reach[p_k];
+			if (const Library *lib = libraries.getptr(p_grp.library)) {
+				if (p_grp.variant < int(lib->axes.size())) {
+					const Vector3 ax = lib->axes[p_grp.variant];
+					real_t sum = 0.0;
+					for (int i = 0; i < 3; i++) {
+						const real_t e = ax[i] * xf.basis.get_column(i).dot(out);
+						sum += e * e;
+					}
+					clear = MIN(clear, Math::sqrt(sum));
 				}
-				clear = MIN(clear, Math::sqrt(sum));
+			}
+			xf.origin += out * (clear * 1.05f + 0.05f);
+			// Then out until none of it starts under the ground: the ellipsoid is not the stone, and a 1462 t kit block on
+			// a convex spur started 5 m into the hill. Every chunk's points, not only their middles: with the middles
+			// clear, the ground still stood up into the intact block's hull between its contacts, and when it broke at
+			// the first knock a 247 t piece began with its middle under the one-sided heightfield and fell 10 m through
+			// it. (Chunk 0 is the whole stone, the parent; up to 64 points a chunk.)
+			if (TerrainGenerator3D *gen = _get_generator()) {
+				const WorldGround *wg = WorldContracts::ground();
+				const Array chunk_points = f->asset->call("get_chunk_points");
+				LocalVector<Vector3> mids;
+				for (int c = 1; c < chunk_points.size(); c++) {
+					const PackedVector3Array pts = chunk_points[c];
+					const int stride = MAX(1, pts.size() / 64);
+					for (int i = 0; i < pts.size(); i += stride) {
+						mids.push_back(pts[i]);
+					}
+				}
+				for (int pass = 0; pass < 8; pass++) {
+					real_t deepest = 0.0;
+					for (const Vector3 &m : mids) {
+						const Vector3 q = xf.xform(m);
+						real_t g = rf_height(gen, q);
+						const real_t hf = g;
+						if (wg) {
+							const Vector2 rl = wg->relief_at(Vector3(q.x, g, q.z));
+							if (rl.y > 0.0f && Math::is_finite(rl.x)) {
+								g += rl.x;
+							}
+						}
+						deepest = MAX(deepest, MAX(g, hf) - q.y);
+					}
+					if (deepest <= 0.0) {
+						break;
+					}
+					// Out along the face's normal by the depth over it (a vertical depth d is d * out.y along the normal).
+					xf.origin += out * (deepest * MAX(out.y, real_t(0.2)) + 0.1f);
+				}
 			}
 		}
-		xf.origin += out * (clear * 1.05f + 0.05f);
 		node->set("dynamic", true);
 		node->set("anchor", 2); // ANCHOR_NONE
 		node->set("impact_strength", mass * 3.0);
@@ -7932,6 +8151,32 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	node->set_as_top_level(true);
 	node->set_transform(xf);
 	add_child(node, false, INTERNAL_MODE_BACK);
+	if (ledge_fall) {
+		// The crack through the root: a plane across the slab over the bench's edge, facing out.
+		node->call("apply_plane_cut", Plane(root_out, root));
+		// Something must fall: a piece out past the root with none of the held chunks. (Chunks out in the air bonded to one in the hill
+		// stay with it: a slab in a corner of the face, its outer part joined to the gully's side, does not fall.)
+		bool falls_free = false;
+		const int pieces = node->call("get_piece_count");
+		for (int i = 0; i < pieces && !falls_free; i++) {
+			const PackedInt32Array chunks = node->call("get_piece_chunks", i);
+			bool anchored = false;
+			for (int c : chunks) {
+				if (held.has(c)) {
+					anchored = true;
+					break;
+				}
+			}
+			const Vector3 c = node->call("get_piece_center", i);
+			falls_free = !anchored && !chunks.is_empty() && (c - root).dot(root_out) > 0.0f; // (not the back, held under the bench)
+		}
+		if (!falls_free) {
+			rf_fall_debug("ledge whose pieces are all held", p_grp.xforms[p_k].origin);
+			remove_child(node);
+			memdelete(node);
+			return nullptr;
+		}
+	}
 	breakables.push_back(node->get_instance_id());
 	// Hide the stone and drop its collision.
 	const Transform3D orig = p_grp.xforms[p_k];
@@ -7942,10 +8187,6 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 	}
 	broken_stones.insert(Vector3i((orig.origin * 100.0f).round()));
 	close_dirty = true;
-	if (ledge_fall) {
-		// The crack through the root: a plane across the slab over the bench's edge, facing out.
-		node->call("apply_plane_cut", Plane(root_out, root));
-	}
 	if (p_fall) {
 		falls.push_back(node->get_instance_id());
 		while (int(falls.size()) > rockfall_max) {
@@ -7957,6 +8198,326 @@ Node3D *RockField3D::_spawn_breakable(Group &p_grp, int p_k, uint64_t p_key, boo
 		emit_signal(SNAME("rockfall"), xf.origin, mass);
 	}
 	return node;
+}
+
+// The ground a body meets at p (the heightfield the landscape's collision is built from, with the ground detail's
+// relief over it): how far p lies under it (negative: over it).
+bool RockField3D::_under_ground(const Vector3 &p_point) const {
+	const TerrainGenerator3D *gen = const_cast<RockField3D *>(this)->_get_generator();
+	if (!gen) {
+		return false;
+	}
+	real_t g = rf_height(gen, p_point);
+	const real_t hf = g;
+	if (const WorldGround *wg = WorldContracts::ground()) {
+		const Vector2 rl = wg->relief_at(Vector3(p_point.x, g, p_point.z));
+		if (rl.y > 0.0f && Math::is_finite(rl.x)) {
+			g += rl.x;
+		}
+	}
+	return MAX(g, hf) > p_point.y;
+}
+
+// The socket under a loosed block at its seat: a grid over the block's footprint and a margin round it, each sample the
+// ground, or the block's lowest surface where that lies under the ground (its seat), a couple of centimetres lower so
+// the block does not start pressed into it. One concave shape on a static body on RF_SOCKET_LAYER. False when no part
+// of the block is in the ground (nothing to cut) or there is no ground.
+bool RockField3D::_socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> &p_mesh, const Array &p_hulls, real_t p_reach, Socket &r_socket) {
+	TerrainGenerator3D *gen = _get_generator();
+	if (!gen || p_mesh.is_null() || p_mesh->get_surface_count() == 0 || !is_inside_tree()) {
+		return false;
+	}
+	// The block's underside as it collides: the convex hull of each of its chunks (the shapes its pieces collide
+	// with), not the render mesh, whose hollows the hulls bridge. Cut from the mesh, a seat under a scanned block's
+	// rough underside stood up into its hulls, and the contact pushed the pieces up out of the seat for seconds.
+	LocalVector<Vector3> wv; // world triangles, three corners each
+	for (int c = 0; c < p_hulls.size(); c++) {
+		const PackedVector3Array hp = p_hulls[c];
+		if (hp.size() < 4) {
+			continue;
+		}
+		Vector<Vector3> hv;
+		hv.resize(hp.size());
+		for (int i = 0; i < hp.size(); i++) {
+			hv.write[i] = p_seat.xform(hp[i]);
+		}
+		Geometry3D::MeshData md;
+		if (ConvexHullComputer::convex_hull(hv, md) != OK) {
+			continue;
+		}
+		for (const Geometry3D::MeshData::Face &fc : md.faces) {
+			for (uint32_t k = 2; k < fc.indices.size(); k++) {
+				wv.push_back(md.vertices[fc.indices[0]]);
+				wv.push_back(md.vertices[fc.indices[k - 1]]);
+				wv.push_back(md.vertices[fc.indices[k]]);
+			}
+		}
+	}
+	if (wv.is_empty()) {
+		const Array arr = p_mesh->surface_get_arrays(0);
+		const PackedVector3Array verts = arr[Mesh::ARRAY_VERTEX];
+		const PackedInt32Array idx = arr[Mesh::ARRAY_INDEX];
+		const int n = idx.is_empty() ? verts.size() : idx.size();
+		for (int i = 0; i < n; i++) {
+			wv.push_back(p_seat.xform(verts[idx.is_empty() ? i : idx[i]]));
+		}
+	}
+	if (wv.size() < 3) {
+		return false;
+	}
+	AABB box(wv[0], Vector3());
+	for (const Vector3 &v : wv) {
+		box.expand_to(v);
+	}
+	// The seat is cut along the way out, not as a mould of the underside: a block leaves its seat by sliding down the
+	// face on its base or toppling over its toe (Hoek and Bray 1981, Rock Slope Engineering, kinematic analysis), and a
+	// mould locks it every way but up (on a 71 degree face a 70 t block sat in its mould and broke there). So the
+	// underside is swept down the fall line, the face's steepest descent through the seat, for twice its reach,
+	// past its own length; the seat then opens down the face like the bed of a joint plane.
+	Vector3 slide;
+	{
+		const Vector3 c = p_seat.origin;
+		const real_t gx = (rf_height(gen, c + Vector3(1, 0, 0)) - rf_height(gen, c - Vector3(1, 0, 0))) * 0.5f;
+		const real_t gz = (rf_height(gen, c + Vector3(0, 0, 1)) - rf_height(gen, c - Vector3(0, 0, 1))) * 0.5f;
+		const real_t g = Math::sqrt(gx * gx + gz * gz);
+		if (g > 0.05f) {
+			slide = Vector3(-gx / g, -g, -gz / g).normalized();
+		}
+	}
+	const real_t sweep = slide == Vector3() ? real_t(0.0) : p_reach * 2.0f;
+	box = box.merge(AABB(box.position + slide * sweep, box.size));
+	// A sample every reach / 24 (15 to 50 cm), out to a margin the block crosses in its first moments out of the seat.
+	const real_t step = CLAMP(p_reach / 24.0f, real_t(0.15), real_t(0.5));
+	const real_t margin = MAX(real_t(2.0), p_reach * 0.75f);
+	const Vector2 lo(box.position.x - margin, box.position.z - margin);
+	const int nx = int(Math::ceil((box.size.x + 2.0f * margin) / step)) + 1;
+	const int nz = int(Math::ceil((box.size.z + 2.0f * margin) / step)) + 1;
+	if (nx * nz > 400000) {
+		return false; // (a kit pillar 60 m long: too many samples; it is moved out instead)
+	}
+	// The block's lowest surface over each sample: every triangle over the samples under its plan.
+	LocalVector<float> low;
+	low.resize(nx * nz);
+	for (int i = 0; i < nx * nz; i++) {
+		low[i] = 1e30f;
+	}
+	const int tris = int(wv.size()) / 3;
+	const int moves = sweep > 0.0f ? int(Math::ceil(sweep / step)) : 0;
+	for (int t = 0; t < tris * (moves + 1); t++) {
+		const Vector3 o = slide * (sweep * real_t(t / tris) / real_t(MAX(moves, 1)));
+		const Vector3 a = wv[(t % tris) * 3] + o;
+		const Vector3 b = wv[(t % tris) * 3 + 1] + o;
+		const Vector3 c = wv[(t % tris) * 3 + 2] + o;
+		const real_t det = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+		if (Math::abs(det) < 1e-12) {
+			continue; // seen edge on from above
+		}
+		const int i0 = MAX(0, int(Math::floor((MIN(a.x, MIN(b.x, c.x)) - lo.x) / step))), i1 = MIN(nx - 1, int(Math::ceil((MAX(a.x, MAX(b.x, c.x)) - lo.x) / step)));
+		const int j0 = MAX(0, int(Math::floor((MIN(a.z, MIN(b.z, c.z)) - lo.y) / step))), j1 = MIN(nz - 1, int(Math::ceil((MAX(a.z, MAX(b.z, c.z)) - lo.y) / step)));
+		for (int j = j0; j <= j1; j++) {
+			for (int i = i0; i <= i1; i++) {
+				const real_t x = lo.x + i * step, z = lo.y + j * step;
+				const real_t l1 = ((b.z - c.z) * (x - c.x) + (c.x - b.x) * (z - c.z)) / det;
+				const real_t l2 = ((c.z - a.z) * (x - c.x) + (a.x - c.x) * (z - c.z)) / det;
+				const real_t l3 = 1.0 - l1 - l2;
+				if (l1 < -1e-4 || l2 < -1e-4 || l3 < -1e-4) {
+					continue;
+				}
+				low[j * nx + i] = MIN(low[j * nx + i], float(l1 * a.y + l2 * b.y + l3 * c.y));
+			}
+		}
+		// Each corner on the four samples round it: a hull corner pointing down between the samples.
+		for (const Vector3 &v : { a, b, c }) {
+			const int vi = int(Math::floor((v.x - lo.x) / step)), vj = int(Math::floor((v.z - lo.y) / step));
+			for (int dj = 0; dj < 2; dj++) {
+				for (int di = 0; di < 2; di++) {
+					if (vi + di >= 0 && vi + di < nx && vj + dj >= 0 && vj + dj < nz) {
+						float &lv = low[(vj + dj) * nx + vi + di];
+						lv = MIN(lv, float(v.y));
+					}
+				}
+			}
+		}
+	}
+	// The seat between its samples is their plane, which on the block's steep flanks stood up to half a step's rise
+	// into the hulls, and the first contact broke a block in its seat on a 71 degree face. Each sample takes the lowest
+	// of itself and its neighbours, so the seat lies under the hulls between them too.
+	{
+		LocalVector<float> spread;
+		spread.resize(nx * nz);
+		for (int j = 0; j < nz; j++) {
+			for (int i = 0; i < nx; i++) {
+				float m = low[j * nx + i];
+				for (int dj = -1; dj <= 1; dj++) {
+					for (int di = -1; di <= 1; di++) {
+						if (i + di >= 0 && i + di < nx && j + dj >= 0 && j + dj < nz) {
+							m = MIN(m, low[(j + dj) * nx + i + di]);
+						}
+					}
+				}
+				spread[j * nx + i] = m;
+			}
+		}
+		low = spread;
+	}
+	const WorldGround *wg = WorldContracts::ground();
+	LocalVector<Vector3> pts;
+	pts.resize(nx * nz);
+	int cut = 0;
+	for (int j = 0; j < nz; j++) {
+		for (int i = 0; i < nx; i++) {
+			const real_t x = lo.x + i * step, z = lo.y + j * step;
+			real_t g = rf_height(gen, Vector3(x, 0, z));
+			const real_t hf = g;
+			if (wg) {
+				const Vector2 rl = wg->relief_at(Vector3(x, g, z));
+				if (rl.y > 0.0f && Math::is_finite(rl.x)) {
+					g += rl.x;
+				}
+			}
+			g = MAX(g, hf);
+			const float l = low[j * nx + i];
+			if (l < 1e29f && l < g) {
+				g = l - 0.02f;
+				cut++;
+			}
+			pts[j * nx + i] = Vector3(x, g, z);
+		}
+	}
+	if (cut == 0) {
+		return false;
+	}
+	if (OS::get_singleton()->get_environment("RF_FALL_DEBUG") == "1") {
+		// How far the block's hull corners start under the seat (it should be none).
+		real_t worst = 0.0;
+		for (int t = 0; t < tris * 3; t++) {
+			const Vector3 &v = wv[t];
+			const real_t fx = (v.x - lo.x) / step, fz = (v.z - lo.y) / step;
+			const int i = CLAMP(int(Math::floor(fx)), 0, nx - 2), j = CLAMP(int(Math::floor(fz)), 0, nz - 2);
+			const real_t u = fx - i, w = fz - j;
+			const real_t y00 = pts[j * nx + i].y, y10 = pts[j * nx + i + 1].y, y01 = pts[(j + 1) * nx + i].y, y11 = pts[(j + 1) * nx + i + 1].y;
+			const real_t sy = u + w <= 1.0f ? y00 + (y10 - y00) * u + (y01 - y00) * w : y11 + (y01 - y11) * (1.0f - u) + (y10 - y11) * (1.0f - w);
+			worst = MAX(worst, sy - v.y);
+		}
+		print_line(vformat("RockField3D socket at %s: %dx%d samples, %d cut, slide %s, hull corners up to %.3f m under the seat", p_seat.origin, nx, nz, cut, slide, worst));
+	}
+	Vector<Vector3> faces;
+	faces.resize((nx - 1) * (nz - 1) * 6);
+	Vector3 *fw = faces.ptrw();
+	int f = 0;
+	for (int j = 0; j < nz - 1; j++) {
+		for (int i = 0; i < nx - 1; i++) {
+			const Vector3 &p00 = pts[j * nx + i], &p10 = pts[j * nx + i + 1], &p01 = pts[(j + 1) * nx + i], &p11 = pts[(j + 1) * nx + i + 1];
+			// Wound to face up (+y), as the landscape's.
+			fw[f++] = p00;
+			fw[f++] = p10;
+			fw[f++] = p01;
+			fw[f++] = p10;
+			fw[f++] = p11;
+			fw[f++] = p01;
+		}
+	}
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	r_socket.shape = ps->concave_polygon_shape_create();
+	Dictionary d;
+	d["faces"] = faces;
+	d["backface_collision"] = true;
+	ps->shape_set_data(r_socket.shape, d);
+	r_socket.body = ps->body_create();
+	ps->body_set_mode(r_socket.body, PhysicsServer3D::BODY_MODE_STATIC);
+	ps->body_add_shape(r_socket.body, r_socket.shape);
+	ps->body_set_collision_layer(r_socket.body, RF_SOCKET_LAYER);
+	ps->body_set_collision_mask(r_socket.body, 0);
+	ps->body_set_space(r_socket.body, get_world_3d()->get_space());
+	return true;
+}
+
+void RockField3D::_free_socket(Socket &r_socket) {
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	if (r_socket.body.is_valid()) {
+		ps->free_rid(r_socket.body);
+		r_socket.body = RID();
+	}
+	if (r_socket.shape.is_valid()) {
+		ps->free_rid(r_socket.shape);
+		r_socket.shape = RID();
+	}
+}
+
+// Each physics step: a piece of a seated block none of whose points is under the ground goes back to the world's
+// collision; once every piece has, the block does (pieces it breaks into later take its mask) and the socket goes.
+// A block that stays in its seat keeps it while it lasts.
+void RockField3D::_update_sockets(double p_delta) {
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	for (uint32_t s = 0; s < sockets.size();) {
+		Socket &sk = sockets[s];
+		Node3D *node = Object::cast_to<Node3D>(ObjectDB::get_instance(sk.node));
+		if (!node) {
+			_free_socket(sk);
+			sockets.remove_at(s);
+			continue;
+		}
+		sk.age += p_delta;
+		Object *asset = node->get("blast_asset");
+		// The points that collide: each chunk's hull (few points, every one tested), else its render points. A strided
+		// sample of the render points missed hull corners still under the ground, the piece met the heightfield with
+		// them inside it, and was pushed up out of the hill for seconds.
+		const Array chunk_points = asset ? Array(asset->call("get_chunk_points")) : Array();
+		const Array chunk_hulls = asset ? Array(asset->call("get_chunk_hulls")) : Array();
+		const Vector3 scale = node->get_global_transform().basis.get_scale();
+		const int pieces = node->call("get_piece_count");
+		bool all_out = true;
+		for (int i = 0; i < pieces; i++) {
+			const RID body = node->call("get_piece_body", i);
+			if (!body.is_valid() || uint32_t(ps->body_get_collision_mask(body)) == sk.mask) {
+				continue;
+			}
+			const Transform3D bx = ps->body_get_state(body, PhysicsServer3D::BODY_STATE_TRANSFORM);
+			const Transform3D px(bx.basis.orthonormalized().scaled_local(scale), bx.origin);
+			const PackedInt32Array chunks = node->call("get_piece_chunks", i);
+			bool in = false;
+			for (int c : chunks) {
+				if (c < 0 || c >= chunk_points.size()) {
+					continue;
+				}
+				const PackedVector3Array hp = c < chunk_hulls.size() ? PackedVector3Array(chunk_hulls[c]) : PackedVector3Array();
+				const PackedVector3Array cp = hp.size() >= 4 ? hp : PackedVector3Array(chunk_points[c]);
+				const int stride = hp.size() >= 4 ? 1 : MAX(1, cp.size() / 32);
+				for (int q = 0; q < cp.size() && !in; q += stride) {
+					in = _under_ground(px.xform(cp[q]));
+				}
+				if (in) {
+					break;
+				}
+			}
+			if (in) {
+				all_out = false;
+			} else {
+				ps->body_set_collision_mask(body, sk.mask);
+			}
+		}
+		if (all_out && pieces > 0) {
+			node->set("collision_mask", int(sk.mask));
+			_free_socket(sk);
+			sockets.remove_at(s);
+			continue;
+		}
+		s++;
+	}
+}
+
+int RockField3D::get_cell_count_in(const Rect2 &p_rect, int p_layer) const {
+	int n = 0;
+	for (const KeyValue<Vector3i, Cell> &kv : cells) {
+		if (p_layer >= 0 && kv.key.x != p_layer) {
+			continue;
+		}
+		const real_t cs = _cell_size(Layer(kv.key.x));
+		if (Rect2(kv.key.y * cs, kv.key.z * cs, cs, cs).intersects(p_rect)) {
+			n++;
+		}
+	}
+	return n;
 }
 
 /* Terrain3D */
@@ -8127,8 +8688,6 @@ bool RockField3D::_pick_fall(const Vector3 &p_center, real_t p_min, real_t p_max
 			continue;
 		}
 		for (const Group &grp : kv.value.groups) {
-			// Ledge slabs only by trigger_rockfall for now: in the bench the falling part still drops through the
-			// collision ground (docs/ideas/rocks.md, "Falling ledges").
 			if (!p_ledges && key_family(grp.library) == RockGenerator::FAMILY_LEDGE) {
 				continue;
 			}
@@ -8138,6 +8697,13 @@ bool RockField3D::_pick_fall(const Vector3 &p_center, real_t p_min, real_t p_max
 				}
 				const real_t d = grp.xforms[k].origin.distance_to(p_center);
 				if (d < p_min || d > p_max) {
+					continue;
+				}
+				// A block with its middle in the hill has no free face to leave by: it slides or topples only where the
+				// face below it is open (Hoek and Bray 1981, Rock Slope Engineering, kinematic analysis), and from its
+				// seat it would only settle there. (A ledge's part in the hill stays anchored; only its part in the air
+				// falls.)
+				if (key_family(grp.library) != RockGenerator::FAMILY_LEDGE && _under_ground(grp.xforms[k].origin)) {
 					continue;
 				}
 				seen++;
@@ -8188,7 +8754,8 @@ void RockField3D::_update_rockfall(double p_delta) {
 		return;
 	}
 	PendingFall pf;
-	if (_pick_fall(tp, MIN(real_t(20.0), rockfall_radius * 0.5f), rockfall_radius, pf.origin, pf.key)) {
+	// (Ledge slabs too: their parts still in the hill stay anchored and only the part out in the air falls.)
+	if (_pick_fall(tp, MIN(real_t(20.0), rockfall_radius * 0.5f), rockfall_radius, pf.origin, pf.key, true)) {
 		_start_fracture(pf.key);
 		pending_falls.push_back(pf);
 	}
@@ -8200,15 +8767,38 @@ Node *RockField3D::trigger_rockfall(const Vector3 &p_position, real_t p_radius) 
 	Vector3 origin;
 	uint64_t key = 0;
 	if (!_pick_fall(p_position, 0.0, p_radius, origin, key, true)) {
+		if (OS::get_singleton()->get_environment("RF_FALL_DEBUG") == "1") {
+			int cliff_cells = 0, cliff_stones = 0, buried = 0;
+			real_t nearest = 1e9;
+			for (const KeyValue<Vector3i, Cell> &kv : cells) {
+				if (kv.key.x != LAYER_CLIFF) {
+					continue;
+				}
+				cliff_cells++;
+				for (const Group &grp : kv.value.groups) {
+					for (uint32_t k = 0; k < grp.xforms.size(); k++) {
+						cliff_stones++;
+						const real_t d = grp.xforms[k].origin.distance_to(p_position);
+						if (d < nearest) {
+							nearest = d;
+							buried = _under_ground(grp.xforms[k].origin) ? 1 : 0;
+						}
+					}
+				}
+			}
+			rf_fall_debug(vformat("no free cliff stone within %.1f m (%d cliff cells, %d stones loaded, nearest %.2f m, under ground %d)", p_radius, cliff_cells, cliff_stones, nearest, buried), p_position);
+		}
 		return nullptr;
 	}
 	_start_fracture(key);
 	if (!_finish_fracture(key, true)) {
+		rf_fall_debug("its shape did not fracture", origin);
 		return nullptr;
 	}
 	Cell *cell = nullptr;
 	int g = -1, k = -1;
 	if (!_find_stone(origin, cell, g, k)) {
+		rf_fall_debug("stone gone from its cell", origin);
 		return nullptr;
 	}
 	return _spawn_breakable(cell->groups[g], k, key, true);
@@ -8228,7 +8818,7 @@ void RockField3D::_update_process() {
 		return;
 	}
 	set_process_internal(streaming || live_rockfall || ground_contact || frost_sorting || desert_varnish);
-	set_physics_process_internal(rockfall_dust || stones_react);
+	set_physics_process_internal(rockfall_dust || stones_react || !sockets.is_empty());
 }
 
 void RockField3D::set_editor_preview(bool p_enable) {
@@ -8881,6 +9471,34 @@ void RockField3D::clear() {
 	_clear_close_up();
 }
 
+// Streams until every coarse cell wanted round the views is down (or p_max_msec has passed), on the main thread
+// without drawing frames: the workers place cells as in a frame, and finished ones are taken in at once. For a still or
+// a loading screen: waiting on get_cells_pending() frame by frame starts only a few cells a frame, so on a slow
+// renderer (software Vulkan, seconds a frame) the wait was mostly frames drawn. Returns the cells still pending.
+int RockField3D::finish_streaming(double p_max_msec) {
+	if (!is_inside_tree()) {
+		return get_cells_pending();
+	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	const real_t budget = build_budget_msec;
+	build_budget_msec = 1e6; // take in every finished cell each pass
+	// Then the ground detail round the camera, the far tier and the shapes they wait on, which start only once the
+	// coarse cells under them are down: left to the frames, they kept the workers busy through every frame of the
+	// still. Done when a few passes in a row find nothing pending and nothing started.
+	int quiet = 0;
+	while (double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0 < p_max_msec) {
+		_update_streaming(false);
+		const bool busy = get_cells_pending() > 0 || !detail_jobs.is_empty() || !far_jobs.is_empty() || !library_builds.is_empty();
+		quiet = busy ? 0 : quiet + 1;
+		if (quiet >= 3) {
+			break;
+		}
+		OS::get_singleton()->delay_usec(2000);
+	}
+	build_budget_msec = budget;
+	return get_cells_pending();
+}
+
 int RockField3D::build_area(const Rect2 &p_rect) {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	_watch_holes();
@@ -9190,6 +9808,7 @@ bool RockField3D::_obstacle_cache_base(const TerrainGenerator3D *p_gen, String &
 	if (!key.object(this) || !key.object(p_gen)) {
 		return false;
 	}
+	key.value(RF_PLACE_VERSION);
 	// The climate (the scree layer's block fields read it).
 	BlockClimate bc;
 	_block_climate(bc);
@@ -9821,12 +10440,14 @@ void RockField3D::set_seed(int p_seed) {
 void RockField3D::set_rock_type(RockGenerator::RockType p_type) {
 	rock_type = RockGenerator::RockType(CLAMP(int(p_type), 0, int(RockGenerator::ROCK_MAX) - 1));
 	_karst_reset(true);
+	_kit_reset(true); // (granite cuts the kit differently)
 	rebuild();
 }
 
 void RockField3D::set_soft_rock_type(RockGenerator::RockType p_type) {
 	soft_rock_type = RockGenerator::RockType(CLAMP(int(p_type), 0, int(RockGenerator::ROCK_MAX) - 1));
 	_karst_reset(true);
+	_kit_reset(true); // (granite cuts the kit differently)
 	rebuild();
 }
 
@@ -9838,6 +10459,7 @@ void RockField3D::set_erratic_rock_type(RockGenerator::RockType p_type) {
 void RockField3D::set_use_strata(bool p_use) {
 	use_strata = p_use;
 	_karst_reset(true);
+	_kit_reset(true); // (granite cuts the kit differently)
 	rebuild();
 }
 
@@ -9934,12 +10556,15 @@ void RockField3D::_apply_ground(const Ref<ShaderMaterial> &p_material) const {
 	p_material->set_shader_parameter("mineral_glints", mineral_glints);
 	// The stone scans (load_scan_set); not on the ground detail grains (a scan's metre-scale detail on a 2 cm grain
 	// is a flat tint).
-	const bool scans = stone_scans[0].is_valid() && !bool(p_material->get_shader_parameter("small_linear"));
+	// The rock type's own pair where the set has one (_material tags each material with its type).
+	const Variant mt = p_material->get_meta(SNAME("rock_type"), -1);
+	const int st = (int(mt) >= 0 && int(mt) < RockGenerator::ROCK_MAX) ? int(mt) : int(RockGenerator::ROCK_MAX);
+	const bool scans = stone_scans[st][0].is_valid() && !bool(p_material->get_shader_parameter("small_linear"));
 	p_material->set_shader_parameter("stone_scan", scans);
 	if (scans) {
 		static const char *sfx[2] = { "a", "b" };
 		for (int i = 0; i < 2; i++) {
-			const RockScan &sc = stone_scans[i];
+			const RockScan &sc = stone_scans[st][i];
 			p_material->set_shader_parameter(StringName(String("stone_scan_albedo_") + sfx[i]), sc.albedo);
 			p_material->set_shader_parameter(StringName(String("stone_scan_mean_") + sfx[i]), sc.mean);
 			p_material->set_shader_parameter(StringName(String("stone_scan_scale_") + sfx[i]), 1.0f / sc.tile);
@@ -10092,14 +10717,29 @@ void RockField3D::set_cave_mouths(bool p_enabled) {
 int RockField3D::load_scan_set(const String &p_dir) {
 	scan_dir = p_dir;
 	int n = 0;
-	n += rock_scan_load(p_dir, "stone", stone_scans[0]) ? 1 : 0;
-	n += rock_scan_load(p_dir, "stone_variant", stone_scans[1]) ? 1 : 0;
+	// The shared pair, then each rock type's own: a scan of the stone itself (a weathered granite on the granite) where
+	// the set has one, the shared one in the slot it leaves empty.
+	RockScan(&shared)[2] = stone_scans[RockGenerator::ROCK_MAX];
+	n += rock_scan_load(p_dir, "stone", shared[0]) ? 1 : 0;
+	n += rock_scan_load(p_dir, "stone_variant", shared[1]) ? 1 : 0;
+	if (!shared[1].is_valid()) {
+		shared[1] = shared[0];
+	} else if (!shared[0].is_valid()) {
+		shared[0] = shared[1];
+	}
+	for (int t = 0; t < RockGenerator::ROCK_MAX; t++) {
+		const String name = RockGenerator::get_rock_type_name(RockGenerator::RockType(t));
+		RockScan(&own)[2] = stone_scans[t];
+		const int k = (rock_scan_load(p_dir, "stone_" + name, own[0]) ? 1 : 0) + (rock_scan_load(p_dir, "stone_variant_" + name, own[1]) ? 1 : 0);
+		n += k;
+		for (int i = 0; i < 2; i++) {
+			if (!own[i].is_valid()) {
+				own[i] = shared[i];
+			}
+		}
+	}
 	if (n == 0) {
 		WARN_PRINT(vformat("RockField3D: no [stone] scans in '%s' (fetch the art first): the stones keep their procedural surface only.", p_dir.path_join("scans.cfg")));
-	} else if (!stone_scans[1].is_valid()) {
-		stone_scans[1] = stone_scans[0];
-	} else if (!stone_scans[0].is_valid()) {
-		stone_scans[0] = stone_scans[1];
 	}
 	for (KeyValue<int, Ref<ShaderMaterial>> &kv : materials) {
 		_apply_ground(kv.value);
@@ -11075,6 +11715,7 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 			if (rock < (gl > sheer_tan ? 0.15f : 0.5f)) {
 				continue; // soil does not hold on a sheer face: bare rock there whatever the exposure's blend says
 			}
+			const bool granite_kit = _type_at(p_gen, c) == RockGenerator::ROCK_GRANITE;
 			const real_t ek = 2.5; // the face's plane over a flute's width, not one flank of it
 			const Vector2 gk((rf_height(p_gen, c + Vector3(ek, 0, 0)) - rf_height(p_gen, c - Vector3(ek, 0, 0))) / (2.0 * ek), (rf_height(p_gen, c + Vector3(0, 0, ek)) - rf_height(p_gen, c - Vector3(0, 0, ek))) / (2.0 * ek));
 			const float glk = gk.length();
@@ -11099,7 +11740,14 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 				const float ja = (float(j) + 0.45f * (rf_kit_u01(rf_kit_hash(j, 0x2d71u)) - 0.5f)) * col_s;
 				const float jb = (float(j + 1) + 0.45f * (rf_kit_u01(rf_kit_hash(j + 1, 0x2d71u)) - 0.5f)) * col_s;
 				const float width = (jb - ja) * Math::abs(kcomp); // across the face, metres
-				const float seg = width * (2.4f + 1.4f * rf_kit_u01(cid)); // the column's own segment length and phase
+				// The column's own segment length and phase. Bedded and columnar rock part into pillars 2.4 to 3.8 times as
+				// tall as wide. Granite has no beds: two sub-vertical joint sets near perpendicular (the ideal granite
+				// pattern, Sousa 2010, Q. J. Eng. Geol. Hydrogeol. 43) crossed by sheeting joints, which dissect it into
+				// near-cubic blocks (Burg, ETH Structural Geology, "Joints", 2020). So a granite segment is 1 to 1.6
+				// times its width, under the common longest-to-shortest ratio of 2.3 for rock blocks in general
+				// (Palmstrom's block shape factor 36 = 20 + 7 a3/a1). (The type is read at the proposing square; where
+				// two types meet, neighbouring squares may cut one column differently.)
+				const float seg = width * (granite_kit ? 1.0f + 0.6f * rf_kit_u01(cid) : 2.4f + 1.4f * rf_kit_u01(cid));
 				const float phase = rf_kit_u01(rf_kit_hash(j, 0x61f0u)) * seg;
 				const float lean = (rf_kit_u01(rf_kit_hash(j, 0x0b5eu)) - 0.5f) * 0.07f; // the column's own tilt, all the way up
 				const int64_t k0 = int64_t(Math::floor((ky0 - phase) / seg)) - 1, k1 = int64_t(Math::floor((ky1 - phase) / seg)) + 1;
@@ -11252,6 +11900,11 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 // Builds the kit's squares not yet built (outside the lock: a square reads the landscape's relief, which a mesh worker
 // asking for the recess may hold a lock of its own around).
 void RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_squares) const {
+	// Not before the terrain has a result: squares fitted to no heights are empty, and kept (in memory and in the world
+	// cache) they left the wall without pillars or recess for good. The caller finds nothing and asks again later.
+	if (!p_gen || !p_gen->has_result()) {
+		return;
+	}
 	LocalVector<Vector2i> missing;
 	uint32_t epoch = 0;
 	{
@@ -11424,6 +12077,9 @@ String RockField3D::_kit_zone_name(const String &p_base, const Vector2i &p_zone)
 	key.value(float(cliff_block_max_slope));
 	key.value(uint8_t(cliff_recess));
 	key.value(RF_KIT_SQUARE);
+	key.value(int32_t(rock_type)); // granite cuts its columns into near-cubic blocks
+	key.value(int32_t(soft_rock_type));
+	key.value(uint8_t(use_strata));
 	key.value(p_zone);
 	return key.finish();
 }
@@ -11497,6 +12153,14 @@ void RockField3D::_on_kit_generator_changing() {
 	// tiles and cells they leave go missing and are placed again on the new ground as the field streams.
 	_detail_cancel();
 	_coarse_cancel();
+	// The far tier's placement jobs read the ground too (heights, rivers): waited for and dropped (their blocks were
+	// placed on the old ground), the blocks already down kept; the next look places the missing ones again.
+	for (KeyValue<Vector3i, FarJob *> &kv : far_jobs) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(kv.value->task);
+		memdelete(kv.value);
+	}
+	far_jobs.clear();
+	far_last_cells = -1;
 	_kit_base_stale();
 	_karst_reset(false); // the generator lays its rivers again and asks anew
 }
@@ -11824,6 +12488,8 @@ void RockField3D::contract_recess_state(void (*p_add)(void *p_user, const void *
 	const float slope = float(cliff_block_max_slope);
 	p_add(p_user, &slope, sizeof(slope));
 	p_add(p_user, &RF_KIT_VERSION, sizeof(RF_KIT_VERSION));
+	const int32_t types[3] = { int32_t(rock_type), int32_t(soft_rock_type), int32_t(use_strata) };
+	p_add(p_user, types, sizeof(types));
 }
 
 Vector3 RockField3D::contract_cover_at(const Vector3 &p_position) const {
@@ -12252,6 +12918,9 @@ void RockField3D::_notification(int p_what) {
 				_update_dust(get_physics_process_delta_time());
 			}
 			_update_react(get_physics_process_delta_time());
+			if (!sockets.is_empty()) {
+				_update_sockets(get_physics_process_delta_time());
+			}
 		} break;
 		case NOTIFICATION_VISIBILITY_CHANGED: {
 			const bool vis = is_visible_in_tree();
@@ -12264,6 +12933,10 @@ void RockField3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			for (Socket &sk : sockets) {
+				_free_socket(sk);
+			}
+			sockets.clear();
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
 				const Callable cb = callable_mp(this, &RockField3D::_on_exclusions_changed);
 				if (wc->is_connected(SNAME("exclusions_changed"), cb)) {
@@ -12431,6 +13104,7 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_editor_preview"), &RockField3D::is_editor_preview);
 	ClassDB::bind_method(D_METHOD("get_rebuild_button"), &RockField3D::get_rebuild_button);
 	ClassDB::bind_method(D_METHOD("build_area", "rect"), &RockField3D::build_area);
+	ClassDB::bind_method(D_METHOD("finish_streaming", "max_msec"), &RockField3D::finish_streaming, DEFVAL(600000.0));
 	ClassDB::bind_method(D_METHOD("clear"), &RockField3D::clear);
 	ClassDB::bind_method(D_METHOD("get_obstacles", "rect", "min_size"), &RockField3D::get_obstacles, DEFVAL(0.25));
 	ClassDB::bind_method(D_METHOD("get_wind_obstacles", "rect"), &RockField3D::get_wind_obstacles);
@@ -12512,6 +13186,7 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stone_caps", "layer", "rect", "tolerance"), &RockField3D::get_stone_caps, DEFVAL(0.03));
 	ClassDB::bind_method(D_METHOD("get_stone_count"), &RockField3D::get_stone_count);
 	ClassDB::bind_method(D_METHOD("get_cell_count"), &RockField3D::get_cell_count);
+	ClassDB::bind_method(D_METHOD("get_cell_count_in", "rect", "layer"), &RockField3D::get_cell_count_in, DEFVAL(-1));
 	ClassDB::bind_method(D_METHOD("get_last_build_msec"), &RockField3D::get_last_build_msec);
 	ClassDB::bind_method(D_METHOD("get_last_library_msec"), &RockField3D::get_last_library_msec);
 	ClassDB::bind_method(D_METHOD("get_library_triangle_count"), &RockField3D::get_library_triangle_count);

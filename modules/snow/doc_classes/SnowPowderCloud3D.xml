@@ -38,6 +38,9 @@
 		<member name="heaviness" type="float" setter="set_heaviness" getter="get_heaviness" default="0.8">
 			How much heavier than air the cloud is, as Flow's negative smoke buoyancy. Suspended snow is 3 to 10 kg/m³, against air's 1.2.
 		</member>
+		<member name="mass_extinction" type="float" setter="set_mass_extinction" getter="get_mass_extinction" default="0.0">
+			Extinction of the suspended snow (m²/kg). Above 0, each source's smoke is measured from it: the concentration where the snow leaves the source sphere, rate / (π r² v), times this, over the Flow volume's [code]smoke_density[/code]. 0 uses [member smoke_per_kg] (the avalanche front's wall).
+		</member>
 		<member name="max_sources" type="int" setter="set_max_sources" getter="get_max_sources" default="24">
 			The number of emitters along the front. Each overlaps its neighbours, and the weaker parts of the front feed at least a third of the strongest, so the cloud rises as one wall.
 		</member>

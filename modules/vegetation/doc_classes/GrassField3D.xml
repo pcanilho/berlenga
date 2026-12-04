@@ -186,6 +186,13 @@
 				Stands every trampled blade back up at once.
 			</description>
 		</method>
+		<method name="get_bend_bounds" qualifiers="const">
+			<return type="Dictionary" />
+			<param index="0" name="wind_speed" type="float" default="0.0" />
+			<description>
+				How far the blade shader can move a blade of this field from its rest shape, for sizing ray tracing cages: [code]angle[/code] the tip's largest bend (radians), [code]offset[/code] the largest distance (m) any point of a blade moves, [code]reach[/code] the tallest blade. [param wind_speed] (m/s) gives the bound at that wind; 0 gives the hard caps, which pressing (trample, snow, ruts) also reaches. See also [method PlantGenerator.get_bend_bounds].
+			</description>
+		</method>
 		<method name="get_blade_count" qualifiers="const">
 			<return type="int" />
 			<description>

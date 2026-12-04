@@ -162,6 +162,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_values["rt_vertex_dynamic"] = Pair<int *, int>(&rt_vertexi, RTVertexCapture::OVERRIDE_DYNAMIC);
 	actions.render_mode_values["rt_vertex_static"] = Pair<int *, int>(&rt_vertexi, RTVertexCapture::OVERRIDE_STATIC);
 	actions.render_mode_values["rt_vertex_frozen"] = Pair<int *, int>(&rt_vertexi, RTVertexCapture::OVERRIDE_FROZEN);
+	actions.render_mode_flags["rt_vertex_far_rest"] = &rt_capture.far_rest;
 	actions.render_mode_values["rt_blas_auto"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_AUTO);
 	actions.render_mode_values["rt_blas_refit"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REFIT);
 	actions.render_mode_values["rt_blas_rebuild"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REBUILD);
@@ -792,6 +793,8 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	RID pipeline = RD::get_singleton()->render_pipeline_create(shader_rid, p_pipeline_key.framebuffer_format_id, p_pipeline_key.vertex_format_id, primitive_rd, raster_state, multisample_state, depth_stencil_state, blend_state, 0, 0, specialization_constants);
 	if (pipe_log) {
 		print_line(vformat("PIPE %d ms rss %d -> %d MB uber %d ver %d flags %d code %d path '%s' head '%s'", int64_t(OS::get_singleton()->get_ticks_msec() - pl_t0), pl_m0, rss_mb(), int(p_pipeline_key.ubershader), int(p_pipeline_key.version), int(p_pipeline_key.color_pass_flags), code.length(), path, code.substr(0, 160).replace("\n", " ").replace("\t", " ")));
+		// The rest of the key, to tell why an already compiled shader needs another pipeline.
+		print_line(vformat("PIPEKEY vf %d fb %d cull %d front %d prim %d wire %d spec %x %x %x", int64_t(p_pipeline_key.vertex_format_id), int64_t(p_pipeline_key.framebuffer_format_id), int(p_pipeline_key.cull_mode), int(p_pipeline_key.front_face), int(p_pipeline_key.primitive_type), int(p_pipeline_key.wireframe), int64_t(p_pipeline_key.shader_specialization.packed_0), int64_t(p_pipeline_key.shader_specialization.packed_1), int64_t(p_pipeline_key.shader_specialization.packed_2)));
 	}
 	ERR_FAIL_COND(pipeline.is_null());
 

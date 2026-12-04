@@ -350,6 +350,9 @@ builds on:
   bed holds level and drops in steps: a step where the ground has fallen `fall_height` below the held bed is a fall,
   with a plunge pool under it (pools grow with the drop and the flow: Scheingross and Lamb 2016, JGR Earth Surface,
   model their self-adjusting depth; here a fraction of the drop, set by `pool_depth`).
+  Each fall is a face at its lip: the bed holds the upper run's height along the course segment into the step and
+  drops over its last 0.4 m, so the full-resolution ground (and a river reading it) has a real step and pool, not a
+  ramp over one course spacing.
 - **Cross-section.** The generator's own channel shape: a parabolic bed within the half width and banks easing back to
   the ground over a half width more (its meandered channels, Leopold and Maddock 1953 hydraulic geometry for the width
   when the discharge sets it). The drawn river is one more of those channels, so the ground reads it at full
@@ -391,3 +394,144 @@ Built (30 Nov):
   itself (`notify_<slot>_changed`: the density mask and biome map). Other slots (the generator's maps, the sculpt
   layer) still apply on release, as each store rebuilds the world. The stroke's undo step is still made on release.
 - Grass and rocks are still placed in full during a drag.
+
+## Round 3 (1 Dec): showcase setups in the editor (plan)
+
+Paulo (1 Dec): the engine should recreate showcase shots such as the bamboo meadow, and close the engine gaps they
+expose. Vegetation is turning three things into engine features: the bamboo meadow as one ready-made setup, a mixed,
+clumped ground-species mix built from measured data, and the sun placed behind cloud with the grade. This plan covers
+the editor side of each. The node and resource names below are proposals until vegetation fixes the APIs (asked
+through the coordinator); the tools only call those APIs and never keep their own copy of a setup's rules.
+
+How others do it:
+- **Setups as assets dropped on the ground.** Unreal's PCG framework (5.2 and later) runs a graph asset inside a
+  volume or along a spline; the Electric Dreams demo's biomes are data assets (which species, which rules) assigned
+  to volumes and splines, with painted overrides (Epic, "Procedural Content Generation Overview", and the Electric
+  Dreams environment talk, GDC 2023). Its older Procedural Foliage Spawner seeds Foliage Type assets inside a volume.
+  Horizon Zero Dawn places from authored ecotopes read through painted density maps (Guerrilla, "GPU-Based
+  Procedural Placement in Horizon Zero Dawn", GDC 2017). Far Cry 5 paints biomes with splines and masks over a
+  procedural base (Ubisoft, "Procedural World Generation of Far Cry 5", GDC 2018). SideFX Labs ships biome tools that
+  fill a curve with a biome definition.
+- **Species mixes painted as one layer.** Unreal's Landscape Grass Type ties a list of grass meshes with densities
+  to one painted layer, and Unity's terrain paints detail prototypes. In both, the painter paints the community, not
+  each species, and the asset holds the shares.
+- **Placing the sun by pointing.** Unreal moves the sun's directional light by dragging in the viewport with Ctrl+L.
+  Blender's Sun Position add-on points the sun at a spot clicked on an HDRI ("Sync Sun to Texture"). Both put the
+  sun where the eye wants it, not by typing angles.
+
+### I. Place a setup (the bamboo meadow and the next ones)
+
+- Built 2 Dec (`modules/world/editor/world_setup_plugin.cpp`): "Place Setup" in the 3D toolbar of a selected
+  `VegetationField3D` lists the setups (Bamboo Meadow). Choosing one builds it once a session under a progress dialog
+  shown at once (`WorldProgress.show_now`; the bamboo meadow takes about 20 s in the cloud), then
+  `VegetationSetup.apply` gives the field its species and mix and sets the shared systems' settings; one undo calls
+  `VegetationSetup.restore`. Settings with no node in the scene show a warning naming the missing classes. Shot:
+  `SCENE=mix.tscn bash shots.sh setup ...`. Then a click on the ground drops it inside a 40 m `WorldFill3D` box
+  there (the field grows only inside; its curve reshapes it; Esc or right-click cancels), one undo with the setup.
+  Anchor discs (`PlantSpecies.patch_anchors`) draw on the ground for a selected field, with a centre handle to move
+  and a rim handle to size; a disc shared by several species (grove and edge) moves for all; one undo per drag.
+- Plan:
+- A setup is a resource (proposed `VegetationSetup`): its species, their mix, its patch anchors, and the wind, mist
+  and leaf settings it expects from the shared systems. Vegetation owns it and its `apply`.
+- Editor: a "Place Setup" menu in the 3D toolbar of a selected `VegetationField3D` lists the setups. Clicking the
+  ground drops an outline (a `WorldFill3D` of the setup's default size) with the setup applied to the field inside
+  it. The outline's handles reshape it, and the drag preview (H) keeps the edit live.
+- The setup's anchors (the bamboo grove's patch discs, `PlantSpecies.patch_anchors`) show as discs on the ground
+  that can be moved and resized; each move touches only the tiles under the old and new disc.
+- Shared systems are set, never copied: placing the bamboo meadow sets the wind's `eddy_size`, LeafFall3D's
+  `wind_shed` and the mist through their own nodes, and an undo puts them back. When a system is missing (no
+  LeafFall3D on the field), the inspector's warning says so and offers to add it.
+- Progress: applying a setup builds meshes (bamboo variants, leaf meshes). Anything past 0.5 s runs under
+  `WorldProgress` with its stages named (species meshes, placement, far shell), and the meshes are built on workers
+  where they can be.
+
+### J. Paint a species mix
+
+- Built 2 Dec (`modules/world/editor/world_mix_plugin.cpp`): a field whose biome has a mix (`Biome.mix`) shows
+  "Species mix" at the top of its inspector: each species with its frequency as a slider, "target, placed" from
+  `SpeciesMix.get_placed_frequencies` (refreshed twice a second), and its source under it. A drag re-places as it
+  moves (the field's edit burst) and is one undo step. Shot: `SCENE=mix.tscn bash shots.sh mix ...`. Where the mix
+  grows is painted with Paint Mask (B) as before; Alt+click "pick mix" across fields is left for later, as Paint Mask
+  already uses Alt+click to pick a value.
+- Plan:
+- The mix is one paintable layer: the existing density mask or biome map channel selects where the mix grows, and
+  the mix (proposed `SpeciesMix`: species, measured shares, clump size and cover per species, the source of the
+  measurement) decides what grows there. Painting never edits per-species maps.
+- Inspector: each species' target share beside its placed share, counted over the field's streamed tiles (or the
+  view). A share slider changes the target, and only tiles in view are placed again (the drag preview).
+- A "Pick mix" brush key (Alt+click, as H) reads which mix is under the cursor; the brush then paints that mix.
+- Measured data stays visible: the mix's source (the paper or survey, its plot size) shows in the inspector, so a
+  changed share reads as a departure from the measurement.
+
+### K. Sun behind cloud, and the grade
+
+- "Point Sun" (built 1 Dec, `modules/world/editor/world_sun_plugin.cpp`): a toggle in the 3D toolbar when a
+  `DirectionalLight3D` or a `WeatherMap3D` is selected. With it on, a left drag in the view aims the sun (the selected
+  light, else the weather map's `sun_light`, else the scene's first directional light) at the point under the
+  cursor, kept at or above the horizon; the toolbar reads its heading and elevation. Holding Shift asks the cloud deck
+  (`WeatherMap3D.find_sun_behind_cloud`, from the clouds thread) for the thickest cloud within 12 degrees of heading
+  and 8 of elevation and puts the sun there, which is what the bamboo shot does in code. Right click drops the drag;
+  a whole drag is one undo. Shot: `SCENE=sun.tscn bash shots.sh sun ...` (a bare plane, no generated world).
+- The grade travels with the shot as a camera or environment preset (vegetation's grade feature); the editor only
+  picks and applies it, with an A/B toggle in the toolbar.
+- Path tracing must not remove detail: the toolbar's A/B shows raster and path traced at the same view.
+
+### Order and checks
+
+1. K first: it needs only the sun and cloud APIs, and it helps every showcase shot.
+2. I, once vegetation's setup resource lands (bamboo meadow first).
+3. J, once the mix resource lands.
+
+Each gets a `tools_test.gd` check (the setup's species grow inside its outline only; a mix's placed shares match its
+targets within a tolerance; the sun ends behind the cloud the tool picked) and an editor shot for the site.
+
+- I, the setup resource, built 2 Dec (vegetation, `modules/vegetation/vegetation_setup.cpp`): `VegetationSetup`
+  with `species`, `mix` (SpeciesMix), `settings` ("Class:property" -> value, set on that system's first node in the
+  field's scene) and `source`; `apply(field)` returns `{biome, settings, missing}` and `VegetationSetup.restore(field,
+  previous)` undoes it; `VegetationSetup.make_bamboo_meadow(variants, textures, season)` is the bamboo meadow (groves
+  at 45%, their shrub mantle, the A1 survey mix cut to 0.5 m, blade width 0.015, LeafFall3D wind_shed 80).
+
+## Round 4 (3 Dec): shot list and top-down map
+
+Two ideas from the Veld note (`veld.md`, ideas 2 and 3), picked by Paulo.
+
+### Research
+
+- **Sequencers render named shots by command line.** Unreal's Sequencer keeps each shot as a sequence whose Camera
+  Cut track picks the camera
+  ([camera cut track](https://dev.epicgames.com/documentation/en-us/unreal-engine/cinematic-camera-cut-track-in-unreal-engine));
+  Movie Render Queue renders a sequence from the command line with fixed timing and warm-up frames for temporal
+  effects ([command line rendering](https://dev.epicgames.com/documentation/unreal-engine/using-command-line-rendering-with-move-render-queue-in-unreal-engine)).
+  Unity's Timeline drives cameras and the Recorder captures them at a fixed frame rate
+  ([Recorder concepts](https://docs.unity3d.com/Packages/com.unity.recorder@5.1/manual/concepts-and-features.html)).
+  Godot already has both halves: an `AnimationPlayer` track on a `Camera3D`, and Movie Maker (`--write-movie`,
+  `--fixed-fps`), which runs the game at a fixed step whatever the render costs and quits with the scene
+  ([Creating movies](https://docs.godotengine.org/en/stable/tutorials/animation/creating_movies.html)). What is
+  missing is the naming, the editor buttons and the warm-up: path tracing and TAA need frames before the first kept
+  one (as MRQ's warm-up), so the shot waits for `is_pathtracing_ready` and settles before it plays.
+- **Large-world editors give a 2D map beside the 3D view.** Unreal's World Partition editor is a 2D grid of the
+  whole world over a baked minimap, used to load regions and jump the view
+  ([World Partition](https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine),
+  `SWorldPartitionEditorGrid2D`). Gaea's viewport switches to a 2D view with its data maps (flow, erosion, masks) as
+  overlays ([Gaea viewport](https://docs.quadspinner.com/Guide/Interface/Viewport.html)); World Machine and Veld do
+  the same. Painting a mask in 2D over a 44 km world is faster than in perspective, where far ground is foreshortened.
+
+### Shot list
+
+- `ShotList` node: an `AnimationPlayer` (its "shots" library: one animation per shot, a still is one key) driving a
+  `Camera3D`, with `fps`, `resolution`, `warmup_frames` and `spp`. Run with `-- --shot=NAME` (and `--pt` for path
+  traced), it makes the camera current, waits for the path tracer, warms up, plays the shot and quits.
+- Editor: selecting the node gives "Add Shot" (the editor view as a new shot), "Add Key" (the view as the next key of
+  the chosen shot), "View" (the editor camera to the shot's start) and "Render" / "Render PT pair", which run Movie
+  Maker in a separate process into `shots/NAME/raster` and `shots/NAME/pt`, the warm-up frames removed. Progress in
+  the status bar; no freeze.
+
+### Map
+
+- "World Map" bottom panel beside the 3D view, so the Paint Mask toolbar stays in reach. It draws the generator's
+  grid as layers: relief (hillshade), rivers and drainage, geology, sediment, water, biome maps, and the map being
+  painted, live. Pan with the middle button, zoom with the wheel, double-click moves the 3D view there; the 3D
+  camera shows as a marker.
+- With Paint Mask on, strokes on the map paint the same slot through the same code (one undo per stroke, Ctrl
+  reverses, Shift smooths, Alt picks, Esc or right-click cancels).
+- Layers are built once per generate, under `WorldProgress` when slow.

@@ -52,7 +52,7 @@
 		<method name="get_mass_extinction" qualifiers="const">
 			<return type="float" />
 			<description>
-				The extinction per kilogram of dust of [member grain_diameter], in square meters per kilogram.
+				The extinction per kilogram of the dust, in square meters per kilogram: geometric optics (3 Q / (2 rho d), Q = 2) summed over the measured size split of unpaved-road dust (AP-42 13.2.2: 3.1 percent of the mass under 2.5 micrometers, 27.6 percent from 2.5 to 10, 69.4 percent from 10 to 30), about 140.
 			</description>
 		</method>
 		<method name="get_settling_speed" qualifiers="const">
@@ -88,7 +88,7 @@
 			The node the dust grid follows, usually a vehicle. Empty: the viewport's current camera (as [GroundSurface3D] and the weather follow it), else this node.
 		</member>
 		<member name="grain_diameter" type="float" setter="set_grain_diameter" getter="get_grain_diameter" default="15.0">
-			The dust's grain diameter, in micrometers. Sets the Stokes settling speed and the extinction per kilogram.
+			The dust's settling diameter, in micrometers: sets the Stokes settling speed. The default is close to the mass-weighted settling speed of the AP-42 size split. The extinction comes from the split itself ([method get_mass_extinction]).
 		</member>
 		<member name="ground_surface" type="NodePath" setter="set_ground_surface" getter="get_ground_surface" default="NodePath(&quot;&quot;)">
 			The [GroundSurface3D] whose wheels lift the dust. Empty: the active one.

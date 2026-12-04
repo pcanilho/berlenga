@@ -6,6 +6,9 @@ extends Node3D
 #                         wear flattens, then the field's six layers on a generated world; prints PASS/FAIL, quits
 #                         (sea caves: the sea surges in under the cliff, blowholes blow in a storm swell; boulders as
 #                         wind obstacles)
+#   --test --test-world / --test-parts   only the world checks / only the shape and fracture checks
+#   --test --test-world --test-ground-detail   only the ground detail checks on the world
+#   --test --test-world --test-streaming   only the streaming sources check (StreamingSource3D)
 #   --world --height-check  the generator's heights at fixed points and a hash of its height image against a reference
 #                         (seed 5, 2048 m world): the same on every platform; prints PASS/FAIL, quits
 #   --gallery             every family (columns) of every rock type (rows), each scaled to a 1 m b axis
@@ -321,15 +324,14 @@ func _environment() -> void:
 	var sky: Material = ProceduralSkyMaterial.new()
 	if args.has("clouds"):
 		# --clouds: the engine's weather sky (clouds, physically based atmosphere) instead of the plain gradient, so
-		# water has a sky worth reflecting. Clouds drawn whole each frame (no reprojection), so a still needs no
-		# settling frames.
+		# water has a sky worth reflecting, at the sky's own settings as in play: its reprojection fills every pixel
+		# in 16 frames, which a still's settling frames cover (drawn whole each frame at three times the steps it cost
+		# 16 times the sky's pixels, issue 435).
 		var ws := WeatherSkyMaterial.new()
-		ws.cloud_reprojection = false
 		ws.set_shader_parameter("atmo_far_water", 1.0)
-		# --clouds=C: the cover (0..1); a still gets three times the march's steps, as it has no frames to average.
+		# --clouds=C: the cover (0..1).
 		if args["clouds"] != "1": # (a bare --clouds keeps the sky's own cover)
 			ws.set_shader_parameter("cloud_cover", float(args["clouds"]))
-		ws.set_shader_parameter("cloud_steps", 192)
 		sky = ws
 	var sk := Sky.new()
 	sk.sky_material = sky
@@ -504,9 +506,18 @@ func _one_rock() -> void:
 		cam.position = Vector3(1.2, top * 0.45, top * 2.6 + 3.0)
 		cam.look_at(Vector3(0, top * 0.4, 0))
 		return
-	_place_mesh(m, 1.0, Vector3.ZERO, 0.6)
-	cam.position = Vector3(0.9, 0.75, 1.5)
-	cam.look_at(Vector3(0, 0.2, 0))
+	# --rock-b=metres: the stone's b axis (1 m); --rock-dist=metres --rock-fov=degrees: the camera backed off along the
+	# same line, so a frame can match the pixel footprint of a far view (a stone at 100 m through a 5 degree lens).
+	var rb := float(args.get("rock-b", "1.0"))
+	_place_mesh(m, rb, Vector3.ZERO, 0.6)
+	var look := Vector3(0, 0.2 * rb, 0)
+	var eye := Vector3(0.9, 0.75, 1.5) * rb
+	if args.has("rock-dist"):
+		eye = look + (eye - look).normalized() * float(args["rock-dist"])
+	if args.has("rock-fov"):
+		cam.fov = float(args["rock-fov"])
+	cam.position = eye
+	cam.look_at(look)
 
 
 func _world() -> void:
@@ -2394,7 +2405,9 @@ func _rockfall_run(p_at: Vector3, p_radius: float, p_ticks: int, p_log: bool, p_
 	if node == null:
 		print("no cliff block within %.0f m of %s" % [p_radius, p_at])
 		return {}
-	var start := node.global_position
+	# (From its pieces' centre, as every tick after: the node's origin is the stone's mesh origin, off the pieces'
+	# centres by up to a metre or two on a big block, which read as a 80 m/s first tick.)
+	var start := _pieces_centre(node) if node.get_piece_count() > 0 else node.global_position
 	var top := start.y
 	if p_log:
 		print("loosed a %.0f kg block at %s in %.1f ms" % [fired[0][1] if fired.size() else 0.0, start, ms])
@@ -2418,8 +2431,18 @@ func _rockfall_run(p_at: Vector3, p_radius: float, p_ticks: int, p_log: bool, p_
 	for i in p_ticks:
 		await get_tree().physics_frame
 		var c := _pieces_centre(node)
-		max_speed = maxf(max_speed, c.distance_to(last) * Engine.physics_ticks_per_second)
+		# Top speed from the bodies' own velocities: a centre's step across the tick it breaks is not a motion.
+		for k in node.get_piece_count():
+			max_speed = maxf(max_speed, node.get_piece_linear_velocity(k).length())
 		last = c
+		if p_log and i == 0:
+			for k in node.get_piece_count():
+				var pc: Vector3 = node.get_piece_center(k)
+				var exclude: Array[RID] = []
+				for kk in node.get_piece_count():
+					exclude.append(node.get_piece_body(kk))
+				var hit := get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(pc + Vector3(0, 40, 0), pc - Vector3(0, 60, 0), 0xFFFFFFFF, exclude))
+				print("  tick %d piece %d: centre %s, %.0f kg, v %s, heightfield %.2f, collision %s" % [i, k, pc, node.get_piece_mass(k), node.get_piece_linear_velocity(k), gen.get_height(pc), ("%.2f" % hit["position"].y) if hit else "none"])
 		if broke_at < 0 and node.is_fractured():
 			broke_at = i
 			if p_log:
@@ -2427,10 +2450,19 @@ func _rockfall_run(p_at: Vector3, p_radius: float, p_ticks: int, p_log: bool, p_
 		if p_log and i % 60 == 59:
 			print("  tick %d: %d pieces, centre %s, %.1f m below the start, ground there %.1f" % [i + 1, node.get_piece_count(), c, top - c.y, gen.get_height(c)])
 	var below := 0
+	# (By each piece's own centre: a piece's transform origin is the stone's mesh origin, shared by every piece, and can
+	# sit under the ground while the piece lies on it.)
+	# (Under the lowest ground 3 m round, as the ledge fall: beside a cliff the height at the very spot can be the
+	# face's top.)
 	for i in node.get_piece_count():
-		var o: Vector3 = node.get_piece_transform(i).origin
-		if o.y < gen.get_height(o) - 1.0:
+		var o: Vector3 = node.get_piece_center(i)
+		var low := gen.get_height(o)
+		for k in 8:
+			low = minf(low, gen.get_height(o + Vector3(cos(k * PI / 4.0), 0, sin(k * PI / 4.0)) * 3.0))
+		if o.y < low - 1.0:
 			below += 1
+		if p_log:
+			print("  piece %d at %s, %.0f kg, ground there %.1f, lowest 3 m round %.1f" % [i, o, node.get_piece_mass(i), gen.get_height(o), low])
 	# p_dust_ticks more ticks for the dust alone (a block that slides down the face lands after the fall is measured).
 	for i in p_dust_ticks:
 		if rocks.get_rockfall_dust_impacts() > hits0:
@@ -2451,34 +2483,49 @@ func _rockfall_run(p_at: Vector3, p_radius: float, p_ticks: int, p_log: bool, p_
 
 
 
-# A ledge slab fails as a cantilever (the test, and --ledge-fall with --world): the biggest slab that can fall.
+# A ledge slab fails as a cantilever (the test, and --ledge-fall with --world): the biggest slab that can fall
+# (--ledge-at=x,z: the slab nearest there instead).
 func _ledge_fall(cliff: Array) -> void:
 	# A ledge slab fails as a cantilever: cut at its root over the bench's edge, its back stays under the bench and
 	# the part out over the lip falls.
-	# (The biggest slabs first: one whose free part would start in the ground is refused, and the next is tried.)
+	# (The biggest slabs first: one with no part out past the root in the air is refused, and the next is tried; parts
+	# still in the hill stay held by it.)
 	var slabs := []
 	for st in cliff:
 		if int(st["family"]) == RockGenerator.FAMILY_LEDGE:
 			slabs.append(st)
 	slabs.sort_custom(func(a, b): return float(a["scale"]) > float(b["scale"]))
+	if args.has("ledge-at"): # --ledge-at=x,z: only the slab nearest there (a slow world's fortieth try, at once)
+		var la: PackedStringArray = str(args["ledge-at"]).split(",")
+		var at := Vector2(float(la[0]), float(la[1]))
+		slabs.sort_custom(func(a, b): return Vector2(a["position"].x, a["position"].z).distance_to(at) < Vector2(b["position"].x, b["position"].z).distance_to(at))
+		slabs = slabs.slice(0, 1)
 	var slab: Dictionary = {}
 	var refused := 0
+	# (The landscape's and the field's collision built once: rebuilt for every slab tried, forty took most of an hour.)
+	var land0: Landscape3D = get_node("Landscape")
+	land0.collision_enabled = true
+	land0.rebuild()
+	land0.load_all_heights()
+	rocks.collision_enabled = true
+	rocks.rebuild()
+	var t_try := Time.get_ticks_msec()
 	for st in slabs.slice(0, 40):
 		var p: Vector3 = st["position"]
-		var land0: Landscape3D = get_node("Landscape")
 		cam.position = p + Vector3(0, 20, 30)
-		land0.collision_enabled = true
-		land0.rebuild()
-		land0.load_all_heights()
-		rocks.collision_enabled = true
-		rocks.rebuild()
+		var tb := Time.get_ticks_msec()
 		rocks.build_area(Rect2(p.x - 60, p.z - 60, 120, 120))
-		if rocks.trigger_rockfall(p, 0.3) != null:
+		var tt := Time.get_ticks_msec()
+		var loosed: Node = rocks.trigger_rockfall(p, 0.3)
+		if refused < 3:
+			print("  slab %d: build_area %d ms, trigger %d ms" % [refused, tt - tb, Time.get_ticks_msec() - tt])
+		if loosed != null:
 			rocks.restore_broken()
 			slab = st
 			break
 		refused += 1
-	print("ledge fall: %d of the biggest slabs refused (their free part would start in the ground)" % refused)
+	print("ledge fall: %d of the biggest slabs refused (no part out past the root in the air), %d ms" % [refused, Time.get_ticks_msec() - t_try])
+	check(not slab.is_empty(), "ledge fall: one of the 40 biggest slabs can fall (%d refused)" % refused)
 	if not slab.is_empty():
 		var sp: Vector3 = slab["position"]
 		var land: Landscape3D = get_node("Landscape")
@@ -2522,16 +2569,24 @@ func _ledge_fall(cliff: Array) -> void:
 					under += 1
 				print("  fallen piece at %s, ground there %.1f, lowest 3 m round %.1f" % [c, gen.get_height(c), low])
 			print("ledge fall: %d pieces held under the bench, %d fell, deepest %.1f m down, %d under the ground" % [held, fell, drop, under])
-			# (Known, so live rockfall leaves ledges out: the falling part drops through the collision ground.)
 			check(held > 0 and fell > 0, "ledge fall: cracked at the root, %d held, %d fell" % [held, fell])
-			print("KNOWN ledge fall: %.1f m down, %d under the ground (should be 0)" % [drop, under])
+			check(under == 0, "ledge fall: the fallen part lands on the ground (%.1f m down, %d under the ground)" % [drop, under])
 
 func _pieces_centre(node: Node) -> Vector3:
+	# The pieces' centre of mass: a piece's transform origin is its actor's frame (the stone's mesh origin, shared by
+	# every piece when it splits), so their plain mean jumped by a metre or two the tick it broke (an 80 m/s "speed").
 	var c := Vector3.ZERO
+	var m := 0.0
 	var n: int = node.get_piece_count()
 	for i in n:
-		c += node.get_piece_transform(i).origin
-	return c / maxf(n, 1)
+		var pm: float = node.get_piece_mass(i)
+		c += node.get_piece_center(i) * pm
+		m += pm
+	if m <= 0.0:
+		for i in n:
+			c += node.get_piece_transform(i).origin
+		return c / maxf(n, 1)
+	return c / m
 
 
 # --plants: the stand's crevice plants between the field's stones round the spot (docs/ideas/vegetation.md,
@@ -2852,6 +2907,25 @@ func _test_parts() -> void:
 		var d: float = RockGenerator.get_density(ti)
 		var rg: Array = dens_range[TYPES[ti]]
 		check(d >= rg[0] and d <= rg[1], "%s density %.0f kg/m3 in the measured %d-%d" % [TYPES[ti], d, rg[0], rg[1]])
+	# Fresh granite fragments (no beds or cleavage) average about 2 : sqrt 2 : 1, b/a 0.71 and c/a 0.5 (Fujiwara et al.
+	# 1978; Michikami et al. 2016): the mean of 40 rockfall and scree shapes within 0.07 of it.
+	for fam in [RockGenerator.FAMILY_ROCKFALL, RockGenerator.FAMILY_SCREE]:
+		var sba := 0.0
+		var sca := 0.0
+		var nf := 40
+		for i in nf:
+			var fg := RockGenerator.new()
+			fg.rock_type = RockGenerator.ROCK_GRANITE
+			fg.family = fam
+			fg.seed = 1000 + i
+			fg.detail = 0.3
+			fg.lods = false
+			var fax: Vector3 = fg.generate().get_meta("rock_axes")
+			var fa: float = maxf(fax.x, maxf(fax.y, fax.z))
+			var fc: float = minf(fax.x, minf(fax.y, fax.z))
+			sba += (fax.x + fax.y + fax.z - fa - fc) / fa
+			sca += fc / fa
+		check(absf(sba / nf - 0.71) < 0.07 and absf(sca / nf - 0.5) < 0.07, "granite %s fragments: mean b/a %.2f, c/a %.2f (measured about 0.71, 0.5)" % [FAMILIES[fam], sba / nf, sca / nf])
 	# 0. Measured parameters: the beach median size against Bujan, Cox and Masselink 2019's slope and size curve
 	# (tan beta, D50 mm), within 5 %, rising with slope and held past the data.
 	var bujan := [[0.06, 0.25], [0.09, 0.5], [0.11, 1.0], [0.13, 2.0], [0.14, 4.0], [0.15, 8.0], [0.16, 16.0], [0.18, 64.0], [0.2, 256.0]]
@@ -2935,8 +3009,16 @@ func _test_parts() -> void:
 func _test() -> void:
 	if not args.has("test-world"): # --test-world: only part 3 (the field on a generated world)
 		_test_parts()
+	if args.has("test-parts"): # --test-parts: only parts 1 and 2 (the shapes and the fracture), no world
+		return
 	# 3. The field on a generated world.
 	_world()
+	if args.has("test-ground-detail"): # --test --test-world --test-ground-detail: only part 6
+		await _test_ground_detail()
+		return
+	if args.has("test-streaming"): # --test --test-world --test-streaming: only the streaming sources check
+		await _test_streaming()
+		return
 	var wr := Rect2(-1000, -1000, 2000, 2000)
 	var scree_at := _densest(RockField3D.LAYER_SCREE)
 	for l in LAYERS.size():
@@ -3038,11 +3120,22 @@ func _test() -> void:
 	check(ctex != null and damp_n > 0 and rocks.get_last_contact_usec() > 0, "ground contact: map drawn in %d ms (%.1f ms on the worker), %d damp samples" % [Time.get_ticks_msec() - ct0, rocks.get_last_contact_usec() / 1000.0, damp_n])
 	# Landforms: hoodoo rows on the steep soft beds, pavement on flat bare limestone; each kind somewhere.
 	var kinds := {}
+	var fins_off_sandstone := 0
+	var hoodoos_off_sandstone := 0
 	for s in rocks.get_stones(RockField3D.LAYER_LANDFORM, wr):
 		kinds[s["family"]] = int(kinds.get(s["family"], 0)) + 1
+		var off_sand := int(s.get("rock_type", RockGenerator.ROCK_SANDSTONE)) != RockGenerator.ROCK_SANDSTONE
+		if int(s["family"]) == RockGenerator.FAMILY_FIN and off_sand:
+			fins_off_sandstone += 1
+		if int(s["family"]) == RockGenerator.FAMILY_HOODOO and off_sand:
+			hoodoos_off_sandstone += 1
+	# Fins are jointed sandstone (Arches, Canyonlands): none in other rock. This granite and limestone world has none.
+	check(fins_off_sandstone == 0, "landforms: no fins outside sandstone (%d)" % fins_off_sandstone)
+	# Hoodoos stand on a weak bed (here sandstone) under a harder cap: none in granite or limestone (3 Dec).
+	check(hoodoos_off_sandstone == 0, "landforms: no hoodoos outside soft sandstone beds (%d)" % hoodoos_off_sandstone)
 	# Pavement wants flat bare limestone benches and potholes level bedrock stream beds, which this steep, coarse
-	# test world nearly lacks: they are counted, not required.
-	check(kinds.has(RockGenerator.FAMILY_HOODOO) and kinds.has(RockGenerator.FAMILY_FIN), "landforms: %d hoodoos, %d fins, %d pavement patches, %d pothole slabs, %d goblins, %d cave mouths" % [kinds.get(RockGenerator.FAMILY_HOODOO, 0), kinds.get(RockGenerator.FAMILY_FIN, 0), kinds.get(RockGenerator.FAMILY_PAVEMENT, 0), kinds.get(RockGenerator.FAMILY_POTHOLE, 0), kinds.get(RockGenerator.FAMILY_GOBLIN, 0), kinds.get(RockGenerator.FAMILY_CAVE_MOUTH, 0)])
+	# test world nearly lacks, and fins and hoodoos sandstone it has none of: they are counted, not required.
+	check(true, "landforms: %d hoodoos, %d fins, %d pavement patches, %d pothole slabs, %d goblins, %d cave mouths" % [kinds.get(RockGenerator.FAMILY_HOODOO, 0), kinds.get(RockGenerator.FAMILY_FIN, 0), kinds.get(RockGenerator.FAMILY_PAVEMENT, 0), kinds.get(RockGenerator.FAMILY_POTHOLE, 0), kinds.get(RockGenerator.FAMILY_GOBLIN, 0), kinds.get(RockGenerator.FAMILY_CAVE_MOUTH, 0)])
 	# Cave holes: each cave mouth opens the ground inside its passage (TerrainGenerator3D.add_hole), Landscape3D leaves
 	# those quads out, and a Terrain3D (here a stand-in with the addon's calls) gets them in its control map.
 	var caves := int(kinds.get(RockGenerator.FAMILY_CAVE_MOUTH, 0))
@@ -3384,6 +3477,9 @@ func _test() -> void:
 		for st in cliff:
 			if int(st["family"]) == RockGenerator.FAMILY_LEDGE:
 				continue # (ledge slabs are not loosed)
+			var sp: Vector3 = st["position"]
+			if sp.y < gen.get_height(sp):
+				continue # (a block with its middle in the hill is not loosed: no open face to leave by)
 			if block.is_empty() or float(st["scale"]) > float(block["scale"]):
 				block = st
 		check(not block.is_empty(), "cliff blocks to loose: %d" % cliff.size())
@@ -3403,7 +3499,7 @@ func _test() -> void:
 			var r := await _rockfall_run(bp, 1.0, 120, true, 180)
 			check(not r.is_empty() and r["fired"] == 1 and rocks.get_broken_count() == before + 1, "trigger_rockfall: a block loosed (signal %d, broken %d), %.1f ms" % [r.get("fired", 0), rocks.get_broken_count() - before, r.get("ms", 0.0)])
 			if not r.is_empty():
-				check(r["drop"] > 0.5 and r["below"] == 0, "the fall: %.1f m down, %.1f m out, top speed %.1f m/s, %d pieces, none under the ground" % [r["drop"], r["travel"], r["max_speed"], r["pieces"]])
+				check(r["drop"] > 0.5 and r["below"] == 0, "the fall: %.1f m down, %.1f m out, top speed %.1f m/s, %d pieces, %d under the ground" % [r["drop"], r["travel"], r["max_speed"], r["pieces"], r["below"]])
 				# The dust over 5 s: a block that slides down the face first lands after the 2 s the fall is checked over.
 				check(r["hits"] > 0 and r["dust"] > 0.1, "rockfall dust: %.1f kg of fines from %d impacts in 5 s" % [r["dust"], r["hits"]])
 			# Its pieces are rock on rock: friction 0.85 (Byerlee 1978), restitution 0.2 to 0.5 (Asteriou et al. 2012).
@@ -3428,6 +3524,55 @@ func _test() -> void:
 			rocks.rockfall.disconnect(cb)
 			check(live[0] > 0, "live_rockfall: %d falls by themselves in 6 frames" % live[0])
 		await _ledge_fall(cliff)
+	await _test_ground_detail()
+
+
+# Streaming sources (docs/ideas/world-links.md): a StreamingSource3D with SYSTEM_ROCKS 800 m from the camera gets the
+# coarse cells round it too; one for another system adds none; disabled, its cells go again.
+func _test_streaming() -> void:
+	rocks.collision_enabled = false
+	rocks.ground_detail = false
+	rocks.build_budget_msec = 1000.0
+	get_viewport().disable_3d = true # frames without drawing the world (software Vulkan takes seconds a frame)
+	cam.position = Vector3(-400, gen.get_height(Vector3(-400, 0, -200)) + 2.0, -200)
+	(rocks.get_node(rocks.follow_target) as Node3D).global_position = cam.position # (the field follows the focus)
+	rocks.streaming = true
+	var spot := Rect2(380, 280, 40, 40) # round the source, 800 m from the camera 
+	# The layers whose reach is well short of 800 m (rockfall 600, scree 60, glacial 300, river 120, shore 100).
+	var near_count := func() -> int:
+		var c := 0
+		for l in [RockField3D.LAYER_ROCKFALL, RockField3D.LAYER_SCREE, RockField3D.LAYER_GLACIAL, RockField3D.LAYER_RIVER, RockField3D.LAYER_SHORE]:
+			c += rocks.get_cell_count_in(spot, l)
+		return c
+	var settle := func(label: String, want_some: bool) -> int:
+		var t0 := Time.get_ticks_msec()
+		var n: int = near_count.call()
+		while Time.get_ticks_msec() - t0 < 240000:
+			await get_tree().process_frame
+			n = near_count.call()
+			if (n > 0) == want_some and rocks.get_cells_pending() == 0 and Time.get_ticks_msec() - t0 > 3000:
+				break
+		var per := []
+		for l in LAYERS.size():
+			per.append(rocks.get_cell_count_in(Rect2(0, -100, 800, 800), l))
+		print("  streaming %s: cells per layer within 400 m of the source %s" % [label, per])
+		print("  streaming %s: %d near-layer cells round the spot (%d in all) after %d ms" % [label, n, rocks.get_cell_count(), Time.get_ticks_msec() - t0])
+		return n
+	var base: int = await settle.call("camera only", false)
+	var src := StreamingSource3D.new()
+	src.systems = StreamingSource3D.SYSTEM_GRASS
+	add_child(src)
+	src.global_position = Vector3(400, 0, 300)
+	var other: int = await settle.call("grass-only source 800 m off", false)
+	src.systems = StreamingSource3D.SYSTEM_ROCKS
+	var both: int = await settle.call("rocks source 800 m off", true)
+	src.enabled = false
+	var after: int = await settle.call("source disabled", false)
+	check(base == 0 and other == 0 and both > 0 and after == 0, "streaming sources, near-layer cells round a spot 800 m off: camera only %d, grass-only source %d, rocks source %d, disabled %d" % [base, other, both, after])
+	src.queue_free()
+
+
+func _test_ground_detail() -> void:
 	# 6. Ground detail (on by default; off above for speed): every size class on the shingle beach, placed on workers
 	# while streaming as on the main thread.
 	var shore_at := _densest(RockField3D.LAYER_SHORE)
@@ -3457,6 +3602,8 @@ func _test() -> void:
 		await get_tree().process_frame
 		frames += 1
 		var n := rocks.get_ground_detail_count()
+		if args.has("test-ground-detail") and frames <= 80:
+			print("  frame %d: detail %d, detail pending %d, cells pending %d" % [frames, n, rocks.get_ground_detail_pending(), rocks.get_cells_pending()])
 		still = still + 1 if n == last and n > 0 and rocks.get_ground_detail_pending() == 0 and rocks.get_cells_pending() == 0 else 0
 		last = n
 	rocks.streaming = false
@@ -3465,7 +3612,7 @@ func _test() -> void:
 	var thr_counts := []
 	for l in [RockField3D.LAYER_DETAIL_PEBBLE, RockField3D.LAYER_DETAIL_GRAVEL, RockField3D.LAYER_DETAIL_FINE]:
 		thr_counts.append(rocks.get_ground_detail_count(l))
-	check(thr_counts.min() > 0, "ground detail streamed on workers in %d frames: pebbles %d, gravel %d, fine gravel %d" % ([frames] + thr_counts))
+	check(thr_counts.min() > 0, "ground detail streamed on workers in %d frames, %d s: pebbles %d, gravel %d, fine gravel %d" % ([frames, (Time.get_ticks_msec() - t0) / 1000] + thr_counts))
 	rocks.ground_detail = false
 
 

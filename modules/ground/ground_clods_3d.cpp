@@ -63,9 +63,10 @@ float _lump(const Vector3 &p_dir, uint32_t p_seed) {
 		const int x = int(f.x) + (i & 1), y = int(f.y) + ((i >> 1) & 1), z = int(f.z) + ((i >> 2) & 1);
 		v[i] = _hash01(uint32_t(x * 73856093) ^ uint32_t(y * 19349663) ^ uint32_t(z * 83492791) ^ (p_seed * 2654435761u));
 	}
-	const float x0 = Math::lerp(Math::lerp(v[0], v[1], s.x), Math::lerp(v[2], v[3], s.x), s.y);
-	const float x1 = Math::lerp(Math::lerp(v[4], v[5], s.x), Math::lerp(v[6], v[7], s.x), s.y);
-	return Math::lerp(x0, x1, s.z) * 2.0f - 1.0f;
+	const float sx = float(s.x), sy = float(s.y), sz = float(s.z);
+	const float x0 = Math::lerp(Math::lerp(v[0], v[1], sx), Math::lerp(v[2], v[3], sx), sy);
+	const float x1 = Math::lerp(Math::lerp(v[4], v[5], sx), Math::lerp(v[6], v[7], sx), sy);
+	return Math::lerp(x0, x1, sz) * 2.0f - 1.0f;
 }
 
 // The clay's colour there: the mud map's, or the surface's mud colour where the map holds none (black).
@@ -488,7 +489,7 @@ void GroundClods3D::_draw() {
 		LocalVector<float> &out = lump_draw.buffers[c.shape % SHAPES];
 		// Instance colours reach the shader as they are (linear); the clay's colour is sRGB, as albedos are given.
 		const Color lin = c.color.srgb_to_linear();
-		const float row[16] = { b.rows[0].x, b.rows[0].y, b.rows[0].z, c.position.x, b.rows[1].x, b.rows[1].y, b.rows[1].z, c.position.y, b.rows[2].x, b.rows[2].y, b.rows[2].z, c.position.z, lin.r, lin.g, lin.b, 1.0f };
+		const float row[16] = { float(b.rows[0].x), float(b.rows[0].y), float(b.rows[0].z), float(c.position.x), float(b.rows[1].x), float(b.rows[1].y), float(b.rows[1].z), float(c.position.y), float(b.rows[2].x), float(b.rows[2].y), float(b.rows[2].z), float(c.position.z), lin.r, lin.g, lin.b, 1.0f };
 		for (int k = 0; k < 16; k++) {
 			out.push_back(row[k]);
 		}

@@ -315,6 +315,25 @@ static Ref<ArrayMesh> _cut_mesh(const Ref<Mesh> &p_mesh, float p_height) {
 // along each of 16 directions from a point not on a face itself, the first 5 cm step steeper than 45 degrees, and how
 // far the ground falls over the 0.6 m past it. Returns the largest fall (m, 0 with no edge near); r_dir the way it falls, r_ahead the edge's distance;
 // r_face (if given) the face's angle that way (radians from level: its fall over its run while steeper than 35 degrees, up to 1.5 m).
+// How far under a water surface a dry-rooted plant's ground may lie and still be ground (m): the data map's ground
+// beside a stream is its cells' mean, a little above or below the true bank.
+static constexpr float DRY_ROOT_MARGIN = 0.5f;
+
+// Open water within p_radius of a dry root at p_xz (ground p_y): six points on the circle, each against the water's own
+// surface (WorldWater), so a stream narrower than the data map's cells is still seen. Water lower than the root by more
+// than the radius (a bank steeper than 45 degrees, or the sea far under an upland) is not counted.
+static bool _water_within(const Vector2 &p_xz, float p_y, float p_radius) {
+	const WorldWater *water = WorldContracts::water();
+	for (int i = 0; i < 6; i++) {
+		const float a = float(i) * (Math::TAU / 6.0f);
+		const Vector2 q = p_xz + Vector2(Math::cos(a), Math::sin(a)) * p_radius;
+		if (water->height_at(Vector3(q.x, p_y, q.y)) > p_y - DRY_ROOT_MARGIN - p_radius) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static float _bank_edge(const TerrainDataMap3D *p_map, const Vector2 &p_xz, Vector2 &r_dir, float &r_ahead, float *r_face = nullptr) {
 	auto h = [&](const Vector2 &q) {
 		const Vector3 p(q.x, 0.0f, q.y);
@@ -1564,6 +1583,10 @@ void VegetationField3D::_copy_context(const PlaceSetup &p_setup) {
 	context.edge_nx = p_setup.edge_nx;
 	context.edge_ny = p_setup.edge_ny;
 	context.edge_rect = p_setup.edge_rect;
+	_copy_vector(context.sand, p_setup.sand);
+	context.sand_nx = p_setup.sand_nx;
+	context.sand_ny = p_setup.sand_ny;
+	context.sand_rect = p_setup.sand_rect;
 	context_valid = true;
 }
 
@@ -1598,6 +1621,108 @@ float VegetationField3D::_context_weight(const PlantSpecies *p_sp, const Vector2
 		w *= f <= 0.0f ? ((e >= r.x && e <= r.y) ? 1.0f : 0.0f) : Math::smoothstep(float(r.x) - f, float(r.x), e) * (1.0f - Math::smoothstep(float(r.y), float(r.y) + f, e));
 	}
 	return w;
+}
+
+// Flowing water (PlantSpecies.RULE_WATER_FLOW, docs/ideas/vegetation.md): rooted water plants thin as the current
+// rises and are rare above 1 m/s (Chambers et al. 1991), so a river's reeds keep to its slow margins. The current is
+// WorldWater.flow_at, read here on the main thread (a river's live flow belongs to the physics thread): first once per
+// map cell that holds water or borders it, then on FLOW_CELL cells only round the map cells where the water moves, so
+// still lakes and ponds cost one read a map cell. Elsewhere it reads 0.
+void VegetationField3D::_read_water_flow(PlaceSetup &r_setup) const {
+	r_setup.flow.clear();
+	bool wanted = false;
+	if (biome.is_valid()) {
+		const TypedArray<PlantSpecies> list = biome->get_species();
+		for (int i = 0; i < list.size() && !wanted; i++) {
+			const Ref<PlantSpecies> sp = list[i];
+			wanted = sp.is_valid() && sp->uses_water_flow();
+		}
+	}
+	const WorldWater *water = WorldContracts::water();
+	const TerrainDataMap3D *map = r_setup.map;
+	if (!wanted || !water || !water->has_provider() || !map || !r_setup.rect.has_area()) {
+		return;
+	}
+	const Rect2 mr = map->get_map_rect();
+	const int res = MAX(map->get_resolution(), 2);
+	const float texel = MAX(mr.size.x / res, FLOW_CELL);
+	const Rect2 area = mr.intersection(r_setup.rect);
+	const int nx = MAX(int(Math::ceil(area.size.x / texel)), 1);
+	const int nz = MAX(int(Math::ceil(area.size.y / texel)), 1);
+	auto speed_at = [&](const Vector2 &p_xz) {
+		const Vector3 ground(p_xz.x, map->get_height_at(Vector3(p_xz.x, 0.0f, p_xz.y)), p_xz.y);
+		const Vector3 v = water->flow_at(ground);
+		return Vector2(v.x, v.z).length();
+	};
+	// Coarse: the current at each wet or shore map cell's centre (-1 dry).
+	LocalVector<float> coarse;
+	coarse.resize(nx * nz);
+	bool any = false;
+	for (int z = 0; z < nz; z++) {
+		for (int x = 0; x < nx; x++) {
+			const Vector2 c = area.position + Vector2((x + 0.5f) * texel, (z + 0.5f) * texel);
+			const Vector3 c3(c.x, 0.0f, c.y);
+			const bool wet = map->get_water_depth_at(c3) > 0.0f || map->get_water_distance_at(c3) < texel * 1.5f;
+			const float sp = wet ? speed_at(c) : -1.0f;
+			coarse[z * nx + x] = sp;
+			any = any || sp > 0.0f;
+		}
+	}
+	if (!any) {
+		return;
+	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_msec();
+	// Fine: FLOW_CELL cells over every map cell next to moving water (its margins and banks included).
+	const int sub = MAX(int(Math::ceil(texel / FLOW_CELL)), 1);
+	for (int z = 0; z < nz; z++) {
+		for (int x = 0; x < nx; x++) {
+			if (coarse[z * nx + x] < 0.0f) {
+				continue;
+			}
+			float near = 0.0f;
+			for (int dz = -1; dz <= 1; dz++) {
+				for (int dx = -1; dx <= 1; dx++) {
+					const int xx = x + dx, zz = z + dz;
+					if (xx >= 0 && zz >= 0 && xx < nx && zz < nz) {
+						near = MAX(near, coarse[zz * nx + xx]);
+					}
+				}
+			}
+			if (near <= 0.0f) {
+				continue;
+			}
+			const Vector2 o = area.position + Vector2(x, z) * texel;
+			for (int j = 0; j < sub; j++) {
+				for (int i = 0; i < sub; i++) {
+					const Vector2 q = o + Vector2((i + 0.5f) * texel / sub, (j + 0.5f) * texel / sub);
+					const Vector2i key(int(Math::floor(q.x / FLOW_CELL)), int(Math::floor(q.y / FLOW_CELL)));
+					if (r_setup.flow.has(key)) {
+						continue;
+					}
+					const float sp = speed_at(Vector2((key.x + 0.5f) * FLOW_CELL, (key.y + 0.5f) * FLOW_CELL));
+					if (sp > 0.0f) {
+						r_setup.flow.insert(key, sp);
+					}
+				}
+			}
+		}
+	}
+	print_verbose(vformat("VegetationField3D %s: the current on %d cells of %.0f m, read in %d ms.", get_name(), r_setup.flow.size(), FLOW_CELL, OS::get_singleton()->get_ticks_msec() - t0));
+}
+
+float VegetationField3D::PlaceSetup::flow_at(const Vector2 &p_xz) const {
+	if (flow.is_empty()) {
+		return 0.0f;
+	}
+	// Bilinear between the cell centres; a cell with no current (dry, still) reads 0.
+	const Vector2 g = p_xz / FLOW_CELL - Vector2(0.5f, 0.5f);
+	const Vector2i c(int(Math::floor(g.x)), int(Math::floor(g.y)));
+	const Vector2 f = g - Vector2(c);
+	auto at = [&](int p_dx, int p_dz) {
+		const float *v = flow.getptr(Vector2i(c.x + p_dx, c.y + p_dz));
+		return v ? *v : 0.0f;
+	};
+	return Math::lerp(Math::lerp(at(0, 0), at(1, 0), float(f.x)), Math::lerp(at(0, 1), at(1, 1), float(f.x)), float(f.y));
 }
 
 float VegetationField3D::PlaceSetup::burn_at(const Vector2 &p_xz) const {
@@ -2024,6 +2149,7 @@ bool VegetationField3D::_make_setup(PlaceSetup &r_setup) {
 		}
 	}
 	_read_burn_age(r_setup);
+	_read_water_flow(r_setup);
 	_read_stand(r_setup);
 	_realize_variants(r_setup, true);
 	r_setup.stone_tops = stone_top_grid;
@@ -2217,6 +2343,30 @@ bool stem_in(const Grid &p_grid, const Crowns &p_crowns, const Vector2 &p_xz, fl
 		}
 	}
 	return false;
+}
+
+// Plants that are not salt or sand plants (no coast, dune, slack or sand sea rule) keep off the sea and its shore: the
+// sea floor (the data map's water depth lets bank plants stand in up to 0.5 to 0.7 m of fresh water, as alder carr does,
+// but sea water kills them) and the beach face the swash and spring tides wet. Faded over the first metre above the
+// generator's sea level and over its beach mask's 0.3 to 0.7 (both widths drawn, for a coast whose tidal range the
+// generator does not model).
+static float _salt_keep(const TerrainGenerator3D *p_coast, float p_sea_y, const Vector2 &p_xz) {
+	const Vector3 cp(p_xz.x, 0.0f, p_xz.y);
+	const float above = float(p_coast->get_height(cp)) - p_sea_y;
+	if (above <= 0.0f) {
+		return 0.0f;
+	}
+	return Math::smoothstep(0.0f, 1.0f, above) * (1.0f - Math::smoothstep(0.3f, 0.7f, float(p_coast->get_beach_at(cp))));
+}
+
+// The summer water table's depth under a dune slack (TerrainGenerator3D.get_water_table_depth_at), m down from the
+// ground, - for standing water; 1000 off the dune belt (NaN there) or without a dune generator.
+static float _water_table_at(const TerrainGenerator3D *p_dunes, const Vector2 &p_xz) {
+	if (!p_dunes) {
+		return 1000.0f;
+	}
+	const float d = float(p_dunes->get_water_table_depth_at(Vector3(p_xz.x, 0.0f, p_xz.y)));
+	return Math::is_nan(d) ? 1000.0f : d;
 }
 
 // Leaf fall from the crowns (docs/ideas/forest-floor.md, step 6, "Where it lands"): every crown
@@ -2560,8 +2710,11 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 		const bool burn_recovery = burn_years > 0.0f && !p_setup.burn.is_empty();
 		const bool spring_rule = sp->uses_spring();
 		const bool pool_rule = sp->uses_pool();
-		// Nebkha shrubs grow on the sand they gathered; a pool's reeds on its wet sand.
-		const bool sand_plant = sp->uses_dune() || coast_rule || mobility_rule || spring_rule || pool_rule || ps.nebkha_slot >= 0;
+		const bool water_table_rule = sp->uses_water_table();
+		const bool flow_rule = sp->uses_water_flow();
+		// Nebkha shrubs grow on the sand they gathered; a pool's reeds on its wet sand; slack plants on the damp sand
+		// over a dune slack's water table.
+		const bool sand_plant = sp->uses_dune() || coast_rule || mobility_rule || spring_rule || pool_rule || water_table_rule || ps.nebkha_slot >= 0;
 		if (coast_rule && !p_setup.coast) {
 			continue; // Coast plants need a sea to measure from.
 		}
@@ -2570,6 +2723,12 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 		}
 		const float pool_reach = pool_rule ? MAX(Math::abs(sp->get_rule_range(PlantSpecies::RULE_POOL_DISTANCE).x), Math::abs(sp->get_rule_range(PlantSpecies::RULE_POOL_DISTANCE).y)) + sp->get_rule_fade(PlantSpecies::RULE_POOL_DISTANCE) + 1.0f : 0.0f;
 		const float canopy_r = sp->get_canopy_radius();
+		// Plants that take no standing water (their water depth range ends at the surface): kept off open water.
+		const bool dry_rooted = sp->get_rule_range(PlantSpecies::RULE_WATER_DEPTH).y + sp->get_rule_fade(PlantSpecies::RULE_WATER_DEPTH) <= 0.1f;
+		// A dry-rooted plant that stands back from the water (its water distance starts past 1 m, after its fade, as the
+		// floodplain trees' trunks do): the setback is checked on the water itself, as the open water is. The map's
+		// distance is read from its cells: in the 3 km valley it said 11 m for trunks within 1 m of the river.
+		const float wet_setback = dry_rooted ? sp->get_rule_range(PlantSpecies::RULE_WATER_DISTANCE).x - sp->get_rule_fade(PlantSpecies::RULE_WATER_DISTANCE) : 0.0f;
 		const float range = ps.range;
 		const bool is_log = ps.deadwood_reach > 0.0f;
 		// The most a point can keep: the density, raised at rock feet (rock_foot).
@@ -2754,6 +2913,15 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 						const float dune = p_setup.dunes->get_dune_height(dp) >= DUNE_SAND_MIN ? float(p_setup.dunes->get_dune_stability(dp)) : -1.0f;
 						suit *= sp->rule_weight(PlantSpecies::RULE_DUNE, dune);
 					}
+					if (water_table_rule && suit > 0.0f) {
+						// Dune slacks: the summer water table's depth under the ground (TerrainGenerator3D), 1000 off
+						// the dune belt or without dunes.
+						suit *= sp->rule_weight(PlantSpecies::RULE_WATER_TABLE, _water_table_at(p_setup.dunes, xz));
+					}
+					if (flow_rule && suit > 0.0f) {
+						// Flowing water: rooted water plants keep to the slow margins (WorldWater.flow_at, read at setup).
+						suit *= sp->rule_weight(PlantSpecies::RULE_WATER_FLOW, p_setup.flow_at(xz));
+					}
 					if (mobility_rule && suit > 0.0f) {
 						// Desert sand seas: slip faces past 20 to 30 degrees avalanche and stay bare.
 						float m = p_setup.mobility_at(xz);
@@ -2817,6 +2985,9 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 						if (suit > 0.0f) {
 							suit *= sp->rule_weight(PlantSpecies::RULE_BEACH, float(p_setup.coast->get_beach_at(cp)));
 						}
+					}
+					if (!sand_plant && p_setup.coast && suit > 0.0f) {
+						suit *= _salt_keep(p_setup.coast, p_setup.sea_y, xz);
 					}
 					if (litter_rule && suit > 0.0f) {
 						float litter = crown_litter(local_crown_grid, local_crowns, p_setup.crown_max + p_setup.litter_reach, CROWN_CELL, xz, p_setup.litter_skew);
@@ -3236,6 +3407,14 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 					float y = on_log ? hit.top + DEADWOOD_MOSS_LIFT / MAX(hit.normal.y, 0.5f) : map->get_height_at(p3) + (floats ? map->get_water_depth_at(p3) : _relief_y(p3));
 					if (wood_y > -1e8f) {
 						y = wood_y; // On the wood's side (above).
+					} else if (!on_log && !floats && dry_rooted && WorldContracts::water()->height_at(Vector3(xz.x, y, xz.y)) > y - DRY_ROOT_MARGIN) {
+						// Not rooted in open water (WorldWater: a river's surface is there only over its wetted channel). The
+						// data map's water depth and distance come from its cells, which can be wider than a stream (12 m
+						// over a 10 m river in a 3 km valley map): willow saplings stood in the channel.
+						continue;
+					}
+					if (!on_log && !floats && wood_y <= -1e8f && wet_setback > 1.0f && wet_setback < 64.0f && _water_within(xz, y, wet_setback)) {
+						continue;
 					}
 					const float slope = floats ? 0.0f : map->get_slope_at(p3);
 					const float aspect = map->get_aspect_at(p3);
@@ -3947,7 +4126,10 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 				continue;
 			}
 			// Trees past far_hull_range: their crown hulls (trees.md 9b), a third pass.
-			const Ref<Mesh> hull_mesh = ps.far_hull_range > 0.0f && mesh->has_meta(SNAME("tree_far_hull")) ? Ref<Mesh>(mesh->get_meta(SNAME("tree_far_hull"))) : Ref<Mesh>();
+			// None where the tile's own reach ends before the swap (the hull cells would begin past their end and never
+			// draw: 700 such cells in a valley of 18 m willows, hulls from 1446 m in tiles ending at 709 m).
+			const bool hull_reached = range <= 0.0f || ps.far_hull_range < reach * 1.05f + 0.75f * ts / cells;
+			const Ref<Mesh> hull_mesh = ps.far_hull_range > 0.0f && hull_reached && mesh->has_meta(SNAME("tree_far_hull")) ? Ref<Mesh>(mesh->get_meta(SNAME("tree_far_hull"))) : Ref<Mesh>();
 			const float hull_margin = impostors_traced ? 0.0f : ps.far_hull_range * 0.05f;
 			for (int pass = 0; pass < 3; pass++) {
 				const bool near_pass = pass == 1;
@@ -4106,6 +4288,12 @@ Ref<ArrayMesh> VegetationField3D::_build_far_volume(const PlaceSetup &p_setup, c
 			const float sc = so.customs[v][i].b;
 			const float ry = 0.5f * height * sc;
 			const float rxz = 0.8f * half * sc;
+			if (2.0f * rxz < cell) {
+				// Narrower than a voxel: it could only stand as a whole cell, a box several times its own width (a
+				// 10 cm cushion as a 30 cm cube). Sub-voxel cover is the far colour's (Loubet and Neyret 2017: the
+				// volume prefilters what a voxel can hold; finer cover goes to the surface).
+				continue;
+			}
 			const Vector3 c = o + Vector3(0, ry, 0);
 			const Vector3i lo(int(Math::floor((c.x - rxz) * inv)), int(Math::floor(o.y * inv)), int(Math::floor((c.z - rxz) * inv)));
 			const Vector3i hi(int(Math::floor((c.x + rxz) * inv)), int(Math::floor((c.y + ry) * inv)), int(Math::floor((c.z + rxz) * inv)));
@@ -4143,6 +4331,25 @@ Ref<ArrayMesh> VegetationField3D::_build_far_volume(const PlaceSetup &p_setup, c
 			solid.insert(kv.key);
 			top = MAX(top, kv.key.y);
 			bottom = MIN(bottom, kv.key.y);
+		}
+	}
+	// A voxel with no solid neighbour is a lone box on open ground: drawn, it reads as a dark cube, not a plant. Sparse
+	// stands (scree and fell-field cushions, scattered shrubs) are the far colour's; the shell keeps only the voxels
+	// that join into a clump.
+	{
+		const Vector3i nb[6] = { Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, -1, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1) };
+		LocalVector<Vector3i> lone;
+		for (const Vector3i &k : solid) {
+			bool joined = false;
+			for (int f = 0; f < 6 && !joined; f++) {
+				joined = solid.has(k + nb[f]);
+			}
+			if (!joined) {
+				lone.push_back(k);
+			}
+		}
+		for (const Vector3i &k : lone) {
+			solid.erase(k);
 		}
 	}
 	if (solid.is_empty()) {
@@ -4574,7 +4781,7 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			continue;
 		}
 		const PlantSpecies *sp = ps.sp.ptr();
-		if (sp->get_rule_range(PlantSpecies::RULE_SHADE).x > 0.0f || sp->uses_dune() || sp->uses_coast() || sp->uses_spring() || sp->uses_pool() || ps.deadwood_reach > 0.0f || _context_only(sp)) {
+		if (sp->get_rule_range(PlantSpecies::RULE_SHADE).x > 0.0f || sp->uses_dune() || sp->uses_coast() || sp->uses_spring() || sp->uses_pool() || sp->uses_water_table() || ps.deadwood_reach > 0.0f || _context_only(sp)) {
 			continue;
 		}
 		// A species whose own far form takes over past its plants (meta "far_shell" false: the trees module's crown
@@ -4750,6 +4957,50 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			cf[j * m + i] = 0.25f * ff;
 			cc[j * m + i] = w > 0.0f ? Color(c.r / w, c.g / w, c.b / w, CLAMP(w * 0.25f, 0.0f, 1.0f)) : Color(0, 0, 0, 0);
 			corner[j * m + i] = Vector3(x, map->get_height_at(Vector3(x, gy, z)), z);
+		}
+	}
+	// The ground the shell rides on is finer than its cells (8 m at the second level, 32 m at the third): drawn
+	// between its corners as flat triangles, it cut through every rise inside a cell, and the ground showed through
+	// the stand in strips along the contours of low hummocks past the first level's end (home loop, 4 Dec). Each
+	// corner is lifted by the most the ground rises above the shell's own triangles over the cells round it, the
+	// bound ROAM keeps between a coarse surface and the fine one under it (its "wedgie" thickness: Duchaineau et al.
+	// 1997, "ROAMing terrain", IEEE Visualization; the same conservative bound as maximum mipmaps, Tevs, Ihrke and
+	// Seidel 2008, I3D). A plane slope lifts nothing; only relief inside a cell does. The ground is sampled every
+	// 2 m or so (the data map's own grain), the triangles as drawn (split along corner 0 to 2), and the lift is held
+	// to the stand's own height at the corner (below).
+	LocalVector<float> lift;
+	lift.resize(m * m);
+	for (int k = 0; k < m * m; k++) {
+		lift[k] = 0.0f;
+	}
+	{
+		const int sub = CLAMP(int(Math::ceil(cell / 2.0f)), 1, 8);
+		for (int j = 0; j < (sub >= 2 ? FAR_SHELL_CELLS : 0); j++) {
+			for (int i = 0; i < FAR_SHELL_CELLS; i++) {
+				const int k[4] = { j * m + i, j * m + i + 1, (j + 1) * m + i + 1, (j + 1) * m + i };
+				float rise_max = 0.0f;
+				for (int b = 0; b <= sub; b++) {
+					for (int a = 0; a <= sub; a++) {
+						if ((a == 0 || a == sub) && (b == 0 || b == sub)) {
+							continue; // the corners themselves
+						}
+						const float s = float(a) / sub, t = float(b) / sub;
+						// Barycentric on the triangle the point falls in: (0, 1, 2) for s >= t, (0, 2, 3) otherwise.
+						const Vector3 p = s >= t ? corner[k[0]] + (corner[k[1]] - corner[k[0]]) * (s - t) + (corner[k[2]] - corner[k[0]]) * t : corner[k[0]] + (corner[k[3]] - corner[k[0]]) * (t - s) + (corner[k[2]] - corner[k[0]]) * s;
+						const float g = map->get_height_at(Vector3(p.x, gy, p.z));
+						rise_max = MAX(rise_max, g - p.y);
+					}
+				}
+				for (int c = 0; c < 4; c++) {
+					lift[k[c]] = MAX(lift[k[c]], rise_max);
+				}
+			}
+		}
+		// At most the stand's own height there: past it (a steep convex foot under a wall, a cell's rise of metres)
+		// the shell would float over the ground as a smooth sheet, hiding the rock and scree it stands in front of,
+		// and the stand is that thin over a rise anyway. A corner with no stand is not lifted.
+		for (int k = 0; k < m * m; k++) {
+			corner[k].y += MIN(lift[k], MAX(ch[k], 0.0f));
 		}
 	}
 	PackedVector3Array verts;
@@ -4986,10 +5237,15 @@ void VegetationField3D::_compute_maps(Maps &r_maps, const LocalVector<const Loca
 		if (r_maps.want_floor) {
 			// The forest floor for the ground's shader (get_floor_shader_code()): litter cover in
 			// red and the conifer share of the cover in green.
-			// Needles and leaves fall under every crown, not only in a closed stand: an open stand
-			// (stone pine, parkland oaks) keeps a mat under and just past each crown, thinning into
-			// drifts between them (litterfall falls off within about a crown's height of the stem;
-			// Ferrari and Sugita 1996). The shade blurred over about 2 m carries it past the crown.
+			// Needles fall under every crown, not only in a closed stand: an open pine stand (stone
+			// pine, Scots pine on heath) keeps a needle mat under and just past each crown, thinning
+			// into drifts between them (litterfall falls off within about a crown's height of the
+			// stem; Ferrari and Sugita 1996), as needles last two to four years (decay constant k
+			// 0.2 to 0.3, Hobbie et al. 2006). Broad leaves under an open-grown tree fall into a sward
+			// that keeps growing and rot in it, most within the year (alder, ash, lime, maple: k about
+			// 1 or more), so only the closed stand's shade (stand) gives them a mat: no brown disc
+			// under a lone alder or willow. The needle-leaved shade blurred over about 2 m carries it
+			// past the crown.
 			const int lr_x = MAX(1, int(Math::round(2.0f * w / rect.size.x)));
 			const int lr_y = MAX(1, int(Math::round(2.0f * h / rect.size.y)));
 			LocalVector<float> fall;
@@ -5001,7 +5257,7 @@ void VegetationField3D::_compute_maps(Maps &r_maps, const LocalVector<const Loca
 					for (int dx = -lr_x; dx <= lr_x; dx++) {
 						const int xx = x + dx;
 						if (xx >= 0 && xx < w) {
-							sum += shade[y * w + xx];
+							sum += shade[y * w + xx] * conifer[y * w + xx];
 							n++;
 						}
 					}
@@ -5025,8 +5281,25 @@ void VegetationField3D::_compute_maps(Maps &r_maps, const LocalVector<const Loca
 			Vector<uint8_t> data;
 			data.resize(w * h * 2);
 			uint8_t *d = data.ptrw();
+			// Where litter can lie: not on loose sand (beach, dune, sand sea: the wind and the swash
+			// take it, and no stand roots there; as placement thins non-sand plants over 5 to 30 cm of
+			// it), nor on faces past the ground's rock slope, where the ground material shows bare
+			// rock (soil and sward to 40 degrees, rock past 50) and leaves slide off. Both fade over
+			// their range, so the mat thins out rather than ending on a line.
+			const TerrainDataMap3D *gm = r_maps.ground;
+			const bool any_sand = !r_maps.sand.sand.is_empty();
+			const float slope_lo = Math::deg_to_rad(40.0f), slope_hi = Math::deg_to_rad(50.0f);
 			for (int i = 0; i < w * h; i++) {
-				const float litter = MAX(stand[i], 0.9f * Math::smoothstep(0.04f, 0.3f, fall[i]));
+				float litter = MAX(stand[i], 0.9f * Math::smoothstep(0.04f, 0.3f, fall[i]));
+				if (litter > 0.0f && (gm || any_sand)) {
+					const Vector2 p = rect.position + Vector2((i % w + 0.5f) * rect.size.x / w, (i / w + 0.5f) * rect.size.y / h);
+					if (any_sand) {
+						litter *= 1.0f - CLAMP((r_maps.sand.sand_at(p) - 0.05f) / 0.25f, 0.0f, 1.0f);
+					}
+					if (gm && litter > 0.0f) {
+						litter *= 1.0f - Math::smoothstep(slope_lo, slope_hi, gm->get_slope_at(Vector3(p.x, 0.0f, p.y)));
+					}
+				}
 				d[i * 2 + 0] = uint8_t(CLAMP(litter, 0.0f, 1.0f) * 255.0f + 0.5f);
 				d[i * 2 + 1] = uint8_t(CLAMP(conifer[i], 0.0f, 1.0f) * 255.0f + 0.5f);
 			}
@@ -5091,6 +5364,16 @@ void VegetationField3D::_maps_wants(Maps &r_maps) const {
 	r_maps.want_canopy = !weather_map.is_empty() && is_inside_tree();
 	r_maps.want_floor = forest_floor_enabled && is_inside_tree();
 	r_maps.want_far = true;
+	if (r_maps.want_floor) {
+		const TerrainDataMap3D *map = Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map));
+		r_maps.ground = (map && map->is_baked()) ? map : nullptr;
+		if (context_valid) {
+			_copy_vector(r_maps.sand.sand, context.sand);
+			r_maps.sand.sand_nx = context.sand_nx;
+			r_maps.sand.sand_ny = context.sand_ny;
+			r_maps.sand.sand_rect = context.sand_rect;
+		}
+	}
 }
 
 void VegetationField3D::_apply_maps(Maps &p_maps) {
@@ -5237,6 +5520,37 @@ void VegetationField3D::_cover_row(void *p_job, uint32_t p_row) {
 				if (suit > 0.0f && setup.biome_channel >= 0) {
 					suit *= biome_share_at(setup.biome_img.ptr(), setup.biome_rect, Vector2(q.x, q.z), setup.biome_channel);
 				}
+				// The geology rules placement applies too (dunes, the tidal frame, loose sand), so a plant's far colour
+				// lies where the plants stand.
+				if (suit > 0.0f && setup.dunes && p_ps.sp->uses_dune()) {
+					const float dune = setup.dunes->get_dune_height(q) >= DUNE_SAND_MIN ? float(setup.dunes->get_dune_stability(q)) : -1.0f;
+					suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_DUNE, dune);
+				}
+				if (suit > 0.0f && p_ps.sp->uses_coast()) {
+					if (!setup.coast) {
+						suit = 0.0f;
+					} else {
+						suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_TIDE_HEIGHT, float(setup.coast->get_height(q)) - setup.sea_y);
+						if (suit > 0.0f) {
+							suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_COAST_EXPOSURE, float(setup.coast->get_coast_exposure_at(q)));
+						}
+						if (suit > 0.0f) {
+							suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_BEACH, float(setup.coast->get_beach_at(q)));
+						}
+					}
+				}
+				if (suit > 0.0f && setup.coast && !p_ps.sp->uses_dune() && !p_ps.sp->uses_coast() && !p_ps.sp->uses_sand_mobility() && !p_ps.sp->uses_water_table()) {
+					suit *= _salt_keep(setup.coast, setup.sea_y, Vector2(q.x, q.z));
+				}
+				if (suit > 0.0f && p_ps.sp->uses_water_table()) {
+					suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_WATER_TABLE, _water_table_at(setup.dunes, Vector2(q.x, q.z)));
+				}
+				if (suit > 0.0f && p_ps.sp->uses_water_flow()) {
+					suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_WATER_FLOW, setup.flow_at(Vector2(q.x, q.z)));
+				}
+				if (suit > 0.0f && !setup.sand.is_empty() && !p_ps.sp->uses_dune() && !p_ps.sp->uses_coast() && !p_ps.sp->uses_sand_mobility() && !p_ps.sp->uses_water_table()) {
+					suit *= 1.0f - CLAMP((setup.sand_at(Vector2(q.x, q.z)) - 0.05f) / 0.25f, 0.0f, 1.0f);
+				}
 				sum += suit;
 			}
 			return sum * 0.25f * p_ps.sp->get_density();
@@ -5324,7 +5638,8 @@ void VegetationField3D::_cover_row(void *p_job, uint32_t p_row) {
 		for (uint32_t l = 0; l < job.grass.size(); l++) {
 			float gl = 0.0f;
 			for (const Vector3 &q : subs) {
-				gl += CLAMP(job.grass[l]->get_suitability(map, q), 0.0f, 1.0f) * 0.25f;
+				// The sward's own thinning too (loose sand, the tides, burns), so the far colour stops where its blades do.
+				gl += CLAMP(job.grass[l]->get_suitability(map, q), 0.0f, 1.0f) * job.grass_nodes[l]->get_burn_cover_at(q) * 0.25f;
 			}
 			if (job.grass[l]->uses_shade()) {
 				gl *= job.grass[l]->rule_weight(PlantSpecies::RULE_SHADE, closure);
@@ -5792,6 +6107,7 @@ void VegetationField3D::_far_tree_kinds() {
 		kind.d0 = 0.5f * ps->range;
 		kind.range = ps->range;
 		kind.reach = ps->reach;
+		kind.dry_rooted = ps->sp->get_rule_range(PlantSpecies::RULE_WATER_DEPTH).y + ps->sp->get_rule_fade(PlantSpecies::RULE_WATER_DEPTH) <= 0.1f;
 	}
 }
 
@@ -5971,6 +6287,9 @@ void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector
 					const float y = map->get_height_at(Vector3(q.x, 0.0f, q.y));
 					if (!Math::is_finite(y)) {
 						continue;
+					}
+					if (kind.dry_rooted && WorldContracts::water()->height_at(Vector3(q.x, y, q.y)) > y - DRY_ROOT_MARGIN) {
+						continue; // Off open water, as the streamed trees (the canopy map's cells are wider than a stream).
 					}
 					const float yaw = far_shell_unit(h1, 8) * Math::TAU;
 					Basis b(Vector3(0, 1, 0), yaw);
@@ -6352,6 +6671,7 @@ void VegetationField3D::_build_cover(const PlaceSetup &p_setup) {
 		}
 		job.grass.push_back(rules);
 		job.grass_far.push_back(grass->get_far_color());
+		job.grass_nodes.push_back(grass);
 		if (job.grass_far.size() == 1) {
 			const Color d = grass->get_dry_color().srgb_to_linear() * 0.8f;
 			job.cured = Vector3(d.r, d.g, d.b);
@@ -6903,6 +7223,12 @@ float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_lit
 	float bare = 1.0f;
 	Color litter_sum(0, 0, 0, 0);
 	float shade = -1.0f;
+	// Loose sand (the last setup's geology, as placement reads it): only sand plants stand on it, so no
+	// undergrowth's shade or litter there. Read once, when a species needs it.
+	float sand_keep = -1.0f;
+	// Litter on faces past the ground's rock slope slides off, as on the forest floor (soil and sward to 40
+	// degrees, rock past 50).
+	float slope_keep = -1.0f;
 	for (int i = 0; i < species.size(); i++) {
 		const Ref<PlantSpecies> sp = species[i];
 		if (sp.is_null() || sp->get_density() <= 0.0f) {
@@ -6935,10 +7261,19 @@ float VegetationField3D::sward_at(const Vector3 &p_global_position, Color *r_lit
 		// plants stand apart, grass keeps growing between them and no litter mat forms, so the
 		// shade and litter follow the stand's cover, not its density linearly.
 		v = Math::smoothstep(0.25f, 0.85f, CLAMP(v, 0.0f, 1.0f));
+		if (v > 0.0f && context_valid && !context.sand.is_empty() && !sp->uses_dune() && !sp->uses_coast() && !sp->uses_sand_mobility() && !sp->uses_water_table()) {
+			if (sand_keep < 0.0f) {
+				sand_keep = 1.0f - CLAMP((context.sand_at(Vector2(p_global_position.x, p_global_position.z)) - 0.05f) / 0.25f, 0.0f, 1.0f);
+			}
+			v *= sand_keep;
+		}
 		transmit *= 1.0f - sp->get_sward_shade() * v;
 		if (lit > 0.0f && v > 0.0f) {
+			if (slope_keep < 0.0f) {
+				slope_keep = 1.0f - Math::smoothstep(Math::deg_to_rad(40.0f), Math::deg_to_rad(50.0f), map->get_slope_at(p_global_position));
+			}
 			const Color lc = sp->get_litter_color();
-			const float c = lit * v;
+			const float c = lit * v * slope_keep;
 			bare *= 1.0f - c;
 			litter_sum += Color(lc.r * c, lc.g * c, lc.b * c, c);
 		}
@@ -7478,6 +7813,9 @@ PackedVector3Array VegetationField3D::get_placements(int p_species) const {
 		}
 		return res;
 	}
+	if (placements.is_empty()) {
+		return res; // nothing placed yet (no ground under the field, or before its first build)
+	}
 	ERR_FAIL_INDEX_V(p_species, int(placements.size()), res);
 	for (const Vector3 &p : placements[p_species]) {
 		res.push_back(p);
@@ -7633,15 +7971,37 @@ bool VegetationField3D::_on_skyline(const TerrainDataMap3D *p_map, const Vector3
 	return true;
 }
 
-Vector3 VegetationField3D::_stream_centre() const {
+Node3D *VegetationField3D::_stream_default_viewer() const {
 	if (!stream_target.is_empty()) {
-		const Node3D *n = Object::cast_to<Node3D>(get_node_or_null(stream_target));
+		Node3D *n = Object::cast_to<Node3D>(get_node_or_null(stream_target));
 		if (n) {
-			return n->get_global_position();
+			return n;
 		}
 	}
-	const Camera3D *cam = WorldContracts::get_view_camera(this);
-	return cam ? cam->get_global_position() : get_global_position();
+	Camera3D *cam = WorldContracts::get_view_camera(this);
+	return cam ? static_cast<Node3D *>(cam) : const_cast<VegetationField3D *>(this);
+}
+
+Vector3 VegetationField3D::_stream_centre() const {
+	return _stream_default_viewer()->get_global_position();
+}
+
+real_t VegetationField3D::_stream_order(const Rect2 &p_rect) const {
+	const real_t o = stream_views.order_xz(p_rect);
+	return o < Math::INF ? o : real_t(256.0) + MAX(stream_views.margin_xz(p_rect), real_t(0.0));
+}
+
+Vector3 VegetationField3D::_stream_nearest_eye(const Rect2 &p_rect) const {
+	real_t best = Math::INF;
+	Vector3 eye = _stream_centre();
+	for (const StreamingView &v : stream_views.views) {
+		const real_t d = v.distance_xz(p_rect);
+		if (d < best) {
+			best = d;
+			eye = v.from;
+		}
+	}
+	return eye;
 }
 
 void VegetationField3D::_stream_free_species(StreamTile *p_tile, int p_species) {
@@ -7695,12 +8055,6 @@ static float _stream_rank(float p_range, float p_reach, float p_distance, float 
 	return k >= 1.0f ? 1.0f : k;
 }
 
-static float _tile_distance(const Vector2i &p_tile, float p_size, const Vector2 &p_xz) {
-	const Vector2 lo = Vector2(p_tile) * p_size;
-	const Vector2 d(MAX(MAX(lo.x - p_xz.x, p_xz.x - (lo.x + p_size)), 0.0f), MAX(MAX(lo.y - p_xz.y, p_xz.y - (lo.y + p_size)), 0.0f));
-	return d.length();
-}
-
 void VegetationField3D::_stream_update(double p_delta) {
 	if (!stream_setup_valid) {
 		TerrainDataMap3D *map = Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map));
@@ -7726,6 +8080,10 @@ void VegetationField3D::_stream_update(double p_delta) {
 	stream_eye_valid = true;
 	const Vector2 centre(c3.x, c3.z);
 	const float ts = stream_setup.tile_size;
+	// Tiles are kept within reach of any view (the camera's or a StreamingSource3D's), placed and committed by
+	// priority then distance; per species ranges and the skyline's eye go by the nearest view.
+	stream_views.read(StreamingSource3D::SYSTEM_VEGETATION, stream_radius, _stream_default_viewer());
+	auto tile_rect = [ts](const Vector2i &p_tile) { return Rect2(Vector2(p_tile) * ts, Vector2(ts, ts)); };
 	const Rect2 &rect = stream_setup.rect;
 	const int species_count = stream_setup.species.size();
 	bool busy = false;
@@ -7741,7 +8099,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
 		StreamTile **existing = stream_tiles.getptr(job->tile);
 		StreamTile *old_tile = (existing && (*existing)->stale) ? *existing : nullptr;
-		if (_tile_distance(job->tile, ts, centre) <= stream_radius + ts * 1.5f && (!existing || old_tile)) {
+		if (stream_views.margin_xz(tile_rect(job->tile)) <= ts * 1.5f && (!existing || old_tile)) {
 			StreamTile *t = memnew(StreamTile);
 			t->out = job->out[0];
 			t->nodes.resize(species_count);
@@ -7752,7 +8110,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			for (int s = 0; s < species_count; s++) {
 				t->committed[s] = false;
 				t->committed_keep[s] = 1.0f;
-				t->committed_eye[s] = c3;
+				t->committed_eye[s] = _stream_nearest_eye(tile_rect(job->tile));
 				t->committed_cell[s] = 0.0f;
 			}
 			if (old_tile) {
@@ -7936,14 +8294,18 @@ void VegetationField3D::_stream_update(double p_delta) {
 		_copy_context(su);
 	}
 	struct Pending {
-		float d;
+		float d; // to the nearest view
 		Vector2i tile;
-		bool operator<(const Pending &p_o) const { return d < p_o.d; }
+		real_t order = 0.0; // _stream_order
+		bool operator<(const Pending &p_o) const { return order < p_o.order; }
 	};
 	LocalVector<Pending> pending;
 	for (KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
-		const float d = _tile_distance(kv.key, ts, centre);
-		if (d > stream_radius + ts * 1.5f) {
+		const Rect2 tr = tile_rect(kv.key);
+		const float d = stream_views.distance_xz(tr);
+		const real_t order = _stream_order(tr);
+		const Vector3 eye = _stream_nearest_eye(tr);
+		if (stream_views.margin_xz(tr) > ts * 1.5f) {
 			if (!gone.has(kv.key)) {
 				gone.push_back(kv.key);
 			}
@@ -7961,13 +8323,13 @@ void VegetationField3D::_stream_update(double p_delta) {
 			if (kv.value->committed[s] && !keep) {
 				_stream_free_species(kv.value, s);
 			} else if (!kv.value->committed[s] && wanted) {
-				pending.push_back({ d, kv.key });
+				pending.push_back({ d, kv.key, order });
 			} else if (kv.value->committed[s] && reach > range && kv.value->committed_keep[s] < 1.0f && _stream_rank(range, reach, d, ts) > kv.value->committed_keep[s] * 1.3f) {
-				pending.push_back({ d, kv.key }); // Closer: its cells need more of the tail's plants.
-			} else if (kv.value->committed[s] && ps.far_top > 0.0f && kv.value->committed_keep[s] < 1.0f && c3.distance_to(kv.value->committed_eye[s]) > 0.1f * d) {
-				pending.push_back({ d, kv.key }); // The eye moved a tenth of the way: the skyline from it is another.
+				pending.push_back({ d, kv.key, order }); // Closer: its cells need more of the tail's plants.
+			} else if (kv.value->committed[s] && ps.far_top > 0.0f && kv.value->committed_keep[s] < 1.0f && eye.distance_to(kv.value->committed_eye[s]) > 0.1f * d) {
+				pending.push_back({ d, kv.key, order }); // The eye moved a tenth of the way: the skyline from it is another.
 			} else if (kv.value->committed[s] && kv.value->committed_cell[s] > 0.0f && _heavy_cell(ps, kv.key, ts) != kv.value->committed_cell[s]) {
-				pending.push_back({ d, kv.key }); // A heavy species' tile changed distance band: cut finer or coarser.
+				pending.push_back({ d, kv.key, order }); // A heavy species' tile changed distance band: cut finer or coarser.
 			}
 		}
 	}
@@ -7989,6 +8351,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 	pending.sort();
 	for (const Pending &p : pending) {
 		StreamTile *t = stream_tiles[p.tile];
+		const Vector3 eye = _stream_nearest_eye(tile_rect(p.tile));
 		for (int s = 0; s < species_count; s++) {
 			const float range = stream_setup.species[s].range;
 			const float reach = MAX(stream_setup.species[s].reach, range);
@@ -7997,7 +8360,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 			float rank = reach > range ? _stream_rank(range, reach, p.d, ts) : 1.0f;
 			if (t->committed[s]) {
-				const bool skyline_moved = stream_setup.species[s].far_top > 0.0f && t->committed_keep[s] < 1.0f && c3.distance_to(t->committed_eye[s]) > 0.1f * p.d;
+				const bool skyline_moved = stream_setup.species[s].far_top > 0.0f && t->committed_keep[s] < 1.0f && eye.distance_to(t->committed_eye[s]) > 0.1f * p.d;
 				const bool cell_changed = t->committed_cell[s] > 0.0f && _heavy_cell(stream_setup.species[s], p.tile, ts) != t->committed_cell[s];
 				if (!skyline_moved && !cell_changed && (rank <= t->committed_keep[s] * 1.3f || t->committed_keep[s] >= 1.0f)) {
 					continue;
@@ -8015,7 +8378,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 			t->committed[s] = true;
 			t->committed_keep[s] = rank;
-			t->committed_eye[s] = c3;
+			t->committed_eye[s] = eye;
 			t->committed_cell[s] = _heavy_cell(stream_setup.species[s], p.tile, ts);
 		}
 		if (OS::get_singleton()->get_ticks_usec() - t0 > budget) {
@@ -8028,29 +8391,40 @@ void VegetationField3D::_stream_update(double p_delta) {
 	// Missing tiles within the radius, nearest first, as many at once as there are workers.
 	const int max_jobs = MAX(1, WorkerThreadPool::get_singleton()->get_thread_count());
 	if (int(stream_jobs.size()) < max_jobs && !holes_dirty.has_area() && !burn_dirty.has_area() && !stand_dirty.has_area() && !removal_dirty.has_area()) {
-		const int r = int(Math::ceil(stream_radius / ts)) + 2;
-		const Vector2i ct(int(Math::floor(centre.x / ts)), int(Math::floor(centre.y / ts)));
 		const Rect2i map_tiles(Vector2i(int(Math::floor(rect.position.x / ts)), int(Math::floor(rect.position.y / ts))),
 				Vector2i(int(Math::ceil((rect.position.x + rect.size.x) / ts)) - int(Math::floor(rect.position.x / ts)),
 						int(Math::ceil((rect.position.y + rect.size.y) / ts)) - int(Math::floor(rect.position.y / ts))));
 		LocalVector<Pending> missing;
-		for (int dz = -r; dz <= r; dz++) {
-			for (int dx = -r; dx <= r; dx++) {
-				const Vector2i tile = ct + Vector2i(dx, dz);
-				const StreamTile *const *have = stream_tiles.getptr(tile);
-				if (!map_tiles.has_point(tile) || (have && !(*have)->stale)) {
-					continue;
-				}
-				const float d = _tile_distance(tile, ts, centre);
-				if (d > stream_radius + (have ? ts * 1.5f : 0.0f)) {
-					continue; // A stale tile is replaced as far out as tiles are kept.
-				}
-				bool queued = false;
-				for (const StreamJob *job : stream_jobs) {
-					queued = queued || job->tile == tile;
-				}
-				if (!queued) {
-					missing.push_back({ d, tile });
+		HashSet<Vector2i> seen;
+		for (const StreamingView &v : stream_views.views) {
+			// The tiles round each view's reach (a capsule from its position to where it leads).
+			const Vector2 lo(MIN(v.from.x, v.to.x) - v.reach, MIN(v.from.z, v.to.z) - v.reach);
+			const Vector2 hi(MAX(v.from.x, v.to.x) + v.reach, MAX(v.from.z, v.to.z) + v.reach);
+			const Vector2i first_tile(int(Math::floor(lo.x / ts)) - 1, int(Math::floor(lo.y / ts)) - 1);
+			const Vector2i end_tile(int(Math::ceil(hi.x / ts)) + 1, int(Math::ceil(hi.y / ts)) + 1);
+			const Rect2i span = Rect2i(first_tile, end_tile - first_tile).intersection(map_tiles);
+			for (int tz = span.position.y; tz < span.get_end().y; tz++) {
+				for (int tx = span.position.x; tx < span.get_end().x; tx++) {
+					const Vector2i tile(tx, tz);
+					if (seen.has(tile)) {
+						continue;
+					}
+					seen.insert(tile);
+					const StreamTile *const *have = stream_tiles.getptr(tile);
+					if (have && !(*have)->stale) {
+						continue;
+					}
+					const Rect2 tr = tile_rect(tile);
+					if (stream_views.margin_xz(tr) > (have ? ts * 1.5f : 0.0f)) {
+						continue; // A stale tile is replaced as far out as tiles are kept.
+					}
+					bool queued = false;
+					for (const StreamJob *job : stream_jobs) {
+						queued = queued || job->tile == tile;
+					}
+					if (!queued) {
+						missing.push_back({ float(stream_views.distance_xz(tr)), tile, _stream_order(tr) });
+					}
 				}
 			}
 		}
@@ -8770,7 +9144,34 @@ void VegetationField3D::_contact_trample_step(double p_delta) {
 }
 
 void VegetationField3D::set_biome(const Ref<Biome> &p_biome) {
+	const Callable cb = callable_mp(this, &VegetationField3D::_on_biome_changed);
+	if (biome.is_valid() && biome->is_connected(CoreStringName(changed), cb)) {
+		biome->disconnect(CoreStringName(changed), cb);
+	}
 	biome = p_biome;
+	if (biome.is_valid()) {
+		biome->connect(CoreStringName(changed), cb);
+	}
+	_update_bark_detail();
+}
+
+// The biome's species or its mix changed (Biome.mix, SpeciesMix): a placed field places its plants again, a
+// streaming one from scratch with the new list. A field not placed yet waits for its own populate.
+void VegetationField3D::_on_biome_changed() {
+	if (!is_inside_tree() || (Engine::get_singleton()->is_editor_hint() && !editor_preview)) {
+		return;
+	}
+	if (streaming) {
+		if (stream_setup_valid) {
+			_clear_generated();
+		}
+	} else if (plant_count > 0) {
+		if (_edit_note()) {
+			_edit_quiet_check(); // placed once the edits stop
+		} else {
+			queue_populate();
+		}
+	}
 	_update_bark_detail();
 }
 

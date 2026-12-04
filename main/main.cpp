@@ -4904,6 +4904,11 @@ int Main::start() {
 				movie_size.height = window_height_override;
 			}
 		}
+		// Berlenga: --resolution sizes the movie too, so a render (ShotList) picks its size without editing the
+		// project's settings.
+		if (force_res) {
+			movie_size = window_size;
+		}
 		movie_writer->begin(movie_size, fixed_fps, Engine::get_singleton()->get_write_movie_path());
 	}
 
@@ -5001,6 +5006,7 @@ bool Main::iteration() {
 
 	uint64_t physics_process_ticks = 0;
 	uint64_t process_ticks = 0;
+	uint64_t main_work_usec = 0; // Engine::get_main_thread_work_usec().
 #if !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
 	uint64_t navigation_process_ticks = 0;
 #endif // !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
@@ -5104,6 +5110,7 @@ bool Main::iteration() {
 		OS::get_singleton()->get_main_loop()->iteration_end();
 
 		physics_process_ticks = MAX(physics_process_ticks, OS::get_singleton()->get_ticks_usec() - physics_begin); // keep the largest one for reference
+		main_work_usec += OS::get_singleton()->get_ticks_usec() - physics_begin;
 		physics_process_max = MAX(OS::get_singleton()->get_ticks_usec() - physics_begin, physics_process_max);
 
 		Engine::get_singleton()->_in_physics = false;
@@ -5133,6 +5140,9 @@ bool Main::iteration() {
 	if (Streamline::get_singleton()) {
 		Streamline::get_singleton()->emit_marker(STREAMLINE_MARKER_END_SIMULATION);
 	}
+
+	main_work_usec += OS::get_singleton()->get_ticks_usec() - process_begin;
+	Engine::get_singleton()->_main_thread_work_usec = main_work_usec;
 
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::sync");
 	RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.

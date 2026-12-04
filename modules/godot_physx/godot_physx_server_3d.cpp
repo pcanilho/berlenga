@@ -1595,6 +1595,7 @@ void GodotPhysXServer3D::step(real_t p_step) {
 
 void GodotPhysXServer3D::sync() {
 	syncing = true; // the physics thread is parked until end_sync()
+	GodotPhysXSpace3D::refresh_stream_views();
 }
 
 void GodotPhysXServer3D::end_sync() {

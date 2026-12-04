@@ -831,7 +831,7 @@ Asked: a fast slide through a sharp turn should throw sand, and dry sand should 
   one contact length long and the sinkage deep, eased in over 0.3 m/s: sand scrubs a drift down.
 - **Dust.** The silt and fine sand in dry sand (tens of microns) leaves the tread as a plume, rides the wind and
   settles at its Stokes speed, w = (rho_p - rho_a) g d^2 / (18 mu): 0.13 m/s at 40 um. Emission follows the
-  unpaved-road form, linear in vehicle speed (Gillies et al. 2005, Atmospheric Environment 39), times the
+  unpaved-road factor (AP-42 13.2.2, measured since 1 Dec; see "Built: measured dust" below), times the
   share of the ground the wind could move (dry, bare sand; damp sand gives none), plus the sand thrown by
   slip. Transport is the standard Eulerian dispersion model: advection by the wind and the plume's own decaying
   jet, eddy diffusion, gravitational settling, deposition at the ground. A small grid follows the vehicle
@@ -1307,11 +1307,39 @@ values, its source, and the gap. `--test=sanddata` asserts the ones marked check
 | Rain craters 2.5x drop, 0.12 deep; cover 1 - exp(-mm / 0.03) | rain_pits | Katsuragi 2010; Zhao et al. 2015 | none |
 | Rain crust from 0.5 mm, whole by 3 mm | rain_pits | Valentin and Bresson 1992 | thresholds read from the description, not a table |
 | Adhesion warts 2 to 5 mm; an hour at 2x threshold | adhesion_warts | Hunter 1973; Kocurek and Fielder 1982 | growth time none |
-| drying_time 900 s (fresh-ground darkening) | GroundSurface3D | none (shared with soil) | gap |
+| drying_time 900 s (fresh-ground darkening) | GroundSurface3D | none: needs the turned layer's water, the skipped darkening gap | gap |
+| Pore drying: Penman rate x Kr, field capacity 0.30 of the pores | _pore_step | FAO-56 ch. 7 and table 19 (Ritchie 1972); Penman-Monteith with the weather's net radiation (FAO-56 eq. 3) | none |
 | sand_drift_rate 2 / h at 10 m/s | wind fills prints | field flux 1e-5 m2/s over a 2 cm print | none (matches the corrected flux) |
 | Scan relief 8 mm (puddles, drying) | ground_mud_prepare | none (the scans carry no displacement scale) | gap |
 | Puddle/drying rim (shared with mud) | ground_mud_rim_tint, ground_mud_wetness | Edwards and Namikas 2009; mud thread's sources | none |
-| dust_emission 0.06 kg/s per m per m/s | tyre dust | none | gap |
+| dust_emission 1 (scale on AP-42) | tyre dust | AP-42 13.2.2 eq. 1a; silt 4.8% (table 13.2.2-1) on sand, 25.2% on silt skins | none |
+| Dust optics 139 m2/kg | GroundDust3D, PhysXGroundDust3D | AP-42 PM2.5/10/30 split, geometric optics Q 2 | none |
+
+### Built: measured dust and the shared drying function (1 Dec 2026)
+- Dust: `GroundSurface3D.unpaved_dust_per_metre(silt_percent, weight)` is AP-42 13.2.2 eq. 1a held to its fitted
+  range (silt 1.8 to 25.2%, 2 to 290 short tons; a car counts as 2 tons, 0.61 g/m on 4.8% silt). `add_dust` now
+  takes the contact's share of the vehicle's travel (m/s, sliding twice) and the vehicle's weight (the tyres'
+  loads); bare sand uses the sand-and-gravel road mean silt (4.8%), a dry silt skin or mud film the top of the
+  range (25.2%). `dust_emission` is a scale, 1 = measured. Plume optics: `GroundDust3D.get_mass_extinction()` sums
+  3 Q / (2 rho d) over the AP-42 PM2.5 / PM10 / PM30 split, 139 m2/kg (one 15 um size gave 75); 15 um stays the
+  settling size. Flow near field: `PhysXGroundDust3D.smoke_per_kg` 0 = measured, the emitter's smoke the
+  concentration rate / (pi r^2 v) times that extinction over Flow's smoke_density. The plume on dry sand is about
+  70 times thinner than the old look value.
+- Drying: `WorldWeather.soil_skin_drying_time(evaporation_mm_h, water_content, texture)`, two-stage drying (Ritchie
+  1972; FAO-56 ch. 7 eqs 73-74) of the 2 mm optical skin (Lobell and Asner 2002), table 19 midpoints per
+  `WorldWeather.SoilTexture` (REW sand 4.5 mm, clay 10 mm; TEW 9, 25.5 mm; field capacity 0.12, 0.36). Stage 1 at
+  the given (Penman) rate until REW is gone, then Kr = (TEW - De) / (TEW - REW) while the skin's water (2 mm times
+  the water content) goes; ground under field capacity starts depleted, De = TEW (1 - theta / theta_FC).
+  `soil_evaporation_reduction(depletion_mm, texture)` gives Kr for models that step their water. At 0.5 mm/h: sand
+  at 0.2 dries in 9.8 h, clay at 0.4 in 21.6 h (x2.2). Mud calls it to gate its crust. Sand's pore water
+  (`_pore_step`) uses it since 1 Dec (coordinator, on Paulo's "Both measured"): drained to table 19's field
+  capacity (0.12 m3/m3, 0.30 of the pores; was 0.15, unsourced), then dried at the Penman rate
+  (`get_evaporation_rate`) times Kr (was 1e-7 m/s, unsourced), evaporating while it drains too. A wetted beach
+  stays damp for hours. The rate is Penman-Monteith (FAO-56 eq. 3) with the weather's net radiation
+  (WorldWeather.net_radiation_at, wet albedo 0.15, Idso et al. 1975; G 0.1 Rn by day, 0.5 at night; z0 1 mm,
+  Brutsaert 1982; rs 0), so sun dries sand faster and a clear night not at all. The turned-ground tint still needs the turned layer's water (the
+  skipped darkening gap).
+- `--test=sanddata` checks both (AP-42 value and range, extinction, table 19, stage 1 then skin, clay x2, Kr).
 
 ### Remaining gaps: sources found and proposals (1 Dec 2026; each changes the look, so reported first)
 - dust_emission 0.06 kg/m2 swept: AP-42 13.2.2 (EPA 2006), equation 1a, PM-30 (TSP): E = 4.9 (s/12)^0.7 (W/3)^0.45

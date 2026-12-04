@@ -10,17 +10,37 @@ extends Node3D
 #   --test            run the link checks, print PASS/FAIL/GAP, quit
 #   --out=path.png    render a view (path traced unless --raster)
 #   --raster          raster only (TAA + SMAA; --aa=0 without)
+#   --shots=FILE      several shots of one built world in one launch: each line of FILE holds one shot's --cam, --look,
+#                     --time, --raster, --frames, --out... (SHOT_KEYS, see _load_shots); the world args stay on the command line
+#   --frame-times     log each capture frame's milliseconds
 #   --prim-report     with --out: every mesh and MultiMesh ranked by the triangles it draws at its LOD (perf hunts)
 #   --spp=N           path tracing samples (default 16)
+#   --mat-sweep=a:v,b:v;c:v   before the still, the ground's GPU cost with each set of TerrainMaterial3D properties in
+#                     turn (sets split by ';', a set's properties by ','; 'base' for none), --mat-sweep-frames (60)
+#                     frames each after 30 to compile, logged as MAT_SWEEP (GPU and CPU ms a frame), then restored
+#   --pt-mesh-lod     rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
+#   --rt-unbudgeted   no per-frame cap on the path tracer's dynamic BLAS builds and refits (every swaying plant every frame)
+#   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
+#                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
+#                     REALTIME (wall ms per frame: mean, median, 95th percentile); --fg adds DLSS frame generation
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
-#   --rocks=off      grey stand-ins instead of RockField3D stones; --rocks-area=M builds the stones in M m round the camera (1200)
+#   --rocks=off      no RockField3D stones (--boulder-standins: grey spheres where the generator puts boulders); --rocks-area=M builds the stones in M m round the camera (1200)
 #   --stone-plants=0 no crevice plants (PlantGenerator.make_stones) between the stones
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
+#   --ev100=auto|N  meter the still like a camera (incident meter, ISO 2720 C=250: EV100 = log2(E/2.5) for the
+#                   ground lux E); daylight at 100 klux (EV100 15.3) is the bench's unmetered exposure
+#   --ev-comp=EV    exposure compensation on top of the meter (a storm is shot about -0.8 EV under it)
+#   --rockfall=auto|x,z[,r]  a live PhysX rockfall with its dust where the camera looks (see _rockfall_cam)
+#   --rockfall-pick=ledge|block|ledge,block  with --rockfall=x,z,r: the biggest such cliff stone within r (the same each run)
+#   --rockfall-warmup=N  with --rockfall: drawn frames before the fall (default 1)
+#   --find-falls[=x,z,r]  the 12 biggest cliff blocks that can fall (free middle, face over 35 degrees, 15 m drop), then quit
+#   --rockfall-trace  with --rockfall: every 0.1 s the pieces, their speed, height over the ground and place in the frame
 #   --view=wide|lake|lakewater|valley|fall|beach|peak|alpine|treeline|meadow|gully   camera (default wide; lakewater: low over the lake;
 #                         valley: from behind the high lake down to the clearing; treeline: the clearing's edge)
+#                         mistbank: dawn mist pooled in the deepest open flat hollow, seen over its edge (--mist-range, --mist-dist, --mist-up)
 #   --strike[=1] [--strike-x= --strike-z=]   force a lightning strike just before the frame is saved
 #   --ground=terrain|standard   ground material: TerrainMaterial3D (default) or the vertex-coloured StandardMaterial3D
 #   --falls           print every waterfall the rivers found (lip, landing, height)
@@ -49,7 +69,7 @@ extends Node3D
 #   --prints=0            no GroundSurface3D (footprints) node
 #   --layout=desert       the range's peaks behind a wide low plain to the sea, with a sand sea over the plain
 #                         (--sand-sea defaults to it; Namib-like: the dunes run down to the beach)
-#   --buggy=x,z[,deg]|beach|meadow the offroad buggy from art/ (fetch_art.sh); --buggy-drive=throttle,s[,steer], --buggy-grains, --buggy-dust,
+#   --buggy=x,z[,deg]|beach|meadow|track the offroad buggy from art/ (fetch_art.sh); --buggy-drive=throttle,s[,steer], --buggy-grains, --buggy-dust,
 #                         --buggy-cam=dist,height[,side], --buggy-sun-cam=dist,height,off, --buggy-hold, --buggy-flow
 #   --snow-stats          after the winter bake: snow depth by slope and height, and the deepest gentle spots; quits
 #   --layout=range|valley range: the peaks to the sea (default); valley: a cirque with a high lake (--lake-x/z,
@@ -131,6 +151,7 @@ var args := {}
 var face_fall: Dictionary # --karst-stub=face: the fall from the face spring
 var gen: TerrainGenerator3D
 var heights := PackedFloat32Array()
+var mist_target := Vector3.INF # --view=mistbank: the hollow it looks at
 var ground_body: StaticBody3D
 var ground_mesh: MeshInstance3D
 var landscape: Landscape3D
@@ -176,6 +197,12 @@ var slip_walk: PackedVector3Array # --view=slipface: the walk across the slip fa
 var sun: DirectionalLight3D
 var boulder_obstacles := PackedVector4Array() # (x, ground y, z, radius at the soil) for the plant fields
 var boulder_spot := Vector3.ZERO
+var _shots: Array = [] # --shots=FILE: each line's per-shot arguments (the first is merged into args at start)
+var _shot_base := {} # args before the first shot's were merged in
+var _weather_prop0 := {} # the WeatherMap3D properties any shot's --weather-props sets, as the bench built them
+var _sky_param0 := {} # the same for --sky-params
+var _cloud_cover0 := -1.0 # the weather's cloud cover before --cloud-cover (a shot without it goes back to this)
+var _rocks_center := Vector3.INF # where the stones were built round (shots far from it build there too)
 var global_overrides := {} # --global-param values, re-set each capture frame with --global-every
 var rocks: RockField3D # real rock geometry (rockfall, scree, glacial, river, shore, cliff); --rocks=off: grey stand-ins
 var cover_tex: ImageTexture
@@ -244,6 +271,11 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if args.has("shots") and not _load_shots():
+		get_tree().quit(2)
+		return
+	if args.has("no-draw"):
+		get_viewport().disable_3d = true
 	if args.has("clip") and _relaunch_fixed_fps(int(args.get("clip-fps", "24"))):
 		return
 	# One physics tick a frame through the whole setup until the capture: frames take seconds to minutes on a CPU
@@ -618,7 +650,7 @@ func _ready() -> void:
 	if args.get("prints", "1") != "0":
 		_build_prints()
 	_build_camera()
-	if args.has("fov"):
+	if args.has("fov") and not args.has("zoom-pixel"): # (--zoom-pixel sets its own)
 		get_viewport().get_camera_3d().fov = float(args["fov"]) # --fov=DEG: a wider or narrower lens
 	if args.has("deer-lawn"):
 		# --deer-lawn[=P]: deer browse a disc --lawn-dist (25) m ahead of the camera, --lawn-radius (22) m, pressure P
@@ -897,12 +929,49 @@ func _ready() -> void:
 				var sb: Variant = b.get("scale", 1.0)
 				return (sa.x if sa is Vector3 else float(sa)) > (sb.x if sb is Vector3 else float(sb)))
 			_log("find-stones: %d of layer %s on the ground" % [all.size(), String(args["find-stones"])])
+			var fams := {}
+			for st in all:
+				var fname := int(st.get("family", -1)) # RockGenerator.Family (10: hoodoo, 11: pavement)
+				fams[fname] = int(fams.get(fname, 0)) + 1
+			_log("find-stones: by family %s" % str(fams))
 			for k in mini(12, all.size()):
 				var q: Vector3 = all[k]["position"]
 				_log("  stone %d at (%.0f, %.1f, %.0f) scale %s, sea +%.1f m" % [k, q.x, height_at(q.x, q.z), q.z, str(all[k].get("scale")), height_at(q.x, q.z) - gen.sea_level])
 			get_tree().quit()
 			return
+		if args.has("find-falls"):
+			# --find-falls[=x,z,r]: cliff blocks that can fall (their middle out of the hill, the ground under them steeper
+			# than rock's friction angle, about 35 degrees: Hoek and Bray 1981, kinematic analysis) with a clear drop
+			# below, the 12 biggest, for a rockfall shot; then quit. Default: the whole world.
+			var fr: Rect2 = gen.get_world_rect()
+			var fs := String(args["find-falls"]).split(",")
+			if fs.size() == 3:
+				fr = Rect2(float(fs[0]) - float(fs[2]), float(fs[1]) - float(fs[2]), 2.0 * float(fs[2]), 2.0 * float(fs[2]))
+			var falls := []
+			for st in rocks.get_stones(RockField3D.LAYER_CLIFF, fr):
+				var q: Vector3 = st["position"]
+				if int(st["family"]) == RockGenerator.FAMILY_LEDGE or not is_finite(height_at(q.x, q.z)) or q.y < gen.get_height(q):
+					continue
+				var gx := (height_at(q.x + 1.0, q.z) - height_at(q.x - 1.0, q.z)) * 0.5
+				var gz := (height_at(q.x, q.z + 1.0) - height_at(q.x, q.z - 1.0)) * 0.5
+				var grad := Vector2(gx, gz)
+				if rad_to_deg(atan(grad.length())) < 35.0:
+					continue
+				# The drop over the next 30 m downhill.
+				var down := -grad.normalized()
+				var drop := height_at(q.x, q.z) - height_at(q.x + down.x * 30.0, q.z + down.y * 30.0)
+				if drop < 15.0:
+					continue
+				falls.append([float(st["scale"]), q, drop, rad_to_deg(atan(grad.length()))])
+			falls.sort_custom(func(a, b): return a[0] > b[0])
+			_log("find-falls: %d free cliff blocks over a 35 degree face with a 15 m drop" % falls.size())
+			for k in mini(12, falls.size()):
+				var q: Vector3 = falls[k][1]
+				_log("  fall %d at (%.1f, %.1f, %.1f) scale %.2f, face %.0f deg, drop %.0f m in 30 m" % [k, q.x, q.y, q.z, falls[k][0], falls[k][3], falls[k][2]])
+			get_tree().quit()
+			return
 		var built := rocks.build_area(Rect2(rc.x - ra * 0.5, rc.z - ra * 0.5, ra, ra))
+		_rocks_center = rc
 		if args.has("dump-stones"):
 			# --dump-stones=x,z,r: every stone over 0.4 m within r m of (x, z), by layer, then quit (placement checks).
 			var dz := String(args["dump-stones"]).split(",")
@@ -1023,7 +1092,8 @@ func _ready() -> void:
 		for g in layers_bake:
 			if bw >= far_wait:
 				break
-			if g.has_method("is_far_color_baked") and not g.is_far_color_baked():
+			# A layer with its bake off (--far-bake=0) never bakes: waiting on it cost the full 900 frames.
+			if g.has_method("is_far_color_baked") and not g.is_far_color_baked() and (not g.has_method("is_far_bake") or g.is_far_bake()):
 				done = false
 		if done:
 			break
@@ -1171,6 +1241,8 @@ func _ready() -> void:
 		await _lens_cam()
 	if args.has("sea-effect"):
 		await _sea_effect()
+	if args.has("rockfall"):
+		await _rockfall_cam()
 	await _docs_links_setup()
 	if args.has("ped-burn") and veg != null and veg.has_method("get_stream_pending"):
 		# The pedestals' burn scar went in after the vegetation was built: its plants thin and shrink under it once
@@ -1253,6 +1325,26 @@ func _ready() -> void:
 			var q: Vector3 = cam.global_position + fwd * d
 			q.y = height_at(q.x, q.z)
 			_log("light probe %d m at %s: get_light_at %.4f, shade %.4f" % [int(d), str(q.round()), veg.get_light_at(q), veg.get_shade_at(q)])
+	if args.has("grey-card"):
+		# --grey-card=D: a sphere of 18 % grey (StandardMaterial3D, rough, the engine's own lighting) on the ground D m
+		# along the view, radius D / 10: splits the ground's shading from the light that reaches it.
+		var gd := float(args["grey-card"]) if String(args["grey-card"]).is_valid_float() else 60.0
+		var gfw := -cam.global_transform.basis.z
+		gfw.y = 0.0
+		gfw = gfw.normalized()
+		var gq: Vector3 = cam.global_position + gfw * gd
+		var gs := MeshInstance3D.new()
+		var gm := SphereMesh.new()
+		gm.radius = gd / 10.0
+		gm.height = gd / 5.0
+		gs.mesh = gm
+		var gmat := StandardMaterial3D.new()
+		gmat.albedo_color = Color(0.18, 0.18, 0.18)
+		gmat.roughness = 1.0
+		gs.material_override = gmat
+		add_child(gs)
+		gs.global_position = Vector3(gq.x, height_at(gq.x, gq.z) + gd / 10.0, gq.z)
+		_log("grey card sphere at %s, radius %.1f m" % [str(gs.global_position.round()), gd / 10.0])
 	if args.has("unshaded"):
 		# --unshaded: albedo only, no light, on the capture frames (splits colour from lighting).
 		get_viewport().debug_draw = Viewport.DEBUG_DRAW_UNSHADED
@@ -1294,7 +1386,10 @@ func _ready() -> void:
 			_hide_mushrooms() # streamed tiles rebuilt since keep their mushrooms otherwise
 		if no_till_tex != null:
 			RenderingServer.global_shader_parameter_set("terrain_geology_map", no_till_tex.get_rid())
+		var tf := Time.get_ticks_msec()
 		await get_tree().process_frame
+		if args.has("frame-times"):
+			_log("capture frame %d: %d ms" % [i, Time.get_ticks_msec() - tf]) # --frame-times: each capture frame's time
 	if prints != null and prints.has_method("is_ripples_ready"):
 		# Wind ripples grow on the sand round the camera: wait for them, then about 2 s for the sand mask.
 		var rw := 0
@@ -1348,10 +1443,21 @@ func _ready() -> void:
 		_log("saved %s frames to %s_####.png" % [args["clip"], out.get_basename()])
 		get_tree().quit(0)
 		return
+	if args.has("realtime"):
+		await _time_realtime()
+	if args.has("mat-sweep") and landscape != null and landscape.material != null:
+		await _mat_sweep()
 	if rainfall != null and weather != null:
 		# The rain at the camera as the shot is taken: the weather's at the eye, and what RainFall3D draws from it.
 		var eye_r := get_viewport().get_camera_3d().global_position
 		_log("rain at the camera: weather %.4f mm/h (base %.2f), RainFall3D %.4f mm/h, %d drops" % [weather.get_rain_at(eye_r), weather.rain_rate, rainfall.get_rainfall_rate(), rainfall.get_visible_drops()])
+	if out != "" and clock != null:
+		# The night's light and exposure as the shot is taken (SkyClock drive_exposure: the eye adapts to it).
+		var cam_n := get_viewport().get_camera_3d()
+		var ca_n: CameraAttributes = cam_n.attributes if cam_n.attributes != null else get_viewport().find_world_3d().camera_attributes
+		_log("light: ground %s lux, exposure x%s (attributes %s, multiplier %s), sun energy %s, tonemap exposure %.2f, fog %s height density %s falloff %s, volumetric %s" % [str(clock.get_ground_illuminance()), str(clock.get_exposure_multiplier()), str(ca_n), str(ca_n.exposure_multiplier) if ca_n != null else "none", str(sun.light_energy), env.tonemap_exposure, str(env.fog_enabled), str(env.fog_height_density), str(env.fog_height_falloff), str(env.volumetric_fog_enabled)])
+		if weather != null:
+			_log("weather: ground mist %s, towns %s" % [str(weather.get_ground_mist_amount()), str(weather.get_town_lights())])
 	if out != "":
 		if rocks and rocks.has_method("get_rt_stats"):
 			_log("rocks rt: %s (rt_instanced_cells %s)" % [str(rocks.get_rt_stats()), str(rocks.rt_instanced_cells)])
@@ -1525,10 +1631,58 @@ func _ready() -> void:
 			_log("landscape at the frame %s" % [landscape.get_stats()])
 		if weather != null and weather.aerosol_haze:
 			var cam4: Camera3D = get_viewport().get_camera_3d()
+			_log("low cloud: base %.0f m now, type %.2f, cover %.2f, convective heating %.2f" % [weather.get_cloud_base_now(), weather.get_cloud_type_at(cam4.global_position), weather.cloud_cover, weather.get_convective_heating()])
+			if args.has("cloud-ray"):
+				# --cloud-ray=X,Y: the clouds along the camera ray through pixel (X, Y): density, base and type where it is cloud.
+				# Several rays as X,Y,W,H;X,Y,W,H; each logs its runs of cloud (start, end, peak density, base, type, cover).
+				for cr_s in String(args["cloud-ray"]).split(";"):
+					var cr := cr_s.split(",")
+					var vs: Vector2 = get_viewport().get_visible_rect().size
+					var px := Vector2(float(cr[0]), float(cr[1])) * vs / Vector2(float(cr[2]) if cr.size() > 2 else vs.x, float(cr[3]) if cr.size() > 3 else vs.y)
+					var ro := cam4.project_ray_origin(px)
+					var rd := cam4.project_ray_normal(px)
+					var t := 100.0
+					var run_from := -1.0
+					var peak := 0.0
+					var peak_q := Vector3()
+					while t < 40000.0:
+						var q := ro + rd * t
+						var dn: float = weather.get_cloud_density_at(q)
+						if dn > 0.0:
+							if run_from < 0.0:
+								run_from = t
+								peak = 0.0
+							if dn > peak:
+								peak = dn
+								peak_q = q
+						elif run_from >= 0.0:
+							_log("cloud ray %s: t %.0f-%.0f, peak %.5f at %s (height %.0f) base %.0f type %.2f cover %.2f" % [cr_s, run_from, t, peak, str(peak_q.round()), peak_q.y, weather.get_cloud_base_at(peak_q), weather.get_cloud_type_at(peak_q), weather.get_cloud_cover_at(peak_q)])
+							run_from = -1.0
+						t += 25.0
+			if args.has("cloud-side"):
+				# --cloud-side=X,Z,DEG[,STEP]: a side view of the cloud density (CPU, get_cloud_density_at) through (X, Z) along
+				# DEG, 50 m rows from 1200 m to 5200 m: '#' over 0.05 /m, '+' over 0.01, '.' over 0.0005.
+				var cs := String(args["cloud-side"]).split(",")
+				var cc := Vector2(float(cs[0]), float(cs[1]))
+				var cax := Vector2.from_angle(deg_to_rad(float(cs[2])))
+				var cstep := float(cs[3]) if cs.size() > 3 else 150.0
+				for yy in range(80, -1, -1):
+					var cy := 1200.0 + yy * 50.0
+					var cl := "cloud side %5d " % int(cy)
+					for k in range(-60, 61):
+						var cq: Vector2 = cc + cax * (k * cstep)
+						var cd: float = weather.get_cloud_density_at(Vector3(cq.x, cy, cq.y))
+						cl += "#" if cd > 0.05 else ("+" if cd > 0.01 else ("." if cd > 0.0005 else " "))
+					_log(cl)
 			_log("height fog: density %.4f /m falloff %.3f /m start %.0f m, ground mist amount %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height_start, weather.get_ground_mist_amount()])
 			_log("aerosol haze %s /m at the camera, volumetric fog %s, length %.0f m" % [str(weather.get_precipitation_extinction_at(cam4.global_position)), env.volumetric_fog_enabled, env.volumetric_fog_length])
 			# The ground mist contract as the mist reads it (VegetationMist3D's level), and the map's banks under the camera.
-			_log("ground mist: WorldWeather.ground_mist_at %.2f, banks %.4f /m, %.2f m deep under the camera" % [WorldContracts.get_weather().ground_mist_at(cam4.global_position), weather.get_ground_mist_at(cam4.global_position), weather.get_ground_mist_depth_at(cam4.global_position)])
+			# The banks are read half a metre over the ground under the camera (the camera itself is usually over them).
+			var under4 := Vector3(cam4.global_position.x, height_at(cam4.global_position.x, cam4.global_position.z) + 0.5, cam4.global_position.z)
+			_log("ground mist: WorldWeather.ground_mist_at %.2f, banks %.4f /m half a metre over the ground under the camera, %.2f m deep; valley fog %.1f m deep there (top %.1f m)" % [WorldContracts.get_weather().ground_mist_at(cam4.global_position), weather.get_ground_mist_at(under4), weather.get_ground_mist_depth_at(under4), weather.get_valley_fog_depth_at(under4), weather.get_valley_fog_top_at(under4)])
+			if mist_target != Vector3.INF:
+				var mt := Vector3(mist_target.x, height_at(mist_target.x, mist_target.z) + 0.5, mist_target.z)
+				_log("mist bank target: banks %.4f /m half a metre over the ground, %.2f m deep" % [weather.get_ground_mist_at(mt), weather.get_ground_mist_depth_at(mt)])
 			for fv in weather.get_children(true):
 				if fv is FogVolume:
 					_log("haze volume at %s size %s density %s falloff %s cam %s" % [str(fv.global_position), str(fv.size), str(fv.material.get("density")), str(fv.material.get("height_falloff")), str(cam4.global_position)])
@@ -1575,7 +1729,7 @@ func _ready() -> void:
 		var hn := int(hl[4])
 		for k in hn + 1:
 			var q := a0.lerp(a1, float(k) / hn)
-			_log("  line %.2f (%.2f, %.2f) gen %.3f drawn %.3f" % [a0.distance_to(q), q.x, q.y, gen.get_height(Vector3(q.x, 0, q.y)), height_at(q.x, q.y)])
+			_log("  line %.2f (%.2f, %.2f) gen %.3f drawn %.3f grid %.3f" % [a0.distance_to(q), q.x, q.y, gen.get_height(Vector3(q.x, 0, q.y)), height_at(q.x, q.y), gen.get_base_height(Vector3(q.x, 0, q.y))])
 	if args.has("probe-pixel"):
 		# --probe-pixel=x,y: what is drawn there (the ground under it, and every visual whose box covers it).
 		# --probe-ray: also every visual (and multimesh instance) whose box the ray crosses before the ground.
@@ -1591,6 +1745,14 @@ func _ready() -> void:
 				hit = q
 				break
 		_log("probe %s: ground at %s" % [px, hit])
+		if gen:
+			# (and --probe-ground=x,z: what the rocks read there too)
+			var qs := [hit]
+			if args.has("probe-ground"):
+				var pg := String(args["probe-ground"]).split(",")
+				qs.append(Vector3(float(pg[0]), 0, float(pg[1])))
+			for q in qs:
+				_log("  ground at %s: sand %.2f m, soil %.2f m, rock exposure %.2f" % [q, gen.get_sand_depth_at(Vector3(q.x, gen.get_height(q), q.z)), gen.get_soil_depth(q), gen.get_rock_exposure(q)])
 		var stack: Array[Node] = [self]
 		while not stack.is_empty():
 			var n: Node = stack.pop_back()
@@ -1598,9 +1760,10 @@ func _ready() -> void:
 				stack.append(ch)
 			if n is VisualInstance3D and n.is_visible_in_tree():
 				var bb: AABB = n.global_transform * n.get_aabb()
-				if bb.size.x < 3000.0 and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
+				var rock_mm: bool = n is MultiMeshInstance3D and n.has_meta("rock_library")
+				if bb.size.x < 3000.0 and not rock_mm and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
 					_log("  %s (%s) box %s" % [n.get_path(), n.get_class(), bb])
-				elif args.has("probe-ray") and bb.size.x < 3000.0 and bb.intersects_segment(o, hit):
+				elif args.has("probe-ray") and (bb.size.x < 3000.0 or rock_mm) and bb.intersects_segment(o, hit + dv * 4.0):
 					# --probe-ray: also what stands in front of the ground along the ray (a mesh above the ground).
 					var what := ""
 					if n is MeshInstance3D and n.mesh:
@@ -1610,11 +1773,32 @@ func _ready() -> void:
 						var lb := mm.mesh.get_aabb()
 						for k in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
 							var ib: AABB = n.global_transform * mm.get_instance_transform(k) * lb
-							if ib.intersects_segment(o, hit):
-								what += " [instance %d box %s]" % [k, ib]
+							if ib.intersects_segment(o, hit + dv * 4.0):
+								what += " [instance %d box %s%s]" % [k, ib, (" custom %s" % mm.get_instance_custom_data(k)) if mm.use_custom_data else ""]
 						if what == "":
 							continue
-						what = "mesh %s %s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, what]
+						what = "mesh %s %s%s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, (" rock " + str(n.get_meta("rock_library"))) if n.has_meta("rock_library") else "", what]
+						if rock_mm:
+							# The stone's material and mesh: what its shading reads (scans, lichen, age, varnish).
+							var rm: Material = n.material_override
+							if rm is ShaderMaterial:
+								var ps := ""
+								for p in ["stone_scan", "cliff_match", "lichen_cover", "surface_age", "varnish", "varnish_wall", "moss_cover", "small_linear", "ground_blend", "ground_blend_height", "base_color", "rind_color", "speck_share"]:
+									ps += " %s=%s" % [p, str(rm.get_shader_parameter(p))]
+								_log("    rock material%s" % ps)
+							var arr: Array = mm.mesh.surface_get_arrays(0)
+							var cols = arr[Mesh.ARRAY_COLOR]
+							var cs := "no colours"
+							if cols is PackedColorArray and cols.size() > 0:
+								var lo := Color(1, 1, 1, 1)
+								var hi := Color(0, 0, 0, 0)
+								var sum := Color(0, 0, 0, 0)
+								for c in cols:
+									lo = Color(minf(lo.r, c.r), minf(lo.g, c.g), minf(lo.b, c.b), minf(lo.a, c.a))
+									hi = Color(maxf(hi.r, c.r), maxf(hi.g, c.g), maxf(hi.b, c.b), maxf(hi.a, c.a))
+									sum += c
+								cs = "colours %d min %s max %s mean %s" % [cols.size(), lo, hi, sum / cols.size()]
+							_log("    rock mesh: %d vertices, uv %s, uv2 %s, %s" % [arr[Mesh.ARRAY_VERTEX].size(), arr[Mesh.ARRAY_TEX_UV] != null, arr[Mesh.ARRAY_TEX_UV2] != null, cs])
 					_log("  on the ray: %s (%s) box %s %s" % [n.get_path(), n.get_class(), bb, what.left(600)])
 	if args.has("river-falls"):
 		for r in rivers:
@@ -1627,6 +1811,8 @@ func _ready() -> void:
 		for ch in wf.get_children(true):
 			if ch.name.begins_with("FallVeil") or ch.name.begins_with("FallMist"):
 				_log("  %s max density %.3f g/m3, size %s" % [ch.name, ch.get_max_density(), ch.size])
+	if _shots.size() > 1:
+		await _more_shots()
 	get_tree().quit(0)
 
 
@@ -2207,8 +2393,46 @@ func _apply_ground_scans(tm: TerrainMaterial3D, dir: String, only := "1") -> int
 # --dof-far=D[,T]: blur past D m over T m (default 8); --dof-near=D[,T]: blur nearer than D m over T m (default 0.4);
 # --dof-amount=A (0.1). --grade=dark: crushed shadows, lower saturation and exposure (the environment's adjustments);
 # --vignette=S (0..1): the frame's corners darkened, drawn on a canvas layer over the 3D view.
+# --lens=MM: a CameraAttributesPhysical lens of that focal length on the 36 mm frame (its field of view replaces --fov;
+# natural vignetting on, focused past the hyperfocal distance so nothing far blurs; the camera keeps its near and far
+# planes and the sky clock's exposure); --natural-vignetting=0 for the A/B.
 func _apply_film_look(env: Environment) -> void:
+	# The weather is built before the camera: wait for it (until now the lens, depth of field and vignette found none).
+	var fw := 0
+	while get_viewport().get_camera_3d() == null and fw < 36000:
+		await get_tree().process_frame
+		fw += 1
+	await get_tree().process_frame # --fov and the placement land the frame the camera is made
 	var c: Camera3D = get_viewport().get_camera_3d()
+	if args.has("ev100") and clock != null:
+		# A metered still: SkyClock's eye only adapts below 10 klux, so a 7 deg sun (8 klux) renders some three stops
+		# under noon. An incident meter (ISO 2720, C = 250) reads EV100 = log2(E * 100 / 250); the bench's daylight
+		# exposure is a meter at 100 klux (EV100 15.3, sunny 16). The difference goes on the tonemap exposure, on top
+		# of the clock's own multiplier.
+		var e_lux := maxf(clock.get_ground_illuminance(), 1e-4)
+		var ev := log(e_lux / 2.5) / log(2.0) if args["ev100"] == "auto" else float(args["ev100"])
+		var ev_ref := log(1e5 / 2.5) / log(2.0)
+		var gain := pow(2.0, ev_ref - ev) / maxf(clock.get_exposure_multiplier(), 1.0)
+		env.tonemap_exposure *= gain
+		_log("film: metered EV100 %.2f (ground %.0f lux), tonemap exposure x%.2f -> %.2f" % [ev, e_lux, gain, env.tonemap_exposure])
+	if args.has("ev-comp"):
+		env.tonemap_exposure *= pow(2.0, float(args["ev-comp"]))
+		_log("film: exposure compensation %s EV, tonemap exposure %.2f" % [args["ev-comp"], env.tonemap_exposure])
+	if c != null and args.has("lens"):
+		var pa := CameraAttributesPhysical.new()
+		pa.frustum_near = c.near
+		pa.frustum_far = c.far
+		pa.frustum_focal_length = float(args["lens"])
+		# Focus a tenth past the hyperfocal distance H = f^2 / (N c) + f (default f/16, 0.03 mm circle) plus f, where
+		# Godot's far depth-of-field limit H u / (H - (u - f)) goes past infinity: no far blur, only the nearest
+		# half metre or so in front of the lens.
+		var fl := pa.frustum_focal_length
+		pa.frustum_focus_distance = (fl * fl / (pa.exposure_aperture * 0.03) + 2.0 * fl) * 0.0011
+		pa.natural_vignetting = args.get("natural-vignetting", "1") != "0"
+		if c.attributes != null:
+			pa.exposure_multiplier = c.attributes.exposure_multiplier
+		c.attributes = pa
+		_log("film: %s mm physical lens, field of view %.1f deg, natural vignetting %s" % [args["lens"], c.fov, str(pa.natural_vignetting)])
 	if c != null and (args.has("dof-far") or args.has("dof-near")):
 		var ca := CameraAttributesPractical.new()
 		if c.attributes is CameraAttributesPractical:
@@ -2348,7 +2572,7 @@ func _generate() -> void:
 	gen.size = Vector2(GEN_SIZE, GEN_SIZE)
 	gen.cell_size = float(args.get("cell", "16"))
 	if args.has("shelf-slope"):
-		gen.shelf_slope = float(args["shelf-slope"]) # --shelf-slope: the sea floor's slope past the surf zone (engine default 0.03)
+		gen.shelf_slope = float(args["shelf-slope"]) # --shelf-slope: the sea floor's slope past the surf zone (engine default 0.003)
 	if args.has("detail-crest"):
 		gen.detail_crest = float(args["detail-crest"]) # --detail-crest: the ridged noise on crests (engine default 2)
 	gen.seed = 3
@@ -2632,6 +2856,10 @@ func _generate() -> void:
 			_log("high lake marker %.0f m up the river from the %.0f m fall at %s" % [run, tall["height"], tall["top"]])
 			gen.generate()
 	_log("generate %d ms, grid %s, last change %.3f m, fan slots filled %d, sky occlusion %.0f ms" % [Time.get_ticks_msec() - t, gen.get_grid_size(), gen.get_last_change(), gen.get_last_slots_filled(), gen.get_last_sky_msec()])
+	if ClassDB.class_has_method("TerrainGenerator3D", "get_world_cache_stats"):
+		# Pieces read from the disk cache against computed and stored (a launch after the first with the same build
+		# and arguments should load nearly everything: issue 431).
+		_log("world cache after generate: %s" % str(TerrainGenerator3D.get_world_cache_stats()))
 	if gen.moraine_age > 0.0:
 		_log("moraines: %.0f m3 of debris" % gen.get_last_moraine_volume())
 	if gen.meander_age > 0.0:
@@ -2729,8 +2957,10 @@ func _generate() -> void:
 				boulder_obstacles = rocks.get_obstacles(Rect2(-2048, -2048, 4096, 4096), float(args.get("rock-obstacle-min", "0.25")))
 				_log("rocks: %d stones as plant obstacles in %d ms" % [boulder_obstacles.size(), Time.get_ticks_msec() - to])
 			bl = PackedVector4Array() # no stand-ins
-		if bl.size() > 0:
-			# Stand-ins: flattened low spheres, a third sunk into the ground, until real rock meshes come.
+		if bl.size() > 0 and args.has("boulder-standins"):
+			# Stand-ins: flattened low spheres, a third sunk into the ground, for checking the generator's boulder
+			# placement alone (--boulder-standins). Not drawn otherwise: with the rocks off (--rocks=off) they were
+			# 16,000 grey spheres (1.1 M triangles) in shots and GPU profiles that meant to show no rocks.
 			var sm := SphereMesh.new()
 			sm.radial_segments = 7
 			sm.rings = 4
@@ -3590,11 +3820,16 @@ func _build_weather() -> void:
 	if args.has("atmosphere"):
 		sky_mat.atmosphere_model = WeatherSkyMaterial.ATMOSPHERE_PHYSICAL_SKY if args["atmosphere"] == "physical" else WeatherSkyMaterial.ATMOSPHERE_SCATTERING
 	sky_mat.set_shader_parameter("atmo_far_water", 1.0) # the sea runs on past the scene to the horizon
-	if args.has("cloud-still"):
-		# --cloud-still[=steps]: stills settings for the clouds (no temporal reprojection, --cloud-still (256) march
-		# steps), so a single frame has no stipple that TAA would hide in play.
-		sky_mat.set("cloud_reprojection", false)
-		sky_mat.set("cloud_steps", int(args["cloud-still"]) if String(args["cloud-still"]).is_valid_int() else 256)
+	if args.has("cloud-still") and String(args["cloud-still"]).is_valid_int():
+		# --cloud-still=steps: the clouds' march steps for a still. The reprojection stays on: it fills every pixel in
+		# 16 frames, which a still's settling frames cover, and its jittered revisits average the stipple. Drawn whole
+		# each frame (the bare flag's old meaning) the sky cost 16 times its pixels at 256 steps (issue 435).
+		sky_mat.set("cloud_steps", int(args["cloud-still"]))
+	for sh in _shots:
+		for pair in String(sh.get("sky-params", "")).split(",", false):
+			var sn := pair.split(":")[0]
+			if not _sky_param0.has(sn):
+				_sky_param0[sn] = sky_mat.get_shader_parameter(sn)
 	if args.has("sky-params"):
 		# --sky-params=name:value,...: the sky's shader parameters, for A/B docs frames (e.g. cloud_light_grid_enabled:0).
 		for pair in String(args["sky-params"]).split(","):
@@ -3607,10 +3842,12 @@ func _build_weather() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.pathtracing_sky_shader_enabled = true
+	# --pt-sky=0: the path tracer reads the sky from the radiance map instead of drawing the sky shader per screen pixel
+	# (an A/B for device-loss hunts that end at the sky pass, berlenga#432).
+	env.pathtracing_sky_shader_enabled = args.get("pt-sky", "1") != "0"
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.pathtracing_enabled = not args.has("raster")
-	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette"):
+	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens") or args.has("ev100") or args.has("ev-comp"):
 		_apply_film_look.call_deferred(env)
 	if args.has("raster") and args.get("aa", "1") != "0":
 		# Raster stills anti-aliased as a game would draw them: TAA over the frames before the shot (the camera
@@ -3618,12 +3855,27 @@ func _build_weather() -> void:
 		# saw teeth. --aa=0 for the raw image.
 		get_viewport().use_taa = true
 		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
-	env.pathtracing_samples_per_pixel = int(args.get("spp", "16"))
+	if args.has("pt-mesh-lod"):
+		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
+	if args.has("rt-unbudgeted"):
+		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
+			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
+	if args.has("realtime"):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = 0.5 if OS.get_cmdline_user_args().has("--realtime") else float(args["realtime"])
+		get_viewport().frame_generation = args.has("fg")
+	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	env.pathtracing_max_bounces = 2
 	var we := WorldEnvironment.new()
 	we.environment = env
 	if args.has("ssao"):
 		env.ssao_enabled = true # --ssao: screen-space contact darkening in raster tests
+	if args.has("fog-froxels"):
+		# --fog-froxels=W,D: the volumetric fog's froxel grid, W across the screen and D deep (the project's 64 x 64;
+		# Assassin's Creed IV used 160 x 90 x 64 to 128, Wronski 2014).
+		var ff := String(args["fog-froxels"]).split(",")
+		RenderingServer.environment_set_volumetric_fog_volume_size(int(ff[0]), int(ff[1]) if ff.size() > 1 else 64)
+		_log("volumetric fog froxels %s" % args["fog-froxels"])
 	if args.has("taa"):
 		get_viewport().use_taa = true # --taa: temporal AA as the game runs it (sea glitter, foam rims)
 	add_child(we)
@@ -4055,6 +4307,7 @@ func _weather_settings() -> void:
 	weather.haze_visibility = float(args.get("haze-visibility", "40"))
 	if args.has("dew-frost"):
 		weather.set("dew_and_frost", args["dew-frost"] != "0") # --dew-frost=0: no dew or hoarfrost (a docs pair)
+	_cloud_cover0 = weather.cloud_cover
 	if args.has("cloud-cover"):
 		weather.cloud_cover = float(args["cloud-cover"])
 	# --high-cover=C, --mid-cover=C: the cirrus and the mid (altocumulus) layers' cover.
@@ -4088,6 +4341,12 @@ func _weather_settings() -> void:
 		# --wind-dir=x,z: the wind's direction (where it blows to), over the default onshore wind.
 		var wdp := String(args["wind-dir"]).split(",")
 		weather.wind_direction = Vector2(float(wdp[0]), float(wdp[1])).normalized()
+	if args.has("ground-fog"):
+		# --ground-fog=sigma,height_scale,albedo: a regional ground fog layer (WeatherMap3D.set_precipitation_extinction,
+		# radius 0), drawn in the froxels and past them as exponential height fog (weather_haze.cpp).
+		var gf := String(args["ground-fog"]).split(",")
+		weather.set_precipitation_extinction(self, float(gf[0]), float(gf[1]) if gf.size() > 1 else 10.0, float(gf[2]) if gf.size() > 2 else 0.9)
+		_log("ground fog layer %s /m, scale height %s m" % [gf[0], gf[1] if gf.size() > 1 else "10"])
 	if args.has("ground-mist"):
 		# --ground-mist=A: the ground mist's amount forced, 0..1 (WeatherMap3D.ground_mist_override; it forms by
 		# itself on humid calm clear nights, docs/ideas/ground-mist.md); -1 follows the weather.
@@ -4103,6 +4362,12 @@ func _weather_settings() -> void:
 			var tk := float(tp[4]) if tp.size() > 4 else 2100.0
 			weather.add_town_light(Vector3(tx, height_at(tx, tz), tz), float(tp[2]), float(tp[3]), tk)
 			_log("town light at (%.0f, %.0f) r %s m, %s lm, %.0f K" % [tx, tz, tp[2], tp[3], tk])
+	for sh in _shots:
+		# The bench's own values of every property a --shots line sets: a later shot without it goes back to them.
+		for kv in String(sh.get("weather-props", "")).split(",", false):
+			var pn := kv.split(":")[0]
+			if not _weather_prop0.has(pn):
+				_weather_prop0[pn] = weather.get(pn)
 	if args.has("weather-props"):
 		# --weather-props=name:value[,name:value...]: any WeatherMap3D property (cloud_scale, cloud_density...).
 		for kv in String(args["weather-props"]).split(",", false):
@@ -4159,10 +4424,19 @@ func _run_weather() -> void:
 		_log("smoke: optical depth %.2f over the camera, %.3f g/m2, haze %s" % [float(weather.call("get_smoke_optical_depth_at", cpos)), float(weather.call("get_smoke_at", cpos)), str(weather.get("smoke_haze"))])
 		_log("smoke: aerosol haze %s /m at the camera after the smoke" % str(weather.get_precipitation_extinction_at(cpos)))
 		hours = 0.0
+	var t_split := [0, 0, 0] # ms in weather, snow and runoff (issue 431: which system the spin-up waits on)
 	for k in int(hours):
+		var t0 := Time.get_ticks_msec()
 		weather.advance(3600.0)
+		var t1 := Time.get_ticks_msec()
 		snow.advance(3600.0)
+		var t2 := Time.get_ticks_msec()
 		runoff.advance(3600.0)
+		t_split[0] += t1 - t0
+		t_split[1] += t2 - t1
+		t_split[2] += Time.get_ticks_msec() - t2
+	if hours > 0.0:
+		_log("weather spin-up split: WeatherMap3D %d ms, SnowCover3D %d ms, runoff %d ms" % t_split)
 	if args.get("weather", "storm") == "afterrain":
 		# The rain stops and the sky breaks up; an hour of sun and wind dries the tops, puddles and wet banks stay.
 		weather.rain_rate = 0.0
@@ -4171,6 +4445,8 @@ func _run_weather() -> void:
 		weather.snap_to_settings()
 		weather.advance(float(args.get("dry-hours", "1")) * 3600.0)
 	_log("weather + snow %.0f h in %d ms" % [hours, Time.get_ticks_msec() - t])
+	if ClassDB.class_has_method("TerrainGenerator3D", "get_world_cache_stats"):
+		_log("world cache after setup: %s" % str(TerrainGenerator3D.get_world_cache_stats()))
 	# Snowfall beyond the particle box is haze: SnowFall3D pushes it into the weather map's precipitation
 	# extinction, which the volumetric fog reads; nothing is wired here.
 
@@ -5725,6 +6001,43 @@ func _build_camera() -> void:
 			cam.position = Vector3(hp.x, height_at(hp.x, hp.z) + 1.7, hp.z)
 			cam.look_at(Vector3(hb.x, height_at(hb.x, hb.z) + 0.5, hb.z))
 			_log("hollow view at %.0f,%.0f,%.0f curvature %.4f, cam %.1f,%.1f,%.1f" % [hb.x, hb.y, hb.z, hc, cam.position.x, cam.position.y, cam.position.z])
+		"mistbank":
+			# Dawn mist banks in view (docs/ideas/ground-mist.md; the fog cost check, quality-and-budgets.md): the open
+			# flat ground lying deepest under its surroundings, as the mist's own hollow measure (WeatherMap3D: the
+			# ground under the mean of a 30 m ring) on ground under 5 degrees over 40 m, away from water, rock and
+			# canopy, within --mist-range (1200 m) of the origin. Seen from --mist-dist (70 m) on the side away from the
+			# sun, --mist-up (6 m) over the ground there, looking at a point 1 m over the hollow: the bank's top and edge
+			# with the landscape behind. The log's "ground mist:" line reads the camera's ground; "mist bank at" the target's.
+			var mr := float(args.get("mist-range", "1200"))
+			var mbest := Vector3.INF
+			var mscore := -INF
+			for i in range(0, heights.size(), 3):
+				var mbp := Vector3(X0 + (i % NX) * STEP, heights[i], Z0 + (i / NX) * STEP)
+				if absf(mbp.x) > mr or absf(mbp.z) > mr or mbp.y < 3.0 or data_map == null:
+					continue
+				if data_map.get_water_distance_at(mbp) < 25.0 or data_map.get_rock_at(mbp) > 0.2 or weather.get_canopy_closure_at(mbp) > 0.2:
+					continue
+				var mbgx := height_at(mbp.x + 20, mbp.z) - height_at(mbp.x - 20, mbp.z)
+				var mbgz := height_at(mbp.x, mbp.z + 20) - height_at(mbp.x, mbp.z - 20)
+				if rad_to_deg(atan(Vector2(mbgx, mbgz).length() / 40.0)) > 5.0:
+					continue
+				var mbring := 0.0
+				for mbk in 8:
+					var mbang := TAU * mbk / 8.0
+					mbring += height_at(mbp.x + cos(mbang) * 30.0, mbp.z + sin(mbang) * 30.0)
+				var mbhollow := mbring / 8.0 - mbp.y
+				if mbhollow > mscore:
+					mscore = mbhollow
+					mbest = mbp
+			if mbest == Vector3.INF:
+				mbest = Vector3(0, height_at(0, 0), 0)
+			var maway := -Vector3(sun.global_basis.z.x, 0, sun.global_basis.z.z).normalized()
+			maway = maway.rotated(Vector3.UP, deg_to_rad(float(args.get("hollow-side", "60"))))
+			var mbcam := mbest + maway * float(args.get("mist-dist", "70"))
+			cam.position = Vector3(mbcam.x, height_at(mbcam.x, mbcam.z) + float(args.get("mist-up", "6")), mbcam.z)
+			cam.look_at(Vector3(mbest.x, height_at(mbest.x, mbest.z) + 1.0, mbest.z))
+			_log("mist bank at %.0f,%.1f,%.0f hollow %.2f m, cam %.1f,%.1f,%.1f" % [mbest.x, mbest.y, mbest.z, mscore, cam.position.x, cam.position.y, cam.position.z])
+			mist_target = mbest
 		"alpineline":
 			# The tree line: standing at --line-h (870 m) on gentle ground (under 20 degrees), looking uphill across
 			# the last flagged spruce to the krummholz mats and the alpine plants above. Eye 1.7 m, looking up --line-up (3) degrees.
@@ -5846,6 +6159,15 @@ func _build_camera() -> void:
 		_:
 			cam.position = Vector3(300, 520, coast_z + 900.0)
 			cam.look_at(Vector3(-100, 250, -700))
+	_aim_from_args()
+	for g in sward:
+		g.update_at(cam.global_position)
+	if sward.is_empty():
+		grass.update_at(cam.global_position)
+
+
+# --cam/--look (and --pitch/--heading): the fixed shot's camera. Shared by the first shot and each --shots line.
+func _aim_from_args() -> void:
 	if args.has("cam") and args.has("look"):
 		# A fixed shot for before/after pairs: --cam=x,y,z --look=x,y,z (y of either below 0: that far above the ground;
 		# the camera's above the sea where the ground is under water).
@@ -5861,6 +6183,16 @@ func _build_camera() -> void:
 		_log("cam %.1f,%.1f,%.1f look %.1f,%.1f,%.1f" % [cv.x, cv.y, cv.z, lv.x, lv.y, lv.z])
 		if clock != null:
 			_log("sun toward %s (altitude %.1f deg)" % [clock.get_sun_direction(), clock.get_sun_altitude()])
+		if args.has("zoom-pixel"):
+			# --zoom-pixel=x,y,fov: aim at pixel (x, y) of the 1920x1080 frame this --cam/--look/--fov gives and narrow
+			# the field of view to fov degrees: a 100% crop's detail at a lower resolution, for quick checks.
+			var zp := String(args["zoom-pixel"]).split(",")
+			var th := tan(deg_to_rad(float(args.get("fov", "75")) * 0.5))
+			var ndc := Vector2(float(zp[0]) / 960.0 - 1.0, 1.0 - float(zp[1]) / 540.0)
+			var dir := (cam.global_basis * Vector3(ndc.x * th * 1920.0 / 1080.0, ndc.y * th, -1.0)).normalized()
+			cam.look_at(cam.global_position + dir)
+			cam.fov = float(zp[2])
+			_log("zoom to pixel %s, fov %s" % [zp[0] + "," + zp[1], zp[2]])
 	if args.has("pitch"):
 		# --pitch=DEG: the camera tilted to DEG above the horizontal (a sky shot), keeping its heading.
 		var hf := -cam.global_basis.z
@@ -5872,10 +6204,6 @@ func _build_camera() -> void:
 			hf = Vector3(sin(hd), 0.0, -cos(hd))
 		var pr := deg_to_rad(float(args["pitch"]))
 		cam.look_at(cam.global_position + hf * cos(pr) + Vector3.UP * sin(pr))
-	for g in sward:
-		g.update_at(cam.global_position)
-	if sward.is_empty():
-		grass.update_at(cam.global_position)
 
 
 # Herbs, flowers and waterside plants from PlantGenerator, streamed round the camera on the world's data map
@@ -5973,7 +6301,9 @@ func _build_cover() -> void:
 	if args.has("bamboo") and ClassDB.class_has_method("PlantGenerator", "make_bamboo"):
 		# --bamboo[=COVER]: running bamboo groves (PlantGenerator.make_bamboo, vegetation 60ba102f) first in the cover,
 		# so the culms claim their ground before the meadow's plants; COVER is the groves' patch_cover (0.2).
-		var bam: Array = ClassDB.class_call_static("PlantGenerator", "make_bamboo", 4, true, season)
+		# --bamboo-impostor=R: culms past R m draw as octahedral impostors in raster (PT keeps the meshes); 20 m keeps
+		# leaves under 3 px at 1080p past ~25 m and spares the cloud's memory inside a grove.
+		var bam: Array = ClassDB.class_call_static("PlantGenerator", "make_bamboo", 4, true, season, float(args.get("bamboo-impostor", "20")))
 		if not bam.is_empty():
 			bam[0].set("patch_cover", _arg_num("bamboo", 0.2))
 			# --bamboo-groves=x,z,r[;x,z,r...]: discs the groves always cover (PlantSpecies.patch_anchors,
@@ -6137,6 +6467,86 @@ func _build_cover() -> void:
 		if "undergrowth_field" in g:
 			g.undergrowth_field = g.get_path_to(cover) # the sward thins under bracken and bramble stands
 	_log("cover: %d species streaming round the camera, set up in %d ms" % [b.species.size(), Time.get_ticks_msec() - t])
+
+
+# --buggy=track: a straight run of --buggy-run m (70) over soil, searched every 32 m out to 1.9 km from the meadow
+# view's clearing (the nearest flat one) in 8 headings: no 5 m step steeper than 12 % along it or 15 % across it (a
+# steep unpaved road's), little bare rock (exposure under 0.3), no water, at least 3 m over the sea and, with the
+# forest, no closed canopy over it. The flattest (its steepest step) wins, one that falls before one that rises.
+# Returns [start, heading (rad, the car's rotation.y)].
+func _buggy_track() -> Array:
+	var length := float(args.get("buggy-run", "70"))
+	var cx := float(args.get("treeline-x", "300"))
+	var cz := _meadow_edge(cx) + 60.0
+	var best := INF
+	var best_key := INF
+	var best_p := Vector3(cx, 0, cz)
+	var best_h := 0.0
+	var tested := 0
+	var why := {"sea": 0, "slope": 0, "grade": 0, "cross": 0, "rock": 0, "water": 0, "canopy": 0}
+	for ring in range(0, 61):
+		var r := ring * 32.0
+		var count := maxi(1, int(TAU * r / 32.0))
+		for k in count:
+			var a := TAU * k / count
+			var p := Vector3(cx + r * cos(a), 0, cz + r * sin(a))
+			if absf(p.x) > 1900.0 or absf(p.z) > 1900.0:
+				continue
+			if height_at(p.x, p.z) < gen.sea_level + 3.0:
+				why["sea"] += 1
+				continue
+			# A quick look first: ground sloping more than 12 % over 16 m carries no such run from here.
+			var sx := (height_at(p.x + 8.0, p.z) - height_at(p.x - 8.0, p.z)) / 16.0
+			var sz := (height_at(p.x, p.z + 8.0) - height_at(p.x, p.z - 8.0)) / 16.0
+			if Vector2(sx, sz).length() > 0.12:
+				why["slope"] += 1
+				continue
+			for hd in 8:
+				var yaw := TAU * hd / 8.0
+				var dir := Vector3(sin(yaw), 0, cos(yaw))
+				var side := Vector3(dir.z, 0, -dir.x)
+				var worst := 0.0
+				var prev := height_at(p.x, p.z)
+				var fail := ""
+				for i in int(length / 5.0) + 1:
+					var q := p + dir * (i * 5.0)
+					var h := height_at(q.x, q.z)
+					if i > 0:
+						worst = maxf(worst, absf(h - prev) / 5.0)
+					prev = h
+					if worst > 0.12 or worst >= best_key:
+						fail = "grade"
+					elif absf(height_at(q.x + side.x * 3.0, q.z + side.z * 3.0) - height_at(q.x - side.x * 3.0, q.z - side.z * 3.0)) / 6.0 > 0.15:
+						fail = "cross"
+					elif h < gen.sea_level + 3.0:
+						fail = "sea"
+					elif gen.get_rock_exposure(q) > 0.3:
+						fail = "rock"
+					elif gen.get_water_depth(q) > 0.05:
+						fail = "water"
+					elif veg != null and float((veg.get_canopy_at(q) as Dictionary).get("closure", 0.0)) > 0.1:
+						fail = "canopy"
+					if fail != "":
+						break
+				tested += 1
+				if fail == "":
+					# Among runs as flat, one that falls (a fast run is easier downhill than up).
+					var rise := (prev - height_at(p.x, p.z)) / length
+					var key := worst + maxf(rise, 0.0)
+					if key < best_key:
+						best_key = key
+						best = worst
+						best_p = p
+						best_h = yaw
+				else:
+					why[fail] += 1
+		if best < 0.04:
+			break # flat enough: the nearest such run
+	if best == INF:
+		_log("buggy track: no run of %.0f m found in %d tried (failed on %s); the clearing's centre" % [length, tested, str(why)])
+	else:
+		_log("buggy track: (%.0f, %.1f, %.0f) heading %.0f deg, %.0f m, steepest 5 m step %.1f %%, rise %.1f %% (%d tried)" % [best_p.x, height_at(best_p.x, best_p.z), best_p.z, rad_to_deg(best_h), length, best * 100.0, (best_key - best) * 100.0, tested])
+	return [best_p, best_h]
 
 
 # The meadow's forest edge along x = ex: walking down z from 400, past any wood first (the floodplain meadow need
@@ -9001,6 +9411,32 @@ func _gltf_node(path: String) -> Node3D:
 	return doc.generate_scene(gs) as Node3D
 
 
+# The buggy's drivetrain while its scene still has direct drive (--buggy-drivetrain=direct keeps that): a VW Type 1
+# 1600 engine through the Beetle transaxle, as dune buggies are built, into a locked rear axle. Engine: 106 N m at
+# 2800 rpm, 37 kW at 4000 rpm (88 N m) (VW 1600, 1970, kfz-tech.de manufacturer data); the speed where its torque
+# ends, 4600 rpm, is an estimate. Gears 3.80, 2.06, 1.26, 0.89, reverse 3.88, ring and pinion 4.125 (Kennedy
+# Engineered Products' VW gear chart, 1967-72 type 1 box). Engine and flywheel inertia 0.3 kg m2 from Wong's rotating
+# mass factor (Theory of Ground Vehicles, ch. 3: 1.04 + 0.0025 x overall ratio squared, the second term the engine:
+# 0.0025 m r^2). The autobox shifts up at the rated power speed and down below where an upshift lands (0.87 x 2.06 /
+# 3.80 = 0.47 of the top speed), so it never hunts.
+func _buggy_drivetrain(car: Node3D) -> void:
+	car.set("drivetrain", 1) # DRIVETRAIN_ENGINE
+	car.set("engine_peak_torque", 106.0)
+	car.set("engine_max_rpm", 4600.0)
+	var tc := Curve.new()
+	for p in [Vector2(0.0, 0.8), Vector2(2800.0 / 4600.0, 1.0), Vector2(4000.0 / 4600.0, 0.83), Vector2(1.0, 0.6)]:
+		tc.add_point(p)
+	car.set("engine_torque_curve", tc)
+	car.set("engine_moment_of_inertia", 0.0025 * float(car.get("mass")) * 0.3876 * 0.3876)
+	car.set("gear_ratios", PackedFloat32Array([3.80, 2.06, 1.26, 0.89]))
+	car.set("reverse_gear_ratio", 3.88)
+	car.set("final_drive_ratio", 4.125)
+	car.set("autobox_up_ratio", 0.87)
+	car.set("autobox_down_ratio", 0.4)
+	car.set("differential", 2) # DIFFERENTIAL_LOCKED
+	_log("buggy drivetrain: VW 1600 engine, Beetle gears, locked rear (--buggy-drivetrain=direct for the scene's own)")
+
+
 func _place_buggy() -> void:
 	var path := "res://art/offroad_buggy/offroad_buggy.tscn"
 	if not ResourceLoader.exists(path):
@@ -9025,12 +9461,26 @@ func _place_buggy() -> void:
 		# --buggy=meadow[,,deg]: in the clearing at --treeline-x (300), --buggy-meadow-out m (40) out from its forest edge.
 		bx = float(args.get("treeline-x", "300"))
 		bz = _meadow_edge(bx) + float(args.get("buggy-meadow-out", "40"))
+	var track_heading := NAN
+	if bp[0] == "track":
+		# --buggy=track: the flattest open stretch of soil near the meadow clearing, long enough for a fast run (a dirt
+		# track for dust shots), the car set on it facing along it.
+		var tr := _buggy_track()
+		bx = tr[0].x
+		bz = tr[0].z
+		track_heading = tr[1]
 	var car := (load(path) as PackedScene).instantiate() as Node3D
+	if args.get("buggy-drivetrain", "engine") == "engine" and int(car.get("drivetrain")) == 0:
+		_buggy_drivetrain(car)
 	# its tyres press the grass (GrassField3D trample reads the body's real shapes); --buggy-trample=0 for none
 	if args.get("buggy-trample", "1") != "0":
 		car.add_to_group("grass_trample")
-	car.position = Vector3(bx, height_at(bx, bz) + 3.0, bz) # held clear of the ground until the ray places it
+	# Held clear of the ground until the ray places it, and over the ray's start: held 3 m up, the ray stopped on the
+	# car's own roll cage and dropped it 4 m.
+	car.position = Vector3(bx, height_at(bx, bz) + 90.0, bz)
 	car.rotation.y = deg_to_rad(float(bp[2])) if bp.size() > 2 else 0.0
+	if not is_nan(track_heading):
+		car.rotation.y = track_heading
 	car.set("can_sleep", false) # a resting vehicle asleep ignores the throttle
 	car.process_mode = Node.PROCESS_MODE_DISABLED
 	add_child(car)
@@ -9042,12 +9492,14 @@ func _place_buggy() -> void:
 	for i in 2:
 		await get_tree().physics_frame
 	var gy := height_at(bx, bz) + 1.0
-	var hit := get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(Vector3(bx, gy + 60.0, bz), Vector3(bx, gy - 80.0, bz)))
+	var rq := PhysicsRayQueryParameters3D.create(Vector3(bx, gy + 60.0, bz), Vector3(bx, gy - 80.0, bz))
+	var hit := get_world_3d().direct_space_state.intersect_ray(rq)
 	if not hit.is_empty():
 		gy = (hit["position"] as Vector3).y + 0.3
 	car.global_position = Vector3(bx, gy, bz)
 	car.process_mode = Node.PROCESS_MODE_INHERIT
 	_log("buggy spawn at %.2f m (%s)" % [gy, "ray" if not hit.is_empty() else "coarse + 1 m"])
+
 	if prints != null:
 		prints.follow_target = prints.get_path_to(car)
 	if args.has("buggy-grains") and prints != null and ClassDB.class_exists("PhysXGroundGrains3D"):
@@ -9134,6 +9586,10 @@ func _place_buggy() -> void:
 			car.set("steer", slide_steer)
 			for i in int(float(dp[1]) * Engine.physics_ticks_per_second):
 				await get_tree().physics_frame
+				if (i + 1) % Engine.physics_ticks_per_second == 0 and car.has_method("get_forward_speed"):
+					# once a second: speed, gear and engine speed, and the rear wheels' sinkage
+					var gear := " gear %d, %.0f rpm" % [int(car.call("get_current_gear")), float(car.call("get_engine_rpm"))] if int(car.get("drivetrain")) == 1 else ""
+					_log("buggy drive %d s: %.1f m/s%s, rear sinkage %.2f, %.2f m" % [(i + 1) / Engine.physics_ticks_per_second, float(car.call("get_forward_speed")), gear, float(car.call("get_wheel_sinkage", 2)), float(car.call("get_wheel_sinkage", 3))])
 		if not args.has("buggy-hold"):
 			car.set("throttle", 0.0)
 			car.set("brake", 1.0)
@@ -10429,7 +10885,7 @@ func _prim_report() -> void:
 	if cam == null:
 		return
 	var cp := cam.global_position
-	var th: float = get_viewport().mesh_lod_threshold / float(get_viewport().size.x)
+	var th: float = get_viewport().mesh_lod_threshold / float(int(args.get("prim-width", str(get_viewport().size.x))))
 	var lodmul: float = 2.0 / cam.get_camera_projection().x.x
 	var rows := []
 	var per := {}
@@ -10498,4 +10954,442 @@ func _prim_report() -> void:
 		_log("  system %12d %s" % sl[i])
 	for i in min(30, rows.size()):
 		_log("  %12d = %6d x %7d tris, dist %.1f m, lod %s, %s (lod_bias %.2f)" % rows[i])
+	var spc := {}
+	var rx := RegEx.create_from_string("Plants[A-Za-z]*_(\\d+)_")
+	for r in rows:
+		var m := rx.search(r[5])
+		if m:
+			var k := m.get_string(0)
+			spc[k] = int(spc.get(k, 0)) + int(r[0])
+	var sl2 := []
+	for k in spc:
+		sl2.append([spc[k], k])
+	sl2.sort_custom(func(a, b): return a[0] > b[0])
+	for i in min(25, sl2.size()):
+		_log("  species %12d %s" % sl2[i])
 
+
+
+# --rockfall=auto|x,z[,radius]: a live rockfall (RockField3D.trigger_rockfall: PhysX Blast fragments, with the field's
+# rockfall dust) where the camera's centre ray meets the ground (auto, radius --rockfall-radius 60 m) or at x,z; then
+# --rockfall-wait (2.5) s of physics steps, so the blocks are mid-fall in their dust, and the physics is frozen there
+# (--rockfall-freeze=0 lets it run on through the shot frames).
+var _rf_samples := []
+
+
+# --rockfall-trace: side-on cameras 50 to 100 m from the fall that see every traced centre over the ground and frame
+# them in the middle 80% of a 16:9 shot, by the heights here and the camera's own projection.
+func _rockfall_suggest() -> void:
+	if _rf_samples.is_empty():
+		return
+	var lo := Vector3(INF, INF, INF)
+	var hi := -lo
+	var first: Vector3 = _rf_samples[0][1]
+	var heavy := Vector3()
+	var hm := 0.0
+	for smp in _rf_samples:
+		lo = lo.min(smp[1])
+		hi = hi.max(smp[1])
+	for smp in _rf_samples.slice(_rf_samples.size() - 8):
+		heavy += smp[1] * float(smp[2])
+		hm += float(smp[2])
+	var last := heavy / maxf(hm, 1.0)
+	var mid := (lo + hi) * 0.5
+	var fall := Vector3(last.x - first.x, 0, last.z - first.z)
+	if fall.length() < 0.5:
+		fall = Vector3(1, 0, 0)
+	var side := Vector3(-fall.z, 0, fall.x).normalized()
+	_log("rockfall path: from %s to %s, box %s to %s" % [first, last, lo, hi])
+	# The shot's moment: the last second traced (the frozen frame) and where the block started.
+	var t_end: float = _rf_samples[_rf_samples.size() - 1][0]
+	var shot := [_rf_samples[0]]
+	for smp in _rf_samples:
+		if float(smp[0]) >= t_end - 1.0:
+			shot.append(smp)
+	lo = Vector3(INF, INF, INF)
+	hi = -lo
+	for smp in shot:
+		lo = lo.min(smp[1])
+		hi = hi.max(smp[1])
+	mid = (lo + hi) * 0.5
+	var cam := Camera3D.new()
+	add_child(cam)
+	cam.fov = float(args.get("fov", "60"))
+	var found := 0
+	var why := {"behind": 0, "frame": 0, "ground": 0}
+	for dist in [60.0, 75.0, 90.0, 50.0, 100.0]:
+		for sgn in [1.0, -1.0]:
+			for lift in [5.0, 15.0, 30.0, 50.0]:
+				for yaw in [0.0, 0.35, -0.35, 0.7, -0.7]:
+					var dir: Vector3 = side.rotated(Vector3.UP, yaw) * sgn
+					var o: Vector3 = mid + dir * dist
+					o.y = maxf(height_at(o.x, o.z) + 2.0, mid.y) + lift
+					cam.global_position = o
+					cam.look_at(mid)
+					var ok := true
+					for smp in shot:
+						var q: Vector3 = smp[1]
+						if cam.is_position_behind(q):
+							ok = false
+							why["behind"] += 1
+							break
+						var f := cam.unproject_position(q) / get_viewport().get_visible_rect().size
+						# (Projection at the viewport's own size; the frame shares its 16:9 shape.)
+						if f.x < 0.1 or f.x > 0.9 or f.y < 0.1 or f.y > 0.9:
+							ok = false
+							why["frame"] += 1
+							break
+						for k in range(1, 48):
+							var w: Vector3 = o.lerp(q, float(k) / 48.0)
+							if w.y < height_at(w.x, w.z) + 0.5:
+								ok = false
+								why["ground"] += 1
+								break
+						if not ok:
+							break
+					if ok and found < 6:
+						found += 1
+						_log("rockfall camera: --cam=%.1f,%.1f,%.1f --look=%.1f,%.1f,%.1f (%.0f m out, %.0f m over the ground)" % [o.x, o.y, o.z, mid.x, mid.y, mid.z, dist, o.y - height_at(o.x, o.z)])
+	if found == 0:
+		_log("rockfall camera: none 50 to 100 m out sees the start and the last second (%s)" % str(why))
+	cam.queue_free()
+
+
+func _rockfall_trace(n: Node, step: int) -> void:
+	var c := get_viewport().get_camera_3d()
+	var vs := get_viewport().get_visible_rect().size
+	var line := "  t %.2f s:" % (float(step) / Engine.physics_ticks_per_second)
+	for i in n.get_piece_count():
+		var q: Vector3 = n.get_piece_center(i)
+		var v: Vector3 = n.get_piece_linear_velocity(i)
+		var sx := Vector2(-1, -1)
+		var seen := "behind"
+		if c and not c.is_position_behind(q):
+			sx = c.unproject_position(q) / vs
+			seen = "seen"
+			var o := c.global_position
+			for k in range(1, 64):
+				var w := o.lerp(q, float(k) / 64.0)
+				if w.y < height_at(w.x, w.z):
+					seen = "hidden by ground %.0f m out" % o.distance_to(w)
+					break
+		_rf_samples.append([float(step) / Engine.physics_ticks_per_second, q, n.get_piece_mass(i)])
+		line += "\n    piece %d %.0f kg at %s, %.1f m/s, %.1f m over the ground, frame %.2f,%.2f %s" % [i, n.get_piece_mass(i), q, v.length(), q.y - height_at(q.x, q.z), sx.x, sx.y, seen]
+	_log(line)
+
+
+func _rockfall_cam() -> void:
+	var spec := String(args["rockfall"])
+	var r := _arg_num("rockfall-radius", 60.0)
+	var p := Vector3(INF, INF, INF)
+	if spec == "auto" or spec == "" or spec == "1":
+		var c := get_viewport().get_camera_3d()
+		var o := c.global_position
+		var d := -c.global_basis.z
+		var t := 0.0
+		while t < 8000.0:
+			var q := o + d * t
+			if q.y <= height_at(q.x, q.z):
+				p = q
+				break
+			t += 2.0
+	else:
+		var sp := spec.split(",")
+		p = Vector3(float(sp[0]), 0.0, float(sp[1]))
+		p.y = height_at(p.x, p.z)
+		if sp.size() > 2:
+			r = float(sp[2])
+	if not p.is_finite() or rocks == null or not rocks.has_method("trigger_rockfall"):
+		_log("rockfall: no target or no RockField3D.trigger_rockfall (%s)" % str(p))
+		return
+	# --rockfall-warmup=N (default 1): drawn frames before the fall, so the view's pipelines are compiled first.
+	for _w in int(args.get("rockfall-warmup", "1")):
+		await RenderingServer.frame_post_draw
+	var n: Node = null
+	# --rockfall-pick=ledge|block: the biggest cliff stone of that kind within the radius, tried biggest first (the
+	# field picks at random among all within it, so the same arguments loosed a different block each run).
+	var pick := String(args.get("rockfall-pick", ""))
+	if pick != "":
+		var stones := rocks.get_stones(RockField3D.LAYER_CLIFF, Rect2(p.x - r, p.z - r, 2.0 * r, 2.0 * r))
+		for kind in pick.split(","):
+			var want := RockGenerator.FAMILY_LEDGE if kind == "ledge" else -1
+			var cands := []
+			for st in stones:
+				var sp: Vector3 = st["position"]
+				var fam := int(st["family"])
+				if Vector2(sp.x - p.x, sp.z - p.z).length() <= r and ((want < 0 and fam != RockGenerator.FAMILY_LEDGE) or fam == want):
+					if want < 0 and sp.y < gen.get_height(sp):
+						continue # (a block with its middle in the hill is not loosed: the field refuses it)
+					cands.append(st)
+			cands.sort_custom(func(a, b): return float(a["scale"]) > float(b["scale"]))
+			var tried := 0
+			for st in cands.slice(0, 20):
+				tried += 1
+				n = rocks.trigger_rockfall(st["position"], 0.3)
+				if n != null:
+					_log("rockfall pick: %s family %d at %s, scale %.2f (%d candidates, %d tried)" % [kind, int(st["family"]), st["position"], float(st["scale"]), cands.size(), tried])
+					break
+			if n != null:
+				break
+			_log("rockfall pick: no %s loosed (%d candidates of %d cliff stones within %.0f m, %d tried)" % [kind, cands.size(), stones.size(), r, tried])
+	else:
+		n = rocks.trigger_rockfall(p, r)
+		if n == null:
+			n = rocks.trigger_rockfall(p, r * 3.0)
+			r *= 3.0
+	_log("rockfall at %s radius %.0f m: %s" % [str(p), r, str(n)])
+	if n == null:
+		return
+	var steps := int(_arg_num("rockfall-wait", 2.5) * Engine.physics_ticks_per_second)
+	# --rockfall-trace: every 6th step, the pieces' centres, their speeds, the ground under them and (with the shot's
+	# camera) where they fall in the frame and whether the ground hides them from it, to choose a camera and a wait.
+	var trace := args.has("rockfall-trace")
+	if trace:
+		_log("rockfall: library %s, %d pieces" % [str(n.get_meta("rock_library", "?")), n.get_piece_count()])
+	for i in steps:
+		await get_tree().physics_frame
+		if i % 30 == 29:
+			_mem_log("rockfall step %d" % (i + 1)) # the fall's dust and pieces in memory (cloud runs sit near 15 GB)
+		if trace and (i % 6 == 5 or i == steps - 1):
+			_rockfall_trace(n, i + 1)
+	if trace:
+		_rockfall_suggest()
+	if args.get("rockfall-freeze", "1") != "0":
+		PhysicsServer3D.set_active(false)
+	_log("rockfall: %d physics steps run, physics %s" % [steps, "frozen" if args.get("rockfall-freeze", "1") != "0" else "running"])
+
+
+# --shots=FILE: several pictures of one built world in one launch. Each non-empty line of FILE (# starts a comment)
+# holds one shot's arguments, e.g.
+#   --cam=200,-150,700 --look=-300,-20,-1800 --time=15 --taa --raster --frames=48 --out=heroes/hero_aerial.png
+#   --cam=200,-150,700 --look=-300,-20,-1800 --time=9.5 --frames=512 --out=pt/pt_hero.png
+# The world (layout, trees, month, scans, weather kind...) comes from the command line and is built once round the
+# first shot. A line may hold only the keys in SHOT_KEYS; a key a line leaves out takes the command line's value,
+# else the bench default (so --raster belongs on the lines, not the command line, when some shots are path traced).
+# Each later shot moves the camera, re-sets the light and sky, waits for every stream round the new camera
+# (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
+const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
+		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max"]
+# One-run features that do not repeat per shot: refused with --shots.
+const SHOT_CLASH := ["clip", "pt-pair", "water-ab", "hide-seq", "rockfall", "final-res", "view", "face-sun", "face-away"]
+
+
+func _load_shots() -> bool:
+	var path := String(args["shots"])
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		push_error("--shots: cannot open %s" % path)
+		return false
+	for k in SHOT_CLASH:
+		if args.has(k):
+			push_error("--shots: --%s is a one-run feature; give it its own launch" % k)
+			return false
+	var n := 0
+	while not f.eof_reached():
+		var line := f.get_line().strip_edges()
+		n += 1
+		if line == "" or line.begins_with("#"):
+			continue
+		var shot := {}
+		for tok in line.split(" ", false):
+			if not tok.begins_with("--"):
+				push_error("--shots: %s line %d: '%s' is not an --argument" % [path, n, tok])
+				return false
+			var kv := tok.trim_prefix("--").split("=", true, 1)
+			if not SHOT_KEYS.has(kv[0]):
+				push_error("--shots: %s line %d: --%s shapes the world, not the shot; put it on the command line (one launch per world). Shot keys: %s" % [path, n, kv[0], ", ".join(SHOT_KEYS)])
+				return false
+			shot[kv[0]] = kv[1] if kv.size() > 1 else "1"
+		for need in ["cam", "look", "out"]:
+			if not shot.has(need) and not args.has(need):
+				push_error("--shots: %s line %d needs --%s" % [path, n, need])
+				return false
+		_shots.append(shot)
+	if _shots.is_empty():
+		push_error("--shots: no shots in %s" % path)
+		return false
+	_shot_base = args.duplicate()
+	args.merge(_shots[0], true)
+	_log("shots: %d from %s; shot 1: %s" % [_shots.size(), path, str(_shots[0])])
+	return true
+
+
+func _more_shots() -> void:
+	for si in range(1, _shots.size()):
+		var t0 := Time.get_ticks_msec()
+		args = _shot_base.duplicate()
+		args.merge(_shots[si], true)
+		_log("shot %d of %d: %s" % [si + 1, _shots.size(), str(_shots[si])])
+		await _shot_setup()
+		_log("shot %d set up in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
+		await _shot_capture()
+		_log("shot %d done in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
+
+
+# The shot's camera, light, sky and render mode, then every stream round the new camera.
+func _shot_setup() -> void:
+	if clock != null:
+		var stand_view := args.has("stand-in") or (args.has("meadow-eye") and not args.has("hay"))
+		clock.time_of_day = float(args.get("time", "12.5" if stand_view else "16.5"))
+	cam.fov = float(args.get("fov", "55"))
+	_aim_from_args()
+	for g in sward:
+		g.update_at(cam.global_position)
+	if sward.is_empty() and grass != null:
+		grass.update_at(cam.global_position)
+	if weather != null:
+		weather.cloud_cover = float(args["cloud-cover"]) if args.has("cloud-cover") else _cloud_cover0
+		for pn in _weather_prop0:
+			weather.set(pn, _weather_prop0[pn])
+		for kv in String(args.get("weather-props", "")).split(",", false):
+			var pv := kv.split(":")
+			weather.set(pv[0], str_to_var(pv[1]))
+		weather.snap_to_settings()
+	if sky_mat != null:
+		for sn in _sky_param0:
+			sky_mat.set_shader_parameter(sn, _sky_param0[sn])
+		for pair in String(args.get("sky-params", "")).split(",", false):
+			var nv := pair.split(":")
+			sky_mat.set_shader_parameter(nv[0], float(nv[1]))
+	var raster := args.has("raster")
+	var aa: bool = raster and args.get("aa", "1") != "0"
+	env.pathtracing_enabled = not raster
+	env.pathtracing_samples_per_pixel = int(args.get("spp", "16"))
+	get_viewport().use_taa = aa or args.has("taa")
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA if aa else Viewport.SCREEN_SPACE_AA_DISABLED
+	var cp := cam.global_position
+	if rocks != null:
+		var ra := float(args.get("rocks-area", "1200"))
+		if not _rocks_center.is_finite() or Vector2(cp.x - _rocks_center.x, cp.z - _rocks_center.z).length() > ra * 0.25:
+			var rb := Time.get_ticks_msec()
+			var built := rocks.build_area(Rect2(cp.x - ra * 0.5, cp.z - ra * 0.5, ra, ra))
+			_rocks_center = cp
+			_log("shot: stones built round the camera, %d cells in %d ms" % [built, Time.get_ticks_msec() - rb])
+	if veg != null and veg.streaming:
+		await _forest_settle()
+	var sw := 0
+	get_viewport().disable_3d = true
+	var tw := Time.get_ticks_msec()
+	# A camera that jumped rebuilds the far shell and far trees under the stream's per-frame budget (only the first
+	# build after load ignores it): a still waits anyway, so let each frame place for longer.
+	var cover_budget: float = cover.stream_budget_msec if cover != null else 0.0
+	if cover != null:
+		cover.stream_budget_msec = 500.0
+	while cover != null and not cover.is_stream_idle() and sw < 1200:
+		await get_tree().process_frame
+		sw += 1
+		if sw % 50 == 0:
+			_log("shot: cover settle %d frames, %d s, %s" % [sw, (Time.get_ticks_msec() - tw) / 1000, str(cover.get_stream_stats())])
+	if cover != null:
+		cover.stream_budget_msec = cover_budget
+	# The far grass colours bake again when the sun has moved (only layers with the bake on: see the first shot).
+	var layers_bake: Array = sward if not sward.is_empty() else ([grass] if grass != null else [])
+	var bw := 0
+	var far_wait := int(args.get("far-wait", "900"))
+	while bw < far_wait:
+		var done := cover == null or cover.is_stream_idle()
+		for g in layers_bake:
+			if g.has_method("is_far_color_baked") and not g.is_far_color_baked() and (not g.has_method("is_far_bake") or g.is_far_bake()):
+				done = false
+		if done:
+			break
+		await get_tree().process_frame
+		bw += 1
+	var waited := 0
+	while snow != null and snow.has_method("is_updating") and snow.is_updating() and waited < 600:
+		await get_tree().process_frame
+		waited += 1
+	get_viewport().disable_3d = false
+	_log("shot: cover settled in %d frames, far colours in %d, snow in %d" % [sw, bw, waited])
+	if landscape != null:
+		landscape.load_all_heights()
+		landscape.update_lods_from_camera()
+		_mem_log("shot after update_lods_from_camera")
+
+
+# The capture as the first shot draws it: path tracer surfaces, the frames, the tracer and near trees ready, then save.
+func _shot_capture() -> void:
+	var frames := int(args.get("frames", "160" if args.has("raster") else "40"))
+	if not args.has("raster"):
+		var pt_waited := 0
+		while pt_waited < int(args.get("pt-wait-max", "400")) and get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_PENDING_SURFACES) > 0:
+			await RenderingServer.frame_post_draw
+			pt_waited += 1
+		_log("path tracer: surfaces ready after %d frames (%d pending)" % [pt_waited, get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_PENDING_SURFACES)])
+	for i in frames:
+		if args.has("global-every"):
+			for gk in global_overrides:
+				RenderingServer.global_shader_parameter_set(gk, global_overrides[gk])
+		if args.get("mushrooms", "") == "off" and i % 20 == 0:
+			_hide_mushrooms()
+		if no_till_tex != null:
+			RenderingServer.global_shader_parameter_set("terrain_geology_map", no_till_tex.get_rid())
+		var tf := Time.get_ticks_msec()
+		await get_tree().process_frame
+		if args.has("frame-times"):
+			_log("capture frame %d: %d ms" % [i, Time.get_ticks_msec() - tf])
+	if env.pathtracing_enabled:
+		var w := 0
+		while RenderingServer.has_method("is_pathtracing_ready") and w < 400 and not RenderingServer.call("is_pathtracing_ready"):
+			await get_tree().process_frame
+			w += 1
+		for i in int(args.get("spp-frames", "4")):
+			await get_tree().process_frame
+	if _tree_gen != null and _tree_gen.has_method("get_near_builds"):
+		var nb := 0
+		while nb < 3600 and (int(_tree_gen.call("get_near_builds")) > 0 or (veg != null and veg.has_method("get_near_waiting") and int(veg.call("get_near_waiting")) > 0)):
+			await get_tree().process_frame
+			nb += 1
+		if nb > 0:
+			_log("near tree meshes: waited %d frames" % nb)
+	await RenderingServer.frame_post_draw
+	var out: String = args["out"]
+	get_viewport().get_texture().get_image().save_png(out)
+	_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
+
+
+# --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
+func _time_realtime() -> void:
+	var ms := PackedFloat64Array()
+	var last := Time.get_ticks_usec()
+	for i in int(args.get("time-frames", "240")):
+		await RenderingServer.frame_post_draw
+		var now := Time.get_ticks_usec()
+		ms.append((now - last) / 1000.0)
+		last = now
+	var sorted := ms.duplicate()
+	sorted.sort()
+	var mean := 0.0
+	for v in ms:
+		mean += v
+	mean /= maxf(1.0, ms.size())
+	var size := get_viewport().get_visible_rect().size
+	var vp := get_viewport()
+	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
+			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
+
+
+# --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).
+func _mat_sweep() -> void:
+	var vp_rid := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
+	var mat: Material = landscape.material
+	for set_s in ("base;" + String(args["mat-sweep"])).split(";", false):
+		var old := {}
+		if set_s != "base":
+			for kv in set_s.split(",", false):
+				var pv := kv.split(":")
+				old[pv[0]] = mat.get(pv[0])
+				mat.set(pv[0], str_to_var(pv[1]))
+		for i in 30:
+			await RenderingServer.frame_post_draw
+		var gpu := 0.0
+		var cpu := 0.0
+		var nf := int(args.get("mat-sweep-frames", "60"))
+		for i in nf:
+			await RenderingServer.frame_post_draw
+			gpu += RenderingServer.viewport_get_measured_render_time_gpu(vp_rid)
+			cpu += RenderingServer.viewport_get_measured_render_time_cpu(vp_rid)
+		_log("MAT_SWEEP set=%s gpu_ms=%.2f cpu_ms=%.2f" % [set_s, gpu / nf, cpu / nf])
+		for k in old:
+			mat.set(k, old[k])

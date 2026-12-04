@@ -34,7 +34,11 @@ namespace WeatherClouds {
 constexpr int MAX_STORMS = 8;
 constexpr float SHELF_DROP = 450.0f; // m, a shelf cloud's greatest drop below its storm's base
 constexpr float SCUD_DEPTH = 450.0f; // m, how far under the base cumulus fractus hangs in humid air
-constexpr float BASE_SAG = 150.0f; // m, the most a cumulus' base sags under its updraft below the condensation level
+// m, the most a cumulus' base sags under its updraft below the condensation level. Bases are level to tens of metres
+// over a field (Stull, Practical Meteorology 2017, ch. 6; the WMO Atlas: a cumulus base "nearly horizontal"): this
+// and the base lumps (wc_extinction_p, 50 m) together stay under 90 m. At 150 m and 220 m of lumps, cumulus seen
+// from the side had round bottoms (docs' storm hero, 3 Dec 2026).
+constexpr float BASE_SAG = 40.0f;
 constexpr int MAX_CLOUD_LIGHTS = 8;
 constexpr int MAX_TOWNS = 8; // towns whose upward light reaches the clouds and the night air (skyglow)
 constexpr int MAX_CLOUD_EFFECTORS = 8;
@@ -76,9 +80,11 @@ struct State {
 	// Each storm's deep share (WeatherMap3D::Storm::deep): only deep convection has a cumulonimbus body, anvil and
 	// shield (times its growth, storms[i][3]); a ridge cumulus or a young fire cloud only raises the cover round it.
 	float storm_deep[MAX_STORMS] = {};
+	float storm_type[MAX_STORMS] = {}; // the cloud type each raises the sky to (WeatherMap3D::Storm::type)
 	float storm_snow[MAX_STORMS] = {}; // share of the storm's precipitation falling as snow at the ground (rain_fraction)
 	Vector2 storm_dir = Vector2(1, 0); // unit, the way the storms move (the steering wind)
 	Vector2 rain_slant; // horizontal m per m of fall: the low wind over the drops' fall speed (about 7 m/s)
+	Vector2 storm_slant; // the same for a storm's shaft, against the cell (which rides the steering wind): the shear's lean
 	// The high cloud layer (cirrus, cirrostratus; docs/ideas/clouds.md): a thin sheet at high_height, its cover
 	// eased by the weather map (get_high_cloud_cover_at), its optical depth at full cover high_tau (ice clouds
 	// are 0.03 to 3), drifting with the faster wind aloft and streaked along high_dir. Storm cells spread an

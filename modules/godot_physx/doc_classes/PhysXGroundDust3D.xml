@@ -24,8 +24,8 @@
 		</method>
 	</methods>
 	<members>
-		<member name="dust_color" type="Color" setter="set_dust_color" getter="get_dust_color" default="Color(0.82, 0.72, 0.56, 1)">
-			Colour of the dust.
+		<member name="dust_color" type="Color" setter="set_dust_color" getter="get_dust_color" default="Color(1, 1, 1, 1)">
+			A tint over the weather's measured mineral dust albedo and asymmetry ([method WeatherMap3D.get_dust_albedo], the one dust the sky, the haze, dust devils and haboobs use too). White is that dust as it is.
 		</member>
 		<member name="dust_heaviness" type="float" setter="set_dust_heaviness" getter="get_dust_heaviness" default="0.3">
 			How heavy the dust is in the air: the flow's [member PhysXFlow3D.smoke_buoyancy] is set to minus this, so thick dust sinks and spreads along the ground.
@@ -48,8 +48,8 @@
 		<member name="near_range" type="float" setter="set_near_range" getter="get_near_range" default="40.0">
 			Dust lifted within this distance of [member follow_target] goes to Flow; beyond it, to [GroundDust3D].
 		</member>
-		<member name="smoke_per_kg" type="float" setter="set_smoke_per_kg" getter="get_smoke_per_kg" default="20.0">
-			Emitter smoke per kg/s of dust lifted.
+		<member name="smoke_per_kg" type="float" setter="set_smoke_per_kg" getter="get_smoke_per_kg" default="0.0">
+			[code]0[/code] (the default): measured. The dust lifted each second leaves the emitter's sphere through its cross-section at the jet's speed, and Flow's smoke is set to that concentration times the dust's mass extinction ([method GroundDust3D.get_mass_extinction], from the AP-42 size split) over [member PhysXFlow3D.smoke_density]. Above [code]0[/code], a fixed emitter smoke per kg/s of dust lifted instead.
 		</member>
 		<member name="source_radius" type="float" setter="set_source_radius" getter="get_source_radius" default="0.35">
 			Radius of each wheel's emitter sphere.

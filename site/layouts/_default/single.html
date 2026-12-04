@@ -6,7 +6,7 @@
   <h1>{{ .Title }}</h1>
   {{ with .Params.summary }}<p class="lead">{{ . }}</p>{{ end }}
   {{ if $toc }}<nav class="toc-inline" aria-label="On this page" data-pagefind-ignore>{{ .TableOfContents }}</nav>{{ end }}
-  <div class="prose">{{ .Content }}</div>
+  <div class="prose{{ if and (eq .Section "features") (ne .Params.settings false) }} blocks{{ end }}">{{ if and (eq .Section "features") (ne .Params.settings false) }}{{ $stem := .File.ContentBaseName }}{{ $new := slice }}{{ range first 2 (site.Data.whatsnew | default slice) }}{{ range .new }}{{ if eq .page $stem }}{{ $new = $new | append .name }}{{ end }}{{ end }}{{ end }}{{ partial "blocks.html" (dict "content" .Content "new" $new) }}{{ else }}{{ .Content }}{{ end }}</div>
 </article>
 {{ if $toc }}<aside class="toc" aria-label="On this page" data-pagefind-ignore><p>On this page</p>{{ .TableOfContents }}</aside>{{ end }}
 </div>

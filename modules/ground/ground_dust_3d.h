@@ -30,14 +30,15 @@ class Shader;
 // Dust from dry sand (docs/ideas/sand.md, "Drifting on sand"): the silt and fine sand a tyre lifts as it rolls
 // and slides over dry, bare sand, carried off by the wind and settling back.
 //
-// Emission comes from the vehicles' wheels through GroundSurface3D::add_dust (linear in speed, as unpaved-road
-// dust is, Gillies et al. 2005; sliding counts twice; none from damp sand). Transport is the standard Eulerian
+// Emission comes from the vehicles' wheels through GroundSurface3D::add_dust: the EPA's unpaved-road factor
+// (AP-42 13.2.2 eq. 1a, mass per metre driven from the silt share and the vehicle's weight; sliding counts
+// twice; none from damp sand). Transport is the standard Eulerian
 // dispersion model on a small grid that follows a target: advection by the wind (log profile from the 10 m
 // wind, sand roughness 1 mm) plus the plume's own jet, which the air slows within half a second; eddy
 // diffusion; gravitational settling at the grains' Stokes speed, w = (rho_p - rho_a) g d^2 / (18 mu), 0.13 m/s
 // at 40 um; whatever settles through the ground is deposited. It is drawn as a FogVolume whose density
-// texture is the dust's extinction, the concentration times the mass extinction of grains this size,
-// 3 Q / (2 rho_p d) with Q = 2: raster volumetric fog and the path tracer's camera segments both see it (the
+// texture is the dust's extinction, the concentration times the mass extinction of the AP-42 size split,
+// the sum of 3 Q / (2 rho_p d) with Q = 2 over its PM2.5 / PM10 / PM30 bins (about 140 m2/kg): raster volumetric fog and the path tracer's camera segments both see it (the
 // Environment needs volumetric fog on). The grid's half-metre cells hold the plume's mass; its billows are
 // sub-grid detail added where it is drawn, as cloud renderers do: the density eroded by a tiling Worley fBm
 // that drifts with the wind and rises (Schneider 2015, "The real-time volumetric cloudscapes of Horizon Zero
@@ -51,7 +52,7 @@ class GroundDust3D : public Node3D {
 	bool enabled = true;
 	Vector3 extent = Vector3(32.0f, 10.0f, 32.0f); // m
 	float cell_size = 0.5f; // m
-	float grain_diameter = 15.0f; // um, the silt that makes the visible plume
+	float grain_diameter = 15.0f; // um, the mass-weighted settling size of the plume
 	float diffusivity = 0.15f; // m2/s, eddy diffusion near the ground
 	float jet_time = 0.5f; // s, how fast the air slows a plume's jet
 	Color dust_color = Color(0.82, 0.72, 0.56);
@@ -114,6 +115,7 @@ public:
 	float get_cell_size() const { return cell_size; }
 	void set_grain_diameter(float p_um) { grain_diameter = CLAMP(p_um, 1.0f, 200.0f); }
 	float get_grain_diameter() const { return grain_diameter; }
+	static float unpaved_mass_extinction(); // m2/kg of the AP-42 size split
 	void set_diffusivity(float p_v) { diffusivity = MAX(p_v, 0.0f); }
 	float get_diffusivity() const { return diffusivity; }
 	void set_jet_time(float p_v) { jet_time = MAX(p_v, 0.01f); }

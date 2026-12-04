@@ -626,15 +626,22 @@ public:
 				spray.stickiness = sw.soil.stickiness;
 				ground->add_spray(spray);
 			}
-			// Dust: the fines of dry, bare sand lifted by a tyre rolling and sliding over it (Gillies et al. 2005:
-			// emission linear in speed), carried off by a dust node if there is one.
+			// Dust: the fines of dry, bare sand lifted by a tyre rolling and sliding over it (AP-42 13.2.2's unpaved-road
+			// factor per metre the vehicle travels, from its weight and the surface's silt; this tyre takes its share of
+			// the tread width), carried off by a dust node if there is one.
 			const float ground_speed = Math::sqrt(v_lng * v_lng + v_lat * v_lat);
 			if (ground_speed + slip_speed > 0.5f) {
+				float tread = 0.0f;
+				float weight = 0.0f; // kg on the ground now (the tyres' loads)
+				for (uint32_t k = 0; k < 4; k++) {
+					tread += 2.0f * v.wheelParams[k].halfWidth;
+					weight += v.tireGripStates[k].load / 9.81f;
+				}
 				const PxVec3 cv = lng * v_lng + lat * v_lat;
 				// The car's wake stirs the plume up to about its own height: an upward jet growing with speed, which
 				// the air slows within the dust node's jet_time.
 				const PxVec3 jet = (slip_speed > 0.5f ? slide * (0.5f / slip_speed) * MIN(slip_speed, 8.0f) : PxVec3(0.0f)) + cv * 0.3f + n * (0.5f + 0.35f * ground_speed + 0.15f * slip_speed);
-				ground->add_dust(Vector3(contact.x, contact.y - sw.sinkage + 0.05f, contact.z), Vector3(jet.x, jet.y, jet.z), width * (ground_speed + 2.0f * slip_speed));
+				ground->add_dust(Vector3(contact.x, contact.y - sw.sinkage + 0.05f, contact.z), Vector3(jet.x, jet.y, jet.z), width / MAX(tread, 1e-3f) * (ground_speed + 2.0f * slip_speed), weight);
 			}
 			sw.last_print = at;
 			sw.printed = true;
@@ -944,14 +951,15 @@ bool PhysXVehicle3D::_build() {
 	if (drivetrain == DRIVETRAIN_ENGINE) {
 		Vehicle4WEngineConfig &e = cfg.engine;
 		_engine_config(e);
-		e.limited_slip = differential == DIFFERENTIAL_LIMITED_SLIP;
-		e.front_bias = limited_slip_front_bias;
-		e.front_target = limited_slip_front_target;
-		e.rear_bias = limited_slip_rear_bias;
-		e.rear_target = limited_slip_rear_target;
-		e.center_bias = limited_slip_center_bias;
-		e.center_target = limited_slip_center_target;
-		e.rate = limited_slip_rate;
+		e.limited_slip = differential != DIFFERENTIAL_OPEN;
+		const bool locked = differential == DIFFERENTIAL_LOCKED;
+		e.front_bias = locked ? 1.0 : limited_slip_front_bias;
+		e.front_target = locked ? 1.0 : limited_slip_front_target;
+		e.rear_bias = locked ? 1.0 : limited_slip_rear_bias;
+		e.rear_target = locked ? 1.0 : limited_slip_rear_target;
+		e.center_bias = locked ? 1.0 : limited_slip_center_bias;
+		e.center_target = locked ? 1.0 : limited_slip_center_target;
+		e.rate = locked ? -1.0 : limited_slip_rate; // < 0: instant (PX_VEHICLE_FOUR_WHEEL_DIFFERENTIAL_MAXIMUM_STRENGTH)
 	}
 	cfg.max_brake_torque = max_brake_torque;
 	cfg.max_steer_angle = max_steer_angle;
@@ -2658,6 +2666,7 @@ void PhysXVehicle3D::_bind_methods() {
 
 	BIND_ENUM_CONSTANT(DIFFERENTIAL_OPEN);
 	BIND_ENUM_CONSTANT(DIFFERENTIAL_LIMITED_SLIP);
+	BIND_ENUM_CONSTANT(DIFFERENTIAL_LOCKED);
 	ClassDB::bind_method(D_METHOD("set_max_engine_torque", "value"), &PhysXVehicle3D::set_max_engine_torque);
 	ClassDB::bind_method(D_METHOD("get_max_engine_torque"), &PhysXVehicle3D::get_max_engine_torque);
 	ClassDB::bind_method(D_METHOD("set_max_brake_torque", "value"), &PhysXVehicle3D::set_max_brake_torque);
@@ -2687,7 +2696,7 @@ void PhysXVehicle3D::_bind_methods() {
 	ADD_GROUP("Differential", "");
 	ClassDB::bind_method(D_METHOD("set_differential", "differential"), &PhysXVehicle3D::set_differential);
 	ClassDB::bind_method(D_METHOD("get_differential"), &PhysXVehicle3D::get_differential);
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "differential", PROPERTY_HINT_ENUM, "Open,Limited Slip"), "set_differential", "get_differential");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "differential", PROPERTY_HINT_ENUM, "Open,Limited Slip,Locked"), "set_differential", "get_differential");
 	PHYSX_VEHICLE_BIND_FLOAT(limited_slip_front_bias, "0,5,0.01,or_greater")
 	PHYSX_VEHICLE_BIND_FLOAT(limited_slip_front_target, "0,5,0.01,or_greater")
 	PHYSX_VEHICLE_BIND_FLOAT(limited_slip_rear_bias, "0,5,0.01,or_greater")

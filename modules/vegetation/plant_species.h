@@ -70,6 +70,8 @@ public:
 		RULE_HIGH_WATER, // Metres of the ground over the last flood's peak surface (WorldWater.high_water_at), - below it; 1000 where no flood is known.
 		RULE_FLOOD_AGE, // Years since that flood's peak (WorldWater.high_water_at); 10000 where no flood is known.
 		RULE_BANK_EDGE, // Metres the drawn ground (heightfield plus WorldGround.relief_at) drops past a steep (45 degree) edge within 1 m of the point, the steepest way; 0 with no edge near (VegetationField3D: a species using it stands on the edge, mesh +X over the drop).
+		RULE_WATER_TABLE, // Metres from the ground down to the summer water table in a dune slack (TerrainGenerator3D.get_water_table_depth_at), - standing water; 1000 off the dune belt or with no dunes.
+		RULE_WATER_FLOW, // The current over the point (WorldWater.flow_at, m/s, horizontal speed); 0 on land and in still water. Rooted water plants keep to slow water: a river's margins, not its channel.
 		RULE_MAX,
 	};
 	// How the species meets fallen wood placed in the field (meshes with tree_deadwood_axis).
@@ -293,6 +295,8 @@ public:
 	// The forest edge rule, or meta "edge_distance" (Vector2 m; TreeGenerator.make_edge) where it is left at its default.
 	bool uses_forest_edge() const;
 	bool uses_browse() const { return ranges[RULE_BROWSE].x > 0.0f || ranges[RULE_BROWSE].y < 1.0f; }
+	bool uses_water_table() const { return ranges[RULE_WATER_TABLE].x > -10000.0f || ranges[RULE_WATER_TABLE].y < 10000.0f; }
+	bool uses_water_flow() const { return ranges[RULE_WATER_FLOW].x > 0.0f || ranges[RULE_WATER_FLOW].y < 10000.0f; }
 	bool uses_bank_edge() const { return ranges[RULE_BANK_EDGE].x > -10000.0f || ranges[RULE_BANK_EDGE].y < 10000.0f; }
 	bool uses_high_water() const { return ranges[RULE_HIGH_WATER].x > -10000.0f || ranges[RULE_HIGH_WATER].y < 10000.0f || ranges[RULE_FLOOD_AGE].x > 0.0f || ranges[RULE_FLOOD_AGE].y < 10000.0f; }
 	bool uses_fairy_ring() const { return ranges[RULE_FAIRY_RING].x > -10000.0f || ranges[RULE_FAIRY_RING].y < 10000.0f; }
@@ -457,11 +461,18 @@ class Biome : public Resource {
 	GDCLASS(Biome, Resource);
 
 	TypedArray<PlantSpecies> species;
+	Ref<Resource> mix; // A SpeciesMix: its species follow the list above, each on its own patches.
+	TypedArray<PlantSpecies> mixed; // The mix applied, kept until it changes.
+	void _on_mix_changed();
 
 protected:
 	static void _bind_methods();
 
 public:
 	void set_species(const TypedArray<PlantSpecies> &p_species);
-	TypedArray<PlantSpecies> get_species() const { return species; }
+	// The list, then the mix's species with their patches set (SpeciesMix.apply).
+	TypedArray<PlantSpecies> get_species() const;
+	TypedArray<PlantSpecies> get_listed_species() const { return species; } // The list alone (the saved property).
+	void set_mix(const Ref<Resource> &p_mix);
+	Ref<Resource> get_mix() const { return mix; }
 };

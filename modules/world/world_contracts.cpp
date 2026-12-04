@@ -121,6 +121,78 @@ float WorldWeather::washout_at(const Vector3 &p_position, bool p_coarse) const {
 	return washout_rate(rainfall_at(p_position), snowfall_at(p_position), p_coarse);
 }
 
+// FAO-56 table 19 (Allen et al. 1998), midpoints of each range: field capacity (m3/m3), REW (mm, stage 1) and
+// TEW (mm, both stages, Ze = 0.10 m).
+static constexpr float SOIL_FC[WorldWeather::SOIL_TEXTURE_MAX] = { 0.12f, 0.15f, 0.23f, 0.25f, 0.29f, 0.32f, 0.335f, 0.36f, 0.36f };
+static constexpr float SOIL_REW[WorldWeather::SOIL_TEXTURE_MAX] = { 4.5f, 6.0f, 8.0f, 9.0f, 9.5f, 9.5f, 9.5f, 10.0f, 10.0f };
+static constexpr float SOIL_TEW[WorldWeather::SOIL_TEXTURE_MAX] = { 9.0f, 11.5f, 17.5f, 19.0f, 21.5f, 24.0f, 24.5f, 25.0f, 25.5f };
+static constexpr float SOIL_SKIN_MM = 2.0f; // the optical skin (Lobell and Asner 2002)
+
+float WorldWeather::soil_readily_evaporable_water(SoilTexture p_texture) {
+	return SOIL_REW[CLAMP(int(p_texture), 0, int(SOIL_TEXTURE_MAX) - 1)];
+}
+
+float WorldWeather::soil_total_evaporable_water(SoilTexture p_texture) {
+	return SOIL_TEW[CLAMP(int(p_texture), 0, int(SOIL_TEXTURE_MAX) - 1)];
+}
+
+float WorldWeather::soil_field_capacity(SoilTexture p_texture) {
+	return SOIL_FC[CLAMP(int(p_texture), 0, int(SOIL_TEXTURE_MAX) - 1)];
+}
+
+float WorldWeather::soil_evaporation_reduction(float p_depletion_mm, SoilTexture p_texture) {
+	const int k = CLAMP(int(p_texture), 0, int(SOIL_TEXTURE_MAX) - 1);
+	if (p_depletion_mm <= SOIL_REW[k]) {
+		return 1.0f;
+	}
+	return CLAMP((SOIL_TEW[k] - p_depletion_mm) / (SOIL_TEW[k] - SOIL_REW[k]), 0.0f, 1.0f);
+}
+
+float WorldWeather::soil_skin_drying_time(float p_evaporation_mm_h, float p_water_content, SoilTexture p_texture) {
+	const int k = CLAMP(int(p_texture), 0, int(SOIL_TEXTURE_MAX) - 1);
+	const float theta = MAX(p_water_content, 0.0f);
+	if (theta <= 0.0f) {
+		return 0.0f;
+	}
+	if (p_evaporation_mm_h <= 0.0f) {
+		return float(Math::INF);
+	}
+	const float rew = SOIL_REW[k], tew = SOIL_TEW[k];
+	const float skin = SOIL_SKIN_MM * theta; // mm of water in the skin
+	const float de0 = tew * CLAMP(1.0f - theta / SOIL_FC[k], 0.0f, 1.0f); // depletion it starts at
+	// Stage 1: the potential rate until REW has gone.
+	const float t1 = MAX(rew - de0, 0.0f) / p_evaporation_mm_h;
+	// Stage 2: dDe/dt = E (TEW - De) / (TEW - REW), from De_s while the skin's water goes.
+	const float ds = MAX(de0, rew);
+	const float left = tew - ds;
+	const float take = MIN(skin, 0.99f * left);
+	const float t2 = take > 0.0f ? (tew - rew) / p_evaporation_mm_h * Math::log(left / (left - take)) : 0.0f;
+	return (t1 + t2) * 3600.0f;
+}
+
+float WorldWeather::net_radiation_at(const Vector3 &p_position, float p_albedo) const {
+	float r = NAN;
+	if (GDVIRTUAL_CALL(_net_radiation_at, p_position, p_albedo, r)) {
+		return r;
+	}
+	return provider ? provider->contract_net_radiation_at(p_position, p_albedo) : NAN;
+}
+
+float WorldWeather::penman_monteith(float p_net_radiation, float p_ground_heat, float p_wind_2m, float p_celsius, float p_humidity, float p_roughness, float p_surface_resistance, float p_pressure_kpa) {
+	const float t = p_celsius;
+	const float es = 0.6108f * Math::exp(17.27f * t / (t + 237.3f)); // kPa, FAO-56 eq. 11
+	const float ea = es * CLAMP(p_humidity, 0.0f, 1.0f);
+	const float delta = 4098.0f * es / ((t + 237.3f) * (t + 237.3f)); // kPa/K, eq. 13
+	const float gamma = 0.000665f * p_pressure_kpa; // kPa/K, eq. 8
+	const float zom = CLAMP(p_roughness, 1e-5f, 0.3f);
+	const float d = 5.45f * zom; // 0.67 h over 0.123 h (eq. 4's crop relations)
+	const float u = MAX(p_wind_2m, 0.1f);
+	const float ra = Math::log((2.0f - d) / zom) * Math::log((2.0f - d) / (0.1f * zom)) / (0.41f * 0.41f * u); // s/m, eq. 4
+	const float rho = 3.486f * p_pressure_kpa / (1.01f * (t + 273.0f)); // kg/m3, box 6
+	const float le = (delta * (p_net_radiation - p_ground_heat) + rho * 1013.0f * (es - ea) / ra) / (delta + gamma * (1.0f + MAX(p_surface_resistance, 0.0f) / ra)); // W/m2
+	return le * 3600.0f / 2.45e6f; // mm/h, latent heat 2.45 MJ/kg
+}
+
 float WorldWeather::surface_temperature_at(const Vector3 &p_position) const {
 	float r = 0.0f;
 	if (GDVIRTUAL_CALL(_surface_temperature_at, p_position, r)) {
@@ -226,6 +298,21 @@ void WorldWeather::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("rainfall_at", "position"), &WorldWeather::rainfall_at);
 	ClassDB::bind_method(D_METHOD("snowfall_at", "position"), &WorldWeather::snowfall_at);
 	ClassDB::bind_static_method("WorldWeather", D_METHOD("washout_rate", "rain_mm_h", "snow_mm_h", "coarse"), &WorldWeather::washout_rate);
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("soil_skin_drying_time", "evaporation_mm_h", "water_content", "texture"), &WorldWeather::soil_skin_drying_time);
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("soil_evaporation_reduction", "depletion_mm", "texture"), &WorldWeather::soil_evaporation_reduction);
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("soil_readily_evaporable_water", "texture"), &WorldWeather::soil_readily_evaporable_water);
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("soil_total_evaporable_water", "texture"), &WorldWeather::soil_total_evaporable_water);
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("soil_field_capacity", "texture"), &WorldWeather::soil_field_capacity);
+	BIND_ENUM_CONSTANT(SOIL_SAND);
+	BIND_ENUM_CONSTANT(SOIL_LOAMY_SAND);
+	BIND_ENUM_CONSTANT(SOIL_SANDY_LOAM);
+	BIND_ENUM_CONSTANT(SOIL_LOAM);
+	BIND_ENUM_CONSTANT(SOIL_SILT_LOAM);
+	BIND_ENUM_CONSTANT(SOIL_SILT);
+	BIND_ENUM_CONSTANT(SOIL_SILT_CLAY_LOAM);
+	BIND_ENUM_CONSTANT(SOIL_SILTY_CLAY);
+	BIND_ENUM_CONSTANT(SOIL_CLAY);
+	BIND_ENUM_CONSTANT(SOIL_TEXTURE_MAX);
 	ClassDB::bind_method(D_METHOD("washout_at", "position", "coarse"), &WorldWeather::washout_at);
 	ClassDB::bind_method(D_METHOD("smoke_at", "position"), &WorldWeather::smoke_at);
 	ClassDB::bind_method(D_METHOD("smoke_concentration_at", "position"), &WorldWeather::smoke_concentration_at);
@@ -255,6 +342,8 @@ void WorldWeather::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("wave_cloud_density_at", "position"), &WorldWeather::wave_cloud_density_at);
 	ClassDB::bind_method(D_METHOD("water_temperature"), &WorldWeather::water_temperature);
 	ClassDB::bind_method(D_METHOD("surface_temperature_at", "position"), &WorldWeather::surface_temperature_at);
+	ClassDB::bind_method(D_METHOD("net_radiation_at", "position", "albedo"), &WorldWeather::net_radiation_at, DEFVAL(0.23f));
+	ClassDB::bind_static_method("WorldWeather", D_METHOD("penman_monteith", "net_radiation", "ground_heat", "wind_2m", "celsius", "humidity", "roughness", "surface_resistance", "pressure_kpa"), &WorldWeather::penman_monteith, DEFVAL(101.3f));
 	ClassDB::bind_method(D_METHOD("ground_height_at", "position"), &WorldWeather::ground_height_at);
 	ClassDB::bind_method(D_METHOD("time_scale"), &WorldWeather::time_scale);
 
@@ -308,6 +397,7 @@ void WorldWeather::_bind_methods() {
 	GDVIRTUAL_BIND(_wave_cloud_density_at, "position");
 	GDVIRTUAL_BIND(_water_temperature);
 	GDVIRTUAL_BIND(_surface_temperature_at, "position");
+	GDVIRTUAL_BIND(_net_radiation_at, "position", "albedo");
 	GDVIRTUAL_BIND(_ground_height_at, "position");
 	GDVIRTUAL_BIND(_time_scale);
 }
@@ -1112,10 +1202,11 @@ Color WorldGround::albedo_at(const Vector3 &p_position) const {
 			const Color v = g->contract_ground_albedo_at(p_position);
 			if (v.a >= 0.0f) {
 				// Rain soaks the ground by its porosity, as the materials draw it (weather_wetness_apply on level
-				// ground, Lagarde 2013): a saturated porous soil keeps 0.2 of its dry albedo.
+				// ground): a wet albedo a (1 - p) / (1 - p a), p = 0.475 (Lekner and Dorf 1988).
 				const float wet = CLAMP(WorldContracts::weather()->surface_wetness_at(p_position), 0.0f, 1.0f);
-				const float f = Math::lerp(1.0f, Math::lerp(1.0f, 0.2f, CLAMP(v.a, 0.0f, 1.0f)), wet);
-				c = Color(v.r * f, v.g * f, v.b * f, 1.0f);
+				const float soak = wet * Math::smoothstep(0.0f, 0.5f, CLAMP(v.a, 0.0f, 1.0f));
+				auto wet_of = [soak](float p_a) { return Math::lerp(p_a, p_a * 0.525f / (1.0f - 0.475f * p_a), soak); };
+				c = Color(wet_of(v.r), wet_of(v.g), wet_of(v.b), 1.0f);
 				break;
 			}
 		}

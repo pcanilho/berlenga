@@ -16,7 +16,7 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 
 **Rendering**
 
-- **[Lighting](https://berlenga.dev/features/lighting/)**: 4096 path-traced lights (upstream 64); emissive surfaces count as lights; light visibility memory, radiance cache, light reuse.
+- **[Lighting](https://berlenga.dev/features/lighting/)**: thousands of path-traced lights, emissive surfaces as lights, and light caching and reuse.
 - **[Materials](https://berlenga.dev/features/materials/)**: clearcoat, back lighting, thin-glass transmission, subsurface scattering; textures filter like raster.
 - **[Exposure](https://berlenga.dev/features/exposure/)**: histogram metering, dark-scene key, local exposure.
 - **[DLSS Ray Reconstruction](https://berlenga.dev/features/dlss-ray-reconstruction/)**: DLSS 4.5 Ray Reconstruction; pixel antialiasing when it is off.
@@ -24,14 +24,19 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 **World**
 
 - **[Level design](https://berlenga.dev/features/level-design/)**: how the world systems are set up in the editor: nodes, curves, brush nodes and painted maps.
-- **[Terrain](https://berlenga.dev/features/terrain/)**: mountain ranges raised and eroded per seed, with geology, river networks, coasts and lakes; non-destructive height brushes; terrain data maps.
-- **[Rocks](https://berlenga.dev/features/rocks/)**: rocks and stones as geometry, broken along each rock type's joints and weathered; placed by rockfall, scree, glacial till, rivers, shores and cliffs.
-- **[Water](https://berlenga.dev/features/water/)**: refraction, murky water, caustics, ocean and storm seas, currents, boat wakes, white water, rivers and waterfalls, live water that floods and drains, shore waves, camera under water.
-- **[Vegetation](https://berlenga.dev/features/vegetation/)**: biome plant placement from terrain maps; grass and generated meadow, forest floor, mushroom, stone and wetland plants in the weather's wind; GPU-placed instances seen by path tracing; per-instance bones.
-- **[Trees](https://berlenga.dev/features/trees/)**: trees and woody shrubs grown by light competition, 31 species in ten stand types; bark, moss, lichen, climbers, seasons, pollards, old trees, deadwood and fungi; weather wind out to 1 km, colliders and touch.
-- **[Snow](https://berlenga.dev/features/snow/)**: a snowpack from the weather map that falls, settles, melts, slides and drifts; deep snow with tracks; baked winters and cornices.
+- **[Terrain](https://berlenga.dev/features/terrain/)**: mountain ranges raised and eroded per seed, with rivers, coasts, lakes, ground material and prints.
+- **[Prints, mud and sand](https://berlenga.dev/features/ground/)**: prints, ruts and tracks in soft ground; vehicles in mud and water; mud, frozen and cracked ground; sand.
+- **[Rocks](https://berlenga.dev/features/rocks/)**: rocks broken along their rock type's joints and weathered, placed by the process that put them there.
+- **[Rock types](https://berlenga.dev/features/rock-types/)**: every rock type, stone form and rock landform the generators make.
+- **[Water](https://berlenga.dev/features/water/)**: refraction, caustics, open and storm seas, shore waves, rivers, waterfalls and floods.
+- **[Rivers and currents](https://berlenga.dev/features/rivers/)**: rivers, currents, white water, waterfalls, floods and live water that fills and drains.
+- **[Vegetation](https://berlenga.dev/features/vegetation/)**: plants placed by habitat from terrain maps: grass, meadows, forest floor and wetland, in the wind.
+- **[Trees](https://berlenga.dev/features/trees/)**: sixty-two tree and shrub species grown by light competition, with stands, seasons, old trees and wind.
+- **[Plant species](https://berlenga.dev/features/plant-species/)**: every tree, shrub, plant, moss and fungus the generators grow, by habitat.
+- **[Habitats](https://berlenga.dev/features/habitats/)**: the forests, open ground, water, sky and weather the world systems make.
+- **[Snow](https://berlenga.dev/features/snow/)**: a snowpack from the weather that falls, settles, melts, slides and drifts, with tracks and cornices.
 - **[Weather](https://berlenga.dev/features/weather/)**: one weather map for wind, storms, rain, wet surfaces and puddles, driving water, cloth and hair.
-- **[Sky and clouds](https://berlenga.dev/features/sky-and-clouds/)**: sun and moon set by date, time and place; a scattering atmosphere with twilight; a cloud layer from the weather map, reprojected, path traced, with shadows on the ground.
+- **[Sky and clouds](https://berlenga.dev/features/sky-and-clouds/)**: sun, moon and stars by date and place, a scattering atmosphere, and clouds from the weather map.
 
 **Simulation**
 
@@ -41,13 +46,13 @@ Berlenga is a Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction.
 **Engine**
 
 - **[Open worlds](https://berlenga.dev/features/open-worlds/)**: streamed ground, plants and rocks, far forms, culling and path tracing at scale.
-- **[Other](https://berlenga.dev/features/other/)**: cached shadows, time-sliced reflection probes, video memory queries, fixes.
+- **[Quality and performance](https://berlenga.dev/features/quality-and-performance/)**: quality levels, background shader compiles, long stills and engine fixes.
 
 Every feature with its setting and images: [features](https://berlenga.dev/features/).
 
 ## References
 
-Code: [NVIDIA-RTX/godot](https://github.com/NVIDIA-RTX/godot) (path tracer, DLSS); [uno1982/godot](https://github.com/uno1982/godot) `feature/physx5-module` (Wild Ox Studios, MIT); [NVIDIA-Omniverse/PhysX](https://github.com/NVIDIA-Omniverse/PhysX) (BSD-3-Clause); [GPUOpen-Effects/TressFX](https://github.com/GPUOpen-Effects/TressFX) (AMD, MIT; strand hair simulation and rendering); [valence-engine-rtx](https://github.com/Rman887/valence-engine-rtx) (camera-relative tracing, ray offset, persistent instance slots, opacity micromap bake). Showcase art: [Poly Haven](https://polyhaven.com) (CC0; wooden bucket by James Ray Cock, mossy rocks by Kless Gyzen, dry branches by Rico Cilliers, tiles, plaster, metal plate, forest and burned ground; ground layer scans Dark Rock 02 by Amal Kumar, Rocks Ground 02 by Rob Tuytel, Forest Ground 06 and Sand 03 by Charlotte Baglioni, Gravelly Sand by Dario Barresi; overlay scans Rock Face 03 by Dario Barresi and Rico Cilliers, Rock Surface by Amal Kumar, Dry Ground 01 and Brown Mud 02 by Rob Tuytel, Mud Cracked Dry Riverbed 002 by Dario Barresi and Dimitrios Savva, Coast Sand 04 by Rob Tuytel and Dario Barresi, Excavated Soil Wall by Amal Kumar, Dirt Floor by eye-candy.xyz, River Small Rocks by Rob Tuytel and Rico Cilliers, Burned Ground 01 by Rob Tuytel; stone scan Rock Boulder Dry by Dimitrios Savva and Rico Cilliers; forest floor scans Dry Decay Leaves by Amal Kumar and Forest Ground 03 by Rob Tuytel; bark scans Japanese Sycamore, Japanese Zelkova Bark and Sakura Bark by Charlotte Baglioni, Pine Bark by Dimitrios Savva; snow grain scan Snow 02 by Rob Tuytel); [ambientCG](https://ambientcg.com) (CC0; Grass 001, the straw cover's detail; Moss 002, the forest floor's moss; Bark 002, 003, 004, 007, 010, 011 and 012, the trees' bark detail; Wood 059, weathered deadwood; Leaf Set 001, 004, 005, 009, 010, 013, 014, 016, 022, 023 and 024, the trees' scanned leaves). Data: [Yale Bright Star Catalogue](http://tdc-www.harvard.edu/catalogs/bsc5.html), 5th ed. (Hoffleit and Warren, public domain; the night sky's stars). Papers: [docs/REFERENCES.md](docs/REFERENCES.md). Research notes: [docs/ideas](docs/ideas).
+Code: [NVIDIA-RTX/godot](https://github.com/NVIDIA-RTX/godot) (path tracer, DLSS); [uno1982/godot](https://github.com/uno1982/godot) `feature/physx5-module` (Wild Ox Studios, MIT); [NVIDIA-Omniverse/PhysX](https://github.com/NVIDIA-Omniverse/PhysX) (BSD-3-Clause); [GPUOpen-Effects/TressFX](https://github.com/GPUOpen-Effects/TressFX) (AMD, MIT; strand hair simulation and rendering); [valence-engine-rtx](https://github.com/Rman887/valence-engine-rtx) (camera-relative tracing, ray offset, persistent instance slots, opacity micromap bake). Showcase art: [Poly Haven](https://polyhaven.com) (CC0; wooden bucket by James Ray Cock, mossy rocks by Kless Gyzen, dry branches by Rico Cilliers, tiles, plaster, metal plate, forest and burned ground; ground layer scans Dark Rock 02 by Amal Kumar, Rocks Ground 02 by Rob Tuytel, Forest Ground 06 and Sand 03 by Charlotte Baglioni, Gravelly Sand by Dario Barresi; overlay scans Rock Face 03 by Dario Barresi and Rico Cilliers, Rock Surface by Amal Kumar, Dry Ground 01 and Brown Mud 02 by Rob Tuytel, Mud Cracked Dry Riverbed 002 by Dario Barresi and Dimitrios Savva, Coast Sand 04 by Rob Tuytel and Dario Barresi, Excavated Soil Wall by Amal Kumar, Dirt Floor by eye-candy.xyz, River Small Rocks by Rob Tuytel and Rico Cilliers, Burned Ground 01 by Rob Tuytel; stone scans Rock Boulder Dry by Dimitrios Savva and Rico Cilliers and Tiger Rock by Dario Barresi; forest floor scans Dry Decay Leaves by Amal Kumar and Forest Ground 03 by Rob Tuytel; bark scans Japanese Sycamore, Japanese Zelkova Bark and Sakura Bark by Charlotte Baglioni, Pine Bark by Dimitrios Savva; snow grain scan Snow 02 by Rob Tuytel); [ambientCG](https://ambientcg.com) (CC0; Grass 001, the straw cover's detail; Moss 002, the forest floor's moss; Bark 002, 003, 004, 007, 010, 011 and 012, the trees' bark detail; Wood 059, weathered deadwood; Leaf Set 001, 004, 005, 009, 010, 013, 014, 016, 022, 023 and 024, the trees' scanned leaves). Data: [Yale Bright Star Catalogue](http://tdc-www.harvard.edu/catalogs/bsc5.html), 5th ed. (Hoffleit and Warren, public domain; the night sky's stars). Papers: [docs/REFERENCES.md](docs/REFERENCES.md). Research notes: [docs/ideas](docs/ideas).
 
 ## License
 

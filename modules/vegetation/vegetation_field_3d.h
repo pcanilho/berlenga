@@ -25,6 +25,7 @@
 #include "vegetation_holes.h"
 #include "vegetation_obstacles.h"
 #include "vegetation_paths.h"
+#include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_exclusion_3d.h"
 
 #include "core/object/worker_thread_pool.h"
@@ -362,6 +363,10 @@ private:
 		int burn_ny = 0;
 		Rect2 burn_rect;
 		float burn_at(const Vector2 &p_xz) const;
+		// The current's speed (WorldWater.flow_at, m/s) on FLOW_CELL cells where the map holds water or borders it,
+		// read when a species uses the flow rule; 0 off those cells.
+		HashMap<Vector2i, float> flow;
+		float flow_at(const Vector2 &p_xz) const;
 		// Stand age and disturbance (WorldStand), read when a species uses the stand rules: years (-1 old growth) and
 		// kind on the same kind of grid, nearest cell, and the distinct stand rules of the species (age range, age
 		// fade, kind range, kind fade) to tell which changes move a species across its range.
@@ -440,6 +445,8 @@ private:
 	static void _read_sand(const TerrainGenerator3D *p_gen, PlaceSetup &r_setup);
 	static void _read_sand_mobility(const TerrainGenerator3D *p_gen, PlaceSetup &r_setup);
 	void _read_burn_age(PlaceSetup &r_setup) const;
+	void _read_water_flow(PlaceSetup &r_setup) const;
+	static constexpr float FLOW_CELL = 1.0f;
 	void _read_stand(PlaceSetup &r_setup) const;
 	void _read_strikes(PlaceSetup &r_setup) const;
 	void _read_forest_edge(PlaceSetup &r_setup) const;
@@ -479,6 +486,10 @@ private:
 		Ref<Image> far;
 		float far_range = 0.0f;
 		LocalVector<Vector4> canopy_losses; // Snapshot of the field's (x, z, radius, leaf area kept).
+		// Where the forest floor can lie (the floor map only): the data map's slope and the geology's loose sand,
+		// as the last placement's context holds it (PlaceSetup.sand).
+		const TerrainDataMap3D *ground = nullptr;
+		PlaceSetup sand;
 	};
 	void _maps_wants(Maps &r_maps) const;
 	// Felled crowns (add_canopy_loss()): x, z, radius, the share of leaf area kept. Every repaint of the canopy
@@ -489,6 +500,7 @@ private:
 	void _read_biome(PlaceSetup &r_setup) const;
 	Rect2 exclusion_dirty; // keep-out areas changed there (WorldContracts exclusions_changed)
 	void _on_exclusions_changed(const Rect2 &p_area);
+	void _on_biome_changed();
 	Rect2 mask_dirty; // density mask painted there (notify_density_mask_changed): its tiles are placed again
 	// Edit preview (editor-tools.md H): mask strokes and keep-out drags come in bursts; while one lasts, streamed tiles
 	// are placed at EDIT_PREVIEW_DENSITY, and once it has been quiet for EDIT_QUIET_USEC they are placed again in full.
@@ -559,6 +571,7 @@ private:
 		// The grass layers, top down (cover_grass, then cover_grass_layers): rules and far colour (linear).
 		LocalVector<Ref<PlantSpecies>> grass;
 		LocalVector<Color> grass_far;
+		LocalVector<const GrassField3D *> grass_nodes; // Their sand, tide and burn thinning (get_burn_cover_at()).
 		float dry_season = 0.0f; // 0 to 1: how far the first grass field's season is dry (its effective dryness).
 		Vector3 cured = Vector3(0.24f, 0.18f, 0.06f); // Linear: the far sward cured to straw (the first grass field's dry_color, shaded).
 		Rect2 rect;
@@ -624,6 +637,7 @@ private:
 		float d0 = 0.0f; // m: where the streamed tail's inverse-square thinning starts (half the range)
 		float range = 0.0f;
 		float reach = 0.0f;
+		bool dry_rooted = false; // Takes no standing water: kept off open water, as placement keeps it.
 	};
 	LocalVector<FarTreeKind> far_tree_kinds; // Per canopy species; empty until built (_far_tree_kinds).
 	bool far_tree_kinds_built = false;
@@ -767,6 +781,14 @@ private:
 	void _stream_clear();
 	void _stream_publish(const Vector2 &p_centre);
 	Vector3 _stream_centre() const;
+	// The viewers the tiles stream round (docs/ideas/world-links.md, "Streaming sources"): the stream centre at
+	// stream_radius plus every StreamingSource3D driving vegetation; read once per _stream_update().
+	StreamingViews stream_views;
+	Node3D *_stream_default_viewer() const;
+	// The order a tile is placed or committed in, lower first: the best priority of the views reaching it, then the
+	// share of that view's reach; past every reach (kept by the hysteresis), after them by margin.
+	real_t _stream_order(const Rect2 &p_rect) const;
+	Vector3 _stream_nearest_eye(const Rect2 &p_rect) const;
 	LocalVector<MultiMeshInstance3D *> generated;
 	// Far cells drawing impostors (PlantGenerator.make_impostor): raster only, so under path
 	// tracing they draw the plant's mesh instead (the impostor's "impostor_of").

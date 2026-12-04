@@ -1027,10 +1027,10 @@ bool HairStrandSolver::deep_shadow_slot(const Settings::DeepShadowLight &p_light
 	Vector3 u, v;
 	deep_shadow_axes(l, u, v);
 	const float slot[16] = {
-		p_light.center.x, p_light.center.y, p_light.center.z, p_light.radius,
-		u.x, u.y, u.z, p_light.local ? 1.0f : 0.0f,
-		v.x, v.y, v.z, tan_half,
-		l.x, l.y, l.z, distance
+		float(p_light.center.x), float(p_light.center.y), float(p_light.center.z), float(p_light.radius),
+		float(u.x), float(u.y), float(u.z), p_light.local ? 1.0f : 0.0f,
+		float(v.x), float(v.y), float(v.z), float(tan_half),
+		float(l.x), float(l.y), float(l.z), float(distance)
 	};
 	memcpy(r_slot, slot, sizeof(slot));
 	return true;

@@ -47,6 +47,8 @@ protected:
 public:
 	static bool is_gpu_available();
 	static String get_gpu_device_name();
+	// Streamed statics still waiting to enter a space within p_radius (xz) of p_center; p_radius < 0 counts them all.
+	static int space_count_pending_statics(const RID &p_space, const Vector3 &p_center, real_t p_radius);
 
 	static void joint_set_slerp_drive(const RID &p_joint, bool p_enabled, real_t p_stiffness, real_t p_damping, real_t p_torque_limit);
 	static bool joint_is_slerp_drive_enabled(const RID &p_joint);

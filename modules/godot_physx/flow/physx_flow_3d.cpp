@@ -154,10 +154,15 @@ void PhysXFlow3D::_rt_step() {
 	if (!FlowBackend::grid_step(grid, st.time, st.delta, st.settings, st.emitters.ptr(), (int)st.emitters.size())) {
 		return;
 	}
-	const bool full = FlowBackend::grid_active_blocks(grid) >= (uint32_t)max_blocks;
+	const uint32_t active = FlowBackend::grid_active_blocks(grid);
+	const bool full = active >= (uint32_t)max_blocks;
 	const double step_ms = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+	float lo[3], hi[3];
+	const bool has_blocks = active > 0 && FlowBackend::grid_block_bounds(grid, lo, hi);
 	MutexLock lock(step_mutex);
 	stat_step_ms = step_ms;
+	stat_active_blocks = active;
+	block_bounds = has_blocks ? AABB(Vector3(lo[0], lo[1], lo[2]), Vector3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])) : AABB();
 	blocks_full = blocks_full || full;
 	if (st.readback) {
 		_read_back();
@@ -263,6 +268,7 @@ void PhysXFlow3D::_stop() {
 	last_temperature.clear();
 	last_smoke_source = nullptr;
 	gas_bounds = AABB();
+	block_bounds = AABB();
 }
 
 void PhysXFlow3D::_fill_scatter_shadows(LocalVector<FlowScatterRD::Light> &r_lights, const PagedArray<RID> *p_instances, const RID &p_shadow_atlas, uint32_t p_flags) const {
@@ -329,8 +335,8 @@ void PhysXFlow3D::_fill_scatter_shadows(LocalVector<FlowScatterRD::Light> &r_lig
 
 bool PhysXFlow3D::prepare_traced() {
 	traced_this_frame = false;
-	if (grid == nullptr) {
-		return false;
+	if (grid == nullptr || idle.is_set()) {
+		return false; // idle: no gas to trace
 	}
 	FlowBackend::ScatterSource source;
 	if (!FlowBackend::grid_prepare_rd(grid, &source)) {
@@ -412,6 +418,9 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 			FlowBackend::grid_render_rd_finish(grid);
 		}
 		return;
+	}
+	if (idle.is_set()) {
+		return; // no gas to draw
 	}
 	LocalVector<FlowScatterRD::Light> lights;
 	if (light_scattering) {
@@ -579,6 +588,7 @@ void PhysXFlow3D::_gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters
 		fe.smoke = e->get_smoke();
 		fe.divergence = e->get_divergence();
 		fe.couple_rate = e->get_couple_rate();
+		fe.allocate = e->is_reserve_blocks();
 		fe.collision = e->is_collision();
 		r_emitters.push_back(fe);
 		if (first) {
@@ -1098,20 +1108,37 @@ float PhysXFlow3D::_terrain_height_at(const Vector2i &p_node, float p_spacing, f
 // Each source's region (its origin grown by p_grow), merged with those it overlaps, so sources spread over a valley
 // keep one corridor each instead of one swept from the box round them all (sources 200 m apart reserved every block
 // between them). At most MAX_CLUSTERS: past that, the pair whose merged box grows least is merged first.
+// Each region is the emitter's own extent grown by p_grow: grown by collision_range instead (10 m for rockfall dust),
+// every impact reserved a 20 m box swept downwind, and eight impacts down a slope filled all 1,024 blocks (flow_idle
+// --rockfall: now about 600 at most).
 void PhysXFlow3D::_cluster_sources(const LocalVector<FlowBackend::Emitter> &p_emitters, float p_grow, LocalVector<AABB> &r_clusters) {
 	constexpr int MAX_CLUSTERS = 32;
 	r_clusters.clear();
 	for (const FlowBackend::Emitter &e : p_emitters) {
-		if (e.collision) {
-			continue; // a solid: no gas of its own to carry
+		if (e.collision || !e.allocate) {
+			continue; // a solid, or air that only acts where gas already is: no gas of its own to carry
 		}
-		AABB box = AABB(Vector3(e.origin[0], e.origin[1], e.origin[2]), Vector3()).grow(p_grow);
+		if (e.smoke <= 0.0f && e.fuel <= 0.0f && e.burn <= 0.0f && e.temperature == 0.0f) {
+			continue; // air alone (a wind box): it carries the gas, it makes none
+		}
+		// The extent: the sphere's radius, or the box's half-diagonal through its basis (scaled columns).
+		real_t reach = e.radius * MAX(MAX(Vector3(e.basis[0][0], e.basis[0][1], e.basis[0][2]).length(), Vector3(e.basis[1][0], e.basis[1][1], e.basis[1][2]).length()), Vector3(e.basis[2][0], e.basis[2][1], e.basis[2][2]).length());
+		if (e.shape == FlowBackend::Emitter::SHAPE_BOX) {
+			Vector3 h;
+			for (int c = 0; c < 3; c++) {
+				h += Vector3(e.basis[c][0], e.basis[c][1], e.basis[c][2]).abs() * e.half_size[c];
+			}
+			reach = MAX(MAX(h.x, h.y), h.z);
+		}
+		AABB box = AABB(Vector3(e.origin[0], e.origin[1], e.origin[2]), Vector3()).grow(reach + p_grow);
 		// Swallow every cluster it touches, until none does.
 		bool merged = true;
 		while (merged) {
 			merged = false;
 			for (uint32_t i = 0; i < r_clusters.size(); i++) {
-				if (r_clusters[i].intersects(box)) {
+				// Only boxes that mostly overlap: merged, impacts down a slope made one box round the whole slope.
+				const AABB both = r_clusters[i].merge(box);
+				if (r_clusters[i].intersects(box) && both.get_volume() <= r_clusters[i].get_volume() + box.get_volume()) {
 					box = box.merge(r_clusters[i]);
 					r_clusters.remove_at_unordered(i);
 					merged = true;
@@ -1184,16 +1211,27 @@ void PhysXFlow3D::_gather_weather_wind(const AABB &p_region, const LocalVector<A
 		}
 	};
 	AABB r = p_region.grow(2.0f);
+	constexpr float WIND_AHEAD = 2.0f; // s
+	{
+		// The wind reaches past the gas's downwind edge: a block the gas spills into (Flow allocates the neighbours of
+		// every block holding gas) takes the wind at once, so the plume keeps moving on its own blocks. Air-only:
+		// it reserves nothing.
+		const Vector3 w = wind_at(r.get_center(), r.position.y);
+		r = r.merge(AABB(r.position + w * WIND_AHEAD, r.size));
+	}
 	// The DOWNWIND CORRIDOR. Gas lives only in allocated blocks, and Flow reads an unallocated neighbour as still
 	// air, so the wind carries gas only as far as blocks reach. Blocks kept for the wind alone filled max_blocks in
 	// seconds (1b263d2974 stopped that), and without them the plume stayed on its sources: Flow's own allocation
 	// does not run ahead of the smoke. So the wind reserves the blocks along the plume's path: the sources' region
-	// swept downwind for as long as the smoke lasts (down to 5% at smoke_fade, at most WIND_LEAD_MAX). It is swept
+	// swept downwind WIND_LEAD seconds: a block ahead of the sources' jet. Swept for the smoke's whole life (12 s for
+	// rockfall dust) it reserved empty air: at 10 m/s, 660 blocks in the first second and all 1,024 by the third,
+	// while the dust itself never reached past 64 m in either case (flow_idle --rockfall --wind=10: the blocks with
+	// gas end at the same place with a 1 s lead, 513 blocks at most). Flow allocates the neighbours of every block
+	// holding gas, and the wind above reaches past the gas, so the plume carries on over its own blocks. It is swept
 	// from the sources, never from the gas, so it cannot run away downwind.
 	// One corridor per source cluster (_cluster_sources), each swept by the wind at its own centre: the same corridor
 	// as before for one source or a tight group, none over the empty ground between groups far apart.
-	const float WIND_LEAD_MAX = 12.0f; // s
-	const float lead = smoke_fade > 0.0f ? MIN(3.0f / smoke_fade, WIND_LEAD_MAX) : WIND_LEAD_MAX;
+	const float lead = 1.0f; // s, WIND_LEAD
 	corridor_clusters = 0;
 	for (const AABB &src : p_sources) {
 		if (!src.has_volume()) {
@@ -1322,7 +1360,7 @@ void PhysXFlow3D::_gather_terrain_floor(const AABB &p_region, LocalVector<FlowBa
 }
 
 void PhysXFlow3D::_step(double p_delta) {
-	if (grid == nullptr) {
+	if (grid == nullptr && !released) {
 		return;
 	}
 #ifdef TOOLS_ENABLED
@@ -1336,6 +1374,38 @@ void PhysXFlow3D::_step(double p_delta) {
 	LocalVector<FlowBackend::Emitter> emitters;
 	AABB emitter_bounds;
 	_gather_emitters(emitters, emitter_bounds);
+	if (released) {
+		if (emitters.is_empty()) {
+			return; // no grid, and nothing that needs one
+		}
+		// The first emitter since the grid was released (or the node entered the world): make it again.
+		released = false;
+		idle_time = 0.0;
+		_start();
+		if (grid == nullptr) {
+			return;
+		}
+	}
+	{
+		// Nothing to simulate: no source this frame, no gas left (every block freed), no step still queued.
+		bool empty = emitters.is_empty();
+		if (empty) {
+			MutexLock lock(step_mutex);
+			empty = stat_active_blocks == 0 && steps->queue.is_empty();
+		}
+		if (empty) {
+			idle.set();
+			sim_time += p_delta;
+			idle_time += p_delta;
+			if (idle_release > 0.0f && idle_time >= idle_release && !Engine::get_singleton()->is_editor_hint()) {
+				_stop(); // its memory back; the next emitter makes it again
+				released = true;
+			}
+			return;
+		}
+		idle.clear();
+		idle_time = 0.0;
+	}
 	draw_center = emitters.is_empty() ? get_global_position() : emitter_bounds.get_center();
 	{
 		// Heat shimmer only where an emitter brings heat (or fuel to burn): dust and mist skip the pass.
@@ -1355,13 +1425,18 @@ void PhysXFlow3D::_step(double p_delta) {
 	// when it's read back.
 	AABB region = emitters.is_empty() ? AABB() : emitter_bounds.grow(collision_range);
 	LocalVector<AABB> source_regions; // the sources alone, before the gas they made, near ones merged
-	_cluster_sources(emitters, collision_range, source_regions);
+	_cluster_sources(emitters, CORRIDOR_MARGIN, source_regions);
 	AABB gas;
 	bool full = false;
 	{
 		MutexLock lock(step_mutex);
 		gas = gas_bounds;
 		full = blocks_full;
+		if (!gas.has_volume()) {
+			// Without a read-back the allocated blocks stand in for the gas: the wind and the solids still follow a
+			// plume whose sources have stopped (it stalled where its corridor ended).
+			gas = block_bounds;
+		}
 	}
 	if (gas.has_volume()) {
 		region = region.has_volume() ? region.merge(gas.grow(1.0)) : gas.grow(1.0);
@@ -1440,7 +1515,25 @@ void PhysXFlow3D::_step(double p_delta) {
 	sim_time += p_delta;
 	if (!max_blocks_warned && full) {
 		max_blocks_warned = true;
-		WARN_PRINT(vformat("PhysXFlow3D %s: the gas has used all %d max_blocks and is being cut off; raise max_blocks (more GPU memory) or make the effect smaller.", get_path(), max_blocks));
+		// What fills it: the emitters feeding this grid by name (a path-less emitter feeds the scene's only public grid),
+		// how far apart they are, and the gas's extent.
+		HashMap<String, int> by_name;
+		for (Node *n : get_tree()->get_nodes_in_group(PhysXFlowEmitter3D::GROUP)) {
+			PhysXFlowEmitter3D *e = Object::cast_to<PhysXFlowEmitter3D>(n);
+			if (e != nullptr && e->is_enabled() && e->is_visible_in_tree() && e->get_flow() == this) {
+				by_name[String(e->get_name())]++;
+			}
+		}
+		String names;
+		for (const KeyValue<String, int> &kv : by_name) {
+			names += vformat("%s%s x%d", names.is_empty() ? "" : ", ", kv.key, kv.value);
+		}
+		AABB gas;
+		{
+			MutexLock lock(step_mutex);
+			gas = gas_bounds;
+		}
+		WARN_PRINT(vformat("PhysXFlow3D %s: the gas has used all %d max_blocks and is being cut off; raise max_blocks (more GPU memory) or make the effect smaller. Emitters: %s; spread over %s m; %d downwind corridors; gas %s m.", get_path(), max_blocks, names.is_empty() ? String("none") : names, String(emitter_bounds.size), corridor_clusters, gas.has_volume() ? String(gas.size) : String("unknown")));
 	}
 	if (get_world_3d().is_valid() && attached_world.is_valid()) {
 		PhysXFlowRenderEffect::install(get_world_3d().ptr(), get_viewport() ? get_viewport()->get_camera_3d() : nullptr);
@@ -1489,6 +1582,19 @@ void PhysXFlow3D::_read_back() {
 	if (FlowBackend::nanovdb_bounds(smoke, smoke_size, lo, hi)) {
 		gas_bounds = AABB(Vector3(lo[0], lo[1], lo[2]), Vector3(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]));
 	}
+}
+
+void PhysXFlow3D::clear_gas() {
+	if (grid == nullptr) {
+		return;
+	}
+	_stop();
+	{
+		MutexLock lock(step_mutex);
+		steps->queue.clear();
+		stat_active_blocks = 0;
+	}
+	_start();
 }
 
 void PhysXFlow3D::set_max_blocks(int p_v) {
@@ -1569,6 +1675,7 @@ Vector3 PhysXFlow3D::sample_velocity(const Vector3 &p_position) const {
 Dictionary PhysXFlow3D::get_stats() const {
 	Dictionary d;
 	d["running"] = grid != nullptr;
+	d["released"] = released;
 	d["error"] = device_error;
 	d["start_ms"] = stat_start_ms;
 	d["step_ms"] = stat_step_ms;
@@ -1578,6 +1685,7 @@ Dictionary PhysXFlow3D::get_stats() const {
 	{
 		MutexLock lock(step_mutex);
 		d["bounds"] = gas_bounds;
+		d["block_bounds"] = block_bounds;
 	}
 	d["scatter_lights"] = stat_scatter_lights;
 	d["scatter_passes"] = stat_scatter_passes;
@@ -1587,18 +1695,21 @@ Dictionary PhysXFlow3D::get_stats() const {
 	int passes = 0;
 	int buffers = 0;
 	int textures = 0;
+	uint64_t bytes = 0;
 	uint64_t frame = 0;
 	uint64_t completed = 0;
-	if (FlowBackend::grid_rd_stats(grid, pipelines, failures, passes, buffers, textures, frame, completed)) {
+	if (FlowBackend::grid_rd_stats(grid, pipelines, failures, passes, buffers, textures, bytes, frame, completed)) {
 		d["pipelines"] = pipelines;
 		d["pipeline_failures"] = failures;
 		d["passes"] = passes;
 		d["buffers"] = buffers;
 		d["textures"] = textures;
+		d["gpu_bytes"] = bytes;
 		d["frame"] = frame;
 		d["frame_completed"] = completed;
 		d["active_blocks"] = FlowBackend::grid_active_blocks(grid);
 	}
+	d["idle"] = idle.is_set();
 	d["corridors"] = corridor_clusters;
 	return d;
 }
@@ -1623,12 +1734,19 @@ void PhysXFlow3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_ENTER_WORLD: {
-			_start();
+			// In a game the grid waits for its first emitter (idle_release); the editor makes it at once, so its
+			// warnings show.
+			if (idle_release > 0.0f && !Engine::get_singleton()->is_editor_hint()) {
+				released = true;
+			} else {
+				_start();
+			}
 			set_process_internal(true);
 		} break;
 		case NOTIFICATION_EXIT_WORLD: {
 			set_process_internal(false);
 			_stop();
+			released = false;
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			// Once per frame, as Flow is meant to be driven: its own fixed-rate
@@ -1839,6 +1957,7 @@ void PhysXFlow3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_smoke_buoyancy"), &PhysXFlow3D::get_smoke_buoyancy);
 	ClassDB::bind_method(D_METHOD("set_cooling_rate", "rate"), &PhysXFlow3D::set_cooling_rate);
 	ClassDB::bind_method(D_METHOD("get_cooling_rate"), &PhysXFlow3D::get_cooling_rate);
+	ClassDB::bind_method(D_METHOD("clear_gas"), &PhysXFlow3D::clear_gas);
 	ClassDB::bind_method(D_METHOD("set_smoke_fade", "fade"), &PhysXFlow3D::set_smoke_fade);
 	ClassDB::bind_method(D_METHOD("get_smoke_fade"), &PhysXFlow3D::get_smoke_fade);
 	ClassDB::bind_method(D_METHOD("set_allocation_smoke", "smoke"), &PhysXFlow3D::set_allocation_smoke);
@@ -1937,6 +2056,8 @@ void PhysXFlow3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_scattering_receive_shadows"), &PhysXFlow3D::get_scattering_receive_shadows);
 	ClassDB::bind_method(D_METHOD("set_scattering_shadow_reach", "reach"), &PhysXFlow3D::set_scattering_shadow_reach);
 	ClassDB::bind_method(D_METHOD("get_scattering_shadow_reach"), &PhysXFlow3D::get_scattering_shadow_reach);
+	ClassDB::bind_method(D_METHOD("set_idle_release", "seconds"), &PhysXFlow3D::set_idle_release);
+	ClassDB::bind_method(D_METHOD("get_idle_release"), &PhysXFlow3D::get_idle_release);
 	ClassDB::bind_method(D_METHOD("set_max_blocks", "blocks"), &PhysXFlow3D::set_max_blocks);
 	ClassDB::bind_method(D_METHOD("get_max_blocks"), &PhysXFlow3D::get_max_blocks);
 	ClassDB::bind_method(D_METHOD("sample_velocity", "position"), &PhysXFlow3D::sample_velocity);
@@ -1956,6 +2077,7 @@ void PhysXFlow3D::_bind_methods() {
 	ADD_GROUP("Simulation", "");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cell_size", PROPERTY_HINT_RANGE, "0.005,1,0.001,or_greater,suffix:m"), "set_cell_size", "get_cell_size");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_blocks", PROPERTY_HINT_RANGE, "64,16384,1,or_greater"), "set_max_blocks", "get_max_blocks");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "idle_release", PROPERTY_HINT_RANGE, "0,120,0.1,or_greater,suffix:s"), "set_idle_release", "get_idle_release");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "buoyancy", PROPERTY_HINT_RANGE, "-10,10,0.01"), "set_buoyancy", "get_buoyancy");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "smoke_buoyancy", PROPERTY_HINT_RANGE, "-20,20,0.01,or_less,or_greater"), "set_smoke_buoyancy", "get_smoke_buoyancy");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cooling_rate", PROPERTY_HINT_RANGE, "0,10,0.01"), "set_cooling_rate", "get_cooling_rate");

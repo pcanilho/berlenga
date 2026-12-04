@@ -1,1 +1,0 @@
-- Weather: the gust waves and the eddies together now carry exactly the measured turbulence (sigma_u = 2.4 u*), the eddies taking the spectrum's share below two eddy sizes; rain streak turbulence reads the same sigma_u (WeatherMap3D `get_sigma_u`, `get_eddy_share`).

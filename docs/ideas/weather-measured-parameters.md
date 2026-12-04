@@ -18,6 +18,7 @@ mismatch, with the next step; **look** a fix that would change the look, waiting
 | Kaimal integral lengths | 8.1, 2.7, 0.66 Lambda | IEC 61400-1 | ok |
 | Kaimal waves' band range | n 0.004 to 25 | the spectrum's variance past n = 25 (3.5%) was dropped | fixed: the eddies now carry the variance past two eddy sizes |
 | roughness_length | 0.03 m | Davenport-Wieringa class "open" (Wieringa 1992) | ok |
+| roughness under snow | blends in log z0 to 0.5 mm as snow depth reaches 10 z0 (WorldSnow.depth_at) | snow z0 0.1 to 1 mm (Andreas 1987; Brock et al. 2006); elements about 10 z0 tall (Raupach 1994) | fixed (1 Dec): was the bare ground's 0.03 m under any snow |
 | eddy_strength | was 0.4 of sigma_u, on top of the waves | none: total turbulence was 8% over sigma_u | fixed: the eddies carry the Kaimal variance under two eddy sizes (0.28 / 0.32 / 0.30 of sigma_u for 4 m), the waves stop there, total = 2.4 u* (bench check) |
 | eddy_size | 4 m | Raupach, Finnigan and Brunet 1996: canopy eddies' spacing about 3 to 5 canopy heights | gap: fixed size; should follow the canopy height under each point (shelter map) |
 | gust_patch_size | 6 m | Raupach et al. 1996, as above | gap: same, should follow the canopy height |
@@ -63,7 +64,7 @@ mismatch, with the next step; **look** a fix that would change the look, waiting
 | surface_storage | 0.5 mm film | impervious initial wetting loss 0.5 to 1 mm; depression storage 1.3 to 2.5 mm (ASCE 1992) | ok as the film; puddles hold the depression storage |
 | puddle_max_depth | 20 mm | none | gap: depth should come from the ground's micro-relief (WorldGround) |
 | puddle_drain_rate | 2 mm/h | saturated conductivity of clay loam to loam about 2 to 13 mm/h (Rawls et al. 1982); compacted ground lower | ok |
-| evaporation | Penman 1948 wind function | | ok |
+| evaporation | Penman-Monteith, wet surface (rs 0), ra from z0 (FAO-56 eqs 3-4), G 0.1 / 0.5 Rn hourly (eqs 45-46) | Allen et al. 1998; formula checked on FAO-56 example 19 (0.63 mm/h) | fixed (1 Dec): was Penman 1948's wind function, about 50% faster with no sun |
 | saturation vapour pressure | Magnus, Alduchov and Eskridge 1996 | | ok |
 | contact_wetness_dry_time | 600 s | none | gap: no measured drying time for wet skin and clothing used |
 | curve_number | 75 | SCS TR-55: 65 to 81 for mixed pasture, woods and crops on B soils | ok |
@@ -86,4 +87,4 @@ mismatch, with the next step; **look** a fix that would change the look, waiting
 
 The contracts carry quantities between producers and readers; their own numbers are the neutral answers with no
 producer (lee 1, obstacle height 0, ground height 0), not physical parameters. Readers now share one sigma_u
-(`WeatherMap3D.get_sigma_u`). Gap: SnowFall3D still uses 2.5 x 0.41 u* over its own snow roughness (snow thread's).
+(`WeatherMap3D.get_sigma_u`). Gap: SnowFall3D still uses 2.5 x 0.41 u* over its own snow roughness (snow thread's); the map's `get_roughness_now` now gives the snow z0 to share.

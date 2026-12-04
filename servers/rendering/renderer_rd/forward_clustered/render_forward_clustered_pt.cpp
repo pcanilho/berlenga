@@ -661,6 +661,15 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 
 		raytracing->copy_output_texture(p_render_data);
+
+		// Fog volumes marched per pixel near the camera (FogVolume.pixel_distance): the froxels the trace read left
+		// them out, so they go over its output, against its depth, before any later pass reads the colour.
+		if (!use_msaa && rb->has_internal_texture() && rb->get_view_count() == 1 && rb->get_base_data_format() == RD::DATA_FORMAT_R16G16B16A16_SFLOAT && raytracing->rt_has_depth_texture(rb.ptr())) {
+			Ref<RendererRD::Fog::VolumetricFog> pixel_fog = RendererRD::Fog::get_active(rb.ptr(), p_render_data->environment);
+			if (pixel_fog.is_valid() && !pixel_fog->pixel_volumes.is_empty()) {
+				RendererRD::Fog::get_singleton()->volumetric_fog_pixel_pass(pixel_fog, rb->get_internal_texture(), rb->get_depth_texture(), rb->get_internal_size());
+			}
+		}
 	}
 
 	if (rt_state) {
@@ -1107,7 +1116,10 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 	const uint64_t input_mask = _rt_capture_input_mask(shader);
 	RID vertex_array;
 	RD::VertexFormatID vertex_format = 0;
-	if (surf->owner->mesh_instance.is_valid()) {
+	if (request.cage_corners) {
+		// A caged surface captures only its cage's corners: a point mesh carrying the nearest vertices' inputs.
+		mesh_storage->mesh_surface_get_vertex_arrays_and_format(request.cage_corners, input_mask, false, false, vertex_array, vertex_format);
+	} else if (surf->owner->mesh_instance.is_valid()) {
 		mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, input_mask, false, false, vertex_array, vertex_format);
 	} else {
 		mesh_storage->mesh_surface_get_vertex_arrays_and_format(surf->surface, input_mask, false, false, vertex_array, vertex_format);

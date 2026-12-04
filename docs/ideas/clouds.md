@@ -1257,3 +1257,260 @@ frame, but the grain rose to 5.23 (from 4.63): the coarser read swings more with
 ## City skyglow on clouds (30 Nov; waiting on Paulo's pick)
 
 Research and the recommended build: [skyglow.md](skyglow.md).
+
+## Clouds sheared by a ridge cumulus' own base (2 Dec 2026; docs hero aerial)
+
+- **Fault.** Over the mountains the hero frame showed a cumulus cut by a straight vertical wall, a flat grey disc under
+  it, and a dark flat lens floating under a dissolving cloud. With upslope_winds off all three went away, so the ridge
+  cumulus were the cause.
+- **Cause.** A ridge cumulus sets its own base (ground plus half the lifting condensation level over its crest), here
+  kilometres above the map's 990 m, and base_at() levels the sky's base to it over about a shield radius. The single
+  clouds (cells_at) measured their height from the base at each sample, so a cloud straddling that step was sheared:
+  part of it lifted by the step (the wall), its lower part left as a slab (the disc, the lens).
+- **Fix.** Each cloud reads the base, and the cloud type (which storms and ridge cumulus also raise), at its own
+  middle, so the whole cloud has one base and one height. The early-out bounds take the range of bases and the highest
+  type within the cells' reach (three cells), and the march's top reaches the type each storm raises. Ridge cumulus
+  raise the type to a congestus (0.8, a cloud as tall as the layer) instead of a cumulonimbus' 0.9 (three times it):
+  they have no tower or anvil (deep 0). A fire cloud goes from 0.8 to 0.9 as it goes deep.
+- **Result** (hero aerial repro without trees, 960x540): the wall and the disc are gone; the central cumulus is one
+  cloud on one base.
+- **The dark lens** under a dissolving ridge cumulus (not the flat-base stretch: tying that to the cloud's life changed
+  nothing). Probed with the bench's `--cloud-ray=X,Y,W,H` (the density along one pixel's ray): it was the deck, the
+  stratiform layer a storm spreads round its core, drawn under a cumulus-type cell that has none. A congestus or a
+  ridge cumulus has no shield or anvil to spread (WMO International Cloud Atlas, cumulus congestus; deep 0 here), so
+  the deck now gives way under storms of cumulus type (below 0.85), over the same Gaussian reach as their cover, on
+  the CPU and GPU alike. The lens and the wisp of deck over it are gone; cumulonimbus keep their deck.
+
+## Passing shower (2 Dec 2026; vegetation shot)
+
+- `WeatherMap3D.add_shower(position, radius = 1300, rain_rate = 12, lifetime = 1500, age = 0)`: one convective cell
+  under a cumulus congestus (type 0.8), no tower, anvil or shield (deep 0), no downburst outflow, drifting with the
+  steering wind as storms do. Its rain draws as the storms' curtains under the base from afar.
+- Data:
+  - Radar-tracked convective cells carry rain above 1 mm/h over an effective radius of 2 to 4 km, with peak and size
+    growing with duration (Moseley, Henneberg and Haerter 2019, from LES tracks matched to radar detection limits).
+  - A cell is counted from 40 dBZ, about 12 mm/h by Z = 300 R^1.4, and a single cell lives 25 min on average
+    (Goudenhoofdt and Delobbe 2013, Belgian radar).
+  - Rain falls off from the core roughly exponentially (von Hardenberg, Ferraris and Provenzale 2003). The map keeps
+    its Gaussian core for every storm; its 1/e radius of 1300 m puts the 1 mm/h edge 2 km out.
+- Not measured: no figure for a single shower's cloud fraction was found, so the core's cover is 0.85 (near solid, as
+  photographs of single showers show).
+- A smaller radius gives a narrower shaft; a few hundred metres is below what radar resolves as a cell.
+
+## A shower's shaft from a dry eye (2 Dec 2026; vegetation's bamboo shot)
+
+- **Fault.** A 500 m shower (add_shower) 1.8 km ahead darkened the deck but drew no rain shaft, only a hairline.
+- **Cause.** The shafts' curtains threshold three noise octaves at 1.2 km, 400 m and 130 m, sized for storms a few
+  kilometres across. A shower's whole core (about 900 m) read a single value of the coarse octave, and below the
+  threshold the shaft was cut away except for a sliver.
+- **Fix.** Under 1 km of radius a cell's curtains scale with it (radius / 1000), so a shower keeps several sheets with
+  gaps between them. Storms of 1 km and more are unchanged. No measured spacing for a single shower's curtains was
+  found. The proportion keeps the storms' look, which came from photographs of shafts.
+- **Bench.** Weather `--view=clouds_wide --cam=0,2,0,0,200,-2000 --shower=0,-1800,500` (new `--shower=x,z[,R]`, aged
+  10 min). The shaft is drawn by the same functions in the sky and in the distant-shafts pass over the scene, from
+  1.5 km out.
+
+## A storm's shaft leans by the shear, not the wind (2 Dec 2026; the bamboo shot again)
+
+- **Fault.** After the curtain fix the bamboo shot still drew no shaft, and the sky bench showed none under the shot's
+  0.65 deck either.
+- **Cause.** The shafts leaned by the ground wind over the drops' fall speed (7 m/s), so at 7 m/s the drops of a 1.5 km
+  base landed 1.5 km downwind of the cell. In the bamboo view the wind blows toward the eye: the shaft hung from 1.8 km
+  out at the base to 300 m at the ground and crossed the view only above about 42 degrees, out of the frame. It also
+  landed 1.5 km from the rain the ground gets (WeatherMap3D puts a storm's rain under its cell).
+- **Physics.** Each drop falls with the air round it, and the cell rides the steering wind (get_cloud_steering, the
+  log profile at 1 km). Against the cell a drop drifts by the difference between the wind it falls through and the
+  cell's motion, so the trail slopes by the shear alone (Marshall, "Precipitation trajectories and patterns", J.
+  Meteor. 10, 1953). The virga already lean this way (low wind against the mid layer's).
+- **Fix.** New `cloud_storm_slant`: the mean of the log profile from the ground to the base, u10 (ln(H / z0) - 1) /
+  ln(10 / z0), less the steering wind, over 7 m/s. At 7 m/s over grass (z0 0.03 m) with a 1.5 km base the foot
+  trails about 150 m upwind of the cell, so the shaft hangs under its cloud and lands on the ground's rain. Snow keeps
+  its 3.5 times longer trail. `cloud_rain_slant` (the ground wind's, for the virga and the lake bands, which are tied
+  to the ground) is unchanged.
+- **Seen.** Sky bench, the bamboo weather (cover 0.65, type 0.3, scale 15000, sun 12 degrees up), eye 0.42 m up, a
+  500 m shower 1.8 km out: the shaft now stands in the frame and darkens the horizon behind it by about 20%. Looking
+  toward a low sun the air in front glows and the shaft's own light (the sky's light under its shield) is near the
+  darker sky's, so a shower this close reads as a grey veil over the horizon rather than a hard column; a 500 m
+  shower 1.8 km away also spans about 30 degrees of the view.
+
+## Reprojection off was never off (3 Dec 2026; the bamboo shot's light boxes)
+
+`cloud_reprojection = false` took the CLOUD_REPROJECTION define out but cut `"half_res_reprojection, "` from the
+render mode, which ends `half_res_reprojection;`: the cut never matched. So every sky with it off still drew a
+sixteenth of its pixels a frame at full resolution and reprojected the rest, with a march start fixed per pixel
+(the define's per-frame step was gone): a 4-pixel lattice at cloud edges, and over short clips straight-edged
+boxes where slots had not filled in (the light rectangles by the sun in the bamboo shot). Now the cut takes the
+render mode's last entry with its comma, and the scattering model's quarter pass is added after
+`render_mode use_half_res_pass` either way. Sky bench, raster, low sun behind a stratocumulus deck: edge
+high-pass 4.94 before, 2.34 after (2x supersampling had given 2.71); the path-traced frame matches.
+
+## The storm hero's streaks, cumulus bottoms and base (3 Dec 2026; a docs storm-approach frame)
+
+Four faults in the docs' storm hero (landscape bench, storm 17 km ahead, sun 16:30 in July, 960x540 repro):
+- Diagonal, even banding top left: the cirrus sheet's fibres were read at the mip of the ray's own footprint, but a
+  pixel seen at a slant covers 1 / cos(angle to the sheet's normal) more of the sheet (ray differentials; Igehy,
+  "Tracing Ray Differentials", SIGGRAPH 1999). Under-filtered, the fibrils aliased into parallel bands. Both fibre
+  reads now take that slant factor (capped at 20). At 960 wide they read as soft fibres, no comb.
+- Round cumulus bottoms: a base sag of up to 150 m and base lumps up to 220 m deep. Measured: cumulus bases are level
+  to tens of metres over a field (Stull, Practical Meteorology 2017, ch. 6; WMO International Cloud Atlas, cumulus:
+  base "nearly horizontal"). Now BASE_SAG 40 m and lumps 50 m, under 90 m together; the CPU mirror and the march's
+  early-out follow.
+- The flat disc under the tower: probed with the landscape bench's --cloud-ray (now several rays and runs of cloud)
+  and the new --cloud-side side view. It is the storm body's own flat base at 1500 m, seen from below at 2.8 degrees
+  through 17 km of air, the tower being widest low down. Removing the outflow (no shelf) did not change it. Lighting
+  the base by the ground in the cloud's own shadow (cover over the point instead of the sky's mean) changed 154
+  pixels by at most 16/255, so it was not kept: the disc's tone is the air in front, not the cloud's light.
+- Fair-weather white tower: a sunlit cumulonimbus top is white by measurement (deep convective clouds, optical depth
+  over 100, reflect about 0.9 and are a standard bright calibration target), and 17 km of haze lifts a dark base
+  toward the horizon's grey (Koschmieder: contrast falls as exp(-3.912 d / V), about 19% left at 17 km with 40 km
+  visibility). The faint rain shaft is the open point (owned by the precipitation shafts, not the cloud shape).
+
+## The rain shaft's light under the shield (4 Dec 2026; the storm hero's faint shaft)
+
+The shaft's extinction is measured (Atlas 1953, sigma 0.31 R^0.67 per km): 40 mm/h gives 3.6 per km, so a core
+a few km across is opaque and its visibility is set by its own light against the sky behind it, then by the air
+in front (Koschmieder, about 19% of the contrast left at 17 km with 40 km visibility). That light was the sky's
+under-cloud light cut to an unmeasured quarter under the storm's shield. It is now what comes down through the
+storm cloud: the two-stream diffuse transmission 1 / (1 + 3/4 (1 - g) tau) (Bohren 1987), g 0.85 as the cloud march
+uses, at tau 100, where deep convective clouds become radiatively invariant (Doelling et al. 2013, IEEE TGRS 51(3),
+which classes deep convection from tau 70): 0.082 of the sky's light at the core, a third of the old quarter. Snow
+shafts keep three quarters (no measurement of the light inside a snow shaft found; documented and skipped).
+Weather bench `--view=shafts --sun-up=18 --cover=0.15 --high-cover=0 --wind=1 --storm=-3000,-20000,2500,30,10
+--fov=70 --raster`, 960x540: the shaft under the tower darkens by at most 4/255 (backlit, its light is mostly the
+sun's forward scatter); nothing else changes. The path tracer's camera rays run the same sky shader.
+
+## A click on the cloud bases (3 Dec 2026; the home page's valley loop)
+
+In the docs' valley loop every cloud's shaded underside brightened by about 9/255 in one frame (frame 122 of 264;
+a smaller step at 248), and far bases read lighter and flatter than near ones. Two hard edges in the cloud light
+grid (the baked optical depth toward the sun, Nubis Cubed's light voxel grid):
+- In time: each new bake (every 4 s of game time) replaced the old at once, while the clouds had evolved since the
+  old one was baked. Now the new bake fades in over 1 s (kLightGridFade) with the old one still read and blended,
+  as probe and voxel lighting updates are blended over frames instead of swapped. Two textures take turns, so the
+  one fading is never rewritten. Skipped when the box's levels change (the old reads would not line up).
+- In distance: the grid spans 32.8 km round the camera. Past it the light march stopped after its doubling steps,
+  some 2 km toward the sun, short of a big cloud's top behind its base. It now carries on to the cumulus layer's top
+  (light_march_to_top(), up to 8 more doubling steps), and over the box's outer tenth the grid hands over to that
+  march (and the bounce fades), so no line rings the camera.
+Sky bench, 35 degree sun, cumulus out past the box: far bases within 4/255 of before (the effect is small in a still
+with a high sun); path traced frame matches. The fade is checked in code; the loop's re-render on the PC is the
+moving check.
+
+## Even bright rings round every deck patch (4 Dec 2026; the bamboo shot, both modes)
+
+Backlit (sun 12 degrees up behind the deck), every patch of the stratocumulus deck had an even bright rim of one
+width with a sharp inner edge and a flat tone inside, on every side. Cause: the deck's cells were made dense through
+their middles by min(3 d, 1) on the remapped density, so a cell's density rose over the outer third of its remap and
+then stood flat: a flat-toned disc inside a rim of constant width (only the thin rim lets the sun through, so it
+glowed), with a crease where the clamp began. A real cell's optical depth keeps growing toward its thick middle
+(tau ~ H^(5/3) for an adiabatic cloud; Brenguier et al. 2000, JAS 57, 803), so the clamp is now a smooth
+saturation 3 d / (1 + 2 d): as steep at the rim, full at the middle, no crease. Sky bench, bamboo deck at cover
+0.65, sun 12 degrees, looking 35 degrees up: the rims now grade into the cells and the flat inner discs are gone;
+raster and path traced agree.
+
+## The haze sky, raster against path traced (4 Dec 2026; the sky bench, 12 degree sun)
+
+Raster's sky came out brighter than the path tracer's (the shafts view at 12 degrees, 40 km dry visibility,
+humidity 0.6). The reference is the sky shader drawing all of the haze itself (froxels cut to 1 m), whose
+single scattering was checked against an independent integral of the same air to 2%, and a plane-parallel
+Monte Carlo of the same air, haze (Henyey-Greenstein g 0.6, albedo 0.9) and ground (albedo 0.3), all orders,
+next event to the sun. Under the game's own sun (SkyClock), PT lands within 1 to 4% of that reference over
+the sky. Raster is 7 to 23% over it.
+
+- The sun light was never dimmed by the haze, only by smoke and dust. The light at the ground is the beam
+  through the haze's column: exp(-sigma H air mass), 0.48 at 12 degrees for 40 km (Chapman's thin-layer air mass,
+  as the sky takes it). The near haze and the ground were lit by the sun above the haze, twice too bright at a
+  low sun. SkyClock now takes WeatherMap3D.get_aerosol_transmittance (from the camera's height) with the smoke.
+- The multiple scattering table (Hillaire 2020, Psi_ms) was baked for clean air, so the haze's higher orders
+  were missing from the sky. WeatherSkyMaterial now bakes that table and the sky irradiance table with the
+  haze's grey share in the air, on a worker, whenever the haze moves by a tenth. Small effect here (+3 to 6%).
+- Most of raster's excess was the bench, not the engine. The froxels blend each frame into their history
+  (temporal reprojection, 0.9 a frame), and the bench's sky clock searches for the sun's height over some 18
+  frames before it settles, the first ones before its exposure (x4.7 at 12 degrees) and before the haze dimmed the
+  light. Eight frames later over half of that light was still in the froxels, which is why their brightness did
+  not follow the exposure (x1 against x4.7 changed them by only 1.3x). Found by cutting the sun, sky and GI from
+  the froxels in turn: with all three cut they still glowed, and with reprojection off they went dark. The bench
+  now holds the froxels' history off while the clock searches (_clock_sun). A game sees the same lag for some 20
+  frames after any jump of the light (0.1 s at 174 Hz), as in stock Godot.
+- Settled (40 frames, or the fixed bench), raster sits +10%, +14%, +4% over PT down the sky. All of it is the
+  haze's sky light: with the froxels' ambient off raster is -8%, -5%, -10%. A proper integral of the radiance map
+  times the phase (12 directions drawn from Henyey-Greenstein) gives raster's figure or a little more, so raster's
+  sky light is the faithful one; the path tracer's sky rows do not move with 0 or 3 bounces, which suggests its
+  haze takes no sky light. Not kept: the estimator was no better than stock.
+- Still open, the sun's light alone (sky black, 12 degree sun, top row): the sky shader's own single scattering
+  of the first 1.5 km is 0.035 (Cornette-Shanks; 0.038 with Henyey-Greenstein at this angle, cos 0.67), the
+  froxels 0.054 (+42%), the path tracer 0.028 (-27%), the same light, extinction and phase. The ratio of froxels to
+  PT falls from 2.0 to 1.6 as the haze thickens from 40 km to 12 km visibility, so something scales with the
+  optical depth on one side. Next: the froxels' thin-fog path and PT's haze next event, each against the
+  analytic figure.
+
+Bench: docs/bench/weather --view=shafts --sky-clock, --env-props=tonemap_mode:0,tonemap_exposure:0.25 for linear
+frames; --env-props=volumetric_fog_enabled:1,volumetric_fog_length:1 hands the whole haze to the sky.
+
+## Fibrous low decks, the clip's look (3 Dec 2026; research only, waits on Paulo's card)
+
+The bamboo clip's sky against ours (frame 330, sky patch): fine detail energy at 1 to 2 px is 0.0096 in the clip
+and 0.0145 in ours, and both have streaks along a similar direction (structure-tensor anisotropy about 2). So the
+detail is not missing. What differs is its character: the clip's deck breaks into soft streaks drawn along the wind,
+ours into lumpy, bright-rimmed bodies.
+
+- Today the wind stretch (`wind_stretch()`, cloud_wind_stretch) stretches the cover and shape noise only. The
+  Curly-Alligator wisps (Nubis 2017; Schneider, "Nubis: Authoring Real-Time Volumetric Cloudscapes with the Decima
+  Engine", SIGGRAPH Advances 2017) are read unstretched in low cloud. Only the cirrus sheet reads them stretched
+  (8:1 along the wind).
+- Measured at stratocumulus top (Malinowski et al. 2013, "Physics of Stratocumulus Top (POST)", ACP 13, 12171):
+  - The entrainment interfacial layer is a few metres to tens of metres deep: 12 and 18 m in TO10, 67 and 127 m in
+    TO13 (Sect. 4.1).
+  - Shear across it is about 4 m/s per 30 m, or 0.133 1/s (Sect. 3.1).
+  - Temperature filaments are about 20 cm wide (Sect. 3.3).
+  - The paper gives no along-wind to across-wind ratio for filaments or holes.
+- Candidate: read the low deck's wisp channels in the same stretched frame as its shape, with the stretch set by
+  the shear across the layer times a filament's life (a passive line sheared at rate S for time t lengthens by
+  about S t). Neither a measured filament lifetime at deck edges nor a measured aspect ratio has been found yet,
+  so no number goes in until one is.
+- Measured anisotropy under shear (Denby et al. 2022, "Characterising the shape, size and orientation of
+  cloud-feeding coherent boundary-layer structures", QJRMS 148, LES of RICO trade cumulus, 25 m grid):
+  - With the RICO wind (about 2 m/s change over the sub-cloud layer) the moisture and updraft structures are about
+    1500 m along the shear against 500 m across (Fig. 3), an along-to-across ratio of 2 to 3; without shear under 2
+    at all heights and with no lasting direction (Sect. 4.1, Fig. 9).
+  - They lie along the ambient wind, which is also the shear direction (Sect. 4.1), and tilt about 40 degrees from
+    vertical with shear against about 15 without (Sect. 4.5).
+- Lifetime of a shallow cloud (Romps et al. 2021, "On the Life Cycle of a Shallow Cumulus Cloud", JAS 78, 2823):
+  median 15 +/- 2 min from stereo cameras and LES alike (Sect. 3a); the last remnants sit aloft, the base rising as
+  the cloud dies (Sect. 4). The paper measures no tilt or stretch.
+- What this sets: the low deck's wisp channels may be read stretched along the wind by at most 3 to 1 (Denby's
+  sheared case), falling to 1 with no shear, the same frame as the shape noise. A passive line sheared at POST's
+  0.13 1/s for a 15 min life would stretch about 120 times, far past any measured cloud aspect, so the shear-times-
+  life estimate is dropped: mixing ends a filament long before that, and the measured 2 to 3 is the bound.
+- Adopted (Paulo, 3 Dec, from a before/after on the sky bench): _cloud_stretch() ramps from 3 m/s to 2.5 times at
+  10 m/s (was 5 to 15 m/s), times cloud_wind_stretch, held to 3. At the default, 7 m/s gives 1.9 (was 1.16).
+
+## Sky cost: two cheap exits in the cumulus density (4 Dec 2026; issue 435)
+
+A PC profile put the sky's half-resolution pass at about 110 ms a frame, and the PC fog comparison at 250 ms a frame
+on both lights. The sky bench on the CPU renderer (480x270, 14 frames, the shafts view, half-res pass timestamped)
+puts the cost in the per-sample density of the cumulus, read at every step of the march through clear air as well as
+through cloud. Two exits, each leaving the frame unchanged (largest pixel difference 1 in 255, rounding):
+
+- In clear air between single clouds (no cell's cloud, no storm, the cover under the deck's threshold for this type,
+  no fractus at this height) every term after the cells is zero, so the density returns before the shape noise is
+  read: Schneider 2015's cheap sample, one step earlier.
+- The single-cloud grid read the cover at each neighbouring cell's middle (two 4-octave noises) before testing
+  whether the sample lay inside that cell's cloud at all. The test against the cloud's widest outline now comes
+  first, so in a sparse sky the cover is read for the one cell a sample can fall in rather than up to nine.
+
+Half-res pass, the last three of 14 frames: cover 0.25, 506/565/534 ms before, 296/276/262 ms after (about -48%);
+cover 0.45 (the bench default, where the deck term keeps the gaps live), 448/442/503 before, 385/345/323 after
+(about -23%). The PC rerun of the S1/S2 profile lines waits for a build with these.
+
+## Contour rings in the far deck, non-reprojected sky (4 Dec 2026; the bamboo loop)
+
+Frame 140 of the path traced bamboo loop showed oval contour bands in the thin far deck. The bench had turned the
+sky's temporal reprojection off and raised the march to 128 steps. Without reprojection every half-res pixel is
+marched every frame from a fixed per-pixel start offset (interleaved gradient noise, Jimenez 2014) that is never
+averaged, so where a thin deck spans only a few steps the sample count jumps between neighbouring pixels and, through
+the upsample, reads as contours: the banding that per-frame start offsets plus temporal accumulation remove
+(Hillaire 2015, Frostbite; Schneider 2015, Nubis). The benches now keep reprojection on at default steps (1f1500f3).
+Still check, sky bench clouds view 960x540 cover 0.6, against reprojection at 256 steps over 96 frames: old
+settings mean 1.4 / p99 18 in 255, new mean 1.7 / p99 21, old against new mean 0.8; the same clouds, with less fine
+streak banding in the new one. The reprojected path is also the cheap one (1 pixel in 16 per frame).

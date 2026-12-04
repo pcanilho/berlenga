@@ -1,0 +1,9 @@
+[gd_scene format=3]
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_g1"]
+size = Vector2(400, 400)
+
+[node name="SunTest" type="Node3D"]
+
+[node name="Ground" type="MeshInstance3D" parent="."]
+mesh = SubResource("PlaneMesh_g1")

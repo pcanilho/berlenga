@@ -72,7 +72,7 @@ Totals: 4 fixed, 2 report first, 91 sourced, 277 gaps.
 | flow/flow_backend.h | ignition_temperature | 0.05f | none | gap: NVIDIA Flow normalised units, no SI quantity |
 | flow/flow_backend.h | temperature_range | 2.0f | none | gap: NVIDIA Flow normalised units, no SI quantity |
 | flow/physx_cave_mist_3d.h | evaporation | 0.25f | none | gap: none |
-| flow/physx_ground_dust_3d.h | smoke_per_kg | 20.0f | none | gap: none |
+| flow/physx_ground_dust_3d.h | smoke_per_kg | 0.0f (measured) | AP-42 13.2.2 emission and size split: smoke = rate x mass extinction / (smoke_density pi r^2 v) | ok |
 | flow/physx_ground_dust_3d.h | wind_coupling | 0.4f | none | gap: none |
 | flow/physx_steam.h | BOIL_HEAT | 2.6e6f | 4186 J/kg K x 80 K + 2.257 MJ/kg | ok, cited now |
 | flow/physx_rock_dust_3d.h | smoke_per_kg | 3.0f | none | gap: none |
@@ -394,19 +394,78 @@ asserts them. Tracked vehicle suspension and tyre values stay gaps (Gillespie's 
 ## Cloth weights in fabric units (1 Dec)
 
 `modules/godot_physx/tests/test_xpbd_cloth_kes.h` runs the textile lab tests on the CPU cloth (PhysXCloth3D's
-XPBD solver, its own 12 substeps at 60 Hz) and reports Kawabata units: bending B by the ASTM D1388 cantilever
-and Peirce's relation, in-plane shear G, and EMT from a hung strip. It also fits bend_stiffness to a target B.
-Run: `godot --headless --test --test-case="*KES*"`.
+XPBD solver at its own substeps and 60 Hz) in Kawabata units: bending B by the ASTM D1388 cantilever with
+Peirce's relation, in-plane shear G, and EMT from a hung strip. Run: `godot --headless --test --test-case="*KES*"`.
 
-Defaults (stretch 0.9, shear 0.4, bend 0.1, 0.2 kg/m², 1 cm mesh): B 0.15 gf.cm²/cm, G 0.055 gf/cm/deg,
-E 27 N/m (EMT far past 100 %). Woven apparel fabrics measure B about 0.04 to 0.5, G about 0.5 to 3 and EMT
-about 3 to 10 % (E around 10^4 N/m) [Kawabata 1980; Wang et al. 2018, Materials 11, 2466].
+What it found on the old solver: the 0..1 weights barely moved the cloth. One Gauss-Seidel pass a substep adds
+a compliance of about w * sdt^2 to each constraint (Macklin et al. 2019, "Small Steps in Physics Simulation"),
+so vertex mass and substeps, not the weights, set the stiffness: E 27 N/m (woven fabric about 10^4), G 0.055
+gf/cm/deg (woven 0.5 to 3), and skip-one distance "bending" with no linear bending stiffness, fivefold
+different per doubling of mesh spacing. Damping was also applied per substep, so cloth lost 12x more motion a
+second than its setting.
 
-The weights barely move the result: stretch 0.5 to 1.0 changes nothing, shear 0 to 1 doubles G, bend 0 to 1
-less than doubles B, while mesh spacing changes B fivefold per doubling. One Gauss-Seidel pass per substep
-leaves every constraint a solver compliance of about sdt²/m (Macklin et al. 2019, "Small Steps in Physics
-Simulation"), so vertex mass and substeps set the stiffness: 48 substeps make E 8x stiffer, a 0.48 kg/m² fabric
-2x stiffer than 0.2. The bending constraints are skip-one distances, which have no linear bending stiffness.
-Matching measured fabric needs a solver change first (long-range attachments, Kim et al. 2012, or strain
-limiting, Provot 1995, for stretch; a dihedral or isometric bending energy, Bergou et al. 2006, with
-spacing-scaled compliance for bending), then the fit. Reported before anything changes the look.
+The solver now (PhysXCloth3D; soft bodies keep the old model):
+- Bending: Bergou, Wardetzky, Harmon, Zorin and Grinspun 2006 isometric bending at the fabric's flexural
+  rigidity. bend_stiffness maps to KES B = 0.01 * 1000^s gf.cm^2/cm (film 0.02, shirting to coat fabric 0.1
+  to 1, measured 0.13 to 0.98 in Wang et al. 2018; paper about 3, derived from its modulus and thickness).
+  The energy's scale is normalised so a sheet bent to curvature k stores B k^2 / 2 per area (checked
+  numerically). The step's denominator is max(w, alpha / sdt^2), which takes the solver's own w * sdt^2 back
+  out, and the cloth takes more substeps (up to 64) where the mesh is too fine for its stiffness. A cantilever
+  reads back 0.4 to 0.8 of the set B on 0.25 to 1 cm meshes: the same discrete energy solved exactly as a
+  linear plate gives 0.5 to 0.8 (a cantilever a few segments long), so it is the discretisation.
+- Stretch: long-range attachments (Kim, Chentanez and Mueller 2012): each free vertex stays within its rest
+  path length of its nearest pin, rebuilt after tears, burns and pin changes. A hung strip stays inside
+  woven EMT.
+- Damping per substep time.
+
+Gaps (no measured data yet; skipped per Paulo, 1 Dec): per-fabric KES values for the wool coat, cotton shirt
+and puffer nylon (only weights and thicknesses are open: Clyde, Teran and Tamstorf 2017 cotton 103.6 g/m2,
+0.18 mm); in-plane shear (still solver-limited, 0.05 to 0.2 gf/cm/deg); the GPU cloth (PhysX deformable
+surface) and PhysXSkinnedCloth3D and hair, which run on a GPU only. Game cloth that sets bend_stiffness by
+hand (police tape, paper flyers) needs values from data under the new mapping.
+
+## Rockfall dust lifetime (2 Dec)
+
+The Flow plume fades by max(30 %/s, 0.08 smoke/s) (PhysXFlow3D's generic smoke damping and PhysXRockDust3D's
+smoke_fade): one 1 s burst frees its last block 9 s after it ends (docs/bench/flow_idle). Neither number is
+measured. What the dust does is set by Stokes settling, v = (rho_p - rho_air) g d^2 / (18 mu), mu = 1.81e-5 Pa s:
+for quartz-density grains 2.5 um settle at 0.5 mm/s, 10 um at 8 mm/s, 30 um at 7 cm/s and 100 um at about
+0.6 m/s (past Stokes). The coarse part lands within metres in seconds (RockField3D already hands it to the snow
+as dirt); the PM10 part hangs for many minutes and fades by dilution, not by settling. A measured fade would
+make the plume last longer, so it costs more and looks different. It is logged here and not applied. Cost
+instead: an empty grid idles (no step, no draw), and the rockfall dust drops a plume once nothing feeds it and
+the view is beyond near_range of it (a long cloud run spent seconds a frame on a faded plume nobody saw).
+
+## Flow block budget and memory (2 Dec)
+
+Gap from the showcase rockfall: "RockfallDust/Flow: the gas has used all 1024 max_blocks", and 2.5-3 GB outside the
+engine's video counters.
+
+- Memory is fixed by max_blocks, not by use: Flow's sparse pool sizes its textures for maxLocations when the grid is
+  made (NvFlowSparse, Sparse.cpp pool-dim loop). Measured on the cloud (flow_idle, 25 cm cells): process peak 708 MB
+  at 64 blocks, 1133 MB at 1024, 2198 MB at 4096, so about 0.37 MB a block; get_stats().gpu_bytes reads 490-565 MB
+  for a 1024 grid with its transients. Each Flow node in a scene held its whole budget from load, used or not.
+- Fix: idle_release (5 s). An idle grid is destroyed and made again by its next emitter; in a game a grid is first
+  made by its first emitter. Remaking cost a 1.1 s first step on lavapipe (every grid built its own ~120 pipelines);
+  pipelines are now shared by all grids for the process, and the first step after a remake is 10 ms.
+- The cut-off: _cluster_sources grew each source by collision_range (10 m for rock dust), so every impact reserved a
+  20 m box swept 12 s downwind; impacts down a slope merged into one box round the slope. The rock dust's own 30x8x30
+  m wind box reserved blocks too. flow_idle --rockfall (8 impacts 0.5 s apart down a 45 m slope, 4 m/s wind): 1024 of
+  1024 blocks and cut off before; 609 at most after (corridor from the source's own extent + 2 m, boxes merged only
+  when they mostly overlap, wind boxes reserve nothing with reserve_blocks off).
+- Not changed: max_blocks 1024 for rock dust (609 leaves room for a busier fall); the 12 s corridor lead.
+
+Retest on the showcase (828c886a, 2 Dec evening) still cut off, twice:
+- At load, before any rock fell: PhysXRiver3D's waterfall mist emitters have no `flow` path and fed "the scene's only
+  PhysXFlow3D", which at that moment was the rockfall dust's own grid (18 falls across the map). Path-less emitters
+  now feed only a grid the scene placed itself, never a system's internal grid (PhysXFlowEmitter3D.find_public_flow),
+  and the waterfall mist names its grid. flow_idle --rockfall --falls: 0 blocks before the fall.
+- During the fall: the corridor lead. At 10 m/s it reserved 120 m ahead of each source at once (660 blocks in the
+  first second, 1024 by the third). The blocks holding gas ended at x = 64 m with a 12 s or a 1 s lead alike, so the
+  rest was empty air. Lead now 1 s (513 blocks at most at 10 m/s), and the ambient wind now reaches 2 s past the
+  gas's blocks (taken from Flow's allocated extent every step, no read-back needed), so a plume keeps drifting after
+  its sources stop.
+- The cut-off warning now names the emitters feeding the grid, their spread, the corridors and the gas size.
+- Memory outside the engine's counters: Flow's pool and buffers are RenderingDevice allocations, inside the video
+  counters (textures rose 1035 -> 1848 MB at the fall). The resident growth before the fall follows the PIPE lines
+  (software Vulkan compiling the scene's material pipelines, 6.7 -> 9.1 GB); not measured further here.

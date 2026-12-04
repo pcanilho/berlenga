@@ -28,6 +28,7 @@
 #include "snow_fall_3d.h"
 
 #include "modules/terrain_deform/terrain_data_map_3d.h"
+#include "modules/terrain_deform/terrain_generator_3d.h"
 #include "modules/terrain_deform/terrain_dunes.h"
 #include "modules/world/world_contracts.h"
 #include "modules/terrain_deform/terrain_deformer_3d.h"
@@ -38,6 +39,8 @@
 #include "core/config/project_settings.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
+
+#include <functional>
 #include "core/templates/sort_array.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/physics/character_body_3d.h"
@@ -86,6 +89,26 @@ constexpr int SX_DIRECTIONS = 7;
 constexpr float SX_STEP_DEGREES = 5.0f;
 // Sx at which drift reaches full strength, degrees.
 constexpr float SX_FULL = 15.0f;
+// The slope a slide's deposit runs out to, degrees: loose dry snow's angle of repose (35-45 degrees), as the drift's
+// slip face (DRIFT_REPOSE).
+constexpr float SLIDE_DEPOSIT_REPOSE = 38.0f;
+
+// Rows 0..p_count-1 through p_fn, on the worker pool when p_parallel (the caller is not a pool thread itself).
+void snow_rows(bool p_parallel, int p_count, const std::function<void(int)> &p_fn) {
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (!p_parallel || !pool || p_count < 4) {
+		for (int i = 0; i < p_count; i++) {
+			p_fn(i);
+		}
+		return;
+	}
+	struct Job {
+		const std::function<void(int)> *fn;
+		static void run(void *p_ud, uint32_t p_i) { (*static_cast<Job *>(p_ud)->fn)(int(p_i)); }
+	} job{ &p_fn };
+	WorkerThreadPool::GroupID g = pool->add_native_group_task(&Job::run, &job, p_count, -1, true, SNAME("SnowCover3D rows"));
+	pool->wait_for_group_task_completion(g);
+}
 
 } // namespace
 
@@ -267,6 +290,8 @@ void SnowCover3D::_allocate() {
 	cell_new_depth.fill(0.0f);
 	cell_canopy.resize(nn);
 	cell_canopy.fill(0.0f);
+	cell_recess.resize(nn);
+	cell_recess.fill(0.0f);
 	cell_canopy_load.resize(nn);
 	cell_canopy_load.fill(0.0f);
 	for (Vector<float> *f : { &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in }) {
@@ -360,7 +385,10 @@ void SnowCover3D::_sample_heights(int p_from_row, int p_to_row, const Vector<uin
 				continue;
 			}
 			const Vector3 at((origin_cell.x + x + 0.5f) * cs, 0.0f, (origin_cell.y + z + 0.5f) * cs);
-			float h = _query_ground(q, at);
+			// A generator that has not built its ground yet answers 0 everywhere: no ground yet, not flat ground at 0.
+			const bool waiting = q.generator && !q.generator->has_result();
+			heights_missing = heights_missing || waiting;
+			float h = waiting ? NAN : _query_ground(q, at);
 			float shelter = 0.0f;
 			// With a height source, roofs and other overhead colliders on shelter_collision_mask catch the snow
 			// over the ground below them (the pack lies on top; materials under them stay bare).
@@ -432,7 +460,7 @@ void SnowCover3D::_shift(Vector2i p_new_origin) {
 	const Vector2i d = p_new_origin - origin_cell;
 	// The pack is history: cells that stay keep theirs. Cells entering the square take the world tier's pack
 	// where there is one, else the state of the nearest cell that was inside it.
-	Vector<float> *fields[] = { &cell_ground, &cell_shelter, &cell_swe, &cell_liquid, &cell_density, &cell_albedo, &cell_runoff, &cell_sx, &cell_new_depth, &cell_canopy, &cell_canopy_load, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_climate_precip, &cell_water, &cell_ice, &cell_white_ice, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in, &cell_salt_pack, &cell_salt_seen };
+	Vector<float> *fields[] = { &cell_ground, &cell_shelter, &cell_swe, &cell_liquid, &cell_density, &cell_albedo, &cell_runoff, &cell_sx, &cell_new_depth, &cell_canopy, &cell_recess, &cell_canopy_load, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_climate_precip, &cell_water, &cell_ice, &cell_white_ice, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in, &cell_salt_pack, &cell_salt_seen };
 	Vector<uint8_t> fresh;
 	fresh.resize(n * n);
 	for (Vector<float> *f : fields) {
@@ -2016,6 +2044,7 @@ void SnowCover3D::_slide() {
 	float *swe = cell_swe.ptrw();
 	float *liq = cell_liquid.ptrw();
 	float *rho = cell_density.ptrw();
+	LocalVector<int> deposited;
 	for (const Order &o : order) {
 		const int i = o.i;
 		const int x = i % n;
@@ -2091,6 +2120,102 @@ void SnowCover3D::_slide() {
 		liq[i] *= keep / (keep + out);
 		cell_crust_burial.write[i] = MIN(cell_crust_burial[i], keep / r);
 		surface[i] = cell_ground[i] + keep / r;
+		for (int k = 0; k < 8; k++) {
+			if (drops[k] > 0.0f) {
+				deposited.push_back((z + DZ[k]) * n + (x + DX[k]));
+			}
+		}
+	}
+	// The deposit runs out at its own angle of repose. What slides off a face lands on the ground at its foot, which
+	// is not steep and passed nothing on: the snow from a whole wall piled up in the few foot cells, columns tens of
+	// metres high and a metre or two across. Avalanche and sluff debris is loose dry snow: where its surface stands
+	// steeper than loose snow's angle of repose over a neighbour's (35 to 45 degrees; 38, as the drift's slip face)
+	// the grains roll down it, until the cone stands at that angle. Only the snow moves, the ground stays as it is,
+	// and mass is kept. A work list from the cells that took snow, so a still pack costs nothing.
+	if (deposited.is_empty()) {
+		return;
+	}
+	const float rise = Math::tan(Math::deg_to_rad(SLIDE_DEPOSIT_REPOSE)) * cs;
+	LocalVector<uint8_t> queued;
+	queued.resize(nn);
+	memset(queued.ptr(), 0, nn);
+	LocalVector<int> work;
+	for (int i : deposited) {
+		if (!queued[i]) {
+			queued[i] = 1;
+			work.push_back(i);
+		}
+	}
+	// Bounded: a pile spreads cell by cell, a few visits each; the bound only stops a pathological case.
+	const int64_t budget = int64_t(nn) * 4;
+	int64_t steps = 0;
+	for (uint32_t head = 0; head < work.size() && steps < budget; head++, steps++) {
+		const int i = work[head];
+		queued[i] = 0;
+		const float r = MAX(rho[i], 30.0f);
+		const float depth = swe[i] > SWE_MIN ? swe[i] / r : 0.0f;
+		if (depth <= 0.0f) {
+			continue;
+		}
+		const int x = i % n;
+		const int z = i / n;
+		float excess[8];
+		float total = 0.0f;
+		float most = 0.0f;
+		for (int k = 0; k < 8; k++) {
+			excess[k] = 0.0f;
+			const int nx = x + DX[k];
+			const int nz = z + DZ[k];
+			if (nx < 0 || nz < 0 || nx >= n || nz >= n) {
+				continue;
+			}
+			const float f = (DX[k] != 0 && DZ[k] != 0) ? Math::SQRT2 : 1.0f;
+			// Only the snow's own relief: a cover even in depth down a steep face is what the face holds (SnowSlide's
+			// holding depth), not a cone to run out.
+			const int j = nz * n + nx;
+			const float depth_j = swe[j] > SWE_MIN ? swe[j] / MAX(rho[j], 30.0f) : 0.0f;
+			const float e = MIN(surface[i] - surface[j] - rise * f, depth - depth_j);
+			if (e > 0.0f) {
+				excess[k] = e;
+				total += e;
+				most = MAX(most, e);
+			}
+		}
+		if (total <= 1e-4f) {
+			continue;
+		}
+		// Half the steepest step at most (the two cells meet halfway), and no more than lies on the cell.
+		const float move = MIN(0.5f * most, depth);
+		const float liq_share = liq[i] / swe[i];
+		for (int k = 0; k < 8; k++) {
+			if (excess[k] <= 0.0f) {
+				continue;
+			}
+			const int j = (z + DZ[k]) * n + (x + DX[k]);
+			const float d = move * excess[k] / total;
+			const float depth_j = swe[j] > SWE_MIN ? swe[j] / MAX(rho[j], 30.0f) : 0.0f;
+			swe[j] = (swe[j] > SWE_MIN ? swe[j] : 0.0f) + d * r;
+			liq[j] += d * r * liq_share;
+			rho[j] = swe[j] / MAX(depth_j + d, 1e-6f);
+			surface[j] += d;
+			cell_albedo.write[j] = MIN(cell_albedo[j], cell_albedo[i]);
+			if (cell_crust[j] > 0.0f) {
+				cell_crust_burial.write[j] += d;
+			}
+			if (!queued[j]) {
+				queued[j] = 1;
+				work.push_back(j);
+			}
+		}
+		const float left = depth - move;
+		liq[i] *= left > 0.0f ? left / depth : 0.0f;
+		swe[i] = left * r;
+		surface[i] -= move;
+		cell_crust_burial.write[i] = MIN(cell_crust_burial[i], left);
+		if (!queued[i]) {
+			queued[i] = 1;
+			work.push_back(i);
+		}
 	}
 }
 
@@ -2116,6 +2241,18 @@ void SnowCover3D::_refresh_cell_inputs(int p_from_row, int p_to_row, const Vecto
 	}
 	float *c = canopy ? cell_canopy.ptrw() : nullptr;
 	float *cp = cm ? cell_climate_precip.ptrw() : nullptr;
+	// The cliff kit's recess (WorldGround.recess_at): where rock pillars stand as the wall of a steep face, the drawn
+	// face steps back behind them and is only seen through the joints between them. It is not a surface the pack
+	// lies on (that is the pillars' tops, which carry their own), so materials leave it bare (the catch map).
+	const WorldGround *rg = owner || cell_recess.size() != nn ? nullptr : WorldContracts::ground();
+	// Not before the ground is built: the producer fits its pillars to that ground and keeps what it fitted.
+	const GroundQuery rq = _ground_query();
+	const bool recess = rg && rg->has_recess() && !(rq.generator && !rq.generator->has_result());
+	if (!recess && cell_recess.size() == nn) {
+		cell_recess.fill(0.0f);
+	}
+	LocalVector<Vector3> rp;
+	LocalVector<Vector2> rr;
 	// Water: the data map's surface where it is deeper than a puddle. The pack over it lies at the water
 	// surface (on ice), so the cell's ground is lifted to it; materials on the bed below read it as covered
 	// (the catch map) and stay bare.
@@ -2123,6 +2260,27 @@ void SnowCover3D::_refresh_cell_inputs(int p_from_row, int p_to_row, const Vecto
 	float *wl = cell_water.size() == nn ? cell_water.ptrw() : nullptr;
 	float *g = cell_ground.size() == nn ? cell_ground.ptrw() : nullptr;
 	for (int z = p_from_row; z < p_to_row; z++) {
+		if (recess) {
+			// A row at a time through the producer's batch read.
+			rp.clear();
+			for (int x = 0; x < n; x++) {
+				if (!p_only || (*p_only)[z * n + x]) {
+					rp.push_back(_cell_center(x, z));
+				}
+			}
+			rr.resize(rp.size());
+			if (rp.size()) {
+				rg->recess_points(rp.ptr(), int(rp.size()), rr.ptr());
+			}
+			float *rw = cell_recess.ptrw();
+			int k = 0;
+			for (int x = 0; x < n; x++) {
+				if (!p_only || (*p_only)[z * n + x]) {
+					rw[z * n + x] = rr[k].x > 0.0f ? CLAMP(rr[k].y, 0.0f, 1.0f) : 0.0f;
+					k++;
+				}
+			}
+		}
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
 			if (p_only && !(*p_only)[i]) {
@@ -2162,7 +2320,32 @@ const TerrainDataMap3D *SnowCover3D::_terrain_map() const {
 }
 
 // Main thread: the inputs (weather, sun, wind, Sx) for one update.
+void SnowCover3D::_retry_heights() {
+	// Cells sampled while the generator was still building its ground (the square placed on the first frame) took
+	// the fallback height: sample them again once it answers, or the pack lies, slides and drifts on flat ground.
+	if (!heights_missing || !origin_valid || cell_height_valid.size() != resolution * resolution) {
+		return;
+	}
+	const GroundQuery q = _ground_query();
+	if (!q.has_source() || (q.generator && !q.generator->has_result())) {
+		return;
+	}
+	_finish_sx(true);
+	Vector<uint8_t> missing;
+	missing.resize(resolution * resolution);
+	for (int i = 0; i < missing.size(); i++) {
+		missing.write[i] = cell_height_valid[i] ? 0 : 1;
+	}
+	heights_missing = false;
+	_sample_heights(0, resolution, &missing);
+	sx_valid = false;
+}
+
 void SnowCover3D::_update_begin(double p_weather_dt, bool p_blocking) {
+	_retry_heights();
+	if (world) {
+		world->_retry_heights();
+	}
 	_prepare_inputs(p_weather_dt, p_blocking);
 	inputs.weather_dt = p_weather_dt;
 	const int band = MAX(resolution / 16, 1);
@@ -2633,6 +2816,7 @@ void SnowCover3D::_update_cells(bool p_parallel) {
 	cell_cornice_crack.ptrw();
 	cell_ice.ptrw();
 	cell_white_ice.ptrw();
+	blow_parallel = p_parallel;
 	if (p_parallel) {
 		WorkerThreadPool::GroupID task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &SnowCover3D::_update_row, (void *)nullptr, resolution, -1, true, String("SnowCover3D cells"));
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(task);
@@ -2934,8 +3118,15 @@ void SnowCover3D::_build_upload() {
 			const float closure = cell_canopy.size() == n * n ? cell_canopy[i] : 0.0f;
 			const float cap = closure > 0.01f ? canopy_capacity(closure, 100.0f) : 0.0f;
 			cw[i * 4 + 0] = cell_ground[i];
-			cw[i * 4 + 1] = cap > 0.0f ? CLAMP(cell_canopy_load[i] / cap, 0.0f, 1.0f) : 0.0f;
-			cw[i * 4 + 2] = closure;
+			// Green: the canopy's load over its capacity, or (no canopy) minus the cell's wind exposure: Winstral's Sx
+			// below 0 is ground the wind reaches unsheltered, scoured rather than loaded (Winstral, Elder and Davis
+			// 2002), ramped over the same 15 degrees the drift itself ramps over (SX_FULL). Materials let an exposed
+			// steep face shed its pack by their angle of repose; the lee keeps the deep-pack hold.
+			const float exposure = sx_valid && drift_enabled && cell_sx.size() == n * n ? CLAMP(-cell_sx[i] / SX_FULL, 0.0f, 1.0f) : 0.0f;
+			cw[i * 4 + 1] = cap > 0.0f ? CLAMP(cell_canopy_load[i] / cap, 0.0f, 1.0f) : -exposure;
+			// Blue: the canopy closure, or minus the cliff kit's recess share (none stands in a canopy).
+			const float rs = cell_recess.size() == n * n ? cell_recess[i] : 0.0f;
+			cw[i * 4 + 2] = rs > 0.005f ? -rs : closure;
 			// Alpha: 1 marks the map valid; above it, the surface hoar's crystals in centimetres (materials draw
 			// their glints larger, round 5); plus SNOW_CATCH_SHELTER where the surface is a roof, an overhang or water
 			// over the ground (only there does ground well under it stay bare: elsewhere the cell's ground is the
@@ -3492,99 +3683,108 @@ void SnowCover3D::_blow(float p_dt_h, Vector2 p_wind) {
 	LocalVector<float> gain;
 	gain.resize(nn);
 	double moved = 0.0;
+	// The rows in parallel when the update runs on the calling thread (a background update is on a worker already
+	// and steps them in turn): the donor-cell scheme gathered, each cell taking what its upwind neighbours send.
+	float *liq = cell_liquid.ptrw();
+	float *hoar_burial = cell_hoar_burial.size() == nn ? cell_hoar_burial.ptrw() : nullptr;
+	float *slab_cover = cell_slab_cover.size() == nn ? cell_slab_cover.ptrw() : nullptr;
+	LocalVector<float> sent;
+	sent.resize(nn);
+	LocalVector<double> row_moved;
+	row_moved.resize(n);
+	for (int z = 0; z < n; z++) {
+		row_moved[z] = 0.0;
+	}
 	for (int k = 0; k < sub; k++) {
-		for (int i = 0; i < nn; i++) {
-			gain[i] = 0.0f;
-		}
-		for (int z = 0; z < n; z++) {
+		snow_rows(blow_parallel, n, [&](int z) {
 			for (int x = 0; x < n; x++) {
 				const int i = z * n + x;
-				if (flux[i] <= 0.0f) {
-					continue;
-				}
 				// mm of snow water (kg/m2) through the downwind faces, at most what the cell can give.
-				const float out = MIN(flux[i] * dts * faces / cs, loose[i]);
+				sent[i] = flux[i] > 0.0f ? MIN(flux[i] * dts * faces / cs, loose[i]) : 0.0f;
+			}
+		});
+		snow_rows(blow_parallel, n, [&](int z) {
+			double m = 0.0;
+			for (int x = 0; x < n; x++) {
+				const int i = z * n + x;
+				const float out = sent[i];
+				// What the upwind neighbours send; at the upwind edge snow comes in from outside as from a cell like
+				// this one.
+				const int xu = x - sx, zu = z - sz;
+				const float in_x = (xu >= 0 && xu < n ? sent[z * n + xu] : out) * ax / faces;
+				const float in_z = (zu >= 0 && zu < n ? sent[zu * n + x] : out) * az / faces;
+				gain[i] = in_x + in_z - out;
 				if (sas) {
 					scour[i] += out;
 				}
-				const float to_x = out * ax / faces;
-				const float to_z = out * az / faces;
-				gain[i] -= out;
-				const int xn = x + sx, zn = z + sz;
-				if (xn >= 0 && xn < n) {
-					gain[z * n + xn] += to_x;
-				}
-				if (zn >= 0 && zn < n) {
-					gain[zn * n + x] += to_z;
-				}
-				// The upwind edge: snow comes in from outside as from a cell like this one.
-				if (x - sx < 0 || x - sx >= n) {
-					gain[i] += to_x;
-				}
-				if (z - sz < 0 || z - sz >= n) {
-					gain[i] += to_z;
-				}
-				moved += out;
+				m += out;
 			}
-		}
-		for (int i = 0; i < nn; i++) {
-			const float g = gain[i];
-			if (g == 0.0f) {
-				continue;
-			}
-			const float old = swe[i] > SWE_MIN ? swe[i] : 0.0f;
-			if (g > 0.0f) {
-				// Laid down wind-packed (wind slab); it buries a crust.
-				const float depth_old = old > 0.0f ? old / rho[i] : 0.0f;
-				if (slab) {
-					slab[i] = (old > 0.0f ? slab[i] : 0.0f) + g / WIND_SNOW_DENSITY;
-					cell_slab_cover.write[i] = 0.0f;
+			row_moved[z] += m;
+		});
+		snow_rows(blow_parallel, n, [&](int z) {
+			for (int x = 0; x < n; x++) {
+				const int i = z * n + x;
+				const float g = gain[i];
+				if (g == 0.0f) {
+					continue;
 				}
-				if (cell_hoar_layer.size() == nn && cell_hoar_layer[i] > 0.0f) {
-					cell_hoar_burial.write[i] += g / WIND_SNOW_DENSITY; // wind loading over buried surface hoar
-				}
-				if (sas) {
-					const Vector2 v = sastrugi_step(Vector2(sas[i * 2], sas[i * 2 + 1]), Vector2(), 0.0f, g / WIND_SNOW_DENSITY, depth_old + g / WIND_SNOW_DENSITY, false);
-					sas[i * 2] = v.x;
-					sas[i * 2 + 1] = v.y;
-				}
-				swe[i] = old + g;
-				rho[i] = swe[i] / MAX(depth_old + g / WIND_SNOW_DENSITY, 1e-6f);
-				if (g > 0.05f) {
-					_layers_push(i, g, WIND_SNOW_DENSITY, LAYER_WIND); // a trace is left to the next update's match
-				}
-				if (cell_crust[i] > 0.0f) {
-					burial[i] += g / WIND_SNOW_DENSITY;
-				}
-				// A fresh deposit can blow on.
-				if (flux[i] > 0.0f || cell_crust[i] <= 0.0f) {
-					loose[i] += g;
-				}
-			} else {
-				// Taken from the top: the pack below keeps its density. A slab under softer snow loses what the
-				// wind takes past that snow.
-				if (cell_hoar_layer.size() == nn && cell_hoar_layer[i] > 0.0f) {
-					cell_hoar_burial.write[i] = MAX(cell_hoar_burial[i] + g / MAX(rho[i], 30.0f), 0.0f);
-				}
-				if (slab && old > 0.0f) {
-					const float eroded = -g / MAX(rho[i], 30.0f);
-					const float soft = cell_slab_cover[i];
-					slab[i] = MAX(slab[i] - MAX(eroded - soft, 0.0f), 0.0f);
-					cell_slab_cover.write[i] = MAX(soft - eroded, 0.0f);
-				}
-				swe[i] = MAX(old + g, 0.0f);
-				_layers_take(i, MIN(-g, old));
-				loose[i] = MAX(loose[i] + g, 0.0f);
-				if (cell_crust[i] > 0.0f) {
-					burial[i] = MAX(burial[i] + g / MAX(rho[i], 30.0f), 0.0f);
-				}
-				if (swe[i] <= SWE_MIN) {
-					swe[i] = 0.0f;
-					cell_liquid.write[i] = 0.0f;
-					rho[i] = 100.0f;
+				const float old = swe[i] > SWE_MIN ? swe[i] : 0.0f;
+				if (g > 0.0f) {
+					// Laid down wind-packed (wind slab); it buries a crust.
+					const float depth_old = old > 0.0f ? old / rho[i] : 0.0f;
+					if (slab) {
+						slab[i] = (old > 0.0f ? slab[i] : 0.0f) + g / WIND_SNOW_DENSITY;
+						slab_cover[i] = 0.0f;
+					}
+					if (cell_hoar_layer.size() == nn && cell_hoar_layer[i] > 0.0f) {
+						hoar_burial[i] += g / WIND_SNOW_DENSITY; // wind loading over buried surface hoar
+					}
+					if (sas) {
+						const Vector2 v = sastrugi_step(Vector2(sas[i * 2], sas[i * 2 + 1]), Vector2(), 0.0f, g / WIND_SNOW_DENSITY, depth_old + g / WIND_SNOW_DENSITY, false);
+						sas[i * 2] = v.x;
+						sas[i * 2 + 1] = v.y;
+					}
+					swe[i] = old + g;
+					rho[i] = swe[i] / MAX(depth_old + g / WIND_SNOW_DENSITY, 1e-6f);
+					if (g > 0.05f) {
+						_layers_push(i, g, WIND_SNOW_DENSITY, LAYER_WIND); // a trace is left to the next update's match
+					}
+					if (cell_crust[i] > 0.0f) {
+						burial[i] += g / WIND_SNOW_DENSITY;
+					}
+					// A fresh deposit can blow on.
+					if (flux[i] > 0.0f || cell_crust[i] <= 0.0f) {
+						loose[i] += g;
+					}
+				} else {
+					// Taken from the top: the pack below keeps its density. A slab under softer snow loses what the
+					// wind takes past that snow.
+					if (cell_hoar_layer.size() == nn && cell_hoar_layer[i] > 0.0f) {
+						hoar_burial[i] = MAX(hoar_burial[i] + g / MAX(rho[i], 30.0f), 0.0f);
+					}
+					if (slab && old > 0.0f) {
+						const float eroded = -g / MAX(rho[i], 30.0f);
+						const float soft = slab_cover[i];
+						slab[i] = MAX(slab[i] - MAX(eroded - soft, 0.0f), 0.0f);
+						slab_cover[i] = MAX(soft - eroded, 0.0f);
+					}
+					swe[i] = MAX(old + g, 0.0f);
+					_layers_take(i, MIN(-g, old));
+					loose[i] = MAX(loose[i] + g, 0.0f);
+					if (cell_crust[i] > 0.0f) {
+						burial[i] = MAX(burial[i] + g / MAX(rho[i], 30.0f), 0.0f);
+					}
+					if (swe[i] <= SWE_MIN) {
+						swe[i] = 0.0f;
+						liq[i] = 0.0f;
+						rho[i] = 100.0f;
+					}
 				}
 			}
-		}
+		});
+	}
+	for (int z = 0; z < n; z++) {
+		moved += row_moved[z];
 	}
 	last_blown = float(moved / nn);
 	if (drift_relief) {
@@ -3880,6 +4080,11 @@ void SnowCover3D::_find_spindrift(Vector2 p_wind) {
 
 // Sublimation of the suspended grains: a 100 um grain in air at 70% humidity lasts about a minute (Schmidt
 // 1972), faster in drier air, so the plume thins over tens of seconds to a few minutes.
+float SnowCover3D::blowing_snow_mass_extinction() {
+	constexpr float RADIUS = 4.6e-5f; // m at 1 m, Pomeroy and Male (1992)
+	return 3.0f / (2.0f * 917.0f * RADIUS);
+}
+
 float SnowCover3D::spindrift_fade(float p_humidity) {
 	return 0.01f + 0.08f * CLAMP(1.0f - p_humidity, 0.0f, 1.0f);
 }
@@ -3902,7 +4107,10 @@ void SnowCover3D::_feed_spindrift() {
 		// slowly, so the gas barely sinks and drifts far on the wind.
 		spindrift_node->set_heaviness(0.05f);
 		spindrift_node->set_updraft(0.0f);
-		spindrift_node->set_smoke_per_kg(0.1f);
+		// Its optical depth measured: suspended grains of mean radius 4.6e-5 z^-0.258 m (Pomeroy and Male 1992, the
+		// PBSM's profile), 46 um at a metre, take 3 / (2 rho_ice r) = 36 m2 of extinction per kg (geometric optics:
+		// twice the cross-section, Q_ext = 2). A thin plume casts a faint shadow, not a dark one.
+		spindrift_node->set_mass_extinction(blowing_snow_mass_extinction());
 		spindrift_node->set_max_sources(max_spindrift);
 		spindrift_node->set_divergence(0.0f);
 		// Plumes hundreds of metres long: coarser cells than the powder cloud's 0.75 m. At most 1024 blocks (the
@@ -4007,7 +4215,11 @@ void SnowCover3D::_grow_cornices(float p_dt_h, Vector2 p_wind) {
 			const int id2 = cell(x + int(Math::round(2.0f * dir.x)), z + int(Math::round(2.0f * dir.y)));
 			const float step = cs * Vector2(Math::round(dir.x), Math::round(dir.y)).length();
 			const bool edge = cell_ground[iu] <= h + 0.25f * step && cell_ground[id1] <= h && (h - cell_ground[id2]) >= tan_lee * 2.0f * step;
-			if (!edge) {
+			// A crest, not a rim on a face: nothing upwind within dmax stands above it, Winstral's exposed side
+			// (Sx at or below 0). Snow blown up the windward slope is what overtops it; a gully rim with the
+			// face still rising upwind sits in that face's lee and takes drift, not a cornice.
+			const bool exposed = cell_sx.size() != n * n || cell_sx[i] <= 0.0f;
+			if (!edge || !exposed) {
 				continue;
 			}
 			// The wind speeds up over the crest: Taylor and Lee (1984), 1.6 H / L for a ridge of height H
@@ -5556,7 +5768,7 @@ void SnowCover3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("clear"), &SnowCover3D::clear);
 	ClassDB::bind_method(D_METHOD("add_snow", "swe_mm", "density", "world"), &SnowCover3D::add_snow, DEFVAL(100.0f), DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("add_drift", "position", "radius", "depth", "density"), &SnowCover3D::add_drift, DEFVAL(300.0f));
-	ClassDB::bind_method(D_METHOD("add_mound", "position", "radius", "volume", "density", "ceiling", "taper"), &SnowCover3D::add_mound, DEFVAL(300.0f), DEFVAL(float(Math::INF)), DEFVAL(0.8f));
+	ClassDB::bind_method(D_METHOD("add_mound", "position", "radius", "volume", "density", "ceiling", "taper"), &SnowCover3D::add_mound, DEFVAL(300.0f), DEFVAL(1e30f), DEFVAL(0.8f)); // 1e30, not INF: binding generators (godot-rust) need a finite literal.
 	ClassDB::bind_method(D_METHOD("refresh_heights"), &SnowCover3D::refresh_heights);
 	ClassDB::bind_method(D_METHOD("get_map_rect"), &SnowCover3D::get_map_rect);
 	ClassDB::bind_method(D_METHOD("get_depth_at", "position"), &SnowCover3D::get_depth_at);
@@ -5628,6 +5840,7 @@ void SnowCover3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_spindrift_sources"), &SnowCover3D::get_spindrift_sources);
 	ClassDB::bind_method(D_METHOD("get_spindrift"), &SnowCover3D::get_spindrift);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("spindrift_fade", "humidity"), &SnowCover3D::spindrift_fade);
+	ClassDB::bind_static_method("SnowCover3D", D_METHOD("blowing_snow_mass_extinction"), &SnowCover3D::blowing_snow_mass_extinction);
 	ClassDB::bind_method(D_METHOD("get_slush_at", "position"), &SnowCover3D::get_slush_at);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("ground_seal", "frost"), &SnowCover3D::ground_seal);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("slush_height", "swe", "liquid", "density", "slush"), &SnowCover3D::slush_height);

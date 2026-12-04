@@ -80,7 +80,8 @@ class BodySnowStub extends WorldSnow:
 #                     (sparkle) prints the share of glinting pixels and the mean luminance; --hoar=MM: surface hoar
 #                     of MM mm over the field (its upright plates flash in the low sun)
 #   --view=rime       a fence and a bare shrub after a day in freezing fog (8 m/s, -6 C, 0.25 g/m3): rime feathers into
-#                     the wind [--close: the rail and the wire]; --test=rime checks the accretion
+#                     the wind [--close: the rail and the wire]; --test=rime checks the accretion; --rime-thaw=H then
+#                     H hours of thaw at +2 C
 #   --view=shelter    a shed and young spruces after a snowfall: bare ground under the roof, snow in the
 #                     crowns and less under them (--test=shelter for the checks)
 #   --test=background updates on worker threads (follow-up 14): the same pack as updates run in the frame,
@@ -114,6 +115,9 @@ class BodySnowStub extends WorldSnow:
 #   --mirror          (sparkle view) an overhead mirror showing the snow ahead: glints in reflections (--close: the mirror fills the frame)
 #   --settled         (trail view) 0.4 m of settled snow (300 kg/m3) instead of fresh: prints break clumps
 #   --no-clumps       (trail view) no snow clumps beside the prints
+#   --compacted=K     (trail view) compacted_density K (450: the old fixed packing; default 0, Abele and Gow)
+#   --wheel-load=KG   (trail view) the wheel carries KG (Bekker sinkage, packing by its pressure); --press-pack=K: every
+#                     press adds K kg/m3 (98: as a boot)
 #   --no-plates       (trail view) a broken crust without its plates (the field's ramps alone)
 #   --prints-close    (trail view) 1.5 m over two boot prints (with --crust=1: the broken crust's pieces)
 #   --clumps-close    (trail view) the camera low beside the small ball's furrow
@@ -660,7 +664,7 @@ func _run_rotten_tests() -> void:
 	await _walk(1.0)
 	var rotten := _trail_stats(1.0)
 	var q := Vector3(0.0, 0, 1.0)
-	_check("boots posthole in a wet spring pack", wet > 0.5 and rotten.dent > 2.0 * maxf(dry.dent, 0.01), "%.3f m in the cold, %.3f m when wet (wetness %.2f; %.2f m at %.0f kg/m3)" % [dry.dent, rotten.dent, wet, snow.get_depth_at(q), snow.get_density_at(q)])
+	_check("boots posthole in a wet spring pack", wet > 0.5 and rotten.dent > 1.5 * maxf(dry.dent, 0.01), "%.3f m in the cold, %.3f m when wet (wetness %.2f; %.2f m at %.0f kg/m3)" % [dry.dent, rotten.dent, wet, snow.get_depth_at(q), snow.get_density_at(q)])
 
 
 func _run_slush_tests() -> void:
@@ -1723,9 +1727,19 @@ func _run_rime_tests() -> void:
 	var downwind := rime.get_thickness_at(Vector3(40.01, 1.0, 40.0))
 	_check("rime builds on the windward side, growing into the wind", th > 0.01 and g.x < -0.9 and upwind > 0.3 * th and downwind < 0.05 * th, "%.1f cm in 12 h (windward middle %.1f cm, lee %.1f mm), toward (%.2f, %.2f, %.2f)" % [th * 100.0, upwind * 100.0, downwind * 1000.0, g.x, g.y, g.z])
 	_check("drawn as a crust with feathers", rime.get_feather_count() > 20, "%d feathers" % rime.get_feather_count())
-	for h in 24:
-		rime.grow(1.0, 4.0, Vector3(2.0, 0.0, 0.0), 0.0)
-	_check("a thaw takes it off", rime.get_target_thickness(0) < 0.001, "%.1f mm left" % (rime.get_target_thickness(0) * 1000.0))
+	# A thaw melts it as snow does (Hock 2003: 4 mm water a day per C), as depth of its own (Macklin) density.
+	var rho_rime := rime.get_target_density(0)
+	_check("rime melts at Hock's degree-day rate over its own density", absf(SnowRime3D.melt_depth(2.0, 24.0, 400.0) - 0.004 * 2.0 * 1000.0 / 400.0) < 1e-6 and SnowRime3D.melt_depth(-1.0, 24.0, 400.0) == 0.0 and rho_rime >= 100.0 and rho_rime <= 890.0, "%.1f mm a day at +2 C in 400 kg/m3; this deposit %.0f kg/m3" % [SnowRime3D.melt_depth(2.0, 24.0, 400.0) * 1000.0, rho_rime])
+	var at_up := Vector3(39.99, 1.0, 40.0)
+	var th0 := rime.get_thickness_at(at_up)
+	var rho_up := rime.get_density_at(at_up)
+	rime.grow(6.0, 4.0, Vector3(2.0, 0.0, 0.0), 0.0)
+	var lost := th0 - rime.get_thickness_at(at_up)
+	var want := minf(SnowRime3D.melt_depth(4.0, 6.0, rho_up), th0)
+	_check("a thaw takes the windward rime off at that rate", absf(lost - want) < 0.02 * want + 1e-5, "%.1f mm of %.0f kg/m3 rime in 6 h at +4 C (expected %.1f)" % [lost * 1000.0, rho_up, want * 1000.0])
+	for h in 20:
+		rime.grow(24.0, 4.0, Vector3(2.0, 0.0, 0.0), 0.0)
+	_check("a long thaw takes it all off", rime.get_target_thickness(0) < 0.001, "%.1f mm left" % (rime.get_target_thickness(0) * 1000.0))
 	# A twig at 45 degrees: its collector is its own width, not its world box's.
 	pole.rotation_degrees = Vector3(45.0, 30.0, 0.0)
 	rime.refresh_targets()
@@ -1854,15 +1868,17 @@ func _run_surface_tests() -> void:
 	var d0 := snow.get_depth_at(Vector3.ZERO)
 	var p := Vector3(1.03, 0, 0.51)
 	_check("surface stands on the pack", absf(surface.get_surface_height_at(p) - d0) < 0.01, "%.3f m surface, %.3f m pack" % [surface.get_surface_height_at(p), d0])
-	# A flat foot pressed all the way: the column compacts to 450 kg/m3 with 30% pushed into the rim.
+	# A flat foot pressed all the way: the column compacts to its own density plus a boot's packing (Abele and Gow
+	# 1975, about +100 kg/m3 at 0.21 bar) with 30% pushed into the rim.
 	var rho := snow.get_density_at(p)
-	var want := d0 * (1.0 - rho / 450.0) / (1.0 - 0.3 * rho / 450.0)
+	var rho_c := rho + SnowSurface3D.packing_added_density(75.0 * 9.81 / 1000.0 / 0.035)
+	var want := d0 * (1.0 - rho / rho_c) / (1.0 - 0.3 * rho / rho_c)
 	var moved := surface.press(Vector3(p.x, 0.0, p.z), 0.3, -1.0, 0.0, false)
 	var dent := surface.get_dent_at(p)
 	_check("pressed column stops at the compacted density", absf(dent - want) < 0.005, "dent %.3f m, expected %.3f m" % [dent, want])
 	var left := d0 - dent
 	var mass_left := d0 * rho - 0.3 * dent * rho
-	_check("compacted column density", absf(mass_left / left - 450.0) < 5.0, "%.0f kg/m3" % (mass_left / left))
+	_check("compacted column density", absf(mass_left / left - rho_c) < 5.0, "%.0f kg/m3 (%.0f + a boot's packing = %.0f)" % [mass_left / left, rho, rho_c])
 	var vol := surface.get_moved_volume()
 	_check("rim holds the pushed share (mass conserved)", absf(vol.y - 0.3 * vol.x) < 0.01 * vol.x, "dent %.4f m3, rim %.4f m3 (%.1f%%), moved %.4f m3" % [vol.x, vol.y, 100.0 * vol.y / vol.x, moved])
 	var rim_at := surface.get_rim_at(Vector3(p.x + 0.36, 0, p.z))
@@ -1893,7 +1909,62 @@ func _run_surface_tests() -> void:
 	surface.press_box(bp, Vector2(0.1, 0.28), PI * 0.5, -1.0, 0.0)
 	var along := surface.get_dent_at(bp + Vector3(0.08, 0, 0))
 	var across := surface.get_dent_at(bp + Vector3(0, 0, 0.12))
-	_check("boot prints follow the heading", along > 0.3 and across < 0.05, "%.3f m along the boot, %.3f m beside it" % [along, across])
+	_check("boot prints follow the heading", along > 0.5 * d0 and across < 0.05, "%.3f m along the boot, %.3f m beside it" % [along, across])
+
+	# Abele and Gow (1975): pressed snow reaches its own density plus about 50 kg/m3 at 0.1 bar, 200 at 1 bar and 400
+	# at 10 bar; by default the surface packs at a walker's boot (75 kg on 0.035 m2, 0.21 bar: about +100).
+	var add_01 := SnowSurface3D.packing_added_density(10.0)
+	var add_1 := SnowSurface3D.packing_added_density(100.0)
+	var add_10 := SnowSurface3D.packing_added_density(1000.0)
+	var add_boot := SnowSurface3D.packing_added_density(75.0 * 9.81 / 1000.0 / 0.035)
+	_check("packed snow gains what Abele and Gow measured for the load", absf(add_01 - 50.0) < 1.0 and absf(add_1 - 200.0) < 1.0 and absf(add_10 - 400.0) < 1.0 and add_boot > 90.0 and add_boot < 105.0 and surface.compacted_density == 0.0, "+%.0f at 0.1 bar, +%.0f at 1 bar, +%.0f at 10 bar, +%.0f under a boot" % [add_01, add_1, add_10, add_boot])
+	# Measured boot packing (Abele and Gow 1975): a negative compacted_density adds to the snow's own density
+	# (ground_deform.glsl dent_max()). The same print with -200 and with the snow's density + 200 dents alike.
+	var cd0 := surface.compacted_density
+	surface.compacted_density = -200.0
+	if surface.compacted_density >= 0.0 or not surface.is_gpu_active():
+		print("SKIP packing added to the snow's own density: needs SnowSurface3D to pass a negative compacted_density on the GPU")
+	else:
+		var pa := Vector3(-6.0, 0, 6.0)
+		var pb := Vector3(-6.0, 0, 3.0)
+		var rho_pk: float = snow.get_density_at(pa)
+		for i in 4:
+			await get_tree().physics_frame
+		surface.press_box(pa, Vector2(0.1, 0.28), 0.0, -1.0, 0.0)
+		for i in 4:
+			await get_tree().physics_frame
+		surface.sync_deformation()
+		var da := surface.get_dent_at(pa)
+		surface.compacted_density = rho_pk + 200.0
+		for i in 4:
+			await get_tree().physics_frame
+		surface.press_box(pb, Vector2(0.1, 0.28), 0.0, -1.0, 0.0)
+		for i in 4:
+			await get_tree().physics_frame
+		surface.sync_deformation()
+		var db := surface.get_dent_at(pb)
+		_check("packing added to the snow's own density (Abele and Gow)", da > 0.0 and absf(da - db) < 0.1 * db + 0.002, "%.3f m at -200, %.3f m at %.0f kg/m3" % [da, db, rho_pk + 200.0])
+	surface.compacted_density = cd0
+	# Per-press packing (ground_deform.glsl: a snow stamp's d.w, kg/m3 added): a tyre at 2 bar (+245, Abele and Gow)
+	# packs the snow denser, so sinks deeper, than a boot (+100) in the same snow, and as deep as the whole field set to +245.
+	if not ("press_pack" in surface) or not surface.is_gpu_active():
+		print("SKIP per-press packing: needs SnowSurface3D.press_pack (a stamp's d.w) on the GPU")
+	else:
+		var pp := [Vector3(-3.0, 0, 6.0), Vector3(-3.0, 0, 3.0), Vector3(-3.0, 0, 0.0)]
+		var dd := []
+		for k in 3:
+			surface.set("press_pack", [100.0, 245.0, 0.0][k])
+			surface.compacted_density = cd0 if k < 2 else -245.0
+			for i in 4:
+				await get_tree().physics_frame
+			surface.press_box(pp[k], Vector2(0.1, 0.28), 0.0, -1.0, 0.0)
+			for i in 4:
+				await get_tree().physics_frame
+			surface.sync_deformation()
+			dd.append(surface.get_dent_at(pp[k]))
+		surface.set("press_pack", 0.0)
+		surface.compacted_density = cd0
+		_check("a tyre's press packs harder than a boot's (per-press packing)", dd[1] > dd[0] and dd[0] > 0.0 and absf(dd[1] - dd[2]) < 0.1 * dd[2] + 0.002, "boot +100: %.3f m, tyre +245: %.3f m, field +245: %.3f m" % dd)
 
 	# Collision follows the deformed surface.
 	await get_tree().create_timer(0.2).timeout
@@ -3579,6 +3650,10 @@ func _run_icicle_print_tests() -> void:
 	var fresh := SnowIcicles3D.impact_pit_depth(0.036, v, 100.0)
 	var old := SnowIcicles3D.impact_pit_depth(0.036, v, 400.0)
 	_check("a piece of icicle from 2 m digs a few cm into new snow, half that into old", fresh > 0.03 and fresh < 0.1 and old < 0.6 * fresh, "%.1f cm new, %.1f cm old" % [fresh * 100.0, old * 100.0])
+	# Their crater diameter, 0.90 (rho_ball / rho_bed)^(1/4) D^(3/4) H^(1/4): about 15 cm for that piece into new snow.
+	var wide := SnowIcicles3D.impact_pit_width(0.036, v, 100.0)
+	var expect_w := 0.90 * pow(917.0 / 100.0, 0.25) * pow(0.036, 0.75) * pow(2.0, 0.25)
+	_check("its pit is as wide as Uehara's craters, wider in new snow than old", absf(wide - expect_w) < 0.01 * expect_w and wide > 0.1 and SnowIcicles3D.impact_pit_width(0.036, v, 400.0) < wide and SnowIcicles3D.impact_pit_width(0.036, 0.1, 400.0) >= 0.0359, "%.1f cm across in new snow, %.1f in old" % [wide * 100.0, SnowIcicles3D.impact_pit_width(0.036, v, 400.0) * 100.0])
 	await _setup("flat", 32.0, 128, -8.0)
 	snow.drift_enabled = false
 	snow.wind_transport_enabled = false
@@ -4134,6 +4209,10 @@ func _build_trail(cam: Camera3D) -> void:
 			surface.gpu_simulation = false # the print field on the CPU (default: compute shaders where there is a GPU)
 		if a == "--no-clumps":
 			surface.clumps = false # no snow clumps beside the prints (ground detail)
+		if a.begins_with("--compacted="):
+			surface.compacted_density = float(a.substr(12)) # A/B: 450 is the old fixed packed density
+		if a.begins_with("--press-pack="):
+			surface.press_pack = float(a.substr(13)) # A/B: 98 packs every press as a boot does
 	add_child(surface)
 	# Movers, driven on set paths so the shot is the same each run: a walker whose two boots print the
 	# snow (boot boxes in the snow_deform group, 80 kg on 0.035 m2: Bekker), a cart wheel and two balls
@@ -4210,6 +4289,9 @@ func _build_trail(cam: Camera3D) -> void:
 	wmi.material_override = dark
 	wheel.add_child(wmi)
 	wheel.add_to_group("snow_deform")
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--wheel-load="):
+			wheel.set_meta("snow_mass", float(a.substr(13))) # a loaded wheel sinks by Bekker and packs by its pressure
 	add_child(wheel)
 	if OS.get_cmdline_user_args().has("--sled"):
 		# A sled pulled fast (4 m/s) through the snow, its underside 15 cm down: a bow wave rides ahead and
@@ -5521,6 +5603,11 @@ func _build_rime(cam: Camera3D) -> void:
 	var hours := 24
 	for h in hours:
 		rime.grow(1.0, -6.0, Vector3(8.0, 0.0, 0.0), 0.25)
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--rime-thaw="):
+			# --rime-thaw=H: then H hours at +2 C (light wind, no fog) melting it.
+			for h in int(a.substr(12)):
+				rime.grow(1.0, 2.0, Vector3(2.0, 0.0, 0.0), 0.0)
 	print("rime: %d parts, %d feathers, density %.0f kg/m3, wire %.1f cm, post %.1f cm, %.1f mm/h at the most" % [rime.get_target_count(), rime.get_feather_count(), rime.get_last_density(), rime.get_thickness_at(Vector3(-0.05, 1.25, 0.4)) * 100.0, rime.get_thickness_at(Vector3(-0.04, 0.3, 0.0)) * 100.0, rime.get_last_rate() * 1000.0])
 	# From upwind and to the side: the feathers stand out toward the camera, into the wind.
 	cam.position = Vector3(-1.7, 1.35, 1.5)

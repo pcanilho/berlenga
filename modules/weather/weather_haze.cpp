@@ -826,7 +826,7 @@ void WeatherMap3D::_apply_valley_fog(bool p_active) {
 uniform sampler2D fog_map : filter_linear, repeat_disable;
 uniform vec4 map_rect;
 uniform float density;
-uniform vec3 ms_light;
+uniform float ms_gain = 1.0;
 void fog() {
 	vec2 uv = (WORLD_POSITION.xz - map_rect.xy) / map_rect.zw;
 	vec2 e = min(uv, 1.0 - uv);
@@ -834,11 +834,10 @@ void fog() {
 	float top = t.r;
 	float d = density * smoothstep(0.5, 4.0, t.g) * (1.0 - smoothstep(top - 6.0, top + 1.0, WORLD_POSITION.y)) * smoothstep(0.0, 0.05, min(e.x, e.y));
 	DENSITY = d;
-	ALBEDO = vec3(1.0);
 	// Light scattered many times inside the fog (optical depths of several): the froxels light single scattering only,
-	// so the rest comes in as emission, the sky's and sun's light spread evenly (Wrenninge 2015's octaves, summed).
-	// The froxel pass multiplies EMISSION by DENSITY itself.
-	EMISSION = ms_light;
+	// so the further octaves (Wrenninge 2015) come in as a gain on the albedo over the froxel's own light (sun through
+	// its shadows, sky, GI). A fixed emission here outshone a dawn scene several times over.
+	ALBEDO = vec3(1.0 + ms_gain);
 }
 )");
 			valley_fog_material.instantiate();
@@ -854,11 +853,7 @@ void fog() {
 	valley_fog_material->set_shader_parameter("fog_map", valley_fog_texture);
 	valley_fog_material->set_shader_parameter("map_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y));
 	valley_fog_material->set_shader_parameter("density", valley_fog_density);
-	{
-		const float sun = sun_known ? MAX(cur_sun_sine, 0.0f) * (1.0f - 0.8f * cur_cloud_cover) : 0.3f;
-		const float ms = valley_fog_multiple_scatter * (0.2f + 1.5f * sun);
-		valley_fog_material->set_shader_parameter("ms_light", Vector3(ms, ms, ms * 1.04f));
-	}
+	valley_fog_material->set_shader_parameter("ms_gain", valley_fog_multiple_scatter * VALLEY_FOG_MS_OCTAVES);
 	const float lo = valley_fog_span.x - 5.0f;
 	const float hi = valley_fog_span.y + 5.0f;
 	valley_fog_volume->set_size(Vector3(r.size.x, MAX(hi - lo, 1.0f), r.size.y));
@@ -899,6 +894,19 @@ float WeatherMap3D::get_valley_fog_top_at(Vector3 p_position) const {
 float WeatherMap3D::aerosol_extinction(float p_dry_visibility_km, float p_humidity) {
 	const float rh = CLAMP(p_humidity, 0.0f, 0.98f);
 	return 3.912f / (MAX(p_dry_visibility_km, 0.05f) * 1000.0f) * Math::pow(1.0f - rh, -0.35f);
+}
+
+float WeatherMap3D::get_aerosol_transmittance(Vector3 p_position, Vector3 p_to_sun) const {
+	if (!aerosol_haze) {
+		return 1.0f;
+	}
+	// Its extinction at the ground (the fires' smoke and the dust have their own, get_smoke_transmittance()), the
+	// column above the point, and Chapman's air mass for a thin exponential layer (the sky shader's atmo_aerosol_tau).
+	const float sigma = aerosol_extinction(haze_visibility, cur_air_humidity);
+	const float h = MAX(haze_height, 10.0f);
+	const float mu = MAX(p_to_sun.normalized().y, 0.0f);
+	const float air_mass = 1.0f / Math::sqrt(mu * mu + 2.0f * h / (Math::PI * 6360e3f));
+	return Math::exp(-sigma * h * Math::exp(-MAX(p_position.y, 0.0f) / h) * air_mass);
 }
 
 void WeatherMap3D::_update_aerosol() {

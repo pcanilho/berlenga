@@ -66,6 +66,7 @@ public:
 	static Rect2i apply_dab(const Ref<Image> &p_image, int p_channel, Operation p_operation, const Vector2 &p_center, float p_radius, float p_strength, float p_value);
 
 private:
+	static WorldMaskPaintPlugin *singleton;
 	Node3D *node = nullptr;
 	Vector<Slot> slots;
 	HBoxContainer *toolbar = nullptr;
@@ -98,8 +99,8 @@ private:
 	void _update_overlay(const Rect2i &p_rect);
 	void _clear_overlay();
 	void _fill();
-	bool _ground_hit(Camera3D *p_camera, const Vector2 &p_screen, Vector3 &r_hit) const;
-	float _ground_height(const Vector3 &p_position) const;
+	bool _ground_hit(Camera3D *p_camera, const Vector2 &p_screen, Vector3 &r_hit) const { return ground_hit(node, p_camera, p_screen, r_hit); }
+	float _ground_height(const Vector3 &p_position) const { return ground_height(node, p_position); }
 	void _dab(const Vector3 &p_world, Operation p_operation, bool p_inverse);
 	bool _live_slot() const;
 	void _live_store(bool p_now);
@@ -114,6 +115,12 @@ protected:
 	void _undo_blit(Object *p_node, const StringName &p_property, const Ref<Image> &p_part, const Vector2i &p_at);
 
 public:
+	// The ground under p_position: the highest generated terrain in the edited scene, else the first collider below,
+	// else p_near's height. Shared with the other world tools (Place Setup's drop).
+	static float ground_height(Node3D *p_near, const Vector3 &p_position);
+	// Where the view ray under p_screen meets that ground.
+	static bool ground_hit(Node3D *p_near, Camera3D *p_camera, const Vector2 &p_screen, Vector3 &r_hit);
+
 	virtual String get_plugin_name() const override { return "WorldMaskPaint"; }
 	virtual bool handles(Object *p_object) const override;
 	virtual void edit(Object *p_object) override;
@@ -121,7 +128,21 @@ public:
 	virtual EditorPlugin::AfterGUIInput forward_3d_gui_input(Camera3D *p_camera, const Ref<InputEvent> &p_event) override;
 	virtual void save_external_data() override;
 
+	// The painter, for the other views that paint through it (the World Map panel).
+	static WorldMaskPaintPlugin *get_singleton() { return singleton; }
+	// Paint Mask is on with a map open.
+	bool is_painting() const;
+	// One input event of a stroke, with the ground point under the cursor (p_has_hit false off the ground): the 3D
+	// view and the World Map both paint through it, so keys, undo and live stores are the same. True when used.
+	bool paint_event(const Ref<InputEvent> &p_event, bool p_has_hit, const Vector3 &p_hit);
+	// The map being painted, as the 3D view's overlay shows it, and its world rect (x, z).
+	Ref<Texture2D> get_overlay_texture() const { return overlay_texture; }
+	Rect2 get_paint_rect() const { return rect; }
+	float get_brush_radius() const;
+	Node3D *get_painted_node() const { return node; }
+
 	WorldMaskPaintPlugin();
+	~WorldMaskPaintPlugin();
 };
 
 VARIANT_ENUM_CAST(WorldMaskPaintPlugin::Operation);

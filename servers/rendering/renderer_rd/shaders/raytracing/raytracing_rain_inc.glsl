@@ -8,11 +8,12 @@
 // v = 9.65 - 10.3 exp(-0.6 D) m/s, so the drops reaching a square metre each second between sizes
 // D1 and D2 are the integral of N(D) v(D), in closed form below (about 3,000 above 0.5 mm at 10 mm/h).
 //
-// The rings: each impact sends out a gravity-capillary wave packet (Le Mehaute 1988, JFM 197). Its
-// waves sit near the dispersion minimum of water, wavelength about 1.7 cm and speed about 0.23 m/s,
-// so the rings grow at that speed whatever the drop; bigger drops make taller, longer-lived rings with
-// longer waves. The packet spreads as it travels (dispersion) and its height falls with the square
-// root of its radius (energy spread round a growing circle) and with viscous damping.
+// The rings, as measured: Craeye, Sobieski, Bliven and Guissard (1999, IEEE J. Oceanic Eng. 24(3)) imaged the rings of
+// 2.2 and 2.8 mm drops at terminal speed on still water. Both sizes ring at the same wavenumber, 0.2 /mm (wavelength
+// 3.1 cm); 0.8 s after impact the crest group is 11 to 13 cm out (0.15 m/s, the group speed), about 6 cm wide, and
+// 0.1 mm high for 2.8 mm drops, 0.05 mm for 2.2 mm (the height goes as the drop's momentum to the 1.15th power, their
+// two sizes' ratio). The ring's shape between its birth (the crown and stalk collapse, about 0.1 s after impact) and
+// 1.75 s, where it is drawn out, is derived from linear theory with these measurements: see rain_ring_slope().
 //
 // Drawn as Lagarde's (2013, Remember Me) ring layers: a jittered grid per drop-size class where each
 // cell runs one ring at a time, period its life, at a random phase. The rate sets how many cells are
@@ -47,24 +48,65 @@ float rain_impact_flux(float p_rate, float p_d1, float p_d2) {
 	return max(8000.0 * f, 0.0) * clamp(p_rate / 0.01, 0.0, 1.0);
 }
 
-// The slope (dh/dx, dh/dz) of one ring p_age seconds old at offset p_d from its impact.
-vec2 rain_ring_slope(vec2 p_d, float p_age, float p_life, float p_wavelength, float p_slope) {
+// The slope (dh/dx, dh/dz) of one ring p_age seconds old at offset p_d from its impact; p_slope its crest's slope at
+// 0.8 s (Craeye et al. 1999's time) at their wavenumber 0.2 /mm, so its height there is p_slope / 200 m. Ripples finer
+// than p_footprint (m) fade out.
+//
+// The shape is linear theory's: the Cauchy-Poisson problem on deep water with surface tension (Lamb 1932, 255; for a
+// drop, Le Mehaute 1988, JFM 197), omega^2 = g k + (sigma / rho) k^3, from a sunk crater, a Gaussian 5 mm in radius at
+// rest. The exact integral eta = int k F(k) cos(omega t) J0(k r) exp(-2 nu k^2 t) dk with that crater gives Craeye's
+// measured ring: wavenumber 0.2 /mm and width 6 cm at 0.8 s (4 mm gives 0.25 /mm, 6 mm 0.18). The crest group rides
+// the minimum group speed (0.178 m/s at k 144 /m), which is why every drop size rings at the same wavenumber; ahead of
+// it run the short capillary ripples, faster the shorter they are, so the train gains crests as it spreads (Le
+// Mehaute: "the number of rings increases with time and distance"). Its height is anchored to the measured 0.1 mm at
+// 0.8 s; the energy that gives is 0.9% of a 2.8 mm drop's (Craeye measured about 2%).
+// Evaluated in closed form within 10% of the integral (rms, 0.2 to 1.6 s): an Airy function at the minimum group
+// speed (the uniform caustic; Ai fitted by a polynomial on [-2.5, 2.5]) blending into stationary phase on the
+// capillary branch, whose wavenumber solves c_g(k) = r / t by Newton's method. Viscosity takes 2 nu k^2 (Lamb 348).
+vec2 rain_ring_slope(vec2 p_d, float p_age, float p_life, float p_slope, float p_footprint) {
+	const float KS = 144.386; // the wavenumber of minimum group speed (/m)
+	const float WS = 40.442; // its frequency (rad/s)
+	const float CGM = 0.177576; // the minimum group speed (m/s)
+	const float TS = 7.28e-5; // sigma / rho (m^3/s^2), water at 20 C
+	const float NU = 1.0e-6; // kinematic viscosity (m^2/s)
 	float r = length(p_d);
-	float front = 0.004 + 0.23 * p_age;
-	float sig = p_wavelength * (0.7 + 1.3 * p_age / p_life);
-	float x = r - front;
-	if (abs(x) > 3.0 * sig) {
-		return vec2(0.0);
+	float t = max(p_age, 0.02);
+	float L = pow(2.70005e-6 * t, 1.0 / 3.0); // the caustic's width: (t / 2 d3omega/dk3)^(1/3) at KS (m)
+	float z = (r - CGM * t) / L;
+	if (z < -2.5 || r > 0.42 * t + 0.01 || r > 0.46) {
+		return vec2(0.0); // behind the caustic (Ai decays) or past the fastest ripple the crater makes (exp < 1e-4)
 	}
-	float k = 6.2831853 / p_wavelength;
-	float u = 1.0 - p_age / p_life;
-	float g = u * u * sqrt(0.02 / (0.02 + 0.23 * p_age));
-	float s = p_slope * g * (-sin(k * x) - 2.0 * x / (k * sig * sig) * cos(k * x)) * exp(-x * x / (sig * sig));
-	return s * p_d / max(r, 1e-4);
+	float h = p_slope * (1.0 / 200.0) * smoothstep(0.0, 0.1, p_age) * (1.0 - smoothstep(0.7, 1.0, p_age / p_life)) * smoothstep(0.003, 0.008, r) * (1.0 - smoothstep(0.38, 0.46, r));
+	float b = smoothstep(0.0, 2.0, z);
+	float d = 0.0;
+	if (b < 1.0) {
+		float zp = min(z, 2.5);
+		float ai = 0.354995 + zp * (0.259747 + zp * (0.000301007 + zp * (-0.0613815 + zp * (-0.0220143 + zp * (0.00141119 + zp * (0.00220988 + zp * (0.000178149 + zp * -5.54858e-05)))))));
+		float aid = 0.259747 + zp * (0.000602014 + zp * (-0.184145 + zp * (-0.0880572 + zp * (0.00705595 + zp * (0.0132593 + zp * (0.00124704 + zp * -0.000443886))))));
+		float th = KS * r - WS * t - 0.7853982;
+		float aa = 0.0121449 / (L * sqrt(r)) * exp(-2.0 * NU * KS * KS * t);
+		d += (1.0 - b) * aa * (aid / L * cos(th) - KS * ai * sin(th));
+	}
+	if (b > 0.0) {
+		float u = max(r / t, CGM * 1.0001);
+		float k = max(u * u / (2.25 * TS), 1.3 * KS);
+		for (int i = 0; i < 3; i++) {
+			float wi = sqrt(9.81 * k + TS * k * k * k);
+			float cgi = (9.81 + 3.0 * TS * k * k) / (2.0 * wi);
+			k = max(k - (cgi - u) / max(3.0 * TS * k / wi - cgi * cgi / wi, 1e-9), 1.02 * KS);
+		}
+		float w = sqrt(9.81 * k + TS * k * k * k);
+		float cg = (9.81 + 3.0 * TS * k * k) / (2.0 * w);
+		float w2 = max(3.0 * TS * k / w - cg * cg / w, 1e-9);
+		float ac = 4.59333e-4 * sqrt(k / (r * t * w2)) * exp(-k * k * (6.25e-6 + 2.0 * NU * t));
+		float wl = 6.2831853 / k;
+		d -= b * ac * k * sin(k * r - w * t - 1.5707963) * (1.0 - smoothstep(0.3 * wl, wl, p_footprint));
+	}
+	return h * d * p_d / max(r, 1e-4);
 }
 
 // One size class: cells p_cell wide, rings living p_life seconds, p_live of the cells live per period.
-vec2 rain_ring_layer(vec2 p_xz, float p_time, float p_cell, float p_life, float p_wavelength, float p_slope, float p_live, uint p_seed) {
+vec2 rain_ring_layer(vec2 p_xz, float p_time, float p_cell, float p_life, float p_slope, float p_live, float p_footprint, uint p_seed) {
 	vec2 g = p_xz / p_cell;
 	ivec2 c0 = ivec2(floor(g));
 	vec2 acc = vec2(0.0);
@@ -81,38 +123,44 @@ vec2 rain_ring_layer(vec2 p_xz, float p_time, float p_cell, float p_life, float 
 			// The impact inside the middle 70% of its cell, so a ring never reaches past the 3 x 3 block.
 			vec2 centre = (vec2(c) + 0.15 + 0.7 * vec2(rain_ring_rand(h2 + 1u), rain_ring_rand(h2 + 2u))) * p_cell;
 			float age = (u - period) * p_life;
-			acc += rain_ring_slope(p_xz - centre, age, p_life, p_wavelength, p_slope * (0.6 + 0.8 * rain_ring_rand(h2 + 3u)));
+			acc += rain_ring_slope(p_xz - centre, age, p_life, p_slope * (0.6 + 0.8 * rain_ring_rand(h2 + 3u)), p_footprint);
 		}
 	}
 	return acc;
 }
 
 // Rings from rain at p_rate mm/h (liquid) at world p_xz and time p_time (s): (dh/dx, dh/dz, the slope
-// variance left to the roughness). Three classes: drops 0.5 to 1 mm, 1 to 2 mm and above 2 mm. Each
-// class's cell is (front + three packet widths at the end of its life) / 1.15, so its rings stay in
-// the 3 x 3 cells around the point; its variance constant is the ring's integral of slope squared over
-// area and life (numerically, at unit peak slope), times the mean square of the 0.6 to 1.4 size spread.
+// variance left to the roughness). Five classes of drop, 0.5-1, 1-2, 2-3, 3-4 and 4-8 mm, each at its mean
+// Marshall-Palmer size at 10 mm/h (0.73, 1.34, 2.32, 3.31 and 4.40 mm). Crest slope k h at 0.8 s: h from Craeye's
+// 0.1 mm at 2.8 mm by momentum (D^3 v)^1.15 (their two sizes' ratio; Le Mehaute's theory has the first power, within
+// 20% here): 0.0003, 0.0048, 0.047, 0.19 and 0.56 mm. The large drops are few (at 10 mm/h about 12 3-4 mm impacts and 1
+// 4-8 mm impact per square metre each second, against 130 of 2-3 mm) but their rings are 4 to 12 times taller than
+// the 2-3 mm drops': they are the rings one sees on a pond in rain, so they keep their own classes rather than
+// vanish into a mean size. The 0.5-1 mm rings (under a micrometre) are left to the roughness only. The cell (0.41 m)
+// holds the whole train, which is faded out from 0.38 to 0.46 m, inside the 3 x 3 cells around the point (1.15 cells
+// from any impact); the variance constant is the ring's integral of slope squared over area and life (numerically,
+// at unit crest slope), times the mean square of the 0.6 to 1.4 size spread.
 vec3 rain_ripples(vec2 p_xz, float p_time, float p_rate, float p_footprint) {
 	if (p_rate < 0.01) {
 		return vec3(0.0);
 	}
 	vec3 r = vec3(0.0);
-	for (int i = 0; i < 3; i++) {
-		float d1 = i == 0 ? 0.5 : (i == 1 ? 1.0 : 2.0);
-		float d2 = i == 0 ? 1.0 : (i == 1 ? 2.0 : 8.0);
-		float life = i == 0 ? 0.45 : (i == 1 ? 0.7 : 1.0);
-		float wl = i == 0 ? 0.012 : (i == 1 ? 0.016 : 0.022);
-		float s0 = i == 0 ? 0.10 : (i == 1 ? 0.18 : 0.28);
-		float cell = i == 0 ? 0.16 : (i == 1 ? 0.23 : 0.32);
-		float kappa = i == 0 ? 4.35e-5 : (i == 1 ? 1.02e-4 : 2.21e-4);
+	for (int i = 0; i < 5; i++) {
+		float d1 = i == 0 ? 0.5 : (i == 1 ? 1.0 : (i == 2 ? 2.0 : (i == 3 ? 3.0 : 4.0)));
+		float d2 = i == 0 ? 1.0 : (i == 1 ? 2.0 : (i == 2 ? 3.0 : (i == 3 ? 4.0 : 8.0)));
+		const float life = 1.75;
+		const float wl = 0.0314;
+		float s0 = i == 0 ? 6.3e-5 : (i == 1 ? 9.7e-4 : (i == 2 ? 0.0095 : (i == 3 ? 0.0385 : 0.112)));
+		const float cell = 0.41;
+		const float kappa = 0.0425;
 		float flux = rain_impact_flux(p_rate, d1, d2);
 		float n = flux * cell * cell * life; // impacts per cell and period
 		float variance = flux * s0 * s0 * kappa * 1.0533;
-		float shown = 1.0 - smoothstep(0.3 * wl, wl, p_footprint);
+		float shown = i == 0 ? 0.0 : 1.0 - smoothstep(0.3 * wl, wl, p_footprint);
 		float live = min(n, 1.0);
 		r.z += variance * ((1.0 - shown) + shown * max(n - 1.0, 0.0) / max(n, 1e-6));
 		if (shown > 0.01 && live > 1e-4) {
-			r.xy += shown * rain_ring_layer(p_xz, p_time, cell, life, wl, s0, live, uint(i + 1) * 2654435761u);
+			r.xy += shown * rain_ring_layer(p_xz, p_time, cell, life, s0, live, p_footprint, uint(i + 1) * 2654435761u);
 		}
 	}
 	return r;
@@ -147,6 +195,21 @@ vec2 water_impact_ripple(vec2 p_xz, vec4 p_impact, float p_footprint) {
 	float shown = 1.0 - smoothstep(0.3 * wl, wl, p_footprint);
 	float s = 0.3 * p_impact.w * shown * g * (-sin(k * x) - 2.0 * x / (k * sig * sig) * cos(k * x)) * exp(-x * x / (sig * sig));
 	return s * d / max(r, 1e-4);
+}
+
+// Wet darkening (Lekner and Dorf 1988, Appl. Opt. 27, 1278): light the wet surface scatters back meets the water's
+// surface from below, and a share p of it is reflected back down to be absorbed again. For a dry albedo a, the wet one
+// is a (1 - p) / (1 - p a) (their eq. 1; the film's own front reflection is the BRDF's specular). p = 0.475 for water
+// (their eq. 9, isotropic light, n 1.333). Dark materials darken more in proportion: 0.6 goes to 0.44, 0.2 to 0.12.
+// It matches Angstrom's (1925) measured dry and wet sand (0.182 to 0.091; this gives 0.105) and black mould (0.141
+// to 0.084; 0.079). The share of the surface the water wets: porosity from 0.5 up wets through; below, a waxy or
+// hydrophobic face beads instead (not measured: a mapping, docs/ideas/param-audit-valence.md).
+vec3 rain_wet_albedo(vec3 p_albedo) {
+	return p_albedo * 0.525 / (1.0 - 0.475 * p_albedo);
+}
+
+float rain_wet_share(float p_porosity, float p_metallic) {
+	return (1.0 - p_metallic) * smoothstep(0.0, 0.5, p_porosity);
 }
 
 // A roughness that also carries p_variance of unresolved slope (Beckmann alpha^2 = 2 sigma^2, added to
@@ -300,11 +363,17 @@ float rain_surface_wetness(float p_wet, float p_running, vec3 p_normal, vec4 p_r
 
 // Water standing on a built surface (docs/ideas/engine-gaps-from-game.md, B; Lagarde 2012, "Water drop 2a", accumulated
 // water): the weather's pooled water (WeatherMap3D's puddle, mm above what the surface film holds, filled by the rain
-// and emptied by drainage and evaporation) stands on faces level enough to hold it. Paving laid to a 2 % fall still
-// ponds in its hollows, so the hold eases from 20 degrees of slope to 8. Returns the water's depth over the face's
+// and emptied by drainage and evaporation) stands on a face up to what its hollows hold: the depression storage of
+// paved and roof surfaces, D = 0.071 mm / sqrt(S) for a slope S (m/m), at least 0.002 (Wallingford Procedure, as
+// InfoWorks ICM and TU Delft's Hydrology 8.1 give it; WeatherMap3D::depression_storage()). 1.6 mm on the flattest
+// paving, 0.5 mm at a 2 % fall, 0.12 mm at 20 degrees; the rest runs off. Returns the water's depth over the face's
 // mean (mm); the caller's relief (heightmap, AO) decides where it lies, filling the lowest first.
 float rain_surface_puddle(vec3 p_normal, float p_puddle_mm) {
-	return max(p_puddle_mm, 0.0) * smoothstep(0.94, 0.99, p_normal.y);
+	if (p_normal.y <= 0.0) {
+		return 0.0;
+	}
+	float slope = sqrt(max(1.0 - p_normal.y * p_normal.y, 0.0)) / p_normal.y;
+	return min(max(p_puddle_mm, 0.0), 0.071 / sqrt(max(slope, 0.002)));
 }
 
 // Rain on glass (docs/ideas/rain.md, step 7.4): drops and runners on a window or a windscreen, raster and path

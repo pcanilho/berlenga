@@ -54,12 +54,16 @@ extends Node3D
 #   --temp=C          clouds views: the air temperature (below about 1 C a storm's precipitation falls as snow)
 #   --humidity=H      clouds views: the air's relative humidity at the ground (0 to 1; above 0.82 scud hangs under bases)
 #   --cam=x,y,z,tx,ty,tz  the camera at x,y,z looking at tx,ty,tz (after the view's own placement)
+#   --height-fog=d0,k,h0[,s[,a]]  an exponential height fog (Environment.fog_height_density, _falloff, fog_height, _start,
+#                     fog_aerial_perspective)
 #   --fov=D           the camera's vertical field of view (degrees), to frame a whole storm
 #   --storm=x,z,R,mm,out  clouds views: a storm (WeatherMap3D.add_storm, held), grown 15 min: its rain shafts under the
 #                     base and the shelf cloud on its gust front ahead of it (it moves with the wind, about 9 km in the 15 min); repeatable
+#   --shower=x,z[,R[,mm]]  clouds views: a passing shower (WeatherMap3D.add_shower), aged 10 min; repeatable
 #   --wind-dir=x,z    clouds views: wind_direction (default 0.6,-0.8; 0,1 blows toward the camera)
 #   --shear-aloft=S   clouds views: wind_shear_aloft (m/s per km); 5 and up gives cirrocumulus (get_cirrocumulus_share)
 #   --weather-props=name:v,...  clouds views: WeatherMap3D float properties (cloud_scale, cloud_variation, cloud_shear...)
+#   --env-props=name:v,...  clouds views: Environment float properties (volumetric_fog_ambient_inject...)
 #   --no-wave-clouds  lenticular view: WeatherMap3D.wave_clouds off (cost A/B)
 #   --no-distant-shafts  clouds views: WeatherMap3D.distant_shafts off (shafts only where the sky shows; A/B)
 #   --sun-energy=E    clouds views: the sun's light_energy (0: night, for cloud lights)
@@ -180,6 +184,8 @@ var sun_spin := 0.0
 var mirror := false
 var save_every := 0
 var spin_sun: DirectionalLight3D
+var showers_arg: Array = [] # --shower=x,z[,R]
+var height_fog := "" # --height-fog=d0,k,h0,start
 
 
 func _ready() -> void:
@@ -192,6 +198,7 @@ func _ready() -> void:
 		elif a == "--frozen": frozen = true
 		elif a.begins_with("--sun-spin="): sun_spin = float(a.substr(11))
 		elif a == "--mirror": mirror = true
+		elif a.begins_with("--height-fog="): height_fog = a.substr(13)
 		elif a.begins_with("--save-every="): save_every = int(a.substr(13))
 		elif a.begins_with("--fire="): fire_w = float(a.substr(7))
 		elif a == "--no-sky-shadow": no_sky_shadow = true
@@ -208,6 +215,7 @@ func _ready() -> void:
 			var wd := a.substr(11).split_floats(",")
 			wind_dir_arg = Vector2(wd[0], wd[1])
 		elif a.begins_with("--storm="): storms_arg.append(a.substr(8).split_floats(","))
+		elif a.begins_with("--shower="): showers_arg.append(a.substr(9).split_floats(","))
 		elif a.begins_with("--cloud-effector="): cloud_effectors_arg.append(a.substr(17).split_floats(","))
 		elif a.begins_with("--sun-energy="): sun_energy = float(a.substr(13))
 		elif a == "--no-wave-clouds": wave_clouds_off = true
@@ -1345,10 +1353,12 @@ func _build_clouds() -> void:
 		sky_mat.set_shader_parameter("atmo_cloud_shadow_steps", 0)
 	for a in OS.get_cmdline_user_args():
 		# --sky-params=name:value,...: the sky's shader parameters, for A/B checks of the cloud lighting.
+		# A vec4 as a|b|c|d (parameters the weather map sets each frame are overwritten).
 		if a.begins_with("--sky-params="):
 			for pair in a.substr(13).split(","):
 				var nv := pair.split(":")
-				sky_mat.set_shader_parameter(nv[0], float(nv[1]))
+				var vv := nv[1].split("|")
+				sky_mat.set_shader_parameter(nv[0], float(nv[1]) if vv.size() == 1 else Vector4(float(vv[0]), float(vv[1]), float(vv[2]), float(vv[3])))
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	sky.process_mode = Sky.PROCESS_MODE_REALTIME
@@ -1454,6 +1464,9 @@ func _build_clouds() -> void:
 		weather.high_cloud_cover = high_cover
 	if wind_dir_arg != Vector2.ZERO:
 		weather.wind_direction = wind_dir_arg
+	for sh in showers_arg: # x, z[, radius]: a passing shower (WeatherMap3D.add_shower), aged past its ramp
+		var sid: int = weather.add_shower(Vector2(sh[0], sh[1]), sh[2] if sh.size() > 2 else 1300.0, sh[3] if sh.size() > 3 else 12.0)
+		weather.set_storm_age(sid, 600.0)
 	for st in storms_arg: # x, z, radius, rain mm/h, outflow m/s: grown (15 min), then held
 		weather.add_storm(Vector2(st[0], st[1]), st[2], st[3], st[4], 0.0)
 	if not storms_arg.is_empty():
@@ -1496,6 +1509,11 @@ func _build_clouds() -> void:
 			for pair in a.substr(16).split(","):
 				var nv := pair.split(":")
 				weather.set(nv[0], float(nv[1]))
+		# --env-props=name:value,...: Environment properties (floats), for raster/PT checks of one term at a time.
+		if a.begins_with("--env-props="):
+			for pair in a.substr(12).split(","):
+				var nv := pair.split(":")
+				env.set(nv[0], float(nv[1]))
 	weather.transition_time = 0.0
 	weather.cloud_shadow_extent = 8192.0
 	weather.cloud_shadow_resolution = 256
@@ -1577,7 +1595,7 @@ func _build_clouds() -> void:
 		# by the air. The hand-set white light lit the near haze (the aerosol froxels, drawn over the sky) at full
 		# strength, a grey veil over every sunset sky.
 		var sc: Node = await _clock_sun(sun, 45.0, 0.0, 0.0, 6, 15, sun_up, sun_yaw)
-		print("shafts: sun from SkyClock %.2f h, altitude %.1f, light %s x %.2f" % [sc.time_of_day, sc.get_sun_altitude(), sun.light_color, sun.light_energy])
+		print("shafts: sun from SkyClock %.2f h, altitude %.1f, light %s x %.2f, exposure x %.3f" % [sc.time_of_day, sc.get_sun_altitude(), sun.light_color, sun.light_energy, sc.get_exposure_multiplier()])
 	if view == "haboob":
 		# A dry storm's outflow over loose ground (WeatherMap3D's dust layer, sand's bench docs/bench/haboob): a ring of
 		# dust walls round it, its head raised; seen from 9 km out on the flat, the wall coming toward the camera.
@@ -1879,6 +1897,19 @@ func _process(_delta: float) -> void:
 	if test or env == null:
 		return
 	n += 1
+	if n >= 1 and height_fog != "" and env:
+		# A ground layer as WeatherMap3D's far layers hand it on (docs/ideas/height-fog.md), to check it against the sky;
+		# every frame, as the weather sets the environment's fog each tick.
+		var hf := height_fog.split_floats(",")
+		env.fog_enabled = true
+		env.fog_height_density = hf[0]
+		env.fog_height_falloff = hf[1]
+		env.fog_height = hf[2]
+		env.fog_height_start = hf[3] if hf.size() > 3 else 0.0
+		if hf.size() > 4:
+			env.fog_aerial_perspective = hf[4]
+		if n == 1:
+			print("height fog: density %.4f falloff %.4f height %.0f start %.0f, aerial perspective %.2f, sky affect %.2f" % [env.fog_height_density, env.fog_height_falloff, env.fog_height, env.fog_height_start, env.fog_aerial_perspective, env.fog_sky_affect])
 	if pan != 0.0 and pan_cam:
 		pan_cam.rotate_y(deg_to_rad(pan) * _delta)
 	if pt_from > 0 and n == pt_from:
@@ -2124,6 +2155,14 @@ func _clock_sun(p_sun: DirectionalLight3D, p_lat: float, p_lon: float, p_utc: fl
 	clock.time_scale = 0.0
 	clock.sun_light = clock.get_path_to(p_sun)
 	weather.sky_clock = weather.get_path_to(clock)
+	# The froxels blend each frame into their history (temporal reprojection, 0.9 a frame): the frames of the search
+	# below light them with a sun at other heights and, before the clock's exposure, other strengths, and eight
+	# frames after it still held over half that light (the near haze some twice as bright as the sky's own). No
+	# history while the sun moves.
+	var reproject: float = 0.0
+	if env:
+		reproject = env.volumetric_fog_temporal_reprojection_amount
+		env.volumetric_fog_temporal_reprojection_amount = 0.0
 	var lo := 12.5
 	var hi := 21.5
 	for i in 14:
@@ -2136,4 +2175,6 @@ func _clock_sun(p_sun: DirectionalLight3D, p_lat: float, p_lon: float, p_utc: fl
 	clock.north_offset = wrapf(p_yaw - clock.get_sun_azimuth(), -180.0, 180.0)
 	for i in 4:
 		await get_tree().physics_frame
+	if env:
+		env.volumetric_fog_temporal_reprojection_amount = reproject
 	return clock

@@ -55,7 +55,7 @@ layout(set = 0, binding = 0, std140) uniform Params {
 	vec4 relax; // keep (wind and settling), refill share, press settle seconds, loose snow tan(repose)
 	vec4 collision; // centre x, z, spacing, cells
 	vec4 bow; // bow speed, gain, reach, heave zone in footing widths (GroundDeformField::rim_reach)
-	vec4 crust_consts; // crack length, plate size, crack sectors, unused
+	vec4 crust_consts; // crack length, plate size, crack sectors, snow: the heaviest per-press packing, kg/m3 added (0 none)
 	ivec4 shift; // texel offset of the old field in the new one's tiles: old tile index = new tile index + shift.xy
 	vec4 kind; // 1 for the ground (else snow), slow slumping seconds this step, fresh kept by ageing, sand drift per hour
 	vec4 age; // rain softening per hour, hours of ageing, distance from the field's edge where prints start, slump passes this step (0 = 1)
@@ -232,15 +232,24 @@ vec4 pack_at(vec2 p) {
 
 // Rotten snow: wet snow (cover part 1 .z, 0..1) packs to a denser limit (to 700 kg/m3) and throws more aside (rim
 // share to 0.8), so a boot postholes a wet spring pack; dry snow (wet 0) is unchanged.
-float dent_max(float depth, float density, float wet) {
+// params.snow.x: the packed density, kg/m3; negative, what the load adds to the snow's own density (Abele and Gow
+// 1975, CRREL RR 336: about +50 kg/m3 at 0.1 bar, +200 at 1 bar, +400 at 10 bar), up to ice.
+// A snow stamp's own packing (its d.w, kg/m3 added, > 0) takes the place of params.snow.x while it presses
+// (g_stamp_pack), so a tyre at 2 bar packs harder than a boot; 0 keeps params.snow.x.
+float g_stamp_pack = 0.0;
+float dent_max_sx(float depth, float density, float wet, float sx) {
 	float w = clamp(wet, 0.0, 1.0);
-	float rc = max(params.snow.x, mix(params.snow.x, 700.0, w));
+	float rc = sx < 0.0 ? min(density - sx, 917.0) : sx;
+	rc = max(rc, mix(rc, 700.0, w));
 	float r = density / rc;
 	if (r >= 1.0 || depth <= 0.0) {
 		return 0.0;
 	}
 	float f = mix(params.snow.y, max(params.snow.y, 0.8), w);
 	return depth * (1.0 - r) / max(1.0 - f * r, 1e-3);
+}
+float dent_max(float depth, float density, float wet) {
+	return dent_max_sx(depth, density, wet, g_stamp_pack > 0.0 ? -g_stamp_pack : params.snow.x);
 }
 
 struct Column {
@@ -397,6 +406,7 @@ void run_amount_stamp(Stamp s) {
 	float depth = s.c.x;
 	bool ground = is_ground();
 	float settle = ground ? s.d.w : params.relax.z;
+	g_stamp_pack = 0.0;
 	int x0 = s.e.x;
 	int z0 = s.e.z;
 	int w = s.e.y - x0 + 1;
@@ -623,6 +633,7 @@ void run_stamp(Stamp s) {
 	uint seed = floatBitsToUint(s.d.z);
 	bool ground = is_ground();
 	float settle = ground ? s.d.w : params.relax.z; // seconds of slumping a pressed texel owes
+	g_stamp_pack = ground ? 0.0 : s.d.w; // snow: the press's own packing, kg/m3 added (0: params.snow.x)
 	bool box = (flags & STAMP_BOX) != 0u;
 	bool round_ = (flags & STAMP_ROUND) != 0u;
 	// A box flagged round is a boot's sole.
@@ -1998,7 +2009,13 @@ void main() {
 		float keep = params.relax.x;
 		float dn = max(st.x - fresh * params.relax.y, 0.0) * keep;
 		float rm = st.y * keep;
-		dn = min(dn, dent_max(pk.x, pk.y, part1.z));
+		// Up to the heaviest packing the field's presses used (params.crust_consts.w, kg/m3 added; 0 none), so
+		// settling never cuts a tyre's rut back to a boot's limit.
+		float dlim = dent_max(pk.x, pk.y, part1.z);
+		if (params.crust_consts.w > 0.0) {
+			dlim = max(dlim, dent_max_sx(pk.x, pk.y, part1.z, -params.crust_consts.w));
+		}
+		dn = min(dn, dlim);
 		rm = min(rm, pk.x);
 		st.x = dn > 1e-4 ? dn : 0.0;
 		st.y = rm > 1e-4 ? rm : 0.0;

@@ -1,0 +1,32 @@
+{{ define "main" }}
+<article class="area">
+  <div class="a-head">
+    <div>
+      <p class="eyebrow"><a href="{{ "" | relURL }}#features">Features</a></p>
+      <h1>{{ .Title }}</h1>
+      <p class="a-lead">{{ .Params.lead }}</p>
+    </div>
+    {{ with .Params.spec }}<dl class="a-spec">{{ range . }}<div><dt>{{ .k }}</dt><dd>{{ .v | markdownify }}</dd></div>{{ end }}</dl>{{ end }}
+  </div>
+  {{ with .Params.hero }}<figure class="a-hero">{{ partial "pic.html" (dict "src" (printf "media/%s" .img) "alt" .alt "sizes" "(max-width: 1160px) 100vw, 1120px" "eager" true) }}{{ with .cap }}<figcaption>{{ . }}</figcaption>{{ end }}</figure>{{ end }}
+  {{ range .Params.rows }}
+  <section class="a-row" id="{{ anchorize .t }}">
+    <div class="a-media">{{ if strings.HasSuffix .img ".gif" }}<video class="clip" autoplay muted loop playsinline preload="metadata" aria-label="{{ .alt }}"><source src="{{ replaceRE `\.gif$` ".mp4" (printf "media/%s" .img) | relURL }}" type="video/mp4"></video>{{ else }}{{ partial "pic.html" (dict "src" (printf "media/%s" .img) "alt" .alt "sizes" "(max-width: 860px) 100vw, 640px") }}{{ end }}{{ with .cap }}<p class="a-cap">{{ . }}</p>{{ end }}</div>
+    <div class="a-txt">
+      <h2>{{ .t }}</h2>
+      <p>{{ .text }}</p>
+      <dl>{{ with .set }}<div><dt>Setting</dt><dd>{{ . | markdownify }}</dd></div>{{ end }}<div><dt>Details</dt><dd>{{ range $i, $l := .links }}{{ if $i }}, {{ end }}<a href="{{ $l.u | relURL }}">{{ $l.t }}</a>{{ end }}</dd></div></dl>
+    </div>
+  </section>
+  {{ end }}
+  <div class="a-boxes">
+    {{ with .Params.setup }}<div class="a-box"><h2>Set up</h2><ol>{{ range . }}<li>{{ . | markdownify }}</li>{{ end }}</ol></div>{{ end }}
+    <div class="a-box"><h2>Reference</h2><ul>{{ $g := .Params.group }}{{ range where (site.GetPage "/features").Pages.ByWeight "Params.group" $g }}<li><a href="{{ .RelPermalink }}">{{ .Title }}</a></li>{{ end }}</ul></div>
+  </div>
+  {{ $all := where site.RegularPages "Section" "areas" }}{{ $all = sort $all "Weight" }}{{ $i := 0 }}{{ range $k, $p := $all }}{{ if eq $p $ }}{{ $i = $k }}{{ end }}{{ end }}
+  <nav class="pager" aria-label="Areas" data-pagefind-ignore>
+    {{ if gt $i 0 }}{{ with index $all (sub $i 1) }}<a class="prev" href="{{ .RelPermalink }}"><small>Previous</small>{{ .Title }}</a>{{ end }}{{ else }}<a class="prev" href="{{ "" | relURL }}"><small>Back</small>Overview</a>{{ end }}
+    {{ if lt (add $i 1) (len $all) }}{{ with index $all (add $i 1) }}<a class="next" href="{{ .RelPermalink }}"><small>Next</small>{{ .Title }}</a>{{ end }}{{ end }}
+  </nav>
+</article>
+{{ end }}

@@ -1,8 +1,9 @@
 ---
 title: "Vegetation"
 weight: 65
-group: "World"
-summary: "Biome plant placement from terrain maps; grass and generated meadow, forest floor, mushroom, stone and wetland plants in the weather's wind; GPU-placed instances seen by path tracing; per-instance bones."
+group: "Terrain, rock and plants"
+summary: "Plants placed by habitat from terrain maps: grass, meadows, forest floor and wetland, in the wind."
+share: "tall-meadow.jpg"
 ---
 
 ## Placement
@@ -16,6 +17,8 @@ summary: "Biome plant placement from terrain maps; grass and generated meadow, f
 - **Streamed placement** (`VegetationField3D.streaming`, `stream_radius`, 200 m default; `still_shot`): tiles are placed on worker threads around the camera, identical to a full placement, and `still_shot` stops streaming once the view settles; 2 to 3 ms of main-thread time a frame through 1 km of oak wood.
 - **Placement by geology** (`TerrainDataMap3D.geology_source`; `PlantSpecies` `soil_depth_range`, `rock_range`, `talus_range`): plants follow the generated soil, rock and scree; trees stay off bare rock and thin soil, grass thins on rock.
 - **Placement by climate** (`temperature_range`, `january_temperature_range`, `precipitation_range`, `aridity_range`, `sunlight_range`; `GrassField3D.climate_bare`, `VegetationField3D.climate_bare`): species by temperature, winter frost, rain, aridity and sunlight; cold summers thin and lower the cover into open, low tundra.
+- **Survey species mix** (`SpeciesMix`, `PlantSpecies.patch_scale`, `patch_cover`): each species grows on the share of the ground a vegetation survey finds it on, in patches of its measured size, instead of evenly; `get_placed_frequencies()` checks a field against the survey.
+- **Ready-made setups** (`VegetationSetup`, `make_bamboo_meadow()`): a field's species, surveyed mix and the shared systems' settings in one resource; the bamboo meadow puts bamboo groves with their shrub edge in a mown levee meadow, and `restore()` undoes it.
 - **Density masks** (`density_mask`, `density_mask_rect`; per species `mask_channel`, `mask_invert`): a painted texture thins or clears any species per channel, for clearings and paths.
 - **Worn paths** (`VegetationField3D.paths`, `GrassField3D.paths`): along paths, plants and grass thin out and shorten by how well they resist trampling, leaving bare trodden soil.
 - **Cereal crops** (`GrassField3D.crop`, `crop_stage`): wheat, barley, oats and rye as real plants in drill rows, with spikelet ears and barley awns, through their growth stages from green rows to gold ears and stubble with straw swaths.

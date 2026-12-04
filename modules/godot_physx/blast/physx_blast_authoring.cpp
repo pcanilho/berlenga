@@ -336,12 +336,12 @@ Ref<PhysXBlastAsset> PhysXBlastAuthoring::fracture_mesh(const Ref<Mesh> &p_mesh,
 	normals.resize(verts.size());
 	uvs.resize(verts.size());
 	for (int i = 0; i < verts.size(); i++) {
-		positions[i] = { verts[i].x, verts[i].y, verts[i].z };
+		positions[i] = { float(verts[i].x), float(verts[i].y), float(verts[i].z) };
 		// A flat placeholder if the mesh has none -- Blast's Voronoi split
 		// doesn't need correct normals, and nothing downstream ever reads
 		// them back (see GodotConvexMeshBuilder's own comment).
 		const Vector3 n = (i < src_normals.size()) ? src_normals[i] : Vector3(0, 1, 0);
-		normals[i] = { n.x, n.y, n.z };
+		normals[i] = { float(n.x), float(n.y), float(n.z) };
 		uvs[i] = { 0.0f, 0.0f };
 	}
 

@@ -55,7 +55,7 @@ void WeatherMap3D::_smoke_step(double p_weather_dt) {
 		}
 	}
 	// Carried by the wind in the layer (the log law up to about 1 km, as the clouds).
-	const float z0 = MAX(roughness_length, 1e-5f);
+	const float z0 = MAX(cur_roughness, 1e-5f);
 	const Vector2 u = cur_wind_direction * cur_wind_speed * (Math::log(1000.0f / z0) / Math::log(10.0f / z0));
 	bool any = false;
 	for (int i = 0; i < n * n && !any; i++) {

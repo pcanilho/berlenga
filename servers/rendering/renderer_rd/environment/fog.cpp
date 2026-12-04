@@ -34,6 +34,7 @@
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+#include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_server_default.h"
 
 using namespace RendererRD;
@@ -114,6 +115,18 @@ void Fog::fog_volume_set_size(RID p_fog_volume, const Vector3 &p_size) {
 
 	fog_volume->size = p_size;
 	fog_volume->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+}
+
+void Fog::fog_volume_set_pixel_distance(RID p_fog_volume, float p_distance) {
+	FogVolume *fog_volume = fog_volume_owner.get_or_null(p_fog_volume);
+	ERR_FAIL_NULL(fog_volume);
+	fog_volume->pixel_distance = MAX(p_distance, 0.0f);
+}
+
+float Fog::fog_volume_get_pixel_distance(RID p_fog_volume) const {
+	const FogVolume *fog_volume = fog_volume_owner.get_or_null(p_fog_volume);
+	ERR_FAIL_NULL_V(fog_volume, 0.0f);
+	return fog_volume->pixel_distance;
 }
 
 void Fog::fog_volume_set_material(RID p_fog_volume, RID p_material) {
@@ -223,6 +236,11 @@ void Fog::init_fog_shader(uint32_t p_max_directional_lights, int p_roughness_lay
 		volumetric_fog_modes.push_back(ShaderRD::VariantDefine(VolumetricFogShader::SHADER_GROUP_NO_ATOMICS, "#define NO_IMAGE_ATOMICS\n", false));
 		volumetric_fog_modes.push_back(ShaderRD::VariantDefine(VolumetricFogShader::SHADER_GROUP_VULKAN_MEMORY_MODEL, "#define USE_VULKAN_MEMORY_MODEL\n", false));
 		volumetric_fog_modes.push_back(ShaderRD::VariantDefine(VolumetricFogShader::SHADER_GROUP_VULKAN_MEMORY_MODEL_NO_ATOMICS, "#define USE_VULKAN_MEMORY_MODEL\n#define NO_IMAGE_ATOMICS\n", false));
+		// The same four, marched per pixel near the camera (FogVolume.pixel_distance); variant = froxel variant + 4.
+		volumetric_fog_modes.push_back(ShaderRD::VariantDefine(VolumetricFogShader::SHADER_GROUP_BASE, "#define MODE_PIXEL\n", false));
+		volumetric_fog_modes.push_back(ShaderRD::VariantDefine(VolumetricFogShader::SHADER_GROUP_NO_ATOMICS, "#define MODE_PIXEL\n#define NO_IMAGE_ATOMICS\n", false));
+		volumetric_fog_modes.push_back(ShaderRD::VariantDefine(VolumetricFogShader::SHADER_GROUP_VULKAN_MEMORY_MODEL, "#define MODE_PIXEL\n#define USE_VULKAN_MEMORY_MODEL\n", false));
+		volumetric_fog_modes.push_back(ShaderRD::VariantDefine(VolumetricFogShader::SHADER_GROUP_VULKAN_MEMORY_MODEL_NO_ATOMICS, "#define MODE_PIXEL\n#define USE_VULKAN_MEMORY_MODEL\n#define NO_IMAGE_ATOMICS\n", false));
 
 		volumetric_fog.shader.initialize(volumetric_fog_modes, defines);
 		volumetric_fog.shader.enable_group(_get_fog_shader_group());
@@ -411,6 +429,7 @@ void Fog::FogShaderData::set_code(const String &p_code) {
 	texture_uniforms = gen_code.texture_uniforms;
 
 	pipeline.create_compute_pipeline(fog_singleton->volumetric_fog.shader.version_get_shader(version, _get_fog_variant()));
+	pixel_pipeline.create_compute_pipeline(fog_singleton->volumetric_fog.shader.version_get_shader(version, _get_fog_variant() + VolumetricFogShader::SHADER_GROUP_MAX));
 
 	valid = true;
 }
@@ -436,6 +455,7 @@ Pair<ShaderRD *, RID> Fog::FogShaderData::get_native_shader_and_version() const 
 
 Fog::FogShaderData::~FogShaderData() {
 	pipeline.free();
+	pixel_pipeline.free();
 
 	Fog *fog_singleton = Fog::get_singleton();
 	ERR_FAIL_NULL(fog_singleton);
@@ -503,6 +523,11 @@ void Fog::VolumetricFog::init(const Vector3i &fog_size, RID p_sky_shader) {
 	fog_map = RD::get_singleton()->texture_create(tf, RD::TextureView());
 	RD::get_singleton()->set_resource_name(fog_map, "Fog map");
 
+	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	light_cache = RD::get_singleton()->texture_create(tf, RD::TextureView());
+	RD::get_singleton()->set_resource_name(light_cache, "Fog light cache");
+	RD::get_singleton()->texture_clear(light_cache, Color(0, 0, 0, 0), 0, 1, 0, 1);
+
 	if (atomic_type == RD::UNIFORM_TYPE_STORAGE_BUFFER) {
 		Vector<uint8_t> dm;
 		dm.resize_initialized(fog_size.x * fog_size.y * fog_size.z * 4);
@@ -546,6 +571,7 @@ Fog::VolumetricFog::~VolumetricFog() {
 	RD::get_singleton()->free_rid(density_map);
 	RD::get_singleton()->free_rid(light_map);
 	RD::get_singleton()->free_rid(emissive_map);
+	RD::get_singleton()->free_rid(light_cache);
 
 	if (fog_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(fog_uniform_set)) {
 		RD::get_singleton()->free_rid(fog_uniform_set);
@@ -581,6 +607,81 @@ Vector3i Fog::_point_get_position_in_froxel_volume(const Vector3 &p_point, float
 	return Vector3i(fog_position);
 }
 
+void Fog::volumetric_fog_pixel_pass(const Ref<VolumetricFog> &p_fog, RID p_color, RID p_depth, const Size2i &p_size) {
+	if (p_fog.is_null() || p_fog->pixel_volumes.is_empty() || p_color.is_null() || p_depth.is_null()) {
+		return;
+	}
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+
+	RENDER_TIMESTAMP("Per-Pixel Fog Volumes");
+	RD::get_singleton()->draw_command_begin_label("Per-Pixel Fog Volumes");
+
+	RD::Uniform u_scene(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, volumetric_fog.volume_ubo);
+	RD::Uniform u_depth(RD::UNIFORM_TYPE_TEXTURE, 5, p_depth);
+	RD::Uniform u_color(RD::UNIFORM_TYPE_IMAGE, 6, p_color);
+	RD::Uniform u_light(RD::UNIFORM_TYPE_TEXTURE, 7, p_fog->light_cache);
+
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	bool first = true;
+	for (const RID &instance : p_fog->pixel_volumes) {
+		const FogVolumeInstance *fog_volume_instance = fog_volume_instance_owner.get_or_null(instance);
+		if (!fog_volume_instance) {
+			continue;
+		}
+		const RID fog_volume = fog_volume_instance->volume;
+		RID fog_material = fog_volume_get_material(fog_volume);
+		FogMaterialData *material = nullptr;
+		if (fog_material.is_valid()) {
+			material = static_cast<FogMaterialData *>(material_storage->material_get_data(fog_material, MaterialStorage::SHADER_TYPE_FOG));
+			if (!material || !material->shader_data->valid) {
+				material = nullptr;
+			}
+		}
+		if (!material) {
+			fog_material = volumetric_fog.default_material;
+			material = static_cast<FogMaterialData *>(material_storage->material_get_data(fog_material, MaterialStorage::SHADER_TYPE_FOG));
+		}
+		ERR_CONTINUE(!material || !material->shader_data);
+		FogShaderData *shader_data = material->shader_data;
+
+		const RID shader = volumetric_fog.shader.version_get_shader(shader_data->version, _get_fog_variant() + VolumetricFogShader::SHADER_GROUP_MAX);
+		if (shader.is_null()) {
+			continue;
+		}
+		const RID scene_set = UniformSetCacheRD::get_singleton()->get_cache(shader, VolumetricFogShader::FogSet::FOG_SET_UNIFORMS, u_scene, u_depth, u_color, u_light);
+
+		const Vector3 extents = fog_volume_get_size(fog_volume) / 2;
+		VolumetricFogShader::FogPushConstant push_constant = {};
+		const Vector3 fog_position = fog_volume_instance->transform.get_origin();
+		push_constant.position[0] = fog_position.x;
+		push_constant.position[1] = fog_position.y;
+		push_constant.position[2] = fog_position.z;
+		push_constant.pixel_distance = fog_volume_get_pixel_distance(fog_volume);
+		push_constant.size[0] = extents.x * 2;
+		push_constant.size[1] = extents.y * 2;
+		push_constant.size[2] = extents.z * 2;
+		push_constant.shape = uint32_t(fog_volume_get_shape(fog_volume));
+		MaterialStorage::store_transform(fog_volume_instance->transform.affine_inverse(), push_constant.transform);
+
+		if (!first) {
+			// Each volume composites over the one before.
+			RD::get_singleton()->compute_list_add_barrier(compute_list);
+		}
+		first = false;
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, shader_data->pixel_pipeline.get_rid());
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, volumetric_fog.base_uniform_set, VolumetricFogShader::FogSet::FOG_SET_BASE);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, scene_set, VolumetricFogShader::FogSet::FOG_SET_UNIFORMS);
+		if (material->uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(material->uniform_set)) {
+			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, material->uniform_set, VolumetricFogShader::FogSet::FOG_SET_MATERIAL);
+			material->set_as_used();
+		}
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(VolumetricFogShader::FogPushConstant));
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_size.x, p_size.y, 1);
+	}
+	RD::get_singleton()->compute_list_end();
+	RD::get_singleton()->draw_command_end_label();
+}
+
 void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const Projection &p_cam_projection, const Transform3D &p_cam_transform, const Transform3D &p_prev_cam_inv_transform, RID p_shadow_atlas, int p_directional_light_count, bool p_use_directional_shadows, int p_positional_light_count, int p_voxel_gi_count, const PagedArray<RID> &p_fog_volumes) {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
@@ -589,6 +690,12 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 	RD::get_singleton()->draw_command_begin_label("Volumetric Fog");
 
 	Ref<VolumetricFog> fog = p_settings.vfog;
+
+	// Per-pixel fog volumes are drawn over the opaque scene after it is rasterised or traced (the path tracer composites
+	// them over its output, so they keep their detail there too).
+	const bool pixel_allowed = true;
+	fog->pixel_volumes.clear();
+	fog->pixel_reach = 0.0f;
 
 	if (p_fog_volumes.size() > 0) {
 		RD::get_singleton()->draw_command_begin_label("Render Volumetric Fog Volumes");
@@ -634,6 +741,17 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 		Transform3D to_prev_cam_view = p_prev_cam_inv_transform * p_cam_transform;
 		RendererRD::MaterialStorage::store_transform(to_prev_cam_view, params.to_prev_view);
 		RendererRD::MaterialStorage::store_transform(p_cam_transform, params.transform);
+
+		{
+			// The depth buffer's projection (Y flipped, reverse Z), for the per-pixel march.
+			Projection correction;
+			correction.set_depth_correction(true);
+			RendererRD::MaterialStorage::store_camera((correction * p_cam_projection).inverse(), params.inv_projection);
+			params.screen_size[0] = p_settings.rb_size.x;
+			params.screen_size[1] = p_settings.rb_size.y;
+			params.frame = RSG::rasterizer->get_frame_number();
+			params.pad = 0;
+		}
 
 		RD::get_singleton()->buffer_update(volumetric_fog.volume_ubo, 0, sizeof(VolumetricFogShader::VolumeUBO), &params);
 
@@ -777,7 +895,14 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 				continue;
 			}
 
+			const float pixel_distance = (pixel_allowed && volume_type != RSE::FOG_VOLUME_SHAPE_WORLD) ? RendererRD::Fog::get_singleton()->fog_volume_get_pixel_distance(fog_volume) : 0.0f;
+			if (pixel_distance > 0.0f) {
+				fog->pixel_volumes.push_back(p_fog_volumes[i]);
+				fog->pixel_reach = MAX(fog->pixel_reach, pixel_distance);
+			}
+
 			VolumetricFogShader::FogPushConstant push_constant;
+			push_constant.pixel_distance = pixel_distance;
 			push_constant.position[0] = fog_position.x;
 			push_constant.position[1] = fog_position.y;
 			push_constant.position[2] = fog_position.z;
@@ -1063,6 +1188,13 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 
 			uniforms.remove_at(9);
 			uniforms.write[8].set_id(0, aux8);
+			{
+				RD::Uniform u;
+				u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+				u.binding = 23;
+				u.append_id(fog->light_cache);
+				uniforms.push_back(u);
+			}
 			fog->gi_dependent_sets.process_uniform_set_density = RD::get_singleton()->uniform_set_create(uniforms, volumetric_fog.process_shader.version_get_shader(volumetric_fog.process_shader_version, _get_fog_process_variant(VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_DENSITY)), 0);
 		}
 	}
@@ -1137,6 +1269,7 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 	params.ambient_color[2] = ambient_color.b;
 	params.sky_contribution = RendererSceneRenderRD::get_singleton()->environment_get_ambient_sky_contribution(p_settings.env);
 	params.ground_ambient = RendererSceneRenderRD::get_singleton()->environment_get_volumetric_fog_ground_ambient(p_settings.env) ? 1 : 0;
+	params.pixel_reach = fog->pixel_reach;
 
 	params.fog_volume_size[0] = fog->width;
 	params.fog_volume_size[1] = fog->height;

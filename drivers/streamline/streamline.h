@@ -67,5 +67,5 @@ public:
 	virtual ~Streamline();
 };
 
-VARIANT_ENUM_CAST(StreamlineParameterType);
-VARIANT_ENUM_CAST(StreamlineCapabilityType);
+VARIANT_ENUM_CAST_EXT(StreamlineParameterType, Streamline::StreamlineParameterType);
+VARIANT_ENUM_CAST_EXT(StreamlineCapabilityType, Streamline::StreamlineCapabilityType);

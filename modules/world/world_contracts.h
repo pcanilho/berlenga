@@ -95,6 +95,7 @@ public:
 	virtual float contract_wave_cloud_density_at(const Vector3 &p_position) const { return 0.0f; } // 1/m, wave cloud (lenticular) extinction
 	virtual float contract_water_temperature() const { return 15.0f; } // C, open water (lakes lag the air)
 	virtual float contract_surface_temperature_at(const Vector3 &p_position) const { return contract_air_temperature_at(p_position); } // C, exposed ground
+	virtual float contract_net_radiation_at(const Vector3 &p_position, float p_albedo) const { return NAN; } // W/m2 on open ground of that albedo (FAO-56 ch. 3); NaN: not known
 	virtual float contract_ground_height_at(const Vector3 &p_position) const { return 0.0f; } // m, the terrain the weather sees
 	virtual double contract_time_scale() const { return 1.0; } // the weather's time per real second
 	virtual ~WorldWeatherProvider() {}
@@ -159,6 +160,7 @@ protected:
 	GDVIRTUAL1RC(float, _wave_cloud_density_at, Vector3)
 	GDVIRTUAL0RC(float, _water_temperature)
 	GDVIRTUAL1RC(float, _surface_temperature_at, Vector3)
+	GDVIRTUAL2RC(float, _net_radiation_at, Vector3, float)
 	GDVIRTUAL1RC(float, _ground_height_at, Vector3)
 	GDVIRTUAL0RC(double, _time_scale)
 
@@ -244,6 +246,10 @@ public:
 	float wave_cloud_density_at(const Vector3 &p_position) const;
 	float water_temperature() const;
 	float surface_temperature_at(const Vector3 &p_position) const;
+	// Net radiation (W/m2) on open ground of albedo p_albedo at the point: the shortwave it keeps under the sun,
+	// the cloud and the canopy, less the net longwave from the air's temperature and humidity (FAO-56 ch. 3,
+	// eqs 38-40). NaN when no producer knows it.
+	float net_radiation_at(const Vector3 &p_position, float p_albedo = 0.23f) const;
 	float ground_height_at(const Vector3 &p_position) const;
 	double time_scale() const;
 	// Below-cloud scavenging (washout) of particles in the air by falling rain and snow, 1/s: Lambda = a R^b
@@ -251,8 +257,45 @@ public:
 	// al. 2010); coarse dust (> 10 um) about 3e-4 (Wang et al. 2010); snow about five times rain for the same water
 	// (Kyroe et al. 2009; Zhang et al. 2013). washout_at reads rainfall_at and snowfall_at.
 	static float washout_rate(float p_rain_mm_h, float p_snow_mm_h, bool p_coarse);
+	// Penman-Monteith (FAO-56 eq. 3; Monteith 1965): evaporation (mm/h of water) from a surface with net
+	// radiation p_net_radiation and ground heat flux p_ground_heat (W/m2), the wind p_wind_2m and air p_celsius and
+	// p_humidity (0..1) at 2 m, its roughness length p_roughness (m; the displacement 5.45 z0 and the heat
+	// roughness z0 / 10, FAO-56 eq. 4) and surface resistance p_surface_resistance (s/m: 0 a wet surface, 70 the
+	// reference grass). Negative when vapour condenses (dew). p_pressure_kpa sets the psychrometric constant.
+	static float penman_monteith(float p_net_radiation, float p_ground_heat, float p_wind_2m, float p_celsius, float p_humidity, float p_roughness, float p_surface_resistance, float p_pressure_kpa = 101.3f);
 	float washout_at(const Vector3 &p_position, bool p_coarse) const;
+
+	// Soil textures of FAO-56 table 19 (Allen et al. 1998), for soil_skin_drying_time.
+	enum SoilTexture {
+		SOIL_SAND,
+		SOIL_LOAMY_SAND,
+		SOIL_SANDY_LOAM,
+		SOIL_LOAM,
+		SOIL_SILT_LOAM,
+		SOIL_SILT,
+		SOIL_SILT_CLAY_LOAM,
+		SOIL_SILTY_CLAY,
+		SOIL_CLAY,
+		SOIL_TEXTURE_MAX,
+	};
+	// Two-stage drying of a bare soil surface (Ritchie 1972; FAO-56 ch. 7, eqs 73-74): seconds until its top
+	// 2 mm, the skin whose water sets how dark and glossy it looks (Lobell and Asner 2002), is dry, from a
+	// volumetric water content p_water_content (m3/m3) under an evaporation rate p_evaporation_mm_h (Penman's,
+	// where the caller has it). Stage 1 evaporates at that rate, the surface staying wet, until the readily
+	// evaporable water (REW) is gone; stage 2 falls with Kr = (TEW - De) / (TEW - REW) while the skin empties
+	// (its water 2 mm times the water content). REW and TEW (Ze 0.1 m) and the field capacity are table 19's
+	// midpoints; ground drier than field capacity starts depleted, De = TEW (1 - theta / theta_FC). INF when
+	// nothing evaporates, 0 when there is no water.
+	static float soil_skin_drying_time(float p_evaporation_mm_h, float p_water_content, SoilTexture p_texture);
+	// Kr of FAO-56 eq. 74 for a continuous model: 1 while the depletion p_depletion_mm (De) is under REW, then
+	// (TEW - De) / (TEW - REW), 0 at TEW. Times the Penman rate, the soil's own evaporation.
+	static float soil_evaporation_reduction(float p_depletion_mm, SoilTexture p_texture);
+	static float soil_readily_evaporable_water(SoilTexture p_texture); // mm (REW)
+	static float soil_total_evaporable_water(SoilTexture p_texture); // mm (TEW)
+	static float soil_field_capacity(SoilTexture p_texture); // m3/m3
 };
+
+VARIANT_ENUM_CAST(WorldWeather::SoilTexture);
 
 // Water: open water of every kind (sea, rivers, pools, live water, standing water on the ground). Several
 // producers are live at once; the contract answers with the highest surface over a point.

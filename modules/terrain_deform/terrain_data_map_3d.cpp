@@ -310,6 +310,11 @@ void TerrainDataMap3D::_sample_water(const Rect2 &p_rect, int p_n, const LocalVe
 			bool all = true;
 			if (w->has_method("get_section_count") && w->has_method("get_section")) {
 				const int count = w->call("get_section_count");
+				if (count < 2) {
+					// A river lays its sections on its first physics frame; baked before then, it is not in the map.
+					WARN_PRINT(vformat("TerrainDataMap3D: water source %s has no channel sections yet; bake after its first physics frame, or the map has no water along it.", String(water_sources[s])));
+					continue;
+				}
 				if (count >= 2) {
 					all = false;
 					near.resize(n * n);
@@ -343,6 +348,21 @@ void TerrainDataMap3D::_sample_water(const Rect2 &p_rect, int p_n, const LocalVe
 					if (Math::is_finite(y)) {
 						r_surface[i] = MAX(r_surface[i], y);
 					}
+				}
+			}
+		}
+	}
+	// A TerrainGenerator3D as the geology source brings its own water: its sea and lakes (get_water_level), as the
+	// climate bake reads them. Without it a generated sea floor read as dry land (plants on the seabed) unless the
+	// scene also listed the sea surface in water_sources.
+	Node *gs = geology_source.is_empty() ? nullptr : get_node_or_null(geology_source);
+	if (TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(gs)) {
+		for (int z = 0; z < n; z++) {
+			for (int x = 0; x < n; x++) {
+				const int i = z * n + x;
+				const float level = gen->get_water_level(Vector3(rect.position.x + (x + 0.5f) * cell, p_h[i], rect.position.y + (z + 0.5f) * cell));
+				if (Math::is_finite(level)) {
+					r_surface[i] = MAX(r_surface[i], level);
 				}
 			}
 		}

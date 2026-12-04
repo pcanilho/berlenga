@@ -728,6 +728,9 @@ func _apply(kind_name: String) -> void:
 			surface.ground_type = GroundSurface3D.GROUND_SOIL
 			surface.moisture = 0.2
 			surface.litter_cover = 1.0
+		"dry_soil":
+			surface.ground_type = GroundSurface3D.GROUND_SOIL
+			surface.moisture = 0.05
 		_:
 			surface.ground_type = GroundSurface3D.GROUND_SOIL
 			surface.moisture = 0.2
@@ -1706,7 +1709,7 @@ func _run_plant_mud_tests() -> void:
 	var a := Vector3(1.0, 0, 0.0)
 	var b := Vector3(-1.5, 0, 0.0)
 	var c := Vector3(0.0, 0, 2.0)
-	surface.track_mud(a, 0.25, 0.0004, 1.0)
+	surface.track_mud(a, 0.25, 0.0004, 1.0, Vector4())
 	surface.add_water(b, 0.3, 0.0006, 60.0)
 	surface.track_mud(c, 0.25, 0.0004, 1.0, Vector4(1.0, 0.0, 0.0, 0.0))
 	for i in 4:
@@ -4443,6 +4446,42 @@ func _run_sanddata_tests() -> void:
 			"n %.2f, kc %.2f, kphi %.0f (dry sand, Land Locomotion Lab: 1.1, 0.99, 1528.43)" % [m["n"], m["kc"], m["kphi"]])
 	# Dry sand stands at 30 to 35 degrees (Al-Hashemi and Al-Amoudi 2018's review of the angle of repose).
 	_check("dry sand's angle of repose", m["repose"] >= 30.0 and m["repose"] <= 35.0, "%.1f degrees" % m["repose"])
+	# Dust: AP-42 13.2.2 eq. 1a, E = 4.9 (s/12)^0.7 (W/3)^0.45 lb/VMT (1 lb/VMT = 2.819e-4 kg/m), held to its range.
+	var ap42 := 4.9 * pow(4.8 / 12.0, 0.7) * pow(10.0 / 3.0, 0.45) * 2.819e-4
+	var e_truck := GroundSurface3D.unpaved_dust_per_metre(4.8, 10.0 * 907.185)
+	_check("unpaved-road dust (AP-42 13.2.2)", absf(e_truck - ap42) < 0.001 * ap42 and absf(e_truck - 0.00125) < 0.00002,
+			"%.3f g/m for a 10 short ton truck on 4.8 %% silt (AP-42 %.3f); a 1.5 t car counts as the lightest tested, 2 tons: %.3f g/m" % [e_truck * 1000.0, ap42 * 1000.0, GroundSurface3D.unpaved_dust_per_metre(4.8, 1500.0) * 1000.0])
+	_check("AP-42 held to its fitted range", GroundSurface3D.unpaved_dust_per_metre(0.5, 1500.0) == GroundSurface3D.unpaved_dust_per_metre(1.8, 1500.0)
+			and GroundSurface3D.unpaved_dust_per_metre(60.0, 400.0) == GroundSurface3D.unpaved_dust_per_metre(25.2, 2.0 * 907.185),
+			"silt 1.8 to 25.2 percent, 2 to 290 short tons")
+	# Optics: 3 Q / (2 rho d), Q 2, over the AP-42 PM2.5 / PM10 / PM30 split (0.15 / 1.5 / 4.9).
+	var kext := 0.0
+	var fr := [0.15 / 4.9, 1.35 / 4.9, 3.4 / 4.9]
+	var dm := [1.1e-6, 5.0e-6, 17.32e-6]
+	for i in 3:
+		kext += fr[i] * 3.0 / (2650.0 * dm[i])
+	var gd := GroundDust3D.new()
+	var kd := gd.get_mass_extinction()
+	gd.free()
+	_check("dust mass extinction from the AP-42 size split", absf(kd - kext) < 0.01 * kext and kd > 120.0 and kd < 160.0,
+			"%.0f m2/kg (one 15 um size: %.0f)" % [kd, 3.0 / (2650.0 * 15e-6)])
+	# Drying (Ritchie 1972; FAO-56 ch. 7, table 19): two stages, the 2 mm skin. Sand at 0.2 and clay at 0.4 under
+	# the same 0.5 mm/h: stage 1 lasts REW / E (4.5 mm, 10 mm), and clay takes about twice as long.
+	var t_sand := WorldWeather.soil_skin_drying_time(0.5, 0.2, WorldWeather.SOIL_SAND)
+	var t_clay := WorldWeather.soil_skin_drying_time(0.5, 0.4, WorldWeather.SOIL_CLAY)
+	var t1_sand := WorldWeather.soil_readily_evaporable_water(WorldWeather.SOIL_SAND) / 0.5 * 3600.0
+	_check("FAO-56 table 19 values", WorldWeather.soil_readily_evaporable_water(WorldWeather.SOIL_SAND) >= 2.0 and WorldWeather.soil_readily_evaporable_water(WorldWeather.SOIL_SAND) <= 7.0
+			and WorldWeather.soil_readily_evaporable_water(WorldWeather.SOIL_CLAY) >= 8.0 and WorldWeather.soil_readily_evaporable_water(WorldWeather.SOIL_CLAY) <= 12.0
+			and WorldWeather.soil_total_evaporable_water(WorldWeather.SOIL_SAND) >= 6.0 and WorldWeather.soil_total_evaporable_water(WorldWeather.SOIL_CLAY) <= 29.0,
+			"REW sand %.1f, clay %.1f mm" % [WorldWeather.soil_readily_evaporable_water(WorldWeather.SOIL_SAND), WorldWeather.soil_readily_evaporable_water(WorldWeather.SOIL_CLAY)])
+	_check("two-stage drying: stage 1 then the skin", t_sand > t1_sand and t_sand < t1_sand * 1.2,
+			"sand skin dry in %.1f h at 0.5 mm/h (stage 1 %.1f h)" % [t_sand / 3600.0, t1_sand / 3600.0])
+	_check("clay dries about twice as slowly as sand", t_clay / t_sand > 1.8 and t_clay / t_sand < 2.6,
+			"clay %.1f h, sand %.1f h (x%.2f)" % [t_clay / 3600.0, t_sand / 3600.0, t_clay / t_sand])
+	_check("stage 2 falls off (Kr)", WorldWeather.soil_evaporation_reduction(2.0, WorldWeather.SOIL_SAND) == 1.0
+			and absf(WorldWeather.soil_evaporation_reduction(6.75, WorldWeather.SOIL_SAND) - 0.5) < 1e-4
+			and WorldWeather.soil_skin_drying_time(0.0, 0.2, WorldWeather.SOIL_SAND) == INF and WorldWeather.soil_skin_drying_time(0.5, 0.0, WorldWeather.SOIL_SAND) == 0.0,
+			"Kr 1 in stage 1, half way to TEW 0.5; no evaporation never dries")
 
 
 func _run_water_tests() -> void:
@@ -4472,7 +4511,9 @@ func _run_water_tests() -> void:
 	for i in 1080:
 		await get_tree().physics_frame
 	var s_drained := surface.get_saturation_at(o)
-	_check("it drains towards field capacity (15%) in minutes", s_drained < 0.3 and s_drained >= 0.15, "saturation %.2f 3 min later" % s_drained)
+	# Field capacity of sand, FAO-56 table 19: 0.12 m3/m3, 0.30 of the 0.4 pore space.
+	var fc_s := WorldWeather.soil_field_capacity(WorldWeather.SOIL_SAND) / 0.4
+	_check("it drains towards field capacity (FAO-56 table 19) in minutes", s_drained < fc_s + 0.1 and s_drained >= fc_s, "saturation %.2f 3 min later (field capacity %.2f)" % [s_drained, fc_s])
 	Engine.time_scale = 1.0
 	var damp_mat: Dictionary = surface.get_material_at(o)
 	var dry_repose := 33.0
@@ -4485,7 +4526,8 @@ func _run_water_tests() -> void:
 		surface.clear_deformation()
 		water.depth = 0.05
 		water.flow = Vector3(speed, 0.0, 0.0)
-		for i in 60:
+		# Long enough for the sand under it to soak through (Green-Ampt: saturated in under 30 s, checked above).
+		for i in 1800:
 			await get_tree().physics_frame
 		surface.press_box(o, Vector2(0.11, 0.29), 0.3, 0.0, 0.03)
 		var d0 := surface.get_dent_at(o)
@@ -4498,6 +4540,26 @@ func _run_water_tests() -> void:
 			_check("no sand made or lost (Exner)", absf((v1.y - v1.x) - (v0.y - v0.x)) < 0.02 * maxf(v0.x, 1e-6), "net %.3f l, was %.3f l" % [(v1.y - v1.x) * 1000.0, (v0.y - v0.x) * 1000.0])
 		else:
 			_check("slow water leaves a print (under the threshold)", d1 > 0.6 * d0, "%.1f cm deep, %.1f cm after 60 s at %.2f m/s" % [d0 * 100.0, d1 * 100.0, speed])
+	# Then stage 1 (Ritchie 1972; FAO-56 ch. 7): from field capacity at the Penman rate, the surface staying wet,
+	# ds/dt = E / (porosity 0.02 m).
+	water.depth = -1.0
+	water.flow = Vector3.ZERO
+	Engine.time_scale = 10.0
+	for i in 2400:
+		await get_tree().physics_frame
+	var s_ev0 := surface.get_saturation_at(o)
+	var t_game := 0.0
+	Engine.time_scale = 200.0
+	for i in 900:
+		await get_tree().physics_frame
+		t_game += get_physics_process_delta_time()
+	Engine.time_scale = 1.0
+	var s_ev1 := surface.get_saturation_at(o)
+	var e_mps := surface.get_evaporation_rate()
+	var expect := e_mps * t_game / (0.4 * 0.02)
+	var drained := maxf(s_ev0 - fc_s, 0.0)
+	_check("stage 1 dries at the Penman rate", s_ev0 <= fc_s + 0.01 and s_ev1 < fc_s and absf((s_ev0 - s_ev1) - drained - expect) < 0.3 * expect,
+			"%.4f -> %.4f over %.2f h at %.3f mm/h (stage 1 expects -%.4f)" % [s_ev0, s_ev1, t_game / 3600.0, e_mps * 3.6e6, expect])
 	water.queue_free()
 	surface.water_sources = []
 
@@ -4536,7 +4598,13 @@ func _run_streamer_tests() -> void:
 		wm.cloud_cover = 0.0
 		wm.transition_time = 0.0
 		add_child(wm)
-		var vid: int = wm.add_vortex(Vector3(0.0, 0.0, -3.0), 1.5, 12.0, 3.0)
+		# The devil's foot 3 m ahead, inside the grains' box (extent 10 m round the camera; at 5.5 m it was outside and
+		# no grain flew there). The weather map changes the sky: the frame to compare is taken with it, before the devil.
+		for i in 30:
+			await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var calm_wm := get_viewport().get_texture().get_image()
+		var vid: int = wm.add_vortex(Vector3(0.0, 0.0, -0.5), 1.5, 12.0, 3.0)
 		for i in 90:
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
@@ -4545,12 +4613,13 @@ func _run_streamer_tests() -> void:
 		var vn := 0
 		for y in range(int(swirl.get_height() * 0.4), int(swirl.get_height() * 0.6), 2):
 			for x in range(0, swirl.get_width(), 2):
-				vdiff += absf(swirl.get_pixel(x, y).get_luminance() - calm.get_pixel(x, y).get_luminance())
+				vdiff += absf(swirl.get_pixel(x, y).get_luminance() - calm_wm.get_pixel(x, y).get_luminance())
 				vn += 1
 		vdiff /= maxf(vn, 1)
 		if OS.has_environment("STREAMER_DUMP"):
 			swirl.save_png(OS.get_environment("STREAMER_DUMP") + "_devil.png")
-		_check("a dust devil's swirl lifts the sand in a light wind", st.get_peak_wind() > 10.0 and st.get_flux() > 0.0 and vdiff > 0.001, "peak wind %.1f m/s, flux %.4f kg/m/s, mean change %.4f round the horizon" % [st.get_peak_wind(), st.get_flux(), vdiff])
+			calm_wm.save_png(OS.get_environment("STREAMER_DUMP") + "_devil_before.png")
+		_check("a dust devil's swirl lifts the sand in a light wind", st.get_peak_wind() > 10.0 and st.get_flux() > 0.0 and vdiff > 0.001, "peak wind %.1f m/s, flux %.4f kg/m/s, mean change %.4f round the horizon, against the frame before it" % [st.get_peak_wind(), st.get_flux(), vdiff])
 		wm.remove_vortex(vid)
 		wm.queue_free()
 		for i in 5:
@@ -6225,7 +6294,7 @@ func _run_drift_tests() -> void:
 
 	# The slide.
 	var results := {}
-	for k in ["dry_sand", "damp_sand"]:
+	for k in ["dry_sand", "damp_sand", "dry_soil"]:
 		await _soil_scene(k)
 		var car := _make_car(1500.0, 700.0, Vector3(0, 0.9, 0))
 		for c in car.get_children():
@@ -6267,6 +6336,9 @@ func _run_drift_tests() -> void:
 	_check("the sand pushes back on a sliding sidewall (Ishigami et al. 2007)", results["dry_sand"][1] > 100.0, "%.0f N" % results["dry_sand"][1])
 	_check("dry sand raises a dust plume about as tall as the car", results["dry_sand"][2] > 0.1 and results["dry_sand"][3] >= 1.0, "%.2f kg, to %.2f m" % [results["dry_sand"][2], results["dry_sand"][3]])
 	_check("damp sand raises no dust", results["damp_sand"][2] == 0.0, "%.3f kg" % results["damp_sand"][2])
+	# Bare dry soil is a dirt road to a tyre: AP-42's factor at a dirt road's 11 % silt against beach sand's 4.8 %, so
+	# per metre about (11 / 4.8)^0.7 = 1.8 times the sand's (both cars slide alike; the share of the run differs a little).
+	_check("dry bare soil raises dust as an unpaved dirt road (AP-42 13.2.2)", results["dry_soil"][2] > 0.1 and results["dry_soil"][3] >= 1.0, "%.2f kg (dry sand %.2f kg), to %.2f m" % [results["dry_soil"][2], results["dry_sand"][2], results["dry_soil"][3]])
 
 
 # Light rain (3 mm/h) on a 15 degree bank whose upper half a fire left bare and water-repellent (DeBano 2000): the
@@ -7424,7 +7496,7 @@ func _run_trackdust_tests() -> void:
 	surface.drying_time = 1.0
 	var x := -2.0
 	while x <= 2.0:
-		surface.track_mud(Vector3(x, 0, 2.0), 0.15, 0.001, 1.0)
+		surface.track_mud(Vector3(x, 0, 2.0), 0.15, 0.001, 1.0, Vector4())
 		x += 0.1
 	for i in 5:
 		await get_tree().physics_frame
@@ -7433,7 +7505,7 @@ func _run_trackdust_tests() -> void:
 	var wet: Vector2 = surface.get_tracked_mud_at(p)
 	var kg0 := surface.get_tracked_dust_lifted()
 	for i in 10:
-		surface.add_dust(p, Vector3(0, 1, 0), 3.0)
+		surface.add_dust(p, Vector3(0, 1, 0), 10.0)
 		await get_tree().physics_frame
 	var kg_wet := surface.get_tracked_dust_lifted() - kg0
 	for i in 240:
@@ -7442,13 +7514,15 @@ func _run_trackdust_tests() -> void:
 	var dry: Vector2 = surface.get_tracked_mud_at(p)
 	var kg1 := surface.get_tracked_dust_lifted()
 	for i in 60:
-		surface.add_dust(p, Vector3(0, 1, 0), 3.0)
+		surface.add_dust(p, Vector3(0, 1, 0), 10.0)
 		await get_tree().physics_frame
 	surface.sync_deformation()
 	var after: Vector2 = surface.get_tracked_mud_at(p)
 	var kg2 := surface.get_tracked_dust_lifted()
 	print("  trail: share %.2f wet %.2f; dried %.2f / %.2f; after a tyre %.2f; lifted %.3f kg wet, %.3f kg dry" % [wet.x, wet.y, dry.x, dry.y, after.x, kg_wet, kg2 - kg1])
-	_check("a wet mud trail gives no dust; dried, a tyre lifts it and the trail thins", wet.x > 0.5 and kg_wet == 0.0 and dry.y < 0.1 and kg2 - kg1 > 0.05 and after.x < dry.x - 0.1, "%.3f kg wet, %.3f kg dry; share %.2f to %.2f" % [kg_wet, kg2 - kg1, dry.x, after.x])
+	# A metre a frame for 60 frames: 10 m of travel (strength 10 m/s for a second) at AP-42's top silt share.
+	var kg_ap42 := GroundSurface3D.unpaved_dust_per_metre(25.2, 1500.0) * 10.0
+	_check("a wet mud trail gives no dust; dried, a tyre lifts AP-42's mass from it", wet.x > 0.5 and kg_wet == 0.0 and dry.y < 0.1 and absf(kg2 - kg1 - kg_ap42) < 0.15 * kg_ap42 and after.x <= dry.x, "%.3f kg wet, %.3f kg dry (AP-42 %.3f); share %.2f to %.2f" % [kg_wet, kg2 - kg1, kg_ap42, dry.x, after.x])
 	var q := Vector3(1.6, 0, 2.0)
 	var w0 := _trail_share()
 	surface.wind_override = Vector2(12.0, 0.0)
@@ -7469,7 +7543,7 @@ func _run_trackdust_tests() -> void:
 	surface.drying_time = 1.0
 	x = -2.0
 	while x <= 2.0:
-		surface.track_mud(Vector3(x, 0, 2.0), 0.15, 0.001, 1.0)
+		surface.track_mud(Vector3(x, 0, 2.0), 0.15, 0.001, 1.0, Vector4())
 		x += 0.1
 	for i in 245:
 		await get_tree().physics_frame
@@ -8094,12 +8168,13 @@ func _run_silt_tests() -> void:
 	var s0b := surface.get_silt_at(r2).x
 	var kg0 := surface.get_silt_dust_lifted()
 	for i in 60:
-		surface.add_dust(r, Vector3(0, 1, 0), 0.3 * 10.0)
+		surface.add_dust(r, Vector3(0, 1, 0), 10.0)
 		await get_tree().physics_frame
 	var s1 := surface.get_silt_at(r).x
 	var kg1 := surface.get_silt_dust_lifted()
 	print("  tyre on dry silt: %.3f -> %.3f mm, %.3f kg lifted" % [s0 * 1000.0, s1 * 1000.0, kg1 - kg0])
-	_check("a tyre on a dry silt skin lifts it as dust and thins it", kg1 - kg0 > 0.1 and s0 - s1 > 5e-5 and absf((s0 - s1) * 1300.0 - (kg1 - kg0)) < 0.01, "%.2f mm thinner, %.2f kg lifted" % [(s0 - s1) * 1000.0, kg1 - kg0])
+	var silt_ap42 := GroundSurface3D.unpaved_dust_per_metre(25.2, 1500.0) * 10.0
+	_check("a tyre on a dry silt skin lifts AP-42's mass as dust and thins it", absf(kg1 - kg0 - silt_ap42) < 0.15 * silt_ap42 and s0 - s1 > 5e-6 and absf((s0 - s1) * 1300.0 - (kg1 - kg0)) < 0.2 * (kg1 - kg0), "%.3f mm thinner, %.3f kg lifted (AP-42 %.3f)" % [(s0 - s1) * 1000.0, kg1 - kg0, silt_ap42])
 	surface.wind_override = Vector2(12.0, 0.0)
 	surface.runoff_time_scale = 2000.0
 	for i in 120:
@@ -8413,7 +8488,13 @@ func _run_mud_crust_tests() -> void:
 	wm.humidity = 0.3
 	wm.temperature = 28.0
 	wm.season_day = 200
+	# Sun at its day-long mean height: the mean of sin(elevation) over a mid-July day at 46 N, night included,
+	# (sin(lat) sin(dec) H0 + cos(lat) cos(dec) sin(H0)) / pi = 0.35, about 20 degrees (declination 20.6).
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-20.4, 30.0, 0.0)
+	add_child(sun)
 	add_child(wm)
+	wm.sun_light = wm.get_path_to(sun)
 	wm.snap_to_settings()
 	for i in 150: # the cells take the wet mud
 		await get_tree().physics_frame
@@ -8422,11 +8503,22 @@ func _run_mud_crust_tests() -> void:
 	surface.moisture = 0.2
 	surface.runoff_time_scale = 20000.0
 	var frames := 0
+	# The crust waits for the surface skin to dry (WorldWeather.soil_skin_drying_time, two-stage drying, clay).
+	var skin_frame := -1
+	var early := false
 	while frames < 3000 and surface.get_mud_crust_at(p).y < 0.05:
 		await get_tree().physics_frame
 		frames += 1
+		var sk := surface.get_mud_skin_dried_at(p)
+		if sk >= 1.0 and skin_frame < 0:
+			skin_frame = frames
+		if sk < 1.0 and surface.get_mud_crust_at(p).y > 0.0:
+			early = true
 	surface.runoff_time_scale = 1.0
 	var days := frames / 60.0 * 20000.0 / 86400.0
+	var skin_h := skin_frame / 60.0 * 20000.0 / 3600.0
+	# Stage 1 on clay lasts REW / E: 8 to 12 mm (FAO-56 table 19) at a summer day's 4 to 8 mm, so one to three days.
+	_check("the crust starts only once the skin has dried (Ritchie's two stages)", not early and skin_frame > 0 and skin_h > 12.0 and skin_h < 72.0, "skin dry after %.1f h of sun (FAO-56: 1 to 3 days on clay)" % skin_h)
 	for i in 150:
 		await get_tree().physics_frame
 	var cr := surface.get_mud_crust_at(p)

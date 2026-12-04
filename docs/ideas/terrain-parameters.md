@@ -32,10 +32,11 @@ the gap. The sourced ones are asserted by `docs/bench/terrain_gen` `--measured` 
 Fixed: `WorldContracts::TERRACETTE_TREAD` 0.3 to 0.28 (treads 1.02 m to 0.95 m on a 36 degree slope), and the GLSL
 layout now takes the tread share from the C++ constant instead of its own literals.
 
-## Mismatch, held for Paulo (changes the look)
+## Shelf slope (1 Dec, Paulo picked the measured value)
 
-- `shelf_slope` 0.03 past the surf zone. Measured: continental shelves average about 0.1 degree (0.002) (Shepard 1973). At 0.03 the sea reaches `max_sea_depth` (60 m) about
-  2 km out; at 0.003 it would take about 20 km, so most of the map's sea would read as shallow water.
+- `shelf_slope` 0.03 to 0.003 past the surf zone: continental shelves average about 0.1 degree (0.002) (Shepard
+  1973). The shallows now stay turquoise far further out; Paulo chose it from the raster pair
+  (fork/terrain/shelf_slope_raster_pair.png). Asserted by `--measured`.
 
 ## No measured source yet (the gap)
 

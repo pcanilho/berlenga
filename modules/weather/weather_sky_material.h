@@ -18,7 +18,10 @@
 
 #pragma once
 
+#include "atmosphere.h"
 #include "weather_clouds.h"
+
+#include "core/object/worker_thread_pool.h"
 
 #include "scene/resources/environment.h"
 #include "scene/resources/image_texture.h"
@@ -54,13 +57,31 @@ private:
 	AtmosphereModel atmosphere_model = ATMOSPHERE_SCATTERING;
 	RID cloud_shadow_map; // the last one given, so a moving corner does not rebind the texture
 	RID cloud_light_grid; // likewise
+	RID cloud_light_grid_prev; // the bake fading out
 	RID cloud_wave_field; // likewise
 	RID cloud_lake_field; // likewise
 	void _update_shader();
 	void _update_atmosphere_textures();
+	// The multiple scattering and sky irradiance tables with the weather's aerosol in the air (set_aerosol), baked
+	// on a worker (about half a second) when the haze changes by a tenth, the clean air's tables until then.
+	struct AerosolBake {
+		WeatherAtmosphere::Params params;
+		Ref<Image> multiscatter;
+		Ref<Image> sky_irradiance;
+	};
+	static void _bake_aerosol_tables(void *p_bake);
+	void _poll_aerosol_bake();
+	void _request_aerosol_tables(float p_scattering, float p_extinction, float p_height);
+	Vector3 aerosol_tables_key; // scattering, extinction, height of the tables bound (0: the clean air's)
+	Vector3 aerosol_tables_want;
+	AerosolBake *aerosol_bake = nullptr;
+	WorkerThreadPool::TaskID aerosol_task = WorkerThreadPool::INVALID_TASK_ID;
+	Ref<ImageTexture> aerosol_multiscatter_tex;
+	Ref<ImageTexture> aerosol_sky_irradiance_tex;
 
 protected:
 	void _validate_property(PropertyInfo &p_property) const;
+	void _get_property_list(List<PropertyInfo> *p_list) const;
 	static void _bind_methods();
 
 public:
@@ -96,6 +117,8 @@ public:
 	// The clouds' light grid (WeatherMap3D): optical depth toward the sun past 64 m, a box p_size across from
 	// p_corner (world x, z), p_y0 to p_y1 high. A null grid turns it off (the sky marches toward the sun itself).
 	void set_cloud_light_grid(const Ref<Texture3D> &p_grid, const Vector2 &p_corner, float p_size, float p_y0, float p_y1);
+	// The bake before the grid's last, still fading out with weight p_weight (null or 0: none).
+	void set_cloud_light_grid_prev(const Ref<Texture3D> &p_grid, const Vector2 &p_corner, float p_size, float p_weight);
 	// The mountain waves' displacement at four heights (WeatherMountainWaves), over the square at p_corner.
 	void set_cloud_wave_field(const Ref<Texture2D> &p_field, const Vector2 &p_corner, float p_size, int p_texels);
 	void set_cloud_lake_field(const Ref<Texture2D> &p_field, const Vector2 &p_corner, float p_size, int p_texels);
@@ -113,6 +136,7 @@ public:
 	static void cleanup();
 
 	WeatherSkyMaterial();
+	~WeatherSkyMaterial();
 };
 
 VARIANT_ENUM_CAST(WeatherSkyMaterial::AtmosphereModel);

@@ -77,6 +77,22 @@ public:
 		Vector3 water_flow;
 		float water_drag = 0.0f;
 		float water_gravity = 0.3f;
+		// Bending model. BEND_DISTANCE: a distance constraint across each shared edge at bend_compliance (soft
+		// bodies). BEND_ISOMETRIC: Bergou, Wardetzky, Harmon, Zorin and Grinspun, "A Quadratic Bending Model for
+		// Inextensible Surfaces" (SGP 2006): the discrete mean curvature of each edge's two triangles held to its
+		// rest value at bend_rigidity, the fabric's flexural rigidity in N.m (KES B times 9.80665e-5), so the same
+		// fabric bends alike at any mesh spacing.
+		int bend_model = BEND_DISTANCE;
+		float bend_rigidity = 1.5e-5f;
+		// Long-range attachments (Kim, Chentanez and Mueller, "Long Range Attachments", SCA 2012): every free
+		// vertex stays within its rest path length (shortest path along the mesh) of its nearest pin. Woven
+		// fabric barely stretches under its own weight, which one constraint pass per substep cannot hold.
+		bool long_range_attachments = false;
+	};
+
+	enum BendModel {
+		BEND_DISTANCE,
+		BEND_ISOMETRIC,
 	};
 
 	// Most vertex splits made per step: the rest of the overloaded edges wait a step, so a rip runs
@@ -97,6 +113,13 @@ public:
 	static float stiffness_to_compliance(float p_stiffness, float p_max_compliance) {
 		const float s = CLAMP(p_stiffness, 0.0f, 1.0f);
 		return (1.0f - s) * (1.0f - s) * p_max_compliance;
+	}
+
+	// bend_stiffness 0..1 as flexural rigidity, logarithmic over KES B 0.01 to 10 gf.cm^2/cm: thin film (50 um
+	// polyethylene, about 0.02) through shirting and coating (0.1 to 1; Wang et al. 2018, Materials 11, 2466,
+	// measured 0.13 to 0.98) to paper (80 g/m^2 copy paper, about 3). Returns N.m (1 gf.cm^2/cm = 9.80665e-5 N.m).
+	static float bend_stiffness_to_rigidity(float p_stiffness) {
+		return 0.01f * Math::pow(1000.0f, CLAMP(p_stiffness, 0.0f, 1.0f)) * 9.80665e-5f;
 	}
 
 	void clear();
@@ -148,6 +171,11 @@ public:
 	// (kept only while tear_factor is on).
 	float get_max_strain() const;
 	float vertex_radius() const { return thickness; }
+	int bend_count() const { return bends.size(); }
+	// Substeps a frame of p_dt takes: settings.substeps, or more (up to MAX_SUBSTEPS) where the isometric bending
+	// is too stiff for its mesh to be resolved at that many.
+	int substeps_for(float p_dt) const;
+	static constexpr int MAX_SUBSTEPS = 64;
 	// Total rest surface area, for turning a target total mass into an areal density.
 	float rest_surface_area() const;
 	// Scale every constraint's rest length (SoftBody3D shrinking_factor).
@@ -161,6 +189,14 @@ public:
 	int burn_away(const LocalVector<uint8_t> &p_gone);
 
 private:
+	// Isometric bending across one interior edge (v[0], v[1]) whose triangles' third corners are v[2], v[3].
+	struct IsoBend {
+		int v[4] = { 0, 0, 0, 0 };
+		float k[4] = { 0, 0, 0, 0 }; // Bergou's cotangent weights: sum k[i] * x[i] is the edge's curvature vector
+		float area = 0.0f; // A0 + A1: compliance = area / rigidity
+		float rest = 0.0f; // |curvature vector| at rest (0 for a flat rest shape)
+	};
+
 	struct DistanceConstraint {
 		int a = 0;
 		int b = 0;
@@ -187,6 +223,11 @@ private:
 	LocalVector<Vector3> pin_target; // NaN component == no target
 	LocalVector<Vector3> air; // per particle, m/s
 	LocalVector<DistanceConstraint> constraints;
+	LocalVector<IsoBend> bends;
+	LocalVector<int> lra_pin; // per vertex: nearest pin (-1: none), when long_range_attachments
+	LocalVector<float> lra_dist; // rest path length to it
+	bool lra_dirty = true;
+	float bend_min_ratio = 1.0e30f;
 	LocalVector<int> indices;
 	LocalVector<Vector2> uvs;
 	LocalVector<Vector3> last_tears;
@@ -205,5 +246,10 @@ private:
 	void _finalize();
 	void _apply_aero(float p_dt, const Vector3 &p_wind);
 	void _solve_volume(float p_sdt);
+	void _build_bends();
+	void _bend_stiffness_ratio();
+	void _solve_bends(float p_sdt);
+	void _build_lra();
+	void _solve_lra();
 	float _mesh_volume(const LocalVector<Vector3> &p_pos) const;
 };

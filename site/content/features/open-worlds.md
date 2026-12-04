@@ -1,8 +1,9 @@
 ---
 title: "Open worlds"
 weight: 100
-group: "Engine"
+group: "Large worlds"
 summary: "Streamed ground, plants and rocks, far forms, culling and path tracing at scale."
+share: "home-coast.jpg"
 ---
 
 Kilometres of world with tens of thousands of objects: streamed, drawn coarser with distance, and traced only where it shows.
@@ -15,6 +16,7 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Ground as occluder** (`Landscape3D.terrain_occluder`): ridges and hills hide what lies behind them.
 - **Erosion on demand** (`TerrainGenerator3D.tile_erosion_on_demand_side`): on large worlds the ground erodes tile by tile where it is read, with the same result.
 - **World cache** (`world/cache/enabled`): generated ground is stored and reloaded on the next launch.
+- **Streaming sources** (`StreamingSource3D`: `priority`, `lead_time`, `systems`): terrain detail and collision, plants, grass, rocks and PhysX static bodies stay loaded round extra viewers, such as a second camera, a fast-travel destination or a vehicle out of view, by priority and with lead time.
 
 ## Plants, rocks and props
 

@@ -55,6 +55,10 @@ class GodotBody3D : public GodotCollisionObject3D {
 	real_t mass = 1.0;
 	real_t bounce = 0.0;
 	real_t friction = 1.0;
+	// Fastest the solver may push this body out of an overlap, m/s (0: uncapped, Godot's default). PhysX's
+	// PxRigidBody::setMaxDepenetrationVelocity: a body that starts deep inside another is eased out instead of
+	// thrown out in a tick or two.
+	real_t max_depenetration_velocity = 0.0;
 	Vector3 inertia;
 
 	PhysicsServer3D::BodyDampMode linear_damp_mode = PhysicsServer3D::BODY_DAMP_MODE_COMBINE;
@@ -312,6 +316,8 @@ public:
 	_FORCE_INLINE_ const Basis &get_inv_inertia_tensor() const { return _inv_inertia_tensor; }
 	_FORCE_INLINE_ real_t get_friction() const { return friction; }
 	_FORCE_INLINE_ real_t get_bounce() const { return bounce; }
+	_FORCE_INLINE_ void set_max_depenetration_velocity(real_t p_velocity) { max_depenetration_velocity = MAX(p_velocity, (real_t)0.0); }
+	_FORCE_INLINE_ real_t get_max_depenetration_velocity() const { return max_depenetration_velocity; }
 
 	void set_axis_lock(PhysicsServer3D::BodyAxis p_axis, bool lock);
 	bool is_axis_locked(PhysicsServer3D::BodyAxis p_axis) const;

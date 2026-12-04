@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ColorTransferGrade" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A camera grade measured from reference images, baked into a 3D LUT.
+	</brief_description>
+	<description>
+		Moves the colour distribution of a shot to that of reference images (frames of a reference clip or photographs), and bakes the result into a 3D LUT for [member Environment.adjustment_color_correction]. The light in the scene stays physical; only the camera's grade changes.
+		Fit it with [method fit] from the shot's ungraded frames and the reference frames, then assign [method get_lut]:
+		[codeblock]
+		var grade := ColorTransferGrade.new()
+		grade.fit([ungraded_frame], reference_frames)
+		env.adjustment_enabled = true
+		env.adjustment_color_correction = grade.get_lut()
+		[/codeblock]
+		The fitted statistics are stored properties, so a fitted grade saves as a resource and can be refitted when the shot's light or framing changes. Two published methods are available, see [member method]. Images are read as display values in [code][0, 1][/code], as the LUT is indexed by the tone-mapped colour.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="fit">
+			<return type="int" enum="Error" />
+			<param index="0" name="source_images" type="Image[]" />
+			<param index="1" name="reference_images" type="Image[]" />
+			<description>
+				Measures both methods' statistics from the shot's ungraded [param source_images] and the [param reference_images] (all their pixels, thinned to about a million each).
+			</description>
+		</method>
+		<method name="get_lut">
+			<return type="ImageTexture3D" />
+			<description>
+				The grade over the [code][0, 1][/code] colour cube, [member lut_size] texels a side, for [member Environment.adjustment_color_correction]. Rebuilt when a property changes. Unfitted, it is the identity.
+			</description>
+		</method>
+		<method name="is_fitted" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the statistics for the current [member method] are present.
+			</description>
+		</method>
+		<method name="lab_to_rgb" qualifiers="static">
+			<return type="Vector3" />
+			<param index="0" name="lab" type="Vector3" />
+			<description>
+				The inverse of [method rgb_to_lab].
+			</description>
+		</method>
+		<method name="rgb_to_lab" qualifiers="static">
+			<return type="Vector3" />
+			<param index="0" name="rgb" type="Vector3" />
+			<description>
+				Reinhard et al.'s l-alpha-beta: RGB to LMS, base-10 logarithm, then the decorrelated axes of Ruderman et al. 1998.
+			</description>
+		</method>
+		<method name="transfer_color" qualifiers="const">
+			<return type="Color" />
+			<param index="0" name="color" type="Color" />
+			<description>
+				The graded colour, computed directly rather than through the LUT. Unfitted, it returns [param color].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="distribution_iterations" type="int" setter="set_distribution_iterations" getter="get_distribution_iterations" default="6">
+			The number of random rotations along whose axes [constant METHOD_DISTRIBUTION] matches the distributions. Takes effect at the next [method fit].
+		</member>
+		<member name="distribution_quantiles" type="int" setter="set_distribution_quantiles" getter="get_distribution_quantiles" default="9">
+			The number of quantiles in each 1D map. Coarse maps avoid the colour fringes that fine ones give along edges. Takes effect at the next [method fit].
+		</member>
+		<member name="distribution_reference_quantiles" type="PackedFloat32Array" setter="set_distribution_reference_quantiles" getter="get_distribution_reference_quantiles" default="PackedFloat32Array()">
+			The reference's quantiles along each rotation's axes, [member distribution_quantiles] per axis, three axes per rotation.
+		</member>
+		<member name="distribution_rotations" type="PackedFloat32Array" setter="set_distribution_rotations" getter="get_distribution_rotations" default="PackedFloat32Array()">
+			The rotations' unit axes, nine floats per rotation (three axes of x, y, z).
+		</member>
+		<member name="distribution_source_quantiles" type="PackedFloat32Array" setter="set_distribution_source_quantiles" getter="get_distribution_source_quantiles" default="PackedFloat32Array()">
+			The shot's quantiles along each rotation's axes, laid out as [member distribution_reference_quantiles].
+		</member>
+		<member name="lut_size" type="int" setter="set_lut_size" getter="get_lut_size" default="33">
+			Texels along each side of the LUT.
+		</member>
+		<member name="method" type="int" setter="set_method" getter="get_method" enum="ColorTransferGrade.Method" default="1">
+			Which transfer the LUT bakes.
+		</member>
+		<member name="reference_deviations" type="PackedVector3Array" setter="set_reference_deviations" getter="get_reference_deviations" default="PackedVector3Array()">
+			The reference's standard deviation per l-alpha-beta axis, for the bright swatch then the dark one.
+		</member>
+		<member name="reference_means" type="PackedVector3Array" setter="set_reference_means" getter="get_reference_means" default="PackedVector3Array()">
+			The reference's mean in l-alpha-beta, for the bright swatch then the dark one.
+		</member>
+		<member name="reinhard_split" type="float" setter="set_reinhard_split" getter="get_reinhard_split" default="-1.2">
+			The l value (base-10 log LMS) that splits the images into the bright swatch (sky, lit cloud) and the dark one (foliage, ground), for [constant METHOD_REINHARD]. Takes effect at the next [method fit].
+		</member>
+		<member name="source_deviations" type="PackedVector3Array" setter="set_source_deviations" getter="get_source_deviations" default="PackedVector3Array()">
+			The shot's standard deviation per l-alpha-beta axis, for the bright swatch then the dark one.
+		</member>
+		<member name="source_means" type="PackedVector3Array" setter="set_source_means" getter="get_source_means" default="PackedVector3Array()">
+			The shot's mean in l-alpha-beta, for the bright swatch then the dark one.
+		</member>
+	</members>
+	<constants>
+		<constant name="METHOD_REINHARD" value="0" enum="Method">
+			Reinhard, Ashikhmin, Gooch and Shirley 2001, "Color Transfer between Images": each l-alpha-beta axis is moved to the reference's mean and standard deviation, with the bright and dark swatches transferred separately (the paper's section 4), each colour weighted by its distance to each swatch. It scales every chroma deviation by the spread ratio, so outlying colours can grow garish.
+		</constant>
+		<constant name="METHOD_DISTRIBUTION" value="1" enum="Method">
+			Iterative distribution transfer, Pitié, Kokaram and Dahyot 2005: the whole RGB distribution is matched along the axes of successive random rotations, each by a 1D quantile map. It keeps outlying colours in the reference's range.
+		</constant>
+	</constants>
+</class>

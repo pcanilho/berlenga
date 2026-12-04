@@ -288,6 +288,7 @@ vec3 tm_dune_tone(vec2 p_xz, float p_normal_y, float p_interdune) {
 	c += R"(
 global uniform sampler2D terrain_climate_map : hint_default_black, filter_linear; // TerrainDataMap3D: g precipitation m a year
 global uniform vec4 terrain_climate_rect;
+global uniform float sea_tide; // the sea's tide now, m over the mean level (PhysXWaterSurface3D)
 global uniform vec4 weather_climate; // WeatherMap3D's season climate: x precipitation mm a year, y soil moisture, z air temperature C, w 1 when set
 uniform bool tm_bare_on = true;
 uniform vec4 tm_bare_soil_color : source_color = vec4(0.49, 0.40, 0.33, 1.0);
@@ -994,12 +995,34 @@ vec3 tm_cured_cover(vec3 p, float fp, vec3 soil) {
 // At p (world, the undisplaced ground's height in y) on ground of gradient grad: x the steps' height over the ground
 // (m), y the change of the slope's steepness, box-filtered over width metres along the fall line. Its share is
 // terrain_bank_relief.y (Landscape3D.terracette_relief).
+// The steps filtered over width as LEADR mapping filters displacement (Dupuy et al. 2013, ACM TOG 32(6), sec. 4.2):
+// box filtered, the steps still drew from afar as stripes along the contours while a pixel spanned a few of them, so
+// their height (and with it their slopes) is scaled by tm_terracette_eta, from 8 pixels a step down to 4; the slope
+// variance no longer drawn goes into the roughness (tm_terracette_var). As the cliff beds (Paulo's pick, 3 Dec).
+float tm_terracette_eta(vec2 grad, float width) {
+	float d = max(0.5 * width * length(grad) / 2.0, 0.004); // half the footprint in steps, as wc_terracette_step
+	return 1.0 - smoothstep(0.0625, 0.125, d);
+}
 vec2 tm_terracette(vec3 p, vec2 grad, float width) {
 	float share = terrain_bank_relief.y;
 	if (share > 0.0 && tm_geology && terrain_geology_rect.z > 0.0) {
 		share *= wc_terracette_soil(terrain_geology(p));
 	}
-	return wc_terracette_step(p, grad, width, share);
+	float eta = tm_terracette_eta(grad, width);
+	return eta > 0.0 ? wc_terracette_step(p, grad, width, share * eta) : vec2(0.0);
+}
+// The slope variance the faded steps leave out at p: their slope at a quarter of a step's run, squared, times 1 - eta^2.
+float tm_terracette_var(vec3 p, vec2 grad, float width) {
+	float eta = tm_terracette_eta(grad, width);
+	if (eta >= 1.0 || terrain_bank_relief.y <= 0.0) {
+		return 0.0;
+	}
+	float share = terrain_bank_relief.y;
+	if (tm_geology && terrain_geology_rect.z > 0.0) {
+		share *= wc_terracette_soil(terrain_geology(p));
+	}
+	float sl = length(grad) * wc_terracette_step(p, grad, 0.25 / max(length(grad), 0.05), share).y;
+	return sl * sl * (1.0 - eta * eta);
 }
 )";
 	// Godot passes a sampler to a function only with one filter/repeat/hint setting per function, so the hex sampler
@@ -1194,7 +1217,17 @@ vec2 tm_terracette(vec3 p, vec2 grad, float width) {
 			float below = 10.0 * (1.0 - fract(sy / 10.0)); // metres under the band's top
 			float sk = tm_drip(p, n, below / (3.0 + 7.0 * tm_vn_hash(vec3(band, 61.0, 0.0))), fp, band * 1.7 + 71.0, 2.0, 0.1, 0.8);
 			sk *= smoothstep(0.3, 0.55, tm_vn(vec3(p.x / 6.0, band * 3.1, p.z / 6.0) + 17.0));
+			// From afar the streaks' mean: the same at every height. Each band's own mean (strongest at its top, fading
+			// down its run, its own share of stained columns) changed at every band top, 10 m apart round the whole
+			// face: a regular stack of horizontal lines from a distance (read as a texture stretched from above).
+			// Their average over the bands: present 0.6 (h1 past 0.4), mean width 0.45 m in 2 m cells at 0.6 tone,
+			// run 0.65 of the band (3 to 10 m of 10) with the mean fade 0.675 along it, column share about 0.4.
+			sk = mix(sk, 0.6 * 0.6 * 0.45 / 2.0 * 0.65 * 0.675 * 0.4, smoothstep(0.6, 2.0, fp));
 			float bed = tm_vn(vec3(p.x / 40.0, p.y / 0.9, p.z / 40.0) + 5.0);
+			// The beds are 0.9 m: once a pixel spans a quarter of one they alias into a regular hatch of fine
+			// horizontal lines across the whole face (it read as a texture stretched down the wall from above). They
+			// fade to their mean by half a bed a pixel, as the streaks above are filtered by their footprint.
+			bed = mix(bed, 0.5, smoothstep(0.225, 0.45, fp));
 			// The scan (rock seen from above) drew soft wrinkles that read as draped cloth on a face: half its tone and
 			// most of its bump give way there, the face's relief (Landscape3D cliff relief and its joint steps) shapes it.
 			// With a face scan (the cliff overlay, om.x) the detail is a face's own (beds, joints, fractures, photographed
@@ -1614,47 +1647,37 @@ float tm_cl_shadow(vec3 p, vec3 nb, vec3 k, vec3 l, float e, float j) {
 )";
 	}
 	if (ground_deform_enabled) {
-		// Landscape3D::_normal_at for the ground patch, from the ground's heights at the landscape's grid nodes: the
-		// ENO slope (Landscape3D::_eno_slope) at each node, blended bilinearly.
+		// Landscape3D::_normal_at for the ground patch: the ENO normal (Landscape3D::_eno_slope) and the central-difference
+		// normal (Landscape3D::_normal_central_at) at each of the landscape's grid nodes under the patch, which
+		// GroundSurface3D works out from the ground's heights (xz of each, y from unit length; rect: the first node, in
+		// grid units, and the count), blended bilinearly. Worked out here from the height map, the tent-filtered face
+		// weights read 324 heights a vertex (GroundSurface3D::_update_land_normals).
 		c += R"(
-float tm_cl_eno(float a2, float a1, float c, float b1, float b2, float s) {
-	float back = c - a1, fwd = b1 - c;
-	float central = 0.5 * (back + fwd);
-	float kink = abs(fwd - back) / s;
-	if (kink < 0.18) {
-		return central;
-	}
-	float eno = abs(c - 2.0 * a1 + a2) <= abs(b2 - 2.0 * b1 + c) ? back : fwd;
-	float t = clamp((kink - 0.18) / (0.35 - 0.18), 0.0, 1.0);
-	return mix(central, eno, t * t * (3.0 - 2.0 * t));
+global uniform sampler2D ground_deform_land_n;
+global uniform vec4 ground_deform_land_rect;
+vec4 tm_cl_node(vec2 g) {
+	ivec2 i = clamp(ivec2(g - ground_deform_land_rect.xy), ivec2(0), max(ivec2(ground_deform_land_rect.zw) - 1, ivec2(0)));
+	return texelFetch(ground_deform_land_n, i, 0);
 }
-float tm_cl_h(vec2 g) {
-	vec2 xz = terrain_cliff_relief.zw + g * terrain_cliff_relief.y;
-	return textureLod(ground_deform_height, (xz - ground_deform_height_rect.xy) / ground_deform_height_rect.zw, 0.0).r;
-}
-vec3 tm_cl_node_n(vec2 g) {
-	float s = terrain_cliff_relief.y;
-	float c = tm_cl_h(g);
-	float sx = tm_cl_eno(tm_cl_h(g - vec2(2.0, 0.0)), tm_cl_h(g - vec2(1.0, 0.0)), c, tm_cl_h(g + vec2(1.0, 0.0)), tm_cl_h(g + vec2(2.0, 0.0)), s);
-	float sz = tm_cl_eno(tm_cl_h(g - vec2(0.0, 2.0)), tm_cl_h(g - vec2(0.0, 1.0)), c, tm_cl_h(g + vec2(0.0, 1.0)), tm_cl_h(g + vec2(0.0, 2.0)), s);
-	return normalize(vec3(-sx, s, -sz));
+vec3 tm_cl_unit(vec2 v) {
+	return vec3(v.x, sqrt(max(1.0 - dot(v, v), 0.0)), v.y);
 }
 vec3 tm_cl_land_n(vec2 xz) {
 	vec2 f = (xz - terrain_cliff_relief.zw) / terrain_cliff_relief.y;
 	vec2 g = floor(f);
 	vec2 u = f - g;
-	return normalize(mix(mix(tm_cl_node_n(g), tm_cl_node_n(g + vec2(1.0, 0.0)), u.x), mix(tm_cl_node_n(g + vec2(0.0, 1.0)), tm_cl_node_n(g + vec2(1.0, 1.0)), u.x), u.y));
+	vec3 a = mix(tm_cl_unit(tm_cl_node(g).xy), tm_cl_unit(tm_cl_node(g + vec2(1.0, 0.0)).xy), u.x);
+	vec3 b = mix(tm_cl_unit(tm_cl_node(g + vec2(0.0, 1.0)).xy), tm_cl_unit(tm_cl_node(g + vec2(1.0, 1.0)).xy), u.x);
+	return normalize(mix(a, b, u.y));
 }
-// Its central-difference normal (Landscape3D::_normal_central_at), for the texture projection on the patch.
-vec3 tm_cl_node_cn(vec2 g) {
-	float s = terrain_cliff_relief.y;
-	return normalize(vec3(-0.5 * (tm_cl_h(g + vec2(1.0, 0.0)) - tm_cl_h(g - vec2(1.0, 0.0))), s, -0.5 * (tm_cl_h(g + vec2(0.0, 1.0)) - tm_cl_h(g - vec2(0.0, 1.0)))));
-}
+// Its central-difference normal, for the texture projection on the patch.
 vec3 tm_cl_land_cn(vec2 xz) {
 	vec2 f = (xz - terrain_cliff_relief.zw) / terrain_cliff_relief.y;
 	vec2 g = floor(f);
 	vec2 u = f - g;
-	return normalize(mix(mix(tm_cl_node_cn(g), tm_cl_node_cn(g + vec2(1.0, 0.0)), u.x), mix(tm_cl_node_cn(g + vec2(0.0, 1.0)), tm_cl_node_cn(g + vec2(1.0, 1.0)), u.x), u.y));
+	vec3 a = mix(tm_cl_unit(tm_cl_node(g).zw), tm_cl_unit(tm_cl_node(g + vec2(1.0, 0.0)).zw), u.x);
+	vec3 b = mix(tm_cl_unit(tm_cl_node(g + vec2(0.0, 1.0)).zw), tm_cl_unit(tm_cl_node(g + vec2(1.0, 1.0)).zw), u.x);
+	return normalize(mix(a, b, u.y));
 }
 // The face weights (Landscape3D::_relief_weights): cliffs from about 50 degrees, banks from about 40.
 vec2 tm_cl_weights(vec3 n) {
@@ -1683,6 +1706,22 @@ vec2 tm_cl_weights_at(vec2 xz) {
 )";
 	}
 	c += "\nvoid vertex() {\n\ttm_cl_p = CUSTOM0;\n\ttm_cl_n = CUSTOM1;\n\ttm_cl_kj = CUSTOM2.x;\n\ttm_proj_n = CUSTOM2.yzw;\n";
+	// The cliff and bank relief's displacement fades with distance as its normals do in the pixel stage (cl_eta: the
+	// thinnest spacing, 2.4 m, from 8 pixels down to 4): the vertex eases back to the undisplaced point Landscape3D
+	// gives in CUSTOM3 (LEADR filtering of a displacement, Dupuy et al. 2013; vertex morphing as in Activision's
+	// Advances 2023 terrain). With the normals alone faded, the lips left in the mesh still drew a fine horizontal
+	// hatch on far faces through their shadows and occlusion. The distance is the camera's in every pass (shadow
+	// passes too: MAIN_CAM_INV_VIEW_MATRIX), its pixels per metre from Landscape3D (terrain_bank_relief.zw).
+	c += R"(	if (CUSTOM3.w > 0.5 && terrain_bank_relief.z > 0.0) {
+		vec3 rf_w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		float rf_fp = terrain_bank_relief.w > 0.5 ? 1.0 / terrain_bank_relief.z : distance(rf_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz) / terrain_bank_relief.z;
+		float rf_eta = 1.0 - smoothstep(0.3, 0.6, rf_fp);
+		if (rf_eta < 1.0) {
+			VERTEX = mix(CUSTOM3.xyz, VERTEX, rf_eta);
+			NORMAL = normalize(mix(CUSTOM1.xyz, NORMAL, rf_eta));
+		}
+	}
+)";
 	// Terracettes on the landscape's mesh (CUSTOM0 its undisplaced point, CUSTOM1 the heightfield normal), filtered to
 	// twice its vertex spacing (and wider with distance, where coarser levels draw): narrower, a grid of a metre or so
 	// sampled each 3 m step at two or three vertices and drew them as a sawtooth along contours across its diagonals.
@@ -2316,10 +2355,26 @@ void fragment() {
 		w[1] = 0.0;
 		w[2] = 1.0 - steep;
 		w[3] = 0.0;
+		// Layers by slope, but the beaches are still the generator's where it has a result: sand by height alone
+		// covered every low floor near the sea, where the plants (which read the beach mask) found soil and grew.
+		if (terrain_geology_rect.z > 0.0) {
+			beach_sand = clamp(-terrain_geology(wp).x, 0.0, 1.0);
+		}
 	}
 	// Sand under the sea, and on land where the generator made a beach (its geology's soil channel is -1..0 there);
 	// without a generator, on anything below beach_height. A low coastal plain behind the beach keeps its soil.
 	float sand = beach_sand >= 0.0 ? max(beach_sand, 1.0 - smoothstep(-0.2, 0.3, wp.y - tm_sea_level)) : 1.0 - smoothstep(tm_beach_height * 0.6, tm_beach_height, wp.y - tm_sea_level);
+	// Loose ground within the swash's reach over the live sea level (the soaked band's runup, below) is wave-worked
+	// beach sand: no topsoil holds where the swash and tide reach. The generator's beach can stop short of it on a
+	// near-flat foreshore (its beach field ends along a contour a little over the 0.3 m above), which left a thin strip
+	// of soil and alluvium meandering along the beach, drawn as a dark olive line. Soil and alluvium there are sand,
+	// soaked with the band; rock and stones keep their own. Taken from the higher of the mean sea and the tide now: the
+	// foreshore a falling tide lays bare is the intertidal zone, wave-worked sand all the same (with the live tide
+	// alone, at low water the band dropped below the 0 m contour and the olive line came back along it).
+	if (beach_sand >= 0.0) {
+		float reach = mix(0.4, 0.9, tm_vn(vec3(wp.x / 23.0, 0.0, wp.z / 23.0)));
+		sand = max(sand, (w[2] + w[3]) * (1.0 - smoothstep(reach, reach + 0.4, wp.y - tm_sea_level - max(sea_tide, 0.0))));
+	}
 	// Sand before steep faces shed it: no scree stones stand in the parallax on beaches, seabed or dunes, even where
 	// a talus apron reaches under them (the stones would take the sand's colour and read as cracked sand plates).
 	float tm_sand_all = sand;
@@ -2327,7 +2382,17 @@ void fragment() {
 	// (34 degrees, 45 under marram).
 	// Past 47 degrees no sand holds at all: a wide band (to 56) left sand half-mixed over the steeper folds of sea
 	// cliffs behind beaches, pale sand-coloured curtains running up the rock.
-	float sand_steep = beach_sand > 0.0 ? mix(steep, 1.0 - smoothstep(0.682, 0.719, tm_cn.y), beach_sand) : steep;
+	// Only where the generator laid sand outright: on the beach mask's fringe (its 16 m grid bilinear across a
+	// cliff foot, half sand on a slope that stands metres over the beach) loose dry sand holds no steeper than its
+	// angle of repose, about 34 degrees; there it drew as ragged tan patches up the foot of the cliffs.
+	float sand_fringe = 1.0 - smoothstep(0.9, 1.0, beach_sand);
+	float sand_gate = max(1.0 - smoothstep(0.682, 0.719, tm_cn.y), sand_fringe * (1.0 - smoothstep(0.799, 0.829, tm_cn.y)));
+	// The dunes' own sand holds to their marram-held repose (45 degrees, terrain_dunes.h, which their 2 m grid
+	// overshoots by a few degrees), so a held face stays sand and does not show the soil gate's turf on it (olive
+	// patches on every steep dune face before the plants stood there). Off past 55 degrees.
+	float tm_dune_hold = tm_geology && terrain_geology_rect.z > 0.0 ? smoothstep(0.9, 1.0, terrain_dune_cover(wp)) : 0.0;
+	sand_gate = mix(sand_gate, 1.0 - smoothstep(0.574, 0.643, tm_cn.y), tm_dune_hold);
+	float sand_steep = beach_sand > 0.0 ? mix(steep, sand_gate, beach_sand) : steep;
 	sand *= 1.0 - sand_steep;
 	for (int i = 0; i < 4; i++) {
 		w[i] *= 1.0 - sand;
@@ -2532,7 +2597,27 @@ void fragment() {
 	if (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0) {
 		// Cliff and bank relief: the face's normal per pixel (see tm_cl_normal), with the layers' own detail on top.
 		float cl_fp = length(wp - CAMERA_POSITION_WORLD) * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
-		vec3 cl_n = tm_cl_normal(tm_cl_p.xyz, normalize(tm_cl_n.xyz), vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj), max(0.15, cl_fp));
+		// The beds (2.4 m and thicker, with 0.6 m lips) and joint blocks cannot be drawn once a pixel spans half the
+		// thinnest of them: differenced over the footprint, each lip still turned a band of normals, and from a
+		// kilometre the face drew as a regular stack of horizontal lines (read as a texture stretched from above).
+		// Even resolved, 2.4 m joints and beds a few pixels each read from afar as a fine horizontal hatch over the
+		// whole face (Paulo's pick, 3 Dec: fade them with distance). Filtered as LEADR mapping filters displacement
+		// (Dupuy et al. 2013, ACM TOG 32(6), sec. 4.2): the relief's height is scaled by eta, from 8 pixels to the
+		// thinnest spacing (2.4 m) down to 4, so its slopes by eta; the slope variance it no longer draws, (1 - eta^2)
+		// times its own, goes into the roughness (alpha^2 = 2 sigma^2, Beckmann), as the mean of what the pixel holds.
+		float cl_eta = 1.0 - smoothstep(0.3, 0.6, cl_fp);
+		vec3 cl_k0 = vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj);
+		vec3 cl_kk = cl_k0 * cl_eta * (1.0 - smoothstep(0.6, 1.2, cl_fp));
+		if (cl_eta < 1.0) {
+			// The full relief's slope over a quarter of the thinnest spacing: its variance at the scale it was drawn.
+			vec3 cl_nb = normalize(tm_cl_n.xyz);
+			vec3 cl_nf = tm_cl_normal(tm_cl_p.xyz, cl_nb, cl_k0, 0.6);
+			float cl_c = clamp(dot(cl_nf, cl_nb), 0.2, 1.0);
+			float cl_var = (1.0 / (cl_c * cl_c) - 1.0) * (1.0 - cl_eta * cl_eta);
+			float cl_a = rough * rough;
+			rough = sqrt(sqrt(cl_a * cl_a + 2.0 * cl_var));
+		}
+		vec3 cl_n = tm_cl_normal(tm_cl_p.xyz, normalize(tm_cl_n.xyz), cl_kk, max(0.15, cl_fp));
 		cl_n = normalize(mat3(MODEL_MATRIX) * cl_n);
 		sn = normalize(cl_n + dn);
 		tm_macro_n = cl_n;
@@ -2541,11 +2626,11 @@ void fragment() {
 		// Where the relief is still wider than a pixel and the pixel faces the sun. sun_direction() is zero under
 		// the path tracer, which traces the displaced faces' own shadows.
 		c += R"(		vec3 cl_l = sun_direction();
-		float cl_k = tm_cl_p.w + tm_cl_n.w + tm_cl_kj;
+		float cl_k = cl_kk.x + cl_kk.y + cl_kk.z;
 		if (dot(cl_l, cl_l) > 0.5 && dot(sn, cl_l) > 0.0 && cl_k > 0.5 * cl_fp) {
 			vec3 cl_ll = normalize(inverse(mat3(MODEL_MATRIX)) * cl_l);
 			float cl_j = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))));
-			float cl_v = tm_cl_shadow(tm_cl_p.xyz, normalize(tm_cl_n.xyz), vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj), cl_ll, cl_fp, cl_j);
+			float cl_v = tm_cl_shadow(tm_cl_p.xyz, normalize(tm_cl_n.xyz), cl_kk, cl_ll, cl_fp, cl_j);
 			SUN_SHADOW = mix(1.0, cl_v, smoothstep(0.5 * cl_fp, cl_fp, cl_k));
 		}
 )";
@@ -2556,6 +2641,11 @@ void fragment() {
 	// its vertices resolve; this draws the tread edges finer and fades them out where a pixel covers a step).
 	c += R"(	if (tm_tc_p.w > 0.5) {
 		vec2 tc = tm_terracette(tm_tc_p.xyz, tm_tc_g, tm_fp0);
+		float tc_var = tm_terracette_var(tm_tc_p.xyz, tm_tc_g, tm_fp0);
+		if (tc_var > 0.0) {
+			float tc_a = rough * rough; // alpha^2 = 2 sigma^2 (Beckmann)
+			rough = sqrt(sqrt(tc_a * tc_a + 2.0 * tc_var));
+		}
 		if (tc.y != 0.0) {
 			vec3 tc_n0 = normalize(vec3(-tm_tc_g.x, 1.0, -tm_tc_g.y));
 			vec3 tc_n1 = normalize(vec3(-tm_tc_g.x * (1.0 + tc.y), 1.0, -tm_tc_g.y * (1.0 + tc.y)));
@@ -3024,10 +3114,11 @@ void fragment() {
 )";
 	// Saturated sand: below the swash's reach (some 0.4 to 0.9 m over the still sea, wandering with the waves' runup)
 	// and under the sea, beach and bar sand is wet through: darker and glossier (porous darkening, Lagarde 2013), so a
-	// bar just awash reads as the sea's wet floor and not a pale dry plate laid on the water.
+	// bar just awash reads as the sea's wet floor and not a pale dry plate laid on the water. Over the live sea level:
+	// the mean one plus the tide now (sea_tide), so the band rises and falls with it.
 	c += R"(	{
 		float runup = mix(0.4, 0.9, tm_vn(vec3(wp.x / 23.0, 0.0, wp.z / 23.0)));
-		float soaked = w[4] * (1.0 - smoothstep(runup * 0.6, runup, wp.y - tm_sea_level));
+		float soaked = w[4] * (1.0 - smoothstep(runup * 0.6, runup, wp.y - tm_sea_level - sea_tide));
 		albedo *= mix(1.0, 0.55, soaked);
 		rough = mix(rough, rough * 0.45, soaked);
 		tm_sand_dry = 1.0 - soaked;
@@ -3139,7 +3230,7 @@ void fragment() {
 		c += "\tweather_frost_apply(weather_frost_at(wp), wn.y, albedo, rough);\n";
 		c += "\tweather_rime_apply(weather_rime_at(wp) * (1.0 - smoothstep(0.5, 0.85, wn.y)), wn, wp, albedo, rough);\n";
 	} else if (ground_deform_enabled) {
-		c += "\t{\n\t\tfloat gw_f = mix(1.0, 0.2, porosity);\n\t\talbedo *= mix(1.0, gw_f, tm_gwet);\n\t\trough *= mix(1.0, gw_f, 0.5 * tm_gwet);\n\t}\n";
+		c += "\t{\n\t\tfloat gw_f = mix(1.0, 0.2, porosity);\n\t\talbedo = mix(albedo, albedo * 0.525 / (1.0 - 0.475 * albedo), tm_gwet * smoothstep(0.0, 0.5, porosity)); // Lekner and Dorf 1988\n\t\trough *= mix(1.0, gw_f, 0.5 * tm_gwet);\n\t}\n";
 	}
 	if (ground_deform_enabled) {
 		// The salt crust round still water in a dry climate (GroundSurface3D salt_crusts).
@@ -3165,7 +3256,38 @@ void fragment() {
 		// left them bare, black cracks through 2 cm of snow. Faces keep the rule and their broken patches.
 		float snow_slab = tm_rock_b * smoothstep(0.8, 0.92, tm_cn.y);
 		vec3 snow_n = normalize(mix(sn, wn, 0.75 * max(tm_bare_g, snow_slab)));
-		snow = snow_cover_weight(snow_s.x * tm_snow, tm_snow_max_slope, tm_pn, snow_n, wp, snow_face);
+		// Held or shed by the slope the pack lies on. A thin pack lies on the drawn face, its relief included (beds,
+		// joints and terracettes, standing up to about a metre off the heightfield). A deeper one fills that relief
+		// (snow smooths the terrain it covers, at scales up to its own depth: Veitinger et al. 2014), so it is held or
+		// shed by the slope of the heightfield under it: on the drawn facets alone, every steep facet of the relief
+		// shed its snow through a metre of pack, an even mask of bare blotches over a wall whatever its slope.
+		vec3 snow_hf = tm_cn;
+		if (dot(tm_proj_n, tm_proj_n) > 0.25) {
+			vec3 snow_pn = normalize(mat3(MODEL_MATRIX) * tm_proj_n);
+			snow_hf = snow_pn.y < snow_hf.y ? snow_pn : snow_hf;
+		}
+		float snow_depth = snow_pack_at(wp).x;
+		// Past a pixel footprint of 0.3 to 0.6 m the face relief is LEADR-filtered and its mesh dropped (cl_eta,
+		// RELIEF_FADE_M): its facets, and the detail normal's, are sub-pixel there, and a pack held or shed by them
+		// sparkles as a white speckle along a distant crest. The pack follows the heightfield there too.
+		float snow_far = smoothstep(0.3, 0.6, tm_fp0);
+		vec3 snow_hold = normalize(mix(tm_pn, snow_hf, max(smoothstep(0.1, 1.0, snow_depth), snow_far)));
+		snow_n = normalize(mix(snow_n, snow_hf, snow_far));
+		// The pack's own map has already shed what its cells' slopes cannot hold (SnowSlide's holding depth,
+		// Bernhardt and Schulz 2010): where it still holds a pack, a second cut at the material's angle of repose
+		// stripped it again wherever the face's slope crossed that angle, so a wall at 40 to 55 degrees came out as
+		// the map of its slope's small variations, even blotches whatever the slope, curvature and wind. Measured
+		// on very steep rock faces, snow lies at every angle (Sommer, Lehning and Mott 2015) and up to 80 degrees
+		// (Wirz et al. 2011): where the map holds a pack, only faces past that shed it.
+		// Not on ground the wind reaches unsheltered (Winstral Sx below 0): the steep faces measured holding snow
+		// lie in the lee, where the wind deposits; an exposed convex rib is scoured to rock whatever the depth round
+		// it (Winstral, Elder and Davis 2002; Mott, Schirmer, Bavay et al. 2010), so there the material's angle of
+		// repose holds as for a thin pack.
+		float snow_max = mix(tm_snow_max_slope, max(tm_snow_max_slope, 80.0), smoothstep(0.1, 0.5, snow_depth) * (1.0 - snow_exposure_at(wp)));
+		snow = snow_cover_weight(snow_s.x * tm_snow, snow_max, snow_hold, snow_n, wp, snow_face, tm_fp0);
+		// The cliff kit's recess: the face behind its rock pillars, seen through their joints, is not where the
+		// pack lies (the pillars' tops carry it).
+		snow *= 1.0 - snow_recess_at(wp);
 		snow_wet = snow_s.z;
 		snow_cover_apply(snow, snow_s.y, snow_wet, albedo, rough, metallic, specular);
 )";
@@ -3874,9 +3996,21 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 	} else {
 		w[LAYER_ROCK] = steep;
 		w[LAYER_SOIL] = 1.0f - steep;
+		// As the shader: the beaches stay the generator's with geology off.
+		const Color gb = gen->get_material_geology_at(p_position);
+		if (!Math::is_nan(gb.r)) {
+			beach_sand = CLAMP(-gb.r, 0.0f, 1.0f);
+		}
 	}
 	float sand = beach_sand >= 0.0f ? MAX(beach_sand, 1.0f - Math::smoothstep(-0.2f, 0.3f, y - sea_level)) : 1.0f - Math::smoothstep(beach_height * 0.6f, beach_height, y - sea_level);
-	const float sand_steep = beach_sand > 0.0f ? Math::lerp(steep, 1.0f - Math::smoothstep(0.682f, 0.719f, ny), beach_sand) : steep;
+	if (beach_sand >= 0.0f) {
+		// The swash's reach is sand, as the shader has it (its mean reach, 0.65 m over the mean sea).
+		sand = MAX(sand, (w[LAYER_SOIL] + w[LAYER_ALLUVIUM]) * (1.0f - Math::smoothstep(0.65f, 1.05f, y - sea_level)));
+	}
+	const float sand_fringe = 1.0f - Math::smoothstep(0.9f, 1.0f, beach_sand); // as the shader: repose on the mask's fringe
+	const float dune_hold = geology_enabled ? Math::smoothstep(0.9f, 1.0f, gen->get_dune_cover_at(p_position.x, p_position.z)) : 0.0f; // as the shader: dune faces hold to their marram repose
+	const float sand_gate = Math::lerp(MAX(1.0f - Math::smoothstep(0.682f, 0.719f, ny), sand_fringe * (1.0f - Math::smoothstep(0.799f, 0.829f, ny))), 1.0f - Math::smoothstep(0.574f, 0.643f, ny), dune_hold);
+	const float sand_steep = beach_sand > 0.0f ? Math::lerp(steep, sand_gate, beach_sand) : steep;
 	sand *= 1.0f - sand_steep;
 	for (int i = 0; i < LAYER_SAND; i++) {
 		w[i] *= 1.0f - sand;
@@ -4026,6 +4160,17 @@ void TerrainMaterial3D::_keep_own_shader() {
 	}
 	set_shader(shader);
 	update_shader();
+}
+
+// The shader and its parameters are written from this material's own properties (and the generator it reads), so a
+// saved scene keeps only those: the generated shader is about 6,300 lines, and the parameters hold the generator's
+// maps. Both are made again on load.
+void TerrainMaterial3D::_get_property_list(List<PropertyInfo> *p_list) const {
+	for (PropertyInfo &pi : *p_list) {
+		if (pi.name == "shader" || pi.name.begins_with("shader_parameter/")) {
+			pi.usage &= ~PROPERTY_USAGE_STORAGE;
+		}
+	}
 }
 
 TerrainMaterial3D::TerrainMaterial3D() {

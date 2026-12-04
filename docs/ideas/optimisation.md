@@ -765,6 +765,16 @@ sites of each callee's size); the remedy is one call site per heavy function.
   pixel across; the bush's mean colour moves 0.3 of 255 and the stochastic pattern no more than at the existing
   switch at 30 m. Frame primitives for one bush at 12-17 m: 13.3M to 8.9M. The path tracer draws full detail
   (rendering/pathtracing/mesh_lod off), so it is unchanged. Shrubs bench: --lod-report, frame primitives on --out.
+- Tree 0.4 level (2 Dec, trees.md 9e): far broadleaf leaves halve past about 430 m; aerial hero forest 402M to 361M.
+- Far tree LODs (2 Dec, trees.md 9d): bark levels simplified within their error (meshoptimizer, per piece, error at
+  most half its radius), mistletoe balls thinned per level, needle brushes pruned in pairs and grown within the
+  level's error. Aerial hero view: forest 945M to 402M triangles before culling; same look at 100% crop.
+- Shrub first LOD at 8 m (1 Dec): every shrub now takes the 0.7 level at 5.4 mm of error as gorse does, the 8 m
+  it was designed for, not 18 m. Measured first: a mature camellia's full mesh is 286k bark triangles (most 1-10 cm2,
+  twigs already Douglas-Peucker simplified), 113k leaf and 83k crown-part (bud, flower) triangles, so the gain is the
+  switch distance, not thinner twigs. At 13 m (four grove shrubs, TAA, 1920x1080): mean colour of the crop moves 0.2
+  of 255, the shapes read the same at 100% crop; frame primitives 3.34M to 2.97M. The path tracer draws full detail
+  (mesh_lod off), so it is unchanged. Shrubs bench: --presets=56,57,58,59 --forms=1 --near --taa.
 - Gorse half level at 28 m (tried, not taken): moving GORSE_LODS' 0.5 level from 0.05 to 0.019 (flowers a pixel)
   kept the outline (coverage against sky and ground within 1%, as the 0.7 level) but the bush read lighter: mean
   colour +9 of 255 with TAA at 32 m against 1.7 for the 0.7 level, its dark gaps between shoots thinner. Half the
@@ -778,3 +788,6 @@ sites of each callee's size); the remedy is one call site per heavy function.
 - Close rock views on a CPU device: the block-field meadow draws about 75 M primitives a frame (rocks 31 M in the
   camera pass, small detail stones of 430 to 590 triangles with no LODs, 850 to 960 a multimesh), about 2 min a
   frame on lavapipe. That, not a hang, is the "stall" of the bench's rock pair: 98 drawn rebuild frames.
+- Cost (trees.md 5br, 3 Dec): stand-grown broadleaf crowns under their measured leaf area now carry up to 2.5x the
+  leaves: leaf triangles of a stand alder 59k to 102k, birch 130k to 343k, poplar 171k to 406k in the near mesh;
+  far LODs thin by their own error, so the far cost grows less. Check on the PC with the woodland hero view.

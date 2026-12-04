@@ -1,7 +1,7 @@
 ---
 title: "Materials"
 weight: 20
-group: "Rendering"
+group: "Path tracing"
 summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scattering; textures filter like raster."
 ---
 

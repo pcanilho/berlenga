@@ -30,7 +30,7 @@ const box = document.querySelector('[data-lightbox]');
 const boxImg = box.querySelector('img');
 const boxCap = box.querySelector('p');
 function openBox(img) {
-  boxImg.src = img.currentSrc || img.src;
+  boxImg.src = img.dataset.full || img.currentSrc || img.src;
   boxImg.alt = img.alt;
   const host = img.closest('.pair') || img;
   const cap = host.closest('p')?.nextElementSibling || host.nextElementSibling;
@@ -205,8 +205,8 @@ function makeCompare(img, split) {
 }
 
 const pairMode = (() => { try { return localStorage.getItem('pairs') || 'slider'; } catch (e) { return 'slider'; } })();
-function setupPair(img) {
-  const split = findSplit(img);
+function setupPair(img, probe) {
+  const split = findSplit(probe || img);
   if (!split) return;
   const wrap = document.createElement('div');
   wrap.className = 'pair';
@@ -231,8 +231,17 @@ function setupPair(img) {
   });
 }
 document.querySelectorAll('.content img.zoomable').forEach((img) => {
-  if (img.complete && img.naturalWidth) setupPair(img);
-  else img.addEventListener('load', () => setupPair(img), { once: true });
+  // Find the split on the original frame: resized copies blur the divider.
+  const go = () => {
+    if (!img.dataset.full || img.naturalWidth >= +img.getAttribute('width')) { setupPair(img); return; }
+    if (img.naturalWidth / img.naturalHeight < 1.6) return;
+    if (findSplit(img)) { setupPair(img); return; }
+    const probe = new Image();
+    probe.onload = () => setupPair(img, probe);
+    probe.src = img.dataset.full;
+  };
+  if (img.complete && img.naturalWidth) go();
+  else img.addEventListener('load', go, { once: true });
 });
 
 // On this page: highlight the topic being read.
@@ -258,6 +267,8 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
   const tabs = [...document.querySelectorAll('[data-set-tab]')];
   const count = document.querySelector('[data-set-count]');
   const empty = document.querySelector('[data-set-empty]');
+  const area = document.querySelector('[data-set-area]');
+  const off = document.querySelector('[data-set-off]');
   let tab = 'all';
   const run = () => {
     const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -268,15 +279,17 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
       for (const r of s.querySelectorAll('tbody tr')) {
         total += on ? 1 : 0;
         const t = r.dataset.text || (r.dataset.text = r.textContent.toLowerCase().replace(/_/g, ' ') + ' ' + r.textContent.toLowerCase());
-        const ok = on && words.every(w => t.includes(w));
+        const ok = on && words.every(w => t.includes(w)) && (!area.value || r.dataset.area === area.value) && (!off.checked || r.hasAttribute('data-off'));
         r.hidden = !ok; n += ok ? 1 : 0;
       }
       s.hidden = !n; shown += n;
     }
-    count.textContent = words.length ? `${shown} of ${total} settings` : `${total} settings`;
+    count.textContent = (words.length || area.value || off.checked) ? `${shown} of ${total} settings` : `${total} settings`;
     empty.hidden = shown > 0;
   };
   box.addEventListener('input', run);
+  area.addEventListener('change', run);
+  off.addEventListener('change', run);
   tabs.forEach(b => b.addEventListener('click', () => {
     tab = b.dataset.setTab; tabs.forEach(x => x.classList.toggle('on', x === b)); run();
   }));
@@ -357,22 +370,7 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
   items.forEach((a) => { if (a.dataset.os === os) a.classList.add('mine'); });
 })();
 
-// Sidebar groups: remember folded groups; the current page's group stays open.
-(() => {
-  const groups = document.querySelectorAll('.navgroup');
-  if (!groups.length) return;
-  let shut = [];
-  try { shut = JSON.parse(localStorage.getItem('navShut') || '[]'); } catch (e) {}
-  groups.forEach((d) => {
-    if (shut.includes(d.dataset.group) && !d.hasAttribute('data-here')) d.open = false;
-    d.addEventListener('toggle', () => {
-      const s = new Set(shut);
-      if (d.open) s.delete(d.dataset.group); else s.add(d.dataset.group);
-      shut = [...s];
-      try { localStorage.setItem('navShut', JSON.stringify(shut)); } catch (e) {}
-    });
-  });
-})();
+
 
 // Feature pages: each bold feature name gets its own link (#name, as Hugo's anchorize).
 (() => {
@@ -397,3 +395,93 @@ document.querySelectorAll('.content img.zoomable').forEach((img) => {
   const el = id && document.getElementById(id);
   if (el && el.classList.contains('feat')) requestAnimationFrame(() => el.scrollIntoView({ block: 'start' }));
 })();
+
+// Long setting names break after "/" and "_" instead of mid-word.
+(() => {
+  document.querySelectorAll('.prose code, .set-table code').forEach((c) => {
+    if (c.children.length || c.textContent.length < 24 || c.closest('pre')) return;
+    c.innerHTML = c.textContent.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/([/_.])/g, '$1<wbr>');
+  });
+})();
+
+// Long feature lines: show the first sentence or two, fold the rest behind "More".
+(() => {
+  const words = (t) => (t.match(/\S+/g) || []).length;
+  document.querySelectorAll('.prose.blocks li.feat > p:first-of-type').forEach((p) => {
+    const text = p.textContent;
+    if (words(text) <= 45) return;
+    // Walk text nodes to find a cut after at least 18 words: a sentence end, else "; ".
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    let seen = 0, cut = null;
+    for (const pass of [/[.!?](?=\s+[A-Z])/g, /;(?=\s)/g]) {
+      walker.currentNode = p; seen = 0;
+      let n;
+      while ((n = walker.nextNode())) {
+        if (n.parentElement.closest('code')) { seen += words(n.data); continue; }
+        pass.lastIndex = 0; let m;
+        while ((m = pass.exec(n.data))) {
+          const before = seen + words(n.data.slice(0, m.index + 1));
+          if (before >= 18 && words(text) - before >= 12) { cut = { node: n, at: m.index + 1 }; break; }
+        }
+        if (cut) break;
+        seen += words(n.data);
+      }
+      if (cut) break;
+    }
+    if (!cut) return;
+    const range = document.createRange();
+    range.setStart(cut.node, cut.at);
+    range.setEnd(p, p.childNodes.length);
+    const rest = document.createElement('span');
+    rest.className = 'f-rest';
+    rest.append(range.extractContents());
+    rest.hidden = true;
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'f-more'; btn.textContent = 'More';
+    btn.setAttribute('aria-expanded', 'false');
+    btn.addEventListener('click', () => {
+      rest.hidden = !rest.hidden;
+      btn.textContent = rest.hidden ? 'More' : 'Less';
+      btn.setAttribute('aria-expanded', String(!rest.hidden));
+    });
+    p.append(rest, ' ', btn);
+  });
+})();
+
+// Home hero: crossfade through the shots every 7 s; bars jump, hover pauses.
+// Reduced motion: no timer, the first shot holds and the bars still switch.
+document.querySelectorAll('[data-fade]').forEach(fig => {
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const shots = [...fig.querySelectorAll('.h-shot')], cap = fig.querySelector('figcaption');
+  if (shots.length < 2) return;
+  const dots = document.createElement('div'); dots.className = 'h-dots';
+  fig.querySelector('.h-frame').append(dots);
+  let cur = 0, timer = null, hover = false, left = 7000, since = 0;
+  const bars = shots.map((s, i) => {
+    const b = document.createElement('button'); b.type = 'button';
+    b.setAttribute('aria-label', 'Show shot ' + (i + 1) + ': ' + s.dataset.area);
+    b.onclick = () => show(i); dots.append(b); return b;
+  });
+  const next = (ms) => { clearTimeout(timer); left = ms; since = Date.now(); if (!still && !hover) timer = setTimeout(() => show((cur + 1) % shots.length), ms); };
+  function show(i) {
+    cur = i;
+    shots.forEach((s, j) => {
+      s.classList.toggle('on', j === i);
+      const v = s.querySelector('video');
+      if (v) { if (j === i && !still) v.play().catch(() => {}); else if (j !== i) v.pause(); }
+    });
+    bars.forEach((b, j) => { b.classList.toggle('done', j < i); b.classList.remove('on'); });
+    void bars[i].offsetWidth; bars[i].classList.add('on');
+    const s = shots[i]; cap.textContent = s.dataset.cap + ' ';
+    const a = document.createElement('a'); a.href = s.dataset.href; a.textContent = s.dataset.area + ' \u2192'; cap.append(a);
+    next(7000);
+  }
+  fig.addEventListener('mouseenter', () => { hover = true; fig.classList.add('paused'); clearTimeout(timer); left = Math.max(0, left - (Date.now() - since)); });
+  fig.addEventListener('mouseleave', () => { hover = false; fig.classList.remove('paused'); next(left); });
+  show(0);
+});
+
+// Reduced motion: hold looping clips on their first frame.
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  document.querySelectorAll('video[autoplay]').forEach(v => { v.removeAttribute('autoplay'); v.pause(); });
+}

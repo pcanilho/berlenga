@@ -287,7 +287,7 @@ func _ready() -> void:
 			get_tree().quit()
 			return
 		if a.begins_with("--snowpress="):
-			await _snow_press_view(a.substr(12), OS.get_cmdline_user_args().has("--snow-off"))
+			await _snow_press_view(a.substr(12), OS.get_cmdline_user_args().has("--snow-off"), OS.get_cmdline_user_args().has("--pt"), OS.get_cmdline_user_args().has("--snow-wind"))
 			get_tree().quit()
 			return
 		if a.begins_with("--current="):
@@ -351,6 +351,9 @@ func _ready() -> void:
 	await _spray_tests()
 	_eddy_tests()
 	await _boundary_layer_tests()
+	await _net_radiation_tests()
+	await _streaming_source_tests()
+	await _snow_roughness_tests()
 	await _shadow_budget_tests()
 	await _flicker_tests()
 	_relief_contract_tests()
@@ -1613,7 +1616,9 @@ func _dew_tests() -> void:
 	var dew_open: float = m.get_wetness_at(open_p)
 	var dew_shade: float = m.get_wetness_at(shade_p)
 	var cool: float = m.get_surface_temperature_at(open_p) - m.get_air_temperature_at(open_p)
-	_check("dew: a clear calm night wets open ground, not under a canopy", dew_open > 0.3 and dew_shade < 0.1 and m.get_frost_at(open_p) == 0.0, "film %.2f open, %.2f under the canopy; surface %.1f K under the air" % [dew_open, dew_shade, -cool])
+	# Dew forms at 0.02 to 0.07 mm/h on a clear calm night (Monteith 1957; Garratt and Segal 1988): 4 h on the
+	# 0.5 mm film storage is a wetness of 0.16 to 0.56.
+	_check("dew: a clear calm night wets open ground, not under a canopy", dew_open > 0.15 and dew_shade < 0.1 and m.get_frost_at(open_p) == 0.0, "film %.2f open, %.2f under the canopy; surface %.1f K under the air" % [dew_open, dew_shade, -cool])
 	# A cold clear night: hoarfrost; an overcast one: none.
 	m.temperature = 1.0
 	m.snap_to_settings()
@@ -2884,8 +2889,11 @@ void fragment() {
 	var level: float = img.get_pixel(int(img.get_width() * 0.125), img.get_height() / 2).srgb_to_linear().r * 20.0
 	var steep: float = img.get_pixel(int(img.get_width() * 0.375), img.get_height() / 2).srgb_to_linear().r * 20.0
 	var pooled: float = m.get_puddle_at(Vector3())
-	_check("surface rain: the weather's pooled water stands on a level face, not on a 27 degree one", absf(level - pooled) < 0.15 * pooled + 0.1 and pooled > 1.0 and steep < 0.1,
-			"pooled %.2f mm; level face %.2f mm, steep face %.2f mm" % [pooled, level, steep])
+	# Each face holds its depression storage of the pool (Wallingford Procedure, 0.071 mm / sqrt(slope)).
+	var hold_level: float = minf(pooled, WeatherMap3D.depression_storage(0.0))
+	var hold_steep: float = minf(pooled, WeatherMap3D.depression_storage(0.5))
+	_check("surface rain: the weather's pooled water stands on a face to its depression storage, deeper on a level face than a 27 degree one", absf(level - hold_level) < 0.15 * hold_level + 0.1 and pooled > 1.0 and absf(steep - hold_steep) < 0.05 and steep < 0.5 * level,
+			"pooled %.2f mm; level face %.2f mm (holds %.2f), steep face %.2f mm (holds %.2f)" % [pooled, level, hold_level, steep, hold_steep])
 	quad.queue_free()
 	cam.queue_free()
 	m.queue_free()
@@ -3418,6 +3426,121 @@ func _boundary_layer_tests() -> void:
 	c.queue_free()
 
 
+# Streaming sources (after Unreal World Partition's): every system streams round the union of its own viewer and the
+# StreamingSource3D nodes that drive it. Landscape3D's collision is the reference reader: a second viewer 800 m from
+# the target gets its own collision tiles, a source for other systems adds none, and a disabled one frees its tiles.
+func _streaming_source_tests() -> void:
+	var img := Image.create(512, 512, false, Image.FORMAT_RF)
+	img.fill(Color(5.0, 0, 0))
+	var land := Landscape3D.new()
+	land.height_image = img
+	land.spacing = 2.0
+	land.chunk_quads = 32
+	land.collision_radius = 100.0
+	land.collision_layer = 1 << 6
+	var target := Node3D.new()
+	target.position = Vector3(100, 6, 100)
+	add_child(target)
+	add_child(land)
+	land.collision_target = land.get_path_to(target)
+	land.rebuild()
+	land.load_all_heights()
+	var src := StreamingSource3D.new()
+	src.position = Vector3(900, 6, 900)
+	src.priority = 64
+	add_child(src)
+	var size := 64.0
+	var at := func(p: Vector3) -> Vector2i: return Vector2i(floori(p.x / size), floori(p.z / size))
+	land.update_collision()
+	var both: bool = land.has_chunk_collision(at.call(target.position)) and land.has_chunk_collision(at.call(src.position))
+	var tiles_two: int = land.get_stats()["collision_tiles"]
+	var views: Array = StreamingSource3D.get_views(StreamingSource3D.SYSTEM_TERRAIN_COLLISION, 100.0, target)
+	src.systems = StreamingSource3D.SYSTEM_ROCKS
+	land.update_collision()
+	var other_only: bool = not land.has_chunk_collision(at.call(src.position))
+	var views_rocks: int = StreamingSource3D.get_views(StreamingSource3D.SYSTEM_TERRAIN_COLLISION, 100.0, target).size()
+	src.systems = StreamingSource3D.SYSTEM_ALL
+	src.radius = 300.0
+	land.update_collision()
+	var wide: bool = land.has_chunk_collision(at.call(src.position - Vector3(250, 0, 0)))
+	src.enabled = false
+	land.update_collision()
+	var freed: bool = not land.has_chunk_collision(at.call(src.position)) and land.has_chunk_collision(at.call(target.position))
+	var tiles_one: int = land.get_stats()["collision_tiles"]
+	_check("streaming sources: terrain collision loads round every viewer that drives it, at its own radius or the system's range, and frees it when the source goes",
+			both and other_only and wide and freed and views.size() == 2 and views_rocks == 1 and float(views[1]["reach"]) == 100.0 and int(views[1]["priority"]) == 64 and tiles_two > tiles_one,
+			"under both %s (%d tiles, %d with the target alone); rocks-only source adds none %s; 300 m radius reaches 250 m out %s; disabled frees %s; views %d" % [both, tiles_two, tiles_one, other_only, wide, freed, views.size()])
+	src.queue_free()
+	land.queue_free()
+	target.queue_free()
+
+
+# Net radiation through the weather contract and Penman-Monteith drying (FAO-56). The formula against FAO-56's hourly
+# example 19 (N'Diaye, 1 Oct, 14-15 h: Rn 1.749 MJ/m2/h, G 0.175, 38 C, 52%, u2 3.3 m/s, the reference grass: 0.63
+# mm/h); the map's net radiation on a clear noon, under overcast and on a clear night; and the sun drying a wet
+# surface faster than the air alone.
+func _net_radiation_tests() -> void:
+	var et0: float = WorldWeather.penman_monteith(1.749e6 / 3600.0, 0.175e6 / 3600.0, 3.3, 38.0, 0.52, 0.123 * 0.12, 70.0, 101.2)
+	var m := _new_map()
+	m.wind_speed = 3.0
+	m.cloud_cover = 0.0
+	m.humidity = 0.5
+	var c := _new_clock(6, 12.0)
+	m.sky_clock = m.get_path_to(c)
+	m.snap_to_settings()
+	await get_tree().physics_frame
+	m.advance(60.0)
+	var at := Vector3(0, m.get_ground_height(), 0) if m.has_method("get_ground_height") else Vector3.ZERO
+	var w := WorldContracts.get_weather()
+	var noon: float = w.net_radiation_at(at) if w else NAN
+	var noon_wet: float = m.get_net_radiation_at(at, 0.1)
+	m.cloud_cover = 1.0
+	m.snap_to_settings()
+	m.advance(60.0)
+	var overcast: float = m.get_net_radiation_at(at)
+	m.cloud_cover = 0.0
+	c.time_of_day = 1.0
+	m.snap_to_settings()
+	m.advance(60.0)
+	var night: float = m.get_net_radiation_at(at)
+	var sun: float = WeatherMap3D.penman_evaporation(noon_wet, 2.0, 20.0, 0.5)
+	var shade: float = WeatherMap3D.penman_evaporation(0.0, 2.0, 20.0, 0.5)
+	_check("net radiation: the contract answers FAO-56's balance and Penman-Monteith dries by it (FAO-56 example 19: 0.63 mm/h)",
+			absf(et0 - 0.63) < 0.02 and noon > 350.0 and noon < 750.0 and noon_wet > noon and overcast < 0.5 * noon and night < -30.0 and night > -120.0 and sun > 3.0 * shade,
+			"ET0 %.3f mm/h; Rn %.0f W/m2 clear noon (albedo 0.23), %.0f wet, %.0f overcast, %.0f clear night; wet surface %.2f mm/h in sun, %.2f without" % [et0, noon, noon_wet, overcast, night, sun, shade])
+	m.queue_free()
+	c.queue_free()
+
+
+# Snow buries the ground's roughness: z0 goes from the ground's 0.03 m to the snow's 0.5 mm (Andreas 1987; Brock et al.
+# 2006) as the snow reaches the roughness elements' height (10 z0), and the gusts follow (sigma_u = 2.4 u*).
+func _snow_roughness_tests() -> void:
+	var bare: float = WeatherMap3D.snow_roughness(0.03, 0.0)
+	var half: float = WeatherMap3D.snow_roughness(0.03, 0.15)
+	var full: float = WeatherMap3D.snow_roughness(0.03, 0.5)
+	var m := _new_map()
+	m.wind_speed = 10.0
+	var walker := Node3D.new()
+	add_child(walker)
+	m.follow_target = m.get_path_to(walker)
+	walker.global_position = Vector3(50, 0, 0)
+	WorldContracts.set_snow(DeepSnowStub.new())
+	m.snap_to_settings()
+	m.advance(60.0)
+	var on_snow: float = m.get_roughness_now()
+	var sigma_snow: float = m.get_sigma_u(10.0)
+	walker.global_position = Vector3(-50, 0, 0)
+	m.advance(60.0)
+	var off_snow: float = m.get_roughness_now()
+	var sigma_bare: float = m.get_sigma_u(10.0)
+	WorldContracts.set_snow(null)
+	walker.queue_free()
+	m.queue_free()
+	_check("snow roughness: snow burying the ground takes z0 to 0.5 mm and the gusts calm by the log law",
+			is_equal_approx(bare, 0.03) and absf(half - sqrt(0.03 * 0.0005)) < 1e-4 and absf(full - 0.0005) < 1e-6 and absf(on_snow - 0.0005) < 1e-6 and absf(off_snow - 0.03) < 1e-6 and absf(sigma_snow - 0.96 / log(10.0 / 0.0005) * 10.0) < 0.01 and absf(sigma_bare - 0.96 / log(10.0 / 0.03) * 10.0) < 0.01,
+			"z0 %.4f bare, %.4f half buried, %.4f buried; the map %.4f on snow (sigma_u %.2f m/s), %.4f beside it (%.2f)" % [bare, half, full, on_snow, sigma_snow, off_snow, sigma_bare])
+
+
 # A slope rising 1 m in 10 along +x.
 class SlopeGround extends WorldGround:
 	func _height_at(p: Vector3) -> float:
@@ -3718,8 +3841,8 @@ func _shimmer_tests() -> void:
 
 
 # Snow on plants: a day of snowfall at -4 C, settled for a day, over grass, wheat and ferns.
-func _snow_press_view(path: String, off: bool) -> void:
-	get_viewport().size = Vector2i(1280, 720)
+func _snow_press_view(path: String, off: bool, pt := false, windy := false) -> void:
+	get_viewport().size = Vector2i(640, 360) if pt else Vector2i(1280, 720)
 	var ground_node := Node3D.new()
 	ground_node.set_script(load("res://flat_ground.gd"))
 	ground_node.name = "Ground"
@@ -3732,6 +3855,12 @@ func _snow_press_view(path: String, off: bool) -> void:
 	var m := _new_map()
 	m.temperature = -4.0
 	m.humidity = 0.9
+	if OS.get_cmdline_user_args().has("--snow-rough-off") and m.has_method("set_snow_roughness_enabled"):
+		m.snow_roughness_enabled = false
+	if windy:
+		# A fresh breeze over the snow: the grass bends with the mean wind near the ground, which the snow's
+		# roughness sets.
+		m.wind_speed = 9.0
 	m.set_physics_process_internal(false)
 	m.snap_to_settings()
 	m.advance(1.0)
@@ -3756,6 +3885,7 @@ func _snow_press_view(path: String, off: bool) -> void:
 		m.snap_to_settings()
 		m.advance(1.0)
 		snow.advance(24.0 * 3600.0)
+		m.advance(1.0)
 		print("snow depth %.2f m" % snow.get_depth_at(Vector3.ZERO))
 	var env := WorldEnvironment.new()
 	env.environment = Environment.new()
@@ -3789,10 +3919,17 @@ func _snow_press_view(path: String, off: bool) -> void:
 	cam.rotation_degrees = Vector3(-14, 0, 0)
 	add_child(cam)
 	cam.make_current()
+	if pt:
+		env.environment.pathtracing_samples_per_pixel = 16
+		env.environment.pathtracing_max_bounces = 2
 	for i in 40:
 		await RenderingServer.frame_post_draw
+	if pt:
+		env.environment.pathtracing_enabled = true
+		for i in 60:
+			await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(path)
-	print("saved ", path)
+	print("saved ", path, " z0 now ", m.get_roughness_now() if m.has_method("get_roughness_now") else m.roughness_length)
 
 
 # A stream 25 cm deep over z > 0 (towards the camera), running +x at 0.5 m/s, or still.
@@ -3934,8 +4071,8 @@ func _ground_color_tests() -> void:
 	var a_snow_far: Color = g.albedo_at(Vector3(5000, 0, 5000))
 	var a_bare: Color = g.albedo_at(Vector3(-absf(flat_p.x) - 1.0, 0, flat_p.z))
 	WorldContracts.set_snow(null)
-	# Porosity 0.5: soaked keeps mix(1, 0.2, 0.5) = 0.6 of the dry albedo.
-	_check("ground colour: rain darkens it by porosity (0.6 of dry soaked at porosity 0.5), snow covers it with its albedo, snow beyond the terrain answers alone", is_equal_approx(a_wet.r, a_flat.r * 0.6) and is_equal_approx(a_snow.r, 0.7) and is_equal_approx(a_snow.b, 0.7) and a_snow.a == 1.0 and is_equal_approx(a_snow_far.r, 0.7) and a_snow_far.a == 1.0 and a_bare.a == 1.0 and a_bare.r < 0.6, "wet %s (dry %s), snow %s, snow past the terrain %s, bare %s" % [a_wet, a_flat, a_snow, a_snow_far, a_bare])
+	# Porosity 0.5 wets through: soaked, a (1 - p) / (1 - p a) with p = 0.475 (Lekner and Dorf 1988).
+	_check("ground colour: rain darkens it (Lekner and Dorf 1988), snow covers it with its albedo, snow beyond the terrain answers alone", absf(a_wet.r - a_flat.r * 0.525 / (1.0 - 0.475 * a_flat.r)) < 1e-4 and is_equal_approx(a_snow.r, 0.7) and is_equal_approx(a_snow.b, 0.7) and a_snow.a == 1.0 and is_equal_approx(a_snow_far.r, 0.7) and a_snow_far.a == 1.0 and a_bare.a == 1.0 and a_bare.r < 0.6, "wet %s (dry %s), snow %s, snow past the terrain %s, bare %s" % [a_wet, a_flat, a_snow, a_snow_far, a_bare])
 	tm = null
 	gen.queue_free()
 	await _ground_color_meadow_tests()

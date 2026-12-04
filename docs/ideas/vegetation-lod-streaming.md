@@ -316,6 +316,16 @@ nodes grow with distance: a tile `d` metres off is cut into cells of about `d / 
 tiles from about two tiles off), which keeps a cell's nearest point within about 1.7 times each tree's own distance.
 A tile is recut only when its distance band changes. Test: "heavy meshes streamed".
 
+## 6. Streaming sources (3 Dec)
+
+VegetationField3D and GrassField3D load round every `StreamingSource3D` view, not only the camera
+(docs/ideas/world-links.md, "Streaming sources"; the same shape as Unreal's World Partition streaming
+sources). A tile is wanted where any view's capsule reaches it (`margin_xz <= 0`), queued in the views'
+priority order (`order_xz`), and dropped once it is a tile and a half past every view. Each tile's LOD and a
+species' committed eye come from the nearest view, so a second viewer gets the finest plants it needs. The
+far shell, far trees and maps still follow the camera. Bench: docs/bench/vegetation `--test`,
+"streaming sources".
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).

@@ -483,6 +483,21 @@ static float _night_vision_luminance(RID p_camera_attributes) {
 	return per_energy > 0.0f && pre_exposure > 0.0f ? per_energy / pre_exposure : 0.0f;
 }
 
+// Natural vignetting in the tonemap: the tangent of the camera's vertical half field of view, from its own
+// projection, when the camera attributes ask for it. 0 (off) for orthographic views, which have no field angle,
+// and for multiview, whose headset lenses bring their own falloff.
+static float _natural_vignetting_tan(const RenderDataRD *p_render_data) {
+	if (p_render_data->camera_attributes.is_null() || !RSG::camera_attributes->camera_attributes_get_natural_vignetting(p_render_data->camera_attributes)) {
+		return 0.0f;
+	}
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	if (scene_data == nullptr || scene_data->cam_orthogonal || scene_data->view_count > 1) {
+		return 0.0f;
+	}
+	const real_t y_scale = Math::abs(scene_data->cam_projection.columns[1][1]);
+	return y_scale > 0.0 ? float(1.0 / y_scale) : 0.0f;
+}
+
 void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const RenderDataRD *p_render_data, bool p_use_msaa) {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
@@ -838,6 +853,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			tonemap.exposure = environment_get_exposure(p_render_data->environment);
 			tonemap.max_value = max_value;
 			tonemap.night_luminance = _night_vision_luminance(p_render_data->camera_attributes);
+			tonemap.vignette_tan_half_fov = _natural_vignetting_tan(p_render_data);
 		}
 
 		tonemap.use_color_correction = false;

@@ -206,6 +206,53 @@ void PlantGenerator::_build_sea_holly() {
 	}
 }
 
+// Creeping willow (Salix repens; Stace 2019, "New Flora of the British Isles"; NVC SD14 to SD16 are named for it): the
+// dune slacks' shrub. Its stems run through the sand, buried and rooting, and rise as shoots 10 to 50 cm (to a metre
+// where blown sand keeps burying it); leaves alternate, elliptic, 1 to 4.5 cm by about 0.4 of that, grey-green above
+// and silky silver below, smaller up the shoot; catkins 1 to 2 cm on the bare shoots in April and May.
+void PlantGenerator::_build_creeping_willow() {
+	leaf_wear = 0.15f;
+	const int shoots = int(_rand(5.0f, 10.0f));
+	const float spin = _rand(0.0f, Math::TAU);
+	Leaf l;
+	l.shape = LEAF_OVATE;
+	l.petiole = 0.08f;
+	l.fold = 0.25f; // The margins roll under a little.
+	l.bend = 0.15f;
+	l.segments = 4;
+	float top_y = 0.0f;
+	for (int s = 0; s < shoots; s++) {
+		const float az = spin + s * 2.39996f + _rand(-0.3f, 0.3f);
+		// The runner, just under and along the sand, then the shoot rising from its end.
+		const Transform3D runner = _add_stem(dune_base(az, _rand(0.05f, 0.2f), Vector3(0, -0.01f, 0)), _rand(0.06f, 0.2f), 0.004f, 0.003f, 0.1f, 3, 0.0f);
+		const float len = _rand(0.12f, 0.45f);
+		const LocalVector<Transform3D> frames = _stem_frames(Transform3D(dune_frame(dune_dir(az + _rand(-0.5f, 0.5f), _rand(0.7f, 1.25f)), Vector3(0, 1, 0)), runner.origin), len, _rand(-0.3f, 0.1f), 8);
+		_add_stem_along(frames, 0.003f, 0.0012f, 0.15f);
+		const int leaves = int(len / 0.022f) + 2; // One every 2 cm or so.
+		float phyl = _rand(0.0f, Math::TAU);
+		for (int k = 1; k <= leaves; k++) {
+			const float u = float(k) / float(leaves + 1);
+			const Transform3D &f = frames[MIN(int(u * (frames.size() - 1)), int(frames.size()) - 1)];
+			phyl += 2.51f; // 2/5 phyllotaxy.
+			const Vector3 axis = f.basis.get_column(2);
+			const Vector3 side = (f.basis.get_column(0) * Math::cos(phyl) + f.basis.get_column(1) * Math::sin(phyl)).normalized();
+			const Vector3 d = (axis * 0.6f + side * 0.8f + Vector3(0, 0.25f, 0)).normalized();
+			l.length = _rand(0.025f, 0.042f) * (1.0f - 0.55f * u);
+			l.width = l.length * _rand(0.35f, 0.45f);
+			_add_leaf(SURFACE_LEAF, Transform3D(dune_frame(d, Vector3(0, 1, 0)), f.origin), l, 0.5f + 0.5f * u);
+		}
+		const Transform3D &tip = frames[frames.size() - 1];
+		top_y = MAX(top_y, tip.origin.y);
+		float dead = 0.0f;
+		const Bloom bloom = _bloom(false, nullptr, &dead);
+		if (bloom != BLOOM_NONE && _rand(0.0f, 1.0f) < 0.5f) {
+			const Wither wither(this, dead);
+			_add_head(SURFACE_CENTRE, Transform3D(tip.basis, tip.origin), 0.004f, _rand(0.01f, 0.02f), Color(1, 1, 1), 4, 6);
+		}
+	}
+	plant_height = MAX(plant_height, top_y);
+}
+
 // The dune sets (docs/ideas/vegetation.md, "Dune grass"): placed by distance to the water, since the
 // sea's strandline is where dunes start; the grasses shelter the sand (wind_frontal_area) when the
 // field is in a GroundSurface3D's wind_shelters.
@@ -218,36 +265,51 @@ TypedArray<Resource> PlantGenerator::make_dunes(DuneStand p_stand, int p_variant
 		Vector2 stability; // Dune stability (PlantSpecies.RULE_DUNE, marram cover) where a generator built the dunes.
 		float patch_scale; // 0: no patches (rhizome clones in patches otherwise).
 		float patch_cover;
-		float visibility;
+		float visibility; // Metres: drawn till about 3 px tall at 1080p through a 60 degree lens (about 310 times its height), the tussocks to 250 m.
+		Vector2 table = Vector2(-10000.0f, 10000.0f); // The summer water table's depth (PlantSpecies.RULE_WATER_TABLE): the slack set only.
 	};
 	LocalVector<DuneSpec> set;
 	switch (p_stand) {
 		case DUNES_EMBRYO:
 			// Embryo dunes on the strandline: lyme grass first, sea couch's role; a few marram.
-			set = LocalVector<DuneSpec>({ { P::PRESET_LYME_GRASS, 0.6f, 0.2f, 0.7f, 0.8f, 1.2f, Vector2(2.0f, 40.0f), Vector2(0.0f, 0.3f), 5.0f, 0.45f, 70.0f },
-					{ P::PRESET_MARRAM, 0.7f, 0.25f, 0.35f, 0.7f, 1.0f, Vector2(6.0f, 60.0f), Vector2(0.0f, 0.3f), 6.0f, 0.4f, 80.0f },
-					{ P::PRESET_SEA_HOLLY, 0.9f, 0.15f, 0.25f, 0.8f, 1.1f, Vector2(4.0f, 60.0f), Vector2(0.0f, 0.3f), 0.0f, 0.0f, 40.0f } });
+			set = LocalVector<DuneSpec>({ { P::PRESET_LYME_GRASS, 0.6f, 0.2f, 0.7f, 0.8f, 1.2f, Vector2(2.0f, 40.0f), Vector2(0.0f, 0.3f), 5.0f, 0.45f, 250.0f },
+					{ P::PRESET_MARRAM, 0.7f, 0.25f, 0.35f, 0.7f, 1.0f, Vector2(6.0f, 60.0f), Vector2(0.0f, 0.3f), 6.0f, 0.4f, 250.0f },
+					{ P::PRESET_SEA_HOLLY, 0.9f, 0.15f, 0.25f, 0.8f, 1.1f, Vector2(4.0f, 60.0f), Vector2(0.0f, 0.3f), 0.0f, 0.0f, 100.0f } });
 			break;
 		case DUNES_MOBILE:
 			// Mobile (yellow) foredunes: marram dominant, its tussocks with bare sand between, lyme
 			// grass on the seaward foot, sea holly.
-			set = LocalVector<DuneSpec>({ { P::PRESET_MARRAM, 0.45f, 0.2f, 0.85f, 0.8f, 1.3f, Vector2(8.0f, 250.0f), Vector2(0.15f, 0.8f), 7.0f, 0.65f, 80.0f },
-					{ P::PRESET_LYME_GRASS, 0.6f, 0.2f, 0.4f, 0.8f, 1.1f, Vector2(5.0f, 60.0f), Vector2(0.15f, 0.8f), 5.0f, 0.35f, 70.0f },
-					{ P::PRESET_SEA_HOLLY, 0.8f, 0.15f, 0.35f, 0.8f, 1.2f, Vector2(8.0f, 250.0f), Vector2(0.15f, 0.8f), 0.0f, 0.0f, 40.0f } });
+			set = LocalVector<DuneSpec>({ { P::PRESET_MARRAM, 0.45f, 0.2f, 0.85f, 0.8f, 1.3f, Vector2(8.0f, 250.0f), Vector2(0.15f, 0.8f), 7.0f, 0.65f, 250.0f },
+					{ P::PRESET_LYME_GRASS, 0.6f, 0.2f, 0.4f, 0.8f, 1.1f, Vector2(5.0f, 60.0f), Vector2(0.15f, 0.8f), 5.0f, 0.35f, 250.0f },
+					{ P::PRESET_SEA_HOLLY, 0.8f, 0.15f, 0.35f, 0.8f, 1.2f, Vector2(8.0f, 250.0f), Vector2(0.15f, 0.8f), 0.0f, 0.0f, 100.0f } });
 			break;
 		case DUNES_FIXED:
 			// Fixed (grey) dunes behind: marram thinning out without fresh sand, a dry sward,
 			// moss between.
-			set = LocalVector<DuneSpec>({ { P::PRESET_MARRAM, 0.9f, 0.2f, 0.4f, 0.6f, 0.95f, Vector2(30.0f, 400.0f), Vector2(0.6f, 1.0f), 6.0f, 0.4f, 80.0f },
+			set = LocalVector<DuneSpec>({ { P::PRESET_MARRAM, 0.9f, 0.2f, 0.4f, 0.6f, 0.95f, Vector2(30.0f, 400.0f), Vector2(0.6f, 1.0f), 6.0f, 0.4f, 250.0f },
 					{ P::PRESET_DRY_GRASS, 0.18f, 0.05f, 0.8f, 0.6f, 0.9f, Vector2(30.0f, 400.0f), Vector2(0.6f, 1.0f), 0.0f, 0.0f, 30.0f },
-					{ P::PRESET_SEA_HOLLY, 1.2f, 0.15f, 0.2f, 0.7f, 1.0f, Vector2(30.0f, 300.0f), Vector2(0.6f, 1.0f), 0.0f, 0.0f, 40.0f },
+					{ P::PRESET_SEA_HOLLY, 1.2f, 0.15f, 0.2f, 0.7f, 1.0f, Vector2(30.0f, 300.0f), Vector2(0.6f, 1.0f), 0.0f, 0.0f, 100.0f },
 					{ P::PRESET_MOSS, 0.3f, 0.0f, 0.5f, 0.8f, 1.4f, Vector2(30.0f, 400.0f), Vector2(0.6f, 1.0f), 4.0f, 0.5f, 25.0f } });
+			break;
+		case DUNES_SLACK:
+			// Dune slacks (NVC SD14 to SD17; Davy, Grootjans, Hiscock and Petersen 2006, "Development of eco-
+			// hydrological guidelines for dune habitats", English Nature Research Report 696): the hollows where the
+			// summer water table lies 10 to 60 cm down and winter floods them. Common sedge (Carex nigra) and jointed
+			// rush (Juncus articulatus, 20 to 60 cm, Stace 2019) in the wettest (SD17 floods longest), the slack's
+			// moss carpet (SD14 Campylium stellatum, SD15 Calliergonella cuspidata) where the table is a little
+			// deeper, creeping willow (Salix repens) through all of them and onto the drier slacks (SD16). Their
+			// split of the 10 to 60 cm range is drawn from that ordering.
+			set = LocalVector<DuneSpec>({ { P::PRESET_SEDGE, 0.3f, 0.06f, 0.75f, 0.6f, 1.0f, Vector2(), Vector2(), 4.0f, 0.6f, 120.0f, Vector2(-0.1f, 0.4f) },
+					{ P::PRESET_RUSH, 0.45f, 0.1f, 0.5f, 0.4f, 0.65f, Vector2(), Vector2(), 5.0f, 0.5f, 120.0f, Vector2(-0.15f, 0.35f) },
+					{ P::PRESET_MOSS, 0.3f, 0.0f, 0.55f, 0.8f, 1.4f, Vector2(), Vector2(), 4.0f, 0.55f, 25.0f, Vector2(0.0f, 0.5f) },
+					{ P::PRESET_CREEPING_WILLOW, 0.8f, 0.2f, 0.4f, 0.8f, 1.3f, Vector2(), Vector2(), 6.0f, 0.5f, 120.0f, Vector2(0.05f, 0.8f) } });
 			break;
 		case DUNES_MAX:
 			break;
 	}
 	TypedArray<Resource> out;
 	int seed_base = 9000 + int(p_stand) * 100;
+	const bool slack = p_stand == DUNES_SLACK;
 	for (const DuneSpec &f : set) {
 		Ref<PlantGenerator> gen;
 		gen.instantiate();
@@ -269,21 +331,38 @@ TypedArray<Resource> PlantGenerator::make_dunes(DuneStand p_stand, int p_variant
 		sp->set_density(f.density * get_presence(f.preset, p_season));
 		sp->set_scale_range(Vector2(f.scale_min, f.scale_max));
 		sp->set_align_to_ground(0.3f);
-		sp->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, f.distance);
-		sp->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 2.0f);
-		// On a generator's dunes, the dune's stability under marram places the sets: embryo and
-		// mobile dunes where the sand still moves, fixed (grey) dunes where marram has held it.
-		// Off the dune sand (RULE_DUNE -1) none of them grow.
-		sp->set_rule_range(PlantSpecies::RULE_DUNE, f.stability);
-		sp->set_rule_fade(PlantSpecies::RULE_DUNE, 0.1f);
-		sp->set_rule_range(PlantSpecies::RULE_SLOPE, Vector2(0.0f, 34.0f)); // Dry sand's angle of repose.
-		sp->set_rule_fade(PlantSpecies::RULE_SLOPE, 4.0f);
+		if (slack) {
+			// The slack's floor: by its water table alone, on the flat hollow floor.
+			sp->set_rule_range(PlantSpecies::RULE_WATER_TABLE, f.table);
+			sp->set_rule_fade(PlantSpecies::RULE_WATER_TABLE, 0.1f);
+			sp->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.15f)); // Its winter pools dry by summer.
+			sp->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.05f);
+			sp->set_rule_range(PlantSpecies::RULE_SLOPE, Vector2(0.0f, 15.0f));
+			sp->set_rule_fade(PlantSpecies::RULE_SLOPE, 4.0f);
+		} else {
+			sp->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, f.distance);
+			sp->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 2.0f);
+			// On a generator's dunes, the dune's stability under marram places the sets: embryo and
+			// mobile dunes where the sand still moves, fixed (grey) dunes where marram has held it.
+			// Off the dune sand (RULE_DUNE -1) none of them grow.
+			sp->set_rule_range(PlantSpecies::RULE_DUNE, f.stability);
+			sp->set_rule_fade(PlantSpecies::RULE_DUNE, 0.1f);
+			sp->set_rule_range(PlantSpecies::RULE_SLOPE, Vector2(0.0f, 34.0f)); // Dry sand's angle of repose.
+			sp->set_rule_fade(PlantSpecies::RULE_SLOPE, 4.0f);
+		}
 		if (f.patch_scale > 0.0f) {
 			sp->set_patch_scale(f.patch_scale);
 			sp->set_patch_cover(f.patch_cover);
 			sp->set_patch_seed(seed_base);
 		}
 		sp->set_visibility_range(f.visibility);
+		// Past their drawn range the tussocks colour the far dune (the cover map): marram's grey-green, lyme grass's
+		// blue-grey (both glaucous leaves; tones drawn from photographs), each hiding about 0.6 of its disc of sand.
+		if (f.preset == P::PRESET_MARRAM) {
+			sp->set_far_color(Color(0.5f, 0.53f, 0.4f, 0.6f));
+		} else if (f.preset == P::PRESET_LYME_GRASS) {
+			sp->set_far_color(Color(0.47f, 0.53f, 0.5f, 0.6f));
+		}
 		sp->set_meta("dunes", true);
 		tag_species(sp, f.preset);
 		out.push_back(sp);

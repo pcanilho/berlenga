@@ -36,6 +36,10 @@ static inline float rg_pow(float p_x, float p_y) { return Math::pow(p_x, p_y); }
 #define ROCK_SIMPLIFY_ERROR 0.03f
 #endif
 
+// Granite fragment proportions to the measured mean (see the fragment forms in generate()).
+constexpr float RK_GRANITE_FRAGMENT_A = 1.3f;
+constexpr float RK_GRANITE_FRAGMENT_C = 1.45f;
+
 HashMap<int, Ref<ShaderMaterial>> RockGenerator::material_cache;
 Ref<Shader> RockGenerator::shared_shader;
 
@@ -792,6 +796,13 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 			// columns), shallower into the wall than across it.
 			a = 2.4f + 1.6f * rng.randf();
 			c = 0.6f + 0.25f * rng.randf();
+			if (rock_type == ROCK_GRANITE) {
+				// Granite has no beds: two sub-vertical joint sets near perpendicular and the sheeting joints cut it into
+				// near-cubic blocks (Sousa 2010, Q. J. Eng. Geol. Hydrogeol. 43(1); docs/ideas/rocks.md, "Granite walls in
+				// blocks"), so its pillar is one to 1.6 times as tall as wide (wide: the y axis, which the field lays across the
+				// face), as the kit cuts its segments.
+				a = c * (1.0f + 0.6f * rng.randf());
+			}
 		}
 	} else if (family == FAMILY_SEA_ARCH) {
 		a = 1.5f + 0.4f * rng.randf(); // x: the span along the coast; y: its height, as much as its thickness
@@ -838,6 +849,14 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 	// slabs and blades, rods and wedges as well as blocks (Domokos et al. 2020 give the mean, not the spread).
 	int fragment_form = 0; // 0 block, 1 slab, 2 rod, 3 wedge
 	if (family == FAMILY_ROCKFALL || family == FAMILY_SCREE) {
+		// Fresh fragments of a rock without beds or cleavage (granite) average about 2 : sqrt 2 : 1 (a : b : c), the
+		// mean of fracture and impact fragments over many experiments (Fujiwara et al. 1978; Capaccioni et al. 1984;
+		// Michikami et al. 2016): the joint block's proportions alone made them too flat (mean c/b 0.53, 77% Zingg
+		// discs). Measured with the bench's --test fragment check; basalt already falls there, bedded rocks stay platy.
+		if (rock_type == ROCK_GRANITE) {
+			a *= RK_GRANITE_FRAGMENT_A;
+			c *= RK_GRANITE_FRAGMENT_C;
+		}
 		const float f = rng.randf();
 		fragment_form = f < 0.32f ? 1 : (f < 0.55f ? 2 : (f < 0.75f ? 3 : 0));
 		// Each form over a wide spread of its own ratios (frost-shattered talus runs from near cubes to thin plates
@@ -1171,7 +1190,9 @@ Ref<ImporterMesh> RockGenerator::build_importer_mesh(Dictionary &r_meta) {
 	// for a corner radius r is about r^2 / 2. A fully rounded stone has corners as round as half its thickness.
 	// Spheroidal weathering of granite and basalt rounds blocks in place along the joints in the same way (corners
 	// attacked from three sides), so it adds to the rounding of blocks left lying (tors, corestones).
-	static const float spheroidal_share[FAMILY_MAX] = { 0.05f, 0.0f, 0.5f, 0.15f, 0.15f, 0.25f, 0.75f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.0f, 0.0f }; // coast and landforms: their own shaping
+	static const float spheroidal_share[FAMILY_MAX] = { 0.05f, 0.0f, 0.5f, 0.15f, 0.15f, 0.25f, 0.75f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.25f, 0.0f }; // coast and landforms: their own shaping
+	// (A wall pillar is a cliff block between vertical joints, weathered along them as much: a share of 0, as it had,
+	// left granite's near-cubic pillars as sharp-edged boxes.)
 	const float spheroidal = lith.spheroidal * weather * spheroidal_share[family];
 	// Tor blocks rotted in place for a long time: woolsack edges whatever the rock (at least half rounded).
 	const float round_eff = MIN(1.0f, MAX(roundness + spheroidal * (1.0f - roundness), family == FAMILY_CORESTONE ? 0.55f : (family == FAMILY_TUFA ? 0.7f : 0.0f)));
@@ -3574,6 +3595,8 @@ void fragment() {
 	// Ground contact: soil splashed up and damp where the stone sits in it.
 	float contact = 0.0;
 	float ground_cover = 0.0;
+	float ground_above = 1e6; // m over the ground under this point (none known: far over it)
+	vec3 ground_n = vec3(0.0, 1.0, 0.0);
 	if (v_custom.z > 0.0) {
 		// The ground under this point: the plane through the stone's foot along the slope there (a tile's: its plane).
 		vec2 g_slope = v_slope;
@@ -3582,6 +3605,8 @@ void fragment() {
 			g_slope = -rock_tile_plane.xz / rock_tile_plane.y;
 			above = (dot(rock_tile_plane.xyz, v_world) + rock_tile_plane.w) / rock_tile_plane.y;
 		}
+		ground_above = above;
+		ground_n = normalize(vec3(-g_slope.x, 1.0, -g_slope.y));
 		float sc = small_linear ? max(v_scale, 0.002) : max(v_scale, 0.25);
 		float bk = small_linear && v_scale < 0.25 ? 2.0 * sc : sqrt(sc); // continuous at 0.25 (0.5 both ways)
 		contact = 1.0 - smoothstep(0.0, contact_height * sc, above);
@@ -3864,6 +3889,23 @@ void fragment() {
 
 	vec4 snow_s = snow_cover_at(v_world);
 	float sw = snow_cover_weight(snow_s.x * snow, snow_max_slope, wn, wn);
+	// Bedded in the pack: the snow cover is drawn on the ground as a material, not as a layer of that depth, so a
+	// stone stood on it whole and read as set on the snow. The part of the stone under the pack's surface (the ground
+	// under it plus the pack's depth, spread over the cell as the cover's own subgrid drifts and hollows, Liston 2004)
+	// is drawn as that surface: snow, with the ground's normal, its top edge ragged by a few centimetres and drifted
+	// higher on the faces turned up, where the snow settles against a stone.
+	if (snow > 0.0 && ground_above < 1e5) {
+		float depth = snow_pack_at(v_world).x * snow * snow_subgrid(v_world, snow_map_cell_at(v_world));
+		if (depth > 0.005) {
+			float edge = (ground_above - depth) / max(0.15 * depth, 0.02) + 1.5 * (rk_fbm3(mp * 3.1 + 41.0) - 0.5) - 0.6 * clamp(wn.y, 0.0, 1.0);
+			float bury = 1.0 - smoothstep(-0.6, 0.6, edge);
+			if (bury > 0.0) {
+				sw = max(sw, bury);
+				snow_cover_apply(bury, snow_s.y, snow_s.z, col, rough, metallic, specular);
+				wn = normalize(mix(wn, ground_n, bury));
+			}
+		}
+	}
 	snow_cover_apply(sw, snow_s.y, snow_s.z, col, rough, metallic, specular);
 
 	vec3 n_view = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);

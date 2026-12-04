@@ -17,6 +17,8 @@ def get_doc_classes():
         "SeedDown3D",
         "PollenCloud3D",
         "SodLipFall3D",
+        "SpeciesMix",
+        "VegetationSetup",
         "TreeGenerator",
         "TreeWind3D",
         "VegetationField3D",

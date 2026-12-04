@@ -42,6 +42,13 @@
 				The share of the fog droplets in the swept volume that hit a cylinder [param diameter] metres across in a wind of [param wind] m/s, for droplets of [param droplet_um] µm (Finstad et al. 1988). Thin things catch most: a wire or a twig far more than a post.
 			</description>
 		</method>
+		<method name="get_density_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				Returns the density (kg/m³) of the rime at the welded point nearest [param position] (within 0.5 m), as it grew there. 0 where there is none.
+			</description>
+		</method>
 		<method name="get_feather_count" qualifiers="const">
 			<return type="int" />
 			<description>
@@ -73,6 +80,13 @@
 				The number of mesh parts rime grows on.
 			</description>
 		</method>
+		<method name="get_target_density" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the mean density (kg/m³) of the rime on target [param index], weighted by its thickness: each layer keeps the density it grew at ([method rime_density]). 0 with none.
+			</description>
+		</method>
 		<method name="get_target_diameter" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="index" type="int" />
@@ -102,6 +116,15 @@
 			<param index="3" name="fog_water" type="float" />
 			<description>
 				Grows rime for [param hours] in air of [param celsius] and a [param wind] (world, m/s) through fog of [param fog_water] g/m³; above 0 °C the rime melts and falls away.
+			</description>
+		</method>
+		<method name="melt_depth" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="celsius" type="float" />
+			<param index="1" name="hours" type="float" />
+			<param index="2" name="density" type="float" />
+			<description>
+				Returns the rime (m) a thaw of [param celsius] takes off in [param hours]: degree-day melt for snow, 4 mm of water a day per degree above 0 (Hock 2003: 3 to 6), as depth of rime at [param density] (kg/m³). Soft rime goes faster than hard.
 			</description>
 		</method>
 		<method name="refresh_targets">

@@ -33,6 +33,8 @@ extends Node3D
 #                   centre, fading out over its first 4 m (as a sea cave's arch hands over): the cut in raster and PT
 #   --shadow-bar=Y  a board hung over the view's centre at height Y (the water) toward the sun: its shadow across the water
 #   --raster        raster only, for comparison
+#   --tide=YYYY-MM-DDTHH:MM  a WeatherMap3D with a SkyClock at that UTC time and the sea's tide on (Boston constants):
+#                   the waterline up the beach follows the predicted level
 #   --contact       a WeatherMap3D (dry weather) whose contact wetness the sea writes; the sand reads it (wetness on),
 #                   and the wetness up the beach is printed every 60 frames
 #   --wader         two legs (capsules) walking along the shallows at 1.5 m/s with a PhysXWaterPusher3D
@@ -153,6 +155,7 @@ var debug_storm := OS.get_environment("STORM_DEBUG") != ""
 var boat: RigidBody3D
 var wader: AnimatableBody3D
 var contact := false
+var tide_at := ""
 var weather: Node3D
 var wader_on := false
 var wader_push := true
@@ -198,6 +201,7 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--view="): view = a.substr(7)
 		elif a == "--raster": raster = true
+		elif a.begins_with("--tide="): tide_at = a.substr(7) + (":00" if a.length() == 23 else "")
 		elif a == "--taa": get_viewport().use_taa = true # resolves the jittered ray marches (wave shadows), as in a game
 		elif a == "--wader": wader_on = true
 		elif a == "--lamps": lamps = true
@@ -390,6 +394,18 @@ func _ready() -> void:
 	water.set("choppiness", 1.0)
 	water.set("render_extent", 600.0)
 	water.set("current", current)
+	if tide_at != "" and ClassDB.class_exists("SkyClock"):
+		if weather == null:
+			weather = ClassDB.instantiate("WeatherMap3D")
+			weather.set("rain_rate", 0.0)
+			weather.set("drive_environment_fog", false)
+			add_child(weather)
+		var clock: Node = ClassDB.instantiate("SkyClock")
+		clock.name = "TideClock"
+		add_child(clock)
+		weather.set("sky_clock", weather.get_path_to(clock))
+		clock.call("set_julian_day", Time.get_unix_time_from_datetime_string(tide_at) / 86400.0 + 2440587.5)
+		water.set("tide_enabled", true)
 	if view.begins_with("storm"):
 		# Deep open sea in a gale (Beaufort 9): the spectrum's depth must be real, or TMA holds the swell down.
 		water.set("depth", 80.0)

@@ -157,7 +157,9 @@ void grid_render_rd_finish(Grid *p_grid);
 // Diagnostics.
 // Sparse blocks in use (of the grid's max_blocks).
 uint32_t grid_active_blocks(Grid *p_grid);
-bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_frame, uint64_t &r_completed);
+// The box round the grid's allocated blocks (meters), from the last step; false when it has none. Render thread.
+bool grid_block_bounds(Grid *p_grid, float r_min[3], float r_max[3]);
+bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_frame, uint64_t &r_completed);
 void grid_destroy(Grid *p_grid);
 // One simulation step. Emitter order must stay stable between steps (Flow
 // tracks each emitter's previous transform by index, for motion blur and

@@ -83,6 +83,9 @@ public:
 		// vertex() writes something the path tracer's hit keeps (a varying, UV, UV2 or COLOR), so the hit re-runs it
 		// on the rest inputs the capture stores (Layout::has_rest) rather than on the displaced hit point.
 		bool keeps_vertex_outputs = false;
+		// rt_vertex_far_rest: vertex() only moves a real mesh (wind sway, not a shape built from a stand-in strip),
+		// so far from the camera and out of its view the path tracer may trace the rest mesh instead of a capture.
+		bool far_rest = false;
 		VertexDependencies dependencies;
 		uint32_t code_version = 0;
 	};

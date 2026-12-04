@@ -467,6 +467,8 @@ public:
 	void recenter(Vector2 p_grid_center);
 	// The seabed was measured again: new per-cell depths for the same grid, no rebuild.
 	void update_seabed(const PackedFloat32Array &p_cell_depth);
+	// The mean surface's world Y moved (a tide): the next steps rest on it, no rebuild.
+	void set_water_level(float p_level) { settings.water_level = p_level; }
 	// The baked current the local water carries (WaterSolverGPU::rt_set_base_flux); empty = still water. Survives a
 	// configure() of the same grid size. While a current runs the ripple layer never rests.
 	void set_base_flux(const PackedFloat32Array &p_flux, float p_wall_friction);

@@ -862,7 +862,8 @@ Error RenderingDevice::_tlas_instance_staging(AccelerationStructure *p_tlas, uin
 	}
 
 	if (instance_buffer_index == UINT32_MAX) {
-		RDD::BufferID instance_buffer_driver_id = driver->buffer_create(instance_buffer_size, RDD::BUFFER_USAGE_TRANSFER_FROM_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT | RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
+		// Transfer destination too: records written on the GPU (TLASBuild::appended_records) are copied after the others.
+		RDD::BufferID instance_buffer_driver_id = driver->buffer_create(instance_buffer_size, RDD::BUFFER_USAGE_TRANSFER_FROM_BIT | RDD::BUFFER_USAGE_TRANSFER_TO_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT | RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
 		ERR_FAIL_COND_V(!instance_buffer_driver_id, ERR_CANT_CREATE);
 
 		uint8_t *data_ptr = driver->buffer_map(instance_buffer_driver_id);
@@ -890,14 +891,15 @@ Error RenderingDevice::_tlas_instance_staging(AccelerationStructure *p_tlas, uin
 
 // Writes p_instances to an instance buffer of p_tlas and fills the instance fields of r_build. With r_blas_trackers, p_tlas
 // is linked to the BLASes of the instances and the trackers of newly linked ones are appended; without, nothing is linked.
-Error RenderingDevice::_tlas_write_instances(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build) {
+Error RenderingDevice::_tlas_write_instances(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, uint32_t p_extra) {
 	uint32_t instance_size = driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
 	// The build reads this frame's buffer, so the keyed one is out of date.
 	p_tlas->keyed.valid = false;
 
 	uint32_t instance_buffer_index = 0;
 	uint32_t instance_buffer_offset = 0;
-	Error err = _tlas_instance_staging(p_tlas, instance_size * p_instances.size(), instance_buffer_index, instance_buffer_offset);
+	// Room for p_extra records after them (TLASBuild::appended_records).
+	Error err = _tlas_instance_staging(p_tlas, instance_size * (p_instances.size() + p_extra), instance_buffer_index, instance_buffer_offset);
 	ERR_FAIL_COND_V(err != OK, err);
 
 	AccelerationStructure::InstanceBuffer &instance_buffer = p_tlas->instance_buffers[instance_buffer_index];
@@ -981,8 +983,8 @@ Error RenderingDevice::_tlas_write_instances(AccelerationStructure *p_tlas, RID 
 // Writes the instances at p_changed keys into the keyed GPU buffer of p_tlas (every instance when it isn't valid) and
 // fills the instance fields of r_build. Each live instance has a record at a position; a removed one gives its
 // position to the last record, so the records stay packed. Changed records are staged and copied in one command.
-Error RenderingDevice::_tlas_write_keyed(AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, RDG::RecordedAccelerationStructureBuild &r_build) {
-	ERR_FAIL_COND_V_MSG(p_instances.size() > p_tlas->max_instance_count, ERR_INVALID_PARAMETER, "Exceeded the maximum amount of instances allowed in the TLAS.");
+Error RenderingDevice::_tlas_write_keyed(AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, RDG::RecordedAccelerationStructureBuild &r_build, uint32_t p_extra) {
+	ERR_FAIL_COND_V_MSG(uint64_t(p_instances.size()) + p_extra > p_tlas->max_instance_count, ERR_INVALID_PARAMETER, "Exceeded the maximum amount of instances allowed in the TLAS.");
 	const uint32_t instance_size = driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
 	AccelerationStructure::Keyed &keyed = p_tlas->keyed;
 
@@ -1248,13 +1250,18 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 	build.type = RDG::RecordedAccelerationStructureBuild::TYPE_TLAS_BUILD;
 	build.acceleration_structure = tlas->driver_id;
 	Error err = OK;
+	const uint32_t extra = p_build.appended_records.is_valid() ? p_build.appended_count : 0;
 	if (p_build.keyed) {
-		err = _tlas_write_keyed(tlas, p_build.instances, p_build.changed, build);
+		err = _tlas_write_keyed(tlas, p_build.instances, p_build.changed, build, extra);
 	} else {
 		err = _tlas_validate_instances(tlas, p_build.instances);
 		if (err == OK) {
-			err = _tlas_write_instances(tlas, p_build.tlas, p_build.instances, nullptr, build);
+			ERR_FAIL_COND_V_MSG(uint64_t(p_build.instances.size()) + extra > tlas->max_instance_count, ERR_INVALID_PARAMETER, "Exceeded the maximum amount of instances allowed in the TLAS.");
+			err = _tlas_write_instances(tlas, p_build.tlas, p_build.instances, nullptr, build, extra);
 		}
+	}
+	if (err == OK && extra > 0) {
+		err = _tlas_record_appended(p_build, build);
 	}
 	if (err == OK) {
 		err = _acceleration_structure_batch_push(build);
@@ -1268,6 +1275,58 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 	tlas->build_serial = acceleration_structure_build_serial;
 	tlas->relocation_serial = acceleration_structure_compaction.relocation_serial;
 	return OK;
+}
+
+// Copies the records p_build appends after the ones just written for it into r_build's instance buffer, and counts them.
+Error RenderingDevice::_tlas_record_appended(const TLASBuild &p_build, RDG::RecordedAccelerationStructureBuild &r_build) {
+	const String api = get_device_api_name();
+	ERR_FAIL_COND_V_MSG(api != "Vulkan" && api != "D3D12", ERR_UNAVAILABLE, "TLAS records written on the GPU need Vulkan or D3D12.");
+	Buffer *source = _get_buffer_from_owner(p_build.appended_records);
+	ERR_FAIL_NULL_V_MSG(source, ERR_INVALID_PARAMETER, "TLAS appended records buffer is not valid.");
+	const uint32_t instance_size = driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
+	ERR_FAIL_COND_V_MSG(uint64_t(p_build.appended_count) * instance_size > source->size, ERR_INVALID_PARAMETER, "TLAS appended records buffer is smaller than its records.");
+	ERR_FAIL_COND_V_MSG(r_build.instance_count != p_build.appended_first, ERR_INVALID_PARAMETER, vformat("TLAS appended records start at %d, but %d instances got a record.", p_build.appended_first, r_build.instance_count));
+
+	thread_local LocalVector<RDG::RecordedBufferCopy> copies;
+	copies.clear();
+	RDG::RecordedBufferCopy copy;
+	copy.source = source->driver_id;
+	copy.region.src_offset = 0;
+	copy.region.dst_offset = r_build.instance_offset + uint64_t(r_build.instance_count) * instance_size;
+	copy.region.size = uint64_t(p_build.appended_count) * instance_size;
+	copies.push_back(copy);
+	// After the commands that wrote them, and after the keyed records' own staging copies.
+	draw_graph.add_full_barrier();
+	acceleration_structure_batch.copies_recorded = true;
+	draw_graph.add_buffer_update_untracked(r_build.instance_buffer, copies);
+	r_build.instance_count += p_build.appended_count;
+	return OK;
+}
+
+uint32_t RenderingDevice::acceleration_structure_get_instance_size() const {
+	return driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
+}
+
+Error RenderingDevice::acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record) {
+	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
+	ERR_FAIL_NULL_V(r_record, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V_MSG(!p_instance.hit_sbt_range, ERR_INVALID_PARAMETER, "Instance has an invalid hit shader binding table range.");
+	const AccelerationStructure *blas = acceleration_structure_owner.get_or_null(p_instance.blas);
+	ERR_FAIL_NULL_V_MSG(blas, ERR_INVALID_PARAMETER, "Instance references a BLAS that is not valid.");
+	ERR_FAIL_COND_V(blas->type != RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, ERR_INVALID_PARAMETER);
+	RDD::AccelerationStructureInstance rdd_instance;
+	rdd_instance.transform = p_instance.transform;
+	rdd_instance.id = p_instance.id;
+	rdd_instance.mask = p_instance.mask;
+	rdd_instance.hit_sbt_offset = _decode_hit_sbt_range_offset(p_instance.hit_sbt_range);
+	rdd_instance.flags = p_instance.flags;
+	rdd_instance.blas = blas->driver_id;
+	driver->acceleration_structure_instance_write(r_record, rdd_instance);
+	return OK;
+}
+
+uint64_t RenderingDevice::acceleration_structure_get_relocation_serial() const {
+	return acceleration_structure_compaction.relocation_serial;
 }
 
 // Records BLAS builds, BLAS refits and then TLAS builds as one untracked command, behind a full barrier: the builds wait
@@ -6061,6 +6120,10 @@ RID RenderingDevice::compute_pipeline_create(RID p_shader, const Vector<Pipeline
 		_cpu_device_trim_heap();
 	}
 	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
+	if (Engine::get_singleton()->is_gpu_markers_enabled()) {
+		// Named after its shader, so a device loss names the compute work it stopped in (the breadcrumbs).
+		driver->set_object_name(RDD::OBJECT_TYPE_PIPELINE, pipeline.driver_id, shader->name);
+	}
 
 	if (pipeline_cache_enabled) {
 		update_pipeline_cache();
@@ -6328,6 +6391,9 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 	}
 
 	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
+	if (Engine::get_singleton()->is_gpu_markers_enabled()) {
+		driver->set_object_name(RDD::OBJECT_TYPE_RAYTRACING_PIPELINE, pipeline.driver_id, "Ray tracing pipeline");
+	}
 
 	pipeline.layout_defining_shader = layout_defining_shader_rid;
 	pipeline.layout_defining_shader_driver_id = layout_defining_shader_driver_id;

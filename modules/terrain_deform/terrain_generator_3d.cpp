@@ -17,6 +17,7 @@
 /**************************************************************************/
 
 #include "terrain_generator_3d.h"
+#include "terrain_height_import.h"
 #include "terrain_river_3d.h"
 #include "terrain_sculpt_layer_3d.h"
 
@@ -329,8 +330,22 @@ void TerrainGenerator3D::_build_uplift(LocalVector<double> &r_uplift) const {
 	}
 }
 
+// The sky and sun windows near the camera (_sky_near_launch, _sun_near_update) read the ground on worker threads:
+// every stage that replaces what _ground() reads waits for them first. The sky job's result is dropped (its tiles
+// are launched again once the ground is final); the sun's is taken as it finished.
+void TerrainGenerator3D::_wait_ground_readers() {
+	_sun_near_finish(true);
+	if (sky_near_group >= 0) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sky_near_group);
+		sky_near_group = -1;
+		memdelete_notnull(sky_near_job);
+		sky_near_job = nullptr;
+	}
+}
+
 bool TerrainGenerator3D::generate() {
 	// Readers on other threads (Landscape3D streaming heights) finish before any grid is replaced.
+	_wait_ground_readers();
 	holes.clear();
 	touching_up = false;
 	last_touch_rect = Rect2(); // a new world: everything changed
@@ -341,6 +356,19 @@ bool TerrainGenerator3D::generate() {
 		clear_result();
 		return false;
 	}
+	// An imported relief (base_height_map), read before anything is replaced: a map that does not load leaves the
+	// last result as it was.
+	TerrainHeightImport::Grid imported_grid;
+	last_base_height_error = String();
+	const bool imported = !base_height_map.is_empty() && nest_parent.is_empty();
+	if (imported) {
+		String err;
+		if (!TerrainHeightImport::load(base_height_map, imported_grid, err)) {
+			last_base_height_error = err;
+			ERR_FAIL_V_MSG(false, vformat("TerrainGenerator3D: base_height_map \"%s\": %s.", base_height_map, err));
+		}
+	}
+	import_pixel = imported ? MAX(size.x / MAX(imported_grid.width - 1, 1), size.y / MAX(imported_grid.height - 1, 1)) : 0.0;
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	// A parent's nests read this world: they leave it now and come back when they are made again on it.
 	_nest_detach_all();
@@ -721,13 +749,24 @@ bool TerrainGenerator3D::generate() {
 	}
 	erosion_total = levels == 0 ? (nest_up ? refine_steps : steps) : (nest_up ? 0 : steps) + levels * refine_steps;
 	double change = 0.0;
+	// An imported relief (base_height_map) takes the place of the uplift and stream power run; everything after it
+	// (routing, rivers, geology, scree, meanders, detail, the data maps) reads it as it would an eroded one. Its routing
+	// reads a filled copy (Priority-Flood, Barnes et al. 2014): receivers and areas cross its hollows, the ground keeps
+	// them.
+	LocalVector<double> route_copy;
+	auto route_kept = [&](LocalVector<double> &p_h) {
+		route_copy = p_h;
+		sp.b.height = route_copy.ptr();
+		sp.route();
+		sp.b.height = p_h.ptr();
+	};
 	sp.b.base_height = nest_up ? nest_base.ptr() : nullptr;
 	// The erosion run in the world cache (the longest stage): keyed by the stored properties and the grids the run
 	// reads, it keeps the state before the fine level's last step, and that step is run again from it, so the stream
 	// power solver's buffers come out as a full run leaves them. Not for nests (they read the parent's run).
 	String run_key;
 	Vector<uint8_t> run_hit;
-	if (cache_stages && WorldCache::is_enabled() && levels > 0 && !nest_up && refine_steps > 0) {
+	if (cache_stages && WorldCache::is_enabled() && levels > 0 && !nest_up && !imported && refine_steps > 0) {
 		WorldCacheKey key("erosion_run");
 		if (key.object(this)) {
 			const int32_t dims[] = { nx, ny, levels, 1 };
@@ -812,7 +851,27 @@ bool TerrainGenerator3D::generate() {
 		memcpy(rec.ptr(), r, sizeof(int32_t) * n);
 		return true;
 	};
-	if (levels == 0) {
+	if (imported) {
+		// Row z of the map along +z, column x along +x, its corner pixels on the rectangle's corners (Landscape3D's
+		// height_image and the tools' exports alike). The routing reads a filled copy (Priority-Flood, Barnes et al.
+		// 2014): the map's own hollows are kept.
+		const double lo = double(base_height_range.x), hi = double(base_height_range.y);
+		for (int z = 0; z < ny; z++) {
+			for (int x = 0; x < nx; x++) {
+				// By the node's place in the rectangle: the grid's last node can fall short of the far edge (size not a
+				// multiple of the cell), and stretching the map over the nodes shifted it by up to a cell there.
+				const double v = TerrainHeightImport::sample(imported_grid, double(x) * cell_size / MAX(double(size.x), 1e-6), double(z) * cell_size / MAX(double(size.y), 1e-6));
+				const int i = z * nx + x;
+				h[i] = lo + v * (hi - lo) - double(height_offset);
+				sed[i] = 0.0;
+			}
+		}
+		imported_grid.values.clear();
+		levels = 0;
+		strata_prepare(nx, ny, cell_size);
+		route_kept(h);
+		strata_update(n, h.ptr(), up.ptr());
+	} else if (levels == 0) {
 		strata_prepare(nx, ny, cell_size);
 		// A nest that cannot refine level by level (its cell is not a power of two below the parent's, or its size not
 		// a multiple): refine_steps on its own grid from the parent's ground.
@@ -1202,7 +1261,11 @@ bool TerrainGenerator3D::generate() {
 		scree_cover.resize(n);
 		for (int i = 0; i < n; i++) {
 			scree_cover[i] = float(MAX(top[i] - h[i], 0.0)); // for the ground material: scree, not soil
-			h[i] = top[i];
+			// An imported map already holds its talus cones (measured relief): the scree is only the ground's cover
+			// there. Laid on again it stood up to 12 m proud of the map in lumps and steps on every wall.
+			if (!imported) {
+				h[i] = top[i];
+			}
 		}
 	};
 	// Meanders: on the flat alluvial floors the main rivers bend and migrate for meander_age years (Howard and Knutson
@@ -2122,7 +2185,7 @@ bool TerrainGenerator3D::generate() {
 		}
 		_bucket_channels();
 	};
-	if (glacial && glacial_final > 0.0) {
+	if (glacial && glacial_final > 0.0 && !imported) {
 		progress.step(RTR("Last glaciation"), 56);
 		const uint64_t tg = OS::get_singleton()->get_ticks_usec();
 		glac.erode(h.ptr(), nx, ny, cell_size, double(glacial_final), sed.ptr(), sp.b.outlet, sill_fine.is_empty() ? nullptr : sill_fine.ptr(), level_fine.is_empty() ? nullptr : level_fine.ptr(), glacial_scale(nx, ny, cell_size));
@@ -2512,7 +2575,11 @@ bool TerrainGenerator3D::generate() {
 			}
 		}
 	}
-	sp.route();
+	if (imported) {
+		route_kept(h);
+	} else {
+		sp.route();
+	}
 	if (!unfilled.is_empty()) {
 		// The basins the ice wore stay: the receivers and areas come from the filled surface (water crosses the
 		// lakes), the ground and its sediment go back to what the ice left. Other hollows stay filled.
@@ -2605,13 +2672,15 @@ bool TerrainGenerator3D::generate() {
 	}
 	progress.step(RTR("Ground"), 64);
 	// A nest takes the parent's relief scale, so its ground meets the parent's at the edges.
-	const double scale = nest_up ? nest_scale : ((max_height > 0.0 && hmax > sea_level) ? (double(max_height) - sea_level) / (hmax - sea_level) : 1.0);
+	const double scale = nest_up ? nest_scale : ((max_height > 0.0 && hmax > sea_level && !imported) ? (double(max_height) - sea_level) / (hmax - sea_level) : 1.0);
 	result_scale = scale;
 
 	result_min = float(sea_level + height_offset);
 	result_max = float(sea_level + (hmax - sea_level) * scale + height_offset);
 	heights.resize(n);
+	crest_baked.store(false, std::memory_order_release);
 	crest_weight.clear();
+	crest_rock.clear();
 	drainage.resize(n);
 	sediment.resize(n);
 	uplift_field.resize(n);
@@ -2872,6 +2941,16 @@ bool TerrainGenerator3D::generate() {
 	progress.step(RTR("Erosion tiles"), 92);
 	_erode_tiles();
 	stage_done("droplet tiles");
+	// The rivers' channels, on the ground the droplets left (they run on the ground without channels, and fill or
+	// cut metres along a valley: a channel cut before them stood in a trench or on a ridge of their deposits).
+	{
+		const uint32_t before = channels.size();
+		_cut_river_channels();
+		for (uint32_t i = before; i < channels.size(); i++) {
+			channels_generated.push_back(channels[i]);
+		}
+	}
+	stage_done("river channels");
 	// On demand tiles: the whole-world stages below read the ground without their cut (_droplets_skipped).
 	tile_far_pass = true;
 	_bake_tile_flow_texture();
@@ -2906,6 +2985,7 @@ bool TerrainGenerator3D::generate() {
 	touch_mask.clear();
 	touch_flat.clear();
 	drawn_rivers.clear();
+	drawn_lift.clear();
 	sculpt_fine.clear();
 	sculpt_nodes.clear();
 	last_touch_cells = 0;
@@ -2934,9 +3014,11 @@ void TerrainGenerator3D::clear_result() {
 // (droplet tiles, dunes, sand sea, lobes, touch-ups), which would otherwise still hold the last run's while the
 // early stages of this one read the ground, so a Generate came out differently from the same settings opened anew.
 void TerrainGenerator3D::_clear_layers() {
+	dune_cover_dirty = true;
 	dune_sand.clear();
 	dune_plants.clear();
 	dune_cover.clear();
+	dune_water_table.clear();
 	dune_nx = dune_nz = 0;
 	sea_sand.clear();
 	sea_cover.clear();
@@ -2973,6 +3055,9 @@ void TerrainGenerator3D::_clear_layers() {
 	channels.clear();
 	chan_buckets.clear();
 	channel_of_cell.clear();
+	river_stage.clear();
+	river_cut_half.clear();
+	river_snap.clear();
 	lips.clear();
 	lips_rivers.clear();
 	lip_buckets.clear();
@@ -3010,7 +3095,9 @@ void TerrainGenerator3D::_clear_layers() {
 	}
 	tile_flow_texture.unref();
 	heights_generated.clear();
+	crest_baked.store(false, std::memory_order_release);
 	crest_weight.clear();
+	crest_rock.clear();
 	receivers_generated.clear();
 	channel_area_generated.clear();
 	water_body_generated.clear();
@@ -3147,13 +3234,14 @@ constexpr real_t LIP_END = 8.0; // m before the lip and past the foot over which
 
 // The detail's crest weight at a grid node, from the node heights: low slope coherence (opposite slopes meeting) on
 // convex ground. The quarter gradients' mean length over their mean (Kass and Witkin 1987) as in _ground_detail.
-double TerrainGenerator3D::_crest_raw(int p_x, int p_z) const {
+double TerrainGenerator3D::_crest_raw(int p_x, int p_z, double *r_rock) const {
 	const real_t e = result_cell;
 	double nh[3][3];
 	for (int j = 0; j < 3; j++) {
 		const int z = CLAMP(p_z - 1 + j, 0, ny - 1);
 		for (int i = 0; i < 3; i++) {
-			nh[j][i] = double(heights[z * nx + CLAMP(p_x - 1 + i, 0, nx - 1)]);
+			const int ni = z * nx + CLAMP(p_x - 1 + i, 0, nx - 1);
+			nh[j][i] = double(heights[ni]) + (drawn_lift.is_empty() ? 0.0 : double(drawn_lift[ni])); // the ground's grid (_ground_base)
 		}
 	}
 	double ngx = 0.0;
@@ -3168,6 +3256,15 @@ double TerrainGenerator3D::_crest_raw(int p_x, int p_z) const {
 			nlen += 0.25 * Math::sqrt(qx * qx + qz * qz);
 		}
 	}
+	if (r_rock) {
+		// The crest's rocky share from its flanks' mean steepness. Soil-mantled ridges are rounded, convex hilltops
+		// (creep: Gilbert 1909; Roering, Perron and Kirchner 2007); bedrock, and with it tors, pinnacles and broken
+		// crest lines, comes out as hillslopes near their threshold, rock exposure rising steeply from about 30
+		// degrees mean slope (DiBiase et al. 2012, San Gabriel Mountains; Heimsath et al. 2012). Full from 38.
+		const double lo = TerrainDMath::tan(Math::deg_to_rad(30.0)), hi = TerrainDMath::tan(Math::deg_to_rad(38.0));
+		const double r = CLAMP((nlen - lo) / (hi - lo), 0.0, 1.0);
+		*r_rock = r * r * (3.0 - 2.0 * r);
+	}
 	const double c = CLAMP(nlen > 1e-9 ? (Math::sqrt(ngx * ngx + ngz * ngz) / nlen - 0.3) / 0.6 : 0.0, 0.0, 1.0);
 	const double convex = -(nh[1][0] + nh[1][2] + nh[0][1] + nh[2][1] - 4.0 * nh[1][1]) / (4.0 * e);
 	const double t = CLAMP(convex / 0.05, 0.0, 1.0);
@@ -3176,12 +3273,17 @@ double TerrainGenerator3D::_crest_raw(int p_x, int p_z) const {
 
 // The largest raw weight of the node and the nodes round it, so a summit standing between nodes has its full weight
 // on all four.
-double TerrainGenerator3D::_crest_node(int p_x, int p_z) const {
-	double m = 0.0;
+double TerrainGenerator3D::_crest_node(int p_x, int p_z, double *r_rock) const {
+	double m = 0.0, rk = 0.0;
 	for (int dz = -1; dz <= 1; dz++) {
 		for (int dx = -1; dx <= 1; dx++) {
-			m = MAX(m, _crest_raw(CLAMP(p_x + dx, 0, nx - 1), CLAMP(p_z + dz, 0, ny - 1)));
+			double r = 0.0;
+			m = MAX(m, _crest_raw(CLAMP(p_x + dx, 0, nx - 1), CLAMP(p_z + dz, 0, ny - 1), &r));
+			rk = MAX(rk, r);
 		}
+	}
+	if (r_rock) {
+		*r_rock = rk;
 	}
 	return m;
 }
@@ -3190,36 +3292,52 @@ double TerrainGenerator3D::_crest_node(int p_x, int p_z) const {
 // out 144 stencils. Exactly _crest_node's values, so the ground is the same either way.
 void TerrainGenerator3D::_bake_crest_weight() {
 	const int n = nx * ny;
-	crest_weight.clear();
+	crest_baked.store(false, std::memory_order_release);
 	if (nx < 2 || ny < 2 || heights.size() != uint32_t(n)) {
+		crest_weight.clear();
+		crest_rock.clear();
 		return;
 	}
-	LocalVector<float> raw;
+	LocalVector<float> raw, raw_rock;
 	raw.resize(n);
+	raw_rock.resize(n);
 	TerrainClimate::parallel_for(ny, [&](int z) {
 		for (int x = 0; x < nx; x++) {
-			raw[z * nx + x] = float(_crest_raw(x, z));
+			double r = 0.0;
+			raw[z * nx + x] = float(_crest_raw(x, z, &r));
+			raw_rock[z * nx + x] = float(r);
 		}
 	});
-	LocalVector<float> out;
+	LocalVector<float> out, out_rock;
 	out.resize(n);
+	out_rock.resize(n);
 	TerrainClimate::parallel_for(ny, [&](int z) {
 		for (int x = 0; x < nx; x++) {
-			float m = 0.0f;
+			float m = 0.0f, mr = 0.0f;
 			for (int dz = -1; dz <= 1; dz++) {
 				const int zz = CLAMP(z + dz, 0, ny - 1);
 				for (int dx = -1; dx <= 1; dx++) {
 					m = MAX(m, raw[zz * nx + CLAMP(x + dx, 0, nx - 1)]);
+					mr = MAX(mr, raw_rock[zz * nx + CLAMP(x + dx, 0, nx - 1)]);
 				}
 			}
 			out[z * nx + x] = m;
+			out_rock[z * nx + x] = mr;
 		}
 	});
-	crest_weight = std::move(out);
+	if (crest_weight.size() == uint32_t(n) && crest_rock.size() == uint32_t(n)) {
+		// In place: readers on other threads may hold the old storage's pointer.
+		memcpy(crest_weight.ptr(), out.ptr(), sizeof(float) * n);
+		memcpy(crest_rock.ptr(), out_rock.ptr(), sizeof(float) * n);
+	} else {
+		crest_weight = std::move(out);
+		crest_rock = std::move(out_rock);
+	}
+	crest_baked.store(true, std::memory_order_release);
 }
 
 float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_ledge) const {
-	const float base = _sample(heights, p_x, p_z);
+	const float base = _ground_base(p_x, p_z);
 	if (!detail_enabled || detail_octaves <= 0 || detail_depth <= 0.0 || Math::is_nan(base)) {
 		return base;
 	}
@@ -3234,7 +3352,7 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 	double hs[3][3];
 	for (int j = 0; j < 3; j++) {
 		for (int i = 0; i < 3; i++) {
-			hs[j][i] = (i == 1 && j == 1) ? double(base) : double(_sample(heights, xs[i], zs[j]));
+			hs[j][i] = (i == 1 && j == 1) ? double(base) : double(_ground_base(xs[i], zs[j]));
 		}
 	}
 	double gx = 0.0;
@@ -3257,6 +3375,19 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 	ep.seed = uint32_t(seed) * 0x2545F491u + 1u;
 	ep.wavelength = detail_wavelength;
 	ep.octaves = detail_octaves;
+	// An imported map is measured relief: it already holds its gullies and spurs at every wavelength down to its
+	// Nyquist limit (two of its pixels, or two grid cells if those are coarser). The filter adds only the octaves
+	// finer than that (band-limited amplification), as a DEM super-resolution adds only what the survey could not
+	// resolve; its coarser octaves cut a second set of gullies into slopes that had their own, a comb of parallel
+	// ribs some 20 m apart on every wall of an imported range.
+	const real_t import_band = _import_band();
+	while (import_band > 0.0 && ep.octaves > 0 && ep.wavelength >= import_band * 0.999) {
+		ep.wavelength *= 0.5;
+		ep.octaves--;
+	}
+	if (ep.octaves <= 0) {
+		return base;
+	}
 	ep.depth = detail_depth;
 	ep.detail = detail_reach;
 	ep.gully_weight = detail_gully_weight;
@@ -3273,6 +3404,7 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 	// along every crest; linear between the nodes it kinked at each one. Each node takes the largest weight of the
 	// nodes round it, so a summit standing between nodes still has its full weight on all four.
 	double w = 0.0;
+	double rock = 0.0; // the crest's rocky share (_crest_raw): pinnacles only on rocky crests
 	{
 		const real_t fgx = CLAMP((p_x - rect.position.x) / e, real_t(0.0), real_t(nx - 1));
 		const real_t fgz = CLAMP((p_z - rect.position.y) / e, real_t(0.0), real_t(ny - 1));
@@ -3284,33 +3416,49 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 			return p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
 		};
 		// The baked grid when the ground is final, else the same weights from the heights.
-		const bool baked = crest_weight.size() == heights.size();
-		double rows[4];
+		// Read once: a touch-up on the main thread marks the grid stale while readers on other threads (streamed
+		// plants, rocks, the landscape) are mid-way; the storage stays allocated (_bake_crest_weight writes in place),
+		// so a pointer taken here stays valid. Indexing the vector after a clear() crashed (#437).
+		const bool baked = crest_baked.load(std::memory_order_acquire) && crest_weight.size() == heights.size() && crest_rock.size() == heights.size();
+		const float *cw_p = baked ? crest_weight.ptr() : nullptr;
+		const float *cr_p = baked ? crest_rock.ptr() : nullptr;
+		double rows[4], rows_rock[4];
 		for (int j = 0; j < 4; j++) {
 			const int z = CLAMP(iz - 1 + j, 0, ny - 1);
-			double d[4];
+			double d[4], dr[4];
 			for (int i = 0; i < 4; i++) {
 				const int x = CLAMP(ix - 1 + i, 0, nx - 1);
-				d[i] = baked ? double(crest_weight[z * nx + x]) : double(float(_crest_node(x, z)));
+				if (baked) {
+					d[i] = double(cw_p[z * nx + x]);
+					dr[i] = double(cr_p[z * nx + x]);
+				} else {
+					double r = 0.0;
+					d[i] = double(float(_crest_node(x, z, &r)));
+					dr[i] = double(float(r));
+				}
 			}
 			rows[j] = cr(d[0], d[1], d[2], d[3], tx);
+			rows_rock[j] = cr(dr[0], dr[1], dr[2], dr[3], tx);
 		}
 		w = CLAMP(cr(rows[0], rows[1], rows[2], rows[3], tz), 0.0, 1.0);
+		rock = CLAMP(cr(rows_rock[0], rows_rock[1], rows_rock[2], rows_rock[3], tz), 0.0, 1.0);
 	}
 	ep.fade_scale = 1.0 - w;
 	double off = TerrainErosionFilter::offset(ep, p_x, p_z, base, gx, gz, coherence);
 	// An irregular ridged noise on the crests, so a crest line keeps pinnacles and cols of varied size instead of
 	// turning straight (or a regular comb).
 	if (detail_crest > 0.0) {
-		if (w > 0.0) {
-			const double amp = double(detail_crest) * 2.0 * detail_depth / MAX(double(detail_gully_weight), 1e-3) * detail_wavelength;
+		if (w > 0.0 && rock > 0.0) {
+			// Only on rocky crests: a soil-mantled ridge stays rounded (a low foreground ridge grew a row of 15 m
+			// cones). Scaled by the crest's rocky share, from its flanks' steepness (_crest_raw).
+			const double amp = rock * double(detail_crest) * 2.0 * detail_depth / MAX(double(detail_gully_weight), 1e-3) * ep.wavelength;
 			// No octave finer than 8 m: a pinnacle a few metres across is all a 1 m grid holds (finer ones drew
 			// one-sample spikes along the crests).
-			const int crest_oct = MAX(1, MIN(MAX(detail_octaves, 1) + 2, 1 + int(Math::floor(TerrainDMath::log2(MAX(detail_wavelength * 2.0 / 8.0, 1.0))))));
+			const int crest_oct = MAX(1, MIN(MAX(ep.octaves, 1) + 2, 1 + int(Math::floor(TerrainDMath::log2(MAX(ep.wavelength * 2.0 / 8.0, 1.0))))));
 			// About its mean (0.36): the noise is 0.07 to 0.5, so as it was it raised the whole crest band by some
 			// 15 m, and on a pointed summit, where that band is the last few metres round the top, the raise stood
 			// as a needle spire. Centred, it only breaks the crest line into pinnacles and cols.
-			off += w * amp * (TerrainErosionFilter::crest_noise(ep.seed ^ 0x5bd1e995u, p_x, p_z, detail_wavelength * 2.0, crest_oct) - 0.36);
+			off += w * amp * (TerrainErosionFilter::crest_noise(ep.seed ^ 0x5bd1e995u, p_x, p_z, ep.wavelength * 2.0, crest_oct) - 0.36);
 		}
 	}
 	// Not under water (the seabed and lake beds stay smooth), and never down to the outlets: land the filter cuts
@@ -3636,7 +3784,7 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 	if (!touch_flat.is_empty()) {
 		const float f = CLAMP(_sample(touch_flat, p_x, p_z), 0.0f, 1.0f);
 		if (f > 0.0f) {
-			const float base = _sample(heights, p_x, p_z);
+			const float base = _ground_base(p_x, p_z);
 			g = base + (g - base) * (1.0f - f);
 		}
 	}
@@ -3657,7 +3805,7 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 		const float residual = bury > 0.0f ? g - _tile_sample(TILE_INPUT, p_x, p_z) : 0.0f;
 		g += (td - residual * bury - _gully_cut(p_x, p_z)) * _water_fade(p_x, p_z) * keep;
 		if (has_sea) {
-			g = MAX(g, MIN(_sample(heights, p_x, p_z), result_min + 0.15f));
+			g = MAX(g, MIN(_ground_base(p_x, p_z), result_min + 0.15f));
 		}
 	}
 	if (!chan_buckets.is_empty()) {
@@ -3673,7 +3821,7 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 			// Full within a cell of the water, fading out over the next two (a hard edge at the ring left terraces with
 			// stepped walls along the cell lines).
 			const float w = CLAMP(_sample(lake_rim_weight, p_x, p_z), 0.0f, 1.0f);
-			const float hold = MIN(_sample(heights, p_x, p_z), level + 0.05f);
+			const float hold = MIN(_ground_base(p_x, p_z), level + 0.05f);
 			if (g < hold) {
 				g = Math::lerp(g, hold, w);
 			}
@@ -3690,7 +3838,7 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 		const float sand = _sea_sample(p_x, p_z);
 		if (sand > 0.0f) {
 			const float bury = float(Math::smoothstep(0.2, 2.0, double(sand)));
-			const float base = _sample(heights, p_x, p_z);
+			const float base = _ground_base(p_x, p_z);
 			g = g + (base - g) * bury;
 			g += sand;
 		}
@@ -3721,7 +3869,7 @@ void TerrainGenerator3D::_bucket_channels() {
 			for (const Vector2 &q : ch.points) {
 				box.expand_to(q);
 			}
-			box = box.grow(2.0f * ch.half_width + 1.0f);
+			box = box.grow(2.0f * ch.half_width + ch.bank_max + 1.0f);
 			const int x0 = CLAMP(int(Math::floor((box.position.x - world0.x) / CHANNEL_BUCKET)), 0, chan_bx - 1);
 			const int x1 = CLAMP(int(Math::floor((box.get_end().x - world0.x) / CHANNEL_BUCKET)), 0, chan_bx - 1);
 			const int z0 = CLAMP(int(Math::floor((box.position.y - world0.y) / CHANNEL_BUCKET)), 0, chan_bz - 1);
@@ -3732,7 +3880,7 @@ void TerrainGenerator3D::_bucket_channels() {
 					const Rect2 cell(bx0, bz0, CHANNEL_BUCKET, CHANNEL_BUCKET);
 					bool near = false;
 					for (uint32_t k = 0; k < ch.points.size() && !near; k++) {
-						near = cell.grow(2.0f * ch.half_width + 1.0f).has_point(ch.points[k]);
+						near = cell.grow(2.0f * ch.half_width + ch.bank_max + 1.0f).has_point(ch.points[k]);
 					}
 					if (near) {
 						chan_buckets[z * chan_bx + x].push_back(int(ci));
@@ -3790,7 +3938,8 @@ float TerrainGenerator3D::_apply_channels(real_t p_x, real_t p_z, float p_g) con
 
 // One plain channel's cut at a point: a parabolic bed within the half width, the banks easing back to the ground.
 float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g) {
-	real_t best = 1e30f, bed = 0.0, dep = 0.0;
+	real_t best = 1e30f, bed = 0.0, dep = 0.0, bank = 0.0;
+	const bool banks = p_ch.bank.size() == p_ch.points.size();
 	for (uint32_t k = 1; k < p_ch.points.size(); k++) {
 		const Vector2 a = p_ch.points[k - 1], b = p_ch.points[k];
 		const Vector2 ab = b - a;
@@ -3799,12 +3948,21 @@ float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_
 		const real_t dd = p_at.distance_to(a + ab * t);
 		if (dd < best) {
 			best = dd;
-			bed = Math::lerp(p_ch.bed[k - 1], p_ch.bed[k], t);
+			real_t tb = t;
+			if (k < p_ch.fall.size() && p_ch.fall[k]) {
+				// A fall: level to the lip, then the face over its last FALL_FACE metres.
+				const real_t len = Math::sqrt(l2);
+				const real_t face = MIN(real_t(FALL_FACE), len);
+				tb = CLAMP((t * len - (len - face)) / face, real_t(0.0), real_t(1.0));
+			}
+			bed = Math::lerp(p_ch.bed[k - 1], p_ch.bed[k], tb);
 			dep = Math::lerp(p_ch.dep[k - 1], p_ch.dep[k], t);
+			bank = banks ? Math::lerp(p_ch.bank[k - 1], p_ch.bank[k], t) : real_t(0.0);
 		}
 	}
 	const real_t hw = p_ch.half_width;
-	if (best >= 2.0f * hw) {
+	const real_t run = MAX(hw, bank);
+	if (best >= hw + run) {
 		return p_g;
 	}
 	const real_t top = bed + dep;
@@ -3813,7 +3971,7 @@ float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_
 		const real_t u = best / hw;
 		target = bed + dep * u * u;
 	} else {
-		const real_t t = (best - hw) / hw;
+		const real_t t = (best - hw) / run;
 		target = Math::lerp(top, real_t(p_g), t * t * (3.0f - 2.0f * t));
 	}
 	return MIN(p_g, float(target));
@@ -3893,6 +4051,10 @@ float TerrainGenerator3D::_dune_sample(const LocalVector<float> &p_grid, real_t 
 // parallel; the result does not depend on the threads) with the wind blowing up its own beaches on average, turned by
 // dune_wind_angle, and blended across the aprons. The sea, lakes and river channels take the sand that lands on them.
 // The sand is added to the ground in _ground.
+namespace {
+constexpr float DUNE_SUMMER_DROP = 0.35f; // m, the summer water table under the mean (Kenfig, see _dune_tile)
+} // namespace
+
 struct TerrainGenerator3D::DuneJob {
 	const TerrainGenerator3D *gen;
 	Vector2 lo; // the grid's first node
@@ -3953,6 +4115,9 @@ void TerrainGenerator3D::_dune_tile(void *p_job, uint32_t p_tile) {
 	d.water.assign(m, 0);
 	d.supply.assign(m, 0.0f);
 	d.plant_ok.assign(m, 0.0f);
+	if (!gen->dune_water_table.is_empty()) {
+		d.water_table.assign(m, -1.0e9f);
+	}
 	const uint32_t s = uint32_t(gen->seed) * 0x9E3779B1u + 0x2545F491u;
 	LocalVector<float> to_face;
 	to_face.resize(nx * ny);
@@ -3964,6 +4129,13 @@ void TerrainGenerator3D::_dune_tile(void *p_job, uint32_t p_tile) {
 			const real_t px = job->lo.x + (x0 + x) * job->dc, pz = job->lo.y + (z0 + z) * job->dc;
 			const float g = gen->_ground(px, pz);
 			d.base[i] = Math::is_nan(g) ? gen->result_min : g;
+			if (!d.water_table.empty()) {
+				// The summer table, the year's lowest, sets how deep the wind digs: Kenfig's slack levels run from some
+				// 25 cm over the ground in winter to 45 cm under it in summer (Jones et al., Sect. 3.2), so the summer
+				// level lies 0.35 m under the mean.
+				const float wt = gen->_sample(gen->dune_water_table, px, pz);
+				d.water_table[i] = Math::is_nan(wt) ? -1.0e9f : wt - DUNE_SUMMER_DROP;
+			}
 			const int cx = CLAMP(int(Math::round((px - rp.x) / cs)), 0, nx - 1);
 			const int cz = CLAMP(int(Math::round((pz - rp.y) / cs)), 0, ny - 1);
 			if (gen->water_body[cz * nx + cx] != 0 || !(g > gen->sea_level + 0.2f) || (!gen->chan_buckets.is_empty() && gen->_apply_channels(px, pz, 1.0e6f) < 1.0e6f - 0.5f)) {
@@ -4022,6 +4194,9 @@ void TerrainGenerator3D::_dune_tile(void *p_job, uint32_t p_tile) {
 	c.water.resize(cm);
 	c.supply.resize(cm);
 	c.plant_ok.resize(cm);
+	if (!d.water_table.empty()) {
+		c.water_table.resize(cm);
+	}
 	for (int z = 0; z < c.h; z++) {
 		for (int x = 0; x < c.w; x++) {
 			const int j = (z + iz0) * d.w + x + ix0, k = z * c.w + x;
@@ -4030,6 +4205,9 @@ void TerrainGenerator3D::_dune_tile(void *p_job, uint32_t p_tile) {
 			c.water[k] = d.water[j];
 			c.supply[k] = d.supply[j];
 			c.plant_ok[k] = d.plant_ok[j];
+			if (!c.water_table.empty()) {
+				c.water_table[k] = d.water_table[j];
+			}
 		}
 	}
 	// The tile's sand and plants, from the world cache when this tile's inputs ran before (world_cache.h).
@@ -4059,11 +4237,102 @@ void TerrainGenerator3D::_dune_tile(void *p_job, uint32_t p_tile) {
 	}
 }
 
+// The ground water under the dune belt (docs/ideas/dunes.md "Dune slacks over a water table"): the steady recharge
+// mound of an unconfined aquifer, Dupuit-Forchheimer (Bear 1972): with phi = h^2 (h the water table over the sea, the
+// aquifer's base taken at sea level), laplacian(phi) = -2 R / K. The sea holds h = 0 and lakes their level; the belt's
+// inland edge and the grid's edges pass no water (a divide); the table cannot rise over the ground (it seeps out
+// there: the cap). Recharge R is the climate's water surplus (the monthly runoff of the water balance: dune sand sheds
+// none over its surface, so all of it soaks in) or river_runoff without a climate. K is measured dune sand (Jones,
+// Farr, Low and Etherington, Kenfig: 9.16 m/day, 3.36 to 21.18). Rivers crossing the belt are not drains here (left
+// out: no measured bed conductance).
+void TerrainGenerator3D::_dune_water_table(const double *p_to_face, double p_belt) {
+	dune_water_table.clear();
+	const int n = nx * ny;
+	constexpr double K = 9.16; // m/day
+	const double h2 = double(cell_size) * cell_size;
+	LocalVector<int32_t> cells;
+	LocalVector<double> phi, cap, src;
+	phi.resize(n);
+	cap.resize(n);
+	src.resize(n);
+	LocalVector<int8_t> kind; // 0 off (no flow), 1 solved, 2 fixed
+	kind.resize(n);
+	for (int i = 0; i < n; i++) {
+		phi[i] = 0.0;
+		cap[i] = 0.0;
+		src[i] = 0.0;
+		kind[i] = 0;
+		const int wb = water_body[i];
+		if (wb == 1) {
+			kind[i] = 2;
+		} else if (wb >= 2 && wb - 2 < int(lake_info.size())) {
+			const double lv = MAX(double(lake_info[wb - 2].level) - double(sea_level), 0.0);
+			phi[i] = lv * lv;
+			kind[i] = 2;
+		} else if (wb == 0 && p_to_face[i] <= p_belt) {
+			const int x = i % nx, z = i / nx;
+			const real_t px = result_rect.position.x + x * cell_size, pz = result_rect.position.y + z * cell_size;
+			double r = 0.0; // mm a year
+			if (runoff_n > 0) {
+				for (int m = 0; m < 12; m++) {
+					r += MAX(double(_runoff_sample(m, px, pz)), 0.0);
+				}
+			} else {
+				r = double(river_runoff);
+			}
+			// The cap: the final ground under the node (the coast's shaping and plains sit in it, not in heights).
+			const float gf = _ground(px, pz);
+			const double g = MAX(double(Math::is_nan(gf) ? heights[i] : MIN(heights[i], gf)) - double(sea_level), 0.0);
+			cap[i] = g * g;
+			src[i] = 2.0 * (r * 1.0e-3 / 365.25) / K * h2;
+			kind[i] = 1;
+			cells.push_back(i);
+		}
+	}
+	if (cells.is_empty()) {
+		return;
+	}
+	// Successive over-relaxation; the belt is a few hundred metres across, so it settles in some hundreds of sweeps.
+	constexpr double OMEGA = 1.85;
+	for (int it = 0; it < 20000; it++) {
+		double change = 0.0;
+		for (const int32_t i : cells) {
+			const int x = i % nx, z = i / nx;
+			const int nb[4] = { x > 0 ? i - 1 : -1, x < nx - 1 ? i + 1 : -1, z > 0 ? i - nx : -1, z < ny - 1 ? i + nx : -1 };
+			// A no-flow neighbour mirrors phi[i]: the stencil solved for phi[i] keeps only the open ones.
+			int open = 0;
+			double fixed = 0.0;
+			for (const int j : nb) {
+				if (j >= 0 && kind[j] != 0) {
+					open++;
+					fixed += phi[j];
+				}
+			}
+			if (open == 0) {
+				continue;
+			}
+			const double next = MIN(MAX((fixed + src[i]) / open, 0.0), cap[i]);
+			const double v = MIN(MAX(phi[i] + OMEGA * (next - phi[i]), 0.0), cap[i]);
+			change = MAX(change, Math::abs(v - phi[i]));
+			phi[i] = v;
+		}
+		if (change < 1.0e-6) {
+			break;
+		}
+	}
+	dune_water_table.resize(n);
+	for (int i = 0; i < n; i++) {
+		dune_water_table[i] = kind[i] == 0 ? NAN : float(double(sea_level) + Math::sqrt(phi[i])); // the sea and lakes: their level
+	}
+}
+
 void TerrainGenerator3D::_build_dunes() {
 	sand_interdune_dirty = true;
+	dune_cover_dirty = true;
 	dune_sand.clear();
 	dune_plants.clear();
 	dune_cover.clear();
+	dune_water_table.clear();
 	dune_nx = dune_nz = 0;
 	last_dune_msec = 0.0;
 	last_dune_volume = 0.0;
@@ -4105,6 +4374,9 @@ void TerrainGenerator3D::_build_dunes() {
 	}
 	if (bx1 < bx0) {
 		return;
+	}
+	if (dune_slacks) {
+		_dune_water_table(to_face.data(), belt);
 	}
 	// The grid: the belt's box, a cell beyond it on every side; coarser if it would pass sixteen million nodes.
 	const Vector2 lo = result_rect.position + Vector2(MAX(bx0 - 1, 0), MAX(bz0 - 1, 0)) * cell_size;
@@ -4191,12 +4463,15 @@ void TerrainGenerator3D::_build_dunes() {
 	dune_nz = h;
 	dune_origin = lo;
 	dune_grid_cell = dc;
-	// The geology's sand: loose sand at the surface where it lies 20 cm or more, less under the marram.
+	// The geology's sand: loose sand at the surface where it lies 20 cm or more, under the marram too. A dune's plants
+	// stand on sand: the ground between the tussocks of yellow and fixed dunes stays sand for a century or more (its
+	// humus reaches about 1% only after some 100 to 300 years: Salisbury 1925, J. Ecol. 13, 322; Olson 1958, Bot.
+	// Gaz. 119, 125), so the plants' own colour comes from the plants, not from a soil under them.
 	dune_cover.resize(n);
 	for (int i = 0; i < n; i++) {
 		const real_t px = result_rect.position.x + (i % nx) * cell_size, pz = result_rect.position.y + (i / nx) * cell_size;
 		const float sd = _dune_sample(dune_sand, px, pz);
-		dune_cover[i] = CLAMP(sd / 0.2f, 0.0f, 1.0f) * (1.0f - 0.5f * CLAMP(_dune_sample(dune_plants, px, pz), 0.0f, 1.0f));
+		dune_cover[i] = CLAMP(sd / 0.2f, 0.0f, 1.0f);
 	}
 	Ref<Image> geo = get_geology_image();
 	if (geology_texture.is_valid() && geo.is_valid() && geology_texture->get_width() == nx && geology_texture->get_height() == ny) {
@@ -5477,6 +5752,67 @@ void TerrainGenerator3D::_erode_tile_raw(int p_tx, int p_tz, LocalVector<float> 
 		memcpy(packed.data() + 2 * n, dep.data(), sizeof(float) * n);
 		WorldCache::store("erosion", name, reinterpret_cast<const uint8_t *>(packed.data()), sizeof(float) * packed.size());
 	}
+	// On an imported map the droplets add only what the map cannot hold (see _ground_detail): their cut less its
+	// average over a box one import band wide (twice, near Gaussian), so the measured relief keeps its own gullies.
+	// And no more of it than the relief's own spectrum carries on: topography is close to a fractal with profile power
+	// falling as wavenumber^-2 (Turcotte 1997, Fractals and Chaos in Geology and Geophysics, ch. 7), so each octave's
+	// amplitude is 1/sqrt(2) of the next coarser one's and all the octaves under the band together come to about the
+	// map's own amplitude in the octave just above it. The droplets on a 2 m grid cut rills metres deep into every
+	// wall of an imported range (2.5 m rms against the map's 0.9 m in the octave above): a comb of parallel ribs.
+	const real_t import_band = gen->_import_band();
+	if (import_band > 0.0) {
+		// Box radius one band (a box two bands wide, twice): it holds the band's own wavelength back, so what is left
+		// is the finer part.
+		const int rad = int(Math::round(import_band / gen->tile_cell));
+		if (rad >= 2) {
+			auto blur = [&](const std::vector<float> &p_src, int p_rad) {
+				std::vector<float> low = p_src, tmp(n);
+				for (int pass = 0; pass < 2; pass++) {
+					for (int z = 0; z < hp.ny; z++) {
+						for (int x = 0; x < hp.nx; x++) {
+							double s = 0.0;
+							int c = 0;
+							for (int k = MAX(x - p_rad, 0); k <= MIN(x + p_rad, hp.nx - 1); k++, c++) {
+								s += low[z * hp.nx + k];
+							}
+							tmp[z * hp.nx + x] = float(s / c);
+						}
+					}
+					for (int z = 0; z < hp.ny; z++) {
+						for (int x = 0; x < hp.nx; x++) {
+							double s = 0.0;
+							int c = 0;
+							for (int k = MAX(z - p_rad, 0); k <= MIN(z + p_rad, hp.ny - 1); k++, c++) {
+								s += tmp[k * hp.nx + x];
+							}
+							low[z * hp.nx + x] = float(s / c);
+						}
+					}
+				}
+				return low;
+			};
+			std::vector<float> d(n);
+			for (int i = 0; i < n; i++) {
+				d[i] = out[i] - in[i];
+			}
+			const std::vector<float> d_low = blur(d, rad);
+			const std::vector<float> in_1 = blur(in, rad / 2);
+			const std::vector<float> in_2 = blur(in, rad);
+			// Both energies over a neighbourhood a few bands across, so a quiet slope beside a rough one keeps its own.
+			std::vector<float> cut2(n), map2(n);
+			for (int i = 0; i < n; i++) {
+				d[i] -= d_low[i];
+				cut2[i] = d[i] * d[i];
+				map2[i] = (in_1[i] - in_2[i]) * (in_1[i] - in_2[i]);
+			}
+			cut2 = blur(cut2, 2 * rad);
+			map2 = blur(map2, 2 * rad);
+			for (int i = 0; i < n; i++) {
+				const double k = cut2[i] > 1e-12f ? MIN(1.0, Math::sqrt(double(map2[i]) / double(cut2[i]))) : 1.0;
+				out[i] = in[i] + float(k * d[i]);
+			}
+		}
+	}
 	LocalVector<float> &r = r_out;
 	r.resize(n * 4);
 	for (int i = 0; i < n; i++) {
@@ -5729,10 +6065,17 @@ float TerrainGenerator3D::_gully_cut(real_t p_x, real_t p_z) const {
 	if (gully_incision <= 0.0 || !_tile_on() || nx < 2) {
 		return 0.0f;
 	}
+	// The slope by central differences, one-sided at the map's edges (a read past the grid is NaN, and a NaN normal
+	// passed the channel test below: a high edge, as on an imported map, came back as NaN ground).
 	const real_t e = result_cell;
-	const real_t hx = _sample(heights, p_x + e, p_z) - _sample(heights, p_x - e, p_z);
-	const real_t hz = _sample(heights, p_x, p_z + e) - _sample(heights, p_x, p_z - e);
+	const real_t xl = MAX(p_x - e, result_rect.position.x), xh = MIN(p_x + e, result_rect.position.x + (nx - 1) * result_cell);
+	const real_t zl = MAX(p_z - e, result_rect.position.y), zh = MIN(p_z + e, result_rect.position.y + (ny - 1) * result_cell);
+	const real_t hx = (_sample(heights, xh, p_z) - _sample(heights, xl, p_z)) * 2.0f * e / MAX(xh - xl, real_t(1.0e-3));
+	const real_t hz = (_sample(heights, p_x, zh) - _sample(heights, p_x, zl)) * 2.0f * e / MAX(zh - zl, real_t(1.0e-3));
 	const real_t ny = 2.0f * e / Math::sqrt(hx * hx + hz * hz + 4.0f * e * e);
+	if (!(ny > 0.0f)) {
+		return 0.0f;
+	}
 	const real_t ch = _gully_channel(p_x, p_z, ny);
 	if (ch <= 0.0) {
 		return 0.0f;
@@ -5880,6 +6223,45 @@ TypedArray<Transform3D> TerrainGenerator3D::get_holes() const {
 
 real_t TerrainGenerator3D::get_height(const Vector3 &p_global_position) const {
 	return _ground(p_global_position.x, p_global_position.z);
+}
+
+// get_height() as scripts call it: asked before the ground exists (a script's _ready runs before generate_on_ready's
+// deferred run), it says so once per generator, so a NaN does not travel on unnoticed into a camera or a body's
+// transform. Engine nodes call get_height() itself and handle the NaN (a weather map reads the ground on entering
+// the tree).
+real_t TerrainGenerator3D::_get_height_bind(const Vector3 &p_global_position) const {
+	if (!has_result()) {
+		if (!warned_no_result) {
+			warned_no_result = true;
+			ERR_PRINT(vformat("TerrainGenerator3D \"%s\": get_height() called before the ground is generated; it returns NaN. Check has_result(), or wait for the \"generated\" signal.", get_name()));
+		}
+		return NAN;
+	}
+	warned_no_result = false;
+	return get_height(p_global_position);
+}
+
+// How far the summer water table lies under the final ground (m; under 0: standing water over it), NaN off the
+// dune belt or with dune_slacks off. Slacks are where it is small: the vegetation's slack stand and the damp sand.
+real_t TerrainGenerator3D::get_water_table_depth_at(const Vector3 &p_global_position) const {
+	if (dune_water_table.size() != uint32_t(nx * ny) || nx < 2 || ny < 2) {
+		return NAN;
+	}
+	const float wt = _sample(dune_water_table, p_global_position.x, p_global_position.z);
+	if (Math::is_nan(wt)) {
+		return NAN;
+	}
+	return _ground(p_global_position.x, p_global_position.z) - (wt - DUNE_SUMMER_DROP);
+}
+
+// The ground a river on it measures (PhysXRiver3D.base_height_source): the final ground at full resolution, so a
+// drawn river's step pools read as the steps they are. Through the physics shape (the grid's cells) a 2 m step was a
+// ramp over several metres, which the river ran down as a chute: grey stepped slabs, no falls.
+float TerrainGenerator3D::base_height_at(const Vector2 &p_xz) const {
+	if (!has_result()) {
+		return NAN;
+	}
+	return float(_ground(p_xz.x, p_xz.y));
 }
 
 real_t TerrainGenerator3D::get_base_height(const Vector3 &p_global_position) const {
@@ -7012,7 +7394,7 @@ Color TerrainGenerator3D::get_material_geology_at(const Vector3 &p_global_positi
 		return Math::is_nan(v) ? 0.0f : v;
 	};
 	// As get_geology_image(), sampled at the point.
-	const float sand = MAX(MAX(opt(beach), opt(dune_cover)), opt(sea_cover));
+	const float sand = MAX(MAX(MAX(opt(beach), opt(dune_cover)), opt(sea_cover)), get_dune_cover_at(x, z));
 	const float till = CLAMP(opt(till_cover) / 2.0f, 0.0f, 1.0f);
 	const float t = opt(talus);
 	// The soil depth is never negative: the cubic sample overshoots below 0 beside a deep fill, which read as sand.
@@ -7172,6 +7554,47 @@ void TerrainGenerator3D::_bake_tile_flow_texture() {
 	}
 }
 
+// The dunes' loose sand share at a point, at the dune grid's own spacing: full where it lies 20 cm or more (as
+// dune_cover); 0 off the dune grid.
+float TerrainGenerator3D::get_dune_cover_at(real_t p_x, real_t p_z) const {
+	if (dune_sand.is_empty()) {
+		return 0.0f;
+	}
+	return CLAMP(_dune_sample(dune_sand, p_x, p_z) / 0.2f, 0.0f, 1.0f);
+}
+
+// dune_cover on the dune grid for the materials (terrain_geology() takes the larger sand share of it and the
+// geology map), every node or every few where the grid is over 8192 a side (GPU texture limits).
+void TerrainGenerator3D::_bake_dune_cover_map() {
+	dune_cover_dirty = false;
+	if (dune_sand.is_empty() || dune_nx < 2 || dune_nz < 2) {
+		// A 1x1 blank, so the materials' global sampler always has a texture; the zero rect keeps it unread.
+		Vector<uint8_t> one;
+		one.push_back(0);
+		dune_cover_texture = ImageTexture::create_from_image(Image::create_from_data(1, 1, false, Image::FORMAT_L8, one));
+		dune_cover_rect = Vector4();
+		return;
+	}
+	const int step = MAX(int(Math::ceil(real_t(MAX(dune_nx, dune_nz)) / 8192.0)), 1);
+	const int w = (dune_nx - 1) / step + 1, h = (dune_nz - 1) / step + 1;
+	Vector<uint8_t> bytes;
+	bytes.resize(w * h);
+	uint8_t *o = bytes.ptrw();
+	for (int z = 0; z < h; z++) {
+		for (int x = 0; x < w; x++) {
+			const float d = dune_sand[(z * step) * dune_nx + x * step];
+			o[z * w + x] = uint8_t(Math::round(CLAMP(d / 0.2f, 0.0f, 1.0f) * 255.0f));
+		}
+	}
+	Ref<Image> img = Image::create_from_data(w, h, false, Image::FORMAT_L8, bytes);
+	if (dune_cover_texture.is_valid() && dune_cover_texture->get_width() == w && dune_cover_texture->get_height() == h) {
+		dune_cover_texture->update(img);
+	} else {
+		dune_cover_texture = ImageTexture::create_from_image(img);
+	}
+	dune_cover_rect = Vector4(dune_origin.x, dune_origin.y, (w - 1) * step * dune_grid_cell, (h - 1) * step * dune_grid_cell);
+}
+
 void TerrainGenerator3D::_publish_globals() {
 	if (!publish_shader_globals || geology_texture.is_null() || !is_inside_tree() || !nest_parent.is_empty()) {
 		return; // a nest's ground is read through its parent, whose maps the materials keep
@@ -7198,6 +7621,12 @@ void TerrainGenerator3D::_publish_globals() {
 	const Rect2 &r = result_rect;
 	set_global("terrain_geology_map", geology_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
 	set_rect("terrain_geology_rect", Vector4(r.position.x, r.position.y, (nx - 1) * result_cell, (ny - 1) * result_cell));
+	// The dunes' sand share on their own grid; a zero rect switches it off.
+	if (dune_cover_dirty) {
+		_bake_dune_cover_map();
+	}
+	set_global("terrain_dune_cover_map", dune_cover_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
+	set_rect("terrain_dune_cover_rect", dune_cover_rect);
 	// Loose sand depth on the dune fields (the materials' dune-scale tone); a zero rect switches it off.
 	if (sand_interdune_texture.is_valid()) {
 		set_global("terrain_sand_interdune_map", sand_interdune_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
@@ -8696,12 +9125,32 @@ String TerrainGenerator3D::get_geology_shader_code() {
 	c += "// Geology from TerrainGenerator3D (TerrainGenerator3D.get_geology_shader_code()).\n";
 	c += "// terrain_geology(p) = (soil depth m, or -1..0 on beach sand; rock exposure 0..1, talus 0..1 or -1..0 moraine till, log10 drainage area m2)\n";
 	c += "global uniform sampler2D terrain_geology_map;\n";
-	c += "global uniform vec4 terrain_geology_rect;\n\n";
+	c += "global uniform vec4 terrain_geology_rect;\n";
+	c += "global uniform sampler2D terrain_dune_cover_map;\n";
+	c += "global uniform vec4 terrain_dune_cover_rect; // zero: no dunes\n\n";
+	c += "// The dunes' loose sand share 0..1 on their own grid (full at 20 cm); 0 off the dunes.\n";
+	c += "float terrain_dune_cover(vec3 world_pos) {\n";
+	c += "	if (terrain_dune_cover_rect.z <= 0.0) {\n";
+	c += "		return 0.0;\n";
+	c += "	}\n";
+	c += "	vec2 dg = (world_pos.xz - terrain_dune_cover_rect.xy) / terrain_dune_cover_rect.zw;\n";
+	c += "	if (any(lessThan(dg, vec2(0.0))) || any(greaterThan(dg, vec2(1.0)))) {\n";
+	c += "		return 0.0;\n";
+	c += "	}\n";
+	c += "	vec2 ds = vec2(textureSize(terrain_dune_cover_map, 0));\n";
+	c += "	return textureLod(terrain_dune_cover_map, (dg * (ds - 1.0) + 0.5) / ds, 0.0).r;\n";
+	c += "}\n\n";
 	c += "vec4 terrain_geology(vec3 world_pos) {\n";
 	c += "	// Texel centres are the grid nodes at the rectangle's corners.\n";
 	c += "	vec2 size = vec2(textureSize(terrain_geology_map, 0));\n";
 	c += "	vec2 g = clamp((world_pos.xz - terrain_geology_rect.xy) / terrain_geology_rect.zw, 0.0, 1.0);\n";
-	c += "	return textureLod(terrain_geology_map, (g * (size - 1.0) + 0.5) / size, 0.0);\n";
+	c += "	vec4 r = textureLod(terrain_geology_map, (g * (size - 1.0) + 0.5) / size, 0.0);\n";
+	c += "	// The dunes' sand on their own finer grid, so a hummock's top is sand and not the soil round it.\n";
+	c += "	float d = terrain_dune_cover(world_pos);\n";
+	c += "	if (d > 0.0) {\n";
+	c += "		r.x = -max(max(-r.x, 0.0), d);\n";
+	c += "	}\n";
+	c += "	return r;\n";
 	c += "}\n";
 	// Rills and gullies from the tile erosion's droplet flow (docs/ideas/terrain-material.md, "Rills and gullies").
 	c += R"(
@@ -9045,6 +9494,269 @@ void TerrainGenerator3D::_cut_tails() {
 	}
 }
 
+// Every river the water draws (water_river_min_area and up) runs in a channel of its own, as the meandered reaches
+// do: on the grid it is only a valley line a cell or more across, and its water lay on the ground's detail, rising
+// over each bump. The channel takes the width the water reaches in its highest month (a bankfull channel carries
+// the floods: it is at least as wide as any monthly mean) and a bankfull depth from the single-thread gravel-bed
+// relations of Parker et al. 2007 (JGR 112, F04005, eqs. 10a-b): width over depth is 4.63 / 0.382 = 12.1 times
+// Q^0.067 in the discharge made dimensionless by the bed's median grain, which the generator does not know (that
+// factor is left out: about 1.5 to 2.5 over their data, so these channels are on the deep side). Their reaches are 5 m
+// wide and up; a brook keeps the same ratio, centimetres deep. Parabolic across, banks easing back over a half width (_channel_target). The bed
+// never rises downstream: the closest such profile to the ground less the depth, falling at least RIVER_MIN_SLOPE a
+// metre, and the mean-flow surface (0.6 of the depth over the bed, as on the meandered reaches)
+// never rises either; in the last reach to the sea or a lake it stands no lower than that water.
+static constexpr real_t RIVER_MIN_SLOPE = 1.0e-4;
+void TerrainGenerator3D::_cut_river_channels() {
+	const int n = nx * ny;
+	river_stage.clear();
+	river_cut_half.clear();
+	river_snap.clear();
+	if (n <= 0 || river_receivers.size() != uint32_t(n) || water_body.size() != uint32_t(n)) {
+		return;
+	}
+	const Array rv = _rivers(water_river_min_area, true, false);
+	if (rv.is_empty()) {
+		return;
+	}
+	river_stage.resize(n);
+	river_cut_half.resize(n);
+	river_snap.resize(n);
+	for (int i = 0; i < n; i++) {
+		river_stage[i] = Math::NaN;
+		river_cut_half[i] = 0.0f;
+		river_snap[i] = Vector2();
+	}
+	auto on_braid = [&](const Vector2 &p) {
+		if (chan_buckets.is_empty()) {
+			return false;
+		}
+		const int bx = int(Math::floor((p.x - result_rect.position.x) / CHANNEL_BUCKET));
+		const int bz = int(Math::floor((p.y - result_rect.position.y) / CHANNEL_BUCKET));
+		if (bx < 0 || bz < 0 || bx >= chan_bx || bz >= chan_bz) {
+			return false;
+		}
+		for (int ci : chan_buckets[bz * chan_bx + bx]) {
+			const Channel &ch = channels[ci];
+			if (ch.braid.is_empty()) {
+				continue;
+			}
+			for (uint32_t k = 1; k < ch.points.size(); k++) {
+				const Vector2 a = ch.points[k - 1], ab = ch.points[k] - a;
+				const real_t t = CLAMP((p - a).dot(ab) / MAX(ab.length_squared(), real_t(1e-6)), real_t(0.0), real_t(1.0));
+				if (p.distance_to(a + ab * t) < ch.braid_half) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+	LocalVector<Channel> cut;
+	for (int r = 0; r < rv.size(); r++) {
+		const Dictionary d = rv[r];
+		const PackedVector3Array pts = d["points"];
+		const PackedInt32Array cells = d["cells"];
+		const int m = MIN(pts.size(), cells.size());
+		if (m < 2) {
+			continue;
+		}
+		const int32_t end_body = water_body[cells[m - 1]];
+		const real_t end_level = end_body == 1 ? real_t(result_min) : (end_body >= 2 ? real_t(lake_info[end_body - 2].level) : -1e30f);
+		// Runs of cells the river crosses on dry ground, off the meandered and braided reaches.
+		int k = 0;
+		bool head = int(d["from_lake"]) < 0; // a river rising on land: its channel deepens from nothing over two widths
+		while (k < m) {
+			auto free_cell = [&](int q) {
+				const int c = cells[q];
+				return water_body[c] == 0 && (channel_of_cell.size() != uint32_t(n) || channel_of_cell[c] < 0) && !on_braid(Vector2(pts[q].x, pts[q].z));
+			};
+			if (!free_cell(k)) {
+				k++;
+				head = false;
+				continue;
+			}
+			int e = k;
+			while (e + 1 < m && free_cell(e + 1)) {
+				e++;
+			}
+			// One cell more into the water at the mouth, so the channel opens into it.
+			const int last = (e + 1 < m && water_body[cells[e + 1]] != 0) ? e + 1 : e;
+			if (last - k + 1 >= 2) {
+				LocalVector<Vector2> p2;
+				LocalVector<real_t> wv, sv;
+				real_t s = 0.0;
+				for (int q = k; q <= last; q++) {
+					const Vector2 p(pts[q].x, pts[q].z);
+					if (!p2.is_empty()) {
+						s += p.distance_to(p2[p2.size() - 1]);
+					}
+					real_t wmax = 0.0;
+					for (int mo = 0; mo < 12; mo++) {
+						wmax = MAX(wmax, river_width_coefficient * Math::sqrt(MAX(_flow(cells[q], mo), 0.0f)));
+					}
+					p2.push_back(p);
+					wv.push_back(MAX(wmax, real_t(result_cell * 0.05f)));
+					sv.push_back(s);
+				}
+				const int cm = int(p2.size());
+				// The course onto the eroded ground's low line. The rivers were routed on the coarse grid before the
+				// droplet tiles, which then cut gullies beside that line and dropped their load along it (on a steep
+				// reach metres of it: the course ran along a ridge of their deposits). Each point moves across its
+				// course to the lowest ground within a half width and 8 m (at most 24 m), the moves chosen together
+				// (least height plus half a metre per metre of change between points, by dynamic programming) so the
+				// course does not jump from one gully to the other; the run's ends stay where its neighbours meet it.
+				{
+					real_t wmax_run = 0.0;
+					for (int q = 0; q < cm; q++) {
+						wmax_run = MAX(wmax_run, wv[q]);
+					}
+					const int R = int(MIN(Math::round(0.5f * wmax_run + 8.0f), 24.0f));
+					const int S = 2 * R + 1;
+					LocalVector<Vector2> perp;
+					perp.resize(cm);
+					for (int q = 0; q < cm; q++) {
+						const Vector2 t = p2[MIN(q + 1, cm - 1)] - p2[MAX(q - 1, 0)];
+						perp[q] = t.length() > 1e-4f ? Vector2(-t.y, t.x).normalized() : Vector2();
+					}
+					LocalVector<float> cost, acc;
+					LocalVector<int> from;
+					cost.resize(cm * S);
+					acc.resize(cm * S);
+					from.resize(cm * S);
+					for (int q = 0; q < cm; q++) {
+						for (int si = 0; si < S; si++) {
+							const int o = si - R;
+							const bool pinned = (q == 0 || q == cm - 1) && o != 0;
+							const Vector2 at = p2[q] + perp[q] * real_t(o);
+							const float g = _ground(at.x, at.y);
+							cost[q * S + si] = pinned || !Math::is_finite(g) ? 1e9f : g + 0.05f * float(Math::abs(o));
+						}
+					}
+					for (int si = 0; si < S; si++) {
+						acc[si] = cost[si];
+						from[si] = si;
+					}
+					for (int q = 1; q < cm; q++) {
+						for (int si = 0; si < S; si++) {
+							float best = 1e30f;
+							int bi = si;
+							for (int sj = 0; sj < S; sj++) {
+								const float c = acc[(q - 1) * S + sj] + 0.5f * float(Math::abs(si - sj));
+								if (c < best) {
+									best = c;
+									bi = sj;
+								}
+							}
+							acc[q * S + si] = best + cost[q * S + si];
+							from[q * S + si] = bi;
+						}
+					}
+					int si = R; // the last point stays (pinned)
+					LocalVector<int> pick;
+					pick.resize(cm);
+					for (int q = cm - 1; q >= 0; q--) {
+						pick[q] = si;
+						si = from[q * S + si];
+					}
+					for (int q = 0; q < cm; q++) {
+						const Vector2 mv = perp[q] * real_t(pick[q] - R);
+						p2[q] += mv;
+						const int c = cells[k + q];
+						if (water_body[c] == 0) {
+							river_snap[c] = mv;
+						}
+					}
+				}
+				LocalVector<real_t> bed, dep;
+				bed.resize(cm);
+				dep.resize(cm);
+				// The bed: the closest never-rising profile to the ground less the depth (pool adjacent violators, the
+				// braidplains' stage rule): a bump on the floor is cut through by half its height and the pit behind it
+				// half filled, a pool behind a sill, rather than the whole bump trenched down to the bed above it (a
+				// canal metres deep between steep walls).
+				LocalVector<real_t> val, wt;
+				LocalVector<int> len;
+				for (int q = 0; q < cm; q++) {
+					real_t dq = wv[q] / 12.1f;
+					if (head) {
+						const real_t t = CLAMP(sv[q] / (2.0f * wv[q]), real_t(0.0), real_t(1.0));
+						dq *= t * t * (3.0f - 2.0f * t);
+					}
+					dep[q] = dq;
+					const real_t gq = _ground(p2[q].x, p2[q].y);
+					const real_t tq = Math::is_finite(gq) ? gq - dq : (val.is_empty() ? real_t(result_min) : val[val.size() - 1]);
+					val.push_back(tq);
+					wt.push_back(1.0);
+					len.push_back(1);
+					while (val.size() > 1 && val[val.size() - 1] > val[val.size() - 2]) {
+						const uint32_t u = val.size() - 2, v = val.size() - 1;
+						val[u] = (val[u] * wt[u] + val[v] * wt[v]) / (wt[u] + wt[v]);
+						wt[u] += wt[v];
+						len[u] += len[v];
+						val.resize(v);
+						wt.resize(v);
+						len.resize(v);
+					}
+				}
+				for (uint32_t blk = 0, q = 0; blk < val.size(); blk++) {
+					for (int t = 0; t < len[blk]; t++) {
+						bed[q++] = val[blk];
+					}
+				}
+				// Falling at least RIVER_MIN_SLOPE, and the mean-flow surface (0.6 of the depth over the bed) never rising.
+				real_t stage_up = 1e30f;
+				for (int q = 0; q < cm; q++) {
+					if (q > 0) {
+						bed[q] = MIN(bed[q], bed[q - 1] - RIVER_MIN_SLOPE * (sv[q] - sv[q - 1]));
+					}
+					stage_up = MIN(bed[q] + 0.6f * dep[q], stage_up - (q > 0 ? RIVER_MIN_SLOPE * (sv[q] - sv[q - 1]) : real_t(0.0)));
+					real_t st = stage_up;
+					if (end_level > -1e29f) {
+						st = MAX(st, end_level);
+					}
+					const int c = cells[k + q];
+					if (water_body[c] == 0) {
+						float &rs = river_stage[c];
+						rs = Math::is_nan(rs) ? float(st) : MIN(rs, float(st));
+						river_cut_half[c] = MAX(river_cut_half[c], float(0.5f * wv[q]));
+					}
+				}
+				// Where the bed runs under the ground's bankfull top (through a bump), the banks lie back at no more than
+				// gravel's angle of repose, 35 degrees (loose bank material stands at its repose; the ease's steepest
+				// point is 1.5 times its mean): a slot cut a metre wide and metres deep read as a black canal.
+				LocalVector<real_t> bankv;
+				bankv.resize(cm);
+				const real_t repose = real_t(1.5 / TerrainDMath::tan(Math::deg_to_rad(35.0)));
+				for (int q = 0; q < cm; q++) {
+					const real_t gq = _ground(p2[q].x, p2[q].y);
+					bankv[q] = Math::is_finite(gq) ? MAX(gq - (bed[q] + dep[q]), real_t(0.0)) * repose : real_t(0.0);
+				}
+				// In pieces of 48 points (overlapping by one): each ground read near a channel walks all its points.
+				for (int a = 0; a < cm - 1; a += 47) {
+					const int b = MIN(a + 47, cm - 1);
+					Channel ch;
+					ch.half_width = 0.0;
+					for (int q = a; q <= b; q++) {
+						ch.points.push_back(p2[q]);
+						ch.bed.push_back(bed[q]);
+						ch.dep.push_back(dep[q]);
+						ch.bank.push_back(bankv[q]);
+						ch.bank_max = MAX(ch.bank_max, bankv[q]);
+						ch.half_width = MAX(ch.half_width, 0.5f * wv[q]);
+					}
+					ch.depth = dep[b];
+					cut.push_back(std::move(ch));
+				}
+			}
+			head = false;
+			k = e + 1;
+		}
+	}
+	for (Channel &ch : cut) {
+		channels.push_back(std::move(ch));
+	}
+	_bucket_channels();
+}
+
 // The braidplains outwash_age made, for the water (a sheet over the plain at its stage: threads are wherever the bed
 // dips below it, Peytavie et al. 2019) and for placement (no plants on the active gravel).
 Array TerrainGenerator3D::get_braidplains() const {
@@ -9130,6 +9842,29 @@ void TerrainGenerator3D::_build_sea_mask(LocalVector<uint8_t> &r_sea) const {
 	// Coast guides: sea inside a closed line (outside with invert) or left of an open one.
 	LocalVector<TerrainGuide3D *> guides;
 	_guides(guides);
+	// A drawn open coastline replaces the edges' own: its land side stays land out to the edge coast's reach
+	// (coast_distance + coast_roughness, how far that line can wander in), so a headland drawn out to sea is not
+	// flooded by the edge's sea. The sea sides of every guide are added after, so a closed bay drawn inside it stays.
+	if (ocean_edges != 0) {
+		const real_t reach = coast_distance + coast_roughness + cell_size;
+		for (TerrainGuide3D *g : guides) {
+			if (!g->is_enabled() || g->get_mode() != TerrainGuide3D::MODE_COAST || g->get_curve().is_null() || g->get_curve()->is_closed()) {
+				continue;
+			}
+			const PackedVector3Array pts = g->get_global_points();
+			if (pts.size() < 2 || Vector2(pts[0].x, pts[0].z).distance_to(Vector2(pts[pts.size() - 1].x, pts[pts.size() - 1].z)) < 1.0) {
+				continue;
+			}
+			for (int z = 0; z < ny; z++) {
+				for (int x = 0; x < nx; x++) {
+					const Vector2 q(rect.position.x + x * cell_size, rect.position.y + z * cell_size);
+					if (r_sea[z * nx + x] && g->distance_to(q) < reach && !g->is_sea_at(q)) {
+						r_sea[z * nx + x] = 0;
+					}
+				}
+			}
+		}
+	}
 	for (TerrainGuide3D *g : guides) {
 		if (!g->is_enabled() || g->get_mode() != TerrainGuide3D::MODE_COAST) {
 			continue;
@@ -9188,7 +9923,9 @@ static constexpr double PLUNGE_DEPTH = 25.0; // m below the sea the face runs be
 
 void TerrainGenerator3D::_shape_coast(const LocalVector<uint8_t> &p_sea) {
 	const int n = nx * ny;
+	crest_baked.store(false, std::memory_order_release);
 	crest_weight.clear();
+	crest_rock.clear();
 	std::vector<uint8_t> land(n);
 	for (int i = 0; i < n; i++) {
 		land[i] = p_sea[i] ? 0 : 1;
@@ -9229,6 +9966,30 @@ void TerrainGenerator3D::_shape_coast(const LocalVector<uint8_t> &p_sea) {
 			w = Math::lerp(w, double(g->get_beach_width()), tb * tb * (3.0 - 2.0 * tb));
 		}
 		return w;
+	};
+	// Coastal plains: a guide's plain_width of low land inland of its beach at plain_height over the sea, rising 2 m a
+	// km, so a foredune has a backshore to build on instead of banking against the hills. Measured strandplains (beach
+	// ridge plains) lie 0.5 to 3.5 m above mean sea level, their ridges up to 5 m (Nooren et al. 2017, Earth Surf.
+	// Dynam. 5, 529, the Usumacinta-Grijalva plain); a foredune needs a dry backshore above storm swash behind the beach
+	// (Hesp 2002). x: width, y: height, blended over the guide's band as the beach width.
+	auto plain_at = [&](double px, double pz) {
+		Vector2 r;
+		for (const TerrainGuide3D *g : beach_guides) {
+			if (g->get_plain_width() <= 0.0) {
+				continue;
+			}
+			const bool coast_g = g->get_mode() == TerrainGuide3D::MODE_COAST;
+			const double reach = coast_g ? 2.0 * MAX(double(g->get_beach_width()), 0.0) + 2.0 * double(g->get_plain_width()) + 120.0 + cell_size : double(g->get_width());
+			const double d = g->distance_to(Vector2(px, pz));
+			if (d >= reach) {
+				continue;
+			}
+			const double tb = CLAMP((reach - d) / (0.25 * reach), 0.0, 1.0);
+			const double k = tb * tb * (3.0 - 2.0 * tb);
+			r.x = Math::lerp(r.x, real_t(g->get_plain_width()), real_t(k));
+			r.y = r.y > 0.0f ? Math::lerp(r.y, real_t(g->get_plain_height()), real_t(k)) : real_t(g->get_plain_height());
+		}
+		return r;
 	};
 	// Plunging cliffs (Sunamura 1992, Geomorphology of Rocky Coasts; Trenhaile 1987): where steep rock meets deep
 	// water the waves reflect off the face instead of breaking, cut no platform, and the cliff runs on below the sea
@@ -9323,7 +10084,7 @@ void TerrainGenerator3D::_shape_coast(const LocalVector<uint8_t> &p_sea) {
 			const double x = to_land[i] < 1e29 ? MAX(to_land[i] - half, 0.25 * cell_size) : 1e9;
 			double depth = seabed_profile * TerrainDMath::pow(x, 2.0 / 3.0) + shelf_slope * MAX(x - surf, 0.0);
 			depth *= 1.0 + 0.2 * TerrainErosionFilter::fbm(s, px, pz, 400.0, 3);
-			const double pl = plunge[i] > 0.0f ? double(plunge[i]) * (1.0 - CLAMP(beach_w(px, pz) * (1.0 - Math::smoothstep(0.0, 0.5, double(plunge[i]))) / 10.0, 0.0, 1.0)) : 0.0;
+			const double pl = plunge[i] > 0.0f && plain_at(px, pz).x <= 0.0f ? double(plunge[i]) * (1.0 - CLAMP(beach_w(px, pz) * (1.0 - Math::smoothstep(0.0, 0.5, double(plunge[i]))) / 10.0, 0.0, 1.0)) : 0.0;
 			if (pl > 0.0 && x < PLUNGE_SEA) {
 				// The face goes on below the water to PLUNGE_DEPTH, then the floor eases into the profile by PLUNGE_SEA.
 				const double face = MIN(double(plunge_slope[i]) * x, PLUNGE_DEPTH);
@@ -9337,12 +10098,33 @@ void TerrainGenerator3D::_shape_coast(const LocalVector<uint8_t> &p_sea) {
 			// beach rising at beach_slope over beach_width, then 2 m per km inland, so it stays dry above the swash.
 			const double floor_h = water + 0.15 + beach_slope * MIN(x, double(beach_width)) + 0.002 * MAX(x - double(beach_width), 0.0);
 			heights[i] = float(MAX(double(heights[i]), floor_h));
+			const Vector2 plain = plain_at(px, pz);
+			if (plain.x > 0.0f) {
+				// The plain: from the beach face's top at the guide's beach width out to plain_width, then the land it cut
+				// back into, an old sea cliff degraded to a bluff: no steeper than 35 degrees (abandoned cliffs relax to
+				// their debris' angle of repose; the blend's steepest point is 1.5 times its mean), and over at least a
+				// third of the plain's width.
+				const double bw = MAX(beach_w(px, pz), 0.0);
+				const double edge = bw + double(plain.x);
+				const double rel = MAX(double(heights[i]) - water - double(plain.y), 0.0);
+				const double back = MAX(MAX(double(plain.x) / 3.0, 60.0), 1.5 * rel / TerrainDMath::tan(Math::deg_to_rad(35.0)));
+				if (x < edge + back) {
+					const double top = water + MAX(double(plain.y), beach_slope * bw + 0.15);
+					const double rise = Math::smoothstep(0.0, MAX(bw, 1.0), x); // the berm to the plain over the beach
+					const double ph = Math::lerp(water + MAX(beach_slope * x, 0.15), top, rise) + 0.002 * MAX(x - bw, 0.0);
+					const double t = CLAMP((x - edge) / back, 0.0, 1.0);
+					const double blend = t * t * (3.0 - 2.0 * t);
+					heights[i] = float(MIN(double(heights[i]), Math::lerp(ph, double(heights[i]), blend)));
+				}
+			}
 			// Beaches along some stretches of the coast and none along others (cliffs), from low noise: a beach
 			// face of beach_slope up to w from the waterline, then a backshore blending into the land over 60 m.
 			// A plunging stretch has no beach: the waves reflect off the face and carry the sand away.
-			const double w = beach_w(px, pz) * (1.0 - Math::smoothstep(0.0, 0.5, double(plunge[i])));
+			// A coastal plain is no cliff: no plunge there.
+			const double pk = plain.x > 0.0f ? 0.0 : double(plunge[i]);
+			const double w = beach_w(px, pz) * (1.0 - Math::smoothstep(0.0, 0.5, pk));
 			// Plunging cliffs: the cliff's slope carried down to the water (no strip at the swash line).
-			const double pl = double(plunge[i]) * (1.0 - CLAMP(w / 10.0, 0.0, 1.0));
+			const double pl = pk * (1.0 - CLAMP(w / 10.0, 0.0, 1.0));
 			if (pl > 0.0 && x < PLUNGE_LAND) {
 				heights[i] = float(MAX(double(heights[i]), water + 0.15 + pl * double(plunge_slope[i]) * x));
 			}
@@ -9487,6 +10269,10 @@ double TerrainGenerator3D::_marker_face_slope(const Node3D *p_marker) {
 // hard rock (at least 4 m, rock at the lip at least half hard) is kept here, and _ground holds the lip's height to the
 // middle of the drop and the foot's after it, the step taking LIP_FACE metres.
 void TerrainGenerator3D::_bake_lips(bool p_same_rivers) {
+	// The near sky and sun windows read the ground (lips, pools and gorges included) on worker threads: a read of a
+	// bucket while the lists were cleared indexed an empty gorge list (issue #433).
+	_wait_ground_readers();
+	lip_bx = lip_bz = 0;
 	lips.clear();
 	pools.clear();
 	gorges.clear();
@@ -9689,7 +10475,7 @@ float TerrainGenerator3D::_apply_lips(real_t p_x, real_t p_z, float p_g) const {
 	int last_gorge = -1;
 	for (int i : bucket) {
 		const int gi = i - int(lips.size() + pools.size());
-		if (gi < 0 || gi == last_gorge) {
+		if (gi < 0 || gi >= int(gorges.size()) || gi == last_gorge) {
 			continue;
 		}
 		last_gorge = gi;
@@ -9962,7 +10748,9 @@ Array TerrainGenerator3D::get_inflow_cells() const {
 
 void TerrainGenerator3D::_make_lakes(const LocalVector<uint8_t> &p_sea) {
 	const int n = nx * ny;
+	crest_baked.store(false, std::memory_order_release);
 	crest_weight.clear();
+	crest_rock.clear();
 	lake_info.clear();
 	water_body.resize(n);
 	water_depth.clear();
@@ -10481,7 +11269,7 @@ Ref<Image> TerrainGenerator3D::get_water_image() const {
 // The water sheet's material when PhysX is not built in (no PhysXWaterSurface3D): still, clear water, as
 // PhysXParticleFluid3D's liquid. A volume (not thin-walled), so the surface refracts into the water under it and
 // the path tracer carries the ray through; its attenuation is PhysXWaterSurface3D's medium (absorption
-// 0.45, 0.09, 0.05 per metre: exp(-sigma) over the 1 m distance), so a lake shades the same either way.
+// 0.202, 0.058, 0.026 per metre, measured open sea: exp(-sigma) over the 1 m distance), so a lake shades the same either way.
 static Ref<StandardMaterial3D> make_still_water_material() {
 	Ref<StandardMaterial3D> m;
 	m.instantiate();
@@ -10492,7 +11280,7 @@ static Ref<StandardMaterial3D> make_still_water_material() {
 	m->set_transmission(1.0f);
 	m->set_transmission_thin_walled(false);
 	m->set_transmission_ior(1.333f);
-	m->set_transmission_attenuation_color(Color(0.64f, 0.91f, 0.95f));
+	m->set_transmission_attenuation_color(Color(0.817f, 0.944f, 0.974f));
 	m->set_transmission_attenuation_distance(1.0f);
 	return m;
 }
@@ -10558,6 +11346,8 @@ Array TerrainGenerator3D::build_water(Node *p_parent) {
 			sea->set("open_sea_beyond", true);
 			sea->set("wave_cascades", 3);
 			sea->set("follow_weather", true);
+			// The astronomical tide at the weather's clock (PhysXWaterSurface3D tide_*, a tide gauge's harmonic constants).
+			sea->set("tide_enabled", true);
 		}
 		attach(sea);
 		if (physx && is_inside_tree() && sea->is_inside_tree()) {
@@ -10778,11 +11568,36 @@ Array TerrainGenerator3D::_rivers(real_t p_min_area, bool p_cells, bool p_karst)
 		points.resize(sm);
 		widths.resize(sm);
 		areas.resize(sm);
+		real_t last_y = Math::NaN; // a NaN point (ground read past the map) breaks every curve sampler: the last good height
+		bool staged = false; // the point before was on a cut channel's surface
 		for (int k = 0; k < sm; k++) {
 			const real_t a = river_area[scell[k]];
 			Vector3 p = spts[k];
+			bool staged_now = false;
 			if (!son[k]) {
+				if (river_snap.size() == uint32_t(n) && river_stage.size() == uint32_t(n) && !Math::is_nan(river_stage[scell[k]])) {
+					p.x += river_snap[scell[k]].x; // on the channel's course (_cut_river_channels)
+					p.z += river_snap[scell[k]].y;
+				}
 				p.y = _ground(p.x, p.z);
+				// On a cut channel: its mean-flow surface (not where a touch-up moved the ground since), held under the
+				// banks: the droplet tiles, run after the cut, may have worn the ground beside it lower (a beach at the
+				// mouth); the run below keeps it from rising again.
+				if (river_stage.size() == uint32_t(n) && river_cut_half.size() == uint32_t(n)) {
+					const int c = scell[k];
+					const float st = river_stage[c];
+					if (!Math::is_nan(st) && (touch_mask.size() != uint32_t(n) || touch_mask[c] <= 0.0f)) {
+						const Vector3 a = spts[MAX(k - 1, 0)], b = spts[MIN(k + 1, sm - 1)];
+						Vector2 side(-(b.z - a.z), b.x - a.x);
+						side = side.length() > 1e-4f ? side.normalized() * (2.0f * river_cut_half[c]) : Vector2();
+						const float bank = MIN(_ground(p.x + side.x, p.z + side.y), _ground(p.x - side.x, p.z - side.y));
+						p.y = Math::is_finite(bank) ? MIN(st, bank - 0.05f) : st;
+						if (Math::is_finite(last_y) && staged) {
+							p.y = MIN(p.y, last_y);
+						}
+						staged_now = true;
+					}
+				}
 			}
 			// At a mouth in the sea or a lake, on the water rather than its bed. The last point sits on the water even
 			// where the shore's erosion detail (full strength in the shallowest margin) lifts the ground above it.
@@ -10791,6 +11606,12 @@ Array TerrainGenerator3D::_rivers(real_t p_min_area, bool p_cells, bool p_karst)
 				const real_t level = b == 1 ? real_t(result_min) : lake_info[b - 2].level;
 				p.y = k == sm - 1 ? level : MAX(p.y, level);
 			}
+			if (!Math::is_finite(p.y)) {
+				const real_t g = _sample(heights, p.x, p.z);
+				p.y = Math::is_finite(g) ? g : (Math::is_finite(last_y) ? last_y : real_t(result_min));
+			}
+			last_y = p.y;
+			staged = staged_now;
 			points.set(k, p);
 			areas.set(k, a);
 			widths.set(k, river_width_coefficient * Math::sqrt(_flow(scell[k], river_month)));
@@ -11594,10 +12415,26 @@ Array TerrainGenerator3D::build_river_paths(Node *p_parent, real_t p_min_area) {
 			path->set_meta("discharge", dr.discharge);
 		}
 		p_parent->add_child(path, true);
+		if (physx && is_inside_tree() && path->is_inside_tree()) {
+			// Its bed from this ground at full resolution, not the physics shape's cells (base_height_at).
+			path->set("base_height_source", path->get_path_to(this));
+		}
 		if (Engine::get_singleton()->is_editor_hint()) {
 			path->set_owner(p_parent->get_owner() ? p_parent->get_owner() : p_parent);
 		}
 		nodes.push_back(path);
+	}
+	// Every river measures its bed from this ground (base_height_at), not only the drawn ones: the generated rivers
+	// (and their braid reaches) cast rays instead, which found nothing where the heightfield's collision was not
+	// built yet (away from the camera, or before the first drawn frame), so after 30 physics ticks they fell back
+	// to their given depths and ran over the ground instead of in their cut channels.
+	if (physx && is_inside_tree()) {
+		for (int i = 0; i < nodes.size(); i++) {
+			Node *n = Object::cast_to<Node>(nodes[i]);
+			if (n && n->is_inside_tree() && NodePath(n->get("base_height_source")).is_empty()) {
+				n->set("base_height_source", n->get_path_to(this));
+			}
+		}
 	}
 	return nodes;
 }
@@ -11899,9 +12736,20 @@ void TerrainGenerator3D::_drawn_river_nodes(LocalVector<TerrainRiver3D *> &r_out
 // the water routes along it.
 void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 	drawn_rivers.clear();
+	drawn_lift.clear();
 	LocalVector<TerrainRiver3D *> nodes;
 	_drawn_river_nodes(nodes);
 	const int n = nx * ny;
+	LocalVector<float> pre;
+	if (!nodes.is_empty()) {
+		pre = heights;
+	}
+	if (!nodes.is_empty()) {
+		// The ground the rivers meet: the generated channels on this touch-up's grid, no drawn river yet (the last
+		// touch-up's are dropped), so a course point reads the full-resolution ground with them (_ground).
+		channels = channels_generated;
+		_bucket_channels();
+	}
 	for (TerrainRiver3D *rv : nodes) {
 		const real_t width = rv->get_width();
 		const real_t ds = CLAMP(width * 0.5f, real_t(0.5), MAX(real_t(result_cell * 0.5f), real_t(0.5)));
@@ -11909,7 +12757,11 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 		LocalVector<Vector2> pts;
 		LocalVector<real_t> g, s;
 		for (int k = 0; k < course.size(); k++) {
-			const real_t h = _sample(heights, course[k].x, course[k].y);
+			// The lower of the grid and the ground at full resolution: a generated river's channel or the detail can
+			// lie below the grid, and a bed held above it left a pit under the river closed by a sill downstream.
+			const real_t hg = _sample(heights, course[k].x, course[k].y);
+			const real_t hf = _ground(course[k].x, course[k].y);
+			const real_t h = Math::is_nan(hf) ? hg : MIN(hg, hf);
 			if (Math::is_nan(h)) {
 				continue; // off the generated ground
 			}
@@ -11933,6 +12785,9 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 			breach[k] = k == 0 ? floor_k : MIN(breach[k - 1] - rv->get_min_slope() * (s[k] - s[k - 1]), floor_k);
 		}
 		bed = breach;
+		LocalVector<uint8_t> falls;
+		falls.resize(m);
+		memset(falls.ptr(), 0, m);
 		const real_t fall = rv->get_fall_height();
 		const real_t min_slope = rv->get_min_slope();
 		const real_t pool_len = 1.5f * width;
@@ -11952,6 +12807,9 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 						bed[k] = breach[last] + min_slope * (s[last] - s[k]);
 					}
 					const real_t drop = k0 > 0 ? bed[k0 - 1] - bed[k0] : real_t(0.0);
+					if (drop > 0.0f) {
+						falls[k0] = 1; // the segment into the run's head is the fall
+					}
 					for (int k = k0; k <= last && drop > 0.0f; k++) {
 						const real_t u = (s[k] - s[k0]) / pool_len;
 						if (u >= 1.0f) {
@@ -11967,6 +12825,7 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 		ch.points = pts;
 		ch.bed = bed;
 		ch.dep = dep;
+		ch.fall = falls;
 		ch.half_width = width * 0.5f;
 		// The grid: lowered where the channel's cut reaches a node, and the course's own nodes to the bed.
 		Rect2 box(pts[0], Vector2());
@@ -12014,6 +12873,15 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 		}
 		DrawnRiver d;
 		for (int k = 0; k < m; k++) {
+			if (k > 0 && falls[k]) {
+				// The fall's lip, as the ground has it (_channel_target): the bed holds the upper height to here.
+				const real_t len = pts[k].distance_to(pts[k - 1]);
+				if (len > FALL_FACE + 0.01f) {
+					const Vector2 lip = pts[k - 1].lerp(pts[k], (len - FALL_FACE) / len);
+					d.points.push_back(Vector3(lip.x, bed[k - 1], lip.y));
+					d.widths.push_back(float(width));
+				}
+			}
 			d.points.push_back(Vector3(pts[k].x, bed[k], pts[k].y));
 			d.widths.push_back(float(width));
 		}
@@ -12021,6 +12889,17 @@ void TerrainGenerator3D::_carve_drawn_rivers(LocalVector<Channel> &r_cut) {
 		d.node = rv->get_instance_id();
 		drawn_rivers.push_back(d);
 		r_cut.push_back(std::move(ch));
+	}
+	if (!pre.is_empty() && pre.size() == heights.size()) {
+		bool any = false;
+		drawn_lift.resize(heights.size());
+		for (uint32_t i = 0; i < heights.size(); i++) {
+			drawn_lift[i] = MAX(pre[i] - heights[i], 0.0f);
+			any = any || drawn_lift[i] > 0.0f;
+		}
+		if (!any) {
+			drawn_lift.clear();
+		}
 	}
 }
 
@@ -12034,6 +12913,7 @@ void TerrainGenerator3D::_touch_up() {
 	if (n <= 0 || heights_generated.size() != uint32_t(n)) {
 		return;
 	}
+	_wait_ground_readers();
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	// A pass with a known area compares the water with the last pass's, to add where it moved (a pond dug, a river
 	// turned) to what changed.
@@ -12047,7 +12927,7 @@ void TerrainGenerator3D::_touch_up() {
 		prev_area = channel_area;
 	}
 	heights = heights_generated;
-	crest_weight.clear();
+	crest_baked.store(false, std::memory_order_release); // stale until the bake after the pass; storage kept (#437)
 	touch_mask.clear();
 	touch_flat.clear();
 	LocalVector<TerrainBrush3D *> brushes;
@@ -12149,7 +13029,7 @@ void TerrainGenerator3D::_touch_up() {
 	if (count > 0) {
 		for (Channel &ch : channels) {
 			for (uint32_t k = 0; k < ch.points.size(); k++) {
-				const real_t d = _sample(heights, ch.points[k].x, ch.points[k].y) - _sample(heights_generated, ch.points[k].x, ch.points[k].y);
+				const real_t d = _ground_base(ch.points[k].x, ch.points[k].y) - _sample(heights_generated, ch.points[k].x, ch.points[k].y); // not the drawn rivers' lowering
 				if (Math::is_nan(d) || d == 0.0) {
 					continue;
 				}
@@ -12515,6 +13395,58 @@ void TerrainGenerator3D::set_generate_on_ready(bool p_enable) {
 	generate_on_ready = p_enable;
 }
 
+void TerrainGenerator3D::set_sea_level(real_t p_value) {
+	if (sea_level == p_value) {
+		return;
+	}
+	sea_level = p_value;
+	_knob_changed();
+}
+
+void TerrainGenerator3D::set_river_runoff(real_t p_value) {
+	p_value = MAX(p_value, real_t(0.0));
+	if (river_runoff == p_value) {
+		return;
+	}
+	river_runoff = p_value;
+	_knob_changed();
+}
+
+void TerrainGenerator3D::set_river_month(int p_month) {
+	p_month = CLAMP(p_month, -1, 11);
+	if (river_month == p_month) {
+		return;
+	}
+	river_month = p_month;
+	_knob_changed();
+}
+
+// sea_level, river_runoff or river_month changed after the auto generation built its water: the ground is generated
+// again (the coast follows the sea level, the channels are cut to the flows) and its water rebuilt, once per frame at
+// most however many knobs moved. Water a scene built by hand (build_water) is left to it.
+void TerrainGenerator3D::_knob_changed() {
+	if (knob_regenerate_queued || !auto_water.is_valid() || !has_result() || !is_inside_tree()) {
+		return;
+	}
+	knob_regenerate_queued = true;
+	callable_mp(this, &TerrainGenerator3D::_knob_regenerate).call_deferred();
+}
+
+void TerrainGenerator3D::_knob_regenerate() {
+	if (WorldProgress::is_busy()) {
+		WorldProgress::call_soon(callable_mp(this, &TerrainGenerator3D::_knob_regenerate)); // after the long step drawing
+		return;
+	}
+	knob_regenerate_queued = false;
+	if (!auto_water.is_valid() || !is_inside_tree() || !generate()) {
+		return;
+	}
+	if (_get_terrain_node()) {
+		write_to_terrain();
+	}
+	_auto_water();
+}
+
 void TerrainGenerator3D::set_water_on_ready(bool p_enable) {
 	if (water_on_ready == p_enable) {
 		return;
@@ -12572,6 +13504,15 @@ real_t TerrainGenerator3D::get_climate_ela() const {
 		lapse += TerrainClimate::month_value(p.lapse_rate_january, p.lapse_rate_july, m) / 3.0;
 	}
 	return real_t(p.reference_height + (t0 - t_ela) * 1000.0 / MAX(lapse, 0.1));
+}
+
+Dictionary TerrainGenerator3D::get_world_cache_stats() {
+	Dictionary d;
+	d["loaded"] = int64_t(WorldCache::get_loaded());
+	d["stored"] = int64_t(WorldCache::get_stored());
+	d["evicted"] = int64_t(WorldCache::get_evicted());
+	d["budget_mb"] = int64_t(WorldCache::get_budget() / (1024 * 1024));
+	return d;
 }
 
 real_t TerrainGenerator3D::get_glacial_ela_used() const {
@@ -12638,6 +13579,11 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_height_offset"), &TerrainGenerator3D::get_height_offset);
 	ClassDB::bind_method(D_METHOD("set_max_height", "height"), &TerrainGenerator3D::set_max_height);
 	ClassDB::bind_method(D_METHOD("get_max_height"), &TerrainGenerator3D::get_max_height);
+	ClassDB::bind_method(D_METHOD("set_base_height_map", "path"), &TerrainGenerator3D::set_base_height_map);
+	ClassDB::bind_method(D_METHOD("get_base_height_map"), &TerrainGenerator3D::get_base_height_map);
+	ClassDB::bind_method(D_METHOD("set_base_height_range", "range"), &TerrainGenerator3D::set_base_height_range);
+	ClassDB::bind_method(D_METHOD("get_base_height_range"), &TerrainGenerator3D::get_base_height_range);
+	ClassDB::bind_method(D_METHOD("get_base_height_error"), &TerrainGenerator3D::get_base_height_error);
 
 	ClassDB::bind_method(D_METHOD("set_detail_enabled", "enabled"), &TerrainGenerator3D::set_detail_enabled);
 	ClassDB::bind_method(D_METHOD("is_detail_enabled"), &TerrainGenerator3D::is_detail_enabled);
@@ -12670,7 +13616,8 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("bake"), &TerrainGenerator3D::bake);
 	ClassDB::bind_method(D_METHOD("has_result"), &TerrainGenerator3D::has_result);
 	ClassDB::bind_method(D_METHOD("clear_result"), &TerrainGenerator3D::clear_result);
-	ClassDB::bind_method(D_METHOD("get_height", "global_position"), &TerrainGenerator3D::get_height);
+	ClassDB::bind_method(D_METHOD("get_height", "global_position"), &TerrainGenerator3D::_get_height_bind);
+	ClassDB::bind_method(D_METHOD("base_height_at", "xz"), &TerrainGenerator3D::base_height_at);
 	ClassDB::bind_method(D_METHOD("get_base_height", "global_position"), &TerrainGenerator3D::get_base_height);
 	ClassDB::bind_method(D_METHOD("sample_heights", "origin", "spacing", "size"), &TerrainGenerator3D::sample_heights);
 	ClassDB::bind_method(D_METHOD("get_tile_flow", "global_position"), &TerrainGenerator3D::get_tile_flow);
@@ -12724,6 +13671,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_glacial_ela_depression"), &TerrainGenerator3D::get_glacial_ela_depression);
 	ClassDB::bind_method(D_METHOD("get_climate_ela"), &TerrainGenerator3D::get_climate_ela);
 	ClassDB::bind_method(D_METHOD("get_glacial_ela_used"), &TerrainGenerator3D::get_glacial_ela_used);
+	ClassDB::bind_static_method("TerrainGenerator3D", D_METHOD("get_world_cache_stats"), &TerrainGenerator3D::get_world_cache_stats);
 	ClassDB::bind_method(D_METHOD("set_glacial_share", "value"), &TerrainGenerator3D::set_glacial_share);
 	ClassDB::bind_method(D_METHOD("get_glacial_share"), &TerrainGenerator3D::get_glacial_share);
 	ClassDB::bind_method(D_METHOD("set_glacial_final", "value"), &TerrainGenerator3D::set_glacial_final);
@@ -12824,6 +13772,9 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_dune_vegetation"), &TerrainGenerator3D::get_dune_vegetation);
 	ClassDB::bind_method(D_METHOD("get_dune_height", "global_position"), &TerrainGenerator3D::get_dune_height);
 	ClassDB::bind_method(D_METHOD("get_dune_stability", "global_position"), &TerrainGenerator3D::get_dune_stability);
+	ClassDB::bind_method(D_METHOD("set_dune_slacks", "enable"), &TerrainGenerator3D::set_dune_slacks);
+	ClassDB::bind_method(D_METHOD("is_dune_slacks"), &TerrainGenerator3D::is_dune_slacks);
+	ClassDB::bind_method(D_METHOD("get_water_table_depth_at", "global_position"), &TerrainGenerator3D::get_water_table_depth_at);
 	ClassDB::bind_method(D_METHOD("get_beach_at", "global_position"), &TerrainGenerator3D::get_beach_at);
 	ClassDB::bind_method(D_METHOD("get_coast_exposure_at", "global_position"), &TerrainGenerator3D::get_coast_exposure_at);
 	ClassDB::bind_method(D_METHOD("get_dune_rect"), &TerrainGenerator3D::get_dune_rect);
@@ -13066,6 +14017,9 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sea_level", PROPERTY_HINT_NONE, "suffix:m"), "set_sea_level", "get_sea_level");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "height_offset", PROPERTY_HINT_NONE, "suffix:m"), "set_height_offset", "get_height_offset");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_height", PROPERTY_HINT_RANGE, "0,10000,1,or_greater,suffix:m"), "set_max_height", "get_max_height");
+	ADD_GROUP("Imported relief", "base_height_");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "base_height_map", PROPERTY_HINT_FILE, "*.png,*.exr,*.r16,*.raw,*.r32,*.hdr"), "set_base_height_map", "get_base_height_map");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "base_height_range", PROPERTY_HINT_NONE, "suffix:m"), "set_base_height_range", "get_base_height_range");
 
 	ADD_GROUP("Cliffs", "cliff_");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cliff_ledge_spacing", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_cliff_ledge_spacing", "get_cliff_ledge_spacing");
@@ -13151,6 +14105,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "dune_steps", PROPERTY_HINT_RANGE, "0,20000,1,or_greater"), "set_dune_steps", "get_dune_steps");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "dune_wind_angle", PROPERTY_HINT_RANGE, "-180,180,0.1,degrees"), "set_dune_wind_angle", "get_dune_wind_angle");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "dune_vegetation", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_dune_vegetation", "get_dune_vegetation");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "dune_slacks"), "set_dune_slacks", "is_dune_slacks");
 	ADD_SUBGROUP("Sand Seas", "sand_sea");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sand_seas_enabled"), "set_sand_seas_enabled", "is_sand_seas_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::RECT2, "sand_sea_rect", PROPERTY_HINT_NONE, "suffix:m"), "set_sand_sea_rect", "get_sand_sea_rect");

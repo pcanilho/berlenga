@@ -53,8 +53,11 @@ void PhysXCloth3D::_apply_solver_settings() {
 	s.substeps = MAX(substeps, 1);
 	s.stretch_compliance = XPBDClothSolver::stiffness_to_compliance(stiffness, XPBDClothSolver::STRETCH_COMPLIANCE_MAX);
 	s.shear_compliance = XPBDClothSolver::stiffness_to_compliance(shear_stiffness, XPBDClothSolver::SHEAR_COMPLIANCE_MAX);
+	// Bending as the fabric's measured flexural rigidity (isometric bending, so it holds at any mesh spacing).
 	// Water softens the fibres (it plasticises cellulose: wet cotton bends about half as stiffly) and adds its weight.
-	s.bend_compliance = XPBDClothSolver::stiffness_to_compliance(bend_stiffness * (1.0f - 0.5f * wet.effective()), XPBDClothSolver::BEND_COMPLIANCE_MAX);
+	s.bend_model = XPBDClothSolver::BEND_ISOMETRIC;
+	s.bend_rigidity = XPBDClothSolver::bend_stiffness_to_rigidity(bend_stiffness) * (1.0f - 0.5f * wet.effective());
+	s.long_range_attachments = true;
 	s.damping = MAX(damping, 0.0f);
 	s.drag = MAX(drag, 0.0f);
 	s.lift = MAX(lift, 0.0f);
@@ -278,9 +281,10 @@ static float _eddy_noise(const Vector3 &p_p, uint32_t p_seed) {
 		return float((n ^ (n >> 16)) & 0xffff) / 32767.5f - 1.0f;
 	};
 	const int x = (int)i.x, y = (int)i.y, z = (int)i.z;
-	const float a = Math::lerp(Math::lerp(h(x, y, z), h(x + 1, y, z), u.x), Math::lerp(h(x, y + 1, z), h(x + 1, y + 1, z), u.x), u.y);
-	const float b = Math::lerp(Math::lerp(h(x, y, z + 1), h(x + 1, y, z + 1), u.x), Math::lerp(h(x, y + 1, z + 1), h(x + 1, y + 1, z + 1), u.x), u.y);
-	return Math::lerp(a, b, u.z);
+	const float ux = float(u.x), uy = float(u.y), uz = float(u.z);
+	const float a = Math::lerp(Math::lerp(h(x, y, z), h(x + 1, y, z), ux), Math::lerp(h(x, y + 1, z), h(x + 1, y + 1, z), ux), uy);
+	const float b = Math::lerp(Math::lerp(h(x, y, z + 1), h(x + 1, y, z + 1), ux), Math::lerp(h(x, y + 1, z + 1), h(x + 1, y + 1, z + 1), ux), uy);
+	return Math::lerp(a, b, uz);
 }
 
 // Turbulence varies over the cloth, not only in time: eddies carried along by the mean wind (Taylor's frozen

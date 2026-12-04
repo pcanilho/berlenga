@@ -53,7 +53,8 @@ public:
 		double evaporation = 0.02; // per step
 		double gravity = 4.0;
 		int radius = 2; // cells, erosion brush
-		double rock_hardness = 0.25; // bedrock erodes at this share of the loose rate
+		double rock_hardness = 0.25; // bedrock erodes at this share of the loose rate (below the repose slope, see take)
+		static constexpr int64_t RULES = 3; // bumped when the erosion's rules change, so cached tiles are not reused
 		double repose = 0.7; // tan, thermal erosion of loose material
 		double max_depth = 15.0; // m: deepest cut and highest fill against the input, so channels cannot run away
 		int thermal_passes = 8;
@@ -63,7 +64,7 @@ public:
 		template <typename F>
 		void hash_into(const F &p_add) const {
 			const double d[] = { dx, droplets_per_cell, inertia, capacity, min_slope, erosion, deposition, evaporation, gravity, rock_hardness, repose, max_depth, thermal_rate };
-			const int64_t k[] = { nx, ny, int64_t(seed), max_steps, radius, thermal_passes };
+			const int64_t k[] = { nx, ny, int64_t(seed), max_steps, radius, thermal_passes, RULES };
 			p_add(d, sizeof(d));
 			p_add(k, sizeof(k));
 		}
@@ -127,9 +128,32 @@ public:
 			// Softly: the rate falls to zero as the cut nears max_depth.
 			const double cut = ground[i] / p.dx - h[i];
 			p_amount *= std::min(std::max(1.0 - cut / limit, 0.0), 1.0);
-			const double a = std::min(p_amount, loose[i]);
+			// Bare rock steeper than loose material's repose is weathering-limited: wash carries off what weathers, and
+			// the face retreats by rockfall and weathering, not by rills (Carson and Kirkby 1972, Hillslope Form and
+			// Process; hillslopes past about their repose angle are threshold slopes, Montgomery 2001, Am. J. Sci.
+			// 301). Cut into bedrock at the same share as on gentle ground, droplets ran down every wall in parallel
+			// rills metres deep and evenly spaced (a comb on every face of a range). The bedrock share fades out from
+			// the repose slope to 1.4 times it.
+			double hard = p.rock_hardness;
+			double steep = 0.0;
+			{
+				const int ix = i % p.nx, iz = i / p.nx;
+				const int xl = ix > 0 ? i - 1 : i, xr = ix < p.nx - 1 ? i + 1 : i;
+				const int zl = iz > 0 ? i - p.nx : i, zr = iz < p.ny - 1 ? i + p.nx : i;
+				const double sx = (h[xr] - h[xl]) / std::max(double((xr - xl) == 2 ? 2 : 1), 1.0);
+				const double sz = (h[zr] - h[zl]) / std::max(double((zr - zl) == 2 * p.nx ? 2 : 1), 1.0);
+				const double sl = std::sqrt(sx * sx + sz * sz);
+				const double t = std::min(std::max((sl - p.repose) / (0.4 * p.repose), 0.0), 1.0);
+				steep = t * t * (3.0 - 2.0 * t);
+				hard *= 1.0 - steep;
+			}
+			// The loose cover too: past its repose it does not stay to be cut (thermal sheds it), so rills of loose
+			// material on 40 to 55 degree faces drew the same comb, evenly spaced streaks under the snow (snow loads the
+			// gullies and the wind scours the ribs). Rills need a regolith on a slope that holds it: they form on
+			// slopes below some 35 to 40 degrees (Carson and Kirkby 1972; Montgomery 2001).
+			const double a = std::min(p_amount * (1.0 - steep), double(loose[i]));
 			loose[i] -= a;
-			const double rock = (p_amount - a) * p.rock_hardness;
+			const double rock = (p_amount - a) * hard;
 			h[i] -= a + rock;
 			return a + rock;
 		};

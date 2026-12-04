@@ -2,7 +2,7 @@
 # Editor screenshots of the level-design tools (docs/ideas/editor-tools.md), for the site.
 # Opens world.tscn in the editor, sets one tool up as a designer would and saves the editor window.
 # xvfb-run -a -s "-screen 0 1920x1080x24" godot --path docs/bench/editor --editor world.tscn -- --shot=preview
-# Shots: preview, paint, plant, river, keepout, sculpt. Writes shots/<name>.png and quits.
+# Shots: preview, paint, plant, river, keepout, sculpt, sun, mix, setup, shotlist, map. Writes shots/<name>.png and quits.
 extends Node
 
 var args := {}
@@ -66,9 +66,9 @@ func _spin_after(label: String, value: float) -> void:
 
 
 # A left-button drag across the editor's 3D view, in its own pixels (0..1 of its size).
-func _stroke(from: Vector2, to: Vector2, steps := 24) -> void:
+func _stroke(from: Vector2, to: Vector2, steps := 24, shift := false, on: Control = null) -> void:
 	var vp = _ei().get_editor_viewport_3d(0)
-	var container := vp.get_parent() as Control
+	var container := (on if on else vp.get_parent()) as Control
 	var r := container.get_global_rect()
 	var a := r.position + r.size * from
 	var b := r.position + r.size * to
@@ -81,6 +81,7 @@ func _stroke(from: Vector2, to: Vector2, steps := 24) -> void:
 	mb.button_index = MOUSE_BUTTON_LEFT
 	mb.pressed = true
 	mb.button_mask = MOUSE_BUTTON_MASK_LEFT
+	mb.shift_pressed = shift
 	mb.position = a
 	mb.global_position = a
 	Input.parse_input_event(mb)
@@ -90,6 +91,7 @@ func _stroke(from: Vector2, to: Vector2, steps := 24) -> void:
 		m.position = a.lerp(b, float(i) / steps)
 		m.global_position = m.position
 		m.button_mask = MOUSE_BUTTON_MASK_LEFT
+		m.shift_pressed = shift
 		m.relative = (b - a) / steps
 		Input.parse_input_event(m)
 	await get_tree().process_frame
@@ -108,6 +110,8 @@ func _stroke(from: Vector2, to: Vector2, steps := 24) -> void:
 
 
 func _ready_world(w: Node) -> bool:
+	if w.get_node_or_null("Generator") == null:
+		return true # a bare scene (sun.tscn)
 	var veg = w.get_node_or_null("Vegetation")
 	var land = w.get_node_or_null("Landscape")
 	return veg != null and land != null and w.get_node("Generator").has_result() and int(land.get_stats().get("chunks", 0)) > 0
@@ -118,7 +122,8 @@ func _run(shot: String) -> void:
 	var w: Node = null
 	for i in 600:
 		w = _ei().get_edited_scene_root()
-		if w and _ready_world(w):
+		# The editor may first reopen the last session's scene: wait for the one shots.sh opened.
+		if w and w.scene_file_path == "res://" + String(args.get("scene", "world.tscn")) and _ready_world(w):
 			break
 		await get_tree().process_frame
 	# The editor finishes loading its layout after the scene opens (a progress dialog runs the frames meanwhile).
@@ -132,15 +137,16 @@ func _run(shot: String) -> void:
 	print("SHOT world ready: ", w != null and _ready_world(w), " fps ", Engine.get_frames_per_second())
 	if args.has("watch_env"):
 		_watch_env()
-	if args.get("water", "1") == "0":
+	var bare: bool = w.get_node_or_null("Generator") == null
+	if args.get("water", "1") == "0" and not bare:
 		w.get_node("Generator").water_on_ready = false # debug: no generated sea or lakes
 	await _wait(float(args.get("settle", "6")))
-	var veg = w.get_node("Vegetation")
+	var veg = w.get_node_or_null("Vegetation")
 	if shot == "probe":
 		_probe(w)
 		get_tree().quit()
 		return
-	if args.get("dress", "1") == "1":
+	if args.get("dress", "1") == "1" and not bare:
 		await _dress(w)
 	if args.has("record") and shot != "plant":
 		_record(args["record"]) # frames of the editor window from here until the shot is saved
@@ -204,6 +210,202 @@ func _run(shot: String) -> void:
 			for p in pts:
 				rv.curve.add_point(Vector3(p.x, gen.get_height(p), p.z))
 				await _wait(float(args.get("point_wait", "4")))
+		"sun":
+			# Point Sun (editor-tools.md K): a drag puts the sun where the cursor points; one undo puts it back.
+			var sun := DirectionalLight3D.new()
+			sun.name = "Sun"
+			sun.shadow_enabled = true
+			sun.rotation_degrees = Vector3(-60, 30, 0)
+			w.add_child(sun)
+			sun.owner = w
+			# --cloud=1: a weather map with a broken deck, and a Shift drag puts the sun behind its thickest cloud.
+			var cloud: bool = args.get("cloud", "0") == "1"
+			var weather: Node3D = null
+			if cloud:
+				weather = ClassDB.instantiate("WeatherMap3D")
+				weather.name = "Weather"
+				w.add_child(weather)
+				weather.owner = w
+				weather.set("cloud_cover", float(args.get("cover", "0.5")))
+				weather.set("sun_light", weather.get_path_to(sun))
+			_select(sun)
+			await _wait(0.5)
+			var before: Transform3D = sun.global_transform
+			_find("Button", "Point Sun").button_pressed = true
+			await _wait(0.3)
+			var end := Vector2(float(args.get("bx", "0.7")), float(args.get("by", "0.3")))
+			await _stroke(Vector2(float(args.get("ax", "0.3")), float(args.get("ay", "0.3"))), end, int(args.get("steps", "12")), cloud)
+			await _wait(0.5)
+			var vp = _ei().get_editor_viewport_3d(0)
+			var cam: Camera3D = vp.get_camera_3d()
+			var want: Vector3 = cam.project_ray_normal(vp.get_visible_rect().size * end)
+			if want.y < 0.0:
+				want.y = 0.0
+				want = want.normalized()
+			var got: Vector3 = sun.global_transform.basis.z.normalized()
+			if cloud:
+				# The tool's search: 12 degrees either side of the pointed heading, 8 above and below its elevation.
+				var view: Vector3 = -cam.global_transform.basis.z
+				var f := Vector3(view.x, 0, view.z).normalized()
+				var right := f.cross(Vector3.UP)
+				var h := rad_to_deg(atan2(want.dot(right), want.dot(f)))
+				var e := rad_to_deg(asin(clampf(want.y, -1, 1)))
+				var found: Vector2 = weather.call("find_sun_behind_cloud", cam.global_position, view, Vector2(h - 12, h + 12), Vector2(maxf(e - 8, 1), e + 8))
+				var hd := f.rotated(Vector3.UP, -deg_to_rad(found.x))
+				var cloud_dir := (hd * cos(deg_to_rad(found.y)) + Vector3.UP * sin(deg_to_rad(found.y))).normalized()
+				var base: float = weather.call("get_cloud_base_now")
+				var cover_at := func(d: Vector3) -> float:
+					return weather.call("get_cloud_cover_at", cam.global_position + Vector3(d.x, 0, d.z).normalized() * maxf(base - cam.global_position.y, 1.0) / tan(asin(clampf(d.y, 0.01, 1))))
+				print("SUN cloud pointed (%.1f, %.1f) found (%.1f, %.1f) cover pointed %.3f found %.3f" % [h, e, found.x, found.y, cover_at.call(want), cover_at.call(cloud_dir)])
+				if cover_at.call(cloud_dir) > cover_at.call(want) + 0.01:
+					want = cloud_dir # else no thicker cloud near there: the sun stays where pointed
+			print("SUN aimed dot %.4f (want %s got %s)" % [got.dot(want), want, got])
+			await _wait(float(args.get("after", "4")))
+			EditorInterface.get_editor_undo_redo().get_history_undo_redo(EditorInterface.get_editor_undo_redo().get_object_history_id(sun)).undo()
+			await _wait(0.3)
+			print("SUN undo restores: ", sun.global_transform.basis.is_equal_approx(before.basis))
+		"mix":
+			# Species mix in the field's inspector (editor-tools.md J): a slider drag sets a species' frequency, one undo
+			# puts it back; the placed share shows beside it. Run on mix.tscn (SCENE=mix.tscn).
+			_select(veg)
+			await _wait(1.0)
+			var eds: Array = _ei().get_base_control().find_children("*", "WorldMixEditor", true, false)
+			print("MIX inspector shown: ", eds.size() == 1)
+			if eds.size() == 1:
+				var sliders: Array = eds[0].find_children("*", "HSlider", true, false)
+				var mix = veg.biome.mix
+				for l in eds[0].find_children("*", "Label", true, false):
+					print("MIX label: ", l.text)
+				var s: HSlider = sliders[1]
+				s.drag_started.emit()
+				for v in [0.4, 0.3, 0.2]:
+					s.value = v
+					await _wait(0.3)
+				s.drag_ended.emit(true)
+				await _wait(1.0)
+				print("MIX dragged to 0.2: ", is_equal_approx(mix.get_frequency(1), 0.2))
+				await _wait(float(args.get("after", "4")))
+				var ur = EditorInterface.get_editor_undo_redo()
+				ur.get_history_undo_redo(ur.get_object_history_id(veg)).undo()
+				await _wait(0.5)
+				print("MIX undo restores: ", is_equal_approx(mix.get_frequency(1), 0.505), " slider ", s.value)
+		"setup":
+			# Place Setup (editor-tools.md I): the bamboo meadow from the toolbar menu, dropped by a click inside an outline
+			# (WorldFill3D); then a grove anchor disc dragged by its centre handle; each one undo. Run on mix.tscn.
+			_select(veg)
+			await _wait(1.0)
+			var old_biome = veg.biome
+			var mb := _find("MenuButton", "Place Setup") as MenuButton
+			print("SETUP menu shown: ", mb != null)
+			var t0 := Time.get_ticks_msec()
+			mb.get_popup().id_pressed.emit(0)
+			print("SETUP built in %d ms" % [Time.get_ticks_msec() - t0])
+			await _wait(0.5)
+			await _stroke(Vector2(0.5, 0.6), Vector2(0.5, 0.6), 1)
+			await _wait(1.0)
+			var fill := w.get_node_or_null("BambooMeadow")
+			print("SETUP dropped: outline ", fill != null, " at ", fill.global_position if fill else Vector3(), ", species %d, mix %d" % [veg.biome.get_listed_species().size(), veg.biome.mix.get_species_count() if veg.biome.mix else -1])
+			# A grove anchor under the drop, then its centre handle dragged 8 m along +x on screen.
+			var grove = veg.biome.get_listed_species()[0]
+			var c: Vector3 = fill.global_position if fill else Vector3()
+			grove.patch_anchors = PackedVector3Array([Vector3(c.x, c.z, 10.0)])
+			veg.biome.emit_changed()
+			veg.update_gizmos()
+			await _wait(1.0)
+			var vp = _ei().get_editor_viewport_3d(0)
+			var cam: Camera3D = vp.get_camera_3d()
+			var rect: Rect2 = vp.get_visible_rect()
+			var from := cam.unproject_position(Vector3(c.x, 0.3, c.z)) / rect.size
+			var to := cam.unproject_position(Vector3(c.x + 8.0, 0.3, c.z)) / rect.size
+			await _stroke(from, to, 8)
+			await _wait(1.0)
+			print("SETUP anchor dragged: ", grove.patch_anchors)
+			var ur = EditorInterface.get_editor_undo_redo()
+			var hist = ur.get_history_undo_redo(ur.get_object_history_id(veg))
+			hist.undo()
+			await _wait(0.5)
+			print("SETUP anchor undo: ", grove.patch_anchors)
+			await _wait(float(args.get("after", "4")))
+			hist.undo()
+			await _wait(0.5)
+			print("SETUP undo restores: biome ", veg.biome == old_biome, ", outline gone ", w.get_node_or_null("BambooMeadow") == null)
+		"shotlist":
+			# Shot list (editor-tools.md round 4): a shot from the view, a second key, then a raster render (and with
+			# --pair, the path-traced one) by name. Run on shot.tscn (SCENE=shot.tscn); restore it from git after.
+			var sl = w.get_node("Shots")
+			_select(sl)
+			await _wait(1.0)
+			var ne := _find("LineEdit") as LineEdit
+			for le in _ei().get_base_control().find_children("*", "LineEdit", true, false):
+				if le.is_visible_in_tree() and le.placeholder_text == "Shot name":
+					ne = le
+			ne.text = "hero"
+			_find("Button", "Add Shot").pressed.emit()
+			await _wait(0.5)
+			print("SHOTLIST added: ", sl.get_shot_names(), " length ", sl.get_shot_length("hero"))
+			var cam: Camera3D = _ei().get_editor_viewport_3d(0).get_camera_3d()
+			cam.global_position += Vector3(6, 0, 0) # the editor view moves; the next key keeps it
+			_find("Button", "Add Key").pressed.emit()
+			await _wait(0.5)
+			print("SHOTLIST keyed: length ", sl.get_shot_length("hero"), " frames ", sl.get_frame_count("hero"))
+			var pair: bool = args.has("pair")
+			_find("Button", "PT Pair" if pair else "Render").pressed.emit()
+			var t0 := Time.get_ticks_msec()
+			var rb := _find("Button", "Render") as Button
+			await _wait(1.0)
+			while rb.disabled and Time.get_ticks_msec() - t0 < 1200000:
+				await _wait(1.0)
+			for kind in (["raster", "pt"] if pair else ["raster"]):
+				var dir := ProjectSettings.globalize_path("res://shots/hero/" + kind)
+				var pngs := Array(DirAccess.get_files_at(dir)).filter(func(f): return f.ends_with(".png"))
+				print("SHOTLIST rendered %s: %d frames (want %d) in %d s" % [kind, pngs.size(), sl.get_frame_count("hero"), (Time.get_ticks_msec() - t0) / 1000])
+		"map":
+			# World Map (editor-tools.md round 4): the bottom panel composes the generator's layers; a Paint Mask stroke
+			# drawn on the map paints the vegetation's density mask; one undo puts it back.
+			var view: Control = _ei().get_base_control().find_children("*", "WorldMapView", true, false)[0]
+			view.show_panel()
+			await _wait(1.0)
+			var t0 := Time.get_ticks_msec()
+			while not view.get_base_rect().has_area() and Time.get_ticks_msec() - t0 < 120000:
+				await _wait(0.5)
+			print("MAP composed: ", view.get_base_rect(), " in %d ms, view %s" % [Time.get_ticks_msec() - t0, view.size])
+			veg.density_mask_rect = Rect2(-300.0, -300.0, 600.0, 600.0)
+			var full := Image.create(300, 300, false, Image.FORMAT_RGBA8)
+			full.fill(Color(1, 1, 1, 1))
+			veg.density_mask = ImageTexture.create_from_image(full) # full density: the stroke clears a strip
+			_select(veg)
+			await _wait(0.5)
+			_find("Button", "Paint Mask").button_pressed = true
+			await _wait(0.3)
+			_choose(_slot_option(), "density_mask")
+			_spin_after("Value", 0.0)
+			_spin_after("Radius", 30.0)
+			_spin_after("Strength", 1.0)
+			await _wait(0.5)
+			var before: Image = veg.density_mask.get_image() if veg.density_mask else null
+			await _stroke(Vector2(0.35, 0.5), Vector2(0.65, 0.5), 16, false, view)
+			await _wait(1.0)
+			var after: Image = veg.density_mask.get_image() if veg.density_mask else Image.create(2, 2, false, Image.FORMAT_RGBA8)
+			var changed := 0
+			for y in range(0, after.get_height(), 2):
+				for x in range(0, after.get_width(), 2):
+					if before == null or not after.get_pixel(x, y).is_equal_approx(before.get_pixel(x, y)):
+						changed += 1
+			print("MAP stroke changed %d sampled pixels of the density mask" % changed)
+			await _wait(float(args.get("after", "2")))
+			var ur = EditorInterface.get_editor_undo_redo()
+			ur.get_history_undo_redo(ur.get_object_history_id(veg)).undo()
+			await _wait(1.0)
+			var undone: Image = veg.density_mask.get_image() if veg.density_mask else null
+			var back := 0
+			if before and undone:
+				for y in range(0, undone.get_height(), 2):
+					for x in range(0, undone.get_width(), 2):
+						if not undone.get_pixel(x, y).is_equal_approx(before.get_pixel(x, y)):
+							back += 1
+			print("MAP undo leaves %d sampled pixels changed" % back)
+			_find("Button", "Paint Mask").button_pressed = false
+			await _wait(1.0)
 		"keepout":
 			var ex := WorldExclusion3D.new()
 			ex.name = "KeepOut"

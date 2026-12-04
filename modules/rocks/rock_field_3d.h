@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "modules/world/streaming_source_3d.h"
+
 #include "modules/world/world_exclusion_3d.h"
 
 #include "rock_generator.h"
@@ -225,7 +227,9 @@ private:
 	void _remeasure_sea();
 	real_t ground_blend_height = 0.45;
 	Ref<ShaderMaterial> ground_material;
-	RockScan stone_scans[2]; // scans.cfg [stone] and [stone_variant] (load_scan_set): detail on the stones
+	// scans.cfg [stone] and [stone_variant] (load_scan_set): detail on the stones; per rock type from
+	// [stone_<type>] and [stone_variant_<type>] where the set has them (the last row: the shared pair).
+	RockScan stone_scans[RockGenerator::ROCK_MAX + 1][2];
 	String scan_dir;
 	bool cliff_kit = true; // tall joint-bounded pillars wrap the fluted 50 degree and steeper faces (fitted to each footprint)
 	bool cliff_recess = true; // the drawn face steps back under the kit's pillars (WorldRecessProvider), so they are the wall
@@ -598,6 +602,7 @@ private:
 	struct LibraryBuild;
 	HashMap<uint32_t, LibraryBuild *> library_builds; // started by streaming cells, keyed by every key they build
 	bool library_async = false; // while streaming: a missing library is started on workers, the cell waits
+	int stream_coarse_wanted = -1; // the coarse layers' wanted cells at the last streaming pass (-1: none yet)
 	bool library_pending = false; // the cell being placed asked for a library not built yet
 	LibraryBuild *_start_libraries(const LocalVector<uint32_t> &p_missing);
 	void _finish_libraries(LibraryBuild *p_build);
@@ -730,6 +735,21 @@ private:
 	int rockfall_max = 16;
 	LocalVector<PendingFall> pending_falls;
 	LocalVector<ObjectID> falls;
+	// A loosed block's socket (docs/ideas/rocks.md, "Falls that start in the hill"): while some of it is still in the
+	// hill the block collides only with this, the ground round it with the block's own seat cut into it, so it leaves
+	// from where it lay; each piece goes back to the world's collision once none of it is under the ground.
+	struct Socket {
+		ObjectID node;
+		RID body;
+		RID shape;
+		uint32_t mask = 1;
+		double age = 0.0;
+	};
+	LocalVector<Socket> sockets;
+	bool _socket_build(const Transform3D &p_seat, const Ref<ArrayMesh> &p_mesh, const Array &p_hulls, real_t p_reach, Socket &r_socket);
+	void _update_sockets(double p_delta);
+	void _free_socket(Socket &r_socket);
+	bool _under_ground(const Vector3 &p_point) const;
 	double thaw_left = 0.0; // game seconds of thaw left
 	real_t last_air = 1e9;
 	RandomPCG fall_rng;
@@ -877,6 +897,7 @@ private:
 	HashMap<Vector3i, FarBlock> far_blocks;
 	HashMap<Vector3i, FarJob *> far_jobs;
 	Vector3 far_last_target = Vector3(1e20, 0, 1e20);
+	int far_last_views = -1;
 	int far_last_cells = -1;
 	bool far_fill = false;
 	bool _far_layer(int p_layer) const;
@@ -899,6 +920,12 @@ private:
 	Ref<ImageTexture> far_reach_texture;
 	Vector2 far_cover_origin = Vector2(1e20, 1e20);
 	void _update_far_cover(const Vector3 &p_target, bool p_force);
+	// The viewers the cells and the far tier stream round (StreamingSource3D, SYSTEM_ROCKS, plus the default viewer),
+	// read once per streaming update; the ground detail stays round the camera (_detail_center).
+	StreamingViews stream_views[LAYER_MAX];
+	StreamingViews far_views;
+	const Node3D *_default_viewer() const;
+	void _read_views();
 	void _update_streaming(bool p_all);
 	void _update_close_up(bool p_wait);
 	void _clear_close_up();
@@ -1108,7 +1135,10 @@ public:
 	void set_ground_detail_threads(bool p_enabled);
 	bool is_ground_detail_threads() const { return detail_threads; }
 	int get_ground_detail_pending() const { return int(detail_jobs.size()); }
-	int get_cells_pending() const { return int(coarse_jobs.size() + library_builds.size()); }
+	// Cells of the coarse layers still to come round the views: wanted and not down yet (those on workers among them),
+	// and the shape libraries they wait on. Before the first streaming pass (no terrain result yet, or not in the tree)
+	// it is 1 while streaming: a still waiting on it must not be taken before the cells are even asked for.
+	int get_cells_pending() const { return (streaming && stream_coarse_wanted < 0) ? 1 : int(MAX(int64_t(stream_coarse_wanted), int64_t(coarse_jobs.size())) + library_builds.size()); }
 	double get_last_detail_msec() const { return last_detail_msec; }
 	void set_close_up_enabled(bool p_enabled);
 	bool is_close_up_enabled() const { return close_up_enabled; }
@@ -1163,6 +1193,7 @@ public:
 	void rebuild();
 	// Build every cell of every enabled layer that touches p_rect now, whatever the target (benches, stills).
 	int build_area(const Rect2 &p_rect);
+	int finish_streaming(double p_max_msec = 600000.0);
 	void clear();
 	// Where stones of at least p_min_size (b axis, m) meet the ground in p_rect, as VegetationField3D obstacles:
 	// (x, ground y, z, footprint radius). Computed from the placement rules, built or not.
@@ -1198,6 +1229,7 @@ public:
 	Array get_stone_caps(int p_layer, const Rect2 &p_rect, real_t p_tolerance = 0.03);
 	int get_stone_count() const { return stone_count; }
 	int get_cell_count() const { return cells.size(); }
+	int get_cell_count_in(const Rect2 &p_rect, int p_layer = -1) const; // the built cells over a ground rect, of one layer or all (streaming checks)
 	double get_last_build_msec() const { return last_build_msec; }
 	double get_last_library_msec() const { return last_library_msec; }
 	int get_library_triangle_count() const;

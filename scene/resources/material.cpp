@@ -629,6 +629,9 @@ void BaseMaterial3D::init_shaders() {
 			cut_floor["type"] = "float";
 			cut_floor["value"] = 0.0;
 			GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/camera_cutout_floor", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), cut_floor);
+			// The sea's tide now (PhysXWaterSurface3D.get_tide_height(), m over its mean level): what follows the live
+			// sea level and not the generator's mean one (TerrainMaterial3D's soaked beach band).
+			GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/sea_tide", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), cut_floor);
 		}
 		// Its 10 m wind (get_surface_rain_functions_code(); the weather module declares it too).
 		GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/weather_wind_map", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), state_map);
@@ -885,13 +888,23 @@ float weather_wetness_at(vec3 p_world_pos) {
 		code += get_frost_sampling_code();
 	}
 	code += R"(
-// Wet surfaces, Lagarde 2013 ("Water drop 3b"): water in the pores darkens porous surfaces and smooths them.
-// p_normal_y is the world normal's up component (undersides catch less rain).
+// Wet surfaces. p_normal_y is the world normal's up component (undersides catch less rain).
+// Wet darkening (Lekner and Dorf 1988, Appl. Opt. 27, 1278): light the wet surface scatters back meets the water's
+// surface from below, and a share p of it is reflected back down to be absorbed again. For a dry albedo a, the wet one
+// is a (1 - p) / (1 - p a) (their eq. 1; the film's own front reflection is the BRDF's specular). p = 0.475 for water
+// (their eq. 9, isotropic light, n 1.333). Dark materials darken more in proportion: 0.6 goes to 0.44, 0.2 to 0.12.
+// It matches Angstrom's (1925) measured dry and wet sand (0.182 to 0.091; this gives 0.105) and black mould (0.141
+// to 0.084; 0.079). The share of the surface the water wets: porosity from 0.5 up wets through; below, a waxy or
+// hydrophobic face beads instead (not measured: a mapping, docs/ideas/param-audit-valence.md).
+// The path tracer and the raster share rain_wet_albedo() and rain_wet_share() (raytracing_rain_inc.glsl); the lines
+// are repeated here for shaders without the rain functions. Smoothing: Lagarde 2013 ("Water drop 3b"), not measured.
+vec3 weather_wet_albedo(vec3 p_albedo) {
+	return p_albedo * 0.525 / (1.0 - 0.475 * p_albedo);
+}
 void weather_wetness_apply(float p_wet, float p_normal_y, float p_metallic, float p_porosity, inout vec3 r_albedo, inout float r_roughness) {
 	float wet = clamp(p_wet, 0.0, 1.0) * smoothstep(-0.6, 0.2, p_normal_y);
-	float wet_factor = mix(1.0, 0.2, (1.0 - p_metallic) * p_porosity);
-	r_albedo *= mix(1.0, wet_factor, wet);
-	r_roughness *= mix(1.0, wet_factor, 0.5 * wet);
+	r_albedo = mix(r_albedo, weather_wet_albedo(r_albedo), wet * (1.0 - p_metallic) * smoothstep(0.0, 0.5, p_porosity));
+	r_roughness *= mix(1.0, mix(1.0, 0.2, (1.0 - p_metallic) * p_porosity), 0.5 * wet);
 }
 
 // Hoarfrost: ice crystals grown from the air on the faces that see the sky (they cool by radiation), white and
@@ -1097,7 +1110,7 @@ float weather_glaze_apply(float p_mm, float p_porosity, float p_metallic, inout 
 	if (cover <= 0.0) {
 		return 0.0;
 	}
-	r_albedo *= mix(1.0, mix(1.0, 0.2, (1.0 - p_metallic) * p_porosity), cover);
+	r_albedo = mix(r_albedo, r_albedo * 0.525 / (1.0 - 0.475 * r_albedo), cover * (1.0 - p_metallic) * smoothstep(0.0, 0.5, p_porosity)); // Lekner and Dorf 1988 (weather_wetness_apply())
 	r_roughness = mix(r_roughness, 0.06, cover);
 	r_specular = mix(r_specular, 0.225, cover);
 	return cover * smoothstep(0.5, 6.0, p_mm);
@@ -1160,14 +1173,44 @@ float snow_value_noise(vec3 p_p) {
 // cover heterogeneities in regional and global models"), laid out by a fixed field of drifts and hollows some
 // metres across. So a thinning cell melts out in patches that follow that field, its covered share falling
 // along the depletion curve, not all at once along the cell's edge.
-float snow_subgrid(vec3 p_pos) {
-	float n = 0.55 * snow_value_noise(p_pos / 9.0) + 0.3 * snow_value_noise(p_pos / 3.5 + 17.0) + 0.15 * snow_value_noise(p_pos / 1.3 + 5.0);
-	float z = clamp((n - 0.5) / 0.15, -3.0, 3.0);
+float snow_subgrid(vec3 p_pos, float p_cell) {
+	// Only what the map does not resolve: a grid holds wavelengths of two cells and up (Nyquist), and the
+	// noise's octaves have wavelengths of about twice their lattice, so an octave counts in full when its lattice
+	// is at most the cell, and not at all from two cells up. On a 1 m square the drifts and hollows are the
+	// map's own (lee loading, scour, Sx); only the 1.3 m octave is left under the cell.
+	float w0 = clamp(2.0 - 9.0 / p_cell, 0.0, 1.0);
+	float w1 = clamp(2.0 - 3.5 / p_cell, 0.0, 1.0);
+	float w2 = clamp(2.0 - 1.3 / p_cell, 0.0, 1.0);
+	float n = 0.55 * w0 * (snow_value_noise(p_pos / 9.0) - 0.5) + 0.3 * w1 * (snow_value_noise(p_pos / 3.5 + 17.0) - 0.5) + 0.15 * w2 * (snow_value_noise(p_pos / 1.3 + 5.0) - 0.5);
+	float z = clamp(n / 0.15, -3.0, 3.0);
 	// The thinning fringe: near the melt-out line the last centimetres break up at the scale of stones and
 	// tussocks under them, so the edge goes over a metre or so of speckle, not at once.
 	float m = 0.6 * snow_value_noise(p_pos / 1.1 + 3.0) + 0.4 * snow_value_noise(p_pos / 0.45 + 9.0);
 	float zf = clamp((m - 0.5) / 0.17, -3.0, 3.0);
-	return exp(0.47 * z + 0.5 * zf - 0.235);
+	// The mean stays the cell's: the lognormal's -sigma^2/2, with the share of the spread the octaves left keep.
+	float kept = length(vec3(0.55 * w0, 0.3 * w1, 0.15 * w2)) / length(vec3(0.55, 0.3, 0.15));
+	return exp(0.47 * z + 0.5 * zf - 0.5 * (0.47 * kept) * (0.47 * kept) - 0.125);
+}
+
+// The cell size (m) of the snow map that answers at a world position: the near square's, faded to the world
+// tier's across its outer tenth, as snow_cover_at() blends them; 1e6 where no map answers (nothing resolved).
+float snow_map_cell_at(vec3 p_world_pos) {
+	float cell = 1e6;
+	if (snow_world_rect.z > 0.0) {
+		vec2 wuv = (p_world_pos.xz - snow_world_rect.xy) / snow_world_rect.zw;
+		if (all(greaterThanEqual(wuv, vec2(0.0))) && all(lessThanEqual(wuv, vec2(1.0)))) {
+			cell = snow_world_rect.z / float(textureSize(snow_world_map, 0).x);
+		}
+	}
+	if (snow_map_rect.z > 0.0) {
+		vec2 nuv = (p_world_pos.xz - snow_map_rect.xy) / snow_map_rect.zw;
+		vec2 ne = min(nuv, 1.0 - nuv);
+		float nw = snow_world_rect.z > 0.0 ? clamp(min(ne.x, ne.y) * 10.0, 0.0, 1.0) : step(0.0, min(ne.x, ne.y));
+		if (nw > 0.0) {
+			cell = mix(min(cell, 1e4), snow_map_rect.z / float(textureSize(snow_map, 0).x), nw);
+		}
+	}
+	return cell;
 }
 
 // The snowpack at a world position: (covered share, albedo, melt water, 1 where a pack answers). The world tier
@@ -1178,10 +1221,12 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 	float under = 0.0;
 	float crown = 0.0;
 	float crown_load = 0.0;
+	float cell = 1.0; // m, the cell of the map that answers (blended across the square's fade)
 	if (snow_world_rect.z > 0.0) {
 		vec2 wuv = (p_world_pos.xz - snow_world_rect.xy) / snow_world_rect.zw;
 		if (all(greaterThanEqual(wuv, vec2(0.0))) && all(lessThanEqual(wuv, vec2(1.0)))) {
 			s = snow_map_bspline(snow_world_map, wuv);
+			cell = snow_world_rect.z / float(textureSize(snow_world_map, 0).x);
 			have = true;
 		}
 	}
@@ -1193,6 +1238,7 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 		if (nw > 0.0) {
 			vec2 half_texel = 0.5 / vec2(textureSize(snow_map, 0));
 			s = mix(s, snow_map_bspline(snow_map, nuv), nw);
+			cell = mix(have ? cell : 1.0, snow_map_rect.z / float(textureSize(snow_map, 0).x), nw);
 			have = true;
 			// Shelter: well under the surface the pack lies on (a roof, an overhang) stays bare; well above it,
 			// in a tree crown, the snow is what the canopy holds (docs/ideas/snow.md, follow-ups).
@@ -1203,7 +1249,7 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 				// mean, and the drawn ground's hollows lie under it.
 				under = (1.0 - smoothstep(-0.8, -0.4, dy)) * step(100.0, c.a) * nw;
 				crown = smoothstep(1.5, 3.0, dy) * step(0.05, c.b) * nw;
-				crown_load = c.g;
+				crown_load = max(c.g, 0.0);
 			}
 		}
 	}
@@ -1214,7 +1260,7 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 	// tanh(depth / (2.5 z0 (rho / rho_new)^m)), rho_new 100 kg/m3, m 1. Their z0 of 0.01 m is a model cell's: it
 	// holds the cell's spread of depths. Here that spread is drawn (snow_subgrid), so what is left is the ground's
 	// own roughness under the pixel (grains, clods, small stones): z0 0.004 m.
-	float cover = tanh(max(s.r, 0.0) * snow_subgrid(p_world_pos) / (0.01 * max(s.a * 10.0, 0.5))) * (1.0 - under);
+	float cover = tanh(max(s.r, 0.0) * snow_subgrid(p_world_pos, cell) / (0.01 * max(s.a * 10.0, 0.5))) * (1.0 - under);
 	// A crown shows its load: half its capacity whitens the upward needles.
 	cover = mix(cover, min(crown_load * 2.0, 1.0), crown);
 	return vec4(cover, s.g, clamp(s.b, 0.0, 1.0), 1.0);
@@ -1252,6 +1298,39 @@ float snow_press(vec2 p_pack, float p_stiffness) {
 	return smoothstep(0.0, 1.0, load / (300.0 * max(p_stiffness * p_stiffness, 0.05))) * smoothstep(0.02, 0.06, p_pack.x);
 }
 
+// The share of the drawn ground at a world position that is the cliff kit's recess (WorldGround.recess_at): a steep
+// face set back behind rock pillars, seen only through the joints between them. The pack lies on the pillars' tops,
+// not on the face behind them, so the ground's material leaves it bare. The catch map's blue holds it negated (its
+// canopy closure elsewhere); 0 outside the near square.
+float snow_recess_at(vec3 p_world_pos) {
+	if (snow_map_rect.z <= 0.0) {
+		return 0.0;
+	}
+	vec2 nuv = (p_world_pos.xz - snow_map_rect.xy) / snow_map_rect.zw;
+	if (any(lessThan(nuv, vec2(0.0))) || any(greaterThan(nuv, vec2(1.0)))) {
+		return 0.0;
+	}
+	vec2 half_texel = 0.5 / vec2(textureSize(snow_map, 0));
+	vec4 c = textureLod(snow_catch_map, clamp(nuv, half_texel, 1.0 - half_texel), 0.0);
+	return c.a > 0.5 ? clamp(-c.b, 0.0, 1.0) : 0.0;
+}
+
+// How exposed to the wind the ground at a world position is, 0 to 1 (SnowCover3D's Winstral Sx below 0, ramped over
+// its 15 degrees): the catch map's green holds it negated where no canopy stands (the canopy's load elsewhere); 0
+// outside the near square, whose 16 m world tier has no Sx.
+float snow_exposure_at(vec3 p_world_pos) {
+	if (snow_map_rect.z <= 0.0) {
+		return 0.0;
+	}
+	vec2 nuv = (p_world_pos.xz - snow_map_rect.xy) / snow_map_rect.zw;
+	if (any(lessThan(nuv, vec2(0.0))) || any(greaterThan(nuv, vec2(1.0)))) {
+		return 0.0;
+	}
+	vec2 half_texel = 0.5 / vec2(textureSize(snow_map, 0));
+	vec4 c = textureLod(snow_catch_map, clamp(nuv, half_texel, 1.0 - half_texel), 0.0);
+	return c.a > 0.5 ? clamp(-c.g, 0.0, 1.0) : 0.0;
+}
+
 // Surface hoar on the pack's top at a world position (mm; SnowCover3D hoar_enabled): the catch map's alpha is
 // 1 + mm / 10 where the cover answers. None on what lies well under or above that top (a roof's underside, a
 // crown).
@@ -1276,6 +1355,9 @@ float snow_hoar_at(vec3 p_world_pos) {
 )";
 	} else {
 		code += "float snow_hoar_at(vec3 p_world_pos) {\n\treturn 0.0;\n}\n";
+		code += "float snow_map_cell_at(vec3 p_world_pos) {\n\treturn 1e6;\n}\n";
+		code += "float snow_recess_at(vec3 p_world_pos) {\n\treturn 0.0;\n}\n";
+		code += "float snow_exposure_at(vec3 p_world_pos) {\n\treturn 0.0;\n}\n";
 	}
 	code += R"(
 // Snow weight on a surface from the covered share. Snow slides off past p_max_slope (its angle of repose) and
@@ -1309,20 +1391,36 @@ float snow_patch_noise(vec3 p_p) {
 	return mix(mix(mix(r[0], r[1], f.x), mix(r[2], r[3], f.x), f.y), mix(mix(r[4], r[5], f.x), mix(r[6], r[7], f.x), f.y), f.z);
 }
 
-float snow_cover_weight(float p_cover, float p_max_slope, vec3 p_geo_normal, vec3 p_normal, vec3 p_pos, vec3 p_face_normal) {
+float snow_cover_weight(float p_cover, float p_max_slope, vec3 p_geo_normal, vec3 p_normal, vec3 p_pos, vec3 p_face_normal, float p_footprint) {
 	float w = snow_cover_weight(p_cover, p_max_slope, p_geo_normal, p_normal);
 	float steep = 1.0 - smoothstep(0.8, 0.92, p_face_normal.y);
 	if (steep <= 0.0 || w <= 0.0) {
 		return w;
 	}
 	float cover = clamp(p_cover, 0.0, 1.0);
-	float v = 0.65 * snow_patch_noise(vec3(p_pos.x / 6.0, p_pos.y / 2.5, p_pos.z / 6.0)) + 0.35 * snow_patch_noise(vec3(p_pos.x / 2.0, p_pos.y / 1.2, p_pos.z / 2.0) + 31.0);
+	// Each octave only where a pixel resolves it (two pixels to its lattice up the face, Nyquist): finer, it prints
+	// a white speckle over a distant face, and the patches give way to their mean, the share of the face that holds.
+	float fine = 1.0 - smoothstep(0.3, 0.6, p_footprint);
+	float coarse = 1.0 - smoothstep(0.6, 1.25, p_footprint);
+	float v = 0.65 * snow_patch_noise(vec3(p_pos.x / 6.0, p_pos.y / 2.5, p_pos.z / 6.0)) + 0.35 * mix(0.5, snow_patch_noise(vec3(p_pos.x / 2.0, p_pos.y / 1.2, p_pos.z / 2.0) + 31.0), fine);
+	// The noise stands in for scour and lee loading the map does not resolve. Where its cells are finer than the
+	// patches (a 1 m near square), the map's own drift, scour and slides already lay the snow along the face's
+	// ribs and hollows, and the noise would only print a fixed camouflage over them: each octave counts as in
+	// snow_subgrid(), by its lattice against the cell.
+	// The map is drawn straight down (XZ), so on a face its cell spans cell / cos(slope) along the face: one 1 m
+	// cell on a 75 degree wall covers about 4 m of its height, and the map's bilinear ramps between cells print as
+	// smooth white streaks down the wall (the stretch of any planar projection on steep ground: Geiss 2007, GPU
+	// Gems 3 ch. 1). The patches stand in for what the map no longer resolves there.
+	float cell = snow_map_cell_at(p_pos) / max(p_face_normal.y, 0.05);
+	float gate = 0.65 * clamp(2.0 - 6.0 / cell, 0.0, 1.0) + 0.35 * clamp(2.0 - 2.0 / cell, 0.0, 1.0);
 	// Held where the noise is over 1.05 - 0.6 cover: a few patches at half cover, about two thirds of the ledges'
 	// length under a full cover (the snow that slides off a face is what loads its ledges, but the wind scours the
 	// lips of a face whatever the season: a bedded face under deep snow is lined, not ruled).
 	float bare = 1.05 - 0.6 * cover;
-	float patch = smoothstep(bare - 0.05, bare + 0.05, v);
-	return w * mix(1.0, patch, steep);
+	// The share of the face over the threshold, sampled from the noise itself (1 - smoothstep(0.2, 0.8, bare) within
+	// 0.02 of it over 200000 points).
+	float patch = mix(1.0 - smoothstep(0.2, 0.8, bare), smoothstep(bare - 0.05, bare + 0.05, v), coarse);
+	return w * mix(1.0, patch, steep * gate);
 }
 
 // Snow over a surface: albedo from the pack's age, ice F0 0.018 (specular 0.335, as F0 = 0.16 specular squared),
@@ -3662,10 +3760,11 @@ void fragment() {)";
 	}
 	if (features[FEATURE_GROUND_DEFORM]) {
 		if (!features[FEATURE_WETNESS]) {
-			// Pore water (sand stage 4) darkens and smooths the sand by Lagarde's porous model, porosity 0.6.
+			// Pore water (sand stage 4) darkens the sand (Lekner and Dorf 1988, as weather_wetness_apply(); sand wets
+			// through) and smooths it (Lagarde 2013, porosity 0.6).
 			code += R"(	{
 		float gw_f = mix(1.0, 0.2, (1.0 - METALLIC) * 0.6);
-		ALBEDO *= mix(1.0, gw_f, ground_wet.x);
+		ALBEDO = mix(ALBEDO, ALBEDO * 0.525 / (1.0 - 0.475 * ALBEDO), ground_wet.x * (1.0 - METALLIC));
 		ROUGHNESS *= mix(1.0, gw_f, 0.5 * ground_wet.x);
 	}
 )";

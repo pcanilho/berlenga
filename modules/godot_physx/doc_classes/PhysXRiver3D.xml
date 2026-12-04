@@ -177,6 +177,9 @@
 		<member name="base_height_source" type="NodePath" setter="set_base_height_source" getter="get_base_height_source" default="NodePath(&quot;&quot;)">
 			A node with a [code]base_height_at(world_xz: Vector2) -&gt; float[/code] method giving the ground as it was before carving (a terrain deformer keeps those heights). When set, the river reads the ground from it instead of measuring, so once its channel is carved it does not measure the channel and carve deeper on every rebuild. Return NAN where there is no ground.
 		</member>
+		<member name="bed_conductivity" type="float" setter="set_bed_conductivity" getter="get_bed_conductivity" default="0.01">
+			The bed's hydraulic conductivity (m/s). A hollow in the bed behind a sill fills only until the water seeping through the sill carries the river's discharge (Dupuit 1863), so a trickle over coarse gravel or talus (1e-3 to 1 m/s; Freeze and Cherry 1979) runs into the hollow and out under the sill, and only a river big enough fills its pools to the brim. 0: every pool fills to its brim.
+		</member>
 		<member name="bend_superelevation" type="bool" setter="set_bend_superelevation" getter="get_bend_superelevation" default="true">
 			The surface banks up towards the outside of each bend by about [code]U² w / (g r)[/code] (the centrifugal tilt of open-channel flow round a bend), held to half the mean depth across the half width.
 		</member>

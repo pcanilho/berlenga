@@ -136,6 +136,11 @@ All of this lives in the weather module, next to the clouds, so one node owns th
      scrubbing work.
    - A Meeus ephemeris gives the sun, the moon, the moon's phase and position angle, and the sidereal time.
    - It drives `sun_light` and a new `moon_light`, both `DirectionalLight3D`.
+   - Closed form (TerraGen review, `terragen.md`, picked 3 Dec): the sky state is computed each frame from an
+     absolute time (epoch plus seconds), never accumulated from frame deltas, so scrubbing, save and load and a
+     networked client land on the same sun and moon. The clock's time scale is its own, separate from
+     `Engine.time_scale`: a time-lapse never speeds up physics, cloth or animation. Weather that integrates
+     (puddles, snow, drying) reads the clock's scaled time explicitly.
 2. **Hillaire atmosphere in `WeatherSkyMaterial`** (weather step 2, already planned).
    - The sun and the moon are both atmosphere lights.
    - The transmittance table is also read on the CPU, so each light's colour and lux follow its elevation.

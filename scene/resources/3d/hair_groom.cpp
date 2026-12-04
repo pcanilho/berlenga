@@ -110,8 +110,8 @@ bool HairGroom::grow_on_mesh(const Ref<Mesh> &p_mesh, int p_surface, int p_count
 		if (mask.is_null()) {
 			return 1.0f;
 		}
-		const int x = CLAMP(int(Math::fposmod(p_uv.x, 1.0f) * mask->get_width()), 0, mask->get_width() - 1);
-		const int y = CLAMP(int(Math::fposmod(p_uv.y, 1.0f) * mask->get_height()), 0, mask->get_height() - 1);
+		const int x = CLAMP(int(Math::fposmod(p_uv.x, real_t(1.0)) * mask->get_width()), 0, mask->get_width() - 1);
+		const int y = CLAMP(int(Math::fposmod(p_uv.y, real_t(1.0)) * mask->get_height()), 0, mask->get_height() - 1);
 		return mask->get_pixel(x, y).get_v();
 	};
 

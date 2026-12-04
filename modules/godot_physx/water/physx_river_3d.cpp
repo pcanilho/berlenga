@@ -53,6 +53,7 @@
 #include "servers/physics_3d/physics_server_3d.h"
 
 #ifdef GODOT_PHYSX_FLOW
+#include "../flow/physx_flow_3d.h"
 #include "../flow/physx_flow_emitter_3d.h"
 #endif
 
@@ -86,7 +87,9 @@ uniform float flow_period = 1.5;
 uniform float fade_in_length = 0.0;
 uniform vec4 water_color : source_color = vec4(0.10, 0.25, 0.24, 0.72);
 uniform vec4 shallow_color : source_color = vec4(0.32, 0.42, 0.34, 0.35);
-uniform vec4 foam_color : source_color = vec4(0.92, 0.95, 0.97, 0.95);
+// Foam albedo: fresh dense whitecaps measure about 0.5, flat across the visible (Dierssen 2019, Front. Earth Sci.
+// 7:14, stage A); sRGB 0.735 is linear 0.5 (docs/ideas/water-parameters.md).
+uniform vec4 foam_color : source_color = vec4(0.735, 0.735, 0.735, 0.95);
 // Path tracing only: river water is murkier than the sea (more red and
 // green taken out per metre, more fine silt scattering).
 uniform vec3 pathtraced_absorption = vec3(0.6, 0.14, 0.1);
@@ -226,6 +229,27 @@ vec2 ripple_slope(vec2 p) {
 	return s;
 }
 
+// ripple_slope with each octave faded by the pixel's footprint fp (in p's units), as ripple_detail_slope fades the
+// capillaries: an octave whose cells are finer than a pixel aliases into a per-pixel speckle of sky and bank (from
+// 150 m up a river read as grey grain), so it leaves the normal and its mean square slope goes to r_hidden for the
+// roughness instead (Toksvig 2005; Olano and Baker, LEAN mapping, 2010): far water keeps the ripples' blur of the
+// sky, not their aliases.
+vec2 ripple_slope_fp(vec2 p, float fp, out float r_hidden) {
+	const float F[3] = float[3](1.7, 3.9, 8.6);
+	const float A[3] = float[3](0.5, 0.3, 0.2);
+	const vec2 O[3] = vec2[3](vec2(0.0), vec2(11.0), vec2(-7.0));
+	vec2 s = vec2(0.0);
+	r_hidden = 0.0;
+	for (int i = 0; i < 3; i++) {
+		float shown = 1.0 - smoothstep(0.25, 1.0, fp * F[i]);
+		if (shown > 0.0) {
+			s += r_noise_grad(p * F[i] + O[i]) * A[i] * shown;
+		}
+		r_hidden += 0.5 * A[i] * A[i] * (1.0 - shown);
+	}
+	return s;
+}
+
 // Gust ripples (docs/ideas/wind.md): the shared wind roughens the water where it blows. The short waves' mean
 // square slope follows the local wind as Cox and Munk (1954) measured it (0.00512 U10 beyond the calm), and
 // vanishes below the capillary onset (about 1 m/s), so lulls leave glassy patches and gusts sweep darker cat's
@@ -233,7 +257,8 @@ vec2 ripple_slope(vec2 p) {
 // about the slowest capillary-gravity phase speed (0.23 m/s). Narrow water is fetch-limited: wind_ripple_strength.
 uniform bool wind_ripples = true;
 uniform float wind_ripple_strength : hint_range(0.0, 2.0, 0.01) = 0.5;
-vec2 river_wind_slope(vec2 xz, vec2 flow) {
+vec2 river_wind_slope(vec2 xz, vec2 flow, float footprint, out float r_hidden) {
+	r_hidden = 0.0;
 #ifdef RIVER_WEATHER
 	if (!wind_ripples || weather_map_rect.z <= 0.0) {
 		return vec2(0.0);
@@ -249,9 +274,15 @@ vec2 river_wind_slope(vec2 xz, vec2 flow) {
 	vec2 c = vec2(-d.y, d.x);
 	vec2 q = xz - (flow + d * 0.23) * water_time;
 	// Short along the wind (crests across it), longer across it.
-	vec2 g = ripple_slope(vec2(dot(q, d) * 9.0, dot(q, c) * 4.0) + vec2(31.7, 3.3));
+	// Footprint along the wind, the finer axis (the cross-wind octaves fade a little early).
+	float g_hidden;
+	vec2 g = ripple_slope_fp(vec2(dot(q, d) * 9.0, dot(q, c) * 4.0) + vec2(31.7, 3.3), footprint * 9.0, g_hidden);
 	// ripple_slope's rms is about 0.35 per axis: scale it to the Cox-Munk rms.
-	return (d * g.x + c * g.y * 0.6) * (sqrt(var) * wind_ripple_strength / 0.35);
+	float k = sqrt(var) * wind_ripple_strength / 0.35;
+	// The faded wavelets' slope variance (both axes; the cross-wind one at 0.6 squared): far water reads the gusts
+	// as rougher, duller patches, the cat's paws seen from a height.
+	r_hidden = k * k * g_hidden * 0.68;
+	return (d * g.x + c * g.y * 0.6) * k;
 #else
 	return vec2(0.0);
 #endif
@@ -451,11 +482,6 @@ void fragment() {
 		ALPHA_SCISSOR_THRESHOLD = 0.5;
 	} else {
 #endif
-	// Surface-gradient blend of the two phases, renormalised so the crossover
-	// doesn't flatten the ripples (phase B is shifted half a tile, so the two are
-	// close to independent).
-	vec2 slope = (ripple_slope(p - o_a * ripple_scale) * w + ripple_slope(p - o_b * ripple_scale + vec2(13.1, 7.7)) * (1.0 - w))
-			/ sqrt(w * w + (1.0 - w) * (1.0 - w));
 	// The pixel's footprint on the water (m). The path tracer's is its ray cone's: drawing every octave there left the
 	// ripples finer than a pixel to the samples, a speckle of sky and bank glints over distant water that raster
 	// filters into the roughness (Toksvig; the hidden slope variance below).
@@ -476,14 +502,26 @@ void fragment() {
 	float footprint = (ortho ? 1.0 : eye_d) * pix / max(abs(dot(eye_dir, normalize(v_normal))), 0.15);
 	float foam_fp = footprint;
 #endif
-	float ripple_hidden = 0.0;
+	float ripple_hidden;
+	vec2 slope;
+	{
+		// Surface-gradient blend of the two phases, renormalised so the crossover
+		// doesn't flatten the ripples (phase B is shifted half a tile, so the two are
+		// close to independent).
+		float h_a;
+		float h_b;
+		vec2 s_a = ripple_slope_fp(p - o_a * ripple_scale, footprint * ripple_scale, h_a);
+		vec2 s_b = ripple_slope_fp(p - o_b * ripple_scale + vec2(13.1, 7.7), footprint * ripple_scale, h_b);
+		slope = (s_a * w + s_b * (1.0 - w)) / sqrt(w * w + (1.0 - w) * (1.0 - w));
+		ripple_hidden = h_a * w + h_b * (1.0 - w);
+	}
 	if (ripple_detail > 0.0) {
 		float h_a;
 		float h_b;
 		vec2 d_a = ripple_detail_slope(p - o_a * ripple_scale, footprint, h_a);
 		vec2 d_b = ripple_detail_slope(p - o_b * ripple_scale + vec2(13.1, 7.7), footprint, h_b);
 		slope += ripple_detail * (d_a * w + d_b * (1.0 - w)) / sqrt(w * w + (1.0 - w) * (1.0 - w));
-		ripple_hidden = ripple_detail * ripple_detail * (h_a * w + h_b * (1.0 - w));
+		ripple_hidden += ripple_detail * ripple_detail * (h_a * w + h_b * (1.0 - w));
 	}
 	float speed = length(flow);
 	float depth = v_info.r * 4.0 - 1.0;
@@ -501,7 +539,12 @@ void fragment() {
 	float ripple_amp = (ripple_strength + ripple_speed_strength * speed) * smoothstep(0.0, 0.15, depth);
 	slope *= ripple_amp;
 	ripple_hidden *= ripple_amp * ripple_amp;
-	slope += river_wind_slope(v_world.xz, flow) * smoothstep(0.0, 0.15, depth);
+	{
+		float wind_hidden;
+		float calm = smoothstep(0.0, 0.15, depth);
+		slope += river_wind_slope(v_world.xz, flow, footprint, wind_hidden) * calm;
+		ripple_hidden += wind_hidden * calm * calm;
+	}
 	vec3 n_mesh = normalize(v_normal);
 	if (n_mesh.y < 0.0) {
 		n_mesh = -n_mesh;
@@ -672,7 +715,7 @@ void fragment() {
 		vec3 bed_p;
 		float sun_share;
 		vec3 amb;
-		base_rgb = water_clear_through_ex(clear_screen, clear_depth, v_world, normalize(v_world - CAMERA_POSITION_WORLD), world_normal, SCREEN_UV, max(v_info.r * 4.0 - 1.0, 0.0), pathtraced_absorption + sed_abs, med_sca, med_g, sun_dir, sun_irr, sky, water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, VIEW_MATRIX, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, true, seen, bed_p, sun_share, amb);
+		base_rgb = water_clear_through_ex(clear_screen, clear_depth, v_world, normalize(v_world - CAMERA_POSITION_WORLD), world_normal, SCREEN_UV, max(v_info.r * 4.0 - 1.0, 0.0), pathtraced_absorption + sed_abs, med_sca, med_g, sun_dir, sun_irr, sky, water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, VIEW_MATRIX, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, true, seen, bed_p, sun_share, amb, EXPOSURE);
 		if (raster_lamp_count > 0) {
 			// Lamps above or in the stream: their light on the bed put right, and their beams in the water.
 			vec3 st_w = pathtraced_absorption + sed_abs + med_sca;
@@ -727,9 +770,9 @@ void fragment() {
 	if (screen_reflections) {
 		if (raster_reflections) {
 			// The banks in the mirror where the screen holds them, the sky elsewhere.
-			refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 24.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX);
+			refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 24.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 		} else {
-			refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, edge * (1.0 - foam), water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX);
+			refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, edge * (1.0 - foam), water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 		}
 	}
 	wr_sun_body = sun_body;
@@ -801,7 +844,9 @@ render_mode blend_mix, cull_back;
 
 uniform float water_time = 0.0;
 uniform vec4 water_color : source_color = vec4(0.30, 0.42, 0.42, 0.45);
-uniform vec4 foam_color : source_color = vec4(0.92, 0.95, 0.97, 0.95);
+// Foam albedo: fresh dense whitecaps measure about 0.5, flat across the visible (Dierssen 2019, Front. Earth Sci.
+// 7:14, stage A); sRGB 0.735 is linear 0.5 (docs/ideas/water-parameters.md).
+uniform vec4 foam_color : source_color = vec4(0.735, 0.735, 0.735, 0.95);
 uniform vec3 pathtraced_absorption = vec3(0.6, 0.14, 0.1);
 // The load the river carries (silt, ash: water_sediment.h), its absorption: the sheet and its white water take its colour.
 uniform vec3 sediment_absorption = vec3(0.0);
@@ -971,6 +1016,8 @@ void PhysXRiver3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_outlet_head"), &PhysXRiver3D::get_outlet_head);
 	ClassDB::bind_method(D_METHOD("set_mouth_target", "path"), &PhysXRiver3D::set_mouth_target);
 	ClassDB::bind_method(D_METHOD("get_mouth_target"), &PhysXRiver3D::get_mouth_target);
+	ClassDB::bind_method(D_METHOD("set_bed_conductivity", "metres_per_second"), &PhysXRiver3D::set_bed_conductivity);
+	ClassDB::bind_method(D_METHOD("get_bed_conductivity"), &PhysXRiver3D::get_bed_conductivity);
 	ClassDB::bind_method(D_METHOD("set_fall_min_height", "height"), &PhysXRiver3D::set_fall_min_height);
 	ClassDB::bind_method(D_METHOD("get_fall_min_height"), &PhysXRiver3D::get_fall_min_height);
 	ClassDB::bind_method(D_METHOD("set_fall_exclusions", "points"), &PhysXRiver3D::set_fall_exclusions);
@@ -1078,6 +1125,7 @@ void PhysXRiver3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "mouth_target", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterSurface3D,PhysXRiver3D"), "set_mouth_target", "get_mouth_target");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mouth_blend", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"), "set_mouth_blend", "get_mouth_blend");
 	ADD_GROUP("Waterfalls", "fall_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bed_conductivity", PROPERTY_HINT_RANGE, "0,1,0.0001,or_greater,suffix:m/s"), "set_bed_conductivity", "get_bed_conductivity");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fall_min_height", PROPERTY_HINT_RANGE, "0,20,0.1,or_greater,suffix:m"), "set_fall_min_height", "get_fall_min_height");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_VECTOR3_ARRAY, "fall_exclusions"), "set_fall_exclusions", "get_fall_exclusions");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "fall_spray"), "set_fall_spray", "get_fall_spray");
@@ -1938,7 +1986,8 @@ void PhysXRiver3D::_notification(int p_what) {
 			}
 			_queue_build();
 			set_physics_process_internal(true);
-			set_process_internal(!Engine::get_singleton()->is_editor_hint());
+			// In the editor too: its view needs the sky and sun the surface mirrors (below).
+			set_process_internal(true);
 			WorldContracts::register_water(this);
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
@@ -1975,6 +2024,14 @@ void PhysXRiver3D::_notification(int p_what) {
 			_sediment_update(get_physics_process_delta_time());
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
+			if (Engine::get_singleton()->is_editor_hint()) {
+				// The editor's view, through the editor's own camera: still water with the game's material, which
+				// without the reflection uniforms mirrors nothing and drew flat grey (as PhysXWaterSurface3D's).
+				if (water_material.is_valid()) {
+					raster_reflection_state.update(this, water_material, raster_reflections, WorldContracts::get_view_camera(this));
+				}
+				break;
+			}
 			water_time += get_process_delta_time();
 			if (water_material.is_valid()) {
 				water_material->set_shader_parameter(SNAME("water_time"), (float)Math::fmod(water_time, 3600.0));
@@ -3193,6 +3250,78 @@ void PhysXRiver3D::_build() {
 				if (!owned[i] && (fall_after[i] || fall_after[i - 1]) && sections[i].surface > sections[i - 1].surface) {
 					sections[i].surface = MAX(sections[i - 1].surface, low[i] + 0.002f);
 					sections[i].centre.y = sections[i].surface;
+				}
+			}
+			// Ponds behind sills. A closed hollow in the bed fills only until the water seeping through its sill
+			// carries the inflow: Dupuit's discharge through an earth bank on an impervious base (Dupuit 1863;
+			// Harr 1962), Q = k T (h1^2 - h2^2) / (2 L), with h1 the pond's depth over its floor, h2 about 0 where
+			// the ground below the sill comes back down to that floor, L the sill's length and T the pond's top
+			// width at the sill. A trickle in a coarse bed (gravel and talus pass 1e-3 to 1 m/s; Freeze and
+			// Cherry 1979, table 2.2) runs down into the hollow and out under the sill instead of standing metres
+			// deep over the cascade that feeds it (the river went underground there), while a real river fills
+			// its pools to the brim.
+			if (bed_conductivity > 0.0f) {
+				int a = 0;
+				while (a < count) {
+					if (!owned[a] || sections[a].surface - low[a] < 0.5f) {
+						a++;
+						continue;
+					}
+					int b = a;
+					while (b + 1 < count && owned[b + 1] && sections[b + 1].surface - low[b + 1] >= 0.5f) {
+						b++;
+					}
+					float floor_y = low[a];
+					for (int i = a; i <= b; i++) {
+						floor_y = MIN(floor_y, low[i]);
+					}
+					const float level = sections[b].surface;
+					// Where the ground below the sill comes back down to the pond's floor (h2 = 0), or the river's
+					// end, with the ground there standing h2 over the floor.
+					int e = b + 1;
+					while (e < count - 1 && low[e] > floor_y) {
+						e++;
+					}
+					// Only a pond held up by its sill (the bed below it reaching the pond's level): backwater from
+					// the water the river ends in stands at that water's level.
+					float crest = -Math::INF;
+					for (int i = b + 1; i <= e && i < count; i++) {
+						crest = MAX(crest, low[i]);
+					}
+					if (b + 1 < count && crest >= level - 0.05f && sections[b].froude < 0.05f) {
+						const float sill = MAX(sections[e].s - sections[b].s, ds);
+						const float h2 = MAX(low[e] - floor_y, 0.0f);
+						float area, top, kk, pp;
+						props(b, level, area, top, kk, pp);
+						const float h1 = Math::sqrt(h2 * h2 + 2.0f * sill * sections[b].discharge / (bed_conductivity * MAX(top, 0.1f)));
+						if (floor_y + h1 < level - 0.01f) {
+							const float lowered = floor_y + h1;
+							for (int i = a; i <= b; i++) {
+								sections[i].surface = MAX(MIN(sections[i].surface, lowered), low[i] + 0.002f);
+								sections[i].centre.y = sections[i].surface;
+							}
+							// Upstream, the reach coming down into the pond keeps its own surface above the
+							// lowered level; over the sill the water is underground.
+							for (int i = b + 1; i < e; i++) {
+								if (sections[i].surface > low[i] - 0.01f) {
+									sections[i].surface = low[i] - 0.01f;
+									sections[i].centre.y = sections[i].surface;
+									sections[i].froude = 0.0f;
+								}
+							}
+						}
+					}
+					a = b + 1;
+				}
+			}
+			// A pond that does fill stands level back up over the reach feeding it: still water can't step down
+			// upstream (the cascade above it is drowned).
+			for (int i = count - 2; i >= 0; i--) {
+				const Section &dn = sections[i + 1];
+				if (sections[i].surface < dn.surface - 0.25f && dn.surface - low[i + 1] > 0.002f && dn.froude < 0.05f && low[i] < dn.surface) {
+					sections[i].surface = dn.surface;
+					sections[i].centre.y = dn.surface;
+					sections[i].cascade = false;
 				}
 			}
 			// Cascades from the profile (as above, but a jump steps the surface up, not down).
@@ -4450,8 +4579,10 @@ void PhysXRiver3D::_build_fall_effects() {
 		if (fall_mist) {
 			bool to_flow = false;
 #ifdef GODOT_PHYSX_FLOW
-			// A scene with a PhysXFlow3D simulates the mist in its own gas grid (a full fluid solve).
-			to_flow = is_inside_tree() && !get_tree()->get_root()->find_children("*", "PhysXFlow3D", true, false).is_empty();
+			// A scene with its own PhysXFlow3D (one, not a system's private grid such as the rockfall dust's) simulates
+			// the mist in that gas grid (a full fluid solve).
+			PhysXFlow3D *scene_flow = is_inside_tree() ? PhysXFlowEmitter3D::find_public_flow(get_tree()) : nullptr;
+			to_flow = scene_flow != nullptr;
 			if (to_flow) {
 				PhysXFlowEmitter3D *mist = memnew(PhysXFlowEmitter3D);
 				mist->set_regional_smoke(false); // its smoke is reported by its owner, or is not smoke
@@ -4466,6 +4597,7 @@ void PhysXRiver3D::_build_fall_effects() {
 				mist->set_temperature(0.0f);
 				mist->set_smoke(CLAMP(power / 100000.0f, 0.2f, 2.0f));
 				add_child(mist, false, INTERNAL_MODE_BACK);
+				mist->set_flow_path(mist->get_path_to(scene_flow)); // that grid, even if another is added later
 				fall_effects.push_back(mist);
 			}
 #endif
@@ -4518,6 +4650,11 @@ void PhysXRiver3D::_build_fall_effects() {
 		}
 	}
 	(void)c;
+}
+
+void PhysXRiver3D::set_bed_conductivity(float p_k) {
+	bed_conductivity = MAX(p_k, 0.0f);
+	_queue_build();
 }
 
 void PhysXRiver3D::set_fall_min_height(float p_height) {

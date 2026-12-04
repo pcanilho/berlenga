@@ -97,6 +97,20 @@ func _check_measured() -> void:
 	var r90 := WeatherMap3D.rain_fraction(1.376, 0.9)
 	var r80 := WeatherMap3D.rain_fraction(2.014, 0.8)
 	_check("rain-snow line matches Jennings et al. (2018)", absf(r90 - 0.5) < 0.01 and absf(r80 - 0.5) < 0.01, "%.3f at 1.38 C 90%%, %.3f at 2.01 C 80%%" % [r90, r80])
+	# Wallingford Procedure depression storage on paving, 0.071 mm / sqrt(S): 0.50 mm at a 2% fall, 1.59 mm flat.
+	var d2 := WeatherMap3D.depression_storage(0.02)
+	var d0 := WeatherMap3D.depression_storage(0.0)
+	_check("puddles hold the Wallingford depression storage", absf(d2 - 0.502) < 0.002 and absf(d0 - 1.588) < 0.002, "%.3f mm at 2%%, %.3f mm flat" % [d2, d0])
+	# The young ring's scaling rests on the ring holding its energy. Craeye et al. 1999 measured that energy as about
+	# 2% of a 2.8 mm drop's kinetic energy near terminal speed; spread as linear waves (mean energy (rho g + sigma k^2)
+	# a^2 / 2 per area) over their ring, 2 pi r w with r 0.124 m, w 0.06 m, k 0.2 /mm, it must give their measured
+	# 0.1 mm height at 0.8 s to within the measurement (they quote orders of magnitude): within a factor of 2.
+	var dd := 2.8e-3
+	var v := 9.65 - 10.3 * exp(-0.6 * dd * 1000.0)
+	var ke := 0.5 * 1000.0 * PI * pow(dd, 3) / 6.0 * v * v
+	var kk := 200.0
+	var a_ring := sqrt(2.0 * 0.02 * ke / (2.0 * PI * 0.124 * 0.06 * (1000.0 * 9.81 + 0.0728 * kk * kk)))
+	_check("ring energy (2% of the drop's) gives the measured 0.8 s ring height", a_ring > 0.05e-3 and a_ring < 0.2e-3, "%.3f mm, measured 0.1" % (a_ring * 1000.0))
 	# Koschmieder (1924): extinction 3.912 / visibility for a 2% contrast threshold; dry 40 km air.
 	var s := WeatherMap3D.aerosol_extinction(40.0, 0.0)
 	_check("haze matches Koschmieder's visibility (1924)", absf(s / (3.912 / 40000.0) - 1.0) < 0.001, "%s per m for 40 km" % str(s))

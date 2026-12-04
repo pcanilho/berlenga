@@ -22,10 +22,16 @@
 				Adds a sphere solid moving at [param velocity] (m/s) for the next simulation step only: the gas cannot enter it and takes on its velocity there. [PhysXCloth3D] calls it for some of its moving particles when its [member PhysXCloth3D.flow] is set, so a flapping flag stirs and parts the smoke.
 			</description>
 		</method>
+		<method name="clear_gas">
+			<return type="void" />
+			<description>
+				Drops all the gas at once: the grid is made again, empty (a few milliseconds). For an owner whose plume has gone out of anyone's view, which would otherwise cost a full step and draw every frame until it thinned out.
+			</description>
+		</method>
 		<method name="get_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				Diagnostics: [code]running[/code], [code]error[/code], [code]start_ms[/code] (grid creation), [code]step_ms[/code], [code]render_calls[/code], [code]render_outputs[/code], [code]readback_bytes[/code], [code]bounds[/code] (the gas, with [member cpu_readback]), [code]active_blocks[/code] (sparse blocks in use, of [member max_blocks]), [code]scatter_lights[/code] / [code]scatter_passes[/code] / [code]scatter_no_source[/code] (see [member light_scattering]: lights picked last step, scattering passes run, frames Flow had no volume to hand over), and Flow's pipeline / pass / resource counts.
+				Diagnostics: [code]running[/code], [code]error[/code], [code]start_ms[/code] (grid creation), [code]step_ms[/code], [code]render_calls[/code], [code]render_outputs[/code], [code]readback_bytes[/code], [code]bounds[/code] (the gas, with [member cpu_readback]), [code]active_blocks[/code] (sparse blocks in use, of [member max_blocks]), [code]gpu_bytes[/code] (the memory the grid's buffers and textures take), [code]released[/code] (no grid: see [member idle_release]), [code]idle[/code] (no enabled emitter and no block: the grid neither steps nor draws until an emitter comes back), [code]scatter_lights[/code] / [code]scatter_passes[/code] / [code]scatter_no_source[/code] (see [member light_scattering]: lights picked last step, scattering passes run, frames Flow had no volume to hand over), and Flow's pipeline / pass / resource counts.
 			</description>
 		</method>
 		<method name="get_washout_rate" qualifiers="const">
@@ -155,6 +161,9 @@
 		</member>
 		<member name="heat_shimmer_turbulence" type="float" setter="set_heat_shimmer_turbulence" getter="get_heat_shimmer_turbulence" default="0.35">
 			The turbulent temperature fluctuation below the grid's cells, as a share of the gas's excess over the air (about 0.3 to 0.4 on a fire plume's axis). It carries most of the visible shimmer. 0: only the simulated field bends light.
+		</member>
+		<member name="idle_release" type="float" setter="set_idle_release" getter="get_idle_release" default="5.0">
+			Seconds the grid may stay idle (no enabled emitter, no block in use) before it is destroyed and its memory returned: Flow reserves memory for all of [member max_blocks] when the grid is made. The first emitter makes it again, and in a running game the grid is first made by its first emitter too, so a scene's dust, mist or fire that has not started costs no memory. [code]0[/code] keeps the grid for the node's life. The editor always keeps it.
 		</member>
 		<member name="ignition_temperature" type="float" setter="set_ignition_temperature" getter="get_ignition_temperature" default="0.05">
 			The temperature above which fuel burns (see [member combustion]).

@@ -43,6 +43,7 @@
 #endif
 #endif
 #include <thirdparty/re-spirv/re-spirv.h>
+#include <memory>
 #include <thirdparty/vulkan/vk_mem_alloc.h>
 
 #include <drivers/vulkan/godot_vulkan.h>
@@ -246,6 +247,15 @@ private:
 	BufferID breadcrumb_buffer;
 	uint32_t breadcrumb_offset = 0u;
 	uint32_t breadcrumb_id = 0u;
+	// The GPU label (--gpu-markers) each breadcrumb slot was written for, printed on a device loss: the passes
+	// that have no breadcrumb of their own (compute and ray tracing lists) are then named by their labels.
+	LocalVector<CharString> breadcrumb_labels;
+	void _insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data, const char *p_label);
+	// Pipelines named for the breadcrumbs (by their shaders, with --gpu-markers): a bind writes one with the name.
+	Mutex breadcrumb_pipeline_names_mutex;
+	HashMap<uint64_t, CharString> breadcrumb_pipeline_names;
+	void _breadcrumb_name_pipeline(uint64_t p_pipeline, const String &p_name);
+	void _breadcrumb_pipeline_bind(CommandBufferID p_cmd_buffer, uint64_t p_pipeline);
 #endif
 
 public:
@@ -517,6 +527,9 @@ private:
 		TightLocalVector<uint64_t> original_stage_size;
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
+
+	static std::shared_ptr<respv::Shader> _respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage);
+	static void _respv_parse_cache_release_idle();
 
 public:
 	virtual ShaderID shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) override final;

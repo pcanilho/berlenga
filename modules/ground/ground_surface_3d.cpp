@@ -31,6 +31,7 @@
 #include "core/os/os.h"
 #include "core/math/random_pcg.h"
 #include "core/templates/hashfuncs.h"
+#include "modules/terrain_deform/landscape_3d.h"
 #include "modules/terrain_deform/terrain_data_map_3d.h"
 #include "modules/terrain_deform/terrain_generator_3d.h"
 #include "modules/world/world_contracts.h"
@@ -329,6 +330,9 @@ GroundSurface3D::Cell GroundSurface3D::material_cell(float p_sand, float p_moist
 	// Wind moves only dry sand: a few percent of water binds the grains and the threshold climbs out of reach
 	// (Belly 1964; McKenna Neuman and Nickling 1989).
 	c.blown = s * (1.0f - Math::smoothstep(0.05f, 0.2f, m));
+	// Bare soil is an unpaved dirt road to a tyre: dry, it gives AP-42's dust at a dirt road's silt (add_dust()); damp,
+	// none, by the same dryness as dried tracked mud (_film_dust_share()).
+	c.dirt = (1.0f - s) * (1.0f - Math::smoothstep(0.1f, 0.3f, m));
 	// Leaf litter on top: compresses to a third under a boot, pushes little aside, and shows the darker
 	// soil where it is pressed through.
 	c.litter = MAX(p_litter, 0.0f);
@@ -340,6 +344,7 @@ GroundSurface3D::Cell GroundSurface3D::material_cell(float p_sand, float p_moist
 		c.darken = MAX(c.darken, 0.45f * lw);
 		c.tan_repose = MAX(c.tan_repose, Math::lerp(c.tan_repose, Math::tan(Math::deg_to_rad(60.0f)), lw));
 		c.blown *= 1.0f - lw;
+		c.dirt *= 1.0f - lw;
 		c.stickiness *= 1.0f - 0.7f * lw;
 		c.adhesion *= 1.0f - 0.7f * lw;
 	}
@@ -434,15 +439,20 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	next_relief.resize(p_n * p_n);
 	const bool keep = ground_valid && ground_n == p_n;
 	const bool keep_relief = keep && (int)ground_relief.size() == p_n * p_n;
+	const bool keep_lack = keep && (int)ground_lack.size() == p_n * p_n;
 	const Vector2i d = p_origin - ground_origin;
 	const float fallback = q.y0;
+	LocalVector<uint8_t> lack;
+	lack.resize(p_n * p_n);
+	int lacking = 0;
 	for (int z = 0; z < p_n; z++) {
 		for (int x = 0; x < p_n; x++) {
 			const int sx = x + d.x;
 			const int sz = z + d.y;
 			float h;
 			float rl = 0.0f;
-			if (keep && sx >= 0 && sz >= 0 && sx < p_n && sz < p_n) {
+			uint8_t none = 0;
+			if (keep && sx >= 0 && sz >= 0 && sx < p_n && sz < p_n && !(keep_lack && ground_lack[sz * p_n + sx])) {
 				h = ground[sz * p_n + sx];
 				rl = keep_relief ? ground_relief[sz * p_n + sx] : 0.0f;
 			} else {
@@ -450,16 +460,63 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 				h = q.height(at);
 				if (!Math::is_finite(h)) {
 					h = fallback;
+					none = 1;
 				} else if (wg) {
 					rl = (float)wg->relief_at(at).x;
 				}
 			}
 			next[z * p_n + x] = h;
 			next_relief[z * p_n + x] = rl;
+			lack[z * p_n + x] = none;
+			lacking += none;
+		}
+	}
+	// No ground there (past the map's edge, or a generator still without its result): not a plane at the node's
+	// height, which drew as a flat square at sea level, but the nearest lattice height that has ground (over the
+	// sea past a map's edge that is the sea floor, under the water). With none at all the patch is not drawn.
+	if (lacking > 0 && lacking < p_n * p_n) {
+		LocalVector<uint8_t> done;
+		done.resize(p_n * p_n);
+		for (int i = 0; i < p_n * p_n; i++) {
+			done[i] = lack[i] ? 0 : 1;
+		}
+		bool grew = true;
+		while (grew) {
+			grew = false;
+			LocalVector<uint8_t> was;
+			was = done;
+			for (int z = 0; z < p_n; z++) {
+				for (int x = 0; x < p_n; x++) {
+					const int i = z * p_n + x;
+					if (was[i]) {
+						continue;
+					}
+					float sum = 0.0f;
+					int cnt = 0;
+					const int nb[4][2] = { { x - 1, z }, { x + 1, z }, { x, z - 1 }, { x, z + 1 } };
+					for (const auto &b : nb) {
+						if (b[0] >= 0 && b[1] >= 0 && b[0] < p_n && b[1] < p_n && was[b[1] * p_n + b[0]]) {
+							sum += next[b[1] * p_n + b[0]];
+							cnt++;
+						}
+					}
+					if (cnt > 0) {
+						next[i] = sum / cnt;
+						done[i] = 1;
+						grew = true;
+					}
+				}
+			}
 		}
 	}
 	ground = next;
 	ground_relief = next_relief;
+	ground_lack = lack;
+	ground_lacking = lacking;
+	ground_retry_usec = OS::get_singleton()->get_ticks_usec();
+	if (mesh_instance) {
+		mesh_instance->set_visible(!patch_far && lacking < p_n * p_n);
+	}
 	// The deposits the kept cells carry move with them; new cells take theirs below (_apply_deposits).
 	if (keep && (int)ground_dep.size() == p_n * p_n) {
 		_shift_lattice(ground_dep, ground_origin, p_origin, p_n, 1);
@@ -584,6 +641,107 @@ void GroundSurface3D::_ground_changed() {
 	} else {
 		height_image->set_data(p_n, p_n, false, Image::FORMAT_RF, bytes);
 		height_texture->update(height_image);
+	}
+	_update_land_normals();
+}
+
+// The landscape's ENO and central-difference normals (Landscape3D::_normal_at, _normal_central_at) at its grid nodes
+// under the patch, from the heights the terrain material reads (height_image, sampled as the shader samples it:
+// linear, clamped at the edges), for the material's patch vertex stage (TerrainMaterial3D tm_cl_land_n). Worked out
+// there, the tent-filtered face weights took 324 height reads a vertex over the patch's 150 thousand vertices in every
+// pass (the coast template on lavapipe: 6.9 s a frame, 3.6 s with these); here they are a few thousand nodes, once
+// each time the ground is sampled.
+void GroundSurface3D::_update_land_normals() {
+	land_grid = Landscape3D::get_last_cliff_relief();
+	land_bank = Landscape3D::get_last_bank_relief();
+	const float s = land_grid.y;
+	const int n = ground_n;
+	Vector4 rect;
+	PackedFloat32Array data;
+	if (material.is_valid() && material->is_class("TerrainMaterial3D") && s > 0.0f && height_image.is_valid() && height_image->get_width() == n && n > 1) {
+		const Vector<uint8_t> raw = height_image->get_data();
+		const float *hp = reinterpret_cast<const float *>(raw.ptr());
+		const auto h = [&](float p_gx, float p_gz) -> float {
+			const float tx = (land_grid.z + p_gx * s) / ground_spacing - float(ground_origin.x);
+			const float tz = (land_grid.w + p_gz * s) / ground_spacing - float(ground_origin.y);
+			const float fx = Math::floor(tx);
+			const float fz = Math::floor(tz);
+			const float ux = tx - fx;
+			const float uz = tz - fz;
+			const int x0 = CLAMP(int(fx), 0, n - 1);
+			const int x1 = CLAMP(int(fx) + 1, 0, n - 1);
+			const int z0 = CLAMP(int(fz), 0, n - 1);
+			const int z1 = CLAMP(int(fz) + 1, 0, n - 1);
+			const float a = Math::lerp(hp[z0 * n + x0], hp[z0 * n + x1], ux);
+			const float b = Math::lerp(hp[z1 * n + x0], hp[z1 * n + x1], ux);
+			return Math::lerp(a, b, uz);
+		};
+		const auto eno = [s](float a2, float a1, float c, float b1, float b2) -> float {
+			const float back = c - a1;
+			const float fwd = b1 - c;
+			const float central = 0.5f * (back + fwd);
+			const float kink = Math::abs(fwd - back) / s;
+			if (kink < 0.18f) {
+				return central;
+			}
+			const float e = Math::abs(c - 2.0f * a1 + a2) <= Math::abs(b2 - 2.0f * b1 + c) ? back : fwd;
+			const float t = CLAMP((kink - 0.18f) / (0.35f - 0.18f), 0.0f, 1.0f);
+			return Math::lerp(central, e, t * t * (3.0f - 2.0f * t));
+		};
+		// The nodes over the lattice, and past it as far as the face weights' tent reaches (twice 2.625 times the
+		// relief) and one more for the blend.
+		const float lo_x = (ground_origin.x - 0.5f) * ground_spacing;
+		const float lo_z = (ground_origin.y - 0.5f) * ground_spacing;
+		const float span = n * ground_spacing;
+		const int m = int(Math::ceil(2.0f * 2.625f * MAX(land_grid.x, land_bank.x) / s)) + 2;
+		const int gx0 = int(Math::floor((lo_x - land_grid.z) / s)) - m;
+		const int gz0 = int(Math::floor((lo_z - land_grid.w) / s)) - m;
+		const int cx = MIN(int(Math::ceil((lo_x + span - land_grid.z) / s)) + m - gx0 + 1, 1024);
+		const int cz = MIN(int(Math::ceil((lo_z + span - land_grid.w) / s)) + m - gz0 + 1, 1024);
+		data.resize(cx * cz * 4);
+		float *w = data.ptrw();
+		for (int j = 0; j < cz; j++) {
+			for (int i = 0; i < cx; i++) {
+				const float gx = float(gx0 + i);
+				const float gz = float(gz0 + j);
+				const float c = h(gx, gz);
+				const float xm = h(gx - 1.0f, gz), xp = h(gx + 1.0f, gz);
+				const float zm = h(gx, gz - 1.0f), zp = h(gx, gz + 1.0f);
+				const float sx = eno(h(gx - 2.0f, gz), xm, c, xp, h(gx + 2.0f, gz));
+				const float sz = eno(h(gx, gz - 2.0f), zm, c, zp, h(gx, gz + 2.0f));
+				const Vector3 ne = Vector3(-sx, s, -sz).normalized();
+				const Vector3 nc = Vector3(-0.5f * (xp - xm), s, -0.5f * (zp - zm)).normalized();
+				float *o = w + (j * cx + i) * 4;
+				o[0] = ne.x;
+				o[1] = ne.z;
+				o[2] = nc.x;
+				o[3] = nc.z;
+			}
+		}
+		rect = Vector4(gx0, gz0, cx, cz);
+	} else {
+		data.resize(4); // a flat node, so the global always holds a texture
+		data.fill(0.0f);
+		rect = Vector4(0, 0, 1, 1);
+	}
+	const int w = int(rect.z);
+	const int hh = int(rect.w);
+	const Vector<uint8_t> bytes = data.to_byte_array();
+	if (land_image.is_valid() && land_image->get_width() == w && land_image->get_height() == hh) {
+		if (land_image->get_data() == bytes && rect == land_rect) {
+			return;
+		}
+		land_image->set_data(w, hh, false, Image::FORMAT_RGBAF, bytes);
+		land_texture->update(land_image);
+		deform_serial_dirty = true; // the path tracer recaptures vertex() output on a parameter change only
+	} else {
+		land_image = Image::create_from_data(w, hh, false, Image::FORMAT_RGBAF, bytes);
+		land_texture = ImageTexture::create_from_image(land_image);
+		globals_published = false; // _publish sends the texture and its rect with the rest
+	}
+	if (rect != land_rect) {
+		land_rect = rect;
+		globals_published = false;
 	}
 }
 
@@ -1871,6 +2029,16 @@ Vector2 GroundSurface3D::get_mud_crust_at(Vector3 p_position) const {
 	return Vector2(cr[0], cr[1]);
 }
 
+float GroundSurface3D::get_mud_skin_dried_at(Vector3 p_position) const {
+	const int n = ground_n;
+	if (!ground_valid || n < 2 || (int)crust_state.size() != n * n * CRUST_FLOATS) {
+		return 0.0f;
+	}
+	const int x = CLAMP(int(Math::round(p_position.x / ground_spacing)) - ground_origin.x, 0, n - 1);
+	const int z = CLAMP(int(Math::round(p_position.z / ground_spacing)) - ground_origin.y, 0, n - 1);
+	return crust_state[(z * n + x) * CRUST_FLOATS + 2];
+}
+
 // Dried mud crusts (docs/ideas/mud.md, round 26.2). Mud dries from the top: once the ground round it is no longer
 // wet, the sun takes water from the surface and a dry crust grows down over the soft mud under it. Its growth is
 // evaporation over the water the crust gives up (about a quarter of its volume, wet mud's to a dry crust's), slowed
@@ -1879,6 +2047,10 @@ Vector2 GroundSurface3D::get_mud_crust_at(Vector3 p_position) const {
 // H), h0 1 cm; about 3 cm in five sunny days. The soft mud under it drains meanwhile into the ground below (an e-fold
 // of 4 days), so after a week or two of sun the crust meets firm ground and it is all dry ground again. Wetted again
 // (rain, water standing on it) it softens back over some hours.
+// The crust starts only once the surface skin has dried: the shared two-stage drying of the top 2 mm
+// (WorldWeather::soil_skin_drying_time(), Ritchie 1972 and FAO-56 ch. 7, clay's REW and TEW from table 19) at the
+// same Penman rate, from the mud's water (1 - Cv, saturated). Until then the mud's surface is wet (stage one) and
+// no dry layer forms; at night or in fog (no evaporation) it waits.
 void GroundSurface3D::_crust_update(double p_delta) {
 	const int n = ground_n;
 	if (!mud_crusts || !ground_valid || n < 2 || (int)cell_inputs.size() != n * n) {
@@ -1917,12 +2089,20 @@ void GroundSurface3D::_crust_update(double p_delta) {
 			if (cr[1] < 0.001f) {
 				cr[1] = 0.0f;
 			}
+			cr[2] = 0.0f;
 			continue;
 		}
 		if (cr[0] <= 0.0f || in.frozen > 0.5f) {
 			continue;
 		}
 		cr[0] *= drain;
+		if (cr[2] < 1.0f) {
+			const float skin = WorldWeather::soil_skin_drying_time(evap * 3.6e6f, 1.0f - mud_concentration(in.moisture), WorldWeather::SOIL_CLAY);
+			cr[2] = skin <= 0.0f ? 1.0f : MIN(cr[2] + (Math::is_finite(skin) ? dt / skin : 0.0f), 1.0f);
+			if (cr[2] < 1.0f) {
+				continue;
+			}
+		}
 		cr[1] += evap / 0.25f * 0.01f / (0.01f + cr[1]) * dt;
 		if (cr[1] >= cr[0]) {
 			cr[0] = 0.0f; // dried through to the firm base: dry ground
@@ -3420,11 +3600,21 @@ float GroundSurface3D::_evaporation() const {
 	if (wm->precipitation_at(at) > 0.1f) {
 		return 0.0f;
 	}
-	const float t = wm->air_temperature_at(_weather_point());
-	const float es = 6.112f * Math::exp(17.62f * t / (243.12f + t));
-	const float deficit = MAX(es * (1.0f - CLAMP(wm->air_humidity_at(_weather_point()), 0.0f, 1.0f)), 0.0f);
+	// Penman-Monteith over wet bare ground (FAO-56 eq. 3, WorldWeather.penman_monteith): the net radiation the weather
+	// gives for wet ground's albedo (about 0.15, Idso et al. 1975), the soil heat flux 0.1 of it by day and 0.5 at
+	// night (FAO-56 eqs. 45-46), no surface resistance (a wet surface; the drier stages are Kr's), bare ground's
+	// roughness 1 mm (Brutsaert 1982). No radiation from the weather: none, the aerodynamic term alone.
+	const Vector3 wp = _weather_point();
+	const float t = wm->air_temperature_at(wp);
+	const float rh = CLAMP(wm->air_humidity_at(wp), 0.0f, 1.0f);
 	const float u2 = _wind_10m().length() * 0.75f; // 10 m to 2 m on the log law over short grass
-	return 0.26f * (1.0f + 0.54f * u2) * deficit / 24.0f / 3.6e6f;
+	float rn = wm->net_radiation_at(at, 0.15f);
+	if (!Math::is_finite(rn)) {
+		rn = 0.0f;
+	}
+	const float g = rn > 0.0f ? 0.1f * rn : 0.5f * rn;
+	const float mm_h = WorldWeather::penman_monteith(rn, g, u2, t, rh, 0.001f, 0.0f);
+	return MAX(mm_h, 0.0f) / 3.6e6f;
 }
 
 // Pipe-model substeps for a step: the shallow-water wave (sqrt(g h), for water up to 20 cm) crossing half a
@@ -4282,8 +4472,13 @@ void GroundSurface3D::_build_mesh() {
 	arrays.resize(Mesh::ARRAY_MAX);
 	arrays[Mesh::ARRAY_VERTEX] = verts;
 	arrays[Mesh::ARRAY_NORMAL] = normals;
-	arrays[Mesh::ARRAY_TANGENT] = tangents;
-	arrays[Mesh::ARRAY_TEX_UV] = uvs;
+	// A terrain material reads neither (its vertex stage sets the tangents from the surface; its textures are mapped
+	// in world space): left out, the patch's vertex layout is the landscape's, so it draws with the pipelines
+	// compiled for the landscape, where its own (the same large shader again) took lavapipe minutes more to compile.
+	if (!(material.is_valid() && material->is_class("TerrainMaterial3D"))) {
+		arrays[Mesh::ARRAY_TANGENT] = tangents;
+		arrays[Mesh::ARRAY_TEX_UV] = uvs;
+	}
 	arrays[Mesh::ARRAY_INDEX] = idx;
 	mesh.instantiate();
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
@@ -4367,9 +4562,19 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 	const Rect2 r = field.rect();
 	const int n = int(Math::ceil(deform_extent / ground_spacing)) + 3;
 	const Vector2i go(int(Math::floor(r.position.x / ground_spacing)) - 1, int(Math::floor(r.position.y / ground_spacing)) - 1);
-	if (!ground_valid || go != ground_origin || n != ground_n) {
+	// Points without ground are asked again each second (a generator's result arrives after the first frames).
+	const bool retry = ground_lacking > 0 && OS::get_singleton()->get_ticks_usec() - ground_retry_usec > 1000000;
+	if (!ground_valid || go != ground_origin || n != ground_n || retry) {
 		_sample_ground(go, n);
 		globals_published = false;
+	}
+	// The landscape publishes its grid after the ground was first sampled, or changes it: looked at once a second.
+	const uint64_t land_now = OS::get_singleton()->get_ticks_usec();
+	if (land_now - land_check_usec > 1000000) {
+		land_check_usec = land_now;
+		if (Landscape3D::get_last_cliff_relief() != land_grid || Landscape3D::get_last_bank_relief() != land_bank) {
+			_update_land_normals();
+		}
 	}
 	const Vector2 c = r.position + r.size * 0.5f;
 	const bool patch_moved = moved || c != center || (mesh_instance && mesh_instance->get_global_position() != Vector3(c.x, 0, c.y));
@@ -4401,6 +4606,41 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 	}
 }
 
+// The patch is drawn only where what it adds to the terrain can show: past the distance at which its finest grid
+// (detail_spacing) spans half a pixel of the drawing camera, nothing it draws over the terrain (prints, ripples, their
+// relief) is resolved, and its fine mesh (about a million triangles at the default spacing) cost a frame for nothing,
+// as from a camera high over the ground. Measured from the nearest point of the patch's ground. The field goes on.
+void GroundSurface3D::_update_far() {
+	bool far = false;
+	const Viewport *vp = is_inside_tree() ? get_viewport() : nullptr;
+	const Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+	// (A viewport under 16 pixels gives nothing to judge by: the patch stays.)
+	if (cam && field.valid && ground_valid && vp->get_visible_rect().size.y >= 16.0) {
+		const Rect2 r = field.rect();
+		const Vector3 p = cam->get_global_position();
+		const AABB box(Vector3(r.position.x, ground_min - 1.0f, r.position.y), Vector3(r.size.x, ground_max - ground_min + 2.0f, r.size.y));
+		const Vector3 q = p.clamp(box.position, box.position + box.size);
+		const real_t d = p.distance_to(q);
+		const real_t px = vp->get_visible_rect().size.y;
+		real_t ppm; // pixels per metre at d
+		if (cam->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) {
+			ppm = px / MAX(cam->get_size(), (real_t)1e-3);
+		} else {
+			ppm = px / (2.0 * Math::tan(Math::deg_to_rad(cam->get_fov()) * 0.5) * MAX(d, (real_t)1e-3));
+		}
+		far = detail_spacing * ppm < 0.5;
+	}
+	if (far == patch_far) {
+		return;
+	}
+	patch_far = far;
+	if (mesh_instance) {
+		mesh_instance->set_visible(!patch_far && ground_lacking < ground_n * ground_n);
+	}
+	globals_published = false;
+	_publish();
+}
+
 void GroundSurface3D::_set_global(const StringName &p_name, const Variant &p_value, int p_type) {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	static HashSet<StringName> added;
@@ -4420,9 +4660,15 @@ void GroundSurface3D::_publish() {
 	const Rect2 r = field.rect();
 	_set_global("ground_deform_map", gpu_tex ? gpu_host.texture->get_rid() : deform_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
 	_set_global("ground_deform_height", height_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
-	_set_global("ground_deform_rect", Vector4(r.position.x, r.position.y, r.size.x, field.texel()), RSE::GLOBAL_VAR_TYPE_VEC4);
+	// Out of sight (_update_far): no rect, so nothing is lowered under the hidden patch.
+	_set_global("ground_deform_rect", patch_far ? Vector4() : Vector4(r.position.x, r.position.y, r.size.x, field.texel()), RSE::GLOBAL_VAR_TYPE_VEC4);
 	_set_global("ground_deform_height_rect", Vector4((ground_origin.x - 0.5f) * ground_spacing, (ground_origin.y - 0.5f) * ground_spacing, ground_n * ground_spacing, ground_n * ground_spacing), RSE::GLOBAL_VAR_TYPE_VEC4);
 	_set_global("ground_deform_skirt", Vector4(skirt, terrain_margin, skirt_fade, 0.0f), RSE::GLOBAL_VAR_TYPE_VEC4);
+	if (land_texture.is_null()) {
+		_update_land_normals();
+	}
+	_set_global("ground_deform_land_n", land_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
+	_set_global("ground_deform_land_rect", land_rect, RSE::GLOBAL_VAR_TYPE_VEC4);
 	_publish_near();
 	globals_published = true;
 }
@@ -4747,7 +4993,8 @@ void GroundSurface3D::_shift_lattice(LocalVector<float> &r_values, Vector2i p_ol
 // the ground from the water_sources (a surface's swash film and depth, a river's or live water's depth, and
 // their flow) and the weather map's contact wetness; then each cell's pore water in its top 2 cm (porosity 0.4):
 // filled under water by Green-Ampt infiltration (fine sand, k 1e-4 m/s, capillary head 15 cm: about 10 s),
-// drained by gravity to field capacity (15%) in a minute or two, then dried by evaporation (1e-7 m/s, hours).
+// drained by gravity to field capacity (FAO-56 table 19: 0.12 m3/m3, 30% of the pores) in a minute or two, then dried
+// by two-stage evaporation at the Penman rate (Ritchie 1972; FAO-56 ch. 7: hours to days).
 // Cells whose water changed are rebuilt with it.
 // The water over p (ground height p_ground) from the water sources: the deepest of them, as depth (a swash film
 // counts as its depth) and its speed.
@@ -4814,18 +5061,27 @@ static void ground_water_at(const LocalVector<Node *> &p_sources, const Vector3 
 // One cell's pore water over p_dt (see _water_update): Green-Ampt filling under water, gravity drainage to field
 // capacity, evaporation; at least the weather's contact wetness; with runoff_channels, the water table a sea or
 // lake left.
-float GroundSurface3D::_pore_step(float p_s, float p_depth, float p_contact, float p_dt, float &r_table) const {
+float GroundSurface3D::_pore_step(float p_s, float p_depth, float p_contact, float p_dt, float p_evaporation, float &r_table) const {
 	const float infil = 1e-4f * (1.0f + 0.15f / 0.02f) / (0.4f * 0.02f); // per s: k (1 + hc / L) / (phi L)
 	const float drain = 1e-4f / (0.4f * 0.02f); // per s: k / (phi L)
-	const float evap = 1e-7f / (0.4f * 0.02f); // saturation per s
-	const float fc = 0.15f;
+	// Field capacity and drying: FAO-56 table 19 for sand (field capacity 0.12 m3/m3, 0.30 of the 0.4 pore space)
+	// and two-stage evaporation (Ritchie 1972; FAO-56 eq. 74): the Penman rate (p_evaporation, m/s) until the
+	// readily evaporable water is gone, then falling with Kr as the layer's depletion nears the total
+	// (WorldWeather.soil_evaporation_reduction; depletion De = TEW (1 - theta / theta_FC)).
+	const float porosity = 0.4f;
+	const float fc = WorldWeather::soil_field_capacity(WorldWeather::SOIL_SAND) / porosity;
 	float s = p_s;
 	if (p_depth > 0.001f) {
 		s += (1.0f - s) * MIN(infil * p_dt, 1.0f);
-	} else if (s > fc) {
-		s = MAX(fc, s - (s - fc) * MIN(drain * p_dt, 1.0f));
 	} else {
-		s = MAX(0.0f, s - evap * p_dt);
+		if (s > fc) {
+			s = MAX(fc, s - (s - fc) * MIN(drain * p_dt, 1.0f));
+		}
+		// Evaporation goes on while it drains (the drainage only nears field capacity, never reaches it).
+		const float tew = WorldWeather::soil_total_evaporable_water(WorldWeather::SOIL_SAND);
+		const float de = tew * CLAMP(1.0f - s / fc, 0.0f, 1.0f);
+		const float kr = WorldWeather::soil_evaporation_reduction(de, WorldWeather::SOIL_SAND);
+		s = MAX(0.0f, s - p_evaporation * kr / (porosity * 0.02f) * p_dt);
 	}
 	// Where the water has been (the weather map's contact wetness, drying with the weather), at least that wet.
 	s = MAX(s, CLAMP(p_contact, 0.0f, 1.0f));
@@ -4903,6 +5159,7 @@ void GroundSurface3D::_far_update(double p_delta, const LocalVector<Node *> &p_s
 	const int phase = far_phase;
 	far_phase = (far_phase + 1) % FAR_PHASES;
 	const float dt = float(far_age[phase]);
+	const float far_evap = _evaporation(); // m/s
 	far_age[phase] = 0.0;
 	for (int z = phase; z < fn; z += FAR_PHASES) {
 		for (int x = 0; x < fn; x++) {
@@ -4924,7 +5181,7 @@ void GroundSurface3D::_far_update(double p_delta, const LocalVector<Node *> &p_s
 			float speed = 0.0f;
 			ground_water_at(p_sources, p, far_ground[i], depth, speed);
 			const float contact = p_weather ? p_weather->contact_wetness_at(p) : 0.0f;
-			far_pore[i] = _pore_step(far_pore[i], depth, contact, dt, far_table[i]);
+			far_pore[i] = _pore_step(far_pore[i], depth, contact, dt, far_evap, far_table[i]);
 		}
 	}
 }
@@ -5081,6 +5338,7 @@ void GroundSurface3D::_water_update(double p_delta) {
 		}
 	}
 	const float dt = float(p_delta);
+	const float pore_evap = _evaporation(); // m/s, Penman's (the ground's weather point)
 	bool changed = false;
 	LocalVector<float> &cell_depth = water_depth;
 	cell_depth.resize(n * n);
@@ -5111,7 +5369,7 @@ void GroundSurface3D::_water_update(double p_delta) {
 			}
 			cell_depth[i] = depth;
 			const float contact = bil(g_contact);
-			float s = _pore_step(pore[i], depth, contact, dt, water_table[i]);
+			float s = _pore_step(pore[i], depth, contact, dt, pore_evap, water_table[i]);
 			if (!g_level.is_empty() && depth <= 0.001f) {
 				// Capillary rise (Lu and Likos 2004; fine sand about 15 cm, its height c / (e d10)): the ground up to
 				// WATER_FRINGE over the water's level stays near saturated at the top, so a still pool's shore shows a
@@ -7400,6 +7658,7 @@ void GroundSurface3D::_notification(int p_what) {
 			if (patch_params_stale) {
 				_sync_patch_params();
 			}
+			_update_far();
 			// Paused (still shots): the field, its texture and every read stay as they are; nothing steps, follows or
 			// reads back, which on a software GPU is most of a frame.
 			if (simulation_paused) {
@@ -9611,7 +9870,24 @@ void GroundSurface3D::_push_dust(const Dust &p_dust) {
 	}
 }
 
-void GroundSurface3D::add_dust(Vector3 p_position, Vector3 p_velocity, float p_strength) {
+// Unpaved-road dust (EPA AP-42 section 13.2.2, 2006, equation 1a, PM-30 or total suspended particulate):
+// E = 4.9 (s / 12)^0.7 (W / 3)^0.45 lb per vehicle mile, s the surface's silt (under 75 um, %), W the vehicle's
+// weight in short tons; 1 lb/VMT is 281.9 g per vehicle kilometre. Fitted on 1.8 to 25.2% silt and 2 to 290 tons;
+// outside that the factor holds at the range's ends. Dry, bare sand takes the table's sand-and-gravel road mean,
+// 4.8% (Table 13.2.2-1); a dry silt skin or powdered mud film is all fines, so the equation's top, 25.2%.
+static constexpr float DUST_SAND_SILT = 4.8f;
+static constexpr float DUST_SKIN_SILT = 25.2f;
+// Publicly accessible dirt roads (local material compacted, bladed and crowned): mean silt 11 % (AP-42 13.2.2,
+// Table 13.2.2-1).
+static constexpr float DUST_DIRT_SILT = 11.0f;
+
+float GroundSurface3D::unpaved_dust_per_metre(float p_silt_percent, float p_weight) {
+	const float s = CLAMP(p_silt_percent, 1.8f, 25.2f);
+	const float w = CLAMP(p_weight / 907.185f, 2.0f, 290.0f);
+	return 4.9f * Math::pow(s / 12.0f, 0.7f) * Math::pow(w / 3.0f, 0.45f) * 2.819e-4f;
+}
+
+void GroundSurface3D::add_dust(Vector3 p_position, Vector3 p_velocity, float p_strength, float p_weight) {
 	const uint64_t frame = Engine::get_singleton()->get_physics_frames();
 	if (frame > dust_frame + 2) {
 		dust.clear();
@@ -9620,23 +9896,29 @@ void GroundSurface3D::add_dust(Vector3 p_position, Vector3 p_velocity, float p_s
 	dust_frame = frame;
 	const float silt = _silt_dust_share(p_position.x, p_position.z);
 	const float film = _film_dust_share(p_position);
-	const float share = MAX(MAX(get_blown_at(p_position.x, p_position.z), silt), film);
+	const float dirt = _cell_at(p_position.x, p_position.z).dirt * (1.0f - get_rain_crust());
+	const float share = MAX(MAX(MAX(get_blown_at(p_position.x, p_position.z), silt), film), dirt);
 	if (share <= 0.0f || p_strength <= 0.0f || dust.size() >= 256) {
 		return;
 	}
 	Dust d;
 	d.position = p_position;
 	d.velocity = p_velocity;
-	d.rate = dust_emission * share * p_strength;
+	// p_strength: the tyre's share of the vehicle's tread times its speed over the ground (m/s), so the vehicle lifts
+	// AP-42's factor a metre it travels.
+	const float e_sand = unpaved_dust_per_metre(DUST_SAND_SILT, p_weight) * dust_emission * p_strength;
+	const float e_skin = unpaved_dust_per_metre(DUST_SKIN_SILT, p_weight) * dust_emission * p_strength;
+	const float e_dirt = unpaved_dust_per_metre(DUST_DIRT_SILT, p_weight) * dust_emission * p_strength;
+	d.rate = MAX(MAX(e_sand * get_blown_at(p_position.x, p_position.z), e_skin * MAX(silt, film)), e_dirt * dirt);
 	if (silt > 0.0f) {
 		// Dry silt (round 17.3): the tyre breaks the skin's crust and lifts its fines; what it lifts is gone from it.
 		const Vector2i k(int(Math::floor(p_position.x)), int(Math::floor(p_position.z)));
 		silt_broken.insert(k);
-		_silt_take(k, dust_emission * silt * p_strength * MAX(float(get_physics_process_delta_time()), 1e-3f));
+		_silt_take(k, e_skin * silt * MAX(float(get_physics_process_delta_time()), 1e-3f));
 	}
 	if (film > 0.0f) {
 		// Dried tracked mud (round 18.3): ground to powder by the traffic and lifted; the film goes with it.
-		_film_take(p_position, dust_emission * film * p_strength * MAX(float(get_physics_process_delta_time()), 1e-3f));
+		_film_take(p_position, e_skin * film * MAX(float(get_physics_process_delta_time()), 1e-3f));
 	}
 	_push_dust(d);
 }
@@ -10675,6 +10957,9 @@ void GroundSurface3D::set_material(const Ref<Material> &p_material) {
 		material->connect(CoreStringName(changed), callable_mp(this, &GroundSurface3D::_on_material_changed));
 	}
 	_update_patch_material();
+	land_grid = Vector4(-1, -1, -1, -1); // the landscape's node normals again, for a terrain material or none
+	land_check_usec = 0;
+	mesh_dirty = true; // a terrain material's patch has the landscape's vertex layout
 	if (is_inside_tree()) {
 		center = Vector2(Math::INF, Math::INF); // re-apply the UV offset
 		_follow(_follow_position());
@@ -10766,7 +11051,8 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_reburied_stone_count"), &GroundSurface3D::get_reburied_stone_count);
 	ClassDB::bind_method(D_METHOD("get_silt_dust_lifted"), &GroundSurface3D::get_silt_dust_lifted);
 	ClassDB::bind_method(D_METHOD("get_tracked_dust_lifted"), &GroundSurface3D::get_tracked_dust_lifted);
-	ClassDB::bind_method(D_METHOD("add_dust", "position", "velocity", "strength"), &GroundSurface3D::add_dust);
+	ClassDB::bind_method(D_METHOD("add_dust", "position", "velocity", "strength", "weight"), &GroundSurface3D::add_dust, DEFVAL(1500.0f));
+	ClassDB::bind_static_method("GroundSurface3D", D_METHOD("unpaved_dust_per_metre", "silt_percent", "weight"), &GroundSurface3D::unpaved_dust_per_metre);
 	ClassDB::bind_method(D_METHOD("get_squeezed_stone_count"), &GroundSurface3D::get_squeezed_stone_count);
 	ClassDB::bind_method(D_METHOD("add_loose_stone", "position", "radius", "velocity"), &GroundSurface3D::add_loose_stone, DEFVAL(Vector3()));
 	ClassDB::bind_method(D_METHOD("set_worn_tracks", "enabled"), &GroundSurface3D::set_worn_tracks);
@@ -10863,7 +11149,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("stir_water", "position", "radius", "mass"), &GroundSurface3D::stir_water);
 	ClassDB::bind_method(D_METHOD("get_water_mud_at", "position"), &GroundSurface3D::get_water_mud_at);
 	ClassDB::bind_method(D_METHOD("get_regrown_at", "position"), &GroundSurface3D::get_regrown_at);
-	ClassDB::bind_method(D_METHOD("track_mud", "position", "radius", "depth", "wet", "print"), &GroundSurface3D::track_mud, DEFVAL(1.0f), DEFVAL(Vector4()));
+	ClassDB::bind_method(D_METHOD("track_mud", "position", "radius", "depth", "wet", "print"), &GroundSurface3D::track_mud); // No defaults: godot-rust cannot emit a Vector4 default.
 	ClassDB::bind_method(D_METHOD("set_clods", "enabled"), &GroundSurface3D::set_clods);
 	ClassDB::bind_method(D_METHOD("is_clods"), &GroundSurface3D::is_clods);
 	ClassDB::bind_method(D_METHOD("get_clods_node"), &GroundSurface3D::get_clods_node);
@@ -10937,6 +11223,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_water_fringe"), &GroundSurface3D::is_water_fringe);
 	ClassDB::bind_method(D_METHOD("is_water_coupling"), &GroundSurface3D::is_water_coupling);
 	ClassDB::bind_method(D_METHOD("get_saturation_at", "position"), &GroundSurface3D::get_saturation_at);
+	ClassDB::bind_method(D_METHOD("get_evaporation_rate"), &GroundSurface3D::get_evaporation_rate);
 	ClassDB::bind_method(D_METHOD("get_water_speed_at", "position"), &GroundSurface3D::get_water_speed_at);
 	ClassDB::bind_method(D_METHOD("get_water_step_usec"), &GroundSurface3D::get_water_step_usec);
 	ClassDB::bind_method(D_METHOD("set_sand_glints", "enabled"), &GroundSurface3D::set_sand_glints);
@@ -11074,7 +11361,7 @@ void GroundSurface3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "deform_groups"), "set_deform_groups", "get_deform_groups");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ploughing"), "set_ploughing", "is_ploughing");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_tolerance", PROPERTY_HINT_RANGE, "0,0.2,0.001,suffix:m"), "set_contact_tolerance", "get_contact_tolerance");
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "dust_emission", PROPERTY_HINT_RANGE, "0,0.2,0.001,or_greater,suffix:kg/m2"), "set_dust_emission", "get_dust_emission");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "dust_emission", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"), "set_dust_emission", "get_dust_emission");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "character_mass", PROPERTY_HINT_RANGE, "0,500,0.5,suffix:kg"), "set_character_mass", "get_character_mass");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "character_contact_area", PROPERTY_HINT_RANGE, "0.001,1,0.001,suffix:m²"), "set_character_contact_area", "get_character_contact_area");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_cached_tiles", PROPERTY_HINT_RANGE, "0,65536,1"), "set_max_cached_tiles", "get_max_cached_tiles");
@@ -11134,6 +11421,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_mud_crusts"), &GroundSurface3D::is_mud_crusts);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "mud_crusts"), "set_mud_crusts", "is_mud_crusts");
 	ClassDB::bind_method(D_METHOD("get_mud_crust_at", "position"), &GroundSurface3D::get_mud_crust_at);
+	ClassDB::bind_method(D_METHOD("get_mud_skin_dried_at", "position"), &GroundSurface3D::get_mud_skin_dried_at);
 	ClassDB::bind_method(D_METHOD("break_crust", "position", "radius"), &GroundSurface3D::break_crust);
 	ClassDB::bind_method(D_METHOD("get_crust_break_count"), &GroundSurface3D::get_crust_break_count);
 	ClassDB::bind_method(D_METHOD("set_peat_water", "enabled"), &GroundSurface3D::set_peat_water);

@@ -1596,6 +1596,44 @@ Agreed with terrain on 25 Nov.
     Landscape3D uses it.
 
 
+## Granite walls in blocks (3 Dec, Paulo's pick)
+
+The cliff kit cut every wall into pillars 2.4 to 3.8 times as tall as wide, a bedded or columnar look. On the snowy
+ridge template's granite they read as columns standing out of the snow. Granite has no beds. It is cut by two
+sub-vertical joint sets near perpendicular (the ideal granite pattern in 80 outcrops and 14 quarries, Sousa 2010,
+Q. J. Eng. Geol. Hydrogeol. 43(1)), crossed by sheeting joints parallel to the surface, whose spacing grows from a few
+centimetres at the surface to a few metres, down to 50 to 100 m (Burg, ETH Structural Geology, "Joints", 2020). Together
+they dissect it into near-cubic blocks (same). Palmstrom's block shape factor, 20 + 7 a3/a1, is 36 for rock blocks in
+general (a3/a1 about 2.3). So on granite each kit segment is now 1 to 1.6 times its width; other rocks keep their
+columns. The rock type is read at each 3 m square of the kit; where two types meet, neighbouring squares may cut one
+column differently. The kit's world-cache key and recess contract now include the rock types (RF_KIT_VERSION 2).
+Not done: a sheeting-joint spacing measured on cliff faces (no source gave one in metres); the kit's own face-parallel
+boxes stand for the sheets.
+
+The first cut barely showed on the template: the kit's segments were near-cubic, but each was filled with a pillar
+from the shared library, whose shapes are 2.4 to 4 times as tall as wide for every rock. The field scales a shape to
+fit its segment's height or width, whichever is smaller, so a cubic segment still got a column, only a narrower one.
+The granite library's pillars are now 1 to 1.6 times as tall as wide too (RockGenerator, FAMILY_CLIFF_PILLAR).
+On the snowy ridge template about 40% of the wall's pillars were still limestone: the field's strata are on by
+default, and the terrain's soft beds take the soft rock type. A granite massif has no beds, so a granite scene sets
+RockField3D.use_strata to false; with it the template's wall is near-cubic granite blocks throughout.
+The near-cubic blocks then read as sharp-edged boxes: wall pillars took no spheroidal weathering (share 0), though
+a pillar is a cliff block between vertical joints, rounded along them as cliff blocks are (share 0.25, the corners
+attacked from three sides). They now take the cliff block's share (4 Dec).
+
+## Hoodoos only on soft beds under a cap (3 Dec)
+
+Hoodoos stood on any bare 20 to 45 degree limestone, sandstone or slate in one cell in four, so rows of them lined the
+terrain hero's alpine limestone crests. A hoodoo is relatively soft rock (mudstone, poorly cemented sandstone, tuff)
+under a harder cap that shields a cone of it (Wikipedia, "Hoodoo (geology)"); Bryce Canyon's are lake and floodplain
+limestones, mudstones and siltstones whose layers jut or indent with their calcium carbonate cement, with over 170
+nights a year that freeze and thaw (NPS, Bryce Canyon, "Hoodoos", 2021). Now a site needs the generator's strata, a
+soft bed (hardness under 0.5) and a hard bed outcropping within 16 m upslope for the cap, and its bed must be
+sandstone, the field's only weak sedimentary type (limestone, granite, basalt and slate make no pedestal). On the
+landscape bench's valley world (limestone) the cap check alone still left 1193 hoodoos; with the sandstone rule none (pavement 187 to 179). The rocks
+bench counts hoodoos instead of requiring them and checks none stand outside sandstone. Not done: a dry-climate gate
+(the sources give no rainfall limit).
+
 ## Cliff kit in the world cache (26 Nov)
 The kit's boxes are fixed by the world (hashes of positions, the unrecessed face), so they go in the world cache
 (world_cache.h) like the obstacle cells: zones of 4 by 4 squares (32 m), keyed by the generator's result, every
@@ -1718,3 +1756,84 @@ fracture fragments, Fujiwara et al. 1978, Michikami et al. 2016; 77% Zingg discs
 default material (friction 0.5, no bounce) where rock on rock measures 0.6 to 0.85 friction (Byerlee 1978) and a
 normal restitution of about 0.2 to 0.5 (Asteriou et al. 2012). Still hand-set, no measured source found: tufa lump
 proportions, rockfall dust per joule, the fall break threshold, stone sink depths.
+
+## Fins only on sandstone outcrop (1 Dec)
+The scene's low valley shot showed two smooth 20 m "loaves" on a sandy plain: limestone fins. A fin field spreads 20 to
+70 m across its joint set from one bare-rock site, and these stood on 45 m of soil beside it. Each fin now tests its own
+spot (bare rock or thin soil, no sand cover, the same rock), and fins and hoodoos are not sited on sand. Fins form only
+in sandstone, as in the field (jointed Entrada and Navajo sandstone, Arches and Canyonlands; Doelling 1985); limestone
+weathers by solution to pavement, karren and pinnacles instead (the 0.1 limestone fin rate had no source). Rock
+MultiMeshes carry a rock_library meta (family/type/bin) so the landscape bench's --probe-ray names them;
+--probe-ground=x,z prints the sand, soil and rock exposure the rocks read there.
+
+## Granite fragments to measured proportions (1 Dec)
+Paulo's yes on the 30 Nov audit. Fresh fracture and impact fragments of rock without beds or cleavage average about
+2 : sqrt 2 : 1 (a : b : c; Fujiwara et al. 1978, Capaccioni et al. 1984, Michikami et al. 2016), b/a 0.71 and c/a 0.5.
+Granite rockfall and scree took the joint block's proportions and the fragment forms on top, and came out flatter:
+mean b/a 0.83, c/b 0.53, c/a 0.44, 77% Zingg discs (60 shapes each). Granite fragments now start 1.3 times longer and
+1.45 times thicker (RK_GRANITE_FRAGMENT_A, _C): b/a 0.76, c/b 0.66, c/a 0.50, about a third discs and the rest equant,
+blades and rods. Basalt already sat there (b/a 0.78, c/b 0.68); limestone, sandstone and slate stay platy along their
+beds and cleavage. The rocks bench --test checks the granite means within 0.07 of the measured ones.
+
+## Falls that start in the hill (1 Dec)
+
+A ledge slab sank 147 m and a 1462 t loosed block reached 16.8 m/s from a 3.4 m drop. Both had the same cause:
+placement, not the cut. Chunks of the falling part started with their middles under the ground. The heightfield
+is one-sided with no thickness, so a body whose middle starts under it falls through.
+
+- **Ledges.** Every chunk whose middle starts in the ground is anchored (`PhysXDestructible3D.anchored_chunks`,
+  fork 7fa8d95e). An island holding one stays where it lies, as rock still in the hill is held by it. A slab
+  falls only if some piece out past the root crack holds no anchored chunk. Refusing slabs instead refused all
+  40 of the bench world's biggest. Live rockfall now looses ledges too (left out before because they sank).
+- **Loosed cliff blocks.** After the ellipsoid clearance, the block is moved out along the face normal until none
+  of its chunk points starts in the ground (up to 8 passes). Clearing only the chunks' middles was not enough: the
+  ground stood up into the intact hull, and a 247 t piece started under it when the block broke. Cost: a big kit
+  block set deep in a convex spur starts well off the face. The 1462 t block on the bench world started about 14 m
+  out. The better fix is a socket, so the block can fall from where it lay.
+- **Sockets (2 Dec, Paulo's pick).** A loosed block now starts at its seat. A static concave shape on its own physics
+  layer (30) is built from the ground round the block, from a grid at a twenty-fourth of its reach (15 to 50 cm) out
+  to a margin. Where the block's lowest surface lies under the ground, the grid takes that surface, 2 cm lower. While
+  seated, the block collides only with this socket, which acts as the ground with the block's own seat cut into it.
+  Each piece goes back to the world's collision on the first physics step where none of its points is under the
+  ground. When every piece has gone back, the socket is freed. A block too big to grid (over 400,000 samples) is
+  still moved out as before. The drawn ground keeps no scar: the seat was always under the drawn surface.
+  Rockfall now only looses blocks whose middle stands out of the face. A block with its middle in the hill has no
+  open face to leave by: it slides or topples only where the face below it is open (Hoek and Bray 1981, kinematic
+  analysis). The bench's first socket run picked a 1462 t block whose middle was 5 m inside the hill. It settled and
+  broke in its seat. With the rule, the bench looses a 454 t block: 3.4 m down, 2.6 m out, 10 pieces, none through
+  the ground, and the pieces still in the seat stay in it.
+  3 Dec: the seat is cut from the chunks' collision hulls, not the render mesh, whose hollows the hulls bridge (a
+  scanned block's hulls started inside a mesh-cut seat and the pieces were pushed up out of it). It is swept down the
+  fall line for twice the block's reach, so it opens down the face like a joint's bed: cut as a mould of the
+  underside it locked the block every way but up, and on a 71 degree face a 178 t block broke in its seat with most
+  of its pieces hung there. Each sample also takes the lowest of its neighbours and of any hull corner by it, so the
+  seat lies under the hulls between samples (measured: no hull corner under it). A piece is let go only once every
+  hull corner is out of the ground. On that face 7 of 9 pieces now slide and fall, up to 24 m/s in 5 s; two upper
+  pieces (72 t) come to rest on the face. `RF_FALL_DEBUG=1` prints why a fall was refused and each seat's fit;
+  the landscape bench's `--find-falls[=x,z,r]` lists cliff blocks that can fall.
+- **Bench.**
+  - Now runs on PhysX, like the other benches.
+  - The fall's "under the ground" count uses each piece's centre; the transform origin is the shared mesh origin.
+  - Top speed comes from the bodies' own velocities.
+  - The ground-detail streaming check ran out of its 180 s budget after 58 frames. The Flow dust left by earlier
+    falls was costing seconds a frame on a software GPU. Fixed in the engine (d26d079d): unfed plumes far from the
+    camera are dropped, and idle Flow no longer steps.
+  - New flags: `--ledge-at=x,z`, `--test-parts`, and `--test-ground-detail`.
+
+## Stills wait for the cells in view (4 Dec)
+
+get_cells_pending counted only the cell jobs already on workers, so a still that waited on it right after start-up
+found 0 before any cell had been asked for and was taken with the cliff kit's recessed face bare (smooth
+"tombstones" where the wall blocks were still to come). It now counts the coarse layers' cells wanted round the views
+at the last streaming pass, and is 1 until the first pass. The snowy ridge side-valley still waits 291 frames for
+them in the cloud. The far tier's placement jobs are now also waited for when the generator announces a change
+(touch-ups): they read its heights and rivers on workers, as the cell jobs that were already stopped do.
+
+## Placing a still's cells without frames (4 Dec)
+
+The snowy ridge hero spent 73 of its 84 cloud minutes waiting for the cells in view: 289 frames at about 15 s each
+on software Vulkan, because streaming starts only a few cell jobs a frame and takes finished ones in at the next.
+RockField3D.finish_streaming() runs the same streaming passes on the main thread without drawing, until no coarse
+cell is wanted and the ground detail, far tier and shape builds that follow are done: 45 s for that view. The frames
+after it went from 87 s to 15 s each (the detail jobs no longer run under them). Games keep the per-frame budget; a
+still or a loading screen calls it.

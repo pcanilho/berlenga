@@ -20,6 +20,7 @@
 
 #ifdef MODULE_GROUND_ENABLED
 
+#include "physx_dust_optics.h"
 #include "physx_flow_3d.h"
 #include "physx_flow_emitter_3d.h"
 
@@ -27,6 +28,7 @@
 #include "scene/3d/camera_3d.h"
 #include "scene/main/viewport.h"
 
+#include "modules/ground/ground_dust_3d.h"
 #include "modules/ground/ground_surface_3d.h"
 
 GroundSurface3D *PhysXGroundDust3D::_ground() const {
@@ -61,7 +63,7 @@ void PhysXGroundDust3D::_build() {
 	flow->set_vorticity(2.0f);
 	flow->set_emission_strength(0.0f);
 	flow->set_smoke_density(3.0f);
-	flow->set_smoke_color(dust_color);
+	physx_apply_dust_optics(flow, dust_color); // the weather's measured dust albedo and asymmetry, dust_color a tint
 	flow->set_collide_with_bodies(true);
 	flow->set_collision_range(6.0f);
 	flow->set_terrain_floor(true);
@@ -117,9 +119,7 @@ void PhysXGroundDust3D::set_dust_heaviness(float p_v) {
 
 void PhysXGroundDust3D::set_dust_color(const Color &p_c) {
 	dust_color = p_c;
-	if (flow) {
-		flow->set_smoke_color(p_c);
-	}
+	physx_apply_dust_optics(flow, dust_color);
 }
 
 int PhysXGroundDust3D::get_active_sources() const {
@@ -211,9 +211,21 @@ void PhysXGroundDust3D::_step() {
 			gust[c] = ((gust_seed >> 8) * (1.0f / 16777216.0f) * 2.0f - 1.0f) * turbulence;
 		}
 		gust.y = Math::abs(gust.y);
-		s.emitter->set_velocity(s.velocity / s.rate + gust);
+		const Vector3 jet = s.velocity / s.rate;
+		s.emitter->set_velocity(jet + gust);
 		s.emitter->set_divergence(expansion);
-		s.emitter->set_smoke(MIN(s.rate * smoke_per_kg, 4.0f));
+		// Measured by default: the mass lifted each second leaves through the sphere's cross-section at the
+		// jet's speed (at least a metre a second, the wheel's own wake), so the concentration there is
+		// rate / (pi r^2 v); Flow's smoke is extinction / smoke_density, and the dust's extinction is its
+		// concentration times the AP-42 size split's mass extinction (GroundDust3D::unpaved_mass_extinction).
+		const float smoke = smoke_per_kg > 0.0f
+				? s.rate * smoke_per_kg
+				: s.rate * GroundDust3D::unpaved_mass_extinction() /
+						(MAX(flow->get_smoke_density(), 1e-3f) * Math::PI * source_radius * source_radius * MAX(jet.length(), 1.0f));
+		// Not clamped: Flow keeps density in 16-bit floats (Grid.cpp: r16g16b16a16 unless low precision is asked for,
+		// which this module never does), so the measured value is held as it is; a cap here only cut the dense core
+		// of a plume next to the tyre.
+		s.emitter->set_smoke(Math::is_finite(smoke) ? smoke : 0.0f);
 		s.emitter->set_temperature(0.0f);
 		s.emitter->set_couple_rate(30.0f); // a wheel crosses its sphere in a tenth of a second: couple hard
 	}

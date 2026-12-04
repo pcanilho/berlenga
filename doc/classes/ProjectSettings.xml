@@ -3376,7 +3376,7 @@
 			Angular radius in degrees under which an object outside the camera's view is left out of path tracing: its bounding sphere's radius over its distance from the camera, so small objects drop out sooner than large ones. What the camera sees is always traced. [code]0.0[/code] keeps every object, as Godot does. Values around [code]0.1[/code] remove distant clutter from shadows and reflections while keeping buildings and terrain.
 		</member>
 		<member name="rendering/pathtracing/mesh_lod" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], the path tracer traces each static mesh surface at the level of detail the rasterizer would draw it at, using the mesh's LODs (generated on import) and [member rendering/mesh_lod/lod_change/threshold_pixels]. Each level is built once and shared by every instance at that level. Far geometry then costs less acceleration-structure memory and build time, which matters in large worlds; near geometry is unchanged. Skinned, blend-shape and other deformed surfaces always trace at full detail. Off by default, so distant meshes keep their full detail in reflections, shadows and bounce light.
+			If [code]true[/code], the path tracer traces each static mesh surface at the level of detail the rasterizer would draw it at, using the mesh's LODs (generated on import) and [member rendering/mesh_lod/lod_change/threshold_pixels]. Each level is built once and shared by every instance at that level. Far geometry then costs less acceleration-structure memory and build time, which matters in large worlds; near geometry is unchanged. Vertex-captured surfaces (such as plants swaying in the wind, MultiMeshes included) trace that level's triangles over their captured vertices; skinned and blend-shape surfaces always trace at full detail. Off by default, so distant meshes keep their full detail in reflections, shadows and bounce light.
 		</member>
 		<member name="rendering/pathtracing/offscreen_record_cull" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], MultiMeshes that set [method RenderingServer.multimesh_set_rt_offscreen_cull] leave out of path tracing their instances outside the camera's view that look smaller than their set angle, as film renderers do with sub-pixel detail. Turn off to compare, or to keep every instance in reflections.
@@ -3389,6 +3389,9 @@
 		</member>
 		<member name="rendering/pathtracing/ser_coherence_hints" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is in use, each path's hit is reordered with a hint from its material (light passing through it, hair fibres), so threads that shade alike run together. Reordering only regroups work, so the image is unchanged.
+		</member>
+		<member name="rendering/pathtracing/tet_cages" type="bool" setter="" getter="" default="false">
+			Path traces static surfaces whose shader has [code]render_mode rt_vertex_far_rest[/code] through a tetrahedral cage (Gruen et al., "Ray Tracing Massive Amounts of Animated Geometry", HPG 2026): the mesh's bounds are cut into a grid, each cell holding geometry into six tetrahedra, and each tetrahedron's piece of the mesh gets one BLAS, built once and shared by every instance of the mesh. Each tetrahedron is one TLAS instance. Cages are built on the CPU when a surface is first traced, one a frame; the plain mesh stands in meanwhile. Out of view, where [member rendering/pathtracing/vertex_capture_rest_distance] would rest such a surface, its cage moves instead: the cage's corners go through the material's [code]vertex()[/code] each frame, and each tetrahedron follows its four corners, so shadows and bounced light keep the sway without a BLAS per instance. Skinned and blend-shape surfaces still rest. In development.
 		</member>
 		<member name="rendering/pathtracing/transmission" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the path tracer traces light through surfaces with [member BaseMaterial3D.transmission_enabled] as thin glass: rays and shadows pass straight through, tinted by the albedo, less the light the surface reflects, and blurred by roughness. Surfaces with [member BaseMaterial3D.refraction_enabled] pass [code]1 - alpha[/code] of the light the same way, without the refraction offset. [member BaseMaterial3D.transmission_texture] scales the transmission by its red channel. Shaders write [code]TRANSMISSION[/code] for the same effect; the rasterizer ignores it, so a shader that wants it in raster reads the screen behind itself, as BaseMaterial3D's Transmission does. When disabled, these surfaces are traced opaque.
@@ -3507,6 +3510,9 @@
 			Per shader, [code]rt_vertex_auto[/code] (default) follows this setting, [code]rt_vertex_dynamic[/code] always captures unless this setting is [b]Disabled[/b] and recaptures every frame (for [code]vertex()[/code] functions that read what changes without any uniform changing, such as a texture a compute shader rewrites), [code]rt_vertex_static[/code] never captures, and [code]rt_vertex_frozen[/code] captures like [code]rt_vertex_dynamic[/code] but keeps the first capture until the mesh, skeleton, blend shapes or MultiMesh and particle instances change, ignoring [code]TIME[/code], the camera, the node transform and uniforms. Changing this setting drops every kept capture.
 			A capture is kept until an input its [code]vertex()[/code] function reads changes: [code]TIME[/code] and global uniforms every frame, the camera (per viewport, each viewport keeps its own capture), the node transform, instance uniforms, material uniforms, or the skeleton and blend shapes. Recaptures share the [member rendering/pathtracing/dynamic_blas_max_operations] budget with other dynamic geometry.
 		</member>
+		<member name="rendering/pathtracing/vertex_capture_rest_distance" type="float" setter="" getter="" default="10.0">
+			Past this distance from the camera, surfaces whose shader has [code]render_mode rt_vertex_far_rest[/code] (a [code]vertex()[/code] that only sways a real mesh, such as wind on plants) are path traced from their rest mesh while they are outside the camera's view, instead of from a vertex capture. Every instance of a mesh then shares its BLAS, built once, where each captured instance needs its own, rebuilt whenever it moves. Everything in view keeps its captured motion; only the shadows and bounced light of the rested surfaces stop moving. In view and not yet captured, such a surface is traced from its rest mesh until its first capture, instead of being left out. Unreal Engine's ray tracing stops evaluating world position offset past a culling radius the same way. [code]0[/code] never rests.
+		</member>
 		<member name="rendering/pathtracing/volumetric_fog_positional_shadow_rays" type="int" setter="" getter="" default="2">
 			Maximum number of shadow rays traced per volumetric fog froxel for shadowed [OmniLight3D]s and [SpotLight3D]s when path tracing. Lights are picked stochastically by their contribution, so more rays reduce noise in scenes with many overlapping lights. Shadowed [DirectionalLight3D]s always use one additional ray, shared stochastically between them.
 			[b]Note:[/b] Only has an effect when path tracing and [member Environment.volumetric_fog_enabled] are enabled on the active [Environment].
@@ -3514,6 +3520,9 @@
 		<member name="rendering/pathtracing/volumetric_fog_shadows" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], volumetric fog traces ray query shadows for shadowed lights when path tracing. If [code]false[/code], those lights scatter into the fog unoccluded, which is faster and useful to check whether geometry is blocking the fog lighting.
 			[b]Note:[/b] Only has an effect when path tracing and [member Environment.volumetric_fog_enabled] are enabled on the active [Environment].
+		</member>
+		<member name="rendering/quality/auto_detect" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [method RenderingQuality.needs_auto_detect] is [code]true[/code] on a first run and after the video adapter changed, so a [QualityBenchmark] picks the level. Never after the player chose by hand.
 		</member>
 		<member name="rendering/quality/groups/effects" type="int" setter="" getter="" default="-1">
 			The effects group's quality level, or [code]-1[/code] to follow [member rendering/quality/level]. See [RenderingQuality].
@@ -3544,6 +3553,9 @@
 		</member>
 		<member name="rendering/quality/level" type="int" setter="" getter="" default="2">
 			The overall quality level (Low, Medium, High, Ultra) that [RenderingQuality] applies to every group when the project runs. High keeps every setting as the project has it; Ultra draws every mesh at full detail at any distance.
+		</member>
+		<member name="rendering/quality/remember_choice" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], [RenderingQuality] keeps the player's choice, or an automatic pick, in [code]user://rendering_quality.cfg[/code] and applies it on the next run over [member rendering/quality/level].
 		</member>
 		<member name="rendering/reflections/reflection_atlas/reflection_count" type="int" setter="" getter="" default="64">
 			Number of cubemaps to store in the reflection atlas. The number of [ReflectionProbe]s in a scene will be limited by this amount. A higher number requires more VRAM.

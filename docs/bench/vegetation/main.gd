@@ -514,6 +514,7 @@ func _physics_process(_d: float) -> void:
 	if test:
 		_checks()
 		await _stream_checks()
+		await _streaming_source_check()
 		await _rock_field_check()
 		await _climate_bare_check()
 		_deer_bed_check()
@@ -521,6 +522,8 @@ func _physics_process(_d: float) -> void:
 		await _lazy_near_checks()
 		_deadwood_checks()
 		await _place_form_checks()
+		await _species_mix_check()
+		_setup_check()
 		_trunk_checks()
 		await _blowing_checks()
 		_bamboo_check()
@@ -2151,7 +2154,16 @@ func _grazing_check() -> void:
 		var pre: int = sp.get_meta("plant_preset", -1)
 		var top: float = (sp.meshes[0] as Mesh).get_aabb().end.y
 		if pre == PlantGenerator.PRESET_COW_PAT:
-			pat_h[float(sp.get_meta("dung_age"))] = top
+			# The pat's own surface: the rim's grass stands up through it, above it.
+			var m: Mesh = sp.meshes[0]
+			var low := INF
+			for si in m.get_surface_count():
+				var vs: PackedVector3Array = m.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+				var hi := -INF
+				for v in vs:
+					hi = maxf(hi, v.y)
+				low = minf(low, hi)
+			pat_h[float(sp.get_meta("dung_age"))] = low
 		elif pre == PlantGenerator.PRESET_DUNG_ROUGH:
 			rough_h = top
 			rough_tag = sp.has_meta("sward_mound")
@@ -3634,6 +3646,81 @@ func _min_spacing(pts: PackedVector3Array, r: float) -> float:
 
 # Trees shaped by their place (trees module, 627a91de): wind-flagged species turned with mesh +X
 # downwind; bank forms (mesh meta tree_ground_slope) picked by the ground's slope, +Z downhill.
+# VegetationSetup: the bamboo meadow's species, its surveyed mix and its shared settings, applied to a field and undone.
+func _setup_check() -> void:
+	var s := VegetationSetup.make_bamboo_meadow(1, false)
+	var mix := s.mix
+	var sourced := mix != null
+	if mix:
+		for k in mix.get_species_count():
+			sourced = sourced and mix.get_source(k).begins_with("Ishida")
+	_check("setup: bamboo meadow holds the groves and their edge, and the survey's 11 species, each sourced", s.species.size() >= 2 and mix != null and mix.get_species_count() == 11 and sourced, [s.species.size(), mix.get_species_count() if mix else -1])
+	var holder := Node3D.new()
+	add_child(holder)
+	var lf := LeafFall3D.new()
+	lf.wind_shed = 5.0
+	holder.add_child(lf)
+	var f := VegetationField3D.new()
+	f.far_volume = false
+	f.populate_on_ready = false
+	holder.add_child(f)
+	var old_biome := Biome.new()
+	f.biome = old_biome
+	var prev: Dictionary = s.apply(f)
+	_check("setup: apply gives the field the setup's biome (list then mix) and sets the leaves' shedding through LeafFall3D", f.biome != old_biome and f.biome.get_species().size() == s.species.size() + 11 and is_equal_approx(lf.wind_shed, 80.0) and Array(prev["missing"]).has("GrassField3D"), [f.biome.get_species().size(), lf.wind_shed, prev["missing"]])
+	VegetationSetup.restore(f, prev)
+	_check("setup: restore puts the old biome and setting back (an undo)", f.biome == old_biome and is_equal_approx(lf.wind_shed, 5.0), [lf.wind_shed])
+	holder.queue_free()
+
+
+# SpeciesMix: each species grows on about the share of the ground the survey gives it, on its own patches.
+func _species_mix_check() -> void:
+	var mix := SpeciesMix.new()
+	mix.seed = 11
+	var shares := [SpeciesMix.constancy_frequency("V"), SpeciesMix.constancy_frequency("III"), SpeciesMix.constancy_frequency("I")]
+	_check("species mix: constancy classes V, III, I, r as their ranges' middles (Braun-Blanquet 1964)", is_equal_approx(shares[0], 0.905) and is_equal_approx(shares[1], 0.505) and is_equal_approx(shares[2], 0.105) and is_equal_approx(SpeciesMix.constancy_frequency("r"), 0.01) and SpeciesMix.constancy_frequency("X") == 0.0, shares)
+	for k in 3:
+		var box := BoxMesh.new()
+		box.size = Vector3(0.1, 0.3, 0.1)
+		var sp := PlantSpecies.new()
+		sp.meshes = [box]
+		sp.spacing = 0.5
+		sp.footprint = 0.0
+		mix.add_species(sp, shares[k], 4.0, "test")
+	var f := VegetationField3D.new()
+	f.far_volume = false # Not under test here.
+	f.populate_on_ready = false
+	var b := Biome.new()
+	b.species = Array(mix.apply())
+	f.biome = b
+	add_child(f)
+	f.data_map = f.get_path_to(dm)
+	f.populate()
+	var placed: PackedFloat32Array = mix.get_placed_frequencies(f)
+	var ok := placed.size() == 3
+	for k in placed.size():
+		ok = ok and absf(placed[k] - shares[k]) < 0.15
+	_check("species mix: placed shares within 0.15 of the survey's (0.905, 0.505, 0.105)", ok, placed)
+	# Saved with its entries: a mix set up in the editor comes back from disk whole.
+	var path := "user://species_mix_test.tres"
+	ResourceSaver.save(mix, path)
+	var back: SpeciesMix = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	_check("species mix: saved and loaded with its species, shares, clump sizes and sources", back != null and back.get_species_count() == 3 and is_equal_approx(back.get_frequency(1), 0.505) and is_equal_approx(back.get_clump_size(2), 4.0) and back.get_source(0) == "test" and back.get_species(2) != null and back.seed == 11, [back.get_species_count() if back else -1])
+	# Held by a biome (Biome.mix): its species follow the biome's list, and an edit to the mix places them again.
+	var b2 := Biome.new()
+	b2.mix = mix
+	f.biome = b2
+	f.populate()
+	var before: int = f.get_placements(2).size()
+	_check("species mix: a biome's mix adds its species after the list (not saved in the list)", b2.get_species().size() == 3 and b2.get_listed_species().is_empty(), b2.get_species().size())
+	mix.set_frequency(2, 0.9)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var after: int = f.get_placements(2).size()
+	_check("species mix: raising a share in the mix places that species again, on more ground", after > before * 3, [before, after])
+	f.queue_free()
+
+
 func _place_form_checks() -> void:
 	var box := BoxMesh.new()
 	box.size = Vector3(0.4, 1.0, 0.2)
@@ -4729,6 +4816,77 @@ func _sand_shelter_check(spots: Array) -> void:
 	height.queue_free()
 	probe.queue_free()
 
+# Streaming sources (docs/ideas/world-links.md): a StreamingSource3D far from the stream target gets the plants a
+# populated field has round it, at the field's radius (radius 0) or its own; one for other systems adds none; and
+# disabling it frees them. The sward the same: its near tiles round the source, gone with it.
+func _streaming_source_check() -> void:
+	field.populate()
+	var full := []
+	for s in 3:
+		full.append(field.get_placements(s))
+	var target := Node3D.new()
+	add_child(target)
+	target.global_position = Vector3(-70, 0, -70)
+	var src := StreamingSource3D.new()
+	src.priority = 64
+	add_child(src)
+	src.global_position = Vector3(60, 0, 60)
+	var sf := VegetationField3D.new()
+	sf.far_volume = false
+	sf.populate_on_ready = false
+	sf.biome = field.biome
+	add_child(sf)
+	sf.data_map = sf.get_path_to(dm)
+	sf.stream_target = sf.get_path_to(target)
+	sf.stream_radius = 30.0
+	sf.streaming = true
+	var ok := await _stream_wait(sf) >= 0
+	var near := func(c: Vector2, r: float) -> Array:
+		var res := [0, 0]
+		for s in 3:
+			res[0] += _streamed_set(sf.get_placements(s), c, r, sf.tile_size).size()
+			res[1] += _streamed_set(full[s], c, r, sf.tile_size).size()
+		return res
+	var both: Array = near.call(Vector2(60, 60), 30.0)
+	var at_target: Array = near.call(Vector2(-70, -70), 30.0)
+	ok = ok and both[1] > 0 and both[0] == both[1] and at_target[0] == at_target[1]
+	src.systems = StreamingSource3D.SYSTEM_ROCKS
+	ok = ok and await _stream_wait(sf) >= 0
+	var other: Array = near.call(Vector2(60, 60), 10.0)
+	src.systems = StreamingSource3D.SYSTEM_ALL
+	src.radius = 50.0
+	ok = ok and await _stream_wait(sf) >= 0
+	var wide: Array = near.call(Vector2(60, 60) + Vector2(-45, 0), 4.0)
+	src.enabled = false
+	ok = ok and await _stream_wait(sf) >= 0
+	var freed: Array = near.call(Vector2(60, 60), 10.0)
+	ok = ok and other[0] == 0 and wide[0] == wide[1] and freed[0] == 0
+	# The sward: near tiles round the eye and the source.
+	src.enabled = true
+	src.radius = 0.0
+	var g := GrassField3D.new()
+	g.radius = 16.0
+	g.far_shell = false
+	g.rules = PlantSpecies.new()
+	add_child(g)
+	g.data_map = g.get_path_to(dm)
+	for i in 6:
+		g.update_at(Vector3(-70, 0, -70))
+		await get_tree().process_frame
+	var tiles_two := g.get_tile_count()
+	src.enabled = false
+	for i in 6:
+		g.update_at(Vector3(-70, 0, -70))
+		await get_tree().process_frame
+	var tiles_one := g.get_tile_count()
+	ok = ok and tiles_one > 0 and tiles_two >= tiles_one * 2 - 2
+	_check("streaming sources: plants and sward load round a StreamingSource3D as round the stream target, at its radius, none for a source of other systems, freed when it goes",
+			ok, "at the source %s, at the target %s, rocks-only %s, 50 m radius %s, disabled %s; grass tiles %d with the source, %d without" % [both, at_target, other, wide, freed, tiles_two, tiles_one])
+	g.free()
+	sf.free()
+	src.free()
+	target.free()
+
 func _stream_checks() -> void:
 	field.weather_map = NodePath()
 	field.populate()
@@ -5408,7 +5566,7 @@ func _render_later() -> void:
 # off), recut as the camera moves; per-cell LOD where it matters without cutting every tile finely (trees 30 Nov: 1 GB).
 func _heavy_stream_check() -> void:
 	var b := Biome.new()
-	b.species = [PlantGenerator.make_bamboo(2, false)[0]]
+	b.species = [PlantGenerator.make_bamboo(2, false, {}, 0.0)[0]] # the meshes themselves, no far impostors
 	var target := Node3D.new()
 	add_child(target)
 	var sf := VegetationField3D.new()
@@ -5500,19 +5658,26 @@ func _patch_anchor_check() -> void:
 	_check("patch anchors: a disc in a gap between patches fills, the patches elsewhere unchanged, the inverted meadow kept out", gap.x < INF and mid > 0.99 and inner > 0.99 and absf(far_after - far_before) < 1e-6 and kept < 0.01, [gap, mid, inner, far_before, far_after, kept])
 
 func _bamboo_check() -> void:
-	var sps: Array = PlantGenerator.make_bamboo(3, false)
+	var sps: Array = PlantGenerator.make_bamboo(3, false, {}, 0.0)
 	var sp: PlantSpecies = sps[0]
+	# By default the far culms are octahedral impostors: the culm meshes near, an impostor as tall as the culm far.
+	var spi: PlantSpecies = PlantGenerator.make_bamboo(1, false)[0]
+	var imp: Mesh = spi.meshes[0]
+	var nm: Mesh = spi.near_meshes[0] if spi.near_meshes.size() > 0 else null
+	var imp_h: float = (imp as ArrayMesh).custom_aabb.end.y if imp is ArrayMesh else 0.0
+	_check("bamboo: far culms drawn as impostors of the culm, the mesh near", nm != null and spi.near_range > 30.0 and imp_h > 0.8 * nm.get_aabb().end.y and imp.get_meta("crown", Vector3.ZERO).x > 0.0, [spi.near_range, snappedf(imp_h, 0.1), snappedf(nm.get_aabb().end.y if nm else 0.0, 0.1)])
 	var hs: Array = []
 	var low_leaf := 0
 	for m in sp.meshes:
 		var bb: AABB = m.get_aabb()
 		hs.append(snappedf(bb.end.y, 0.1))
 		var crown: Vector3 = m.get_meta("crown")
-		# No leaves on the lower culm: the branches start from about the middle.
+		# No leaves on the lower culm: the crown starts near the middle, never under the measured lowest crown base
+		# (1.4 m, Zhou et al. 2023), less what a leaf hangs below its branch.
 		for si in m.get_surface_count():
 			if String(m.surface_get_name(si)).contains("leaf") or String(m.surface_get_name(si)).contains("leaves"):
 				for v in m.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]:
-					if v.y < bb.end.y * 0.3:
+					if v.y < 1.2:
 						low_leaf += 1
 		if crown.x <= 0.0 or crown.y >= crown.x:
 			low_leaf += 100000
@@ -5520,6 +5685,29 @@ func _bamboo_check() -> void:
 	for h in hs:
 		ok_h = ok_h and h >= 8.5 and h <= 14.0
 	_check("bamboo: culms 8.5 to 14 m (moso), crowned, no leaves on the lower culm", ok_h and low_leaf == 0 and sp.canopy_radius > 0.0, [hs, low_leaf])
+	# The grove's lit edge: its shrub mantle (tea, loropetalum, camellia, azalea and Rubus corchorifolius, about 0.8 to 3.7 m
+	# from Flora of China) in a band on the
+	# grove's own patch edges, not inside the grove nor out in the meadow.
+	var edge: Array = PlantGenerator.make_bamboo_edge(sp, 2, false)
+	var ed: PlantSpecies = edge[0] if edge.size() > 0 else null
+	var eh: Array = []
+	for esp in edge:
+		for m in (esp as PlantSpecies).meshes:
+			eh.append(snappedf(m.get_aabb().end.y, 0.1))
+	var ok_eh := eh.size() > 0
+	for h in eh:
+		ok_eh = ok_eh and h >= 0.6 and h <= 4.0
+	var at_edge := 0.0
+	var deep := 1.0
+	if ed:
+		for i in 4000:
+			var p := Vector3(i % 80 * 2.0 - 80.0, 0.0, i / 80 * 2.0 - 50.0)
+			var d := sp.get_patch_depth(p)
+			if absf(d) < 1.0:
+				at_edge = maxf(at_edge, ed.get_patch_weight(p))
+			elif absf(d) > 15.0:
+				deep = minf(deep, 1.0 - ed.get_patch_weight(p))
+	_check("bamboo edge: a shrub mantle (five species, under 4 m) along the grove's edge, none deep inside or far out", edge.size() == 5 and ok_eh and ed.patch_seed == sp.patch_seed and at_edge > 0.9 and deep > 0.99, [eh, snappedf(at_edge, 0.01), snappedf(deep, 0.01)])
 	var field := VegetationField3D.new()
 	field.far_volume = false
 	field.populate_on_ready = false

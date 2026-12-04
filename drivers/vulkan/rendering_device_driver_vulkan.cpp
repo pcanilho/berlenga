@@ -37,6 +37,9 @@
 #include "core/io/file_access.h"
 #include "core/os/os.h"
 #include "core/templates/fixed_vector.h"
+
+#include <atomic>
+#include <memory>
 #include "drivers/vulkan/vulkan_hooks.h"
 
 #include <thirdparty/misc/smolv.h>
@@ -2113,6 +2116,7 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
 	breadcrumb_buffer = buffer_create(2u * sizeof(uint32_t) * BREADCRUMB_BUFFER_ENTRIES, BufferUsageBits::BUFFER_USAGE_TRANSFER_TO_BIT, MemoryAllocationType::MEMORY_ALLOCATION_TYPE_CPU, UINT64_MAX);
+	breadcrumb_labels.resize(BREADCRUMB_BUFFER_ENTRIES);
 #endif
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
@@ -4720,15 +4724,27 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 
 		Aftermath::get_singleton()->register_shader(AFTERMATH_SHADER_SPIRV, decoded_spirv.ptr(), decoded_spirv.size());
 
-		VkShaderModuleCreateInfo shader_module_create_info = {};
-		shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-		shader_module_create_info.codeSize = decoded_spirv.size();
-		shader_module_create_info.pCode = (const uint32_t *)(decoded_spirv.ptr());
+		// A raster stage that re-spirv specializes never builds a pipeline from this module: every pipeline gets a
+		// module of its own specialized SPIR-V (render_pipeline_create()), which makes one from respv_stage_spirv in
+		// the rare case re-spirv fails. The module only held the driver's copy of the SPIR-V, for every material
+		// variant loaded (about 180 MB on a CPU device in the landscape bench), so it is not made. Compute and ray
+		// tracing stages (raygen, hit, miss, intersection) are built from this module directly, so they keep it: a
+		// ray tracing pipeline given a null module traced garbage or hung the GPU.
+		const ShaderStage rd_stage = shader_refl.stages_vector[i];
+		const bool raster_stage = rd_stage == SHADER_STAGE_VERTEX || rd_stage == SHADER_STAGE_FRAGMENT || rd_stage == SHADER_STAGE_TESSELATION_CONTROL || rd_stage == SHADER_STAGE_TESSELATION_EVALUATION;
+		const bool module_deferred = store_respv && raster_stage && !shader_info.respv_stage_spirv.is_empty() && !shader_info.respv_stage_spirv[shader_info.respv_stage_spirv.size() - 1].is_empty();
+		vk_module = VK_NULL_HANDLE;
+		if (!module_deferred) {
+			VkShaderModuleCreateInfo shader_module_create_info = {};
+			shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+			shader_module_create_info.codeSize = decoded_spirv.size();
+			shader_module_create_info.pCode = (const uint32_t *)(decoded_spirv.ptr());
 
-		res = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &vk_module);
-		if (res != VK_SUCCESS) {
-			error_text = vformat("Error (%d) creating module for shader stage %s.", res, String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
-			break;
+			res = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &vk_module);
+			if (res != VK_SUCCESS) {
+				error_text = vformat("Error (%d) creating module for shader stage %s.", res, String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
+				break;
+			}
 		}
 
 		VkPipelineShaderStageCreateInfo create_info = {};
@@ -5629,6 +5645,12 @@ void RenderingDeviceDriverVulkan::command_copy_texture_to_buffer(CommandBufferID
 /******************/
 
 void RenderingDeviceDriverVulkan::pipeline_free(PipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		breadcrumb_pipeline_names.erase((uint64_t)p_pipeline.id);
+	}
+#endif
 	vkDestroyPipeline(vk_device, (VkPipeline)p_pipeline.id, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE));
 }
 
@@ -6255,6 +6277,57 @@ static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_REV
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_MINIMUM, VK_BLEND_OP_MIN));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BLEND_OP_MAXIMUM, VK_BLEND_OP_MAX));
 
+// The last stage re-spirv parsed on each pipeline thread, kept while pipelines are being made (a shader's variants
+// come one after another), then let go once no pipeline has been made for a few seconds (begin_segment()): a parsed
+// stage is many times its SPIR-V, and holding one per worker thread kept up to ~170 MB after the first frames.
+static struct {
+	Mutex mutex;
+	struct Entry {
+		uint64_t serial = 0;
+		uint32_t stage = UINT32_MAX;
+		std::shared_ptr<respv::Shader> shader;
+	};
+	HashMap<Thread::ID, Entry> entries;
+	std::atomic<uint64_t> last_use_usec{ 0 };
+	std::atomic<bool> held{ false };
+} respv_parse_cache;
+
+std::shared_ptr<respv::Shader> RenderingDeviceDriverVulkan::_respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage) {
+	const Thread::ID thread = Thread::get_caller_id();
+	respv_parse_cache.last_use_usec.store(OS::get_singleton()->get_ticks_usec(), std::memory_order_relaxed);
+	{
+		MutexLock lock(respv_parse_cache.mutex);
+		const auto *e = respv_parse_cache.entries.getptr(thread);
+		if (e && e->serial == p_shader_info->respv_serial && e->stage == p_stage && e->shader) {
+			return e->shader;
+		}
+	}
+	const Vector<uint8_t> &spirv = p_shader_info->respv_stage_spirv[p_stage];
+	std::shared_ptr<respv::Shader> parsed = std::make_shared<respv::Shader>(spirv.ptr(), spirv.size(), true);
+	{
+		MutexLock lock(respv_parse_cache.mutex);
+		auto &e = respv_parse_cache.entries[thread];
+		e.serial = p_shader_info->respv_serial;
+		e.stage = p_stage;
+		e.shader = parsed; // the one it replaces is freed here, or by its last user
+		respv_parse_cache.held.store(true, std::memory_order_relaxed);
+	}
+	return parsed;
+}
+
+void RenderingDeviceDriverVulkan::_respv_parse_cache_release_idle() {
+	if (!respv_parse_cache.held.load(std::memory_order_relaxed)) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (now - respv_parse_cache.last_use_usec.load(std::memory_order_relaxed) < 3000000) {
+		return;
+	}
+	MutexLock lock(respv_parse_cache.mutex);
+	respv_parse_cache.entries.clear(); // a thread still using one keeps its own reference
+	respv_parse_cache.held.store(false, std::memory_order_relaxed);
+}
+
 RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		ShaderID p_shader,
 		VertexFormatID p_vertex_format,
@@ -6508,18 +6581,10 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		if (p_specialization_constants.size()) {
 			bool use_pipeline_spec_constants = true;
 			const respv::Shader *respv_shader = nullptr;
+			std::shared_ptr<respv::Shader> respv_parsed;
 			if ((i < shader_info->respv_stage_spirv.size()) && !shader_info->respv_stage_spirv[i].is_empty()) {
-				// The last stage parsed on this thread, kept: a shader's variants come one after another.
-				thread_local respv::Shader respv_parsed;
-				thread_local uint64_t respv_parsed_serial = 0;
-				thread_local uint32_t respv_parsed_stage = UINT32_MAX;
-				if (respv_parsed_serial != shader_info->respv_serial || respv_parsed_stage != i) {
-					const Vector<uint8_t> &spirv = shader_info->respv_stage_spirv[i];
-					respv_parsed = respv::Shader(spirv.ptr(), spirv.size(), true);
-					respv_parsed_serial = shader_info->respv_serial;
-					respv_parsed_stage = i;
-				}
-				respv_shader = respv_parsed.empty() ? nullptr : &respv_parsed;
+				respv_parsed = _respv_parsed_stage(shader_info, i);
+				respv_shader = respv_parsed->empty() ? nullptr : respv_parsed.get();
 			}
 			if (respv_shader) {
 #if RECORD_PIPELINE_STATISTICS
@@ -6598,6 +6663,27 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 
 				vk_pipeline_stages[i].pSpecializationInfo = specialization_info;
 			}
+		}
+
+		if (vk_pipeline_stages[i].module == VK_NULL_HANDLE) {
+			// No re-spirv module for a stage whose plain module was never made (shader_create_from_container()): make
+			// it now from the kept SPIR-V, for this pipeline only.
+			const Vector<uint8_t> &spirv = shader_info->respv_stage_spirv[i];
+			VkShaderModuleCreateInfo shader_module_create_info = {};
+			shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+			shader_module_create_info.codeSize = spirv.size();
+			shader_module_create_info.pCode = (const uint32_t *)(spirv.ptr());
+			VkShaderModule shader_module = VK_NULL_HANDLE;
+			VkResult err = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &shader_module);
+			if (err != VK_SUCCESS) {
+				for (VkShaderModule vk_module : respv_shader_modules) {
+					vkDestroyShaderModule(vk_device, vk_module, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE));
+				}
+				respv_shader_modules.clear();
+				ERR_FAIL_V_MSG(PipelineID(), vformat("Error (%d) creating a deferred shader module.", err));
+			}
+			vk_pipeline_stages[i].module = shader_module;
+			respv_shader_modules.push_back(shader_module);
 		}
 	}
 
@@ -7297,6 +7383,9 @@ void RenderingDeviceDriverVulkan::command_build_tlas(CommandBufferID p_cmd_buffe
 }
 
 void RenderingDeviceDriverVulkan::command_bind_raytracing_pipeline(CommandBufferID p_cmd_buffer, RaytracingPipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_breadcrumb_pipeline_bind(p_cmd_buffer, (uint64_t)p_pipeline.id);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	vkCmdBindPipeline(command_buffer->vk_command_buffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, (VkPipeline)p_pipeline.id);
 }
@@ -7443,6 +7532,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 		for (uint32_t j = 0; j < shader_info->vk_stages_create_info.size(); j++) {
 			const VkPipelineShaderStageCreateInfo &create_info = shader_info->vk_stages_create_info[j];
 			if (create_info.stage & RD_STAGE_TO_VK_SHADER_STAGE_BITS[shader.shader_stage]) {
+				ERR_FAIL_COND_V_MSG(create_info.module == VK_NULL_HANDLE, RaytracingPipelineID(), vformat("Ray tracing stage %s of shader \"%s\" has no shader module.", String(SHADER_STAGE_NAMES[shader.shader_stage]), shader_info->name));
 				stages[i] = create_info;
 
 				if (shader.specialization_constants.size()) {
@@ -7531,6 +7621,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 		for (uint32_t j = 0; j < shader_info->vk_stages_create_info.size(); j++) {
 			const VkPipelineShaderStageCreateInfo &create_info = shader_info->vk_stages_create_info[j];
 			if (create_info.stage & RD_STAGE_TO_VK_SHADER_STAGE_BITS[shader.shader_stage]) {
+				ERR_FAIL_COND_V_MSG(create_info.module == VK_NULL_HANDLE, RaytracingPipelineID(), vformat("Ray tracing stage %s of shader \"%s\" has no shader module.", String(SHADER_STAGE_NAMES[shader.shader_stage]), shader_info->name));
 				stages[i] = create_info;
 
 				if (shader.specialization_constants.size()) {
@@ -7642,6 +7733,12 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 }
 
 void RenderingDeviceDriverVulkan::raytracing_pipeline_free(RaytracingPipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		breadcrumb_pipeline_names.erase((uint64_t)p_pipeline.id);
+	}
+#endif
 #if VULKAN_RAYTRACING_ENABLED
 	vkDestroyPipeline(vk_device, (VkPipeline)p_pipeline.id, nullptr);
 #endif
@@ -7672,6 +7769,9 @@ bool RenderingDeviceDriverVulkan::raytracing_pipeline_get_shader_group_handles(R
 // ----- COMMANDS -----
 
 void RenderingDeviceDriverVulkan::command_bind_compute_pipeline(CommandBufferID p_cmd_buffer, PipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_breadcrumb_pipeline_bind(p_cmd_buffer, (uint64_t)p_pipeline.id);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	vkCmdBindPipeline(command_buffer->vk_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, (VkPipeline)p_pipeline.id);
 }
@@ -7831,6 +7931,10 @@ void RenderingDeviceDriverVulkan::command_timestamp_write(CommandBufferID p_cmd_
 /****************/
 
 void RenderingDeviceDriverVulkan::command_begin_label(CommandBufferID p_cmd_buffer, const char *p_label_name, const Color &p_color) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	// Labels are only recorded between commands (never inside a render pass), where a buffer fill is allowed.
+	_insert_breadcrumb(p_cmd_buffer, BreadcrumbMarker::GPU_LABEL, p_label_name);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const RenderingContextDriverVulkan::Functions &functions = context_driver->functions_get();
 	if (!functions.CmdBeginDebugUtilsLabelEXT) {
@@ -7877,6 +7981,35 @@ void RenderingDeviceDriverVulkan::command_end_label(CommandBufferID p_cmd_buffer
 /****************/
 void RenderingDeviceDriverVulkan::command_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data) {
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_insert_breadcrumb(p_cmd_buffer, p_data, nullptr);
+#endif
+}
+
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+void RenderingDeviceDriverVulkan::_breadcrumb_name_pipeline(uint64_t p_pipeline, const String &p_name) {
+	MutexLock lock(breadcrumb_pipeline_names_mutex);
+	breadcrumb_pipeline_names[p_pipeline] = p_name.utf8();
+}
+
+// Compute and ray tracing work writes no breadcrumb of its own, and runs outside the labels the render graph opens
+// for some of it: each bind of a named pipeline (--gpu-markers names them after their shaders) writes one.
+void RenderingDeviceDriverVulkan::_breadcrumb_pipeline_bind(CommandBufferID p_cmd_buffer, uint64_t p_pipeline) {
+	CharString name;
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		if (breadcrumb_pipeline_names.is_empty()) {
+			return;
+		}
+		const CharString *n = breadcrumb_pipeline_names.getptr(p_pipeline);
+		if (n == nullptr) {
+			return;
+		}
+		name = *n;
+	}
+	_insert_breadcrumb(p_cmd_buffer, BreadcrumbMarker::GPU_LABEL, name.get_data());
+}
+
+void RenderingDeviceDriverVulkan::_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data, const char *p_label) {
 	if (p_data == BreadcrumbMarker::NONE) {
 		return;
 	}
@@ -7929,14 +8062,18 @@ void RenderingDeviceDriverVulkan::command_insert_breadcrumb(CommandBufferID p_cm
 
 	// We write to a circular buffer. If you're getting barrier sync errors here,
 	// increase the value of BREADCRUMB_BUFFER_ENTRIES.
+	const uint32_t slot = breadcrumb_offset / (sizeof(uint32_t) * 2u);
+	if (slot < breadcrumb_labels.size()) {
+		breadcrumb_labels[slot] = p_label ? CharString(p_label) : CharString();
+	}
 	vkCmdFillBuffer(command_buffer->vk_command_buffer, ((BufferInfo *)breadcrumb_buffer.id)->vk_buffer, breadcrumb_offset, sizeof(uint32_t), breadcrumb_id++);
 	vkCmdFillBuffer(command_buffer->vk_command_buffer, ((BufferInfo *)breadcrumb_buffer.id)->vk_buffer, breadcrumb_offset + sizeof(uint32_t), sizeof(uint32_t), p_data);
 	breadcrumb_offset += sizeof(uint32_t) * 2u;
 	if (breadcrumb_offset >= BREADCRUMB_BUFFER_ENTRIES * sizeof(uint32_t) * 2u) {
 		breadcrumb_offset = 0u;
 	}
-#endif
 }
+#endif
 
 void *RenderingDeviceDriverVulkan::command_buffer_get_native_handle(CommandBufferID p_cmd_buffer) {
 	const CommandBufferInfo *cmd_buf_info = (const CommandBufferInfo *)p_cmd_buffer.id;
@@ -8143,6 +8280,10 @@ void RenderingDeviceDriverVulkan::print_lost_device_info() {
 				case BreadcrumbMarker::UI_PASS:
 					error_msg += "UI_PASS";
 					break;
+				case BreadcrumbMarker::GPU_LABEL: {
+					const uint32_t slot = last_breadcrumb_offset / (sizeof(uint32_t) * 2u);
+					error_msg += "GPU_LABEL \"" + (slot < breadcrumb_labels.size() ? String::utf8(breadcrumb_labels[slot].get_data()) : String()) + "\"";
+				} break;
 				default:
 					error_msg += "UNKNOWN_BREADCRUMB(" + itos((uint32_t)phase) + ')';
 					break;
@@ -8193,6 +8334,7 @@ inline String RenderingDeviceDriverVulkan::get_vulkan_result(VkResult err) {
 
 void RenderingDeviceDriverVulkan::begin_segment(uint32_t p_frame_index, uint32_t p_frames_drawn) {
 	// Per-frame segments are not required in Vulkan.
+	_respv_parse_cache_release_idle();
 }
 
 void RenderingDeviceDriverVulkan::end_segment() {
@@ -8235,6 +8377,9 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		} break;
 		case OBJECT_TYPE_PIPELINE: {
 			_set_object_name(VK_OBJECT_TYPE_PIPELINE, (uint64_t)p_driver_id.id, p_name);
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+			_breadcrumb_name_pipeline((uint64_t)p_driver_id.id, p_name);
+#endif
 		} break;
 		case OBJECT_TYPE_ACCELERATION_STRUCTURE: {
 			const AccelerationStructureInfo *asi = (const AccelerationStructureInfo *)p_driver_id.id;
@@ -8245,6 +8390,9 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		} break;
 		case OBJECT_TYPE_RAYTRACING_PIPELINE: {
 			_set_object_name(VK_OBJECT_TYPE_PIPELINE, (uint64_t)p_driver_id.id, p_name);
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+			_breadcrumb_name_pipeline((uint64_t)p_driver_id.id, p_name);
+#endif
 		} break;
 		default: {
 			DEV_ASSERT(false);

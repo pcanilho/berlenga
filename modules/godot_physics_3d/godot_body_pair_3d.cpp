@@ -357,6 +357,12 @@ bool GodotBodyPair3D::pre_solve(real_t p_step) {
 
 	real_t inv_dt = 1.0 / p_step;
 
+	// The slower of the two bodies' depenetration caps (0 on either: that one does not cap).
+	real_t max_depenetration = A->get_max_depenetration_velocity();
+	if (B->get_max_depenetration_velocity() > 0.0 && (max_depenetration <= 0.0 || B->get_max_depenetration_velocity() < max_depenetration)) {
+		max_depenetration = B->get_max_depenetration_velocity();
+	}
+
 	bool do_process = false;
 
 	const Vector3 &offset_A = A->get_transform().get_origin();
@@ -405,6 +411,9 @@ bool GodotBodyPair3D::pre_solve(real_t p_step) {
 		c.mass_normal = 1.0f / kNormal;
 
 		c.bias = -bias * inv_dt * MIN(0.0f, -depth + max_penetration);
+		if (max_depenetration > 0.0) {
+			c.bias = MIN(c.bias, max_depenetration);
+		}
 		c.depth = depth;
 
 		Vector3 j_vec = c.normal * c.acc_normal_impulse + c.acc_tangent_impulse;

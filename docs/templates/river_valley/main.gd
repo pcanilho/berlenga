@@ -1,0 +1,163 @@
+extends Node3D
+# River valley template (docs/ideas/how-to-guides.md). Open main.tscn in the editor, or render its frames:
+#   godot --path docs/templates/river_valley -- [--step=N] [--knob=name=value] [--frames=N] [--raster] --out=frame.png
+#   --step=N           only the guide's first N steps (1 terrain and valley, 2 river, 3 bank plants, 4 light and
+#                      weather); the default is all of them
+#   --knob=name=value  one "Change it" setting, as the guide lists it
+#   --frames=N         frames drawn before --out is saved (default 32)
+#   --raster           raster only (the scene path traces otherwise)
+#   --scans=DIR        the optional last step: load the CC0 scanned textures from DIR (the art repository's
+#                      terrain_layers folder) over the engine's own materials
+
+var args := {}
+var wetness_knob := Vector2(-1, -1)
+# The trees' maker stays alive with the scene: it builds the near leaves on demand as the camera moves.
+var tree_maker := TreeGenerator.new()
+
+# Before the children are ready: the generator builds the ground and its water in its own _ready, so the knobs
+# and steps that change them are set first.
+func _enter_tree() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--"):
+			var kv := a.substr(2).split("=", true, 1)
+			args[kv[0]] = kv[1] if kv.size() > 1 else ""
+	if args.has("knob"):
+		var kv := String(args["knob"]).split("=", true, 1)
+		_knob(kv[0], kv[1] if kv.size() > 1 else "")
+	var step := int(args.get("step", "4"))
+	# Steps not yet taken are switched off, in the guide's order.
+	if step < 2:
+		$Terrain.water_on_ready = false
+	if step < 3:
+		$Grass.free()
+	if step < 4:
+		$Weather.cloud_cover = 0.0
+
+func _ready() -> void:
+	_t("terrain")
+	# The optional last step: scanned textures, where the reader has fetched them. Without them the scene keeps the
+	# engine's procedural materials, which every frame of the guide before this step shows.
+	if args.has("scans"):
+		var dir := String(args["scans"])
+		$Ground.material.load_scan_set(dir)
+	var env: Environment = $Environment.environment
+	env.pathtracing_enabled = not args.has("raster") and not Engine.is_editor_hint()
+	# Path traced frames go through DLSS at scale 1.0 (DLAA), as the fork ships them: Ray Reconstruction denoises only
+	# inside DLSS's upscale, and without it the frame is traced with no denoiser at all.
+	if env.pathtracing_enabled:
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = 1.0
+	if int(args.get("step", "4")) >= 3:
+		_grow_bank_plants.call_deferred()
+	if args.has("cam"):
+		var c := String(args["cam"]).split_floats(",")
+		var l := String(args.get("look", "0,0,0")).split_floats(",")
+		var pos := Vector3(c[0], c[1], c[2])
+		if args.has("cam-agl"):
+			_place_camera_over_ground.call_deferred(pos, Vector3(l[0], l[1], l[2]), float(args["cam-agl"]))
+		else:
+			$Hero.look_at_from_position(pos, Vector3(l[0], l[1], l[2]))
+	if args.has("out"):
+		_shoot.call_deferred(String(args["out"]))
+
+# The plants' species are built by their makers on load: a saved species would carry its meshes in the scene.
+func _grow_bank_plants() -> void:
+	var data: TerrainDataMap3D = $DataMap
+	# The rivers and the sea are the generator's own, unsaved children: the data map takes them once they exist,
+	# so the plants know where the water is (the sea floor is not dry land).
+	# The rivers lay their channel sections on their first physics frame (they ray the ground), so a map baked
+	# before then has no rivers in it: no water distance along them, and no waterside plants.
+	# Two physics frames put the ground's collision in the world; a river still without sections then is rebuilt
+	# once, not waited on frame by frame (a software renderer takes a minute a frame, and a river too short for
+	# two sections never gets them).
+	for i in 2:
+		await get_tree().physics_frame
+	var unbuilt := 0
+	for r in $Terrain.find_children("*", "PhysXRiver3D", true, false):
+		if r.get_section_count() < 2:
+			r.rebuild()
+			if r.get_section_count() < 2:
+				unbuilt += 1
+	_t("rivers (%d without sections)" % unbuilt)
+	var water: Array[NodePath] = []
+	for w in $Terrain.find_children("*", "", true, false):
+		if w is PhysXRiver3D or w.has_method("get_water_level"):
+			water.append(data.get_path_to(w))
+	data.water_sources = water
+	data.bake()
+	_t("data map")
+	# Leaves and flowers for the scene's date.
+	var season: Dictionary = $Weather.get_season()
+	tree_maker.set_season(season)
+	# The floodplain's open-grown willow, alder and poplar along the river: an alder carr is a closed stand of
+	# drawn-up stems that reads as bare poles when spread over an open valley floor.
+	var biome := tree_maker.make_stand(TreeGenerator.STAND_FLOODPLAIN_WILLOW, 3)
+	for sp in PlantGenerator.make_banks(PlantGenerator.BANKS_STREAM, 3, true, season):
+		biome.species.append(sp)
+	for sp in biome.species:
+		if sp is PlantSpecies and wetness_knob.x >= 0.0:
+			sp.wetness_range = wetness_knob
+	var plants: VegetationField3D = $BankPlants
+	plants.biome = biome
+	plants.populate()
+	_t("plants")
+
+func _knob(name: String, value: String) -> void:
+	match name:
+		"season":
+			$SkyClock.month = int(value)
+		"river_runoff":
+			$Terrain.river_runoff = float(value)
+		"wetness":
+			var w := value.split(",")
+			wetness_knob = Vector2(float(w[0]), float(w[1]))
+		_:
+			push_warning("unknown knob %s" % name)
+
+var camera_pending := false
+
+# --cam-agl=H: the camera H m over the generated ground at x, z (the y of --cam is ignored). The ground's heights
+# are not readable on the first frame, so the camera waits for them (and the frame waits for the camera).
+func _place_camera_over_ground(pos: Vector3, look: Vector3, agl: float) -> void:
+	camera_pending = true
+	var h: float = $Terrain.get_height(pos)
+	var waited := 0
+	while not is_finite(h) and waited < 600:
+		await get_tree().process_frame
+		waited += 1
+		h = $Terrain.get_height(pos)
+	if is_finite(h):
+		pos.y = h + agl
+		$Hero.look_at_from_position(pos, look)
+	else:
+		push_warning("no ground height at %s: camera left where it was" % pos)
+	camera_pending = false
+
+func _shoot(out: String) -> void:
+	while camera_pending:
+		await get_tree().process_frame
+	# The view, so a frame can be reproduced from its log alone.
+	var cam: Camera3D = $Hero
+	var fwd := -cam.global_basis.z
+	print("camera %.1f,%.1f,%.1f looking along %.3f,%.3f,%.3f, fov %.0f, args %s" % [cam.global_position.x, cam.global_position.y, cam.global_position.z, fwd.x, fwd.y, fwd.z, cam.fov, " ".join(OS.get_cmdline_user_args())])
+	if not args.has("raster"):
+		# The path tracer builds its surfaces under a per-frame budget: the frames that accumulate start once none
+		# are pending (--pt-wait-max, default 400 frames), as the landscape bench does.
+		var pt_waited := 0
+		while pt_waited < int(args.get("pt-wait-max", "400")) and get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_PENDING_SURFACES) > 0:
+			await RenderingServer.frame_post_draw
+			pt_waited += 1
+		_t("path tracer surfaces ready after %d frames" % pt_waited)
+	var t0 := Time.get_ticks_msec()
+	var n := int(args.get("frames", "32"))
+	for i in n:
+		await get_tree().process_frame
+	_t("%d frames, %.1f s each" % [n, (Time.get_ticks_msec() - t0) / 1000.0 / maxf(n, 1)])
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(out)
+	print("saved ", out)
+	get_tree().quit(0)
+
+# Startup timing, printed as each stage ends (seconds since launch).
+func _t(stage: String) -> void:
+	print("%7.1f s  %s" % [Time.get_ticks_msec() / 1000.0, stage])

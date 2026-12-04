@@ -81,10 +81,13 @@ public:
 		CENTER_OF_MASS_MODE_CUSTOM,
 	};
 	// Engine drive: how the engine's torque is shared between the traction wheels. OPEN: evenly, whatever each wheel
-	// does. LIMITED_SLIP: torque moves away from a wheel spinning faster than its partner (limited_slip_*).
+	// does. LIMITED_SLIP: torque moves away from a wheel spinning faster than its partner (limited_slip_*). LOCKED:
+	// each driven axle turns as one (a spool, a welded or locked differential), and with both axles driven so do the
+	// axles; PhysX's four-wheel-drive differential with every bias and target 1 and instant correction.
 	enum Differential {
 		DIFFERENTIAL_OPEN,
 		DIFFERENTIAL_LIMITED_SLIP,
+		DIFFERENTIAL_LOCKED,
 	};
 
 protected:

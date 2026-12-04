@@ -92,6 +92,10 @@ private:
 	real_t sea_level = 0.0;
 	real_t height_offset = 0.0;
 	real_t max_height = 0.0; // 0 = as eroded; otherwise relief scaled so the highest point is this
+	String base_height_map; // an outside heightmap (16-bit PNG, EXR, .r16/.r32): the relief instead of uplift and erosion
+	Vector2 base_height_range = Vector2(0.0, 1000.0); // metres at 0 and at full scale (float maps: v -> x + v (y - x))
+	String last_base_height_error;
+	real_t import_pixel = 0.0; // the imported map's pixel, m (0: no map); its relief already holds every wavelength down to two of them
 
 	// Detail: erosion filter over the simulated ground (stage 3).
 	bool detail_enabled = true;
@@ -173,7 +177,7 @@ private:
 	real_t coast_wavelength = 1200.0; // m, of its largest bays and headlands
 	Ref<Texture2D> sea_map;
 	real_t seabed_profile = 0.1; // A in the Dean profile depth = A x^(2/3) (m^(1/3)); fine sand ~0.1
-	real_t shelf_slope = 0.03; // added past the surf zone (300 m)
+	real_t shelf_slope = 0.003; // added past the surf zone (300 m): continental shelves average about 0.1 degree (Shepard 1973)
 	real_t max_sea_depth = 60.0; // m
 	bool plunging_cliffs = true; // steep coasts without a beach run on below the sea (no strip at the swash line)
 	real_t beach_width = 80.0; // m, mean; it varies along the coast
@@ -186,6 +190,7 @@ private:
 	int dune_steps = 1500;
 	real_t dune_wind_angle = 0.0; // degrees from onshore
 	real_t dune_vegetation = 1.0; // marram: 0 none (bare sand), 1 where it can grow
+	bool dune_slacks = true; // a rain-fed water table under the belt stops deflation: wet slacks
 	// Desert sand seas (TerrainDuneSea in terrain_dunes.h): dune fields over sand_sea_rect (none while it is empty).
 	bool sand_seas_enabled = true;
 	Rect2 sand_sea_rect;
@@ -228,6 +233,8 @@ private:
 	LocalVector<float> drainage;
 	LocalVector<float> sediment;
 	LocalVector<float> crest_weight; // per node: the detail's crest weight (see _crest_node); empty while the ground changes
+	LocalVector<float> crest_rock; // per node: the crest's rocky share from its flanks' steepness (see _crest_node), baked with crest_weight
+	std::atomic<bool> crest_baked{ false }; // crest_weight and crest_rock hold the current ground (readers on other threads check it once)
 	LocalVector<float> alluvium_reach; // alluvium depth (to 0.5 m) carried past the deposit's edge; fades the detail
 	LocalVector<float> uplift_field;
 	LocalVector<float> soil;
@@ -288,7 +295,7 @@ private:
 	// Spring lines (docs/ideas/steep-ranges.md, "Falls that start on the face"): groundwater perched on the soft rock
 	// under each hard band runs down the band's base and leaves where the base crops out on a slope.
 	bool spring_lines = true;
-	real_t spring_infiltration = 0.35; // share of the water yield that soaks into a hard band where it crops out; measured 0.70 to 0.80 for permeable sandstone (Low Flow Studies Report 3, 1980, table 3.3): change waits on Paulo (it nearly doubles the spring falls)
+	real_t spring_infiltration = 0.75; // share of the water yield that soaks into a hard band where it crops out: base flow index of permeable sandstone, 0.70 to 0.80 (Low Flow Studies Report 3, 1980, table 3.3)
 	real_t spring_recession = 60.0; // days, the aquifer's recession constant (Q = S / k); measured 23 to 333 (Gargini et al. 2021)
 	real_t spring_min_discharge = 0.0005; // m3/s, mean (0.5 l/s): less is a seep that only darkens the rock
 	struct ContactSpring {
@@ -316,6 +323,13 @@ private:
 		LocalVector<Vector2> points;
 		LocalVector<real_t> bed; // bed height at each point
 		LocalVector<real_t> dep; // channel depth at each point (eased in and out at the ends)
+		// A drawn river's falls (TerrainRiver3D step pools): 1 where the segment ending at a point drops over a lip, so the
+		// bed holds its height and falls in a near-vertical face at the segment's end instead of ramping down it.
+		LocalVector<uint8_t> fall;
+		// Extra bank run at each point (m, empty: none): where the channel is cut below its bankfull top (a bump the
+		// never-rising bed went through) the banks lie back over this much more than the half width.
+		LocalVector<real_t> bank;
+		real_t bank_max = 0.0;
 		real_t half_width = 5.0, depth = 1.0;
 		bool reach = false; // the river's course (else an oxbow)
 		int foot_cell = -1; // a reach's last cell: the river's course below it is cut once the rivers are routed
@@ -330,6 +344,7 @@ private:
 		int head_cell = -1; // the river cell at the plain's head (its discharge)
 	};
 	static constexpr real_t CHANNEL_BUCKET = 32.0;
+	static constexpr real_t FALL_FACE = 0.4; // a drawn river's fall face, metres along the course (Channel.fall)
 	LocalVector<Channel> channels;
 	LocalVector<LocalVector<int>> chan_buckets;
 	int chan_bx = 0, chan_bz = 0;
@@ -337,7 +352,14 @@ private:
 	float _apply_channels(real_t p_x, real_t p_z, float p_g) const;
 	void _bucket_channels();
 	void _cut_tails();
+	// The mean-flow water surface over each river cell cut by _cut_river_channels (NaN elsewhere): the rivers' points
+	// stand on it rather than on the ground (the channel's bed).
+	LocalVector<float> river_stage;
+	LocalVector<float> river_cut_half; // the channel's half width over those cells
+	LocalVector<Vector2> river_snap; // how far the channel moved its course point over those cells, onto the eroded low line
+	void _cut_river_channels();
 	int lip_bx = 0, lip_bz = 0;
+	void _wait_ground_readers();
 	void _bake_lips(bool p_same_rivers = false); // p_same_rivers: the water is as at the last call (touch-ups)
 	Array lips_rivers; // the rivers the last _bake_lips read (cells and widths)
 	float _apply_lips(real_t p_x, real_t p_z, float p_g) const;
@@ -425,6 +447,16 @@ private:
 		ObjectID node;
 	};
 	LocalVector<DrawnRiver> drawn_rivers;
+	// What the drawn rivers lowered the grid by (metres, >= 0; empty: nothing). The grid nodes are lowered so the water
+	// routes along a drawn river, but the ground drawn at full resolution adds it back: bilinear over a 16 m cell, a
+	// node lowered to the bed sagged the ground metres deep well outside the channel. The channel's own cut
+	// (Channel, _apply_channels) carves the river there instead.
+	LocalVector<float> drawn_lift;
+	// The grid as the full-resolution ground reads it: heights plus drawn_lift.
+	_FORCE_INLINE_ float _ground_base(real_t p_x, real_t p_z) const {
+		const float b = _sample(heights, p_x, p_z);
+		return drawn_lift.is_empty() ? b : b + _sample(drawn_lift, p_x, p_z);
+	}
 	void _drawn_river_nodes(LocalVector<class TerrainRiver3D *> &r_out, Node *p_node = nullptr) const;
 	void _carve_drawn_rivers(LocalVector<Channel> &r_cut); // lowers heights, fills drawn_rivers
 	static float _channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g);
@@ -455,6 +487,12 @@ private:
 	Ref<ImageTexture> sand_interdune_texture;
 	bool sand_interdune_dirty = true;
 	void _bake_sand_interdune();
+	// The dunes' loose sand share 0..1 on their own grid (_bake_dune_cover_map), finer than the geology's: a hummock a
+	// geology cell or two across would otherwise take the soil round it on its top.
+	Ref<ImageTexture> dune_cover_texture;
+	Vector4 dune_cover_rect;
+	bool dune_cover_dirty = true;
+	void _bake_dune_cover_map();
 	// Static spray potential of the falls (0..1) on its own finer grid over the result (_bake_spray). Sparse
 	// (docs/ideas/steep-ranges.md, "Spray map: sparse blocks and a window"): the grid is cut into SPRAY_BLOCK² blocks and
 	// only those a fall's reach touches hold cells (spray_block_at: index into spray, -1 for an empty block that
@@ -595,6 +633,9 @@ private:
 	bool generate_on_ready = true;
 	bool cache_stages = true; // the erosion run and the falls in the world cache
 	bool water_on_ready = true;
+	bool knob_regenerate_queued = false;
+	void _knob_changed();
+	void _knob_regenerate();
 	real_t water_river_min_area = 1500000.0;
 	ObjectID auto_water; // the internal holder of the water generate_on_ready built
 	void _auto_generate();
@@ -686,6 +727,8 @@ private:
 	LocalVector<float> dune_sand; // m of sand
 	LocalVector<float> dune_plants; // 0..1 marram cover
 	LocalVector<float> dune_cover; // 0..1 loose sand at the surface, per node of the result (the geology's sand)
+	LocalVector<float> dune_water_table; // the mean water table under the belt, m, per node of the result (NaN: none)
+	void _dune_water_table(const double *p_to_face, double p_belt);
 	double last_dune_msec = 0.0;
 	double last_dune_volume = 0.0;
 	double last_dune_max = 0.0;
@@ -836,8 +879,8 @@ private:
 	void _fall_contract(Dictionary &r_fall, const PackedVector3Array &p_pts, int p_k, int p_e, const PackedInt32Array &p_cells, real_t p_width, real_t p_v0) const;
 	void _route_runoff(const LocalVector<int32_t> &p_receivers, const LocalVector<int32_t> &p_order);
 	void _alluvium_reach();
-	double _crest_raw(int p_x, int p_z) const;
-	double _crest_node(int p_x, int p_z) const;
+	double _crest_raw(int p_x, int p_z, double *r_rock = nullptr) const;
+	double _crest_node(int p_x, int p_z, double *r_rock = nullptr) const;
 	void _bake_crest_weight();
 	void _bake_detail_keep();
 	void _fill(real_t p_x0, real_t p_z0, real_t p_spacing, int p_width, int p_rows, float *r_out) const;
@@ -901,6 +944,7 @@ public:
 		grid(dune_sand);
 		grid(dune_plants);
 		grid(dune_cover);
+		grid(dune_water_table);
 		grid(sea_sand);
 		grid(sea_cover);
 		for (const Channel &c : channels) {
@@ -983,12 +1027,19 @@ public:
 	real_t get_initial_roughness() const { return initial_roughness; }
 	void set_outlet_edges(int p_edges) { outlet_edges = p_edges & 15; }
 	int get_outlet_edges() const { return outlet_edges; }
-	void set_sea_level(real_t p_value) { sea_level = p_value; }
+	void set_sea_level(real_t p_value);
 	real_t get_sea_level() const { return sea_level; }
 	void set_height_offset(real_t p_value) { height_offset = p_value; }
 	real_t get_height_offset() const { return height_offset; }
 	void set_max_height(real_t p_value) { max_height = MAX(p_value, real_t(0.0)); }
 	real_t get_max_height() const { return max_height; }
+	void set_base_height_map(const String &p_path) { base_height_map = p_path; }
+	String get_base_height_map() const { return base_height_map; }
+	void set_base_height_range(const Vector2 &p_range) { base_height_range = p_range; }
+	Vector2 get_base_height_range() const { return base_height_range; }
+	String get_base_height_error() const { return last_base_height_error; }
+	// The finest wavelength an imported map holds (two of its pixels or two grid cells, the coarser), m; 0 without one.
+	real_t _import_band() const { return import_pixel > 0.0 ? 2.0 * MAX(import_pixel, result_cell) : 0.0; }
 
 	void set_detail_enabled(bool p_enable) { detail_enabled = p_enable; }
 	bool is_detail_enabled() const { return detail_enabled; }
@@ -1056,6 +1107,8 @@ public:
 	real_t get_climate_ela() const;
 	// The ELA the ice ages use: glacial_ela, or from the climate (glacial_ela_from_climate).
 	real_t get_glacial_ela_used() const;
+	// The world cache's counters: loaded, stored, evicted (pieces since the start) and budget_mb (0 = no cap).
+	static Dictionary get_world_cache_stats();
 	void set_glacial_share(real_t p_value) { glacial_share = CLAMP(p_value, real_t(0.0), real_t(1.0)); }
 	real_t get_glacial_share() const { return glacial_share; }
 	void set_glacial_final(real_t p_value) { glacial_final = MAX(p_value, real_t(0.0)); }
@@ -1100,11 +1153,11 @@ public:
 	real_t get_strata_dip_direction() const { return strata_dip_direction; }
 	void set_strata_wobble(real_t p_value) { strata_wobble = MAX(p_value, real_t(0.0)); }
 	real_t get_strata_wobble() const { return strata_wobble; }
-	void set_river_runoff(real_t p_value) { river_runoff = MAX(p_value, real_t(0.0)); }
+	void set_river_runoff(real_t p_value);
 	real_t get_river_runoff() const { return river_runoff; }
 	void set_climate_recipe(const Ref<ClimateRecipe> &p_recipe) { climate_recipe = p_recipe; }
 	Ref<ClimateRecipe> get_climate_recipe() const { return climate_recipe; }
-	void set_river_month(int p_month) { river_month = CLAMP(p_month, -1, 11); }
+	void set_river_month(int p_month);
 	int get_river_month() const { return river_month; }
 	bool has_runoff() const { return !flow_index.is_empty(); }
 	double get_last_runoff_msec() const { return runoff_msec; }
@@ -1156,6 +1209,9 @@ public:
 	real_t get_dune_vegetation() const { return dune_vegetation; }
 	real_t get_dune_height(const Vector3 &p_global_position) const { return _dune_sample(dune_sand, p_global_position.x, p_global_position.z); }
 	real_t get_dune_stability(const Vector3 &p_global_position) const { return _dune_sample(dune_plants, p_global_position.x, p_global_position.z); }
+	void set_dune_slacks(bool p_value) { dune_slacks = p_value; }
+	bool is_dune_slacks() const { return dune_slacks; }
+	real_t get_water_table_depth_at(const Vector3 &p_global_position) const;
 	real_t get_beach_at(const Vector3 &p_global_position) const;
 	real_t get_coast_exposure_at(const Vector3 &p_global_position) const;
 	Rect2 get_dune_rect() const;
@@ -1284,11 +1340,14 @@ public:
 	// generate() then write_to_terrain(); the inspector's Generate button.
 	int bake();
 	bool has_result() const { return nx > 0; }
+	mutable bool warned_no_result = false; // get_height() from a script before a result: one error, not one a call
+	real_t _get_height_bind(const Vector3 &p_global_position) const;
 	void clear_result();
 
 	// Generated ground (bicubic between grid nodes, plus height_offset, plus the detail filter); NaN outside or
 	// before generate().
 	real_t get_height(const Vector3 &p_global_position) const;
+	float base_height_at(const Vector2 &p_xz) const; // the ground under a river (PhysXRiver3D.base_height_source)
 	// Holes: where the ground is open (a cave mouth's passage). The heights stay as they are; is_hole() says
 	// whether the ground at a point's x, z lies inside a hole, and Landscape3D leaves those samples out of its mesh
 	// and collision. p_box maps the unit cube [-1, 1]^3 onto the hole. Holes go when the terrain is generated again.
@@ -1425,6 +1484,8 @@ public:
 	Color get_geology_at(const Vector3 &p_global_position) const;
 	// get_geology_image()'s channels at a point (sand as a negative soil depth, till as a negative talus), the map
 	// the materials lay their layers by; NaN in r outside the result.
+	// The dunes' loose sand share 0..1 at a point on the dune grid's own spacing (full at 20 cm); 0 off the dunes.
+	float get_dune_cover_at(real_t p_x, real_t p_z) const;
 	Color get_material_geology_at(const Vector3 &p_global_position) const;
 	Ref<Image> get_geology_image() const;
 	Ref<Texture2D> get_geology_texture() const { return geology_texture; }

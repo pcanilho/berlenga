@@ -40,6 +40,7 @@ class WorldProgress {
 	uint64_t start = 0;
 	bool live = false; // this one may show (the editor's main thread, not inside a deferred-call flush)
 	bool shown = false;
+	bool show_at_once = false;
 	WorldProgress *outer = nullptr;
 	int paused_mode = -1;
 	String last_stage;
@@ -54,6 +55,9 @@ public:
 
 	// The stage now running; p_step < 0 counts one on.
 	void step(const String &p_state, int p_step = -1);
+	// Shows the dialog at once at p_state, for a stage known to be long that cannot step inside (one call into
+	// another system's builder).
+	void show_now(const String &p_state);
 
 	// A long step is running on the main thread (its dialog's frames are being drawn).
 	static bool is_busy();

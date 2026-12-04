@@ -6,6 +6,82 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-6e71166f (2026-12-04)
+
+### Fixed
+- Path tracing on Vulkan: ray tracing pipelines get real shader modules again. Since the deferred raster modules, a raygen, hit or miss stage with specialization constants had none, so the GPU could hang (device lost) or trace scenes without their geometry (#432, #438).
+
+## build-14e449ba (2026-12-04)
+
+### Added
+- Releases also ship double-precision (`precision=double`, Large World Coordinates) downloads: Windows and Linux editors, export templates and the GDExtension API, each named `-double`. Single precision stays the default.
+
+## build-fc3e99e8 (2026-12-04)
+
+### Fixed
+- `precision=double` builds compile again: explicit float conversions where real_t met float-only math and float buffers (ground, PhysX water, cloth, hair, Blast authoring, hair grooms).
+
+## build-f60496e0 (2026-12-04)
+
+### Added
+- Releases also ship double-precision (`precision=double`, Large World Coordinates) downloads: Windows and Linux editors, export templates and the GDExtension API, each named `-double`. Single precision stays the default.
+
+## build-008fba76 (2026-12-03)
+
+### Changed
+- PhysX: streamed static bodies enter nearest a StreamingSource3D (PhysX) or the view camera first; PhysX.space_count_pending_statics() reports those still waiting.
+
+## build-f6d9fb8a (2026-12-02)
+
+### Fixed
+- PhysXFlowEmitter3D: an emitter without a `flow` path no longer feeds a system's own grid (waterfall mist filled the rockfall dust's grid at load).
+- PhysXFlow3D: the downwind corridor leads by 1 s and the ambient wind follows the gas's own blocks, so strong wind no longer reserves empty air until the grid is full.
+- `PhysX.joint_set_slerp_drive`: `torque_limit` defaults to -1.0 (no limit) instead of infinity, which godot-rust could not generate.
+- `Streamline` enums are bound to their class, so godot-rust can generate `Streamline.set_parameter` and `get_capability`.
+- `SnowCover3D.add_mound`: `ceiling` defaults to 1e30 instead of infinity, for godot-rust.
+- `GroundSurface3D.track_mud`: `wet` and `print` have no default any more (godot-rust cannot generate a `Vector4` default); pass `1.0, Vector4()` for the old behaviour.
+
+### Added
+- Each release carries the GDExtension API files (`extension_api.json`, `gdextension_interface.h` and `.json`), so C++ (godot-cpp) and Rust (godot-rust) extensions can use Berlenga's classes.
+
+## build-af8fd885 (2026-12-02)
+
+### Added
+- PhysXDestructible3D.anchored_chunks: chunks held by the world (a ledge's chunks set into a hillside); a piece carrying one stays where it lay when the object breaks.
+- PhysXFlow3D.idle_release: an idle grid gives its memory back after a few seconds and is made again by its next emitter; get_stats() reports gpu_bytes and released.
+- PhysXFlowEmitter3D.reserve_blocks: a wind-only emitter can act on the gas without reserving blocks.
+
+### Fixed
+- Godot Physics honours PhysXDestructible3D.max_depenetration_velocity: pieces split inside their surroundings are eased out instead of thrown.
+- Rockfall and ground dust scatter with the weather's measured dust albedo: dense clouds no longer draw near black, and raster matches the path tracer.
+- Dust devils and haboobs: their dust colour is no longer darkened twice (the per-scatter ratios were read as sRGB).
+- Materials with the camera cut-out compile one shadow pipeline instead of two, so a scene's first frames compile fewer pipelines.
+
+### Changed
+- PhysXFlow3D: the downwind corridor is sized from each source's own extent, so rockfall dust no longer runs out of blocks.
+- Flow grids share their compute pipelines, so a second or remade grid starts without a stall.
+- PhysXFlow3D: a grid with no enabled emitter and no gas neither steps nor draws; clear_gas() drops all its gas.
+- PhysXRockDust3D: a plume nothing feeds is dropped once the view is beyond near_range of it.
+
+## build-28751fe6 (2026-12-01)
+
+### Changed
+- Vehicles: the default moment of inertia is a measured car's (NHTSA), scaled by mass.
+- Granular volumes default to dry loose sand's bulk density; winch cables to a steel wire rope's measured axial stiffness.
+- SnowFall3D's eddies use the weather map's gust spread (WeatherMap3D.get_sigma_u), the same turbulence the rain and the plants feel.
+- SnowSurface3D packs pressed snow to its own density plus the measured increase for a boot's load (Abele and Gow 1975) by default; compacted_density can still set a fixed density, or a negative increase.
+
+### Fixed
+- Path tracer: light through rain drops on glass refracts with water's index 1.333 (was 1.33), as everywhere else.
+- Snow on objects ages, settles and freshens with the snow cover's measured relations (CLASS), so a roof's snow keeps the ground's brightness and settles without losing mass.
+- Snow clumps thaw at the density of the snow they broke from, so loose lumps go faster than packed ones.
+- Rime melts in a thaw at the measured snow rate over its own density, so soft rime goes faster than hard and neither vanishes within hours.
+- Ice falling into snow leaves pits as wide as measured low-speed impact craters.
+- PhysXWaterSurface3D: before its first height field (or headless) a body answers the water contract at its rest level instead of NaN, so its depth, flow and load are no longer read as no water.
+
+### Added
+- SnowSurface3D packs each press by its own contact pressure, so a loaded wheel packs its rut harder than a boot (press_pack overrides it).
+
 ## build-fc73ad8a (2026-11-30)
 
 ### Fixed

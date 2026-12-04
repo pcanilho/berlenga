@@ -4,6 +4,8 @@ Standing rule (30 Nov): every physical parameter comes from measured data (paper
 never a hand-tuned guess. This lists the snow module's physical values with their source, or "none" and the gap.
 Render and LOD knobs (mesh spacing, extents, update rates, budgets, particle counts) are not physical and are left out.
 
+Paulo (1 Dec): where no measured data exists, the value stays, is documented here as a gap, and is skipped until data turns up.
+
 Legend: **ok** measured source in code; **fixed** was a mismatch, now from data; **gap** no measured source yet
 (what data would set it); **propose** data exists but changing it alters the look, so it waits for a yes.
 
@@ -55,6 +57,16 @@ that a body's snow ages as the cover's does.
 | Sastrugi: hard density, scour share | 250 kg/m3, 0.02 | none for the share | gap: Amory et al. 2016 sastrugi growth rates |
 | Cornice density / debris density | 450 / 500 kg/m3 | Vogel et al. 2012 for cornices; debris not cited | ok / gap (debris: Jomelli and Bertran 2001) |
 | Cornice crack refill rate | "as fast as" drift | none | gap |
+| Cornice crest test | edge cell exposed: Sx at or below 0 over dmax 100 m | Winstral, Elder and Davis 2002 (Sx sign: exposed vs sheltered) | ok |
+| Cornice drawn only over a lee drop | fine ground 30 deg or more down to the lip | same 30 deg lee test as the world tier | ok |
+| Subgrid depth spread and steep-face patches (shader) | CV 0.5; patches 6 m x 2.5 m | Liston 2004; Mott et al. 2010, Sommer et al. 2015 | ok; each noise octave counts only below the map cell (Nyquist), so a 1 m square shows its own drift and scour; and only where a pixel resolves it (lattice over two pixels), past that the patches' mean share, 1 - smoothstep(0.2, 0.8, threshold), sampled from the noise |
+| Spindrift optical depth | 36 m2/kg (grain radius 46 um at 1 m) from rate / (pi r^2 v) at the source | Pomeroy and Male 1992 radius profile; Q_ext = 2 | ok (was a picked smoke amount, 0.1 per kg/s, with the avalanche front floor) |
+| Snow on the cliff kit's recess (terrain material) | none where WorldGround.recess_at share is 1 (bare by the share) | Sommer, Lehning and Mott 2015 (snow accumulates at every slope angle of a very steep face, most on its flatter, smoother parts; faces over 60 deg held 10% of it); Wirz et al. 2011 | ok: the recessed face is the ground behind the pillars, seen only through their joints, so the pack lies on the pillars' tops instead. No slope cut-off: no measured angle past which faces are bare |
+| Slide deposit run-out | what slides off a face spreads from its landing cells until its own surface stands at 38 deg; only the snow's own relief moves | loose dry snow's angle of repose, 35-45 deg (as the drift's slip face) | ok: before, the snow of a whole wall piled in the few foot cells, columns up to 60 m high and 1-2 m across |
+| Ground material: angle the drawn pack sheds past | the material's snow_max_slope (60 deg) on a thin pack; 80 deg where the map holds 0.5 m or more (eased from 0.1 m) | Sommer, Lehning and Mott 2015 (snow at every angle of a very steep face); Wirz et al. 2011 (snow up to 80 deg) | ok: the map has already shed by its cells' slope (SnowSlide holding depth), so the material no longer sheds a held pack a second time |
+| Ground material: slope a deep pack is held by | the heightfield's, eased from the drawn face's between 0.1 and 1 m of pack | Veitinger et al. 2014 (snow fills the relief under its own depth) | ok: the drawn face's beds, joints and terracettes stand up to about a metre off the heightfield |
+| Ground material: exposed ribs shed by repose | where the near square's Sx is below 0 (wind exposed), the 80 deg deep-pack hold eases back to the material's snow_max_slope, fully at Sx -15 deg | Winstral, Elder and Davis 2002 (Sx sign: scour vs deposition); Mott et al. 2010 (steep-terrain snow set by wind transport); Sommer et al. 2015 (steep faces hold snow in the lee) | ok for the sign; the 15 deg ramp is the drift's own SX_FULL, a filter width, not a measured scour rate (gap: no measured snow depth against Sx on steep rock found). Near square only: the 16 m world tier has no Sx. Gap: a lee wall's own convex ribs (sheltered at Sx 100 m) keep the lee's deep pack; a short-reach Sx or curvature scour (Winstral 2002 Sb) would bare them, not built |
+| Ground material: snow on the far face relief | past a pixel footprint of 0.3 to 0.6 m, held and laid by the heightfield's normal, not the relief's or the detail normal's; the steep-face patches fade to their mean share past 0.6 to 1.25 m | LEADR (Dupuy et al. 2013), the same fade as the face relief (cl_eta, RELIEF_FADE_M) | ok: no physical parameter, a filter on what the pixel resolves |
 
 ## Avalanche (SnowAvalanche3D)
 
@@ -96,7 +108,7 @@ that a body's snow ages as the cover's does.
 | Root melt share, wet adhesion | 2, 20 kPa | none | gap: Jellinek 1959 measured adhesion vs temperature |
 | Landing break speed | 1.5 m/s | none | gap: drop tests of ice rods |
 | Impact pit depth | Uehara et al. 2003, mu = tan repose (1, the surface's loose-snow repose) | paper | ok |
-| Impact pit width | 1.3 x the piece | none | propose: Uehara et al. 2003 also measured crater diameter, 0.9 (rho_b/rho_g)^(1/4) D^(3/4) H^(1/4): about 15 cm for an 8 cm length from 2 m into new snow, three times today's |
+| Impact pit width | 0.90 (rho_ice/rho_snow)^(1/4) D^(3/4) H^(1/4), at least the piece | Uehara et al. 2003 | fixed (was 1.3 x the piece; Paulo said yes 1 Dec) |
 
 ## Rime (SnowRime3D), clumps, surface
 
@@ -104,11 +116,12 @@ that a body's snow ages as the cover's does.
 |---|---|---|---|
 | Rime density range | 100-890 kg/m3 | Macklin 1962; Makkonen 2000 | ok |
 | Rime accretion | Makkonen 2000 | paper | ok |
-| Rime melt | 4 mm/h per C | none | propose: Hock 2003 snow degree-day factor (4 mm w.e./day/C, as the clumps) over the rime's own Macklin density. At 300 kg/m3 that is 0.56 mm/h per C, 7x slower: 20 mm of rime lasts about 18 h at +2 C instead of 2.5 h. Today's rate is 85 mm w.e./day/C even for hard rime, four times Hock's top value for ice. Shedding (rime dropping off in pieces) is the real fast path and has no measured rate here yet (Mt Equinox ablation study, 1997, not readable from the cloud) |
+| Rime melt | Hock 2003 snow degree-day factor, 4 mm w.e./day/C, as depth of each point's own Macklin density (`SnowRime3D.melt_depth`) | Hock 2003; Macklin 1962 | fixed (was 4 mm/h per C, 85 mm w.e./day/C even for hard rime) |
+| Rime shedding | none (rime only melts) | none | gap: no readable measured shedding rate (Mt Equinox ablation study 1997); skipped until data |
 | Clump degree-day factor | 4 mm/day/C | Hock 2003 (3-6) | ok |
 | Clump density | the pack it broke from (`get_density_at`) | mass balance, no constant | fixed (`SnowClumps3D.thaw_shrink`, bench asserts) |
 | Bekker n, kc, kphi | 1.6, 4.37, 196.72 | Wong, Theory of Ground Vehicles (snow) | ok |
 | Boot contact area, walker mass | 0.035 m2, 75 kg | anthropometric | ok |
-| Compacted density | 450 kg/m3 | none | propose: Abele and Gow 1975 (CRREL RR 336, uniaxial tests 0.1-75 bar): the result depends on the initial density, about rho0 + 50 kg/m3 at 0.1 bar and rho0 + 200 at 1 bar (0.1 -> 0.3, 0.2 -> 0.4, 0.3 -> 0.5 g/cm3). A boot (75 kg on 0.035 m2, 0.21 bar) packs to about rho0 + 100, a tyre (about 2 bar) to rho0 + 245. Fresh 100 kg/m3 snow under a boot packs to about 200, not 450, so prints in fresh powder bottom out at about 60% of the depth instead of 83%; settled snow barely changes. Ager 1965 one-blow tests agree (new snow 0.28-0.33 g/cm3) |
+| Compacted density | the snow's own density plus Abele and Gow's increase for the load: about +50 kg/m3 at 0.1 bar, +200 at 1 bar, +400 at 10 bar; a boot (0.21 bar) adds about 100 (`SnowSurface3D.packing_added_density`, compacted_density 0) | Abele and Gow 1975 (CRREL RR 336); Ager 1965 agrees for new snow | fixed (Paulo said yes 1 Dec; GPU contract from the ground module, ad0491ad). Each body packs by its own contact pressure (`press_pack` 0; GPU stamp d.w, ground 47205444): a boot about +100, a tyre at 2 bar about +260 |
 | Rim share | 0.3 | none | gap |
 | Wall stand angles | 70, 62, 38 deg | Terzaghi / Rankine, snow repose | ok |

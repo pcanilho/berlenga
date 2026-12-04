@@ -11,6 +11,7 @@ extends Node3D
 #   --raster           raster only (default); --pt path traces with --spp samples
 #   --presets=a,b,c    species (indices as in main.gd; default oak, birch, spruce)
 #   --still=T          one frame at time T seconds instead of a clip
+#   --cam=x,y,z --look=x,y,z [--fov=F]  a close camera (run with --fixed-fps F so shader TIME steps with the clip)
 
 const S := 18
 const NAMES := ["oak", "beech", "birch", "Scots pine", "Norway spruce", "hazel", "hawthorn", "lime", "sycamore maple",
@@ -21,6 +22,14 @@ const NAMES := ["oak", "beech", "birch", "Scots pine", "Norway spruce", "hazel",
 var fails := 0
 var fps := 30.0
 var wind: TreeWind3D
+
+func _args() -> Dictionary:
+	var d := {}
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--"):
+			var kv := a.substr(2).split("=", true, 1)
+			d[kv[0]] = kv[1] if kv.size() > 1 else ""
+	return d
 
 func _check(ok: bool, what: String) -> void:
 	print(("PASS " if ok else "FAIL ") + what)
@@ -41,6 +50,8 @@ func run(args: Dictionary) -> void:
 	wind.active = false
 	wind.fallback_wind = Vector2(float(args.get("speed", "8")), 0.0)
 	wind.fallback_turbulence = float(args.get("turbulence", "0.2"))
+	# The leaves' flutter reads the plants' fallback wind (grass_wind, GrassField3D publishes it in a scene with grass).
+	RenderingServer.global_shader_parameter_set("grass_wind", Vector4(wind.fallback_wind.x, wind.fallback_wind.y, 0.12, 0.0))
 	add_child(wind)
 	if args.has("test"):
 		_test()
@@ -105,9 +116,18 @@ func _test() -> void:
 				if absf(sum - 1.0) > 1e-3 or bones[v * 4] >= n or bones[v * 4 + 1] >= n:
 					ok = false
 		_check(ok, "%s: skin weights" % name)
-		# Sway frequencies (Moore and Maguire 2004: 0.15-0.8 Hz for mature trunks; shrubs higher).
+		# Sway frequencies: trees against Moore and Maguire's measured fit f = 0.0948 + 3.4317 dbh/H^2 (pines 0.7765
+		# dbh/H^2 less; dbh cm, H m) within 50%, as stands.gd --sway-frequency (trees.md 8i); shrubs 0.3-6 Hz.
 		var shrub: bool = p == 5
-		_check(f[1] >= (0.15 if not shrub else 0.3) and f[1] <= (0.9 if not shrub else 6.0), "%s: stem sways at %.2f Hz" % [name, f[1]])
+		if shrub:
+			_check(f[1] >= 0.3 and f[1] <= 6.0, "%s: stem sways at %.2f Hz" % [name, f[1]])
+		else:
+			var th := 0.0
+			for b in range(1, n):
+				th = maxf(th, rig[b * S + 2] + rig[b * S + 14] * rig[b * S + 12])
+			var x: float = 200.0 * rig[S + TreeGenerator.RIG_RADIUS] / (th * th)
+			var fit := 0.0948 + (3.4317 - (0.7765 if name.to_lower().contains("pine") else 0.0)) * x
+			_check(absf(f[1] / fit - 1.0) < 0.5, "%s: stem sways at %.2f Hz (measured fit %.2f Hz)" % [name, f[1], fit])
 		var fmax := 0.0
 		for b in range(1, n):
 			fmax = maxf(fmax, f[b])
@@ -360,6 +380,14 @@ func _scene(picks: Array, pt: bool, spp: int) -> void:
 	var dist := span * 0.5 / tan(deg_to_rad(cam.fov * 0.5)) * 0.62 + 6.0
 	cam.position = Vector3(x * 0.5, tallest * 0.45, dist)
 	cam.look_at(Vector3(x * 0.5, tallest * 0.42, -6))
+	# --cam=x,y,z --look=x,y,z: a close view (leaf flutter needs leaves a few pixels across).
+	var a := _args()
+	if a.has("cam"):
+		var c := String(a["cam"]).split_floats(",")
+		var l := String(a.get("look", "0,8,0")).split_floats(",")
+		cam.fov = float(a.get("fov", "40"))
+		cam.position = Vector3(c[0], c[1], c[2])
+		cam.look_at(Vector3(l[0], l[1], l[2]))
 	wind.position = cam.position
 
 func _render(dir: String, frames: int, still: float, pt: bool) -> void:

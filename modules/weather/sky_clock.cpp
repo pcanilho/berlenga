@@ -378,6 +378,23 @@ Vector3 SkyClock::_sun_smoke() {
 	return map->get_smoke_transmittance(Vector3(r.get_center().x, 0.0f, r.get_center().y), _alt_az_to_world(sky.sun_alt, sky.sun_az));
 }
 
+// The aerosol haze's transmittance on the sun's light now (1 with no weather map or no haze).
+float SkyClock::_sun_haze() {
+	const WeatherMap3D *map = WeatherMap3D::get_active();
+	if (map == nullptr) {
+		return 1.0f;
+	}
+	_update();
+	return map->get_aerosol_transmittance(Vector3(0.0f, _view_height(), 0.0f), _alt_az_to_world(sky.sun_alt, sky.sun_az));
+}
+
+// The height the scene is seen from (the current camera's), where the haze's column above starts.
+float SkyClock::_view_height() const {
+	const Viewport *vp = is_inside_tree() ? get_viewport() : nullptr;
+	const Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+	return cam ? float(cam->get_global_position().y) : 0.0f;
+}
+
 void SkyClock::_apply_lights() {
 	if (!is_inside_tree()) {
 		return;
@@ -417,10 +434,15 @@ void SkyClock::_apply_lights() {
 			// Fires' smoke over the weather map's centre dims and reddens it (WeatherMap3D smoke haze).
 			if (const WeatherMap3D *map = WeatherMap3D::get_active()) {
 				const Rect2 r = map->get_map_rect();
+				// And the weather's aerosol haze, grey: the light at the ground is the beam through it (the light it
+				// scatters is the sky's, in the radiance map). Without it the haze's own near part and the ground were lit
+				// by the sun above the haze, twice as bright as the sky's air at a low sun (docs/ideas/clouds.md).
 				const Vector3 st = map->get_smoke_transmittance(Vector3(r.get_center().x, 0.0f, r.get_center().y), dir);
-				t = Vector3(t.x * st.x, t.y * st.y, t.z * st.z);
+				const float haze = map->get_aerosol_transmittance(Vector3(0.0f, _view_height(), 0.0f), dir);
+				t = Vector3(t.x * st.x, t.y * st.y, t.z * st.z) * haze;
 				if (b.path == &sun_light) {
 					applied_smoke = st;
+					applied_haze = haze;
 				}
 			}
 			const double peak = MAX(MAX(t.x, t.y), t.z);
@@ -448,6 +470,16 @@ void SkyClock::_apply_lights() {
 		// The fires' smoke on the sun, as on the light: the sky's disc and the light its air scatters.
 		sky_mat->set_sun_smoke(applied_smoke);
 	}
+	_apply_exposure();
+}
+
+// The camera's exposure from the light on the ground. Every frame while the clock is held too: the camera, its
+// attributes or the towns' light may come after the clock's last change (a still whose camera is made or given new
+// attributes later would otherwise keep a multiplier of 1, and a night scene underflows the half floats to black).
+void SkyClock::_apply_exposure() {
+	if (!is_inside_tree()) {
+		return;
+	}
 	if (drive_exposure && !Engine::get_singleton()->is_editor_hint()) {
 		Viewport *vp = get_viewport();
 		Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
@@ -463,7 +495,10 @@ void SkyClock::_apply_lights() {
 				attributes = practical;
 				cam->set_attributes(attributes);
 			}
-			attributes->set_exposure_multiplier(float(get_exposure_multiplier()));
+			const float multiplier = float(get_exposure_multiplier());
+			if (attributes->get_exposure_multiplier() != multiplier) {
+				attributes->set_exposure_multiplier(multiplier);
+			}
 			// The scene's luminance, for night vision: a white surface under E lux is E / pi cd/m2 and E
 			// energy_per_lux of light energy.
 			const float per_energy = float(1.0 / (Math::PI * energy_per_lux));
@@ -517,13 +552,32 @@ double SkyClock::get_ground_illuminance() {
 	return e;
 }
 
-// An adapting eye: daylight (10,000 lux and up, an overcast day) keeps the scene's own exposure; below that
-// the multiplier rises as the light falls, to the power `adaptation`. At 1 (full adaptation) a white surface
-// under twilight, moonlight or starlight reads as under an overcast day, about a twelfth of a sunny noon, so
-// night stays darker than day; lower values keep night darker still.
+// The exposure against the scene's own (multiplier 1), which is a meter's at full sun: 100 klux, EV100 15.3 by an
+// incident meter (ISO 2720, C = 250: EV100 = log2(E / 2.5)).
+// - Metered (a camera on a tripod): every light level is shown as full sun, 1e5 / E.
+// - An adapting eye: Ward's contrast-based scale factor (Ward 1994, Graphics Gems IV), fitted to Blackwell's
+//   contrast thresholds against adaptation luminance (CIE 19/2.1, 1981), (1.219 + La^0.4)^2.5 / (1.219 +
+//   La_ref^0.4)^2.5, with La the luminance of an 18 % grey card under E (0.18 E / pi cd/m2, the meter's
+//   calibration grey). Down to a few thousand lux it follows the meter (8 klux: x11.6 against the meter's x12.3;
+//   an overcast day reads as a day), then gives way as the eye does, so dusk reads darker than day. Above 100 klux
+//   it stays at 1, as before.
+// - The night keeps the project's floor: a white surface under twilight, moonlight or starlight shows as under
+//   10,000 lux (1e4 / E), above Ward's curve from about 3 lux down. No measured figure sets it: Ward's curve shows
+//   moonlit ground near black on a display, as it is to the eye; games and night photography lift it.
+// `adaptation` scales the whole in log (0: the scene's own exposure at every light).
+static double _ward_scale(double p_lux) {
+	const double la = 0.18 * MAX(p_lux, 1e-6) / Math::PI;
+	return Math::pow(1.219 + Math::pow(la, 0.4), 2.5);
+}
+
 double SkyClock::get_exposure_multiplier() {
 	const double e = MAX(get_ground_illuminance(), 1e-4);
-	return MAX(1.0, Math::pow(1e4 / e, adaptation));
+	if (metered) {
+		return 1e5 / e;
+	}
+	// Above full sun (a high summer sun with its sky reaches some 120 klux) the scene's own exposure stays.
+	const double eye = MAX(MAX(_ward_scale(1e5) / _ward_scale(e), 1e4 / e), 1.0);
+	return Math::pow(eye, adaptation);
 }
 
 Vector3 SkyClock::air_transmittance(double p_altitude_deg, double p_height) {
@@ -542,14 +596,17 @@ void SkyClock::_notification(int p_what) {
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			if (time_scale != 0.0 && !Engine::get_singleton()->is_editor_hint()) {
 				advance(get_process_delta_time() * time_scale);
-			} else if (drive_light_energy) {
-				// The clock held (a still): the lights still follow a new sky, and the fires' smoke drifting over or
-				// added (WeatherMap3D.add_smoke), which would otherwise dim and redden the sun only once time moves.
-				Ref<WeatherSkyMaterial> sky_mat = WeatherSkyMaterial::find_for(this);
-				const Vector3 smoke = _sun_smoke();
-				if ((sky_mat.is_valid() && sky_mat->get_instance_id() != sky_material_id) || (smoke - applied_smoke).length() > 0.005f) {
-					_apply_lights();
+			} else {
+				if (drive_light_energy) {
+					// The clock held (a still): the lights still follow a new sky, and the fires' smoke drifting over or
+					// added (WeatherMap3D.add_smoke), which would otherwise dim and redden the sun only once time moves.
+					Ref<WeatherSkyMaterial> sky_mat = WeatherSkyMaterial::find_for(this);
+					const Vector3 smoke = _sun_smoke();
+					if ((sky_mat.is_valid() && sky_mat->get_instance_id() != sky_material_id) || (smoke - applied_smoke).length() > 0.005f || Math::abs(_sun_haze() - applied_haze) > 0.005f) {
+						_apply_lights();
+					}
 				}
+				_apply_exposure();
 			}
 		} break;
 	}
@@ -569,6 +626,11 @@ SKY_CLOCK_SETTER(drive_light_energy, bool, drive_light_energy)
 SKY_CLOCK_SETTER(energy_per_lux, double, energy_per_lux)
 SKY_CLOCK_SETTER(drive_exposure, bool, drive_exposure)
 SKY_CLOCK_SETTER(adaptation, double, adaptation)
+
+void SkyClock::set_metered(bool p_metered) {
+	metered = p_metered;
+	_apply_exposure();
+}
 
 void SkyClock::set_year(int p_year) {
 	year = p_year;
@@ -802,8 +864,11 @@ void SkyClock::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_drive_exposure"), &SkyClock::get_drive_exposure);
 	ClassDB::bind_method(D_METHOD("set_adaptation", "adaptation"), &SkyClock::set_adaptation);
 	ClassDB::bind_method(D_METHOD("get_adaptation"), &SkyClock::get_adaptation);
+	ClassDB::bind_method(D_METHOD("set_metered", "metered"), &SkyClock::set_metered);
+	ClassDB::bind_method(D_METHOD("is_metered"), &SkyClock::is_metered);
 	ClassDB::bind_method(D_METHOD("get_ground_illuminance"), &SkyClock::get_ground_illuminance);
 	ClassDB::bind_method(D_METHOD("get_exposure_multiplier"), &SkyClock::get_exposure_multiplier);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "drive_exposure"), "set_drive_exposure", "get_drive_exposure");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adaptation", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_adaptation", "get_adaptation");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "metered"), "set_metered", "is_metered");
 }

@@ -16,8 +16,9 @@
 			<param index="0" name="position" type="Vector3" />
 			<param index="1" name="velocity" type="Vector3" />
 			<param index="2" name="strength" type="float" />
+			<param index="3" name="weight" type="float" default="1500.0" />
 			<description>
-				Dust lifted at [param position] by a tyre or a body moving over the ground, with the plume's starting [param velocity]; [param strength] is the swept rate, tyre width times speed (m2/s). Only dry, bare sand and dry silt skins give dust ([member dust_emission] per square metre swept); a [GroundDust3D] carries it off. A dry silt skin thins by what it gives and its crust is broken, so the wind lifts it too.
+				Dust lifted at [param position] by a tyre or a body moving over the ground, with the plume's starting [param velocity]. [param strength] is this contact's share of the vehicle's travel, in metres per second (its share of the tread times its speed; sliding counts twice), and [param weight] is the vehicle's mass in kilograms. The mass lifted per metre is the unpaved-road factor of AP-42 13.2.2 ([method unpaved_dust_per_metre]) for the ground's silt share, scaled by [member dust_emission]. Only dry, bare sand and dry silt skins give dust; a [GroundDust3D] carries it off. A dry silt skin thins by what it gives and its crust is broken, so the wind lifts it too.
 			</description>
 		</method>
 		<method name="add_loose_stone">
@@ -162,6 +163,12 @@
 			<return type="Rect2" />
 			<description>
 				The field's world XZ rectangle.
+			</description>
+		</method>
+		<method name="get_evaporation_rate" qualifiers="const">
+			<return type="float" />
+			<description>
+				The evaporation rate from open ground at the weather point, in metres of water per second: Penman-Monteith over wet bare ground (FAO-56 equation 3) with the weather's net radiation ([method WorldWeather.net_radiation_at], albedo 0.15) and the soil heat flux of FAO-56 (0.1 of it by day, 0.5 at night), roughness 1 mm, no surface resistance; the aerodynamic term alone where the weather gives no radiation; none while it rains. Bare sand dries its pore water at this rate in stage 1, then slower as it nears air-dry (FAO-56 chapter 7; [method WorldWeather.soil_evaporation_reduction]).
 			</description>
 		</method>
 		<method name="get_mat_at" qualifiers="const">
@@ -848,8 +855,8 @@
 			<param index="0" name="position" type="Vector3" />
 			<param index="1" name="radius" type="float" />
 			<param index="2" name="depth" type="float" />
-			<param index="3" name="wet" type="float" default="1.0" />
-			<param index="4" name="print" type="Vector4" default="Vector4(0, 0, 0, 0)" />
+			<param index="3" name="wet" type="float" />
+			<param index="4" name="print" type="Vector4" />
 			<description>
 				Presses a film of mud [param depth] m thick over a disc of [param radius] at [param position] onto firm ground (a tyre or boot coming out of the mud, see [member tracked_mud]). A film under a millimetre covers the ground in patches, by its share. [param wet] is how wet it is laid (1 fresh). [param print] shapes it: [code]Vector4(0, 0, 0, 0)[/code] a plain disc; [code]Vector4(1, yaw, 0, 0)[/code] a tyre's chevron lugs across the heading [code](cos(yaw), -sin(yaw))[/code]; [code]Vector4(2, yaw, half_length, half_width)[/code] a boot's sole, heel and forefoot, toe along the heading. Returns the volume laid, m³.
 			</description>
@@ -905,6 +912,13 @@
 				A dried mud crust at the point (see [member mud_crusts]): x the soft mud's depth under the crust's top, m; y the crust's thickness, m.
 			</description>
 		</method>
+		<method name="get_mud_skin_dried_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				How far the mud's 2 mm surface skin has dried since it was last soaked, 0 to 1 ([method WorldWeather.soil_skin_drying_time], clay). A dried crust starts growing only at 1.
+			</description>
+		</method>
 		<method name="get_peat_bog_at" qualifiers="const">
 			<return type="Vector2" />
 			<param index="0" name="position" type="Vector3" />
@@ -957,6 +971,14 @@
 				Tears a peat bog's root mat under a print of [param size] (across, along) turned by [param yaw]: from then on the soft peat under it bears there, for every wheel and foot. A vehicle calls it when its wheel's load presses the mat past its tearing depth for a quarter of a second. The tear is kept with [member worn_tracks] and knits slowly, halving over 5 years of game time.
 			</description>
 		</method>
+		<method name="unpaved_dust_per_metre" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="silt_percent" type="float" />
+			<param index="1" name="weight" type="float" />
+			<description>
+				The dust (particles up to 30 micrometres) a vehicle of [param weight] kilograms lifts per metre driven on dry unpaved ground whose silt share (finer than 75 micrometres) is [param silt_percent] percent, in kilograms per metre: the EPA's AP-42 section 13.2.2 equation 1a, E = 4.9 (s/12)^0.7 (W/3)^0.45 pounds per vehicle mile. Both inputs are held to the ranges the factor was fitted on (1.8 to 25.2 percent silt, 2 to 290 short tons). A vehicle under 2 short tons counts as 2, the lightest tested: on 4.8 percent silt it lifts about 0.61 g/m, a 10 ton truck about 1.25 g/m.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="adhesion_warts" type="bool" setter="set_adhesion_warts" getter="is_adhesion_warts" default="true">
@@ -1001,8 +1023,8 @@
 		<member name="dune_tone" type="bool" setter="set_dune_tone" getter="is_dune_tone" default="true">
 			If [code]true[/code], the patch's sand (and a sand [member ground_type]'s ground past it) varies in colour at the dune field's scale as [member TerrainMaterial3D.sand_dune_tone] draws it: redder old sand, a coarse darker lag on interdune flats and pale slip faces, from the height source's [method TerrainGenerator3D.get_sand_depth_at], in raster and path tracing. Needs [member wind_ripples] (it rides on the ripple map).
 		</member>
-		<member name="dust_emission" type="float" setter="set_dust_emission" getter="get_dust_emission" default="0.06">
-			The dust a tyre lifts from fully dry, bare sand, in kilograms per second per metre of tyre width per metre per second of speed (sliding counts twice). Scaled by how much of the ground the wind could move there; damp sand gives none. Carried by a [GroundDust3D].
+		<member name="dust_emission" type="float" setter="set_dust_emission" getter="get_dust_emission" default="1.0">
+			A scale on the measured dust a vehicle lifts ([method unpaved_dust_per_metre]); [code]1.0[/code] is the AP-42 factor. Bare sand uses the mean silt share of sand and gravel plant roads (4.8 percent, AP-42 table 13.2.2-1) scaled by how much of the ground the wind could move there, so damp sand gives none; a dry silt skin or a dried mud film uses the top of the fitted range (25.2 percent). Carried by a [GroundDust3D].
 		</member>
 		<member name="far_ripples" type="bool" setter="set_far_ripples" getter="is_far_ripples" default="true">
 			If [code]true[/code], the grown ripple field is drawn as a normal over the dune field past the patch, in raster and path tracing: on all the ground for a sand [member ground_type] with no [member type_map], and by the sand share of a [code]TerrainMaterial3D[/code]. Varied as on the patch (no repeat shows), none on slip faces past about 30 degrees, and faded where a pixel spans less than three crests. Needs [member wind_ripples].
@@ -1050,7 +1072,7 @@
 			The leaf litter under a closed canopy, in metres; less under a thinner one.
 		</member>
 		<member name="material" type="Material" setter="set_material" getter="get_material">
-			The terrain's material. The patch is drawn with a copy of it; turn on [member BaseMaterial3D.ground_deform_enabled] on the original (or call the shader code from a [ShaderMaterial]) so the terrain is lowered under the patch. Map it by world position so the two line up.
+			The terrain's material. The patch is drawn with a copy of it; turn on [member BaseMaterial3D.ground_deform_enabled] on the original (or call the shader code from a [ShaderMaterial]) so the terrain is lowered under the patch. Map it by world position so the two line up. Without one the patch is drawn in a plain brown stand-in, so set it to the terrain's own material.
 		</member>
 		<member name="mats" type="bool" setter="set_mats" getter="is_mats" default="true">
 			Logs and branches laid on soft ground act as a corduroy road. Put a [RigidBody3D] with a [CylinderShape3D] or [CapsuleShape3D] in the [code]ground_mats[/code] group: once it settles on soft ground the ground takes it (frozen, lying on the deformed surface, in the ruts). A wheel that touches it rests on the wood and grips with its friction; the log spreads the load along the length a beam on soft ground bends over (Hetényi 1946), presses its print into the soil and sinks with it. A branch too thin for the load snaps ([method is_mat_broken]).

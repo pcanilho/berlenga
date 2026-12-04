@@ -664,9 +664,15 @@ void RainFall3D::_ensure_children() {
 	drip->set_visible(drips_enabled);
 	drip->set_visibility_aabb(AABB(Vector3(-drip_extent * 0.5f, -60.0f, -drip_extent * 0.5f), Vector3(drip_extent, 120.0f, drip_extent)));
 	if (shelter) {
+		// Only on a change: setting the size redraws the heightfield (the frame's whole scene from above).
 		const float s = MAX(MAX(fall_extent.x, fall_extent.z), drip_extent);
-		shelter->set_size(Vector3(s, MAX(fall_extent.y * 2.0f, 40.0f), s));
-		shelter->set_heightfield_mask(shelter_mask);
+		const Vector3 size(s, MAX(fall_extent.y * 2.0f, 40.0f), s);
+		if (shelter->get_size() != size) {
+			shelter->set_size(size);
+		}
+		if (shelter->get_heightfield_mask() != shelter_mask) {
+			shelter->set_heightfield_mask(shelter_mask);
+		}
 	}
 }
 
@@ -950,7 +956,8 @@ void RainFall3D::_update(double p_delta) {
 	}
 	fall->set_global_transform(Transform3D(Basis(), center));
 	drip->set_global_transform(Transform3D(Basis(), center));
-	if (shelter) {
+	if (shelter && shelter->get_global_position() != center) {
+		// Only on a move: any transform change redraws the heightfield.
 		shelter->set_global_position(center);
 	}
 	fall_process->set_shader_parameter("ratio", cur_ratio);
@@ -967,6 +974,17 @@ void RainFall3D::_update(double p_delta) {
 	drip_process->set_shader_parameter("drip_d", drip_size);
 	drip_process->set_shader_parameter("drip_idle", drip_rate > 1e-4f ? MAX(float(max_drips) / drip_rate - fall_time, 0.05f) : 1e6f);
 	_push_haze();
+	// While drops fall (and a few seconds after, for the last ones down) the shelter is drawn again every frame, so
+	// they stop on whatever stands under them now. With nothing falling nothing reads it, and it is redrawn only when
+	// it moves or changes size.
+	if (cur_ratio > 0.0f || (drips_enabled && drip_rate > 1e-4f)) {
+		shelter_live = 10.0;
+	} else {
+		shelter_live = MAX(shelter_live - p_delta, 0.0);
+	}
+	if (shelter && shelter_live > 0.0) {
+		RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
+	}
 }
 
 void RainFall3D::_update_bodies(Vector3 p_center) {
@@ -1011,7 +1029,15 @@ void RainFall3D::_update_bodies(Vector3 p_center) {
 			if (count >= MAX_BODIES) {
 				break;
 			}
+			// The query's shape index may be stale: a body can lose or change its shapes (a breaking chunk) between the
+			// query and here. Skip it rather than read a shape it no longer has.
+			if (f.shape < 0 || f.shape >= ps->body_get_shape_count(f.body)) {
+				continue;
+			}
 			const RID shape = ps->body_get_shape(f.body, f.shape);
+			if (!shape.is_valid()) {
+				continue;
+			}
 			const Transform3D xf = Transform3D(ps->body_get_state(f.body, PhysicsServer3D::BODY_STATE_TRANSFORM)) * ps->body_get_shape_transform(f.body, f.shape);
 			const Variant d = ps->shape_get_data(shape);
 			Vector4 *w = data.ptrw() + count * 4;

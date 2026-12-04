@@ -78,6 +78,7 @@ public:
 		float litter = 0.0f; // m of litter on top
 		float sand = 0.0f; // share of sand
 		float blown = 0.0f; // share the wind moves: dry, bare sand (damp grains hold, Belly 1964)
+		float dirt = 0.0f; // share a tyre grinds to dust as an unpaved dirt road: dry, bare soil (not sand)
 		// Soil strength (docs/ideas/sand.md, stage 1; Wong 2008, table 2.2).
 		float cohesion = 1.0f; // kPa
 		float tan_phi = 0.53f; // internal friction
@@ -181,9 +182,10 @@ private:
 	int mat_tears = 0;
 	bool frozen_crusts = true; // round 26.1
 	int crust_breaks = 0;
-	// Dried mud crusts (round 26.2): per lattice cell the soft mud left under the crust (m) and the crust (m).
+	// Dried mud crusts (round 26.2): per lattice cell the soft mud left under the crust (m), the crust (m) and how far
+	// the surface skin has dried since the mud was last soaked (0 to 1, WorldWeather::soil_skin_drying_time()).
 	bool mud_crusts = true;
-	static constexpr int CRUST_FLOATS = 2;
+	static constexpr int CRUST_FLOATS = 3;
 	LocalVector<float> crust_state;
 	void _crust_update(double p_delta);
 	float _peat_bog_at(const Vector3 &p_position, float p_moisture, const Node *p_data_map) const;
@@ -488,7 +490,7 @@ private:
 	Vector3 dust_claim_center;
 	float dust_claim_radius = 0.0f;
 	uint64_t dust_claim_frame = 0;
-	float dust_emission = 0.06f; // kg/s per metre of tyre width per m/s over fully dry, bare sand
+	float dust_emission = 1.0f; // scale on AP-42's unpaved-road factor (1: measured)
 	uint64_t spray_frame = 0;
 	LocalVector<ClodDrop> clod_drops;
 	uint64_t clod_frame = 0;
@@ -718,6 +720,11 @@ private:
 	Vector2i ground_origin;
 	bool ground_valid = false;
 	LocalVector<float> ground;
+	// Lattice points the height source had no ground for (NaN: past the map, or before a generator has its result):
+	// they take the nearest point's height that has one, and are asked again each second, not kept as found.
+	LocalVector<uint8_t> ground_lack;
+	int ground_lacking = 0;
+	uint64_t ground_retry_usec = 0;
 	// Of each ground height, the drawn ground's relief (WorldGround.relief_at, in it since mud round 23): a terrain
 	// material's patch adds that relief in its own vertex(), so it gets the heights without it (_ground_changed()).
 	LocalVector<float> ground_relief;
@@ -813,7 +820,7 @@ private:
 	double far_age[FAR_PHASES] = {};
 	void _far_update(double p_delta, const LocalVector<Node *> &p_sources, const WorldWeather *p_weather);
 	float _far_pore_at(float p_x, float p_z) const;
-	float _pore_step(float p_s, float p_depth, float p_contact, float p_dt, float &r_table) const;
+	float _pore_step(float p_s, float p_depth, float p_contact, float p_dt, float p_evaporation, float &r_table) const;
 	static float _value_noise(float p_x, float p_z);
 	float _subsoil_factor(float p_x, float p_z) const;
 	// The look of the pore water (Lagarde 2013): ground_wet_map, n x (n + 1) RGBAF, R wetness, G the saturation (the standing film from 0.95, taken after filtering),
@@ -905,6 +912,15 @@ private:
 	float ground_max = 0.0f;
 	Ref<Image> height_image;
 	Ref<ImageTexture> height_texture;
+	// The landscape's grid-node normals under the patch for a terrain material (ground_deform_land_n: ENO xz, central
+	// xz; its rect the first node in grid units and the count), from the heights in height_image.
+	Ref<Image> land_image;
+	Ref<ImageTexture> land_texture;
+	Vector4 land_rect;
+	Vector4 land_grid; // the cliff and bank relief globals they were worked out for
+	Vector4 land_bank;
+	uint64_t land_check_usec = 0;
+	void _update_land_normals();
 	Ref<Image> deform_image;
 	Ref<ImageTexture> deform_texture;
 	LocalVector<float> tint_albedo;
@@ -922,6 +938,8 @@ private:
 	const TerrainGenerator3D *_hole_generator() const;
 	bool mesh_dirty = true;
 	bool globals_published = false;
+	bool patch_far = false; // too far from the camera for anything it draws to show: hidden, nothing lowered
+	void _update_far();
 	// The patch's deformation was rewritten (a GPU blit or a CPU upload) since the patch material's
 	// ground_deform_serial was last bumped: the path tracer recaptures vertex() output when a material parameter
 	// changes, not when a texture it samples is rewritten in place (as SnowSurface3D's snow_serial).
@@ -1013,7 +1031,11 @@ public:
 	// (position, velocity, width, slip_speed, reach_center, reach_radius). For a grains node to dig and spawn (sand stage 2).
 	// Dust from a tyre: p_strength is tyre width times (ground speed + 2 slip speed), m2/s; scaled by how much
 	// of the ground there the wind could move (dry, bare sand; none from damp sand). Taken by GroundDust3D.
-	void add_dust(Vector3 p_position, Vector3 p_velocity, float p_strength);
+	void add_dust(Vector3 p_position, Vector3 p_velocity, float p_strength, float p_weight = 1500.0f);
+	// AP-42 13.2.2's unpaved-road dust (equation 1a, PM-30): kg per metre a vehicle of p_weight kg travels over a
+	// surface of p_silt_percent silt (clamped to the equation's tested 1.8 to 25.2%).
+	static float unpaved_dust_per_metre(float p_silt_percent, float p_weight);
+	float get_evaporation_rate() const { return _evaporation(); } // m/s, Penman (aerodynamic) at the weather point
 	void take_dust(LocalVector<Dust> &r_dust);
 	// A near-field dust node (PhysXGroundDust3D) claims the dust lifted within p_radius of p_center, renewed each
 	// physics frame; that dust goes to take_near_dust() instead of take_dust(). A claim not renewed for two
@@ -1083,6 +1105,7 @@ public:
 	bool is_mud_crusts() const { return mud_crusts; }
 	// (the soft mud left under the crust m, the crust's thickness m)
 	Vector2 get_mud_crust_at(Vector3 p_position) const;
+	float get_mud_skin_dried_at(Vector3 p_position) const; // 0 to 1: the surface skin dried since last soaked (the crust waits for 1)
 	void set_peat_water(bool p_enabled) { peat_water = p_enabled; }
 	bool is_peat_water() const { return peat_water; }
 	float get_peat_water_seeped() const { return float(peat_water_seeped); } // m3 seeped into torn ruts, net

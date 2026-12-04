@@ -1790,3 +1790,208 @@ and Williams, Karst Hydrogeology and Geomorphology (2007), ch. 5 (recharge, sink
 - Motta, D., Abad, J. D., Langendoen, E. J. and Garcia, M. H. (2012). The effects of floodplain soil heterogeneity on meander planform shape. Water Resources Research 48.
 - Leopold, L. B. and Wolman, M. G. (1960). River meanders. GSA Bulletin 71.
 - Constantine, J. A., Dunne, T., Piégay, H. and Kondolf, G. M. (2010). Controls on the alluviation of oxbow lakes by bed-material load. Sedimentology 57.
+
+## Crest pinnacles only on rocky crests (2 Dec)
+
+The storm frame's low foreground ridge grew a row of cones about 15 m tall: the crest pinnacle noise (detail_crest
+2.0) acted on every crest with low flow coherence, including soft, rounded ones. Soil-mantled hilltops are convex and
+smooth (Gilbert 1909; Roering, Perron and Kirchner 2007); bare rock, and so tors and pinnacles, appears only where
+the flanks steepen past about 30 degrees and climbs toward the threshold slope (DiBiase et al. 2012; Heimsath et al.
+2012). Now a crest's pinnacle amplitude scales with a rock factor, a smoothstep of its flanks' mean slope from 30 to
+38 degrees, baked with the crest weight (`crest_rock`). Rounded ridges stay smooth; the bench range's steep crests
+keep their pinnacles (terrain_gen `--test`: mean 0.5 m at 59 of 279 crest points, coast mode).
+
+## Storm frame cones: the hanging valley's rock bar (3 Dec, open)
+
+The row of cones along the bottom of the showcase's storm frame (`--layout=valley --hanging --view=valley`) is
+terrain, not rocks: hiding RockField3D leaves them and hiding Landscape3D removes them. They sit on the bowl side of
+the Bar guide (x 700 to 1500, z about -1210). A profile at z -1241 (landscape bench `--height-line`, now also printing
+the generator's 16 m grid) shows the grid itself rising from 469 to 510 m over 24 m (60 degrees) to the bar's level,
+and the 1 m detail then adds about 14 m on that convex edge. So it is the bar's hard rock: its cells may stand at 85
+degrees (`TerrainStreamPower::_talus_at`) and are never worn below the level, so where streams cut beside the bar the
+face stands as a 40 m wall between two cells, and the disc chain (every 32 m, `TerrainGuide3D::get_bar_points`) makes
+it a row of teeth (with `--bar-width=20` they stand 32 m apart). Ruled out: crest pinnacles (`--detail-crest=0`),
+ledges, strata, the glacial rate.
+
+Tried and reverted (no better): discs a quarter of the bar's width apart (one jagged wall instead of teeth); 45
+degree wear between the bar's own cells (no change: the wall is between bar and non-bar cells). Next: a measured rock
+wall angle for the sill face instead of 85 degrees (rock-mass strength, Selby 1980: strong rock 60 to 70 degrees), and
+the face spread over more than one cell; it changes the bar's look, so it goes to Paulo with a raster pair.
+
+## Imported relief: base_height_map (3 Dec)
+
+`TerrainGenerator3D.base_height_map` takes a heightmap from Gaea, World Machine or Houdini as the relief, in place
+of the uplift and stream power run; `base_height_range` maps it to metres (x + v (y - x); integer maps run 0 to 1,
+float maps are used as stored). Formats, as those tools export them: 16-bit PNG (read by hand at full precision,
+PNG specification W3C 2003 sections 9 and 11, since Godot's loader reduces 16-bit to 8; an 8-bit map has 256 levels,
+terraces on every slope), EXR (float), and square raw files `.r16`/`.raw` (unsigned 16-bit little-endian, World
+Machine's and Gaea's RAW16) and `.r32` (float). Corner pixels on the rectangle's corners, rows along +Z, as
+`Landscape3D.height_image`.
+
+Everything after the run reads it as eroded ground: drainage on a Priority-Flood filled copy (Barnes, Lehman and
+Mulla 2014; imported DEMs have pits, and the map's own hollows are kept in the ground), rivers and
+`build_river_paths`, geology and soil, scree, meanders, outwash, tile erosion, detail and the data maps. Skipped: the
+uplift, the stream power steps, the ice ages (they would re-carve the imported relief) and `max_height`. Strata lie
+by height and dip only, since an imported map has no uplift history. A map that does not load fails `generate()` and
+leaves the last result (`get_base_height_error()`).
+
+Checked by terrain_gen `--test`: a run's grid saved as EXR comes back exactly (ground, drainage, soil and rivers
+identical, with the history-dependent passes off), and as a 16-bit PNG within 2 cm (one level 8 mm).
+
+
+### Detail on measured relief (3 Dec)
+
+A real map (USGS 3DEP, Cascade Canyon in the Tetons, 6.9 m pixels, 8 m grid) came out with a comb of parallel ribs
+some 16 to 25 m apart on every wall. The 16-bit source was clean (3 cm levels, no terraces); strata, ledges and crest
+noise changed nothing. Two passes re-cut gullies the map already had: the erosion detail filter (octaves 128 to 16 m,
+some 20 m deep at 128 m) and the 2 m droplet tiles (up to 15 m deep). Roughness finer than 21 m on the walls: map 0.94 m
+rms, ground 3.23 m, with detail off 2.67 m, tiles off 2.23 m, both off 0.92 m.
+
+Fix, band-limited amplification: the map holds every wavelength down to its Nyquist limit (two pixels or two cells,
+the coarser), so the filter keeps only its octaves finer than that, and the droplet cut keeps only its part finer than
+that (less a box blur one band wide), scaled so its local amplitude is no more than the map's own in the octave just
+above. Topography is close to fractal with profile power falling as k^-2 (Turcotte 1997, Fractals and Chaos in Geology
+and Geophysics, ch. 7): each finer octave carries 1/sqrt(2) of the one above, and all of them together about the
+amplitude of the octave above. After: fall-line profile within about 1 m of the map instead of 15 m; walls 1.6 m rms.
+
+Contour banding (3 Dec, later): a hillshade of the 8 m grid against the source showed lumps and steps up to 12 m
+proud. Two causes. The scree pass laid talus cones on walls that already carry their own (the map is measured
+relief): on an imported map scree is now cover only (scree_cover for the material), the heights stay the map's. And
+the map was stretched over the grid's nodes, whose last one lies past the far edge when the size is not a multiple of
+the cell (5299 m at 8 m): a shift growing to a cell across the map. Nodes now sample it by their place in the
+rectangle. Grid against the source along a 1 km line: 8.1 m rms, 30 m worst before; 0.39 m rms, 4.5 m worst after.
+
+## Collision against the drawn ground (3 Dec)
+
+The collision tiles were the bare heightfield, while the drawn ground adds cliff, bank and terracette relief in the
+vertex shader (WorldGround.relief_at), so feet traced to collision float or sink by that displacement. terrain_gen `--walk-gap` (6 walks of 1.2 km over the
+bench range, 0.5 m steps, drawn = the mesh's triangles plus relief_at, collision = a ray on the PhysX tiles) measured:
+
+| Slope | Bare heightfield: mean, share over 5 cm, worst | With `collision_relief` |
+|---|---|---|
+| under 30 deg | 0.7 cm, 2.6%, 0.24 m | 0.5 cm, 1.7% |
+| 30 to 45 deg (terracettes, walkable) | 4.8 cm, 30.8%, 0.51 m | 2.4 cm, 14.6%, 0.37 m |
+| over 45 deg (faces) | 15 cm, 66%, 3.6 m | 5 cm, 31% |
+
+So a foot on steep grass was visibly off (half the steps over 5 cm). `Landscape3D.collision_relief` (on) adds the
+relief at each collision sample within `collision_relief_radius` (64 m) of the nearest terrain-collision view; tiles
+are rebuilt as they enter or leave that ring. Cost: about 4.9 ms a 64-quad tile on 4 cores (rows in parallel); at
+game settings 49 tiles in 27 ms at once, 10 ms for a 64 m step. What remains is relief finer than the 1 m samples
+(terracette risers, ledge lips); closing it needs a finer near collision grid (0.5 m), not done.
+
+## Coastal plains behind beaches (3 Dec)
+
+The coast template's 80 m beach ran straight into hills 30 to 150 m high within 100 m, so dunes banked on the slope
+instead of building a foredune, and most of the bay read as a plunging cliff coast (no beach at all). A foredune needs
+a dry backshore above storm swash behind the beach (Hesp 2002). Measured strandplains (beach-ridge plains) lie 0.5 to
+3.5 m above mean sea level, ridges up to 5 m, 20 to 100 m apart (Nooren et al. 2017, Earth Surf. Dynam. 5, 529).
+TerrainGuide3D.plain_width and plain_height (coast and beach modes): the land inland of the beach is lowered to
+plain_height (2 m) rising 2 m a km, then rises as a bluff no steeper than 35 degrees (an abandoned sea cliff
+relaxed to its debris' repose). No plunge on a plain. Coast template, beach guide along the bay with plain_width
+300: land 0 to 3 m over the sea for 300 m (was 9 to 125 m). Test plain: a 5 to 7 m foredune about 50 m behind the
+beach. Not measured here: plain widths (strandplains run from hundreds of metres to kilometres), so the width is the
+scene's choice.
+
+## A channel for every drawn river (3 Dec, river valley template)
+
+The river valley template's trunk (10 m wide, 150 km² upstream) ran with no channel: only the meandered reaches
+were cut, and elsewhere the water lay on the ground's detail, 1 m under its banks and rising over each bump
+(53 m, then 58 m, 53 m, 55 m down the valley). On a 16 m grid a river is only the valley line.
+
+Now `_cut_river_channels()` cuts every river from `water_river_min_area` up, wherever it crosses dry ground off a
+meandered or braided reach, once the rivers are routed:
+
+- Width: the water's widest month (`river_width_coefficient * sqrt(Q)`). A bankfull channel carries the floods, so
+  it is at least as wide as any monthly mean.
+- Depth: bankfull width over depth 4.63 / 0.382 = 12.1 from the quasi-universal relations for single-thread
+  gravel-bed rivers (Parker, Wilcock, Paola, Dietrich and Pitlick 2007, JGR 112, F04005, eqs. 10a-b: B~ = 4.63
+  Q^0.0667, H~ = 0.382; 72 reaches, 5-280 m wide, 0.25-7 m deep). The Q^0.067 factor needs the bed's median grain,
+  which the generator does not carry: left out (it is 1.5 to 2.5 over their data), so these channels are on the
+  deep side. Their reaches are 5 m wide and up; brooks keep the same ratio (centimetres deep), outside their data.
+- Bed: the closest never-rising profile to the ground less the depth (pool adjacent violators, as the braidplains'
+  stage), falling at least 1e-4 a metre: a bump is cut through by half its height and the pit behind it half filled
+  (a pool behind a sill). The first version cut every bump down to the bed above it, a canal metres deep between
+  steep walls in the valley and a black slot down a gorge.
+- Banks: where the bed runs under the ground's bankfull top, they lie back at no more than 35 degrees (gravel's angle
+  of repose; loose bank material stands at its repose).
+- Water: the mean-flow surface 0.6 of the depth over the bed (as on the meandered reaches), never rising, held 5 cm
+  under the banks, and in the last reach to the sea or a lake no lower than that water.
+- No meanders on the template's trunk, by the data: the solver's floor there falls 5 to 23 % (cells 64,64 to 58,89),
+  against Leopold and Wolman's (1957) meandering threshold S = 0.012 Q^-0.44, about 0.5 % for its flow. At those
+  gradients a channel is step-pool or cascade (Montgomery and Buffington 1997), straight, with no point bars. A
+  meandering floor needs a flatter valley (a graded floor or coastal plain in the scene).
+
+Floodplain relief for a river this size, looked up and skipped for want of data at this scale:
+
+- Natural levees: 0.4-1.5 m high, 7.6-26.5 m wide, on channels 25-83 m wide; height does not follow channel size
+  (Adams, Slingerland and Smith 2004, Geomorphology, Table 1). Nothing measured under 25 m.
+- Scroll bars: spacing about half the channel width over 19 rivers 55-2042 m wide (Strick, Ashworth, Awcock and
+  Lewin 2018, Geomorphology 310, 57-68); scroll bars carry only the top 12% of the inner bank's relief (Trinity
+  River, ESPL 44(13), 2019). No heights at 10 m scale.
+- Riffle-pool and alternate bars: not added yet.
+
+### Fix: channels cut on the eroded ground (4 Dec)
+
+The cut ran before the droplet tiles, which run on the ground without channels. On the river valley template they
+filled the valley floor up to about 9 m (the stream ran 9 m down a trench with walls near 56 degrees, the trunk's water
+3 to 4 m under its banks) and, where the valley steepens to the sea, laid up to 11 m along the routed line with fresh
+gullies 8 m either side. Moving the channel with the tiles' change at its own point (b5271c8c, reverted) put the trunk
+on that deposit ridge, its water 6 to 9 m over the ground beside it. Now the channels are cut after the tiles, on the
+eroded ground, and each run's course first moves across onto the eroded low line: the lowest ground within a half
+width and 8 m (24 m at most), chosen along the run by dynamic programming (height plus half a metre per metre of
+change between points, ends pinned), and the water follows the same course (`river_snap`). Trunk sections every 16 m
+on the template: water 0.1 to 1 m under the ground 8 m either side all the way to the sea; the stream by the scene's
+camera lies 0.1 to 0.3 m into a floor at 58.8 m (was 50.1 between walls).
+
+### Droplet tiles on rock walls: weathering-limited (4 Dec)
+
+The snowy ridge template's hero was declined for a comb of parallel dark furrows, evenly spaced, on every face (the
+Teton frame too). Frames with each pass off showed it is the 2 m droplet tiles, not the erosion detail filter: they
+cut bare rock at a quarter of the loose rate whatever the slope, so every wall took parallel rills. Over the ridge
+template, the tiles' change on ground steeper than 45 degrees was 8.3 m rms (7.1 m deep on average). Bare rock
+steeper than loose material's repose is weathering-limited (Carson and Kirkby 1972, Hillslope Form and Process;
+threshold hillslopes, Montgomery 2001, Am. J. Sci. 301): the face retreats by weathering and rockfall, and wash
+carries off what weathers, so no rills. The bedrock share now fades out from the repose slope (`talus_angle`) to 1.4
+times it; loose cover still erodes everywhere. After: 1.7 m rms (1.0 m mean) past 45 degrees, 3.2 m between 30 and
+45 degrees. Ridge frames, step 1, raster: fork/terrain/snowy_ridge_comb_before_after.png.
+
+### Far relief filtered with distance (Paulo's pick, 3 Dec)
+
+From afar the cliff beds and joints (2.4 m and up) and the terracettes drew a fine horizontal hatch over every face.
+Filtered as LEADR mapping filters displacement (Dupuy et al. 2013, ACM TOG 32(6), sec. 4.2), with the distance blend
+of Activision's terrain (Advances in Real-Time Rendering 2023): between 8 and 4 pixels to the thinnest spacing
+(0.3 to 0.6 m a pixel) TerrainMaterial3D scales the relief's normals by eta and puts the slope variance it no longer
+draws, (1 - eta^2) times its own, into the roughness (alpha^2 = 2 sigma^2, Beckmann); its vertex stage eases the
+displaced point back to the undisplaced one (Landscape3D's CUSTOM3) by the same eta in every pass, the camera's
+distance from MAIN_CAM_INV_VIEW_MATRIX and its pixels per metre from terrain_bank_relief.zw, so the lips leave the
+shadows too; Landscape3D builds no relief mesh past 0.6 m a pixel (RELIEF_FADE_M). Terracettes the same, steps kept
+up close. Path traced against raster at 100% (river valley, step 1, 960 wide): the traced faces keep their ledges
+and grain (the tracer reads the mesh's own triangles). Same commit: the beach mask's fringe (beach_sand under 1, its
+16 m cells bilinear over a cliff foot) holds sand only to dry sand's repose, 34 degrees: ragged tan patches up
+cliff feet before.
+
+## Drawn coastlines win over the edge sea; dune sand under the plants (4 Dec)
+
+A coast guide only added sea, so with `ocean_edges` on, the edge's own sea (600 m in, wandering 400 m either way)
+still flooded the land a guide drew: the coast template's headland, drawn 440 m out to sea, came out as a shoal 0 to
+2 m deep that spring low water laid bare as a sand strip across the bay. An open coast line now replaces the edge's:
+its land side stays land within `coast_distance + coast_roughness` of it (how far the edge's line can reach), and the
+sea sides of every guide are added after, so a closed bay drawn inside the land still opens.
+
+Dune sand under the marram was halved in the geology (cover x (1 - 0.5 plants)), so a held dune drew half soil and the
+material put its turf tint on it: olive hummocks before any plant stood there. The ground between the tussocks of
+yellow and fixed dunes is loose sand; humus reaches about 1% only after a century or more (Salisbury 1925, J. Ecol.
+13, 322, the Southport dune series; Olson 1958, Bot. Gaz. 119, 125, the Lake Michigan dune chronosequence). The
+geology now keeps the full sand cover by depth, and the dune's colour comes from its plants.
+
+That alone did not clear the coast template's hummocks: the geology map is one texel per generator cell (16 m there)
+and the hummocks are 20 to 40 m across, so their tops sampled 0.4 to 0.6 sand from the soil round them. The dunes'
+sand share now also goes to the materials on the dune grid's own spacing (`terrain_dune_cover_map`, 2 m by default,
+every few nodes past 8192 a side), and `terrain_geology()` takes the larger sand share of the two; the CPU mirror
+(`get_material_geology_at`) samples the dune grid the same way.
+
+The steep faces then still drew turf: the dune model holds sand to 45 degrees under marram (`repose_tan_plants`,
+terrain_dunes.h), and on its 2 m grid a fifth of the dune surface stood at 42 to 54 degrees, past the material's
+sand gate (44 to 47 degrees, set for beach sand at cliff feet). Where the dunes' own sand lies full
+(`terrain_dune_cover()` 0.9 to 1), the gate now follows the marram repose with the grid's overshoot: full to 50
+degrees, none past 55. The shader and the CPU mirror match.

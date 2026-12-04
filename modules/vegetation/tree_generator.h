@@ -98,6 +98,13 @@ public:
 		PRESET_HORNBEAM, // Carpinus betulus (trees.md 5bf): fluted grey stem, dense crown, shade tolerant.
 		PRESET_SWEET_CHESTNUT, // Castanea sativa (trees.md 5bf): broad, long toothed leaves, spiral-furrowed bark.
 		PRESET_GREEN_ALDER, // Alnus alnobetula (trees.md 5bh): many-stemmed shrub of avalanche tracks, stems swept downslope.
+		// The shrub mantle of a moso bamboo grove's lit edge (trees.md 5bo; Fu et al. 2026, Mao et al. 2025).
+		PRESET_CAMELLIA, // Camellia japonica: evergreen, leathery dark leaves, rose flowers in late winter.
+		PRESET_LOROPETALUM, // Loropetalum chinense: much-branched, small hairy leaves, white strap petals in spring.
+		PRESET_AZALEA, // Rhododendron simsii: many fine bristly branches, small leaves, red funnel flowers in spring.
+		PRESET_TEA, // Camellia sinensis: evergreen, long serrate leaves, white flowers in autumn and winter.
+		PRESET_KONARA_OAK, // Quercus serrata (trees.md 5bp): satoyama coppice oak, glandular-serrate obovate leaves.
+		PRESET_SAWTOOTH_OAK, // Quercus acutissima (trees.md 5bp): satoyama coppice oak, narrow leaves with bristle teeth.
 		PRESET_MAX,
 	};
 
@@ -433,6 +440,7 @@ private:
 	PackedFloat32Array _rig_data() const;
 	Dictionary _bark_lods(const Builder &p_bark) const;
 	Dictionary _leaf_lods(Builder &r_leaves, bool p_twins = true) const;
+	float _brush_coverage(const Builder &p_leaves, const LocalVector<Vector4i> &p_parts, float p_grow) const;
 	void _promote_lod1(Builder &r_b, Dictionary &r_lods) const;
 	void _compact_vertices(Builder &r_b, Dictionary &r_lods, PackedVector2Array *r_uv2) const;
 	// Climber leaves from PlantGenerator.make_climber_leaves (one baked set per climber, shared),
@@ -452,8 +460,15 @@ private:
 	void _grow_fungi(const Builder &p_bark, Builder &r_fungi);
 	// Small woody and evergreen parts in the crown (section 5n): cones, catkins, seed keys,
 	// mistletoe, witches' brooms. Returns the index count of the large parts (mistletoe, brooms),
-	// which the coarser LODs keep.
-	int _grow_crown_parts(Builder &r_b);
+	// which the coarser LODs keep. r_units: a mistletoe ball's pieces (stems, leaves, berries, the swelling), each an
+	// index range, so the coarser levels thin a ball as the tree's own bark and leaves thin (trees.md 9d).
+	struct CrownUnit {
+		int i0 = 0, in = 0; // Index range.
+		int v0 = 0, vn = 0; // Vertex range (a leaf's, grown about its first vertex).
+		float r = 0.0f; // A stem's or swelling's radius.
+		uint8_t kind = 0; // 0 stem or swelling, 1 leaf, 2 berry.
+	};
+	int _grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_units = nullptr);
 	Ref<Texture2D> fungus_texture;
 	Ref<Texture2D> wood_texture;
 	Ref<Texture2D> wood_normal_texture;
@@ -586,6 +601,9 @@ private:
 	// neighbours' shade is gone and side light keeps the low branches.
 	float edge_open = 0.0f;
 	float forest_spacing = 4.0f;
+	// A measured crown width for open-standing trees in a stand (trees.md 5bs): the crown keeps to it beside its
+	// neighbours, without the closed stand's shade under it. 0: off.
+	float crown_room = 0.0f;
 	int mask_channel = -1; // Passed to every PlantSpecies the stand methods build.
 	bool needle_sprays = false;
 	float near_needle_range = 30.0f; // Metres; > 0 gives placed conifers a full-needle near mesh (on by default: every feature on, the desktop tunes cost).
@@ -1044,6 +1062,7 @@ private:
 	void _grow_year(int p_year);
 	void _shed(int p_year);
 	void _compute_radii();
+	void _fit_trunk_allometry(); // Stem to measured height-diameter data and uniform-stress form (trees.md 8i).
 	void _bend_under_gravity();
 	void _prune_collisions();
 	void _measure();

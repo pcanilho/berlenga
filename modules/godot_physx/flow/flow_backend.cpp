@@ -33,6 +33,9 @@
 #include "NvFlowLoader.h"
 #include "flow_context_rd.h"
 
+#include "core/object/callable_mp.h"
+#include "servers/rendering/rendering_server.h"
+
 #define PNANOVDB_C
 #include "nvflow/nanovdb/PNanoVDB.h"
 
@@ -231,6 +234,10 @@ void release_library() {
 	NvFlowLoaderDestroy(&library->loader);
 	delete library;
 	library = nullptr;
+	// The shared pipelines go with the last Flow node, on the render thread (after its queued grid work).
+	if (RenderingServer::get_singleton() != nullptr) {
+		RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&FlowContextRD::free_shared_pipelines));
+	}
 }
 
 Grid *grid_create_rd(RenderingDevice *p_rd, uint32_t p_max_blocks) {
@@ -335,6 +342,27 @@ void grid_render_rd_finish(Grid *p_grid) {
 	}
 }
 
+bool grid_block_bounds(Grid *p_grid, float r_min[3], float r_max[3]) {
+	if (p_grid == nullptr || p_grid->grid == nullptr) {
+		return false;
+	}
+	NvFlowGridRenderData data = {};
+	p_grid->loader->gridInterface.getRenderData(p_grid->context, p_grid->grid, &data);
+	const NvFlowSparseParams &sp = data.sparseParams;
+	if (sp.layerCount == 0 || sp.levelCount == 0 || sp.levels[0].numLocations == 0) {
+		return false;
+	}
+	const NvFlowSparseLayerParams &layer = sp.layers[0];
+	const float inv = 1.0f / UNITS_PER_METER;
+	r_min[0] = layer.worldMin.x * inv;
+	r_min[1] = layer.worldMin.y * inv;
+	r_min[2] = layer.worldMin.z * inv;
+	r_max[0] = layer.worldMax.x * inv;
+	r_max[1] = layer.worldMax.y * inv;
+	r_max[2] = layer.worldMax.z * inv;
+	return r_max[0] > r_min[0] && r_max[1] > r_min[1] && r_max[2] > r_min[2];
+}
+
 uint32_t grid_active_blocks(Grid *p_grid) {
 	std::lock_guard<std::mutex> lock(device_mutex);
 	if (p_grid == nullptr || p_grid->grid == nullptr) {
@@ -343,7 +371,7 @@ uint32_t grid_active_blocks(Grid *p_grid) {
 	return p_grid->loader->gridInterface.getActiveBlockCount(p_grid->grid);
 }
 
-bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_frame, uint64_t &r_completed) {
+bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_frame, uint64_t &r_completed) {
 	if (p_grid == nullptr) {
 		return false;
 	}
@@ -353,6 +381,7 @@ bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int
 	r_passes = st.passes;
 	r_buffers = st.buffers;
 	r_textures = st.textures;
+	r_bytes = st.bytes;
 	r_frame = st.current_frame;
 	r_completed = st.last_completed_frame;
 	return true;

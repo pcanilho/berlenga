@@ -194,7 +194,16 @@ Rect2i WorldMaskPaintPlugin::apply_dab(const Ref<Image> &p_image, int p_channel,
 	return Rect2i(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
 }
 
+WorldMaskPaintPlugin *WorldMaskPaintPlugin::singleton = nullptr;
+
+WorldMaskPaintPlugin::~WorldMaskPaintPlugin() {
+	if (singleton == this) {
+		singleton = nullptr;
+	}
+}
+
 WorldMaskPaintPlugin::WorldMaskPaintPlugin() {
+	singleton = this;
 	toolbar = memnew(HBoxContainer);
 	toolbar->hide();
 	toolbar->add_child(memnew(VSeparator));
@@ -431,7 +440,7 @@ void WorldMaskPaintPlugin::_clear_overlay() {
 
 // The ground under p_position: the highest generated terrain in the edited scene (read by name, as the generator is in
 // another module), else the first collider, else the painted node's own height.
-float WorldMaskPaintPlugin::_ground_height(const Vector3 &p_position) const {
+float WorldMaskPaintPlugin::ground_height(Node3D *p_near, const Vector3 &p_position) {
 	float best = -Math::INF;
 	Node *root = EditorInterface::get_singleton()->get_edited_scene_root();
 	if (root) {
@@ -454,7 +463,7 @@ float WorldMaskPaintPlugin::_ground_height(const Vector3 &p_position) const {
 	if (Math::is_finite(best)) {
 		return best;
 	}
-	Ref<World3D> world = node ? node->get_world_3d() : Ref<World3D>();
+	Ref<World3D> world = p_near ? p_near->get_world_3d() : Ref<World3D>();
 	PhysicsDirectSpaceState3D *space = world.is_valid() ? world->get_direct_space_state() : nullptr;
 	if (space) {
 		PhysicsDirectSpaceState3D::RayParameters ray;
@@ -465,11 +474,11 @@ float WorldMaskPaintPlugin::_ground_height(const Vector3 &p_position) const {
 			return hit.position.y;
 		}
 	}
-	return node ? node->get_global_position().y : 0.0f;
+	return p_near ? p_near->get_global_position().y : 0.0f;
 }
 
 // Marches the view ray down to the ground (steps shrinking with the height above it), then bisects the crossing.
-bool WorldMaskPaintPlugin::_ground_hit(Camera3D *p_camera, const Vector2 &p_screen, Vector3 &r_hit) const {
+bool WorldMaskPaintPlugin::ground_hit(Node3D *p_near, Camera3D *p_camera, const Vector2 &p_screen, Vector3 &r_hit) {
 	const Vector3 from = p_camera->project_ray_origin(p_screen);
 	const Vector3 dir = p_camera->project_ray_normal(p_screen);
 	float t = 0.0f;
@@ -477,14 +486,17 @@ bool WorldMaskPaintPlugin::_ground_hit(Camera3D *p_camera, const Vector2 &p_scre
 	const float far = 40000.0f;
 	while (t < far) {
 		const Vector3 p = from + dir * t;
-		const float above = p.y - _ground_height(p);
+		const float above = p.y - ground_height(p_near, p);
+		if (above <= 0.0f && t == 0.0f) {
+			return false; // the camera is under the ground: no ground in front of it to pick
+		}
 		if (above <= 0.0f) {
 			float lo = prev;
 			float hi = t;
 			for (int i = 0; i < 16; i++) {
 				const float mid = (lo + hi) * 0.5f;
 				const Vector3 q = from + dir * mid;
-				if (q.y - _ground_height(q) > 0.0f) {
+				if (q.y - ground_height(p_near, q) > 0.0f) {
 					lo = mid;
 				} else {
 					hi = mid;
@@ -740,8 +752,30 @@ void WorldMaskPaintPlugin::save_external_data() {
 }
 
 EditorPlugin::AfterGUIInput WorldMaskPaintPlugin::forward_3d_gui_input(Camera3D *p_camera, const Ref<InputEvent> &p_event) {
-	if (!node || !paint_button->is_pressed() || image.is_null()) {
+	if (!is_painting()) {
 		return EditorPlugin::AFTER_GUI_INPUT_PASS;
+	}
+	// Mouse events reach the ground under the cursor; keys need no point.
+	Vector3 hit;
+	bool has_hit = false;
+	const Ref<InputEventMouse> m = p_event;
+	if (m.is_valid() && (Ref<InputEventMouseButton>(p_event).is_valid() || stroking)) {
+		has_hit = _ground_hit(p_camera, m->get_position(), hit); // not on every hover: the march costs
+	}
+	return paint_event(p_event, has_hit, hit) ? EditorPlugin::AFTER_GUI_INPUT_STOP : EditorPlugin::AFTER_GUI_INPUT_PASS;
+}
+
+bool WorldMaskPaintPlugin::is_painting() const {
+	return node && paint_button->is_pressed() && image.is_valid();
+}
+
+float WorldMaskPaintPlugin::get_brush_radius() const {
+	return float(radius_spin->get_value());
+}
+
+bool WorldMaskPaintPlugin::paint_event(const Ref<InputEvent> &p_event, bool p_has_hit, const Vector3 &p_hit) {
+	if (!is_painting()) {
+		return false;
 	}
 	auto op_for = [&](const Ref<InputEventWithModifiers> &p_mods) {
 		return p_mods->is_shift_pressed() ? OP_SMOOTH : Operation(operation_option->get_selected_id());
@@ -751,28 +785,27 @@ EditorPlugin::AfterGUIInput WorldMaskPaintPlugin::forward_3d_gui_input(Camera3D 
 		const Key k = key->get_keycode();
 		if (k == Key::ESCAPE && stroking) {
 			_cancel_stroke();
-			return EditorPlugin::AFTER_GUI_INPUT_STOP;
+			return true;
 		}
 		if ((k == Key::BRACKETLEFT || k == Key::BRACKETRIGHT) && !key->is_command_or_control_pressed()) {
 			const double r = radius_spin->get_value() * (k == Key::BRACKETRIGHT ? 1.25 : 0.8);
 			radius_spin->set_value(CLAMP(r, radius_spin->get_min(), radius_spin->get_max()));
-			return EditorPlugin::AFTER_GUI_INPUT_STOP;
+			return true;
 		}
-		return EditorPlugin::AFTER_GUI_INPUT_PASS;
+		return false;
 	}
 	Ref<InputEventMouseButton> mb = p_event;
 	if (mb.is_valid() && mb->get_button_index() == MouseButton::RIGHT && mb->is_pressed() && stroking) {
 		_cancel_stroke();
-		return EditorPlugin::AFTER_GUI_INPUT_STOP;
+		return true;
 	}
 	if (mb.is_valid() && mb->get_button_index() == MouseButton::LEFT) {
 		if (mb->is_pressed()) {
-			Vector3 hit;
 			if (mb->is_alt_pressed()) {
-				if (_ground_hit(p_camera, mb->get_position(), hit)) {
-					_pick(hit);
+				if (p_has_hit) {
+					_pick(p_hit);
 				}
-				return EditorPlugin::AFTER_GUI_INPUT_STOP;
+				return true;
 			}
 			stroking = true;
 			stroke_before = image->duplicate();
@@ -780,8 +813,8 @@ EditorPlugin::AfterGUIInput WorldMaskPaintPlugin::forward_3d_gui_input(Camera3D 
 			live_rect = Rect2i();
 			live_usec = 0;
 			live_stored = false;
-			if (_ground_hit(p_camera, mb->get_position(), hit)) {
-				_dab(hit, op_for(mb), mb->is_command_or_control_pressed());
+			if (p_has_hit) {
+				_dab(p_hit, op_for(mb), mb->is_command_or_control_pressed());
 			}
 		} else if (stroking) {
 			stroking = false;
@@ -789,15 +822,14 @@ EditorPlugin::AfterGUIInput WorldMaskPaintPlugin::forward_3d_gui_input(Camera3D 
 			live_stored = false;
 			_commit(TTR("Paint Mask"));
 		}
-		return EditorPlugin::AFTER_GUI_INPUT_STOP;
+		return true;
 	}
 	Ref<InputEventMouseMotion> mm = p_event;
 	if (mm.is_valid() && stroking) {
-		Vector3 hit;
-		if (_ground_hit(p_camera, mm->get_position(), hit)) {
-			_dab(hit, op_for(mm), mm->is_command_or_control_pressed());
+		if (p_has_hit) {
+			_dab(p_hit, op_for(mm), mm->is_command_or_control_pressed());
 		}
-		return EditorPlugin::AFTER_GUI_INPUT_STOP;
+		return true;
 	}
-	return EditorPlugin::AFTER_GUI_INPUT_PASS;
+	return false;
 }

@@ -22,6 +22,7 @@
 #include "bright_stars_data.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/main/viewport.h"
@@ -91,6 +92,11 @@ uniform sampler3D cloud_light_grid : filter_linear, repeat_disable;
 uniform vec4 cloud_light_grid_box = vec4(0.0);
 uniform vec2 cloud_light_grid_y = vec2(0.0, 1.0);
 uniform bool cloud_light_grid_enabled = true;
+// The bake before, faded out over a second after each new bake is swapped in (as probe updates are blended in over
+// frames): swapped at once, every cloud's shaded side lit up or darkened in one frame. Box: corner x, corner z, size,
+// the old bake's weight (0 once faded). Same levels as the new one (WeatherMap3D skips the fade when they differ).
+uniform sampler3D cloud_light_grid_prev : filter_linear, repeat_disable;
+uniform vec4 cloud_light_grid_prev_box = vec4(0.0);
 // Scale on the light the sunlit clouds bounce onto their neighbours (from the light grid; 0: none).
 uniform float cloud_bounce : hint_range(0, 4) = 1.0;
 // Clouds fade into the atmosphere from half this distance (m).
@@ -305,6 +311,37 @@ vec3 town_light_at(vec3 p, out vec3 r_dir) {
 	return sum;
 }
 
+// The light grid at world xz and level coordinate z: optical depth toward the sun (r) and bounce (g), the bake
+// before blended in while it fades out.
+vec2 light_grid_read(vec2 xz, float z) {
+	vec2 v = textureLod(cloud_light_grid, vec3(clamp((xz - cloud_light_grid_box.xy) / cloud_light_grid_box.z, vec2(0.0), vec2(1.0)), z), 0.0).rg;
+	if (cloud_light_grid_prev_box.w > 0.0) {
+		vec2 uv = (xz - cloud_light_grid_prev_box.xy) / cloud_light_grid_prev_box.z;
+		if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
+			v = mix(v, textureLod(cloud_light_grid_prev, vec3(uv, z), 0.0).rg, cloud_light_grid_prev_box.w);
+		}
+	}
+	return v;
+}
+
+// Optical depth toward the sun from p, marched on from d (steps doubling from p_step) to the top of the cumulus
+// layer: past the light grid's box, where the grid's column is not there to read. The coarse march alone stopped
+// some 2 km along the path, short of a big cloud's top behind its base, so far bases came out lighter than near
+// ones, with a line where the box ended (a home-page loop, 3 Dec 2026).
+float light_march_to_top(vec3 p, vec3 sun_dir, float d, float p_step) {
+	float d_top = (cloud_top_max - p.y) / max(sun_dir.y, 0.02);
+	float tau = 0.0;
+	float step_l = p_step;
+	for (int k = 0; k < 8 && d < d_top; k++) {
+		float s = min(step_l, d_top - d);
+		vec3 lp = p + sun_dir * (d + 0.5 * s);
+		tau += wc_extinction(lp, wc_cover_type(lp.xz), false, s) * s;
+		d += s;
+		step_l *= 2.0;
+	}
+	return tau;
+}
+
 // Clouds along rd from the camera: radiance (rgb) and transmittance (a).
 // p_pixel: the angle (rad) one pixel spans. The noise is read at the pixel's footprint, t * p_pixel,
 // not at the march step: at grazing angles a step is hundreds of metres, and the shape noise read
@@ -448,6 +485,10 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		vec3 gp = p + sun_dir * grid_d;
 		vec3 grid_uvw = vec3((gp.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (gp.z - cloud_light_grid_box.y) / cloud_light_grid_box.z, (gp.y - cloud_light_grid_y.x) / (cloud_light_grid_y.y - cloud_light_grid_y.x));
 		bool grid = cloud_light_grid_enabled && cloud_light_grid_box.w > 0.5 && all(greaterThanEqual(grid_uvw, vec3(0.0))) && all(lessThanEqual(grid_uvw.xy, vec2(1.0)));
+		// Over the box's outer tenth the grid hands over to the march to the layer's top that stands in for it past
+		// the box, so no line rings the camera there.
+		vec2 grid_e = abs(grid_uvw.xy * 2.0 - 1.0);
+		float far_w = grid ? smoothstep(0.8, 1.0, max(grid_e.x, grid_e.y)) : 1.0;
 		if (grid) {
 			coarse = 6;
 			if (!near_detailed) {
@@ -482,13 +523,15 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			vec3 mp = p + sun_dir * (grid_d + 0.5 * k_l);
 			float tau_b = tau + wc_extinction(mp, wc_cover_type(mp.xz), false, k_l) * k_l;
 			vec3 gp_b = gp + sun_dir * k_l;
-			vec2 uv_b = vec2((gp_b.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (gp_b.z - cloud_light_grid_box.y) / cloud_light_grid_box.z);
 			float z_b = grid_z + grid_dy / (cloud_light_grid_y.y - cloud_light_grid_y.x);
 			if (z_b < 1.0) {
-				tau_b += textureLod(cloud_light_grid, vec3(clamp(uv_b, vec2(0.0), vec2(1.0)), z_b), 0.0).r;
+				tau_b += light_grid_read(gp_b.xz, z_b).r;
 			}
-			float tau_a = tau + (grid_z < 1.0 ? textureLod(cloud_light_grid, vec3(grid_uvw.xy, grid_z), 0.0).r : 0.0);
-			tau = mix(tau_b, tau_a, ceil(grid_f) - grid_f);
+			float tau_a = tau + (grid_z < 1.0 ? light_grid_read(gp.xz, grid_z).r : 0.0);
+			float tau_grid = mix(tau_b, tau_a, ceil(grid_f) - grid_f);
+			tau = far_w > 0.0 ? mix(tau_grid, tau + light_march_to_top(p, sun_dir, d, max(step_l, 64.0)), far_w) : tau_grid;
+		} else if (cloud_light_grid_enabled) {
+			tau += light_march_to_top(p, sun_dir, d, step_l);
 		}
 		// Multiple scattering by Wrenninge's octaves: scattering, extinction and phase eccentricity
 		// each halved per octave.
@@ -554,7 +597,9 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		vec3 bp = p - vec3(cloud_light_grid_box.x, cloud_light_grid_y.x, cloud_light_grid_box.y);
 		vec3 b_uvw = vec3(bp.x / cloud_light_grid_box.z, bp.z / cloud_light_grid_box.z, bp.y / (cloud_light_grid_y.y - cloud_light_grid_y.x));
 		if (cloud_bounce > 0.0 && cloud_light_grid_enabled && cloud_light_grid_box.w > 0.5 && all(greaterThanEqual(b_uvw, vec3(0.0))) && all(lessThanEqual(b_uvw, vec3(1.0)))) {
-			light += sun_radiance * (cloud_bounce * 0.7 * textureLod(cloud_light_grid, b_uvw, 0.0).g * (2.0 / (4.0 * PI))) * mix(0.5, 1.0, sqrt(1.0 - profile));
+			// Faded out over the box's outer tenth, as the sun's path hands over to the march there.
+			vec2 be = abs(b_uvw.xy * 2.0 - 1.0);
+			light += sun_radiance * (cloud_bounce * 0.7 * light_grid_read(p.xz, b_uvw.z).g * (2.0 / (4.0 * PI))) * mix(0.5, 1.0, sqrt(1.0 - profile)) * (1.0 - smoothstep(0.8, 1.0, max(be.x, be.y)));
 		}
 		// Point lights in the clouds (WeatherMap3D.add_cloud_light; Sunshine Clouds 2 lights its clouds with point
 		// lights the same way, Bonkahe 2025): fires, a town's glow, flares lighting the cloud from below. Each within
@@ -737,7 +782,11 @@ vec4 march_cirrus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambie
 	// all run parallel and converge on one vanishing point (which read as motion blur), at 3.5 to 1 rather than 8.
 	aw += (vec2(wc_value_noise(q / 20000.0 + vec2(5.3, 1.7)), wc_value_noise(q / 20000.0 + vec2(11.9, 7.1))) - 0.5) * vec2(9000.0, 6000.0);
 	vec3 fq = vec3(aw.x / 7000.0, aw.y / 2000.0, 0.37 + cloud_churn.z * 0.25);
-	float lod = max(log2(t * p_pixel / (2000.0 / 128.0)), 0.0);
+	// The pixel's footprint on the sheet, not across the ray: seen at a slant it stretches by 1 / cos of the angle to the
+	// sheet's normal (ray differentials, Igehy 1999). Read at the ray's own footprint, the fine fibrils aliased into
+	// even, parallel bands low over the horizon and under a storm's shield.
+	float slant = 1.0 / max(abs(dot(rd, up)), 0.05);
+	float lod = max(log2(t * p_pixel * slant / (2000.0 / 128.0)), 0.0);
 	vec4 dn = textureLod(cloud_detail, fq, lod);
 	float fib = smoothstep(0.25, 0.85, mix(dn.r, dn.g, 0.4));
 	// Fine fibrils inside each streak (a read 3.3 times finer, along the warped streak), so a streak has the
@@ -761,7 +810,7 @@ vec4 march_cirrus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambie
 			// break into gaps in places and run together in others (Atlas: Cc in patches, of irregular grains).
 			vec2 aq = aw + (textureLod(cloud_detail, vec3(aw / 9000.0, 0.29), 0.0).rg - 0.5) * 700.0;
 			vec2 aq2 = mat2(vec2(0.921, 0.391), vec2(-0.391, 0.921)) * aq * 1.37 + vec2(517.0, 1301.0);
-			float glod = max(log2(t * p_pixel / (1800.0 / 128.0)) + 0.5, 0.0);
+			float glod = max(log2(t * p_pixel * slant / (1800.0 / 128.0)) + 0.5, 0.0);
 			vec4 ga = textureLod(cloud_detail, vec3(aq.x / 1800.0, aq.y / 2700.0, 0.83 + cloud_churn.z * 0.3), glod);
 			vec4 gb = textureLod(cloud_detail, vec3(aq2.x / 1800.0, aq2.y / 2700.0, 0.47 + cloud_churn.z * 0.3), glod + 0.45);
 			vec2 nq = (xz - cloud_high_drift) / 6000.0;
@@ -1442,9 +1491,10 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 		vec4 s = cloud_storms[i];
 		float base = (cloud_storm_base[i] > 0.0 ? cloud_storm_base[i] : cloud_base_height);
 		// Snow (the weather's rain/snow split under the storm) falls at about 1 m/s against rain's 7 (SnowFall3D's
-		// fall speeds; nearer 2 m/s through the stirred air under the base), so its shaft trails 3.5 times further downwind: slanting veils.
+		// fall speeds; nearer 2 m/s through the stirred air under the base), so the shear draws its trail out 3.5 times further:
+		// slanting veils (cloud_storm_slant: the trail against the cell, which rides the steering wind).
 		float snow = cloud_storm_snow[i];
-		vec2 slant = cloud_rain_slant * mix(1.0, 3.5, snow); // about 2 m/s through the stirred air under the base
+		vec2 slant = cloud_storm_slant * mix(1.0, 3.5, snow); // about 2 m/s through the stirred air under the base
 		// The chord of the ray through a column 2.2 core radii wide (centred where the drops at mid-height are).
 		vec2 c = s.xy - slant * (0.5 * base);
 		vec2 o2 = cam.xz - c;
@@ -1494,7 +1544,10 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 			}
 			// Curtains: three octaves (1.2 km, 400 m, 130 m), thresholded so lighter gaps open between the
 			// heavier sheets; the finest stretched across the view so its streaks stand upright.
-			float curt = 0.5 * wc_value_noise(qn / 1200.0 + vec2(float(i) * 13.7, 3.1)) + 0.3 * wc_value_noise(qn / 400.0 + vec2(7.3, float(i) * 5.9)) + 0.2 * wc_value_noise(qn / 130.0 + vec2(1.9, 8.3));
+			// A cell under a kilometre in radius (a passing shower) takes them in proportion: at a storm's 1.2 km a
+			// whole shower's core read one value of the coarse octave, and below the threshold the shaft vanished.
+			float cs = min(s.z / 1000.0, 1.0);
+			float curt = 0.5 * wc_value_noise(qn / (1200.0 * cs) + vec2(float(i) * 13.7, 3.1)) + 0.3 * wc_value_noise(qn / (400.0 * cs) + vec2(7.3, float(i) * 5.9)) + 0.2 * wc_value_noise(qn / (130.0 * cs) + vec2(1.9, 8.3));
 			// Snow's veils are softer than rain's curtains (flakes drift and spread as they fall).
 			r *= mix(0.0, 2.6, smoothstep(mix(0.45, 0.38, snow), mix(0.62, 0.72, snow), curt)) * smoothstep(0.0, mix(120.0, 500.0, snow), base - p.y);
 			// Snow's extinction: SnowFall3D.snowfall_extinction (Gunn and Marshall flakes) gives about 2 km of
@@ -1509,12 +1562,15 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 			float g = 0.6;
 			float mu = dot(rd, sun_dir);
 			float hg = (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
-			// Under the shield the sky's light is cut to about a quarter: a heavy shaft stands as a dark grey curtain
-			// against the brighter sky behind it.
+			// Under the shield the sky's light comes down through the storm cloud: the diffuse transmission of a thick,
+			// non-absorbing layer, 1 / (1 + 3/4 (1 - g) tau) (two-stream; Bohren 1987), as the cloud march uses. A deep
+			// convective cloud is radiatively invariant once its optical depth passes 100 (the bright calibration target;
+			// Doelling et al. 2013, IEEE TGRS 51(3)), so with g 0.85 at most 0.082 of the sky's light reaches the shaft: a heavy shaft stands as a
+			// dark curtain, darker than the base, against the brighter sky behind it (it was an unmeasured quarter).
 			// Snow is white (flakes scatter nearly all they intercept, many times over in a dense veil): it keeps about
-			// three quarters of the sky's light under the shield and stands as a pale veil, where rain is a dark curtain.
-			// Rain's curtain lit at a quarter: the heavy shaft under a mature storm is its darkest part, darker than the base.
-			vec3 light = ambient_bottom * mix(1.0, mix(0.25, 0.75, snow), shield) + sun_radiance * sun_vis * hg;
+			// three quarters of the sky's light under the shield and stands as a pale veil (unmeasured: no data found
+			// on the light inside a snow shaft, so it is kept as it was).
+			vec3 light = ambient_bottom * mix(1.0, mix(1.0 / (1.0 + 0.75 * (1.0 - 0.85) * 100.0), 0.75, snow), shield) + sun_radiance * sun_vis * hg;
 			float st = exp(-sigma * dt);
 			float w = tr * (1.0 - st);
 			col += light * w;
@@ -2331,6 +2387,28 @@ void WeatherSkyMaterial::_validate_property(PropertyInfo &p_property) const {
 	}
 }
 
+// Only the parameters set away from the shader's defaults are saved. ShaderMaterial lists every uniform for storage, so
+// a scene with this sky wrote all of them (about 140 lines), and under a headless or dummy renderer, whose defaults are
+// null, as nulls. The weather's own state (set_cloud_state and the rest) goes to the renderer directly and is never
+// part of the material's saved values.
+void WeatherSkyMaterial::_get_property_list(List<PropertyInfo> *p_list) const {
+	const Ref<Shader> sh = get_shader();
+	if (sh.is_null()) {
+		return;
+	}
+	for (PropertyInfo &pi : *p_list) {
+		if (!(pi.usage & PROPERTY_USAGE_STORAGE) || !pi.name.begins_with("shader_parameter/")) {
+			continue;
+		}
+		const StringName param = pi.name.substr(17);
+		const Variant v = get_shader_parameter(param);
+		const Variant d = RS::get_singleton()->shader_get_parameter_default(sh->get_rid(), param);
+		if (v.get_type() == Variant::NIL || v == d) {
+			pi.usage &= ~PROPERTY_USAGE_STORAGE;
+		}
+	}
+}
+
 void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
@@ -2366,7 +2444,9 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 		PackedFloat32Array outflow;
 		PackedFloat32Array snow;
 		PackedFloat32Array deep;
+		PackedFloat32Array type;
 		deep.resize(WeatherClouds::MAX_STORMS);
+		type.resize(WeatherClouds::MAX_STORMS);
 		rain.resize(WeatherClouds::MAX_STORMS);
 		outflow.resize(WeatherClouds::MAX_STORMS);
 		snow.resize(WeatherClouds::MAX_STORMS);
@@ -2375,12 +2455,15 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 			outflow.write[i] = i < p_state.storm_count ? p_state.storm_outflow[i] : 0.0f;
 			snow.write[i] = i < p_state.storm_count ? p_state.storm_snow[i] : 0.0f;
 			deep.write[i] = i < p_state.storm_count ? p_state.storm_deep[i] : 0.0f;
+			type.write[i] = i < p_state.storm_count ? p_state.storm_type[i] : 0.0f;
 		}
 		rs->material_set_param(m, "cloud_storm_deep", deep);
+		rs->material_set_param(m, "cloud_storm_type", type);
 		rs->material_set_param(m, "cloud_storm_rain", rain);
 		rs->material_set_param(m, "cloud_storm_outflow", outflow);
 		rs->material_set_param(m, "cloud_storm_snow", snow);
 		rs->material_set_param(m, "cloud_rain_slant", p_state.rain_slant);
+		rs->material_set_param(m, "cloud_storm_slant", p_state.storm_slant);
 		rs->material_set_param(m, "cloud_storm_dir", p_state.storm_dir);
 	}
 	rs->material_set_param(m, "cloud_base_min", p_state.base_min);
@@ -2514,11 +2597,13 @@ void WeatherSkyMaterial::_update_shader() {
 		if (cloud_reprojection) {
 			defines += "#define CLOUD_REPROJECTION\n";
 		} else {
-			head = head.replace("half_res_reprojection, ", "");
+			// The render mode's last entry, so it is cut with the comma before it (cutting "half_res_reprojection, "
+			// never matched: every sky drew a sixteenth of its pixels a frame, the rest reprojected, with this off too).
+			head = head.replace(", half_res_reprojection;", ";");
 		}
 		if (atmosphere_model == ATMOSPHERE_SCATTERING) {
 			defines += "#define ATMO_SCATTERING\n";
-			head = head.replace("use_half_res_pass, ", "use_half_res_pass, use_quarter_res_pass, ");
+			head = head.replace("render_mode use_half_res_pass", "render_mode use_half_res_pass, use_quarter_res_pass");
 		}
 		head = head.replace("shader_type sky;\n", "shader_type sky;\n" + defines);
 		shader->set_code(head + String(WeatherClouds::GLSL) + String(WeatherAtmosphere::GLSL) + String(SKY_BODY) + String(SHAFTS_GLSL) + String(SKY_BODY_B));
@@ -2540,8 +2625,10 @@ void WeatherSkyMaterial::_update_atmosphere_textures() {
 		atmo_sky_irradiance_tex = ImageTexture::create_from_image(WeatherAtmosphere::bake_sky_irradiance(params, ms));
 	}
 	RS::get_singleton()->material_set_param(get_rid(), "atmo_transmittance", atmo_transmittance_tex->get_rid());
-	RS::get_singleton()->material_set_param(get_rid(), "atmo_multiscatter_lut", atmo_multiscatter_tex->get_rid());
-	RS::get_singleton()->material_set_param(get_rid(), "atmo_sky_irradiance_lut", atmo_sky_irradiance_tex->get_rid());
+	const bool aerosol = aerosol_tables_key.y > 0.0f && aerosol_multiscatter_tex.is_valid();
+	RS::get_singleton()->material_set_param(get_rid(), "atmo_multiscatter_lut", (aerosol ? aerosol_multiscatter_tex : atmo_multiscatter_tex)->get_rid());
+	RS::get_singleton()->material_set_param(get_rid(), "atmo_sky_irradiance_lut", (aerosol ? aerosol_sky_irradiance_tex : atmo_sky_irradiance_tex)->get_rid());
+	RS::get_singleton()->material_set_param(get_rid(), "atmo_aerosol_in_tables", aerosol);
 	if (star_data_tex.is_null()) {
 		_bake_stars();
 	}
@@ -2677,6 +2764,77 @@ void WeatherSkyMaterial::set_aerosol(float p_extinction, float p_albedo, float p
 	const float e = MAX(p_extinction, 0.0f);
 	RS::get_singleton()->material_set_param(get_rid(), "atmo_aerosol", Vector4(e * CLAMP(p_albedo, 0.0f, 1.0f), e, MAX(p_height, 10.0f), MAX(p_from, 0.0f)));
 	RS::get_singleton()->material_set_param(get_rid(), "atmo_aerosol_smoke", CLAMP(p_smoke_share, 0.0f, 1.0f));
+	// Its higher orders: the haze's grey share in the tables (the smoke's share stays the shader's colour term).
+	const float grey = e * (1.0f - CLAMP(p_smoke_share, 0.0f, 1.0f));
+	_request_aerosol_tables(grey * CLAMP(p_albedo, 0.0f, 1.0f), grey, MAX(p_height, 10.0f));
+}
+
+void WeatherSkyMaterial::_bake_aerosol_tables(void *p_bake) {
+	AerosolBake *b = static_cast<AerosolBake *>(p_bake);
+	b->multiscatter = WeatherAtmosphere::bake_multiscatter(b->params);
+	b->sky_irradiance = WeatherAtmosphere::bake_sky_irradiance(b->params, b->multiscatter);
+}
+
+void WeatherSkyMaterial::_request_aerosol_tables(float p_scattering, float p_extinction, float p_height) {
+	if (atmosphere_model != ATMOSPHERE_SCATTERING) {
+		return;
+	}
+	aerosol_tables_want = Vector3(p_scattering, p_extinction, p_height);
+	RenderingServer *rs = RS::get_singleton();
+	if (p_extinction <= 0.0f) {
+		// The clean air: the shared tables, at once.
+		if (aerosol_tables_key != Vector3() && atmo_multiscatter_tex.is_valid()) {
+			aerosol_tables_key = Vector3();
+			rs->material_set_param(get_rid(), "atmo_multiscatter_lut", atmo_multiscatter_tex->get_rid());
+			rs->material_set_param(get_rid(), "atmo_sky_irradiance_lut", atmo_sky_irradiance_tex->get_rid());
+			rs->material_set_param(get_rid(), "atmo_aerosol_in_tables", false);
+		}
+		return;
+	}
+	const Vector3 &k = aerosol_tables_key;
+	const bool close = k.y > 0.0f && Math::abs(p_extinction - k.y) <= 0.1f * k.y && Math::abs(p_height - k.z) <= 0.1f * k.z && Math::abs(p_scattering / p_extinction - k.x / k.y) <= 0.01f;
+	if (close || aerosol_task != WorkerThreadPool::INVALID_TASK_ID) {
+		return; // Close enough, or a bake is running (the poll starts the next one if still wanted).
+	}
+	aerosol_bake = memnew(AerosolBake);
+	aerosol_bake->params.aerosol_scattering = p_scattering;
+	aerosol_bake->params.aerosol_extinction = p_extinction;
+	aerosol_bake->params.aerosol_scale_height = p_height;
+	aerosol_task = WorkerThreadPool::get_singleton()->add_native_task(&WeatherSkyMaterial::_bake_aerosol_tables, aerosol_bake, false, "WeatherSkyMaterial aerosol tables");
+	const Callable poll = callable_mp(this, &WeatherSkyMaterial::_poll_aerosol_bake);
+	if (!rs->is_connected(SNAME("frame_pre_draw"), poll)) {
+		rs->connect(SNAME("frame_pre_draw"), poll);
+	}
+}
+
+void WeatherSkyMaterial::_poll_aerosol_bake() {
+	if (aerosol_task == WorkerThreadPool::INVALID_TASK_ID || !WorkerThreadPool::get_singleton()->is_task_completed(aerosol_task)) {
+		return;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(aerosol_task);
+	aerosol_task = WorkerThreadPool::INVALID_TASK_ID;
+	RenderingServer *rs = RS::get_singleton();
+	rs->disconnect(SNAME("frame_pre_draw"), callable_mp(this, &WeatherSkyMaterial::_poll_aerosol_bake));
+	const WeatherAtmosphere::Params &p = aerosol_bake->params;
+	aerosol_tables_key = Vector3(p.aerosol_scattering, p.aerosol_extinction, p.aerosol_scale_height);
+	if (aerosol_multiscatter_tex.is_valid()) {
+		aerosol_multiscatter_tex->update(aerosol_bake->multiscatter);
+		aerosol_sky_irradiance_tex->update(aerosol_bake->sky_irradiance);
+	} else {
+		aerosol_multiscatter_tex = ImageTexture::create_from_image(aerosol_bake->multiscatter);
+		aerosol_sky_irradiance_tex = ImageTexture::create_from_image(aerosol_bake->sky_irradiance);
+	}
+	memdelete(aerosol_bake);
+	aerosol_bake = nullptr;
+	if (aerosol_tables_want.y > 0.0f) {
+		rs->material_set_param(get_rid(), "atmo_multiscatter_lut", aerosol_multiscatter_tex->get_rid());
+		rs->material_set_param(get_rid(), "atmo_sky_irradiance_lut", aerosol_sky_irradiance_tex->get_rid());
+		rs->material_set_param(get_rid(), "atmo_aerosol_in_tables", true);
+	} else {
+		aerosol_tables_key = Vector3();
+	}
+	// The haze moved on while it baked: the next one.
+	_request_aerosol_tables(aerosol_tables_want.x, aerosol_tables_want.y, aerosol_tables_want.z);
 }
 
 void WeatherSkyMaterial::set_sun_smoke(const Vector3 &p_transmittance) {
@@ -2706,6 +2864,17 @@ void WeatherSkyMaterial::set_cloud_light_grid(const Ref<Texture3D> &p_grid, cons
 	}
 	rs->material_set_param(m, "cloud_light_grid_box", Vector4(p_corner.x, p_corner.y, MAX(p_size, 1.0f), grid.is_valid() ? 1.0f : 0.0f));
 	rs->material_set_param(m, "cloud_light_grid_y", Vector2(p_y0, MAX(p_y1, p_y0 + 1.0f)));
+}
+
+void WeatherSkyMaterial::set_cloud_light_grid_prev(const Ref<Texture3D> &p_grid, const Vector2 &p_corner, float p_size, float p_weight) {
+	RenderingServer *rs = RS::get_singleton();
+	const RID m = get_rid();
+	const RID grid = p_grid.is_valid() && p_weight > 0.0f ? p_grid->get_rid() : RID();
+	if (grid != cloud_light_grid_prev) {
+		rs->material_set_param(m, "cloud_light_grid_prev", grid.is_valid() ? Variant(grid) : Variant());
+		cloud_light_grid_prev = grid;
+	}
+	rs->material_set_param(m, "cloud_light_grid_prev_box", Vector4(p_corner.x, p_corner.y, MAX(p_size, 1.0f), grid.is_valid() ? CLAMP(p_weight, 0.0f, 1.0f) : 0.0f));
 }
 
 void WeatherSkyMaterial::set_cloud_wave_field(const Ref<Texture2D> &p_field, const Vector2 &p_corner, float p_size, int p_texels) {
@@ -2792,6 +2961,20 @@ void WeatherSkyMaterial::cleanup() {
 	star_data_tex.unref();
 	star_cells_tex.unref();
 	WeatherClouds::free_textures();
+}
+
+WeatherSkyMaterial::~WeatherSkyMaterial() {
+	if (aerosol_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(aerosol_task);
+		RenderingServer *rs = RS::get_singleton();
+		const Callable poll = callable_mp(this, &WeatherSkyMaterial::_poll_aerosol_bake);
+		if (rs->is_connected(SNAME("frame_pre_draw"), poll)) {
+			rs->disconnect(SNAME("frame_pre_draw"), poll);
+		}
+	}
+	if (aerosol_bake) {
+		memdelete(aerosol_bake);
+	}
 }
 
 WeatherSkyMaterial::WeatherSkyMaterial() {

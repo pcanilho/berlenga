@@ -228,6 +228,7 @@ public:
 	int get_debris_pending() const { return int(debris_jobs.size()); } // breaks whose pieces are still being built
 	int get_debris_print_count() const { return debris_prints; } // pits pressed into snow by falling pieces
 	static float impact_pit_depth(float p_diameter, float p_speed, float p_snow_density); // m
+	static float impact_pit_width(float p_diameter, float p_speed, float p_snow_density);
 	float get_icicle_root_radius(int p_index) const;
 	Vector2i get_icicle_sheet(int p_index) const;
 	float get_icicle_end_radius(int p_index) const; // m across its broken end's half (0: a whole tip) // the first and last icicle fused with it into one curtain // m, what still holds it (the wall's less what a thaw took)

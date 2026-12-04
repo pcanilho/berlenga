@@ -149,6 +149,11 @@
 				The last flood's high-water mark over [param world_position] ([method WorldWater.high_water_at]). A lake whose outlets set its level ([member level_from_flows]): x the level (m, world) at which the outlets pass the median annual flood ([member flood_peak_ratio] times the base inflow), or a higher storm level from the last year; y the days since its peak; z and w zero (still water); (-INF, -1, 0, 0) outside its domain. The sea and lakes at a fixed level with [member shore_waves]: the strandline, the still level plus the 2% run-up ([method wave_runup]) of the year's storm waves ([member storm_wave_ratio], [member storm_day]) or of higher waves seen in the last year, on the ground's slope there; z and w point up the beach.
 			</description>
 		</method>
+		<method name="get_impact_spray_rate" qualifiers="const">
+			<return type="float" />
+			<description>
+			</description>
+		</method>
 		<method name="get_live_flow_texture" qualifiers="const">
 			<return type="Texture2D" />
 			<description>
@@ -170,6 +175,33 @@
 			<return type="Vector2" />
 			<description>
 				The body's suspended load (kg/m³: x mineral, y ash), well mixed.
+			</description>
+		</method>
+		<method name="get_tide_amplitude" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="constituent" type="int" />
+			<description>
+				Amplitude H of a constituent ([enum TideConstituent]), m.
+			</description>
+		</method>
+		<method name="get_tide_at_julian_day" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="jd_ut" type="float" />
+			<description>
+				The predicted tide at a Julian day (UT), m above the mean level: [code]h = sum f H cos(V + u - g)[/code] over the five constituents, with equilibrium arguments V from the Moon's and Sun's mean longitudes (Meeus 1998) and nodal factors f, u from the 18.6-year lunar node (Pugh 1987, table 4.3). Works whether or not [member tide_enabled] is on.
+			</description>
+		</method>
+		<method name="get_tide_height" qualifiers="const">
+			<return type="float" />
+			<description>
+				The tide the sea is drawn at now, m above [member water_level]; 0 with [member tide_enabled] off or without a [SkyClock]. Also published as the shader global [code]sea_tide[/code], so materials that follow the live sea level ([TerrainMaterial3D]'s soaked beach sand) rise and fall with it.
+			</description>
+		</method>
+		<method name="get_tide_phase" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="constituent" type="int" />
+			<description>
+				Phase lag g of a constituent ([enum TideConstituent]), degrees, referred to Greenwich (UT).
 			</description>
 		</method>
 		<method name="get_water_volume" qualifiers="const">
@@ -331,6 +363,22 @@
 				Sets the body's suspended load (kg/m³: x mineral, y ash), for a lake that starts turbid.
 			</description>
 		</method>
+		<method name="set_tide_amplitude">
+			<return type="void" />
+			<param index="0" name="constituent" type="int" />
+			<param index="1" name="metres" type="float" />
+			<description>
+				Sets the amplitude H of a constituent ([enum TideConstituent]), m, from a tide gauge's harmonic constants.
+			</description>
+		</method>
+		<method name="set_tide_phase">
+			<return type="void" />
+			<param index="0" name="constituent" type="int" />
+			<param index="1" name="degrees" type="float" />
+			<description>
+				Sets the Greenwich phase lag g of a constituent ([enum TideConstituent]), degrees, from a tide gauge's harmonic constants (NOAA CO-OPS publishes them as "Phase GMT").
+			</description>
+		</method>
 		<method name="submit_impulse">
 			<return type="void" />
 			<param index="0" name="world_pos" type="Vector3" />
@@ -338,6 +386,16 @@
 			<param index="2" name="strength" type="float" />
 			<description>
 				A one-shot local disturbance (a splash) at [param world_pos]'s XZ -- consumed by the next simulation step, then cleared automatically. Call it once per event (e.g. on impact), not every tick.
+			</description>
+		</method>
+		<method name="submit_sphere">
+			<return type="void" />
+			<param index="0" name="owner" type="int" />
+			<param index="1" name="world_pos" type="Vector3" />
+			<param index="2" name="radius" type="float" />
+			<param index="3" name="strength" type="float" default="1.0" />
+			<description>
+				A persistent body proxy that pushes the ripple layer's surface down near [param world_pos]'s XZ, proportional to [param radius] and [param strength]. Call once per physics tick while a body is in the water (e.g. from its own [code]_physics_process[/code]), keyed by any id stable for that body's lifetime -- [code]get_instance_id()[/code] works well. Call [method clear_sphere] with the same id when the body leaves.
 			</description>
 		</method>
 		<method name="submit_wave">
@@ -349,16 +407,6 @@
 			<param index="4" name="width" type="float" />
 			<description>
 				An impulse wave in metres and seconds ([method WorldWater.wave]): one crest and trough [param height] m high (crest to trough, at most 0.78 of the depth there, the breaking limit), as long as [param period] s at the long-wave speed sqrt(g h) of the depth at [param world_pos] (at least eight cells), its crest [param width] m wide with tapered ends, centred on [param world_pos] and setting off along [param direction] (XZ). Seeded in one step as height plus the matching velocity, so it travels one way, runs up the shore and reflects. Returns [code]false[/code] where there is no water or [param world_pos] is off the simulated grid.
-			</description>
-		</method>
-		<method name="submit_sphere">
-			<return type="void" />
-			<param index="0" name="owner" type="int" />
-			<param index="1" name="world_pos" type="Vector3" />
-			<param index="2" name="radius" type="float" />
-			<param index="3" name="strength" type="float" default="1.0" />
-			<description>
-				A persistent body proxy that pushes the ripple layer's surface down near [param world_pos]'s XZ, proportional to [param radius] and [param strength]. Call once per physics tick while a body is in the water (e.g. from its own [code]_physics_process[/code]), keyed by any id stable for that body's lifetime -- [code]get_instance_id()[/code] works well. Call [method clear_sphere] with the same id when the body leaves.
 			</description>
 		</method>
 		<method name="wave_runup" qualifiers="static">
@@ -381,6 +429,8 @@
 		</method>
 	</methods>
 	<members>
+		<member name="body_foam" type="float" setter="set_body_foam" getter="get_body_foam" default="1.0">
+		</member>
 		<member name="catchment_inflow" type="float" setter="set_catchment_inflow" getter="get_catchment_inflow" default="0.0">
 			With [member level_from_flows]: water reaching the lake besides the rivers flowing in (rain and springs of its catchment), m³/s.
 		</member>
@@ -482,6 +532,10 @@
 		<member name="grid_resolution" type="int" setter="set_grid_resolution" getter="get_grid_resolution" default="96">
 			Cell count per side of the local ripple layer's grid. Not required to be a power of two, unlike [member ocean_grid_resolution].
 		</member>
+		<member name="impact_spray" type="bool" setter="set_impact_spray" getter="get_impact_spray" default="true">
+		</member>
+		<member name="impact_spray_amount" type="int" setter="set_impact_spray_amount" getter="get_impact_spray_amount" default="8000">
+		</member>
 		<member name="level_from_flows" type="bool" setter="set_level_from_flows" getter="get_level_from_flows" default="false">
 			The level settles where the outlets ([method set_outflow]) pass what flows in (the rivers' inflows plus [member catchment_inflow]): the steady state, since a lake takes hours to days to settle. When it moves by more than a centimetre, [member water_level] changes and the rivers leaving and entering rebuild on the new level.
 		</member>
@@ -548,16 +602,16 @@
 			How far plunging breakers curl over: a sheet of water (the lip) is thrown off the crest along a ballistic path over the steep face and lands on the water ahead, then sinks into the bore (Thurey et al. 2007). The lip is separate geometry along the crest lines, so it does not need a fine mesh, and it throws spray (see [member shore_spray]). Whether a beach plunges is set by its slope and the swell's steepness (the surf similarity number, Battjes 1974): gentle beaches spill, moderate ones plunge, steep ones surge, so the curl comes and goes along a varied coast. [code]0[/code] leaves only spilling crests.
 		</member>
 		<member name="shore_wave_direction" type="Vector2" setter="set_shore_wave_direction" getter="get_shore_wave_direction" default="Vector2(0, 0)">
-			The direction (X, Z) the shore waves travel in from the open sea before the seabed turns them. [code]Vector2(0, 0)[/code] uses [member wind_direction]; with [member open_sea_beyond] on, it also brings the swell in from every side of the simulated square, so each coast gets surf from the sea in front of it (the lee coasts a lower swell).
+			The direction (X, Z) the shore waves travel in from the open sea before the seabed turns them. [code]Vector2(0, 0)[/code] uses [member swell_direction] on open sea, [member wind_direction] on enclosed water; with [member open_sea_beyond] on, it also brings the swell in from every side of the simulated square, so each coast gets surf from the sea in front of it (the lee coasts a lower swell).
 		</member>
 		<member name="shore_wave_groups" type="float" setter="set_shore_wave_groups" getter="get_shore_wave_groups" default="1.0">
-			How much the shore waves' heights vary from wave to wave. At [code]1[/code] each wave has its own height, as in a real sea: the heights follow a Rayleigh distribution (Longuet-Higgins 1952) with [member shore_wave_height] as their rms, in sets of about five bigger waves every twelve or so, so big sets break on the outer bars while small waves run in further before they break (random-wave breaking, Battjes and Janssen 1978, Thornton and Guza 1983). Bigger waves also spill more and smaller ones plunge more. [code]0[/code] makes every wave the same height, so all crests break at the same place.
+			How much the shore waves' heights vary from wave to wave. At [code]1[/code] each wave has its own height, as in a real sea: the heights follow a Rayleigh distribution (Longuet-Higgins 1952) with the swell's rms height ([member swell_height] / sqrt(2)) as their rms, in sets of about five bigger waves every twelve or so, so big sets break on the outer bars while small waves run in further before they break (random-wave breaking, Battjes and Janssen 1978, Thornton and Guza 1983). Bigger waves also spill more and smaller ones plunge more. [code]0[/code] makes every wave the same height, so all crests break at the same place.
 		</member>
-		<member name="shore_wave_height" type="float" setter="set_shore_wave_height" getter="get_shore_wave_height" default="0.8">
-			Height (m, crest to trough) of the shore waves in deep water, before they grow in the shallows: the rms of the individual waves' heights when [member shore_wave_groups] is on (the significant height is about 1.4 times it). The second, longer train is 0.6 of it.
+		<member name="shore_wave_height" type="float" setter="set_shore_wave_height" getter="get_shore_wave_height" deprecated="Use [member swell_height] (significant height; this is its rms, swell_height / sqrt(2)).">
+			Alias of [member swell_height] as the shore trains' rms height ([code]swell_height / sqrt(2)[/code]). Not saved.
 		</member>
-		<member name="shore_wave_period" type="float" setter="set_shore_wave_period" getter="get_shore_wave_period" default="8.0">
-			Period (s) of the shore waves: longer swell runs faster, is turned more by the seabed, and breaks further out. The second train is 1.13 times longer, so the two beat into sets.
+		<member name="shore_wave_period" type="float" setter="set_shore_wave_period" getter="get_shore_wave_period" deprecated="Use [member swell_period].">
+			Alias of [member swell_period]. Not saved.
 		</member>
 		<member name="shore_waves" type="bool" setter="set_shore_waves" getter="get_shore_waves" default="true">
 			Swell rolling in onto the shore over the measured seabed ([member seabed_from_floor] or a [member surface_mesh]). Two wave trains whose crests follow a phase field solved over the depth (ray theory), so they slow, turn to follow the depth contours and bunch up in the shallows. They grow as the water shoals (energy flux), break where their height reaches 0.78 of the depth, and run in as white bores up to the waterline. The swash runs them up the sand, as far as the run-up of Stockdon et al. (2006) for the beach slope and the swell. On beaches that plunge the crests curl over first (see [member shore_wave_curl]). Heights vary slowly along the crests, so the waves come in sets. They fade out where the water is deeper than a quarter wavelength, which the FFT ocean carries. Included in [method sample_height]. On enclosed water (a [member surface_mesh]) there is no swell from outside: the height is at most the water's own wind sea (from [member wind_speed] and its fetch), so a still pond has none.
@@ -569,7 +623,7 @@
 			The day of the year (0 = 1 January) of the year's storm behind the strandline of the sea or a fixed-level lake: mid-January by default.
 		</member>
 		<member name="storm_wave_ratio" type="float" setter="set_storm_wave_ratio" getter="get_storm_wave_ratio" default="4.0">
-			The year's storm waves as a multiple of the waves the shore gets now ([member shore_wave_height], capped by the wind sea), for the strandline: about 4 on exposed ocean coasts. Their period grows as the square root of the height.
+			The year's storm waves as a multiple of the waves the shore gets now (the surf from [member swell_height] and the wind sea), for the strandline: about 4 on exposed ocean coasts. Their period grows as the square root of the height.
 		</member>
 		<member name="surface_mesh" type="Mesh" setter="set_surface_mesh" getter="get_surface_mesh">
 			Optional water outline: any flat [Mesh] (node-local) whose up-facing triangles' X/Z footprint is the water -- e.g. a disc baked from a [CSGCylinder3D], or a shape modeled elsewhere. Its own vertices are not displaced directly; the footprint is resampled into an even grid clipped to the outline, so a coarse or fan-triangulated mesh still gets vertices to animate everywhere.
@@ -584,8 +638,50 @@
 		<member name="swell" type="float" setter="set_swell" getter="get_swell" default="0.0">
 			With [constant WAVE_SPREADING_DONELAN_BANNER] or [constant WAVE_SPREADING_HASSELMANN], how much of the sea is swell from a distant storm, 0 to 1: Horvath's term, a [code]cos^2s(theta / 2)[/code] factor with [code]s = 16 tanh(wp / w) swell^2[/code], narrows the long waves to nearly parallel crests. 0 is a pure wind sea.
 		</member>
+		<member name="swell_direction" type="Vector2" setter="set_swell_direction" getter="get_swell_direction" default="Vector2(0.8, 0.6)">
+			The direction (X, Z) the swell travels in. The surf comes in with it unless [member shore_wave_direction] is set.
+		</member>
+		<member name="swell_height" type="float" setter="set_swell_height" getter="get_swell_height" default="1.2">
+			The swell from afar on open sea, its significant height H_s (m): one description for the open sea's waves (the FFT ocean's long-wave band) and for the surf, whose trains carry its rms height H_s / sqrt(2) (Rayleigh, Longuet-Higgins 1952) and grow and break over the seabed. The local wind sea ([member wind_speed], which follows the weather) adds to the surf by variance, held to a fully developed sea (Pierson and Moskowitz 1964). 0: wind sea only. Enclosed water ([member surface_mesh]) has no swell.
+		</member>
+		<member name="swell_period" type="float" setter="set_swell_period" getter="get_swell_period" default="11.0">
+			The swell's peak period T_p (s): longer swell runs faster, is turned more by the seabed and breaks further out. The surf's period is weighted by energy with the wind sea's peak period (JONSWAP); the second shore train is 1.13 times longer, so the two beat into sets.
+		</member>
 		<member name="terrain_source" type="NodePath" setter="set_terrain_source" getter="get_terrain_source" default="NodePath(&quot;&quot;)">
 			A terrain, such as a [TerrainGenerator3D] (which sets it on the sea it builds). Where a [member seabed_from_floor] ray finds nothing (no collision loaded there, a hill higher than [member seabed_probe_height], or one of the terrain's holes such as a cave mouth), the terrain's own height ([code]get_height[/code]) stands for the bed, so a world's sea sees its whole coast and never shows through an open hole above the waterline; a static floor under a hole (a sea cave's) counts as usual. The seabed is measured again when the terrain's [code]holes_changed[/code] signal names a rectangle over the simulated square.
+		</member>
+		<member name="tide_enabled" type="bool" setter="set_tide_enabled" getter="get_tide_enabled" default="false">
+			Raises and lowers the sea with the tide predicted for the active [WeatherMap3D]'s [SkyClock] time. The surface, the depths, the wet cells and the shore wave maps follow in 2 cm steps without a rebuild; the seabed and walls stay put. Without a clock the sea stays at [member water_level].
+		</member>
+		<member name="tide_k1_amplitude" type="float" setter="set_tide_amplitude" getter="get_tide_amplitude" default="0.143">
+			K1 amplitude, m: lunisolar diurnal (23.93 h). The default is NOAA's for Boston (station 8443970).
+		</member>
+		<member name="tide_k1_phase" type="float" setter="set_tide_phase" getter="get_tide_phase" default="205.6">
+			K1 Greenwich phase lag, degrees. The default is NOAA's for Boston (station 8443970).
+		</member>
+		<member name="tide_m2_amplitude" type="float" setter="set_tide_amplitude" getter="get_tide_amplitude" default="1.371">
+			M2 amplitude, m: principal lunar semidiurnal (12.42 h). The default is NOAA's for Boston (station 8443970).
+		</member>
+		<member name="tide_m2_phase" type="float" setter="set_tide_phase" getter="get_tide_phase" default="109.2">
+			M2 Greenwich phase lag, degrees. The default is NOAA's for Boston (station 8443970).
+		</member>
+		<member name="tide_n2_amplitude" type="float" setter="set_tide_amplitude" getter="get_tide_amplitude" default="0.305">
+			N2 amplitude, m: larger lunar elliptic semidiurnal (12.66 h); the Moon's perigee. The default is NOAA's for Boston (station 8443970).
+		</member>
+		<member name="tide_n2_phase" type="float" setter="set_tide_phase" getter="get_tide_phase" default="76.7">
+			N2 Greenwich phase lag, degrees. The default is NOAA's for Boston (station 8443970).
+		</member>
+		<member name="tide_o1_amplitude" type="float" setter="set_tide_amplitude" getter="get_tide_amplitude" default="0.116">
+			O1 amplitude, m: principal lunar diurnal (25.82 h). The default is NOAA's for Boston (station 8443970).
+		</member>
+		<member name="tide_o1_phase" type="float" setter="set_tide_phase" getter="get_tide_phase" default="187.1">
+			O1 Greenwich phase lag, degrees. The default is NOAA's for Boston (station 8443970).
+		</member>
+		<member name="tide_s2_amplitude" type="float" setter="set_tide_amplitude" getter="get_tide_amplitude" default="0.208">
+			S2 amplitude, m: principal solar semidiurnal (12.00 h); with M2 it makes the spring-neap cycle. The default is NOAA's for Boston (station 8443970).
+		</member>
+		<member name="tide_s2_phase" type="float" setter="set_tide_phase" getter="get_tide_phase" default="146.2">
+			S2 Greenwich phase lag, degrees. The default is NOAA's for Boston (station 8443970).
 		</member>
 		<member name="underwater_enabled" type="bool" setter="set_underwater_enabled" getter="get_underwater_enabled" default="true">
 			The view from under the water, in raster: while the camera is under the surface (or within reach of the waves), a full screen pass fogs what lies under the water by the distance the light travels in it, with the medium of the path traced water ([code]pathtraced_absorption[/code], [code]pathtraced_scattering[/code] and [code]pathtraced_scattering_anisotropy[/code] on [member water_material]), lit by the first visible [DirectionalLight3D] refracted into the water and by the environment's sky. The image splits where the surface crosses the lens, and the surface seen from below shows the world above through Snell's window, refracted, and a mirror of the water past the critical angle (total internal reflection). Surfaces under the water lose the light the water above them absorbed. Off, or with the camera away from the water, nothing extra is drawn. The path tracer needs no setting: it starts the camera's rays in the water by itself (with [code]rendering/pathtracing/refraction[/code] on). Transparent objects under the water are not fogged in raster.
@@ -610,6 +706,10 @@
 		<member name="wave_cascades" type="int" setter="set_wave_cascades" getter="get_wave_cascades" default="1">
 			Number of FFT tiles summed into the ocean. 1 is the single tile of [member ocean_domain_size], which holds no wave longer than the tile, so a strong wind on open water stays short and low. Each extra cascade is a tile [member wave_cascade_ratio] times larger, carrying the band of longer waves (swell), and every tile keeps only waves shorter than a quarter of its size, so none of them shows its repeat. Each extra cascade costs one more FFT ocean on the GPU.
 		</member>
+		<member name="wave_reflection" type="float" setter="set_wave_reflection" getter="get_wave_reflection" default="0.8">
+		</member>
+		<member name="wave_shelter" type="bool" setter="set_wave_shelter" getter="get_wave_shelter" default="true">
+		</member>
 		<member name="wave_spreading" type="int" setter="set_wave_spreading" getter="get_wave_spreading" enum="PhysXWaterSurface3D.WaveSpreading" default="1">
 			How the ocean's wave energy spreads around the wind direction, from Horvath (2015, "Empirical directional wave spectra for computer graphics"). [constant WAVE_SPREADING_DONELAN_BANNER] (default, Horvath's recommendation) is the measured [code]sech^2[/code] spreading: narrowest at the spectrum's peak, so the dominant waves run with the wind, and wider for shorter and longer waves, so short waves cross. [constant WAVE_SPREADING_HASSELMANN] is Hasselmann et al. (1980)'s [code]cos^2s(theta / 2)[/code] form, wider again for short waves. [constant WAVE_SPREADING_COS2] is the earlier [code]cos^2[/code] spreading with a weak back lobe. [member swell] narrows the first two. Changing it regenerates the spectrum in place.
 		</member>
@@ -633,6 +733,21 @@
 		</member>
 	</members>
 	<constants>
+		<constant name="TIDE_M2" value="0" enum="TideConstituent">
+			M2, the principal lunar semidiurnal (12.42 h).
+		</constant>
+		<constant name="TIDE_S2" value="1" enum="TideConstituent">
+			S2, the principal solar semidiurnal (12.00 h); with M2 it makes the spring-neap cycle.
+		</constant>
+		<constant name="TIDE_N2" value="2" enum="TideConstituent">
+			N2, the larger lunar elliptic semidiurnal (12.66 h); the Moon's perigee.
+		</constant>
+		<constant name="TIDE_K1" value="3" enum="TideConstituent">
+			K1, the lunisolar diurnal (23.93 h).
+		</constant>
+		<constant name="TIDE_O1" value="4" enum="TideConstituent">
+			O1, the principal lunar diurnal (25.82 h).
+		</constant>
 		<constant name="NORMAL_MODE_PER_PIXEL" value="0" enum="NormalMode">
 			Normals and foam per pixel from the ocean FFT's exact derivatives.
 		</constant>

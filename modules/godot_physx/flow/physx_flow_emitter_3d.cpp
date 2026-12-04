@@ -162,14 +162,33 @@ PhysXFlow3D *PhysXFlowEmitter3D::get_flow() const {
 	if (!flow_path.is_empty()) {
 		return Object::cast_to<PhysXFlow3D>(get_node_or_null(flow_path));
 	}
-	const Vector<Node *> flows = get_tree()->get_nodes_in_group(PhysXFlow3D::GROUP);
-	return flows.size() == 1 ? Object::cast_to<PhysXFlow3D>(flows[0]) : nullptr;
+	return find_public_flow(get_tree());
+}
+
+PhysXFlow3D *PhysXFlowEmitter3D::find_public_flow(SceneTree *p_tree) {
+	// The scene's own grid, when it has exactly one. Grids a system builds for itself (rockfall dust, mist, pollen,
+	// fire: internal children) take only their own emitters: counted, the rockfall dust's grid was the scene's only one
+	// at load and took every waterfall's mist from across the map.
+	PhysXFlow3D *found = nullptr;
+	for (Node *n : p_tree->get_nodes_in_group(PhysXFlow3D::GROUP)) {
+		if (n->is_internal()) {
+			continue;
+		}
+		if (found != nullptr) {
+			return nullptr; // more than one: the emitter must name its own
+		}
+		found = Object::cast_to<PhysXFlow3D>(n);
+	}
+	return found;
 }
 
 PackedStringArray PhysXFlowEmitter3D::get_configuration_warnings() const {
 	PackedStringArray warnings = Node3D::get_configuration_warnings();
 	if (is_inside_tree() && get_flow() == nullptr) {
-		const int flows = get_tree()->get_nodes_in_group(PhysXFlow3D::GROUP).size();
+		int flows = 0;
+		for (Node *n : get_tree()->get_nodes_in_group(PhysXFlow3D::GROUP)) {
+			flows += n->is_internal() ? 0 : 1;
+		}
 		if (!flow_path.is_empty()) {
 			warnings.push_back(RTR("\"Flow\" doesn't point at a PhysXFlow3D: this emitter feeds nothing."));
 		} else if (flows == 0) {
@@ -217,6 +236,8 @@ void PhysXFlowEmitter3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_divergence"), &PhysXFlowEmitter3D::get_divergence);
 	ClassDB::bind_method(D_METHOD("set_couple_rate", "rate"), &PhysXFlowEmitter3D::set_couple_rate);
 	ClassDB::bind_method(D_METHOD("get_couple_rate"), &PhysXFlowEmitter3D::get_couple_rate);
+	ClassDB::bind_method(D_METHOD("set_reserve_blocks", "reserve"), &PhysXFlowEmitter3D::set_reserve_blocks);
+	ClassDB::bind_method(D_METHOD("is_reserve_blocks"), &PhysXFlowEmitter3D::is_reserve_blocks);
 	ClassDB::bind_method(D_METHOD("set_collision", "collision"), &PhysXFlowEmitter3D::set_collision);
 	ClassDB::bind_method(D_METHOD("is_collision"), &PhysXFlowEmitter3D::is_collision);
 	ClassDB::bind_method(D_METHOD("get_motion_velocity"), &PhysXFlowEmitter3D::get_motion_velocity);
@@ -239,6 +260,7 @@ void PhysXFlowEmitter3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "smoke", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"), "set_smoke", "get_smoke");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "divergence", PROPERTY_HINT_RANGE, "-10,10,0.01"), "set_divergence", "get_divergence");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "couple_rate", PROPERTY_HINT_RANGE, "0,20,0.01,or_greater"), "set_couple_rate", "get_couple_rate");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reserve_blocks"), "set_reserve_blocks", "is_reserve_blocks");
 
 	BIND_ENUM_CONSTANT(SHAPE_SPHERE);
 	BIND_ENUM_CONSTANT(SHAPE_BOX);
