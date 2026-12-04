@@ -126,6 +126,12 @@ cluster-based acceleration structures.
   - Lavapipe, 3000 copies behind the camera, 160x90: full capture 8046 ms and 3709 MB, far-rest 49.5 ms and 53 MB,
     cages 172 ms and 226 MB. The coarser cage shows at an extreme bend (2148 px of a 640x360 frame differ from full
     capture, on silhouettes); plant sway is far smaller. A 4090 rerun decides the default.
+- Next, cage resolution from the plant's bend (Vegetation, 3cf98f69: `PlantGenerator.get_bend_bounds()` and
+  `GrassField3D.get_bend_bounds()`, angle, largest vertex move and reach per wind speed). A cage is piecewise linear, so
+  a stem bent through angle a over reach r, cut into n cells along it, strays from the true arc by about r a / (8 n^2)
+  (the sagitta of each cell's chord). For a tolerance e, n = sqrt(r a / (8 e)): a 13 m bamboo culm at 7 m/s (move
+  1.54 m, a about 0.24) needs 6 cells for 1 cm, the 20 m/s bend (4.65 m) about 11. Today's fixed minimum of 6 cells
+  per axis holds the 7 m/s case; the builder will take n along the plant's height from these bounds.
 
 ## Step 3 design (4 Dec)
 

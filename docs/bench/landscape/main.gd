@@ -4422,10 +4422,19 @@ func _run_weather() -> void:
 		_log("smoke: optical depth %.2f over the camera, %.3f g/m2, haze %s" % [float(weather.call("get_smoke_optical_depth_at", cpos)), float(weather.call("get_smoke_at", cpos)), str(weather.get("smoke_haze"))])
 		_log("smoke: aerosol haze %s /m at the camera after the smoke" % str(weather.get_precipitation_extinction_at(cpos)))
 		hours = 0.0
+	var t_split := [0, 0, 0] # ms in weather, snow and runoff (issue 431: which system the spin-up waits on)
 	for k in int(hours):
+		var t0 := Time.get_ticks_msec()
 		weather.advance(3600.0)
+		var t1 := Time.get_ticks_msec()
 		snow.advance(3600.0)
+		var t2 := Time.get_ticks_msec()
 		runoff.advance(3600.0)
+		t_split[0] += t1 - t0
+		t_split[1] += t2 - t1
+		t_split[2] += Time.get_ticks_msec() - t2
+	if hours > 0.0:
+		_log("weather spin-up split: WeatherMap3D %d ms, SnowCover3D %d ms, runoff %d ms" % t_split)
 	if args.get("weather", "storm") == "afterrain":
 		# The rain stops and the sky breaks up; an hour of sun and wind dries the tops, puddles and wet banks stay.
 		weather.rain_rate = 0.0
