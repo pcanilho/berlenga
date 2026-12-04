@@ -1828,3 +1828,12 @@ found 0 before any cell had been asked for and was taken with the cliff kit's re
 at the last streaming pass, and is 1 until the first pass. The snowy ridge side-valley still waits 291 frames for
 them in the cloud. The far tier's placement jobs are now also waited for when the generator announces a change
 (touch-ups): they read its heights and rivers on workers, as the cell jobs that were already stopped do.
+
+## Placing a still's cells without frames (4 Dec)
+
+The snowy ridge hero spent 73 of its 84 cloud minutes waiting for the cells in view: 289 frames at about 15 s each
+on software Vulkan, because streaming starts only a few cell jobs a frame and takes finished ones in at the next.
+RockField3D.finish_streaming() runs the same streaming passes on the main thread without drawing, until no coarse
+cell is wanted and the ground detail, far tier and shape builds that follow are done: 45 s for that view. The frames
+after it went from 87 s to 15 s each (the detail jobs no longer run under them). Games keep the per-frame budget; a
+still or a loading screen calls it.
