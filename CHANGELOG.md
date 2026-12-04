@@ -6,6 +6,11 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-14e449ba (2026-12-04)
+
+### Added
+- Releases also ship double-precision (`precision=double`, Large World Coordinates) downloads: Windows and Linux editors, export templates and the GDExtension API, each named `-double`. Single precision stays the default.
+
 ## build-fc3e99e8 (2026-12-04)
 
 ### Fixed
