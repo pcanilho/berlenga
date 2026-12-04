@@ -329,6 +329,10 @@ private:
 		// Extra bank run at each point (m, empty: none): where the channel is cut below its bankfull top (a bump the
 		// never-rising bed went through) the banks lie back over this much more than the half width.
 		LocalVector<real_t> bank;
+		// How hard the course bends at each point (empty: straight), -1 to 1 with the sign of the turn (cross product of
+		// the course before and after): a bend's deepest water runs under its outer bank, a cut bank, while a point bar
+		// slopes in gently from the inner one.
+		LocalVector<real_t> bend;
 		real_t bank_max = 0.0;
 		real_t half_width = 5.0, depth = 1.0;
 		bool reach = false; // the river's course (else an oxbow)
@@ -350,6 +354,12 @@ private:
 	int chan_bx = 0, chan_bz = 0;
 	LocalVector<int32_t> channel_of_cell; // the channel cut through each cell, -1 none
 	float _apply_channels(real_t p_x, real_t p_z, float p_g) const;
+	// A river's working corridor (_channel_corridor): full within CHANNEL_CORRIDOR_IN half widths of a cut channel's
+	// centre (its bank plus two bankfull widths), none past CHANNEL_CORRIDOR_OUT.
+	static constexpr real_t CHANNEL_CORRIDOR_IN = 5.0;
+	static constexpr real_t CHANNEL_CORRIDOR_OUT = 6.0;
+	float _channel_corridor(real_t p_x, real_t p_z) const;
+	void _river_planform(const LocalVector<Vector2> &p_pts, const LocalVector<Vector2> &p_perp, const LocalVector<int> &p_pick, int p_r, const LocalVector<real_t> &p_width, const LocalVector<real_t> &p_s, LocalVector<real_t> &r_off) const;
 	void _bucket_channels();
 	void _cut_tails();
 	// The mean-flow water surface over each river cell cut by _cut_river_channels (NaN elsewhere): the rivers' points

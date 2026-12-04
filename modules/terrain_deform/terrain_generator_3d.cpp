@@ -3803,7 +3803,10 @@ float TerrainGenerator3D::_ground_own(real_t p_x, real_t p_z) const {
 			bury = float(Math::smoothstep(0.1, 0.6, double(td)));
 		}
 		const float residual = bury > 0.0f ? g - _tile_sample(TILE_INPUT, p_x, p_z) : 0.0f;
-		g += (td - residual * bury - _gully_cut(p_x, p_z)) * _water_fade(p_x, p_z) * keep;
+		// Not on a river's working belt (_channel_corridor): the river reworks its floor, so neither the tiles' gullies
+		// beside its course nor their load along it stand there.
+		const float belt = chan_buckets.is_empty() ? 0.0f : 1.0f - _channel_corridor(p_x, p_z);
+		g += (td - residual * bury - _gully_cut(p_x, p_z)) * _water_fade(p_x, p_z) * keep * belt;
 		if (has_sea) {
 			g = MAX(g, MIN(_ground_base(p_x, p_z), result_min + 0.15f));
 		}
@@ -3869,7 +3872,7 @@ void TerrainGenerator3D::_bucket_channels() {
 			for (const Vector2 &q : ch.points) {
 				box.expand_to(q);
 			}
-			box = box.grow(2.0f * ch.half_width + ch.bank_max + 1.0f);
+			box = box.grow(MAX(2.0f * ch.half_width + ch.bank_max, CHANNEL_CORRIDOR_OUT * ch.half_width) + 1.0f);
 			const int x0 = CLAMP(int(Math::floor((box.position.x - world0.x) / CHANNEL_BUCKET)), 0, chan_bx - 1);
 			const int x1 = CLAMP(int(Math::floor((box.get_end().x - world0.x) / CHANNEL_BUCKET)), 0, chan_bx - 1);
 			const int z0 = CLAMP(int(Math::floor((box.position.y - world0.y) / CHANNEL_BUCKET)), 0, chan_bz - 1);
@@ -3880,7 +3883,7 @@ void TerrainGenerator3D::_bucket_channels() {
 					const Rect2 cell(bx0, bz0, CHANNEL_BUCKET, CHANNEL_BUCKET);
 					bool near = false;
 					for (uint32_t k = 0; k < ch.points.size() && !near; k++) {
-						near = cell.grow(2.0f * ch.half_width + ch.bank_max + 1.0f).has_point(ch.points[k]);
+						near = cell.grow(MAX(2.0f * ch.half_width + ch.bank_max, CHANNEL_CORRIDOR_OUT * ch.half_width) + 1.0f).has_point(ch.points[k]);
 					}
 					if (near) {
 						chan_buckets[z * chan_bx + x].push_back(int(ci));
@@ -3889,6 +3892,39 @@ void TerrainGenerator3D::_bucket_channels() {
 			}
 		}
 	}
+}
+
+// The share of a river's working corridor at a point: 1 within two bankfull widths of a channel's bank (CHANNEL_CORRIDOR_IN
+// half widths from its centre), none past CHANNEL_CORRIDOR_OUT. The droplet tiles run after the rivers are cut and know
+// nothing of them: along the routed course they wore gullies beside the low line the cut follows and laid their load
+// down between, and those stood as a ridge of mounds a metre or two high beside the channel, parallel to it. A river
+// reworks the floor of its own belt (a meander belt is some 1.5 to 2 bankfull widths to each side: Leopold and Wolman
+// 1960; Williams 1986), so the tiles' relief does not stand there.
+float TerrainGenerator3D::_channel_corridor(real_t p_x, real_t p_z) const {
+	const int bx = int(Math::floor((p_x - result_rect.position.x) / CHANNEL_BUCKET));
+	const int bz = int(Math::floor((p_z - result_rect.position.y) / CHANNEL_BUCKET));
+	if (chan_buckets.is_empty() || bx < 0 || bz < 0 || bx >= chan_bx || bz >= chan_bz) {
+		return 0.0f;
+	}
+	const Vector2 pp(p_x, p_z);
+	float w = 0.0f;
+	for (int ci : chan_buckets[bz * chan_bx + bx]) {
+		const Channel &ch = channels[ci];
+		if (!ch.braid.is_empty() || ch.half_width <= 0.0f) {
+			continue;
+		}
+		const real_t out = CHANNEL_CORRIDOR_OUT * ch.half_width;
+		real_t best = 1e30f;
+		for (uint32_t k = 1; k < ch.points.size(); k++) {
+			const Vector2 a = ch.points[k - 1], ab = ch.points[k] - a;
+			const real_t t = CLAMP((pp - a).dot(ab) / MAX(ab.length_squared(), real_t(1e-6)), real_t(0.0), real_t(1.0));
+			best = MIN(best, pp.distance_to(a + ab * t));
+		}
+		if (best < out) {
+			w = MAX(w, 1.0f - float(Math::smoothstep(double(CHANNEL_CORRIDOR_IN * ch.half_width), double(out), double(best))));
+		}
+	}
+	return w;
 }
 
 // The meandered channels at full resolution: a parabolic bed within the half width, its banks easing back to the
@@ -3938,8 +3974,9 @@ float TerrainGenerator3D::_apply_channels(real_t p_x, real_t p_z, float p_g) con
 
 // One plain channel's cut at a point: a parabolic bed within the half width, the banks easing back to the ground.
 float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g) {
-	real_t best = 1e30f, bed = 0.0, dep = 0.0, bank = 0.0;
+	real_t best = 1e30f, bed = 0.0, dep = 0.0, bank = 0.0, bend = 0.0, side = 0.0;
 	const bool banks = p_ch.bank.size() == p_ch.points.size();
+	const bool bends = p_ch.bend.size() == p_ch.points.size();
 	for (uint32_t k = 1; k < p_ch.points.size(); k++) {
 		const Vector2 a = p_ch.points[k - 1], b = p_ch.points[k];
 		const Vector2 ab = b - a;
@@ -3958,21 +3995,34 @@ float TerrainGenerator3D::_channel_target(const Channel &p_ch, const Vector2 &p_
 			bed = Math::lerp(p_ch.bed[k - 1], p_ch.bed[k], tb);
 			dep = Math::lerp(p_ch.dep[k - 1], p_ch.dep[k], t);
 			bank = banks ? Math::lerp(p_ch.bank[k - 1], p_ch.bank[k], t) : real_t(0.0);
+			bend = bends ? Math::lerp(p_ch.bend[k - 1], p_ch.bend[k], t) : real_t(0.0);
+			const Vector2 ap = p_at - a;
+			side = ab.x * ap.y - ab.y * ap.x >= 0.0f ? real_t(1.0) : real_t(-1.0); // + on the side a positive bend turns to
 		}
 	}
 	const real_t hw = p_ch.half_width;
-	const real_t run = MAX(hw, bank);
-	if (best >= hw + run) {
+	// In a bend the thalweg lies toward the outer bank, up to half the half width over (pools at the bends' outer
+	// banks, bars on their inner ones: Leopold and Wolman 1960; Dietrich 1987), the outer bank steepening to a cut bank
+	// and the inner one easing out as a point bar.
+	const real_t shift = 0.5f * bend; // the thalweg's offset toward the inner (+) side is -shift
+	const bool inner = side * bend > 0.0f;
+	const real_t run = MAX(hw, bank) * (inner ? 1.0f + Math::abs(bend) : 1.0f - 0.5f * Math::abs(bend));
+	const real_t reach_out = MAX(hw, bank) * (1.0f + Math::abs(bend));
+	if (best >= hw + reach_out) {
 		return p_g;
 	}
 	const real_t top = bed + dep;
 	real_t target;
 	if (best <= hw) {
-		const real_t u = best / hw;
-		target = bed + dep * u * u;
-	} else {
+		const real_t u = side * best / hw; // -1 to 1 across, + on the inner side of a positive bend
+		const real_t u0 = -shift;
+		const real_t t = u >= u0 ? (u - u0) / (1.0f - u0) : (u0 - u) / (1.0f + u0);
+		target = bed + dep * t * t;
+	} else if (best < hw + run) {
 		const real_t t = (best - hw) / run;
 		target = Math::lerp(top, real_t(p_g), t * t * (3.0f - 2.0f * t));
+	} else {
+		return p_g;
 	}
 	return MIN(p_g, float(target));
 }
@@ -9494,6 +9544,114 @@ void TerrainGenerator3D::_cut_tails() {
 	}
 }
 
+// A cut reach's planform (_cut_river_channels): rivers off the meandered floors followed the routing grid, dead straight
+// for hundreds of metres. Natural channels wind at about 11 bankfull widths a wavelength (Leopold and Wolman 1960,
+// lambda = 10.9 W^1.01; Williams 1986) with a sinuosity set by the valley's gradient: Rosgen's (1994, Catena 22) stream
+// types, under 1.2 on steep step-pool reaches (A, 4-10 %), about 1.2 on riffle reaches (B, 2-4 %) and 1.4 and up on
+// gentle alluvial ones (C and E, under 2 %). The bend is drawn as a sine across the course, its amplitude from the
+// sinuosity (a sine y = A sin(2 pi x / lambda) is that much longer than its axis), its phase run on along the course
+// so it follows the width, and held back where the valley floor has no room (the ground at the bend rising over the
+// channel's bankfull depth) and at the reach's ends, which stay where its neighbours meet it. Points are the routing
+// grid's: a wavelength under four of them is not drawn.
+void TerrainGenerator3D::_river_planform(const LocalVector<Vector2> &p_pts, const LocalVector<Vector2> &p_perp, const LocalVector<int> &p_pick, int p_r, const LocalVector<real_t> &p_width, const LocalVector<real_t> &p_s, LocalVector<real_t> &r_off) const {
+	const int cm = int(p_pts.size());
+	if (cm < 6) {
+		return;
+	}
+	const real_t spacing = p_s[cm - 1] / real_t(cm - 1);
+	// The amplitude over the wavelength (a) for a sinuosity: P(a) = mean of sqrt(1 + a^2 cos^2) over a period.
+	auto sinuosity = [](real_t a) {
+		real_t sum = 0.0;
+		for (int i = 0; i < 64; i++) {
+			const real_t c = Math::cos((real_t(i) + 0.5f) * real_t(Math::TAU) / 64.0f);
+			sum += Math::sqrt(1.0f + a * a * c * c);
+		}
+		return sum / 64.0f;
+	};
+	auto amp_for = [&](real_t p) {
+		real_t lo = 0.0, hi = 4.0;
+		for (int i = 0; i < 24; i++) {
+			const real_t mid = 0.5f * (lo + hi);
+			(sinuosity(mid) < p ? lo : hi) = mid;
+		}
+		return 0.5f * (lo + hi); // A k, k = 2 pi / lambda
+	};
+	LocalVector<Vector2> base;
+	base.resize(cm);
+	for (int q = 0; q < cm; q++) {
+		base[q] = p_pts[q] + p_perp[q] * real_t(p_pick[q] - p_r);
+	}
+	LocalVector<real_t> amp;
+	amp.resize(cm);
+	uint32_t h = hash_murmur3_one_32(uint32_t(seed) * 0x9E3779B1u, hash_murmur3_one_32(uint32_t(Math::round(base[0].x)) * 73856093u ^ uint32_t(Math::round(base[0].y)) * 19349663u));
+	real_t phase = real_t(h & 0xFFFF) / 65536.0f * real_t(Math::TAU);
+	LocalVector<real_t> ph;
+	ph.resize(cm);
+	for (int q = 0; q < cm; q++) {
+		const real_t w = p_width[q];
+		const real_t lambda = 10.9f * Math::pow(MAX(w, real_t(0.1)), real_t(1.01));
+		if (q > 0) {
+			phase += real_t(Math::TAU) * (p_s[q] - p_s[q - 1]) / lambda;
+		}
+		ph[q] = phase;
+		if (lambda < 4.0f * spacing) {
+			amp[q] = 0.0;
+			continue;
+		}
+		// The valley's gradient over about a wavelength of the ground under the course.
+		const int span = MAX(int(Math::round(0.5f * lambda / spacing)), 1);
+		const int q0 = MAX(q - span, 0), q1 = MIN(q + span, cm - 1);
+		const float g0 = _ground(base[q0].x, base[q0].y), g1 = _ground(base[q1].x, base[q1].y);
+		const real_t len = MAX(p_s[q1] - p_s[q0], real_t(1.0));
+		const real_t slope = (Math::is_finite(g0) && Math::is_finite(g1)) ? MAX(real_t(g0 - g1), real_t(0.0)) / len : real_t(0.1);
+		real_t target;
+		if (slope < 0.015f) {
+			target = 1.4f;
+		} else if (slope < 0.025f) {
+			target = Math::lerp(real_t(1.4), real_t(1.2), (slope - 0.015f) / 0.01f);
+		} else if (slope < 0.035f) {
+			target = 1.2f;
+		} else if (slope < 0.045f) {
+			target = Math::lerp(real_t(1.2), real_t(1.0), (slope - 0.035f) / 0.01f);
+		} else {
+			target = 1.0f;
+		}
+		amp[q] = target > 1.001f ? amp_for(target) * lambda / real_t(Math::TAU) : real_t(0.0);
+		// Room on the valley floor: the bend may not climb the side past the channel's bankfull depth.
+		const real_t dep = w / 12.1f;
+		const float gc = _ground(base[q].x, base[q].y);
+		const real_t want = amp[q] * Math::sin(ph[q]);
+		real_t keep = 1.0;
+		for (int t = 0; t < 4 && Math::abs(want * keep) > 0.5f; t++) {
+			const Vector2 at = base[q] + p_perp[q] * (want * keep);
+			const float ga = _ground(at.x, at.y);
+			if (Math::is_finite(ga) && Math::is_finite(gc) && ga <= gc + dep) {
+				break;
+			}
+			keep *= 0.5f;
+		}
+		amp[q] *= keep;
+	}
+	// The amplitude eased along the course (a bend is held back as a whole, not point by point), and to nothing over
+	// half a wavelength at the reach's ends.
+	LocalVector<real_t> sm;
+	sm.resize(cm);
+	for (int q = 0; q < cm; q++) {
+		const int a = MAX(q - 2, 0), b = MIN(q + 2, cm - 1);
+		real_t m = 1e30f;
+		for (int t = a; t <= b; t++) {
+			m = MIN(m, amp[t]);
+		}
+		sm[q] = m;
+	}
+	for (int q = 0; q < cm; q++) {
+		const real_t lambda = 10.9f * Math::pow(MAX(p_width[q], real_t(0.1)), real_t(1.01));
+		const real_t end = MIN(p_s[q], p_s[cm - 1] - p_s[q]);
+		const real_t taper = real_t(Math::smoothstep(0.0, double(0.5f * lambda), double(end)));
+		r_off[q] = sm[q] * taper * Math::sin(ph[q]);
+	}
+}
+
 // Every river the water draws (water_river_min_area and up) runs in a channel of its own, as the meandered reaches
 // do: on the grid it is only a valley line a cell or more across, and its water lay on the ground's detail, rising
 // over each bump. The channel takes the width the water reaches in its highest month (a bankfull channel carries
@@ -9657,13 +9815,23 @@ void TerrainGenerator3D::_cut_river_channels() {
 						pick[q] = si;
 						si = from[q * S + si];
 					}
+					LocalVector<real_t> off;
+					off.resize(cm);
 					for (int q = 0; q < cm; q++) {
-						const Vector2 mv = perp[q] * real_t(pick[q] - R);
+						off[q] = 0.0;
+					}
+					_river_planform(p2, perp, pick, R, wv, sv, off);
+					for (int q = 0; q < cm; q++) {
+						const Vector2 mv = perp[q] * (real_t(pick[q] - R) + off[q]);
 						p2[q] += mv;
 						const int c = cells[k + q];
 						if (water_body[c] == 0) {
 							river_snap[c] = mv;
 						}
+					}
+					// Along the new course.
+					for (int q = 1; q < cm; q++) {
+						sv[q] = sv[q - 1] + p2[q].distance_to(p2[q - 1]);
 					}
 				}
 				LocalVector<real_t> bed, dep;
@@ -9730,6 +9898,24 @@ void TerrainGenerator3D::_cut_river_channels() {
 					const real_t gq = _ground(p2[q].x, p2[q].y);
 					bankv[q] = Math::is_finite(gq) ? MAX(gq - (bed[q] + dep[q]), real_t(0.0)) * repose : real_t(0.0);
 				}
+				// How hard the course bends (Channel.bend): the turn per metre against a bend of radius 2.5 widths (Leopold
+				// and Wolman 1960: bends' radii are mostly 2 to 3 widths), eased over three points.
+				LocalVector<real_t> bendv;
+				bendv.resize(cm);
+				for (int q = 0; q < cm; q++) {
+					bendv[q] = 0.0;
+					if (q > 0 && q < cm - 1) {
+						const Vector2 t1 = p2[q] - p2[q - 1], t2 = p2[q + 1] - p2[q];
+						const real_t l = 0.5f * (t1.length() + t2.length());
+						if (l > 1e-3f) {
+							const real_t ang = Math::atan2(t1.x * t2.y - t1.y * t2.x, t1.dot(t2));
+							bendv[q] = CLAMP(ang / l * wv[q] * 2.5f, real_t(-1.0), real_t(1.0));
+						}
+					}
+				}
+				for (int q = 1; q < cm - 1; q++) {
+					bendv[q] = (bendv[q - 1] + 2.0f * bendv[q] + bendv[q + 1]) * 0.25f;
+				}
 				// In pieces of 48 points (overlapping by one): each ground read near a channel walks all its points.
 				for (int a = 0; a < cm - 1; a += 47) {
 					const int b = MIN(a + 47, cm - 1);
@@ -9740,7 +9926,8 @@ void TerrainGenerator3D::_cut_river_channels() {
 						ch.bed.push_back(bed[q]);
 						ch.dep.push_back(dep[q]);
 						ch.bank.push_back(bankv[q]);
-						ch.bank_max = MAX(ch.bank_max, bankv[q]);
+						ch.bend.push_back(bendv[q]);
+						ch.bank_max = MAX(ch.bank_max, bankv[q] * 2.0f);
 						ch.half_width = MAX(ch.half_width, 0.5f * wv[q]);
 					}
 					ch.depth = dep[b];
