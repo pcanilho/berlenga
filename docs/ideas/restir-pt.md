@@ -150,6 +150,27 @@ dB to the path's own sample: under an open sky most of the diffuse lobe's light 
 and reconnection adds the neighbours' noise. Next: paired spatial reuse (Enhanced section 3), then the unified
 direct + indirect reservoir so reuse covers what the sky and light samples carry.
 
+## Step 2, slice 3: paired spatial reuse, and a bias found
+
+Spatial reuse now follows ReSTIR PT Enhanced section 3: three pairing tables (254 x 254, built in
+render_raytracing.cpp by the paper's tiled 2 x 2 shuffles; sigma = sqrt(8 / (9 pi)) R = 8.5 px, matching the
+16 px disk used before; measured sigma 8.45, mean distance 10.65 px) give each pixel three partners whose offsets
+point back, tiled with a per-frame offset and flips. A pair pass traces each pair's two shifts once (the pair's
+first pixel writes both), then the spatial pass resamples. Shift rays per pixel: 3 instead of 6.
+
+Writing it exposed a bias in slices 1 and 2 and in the old in-trace reuse: the canonical sample's MIS weight
+against a neighbour counted the neighbour's target even when the sample could not be shifted there (a glossy x2,
+which only rough points and the sky may reconnect to), so the weights of glossy-x2 samples summed below one and
+their light was lost, while other regions came out bright. In the room shot that light is the sun patch the
+glossy floor throws on the back wall: at 64 spp the old reuse and slice 2 lose it entirely, the paired version
+draws it as the reference does (fork/restir/indirect_reuse_bias_room.png). Both directions of a pair now use the
+same shift rule; the temporal pass (same surface, last frame) lets any sample shift both ways.
+
+64 spp, room --gloss=0.25, 8-bit mean (256 spp reference without reuse: 16.70; without reuse at 64 spp: 15.74):
+old 15.55, slice 2 17.06, slice 3 15.82. PSNR at low spp drops (4 spp: 23.61 against slice 2's 25.58), because the
+light that was missing is a noisy caustic-like patch; the earlier gains were partly that bias. Canopy, 4 spp: 28.83
+dB, mean 75.99 (76.22 without reuse).
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path

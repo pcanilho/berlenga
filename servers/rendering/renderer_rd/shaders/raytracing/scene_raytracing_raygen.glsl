@@ -1171,6 +1171,8 @@ void main() {
 		if (rt_ir_enabled()) {
 			if (rt_launch_band.pass == RT_PASS_IR_TEMPORAL) {
 				rt_ir_temporal_pass();
+			} else if (rt_launch_band.pass == RT_PASS_IR_PAIR) {
+				rt_ir_pair_pass();
 			} else if (rt_launch_band.pass == RT_PASS_IR_SPATIAL) {
 				rt_ir_spatial_pass();
 			}

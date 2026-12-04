@@ -25,7 +25,8 @@ layout(push_constant, std430) uniform RTLaunchBand {
 rt_launch_band;
 #define RT_PASS_TRACE 0u
 #define RT_PASS_IR_TEMPORAL 1u // indirect light reuse, temporal (raytracing_indirect_reuse_inc.glsl)
-#define RT_PASS_IR_SPATIAL 2u // indirect light reuse, spatial and shading
+#define RT_PASS_IR_PAIR 2u // indirect light reuse, the paired spatial shifts
+#define RT_PASS_IR_SPATIAL 3u // indirect light reuse, spatial and shading
 #define RT_LAUNCH_ID (gl_LaunchIDEXT + uvec3(0u, rt_launch_band.offset_y, 0u))
 #define RT_LAUNCH_SIZE uvec3(gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 
