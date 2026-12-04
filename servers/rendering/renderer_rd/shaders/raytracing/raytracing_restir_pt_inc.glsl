@@ -83,6 +83,15 @@ void rt_pt_lobe_taken(uint p_total_bounces, MaterialProperties p_material, float
 	}
 }
 
+// Step 3 (random replay): the top of sample_surface_continuation(). In the trace, the camera hit's random number state
+// before its lobe pick goes to the record, so a replay from another surface (RT_PASS_IR_REPLAY, which hands the
+// state back through the payload) picks the same lobe with the same numbers.
+void rt_pt_lobe_begin(PathState ps) {
+	if (rt_ir_enabled() && rt_launch_band.pass == RT_PASS_TRACE && rt_pt_x1_here && get_total_bounces(ps.packed_bounces_flags) == 0u) {
+		rt_ir.data[rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy)) + 30u] = ps.rng_state;
+	}
+}
+
 // The density of the bounce direction over all of x1's lobes (surface_continuation_pdf()), for the initial reservoir.
 void rt_pt_x1_pdf(float p_pdf) {
 	if (rt_pt_lobe_armed) {

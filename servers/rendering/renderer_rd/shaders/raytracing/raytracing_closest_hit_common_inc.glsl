@@ -1507,6 +1507,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, inout PathState ps) {
 	MaterialProperties material;
 	bool continuation_pdf;
+	rt_pt_lobe_begin(ps);
 	bool continued = sample_surface_lobe(h, m, N, V, ps, material, continuation_pdf);
 	if (continued && continuation_pdf) {
 		// The density for weighing emission or sky this ray finds against the emissive or sky light sample
@@ -1696,6 +1697,19 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	vec3 N = clampShadingNormal(m.normal, h.geometry_normal, V, RT_SHADING_NORMAL_CLAMP_THRESHOLD);
 	float NdotV = max(dot(N, V), 0.0001);
 
+	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && rt_launch_band.pass == RT_PASS_IR_REPLAY) {
+		// ReSTIR PT random replay (raytracing_restir_pt_inc.glsl): the camera hit samples its BSDF with the numbers raygen
+		// handed over and reports the density; a later hit reports the surface. No light, cache, caustics or guides.
+		ps.bsdf_pdf = 0.0;
+		ps.offset_normal = h.geometry_normal;
+		if (get_total_bounces(ps.packed_bounces_flags) == 0u && sample_surface_continuation(h, m, N, V, ps)) {
+			ps.bsdf_pdf = surface_continuation_pdf(N, V, ps.next_ray_dir, material_properties_from_result(h, m, N, V));
+		} else {
+			ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
+		}
+		path_pack(payload, ps);
+		return;
+	}
 	if ((ps.packed_bounces_flags & (CAUSTIC_PHOTON_FLAG | PEEL_RAY_FLAG)) == CAUSTIC_PHOTON_FLAG) {
 		// A caustic photon (raytracing_caustics_inc.glsl): report the surface, shade nothing.
 		ps.packed_bounces_flags &= ~MEDIUM_CHANGE_FLAG;

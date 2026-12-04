@@ -602,8 +602,8 @@ enum {
 	// Indirect light reuse (binding 52): a header of 4 uints, then per pixel two frames of
 	// reservoirs and one surface record. Must match raytracing_indirect_reuse_inc.glsl.
 	RT_INDIRECT_REUSE_HEADER = 4,
-	RT_INDIRECT_REUSE_STRIDE = 11,
-	RT_INDIRECT_REUSE_RECORD = 30,
+	RT_INDIRECT_REUSE_STRIDE = 12,
+	RT_INDIRECT_REUSE_RECORD = 31,
 	RT_INDIRECT_REUSE_SLOTS = 3, // two frames of reservoirs and the temporal pass's
 	RT_INDIRECT_REUSE_PAIR_VIS = 6, // uints a pixel: the paired shifts' transmittance, half RGB, per pairing table
 	RT_INDIRECT_REUSE_PAIR_SIZE = 254, // pairing tables' side (texels); even, offsets fit in int8

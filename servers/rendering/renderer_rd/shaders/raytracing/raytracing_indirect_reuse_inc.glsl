@@ -21,7 +21,8 @@
 // transmittances (RT_IR_PAIR_VIS uints a pixel), the pairing tables (render_raytracing.cpp,
 // _rt_ir_pairing_tables()), then the light remap (last frame's light index -> this frame's + 1, 0: gone).
 //   Reservoir: x1 (relative to the anchor), x1's normal, direction to x2, distance to x2
-//   (0: sky), x2's normal, radiance (half rgb), M and flags, W.
+//   (0: sky), x2's normal, radiance (half rgb), M and flags, W, stagnancy, and the random number state of x1's lobe
+//   pick (step 3).
 //   Record (closest hit -> raygen): the diffuse lobe's weight before its cosine and Burley
 //   factor (half rgb) and roughness, shading normal, geometric normal, where the surface
 //   was last frame (half offset) and the diffuse model; then the roughness of the current sample's x2
@@ -31,7 +32,8 @@
 //   density of the current sample's bounce direction; then (closest hit, slice 4b) the current sample's positional
 //   light sample (deferred bit 31 | light + 1, its random numbers u, selection density, what it added as float rgb), the
 //   surface's lights word (deferred bit 31 | layers << 8 | receiver shadow mask), the sample's transmittance (half rgb)
-//   and the offset from x1 to the surface's shadow ray origin (half xyz).
+//   and the offset from x1 to the surface's shadow ray origin (half xyz); then the current sample's random number
+//   state before its lobe pick (rt_pt_lobe_begin()).
 
 #define RT_IR_BINDING 52
 layout(set = 0, binding = RT_IR_BINDING, std430) restrict buffer IndirectReuseBuffer {
@@ -40,8 +42,8 @@ layout(set = 0, binding = RT_IR_BINDING, std430) restrict buffer IndirectReuseBu
 rt_ir;
 
 #define RT_IR_HEADER 4u // must match RT_INDIRECT_REUSE_HEADER (render_raytracing.h)
-#define RT_IR_STRIDE 11u // must match RT_INDIRECT_REUSE_STRIDE
-#define RT_IR_RECORD 30u // must match RT_INDIRECT_REUSE_RECORD
+#define RT_IR_STRIDE 12u // must match RT_INDIRECT_REUSE_STRIDE
+#define RT_IR_RECORD 31u // must match RT_INDIRECT_REUSE_RECORD
 #define RT_IR_SLOTS 3u // must match RT_INDIRECT_REUSE_SLOTS: two frames of reservoirs, then the temporal pass's
 #define RT_IR_TEMPORAL_SLOT 2u
 #define RT_IR_PAIR_VIS 6u // must match RT_INDIRECT_REUSE_PAIR_VIS
@@ -149,6 +151,7 @@ struct IRReservoir {
 	float W; // contribution weight, area measure at x2 (solid angle for the sky)
 	uint age; // frames the sample has been kept (RT_IR_AGE_MAX at most)
 	float stagnancy; // smoothed age (final reservoirs only; see RT_IR_STAGNANCY_AGE)
+	uint lobe_rng; // the random number state x1's lobe pick started from (step 3, random replay)
 };
 
 // A first hit as the reuse sees it (its record): shading frame, direction to the eye and the material,
@@ -242,6 +245,7 @@ IRReservoir rt_ir_load(uint p_slot, ivec2 p_pixel) {
 	r.age = w8 >> RT_IR_AGE_SHIFT;
 	r.stagnancy = uintBitsToFloat(rt_ir.data[b + 10u]);
 	r.W = uintBitsToFloat(rt_ir.data[b + 9u]);
+	r.lobe_rng = rt_ir.data[b + 11u];
 	return r;
 }
 
@@ -260,6 +264,7 @@ void rt_ir_store(uint p_slot, ivec2 p_pixel, IRReservoir r) {
 	rt_ir.data[b + 8u] = (packHalf2x16(vec2(L.b, 0.0)) & 0xFFFFu) | (min(r.M, 255u) << 16u) | (r.rough ? RT_IR_ROUGH_BIT : 0u) | (min(r.age, RT_IR_AGE_MAX) << RT_IR_AGE_SHIFT);
 	rt_ir.data[b + 10u] = floatBitsToUint(r.stagnancy);
 	rt_ir.data[b + 9u] = floatBitsToUint(has ? r.W : 0.0);
+	rt_ir.data[b + 11u] = r.lobe_rng;
 }
 
 // Last frame's reservoir at p_pixel, if its surface matches this one (seen where it was last frame).
@@ -409,6 +414,7 @@ IRFresh rt_ir_fresh_init() {
 	f.r.W = 0.0;
 	f.r.age = 0u;
 	f.r.stagnancy = 0.0;
+	f.r.lobe_rng = 0u;
 	f.w_sum = 0.0;
 	f.t = 0.0;
 	f.k = 0u;
@@ -438,6 +444,7 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	c.W = 0.0;
 	c.age = 0u;
 	c.stagnancy = 0.0;
+	c.lobe_rng = rt_ir.data[b + 30u];
 	// The path's density for the direction (all the surface's lobes, surface_continuation_pdf(), recorded by the
 	// hit), in area measure at x2 when it reached a surface.
 	float pdf = uintBitsToFloat(rt_ir.data[b + 18u]);
@@ -506,6 +513,7 @@ void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inou
 	c.W = 0.0;
 	c.age = 0u;
 	c.stagnancy = 0.0;
+	c.lobe_rng = 0u;
 	vec3 d;
 	float dd;
 	float t = rt_ir_target_own(c, x1, surf, d, dd);
@@ -655,6 +663,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 		out_r.u = s.u;
 		out_r.rough = s.rough;
 		out_r.age = s.age;
+		out_r.lobe_rng = s.lobe_rng;
 		out_r.dir = chosen_dir;
 		out_r.dist = s.dist > 0.0 ? chosen_dist : min(s.dist, 0.0);
 		out_r.W = w_sum / chosen_target;
@@ -684,6 +693,7 @@ IRReservoir rt_ir_empty(vec3 x1, vec3 N) {
 	r.W = 0.0;
 	r.age = 0u;
 	r.stagnancy = 0.0;
+	r.lobe_rng = 0u;
 	return r;
 }
 
