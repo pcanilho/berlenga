@@ -62,6 +62,10 @@ void QualityBenchmark::start() {
 
 	running = true;
 	results = Dictionary();
+	details = Dictionary();
+	for (int i = 0; i < RenderingQuality::LEVEL_MAX; i++) {
+		retried[i] = false;
+	}
 	best = -1;
 	lowest_failed = RenderingQuality::LEVEL_MAX;
 	saved_camera = camera->get_global_transform();
@@ -105,31 +109,33 @@ void QualityBenchmark::_start_level(int p_level) {
 	level_time = 0.0f;
 	warming = true;
 	samples.clear();
+	for (int i = 0; i < PART_MAX; i++) {
+		part_samples[i].clear();
+	}
 	last_ticks = 0;
 	RenderingQuality::get_singleton()->apply_level_transient(RenderingQuality::Level(p_level));
 }
 
-// The frame's cost, not its pace: the wall time between frames is the display's interval whenever presentation
-// waits for it (a driver or compositor can force vsync on whatever the window asks; pcanilho/berlenga#434), so a
-// machine that renders far faster than the screen would read as just missing it. Instead: the GPU's time for the
-// viewport, or the CPU's (the main loop's process and physics steps plus the render thread's frame setup and
-// viewport work, counted as one chain, which is conservative when they overlap), whichever is longer. Only when the
-// GPU reports nothing (no timestamp queries) does the wall time stand in.
-float QualityBenchmark::_frame_cost_ms(float p_wall_ms) const {
+// The frame's cost, not its pace (pcanilho/berlenga#434): with vsync forced by a driver or compositor, the wall time
+// between frames is the display's interval, and so is Performance's process time, which runs through the rendering
+// server's sync and draw. The cost is the GPU's time for the viewport, or the CPU's work, whichever is longer: the
+// main thread's own work (Engine::get_main_thread_work_usec(), physics and process steps before rendering's sync)
+// plus the render thread's frame setup and viewport recording, counted as one chain (conservative when they
+// overlap on separate threads). Only when the GPU reports nothing (no timestamp queries) does the wall time stand in.
+float QualityBenchmark::_frame_cost_ms(float p_wall_ms, float *r_parts) const {
 	RenderingServer *rs = RS::get_singleton();
 	const RID vp = get_viewport()->get_viewport_rid();
 	const float gpu_ms = float(rs->viewport_get_measured_render_time_gpu(vp));
+	const float main_ms = float(Engine::get_singleton()->get_main_thread_work_usec()) / 1000.0f;
+	const float render_ms = float(rs->get_frame_setup_time_cpu() + rs->viewport_get_measured_render_time_cpu(vp));
+	r_parts[PART_GPU] = gpu_ms;
+	r_parts[PART_MAIN] = main_ms;
+	r_parts[PART_RENDER] = render_ms;
+	r_parts[PART_WALL] = p_wall_ms;
 	if (gpu_ms <= 0.0f) {
 		return p_wall_ms;
 	}
-	float main_ms = 0.0f;
-	Object *performance = Engine::get_singleton()->get_singleton_object("Performance");
-	if (performance) {
-		// Performance.TIME_PROCESS (1) and TIME_PHYSICS_PROCESS (2), in seconds.
-		main_ms = float(double(performance->call(SNAME("get_monitor"), 1)) + double(performance->call(SNAME("get_monitor"), 2))) * 1000.0f;
-	}
-	const float render_cpu_ms = float(rs->get_frame_setup_time_cpu() + rs->viewport_get_measured_render_time_cpu(vp));
-	return MAX(gpu_ms, main_ms + render_cpu_ms);
+	return MAX(gpu_ms, main_ms + render_ms);
 }
 
 void QualityBenchmark::_process_frame(double p_delta) {
@@ -164,7 +170,11 @@ void QualityBenchmark::_process_frame(double p_delta) {
 	camera->set_global_transform(path->get_global_transform() * curve->sample_baked_with_rotation(offset, true, true));
 
 	if (!warming && frame_ms > 0.0f) {
-		samples.push_back(_frame_cost_ms(frame_ms));
+		float parts[PART_MAX];
+		samples.push_back(_frame_cost_ms(frame_ms, parts));
+		for (int i = 0; i < PART_MAX; i++) {
+			part_samples[i].push_back(parts[i]);
+		}
 	}
 	if (!warming && level_time >= period) {
 		_finish_level();
@@ -177,8 +187,32 @@ void QualityBenchmark::_finish_level() {
 		samples.sort();
 		value = samples[MIN(uint32_t(percentile * float(samples.size())), samples.size() - 1)];
 	}
+	if (results.has(current_level)) {
+		value = MIN(value, float(results[current_level])); // A second pass (a near miss): the steadier of the two.
+	}
+	const float threshold = _target_ms() * (1.0f - margin);
+	if (value > threshold && value <= threshold * 1.15f && !retried[current_level]) {
+		// A near miss can be a stray hitch (a background task, a driver's own work): fly that level once more.
+		retried[current_level] = true;
+		results[current_level] = value;
+		_start_level(current_level);
+		return;
+	}
 	results[current_level] = value;
-	const bool holds = value <= _target_ms() * (1.0f - margin);
+	// What each part took at the same percentile, to tell a GPU-bound level from a CPU-bound one (and spot waits).
+	static const char *part_names[PART_MAX] = { "gpu_ms", "main_ms", "render_ms", "wall_ms" };
+	Dictionary parts;
+	for (int i = 0; i < PART_MAX; i++) {
+		LocalVector<float> &ps = part_samples[i];
+		if (ps.is_empty()) {
+			continue;
+		}
+		ps.sort();
+		parts[part_names[i]] = ps[MIN(uint32_t(percentile * float(ps.size())), ps.size() - 1)];
+	}
+	parts["frames"] = int(samples.size());
+	details[current_level] = parts;
+	const bool holds = value <= threshold;
 	emit_signal(SNAME("level_measured"), current_level, value, holds);
 	int next = -1;
 	if (holds) {
@@ -294,6 +328,7 @@ void QualityBenchmark::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("stop"), &QualityBenchmark::stop);
 	ClassDB::bind_method(D_METHOD("is_running"), &QualityBenchmark::is_running);
 	ClassDB::bind_method(D_METHOD("get_results"), &QualityBenchmark::get_results);
+	ClassDB::bind_method(D_METHOD("get_details"), &QualityBenchmark::get_details);
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "camera", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Camera3D"), "set_camera_path", "get_camera_path");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Path3D"), "set_path_path", "get_path_path");

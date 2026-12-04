@@ -2397,6 +2397,11 @@ void fragment() {
 	// angle of repose, about 34 degrees; there it drew as ragged tan patches up the foot of the cliffs.
 	float sand_fringe = 1.0 - smoothstep(0.9, 1.0, beach_sand);
 	float sand_gate = max(1.0 - smoothstep(0.682, 0.719, tm_cn.y), sand_fringe * (1.0 - smoothstep(0.799, 0.829, tm_cn.y)));
+	// The dunes' own sand holds to their marram-held repose (45 degrees, terrain_dunes.h, which their 2 m grid
+	// overshoots by a few degrees), so a held face stays sand and does not show the soil gate's turf on it (olive
+	// patches on every steep dune face before the plants stood there). Off past 55 degrees.
+	float tm_dune_hold = tm_geology && terrain_geology_rect.z > 0.0 ? smoothstep(0.9, 1.0, terrain_dune_cover(wp)) : 0.0;
+	sand_gate = mix(sand_gate, 1.0 - smoothstep(0.574, 0.643, tm_cn.y), tm_dune_hold);
 	float sand_steep = beach_sand > 0.0 ? mix(steep, sand_gate, beach_sand) : steep;
 	sand *= 1.0 - sand_steep;
 	for (int i = 0; i < 4; i++) {
@@ -3985,7 +3990,8 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 		sand = MAX(sand, (w[LAYER_SOIL] + w[LAYER_ALLUVIUM]) * (1.0f - Math::smoothstep(0.65f, 1.05f, y - sea_level)));
 	}
 	const float sand_fringe = 1.0f - Math::smoothstep(0.9f, 1.0f, beach_sand); // as the shader: repose on the mask's fringe
-	const float sand_gate = MAX(1.0f - Math::smoothstep(0.682f, 0.719f, ny), sand_fringe * (1.0f - Math::smoothstep(0.799f, 0.829f, ny)));
+	const float dune_hold = geology_enabled ? Math::smoothstep(0.9f, 1.0f, gen->get_dune_cover_at(p_position.x, p_position.z)) : 0.0f; // as the shader: dune faces hold to their marram repose
+	const float sand_gate = Math::lerp(MAX(1.0f - Math::smoothstep(0.682f, 0.719f, ny), sand_fringe * (1.0f - Math::smoothstep(0.799f, 0.829f, ny))), 1.0f - Math::smoothstep(0.574f, 0.643f, ny), dune_hold);
 	const float sand_steep = beach_sand > 0.0f ? Math::lerp(steep, sand_gate, beach_sand) : steep;
 	sand *= 1.0f - sand_steep;
 	for (int i = 0; i < LAYER_SAND; i++) {

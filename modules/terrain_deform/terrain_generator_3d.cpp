@@ -3013,6 +3013,7 @@ void TerrainGenerator3D::clear_result() {
 // (droplet tiles, dunes, sand sea, lobes, touch-ups), which would otherwise still hold the last run's while the
 // early stages of this one read the ground, so a Generate came out differently from the same settings opened anew.
 void TerrainGenerator3D::_clear_layers() {
+	dune_cover_dirty = true;
 	dune_sand.clear();
 	dune_plants.clear();
 	dune_cover.clear();
@@ -4312,6 +4313,7 @@ void TerrainGenerator3D::_dune_water_table(const double *p_to_face, double p_bel
 
 void TerrainGenerator3D::_build_dunes() {
 	sand_interdune_dirty = true;
+	dune_cover_dirty = true;
 	dune_sand.clear();
 	dune_plants.clear();
 	dune_cover.clear();
@@ -4446,12 +4448,15 @@ void TerrainGenerator3D::_build_dunes() {
 	dune_nz = h;
 	dune_origin = lo;
 	dune_grid_cell = dc;
-	// The geology's sand: loose sand at the surface where it lies 20 cm or more, less under the marram.
+	// The geology's sand: loose sand at the surface where it lies 20 cm or more, under the marram too. A dune's plants
+	// stand on sand: the ground between the tussocks of yellow and fixed dunes stays sand for a century or more (its
+	// humus reaches about 1% only after some 100 to 300 years: Salisbury 1925, J. Ecol. 13, 322; Olson 1958, Bot.
+	// Gaz. 119, 125), so the plants' own colour comes from the plants, not from a soil under them.
 	dune_cover.resize(n);
 	for (int i = 0; i < n; i++) {
 		const real_t px = result_rect.position.x + (i % nx) * cell_size, pz = result_rect.position.y + (i / nx) * cell_size;
 		const float sd = _dune_sample(dune_sand, px, pz);
-		dune_cover[i] = CLAMP(sd / 0.2f, 0.0f, 1.0f) * (1.0f - 0.5f * CLAMP(_dune_sample(dune_plants, px, pz), 0.0f, 1.0f));
+		dune_cover[i] = CLAMP(sd / 0.2f, 0.0f, 1.0f);
 	}
 	Ref<Image> geo = get_geology_image();
 	if (geology_texture.is_valid() && geo.is_valid() && geology_texture->get_width() == nx && geology_texture->get_height() == ny) {
@@ -7358,7 +7363,7 @@ Color TerrainGenerator3D::get_material_geology_at(const Vector3 &p_global_positi
 		return Math::is_nan(v) ? 0.0f : v;
 	};
 	// As get_geology_image(), sampled at the point.
-	const float sand = MAX(MAX(opt(beach), opt(dune_cover)), opt(sea_cover));
+	const float sand = MAX(MAX(MAX(opt(beach), opt(dune_cover)), opt(sea_cover)), get_dune_cover_at(x, z));
 	const float till = CLAMP(opt(till_cover) / 2.0f, 0.0f, 1.0f);
 	const float t = opt(talus);
 	// The soil depth is never negative: the cubic sample overshoots below 0 beside a deep fill, which read as sand.
@@ -7518,6 +7523,47 @@ void TerrainGenerator3D::_bake_tile_flow_texture() {
 	}
 }
 
+// The dunes' loose sand share at a point, at the dune grid's own spacing: full where it lies 20 cm or more (as
+// dune_cover); 0 off the dune grid.
+float TerrainGenerator3D::get_dune_cover_at(real_t p_x, real_t p_z) const {
+	if (dune_sand.is_empty()) {
+		return 0.0f;
+	}
+	return CLAMP(_dune_sample(dune_sand, p_x, p_z) / 0.2f, 0.0f, 1.0f);
+}
+
+// dune_cover on the dune grid for the materials (terrain_geology() takes the larger sand share of it and the
+// geology map), every node or every few where the grid is over 8192 a side (GPU texture limits).
+void TerrainGenerator3D::_bake_dune_cover_map() {
+	dune_cover_dirty = false;
+	if (dune_sand.is_empty() || dune_nx < 2 || dune_nz < 2) {
+		// A 1x1 blank, so the materials' global sampler always has a texture; the zero rect keeps it unread.
+		Vector<uint8_t> one;
+		one.push_back(0);
+		dune_cover_texture = ImageTexture::create_from_image(Image::create_from_data(1, 1, false, Image::FORMAT_L8, one));
+		dune_cover_rect = Vector4();
+		return;
+	}
+	const int step = MAX(int(Math::ceil(real_t(MAX(dune_nx, dune_nz)) / 8192.0)), 1);
+	const int w = (dune_nx - 1) / step + 1, h = (dune_nz - 1) / step + 1;
+	Vector<uint8_t> bytes;
+	bytes.resize(w * h);
+	uint8_t *o = bytes.ptrw();
+	for (int z = 0; z < h; z++) {
+		for (int x = 0; x < w; x++) {
+			const float d = dune_sand[(z * step) * dune_nx + x * step];
+			o[z * w + x] = uint8_t(Math::round(CLAMP(d / 0.2f, 0.0f, 1.0f) * 255.0f));
+		}
+	}
+	Ref<Image> img = Image::create_from_data(w, h, false, Image::FORMAT_L8, bytes);
+	if (dune_cover_texture.is_valid() && dune_cover_texture->get_width() == w && dune_cover_texture->get_height() == h) {
+		dune_cover_texture->update(img);
+	} else {
+		dune_cover_texture = ImageTexture::create_from_image(img);
+	}
+	dune_cover_rect = Vector4(dune_origin.x, dune_origin.y, (w - 1) * step * dune_grid_cell, (h - 1) * step * dune_grid_cell);
+}
+
 void TerrainGenerator3D::_publish_globals() {
 	if (!publish_shader_globals || geology_texture.is_null() || !is_inside_tree() || !nest_parent.is_empty()) {
 		return; // a nest's ground is read through its parent, whose maps the materials keep
@@ -7544,6 +7590,12 @@ void TerrainGenerator3D::_publish_globals() {
 	const Rect2 &r = result_rect;
 	set_global("terrain_geology_map", geology_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
 	set_rect("terrain_geology_rect", Vector4(r.position.x, r.position.y, (nx - 1) * result_cell, (ny - 1) * result_cell));
+	// The dunes' sand share on their own grid; a zero rect switches it off.
+	if (dune_cover_dirty) {
+		_bake_dune_cover_map();
+	}
+	set_global("terrain_dune_cover_map", dune_cover_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
+	set_rect("terrain_dune_cover_rect", dune_cover_rect);
 	// Loose sand depth on the dune fields (the materials' dune-scale tone); a zero rect switches it off.
 	if (sand_interdune_texture.is_valid()) {
 		set_global("terrain_sand_interdune_map", sand_interdune_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
@@ -9042,12 +9094,32 @@ String TerrainGenerator3D::get_geology_shader_code() {
 	c += "// Geology from TerrainGenerator3D (TerrainGenerator3D.get_geology_shader_code()).\n";
 	c += "// terrain_geology(p) = (soil depth m, or -1..0 on beach sand; rock exposure 0..1, talus 0..1 or -1..0 moraine till, log10 drainage area m2)\n";
 	c += "global uniform sampler2D terrain_geology_map;\n";
-	c += "global uniform vec4 terrain_geology_rect;\n\n";
+	c += "global uniform vec4 terrain_geology_rect;\n";
+	c += "global uniform sampler2D terrain_dune_cover_map;\n";
+	c += "global uniform vec4 terrain_dune_cover_rect; // zero: no dunes\n\n";
+	c += "// The dunes' loose sand share 0..1 on their own grid (full at 20 cm); 0 off the dunes.\n";
+	c += "float terrain_dune_cover(vec3 world_pos) {\n";
+	c += "	if (terrain_dune_cover_rect.z <= 0.0) {\n";
+	c += "		return 0.0;\n";
+	c += "	}\n";
+	c += "	vec2 dg = (world_pos.xz - terrain_dune_cover_rect.xy) / terrain_dune_cover_rect.zw;\n";
+	c += "	if (any(lessThan(dg, vec2(0.0))) || any(greaterThan(dg, vec2(1.0)))) {\n";
+	c += "		return 0.0;\n";
+	c += "	}\n";
+	c += "	vec2 ds = vec2(textureSize(terrain_dune_cover_map, 0));\n";
+	c += "	return textureLod(terrain_dune_cover_map, (dg * (ds - 1.0) + 0.5) / ds, 0.0).r;\n";
+	c += "}\n\n";
 	c += "vec4 terrain_geology(vec3 world_pos) {\n";
 	c += "	// Texel centres are the grid nodes at the rectangle's corners.\n";
 	c += "	vec2 size = vec2(textureSize(terrain_geology_map, 0));\n";
 	c += "	vec2 g = clamp((world_pos.xz - terrain_geology_rect.xy) / terrain_geology_rect.zw, 0.0, 1.0);\n";
-	c += "	return textureLod(terrain_geology_map, (g * (size - 1.0) + 0.5) / size, 0.0);\n";
+	c += "	vec4 r = textureLod(terrain_geology_map, (g * (size - 1.0) + 0.5) / size, 0.0);\n";
+	c += "	// The dunes' sand on their own finer grid, so a hummock's top is sand and not the soil round it.\n";
+	c += "	float d = terrain_dune_cover(world_pos);\n";
+	c += "	if (d > 0.0) {\n";
+	c += "		r.x = -max(max(-r.x, 0.0), d);\n";
+	c += "	}\n";
+	c += "	return r;\n";
 	c += "}\n";
 	// Rills and gullies from the tile erosion's droplet flow (docs/ideas/terrain-material.md, "Rills and gullies").
 	c += R"(
@@ -9739,6 +9811,29 @@ void TerrainGenerator3D::_build_sea_mask(LocalVector<uint8_t> &r_sea) const {
 	// Coast guides: sea inside a closed line (outside with invert) or left of an open one.
 	LocalVector<TerrainGuide3D *> guides;
 	_guides(guides);
+	// A drawn open coastline replaces the edges' own: its land side stays land out to the edge coast's reach
+	// (coast_distance + coast_roughness, how far that line can wander in), so a headland drawn out to sea is not
+	// flooded by the edge's sea. The sea sides of every guide are added after, so a closed bay drawn inside it stays.
+	if (ocean_edges != 0) {
+		const real_t reach = coast_distance + coast_roughness + cell_size;
+		for (TerrainGuide3D *g : guides) {
+			if (!g->is_enabled() || g->get_mode() != TerrainGuide3D::MODE_COAST || g->get_curve().is_null() || g->get_curve()->is_closed()) {
+				continue;
+			}
+			const PackedVector3Array pts = g->get_global_points();
+			if (pts.size() < 2 || Vector2(pts[0].x, pts[0].z).distance_to(Vector2(pts[pts.size() - 1].x, pts[pts.size() - 1].z)) < 1.0) {
+				continue;
+			}
+			for (int z = 0; z < ny; z++) {
+				for (int x = 0; x < nx; x++) {
+					const Vector2 q(rect.position.x + x * cell_size, rect.position.y + z * cell_size);
+					if (r_sea[z * nx + x] && g->distance_to(q) < reach && !g->is_sea_at(q)) {
+						r_sea[z * nx + x] = 0;
+					}
+				}
+			}
+		}
+	}
 	for (TerrainGuide3D *g : guides) {
 		if (!g->is_enabled() || g->get_mode() != TerrainGuide3D::MODE_COAST) {
 			continue;
