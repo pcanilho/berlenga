@@ -8,6 +8,13 @@ extends Node3D
 #   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
 #                    --taa, --spp, --frames, --out (e.g. a raster and a path traced pair); the scene args stay on the command line
 #   --spp=N          path tracing samples (default 16)
+#   --pt-debug=N     Environment.pathtracing_debug_mode N (24: timing heatmap, where the trace spends its time)
+#   --pt-mesh-lod    rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
+#   --rt-unbudgeted  no per-frame cap on the path tracer's dynamic BLAS builds and refits: every swaying plant updates
+#                    every frame (realtime timings are only valid with every plant moving)
+#   --realtime[=S]   the shot as a game would run it: 1 spp, DLSS upscaling from S of the output (default 0.5), the sky's
+#                    cloud reprojection on; before the still, --time-frames=N (240) live frames are timed and printed
+#                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg adds DLSS frame generation
 #   --wind=x,z       fallback wind in m/s (default 3,1); 0,0 for still grass
 #   --weather        a WeatherMap3D drives the wind instead
 #   --crop=NAME      a field of wheat, barley, oats or rye instead of the meadow (GrassField3D.crop),
@@ -140,6 +147,10 @@ var GROUND := 0.0 # The ground's own extent when it runs past the plants' map (0
 var test := false
 var raster := false
 var spp := 16
+var pt_debug := 0
+var realtime := 0.0 # --realtime[=S]: 1 spp, DLSS from S of the output, the frames timed (see the header).
+var time_frames := 240
+var frame_gen := false
 var wind := Vector2(3, 1)
 var weather := false
 var storm_hours := 0.0
@@ -344,6 +355,11 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	return true
 
 func _ready() -> void:
+	if OS.get_cmdline_user_args().has("--pt-mesh-lod"):
+		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
+	if OS.get_cmdline_user_args().has("--rt-unbudgeted"):
+		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
+			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
 	if OS.get_environment("GRASS_DIAG").contains("nolod"):
 		get_viewport().mesh_lod_threshold = 0.0 # Full meshes at every distance (to tell mesh LOD faults apart).
 	if OS.get_environment("GRASS_BARE") == "0":
@@ -497,6 +513,11 @@ func _ready() -> void:
 			var fp := a.substr(8).split(",")
 			flood = Vector2(float(fp[0]), float(fp[1]) if fp.size() > 1 else 10.0)
 		elif a.begins_with("--spp="): spp = int(a.substr(6))
+		elif a.begins_with("--pt-debug="): pt_debug = int(a.substr(11))
+		elif a == "--realtime": realtime = 0.5
+		elif a.begins_with("--realtime="): realtime = float(a.substr(11))
+		elif a.begins_with("--time-frames="): time_frames = int(a.substr(14))
+		elif a == "--fg": frame_gen = true
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
 		elif a == "--tundra": tundra = 6.0
 		elif a.begins_with("--tundra="): tundra = float(a.substr(9))
@@ -944,18 +965,24 @@ void fragment() {
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR if far_match else Environment.TONE_MAPPER_AGX # Linear: colours compare as they are.
 	env.pathtracing_enabled = not raster
 	env.pathtracing_sky_shader_enabled = true
+	if realtime > 0.0:
+		spp = 1
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = realtime
+		get_viewport().frame_generation = frame_gen
 	env.pathtracing_samples_per_pixel = spp
+	env.pathtracing_debug_mode = pt_debug as Environment.PathtracingDebugMode
 	env.pathtracing_max_bounces = 2
 	if bamboo_shot:
 		# The sun low ahead and to the right (the view looks toward +x, +z on its right): the greens lit from the
 		# side, a bright horizon under a dark sky.
 		sun_yaw = 65.0 # Turned to the view once the eye is placed (below).
 		sun_elev = 17.0 if not sun_elev_set else sun_elev
-		# The storm sky: the engine's weather sky, heavy cover, drawn whole each frame (no reprojection to settle).
+		# The storm sky: the engine's weather sky, heavy cover, at its own settings as in play. Its reprojection draws
+		# each pixel every 16th frame, so the shot's 20 frames fill it (drawn whole each frame at 128 steps it cost 16
+		# times the sky's pixels and twice its steps: 350 ms a frame on the PC, issue 435).
 		var ws := WeatherSkyMaterial.new()
-		ws.cloud_reprojection = false
 		ws.set_shader_parameter("cloud_cover", 0.6)
-		ws.set_shader_parameter("cloud_steps", 128)
 		sky.sky_material = ws
 		# Haze over the meadow: distance fog, light enough that the far groves show through it as the clip's tree
 		# mass does. Godot's height fog takes 1 - exp((y - fog_height) * height_density) below fog_height whatever
@@ -4279,6 +4306,8 @@ func _process(dt: float) -> void:
 	if OS.get_environment("GRASS_STILL") == "1":
 		# GrassField3D/VegetationField3D.still_shot: settled and frozen by now; memory against the run's start.
 		print("GRASS_STILL frozen grass=%s cover=%s memory %.0f MB" % [grass.is_still_frozen(), cover.is_still_frozen() if cover else "-", OS.get_static_memory_usage() / 1048576.0])
+	if realtime > 0.0:
+		await _time_realtime()
 	if prims:
 		await _print_prims()
 	# CPU and GPU memory at the capture (the path tracer's CPU copies of MultiMesh records count in static memory).
@@ -4487,3 +4516,24 @@ func _next_shot() -> void:
 	t_frames = 0
 	print("GRASS_SHOT %d of %d: %s" % [_shot_i + 1, _shots.size(), str(_shots[_shot_i])])
 	set_process(true)
+
+
+# --realtime: wall time of live frames (the wind keeps moving, so captures, cages and refits run as in a game).
+func _time_realtime() -> void:
+	var ms := PackedFloat64Array()
+	var last := Time.get_ticks_usec()
+	for i in time_frames:
+		await RenderingServer.frame_post_draw
+		var now := Time.get_ticks_usec()
+		ms.append((now - last) / 1000.0)
+		last = now
+	var sorted := ms.duplicate()
+	sorted.sort()
+	var mean := 0.0
+	for v in ms:
+		mean += v
+	mean /= maxf(1.0, ms.size())
+	var size := get_viewport().get_visible_rect().size
+	var vp := get_viewport()
+	print("GRASS_REALTIME frames=%d scale=%.2f out=%dx%d fg=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), realtime, size.x, size.y, frame_gen, mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
+			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])

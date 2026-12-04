@@ -1,0 +1,122 @@
+/**************************************************************************/
+/*  plant_bend.cpp                                                        */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+// Bend bounds (docs/ideas/tetrahedral-cages.md): how far the plant shader's own vertex() can move a mesh, so a tet
+// cage and its growth are sized per species. Each bound follows the shader term for term (plant_generator.cpp, the
+// plant shader's vertex()); where a term is periodic, its amplitude is taken.
+//
+// - The plant's main bend: each part turns about its organ's base (UV2.y) by min(|lean|, 1.3) times its bend weight
+//   (UV2.x). The lean is the mean wind min(U r, 1.1) (r the response, 0.12 / stiffness) plus the sway's two beating
+//   waves along the wind and half across it, each wave capped at 0.6: at most sqrt(5) times min(res r, 0.6), res the
+//   Davenport resonant amplitude at the sway frequency (turbulence intensity 0.3, as the shader without a weather).
+//   A part at distance R from its base moves 2 R sin(angle / 2).
+// - Leaf cards (CUSTOM0.w >= 1, wind over 0.3 m/s): a spray swings by at most min(0.1 (U / 6)^(11/6), 0.25) + 0.1
+//   about the card's base, and flutters by up to pi/4 about the midrib: a card point r from its base moves up to
+//   r times their sum. The bend above then turns the card about the organ's base, so R grows by r.
+// - Flutter along the normal: 4 mm times up to 1.5.
+// Pressing (trample, snow, ruts) lays a part down by up to 1.3 rad whatever the wind: wind_speed <= 0 asks for that
+// hard cap. Card reduction (far cards grow up to 2.8x about their pivot) is a distance effect, not motion: cages
+// are built at rest scale and the far cards are left out here.
+
+#include "plant_generator.h"
+
+#include "scene/resources/material.h"
+#include "scene/resources/mesh.h"
+
+Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed) {
+	Dictionary out;
+	out["angle"] = 0.0f;
+	out["offset"] = 0.0f;
+	out["reach"] = 0.0f;
+	ERR_FAIL_COND_V(p_mesh.is_null(), out);
+	const bool cap = p_wind_speed <= 0.0f;
+	const float u = MAX(p_wind_speed, 0.0f);
+	float angle_max = 0.0f;
+	float offset_max = 0.0f;
+	float reach_max = 0.0f;
+	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+		float stiffness = 1.0f;
+		float sway_hz = 1.0f;
+		float sway_damping = 0.15f;
+		const Ref<ShaderMaterial> mat = p_mesh->surface_get_material(s);
+		if (mat.is_valid()) {
+			const Variant st = mat->get_shader_parameter(SNAME("stiffness"));
+			if (st.get_type() == Variant::FLOAT || st.get_type() == Variant::INT) {
+				stiffness = st;
+			}
+			const Variant hz = mat->get_shader_parameter(SNAME("sway_hz"));
+			if (hz.get_type() == Variant::FLOAT || hz.get_type() == Variant::INT) {
+				sway_hz = hz;
+			}
+			const Variant dz = mat->get_shader_parameter(SNAME("sway_damping"));
+			if (dz.get_type() == Variant::FLOAT || dz.get_type() == Variant::INT) {
+				sway_damping = dz;
+			}
+		}
+		// The main bend's angle for a part of bend weight 1.
+		float angle = 1.3f;
+		if (!cap) {
+			const float resp = 0.12f / MAX(stiffness, 0.05f);
+			float sway = 0.0f;
+			if (u > 1e-4f) {
+				const float f0 = sway_hz;
+				const float zeta = MAX(sway_damping, 1e-3f);
+				const float sigma = 0.3f * u;
+				const float lu = 56.7f / MAX(u, 0.3f);
+				const float density = sigma * sigma * 4.0f * lu / Math::pow(1.0f + 6.0f * f0 * lu, 5.0f / 3.0f);
+				const float res = Math::sqrt(density * float(Math::PI) * f0 / (4.0f * zeta));
+				sway = Math::sqrt(5.0f) * MIN(res * resp, 0.6f);
+			}
+			angle = MIN(MIN(u * resp, 1.1f) + sway, 1.3f);
+		}
+		// The leaf cards' own turn about their base (cap: the strongest spray swing, 0.25, plus the flutter).
+		const float spray = cap ? 0.25f : MIN(0.1f * Math::pow(u / 6.0f, 11.0f / 6.0f), 0.25f);
+		const float card_turn = (cap || u > 0.3f) ? spray + 0.1f + float(Math::PI) * 0.25f * (cap ? 1.0f : CLAMP((u - 1.35f) / (1.35f * 0.3f), 0.0f, 1.0f)) : 0.0f;
+		const Array arrays = p_mesh->surface_get_arrays(s);
+		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+		const PackedVector2Array uv2 = arrays[Mesh::ARRAY_TEX_UV2];
+		const PackedFloat32Array custom0 = arrays[Mesh::ARRAY_CUSTOM0].get_type() == Variant::PACKED_FLOAT32_ARRAY ? PackedFloat32Array(arrays[Mesh::ARRAY_CUSTOM0]) : PackedFloat32Array();
+		const bool has_uv2 = uv2.size() == verts.size();
+		const bool has_cards = custom0.size() == verts.size() * 4;
+		for (int i = 0; i < verts.size(); i++) {
+			const float w = has_uv2 ? CLAMP(uv2[i].x, 0.0f, 1.0f) : 0.0f;
+			if (w <= 0.0f) {
+				continue;
+			}
+			// The organ's base (the shader's pivot from UV2.y).
+			const float turns = Math::floor(uv2[i].y);
+			const float dist = (uv2[i].y - turns) * 2.0f;
+			const float ha = (turns + 0.5f) / 1024.0f * float(Math::TAU);
+			const Vector3 pivot(Math::cos(ha) * dist, 0.0f, Math::sin(ha) * dist);
+			float r_card = 0.0f;
+			if (has_cards && custom0[i * 4 + 3] >= 1.0f) {
+				r_card = verts[i].distance_to(Vector3(custom0[i * 4], custom0[i * 4 + 1], custom0[i * 4 + 2]));
+			}
+			const float r = verts[i].distance_to(pivot) + r_card;
+			const float a = angle * w;
+			const float move = 2.0f * r * Math::sin(0.5f * a) + r_card * card_turn + 0.006f * w;
+			angle_max = MAX(angle_max, a);
+			offset_max = MAX(offset_max, move);
+			reach_max = MAX(reach_max, r);
+		}
+	}
+	out["angle"] = angle_max;
+	out["offset"] = offset_max;
+	out["reach"] = reach_max;
+	return out;
+}

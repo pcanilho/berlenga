@@ -54,6 +54,14 @@
 				Builds [param count] plants with seeds [member seed], [member seed] + 1, and so on.
 			</description>
 		</method>
+		<method name="get_bend_bounds" qualifiers="static">
+			<return type="Dictionary" />
+			<param index="0" name="mesh" type="Mesh" />
+			<param index="1" name="wind_speed" type="float" default="0.0" />
+			<description>
+				How far the plant shader's wind can move [param mesh] from its rest shape, for sizing ray tracing cages: [code]angle[/code] the largest bend (radians) of any part, [code]offset[/code] the largest distance (m) any vertex moves, [code]reach[/code] the largest distance from a vertex to the base it bends about. The bound follows the shader's own terms (the main bend about each organ's base, the leaf cards' spray swing and flutter, the flutter along the normal) with the stiffness and sway of each surface's material. [param wind_speed] (m/s) gives the bound at that wind; 0 gives the hard caps, which pressing (trample, snow) also reaches.
+			</description>
+		</method>
 		<method name="get_bloom_shares" qualifiers="static">
 			<return type="Vector3" />
 			<param index="0" name="preset" type="int" enum="PlantGenerator.Preset" />
