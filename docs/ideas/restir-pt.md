@@ -171,6 +171,27 @@ old 15.55, slice 2 17.06, slice 3 15.82. PSNR at low spp drops (4 spp: 23.61 aga
 light that was missing is a noisy caustic-like patch; the earlier gains were partly that bias. Canopy, 4 spp: 28.83
 dB, mean 75.99 (76.22 without reuse).
 
+## Step 2, slice 4 (design): one reservoir for direct and indirect light
+
+ReSTIR PT Enhanced section 6.1: the pixel's reservoir holds either the camera hit's light sample (NEE, reconnecting
+at the light point) or its bounce (reconnecting at x2), resampled together, so reuse covers both and the light
+reuse's separate in-trace pass (light_reuse) goes.
+
+- The record at x1 grows to what evalCombinedBRDFSeparate() needs for plain surfaces (base colour, metalness,
+  roughness, dielectric F0, energy compensation, back light, clearcoat and its alpha and normal, the light models;
+  about 10 uints), and the weight becomes the throughput before x1's BSDF. The target becomes the full BSDF
+  (diffuse and specular lobes) times the cosine and the geometry term, so glossy primaries reuse too. Hair,
+  subsurface, anisotropic and transmissive x1 keep tracing without reuse.
+- Initial candidates: the positional NEE sample (light point, area density = selection pdf x the light's own) and
+  the first bounce of any lobe (density = surface_continuation_pdf()), combined by MIS as the trace does now; the
+  sky sample of step 1 joins as a direction. Directional lights stay outside the reservoir (one shadow ray, no
+  variance to reuse).
+- The trace then leaves out, at the camera hit, the positional NEE and the first bounce's returned light; the passes
+  add them back from the reservoir.
+
+This changes the camera hit's shading in raytracing_closest_hit_common_inc.glsl, which the path tracing core owner
+also edits; it lands after agreeing the change there.
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
