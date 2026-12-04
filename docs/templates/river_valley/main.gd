@@ -106,6 +106,14 @@ func _knob(name: String, value: String) -> void:
 			push_warning("unknown knob %s" % name)
 
 func _shoot(out: String) -> void:
+	if not args.has("raster"):
+		# The path tracer builds its surfaces under a per-frame budget: the frames that accumulate start once none
+		# are pending (--pt-wait-max, default 400 frames), as the landscape bench does.
+		var pt_waited := 0
+		while pt_waited < int(args.get("pt-wait-max", "400")) and get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_PENDING_SURFACES) > 0:
+			await RenderingServer.frame_post_draw
+			pt_waited += 1
+		_t("path tracer surfaces ready after %d frames" % pt_waited)
 	var t0 := Time.get_ticks_msec()
 	var n := int(args.get("frames", "32"))
 	for i in n:
