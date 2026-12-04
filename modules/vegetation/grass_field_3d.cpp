@@ -5130,6 +5130,29 @@ Vector3 GrassField3D::get_terracette_at(const Vector3 &p_global_position, const 
 	return WorldContracts::terracette_at(p_global_position, p_gradient);
 }
 
+// Bend bounds (docs/ideas/tetrahedral-cages.md), as PlantGenerator::get_bend_bounds for the plants: how far the blade
+// shader can move a blade from its rest shape, so a cage is sized for this sward. The blade keeps its length and turns
+// its tip by min(|off|, 1.45) (Jahrmann and Wimmer 2017's length-preserving bend); off is the rest lean plus the wind's
+// 0.0021 (wind_response / 0.12) U^2, capped at 1.3 (Dupont et al. 2010 fit, the shader's comment). Any point of a
+// blade of height h moves at most h times the change of its tip's angle, and the wind may blow against the lean, so
+// the change is at most the lean plus the wind's turn. An arching leaf (blade_arch) rides on the same turn: its arc
+// turns by the lean's change, so it moves no further.
+// wind_speed <= 0: the hard caps (pressing by trample, snow or ruts lays blades to 1.45 whatever the wind).
+Dictionary GrassField3D::get_bend_bounds(float p_wind_speed) const {
+	const float h = blade_height.y * 1.2f; // The tallest blade, with the shader's height gains (risers, regrowth).
+	const float rest = MAX(lean, 0.0f);
+	float angle = 1.45f;
+	if (p_wind_speed > 0.0f) {
+		angle = MIN(rest + MIN(0.0021f * (wind_response / 0.12f) * p_wind_speed * p_wind_speed, 1.3f), 1.45f);
+	}
+	const float turn = MIN(angle + rest, float(Math::PI));
+	Dictionary out;
+	out["angle"] = angle;
+	out["offset"] = h * turn;
+	out["reach"] = h;
+	return out;
+}
+
 void GrassField3D::set_terracettes(bool p_on) {
 	terracettes = p_on;
 	if (material.is_valid()) {
@@ -8503,6 +8526,7 @@ void GrassField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_flood_wash_at", "position"), &GrassField3D::get_flood_wash_at);
 	ClassDB::bind_method(D_METHOD("update_flood_map", "center"), &GrassField3D::update_flood_map);
 	ClassDB::bind_static_method("GrassField3D", D_METHOD("get_terracette_at", "global_position", "gradient"), &GrassField3D::get_terracette_at);
+	ClassDB::bind_method(D_METHOD("get_bend_bounds", "wind_speed"), &GrassField3D::get_bend_bounds, DEFVAL(0.0f));
 	ClassDB::bind_method(D_METHOD("set_terracettes", "enabled"), &GrassField3D::set_terracettes);
 	ClassDB::bind_method(D_METHOD("is_terracettes"), &GrassField3D::is_terracettes);
 	ClassDB::bind_method(D_METHOD("set_deer_beds", "enabled"), &GrassField3D::set_deer_beds);
