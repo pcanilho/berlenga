@@ -348,8 +348,7 @@ private:
 	LocalVector<LocalVector<int>> chan_buckets;
 	int chan_bx = 0, chan_bz = 0;
 	LocalVector<int32_t> channel_of_cell; // the channel cut through each cell, -1 none
-	float _apply_channels(real_t p_x, real_t p_z, float p_g, float p_shift = 0.0f) const;
-	float _droplet_term(real_t p_x, real_t p_z, float p_g) const;
+	float _apply_channels(real_t p_x, real_t p_z, float p_g) const;
 	void _bucket_channels();
 	void _cut_tails();
 	// The mean-flow water surface over each river cell cut by _cut_river_channels (NaN elsewhere): the rivers' points
@@ -458,7 +457,7 @@ private:
 	}
 	void _drawn_river_nodes(LocalVector<class TerrainRiver3D *> &r_out, Node *p_node = nullptr) const;
 	void _carve_drawn_rivers(LocalVector<Channel> &r_cut); // lowers heights, fills drawn_rivers
-	static float _channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g, float p_shift = 0.0f);
+	static float _channel_target(const Channel &p_ch, const Vector2 &p_at, float p_g);
 	void _touch_up();
 	void _clear_layers();
 	struct InflowPoint {
