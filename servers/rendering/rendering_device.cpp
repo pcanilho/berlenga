@@ -751,6 +751,107 @@ uint64_t RenderingDevice::micromap_get_size(RID p_micromap) {
 	return micromap->size;
 }
 
+const RDD::ClusterAccelerationStructureCapabilities &RenderingDevice::get_cluster_acceleration_structure_capabilities() const {
+	return driver->get_cluster_acceleration_structure_capabilities();
+}
+
+void RenderingDevice::cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) {
+	driver->cluster_get_build_sizes(p_limits, r_size, r_scratch_size);
+}
+
+void RenderingDevice::cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_template(p_record, r_dst);
+}
+
+void RenderingDevice::cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_instantiate(p_record, r_dst);
+}
+
+void RenderingDevice::cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) {
+	driver->cluster_encode_bottom_level(p_record, r_dst);
+}
+
+Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
+	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
+	ERR_FAIL_COND_V_MSG(!driver->get_cluster_acceleration_structure_capabilities().supported, ERR_UNAVAILABLE, "The current rendering device has no cluster acceleration structures.");
+	ERR_FAIL_COND_V_MSG(_any_list_active(), ERR_INVALID_PARAMETER, "Building clusters is forbidden while a draw, compute or raytracing list is being recorded.");
+	if (p_build.count == 0) {
+		return OK;
+	}
+	ERR_FAIL_COND_V(p_build.limits.max_count < p_build.count, ERR_INVALID_PARAMETER);
+
+	const RDD::ClusterAccelerationStructureCapabilities &caps = driver->get_cluster_acceleration_structure_capabilities();
+	uint32_t record_size = caps.instantiate_record_size;
+	if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TEMPLATES) {
+		record_size = caps.template_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
+		record_size = caps.bottom_level_record_size;
+	}
+
+	Buffer *records = _get_buffer_from_owner(p_build.records);
+	Buffer *dst_addresses = _get_buffer_from_owner(p_build.dst_addresses);
+	Buffer *scratch = _get_buffer_from_owner(p_build.scratch);
+	ERR_FAIL_NULL_V_MSG(records, ERR_INVALID_PARAMETER, "The cluster records are not a valid buffer.");
+	ERR_FAIL_NULL_V_MSG(dst_addresses, ERR_INVALID_PARAMETER, "The cluster destination addresses are not a valid buffer.");
+	ERR_FAIL_NULL_V_MSG(scratch, ERR_INVALID_PARAMETER, "The cluster scratch is not a valid buffer.");
+	const bool implicit = p_build.limits.implicit_destinations;
+	for (const Buffer *input : { records, dst_addresses }) {
+		if (implicit && input == dst_addresses) {
+			ERR_FAIL_COND_V(!input->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER);
+			continue;
+		}
+		ERR_FAIL_COND_V_MSG(!input->usage.has_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT) || !input->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER, "Cluster build inputs must be created with BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT and BUFFER_CREATION_DEVICE_ADDRESS_BIT.");
+	}
+	uint64_t implicit_data = 0;
+	if (implicit) {
+		Buffer *storage = _get_buffer_from_owner(p_build.implicit_storage);
+		ERR_FAIL_NULL_V_MSG(storage, ERR_INVALID_PARAMETER, "Implicit cluster destinations need a valid cluster storage buffer.");
+		ERR_FAIL_COND_V_MSG(!storage->usage.has_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT), ERR_INVALID_PARAMETER, "The implicit cluster block must be created with BUFFER_CREATION_CLUSTER_STORAGE_BIT.");
+		uint64_t block_size = 0;
+		uint64_t scratch_size = 0;
+		driver->cluster_get_build_sizes(p_build.limits, block_size, scratch_size);
+		ERR_FAIL_COND_V_MSG(p_build.implicit_offset + block_size + caps.cluster_alignment > storage->size, ERR_INVALID_PARAMETER, "The implicit cluster block is too small for the operation's limits.");
+		const uint64_t alignment = MAX(uint64_t(caps.cluster_alignment), uint64_t(1));
+		const uint64_t base = driver->buffer_get_device_address(storage->driver_id) + p_build.implicit_offset;
+		implicit_data = (base + alignment - 1) / alignment * alignment;
+	}
+	ERR_FAIL_COND_V(!scratch->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V(p_build.records_offset + uint64_t(p_build.count) * record_size > records->size, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V(p_build.dst_addresses_offset + uint64_t(p_build.count) * sizeof(uint64_t) > dst_addresses->size, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V_MSG(p_build.dst_addresses_offset % sizeof(uint64_t) != 0, ERR_INVALID_PARAMETER, "Cluster destination addresses must be 8-byte aligned.");
+	_check_transfer_worker_buffer(records);
+	_check_transfer_worker_buffer(dst_addresses);
+
+	RDD::ClusterBuild build;
+	build.limits = p_build.limits;
+	build.count = p_build.count;
+	build.src_records = driver->buffer_get_device_address(records->driver_id) + p_build.records_offset;
+	build.dst_addresses = driver->buffer_get_device_address(dst_addresses->driver_id) + p_build.dst_addresses_offset;
+	build.scratch = driver->buffer_get_device_address(scratch->driver_id);
+	build.implicit_data = implicit_data;
+	draw_graph.add_cluster_build(build);
+	return OK;
+}
+
+RID RenderingDevice::blas_create_from_cluster(RID p_storage, uint64_t p_offset) {
+	ERR_FAIL_COND_V_MSG(!driver->get_cluster_acceleration_structure_capabilities().supported, RID(), "The current rendering device has no cluster acceleration structures.");
+	Buffer *storage = _get_buffer_from_owner(p_storage);
+	ERR_FAIL_NULL_V_MSG(storage, RID(), "The cluster storage is not a valid buffer.");
+	ERR_FAIL_COND_V_MSG(!storage->usage.has_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT), RID(), "The cluster storage must be created with BUFFER_CREATION_CLUSTER_STORAGE_BIT.");
+	ERR_FAIL_COND_V(p_offset >= storage->size, RID());
+
+	AccelerationStructure acceleration_structure;
+	acceleration_structure.type = RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+	acceleration_structure.driver_id = driver->blas_create_from_cluster(driver->buffer_get_device_address(storage->driver_id) + p_offset);
+	ERR_FAIL_COND_V(!acceleration_structure.driver_id, RID());
+	// Built by cluster_build(), never by this BLAS: TLAS builds may reference it at once.
+	acceleration_structure.invalidated = false;
+	RID id = acceleration_structure_owner.make_rid(acceleration_structure);
+	// Freeing the storage frees the view with it.
+	_add_dependency(id, p_storage);
+	return id;
+}
+
 bool RenderingDevice::acceleration_structure_is_valid(RID p_acceleration_structure) {
 	return acceleration_structure_owner.owns(p_acceleration_structure);
 }
@@ -2524,6 +2625,11 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	if (p_creation_bits.has_flag(BUFFER_CREATION_MICROMAP_BUILD_INPUT_READ_ONLY_BIT)) {
 		ERR_FAIL_COND_V_MSG(!driver->get_opacity_micromap_capabilities().supported, RID(), "The GPU doesn't support opacity micromaps.");
 		buffer.usage.set_flag(RDD::BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT);
+	}
+	if (p_creation_bits.has_flag(BUFFER_CREATION_CLUSTER_STORAGE_BIT)) {
+		ERR_FAIL_COND_V_MSG(!driver->get_cluster_acceleration_structure_capabilities().supported, RID(), "The GPU doesn't support cluster acceleration structures.");
+		buffer.usage.set_flag(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT);
+		buffer.usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT);
 	}
 
 	buffer.driver_id = driver->buffer_create(buffer.size, buffer.usage, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
