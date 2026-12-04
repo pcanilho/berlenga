@@ -35,7 +35,7 @@ layout(set = 0, binding = RT_IR_BINDING, std430) restrict buffer IndirectReuseBu
 rt_ir;
 
 #define RT_IR_HEADER 4u // must match RT_INDIRECT_REUSE_HEADER (render_raytracing.h)
-#define RT_IR_STRIDE 10u // must match RT_INDIRECT_REUSE_STRIDE
+#define RT_IR_STRIDE 11u // must match RT_INDIRECT_REUSE_STRIDE
 #define RT_IR_RECORD 10u // must match RT_INDIRECT_REUSE_RECORD
 #define RT_IR_SLOTS 3u // must match RT_INDIRECT_REUSE_SLOTS: two frames of reservoirs, then the temporal pass's
 #define RT_IR_TEMPORAL_SLOT 2u
@@ -56,6 +56,18 @@ rt_ir;
 #define RT_IR_DIFFUSE_FLAG (1u << 23) // bounce 0: the diffuse lobe was taken; bounce 1: x2 is rough
 
 #define RT_IR_ROUGH_BIT (1u << 24) // reservoir flags word
+#define RT_IR_AGE_SHIFT 25u // reservoir flags word, bits 25-31: frames the sample has been kept
+#define RT_IR_AGE_MAX 127u
+// Final-shading decorrelation for DLSS Ray Reconstruction (RTXDI 3.1's stagnancy mode, ChangeLog 3.1.0, with its
+// default parameters): RR expects samples independent from frame to frame, and a reservoir that keeps the same
+// sample for many frames feeds it a frozen pattern. Stagnancy is the age of the sample a pixel shades with over
+// RT_IR_STAGNANCY_AGE frames, smoothed over time (exponential moving average, RT_IR_STAGNANCY_EMA, reprojected);
+// with probability saturate(4 RT_IR_DECORRELATION sqrt(stagnancy)) the pixel shades with its own initial sample
+// instead of the resampled one. Both are unbiased estimates, so the mixture is too; the stored reservoir (the
+// history) is unchanged.
+#define RT_IR_STAGNANCY_AGE 40.0
+#define RT_IR_STAGNANCY_EMA 0.2
+#define RT_IR_DECORRELATION 0.4
 
 bool rt_ir_enabled() {
 	// Specialization constant first: with the setting off the whole reuse folds away (no live state across traces).
@@ -154,6 +166,8 @@ struct IRReservoir {
 	uint M;
 	bool rough; // x2 may be reconnected to other surfaces
 	float W; // contribution weight, area measure at x2 (solid angle for the sky)
+	uint age; // frames the sample has been kept (RT_IR_AGE_MAX at most)
+	float stagnancy; // smoothed age (final reservoirs only; see RT_IR_STAGNANCY_AGE)
 };
 
 uint rt_ir_base(uint p_slot, ivec2 p_pixel) {
@@ -173,6 +187,8 @@ IRReservoir rt_ir_load(uint p_slot, ivec2 p_pixel) {
 	r.L = vec3(unpackHalf2x16(rt_ir.data[b + 7u]), unpackHalf2x16(w8 & 0xFFFFu).x);
 	r.M = (w8 >> 16u) & 0xFFu;
 	r.rough = (w8 & RT_IR_ROUGH_BIT) != 0u;
+	r.age = w8 >> RT_IR_AGE_SHIFT;
+	r.stagnancy = uintBitsToFloat(rt_ir.data[b + 10u]);
 	r.W = uintBitsToFloat(rt_ir.data[b + 9u]);
 	return r;
 }
@@ -189,7 +205,8 @@ void rt_ir_store(uint p_slot, ivec2 p_pixel, IRReservoir r) {
 	rt_ir.data[b + 6u] = rt_ir_pack_dir(r.n2);
 	vec3 L = has ? r.L : vec3(0.0);
 	rt_ir.data[b + 7u] = packHalf2x16(L.rg);
-	rt_ir.data[b + 8u] = (packHalf2x16(vec2(L.b, 0.0)) & 0xFFFFu) | (min(r.M, 255u) << 16u) | (r.rough ? RT_IR_ROUGH_BIT : 0u);
+	rt_ir.data[b + 8u] = (packHalf2x16(vec2(L.b, 0.0)) & 0xFFFFu) | (min(r.M, 255u) << 16u) | (r.rough ? RT_IR_ROUGH_BIT : 0u) | (min(r.age, RT_IR_AGE_MAX) << RT_IR_AGE_SHIFT);
+	rt_ir.data[b + 10u] = floatBitsToUint(r.stagnancy);
 	rt_ir.data[b + 9u] = floatBitsToUint(has ? r.W : 0.0);
 }
 
@@ -308,6 +325,8 @@ IRFresh rt_ir_fresh_init() {
 	f.r.M = 1u;
 	f.r.rough = false;
 	f.r.W = 0.0;
+	f.r.age = 0u;
+	f.r.stagnancy = 0.0;
 	f.w_sum = 0.0;
 	f.t = 0.0;
 	f.k = 0u;
@@ -334,6 +353,8 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	c.dir = p_dir;
 	c.dist = 0.0;
 	c.W = 0.0;
+	c.age = 0u;
+	c.stagnancy = 0.0;
 	// The path's density for the direction, in area measure at x2 when it reached a surface.
 	float pdf = rt_ir_cosine(N, Ng, p_dir) / PI;
 	if (!(pdf > 0.0)) {
@@ -494,6 +515,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], uint count, vec
 		out_r.L = s.L;
 		out_r.n2 = s.n2;
 		out_r.rough = s.rough;
+		out_r.age = s.age;
 		out_r.dir = chosen_dir;
 		out_r.dist = s.dist > 0.0 ? chosen_dist : 0.0;
 		out_r.W = w_sum / chosen_target;
@@ -515,6 +537,8 @@ IRReservoir rt_ir_empty(vec3 x1, vec3 N) {
 	r.M = 0u;
 	r.rough = false;
 	r.W = 0.0;
+	r.age = 0u;
+	r.stagnancy = 0.0;
 	return r;
 }
 
@@ -576,11 +600,14 @@ void rt_ir_temporal_pass() {
 	uint count = 1u;
 	if (has_prev) {
 		prev.M = min(prev.M, rt_ir_enhanced() ? rt_ir_decorrelated_cap(ivec2(floor(prev_px)), prev, rng) : RT_IR_M_CAP);
+		prev.age = min(prev.age + 1u, RT_IR_AGE_MAX); // a frame older
 		res[count++] = prev;
 	}
 	vec3 vis;
 	vec3 none[RT_IR_MAX_CANDIDATES];
 	IRReservoir t = count > 1u ? rt_ir_combine(res, count, x1, N, Ng, eye_dist, false, none, none, rng, vis) : fresh;
+	// Carries last frame's smoothed stagnancy to the spatial pass (-1: none, start from this frame's).
+	t.stagnancy = has_prev ? prev.stagnancy : -1.0;
 	rt_ir_store(RT_IR_TEMPORAL_SLOT, pixel, t);
 }
 
@@ -725,8 +752,18 @@ void rt_ir_spatial_pass() {
 		}
 	}
 	vec3 vis;
+	IRReservoir initial = rt_ir_load(state & 1u, pixel); // the trace's, before this pass replaces it
 	IRReservoir out_r = rt_ir_combine(res, count, x1, N, Ng, eye_dist, true, vis_here, vis_there, rng, vis);
+	float stagnancy_now = min(float(out_r.age) / RT_IR_STAGNANCY_AGE, 1.0);
+	out_r.stagnancy = self_r.stagnancy < 0.0 ? stagnancy_now : mix(self_r.stagnancy, stagnancy_now, RT_IR_STAGNANCY_EMA);
 	rt_ir_store(state & 1u, pixel, out_r);
+	if ((RT_FLAGS & RT_FLAG_DLSS_RR_ENABLED) != 0u && initial.W > 0.0) {
+		float p = clamp(4.0 * RT_IR_DECORRELATION * sqrt(out_r.stagnancy), 0.0, 1.0);
+		if (rand(rng) < p) {
+			out_r = initial; // the pixel's own sample, traced from here
+			vis = vec3(1.0);
+		}
+	}
 	if (out_r.W > 0.0) {
 		vec3 dir = out_r.dir;
 		float g = burley ? rt_ir_burley(N, V, dir, roughness) : 1.0;
