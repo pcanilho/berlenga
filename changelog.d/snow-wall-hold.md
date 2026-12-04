@@ -1,1 +1,0 @@
-- Snow: steep walls keep the pack the snowpack holds there instead of shedding it again at the ground's angle of repose, so their snow follows slope, gullies and wind rather than an even pattern of bare patches.
