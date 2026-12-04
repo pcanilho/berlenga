@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "render_raytracing_persistent.h"
+#include "render_raytracing_tet_cage.h"
 #include "render_raytracing_volumes.h"
 
 #include "core/config/project_settings.h"
@@ -1076,6 +1077,14 @@ void RenderRaytracing::cleanup_caches() {
 	}
 	surface_lod_cache.clear();
 
+	for (KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
+		_free_cage_surface(*kv.value);
+		memdelete(kv.value);
+	}
+	cage_surfaces.clear();
+	cage_requests.clear();
+	cage_version++;
+
 	for (KeyValue<RTMeshGroupKey, RTMeshGroupEntry> &kv : mesh_groups) {
 		_free_blas_resources(blas_transform_pool, kv.value.blas, kv.value.transforms.ptr(), kv.value.transforms.size());
 	}
@@ -1442,6 +1451,7 @@ void RenderRaytracing::prepare_frame() {
 	_evict_dead_mesh_groups();
 	_evict_surfaces(current_frame);
 	_evict_surface_lods(current_frame);
+	_evict_cage_surfaces(current_frame);
 	_omm_process();
 
 	// Finish async HG compiles so live_ready_mask matches this frame (sync path fills at build_tlas end).
@@ -2096,6 +2106,342 @@ bool RenderRaytracing::is_rest_surface(const void *p_surf, bool p_off_view) cons
 		return false;
 	}
 	return !p_off_view || rest_view.planes.is_empty() || !aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
+}
+
+// ---------------------------------------------------------------------------
+// Tetrahedral cages
+// ---------------------------------------------------------------------------
+
+RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *p_surf, uint32_t p_surface_counter, bool &r_pending) {
+	r_pending = false;
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	if (!tet_cages || !surf->shader || !surf->shader->rt_capture.far_rest || !surf->owner || !surf->owner->data) {
+		return nullptr;
+	}
+	uint32_t cache_key = 0;
+	uint32_t mesh_rid_version = 0;
+	_surface_cache_key(p_surf, cache_key, mesh_rid_version);
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	RTCageSurface **found = cage_surfaces.getptr(cache_key);
+	RTCageSurface *cage = found ? *found : nullptr;
+	if (cage && cage->rid_version == mesh_rid_version && cage->surface_counter == p_surface_counter) {
+		cage->last_used_frame = frame;
+		r_pending = !cage->tried;
+		return cage->built ? cage : nullptr;
+	}
+	if (cage) {
+		_free_cage_surface(*cage);
+		cage->tried = false;
+	} else {
+		cage = memnew(RTCageSurface);
+		cage_surfaces.insert(cache_key, cage);
+	}
+	cage->rid_version = mesh_rid_version;
+	cage->surface_counter = p_surface_counter;
+	cage->last_used_frame = frame;
+	// Built at the start of the next view: reading the mesh back stalls the GPU, which can't happen inside a pass.
+	CageRequest request;
+	request.cache_key = cache_key;
+	request.mesh = surf->owner->data->base;
+	if (surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
+		request.mesh = RendererRD::MeshStorage::get_singleton()->multimesh_get_mesh(request.mesh);
+	}
+	request.surface_index = surf->surface_index;
+	cage_requests.push_back(request);
+	r_pending = true;
+	return nullptr;
+}
+
+void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_list) {
+	const bool enabled = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tet_cages");
+	if (enabled != tet_cages) {
+		tet_cages = enabled;
+		cage_version++;
+	}
+	// A cage of a big mesh takes a while on the CPU: one a view.
+	while (!cage_requests.is_empty()) {
+		const CageRequest request = cage_requests[0];
+		cage_requests.remove_at(0);
+		RTCageSurface **cage = cage_surfaces.getptr(request.cache_key);
+		if (!cage || (*cage)->tried) {
+			continue;
+		}
+		(*cage)->tried = true;
+		_build_cage_surface(request, **cage, r_dirty_blas_list);
+		cage_version++;
+		break;
+	}
+}
+
+// The source's attributes at each piece vertex: linear ones interpolated on the source triangle as the rasterizer
+// would, packed ones (bones, byte and half custom data) from the triangle corner nearest the vertex.
+static Array _rt_cage_arrays(const Array &p_source, uint64_t p_format, const RTTetCage &p_cage, const PackedInt32Array &p_indices, uint32_t p_source_vertex_count) {
+	Array out;
+	out.resize(RSE::ARRAY_MAX);
+	const uint32_t count = p_cage.positions.size();
+	auto corner = [&](uint32_t p_vertex, int p_k) -> uint32_t {
+		const uint32_t t = p_cage.vertex_source_triangle[p_vertex];
+		return p_indices.is_empty() ? t * 3 + p_k : uint32_t(p_indices[t * 3 + p_k]);
+	};
+	auto nearest = [&](uint32_t p_vertex) -> uint32_t {
+		const Vector3 &w = p_cage.vertex_barycentric[p_vertex];
+		return corner(p_vertex, w.x >= w.y && w.x >= w.z ? 0 : (w.y >= w.z ? 1 : 2));
+	};
+
+	PackedVector3Array positions;
+	positions.resize(count);
+	for (uint32_t i = 0; i < count; i++) {
+		positions.write[i] = p_cage.positions[i];
+	}
+	out[RSE::ARRAY_VERTEX] = positions;
+
+	if (p_source[RSE::ARRAY_NORMAL].get_type() == Variant::PACKED_VECTOR3_ARRAY) {
+		const PackedVector3Array src = p_source[RSE::ARRAY_NORMAL];
+		PackedVector3Array dst;
+		dst.resize(count);
+		for (uint32_t i = 0; i < count; i++) {
+			const Vector3 &w = p_cage.vertex_barycentric[i];
+			const Vector3 n = src[corner(i, 0)] * w.x + src[corner(i, 1)] * w.y + src[corner(i, 2)] * w.z;
+			dst.write[i] = n.length_squared() > 0.0f ? n.normalized() : src[nearest(i)];
+		}
+		out[RSE::ARRAY_NORMAL] = dst;
+	}
+	if (p_source[RSE::ARRAY_TANGENT].get_type() == Variant::PACKED_FLOAT32_ARRAY) {
+		const PackedFloat32Array src = p_source[RSE::ARRAY_TANGENT];
+		if (uint32_t(src.size()) == p_source_vertex_count * 4) {
+			PackedFloat32Array dst;
+			dst.resize(count * 4);
+			for (uint32_t i = 0; i < count; i++) {
+				const Vector3 &w = p_cage.vertex_barycentric[i];
+				Vector3 t;
+				for (int k = 0; k < 3; k++) {
+					const uint32_t c = corner(i, k);
+					t += Vector3(src[c * 4], src[c * 4 + 1], src[c * 4 + 2]) * w[k];
+				}
+				const uint32_t n = nearest(i);
+				if (t.length_squared() <= 0.0f) {
+					t = Vector3(src[n * 4], src[n * 4 + 1], src[n * 4 + 2]);
+				}
+				t = t.normalized();
+				dst.write[i * 4] = t.x;
+				dst.write[i * 4 + 1] = t.y;
+				dst.write[i * 4 + 2] = t.z;
+				dst.write[i * 4 + 3] = src[n * 4 + 3];
+			}
+			out[RSE::ARRAY_TANGENT] = dst;
+		}
+	}
+	if (p_source[RSE::ARRAY_COLOR].get_type() == Variant::PACKED_COLOR_ARRAY) {
+		const PackedColorArray src = p_source[RSE::ARRAY_COLOR];
+		PackedColorArray dst;
+		dst.resize(count);
+		for (uint32_t i = 0; i < count; i++) {
+			const Vector3 &w = p_cage.vertex_barycentric[i];
+			dst.write[i] = src[corner(i, 0)] * w.x + src[corner(i, 1)] * w.y + src[corner(i, 2)] * w.z;
+		}
+		out[RSE::ARRAY_COLOR] = dst;
+	}
+	for (int a : { int(RSE::ARRAY_TEX_UV), int(RSE::ARRAY_TEX_UV2) }) {
+		if (p_source[a].get_type() != Variant::PACKED_VECTOR2_ARRAY) {
+			continue;
+		}
+		const PackedVector2Array src = p_source[a];
+		PackedVector2Array dst;
+		dst.resize(count);
+		for (uint32_t i = 0; i < count; i++) {
+			const Vector3 &w = p_cage.vertex_barycentric[i];
+			dst.write[i] = src[corner(i, 0)] * w.x + src[corner(i, 1)] * w.y + src[corner(i, 2)] * w.z;
+		}
+		out[a] = dst;
+	}
+	for (int c = 0; c < RSE::ARRAY_CUSTOM_COUNT; c++) {
+		const int a = RSE::ARRAY_CUSTOM0 + c;
+		if (p_source[a].get_type() == Variant::PACKED_FLOAT32_ARRAY) {
+			const PackedFloat32Array src = p_source[a];
+			const uint32_t comps = p_source_vertex_count ? uint32_t(src.size()) / p_source_vertex_count : 0;
+			PackedFloat32Array dst;
+			dst.resize(count * comps);
+			for (uint32_t i = 0; i < count; i++) {
+				const Vector3 &w = p_cage.vertex_barycentric[i];
+				for (uint32_t k = 0; k < comps; k++) {
+					dst.write[i * comps + k] = src[corner(i, 0) * comps + k] * w.x + src[corner(i, 1) * comps + k] * w.y + src[corner(i, 2) * comps + k] * w.z;
+				}
+			}
+			out[a] = dst;
+		} else if (p_source[a].get_type() == Variant::PACKED_BYTE_ARRAY) {
+			const PackedByteArray src = p_source[a];
+			const uint32_t bytes = p_source_vertex_count ? uint32_t(src.size()) / p_source_vertex_count : 0;
+			PackedByteArray dst;
+			dst.resize(count * bytes);
+			for (uint32_t i = 0; i < count; i++) {
+				memcpy(dst.ptrw() + i * bytes, src.ptr() + nearest(i) * bytes, bytes);
+			}
+			out[a] = dst;
+		}
+	}
+	for (int a : { int(RSE::ARRAY_BONES), int(RSE::ARRAY_WEIGHTS) }) {
+		if (p_source[a].get_type() == Variant::NIL || !(p_format & (1ULL << a))) {
+			continue;
+		}
+		const int per = (p_format & RSE::ARRAY_FLAG_USE_8_BONE_WEIGHTS) ? 8 : 4;
+		if (a == RSE::ARRAY_BONES) {
+			const PackedInt32Array src = p_source[a];
+			PackedInt32Array dst;
+			dst.resize(count * per);
+			for (uint32_t i = 0; i < count; i++) {
+				for (int k = 0; k < per; k++) {
+					dst.write[i * per + k] = src[nearest(i) * per + k];
+				}
+			}
+			out[a] = dst;
+		} else {
+			const PackedFloat32Array src = p_source[a];
+			PackedFloat32Array dst;
+			dst.resize(count * per);
+			for (uint32_t i = 0; i < count; i++) {
+				for (int k = 0; k < per; k++) {
+					dst.write[i * per + k] = src[nearest(i) * per + k];
+				}
+			}
+			out[a] = dst;
+		}
+	}
+	return out;
+}
+
+void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (!p_request.mesh.is_valid() || !mesh_storage->owns_mesh(p_request.mesh) || int(p_request.surface_index) >= mesh_storage->mesh_get_surface_count(p_request.mesh) || mesh_storage->mesh_get_blend_shape_count(p_request.mesh) > 0) {
+		return;
+	}
+	const RenderingServerTypes::SurfaceData source = static_cast<const RendererRD::MeshStorage *>(mesh_storage)->mesh_get_surface(p_request.mesh, int(p_request.surface_index));
+	if (source.primitive != RSE::PRIMITIVE_TRIANGLES || (source.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || source.vertex_count == 0) {
+		return;
+	}
+	const Array arrays = RenderingServer::get_singleton()->mesh_create_arrays_from_surface_data(source);
+	const PackedVector3Array positions = arrays[RSE::ARRAY_VERTEX];
+	const PackedInt32Array indices = arrays[RSE::ARRAY_INDEX];
+	LocalVector<Vector3> cage_positions;
+	cage_positions.resize(positions.size());
+	for (int i = 0; i < positions.size(); i++) {
+		cage_positions[i] = positions[i];
+	}
+	LocalVector<uint32_t> cage_indices;
+	cage_indices.resize(indices.size());
+	for (int i = 0; i < indices.size(); i++) {
+		cage_indices[i] = uint32_t(indices[i]);
+	}
+	const RTTetCage cage = rt_build_tet_cage(cage_positions.ptr(), cage_positions.size(), cage_indices.is_empty() ? nullptr : cage_indices.ptr(), cage_indices.size());
+	if (cage.is_empty()) {
+		return;
+	}
+
+	// The pieces tet by tet. A 16-bit index range then starts on a 4-byte boundary, as the hit shaders read them:
+	// a tet with an odd triangle count gets a degenerate one, outside its BLAS.
+	Array out = _rt_cage_arrays(arrays, source.format, cage, indices, positions.size());
+	PackedInt32Array out_indices;
+	LocalVector<uint32_t> first, count;
+	for (uint32_t t = 0; t < cage.tet_count(); t++) {
+		first.push_back(out_indices.size() / 3);
+		count.push_back(cage.tet_first_triangle[t + 1] - cage.tet_first_triangle[t]);
+		for (uint32_t p = cage.tet_first_triangle[t] * 3; p < cage.tet_first_triangle[t + 1] * 3; p++) {
+			out_indices.push_back(int32_t(cage.indices[p]));
+		}
+		if (count[t] & 1) {
+			const int32_t v = int32_t(cage.indices[cage.tet_first_triangle[t] * 3]);
+			out_indices.push_back(v);
+			out_indices.push_back(v);
+			out_indices.push_back(v);
+		}
+	}
+	out[RSE::ARRAY_INDEX] = out_indices;
+	// Uncompressed: every tet's BLAS reads the same positions with no decode transform.
+	const uint64_t flags = source.format & ~((1ULL << RSE::ARRAY_MAX) - 1ULL) & ~uint64_t(RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
+	RenderingServerTypes::SurfaceData pieces;
+	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&pieces, RSE::PRIMITIVE_TRIANGLES, out, Array(), Dictionary(), flags) != OK);
+	r_cage.mesh = mesh_storage->mesh_allocate();
+	mesh_storage->mesh_initialize(r_cage.mesh);
+	mesh_storage->mesh_add_surface(r_cage.mesh, pieces);
+	void *piece_surface = mesh_storage->mesh_get_surface(r_cage.mesh, 0u);
+	ERR_FAIL_NULL(piece_surface);
+
+	RD::AccelerationStructureGeometry as_geom;
+	if (!_fill_surface_blas_geometry(piece_surface, RID(), RID(), false, &r_cage.surface, as_geom, 0) || (r_cage.surface.geometry.flags & RT_GEOM_FLAG_COMPRESSED)) {
+		_free_cage_surface(r_cage);
+		return;
+	}
+	const uint32_t index_size = r_cage.surface.geometry.index_format == RT_INDEX_FORMAT_UINT16 ? 2u : 4u;
+	ERR_FAIL_COND(r_cage.surface.geometry.index_format == RT_INDEX_FORMAT_NONE);
+	const String name = "RT BLAS cage [" + itos(p_request.cache_key) + "]";
+	r_cage.tet_blas.resize(cage.tet_count());
+	r_cage.tet_geometry.resize(cage.tet_count());
+	r_cage.tet_center.resize(cage.tet_count());
+	for (uint32_t t = 0; t < cage.tet_count(); t++) {
+		RD::AccelerationStructureGeometry tet_geom = as_geom;
+		tet_geom.geometry.triangles.index_offset += first[t] * 3 * index_size;
+		tet_geom.geometry.triangles.index_count = count[t] * 3;
+		r_cage.tet_blas[t] = _create_blas({ &tet_geom, 1 }, false, false, name, r_dirty_blas_list);
+		r_cage.tet_center[t] = (cage.cage_vertices[cage.tets[t * 4]] + cage.cage_vertices[cage.tets[t * 4 + 1]] + cage.cage_vertices[cage.tets[t * 4 + 2]] + cage.cage_vertices[cage.tets[t * 4 + 3]]) * 0.25f;
+		RT_GeometryData &geometry = r_cage.tet_geometry[t];
+		geometry = r_cage.surface.geometry;
+		geometry.index_buffer_address += uint64_t(first[t]) * 3 * index_size;
+		geometry.primitive_count = count[t];
+		if (!r_cage.tet_blas[t].is_valid()) {
+			_free_cage_surface(r_cage);
+			return;
+		}
+	}
+	r_cage.piece_triangles = cage.piece_triangle_count();
+	r_cage.built = true;
+	print_verbose(vformat("Raytracing: caged mesh surface %d: %d triangles into %d tets, %d pieces.", p_request.cache_key, indices.is_empty() ? positions.size() / 3 : indices.size() / 3, cage.tet_count(), r_cage.piece_triangles));
+}
+
+void RenderRaytracing::_free_cage_surface(RTCageSurface &r_cage) {
+	for (RID &blas : r_cage.tet_blas) {
+		_free_blas_resources(blas_transform_pool, blas, nullptr, 0);
+	}
+	r_cage.tet_blas.clear();
+	r_cage.tet_geometry.clear();
+	r_cage.tet_center.clear();
+	_free_blas_resources(blas_transform_pool, r_cage.surface.blas, &r_cage.surface.blas_transform, 1);
+	r_cage.surface = RTSurfaceData();
+	if (r_cage.mesh.is_valid()) {
+		RendererRD::MeshStorage::get_singleton()->mesh_free(r_cage.mesh);
+		r_cage.mesh = RID();
+	}
+	r_cage.piece_triangles = 0;
+	r_cage.built = false;
+}
+
+// Frees the cages no instance traced for a while.
+void RenderRaytracing::_evict_cage_surfaces(uint32_t p_frame) {
+	static const uint32_t CAGE_TTL = 120; // Frames a cage stays after its last use.
+	LocalVector<uint32_t> expired;
+	for (const KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
+		if (p_frame - kv.value->last_used_frame <= CAGE_TTL) {
+			continue;
+		}
+		bool held = false;
+		for (const RID &blas : kv.value->tet_blas) {
+			if (_persistent_blas_referenced(blas)) {
+				held = true;
+				break;
+			}
+		}
+		if (!held) {
+			expired.push_back(kv.key);
+		}
+	}
+	for (uint32_t key : expired) {
+		RTCageSurface *cage = cage_surfaces[key];
+		if (cage->built) {
+			cage_version++;
+		}
+		_free_cage_surface(*cage);
+		memdelete(cage);
+		cage_surfaces.erase(key);
+	}
 }
 
 // Captures taken under another mode may belong to surfaces that aren't captured anymore, so all are dropped.
@@ -4377,6 +4723,8 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	key = hash_murmur3_one_64(_rt_hash_bytes(&trace_origin, sizeof(Vector3)), key);
 	// A micromap that landed or went changes the BLAS of every instance tracing its surface.
 	key = hash_murmur3_one_64(omm_version, key);
+	// So does a cage that landed or went.
+	key = hash_murmur3_one_64(cage_version, key);
 	bool reset = key != p.global_key;
 	p.global_key = key;
 
@@ -5538,6 +5886,11 @@ private:
 	void _fill_surface_key(const ShaderData *p_shader, const RTMaterialData *p_mat_data, ShaderData::RTBlendClass p_blend_class, uint8_t p_tlas_mask,
 			RTSurfaceGroupKey &r_key, uint32_t &r_material_flags) const;
 	uint32_t _push_tlas_instance(const Transform3D &p_transform, RID p_blas, const RTSurfaceGroupKey &p_key, bool p_transparent, bool p_raster_mirror);
+	// One TLAS instance per tet of p_cage, each with its entry; p_instance_data is the MultiMesh record's, if any.
+	void _push_cage_instances(const RenderRaytracing::RTCageSurface &p_cage, const Transform3D &p_transform, const RTSurfaceGroupKey &p_key, bool p_transparent, bool p_raster_mirror,
+			const RTMaterialData *p_mat_data, uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index,
+			uint32_t p_material_slot, uint64_t p_instance_data_address, const MMInstanceData *p_instance_data);
+	LocalVector<RenderRaytracing::RTCageSurface *> cage_scratch;
 	void _push_tlas_entry(const RT_GeometryData &p_geometry, const RTGeometrySources &p_sources, uint32_t p_facing_flags, const RTMaterialData *p_mat_data,
 			uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index, uint32_t p_material_slot = UINT32_MAX);
 
@@ -6341,8 +6694,21 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 			}
 		}
 	}
+	// Members traced through a tetrahedral cage take one TLAS instance per tet, so they never join a group.
+	LocalVector<RenderRaytracing::RTCageSurface *> &cages = cage_scratch;
+	cages.resize(p_members.size());
+	bool any_cage = false;
+	for (uint32_t m = 0; m < p_members.size(); m++) {
+		cages[m] = nullptr;
+		if (p_members[m].deformed_kind == RT_PLAN_DEFORMED_NONE && !billboard.is_camera_dependent()) {
+			bool pending = false;
+			cages[m] = rt.get_cage_surface(p_members[m].surf, p_members[m].surface_counter, pending);
+			pending_surface_count += pending ? 1 : 0;
+			any_cage = any_cage || cages[m];
+		}
+	}
 	RTMeshGroupEntry *group = nullptr;
-	if (p_members.size() > 1 && !any_lod) {
+	if (p_members.size() > 1 && !any_lod && !any_cage) {
 		RTMeshGroupKey group_key;
 		group_key.mesh_id = p_inst.data->base.get_id();
 		group_key.surface_mask = p_group.surface_mask;
@@ -6372,8 +6738,14 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 			_push_tlas_entry(group->geometries[m], group->sources[m], facing_flags, rt.touch_material(member.material_slot), member.material_flags, p_inst.layer_mask, uniforms_ofs, instance_alpha, motion_index, member.material_slot);
 		}
 	} else {
-		for (const RTPlanSurface &member : p_members) {
+		for (uint32_t m = 0; m < p_members.size(); m++) {
+			const RTPlanSurface &member = p_members[m];
 			const RTMaterialData *mat_data = rt.touch_material(member.material_slot);
+			if (cages[m]) {
+				_push_cage_instances(*cages[m], tlas_transform, _rt_member_key(p_group, member), member.flags & RT_PLAN_SURFACE_TRANSPARENT, p_inst.mirror, mat_data, member.material_flags,
+						p_inst.layer_mask, uniforms_ofs, instance_alpha, motion_index, member.material_slot, 0, nullptr);
+				continue;
+			}
 			const uint32_t lod = any_lod ? _surface_lod(p_inst, member) : 0;
 			RTSurfaceData *surf_data = _process_plan_surface(p_inst, member, lod);
 			if (!surf_data || !surf_data->blas.is_valid()) {
@@ -6579,11 +6951,17 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 	}
 
 	const DirtyMark mark = _dirty_mark();
-	RTSurfaceData *surf_data = rt.process_surface(p_pending.mm_surf, p_pending.surface_counter, p_pending.instance_transform, dirty_blas_list);
-	if (!surf_data || !surf_data->blas.is_valid()) {
+	RenderRaytracing::RTCageSurface *cage = nullptr;
+	if (p_pending.bake.billboard_index == UINT32_MAX) {
+		bool cage_pending = false;
+		cage = rt.get_cage_surface(p_pending.mm_surf, p_pending.surface_counter, cage_pending);
+		pending_surface_count += cage_pending ? 1 : 0;
+	}
+	RTSurfaceData *surf_data = cage ? &cage->surface : rt.process_surface(p_pending.mm_surf, p_pending.surface_counter, p_pending.instance_transform, dirty_blas_list);
+	if (!surf_data || (!cage && !surf_data->blas.is_valid())) {
 		return false;
 	}
-	if (rt.omm_enabled) {
+	if (rt.omm_enabled && !cage) {
 		surf_data = rt._omm_surface(p_pending.mm_surf, p_pending.surface_counter, p_pending.mat_data, p_pending.material_flags, p_pending.instance_alpha, surf_data, dirty_blas_list);
 	}
 
@@ -6622,6 +7000,12 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 			prev_world = RenderingBillboard::compute_world_transform(p_pending.billboard, prev_world, prev_billboard_camera, has_rotation ? prev_d[custom_offset] : 0.0f);
 		}
 		const int32_t motion_index = prev_world != world ? _push_motion_transform(prev_world) : -1;
+		if (cage) {
+			const uint64_t data_address = p_instance_data.address != 0 ? p_instance_data.address + uint64_t(mi) * p_instance_data.stride_bytes : 0;
+			_push_cage_instances(*cage, world, p_pending.key, p_pending.transparent, p_pending.raster_mirror, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask,
+					p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index, UINT32_MAX, data_address, &p_instance_data);
+			continue;
+		}
 
 		RT_GeometryData geom = surf_data->geometry;
 		RTGeometrySources sources = surf_data->sources;
@@ -6675,6 +7059,31 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 	}
 	if (p_blend_class != ShaderData::RT_BLEND_OPAQUE && _shader_blend_class(p_shader) == ShaderData::RT_BLEND_OPAQUE) {
 		r_material_flags |= RT_MAT_FLAG_INSTANCE_FADE;
+	}
+}
+
+// A cage traced at rest: every tet keeps its rest shape, so each traces under the instance's own transform. Each is
+// grown about its centre by RT_CAGE_GROWTH, so rays can't slip between neighbours where their shared faces meet (as
+// Gruen et al. do; their crack-free variant is 19 to 80 times slower).
+static constexpr real_t RT_CAGE_GROWTH = 2.5e-6;
+
+void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &p_cage, const Transform3D &p_transform, const RTSurfaceGroupKey &p_key, bool p_transparent, bool p_raster_mirror,
+		const RTMaterialData *p_mat_data, uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index,
+		uint32_t p_material_slot, uint64_t p_instance_data_address, const MMInstanceData *p_instance_data) {
+	RTGeometrySources sources = p_cage.surface.sources;
+	if (p_instance_data_address != 0) {
+		sources.instance_data = p_instance_data->source;
+	}
+	for (uint32_t t = 0; t < p_cage.tet_blas.size(); t++) {
+		RT_GeometryData geom = p_cage.tet_geometry[t];
+		if (p_instance_data_address != 0) {
+			geom.instance_data_address = p_instance_data_address;
+			geom.instance_data_layout = p_instance_data->layout;
+		}
+		const Vector3 &center = p_cage.tet_center[t];
+		const Transform3D grown(Basis().scaled(Vector3(1, 1, 1) * (1 + RT_CAGE_GROWTH)), center * -RT_CAGE_GROWTH);
+		const uint32_t facing_flags = _push_tlas_instance(p_transform * grown, p_cage.tet_blas[t], p_key, p_transparent, p_raster_mirror);
+		_push_tlas_entry(geom, sources, facing_flags, p_mat_data, p_material_flags, p_layers, p_uniforms_ofs, p_instance_alpha, p_motion_index, p_material_slot);
 	}
 }
 
@@ -6864,8 +7273,13 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 
 	_refresh_custom_shader_slots();
 	set_rest_view(p_render_data);
+	LocalVector<RID> cage_blas;
+	_build_requested_cages(cage_blas);
 	const RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, &r_captures);
 	RTTlasBuilder builder(*this, p_render_data, ctx, r_captures, state);
+	for (const RID &blas : cage_blas) {
+		builder.dirty_blas_list.push_back(blas);
+	}
 	builder.gather_instances(_open_plan_arena(state, p_render_data, ctx));
 	builder.add_multimesh_surfaces();
 	_persistent_finish(state);

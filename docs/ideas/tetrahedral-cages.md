@@ -75,3 +75,19 @@ cluster-based acceleration structures.
 2. Static cages: tets with identity animation, traced and compared with the plain mesh.
 3. Cage capture via vertex(), with the GPU instance writer.
 4. Replace the far-rest path for opted-in shaders, then measure.
+
+## Status
+
+- Step 1 (4 Dec): `rt_build_tet_cage()` in `render_raytracing_tet_cage.h`, with tests: area kept per source triangle,
+  pieces inside their tets, winding kept, barycentrics rebuild the positions, cage corners shared and on the grid,
+  nearest mesh vertex exact.
+- Step 2 (4 Dec): `rendering/pathtracing/tet_cages` (off while in development). A static surface whose shader has
+  `rt_vertex_far_rest` is traced through its cage: the pieces become one internal mesh with the source's attributes
+  interpolated per piece vertex, one BLAS per tet over its index range, one TLAS instance per tet, each grown by
+  2.5e-6 about its centre. Cages are built on the CPU, one a frame, the plain mesh standing in meanwhile.
+  - The plants bench bamboo (`--close=127`): 270k culm triangles become 1919 tets and 513k pieces (x1.9, inside the
+    paper's x1.3 to x2.3); leaves 384k into 299 tets and 426k pieces (x1.1).
+  - Path traced against the plain mesh at 640x360: mean difference 0.008/255 (side view) and 0.07/255 (top view).
+    The 0.06% of pixels that differ lie on grazing silhouettes, most likely because piece vertices store normalised normals: the hit's
+    interpolated normal turns by under a degree where neighbouring normals diverge, and the facing test flips there.
+
