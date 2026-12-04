@@ -82,6 +82,11 @@ Mean pixel value at 256 spp: 76.96 off, 77.01 on, reference 76.97, so no bias. T
 penumbrae and the shaded faces under the slats; open ground, which the sun lights, does not change. GPU cost still
 needs the PC A/B (one extra visibility ray per shading point while the sky is the ambient light).
 
+Low bounce counts brighten slightly in shade: the sky is now also sampled at a path's last vertex, as lights always
+were, where before it arrived only through a bounce ray the bounce limit no longer traced. That light belongs in the
+image (in the canopy shot at 3 bounces the 256 spp means differ by under 0.1%); with indirect_reuse on, its own first-bounce MIS stays
+slightly inconsistent with the sky sample until step 2 replaces it (review note on PR 439).
+
 ## Step 2b: radiance cache under environment fog
 
 The radiance cache was off whenever environment fog was on, because the trainer recorded the bounce segment's fog
