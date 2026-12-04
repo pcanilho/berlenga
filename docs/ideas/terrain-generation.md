@@ -1929,3 +1929,16 @@ Floodplain relief for a river this size, looked up and skipped for want of data 
   Lewin 2018, Geomorphology 310, 57-68); scroll bars carry only the top 12% of the inner bank's relief (Trinity
   River, ESPL 44(13), 2019). No heights at 10 m scale.
 - Riffle-pool and alternate bars: not added yet.
+
+### Fix: channels cut on the eroded ground (4 Dec)
+
+The cut ran before the droplet tiles, which run on the ground without channels. On the river valley template they
+filled the valley floor up to about 9 m (the stream ran 9 m down a trench with walls near 56 degrees, the trunk's water
+3 to 4 m under its banks) and, where the valley steepens to the sea, laid up to 11 m along the routed line with fresh
+gullies 8 m either side. Moving the channel with the tiles' change at its own point (b5271c8c, reverted) put the trunk
+on that deposit ridge, its water 6 to 9 m over the ground beside it. Now the channels are cut after the tiles, on the
+eroded ground, and each run's course first moves across onto the eroded low line: the lowest ground within a half
+width and 8 m (24 m at most), chosen along the run by dynamic programming (height plus half a metre per metre of
+change between points, ends pinned), and the water follows the same course (`river_snap`). Trunk sections every 16 m
+on the template: water 0.1 to 1 m under the ground 8 m either side all the way to the sea; the stream by the scene's
+camera lies 0.1 to 0.3 m into a floor at 58.8 m (was 50.1 between walls).

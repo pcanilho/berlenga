@@ -355,6 +355,7 @@ private:
 	// stand on it rather than on the ground (the channel's bed).
 	LocalVector<float> river_stage;
 	LocalVector<float> river_cut_half; // the channel's half width over those cells
+	LocalVector<Vector2> river_snap; // how far the channel moved its course point over those cells, onto the eroded low line
 	void _cut_river_channels();
 	int lip_bx = 0, lip_bz = 0;
 	void _wait_ground_readers();
