@@ -47,7 +47,11 @@ func _ready() -> void:
 	if args.has("cam"):
 		var c := String(args["cam"]).split_floats(",")
 		var l := String(args.get("look", "0,0,0")).split_floats(",")
-		$Hero.look_at_from_position(Vector3(c[0], c[1], c[2]), Vector3(l[0], l[1], l[2]))
+		var pos := Vector3(c[0], c[1], c[2])
+		# --cam-agl=H: the camera H m over the generated ground at x, z (the y of --cam is ignored).
+		if args.has("cam-agl"):
+			pos.y = $Terrain.get_height(pos) + float(args["cam-agl"])
+		$Hero.look_at_from_position(pos, Vector3(l[0], l[1], l[2]))
 	if args.has("out"):
 		_shoot.call_deferred(String(args["out"]))
 
@@ -106,6 +110,10 @@ func _knob(name: String, value: String) -> void:
 			push_warning("unknown knob %s" % name)
 
 func _shoot(out: String) -> void:
+	# The view, so a frame can be reproduced from its log alone.
+	var cam: Camera3D = $Hero
+	var fwd := -cam.global_basis.z
+	print("camera %.1f,%.1f,%.1f looking along %.3f,%.3f,%.3f, fov %.0f, args %s" % [cam.global_position.x, cam.global_position.y, cam.global_position.z, fwd.x, fwd.y, fwd.z, cam.fov, " ".join(OS.get_cmdline_user_args())])
 	if not args.has("raster"):
 		# The path tracer builds its surfaces under a per-frame budget: the frames that accumulate start once none
 		# are pending (--pt-wait-max, default 400 frames), as the landscape bench does.
