@@ -1531,6 +1531,9 @@
 		<member name="cloud_cover" type="float" setter="set_cloud_cover" getter="get_cloud_cover" default="0.4">
 			Cloud cover, 0 (clear) to 1 (overcast). With [member cloud_variation], it is how much of the sky is cloud, in patches.
 		</member>
+		<member name="cloud_cover_map" type="bool" setter="set_cloud_cover_map" getter="is_cloud_cover_map" default="true">
+			Bakes the cloud cover's two noises round the camera on worker threads into a texture the sky reads, instead of computing them at each sample of its march (the weather-map texture of Schneider 2015). Off, the sky computes them at each sample as before (an A/B switch for profiling; the map's 60 m texels match the noises to within the frame's rounding).
+		</member>
 		<member name="cloud_density" type="float" setter="set_cloud_density" getter="get_cloud_density" default="1.0">
 			Scale on the clouds' extinction. At [code]1[/code], the measured values: about 0.04 per metre in stratus, up to 0.1 in cumulus (Frostbite, 2016).
 		</member>

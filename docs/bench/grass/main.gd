@@ -16,6 +16,8 @@ extends Node3D
 #   --realtime[=S]   the shot as a game would run it: 1 spp, DLSS upscaling from S of the output (default 0.5), the sky's
 #                    cloud reprojection on; before the still, --time-frames=N (240) live frames are timed and printed
 #                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg adds DLSS frame generation
+#   --sky-params=name:value,...  the weather sky's shader parameters (cloud_steps, cloud_light_steps, ...): cost A/B
+#   --no-cover-map   the weather sky computes its cover noises per sample instead of reading the baked map
 #   --wind=x,z       fallback wind in m/s (default 3,1); 0,0 for still grass
 #   --weather        a WeatherMap3D drives the wind instead
 #   --crop=NAME      a field of wheat, barley, oats or rye instead of the meadow (GrassField3D.crop),
@@ -867,6 +869,8 @@ func _ready() -> void:
 		# sky from one and the sun's cloud shadow from the other).
 		var wm: WeatherMap3D = season_map if season_map else WeatherMap3D.new()
 		wm.wind_speed = wind.length()
+		# --no-cover-map: the sky computes its cover noises per sample (A/B cost check, issue 435).
+		wm.cloud_cover_map = not OS.get_cmdline_user_args().has("--no-cover-map")
 		if bamboo_shot:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
 			# cloud_wind_stretch 3: at 7 m/s the deck drawn out to the measured most, 3 times along the wind.
@@ -991,6 +995,12 @@ void fragment() {
 		# times the sky's pixels and twice its steps: 350 ms a frame on the PC, issue 435).
 		var ws := WeatherSkyMaterial.new()
 		ws.set_shader_parameter("cloud_cover", 0.6)
+		# --sky-params=name:value,...: the sky's shader parameters, for A/B cost checks (issue 435).
+		for a in OS.get_cmdline_user_args():
+			if a.begins_with("--sky-params="):
+				for pair in a.substr(13).split(","):
+					var nv := pair.split(":")
+					ws.set_shader_parameter(nv[0], float(nv[1]))
 		sky.sky_material = ws
 		# Haze over the meadow: distance fog, light enough that the far groves show through it as the clip's tree
 		# mass does. Godot's height fog takes 1 - exp((y - fog_height) * height_density) below fog_height whatever
