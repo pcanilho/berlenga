@@ -1969,3 +1969,23 @@ up close. Path traced against raster at 100% (river valley, step 1, 960 wide): t
 and grain (the tracer reads the mesh's own triangles). Same commit: the beach mask's fringe (beach_sand under 1, its
 16 m cells bilinear over a cliff foot) holds sand only to dry sand's repose, 34 degrees: ragged tan patches up
 cliff feet before.
+
+## Drawn coastlines win over the edge sea; dune sand under the plants (4 Dec)
+
+A coast guide only added sea, so with `ocean_edges` on, the edge's own sea (600 m in, wandering 400 m either way)
+still flooded the land a guide drew: the coast template's headland, drawn 440 m out to sea, came out as a shoal 0 to
+2 m deep that spring low water laid bare as a sand strip across the bay. An open coast line now replaces the edge's:
+its land side stays land within `coast_distance + coast_roughness` of it (how far the edge's line can reach), and the
+sea sides of every guide are added after, so a closed bay drawn inside the land still opens.
+
+Dune sand under the marram was halved in the geology (cover x (1 - 0.5 plants)), so a held dune drew half soil and the
+material put its turf tint on it: olive hummocks before any plant stood there. The ground between the tussocks of
+yellow and fixed dunes is loose sand; humus reaches about 1% only after a century or more (Salisbury 1925, J. Ecol.
+13, 322, the Southport dune series; Olson 1958, Bot. Gaz. 119, 125, the Lake Michigan dune chronosequence). The
+geology now keeps the full sand cover by depth, and the dune's colour comes from its plants.
+
+That alone did not clear the coast template's hummocks: the geology map is one texel per generator cell (16 m there)
+and the hummocks are 20 to 40 m across, so their tops sampled 0.4 to 0.6 sand from the soil round them. The dunes'
+sand share now also goes to the materials on the dune grid's own spacing (`terrain_dune_cover_map`, 2 m by default,
+every few nodes past 8192 a side), and `terrain_geology()` takes the larger sand share of the two; the CPU mirror
+(`get_material_geology_at`) samples the dune grid the same way.
