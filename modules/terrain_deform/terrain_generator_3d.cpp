@@ -6207,9 +6207,15 @@ TypedArray<Transform3D> TerrainGenerator3D::get_holes() const {
 }
 
 real_t TerrainGenerator3D::get_height(const Vector3 &p_global_position) const {
+	return _ground(p_global_position.x, p_global_position.z);
+}
+
+// get_height() as scripts call it: asked before the ground exists (a script's _ready runs before generate_on_ready's
+// deferred run), it says so once per generator, so a NaN does not travel on unnoticed into a camera or a body's
+// transform. Engine nodes call get_height() itself and handle the NaN (a weather map reads the ground on entering
+// the tree).
+real_t TerrainGenerator3D::_get_height_bind(const Vector3 &p_global_position) const {
 	if (!has_result()) {
-		// Asked before the ground exists (a script's _ready runs before generate_on_ready's deferred run): say so once
-		// per generator, so a NaN does not travel on unnoticed into a camera or a body's transform.
 		if (!warned_no_result) {
 			warned_no_result = true;
 			ERR_PRINT(vformat("TerrainGenerator3D \"%s\": get_height() called before the ground is generated; it returns NaN. Check has_result(), or wait for the \"generated\" signal.", get_name()));
@@ -6217,7 +6223,7 @@ real_t TerrainGenerator3D::get_height(const Vector3 &p_global_position) const {
 		return NAN;
 	}
 	warned_no_result = false;
-	return _ground(p_global_position.x, p_global_position.z);
+	return get_height(p_global_position);
 }
 
 // How far the summer water table lies under the final ground (m; under 0: standing water over it), NaN off the
@@ -13594,7 +13600,7 @@ void TerrainGenerator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("bake"), &TerrainGenerator3D::bake);
 	ClassDB::bind_method(D_METHOD("has_result"), &TerrainGenerator3D::has_result);
 	ClassDB::bind_method(D_METHOD("clear_result"), &TerrainGenerator3D::clear_result);
-	ClassDB::bind_method(D_METHOD("get_height", "global_position"), &TerrainGenerator3D::get_height);
+	ClassDB::bind_method(D_METHOD("get_height", "global_position"), &TerrainGenerator3D::_get_height_bind);
 	ClassDB::bind_method(D_METHOD("base_height_at", "xz"), &TerrainGenerator3D::base_height_at);
 	ClassDB::bind_method(D_METHOD("get_base_height", "global_position"), &TerrainGenerator3D::get_base_height);
 	ClassDB::bind_method(D_METHOD("sample_heights", "origin", "spacing", "size"), &TerrainGenerator3D::sample_heights);

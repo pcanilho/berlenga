@@ -1339,7 +1339,8 @@ public:
 	// generate() then write_to_terrain(); the inspector's Generate button.
 	int bake();
 	bool has_result() const { return nx > 0; }
-	mutable bool warned_no_result = false; // get_height() before a result: one error, not one a call
+	mutable bool warned_no_result = false; // get_height() from a script before a result: one error, not one a call
+	real_t _get_height_bind(const Vector3 &p_global_position) const;
 	void clear_result();
 
 	// Generated ground (bicubic between grid nodes, plus height_offset, plus the detail filter); NaN outside or
