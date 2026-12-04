@@ -43,6 +43,12 @@
 				How the world systems read a body: [code]center[/code], [code]radius[/code], [code]half_height[/code], [code]round[/code], [code]wheel[/code], [code]box[/code], [code]width[/code] and [code]mass[/code] (kg on the ground), from its first collision shape and its metas ([code]deform_wheel_radius[/code], [code]deform_wheel_width[/code], [code]trample_radius[/code], [code]ground_mass[/code]).
 			</description>
 		</method>
+		<method name="fire_shading_live" qualifiers="static">
+			<return type="bool" />
+			<description>
+				Whether a fire has published its maps (see [method publish_fire_shading]): until then, materials whose fire code does nothing leave it out.
+			</description>
+		</method>
 		<method name="get_caves" qualifiers="const">
 			<return type="WorldCaves" />
 			<description>
@@ -83,6 +89,12 @@
 			<return type="WorldWeather" />
 			<description>
 				The weather contract now: the stub a test set, else the one backed by the active [WeatherMap3D].
+			</description>
+		</method>
+		<method name="publish_fire_shading" qualifiers="static">
+			<return type="void" />
+			<description>
+				Called by a fire each time it publishes its maps (the [code]fire_*[/code] global shader parameters). The first call gives the generated leaf shaders their fire code: until then they leave it out, since a shader that can discard is alpha-tested (no early depth test in raster, an any-hit on every hit in the path tracer). A script that sets the fire maps itself calls it too.
 			</description>
 		</method>
 		<method name="set_caves">

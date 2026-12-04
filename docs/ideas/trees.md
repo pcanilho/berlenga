@@ -4600,6 +4600,22 @@ the ladder's curve; leaves still pruned by Cook et al. 2007 with the 1 / (1 + er
 130 m, 1920x1080 raster: 4.33 M -> 2.36 M triangles; crop mean colour within 0.9 of 255, crowns read the same at 100%
 crop. light_far_meshes still starts at the 0.2 level.
 
+### 9h. Leaves traced opaque (4 Dec, performance)
+
+Every leaf and needle shader (_flutter_material) carried the fire's burn-through, hidden leaf by leaf with discard
+(vegetation_fire.h), and the path tracer counts a custom shader that can discard as alpha-tested: an any-hit on every
+leaf a ray crosses, with or without a fire. NVIDIA's ray tracing guidance is to flag geometry opaque wherever it can
+be. The fire's code does nothing until a fire publishes its maps (fire_char_rect), so a shared leaf shader now leaves
+its fire blocks (marked // fire{ ... // }fire) out until then; PhysXFireSpread3D calls
+WorldContracts.publish_fire_shading() with its maps and every leaf shader takes its fire code back on the next frame
+(a script that sets the maps itself calls it too, as the bench's FIRE_AGE does).
+
+A second cause hid behind it: the engine's test for a shader whose only discard is the camera cut-out counted the
+word "discard" in the cut-out's own comment (BaseMaterial3D code since 23 Nov), so every shader built from a
+standard material's code read as alpha-tested in the path tracer and lost the shared shadow material in raster. It
+now counts statements only. Same images expected (the fire blocks did nothing without a fire); PC: PT timing and a
+raster/PT pair of a stand, before and after.
+
 ### 5bp. Satoyama coppice oaks (2 Dec; vegetation's gap for the bamboo meadow's small broadleaf trees)
 
 PRESET_KONARA_OAK (Quercus serrata) and PRESET_SAWTOOTH_OAK (Q. acutissima), the coppice oaks of Japanese
