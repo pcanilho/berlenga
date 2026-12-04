@@ -68,6 +68,11 @@ public:
 
 	float lod_distance_multiplier = 0.0;
 	float screen_mesh_lod_threshold = 0.0;
+	// Shadow passes of an orthographic (directional) cascade: the LOD distance (times the multiplier) a caster is never
+	// refined below. Detail finer than the cascade's texel cannot show in its depth map, so a caster takes the coarser of
+	// the camera's LOD and the one whose error fits a texel (as a shadow map's own resolution picks the LOD for virtual
+	// shadow maps). 0: the camera's LOD only.
+	float shadow_lod_floor = 0.0;
 
 	uint32_t directional_light_count = 0;
 	float dual_paraboloid_side = 0.0;

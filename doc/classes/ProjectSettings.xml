@@ -3279,6 +3279,10 @@
 		<member name="rendering/mesh_lod/lod_change/quality_scale" type="float" setter="" getter="" default="1.0">
 			Scales every viewport's [member Viewport.mesh_lod_threshold]. [code]0.0[/code] draws every mesh at full detail at any distance. [RenderingQuality] sets it per geometry level; the path tracer follows it when [member rendering/pathtracing/mesh_lod] is on.
 		</member>
+		<member name="rendering/mesh_lod/lod_change/shadow_texel_lod" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a mesh drawn into a [DirectionalLight3D]'s shadow cascade uses the coarser of the camera's LOD and the LOD whose error fits one texel of that cascade, since detail finer than a texel cannot show in the shadow. Far cascades then draw far fewer primitives with no visible change. Forward+ only.
+			[b]Note:[/b] This property is only read when the project starts.
+		</member>
 		<member name="rendering/mesh_lod/lod_change/threshold_pixels" type="float" setter="" getter="" default="1.0">
 			The automatic LOD bias to use for meshes rendered within the [ReflectionProbe]. Higher values will use less detailed versions of meshes that have LOD variations generated. If set to [code]0.0[/code], automatic LOD is disabled. Increase [member rendering/mesh_lod/lod_change/threshold_pixels] to improve performance at the cost of geometry detail.
 			[b]Note:[/b] Depending on the mesh's attributes (vertex colors, blend shapes, ...), a mesh may have fewer levels of LOD generated to avoid visible distortion of the mesh once it is affected by vertex colors or blend shapes. Meshes with a very low vertex count will also not have any LODs generated, which means this setting will not affect them at all. In general, this setting makes the largest impact on static meshes with a high vertex count.
