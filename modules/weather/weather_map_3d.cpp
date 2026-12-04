@@ -1848,6 +1848,7 @@ void WeatherMap3D::_notification(int p_what) {
 			_finish_shadow_bake(true);
 			_finish_sky_shadow_bake(true);
 			_finish_light_grid_bake(true);
+			_finish_cover_map_bake(true);
 			_release_shadow_light();
 			_restore_fog();
 		} break;
@@ -1904,6 +1905,7 @@ void WeatherMap3D::_notification(int p_what) {
 				_start_light_grid_bake();
 			}
 			_apply_light_grid();
+			_step_cover_map();
 			_apply_near_ground(float(dt));
 			_apply_haze();
 			_update_shafts();
@@ -5320,6 +5322,148 @@ void WeatherMap3D::_apply_light_grid() {
 	}
 }
 
+void WeatherMap3D::CoverMapBake::row(uint32_t p_row, void *) {
+	const int n = kCoverMapResolution;
+	const Vector2 drift = cover_frame.drift;
+	const Vector2 cluster = drift + Vector2(5311.0f, 2719.0f); // wc_cover_type's offset of the cluster noise
+	for (int x = 0; x < n; x++) {
+		const Vector2 t((x + 0.5f) * texel, (int(p_row) + 0.5f) * texel);
+		// The noises' own arguments (the stretched x, z; the plain x, z): the drift they take off again.
+		data_w[(int(p_row) * n + x) * 2 + 0] = WeatherClouds::cover_noise(cover_frame, corner_v + t + drift);
+		data_w[(int(p_row) * n + x) * 2 + 1] = WeatherClouds::cover_noise(cluster_frame, corner_u + t + cluster);
+	}
+}
+
+void WeatherMap3D::_start_cover_map_bake(float p_evolve) {
+	if (!cover_map_bake) {
+		cover_map_bake = memnew(CoverMapBake);
+	}
+	CoverMapBake &cb = *cover_map_bake;
+	const WeatherClouds::State st = _cloud_state();
+	const float h = kCoverMapTexel;
+	const int n = kCoverMapResolution;
+	cb.texel = h;
+	cb.cover_frame = WeatherClouds::cover_noise_frame(st.drift, st.cover_scale, p_evolve);
+	cb.cluster_frame = WeatherClouds::cover_noise_frame(st.drift, st.shape_scale * 1.3f, p_evolve);
+	const Vector3 c = _follow_position();
+	const Vector2 u = Vector2(c.x, c.z) - st.drift;
+	const Vector2 v = WeatherClouds::wind_stretch(st, Vector2(c.x, c.z)) - st.drift;
+	cb.corner_u = (Vector2(Math::floor(u.x / h), Math::floor(u.y / h)) - Vector2(n / 2, n / 2)) * h;
+	cb.corner_v = (Vector2(Math::floor(v.x / h), Math::floor(v.y / h)) - Vector2(n / 2, n / 2)) * h;
+	cb.data.resize(n * n * 2);
+	cb.data_w = cb.data.ptrw();
+	cover_map_baking = CoverMap();
+	cover_map_baking.corner_u = cb.corner_u;
+	cover_map_baking.corner_v = cb.corner_v;
+	cover_map_baking.evolve = p_evolve;
+	cover_map_baking.scales = Vector2(st.cover_scale, st.shape_scale);
+	cover_map_task = WorkerThreadPool::get_singleton()->add_template_group_task(cover_map_bake, &CoverMapBake::row, (void *)nullptr, n, -1, true, String("Cloud cover map")); // high priority: as a low priority task it waited behind the long low priority jobs for minutes
+}
+
+void WeatherMap3D::_finish_cover_map_bake(bool p_discard) {
+	if (cover_map_task == WorkerThreadPool::INVALID_TASK_ID) {
+		return;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(cover_map_task);
+	cover_map_task = WorkerThreadPool::INVALID_TASK_ID;
+	if (p_discard) {
+		return;
+	}
+	const int n = kCoverMapResolution;
+	Vector<uint8_t> bytes;
+	bytes.resize(n * n * 2 * sizeof(float));
+	memcpy(bytes.ptrw(), cover_map_bake->data.ptr(), bytes.size());
+	cover_map_baking.texture = ImageTexture::create_from_image(Image::create_from_data(n, n, false, Image::FORMAT_RGF, bytes));
+	cover_map_baking.valid = true;
+	cover_map_pending = cover_map_baking;
+}
+
+// Each tick. Evolving clouds: the sky reads the older and newer bakes, which bracket its evolve; the next bake is
+// taken kCoverMapLead seconds of evolution past the newer one, round where the camera is then, and waits (pending)
+// until the sky's evolve reaches the newer one, then the pair moves on. A jump in time starts over from a bake at the
+// evolve now. Frozen clouds (or evolution standing still) need one bake, again when the camera has moved a quarter
+// of the way to the map's edge.
+void WeatherMap3D::_step_cover_map() {
+	if (!cloud_cover_map) {
+		return;
+	}
+	if (cover_map_task != WorkerThreadPool::INVALID_TASK_ID) {
+		if (!WorkerThreadPool::get_singleton()->is_group_task_completed(cover_map_task)) {
+			return;
+		}
+		_finish_cover_map_bake(false);
+	}
+	if (WeatherSkyMaterial::find_for(this).is_null()) {
+		return;
+	}
+	const float e = _cloud_evolve();
+	const float lead = e >= 0.0f ? time_scale * kCoverMapLead / MAX(cloud_lifetime, 1.0f) : 0.0f;
+	const bool still = lead <= 1e-6f;
+	const Vector2 scales(cloud_scale, cloud_shape_scale);
+	CoverMap &m0 = cover_maps[0];
+	CoverMap &m1 = cover_maps[1];
+	if (cover_map_pending.valid && (still || !m1.valid || e >= m1.evolve)) {
+		cover_map_retired[0] = m0.texture;
+		m0 = still ? cover_map_pending : m1;
+		m1 = cover_map_pending;
+		cover_map_pending = CoverMap();
+	}
+	bool moved = false;
+	if (m1.valid) {
+		const WeatherClouds::State st = _cloud_state();
+		const Vector3 c = _follow_position();
+		const float half = 0.5f * kCoverMapResolution * kCoverMapTexel;
+		const Vector2 du = Vector2(c.x, c.z) - st.drift - (m1.corner_u + Vector2(half, half));
+		const Vector2 dv = WeatherClouds::wind_stretch(st, Vector2(c.x, c.z)) - st.drift - (m1.corner_v + Vector2(half, half));
+		moved = MAX(MAX(Math::abs(du.x), Math::abs(du.y)), MAX(Math::abs(dv.x), Math::abs(dv.y))) > 0.25f * half;
+	}
+	if (still) {
+		if (!m1.valid || m1.scales != scales || m1.evolve != e || moved) {
+			_start_cover_map_bake(e);
+		}
+		return;
+	}
+	// A jump (the clock set back, or far ahead): the pair no longer brackets the evolve and the next bake would not
+	// either. Merely running ahead of the newer bake (a bake slower than the lead) waits for the one in flight, the
+	// fallback noises drawing meanwhile.
+	const bool jumped = m1.valid && ((m0.valid && e < m0.evolve) || e > m1.evolve + 2.0f * lead);
+	if (!m1.valid || m1.scales != scales || jumped) {
+		cover_map_retired[0] = m0.texture;
+		cover_map_retired[1] = m1.texture;
+		m0 = CoverMap();
+		m1 = CoverMap();
+		cover_map_pending = CoverMap();
+		_start_cover_map_bake(e + lead);
+		return;
+	}
+	if (!cover_map_pending.valid && cover_map_task == WorkerThreadPool::INVALID_TASK_ID) {
+		_start_cover_map_bake(m1.evolve + lead);
+	}
+}
+
+// The pair to the sky, with the blend at its evolve (the one set_cloud_state just gave it). Off unless both bakes
+// are for the noises' scales now and bracket the evolve.
+void WeatherMap3D::_apply_cover_map(const Ref<WeatherSkyMaterial> &p_sky) {
+	const float e = _cloud_evolve();
+	const Vector2 scales(cloud_scale, cloud_shape_scale);
+	const CoverMap &a = cover_maps[0];
+	const CoverMap &b = cover_maps[1];
+	const float size = kCoverMapResolution * kCoverMapTexel;
+	const Vector4 ra(a.corner_v.x, a.corner_v.y, a.corner_u.x, a.corner_u.y);
+	const Vector4 rb(b.corner_v.x, b.corner_v.y, b.corner_u.x, b.corner_u.y);
+	if (!cloud_cover_map) {
+		p_sky->set_cloud_cover_map(Ref<Texture2D>(), Vector4(), Ref<Texture2D>(), Vector4(), size, 0.0f);
+	} else if (a.valid && b.valid && a.scales == scales && b.scales == scales && b.evolve == e && a.evolve == e) {
+		p_sky->set_cloud_cover_map(b.texture, rb, b.texture, rb, size, 1.0f);
+	} else if (a.valid && b.valid && a.scales == scales && b.scales == scales && e >= a.evolve && e <= b.evolve && b.evolve > a.evolve) {
+		p_sky->set_cloud_cover_map(a.texture, ra, b.texture, rb, size, (e - a.evolve) / (b.evolve - a.evolve));
+	} else {
+		p_sky->set_cloud_cover_map(Ref<Texture2D>(), Vector4(), Ref<Texture2D>(), Vector4(), size, 0.0f);
+	}
+	cover_map_retired[0].unref();
+	cover_map_retired[1].unref();
+}
+
 void WeatherMap3D::_apply_shadow() {
 	if (shadow_texture.is_null()) {
 		return;
@@ -5420,6 +5564,7 @@ void WeatherMap3D::_push_sky() {
 	Ref<WeatherSkyMaterial> sky_material = WeatherSkyMaterial::find_for(this);
 	if (sky_material.is_valid()) {
 		sky_material->set_cloud_state(_cloud_state());
+		_apply_cover_map(sky_material);
 		if (wave_texture.is_valid()) {
 			sky_material->set_cloud_wave_field(wave_texture, mountain_waves.rect().position, mountain_waves.extent, mountain_waves.resolution);
 		}
@@ -5710,6 +5855,8 @@ void WeatherMap3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_humidity", "humidity"), &WeatherMap3D::set_humidity);
 	ClassDB::bind_method(D_METHOD("set_distant_shafts", "enabled"), &WeatherMap3D::set_distant_shafts);
 	ClassDB::bind_method(D_METHOD("is_distant_shafts"), &WeatherMap3D::is_distant_shafts);
+	ClassDB::bind_method(D_METHOD("set_cloud_cover_map", "enabled"), &WeatherMap3D::set_cloud_cover_map);
+	ClassDB::bind_method(D_METHOD("is_cloud_cover_map"), &WeatherMap3D::is_cloud_cover_map);
 	ClassDB::bind_method(D_METHOD("set_traced_haze", "enabled"), &WeatherMap3D::set_traced_haze);
 	ClassDB::bind_method(D_METHOD("get_traced_haze"), &WeatherMap3D::get_traced_haze);
 	ClassDB::bind_method(D_METHOD("set_far_layers", "enabled"), &WeatherMap3D::set_far_layers);
@@ -6180,6 +6327,7 @@ void WeatherMap3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_layers"), "set_far_layers", "get_far_layers");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rain_curtains"), "set_rain_curtains", "is_rain_curtains");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "distant_shafts"), "set_distant_shafts", "is_distant_shafts");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cloud_cover_map"), "set_cloud_cover_map", "is_cloud_cover_map");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "haze_visibility", PROPERTY_HINT_RANGE, "0.05,200,0.05,or_greater,suffix:km"), "set_haze_visibility", "get_haze_visibility");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "haze_height", PROPERTY_HINT_RANGE, "10,5000,10,suffix:m"), "set_haze_height", "get_haze_height");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "surface_storage", PROPERTY_HINT_RANGE, "0.01,10,0.01,suffix:mm"), "set_surface_storage", "get_surface_storage");
@@ -6219,6 +6367,10 @@ WeatherMap3D::~WeatherMap3D() {
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(sky_shadow_task);
 	}
 	memdelete_notnull(sky_shadow_bake);
+	if (cover_map_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(cover_map_task);
+	}
+	memdelete_notnull(cover_map_bake);
 	if (light_grid_task != WorkerThreadPool::INVALID_TASK_ID) {
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(light_grid_task);
 	}

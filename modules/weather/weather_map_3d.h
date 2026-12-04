@@ -45,6 +45,8 @@ class Environment;
 class FogMaterial;
 class FogVolume;
 
+class WeatherSkyMaterial;
+
 bool weather_reference_paths();
 
 class WeatherMap3D : public Node3D, public WorldWeatherProvider {
@@ -440,6 +442,45 @@ private:
 	void _finish_light_grid_bake(bool p_discard);
 	void _build_light_grid_texture();
 	void _apply_light_grid();
+	// The cover map (WeatherSkyMaterial's cloud_cover_map; docs/ideas/clouds.md, sky cost): the two cover noises the
+	// cumulus reads at every march sample and every light sample (wc_cover_type, 16 value noises), baked on a 2D grid
+	// round the camera, as Nubis reads its weather map from a texture and Unreal's clouds a top-down conservative
+	// density. Baked in the drifting frame, where the noises stand still but for their evolution: the cover channel
+	// on the stretched frame (wind_stretch), the cluster channel unstretched. Two bakes a few seconds of evolution
+	// apart, blended in time; outside them, or when the clouds outrun the bakes, the sky computes the noise itself.
+	struct CoverMapBake {
+		WeatherClouds::CoverNoiseFrame cover_frame;
+		WeatherClouds::CoverNoiseFrame cluster_frame;
+		Vector2 corner_v; // m, the stretched drifting frame (the cover channel)
+		Vector2 corner_u; // m, the drifting frame (the cluster channel)
+		float texel = 1.0f;
+		Vector<float> data; // RG per texel, x fastest
+		float *data_w = nullptr;
+		void row(uint32_t p_row, void *);
+	};
+	struct CoverMap {
+		Ref<ImageTexture> texture;
+		Vector2 corner_v;
+		Vector2 corner_u;
+		float evolve = 0.0f;
+		Vector2 scales; // the cover and cluster noises' scales it was baked at
+		bool valid = false;
+	};
+	static constexpr int kCoverMapResolution = 1024; // texels across
+	static constexpr float kCoverMapTexel = 60.0f; // m
+	static constexpr float kCoverMapLead = 3.0f; // s of evolution between bakes
+	CoverMapBake *cover_map_bake = nullptr;
+	WorkerThreadPool::GroupID cover_map_task = WorkerThreadPool::INVALID_TASK_ID;
+	CoverMap cover_map_baking; // the bake running
+	CoverMap cover_map_pending; // a finished bake ahead of the sky's evolve
+	CoverMap cover_maps[2]; // the older bake, then the newer
+	// A texture the pair has let go of, kept until the sky has been given the new pair (_push_sky), so the material
+	// never holds a freed one.
+	Ref<ImageTexture> cover_map_retired[2];
+	void _step_cover_map();
+	void _start_cover_map_bake(float p_evolve);
+	void _finish_cover_map_bake(bool p_discard);
+	void _apply_cover_map(const Ref<WeatherSkyMaterial> &p_sky);
 	// The ground's albedo round the camera (WorldGround.albedo_at) into the sky's lower hemisphere, once a second,
 	// eased over 3 s.
 	void _apply_near_ground(float p_dt);
@@ -627,6 +668,7 @@ private:
 	// Far rain and snow shafts drawn over the scene (weather_shafts.cpp): a screen quad marching the sky's shaft
 	// functions up to the depth buffer, so a shaft stands in front of a far ridge as well as against the sky.
 	bool distant_shafts = true;
+	bool cloud_cover_map = true;
 	class MeshInstance3D *shafts_mesh = nullptr;
 	Ref<ShaderMaterial> shafts_material;
 	void _update_shafts();
@@ -1356,6 +1398,8 @@ public:
 	bool is_lake_effect_snow() const { return lake_effect_snow; }
 	void set_distant_shafts(bool p_enabled);
 	bool is_distant_shafts() const { return distant_shafts; }
+	void set_cloud_cover_map(bool p_enabled) { cloud_cover_map = p_enabled; }
+	bool is_cloud_cover_map() const { return cloud_cover_map; }
 	// Lake-effect cloud at the point (0..1), as the sky draws it.
 	float get_lake_effect_at(Vector3 p_position) const;
 	// The open water crossed upwind of the point (km, fading inland), from the lake-effect field.

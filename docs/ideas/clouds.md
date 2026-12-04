@@ -1514,3 +1514,18 @@ the upsample, reads as contours: the banding that per-frame start offsets plus t
 Still check, sky bench clouds view 960x540 cover 0.6, against reprojection at 256 steps over 96 frames: old
 settings mean 1.4 / p99 18 in 255, new mean 1.7 / p99 21, old against new mean 0.8; the same clouds, with less fine
 streak banding in the new one. The reprojected path is also the cheap one (1 pixel in 16 per frame).
+
+## Sky cost: the cover baked to a map, a cheaper cell test (4 Dec 2026; issue 435)
+
+The cumulus density read the cloud cover at every sample as two 4-octave value noises (the cover and the cluster
+noise), and again at the middle of each neighbouring cell the sample could fall in: about a quarter of the sky pass.
+Nubis reads its coverage from a weather-map texture (Schneider 2015) and Unreal's clouds keep a top-down texture of
+the same kind; WeatherMap3D now bakes the two noises on worker threads into a 1024 square map of 60 m texels round
+the camera (61 km across, the noises' finest octave several texels wide), two bakes 3 s of evolution apart that the
+sky blends, so the noises evolve smoothly; outside the map the sky computes them as before
+(WeatherMap3D.cloud_cover_map, on by default). The single clouds' grid also passes a neighbour cell whose cloud
+middles all lie out of reach (middles 0.15 to 0.85 into a cell, reach at most 0.95 cells) before any hash.
+Sky bench, shafts view, 480x270, last 14 of 44 frames, CPU renderer: cover 0.25 260 to 220 ms (-15%), cover 0.45
+293 to 268 ms (-9%); the frames match to mean 0.02 in 255 (a few edge pixels up to 17). The cell test is pixel exact
+and below this renderer's noise; both have switches (--no-cover-map, --no-cell-prune) for the PC profile.
+The cover bake runs at high priority: as a low priority task it waited minutes behind long low priority jobs.
