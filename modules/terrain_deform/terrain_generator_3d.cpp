@@ -12296,6 +12296,18 @@ Array TerrainGenerator3D::build_river_paths(Node *p_parent, real_t p_min_area) {
 		}
 		nodes.push_back(path);
 	}
+	// Every river measures its bed from this ground (base_height_at), not only the drawn ones: the generated rivers
+	// (and their braid reaches) cast rays instead, which found nothing where the heightfield's collision was not
+	// built yet (away from the camera, or before the first drawn frame), so after 30 physics ticks they fell back
+	// to their given depths and ran over the ground instead of in their cut channels.
+	if (physx && is_inside_tree()) {
+		for (int i = 0; i < nodes.size(); i++) {
+			Node *n = Object::cast_to<Node>(nodes[i]);
+			if (n && n->is_inside_tree() && NodePath(n->get("base_height_source")).is_empty()) {
+				n->set("base_height_source", n->get_path_to(this));
+			}
+		}
+	}
 	return nodes;
 }
 
