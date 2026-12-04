@@ -4239,6 +4239,14 @@ func _process(dt: float) -> void:
 		return
 	if not raster and n > frames:
 		print("GRASS_PT_READY after %d frames" % n)
+	if not raster:
+		# The path tracer's upkeep in the last frame (issue 430): acceleration structures built and refit, vertices
+		# captured, dynamic surfaces updated or held by the budget.
+		var vp := get_viewport()
+		var rti := PackedStringArray()
+		for kv in [["tlas_instances", Viewport.RENDER_INFO_RT_TLAS_INSTANCES], ["blas_builds", Viewport.RENDER_INFO_RT_BLAS_BUILDS], ["blas_refits", Viewport.RENDER_INFO_RT_BLAS_REFITS], ["tris_built", Viewport.RENDER_INFO_RT_TRIANGLES_BUILT], ["tris_refit", Viewport.RENDER_INFO_RT_TRIANGLES_REFIT], ["captured_meshes", Viewport.RENDER_INFO_RT_CAPTURED_MESHES], ["captured_vertices", Viewport.RENDER_INFO_RT_CAPTURED_VERTICES], ["dynamic_updated", Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED], ["dynamic_held", Viewport.RENDER_INFO_RT_DYNAMIC_HELD], ["budget_limited", Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED]]:
+			rti.append("%s=%d" % [kv[0], vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, kv[1])])
+		print("GRASS_RT ", " ".join(rti))
 	set_process(false)
 	if t_frames > 0:
 		var blades := grass.get_blade_count() + (under.get_blade_count() if under else 0)
@@ -4275,6 +4283,12 @@ func _process(dt: float) -> void:
 			sh.append("%d m %.2f" % [d, cover.get_shade_at(cam.global_position + fwd * d)])
 		print("GRASS_DEER_SHADE ", ", ".join(sh))
 	print("GRASS_MEM static_mb=%.1f video_mb=%.1f" % [Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0])
+	if not raster:
+		# The board's own memory readout as the path tracer holds it (issue 430: is video memory overflowing into
+		# system memory?). nvidia-smi only where there is one.
+		var smi := []
+		if OS.execute("nvidia-smi", ["--query-gpu=name,memory.used,memory.total,utilization.gpu", "--format=csv,noheader"], smi) == 0 and not smi.is_empty():
+			print("GRASS_GPU_SMI ", String(smi[0]).strip_edges())
 	if not out.is_empty():
 		if burn_age >= 0.0 and OS.get_environment("GRASS_NO_FLUSH") != "":
 			# The before frame: the regrowth flush off (its colour alone).
