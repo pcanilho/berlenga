@@ -1942,3 +1942,15 @@ width and 8 m (24 m at most), chosen along the run by dynamic programming (heigh
 change between points, ends pinned), and the water follows the same course (`river_snap`). Trunk sections every 16 m
 on the template: water 0.1 to 1 m under the ground 8 m either side all the way to the sea; the stream by the scene's
 camera lies 0.1 to 0.3 m into a floor at 58.8 m (was 50.1 between walls).
+
+### Droplet tiles on rock walls: weathering-limited (4 Dec)
+
+The snowy ridge template's hero was declined for a comb of parallel dark furrows, evenly spaced, on every face (the
+Teton frame too). Frames with each pass off showed it is the 2 m droplet tiles, not the erosion detail filter: they
+cut bare rock at a quarter of the loose rate whatever the slope, so every wall took parallel rills. Over the ridge
+template, the tiles' change on ground steeper than 45 degrees was 8.3 m rms (7.1 m deep on average). Bare rock
+steeper than loose material's repose is weathering-limited (Carson and Kirkby 1972, Hillslope Form and Process;
+threshold hillslopes, Montgomery 2001, Am. J. Sci. 301): the face retreats by weathering and rockfall, and wash
+carries off what weathers, so no rills. The bedrock share now fades out from the repose slope (`talus_angle`) to 1.4
+times it; loose cover still erodes everywhere. After: 1.7 m rms (1.0 m mean) past 45 degrees, 3.2 m between 30 and
+45 degrees. Ridge frames, step 1, raster: fork/terrain/snowy_ridge_comb_before_after.png.

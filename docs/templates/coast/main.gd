@@ -57,13 +57,18 @@ func _grow_dune_plants() -> void:
 	# so the plants know where the water is (the sea floor is not dry land).
 	# The rivers lay their channel sections on their first physics frame (they ray the ground), so a map baked
 	# before then has no rivers in it: no water distance along them, and no waterside plants.
-	for i in 600:
-		var built := true
-		for r in $Terrain.find_children("*", "PhysXRiver3D", true, false):
-			built = built and r.get_section_count() >= 2
-		if built:
-			break
+	# Two physics frames put the ground's collision in the world; a river still without sections then is rebuilt
+	# once, not waited on frame by frame (a software renderer takes a minute a frame, and a river too short for
+	# two sections never gets them).
+	for i in 2:
 		await get_tree().physics_frame
+	var unbuilt := 0
+	for r in $Terrain.find_children("*", "PhysXRiver3D", true, false):
+		if r.get_section_count() < 2:
+			r.rebuild()
+			if r.get_section_count() < 2:
+				unbuilt += 1
+	_t("rivers (%d without sections)" % unbuilt)
 	var water: Array[NodePath] = []
 	for w in $Terrain.find_children("*", "", true, false):
 		if w is PhysXRiver3D or w.has_method("get_water_level"):
@@ -100,6 +105,14 @@ func _knob(name: String, value: String) -> void:
 			push_warning("unknown knob %s" % name)
 
 func _shoot(out: String) -> void:
+	if not args.has("raster"):
+		# The path tracer builds its surfaces under a per-frame budget: the frames that accumulate start once none
+		# are pending (--pt-wait-max, default 400 frames), as the landscape bench does.
+		var pt_waited := 0
+		while pt_waited < int(args.get("pt-wait-max", "400")) and get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_PENDING_SURFACES) > 0:
+			await RenderingServer.frame_post_draw
+			pt_waited += 1
+		_t("path tracer surfaces ready after %d frames" % pt_waited)
 	var t0 := Time.get_ticks_msec()
 	var n := int(args.get("frames", "32"))
 	for i in n:
