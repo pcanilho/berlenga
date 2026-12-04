@@ -249,6 +249,14 @@
 				The standard deviation of the along-wind gusts (m/s) for [param wind10] m/s at 10 m over [member roughness_length]: 2.4 u* (Panofsky and Dutton 1984) times [member gust_intensity]. Precipitation and particle systems scale their turbulence by it.
 			</description>
 		</method>
+		<method name="get_aerosol_transmittance" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="to_sun" type="Vector3" />
+			<description>
+				The direct sun's transmittance through the aerosol haze ([member aerosol_haze], grey) from the height of [param position] up toward [param to_sun]: the haze's column above that height by the air mass of a thin exponential layer, as the sky takes it. 1 with the haze off. [SkyClock] dims the sun light by it, so the haze near the camera and the ground are lit by the beam that comes through it.
+			</description>
+		</method>
 		<method name="get_air_dew_point" qualifiers="const">
 			<return type="float" />
 			<description>

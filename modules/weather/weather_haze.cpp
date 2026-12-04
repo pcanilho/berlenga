@@ -896,6 +896,19 @@ float WeatherMap3D::aerosol_extinction(float p_dry_visibility_km, float p_humidi
 	return 3.912f / (MAX(p_dry_visibility_km, 0.05f) * 1000.0f) * Math::pow(1.0f - rh, -0.35f);
 }
 
+float WeatherMap3D::get_aerosol_transmittance(Vector3 p_position, Vector3 p_to_sun) const {
+	if (!aerosol_haze) {
+		return 1.0f;
+	}
+	// Its extinction at the ground (the fires' smoke and the dust have their own, get_smoke_transmittance()), the
+	// column above the point, and Chapman's air mass for a thin exponential layer (the sky shader's atmo_aerosol_tau).
+	const float sigma = aerosol_extinction(haze_visibility, cur_air_humidity);
+	const float h = MAX(haze_height, 10.0f);
+	const float mu = MAX(p_to_sun.normalized().y, 0.0f);
+	const float air_mass = 1.0f / Math::sqrt(mu * mu + 2.0f * h / (Math::PI * 6360e3f));
+	return Math::exp(-sigma * h * Math::exp(-MAX(p_position.y, 0.0f) / h) * air_mass);
+}
+
 void WeatherMap3D::_update_aerosol() {
 	if (!aerosol_haze) {
 		if (applied_aerosol >= 0.0f) {

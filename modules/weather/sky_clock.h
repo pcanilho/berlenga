@@ -81,6 +81,9 @@ private:
 	bool dirty = true;
 	ObjectID sky_material_id; // the sky last given the lights
 	Vector3 applied_smoke = Vector3(1, 1, 1); // the fires' smoke transmittance last put on the sun
+	float applied_haze = 1.0f; // and the aerosol haze's
+	float _view_height() const;
+	float _sun_haze();
 	Vector3 _sun_smoke();
 
 	void _update();

@@ -378,6 +378,23 @@ Vector3 SkyClock::_sun_smoke() {
 	return map->get_smoke_transmittance(Vector3(r.get_center().x, 0.0f, r.get_center().y), _alt_az_to_world(sky.sun_alt, sky.sun_az));
 }
 
+// The aerosol haze's transmittance on the sun's light now (1 with no weather map or no haze).
+float SkyClock::_sun_haze() {
+	const WeatherMap3D *map = WeatherMap3D::get_active();
+	if (map == nullptr) {
+		return 1.0f;
+	}
+	_update();
+	return map->get_aerosol_transmittance(Vector3(0.0f, _view_height(), 0.0f), _alt_az_to_world(sky.sun_alt, sky.sun_az));
+}
+
+// The height the scene is seen from (the current camera's), where the haze's column above starts.
+float SkyClock::_view_height() const {
+	const Viewport *vp = is_inside_tree() ? get_viewport() : nullptr;
+	const Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+	return cam ? float(cam->get_global_position().y) : 0.0f;
+}
+
 void SkyClock::_apply_lights() {
 	if (!is_inside_tree()) {
 		return;
@@ -417,10 +434,15 @@ void SkyClock::_apply_lights() {
 			// Fires' smoke over the weather map's centre dims and reddens it (WeatherMap3D smoke haze).
 			if (const WeatherMap3D *map = WeatherMap3D::get_active()) {
 				const Rect2 r = map->get_map_rect();
+				// And the weather's aerosol haze, grey: the light at the ground is the beam through it (the light it
+				// scatters is the sky's, in the radiance map). Without it the haze's own near part and the ground were lit
+				// by the sun above the haze, twice as bright as the sky's air at a low sun (docs/ideas/clouds.md).
 				const Vector3 st = map->get_smoke_transmittance(Vector3(r.get_center().x, 0.0f, r.get_center().y), dir);
-				t = Vector3(t.x * st.x, t.y * st.y, t.z * st.z);
+				const float haze = map->get_aerosol_transmittance(Vector3(0.0f, _view_height(), 0.0f), dir);
+				t = Vector3(t.x * st.x, t.y * st.y, t.z * st.z) * haze;
 				if (b.path == &sun_light) {
 					applied_smoke = st;
+					applied_haze = haze;
 				}
 			}
 			const double peak = MAX(MAX(t.x, t.y), t.z);
@@ -580,7 +602,7 @@ void SkyClock::_notification(int p_what) {
 					// added (WeatherMap3D.add_smoke), which would otherwise dim and redden the sun only once time moves.
 					Ref<WeatherSkyMaterial> sky_mat = WeatherSkyMaterial::find_for(this);
 					const Vector3 smoke = _sun_smoke();
-					if ((sky_mat.is_valid() && sky_mat->get_instance_id() != sky_material_id) || (smoke - applied_smoke).length() > 0.005f) {
+					if ((sky_mat.is_valid() && sky_mat->get_instance_id() != sky_material_id) || (smoke - applied_smoke).length() > 0.005f || Math::abs(_sun_haze() - applied_haze) > 0.005f) {
 						_apply_lights();
 					}
 				}

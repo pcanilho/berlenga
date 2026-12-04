@@ -1230,6 +1230,9 @@ public:
 	float get_smoke_optical_depth_at(Vector3 p_position) const; // at 550 nm
 	// The direct sun's transmittance through the smoke layer (RGB) at a point, for a sun along p_to_sun.
 	Vector3 get_smoke_transmittance(Vector3 p_position, Vector3 p_to_sun) const;
+	// The direct sun's transmittance through the aerosol haze (aerosol_haze, grey) from a height (p_position.y) up
+	// toward p_to_sun: the column above by the air mass of an exponential layer, as the sky's air takes it.
+	float get_aerosol_transmittance(Vector3 p_position, Vector3 p_to_sun) const;
 	void add_smoke(Vector3 p_position, float p_kg);
 	void clear_smoke();
 	void set_fire_clouds(bool p_enabled) { fire_clouds = p_enabled; }

@@ -44,6 +44,13 @@ struct Params {
 	double ozone_center = 25000.0; // m: a tent from 10 to 40 km
 	double ozone_half_width = 15000.0;
 	Vector3 ground_albedo = Vector3(0.3, 0.3, 0.3);
+	// The weather's aerosol haze (WeatherMap3D aerosol_haze) on top of the clean air's Mie: 0 for the clean
+	// atmosphere. Only the multiple scattering and sky irradiance tables take it (the sky shader adds its single
+	// scattering and the sun's extinction through it itself, atmo_aerosol).
+	double aerosol_scattering = 0.0; // 1/m at the ground
+	double aerosol_extinction = 0.0;
+	double aerosol_scale_height = 1200.0;
+	double aerosol_g = 0.6;
 };
 
 constexpr int TRANSMITTANCE_W = 256;

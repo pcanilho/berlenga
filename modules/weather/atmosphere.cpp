@@ -29,6 +29,7 @@ struct Media {
 	Vector3 extinction;
 	Vector3 rayleigh;
 	double mie = 0.0;
+	double aerosol = 0.0; // the weather's haze, scattering
 };
 
 Media media_at(const Params &p, double p_height) {
@@ -39,8 +40,10 @@ Media media_at(const Params &p, double p_height) {
 	Media m;
 	m.rayleigh = p.rayleigh_scattering * dr;
 	m.mie = p.mie_scattering * dm;
-	m.scattering = m.rayleigh + Vector3(m.mie, m.mie, m.mie);
-	const double mie_ext = p.mie_extinction * dm;
+	const double da = p.aerosol_extinction > 0.0 ? Math::exp(-h / MAX(p.aerosol_scale_height, 10.0)) : 0.0;
+	m.aerosol = p.aerosol_scattering * da;
+	m.scattering = m.rayleigh + Vector3(m.mie + m.aerosol, m.mie + m.aerosol, m.mie + m.aerosol);
+	const double mie_ext = p.mie_extinction * dm + p.aerosol_extinction * da;
 	m.extinction = m.rayleigh + Vector3(mie_ext, mie_ext, mie_ext) + p.ozone_absorption * dozone;
 	return m;
 }
@@ -205,6 +208,8 @@ Ref<Image> bake_sky_irradiance(const Params &p, const Ref<Image> &p_multiscatter
 	};
 	const double g = p.mie_g;
 	const double k_mie = 3.0 / (8.0 * Math::PI) * (1.0 - g * g) / (2.0 + g * g);
+	const double ga = p.aerosol_g;
+	const double k_aer = 3.0 / (8.0 * Math::PI) * (1.0 - ga * ga) / (2.0 + ga * ga);
 	const double r = p.bottom_radius + 1.0;
 	Vector<uint8_t> data;
 	data.resize(n * 4 * sizeof(float));
@@ -223,6 +228,7 @@ Ref<Image> bake_sky_irradiance(const Params &p, const Ref<Image> &p_multiscatter
 				const double c = dir.dot(sun);
 				const double ph_r = 3.0 / (16.0 * Math::PI) * (1.0 + c * c);
 				const double ph_m = k_mie * (1.0 + c * c) / Math::pow(MAX(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5);
+				const double ph_a = k_aer * (1.0 + c * c) / Math::pow(MAX(1.0 + ga * ga - 2.0 * ga * c, 1e-4), 1.5);
 				const double t_max = MAX(ray_sphere(r, cos_t, p.top_radius, true), 0.0);
 				const double dt = t_max / steps;
 				Vector3 throughput(1, 1, 1);
@@ -235,7 +241,7 @@ Ref<Image> bake_sky_irradiance(const Params &p, const Ref<Image> &p_multiscatter
 					const double sun_mu = pos.dot(sun) / pr;
 					const Vector3 t_sun = transmittance(p, pr, sun_mu);
 					const Vector3 step_t = vexp(m.extinction * dt);
-					const Vector3 single = t_sun * (m.rayleigh * ph_r + Vector3(m.mie, m.mie, m.mie) * ph_m);
+					const Vector3 single = t_sun * (m.rayleigh * ph_r + Vector3(m.mie, m.mie, m.mie) * ph_m + Vector3(m.aerosol, m.aerosol, m.aerosol) * ph_a);
 					const Vector3 s = single + psi_ms(pr, sun_mu) * m.scattering;
 					for (int ch = 0; ch < 3; ch++) {
 						const double ext = MAX(m.extinction[ch], 1e-12);
@@ -273,7 +279,8 @@ uniform vec4 atmo_near_ground = vec4(0.3, 0.3, 0.3, 0.0);
 uniform float atmo_far_water : hint_range(0, 1) = 0.0; // how much of the ground past the scene is open water
 // The weather's aerosol haze (WeatherMap3D aerosol_haze), past the froxel fog that draws its nearer part: its
 // scattering and extinction at the ground (1/m), its scale height (m), and the distance along the eye's rays
-// where it starts (the froxels' reach). Not in the tables: its own multiple scattering is left out.
+// where it starts (the froxels' reach). Its single scattering is added here; its higher orders are in the multiple
+// scattering table when WeatherSkyMaterial baked one with it (atmo_aerosol_in_tables).
 // Until a WeatherMap3D sets it: the map's own default haze (40 km dry visibility, Koschmieder 3.912 / V, albedo
 // 0.9), so a sky alone hazes its far clouds into the horizon as the world's does. Without it the deck ran to the
 // horizon as a crisp strip of small puffs in rows; real cumulus there merge into the boundary layer's haze.
@@ -283,6 +290,9 @@ uniform vec4 atmo_aerosol = vec4(8.802e-5, 9.78e-5, 1200.0, 0.0);
 // about 1.8, so blue goes first). The sun through the smoke reddens and dims by it, in the disc and in the light
 // the air scatters (the aureole round the sun, the brown of the sky under it), rather than the grey of the haze.
 uniform float atmo_aerosol_smoke = 0.0;
+// The multiple scattering and sky irradiance tables were baked with the aerosol's grey share in the air
+// (WeatherSkyMaterial set_aerosol): its higher orders and its dimming of them are in the tables, not added here.
+uniform bool atmo_aerosol_in_tables = false;
 uniform vec3 atmo_sun_smoke = vec3(1.0);
 // The clouds' shadow map (WeatherMap3D bakes it in the sun's plane; size 0: none, the shader marches the
 // clouds itself): red the beam's transmittance, green the diffuse. Axes in xyz, the square's corner in w.
@@ -365,6 +375,16 @@ vec3 atmo_sun_aerosol_diffuse(float r, float mu) {
 	float grey = exp(-atmo_aerosol_tau(r, mu) * (1.0 - atmo_aerosol_smoke));
 	float above = atmo_aerosol.y > 0.0 ? exp(-max(r - atmo_radii.x, 0.0) / atmo_aerosol.z) : 1.0;
 	return grey * pow(max(atmo_sun_smoke, vec3(1e-8)), vec3(above * 0.28));
+}
+
+// What the aerosol does to the higher orders of the scattered light at radius r with a body at cosine mu: dims
+// them as atmo_sun_aerosol_diffuse, or, with the aerosol in the tables, only the smoke's colour is left.
+vec3 atmo_ms_aerosol(float r, float mu) {
+	if (!atmo_aerosol_in_tables) {
+		return atmo_sun_aerosol_diffuse(r, mu);
+	}
+	float above = atmo_aerosol.y > 0.0 ? exp(-max(r - atmo_radii.x, 0.0) / atmo_aerosol.z) : 1.0;
+	return pow(max(atmo_sun_smoke, vec3(1e-8)), vec3(above * 0.28));
 }
 
 // What the aerosol past the froxels lets through to the eye from beyond the air (the sun's disc, the stars).
@@ -515,8 +535,8 @@ void atmo_march(vec3 origin, vec3 rd, float t_a, float t_b, int steps, float jit
 		vec3 tl0a = atmo_light_transmittance(r, mu0) * atmo_sun_aerosol_diffuse(r, mu0);
 		vec3 tl1 = atmo_light_transmittance(r, mu1) * a1;
 		vec3 s = vec3(0.0);
-		s += e0 * (c0.x * (tl0 * (rs * phases.x + ms * phases.y) + tl0a * as * pa0) + atmo_multiscatter(r, mu0) * atmo_sun_aerosol_diffuse(r, mu0) * c0.y * (rs + ms + as));
-		s += e1 * (tl1 * c1.x * (rs * phases.z + ms * phases.w + as * pa1) + atmo_multiscatter(r, mu1) * a1 * c1.y * (rs + ms + as));
+		s += e0 * (c0.x * (tl0 * (rs * phases.x + ms * phases.y) + tl0a * as * pa0) + atmo_multiscatter(r, mu0) * atmo_ms_aerosol(r, mu0) * c0.y * (rs + ms + as));
+		s += e1 * (tl1 * c1.x * (rs * phases.z + ms * phases.w + as * pa1) + atmo_multiscatter(r, mu1) * (atmo_aerosol_in_tables ? 1.0 : a1) * c1.y * (rs + ms + as));
 		// The light the deck lets through diffusely, a source of its own for the air under it: the flux mu E Td
 		// leaves the cloud base as a uniform downward radiance F / pi, and the air scatters F / (2 pi) of it toward
 		// the eye (isotropic phase, the upper hemisphere). Without it the air under an overcast was lit only by
@@ -572,7 +592,7 @@ vec4 atmo_scatter(float cam_h, vec3 rd, vec3 l0, vec3 e0, vec3 l1, vec3 e1, floa
 		lit = e0 * atmo_light_transmittance(atmo_radii.x + 1.0, g0) * ga0 * max(g0, 0.0) + e1 * atmo_light_transmittance(atmo_radii.x + 1.0, g1) * exp(-atmo_aerosol_tau(atmo_radii.x + 1.0, g1)) * max(g1, 0.0);
 		// And by the sky over it (Bruneton and Neyret 2008's ground irradiance): the blue of the shade on snow, and most of
 		// the light on ground the sun leaves; through the haze and smoke as the scattered sunlight is.
-		vec3 sky_lit = e0 * atmo_sky_irradiance(g0) * atmo_sun_aerosol_diffuse(atmo_radii.x + 1.0, g0) + e1 * atmo_sky_irradiance(g1) * exp(-0.28 * atmo_aerosol_tau(atmo_radii.x + 1.0, g1));
+		vec3 sky_lit = e0 * atmo_sky_irradiance(g0) * atmo_ms_aerosol(atmo_radii.x + 1.0, g0) + e1 * atmo_sky_irradiance(g1) * (atmo_aerosol_in_tables ? 1.0 : exp(-0.28 * atmo_aerosol_tau(atmo_radii.x + 1.0, g1)));
 		if (shadow_steps > 0 && t_max < 200000.0 && g0 > 0.0) {
 			// Under the clouds' shadow too: the sun through them, the sky's light through them diffusely.
 			// One pixel's footprint on the ground there: t times its angle over the sine the ray meets the ground at.

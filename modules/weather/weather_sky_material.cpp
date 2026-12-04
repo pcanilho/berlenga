@@ -22,6 +22,7 @@
 #include "bright_stars_data.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/main/viewport.h"
@@ -2621,8 +2622,10 @@ void WeatherSkyMaterial::_update_atmosphere_textures() {
 		atmo_sky_irradiance_tex = ImageTexture::create_from_image(WeatherAtmosphere::bake_sky_irradiance(params, ms));
 	}
 	RS::get_singleton()->material_set_param(get_rid(), "atmo_transmittance", atmo_transmittance_tex->get_rid());
-	RS::get_singleton()->material_set_param(get_rid(), "atmo_multiscatter_lut", atmo_multiscatter_tex->get_rid());
-	RS::get_singleton()->material_set_param(get_rid(), "atmo_sky_irradiance_lut", atmo_sky_irradiance_tex->get_rid());
+	const bool aerosol = aerosol_tables_key.y > 0.0f && aerosol_multiscatter_tex.is_valid();
+	RS::get_singleton()->material_set_param(get_rid(), "atmo_multiscatter_lut", (aerosol ? aerosol_multiscatter_tex : atmo_multiscatter_tex)->get_rid());
+	RS::get_singleton()->material_set_param(get_rid(), "atmo_sky_irradiance_lut", (aerosol ? aerosol_sky_irradiance_tex : atmo_sky_irradiance_tex)->get_rid());
+	RS::get_singleton()->material_set_param(get_rid(), "atmo_aerosol_in_tables", aerosol);
 	if (star_data_tex.is_null()) {
 		_bake_stars();
 	}
@@ -2758,6 +2761,77 @@ void WeatherSkyMaterial::set_aerosol(float p_extinction, float p_albedo, float p
 	const float e = MAX(p_extinction, 0.0f);
 	RS::get_singleton()->material_set_param(get_rid(), "atmo_aerosol", Vector4(e * CLAMP(p_albedo, 0.0f, 1.0f), e, MAX(p_height, 10.0f), MAX(p_from, 0.0f)));
 	RS::get_singleton()->material_set_param(get_rid(), "atmo_aerosol_smoke", CLAMP(p_smoke_share, 0.0f, 1.0f));
+	// Its higher orders: the haze's grey share in the tables (the smoke's share stays the shader's colour term).
+	const float grey = e * (1.0f - CLAMP(p_smoke_share, 0.0f, 1.0f));
+	_request_aerosol_tables(grey * CLAMP(p_albedo, 0.0f, 1.0f), grey, MAX(p_height, 10.0f));
+}
+
+void WeatherSkyMaterial::_bake_aerosol_tables(void *p_bake) {
+	AerosolBake *b = static_cast<AerosolBake *>(p_bake);
+	b->multiscatter = WeatherAtmosphere::bake_multiscatter(b->params);
+	b->sky_irradiance = WeatherAtmosphere::bake_sky_irradiance(b->params, b->multiscatter);
+}
+
+void WeatherSkyMaterial::_request_aerosol_tables(float p_scattering, float p_extinction, float p_height) {
+	if (atmosphere_model != ATMOSPHERE_SCATTERING) {
+		return;
+	}
+	aerosol_tables_want = Vector3(p_scattering, p_extinction, p_height);
+	RenderingServer *rs = RS::get_singleton();
+	if (p_extinction <= 0.0f) {
+		// The clean air: the shared tables, at once.
+		if (aerosol_tables_key != Vector3() && atmo_multiscatter_tex.is_valid()) {
+			aerosol_tables_key = Vector3();
+			rs->material_set_param(get_rid(), "atmo_multiscatter_lut", atmo_multiscatter_tex->get_rid());
+			rs->material_set_param(get_rid(), "atmo_sky_irradiance_lut", atmo_sky_irradiance_tex->get_rid());
+			rs->material_set_param(get_rid(), "atmo_aerosol_in_tables", false);
+		}
+		return;
+	}
+	const Vector3 &k = aerosol_tables_key;
+	const bool close = k.y > 0.0f && Math::abs(p_extinction - k.y) <= 0.1f * k.y && Math::abs(p_height - k.z) <= 0.1f * k.z && Math::abs(p_scattering / p_extinction - k.x / k.y) <= 0.01f;
+	if (close || aerosol_task != WorkerThreadPool::INVALID_TASK_ID) {
+		return; // Close enough, or a bake is running (the poll starts the next one if still wanted).
+	}
+	aerosol_bake = memnew(AerosolBake);
+	aerosol_bake->params.aerosol_scattering = p_scattering;
+	aerosol_bake->params.aerosol_extinction = p_extinction;
+	aerosol_bake->params.aerosol_scale_height = p_height;
+	aerosol_task = WorkerThreadPool::get_singleton()->add_native_task(&WeatherSkyMaterial::_bake_aerosol_tables, aerosol_bake, false, "WeatherSkyMaterial aerosol tables");
+	const Callable poll = callable_mp(this, &WeatherSkyMaterial::_poll_aerosol_bake);
+	if (!rs->is_connected(SNAME("frame_pre_draw"), poll)) {
+		rs->connect(SNAME("frame_pre_draw"), poll);
+	}
+}
+
+void WeatherSkyMaterial::_poll_aerosol_bake() {
+	if (aerosol_task == WorkerThreadPool::INVALID_TASK_ID || !WorkerThreadPool::get_singleton()->is_task_completed(aerosol_task)) {
+		return;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(aerosol_task);
+	aerosol_task = WorkerThreadPool::INVALID_TASK_ID;
+	RenderingServer *rs = RS::get_singleton();
+	rs->disconnect(SNAME("frame_pre_draw"), callable_mp(this, &WeatherSkyMaterial::_poll_aerosol_bake));
+	const WeatherAtmosphere::Params &p = aerosol_bake->params;
+	aerosol_tables_key = Vector3(p.aerosol_scattering, p.aerosol_extinction, p.aerosol_scale_height);
+	if (aerosol_multiscatter_tex.is_valid()) {
+		aerosol_multiscatter_tex->update(aerosol_bake->multiscatter);
+		aerosol_sky_irradiance_tex->update(aerosol_bake->sky_irradiance);
+	} else {
+		aerosol_multiscatter_tex = ImageTexture::create_from_image(aerosol_bake->multiscatter);
+		aerosol_sky_irradiance_tex = ImageTexture::create_from_image(aerosol_bake->sky_irradiance);
+	}
+	memdelete(aerosol_bake);
+	aerosol_bake = nullptr;
+	if (aerosol_tables_want.y > 0.0f) {
+		rs->material_set_param(get_rid(), "atmo_multiscatter_lut", aerosol_multiscatter_tex->get_rid());
+		rs->material_set_param(get_rid(), "atmo_sky_irradiance_lut", aerosol_sky_irradiance_tex->get_rid());
+		rs->material_set_param(get_rid(), "atmo_aerosol_in_tables", true);
+	} else {
+		aerosol_tables_key = Vector3();
+	}
+	// The haze moved on while it baked: the next one.
+	_request_aerosol_tables(aerosol_tables_want.x, aerosol_tables_want.y, aerosol_tables_want.z);
 }
 
 void WeatherSkyMaterial::set_sun_smoke(const Vector3 &p_transmittance) {
@@ -2884,6 +2958,20 @@ void WeatherSkyMaterial::cleanup() {
 	star_data_tex.unref();
 	star_cells_tex.unref();
 	WeatherClouds::free_textures();
+}
+
+WeatherSkyMaterial::~WeatherSkyMaterial() {
+	if (aerosol_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(aerosol_task);
+		RenderingServer *rs = RS::get_singleton();
+		const Callable poll = callable_mp(this, &WeatherSkyMaterial::_poll_aerosol_bake);
+		if (rs->is_connected(SNAME("frame_pre_draw"), poll)) {
+			rs->disconnect(SNAME("frame_pre_draw"), poll);
+		}
+	}
+	if (aerosol_bake) {
+		memdelete(aerosol_bake);
+	}
 }
 
 WeatherSkyMaterial::WeatherSkyMaterial() {
