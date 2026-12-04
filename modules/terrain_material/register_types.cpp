@@ -37,6 +37,9 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 	} globals[] = {
 		{ "terrain_geology_map", "sampler2D" },
 		{ "terrain_geology_rect", "vec4" },
+		// The dunes' sand share on their own finer grid (terrain_geology() takes the larger).
+		{ "terrain_dune_cover_map", "sampler2D" },
+		{ "terrain_dune_cover_rect", "vec4" },
 		{ "terrain_detail_keep_map", "sampler2D" },
 		// The droplet erosion's flow and deposits (TerrainGenerator3D.tile_erosion_enabled): rills and gullies.
 		{ "terrain_tile_flow_map", "sampler2D" },

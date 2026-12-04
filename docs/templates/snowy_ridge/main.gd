@@ -82,6 +82,14 @@ func _lay_snow() -> void:
 		_t("drift %d of 4" % (i + 1))
 	if crust > 0.0:
 		snow.add_crust(crust, 2.0)
+	# The camera stands on the snow, not in it: a fixed height can end inside a drift (the storm knobs change the
+	# depth), where the snow's surface is culled from below and the ground under the pack shows through.
+	var cam: Camera3D = $Hero
+	var p := cam.global_position
+	var top := snow.sample_ground_height(p) + snow.get_depth_at(p) + 1.7
+	if p.y < top:
+		cam.global_position.y = top
+		_t("camera lifted %.1f m onto the snow" % (top - p.y))
 	weather.wind_speed = calm
 	weather.snap_to_settings()
 	if args.has("out"):
@@ -101,6 +109,10 @@ func _knob(name: String, value: String) -> void:
 			push_warning("unknown knob %s" % name)
 
 func _shoot(out: String) -> void:
+	# The view, so a frame can be reproduced from its log alone.
+	var cam: Camera3D = $Hero
+	var fwd := -cam.global_basis.z
+	print("camera %.1f,%.1f,%.1f looking along %.3f,%.3f,%.3f, fov %.0f, args %s" % [cam.global_position.x, cam.global_position.y, cam.global_position.z, fwd.x, fwd.y, fwd.z, cam.fov, " ".join(OS.get_cmdline_user_args())])
 	# The rocks stream in round the camera, a few milliseconds of building a frame so a game never stalls. A still
 	# waits for the cells in view, so the budget is raised meanwhile: on a slow renderer (software Vulkan takes
 	# seconds a frame) the default budget left the start waiting hundreds of frames.

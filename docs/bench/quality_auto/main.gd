@@ -81,6 +81,9 @@ func _ready() -> void:
 
 func _on_finished(level: int, results: Dictionary) -> void:
 	print("picked %d from %s" % [level, results])
+	var details := bench.get_details()
+	for l in details:
+		print("level %d parts: %s" % [l, details[l]])
 	_report()
 
 func _report() -> void:
