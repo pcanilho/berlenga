@@ -91,3 +91,24 @@ cluster-based acceleration structures.
     The 0.06% of pixels that differ lie on grazing silhouettes, most likely because piece vertices store normalised normals: the hit's
     interpolated normal turns by under a degree where neighbouring normals diverge, and the facing test flips there.
 
+## Step 3 design (4 Dec)
+
+What the code has, and how cage animation fits it:
+
+- **Capture.** `_record_rt_capture()` draws a surface's own vertex arrays through its material's capture pipeline:
+  one instance per MultiMesh record, `vertex()` output stored per point in the capture arena. A cage capture is the
+  same draw with the cage's point mesh bound instead: one point per cage corner carrying its nearest mesh vertex's
+  vertex() inputs (UV, UV2, COLOR, CUSTOM0-3, NORMAL), so the material's own wind moves it. Its request has
+  `vertex_count` = cage corners (a few thousand), no TBN and no rest block. It reuses the scheduler and the stamps
+  that decide when a surface is recaptured.
+- **Tet transforms.** A compute pass reads each instance's captured corners and writes, per tet, the 3x4 transform
+  O·A·M⁻¹: M⁻¹ is the rest tet's inverse (built with the cage), A the captured tet, O the capture-to-world transform.
+  The tet grows by 2.5e-6 about its centre.
+- **TLAS records.** Instances are written by `RenderingDevice` on the CPU (`_tlas_write_instances`, or the keyed
+  GPU buffer of persistent slots). It gets an optional transform patch per build: a storage buffer of 3x4
+  transforms and the instance keys they replace, copied into the records after they're staged and before the
+  build, in the same command buffer. No round trip to the CPU; the CPU still writes everything else (BLAS, mask,
+  hit group, custom index), which don't change while a plant sways.
+- **Shading.** Normals already follow the instance transform's inverse transpose; the hit's vertex() re-run sees the
+  rest attributes of the piece mesh, as it does for the plain rest mesh today.
+
