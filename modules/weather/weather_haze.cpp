@@ -27,6 +27,7 @@
 #include "weather_sky_material.h"
 
 #include "core/config/engine.h"
+#include "core/object/worker_thread_pool.h"
 #include "scene/3d/fog_volume.h"
 #include "scene/resources/3d/fog_material.h"
 #include "scene/resources/environment.h"
@@ -715,6 +716,40 @@ void WeatherMap3D::set_rain_curtains(bool p_enabled) {
 // point, from the floor up to where the pooled air is still saturated, and deepens over an hour or so; after sunrise
 // or in a wind the pool mixes out and the fog lifts and goes (Whiteman 2000; Gultepe et al. 2007; Price 2011). Seen
 // from the ridges it is a flat-topped sea filling the valleys.
+// One row of the valley fog's level: for each cell, the saturated top of the lowest fogged floor within the cold
+// pool's box (the first lowest in row order), as a depth over the cell's own ground.
+struct ValleyFogLevelJob {
+	const float *h = nullptr;
+	const float *sat = nullptr;
+	float *target = nullptr;
+	int n = 0;
+	int r = 1;
+
+	void row(uint32_t p_z, void *) {
+		const int z = int(p_z);
+		for (int x = 0; x < n; x++) {
+			const int i = z * n + x;
+			const float g = h[i];
+			float t = 0.0f;
+			if (Math::is_finite(g)) {
+				float low = Math::INF;
+				float level = -Math::INF;
+				for (int zz = MAX(z - r, 0); zz < MIN(z + r + 1, n); zz++) {
+					for (int xx = MAX(x - r, 0); xx < MIN(x + r + 1, n); xx++) {
+						const int j = zz * n + xx;
+						if (sat[j] > -Math::INF && h[j] < low) {
+							low = h[j];
+							level = sat[j];
+						}
+					}
+				}
+				t = level > g ? level - g : 0.0f;
+			}
+			target[i] = t;
+		}
+	}
+};
+
 void WeatherMap3D::_update_valley_fog(float p_dt_h) {
 	const int n = resolution;
 	const bool ready = valley_fog && cold_pools && cell_height.size() == n * n && cell_pool.size() == n * n && cell_pool_depth.size() == n * n;
@@ -746,6 +781,7 @@ void WeatherMap3D::_update_valley_fog(float p_dt_h) {
 	// The saturated layer from each cell's floor up: the pooled air at each height against the dew point there.
 	LocalVector<float> sat;
 	sat.resize(n * n);
+	bool any_sat = false;
 	for (int i = 0; i < n * n; i++) {
 		const float g = h[i];
 		float top = -Math::INF;
@@ -763,28 +799,23 @@ void WeatherMap3D::_update_valley_fog(float p_dt_h) {
 			}
 		}
 		sat[i] = top;
+		any_sat = any_sat || top > -Math::INF;
 	}
 	// The fog fills the pool like water: one level across the basin, set by its lowest fogged floor (the pool's
-	// deepest air is the coldest), so the top is flat and the slopes above it stay clear.
-	const int r = MAX(1, int(Math::ceil(COLD_POOL_RADIUS / _cell_size())));
+	// deepest air is the coldest), so the top is flat and the slopes above it stay clear. With no saturated floor
+	// anywhere (most days) every target is 0 and the search is skipped; otherwise it runs in parallel rows.
+	LocalVector<float> targets;
+	targets.resize(n * n);
+	if (any_sat) {
+		ValleyFogLevelJob job{ h, sat.ptr(), targets.ptr(), n, MAX(1, int(Math::ceil(COLD_POOL_RADIUS / _cell_size()))) };
+		const WorkerThreadPool::GroupID task = WorkerThreadPool::get_singleton()->add_template_group_task(&job, &ValleyFogLevelJob::row, (void *)nullptr, n, -1, true, String("WeatherMap3D valley fog"));
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(task);
+	} else {
+		memset(targets.ptr(), 0, sizeof(float) * n * n);
+	}
 	for (int i = 0; i < n * n; i++) {
 		const float g = h[i];
-		float target = 0.0f;
-		if (Math::is_finite(g)) {
-			const int x = i % n, z = i / n;
-			float low = Math::INF;
-			float level = -Math::INF;
-			for (int zz = MAX(z - r, 0); zz < MIN(z + r + 1, n); zz++) {
-				for (int xx = MAX(x - r, 0); xx < MIN(x + r + 1, n); xx++) {
-					const int j = zz * n + xx;
-					if (sat[j] > -Math::INF && h[j] < low) {
-						low = h[j];
-						level = sat[j];
-					}
-				}
-			}
-			target = level > g ? level - g : 0.0f;
-		}
+		const float target = targets[i];
 		f[i] += (target - f[i]) * (target > f[i] ? form : lift);
 		if (f[i] < 0.2f && target <= 0.0f) {
 			f[i] = 0.0f;

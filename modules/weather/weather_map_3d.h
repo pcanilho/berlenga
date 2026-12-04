@@ -750,6 +750,10 @@ private:
 	void _update_valley_winds(float p_dt_h);
 	Vector2 _valley_wind_at(const Vector2 &p_xz) const;
 	Vector<float> cell_foehn;
+	LocalVector<float> foehn_crest; // per cell the upwind crest, its distance and the windward foot (terrain and wind direction only)
+	Vector<float> foehn_crest_heights; // the terrain and the march the crests were found for
+	Vector3 foehn_crest_march; // up.x, up.y, steps
+	float foehn_crest_cell = 0.0f;
 	void _update_foehn(float p_dt_h);
 	Vector3 _foehn_at(const Vector2 &p_xz) const;
 	Vector<float> cell_leaf_frost;
