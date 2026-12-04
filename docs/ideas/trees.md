@@ -2777,7 +2777,8 @@ As built:
   wet ground (wetness 6 and up), birch on the hummocks, white willow saplings at the open edges, the lead's deadwood.
 - STAND_FLOODPLAIN_WILLOW (21): stand-grown old white willows (`wet_band` 2: years x1.0-1.3, veteran 0.35-0.8, limb
   breakage 1.4-2.0) in up to 0.7 m of water from 6 m into the channel to 60 m out, dense willow thickets on the bars
-  (shade under 0.35), black alder where the ground rises.
+  (shade under 0.35), black alder where the ground rises (a canopy tree among the willows, shade up to 0.55: the
+  open-grown form needs shade under 0.3, which the willows' closed canopy never leaves, so it had placed nowhere).
 - Not done: flood marks (a silt line on the trunks at the high-water height); the bark's vertex colour can only darken,
   so a silt crust needs its own shader term.
 
