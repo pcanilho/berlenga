@@ -4502,19 +4502,56 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 			hgt[j * n + i] = _shell_column(bx + i - 1, bz + j - 1, cell, r.ptr(), p_map);
 		}
 	}
-	// Corners: jittered by a hash shared with the neighbours, on the ground.
+	// Corners: jittered by a hash shared with the neighbours, on the ground. With a ring of two more, for the lift below.
 	const int m = p_cells + 1;
-	LocalVector<Vector3> corner;
-	corner.resize(m * m);
+	const int mr = m + 4;
+	LocalVector<Vector3> ring;
+	ring.resize(mr * mr);
 	const uint32_t salt = 0x9E3779B9u ^ uint32_t(p_cells);
 	const float gy = get_global_position().y;
+	for (int j = 0; j < mr; j++) {
+		for (int i = 0; i < mr; i++) {
+			const uint32_t h = cell_hash(bx + i - 2, bz + j - 2, salt);
+			const float x = (bx + i - 2 + (unit(h, 0) - 0.5f) * 0.6f) * cell;
+			const float z = (bz + j - 2 + (unit(h, 8) - 0.5f) * 0.6f) * cell;
+			const float y = p_map ? p_map->get_height_at(Vector3(x, gy, z)) : gy;
+			ring[j * mr + i] = Vector3(x, y, z);
+		}
+	}
+	// The cells' tops are flat triangles over 1.5 to 3 m, and the ground bulges between their corners: on hummocks a
+	// few metres across it rose through a short sward's top along their contours (a chord over 3 m of a 1 m high,
+	// 15 m wide hummock sags about 0.2 m, a sward is 0.2 to 0.5 m). Each cell measures the ground's rise above its two
+	// triangles at its middle (on the diagonal) and its edges' middles, where the triangles are exact; each corner is
+	// lifted by the largest rise of the four cells round it, so the top clears the ground (a conservative bound, as
+	// ROAM's wedgies and maximum mipmaps bound a surface by its coarser level, Duchaineau et al. 1997).
+	LocalVector<float> rise;
+	const int rr = m + 2; // Cells from -1 to p_cells (one ring), by their lower corner in the ring grid (+1).
+	rise.resize(rr * rr);
+	for (int j = 0; j < rr; j++) {
+		for (int i = 0; i < rr; i++) {
+			if (!p_map) {
+				rise[j * rr + i] = 0.0f;
+				continue;
+			}
+			const Vector3 &a = ring[(j + 1) * mr + i + 1];
+			const Vector3 &b = ring[(j + 1) * mr + i + 2];
+			const Vector3 &c = ring[(j + 2) * mr + i + 2];
+			const Vector3 &d = ring[(j + 2) * mr + i + 1];
+			const Vector3 q[5] = { (a + c) * 0.5f, (a + b) * 0.5f, (b + c) * 0.5f, (c + d) * 0.5f, (d + a) * 0.5f };
+			float up = 0.0f;
+			for (int k = 0; k < 5; k++) {
+				up = MAX(up, p_map->get_height_at(Vector3(q[k].x, gy, q[k].z)) - q[k].y);
+			}
+			rise[j * rr + i] = up;
+		}
+	}
+	LocalVector<Vector3> corner;
+	corner.resize(m * m);
 	for (int j = 0; j < m; j++) {
 		for (int i = 0; i < m; i++) {
-			const uint32_t h = cell_hash(bx + i, bz + j, salt);
-			const float x = (bx + i + (unit(h, 0) - 0.5f) * 0.6f) * cell;
-			const float z = (bz + j + (unit(h, 8) - 0.5f) * 0.6f) * cell;
-			const float y = p_map ? p_map->get_height_at(Vector3(x, gy, z)) : gy;
-			corner[j * m + i] = Vector3(x, y, z);
+			// Corner (i, j) is shared by the cells (i - 1 .. i, j - 1 .. j): rise index (i, j) is cell i - 1.
+			const float lift = MAX(MAX(rise[j * rr + i], rise[j * rr + i + 1]), MAX(rise[(j + 1) * rr + i], rise[(j + 1) * rr + i + 1]));
+			corner[j * m + i] = ring[(j + 2) * mr + i + 2] + Vector3(0.0f, lift, 0.0f);
 		}
 	}
 	PackedVector3Array verts;
