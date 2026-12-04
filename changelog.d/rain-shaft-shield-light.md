@@ -1,1 +1,0 @@
-- Sky: a rain shaft under a storm's shield is lit by the sky's light through the storm cloud (two-stream diffuse transmission at optical depth 100, 0.082) instead of an unmeasured quarter, so heavy shafts stand darker against the sky behind them.
