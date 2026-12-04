@@ -13,6 +13,7 @@ extends Node3D
 #   surface glow off as <out>_raster_noglow.png, before the path tracer starts) --taa (raster with TAA)
 # --time-glow (raster, with a gas shot such as smokelamp: after --frames, alternates the gas's surface glow off and on
 #   in blocks of 60 frames for 8 blocks and prints the GPU frame time of each state, then quits)
+# --metal=M (room: the floor's metallic)
 # --bulbs=0 (night: the lamps' point lights without their glowing bulbs, so only the lights' own sampling shows)
 var shot := "lights"
 var spp := 16
@@ -28,6 +29,7 @@ var sun_rotation := Vector3.INF # --sun=pitch,yaw (degrees): the physx shot's su
 var freeze := 0
 var gloss := 0.7
 var fog := 0.0
+var metal := 0.0 # --metal=M: the room floor's metallic (with --gloss, a polished metal floor)
 var bulbs := true # --bulbs=0: the night shot's lamps without their glowing bulbs (point lights alone)
 var pair := false
 var capturing := false
@@ -56,6 +58,7 @@ func _ready() -> void:
 		elif a.begins_with("--freeze="): freeze = int(a.substr(9))
 		elif a.begins_with("--gloss="): gloss = float(a.substr(8))
 		elif a.begins_with("--fog="): fog = float(a.substr(6))
+		elif a.begins_with("--metal="): metal = float(a.substr(8))
 		elif a.begins_with("--bulbs="): bulbs = int(a.substr(8)) != 0
 		elif a == "--pair": pair = true
 		elif a == "--time-glow": time_glow = true
@@ -141,6 +144,7 @@ func shot_room() -> void:
 	add_child(sun)
 	var wall := mat(Color(0.75, 0.72, 0.66), 0.9)
 	var floor_m := mat(Color(0.55, 0.42, 0.3), gloss)
+	floor_m.metallic = metal
 	var t := 0.3
 	# floor, ceiling, back (-z), left (-x), right (+x) walls of an 8 x 3 x 6 m room
 	box(Vector3(8 + 2 * t, t, 6 + 2 * t), Vector3(0, -t / 2, 0), floor_m)

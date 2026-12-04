@@ -349,8 +349,9 @@ float rt_ir_target(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out flo
 // sampled from x1 (1 / (p(w1) G(x1 -> x2)), the cosine lobe's density) and the area x1 stands for when
 // traced back from x2 (1 / (p(w2) G(x2 -> x1)), with x2's GGX peak density 1 / (4 pi alpha^2) as its
 // lobe) must both reach a small multiple of the primary hit's footprint (distance to the eye squared over
-// its cosine). A far glossy x2 passes, a near one or a corner does not; x1 took the diffuse lobe, so the
-// paper's roughness test at x1 always holds.
+// its cosine). A far glossy x2 passes, a near one or a corner does not. Since slice 4a x1 may be glossy: a metal
+// x1 (no diffuse lobe) samples x2 through its GGX lobe, so its peak density 1 / (4 pi alpha1^2) stands in for the
+// cosine lobe's (the paper's test at x1); a dielectric x1 keeps the cosine lobe, which its mixture always holds.
 bool rt_ir_reconnectable(vec3 x0, vec3 x1, vec3 x2, vec3 n2) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
 	vec3 N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
@@ -369,6 +370,11 @@ bool rt_ir_reconnectable(vec3 x0, vec3 x1, vec3 x2, vec3 n2) {
 	float c0 = max(abs(dot(N, e * inversesqrt(e2))), 1e-3);
 	float rhs = RT_IR_FOOTPRINT_C * 4.0 * PI * e2 / c0;
 	float footprint = PI * d2 / max(c1 * c2, 1e-8);
+	if (unpackHalf2x16(rt_ir.data[b + 11u]).y >= 0.5) {
+		float r1 = unpackHalf2x16(rt_ir.data[b + 13u]).y;
+		float a1 = r1 * r1;
+		footprint = 4.0 * PI * a1 * a1 * d2 / max(c2, 1e-8);
+	}
 	float a = rough2 * rough2;
 	float footprint_back = 4.0 * PI * a * a * d2 / max(c1, 1e-8);
 	return min(footprint, footprint_back) >= rhs;
