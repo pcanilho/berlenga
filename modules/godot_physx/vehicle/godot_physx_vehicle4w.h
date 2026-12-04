@@ -553,7 +553,8 @@ struct Vehicle4WWheelConfig {
 struct Vehicle4WEngineConfig : VehicleEngineConfig {
 	// Limited slip: PhysX's four-wheel-drive differential. A bias (> 1) is the largest wheel speed ratio across an
 	// axle (front, rear) or between the axles (center) before torque moves to the slower side, until the ratio is
-	// down to the target (1 < target < bias), at `rate`. A bias of 0 leaves that one open.
+	// down to the target (1 < target < bias), at `rate`. A bias of 0 leaves that one open; a bias and target of 1
+	// lock it. A rate below 0 corrects at once (PX_VEHICLE_FOUR_WHEEL_DIFFERENTIAL_MAXIMUM_STRENGTH).
 	bool limited_slip = false;
 	real_t front_bias = 1.3f;
 	real_t front_target = 1.29f;
@@ -649,8 +650,8 @@ inline bool configure_vehicle4w_engine(Vehicle4W &v, const Vehicle4WEngineConfig
 		auto valid = [](real_t p_bias, real_t p_target) {
 			return p_bias == 0.0 || (p_bias == 1.0 && p_target == 1.0) || (p_target > 1.0 && p_target < p_bias);
 		};
-		if (!valid(e.front_bias, e.front_target) || !valid(e.rear_bias, e.rear_target) || !valid(e.center_bias, e.center_target) || e.rate < 0.0) {
-			ERR_PRINT("PhysX vehicle: each limited slip bias must be 0 (open) or > 1 with 1 < target < bias, and the rate >= 0.");
+		if (!valid(e.front_bias, e.front_target) || !valid(e.rear_bias, e.rear_target) || !valid(e.center_bias, e.center_target)) {
+			ERR_PRINT("PhysX vehicle: each limited slip bias must be 0 (open), 1 with a target of 1 (locked) or > 1 with 1 < target < bias.");
 			return false;
 		}
 		four.frontBias = front ? (PxReal)e.front_bias : 0.0f;
@@ -659,7 +660,7 @@ inline bool configure_vehicle4w_engine(Vehicle4W &v, const Vehicle4WEngineConfig
 		four.rearTarget = rear ? (PxReal)e.rear_target : 0.0f;
 		four.centerBias = front && rear ? (PxReal)e.center_bias : 0.0f;
 		four.centerTarget = front && rear ? (PxReal)e.center_target : 0.0f;
-		four.rate = (PxReal)e.rate;
+		four.rate = e.rate < 0.0 ? PX_VEHICLE_FOUR_WHEEL_DIFFERENTIAL_MAXIMUM_STRENGTH : (PxReal)e.rate;
 	}
 	v.limited_slip = e.limited_slip;
 	return true;
