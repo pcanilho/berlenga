@@ -39,6 +39,7 @@
 #include "core/templates/vector.h"
 #include "servers/rendering/renderer_rd/bindless_block.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_plan.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
@@ -1108,6 +1109,10 @@ struct RTDeformedCacheEntry {
 	uint32_t lss_point_count = 0;
 	uint32_t lss_segment_count = 0;
 	bool lss_checked = false; // The surface's index layout was checked (since its last BLAS rebuild).
+
+	// Cluster BLAS rebuilt every frame (RTClusters), or null: ptr->blas is then that cluster BLAS's view, owned by
+	// RTClusters and never freed as a plain BLAS.
+	RTClusterInstance *cluster_instance = nullptr;
 };
 
 // A surface whose raster vertex() output is captured for the path tracer this frame.
@@ -1237,6 +1242,9 @@ struct RTMergedMMEntry {
 	// The capture budget's estimate of this entry's per-copy geometry (_update_capture_budget's formula: LOD 0, 20 B a
 	// vertex, 64 B a triangle, per copy), against which the measured bytes calibrate the budget.
 	uint64_t estimate_bytes = 0;
+	// Cluster BLAS rebuilt every frame (RTClusters), or null: blas is then that cluster BLAS's view, owned by
+	// RTClusters and never freed as a plain BLAS.
+	RTClusterInstance *cluster_instance = nullptr;
 };
 
 // Surface of one geometry instance of a base resource: a camera-dependent merged MultiMesh surface (the bake
@@ -2172,6 +2180,10 @@ private:
 	void _free_mesh_group(const RTMeshGroupKey &p_key);
 
 	// Opacity micromaps (render_raytracing_omm.cpp), with rendering/pathtracing/opacity_micromaps.
+	// Cluster acceleration structures (render_raytracing_clusters.cpp), with
+	// rendering/pathtracing/cluster_acceleration_structures.
+	RTClusters clusters;
+
 	bool omm_enabled = false;
 	float omm_scale = 2.0f;
 	uint32_t omm_max_level = 10;
