@@ -1,0 +1,1 @@
+- Snow: snow sliding off steep walls spreads into a cone at its foot instead of piling into thin columns tens of metres high.

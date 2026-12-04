@@ -89,6 +89,9 @@ constexpr int SX_DIRECTIONS = 7;
 constexpr float SX_STEP_DEGREES = 5.0f;
 // Sx at which drift reaches full strength, degrees.
 constexpr float SX_FULL = 15.0f;
+// The slope a slide's deposit runs out to, degrees: loose dry snow's angle of repose (35-45 degrees), as the drift's
+// slip face (DRIFT_REPOSE).
+constexpr float SLIDE_DEPOSIT_REPOSE = 38.0f;
 
 // Rows 0..p_count-1 through p_fn, on the worker pool when p_parallel (the caller is not a pool thread itself).
 void snow_rows(bool p_parallel, int p_count, const std::function<void(int)> &p_fn) {
@@ -2041,6 +2044,7 @@ void SnowCover3D::_slide() {
 	float *swe = cell_swe.ptrw();
 	float *liq = cell_liquid.ptrw();
 	float *rho = cell_density.ptrw();
+	LocalVector<int> deposited;
 	for (const Order &o : order) {
 		const int i = o.i;
 		const int x = i % n;
@@ -2116,6 +2120,102 @@ void SnowCover3D::_slide() {
 		liq[i] *= keep / (keep + out);
 		cell_crust_burial.write[i] = MIN(cell_crust_burial[i], keep / r);
 		surface[i] = cell_ground[i] + keep / r;
+		for (int k = 0; k < 8; k++) {
+			if (drops[k] > 0.0f) {
+				deposited.push_back((z + DZ[k]) * n + (x + DX[k]));
+			}
+		}
+	}
+	// The deposit runs out at its own angle of repose. What slides off a face lands on the ground at its foot, which
+	// is not steep and passed nothing on: the snow from a whole wall piled up in the few foot cells, columns tens of
+	// metres high and a metre or two across. Avalanche and sluff debris is loose dry snow: where its surface stands
+	// steeper than loose snow's angle of repose over a neighbour's (35 to 45 degrees; 38, as the drift's slip face)
+	// the grains roll down it, until the cone stands at that angle. Only the snow moves, the ground stays as it is,
+	// and mass is kept. A work list from the cells that took snow, so a still pack costs nothing.
+	if (deposited.is_empty()) {
+		return;
+	}
+	const float rise = Math::tan(Math::deg_to_rad(SLIDE_DEPOSIT_REPOSE)) * cs;
+	LocalVector<uint8_t> queued;
+	queued.resize(nn);
+	memset(queued.ptr(), 0, nn);
+	LocalVector<int> work;
+	for (int i : deposited) {
+		if (!queued[i]) {
+			queued[i] = 1;
+			work.push_back(i);
+		}
+	}
+	// Bounded: a pile spreads cell by cell, a few visits each; the bound only stops a pathological case.
+	const int64_t budget = int64_t(nn) * 4;
+	int64_t steps = 0;
+	for (uint32_t head = 0; head < work.size() && steps < budget; head++, steps++) {
+		const int i = work[head];
+		queued[i] = 0;
+		const float r = MAX(rho[i], 30.0f);
+		const float depth = swe[i] > SWE_MIN ? swe[i] / r : 0.0f;
+		if (depth <= 0.0f) {
+			continue;
+		}
+		const int x = i % n;
+		const int z = i / n;
+		float excess[8];
+		float total = 0.0f;
+		float most = 0.0f;
+		for (int k = 0; k < 8; k++) {
+			excess[k] = 0.0f;
+			const int nx = x + DX[k];
+			const int nz = z + DZ[k];
+			if (nx < 0 || nz < 0 || nx >= n || nz >= n) {
+				continue;
+			}
+			const float f = (DX[k] != 0 && DZ[k] != 0) ? Math::SQRT2 : 1.0f;
+			// Only the snow's own relief: a cover even in depth down a steep face is what the face holds (SnowSlide's
+			// holding depth), not a cone to run out.
+			const int j = nz * n + nx;
+			const float depth_j = swe[j] > SWE_MIN ? swe[j] / MAX(rho[j], 30.0f) : 0.0f;
+			const float e = MIN(surface[i] - surface[j] - rise * f, depth - depth_j);
+			if (e > 0.0f) {
+				excess[k] = e;
+				total += e;
+				most = MAX(most, e);
+			}
+		}
+		if (total <= 1e-4f) {
+			continue;
+		}
+		// Half the steepest step at most (the two cells meet halfway), and no more than lies on the cell.
+		const float move = MIN(0.5f * most, depth);
+		const float liq_share = liq[i] / swe[i];
+		for (int k = 0; k < 8; k++) {
+			if (excess[k] <= 0.0f) {
+				continue;
+			}
+			const int j = (z + DZ[k]) * n + (x + DX[k]);
+			const float d = move * excess[k] / total;
+			const float depth_j = swe[j] > SWE_MIN ? swe[j] / MAX(rho[j], 30.0f) : 0.0f;
+			swe[j] = (swe[j] > SWE_MIN ? swe[j] : 0.0f) + d * r;
+			liq[j] += d * r * liq_share;
+			rho[j] = swe[j] / MAX(depth_j + d, 1e-6f);
+			surface[j] += d;
+			cell_albedo.write[j] = MIN(cell_albedo[j], cell_albedo[i]);
+			if (cell_crust[j] > 0.0f) {
+				cell_crust_burial.write[j] += d;
+			}
+			if (!queued[j]) {
+				queued[j] = 1;
+				work.push_back(j);
+			}
+		}
+		const float left = depth - move;
+		liq[i] *= left > 0.0f ? left / depth : 0.0f;
+		swe[i] = left * r;
+		surface[i] -= move;
+		cell_crust_burial.write[i] = MIN(cell_crust_burial[i], left);
+		if (!queued[i]) {
+			queued[i] = 1;
+			work.push_back(i);
+		}
 	}
 }
 
