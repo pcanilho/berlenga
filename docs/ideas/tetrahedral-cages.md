@@ -101,6 +101,20 @@ cluster-based acceleration structures.
     with every surface forced to rest: caged, 0.3% of pixels differ from the full capture, all single pixels on
     silhouettes and shadow edges (the cage is piecewise linear); frozen far-rest differs on 6.9%.
 
+- Step 4, first numbers (4 Dec, lavapipe, so relative only): `docs/bench/cages`, a 4224-triangle swaying column,
+  three in view and a grove behind the camera, 320x180, 1 spp. The cage has 144 tets, so each moving copy is 144 TLAS
+  instances.
+
+  | behind the camera | full capture | far-rest (frozen) | cages |
+  |---|---|---|---|
+  | 300 + 60 copies | 889 ms, 528 MB | 42 ms, 52 MB | 173 ms, 145 MB |
+  | 900 + 60 copies | | 50 ms, 53 MB | 325 ms, 295 MB |
+
+  Cages cost a quarter of full capture's memory and a fifth of its time here, and keep the motion far-rest drops.
+  Over far-rest they add about 0.25 MB and 0.25 ms per copy on lavapipe, nearly all of it the TLAS (52k to 140k
+  instances), whose build runs on the CPU there. The vertex capture of the corners took 5 ms for 960 copies. The real
+  cost of a TLAS this size needs the PC; until then `tet_cages` stays off by default.
+
 ## Step 3 design (4 Dec)
 
 What the code has, and how cage animation fits it:
