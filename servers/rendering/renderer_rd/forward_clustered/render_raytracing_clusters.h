@@ -68,7 +68,7 @@ class RTClusters {
 	uint32_t max_cluster_triangles = 128;
 	uint32_t max_cluster_vertices = 256;
 
-	HashMap<uint64_t, RTClusterTemplate *> templates; // By the surface's index buffer RID.
+	HashMap<uint64_t, RTClusterTemplate *> templates; // By the index buffer RID of the surface's LOD level.
 	HashMap<uint64_t, RTClusterTemplate *> pending_reads; // By readback ticket.
 	struct Readback {
 		uint64_t ticket = 0;
@@ -143,14 +143,16 @@ public:
 	void finalize();
 	bool is_enabled() const { return enabled; }
 
-	// True when the surface's templates are built, so its animated copies can trace clusters. Lookup only.
-	bool is_ready(void *p_mesh_surface);
+	// True when the templates of the surface's LOD level are built, so its animated copies can trace clusters.
+	// Lookup only.
+	bool is_ready(void *p_mesh_surface, uint32_t p_lod = 0);
 
-	// The BLAS to trace for this frame's copies of p_mesh_surface: p_replicas copies, copy r's float3 positions at
+	// The BLAS to trace for this frame's copies of p_mesh_surface at LOD level p_lod (each level's index buffer gets
+	// its own templates): p_replicas copies, copy r's float3 positions at
 	// p_vertices + r * p_vertex_count * 12. Rebuilt by the next flush(), which must run before the TLAS build; valid
 	// until the next frame's flush. RID() while the templates are not built or the surface can't use clusters:
 	// trace a plain BLAS. r_instance is created on first use and keeps its storage for later frames.
-	RID use(RTClusterInstance *&r_instance, void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas);
+	RID use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas);
 	// Frees the copy's cluster BLAS (and the RID use() returned) and sets r_instance to null.
 	void release(RTClusterInstance *&r_instance);
 	static void release_static(RTClusterInstance *&r_instance);
