@@ -1,0 +1,1 @@
+- Vulkan: with --gpu-markers, every GPU label and every bind of a compute or ray tracing pipeline (named after its shader) writes a breadcrumb, and a device loss prints the name ("GPU_LABEL \"VolumetricFogProcessShaderRD\""), so compute and ray tracing work, which had no breadcrumbs of its own, shows where the GPU stopped.

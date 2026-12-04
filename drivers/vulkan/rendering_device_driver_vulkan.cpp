@@ -5642,6 +5642,12 @@ void RenderingDeviceDriverVulkan::command_copy_texture_to_buffer(CommandBufferID
 /******************/
 
 void RenderingDeviceDriverVulkan::pipeline_free(PipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		breadcrumb_pipeline_names.erase((uint64_t)p_pipeline.id);
+	}
+#endif
 	vkDestroyPipeline(vk_device, (VkPipeline)p_pipeline.id, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE));
 }
 
@@ -7374,6 +7380,9 @@ void RenderingDeviceDriverVulkan::command_build_tlas(CommandBufferID p_cmd_buffe
 }
 
 void RenderingDeviceDriverVulkan::command_bind_raytracing_pipeline(CommandBufferID p_cmd_buffer, RaytracingPipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_breadcrumb_pipeline_bind(p_cmd_buffer, (uint64_t)p_pipeline.id);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	vkCmdBindPipeline(command_buffer->vk_command_buffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, (VkPipeline)p_pipeline.id);
 }
@@ -7719,6 +7728,12 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 }
 
 void RenderingDeviceDriverVulkan::raytracing_pipeline_free(RaytracingPipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		breadcrumb_pipeline_names.erase((uint64_t)p_pipeline.id);
+	}
+#endif
 #if VULKAN_RAYTRACING_ENABLED
 	vkDestroyPipeline(vk_device, (VkPipeline)p_pipeline.id, nullptr);
 #endif
@@ -7749,6 +7764,9 @@ bool RenderingDeviceDriverVulkan::raytracing_pipeline_get_shader_group_handles(R
 // ----- COMMANDS -----
 
 void RenderingDeviceDriverVulkan::command_bind_compute_pipeline(CommandBufferID p_cmd_buffer, PipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_breadcrumb_pipeline_bind(p_cmd_buffer, (uint64_t)p_pipeline.id);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	vkCmdBindPipeline(command_buffer->vk_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, (VkPipeline)p_pipeline.id);
 }
@@ -7963,6 +7981,29 @@ void RenderingDeviceDriverVulkan::command_insert_breadcrumb(CommandBufferID p_cm
 }
 
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+void RenderingDeviceDriverVulkan::_breadcrumb_name_pipeline(uint64_t p_pipeline, const String &p_name) {
+	MutexLock lock(breadcrumb_pipeline_names_mutex);
+	breadcrumb_pipeline_names[p_pipeline] = p_name.utf8();
+}
+
+// Compute and ray tracing work writes no breadcrumb of its own, and runs outside the labels the render graph opens
+// for some of it: each bind of a named pipeline (--gpu-markers names them after their shaders) writes one.
+void RenderingDeviceDriverVulkan::_breadcrumb_pipeline_bind(CommandBufferID p_cmd_buffer, uint64_t p_pipeline) {
+	CharString name;
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		if (breadcrumb_pipeline_names.is_empty()) {
+			return;
+		}
+		const CharString *n = breadcrumb_pipeline_names.getptr(p_pipeline);
+		if (n == nullptr) {
+			return;
+		}
+		name = *n;
+	}
+	_insert_breadcrumb(p_cmd_buffer, BreadcrumbMarker::GPU_LABEL, name.get_data());
+}
+
 void RenderingDeviceDriverVulkan::_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data, const char *p_label) {
 	if (p_data == BreadcrumbMarker::NONE) {
 		return;
@@ -8331,6 +8372,9 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		} break;
 		case OBJECT_TYPE_PIPELINE: {
 			_set_object_name(VK_OBJECT_TYPE_PIPELINE, (uint64_t)p_driver_id.id, p_name);
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+			_breadcrumb_name_pipeline((uint64_t)p_driver_id.id, p_name);
+#endif
 		} break;
 		case OBJECT_TYPE_ACCELERATION_STRUCTURE: {
 			const AccelerationStructureInfo *asi = (const AccelerationStructureInfo *)p_driver_id.id;
@@ -8341,6 +8385,9 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		} break;
 		case OBJECT_TYPE_RAYTRACING_PIPELINE: {
 			_set_object_name(VK_OBJECT_TYPE_PIPELINE, (uint64_t)p_driver_id.id, p_name);
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+			_breadcrumb_name_pipeline((uint64_t)p_driver_id.id, p_name);
+#endif
 		} break;
 		default: {
 			DEV_ASSERT(false);

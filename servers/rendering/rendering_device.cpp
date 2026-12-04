@@ -6110,6 +6110,10 @@ RID RenderingDevice::compute_pipeline_create(RID p_shader, const Vector<Pipeline
 		_cpu_device_trim_heap();
 	}
 	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
+	if (Engine::get_singleton()->is_gpu_markers_enabled()) {
+		// Named after its shader, so a device loss names the compute work it stopped in (the breadcrumbs).
+		driver->set_object_name(RDD::OBJECT_TYPE_PIPELINE, pipeline.driver_id, shader->name);
+	}
 
 	if (pipeline_cache_enabled) {
 		update_pipeline_cache();
@@ -6377,6 +6381,9 @@ RID RenderingDevice::raytracing_pipeline_create(Span<PipelineShader> p_raygen_sh
 	}
 
 	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
+	if (Engine::get_singleton()->is_gpu_markers_enabled()) {
+		driver->set_object_name(RDD::OBJECT_TYPE_RAYTRACING_PIPELINE, pipeline.driver_id, "Ray tracing pipeline");
+	}
 
 	pipeline.layout_defining_shader = layout_defining_shader_rid;
 	pipeline.layout_defining_shader_driver_id = layout_defining_shader_driver_id;
