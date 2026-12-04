@@ -40,6 +40,7 @@
 #include "core/string/string_builder.h"
 #include "core/version.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_rt_material_state.h"
@@ -2303,6 +2304,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/linear_swept_spheres") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES)) {
 		defines += "\n#define RT_LSS\n";
 	}
+	// Cluster BLASes (render_raytracing_clusters.cpp): hits add the cluster's first triangle.
+	defines += RTClusters::shader_defines();
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";

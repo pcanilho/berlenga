@@ -158,6 +158,13 @@ static uint64_t _rt_buffer_address(RID p_buffer, uint64_t p_cached_address, RID 
 
 // The entry owns every buffer its BLAS reads, so the BLAS is freed here exactly once, before its inputs.
 static void _release_deformed_entry(RTDeformedCacheEntry &r_entry) {
+	if (r_entry.cluster_instance) {
+		// ptr->blas is the cluster BLAS's view, freed with it.
+		if (r_entry.ptr) {
+			r_entry.ptr->blas = RID();
+		}
+		RTClusters::release_static(r_entry.cluster_instance);
+	}
 	if (r_entry.ptr) {
 		_free_rid_if_valid(r_entry.ptr->blas);
 		memdelete(r_entry.ptr);
@@ -182,6 +189,11 @@ static bool _rt_deformed_entry_expired(const RTDeformedCacheEntry &p_entry, uint
 }
 
 static void _release_merged_mm_entry(RTMergedMMEntry &r_entry) {
+	if (r_entry.cluster_instance) {
+		// blas is the cluster BLAS's view, freed with it.
+		r_entry.blas = RID();
+		RTClusters::release_static(r_entry.cluster_instance);
+	}
 	for (RID *resource : { &r_entry.blas, &r_entry.merged_vtx_buffer, &r_entry.merged_attr_buffer, &r_entry.replicated_idx_buffer, &r_entry.prev_pos_buffer }) {
 		_free_rid_if_valid(*resource);
 	}
@@ -582,6 +594,7 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 	}
 
 	_omm_initialize();
+	clusters.initialize();
 }
 
 RenderRaytracing::~RenderRaytracing() {
@@ -597,6 +610,8 @@ RenderRaytracing::~RenderRaytracing() {
 	// Before the caches: a micromap's BLASes are its surface's and its mesh groups'.
 	_omm_finalize();
 	cleanup_caches();
+	// After the caches, whose entries release their cluster BLASes.
+	clusters.finalize();
 
 	if (mat_ubo_pool_buffer.is_valid()) {
 		_free_rid_if_valid(mat_ubo_pool_buffer);
@@ -1387,7 +1402,8 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 	}
 	if (p_render_data->render_info) {
 		int *info = p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE];
-		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_UPDATED] += stats.get_updated() - stats_before.get_updated();
+		// Cluster-traced items count as updated: they are, every frame.
+		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_UPDATED] += stats.get_updated() + stats.every_frame - stats_before.get_updated() - stats_before.every_frame;
 		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_HELD] += stats.held - stats_before.held;
 		info[RSE::VIEWPORT_RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED] += stats.budget_limited - stats_before.budget_limited;
 	}
@@ -1766,7 +1782,10 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	}
 	// Reallocate owned storage if the surface grew.
 	if (entry.owned_vb_full_capacity < full_size) {
-		if (entry.ptr && entry.ptr->blas.is_valid()) {
+		if (entry.ptr && entry.cluster_instance) {
+			entry.ptr->blas = RID(); // The cluster BLAS's view; its next use() reads the new copy.
+			entry.blas_built_once = false;
+		} else if (entry.ptr && entry.ptr->blas.is_valid()) {
 			_free_rid_if_valid(entry.ptr->blas);
 			entry.blas_built_once = false;
 		}
@@ -1808,7 +1827,48 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		entry.prev_pos_current = true;
 	}
 
-	if (needs_new_blas) {
+	// Clusters (RTClusters): rebuilt from owned_vb_full every frame by the flush before the TLAS build, so no BLAS
+	// build or refit is queued and nothing waits for the update budget.
+	const bool was_cluster = entry.cluster_instance != nullptr;
+	RID cluster_blas;
+	if (clusters.is_enabled() && !is_2d && !(p_source.swept_spheres && lss_enabled)) {
+		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, entry.owned_vb_full, vertex_count, 1);
+	}
+	if (was_cluster && !cluster_blas.is_valid()) {
+		// Back to a plain BLAS.
+		clusters.release(entry.cluster_instance);
+		if (entry.ptr) {
+			entry.ptr->blas = RID();
+		}
+		entry.blas_built_once = false;
+		needs_new_blas = true;
+	}
+
+	if (cluster_blas.is_valid()) {
+		if (!entry.ptr) {
+			entry.ptr = memnew(RTSurfaceData);
+		}
+		if (!was_cluster) {
+			_free_rid_if_valid(entry.ptr->blas); // A plain BLAS.
+			_free_rid_if_valid(entry.lss_points);
+			_free_rid_if_valid(entry.lss_segments);
+			needs_new_blas = true;
+		}
+		if (needs_new_blas) {
+			cache_misses++;
+			// The geometry entry and its buffer addresses as for a plain BLAS: hit shading reads the same rows.
+			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry);
+			blas_transform_pool.release(entry.ptr->blas_transform);
+			RD::AccelerationStructureGeometry unused;
+			_fill_surface_blas_geometry(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, entry.ptr, unused, 0);
+		} else if (data_changed) {
+			cache_misses++;
+		} else {
+			cache_hits++;
+		}
+		entry.ptr->blas = cluster_blas;
+		entry.blas_built_once = true;
+	} else if (needs_new_blas) {
 		cache_misses++;
 		if (!entry.ptr) {
 			entry.ptr = memnew(RTSurfaceData);
@@ -3792,6 +3852,8 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
 		item.aabb = r_arena.capture_aabbs[index];
 		item.triangle_count = capture.triangle_count;
+		// A cluster BLAS is rebuilt every frame: capture every frame too, so nothing sways stale.
+		item.every_frame = clusters.is_ready(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->surface);
 		dynamic_items.push_back(item);
 		capture_candidates.push_back(CaptureCandidate{ capture.surf, binding, capture.layout, capture_transform, source.dead_position });
 	}
@@ -5573,6 +5635,13 @@ static void _rt_keyed_changes(LocalVector<uint32_t> &r_changed, uint32_t p_end, 
 Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, const LocalVector<RID> &p_dirty_blas_list, const LocalVector<RID> &p_dirty_blas_update_list) {
 	RENDER_TIMESTAMP("Acceleration Structure Build");
 
+	// Every cluster BLAS this frame's TLAS references, after the captures and merges that wrote their positions.
+	if (clusters.is_enabled()) {
+		RENDER_TIMESTAMP("Cluster Acceleration Structures");
+		const Error cluster_err = clusters.flush();
+		ERR_FAIL_COND_V_MSG(cluster_err != OK, cluster_err, "Cluster acceleration structure build failed; skipping path tracing for this frame.");
+	}
+
 	RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
 	if (persistent) {
 		// The persistent entries stay in place; this frame's follow them.
@@ -5818,7 +5887,11 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	RD *rd = RD::get_singleton();
 	// Freeing a BLAS input buffer also frees the BLAS inside RD; drop our handle with it so a new one is created.
 	const auto release_blas = [&]() {
-		_free_rid_if_valid(entry.blas);
+		if (entry.cluster_instance) {
+			entry.blas = RID(); // The cluster BLAS's view; its next use() reads the new buffers.
+		} else {
+			_free_rid_if_valid(entry.blas);
+		}
 		entry.blas_built_once = false;
 	};
 
@@ -6023,8 +6096,38 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.motion_frame = current_frame;
 	}
 
+	// Captured merges trace clusters (RTClusters) when they can: rebuilt from merged_vtx_buffer every frame by the
+	// flush before the TLAS build, copy r's clusters numbered after r * prim_count triangles as the replicated indices.
+	const bool was_cluster = entry.cluster_instance != nullptr;
+	RID cluster_blas;
+	if (p_inputs.captured && indexed && clusters.is_enabled()) {
+		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, entry.merged_vtx_buffer, vertex_count, instance_count);
+	}
+	if (was_cluster && !cluster_blas.is_valid()) {
+		// Back to a plain BLAS, built from the next bake.
+		clusters.release(entry.cluster_instance);
+		entry.blas = RID();
+		entry.blas_built_once = false;
+		if (!needs_rebake) {
+			return false;
+		}
+	}
+	if (cluster_blas.is_valid()) {
+		if (!was_cluster) {
+			_free_rid_if_valid(entry.blas); // A plain BLAS; the merged buffer keeps its last bake.
+		}
+		entry.blas = cluster_blas;
+		if (needs_rebake) {
+			entry.blas_built_once = true;
+			entry.cached_mm_last_change = mm_last_change;
+			if (billboarded) {
+				entry.baked_billboard = p_state->merge_billboards[p_inputs.billboard_index];
+			}
+		}
+	}
+
 	// --- Build or refit the merged BLAS (uses merged_vtx_buffer for positions) ---
-	if (!entry.blas.is_valid()) {
+	if (!cluster_blas.is_valid() && !entry.blas.is_valid()) {
 		RD::AccelerationStructureGeometry as_geom;
 		as_geom.type = RD::AccelerationStructureGeometry::TYPE_TRIANGLES;
 		as_geom.flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT);
@@ -6049,7 +6152,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		rd->set_resource_name(entry.blas, "RT MM merged BLAS [" + itos(cache_key) + "]");
 	}
 
-	if (needs_rebake) {
+	if (needs_rebake && !cluster_blas.is_valid()) {
 		if (!entry.blas_built_once || p_action == RT_SCHEDULER_REBUILD) {
 			r_dirty_blas_list.push_back(entry.blas);
 			entry.blas_built_once = true;
