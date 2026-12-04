@@ -929,6 +929,15 @@ private:
 	void _disconnect_terrain();
 	void _on_terrain_holes_changed(const Rect2 &p_rect);
 	float _rest_depth_at(float p_rel_x, float p_rel_z) const; // the measured seabed's still-water depth (m)
+	// The ground under the water at the terrain's own detail (shore_ground, heights relative to this node), where the
+	// terrain can sample itself on a grid: the waterline follows it instead of the solver's coarse cells.
+	PackedFloat32Array shore_ground;
+	Vector2i shore_ground_size;
+	Vector2 shore_ground_min;
+	float shore_ground_spacing = 0.0f;
+	Ref<ImageTexture> shore_ground_texture;
+	void _bake_shore_ground();
+	bool _shore_ground_at(float p_world_x, float p_world_z, float &r_ground) const;
 	mutable SafeFlag swash_queried; // sample_swash() was called: keep the swash readback on // remeasure_seabed(): rays on the next tick, then in place
 	Ref<ShaderMaterial> water_material;
 	Vector2 current;
