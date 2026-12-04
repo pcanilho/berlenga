@@ -720,6 +720,11 @@ private:
 	Vector2i ground_origin;
 	bool ground_valid = false;
 	LocalVector<float> ground;
+	// Lattice points the height source had no ground for (NaN: past the map, or before a generator has its result):
+	// they take the nearest point's height that has one, and are asked again each second, not kept as found.
+	LocalVector<uint8_t> ground_lack;
+	int ground_lacking = 0;
+	uint64_t ground_retry_usec = 0;
 	// Of each ground height, the drawn ground's relief (WorldGround.relief_at, in it since mud round 23): a terrain
 	// material's patch adds that relief in its own vertex(), so it gets the heights without it (_ground_changed()).
 	LocalVector<float> ground_relief;

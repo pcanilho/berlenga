@@ -438,15 +438,20 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	next_relief.resize(p_n * p_n);
 	const bool keep = ground_valid && ground_n == p_n;
 	const bool keep_relief = keep && (int)ground_relief.size() == p_n * p_n;
+	const bool keep_lack = keep && (int)ground_lack.size() == p_n * p_n;
 	const Vector2i d = p_origin - ground_origin;
 	const float fallback = q.y0;
+	LocalVector<uint8_t> lack;
+	lack.resize(p_n * p_n);
+	int lacking = 0;
 	for (int z = 0; z < p_n; z++) {
 		for (int x = 0; x < p_n; x++) {
 			const int sx = x + d.x;
 			const int sz = z + d.y;
 			float h;
 			float rl = 0.0f;
-			if (keep && sx >= 0 && sz >= 0 && sx < p_n && sz < p_n) {
+			uint8_t none = 0;
+			if (keep && sx >= 0 && sz >= 0 && sx < p_n && sz < p_n && !(keep_lack && ground_lack[sz * p_n + sx])) {
 				h = ground[sz * p_n + sx];
 				rl = keep_relief ? ground_relief[sz * p_n + sx] : 0.0f;
 			} else {
@@ -454,16 +459,63 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 				h = q.height(at);
 				if (!Math::is_finite(h)) {
 					h = fallback;
+					none = 1;
 				} else if (wg) {
 					rl = (float)wg->relief_at(at).x;
 				}
 			}
 			next[z * p_n + x] = h;
 			next_relief[z * p_n + x] = rl;
+			lack[z * p_n + x] = none;
+			lacking += none;
+		}
+	}
+	// No ground there (past the map's edge, or a generator still without its result): not a plane at the node's
+	// height, which drew as a flat square at sea level, but the nearest lattice height that has ground (over the
+	// sea past a map's edge that is the sea floor, under the water). With none at all the patch is not drawn.
+	if (lacking > 0 && lacking < p_n * p_n) {
+		LocalVector<uint8_t> done;
+		done.resize(p_n * p_n);
+		for (int i = 0; i < p_n * p_n; i++) {
+			done[i] = lack[i] ? 0 : 1;
+		}
+		bool grew = true;
+		while (grew) {
+			grew = false;
+			LocalVector<uint8_t> was;
+			was = done;
+			for (int z = 0; z < p_n; z++) {
+				for (int x = 0; x < p_n; x++) {
+					const int i = z * p_n + x;
+					if (was[i]) {
+						continue;
+					}
+					float sum = 0.0f;
+					int cnt = 0;
+					const int nb[4][2] = { { x - 1, z }, { x + 1, z }, { x, z - 1 }, { x, z + 1 } };
+					for (const auto &b : nb) {
+						if (b[0] >= 0 && b[1] >= 0 && b[0] < p_n && b[1] < p_n && was[b[1] * p_n + b[0]]) {
+							sum += next[b[1] * p_n + b[0]];
+							cnt++;
+						}
+					}
+					if (cnt > 0) {
+						next[i] = sum / cnt;
+						done[i] = 1;
+						grew = true;
+					}
+				}
+			}
 		}
 	}
 	ground = next;
 	ground_relief = next_relief;
+	ground_lack = lack;
+	ground_lacking = lacking;
+	ground_retry_usec = OS::get_singleton()->get_ticks_usec();
+	if (mesh_instance) {
+		mesh_instance->set_visible(lacking < p_n * p_n);
+	}
 	// The deposits the kept cells carry move with them; new cells take theirs below (_apply_deposits).
 	if (keep && (int)ground_dep.size() == p_n * p_n) {
 		_shift_lattice(ground_dep, ground_origin, p_origin, p_n, 1);
@@ -4403,7 +4455,9 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 	const Rect2 r = field.rect();
 	const int n = int(Math::ceil(deform_extent / ground_spacing)) + 3;
 	const Vector2i go(int(Math::floor(r.position.x / ground_spacing)) - 1, int(Math::floor(r.position.y / ground_spacing)) - 1);
-	if (!ground_valid || go != ground_origin || n != ground_n) {
+	// Points without ground are asked again each second (a generator's result arrives after the first frames).
+	const bool retry = ground_lacking > 0 && OS::get_singleton()->get_ticks_usec() - ground_retry_usec > 1000000;
+	if (!ground_valid || go != ground_origin || n != ground_n || retry) {
 		_sample_ground(go, n);
 		globals_published = false;
 	}
