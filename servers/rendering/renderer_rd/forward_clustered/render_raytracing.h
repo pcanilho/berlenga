@@ -603,7 +603,8 @@ enum {
 	// reservoirs and one surface record. Must match raytracing_indirect_reuse_inc.glsl.
 	RT_INDIRECT_REUSE_HEADER = 4,
 	RT_INDIRECT_REUSE_STRIDE = 10,
-	RT_INDIRECT_REUSE_RECORD = 7,
+	RT_INDIRECT_REUSE_RECORD = 10,
+	RT_INDIRECT_REUSE_SLOTS = 3, // two frames of reservoirs and the temporal pass's
 	// The sky's importance map (binding 55; raytracing_sky_nee_inc.glsl, sky_importance.glsl): a header of 4 floats,
 	// then the levels of an equal-area octahedral grid from RT_SKY_IMPORTANCE_SIZE square down to one texel.
 	RT_SKY_IMPORTANCE_SIZE = 128,

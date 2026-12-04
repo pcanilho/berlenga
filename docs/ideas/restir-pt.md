@@ -108,6 +108,29 @@ Lavapipe, 480x270, `--shot=room --fog=0.08`, 16 frames, PSNR against 128 spp wit
 Means 124.61 (off, 4 spp), 124.69 (on), 124.88 (reference): no visible bias. The cache also ends bounce paths
 early, so on the GPU it should cut time as it does without fog; PC A/B pending.
 
+## Step 2, slice 1: reuse passes after the trace
+
+indirect_reuse (ReSTIR GI) no longer resamples inside the trace. The trace writes each pixel's initial reservoir;
+a temporal pass (last frame's reservoir for the surface) and a spatial pass (3 neighbours from this frame's temporal
+reservoirs, 16 px) run as dispatches of the same pipeline, raygen branching on a pass index in the push constant,
+then shade. Spatial reuse now sees this frame's samples rather than last frame's. Off by default, as before.
+
+Lavapipe, 480x270, 16 frames, PSNR against 256 spp (room) or 1024 spp (canopy):
+
+| Shot | off | in-trace (old) | passes (new) |
+|---|---|---|---|
+| room --gloss=0.25, 1 spp | 21.09 | 24.25 | 24.68 |
+| room --gloss=0.25, 4 spp | 21.73 | 25.39 | 25.91 |
+| room, enhanced, 1 spp | | 25.44 | 25.73 |
+| canopy, 4 spp | 29.25 | 28.94 | 28.62 |
+
+Indoors the passes gain 0.3 to 0.5 dB on the old version. Outdoors both lose to no reuse and darken the image
+(canopy means 76.2 off, 75.4 old, 74.7 new): a blocked reconnection is dropped after resampling (RTXDI's visibility
+bias correction), which loses light, and two passes drop twice. Slice 2 makes the shifts visibility-aware with
+pairwise MIS (Bitterli 2022; ReSTIR PT section 6; Enhanced section 3, paired reuse to halve the rays): a neighbour's
+sample counts here only if this surface sees it, and the canonical sample's weight against each neighbour uses
+whether that neighbour sees it.
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path

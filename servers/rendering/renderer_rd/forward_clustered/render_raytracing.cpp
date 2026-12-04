@@ -8889,13 +8889,13 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			}
 		}
 		// Indirect light reuse (ReSTIR GI, raytracing_indirect_reuse_inc.glsl): two frames of
-		// per-pixel reservoirs, the slot written turning every frame, and this frame's surface
-		// records. Off where the first bounce segment can scatter (environment fog; the shader
+		// per-pixel reservoirs, the slot written turning every frame, the temporal pass's, and this
+		// frame's surface records. Off where the first bounce segment can scatter (environment fog; the shader
 		// also checks gas volumes and a camera in a medium).
 		const bool indirect_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse");
 		if (indirect_reuse) {
 			const Size2i size = rb->get_internal_size();
-			const uint64_t uints = RT_INDIRECT_REUSE_HEADER + uint64_t(size.width) * uint64_t(size.height) * (2 * RT_INDIRECT_REUSE_STRIDE + RT_INDIRECT_REUSE_RECORD);
+			const uint64_t uints = RT_INDIRECT_REUSE_HEADER + uint64_t(size.width) * uint64_t(size.height) * (RT_INDIRECT_REUSE_SLOTS * RT_INDIRECT_REUSE_STRIDE + RT_INDIRECT_REUSE_RECORD);
 			if (!p_state->indirect_reuse_buffer.is_valid() || p_state->indirect_reuse_size != size) {
 				if (p_state->indirect_reuse_buffer.is_valid()) {
 					RD::get_singleton()->free_rid(p_state->indirect_reuse_buffer);
