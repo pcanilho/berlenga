@@ -9379,6 +9379,32 @@ func _gltf_node(path: String) -> Node3D:
 	return doc.generate_scene(gs) as Node3D
 
 
+# The buggy's drivetrain while its scene still has direct drive (--buggy-drivetrain=direct keeps that): a VW Type 1
+# 1600 engine through the Beetle transaxle, as dune buggies are built, into a locked rear axle. Engine: 106 N m at
+# 2800 rpm, 37 kW at 4000 rpm (88 N m) (VW 1600, 1970, kfz-tech.de manufacturer data); the speed where its torque
+# ends, 4600 rpm, is an estimate. Gears 3.80, 2.06, 1.26, 0.89, reverse 3.88, ring and pinion 4.125 (Kennedy
+# Engineered Products' VW gear chart, 1967-72 type 1 box). Engine and flywheel inertia 0.3 kg m2 from Wong's rotating
+# mass factor (Theory of Ground Vehicles, ch. 3: 1.04 + 0.0025 x overall ratio squared, the second term the engine:
+# 0.0025 m r^2). The autobox shifts up at the rated power speed and down below where an upshift lands (0.87 x 2.06 /
+# 3.80 = 0.47 of the top speed), so it never hunts.
+func _buggy_drivetrain(car: Node3D) -> void:
+	car.set("drivetrain", 1) # DRIVETRAIN_ENGINE
+	car.set("engine_peak_torque", 106.0)
+	car.set("engine_max_rpm", 4600.0)
+	var tc := Curve.new()
+	for p in [Vector2(0.0, 0.8), Vector2(2800.0 / 4600.0, 1.0), Vector2(4000.0 / 4600.0, 0.83), Vector2(1.0, 0.6)]:
+		tc.add_point(p)
+	car.set("engine_torque_curve", tc)
+	car.set("engine_moment_of_inertia", 0.0025 * float(car.get("mass")) * 0.3876 * 0.3876)
+	car.set("gear_ratios", PackedFloat32Array([3.80, 2.06, 1.26, 0.89]))
+	car.set("reverse_gear_ratio", 3.88)
+	car.set("final_drive_ratio", 4.125)
+	car.set("autobox_up_ratio", 0.87)
+	car.set("autobox_down_ratio", 0.4)
+	car.set("differential", 2) # DIFFERENTIAL_LOCKED
+	_log("buggy drivetrain: VW 1600 engine, Beetle gears, locked rear (--buggy-drivetrain=direct for the scene's own)")
+
+
 func _place_buggy() -> void:
 	var path := "res://art/offroad_buggy/offroad_buggy.tscn"
 	if not ResourceLoader.exists(path):
@@ -9412,6 +9438,8 @@ func _place_buggy() -> void:
 		bz = tr[0].z
 		track_heading = tr[1]
 	var car := (load(path) as PackedScene).instantiate() as Node3D
+	if args.get("buggy-drivetrain", "engine") == "engine" and int(car.get("drivetrain")) == 0:
+		_buggy_drivetrain(car)
 	# its tyres press the grass (GrassField3D trample reads the body's real shapes); --buggy-trample=0 for none
 	if args.get("buggy-trample", "1") != "0":
 		car.add_to_group("grass_trample")
@@ -9526,6 +9554,10 @@ func _place_buggy() -> void:
 			car.set("steer", slide_steer)
 			for i in int(float(dp[1]) * Engine.physics_ticks_per_second):
 				await get_tree().physics_frame
+				if (i + 1) % Engine.physics_ticks_per_second == 0 and car.has_method("get_forward_speed"):
+					# once a second: speed, gear and engine speed, and the rear wheels' sinkage
+					var gear := " gear %d, %.0f rpm" % [int(car.call("get_current_gear")), float(car.call("get_engine_rpm"))] if int(car.get("drivetrain")) == 1 else ""
+					_log("buggy drive %d s: %.1f m/s%s, rear sinkage %.2f, %.2f m" % [(i + 1) / Engine.physics_ticks_per_second, float(car.call("get_forward_speed")), gear, float(car.call("get_wheel_sinkage", 2)), float(car.call("get_wheel_sinkage", 3))])
 		if not args.has("buggy-hold"):
 			car.set("throttle", 0.0)
 			car.set("brake", 1.0)

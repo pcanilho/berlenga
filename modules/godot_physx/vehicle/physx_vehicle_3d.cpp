@@ -951,14 +951,15 @@ bool PhysXVehicle3D::_build() {
 	if (drivetrain == DRIVETRAIN_ENGINE) {
 		Vehicle4WEngineConfig &e = cfg.engine;
 		_engine_config(e);
-		e.limited_slip = differential == DIFFERENTIAL_LIMITED_SLIP;
-		e.front_bias = limited_slip_front_bias;
-		e.front_target = limited_slip_front_target;
-		e.rear_bias = limited_slip_rear_bias;
-		e.rear_target = limited_slip_rear_target;
-		e.center_bias = limited_slip_center_bias;
-		e.center_target = limited_slip_center_target;
-		e.rate = limited_slip_rate;
+		e.limited_slip = differential != DIFFERENTIAL_OPEN;
+		const bool locked = differential == DIFFERENTIAL_LOCKED;
+		e.front_bias = locked ? 1.0 : limited_slip_front_bias;
+		e.front_target = locked ? 1.0 : limited_slip_front_target;
+		e.rear_bias = locked ? 1.0 : limited_slip_rear_bias;
+		e.rear_target = locked ? 1.0 : limited_slip_rear_target;
+		e.center_bias = locked ? 1.0 : limited_slip_center_bias;
+		e.center_target = locked ? 1.0 : limited_slip_center_target;
+		e.rate = locked ? -1.0 : limited_slip_rate; // < 0: instant (PX_VEHICLE_FOUR_WHEEL_DIFFERENTIAL_MAXIMUM_STRENGTH)
 	}
 	cfg.max_brake_torque = max_brake_torque;
 	cfg.max_steer_angle = max_steer_angle;
@@ -2665,6 +2666,7 @@ void PhysXVehicle3D::_bind_methods() {
 
 	BIND_ENUM_CONSTANT(DIFFERENTIAL_OPEN);
 	BIND_ENUM_CONSTANT(DIFFERENTIAL_LIMITED_SLIP);
+	BIND_ENUM_CONSTANT(DIFFERENTIAL_LOCKED);
 	ClassDB::bind_method(D_METHOD("set_max_engine_torque", "value"), &PhysXVehicle3D::set_max_engine_torque);
 	ClassDB::bind_method(D_METHOD("get_max_engine_torque"), &PhysXVehicle3D::get_max_engine_torque);
 	ClassDB::bind_method(D_METHOD("set_max_brake_torque", "value"), &PhysXVehicle3D::set_max_brake_torque);
@@ -2694,7 +2696,7 @@ void PhysXVehicle3D::_bind_methods() {
 	ADD_GROUP("Differential", "");
 	ClassDB::bind_method(D_METHOD("set_differential", "differential"), &PhysXVehicle3D::set_differential);
 	ClassDB::bind_method(D_METHOD("get_differential"), &PhysXVehicle3D::get_differential);
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "differential", PROPERTY_HINT_ENUM, "Open,Limited Slip"), "set_differential", "get_differential");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "differential", PROPERTY_HINT_ENUM, "Open,Limited Slip,Locked"), "set_differential", "get_differential");
 	PHYSX_VEHICLE_BIND_FLOAT(limited_slip_front_bias, "0,5,0.01,or_greater")
 	PHYSX_VEHICLE_BIND_FLOAT(limited_slip_front_target, "0,5,0.01,or_greater")
 	PHYSX_VEHICLE_BIND_FLOAT(limited_slip_rear_bias, "0,5,0.01,or_greater")
