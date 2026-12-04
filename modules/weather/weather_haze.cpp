@@ -806,7 +806,12 @@ void WeatherMap3D::_update_valley_fog(float p_dt_h) {
 	// anywhere (most days) every target is 0 and the search is skipped; otherwise it runs in parallel rows.
 	LocalVector<float> targets;
 	targets.resize(n * n);
-	if (any_sat) {
+	if (weather_reference_paths()) {
+		ValleyFogLevelJob job{ h, sat.ptr(), targets.ptr(), n, MAX(1, int(Math::ceil(COLD_POOL_RADIUS / _cell_size()))) };
+		for (int z = 0; z < n; z++) {
+			job.row(uint32_t(z), nullptr);
+		}
+	} else if (any_sat) {
 		ValleyFogLevelJob job{ h, sat.ptr(), targets.ptr(), n, MAX(1, int(Math::ceil(COLD_POOL_RADIUS / _cell_size()))) };
 		const WorkerThreadPool::GroupID task = WorkerThreadPool::get_singleton()->add_template_group_task(&job, &ValleyFogLevelJob::row, (void *)nullptr, n, -1, true, String("WeatherMap3D valley fog"));
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(task);

@@ -25,6 +25,7 @@
 #include "core/math/random_pcg.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/os.h"
 #include "core/os/thread.h"
 #include "core/templates/hash_set.h"
 #include "scene/3d/camera_3d.h"
@@ -2957,6 +2958,13 @@ void WeatherMap3D::set_late_frost(bool p_enabled) {
 // the lee's warming and dew point change against the free air at the cell's height, faded with the wind across
 // the crest (from 5 to 12 m/s), the descent (150 to 500 m) and 30 km past the crest. The cloud gap opens where the
 // moist foehn dries the air.
+// BERLENGA_WEATHER_REFERENCE=1 in the environment: the spin-up's shortcuts off (crests found every step, the valley fog's
+// basin searched serially every step), so a bench can check they land on the same state (issue 431).
+bool weather_reference_paths() {
+	static const bool on = OS::get_singleton() && OS::get_singleton()->has_environment("BERLENGA_WEATHER_REFERENCE");
+	return on;
+}
+
 // One row of the foehn's upwind march: from each cell's centre along the wind's source to the highest terrain within
 // reach (the crest), its distance and the lowest ground on the way after it (the windward foot).
 struct FoehnCrestJob {
@@ -3025,7 +3033,7 @@ void WeatherMap3D::_update_foehn(float p_dt_h) {
 		const Vector3 march(up.x, up.y, float(steps));
 		const bool same = foehn_crest.size() == uint32_t(3 * n * n) && foehn_crest_heights.size() == n * n && march == foehn_crest_march && cs == foehn_crest_cell &&
 				memcmp(foehn_crest_heights.ptr(), h, sizeof(float) * n * n) == 0;
-		if (!same) {
+		if (!same || weather_reference_paths()) {
 			foehn_crest.resize(3 * n * n);
 			FoehnCrestJob job{ h, foehn_crest.ptr(), n, steps, cs, up };
 			const WorkerThreadPool::GroupID task = WorkerThreadPool::get_singleton()->add_template_group_task(&job, &FoehnCrestJob::row, (void *)nullptr, n, -1, true, String("WeatherMap3D foehn crests"));
