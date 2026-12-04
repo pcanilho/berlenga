@@ -2906,7 +2906,6 @@ bool TerrainGenerator3D::generate() {
 	const uint64_t tr = OS::get_singleton()->get_ticks_usec();
 	progress.step(RTR("Rivers"), 76);
 	_route_rivers();
-	_cut_river_channels();
 	channels_generated = channels;
 	_cut_tails();
 	progress.step(RTR("Waterfalls"), 78);
@@ -2941,6 +2940,16 @@ bool TerrainGenerator3D::generate() {
 	progress.step(RTR("Erosion tiles"), 92);
 	_erode_tiles();
 	stage_done("droplet tiles");
+	// The rivers' channels, on the ground the droplets left (they run on the ground without channels, and fill or
+	// cut metres along a valley: a channel cut before them stood in a trench or on a ridge of their deposits).
+	{
+		const uint32_t before = channels.size();
+		_cut_river_channels();
+		for (uint32_t i = before; i < channels.size(); i++) {
+			channels_generated.push_back(channels[i]);
+		}
+	}
+	stage_done("river channels");
 	// On demand tiles: the whole-world stages below read the ground without their cut (_droplets_skipped).
 	tile_far_pass = true;
 	_bake_tile_flow_texture();
@@ -3046,6 +3055,7 @@ void TerrainGenerator3D::_clear_layers() {
 	channel_of_cell.clear();
 	river_stage.clear();
 	river_cut_half.clear();
+	river_snap.clear();
 	lips.clear();
 	lips_rivers.clear();
 	lip_buckets.clear();
@@ -9397,6 +9407,7 @@ void TerrainGenerator3D::_cut_river_channels() {
 	const int n = nx * ny;
 	river_stage.clear();
 	river_cut_half.clear();
+	river_snap.clear();
 	if (n <= 0 || river_receivers.size() != uint32_t(n) || water_body.size() != uint32_t(n)) {
 		return;
 	}
@@ -9406,9 +9417,11 @@ void TerrainGenerator3D::_cut_river_channels() {
 	}
 	river_stage.resize(n);
 	river_cut_half.resize(n);
+	river_snap.resize(n);
 	for (int i = 0; i < n; i++) {
 		river_stage[i] = Math::NaN;
 		river_cut_half[i] = 0.0f;
+		river_snap[i] = Vector2();
 	}
 	auto on_braid = [&](const Vector2 &p) {
 		if (chan_buckets.is_empty()) {
@@ -9482,6 +9495,74 @@ void TerrainGenerator3D::_cut_river_channels() {
 					sv.push_back(s);
 				}
 				const int cm = int(p2.size());
+				// The course onto the eroded ground's low line. The rivers were routed on the coarse grid before the
+				// droplet tiles, which then cut gullies beside that line and dropped their load along it (on a steep
+				// reach metres of it: the course ran along a ridge of their deposits). Each point moves across its
+				// course to the lowest ground within a half width and 8 m (at most 24 m), the moves chosen together
+				// (least height plus half a metre per metre of change between points, by dynamic programming) so the
+				// course does not jump from one gully to the other; the run's ends stay where its neighbours meet it.
+				{
+					real_t wmax_run = 0.0;
+					for (int q = 0; q < cm; q++) {
+						wmax_run = MAX(wmax_run, wv[q]);
+					}
+					const int R = int(MIN(Math::round(0.5f * wmax_run + 8.0f), 24.0f));
+					const int S = 2 * R + 1;
+					LocalVector<Vector2> perp;
+					perp.resize(cm);
+					for (int q = 0; q < cm; q++) {
+						const Vector2 t = p2[MIN(q + 1, cm - 1)] - p2[MAX(q - 1, 0)];
+						perp[q] = t.length() > 1e-4f ? Vector2(-t.y, t.x).normalized() : Vector2();
+					}
+					LocalVector<float> cost, acc;
+					LocalVector<int> from;
+					cost.resize(cm * S);
+					acc.resize(cm * S);
+					from.resize(cm * S);
+					for (int q = 0; q < cm; q++) {
+						for (int si = 0; si < S; si++) {
+							const int o = si - R;
+							const bool pinned = (q == 0 || q == cm - 1) && o != 0;
+							const Vector2 at = p2[q] + perp[q] * real_t(o);
+							const float g = _ground(at.x, at.y);
+							cost[q * S + si] = pinned || !Math::is_finite(g) ? 1e9f : g + 0.05f * float(Math::abs(o));
+						}
+					}
+					for (int si = 0; si < S; si++) {
+						acc[si] = cost[si];
+						from[si] = si;
+					}
+					for (int q = 1; q < cm; q++) {
+						for (int si = 0; si < S; si++) {
+							float best = 1e30f;
+							int bi = si;
+							for (int sj = 0; sj < S; sj++) {
+								const float c = acc[(q - 1) * S + sj] + 0.5f * float(Math::abs(si - sj));
+								if (c < best) {
+									best = c;
+									bi = sj;
+								}
+							}
+							acc[q * S + si] = best + cost[q * S + si];
+							from[q * S + si] = bi;
+						}
+					}
+					int si = R; // the last point stays (pinned)
+					LocalVector<int> pick;
+					pick.resize(cm);
+					for (int q = cm - 1; q >= 0; q--) {
+						pick[q] = si;
+						si = from[q * S + si];
+					}
+					for (int q = 0; q < cm; q++) {
+						const Vector2 mv = perp[q] * real_t(pick[q] - R);
+						p2[q] += mv;
+						const int c = cells[k + q];
+						if (water_body[c] == 0) {
+							river_snap[c] = mv;
+						}
+					}
+				}
 				LocalVector<real_t> bed, dep;
 				bed.resize(cm);
 				dep.resize(cm);
@@ -11366,6 +11447,10 @@ Array TerrainGenerator3D::_rivers(real_t p_min_area, bool p_cells, bool p_karst)
 			Vector3 p = spts[k];
 			bool staged_now = false;
 			if (!son[k]) {
+				if (river_snap.size() == uint32_t(n) && river_stage.size() == uint32_t(n) && !Math::is_nan(river_stage[scell[k]])) {
+					p.x += river_snap[scell[k]].x; // on the channel's course (_cut_river_channels)
+					p.z += river_snap[scell[k]].y;
+				}
 				p.y = _ground(p.x, p.z);
 				// On a cut channel: its mean-flow surface (not where a touch-up moved the ground since), held under the
 				// banks: the droplet tiles, run after the cut, may have worn the ground beside it lower (a beach at the
