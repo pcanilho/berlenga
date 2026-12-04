@@ -15,6 +15,10 @@ extends Node3D
 #   --frame-times     log each capture frame's milliseconds
 #   --prim-report     with --out: every mesh and MultiMesh ranked by the triangles it draws at its LOD (perf hunts)
 #   --spp=N           path tracing samples (default 16)
+#   --mat-sweep=a:v,b:v;c:v   before the still, the ground's GPU cost with each set of TerrainMaterial3D properties in
+#                     turn (sets split by ';', a set's properties by ','; 'base' for none), --mat-sweep-frames (60)
+#                     frames each after 30 to compile, logged as MAT_SWEEP (GPU and CPU ms a frame), then restored
+#   --pt-mesh-lod     rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
 #   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
 #                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile); --fg adds DLSS frame generation
@@ -1440,6 +1444,8 @@ func _ready() -> void:
 		return
 	if args.has("realtime"):
 		await _time_realtime()
+	if args.has("mat-sweep") and landscape != null and landscape.material != null:
+		await _mat_sweep()
 	if rainfall != null and weather != null:
 		# The rain at the camera as the shot is taken: the weather's at the eye, and what RainFall3D draws from it.
 		var eye_r := get_viewport().get_camera_3d().global_position
@@ -3846,6 +3852,8 @@ func _build_weather() -> void:
 		# saw teeth. --aa=0 for the raw image.
 		get_viewport().use_taa = true
 		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
+	if args.has("pt-mesh-lod"):
+		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 	if args.has("realtime"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
 		get_viewport().scaling_3d_scale = 0.5 if OS.get_cmdline_user_args().has("--realtime") else float(args["realtime"])
@@ -11310,3 +11318,29 @@ func _time_realtime() -> void:
 	mean /= maxf(1.0, ms.size())
 	var size := get_viewport().get_visible_rect().size
 	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f" % [ms.size(), get_viewport().scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))]])
+
+
+# --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).
+func _mat_sweep() -> void:
+	var vp_rid := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
+	var mat: Material = landscape.material
+	for set_s in ("base;" + String(args["mat-sweep"])).split(";", false):
+		var old := {}
+		if set_s != "base":
+			for kv in set_s.split(",", false):
+				var pv := kv.split(":")
+				old[pv[0]] = mat.get(pv[0])
+				mat.set(pv[0], str_to_var(pv[1]))
+		for i in 30:
+			await RenderingServer.frame_post_draw
+		var gpu := 0.0
+		var cpu := 0.0
+		var nf := int(args.get("mat-sweep-frames", "60"))
+		for i in nf:
+			await RenderingServer.frame_post_draw
+			gpu += RenderingServer.viewport_get_measured_render_time_gpu(vp_rid)
+			cpu += RenderingServer.viewport_get_measured_render_time_cpu(vp_rid)
+		_log("MAT_SWEEP set=%s gpu_ms=%.2f cpu_ms=%.2f" % [set_s, gpu / nf, cpu / nf])
+		for k in old:
+			mat.set(k, old[k])
