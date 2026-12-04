@@ -247,6 +247,10 @@ private:
 	BufferID breadcrumb_buffer;
 	uint32_t breadcrumb_offset = 0u;
 	uint32_t breadcrumb_id = 0u;
+	// The GPU label (--gpu-markers) each breadcrumb slot was written for, printed on a device loss: the passes
+	// that have no breadcrumb of their own (compute and ray tracing lists) are then named by their labels.
+	LocalVector<CharString> breadcrumb_labels;
+	void _insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data, const char *p_label);
 #endif
 
 public:
