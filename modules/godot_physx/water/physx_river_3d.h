@@ -241,6 +241,7 @@ private:
 
 	// Waterfalls (see docs/ideas/water.md "Step 4f").
 	float fall_min_height = 1.5f; // m; 0 turns falls off (every drop stays a cascade)
+	float bed_conductivity = 0.01f; // m/s, the bed's hydraulic conductivity (coarse gravel); 0: ponds fill to the brim
 	PackedVector3Array fall_exclusions; // lip and foot pairs of faces drawn by another node (PhysXWaterfalls3D)
 	bool fall_spray = true;
 	bool fall_mist = true;
@@ -413,6 +414,8 @@ public:
 	void clear_tributary(ObjectID p_river);
 	// Discharge (m^3/s) at a distance along the river, tributaries included.
 	float get_discharge_at(float p_s) const;
+	void set_bed_conductivity(float p_k);
+	float get_bed_conductivity() const { return bed_conductivity; }
 	void set_fall_min_height(float p_height);
 	float get_fall_min_height() const { return fall_min_height; }
 	void set_fall_exclusions(const PackedVector3Array &p_points);
