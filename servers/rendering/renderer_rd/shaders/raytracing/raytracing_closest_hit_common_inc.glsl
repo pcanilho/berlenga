@@ -1248,6 +1248,9 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 		lit += lights_evaluate_direct_lighting_per_group(hit_pos_offset, N, V, material,
 				rng_state, p_is_indirect, light_count, layers, shadow_mask);
 		lit += ambient_approx(N, V, m, material);
+	} else if (rt_pt_defers_lights(h.hit_pos, hit_pos_offset, material, layers, shadow_mask)) {
+		// ReSTIR PT (raytracing_restir_pt_inc.glsl): the positional light's sample also goes to the reservoirs.
+		lit += rt_pt_x1_lights(hit_pos_offset, N, V, material, rng_state, light_count, layers, shadow_mask);
 	} else {
 		lit += lights_evaluate_direct_lighting(hit_pos_offset, N, V, material,
 				rng_state, p_is_indirect, light_count, layers, shadow_mask);
@@ -1813,6 +1816,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// Only a pixel's first sample: its later ones would mostly resample the same stored light, so
 		// they keep their own independent choice.
 		light_reuse_here = total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags);
+		// ReSTIR PT: the reservoirs stand for one surface a pixel, so without Ray Reconstruction (whose camera keeps
+		// the samples on the pixel centre) only the first sample takes part; the others spread over the pixel.
+		rt_pt_x1_here = total_bounces == 0u && (is_sample_zero(ps.packed_bounces_flags) || (RT_FLAGS & RT_FLAG_DLSS_RR_ENABLED) != 0u);
 		if (light_reuse_here) {
 			light_reuse_first_sample = true;
 			light_reuse_prev_pos = rt_hit_prev_world_pos(h.hit_pos);

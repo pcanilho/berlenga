@@ -13,6 +13,7 @@ extends Node3D
 #   surface glow off as <out>_raster_noglow.png, before the path tracer starts) --taa (raster with TAA)
 # --time-glow (raster, with a gas shot such as smokelamp: after --frames, alternates the gas's surface glow off and on
 #   in blocks of 60 frames for 8 blocks and prints the GPU frame time of each state, then quits)
+# --bulbs=0 (night: the lamps' point lights without their glowing bulbs, so only the lights' own sampling shows)
 var shot := "lights"
 var spp := 16
 var out := "out.png"
@@ -27,6 +28,7 @@ var sun_rotation := Vector3.INF # --sun=pitch,yaw (degrees): the physx shot's su
 var freeze := 0
 var gloss := 0.7
 var fog := 0.0
+var bulbs := true # --bulbs=0: the night shot's lamps without their glowing bulbs (point lights alone)
 var pair := false
 var capturing := false
 var gas: Node = null # the shot's PhysXFlow3D, for --pair's glow-off frame
@@ -54,6 +56,7 @@ func _ready() -> void:
 		elif a.begins_with("--freeze="): freeze = int(a.substr(9))
 		elif a.begins_with("--gloss="): gloss = float(a.substr(8))
 		elif a.begins_with("--fog="): fog = float(a.substr(6))
+		elif a.begins_with("--bulbs="): bulbs = int(a.substr(8)) != 0
 		elif a == "--pair": pair = true
 		elif a == "--time-glow": time_glow = true
 		elif a == "--taa": get_viewport().use_taa = true
@@ -174,7 +177,8 @@ func shot_lights() -> void:
 			box(Vector3(0.12, 4.0, 0.12), Vector3(x, 2.0, z), pole)
 			box(Vector3(0.3, 0.12, 0.3), Vector3(x, 4.06, z), bulb)
 			var l := OmniLight3D.new()
-			l.position = Vector3(x, 3.85, z)
+			# Beside the pole, under the bulb: inside the pole every shadow ray would stop on it.
+			l.position = Vector3(x - side * 0.2, 3.9, z)
 			l.omni_range = 10.0
 			l.light_energy = 3.0
 			l.light_color = Color(1.0, 0.78, 0.5)
@@ -1136,9 +1140,11 @@ func shot_night() -> void:
 			s.mesh = sm
 			s.position = Vector3(side * 5.0, 4.6, z)
 			s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			add_child(s)
+			if bulbs:
+				add_child(s)
 			var l := OmniLight3D.new()
-			l.position = Vector3(side * 5.0, 4.3, z)
+			# In the bulb (which casts no shadow): at 4.3 it sat inside the pole, which blocked every shadow ray.
+			l.position = Vector3(side * 5.0, 4.6, z)
 			l.light_color = Color(1.0, 0.85, 0.6)
 			l.light_energy = 1.5
 			l.omni_range = 14.0

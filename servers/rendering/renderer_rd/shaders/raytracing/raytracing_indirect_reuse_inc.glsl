@@ -16,10 +16,10 @@
 // shades. Moving it out of the trace keeps the reuse's state off the path loop's registers, and lets
 // spatial reuse see this frame's samples rather than last frame's.
 //
-// Binding 52: header (flags, unused, width, height), two frames of reservoirs of RT_IR_STRIDE uints
-// and the temporal pass's, this frame's surface records of RT_IR_RECORD uints, the paired shifts'
-// transmittances (RT_IR_PAIR_VIS uints a pixel), then the pairing tables (render_raytracing.cpp,
-// _rt_ir_pairing_tables()).
+// Binding 52: header (flags, last frame's light count, width, height), two frames of reservoirs of RT_IR_STRIDE
+// uints and the temporal pass's, this frame's surface records of RT_IR_RECORD uints, the paired shifts'
+// transmittances (RT_IR_PAIR_VIS uints a pixel), the pairing tables (render_raytracing.cpp,
+// _rt_ir_pairing_tables()), then the light remap (last frame's light index -> this frame's + 1, 0: gone).
 //   Reservoir: x1 (relative to the anchor), x1's normal, direction to x2, distance to x2
 //   (0: sky), x2's normal, radiance (half rgb), M and flags, W.
 //   Record (closest hit -> raygen): the diffuse lobe's weight before its cosine and Burley
@@ -28,7 +28,10 @@
 //   (enhanced only, written by the first bounce's hit); then (raygen) the direction to the eye, the
 //   distance to it, and the share of samples shaded from the reservoir (-1: no surface to reuse on); then
 //   (closest hit, raytracing_restir_pt_inc.glsl) the surface's material for its BSDF (rt_ir_surface()) and the
-//   density of the current sample's bounce direction.
+//   density of the current sample's bounce direction; then (closest hit, slice 4b) the current sample's positional
+//   light sample (deferred bit 31 | light + 1, its random numbers u, selection density, what it added as float rgb), the
+//   surface's lights word (deferred bit 31 | layers << 8 | receiver shadow mask), the sample's transmittance (half rgb)
+//   and the offset from x1 to the surface's shadow ray origin (half xyz).
 
 #define RT_IR_BINDING 52
 layout(set = 0, binding = RT_IR_BINDING, std430) restrict buffer IndirectReuseBuffer {
@@ -38,12 +41,13 @@ rt_ir;
 
 #define RT_IR_HEADER 4u // must match RT_INDIRECT_REUSE_HEADER (render_raytracing.h)
 #define RT_IR_STRIDE 11u // must match RT_INDIRECT_REUSE_STRIDE
-#define RT_IR_RECORD 19u // must match RT_INDIRECT_REUSE_RECORD
+#define RT_IR_RECORD 30u // must match RT_INDIRECT_REUSE_RECORD
 #define RT_IR_SLOTS 3u // must match RT_INDIRECT_REUSE_SLOTS: two frames of reservoirs, then the temporal pass's
 #define RT_IR_TEMPORAL_SLOT 2u
 #define RT_IR_PAIR_VIS 6u // must match RT_INDIRECT_REUSE_PAIR_VIS
 #define RT_IR_PAIR_SIZE 254 // must match RT_INDIRECT_REUSE_PAIR_SIZE
 #define RT_IR_PAIR_UINTS 2u // must match RT_INDIRECT_REUSE_PAIR_UINTS
+#define RT_IR_REMAP 4096u // must match RT_LIGHTS_MAX: last frame's light index -> this frame's + 1, after the pairing tables
 #define RT_IR_M_CAP 20u // frames of history
 #define RT_IR_NEIGHBOURS 3u
 // Partners are drawn from pairing tables matched to a uniform disk of 16 px radius (render_raytracing.cpp).
@@ -79,7 +83,7 @@ bool rt_ir_enabled() {
 	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
 	return rt_ir.data[2] == RT_LAUNCH_SIZE.x && rt_ir.data[3] == RT_LAUNCH_SIZE.y &&
 			uint(rt_ir.data.length()) >= RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + RT_IR_PAIR_VIS) +
-					uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS;
+					uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS + RT_IR_REMAP;
 }
 
 uint rt_ir_state() {
@@ -136,9 +140,10 @@ struct IRReservoir {
 	vec3 x1; // the surface it belongs to
 	vec3 n1;
 	vec3 dir; // from x1 to x2
-	float dist; // to x2; 0: the sky (dir is the sample)
+	float dist; // to x2; 0: the sky (dir is the sample); -(i + 1): positional light i's sample (slice 4b)
 	vec3 n2;
-	vec3 L; // radiance from x2 towards x1
+	vec2 u; // a light sample's random numbers (lights_sample_cone())
+	vec3 L; // radiance from x2 towards x1; a light sample's: its transmittance from x1
 	uint M;
 	bool rough; // x2 may be reconnected to other surfaces
 	float W; // contribution weight, area measure at x2 (solid angle for the sky)
@@ -153,6 +158,10 @@ struct IRSurface {
 	vec3 Ng;
 	vec3 V;
 	MaterialProperties mat;
+	bool lights; // its positional lights are shaded from the reservoirs (rt_pt_defers_lights())
+	uint shadow_mask; // its shadow rays' receiver mask
+	uint layers; // its instance layers (which lights reach it)
+	vec3 offset; // from x1 to its shadow rays' origin
 };
 
 IRSurface rt_ir_surface(ivec2 p_pixel) {
@@ -192,6 +201,11 @@ IRSurface rt_ir_surface(ivec2 p_pixel) {
 	s.mat.hairCards = false;
 	s.mat.anisotropy = 0.0;
 	s.mat.anisoTangent = vec3(1.0, 0.0, 0.0);
+	uint lw = rt_ir.data[b + 25u];
+	s.lights = (lw & 0x80000000u) != 0u;
+	s.shadow_mask = lw & 0xFFu;
+	s.layers = (lw >> 8u) & 0xFFFFFu;
+	s.offset = s.lights ? vec3(unpackHalf2x16(rt_ir.data[b + 28u]), unpackHalf2x16(rt_ir.data[b + 29u]).x) : vec3(0.0);
 	return s;
 }
 
@@ -220,6 +234,7 @@ IRReservoir rt_ir_load(uint p_slot, ivec2 p_pixel) {
 	r.dir = rt_ir_unpack_dir(rt_ir.data[b + 4u]);
 	r.dist = uintBitsToFloat(rt_ir.data[b + 5u]);
 	r.n2 = rt_ir_unpack_dir(rt_ir.data[b + 6u]);
+	r.u = r.dist < 0.0 ? unpackUnorm2x16(rt_ir.data[b + 6u]) : vec2(0.0);
 	uint w8 = rt_ir.data[b + 8u];
 	r.L = vec3(unpackHalf2x16(rt_ir.data[b + 7u]), unpackHalf2x16(w8 & 0xFFFFu).x);
 	r.M = (w8 >> 16u) & 0xFFu;
@@ -239,7 +254,7 @@ void rt_ir_store(uint p_slot, ivec2 p_pixel, IRReservoir r) {
 	rt_ir.data[b + 3u] = rt_ir_pack_dir(r.n1);
 	rt_ir.data[b + 4u] = rt_ir_pack_dir(r.dir);
 	rt_ir.data[b + 5u] = floatBitsToUint(r.dist);
-	rt_ir.data[b + 6u] = rt_ir_pack_dir(r.n2);
+	rt_ir.data[b + 6u] = r.dist < 0.0 ? packUnorm2x16(r.u) : rt_ir_pack_dir(r.n2);
 	vec3 L = has ? r.L : vec3(0.0);
 	rt_ir.data[b + 7u] = packHalf2x16(L.rg);
 	rt_ir.data[b + 8u] = (packHalf2x16(vec2(L.b, 0.0)) & 0xFFFFu) | (min(r.M, 255u) << 16u) | (r.rough ? RT_IR_ROUGH_BIT : 0u) | (min(r.age, RT_IR_AGE_MAX) << RT_IR_AGE_SHIFT);
@@ -283,16 +298,34 @@ uint rt_ir_decorrelated_cap(ivec2 p_pixel, IRReservoir r, inout uint rng) {
 			continue;
 		}
 		IRReservoir o = rt_ir_load(slot, q);
-		bool match = r.dist > 0.0 ? (o.dist > 0.0 && distance(o.x1 + o.dir * o.dist, x2) <= 0.01 + 1e-3 * r.dist) : (o.dist <= 0.0 && dot(o.dir, r.dir) > 0.9999);
+		bool match = r.dist > 0.0 ? (o.dist > 0.0 && distance(o.x1 + o.dir * o.dist, x2) <= 0.01 + 1e-3 * r.dist)
+				: r.dist < 0.0	  ? (o.dist == r.dist && all(equal(o.u, r.u)))
+								  : (o.dist == 0.0 && dot(o.dir, r.dir) > 0.9999);
 		same += match ? 1u : 0u;
 	}
 	float D = float(same) / float(RT_IR_DUP_TAPS);
 	return uint(round(mix(float(RT_IR_M_CAP), 1.0, pow(D, 0.1))));
 }
 
+// A light sample's unshadowed contribution at the surface p_s at x (slice 4b, rt_pt_light_unshadowed()); r_dir and
+// r_dist: its shadow ray.
+vec3 rt_ir_light(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out float r_dist) {
+	uint light = uint(-r.dist) - 1u;
+	if (light >= uint(get_rt_param(RT_PARAM_LIGHT_COUNT))) {
+		r_dir = p_s.N;
+		r_dist = 0.0;
+		return vec3(0.0);
+	}
+	return rt_pt_light_unshadowed(lights_get(light), x + p_s.offset, p_s.N, p_s.Ng, p_s.V, p_s.mat, r.u, p_s.layers, r_dir, r_dist);
+}
+
 // The target of sample r at the surface p_s at x, in area measure at x2 (solid angle for the sky): the
 // luminance of the light the surface's BSDF sends to the eye from it. r_dir and r_dist: x to x2.
 float rt_ir_target(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out float r_dist) {
+	if (r.dist < 0.0) {
+		// A light sample: unshadowed, and nothing where the surface keeps its lights in the trace.
+		return p_s.lights ? luminance(rt_ir_light(r, x, p_s, r_dir, r_dist)) : 0.0;
+	}
 	if (r.dist <= 0.0) {
 		r_dir = r.dir;
 		r_dist = 0.0;
@@ -341,6 +374,12 @@ bool rt_ir_reconnectable(vec3 x0, vec3 x1, vec3 x2, vec3 n2) {
 	return min(footprint, footprint_back) >= rhs;
 }
 
+// The target of r at its own surface, as seen from there: a light sample carries its transmittance.
+float rt_ir_target_own(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out float r_dist) {
+	float t = rt_ir_target(r, x, p_s, r_dir, r_dist);
+	return r.dist < 0.0 ? t * luminance(r.L) : t;
+}
+
 // The first bounce of each sample whose camera ray's first hit took the diffuse lobe, as
 // candidates for this frame's reservoir (resampled importance sampling, Talbot et al. 2005).
 struct IRFresh {
@@ -357,6 +396,7 @@ IRFresh rt_ir_fresh_init() {
 	f.r.dir = vec3(0.0, 0.0, 1.0);
 	f.r.dist = 0.0;
 	f.r.n2 = vec3(0.0, 0.0, 1.0);
+	f.r.u = vec2(0.0);
 	f.r.L = vec3(0.0);
 	f.r.M = 1u;
 	f.r.rough = false;
@@ -386,6 +426,7 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	c.rough = p_rough;
 	c.L = p_L;
 	c.n2 = p_has_x2 ? n2 : N;
+	c.u = vec2(0.0);
 	c.dir = p_dir;
 	c.dist = 0.0;
 	c.W = 0.0;
@@ -426,6 +467,53 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	}
 }
 
+// Slice 4b: the positional light sample the camera hit took this sample (rt_pt_x1_lights()), for a sample shaded
+// from the reservoirs: what it added comes back out of p_radiance, and it becomes a candidate beside the sample's
+// bounce (rt_ir_fresh_add(), which counts the sample). The two sample disjoint sets of paths, a light reached by
+// a shadow ray or a surface reached by a bounce (positional lights are never hit by rays), so each candidate's
+// weight over its own strategy is one over the samples.
+void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inout uint rng) {
+	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
+	uint word = rt_ir.data[b + 19u];
+	if ((word & 0x80000000u) == 0u) {
+		return;
+	}
+	vec3 throughput = vec3(unpackHalf2x16(rt_ir.data[b]), unpackHalf2x16(rt_ir.data[b + 1u]).x);
+	vec3 added = uintBitsToFloat(uvec3(rt_ir.data[b + 22u], rt_ir.data[b + 23u], rt_ir.data[b + 24u]));
+	p_radiance -= throughput * added;
+	uint light = word & 0xFFFFu;
+	float pdf = uintBitsToFloat(rt_ir.data[b + 21u]);
+	if (light == 0u || !(pdf > 0.0) || !(max(added.r, max(added.g, added.b)) > 0.0)) {
+		return; // none, blocked, or nothing towards the eye: no candidate
+	}
+	IRSurface surf = rt_ir_surface(ivec2(RT_LAUNCH_ID.xy));
+	IRReservoir c;
+	c.x1 = x1;
+	c.n1 = surf.N;
+	c.dir = surf.N;
+	c.dist = -float(light);
+	c.n2 = surf.N;
+	c.u = unpackUnorm2x16(rt_ir.data[b + 20u]);
+	c.L = vec3(unpackHalf2x16(rt_ir.data[b + 26u]), unpackHalf2x16(rt_ir.data[b + 27u]).x);
+	c.M = 1u;
+	c.rough = true; // a light sample moves to any surface
+	c.W = 0.0;
+	c.age = 0u;
+	c.stagnancy = 0.0;
+	vec3 d;
+	float dd;
+	float t = rt_ir_target_own(c, x1, surf, d, dd);
+	float w = t / pdf;
+	if (!(w > 0.0) || isinf(w)) {
+		return;
+	}
+	f.w_sum += w;
+	if (rand(rng) * f.w_sum < w) {
+		f.r = c;
+		f.t = t;
+	}
+}
+
 // The target of r at the surface (x, n, ng) times whether that surface sees r's point (its luminance;
 // r_vis the transmittance). Traces only when the target is positive.
 float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, inout uint rng, out vec3 r_dir, out float r_dist, out vec3 r_vis) {
@@ -438,6 +526,12 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, 
 	float t = rt_ir_target(r, x, p_s, r_dir, r_dist);
 	if (!(t > 0.0)) {
 		return 0.0;
+	}
+	if (r.dist < 0.0) {
+		vec3 o = x + p_s.offset;
+		rt_set_shadow_origins(o, o, p_s.Ng);
+		r_vis = lights_shadow_transmittance(lights_get(uint(-r.dist) - 1u), o, r_dir, r_dist, p_s.shadow_mask, rng);
+		return t * luminance(r_vis);
 	}
 	vec3 o = offset_ray_origin(x, p_s.Ng, p_eye_dist);
 	float reach = r.dist > 0.0 ? max(r_dist * 0.999 - 0.01, 0.001) : 10000.0;
@@ -467,7 +561,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 	vec3 c_dir;
 	float c_dist;
 	vec3 N = surf[0].N;
-	float t_cc = c.W > 0.0 && luminance(c.L) > 0.0 ? rt_ir_target(c, x1, surf[0], c_dir, c_dist) : 0.0;
+	float t_cc = c.W > 0.0 && luminance(c.L) > 0.0 ? rt_ir_target_own(c, x1, surf[0], c_dir, c_dist) : 0.0;
 
 	float w_sum = 0.0;
 	uint m_sum = c.M;
@@ -518,7 +612,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 		}
 		vec3 d;
 		float dd;
-		float t_ii = rt_ir_target(r, r.x1, surf[i], d, dd);
+		float t_ii = rt_ir_target_own(r, r.x1, surf[i], d, dd);
 		float den = Mi * t_ii + Mc * t_ci;
 		float m = den > 0.0 ? Mi * t_ii / den / float(k) : 0.0;
 		float w = m * t_ci * r.W;
@@ -539,7 +633,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 			chosen_target = t_cc;
 			chosen_dir = c_dir;
 			chosen_dist = c_dist;
-			chosen_vis = vec3(1.0);
+			chosen_vis = c.dist < 0.0 ? c.L : vec3(1.0);
 		}
 	}
 
@@ -552,12 +646,18 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 		// The stored sample keeps x2 and its light; x1 becomes this surface.
 		out_r.L = s.L;
 		out_r.n2 = s.n2;
+		out_r.u = s.u;
 		out_r.rough = s.rough;
 		out_r.age = s.age;
 		out_r.dir = chosen_dir;
-		out_r.dist = s.dist > 0.0 ? chosen_dist : 0.0;
+		out_r.dist = s.dist > 0.0 ? chosen_dist : min(s.dist, 0.0);
 		out_r.W = w_sum / chosen_target;
 		r_vis = chosen_vis;
+		if (s.dist < 0.0) {
+			// A light sample keeps its transmittance from here.
+			out_r.L = chosen_vis;
+			r_vis = vec3(1.0);
+		}
 	}
 	out_r.x1 = x1;
 	out_r.n1 = N;
@@ -571,6 +671,7 @@ IRReservoir rt_ir_empty(vec3 x1, vec3 N) {
 	r.dir = N;
 	r.dist = 0.0;
 	r.n2 = N;
+	r.u = vec2(0.0);
 	r.L = vec3(0.0);
 	r.M = 0u;
 	r.rough = false;
@@ -628,6 +729,18 @@ void rt_ir_temporal_pass() {
 
 	IRReservoir prev;
 	bool has_prev = history && rt_ir_load_prev(ivec2(floor(prev_px)), prev_pos, N, eye_dist, prev);
+	if (has_prev && prev.dist < 0.0) {
+		// Lights are renumbered every frame (render_raytracing.cpp); a light gone takes its sample with it.
+		uint old = uint(-prev.dist) - 1u;
+		uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
+		uint remap = RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + RT_IR_PAIR_VIS) +
+				uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS;
+		uint now = old < min(rt_ir.data[1], RT_IR_REMAP) ? rt_ir.data[remap + old] : 0u;
+		prev.dist = -float(now);
+		if (now == 0u) {
+			prev.W = 0.0;
+		}
+	}
 	if (!(share > 0.0)) {
 		rt_ir_store(RT_IR_TEMPORAL_SLOT, pixel, has_prev ? prev : rt_ir_empty(x1, N));
 		return;
@@ -806,8 +919,14 @@ void rt_ir_spatial_pass() {
 	}
 	if (out_r.W > 0.0) {
 		vec3 dir = out_r.dir;
-		float geo = out_r.dist > 0.0 ? abs(dot(out_r.n2, dir)) / (out_r.dist * out_r.dist) : 1.0;
-		vec3 result = weight * rt_ir_f(surf[0], dir) * geo * out_r.L * out_r.W * vis;
+		vec3 result;
+		if (out_r.dist < 0.0) {
+			float dist;
+			result = weight * rt_ir_light(out_r, x1, surf[0], dir, dist) * out_r.L * out_r.W;
+		} else {
+			float geo = out_r.dist > 0.0 ? abs(dot(out_r.n2, dir)) / (out_r.dist * out_r.dist) : 1.0;
+			result = weight * rt_ir_f(surf[0], dir) * geo * out_r.L * out_r.W * vis;
+		}
 		vec4 c = imageLoad(image, pixel);
 		imageStore(image, pixel, vec4(c.rgb + share * result, c.a));
 	}

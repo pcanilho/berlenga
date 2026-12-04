@@ -1874,6 +1874,8 @@ void main() {
 			L = clamp(L, vec3(0.0), vec3(60000.0));
 			rt_ir_fresh_add(ir_fresh, ir_x1, ir_traced, ir_dir, ir_has_x2, ir_x2, ir_n2, ir_rough, L, ir_rng);
 			ps.radiance = ir_radiance;
+			// Its positional light sample too, where the hit deferred it (raytracing_restir_pt_inc.glsl).
+			rt_ir_fresh_add_light(ir_fresh, ir_x1, ps.radiance, ir_rng);
 			ir_diffuse_samples++;
 		}
 
