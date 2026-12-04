@@ -353,74 +353,118 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	}
 }
 
-// Resamples count reservoirs for the surface (x1, N, Ng): each weighted by its target here times
-// its W, times the balance heuristic over every candidate surface's target for it (generalized RIS,
-// Lin et al. 2022), all in area measure at x2. A sample chosen from another reservoir than res[0]
-// is checked for visibility from x1, and dropped if blocked (RTXDI's visibility bias correction).
-// Returns the combined reservoir; r_dir, r_dist, r_W: the chosen sample seen from x1, r_vis its
-// visibility.
+// The target of r at the surface (x, n, ng) times whether that surface sees r's point (its luminance;
+// r_vis the transmittance). Traces only when the target is positive.
+float rt_ir_target_seen(IRReservoir r, vec3 x, vec3 n, vec3 ng, float p_eye_dist, inout uint rng, out vec3 r_dir, out float r_dist, out vec3 r_vis) {
+	r_vis = vec3(0.0);
+	if (!(r.W > 0.0)) {
+		r_dir = r.dir;
+		r_dist = 0.0;
+		return 0.0;
+	}
+	float t = rt_ir_target(r, x, n, ng, r_dir, r_dist);
+	if (!(t > 0.0)) {
+		return 0.0;
+	}
+	vec3 o = offset_ray_origin(x, ng, p_eye_dist);
+	float reach = r.dist > 0.0 ? max(r_dist * 0.999 - 0.01, 0.001) : 10000.0;
+	r_vis = lights_trace_shadow_ray(o, r_dir, reach, RT_BOUNCE_MASK, rng);
+	return t * luminance(r_vis);
+}
+
+// Resamples res[0] (the canonical reservoir, this surface's own) with count - 1 others for the surface
+// (x1, N, Ng), by generalized RIS (Lin et al. 2022) with pairwise MIS (Bitterli 2022, chapter 9; as
+// RTXDI's pairwise mode and ReSTIR PT): each other reservoir i is weighed against the canonical one alone,
+// m_i(y) = M_i p_i(y) / (M_i p_i(y) + M_c p_c(y)) / k, and the canonical sample takes the rest of each
+// pair, so the weights sum to one for any sample whichever reservoirs can produce it. The shift is a
+// reconnection to the sample's point x2 (no Jacobian in area measure at x2), and its target includes
+// whether the receiving surface sees x2: a neighbour's sample is traced to from here, and the canonical
+// sample from each neighbour's surface. Nothing is dropped after resampling, so blocked samples no longer
+// lose light. The canonical sample is taken as seen from here (it is this surface's own traced path or
+// a sample already checked from here by the pass before).
+// Returns the combined reservoir; r_vis: the transmittance to the sample chosen.
 #define RT_IR_MAX_CANDIDATES (1u + RT_IR_NEIGHBOURS)
 IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], uint count, vec3 x1, vec3 N, vec3 Ng, float p_eye_dist, inout uint rng, out vec3 r_vis) {
+	IRReservoir c = res[0];
+	uint k = count - 1u;
+	float Mc = float(max(c.M, 1u));
+	vec3 c_dir;
+	float c_dist;
+	float t_cc = c.W > 0.0 && luminance(c.L) > 0.0 ? rt_ir_target(c, x1, N, Ng, c_dir, c_dist) : 0.0;
+
 	float w_sum = 0.0;
-	uint m_sum = 0u;
+	uint m_sum = c.M;
 	uint chosen = ~0u;
 	float chosen_target = 0.0;
 	vec3 chosen_dir = vec3(0.0);
 	float chosen_dist = 0.0;
-	for (uint i = 0u; i < count; i++) {
-		m_sum += res[i].M;
-		if (!(res[i].W > 0.0) || luminance(res[i].L) <= 0.0) {
+	vec3 chosen_vis = vec3(0.0);
+	float canonical_mis = k == 0u ? 1.0 : 0.0;
+	for (uint i = 1u; i < count; i++) {
+		IRReservoir r = res[i];
+		m_sum += r.M;
+		float Mi = float(r.M);
+		// The canonical sample at neighbour i's surface (seen from there), for the canonical's share of the pair.
+		if (t_cc > 0.0) {
+			vec3 d;
+			float dd;
+			vec3 v;
+			float t_ic = rt_ir_target_seen(c, r.x1, r.n1, r.n1, p_eye_dist, rng, d, dd, v);
+			float den = Mc * t_cc + Mi * t_ic;
+			canonical_mis += den > 0.0 ? Mc * t_cc / den / float(k) : 1.0 / float(k);
+		}
+		// Neighbour i's sample here.
+		if (!(r.W > 0.0) || luminance(r.L) <= 0.0) {
 			continue;
 		}
 		vec3 dir_q;
 		float dist_q;
-		float t_here = rt_ir_target(res[i], x1, N, Ng, dir_q, dist_q);
-		if (!(t_here > 0.0)) {
+		vec3 vis_q;
+		float t_ci = rt_ir_target_seen(r, x1, N, Ng, p_eye_dist, rng, dir_q, dist_q, vis_q);
+		if (!(t_ci > 0.0)) {
 			continue;
 		}
-		float own = 0.0;
-		float total = 0.0;
-		for (uint j = 0u; j < count; j++) {
-			vec3 dj;
-			float sj;
-			float t = j == 0u ? t_here : rt_ir_target(res[i], res[j].x1, res[j].n1, res[j].n1, dj, sj);
-			total += float(res[j].M) * t;
-			if (j == i) {
-				own = float(res[j].M) * t;
-			}
-		}
-		float w = total > 0.0 ? own / total * t_here * res[i].W : 0.0;
+		vec3 d;
+		float dd;
+		float t_ii = rt_ir_target(r, r.x1, r.n1, r.n1, d, dd);
+		float den = Mi * t_ii + Mc * t_ci;
+		float m = den > 0.0 ? Mi * t_ii / den / float(k) : 0.0;
+		float w = m * t_ci * r.W;
 		w_sum += w;
-		if (rand(rng) * w_sum < w) {
+		if (w > 0.0 && rand(rng) * w_sum < w) {
 			chosen = i;
-			chosen_target = t_here;
+			chosen_target = t_ci;
 			chosen_dir = dir_q;
 			chosen_dist = dist_q;
+			chosen_vis = vis_q;
+		}
+	}
+	if (t_cc > 0.0) {
+		float w = canonical_mis * t_cc * c.W;
+		w_sum += w;
+		if (w > 0.0 && rand(rng) * w_sum < w) {
+			chosen = 0u;
+			chosen_target = t_cc;
+			chosen_dir = c_dir;
+			chosen_dist = c_dist;
+			chosen_vis = vec3(1.0);
 		}
 	}
 
-	IRReservoir out_r = res[0];
+	IRReservoir out_r = c;
 	out_r.M = min(m_sum, RT_IR_M_CAP);
 	out_r.W = 0.0;
 	r_vis = vec3(0.0);
-	if (chosen != ~0u && w_sum > 0.0) {
-		IRReservoir c = res[chosen];
-		vec3 visible = vec3(1.0);
-		if (chosen != 0u) {
-			// Another surface's sample: check that this one sees its point.
-			vec3 o = offset_ray_origin(x1, Ng, p_eye_dist);
-			float reach = c.dist > 0.0 ? max(chosen_dist * 0.999 - 0.01, 0.001) : 10000.0;
-			visible = lights_trace_shadow_ray(o, chosen_dir, reach, RT_BOUNCE_MASK, rng);
-		}
-		bool seen = luminance(visible) > 0.0;
+	if (chosen != ~0u && w_sum > 0.0 && chosen_target > 0.0) {
+		IRReservoir s = res[chosen];
 		// The stored sample keeps x2 and its light; x1 becomes this surface.
-		out_r.L = c.L;
-		out_r.n2 = c.n2;
-		out_r.rough = c.rough;
+		out_r.L = s.L;
+		out_r.n2 = s.n2;
+		out_r.rough = s.rough;
 		out_r.dir = chosen_dir;
-		out_r.dist = c.dist > 0.0 ? chosen_dist : 0.0;
-		out_r.W = seen ? w_sum / chosen_target : 0.0;
-		r_vis = seen ? visible : vec3(0.0);
+		out_r.dist = s.dist > 0.0 ? chosen_dist : 0.0;
+		out_r.W = w_sum / chosen_target;
+		r_vis = chosen_vis;
 	}
 	out_r.x1 = x1;
 	out_r.n1 = N;
