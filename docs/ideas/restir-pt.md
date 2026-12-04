@@ -203,6 +203,26 @@ reuse's separate in-trace pass (light_reuse) goes.
 This changes the camera hit's shading in raytracing_closest_hit_common_inc.glsl, which the path tracing core owner
 also edits; it lands after agreeing the change there.
 
+## Step 2, slice 4a: every reflection lobe of the camera hit
+
+The reuse no longer covers only the diffuse lobe. A camera hit that the record can describe exactly (no hair,
+subsurface, anisotropy, coat, specular normal, transmission or back light; rougher than a mirror) records its
+material (baseColor, metalness, roughness, F0, energy compensation, light models; record now 19 uints), the
+throughput before its BSDF, and per sample the density of the bounce direction over all its lobes
+(surface_continuation_pdf()). The targets and the final shading use the full BSDF (evalCombinedBRDFSeparate()),
+so glossy floors and metals reuse too. The closest hit only calls hooks in the new
+raytracing_restir_pt_inc.glsl (rt_pt_lobe_taken(), rt_pt_x1_pdf(), rt_pt_x1_record()), which fold away with
+indirect_reuse off.
+
+Checks (lavapipe, 480x270):
+- Reuse off: byte-identical to b998297c (room and canopy, 2 spp, radiance cache off for repeatability).
+- Reuse on, room --gloss=0.25 at 64 spp: mean 15.79 (no reuse 15.74, slice 3 15.82): no bias. 4 spp: 23.70 dB
+  (slice 3: 23.61). Canopy 4 spp: 28.50 dB, mean 75.89.
+- Raster against path traced with reuse on, 100% crop of the canopy shadows: no detail lost
+  (fork/restir/canopy_raster_vs_pt_reuse_crop.png).
+
+Not yet: the footprint test at x1 for glossy first hits (Enhanced eq. 5 at x1); x1 is taken as rough.
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path

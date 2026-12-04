@@ -603,7 +603,7 @@ enum {
 	// reservoirs and one surface record. Must match raytracing_indirect_reuse_inc.glsl.
 	RT_INDIRECT_REUSE_HEADER = 4,
 	RT_INDIRECT_REUSE_STRIDE = 11,
-	RT_INDIRECT_REUSE_RECORD = 10,
+	RT_INDIRECT_REUSE_RECORD = 19,
 	RT_INDIRECT_REUSE_SLOTS = 3, // two frames of reservoirs and the temporal pass's
 	RT_INDIRECT_REUSE_PAIR_VIS = 6, // uints a pixel: the paired shifts' transmittance, half RGB, per pairing table
 	RT_INDIRECT_REUSE_PAIR_SIZE = 254, // pairing tables' side (texels); even, offsets fit in int8

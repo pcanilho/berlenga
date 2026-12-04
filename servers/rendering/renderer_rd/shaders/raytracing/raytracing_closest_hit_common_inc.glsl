@@ -1452,6 +1452,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 		ps.throughput /= 1.0 - p_back;
 	}
 
+	vec3 throughput_before_lobe = ps.throughput;
 	int brdf_type;
 	if (diffuse_lum < 0.0001) {
 		brdf_type = SPECULAR_TYPE;
@@ -1471,11 +1472,8 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 	if (brdf_type == DIFFUSE_TYPE && material.subsurface > 0.5) {
 		return sample_subsurface_entry(h, m, material, N, ps);
 	}
-	if (brdf_type == DIFFUSE_TYPE) {
-		// Indirect light reuse may shade this lobe instead (raytracing_indirect_reuse_inc.glsl).
-		rt_ir_diffuse_taken = true;
-		rt_ir_weight = ps.throughput * diffuse_reflectance;
-	}
+	// ReSTIR PT may shade this bounce from the reservoirs instead (raytracing_restir_pt_inc.glsl).
+	rt_pt_lobe_taken(get_total_bounces(ps.packed_bounces_flags), material, p_trans, p_back, throughput_before_lobe);
 
 	vec3 next_dir;
 	vec3 brdf_weight;
@@ -1510,7 +1508,10 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	if (continued && continuation_pdf) {
 		// The density for weighing emission or sky this ray finds against the emissive or sky light sample
 		// shade_local_surface() took here (rt_emissive_hit_weight(), the miss shader).
-		ps.bsdf_pdf = (rt_emissive_count() > 0u || rt_sky_nee_active()) ? surface_continuation_pdf(N, V, ps.next_ray_dir, material) : 0.0;
+		bool nee_weighs = rt_emissive_count() > 0u || rt_sky_nee_active();
+		float pdf = (nee_weighs || rt_pt_lobe_armed) ? surface_continuation_pdf(N, V, ps.next_ray_dir, material) : 0.0;
+		ps.bsdf_pdf = nee_weighs ? pdf : 0.0;
+		rt_pt_x1_pdf(pdf);
 	}
 	return continued;
 }
@@ -1912,7 +1913,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		}
 #endif
 
-		rt_ir_diffuse_taken = false;
+		rt_pt_lobe_armed = false;
 	}
 
 	bool continued = sample_continuation && sample_surface_continuation(h, m, N, V, ps);
@@ -1936,11 +1937,11 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	// diffuse lobe writes it with the lobe's weight.
 	if (total_bounces == 0u) {
 		ps.packed_bounces_flags &= ~(RT_IR_SURFACE_FLAG | RT_IR_DIFFUSE_FLAG);
-		bool diffuse = continued && rt_ir_diffuse_taken && (ps.packed_bounces_flags & SSS_ENTER_FLAG) == 0u;
+		bool diffuse = continued && rt_pt_lobe_armed && (ps.packed_bounces_flags & SSS_ENTER_FLAG) == 0u;
 		if ((diffuse || is_sample_zero(ps.packed_bounces_flags)) && rt_ir_enabled()) {
 			MaterialProperties ir_material = material_properties_from_result(h, m, N, V);
-			rt_ir_diffuse_taken = diffuse;
-			rt_ir_write_record(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), N, h.geometry_normal, ir_material.roughness, ir_material.diffuseMode == GODOT_DIFFUSE_BURLEY);
+			rt_pt_lobe_armed = diffuse;
+			rt_pt_x1_record(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), N, h.geometry_normal, ir_material);
 			ps.packed_bounces_flags |= RT_IR_SURFACE_FLAG | (diffuse ? RT_IR_DIFFUSE_FLAG : 0u);
 		}
 	}
