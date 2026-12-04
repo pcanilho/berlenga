@@ -1195,6 +1195,17 @@ void lights_reuse_carry(vec3 hit_pos, vec3 N) {
 	light_reuse_store(state & 1u, pixel, r);
 }
 
+// ReSTIR PT (raytracing_restir_pt_inc.glsl, step 2 slice 4b): while rt_pt_capture is set (the camera hit, reuse on),
+// the positional light sample of lights_evaluate_direct_lighting_per_group() is kept here for the reservoirs: the
+// light + 1 (0: none), its selection density, its cone sample's random numbers, the shadow ray's transmittance (-1:
+// none traced) and what it added. Never read with reuse off, so the stores fold away.
+bool rt_pt_capture = false;
+uint rt_pt_cap_light = 0u;
+float rt_pt_cap_pdf = 0.0;
+vec2 rt_pt_cap_u = vec2(0.0);
+vec3 rt_pt_cap_vis = vec3(-1.0);
+vec3 rt_pt_cap_added = vec3(0.0);
+
 // Unweighted contribution of one omni or spot light, one shadow ray. r_visible: the
 // shadow ray's outcome (1 through, 0 blocked), -1 when none was traced.
 vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V, MaterialProperties material,
@@ -1220,7 +1231,9 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 		// Sphere light: cone sampling for soft shadows.
 		LightSample ls = lights_prepare_sample(hit_pos, light);
 		float light_pdf;
-		L = lights_sample_cone(ls, rand2(rng_state), light_pdf);
+		vec2 u = rand2(rng_state);
+		rt_pt_cap_u = u;
+		L = lights_sample_cone(ls, u, light_pdf);
 		float t_center = dot(to_light, L);
 		vec3 perp = to_light - t_center * L;
 		float perp_sq = dot(perp, perp);
@@ -1246,6 +1259,7 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 	}
 
 	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, shadow_dist, p_receiver_shadow_mask, rng_state);
+	rt_pt_cap_vis = shadow_transmittance;
 	r_visible = max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.5 ? 1.0 : 0.0;
 	if (max(shadow_transmittance.r, max(shadow_transmittance.g, shadow_transmittance.b)) > 0.0 && rt_caustics_enabled()) {
 		// Under water, a lamp's light bent at the surface and gathered by its waves (raytracing_caustics_inc.glsl).
@@ -1410,6 +1424,11 @@ vec3 lights_evaluate_direct_lighting_per_group(
 				rng_state, is_indirect_bounce, p_receiver_shadow_mask, visible);
 		if (visible >= 0.0) {
 			lights_vis_record(region, idx, visible > 0.5 && any(notEqual(contribution, vec3(0.0))));
+		}
+		if (rt_pt_capture) {
+			rt_pt_cap_light = idx + 1u;
+			rt_pt_cap_pdf = select_pdf;
+			rt_pt_cap_added = contribution / max(select_pdf, 1e-10);
 		}
 		result += contribution / max(select_pdf, 1e-10);
 	}

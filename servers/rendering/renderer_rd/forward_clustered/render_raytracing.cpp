@@ -8879,7 +8879,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		memset((void *)rt_light_scratch.ptr(), 0, RT_LIGHTS_MAX * sizeof(RT_LightData));
 		RT_LightData *rt_light_data = rt_light_scratch.ptr();
 		const bool light_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_reuse");
-		const uint32_t rt_light_count = gather_lights(p_render_data, p_state, rt_light_data, RT_LIGHTS_MAX, light_reuse ? &rt_light_instances_scratch : nullptr);
+		const bool indirect_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse");
+		const uint32_t rt_light_count = gather_lights(p_render_data, p_state, rt_light_data, RT_LIGHTS_MAX, (light_reuse || indirect_reuse) ? &rt_light_instances_scratch : nullptr);
 		// Light positions are relative to the anchor (gather_lights), so is the grid.
 		build_light_grid(rt_light_data, rt_light_count, p_render_data->scene_data->cam_transform.origin - p_state->rt_origin, rt_light_grid_scratch);
 		append_emissive_lights(p_render_data->scene_data->cam_transform.origin, p_state->rt_origin, rt_light_grid_scratch);
@@ -8955,12 +8956,12 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// per-pixel reservoirs, the slot written turning every frame, the temporal pass's, and this
 		// frame's surface records. Off where the first bounce segment can scatter (environment fog; the shader
 		// also checks gas volumes and a camera in a medium).
-		const bool indirect_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse");
 		if (indirect_reuse) {
 			const Size2i size = rb->get_internal_size();
 			const uint64_t pixels = uint64_t(size.width) * uint64_t(size.height);
 			const uint64_t pair_table_at = RT_INDIRECT_REUSE_HEADER + pixels * (RT_INDIRECT_REUSE_SLOTS * RT_INDIRECT_REUSE_STRIDE + RT_INDIRECT_REUSE_RECORD + RT_INDIRECT_REUSE_PAIR_VIS);
-			const uint64_t uints = pair_table_at + uint64_t(RT_INDIRECT_REUSE_PAIR_SIZE) * RT_INDIRECT_REUSE_PAIR_SIZE * RT_INDIRECT_REUSE_PAIR_UINTS;
+			const uint64_t remap_at = pair_table_at + uint64_t(RT_INDIRECT_REUSE_PAIR_SIZE) * RT_INDIRECT_REUSE_PAIR_SIZE * RT_INDIRECT_REUSE_PAIR_UINTS;
+			const uint64_t uints = remap_at + RT_LIGHTS_MAX;
 			if (!p_state->indirect_reuse_buffer.is_valid() || p_state->indirect_reuse_size != size) {
 				if (p_state->indirect_reuse_buffer.is_valid()) {
 					RD::get_singleton()->free_rid(p_state->indirect_reuse_buffer);
@@ -8973,6 +8974,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				RD::get_singleton()->set_resource_name(p_state->indirect_reuse_buffer, "RT Indirect Reuse");
 				p_state->indirect_reuse_size = size;
 				p_state->indirect_reuse_history = false;
+				p_state->indirect_reuse_lights.clear();
 			}
 			if (p_state->indirect_reuse_origin != p_state->rt_origin) {
 				// Stored positions are relative to the old anchor.
@@ -8980,12 +8982,30 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			}
 			p_state->indirect_reuse_origin = p_state->rt_origin;
 			p_state->indirect_reuse_slot ^= 1u;
-			const uint32_t header[4] = { 0u, 0u, uint32_t(size.width), uint32_t(size.height) };
+			// Reservoirs keep light samples by index (step 2, slice 4b): last frame's index -> this frame's + 1 (0: gone),
+			// as light reuse renumbers its lights.
+			const uint32_t prev_lights = MIN(p_state->indirect_reuse_lights.size(), (uint32_t)RT_LIGHTS_MAX);
+			const uint32_t header[4] = { 0u, prev_lights, uint32_t(size.width), uint32_t(size.height) };
 			RD::get_singleton()->buffer_update(p_state->indirect_reuse_buffer, 0, sizeof(header), header);
+			if (prev_lights > 0) {
+				HashMap<RID, uint32_t> now;
+				for (uint32_t i = 0; i < rt_light_instances_scratch.size(); i++) {
+					now.insert(rt_light_instances_scratch[i], i + 1);
+				}
+				LocalVector<uint32_t> &remap = rt_light_reuse_header_scratch;
+				remap.resize(prev_lights);
+				for (uint32_t i = 0; i < prev_lights; i++) {
+					HashMap<RID, uint32_t>::ConstIterator it = now.find(p_state->indirect_reuse_lights[i]);
+					remap[i] = it ? it->value : 0u;
+				}
+				RD::get_singleton()->buffer_update(p_state->indirect_reuse_buffer, remap_at * sizeof(uint32_t), prev_lights * sizeof(uint32_t), remap.ptr());
+			}
+			p_state->indirect_reuse_lights = rt_light_instances_scratch;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_INDIRECT_REUSE] = float(1u + p_state->indirect_reuse_slot + (p_state->indirect_reuse_history ? 2u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced") ? 4u : 0u));
 			p_state->indirect_reuse_history = true;
 		} else if (p_state) {
 			p_state->indirect_reuse_history = false;
+			p_state->indirect_reuse_lights.clear();
 			if (p_state->indirect_reuse_buffer.is_valid()) {
 				RD::get_singleton()->free_rid(p_state->indirect_reuse_buffer);
 				p_state->indirect_reuse_buffer = RID();

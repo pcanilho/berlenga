@@ -603,7 +603,7 @@ enum {
 	// reservoirs and one surface record. Must match raytracing_indirect_reuse_inc.glsl.
 	RT_INDIRECT_REUSE_HEADER = 4,
 	RT_INDIRECT_REUSE_STRIDE = 11,
-	RT_INDIRECT_REUSE_RECORD = 19,
+	RT_INDIRECT_REUSE_RECORD = 30,
 	RT_INDIRECT_REUSE_SLOTS = 3, // two frames of reservoirs and the temporal pass's
 	RT_INDIRECT_REUSE_PAIR_VIS = 6, // uints a pixel: the paired shifts' transmittance, half RGB, per pairing table
 	RT_INDIRECT_REUSE_PAIR_SIZE = 254, // pairing tables' side (texels); even, offsets fit in int8
@@ -1491,6 +1491,7 @@ struct RTViewportState {
 	uint32_t indirect_reuse_slot = 0; // written this frame
 	bool indirect_reuse_history = false; // last frame wrote a slot at this size and anchor
 	Vector3 indirect_reuse_origin;
+	LocalVector<RID> indirect_reuse_lights; // light instances by index, last frame
 	// The sky's importance map (binding 55; rendering/pathtracing/sky_light_sampling), rebuilt each traced frame.
 	RID sky_importance_buffer;
 	uint32_t light_grid_buffer_capacity = 0; // uints.

@@ -223,6 +223,64 @@ Checks (lavapipe, 480x270):
 
 Not yet: the footprint test at x1 for glossy first hits (Enhanced eq. 5 at x1); x1 is taken as rough.
 
+## Step 2, slice 4b: positional lights in the same reservoir
+
+The camera hit's omni and spot light sample joins the reservoir beside its bounce (Enhanced section 6.1). Where the
+record describes the surface (slice 4a's rules), the hit is not under water caustics and light_reuse is off, the hit
+takes one directional and one positional light per sample (lights_evaluate_direct_lighting_per_group()) and keeps the
+positional sample's light index, the two random numbers of its cone sample, its selection density, its shadow
+transmittance and what it added (a capture in raytracing_lights_inc.glsl, rt_pt_capture, never read with reuse off).
+Raygen takes that light back out of every sample shaded from the reservoir and makes it a candidate; the reuse passes
+shade it from the reservoir with everything else. Directional lights, emissive meshes and the sky sample stay in the
+trace.
+
+- Sample and shift. A light sample is (light, u); it moves to another surface by replaying u there (random replay,
+  Jacobian 1 in primary sample space; the random replay shift of Lin et al. 2022, GRIS). Its target
+  is the luminance of the light's unshadowed contribution through the full BSDF; the transmittance from the surface
+  that owns it rides in the reservoir, and a shift traces a new shadow ray (the pair pass for spatial partners).
+- Candidates and weights. Per sample, one bounce and one light candidate. Positional lights are never hit by rays, so
+  the two strategies cover disjoint sets of paths and each candidate's MIS weight is one over the samples (Talbot et
+  al. 2005 multi-strategy RIS with disjoint supports).
+- Lights are renumbered every frame (gather_lights() sorts by importance). The buffer gains last frame's index to this
+  frame's (the same table light_reuse keeps), so last frame's reservoirs keep their lights; a light gone drops its
+  sample.
+- Surfaces that keep their lights in the trace (caustics, materials the record can't describe) give a shifted light
+  sample a target of zero, so no light is counted twice.
+
+Checks (lavapipe, 480x270, 16 frames):
+- Reuse off: byte-identical to 76b7803a (room and canopy, 2 spp, radiance cache off).
+- The night street (--shot=night --bulbs=0, a new option that leaves the point lights without their glowing bulbs):
+  PSNR against 1024 spp without reuse, by samples per pixel:
+
+  | spp | no reuse | slice 4a (lights in the trace) | slice 4b |
+  |---|---|---|---|
+  | 1 | 21.97 dB | 25.28 dB | 26.19 dB |
+  | 2 | | 27.22 dB | 26.39 dB |
+  | 4 | | 29.67 dB | 28.55 dB |
+
+  Lit walls match the reference within 0.6% (block means); the shadowed ground reads about 1.5 levels dark at 64 spp in
+  slice 4a and 4b alike, so that predates this slice (to look into with the jitter fix below in place).
+- Raster against path traced at 1 spp with reuse, 100% crop of the lamp shadows: shapes and poles kept
+  (fork/restir/night_raster_vs_pt_lights_reuse_crop.png).
+- Room --gloss=0.25 at 64 spp with reuse: mean 15.79 (slice 4a 15.79): unchanged where there are no positional lights.
+
+Found on the way: the lamp shots (lights, night) had their omni lights inside the lamp poles, so the path tracer's
+shadow rays all stopped on the pole and the lamps lit nothing; the raster's shadow bias hid it. Moved beside or into
+the bulb.
+
+A first version evaluated the light sample with its own copy of the selection and the visibility memory's update
+inside the hit shader; lavapipe crashed (signal 11 in the JIT code) once the visibility lists filled. Going through
+the existing per-group evaluation with the capture avoids the second copy.
+
+Jitter: without Ray Reconstruction the samples after the first spread over the pixel (anti-aliasing), so they hit
+other points, even other surfaces, than the one the pixel's record describes. They now keep their own paths and only
+the first sample feeds and is shaded from the reservoir (with RR every sample stays on the pixel centre and all take
+part). Without that, 2 spp with reuse was worse than 1 spp.
+
+Not yet: the reservoir's light is one resampled sample, so at 2 to 4 spp without RR the trace's own light samples
+still win by about 1 dB; at 1 spp (the target, with RR) the reservoir wins. A pixel could shade several reservoir
+samples later.
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
