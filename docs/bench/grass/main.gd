@@ -10,6 +10,7 @@ extends Node3D
 #   --spp=N          path tracing samples (default 16)
 #   --pt-debug=N     Environment.pathtracing_debug_mode N (24: timing heatmap, where the trace spends its time)
 #   --pt-mesh-lod    rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
+#   --tet-cages      rendering/pathtracing/tet_cages on: swaying plants off view or far away follow tetrahedral cages
 #   --rt-unbudgeted  no per-frame cap on the path tracer's dynamic BLAS builds and refits: every swaying plant updates
 #                    every frame (realtime timings are only valid with every plant moving)
 #   --realtime[=S]   the shot as a game would run it: 1 spp, DLSS upscaling from S of the output (default 0.5), the sky's
@@ -361,6 +362,8 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 func _ready() -> void:
 	if OS.get_cmdline_user_args().has("--pt-mesh-lod"):
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
+	if OS.get_cmdline_user_args().has("--tet-cages"):
+		ProjectSettings.set_setting("rendering/pathtracing/tet_cages", true)
 	if OS.get_cmdline_user_args().has("--rt-unbudgeted"):
 		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
 			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
