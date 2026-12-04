@@ -93,6 +93,9 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 	// scene_data_block and the VPs above all hold world minus rt_origin.xyz (any-hit reads it
 	// to hand user shaders absolute matrices).
 	vec4 rt_origin;
+	// The cage record table's address (x low, y high) and the TLAS index of the cage block's first record (z): a cage
+	// tet entry shared by a MultiMesh's records (FLAG_CAGE_RECORD) finds the hit's record there.
+	uvec4 rt_cage_records;
 };
 
 float get_rt_param(uint idx) {

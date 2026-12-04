@@ -32,6 +32,10 @@
 struct RTTetCage {
 	struct Settings {
 		uint32_t max_cells_per_axis = 12; // Along the longest side; the paper's tree used 9 x 12 x 9.
+		// Coarser grids, down to min_cells_per_axis, until the occupied cells give at most this many triangles per tet
+		// (0: always max_cells_per_axis). Every tet is a TLAS instance per copy; the paper's tree has about 700.
+		uint32_t triangles_per_tet = 256;
+		uint32_t min_cells_per_axis = 6;
 	};
 
 	// Grid.

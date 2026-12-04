@@ -15,6 +15,9 @@ extends Node3D
 #   --frame-times     log each capture frame's milliseconds
 #   --prim-report     with --out: every mesh and MultiMesh ranked by the triangles it draws at its LOD (perf hunts)
 #   --spp=N           path tracing samples (default 16)
+#   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
+#                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
+#                     REALTIME (wall ms per frame: mean, median, 95th percentile); --fg adds DLSS frame generation
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
 #   --rocks=off      grey stand-ins instead of RockField3D stones; --rocks-area=M builds the stones in M m round the camera (1200)
@@ -1435,6 +1438,8 @@ func _ready() -> void:
 		_log("saved %s frames to %s_####.png" % [args["clip"], out.get_basename()])
 		get_tree().quit(0)
 		return
+	if args.has("realtime"):
+		await _time_realtime()
 	if rainfall != null and weather != null:
 		# The rain at the camera as the shot is taken: the weather's at the eye, and what RainFall3D draws from it.
 		var eye_r := get_viewport().get_camera_3d().global_position
@@ -3841,7 +3846,11 @@ func _build_weather() -> void:
 		# saw teeth. --aa=0 for the raw image.
 		get_viewport().use_taa = true
 		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
-	env.pathtracing_samples_per_pixel = int(args.get("spp", "16"))
+	if args.has("realtime"):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = 0.5 if OS.get_cmdline_user_args().has("--realtime") else float(args["realtime"])
+		get_viewport().frame_generation = args.has("fg")
+	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	env.pathtracing_max_bounces = 2
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -11282,3 +11291,22 @@ func _shot_capture() -> void:
 	var out: String = args["out"]
 	get_viewport().get_texture().get_image().save_png(out)
 	_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
+
+
+# --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
+func _time_realtime() -> void:
+	var ms := PackedFloat64Array()
+	var last := Time.get_ticks_usec()
+	for i in int(args.get("time-frames", "240")):
+		await RenderingServer.frame_post_draw
+		var now := Time.get_ticks_usec()
+		ms.append((now - last) / 1000.0)
+		last = now
+	var sorted := ms.duplicate()
+	sorted.sort()
+	var mean := 0.0
+	for v in ms:
+		mean += v
+	mean /= maxf(1.0, ms.size())
+	var size := get_viewport().get_visible_rect().size
+	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f" % [ms.size(), get_viewport().scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))]])

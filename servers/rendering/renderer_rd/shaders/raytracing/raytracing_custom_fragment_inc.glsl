@@ -24,8 +24,13 @@ mat4 rt_view_matrix = transpose(mat4(scene_data_block.data.view_matrix[0],
 		vec4(0.0, 0.0, 0.0, 1.0)));
 
 GeometryData rt_geom = geometries[rt_geometry_idx];
+uint rt_instance_record = instance_record(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
+if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
+	Uint32Buffer rt_cage_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(uint(gl_InstanceID) - rt_cage_records.z) * 4ul);
+	rt_instance_record = rt_cage_table.v[0];
+}
 #ifdef RT_USES_INSTANCE_CUSTOM
-instance_custom = fetch_instance_custom(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
+instance_custom = fetch_instance_custom(rt_geom, rt_instance_record);
 #endif
 read_model_matrix = mat4(gl_ObjectToWorldEXT);
 // Matches the rasterizer's uniform-scale case; instance scale flags that would
@@ -67,7 +72,7 @@ uv2_interp = rt_uv2;
 	custom3_attrib = fetch_custom_attrib(rt_geom, 3u, rt_ci0, rt_ci1, rt_ci2, rt_cbary);
 }
 #endif
-color_interp = rt_color * fetch_instance_color(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
+color_interp = rt_color * fetch_instance_color(rt_geom, rt_instance_record);
 // VIEW is view-space in the rasterizer; rotate the incoming ray to match.
 view = -normalize(mat3(rt_view_matrix) * gl_WorldRayDirectionEXT);
 rt_front_facing = rt_front_face;
