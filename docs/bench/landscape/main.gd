@@ -17,7 +17,7 @@ extends Node3D
 #   --spp=N           path tracing samples (default 16)
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
-#   --rocks=off      grey stand-ins instead of RockField3D stones; --rocks-area=M builds the stones in M m round the camera (1200)
+#   --rocks=off      no RockField3D stones (--boulder-standins: grey spheres where the generator puts boulders); --rocks-area=M builds the stones in M m round the camera (1200)
 #   --stone-plants=0 no crevice plants (PlantGenerator.make_stones) between the stones
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
@@ -2945,8 +2945,10 @@ func _generate() -> void:
 				boulder_obstacles = rocks.get_obstacles(Rect2(-2048, -2048, 4096, 4096), float(args.get("rock-obstacle-min", "0.25")))
 				_log("rocks: %d stones as plant obstacles in %d ms" % [boulder_obstacles.size(), Time.get_ticks_msec() - to])
 			bl = PackedVector4Array() # no stand-ins
-		if bl.size() > 0:
-			# Stand-ins: flattened low spheres, a third sunk into the ground, until real rock meshes come.
+		if bl.size() > 0 and args.has("boulder-standins"):
+			# Stand-ins: flattened low spheres, a third sunk into the ground, for checking the generator's boulder
+			# placement alone (--boulder-standins). Not drawn otherwise: with the rocks off (--rocks=off) they were
+			# 16,000 grey spheres (1.1 M triangles) in shots and GPU profiles that meant to show no rocks.
 			var sm := SphereMesh.new()
 			sm.radial_segments = 7
 			sm.rings = 4
