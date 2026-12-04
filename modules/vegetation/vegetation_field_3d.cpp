@@ -3985,7 +3985,10 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 				continue;
 			}
 			// Trees past far_hull_range: their crown hulls (trees.md 9b), a third pass.
-			const Ref<Mesh> hull_mesh = ps.far_hull_range > 0.0f && mesh->has_meta(SNAME("tree_far_hull")) ? Ref<Mesh>(mesh->get_meta(SNAME("tree_far_hull"))) : Ref<Mesh>();
+			// None where the tile's own reach ends before the swap (the hull cells would begin past their end and never
+			// draw: 700 such cells in a valley of 18 m willows, hulls from 1446 m in tiles ending at 709 m).
+			const bool hull_reached = range <= 0.0f || ps.far_hull_range < reach * 1.05f + 0.75f * ts / cells;
+			const Ref<Mesh> hull_mesh = ps.far_hull_range > 0.0f && hull_reached && mesh->has_meta(SNAME("tree_far_hull")) ? Ref<Mesh>(mesh->get_meta(SNAME("tree_far_hull"))) : Ref<Mesh>();
 			const float hull_margin = impostors_traced ? 0.0f : ps.far_hull_range * 0.05f;
 			for (int pass = 0; pass < 3; pass++) {
 				const bool near_pass = pass == 1;
