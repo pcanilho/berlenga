@@ -515,7 +515,7 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	ground_lacking = lacking;
 	ground_retry_usec = OS::get_singleton()->get_ticks_usec();
 	if (mesh_instance) {
-		mesh_instance->set_visible(lacking < p_n * p_n);
+		mesh_instance->set_visible(!patch_far && lacking < p_n * p_n);
 	}
 	// The deposits the kept cells carry move with them; new cells take theirs below (_apply_deposits).
 	if (keep && (int)ground_dep.size() == p_n * p_n) {
@@ -4606,6 +4606,41 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 	}
 }
 
+// The patch is drawn only where what it adds to the terrain can show: past the distance at which its finest grid
+// (detail_spacing) spans half a pixel of the drawing camera, nothing it draws over the terrain (prints, ripples, their
+// relief) is resolved, and its fine mesh (about a million triangles at the default spacing) cost a frame for nothing,
+// as from a camera high over the ground. Measured from the nearest point of the patch's ground. The field goes on.
+void GroundSurface3D::_update_far() {
+	bool far = false;
+	const Viewport *vp = is_inside_tree() ? get_viewport() : nullptr;
+	const Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+	// (A viewport under 16 pixels gives nothing to judge by: the patch stays.)
+	if (cam && field.valid && ground_valid && vp->get_visible_rect().size.y >= 16.0) {
+		const Rect2 r = field.rect();
+		const Vector3 p = cam->get_global_position();
+		const AABB box(Vector3(r.position.x, ground_min - 1.0f, r.position.y), Vector3(r.size.x, ground_max - ground_min + 2.0f, r.size.y));
+		const Vector3 q = p.clamp(box.position, box.position + box.size);
+		const real_t d = p.distance_to(q);
+		const real_t px = vp->get_visible_rect().size.y;
+		real_t ppm; // pixels per metre at d
+		if (cam->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) {
+			ppm = px / MAX(cam->get_size(), (real_t)1e-3);
+		} else {
+			ppm = px / (2.0 * Math::tan(Math::deg_to_rad(cam->get_fov()) * 0.5) * MAX(d, (real_t)1e-3));
+		}
+		far = detail_spacing * ppm < 0.5;
+	}
+	if (far == patch_far) {
+		return;
+	}
+	patch_far = far;
+	if (mesh_instance) {
+		mesh_instance->set_visible(!patch_far && ground_lacking < ground_n * ground_n);
+	}
+	globals_published = false;
+	_publish();
+}
+
 void GroundSurface3D::_set_global(const StringName &p_name, const Variant &p_value, int p_type) {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	static HashSet<StringName> added;
@@ -4625,7 +4660,8 @@ void GroundSurface3D::_publish() {
 	const Rect2 r = field.rect();
 	_set_global("ground_deform_map", gpu_tex ? gpu_host.texture->get_rid() : deform_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
 	_set_global("ground_deform_height", height_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
-	_set_global("ground_deform_rect", Vector4(r.position.x, r.position.y, r.size.x, field.texel()), RSE::GLOBAL_VAR_TYPE_VEC4);
+	// Out of sight (_update_far): no rect, so nothing is lowered under the hidden patch.
+	_set_global("ground_deform_rect", patch_far ? Vector4() : Vector4(r.position.x, r.position.y, r.size.x, field.texel()), RSE::GLOBAL_VAR_TYPE_VEC4);
 	_set_global("ground_deform_height_rect", Vector4((ground_origin.x - 0.5f) * ground_spacing, (ground_origin.y - 0.5f) * ground_spacing, ground_n * ground_spacing, ground_n * ground_spacing), RSE::GLOBAL_VAR_TYPE_VEC4);
 	_set_global("ground_deform_skirt", Vector4(skirt, terrain_margin, skirt_fade, 0.0f), RSE::GLOBAL_VAR_TYPE_VEC4);
 	if (land_texture.is_null()) {
@@ -7622,6 +7658,7 @@ void GroundSurface3D::_notification(int p_what) {
 			if (patch_params_stale) {
 				_sync_patch_params();
 			}
+			_update_far();
 			// Paused (still shots): the field, its texture and every read stay as they are; nothing steps, follows or
 			// reads back, which on a software GPU is most of a frame.
 			if (simulation_paused) {
