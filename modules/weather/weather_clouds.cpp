@@ -1599,6 +1599,7 @@ uniform float cloud_detail_strength = 1.5;
 uniform float cloud_turret_strength = 0.9;
 // The cumulus cells' size (m): each holds at most one cloud (State::cell_size).
 uniform float cloud_cell_size = 1200.0;
+uniform bool cloud_cell_prune = true; // wc_cells' neighbour test (an A/B switch for profiling; exact either way)
 // Stratocumulus cells (State::sc_*): the wind's direction, the roll stretch along it, the cell size (m).
 uniform vec4 cloud_sc = vec4(1.0, 0.0, 1.0, 1800.0);
 // The high layer (State::high_*).
@@ -1683,6 +1684,35 @@ vec2 wc_stretch(vec2 xz) {
 
 float wc_cover_noise(vec2 xz) {
 	return wc_cover_noise_at(wc_stretch(xz), cloud_cover_scale);
+}
+
+// The cover map (WeatherMap3D's cover map bake): wc_cover_type's two noises baked round the camera in the drifting
+// frame, so a read is two filtered fetches instead of sixteen value noises (Nubis reads its weather map from a
+// texture, Unreal's clouds a top-down conservative density). The cover channel (r) on the stretched frame, the
+// cluster channel (g) unstretched; two bakes a few seconds of evolution apart, blended toward b. Outside either
+// bake, or with the map off, the noises are computed here as before.
+uniform sampler2D cloud_cover_map_a : filter_linear, repeat_disable;
+uniform sampler2D cloud_cover_map_b : filter_linear, repeat_disable;
+uniform vec4 cloud_cover_map_a_rect = vec4(0.0); // m: the cover channel's corner (stretched frame), the cluster channel's
+uniform vec4 cloud_cover_map_b_rect = vec4(0.0);
+uniform vec3 cloud_cover_map_info = vec3(1.0, 0.0, 0.0); // m across, the blend toward b, on
+
+bool wc_cover_map(vec2 xz, out vec2 r_n) {
+	r_n = vec2(0.5);
+	if (cloud_cover_map_info.z < 0.5) {
+		return false;
+	}
+	vec4 q = vec4(wc_stretch(xz) - cloud_drift, xz - cloud_drift);
+	vec4 a = (q - cloud_cover_map_a_rect) / cloud_cover_map_info.x;
+	vec4 b = (q - cloud_cover_map_b_rect) / cloud_cover_map_info.x;
+	// Half a texel in from the edges, where the filter would clamp.
+	const float m = 0.5 / 1024.0; // WeatherMap3D::kCoverMapResolution
+	if (any(lessThan(min(a, b), vec4(m))) || any(greaterThan(max(a, b), vec4(1.0 - m)))) {
+		return false;
+	}
+	r_n.x = mix(textureLod(cloud_cover_map_a, a.xy, 0.0).r, textureLod(cloud_cover_map_b, b.xy, 0.0).r, cloud_cover_map_info.y);
+	r_n.y = mix(textureLod(cloud_cover_map_a, a.zw, 0.0).g, textureLod(cloud_cover_map_b, b.zw, 0.0).g, cloud_cover_map_info.y);
+	return true;
 }
 
 // (1 - w) a + w b of two even values, evened out again by its CDF (a trapezoid), so cover still means share of sky
@@ -1949,15 +1979,17 @@ float wc_lake_effect(vec2 xz) {
 }
 
 vec2 wc_cover_type(vec2 xz) {
+	vec2 nm;
+	bool mapped = wc_cover_map(xz, nm);
 	float cover = cloud_cover;
 	float t = cloud_type;
 	if (cloud_variation > 0.0) {
-		cover = clamp(cover + (wc_cover_noise(xz) - 0.5) * 2.0 * cloud_variation * min(1.0, 2.5 * cover), 0.0, 1.0);
+		cover = clamp(cover + ((mapped ? nm.x : wc_cover_noise(xz)) - 0.5) * 2.0 * cloud_variation * min(1.0, 2.5 * cover), 0.0, 1.0);
 	}
 	// Clusters (cover_type_at() on the CPU): the threshold wanders by cloud-sized patches, so neighbouring
 	// clouds come out large and merged or small and few. One threshold over the whole sky cut the shape noise
 	// into a field of puffs all one size. Overcast decks keep theirs.
-	cover = clamp(cover * mix(clamp(1.0 + 4.0 * (wc_cover_noise_at(xz + vec2(5311.0, 2719.0), cloud_shape_scale * 1.3) - 0.5), 0.15, 1.9), 1.0, smoothstep(0.5, 0.85, cover)), 0.0, 1.0);
+	cover = clamp(cover * mix(clamp(1.0 + 4.0 * ((mapped ? nm.y : wc_cover_noise_at(xz + vec2(5311.0, 2719.0), cloud_shape_scale * 1.3)) - 0.5), 0.15, 1.9), 1.0, smoothstep(0.5, 0.85, cover)), 0.0, 1.0);
 	for (int i = 0; i < 8; i++) {
 		if (i >= cloud_storm_count) {
 			break;
@@ -2345,6 +2377,13 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 	float best = 0.0;
 	for (int j = -1; j <= 1; j++) {
 		for (int i = -1; i <= 1; i++) {
+			// A cell's cloud has its middle 0.15-0.85 into the cell and reaches at most 0.95 cells: a neighbour whose
+			// middles all lie further than that from the sample cannot hold it, so it is passed before any hash.
+			vec2 fq = q - vec2(g) - vec2(float(i), float(j));
+			vec2 dbox = max(max(vec2(0.15) - fq, fq - vec2(0.85)), vec2(0.0));
+			if (cloud_cell_prune && dot(dbox, dbox) >= 0.9025) {
+				continue;
+			}
 			int cx = g.x + i;
 			int cz = g.y + j;
 			// Each cloud's life (cells_at() on the CPU): its own clock, a cycle each cloud lifetime give or take a

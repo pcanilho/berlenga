@@ -21,6 +21,7 @@
 
 #include "core/math/geometry_2d.h"
 #include "core/templates/hash_set.h"
+#include "core/templates/safe_refcount.h"
 
 #include "core/object/class_db.h"
 
@@ -2266,6 +2267,29 @@ void WorldContracts::unregister_fire(WorldFireProvider *p_provider) {
 	}
 }
 
+static SafeFlag fire_shading;
+static LocalVector<void (*)()> fire_shading_listeners;
+
+bool WorldContracts::fire_shading_live() {
+	return fire_shading.is_set();
+}
+
+void WorldContracts::publish_fire_shading() {
+	if (fire_shading.is_set()) {
+		return;
+	}
+	fire_shading.set();
+	for (void (*listener)() : fire_shading_listeners) {
+		listener();
+	}
+}
+
+void WorldContracts::add_fire_shading_listener(void (*p_listener)()) {
+	if (!fire_shading_listeners.has(p_listener)) {
+		fire_shading_listeners.push_back(p_listener);
+	}
+}
+
 void WorldContracts::fire_burn_changed(const Rect2 &p_area) {
 	if (!singleton) {
 		return;
@@ -3249,6 +3273,8 @@ void WorldContracts::_bind_methods() {
 	ClassDB::bind_static_method("WorldContracts", D_METHOD("varnish_at", "position"), &WorldContracts::varnish_at);
 	ClassDB::bind_static_method("WorldContracts", D_METHOD("climate_bare_cold_fraction_at", "position"), &WorldContracts::climate_bare_cold_fraction_at);
 	ClassDB::bind_static_method("WorldContracts", D_METHOD("varnish_for_precipitation", "mm"), &WorldContracts::varnish_for_precipitation);
+	ClassDB::bind_static_method("WorldContracts", D_METHOD("publish_fire_shading"), &WorldContracts::publish_fire_shading);
+	ClassDB::bind_static_method("WorldContracts", D_METHOD("fire_shading_live"), &WorldContracts::fire_shading_live);
 	ClassDB::bind_method(D_METHOD("set_weather", "stub"), &WorldContracts::set_weather);
 	ClassDB::bind_method(D_METHOD("get_weather"), &WorldContracts::get_weather);
 	ClassDB::bind_method(D_METHOD("set_ground", "stub"), &WorldContracts::set_ground);

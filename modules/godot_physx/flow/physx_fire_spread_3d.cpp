@@ -1957,6 +1957,7 @@ void PhysXFireSpread3D::_update_maps() {
 	rs->global_shader_parameter_set("fire_state_map", state_texture);
 	rs->global_shader_parameter_set("fire_age_map", age_texture);
 	rs->global_shader_parameter_set("fire_char_rect", Color(o.x, o.z, size.x, size.y));
+	WorldContracts::publish_fire_shading(); // The leaves take their fire code (burnt leaves discard).
 }
 
 void PhysXFireSpread3D::_build_flow() {

@@ -90,6 +90,9 @@ extends Node3D
 #   --fire=W          clouds views: a fire plume of W watts convective heat 5 km ahead (a WorldFire stub) in dry air
 #                     (humidity 0.3), the weather advanced 30 minutes: its fire cloud at its own condensation level
 #   --no-reprojection  clouds view: every half resolution pixel every frame (WeatherSkyMaterial.cloud_reprojection off)
+#   --sky-reprojection-half  the sky's reprojection accumulates at half resolution (rendering/environment/sky/reprojection_resolution)
+#   --no-cover-map    clouds views: the sky computes the cover noises per sample (WeatherMap3D.cloud_cover_map off)
+#   --no-cell-prune   clouds views: the single clouds' grid tests all nine neighbours (A/B for profiling)
 #   --pan=D           clouds view: the camera turns D degrees a second (reprojection under motion)
 #   --cloud-time=S    clouds views: the clouds have evolved S seconds (the drift stays), for time-lapse strips
 #   --frozen          clouds views: cloud_evolution off (shapes only slide, as before step 3e)
@@ -135,6 +138,8 @@ var haze := ""
 var layer_arg := Vector2(3.912 / 200.0, 10.0) # --layer=V,H: the blowing layer's visibility at the ground (m) and scale height
 var mist_arg := -1.0
 var no_sky_shadow := false
+var no_cover_map := false
+var no_cell_prune := false
 var no_cloud_sky := false # WeatherMap3D.cloud_sky_occlusion off: the sky light ignores the clouds
 var froxel_haze := false
 var sun_up := 20.0
@@ -202,6 +207,9 @@ func _ready() -> void:
 		elif a.begins_with("--save-every="): save_every = int(a.substr(13))
 		elif a.begins_with("--fire="): fire_w = float(a.substr(7))
 		elif a == "--no-sky-shadow": no_sky_shadow = true
+		elif a == "--no-cover-map": no_cover_map = true
+		elif a == "--sky-reprojection-half": ProjectSettings.set_setting("rendering/environment/sky/reprojection_resolution", 1)
+		elif a == "--no-cell-prune": no_cell_prune = true
 		elif a == "--no-cloud-sky": no_cloud_sky = true
 		elif a == "--froxel-haze": froxel_haze = true
 		elif a.begins_with("--sun-up="): sun_up = float(a.substr(9))
@@ -1351,6 +1359,8 @@ func _build_clouds() -> void:
 	sky_mat.cloud_reprojection = reprojection
 	if no_sky_shadow:
 		sky_mat.set_shader_parameter("atmo_cloud_shadow_steps", 0)
+	if no_cell_prune:
+		sky_mat.set_shader_parameter("cloud_cell_prune", false)
 	for a in OS.get_cmdline_user_args():
 		# --sky-params=name:value,...: the sky's shader parameters, for A/B checks of the cloud lighting.
 		# A vec4 as a|b|c|d (parameters the weather map sets each frame are overwritten).
@@ -1434,6 +1444,7 @@ func _build_clouds() -> void:
 	weather.extent = 4096.0
 	weather.resolution = 64
 	weather.cloud_sky_occlusion = not no_cloud_sky
+	weather.cloud_cover_map = not no_cover_map
 	weather.wind_speed = 6.0
 	weather.wind_direction = Vector2(0.6, -0.8)
 	weather.cloud_cover = 0.3 if view == "clouds_wide" else 0.45

@@ -2877,6 +2877,24 @@ void WeatherSkyMaterial::set_cloud_light_grid_prev(const Ref<Texture3D> &p_grid,
 	rs->material_set_param(m, "cloud_light_grid_prev_box", Vector4(p_corner.x, p_corner.y, MAX(p_size, 1.0f), grid.is_valid() ? CLAMP(p_weight, 0.0f, 1.0f) : 0.0f));
 }
 
+void WeatherSkyMaterial::set_cloud_cover_map(const Ref<Texture2D> &p_a, const Vector4 &p_a_rect, const Ref<Texture2D> &p_b, const Vector4 &p_b_rect, float p_size, float p_blend) {
+	RenderingServer *rs = RS::get_singleton();
+	const RID m = get_rid();
+	const RID a = p_a.is_valid() && p_b.is_valid() ? p_a->get_rid() : RID();
+	const RID b = a.is_valid() ? p_b->get_rid() : RID();
+	if (a != cloud_cover_map_a) {
+		rs->material_set_param(m, "cloud_cover_map_a", a.is_valid() ? Variant(a) : Variant());
+		cloud_cover_map_a = a;
+	}
+	if (b != cloud_cover_map_b) {
+		rs->material_set_param(m, "cloud_cover_map_b", b.is_valid() ? Variant(b) : Variant());
+		cloud_cover_map_b = b;
+	}
+	rs->material_set_param(m, "cloud_cover_map_a_rect", p_a_rect);
+	rs->material_set_param(m, "cloud_cover_map_b_rect", p_b_rect);
+	rs->material_set_param(m, "cloud_cover_map_info", Vector3(MAX(p_size, 1.0f), CLAMP(p_blend, 0.0f, 1.0f), a.is_valid() ? 1.0f : 0.0f));
+}
+
 void WeatherSkyMaterial::set_cloud_wave_field(const Ref<Texture2D> &p_field, const Vector2 &p_corner, float p_size, int p_texels) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
