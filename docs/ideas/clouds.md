@@ -1365,6 +1365,20 @@ Four faults in the docs' storm hero (landscape bench, storm 17 km ahead, sun 16:
   toward the horizon's grey (Koschmieder: contrast falls as exp(-3.912 d / V), about 19% left at 17 km with 40 km
   visibility). The faint rain shaft is the open point (owned by the precipitation shafts, not the cloud shape).
 
+## The rain shaft's light under the shield (4 Dec 2026; the storm hero's faint shaft)
+
+The shaft's extinction is measured (Atlas 1953, sigma 0.31 R^0.67 per km): 40 mm/h gives 3.6 per km, so a core
+a few km across is opaque and its visibility is set by its own light against the sky behind it, then by the air
+in front (Koschmieder, about 19% of the contrast left at 17 km with 40 km visibility). That light was the sky's
+under-cloud light cut to an unmeasured quarter under the storm's shield. It is now what comes down through the
+storm cloud: the two-stream diffuse transmission 1 / (1 + 3/4 (1 - g) tau) (Bohren 1987), g 0.85 as the cloud march
+uses, at tau 100, where deep convective clouds become radiatively invariant (Doelling et al. 2013, IEEE TGRS 51(3),
+which classes deep convection from tau 70): 0.082 of the sky's light at the core, a third of the old quarter. Snow
+shafts keep three quarters (no measurement of the light inside a snow shaft found; documented and skipped).
+Weather bench `--view=shafts --sun-up=18 --cover=0.15 --high-cover=0 --wind=1 --storm=-3000,-20000,2500,30,10
+--fov=70 --raster`, 960x540: the shaft under the tower darkens by at most 4/255 (backlit, its light is mostly the
+sun's forward scatter); nothing else changes. The path tracer's camera rays run the same sky shader.
+
 ## A click on the cloud bases (3 Dec 2026; the home page's valley loop)
 
 In the docs' valley loop every cloud's shaded underside brightened by about 9/255 in one frame (frame 122 of 264;
