@@ -11159,6 +11159,7 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(CLIMBER_HONEYSUCKLE);
 	BIND_ENUM_CONSTANT(CLIMBER_IVY_ADULT);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_impostor", "mesh", "frames", "frame_size"), &PlantGenerator::make_impostor, DEFVAL(8), DEFVAL(64));
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_bend_bounds", "mesh", "wind_speed"), &PlantGenerator::get_bend_bounds, DEFVAL(0.0f));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("add_impostors", "species", "range", "frames", "frame_size"), &PlantGenerator::add_impostors, DEFVAL(8), DEFVAL(64));
 	BIND_ENUM_CONSTANT(FLOOR_BEECH);
 	BIND_ENUM_CONSTANT(FLOOR_OAK_MIXED);

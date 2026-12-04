@@ -20,6 +20,7 @@
 
 #include "core/math/aabb.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
 
 namespace {
 
@@ -118,7 +119,37 @@ RTTetCage rt_build_tet_cage(const Vector3 *p_positions, uint32_t p_vertex_count,
 		bounds.expand_to(p_positions[i]);
 	}
 	const real_t longest = MAX(bounds.get_longest_axis_size(), real_t(1e-4));
-	const uint32_t max_cells = MAX(p_settings.max_cells_per_axis, 1u);
+	uint32_t max_cells = MAX(p_settings.max_cells_per_axis, 1u);
+	if (p_settings.triangles_per_tet > 0) {
+		// Each tet is one TLAS instance per drawn copy, so a small mesh gets few: the finest grid (down to
+		// min_cells_per_axis) whose occupied cells, counted by triangle bounds, give at most triangles_per_tet each.
+		const uint32_t min_cells = CLAMP(p_settings.min_cells_per_axis, 1u, max_cells);
+		const uint64_t tet_budget = MAX(uint64_t(triangle_count) / p_settings.triangles_per_tet, uint64_t(1));
+		HashSet<uint64_t> occupied;
+		while (max_cells > min_cells) {
+			const double c = double(longest) / max_cells * 1.0001;
+			occupied.clear();
+			for (uint32_t t = 0; t < triangle_count && uint64_t(occupied.size()) * 6 <= tet_budget; t++) {
+				Vector3 mn = p_positions[corner(t, 0)], mx = mn;
+				for (int k = 1; k < 3; k++) {
+					mn = mn.min(p_positions[corner(t, k)]);
+					mx = mx.max(p_positions[corner(t, k)]);
+				}
+				const Vector3 lo = ((mn - bounds.position) / c).floor(), hi = ((mx - bounds.position) / c).floor();
+				for (int z = int(lo.z); z <= int(hi.z); z++) {
+					for (int y = int(lo.y); y <= int(hi.y); y++) {
+						for (int x = int(lo.x); x <= int(hi.x); x++) {
+							occupied.insert(_cell_key(uint32_t(x), uint32_t(y), uint32_t(z)));
+						}
+					}
+				}
+			}
+			if (uint64_t(occupied.size()) * 6 <= tet_budget) {
+				break;
+			}
+			max_cells--;
+		}
+	}
 	cage.cell_size = float(longest / max_cells) * 1.0001f;
 	cage.origin = bounds.position - Vector3(1, 1, 1) * (cage.cell_size * 0.0001f);
 	for (int a = 0; a < 3; a++) {

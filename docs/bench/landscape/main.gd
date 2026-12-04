@@ -15,9 +15,17 @@ extends Node3D
 #   --frame-times     log each capture frame's milliseconds
 #   --prim-report     with --out: every mesh and MultiMesh ranked by the triangles it draws at its LOD (perf hunts)
 #   --spp=N           path tracing samples (default 16)
+#   --mat-sweep=a:v,b:v;c:v   before the still, the ground's GPU cost with each set of TerrainMaterial3D properties in
+#                     turn (sets split by ';', a set's properties by ','; 'base' for none), --mat-sweep-frames (60)
+#                     frames each after 30 to compile, logged as MAT_SWEEP (GPU and CPU ms a frame), then restored
+#   --pt-mesh-lod     rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
+#   --rt-unbudgeted   no per-frame cap on the path tracer's dynamic BLAS builds and refits (every swaying plant every frame)
+#   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
+#                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
+#                     REALTIME (wall ms per frame: mean, median, 95th percentile); --fg adds DLSS frame generation
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
-#   --rocks=off      grey stand-ins instead of RockField3D stones; --rocks-area=M builds the stones in M m round the camera (1200)
+#   --rocks=off      no RockField3D stones (--boulder-standins: grey spheres where the generator puts boulders); --rocks-area=M builds the stones in M m round the camera (1200)
 #   --stone-plants=0 no crevice plants (PlantGenerator.make_stones) between the stones
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
@@ -1435,6 +1443,10 @@ func _ready() -> void:
 		_log("saved %s frames to %s_####.png" % [args["clip"], out.get_basename()])
 		get_tree().quit(0)
 		return
+	if args.has("realtime"):
+		await _time_realtime()
+	if args.has("mat-sweep") and landscape != null and landscape.material != null:
+		await _mat_sweep()
 	if rainfall != null and weather != null:
 		# The rain at the camera as the shot is taken: the weather's at the eye, and what RainFall3D draws from it.
 		var eye_r := get_viewport().get_camera_3d().global_position
@@ -2945,8 +2957,10 @@ func _generate() -> void:
 				boulder_obstacles = rocks.get_obstacles(Rect2(-2048, -2048, 4096, 4096), float(args.get("rock-obstacle-min", "0.25")))
 				_log("rocks: %d stones as plant obstacles in %d ms" % [boulder_obstacles.size(), Time.get_ticks_msec() - to])
 			bl = PackedVector4Array() # no stand-ins
-		if bl.size() > 0:
-			# Stand-ins: flattened low spheres, a third sunk into the ground, until real rock meshes come.
+		if bl.size() > 0 and args.has("boulder-standins"):
+			# Stand-ins: flattened low spheres, a third sunk into the ground, for checking the generator's boulder
+			# placement alone (--boulder-standins). Not drawn otherwise: with the rocks off (--rocks=off) they were
+			# 16,000 grey spheres (1.1 M triangles) in shots and GPU profiles that meant to show no rocks.
 			var sm := SphereMesh.new()
 			sm.radial_segments = 7
 			sm.rings = 4
@@ -3806,11 +3820,11 @@ func _build_weather() -> void:
 	if args.has("atmosphere"):
 		sky_mat.atmosphere_model = WeatherSkyMaterial.ATMOSPHERE_PHYSICAL_SKY if args["atmosphere"] == "physical" else WeatherSkyMaterial.ATMOSPHERE_SCATTERING
 	sky_mat.set_shader_parameter("atmo_far_water", 1.0) # the sea runs on past the scene to the horizon
-	if args.has("cloud-still"):
-		# --cloud-still[=steps]: stills settings for the clouds (no temporal reprojection, --cloud-still (256) march
-		# steps), so a single frame has no stipple that TAA would hide in play.
-		sky_mat.set("cloud_reprojection", false)
-		sky_mat.set("cloud_steps", int(args["cloud-still"]) if String(args["cloud-still"]).is_valid_int() else 256)
+	if args.has("cloud-still") and String(args["cloud-still"]).is_valid_int():
+		# --cloud-still=steps: the clouds' march steps for a still. The reprojection stays on: it fills every pixel in
+		# 16 frames, which a still's settling frames cover, and its jittered revisits average the stipple. Drawn whole
+		# each frame (the bare flag's old meaning) the sky cost 16 times its pixels at 256 steps (issue 435).
+		sky_mat.set("cloud_steps", int(args["cloud-still"]))
 	for sh in _shots:
 		for pair in String(sh.get("sky-params", "")).split(",", false):
 			var sn := pair.split(":")[0]
@@ -3841,7 +3855,16 @@ func _build_weather() -> void:
 		# saw teeth. --aa=0 for the raw image.
 		get_viewport().use_taa = true
 		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
-	env.pathtracing_samples_per_pixel = int(args.get("spp", "16"))
+	if args.has("pt-mesh-lod"):
+		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
+	if args.has("rt-unbudgeted"):
+		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
+			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
+	if args.has("realtime"):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = 0.5 if OS.get_cmdline_user_args().has("--realtime") else float(args["realtime"])
+		get_viewport().frame_generation = args.has("fg")
+	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	env.pathtracing_max_bounces = 2
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -4401,10 +4424,19 @@ func _run_weather() -> void:
 		_log("smoke: optical depth %.2f over the camera, %.3f g/m2, haze %s" % [float(weather.call("get_smoke_optical_depth_at", cpos)), float(weather.call("get_smoke_at", cpos)), str(weather.get("smoke_haze"))])
 		_log("smoke: aerosol haze %s /m at the camera after the smoke" % str(weather.get_precipitation_extinction_at(cpos)))
 		hours = 0.0
+	var t_split := [0, 0, 0] # ms in weather, snow and runoff (issue 431: which system the spin-up waits on)
 	for k in int(hours):
+		var t0 := Time.get_ticks_msec()
 		weather.advance(3600.0)
+		var t1 := Time.get_ticks_msec()
 		snow.advance(3600.0)
+		var t2 := Time.get_ticks_msec()
 		runoff.advance(3600.0)
+		t_split[0] += t1 - t0
+		t_split[1] += t2 - t1
+		t_split[2] += Time.get_ticks_msec() - t2
+	if hours > 0.0:
+		_log("weather spin-up split: WeatherMap3D %d ms, SnowCover3D %d ms, runoff %d ms" % t_split)
 	if args.get("weather", "storm") == "afterrain":
 		# The rain stops and the sky breaks up; an hour of sun and wind dries the tops, puddles and wet banks stay.
 		weather.rain_rate = 0.0
@@ -11314,3 +11346,50 @@ func _shot_capture() -> void:
 	var out: String = args["out"]
 	get_viewport().get_texture().get_image().save_png(out)
 	_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
+
+
+# --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
+func _time_realtime() -> void:
+	var ms := PackedFloat64Array()
+	var last := Time.get_ticks_usec()
+	for i in int(args.get("time-frames", "240")):
+		await RenderingServer.frame_post_draw
+		var now := Time.get_ticks_usec()
+		ms.append((now - last) / 1000.0)
+		last = now
+	var sorted := ms.duplicate()
+	sorted.sort()
+	var mean := 0.0
+	for v in ms:
+		mean += v
+	mean /= maxf(1.0, ms.size())
+	var size := get_viewport().get_visible_rect().size
+	var vp := get_viewport()
+	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
+			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
+
+
+# --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).
+func _mat_sweep() -> void:
+	var vp_rid := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
+	var mat: Material = landscape.material
+	for set_s in ("base;" + String(args["mat-sweep"])).split(";", false):
+		var old := {}
+		if set_s != "base":
+			for kv in set_s.split(",", false):
+				var pv := kv.split(":")
+				old[pv[0]] = mat.get(pv[0])
+				mat.set(pv[0], str_to_var(pv[1]))
+		for i in 30:
+			await RenderingServer.frame_post_draw
+		var gpu := 0.0
+		var cpu := 0.0
+		var nf := int(args.get("mat-sweep-frames", "60"))
+		for i in nf:
+			await RenderingServer.frame_post_draw
+			gpu += RenderingServer.viewport_get_measured_render_time_gpu(vp_rid)
+			cpu += RenderingServer.viewport_get_measured_render_time_cpu(vp_rid)
+		_log("MAT_SWEEP set=%s gpu_ms=%.2f cpu_ms=%.2f" % [set_s, gpu / nf, cpu / nf])
+		for k in old:
+			mat.set(k, old[k])

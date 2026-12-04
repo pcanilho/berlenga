@@ -324,15 +324,14 @@ func _environment() -> void:
 	var sky: Material = ProceduralSkyMaterial.new()
 	if args.has("clouds"):
 		# --clouds: the engine's weather sky (clouds, physically based atmosphere) instead of the plain gradient, so
-		# water has a sky worth reflecting. Clouds drawn whole each frame (no reprojection), so a still needs no
-		# settling frames.
+		# water has a sky worth reflecting, at the sky's own settings as in play: its reprojection fills every pixel
+		# in 16 frames, which a still's settling frames cover (drawn whole each frame at three times the steps it cost
+		# 16 times the sky's pixels, issue 435).
 		var ws := WeatherSkyMaterial.new()
-		ws.cloud_reprojection = false
 		ws.set_shader_parameter("atmo_far_water", 1.0)
-		# --clouds=C: the cover (0..1); a still gets three times the march's steps, as it has no frames to average.
+		# --clouds=C: the cover (0..1).
 		if args["clouds"] != "1": # (a bare --clouds keeps the sky's own cover)
 			ws.set_shader_parameter("cloud_cover", float(args["clouds"]))
-		ws.set_shader_parameter("cloud_steps", 192)
 		sky = ws
 	var sk := Sky.new()
 	sk.sky_material = sky
