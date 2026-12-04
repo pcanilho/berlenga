@@ -11871,6 +11871,11 @@ void RockField3D::_kit_square(const TerrainGenerator3D *p_gen, const Vector2i &p
 // Builds the kit's squares not yet built (outside the lock: a square reads the landscape's relief, which a mesh worker
 // asking for the recess may hold a lock of its own around).
 void RockField3D::_kit_ensure(const TerrainGenerator3D *p_gen, const Rect2i &p_squares) const {
+	// Not before the terrain has a result: squares fitted to no heights are empty, and kept (in memory and in the world
+	// cache) they left the wall without pillars or recess for good. The caller finds nothing and asks again later.
+	if (!p_gen || !p_gen->has_result()) {
+		return;
+	}
 	LocalVector<Vector2i> missing;
 	uint32_t epoch = 0;
 	{
