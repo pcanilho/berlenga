@@ -4437,6 +4437,29 @@ func _run_weather() -> void:
 		t_split[2] += Time.get_ticks_msec() - t2
 	if hours > 0.0:
 		_log("weather spin-up split: WeatherMap3D %d ms, SnowCover3D %d ms, runoff %d ms" % t_split)
+		# The spun-up state as one number (issue 431: a faster spin-up must land on the same weather): air, wetness,
+		# puddles, frost, foehn, valley fog, ground mist and sea salt on a 33 x 33 grid over the map round the camera.
+		var wcam: Camera3D = get_viewport().get_camera_3d()
+		var wc := wcam.global_position if wcam != null else Vector3.ZERO
+		var state := PackedFloat32Array()
+		for gz in 33:
+			for gx in 33:
+				var q := wc + Vector3((gx - 16) * 120.0, 0.0, (gz - 16) * 120.0)
+				q.y = float(weather.call("get_ground_height")) if weather.has_method("get_ground_height") else wc.y
+				state.append(weather.get_air_temperature_at(q))
+				state.append(weather.get_wetness_at(q))
+				state.append(weather.get_puddle_at(q))
+				state.append(weather.get_frost_at(q))
+				if weather.has_method("get_foehn_at"):
+					var fo: Vector3 = weather.get_foehn_at(q)
+					state.append_array([fo.x, fo.y, fo.z])
+				if weather.has_method("get_valley_fog_depth_at"):
+					state.append(weather.get_valley_fog_depth_at(q))
+				if weather.has_method("get_ground_mist_at"):
+					state.append(weather.get_ground_mist_at(q))
+				if weather.has_method("get_salt_at"):
+					state.append(weather.get_salt_at(q))
+		_log("weather spin-up state hash %s (%d values)" % [state.to_byte_array().hex_encode().md5_text(), state.size()])
 	if args.get("weather", "storm") == "afterrain":
 		# The rain stops and the sky breaks up; an hour of sun and wind dries the tops, puddles and wet banks stay.
 		weather.rain_rate = 0.0

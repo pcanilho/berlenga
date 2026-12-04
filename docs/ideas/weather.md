@@ -941,3 +941,28 @@ tenth of a level, and with the traced haze off the PT sky drops to the raster's.
 
 Result, sky PT/raster 1.068 to 1.005, horizon 1.095 to 1.026. The surfaces' remaining 4 to 10% (shade on the trench
 floor) is snow lit by snow: the PT with one bounce matches raster there, and raster has no GI for it.
+
+## Spin-up cost (issue 431, 4 Dec, in progress)
+
+The landscape bench's 12 h spin-up is 720 steps of 60 s. Main-thread profile (cloud, gdb samples): sea-spray source
+reads 34% (`_spray_sources` asks WorldWater for every cell; each PhysXRiver3D answers through `_locate` and
+`Curve3D::get_closest_offset`, 21 rivers), valley fog's basin search and the foehn's upwind march about a third,
+waiting on the parallel cell rows the rest.
+
+Exact fixes (same arithmetic, so the same state), on branch claude/project-thread-xqlzlu, not yet measured:
+- Foehn: the march to the crest reads only the terrain and the wind's direction; its crest, distance and foot per cell
+  are kept while `cell_height`, the direction, the step count and the cell size are unchanged, and found in parallel
+  rows when they change.
+- Valley fog: when no floor is saturated the basin search is skipped (every target 0); otherwise it runs in parallel
+  rows (each cell reads only the saturated tops).
+
+Next:
+1. Build, then run the bench before (`/tmp/claude-0/godot_old`, stripped copy of the old binary) and after with
+   `--raster --layout=valley --weather=clear --snow=none --trees=generated --month=7 --time=11 --frames=1`; the new
+   "weather spin-up state hash" log line must match, and the split gives the time saved.
+2. Spray: the river reads cannot be skipped without changing the result (river cells are water, not land, for the
+   transport). Ask the water owner for a cheaper exact `_locate` (a plan bound only holds if a point far along the
+   tangent is rejected, which changes results in degenerate cases), or a water generation counter so the scan can
+   reuse rows while no provider changed.
+3. If still large: cache the spun-up state in the world cache keyed by the map's inputs (needs a full state
+   serialisation and a check that a restored state advances exactly as the original).

@@ -2957,6 +2957,48 @@ void WeatherMap3D::set_late_frost(bool p_enabled) {
 // the lee's warming and dew point change against the free air at the cell's height, faded with the wind across
 // the crest (from 5 to 12 m/s), the descent (150 to 500 m) and 30 km past the crest. The cloud gap opens where the
 // moist foehn dries the air.
+// One row of the foehn's upwind march: from each cell's centre along the wind's source to the highest terrain within
+// reach (the crest), its distance and the lowest ground on the way after it (the windward foot).
+struct FoehnCrestJob {
+	const float *h = nullptr;
+	float *out = nullptr;
+	int n = 0;
+	int steps = 0;
+	float cs = 0.0f;
+	Vector2 up;
+
+	void row(uint32_t p_z, void *) {
+		const int z = int(p_z);
+		for (int x = 0; x < n; x++) {
+			const int i = z * n + x;
+			const float g = h[i];
+			float crest = g, crest_d = 0.0f, foot = g;
+			if (Math::is_finite(g)) {
+				for (int s = 1; s <= steps; s++) {
+					const Vector2 p_cell = Vector2(x + 0.5f, z + 0.5f) + up * float(s);
+					const int cx = int(Math::floor(p_cell.x)), cz = int(Math::floor(p_cell.y));
+					if (cx < 0 || cz < 0 || cx >= n || cz >= n) {
+						break;
+					}
+					const float v = h[cz * n + cx];
+					if (!Math::is_finite(v)) {
+						break;
+					}
+					if (v > crest) {
+						crest = v;
+						crest_d = s * cs;
+						foot = v;
+					}
+					foot = MIN(foot, v);
+				}
+			}
+			out[i * 3 + 0] = crest;
+			out[i * 3 + 1] = crest_d;
+			out[i * 3 + 2] = foot;
+		}
+	}
+};
+
 void WeatherMap3D::_update_foehn(float p_dt_h) {
 	const int n = resolution;
 	if (!foehn_winds || cell_height.size() != n * n) {
@@ -2977,32 +3019,30 @@ void WeatherMap3D::_update_foehn(float p_dt_h) {
 	float *f = cell_foehn.ptrw();
 	const Vector2 up = -cur_wind_direction.normalized();
 	const int steps = MAX(1, MIN(int(20000.0f / cs), 2 * n));
-	auto height_at = [&](const Vector2 &p_cell) -> float {
-		const int x = int(Math::floor(p_cell.x)), z = int(Math::floor(p_cell.y));
-		if (x < 0 || z < 0 || x >= n || z >= n) {
-			return NAN;
+	// The march upwind to the crest reads only the terrain and the wind's direction: kept while neither changes (the
+	// same arithmetic, so the same values), in parallel rows when either does.
+	if (wind_w > 0.0f) {
+		const Vector3 march(up.x, up.y, float(steps));
+		const bool same = foehn_crest.size() == uint32_t(3 * n * n) && foehn_crest_heights.size() == n * n && march == foehn_crest_march && cs == foehn_crest_cell &&
+				memcmp(foehn_crest_heights.ptr(), h, sizeof(float) * n * n) == 0;
+		if (!same) {
+			foehn_crest.resize(3 * n * n);
+			FoehnCrestJob job{ h, foehn_crest.ptr(), n, steps, cs, up };
+			const WorkerThreadPool::GroupID task = WorkerThreadPool::get_singleton()->add_template_group_task(&job, &FoehnCrestJob::row, (void *)nullptr, n, -1, true, String("WeatherMap3D foehn crests"));
+			WorkerThreadPool::get_singleton()->wait_for_group_task_completion(task);
+			foehn_crest_heights = cell_height;
+			foehn_crest_march = march;
+			foehn_crest_cell = cs;
 		}
-		return h[z * n + x];
-	};
+	}
+	const float *fc = foehn_crest.ptr();
 	for (int z = 0; z < n; z++) {
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
 			float dT = 0.0f, dTd = 0.0f, gap = 0.0f;
 			const float g = h[i];
 			if (wind_w > 0.0f && Math::is_finite(g)) {
-				float crest = g, crest_d = 0.0f, foot = g;
-				for (int s = 1; s <= steps; s++) {
-					const float v = height_at(Vector2(x + 0.5f, z + 0.5f) + up * float(s));
-					if (!Math::is_finite(v)) {
-						break;
-					}
-					if (v > crest) {
-						crest = v;
-						crest_d = s * cs;
-						foot = v;
-					}
-					foot = MIN(foot, v);
-				}
+				const float crest = fc[i * 3 + 0], crest_d = fc[i * 3 + 1], foot = fc[i * 3 + 2];
 				const float descent = crest - g;
 				const float w = wind_w * Math::smoothstep(150.0f, 500.0f, descent) * Math::exp(-crest_d / 30000.0f);
 				if (w > 0.0f) {
