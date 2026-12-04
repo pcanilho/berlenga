@@ -1382,6 +1382,18 @@ Sky bench, 35 degree sun, cumulus out past the box: far bases within 4/255 of be
 with a high sun); path traced frame matches. The fade is checked in code; the loop's re-render on the PC is the
 moving check.
 
+## Even bright rings round every deck patch (4 Dec 2026; the bamboo shot, both modes)
+
+Backlit (sun 12 degrees up behind the deck), every patch of the stratocumulus deck had an even bright rim of one
+width with a sharp inner edge and a flat tone inside, on every side. Cause: the deck's cells were made dense through
+their middles by min(3 d, 1) on the remapped density, so a cell's density rose over the outer third of its remap and
+then stood flat: a flat-toned disc inside a rim of constant width (only the thin rim lets the sun through, so it
+glowed), with a crease where the clamp began. A real cell's optical depth keeps growing toward its thick middle
+(tau ~ H^(5/3) for an adiabatic cloud; Brenguier et al. 2000, JAS 57, 803), so the clamp is now a smooth
+saturation 3 d / (1 + 2 d): as steep at the rim, full at the middle, no crease. Sky bench, bamboo deck at cover
+0.65, sun 12 degrees, looking 35 degrees up: the rims now grade into the cells and the flat inner discs are gone;
+raster and path traced agree.
+
 ## Fibrous low decks, the clip's look (3 Dec 2026; research only, waits on Paulo's card)
 
 The bamboo clip's sky against ours (frame 330, sky patch): fine detail energy at 1 to 2 px is 0.0096 in the clip
