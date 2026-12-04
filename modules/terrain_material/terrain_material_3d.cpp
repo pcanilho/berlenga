@@ -2340,10 +2340,12 @@ void fragment() {
 	// beach sand: no topsoil holds where the swash and tide reach. The generator's beach can stop short of it on a
 	// near-flat foreshore (its beach field ends along a contour a little over the 0.3 m above), which left a thin strip
 	// of soil and alluvium meandering along the beach, drawn as a dark olive line. Soil and alluvium there are sand,
-	// soaked with the band; rock and stones keep their own.
+	// soaked with the band; rock and stones keep their own. Taken from the higher of the mean sea and the tide now: the
+	// foreshore a falling tide lays bare is the intertidal zone, wave-worked sand all the same (with the live tide
+	// alone, at low water the band dropped below the 0 m contour and the olive line came back along it).
 	if (beach_sand >= 0.0) {
 		float reach = mix(0.4, 0.9, tm_vn(vec3(wp.x / 23.0, 0.0, wp.z / 23.0)));
-		sand = max(sand, (w[2] + w[3]) * (1.0 - smoothstep(reach, reach + 0.4, wp.y - tm_sea_level - sea_tide)));
+		sand = max(sand, (w[2] + w[3]) * (1.0 - smoothstep(reach, reach + 0.4, wp.y - tm_sea_level - max(sea_tide, 0.0))));
 	}
 	// Sand before steep faces shed it: no scree stones stand in the parallax on beaches, seabed or dunes, even where
 	// a talus apron reaches under them (the stones would take the sand's colour and read as cracked sand plates).
