@@ -38,6 +38,8 @@
 #include "core/config/project_settings.h"
 #include "core/object/class_db.h"
 
+#include "modules/world/world_contracts.h"
+
 void initialize_vegetation_module(ModuleInitializationLevel p_level) {
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
 		return;
@@ -56,6 +58,7 @@ void initialize_vegetation_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(SodLipFall3D);
 	GDREGISTER_CLASS(GrassField3D);
 	GDREGISTER_CLASS(TreeGenerator);
+	WorldContracts::add_fire_shading_listener(&TreeGenerator::fire_shading_published);
 	GDREGISTER_CLASS(BarkDetail3D);
 	GDREGISTER_CLASS(TreeWind3D);
 	GDREGISTER_CLASS(PlantGenerator);

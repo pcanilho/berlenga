@@ -1270,6 +1270,13 @@ public:
 	static void register_fire(WorldFireProvider *p_provider);
 	static void unregister_fire(WorldFireProvider *p_provider);
 	static void fire_burn_changed(const Rect2 &p_area); // WorldFire.burn_changed() on the contract in use
+	// Fire shading: materials whose fire code does nothing until a fire publishes its maps (the fire_* global shader
+	// parameters) leave that code out until then, since a shader that can discard is alpha-tested (no early depth in
+	// raster, any-hit on every hit in the path tracer). A fire calls publish_fire_shading() with its maps, each time;
+	// listeners hear the first only (they may be called from a physics step).
+	static bool fire_shading_live();
+	static void publish_fire_shading();
+	static void add_fire_shading_listener(void (*p_listener)());
 	static void register_caves(WorldCavesProvider *p_provider); // any number: all their sinks and springs count
 	static void unregister_caves(WorldCavesProvider *p_provider);
 	static void karst_changed(const Rect2 &p_rect); // WorldCaves.notify_karst_changed() on the built-in contract and any stub

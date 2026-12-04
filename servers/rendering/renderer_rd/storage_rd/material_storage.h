@@ -626,11 +626,33 @@ public:
 		int discards = 0;
 		const char32_t *c = p_code.get_data();
 		const int len = p_code.length();
-		for (int i = p_code.find("discard"); i >= 0; i = p_code.find("discard", i + 7)) {
-			const bool word_start = i == 0 || !is_ascii_identifier_char(c[i - 1]);
-			const bool word_end = i + 7 >= len || !is_ascii_identifier_char(c[i + 7]);
-			if (word_start && word_end) {
-				discards++;
+		// Statements only: the word in a comment (BaseMaterial3D's own cut-out code explains its discard in one) is not
+		// one, and counting it made every shader built from a BaseMaterial3D's code alpha-tested in the path tracer.
+		int comment = 0; // 1: to the line's end, 2: to */.
+		for (int i = 0; i < len; i++) {
+			if (comment == 1) {
+				comment = c[i] == '\n' ? 0 : 1;
+				continue;
+			}
+			if (comment == 2) {
+				if (c[i] == '*' && i + 1 < len && c[i + 1] == '/') {
+					comment = 0;
+					i++;
+				}
+				continue;
+			}
+			if (c[i] == '/' && i + 1 < len && (c[i + 1] == '/' || c[i + 1] == '*')) {
+				comment = c[i + 1] == '/' ? 1 : 2;
+				i++;
+				continue;
+			}
+			if (c[i] == 'd' && i + 7 <= len && p_code.substr(i, 7) == "discard") {
+				const bool word_start = i == 0 || !is_ascii_identifier_char(c[i - 1]);
+				const bool word_end = i + 7 >= len || !is_ascii_identifier_char(c[i + 7]);
+				if (word_start && word_end) {
+					discards++;
+				}
+				i += 6;
 			}
 		}
 		return discards <= calls;
