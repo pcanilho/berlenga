@@ -1016,6 +1016,8 @@ void PhysXRiver3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_outlet_head"), &PhysXRiver3D::get_outlet_head);
 	ClassDB::bind_method(D_METHOD("set_mouth_target", "path"), &PhysXRiver3D::set_mouth_target);
 	ClassDB::bind_method(D_METHOD("get_mouth_target"), &PhysXRiver3D::get_mouth_target);
+	ClassDB::bind_method(D_METHOD("set_bed_conductivity", "metres_per_second"), &PhysXRiver3D::set_bed_conductivity);
+	ClassDB::bind_method(D_METHOD("get_bed_conductivity"), &PhysXRiver3D::get_bed_conductivity);
 	ClassDB::bind_method(D_METHOD("set_fall_min_height", "height"), &PhysXRiver3D::set_fall_min_height);
 	ClassDB::bind_method(D_METHOD("get_fall_min_height"), &PhysXRiver3D::get_fall_min_height);
 	ClassDB::bind_method(D_METHOD("set_fall_exclusions", "points"), &PhysXRiver3D::set_fall_exclusions);
@@ -1123,6 +1125,7 @@ void PhysXRiver3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "mouth_target", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterSurface3D,PhysXRiver3D"), "set_mouth_target", "get_mouth_target");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mouth_blend", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"), "set_mouth_blend", "get_mouth_blend");
 	ADD_GROUP("Waterfalls", "fall_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bed_conductivity", PROPERTY_HINT_RANGE, "0,1,0.0001,or_greater,suffix:m/s"), "set_bed_conductivity", "get_bed_conductivity");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fall_min_height", PROPERTY_HINT_RANGE, "0,20,0.1,or_greater,suffix:m"), "set_fall_min_height", "get_fall_min_height");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_VECTOR3_ARRAY, "fall_exclusions"), "set_fall_exclusions", "get_fall_exclusions");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "fall_spray"), "set_fall_spray", "get_fall_spray");
@@ -3249,6 +3252,78 @@ void PhysXRiver3D::_build() {
 					sections[i].centre.y = sections[i].surface;
 				}
 			}
+			// Ponds behind sills. A closed hollow in the bed fills only until the water seeping through its sill
+			// carries the inflow: Dupuit's discharge through an earth bank on an impervious base (Dupuit 1863;
+			// Harr 1962), Q = k T (h1^2 - h2^2) / (2 L), with h1 the pond's depth over its floor, h2 about 0 where
+			// the ground below the sill comes back down to that floor, L the sill's length and T the pond's top
+			// width at the sill. A trickle in a coarse bed (gravel and talus pass 1e-3 to 1 m/s; Freeze and
+			// Cherry 1979, table 2.2) runs down into the hollow and out under the sill instead of standing metres
+			// deep over the cascade that feeds it (the river went underground there), while a real river fills
+			// its pools to the brim.
+			if (bed_conductivity > 0.0f) {
+				int a = 0;
+				while (a < count) {
+					if (!owned[a] || sections[a].surface - low[a] < 0.5f) {
+						a++;
+						continue;
+					}
+					int b = a;
+					while (b + 1 < count && owned[b + 1] && sections[b + 1].surface - low[b + 1] >= 0.5f) {
+						b++;
+					}
+					float floor_y = low[a];
+					for (int i = a; i <= b; i++) {
+						floor_y = MIN(floor_y, low[i]);
+					}
+					const float level = sections[b].surface;
+					// Where the ground below the sill comes back down to the pond's floor (h2 = 0), or the river's
+					// end, with the ground there standing h2 over the floor.
+					int e = b + 1;
+					while (e < count - 1 && low[e] > floor_y) {
+						e++;
+					}
+					// Only a pond held up by its sill (the bed below it reaching the pond's level): backwater from
+					// the water the river ends in stands at that water's level.
+					float crest = -Math::INF;
+					for (int i = b + 1; i <= e && i < count; i++) {
+						crest = MAX(crest, low[i]);
+					}
+					if (b + 1 < count && crest >= level - 0.05f && sections[b].froude < 0.05f) {
+						const float sill = MAX(sections[e].s - sections[b].s, ds);
+						const float h2 = MAX(low[e] - floor_y, 0.0f);
+						float area, top, kk, pp;
+						props(b, level, area, top, kk, pp);
+						const float h1 = Math::sqrt(h2 * h2 + 2.0f * sill * sections[b].discharge / (bed_conductivity * MAX(top, 0.1f)));
+						if (floor_y + h1 < level - 0.01f) {
+							const float lowered = floor_y + h1;
+							for (int i = a; i <= b; i++) {
+								sections[i].surface = MAX(MIN(sections[i].surface, lowered), low[i] + 0.002f);
+								sections[i].centre.y = sections[i].surface;
+							}
+							// Upstream, the reach coming down into the pond keeps its own surface above the
+							// lowered level; over the sill the water is underground.
+							for (int i = b + 1; i < e; i++) {
+								if (sections[i].surface > low[i] - 0.01f) {
+									sections[i].surface = low[i] - 0.01f;
+									sections[i].centre.y = sections[i].surface;
+									sections[i].froude = 0.0f;
+								}
+							}
+						}
+					}
+					a = b + 1;
+				}
+			}
+			// A pond that does fill stands level back up over the reach feeding it: still water can't step down
+			// upstream (the cascade above it is drowned).
+			for (int i = count - 2; i >= 0; i--) {
+				const Section &dn = sections[i + 1];
+				if (sections[i].surface < dn.surface - 0.25f && dn.surface - low[i + 1] > 0.002f && dn.froude < 0.05f && low[i] < dn.surface) {
+					sections[i].surface = dn.surface;
+					sections[i].centre.y = dn.surface;
+					sections[i].cascade = false;
+				}
+			}
 			// Cascades from the profile (as above, but a jump steps the surface up, not down).
 			for (int i = 1; i < count; i++) {
 				if (owned[i]) {
@@ -4575,6 +4650,11 @@ void PhysXRiver3D::_build_fall_effects() {
 		}
 	}
 	(void)c;
+}
+
+void PhysXRiver3D::set_bed_conductivity(float p_k) {
+	bed_conductivity = MAX(p_k, 0.0f);
+	_queue_build();
 }
 
 void PhysXRiver3D::set_fall_min_height(float p_height) {
