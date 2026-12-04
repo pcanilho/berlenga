@@ -1629,6 +1629,35 @@ class RenderRaytracing {
 		Vector3 camera;
 		float distance = 0.0f; // rendering/pathtracing/vertex_capture_rest_distance; 0 never rests.
 	} rest_view;
+	// Tetrahedral cages (render_raytracing_tet_cage.h, docs/ideas/tetrahedral-cages.md): per mesh surface, its pieces
+	// as one internal mesh, tet by tet, and one BLAS per tet over that tet's triangles, shared by every instance traced
+	// through the cage. Each tet is one TLAS instance.
+	struct RTCageSurface {
+		RID mesh; // Internal mesh of the pieces; each tet's range holds an even number of triangles.
+		RTSurfaceData surface; // The whole piece mesh's geometry.
+		LocalVector<RID> tet_blas;
+		LocalVector<RT_GeometryData> tet_geometry; // surface.geometry narrowed to each tet's triangles.
+		LocalVector<Vector3> tet_center; // Rest centroid of each tet, in mesh space.
+		uint32_t rid_version = 0;
+		uint32_t surface_counter = 0;
+		uint32_t last_used_frame = 0;
+		uint64_t piece_triangles = 0;
+		bool tried = false; // Its build ran (false while queued).
+		bool built = false; // Its build ran and gave a cage; else the plain mesh is traced.
+	};
+	struct CageRequest {
+		uint32_t cache_key = 0;
+		RID mesh;
+		uint32_t surface_index = 0;
+	};
+	HashMap<uint32_t, RTCageSurface *> cage_surfaces; // By surface cache key.
+	LocalVector<CageRequest> cage_requests;
+	bool tet_cages = false; // rendering/pathtracing/tet_cages.
+	uint64_t cage_version = 0; // Changes whenever a cage lands or goes, or cages are switched: instances trace anew.
+	void _build_cage_surface(const CageRequest &p_request, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list);
+	void _build_requested_cages(LocalVector<RID> &r_dirty_blas_list);
+	void _free_cage_surface(RTCageSurface &r_cage);
+	void _evict_cage_surfaces(uint32_t p_frame);
 	void _clear_capture_bindings();
 	void _bind_capture(const void *p_surf, const CaptureBinding &p_binding);
 	CaptureBinding *_capture_binding(const void *p_surf);
@@ -2067,6 +2096,10 @@ public:
 	bool is_rest_surface(const void *p_surf, bool p_off_view) const;
 	// The view is_rest_surface() measures against: the camera of p_render_data.
 	void set_rest_view(const RenderDataRD *p_render_data);
+	// The cage p_surf (a static surface whose shader has rt_vertex_far_rest) is traced through while
+	// rendering/pathtracing/tet_cages is on, or null: not caged, or its cage is queued (r_pending) and the plain mesh
+	// stands in meanwhile.
+	RTCageSurface *get_cage_surface(const void *p_surf, uint32_t p_surface_counter, bool &r_pending);
 	// Changes whenever the vertex capture mode does; surfaces eligible for capture change with it.
 	uint32_t get_capture_mode_version() const { return capture_mode_version; }
 
