@@ -1595,7 +1595,7 @@ func _build_clouds() -> void:
 		# by the air. The hand-set white light lit the near haze (the aerosol froxels, drawn over the sky) at full
 		# strength, a grey veil over every sunset sky.
 		var sc: Node = await _clock_sun(sun, 45.0, 0.0, 0.0, 6, 15, sun_up, sun_yaw)
-		print("shafts: sun from SkyClock %.2f h, altitude %.1f, light %s x %.2f" % [sc.time_of_day, sc.get_sun_altitude(), sun.light_color, sun.light_energy])
+		print("shafts: sun from SkyClock %.2f h, altitude %.1f, light %s x %.2f, exposure x %.3f" % [sc.time_of_day, sc.get_sun_altitude(), sun.light_color, sun.light_energy, sc.get_exposure_multiplier()])
 	if view == "haboob":
 		# A dry storm's outflow over loose ground (WeatherMap3D's dust layer, sand's bench docs/bench/haboob): a ring of
 		# dust walls round it, its head raised; seen from 9 km out on the flat, the wall coming toward the camera.
@@ -2155,6 +2155,14 @@ func _clock_sun(p_sun: DirectionalLight3D, p_lat: float, p_lon: float, p_utc: fl
 	clock.time_scale = 0.0
 	clock.sun_light = clock.get_path_to(p_sun)
 	weather.sky_clock = weather.get_path_to(clock)
+	# The froxels blend each frame into their history (temporal reprojection, 0.9 a frame): the frames of the search
+	# below light them with a sun at other heights and, before the clock's exposure, other strengths, and eight
+	# frames after it still held over half that light (the near haze some twice as bright as the sky's own). No
+	# history while the sun moves.
+	var reproject: float = 0.0
+	if env:
+		reproject = env.volumetric_fog_temporal_reprojection_amount
+		env.volumetric_fog_temporal_reprojection_amount = 0.0
 	var lo := 12.5
 	var hi := 21.5
 	for i in 14:
@@ -2167,4 +2175,6 @@ func _clock_sun(p_sun: DirectionalLight3D, p_lat: float, p_lon: float, p_utc: fl
 	clock.north_offset = wrapf(p_yaw - clock.get_sun_azimuth(), -180.0, 180.0)
 	for i in 4:
 		await get_tree().physics_frame
+	if env:
+		env.volumetric_fog_temporal_reprojection_amount = reproject
 	return clock
