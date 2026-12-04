@@ -1989,3 +1989,9 @@ and the hummocks are 20 to 40 m across, so their tops sampled 0.4 to 0.6 sand fr
 sand share now also goes to the materials on the dune grid's own spacing (`terrain_dune_cover_map`, 2 m by default,
 every few nodes past 8192 a side), and `terrain_geology()` takes the larger sand share of the two; the CPU mirror
 (`get_material_geology_at`) samples the dune grid the same way.
+
+The steep faces then still drew turf: the dune model holds sand to 45 degrees under marram (`repose_tan_plants`,
+terrain_dunes.h), and on its 2 m grid a fifth of the dune surface stood at 42 to 54 degrees, past the material's
+sand gate (44 to 47 degrees, set for beach sand at cliff feet). Where the dunes' own sand lies full
+(`terrain_dune_cover()` 0.9 to 1), the gate now follows the marram repose with the grid's overshoot: full to 50
+degrees, none past 55. The shader and the CPU mirror match.

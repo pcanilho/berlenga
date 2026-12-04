@@ -7363,7 +7363,7 @@ Color TerrainGenerator3D::get_material_geology_at(const Vector3 &p_global_positi
 		return Math::is_nan(v) ? 0.0f : v;
 	};
 	// As get_geology_image(), sampled at the point.
-	const float sand = MAX(MAX(MAX(opt(beach), opt(dune_cover)), opt(sea_cover)), _dune_cover_fine(x, z));
+	const float sand = MAX(MAX(MAX(opt(beach), opt(dune_cover)), opt(sea_cover)), get_dune_cover_at(x, z));
 	const float till = CLAMP(opt(till_cover) / 2.0f, 0.0f, 1.0f);
 	const float t = opt(talus);
 	// The soil depth is never negative: the cubic sample overshoots below 0 beside a deep fill, which read as sand.
@@ -7525,7 +7525,7 @@ void TerrainGenerator3D::_bake_tile_flow_texture() {
 
 // The dunes' loose sand share at a point, at the dune grid's own spacing: full where it lies 20 cm or more (as
 // dune_cover); 0 off the dune grid.
-float TerrainGenerator3D::_dune_cover_fine(real_t p_x, real_t p_z) const {
+float TerrainGenerator3D::get_dune_cover_at(real_t p_x, real_t p_z) const {
 	if (dune_sand.is_empty()) {
 		return 0.0f;
 	}
@@ -9097,21 +9097,27 @@ String TerrainGenerator3D::get_geology_shader_code() {
 	c += "global uniform vec4 terrain_geology_rect;\n";
 	c += "global uniform sampler2D terrain_dune_cover_map;\n";
 	c += "global uniform vec4 terrain_dune_cover_rect; // zero: no dunes\n\n";
+	c += "// The dunes' loose sand share 0..1 on their own grid (full at 20 cm); 0 off the dunes.\n";
+	c += "float terrain_dune_cover(vec3 world_pos) {\n";
+	c += "	if (terrain_dune_cover_rect.z <= 0.0) {\n";
+	c += "		return 0.0;\n";
+	c += "	}\n";
+	c += "	vec2 dg = (world_pos.xz - terrain_dune_cover_rect.xy) / terrain_dune_cover_rect.zw;\n";
+	c += "	if (any(lessThan(dg, vec2(0.0))) || any(greaterThan(dg, vec2(1.0)))) {\n";
+	c += "		return 0.0;\n";
+	c += "	}\n";
+	c += "	vec2 ds = vec2(textureSize(terrain_dune_cover_map, 0));\n";
+	c += "	return textureLod(terrain_dune_cover_map, (dg * (ds - 1.0) + 0.5) / ds, 0.0).r;\n";
+	c += "}\n\n";
 	c += "vec4 terrain_geology(vec3 world_pos) {\n";
 	c += "	// Texel centres are the grid nodes at the rectangle's corners.\n";
 	c += "	vec2 size = vec2(textureSize(terrain_geology_map, 0));\n";
 	c += "	vec2 g = clamp((world_pos.xz - terrain_geology_rect.xy) / terrain_geology_rect.zw, 0.0, 1.0);\n";
 	c += "	vec4 r = textureLod(terrain_geology_map, (g * (size - 1.0) + 0.5) / size, 0.0);\n";
 	c += "	// The dunes' sand on their own finer grid, so a hummock's top is sand and not the soil round it.\n";
-	c += "	if (terrain_dune_cover_rect.z > 0.0) {\n";
-	c += "		vec2 dg = (world_pos.xz - terrain_dune_cover_rect.xy) / terrain_dune_cover_rect.zw;\n";
-	c += "		if (all(greaterThanEqual(dg, vec2(0.0))) && all(lessThanEqual(dg, vec2(1.0)))) {\n";
-	c += "			vec2 ds = vec2(textureSize(terrain_dune_cover_map, 0));\n";
-	c += "			float d = textureLod(terrain_dune_cover_map, (dg * (ds - 1.0) + 0.5) / ds, 0.0).r;\n";
-	c += "			if (d > 0.0) {\n";
-	c += "				r.x = -max(max(-r.x, 0.0), d);\n";
-	c += "			}\n";
-	c += "		}\n";
+	c += "	float d = terrain_dune_cover(world_pos);\n";
+	c += "	if (d > 0.0) {\n";
+	c += "		r.x = -max(max(-r.x, 0.0), d);\n";
 	c += "	}\n";
 	c += "	return r;\n";
 	c += "}\n";
