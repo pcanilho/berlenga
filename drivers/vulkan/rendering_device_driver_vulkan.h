@@ -251,6 +251,11 @@ private:
 	// that have no breadcrumb of their own (compute and ray tracing lists) are then named by their labels.
 	LocalVector<CharString> breadcrumb_labels;
 	void _insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data, const char *p_label);
+	// Pipelines named for the breadcrumbs (by their shaders, with --gpu-markers): a bind writes one with the name.
+	Mutex breadcrumb_pipeline_names_mutex;
+	HashMap<uint64_t, CharString> breadcrumb_pipeline_names;
+	void _breadcrumb_name_pipeline(uint64_t p_pipeline, const String &p_name);
+	void _breadcrumb_pipeline_bind(CommandBufferID p_cmd_buffer, uint64_t p_pipeline);
 #endif
 
 public:
