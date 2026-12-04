@@ -1623,6 +1623,108 @@ float VegetationField3D::_context_weight(const PlantSpecies *p_sp, const Vector2
 	return w;
 }
 
+// Flowing water (PlantSpecies.RULE_WATER_FLOW, docs/ideas/vegetation.md): rooted water plants thin as the current
+// rises and are rare above 1 m/s (Chambers et al. 1991), so a river's reeds keep to its slow margins. The current is
+// WorldWater.flow_at, read here on the main thread (a river's live flow belongs to the physics thread): first once per
+// map cell that holds water or borders it, then on FLOW_CELL cells only round the map cells where the water moves, so
+// still lakes and ponds cost one read a map cell. Elsewhere it reads 0.
+void VegetationField3D::_read_water_flow(PlaceSetup &r_setup) const {
+	r_setup.flow.clear();
+	bool wanted = false;
+	if (biome.is_valid()) {
+		const TypedArray<PlantSpecies> list = biome->get_species();
+		for (int i = 0; i < list.size() && !wanted; i++) {
+			const Ref<PlantSpecies> sp = list[i];
+			wanted = sp.is_valid() && sp->uses_water_flow();
+		}
+	}
+	const WorldWater *water = WorldContracts::water();
+	const TerrainDataMap3D *map = r_setup.map;
+	if (!wanted || !water || !water->has_provider() || !map || !r_setup.rect.has_area()) {
+		return;
+	}
+	const Rect2 mr = map->get_map_rect();
+	const int res = MAX(map->get_resolution(), 2);
+	const float texel = MAX(mr.size.x / res, FLOW_CELL);
+	const Rect2 area = mr.intersection(r_setup.rect);
+	const int nx = MAX(int(Math::ceil(area.size.x / texel)), 1);
+	const int nz = MAX(int(Math::ceil(area.size.y / texel)), 1);
+	auto speed_at = [&](const Vector2 &p_xz) {
+		const Vector3 ground(p_xz.x, map->get_height_at(Vector3(p_xz.x, 0.0f, p_xz.y)), p_xz.y);
+		const Vector3 v = water->flow_at(ground);
+		return Vector2(v.x, v.z).length();
+	};
+	// Coarse: the current at each wet or shore map cell's centre (-1 dry).
+	LocalVector<float> coarse;
+	coarse.resize(nx * nz);
+	bool any = false;
+	for (int z = 0; z < nz; z++) {
+		for (int x = 0; x < nx; x++) {
+			const Vector2 c = area.position + Vector2((x + 0.5f) * texel, (z + 0.5f) * texel);
+			const Vector3 c3(c.x, 0.0f, c.y);
+			const bool wet = map->get_water_depth_at(c3) > 0.0f || map->get_water_distance_at(c3) < texel * 1.5f;
+			const float sp = wet ? speed_at(c) : -1.0f;
+			coarse[z * nx + x] = sp;
+			any = any || sp > 0.0f;
+		}
+	}
+	if (!any) {
+		return;
+	}
+	const uint64_t t0 = OS::get_singleton()->get_ticks_msec();
+	// Fine: FLOW_CELL cells over every map cell next to moving water (its margins and banks included).
+	const int sub = MAX(int(Math::ceil(texel / FLOW_CELL)), 1);
+	for (int z = 0; z < nz; z++) {
+		for (int x = 0; x < nx; x++) {
+			if (coarse[z * nx + x] < 0.0f) {
+				continue;
+			}
+			float near = 0.0f;
+			for (int dz = -1; dz <= 1; dz++) {
+				for (int dx = -1; dx <= 1; dx++) {
+					const int xx = x + dx, zz = z + dz;
+					if (xx >= 0 && zz >= 0 && xx < nx && zz < nz) {
+						near = MAX(near, coarse[zz * nx + xx]);
+					}
+				}
+			}
+			if (near <= 0.0f) {
+				continue;
+			}
+			const Vector2 o = area.position + Vector2(x, z) * texel;
+			for (int j = 0; j < sub; j++) {
+				for (int i = 0; i < sub; i++) {
+					const Vector2 q = o + Vector2((i + 0.5f) * texel / sub, (j + 0.5f) * texel / sub);
+					const Vector2i key(int(Math::floor(q.x / FLOW_CELL)), int(Math::floor(q.y / FLOW_CELL)));
+					if (r_setup.flow.has(key)) {
+						continue;
+					}
+					const float sp = speed_at(Vector2((key.x + 0.5f) * FLOW_CELL, (key.y + 0.5f) * FLOW_CELL));
+					if (sp > 0.0f) {
+						r_setup.flow.insert(key, sp);
+					}
+				}
+			}
+		}
+	}
+	print_verbose(vformat("VegetationField3D %s: the current on %d cells of %.0f m, read in %d ms.", get_name(), r_setup.flow.size(), FLOW_CELL, OS::get_singleton()->get_ticks_msec() - t0));
+}
+
+float VegetationField3D::PlaceSetup::flow_at(const Vector2 &p_xz) const {
+	if (flow.is_empty()) {
+		return 0.0f;
+	}
+	// Bilinear between the cell centres; a cell with no current (dry, still) reads 0.
+	const Vector2 g = p_xz / FLOW_CELL - Vector2(0.5f, 0.5f);
+	const Vector2i c(int(Math::floor(g.x)), int(Math::floor(g.y)));
+	const Vector2 f = g - Vector2(c);
+	auto at = [&](int p_dx, int p_dz) {
+		const float *v = flow.getptr(Vector2i(c.x + p_dx, c.y + p_dz));
+		return v ? *v : 0.0f;
+	};
+	return Math::lerp(Math::lerp(at(0, 0), at(1, 0), float(f.x)), Math::lerp(at(0, 1), at(1, 1), float(f.x)), float(f.y));
+}
+
 float VegetationField3D::PlaceSetup::burn_at(const Vector2 &p_xz) const {
 	if (burn.is_empty()) {
 		return -1.0f;
@@ -2047,6 +2149,7 @@ bool VegetationField3D::_make_setup(PlaceSetup &r_setup) {
 		}
 	}
 	_read_burn_age(r_setup);
+	_read_water_flow(r_setup);
 	_read_stand(r_setup);
 	_realize_variants(r_setup, true);
 	r_setup.stone_tops = stone_top_grid;
@@ -2608,6 +2711,7 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 		const bool spring_rule = sp->uses_spring();
 		const bool pool_rule = sp->uses_pool();
 		const bool water_table_rule = sp->uses_water_table();
+		const bool flow_rule = sp->uses_water_flow();
 		// Nebkha shrubs grow on the sand they gathered; a pool's reeds on its wet sand; slack plants on the damp sand
 		// over a dune slack's water table.
 		const bool sand_plant = sp->uses_dune() || coast_rule || mobility_rule || spring_rule || pool_rule || water_table_rule || ps.nebkha_slot >= 0;
@@ -2813,6 +2917,10 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 						// Dune slacks: the summer water table's depth under the ground (TerrainGenerator3D), 1000 off
 						// the dune belt or without dunes.
 						suit *= sp->rule_weight(PlantSpecies::RULE_WATER_TABLE, _water_table_at(p_setup.dunes, xz));
+					}
+					if (flow_rule && suit > 0.0f) {
+						// Flowing water: rooted water plants keep to the slow margins (WorldWater.flow_at, read at setup).
+						suit *= sp->rule_weight(PlantSpecies::RULE_WATER_FLOW, p_setup.flow_at(xz));
 					}
 					if (mobility_rule && suit > 0.0f) {
 						// Desert sand seas: slip faces past 20 to 30 degrees avalanche and stay bare.
@@ -5392,6 +5500,9 @@ void VegetationField3D::_cover_row(void *p_job, uint32_t p_row) {
 				}
 				if (suit > 0.0f && p_ps.sp->uses_water_table()) {
 					suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_WATER_TABLE, _water_table_at(setup.dunes, Vector2(q.x, q.z)));
+				}
+				if (suit > 0.0f && p_ps.sp->uses_water_flow()) {
+					suit *= p_ps.sp->rule_weight(PlantSpecies::RULE_WATER_FLOW, setup.flow_at(Vector2(q.x, q.z)));
 				}
 				if (suit > 0.0f && !setup.sand.is_empty() && !p_ps.sp->uses_dune() && !p_ps.sp->uses_coast() && !p_ps.sp->uses_sand_mobility() && !p_ps.sp->uses_water_table()) {
 					suit *= 1.0f - CLAMP((setup.sand_at(Vector2(q.x, q.z)) - 0.05f) / 0.25f, 0.0f, 1.0f);

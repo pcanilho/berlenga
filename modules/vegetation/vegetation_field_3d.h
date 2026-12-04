@@ -363,6 +363,10 @@ private:
 		int burn_ny = 0;
 		Rect2 burn_rect;
 		float burn_at(const Vector2 &p_xz) const;
+		// The current's speed (WorldWater.flow_at, m/s) on FLOW_CELL cells where the map holds water or borders it,
+		// read when a species uses the flow rule; 0 off those cells.
+		HashMap<Vector2i, float> flow;
+		float flow_at(const Vector2 &p_xz) const;
 		// Stand age and disturbance (WorldStand), read when a species uses the stand rules: years (-1 old growth) and
 		// kind on the same kind of grid, nearest cell, and the distinct stand rules of the species (age range, age
 		// fade, kind range, kind fade) to tell which changes move a species across its range.
@@ -441,6 +445,8 @@ private:
 	static void _read_sand(const TerrainGenerator3D *p_gen, PlaceSetup &r_setup);
 	static void _read_sand_mobility(const TerrainGenerator3D *p_gen, PlaceSetup &r_setup);
 	void _read_burn_age(PlaceSetup &r_setup) const;
+	void _read_water_flow(PlaceSetup &r_setup) const;
+	static constexpr float FLOW_CELL = 1.0f;
 	void _read_stand(PlaceSetup &r_setup) const;
 	void _read_strikes(PlaceSetup &r_setup) const;
 	void _read_forest_edge(PlaceSetup &r_setup) const;
