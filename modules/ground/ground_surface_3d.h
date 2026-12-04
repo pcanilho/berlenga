@@ -938,6 +938,8 @@ private:
 	const TerrainGenerator3D *_hole_generator() const;
 	bool mesh_dirty = true;
 	bool globals_published = false;
+	bool patch_far = false; // too far from the camera for anything it draws to show: hidden, nothing lowered
+	void _update_far();
 	// The patch's deformation was rewritten (a GPU blit or a CPU upload) since the patch material's
 	// ground_deform_serial was last bumped: the path tracer recaptures vertex() output when a material parameter
 	// changes, not when a texture it samples is rewritten in place (as SnowSurface3D's snow_serial).
