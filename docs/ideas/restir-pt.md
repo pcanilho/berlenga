@@ -1,0 +1,93 @@
+# Real-time path tracing with ReSTIR PT Enhanced (plan, 4 Dec 2026)
+
+Goal: path traced frames at 60 fps on an RTX 4090 with no loss of detail, at 1 sample per pixel at the DLSS internal
+resolution, fed to DLSS Ray Reconstruction. This note owns the reuse (ReSTIR) half. The cost of each sample (opacity
+micromaps, SER, Mega Geometry, the drop to 1 spp, DLSS scaling and frame generation) is the optimisation note's
+(docs/ideas/optimisation.md).
+
+Supersedes the verdict in restir-enhanced.md (2 Dec), which weighed a full ReSTIR PT against a 16 spp path tracer.
+At 1 spp the question changes: reuse is what makes one sample look like many.
+
+## The budget
+
+Measured (grass bench, bamboo shot, 4090, 1080 x 1920): about 39 ms per sample at full resolution. At DLSS Performance
+(a quarter of the pixels) about 10 ms a sample if the trace scales with pixels. ReSTIR PT Enhanced measures 13 to 15
+ms for its whole frame at 1920 x 1080 on an RTX 5880 Ada (Table 1: initial sampling 6.5 ms, temporal 3 ms, spatial
+3.6 ms); its reuse passes, at a quarter of the pixels, should cost 2 to 3 ms here. RR then runs at output resolution.
+So 60 fps (16.7 ms) is reachable only together with the per-sample cuts.
+
+## What the papers and engines do now
+
+- **ReSTIR DI** (Bitterli et al., SIGGRAPH 2020), **ReSTIR GI** (Ouyang et al., HPG 2021), **GRIS / ReSTIR PT**
+  (Lin et al., SIGGRAPH 2022): reservoirs of paths, temporal and spatial reuse through shift mappings (reconnection,
+  random replay, hybrid).
+- **ReSTIR PT Enhanced** (Lin, Kettunen and Wyman, I3D 2026, PACMCGIT 9(1) 13): 2 to 3x faster than ReSTIR PT and
+  more robust. Reciprocal (paired) spatial reuse halves the shift cost (section 3); dual ray footprint reconnection
+  test with c = 0.02 replaces tuned thresholds (section 4, eq. 5); duplication maps lower the temporal confidence cap
+  where samples are copied, c_cap = lerp(20, 1, D^0.1) over a 17 x 17 window (section 5); direct and indirect light in
+  one reservoir (6.1); branchless reservoir code, 64-byte reservoirs, compaction of replay pairs, forced reconnection
+  at NEE light vertices, Russian roulette at initial sampling only (6.2); vector-valued resampling weights for colour
+  noise (6.3); dual motion vectors at disocclusions (Zeng et al. 2021) (6.4).
+- **NVIDIA RTXDI 3.0 / 3.1** (github.com/NVIDIA-RTX/RTXDI, ChangeLog): ships ReSTIR PT; 3.1 adds stagnancy-driven
+  decorrelation at final shading and firefly handling so the signal suits DLSS-RR (which prefers temporally
+  independent samples), and compatibility-guided neighbour selection (CGNS) for foliage. 1.2 added permutation
+  sampling in temporal reuse.
+- **ReSTIR PG** (Zeng, Kettunen, Wyman, Wu, Ramamoorthi, Yan and Lin, 2025): path guiding distributions fitted from
+  the resampled paths themselves, used for the next frame's initial candidates; lower error and fewer correlation
+  artifacts at 1 spp.
+- **ReSTIR BDPT** (Hedstrom, Kettunen, Lin, Wyman and Li, 2025): bidirectional paths for caustics and hard-to-reach
+  lights; about 50 ms a frame. Later, if caustics need it; our photon caustics cover water.
+- Engines: Cyberpunk 2077 RT Overdrive and Alan Wake 2 use RTXDI ReSTIR DI with ReSTIR GI or SHaRC and DLSS-RR;
+  Unreal MegaLights avoids reservoirs for direct light (docs/ideas/other-engines.md); RTX Remix uses ReSTIR GI.
+
+## Build order
+
+Each step lands behind a project setting, on by default only after a PC comparison at 100% crop shows no detail lost.
+
+1. **The sky as a sampled light** (rendering/pathtracing/sky_light_sampling). Today the sky reaches a point only
+   through bounce rays that escape, the main noise outdoors at 1 spp (under canopy, streets, windows). Environment
+   next event estimation with MIS (power heuristic) against the bounce ray, from an equal-area octahedral importance
+   map with hierarchical warping (Falcor EnvMapSampler; Clarberg 2008; Clarberg et al. 2005), rebuilt each frame from
+   the radiance map. The visibility ray stops where a bounce ray would (glass, water, back-lit leaves block it), so
+   the two strategies weigh the same light and the expectation is unchanged. A ReSTIR reservoir can then hold sky
+   samples too.
+2. **ReSTIR PT core** in separate passes after the main trace, replacing the in-trace light_reuse and indirect_reuse:
+   the main trace writes each pixel's initial reservoir (one path from the unified direct + indirect path tree, its
+   random seed, reconnection vertex and radiance there) and a compact primary surface record; a temporal pass, a
+   paired spatial pass (3 neighbours, sigma 16 px) and final shading with vector weights. Reconnection shift first
+   (covers rough first and second vertices: foliage, ground, walls), footprint test, duplication map cap, dual motion
+   vectors.
+3. **Hybrid shift with random replay** for glossy and wet first vertices, water and glass: per-bounce seeded random
+   numbers and a replay mode in the hit shaders; replay pairs compacted.
+4. **RR fit**: RTXDI 3.1's decorrelation and firefly handling, CGNS for foliage neighbours.
+5. **ReSTIR PG**: guiding the initial candidates from the reused paths.
+
+## Acceptance
+
+PSNR and FLIP against 1024 spp references at 1 spp after 16 frames (lavapipe for correctness, the PC for time),
+mean brightness unchanged at high spp (no bias), and 100% crops of foliage, soft shadow edges and thin geometry,
+raster against path traced, before anything turns on by default.
+
+## Step 1 results
+
+Pending (lavapipe canopy shot, `docs/media/showcase --shot=canopy`).
+
+## Sources
+
+- Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
+  Tracing", Proc. ACM Comput. Graph. Interact. Tech. 9(1), 13, I3D 2026.
+  research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced
+- Lin, Kettunen, Bitterli, Pantaleoni, Yuksel and Wyman, "Generalized Resampled Importance Sampling: Foundations of
+  ReSTIR", ACM TOG 41(4), SIGGRAPH 2022.
+- Bitterli, Wyman, Pharr, Shirley, Lefohn and Jarosz, "Spatiotemporal reservoir resampling for real-time ray tracing
+  with dynamic direct lighting", ACM TOG 39(4), SIGGRAPH 2020.
+- Ouyang, Liu, Kettunen, Pharr and Pantaleoni, "ReSTIR GI: Path Resampling for Real-Time Path Tracing", HPG 2021.
+- Wyman and Panteleev, "Rearchitecting Spatiotemporal Resampling for Production", HPG 2021.
+- Zeng et al., "ReSTIR PG: Path Guiding with Spatiotemporally Resampled Paths", NVIDIA Research, 2025.
+- Hedstrom, Kettunen, Lin, Wyman and Li, "ReSTIR BDPT: Bidirectional ReSTIR Path Tracing with Caustics", 2025.
+- NVIDIA RTXDI SDK ChangeLog 3.0.0 and 3.1.0 (github.com/NVIDIA-RTX/RTXDI).
+- Clarberg, "Fast Equal-Area Mapping of the (Hemi)Sphere using SIMD", Journal of Graphics Tools 13(3), 2008.
+- Clarberg, Jarosz, Akenine-Moller and Jensen, "Wavelet Importance Sampling", ACM TOG 24(3), SIGGRAPH 2005.
+- NVIDIA Falcor, Rendering/Lights/EnvMapSampler (hierarchical importance map), Utils/Math/MathHelpers.slang.
+- Pharr, Jakob and Humphreys, "Physically Based Rendering", 4th ed., 2023, 12.6 (infinite area lights) and 13.4.
+- Veach, "Robust Monte Carlo Methods for Light Transport Simulation", PhD thesis, Stanford, 1997 (power heuristic).

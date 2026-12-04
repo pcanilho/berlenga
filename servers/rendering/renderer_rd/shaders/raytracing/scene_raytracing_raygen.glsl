@@ -1423,6 +1423,7 @@ void main() {
 					vec3 albedo = rt_volume.smoke_color.rgb * rt_volume.medium.y;
 					ps.radiance = radiance_pre + throughput_entry * vol_emitted;
 					ps.throughput = throughput_entry * albedo;
+					ps.bsdf_pdf = 0.0; // the phase function's direction: no light sample weighs it
 					ps.radiance += ps.throughput * rt_volume_direct(x, ray_dir, rt_volume.medium.z, false, false, ps.rng_state);
 					// Free of the surface budget while within the volume's own: the total only leaves 0 (no longer the
 					// primary ray), so the surfaces the path meets later still get their max_bounces.
@@ -1932,20 +1933,6 @@ layout(set = 0, binding = 33) uniform texture2D sky_screen_texture;
 
 layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 
-// The share of the clear sky's diffuse light reaching p (relative to rt_origin) through the clouds, from WeatherMap3D's
-// cloud sky map (a cloud ambient occlusion map: red its hemisphere visibility, blue the clouds' height), eased to 1
-// from p_ground (the height it is for: the camera's, which the map follows) up to the clouds' (raster's
-// cloud_sky_visibility()).
-float rt_cloud_sky_visibility(uint p_map, vec3 p, float p_ground) {
-	vec3 w = p + rt_origin.xyz;
-	vec2 uv = (w.xz - vec2(get_rt_param(RT_PARAM_CLOUD_SKY_X), get_rt_param(RT_PARAM_CLOUD_SKY_Z))) / RT_CLOUD_SKY_EXTENT;
-	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-		return 1.0;
-	}
-	vec4 m = textureLod(sampler2D(bindless_textures[p_map], SAMPLER_LINEAR_CLAMP), uv, 0.0);
-	return mix(1.0, m.r, clamp((m.b - w.y) / max(m.b - p_ground, 1.0), 0.0, 1.0));
-}
-
 #ifdef USE_RADIANCE_OCTMAP_ARRAY
 
 layout(set = 0, binding = 7) uniform texture2DArray radiance_octmap;
@@ -1974,6 +1961,8 @@ vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
 }
 
 #endif // USE_RADIANCE_OCTMAP_ARRAY
+
+#include "raytracing_sky_nee_inc.glsl"
 
 void main() {
 	if ((payload.packed_bounces_flags & SSS_PROBE_FLAG) != 0u) {
@@ -2051,41 +2040,42 @@ void main() {
 	} else {
 		vec2 sky_uv = rt_sky_oct_uv(gl_WorldRayDirectionEXT);
 
-		if (get_rt_param(RT_PARAM_BG_COLOR_ENABLED) > 0.5 && get_total_bounces(ps.packed_bounces_flags) == 0u) {
-			// A color background, as the raster clear; bounces keep the radiance map.
-			sky_color = vec3(get_rt_param(RT_PARAM_BG_COLOR_R), get_rt_param(RT_PARAM_BG_COLOR_G), get_rt_param(RT_PARAM_BG_COLOR_B));
+		if (get_total_bounces(ps.packed_bounces_flags) > 0u) {
+			// A bounce: the same sky the sky's light sample reads (rt_sky_bounce_radiance()).
+			sky_color = rt_sky_bounce_radiance(gl_WorldRayOriginEXT, gl_WorldRayDirectionEXT);
+			// Found by the bounce ray at a point that also drew a direction from the sky: weighed against that draw
+			// (power heuristic). bsdf_pdf is the bounce's density there (sample_surface_continuation()); 0, or a
+			// medium or walk code under their flags, where the ray left a lobe no light sample draws.
+			if (ps.bsdf_pdf > 0.0 && (ps.packed_bounces_flags & (MEDIUM_CHANGE_FLAG | SSS_ENTER_FLAG)) == 0u && rt_sky_nee_active()) {
+				float a = ps.bsdf_pdf * ps.bsdf_pdf;
+				float pl = rt_sky_pdf(gl_WorldRayDirectionEXT);
+				sky_color *= a / (a + pl * pl);
+			}
 		} else {
-			sky_color = radiance_octmap_sample(sky_uv, 0.0);
-			sky_color *= scene_data_block.data.IBL_exposure_normalization;
-		}
-
-		if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
-			vec3 fog_color = scene_data_block.data.fog_light_color;
-
-			if (scene_data_block.data.fog_aerial_perspective > 0.0) {
-				vec3 sky_fog = radiance_octmap_sample(sky_uv, 1.0 / MAX_ROUGHNESS_LOD);
-				sky_fog *= scene_data_block.data.IBL_exposure_normalization;
-				fog_color = mix(fog_color, sky_fog, scene_data_block.data.fog_aerial_perspective);
+			if (get_rt_param(RT_PARAM_BG_COLOR_ENABLED) > 0.5) {
+				// A color background, as the raster clear; bounces keep the radiance map.
+				sky_color = vec3(get_rt_param(RT_PARAM_BG_COLOR_R), get_rt_param(RT_PARAM_BG_COLOR_G), get_rt_param(RT_PARAM_BG_COLOR_B));
+			} else {
+				sky_color = radiance_octmap_sample(sky_uv, 0.0);
+				sky_color *= scene_data_block.data.IBL_exposure_normalization;
 			}
 
-			sky_color = mix(sky_color, fog_color, scene_data_block.data.fog_sky_affect);
-		}
+			if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
+				vec3 fog_color = scene_data_block.data.fog_light_color;
 
-		if (get_total_bounces(ps.packed_bounces_flags) == 0u && rt_volumetric_fog_enabled()) {
-			vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * 10000.0;
-			sky_color = rt_volumetric_fog_apply_sky(sky_color, project_uv(far_world, curr_vp_unjittered));
-		}
+				if (scene_data_block.data.fog_aerial_perspective > 0.0) {
+					vec3 sky_fog = radiance_octmap_sample(sky_uv, 1.0 / MAX_ROUGHNESS_LOD);
+					sky_fog *= scene_data_block.data.IBL_exposure_normalization;
+					fog_color = mix(fog_color, sky_fog, scene_data_block.data.fog_aerial_perspective);
+				}
 
-		// A bounce's sky through the clouds over its start: the radiance map is the sky the camera sees, clouds and
-		// all, so the ray takes its start's visibility against the camera's (at most 1: a clear spot seen from under a
-		// cloud keeps the map's light), as raster's cloud_sky_light(). Per direction (the cloud along the ray against
-		// the camera's) the capped ratio biased the mean dark, and uncapped it lit single rays by the map's bright
-		// cloud fifty times over.
-		uint cloud_sky_map = uint(get_rt_param(RT_PARAM_CLOUD_SKY_MAP));
-		if (get_total_bounces(ps.packed_bounces_flags) > 0u && cloud_sky_map != 0u) {
-			vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w, scene_data_block.data.inv_view_matrix[2].w);
-			float ground = cam.y + rt_origin.y;
-			sky_color *= min(rt_cloud_sky_visibility(cloud_sky_map, gl_WorldRayOriginEXT, ground) / max(rt_cloud_sky_visibility(cloud_sky_map, cam, ground), 0.02), 1.0);
+				sky_color = mix(sky_color, fog_color, scene_data_block.data.fog_sky_affect);
+			}
+
+			if (rt_volumetric_fog_enabled()) {
+				vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * 10000.0;
+				sky_color = rt_volumetric_fog_apply_sky(sky_color, project_uv(far_world, curr_vp_unjittered));
+			}
 		}
 
 		// The environment's ambient light switched off (ambient_light_source DISABLED): raster's ambient term is
@@ -2241,6 +2231,8 @@ layout(set = 0, binding = 39) uniform texture2D rt_dfg;
 vec2 rt_prefiltered_dfg(float p_roughness, float p_NdotV) {
 	return textureLod(sampler2D(rt_dfg, SAMPLER_LINEAR_CLAMP), vec2(p_NdotV, 1.0 - p_roughness), 0.0).xy;
 }
+
+#include "raytracing_sky_nee_inc.glsl"
 
 // clang-format off
 #include "raytracing_material_eval_inc.glsl"
@@ -5208,7 +5200,10 @@ void main() {
 	// Thin glass lets shadow rays through; other rays hit it as an opaque surface.
 	bool shadow_transmission = rt_material_feature(RT_MATERIAL_FEATURE_TRANSMISSION);
 	bool shadow_back_lighting = rt_material_feature(RT_MATERIAL_FEATURE_BACK_LIGHTING);
-	bool transmissive_shadow = !transparent && !alpha_scissor && is_shadow_ray(payload.packed_bounces_flags) &&
+	// The sky's visibility ray (SKY_SHADOW_FLAG) passes nothing a bounce ray would stop at: no light through glass,
+	// back-lit leaves or blended surfaces, which the bounce finds the sky past as vertices of their own.
+	bool light_shadow = is_shadow_ray(payload.packed_bounces_flags) && (payload.packed_bounces_flags & SKY_SHADOW_FLAG) == 0u;
+	bool transmissive_shadow = !transparent && !alpha_scissor && light_shadow &&
 			(((entry_flags & RT_MAT_FLAG_TRANSMISSIVE) != 0u && shadow_transmission) || ((entry_flags & RT_MAT_FLAG_BACKLIT) != 0u && shadow_back_lighting) ||
 					((entry_flags & RT_MAT_FLAG_CUSTOM_TRANSMITTANCE) != 0u && (shadow_transmission || shadow_back_lighting)));
 	if (!transparent && !alpha_scissor && !transmissive_shadow) {
@@ -5220,7 +5215,7 @@ void main() {
 	// shoreline): decided once its fragment has run (below), where it passes the light through its medium as an
 	// unscissored one does. Taken as an opaque scissored caster, the sun reached a bed under water only past the
 	// water's own TLAS mask (water casts no raster shadows), with none of the water's absorption on the way down.
-	bool scissored_medium_candidate = alpha_scissor && !transparent && is_shadow_ray(payload.packed_bounces_flags) &&
+	bool scissored_medium_candidate = alpha_scissor && !transparent && light_shadow &&
 			(mat.flags & RT_MAT_FLAG_CUSTOM_TRANSMITTANCE) != 0u && shadow_transmission;
 
 	uint i0, i1, i2;
@@ -5351,7 +5346,7 @@ void main() {
 	// (1 - alpha) of it, tinted, in the throughput payload, the expected value of a
 	// coverage coin flip without its noise. Clear glass casts an even, light shadow.
 	// Geometries are built without duplicate any-hit calls, so each surface counts once.
-	if (transparent && is_shadow_ray(payload.packed_bounces_flags)) {
+	if (transparent && light_shadow) {
 		float shadow_alpha = clamp(hit_alpha, 0.0, 1.0);
 		if (shadow_alpha < 0.999) {
 			PathState shadow_ps = path_unpack(payload);

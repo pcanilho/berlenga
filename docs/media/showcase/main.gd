@@ -1,6 +1,6 @@
 extends Node3D
 # Neutral showcase scenes for the README. Args after --:
-# --shot=city|lights|plaza|room|textures|glass|far|night|physx|fluid|tearing|campfire|smokewall|smokelamp --spp=N --rr --out=path.png --frames=N --far=N --raster
+# --shot=city|lights|plaza|room|canopy|textures|glass|far|night|physx|fluid|tearing|campfire|smokewall|smokelamp --spp=N --rr --out=path.png --frames=N --far=N --raster
 # --set=setting:value (project setting, e.g. --set=rendering/camera/auto_exposure/metering:1)
 # --bounces=N (path tracing bounces after the shot sets its own; 0: direct light only)
 # --flow=property:value (a PhysXFlow3D property in the physx shot, or a PhysXParticleFluid3D one in the fluid shot)
@@ -207,6 +207,44 @@ func shot_plaza() -> void:
 		l.shadow_enabled = true
 		add_child(l)
 	camera(Vector3(0, 1.8, 26), Vector3(0, 1.5, 0), 60)
+
+# Daylight under a leafy pergola: a procedural sky as the ambient light, the sun through gaps in a canopy of leaf
+# tiles (some back-lit, as leaves are), a glass pane and posts. Most of the ground under it sees the sky only through
+# the gaps, the case where the sky's light is noisiest at low samples per pixel (rendering/pathtracing/sky_light_sampling).
+func shot_canopy() -> void:
+	env.tonemap_exposure = 1.0
+	var s := Sky.new()
+	s.sky_material = ProceduralSkyMaterial.new()
+	env.sky = s
+	env.background_mode = Environment.BG_SKY
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-55, 140, 0)
+	sun.light_energy = 1.0
+	sun.shadow_enabled = true
+	add_child(sun)
+	plane(Vector2(80, 80), mat(Color(0.42, 0.4, 0.33), 0.85))
+	var wood := mat(Color(0.45, 0.33, 0.22), 0.7)
+	var leaf := mat(Color(0.18, 0.32, 0.1), 0.6)
+	var leaf_lit := mat(Color(0.2, 0.36, 0.1), 0.55)
+	leaf_lit.backlight_enabled = true
+	leaf_lit.backlight = Color(0.25, 0.4, 0.08)
+	for i in 4:
+		for j in 3:
+			box(Vector3(0.18, 3.0, 0.18), Vector3((i - 1.5) * 3.0, 1.5, (j - 1.0) * 3.0), wood)
+	for i in 12:
+		box(Vector3(10.0, 0.12, 0.1), Vector3(0, 3.05, (i - 5.5) * 0.6), wood)
+	for i in 30:
+		for j in 24:
+			if randf() < 0.62:
+				var t := box(Vector3(0.32, 0.02, 0.3), Vector3((i - 14.5) * 0.33 + randf_range(-0.08, 0.08), 3.2 + randf() * 0.25, (j - 11.5) * 0.3), leaf_lit if randf() < 0.5 else leaf)
+				t.rotation = Vector3(randf_range(-0.5, 0.5), randf() * TAU, randf_range(-0.5, 0.5))
+	var glass := mat(Color(0.9, 0.95, 1.0), 0.05)
+	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass.albedo_color.a = 0.25
+	box(Vector3(2.0, 1.6, 0.04), Vector3(1.5, 0.8, -1.2), glass)
+	box(Vector3(1.0, 0.8, 1.0), Vector3(-1.8, 0.4, 0.6), mat(Color(0.7, 0.7, 0.68), 0.5))
+	camera(Vector3(-4.2, 1.4, 5.5), Vector3(0.5, 1.2, -0.5), 65)
 
 # Blocks of a city at night: 1024 street lamps on a 32 x 32 grid, 14 m apart, seen from above.
 func shot_city() -> void:

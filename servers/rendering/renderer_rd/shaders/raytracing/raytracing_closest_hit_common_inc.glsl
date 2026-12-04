@@ -1111,6 +1111,68 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	return f * Le * vis * (w / pdf_l);
 }
 
+// Whether a bounce ray from p_origin along p_dir would leave the scene (raytracing_sky_nee_inc.glsl): the bounce rays'
+// own mask and back-face culling, stopped by everything they would hit (SKY_SHADOW_FLAG), through cut-out holes,
+// and through the simulated gas by its transmittance (ratio tracking), whose scattering the bounce ray would draw.
+vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
+	PathPayload saved_payload = payload;
+	PathState shadow_ps;
+	shadow_ps.bsdf_pdf = 0.0;
+	shadow_ps.radiance = vec3(0.0);
+	shadow_ps.throughput = vec3(1.0);
+	shadow_ps.packed_bounces_flags = set_shadow_ray(0u) | SKY_SHADOW_FLAG;
+	shadow_ps.rng_state = rng_state;
+	shadow_ps.hit_t = 0.0;
+	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
+	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
+	path_pack(payload, shadow_ps);
+	const uint flags = RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
+#ifdef USE_SER
+	hitObjectEXT hitObject;
+	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_BOUNCE_MASK, 0, 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	bool blocked = hitObjectIsHitEXT(hitObject);
+	payload = saved_payload;
+#else
+	traceRayEXT(tlas, flags, RT_BOUNCE_MASK, 0, 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	// The miss shader copies the shadow ray's throughput (1) to its radiance; a hit leaves it 0.
+	bool blocked = path_unpack(payload).radiance.r <= 0.0;
+	payload = saved_payload;
+#endif
+	if (blocked) {
+		return vec3(0.0);
+	}
+	return vec3(rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state));
+}
+
+// One next event estimation sample of the sky at a shaded point (raytracing_sky_nee_inc.glsl): a direction drawn
+// by the sky's brightness, the surface's whole response to it (as the lights: back light, coat, hair included),
+// one visibility ray, weighed against the bounce ray by the power heuristic over the same density the miss shader
+// weighs that ray with (surface_continuation_pdf()).
+vec3 rt_sky_light_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties material, inout uint rng_state) {
+	float pdf_l;
+	vec3 L = rt_sky_sample(rand2(rng_state), pdf_l);
+	if (!(pdf_l > 0.0)) {
+		return vec3(0.0);
+	}
+	if (dot(N, L) <= 0.0 && !godotShadesBackfacingLight(material)) {
+		return vec3(0.0);
+	}
+	vec3 brdf_diffuse, brdf_specular;
+	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
+	vec3 f = brdf_diffuse + brdf_specular; // NdotL included
+	if (all(lessThanEqual(f, vec3(0.0)))) {
+		return vec3(0.0);
+	}
+	vec3 origin = rt_shadow_origin(p_origin, L);
+	vec3 Le = rt_sky_bounce_radiance(origin, L);
+	if (all(lessThanEqual(Le, vec3(0.0)))) {
+		return vec3(0.0);
+	}
+	float w = rt_mis_power(pdf_l, surface_continuation_pdf(N, V, L, material));
+	vec3 vis = rt_sky_visibility(origin, L, rng_state);
+	return f * Le * vis * (w / pdf_l);
+}
+
 // The multiple importance sampling weight of emission a bounce ray found on p_geometry_idx at
 // p_hit, drawn from p_from with density p_bsdf_pdf (0: no light sample was taken, weight 1).
 float rt_emissive_hit_weight(uint p_geometry_idx, uint p_prim, vec3 p_from, vec3 p_hit, float p_bsdf_pdf) {
@@ -1217,6 +1279,10 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	}
 	if (rt_emissive_count() > 0u) {
 		lit += lights_emissive_sample(hit_pos_offset, N, V, material, shadow_mask, rng_state);
+	}
+	// Under bounces only: every vertex that bounces sampled the sky here, which the miss shader's weight relies on.
+	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active()) {
+		lit += rt_sky_light_sample(hit_pos_offset, N, V, material, rng_state);
 	}
 	return lit;
 }
@@ -1467,9 +1533,9 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	bool continuation_pdf;
 	bool continued = sample_surface_lobe(h, m, N, V, ps, material, continuation_pdf);
 	if (continued && continuation_pdf) {
-		// The density for weighing emission this ray finds against the emissive light sample
-		// shade_local_surface() took here (rt_emissive_hit_weight).
-		ps.bsdf_pdf = rt_emissive_count() > 0u ? surface_continuation_pdf(N, V, ps.next_ray_dir, material) : 0.0;
+		// The density for weighing emission or sky this ray finds against the emissive or sky light sample
+		// shade_local_surface() took here (rt_emissive_hit_weight(), the miss shader).
+		ps.bsdf_pdf = (rt_emissive_count() > 0u || rt_sky_nee_active()) ? surface_continuation_pdf(N, V, ps.next_ray_dir, material) : 0.0;
 	}
 	return continued;
 }

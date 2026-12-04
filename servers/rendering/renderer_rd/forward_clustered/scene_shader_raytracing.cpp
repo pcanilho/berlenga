@@ -897,6 +897,9 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_reuse")) {
 		flags |= RT_FLAG_LIGHT_REUSE_ENABLED;
 	}
+	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_light_sampling")) {
+		flags |= RT_FLAG_SKY_NEE_ENABLED;
+	}
 
 	// Only where the device has shader execution reordering: the SER pipeline does not build on one that
 	// lacks it (e.g. Mesa's CPU driver), and the frame then falls back to an untraced image.
@@ -2294,6 +2297,9 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			}
 			if (bool(GLOBAL_GET("rendering/pathtracing/light_reuse"))) {
 				predicted |= RT_FLAG_LIGHT_REUSE_ENABLED;
+			}
+			if (bool(GLOBAL_GET("rendering/pathtracing/sky_light_sampling"))) {
+				predicted |= RT_FLAG_SKY_NEE_ENABLED;
 			}
 			_start_variant_task(predicted, true);
 			_start_variant_task(predicted | RT_FLAG_DLSS_RR_ENABLED, true);

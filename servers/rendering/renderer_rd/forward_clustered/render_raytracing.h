@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -603,6 +604,11 @@ enum {
 	RT_INDIRECT_REUSE_HEADER = 4,
 	RT_INDIRECT_REUSE_STRIDE = 10,
 	RT_INDIRECT_REUSE_RECORD = 7,
+	// The sky's importance map (binding 55; raytracing_sky_nee_inc.glsl, sky_importance.glsl): a header of 4 floats,
+	// then the levels of an equal-area octahedral grid from RT_SKY_IMPORTANCE_SIZE square down to one texel.
+	RT_SKY_IMPORTANCE_SIZE = 128,
+	RT_SKY_IMPORTANCE_LEVELS = 8,
+	RT_SKY_IMPORTANCE_FLOATS = 4 + (RT_SKY_IMPORTANCE_SIZE * RT_SKY_IMPORTANCE_SIZE * 4) / 3,
 	// The light grid (binding 42): cells at most, and list entries at most (the cell
 	// size grows until the lists fit).
 	RT_LIGHT_GRID_MAX_CELLS = 32768,
@@ -1465,6 +1471,8 @@ struct RTViewportState {
 	uint32_t indirect_reuse_slot = 0; // written this frame
 	bool indirect_reuse_history = false; // last frame wrote a slot at this size and anchor
 	Vector3 indirect_reuse_origin;
+	// The sky's importance map (binding 55; rendering/pathtracing/sky_light_sampling), rebuilt each traced frame.
+	RID sky_importance_buffer;
 	uint32_t light_grid_buffer_capacity = 0; // uints.
 	RID volume_params_buffer; // RTVolumeParams (raytracing_volume_inc.glsl), binding 49.
 	RID params_buffer;
@@ -1702,6 +1710,14 @@ class RenderRaytracing {
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
 	void _write_cage_transforms();
+	// The sky's importance map for its light sample (sky_importance.glsl). Variant 1 reads an array radiance map.
+	struct SkyImportanceShader {
+		SkyImportanceShaderRD shader;
+		RID version;
+		RID version_shader[2];
+		RID pipeline[2];
+	} sky_importance_shader;
+	void _update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array);
 	void _free_cage_buffers();
 	uint64_t cage_version = 0; // Changes whenever a cage lands or goes, or cages are switched: instances trace anew.
 	void _build_cage_surface(const CageRequest &p_request, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list);
