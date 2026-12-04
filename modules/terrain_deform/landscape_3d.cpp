@@ -723,7 +723,9 @@ void Landscape3D::_build_tile_surface(MeshJob &r_job) const {
 		for (int i = 0; i <= nn; i++) {
 			const int x = gx + i * s;
 			const int z = gz + j * s;
-			vw_[j * row + i] = Vector3(i * s * spacing, _h(x, z), j * s * spacing);
+			// Past the source's last point (the grid is rounded up to whole chunks) the vertices fold onto the edge:
+			// drawn out at the edge's height they stood as a flat plain beyond the map (a dry sheet past a sea edge).
+			vw_[j * row + i] = Vector3((MIN(x, vw - 1) - gx) * spacing, _h(x, z), (MIN(z, vh - 1) - gz) * spacing);
 			nw[j * row + i] = _normal(x, z);
 		}
 	}
@@ -1410,7 +1412,7 @@ void Landscape3D::_build_cliff_surface(MeshJob &r_job) const {
 	for (int j = 0; j <= n; j++) {
 		for (int i = 0; i <= n; i++) {
 			const int x = cx * chunk_quads + i, z = cz * chunk_quads + j;
-			base[j * row + i] = Vector3(origin.x + x * spacing, _h(x, z), origin.y + z * spacing);
+			base[j * row + i] = Vector3(origin.x + MIN(x, vw - 1) * spacing, _h(x, z), origin.y + MIN(z, vh - 1) * spacing); // folded onto the edge past the source
 			keep[j * row + i] = 0.0; // set below from the position
 		}
 	}
@@ -1880,7 +1882,7 @@ void Landscape3D::_build_surface(MeshJob &r_job) const {
 		for (int i = 0; i <= n; i++) {
 			const int x = cx * chunk_quads + i * s;
 			const int z = cz * chunk_quads + j * s;
-			vw[j * (n + 1) + i] = Vector3(i * s * spacing, _h(x, z), j * s * spacing);
+			vw[j * (n + 1) + i] = Vector3((MIN(x, this->vw - 1) - cx * chunk_quads) * spacing, _h(x, z), (MIN(z, vh - 1) - cz * chunk_quads) * spacing); // folded onto the edge past the source
 			nw[j * (n + 1) + i] = _normal(x, z);
 		}
 	}
