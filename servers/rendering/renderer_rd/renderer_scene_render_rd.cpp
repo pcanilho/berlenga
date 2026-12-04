@@ -536,6 +536,24 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	bool using_scaling_pass = spatial_upscaler || ((use_fxaa || use_smaa) && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_NEAREST));
 
 	RID render_target = rb->get_render_target();
+
+	// A temporal upscaler that did not run this frame (DLSS in its start-up delay, or with no Super Resolution mode
+	// for this render size, which a driver override pinning its sizes causes) leaves the frame at the internal size,
+	// while the post effects' buffers are made at the output size under a temporal upscaler
+	// (RenderSceneBuffersRD::allocate_blur_textures). Depth of field then wrote an output-sized buffer from an
+	// internal-sized frame and read it back twice: far pixels (the sky, distant ground) black past
+	// (internal / output)^2 of the frame, 0.5625 of it at a 0.75 scale. The frame is stretched to the output
+	// (bilinear) instead, so the chain runs at one size, and is marked upscaled for the rest of this frame.
+	if (temporal_upscaler_active && !use_upscaled_texture && rb->get_view_count() == 1 && rb->has_internal_texture() &&
+			rb->has_texture(RB_SCOPE_BUFFERS, RB_TEX_COLOR_UPSCALED) && rb->get_internal_size() != target_size) {
+		RD::get_singleton()->draw_command_begin_label("Upscaler Fallback Stretch");
+		RID upscaled_fb = FramebufferCacheRD::get_singleton()->get_cache(rb->get_upscaled_texture());
+		copy_effects->copy_to_fb_rect(rb->get_internal_texture(), upscaled_fb, Rect2i(Point2i(), target_size), false, false, false, false, RID(), false, false, false, false, Rect2(), 1.0, true);
+		RD::get_singleton()->draw_command_end_label();
+		rb->set_upscaler_ready(true); // Set again by the upscaler itself next frame.
+		use_upscaled_texture = true;
+	}
+
 	RID color_texture = use_upscaled_texture ? rb->get_upscaled_texture() : rb->get_internal_texture();
 	Size2i color_size = use_upscaled_texture ? target_size : rb->get_internal_size();
 
