@@ -72,6 +72,7 @@ struct RTSchedulerStats {
 	uint32_t budget_limited = 0; // Subset of held.
 	uint32_t invisible = 0; // Subset of held.
 	uint32_t measured_rebuilds = 0; // Subset of builds: rebuilt as their measured bounds grew (their AABB didn't).
+	uint32_t every_frame = 0; // Updated outside the budgets (RTSchedulerItem::every_frame); not in builds or refits.
 
 	uint32_t get_updated() const { return builds + refits; }
 };
