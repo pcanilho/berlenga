@@ -602,6 +602,7 @@ private:
 	struct LibraryBuild;
 	HashMap<uint32_t, LibraryBuild *> library_builds; // started by streaming cells, keyed by every key they build
 	bool library_async = false; // while streaming: a missing library is started on workers, the cell waits
+	int stream_coarse_wanted = -1; // the coarse layers' wanted cells at the last streaming pass (-1: none yet)
 	bool library_pending = false; // the cell being placed asked for a library not built yet
 	LibraryBuild *_start_libraries(const LocalVector<uint32_t> &p_missing);
 	void _finish_libraries(LibraryBuild *p_build);
@@ -1134,7 +1135,10 @@ public:
 	void set_ground_detail_threads(bool p_enabled);
 	bool is_ground_detail_threads() const { return detail_threads; }
 	int get_ground_detail_pending() const { return int(detail_jobs.size()); }
-	int get_cells_pending() const { return int(coarse_jobs.size() + library_builds.size()); }
+	// Cells of the coarse layers still to come round the views: wanted and not down yet (those on workers among them),
+	// and the shape libraries they wait on. Before the first streaming pass (no terrain result yet, or not in the tree)
+	// it is 1 while streaming: a still waiting on it must not be taken before the cells are even asked for.
+	int get_cells_pending() const { return (streaming && stream_coarse_wanted < 0) ? 1 : int(MAX(int64_t(stream_coarse_wanted), int64_t(coarse_jobs.size())) + library_builds.size()); }
 	double get_last_detail_msec() const { return last_detail_msec; }
 	void set_close_up_enabled(bool p_enabled);
 	bool is_close_up_enabled() const { return close_up_enabled; }

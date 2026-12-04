@@ -1249,7 +1249,7 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 				// mean, and the drawn ground's hollows lie under it.
 				under = (1.0 - smoothstep(-0.8, -0.4, dy)) * step(100.0, c.a) * nw;
 				crown = smoothstep(1.5, 3.0, dy) * step(0.05, c.b) * nw;
-				crown_load = c.g;
+				crown_load = max(c.g, 0.0);
 			}
 		}
 	}
@@ -1315,6 +1315,22 @@ float snow_recess_at(vec3 p_world_pos) {
 	return c.a > 0.5 ? clamp(-c.b, 0.0, 1.0) : 0.0;
 }
 
+// How exposed to the wind the ground at a world position is, 0 to 1 (SnowCover3D's Winstral Sx below 0, ramped over
+// its 15 degrees): the catch map's green holds it negated where no canopy stands (the canopy's load elsewhere); 0
+// outside the near square, whose 16 m world tier has no Sx.
+float snow_exposure_at(vec3 p_world_pos) {
+	if (snow_map_rect.z <= 0.0) {
+		return 0.0;
+	}
+	vec2 nuv = (p_world_pos.xz - snow_map_rect.xy) / snow_map_rect.zw;
+	if (any(lessThan(nuv, vec2(0.0))) || any(greaterThan(nuv, vec2(1.0)))) {
+		return 0.0;
+	}
+	vec2 half_texel = 0.5 / vec2(textureSize(snow_map, 0));
+	vec4 c = textureLod(snow_catch_map, clamp(nuv, half_texel, 1.0 - half_texel), 0.0);
+	return c.a > 0.5 ? clamp(-c.g, 0.0, 1.0) : 0.0;
+}
+
 // Surface hoar on the pack's top at a world position (mm; SnowCover3D hoar_enabled): the catch map's alpha is
 // 1 + mm / 10 where the cover answers. None on what lies well under or above that top (a roof's underside, a
 // crown).
@@ -1341,6 +1357,7 @@ float snow_hoar_at(vec3 p_world_pos) {
 		code += "float snow_hoar_at(vec3 p_world_pos) {\n\treturn 0.0;\n}\n";
 		code += "float snow_map_cell_at(vec3 p_world_pos) {\n\treturn 1e6;\n}\n";
 		code += "float snow_recess_at(vec3 p_world_pos) {\n\treturn 0.0;\n}\n";
+		code += "float snow_exposure_at(vec3 p_world_pos) {\n\treturn 0.0;\n}\n";
 	}
 	code += R"(
 // Snow weight on a surface from the covered share. Snow slides off past p_max_slope (its angle of repose) and
@@ -1374,14 +1391,18 @@ float snow_patch_noise(vec3 p_p) {
 	return mix(mix(mix(r[0], r[1], f.x), mix(r[2], r[3], f.x), f.y), mix(mix(r[4], r[5], f.x), mix(r[6], r[7], f.x), f.y), f.z);
 }
 
-float snow_cover_weight(float p_cover, float p_max_slope, vec3 p_geo_normal, vec3 p_normal, vec3 p_pos, vec3 p_face_normal) {
+float snow_cover_weight(float p_cover, float p_max_slope, vec3 p_geo_normal, vec3 p_normal, vec3 p_pos, vec3 p_face_normal, float p_footprint) {
 	float w = snow_cover_weight(p_cover, p_max_slope, p_geo_normal, p_normal);
 	float steep = 1.0 - smoothstep(0.8, 0.92, p_face_normal.y);
 	if (steep <= 0.0 || w <= 0.0) {
 		return w;
 	}
 	float cover = clamp(p_cover, 0.0, 1.0);
-	float v = 0.65 * snow_patch_noise(vec3(p_pos.x / 6.0, p_pos.y / 2.5, p_pos.z / 6.0)) + 0.35 * snow_patch_noise(vec3(p_pos.x / 2.0, p_pos.y / 1.2, p_pos.z / 2.0) + 31.0);
+	// Each octave only where a pixel resolves it (two pixels to its lattice up the face, Nyquist): finer, it prints
+	// a white speckle over a distant face, and the patches give way to their mean, the share of the face that holds.
+	float fine = 1.0 - smoothstep(0.3, 0.6, p_footprint);
+	float coarse = 1.0 - smoothstep(0.6, 1.25, p_footprint);
+	float v = 0.65 * snow_patch_noise(vec3(p_pos.x / 6.0, p_pos.y / 2.5, p_pos.z / 6.0)) + 0.35 * mix(0.5, snow_patch_noise(vec3(p_pos.x / 2.0, p_pos.y / 1.2, p_pos.z / 2.0) + 31.0), fine);
 	// The noise stands in for scour and lee loading the map does not resolve. Where its cells are finer than the
 	// patches (a 1 m near square), the map's own drift, scour and slides already lay the snow along the face's
 	// ribs and hollows, and the noise would only print a fixed camouflage over them: each octave counts as in
@@ -1392,7 +1413,9 @@ float snow_cover_weight(float p_cover, float p_max_slope, vec3 p_geo_normal, vec
 	// length under a full cover (the snow that slides off a face is what loads its ledges, but the wind scours the
 	// lips of a face whatever the season: a bedded face under deep snow is lined, not ruled).
 	float bare = 1.05 - 0.6 * cover;
-	float patch = smoothstep(bare - 0.05, bare + 0.05, v);
+	// The share of the face over the threshold, sampled from the noise itself (1 - smoothstep(0.2, 0.8, bare) within
+	// 0.02 of it over 200000 points).
+	float patch = mix(1.0 - smoothstep(0.2, 0.8, bare), smoothstep(bare - 0.05, bare + 0.05, v), coarse);
 	return w * mix(1.0, patch, steep * gate);
 }
 

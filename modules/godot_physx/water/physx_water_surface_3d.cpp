@@ -5746,7 +5746,10 @@ void PhysXWaterSurface3D::_connect_terrain() {
 	if (terrain == nullptr || !terrain->has_signal(SNAME("holes_changed"))) {
 		return;
 	}
-	terrain->connect(SNAME("holes_changed"), callable_mp(this, &PhysXWaterSurface3D::_on_terrain_holes_changed));
+	const Callable cb = callable_mp(this, &PhysXWaterSurface3D::_on_terrain_holes_changed);
+	if (!terrain->is_connected(SNAME("holes_changed"), cb)) { // connected before terrain_connected was set (a rebuild's re-wiring)
+		terrain->connect(SNAME("holes_changed"), cb);
+	}
 	terrain_connected = terrain->get_instance_id();
 }
 

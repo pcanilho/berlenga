@@ -1484,3 +1484,21 @@ ours into lumpy, bright-rimmed bodies.
   life estimate is dropped: mixing ends a filament long before that, and the measured 2 to 3 is the bound.
 - Adopted (Paulo, 3 Dec, from a before/after on the sky bench): _cloud_stretch() ramps from 3 m/s to 2.5 times at
   10 m/s (was 5 to 15 m/s), times cloud_wind_stretch, held to 3. At the default, 7 m/s gives 1.9 (was 1.16).
+
+## Sky cost: two cheap exits in the cumulus density (4 Dec 2026; issue 435)
+
+A PC profile put the sky's half-resolution pass at about 110 ms a frame, and the PC fog comparison at 250 ms a frame
+on both lights. The sky bench on the CPU renderer (480x270, 14 frames, the shafts view, half-res pass timestamped)
+puts the cost in the per-sample density of the cumulus, read at every step of the march through clear air as well as
+through cloud. Two exits, each leaving the frame unchanged (largest pixel difference 1 in 255, rounding):
+
+- In clear air between single clouds (no cell's cloud, no storm, the cover under the deck's threshold for this type,
+  no fractus at this height) every term after the cells is zero, so the density returns before the shape noise is
+  read: Schneider 2015's cheap sample, one step earlier.
+- The single-cloud grid read the cover at each neighbouring cell's middle (two 4-octave noises) before testing
+  whether the sample lay inside that cell's cloud at all. The test against the cloud's widest outline now comes
+  first, so in a sparse sky the cover is read for the one cell a sample can fall in rather than up to nine.
+
+Half-res pass, the last three of 14 frames: cover 0.25, 506/565/534 ms before, 296/276/262 ms after (about -48%);
+cover 0.45 (the bench default, where the deck term keeps the gaps live), 448/442/503 before, 385/345/323 after
+(about -23%). The PC rerun of the S1/S2 profile lines waits for a build with these.

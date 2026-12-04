@@ -7249,6 +7249,7 @@ void RockField3D::_update_streaming(bool p_all) {
 			unbuilt.push_back(Rect2(w.key.y * cs, w.key.z * cs, cs, cs));
 		}
 	}
+	stream_coarse_wanted = int(unbuilt.size());
 	bool over_budget = false;
 	auto out_of_budget = [&]() {
 		over_budget = over_budget || (!p_all && double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0 > build_budget_msec);
@@ -12124,6 +12125,14 @@ void RockField3D::_on_kit_generator_changing() {
 	// tiles and cells they leave go missing and are placed again on the new ground as the field streams.
 	_detail_cancel();
 	_coarse_cancel();
+	// The far tier's placement jobs read the ground too (heights, rivers): waited for and dropped (their blocks were
+	// placed on the old ground), the blocks already down kept; the next look places the missing ones again.
+	for (KeyValue<Vector3i, FarJob *> &kv : far_jobs) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(kv.value->task);
+		memdelete(kv.value);
+	}
+	far_jobs.clear();
+	far_last_cells = -1;
 	_kit_base_stale();
 	_karst_reset(false); // the generator lays its rivers again and asks anew
 }

@@ -78,6 +78,7 @@ public:
 		float litter = 0.0f; // m of litter on top
 		float sand = 0.0f; // share of sand
 		float blown = 0.0f; // share the wind moves: dry, bare sand (damp grains hold, Belly 1964)
+		float dirt = 0.0f; // share a tyre grinds to dust as an unpaved dirt road: dry, bare soil (not sand)
 		// Soil strength (docs/ideas/sand.md, stage 1; Wong 2008, table 2.2).
 		float cohesion = 1.0f; // kPa
 		float tan_phi = 0.53f; // internal friction
@@ -719,6 +720,11 @@ private:
 	Vector2i ground_origin;
 	bool ground_valid = false;
 	LocalVector<float> ground;
+	// Lattice points the height source had no ground for (NaN: past the map, or before a generator has its result):
+	// they take the nearest point's height that has one, and are asked again each second, not kept as found.
+	LocalVector<uint8_t> ground_lack;
+	int ground_lacking = 0;
+	uint64_t ground_retry_usec = 0;
 	// Of each ground height, the drawn ground's relief (WorldGround.relief_at, in it since mud round 23): a terrain
 	// material's patch adds that relief in its own vertex(), so it gets the heights without it (_ground_changed()).
 	LocalVector<float> ground_relief;

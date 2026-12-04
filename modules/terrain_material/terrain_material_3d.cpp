@@ -3277,15 +3277,24 @@ void fragment() {
 			snow_hf = snow_pn.y < snow_hf.y ? snow_pn : snow_hf;
 		}
 		float snow_depth = snow_pack_at(wp).x;
-		vec3 snow_hold = normalize(mix(tm_pn, snow_hf, smoothstep(0.1, 1.0, snow_depth)));
+		// Past a pixel footprint of 0.3 to 0.6 m the face relief is LEADR-filtered and its mesh dropped (cl_eta,
+		// RELIEF_FADE_M): its facets, and the detail normal's, are sub-pixel there, and a pack held or shed by them
+		// sparkles as a white speckle along a distant crest. The pack follows the heightfield there too.
+		float snow_far = smoothstep(0.3, 0.6, tm_fp0);
+		vec3 snow_hold = normalize(mix(tm_pn, snow_hf, max(smoothstep(0.1, 1.0, snow_depth), snow_far)));
+		snow_n = normalize(mix(snow_n, snow_hf, snow_far));
 		// The pack's own map has already shed what its cells' slopes cannot hold (SnowSlide's holding depth,
 		// Bernhardt and Schulz 2010): where it still holds a pack, a second cut at the material's angle of repose
 		// stripped it again wherever the face's slope crossed that angle, so a wall at 40 to 55 degrees came out as
 		// the map of its slope's small variations, even blotches whatever the slope, curvature and wind. Measured
 		// on very steep rock faces, snow lies at every angle (Sommer, Lehning and Mott 2015) and up to 80 degrees
 		// (Wirz et al. 2011): where the map holds a pack, only faces past that shed it.
-		float snow_max = mix(tm_snow_max_slope, max(tm_snow_max_slope, 80.0), smoothstep(0.1, 0.5, snow_depth));
-		snow = snow_cover_weight(snow_s.x * tm_snow, snow_max, snow_hold, snow_n, wp, snow_face);
+		// Not on ground the wind reaches unsheltered (Winstral Sx below 0): the steep faces measured holding snow
+		// lie in the lee, where the wind deposits; an exposed convex rib is scoured to rock whatever the depth round
+		// it (Winstral, Elder and Davis 2002; Mott, Schirmer, Bavay et al. 2010), so there the material's angle of
+		// repose holds as for a thin pack.
+		float snow_max = mix(tm_snow_max_slope, max(tm_snow_max_slope, 80.0), smoothstep(0.1, 0.5, snow_depth) * (1.0 - snow_exposure_at(wp)));
+		snow = snow_cover_weight(snow_s.x * tm_snow, snow_max, snow_hold, snow_n, wp, snow_face, tm_fp0);
 		// The cliff kit's recess: the face behind its rock pillars, seen through their joints, is not where the
 		// pack lies (the pillars' tops carry it).
 		snow *= 1.0 - snow_recess_at(wp);
