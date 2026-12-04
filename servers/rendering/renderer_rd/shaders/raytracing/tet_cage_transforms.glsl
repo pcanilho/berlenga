@@ -6,10 +6,12 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-// The TLAS transform of every tet of an animated tetrahedral cage (render_raytracing.cpp, _write_cage_transforms;
-// docs/ideas/tetrahedral-cages.md): T = O * A * G * M^-1, with M^-1 the rest tet's inverse, A the captured tet
-// [c1 - c0, c2 - c0, c3 - c0 | c0], G the tet grown about its centre so rays can't slip between neighbours, and O
-// capture space to trace space. One workgroup per job: a cage of one drawn instance.
+// The TLAS records of the tets of animated tetrahedral cages (render_raytracing.cpp, _write_cage_transforms;
+// docs/ideas/tetrahedral-cages.md). Each tet's transform is T = O * A * G * M^-1, with M^-1 the rest tet's inverse, A
+// the captured tet [c1 - c0, c2 - c0, c3 - c0 | c0], G the tet grown about its centre so rays can't slip between
+// neighbours, and O capture space to trace space. Records are written in the layout Vulkan and D3D12 share: the 3x4
+// row-major transform, custom index (24 bits) and mask, hit group offset (24 bits) and flags, the BLAS address. One
+// workgroup per job: a cage of one drawn instance.
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Arena {
 	float v[]; // Captured corners, float3 per point, packed.
@@ -31,17 +33,31 @@ struct Job {
 	uint corner_word; // First float of the job's corners in the arena.
 	uint tet_first; // First tet of its cage in Tets.
 	uint tet_count;
-	uint patch_first; // First of its transforms in Patch.
+	uint record_first; // First of its records in Records.
+	uint entry_base; // Custom index of its first tet.
+	uint mask_word; // Mask in the top 8 bits.
+	uint sbt_flags_word;
+	uint mm_record;
 };
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer Jobs {
 	Job jobs[];
 };
 
-layout(set = 0, binding = 4, std430) restrict writeonly buffer Patch {
-	vec4 rows[]; // Per tet instance, three rows of T.
+layout(set = 0, binding = 4, std430) restrict writeonly buffer Records {
+	uint words[]; // 16 per record.
 }
-patch_out;
+records;
+
+layout(set = 0, binding = 5, std430) restrict readonly buffer BlasAddresses {
+	uvec2 addresses[]; // Per tet, its BLAS as a record holds it.
+}
+blas;
+
+layout(set = 0, binding = 6, std430) restrict writeonly buffer RecordTable {
+	uint mm_records[]; // Per record, its job's MultiMesh record.
+}
+record_table;
 
 layout(push_constant, std430) uniform Params {
 	uint job_count;
@@ -77,9 +93,19 @@ void main() {
 		mat4 a = mat4(vec4(corner(job.corner_word, c.y) - p0, 0.0), vec4(corner(job.corner_word, c.z) - p0, 0.0), vec4(corner(job.corner_word, c.w) - p0, 0.0), vec4(p0, 1.0));
 		mat4 m_inv = rows_to_mat4(rest.rows[tet * 3u], rest.rows[tet * 3u + 1u], rest.rows[tet * 3u + 2u]);
 		mat4 t_rows = transpose(o * a * g * m_inv);
-		uint out_row = (job.patch_first + t) * 3u;
-		patch_out.rows[out_row] = t_rows[0];
-		patch_out.rows[out_row + 1u] = t_rows[1];
-		patch_out.rows[out_row + 2u] = t_rows[2];
+		uint record = job.record_first + t;
+		uint w = record * 16u;
+		for (uint r = 0u; r < 3u; r++) {
+			records.words[w + r * 4u] = floatBitsToUint(t_rows[r].x);
+			records.words[w + r * 4u + 1u] = floatBitsToUint(t_rows[r].y);
+			records.words[w + r * 4u + 2u] = floatBitsToUint(t_rows[r].z);
+			records.words[w + r * 4u + 3u] = floatBitsToUint(t_rows[r].w);
+		}
+		records.words[w + 12u] = (job.mask_word & 0xFF000000u) | ((job.entry_base + t) & 0x00FFFFFFu);
+		records.words[w + 13u] = job.sbt_flags_word;
+		uvec2 address = blas.addresses[tet];
+		records.words[w + 14u] = address.x;
+		records.words[w + 15u] = address.y;
+		record_table.mm_records[record] = job.mm_record;
 	}
 }
