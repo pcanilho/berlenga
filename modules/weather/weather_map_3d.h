@@ -658,6 +658,7 @@ private:
 	// The follow position as the main thread last found it: a contract read from a worker thread (snow, vegetation,
 	// rocks laying out cells) must not touch the scene tree, so it takes this.
 	mutable SpinLock follow_lock;
+	mutable bool follow_non_finite_reported = false;
 	mutable Vector3 follow_cache;
 	mutable Vector3 self_cache;
 	mutable ObjectID sky_clock_id;

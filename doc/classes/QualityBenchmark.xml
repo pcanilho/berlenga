@@ -4,13 +4,19 @@
 		Picks the [RenderingQuality] level on a first run by timing a fly-through at each level.
 	</brief_description>
 	<description>
-		Flies [member camera] along [member path] once per level, starting at High and going up to Ultra or down to Medium and Low, and picks the highest level whose frame time (the [member percentile] of the timed frames) holds the target frame rate with [member margin] to spare. Each pass first flies untimed for at least [member warmup_seconds], until pipelines and path tracer surfaces are ready. While it runs, vsync and [member Engine.max_fps] are off. A frame's cost is the longer of the viewport's GPU time and the CPU's (the main loop's process and physics steps plus the render thread's work), not the time between frames, which a forced vsync would hold at the display's interval. Without GPU timestamps the time between frames stands in. Nothing holds: Low.
+		Flies [member camera] along [member path] once per level, starting at High and going up to Ultra or down to Medium and Low, and picks the highest level whose frame time (the [member percentile] of the timed frames) holds the target frame rate with [member margin] to spare. Each pass first flies untimed for at least [member warmup_seconds], until pipelines and path tracer surfaces are ready. While it runs, vsync and [member Engine.max_fps] are off. A frame's cost is the longer of the viewport's GPU time and the CPU's work (the main thread's physics and process steps plus the rendering server's frame setup and viewport recording), not the time between frames, which a forced vsync holds at the display's interval. [method get_details] has each part. Without GPU timestamps the time between frames stands in. A level that misses by less than 15% is flown once more and the lower of its two times kept, so a stray hitch does not drop it. Nothing holds: Low.
 		The pick is applied with [method RenderingQuality.apply_auto_level], which never overrides a level the player chose by hand. With [member run_on_first_launch], the node starts by itself when [method RenderingQuality.needs_auto_detect] is [code]true[/code].
 		Unlike a synthetic hardware benchmark, it times the game's own content, so no score thresholds need tuning. Without a rendering device (headless, the Compatibility renderer) it measures nothing and [signal finished] reports [code]-1[/code].
 	</description>
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="get_details" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Per level measured, a [Dictionary] of the parts of the frame cost at [member percentile]: [code]gpu_ms[/code] (the viewport's GPU time), [code]main_ms[/code] (the main thread's physics and process steps), [code]render_ms[/code] (the rendering server's frame setup and viewport recording), [code]wall_ms[/code] (the time between frames), and [code]frames[/code], the frames timed.
+			</description>
+		</method>
 		<method name="get_results" qualifiers="const">
 			<return type="Dictionary" />
 			<description>

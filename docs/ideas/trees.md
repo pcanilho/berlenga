@@ -2782,6 +2782,18 @@ As built:
   channel to 60 m out; dense willow thickets on the bars (shade under 0.35); open-grown black alder and black poplar
   in the light between the willows where the ground rises. (Stand-grown at 7 m the willows closed into a wood of
   drawn-up poles, and the open alder found no light anywhere.)
+- 5bs crown_room (4 Dec): open-grown, the willow spread its crown 20 m across, over twice the measured 9.6 m, with
+  7.2-9.1 M triangles at LOD 0 (near meshes 11-14 M). TreeGenerator.crown_room (internal, metres) keeps a crown to a
+  measured width beside its neighbours (the stand shade's lateral term, 0.6, past half the room) without the closed
+  stand's shade under it. Valley willows now 12-13 m across and 20 m tall, 3.5-4.2 M triangles at LOD 0; the hero at
+  1920 raster on lavapipe 540 to 374 s a frame. VegetationField3D skips the crown hull pass where a tile ends before
+  the hull swap (700 cells there began at 1446 m in tiles ending at 709 m and never drew).
+- Out of the river (4 Dec): the floodplain willows took up to 0.7 m of water, 6 m into the channel (thickets 8 m with
+  their fade), meant for flood stage; at the drawn water they stood in the flowing stream. Willows root above the
+  late-summer water line (Mahoney and Rood 1998; Karrenberg et al. 2002): both now take dry ground only, fading in from
+  the edge. VegetationField3D also keeps any plant whose water depth range ends at the surface off open water by the
+  water contract itself (WorldWater.height_at within 0.5 m of its ground), since a data map's cells can be wider than a
+  stream (12 m over the valley's 10 m river): 0 of 9,500 plants near the valley's bank spot in the channel.
 - Not done: flood marks (a silt line on the trunks at the high-water height); the bark's vertex colour can only darken,
   so a silt crust needs its own shader term.
 

@@ -2116,6 +2116,7 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
 	breadcrumb_buffer = buffer_create(2u * sizeof(uint32_t) * BREADCRUMB_BUFFER_ENTRIES, BufferUsageBits::BUFFER_USAGE_TRANSFER_TO_BIT, MemoryAllocationType::MEMORY_ALLOCATION_TYPE_CPU, UINT64_MAX);
+	breadcrumb_labels.resize(BREADCRUMB_BUFFER_ENTRIES);
 #endif
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
@@ -5641,6 +5642,12 @@ void RenderingDeviceDriverVulkan::command_copy_texture_to_buffer(CommandBufferID
 /******************/
 
 void RenderingDeviceDriverVulkan::pipeline_free(PipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		breadcrumb_pipeline_names.erase((uint64_t)p_pipeline.id);
+	}
+#endif
 	vkDestroyPipeline(vk_device, (VkPipeline)p_pipeline.id, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE));
 }
 
@@ -7373,6 +7380,9 @@ void RenderingDeviceDriverVulkan::command_build_tlas(CommandBufferID p_cmd_buffe
 }
 
 void RenderingDeviceDriverVulkan::command_bind_raytracing_pipeline(CommandBufferID p_cmd_buffer, RaytracingPipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_breadcrumb_pipeline_bind(p_cmd_buffer, (uint64_t)p_pipeline.id);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	vkCmdBindPipeline(command_buffer->vk_command_buffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, (VkPipeline)p_pipeline.id);
 }
@@ -7718,6 +7728,12 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 }
 
 void RenderingDeviceDriverVulkan::raytracing_pipeline_free(RaytracingPipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		breadcrumb_pipeline_names.erase((uint64_t)p_pipeline.id);
+	}
+#endif
 #if VULKAN_RAYTRACING_ENABLED
 	vkDestroyPipeline(vk_device, (VkPipeline)p_pipeline.id, nullptr);
 #endif
@@ -7748,6 +7764,9 @@ bool RenderingDeviceDriverVulkan::raytracing_pipeline_get_shader_group_handles(R
 // ----- COMMANDS -----
 
 void RenderingDeviceDriverVulkan::command_bind_compute_pipeline(CommandBufferID p_cmd_buffer, PipelineID p_pipeline) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_breadcrumb_pipeline_bind(p_cmd_buffer, (uint64_t)p_pipeline.id);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	vkCmdBindPipeline(command_buffer->vk_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, (VkPipeline)p_pipeline.id);
 }
@@ -7907,6 +7926,10 @@ void RenderingDeviceDriverVulkan::command_timestamp_write(CommandBufferID p_cmd_
 /****************/
 
 void RenderingDeviceDriverVulkan::command_begin_label(CommandBufferID p_cmd_buffer, const char *p_label_name, const Color &p_color) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	// Labels are only recorded between commands (never inside a render pass), where a buffer fill is allowed.
+	_insert_breadcrumb(p_cmd_buffer, BreadcrumbMarker::GPU_LABEL, p_label_name);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const RenderingContextDriverVulkan::Functions &functions = context_driver->functions_get();
 	if (!functions.CmdBeginDebugUtilsLabelEXT) {
@@ -7953,6 +7976,35 @@ void RenderingDeviceDriverVulkan::command_end_label(CommandBufferID p_cmd_buffer
 /****************/
 void RenderingDeviceDriverVulkan::command_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data) {
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_insert_breadcrumb(p_cmd_buffer, p_data, nullptr);
+#endif
+}
+
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+void RenderingDeviceDriverVulkan::_breadcrumb_name_pipeline(uint64_t p_pipeline, const String &p_name) {
+	MutexLock lock(breadcrumb_pipeline_names_mutex);
+	breadcrumb_pipeline_names[p_pipeline] = p_name.utf8();
+}
+
+// Compute and ray tracing work writes no breadcrumb of its own, and runs outside the labels the render graph opens
+// for some of it: each bind of a named pipeline (--gpu-markers names them after their shaders) writes one.
+void RenderingDeviceDriverVulkan::_breadcrumb_pipeline_bind(CommandBufferID p_cmd_buffer, uint64_t p_pipeline) {
+	CharString name;
+	{
+		MutexLock lock(breadcrumb_pipeline_names_mutex);
+		if (breadcrumb_pipeline_names.is_empty()) {
+			return;
+		}
+		const CharString *n = breadcrumb_pipeline_names.getptr(p_pipeline);
+		if (n == nullptr) {
+			return;
+		}
+		name = *n;
+	}
+	_insert_breadcrumb(p_cmd_buffer, BreadcrumbMarker::GPU_LABEL, name.get_data());
+}
+
+void RenderingDeviceDriverVulkan::_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data, const char *p_label) {
 	if (p_data == BreadcrumbMarker::NONE) {
 		return;
 	}
@@ -8005,14 +8057,18 @@ void RenderingDeviceDriverVulkan::command_insert_breadcrumb(CommandBufferID p_cm
 
 	// We write to a circular buffer. If you're getting barrier sync errors here,
 	// increase the value of BREADCRUMB_BUFFER_ENTRIES.
+	const uint32_t slot = breadcrumb_offset / (sizeof(uint32_t) * 2u);
+	if (slot < breadcrumb_labels.size()) {
+		breadcrumb_labels[slot] = p_label ? CharString(p_label) : CharString();
+	}
 	vkCmdFillBuffer(command_buffer->vk_command_buffer, ((BufferInfo *)breadcrumb_buffer.id)->vk_buffer, breadcrumb_offset, sizeof(uint32_t), breadcrumb_id++);
 	vkCmdFillBuffer(command_buffer->vk_command_buffer, ((BufferInfo *)breadcrumb_buffer.id)->vk_buffer, breadcrumb_offset + sizeof(uint32_t), sizeof(uint32_t), p_data);
 	breadcrumb_offset += sizeof(uint32_t) * 2u;
 	if (breadcrumb_offset >= BREADCRUMB_BUFFER_ENTRIES * sizeof(uint32_t) * 2u) {
 		breadcrumb_offset = 0u;
 	}
-#endif
 }
+#endif
 
 void *RenderingDeviceDriverVulkan::command_buffer_get_native_handle(CommandBufferID p_cmd_buffer) {
 	const CommandBufferInfo *cmd_buf_info = (const CommandBufferInfo *)p_cmd_buffer.id;
@@ -8219,6 +8275,10 @@ void RenderingDeviceDriverVulkan::print_lost_device_info() {
 				case BreadcrumbMarker::UI_PASS:
 					error_msg += "UI_PASS";
 					break;
+				case BreadcrumbMarker::GPU_LABEL: {
+					const uint32_t slot = last_breadcrumb_offset / (sizeof(uint32_t) * 2u);
+					error_msg += "GPU_LABEL \"" + (slot < breadcrumb_labels.size() ? String::utf8(breadcrumb_labels[slot].get_data()) : String()) + "\"";
+				} break;
 				default:
 					error_msg += "UNKNOWN_BREADCRUMB(" + itos((uint32_t)phase) + ')';
 					break;
@@ -8312,6 +8372,9 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		} break;
 		case OBJECT_TYPE_PIPELINE: {
 			_set_object_name(VK_OBJECT_TYPE_PIPELINE, (uint64_t)p_driver_id.id, p_name);
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+			_breadcrumb_name_pipeline((uint64_t)p_driver_id.id, p_name);
+#endif
 		} break;
 		case OBJECT_TYPE_ACCELERATION_STRUCTURE: {
 			const AccelerationStructureInfo *asi = (const AccelerationStructureInfo *)p_driver_id.id;
@@ -8322,6 +8385,9 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		} break;
 		case OBJECT_TYPE_RAYTRACING_PIPELINE: {
 			_set_object_name(VK_OBJECT_TYPE_PIPELINE, (uint64_t)p_driver_id.id, p_name);
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+			_breadcrumb_name_pipeline((uint64_t)p_driver_id.id, p_name);
+#endif
 		} break;
 		default: {
 			DEV_ASSERT(false);

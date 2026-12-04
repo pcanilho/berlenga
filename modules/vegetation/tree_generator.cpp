@@ -1764,13 +1764,15 @@ void TreeGenerator::_build_shadow_grid(int p_year) {
 			}
 		}
 	}
-	if (forest_shade > 0.0f && top > 0.0f) {
+	if ((forest_shade > 0.0f || crown_room > 0.0f) && top > 0.0f) {
 		// A stand starts dense and thins as it grows: spacing stays near a quarter of the top
 		// height (the Hart-Becking spacing index of 20-30% that forest stands keep through their
 		// life; Wilson 1946), up to the mature spacing. Grown at the final spacing from the first
 		// year, a stand tree kept the low limbs of an open sapling and grew broom-shaped; closing
 		// the canopy early shades them out and leaves the clear bole of real stand-grown trees.
-		const float r0 = 0.5f * CLAMP(0.25f * top, 2.0f * cell, forest_spacing);
+		// With crown_room the crown keeps to a measured width instead: trees standing apart with light between
+		// them, their neighbours' crowns beside them but no closed canopy over their low limbs.
+		const float r0 = crown_room > 0.0f ? MAX(0.5f * crown_room, cell) : 0.5f * CLAMP(0.25f * top, 2.0f * cell, forest_spacing);
 		const float r1 = r0 + 2.0f * cell;
 		const Vector3 base = nodes[0].start;
 		for (int y = 0; y < grid_size.y; y++) {
@@ -1784,8 +1786,8 @@ void TreeGenerator::_build_shadow_grid(int p_year) {
 			// band the closed canopy overhead (theirs and this tree's own) leaves the whole
 			// understorey dim, near the stem as well, so lower branches die and the stem self-prunes.
 			const float below = CLAMP((0.7f * top - wy) / MAX(0.2f * top, cell), 0.0f, 1.0f);
-			const float sy = forest_shade * 1.5f;
-			const float under = forest_shade * 2.0f * below;
+			const float sy = crown_room > 0.0f ? 0.6f : forest_shade * 1.5f; // 0.6: a stand's default shade (0.4) x 1.5
+			const float under = crown_room > 0.0f ? 0.0f : forest_shade * 2.0f * below;
 			for (int z = 0; z < grid_size.z; z++) {
 				for (int x = 0; x < grid_size.x; x++) {
 					const float dx = grid_origin.x + (x + 0.5f) * cell - base.x;
@@ -26579,6 +26581,7 @@ void TreeGenerator::_copy_generation_state(const TreeGenerator &p_from) {
 	phyllotaxis = p_from.phyllotaxis;
 	forest_shade = p_from.forest_shade;
 	forest_spacing = p_from.forest_spacing;
+	crown_room = p_from.crown_room;
 	needle_sprays = p_from.needle_sprays;
 	skip_lods = p_from.skip_lods;
 	bark_relief = p_from.bark_relief;
@@ -28323,26 +28326,36 @@ Ref<Biome> TreeGenerator::make_stand(Stand p_stand, int p_variants) {
 			// tall (6-26 m) with crowns 9.6 m across (6-15 m), DBH 87 cm, in stands with many clearings; the Danube
 			// Delta's natural willow forest counts about 23 stems a 25 x 25 m plot, saplings included (Becker, Egger
 			// and Wittmann 2024), about 370 a hectare. So the open-grown form, spaced at the measured crown width.
+			// The open-grown willow spread its crown 20 m across (four times the measured crown area, and four times the
+			// leaves to draw): the crown keeps to the measured width (crown_room; its variants share wet_band 2's
+			// cache key, which only this species uses).
 			wet_band = 2;
+			crown_room = 9.6f;
 			Ref<PlantSpecies> old = _stand_species(PRESET_WHITE_WILLOW, false, p_variants, FORM_OPEN);
+			crown_room = 0.0f;
 			wet_band = 0;
 			old->set_name("White Willow (old, floodplain)");
 			old->set_follow_flow(true); // Flood marks: +X downstream (trees.md 5av).
 			old->set_density(1.0f);
 			old->set_spacing(9.6f);
-			old->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.7f));
-			old->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.15f);
-			old->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(-6.0f, 60.0f));
-			old->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 12.0f);
+			// Rooted on dry ground at the drawn (normal) water: willows stand in water only when the river is up, and
+			// their seedlings take on the bars above the late-summer water line, those below it scoured or drowned
+			// (Mahoney and Rood 1998, the recruitment box; Karrenberg et al. 2002). Placed 1.5 m into the channel and
+			// in up to 0.7 m of water, old trees and thickets stood in the flowing river (stream scout, 4 Dec). A
+			// fade's two ends are the same length, so each range starts its fade past the water's edge.
+			old->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.0f));
+			old->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.05f);
+			old->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(1.5f, 66.0f));
+			old->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 1.5f);
 			list.push_back(old);
 			Ref<PlantSpecies> thicket = _stand_species(PRESET_WHITE_WILLOW, false, p_variants, FORM_SAPLING);
 			thicket->set_name("White Willow (bar thicket)");
 			thicket->set_density(0.9f);
 			thicket->set_spacing(thicket->get_spacing() * 0.6f);
-			thicket->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.3f));
-			thicket->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.1f);
-			thicket->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(-3.0f, 15.0f));
-			thicket->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 5.0f);
+			thicket->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.0f));
+			thicket->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.05f);
+			thicket->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(2.0f, 15.0f));
+			thicket->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 2.0f);
 			thicket->set_rule_range(PlantSpecies::RULE_SHADE, Vector2(0.0f, 0.35f));
 			thicket->set_rule_fade(PlantSpecies::RULE_SHADE, 0.08f);
 			list.push_back(thicket);

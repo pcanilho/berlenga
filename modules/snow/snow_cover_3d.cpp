@@ -3018,7 +3018,12 @@ void SnowCover3D::_build_upload() {
 			const float closure = cell_canopy.size() == n * n ? cell_canopy[i] : 0.0f;
 			const float cap = closure > 0.01f ? canopy_capacity(closure, 100.0f) : 0.0f;
 			cw[i * 4 + 0] = cell_ground[i];
-			cw[i * 4 + 1] = cap > 0.0f ? CLAMP(cell_canopy_load[i] / cap, 0.0f, 1.0f) : 0.0f;
+			// Green: the canopy's load over its capacity, or (no canopy) minus the cell's wind exposure: Winstral's Sx
+			// below 0 is ground the wind reaches unsheltered, scoured rather than loaded (Winstral, Elder and Davis
+			// 2002), ramped over the same 15 degrees the drift itself ramps over (SX_FULL). Materials let an exposed
+			// steep face shed its pack by their angle of repose; the lee keeps the deep-pack hold.
+			const float exposure = sx_valid && drift_enabled && cell_sx.size() == n * n ? CLAMP(-cell_sx[i] / SX_FULL, 0.0f, 1.0f) : 0.0f;
+			cw[i * 4 + 1] = cap > 0.0f ? CLAMP(cell_canopy_load[i] / cap, 0.0f, 1.0f) : -exposure;
 			// Blue: the canopy closure, or minus the cliff kit's recess share (none stands in a canopy).
 			const float rs = cell_recess.size() == n * n ? cell_recess[i] : 0.0f;
 			cw[i * 4 + 2] = rs > 0.005f ? -rs : closure;

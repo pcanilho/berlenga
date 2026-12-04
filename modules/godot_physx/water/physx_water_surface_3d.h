@@ -41,6 +41,8 @@
 #include "core/templates/local_vector.h"
 #include "scene/3d/node_3d.h"
 
+#include <atomic>
+
 class Camera3D;
 class Mesh;
 class MeshInstance3D;
@@ -632,6 +634,10 @@ private:
 	PackedFloat32Array cell_depth_mean; // cell_depth at the mean level (the tide adds to it)
 	// The surface's mean level with the tide on it (relative to the node).
 	float _level() const { return water_level + tide_applied; }
+	// The node's world height for queries from any thread (the water contracts are read from workers: ground,
+	// vegetation and rockfall jobs): read live on the main thread, else the value the main thread last saw.
+	mutable std::atomic<float> origin_y_cache{ 0.0f };
+	float _origin_y() const;
 	void _tide_capture_mean();
 	void _update_tide();
 	void _apply_tide(float p_tide);

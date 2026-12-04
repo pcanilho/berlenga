@@ -1365,6 +1365,20 @@ Four faults in the docs' storm hero (landscape bench, storm 17 km ahead, sun 16:
   toward the horizon's grey (Koschmieder: contrast falls as exp(-3.912 d / V), about 19% left at 17 km with 40 km
   visibility). The faint rain shaft is the open point (owned by the precipitation shafts, not the cloud shape).
 
+## The rain shaft's light under the shield (4 Dec 2026; the storm hero's faint shaft)
+
+The shaft's extinction is measured (Atlas 1953, sigma 0.31 R^0.67 per km): 40 mm/h gives 3.6 per km, so a core
+a few km across is opaque and its visibility is set by its own light against the sky behind it, then by the air
+in front (Koschmieder, about 19% of the contrast left at 17 km with 40 km visibility). That light was the sky's
+under-cloud light cut to an unmeasured quarter under the storm's shield. It is now what comes down through the
+storm cloud: the two-stream diffuse transmission 1 / (1 + 3/4 (1 - g) tau) (Bohren 1987), g 0.85 as the cloud march
+uses, at tau 100, where deep convective clouds become radiatively invariant (Doelling et al. 2013, IEEE TGRS 51(3),
+which classes deep convection from tau 70): 0.082 of the sky's light at the core, a third of the old quarter. Snow
+shafts keep three quarters (no measurement of the light inside a snow shaft found; documented and skipped).
+Weather bench `--view=shafts --sun-up=18 --cover=0.15 --high-cover=0 --wind=1 --storm=-3000,-20000,2500,30,10
+--fov=70 --raster`, 960x540: the shaft under the tower darkens by at most 4/255 (backlit, its light is mostly the
+sun's forward scatter); nothing else changes. The path tracer's camera rays run the same sky shader.
+
 ## A click on the cloud bases (3 Dec 2026; the home page's valley loop)
 
 In the docs' valley loop every cloud's shaded underside brightened by about 9/255 in one frame (frame 122 of 264;
@@ -1470,3 +1484,21 @@ ours into lumpy, bright-rimmed bodies.
   life estimate is dropped: mixing ends a filament long before that, and the measured 2 to 3 is the bound.
 - Adopted (Paulo, 3 Dec, from a before/after on the sky bench): _cloud_stretch() ramps from 3 m/s to 2.5 times at
   10 m/s (was 5 to 15 m/s), times cloud_wind_stretch, held to 3. At the default, 7 m/s gives 1.9 (was 1.16).
+
+## Sky cost: two cheap exits in the cumulus density (4 Dec 2026; issue 435)
+
+A PC profile put the sky's half-resolution pass at about 110 ms a frame, and the PC fog comparison at 250 ms a frame
+on both lights. The sky bench on the CPU renderer (480x270, 14 frames, the shafts view, half-res pass timestamped)
+puts the cost in the per-sample density of the cumulus, read at every step of the march through clear air as well as
+through cloud. Two exits, each leaving the frame unchanged (largest pixel difference 1 in 255, rounding):
+
+- In clear air between single clouds (no cell's cloud, no storm, the cover under the deck's threshold for this type,
+  no fractus at this height) every term after the cells is zero, so the density returns before the shape noise is
+  read: Schneider 2015's cheap sample, one step earlier.
+- The single-cloud grid read the cover at each neighbouring cell's middle (two 4-octave noises) before testing
+  whether the sample lay inside that cell's cloud at all. The test against the cloud's widest outline now comes
+  first, so in a sparse sky the cover is read for the one cell a sample can fall in rather than up to nine.
+
+Half-res pass, the last three of 14 frames: cover 0.25, 506/565/534 ms before, 296/276/262 ms after (about -48%);
+cover 0.45 (the bench default, where the deck term keeps the gaps live), 448/442/503 before, 385/345/323 after
+(about -23%). The PC rerun of the S1/S2 profile lines waits for a build with these.

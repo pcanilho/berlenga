@@ -115,6 +115,7 @@ func _init() -> void:
 	sand.name = "Sand"
 	sand.ground_type = GroundSurface3D.GROUND_SAND
 	sand.wind_ripples = true
+	sand.material = ground.material # its patch draws with the ground's material (none: a flat brown stand-in)
 	_own(root, sand)
 	sand.height_source = NodePath("../Terrain")
 	sand.follow_target = NodePath("../Hero")
