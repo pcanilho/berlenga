@@ -4959,6 +4959,50 @@ MeshInstance3D *VegetationField3D::_build_far_shell_tile(const Vector3i &p_key, 
 			corner[j * m + i] = Vector3(x, map->get_height_at(Vector3(x, gy, z)), z);
 		}
 	}
+	// The ground the shell rides on is finer than its cells (8 m at the second level, 32 m at the third): drawn
+	// between its corners as flat triangles, it cut through every rise inside a cell, and the ground showed through
+	// the stand in strips along the contours of low hummocks past the first level's end (home loop, 4 Dec). Each
+	// corner is lifted by the most the ground rises above the shell's own triangles over the cells round it, the
+	// bound ROAM keeps between a coarse surface and the fine one under it (its "wedgie" thickness: Duchaineau et al.
+	// 1997, "ROAMing terrain", IEEE Visualization; the same conservative bound as maximum mipmaps, Tevs, Ihrke and
+	// Seidel 2008, I3D). A plane slope lifts nothing; only relief inside a cell does. The ground is sampled every
+	// 2 m or so (the data map's own grain), the triangles as drawn (split along corner 0 to 2), and the lift is held
+	// to the stand's own height at the corner (below).
+	LocalVector<float> lift;
+	lift.resize(m * m);
+	for (int k = 0; k < m * m; k++) {
+		lift[k] = 0.0f;
+	}
+	{
+		const int sub = CLAMP(int(Math::ceil(cell / 2.0f)), 1, 8);
+		for (int j = 0; j < (sub >= 2 ? FAR_SHELL_CELLS : 0); j++) {
+			for (int i = 0; i < FAR_SHELL_CELLS; i++) {
+				const int k[4] = { j * m + i, j * m + i + 1, (j + 1) * m + i + 1, (j + 1) * m + i };
+				float rise_max = 0.0f;
+				for (int b = 0; b <= sub; b++) {
+					for (int a = 0; a <= sub; a++) {
+						if ((a == 0 || a == sub) && (b == 0 || b == sub)) {
+							continue; // the corners themselves
+						}
+						const float s = float(a) / sub, t = float(b) / sub;
+						// Barycentric on the triangle the point falls in: (0, 1, 2) for s >= t, (0, 2, 3) otherwise.
+						const Vector3 p = s >= t ? corner[k[0]] + (corner[k[1]] - corner[k[0]]) * (s - t) + (corner[k[2]] - corner[k[0]]) * t : corner[k[0]] + (corner[k[3]] - corner[k[0]]) * (t - s) + (corner[k[2]] - corner[k[0]]) * s;
+						const float g = map->get_height_at(Vector3(p.x, gy, p.z));
+						rise_max = MAX(rise_max, g - p.y);
+					}
+				}
+				for (int c = 0; c < 4; c++) {
+					lift[k[c]] = MAX(lift[k[c]], rise_max);
+				}
+			}
+		}
+		// At most the stand's own height there: past it (a steep convex foot under a wall, a cell's rise of metres)
+		// the shell would float over the ground as a smooth sheet, hiding the rock and scree it stands in front of,
+		// and the stand is that thin over a rise anyway. A corner with no stand is not lifted.
+		for (int k = 0; k < m * m; k++) {
+			corner[k].y += MIN(lift[k], MAX(ch[k], 0.0f));
+		}
+	}
 	PackedVector3Array verts;
 	PackedVector3Array normals;
 	PackedColorArray colors;
