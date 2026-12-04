@@ -60,7 +60,17 @@ class QualityBenchmark : public Node {
 	void _finish_level();
 	void _finish();
 	void _process_frame(double p_delta);
-	float _frame_cost_ms(float p_wall_ms) const;
+	enum Part {
+		PART_GPU,
+		PART_MAIN,
+		PART_RENDER,
+		PART_WALL,
+		PART_MAX,
+	};
+	LocalVector<float> part_samples[PART_MAX];
+	Dictionary details; // Level -> each part at the percentile.
+	bool retried[4] = {}; // A near miss flies once more (RenderingQuality::LEVEL_MAX levels).
+	float _frame_cost_ms(float p_wall_ms, float *r_parts) const;
 
 protected:
 	void _notification(int p_what);
@@ -91,6 +101,8 @@ public:
 	void stop();
 	bool is_running() const { return running; }
 	Dictionary get_results() const { return results; }
+	// Per level: gpu_ms, main_ms, render_ms and wall_ms at the percentile, and the frames timed.
+	Dictionary get_details() const { return details; }
 
 	PackedStringArray get_configuration_warnings() const override;
 };
