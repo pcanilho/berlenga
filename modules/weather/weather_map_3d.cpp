@@ -922,7 +922,8 @@ float WeatherMap3D::get_net_radiation_at(Vector3 p_position, float p_albedo) con
 // camera's own ground inside it.
 Vector3 WeatherMap3D::_contact_center() const {
 	if (Thread::is_main_thread() && is_inside_tree() && get_viewport()) {
-		if (const Camera3D *cam = get_viewport()->get_camera_3d()) {
+		const Camera3D *cam = get_viewport()->get_camera_3d();
+		if (cam && cam->get_global_transform().is_finite()) { // a NaN camera: the follow position's last finite one
 			const Vector3 c = cam->get_global_position();
 			const Vector3 f = -cam->get_global_basis().get_column(2).normalized();
 			const Vector2 fxz(f.x, f.z);
@@ -989,6 +990,18 @@ Vector3 WeatherMap3D::_follow_position() const {
 			c = cam->get_global_position();
 		}
 	}
+	if (!c.is_finite()) {
+		// A NaN or inf target or camera: the grids would take it as cell indices (a crash). Stay where the map last was.
+		if (!follow_non_finite_reported) {
+			follow_non_finite_reported = true;
+			ERR_PRINT("WeatherMap3D: its follow target or camera has a non-finite position (NaN or inf); the map stays where it was.");
+		}
+		follow_lock.lock();
+		c = follow_cache;
+		follow_lock.unlock();
+		return c;
+	}
+	follow_non_finite_reported = false;
 	follow_lock.lock();
 	follow_cache = c;
 	follow_lock.unlock();
@@ -1047,6 +1060,9 @@ void WeatherMap3D::_shift(Vector2i p_new_origin) {
 }
 
 void WeatherMap3D::_follow(Vector3 p_center) {
+	if (!p_center.is_finite()) {
+		return; // a NaN centre would shift the grids by an undefined number of cells
+	}
 	const float cs = _cell_size();
 	const Vector2i want(int(Math::floor(p_center.x / cs)) - resolution / 2, int(Math::floor(p_center.z / cs)) - resolution / 2);
 	if (!origin_valid) {
@@ -5201,7 +5217,8 @@ void WeatherMap3D::_apply_near_ground(float p_dt) {
 	// The sky is drawn from the camera, not the map's follow target (a world anchor in some scenes).
 	Vector3 c = _follow_position();
 	if (is_inside_tree() && get_viewport()) {
-		if (const Camera3D *cam = get_viewport()->get_camera_3d()) {
+		const Camera3D *cam = get_viewport()->get_camera_3d();
+		if (cam && cam->get_global_position().is_finite()) {
 			c = cam->get_global_position();
 		}
 	}

@@ -109,6 +109,10 @@ func _knob(name: String, value: String) -> void:
 			push_warning("unknown knob %s" % name)
 
 func _shoot(out: String) -> void:
+	# The view, so a frame can be reproduced from its log alone.
+	var cam: Camera3D = $Hero
+	var fwd := -cam.global_basis.z
+	print("camera %.1f,%.1f,%.1f looking along %.3f,%.3f,%.3f, fov %.0f, args %s" % [cam.global_position.x, cam.global_position.y, cam.global_position.z, fwd.x, fwd.y, fwd.z, cam.fov, " ".join(OS.get_cmdline_user_args())])
 	# The rocks stream in round the camera, a few milliseconds of building a frame so a game never stalls. A still
 	# waits for the cells in view, so the budget is raised meanwhile: on a slow renderer (software Vulkan takes
 	# seconds a frame) the default budget left the start waiting hundreds of frames.
