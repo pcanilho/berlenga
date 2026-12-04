@@ -23,8 +23,7 @@ func _init() -> void:
 	clock.latitude = 45.0
 	clock.longitude = 0.0
 	clock.month = 6
-	# High water at 16:00, so the sea runs open to the horizon; on day 21 the low tide bares the flats offshore.
-	clock.day = 15
+	clock.day = 21
 	clock.time_of_day = 16.0
 	_own(root, clock)
 	clock.sun_light = NodePath("../Sun")
@@ -116,6 +115,7 @@ func _init() -> void:
 	sand.name = "Sand"
 	sand.ground_type = GroundSurface3D.GROUND_SAND
 	sand.wind_ripples = true
+	sand.material = ground.material # its patch draws with the ground's material (none: a flat brown stand-in)
 	_own(root, sand)
 	sand.height_source = NodePath("../Terrain")
 	sand.follow_target = NodePath("../Hero")

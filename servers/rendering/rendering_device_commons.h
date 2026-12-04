@@ -358,6 +358,8 @@ public:
 		UI_PASS = 11u << 16u,
 		// Other
 		DEBUG_PASS = 12u << 16u,
+		// A GPU label's start (--gpu-markers), so compute and ray tracing work is named on a device loss.
+		GPU_LABEL = 13u << 16u,
 	};
 
 	enum CompareOperator {

@@ -2116,6 +2116,7 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
 	breadcrumb_buffer = buffer_create(2u * sizeof(uint32_t) * BREADCRUMB_BUFFER_ENTRIES, BufferUsageBits::BUFFER_USAGE_TRANSFER_TO_BIT, MemoryAllocationType::MEMORY_ALLOCATION_TYPE_CPU, UINT64_MAX);
+	breadcrumb_labels.resize(BREADCRUMB_BUFFER_ENTRIES);
 #endif
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
@@ -7907,6 +7908,10 @@ void RenderingDeviceDriverVulkan::command_timestamp_write(CommandBufferID p_cmd_
 /****************/
 
 void RenderingDeviceDriverVulkan::command_begin_label(CommandBufferID p_cmd_buffer, const char *p_label_name, const Color &p_color) {
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	// Labels are only recorded between commands (never inside a render pass), where a buffer fill is allowed.
+	_insert_breadcrumb(p_cmd_buffer, BreadcrumbMarker::GPU_LABEL, p_label_name);
+#endif
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const RenderingContextDriverVulkan::Functions &functions = context_driver->functions_get();
 	if (!functions.CmdBeginDebugUtilsLabelEXT) {
@@ -7953,6 +7958,12 @@ void RenderingDeviceDriverVulkan::command_end_label(CommandBufferID p_cmd_buffer
 /****************/
 void RenderingDeviceDriverVulkan::command_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data) {
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	_insert_breadcrumb(p_cmd_buffer, p_data, nullptr);
+#endif
+}
+
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+void RenderingDeviceDriverVulkan::_insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data, const char *p_label) {
 	if (p_data == BreadcrumbMarker::NONE) {
 		return;
 	}
@@ -8005,14 +8016,18 @@ void RenderingDeviceDriverVulkan::command_insert_breadcrumb(CommandBufferID p_cm
 
 	// We write to a circular buffer. If you're getting barrier sync errors here,
 	// increase the value of BREADCRUMB_BUFFER_ENTRIES.
+	const uint32_t slot = breadcrumb_offset / (sizeof(uint32_t) * 2u);
+	if (slot < breadcrumb_labels.size()) {
+		breadcrumb_labels[slot] = p_label ? CharString(p_label) : CharString();
+	}
 	vkCmdFillBuffer(command_buffer->vk_command_buffer, ((BufferInfo *)breadcrumb_buffer.id)->vk_buffer, breadcrumb_offset, sizeof(uint32_t), breadcrumb_id++);
 	vkCmdFillBuffer(command_buffer->vk_command_buffer, ((BufferInfo *)breadcrumb_buffer.id)->vk_buffer, breadcrumb_offset + sizeof(uint32_t), sizeof(uint32_t), p_data);
 	breadcrumb_offset += sizeof(uint32_t) * 2u;
 	if (breadcrumb_offset >= BREADCRUMB_BUFFER_ENTRIES * sizeof(uint32_t) * 2u) {
 		breadcrumb_offset = 0u;
 	}
-#endif
 }
+#endif
 
 void *RenderingDeviceDriverVulkan::command_buffer_get_native_handle(CommandBufferID p_cmd_buffer) {
 	const CommandBufferInfo *cmd_buf_info = (const CommandBufferInfo *)p_cmd_buffer.id;
@@ -8219,6 +8234,10 @@ void RenderingDeviceDriverVulkan::print_lost_device_info() {
 				case BreadcrumbMarker::UI_PASS:
 					error_msg += "UI_PASS";
 					break;
+				case BreadcrumbMarker::GPU_LABEL: {
+					const uint32_t slot = last_breadcrumb_offset / (sizeof(uint32_t) * 2u);
+					error_msg += "GPU_LABEL \"" + (slot < breadcrumb_labels.size() ? String::utf8(breadcrumb_labels[slot].get_data()) : String()) + "\"";
+				} break;
 				default:
 					error_msg += "UNKNOWN_BREADCRUMB(" + itos((uint32_t)phase) + ')';
 					break;

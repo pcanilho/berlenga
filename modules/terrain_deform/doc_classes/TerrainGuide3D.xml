@@ -86,7 +86,7 @@
 			Hard rock held at the curve points' heights: a riegel, rock step or lake lip.
 		</constant>
 		<constant name="MODE_COAST" value="3" enum="Mode">
-			Sea inside the line (or left of it): a bay, an inlet, a coastline.
+			Sea inside the line (or left of it): a bay, an inlet, a coastline. An open line replaces the coast of [member TerrainGenerator3D.ocean_edges] near it: its right side stays land within [member TerrainGenerator3D.coast_distance] + [member TerrainGenerator3D.coast_roughness] of the line. The line draws where the sea ends, not the land's relief: a headland drawn out into the edge's sea is low ground (the coastal lowland the run leaves by the sea), not a raised cape. Raise one with a [constant MODE_RAISE] guide.
 		</constant>
 		<constant name="MODE_BEACH" value="4" enum="Mode">
 			A beach of the given width (or none) along the coast near the line.
