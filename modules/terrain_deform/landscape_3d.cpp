@@ -5134,8 +5134,13 @@ bool Landscape3D::rebuild() {
 	if (streaming) {
 		stream_source = gen->get_instance_id();
 		const Callable cb = callable_mp(this, &Landscape3D::_on_source_changing);
-		gen->connect(SNAME("changing"), cb);
-		gen->connect(SceneStringName(tree_exiting), cb);
+		// A touch-up stops the reads but keeps the source (and its connections), so a rebuild after one finds them.
+		if (!gen->is_connected(SNAME("changing"), cb)) {
+			gen->connect(SNAME("changing"), cb);
+		}
+		if (!gen->is_connected(SceneStringName(tree_exiting), cb)) {
+			gen->connect(SceneStringName(tree_exiting), cb);
+		}
 		for (Chunk &c : chunks) {
 			c.fine = false;
 			for (int l = 0; l < COARSE; l++) {

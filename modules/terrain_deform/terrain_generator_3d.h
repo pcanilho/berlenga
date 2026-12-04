@@ -234,6 +234,7 @@ private:
 	LocalVector<float> sediment;
 	LocalVector<float> crest_weight; // per node: the detail's crest weight (see _crest_node); empty while the ground changes
 	LocalVector<float> crest_rock; // per node: the crest's rocky share from its flanks' steepness (see _crest_node), baked with crest_weight
+	std::atomic<bool> crest_baked{ false }; // crest_weight and crest_rock hold the current ground (readers on other threads check it once)
 	LocalVector<float> alluvium_reach; // alluvium depth (to 0.5 m) carried past the deposit's edge; fades the detail
 	LocalVector<float> uplift_field;
 	LocalVector<float> soil;
