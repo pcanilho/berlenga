@@ -61,7 +61,7 @@ extends Node3D
 #   --prints=0            no GroundSurface3D (footprints) node
 #   --layout=desert       the range's peaks behind a wide low plain to the sea, with a sand sea over the plain
 #                         (--sand-sea defaults to it; Namib-like: the dunes run down to the beach)
-#   --buggy=x,z[,deg]|beach|meadow the offroad buggy from art/ (fetch_art.sh); --buggy-drive=throttle,s[,steer], --buggy-grains, --buggy-dust,
+#   --buggy=x,z[,deg]|beach|meadow|track the offroad buggy from art/ (fetch_art.sh); --buggy-drive=throttle,s[,steer], --buggy-grains, --buggy-dust,
 #                         --buggy-cam=dist,height[,side], --buggy-sun-cam=dist,height,off, --buggy-hold, --buggy-flow
 #   --snow-stats          after the winter bake: snow depth by slope and height, and the deepest gentle spots; quits
 #   --layout=range|valley range: the peaks to the sea (default); valley: a cirque with a high lake (--lake-x/z,
@@ -6437,6 +6437,86 @@ func _build_cover() -> void:
 	_log("cover: %d species streaming round the camera, set up in %d ms" % [b.species.size(), Time.get_ticks_msec() - t])
 
 
+# --buggy=track: a straight run of --buggy-run m (70) over soil, searched every 32 m out to 1.9 km from the meadow
+# view's clearing (the nearest flat one) in 8 headings: no 5 m step steeper than 12 % along it or 15 % across it (a
+# steep unpaved road's), little bare rock (exposure under 0.3), no water, at least 3 m over the sea and, with the
+# forest, no closed canopy over it. The flattest (its steepest step) wins, one that falls before one that rises.
+# Returns [start, heading (rad, the car's rotation.y)].
+func _buggy_track() -> Array:
+	var length := float(args.get("buggy-run", "70"))
+	var cx := float(args.get("treeline-x", "300"))
+	var cz := _meadow_edge(cx) + 60.0
+	var best := INF
+	var best_key := INF
+	var best_p := Vector3(cx, 0, cz)
+	var best_h := 0.0
+	var tested := 0
+	var why := {"sea": 0, "slope": 0, "grade": 0, "cross": 0, "rock": 0, "water": 0, "canopy": 0}
+	for ring in range(0, 61):
+		var r := ring * 32.0
+		var count := maxi(1, int(TAU * r / 32.0))
+		for k in count:
+			var a := TAU * k / count
+			var p := Vector3(cx + r * cos(a), 0, cz + r * sin(a))
+			if absf(p.x) > 1900.0 or absf(p.z) > 1900.0:
+				continue
+			if height_at(p.x, p.z) < gen.sea_level + 3.0:
+				why["sea"] += 1
+				continue
+			# A quick look first: ground sloping more than 12 % over 16 m carries no such run from here.
+			var sx := (height_at(p.x + 8.0, p.z) - height_at(p.x - 8.0, p.z)) / 16.0
+			var sz := (height_at(p.x, p.z + 8.0) - height_at(p.x, p.z - 8.0)) / 16.0
+			if Vector2(sx, sz).length() > 0.12:
+				why["slope"] += 1
+				continue
+			for hd in 8:
+				var yaw := TAU * hd / 8.0
+				var dir := Vector3(sin(yaw), 0, cos(yaw))
+				var side := Vector3(dir.z, 0, -dir.x)
+				var worst := 0.0
+				var prev := height_at(p.x, p.z)
+				var fail := ""
+				for i in int(length / 5.0) + 1:
+					var q := p + dir * (i * 5.0)
+					var h := height_at(q.x, q.z)
+					if i > 0:
+						worst = maxf(worst, absf(h - prev) / 5.0)
+					prev = h
+					if worst > 0.12 or worst >= best_key:
+						fail = "grade"
+					elif absf(height_at(q.x + side.x * 3.0, q.z + side.z * 3.0) - height_at(q.x - side.x * 3.0, q.z - side.z * 3.0)) / 6.0 > 0.15:
+						fail = "cross"
+					elif h < gen.sea_level + 3.0:
+						fail = "sea"
+					elif gen.get_rock_exposure(q) > 0.3:
+						fail = "rock"
+					elif gen.get_water_depth(q) > 0.05:
+						fail = "water"
+					elif veg != null and float((veg.get_canopy_at(q) as Dictionary).get("closure", 0.0)) > 0.1:
+						fail = "canopy"
+					if fail != "":
+						break
+				tested += 1
+				if fail == "":
+					# Among runs as flat, one that falls (a fast run is easier downhill than up).
+					var rise := (prev - height_at(p.x, p.z)) / length
+					var key := worst + maxf(rise, 0.0)
+					if key < best_key:
+						best_key = key
+						best = worst
+						best_p = p
+						best_h = yaw
+				else:
+					why[fail] += 1
+		if best < 0.04:
+			break # flat enough: the nearest such run
+	if best == INF:
+		_log("buggy track: no run of %.0f m found in %d tried (failed on %s); the clearing's centre" % [length, tested, str(why)])
+	else:
+		_log("buggy track: (%.0f, %.1f, %.0f) heading %.0f deg, %.0f m, steepest 5 m step %.1f %%, rise %.1f %% (%d tried)" % [best_p.x, height_at(best_p.x, best_p.z), best_p.z, rad_to_deg(best_h), length, best * 100.0, (best_key - best) * 100.0, tested])
+	return [best_p, best_h]
+
+
 # The meadow's forest edge along x = ex: walking down z from 400, past any wood first (the floodplain meadow need
 # not reach z = 400 in every world), across the meadow (sediment over 0.4) to where the wood starts again.
 func _meadow_edge(ex: float) -> float:
@@ -9323,12 +9403,24 @@ func _place_buggy() -> void:
 		# --buggy=meadow[,,deg]: in the clearing at --treeline-x (300), --buggy-meadow-out m (40) out from its forest edge.
 		bx = float(args.get("treeline-x", "300"))
 		bz = _meadow_edge(bx) + float(args.get("buggy-meadow-out", "40"))
+	var track_heading := NAN
+	if bp[0] == "track":
+		# --buggy=track: the flattest open stretch of soil near the meadow clearing, long enough for a fast run (a dirt
+		# track for dust shots), the car set on it facing along it.
+		var tr := _buggy_track()
+		bx = tr[0].x
+		bz = tr[0].z
+		track_heading = tr[1]
 	var car := (load(path) as PackedScene).instantiate() as Node3D
 	# its tyres press the grass (GrassField3D trample reads the body's real shapes); --buggy-trample=0 for none
 	if args.get("buggy-trample", "1") != "0":
 		car.add_to_group("grass_trample")
-	car.position = Vector3(bx, height_at(bx, bz) + 3.0, bz) # held clear of the ground until the ray places it
+	# Held clear of the ground until the ray places it, and over the ray's start: held 3 m up, the ray stopped on the
+	# car's own roll cage and dropped it 4 m.
+	car.position = Vector3(bx, height_at(bx, bz) + 90.0, bz)
 	car.rotation.y = deg_to_rad(float(bp[2])) if bp.size() > 2 else 0.0
+	if not is_nan(track_heading):
+		car.rotation.y = track_heading
 	car.set("can_sleep", false) # a resting vehicle asleep ignores the throttle
 	car.process_mode = Node.PROCESS_MODE_DISABLED
 	add_child(car)
@@ -9340,12 +9432,14 @@ func _place_buggy() -> void:
 	for i in 2:
 		await get_tree().physics_frame
 	var gy := height_at(bx, bz) + 1.0
-	var hit := get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(Vector3(bx, gy + 60.0, bz), Vector3(bx, gy - 80.0, bz)))
+	var rq := PhysicsRayQueryParameters3D.create(Vector3(bx, gy + 60.0, bz), Vector3(bx, gy - 80.0, bz))
+	var hit := get_world_3d().direct_space_state.intersect_ray(rq)
 	if not hit.is_empty():
 		gy = (hit["position"] as Vector3).y + 0.3
 	car.global_position = Vector3(bx, gy, bz)
 	car.process_mode = Node.PROCESS_MODE_INHERIT
 	_log("buggy spawn at %.2f m (%s)" % [gy, "ray" if not hit.is_empty() else "coarse + 1 m"])
+
 	if prints != null:
 		prints.follow_target = prints.get_path_to(car)
 	if args.has("buggy-grains") and prints != null and ClassDB.class_exists("PhysXGroundGrains3D"):
