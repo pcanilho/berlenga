@@ -4724,12 +4724,15 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 
 		Aftermath::get_singleton()->register_shader(AFTERMATH_SHADER_SPIRV, decoded_spirv.ptr(), decoded_spirv.size());
 
-		// A graphics stage that re-spirv specializes never builds a pipeline from this module: every pipeline gets a
+		// A raster stage that re-spirv specializes never builds a pipeline from this module: every pipeline gets a
 		// module of its own specialized SPIR-V (render_pipeline_create()), which makes one from respv_stage_spirv in
 		// the rare case re-spirv fails. The module only held the driver's copy of the SPIR-V, for every material
-		// variant loaded (about 180 MB on a CPU device in the landscape bench), so it is not made.
+		// variant loaded (about 180 MB on a CPU device in the landscape bench), so it is not made. Compute and ray
+		// tracing stages (raygen, hit, miss, intersection) are built from this module directly, so they keep it: a
+		// ray tracing pipeline given a null module traced garbage or hung the GPU.
 		const ShaderStage rd_stage = shader_refl.stages_vector[i];
-		const bool module_deferred = store_respv && rd_stage != SHADER_STAGE_COMPUTE && !shader_info.respv_stage_spirv.is_empty() && !shader_info.respv_stage_spirv[shader_info.respv_stage_spirv.size() - 1].is_empty();
+		const bool raster_stage = rd_stage == SHADER_STAGE_VERTEX || rd_stage == SHADER_STAGE_FRAGMENT || rd_stage == SHADER_STAGE_TESSELATION_CONTROL || rd_stage == SHADER_STAGE_TESSELATION_EVALUATION;
+		const bool module_deferred = store_respv && raster_stage && !shader_info.respv_stage_spirv.is_empty() && !shader_info.respv_stage_spirv[shader_info.respv_stage_spirv.size() - 1].is_empty();
 		vk_module = VK_NULL_HANDLE;
 		if (!module_deferred) {
 			VkShaderModuleCreateInfo shader_module_create_info = {};
@@ -7529,6 +7532,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 		for (uint32_t j = 0; j < shader_info->vk_stages_create_info.size(); j++) {
 			const VkPipelineShaderStageCreateInfo &create_info = shader_info->vk_stages_create_info[j];
 			if (create_info.stage & RD_STAGE_TO_VK_SHADER_STAGE_BITS[shader.shader_stage]) {
+				ERR_FAIL_COND_V_MSG(create_info.module == VK_NULL_HANDLE, RaytracingPipelineID(), vformat("Ray tracing stage %s of shader \"%s\" has no shader module.", String(SHADER_STAGE_NAMES[shader.shader_stage]), shader_info->name));
 				stages[i] = create_info;
 
 				if (shader.specialization_constants.size()) {
@@ -7617,6 +7621,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 		for (uint32_t j = 0; j < shader_info->vk_stages_create_info.size(); j++) {
 			const VkPipelineShaderStageCreateInfo &create_info = shader_info->vk_stages_create_info[j];
 			if (create_info.stage & RD_STAGE_TO_VK_SHADER_STAGE_BITS[shader.shader_stage]) {
+				ERR_FAIL_COND_V_MSG(create_info.module == VK_NULL_HANDLE, RaytracingPipelineID(), vformat("Ray tracing stage %s of shader \"%s\" has no shader module.", String(SHADER_STAGE_NAMES[shader.shader_stage]), shader_info->name));
 				stages[i] = create_info;
 
 				if (shader.specialization_constants.size()) {
