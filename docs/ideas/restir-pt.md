@@ -171,6 +171,17 @@ old 15.55, slice 2 17.06, slice 3 15.82. PSNR at low spp drops (4 spp: 23.61 aga
 light that was missing is a noisy caustic-like patch; the earlier gains were partly that bias. Canopy, 4 spp: 28.83
 dB, mean 75.99 (76.22 without reuse).
 
+## Step 4 (early): decorrelation for DLSS Ray Reconstruction
+
+RTXDI 3.1 (ChangeLog 3.1.0; its library's default parameters: factor 0.4, stagnancy exponent 0.5, EMA 0.2, age
+over 40 frames) keeps ReSTIR's signal suited to RR, which expects samples independent from frame to frame. Each
+reservoir now carries its sample's age (7 bits of the flags word) and a smoothed stagnancy (a new eleventh word,
+reprojected by the temporal pass); with RR on, the spatial pass shades with the pixel's own initial sample with
+probability saturate(1.6 sqrt(stagnancy)), and stores the resampled reservoir as history either way. Both
+estimates are unbiased, so the mixture is. Forced on without RR on lavapipe: canopy mean 75.96 (75.99 without),
+room 4 spp 13.18 (14.09; within that shot's noise). Its effect needs RR on the PC. RTXDI's firefly replacement
+(boiling filter) is not in yet.
+
 ## Step 2, slice 4 (design): one reservoir for direct and indirect light
 
 ReSTIR PT Enhanced section 6.1: the pixel's reservoir holds either the camera hit's light sample (NEE, reconnecting
