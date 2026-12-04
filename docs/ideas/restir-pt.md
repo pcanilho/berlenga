@@ -281,6 +281,31 @@ Not yet: the reservoir's light is one resampled sample, so at 2 to 4 spp without
 still win by about 1 dB; at 1 spp (the target, with RR) the reservoir wins. A pixel could shade several reservoir
 samples later.
 
+## Step 3 (design): hybrid shift with random replay
+
+Today a sample moves to another surface only by reconnection at x2, which the shift rule allows only where x2 is
+rough (footprint test) or the sky. A glossy or wet x2 (a puddle, a lacquered floor, a window) is reused by its own
+pixel alone, and those are the noisy places at 1 spp. The hybrid shift (Lin et al. 2022, GRIS; used by ReSTIR PT
+and Enhanced) replays the sample's random numbers from the other surface for as long as the vertices are
+not reconnectable, then reconnects at the first pair that is.
+
+- Random numbers per bounce. Each bounce after x1 draws from its own stream, seeded from the path's seed and the bounce
+  index (rng = hash(seed, k)), so a vertex that uses more or fewer numbers in the shifted path does not throw the rest
+  out of step. With reuse off nothing changes (the streams are only reseeded when the reservoirs are on).
+- Reservoir: the path's seed and k, the index of the reconnection vertex (the first rough x_k with a rough x_(k-1)
+  or the sky), with x_k, its normal and the radiance from it as now. Two uints more.
+- Replay. The pair pass (and the temporal pass) trace the shifted path from the other surface: the same per-bounce
+  streams through the hit shaders in a replay mode (a payload flag: sample the BSDF as usual, but no light samples,
+  cache reads, caustics or guide writes) up to x_(k-1), then reconnect to x_k. The Jacobian is the product over the
+  replayed vertices of the ratio of the BSDF sampling densities, times the reconnection's geometry ratio at x_k (as
+  GRIS derives it). A replay that ends early, changes lobe or misses x_k's visibility gives zero.
+- Cost. A replay is a short path per pair, only where the sample is not reconnectable at x2; Enhanced compacts
+  the pixels that need it into a list before tracing so the warps stay full. The replay length starts capped at 2
+  bounces, to be tuned on the PC.
+
+This needs a replay mode in the closest hit (raytracing_closest_hit_common_inc.glsl) and per-bounce streams in the
+path loop, both the path tracing core owner's code; it lands after agreeing them there.
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
