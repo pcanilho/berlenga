@@ -1040,6 +1040,8 @@ void fragment() {
 		_hide_under.call_deferred()
 	if OS.get_environment("GRASS_DIAG").contains("nograss"):
 		_hide_grass.call_deferred()
+	if OS.get_environment("GRASS_DIAG").contains("nocover"):
+		_hide_cover.call_deferred() # Raster cost split (4 Dec): every VegetationField3D (herbs, groves, near plants) hidden.
 	if OS.get_environment("GRASS_DIAG").contains("notrample"):
 		_no_trample.call_deferred()
 	if OS.get_environment("GRASS_DIAG").contains("novf"):
@@ -4471,6 +4473,11 @@ func _hide_grass() -> void:
 	grass.visible = false
 	if under:
 		under.visible = false
+
+
+func _hide_cover() -> void:
+	for n in find_children("*", "VegetationField3D", true, false):
+		(n as Node3D).visible = false
 
 
 func _no_trample() -> void:
