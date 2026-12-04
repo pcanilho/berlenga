@@ -2775,10 +2775,13 @@ As built:
   `tree_base_lift` = stilt_height; VegetationField3D raises the instance by it (vegetation f1cceef5).
 - STAND_ALDER_CARR (20): stilt-rooted alder (`wet_band` 1: stilt 0.3-0.9 m a variant) allowed in 0.5 m of water on
   wet ground (wetness 6 and up), birch on the hummocks, white willow saplings at the open edges, the lead's deadwood.
-- STAND_FLOODPLAIN_WILLOW (21): stand-grown old white willows (`wet_band` 2: years x1.0-1.3, veteran 0.35-0.8, limb
-  breakage 1.4-2.0) in up to 0.7 m of water from 6 m into the channel to 60 m out, dense willow thickets on the bars
-  (shade under 0.35), black alder where the ground rises (a canopy tree among the willows, shade up to 0.55: the
-  open-grown form needs shade under 0.3, which the willows' closed canopy never leaves, so it had placed nowhere).
+- STAND_FLOODPLAIN_WILLOW (21): old white willows (`wet_band` 2: years x1.0-1.3, veteran 0.35-0.8, limb breakage
+  1.4-2.0), open-grown and spaced at their measured crown width, 9.6 m (Popovic et al. 2024: old Danube willows 17.6 m
+  tall, crowns 6-15 m across, DBH 87 cm, stands with many clearings; Becker, Egger and Wittmann 2024: about 370 stems
+  a hectare in the Danube Delta's natural willow forest, saplings included), in up to 0.7 m of water from 6 m into the
+  channel to 60 m out; dense willow thickets on the bars (shade under 0.35); open-grown black alder and black poplar
+  in the light between the willows where the ground rises. (Stand-grown at 7 m the willows closed into a wood of
+  drawn-up poles, and the open alder found no light anywhere.)
 - Not done: flood marks (a silt line on the trunks at the high-water height); the bark's vertex colour can only darken,
   so a silt crust needs its own shader term.
 
