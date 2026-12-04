@@ -47,7 +47,10 @@ func _init() -> void:
 
 	var env := Environment.new()
 	var sky := Sky.new()
-	sky.sky_material = WeatherSkyMaterial.new()
+	var sky_mat := WeatherSkyMaterial.new()
+	# No aircraft contrails: a straight streak across a mountain sky reads as a fault in a still.
+	sky_mat.set_shader_parameter("cloud_contrail_traffic", 0.0)
+	sky.sky_material = sky_mat
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
@@ -144,11 +147,11 @@ func _init() -> void:
 	cam.name = "Hero"
 	cam.fov = 60.0
 	cam.far = 20000.0
-	# From the foot of the sunlit south face, 3 m over the ground, looking up 360 m to the crest; the low
-	# December sun comes from behind the left shoulder.
-	cam.position = Vector3(-400, 138, 300)
+	# From the floor of a side valley, 4 m over the ground, looking north up it to the crest; the low December
+	# sun comes from the left, so the drifts in front throw long shadows across the view.
+	cam.position = Vector3(200, 84, 600)
 	_own(root, cam)
-	cam.look_at_from_position(cam.position, Vector3(-150, 480, -260))
+	cam.look_at_from_position(cam.position, Vector3(150, 520, -350))
 
 	var ps := PackedScene.new()
 	var err := ps.pack(root)

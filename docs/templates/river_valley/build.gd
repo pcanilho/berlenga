@@ -46,7 +46,10 @@ func _init() -> void:
 
 	var env := Environment.new()
 	var sky := Sky.new()
-	sky.sky_material = WeatherSkyMaterial.new()
+	var sky_mat := WeatherSkyMaterial.new()
+	# No aircraft contrails: a straight streak across the sky reads as a fault in a still.
+	sky_mat.set_shader_parameter("cloud_contrail_traffic", 0.0)
+	sky.sky_material = sky_mat
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
