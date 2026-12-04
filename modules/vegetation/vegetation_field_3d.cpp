@@ -4158,6 +4158,12 @@ Ref<ArrayMesh> VegetationField3D::_build_far_volume(const PlaceSetup &p_setup, c
 			const float sc = so.customs[v][i].b;
 			const float ry = 0.5f * height * sc;
 			const float rxz = 0.8f * half * sc;
+			if (2.0f * rxz < cell) {
+				// Narrower than a voxel: it could only stand as a whole cell, a box several times its own width (a
+				// 10 cm cushion as a 30 cm cube). Sub-voxel cover is the far colour's (Loubet and Neyret 2017: the
+				// volume prefilters what a voxel can hold; finer cover goes to the surface).
+				continue;
+			}
 			const Vector3 c = o + Vector3(0, ry, 0);
 			const Vector3i lo(int(Math::floor((c.x - rxz) * inv)), int(Math::floor(o.y * inv)), int(Math::floor((c.z - rxz) * inv)));
 			const Vector3i hi(int(Math::floor((c.x + rxz) * inv)), int(Math::floor((c.y + ry) * inv)), int(Math::floor((c.z + rxz) * inv)));
@@ -4195,6 +4201,25 @@ Ref<ArrayMesh> VegetationField3D::_build_far_volume(const PlaceSetup &p_setup, c
 			solid.insert(kv.key);
 			top = MAX(top, kv.key.y);
 			bottom = MIN(bottom, kv.key.y);
+		}
+	}
+	// A voxel with no solid neighbour is a lone box on open ground: drawn, it reads as a dark cube, not a plant. Sparse
+	// stands (scree and fell-field cushions, scattered shrubs) are the far colour's; the shell keeps only the voxels
+	// that join into a clump.
+	{
+		const Vector3i nb[6] = { Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, -1, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1) };
+		LocalVector<Vector3i> lone;
+		for (const Vector3i &k : solid) {
+			bool joined = false;
+			for (int f = 0; f < 6 && !joined; f++) {
+				joined = solid.has(k + nb[f]);
+			}
+			if (!joined) {
+				lone.push_back(k);
+			}
+		}
+		for (const Vector3i &k : lone) {
+			solid.erase(k);
 		}
 	}
 	if (solid.is_empty()) {
