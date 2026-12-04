@@ -57,13 +57,18 @@ func _grow_dune_plants() -> void:
 	# so the plants know where the water is (the sea floor is not dry land).
 	# The rivers lay their channel sections on their first physics frame (they ray the ground), so a map baked
 	# before then has no rivers in it: no water distance along them, and no waterside plants.
-	for i in 600:
-		var built := true
-		for r in $Terrain.find_children("*", "PhysXRiver3D", true, false):
-			built = built and r.get_section_count() >= 2
-		if built:
-			break
+	# Two physics frames put the ground's collision in the world; a river still without sections then is rebuilt
+	# once, not waited on frame by frame (a software renderer takes a minute a frame, and a river too short for
+	# two sections never gets them).
+	for i in 2:
 		await get_tree().physics_frame
+	var unbuilt := 0
+	for r in $Terrain.find_children("*", "PhysXRiver3D", true, false):
+		if r.get_section_count() < 2:
+			r.rebuild()
+			if r.get_section_count() < 2:
+				unbuilt += 1
+	_t("rivers (%d without sections)" % unbuilt)
 	var water: Array[NodePath] = []
 	for w in $Terrain.find_children("*", "", true, false):
 		if w is PhysXRiver3D or w.has_method("get_water_level"):
