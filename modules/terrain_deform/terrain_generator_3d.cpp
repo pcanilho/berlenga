@@ -6207,6 +6207,16 @@ TypedArray<Transform3D> TerrainGenerator3D::get_holes() const {
 }
 
 real_t TerrainGenerator3D::get_height(const Vector3 &p_global_position) const {
+	if (!has_result()) {
+		// Asked before the ground exists (a script's _ready runs before generate_on_ready's deferred run): say so once
+		// per generator, so a NaN does not travel on unnoticed into a camera or a body's transform.
+		if (!warned_no_result) {
+			warned_no_result = true;
+			ERR_PRINT(vformat("TerrainGenerator3D \"%s\": get_height() called before the ground is generated; it returns NaN. Check has_result(), or wait for the \"generated\" signal.", get_name()));
+		}
+		return NAN;
+	}
+	warned_no_result = false;
 	return _ground(p_global_position.x, p_global_position.z);
 }
 
