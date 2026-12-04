@@ -20,6 +20,8 @@ extends Node3D
 #   --head           with --close: the top of the first plant from 15 cm (flower and seed heads)
 #   --wear=W         leaf wear 0..1 (default the generator's 0.5)
 #   --wind=x,z       fallback wind for the plants (default none)
+#   --rigid[=W]      rigid sway: each plant turns about its root as one body at bend weight W (0.6), no card swing
+#                    or flutter (the plant shader's rigid_sway, for path tracing small plants as one transform)
 #   --dump=dir       save the baked textures of the first seed as PNGs
 #   --seq=N          save N frames in a row as path_000.png... (runs itself with --fixed-fps 30 unless given one)
 #   --stand=S        give the litter and seedling presets the leaves of floor stand S (make_floor's FloorStand)
@@ -48,6 +50,7 @@ var macro := false
 var bank := false
 var low := false
 var notex := false
+var rigid := -1.0 # --rigid[=W]: the plant shader's rigid_sway at weight W
 var dump := ""
 var push := false
 var still := false
@@ -97,6 +100,7 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	return true
 
 func _ready() -> void:
+	get_tree().node_added.connect(_rigid_node)
 	for a in OS.get_cmdline_user_args():
 		if a == "--test": test = true
 		elif a == "--raster": raster = true
@@ -107,6 +111,8 @@ func _ready() -> void:
 		elif a == "--bank": bank = true
 		elif a == "--low": low = true
 		elif a == "--notex": notex = true
+		elif a == "--rigid": rigid = 0.6
+		elif a.begins_with("--rigid="): rigid = float(a.substr(8))
 		elif a.begins_with("--dump="): dump = a.substr(7)
 		elif a == "--push": push = true
 		elif a == "--still": still = true
@@ -1222,3 +1228,21 @@ func _process(_d: float) -> void:
 		get_viewport().get_texture().get_image().save_png(out)
 		print("saved ", out)
 	get_tree().quit()
+
+
+# --rigid: every plant material in the scene sways rigidly (set as each node enters, MultiMesh meshes included).
+func _rigid_node(n: Node) -> void:
+	if rigid < 0.0 or not (n is GeometryInstance3D):
+		return
+	var m: Mesh = null
+	if n is MeshInstance3D:
+		m = n.mesh
+	elif n is MultiMeshInstance3D and n.multimesh != null:
+		m = n.multimesh.mesh
+	if m == null:
+		return
+	for si in m.get_surface_count():
+		var mat := m.surface_get_material(si) as ShaderMaterial
+		if mat != null:
+			mat.set_shader_parameter("rigid_sway", true)
+			mat.set_shader_parameter("rigid_weight", rigid)

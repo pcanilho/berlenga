@@ -32,6 +32,14 @@
 #include "core/object/worker_thread_pool.h"
 #include "core/templates/safe_refcount.h"
 #include "core/os/os.h"
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+#include "core/io/marshalls.h"
+#include "core/io/resource_loader.h"
+#include "core/io/resource_saver.h"
+#include "core/os/mutex.h"
+#include "modules/terrain_deform/world_cache.h"
+#include "scene/resources/material.h"
 #include "servers/rendering/rendering_server.h"
 #include "scene/resources/3d/importer_mesh.h"
 
@@ -7520,11 +7528,170 @@ struct MakeSetJob {
 	Array args; // For "variants": preset, count.
 	Variant result;
 	String error;
+	String cache_name; // The set's world cache piece, empty when not cached.
+	bool from_cache = false;
 };
+
+// Species sets in the world cache (world_cache.h; issue 431): a set is a pure function of its call (the generators
+// draw from their own seeded hashes) and of the code, which the cache's key already holds (the executable's stamp), so
+// a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
+// binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
+// bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
+const char *SET_STAGE = "plant_sets_v1";
+BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
+
+String set_temp_path(const String &p_name) {
+	return OS::get_singleton()->get_temp_path().path_join(vformat("berlenga_plant_set_%d_%s.res", OS::get_singleton()->get_process_id(), p_name));
+}
+
+String set_cache_name(const StringName &p_method, const Array &p_args) {
+	if (!WorldCache::is_enabled()) {
+		return String();
+	}
+	WorldCacheKey key(SET_STAGE);
+	const CharString m = String(p_method).utf8();
+	key.array(m.get_data(), m.length());
+	int len = 0;
+	if (encode_variant(p_args, nullptr, len, false) != OK || len <= 0) {
+		return String();
+	}
+	Vector<uint8_t> buf;
+	buf.resize(len);
+	if (encode_variant(p_args, buf.ptrw(), len, false) != OK) {
+		return String();
+	}
+	key.array(buf.ptr(), buf.size());
+	return key.finish();
+}
+
+bool set_load(const String &p_name, Variant &r_result) {
+	Vector<uint8_t> bytes;
+	if (!WorldCache::load_any(SET_STAGE, p_name, bytes) || bytes.is_empty()) {
+		return false;
+	}
+	const String path = set_temp_path(p_name);
+	{
+		Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
+		if (f.is_null()) {
+			return false;
+		}
+		f->store_buffer(bytes.ptr(), bytes.size());
+	}
+	// Ignored by the resource cache, so every load is a fresh copy the caller may change.
+	const Ref<Resource> holder = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_IGNORE_DEEP);
+	DirAccess::remove_absolute(path);
+	if (holder.is_null() || !holder->has_meta(SNAME("set"))) {
+		return false;
+	}
+	r_result = holder->get_meta(SNAME("set"));
+	return true;
+}
+
+void set_store(const String &p_name, const Variant &p_result) {
+	Ref<Resource> holder;
+	holder.instantiate();
+	holder->set_meta(SNAME("set"), p_result);
+	const String path = set_temp_path(p_name);
+	Error err;
+	{
+		MutexLock lock(set_save_mutex);
+		err = ResourceSaver::save(holder, path);
+	}
+	if (err == OK) {
+		const Vector<uint8_t> bytes = FileAccess::get_file_as_bytes(path);
+		if (!bytes.is_empty()) {
+			WorldCache::store(SET_STAGE, p_name, bytes.ptr(), bytes.size());
+		}
+	}
+	DirAccess::remove_absolute(path);
+}
+
+// One shader object per shader code across the sets: a set loaded from the cache brings its own copies of the shared
+// plant shaders, which would each compile; its materials take the live ones instead. Meshes and textures are not
+// walked into (their arrays live on the rendering server), only what holds materials.
+void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_by_code, bool p_replace, HashSet<ObjectID> &r_seen) {
+	switch (p_value.get_type()) {
+		case Variant::ARRAY: {
+			const Array a = p_value;
+			for (int i = 0; i < a.size(); i++) {
+				set_share_shaders(a[i], r_by_code, p_replace, r_seen);
+			}
+		} break;
+		case Variant::DICTIONARY: {
+			const Dictionary d = p_value;
+			for (const KeyValue<Variant, Variant> &kv : d) {
+				set_share_shaders(kv.value, r_by_code, p_replace, r_seen);
+			}
+		} break;
+		case Variant::OBJECT: {
+			Object *o = p_value.get_validated_object();
+			if (!o || r_seen.has(o->get_instance_id())) {
+				return;
+			}
+			r_seen.insert(o->get_instance_id());
+			if (ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(o)) {
+				const Ref<Shader> sh = sm->get_shader();
+				if (sh.is_valid()) {
+					const String code = sh->get_code();
+					const Ref<Shader> *live = r_by_code.getptr(code);
+					if (!live) {
+						r_by_code.insert(code, sh);
+					} else if (p_replace && *live != sh) {
+						sm->set_shader(*live);
+					}
+				}
+				set_share_shaders(sm->get_next_pass(), r_by_code, p_replace, r_seen);
+				return;
+			}
+			if (Material *m = Object::cast_to<Material>(o)) {
+				set_share_shaders(m->get_next_pass(), r_by_code, p_replace, r_seen);
+				return;
+			}
+			if (Mesh *mesh = Object::cast_to<Mesh>(o)) {
+				for (int i = 0; i < mesh->get_surface_count(); i++) {
+					set_share_shaders(mesh->surface_get_material(i), r_by_code, p_replace, r_seen);
+				}
+				if (ArrayMesh *am = Object::cast_to<ArrayMesh>(o)) {
+					set_share_shaders(am->get_shadow_mesh(), r_by_code, p_replace, r_seen);
+				}
+				return;
+			}
+			if (Object::cast_to<Texture>(o) || Object::cast_to<Shader>(o) || Object::cast_to<Image>(o)) {
+				return;
+			}
+			List<PropertyInfo> props;
+			o->get_property_list(&props);
+			for (const PropertyInfo &pi : props) {
+				if ((pi.usage & PROPERTY_USAGE_STORAGE) && (pi.type == Variant::OBJECT || pi.type == Variant::ARRAY || pi.type == Variant::DICTIONARY)) {
+					set_share_shaders(o->get(pi.name), r_by_code, p_replace, r_seen);
+				}
+			}
+			List<StringName> metas;
+			o->get_meta_list(&metas);
+			for (const StringName &mn : metas) {
+				set_share_shaders(o->get_meta(mn), r_by_code, p_replace, r_seen);
+			}
+		} break;
+		default:
+			break;
+	}
+}
 } // namespace
 
 void PlantGenerator::_make_set_job(void *p_jobs, uint32_t p_index) {
 	MakeSetJob &job = static_cast<MakeSetJob *>(p_jobs)[p_index];
+	if (!job.cache_name.is_empty() && set_load(job.cache_name, job.result)) {
+		job.from_cache = true;
+		return;
+	}
+	_make_set_job_run(&job);
+	if (!job.cache_name.is_empty() && job.error.is_empty() && job.result.get_type() != Variant::NIL) {
+		set_store(job.cache_name, job.result);
+	}
+}
+
+void PlantGenerator::_make_set_job_run(void *p_job) {
+	MakeSetJob &job = *static_cast<MakeSetJob *>(p_job);
 	if (job.method == SNAME("variants")) {
 		Ref<PlantGenerator> pg;
 		pg.instantiate();
@@ -7580,6 +7747,9 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 			job.args.push_back(mb->get_default_argument(a));
 		}
 	}
+	for (MakeSetJob &job : jobs) {
+		job.cache_name = set_cache_name(job.method, job.args);
+	}
 	// The shared shaders are made lazily, once: here, before any worker asks for them.
 	_plant_shader(false);
 	_plant_shader(true);
@@ -7616,6 +7786,37 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 		}
 		wtp->wait_for_group_task_completion(g);
 		rs->sync();
+	}
+	// Sets from the cache take the live shaders (the generated sets' first, by code).
+	int cached = 0;
+	for (const MakeSetJob &job : jobs) {
+		cached += job.from_cache ? 1 : 0;
+	}
+	if (cached > 0) {
+		HashMap<String, Ref<Shader>> by_code;
+		for (const Ref<Shader> &sh : shaders) {
+			if (sh.is_valid()) {
+				by_code.insert(sh->get_code(), sh);
+			}
+		}
+		if (impostor_shader.is_valid()) {
+			by_code.insert(impostor_shader->get_code(), impostor_shader);
+		}
+		HashSet<ObjectID> seen;
+		for (const MakeSetJob &job : jobs) {
+			if (!job.from_cache) {
+				set_share_shaders(job.result, by_code, false, seen);
+			}
+		}
+		for (const MakeSetJob &job : jobs) {
+			if (job.from_cache) {
+				set_share_shaders(job.result, by_code, true, seen);
+			}
+		}
+	}
+	last_sets_cached = cached;
+	if (cached > 0) {
+		print_line(vformat("PlantGenerator.make_sets: %d of %d sets from the world cache.", cached, int(jobs.size())));
 	}
 	Array out;
 	for (const MakeSetJob &job : jobs) {
@@ -7654,6 +7855,11 @@ uniform float stiffness = 1.0; // Over the grass: 1 bends as much, 2 half as muc
 uniform float height = 0.3; // The plant's height, for the wind profile and the flutter.
 uniform float sway_hz = 1.0; // The plant's first natural frequency (PlantGenerator::_sway_of()).
 uniform float sway_damping = 0.15; // Its damping ratio.
+// Rigid sway (docs/ideas/tetrahedral-cages.md, small plants): the whole plant turns about its root as one body, by
+// the bend its parts take at rigid_weight, with no leaf card swing or flutter. Its motion is then one rotation, which
+// a path tracer carries in the instance (or a one-tet cage) instead of capturing every vertex. Off by default.
+uniform bool rigid_sway = false;
+uniform float rigid_weight = 0.6;
 #ifdef PLANT_TEXTURED
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic;
@@ -7800,7 +8006,7 @@ void vertex() {
 		//   about 30 percent above it at about pi/4 (Ficus at 5 m/s); damping 3 to 8 percent, so two tones at
 		//   f (1 -+ 0.05) beat. A little bending about the across-wind axis at the same rate.
 		// Each card turns rigidly about its base (Crysis's detail bending, Sousa, GPU Gems 3, 16).
-		if (UV2.x > 0.0) {
+		if (UV2.x > 0.0 && !rigid_sway) {
 			vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(MODEL_MATRIX[3].xyz, max(height * 0.66, 0.05));
 			float lws = length(lw.xz);
 			if (lws > 0.3) {
@@ -7827,7 +8033,7 @@ void vertex() {
 			}
 		}
 	}
-	float w = clamp(UV2.x, 0.0, 1.0);
+	float w = rigid_sway ? rigid_weight : clamp(UV2.x, 0.0, 1.0);
 	vec3 root = MODEL_MATRIX[3].xyz;
 	mat3 to_local = inverse(mat3(MODEL_MATRIX));
 	vec3 rest_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -7863,7 +8069,7 @@ void vertex() {
 		// place UV2.y carries; the push's direction comes from the field at that base and at this
 		// part, its strength from whichever is pressed harder.
 		float turns = floor(UV2.y);
-		float dist = (UV2.y - turns) * 2.0;
+		float dist = rigid_sway ? 0.0 : (UV2.y - turns) * 2.0;
 		float ha = (turns + 0.5) / 1024.0 * 6.2831853;
 		vec3 pivot = vec3(cos(ha) * dist, 0.0, sin(ha) * dist);
 		vec3 rel = VERTEX - pivot;
@@ -7871,6 +8077,9 @@ void vertex() {
 		float hl = length(hd);
 		hd = hl > 1e-4 ? hd / hl : vec2(0.0);
 		float upright = max(rel.y, 0.0) / max(max(rel.y, 0.0) + hl, 1e-4);
+		if (rigid_sway) {
+			upright = 1.0; // Pressed as one body too: laid along the push, no part swung about its own base.
+		}
 		float press = 0.0;
 		vec2 push = vec2(0.0);
 		if (grass_trample_rect.z > 0.0) {
@@ -7943,11 +8152,15 @@ void vertex() {
 			NORMAL = rotate_about(NORMAL, vec3(0.0, -1.0, 0.0), swing);
 		}
 		VERTEX = pivot + rel;
-		// Spreading parts laid down past flat would go under the ground.
-		VERTEX.y = max(VERTEX.y, min(rest_y, 0.01 * w));
+		// Spreading parts laid down past flat would go under the ground (not in rigid sway: one body, one rotation).
+		if (!rigid_sway) {
+			VERTEX.y = max(VERTEX.y, min(rest_y, 0.01 * w));
+		}
 		// Leaf flutter: a few millimetres along the normal, out of phase across the plant.
 		float ph = dot(rest_world, vec3(7.1, 3.3, 5.7));
-		VERTEX += NORMAL * sin(TIME * (6.0 + 3.0 * fract(ph)) + ph) * 0.004 * w * clamp(ws * 0.2, 0.0, 1.0) * clamp(height * 4.0, 0.3, 1.5);
+		if (!rigid_sway) {
+			VERTEX += NORMAL * sin(TIME * (6.0 + 3.0 * fract(ph)) + ph) * 0.004 * w * clamp(ws * 0.2, 0.0, 1.0) * clamp(height * 4.0, 0.3, 1.5);
+		}
 	}
 	// Far distance (docs/ideas/plant-generator.md, stage 6): VegetationField3D gives each instance
 	// its blue-noise rank among the plants kept there (x) and its species' range (y). The share
@@ -11117,6 +11330,7 @@ void PlantGenerator::_bind_methods() {
 	BIND_ENUM_CONSTANT(PRESET_ESPARTO);
 	BIND_ENUM_CONSTANT(PRESET_THATCHING_GRASS);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_sets", "calls"), &PlantGenerator::make_sets);
+	ClassDB::bind_static_method("PlantGenerator", D_METHOD("get_last_sets_cached"), &PlantGenerator::get_last_sets_cached);
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_flowering_grasses", "variants", "textures", "season"), &PlantGenerator::make_flowering_grasses, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("make_dry_tussocks", "variants", "textures", "season"), &PlantGenerator::make_dry_tussocks, DEFVAL(3), DEFVAL(true), DEFVAL(Dictionary()));
 	ClassDB::bind_static_method("PlantGenerator", D_METHOD("set_parallel_sets", "enable"), &PlantGenerator::set_parallel_sets);
