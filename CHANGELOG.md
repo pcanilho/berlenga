@@ -6,6 +6,11 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-f0b43b1e (2026-12-04)
+
+### Added
+- PhysXVehicle3D: a locked differential (DIFFERENTIAL_LOCKED) for the engine drive, so a driven axle turns as one and a wheel that loses grip can't spin up alone.
+
 ## build-a660c80c (2026-12-04)
 
 ### Added
