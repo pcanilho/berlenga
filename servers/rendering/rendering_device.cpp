@@ -862,7 +862,8 @@ Error RenderingDevice::_tlas_instance_staging(AccelerationStructure *p_tlas, uin
 	}
 
 	if (instance_buffer_index == UINT32_MAX) {
-		RDD::BufferID instance_buffer_driver_id = driver->buffer_create(instance_buffer_size, RDD::BUFFER_USAGE_TRANSFER_FROM_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT | RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
+		// Transfer destination too: a transform patch (TLASBuild::transform_patch_buffer) is copied into its records.
+		RDD::BufferID instance_buffer_driver_id = driver->buffer_create(instance_buffer_size, RDD::BUFFER_USAGE_TRANSFER_FROM_BIT | RDD::BUFFER_USAGE_TRANSFER_TO_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT | RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
 		ERR_FAIL_COND_V(!instance_buffer_driver_id, ERR_CANT_CREATE);
 
 		uint8_t *data_ptr = driver->buffer_map(instance_buffer_driver_id);
@@ -1256,6 +1257,9 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 			err = _tlas_write_instances(tlas, p_build.tlas, p_build.instances, nullptr, build);
 		}
 	}
+	if (err == OK && p_build.transform_patch_buffer.is_valid() && !p_build.transform_patch_keys.is_empty()) {
+		err = _tlas_record_transform_patch(tlas, p_build, build.instance_buffer, build.instance_offset);
+	}
 	if (err == OK) {
 		err = _acceleration_structure_batch_push(build);
 	}
@@ -1267,6 +1271,51 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 
 	tlas->build_serial = acceleration_structure_build_serial;
 	tlas->relocation_serial = acceleration_structure_compaction.relocation_serial;
+	return OK;
+}
+
+// Copies the patched transforms of p_build into the records just written for it, at p_instance_offset of
+// p_instance_buffer. A record's position is its key's in a keyed build, else its key less the instances before it that
+// were left out (mask 0); a key that has no record is skipped.
+Error RenderingDevice::_tlas_record_transform_patch(const AccelerationStructure *p_tlas, const TLASBuild &p_build, RDD::BufferID p_instance_buffer, uint64_t p_instance_offset) {
+	const String api = get_device_api_name();
+	ERR_FAIL_COND_V_MSG(api != "Vulkan" && api != "D3D12", ERR_UNAVAILABLE, "TLAS transform patches need instance records that start with their transform (Vulkan, D3D12).");
+	Buffer *source = _get_buffer_from_owner(p_build.transform_patch_buffer);
+	ERR_FAIL_NULL_V_MSG(source, ERR_INVALID_PARAMETER, "TLAS transform patch buffer is not valid.");
+	ERR_FAIL_COND_V_MSG(uint64_t(p_build.transform_patch_keys.size()) * 48 > source->size, ERR_INVALID_PARAMETER, "TLAS transform patch buffer is smaller than its keys.");
+	const uint32_t instance_size = driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
+
+	thread_local LocalVector<uint32_t> positions;
+	if (!p_build.keyed) {
+		positions.resize(p_build.instances.size());
+		uint32_t written = 0;
+		for (uint32_t i = 0; i < p_build.instances.size(); i++) {
+			positions[i] = p_build.instances[i].mask != 0 ? written++ : UINT32_MAX;
+		}
+	}
+	thread_local LocalVector<RDG::RecordedBufferCopy> copies;
+	copies.clear();
+	for (uint32_t i = 0; i < p_build.transform_patch_keys.size(); i++) {
+		const uint32_t key = p_build.transform_patch_keys[i];
+		ERR_FAIL_COND_V(key >= p_build.instances.size(), ERR_INVALID_PARAMETER);
+		const uint32_t position = p_build.keyed ? p_tlas->keyed.positions[key] : positions[key];
+		if (position == UINT32_MAX) {
+			continue;
+		}
+		RDG::RecordedBufferCopy copy;
+		copy.source = source->driver_id;
+		copy.region.src_offset = uint64_t(i) * 48;
+		copy.region.dst_offset = p_instance_offset + uint64_t(position) * instance_size;
+		copy.region.size = 48;
+		copies.push_back(copy);
+	}
+	if (copies.is_empty()) {
+		return OK;
+	}
+	// After the writes of the matrices, and after the keyed records' own staging copies.
+	draw_graph.add_full_barrier();
+	acceleration_structure_batch.copies_recorded = true;
+	draw_graph.add_buffer_update_untracked(p_instance_buffer, copies);
 	return OK;
 }
 

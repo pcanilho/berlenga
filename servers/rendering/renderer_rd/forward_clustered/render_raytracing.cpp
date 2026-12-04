@@ -570,6 +570,16 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		lss_enabled = lss_shader.pipeline.is_valid();
 	}
 
+	// Transforms of animated tetrahedral cages.
+	{
+		Vector<String> cage_modes;
+		cage_modes.push_back("\n");
+		cage_shader.shader.initialize(cage_modes);
+		cage_shader.version = cage_shader.shader.version_create();
+		cage_shader.version_shader = cage_shader.shader.version_get_shader(cage_shader.version, 0);
+		cage_shader.pipeline = RD::get_singleton()->compute_pipeline_create(cage_shader.version_shader);
+	}
+
 	_omm_initialize();
 }
 
@@ -604,6 +614,10 @@ RenderRaytracing::~RenderRaytracing() {
 	mm_merge_shader.shader.version_free(mm_merge_shader.version);
 	if (lss_shader.version.is_valid()) {
 		lss_shader.shader.version_free(lss_shader.version);
+	}
+	_free_cage_buffers();
+	if (cage_shader.version.is_valid()) {
+		cage_shader.shader.version_free(cage_shader.version);
 	}
 	if (omm_shader.version.is_valid()) {
 		omm_shader.shader.version_free(omm_shader.version);
@@ -2112,6 +2126,10 @@ bool RenderRaytracing::is_rest_surface(const void *p_surf, bool p_off_view) cons
 // Tetrahedral cages
 // ---------------------------------------------------------------------------
 
+// Each tet is grown about its centre by this, so rays can't slip between neighbours where their shared faces meet (as
+// Gruen et al. do; their crack-free variant is 19 to 80 times slower).
+static constexpr real_t RT_CAGE_GROWTH = 2.5e-6;
+
 RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *p_surf, uint32_t p_surface_counter, bool &r_pending) {
 	r_pending = false;
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
@@ -2558,6 +2576,184 @@ void RenderRaytracing::_evict_cage_surfaces(uint32_t p_frame) {
 		memdelete(cage);
 		cage_surfaces.erase(key);
 	}
+}
+
+bool RenderRaytracing::is_cage_animated_surface(const void *p_surf, RTVertexCapture::Mode p_mode) const {
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	// Skinned and blend-shape surfaces deform before vertex() runs, so their corners would miss it: they keep far-rest.
+	return tet_cages && surf->shader && surf->shader->rt_capture.far_rest && !surf->owner->mesh_instance.is_valid() && is_capture_surface(p_surf, p_mode);
+}
+
+const RenderRaytracing::CageCapture *RenderRaytracing::get_cage_capture(const void *p_surf, const LocalVector<RTCaptureRequest> &p_requests) const {
+	const CageCapture *capture = cage_captures.getptr(p_surf);
+	if (!capture || capture->request >= p_requests.size() || !p_requests[capture->request].recorded) {
+		return nullptr;
+	}
+	return capture;
+}
+
+// Queues a capture of the cage corners of every rested surface whose cage is built: the material's own vertex() moves
+// them, every frame (a few thousand points a cage).
+void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size) {
+	if (!tet_cages || rest_view.distance <= 0.0f) {
+		return;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->rt_instances;
+	const Transform3D &camera = p_render_data->scene_data->cam_transform;
+	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
+		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
+		if (!inst || !inst->data || inst->data->base_type == RSE::INSTANCE_PARTICLES || Math::is_zero_approx(inst->transform.basis.determinant())) {
+			continue;
+		}
+		const bool merged = inst->data->base_type != RSE::INSTANCE_MESH;
+		RTInstanceSource source;
+		if (merged && !_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
+			continue;
+		}
+		const Transform3D capture_to_world = merged && source.world_space ? Transform3D() : inst->transform;
+		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			if (!is_cage_animated_surface(surf, p_mode) || !is_rest_surface(surf, true) || cage_captures.has(surf)) {
+				continue;
+			}
+			uint32_t key = 0;
+			uint32_t version = 0;
+			_surface_cache_key(surf, key, version);
+			RTCageSurface *const *cage = cage_surfaces.getptr(key);
+			if (!cage || !(*cage)->built || (*cage)->rid_version != version || !(*cage)->point_mesh.is_valid()) {
+				continue;
+			}
+			void *corners = mesh_storage->mesh_get_surface((*cage)->point_mesh, 0u);
+			if (!corners) {
+				continue;
+			}
+			RTVertexCapture::Layout layout;
+			layout.vertex_count = mesh_storage->mesh_surface_get_vertex_count(corners);
+			layout.instance_count = merged ? _rt_drawn_instances(source, false).count : 1;
+			if (layout.point_count() == 0 || r_arena_size + layout.total_bytes() > UINT32_MAX) {
+				continue;
+			}
+			RTCaptureRequest request;
+			request.surf = surf;
+			request.cage_corners = corners;
+			request.layout = layout;
+			request.arena_offset = uint32_t(r_arena_size);
+			CageCapture capture;
+			capture.request = r_requests.size();
+			capture.arena_word = uint32_t(r_arena_size / 4);
+			capture.corner_stride = layout.vertex_count;
+			cage_captures.insert(surf, capture);
+			r_requests.push_back(request);
+			capture_params.push_back(RTVertexCapture::make_draw_params(layout, request.arena_offset, capture_to_world, camera, Vector3()));
+			r_arena_size += layout.total_bytes();
+		}
+	}
+}
+
+void RenderRaytracing::add_cage_job(const RTCageSurface &p_cage, const CageCapture &p_capture, uint32_t p_drawn_instance, const Transform3D &p_capture_to_world, uint32_t p_first_instance) {
+	const uint32_t count = p_cage.tet_blas.size();
+	if (count == 0) {
+		return;
+	}
+	CageJob job;
+	Transform3D o = p_capture_to_world;
+	o.origin -= trace_origin;
+	for (int row = 0; row < 3; row++) {
+		for (int c = 0; c < 3; c++) {
+			job.o[row * 4 + c] = float(o.basis.rows[row][c]);
+		}
+		job.o[row * 4 + 3] = float(o.origin[row]);
+	}
+	job.corner_word = p_capture.arena_word + p_drawn_instance * p_capture.corner_stride * 3;
+	job.tet_first = p_cage.table_first;
+	job.tet_count = count;
+	job.patch_first = cage_patch_instances.size();
+	cage_jobs.push_back(job);
+	for (uint32_t i = 0; i < count; i++) {
+		cage_patch_instances.push_back(p_first_instance + i);
+	}
+}
+
+// Every built cage's tets and rest inverses in one table, rebuilt whenever a cage lands or goes.
+void RenderRaytracing::_update_cage_table() {
+	if (cage_table_version == cage_version) {
+		return;
+	}
+	cage_table_version = cage_version;
+	cage_table_corners.clear();
+	cage_table_rest.clear();
+	for (KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
+		RTCageSurface &cage = *kv.value;
+		if (!cage.built) {
+			continue;
+		}
+		cage.table_first = cage_table_corners.size() / 4;
+		for (uint32_t c : cage.tet_corners) {
+			cage_table_corners.push_back(c);
+		}
+		for (float f : cage.tet_rest_inverse) {
+			cage_table_rest.push_back(f);
+		}
+	}
+	_rt_update_or_grow_storage(cage_tet_buffer, cage_tet_capacity, cage_table_corners.ptr(), cage_table_corners.size() * sizeof(uint32_t), "RT cage tets");
+	_rt_update_or_grow_storage(cage_rest_buffer, cage_rest_capacity, cage_table_rest.ptr(), cage_table_rest.size() * sizeof(float), "RT cage rest inverses");
+}
+
+// Writes the transforms of this view's animated tets (tet_cage_transforms.glsl) for the TLAS build to patch in.
+void RenderRaytracing::_write_cage_transforms() {
+	cage_patch_keys.clear();
+	if (cage_jobs.is_empty() || !cage_shader.pipeline.is_valid() || !capture_arena.is_valid() || !cage_tet_buffer.is_valid() || !cage_rest_buffer.is_valid()) {
+		cage_jobs.clear();
+		cage_patch_instances.clear();
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	_rt_update_or_grow_storage(cage_job_buffer, cage_job_capacity, cage_jobs.ptr(), cage_jobs.size() * sizeof(CageJob), "RT cage jobs");
+	const uint32_t patch_size = cage_patch_instances.size() * 48;
+	if (patch_size > cage_patch_capacity) {
+		_free_rid_if_valid(cage_patch_buffer);
+		cage_patch_capacity = patch_size + patch_size / 2;
+		cage_patch_buffer = rd->storage_buffer_create(cage_patch_capacity);
+		rd->set_resource_name(cage_patch_buffer, "RT cage transforms");
+	}
+	Vector<RD::Uniform> uniforms;
+	const RID buffers[] = { capture_arena, cage_tet_buffer, cage_rest_buffer, cage_job_buffer, cage_patch_buffer };
+	for (int b = 0; b < 5; b++) {
+		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, b, buffers[b]);
+		uniforms.push_back(u);
+	}
+	RID uniform_set = rd->uniform_set_create(uniforms, cage_shader.version_shader, 0, /*p_linear_pool=*/true);
+	if (!uniform_set.is_valid()) {
+		cage_jobs.clear();
+		cage_patch_instances.clear();
+		ERR_FAIL_MSG("Couldn't bind the cage transform pass.");
+	}
+	const uint32_t jobs = cage_jobs.size();
+	const struct {
+		uint32_t job_count;
+		float growth;
+		uint32_t pad[2];
+	} push = { jobs, float(RT_CAGE_GROWTH), { 0, 0 } };
+	const uint32_t groups_x = MIN(jobs, 65535u);
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, cage_shader.pipeline);
+	rd->compute_list_bind_uniform_set(list, uniform_set, 0);
+	rd->compute_list_set_push_constant(list, &push, sizeof(push));
+	rd->compute_list_dispatch(list, groups_x, (jobs + groups_x - 1) / groups_x, 1);
+	rd->compute_list_end();
+	rd->free_rid(uniform_set);
+	cage_jobs.clear();
+}
+
+void RenderRaytracing::_free_cage_buffers() {
+	_free_rid_if_valid(cage_tet_buffer);
+	_free_rid_if_valid(cage_rest_buffer);
+	_free_rid_if_valid(cage_job_buffer);
+	_free_rid_if_valid(cage_patch_buffer);
+	cage_tet_capacity = cage_rest_capacity = cage_job_capacity = cage_patch_capacity = 0;
+	cage_table_version = UINT64_MAX;
 }
 
 // Captures taken under another mode may belong to surfaces that aren't captured anymore, so all are dropped.
@@ -3238,6 +3434,7 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, LocalVector<RTCaptureRequest> &r_requests) {
 	r_requests.clear();
 	capture_params.clear();
+	cage_captures.clear();
 	_clear_capture_bindings();
 	capture_candidates.clear();
 	capture_arena_used = 0;
@@ -3303,6 +3500,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		capture_params.push_back(RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, candidate.dead_position));
 		arena_size += candidate.layout.total_bytes();
 	}
+	_collect_cage_captures(p_render_data, mode, r_requests, arena_size);
 	_reserve_capture_arena(arena_size);
 	if (r_requests.is_empty()) {
 		return;
@@ -5036,6 +5234,18 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		tlas_builds[1].changed = Span<uint32_t>(persistent->changed_transparent.ptr(), persistent->changed_transparent.size());
 	}
 
+	// Animated cage tets take the transforms _write_cage_transforms() wrote; this frame's entries follow the persistent ones.
+	if (!cage_patch_instances.is_empty() && cage_patch_buffer.is_valid()) {
+		const uint32_t base = persistent ? persistent->tlas_end : 0;
+		cage_patch_keys.resize(cage_patch_instances.size());
+		for (uint32_t i = 0; i < cage_patch_instances.size(); i++) {
+			cage_patch_keys[i] = base + cage_patch_instances[i];
+		}
+		tlas_builds[0].transform_patch_buffer = cage_patch_buffer;
+		tlas_builds[0].transform_patch_keys = Span<uint32_t>(cage_patch_keys.ptr(), cage_patch_keys.size());
+	}
+	cage_patch_instances.clear();
+
 	// The batch waits for the captures and merges writing its inputs; _render_scene() orders its readers after it.
 	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds);
 	if (persistent) {
@@ -6003,9 +6213,12 @@ private:
 			RTSurfaceGroupKey &r_key, uint32_t &r_material_flags) const;
 	uint32_t _push_tlas_instance(const Transform3D &p_transform, RID p_blas, const RTSurfaceGroupKey &p_key, bool p_transparent, bool p_raster_mirror);
 	// One TLAS instance per tet of p_cage, each with its entry; p_instance_data is the MultiMesh record's, if any.
+	// p_surf's cage, captured for drawn instance p_drawn_instance with p_capture_to_world, animates the tets when its corners
+	// were captured this view.
 	void _push_cage_instances(const RenderRaytracing::RTCageSurface &p_cage, const Transform3D &p_transform, const RTSurfaceGroupKey &p_key, bool p_transparent, bool p_raster_mirror,
 			const RTMaterialData *p_mat_data, uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index,
-			uint32_t p_material_slot, uint64_t p_instance_data_address, const MMInstanceData *p_instance_data);
+			uint32_t p_material_slot, uint64_t p_instance_data_address, const MMInstanceData *p_instance_data, const void *p_surf, uint32_t p_drawn_instance,
+			const Transform3D &p_capture_to_world);
 	LocalVector<RenderRaytracing::RTCageSurface *> cage_scratch;
 	void _push_tlas_entry(const RT_GeometryData &p_geometry, const RTGeometrySources &p_sources, uint32_t p_facing_flags, const RTMaterialData *p_mat_data,
 			uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index, uint32_t p_material_slot = UINT32_MAX);
@@ -6170,6 +6383,10 @@ bool RTTlasBuilder::_persistable(const Instance &p_inst, const RTPlanArena &p_ar
 		}
 		// Mesh LOD levels follow the camera.
 		const SurfaceCache *surf = static_cast<const SurfaceCache *>(surface.surf);
+		// An animated cage moves every frame.
+		if (surf && rt.is_cage_animated_surface(surf, ctx.capture_mode)) {
+			return false;
+		}
 		if (lod_threshold > 0.0f && surf && mesh_storage->mesh_surface_has_lod(surf->surface)) {
 			return false;
 		}
@@ -6859,7 +7076,7 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 			const RTMaterialData *mat_data = rt.touch_material(member.material_slot);
 			if (cages[m]) {
 				_push_cage_instances(*cages[m], tlas_transform, _rt_member_key(p_group, member), member.flags & RT_PLAN_SURFACE_TRANSPARENT, p_inst.mirror, mat_data, member.material_flags,
-						p_inst.layer_mask, uniforms_ofs, instance_alpha, motion_index, member.material_slot, 0, nullptr);
+						p_inst.layer_mask, uniforms_ofs, instance_alpha, motion_index, member.material_slot, 0, nullptr, member.surf, 0, p_inst.transform);
 				continue;
 			}
 			const uint32_t lod = any_lod ? _surface_lod(p_inst, member) : 0;
@@ -7119,7 +7336,8 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		if (cage) {
 			const uint64_t data_address = p_instance_data.address != 0 ? p_instance_data.address + uint64_t(mi) * p_instance_data.stride_bytes : 0;
 			_push_cage_instances(*cage, world, p_pending.key, p_pending.transparent, p_pending.raster_mirror, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask,
-					p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index, UINT32_MAX, data_address, &p_instance_data);
+					p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index, UINT32_MAX, data_address, &p_instance_data, p_pending.mm_surf, mi,
+					source.world_space ? Transform3D() : p_pending.instance_transform);
 			continue;
 		}
 
@@ -7178,14 +7396,14 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 	}
 }
 
-// A cage traced at rest: every tet keeps its rest shape, so each traces under the instance's own transform. Each is
-// grown about its centre by RT_CAGE_GROWTH, so rays can't slip between neighbours where their shared faces meet (as
-// Gruen et al. do; their crack-free variant is 19 to 80 times slower).
-static constexpr real_t RT_CAGE_GROWTH = 2.5e-6;
-
+// A cage traced at rest: every tet keeps its rest shape, so each traces under the instance's own transform, grown by
+// RT_CAGE_GROWTH. An animated one (its corners captured this view) gets the transforms of _write_cage_transforms() in
+// the TLAS build.
 void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &p_cage, const Transform3D &p_transform, const RTSurfaceGroupKey &p_key, bool p_transparent, bool p_raster_mirror,
 		const RTMaterialData *p_mat_data, uint32_t p_material_flags, uint32_t p_layers, uint32_t p_uniforms_ofs, float p_instance_alpha, int32_t p_motion_index,
-		uint32_t p_material_slot, uint64_t p_instance_data_address, const MMInstanceData *p_instance_data) {
+		uint32_t p_material_slot, uint64_t p_instance_data_address, const MMInstanceData *p_instance_data, const void *p_surf, uint32_t p_drawn_instance,
+		const Transform3D &p_capture_to_world) {
+	const uint32_t first_instance = rt.tlas_instances.blass.size();
 	RTGeometrySources sources = p_cage.surface.sources;
 	if (p_instance_data_address != 0) {
 		sources.instance_data = p_instance_data->source;
@@ -7200,6 +7418,9 @@ void RTTlasBuilder::_push_cage_instances(const RenderRaytracing::RTCageSurface &
 		const Transform3D grown(Basis().scaled(Vector3(1, 1, 1) * (1 + RT_CAGE_GROWTH)), center * -RT_CAGE_GROWTH);
 		const uint32_t facing_flags = _push_tlas_instance(p_transform * grown, p_cage.tet_blas[t], p_key, p_transparent, p_raster_mirror);
 		_push_tlas_entry(geom, sources, facing_flags, p_mat_data, p_material_flags, p_layers, p_uniforms_ofs, p_instance_alpha, p_motion_index, p_material_slot);
+	}
+	if (const RenderRaytracing::CageCapture *capture = rt.get_cage_capture(p_surf, captures)) {
+		rt.add_cage_job(p_cage, *capture, p_drawn_instance, p_capture_to_world, first_instance);
 	}
 }
 
@@ -7391,6 +7612,9 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	set_rest_view(p_render_data);
 	LocalVector<RID> cage_blas;
 	_build_requested_cages(cage_blas);
+	_update_cage_table();
+	cage_jobs.clear();
+	cage_patch_instances.clear();
 	const RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, &r_captures);
 	RTTlasBuilder builder(*this, p_render_data, ctx, r_captures, state);
 	for (const RID &blas : cage_blas) {
@@ -7400,6 +7624,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	builder.add_multimesh_surfaces();
 	_persistent_finish(state);
 	builder.finish();
+	_write_cage_transforms();
 
 	SceneShaderRaytracing::get_singleton()->finalize_custom_shaders();
 

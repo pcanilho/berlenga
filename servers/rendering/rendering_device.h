@@ -1603,6 +1603,12 @@ public:
 		// new structure.
 		bool keyed = false;
 		Span<uint32_t> changed;
+		// Transforms written on the GPU: instance transform_patch_keys[i] takes the i-th 3x4 row-major float matrix
+		// (48 bytes) of transform_patch_buffer, a storage buffer, in place of its own transform. Copied into its record
+		// once the records are written, behind a full barrier, so the matrices may be written by any command recorded
+		// before the batch. Only where an instance record starts with its transform (Vulkan, D3D12).
+		RID transform_patch_buffer;
+		Span<uint32_t> transform_patch_keys;
 	};
 
 	Error acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds);
@@ -1621,6 +1627,7 @@ public:
 private:
 	Error _tlas_validate_instances(const AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances);
 	Error _tlas_batch_add(const TLASBuild &p_build);
+	Error _tlas_record_transform_patch(const AccelerationStructure *p_tlas, const TLASBuild &p_build, RDD::BufferID p_instance_buffer, uint64_t p_instance_offset);
 	Error _tlas_instance_staging(AccelerationStructure *p_tlas, uint32_t p_size, uint32_t &r_buffer_index, uint32_t &r_offset);
 	Error _tlas_write_keyed(AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, RDG::RecordedAccelerationStructureBuild &r_build);
 	Error _tlas_write_instances(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build);
