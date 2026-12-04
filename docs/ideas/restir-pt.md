@@ -70,7 +70,38 @@ raster against path traced, before anything turns on by default.
 
 ## Step 1 results
 
-Pending (lavapipe canopy shot, `docs/media/showcase --shot=canopy`).
+Lavapipe, 480x270, `docs/media/showcase --shot=canopy` (pergola, leaves, glass under a procedural sky that is the
+ambient light), 8-bit PSNR against 1024 spp with sky sampling off:
+
+| spp | off | on |
+|---|---|---|
+| 1 | 21.86 dB | 23.01 dB |
+| 4 | 27.72 dB | 29.01 dB |
+
+Mean pixel value at 256 spp: 76.96 off, 77.01 on, reference 76.97, so no bias. The gain is in sky-lit shadow
+penumbrae and the shaded faces under the slats; open ground, which the sun lights, does not change. GPU cost still
+needs the PC A/B (one extra visibility ray per shading point while the sky is the ambient light).
+
+## Step 2b: radiance cache under environment fog
+
+The radiance cache was off whenever environment fog was on, because the trainer recorded the bounce segment's fog
+with the surface and a reader then fogged it a second time. The fork's bounce-segment fog is the analytic fog from
+the camera to the hit point (`rt_env_fog_at()`), a function of the hit position, so the trainer now takes it back
+out exactly: L_surface = (L_recorded - inscatter) / transmittance. Cells hold surface light alone, as in Jarosz,
+Donner, Zwicker and Jensen, "Radiance Caching for Participating Media", ACM TOG 27(1), 2008, and NRC (Muller et
+al., SIGGRAPH 2021), which cache surface radiance and leave the medium to the path. Surfaces fogged below 25%
+transmittance do not train (the division would raise the half-float payload's rounding; their readers shade in
+full), and fog-disabled materials neither read nor train while fog is on.
+
+Lavapipe, 480x270, `--shot=room --fog=0.08`, 16 frames, PSNR against 128 spp with the cache off:
+
+| spp | cache off (old fog behaviour) | cache on |
+|---|---|---|
+| 1 | 29.23 dB | 30.49 dB |
+| 4 | 33.59 dB | 34.85 dB |
+
+Means 124.61 (off, 4 spp), 124.69 (on), 124.88 (reference): no visible bias. The cache also ends bounce paths
+early, so on the GPU it should cut time as it does without fog; PC A/B pending.
 
 ## Sources
 

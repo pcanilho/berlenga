@@ -67,6 +67,8 @@ layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 #include "brdf_inc.glsl"
 #define RT_LIGHTS_TRACE_SHADOWS_ONLY
 #include "raytracing_lights_inc.glsl"
+#include "raytracing_radiance_octmap_inc.glsl"
+#include "raytracing_env_fog_inc.glsl"
 
 struct ContinuationReservoir {
 	PathState selected;
@@ -1838,6 +1840,14 @@ void main() {
 				vec3 t = rc_throughput[i];
 				vec3 past = ps.radiance - rc_radiance[i];
 				vec3 l = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
+				if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
+					// The cell keeps the surface's light without the fog the bounce segment laid over it.
+					vec4 fog = rt_env_fog_at(rc_pos[i]);
+					if (fog.a < RT_RC_FOG_MIN_TRANSMITTANCE) {
+						continue;
+					}
+					l = max((l - fog.rgb) / fog.a, vec3(0.0));
+				}
 				rt_rc_write(rc_pos[i], rc_normal[i], l, rc_rng);
 			}
 		}
@@ -1933,34 +1943,7 @@ layout(set = 0, binding = 33) uniform texture2D sky_screen_texture;
 
 layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 
-#ifdef USE_RADIANCE_OCTMAP_ARRAY
-
-layout(set = 0, binding = 7) uniform texture2DArray radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Array-backed octahedral radiance: roughness selects the prefiltered array
-// layer (with a blend between adjacent layers). Ray/hit stages have no
-// screen-space derivatives, so the intra-layer mip is fixed at 0.0; roughness is
-// represented entirely by the layer selection.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	float layer;
-	float blend = modf(clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD, layer);
-	vec3 a = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer), 0.0).rgb;
-	vec3 b = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer + 1.0), 0.0).rgb;
-	return mix(a, b, blend);
-}
-
-#else
-
-layout(set = 0, binding = 7) uniform texture2D radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Single-texture octahedral radiance: roughness maps to the mip LOD.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	return textureLod(sampler2D(radiance_octmap, radiance_sampler), p_oct_uv, clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD).rgb;
-}
-
-#endif // USE_RADIANCE_OCTMAP_ARRAY
+#include "raytracing_radiance_octmap_inc.glsl"
 
 #include "raytracing_sky_nee_inc.glsl"
 
@@ -2196,34 +2179,7 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 };
 // clang-format on
 
-#ifdef USE_RADIANCE_OCTMAP_ARRAY
-
-layout(set = 0, binding = 7) uniform texture2DArray radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Array-backed octahedral radiance: roughness selects the prefiltered array
-// layer (with a blend between adjacent layers). Ray/hit stages have no
-// screen-space derivatives, so the intra-layer mip is fixed at 0.0; roughness is
-// represented entirely by the layer selection.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	float layer;
-	float blend = modf(clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD, layer);
-	vec3 a = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer), 0.0).rgb;
-	vec3 b = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer + 1.0), 0.0).rgb;
-	return mix(a, b, blend);
-}
-
-#else
-
-layout(set = 0, binding = 7) uniform texture2D radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Single-texture octahedral radiance: roughness maps to the mip LOD.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	return textureLod(sampler2D(radiance_octmap, radiance_sampler), p_oct_uv, clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD).rgb;
-}
-
-#endif // USE_RADIANCE_OCTMAP_ARRAY
+#include "raytracing_radiance_octmap_inc.glsl"
 
 layout(set = 0, binding = 39) uniform texture2D rt_dfg;
 
