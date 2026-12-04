@@ -1647,47 +1647,37 @@ float tm_cl_shadow(vec3 p, vec3 nb, vec3 k, vec3 l, float e, float j) {
 )";
 	}
 	if (ground_deform_enabled) {
-		// Landscape3D::_normal_at for the ground patch, from the ground's heights at the landscape's grid nodes: the
-		// ENO slope (Landscape3D::_eno_slope) at each node, blended bilinearly.
+		// Landscape3D::_normal_at for the ground patch: the ENO normal (Landscape3D::_eno_slope) and the central-difference
+		// normal (Landscape3D::_normal_central_at) at each of the landscape's grid nodes under the patch, which
+		// GroundSurface3D works out from the ground's heights (xz of each, y from unit length; rect: the first node, in
+		// grid units, and the count), blended bilinearly. Worked out here from the height map, the tent-filtered face
+		// weights read 324 heights a vertex (GroundSurface3D::_update_land_normals).
 		c += R"(
-float tm_cl_eno(float a2, float a1, float c, float b1, float b2, float s) {
-	float back = c - a1, fwd = b1 - c;
-	float central = 0.5 * (back + fwd);
-	float kink = abs(fwd - back) / s;
-	if (kink < 0.18) {
-		return central;
-	}
-	float eno = abs(c - 2.0 * a1 + a2) <= abs(b2 - 2.0 * b1 + c) ? back : fwd;
-	float t = clamp((kink - 0.18) / (0.35 - 0.18), 0.0, 1.0);
-	return mix(central, eno, t * t * (3.0 - 2.0 * t));
+global uniform sampler2D ground_deform_land_n;
+global uniform vec4 ground_deform_land_rect;
+vec4 tm_cl_node(vec2 g) {
+	ivec2 i = clamp(ivec2(g - ground_deform_land_rect.xy), ivec2(0), max(ivec2(ground_deform_land_rect.zw) - 1, ivec2(0)));
+	return texelFetch(ground_deform_land_n, i, 0);
 }
-float tm_cl_h(vec2 g) {
-	vec2 xz = terrain_cliff_relief.zw + g * terrain_cliff_relief.y;
-	return textureLod(ground_deform_height, (xz - ground_deform_height_rect.xy) / ground_deform_height_rect.zw, 0.0).r;
-}
-vec3 tm_cl_node_n(vec2 g) {
-	float s = terrain_cliff_relief.y;
-	float c = tm_cl_h(g);
-	float sx = tm_cl_eno(tm_cl_h(g - vec2(2.0, 0.0)), tm_cl_h(g - vec2(1.0, 0.0)), c, tm_cl_h(g + vec2(1.0, 0.0)), tm_cl_h(g + vec2(2.0, 0.0)), s);
-	float sz = tm_cl_eno(tm_cl_h(g - vec2(0.0, 2.0)), tm_cl_h(g - vec2(0.0, 1.0)), c, tm_cl_h(g + vec2(0.0, 1.0)), tm_cl_h(g + vec2(0.0, 2.0)), s);
-	return normalize(vec3(-sx, s, -sz));
+vec3 tm_cl_unit(vec2 v) {
+	return vec3(v.x, sqrt(max(1.0 - dot(v, v), 0.0)), v.y);
 }
 vec3 tm_cl_land_n(vec2 xz) {
 	vec2 f = (xz - terrain_cliff_relief.zw) / terrain_cliff_relief.y;
 	vec2 g = floor(f);
 	vec2 u = f - g;
-	return normalize(mix(mix(tm_cl_node_n(g), tm_cl_node_n(g + vec2(1.0, 0.0)), u.x), mix(tm_cl_node_n(g + vec2(0.0, 1.0)), tm_cl_node_n(g + vec2(1.0, 1.0)), u.x), u.y));
+	vec3 a = mix(tm_cl_unit(tm_cl_node(g).xy), tm_cl_unit(tm_cl_node(g + vec2(1.0, 0.0)).xy), u.x);
+	vec3 b = mix(tm_cl_unit(tm_cl_node(g + vec2(0.0, 1.0)).xy), tm_cl_unit(tm_cl_node(g + vec2(1.0, 1.0)).xy), u.x);
+	return normalize(mix(a, b, u.y));
 }
-// Its central-difference normal (Landscape3D::_normal_central_at), for the texture projection on the patch.
-vec3 tm_cl_node_cn(vec2 g) {
-	float s = terrain_cliff_relief.y;
-	return normalize(vec3(-0.5 * (tm_cl_h(g + vec2(1.0, 0.0)) - tm_cl_h(g - vec2(1.0, 0.0))), s, -0.5 * (tm_cl_h(g + vec2(0.0, 1.0)) - tm_cl_h(g - vec2(0.0, 1.0)))));
-}
+// Its central-difference normal, for the texture projection on the patch.
 vec3 tm_cl_land_cn(vec2 xz) {
 	vec2 f = (xz - terrain_cliff_relief.zw) / terrain_cliff_relief.y;
 	vec2 g = floor(f);
 	vec2 u = f - g;
-	return normalize(mix(mix(tm_cl_node_cn(g), tm_cl_node_cn(g + vec2(1.0, 0.0)), u.x), mix(tm_cl_node_cn(g + vec2(0.0, 1.0)), tm_cl_node_cn(g + vec2(1.0, 1.0)), u.x), u.y));
+	vec3 a = mix(tm_cl_unit(tm_cl_node(g).zw), tm_cl_unit(tm_cl_node(g + vec2(1.0, 0.0)).zw), u.x);
+	vec3 b = mix(tm_cl_unit(tm_cl_node(g + vec2(0.0, 1.0)).zw), tm_cl_unit(tm_cl_node(g + vec2(1.0, 1.0)).zw), u.x);
+	return normalize(mix(a, b, u.y));
 }
 // The face weights (Landscape3D::_relief_weights): cliffs from about 50 degrees, banks from about 40.
 vec2 tm_cl_weights(vec3 n) {

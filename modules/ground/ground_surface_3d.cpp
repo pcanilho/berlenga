@@ -31,6 +31,7 @@
 #include "core/os/os.h"
 #include "core/math/random_pcg.h"
 #include "core/templates/hashfuncs.h"
+#include "modules/terrain_deform/landscape_3d.h"
 #include "modules/terrain_deform/terrain_data_map_3d.h"
 #include "modules/terrain_deform/terrain_generator_3d.h"
 #include "modules/world/world_contracts.h"
@@ -640,6 +641,107 @@ void GroundSurface3D::_ground_changed() {
 	} else {
 		height_image->set_data(p_n, p_n, false, Image::FORMAT_RF, bytes);
 		height_texture->update(height_image);
+	}
+	_update_land_normals();
+}
+
+// The landscape's ENO and central-difference normals (Landscape3D::_normal_at, _normal_central_at) at its grid nodes
+// under the patch, from the heights the terrain material reads (height_image, sampled as the shader samples it:
+// linear, clamped at the edges), for the material's patch vertex stage (TerrainMaterial3D tm_cl_land_n). Worked out
+// there, the tent-filtered face weights took 324 height reads a vertex over the patch's 150 thousand vertices in every
+// pass (the coast template on lavapipe: 6.9 s a frame, 3.6 s with these); here they are a few thousand nodes, once
+// each time the ground is sampled.
+void GroundSurface3D::_update_land_normals() {
+	land_grid = Landscape3D::get_last_cliff_relief();
+	land_bank = Landscape3D::get_last_bank_relief();
+	const float s = land_grid.y;
+	const int n = ground_n;
+	Vector4 rect;
+	PackedFloat32Array data;
+	if (material.is_valid() && material->is_class("TerrainMaterial3D") && s > 0.0f && height_image.is_valid() && height_image->get_width() == n && n > 1) {
+		const Vector<uint8_t> raw = height_image->get_data();
+		const float *hp = reinterpret_cast<const float *>(raw.ptr());
+		const auto h = [&](float p_gx, float p_gz) -> float {
+			const float tx = (land_grid.z + p_gx * s) / ground_spacing - float(ground_origin.x);
+			const float tz = (land_grid.w + p_gz * s) / ground_spacing - float(ground_origin.y);
+			const float fx = Math::floor(tx);
+			const float fz = Math::floor(tz);
+			const float ux = tx - fx;
+			const float uz = tz - fz;
+			const int x0 = CLAMP(int(fx), 0, n - 1);
+			const int x1 = CLAMP(int(fx) + 1, 0, n - 1);
+			const int z0 = CLAMP(int(fz), 0, n - 1);
+			const int z1 = CLAMP(int(fz) + 1, 0, n - 1);
+			const float a = Math::lerp(hp[z0 * n + x0], hp[z0 * n + x1], ux);
+			const float b = Math::lerp(hp[z1 * n + x0], hp[z1 * n + x1], ux);
+			return Math::lerp(a, b, uz);
+		};
+		const auto eno = [s](float a2, float a1, float c, float b1, float b2) -> float {
+			const float back = c - a1;
+			const float fwd = b1 - c;
+			const float central = 0.5f * (back + fwd);
+			const float kink = Math::abs(fwd - back) / s;
+			if (kink < 0.18f) {
+				return central;
+			}
+			const float e = Math::abs(c - 2.0f * a1 + a2) <= Math::abs(b2 - 2.0f * b1 + c) ? back : fwd;
+			const float t = CLAMP((kink - 0.18f) / (0.35f - 0.18f), 0.0f, 1.0f);
+			return Math::lerp(central, e, t * t * (3.0f - 2.0f * t));
+		};
+		// The nodes over the lattice, and past it as far as the face weights' tent reaches (twice 2.625 times the
+		// relief) and one more for the blend.
+		const float lo_x = (ground_origin.x - 0.5f) * ground_spacing;
+		const float lo_z = (ground_origin.y - 0.5f) * ground_spacing;
+		const float span = n * ground_spacing;
+		const int m = int(Math::ceil(2.0f * 2.625f * MAX(land_grid.x, land_bank.x) / s)) + 2;
+		const int gx0 = int(Math::floor((lo_x - land_grid.z) / s)) - m;
+		const int gz0 = int(Math::floor((lo_z - land_grid.w) / s)) - m;
+		const int cx = MIN(int(Math::ceil((lo_x + span - land_grid.z) / s)) + m - gx0 + 1, 1024);
+		const int cz = MIN(int(Math::ceil((lo_z + span - land_grid.w) / s)) + m - gz0 + 1, 1024);
+		data.resize(cx * cz * 4);
+		float *w = data.ptrw();
+		for (int j = 0; j < cz; j++) {
+			for (int i = 0; i < cx; i++) {
+				const float gx = float(gx0 + i);
+				const float gz = float(gz0 + j);
+				const float c = h(gx, gz);
+				const float xm = h(gx - 1.0f, gz), xp = h(gx + 1.0f, gz);
+				const float zm = h(gx, gz - 1.0f), zp = h(gx, gz + 1.0f);
+				const float sx = eno(h(gx - 2.0f, gz), xm, c, xp, h(gx + 2.0f, gz));
+				const float sz = eno(h(gx, gz - 2.0f), zm, c, zp, h(gx, gz + 2.0f));
+				const Vector3 ne = Vector3(-sx, s, -sz).normalized();
+				const Vector3 nc = Vector3(-0.5f * (xp - xm), s, -0.5f * (zp - zm)).normalized();
+				float *o = w + (j * cx + i) * 4;
+				o[0] = ne.x;
+				o[1] = ne.z;
+				o[2] = nc.x;
+				o[3] = nc.z;
+			}
+		}
+		rect = Vector4(gx0, gz0, cx, cz);
+	} else {
+		data.resize(4); // a flat node, so the global always holds a texture
+		data.fill(0.0f);
+		rect = Vector4(0, 0, 1, 1);
+	}
+	const int w = int(rect.z);
+	const int hh = int(rect.w);
+	const Vector<uint8_t> bytes = data.to_byte_array();
+	if (land_image.is_valid() && land_image->get_width() == w && land_image->get_height() == hh) {
+		if (land_image->get_data() == bytes && rect == land_rect) {
+			return;
+		}
+		land_image->set_data(w, hh, false, Image::FORMAT_RGBAF, bytes);
+		land_texture->update(land_image);
+		deform_serial_dirty = true; // the path tracer recaptures vertex() output on a parameter change only
+	} else {
+		land_image = Image::create_from_data(w, hh, false, Image::FORMAT_RGBAF, bytes);
+		land_texture = ImageTexture::create_from_image(land_image);
+		globals_published = false; // _publish sends the texture and its rect with the rest
+	}
+	if (rect != land_rect) {
+		land_rect = rect;
+		globals_published = false;
 	}
 }
 
@@ -4370,8 +4472,13 @@ void GroundSurface3D::_build_mesh() {
 	arrays.resize(Mesh::ARRAY_MAX);
 	arrays[Mesh::ARRAY_VERTEX] = verts;
 	arrays[Mesh::ARRAY_NORMAL] = normals;
-	arrays[Mesh::ARRAY_TANGENT] = tangents;
-	arrays[Mesh::ARRAY_TEX_UV] = uvs;
+	// A terrain material reads neither (its vertex stage sets the tangents from the surface; its textures are mapped
+	// in world space): left out, the patch's vertex layout is the landscape's, so it draws with the pipelines
+	// compiled for the landscape, where its own (the same large shader again) took lavapipe minutes more to compile.
+	if (!(material.is_valid() && material->is_class("TerrainMaterial3D"))) {
+		arrays[Mesh::ARRAY_TANGENT] = tangents;
+		arrays[Mesh::ARRAY_TEX_UV] = uvs;
+	}
 	arrays[Mesh::ARRAY_INDEX] = idx;
 	mesh.instantiate();
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
@@ -4461,6 +4568,14 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 		_sample_ground(go, n);
 		globals_published = false;
 	}
+	// The landscape publishes its grid after the ground was first sampled, or changes it: looked at once a second.
+	const uint64_t land_now = OS::get_singleton()->get_ticks_usec();
+	if (land_now - land_check_usec > 1000000) {
+		land_check_usec = land_now;
+		if (Landscape3D::get_last_cliff_relief() != land_grid || Landscape3D::get_last_bank_relief() != land_bank) {
+			_update_land_normals();
+		}
+	}
 	const Vector2 c = r.position + r.size * 0.5f;
 	const bool patch_moved = moved || c != center || (mesh_instance && mesh_instance->get_global_position() != Vector3(c.x, 0, c.y));
 	if (patch_moved) {
@@ -4513,6 +4628,11 @@ void GroundSurface3D::_publish() {
 	_set_global("ground_deform_rect", Vector4(r.position.x, r.position.y, r.size.x, field.texel()), RSE::GLOBAL_VAR_TYPE_VEC4);
 	_set_global("ground_deform_height_rect", Vector4((ground_origin.x - 0.5f) * ground_spacing, (ground_origin.y - 0.5f) * ground_spacing, ground_n * ground_spacing, ground_n * ground_spacing), RSE::GLOBAL_VAR_TYPE_VEC4);
 	_set_global("ground_deform_skirt", Vector4(skirt, terrain_margin, skirt_fade, 0.0f), RSE::GLOBAL_VAR_TYPE_VEC4);
+	if (land_texture.is_null()) {
+		_update_land_normals();
+	}
+	_set_global("ground_deform_land_n", land_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
+	_set_global("ground_deform_land_rect", land_rect, RSE::GLOBAL_VAR_TYPE_VEC4);
 	_publish_near();
 	globals_published = true;
 }
@@ -10800,6 +10920,9 @@ void GroundSurface3D::set_material(const Ref<Material> &p_material) {
 		material->connect(CoreStringName(changed), callable_mp(this, &GroundSurface3D::_on_material_changed));
 	}
 	_update_patch_material();
+	land_grid = Vector4(-1, -1, -1, -1); // the landscape's node normals again, for a terrain material or none
+	land_check_usec = 0;
+	mesh_dirty = true; // a terrain material's patch has the landscape's vertex layout
 	if (is_inside_tree()) {
 		center = Vector2(Math::INF, Math::INF); // re-apply the UV offset
 		_follow(_follow_position());

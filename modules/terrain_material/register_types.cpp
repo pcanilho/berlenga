@@ -102,6 +102,9 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		// The height of the cliff's foot under each of its texels (R, m; the ground's own height off the walls), for
 		// what grows or stains near the foot (desert varnish's iron band).
 		{ "terrain_cliff_foot_map", "sampler2D" },
+		// The landscape's grid-node normals under that patch (GroundSurface3D publishes them): ENO xz, central xz.
+		{ "ground_deform_land_n", "sampler2D" },
+		{ "ground_deform_land_rect", "vec4" },
 		// Landscape3D's bank relief for the same patch (x metres).
 		{ "terrain_bank_relief", "vec4" },
 		// The climate for bare soil: TerrainDataMap3D's climate map (G precipitation m a year), else the weather's

@@ -5991,12 +5991,14 @@ void Landscape3D::_publish_cliff_relief(bool p_clear) {
 	const Vector4 b = p_clear || !_has_heights() ? Vector4() : Vector4(bank_relief, terracette_relief, view_k, view_ortho ? 1.0 : 0.0);
 	if (b != bank_published) {
 		bank_published = b;
+		last_bank_relief = b;
 		RenderingServer::get_singleton()->global_shader_parameter_set("terrain_bank_relief", b);
 	}
 	if (v == cliff_published) {
 		return;
 	}
 	cliff_published = v;
+	last_cliff_relief = v;
 	RenderingServer::get_singleton()->global_shader_parameter_set("terrain_cliff_relief", v);
 }
 
