@@ -26,7 +26,9 @@
 //   factor (half rgb) and roughness, shading normal, geometric normal, where the surface
 //   was last frame (half offset) and the diffuse model; then the roughness of the current sample's x2
 //   (enhanced only, written by the first bounce's hit); then (raygen) the direction to the eye, the
-//   distance to it, and the share of samples shaded from the reservoir (-1: no surface to reuse on).
+//   distance to it, and the share of samples shaded from the reservoir (-1: no surface to reuse on); then
+//   (closest hit, raytracing_restir_pt_inc.glsl) the surface's material for its BSDF (rt_ir_surface()) and the
+//   density of the current sample's bounce direction.
 
 #define RT_IR_BINDING 52
 layout(set = 0, binding = RT_IR_BINDING, std430) restrict buffer IndirectReuseBuffer {
@@ -36,7 +38,7 @@ rt_ir;
 
 #define RT_IR_HEADER 4u // must match RT_INDIRECT_REUSE_HEADER (render_raytracing.h)
 #define RT_IR_STRIDE 11u // must match RT_INDIRECT_REUSE_STRIDE
-#define RT_IR_RECORD 10u // must match RT_INDIRECT_REUSE_RECORD
+#define RT_IR_RECORD 19u // must match RT_INDIRECT_REUSE_RECORD
 #define RT_IR_SLOTS 3u // must match RT_INDIRECT_REUSE_SLOTS: two frames of reservoirs, then the temporal pass's
 #define RT_IR_TEMPORAL_SLOT 2u
 #define RT_IR_PAIR_VIS 6u // must match RT_INDIRECT_REUSE_PAIR_VIS
@@ -117,34 +119,8 @@ float rt_ir_cosine(vec3 N, vec3 Ng, vec3 L) {
 	return c;
 }
 
-// Burley's retro-reflection factor, as godotDiffuseSampleWeight() (1 for Lambert).
-float rt_ir_burley(vec3 N, vec3 V, vec3 L, float p_roughness) {
-	vec3 H = normalize(V + L);
-	float LdotH = clamp(dot(L, H), 0.0, 1.0);
-	float NdotL = clamp(dot(N, L), 0.00001, 1.0);
-	float NdotV = clamp(dot(N, V), 0.00001, 1.0);
-	float fd90_minus_one = 2.0 * p_roughness * LdotH * LdotH - 0.5;
-	return (1.0 + fd90_minus_one * pow(1.0 - NdotL, 5.0)) * (1.0 + fd90_minus_one * pow(1.0 - NdotV, 5.0));
-}
 
-#if defined(RT_STAGE_CLOSEST_HIT)
-// Set by sample_surface_continuation() when it takes the diffuse lobe of a plain surface.
-bool rt_ir_diffuse_taken = false;
-vec3 rt_ir_weight = vec3(0.0); // the throughput before the diffuse weight, times the diffuse reflectance
-
-// The camera ray's first hit (the same for every sample): the surface record raygen reuses with.
-void rt_ir_write_record(vec3 p_hit_pos, vec3 p_prev_pos, vec3 N, vec3 Ng, float p_roughness, bool p_burley) {
-	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
-	vec3 w = rt_ir_diffuse_taken ? rt_ir_weight : vec3(0.0);
-	vec3 d = p_prev_pos - p_hit_pos;
-	rt_ir.data[b] = packHalf2x16(w.rg);
-	rt_ir.data[b + 1u] = packHalf2x16(vec2(w.b, p_roughness));
-	rt_ir.data[b + 2u] = rt_ir_pack_dir(N);
-	rt_ir.data[b + 3u] = rt_ir_pack_dir(Ng);
-	rt_ir.data[b + 4u] = packHalf2x16(d.xy);
-	rt_ir.data[b + 5u] = packHalf2x16(vec2(d.z, p_burley ? 1.0 : 0.0));
-}
-#endif
+#include "raytracing_restir_pt_inc.glsl"
 
 #if defined(RT_STAGE_RAYGEN)
 uint rt_ir_hash32(uint x) {
@@ -169,6 +145,67 @@ struct IRReservoir {
 	uint age; // frames the sample has been kept (RT_IR_AGE_MAX at most)
 	float stagnancy; // smoothed age (final reservoirs only; see RT_IR_STAGNANCY_AGE)
 };
+
+// A first hit as the reuse sees it (its record): shading frame, direction to the eye and the material,
+// whose BSDF (all lobes but transmission and back light, which such surfaces lack) weighs a sample.
+struct IRSurface {
+	vec3 N;
+	vec3 Ng;
+	vec3 V;
+	MaterialProperties mat;
+};
+
+IRSurface rt_ir_surface(ivec2 p_pixel) {
+	uint b = rt_ir_record_base(p_pixel);
+	IRSurface s;
+	s.N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
+	s.Ng = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
+	s.V = rt_ir_unpack_dir(rt_ir.data[b + 7u]);
+	vec2 rg = unpackHalf2x16(rt_ir.data[b + 10u]);
+	vec2 b_metal = unpackHalf2x16(rt_ir.data[b + 11u]);
+	vec2 f0_coat = unpackHalf2x16(rt_ir.data[b + 12u]);
+	vec2 coat_alpha_rough = unpackHalf2x16(rt_ir.data[b + 13u]);
+	vec2 ec_rg = unpackHalf2x16(rt_ir.data[b + 14u]);
+	vec2 ec_b = unpackHalf2x16(rt_ir.data[b + 15u]);
+	uint modes = rt_ir.data[b + 17u];
+	s.mat.baseColor = vec3(rg, b_metal.x);
+	s.mat.metalness = b_metal.y;
+	s.mat.emissive = vec3(0.0);
+	s.mat.roughness = coat_alpha_rough.y;
+	s.mat.dielectricF0 = f0_coat.x;
+	s.mat.transmissivness = 0.0;
+	s.mat.opacity = 1.0;
+	s.mat.energyCompensation = vec3(ec_rg, ec_b.x);
+	s.mat.backlight = vec3(0.0);
+	s.mat.diffuseMode = modes & 0xFFu;
+	s.mat.specularMode = (modes >> 8u) & 0xFFu;
+	s.mat.clearcoat = f0_coat.y;
+	s.mat.clearcoatAlpha = coat_alpha_rough.x;
+	s.mat.coatNormal = rt_ir_unpack_dir(rt_ir.data[b + 16u]);
+	s.mat.specularNormal = vec3(0.0);
+	s.mat.subsurface = 0.0;
+	s.mat.hair = 0.0;
+	s.mat.hairSigmaA = vec3(0.0);
+	s.mat.hairTangent = vec3(1.0, 0.0, 0.0);
+	s.mat.hairPlaneNormal = s.Ng;
+	s.mat.hairParams = vec4(0.3, 0.3, 2.0, 0.0);
+	s.mat.hairCards = false;
+	s.mat.anisotropy = 0.0;
+	s.mat.anisoTangent = vec3(1.0, 0.0, 0.0);
+	return s;
+}
+
+// The surface's BSDF times the cosine for light arriving along L (evalCombinedBRDFSeparate(), as the trace's
+// light samples weigh it); nothing from below the geometric plane.
+vec3 rt_ir_f(IRSurface s, vec3 L) {
+	if (dot(s.Ng, L) <= 0.0) {
+		return vec3(0.0);
+	}
+	vec3 d;
+	vec3 sp;
+	evalCombinedBRDFSeparate(s.N, L, s.V, s.mat, d, sp);
+	return max(d + sp, vec3(0.0));
+}
 
 uint rt_ir_base(uint p_slot, ivec2 p_pixel) {
 	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
@@ -253,14 +290,13 @@ uint rt_ir_decorrelated_cap(ivec2 p_pixel, IRReservoir r, inout uint rng) {
 	return uint(round(mix(float(RT_IR_M_CAP), 1.0, pow(D, 0.1))));
 }
 
-// The target of sample r at a surface (x, n, ng), in area measure at x2 (solid angle for the sky):
-// the radiance's luminance times the diffuse sampling cosine. r_dir and r_dist: x to x2.
-float rt_ir_target(IRReservoir r, vec3 x, vec3 n, vec3 ng, out vec3 r_dir, out float r_dist) {
-	float lum = luminance(r.L);
+// The target of sample r at the surface p_s at x, in area measure at x2 (solid angle for the sky): the
+// luminance of the light the surface's BSDF sends to the eye from it. r_dir and r_dist: x to x2.
+float rt_ir_target(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out float r_dist) {
 	if (r.dist <= 0.0) {
 		r_dir = r.dir;
 		r_dist = 0.0;
-		return lum * rt_ir_cosine(n, ng, r.dir);
+		return luminance(rt_ir_f(p_s, r.dir) * r.L);
 	}
 	vec3 x2 = r.x1 + r.dir * r.dist;
 	vec3 d = x2 - x;
@@ -272,7 +308,7 @@ float rt_ir_target(IRReservoir r, vec3 x, vec3 n, vec3 ng, out vec3 r_dir, out f
 	}
 	r_dist = sqrt(d2);
 	r_dir = d / r_dist;
-	return lum * rt_ir_cosine(n, ng, r_dir) * abs(dot(r.n2, r_dir)) / d2;
+	return luminance(rt_ir_f(p_s, r_dir) * r.L) * abs(dot(r.n2, r_dir)) / d2;
 }
 
 // Whether x2 may be reconnected to from nearby surfaces: the dual ray footprint test of ReSTIR PT Enhanced
@@ -341,8 +377,8 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 		return;
 	}
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
-	vec3 N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
-	vec3 Ng = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
+	IRSurface surf = rt_ir_surface(ivec2(RT_LAUNCH_ID.xy));
+	vec3 N = surf.N;
 	IRReservoir c;
 	c.x1 = x1;
 	c.n1 = N;
@@ -355,8 +391,9 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	c.W = 0.0;
 	c.age = 0u;
 	c.stagnancy = 0.0;
-	// The path's density for the direction, in area measure at x2 when it reached a surface.
-	float pdf = rt_ir_cosine(N, Ng, p_dir) / PI;
+	// The path's density for the direction (all the surface's lobes, surface_continuation_pdf(), recorded by the
+	// hit), in area measure at x2 when it reached a surface.
+	float pdf = uintBitsToFloat(rt_ir.data[b + 18u]);
 	if (!(pdf > 0.0)) {
 		return;
 	}
@@ -377,7 +414,7 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	}
 	vec3 dir_q;
 	float dist_q;
-	float t = rt_ir_target(c, x1, N, Ng, dir_q, dist_q);
+	float t = rt_ir_target(c, x1, surf, dir_q, dist_q);
 	float w = t * inv_pdf;
 	if (!(w > 0.0) || isinf(w)) {
 		return;
@@ -391,18 +428,18 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 
 // The target of r at the surface (x, n, ng) times whether that surface sees r's point (its luminance;
 // r_vis the transmittance). Traces only when the target is positive.
-float rt_ir_target_seen(IRReservoir r, vec3 x, vec3 n, vec3 ng, float p_eye_dist, inout uint rng, out vec3 r_dir, out float r_dist, out vec3 r_vis) {
+float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, inout uint rng, out vec3 r_dir, out float r_dist, out vec3 r_vis) {
 	r_vis = vec3(0.0);
 	if (!(r.W > 0.0)) {
 		r_dir = r.dir;
 		r_dist = 0.0;
 		return 0.0;
 	}
-	float t = rt_ir_target(r, x, n, ng, r_dir, r_dist);
+	float t = rt_ir_target(r, x, p_s, r_dir, r_dist);
 	if (!(t > 0.0)) {
 		return 0.0;
 	}
-	vec3 o = offset_ray_origin(x, ng, p_eye_dist);
+	vec3 o = offset_ray_origin(x, p_s.Ng, p_eye_dist);
 	float reach = r.dist > 0.0 ? max(r_dist * 0.999 - 0.01, 0.001) : 10000.0;
 	r_vis = lights_trace_shadow_ray(o, r_dir, reach, RT_BOUNCE_MASK, rng);
 	return t * luminance(r_vis);
@@ -422,14 +459,15 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, vec3 n, vec3 ng, float p_eye_dist
 #define RT_IR_MAX_CANDIDATES (1u + RT_IR_NEIGHBOURS)
 // p_paired: the transmittances were found by the pair pass (p_vis_here[i]: res[i]'s sample from here,
 // p_vis_there[i]: the canonical sample from res[i]'s surface); otherwise they are traced here.
-IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], uint count, vec3 x1, vec3 N, vec3 Ng, float p_eye_dist, bool p_paired,
+IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[RT_IR_MAX_CANDIDATES], uint count, vec3 x1, float p_eye_dist, bool p_paired,
 		vec3 p_vis_here[RT_IR_MAX_CANDIDATES], vec3 p_vis_there[RT_IR_MAX_CANDIDATES], inout uint rng, out vec3 r_vis) {
 	IRReservoir c = res[0];
 	uint k = count - 1u;
 	float Mc = float(max(c.M, 1u));
 	vec3 c_dir;
 	float c_dist;
-	float t_cc = c.W > 0.0 && luminance(c.L) > 0.0 ? rt_ir_target(c, x1, N, Ng, c_dir, c_dist) : 0.0;
+	vec3 N = surf[0].N;
+	float t_cc = c.W > 0.0 && luminance(c.L) > 0.0 ? rt_ir_target(c, x1, surf[0], c_dir, c_dist) : 0.0;
 
 	float w_sum = 0.0;
 	uint m_sum = c.M;
@@ -453,9 +491,9 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], uint count, vec
 			// reservoir for the same surface takes any sample, so the canonical sample shifts to it too.
 			if (!p_paired || c.rough || c.dist <= 0.0) {
 				if (p_paired) {
-					t_ic = rt_ir_target(c, r.x1, r.n1, r.n1, d, dd) * luminance(p_vis_there[i]);
+					t_ic = rt_ir_target(c, r.x1, surf[i], d, dd) * luminance(p_vis_there[i]);
 				} else {
-					t_ic = rt_ir_target_seen(c, r.x1, r.n1, r.n1, p_eye_dist, rng, d, dd, v);
+					t_ic = rt_ir_target_seen(c, r.x1, surf[i], p_eye_dist, rng, d, dd, v);
 				}
 			}
 			float den = Mc * t_cc + Mi * t_ic;
@@ -471,16 +509,16 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], uint count, vec
 		float t_ci;
 		if (p_paired) {
 			vis_q = p_vis_here[i];
-			t_ci = rt_ir_target(r, x1, N, Ng, dir_q, dist_q) * luminance(vis_q);
+			t_ci = rt_ir_target(r, x1, surf[0], dir_q, dist_q) * luminance(vis_q);
 		} else {
-			t_ci = rt_ir_target_seen(r, x1, N, Ng, p_eye_dist, rng, dir_q, dist_q, vis_q);
+			t_ci = rt_ir_target_seen(r, x1, surf[0], p_eye_dist, rng, dir_q, dist_q, vis_q);
 		}
 		if (!(t_ci > 0.0)) {
 			continue;
 		}
 		vec3 d;
 		float dd;
-		float t_ii = rt_ir_target(r, r.x1, r.n1, r.n1, d, dd);
+		float t_ii = rt_ir_target(r, r.x1, surf[i], d, dd);
 		float den = Mi * t_ii + Mc * t_ci;
 		float m = den > 0.0 ? Mi * t_ii / den / float(k) : 0.0;
 		float w = m * t_ci * r.W;
@@ -581,7 +619,6 @@ void rt_ir_temporal_pass() {
 	IRReservoir fresh = rt_ir_load(state & 1u, pixel);
 	vec3 x1 = fresh.x1;
 	vec3 N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
-	vec3 Ng = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
 	vec2 d_xy = unpackHalf2x16(rt_ir.data[b + 4u]);
 	vec2 d_z = unpackHalf2x16(rt_ir.data[b + 5u]);
 	vec3 prev_pos = x1 + vec3(d_xy, d_z.x);
@@ -603,9 +640,16 @@ void rt_ir_temporal_pass() {
 		prev.age = min(prev.age + 1u, RT_IR_AGE_MAX); // a frame older
 		res[count++] = prev;
 	}
+	// Last frame's surface is this one, seen as it is now (its material and view): the targets of both
+	// reservoirs use this frame's record.
+	IRSurface surf[RT_IR_MAX_CANDIDATES];
+	surf[0] = rt_ir_surface(pixel);
+	surf[1] = surf[0];
+	surf[1].N = has_prev ? prev.n1 : surf[0].N;
+	surf[1].Ng = surf[1].N;
 	vec3 vis;
 	vec3 none[RT_IR_MAX_CANDIDATES];
-	IRReservoir t = count > 1u ? rt_ir_combine(res, count, x1, N, Ng, eye_dist, false, none, none, rng, vis) : fresh;
+	IRReservoir t = count > 1u ? rt_ir_combine(res, surf, count, x1, eye_dist, false, none, none, rng, vis) : fresh;
 	// Carries last frame's smoothed stagnancy to the spatial pass (-1: none, start from this frame's).
 	t.stagnancy = has_prev ? prev.stagnancy : -1.0;
 	rt_ir_store(RT_IR_TEMPORAL_SLOT, pixel, t);
@@ -663,12 +707,11 @@ vec3 rt_ir_shift_vis(IRReservoir r, ivec2 p_at, IRReservoir at, inout uint rng) 
 		return vec3(0.0);
 	}
 	uint b = rt_ir_record_base(p_at);
-	vec3 Ng = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
 	float eye = uintBitsToFloat(rt_ir.data[b + 8u]);
 	vec3 d;
 	float dist;
 	vec3 vis;
-	rt_ir_target_seen(r, at.x1, at.n1, Ng, eye, rng, d, dist, vis);
+	rt_ir_target_seen(r, at.x1, rt_ir_surface(p_at), eye, rng, d, dist, vis);
 	return vis;
 }
 
@@ -723,17 +766,13 @@ void rt_ir_spatial_pass() {
 	}
 	uint rng = init_rng(uvec2(pixel), uint(get_rt_param(RT_PARAM_FRAME_INDEX)), 611953u);
 	vec2 w_rg = unpackHalf2x16(rt_ir.data[b]);
-	vec2 w_b_rough = unpackHalf2x16(rt_ir.data[b + 1u]);
-	vec3 weight = vec3(w_rg, w_b_rough.x);
-	float roughness = w_b_rough.y;
-	vec3 N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
-	vec3 Ng = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
-	bool burley = unpackHalf2x16(rt_ir.data[b + 5u]).y > 0.5;
-	vec3 V = rt_ir_unpack_dir(rt_ir.data[b + 7u]);
+	vec3 weight = vec3(w_rg, unpackHalf2x16(rt_ir.data[b + 1u]).x); // the throughput before the surface's BSDF
 	float eye_dist = uintBitsToFloat(rt_ir.data[b + 8u]);
 	vec3 x1 = self_r.x1;
 
 	IRReservoir res[RT_IR_MAX_CANDIDATES];
+	IRSurface surf[RT_IR_MAX_CANDIDATES];
+	surf[0] = rt_ir_surface(pixel);
 	vec3 vis_here[RT_IR_MAX_CANDIDATES];
 	vec3 vis_there[RT_IR_MAX_CANDIDATES];
 	res[0] = self_r;
@@ -746,6 +785,7 @@ void rt_ir_spatial_pass() {
 		IRReservoir r;
 		if (rt_ir_pair_compatible(pixel, q, a, r)) {
 			res[count] = r;
+			surf[count] = rt_ir_surface(q);
 			vis_here[count] = rt_ir_load_pair_vis(pixel, j);
 			vis_there[count] = rt_ir_load_pair_vis(q, j);
 			count++;
@@ -753,7 +793,7 @@ void rt_ir_spatial_pass() {
 	}
 	vec3 vis;
 	IRReservoir initial = rt_ir_load(state & 1u, pixel); // the trace's, before this pass replaces it
-	IRReservoir out_r = rt_ir_combine(res, count, x1, N, Ng, eye_dist, true, vis_here, vis_there, rng, vis);
+	IRReservoir out_r = rt_ir_combine(res, surf, count, x1, eye_dist, true, vis_here, vis_there, rng, vis);
 	float stagnancy_now = min(float(out_r.age) / RT_IR_STAGNANCY_AGE, 1.0);
 	out_r.stagnancy = self_r.stagnancy < 0.0 ? stagnancy_now : mix(self_r.stagnancy, stagnancy_now, RT_IR_STAGNANCY_EMA);
 	rt_ir_store(state & 1u, pixel, out_r);
@@ -766,9 +806,8 @@ void rt_ir_spatial_pass() {
 	}
 	if (out_r.W > 0.0) {
 		vec3 dir = out_r.dir;
-		float g = burley ? rt_ir_burley(N, V, dir, roughness) : 1.0;
 		float geo = out_r.dist > 0.0 ? abs(dot(out_r.n2, dir)) / (out_r.dist * out_r.dist) : 1.0;
-		vec3 result = weight * (g / PI) * rt_ir_cosine(N, Ng, dir) * geo * out_r.L * out_r.W * vis;
+		vec3 result = weight * rt_ir_f(surf[0], dir) * geo * out_r.L * out_r.W * vis;
 		vec4 c = imageLoad(image, pixel);
 		imageStore(image, pixel, vec4(c.rgb + share * result, c.a));
 	}
