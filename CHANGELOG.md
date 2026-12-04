@@ -6,6 +6,11 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-fc3e99e8 (2026-12-04)
+
+### Fixed
+- `precision=double` builds compile again: explicit float conversions where real_t met float-only math and float buffers (ground, PhysX water, cloth, hair, Blast authoring, hair grooms).
+
 ## build-f60496e0 (2026-12-04)
 
 ### Added
