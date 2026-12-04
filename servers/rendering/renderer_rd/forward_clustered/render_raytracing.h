@@ -1638,6 +1638,13 @@ class RenderRaytracing {
 		LocalVector<RID> tet_blas;
 		LocalVector<RT_GeometryData> tet_geometry; // surface.geometry narrowed to each tet's triangles.
 		LocalVector<Vector3> tet_center; // Rest centroid of each tet, in mesh space.
+		// Animation: the cage's corners as a point mesh carrying their nearest mesh vertex's vertex() inputs, padded to
+		// whole triangles for the capture draw; four corners and the rest inverse (3x4, mesh space to the tet's unit
+		// frame) per tet.
+		RID point_mesh;
+		uint32_t corner_count = 0;
+		LocalVector<uint32_t> tet_corners;
+		LocalVector<float> tet_rest_inverse;
 		uint32_t rid_version = 0;
 		uint32_t surface_counter = 0;
 		uint32_t last_used_frame = 0;

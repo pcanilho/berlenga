@@ -2176,6 +2176,94 @@ void RenderRaytracing::_build_requested_cages(LocalVector<RID> &r_dirty_blas_lis
 
 // The source's attributes at each piece vertex: linear ones interpolated on the source triangle as the rasterizer
 // would, packed ones (bones, byte and half custom data) from the triangle corner nearest the vertex.
+// The cage's corners as a mesh for the capture draw: each takes the vertex() inputs of its nearest mesh vertex (as the
+// paper gives a corner its nearest vertex's bone weights). Triangles without indices, padded with the last corner.
+static Array _rt_cage_corner_arrays(const Array &p_source, const RTTetCage &p_cage, uint32_t p_source_vertex_count) {
+	Array out;
+	out.resize(RSE::ARRAY_MAX);
+	const uint32_t corners = p_cage.cage_vertices.size();
+	const uint32_t count = (corners + 2) / 3 * 3;
+	auto source_of = [&](uint32_t p_i) { return p_cage.cage_nearest_vertex[MIN(p_i, corners - 1)]; };
+	PackedVector3Array positions;
+	positions.resize(count);
+	for (uint32_t i = 0; i < count; i++) {
+		positions.write[i] = p_cage.cage_vertices[MIN(i, corners - 1)];
+	}
+	out[RSE::ARRAY_VERTEX] = positions;
+	for (int a = RSE::ARRAY_NORMAL; a < RSE::ARRAY_INDEX; a++) {
+		if (a == RSE::ARRAY_VERTEX) {
+			continue;
+		}
+		const Variant &v = p_source[a];
+		switch (v.get_type()) {
+			case Variant::PACKED_VECTOR3_ARRAY: {
+				const PackedVector3Array src = v;
+				PackedVector3Array dst;
+				dst.resize(count);
+				for (uint32_t i = 0; i < count; i++) {
+					dst.write[i] = src[source_of(i)];
+				}
+				out[a] = dst;
+			} break;
+			case Variant::PACKED_VECTOR2_ARRAY: {
+				const PackedVector2Array src = v;
+				PackedVector2Array dst;
+				dst.resize(count);
+				for (uint32_t i = 0; i < count; i++) {
+					dst.write[i] = src[source_of(i)];
+				}
+				out[a] = dst;
+			} break;
+			case Variant::PACKED_COLOR_ARRAY: {
+				const PackedColorArray src = v;
+				PackedColorArray dst;
+				dst.resize(count);
+				for (uint32_t i = 0; i < count; i++) {
+					dst.write[i] = src[source_of(i)];
+				}
+				out[a] = dst;
+			} break;
+			case Variant::PACKED_FLOAT32_ARRAY: {
+				const PackedFloat32Array src = v;
+				const uint32_t per = p_source_vertex_count ? uint32_t(src.size()) / p_source_vertex_count : 0;
+				PackedFloat32Array dst;
+				dst.resize(count * per);
+				for (uint32_t i = 0; i < count; i++) {
+					for (uint32_t k = 0; k < per; k++) {
+						dst.write[i * per + k] = src[source_of(i) * per + k];
+					}
+				}
+				out[a] = dst;
+			} break;
+			case Variant::PACKED_INT32_ARRAY: {
+				const PackedInt32Array src = v;
+				const uint32_t per = p_source_vertex_count ? uint32_t(src.size()) / p_source_vertex_count : 0;
+				PackedInt32Array dst;
+				dst.resize(count * per);
+				for (uint32_t i = 0; i < count; i++) {
+					for (uint32_t k = 0; k < per; k++) {
+						dst.write[i * per + k] = src[source_of(i) * per + k];
+					}
+				}
+				out[a] = dst;
+			} break;
+			case Variant::PACKED_BYTE_ARRAY: {
+				const PackedByteArray src = v;
+				const uint32_t per = p_source_vertex_count ? uint32_t(src.size()) / p_source_vertex_count : 0;
+				PackedByteArray dst;
+				dst.resize(count * per);
+				for (uint32_t i = 0; i < count; i++) {
+					memcpy(dst.ptrw() + i * per, src.ptr() + source_of(i) * per, per);
+				}
+				out[a] = dst;
+			} break;
+			default:
+				break;
+		}
+	}
+	return out;
+}
+
 static Array _rt_cage_arrays(const Array &p_source, uint64_t p_format, const RTTetCage &p_cage, const PackedInt32Array &p_indices, uint32_t p_source_vertex_count) {
 	Array out;
 	out.resize(RSE::ARRAY_MAX);
@@ -2392,6 +2480,27 @@ void RenderRaytracing::_build_cage_surface(const CageRequest &p_request, RTCageS
 			return;
 		}
 	}
+	// The corners for animation.
+	RenderingServerTypes::SurfaceData corners;
+	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&corners, RSE::PRIMITIVE_TRIANGLES, _rt_cage_corner_arrays(arrays, cage, positions.size()), Array(), Dictionary(), flags) != OK);
+	r_cage.point_mesh = mesh_storage->mesh_allocate();
+	mesh_storage->mesh_initialize(r_cage.point_mesh);
+	mesh_storage->mesh_add_surface(r_cage.point_mesh, corners);
+	r_cage.corner_count = cage.cage_vertices.size();
+	r_cage.tet_corners = cage.tets;
+	r_cage.tet_rest_inverse.resize(cage.tet_count() * 12);
+	for (uint32_t t = 0; t < cage.tet_count(); t++) {
+		const Vector3 p0 = cage.cage_vertices[cage.tets[t * 4]];
+		const Basis m(cage.cage_vertices[cage.tets[t * 4 + 1]] - p0, cage.cage_vertices[cage.tets[t * 4 + 2]] - p0, cage.cage_vertices[cage.tets[t * 4 + 3]] - p0);
+		// M = [v1 - v0, v2 - v0, v3 - v0 | v0]: the tet's unit frame to mesh space.
+		const Transform3D inverse = Transform3D(m, p0).affine_inverse();
+		for (int row = 0; row < 3; row++) {
+			for (int c = 0; c < 3; c++) {
+				r_cage.tet_rest_inverse[t * 12 + row * 4 + c] = float(inverse.basis.rows[row][c]);
+			}
+			r_cage.tet_rest_inverse[t * 12 + row * 4 + 3] = float(inverse.origin[row]);
+		}
+	}
 	r_cage.piece_triangles = cage.piece_triangle_count();
 	r_cage.built = true;
 	print_verbose(vformat("Raytracing: caged mesh surface %d: %d triangles into %d tets, %d pieces.", p_request.cache_key, indices.is_empty() ? positions.size() / 3 : indices.size() / 3, cage.tet_count(), r_cage.piece_triangles));
@@ -2410,6 +2519,13 @@ void RenderRaytracing::_free_cage_surface(RTCageSurface &r_cage) {
 		RendererRD::MeshStorage::get_singleton()->mesh_free(r_cage.mesh);
 		r_cage.mesh = RID();
 	}
+	if (r_cage.point_mesh.is_valid()) {
+		RendererRD::MeshStorage::get_singleton()->mesh_free(r_cage.point_mesh);
+		r_cage.point_mesh = RID();
+	}
+	r_cage.corner_count = 0;
+	r_cage.tet_corners.clear();
+	r_cage.tet_rest_inverse.clear();
 	r_cage.piece_triangles = 0;
 	r_cage.built = false;
 }
