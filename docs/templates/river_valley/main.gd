@@ -56,6 +56,15 @@ func _grow_bank_plants() -> void:
 	var data: TerrainDataMap3D = $DataMap
 	# The rivers and the sea are the generator's own, unsaved children: the data map takes them once they exist,
 	# so the plants know where the water is (the sea floor is not dry land).
+	# The rivers lay their channel sections on their first physics frame (they ray the ground), so a map baked
+	# before then has no rivers in it: no water distance along them, and no waterside plants.
+	for i in 600:
+		var built := true
+		for r in $Terrain.find_children("*", "PhysXRiver3D", true, false):
+			built = built and r.get_section_count() >= 2
+		if built:
+			break
+		await get_tree().physics_frame
 	var water: Array[NodePath] = []
 	for w in $Terrain.find_children("*", "", true, false):
 		if w is PhysXRiver3D or w.has_method("get_water_level"):
@@ -66,8 +75,7 @@ func _grow_bank_plants() -> void:
 	# Leaves and flowers for the scene's date.
 	var season: Dictionary = $Weather.get_season()
 	tree_maker.set_season(season)
-	# The wet floor's alder carr and the floodplain's open alder and willow. (The floodplain stand alone places no
-	# trees on this floor; the trees thread is looking at why.)
+	# The wet floor's alder carr and the floodplain's open alder and willow.
 	var biome := tree_maker.make_stand(TreeGenerator.STAND_ALDER_CARR, 3)
 	for sp in tree_maker.make_stand(TreeGenerator.STAND_FLOODPLAIN_WILLOW, 3).species:
 		biome.species.append(sp)

@@ -310,6 +310,11 @@ void TerrainDataMap3D::_sample_water(const Rect2 &p_rect, int p_n, const LocalVe
 			bool all = true;
 			if (w->has_method("get_section_count") && w->has_method("get_section")) {
 				const int count = w->call("get_section_count");
+				if (count < 2) {
+					// A river lays its sections on its first physics frame; baked before then, it is not in the map.
+					WARN_PRINT(vformat("TerrainDataMap3D: water source %s has no channel sections yet; bake after its first physics frame, or the map has no water along it.", String(water_sources[s])));
+					continue;
+				}
 				if (count >= 2) {
 					all = false;
 					near.resize(n * n);
