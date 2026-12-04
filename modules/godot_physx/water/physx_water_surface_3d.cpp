@@ -897,8 +897,25 @@ float fade_r(vec2 world_xz, vec2 cuv_r) {
 	return mix(texture(ocean_fade_tex, cuv_r).r, 1.0, beyond_w(world_xz)) * lee_at(world_xz);
 }
 
+// The ground at the terrain's own detail where it was baked (shore_ground_tex, heights relative to the surface's
+// origin): the still-water depth over it, so the waterline follows the real shore and not the solver's coarse cells
+// (a 16 m cell whose centre stood on a bar drew a whole shallow bay as dry sand).
+uniform bool shore_ground_on = false;
+uniform sampler2D shore_ground_tex : filter_linear, repeat_disable;
+uniform vec4 shore_ground_rect = vec4(0.0, 0.0, 1.0, 1.0);
+
 float depth_r(vec2 world_xz, vec2 cuv_r) {
-	return mix(grid_bspline(shore_depth_tex, cuv_r).r, 1000.0, beyond_w(world_xz));
+	float d = grid_bspline(shore_depth_tex, cuv_r).r;
+	if (shore_ground_on) {
+		vec2 guv = (world_xz - shore_ground_rect.xy) / shore_ground_rect.zw;
+		if (guv.x >= 0.0 && guv.y >= 0.0 && guv.x <= 1.0 && guv.y <= 1.0) {
+			float g = texture(shore_ground_tex, guv).r;
+			if (g < 1.0e4) {
+				d = water_level - g;
+			}
+		}
+	}
+	return mix(d, 1000.0, beyond_w(world_xz));
 }
 
 // All wakes at world_xz, everywhere (inside the shore ripple grid too).
@@ -7992,6 +8009,10 @@ void PhysXWaterSurface3D::_rebuild() {
 	footprint_mask.clear();
 	cell_depth.clear();
 	cell_depth_mean.clear();
+	shore_ground.clear();
+	if (water_material.is_valid()) {
+		water_material->set_shader_parameter(SNAME("shore_ground_on"), false);
+	}
 	footprint_extent = 0.0;
 	water_mesh.unref();
 	if (surface_mesh.is_valid()) {
@@ -8152,8 +8173,90 @@ int PhysXWaterSurface3D::_sample_seabed(bool p_quiet) {
 	if (hits == 0 && !p_quiet) {
 		WARN_PRINT("PhysXWaterSurface3D: seabed_from_floor found no static body under the water (check seabed_collision_mask); using the constant depth.");
 	}
+	if (hits > 0) {
+		_bake_shore_ground();
+	}
 	_tide_capture_mean();
 	return hits;
+}
+
+// The terrain's ground under the square on a fine grid (TerrainGenerator3D.sample_heights, the final ground with its
+// detail), every 2 m or at most 2048 points a side. Only for a square sea or lake (a surface_mesh footprint keeps its
+// own walls), and only where the terrain can sample itself in bulk.
+void PhysXWaterSurface3D::_bake_shore_ground() {
+	shore_ground.clear();
+	shore_ground_size = Vector2i();
+	Node *terrain = terrain_source.is_empty() ? nullptr : get_node_or_null(terrain_source);
+	const bool can = terrain != nullptr && terrain->has_method(SNAME("sample_heights")) && footprint_mask.is_empty();
+	if (can) {
+		const float side = MAX(active_domain_size.x, active_domain_size.y);
+		const float spacing = MAX(2.0f, side / 2048.0f);
+		const Vector2i size(MAX(int(Math::ceil(active_domain_size.x / spacing)) + 1, 2), MAX(int(Math::ceil(active_domain_size.y / spacing)) + 1, 2));
+		const Vector2 origin = grid_center - active_domain_size * 0.5f;
+		Ref<Image> img = terrain->call(SNAME("sample_heights"), origin, spacing, size);
+		if (img.is_valid() && img->get_width() == size.x && img->get_height() == size.y && img->get_format() == Image::FORMAT_RF) {
+			const float base_y = get_global_position().y;
+			const int count = size.x * size.y;
+			shore_ground.resize(count);
+			float *gw = shore_ground.ptrw();
+			const PackedByteArray data = img->get_data();
+			const float *src = reinterpret_cast<const float *>(data.ptr());
+			for (int i = 0; i < count; i++) {
+				gw[i] = Math::is_finite(src[i]) ? src[i] - base_y : 1.0e5f; // NaN: past the generated ground
+			}
+			shore_ground_size = size;
+			shore_ground_min = origin;
+			shore_ground_spacing = spacing;
+		}
+	}
+	if (water_material.is_null()) {
+		return;
+	}
+	if (shore_ground.is_empty()) {
+		water_material->set_shader_parameter(SNAME("shore_ground_on"), false);
+		return;
+	}
+	PackedByteArray bytes;
+	bytes.resize(shore_ground.size() * sizeof(float));
+	memcpy(bytes.ptrw(), shore_ground.ptr(), bytes.size());
+	Ref<Image> tex_img = Image::create_from_data(shore_ground_size.x, shore_ground_size.y, false, Image::FORMAT_RF, bytes);
+	if (shore_ground_texture.is_valid() && shore_ground_texture->get_width() == shore_ground_size.x && shore_ground_texture->get_height() == shore_ground_size.y) {
+		shore_ground_texture->update(tex_img);
+	} else {
+		shore_ground_texture = ImageTexture::create_from_image(tex_img);
+	}
+	// Texel centres on the sample points.
+	const Vector2 rect_min = shore_ground_min - Vector2(0.5f, 0.5f) * shore_ground_spacing;
+	const Vector2 rect_size = Vector2(shore_ground_size) * shore_ground_spacing;
+	water_material->set_shader_parameter(SNAME("shore_ground_tex"), shore_ground_texture);
+	water_material->set_shader_parameter(SNAME("shore_ground_rect"), Color(rect_min.x, rect_min.y, rect_size.x, rect_size.y));
+	water_material->set_shader_parameter(SNAME("shore_ground_on"), true);
+}
+
+bool PhysXWaterSurface3D::_shore_ground_at(float p_world_x, float p_world_z, float &r_ground) const {
+	if (shore_ground.is_empty() || shore_ground_spacing <= 0.0f) {
+		return false;
+	}
+	const float gx = (p_world_x - shore_ground_min.x) / shore_ground_spacing;
+	const float gz = (p_world_z - shore_ground_min.y) / shore_ground_spacing;
+	if (gx < 0.0f || gz < 0.0f || gx > float(shore_ground_size.x - 1) || gz > float(shore_ground_size.y - 1)) {
+		return false;
+	}
+	const int x0 = MIN(int(gx), shore_ground_size.x - 2);
+	const int z0 = MIN(int(gz), shore_ground_size.y - 2);
+	const float fx = gx - float(x0);
+	const float fz = gz - float(z0);
+	const float *g = shore_ground.ptr();
+	const int w = shore_ground_size.x;
+	const float a = g[z0 * w + x0];
+	const float b = g[z0 * w + x0 + 1];
+	const float c = g[(z0 + 1) * w + x0];
+	const float d = g[(z0 + 1) * w + x0 + 1];
+	if (MAX(MAX(a, b), MAX(c, d)) >= 1.0e4f) {
+		return false;
+	}
+	r_ground = Math::lerp(Math::lerp(a, b, fx), Math::lerp(c, d, fx), fz);
+	return true;
 }
 
 void PhysXWaterSurface3D::_update_cell_fade() {
@@ -8970,6 +9073,10 @@ bool PhysXWaterSurface3D::is_wet(Vector3 p_world_pos) const {
 	if (cell_depth.is_empty()) {
 		return true;
 	}
+	float ground;
+	if (_shore_ground_at(p_world_pos.x, p_world_pos.z, ground)) {
+		return _level() - ground > 0.0f;
+	}
 	const int n = grid_resolution;
 	if (cell_depth.size() != n * n) {
 		return false;
@@ -8995,6 +9102,10 @@ bool PhysXWaterSurface3D::is_wet(Vector3 p_world_pos) const {
 // Bilinear over the seabed's cells with wall cells (WALL_DEPTH, outside a surface_mesh footprint) read as dry
 // ground a metre above the water, so a wall does not drag its neighbours ten kilometres down.
 float PhysXWaterSurface3D::_rest_depth_at(float p_rel_x, float p_rel_z) const {
+	float ground;
+	if (_shore_ground_at(p_rel_x + grid_center.x, p_rel_z + grid_center.y, ground)) {
+		return _level() - ground;
+	}
 	const int n = grid_resolution;
 	if (cell_depth.is_empty() || cell_depth.size() != n * n) {
 		return depth;
