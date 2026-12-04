@@ -2363,6 +2363,15 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 			// margin: the cloud shrinks toward thinner cover instead of being cut off by a wall where it crosses it.
 			// Sparse skies read the cover at the cell's middle (cells_at() on the CPU): no blocky outlines.
 			float draw = wc_hash2(sx + 7919, sz - 4241);
+			// The cloud's outline at its widest (keep 1) first: a sample outside it is outside the cloud whatever the
+			// cover, so the cover at the cell's middle below (8 noise octaves) is read only for the cell it can fall in.
+			vec2 centre = vec2(float(cx) + 0.15 + 0.7 * wc_hash2(sx, sz + 3571), float(cz) + 0.15 + 0.7 * wc_hash2(sx - 2713, sz));
+			float size = pow(wc_hash2(sx + 1237, sz + 9109), 1.8);
+			float r_max = min((0.2 + 0.55 * size) * grow, 0.95) * mix(0.7, 1.0, smoothstep(0.0, 0.2, age));
+			float dq_c = length(q - centre);
+			if (dq_c >= r_max) {
+				continue;
+			}
 			float pres = present;
 			float lowc = 1.0 - smoothstep(0.2, 0.3, ct.x);
 			if (lowc > 0.0 && present > draw - 0.15) {
@@ -2373,10 +2382,8 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 			if (keep <= 0.0) {
 				continue;
 			}
-			vec2 centre = vec2(float(cx) + 0.15 + 0.7 * wc_hash2(sx, sz + 3571), float(cz) + 0.15 + 0.7 * wc_hash2(sx - 2713, sz));
-			float size = pow(wc_hash2(sx + 1237, sz + 9109), 1.8);
-			float r = min((0.2 + 0.55 * size) * grow, 0.95) * mix(0.6, 1.0, keep) * mix(0.7, 1.0, smoothstep(0.0, 0.2, age));
-			float u = length(q - centre) / r;
+			float r = r_max * mix(0.6, 1.0, keep);
+			float u = dq_c / r;
 			if (u >= 1.0) {
 				continue;
 			}
@@ -2472,6 +2479,13 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	float env = wc_cells(p, b0, ct, 1.0, hc, loc, decay);
 	float eff = cloud_effector_count > 0 ? wc_effector(p_unsheared) : 0.0;
 	env = clamp(env + 1.5 * max(eff, 0.0), 0.0, 1.0);
+	// Clear air between the single clouds: no cell here, no storm (its body, shelf and shell), no deck (the cover under
+	// the deck's threshold for this type, where its smoothstep below is zero) and no fractus at this height. Every term
+	// below is zero then, so the shape noise and the rest are not read: Schneider 2015's cheap sample, taken one step
+	// earlier. Most samples of a fair-weather sky fall here, and the shape read cost most of each one.
+	if (env <= 0.0 && cloud_storm_count == 0 && ct.x <= mix(0.55, 0.15, 1.0 - smoothstep(0.22, 0.36, ct.y)) && (scud_share <= 0.0 || b0 - p.y <= 20.0 || b0 - p.y >= 450.0)) {
+		return 0.0;
+	}
 	// Flat bases on one condensation level: below a cloud's lowest stretch (120 m) the noise and the turrets are
 	// read at its top, so the outline drops straight to the base instead of rounding up into floating puffs.
 	// Measured from the cloud's own base (wc_cells reads it at the cloud's middle, loc.y its height over it).

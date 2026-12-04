@@ -329,6 +329,9 @@ GroundSurface3D::Cell GroundSurface3D::material_cell(float p_sand, float p_moist
 	// Wind moves only dry sand: a few percent of water binds the grains and the threshold climbs out of reach
 	// (Belly 1964; McKenna Neuman and Nickling 1989).
 	c.blown = s * (1.0f - Math::smoothstep(0.05f, 0.2f, m));
+	// Bare soil is an unpaved dirt road to a tyre: dry, it gives AP-42's dust at a dirt road's silt (add_dust()); damp,
+	// none, by the same dryness as dried tracked mud (_film_dust_share()).
+	c.dirt = (1.0f - s) * (1.0f - Math::smoothstep(0.1f, 0.3f, m));
 	// Leaf litter on top: compresses to a third under a boot, pushes little aside, and shows the darker
 	// soil where it is pressed through.
 	c.litter = MAX(p_litter, 0.0f);
@@ -340,6 +343,7 @@ GroundSurface3D::Cell GroundSurface3D::material_cell(float p_sand, float p_moist
 		c.darken = MAX(c.darken, 0.45f * lw);
 		c.tan_repose = MAX(c.tan_repose, Math::lerp(c.tan_repose, Math::tan(Math::deg_to_rad(60.0f)), lw));
 		c.blown *= 1.0f - lw;
+		c.dirt *= 1.0f - lw;
 		c.stickiness *= 1.0f - 0.7f * lw;
 		c.adhesion *= 1.0f - 0.7f * lw;
 	}
@@ -434,15 +438,20 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	next_relief.resize(p_n * p_n);
 	const bool keep = ground_valid && ground_n == p_n;
 	const bool keep_relief = keep && (int)ground_relief.size() == p_n * p_n;
+	const bool keep_lack = keep && (int)ground_lack.size() == p_n * p_n;
 	const Vector2i d = p_origin - ground_origin;
 	const float fallback = q.y0;
+	LocalVector<uint8_t> lack;
+	lack.resize(p_n * p_n);
+	int lacking = 0;
 	for (int z = 0; z < p_n; z++) {
 		for (int x = 0; x < p_n; x++) {
 			const int sx = x + d.x;
 			const int sz = z + d.y;
 			float h;
 			float rl = 0.0f;
-			if (keep && sx >= 0 && sz >= 0 && sx < p_n && sz < p_n) {
+			uint8_t none = 0;
+			if (keep && sx >= 0 && sz >= 0 && sx < p_n && sz < p_n && !(keep_lack && ground_lack[sz * p_n + sx])) {
 				h = ground[sz * p_n + sx];
 				rl = keep_relief ? ground_relief[sz * p_n + sx] : 0.0f;
 			} else {
@@ -450,16 +459,63 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 				h = q.height(at);
 				if (!Math::is_finite(h)) {
 					h = fallback;
+					none = 1;
 				} else if (wg) {
 					rl = (float)wg->relief_at(at).x;
 				}
 			}
 			next[z * p_n + x] = h;
 			next_relief[z * p_n + x] = rl;
+			lack[z * p_n + x] = none;
+			lacking += none;
+		}
+	}
+	// No ground there (past the map's edge, or a generator still without its result): not a plane at the node's
+	// height, which drew as a flat square at sea level, but the nearest lattice height that has ground (over the
+	// sea past a map's edge that is the sea floor, under the water). With none at all the patch is not drawn.
+	if (lacking > 0 && lacking < p_n * p_n) {
+		LocalVector<uint8_t> done;
+		done.resize(p_n * p_n);
+		for (int i = 0; i < p_n * p_n; i++) {
+			done[i] = lack[i] ? 0 : 1;
+		}
+		bool grew = true;
+		while (grew) {
+			grew = false;
+			LocalVector<uint8_t> was;
+			was = done;
+			for (int z = 0; z < p_n; z++) {
+				for (int x = 0; x < p_n; x++) {
+					const int i = z * p_n + x;
+					if (was[i]) {
+						continue;
+					}
+					float sum = 0.0f;
+					int cnt = 0;
+					const int nb[4][2] = { { x - 1, z }, { x + 1, z }, { x, z - 1 }, { x, z + 1 } };
+					for (const auto &b : nb) {
+						if (b[0] >= 0 && b[1] >= 0 && b[0] < p_n && b[1] < p_n && was[b[1] * p_n + b[0]]) {
+							sum += next[b[1] * p_n + b[0]];
+							cnt++;
+						}
+					}
+					if (cnt > 0) {
+						next[i] = sum / cnt;
+						done[i] = 1;
+						grew = true;
+					}
+				}
+			}
 		}
 	}
 	ground = next;
 	ground_relief = next_relief;
+	ground_lack = lack;
+	ground_lacking = lacking;
+	ground_retry_usec = OS::get_singleton()->get_ticks_usec();
+	if (mesh_instance) {
+		mesh_instance->set_visible(lacking < p_n * p_n);
+	}
 	// The deposits the kept cells carry move with them; new cells take theirs below (_apply_deposits).
 	if (keep && (int)ground_dep.size() == p_n * p_n) {
 		_shift_lattice(ground_dep, ground_origin, p_origin, p_n, 1);
@@ -4399,7 +4455,9 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 	const Rect2 r = field.rect();
 	const int n = int(Math::ceil(deform_extent / ground_spacing)) + 3;
 	const Vector2i go(int(Math::floor(r.position.x / ground_spacing)) - 1, int(Math::floor(r.position.y / ground_spacing)) - 1);
-	if (!ground_valid || go != ground_origin || n != ground_n) {
+	// Points without ground are asked again each second (a generator's result arrives after the first frames).
+	const bool retry = ground_lacking > 0 && OS::get_singleton()->get_ticks_usec() - ground_retry_usec > 1000000;
+	if (!ground_valid || go != ground_origin || n != ground_n || retry) {
 		_sample_ground(go, n);
 		globals_published = false;
 	}
@@ -9662,6 +9720,9 @@ void GroundSurface3D::_push_dust(const Dust &p_dust) {
 // 4.8% (Table 13.2.2-1); a dry silt skin or powdered mud film is all fines, so the equation's top, 25.2%.
 static constexpr float DUST_SAND_SILT = 4.8f;
 static constexpr float DUST_SKIN_SILT = 25.2f;
+// Publicly accessible dirt roads (local material compacted, bladed and crowned): mean silt 11 % (AP-42 13.2.2,
+// Table 13.2.2-1).
+static constexpr float DUST_DIRT_SILT = 11.0f;
 
 float GroundSurface3D::unpaved_dust_per_metre(float p_silt_percent, float p_weight) {
 	const float s = CLAMP(p_silt_percent, 1.8f, 25.2f);
@@ -9678,7 +9739,8 @@ void GroundSurface3D::add_dust(Vector3 p_position, Vector3 p_velocity, float p_s
 	dust_frame = frame;
 	const float silt = _silt_dust_share(p_position.x, p_position.z);
 	const float film = _film_dust_share(p_position);
-	const float share = MAX(MAX(get_blown_at(p_position.x, p_position.z), silt), film);
+	const float dirt = _cell_at(p_position.x, p_position.z).dirt * (1.0f - get_rain_crust());
+	const float share = MAX(MAX(MAX(get_blown_at(p_position.x, p_position.z), silt), film), dirt);
 	if (share <= 0.0f || p_strength <= 0.0f || dust.size() >= 256) {
 		return;
 	}
@@ -9689,7 +9751,8 @@ void GroundSurface3D::add_dust(Vector3 p_position, Vector3 p_velocity, float p_s
 	// AP-42's factor a metre it travels.
 	const float e_sand = unpaved_dust_per_metre(DUST_SAND_SILT, p_weight) * dust_emission * p_strength;
 	const float e_skin = unpaved_dust_per_metre(DUST_SKIN_SILT, p_weight) * dust_emission * p_strength;
-	d.rate = MAX(e_sand * get_blown_at(p_position.x, p_position.z), e_skin * MAX(silt, film));
+	const float e_dirt = unpaved_dust_per_metre(DUST_DIRT_SILT, p_weight) * dust_emission * p_strength;
+	d.rate = MAX(MAX(e_sand * get_blown_at(p_position.x, p_position.z), e_skin * MAX(silt, film)), e_dirt * dirt);
 	if (silt > 0.0f) {
 		// Dry silt (round 17.3): the tyre breaks the skin's crust and lifts its fines; what it lifts is gone from it.
 		const Vector2i k(int(Math::floor(p_position.x)), int(Math::floor(p_position.z)));

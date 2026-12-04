@@ -728,6 +728,9 @@ func _apply(kind_name: String) -> void:
 			surface.ground_type = GroundSurface3D.GROUND_SOIL
 			surface.moisture = 0.2
 			surface.litter_cover = 1.0
+		"dry_soil":
+			surface.ground_type = GroundSurface3D.GROUND_SOIL
+			surface.moisture = 0.05
 		_:
 			surface.ground_type = GroundSurface3D.GROUND_SOIL
 			surface.moisture = 0.2
@@ -4595,7 +4598,13 @@ func _run_streamer_tests() -> void:
 		wm.cloud_cover = 0.0
 		wm.transition_time = 0.0
 		add_child(wm)
-		var vid: int = wm.add_vortex(Vector3(0.0, 0.0, -3.0), 1.5, 12.0, 3.0)
+		# The devil's foot 3 m ahead, inside the grains' box (extent 10 m round the camera; at 5.5 m it was outside and
+		# no grain flew there). The weather map changes the sky: the frame to compare is taken with it, before the devil.
+		for i in 30:
+			await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var calm_wm := get_viewport().get_texture().get_image()
+		var vid: int = wm.add_vortex(Vector3(0.0, 0.0, -0.5), 1.5, 12.0, 3.0)
 		for i in 90:
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
@@ -4604,12 +4613,13 @@ func _run_streamer_tests() -> void:
 		var vn := 0
 		for y in range(int(swirl.get_height() * 0.4), int(swirl.get_height() * 0.6), 2):
 			for x in range(0, swirl.get_width(), 2):
-				vdiff += absf(swirl.get_pixel(x, y).get_luminance() - calm.get_pixel(x, y).get_luminance())
+				vdiff += absf(swirl.get_pixel(x, y).get_luminance() - calm_wm.get_pixel(x, y).get_luminance())
 				vn += 1
 		vdiff /= maxf(vn, 1)
 		if OS.has_environment("STREAMER_DUMP"):
 			swirl.save_png(OS.get_environment("STREAMER_DUMP") + "_devil.png")
-		_check("a dust devil's swirl lifts the sand in a light wind", st.get_peak_wind() > 10.0 and st.get_flux() > 0.0 and vdiff > 0.001, "peak wind %.1f m/s, flux %.4f kg/m/s, mean change %.4f round the horizon" % [st.get_peak_wind(), st.get_flux(), vdiff])
+			calm_wm.save_png(OS.get_environment("STREAMER_DUMP") + "_devil_before.png")
+		_check("a dust devil's swirl lifts the sand in a light wind", st.get_peak_wind() > 10.0 and st.get_flux() > 0.0 and vdiff > 0.001, "peak wind %.1f m/s, flux %.4f kg/m/s, mean change %.4f round the horizon, against the frame before it" % [st.get_peak_wind(), st.get_flux(), vdiff])
 		wm.remove_vortex(vid)
 		wm.queue_free()
 		for i in 5:
@@ -6284,7 +6294,7 @@ func _run_drift_tests() -> void:
 
 	# The slide.
 	var results := {}
-	for k in ["dry_sand", "damp_sand"]:
+	for k in ["dry_sand", "damp_sand", "dry_soil"]:
 		await _soil_scene(k)
 		var car := _make_car(1500.0, 700.0, Vector3(0, 0.9, 0))
 		for c in car.get_children():
@@ -6326,6 +6336,9 @@ func _run_drift_tests() -> void:
 	_check("the sand pushes back on a sliding sidewall (Ishigami et al. 2007)", results["dry_sand"][1] > 100.0, "%.0f N" % results["dry_sand"][1])
 	_check("dry sand raises a dust plume about as tall as the car", results["dry_sand"][2] > 0.1 and results["dry_sand"][3] >= 1.0, "%.2f kg, to %.2f m" % [results["dry_sand"][2], results["dry_sand"][3]])
 	_check("damp sand raises no dust", results["damp_sand"][2] == 0.0, "%.3f kg" % results["damp_sand"][2])
+	# Bare dry soil is a dirt road to a tyre: AP-42's factor at a dirt road's 11 % silt against beach sand's 4.8 %, so
+	# per metre about (11 / 4.8)^0.7 = 1.8 times the sand's (both cars slide alike; the share of the run differs a little).
+	_check("dry bare soil raises dust as an unpaved dirt road (AP-42 13.2.2)", results["dry_soil"][2] > 0.1 and results["dry_soil"][3] >= 1.0, "%.2f kg (dry sand %.2f kg), to %.2f m" % [results["dry_soil"][2], results["dry_sand"][2], results["dry_soil"][3]])
 
 
 # Light rain (3 mm/h) on a 15 degree bank whose upper half a fire left bare and water-repellent (DeBano 2000): the

@@ -2678,6 +2678,7 @@ bool TerrainGenerator3D::generate() {
 	result_min = float(sea_level + height_offset);
 	result_max = float(sea_level + (hmax - sea_level) * scale + height_offset);
 	heights.resize(n);
+	crest_baked.store(false, std::memory_order_release);
 	crest_weight.clear();
 	crest_rock.clear();
 	drainage.resize(n);
@@ -3094,6 +3095,7 @@ void TerrainGenerator3D::_clear_layers() {
 	}
 	tile_flow_texture.unref();
 	heights_generated.clear();
+	crest_baked.store(false, std::memory_order_release);
 	crest_weight.clear();
 	crest_rock.clear();
 	receivers_generated.clear();
@@ -3290,9 +3292,10 @@ double TerrainGenerator3D::_crest_node(int p_x, int p_z, double *r_rock) const {
 // out 144 stencils. Exactly _crest_node's values, so the ground is the same either way.
 void TerrainGenerator3D::_bake_crest_weight() {
 	const int n = nx * ny;
-	crest_weight.clear();
-	crest_rock.clear();
+	crest_baked.store(false, std::memory_order_release);
 	if (nx < 2 || ny < 2 || heights.size() != uint32_t(n)) {
+		crest_weight.clear();
+		crest_rock.clear();
 		return;
 	}
 	LocalVector<float> raw, raw_rock;
@@ -3322,8 +3325,15 @@ void TerrainGenerator3D::_bake_crest_weight() {
 			out_rock[z * nx + x] = mr;
 		}
 	});
-	crest_weight = std::move(out);
-	crest_rock = std::move(out_rock);
+	if (crest_weight.size() == uint32_t(n) && crest_rock.size() == uint32_t(n)) {
+		// In place: readers on other threads may hold the old storage's pointer.
+		memcpy(crest_weight.ptr(), out.ptr(), sizeof(float) * n);
+		memcpy(crest_rock.ptr(), out_rock.ptr(), sizeof(float) * n);
+	} else {
+		crest_weight = std::move(out);
+		crest_rock = std::move(out_rock);
+	}
+	crest_baked.store(true, std::memory_order_release);
 }
 
 float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_ledge) const {
@@ -3406,7 +3416,12 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 			return p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
 		};
 		// The baked grid when the ground is final, else the same weights from the heights.
-		const bool baked = crest_weight.size() == heights.size() && crest_rock.size() == heights.size();
+		// Read once: a touch-up on the main thread marks the grid stale while readers on other threads (streamed
+		// plants, rocks, the landscape) are mid-way; the storage stays allocated (_bake_crest_weight writes in place),
+		// so a pointer taken here stays valid. Indexing the vector after a clear() crashed (#437).
+		const bool baked = crest_baked.load(std::memory_order_acquire) && crest_weight.size() == heights.size() && crest_rock.size() == heights.size();
+		const float *cw_p = baked ? crest_weight.ptr() : nullptr;
+		const float *cr_p = baked ? crest_rock.ptr() : nullptr;
 		double rows[4], rows_rock[4];
 		for (int j = 0; j < 4; j++) {
 			const int z = CLAMP(iz - 1 + j, 0, ny - 1);
@@ -3414,8 +3429,8 @@ float TerrainGenerator3D::_ground_detail(real_t p_x, real_t p_z, LedgeProbe *r_l
 			for (int i = 0; i < 4; i++) {
 				const int x = CLAMP(ix - 1 + i, 0, nx - 1);
 				if (baked) {
-					d[i] = double(crest_weight[z * nx + x]);
-					dr[i] = double(crest_rock[z * nx + x]);
+					d[i] = double(cw_p[z * nx + x]);
+					dr[i] = double(cr_p[z * nx + x]);
 				} else {
 					double r = 0.0;
 					d[i] = double(float(_crest_node(x, z, &r)));
@@ -9908,6 +9923,7 @@ static constexpr double PLUNGE_DEPTH = 25.0; // m below the sea the face runs be
 
 void TerrainGenerator3D::_shape_coast(const LocalVector<uint8_t> &p_sea) {
 	const int n = nx * ny;
+	crest_baked.store(false, std::memory_order_release);
 	crest_weight.clear();
 	crest_rock.clear();
 	std::vector<uint8_t> land(n);
@@ -10732,6 +10748,7 @@ Array TerrainGenerator3D::get_inflow_cells() const {
 
 void TerrainGenerator3D::_make_lakes(const LocalVector<uint8_t> &p_sea) {
 	const int n = nx * ny;
+	crest_baked.store(false, std::memory_order_release);
 	crest_weight.clear();
 	crest_rock.clear();
 	lake_info.clear();
@@ -12910,8 +12927,7 @@ void TerrainGenerator3D::_touch_up() {
 		prev_area = channel_area;
 	}
 	heights = heights_generated;
-	crest_weight.clear();
-	crest_rock.clear();
+	crest_baked.store(false, std::memory_order_release); // stale until the bake after the pass; storage kept (#437)
 	touch_mask.clear();
 	touch_flat.clear();
 	LocalVector<TerrainBrush3D *> brushes;
