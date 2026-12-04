@@ -1617,6 +1617,9 @@ The granite library's pillars are now 1 to 1.6 times as tall as wide too (RockGe
 On the snowy ridge template about 40% of the wall's pillars were still limestone: the field's strata are on by
 default, and the terrain's soft beds take the soft rock type. A granite massif has no beds, so a granite scene sets
 RockField3D.use_strata to false; with it the template's wall is near-cubic granite blocks throughout.
+The near-cubic blocks then read as sharp-edged boxes: wall pillars took no spheroidal weathering (share 0), though
+a pillar is a cliff block between vertical joints, rounded along them as cliff blocks are (share 0.25, the corners
+attacked from three sides). They now take the cliff block's share (4 Dec).
 
 ## Hoodoos only on soft beds under a cap (3 Dec)
 
