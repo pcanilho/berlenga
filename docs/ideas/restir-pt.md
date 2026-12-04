@@ -131,6 +131,25 @@ pairwise MIS (Bitterli 2022; ReSTIR PT section 6; Enhanced section 3, paired reu
 sample counts here only if this surface sees it, and the canonical sample's weight against each neighbour uses
 whether that neighbour sees it.
 
+## Step 2, slice 2: visibility-aware pairwise MIS
+
+Both passes now resample with pairwise MIS (Bitterli 2022, chapter 9; RTXDI's pairwise mode; ReSTIR PT): each
+neighbour (or last frame's reservoir) is weighed against the canonical reservoir alone, M_i p_i / (M_i p_i + M_c p_c)
+over k, and the canonical sample takes the rest of each pair. The reconnection's target includes visibility: a
+neighbour's sample is traced to from here, the canonical sample from each neighbour's surface (2 rays a neighbour;
+paired reuse will halve them). Nothing is dropped after resampling.
+
+| Shot, 4 spp | off | slice 1 | slice 2 |
+|---|---|---|---|
+| canopy: PSNR / mean | 29.25 / 76.22 | 28.62 / 74.71 | 28.78 / 75.97 |
+| room --gloss=0.25: PSNR / mean | 21.73 / 11.60 | 25.91 / 12.47 | 25.58 / 13.09 |
+
+The outdoor darkening is mostly gone (mean 75.97 against 76.22 without reuse); the room's mean moves toward the
+reference's (16.7 at 256 spp; 8-bit means of AgX-mapped noisy frames sit low). Outdoors reuse still loses about 0.5
+dB to the path's own sample: under an open sky most of the diffuse lobe's light is sky the sky sample already finds,
+and reconnection adds the neighbours' noise. Next: paired spatial reuse (Enhanced section 3), then the unified
+direct + indirect reservoir so reuse covers what the sky and light samples carry.
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
