@@ -144,9 +144,11 @@ func _init() -> void:
 	cam.name = "Hero"
 	cam.fov = 60.0
 	cam.far = 20000.0
-	cam.position = Vector3(-380, 540, -280)
+	# From the foot of the sunlit south face, 3 m over the ground, looking up 360 m to the crest; the low
+	# December sun comes from behind the left shoulder.
+	cam.position = Vector3(-400, 138, 300)
 	_own(root, cam)
-	cam.look_at_from_position(cam.position, Vector3(236, 500, -567))
+	cam.look_at_from_position(cam.position, Vector3(-150, 480, -260))
 
 	var ps := PackedScene.new()
 	var err := ps.pack(root)
