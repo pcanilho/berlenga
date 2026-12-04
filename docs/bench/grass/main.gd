@@ -30,6 +30,8 @@ extends Node3D
 #                    and an 8 m headland, one at stem elongation drilled across, one harvested stubble
 #                    with the combine's straw swaths; meadow round them, kept out of the fields
 #   --fields=stubble the same, from 1.7 m at the stubble's edge, over its swaths
+#   --clusters=0|1   animated plants traced from cluster BLASes rebuilt every frame (RTX Mega Geometry; default 1,
+#                    where the GPU has them) or from refitted BLASes under the update budget (0)
 #   --frames=N       frames before the capture (default 20; path traced, more until no surface waits for its first capture)
 #   --grass-density=N  blades per m2 of the tall grass near the camera (default: the field's, 120)
 #   --sun-yaw=D      sun heading in degrees (default 150, against the light; -30 lights the view from behind)
@@ -525,6 +527,7 @@ func _ready() -> void:
 			flood = Vector2(float(fp[0]), float(fp[1]) if fp.size() > 1 else 10.0)
 		elif a.begins_with("--spp="): spp = int(a.substr(6))
 		elif a.begins_with("--pt-debug="): pt_debug = int(a.substr(11))
+		elif a.begins_with("--clusters="): ProjectSettings.set_setting("rendering/pathtracing/cluster_acceleration_structures", a.substr(11) != "0")
 		elif a == "--realtime": realtime = 0.5
 		elif a.begins_with("--realtime="): realtime = float(a.substr(11))
 		elif a.begins_with("--time-frames="): time_frames = int(a.substr(14))

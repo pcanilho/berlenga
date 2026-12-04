@@ -876,6 +876,9 @@ public:
 		// The buffer holds an opacity micromap's states or triangle array, read by micromap_build(). Its base
 		// address is a multiple of 256, as the build's input addresses must be.
 		BUFFER_CREATION_MICROMAP_BUILD_INPUT_READ_ONLY_BIT = (1 << 4),
+		// The buffer holds cluster acceleration structures (templates, CLAS, cluster BLASes) that cluster_build()
+		// writes at explicit addresses in it. Needs get_cluster_acceleration_structure_capabilities().supported.
+		BUFFER_CREATION_CLUSTER_STORAGE_BIT = (1 << 5),
 	};
 
 	enum StorageBufferUsage {
@@ -1576,6 +1579,45 @@ public:
 	RID micromap_create(Span<MicromapUsage> p_usages);
 	Error micromap_build(RID p_micromap, RID p_data_buffer, uint64_t p_data_offset, RID p_triangle_buffer, uint64_t p_triangle_offset);
 	uint64_t micromap_get_size(RID p_micromap);
+
+	// ----- CLUSTER ACCELERATION STRUCTURES -----
+	//
+	// RTX Mega Geometry's clusters (RDD::ClusterAccelerationStructureCapabilities), available when
+	// get_cluster_acceleration_structure_capabilities().supported (the driver enables the extension wherever the
+	// device has it). One cluster_build() runs one operation over `count` records (cluster_encode_*(), the
+	// capabilities' record size apart) and writes each structure at the address the matching uint64 of
+	// `dst_addresses` holds, in storage created with BUFFER_CREATION_CLUSTER_STORAGE_BIT. Records and addresses are
+	// read from buffers created with BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT and
+	// BUFFER_CREATION_DEVICE_ADDRESS_BIT, and
+	// every address a record holds must come from such buffers too (or cluster storage). Those buffers must be
+	// filled with buffer_update() or by GPU commands, not by data given at creation: the build tracks none of them, it
+	// waits for every command recorded before it and every later command waits for it. Not bound to scripts.
+	struct ClusterBuildInfo {
+		ClusterOperationLimits limits; // As given to cluster_get_build_sizes() for the scratch.
+		uint32_t count = 0;
+		RID records;
+		uint64_t records_offset = 0;
+		RID dst_addresses;
+		uint64_t dst_addresses_offset = 0;
+		RID scratch; // A storage buffer of at least the scratch size, with BUFFER_CREATION_DEVICE_ADDRESS_BIT.
+		// limits.implicit_destinations: cluster storage of at least the size query's size plus the capabilities'
+		// cluster_alignment past implicit_offset; the build aligns the block up and writes each structure's address
+		// to dst_addresses (which then needs only BUFFER_CREATION_DEVICE_ADDRESS_BIT).
+		RID implicit_storage;
+		uint64_t implicit_offset = 0;
+	};
+
+	const RDD::ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() const;
+	// Explicit destinations: r_size is the worst case of one structure, r_scratch_size for the whole operation.
+	void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size);
+	void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst);
+	void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst);
+	void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst);
+	Error cluster_build(const ClusterBuildInfo &p_build);
+	// A BLAS for TLAS instances that is the cluster BLAS at p_offset in p_storage. It is never built; it is valid
+	// as long as the caller keeps that cluster BLAS built (cluster_build() before each TLAS build that changes
+	// it), and must be freed before p_storage.
+	RID blas_create_from_cluster(RID p_storage, uint64_t p_offset);
 
 	typedef int64_t HitShaderBindingTableRange;
 
