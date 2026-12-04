@@ -1502,3 +1502,15 @@ through cloud. Two exits, each leaving the frame unchanged (largest pixel differ
 Half-res pass, the last three of 14 frames: cover 0.25, 506/565/534 ms before, 296/276/262 ms after (about -48%);
 cover 0.45 (the bench default, where the deck term keeps the gaps live), 448/442/503 before, 385/345/323 after
 (about -23%). The PC rerun of the S1/S2 profile lines waits for a build with these.
+
+## Contour rings in the far deck, non-reprojected sky (4 Dec 2026; the bamboo loop)
+
+Frame 140 of the path traced bamboo loop showed oval contour bands in the thin far deck. The bench had turned the
+sky's temporal reprojection off and raised the march to 128 steps. Without reprojection every half-res pixel is
+marched every frame from a fixed per-pixel start offset (interleaved gradient noise, Jimenez 2014) that is never
+averaged, so where a thin deck spans only a few steps the sample count jumps between neighbouring pixels and, through
+the upsample, reads as contours: the banding that per-frame start offsets plus temporal accumulation remove
+(Hillaire 2015, Frostbite; Schneider 2015, Nubis). The benches now keep reprojection on at default steps (1f1500f3).
+Still check, sky bench clouds view 960x540 cover 0.6, against reprojection at 256 steps over 96 frames: old
+settings mean 1.4 / p99 18 in 255, new mean 1.7 / p99 21, old against new mean 0.8; the same clouds, with less fine
+streak banding in the new one. The reprojected path is also the cheap one (1 pixel in 16 per frame).
