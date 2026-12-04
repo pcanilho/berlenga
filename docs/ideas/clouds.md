@@ -1529,3 +1529,37 @@ Sky bench, shafts view, 480x270, last 14 of 44 frames, CPU renderer: cover 0.25 
 293 to 268 ms (-9%); the frames match to mean 0.02 in 255 (a few edge pixels up to 17). The cell test is pixel exact
 and below this renderer's noise; both have switches (--no-cover-map, --no-cell-prune) for the PC profile.
 The cover bake runs at high priority: as a low priority task it waited minutes behind long low priority jobs.
+
+## Sky cost: what the fastest cloud renderers do (4 Dec 2026; issue 435, research for the next cut)
+
+The bamboo shot's sky costs 79 ms raster and 124 ms path traced on the 4090 (half-res reprojected pass, 1080p
+internal), against about 1 ms wanted. Sources and what each does about cost:
+
+- Nubis Cubed (Schneider, SIGGRAPH Advances 2023; Horizon Forbidden West, PS5). Clouds stored as a voxel grid
+  (NVDF, 512 x 512 x 64 voxels, -256 m to 4096 m: dimensional profile, detail type, density scale) with a separate
+  signed distance field (BC1, 0.5 byte a texel). Cost on PS5: base 10 ms, with voxel lighting 6.1 ms, with the
+  adaptive SDF march 2.2 ms (other scenes 12 to 8.2 to 4.0, 10 to 8.0 to 4.0). Voxel lighting: "calculate and store
+  summed density for some samples", 0.1 to 0.2 ms every 8 frames, "reduces render time by 40%". The march:
+  step = max(sdf_distance, max(1, sqrt(distance_from_camera) * 0.08)) + jitter; density and light are sampled only
+  where the SDF is negative. Resolution: under 200 m 480 x 270, past it 960 x 540 (saves about 50%).
+- Nubis, Evolved (Schneider, SIGGRAPH 2022): the SDF march alone (cone step mapping, Dummer 2006, with distance
+  step mapping; sphere tracing, Hart 1995) took the clouds from 4.2 ms to 1.3 ms.
+- Horizon Zero Dawn (Schneider 2015) and Nubis (2017): a quarter-area buffer, one pixel in 16 refreshed a frame,
+  the rest reprojected; long steps in clear air with a cheap sample, short steps in cloud; about 2 ms on PS4.
+- Frostbite (Hillaire 2016): the same reprojected quarter-area trace, a shadow map of the clouds for the light.
+- Unreal 5 volumetric clouds: a conservative density output and an empty-space skipping volume
+  (r.VolumetricCloud.EmptySpaceSkipping, evaluated at voxel corners), plus a cloud shadow map for the light.
+- Hogfeldt 2016 (arXiv 1609.05344): early termination, level of detail by distance, reprojection.
+
+What this sky already has: the quarter-area option (reprojection_resolution Half), the cheap sample on long steps,
+the 2D cover map, a light grid (optical depth toward the sun, 128 x 128 x 32 over 32.8 km) read past 512 m along the
+light path. What it lacks, and where the cost is: every sample, in clear air too, builds the cloud procedurally (the
+cell grid, the cover, the shape noise), and nothing skips empty space, so the view steps dominate (halving them cut
+the pass 37%; the light march 6%). Plan, in Nubis Cubed's order of gain:
+
+1. Empty-space distance grid: the light grid's bake also takes the cloud's base shape (the superset the cheap sample
+   reads) at each voxel's corners and centre, marks a voxel occupied where any is positive, dilates by one voxel,
+   and stores the distance to the nearest occupied voxel (a chamfer transform, metres). Clear-air steps jump by it,
+   less a margin, as Nubis's max(sdf, step). Unreal's corner sampling is the conservative test.
+2. Adaptive step length by distance (Nubis's sqrt law) in place of the fixed count over the path.
+3. More of the light from voxels: the light grid read nearer than 512 m where its depth is reliable.
