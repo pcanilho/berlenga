@@ -995,12 +995,34 @@ vec3 tm_cured_cover(vec3 p, float fp, vec3 soil) {
 // At p (world, the undisplaced ground's height in y) on ground of gradient grad: x the steps' height over the ground
 // (m), y the change of the slope's steepness, box-filtered over width metres along the fall line. Its share is
 // terrain_bank_relief.y (Landscape3D.terracette_relief).
+// The steps filtered over width as LEADR mapping filters displacement (Dupuy et al. 2013, ACM TOG 32(6), sec. 4.2):
+// box filtered, the steps still drew from afar as stripes along the contours while a pixel spanned a few of them, so
+// their height (and with it their slopes) is scaled by tm_terracette_eta, from 8 pixels a step down to 4; the slope
+// variance no longer drawn goes into the roughness (tm_terracette_var). As the cliff beds (Paulo's pick, 3 Dec).
+float tm_terracette_eta(vec2 grad, float width) {
+	float d = max(0.5 * width * length(grad) / 2.0, 0.004); // half the footprint in steps, as wc_terracette_step
+	return 1.0 - smoothstep(0.0625, 0.125, d);
+}
 vec2 tm_terracette(vec3 p, vec2 grad, float width) {
 	float share = terrain_bank_relief.y;
 	if (share > 0.0 && tm_geology && terrain_geology_rect.z > 0.0) {
 		share *= wc_terracette_soil(terrain_geology(p));
 	}
-	return wc_terracette_step(p, grad, width, share);
+	float eta = tm_terracette_eta(grad, width);
+	return eta > 0.0 ? wc_terracette_step(p, grad, width, share * eta) : vec2(0.0);
+}
+// The slope variance the faded steps leave out at p: their slope at a quarter of a step's run, squared, times 1 - eta^2.
+float tm_terracette_var(vec3 p, vec2 grad, float width) {
+	float eta = tm_terracette_eta(grad, width);
+	if (eta >= 1.0 || terrain_bank_relief.y <= 0.0) {
+		return 0.0;
+	}
+	float share = terrain_bank_relief.y;
+	if (tm_geology && terrain_geology_rect.z > 0.0) {
+		share *= wc_terracette_soil(terrain_geology(p));
+	}
+	float sl = length(grad) * wc_terracette_step(p, grad, 0.25 / max(length(grad), 0.05), share).y;
+	return sl * sl * (1.0 - eta * eta);
 }
 )";
 	// Godot passes a sampler to a function only with one filter/repeat/hint setting per function, so the hex sampler
@@ -1694,6 +1716,22 @@ vec2 tm_cl_weights_at(vec2 xz) {
 )";
 	}
 	c += "\nvoid vertex() {\n\ttm_cl_p = CUSTOM0;\n\ttm_cl_n = CUSTOM1;\n\ttm_cl_kj = CUSTOM2.x;\n\ttm_proj_n = CUSTOM2.yzw;\n";
+	// The cliff and bank relief's displacement fades with distance as its normals do in the pixel stage (cl_eta: the
+	// thinnest spacing, 2.4 m, from 8 pixels down to 4): the vertex eases back to the undisplaced point Landscape3D
+	// gives in CUSTOM3 (LEADR filtering of a displacement, Dupuy et al. 2013; vertex morphing as in Activision's
+	// Advances 2023 terrain). With the normals alone faded, the lips left in the mesh still drew a fine horizontal
+	// hatch on far faces through their shadows and occlusion. The distance is the camera's in every pass (shadow
+	// passes too: MAIN_CAM_INV_VIEW_MATRIX), its pixels per metre from Landscape3D (terrain_bank_relief.zw).
+	c += R"(	if (CUSTOM3.w > 0.5 && terrain_bank_relief.z > 0.0) {
+		vec3 rf_w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		float rf_fp = terrain_bank_relief.w > 0.5 ? 1.0 / terrain_bank_relief.z : distance(rf_w, MAIN_CAM_INV_VIEW_MATRIX[3].xyz) / terrain_bank_relief.z;
+		float rf_eta = 1.0 - smoothstep(0.3, 0.6, rf_fp);
+		if (rf_eta < 1.0) {
+			VERTEX = mix(CUSTOM3.xyz, VERTEX, rf_eta);
+			NORMAL = normalize(mix(CUSTOM1.xyz, NORMAL, rf_eta));
+		}
+	}
+)";
 	// Terracettes on the landscape's mesh (CUSTOM0 its undisplaced point, CUSTOM1 the heightfield normal), filtered to
 	// twice its vertex spacing (and wider with distance, where coarser levels draw): narrower, a grid of a metre or so
 	// sampled each 3 m step at two or three vertices and drew them as a sawtooth along contours across its diagonals.
@@ -2354,7 +2392,12 @@ void fragment() {
 	// (34 degrees, 45 under marram).
 	// Past 47 degrees no sand holds at all: a wide band (to 56) left sand half-mixed over the steeper folds of sea
 	// cliffs behind beaches, pale sand-coloured curtains running up the rock.
-	float sand_steep = beach_sand > 0.0 ? mix(steep, 1.0 - smoothstep(0.682, 0.719, tm_cn.y), beach_sand) : steep;
+	// Only where the generator laid sand outright: on the beach mask's fringe (its 16 m grid bilinear across a
+	// cliff foot, half sand on a slope that stands metres over the beach) loose dry sand holds no steeper than its
+	// angle of repose, about 34 degrees; there it drew as ragged tan patches up the foot of the cliffs.
+	float sand_fringe = 1.0 - smoothstep(0.9, 1.0, beach_sand);
+	float sand_gate = max(1.0 - smoothstep(0.682, 0.719, tm_cn.y), sand_fringe * (1.0 - smoothstep(0.799, 0.829, tm_cn.y)));
+	float sand_steep = beach_sand > 0.0 ? mix(steep, sand_gate, beach_sand) : steep;
 	sand *= 1.0 - sand_steep;
 	for (int i = 0; i < 4; i++) {
 		w[i] *= 1.0 - sand;
@@ -2562,8 +2605,23 @@ void fragment() {
 		// The beds (2.4 m and thicker, with 0.6 m lips) and joint blocks cannot be drawn once a pixel spans half the
 		// thinnest of them: differenced over the footprint, each lip still turned a band of normals, and from a
 		// kilometre the face drew as a regular stack of horizontal lines (read as a texture stretched from above).
-		// The relief gives way to the face's own normal between a lip a pixel and half a thin bed a pixel.
-		vec3 cl_kk = vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj) * (1.0 - smoothstep(0.6, 1.2, cl_fp));
+		// Even resolved, 2.4 m joints and beds a few pixels each read from afar as a fine horizontal hatch over the
+		// whole face (Paulo's pick, 3 Dec: fade them with distance). Filtered as LEADR mapping filters displacement
+		// (Dupuy et al. 2013, ACM TOG 32(6), sec. 4.2): the relief's height is scaled by eta, from 8 pixels to the
+		// thinnest spacing (2.4 m) down to 4, so its slopes by eta; the slope variance it no longer draws, (1 - eta^2)
+		// times its own, goes into the roughness (alpha^2 = 2 sigma^2, Beckmann), as the mean of what the pixel holds.
+		float cl_eta = 1.0 - smoothstep(0.3, 0.6, cl_fp);
+		vec3 cl_k0 = vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj);
+		vec3 cl_kk = cl_k0 * cl_eta * (1.0 - smoothstep(0.6, 1.2, cl_fp));
+		if (cl_eta < 1.0) {
+			// The full relief's slope over a quarter of the thinnest spacing: its variance at the scale it was drawn.
+			vec3 cl_nb = normalize(tm_cl_n.xyz);
+			vec3 cl_nf = tm_cl_normal(tm_cl_p.xyz, cl_nb, cl_k0, 0.6);
+			float cl_c = clamp(dot(cl_nf, cl_nb), 0.2, 1.0);
+			float cl_var = (1.0 / (cl_c * cl_c) - 1.0) * (1.0 - cl_eta * cl_eta);
+			float cl_a = rough * rough;
+			rough = sqrt(sqrt(cl_a * cl_a + 2.0 * cl_var));
+		}
 		vec3 cl_n = tm_cl_normal(tm_cl_p.xyz, normalize(tm_cl_n.xyz), cl_kk, max(0.15, cl_fp));
 		cl_n = normalize(mat3(MODEL_MATRIX) * cl_n);
 		sn = normalize(cl_n + dn);
@@ -2588,6 +2646,11 @@ void fragment() {
 	// its vertices resolve; this draws the tread edges finer and fades them out where a pixel covers a step).
 	c += R"(	if (tm_tc_p.w > 0.5) {
 		vec2 tc = tm_terracette(tm_tc_p.xyz, tm_tc_g, tm_fp0);
+		float tc_var = tm_terracette_var(tm_tc_p.xyz, tm_tc_g, tm_fp0);
+		if (tc_var > 0.0) {
+			float tc_a = rough * rough; // alpha^2 = 2 sigma^2 (Beckmann)
+			rough = sqrt(sqrt(tc_a * tc_a + 2.0 * tc_var));
+		}
 		if (tc.y != 0.0) {
 			vec3 tc_n0 = normalize(vec3(-tm_tc_g.x, 1.0, -tm_tc_g.y));
 			vec3 tc_n1 = normalize(vec3(-tm_tc_g.x * (1.0 + tc.y), 1.0, -tm_tc_g.y * (1.0 + tc.y)));
@@ -3907,13 +3970,20 @@ Color TerrainMaterial3D::contract_ground_albedo_at(const Vector3 &p_position) co
 	} else {
 		w[LAYER_ROCK] = steep;
 		w[LAYER_SOIL] = 1.0f - steep;
+		// As the shader: the beaches stay the generator's with geology off.
+		const Color gb = gen->get_material_geology_at(p_position);
+		if (!Math::is_nan(gb.r)) {
+			beach_sand = CLAMP(-gb.r, 0.0f, 1.0f);
+		}
 	}
 	float sand = beach_sand >= 0.0f ? MAX(beach_sand, 1.0f - Math::smoothstep(-0.2f, 0.3f, y - sea_level)) : 1.0f - Math::smoothstep(beach_height * 0.6f, beach_height, y - sea_level);
 	if (beach_sand >= 0.0f) {
 		// The swash's reach is sand, as the shader has it (its mean reach, 0.65 m over the mean sea).
 		sand = MAX(sand, (w[LAYER_SOIL] + w[LAYER_ALLUVIUM]) * (1.0f - Math::smoothstep(0.65f, 1.05f, y - sea_level)));
 	}
-	const float sand_steep = beach_sand > 0.0f ? Math::lerp(steep, 1.0f - Math::smoothstep(0.682f, 0.719f, ny), beach_sand) : steep;
+	const float sand_fringe = 1.0f - Math::smoothstep(0.9f, 1.0f, beach_sand); // as the shader: repose on the mask's fringe
+	const float sand_gate = MAX(1.0f - Math::smoothstep(0.682f, 0.719f, ny), sand_fringe * (1.0f - Math::smoothstep(0.799f, 0.829f, ny)));
+	const float sand_steep = beach_sand > 0.0f ? Math::lerp(steep, sand_gate, beach_sand) : steep;
 	sand *= 1.0f - sand_steep;
 	for (int i = 0; i < LAYER_SAND; i++) {
 		w[i] *= 1.0f - sand;
