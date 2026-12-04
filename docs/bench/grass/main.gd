@@ -9,6 +9,7 @@ extends Node3D
 #                    --taa, --spp, --frames, --out (e.g. a raster and a path traced pair); the scene args stay on the command line
 #   --spp=N          path tracing samples (default 16)
 #   --pt-debug=N     Environment.pathtracing_debug_mode N (24: timing heatmap, where the trace spends its time)
+#   --pt-mesh-lod    rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
 #   --realtime[=S]   the shot as a game would run it: 1 spp, DLSS upscaling from S of the output (default 0.5), the sky's
 #                    cloud reprojection on; before the still, --time-frames=N (240) live frames are timed and printed
 #                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg adds DLSS frame generation
@@ -352,6 +353,8 @@ func _relaunch_fixed_fps(p_fps: int) -> bool:
 	return true
 
 func _ready() -> void:
+	if OS.get_cmdline_user_args().has("--pt-mesh-lod"):
+		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 	if OS.get_environment("GRASS_DIAG").contains("nolod"):
 		get_viewport().mesh_lod_threshold = 0.0 # Full meshes at every distance (to tell mesh LOD faults apart).
 	if OS.get_environment("GRASS_BARE") == "0":
