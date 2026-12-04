@@ -973,11 +973,11 @@ void fragment() {
 		# side, a bright horizon under a dark sky.
 		sun_yaw = 65.0 # Turned to the view once the eye is placed (below).
 		sun_elev = 17.0 if not sun_elev_set else sun_elev
-		# The storm sky: the engine's weather sky, heavy cover, drawn whole each frame (no reprojection to settle).
+		# The storm sky: the engine's weather sky, heavy cover, at its own settings as in play. Its reprojection draws
+		# each pixel every 16th frame, so the shot's 20 frames fill it (drawn whole each frame at 128 steps it cost 16
+		# times the sky's pixels and twice its steps: 350 ms a frame on the PC, issue 435).
 		var ws := WeatherSkyMaterial.new()
-		ws.cloud_reprojection = realtime > 0.0
 		ws.set_shader_parameter("cloud_cover", 0.6)
-		ws.set_shader_parameter("cloud_steps", 128)
 		sky.sky_material = ws
 		# Haze over the meadow: distance fog, light enough that the far groves show through it as the clip's tree
 		# mass does. Godot's height fog takes 1 - exp((y - fog_height) * height_density) below fog_height whatever

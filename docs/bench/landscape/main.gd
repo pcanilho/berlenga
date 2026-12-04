@@ -3817,11 +3817,11 @@ func _build_weather() -> void:
 	if args.has("atmosphere"):
 		sky_mat.atmosphere_model = WeatherSkyMaterial.ATMOSPHERE_PHYSICAL_SKY if args["atmosphere"] == "physical" else WeatherSkyMaterial.ATMOSPHERE_SCATTERING
 	sky_mat.set_shader_parameter("atmo_far_water", 1.0) # the sea runs on past the scene to the horizon
-	if args.has("cloud-still"):
-		# --cloud-still[=steps]: stills settings for the clouds (no temporal reprojection, --cloud-still (256) march
-		# steps), so a single frame has no stipple that TAA would hide in play.
-		sky_mat.set("cloud_reprojection", false)
-		sky_mat.set("cloud_steps", int(args["cloud-still"]) if String(args["cloud-still"]).is_valid_int() else 256)
+	if args.has("cloud-still") and String(args["cloud-still"]).is_valid_int():
+		# --cloud-still=steps: the clouds' march steps for a still. The reprojection stays on: it fills every pixel in
+		# 16 frames, which a still's settling frames cover, and its jittered revisits average the stipple. Drawn whole
+		# each frame (the bare flag's old meaning) the sky cost 16 times its pixels at 256 steps (issue 435).
+		sky_mat.set("cloud_steps", int(args["cloud-still"]))
 	for sh in _shots:
 		for pair in String(sh.get("sky-params", "")).split(",", false):
 			var sn := pair.split(":")[0]
