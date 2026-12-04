@@ -1332,6 +1332,7 @@ void main() {
 		// Indirect light reuse: the first hit (x1), and the first bounce's direction, the light and
 		// throughput the path had after the first hit, and the point the bounce reached.
 		const bool ir_on = ir_allowed;
+		const uint ir_path_seed = pcg_hash(init_rng(pixel, frame_index, sample_idx) ^ 0x2545f491u); // per-segment streams
 		bool ir_surface = false;
 		bool ir_active = false;
 		bool ir_traced = false;
@@ -1361,6 +1362,12 @@ void main() {
 			if (bounce == 0u) {
 				// Heat shimmer: the camera ray bends through the gas's hot air (raytracing_volume_inc.glsl).
 				rt_volume_bend(ray_origin, ray_dir, camera_t_far, ps.rng_state);
+			}
+			if (ir_active && bounce > 0u) {
+				// ReSTIR PT, step 3 (docs/ideas/restir-pt.md): past the reused camera hit each segment draws from its
+				// own stream, hash(path seed, segment), so a replay of the path from another surface stays in step
+				// however many numbers a vertex takes.
+				ps.rng_state = pcg_hash(ir_path_seed ^ (bounce * 0x9e3779b9u));
 			}
 			float t_far = (bounce == 0u) ? camera_t_far : 10000.0;
 			// The camera cut-out round the player (rt_cutout_tmin()): a camera ray passes the surfaces that open in
