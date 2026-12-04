@@ -483,6 +483,8 @@ const uint FLAG_SELF_SHADOWING = 128u;
 const uint FLAG_REST = 256u;
 // A merged MultiMesh whose instance records start with the 3x4 transform baked into its BLAS (fetch_instance_transform()).
 const uint FLAG_INSTANCE_XFORM = 512u;
+// A cage tet entry shared by a MultiMesh's records: the record comes from the cage record table (rt_cage_records).
+const uint FLAG_CAGE_RECORD = 1024u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

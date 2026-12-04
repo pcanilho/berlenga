@@ -1603,13 +1603,25 @@ public:
 		// new structure.
 		bool keyed = false;
 		Span<uint32_t> changed;
-		// Transforms written on the GPU: instance transform_patch_keys[i] takes the i-th 3x4 row-major float matrix
-		// (48 bytes) of transform_patch_buffer, a storage buffer, in place of its own transform. Copied into its record
-		// once the records are written, behind a full barrier, so the matrices may be written by any command recorded
-		// before the batch. Only where an instance record starts with its transform (Vulkan, D3D12).
-		RID transform_patch_buffer;
-		Span<uint32_t> transform_patch_keys;
+		// Records written on the GPU: the first appended_count records of appended_records, a storage buffer, in the
+		// driver's own layout (acceleration_structure_instance_encode()), follow the records of `instances`. They start
+		// at record appended_first, which must be the number of `instances` that get a record (a BLAS and a mask other
+		// than 0), so shaders can tell them by their instance index; the build fails otherwise. Copied behind a full
+		// barrier once the other records are written, so any command recorded before the batch may write them. The
+		// TLAS's max instance count must hold both. Their BLASes aren't tracked: the caller keeps them alive and built,
+		// and writes their addresses again when acceleration_structure_get_relocation_serial() changes (the records of
+		// the build where it changed still point at the old storage, which lives until that frame is done).
+		RID appended_records;
+		uint32_t appended_count = 0;
+		uint32_t appended_first = 0;
 	};
+
+	// The size of one instance record in the driver's layout, and p_instance written in it (for records written on
+	// the GPU, TLASBuild::appended_records). Vulkan and D3D12 only.
+	uint32_t acceleration_structure_get_instance_size() const;
+	Error acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record);
+	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
+	uint64_t acceleration_structure_get_relocation_serial() const;
 
 	Error acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds);
 
@@ -1627,10 +1639,10 @@ public:
 private:
 	Error _tlas_validate_instances(const AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances);
 	Error _tlas_batch_add(const TLASBuild &p_build);
-	Error _tlas_record_transform_patch(const AccelerationStructure *p_tlas, const TLASBuild &p_build, RDD::BufferID p_instance_buffer, uint64_t p_instance_offset);
+	Error _tlas_record_appended(const TLASBuild &p_build, RDG::RecordedAccelerationStructureBuild &r_build);
 	Error _tlas_instance_staging(AccelerationStructure *p_tlas, uint32_t p_size, uint32_t &r_buffer_index, uint32_t &r_offset);
-	Error _tlas_write_keyed(AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, RDG::RecordedAccelerationStructureBuild &r_build);
-	Error _tlas_write_instances(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build);
+	Error _tlas_write_keyed(AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, RDG::RecordedAccelerationStructureBuild &r_build, uint32_t p_extra = 0);
+	Error _tlas_write_instances(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, uint32_t p_extra = 0);
 
 	/**********************************/
 	/**** HIT SHADER BINDING TABLE ****/
