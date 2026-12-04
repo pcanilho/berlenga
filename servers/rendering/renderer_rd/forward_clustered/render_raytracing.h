@@ -1622,6 +1622,13 @@ class RenderRaytracing {
 	LocalVector<RTVertexCapture::DrawParams> capture_params; // Per-view scratch.
 	LocalVector<CaptureBinding> capture_bindings; // Per-view scratch, indexed by the surface's rt_capture_binding.
 	uint64_t capture_view = 1; // Number of the view capture_bindings belongs to; bumped when they are cleared. Surfaces start at 0.
+	// The view is_rest_surface() measures against (set_rest_view()).
+	struct RestView {
+		Vector<Plane> planes;
+		Vector3 points[8];
+		Vector3 camera;
+		float distance = 0.0f; // rendering/pathtracing/vertex_capture_rest_distance; 0 never rests.
+	} rest_view;
 	void _clear_capture_bindings();
 	void _bind_capture(const void *p_surf, const CaptureBinding &p_binding);
 	CaptureBinding *_capture_binding(const void *p_surf);
@@ -2054,6 +2061,12 @@ public:
 	// True when p_surf (a RenderForwardClustered::GeometryInstanceSurfaceDataCache) of a mesh, 3D MultiMesh or 3D
 	// particle system is vertex-captured under p_mode.
 	static bool is_capture_surface(const void *p_surf, RTVertexCapture::Mode p_mode);
+	// True when p_surf's shader has rt_vertex_far_rest and its instance lies past
+	// rendering/pathtracing/vertex_capture_rest_distance from the view set by set_rest_view(); with p_off_view, only
+	// when it is also outside that view's frustum. Such a surface may be traced from its rest mesh.
+	bool is_rest_surface(const void *p_surf, bool p_off_view) const;
+	// The view is_rest_surface() measures against: the camera of p_render_data.
+	void set_rest_view(const RenderDataRD *p_render_data);
 	// Changes whenever the vertex capture mode does; surfaces eligible for capture change with it.
 	uint32_t get_capture_mode_version() const { return capture_mode_version; }
 

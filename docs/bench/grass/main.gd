@@ -3506,6 +3506,11 @@ func _region_mean() -> Color:
 
 func _process(dt: float) -> void:
 	n += 1
+	if OS.get_environment("GRASS_MEM_EVERY") != "" and n % int(OS.get_environment("GRASS_MEM_EVERY")) == 0:
+		# Memory and the path tracer's upkeep through the run (issue 430 hunts).
+		var vp0 := get_viewport()
+		print("GRASS_MEM_AT n=%d static_mb=%.0f video_mb=%.0f buffers_mb=%.0f textures_mb=%.0f blas_builds=%d blas_refits=%d tris_built=%d tris_refit=%d captured_vertices=%d scratch_kb=%d arena_kb=%d held=%d" % [n, Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0, Performance.get_monitor(Performance.RENDER_BUFFER_MEM_USED) / 1048576.0, Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0,
+				vp0.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_BLAS_BUILDS), vp0.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_BLAS_REFITS), vp0.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_TRIANGLES_BUILT), vp0.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_TRIANGLES_REFIT), vp0.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_CAPTURED_VERTICES), vp0.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_SCRATCH_SIZE_KB), vp0.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_CAPTURE_ARENA_SIZE_KB), vp0.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD)])
 	if crop_name != "" and OS.get_environment("CROP_FAR_ONLY") == "1":
 		# Calibration: the fields' far canopy everywhere, no tillers, to match against them.
 		grass.visible = false
