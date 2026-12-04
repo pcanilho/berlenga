@@ -82,6 +82,14 @@ func _lay_snow() -> void:
 		_t("drift %d of 4" % (i + 1))
 	if crust > 0.0:
 		snow.add_crust(crust, 2.0)
+	# The camera stands on the snow, not in it: a fixed height can end inside a drift (the storm knobs change the
+	# depth), where the snow's surface is culled from below and the ground under the pack shows through.
+	var cam: Camera3D = $Hero
+	var p := cam.global_position
+	var top := snow.sample_ground_height(p) + snow.get_depth_at(p) + 1.7
+	if p.y < top:
+		cam.global_position.y = top
+		_t("camera lifted %.1f m onto the snow" % (top - p.y))
 	weather.wind_speed = calm
 	weather.snap_to_settings()
 	if args.has("out"):
