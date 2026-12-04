@@ -1166,6 +1166,17 @@ float rt_cutout_tmin(vec3 p_origin, vec3 p_dir, inout uint r_rng) {
 }
 
 void main() {
+	// The reuse passes after the trace (render_forward_clustered_pt.cpp).
+	if (rt_launch_band.pass != RT_PASS_TRACE) {
+		if (rt_ir_enabled()) {
+			if (rt_launch_band.pass == RT_PASS_IR_TEMPORAL) {
+				rt_ir_temporal_pass();
+			} else if (rt_launch_band.pass == RT_PASS_IR_SPATIAL) {
+				rt_ir_spatial_pass();
+			}
+		}
+		return;
+	}
 #ifdef RT_TIMING_ENABLED
 	uvec2 start_clock = clockRealtime2x32EXT();
 #endif
@@ -1868,10 +1879,11 @@ void main() {
 		composite_passthrough = composite_passthrough || (composite_enabled && is_primary_miss(ps.packed_bounces_flags));
 	}
 
-	if (ir_any_surface) {
-		// Indirect light reuse: resample, store this frame's reservoir, shade the diffuse samples.
-		vec3 reused = rt_ir_resolve(ir_diffuse_samples > 0u, ir_px_x1, -direction.xyz, max(distance(origin.xyz, ir_px_x1), 0.01), ir_fresh, ir_rng);
-		total_radiance += float(ir_diffuse_samples) * reused;
+	if (rt_ir_enabled()) {
+		// Indirect light reuse: this frame's initial reservoir; the reuse passes resample it and shade the diffuse
+		// samples (rt_ir_temporal_pass(), rt_ir_spatial_pass()).
+		rt_ir_write_initial(ir_px_x1, -direction.xyz, max(distance(origin.xyz, ir_px_x1), 0.01), ir_fresh,
+				ir_any_surface ? float(ir_diffuse_samples) / float(samples_per_pixel) : -1.0);
 	}
 
 #ifdef RT_DEBUG_ENABLED
