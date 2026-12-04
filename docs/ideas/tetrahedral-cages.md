@@ -93,8 +93,7 @@ cluster-based acceleration structures.
 
 - Step 3 (4 Dec): cages move. An off-view rested surface with a built cage captures its cage corners through its own
   `vertex()` (a point mesh, one point per corner, carrying the nearest vertex's inputs); `tet_cage_transforms.glsl`
-  writes each tet's transform O·A·G·M⁻¹ to a patch buffer, and `RenderingDevice` copies it over the TLAS records
-  before the build (`TLASBuild::transform_patch_buffer`, Vulkan and D3D12). Instances of a MultiMesh each get their
+  writes each tet's transform O·A·G·M⁻¹ (since step 4b, the whole TLAS record; see below). Instances of a MultiMesh each get their
   own transforms; every copy still shares the per-tet BLASes. Caged moving surfaces skip persistent slots. Skinned and
   blend-shape surfaces keep far-rest (their deformation runs before `vertex()`).
   - Check: a column bent hard in `vertex()` (one MeshInstance3D, three MultiMesh records), path traced at 640x360
@@ -114,6 +113,19 @@ cluster-based acceleration structures.
   Over far-rest they add about 0.25 MB and 0.25 ms per copy on lavapipe, nearly all of it the TLAS (52k to 140k
   instances), whose build runs on the CPU there. The vertex capture of the corners took 5 ms for 960 copies. The real
   cost of a TLAS this size needs the PC; until then `tet_cages` stays off by default.
+
+- Step 4b (4 Dec): the CPU work per copy removed, and coarser cages.
+  - The GPU writes the cage tets' TLAS records whole (transform, custom index, mask, hit group and flags, BLAS
+    address) into a block after the CPU's records (`TLASBuild::appended_records`, Vulkan and D3D12), so the CPU
+    writes nothing per tet per frame. `RenderingDevice::acceleration_structure_instance_encode()` gives the driver's
+    record layout; BLAS addresses are re-encoded when compaction moves them (`acceleration_structure_get_relocation_serial()`).
+  - Copies of a MultiMesh share one entry per tet: the hit reads its record's MultiMesh index from a table
+    (`RT_GEOM_FLAG_CAGE_RECORD`, `rt_cage_records`) instead of a 160-byte entry per tet per copy.
+  - Cage resolution follows the mesh: about 256 triangles per tet, at least 6 cells across
+    (`triangles_per_tet`, `min_cells_per_axis`). The test column falls from 382 tets to 54.
+  - Lavapipe, 3000 copies behind the camera, 160x90: full capture 8046 ms and 3709 MB, far-rest 49.5 ms and 53 MB,
+    cages 172 ms and 226 MB. The coarser cage shows at an extreme bend (2148 px of a 640x360 frame differ from full
+    capture, on silhouettes); plant sway is far smaller. A 4090 rerun decides the default.
 
 ## Step 3 design (4 Dec)
 

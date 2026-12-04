@@ -15,6 +15,14 @@ extends Node3D
 #   --frame-times     log each capture frame's milliseconds
 #   --prim-report     with --out: every mesh and MultiMesh ranked by the triangles it draws at its LOD (perf hunts)
 #   --spp=N           path tracing samples (default 16)
+#   --mat-sweep=a:v,b:v;c:v   before the still, the ground's GPU cost with each set of TerrainMaterial3D properties in
+#                     turn (sets split by ';', a set's properties by ','; 'base' for none), --mat-sweep-frames (60)
+#                     frames each after 30 to compile, logged as MAT_SWEEP (GPU and CPU ms a frame), then restored
+#   --pt-mesh-lod     rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
+#   --rt-unbudgeted   no per-frame cap on the path tracer's dynamic BLAS builds and refits (every swaying plant every frame)
+#   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
+#                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
+#                     REALTIME (wall ms per frame: mean, median, 95th percentile); --fg adds DLSS frame generation
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
 #   --rocks=off      grey stand-ins instead of RockField3D stones; --rocks-area=M builds the stones in M m round the camera (1200)
@@ -61,7 +69,7 @@ extends Node3D
 #   --prints=0            no GroundSurface3D (footprints) node
 #   --layout=desert       the range's peaks behind a wide low plain to the sea, with a sand sea over the plain
 #                         (--sand-sea defaults to it; Namib-like: the dunes run down to the beach)
-#   --buggy=x,z[,deg]|beach|meadow the offroad buggy from art/ (fetch_art.sh); --buggy-drive=throttle,s[,steer], --buggy-grains, --buggy-dust,
+#   --buggy=x,z[,deg]|beach|meadow|track the offroad buggy from art/ (fetch_art.sh); --buggy-drive=throttle,s[,steer], --buggy-grains, --buggy-dust,
 #                         --buggy-cam=dist,height[,side], --buggy-sun-cam=dist,height,off, --buggy-hold, --buggy-flow
 #   --snow-stats          after the winter bake: snow depth by slope and height, and the deepest gentle spots; quits
 #   --layout=range|valley range: the peaks to the sea (default); valley: a cirque with a high lake (--lake-x/z,
@@ -1435,6 +1443,10 @@ func _ready() -> void:
 		_log("saved %s frames to %s_####.png" % [args["clip"], out.get_basename()])
 		get_tree().quit(0)
 		return
+	if args.has("realtime"):
+		await _time_realtime()
+	if args.has("mat-sweep") and landscape != null and landscape.material != null:
+		await _mat_sweep()
 	if rainfall != null and weather != null:
 		# The rain at the camera as the shot is taken: the weather's at the eye, and what RainFall3D draws from it.
 		var eye_r := get_viewport().get_camera_3d().global_position
@@ -3806,11 +3818,11 @@ func _build_weather() -> void:
 	if args.has("atmosphere"):
 		sky_mat.atmosphere_model = WeatherSkyMaterial.ATMOSPHERE_PHYSICAL_SKY if args["atmosphere"] == "physical" else WeatherSkyMaterial.ATMOSPHERE_SCATTERING
 	sky_mat.set_shader_parameter("atmo_far_water", 1.0) # the sea runs on past the scene to the horizon
-	if args.has("cloud-still"):
-		# --cloud-still[=steps]: stills settings for the clouds (no temporal reprojection, --cloud-still (256) march
-		# steps), so a single frame has no stipple that TAA would hide in play.
-		sky_mat.set("cloud_reprojection", false)
-		sky_mat.set("cloud_steps", int(args["cloud-still"]) if String(args["cloud-still"]).is_valid_int() else 256)
+	if args.has("cloud-still") and String(args["cloud-still"]).is_valid_int():
+		# --cloud-still=steps: the clouds' march steps for a still. The reprojection stays on: it fills every pixel in
+		# 16 frames, which a still's settling frames cover, and its jittered revisits average the stipple. Drawn whole
+		# each frame (the bare flag's old meaning) the sky cost 16 times its pixels at 256 steps (issue 435).
+		sky_mat.set("cloud_steps", int(args["cloud-still"]))
 	for sh in _shots:
 		for pair in String(sh.get("sky-params", "")).split(",", false):
 			var sn := pair.split(":")[0]
@@ -3841,7 +3853,16 @@ func _build_weather() -> void:
 		# saw teeth. --aa=0 for the raw image.
 		get_viewport().use_taa = true
 		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
-	env.pathtracing_samples_per_pixel = int(args.get("spp", "16"))
+	if args.has("pt-mesh-lod"):
+		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
+	if args.has("rt-unbudgeted"):
+		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
+			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
+	if args.has("realtime"):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = 0.5 if OS.get_cmdline_user_args().has("--realtime") else float(args["realtime"])
+		get_viewport().frame_generation = args.has("fg")
+	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	env.pathtracing_max_bounces = 2
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -6435,6 +6456,86 @@ func _build_cover() -> void:
 		if "undergrowth_field" in g:
 			g.undergrowth_field = g.get_path_to(cover) # the sward thins under bracken and bramble stands
 	_log("cover: %d species streaming round the camera, set up in %d ms" % [b.species.size(), Time.get_ticks_msec() - t])
+
+
+# --buggy=track: a straight run of --buggy-run m (70) over soil, searched every 32 m out to 1.9 km from the meadow
+# view's clearing (the nearest flat one) in 8 headings: no 5 m step steeper than 12 % along it or 15 % across it (a
+# steep unpaved road's), little bare rock (exposure under 0.3), no water, at least 3 m over the sea and, with the
+# forest, no closed canopy over it. The flattest (its steepest step) wins, one that falls before one that rises.
+# Returns [start, heading (rad, the car's rotation.y)].
+func _buggy_track() -> Array:
+	var length := float(args.get("buggy-run", "70"))
+	var cx := float(args.get("treeline-x", "300"))
+	var cz := _meadow_edge(cx) + 60.0
+	var best := INF
+	var best_key := INF
+	var best_p := Vector3(cx, 0, cz)
+	var best_h := 0.0
+	var tested := 0
+	var why := {"sea": 0, "slope": 0, "grade": 0, "cross": 0, "rock": 0, "water": 0, "canopy": 0}
+	for ring in range(0, 61):
+		var r := ring * 32.0
+		var count := maxi(1, int(TAU * r / 32.0))
+		for k in count:
+			var a := TAU * k / count
+			var p := Vector3(cx + r * cos(a), 0, cz + r * sin(a))
+			if absf(p.x) > 1900.0 or absf(p.z) > 1900.0:
+				continue
+			if height_at(p.x, p.z) < gen.sea_level + 3.0:
+				why["sea"] += 1
+				continue
+			# A quick look first: ground sloping more than 12 % over 16 m carries no such run from here.
+			var sx := (height_at(p.x + 8.0, p.z) - height_at(p.x - 8.0, p.z)) / 16.0
+			var sz := (height_at(p.x, p.z + 8.0) - height_at(p.x, p.z - 8.0)) / 16.0
+			if Vector2(sx, sz).length() > 0.12:
+				why["slope"] += 1
+				continue
+			for hd in 8:
+				var yaw := TAU * hd / 8.0
+				var dir := Vector3(sin(yaw), 0, cos(yaw))
+				var side := Vector3(dir.z, 0, -dir.x)
+				var worst := 0.0
+				var prev := height_at(p.x, p.z)
+				var fail := ""
+				for i in int(length / 5.0) + 1:
+					var q := p + dir * (i * 5.0)
+					var h := height_at(q.x, q.z)
+					if i > 0:
+						worst = maxf(worst, absf(h - prev) / 5.0)
+					prev = h
+					if worst > 0.12 or worst >= best_key:
+						fail = "grade"
+					elif absf(height_at(q.x + side.x * 3.0, q.z + side.z * 3.0) - height_at(q.x - side.x * 3.0, q.z - side.z * 3.0)) / 6.0 > 0.15:
+						fail = "cross"
+					elif h < gen.sea_level + 3.0:
+						fail = "sea"
+					elif gen.get_rock_exposure(q) > 0.3:
+						fail = "rock"
+					elif gen.get_water_depth(q) > 0.05:
+						fail = "water"
+					elif veg != null and float((veg.get_canopy_at(q) as Dictionary).get("closure", 0.0)) > 0.1:
+						fail = "canopy"
+					if fail != "":
+						break
+				tested += 1
+				if fail == "":
+					# Among runs as flat, one that falls (a fast run is easier downhill than up).
+					var rise := (prev - height_at(p.x, p.z)) / length
+					var key := worst + maxf(rise, 0.0)
+					if key < best_key:
+						best_key = key
+						best = worst
+						best_p = p
+						best_h = yaw
+				else:
+					why[fail] += 1
+		if best < 0.04:
+			break # flat enough: the nearest such run
+	if best == INF:
+		_log("buggy track: no run of %.0f m found in %d tried (failed on %s); the clearing's centre" % [length, tested, str(why)])
+	else:
+		_log("buggy track: (%.0f, %.1f, %.0f) heading %.0f deg, %.0f m, steepest 5 m step %.1f %%, rise %.1f %% (%d tried)" % [best_p.x, height_at(best_p.x, best_p.z), best_p.z, rad_to_deg(best_h), length, best * 100.0, (best_key - best) * 100.0, tested])
+	return [best_p, best_h]
 
 
 # The meadow's forest edge along x = ex: walking down z from 400, past any wood first (the floodplain meadow need
@@ -9323,12 +9424,24 @@ func _place_buggy() -> void:
 		# --buggy=meadow[,,deg]: in the clearing at --treeline-x (300), --buggy-meadow-out m (40) out from its forest edge.
 		bx = float(args.get("treeline-x", "300"))
 		bz = _meadow_edge(bx) + float(args.get("buggy-meadow-out", "40"))
+	var track_heading := NAN
+	if bp[0] == "track":
+		# --buggy=track: the flattest open stretch of soil near the meadow clearing, long enough for a fast run (a dirt
+		# track for dust shots), the car set on it facing along it.
+		var tr := _buggy_track()
+		bx = tr[0].x
+		bz = tr[0].z
+		track_heading = tr[1]
 	var car := (load(path) as PackedScene).instantiate() as Node3D
 	# its tyres press the grass (GrassField3D trample reads the body's real shapes); --buggy-trample=0 for none
 	if args.get("buggy-trample", "1") != "0":
 		car.add_to_group("grass_trample")
-	car.position = Vector3(bx, height_at(bx, bz) + 3.0, bz) # held clear of the ground until the ray places it
+	# Held clear of the ground until the ray places it, and over the ray's start: held 3 m up, the ray stopped on the
+	# car's own roll cage and dropped it 4 m.
+	car.position = Vector3(bx, height_at(bx, bz) + 90.0, bz)
 	car.rotation.y = deg_to_rad(float(bp[2])) if bp.size() > 2 else 0.0
+	if not is_nan(track_heading):
+		car.rotation.y = track_heading
 	car.set("can_sleep", false) # a resting vehicle asleep ignores the throttle
 	car.process_mode = Node.PROCESS_MODE_DISABLED
 	add_child(car)
@@ -9340,12 +9453,14 @@ func _place_buggy() -> void:
 	for i in 2:
 		await get_tree().physics_frame
 	var gy := height_at(bx, bz) + 1.0
-	var hit := get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(Vector3(bx, gy + 60.0, bz), Vector3(bx, gy - 80.0, bz)))
+	var rq := PhysicsRayQueryParameters3D.create(Vector3(bx, gy + 60.0, bz), Vector3(bx, gy - 80.0, bz))
+	var hit := get_world_3d().direct_space_state.intersect_ray(rq)
 	if not hit.is_empty():
 		gy = (hit["position"] as Vector3).y + 0.3
 	car.global_position = Vector3(bx, gy, bz)
 	car.process_mode = Node.PROCESS_MODE_INHERIT
 	_log("buggy spawn at %.2f m (%s)" % [gy, "ray" if not hit.is_empty() else "coarse + 1 m"])
+
 	if prints != null:
 		prints.follow_target = prints.get_path_to(car)
 	if args.has("buggy-grains") and prints != null and ClassDB.class_exists("PhysXGroundGrains3D"):
@@ -11188,3 +11303,50 @@ func _shot_capture() -> void:
 	var out: String = args["out"]
 	get_viewport().get_texture().get_image().save_png(out)
 	_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
+
+
+# --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
+func _time_realtime() -> void:
+	var ms := PackedFloat64Array()
+	var last := Time.get_ticks_usec()
+	for i in int(args.get("time-frames", "240")):
+		await RenderingServer.frame_post_draw
+		var now := Time.get_ticks_usec()
+		ms.append((now - last) / 1000.0)
+		last = now
+	var sorted := ms.duplicate()
+	sorted.sort()
+	var mean := 0.0
+	for v in ms:
+		mean += v
+	mean /= maxf(1.0, ms.size())
+	var size := get_viewport().get_visible_rect().size
+	var vp := get_viewport()
+	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
+			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
+
+
+# --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).
+func _mat_sweep() -> void:
+	var vp_rid := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
+	var mat: Material = landscape.material
+	for set_s in ("base;" + String(args["mat-sweep"])).split(";", false):
+		var old := {}
+		if set_s != "base":
+			for kv in set_s.split(",", false):
+				var pv := kv.split(":")
+				old[pv[0]] = mat.get(pv[0])
+				mat.set(pv[0], str_to_var(pv[1]))
+		for i in 30:
+			await RenderingServer.frame_post_draw
+		var gpu := 0.0
+		var cpu := 0.0
+		var nf := int(args.get("mat-sweep-frames", "60"))
+		for i in nf:
+			await RenderingServer.frame_post_draw
+			gpu += RenderingServer.viewport_get_measured_render_time_gpu(vp_rid)
+			cpu += RenderingServer.viewport_get_measured_render_time_cpu(vp_rid)
+		_log("MAT_SWEEP set=%s gpu_ms=%.2f cpu_ms=%.2f" % [set_s, gpu / nf, cpu / nf])
+		for k in old:
+			mat.set(k, old[k])
