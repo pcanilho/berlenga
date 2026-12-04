@@ -433,6 +433,8 @@ struct SceneShaderRaytracing::PipelineBuildTask {
 	SafeFlag abort_requested;
 	SafeFlag done;
 	WorkerThreadPool::TaskID worker_id = WorkerThreadPool::INVALID_TASK_ID;
+	uint64_t start_usec = 0;
+	uint32_t compiled_count = 0; // Hit groups compiled by this build (the others were already built).
 };
 
 void SceneShaderRaytracing::_strip_texture_globals(String &r_globals, const String &p_tex_name) {
@@ -832,11 +834,25 @@ bool SceneShaderRaytracing::is_compiling() {
 		}
 	}
 	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
-		if (kv.value.dirty) {
+		// A variant nobody traces any more stays dirty until it is freed: it is not being built, so it is not waited for.
+		if (kv.value.dirty && kv.value.initial_pipeline_built && kv.value.last_used_tick + 1 >= bundle_tick) {
 			return true;
 		}
 	}
 	return false;
+}
+
+bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
+	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
+	if (it == pipeline_bundles.end() || !it->value.initial_pipeline_built || it->value.dirty) {
+		return false;
+	}
+	MutexLock lock(compile_lane.mutex);
+	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
+}
+
+void SceneShaderRaytracing::set_traced_variant(uint32_t p_rt_flags) {
+	traced_rt_flags = p_rt_flags;
 }
 
 RSE::PathtracingDenoiser SceneShaderRaytracing::get_effective_denoiser(RID p_environment) {
@@ -1993,6 +2009,7 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		RD::get_singleton()->set_resource_name(rid, vformat("RT hit group shader [hg=%d, flags=0x%x]", i, p_task->rt_flags));
 		p_task->new_per_hg_shaders[i] = rid;
 		p_task->new_ready_mask[i] = true;
+		p_task->compiled_count++;
 		created_here.push_back(rid);
 	}
 
@@ -2129,6 +2146,21 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	bundle.live_hg_count = n;
 	bundle.live_ready_mask = p_task->new_ready_mask;
 	ready_version++;
+
+	// Said when it took long: until a variant's build lands, the surfaces of its new materials are not traced.
+	const double seconds = (OS::get_singleton()->get_ticks_usec() - p_task->start_usec) / 1000000.0;
+	uint32_t ready = 0;
+	uint32_t failed = 0;
+	for (uint32_t i = 1; i < n; i++) {
+		ready += p_task->new_ready_mask[i] ? 1 : 0;
+		failed += (p_task->slots[i].needs_compile && !p_task->new_ready_mask[i]) ? 1 : 0;
+	}
+	const String line = vformat("Path tracing: pipeline variant 0x%x rebuilt with %d material hit groups (%d compiled, %d failed) in %.1f s.", p_task->rt_flags, ready, p_task->compiled_count, failed, seconds);
+	if (seconds >= 2.0) {
+		print_line(line);
+	} else {
+		print_verbose(line);
+	}
 }
 
 // Single-lane rebuild dispatcher. No queue: the next dirty bundle IS the target, re-read fresh
@@ -2140,15 +2172,29 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 	if (compile_lane.to_be_built != nullptr) {
 		return;
 	}
-	for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
-		if (!kv.value.dirty || !kv.value.initial_pipeline_built) {
-			continue;
+	// The variant the frames are traced with goes first: until its build lands, its materials' surfaces stay out of the
+	// scene. A variant that only stands by (the one that leaves no feature out) waits for it, as does the start-up guess.
+	HashMap<uint32_t, PipelineBundle>::Iterator target = pipeline_bundles.find(traced_rt_flags);
+	if (target != pipeline_bundles.end() && !(target->value.dirty && target->value.initial_pipeline_built && target->value.last_used_tick + 1 >= bundle_tick)) {
+		target = pipeline_bundles.end();
+	}
+	if (target == pipeline_bundles.end()) {
+		for (HashMap<uint32_t, PipelineBundle>::Iterator it = pipeline_bundles.begin(); it != pipeline_bundles.end(); ++it) {
+			if (!it->value.dirty || !it->value.initial_pipeline_built) {
+				continue;
+			}
+			if (it->value.last_used_tick + 1 < bundle_tick) {
+				continue; // Not traced lately: stays dirty, rebuilt if it is asked for again.
+			}
+			target = it;
+			break;
 		}
-		if (kv.value.last_used_tick + 1 < bundle_tick) {
-			continue; // Not traced lately: stays dirty, rebuilt if it is asked for again.
-		}
+	}
+	if (target != pipeline_bundles.end()) {
+		KeyValue<uint32_t, PipelineBundle> &kv = *target;
 		PipelineBuildTask *task = _make_pipeline_build_task(kv.key, kv.value);
 		if (task) {
+			task->start_usec = OS::get_singleton()->get_ticks_usec();
 			kv.value.dirty = false;
 			compile_lane.to_be_built = task;
 			if (async_compilation_enabled) {
@@ -2158,7 +2204,6 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 			}
 			// If async is disabled, the task is parked here unstarted; _drain_lane_inline_main_thread() runs it.
 		}
-		break;
 	}
 }
 

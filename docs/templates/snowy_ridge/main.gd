@@ -136,23 +136,59 @@ func _shoot(out: String) -> void:
 			wait += 1
 		rocks.build_budget_msec = budget
 	_t("rocks (%d frames)" % wait)
-	if not args.has("raster"):
-		# The path tracer builds its surfaces under a per-frame budget: the frames that accumulate start once none
-		# are pending (--pt-wait-max, default 400 frames), as the landscape bench does.
-		var pt_waited := 0
-		while pt_waited < int(args.get("pt-wait-max", "400")) and get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_PENDING_SURFACES) > 0:
-			await RenderingServer.frame_post_draw
-			pt_waited += 1
-		_t("path tracer surfaces ready after %d frames" % pt_waited)
-	var t0 := Time.get_ticks_msec()
+	# The path tracer builds its surfaces under a per-frame budget, and a material's hit group in a pipeline rebuild that
+	# runs in the background (seconds to minutes): until both are done some surfaces are left out of the frame. The
+	# frames that accumulate start once the renderer says path tracing is ready (--pt-wait-max seconds, default 600),
+	# and run again when a material arrived while they ran (the world still building around the camera).
 	var n := int(args.get("frames", "32"))
-	for i in n:
-		await get_tree().process_frame
+	var t0 := Time.get_ticks_msec()
+	for attempt in 3:
+		if not args.has("raster"):
+			await _wait_for_path_tracer()
+		t0 = Time.get_ticks_msec()
+		for i in n:
+			await get_tree().process_frame
+		if args.has("raster") or _pt_ready():
+			break
+		_t("path tracer not ready after the frames (%s): again" % _not_ready_reasons())
 	_t("%d frames, %.1f s each" % [n, (Time.get_ticks_msec() - t0) / 1000.0 / maxf(n, 1)])
 	await RenderingServer.frame_post_draw
 	get_viewport().get_texture().get_image().save_png(out)
 	print("saved ", out)
 	get_tree().quit(0)
+
+# Ready: no surface pending, no pipeline or hit group compiling. (Stale geometry, a moving deformer held back a
+# frame, is left out: in wind it comes and goes all the time.)
+func _pt_ready() -> bool:
+	var mask := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES
+	return (int(RenderingServer.get_rendering_not_ready_reasons()) & mask) == 0
+
+# Waits until the path tracer is ready: two traced frames first, since nothing is pending before the first one has
+# looked at the scene.
+func _wait_for_path_tracer() -> void:
+	var start := Time.get_ticks_msec()
+	var limit := float(args.get("pt-wait-max", "600")) * 1000.0
+	var frames := 0
+	while frames < 2 or (not _pt_ready() and Time.get_ticks_msec() - start < limit):
+		await RenderingServer.frame_post_draw
+		frames += 1
+	if _pt_ready():
+		_t("path tracer ready after %d frames, %.1f s" % [frames, (Time.get_ticks_msec() - start) / 1000.0])
+	else:
+		push_warning("path tracer still not ready after %.0f s (%s): shooting anyway" % [limit / 1000.0, _not_ready_reasons()])
+
+func _not_ready_reasons() -> String:
+	var r := RenderingServer.get_rendering_not_ready_reasons()
+	var names := PackedStringArray()
+	if r & RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION:
+		names.append("pipelines compiling")
+	if r & RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION:
+		names.append("hit groups compiling")
+	if r & RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES:
+		names.append("%d surfaces pending" % get_viewport().get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_PENDING_SURFACES))
+	if r & RenderingServer.RENDERING_NOT_READY_RT_STALE_GEOMETRY:
+		names.append("geometry stale")
+	return ", ".join(names) if not names.is_empty() else "ready"
 
 # Startup timing, printed as each stage ends (seconds since launch).
 func _t(stage: String) -> void:
