@@ -4502,19 +4502,56 @@ void GrassField3D::_build_shell_tile(const Vector2i &p_key, int p_cells, Terrain
 			hgt[j * n + i] = _shell_column(bx + i - 1, bz + j - 1, cell, r.ptr(), p_map);
 		}
 	}
-	// Corners: jittered by a hash shared with the neighbours, on the ground.
+	// Corners: jittered by a hash shared with the neighbours, on the ground. With a ring of two more, for the lift below.
 	const int m = p_cells + 1;
-	LocalVector<Vector3> corner;
-	corner.resize(m * m);
+	const int mr = m + 4;
+	LocalVector<Vector3> ring;
+	ring.resize(mr * mr);
 	const uint32_t salt = 0x9E3779B9u ^ uint32_t(p_cells);
 	const float gy = get_global_position().y;
+	for (int j = 0; j < mr; j++) {
+		for (int i = 0; i < mr; i++) {
+			const uint32_t h = cell_hash(bx + i - 2, bz + j - 2, salt);
+			const float x = (bx + i - 2 + (unit(h, 0) - 0.5f) * 0.6f) * cell;
+			const float z = (bz + j - 2 + (unit(h, 8) - 0.5f) * 0.6f) * cell;
+			const float y = p_map ? p_map->get_height_at(Vector3(x, gy, z)) : gy;
+			ring[j * mr + i] = Vector3(x, y, z);
+		}
+	}
+	// The cells' tops are flat triangles over 1.5 to 3 m, and the ground bulges between their corners: on hummocks a
+	// few metres across it rose through a short sward's top along their contours (a chord over 3 m of a 1 m high,
+	// 15 m wide hummock sags about 0.2 m, a sward is 0.2 to 0.5 m). Each cell measures the ground's rise above its two
+	// triangles at its middle (on the diagonal) and its edges' middles, where the triangles are exact; each corner is
+	// lifted by the largest rise of the four cells round it, so the top clears the ground (a conservative bound, as
+	// ROAM's wedgies and maximum mipmaps bound a surface by its coarser level, Duchaineau et al. 1997).
+	LocalVector<float> rise;
+	const int rr = m + 2; // Cells from -1 to p_cells (one ring), by their lower corner in the ring grid (+1).
+	rise.resize(rr * rr);
+	for (int j = 0; j < rr; j++) {
+		for (int i = 0; i < rr; i++) {
+			if (!p_map) {
+				rise[j * rr + i] = 0.0f;
+				continue;
+			}
+			const Vector3 &a = ring[(j + 1) * mr + i + 1];
+			const Vector3 &b = ring[(j + 1) * mr + i + 2];
+			const Vector3 &c = ring[(j + 2) * mr + i + 2];
+			const Vector3 &d = ring[(j + 2) * mr + i + 1];
+			const Vector3 q[5] = { (a + c) * 0.5f, (a + b) * 0.5f, (b + c) * 0.5f, (c + d) * 0.5f, (d + a) * 0.5f };
+			float up = 0.0f;
+			for (int k = 0; k < 5; k++) {
+				up = MAX(up, p_map->get_height_at(Vector3(q[k].x, gy, q[k].z)) - q[k].y);
+			}
+			rise[j * rr + i] = up;
+		}
+	}
+	LocalVector<Vector3> corner;
+	corner.resize(m * m);
 	for (int j = 0; j < m; j++) {
 		for (int i = 0; i < m; i++) {
-			const uint32_t h = cell_hash(bx + i, bz + j, salt);
-			const float x = (bx + i + (unit(h, 0) - 0.5f) * 0.6f) * cell;
-			const float z = (bz + j + (unit(h, 8) - 0.5f) * 0.6f) * cell;
-			const float y = p_map ? p_map->get_height_at(Vector3(x, gy, z)) : gy;
-			corner[j * m + i] = Vector3(x, y, z);
+			// Corner (i, j) is shared by the cells (i - 1 .. i, j - 1 .. j): rise index (i, j) is cell i - 1.
+			const float lift = MAX(MAX(rise[j * rr + i], rise[j * rr + i + 1]), MAX(rise[(j + 1) * rr + i], rise[(j + 1) * rr + i + 1]));
+			corner[j * m + i] = ring[(j + 2) * mr + i + 2] + Vector3(0.0f, lift, 0.0f);
 		}
 	}
 	PackedVector3Array verts;
@@ -5128,6 +5165,29 @@ void GrassField3D::set_snowmelt(bool p_on) {
 
 Vector3 GrassField3D::get_terracette_at(const Vector3 &p_global_position, const Vector2 &p_gradient) {
 	return WorldContracts::terracette_at(p_global_position, p_gradient);
+}
+
+// Bend bounds (docs/ideas/tetrahedral-cages.md), as PlantGenerator::get_bend_bounds for the plants: how far the blade
+// shader can move a blade from its rest shape, so a cage is sized for this sward. The blade keeps its length and turns
+// its tip by min(|off|, 1.45) (Jahrmann and Wimmer 2017's length-preserving bend); off is the rest lean plus the wind's
+// 0.0021 (wind_response / 0.12) U^2, capped at 1.3 (Dupont et al. 2010 fit, the shader's comment). Any point of a
+// blade of height h moves at most h times the change of its tip's angle, and the wind may blow against the lean, so
+// the change is at most the lean plus the wind's turn. An arching leaf (blade_arch) rides on the same turn: its arc
+// turns by the lean's change, so it moves no further.
+// wind_speed <= 0: the hard caps (pressing by trample, snow or ruts lays blades to 1.45 whatever the wind).
+Dictionary GrassField3D::get_bend_bounds(float p_wind_speed) const {
+	const float h = blade_height.y * 1.2f; // The tallest blade, with the shader's height gains (risers, regrowth).
+	const float rest = MAX(lean, 0.0f);
+	float angle = 1.45f;
+	if (p_wind_speed > 0.0f) {
+		angle = MIN(rest + MIN(0.0021f * (wind_response / 0.12f) * p_wind_speed * p_wind_speed, 1.3f), 1.45f);
+	}
+	const float turn = MIN(angle + rest, float(Math::PI));
+	Dictionary out;
+	out["angle"] = angle;
+	out["offset"] = h * turn;
+	out["reach"] = h;
+	return out;
 }
 
 void GrassField3D::set_terracettes(bool p_on) {
@@ -8503,6 +8563,7 @@ void GrassField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_flood_wash_at", "position"), &GrassField3D::get_flood_wash_at);
 	ClassDB::bind_method(D_METHOD("update_flood_map", "center"), &GrassField3D::update_flood_map);
 	ClassDB::bind_static_method("GrassField3D", D_METHOD("get_terracette_at", "global_position", "gradient"), &GrassField3D::get_terracette_at);
+	ClassDB::bind_method(D_METHOD("get_bend_bounds", "wind_speed"), &GrassField3D::get_bend_bounds, DEFVAL(0.0f));
 	ClassDB::bind_method(D_METHOD("set_terracettes", "enabled"), &GrassField3D::set_terracettes);
 	ClassDB::bind_method(D_METHOD("is_terracettes"), &GrassField3D::is_terracettes);
 	ClassDB::bind_method(D_METHOD("set_deer_beds", "enabled"), &GrassField3D::set_deer_beds);
