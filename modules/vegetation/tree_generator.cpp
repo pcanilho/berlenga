@@ -28340,7 +28340,9 @@ Ref<Biome> TreeGenerator::make_stand(Stand p_stand, int p_variants) {
 			thicket->set_rule_range(PlantSpecies::RULE_SHADE, Vector2(0.0f, 0.35f));
 			thicket->set_rule_fade(PlantSpecies::RULE_SHADE, 0.08f);
 			list.push_back(thicket);
-			Ref<PlantSpecies> alder = open(PRESET_BLACK_ALDER, 0.3f);
+			// Alder as a canopy tree among the willows: its open-grown form needs shade under 0.3, which the willows'
+			// closed canopy over the same band never leaves, so it placed nowhere.
+			Ref<PlantSpecies> alder = canopy(PRESET_BLACK_ALDER, 0.3f, 0.0f, 0.0f, false, false);
 			clip(alder, PlantSpecies::RULE_WATER_DISTANCE, Vector2(4.0f, 60.0f), 6.0f);
 			// Black poplar where the ground rises out of the willows: the giant of the softwood floodplain, scattered
 			// (Cottrell 2004: wild Populus nigra stands on the gravel and sand the river lays and moves; trees.md 5bf).
