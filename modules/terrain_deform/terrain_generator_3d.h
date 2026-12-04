@@ -486,6 +486,13 @@ private:
 	Ref<ImageTexture> sand_interdune_texture;
 	bool sand_interdune_dirty = true;
 	void _bake_sand_interdune();
+	// The dunes' loose sand share 0..1 on their own grid (_bake_dune_cover_map), finer than the geology's: a hummock a
+	// geology cell or two across would otherwise take the soil round it on its top.
+	Ref<ImageTexture> dune_cover_texture;
+	Vector4 dune_cover_rect;
+	bool dune_cover_dirty = true;
+	void _bake_dune_cover_map();
+	float _dune_cover_fine(real_t p_x, real_t p_z) const;
 	// Static spray potential of the falls (0..1) on its own finer grid over the result (_bake_spray). Sparse
 	// (docs/ideas/steep-ranges.md, "Spray map: sparse blocks and a window"): the grid is cut into SPRAY_BLOCK² blocks and
 	// only those a fall's reach touches hold cells (spray_block_at: index into spray, -1 for an empty block that
