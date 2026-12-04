@@ -39,6 +39,8 @@ rt_launch_band;
 #define RT_FLAG_SCENE_NO_CANOPY_WET (1u << 15)
 #define RT_FLAG_SCENE_NO_MOVING_WET (1u << 16)
 #define RT_FLAG_SCENE_NO_HAIR (1u << 17)
+// rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
+#define RT_FLAG_SKY_NEE_ENABLED (1u << 18)
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera

@@ -580,6 +580,19 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		cage_shader.pipeline = RD::get_singleton()->compute_pipeline_create(cage_shader.version_shader);
 	}
 
+	// The sky's importance map for its light sample.
+	{
+		Vector<String> sky_modes;
+		sky_modes.push_back("\n");
+		sky_modes.push_back("\n#define USE_RADIANCE_OCTMAP_ARRAY\n");
+		sky_importance_shader.shader.initialize(sky_modes);
+		sky_importance_shader.version = sky_importance_shader.shader.version_create();
+		for (int i = 0; i < 2; i++) {
+			sky_importance_shader.version_shader[i] = sky_importance_shader.shader.version_get_shader(sky_importance_shader.version, i);
+			sky_importance_shader.pipeline[i] = RD::get_singleton()->compute_pipeline_create(sky_importance_shader.version_shader[i]);
+		}
+	}
+
 	_omm_initialize();
 }
 
@@ -621,6 +634,9 @@ RenderRaytracing::~RenderRaytracing() {
 	}
 	if (omm_shader.version.is_valid()) {
 		omm_shader.shader.version_free(omm_shader.version);
+	}
+	if (sky_importance_shader.version.is_valid()) {
+		sky_importance_shader.shader.version_free(sky_importance_shader.version);
 	}
 }
 
@@ -713,6 +729,9 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	}
 	if (p_state->indirect_reuse_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->indirect_reuse_buffer);
+	}
+	if (p_state->sky_importance_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->sky_importance_buffer);
 	}
 	if (p_state->params_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->params_buffer);
@@ -2731,6 +2750,48 @@ void RenderRaytracing::_update_cage_table() {
 	_rt_update_or_grow_storage(cage_tet_buffer, cage_tet_capacity, cage_table_corners.ptr(), cage_table_corners.size() * sizeof(uint32_t), "RT cage tets");
 	_rt_update_or_grow_storage(cage_rest_buffer, cage_rest_capacity, cage_table_rest.ptr(), cage_table_rest.size() * sizeof(float), "RT cage rest inverses");
 	_rt_update_or_grow_storage(cage_blas_buffer, cage_blas_capacity, cage_table_blas.ptr(), cage_table_blas.size() * sizeof(uint32_t), "RT cage BLAS addresses");
+}
+
+// The sky's importance map for its light sample (sky_importance.glsl; raytracing_sky_nee_inc.glsl): one workgroup
+// reads the radiance map the trace's miss shader reads and writes the map's levels, before the trace.
+void RenderRaytracing::_update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array) {
+	RD *rd = RD::get_singleton();
+	const int variant = p_array ? 1 : 0;
+	if (!sky_importance_shader.pipeline[variant].is_valid()) {
+		return;
+	}
+	if (!p_state->sky_importance_buffer.is_valid()) {
+		p_state->sky_importance_buffer = rd->storage_buffer_create(RT_SKY_IMPORTANCE_FLOATS * sizeof(float));
+		rd->set_resource_name(p_state->sky_importance_buffer, "RT Sky Importance");
+	}
+	Vector<RD::Uniform> uniforms;
+	{
+		RD::Uniform u(RD::UNIFORM_TYPE_TEXTURE, 0, p_radiance_texture);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u(RD::UNIFORM_TYPE_SAMPLER, 1, RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED));
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, p_state->sky_importance_buffer);
+		uniforms.push_back(u);
+	}
+	RID uniform_set = rd->uniform_set_create(uniforms, sky_importance_shader.version_shader[variant], 0, /*p_linear_pool=*/true);
+	ERR_FAIL_COND_MSG(!uniform_set.is_valid(), "Couldn't bind the sky importance pass.");
+	const struct {
+		float border_size;
+		uint32_t size;
+		uint32_t levels;
+		uint32_t pad;
+	} push = { p_border_size, uint32_t(RT_SKY_IMPORTANCE_SIZE), uint32_t(RT_SKY_IMPORTANCE_LEVELS), 0 };
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, sky_importance_shader.pipeline[variant]);
+	rd->compute_list_bind_uniform_set(list, uniform_set, 0);
+	rd->compute_list_set_push_constant(list, &push, sizeof(push));
+	rd->compute_list_dispatch(list, 1, 1, 1);
+	rd->compute_list_end();
+	rd->free_rid(uniform_set);
 }
 
 // Writes this view's cage block (tet_cage_transforms.glsl): the TLAS records of its animated tets and the cage record
@@ -9392,6 +9453,29 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 7;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		u.append_id(radiance_texture);
+		uniforms.push_back(u);
+	}
+
+	// Binding 55: the sky's importance map for its light sample (raytracing_sky_nee_inc.glsl), rebuilt from the
+	// radiance map above before the trace. A small stand-in while off, which the shader never reads (its length
+	// fails rt_sky_nee_active()).
+	{
+		const bool sky_nee = (p_rt_flags & SceneShaderRaytracing::RT_FLAG_SKY_NEE_ENABLED) != 0;
+		RID sky_rid = (p_render_data && p_render_data->environment.is_valid()) ? owner->environment_get_sky(p_render_data->environment) : RID();
+		if (sky_nee && sky_rid.is_valid()) {
+			const bool use_octmap_array = owner->is_using_radiance_octmap_array();
+			RID radiance_texture = use_octmap_array ? owner->sky.sky_get_radiance_texture_rd(sky_rid) : owner->sky.sky_get_radiance_2d_texture_rd(sky_rid);
+			if (radiance_texture.is_valid()) {
+				_update_sky_importance(p_state, radiance_texture, owner->sky.sky_get_uv_border_size(sky_rid), use_octmap_array);
+			}
+		} else if (p_state->sky_importance_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(p_state->sky_importance_buffer);
+			p_state->sky_importance_buffer = RID();
+		}
+		RD::Uniform u;
+		u.binding = 55;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_state->sky_importance_buffer.is_valid() ? p_state->sky_importance_buffer : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer());
 		uniforms.push_back(u);
 	}
 
