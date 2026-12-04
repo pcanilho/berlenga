@@ -1562,12 +1562,15 @@ vec4 march_rain_shafts(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 
 			float g = 0.6;
 			float mu = dot(rd, sun_dir);
 			float hg = (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
-			// Under the shield the sky's light is cut to about a quarter: a heavy shaft stands as a dark grey curtain
-			// against the brighter sky behind it.
+			// Under the shield the sky's light comes down through the storm cloud: the diffuse transmission of a thick,
+			// non-absorbing layer, 1 / (1 + 3/4 (1 - g) tau) (two-stream; Bohren 1987), as the cloud march uses. A deep
+			// convective cloud is radiatively invariant once its optical depth passes 100 (the bright calibration target;
+			// Doelling et al. 2013, IEEE TGRS 51(3)), so with g 0.85 at most 0.082 of the sky's light reaches the shaft: a heavy shaft stands as a
+			// dark curtain, darker than the base, against the brighter sky behind it (it was an unmeasured quarter).
 			// Snow is white (flakes scatter nearly all they intercept, many times over in a dense veil): it keeps about
-			// three quarters of the sky's light under the shield and stands as a pale veil, where rain is a dark curtain.
-			// Rain's curtain lit at a quarter: the heavy shaft under a mature storm is its darkest part, darker than the base.
-			vec3 light = ambient_bottom * mix(1.0, mix(0.25, 0.75, snow), shield) + sun_radiance * sun_vis * hg;
+			// three quarters of the sky's light under the shield and stands as a pale veil (unmeasured: no data found
+			// on the light inside a snow shaft, so it is kept as it was).
+			vec3 light = ambient_bottom * mix(1.0, mix(1.0 / (1.0 + 0.75 * (1.0 - 0.85) * 100.0), 0.75, snow), shield) + sun_radiance * sun_vis * hg;
 			float st = exp(-sigma * dt);
 			float w = tr * (1.0 - st);
 			col += light * w;
