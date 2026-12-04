@@ -605,6 +605,10 @@ enum {
 	RT_INDIRECT_REUSE_STRIDE = 10,
 	RT_INDIRECT_REUSE_RECORD = 10,
 	RT_INDIRECT_REUSE_SLOTS = 3, // two frames of reservoirs and the temporal pass's
+	RT_INDIRECT_REUSE_PAIR_VIS = 6, // uints a pixel: the paired shifts' transmittance, half RGB, per pairing table
+	RT_INDIRECT_REUSE_PAIR_SIZE = 254, // pairing tables' side (texels); even, offsets fit in int8
+	RT_INDIRECT_REUSE_PAIR_TABLES = 3,
+	RT_INDIRECT_REUSE_PAIR_UINTS = 2, // uints a texel: the three tables' (dx, dy) as int8
 	// The sky's importance map (binding 55; raytracing_sky_nee_inc.glsl, sky_importance.glsl): a header of 4 floats,
 	// then the levels of an equal-area octahedral grid from RT_SKY_IMPORTANCE_SIZE square down to one texel.
 	RT_SKY_IMPORTANCE_SIZE = 128,
@@ -1754,6 +1758,7 @@ class RenderRaytracing {
 		RID pipeline[2];
 	} sky_importance_shader;
 	void _update_sky_importance(RTViewportState *p_state, RID p_radiance_texture, float p_border_size, bool p_array);
+	static void _rt_ir_pairing_tables(uint32_t *r_dst);
 	void _free_cage_buffers();
 	uint64_t cage_version = 0; // Changes whenever a cage lands or goes, or cages are switched: instances trace anew.
 	void _build_cage_surface(const CageRequest &p_request, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list);

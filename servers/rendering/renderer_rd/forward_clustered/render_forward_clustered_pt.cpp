@@ -662,12 +662,12 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		RD::get_singleton()->capture_timestamp(trace_end_name + itos(int64_t(width * height * spp)));
 
 		// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): the trace left each pixel's initial reservoir;
-		// a temporal pass resamples it with last frame's, then a spatial pass with this frame's neighbours' and
-		// shades. Each is one dispatch of the same pipeline over the whole frame, raygen branching on the pass,
+		// a temporal pass resamples it with last frame's, a pair pass traces the paired spatial shifts, then a spatial
+		// pass resamples with this frame's partners' and shades. Each is one dispatch of the same pipeline over the whole frame, raygen branching on the pass,
 		// in a list of its own so it runs after the last.
 		if (rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) {
 			RENDER_TIMESTAMP("Pathtracer Indirect Reuse");
-			for (uint32_t pass = 1; pass <= 2; pass++) {
+			for (uint32_t pass = 1; pass <= 3; pass++) {
 				RD::RaytracingListID reuse_list = RD::get_singleton()->raytracing_list_begin();
 				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(reuse_list, rt_pipeline);
 				RD::get_singleton()->raytracing_list_bind_uniform_set(reuse_list, rt_uniform_set, 0);

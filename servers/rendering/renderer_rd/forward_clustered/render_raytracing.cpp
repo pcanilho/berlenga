@@ -35,6 +35,7 @@
 #include "core/config/project_settings.h"
 #include "core/math/math_funcs.h"
 #include "core/math/math_funcs_binary.h"
+#include "core/math/random_pcg.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/templates/radix_sort.h"
@@ -2750,6 +2751,68 @@ void RenderRaytracing::_update_cage_table() {
 	_rt_update_or_grow_storage(cage_tet_buffer, cage_tet_capacity, cage_table_corners.ptr(), cage_table_corners.size() * sizeof(uint32_t), "RT cage tets");
 	_rt_update_or_grow_storage(cage_rest_buffer, cage_rest_capacity, cage_table_rest.ptr(), cage_table_rest.size() * sizeof(float), "RT cage rest inverses");
 	_rt_update_or_grow_storage(cage_blas_buffer, cage_blas_capacity, cage_table_blas.ptr(), cage_table_blas.size() * sizeof(uint32_t), "RT cage BLAS addresses");
+}
+
+// Pairing tables for paired spatial reuse (ReSTIR PT Enhanced, Lin, Kettunen and Wyman, I3D 2026, section 3.1): each
+// texel holds the offset to its partner, and the partner's offset points back, so a pixel and its partner share the
+// two shifts the pair's spatial reuse needs. Built as the paper does: consecutive pixels share a link index, tiled
+// 2 x 2 shuffles (every other one offset by a texel diagonally, wrapping) random-walk the links, and the pixels left
+// holding the same link pair up, their offsets close to normal with standard deviation sigma. Long links across the
+// edge wrap, so the table tiles. Three independent tables; sigma = sqrt(8 / (9 pi)) R matches the mean distance of
+// the uniform disk of radius R the reuse used before (R = 16 px). Each texel: table 0's and 1's (dx, dy) as int8 in
+// its first uint, table 2's in the low half of its second.
+void RenderRaytracing::_rt_ir_pairing_tables(uint32_t *r_dst) {
+	const int n = RT_INDIRECT_REUSE_PAIR_SIZE;
+	const double radius = 16.0;
+	const double sigma = Math::sqrt(8.0 / (9.0 * Math::PI)) * radius;
+	const int shuffles = int(sigma * sigma / 2.0 + 1.46 / sigma + 1.76 / (sigma * sigma) + 0.656 / (sigma * sigma * sigma) + 0.5);
+	LocalVector<int32_t> link;
+	link.resize(n * n);
+	LocalVector<int32_t> first;
+	first.resize(n * n / 2);
+	for (int table = 0; table < RT_INDIRECT_REUSE_PAIR_TABLES; table++) {
+		RandomPCG rng(0x9e3779b97f4a7c15ull + uint64_t(table) * 0x632be59bd9b4e019ull);
+		for (int i = 0; i < n * n; i++) {
+			link[i] = i / 2;
+		}
+		for (int it = 0; it < shuffles; it++) {
+			const int o = it & 1;
+			for (int by = 0; by < n; by += 2) {
+				for (int bx = 0; bx < n; bx += 2) {
+					int idx[4];
+					for (int k = 0; k < 4; k++) {
+						idx[k] = ((by + o + (k >> 1)) % n) * n + (bx + o + (k & 1)) % n;
+					}
+					// Fisher-Yates over the block's four links.
+					for (int k = 3; k > 0; k--) {
+						const int j = int(rng.rand() % uint32_t(k + 1));
+						SWAP(link[idx[k]], link[idx[j]]);
+					}
+				}
+			}
+		}
+		for (int i = 0; i < n * n / 2; i++) {
+			first[i] = -1;
+		}
+		for (int i = 0; i < n * n; i++) {
+			const int l = link[i];
+			if (first[l] < 0) {
+				first[l] = i;
+				continue;
+			}
+			const int a = first[l];
+			int dx = (i % n) - (a % n);
+			int dy = (i / n) - (a / n);
+			dx = dx > n / 2 ? dx - n : (dx < -n / 2 ? dx + n : dx);
+			dy = dy > n / 2 ? dy - n : (dy < -n / 2 ? dy + n : dy);
+			const uint32_t to_i = (uint32_t(uint8_t(int8_t(dx)))) | (uint32_t(uint8_t(int8_t(dy))) << 8);
+			const uint32_t to_a = (uint32_t(uint8_t(int8_t(-dx)))) | (uint32_t(uint8_t(int8_t(-dy))) << 8);
+			const int word = table == 2 ? 1 : 0;
+			const int shift = table == 1 ? 16 : 0;
+			r_dst[a * RT_INDIRECT_REUSE_PAIR_UINTS + word] |= to_i << shift;
+			r_dst[i * RT_INDIRECT_REUSE_PAIR_UINTS + word] |= to_a << shift;
+		}
+	}
 }
 
 // The sky's importance map for its light sample (sky_importance.glsl; raytracing_sky_nee_inc.glsl): one workgroup
@@ -8895,7 +8958,9 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		const bool indirect_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse");
 		if (indirect_reuse) {
 			const Size2i size = rb->get_internal_size();
-			const uint64_t uints = RT_INDIRECT_REUSE_HEADER + uint64_t(size.width) * uint64_t(size.height) * (RT_INDIRECT_REUSE_SLOTS * RT_INDIRECT_REUSE_STRIDE + RT_INDIRECT_REUSE_RECORD);
+			const uint64_t pixels = uint64_t(size.width) * uint64_t(size.height);
+			const uint64_t pair_table_at = RT_INDIRECT_REUSE_HEADER + pixels * (RT_INDIRECT_REUSE_SLOTS * RT_INDIRECT_REUSE_STRIDE + RT_INDIRECT_REUSE_RECORD + RT_INDIRECT_REUSE_PAIR_VIS);
+			const uint64_t uints = pair_table_at + uint64_t(RT_INDIRECT_REUSE_PAIR_SIZE) * RT_INDIRECT_REUSE_PAIR_SIZE * RT_INDIRECT_REUSE_PAIR_UINTS;
 			if (!p_state->indirect_reuse_buffer.is_valid() || p_state->indirect_reuse_size != size) {
 				if (p_state->indirect_reuse_buffer.is_valid()) {
 					RD::get_singleton()->free_rid(p_state->indirect_reuse_buffer);
@@ -8903,6 +8968,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				Vector<uint8_t> zeros;
 				zeros.resize(uints * sizeof(uint32_t));
 				zeros.fill(0);
+				_rt_ir_pairing_tables((uint32_t *)zeros.ptrw() + pair_table_at);
 				p_state->indirect_reuse_buffer = RD::get_singleton()->storage_buffer_create(zeros.size(), zeros);
 				RD::get_singleton()->set_resource_name(p_state->indirect_reuse_buffer, "RT Indirect Reuse");
 				p_state->indirect_reuse_size = size;

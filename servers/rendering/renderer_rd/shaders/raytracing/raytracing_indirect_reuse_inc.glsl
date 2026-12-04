@@ -17,7 +17,9 @@
 // spatial reuse see this frame's samples rather than last frame's.
 //
 // Binding 52: header (flags, unused, width, height), two frames of reservoirs of RT_IR_STRIDE uints
-// and the temporal pass's, then this frame's surface records of RT_IR_RECORD uints.
+// and the temporal pass's, this frame's surface records of RT_IR_RECORD uints, the paired shifts'
+// transmittances (RT_IR_PAIR_VIS uints a pixel), then the pairing tables (render_raytracing.cpp,
+// _rt_ir_pairing_tables()).
 //   Reservoir: x1 (relative to the anchor), x1's normal, direction to x2, distance to x2
 //   (0: sky), x2's normal, radiance (half rgb), M and flags, W.
 //   Record (closest hit -> raygen): the diffuse lobe's weight before its cosine and Burley
@@ -37,9 +39,12 @@ rt_ir;
 #define RT_IR_RECORD 10u // must match RT_INDIRECT_REUSE_RECORD
 #define RT_IR_SLOTS 3u // must match RT_INDIRECT_REUSE_SLOTS: two frames of reservoirs, then the temporal pass's
 #define RT_IR_TEMPORAL_SLOT 2u
+#define RT_IR_PAIR_VIS 6u // must match RT_INDIRECT_REUSE_PAIR_VIS
+#define RT_IR_PAIR_SIZE 254 // must match RT_INDIRECT_REUSE_PAIR_SIZE
+#define RT_IR_PAIR_UINTS 2u // must match RT_INDIRECT_REUSE_PAIR_UINTS
 #define RT_IR_M_CAP 20u // frames of history
 #define RT_IR_NEIGHBOURS 3u
-#define RT_IR_RADIUS 16.0 // pixels
+// Partners are drawn from pairing tables matched to a uniform disk of 16 px radius (render_raytracing.cpp).
 #define RT_IR_NORMAL 0.9 // cosine a neighbour's normal must reach
 #define RT_IR_PLANE 0.05 // distance off this surface's plane, over the distance to the camera
 #define RT_IR_MIN_ROUGHNESS 0.4 // an x2 shinier than this is reused only by its own surface
@@ -59,7 +64,8 @@ bool rt_ir_enabled() {
 	}
 	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
 	return rt_ir.data[2] == RT_LAUNCH_SIZE.x && rt_ir.data[3] == RT_LAUNCH_SIZE.y &&
-			uint(rt_ir.data.length()) >= RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD);
+			uint(rt_ir.data.length()) >= RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + RT_IR_PAIR_VIS) +
+					uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS;
 }
 
 uint rt_ir_state() {
@@ -129,6 +135,15 @@ void rt_ir_write_record(vec3 p_hit_pos, vec3 p_prev_pos, vec3 N, vec3 Ng, float 
 #endif
 
 #if defined(RT_STAGE_RAYGEN)
+uint rt_ir_hash32(uint x) {
+	x ^= x >> 16u;
+	x *= 0x7feb352du;
+	x ^= x >> 15u;
+	x *= 0x846ca68bu;
+	x ^= x >> 16u;
+	return x;
+}
+
 struct IRReservoir {
 	vec3 x1; // the surface it belongs to
 	vec3 n1;
@@ -384,7 +399,10 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, vec3 n, vec3 ng, float p_eye_dist
 // a sample already checked from here by the pass before).
 // Returns the combined reservoir; r_vis: the transmittance to the sample chosen.
 #define RT_IR_MAX_CANDIDATES (1u + RT_IR_NEIGHBOURS)
-IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], uint count, vec3 x1, vec3 N, vec3 Ng, float p_eye_dist, inout uint rng, out vec3 r_vis) {
+// p_paired: the transmittances were found by the pair pass (p_vis_here[i]: res[i]'s sample from here,
+// p_vis_there[i]: the canonical sample from res[i]'s surface); otherwise they are traced here.
+IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], uint count, vec3 x1, vec3 N, vec3 Ng, float p_eye_dist, bool p_paired,
+		vec3 p_vis_here[RT_IR_MAX_CANDIDATES], vec3 p_vis_there[RT_IR_MAX_CANDIDATES], inout uint rng, out vec3 r_vis) {
 	IRReservoir c = res[0];
 	uint k = count - 1u;
 	float Mc = float(max(c.M, 1u));
@@ -409,7 +427,16 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], uint count, vec
 			vec3 d;
 			float dd;
 			vec3 v;
-			float t_ic = rt_ir_target_seen(c, r.x1, r.n1, r.n1, p_eye_dist, rng, d, dd, v);
+			float t_ic = 0.0;
+			// Spatially only rough points and the sky reconnect, in both directions of a pair; last frame's
+			// reservoir for the same surface takes any sample, so the canonical sample shifts to it too.
+			if (!p_paired || c.rough || c.dist <= 0.0) {
+				if (p_paired) {
+					t_ic = rt_ir_target(c, r.x1, r.n1, r.n1, d, dd) * luminance(p_vis_there[i]);
+				} else {
+					t_ic = rt_ir_target_seen(c, r.x1, r.n1, r.n1, p_eye_dist, rng, d, dd, v);
+				}
+			}
 			float den = Mc * t_cc + Mi * t_ic;
 			canonical_mis += den > 0.0 ? Mc * t_cc / den / float(k) : 1.0 / float(k);
 		}
@@ -420,7 +447,13 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], uint count, vec
 		vec3 dir_q;
 		float dist_q;
 		vec3 vis_q;
-		float t_ci = rt_ir_target_seen(r, x1, N, Ng, p_eye_dist, rng, dir_q, dist_q, vis_q);
+		float t_ci;
+		if (p_paired) {
+			vis_q = p_vis_here[i];
+			t_ci = rt_ir_target(r, x1, N, Ng, dir_q, dist_q) * luminance(vis_q);
+		} else {
+			t_ci = rt_ir_target_seen(r, x1, N, Ng, p_eye_dist, rng, dir_q, dist_q, vis_q);
+		}
 		if (!(t_ci > 0.0)) {
 			continue;
 		}
@@ -546,23 +579,108 @@ void rt_ir_temporal_pass() {
 		res[count++] = prev;
 	}
 	vec3 vis;
-	IRReservoir t = count > 1u ? rt_ir_combine(res, count, x1, N, Ng, eye_dist, rng, vis) : fresh;
+	vec3 none[RT_IR_MAX_CANDIDATES];
+	IRReservoir t = count > 1u ? rt_ir_combine(res, count, x1, N, Ng, eye_dist, false, none, none, rng, vis) : fresh;
 	rt_ir_store(RT_IR_TEMPORAL_SLOT, pixel, t);
 }
 
-// This frame's temporal reservoir at p_pixel, if its surface matches this one.
-bool rt_ir_load_spatial(ivec2 p_pixel, vec3 x1, vec3 N, float p_eye_dist, out IRReservoir r) {
-	if (any(lessThan(p_pixel, ivec2(0))) || any(greaterThanEqual(p_pixel, ivec2(RT_LAUNCH_SIZE.xy)))) {
-		return false;
-	}
-	r = rt_ir_load(RT_IR_TEMPORAL_SLOT, p_pixel);
-	return r.M > 0u && dot(r.n1, N) >= RT_IR_NORMAL && abs(dot(N, r.x1 - x1)) <= RT_IR_PLANE * p_eye_dist;
+// Paired spatial reuse (ReSTIR PT Enhanced, section 3). Each pairing table pairs every texel with one partner
+// whose offset points back; tiled over the frame with a per-frame offset and flips (a symmetry of the tiling, so
+// pairs stay pairs), each pixel gets RT_IR_NEIGHBOURS partners a frame. A pair's two shifts (each pixel's sample to
+// the other's surface) are traced once, by the pair's first pixel, in a pass of their own (rt_ir_pair_pass()); the
+// spatial pass then resamples with them.
+uint rt_ir_pair_vis_base(ivec2 p_pixel) {
+	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
+	return RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD) + (uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) * RT_IR_PAIR_VIS;
 }
 
-// Spatial pass (after the temporal pass): this pixel's temporal reservoir resampled with
-// RT_IR_NEIGHBOURS neighbours' from this frame, whose samples reconnect (a rough x2, or the sky),
-// stored as this frame's reservoir (next frame's history), and the diffuse lobe of the samples that
-// took it shaded with the sample chosen, added to the trace's output.
+// p_pixel's partner in pairing table p_table this frame (may lie off the frame).
+ivec2 rt_ir_partner(ivec2 p_pixel, uint p_table) {
+	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
+	uint f = rt_ir_hash32(uint(get_rt_param(RT_PARAM_FRAME_INDEX)) * 3u + p_table + 0x51ed27u);
+	bool fx = (f & 0x10000u) != 0u;
+	bool fy = (f & 0x20000u) != 0u;
+	ivec2 q = ivec2(fx ? -p_pixel.x : p_pixel.x, fy ? -p_pixel.y : p_pixel.y) + ivec2(int(f & 0xFFu), int((f >> 8u) & 0xFFu));
+	q = ((q % RT_IR_PAIR_SIZE) + RT_IR_PAIR_SIZE) % RT_IR_PAIR_SIZE;
+	uint base = RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + RT_IR_PAIR_VIS);
+	uint w = rt_ir.data[base + uint(q.y * RT_IR_PAIR_SIZE + q.x) * RT_IR_PAIR_UINTS + (p_table == 2u ? 1u : 0u)] >> (p_table == 1u ? 16u : 0u);
+	ivec2 d = ivec2(int(w << 24u) >> 24, int(w << 16u) >> 24);
+	return p_pixel + ivec2(fx ? -d.x : d.x, fy ? -d.y : d.y);
+}
+
+// Whether pixels a and b reuse each other: both have a surface and a temporal reservoir, and each surface lies in
+// the other's plane with a close normal (tested both ways, so both pixels of a pair agree).
+bool rt_ir_pair_compatible(ivec2 a, ivec2 b, out IRReservoir r_a, out IRReservoir r_b) {
+	if (any(lessThan(b, ivec2(0))) || any(greaterThanEqual(b, ivec2(RT_LAUNCH_SIZE.xy))) || a == b) {
+		return false;
+	}
+	uint ba = rt_ir_record_base(a);
+	uint bb = rt_ir_record_base(b);
+	float sa = uintBitsToFloat(rt_ir.data[ba + 9u]);
+	float sb = uintBitsToFloat(rt_ir.data[bb + 9u]);
+	if (sa < 0.0 || sb < 0.0) {
+		return false;
+	}
+	r_a = rt_ir_load(RT_IR_TEMPORAL_SLOT, a);
+	r_b = rt_ir_load(RT_IR_TEMPORAL_SLOT, b);
+	float ea = uintBitsToFloat(rt_ir.data[ba + 8u]);
+	float eb = uintBitsToFloat(rt_ir.data[bb + 8u]);
+	return r_a.M > 0u && r_b.M > 0u && dot(r_a.n1, r_b.n1) >= RT_IR_NORMAL &&
+			abs(dot(r_a.n1, r_b.x1 - r_a.x1)) <= RT_IR_PLANE * ea && abs(dot(r_b.n1, r_a.x1 - r_b.x1)) <= RT_IR_PLANE * eb;
+}
+
+// The transmittance from surface (x, its record's Ng) to r's sample, if r's sample may be reconnected to and its
+// target there is positive; else 0.
+vec3 rt_ir_shift_vis(IRReservoir r, ivec2 p_at, IRReservoir at, inout uint rng) {
+	if (!(r.W > 0.0) || luminance(r.L) <= 0.0 || !(r.rough || r.dist <= 0.0)) {
+		return vec3(0.0);
+	}
+	uint b = rt_ir_record_base(p_at);
+	vec3 Ng = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
+	float eye = uintBitsToFloat(rt_ir.data[b + 8u]);
+	vec3 d;
+	float dist;
+	vec3 vis;
+	rt_ir_target_seen(r, at.x1, at.n1, Ng, eye, rng, d, dist, vis);
+	return vis;
+}
+
+void rt_ir_store_pair_vis(ivec2 p_pixel, uint p_table, vec3 v) {
+	uint b = rt_ir_pair_vis_base(p_pixel) + 2u * p_table;
+	rt_ir.data[b] = packHalf2x16(v.rg);
+	rt_ir.data[b + 1u] = packHalf2x16(vec2(v.b, 0.0));
+}
+
+vec3 rt_ir_load_pair_vis(ivec2 p_pixel, uint p_table) {
+	uint b = rt_ir_pair_vis_base(p_pixel) + 2u * p_table;
+	return vec3(unpackHalf2x16(rt_ir.data[b]), unpackHalf2x16(rt_ir.data[b + 1u]).x);
+}
+
+// Pair pass (after the temporal pass): the pair's first pixel traces both shifts and writes each pixel its own.
+void rt_ir_pair_pass() {
+	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
+	uint rng = init_rng(uvec2(pixel), uint(get_rt_param(RT_PARAM_FRAME_INDEX)), 334214u);
+	uint me = uint(pixel.y) * RT_LAUNCH_SIZE.x + uint(pixel.x);
+	for (uint j = 0u; j < RT_IR_NEIGHBOURS; j++) {
+		ivec2 q = rt_ir_partner(pixel, j);
+		IRReservoir a;
+		IRReservoir b;
+		bool ok = rt_ir_pair_compatible(pixel, q, a, b);
+		if (!ok) {
+			rt_ir_store_pair_vis(pixel, j, vec3(0.0));
+			continue;
+		}
+		if (me > uint(q.y) * RT_LAUNCH_SIZE.x + uint(q.x)) {
+			continue; // the partner traces this pair
+		}
+		rt_ir_store_pair_vis(pixel, j, rt_ir_shift_vis(b, pixel, a, rng));
+		rt_ir_store_pair_vis(q, j, rt_ir_shift_vis(a, q, b, rng));
+	}
+}
+
+// Spatial pass (after the pair pass): this pixel's temporal reservoir resampled with its partners' from this frame,
+// stored as this frame's reservoir (next frame's history), and the diffuse lobe of the samples that took it shaded
+// with the sample chosen, added to the trace's output.
 void rt_ir_spatial_pass() {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	uint state = rt_ir_state();
@@ -589,22 +707,25 @@ void rt_ir_spatial_pass() {
 	vec3 x1 = self_r.x1;
 
 	IRReservoir res[RT_IR_MAX_CANDIDATES];
+	vec3 vis_here[RT_IR_MAX_CANDIDATES];
+	vec3 vis_there[RT_IR_MAX_CANDIDATES];
 	res[0] = self_r;
+	vis_here[0] = vec3(1.0);
+	vis_there[0] = vec3(1.0);
 	uint count = 1u;
-	for (uint k = 0u; k < RT_IR_NEIGHBOURS; k++) {
-		vec2 u = vec2(rand(rng), rand(rng));
-		float rad = RT_IR_RADIUS * sqrt(u.x);
-		vec2 off = rad * vec2(cos(6.2831853 * u.y), sin(6.2831853 * u.y));
-		if (dot(off, off) < 1.0) {
-			continue;
-		}
+	for (uint j = 0u; j < RT_IR_NEIGHBOURS; j++) {
+		ivec2 q = rt_ir_partner(pixel, j);
+		IRReservoir a;
 		IRReservoir r;
-		if (rt_ir_load_spatial(ivec2(floor(vec2(pixel) + 0.5 + off)), x1, N, eye_dist, r) && (r.rough || r.dist <= 0.0)) {
-			res[count++] = r;
+		if (rt_ir_pair_compatible(pixel, q, a, r)) {
+			res[count] = r;
+			vis_here[count] = rt_ir_load_pair_vis(pixel, j);
+			vis_there[count] = rt_ir_load_pair_vis(q, j);
+			count++;
 		}
 	}
 	vec3 vis;
-	IRReservoir out_r = rt_ir_combine(res, count, x1, N, Ng, eye_dist, rng, vis);
+	IRReservoir out_r = rt_ir_combine(res, count, x1, N, Ng, eye_dist, true, vis_here, vis_there, rng, vis);
 	rt_ir_store(state & 1u, pixel, out_r);
 	if (out_r.W > 0.0) {
 		vec3 dir = out_r.dir;
