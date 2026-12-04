@@ -78,6 +78,7 @@ public:
 		float litter = 0.0f; // m of litter on top
 		float sand = 0.0f; // share of sand
 		float blown = 0.0f; // share the wind moves: dry, bare sand (damp grains hold, Belly 1964)
+		float dirt = 0.0f; // share a tyre grinds to dust as an unpaved dirt road: dry, bare soil (not sand)
 		// Soil strength (docs/ideas/sand.md, stage 1; Wong 2008, table 2.2).
 		float cohesion = 1.0f; // kPa
 		float tan_phi = 0.53f; // internal friction

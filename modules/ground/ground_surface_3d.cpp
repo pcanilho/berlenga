@@ -329,6 +329,9 @@ GroundSurface3D::Cell GroundSurface3D::material_cell(float p_sand, float p_moist
 	// Wind moves only dry sand: a few percent of water binds the grains and the threshold climbs out of reach
 	// (Belly 1964; McKenna Neuman and Nickling 1989).
 	c.blown = s * (1.0f - Math::smoothstep(0.05f, 0.2f, m));
+	// Bare soil is an unpaved dirt road to a tyre: dry, it gives AP-42's dust at a dirt road's silt (add_dust()); damp,
+	// none, by the same dryness as dried tracked mud (_film_dust_share()).
+	c.dirt = (1.0f - s) * (1.0f - Math::smoothstep(0.1f, 0.3f, m));
 	// Leaf litter on top: compresses to a third under a boot, pushes little aside, and shows the darker
 	// soil where it is pressed through.
 	c.litter = MAX(p_litter, 0.0f);
@@ -340,6 +343,7 @@ GroundSurface3D::Cell GroundSurface3D::material_cell(float p_sand, float p_moist
 		c.darken = MAX(c.darken, 0.45f * lw);
 		c.tan_repose = MAX(c.tan_repose, Math::lerp(c.tan_repose, Math::tan(Math::deg_to_rad(60.0f)), lw));
 		c.blown *= 1.0f - lw;
+		c.dirt *= 1.0f - lw;
 		c.stickiness *= 1.0f - 0.7f * lw;
 		c.adhesion *= 1.0f - 0.7f * lw;
 	}
@@ -9662,6 +9666,9 @@ void GroundSurface3D::_push_dust(const Dust &p_dust) {
 // 4.8% (Table 13.2.2-1); a dry silt skin or powdered mud film is all fines, so the equation's top, 25.2%.
 static constexpr float DUST_SAND_SILT = 4.8f;
 static constexpr float DUST_SKIN_SILT = 25.2f;
+// Publicly accessible dirt roads (local material compacted, bladed and crowned): mean silt 11 % (AP-42 13.2.2,
+// Table 13.2.2-1).
+static constexpr float DUST_DIRT_SILT = 11.0f;
 
 float GroundSurface3D::unpaved_dust_per_metre(float p_silt_percent, float p_weight) {
 	const float s = CLAMP(p_silt_percent, 1.8f, 25.2f);
@@ -9678,7 +9685,8 @@ void GroundSurface3D::add_dust(Vector3 p_position, Vector3 p_velocity, float p_s
 	dust_frame = frame;
 	const float silt = _silt_dust_share(p_position.x, p_position.z);
 	const float film = _film_dust_share(p_position);
-	const float share = MAX(MAX(get_blown_at(p_position.x, p_position.z), silt), film);
+	const float dirt = _cell_at(p_position.x, p_position.z).dirt * (1.0f - get_rain_crust());
+	const float share = MAX(MAX(MAX(get_blown_at(p_position.x, p_position.z), silt), film), dirt);
 	if (share <= 0.0f || p_strength <= 0.0f || dust.size() >= 256) {
 		return;
 	}
@@ -9689,7 +9697,8 @@ void GroundSurface3D::add_dust(Vector3 p_position, Vector3 p_velocity, float p_s
 	// AP-42's factor a metre it travels.
 	const float e_sand = unpaved_dust_per_metre(DUST_SAND_SILT, p_weight) * dust_emission * p_strength;
 	const float e_skin = unpaved_dust_per_metre(DUST_SKIN_SILT, p_weight) * dust_emission * p_strength;
-	d.rate = MAX(e_sand * get_blown_at(p_position.x, p_position.z), e_skin * MAX(silt, film));
+	const float e_dirt = unpaved_dust_per_metre(DUST_DIRT_SILT, p_weight) * dust_emission * p_strength;
+	d.rate = MAX(MAX(e_sand * get_blown_at(p_position.x, p_position.z), e_skin * MAX(silt, film)), e_dirt * dirt);
 	if (silt > 0.0f) {
 		// Dry silt (round 17.3): the tyre breaks the skin's crust and lifts its fines; what it lifts is gone from it.
 		const Vector2i k(int(Math::floor(p_position.x)), int(Math::floor(p_position.z)));
