@@ -1,0 +1,77 @@
+# Tetrahedral cages for ray tracing animated plants
+
+Paulo's pick, 4 Dec 2026: cages first, then RTX Mega Geometry. The problem is in
+[animated-foliage-ray-tracing.md](animated-foliage-ray-tracing.md). Wind-animated plants are vertex-captured
+instance by instance, and each instance gets its own BLAS. On the bamboo shot that came to 488 M animated triangles
+and about 62 GB.
+
+## Source
+
+Holger Gruen, Carsten Benthin, Michael Kern, David McAllister (AMD): Ray Tracing Massive Amounts of Animated
+Geometry. Proc. ACM CGIT 9(4), art. 49, HPG 2026, DOI 10.1145/3820014. Authors' version:
+https://gpuopen.com/download/TetrahedralMeshes_AuthorsVersion.pdf. Blog:
+https://gpuopen.com/learn/ray-tracing-massive-amounts-animated-geometry/.
+
+### The method
+
+- Cage: a regular voxel grid over the asset. Empty voxels are dropped, and each remaining voxel is split into six
+  tetrahedra (Freudenthal / Kuhn split). Tets that touch no geometry are dropped.
+- μMesh: every triangle is clipped against the four planes of each tet it crosses. The pieces inside a tet form that
+  tet's μMesh, with clipped vertices deduplicated and shared with neighbours. Clipping is required because
+  neighbouring tets deform the same triangle differently. The paper's numbers:
+  - clipping multiplies triangles by 1.3 to 2.3 and vertices by 1.4 to 3.7;
+  - a tree with a 9x12x9 grid has 2.32k tets, and its triangles go from 1.58 M to 2.55 M.
+- μBLAS: one static BLAS per μMesh, built once in rest pose and shared by every copy of the asset.
+- Per instance and frame, only the cage's vertices move. Each tet is one ordinary instance in the TLAS, pointing at
+  its μBLAS with the transform O·A·M⁻¹:
+  - M = [v1-v0, v2-v0, v3-v0 | v0] is the rest tet;
+  - A is the same matrix for the animated tet;
+  - O is the object's transform.
+  Inside a tet the map is affine, so rays stay straight. Normals take the inverse transpose.
+- Cracks: neighbouring tets map their shared faces slightly differently, so about 0.01% of rays can slip through.
+  Growing each tet by 2.5e-6 closes them. The paper's exactly watertight variant (4D barycentrics, procedural
+  geometry) is 19 to 80 times slower and not for real time.
+- Animation: a function over the cage vertices, or bones. With bones, a cage vertex takes the four largest weights
+  of the nearest original vertex. Shading skins the hit triangle's rest normals.
+- Numbers (RX 9070 XT, one primary and one shadow ray per pixel):
+  - 25 trees: 209.7 MB, 2.96 ms. 500 grass clumps: 145.6 MB, 1.35 ms.
+  - The showcase: 585 M uniquely animated triangles at 60 fps at 1080p.
+  - The classic per-instance BLAS approach for the 25k-plant scene: up to 80 GB, over 300 ms of updates.
+- Limits (blog): less suited to topology changes, very small-scale motion, or sharp deformations.
+  - In our plants, leaf flutter (6 to 10 Hz per leaf, millimetre to centimetre scale) is small-scale motion. The
+    cage carries the plant's bend and its branch sway; flutter then lives in the hit shader's normal (as raster
+    already treats it as a shading-scale motion; the tree leaf material already traces it static).
+
+## In this engine
+
+1. **Cage builder (CPU, per mesh surface):** voxel grid, Kuhn split, clipping into μMeshes. It runs once per mesh
+   with results cached by mesh, like the merged-MultiMesh bakes. Each piece is kept as an index range in one shared
+   vertex and index buffer per mesh, so each μBLAS is a geometry range, not a separate allocation.
+2. **Cage animation from the material's own vertex():** we don't write a wind function twice. Each cage vertex takes
+   the vertex() inputs of its nearest mesh vertex (UV, UV2, COLOR, CUSTOM0 to 3, NORMAL): the paper's
+   nearest-vertex rule for bone weights, applied to all vertex() inputs. The cage then goes through the existing
+   vertex capture as a tiny point mesh, one capture per instance of only cage-vertex count (about 2k to 6k points,
+   not 600k).
+3. **TLAS:** each tet becomes an instance with the transform above. Per grove that is about 2k instances, so about
+   1.5 M instances for the shot's 660 groves. That needs the persistent instance slots and a GPU pass that writes the
+   instance records from the captured cage (no CPU round trip).
+4. **Hit shading:** the tet instance's index gives the μMesh. Its triangle maps back to the source triangle (stored
+   per μMesh triangle), so attributes, materials and the hit shader's vertex() re-run are unchanged. The normal
+   follows the inverse transpose of the tet's matrix.
+5. **Opt-in:** shaders marked `rt_vertex_far_rest` (vertex() only sways a real mesh) use cages instead of capture.
+   This replaces the interim rest-mesh path past 10 m, so every plant keeps its sway, on screen or off.
+6. **Checks:**
+   - a sphere test for cracks;
+   - a bamboo grove at 100% crop, capture against cage, raster against path tracing;
+   - bench memory and time on the cloud and on the 4090.
+
+Mega Geometry comes later as an NVIDIA path that can sit on top: the blog says cages coexist with partitioned TLAS and
+cluster-based acceleration structures.
+
+## Build order
+
+1. The cage builder and μMesh clipping, with unit tests: area kept, every piece inside its tet, shared vertices
+   deduplicated.
+2. Static cages: tets with identity animation, traced and compared with the plain mesh.
+3. Cage capture via vertex(), with the GPU instance writer.
+4. Replace the far-rest path for opted-in shaders, then measure.
