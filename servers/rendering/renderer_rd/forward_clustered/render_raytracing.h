@@ -942,6 +942,9 @@ struct RTDeformedGeometrySource {
 	// A captured render_mode hair_strands surface on a device with linear swept spheres: traced as swept
 	// spheres when its triangles are laid out as two crossed strips per point (process_deformed_surface).
 	bool swept_spheres = false;
+	// Mesh LOD level whose indices the BLAS takes (rendering/pathtracing/mesh_lod; captures only: a level indexes the
+	// mesh's own vertices, which the capture holds whole).
+	uint32_t lod = 0;
 
 	// False for static surfaces, which are traced from their mesh buffers.
 	bool is_deformed() const { return captured || current_vb.is_valid(); }
@@ -1018,6 +1021,7 @@ struct RTDeformedCacheEntry {
 	uint64_t cached_change_stamp = 0;
 	uint32_t cached_key_version = 0;
 	uint32_t cached_surface_counter = 0;
+	uint32_t cached_lod = 0; // The mesh LOD level owned_ib holds (RTDeformedGeometrySource::lod).
 	uint64_t cached_buffer_id = 0; // RID id of the deformed vertex buffer at the time of build.
 	bool blas_built_once = false; // True once the BLAS has been fully built; subsequent ticks can refit.
 
@@ -1120,6 +1124,9 @@ struct RTMergeBakeInputs {
 	// Byte offset of this view's capture in the capture arena; RT_OFFSET_NONE keeps the entry's last bake.
 	uint32_t capture_offset = RT_OFFSET_NONE;
 	bool has_rest = false; // The capture also holds vertex()'s inputs (RTVertexCapture::Layout::has_rest).
+	// Mesh LOD level whose index buffer the merged BLAS replicates (rendering/pathtracing/mesh_lod): the level the
+	// rasterizer draws the MultiMesh at. Its vertices are the whole mesh's, so a capture serves every level.
+	uint32_t lod = 0;
 };
 
 // Cache entry for a per-(MultiMesh, surface) merged BLAS.
@@ -1148,6 +1155,7 @@ struct RTMergedMMEntry {
 	uint32_t last_mm_count = 0;
 	uint32_t last_surface_counter = 0;
 	bool last_has_rest = false; // The merged buffer holds a rest block (RTMergeBakeInputs::has_rest).
+	uint32_t last_lod = 0; // The LOD level the replicated index buffer holds (RTMergeBakeInputs::lod).
 	uint32_t last_used_frame = 0;
 	uint64_t cached_mm_last_change = 0;
 	bool blas_built_once = false;

@@ -19,6 +19,7 @@ extends Node3D
 #                     turn (sets split by ';', a set's properties by ','; 'base' for none), --mat-sweep-frames (60)
 #                     frames each after 30 to compile, logged as MAT_SWEEP (GPU and CPU ms a frame), then restored
 #   --pt-mesh-lod     rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
+#   --rt-unbudgeted   no per-frame cap on the path tracer's dynamic BLAS builds and refits (every swaying plant every frame)
 #   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
 #                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile); --fg adds DLSS frame generation
@@ -3854,6 +3855,9 @@ func _build_weather() -> void:
 		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
 	if args.has("pt-mesh-lod"):
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
+	if args.has("rt-unbudgeted"):
+		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
+			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
 	if args.has("realtime"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
 		get_viewport().scaling_3d_scale = 0.5 if OS.get_cmdline_user_args().has("--realtime") else float(args["realtime"])
@@ -11317,7 +11321,9 @@ func _time_realtime() -> void:
 		mean += v
 	mean /= maxf(1.0, ms.size())
 	var size := get_viewport().get_visible_rect().size
-	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f" % [ms.size(), get_viewport().scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))]])
+	var vp := get_viewport()
+	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
+			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
 
 
 # --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).

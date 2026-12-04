@@ -215,11 +215,11 @@ static bool _fill_surface_blas_geometry(void *p_mesh_surface, RID p_vertex_buffe
 		RTSurfaceData *r_surf_data, RD::AccelerationStructureGeometry &r_as_geom, uint32_t p_lod);
 
 // Refreshes the entry's private index copy; call only after its BLAS was freed.
-static void _copy_deformed_indices(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_cache_key, RTDeformedCacheEntry &r_entry) {
+static void _copy_deformed_indices(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_cache_key, RTDeformedCacheEntry &r_entry, uint32_t p_lod) {
 	RD *rd = RD::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	const RID source = mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface);
-	const uint32_t index_count = source.is_valid() ? mesh_storage->mesh_surface_get_index_count(p_mesh_surface) : 0;
+	const RID source = mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface, p_lod);
+	const uint32_t index_count = source.is_valid() ? mesh_storage->mesh_surface_get_index_count(p_mesh_surface, p_lod) : 0;
 	const bool is_16bit = p_vertex_count <= 65536;
 	const RD::IndexBufferFormat format = is_16bit ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32;
 
@@ -1705,9 +1705,11 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	bool data_changed = layout_changed ||
 			entry.cached_change_stamp != p_source.change_stamp ||
 			entry.cached_buffer_id != buffer_id;
+	// Swept spheres read their strips' own index layout, so they keep the full mesh.
+	const uint32_t lod = p_source.swept_spheres ? 0u : p_source.lod;
 	bool needs_new_blas = !entry.ptr || !entry.blas_built_once || layout_changed ||
 			entry.cached_key_version != p_source.cache_version ||
-			entry.cached_surface_counter != p_source.surface_counter;
+			entry.cached_surface_counter != p_source.surface_counter || entry.cached_lod != lod;
 
 	BitField<RD::BufferCreationBits> owned_full_flags = RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT |
 			RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT;
@@ -1771,13 +1773,14 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			entry.ptr = memnew(RTSurfaceData);
 		}
 		_free_rid_if_valid(entry.ptr->blas);
-		_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry);
+		_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod);
+		entry.cached_lod = lod;
 		entry.lss_checked = false;
 		if (!(p_source.swept_spheres && lss_enabled && _populate_swept_spheres_blas(p_mesh_surface, vertex_count, p_source.cache_key, entry, r_dirty_blas_list))) {
 			_free_rid_if_valid(entry.lss_points);
 			_free_rid_if_valid(entry.lss_segments);
 			_populate_surface_blas(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, true, true,
-					static_cast<uint32_t>(p_source.cache_key), entry.ptr, r_dirty_blas_list);
+					static_cast<uint32_t>(p_source.cache_key), entry.ptr, r_dirty_blas_list, lod);
 		}
 		entry.blas_built_once = entry.ptr->blas.is_valid();
 	} else if (data_changed) {
@@ -5443,14 +5446,6 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		RTSurfaceData *r_surf_data) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 
-	uint32_t vertex_count = mesh_storage->mesh_surface_get_vertex_count(p_mesh_surface);
-	RID index_buffer = mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface, 0);
-	uint32_t index_count = mesh_storage->mesh_surface_get_index_count(p_mesh_surface, 0);
-	bool indexed = index_buffer.is_valid() && index_count > 0;
-	uint32_t prim_count = indexed ? (index_count / 3) : (vertex_count / 3);
-	const uint32_t instance_count = p_source.count;
-	uint64_t surface_format = mesh_storage->mesh_surface_get_format(p_mesh_surface);
-
 	const bool billboarded = p_inputs.billboard_index != UINT32_MAX;
 	RTMergedMMEntry &entry = r_entry;
 	const uint32_t cache_key = p_cache_key;
@@ -5462,6 +5457,18 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	// `last_used_frame` doubles as the per-frame guard.
 	RTFrameTouch touch(entry.last_used_frame, current_frame);
 	const bool first_touch_this_frame = touch.is_first();
+
+	// The LOD level changes only with the frame's first bake (later viewports reuse it), never while held, and for a
+	// capture only with a new one (the rebuild re-merges its vertices from the arena).
+	const bool can_change_lod = first_touch_this_frame && p_action != RT_SCHEDULER_HOLD && (!p_inputs.captured || p_inputs.capture_offset != RT_OFFSET_NONE);
+	const uint32_t lod = can_change_lod ? p_inputs.lod : entry.last_lod;
+	uint32_t vertex_count = mesh_storage->mesh_surface_get_vertex_count(p_mesh_surface);
+	RID index_buffer = mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface, lod);
+	uint32_t index_count = mesh_storage->mesh_surface_get_index_count(p_mesh_surface, lod);
+	bool indexed = index_buffer.is_valid() && index_count > 0;
+	uint32_t prim_count = indexed ? (index_count / 3) : (vertex_count / 3);
+	const uint32_t instance_count = p_source.count;
+	uint64_t surface_format = mesh_storage->mesh_surface_get_format(p_mesh_surface);
 
 	// Detect whether the bake inputs changed since our last bake. Without this
 	// we'd re-merge + refit every frame even for fully-static MultiMeshes, which
@@ -5475,7 +5482,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 
 	const bool has_rest = p_inputs.captured && p_inputs.has_rest;
 	bool structure_changed = (entry.last_mm_count != instance_count ||
-			entry.last_surface_counter != p_surface_counter || entry.last_has_rest != has_rest);
+			entry.last_surface_counter != p_surface_counter || entry.last_has_rest != has_rest || entry.last_lod != lod);
 	if (p_action == RT_SCHEDULER_HOLD && (structure_changed || !entry.blas_built_once)) {
 		return false; // Held before its first build: nothing to trace yet.
 	}
@@ -5495,6 +5502,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.last_mm_count = instance_count;
 		entry.last_surface_counter = p_surface_counter;
 		entry.last_has_rest = has_rest;
+		entry.last_lod = lod;
 		entry.surface_valid = false;
 	}
 
@@ -6164,6 +6172,7 @@ private:
 	bool lod_orthogonal = false;
 	Vector3 lod_camera;
 	uint32_t _surface_lod(const Instance &p_inst, const RTPlanSurface &p_surface) const;
+	uint32_t _mm_surface_lod(const Instance &p_inst, const SurfaceCache *p_surf) const;
 
 	LocalVector<InstanceKind> instance_kinds; // Per rt_instances entry.
 	LocalVector<PendingMMSurface> pending_mm_surfaces;
@@ -6241,7 +6250,7 @@ private:
 	void _apply_mesh_instance(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record);
 	void _apply_surface_group(const Instance &p_inst, const RTPlanGroup &p_group, Span<const RTPlanSurface> p_members, int32_t p_motion_index);
 	RTSurfaceData *_process_plan_surface(const Instance &p_inst, const RTPlanSurface &p_surface, uint32_t p_lod = 0);
-	RTDeformedGeometrySource _deformed_source(const Instance &p_inst, const RTPlanSurface &p_surface);
+	RTDeformedGeometrySource _deformed_source(const Instance &p_inst, const RTPlanSurface &p_surface, uint32_t p_lod = 0);
 
 	void _upload_merge_billboards();
 	void _resolve_merged_jobs(LocalVector<MergedJob> &r_jobs);
@@ -6792,6 +6801,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		pending.transform_moved = transform_moved;
 		pending.raster_mirror = p_inst.mirror;
 		pending.aabb = p_inst.transformed_aabb;
+		pending.bake.lod = is_particles ? 0u : _mm_surface_lod(p_inst, mm_surf);
 		pending.blas_update = rt_resolve_blas_update(p_inst.rt_blas_update, mm_surf->shader->rt_blas_update);
 		pending.mat_data = mat_data;
 		_fill_surface_key(mm_surf->shader, mat_data, blend_class, tlas_mask, pending.key, pending.material_flags);
@@ -7150,7 +7160,8 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 // The LOD level the rasterizer draws this surface of the instance at (render_forward_clustered.cpp,
 // _fill_render_list): the distance from the camera to the instance's box against each level's edge length.
 uint32_t RTTlasBuilder::_surface_lod(const Instance &p_inst, const RTPlanSurface &p_surface) const {
-	if (lod_threshold <= 0.0f || p_surface.deformed_kind != RT_PLAN_DEFORMED_NONE) {
+	// Captures take the level too (its indices over the captured vertices); skinned and blend-shape output does not.
+	if (lod_threshold <= 0.0f || (p_surface.deformed_kind != RT_PLAN_DEFORMED_NONE && p_surface.deformed_kind != RT_PLAN_DEFORMED_CAPTURED)) {
 		return 0;
 	}
 	const SurfaceCache *surf = static_cast<const SurfaceCache *>(p_surface.surf);
@@ -7167,6 +7178,23 @@ uint32_t RTTlasBuilder::_surface_lod(const Instance &p_inst, const RTPlanSurface
 	return mesh_storage->mesh_surface_get_lod(surf->surface, p_inst.lod_model_scale * p_inst.lod_bias, distance * lod_distance_multiplier, lod_threshold, indices);
 }
 
+// The LOD level the rasterizer draws a MultiMesh's surface at (the whole MultiMesh's bounds, as
+// render_forward_clustered.cpp picks it), for its merged BLAS. Captured surfaces take it too: a level is an index buffer
+// over the mesh's own vertices, which the capture holds whole.
+uint32_t RTTlasBuilder::_mm_surface_lod(const Instance &p_inst, const SurfaceCache *p_surf) const {
+	if (lod_threshold <= 0.0f || !p_surf || !mesh_storage->mesh_surface_has_lod(p_surf->surface)) {
+		return 0;
+	}
+	float distance = 1.0f;
+	if (!lod_orthogonal) {
+		const Vector3 aabb_min = p_inst.transformed_aabb.position;
+		const Vector3 aabb_max = aabb_min + p_inst.transformed_aabb.size;
+		distance = Vector3().max(aabb_min - lod_camera).max(lod_camera - aabb_max).length();
+	}
+	uint32_t indices = 0;
+	return mesh_storage->mesh_surface_get_lod(p_surf->surface, p_inst.lod_model_scale * p_inst.lod_bias, distance * lod_distance_multiplier, lod_threshold, indices);
+}
+
 RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, const RTPlanSurface &p_surface, uint32_t p_lod) {
 	const SurfaceCache *surf = static_cast<const SurfaceCache *>(p_surface.surf);
 	RTSurfaceData *surf_data = nullptr;
@@ -7176,7 +7204,7 @@ RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, cons
 		pending_surface_count++;
 	}
 	if (p_surface.deformed_kind != RT_PLAN_DEFORMED_NONE) {
-		const RTDeformedGeometrySource source = _deformed_source(p_inst, p_surface);
+		const RTDeformedGeometrySource source = _deformed_source(p_inst, p_surface, p_lod);
 		if (source.is_deformed()) {
 			surf_data = rt.process_deformed_surface(surf->surface, source, dirty_blas_list, dirty_blas_update_list);
 		}
@@ -7197,7 +7225,7 @@ RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, cons
 }
 
 // Commits the surface's capture, or reads the skeleton or blend shape output of its mesh instance.
-RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst, const RTPlanSurface &p_surface) {
+RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst, const RTPlanSurface &p_surface, uint32_t p_lod) {
 	const SurfaceCache *surf = static_cast<const SurfaceCache *>(p_surface.surf);
 	RTDeformedGeometrySource source;
 	const bool captured = p_surface.deformed_kind == RT_PLAN_DEFORMED_CAPTURED && rt._resolve_captured_source(surf, captures, source);
@@ -7207,6 +7235,7 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	}
 	source.swept_spheres = captured && rt.lss_enabled && surf->shader && surf->shader->hair_strands;
 	source.surface_counter = p_surface.surface_counter;
+	source.lod = captured ? p_lod : 0u;
 	return source;
 }
 
