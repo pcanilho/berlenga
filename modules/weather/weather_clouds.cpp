@@ -1459,8 +1459,12 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	// the deck's threshold it drew a dark stratiform slab under the cumulus (cumulus_storm_share).
 	const float deck = own * MAX(nd * dome - (1.0f - ct.x), 0.0f) / MAX(ct.x, 0.001f) * base * smoothstep(Math::lerp(0.55f, 0.15f, lay), Math::lerp(0.85f, 0.45f, lay), ct.x) * (1.0f - cumulus_storm_share(p_state, Vector2(p_pos.x, p_pos.z)));
 	// Stratocumulus cells dense through their middles (liquid water 0.2 to 0.5 g/m3, extinction about 0.03 to 0.06
-	// per metre; Wood 2012) with a soft thin rim: the linear remap left each cell an even, faint disc.
-	const float deck_sc = sc > 0.0f ? Math::lerp(deck, MIN(deck * 3.0f, 1.0f), sc) : deck;
+	// per metre; Wood 2012) with a soft thin rim: the linear remap left each cell an even, faint disc. Saturating
+	// smoothly (3 d / (1 + 2 d): 3 times as steep at the rim, 1 at the full middle) so the depth keeps rising inward,
+	// as a cell's optical depth grows with its thickness (tau ~ H^(5/3) in an adiabatic cloud; Brenguier et al.
+	// 2000): clamped at a third, every cell was a flat disc inside an even bright ring of one width (backlit, its
+	// thin rim alone let the sun through), with a sharp inner edge where the clamp began.
+	const float deck_sc = sc > 0.0f ? Math::lerp(deck, 3.0f * deck / (1.0f + 2.0f * deck), sc) : deck;
 	// The shelf: a solid wedge from its lowered base to 400 m above the storm's own base, smooth underneath, its
 	// upper face roughened by the noise (the lifted inflow condenses all along the front as one cloud).
 	float shelf = 0.0f;
@@ -2501,7 +2505,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	float nd = lay > 0.0 ? mix(n, (0.5 + 0.5 * n) * cell, lay) : n;
 	// Not under a ridge cumulus or a shower: the cover it raises is its cumulus' (cumulus_storm_share() on the CPU).
 	float deck = own * max(nd * dome - (1.0 - ct.x), 0.0) / max(ct.x, 0.001) * base * smoothstep(mix(0.55, 0.15, lay), mix(0.85, 0.45, lay), ct.x) * (1.0 - wc_cumulus_storm_share(p.xz));
-	deck = sc > 0.0 ? mix(deck, min(deck * 3.0, 1.0), sc) : deck; // dense cell middles, as on the CPU
+	deck = sc > 0.0 ? mix(deck, 3.0 * deck / (1.0 + 2.0 * deck), sc) : deck; // dense cell middles, saturating smoothly, as on the CPU
 	// The shelf: a solid wedge from its lowered base up past the storm's base (shelf_drop() + 400 m), smooth under,
 	// its upper face the noise's (extinction_at() on the CPU).
 	float shelf = 0.0;
