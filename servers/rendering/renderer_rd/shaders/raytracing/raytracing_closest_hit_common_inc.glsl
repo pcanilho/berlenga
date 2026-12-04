@@ -365,32 +365,7 @@ void write_primary_hit_velocity(vec3 hit_pos) {
 // ENVIRONMENT FOG (per ray segment)
 // ============================================================================
 
-vec3 fog_get_directional_color(uint index) {
-	return lights_get(index).emission;
-}
-
-vec3 fog_get_directional_direction(uint index) {
-	vec3 world_dir = -normalize(rt_light_buffer[index].position);
-	mat3 view_rot = transpose(mat3(
-			scene_data_block.data.view_matrix[0].xyz,
-			scene_data_block.data.view_matrix[1].xyz,
-			scene_data_block.data.view_matrix[2].xyz));
-	return view_rot * world_dir;
-}
-
-#define FOG_HAS_RADIANCE
-
-vec3 fog_sample_radiance(vec3 vertex, float mip_level) {
-	vec3 cube_view = scene_data_block.data.radiance_inverse_xform * vertex;
-	vec2 border = vec2(scene_data_block.data.radiance_border_size,
-			1.0 - scene_data_block.data.radiance_border_size * 2.0);
-	vec2 cube_uv = vec3_to_oct_with_border(cube_view, border);
-	// mip_level is a normalized roughness (0..1); radiance_octmap_sample maps it
-	// onto the prefiltered roughness array layers.
-	return radiance_octmap_sample(cube_uv, mip_level);
-}
-
-#include "../fog_inc.glsl"
+#include "raytracing_env_fog_inc.glsl"
 #include "raytracing_volumetric_fog_inc.glsl"
 
 // Analytic and, on camera segments, froxel fog at a hit, as premultiplied
@@ -1817,7 +1792,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// included, from the cell around it, and the path ends. Training pixels shade and trace
 		// on, and raygen records what this surface sent back (raytracing_radiance_cache_inc.glsl).
 		// Points under water caustics shade on, since a cell would average the lines away.
-		bool rc_eligible = total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled();
+		// Under fog, a fog-disabled surface's light would be stored as if fogged (raytracing_radiance_cache_inc.glsl).
+		bool rc_eligible = total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled() &&
+				((RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u || (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) == 0u);
 		rc_training = rc_eligible && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
 		if (rc_eligible && !rc_training && !is_singular_path(ps.packed_bounces_flags) &&
 				gl_HitTEXT >= 0.5 * rt_rc_cell_size(h.hit_pos) && !rt_caustics_covers(h.hit_pos)) {

@@ -7,6 +7,7 @@ extends Node3D
 # --sky (the physx shot under a procedural sky that is also its ambient light)
 # --sun=pitch,yaw (the physx shot's sun, in degrees)
 # --freeze=N (raster until N frames before the end, then time stops and the path tracer accumulates)
+# --fog=D (environment fog of density D per metre over any shot, grey-blue, for the path tracer's fog paths)
 # --gloss=R (the room shot's floor roughness, default 0.7: a polished floor for glossy reuse)
 # --pair (with --freeze: also save the raster frame of the same frozen scene as <out>_raster.png, and with the gas's
 #   surface glow off as <out>_raster_noglow.png, before the path tracer starts) --taa (raster with TAA)
@@ -25,6 +26,7 @@ var sky := false
 var sun_rotation := Vector3.INF # --sun=pitch,yaw (degrees): the physx shot's sun
 var freeze := 0
 var gloss := 0.7
+var fog := 0.0
 var pair := false
 var capturing := false
 var gas: Node = null # the shot's PhysXFlow3D, for --pair's glow-off frame
@@ -51,6 +53,7 @@ func _ready() -> void:
 			sun_rotation = Vector3(float(sv[0]), float(sv[1]), 0)
 		elif a.begins_with("--freeze="): freeze = int(a.substr(9))
 		elif a.begins_with("--gloss="): gloss = float(a.substr(8))
+		elif a.begins_with("--fog="): fog = float(a.substr(6))
 		elif a == "--pair": pair = true
 		elif a == "--time-glow": time_glow = true
 		elif a == "--taa": get_viewport().use_taa = true
@@ -75,6 +78,10 @@ func _ready() -> void:
 	call("shot_" + shot)
 	if bounces >= 0:
 		env.pathtracing_max_bounces = bounces
+	if fog > 0.0:
+		env.fog_enabled = true
+		env.fog_light_color = Color(0.45, 0.5, 0.58)
+		env.fog_density = fog
 
 func mat(c: Color, r := 0.6) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
