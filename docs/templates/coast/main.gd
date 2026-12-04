@@ -55,6 +55,15 @@ func _grow_dune_plants() -> void:
 	var data: TerrainDataMap3D = $DataMap
 	# The rivers and the sea are the generator's own, unsaved children: the data map takes them once they exist,
 	# so the plants know where the water is (the sea floor is not dry land).
+	# The rivers lay their channel sections on their first physics frame (they ray the ground), so a map baked
+	# before then has no rivers in it: no water distance along them, and no waterside plants.
+	for i in 600:
+		var built := true
+		for r in $Terrain.find_children("*", "PhysXRiver3D", true, false):
+			built = built and r.get_section_count() >= 2
+		if built:
+			break
+		await get_tree().physics_frame
 	var water: Array[NodePath] = []
 	for w in $Terrain.find_children("*", "", true, false):
 		if w is PhysXRiver3D or w.has_method("get_water_level"):
