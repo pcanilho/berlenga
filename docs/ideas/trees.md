@@ -4578,6 +4578,19 @@ ladder's own curve. A far broadleaf held its 0.2 leaves (95 thousand triangles o
 now 49 thousand past about 430 m. Hero aerial view: forest 402M -> 361M triangles before culling. Beech stands at 420
 and 600 m: crop mean colour within 0.4 of 255.
 
+### 9f. Shadow cascades at their own texel's LOD (4 Dec, performance)
+
+River valley hero at 1920 (raster, cloud count): the plants drew 268 M triangles to the screen and 399 M into the
+sun's four cascades (the frame without them: 4 M and 4 M). Trees 25-50 m out drew 59 M on screen and 218 M in shadow:
+Godot picks a shadow caster's LOD from the main camera, so every cascade drew them at the camera's detail even where
+its texel was centimetres wide. Detail finer than a cascade's texel cannot show in its depth map; Unreal coarsens far
+cascades by a fixed LOD bias (r.Shadow.FarShadowStaticMeshLODBias) and Nanite's virtual shadow maps pick the
+geometry by the shadow page's own resolution. The Forward+ shadow pass now takes, per orthographic cascade, the coarser
+of the camera's LOD and the LOD whose error fits one texel at the viewport's LOD threshold (ProjectSettings
+rendering/mesh_lod/lod_change/shadow_texel_lod, on). Same frame: shadow triangles 399 M -> 244 M (-39 %), screen
+unchanged; ground shadows of the willows and saplings read the same at 100% crop (remaining pixel differences are
+wind and streaming between runs). The path tracer traces its own shadows and is unchanged.
+
 ### 5bp. Satoyama coppice oaks (2 Dec; vegetation's gap for the bamboo meadow's small broadleaf trees)
 
 PRESET_KONARA_OAK (Quercus serrata) and PRESET_SAWTOOTH_OAK (Q. acutissima), the coppice oaks of Japanese
