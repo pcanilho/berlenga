@@ -275,11 +275,19 @@ the existing per-group evaluation with the capture avoids the second copy.
 Jitter: without Ray Reconstruction the samples after the first spread over the pixel (anti-aliasing), so they hit
 other points, even other surfaces, than the one the pixel's record describes. They now keep their own paths and only
 the first sample feeds and is shaded from the reservoir (with RR every sample stays on the pixel centre and all take
-part). Without that, 2 spp with reuse was worse than 1 spp.
+part). Without that, 2 spp with reuse was worse than 1 spp. The rule lives in the closest hit (rt_pt_x1_here: the camera hit of sample 0, or of
+every sample with RR), so a jittered sample neither arms the lobe, defers its light nor writes the record.
 
 Not yet: the reservoir's light is one resampled sample, so at 2 to 4 spp without RR the trace's own light samples
 still win by about 1 dB; at 1 spp (the target, with RR) the reservoir wins. A pixel could shade several reservoir
 samples later.
+
+## Footprint test at a glossy metal camera hit
+
+Enhanced eq. 5 at x1: with slice 4a a metal x1 samples x2 through its GGX lobe, so the forward footprint takes the
+lobe's peak density 1 / (4 pi alpha1^2) in place of the cosine lobe's (rt_ir_reconnectable()). Room with a polished
+metal floor (--gloss=0.25 --metal=1, a new showcase option), enhanced reuse, 1 spp: 23.92 dB against 23.93 before
+(neutral; no reuse 20.82); 64 spp mean 9.60 against 9.56 without reuse (no bias). Kept for the rule's sake.
 
 ## Step 3 (design): hybrid shift with random replay
 
