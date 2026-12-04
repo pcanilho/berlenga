@@ -32,6 +32,7 @@ extends Node3D
 #   --rockfall-trace  with --rockfall: every 0.1 s the pieces, their speed, height over the ground and place in the frame
 #   --view=wide|lake|lakewater|valley|fall|beach|peak|alpine|treeline|meadow|gully   camera (default wide; lakewater: low over the lake;
 #                         valley: from behind the high lake down to the clearing; treeline: the clearing's edge)
+#                         mistbank: dawn mist pooled in the deepest open flat hollow, seen over its edge (--mist-range, --mist-dist, --mist-up)
 #   --strike[=1] [--strike-x= --strike-z=]   force a lightning strike just before the frame is saved
 #   --ground=terrain|standard   ground material: TerrainMaterial3D (default) or the vertex-coloured StandardMaterial3D
 #   --falls           print every waterfall the rivers found (lip, landing, height)
@@ -142,6 +143,7 @@ var args := {}
 var face_fall: Dictionary # --karst-stub=face: the fall from the face spring
 var gen: TerrainGenerator3D
 var heights := PackedFloat32Array()
+var mist_target := Vector3.INF # --view=mistbank: the hollow it looks at
 var ground_body: StaticBody3D
 var ground_mesh: MeshInstance3D
 var landscape: Landscape3D
@@ -1666,6 +1668,9 @@ func _ready() -> void:
 			# The banks are read half a metre over the ground under the camera (the camera itself is usually over them).
 			var under4 := Vector3(cam4.global_position.x, height_at(cam4.global_position.x, cam4.global_position.z) + 0.5, cam4.global_position.z)
 			_log("ground mist: WorldWeather.ground_mist_at %.2f, banks %.4f /m half a metre over the ground under the camera, %.2f m deep; valley fog %.1f m deep there (top %.1f m)" % [WorldContracts.get_weather().ground_mist_at(cam4.global_position), weather.get_ground_mist_at(under4), weather.get_ground_mist_depth_at(under4), weather.get_valley_fog_depth_at(under4), weather.get_valley_fog_top_at(under4)])
+			if mist_target != Vector3.INF:
+				var mt := Vector3(mist_target.x, height_at(mist_target.x, mist_target.z) + 0.5, mist_target.z)
+				_log("mist bank target: banks %.4f /m half a metre over the ground, %.2f m deep" % [weather.get_ground_mist_at(mt), weather.get_ground_mist_depth_at(mt)])
 			for fv in weather.get_children(true):
 				if fv is FogVolume:
 					_log("haze volume at %s size %s density %s falloff %s cam %s" % [str(fv.global_position), str(fv.size), str(fv.material.get("density")), str(fv.material.get("height_falloff")), str(cam4.global_position)])
@@ -5964,6 +5969,43 @@ func _build_camera() -> void:
 			cam.position = Vector3(hp.x, height_at(hp.x, hp.z) + 1.7, hp.z)
 			cam.look_at(Vector3(hb.x, height_at(hb.x, hb.z) + 0.5, hb.z))
 			_log("hollow view at %.0f,%.0f,%.0f curvature %.4f, cam %.1f,%.1f,%.1f" % [hb.x, hb.y, hb.z, hc, cam.position.x, cam.position.y, cam.position.z])
+		"mistbank":
+			# Dawn mist banks in view (docs/ideas/ground-mist.md; the fog cost check, quality-and-budgets.md): the open
+			# flat ground lying deepest under its surroundings, as the mist's own hollow measure (WeatherMap3D: the
+			# ground under the mean of a 30 m ring) on ground under 5 degrees over 40 m, away from water, rock and
+			# canopy, within --mist-range (1200 m) of the origin. Seen from --mist-dist (70 m) on the side away from the
+			# sun, --mist-up (6 m) over the ground there, looking at a point 1 m over the hollow: the bank's top and edge
+			# with the landscape behind. The log's "ground mist:" line reads the camera's ground; "mist bank at" the target's.
+			var mr := float(args.get("mist-range", "1200"))
+			var mbest := Vector3.INF
+			var mscore := -INF
+			for i in range(0, heights.size(), 3):
+				var mbp := Vector3(X0 + (i % NX) * STEP, heights[i], Z0 + (i / NX) * STEP)
+				if absf(mbp.x) > mr or absf(mbp.z) > mr or mbp.y < 3.0 or data_map == null:
+					continue
+				if data_map.get_water_distance_at(mbp) < 25.0 or data_map.get_rock_at(mbp) > 0.2 or weather.get_canopy_closure_at(mbp) > 0.2:
+					continue
+				var mbgx := height_at(mbp.x + 20, mbp.z) - height_at(mbp.x - 20, mbp.z)
+				var mbgz := height_at(mbp.x, mbp.z + 20) - height_at(mbp.x, mbp.z - 20)
+				if rad_to_deg(atan(Vector2(mbgx, mbgz).length() / 40.0)) > 5.0:
+					continue
+				var mbring := 0.0
+				for mbk in 8:
+					var mbang := TAU * mbk / 8.0
+					mbring += height_at(mbp.x + cos(mbang) * 30.0, mbp.z + sin(mbang) * 30.0)
+				var mbhollow := mbring / 8.0 - mbp.y
+				if mbhollow > mscore:
+					mscore = mbhollow
+					mbest = mbp
+			if mbest == Vector3.INF:
+				mbest = Vector3(0, height_at(0, 0), 0)
+			var maway := -Vector3(sun.global_basis.z.x, 0, sun.global_basis.z.z).normalized()
+			maway = maway.rotated(Vector3.UP, deg_to_rad(float(args.get("hollow-side", "60"))))
+			var mbcam := mbest + maway * float(args.get("mist-dist", "70"))
+			cam.position = Vector3(mbcam.x, height_at(mbcam.x, mbcam.z) + float(args.get("mist-up", "6")), mbcam.z)
+			cam.look_at(Vector3(mbest.x, height_at(mbest.x, mbest.z) + 1.0, mbest.z))
+			_log("mist bank at %.0f,%.1f,%.0f hollow %.2f m, cam %.1f,%.1f,%.1f" % [mbest.x, mbest.y, mbest.z, mscore, cam.position.x, cam.position.y, cam.position.z])
+			mist_target = mbest
 		"alpineline":
 			# The tree line: standing at --line-h (870 m) on gentle ground (under 20 degrees), looking uphill across
 			# the last flagged spruce to the krummholz mats and the alpine plants above. Eye 1.7 m, looking up --line-up (3) degrees.
