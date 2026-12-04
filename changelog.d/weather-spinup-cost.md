@@ -1,0 +1,1 @@
+- WeatherMap3D: faster spin-up with an identical result. The foehn's crest march is kept while terrain and wind direction are unchanged, and the valley fog basin search is skipped when no floor is saturated, else run in parallel. About a third off the 12 h spin-up. `BERLENGA_WEATHER_REFERENCE=1` runs the old paths for checking.

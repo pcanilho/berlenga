@@ -45,6 +45,8 @@ class Environment;
 class FogMaterial;
 class FogVolume;
 
+bool weather_reference_paths();
+
 class WeatherMap3D : public Node3D, public WorldWeatherProvider {
 	GDCLASS(WeatherMap3D, Node3D);
 
