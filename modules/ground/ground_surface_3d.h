@@ -912,6 +912,15 @@ private:
 	float ground_max = 0.0f;
 	Ref<Image> height_image;
 	Ref<ImageTexture> height_texture;
+	// The landscape's grid-node normals under the patch for a terrain material (ground_deform_land_n: ENO xz, central
+	// xz; its rect the first node in grid units and the count), from the heights in height_image.
+	Ref<Image> land_image;
+	Ref<ImageTexture> land_texture;
+	Vector4 land_rect;
+	Vector4 land_grid; // the cliff and bank relief globals they were worked out for
+	Vector4 land_bank;
+	uint64_t land_check_usec = 0;
+	void _update_land_normals();
 	Ref<Image> deform_image;
 	Ref<ImageTexture> deform_texture;
 	LocalVector<float> tint_albedo;

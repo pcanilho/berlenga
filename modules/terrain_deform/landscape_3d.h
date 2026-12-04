@@ -356,6 +356,10 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	// data of their own (GroundSurface3D's patch): global terrain_cliff_relief = (metres, grid spacing, grid origin),
 	// read in world space as the stand map is (the landscape is not moved).
 	Vector4 cliff_published;
+	// The last values any landscape published to those globals (globals cannot be read back outside the editor), for
+	// GroundSurface3D, which works out the landscape's grid-node normals under its patch for the material.
+	static inline Vector4 last_cliff_relief;
+	static inline Vector4 last_bank_relief;
 	Vector4 bank_published = Vector4(-1.0, -1.0, -1.0, -1.0); // terrain_bank_relief: the bank relief, the terracettes' share, view_k, view_ortho
 	real_t view_k = 0.0; // the last pick's pixels per metre at distance 1
 	bool view_ortho = false;
@@ -620,6 +624,8 @@ protected:
 	static void _bind_methods();
 
 public:
+	static Vector4 get_last_cliff_relief() { return last_cliff_relief; } // terrain_cliff_relief as last published
+	static Vector4 get_last_bank_relief() { return last_bank_relief; } // terrain_bank_relief as last published
 	void set_source(const NodePath &p_path);
 	void set_auto_rebuild(bool p_enable);
 	bool is_auto_rebuild() const { return auto_rebuild; }
