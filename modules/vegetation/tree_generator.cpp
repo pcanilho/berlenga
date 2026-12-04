@@ -28318,12 +28318,18 @@ Ref<Biome> TreeGenerator::make_stand(Stand p_stand, int p_variants) {
 			// Danube): white willows a few metres apart on ground flooded for weeks most years, many standing in the
 			// water at high flow, old ones split, hollow and leaning, torn limbs resprouting; willow thickets on the
 			// gravel and sand bars nearer the channel, black alder and a little ash where the ground rises.
+			// Old floodplain willows stand apart with wide, low crowns and clearings between, not as a closed wood:
+			// measured old white willows on the Danube (Popovic et al. 2024, Great War Island, 26 trees) are 17.6 m
+			// tall (6-26 m) with crowns 9.6 m across (6-15 m), DBH 87 cm, in stands with many clearings; the Danube
+			// Delta's natural willow forest counts about 23 stems a 25 x 25 m plot, saplings included (Becker, Egger
+			// and Wittmann 2024), about 370 a hectare. So the open-grown form, spaced at the measured crown width.
 			wet_band = 2;
-			Ref<PlantSpecies> old = _stand_species(PRESET_WHITE_WILLOW, true, p_variants, FORM_STAND);
+			Ref<PlantSpecies> old = _stand_species(PRESET_WHITE_WILLOW, false, p_variants, FORM_OPEN);
 			wet_band = 0;
 			old->set_name("White Willow (old, floodplain)");
 			old->set_follow_flow(true); // Flood marks: +X downstream (trees.md 5av).
 			old->set_density(1.0f);
+			old->set_spacing(9.6f);
 			old->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.7f));
 			old->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.15f);
 			old->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(-6.0f, 60.0f));
@@ -28340,13 +28346,12 @@ Ref<Biome> TreeGenerator::make_stand(Stand p_stand, int p_variants) {
 			thicket->set_rule_range(PlantSpecies::RULE_SHADE, Vector2(0.0f, 0.35f));
 			thicket->set_rule_fade(PlantSpecies::RULE_SHADE, 0.08f);
 			list.push_back(thicket);
-			// Alder as a canopy tree among the willows: its open-grown form needs shade under 0.3, which the willows'
-			// closed canopy over the same band never leaves, so it placed nowhere.
-			Ref<PlantSpecies> alder = canopy(PRESET_BLACK_ALDER, 0.3f, 0.0f, 0.0f, false, false);
+			// Open-grown alder in the light the willows leave (shade under 0.3).
+			Ref<PlantSpecies> alder = open(PRESET_BLACK_ALDER, 0.3f);
 			clip(alder, PlantSpecies::RULE_WATER_DISTANCE, Vector2(4.0f, 60.0f), 6.0f);
 			// Black poplar where the ground rises out of the willows: the giant of the softwood floodplain, scattered
 			// (Cottrell 2004: wild Populus nigra stands on the gravel and sand the river lays and moves; trees.md 5bf).
-			Ref<PlantSpecies> poplar = canopy(PRESET_BLACK_POPLAR, 0.35f, 0.0f, 0.0f, false, false);
+			Ref<PlantSpecies> poplar = open(PRESET_BLACK_POPLAR, 0.35f);
 			poplar->set_follow_flow(true);
 			clip(poplar, PlantSpecies::RULE_WATER_DISTANCE, Vector2(3.0f, 70.0f), 6.0f);
 			stand_forest_shade = 0.4f;
