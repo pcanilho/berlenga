@@ -28338,19 +28338,24 @@ Ref<Biome> TreeGenerator::make_stand(Stand p_stand, int p_variants) {
 			old->set_follow_flow(true); // Flood marks: +X downstream (trees.md 5av).
 			old->set_density(1.0f);
 			old->set_spacing(9.6f);
-			old->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.7f));
-			old->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.15f);
-			old->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(-6.0f, 60.0f));
-			old->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 12.0f);
+			// Rooted on dry ground at the drawn (normal) water: willows stand in water only when the river is up, and
+			// their seedlings take on the bars above the late-summer water line, those below it scoured or drowned
+			// (Mahoney and Rood 1998, the recruitment box; Karrenberg et al. 2002). Placed 1.5 m into the channel and
+			// in up to 0.7 m of water, old trees and thickets stood in the flowing river (stream scout, 4 Dec). A
+			// fade's two ends are the same length, so each range starts its fade past the water's edge.
+			old->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.0f));
+			old->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.05f);
+			old->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(1.5f, 66.0f));
+			old->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 1.5f);
 			list.push_back(old);
 			Ref<PlantSpecies> thicket = _stand_species(PRESET_WHITE_WILLOW, false, p_variants, FORM_SAPLING);
 			thicket->set_name("White Willow (bar thicket)");
 			thicket->set_density(0.9f);
 			thicket->set_spacing(thicket->get_spacing() * 0.6f);
-			thicket->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.3f));
-			thicket->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.1f);
-			thicket->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(-3.0f, 15.0f));
-			thicket->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 5.0f);
+			thicket->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.0f));
+			thicket->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.05f);
+			thicket->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(2.0f, 15.0f));
+			thicket->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 2.0f);
 			thicket->set_rule_range(PlantSpecies::RULE_SHADE, Vector2(0.0f, 0.35f));
 			thicket->set_rule_fade(PlantSpecies::RULE_SHADE, 0.08f);
 			list.push_back(thicket);
