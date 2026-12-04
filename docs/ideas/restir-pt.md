@@ -325,6 +325,59 @@ path loop, both the path tracing core owner's code; it lands after agreeing them
   retraces a pixel's camera ray and the replayed bounce. Self-test: replaying each pixel's own sample from its own
   surface landed on the same x2 for every pixel tested (room, 1 spp). Reuse off byte-identical.
 
+## Step 3b-2: the hybrid shift
+
+A sample whose x2 is not reconnectable (footprint test) can now move to other surfaces by replaying x1's lobe and
+reconnecting at x3 (Lin et al. 2022, GRIS; ReSTIR PT). The rules, with the reasons:
+
+- Kind. A sample is hybrid when x2 is not reconnectable from x1, x2 is rough (RT_IR_MIN_ROUGHNESS) with a BSDF the
+  reuse evaluates exactly (no coat, hair, subsurface, anisotropy or transmission), its path goes on (bounce limits) and
+  does not end in the radiance cache, and the edge x2 to x3 passes the footprint test with x3 rough (or the sky). Both
+  ends of the reconnecting edge must be rough: a glossy lobe evaluated at a direction it did not sample is all noise.
+  The same test runs on the shifted path at the receiving surface; a shift landing on a path of another kind fails, so
+  the shift stays a bijection between the kinds.
+- Domain. x1's lobe numbers (primary sample space) times the area at x3 (solid angle for the sky). Random replay keeps
+  the numbers and reconnection keeps x3, so the Jacobian is one. The contribution is
+  F = f1 / p1 * V G(x2, x3) * (E2 p2 + f2 L3): E2 is x2's own light (emission and light samples, replayed with the
+  path's stream for that segment), p2 the density of x2's bounce (all lobes), f2 x2's BSDF times the cosine, L3 the
+  light from x3. A trace's candidate was drawn with density p2 G, so its weight is lum(F) / (p2 G). The trace keeps
+  such paths past x2 without Russian roulette, so p2 G is the whole density (Russian roulette there would leave the
+  ended paths' E2 outside the domain).
+- Replay. The reuse passes trace replays, so any pass after the trace puts the hit shaders in replay mode (uniform
+  branch on rt_launch_band.pass, no payload bit): the camera hit samples its BSDF only; x2 runs
+  shade_local_surface() at its one call site with the segment's stream, without the radiance cache, caustics, guides,
+  record writes or the light visibility memory's atomics, then rt_pt_x2_eval() returns x2's BSDF and density towards
+  x3. The payload keeps next_ray_dir as an octahedral unit vector, so raygen hands over x3 as a direction from the
+  ray's origin plus its distance in hit_t, and the hit returns x2's roughness as the x of a unit vector.
+- Storage. Reservoir 16 uints (hybrid bit, F as float rgb, the path's seed); record 35 (x2's density and BSDF from the
+  trace). A shifted sample is stored with its F at the new surface; the pair pass stores F' over the sample's own
+  target in the transmittance slot, so the spatial pass's code is unchanged.
+- Temporal pass: last frame's hybrid sample is replayed from this pixel; this frame's sample at last frame's surface
+  (same surface, seen now) is taken as the identity shift.
+- Approximations: emission or sky at x3 keeps the MIS weight against x2's light sample that the trace gave it (the
+  shifted x2 would weigh it slightly differently); transparent layers in front of a shifted x2 or x3 are not seen by
+  the replay.
+
+Tests (lavapipe, 480x270): reuse off byte-identical (room, canopy). Self-replay: every hybrid sample shifted to its own
+pixel reproduced its contribution within 1% (89 of 89, metal room). The first version passed x3 through
+next_ray_dir and lost it in the octahedral packing.
+
+Results, Enhanced rules on (the hybrid kind needs the footprint test), 1 spp against the references:
+
+| Shot | before | hybrid shift |
+|---|---|---|
+| Metal room (--gloss=0.25 --metal=1) | 23.34 dB | 23.35 dB |
+| Night street (--bulbs=0) | 23.95 dB | 23.99 dB |
+
+Metal room at 64 spp: mean 9.61 against 9.60 before (no bias), crops alike. The gain is small because the kind is rare
+in these shots: on the night street 176 pixels hold a hybrid sample (60 are still left to their own pixel), against
+71,000 light samples and 11,400 reconnectable bounces. The shift is there for glossy camera hits close to what they
+reflect. A glossy x2 (a puddle seen from a wall) would need x2's lobe replayed as well (reconnection at x4), not done.
+
+Found on the way: with the Enhanced rules on, the night street scores 23.95 dB at 1 spp, against 26.15 with them off
+(same build family); the duplication cap trades noise for fewer copied blotches, which PSNR against a converged
+reference counts against it. To weigh on the PC with Ray Reconstruction on, where blotches matter more than noise.
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path

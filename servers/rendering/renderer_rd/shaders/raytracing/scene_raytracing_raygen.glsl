@@ -1165,26 +1165,36 @@ float rt_cutout_tmin(vec3 p_origin, vec3 p_dir, inout uint r_rng) {
 	return max(hi, 0.001);
 }
 
-// ReSTIR PT random replay (docs/ideas/restir-pt.md, step 3): the path of a reservoir sample replayed from the camera
-// hit of p_pixel: its camera ray again, the hit sampling its BSDF with the sample's lobe numbers (RT_PASS_IR_REPLAY in
-// the closest hit), then the bounce. Returns whether the bounce hit a surface; r_x2 and r_n2 the point and its
-// geometric normal, r_dir the direction from x1 and r_pdf its density there (solid angle).
-bool rt_ir_replay(ivec2 p_pixel, uint p_lobe_rng, out vec3 r_x2, out vec3 r_n2, out vec3 r_dir, out float r_pdf) {
-	r_x2 = vec3(0.0);
-	r_n2 = vec3(0.0, 0.0, 1.0);
-	r_dir = r_n2;
-	r_pdf = 0.0;
+// ReSTIR PT hybrid shift (docs/ideas/restir-pt.md, step 3b-2): reservoir sample r moved to p_pixel's camera hit. Its
+// camera ray again, the hit sampling its BSDF with r's lobe numbers (random replay, shade_and_bounce()), the bounce, and
+// at x2 the hit shading its own light with r's stream for that segment and reporting its BSDF towards x3
+// (rt_pt_x2_eval()); then x2 reconnects to x3. In r's domain (x1's lobe numbers times the area at x3) the shift's
+// Jacobian is one, and the shifted path's contribution is r_F = f1 / p1 * V(x2, x3) G(x2, x3) (E2 p2 + f2 L3). It fails
+// where the shifted path is not of r's kind: x2 reconnectable from here (then it is a plain reconnection's sample), not
+// rough, or the edge to x3 not reconnectable. r_dir and r_dist: from p_pixel's x1 to x3.
+bool rt_ir_shift_hybrid(ivec2 p_pixel, IRReservoir r, out vec3 r_F, out vec3 r_dir, out float r_dist) {
+	r_F = vec3(0.0);
+	r_dir = r.dir;
+	r_dist = 0.0;
 	uint b = rt_ir_record_base(p_pixel);
 	float eye = uintBitsToFloat(rt_ir.data[b + 8u]);
 	vec3 V = rt_ir_unpack_dir(rt_ir.data[b + 7u]);
-	IRReservoir own = rt_ir_load(rt_ir_state() & 1u, p_pixel); // x1 is the pixel's in every slot of this frame
-	vec3 o = own.x1 + V * eye;
+	uint own = rt_ir_base(rt_ir_state() & 1u, p_pixel); // x1 is the pixel's in every slot of this frame
+	vec3 x1 = uintBitsToFloat(uvec3(rt_ir.data[own], rt_ir.data[own + 1u], rt_ir.data[own + 2u]));
+	bool sky = !(r.dist > 0.0);
+	vec3 x3 = r.x1 + r.dir * r.dist;
+	if (!sky) {
+		vec3 d = x3 - x1;
+		r_dist = length(d);
+		r_dir = d / max(r_dist, 1e-8);
+	}
+	vec3 o = x1 + V * eye;
 	PathState ps;
 	ps.bsdf_pdf = 0.0;
 	ps.radiance = vec3(0.0);
 	ps.throughput = vec3(1.0);
 	ps.packed_bounces_flags = 0u;
-	ps.rng_state = p_lobe_rng;
+	ps.rng_state = r.lobe_rng;
 	ps.hit_t = -1.0;
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = -V;
@@ -1194,21 +1204,52 @@ bool rt_ir_replay(ivec2 p_pixel, uint p_lobe_rng, out vec3 r_x2, out vec3 r_n2, 
 	if (!(ps.hit_t > 0.0) || is_path_terminated(ps.packed_bounces_flags) || !(ps.bsdf_pdf > 0.0)) {
 		return false;
 	}
-	r_dir = ps.next_ray_dir;
-	r_pdf = ps.bsdf_pdf;
-	vec3 x1 = o - V * ps.hit_t;
-	vec3 ro = offset_ray_origin(x1, ps.offset_normal, ps.hit_t);
-	ps.hit_t = -1.0;
-	ps.bsdf_pdf = 0.0;
-	path_pack(payload, ps);
-	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, ro, 0.001, r_dir, 10000.0, 0);
-	ps = path_unpack(payload);
-	if (!(ps.hit_t > 0.0)) {
+	vec3 w1 = ps.next_ray_dir;
+	float p1 = ps.bsdf_pdf;
+	vec3 T1 = rt_ir_f(rt_ir_surface(p_pixel), w1) / p1;
+	if (!(luminance(T1) > 0.0)) {
 		return false;
 	}
-	r_x2 = ro + r_dir * ps.hit_t;
-	r_n2 = ps.offset_normal;
-	return true;
+	vec3 x1r = o - V * ps.hit_t;
+	vec3 ro = offset_ray_origin(x1r, ps.offset_normal, ps.hit_t);
+	// x2, as the trace met it: its segment's stream, and x1's density for weighing emission it finds.
+	ps.rng_state = rt_ir_path_stream(r.seed, 1u);
+	ps.bsdf_pdf = ps.radiance.x > 0.5 ? p1 : 0.0;
+	ps.radiance = vec3(0.0);
+	ps.throughput = vec3(1.0);
+	// The way to x3 from the ray's origin (the payload keeps a unit direction and a full distance), or the sky's.
+	ps.hit_t = sky ? -1.0 : distance(x3, ro);
+	ps.packed_bounces_flags &= ~(RT_IR_SURFACE_FLAG | RT_IR_DIFFUSE_FLAG);
+	ps.next_ray_dir = sky ? r.dir : normalize(x3 - ro);
+	path_pack(payload, ps);
+	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, ro, 0.001, w1, 10000.0, 0);
+	ps = path_unpack(payload);
+	if (!(ps.hit_t > 0.0) || (ps.packed_bounces_flags & RT_IR_SURFACE_FLAG) == 0u) {
+		return false;
+	}
+	vec3 x2 = ro + w1 * ps.hit_t;
+	vec3 n2 = ps.offset_normal;
+	if (rt_ir_reconnectable_at(p_pixel, o, x1r, x2, n2, ps.next_ray_dir.x) || !rt_ir_edge_reconnectable(p_pixel, o, x1r, x2, n2, !sky, x3, r.n2)) {
+		return false;
+	}
+	vec3 w2 = r.dir;
+	float reach = 10000.0;
+	float g = 1.0;
+	if (!sky) {
+		vec3 d = x3 - x2;
+		float dist = length(d);
+		w2 = d / dist;
+		reach = max(dist * 0.999 - 0.01, 0.001);
+		g = abs(dot(r.n2, w2)) / (dist * dist);
+	}
+	vec3 value = T1 * g * (ps.radiance * ps.bsdf_pdf + ps.throughput * r.L);
+	if (!(luminance(value) > 0.0)) {
+		return false;
+	}
+	uint vis_rng = rt_ir_hash32(r.seed ^ 0x6a09e667u);
+	vec3 vis = lights_trace_shadow_ray(offset_ray_origin(x2, dot(n2, w2) >= 0.0 ? n2 : -n2, ps.hit_t), w2, reach, RT_BOUNCE_MASK, vis_rng);
+	r_F = value * vis;
+	return luminance(r_F) > 0.0;
 }
 
 void main() {
@@ -1390,6 +1431,17 @@ void main() {
 		vec3 ir_throughput = vec3(1.0);
 		vec3 ir_x2 = vec3(0.0);
 		vec3 ir_n2 = vec3(0.0, 0.0, 1.0);
+		// Step 3b-2: a sample whose x2 may start a hybrid shift (rt_ir_fresh_add_hybrid()): x2's own light, then x3 and
+		// the radiance and throughput where the second bounce began.
+		bool ir_hybrid = false;
+		bool ir_x3_seen = false;
+		bool ir_x3_hit = false;
+		vec3 ir_E2 = vec3(0.0);
+		vec3 ir_x3 = vec3(0.0);
+		vec3 ir_n3 = vec3(0.0, 0.0, 1.0);
+		vec3 ir_dir2 = vec3(0.0, 0.0, 1.0);
+		vec3 ir_radiance3 = vec3(0.0);
+		vec3 ir_throughput3 = vec3(1.0);
 
 		// Transmission past the first bounce does not count toward max_bounces (see the transmission lobe in
 		// sample_surface_continuation()); the extra segments it may take are capped here.
@@ -1413,7 +1465,7 @@ void main() {
 				// ReSTIR PT, step 3 (docs/ideas/restir-pt.md): past the reused camera hit each segment draws from its
 				// own stream, hash(path seed, segment), so a replay of the path from another surface stays in step
 				// however many numbers a vertex takes.
-				ps.rng_state = pcg_hash(ir_path_seed ^ (bounce * 0x9e3779b9u));
+				ps.rng_state = rt_ir_path_stream(ir_path_seed, bounce);
 			}
 			float t_far = (bounce == 0u) ? camera_t_far : 10000.0;
 			// The camera cut-out round the player (rt_cutout_tmin()): a camera ray passes the surfaces that open in
@@ -1661,6 +1713,27 @@ void main() {
 						ir_rough = rt_ir_reconnectable(origin.xyz, ir_x1, ir_x2, ir_n2);
 					}
 				}
+				// Not reconnectable, but the hit says x2 may start a hybrid shift (rt_pt_x2_eval()): keep x2's own light,
+				// and have the next hit report whether x3 is rough.
+				ir_hybrid = ir_has_x2 && !ir_rough && (ps.packed_bounces_flags & RT_IR_SURFACE_FLAG) != 0u && !is_path_terminated(ps.packed_bounces_flags);
+				ps.packed_bounces_flags &= ~(RT_IR_DIFFUSE_FLAG | RT_IR_SURFACE_FLAG);
+				if (ir_hybrid) {
+					vec3 e = ps.radiance - radiance_pre;
+					vec3 t = throughput_entry;
+					ir_E2 = vec3(t.r > 1e-6 ? e.r / t.r : 0.0, t.g > 1e-6 ? e.g / t.g : 0.0, t.b > 1e-6 ? e.b / t.b : 0.0);
+					ps.packed_bounces_flags |= RT_IR_DIFFUSE_FLAG;
+				}
+			} else if (ir_active && bounce == 2u) {
+				if (ir_hybrid) {
+					ir_x3_seen = true;
+					ir_x3_hit = ps.hit_t > 0.0;
+					ir_hybrid = !ir_x3_hit || (ps.packed_bounces_flags & RT_IR_DIFFUSE_FLAG) != 0u;
+					ir_dir2 = ray_dir;
+					ir_x3 = ray_origin + ray_dir * max(ps.hit_t, 0.0);
+					ir_n3 = ps.offset_normal;
+					ir_radiance3 = radiance_pre;
+					ir_throughput3 = throughput_entry;
+				}
 				ps.packed_bounces_flags &= ~RT_IR_DIFFUSE_FLAG;
 			}
 			bool rc_recorded = false;
@@ -1727,9 +1800,9 @@ void main() {
 				}
 				uint peel_hits = 0u;
 				vec3 throughput_after_opaque = ps.throughput;
-				if (ir_active && bounce <= 1u) {
+				if (ir_active && (bounce <= 1u || (bounce == 2u && ir_hybrid))) {
 					// Layers in front of x1 or x2: x1's light is not the opaque surface's alone, and x2
-					// is seen through them, so the pixel keeps its own path this frame.
+					// is seen through them, so the pixel keeps its own path this frame. In front of x3: no hybrid shift.
 					peel_seen = true;
 				}
 				vec3 radiance_after_opaque = ps.radiance;
@@ -1787,7 +1860,8 @@ void main() {
 					if (bounce == 0u) {
 						ir_active = false;
 					} else {
-						ir_rough = false;
+						ir_rough = ir_rough && bounce != 1u;
+						ir_hybrid = false;
 					}
 				}
 				peel_seen = false;
@@ -1843,7 +1917,9 @@ void main() {
 #endif
 			}
 
-			if (opaque_terminated || !russian_roulette_survives(bounce + 1u, ps)) {
+			// A path that may take a hybrid shift goes on past x2 without Russian roulette, so the density it reached x3
+			// with is x2's BSDF sampling alone (rt_ir_fresh_add_hybrid()).
+			if (opaque_terminated || (!(ir_hybrid && bounce == 1u) && !russian_roulette_survives(bounce + 1u, ps))) {
 				break;
 			}
 			// Reconstruct the next ray origin from the current ray + hit distance, apply bias
@@ -1925,7 +2001,17 @@ void main() {
 			vec3 t = ir_throughput;
 			vec3 L = vec3(t.r > 1e-6 ? past.r / t.r : 0.0, t.g > 1e-6 ? past.g / t.g : 0.0, t.b > 1e-6 ? past.b / t.b : 0.0);
 			L = clamp(L, vec3(0.0), vec3(60000.0));
-			rt_ir_fresh_add(ir_fresh, ir_x1, ir_traced, ir_dir, ir_has_x2, ir_x2, ir_n2, ir_rough, L, ir_rng);
+			bool hybrid_added = false;
+			if (ir_hybrid && ir_x3_seen) {
+				vec3 past3 = ps.radiance - ir_radiance3;
+				vec3 t3 = ir_throughput3;
+				vec3 L3 = vec3(t3.r > 1e-6 ? past3.r / t3.r : 0.0, t3.g > 1e-6 ? past3.g / t3.g : 0.0, t3.b > 1e-6 ? past3.b / t3.b : 0.0);
+				hybrid_added = rt_ir_fresh_add_hybrid(ir_fresh, origin.xyz, ir_x1, ir_dir, ir_x2, ir_n2, ir_x3_hit, ir_x3, ir_n3, ir_dir2, ir_E2,
+						max(L3, vec3(0.0)), ir_path_seed, ir_rng);
+			}
+			if (!hybrid_added) {
+				rt_ir_fresh_add(ir_fresh, ir_x1, ir_traced, ir_dir, ir_has_x2, ir_x2, ir_n2, ir_rough, L, ir_rng);
+			}
 			ps.radiance = ir_radiance;
 			// Its positional light sample too, where the hit deferred it (raytracing_restir_pt_inc.glsl).
 			rt_ir_fresh_add_light(ir_fresh, ir_x1, ps.radiance, ir_rng);
