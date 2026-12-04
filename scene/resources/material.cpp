@@ -1407,7 +1407,11 @@ float snow_cover_weight(float p_cover, float p_max_slope, vec3 p_geo_normal, vec
 	// patches (a 1 m near square), the map's own drift, scour and slides already lay the snow along the face's
 	// ribs and hollows, and the noise would only print a fixed camouflage over them: each octave counts as in
 	// snow_subgrid(), by its lattice against the cell.
-	float cell = snow_map_cell_at(p_pos);
+	// The map is drawn straight down (XZ), so on a face its cell spans cell / cos(slope) along the face: one 1 m
+	// cell on a 75 degree wall covers about 4 m of its height, and the map's bilinear ramps between cells print as
+	// smooth white streaks down the wall (the stretch of any planar projection on steep ground: Geiss 2007, GPU
+	// Gems 3 ch. 1). The patches stand in for what the map no longer resolves there.
+	float cell = snow_map_cell_at(p_pos) / max(p_face_normal.y, 0.05);
 	float gate = 0.65 * clamp(2.0 - 6.0 / cell, 0.0, 1.0) + 0.35 * clamp(2.0 - 2.0 / cell, 0.0, 1.0);
 	// Held where the noise is over 1.05 - 0.6 cover: a few patches at half cover, about two thirds of the ledges'
 	// length under a full cover (the snow that slides off a face is what loads its ledges, but the wind scours the
