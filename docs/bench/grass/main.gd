@@ -998,6 +998,9 @@ void fragment() {
 	if OS.get_environment("GRASS_DIAG").contains("ssaa"):
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		get_viewport().scaling_3d_scale = 2.0
+	_raster_scaling = get_viewport().scaling_3d_mode
+	_raster_scale = get_viewport().scaling_3d_scale
+	_pt_scaling()
 	if OS.get_environment("GRASS_DIAG").contains("nounder"):
 		_hide_under.call_deferred()
 	if OS.get_environment("GRASS_DIAG").contains("nograss"):
@@ -4448,6 +4451,22 @@ func _load_shots(p_path: String) -> bool:
 	return true
 
 
+# Path traced shots go through DLSS at scale 1.0 (DLAA), as the fork ships them: Ray Reconstruction denoises only inside
+# DLSS's upscale, and without it the engine traces with no denoiser at all (fireflies on alpha-cut leaves).
+# Raster shots keep the viewport's own scaling. GRASS_DIAG=nodlss traces raw.
+var _raster_scaling := Viewport.SCALING_3D_MODE_BILINEAR
+var _raster_scale := 1.0
+
+
+func _pt_scaling() -> void:
+	if not raster and not OS.get_environment("GRASS_DIAG").contains("nodlss"):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = 1.0
+	else:
+		get_viewport().scaling_3d_mode = _raster_scaling
+		get_viewport().scaling_3d_scale = _raster_scale
+
+
 # A shot's render arguments over the command line's. p_from: the frame the shot's --frames count from.
 func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
@@ -4455,6 +4474,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	spp = int(p_shot.get("spp", _shot_cmd["spp"]))
 	frames = p_from + int(p_shot.get("frames", _shot_cmd["frames"]))
 	out = String(p_shot.get("out", _shot_cmd["out"]))
+	_pt_scaling()
 
 
 func _next_shot() -> void:
@@ -4463,6 +4483,7 @@ func _next_shot() -> void:
 	if _shot_env != null:
 		_shot_env.pathtracing_enabled = not raster
 		_shot_env.pathtracing_samples_per_pixel = spp
+	_pt_scaling()
 	t_frames = 0
 	print("GRASS_SHOT %d of %d: %s" % [_shot_i + 1, _shots.size(), str(_shots[_shot_i])])
 	set_process(true)
