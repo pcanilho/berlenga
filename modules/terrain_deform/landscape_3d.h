@@ -356,7 +356,9 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	// data of their own (GroundSurface3D's patch): global terrain_cliff_relief = (metres, grid spacing, grid origin),
 	// read in world space as the stand map is (the landscape is not moved).
 	Vector4 cliff_published;
-	Vector2 bank_published = Vector2(-1.0, -1.0); // terrain_bank_relief.xy: the bank relief, the terracettes' share
+	Vector4 bank_published = Vector4(-1.0, -1.0, -1.0, -1.0); // terrain_bank_relief: the bank relief, the terracettes' share, view_k, view_ortho
+	real_t view_k = 0.0; // the last pick's pixels per metre at distance 1
+	bool view_ortho = false;
 	void _publish_cliff_relief(bool p_clear = false);
 
 	// Streaming.

@@ -1954,3 +1954,18 @@ threshold hillslopes, Montgomery 2001, Am. J. Sci. 301): the face retreats by we
 carries off what weathers, so no rills. The bedrock share now fades out from the repose slope (`talus_angle`) to 1.4
 times it; loose cover still erodes everywhere. After: 1.7 m rms (1.0 m mean) past 45 degrees, 3.2 m between 30 and
 45 degrees. Ridge frames, step 1, raster: fork/terrain/snowy_ridge_comb_before_after.png.
+
+### Far relief filtered with distance (Paulo's pick, 3 Dec)
+
+From afar the cliff beds and joints (2.4 m and up) and the terracettes drew a fine horizontal hatch over every face.
+Filtered as LEADR mapping filters displacement (Dupuy et al. 2013, ACM TOG 32(6), sec. 4.2), with the distance blend
+of Activision's terrain (Advances in Real-Time Rendering 2023): between 8 and 4 pixels to the thinnest spacing
+(0.3 to 0.6 m a pixel) TerrainMaterial3D scales the relief's normals by eta and puts the slope variance it no longer
+draws, (1 - eta^2) times its own, into the roughness (alpha^2 = 2 sigma^2, Beckmann); its vertex stage eases the
+displaced point back to the undisplaced one (Landscape3D's CUSTOM3) by the same eta in every pass, the camera's
+distance from MAIN_CAM_INV_VIEW_MATRIX and its pixels per metre from terrain_bank_relief.zw, so the lips leave the
+shadows too; Landscape3D builds no relief mesh past 0.6 m a pixel (RELIEF_FADE_M). Terracettes the same, steps kept
+up close. Path traced against raster at 100% (river valley, step 1, 960 wide): the traced faces keep their ledges
+and grain (the tracer reads the mesh's own triangles). Same commit: the beach mask's fringe (beach_sand under 1, its
+16 m cells bilinear over a cliff foot) holds sand only to dry sand's repose, 34 degrees: ragged tan patches up
+cliff feet before.

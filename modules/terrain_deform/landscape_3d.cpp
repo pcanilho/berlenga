@@ -50,6 +50,9 @@ static const float UNREAD = 1e30f;
 // rebuild() reads before the first frame the chunks whose 4 m grid would be off by more than this many times
 // lod_error there; the rest the view needs come in over the next frames, nearest first.
 static const real_t FIRST_VIEW_SLACK = 4.0;
+// Metres per pixel past which the cliff and bank relief leaves the mesh: the material fades the beds and joints from
+// its normals into its roughness between 0.3 and 0.6 (TerrainMaterial3D, cl_eta), so the mesh drops them at the end.
+static const real_t RELIEF_FADE_M = 0.6;
 
 float Landscape3D::_h(int p_x, int p_z) const {
 	const int x = CLAMP(p_x, 0, gw - 1), z = CLAMP(p_z, 0, gh - 1);
@@ -1630,6 +1633,17 @@ void Landscape3D::_build_cliff_surface(MeshJob &r_job) const {
 	// face (long vertical smears); the central difference sees the wall.
 	PackedFloat32Array cus2;
 	cus2.resize(base.size() * 4);
+	// CUSTOM3: the undisplaced point in the chunk's own space, for the material's distance fade of the relief (its
+	// vertex stage eases the displaced point back to it, as LEADR filters a displacement: Dupuy et al. 2013).
+	PackedFloat32Array cus3;
+	cus3.resize(base.size() * 4);
+	float *c3 = cus3.ptrw();
+	for (uint32_t i = 0; i < base.size(); i++) {
+		c3[i * 4 + 0] = float(base[i].x - corner.x);
+		c3[i * 4 + 1] = float(base[i].y - corner.y);
+		c3[i * 4 + 2] = float(base[i].z - corner.z);
+		c3[i * 4 + 3] = 1.0f; // present
+	}
 	Vector3 *vp = verts.ptrw();
 	Vector3 *nw = norms.ptrw();
 	float *c0 = cus0.ptrw();
@@ -1840,8 +1854,9 @@ void Landscape3D::_build_cliff_surface(MeshJob &r_job) const {
 	arrays[RSE::ARRAY_CUSTOM0] = cus0;
 	arrays[RSE::ARRAY_CUSTOM1] = cus1;
 	arrays[RSE::ARRAY_CUSTOM2] = cus2;
+	arrays[RSE::ARRAY_CUSTOM3] = cus3;
 	arrays[RSE::ARRAY_INDEX] = ia;
-	const uint64_t cflags = (uint64_t(RSE::ARRAY_CUSTOM_RGBA_FLOAT) << RSE::ARRAY_FORMAT_CUSTOM0_SHIFT) | (uint64_t(RSE::ARRAY_CUSTOM_RGBA_FLOAT) << RSE::ARRAY_FORMAT_CUSTOM1_SHIFT) | (uint64_t(RSE::ARRAY_CUSTOM_RGBA_FLOAT) << RSE::ARRAY_FORMAT_CUSTOM2_SHIFT);
+	const uint64_t cflags = (uint64_t(RSE::ARRAY_CUSTOM_RGBA_FLOAT) << RSE::ARRAY_FORMAT_CUSTOM0_SHIFT) | (uint64_t(RSE::ARRAY_CUSTOM_RGBA_FLOAT) << RSE::ARRAY_FORMAT_CUSTOM1_SHIFT) | (uint64_t(RSE::ARRAY_CUSTOM_RGBA_FLOAT) << RSE::ARRAY_FORMAT_CUSTOM2_SHIFT) | (uint64_t(RSE::ARRAY_CUSTOM_RGBA_FLOAT) << RSE::ARRAY_FORMAT_CUSTOM3_SHIFT);
 	RS::get_singleton()->mesh_create_surface_data_from_arrays(&r_job.surface, RSE::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), cflags);
 	r_job.triangles = int(tris.size() / 3);
 }
@@ -2734,6 +2749,11 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	};
 	// Pixels per metre at distance 1 (perspective) or anywhere (orthogonal).
 	const real_t k = Math::abs(p_projection.columns[1][1]) * p_viewport_height * 0.5;
+	if (k != view_k || ortho != view_ortho) {
+		view_k = k;
+		view_ortho = ortho;
+		_publish_cliff_relief(!is_inside_tree());
+	}
 	pick_slack = real_t(1e30); // an orthogonal view's decisions do not depend on the eye: none lowers it
 	if (!terrain_views.is_empty() && !ortho) {
 		pick_slack = 0.0; // the sources move on their own
@@ -2862,6 +2882,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			}
 			_slack(dist, c.error[COARSE] * ke / FIRST_VIEW_SLACK);
 			_slack(dist, MAX(cliff_relief, bank_relief) * ke / 0.5);
+			_slack(dist, k * RELIEF_FADE_M);
 		}
 		for (int l = 1; l < levels; l++) {
 			const real_t px = c.error[l] * scale;
@@ -2968,9 +2989,13 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		if (x > 0 && _ext_of(i - 1) > l) {
 			mask |= 8;
 		}
-		// Cliff relief on the finest chunks where it spans half the pixel error or more; sides next to a chunk
-		// without it keep their edges (bits 5 to 8), like sides next to a coarser one.
-		auto rel = [&](int p_i) { return MAX(cliff_relief, bank_relief) * last_scale[p_i] >= lod_error * 0.5; };
+		// Cliff relief on the finest chunks where it spans half the pixel error or more, and only where a pixel
+		// spans under 0.6 m (the thinnest spacing, 2.4 m, 4 pixels or more): past that the material has already
+		// faded the beds and joints out of its normals into its roughness (LEADR filtering, Dupuy et al. 2013; Paulo's
+		// pick, 3 Dec), and the displaced lips left in the mesh still drew a fine horizontal hatch through its shadows
+		// and occlusion. Sides next to a chunk without it keep their edges (bits 5 to 8), like sides next to a
+		// coarser one.
+		auto rel = [&](int p_i) { return MAX(cliff_relief, bank_relief) * last_scale[p_i] >= lod_error * 0.5 && last_scale[p_i] * RELIEF_FADE_M >= 1.0; };
 		if ((cliff_relief > 0.0 || bank_relief > 0.0) && l == 0 && rel(i)) {
 			mask |= 16;
 			const int nbi[4] = { z > 0 ? i - cw : -1, x < cw - 1 ? i + 1 : -1, z < ch - 1 ? i + cw : -1, x > 0 ? i - 1 : -1 };
@@ -5954,10 +5979,12 @@ void Landscape3D::_clear_relief_map() {
 
 void Landscape3D::_publish_cliff_relief(bool p_clear) {
 	const Vector4 v = p_clear || !_has_heights() ? Vector4() : Vector4(cliff_relief, spacing, origin.x, origin.y);
-	const Vector2 b = p_clear || !_has_heights() ? Vector2() : Vector2(bank_relief, terracette_relief);
+	// .zw: the drawing camera's pixels per metre at distance 1 (anywhere, orthogonal: w 1), for the material's
+	// distance fade of the relief in its vertex stage (the shadow passes draw from the light, not the camera).
+	const Vector4 b = p_clear || !_has_heights() ? Vector4() : Vector4(bank_relief, terracette_relief, view_k, view_ortho ? 1.0 : 0.0);
 	if (b != bank_published) {
 		bank_published = b;
-		RenderingServer::get_singleton()->global_shader_parameter_set("terrain_bank_relief", Vector4(b.x, b.y, 0, 0));
+		RenderingServer::get_singleton()->global_shader_parameter_set("terrain_bank_relief", b);
 	}
 	if (v == cliff_published) {
 		return;
