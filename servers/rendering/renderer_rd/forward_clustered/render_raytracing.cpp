@@ -1832,7 +1832,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	const bool was_cluster = entry.cluster_instance != nullptr;
 	RID cluster_blas;
 	if (clusters.is_enabled() && !is_2d && !(p_source.swept_spheres && lss_enabled)) {
-		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, entry.owned_vb_full, vertex_count, 1);
+		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.owned_vb_full, vertex_count, 1);
 	}
 	if (was_cluster && !cluster_blas.is_valid()) {
 		// Back to a plain BLAS.
@@ -1857,10 +1857,11 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		if (needs_new_blas) {
 			cache_misses++;
 			// The geometry entry and its buffer addresses as for a plain BLAS: hit shading reads the same rows.
-			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry);
+			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod);
+			entry.cached_lod = lod;
 			blas_transform_pool.release(entry.ptr->blas_transform);
 			RD::AccelerationStructureGeometry unused;
-			_fill_surface_blas_geometry(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, entry.ptr, unused, 0);
+			_fill_surface_blas_geometry(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, entry.ptr, unused, lod);
 		} else if (data_changed) {
 			cache_misses++;
 		} else {
@@ -6101,7 +6102,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	const bool was_cluster = entry.cluster_instance != nullptr;
 	RID cluster_blas;
 	if (p_inputs.captured && indexed && clusters.is_enabled()) {
-		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, entry.merged_vtx_buffer, vertex_count, instance_count);
+		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.merged_vtx_buffer, vertex_count, instance_count);
 	}
 	if (was_cluster && !cluster_blas.is_valid()) {
 		// Back to a plain BLAS, built from the next bake.
