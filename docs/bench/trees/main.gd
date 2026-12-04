@@ -795,6 +795,7 @@ func _past_fire(p_years: float, p_scorch: float) -> void:
 	RenderingServer.global_shader_parameter_set("fire_state_map", ImageTexture.create_from_image(state))
 	RenderingServer.global_shader_parameter_set("fire_age_map", ImageTexture.create_from_image(age))
 	RenderingServer.global_shader_parameter_set("fire_char_rect", Color(-200, -200, 400, 400))
+	WorldContracts.publish_fire_shading() # The leaves carry their fire code only once a fire publishes its maps.
 
 func _render_later() -> void:
 	if OS.has_environment("WIRE"):

@@ -779,6 +779,8 @@ private:
 
 public:
 	static constexpr int MAX_BONES = 48;
+	// WorldContracts' fire-shading listener: the leaf shaders take their fire code (_fire_shader).
+	static void fire_shading_published();
 	// The share of a crown's lobes kept with p_leaves of its leaves on (Beer's law over leaves and wood, trees.md 8h);
 	// the crown hull and VegetationField3D's far trees thin by it alike.
 	static float crown_cover_share(float p_leaves);
@@ -935,6 +937,9 @@ public:
 	static Mutex shared_shader_mutex;
 	static HashMap<String, Ref<Shader>> shared_shaders;
 	static Ref<Shader> _shared_shader(const String &p_code);
+	// A leaf shader with fire blocks (// fire{ ... // }fire): drawn without them until a fire publishes its maps.
+	static Ref<Shader> _fire_shader(const String &p_code);
+	static void _give_fire_code();
 	static Mutex hull_tex_mutex; // Mean opaque colour of each foliage texture, read back once (texture RID -> colour, alpha = opaque share).
 	static HashMap<RID, Color> hull_tex_mean;
 	Ref<ArrayMesh> _crown_hull(const Ref<ArrayMesh> &p_mesh) const;

@@ -27,6 +27,7 @@
 #include "core/io/file_access.h"
 #include "core/os/mutex.h"
 #include "core/templates/sort_array.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/resources/image_texture.h"
@@ -36,6 +37,7 @@
 #include "servers/rendering/scan_texture_limit.h"
 
 #include "modules/weather/weather_map_3d.h"
+#include "modules/world/world_contracts.h"
 
 static constexpr int MAX_NODES = 150000;
 
@@ -24244,6 +24246,7 @@ vec3 plant_wind(vec3 wp, float h) {
 	if (al >= 0) {
 		// Fire (vegetation_fire.h): leaves under the flame charred, up to the scorch height killed brown.
 		code = code.insert(al + albedo_line.length(), R"(
+	// fire{
 	vec3 fire_leaf_back = vec3(1.0);
 	{
 		vec3 fire_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -24292,11 +24295,12 @@ vec3 plant_wind(vec3 wp, float h) {
 			// Light through a dead leaf takes its colour too (seen from below, a crown is mostly backlit).
 			fire_leaf_back = clamp(ALBEDO / max(fire_before, vec3(1e-3)), 0.0, 1.5);
 		}
-	})");
+	}
+	// }fire)");
 		const String back_line = "	BACKLIGHT = (backlight.rgb + backlight_tex);\n";
 		const int bl = code.find(back_line);
 		if (bl >= 0) {
-			code = code.insert(bl + back_line.length(), "	BACKLIGHT *= fire_leaf_back;\n");
+			code = code.insert(bl + back_line.length(), "	// fire{\n	BACKLIGHT *= fire_leaf_back;\n	// }fire\n");
 		}
 	}
 	if (al >= 0 && code.contains("float weather_salt_burn_apply(")) {
@@ -24398,7 +24402,7 @@ float fire_age_years(vec2 xz) {
 	if (rm >= 0) {
 		code = code.insert(rm + String("render_mode ").length(), rigged ? "rt_vertex_frozen, " : "rt_vertex_static, ");
 	}
-	const Ref<Shader> sh = _shared_shader(code);
+	const Ref<Shader> sh = _fire_shader(code);
 	Ref<ShaderMaterial> m;
 	m.instantiate();
 	m->set_shader(sh);
@@ -26810,6 +26814,57 @@ Ref<Shader> TreeGenerator::_shared_shader(const String &p_code) {
 	shared_shaders.insert(p_code, sh);
 	return sh;
 }
+// Leaves that burn (vegetation_fire.h) are hidden leaf by leaf with discard. A shader that can discard is
+// alpha-tested: raster loses early depth on every leaf, and the path tracer runs its any-hit on every leaf a ray
+// crosses (NVIDIA's ray tracing guidance: flag geometry opaque wherever it can be). The fire's code does nothing until
+// a fire publishes its maps (fire_char_rect), so a shared leaf shader carries its code without the fire blocks until
+// then (WorldContracts::fire_shading_live), and each gets its fire code back when a fire first publishes.
+static String _strip_fire(const String &p_code) {
+	String out;
+	int from = 0;
+	while (true) {
+		const int a = p_code.find("// fire{", from);
+		if (a < 0) {
+			break;
+		}
+		const int b = p_code.find("// }fire", a);
+		ERR_FAIL_COND_V(b < 0, p_code);
+		out += p_code.substr(from, a - from);
+		from = b + 8;
+	}
+	out += p_code.substr(from);
+	return out;
+}
+
+Ref<Shader> TreeGenerator::_fire_shader(const String &p_code) {
+	if (!p_code.contains("// fire{")) {
+		return _shared_shader(p_code);
+	}
+	MutexLock lock(shared_shader_mutex);
+	if (const Ref<Shader> *sh = shared_shaders.getptr(p_code)) {
+		return *sh;
+	}
+	Ref<Shader> sh;
+	sh.instantiate();
+	sh->set_code(WorldContracts::fire_shading_live() ? p_code : _strip_fire(p_code));
+	shared_shaders.insert(p_code, sh);
+	return sh;
+}
+
+void TreeGenerator::fire_shading_published() {
+	// Called from the fire's physics step: the shaders change on the main thread.
+	callable_mp_static(&TreeGenerator::_give_fire_code).call_deferred();
+}
+
+void TreeGenerator::_give_fire_code() {
+	MutexLock lock(shared_shader_mutex);
+	for (KeyValue<String, Ref<Shader>> &kv : shared_shaders) {
+		if (kv.key.contains("// fire{") && kv.value->get_code() != kv.key) {
+			kv.value->set_code(kv.key);
+		}
+	}
+}
+
 HashMap<RID, Color> TreeGenerator::hull_tex_mean;
 int TreeGenerator::near_build_limit = 0;
 
