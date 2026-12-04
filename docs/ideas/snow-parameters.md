@@ -61,6 +61,7 @@ that a body's snow ages as the cover's does.
 | Cornice drawn only over a lee drop | fine ground 30 deg or more down to the lip | same 30 deg lee test as the world tier | ok |
 | Subgrid depth spread and steep-face patches (shader) | CV 0.5; patches 6 m x 2.5 m | Liston 2004; Mott et al. 2010, Sommer et al. 2015 | ok; each noise octave counts only below the map cell (Nyquist), so a 1 m square shows its own drift and scour |
 | Spindrift optical depth | 36 m2/kg (grain radius 46 um at 1 m) from rate / (pi r^2 v) at the source | Pomeroy and Male 1992 radius profile; Q_ext = 2 | ok (was a picked smoke amount, 0.1 per kg/s, with the avalanche front floor) |
+| Snow on the cliff kit's recess (terrain material) | none where WorldGround.recess_at share is 1 (bare by the share) | Sommer, Lehning and Mott 2015 (snow accumulates at every slope angle of a very steep face, most on its flatter, smoother parts; faces over 60 deg held 10% of it); Wirz et al. 2011 | ok: the recessed face is the ground behind the pillars, seen only through their joints, so the pack lies on the pillars' tops instead. No slope cut-off: no measured angle past which faces are bare |
 
 ## Avalanche (SnowAvalanche3D)
 

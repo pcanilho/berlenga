@@ -287,6 +287,8 @@ void SnowCover3D::_allocate() {
 	cell_new_depth.fill(0.0f);
 	cell_canopy.resize(nn);
 	cell_canopy.fill(0.0f);
+	cell_recess.resize(nn);
+	cell_recess.fill(0.0f);
 	cell_canopy_load.resize(nn);
 	cell_canopy_load.fill(0.0f);
 	for (Vector<float> *f : { &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in }) {
@@ -455,7 +457,7 @@ void SnowCover3D::_shift(Vector2i p_new_origin) {
 	const Vector2i d = p_new_origin - origin_cell;
 	// The pack is history: cells that stay keep theirs. Cells entering the square take the world tier's pack
 	// where there is one, else the state of the nearest cell that was inside it.
-	Vector<float> *fields[] = { &cell_ground, &cell_shelter, &cell_swe, &cell_liquid, &cell_density, &cell_albedo, &cell_runoff, &cell_sx, &cell_new_depth, &cell_canopy, &cell_canopy_load, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_climate_precip, &cell_water, &cell_ice, &cell_white_ice, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in, &cell_salt_pack, &cell_salt_seen };
+	Vector<float> *fields[] = { &cell_ground, &cell_shelter, &cell_swe, &cell_liquid, &cell_density, &cell_albedo, &cell_runoff, &cell_sx, &cell_new_depth, &cell_canopy, &cell_recess, &cell_canopy_load, &cell_crust, &cell_crust_cycles, &cell_crust_burial, &cell_crust_wet, &cell_hoar, &cell_hoar_layer, &cell_hoar_burial, &cell_hoar_age, &cell_cups, &cell_seal, &cell_slush, &cell_packed, &cell_glaze, &cell_wind_slab, &cell_slab_cover, &cell_depth_hoar, &cell_sas_x, &cell_sas_z, &cell_sun_dose, &cell_climate_precip, &cell_water, &cell_ice, &cell_white_ice, &cell_lap, &cell_lap_deep, &cell_lap_cover, &cell_lap_in, &cell_salt_pack, &cell_salt_seen };
 	Vector<uint8_t> fresh;
 	fresh.resize(n * n);
 	for (Vector<float> *f : fields) {
@@ -2139,6 +2141,18 @@ void SnowCover3D::_refresh_cell_inputs(int p_from_row, int p_to_row, const Vecto
 	}
 	float *c = canopy ? cell_canopy.ptrw() : nullptr;
 	float *cp = cm ? cell_climate_precip.ptrw() : nullptr;
+	// The cliff kit's recess (WorldGround.recess_at): where rock pillars stand as the wall of a steep face, the drawn
+	// face steps back behind them and is only seen through the joints between them. It is not a surface the pack
+	// lies on (that is the pillars' tops, which carry their own), so materials leave it bare (the catch map).
+	const WorldGround *rg = owner || cell_recess.size() != nn ? nullptr : WorldContracts::ground();
+	// Not before the ground is built: the producer fits its pillars to that ground and keeps what it fitted.
+	const GroundQuery rq = _ground_query();
+	const bool recess = rg && rg->has_recess() && !(rq.generator && !rq.generator->has_result());
+	if (!recess && cell_recess.size() == nn) {
+		cell_recess.fill(0.0f);
+	}
+	LocalVector<Vector3> rp;
+	LocalVector<Vector2> rr;
 	// Water: the data map's surface where it is deeper than a puddle. The pack over it lies at the water
 	// surface (on ice), so the cell's ground is lifted to it; materials on the bed below read it as covered
 	// (the catch map) and stay bare.
@@ -2146,6 +2160,27 @@ void SnowCover3D::_refresh_cell_inputs(int p_from_row, int p_to_row, const Vecto
 	float *wl = cell_water.size() == nn ? cell_water.ptrw() : nullptr;
 	float *g = cell_ground.size() == nn ? cell_ground.ptrw() : nullptr;
 	for (int z = p_from_row; z < p_to_row; z++) {
+		if (recess) {
+			// A row at a time through the producer's batch read.
+			rp.clear();
+			for (int x = 0; x < n; x++) {
+				if (!p_only || (*p_only)[z * n + x]) {
+					rp.push_back(_cell_center(x, z));
+				}
+			}
+			rr.resize(rp.size());
+			if (rp.size()) {
+				rg->recess_points(rp.ptr(), int(rp.size()), rr.ptr());
+			}
+			float *rw = cell_recess.ptrw();
+			int k = 0;
+			for (int x = 0; x < n; x++) {
+				if (!p_only || (*p_only)[z * n + x]) {
+					rw[z * n + x] = rr[k].x > 0.0f ? CLAMP(rr[k].y, 0.0f, 1.0f) : 0.0f;
+					k++;
+				}
+			}
+		}
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
 			if (p_only && !(*p_only)[i]) {
@@ -2984,7 +3019,9 @@ void SnowCover3D::_build_upload() {
 			const float cap = closure > 0.01f ? canopy_capacity(closure, 100.0f) : 0.0f;
 			cw[i * 4 + 0] = cell_ground[i];
 			cw[i * 4 + 1] = cap > 0.0f ? CLAMP(cell_canopy_load[i] / cap, 0.0f, 1.0f) : 0.0f;
-			cw[i * 4 + 2] = closure;
+			// Blue: the canopy closure, or minus the cliff kit's recess share (none stands in a canopy).
+			const float rs = cell_recess.size() == n * n ? cell_recess[i] : 0.0f;
+			cw[i * 4 + 2] = rs > 0.005f ? -rs : closure;
 			// Alpha: 1 marks the map valid; above it, the surface hoar's crystals in centimetres (materials draw
 			// their glints larger, round 5); plus SNOW_CATCH_SHELTER where the surface is a roof, an overhang or water
 			// over the ground (only there does ground well under it stay bare: elsewhere the cell's ground is the
