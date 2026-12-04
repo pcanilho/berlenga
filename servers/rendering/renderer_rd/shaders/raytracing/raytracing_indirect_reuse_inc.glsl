@@ -21,8 +21,9 @@
 // transmittances (RT_IR_PAIR_VIS uints a pixel), the pairing tables (render_raytracing.cpp,
 // _rt_ir_pairing_tables()), then the light remap (last frame's light index -> this frame's + 1, 0: gone).
 //   Reservoir: x1 (relative to the anchor), x1's normal, direction to x2, distance to x2
-//   (0: sky), x2's normal, radiance (half rgb), M and flags, W, stagnancy, and the random number state of x1's lobe
-//   pick (step 3).
+//   (0: sky), x2's normal, radiance (half rgb), M and flags, W, stagnancy, the random number state of x1's lobe
+//   pick (step 3), and for a hybrid sample (step 3b-2: dir and dist then reach x3, x2's normal is x3's and the radiance
+//   comes from x3) its contribution at its surface (float rgb; bit 31 of the first word: hybrid) and the path's seed.
 //   Record (closest hit -> raygen): the diffuse lobe's weight before its cosine and Burley
 //   factor (half rgb) and roughness, shading normal, geometric normal, where the surface
 //   was last frame (half offset) and the diffuse model; then the roughness of the current sample's x2
@@ -33,7 +34,8 @@
 //   light sample (deferred bit 31 | light + 1, its random numbers u, selection density, what it added as float rgb), the
 //   surface's lights word (deferred bit 31 | layers << 8 | receiver shadow mask), the sample's transmittance (half rgb)
 //   and the offset from x1 to the surface's shadow ray origin (half xyz); then the current sample's random number
-//   state before its lobe pick (rt_pt_lobe_begin()).
+//   state before its lobe pick (rt_pt_lobe_begin()); then (closest hit at x2, rt_pt_x2_eval(), step 3b-2) the density of
+//   the bounce from x2 and x2's BSDF times the cosine for it (float rgb).
 
 #define RT_IR_BINDING 52
 layout(set = 0, binding = RT_IR_BINDING, std430) restrict buffer IndirectReuseBuffer {
@@ -42,8 +44,8 @@ layout(set = 0, binding = RT_IR_BINDING, std430) restrict buffer IndirectReuseBu
 rt_ir;
 
 #define RT_IR_HEADER 4u // must match RT_INDIRECT_REUSE_HEADER (render_raytracing.h)
-#define RT_IR_STRIDE 12u // must match RT_INDIRECT_REUSE_STRIDE
-#define RT_IR_RECORD 31u // must match RT_INDIRECT_REUSE_RECORD
+#define RT_IR_STRIDE 16u // must match RT_INDIRECT_REUSE_STRIDE
+#define RT_IR_RECORD 35u // must match RT_INDIRECT_REUSE_RECORD
 #define RT_IR_SLOTS 3u // must match RT_INDIRECT_REUSE_SLOTS: two frames of reservoirs, then the temporal pass's
 #define RT_IR_TEMPORAL_SLOT 2u
 #define RT_IR_PAIR_VIS 6u // must match RT_INDIRECT_REUSE_PAIR_VIS
@@ -61,7 +63,8 @@ rt_ir;
 
 // Hit outputs on the main path (bits 22-23 are free outside peel rays).
 #define RT_IR_SURFACE_FLAG (1u << 22) // bounce 0: the surface record was written
-#define RT_IR_DIFFUSE_FLAG (1u << 23) // bounce 0: the diffuse lobe was taken; bounce 1: x2 is rough
+#define RT_IR_DIFFUSE_FLAG (1u << 23) // bounce 0: the diffuse lobe was taken; bounce 1: x2 is rough; bounce 2: x3 is rough
+// Bit 22 also: bounce 1, x2 may start a hybrid shift (rt_pt_x2_eval()).
 
 #define RT_IR_ROUGH_BIT (1u << 24) // reservoir flags word
 #define RT_IR_AGE_SHIFT 25u // reservoir flags word, bits 25-31: frames the sample has been kept
@@ -152,7 +155,22 @@ struct IRReservoir {
 	uint age; // frames the sample has been kept (RT_IR_AGE_MAX at most)
 	float stagnancy; // smoothed age (final reservoirs only; see RT_IR_STAGNANCY_AGE)
 	uint lobe_rng; // the random number state x1's lobe pick started from (step 3, random replay)
+	// Step 3b-2, hybrid shift: x1's lobe replayed, then a reconnection at x3 (dir and dist reach x3, n2 is x3's
+	// normal, L the radiance from x3 to x2). Its domain is x1's lobe numbers (primary sample space) times the area at
+	// x3 (solid angle for the sky), where the shift's Jacobian is one.
+	bool hybrid;
+	vec3 F; // its contribution at its surface (x1's BSDF over its density included)
+	uint seed; // the path's seed (per-segment streams, rt_ir_path_stream())
 };
+
+// Whether the sample carries light (a hybrid sample may carry x2's own with none from x3).
+bool rt_ir_lit(IRReservoir r) {
+	return r.hybrid ? luminance(r.F) > 0.0 : luminance(r.L) > 0.0;
+}
+
+uint rt_ir_path_stream(uint p_seed, uint p_segment) {
+	return pcg_hash(p_seed ^ (p_segment * 0x9e3779b9u));
+}
 
 // A first hit as the reuse sees it (its record): shading frame, direction to the eye and the material,
 // whose BSDF (all lobes but transmission and back light, which such surfaces lack) weighs a sample.
@@ -246,6 +264,10 @@ IRReservoir rt_ir_load(uint p_slot, ivec2 p_pixel) {
 	r.stagnancy = uintBitsToFloat(rt_ir.data[b + 10u]);
 	r.W = uintBitsToFloat(rt_ir.data[b + 9u]);
 	r.lobe_rng = rt_ir.data[b + 11u];
+	uint fr = rt_ir.data[b + 12u];
+	r.hybrid = (fr & 0x80000000u) != 0u;
+	r.F = uintBitsToFloat(uvec3(fr & 0x7FFFFFFFu, rt_ir.data[b + 13u], rt_ir.data[b + 14u]));
+	r.seed = rt_ir.data[b + 15u];
 	return r;
 }
 
@@ -265,6 +287,11 @@ void rt_ir_store(uint p_slot, ivec2 p_pixel, IRReservoir r) {
 	rt_ir.data[b + 10u] = floatBitsToUint(r.stagnancy);
 	rt_ir.data[b + 9u] = floatBitsToUint(has ? r.W : 0.0);
 	rt_ir.data[b + 11u] = r.lobe_rng;
+	vec3 F = r.hybrid && has ? max(r.F, vec3(0.0)) : vec3(0.0);
+	rt_ir.data[b + 12u] = floatBitsToUint(F.r) | (r.hybrid ? 0x80000000u : 0u);
+	rt_ir.data[b + 13u] = floatBitsToUint(F.g);
+	rt_ir.data[b + 14u] = floatBitsToUint(F.b);
+	rt_ir.data[b + 15u] = r.seed;
 }
 
 // Last frame's reservoir at p_pixel, if its surface matches this one (seen where it was last frame).
@@ -327,6 +354,18 @@ vec3 rt_ir_light(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out float
 // The target of sample r at the surface p_s at x, in area measure at x2 (solid angle for the sky): the
 // luminance of the light the surface's BSDF sends to the eye from it. r_dir and r_dist: x to x2.
 float rt_ir_target(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out float r_dist) {
+	if (r.hybrid) {
+		// A hybrid sample: its value at its own surface; at another one the callers weigh it by the shift's ratio
+		// (rt_ir_target_seen(), the pair pass). r_dir and r_dist: x to x3.
+		r_dir = r.dir;
+		r_dist = 0.0;
+		if (r.dist > 0.0) {
+			vec3 d = r.x1 + r.dir * r.dist - x;
+			r_dist = length(d);
+			r_dir = r_dist > 0.0 ? d / r_dist : r.dir;
+		}
+		return luminance(r.F);
+	}
 	if (r.dist < 0.0) {
 		// A light sample: unshadowed, and nothing where the surface keeps its lights in the trace.
 		return p_s.lights ? luminance(rt_ir_light(r, x, p_s, r_dir, r_dist)) : 0.0;
@@ -357,11 +396,12 @@ float rt_ir_target(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out flo
 // its cosine). A far glossy x2 passes, a near one or a corner does not. Since slice 4a x1 may be glossy: a metal
 // x1 (no diffuse lobe) samples x2 through its GGX lobe, so its peak density 1 / (4 pi alpha1^2) stands in for the
 // cosine lobe's (the paper's test at x1); a dielectric x1 keeps the cosine lobe, which its mixture always holds.
-bool rt_ir_reconnectable(vec3 x0, vec3 x1, vec3 x2, vec3 n2) {
-	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
+// p_pixel: the surface x1 belongs to; p_rough2: x2's roughness.
+bool rt_ir_reconnectable_at(ivec2 p_pixel, vec3 x0, vec3 x1, vec3 x2, vec3 n2, float p_rough2) {
+	uint b = rt_ir_record_base(p_pixel);
 	vec3 N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
 	vec3 Ng = rt_ir_unpack_dir(rt_ir.data[b + 3u]);
-	float rough2 = uintBitsToFloat(rt_ir.data[b + 6u]);
+	float rough2 = p_rough2;
 	vec3 d = x2 - x1;
 	float d2 = dot(d, d);
 	vec3 e = x0 - x1;
@@ -383,6 +423,33 @@ bool rt_ir_reconnectable(vec3 x0, vec3 x1, vec3 x2, vec3 n2) {
 	float a = rough2 * rough2;
 	float footprint_back = 4.0 * PI * a * a * d2 / max(c1, 1e-8);
 	return min(footprint, footprint_back) >= rhs;
+}
+
+bool rt_ir_reconnectable(vec3 x0, vec3 x1, vec3 x2, vec3 n2) {
+	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
+	return rt_ir_reconnectable_at(pixel, x0, x1, x2, n2, uintBitsToFloat(rt_ir.data[rt_ir_record_base(pixel) + 6u]));
+}
+
+// Step 3b-2: whether the edge from a rough x2 to x3 may be reconnected (the reconnection vertex of a hybrid shift),
+// the same footprint test with x2's lobe taken as the cosine lobe (x2 is rough, rt_pt_x2_hybrid()) against the
+// footprint of p_pixel's camera hit. Always for the sky.
+bool rt_ir_edge_reconnectable(ivec2 p_pixel, vec3 x0, vec3 x1, vec3 x2, vec3 n2, bool p_x3_hit, vec3 x3, vec3 n3) {
+	if (!p_x3_hit) {
+		return true;
+	}
+	uint b = rt_ir_record_base(p_pixel);
+	vec3 N = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
+	vec3 e = x0 - x1;
+	float e2 = dot(e, e);
+	vec3 d = x3 - x2;
+	float d2 = dot(d, d);
+	if (!(d2 > 1e-8) || !(e2 > 1e-8)) {
+		return false;
+	}
+	vec3 w = d * inversesqrt(d2);
+	float c0 = max(abs(dot(N, e * inversesqrt(e2))), 1e-3);
+	float footprint = PI * d2 / max(abs(dot(n2, w)) * abs(dot(n3, w)), 1e-8);
+	return footprint >= RT_IR_FOOTPRINT_C * 4.0 * PI * e2 / c0;
 }
 
 // The target of r at its own surface, as seen from there: a light sample carries its transmittance.
@@ -415,6 +482,9 @@ IRFresh rt_ir_fresh_init() {
 	f.r.age = 0u;
 	f.r.stagnancy = 0.0;
 	f.r.lobe_rng = 0u;
+	f.r.hybrid = false;
+	f.r.F = vec3(0.0);
+	f.r.seed = 0u;
 	f.w_sum = 0.0;
 	f.t = 0.0;
 	f.k = 0u;
@@ -445,6 +515,9 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	c.age = 0u;
 	c.stagnancy = 0.0;
 	c.lobe_rng = rt_ir.data[b + 30u];
+	c.hybrid = false;
+	c.F = vec3(0.0);
+	c.seed = 0u;
 	// The path's density for the direction (all the surface's lobes, surface_continuation_pdf(), recorded by the
 	// hit), in area measure at x2 when it reached a surface.
 	float pdf = uintBitsToFloat(rt_ir.data[b + 18u]);
@@ -514,6 +587,9 @@ void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inou
 	c.age = 0u;
 	c.stagnancy = 0.0;
 	c.lobe_rng = 0u;
+	c.hybrid = false;
+	c.F = vec3(0.0);
+	c.seed = 0u;
 	vec3 d;
 	float dd;
 	float t = rt_ir_target_own(c, x1, surf, d, dd);
@@ -528,14 +604,84 @@ void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inou
 	}
 }
 
+// Step 3b-2: the sample's bounce as a hybrid candidate, where x2 is not reconnectable but may start a hybrid shift
+// (rt_pt_x2_eval() recorded its density p2 and BSDF f2 for the bounce to x3) and the edge from x2 to the rough x3 (or
+// the sky) is reconnectable. Its domain is x1's lobe numbers times the area at x3, so its contribution is
+// F = f1 / p1 * G(x2, x3) * (E2 p2 + f2 L3) (E2: x2's own light, the path's estimate of it; L3: the light from x3) and
+// the density it was drawn with p2 G (the trace keeps every such path past x2, without Russian roulette). Returns false
+// where the sample is not hybrid (the caller adds it as a plain candidate).
+bool rt_ir_fresh_add_hybrid(inout IRFresh f, vec3 x0, vec3 x1, vec3 p_dir1, vec3 x2, vec3 n2, bool p_x3_hit, vec3 x3, vec3 n3, vec3 p_dir2,
+		vec3 E2, vec3 L3, uint p_seed, inout uint rng) {
+	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
+	uint b = rt_ir_record_base(pixel);
+	float p1 = uintBitsToFloat(rt_ir.data[b + 18u]);
+	float p2 = uintBitsToFloat(rt_ir.data[b + 31u]);
+	vec3 f2 = uintBitsToFloat(uvec3(rt_ir.data[b + 32u], rt_ir.data[b + 33u], rt_ir.data[b + 34u]));
+	if (!(p1 > 0.0) || !(p2 > 0.0) || !rt_ir_edge_reconnectable(pixel, x0, x1, x2, n2, p_x3_hit, x3, n3)) {
+		return false;
+	}
+	float g = 1.0;
+	IRReservoir c = rt_ir_fresh_init().r;
+	c.x1 = x1;
+	c.dir = p_dir2;
+	if (p_x3_hit) {
+		vec3 d = x3 - x2;
+		float d2 = dot(d, d);
+		g = abs(dot(n3, p_dir2)) / d2;
+		vec3 e = x3 - x1;
+		c.dist = length(e);
+		c.dir = e / c.dist;
+	}
+	IRSurface surf = rt_ir_surface(pixel);
+	c.n1 = surf.N;
+	c.n2 = p_x3_hit ? n3 : surf.N;
+	c.L = L3;
+	c.M = 1u;
+	c.lobe_rng = rt_ir.data[b + 30u];
+	c.hybrid = true;
+	c.seed = p_seed;
+	c.F = rt_ir_f(surf, p_dir1) / p1 * g * (E2 * p2 + f2 * L3);
+	f.k++;
+	float t = luminance(c.F);
+	float w = t / (g * p2);
+	if (!(w > 0.0) || isinf(w) || any(greaterThan(L3, vec3(60000.0)))) {
+		return true;
+	}
+	f.w_sum += w;
+	if (rand(rng) * f.w_sum < w) {
+		f.r = c;
+		f.t = t;
+	}
+	return true;
+}
+
+#define RT_IR_NOWHERE ivec2(-1)
+bool rt_ir_shift_hybrid(ivec2 p_pixel, IRReservoir r, out vec3 r_F, out vec3 r_dir, out float r_dist); // raygen
+
 // The target of r at the surface (x, n, ng) times whether that surface sees r's point (its luminance;
 // r_vis the transmittance). Traces only when the target is positive.
-float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, inout uint rng, out vec3 r_dir, out float r_dist, out vec3 r_vis) {
+// A hybrid sample is shifted by replaying it from p_at's camera hit (rt_ir_shift_hybrid()); r_vis is then the shifted
+// contribution over the sample's own target. RT_IR_NOWHERE: the surface is the sample's own as seen now (last frame's
+// surface in the temporal pass), where the shift is the identity.
+float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, inout uint rng, out vec3 r_dir, out float r_dist, out vec3 r_vis,
+		ivec2 p_at) {
 	r_vis = vec3(0.0);
 	if (!(r.W > 0.0)) {
 		r_dir = r.dir;
 		r_dist = 0.0;
 		return 0.0;
+	}
+	if (r.hybrid) {
+		float own = rt_ir_target(r, x, p_s, r_dir, r_dist);
+		if (!(own > 0.0)) {
+			return 0.0;
+		}
+		vec3 F = r.F;
+		if (p_at != RT_IR_NOWHERE && !rt_ir_shift_hybrid(p_at, r, F, r_dir, r_dist)) {
+			return 0.0;
+		}
+		r_vis = min(F / own, vec3(65000.0));
+		return luminance(F);
 	}
 	float t = rt_ir_target(r, x, p_s, r_dir, r_dist);
 	if (!(t > 0.0)) {
@@ -575,7 +721,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 	vec3 c_dir;
 	float c_dist;
 	vec3 N = surf[0].N;
-	float t_cc = c.W > 0.0 && luminance(c.L) > 0.0 ? rt_ir_target_own(c, x1, surf[0], c_dir, c_dist) : 0.0;
+	float t_cc = c.W > 0.0 && rt_ir_lit(c) ? rt_ir_target_own(c, x1, surf[0], c_dir, c_dist) : 0.0;
 
 	float w_sum = 0.0;
 	uint m_sum = c.M;
@@ -597,18 +743,18 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 			float t_ic = 0.0;
 			// Spatially only rough points and the sky reconnect, in both directions of a pair; last frame's
 			// reservoir for the same surface takes any sample, so the canonical sample shifts to it too.
-			if (!p_paired || c.rough || c.dist <= 0.0) {
+			if (!p_paired || c.rough || c.dist <= 0.0 || c.hybrid) {
 				if (p_paired) {
 					t_ic = rt_ir_target(c, r.x1, surf[i], d, dd) * luminance(p_vis_there[i]);
 				} else {
-					t_ic = rt_ir_target_seen(c, r.x1, surf[i], p_eye_dist, rng, d, dd, v);
+					t_ic = rt_ir_target_seen(c, r.x1, surf[i], p_eye_dist, rng, d, dd, v, RT_IR_NOWHERE);
 				}
 			}
 			float den = Mc * t_cc + Mi * t_ic;
 			canonical_mis += den > 0.0 ? Mc * t_cc / den / float(k) : 1.0 / float(k);
 		}
 		// Neighbour i's sample here.
-		if (!(r.W > 0.0) || luminance(r.L) <= 0.0) {
+		if (!(r.W > 0.0) || !rt_ir_lit(r)) {
 			continue;
 		}
 		vec3 dir_q;
@@ -619,7 +765,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 			vis_q = p_vis_here[i];
 			t_ci = rt_ir_target(r, x1, surf[0], dir_q, dist_q) * luminance(vis_q);
 		} else {
-			t_ci = rt_ir_target_seen(r, x1, surf[0], p_eye_dist, rng, dir_q, dist_q, vis_q);
+			t_ci = rt_ir_target_seen(r, x1, surf[0], p_eye_dist, rng, dir_q, dist_q, vis_q, ivec2(RT_LAUNCH_ID.xy));
 		}
 		if (!(t_ci > 0.0)) {
 			continue;
@@ -647,7 +793,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 			chosen_target = t_cc;
 			chosen_dir = c_dir;
 			chosen_dist = c_dist;
-			chosen_vis = c.dist < 0.0 ? c.L : vec3(1.0);
+			chosen_vis = c.dist < 0.0 ? c.L : (c.hybrid ? c.F / t_cc : vec3(1.0));
 		}
 	}
 
@@ -664,6 +810,9 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 		out_r.rough = s.rough;
 		out_r.age = s.age;
 		out_r.lobe_rng = s.lobe_rng;
+		out_r.hybrid = s.hybrid;
+		out_r.seed = s.seed;
+		out_r.F = vec3(0.0);
 		out_r.dir = chosen_dir;
 		out_r.dist = s.dist > 0.0 ? chosen_dist : min(s.dist, 0.0);
 		out_r.W = w_sum / chosen_target;
@@ -671,6 +820,10 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 		if (s.dist < 0.0) {
 			// A light sample keeps its transmittance from here.
 			out_r.L = chosen_vis;
+			r_vis = vec3(1.0);
+		} else if (s.hybrid) {
+			// A hybrid sample keeps its contribution here (the shift's ratio times its own).
+			out_r.F = chosen_vis * luminance(s.F);
 			r_vis = vec3(1.0);
 		}
 	}
@@ -694,6 +847,9 @@ IRReservoir rt_ir_empty(vec3 x1, vec3 N) {
 	r.age = 0u;
 	r.stagnancy = 0.0;
 	r.lobe_rng = 0u;
+	r.hybrid = false;
+	r.F = vec3(0.0);
+	r.seed = 0u;
 	return r;
 }
 
@@ -832,7 +988,7 @@ bool rt_ir_pair_compatible(ivec2 a, ivec2 b, out IRReservoir r_a, out IRReservoi
 // The transmittance from surface (x, its record's Ng) to r's sample, if r's sample may be reconnected to and its
 // target there is positive; else 0.
 vec3 rt_ir_shift_vis(IRReservoir r, ivec2 p_at, IRReservoir at, inout uint rng) {
-	if (!(r.W > 0.0) || luminance(r.L) <= 0.0 || !(r.rough || r.dist <= 0.0)) {
+	if (!(r.W > 0.0) || !rt_ir_lit(r) || !(r.rough || r.dist <= 0.0 || r.hybrid)) {
 		return vec3(0.0);
 	}
 	uint b = rt_ir_record_base(p_at);
@@ -840,7 +996,7 @@ vec3 rt_ir_shift_vis(IRReservoir r, ivec2 p_at, IRReservoir at, inout uint rng) 
 	vec3 d;
 	float dist;
 	vec3 vis;
-	rt_ir_target_seen(r, at.x1, rt_ir_surface(p_at), eye, rng, d, dist, vis);
+	rt_ir_target_seen(r, at.x1, rt_ir_surface(p_at), eye, rng, d, dist, vis, p_at);
 	return vis;
 }
 
@@ -936,7 +1092,9 @@ void rt_ir_spatial_pass() {
 	if (out_r.W > 0.0) {
 		vec3 dir = out_r.dir;
 		vec3 result;
-		if (out_r.dist < 0.0) {
+		if (out_r.hybrid) {
+			result = weight * out_r.F * out_r.W;
+		} else if (out_r.dist < 0.0) {
 			float dist;
 			result = weight * rt_ir_light(out_r, x1, surf[0], dir, dist) * out_r.L * out_r.W;
 		} else {

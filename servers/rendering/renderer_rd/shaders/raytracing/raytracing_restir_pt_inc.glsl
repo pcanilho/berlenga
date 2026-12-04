@@ -99,6 +99,76 @@ void rt_pt_x1_pdf(float p_pdf) {
 	}
 }
 
+// Step 3b-2, hybrid shift (docs/ideas/restir-pt.md): the reuse passes replay paths from other surfaces, so the hit shaders
+// run there too (any pass after the trace). The camera hit then samples its BSDF only (shade_and_bounce()); the next
+// hit, x2, shades its own light with the path's stream as the trace did (shade_local_surface()), without the radiance
+// cache, caustics, guides or any record or memory write, and rt_pt_x2_eval() reports its BSDF towards x3.
+bool rt_pt_replaying() {
+	return (RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && rt_launch_band.pass != RT_PASS_TRACE;
+}
+
+float surface_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties material);
+
+// Whether x2 (the bounce's hit off a reused camera hit, p_flags its path's flags on arrival) may start a hybrid shift:
+// a surface whose BSDF the reuse evaluates exactly and rough enough to be reconnected from (RT_IR_MIN_ROUGHNESS), whose
+// path goes on (bounce limits) and does not end in the radiance cache (the rule shade_and_bounce() reads it by, without
+// its training pixels). The same rule for the trace's path and a replayed one, so a shift lands on paths of its kind.
+bool rt_pt_x2_hybrid(vec3 p_hit_pos, float p_hit_t, MaterialProperties p_material, bool p_unshaded, uint p_flags) {
+	if (p_unshaded || !rt_ir_enhanced() || !rt_pt_x1_eligible(p_material) || p_material.roughness < RT_IR_MIN_ROUGHNESS) {
+		return false;
+	}
+	if (get_total_bounces(p_flags) >= RT_GET_MAX_BOUNCES() || get_diffuse_bounces(p_flags) >= MAX_DIFFUSE_BOUNCES) {
+		return false;
+	}
+	return !(rt_rc_enabled() && p_material.roughness >= RT_RC_MIN_ROUGHNESS && !is_singular_path(p_flags) &&
+			p_hit_t >= 0.5 * rt_rc_cell_size(p_hit_pos) && !rt_caustics_covers(p_hit_pos));
+}
+
+// The end of shade_and_bounce() at x2. In the trace (p_x2: the bounce of a reused sample, which went on along
+// ps.next_ray_dir): the density of that direction and the BSDF times the cosine for it go to the record. In a replay
+// (raygen hands over the direction from the ray's origin to x3 in next_ray_dir and its distance in hit_t, p_t_in, or
+// the sky's direction and no distance): the same towards x3 in the payload, the throughput the BSDF, bsdf_pdf the
+// density and next_ray_dir the roughness (its x; the payload keeps a unit direction). Either way RT_IR_SURFACE_FLAG
+// then says whether x2 may start a hybrid shift (rt_pt_x2_hybrid()).
+void rt_pt_x2_eval(vec3 p_hit_pos, vec3 Ng, float p_hit_t, MaterialProperties p_material, bool p_unshaded, vec3 N, vec3 V, uint p_flags_in,
+		float p_t_in, bool p_x2, bool p_continued, inout PathState ps) {
+	bool replay = rt_pt_replaying();
+	if (!replay && !(p_x2 && p_continued && rt_ir_enabled())) {
+		return;
+	}
+	ps.packed_bounces_flags &= ~RT_IR_SURFACE_FLAG;
+	vec3 L = ps.next_ray_dir;
+	if (replay) {
+		L = p_t_in > 0.0 ? normalize(gl_WorldRayOriginEXT + ps.next_ray_dir * p_t_in - p_hit_pos) : ps.next_ray_dir;
+		ps.throughput = vec3(0.0);
+		ps.bsdf_pdf = 0.0;
+		float r = clamp(p_material.roughness, 0.0, 1.0);
+		ps.next_ray_dir = vec3(r, sqrt(1.0 - r * r), 0.0);
+	}
+	if (!rt_pt_x2_hybrid(p_hit_pos, p_hit_t, p_material, p_unshaded, p_flags_in)) {
+		return;
+	}
+	vec3 f = vec3(0.0);
+	if (dot(Ng, L) > 0.0) {
+		vec3 d;
+		vec3 sp;
+		evalCombinedBRDFSeparate(N, L, V, p_material, d, sp);
+		f = max(d + sp, vec3(0.0));
+	}
+	float pdf = surface_continuation_pdf(N, V, L, p_material);
+	ps.packed_bounces_flags |= RT_IR_SURFACE_FLAG;
+	if (replay) {
+		ps.throughput = f;
+		ps.bsdf_pdf = pdf;
+	} else {
+		uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
+		rt_ir.data[b + 31u] = floatBitsToUint(pdf);
+		rt_ir.data[b + 32u] = floatBitsToUint(f.r);
+		rt_ir.data[b + 33u] = floatBitsToUint(f.g);
+		rt_ir.data[b + 34u] = floatBitsToUint(f.b);
+	}
+}
+
 // The camera ray's first hit (the same for every sample): the record the reuse passes shade it with.
 void rt_pt_x1_record(vec3 p_hit_pos, vec3 p_prev_pos, vec3 N, vec3 Ng, MaterialProperties p_material) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
