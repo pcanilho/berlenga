@@ -86,6 +86,16 @@ The trace needs about a fifth of today's cost per sample. The levers in order of
 6. **Instance culling of tiny far instances** for shadows and bounce light (Unreal's culling angle), on top of
    `offscreen_record_cull`, which already does it for MultiMesh records outside the view.
 
+## Video memory
+
+Streamline warns when a frame runs past the budget the OS gives the process (`sl::eWarnOutOfVRAM`): the bamboo wind
+loop on the 4090 logged it 393 times at 1920x1080, so Ray Reconstruction ran with its resources at risk of paging.
+Issue 430's peak there was 20.2 of 24.6 GB. Budget: 16 GB on the 4090 for path tracing at 1920x1080 internal, so the
+OS, the compositor and DLSS keep their share, and the quality ladder sets lower budgets for smaller cards. The
+captured plants are most of it (each holds displaced and rest vertices, attributes, replicated indices, previous
+positions and a BLAS); tracing them at the raster's LOD and tetrahedral cages are both memory cuts as well as
+trace and build cuts. The realtime runs log memory through the run (`GRASS_MEM_EVERY`).
+
 ## Raster: the same 16.7 ms (Paulo, 4 Dec: raster must be performant too)
 
 Raster is the path for every GPU without fast ray tracing, so it gets the same target: 60 rendered frames a second on
@@ -152,7 +162,13 @@ renders the timing heatmap (where the trace spends its time).
 
 ## Results
 
-(none yet)
+- Mesh LOD for swaying plants (4 Dec): captured surfaces, MultiMeshes included, now trace the level the raster
+  draws (its index buffer over the captured vertices; the capture itself is unchanged). Grass bench default view,
+  lavapipe 480x270: video memory 3386 to 2717 MB, BLAS triangles built 500k to 273k, refit 1.50 M to 1.02 M, the frame
+  the same but for single blade edges. `--pt-mesh-lod` on the 4090 decides the default.
+- Plants that jumped every 30 frames: the dynamic BLAS budget (`dynamic_blas_update_triangle_budget` 1.5 M,
+  `dynamic_max_stale_frames` 30) held most swaying plants; on the plain grass bench 2343 of 2807 were held each frame.
+  `--rt-unbudgeted` lifts it for realtime runs; the budget is to be sized per quality level.
 
 ## Sources
 
