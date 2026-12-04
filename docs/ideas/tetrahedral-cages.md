@@ -91,6 +91,16 @@ cluster-based acceleration structures.
     The 0.06% of pixels that differ lie on grazing silhouettes, most likely because piece vertices store normalised normals: the hit's
     interpolated normal turns by under a degree where neighbouring normals diverge, and the facing test flips there.
 
+- Step 3 (4 Dec): cages move. An off-view rested surface with a built cage captures its cage corners through its own
+  `vertex()` (a point mesh, one point per corner, carrying the nearest vertex's inputs); `tet_cage_transforms.glsl`
+  writes each tet's transform O·A·G·M⁻¹ to a patch buffer, and `RenderingDevice` copies it over the TLAS records
+  before the build (`TLASBuild::transform_patch_buffer`, Vulkan and D3D12). Instances of a MultiMesh each get their
+  own transforms; every copy still shares the per-tet BLASes. Caged moving surfaces skip persistent slots. Skinned and
+  blend-shape surfaces keep far-rest (their deformation runs before `vertex()`).
+  - Check: a column bent hard in `vertex()` (one MeshInstance3D, three MultiMesh records), path traced at 640x360
+    with every surface forced to rest: caged, 0.3% of pixels differ from the full capture, all single pixels on
+    silhouettes and shadow edges (the cage is piecewise linear); frozen far-rest differs on 6.9%.
+
 ## Step 3 design (4 Dec)
 
 What the code has, and how cage animation fits it:
