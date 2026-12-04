@@ -1,0 +1,1 @@
+- Snow: the face set back behind a cliff's rock pillars stays bare between them, so the pillars read as the wall and carry the snow on their tops.

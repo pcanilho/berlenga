@@ -149,6 +149,7 @@ class SnowCover3D : public Node3D, public WorldSnowProvider {
 	Vector<float> runoff_out; // the weather's water source with a world tier: its cells, the square's averaged in (mm/h)
 	Vector<float> cell_sx; // degrees, Winstral's maximum upwind slope
 	Vector<float> cell_canopy; // canopy closure over the cell, 0..1 (WeatherMap3D's canopy)
+	Vector<float> cell_recess; // share of the cell's drawn face set back behind the cliff kit's pillars, 0..1 (WorldGround.recess_at)
 	Vector<float> cell_canopy_load; // mm of snow water held in the canopy
 	Ref<Image> catch_image;
 	Ref<ImageTexture> catch_texture;

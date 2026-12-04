@@ -1298,6 +1298,23 @@ float snow_press(vec2 p_pack, float p_stiffness) {
 	return smoothstep(0.0, 1.0, load / (300.0 * max(p_stiffness * p_stiffness, 0.05))) * smoothstep(0.02, 0.06, p_pack.x);
 }
 
+// The share of the drawn ground at a world position that is the cliff kit's recess (WorldGround.recess_at): a steep
+// face set back behind rock pillars, seen only through the joints between them. The pack lies on the pillars' tops,
+// not on the face behind them, so the ground's material leaves it bare. The catch map's blue holds it negated (its
+// canopy closure elsewhere); 0 outside the near square.
+float snow_recess_at(vec3 p_world_pos) {
+	if (snow_map_rect.z <= 0.0) {
+		return 0.0;
+	}
+	vec2 nuv = (p_world_pos.xz - snow_map_rect.xy) / snow_map_rect.zw;
+	if (any(lessThan(nuv, vec2(0.0))) || any(greaterThan(nuv, vec2(1.0)))) {
+		return 0.0;
+	}
+	vec2 half_texel = 0.5 / vec2(textureSize(snow_map, 0));
+	vec4 c = textureLod(snow_catch_map, clamp(nuv, half_texel, 1.0 - half_texel), 0.0);
+	return c.a > 0.5 ? clamp(-c.b, 0.0, 1.0) : 0.0;
+}
+
 // Surface hoar on the pack's top at a world position (mm; SnowCover3D hoar_enabled): the catch map's alpha is
 // 1 + mm / 10 where the cover answers. None on what lies well under or above that top (a roof's underside, a
 // crown).
@@ -1323,6 +1340,7 @@ float snow_hoar_at(vec3 p_world_pos) {
 	} else {
 		code += "float snow_hoar_at(vec3 p_world_pos) {\n\treturn 0.0;\n}\n";
 		code += "float snow_map_cell_at(vec3 p_world_pos) {\n\treturn 1e6;\n}\n";
+		code += "float snow_recess_at(vec3 p_world_pos) {\n\treturn 0.0;\n}\n";
 	}
 	code += R"(
 // Snow weight on a surface from the covered share. Snow slides off past p_max_slope (its angle of repose) and

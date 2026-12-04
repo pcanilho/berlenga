@@ -3262,6 +3262,9 @@ void fragment() {
 		float snow_slab = tm_rock_b * smoothstep(0.8, 0.92, tm_cn.y);
 		vec3 snow_n = normalize(mix(sn, wn, 0.75 * max(tm_bare_g, snow_slab)));
 		snow = snow_cover_weight(snow_s.x * tm_snow, tm_snow_max_slope, tm_pn, snow_n, wp, snow_face);
+		// The cliff kit's recess: the face behind its rock pillars, seen through their joints, is not where the
+		// pack lies (the pillars' tops carry it).
+		snow *= 1.0 - snow_recess_at(wp);
 		snow_wet = snow_s.z;
 		snow_cover_apply(snow, snow_s.y, snow_wet, albedo, rough, metallic, specular);
 )";
