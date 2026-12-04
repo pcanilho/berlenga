@@ -319,6 +319,21 @@ static Ref<ArrayMesh> _cut_mesh(const Ref<Mesh> &p_mesh, float p_height) {
 // beside a stream is its cells' mean, a little above or below the true bank.
 static constexpr float DRY_ROOT_MARGIN = 0.5f;
 
+// Open water within p_radius of a dry root at p_xz (ground p_y): six points on the circle, each against the water's own
+// surface (WorldWater), so a stream narrower than the data map's cells is still seen. Water lower than the root by more
+// than the radius (a bank steeper than 45 degrees, or the sea far under an upland) is not counted.
+static bool _water_within(const Vector2 &p_xz, float p_y, float p_radius) {
+	const WorldWater *water = WorldContracts::water();
+	for (int i = 0; i < 6; i++) {
+		const float a = float(i) * (Math::TAU / 6.0f);
+		const Vector2 q = p_xz + Vector2(Math::cos(a), Math::sin(a)) * p_radius;
+		if (water->height_at(Vector3(q.x, p_y, q.y)) > p_y - DRY_ROOT_MARGIN - p_radius) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static float _bank_edge(const TerrainDataMap3D *p_map, const Vector2 &p_xz, Vector2 &r_dir, float &r_ahead, float *r_face = nullptr) {
 	auto h = [&](const Vector2 &q) {
 		const Vector3 p(q.x, 0.0f, q.y);
@@ -2606,6 +2621,10 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 		const float canopy_r = sp->get_canopy_radius();
 		// Plants that take no standing water (their water depth range ends at the surface): kept off open water.
 		const bool dry_rooted = sp->get_rule_range(PlantSpecies::RULE_WATER_DEPTH).y + sp->get_rule_fade(PlantSpecies::RULE_WATER_DEPTH) <= 0.1f;
+		// A dry-rooted plant that stands back from the water (its water distance starts past 1 m, after its fade, as the
+		// floodplain trees' trunks do): the setback is checked on the water itself, as the open water is. The map's
+		// distance is read from its cells: in the 3 km valley it said 11 m for trunks within 1 m of the river.
+		const float wet_setback = dry_rooted ? sp->get_rule_range(PlantSpecies::RULE_WATER_DISTANCE).x - sp->get_rule_fade(PlantSpecies::RULE_WATER_DISTANCE) : 0.0f;
 		const float range = ps.range;
 		const bool is_log = ps.deadwood_reach > 0.0f;
 		// The most a point can keep: the density, raised at rock feet (rock_foot).
@@ -3284,6 +3303,9 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 						// Not rooted in open water (WorldWater: a river's surface is there only over its wetted channel). The
 						// data map's water depth and distance come from its cells, which can be wider than a stream (12 m
 						// over a 10 m river in a 3 km valley map): willow saplings stood in the channel.
+						continue;
+					}
+					if (!on_log && !floats && wood_y <= -1e8f && wet_setback > 1.0f && wet_setback < 64.0f && _water_within(xz, y, wet_setback)) {
 						continue;
 					}
 					const float slope = floats ? 0.0f : map->get_slope_at(p3);
@@ -4158,6 +4180,12 @@ Ref<ArrayMesh> VegetationField3D::_build_far_volume(const PlaceSetup &p_setup, c
 			const float sc = so.customs[v][i].b;
 			const float ry = 0.5f * height * sc;
 			const float rxz = 0.8f * half * sc;
+			if (2.0f * rxz < cell) {
+				// Narrower than a voxel: it could only stand as a whole cell, a box several times its own width (a
+				// 10 cm cushion as a 30 cm cube). Sub-voxel cover is the far colour's (Loubet and Neyret 2017: the
+				// volume prefilters what a voxel can hold; finer cover goes to the surface).
+				continue;
+			}
 			const Vector3 c = o + Vector3(0, ry, 0);
 			const Vector3i lo(int(Math::floor((c.x - rxz) * inv)), int(Math::floor(o.y * inv)), int(Math::floor((c.z - rxz) * inv)));
 			const Vector3i hi(int(Math::floor((c.x + rxz) * inv)), int(Math::floor((c.y + ry) * inv)), int(Math::floor((c.z + rxz) * inv)));
@@ -4195,6 +4223,25 @@ Ref<ArrayMesh> VegetationField3D::_build_far_volume(const PlaceSetup &p_setup, c
 			solid.insert(kv.key);
 			top = MAX(top, kv.key.y);
 			bottom = MIN(bottom, kv.key.y);
+		}
+	}
+	// A voxel with no solid neighbour is a lone box on open ground: drawn, it reads as a dark cube, not a plant. Sparse
+	// stands (scree and fell-field cushions, scattered shrubs) are the far colour's; the shell keeps only the voxels
+	// that join into a clump.
+	{
+		const Vector3i nb[6] = { Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, -1, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1) };
+		LocalVector<Vector3i> lone;
+		for (const Vector3i &k : solid) {
+			bool joined = false;
+			for (int f = 0; f < 6 && !joined; f++) {
+				joined = solid.has(k + nb[f]);
+			}
+			if (!joined) {
+				lone.push_back(k);
+			}
+		}
+		for (const Vector3i &k : lone) {
+			solid.erase(k);
 		}
 	}
 	if (solid.is_empty()) {
@@ -5905,6 +5952,7 @@ void VegetationField3D::_far_tree_kinds() {
 		kind.d0 = 0.5f * ps->range;
 		kind.range = ps->range;
 		kind.reach = ps->reach;
+		kind.dry_rooted = ps->sp->get_rule_range(PlantSpecies::RULE_WATER_DEPTH).y + ps->sp->get_rule_fade(PlantSpecies::RULE_WATER_DEPTH) <= 0.1f;
 	}
 }
 
@@ -6084,6 +6132,9 @@ void VegetationField3D::_build_far_tree_tile(const Vector3i &p_key, const Vector
 					const float y = map->get_height_at(Vector3(q.x, 0.0f, q.y));
 					if (!Math::is_finite(y)) {
 						continue;
+					}
+					if (kind.dry_rooted && WorldContracts::water()->height_at(Vector3(q.x, y, q.y)) > y - DRY_ROOT_MARGIN) {
+						continue; // Off open water, as the streamed trees (the canopy map's cells are wider than a stream).
 					}
 					const float yaw = far_shell_unit(h1, 8) * Math::TAU;
 					Basis b(Vector3(0, 1, 0), yaw);

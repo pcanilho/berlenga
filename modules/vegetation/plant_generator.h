@@ -38,6 +38,7 @@ public:
 	static void free_shaders();
 	static String shader_common_code(); // Wind, wetness and snow lines shared with the impostor shader.
 	static Ref<ArrayMesh> make_impostor(const Ref<Mesh> &p_mesh, int p_frames = 8, int p_frame_size = 64);
+	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static void add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames = 8, int p_frame_size = 64);
 	// Single leaves of climbers for TreeGenerator's vines (CLIMBER_* or PRESET_IVY): each lies in
 	// local XZ, its base at the origin, pointing +Z, 1 m long, with the plant ShaderMaterial.

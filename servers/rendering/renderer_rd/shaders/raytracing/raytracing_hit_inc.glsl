@@ -3,25 +3,30 @@
 
 #include "raytracing_data_inc.glsl"
 
-// Reads the vec4 at bit `shift` of instance_data_layout from the hit instance's record.
-vec4 fetch_instance_field(GeometryData geom, uint primitive_id, uint shift, vec4 fallback) {
+// The hit instance's record: by its primitive in a merged MultiMesh, else the first (an entry of its own). A cage tet
+// entry shared by a MultiMesh's records (FLAG_CAGE_RECORD) passes the record it read from the cage record table.
+uint instance_record(GeometryData geom, uint primitive_id) {
+	uint divisor = geom.instance_data_primitive_divisor;
+	return divisor == 0u ? 0u : primitive_id / divisor;
+}
+
+// Reads the vec4 at bit `shift` of instance_data_layout from record p_record.
+vec4 fetch_instance_field(GeometryData geom, uint p_record, uint shift, vec4 fallback) {
 	uint offset = (geom.instance_data_layout >> shift) & 0xffu;
 	if (geom.instance_data_address == 0ul || offset == 0xffu) {
 		return fallback;
 	}
-	uint divisor = geom.instance_data_primitive_divisor;
-	uint instance = divisor == 0u ? 0u : primitive_id / divisor;
 	uint stride = geom.instance_data_layout & 0xffu;
-	FloatBuffer data = FloatBuffer(geom.instance_data_address + uint64_t(instance * stride + offset) * 4ul);
+	FloatBuffer data = FloatBuffer(geom.instance_data_address + uint64_t(p_record * stride + offset) * 4ul);
 	return vec4(data.v[0], data.v[1], data.v[2], data.v[3]);
 }
 
-vec4 fetch_instance_color(GeometryData geom, uint primitive_id) {
-	return fetch_instance_field(geom, primitive_id, 8u, vec4(1.0));
+vec4 fetch_instance_color(GeometryData geom, uint p_record) {
+	return fetch_instance_field(geom, p_record, 8u, vec4(1.0));
 }
 
-vec4 fetch_instance_custom(GeometryData geom, uint primitive_id) {
-	return fetch_instance_field(geom, primitive_id, 16u, vec4(0.0));
+vec4 fetch_instance_custom(GeometryData geom, uint p_record) {
+	return fetch_instance_field(geom, p_record, 16u, vec4(0.0));
 }
 
 // The hit instance's own transform in a merged MultiMesh (FLAG_INSTANCE_XFORM): the record's leading 3x4 rows.
