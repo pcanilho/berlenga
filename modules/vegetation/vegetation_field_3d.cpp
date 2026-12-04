@@ -315,6 +315,10 @@ static Ref<ArrayMesh> _cut_mesh(const Ref<Mesh> &p_mesh, float p_height) {
 // along each of 16 directions from a point not on a face itself, the first 5 cm step steeper than 45 degrees, and how
 // far the ground falls over the 0.6 m past it. Returns the largest fall (m, 0 with no edge near); r_dir the way it falls, r_ahead the edge's distance;
 // r_face (if given) the face's angle that way (radians from level: its fall over its run while steeper than 35 degrees, up to 1.5 m).
+// How far under a water surface a dry-rooted plant's ground may lie and still be ground (m): the data map's ground
+// beside a stream is its cells' mean, a little above or below the true bank.
+static constexpr float DRY_ROOT_MARGIN = 0.5f;
+
 static float _bank_edge(const TerrainDataMap3D *p_map, const Vector2 &p_xz, Vector2 &r_dir, float &r_ahead, float *r_face = nullptr) {
 	auto h = [&](const Vector2 &q) {
 		const Vector3 p(q.x, 0.0f, q.y);
@@ -2600,6 +2604,8 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 		}
 		const float pool_reach = pool_rule ? MAX(Math::abs(sp->get_rule_range(PlantSpecies::RULE_POOL_DISTANCE).x), Math::abs(sp->get_rule_range(PlantSpecies::RULE_POOL_DISTANCE).y)) + sp->get_rule_fade(PlantSpecies::RULE_POOL_DISTANCE) + 1.0f : 0.0f;
 		const float canopy_r = sp->get_canopy_radius();
+		// Plants that take no standing water (their water depth range ends at the surface): kept off open water.
+		const bool dry_rooted = sp->get_rule_range(PlantSpecies::RULE_WATER_DEPTH).y + sp->get_rule_fade(PlantSpecies::RULE_WATER_DEPTH) <= 0.1f;
 		const float range = ps.range;
 		const bool is_log = ps.deadwood_reach > 0.0f;
 		// The most a point can keep: the density, raised at rock feet (rock_foot).
@@ -3274,6 +3280,11 @@ void VegetationField3D::_place(const PlaceSetup &p_setup, const Rect2i &p_tiles,
 					float y = on_log ? hit.top + DEADWOOD_MOSS_LIFT / MAX(hit.normal.y, 0.5f) : map->get_height_at(p3) + (floats ? map->get_water_depth_at(p3) : _relief_y(p3));
 					if (wood_y > -1e8f) {
 						y = wood_y; // On the wood's side (above).
+					} else if (!on_log && !floats && dry_rooted && WorldContracts::water()->height_at(Vector3(xz.x, y, xz.y)) > y - DRY_ROOT_MARGIN) {
+						// Not rooted in open water (WorldWater: a river's surface is there only over its wetted channel). The
+						// data map's water depth and distance come from its cells, which can be wider than a stream (12 m
+						// over a 10 m river in a 3 km valley map): willow saplings stood in the channel.
+						continue;
 					}
 					const float slope = floats ? 0.0f : map->get_slope_at(p3);
 					const float aspect = map->get_aspect_at(p3);
