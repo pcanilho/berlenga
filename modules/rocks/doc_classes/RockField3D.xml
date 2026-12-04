@@ -32,6 +32,13 @@
 				Removes every stone.
 			</description>
 		</method>
+		<method name="finish_streaming">
+			<return type="int" />
+			<param index="0" name="max_msec" type="float" default="600000.0" />
+			<description>
+				Streams on the calling (main) thread, without drawing frames, until every cell of the coarse layers wanted round the views is down or [param max_msec] has passed. The cells are still placed on worker threads. For a still or a loading screen on a slow renderer, where waiting on [method get_cells_pending] frame by frame spends most of the time drawing frames. Returns the cells still pending.
+			</description>
+		</method>
 		<method name="get_broken_count" qualifiers="const">
 			<return type="int" />
 			<description>

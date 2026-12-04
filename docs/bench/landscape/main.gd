@@ -25,7 +25,7 @@ extends Node3D
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile); --fg adds DLSS frame generation
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
-#   --rocks=off      grey stand-ins instead of RockField3D stones; --rocks-area=M builds the stones in M m round the camera (1200)
+#   --rocks=off      no RockField3D stones (--boulder-standins: grey spheres where the generator puts boulders); --rocks-area=M builds the stones in M m round the camera (1200)
 #   --stone-plants=0 no crevice plants (PlantGenerator.make_stones) between the stones
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
@@ -2957,8 +2957,10 @@ func _generate() -> void:
 				boulder_obstacles = rocks.get_obstacles(Rect2(-2048, -2048, 4096, 4096), float(args.get("rock-obstacle-min", "0.25")))
 				_log("rocks: %d stones as plant obstacles in %d ms" % [boulder_obstacles.size(), Time.get_ticks_msec() - to])
 			bl = PackedVector4Array() # no stand-ins
-		if bl.size() > 0:
-			# Stand-ins: flattened low spheres, a third sunk into the ground, until real rock meshes come.
+		if bl.size() > 0 and args.has("boulder-standins"):
+			# Stand-ins: flattened low spheres, a third sunk into the ground, for checking the generator's boulder
+			# placement alone (--boulder-standins). Not drawn otherwise: with the rocks off (--rocks=off) they were
+			# 16,000 grey spheres (1.1 M triangles) in shots and GPU profiles that meant to show no rocks.
 			var sm := SphereMesh.new()
 			sm.radial_segments = 7
 			sm.rings = 4
@@ -4422,10 +4424,19 @@ func _run_weather() -> void:
 		_log("smoke: optical depth %.2f over the camera, %.3f g/m2, haze %s" % [float(weather.call("get_smoke_optical_depth_at", cpos)), float(weather.call("get_smoke_at", cpos)), str(weather.get("smoke_haze"))])
 		_log("smoke: aerosol haze %s /m at the camera after the smoke" % str(weather.get_precipitation_extinction_at(cpos)))
 		hours = 0.0
+	var t_split := [0, 0, 0] # ms in weather, snow and runoff (issue 431: which system the spin-up waits on)
 	for k in int(hours):
+		var t0 := Time.get_ticks_msec()
 		weather.advance(3600.0)
+		var t1 := Time.get_ticks_msec()
 		snow.advance(3600.0)
+		var t2 := Time.get_ticks_msec()
 		runoff.advance(3600.0)
+		t_split[0] += t1 - t0
+		t_split[1] += t2 - t1
+		t_split[2] += Time.get_ticks_msec() - t2
+	if hours > 0.0:
+		_log("weather spin-up split: WeatherMap3D %d ms, SnowCover3D %d ms, runoff %d ms" % t_split)
 	if args.get("weather", "storm") == "afterrain":
 		# The rain stops and the sky breaks up; an hour of sun and wind dries the tops, puddles and wet banks stay.
 		weather.rain_rate = 0.0

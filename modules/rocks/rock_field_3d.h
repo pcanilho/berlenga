@@ -1193,6 +1193,7 @@ public:
 	void rebuild();
 	// Build every cell of every enabled layer that touches p_rect now, whatever the target (benches, stills).
 	int build_area(const Rect2 &p_rect);
+	int finish_streaming(double p_max_msec = 600000.0);
 	void clear();
 	// Where stones of at least p_min_size (b axis, m) meet the ground in p_rect, as VegetationField3D obstacles:
 	// (x, ground y, z, footprint radius). Computed from the placement rules, built or not.
