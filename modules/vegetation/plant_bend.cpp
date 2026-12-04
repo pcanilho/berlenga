@@ -53,8 +53,16 @@ Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind
 		float stiffness = 1.0f;
 		float sway_hz = 1.0f;
 		float sway_damping = 0.15f;
+		bool rigid = false;
+		float rigid_weight = 0.6f;
 		const Ref<ShaderMaterial> mat = p_mesh->surface_get_material(s);
 		if (mat.is_valid()) {
+			// Rigid sway: one rotation about the root by the bend at rigid_weight, no card swing or flutter.
+			rigid = bool(mat->get_shader_parameter(SNAME("rigid_sway")));
+			const Variant rw = mat->get_shader_parameter(SNAME("rigid_weight"));
+			if (rw.get_type() == Variant::FLOAT || rw.get_type() == Variant::INT) {
+				rigid_weight = rw;
+			}
 			const Variant st = mat->get_shader_parameter(SNAME("stiffness"));
 			if (st.get_type() == Variant::FLOAT || st.get_type() == Variant::INT) {
 				stiffness = st;
@@ -94,8 +102,16 @@ Dictionary PlantGenerator::get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind
 		const bool has_uv2 = uv2.size() == verts.size();
 		const bool has_cards = custom0.size() == verts.size() * 4;
 		for (int i = 0; i < verts.size(); i++) {
-			const float w = has_uv2 ? CLAMP(uv2[i].x, 0.0f, 1.0f) : 0.0f;
+			const float w = rigid ? rigid_weight : (has_uv2 ? CLAMP(uv2[i].x, 0.0f, 1.0f) : 0.0f);
 			if (w <= 0.0f) {
+				continue;
+			}
+			if (rigid) {
+				const float r = verts[i].length();
+				const float a = angle * w;
+				angle_max = MAX(angle_max, a);
+				offset_max = MAX(offset_max, 2.0f * r * Math::sin(0.5f * a));
+				reach_max = MAX(reach_max, r);
 				continue;
 			}
 			// The organ's base (the shader's pivot from UV2.y).

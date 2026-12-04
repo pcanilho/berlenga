@@ -473,6 +473,12 @@
 		<member name="water_distance_range" type="Vector2" setter="set_rule_range" getter="get_rule_range" default="Vector2(-1000000, 1000000)">
 			Signed distance to the shoreline range in metres: positive on land, negative under water.
 		</member>
+		<member name="water_flow_fade" type="float" setter="set_rule_fade" getter="get_rule_fade" default="0.0">
+			Soft edge of [member water_flow_range], in m/s.
+		</member>
+		<member name="water_flow_range" type="Vector2" setter="set_rule_range" getter="get_rule_range" default="Vector2(0, 10000)">
+			Current speed where this species grows, in m/s ([method WorldWater.flow_at], read where the map holds water and on its edges). Rooted water plants thin as the current rises: in rivers their biomass falls across 0.01 to 1 m/s and they are rare above 1 m/s (Chambers et al. 1991), so a range of (0, 0.01) with a fade of 0.99 keeps reeds and lilies to a river's slow margins and out of its channel, while still water reads 0.
+		</member>
 		<member name="water_table_fade" type="float" setter="set_rule_fade" getter="get_rule_fade" default="0.0">
 			Soft edge of [member water_table_range], in metres.
 		</member>
@@ -610,7 +616,10 @@
 		<constant name="RULE_WATER_TABLE" value="38" enum="Rule">
 			Metres from the ground down to the summer water table in a dune slack, - standing water (water_table_range); 1000 off the dune belt.
 		</constant>
-		<constant name="RULE_MAX" value="39" enum="Rule">
+		<constant name="RULE_WATER_FLOW" value="39" enum="Rule">
+			The current's horizontal speed over the point, in m/s (water_flow_range); 0 on land and in still water.
+		</constant>
+		<constant name="RULE_MAX" value="40" enum="Rule">
 			Number of rules.
 		</constant>
 		<constant name="DEADWOOD_AVOID" value="0" enum="DeadwoodRule">

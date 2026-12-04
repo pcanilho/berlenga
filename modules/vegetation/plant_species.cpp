@@ -69,6 +69,7 @@ PlantSpecies::PlantSpecies() {
 	ranges[RULE_FLOOD_AGE] = Vector2(0.0f, 10000.0f);
 	ranges[RULE_BANK_EDGE] = Vector2(-10000.0f, 10000.0f);
 	ranges[RULE_WATER_TABLE] = Vector2(-10000.0f, 10000.0f);
+	ranges[RULE_WATER_FLOW] = Vector2(0.0f, 10000.0f);
 }
 
 bool PlantSpecies::uses_forest_edge() const {
@@ -804,6 +805,8 @@ void PlantSpecies::_bind_methods() {
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "bank_edge_fade", PROPERTY_HINT_RANGE, "0,2,0.01,suffix:m"), "set_rule_fade", "get_rule_fade", RULE_BANK_EDGE);
 	ADD_PROPERTYI(PropertyInfo(Variant::VECTOR2, "water_table_range", PROPERTY_HINT_NONE, "suffix:m"), "set_rule_range", "get_rule_range", RULE_WATER_TABLE);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "water_table_fade", PROPERTY_HINT_RANGE, "0,2,0.01,suffix:m"), "set_rule_fade", "get_rule_fade", RULE_WATER_TABLE);
+	ADD_PROPERTYI(PropertyInfo(Variant::VECTOR2, "water_flow_range", PROPERTY_HINT_NONE, "suffix:m/s"), "set_rule_range", "get_rule_range", RULE_WATER_FLOW);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "water_flow_fade", PROPERTY_HINT_RANGE, "0,2,0.01,suffix:m/s"), "set_rule_fade", "get_rule_fade", RULE_WATER_FLOW);
 
 	BIND_ENUM_CONSTANT(RULE_SLOPE);
 	BIND_ENUM_CONSTANT(RULE_HEIGHT);
@@ -844,6 +847,7 @@ void PlantSpecies::_bind_methods() {
 	BIND_ENUM_CONSTANT(RULE_FLOOD_AGE);
 	BIND_ENUM_CONSTANT(RULE_BANK_EDGE);
 	BIND_ENUM_CONSTANT(RULE_WATER_TABLE);
+	BIND_ENUM_CONSTANT(RULE_WATER_FLOW);
 	BIND_ENUM_CONSTANT(RULE_MAX);
 	BIND_ENUM_CONSTANT(DEADWOOD_AVOID);
 	BIND_ENUM_CONSTANT(DEADWOOD_ON);

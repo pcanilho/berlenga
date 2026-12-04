@@ -443,7 +443,7 @@
 			Same meaning as [member CollisionObject3D.collision_mask]. Applies to the chassis (see [member collision_layer]) and to the wheels' ground raycasts: like a [RayCast3D], a wheel only rests on a shape whose collision layer is in this mask, and never on an [Area3D].
 		</member>
 		<member name="differential" type="int" setter="set_differential" getter="get_differential" enum="PhysXVehicle3D.Differential" default="0">
-			How the engine's torque is shared between the wheels with [member PhysXVehicleWheel3D.use_as_traction]. Only with [member drivetrain] set to [constant DRIVETRAIN_ENGINE].
+			How the engine's torque is shared between the wheels with [member PhysXVehicleWheel3D.use_as_traction]. Only with [member drivetrain] set to [constant DRIVETRAIN_ENGINE]; direct drive turns each wheel on its own.
 		</member>
 		<member name="drivetrain" type="int" setter="set_drivetrain" getter="get_drivetrain" enum="PhysXVehicle3D.Drivetrain" default="0">
 			How [member throttle] reaches the wheels. [constant DRIVETRAIN_DIRECT] is wheel torque up to [member max_engine_torque]. [constant DRIVETRAIN_ENGINE] is PhysX's engine drive: an engine, clutch, gearbox and differential, set up with the engine, gearbox and differential properties, which the inspector shows only in that mode. Changing it while playing rebuilds the vehicle.
@@ -585,6 +585,9 @@
 		</constant>
 		<constant name="DIFFERENTIAL_LIMITED_SLIP" value="1" enum="Differential">
 			PhysX's four-wheel-drive differential: torque moves away from a wheel spinning faster than its partner on the same axle, or from the faster axle, past the [code]limited_slip_*[/code] biases.
+		</constant>
+		<constant name="DIFFERENTIAL_LOCKED" value="2" enum="Differential">
+			Each driven axle turns as one, like a spool or a locked differential, and with both axles driven the axles turn together too: a wheel that loses grip cannot spin up on its own, so the other keeps pushing. Off-road and sand buggies often run this. It scrubs the tyres in tight turns on firm ground.
 		</constant>
 		<constant name="DRIVETRAIN_DIRECT" value="0" enum="Drivetrain">
 			Throttle is wheel torque, up to [member max_engine_torque], forward or in reverse.
