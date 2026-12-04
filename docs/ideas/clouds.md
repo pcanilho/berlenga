@@ -1410,10 +1410,25 @@ the sky. Raster is 7 to 23% over it.
 - The multiple scattering table (Hillaire 2020, Psi_ms) was baked for clean air, so the haze's higher orders
   were missing from the sky. WeatherSkyMaterial now bakes that table and the sky irradiance table with the
   haze's grey share in the air, on a worker, whenever the haze moves by a tenth. Small effect here (+3 to 6%).
-- Still open: raster's froxels scatter about 2.1x the sun's light that the sky shader's own maths and the path
-  tracer (0.85x) give for the same first 1.5 km of haze (each drawn alone, the sky black). Not the light's units
-  (both carry pi), the phase (HG against Cornette-Shanks, 8%), the ambient or the cloud shadow. Being traced.
-  An SH-style ambient (Hillaire 2015) made it worse and was not kept.
+- Most of raster's excess was the bench, not the engine. The froxels blend each frame into their history
+  (temporal reprojection, 0.9 a frame), and the bench's sky clock searches for the sun's height over some 18
+  frames before it settles, the first ones before its exposure (x4.7 at 12 degrees) and before the haze dimmed the
+  light. Eight frames later over half of that light was still in the froxels, which is why their brightness did
+  not follow the exposure (x1 against x4.7 changed them by only 1.3x). Found by cutting the sun, sky and GI from
+  the froxels in turn: with all three cut they still glowed, and with reprojection off they went dark. The bench
+  now holds the froxels' history off while the clock searches (_clock_sun). A game sees the same lag for some 20
+  frames after any jump of the light (0.1 s at 174 Hz), as in stock Godot.
+- Settled (40 frames, or the fixed bench), raster sits +10%, +14%, +4% over PT down the sky. All of it is the
+  haze's sky light: with the froxels' ambient off raster is -8%, -5%, -10%. A proper integral of the radiance map
+  times the phase (12 directions drawn from Henyey-Greenstein) gives raster's figure or a little more, so raster's
+  sky light is the faithful one; the path tracer's sky rows do not move with 0 or 3 bounces, which suggests its
+  haze takes no sky light. Not kept: the estimator was no better than stock.
+- Still open, the sun's light alone (sky black, 12 degree sun, top row): the sky shader's own single scattering
+  of the first 1.5 km is 0.035 (Cornette-Shanks; 0.038 with Henyey-Greenstein at this angle, cos 0.67), the
+  froxels 0.054 (+42%), the path tracer 0.028 (-27%), the same light, extinction and phase. The ratio of froxels to
+  PT falls from 2.0 to 1.6 as the haze thickens from 40 km to 12 km visibility, so something scales with the
+  optical depth on one side. Next: the froxels' thin-fog path and PT's haze next event, each against the
+  analytic figure.
 
 Bench: docs/bench/weather --view=shafts --sky-clock, --env-props=tonemap_mode:0,tonemap_exposure:0.25 for linear
 frames; --env-props=volumetric_fog_enabled:1,volumetric_fog_length:1 hands the whole haze to the sky.
