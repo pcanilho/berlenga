@@ -728,6 +728,9 @@ func _apply(kind_name: String) -> void:
 			surface.ground_type = GroundSurface3D.GROUND_SOIL
 			surface.moisture = 0.2
 			surface.litter_cover = 1.0
+		"dry_soil":
+			surface.ground_type = GroundSurface3D.GROUND_SOIL
+			surface.moisture = 0.05
 		_:
 			surface.ground_type = GroundSurface3D.GROUND_SOIL
 			surface.moisture = 0.2
@@ -6291,7 +6294,7 @@ func _run_drift_tests() -> void:
 
 	# The slide.
 	var results := {}
-	for k in ["dry_sand", "damp_sand"]:
+	for k in ["dry_sand", "damp_sand", "dry_soil"]:
 		await _soil_scene(k)
 		var car := _make_car(1500.0, 700.0, Vector3(0, 0.9, 0))
 		for c in car.get_children():
@@ -6333,6 +6336,9 @@ func _run_drift_tests() -> void:
 	_check("the sand pushes back on a sliding sidewall (Ishigami et al. 2007)", results["dry_sand"][1] > 100.0, "%.0f N" % results["dry_sand"][1])
 	_check("dry sand raises a dust plume about as tall as the car", results["dry_sand"][2] > 0.1 and results["dry_sand"][3] >= 1.0, "%.2f kg, to %.2f m" % [results["dry_sand"][2], results["dry_sand"][3]])
 	_check("damp sand raises no dust", results["damp_sand"][2] == 0.0, "%.3f kg" % results["damp_sand"][2])
+	# Bare dry soil is a dirt road to a tyre: AP-42's factor at a dirt road's 11 % silt against beach sand's 4.8 %, so
+	# per metre about (11 / 4.8)^0.7 = 1.8 times the sand's (both cars slide alike; the share of the run differs a little).
+	_check("dry bare soil raises dust as an unpaved dirt road (AP-42 13.2.2)", results["dry_soil"][2] > 0.1 and results["dry_soil"][3] >= 1.0, "%.2f kg (dry sand %.2f kg), to %.2f m" % [results["dry_soil"][2], results["dry_sand"][2], results["dry_soil"][3]])
 
 
 # Light rain (3 mm/h) on a 15 degree bank whose upper half a fire left bare and water-repellent (DeBano 2000): the
