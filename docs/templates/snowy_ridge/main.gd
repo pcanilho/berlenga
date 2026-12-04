@@ -6,6 +6,7 @@ extends Node3D
 #   --knob=name=value  one "Change it" setting, as the guide lists it
 #   --frames=N         frames drawn before --out is saved (default 32)
 #   --detail           the close view of a lee slope the knobs are judged from
+#   --no-rocks         leave the rocks out (to tell stones from snow in a frame)
 #   --raster           raster only (the scene path traces otherwise)
 #   --scans=DIR        the optional last step: load the CC0 scanned textures from DIR (the art repository's
 #                      terrain_layers folder) over the engine's own materials
@@ -23,7 +24,7 @@ func _enter_tree() -> void:
 		var kv := String(args["knob"]).split("=", true, 1)
 		_knob(kv[0], kv[1] if kv.size() > 1 else "")
 	var step := int(args.get("step", "4"))
-	if step < 2:
+	if step < 2 or args.has("no-rocks"):
 		$Rocks.free()
 	if step < 3:
 		for n in ["Snow", "SnowSurface", "Cornices"]:
@@ -32,6 +33,10 @@ func _enter_tree() -> void:
 		$Weather.cloud_cover = 0.0
 	# The close view the knobs and the scans are judged from: a lee slope 260 m along from the hero view. The snow
 	# follows Hero (its drift relief covers 96 m round it), so Hero itself moves.
+	if args.has("cam"):
+		var c := String(args["cam"]).split_floats(",")
+		var l := String(args.get("look", "0,0,0")).split_floats(",")
+		$Hero.look_at_from_position(Vector3(c[0], c[1], c[2]), Vector3(l[0], l[1], l[2]))
 	if args.has("detail"):
 		$Hero.look_at_from_position(Vector3(-135, 545, -320), Vector3(-110, 528, -298))
 

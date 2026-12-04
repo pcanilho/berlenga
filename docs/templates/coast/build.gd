@@ -49,7 +49,10 @@ func _init() -> void:
 
 	var env := Environment.new()
 	var sky := Sky.new()
-	sky.sky_material = WeatherSkyMaterial.new()
+	var sky_mat := WeatherSkyMaterial.new()
+	# No aircraft contrails: a straight streak across the sky reads as a fault in a still.
+	sky_mat.set_shader_parameter("cloud_contrail_traffic", 0.0)
+	sky.sky_material = sky_mat
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
@@ -63,7 +66,8 @@ func _init() -> void:
 	_own(root, we)
 
 	# The coast (the terrain thread's setup): the sea along the +z edge as the only outlet, and a coast line drawn
-	# with the sea on its left that juts out round a headland; the generator shapes the beach, dunes and seabed.
+	# with the sea on its left; the generator shapes the beach, dunes and seabed. The headland is the high ground the
+	# line skirts at its east end: a jut drawn out into the sea came out as a sea-level bar closing the bay.
 	var terrain := TerrainGenerator3D.new()
 	terrain.name = "Terrain"
 	terrain.size = Vector2(2048, 2048)
@@ -81,7 +85,7 @@ func _init() -> void:
 	# A sandy beach along the bay for the dunes to build behind; the headland keeps its cliffs.
 	coast.beach_width = 80.0
 	var cc := Curve3D.new()
-	for p in [Vector3(1000, 0, 250), Vector3(450, 0, 250), Vector3(320, 0, 700), Vector3(150, 0, 760), Vector3(40, 0, 320), Vector3(-1000, 0, 380)]:
+	for p in [Vector3(1000, 0, 250), Vector3(450, 0, 250), Vector3(40, 0, 320), Vector3(-1000, 0, 380)]:
 		cc.add_point(p)
 	coast.curve = cc
 	_own(terrain, coast)
