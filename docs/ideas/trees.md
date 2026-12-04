@@ -4591,6 +4591,15 @@ rendering/mesh_lod/lod_change/shadow_texel_lod, on). Same frame: shadow triangle
 unchanged; ground shadows of the willows and saplings read the same at 100% crop (remaining pixel differences are
 wind and streaming between runs). The path tracer traces its own shadows and is unchanged.
 
+### 9g. A 0.1 level (4 Dec, performance)
+
+A floodplain willow's leaf surface went from its 0.05 level (1.35 million triangles, the far mesh's own) straight to
+0.2 (405 thousand): at 1080p and 75 degrees it held the 0.05 leaves from 63 m to 250 m, some 90 triangles a pixel.
+TREE_LODS gains { 0.1, 0.274, 0.017 } between them, the geometric middle as 9e's 0.4 level (keep and thinnest tube on
+the ladder's curve; leaves still pruned by Cook et al. 2007 with the 1 / (1 + error / L)^2 floor). Three willows at
+130 m, 1920x1080 raster: 4.33 M -> 2.36 M triangles; crop mean colour within 0.9 of 255, crowns read the same at 100%
+crop. light_far_meshes still starts at the 0.2 level.
+
 ### 5bp. Satoyama coppice oaks (2 Dec; vegetation's gap for the bamboo meadow's small broadleaf trees)
 
 PRESET_KONARA_OAK (Quercus serrata) and PRESET_SAWTOOTH_OAK (Q. acutissima), the coppice oaks of Japanese

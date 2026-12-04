@@ -17795,8 +17795,11 @@ struct TreeLod {
 // The 0.4 level (trees.md 9e): the geometric middle of 0.2 and 0.8, its keep and thinnest tube on the ladder's own
 // curve (keep about error^-0.95, tubes the geometric mean); a far broadleaf held its 0.2 leaves (95 thousand
 // triangles on a stand beech) from 215 m to 860 m.
+// The 0.1 level (trees.md 9g) splits the widest step the same way: a floodplain willow held its 0.05 leaves (1.35
+// million triangles, some 90 a pixel) from 63 m to 250 m at 1080p.
 static const TreeLod TREE_LODS[] = {
 	{ 0.05f, 0.5f, 0.01f },
+	{ 0.1f, 0.274f, 0.017f },
 	{ 0.2f, 0.15f, 0.03f },
 	{ 0.4f, 0.078f, 0.05f },
 	{ 0.8f, 0.04f, 0.08f },
@@ -24886,7 +24889,7 @@ void TreeGenerator::_promote_lod1(Builder &r_b, Dictionary &r_lods) const {
 	}
 	r_b.indices = r_lods[first];
 	r_lods.erase(first);
-	const Variant second = TREE_LODS[1].error;
+	const Variant second = TREE_LODS[2].error; // The 0.2 level (0.1 sits between it and the first).
 	if (light_far_meshes && r_lods.has(second)) {
 		r_b.indices = r_lods[second];
 		r_lods.erase(second);
