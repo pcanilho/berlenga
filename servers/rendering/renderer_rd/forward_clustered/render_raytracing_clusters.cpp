@@ -206,11 +206,11 @@ void RTClusters::finalize() {
 	}
 }
 
-bool RTClusters::is_ready(void *p_mesh_surface) {
+bool RTClusters::is_ready(void *p_mesh_surface, uint32_t p_lod) {
 	if (!_active() || p_mesh_surface == nullptr) {
 		return false;
 	}
-	const RID index_buffer = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_index_buffer(p_mesh_surface, 0);
+	const RID index_buffer = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_index_buffer(p_mesh_surface, p_lod);
 	if (!index_buffer.is_valid()) {
 		return false;
 	}
@@ -431,15 +431,15 @@ Error RTClusters::_build_templates() {
 	return err;
 }
 
-RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas) {
+RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas) {
 	if (!_active() || p_mesh_surface == nullptr || !p_vertices.is_valid() || p_replicas == 0 || p_vertex_count == 0) {
 		return RID();
 	}
 	RD *rd = RD::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
-	const RID index_buffer = mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface, 0);
-	const uint32_t index_count = index_buffer.is_valid() ? mesh_storage->mesh_surface_get_index_count(p_mesh_surface, 0) : 0;
+	const RID index_buffer = mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface, p_lod);
+	const uint32_t index_count = index_buffer.is_valid() ? mesh_storage->mesh_surface_get_index_count(p_mesh_surface, p_lod) : 0;
 	const uint32_t vertex_count = mesh_storage->mesh_surface_get_vertex_count(p_mesh_surface);
 	if (index_count < 3 || vertex_count != p_vertex_count) {
 		return RID();
