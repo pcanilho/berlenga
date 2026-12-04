@@ -17,6 +17,7 @@ extends Node3D
 #                    cloud reprojection on; before the still, --time-frames=N (240) live frames are timed and printed
 #                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg adds DLSS frame generation
 #   --sky-params=name:value,...  the weather sky's shader parameters (cloud_steps, cloud_light_steps, ...): cost A/B
+#   --sky-reprojection-half  the sky's reprojection accumulates at half resolution
 #   --no-cover-map   the weather sky computes its cover noises per sample instead of reading the baked map
 #   --wind=x,z       fallback wind in m/s (default 3,1); 0,0 for still grass
 #   --weather        a WeatherMap3D drives the wind instead
@@ -997,6 +998,8 @@ void fragment() {
 		ws.set_shader_parameter("cloud_cover", 0.6)
 		# --sky-params=name:value,...: the sky's shader parameters, for A/B cost checks (issue 435).
 		for a in OS.get_cmdline_user_args():
+			if a == "--sky-reprojection-half":
+				ProjectSettings.set_setting("rendering/environment/sky/reprojection_resolution", 1)
 			if a.begins_with("--sky-params="):
 				for pair in a.substr(13).split(","):
 					var nv := pair.split(":")

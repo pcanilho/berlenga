@@ -2969,6 +2969,9 @@
 		<member name="rendering/environment/screen_space_reflection/half_size" type="bool" setter="" getter="" default="true" keywords="resolution">
 			If [code]true[/code], screen-space reflections will be rendered at half size and then upscaled before being added to the scene. This is faster but may look pixelated or cause flickering. If [code]false[/code], screen-space reflections will be rendered at full size.
 		</member>
+		<member name="rendering/environment/sky/reprojection_resolution" type="int" setter="" getter="" default="0">
+			The resolution a sky shader with [code]render_mode half_res_reprojection[/code] accumulates its half resolution pass at, drawing one pixel of every 4x4 block a frame: [code]Full[/code] (0) the screen's, [code]Half[/code] (1) half of it on each axis, a quarter of the pixels drawn each frame (as the plain half resolution pass), upsampled where the sky is drawn.
+		</member>
 		<member name="rendering/environment/ssao/adaptive_target" type="float" setter="" getter="" default="0.5">
 			Quality target to use when [member rendering/environment/ssao/quality] is set to [code]Ultra[/code]. A value of [code]0.0[/code] provides a quality and speed similar to [code]Medium[/code] while a value of [code]1.0[/code] provides much higher quality than any of the other settings at the cost of performance.
 		</member>
