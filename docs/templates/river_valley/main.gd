@@ -42,6 +42,11 @@ func _ready() -> void:
 		$Ground.material.load_scan_set(dir)
 	var env: Environment = $Environment.environment
 	env.pathtracing_enabled = not args.has("raster") and not Engine.is_editor_hint()
+	# Path traced frames go through DLSS at scale 1.0 (DLAA), as the fork ships them: Ray Reconstruction denoises only
+	# inside DLSS's upscale, and without it the frame is traced with no denoiser at all.
+	if env.pathtracing_enabled:
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_scale = 1.0
 	if int(args.get("step", "4")) >= 3:
 		_grow_bank_plants.call_deferred()
 	if args.has("cam"):

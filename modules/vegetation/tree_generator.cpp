@@ -28345,7 +28345,11 @@ Ref<Biome> TreeGenerator::make_stand(Stand p_stand, int p_variants) {
 			// fade's two ends are the same length, so each range starts its fade past the water's edge.
 			old->set_rule_range(PlantSpecies::RULE_WATER_DEPTH, Vector2(0.0f, 0.0f));
 			old->set_rule_fade(PlantSpecies::RULE_WATER_DEPTH, 0.05f);
-			old->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(1.5f, 66.0f));
+			// Back from the water by about their crown's radius less a quarter of a 10 m channel: past about 10 m wide a
+			// river's own width keeps its channel open, bank shade no longer matters there (Davies-Colley 1997, in
+			// Davies-Colley and Rutherford's stream shade review); trunks at 1.5 m with 6 m crowns closed over the
+			// valley's 10 m river (west scout, 4 Dec). None nearer than 3 m, all from 4.5 m.
+			old->set_rule_range(PlantSpecies::RULE_WATER_DISTANCE, Vector2(4.5f, 66.0f));
 			old->set_rule_fade(PlantSpecies::RULE_WATER_DISTANCE, 1.5f);
 			list.push_back(old);
 			Ref<PlantSpecies> thicket = _stand_species(PRESET_WHITE_WILLOW, false, p_variants, FORM_SAPLING);
@@ -28361,12 +28365,12 @@ Ref<Biome> TreeGenerator::make_stand(Stand p_stand, int p_variants) {
 			list.push_back(thicket);
 			// Open-grown alder in the light the willows leave (shade under 0.3).
 			Ref<PlantSpecies> alder = open(PRESET_BLACK_ALDER, 0.3f);
-			clip(alder, PlantSpecies::RULE_WATER_DISTANCE, Vector2(4.0f, 60.0f), 6.0f);
+			clip(alder, PlantSpecies::RULE_WATER_DISTANCE, Vector2(5.0f, 60.0f), 2.0f); // its fade too ends 3 m from the water
 			// Black poplar where the ground rises out of the willows: the giant of the softwood floodplain, scattered
 			// (Cottrell 2004: wild Populus nigra stands on the gravel and sand the river lays and moves; trees.md 5bf).
 			Ref<PlantSpecies> poplar = open(PRESET_BLACK_POPLAR, 0.35f);
 			poplar->set_follow_flow(true);
-			clip(poplar, PlantSpecies::RULE_WATER_DISTANCE, Vector2(3.0f, 70.0f), 6.0f);
+			clip(poplar, PlantSpecies::RULE_WATER_DISTANCE, Vector2(10.0f, 70.0f), 3.0f); // a crown 20 m across: 7 m back at least
 			stand_forest_shade = 0.4f;
 		} break;
 		case STAND_BEAVER_POND: {

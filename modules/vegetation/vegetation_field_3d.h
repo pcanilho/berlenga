@@ -631,6 +631,7 @@ private:
 		float d0 = 0.0f; // m: where the streamed tail's inverse-square thinning starts (half the range)
 		float range = 0.0f;
 		float reach = 0.0f;
+		bool dry_rooted = false; // Takes no standing water: kept off open water, as placement keeps it.
 	};
 	LocalVector<FarTreeKind> far_tree_kinds; // Per canopy species; empty until built (_far_tree_kinds).
 	bool far_tree_kinds_built = false;

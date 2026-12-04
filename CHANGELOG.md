@@ -6,6 +6,11 @@ Every pull request adds its entry as a file in `changelog.d/` (see [changelog.d/
 
 ## Unreleased
 
+## build-6e71166f (2026-12-04)
+
+### Fixed
+- Path tracing on Vulkan: ray tracing pipelines get real shader modules again. Since the deferred raster modules, a raygen, hit or miss stage with specialization constants had none, so the GPU could hang (device lost) or trace scenes without their geometry (#432, #438).
+
 ## build-14e449ba (2026-12-04)
 
 ### Added

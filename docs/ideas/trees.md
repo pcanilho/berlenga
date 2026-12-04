@@ -2794,6 +2794,15 @@ As built:
   the edge. VegetationField3D also keeps any plant whose water depth range ends at the surface off open water by the
   water contract itself (WorldWater.height_at within 0.5 m of its ground), since a data map's cells can be wider than a
   stream (12 m over the valley's 10 m river): 0 of 9,500 plants near the valley's bank spot in the channel.
+- Open channel from above (4 Dec): a 10 m river shows open water once the trees stand back from it (shade stops
+  mattering past about 10 m width, Davies-Colley 1997 via DOC NZ; shaded streams are 1.2 to 5.9 m wide, Hawkins et al.
+  1983). Old willow trunks start 4.5 m back (fade 1.5), open alder 5 m, poplar 10 m, so the 9.6 m crowns
+  (Popovic et al. 2024) meet the bank, not the far one. The map's water distance read 11 m at trunks 1 m from the river
+  (cells wider than the stream), so a dry-rooted species with a setback past 1 m also checks six points on that circle
+  against WorldWater.height_at (water within the radius below the root counts). Old willows within 2 m of the wetted
+  channel near the valley's bank spot: 5 of 333 before, 0 of 298 after; 96 % stand over 8 m back. The far band skips
+  dry-rooted trees over open water too. From a 70 m camera looking 11 degrees down, a 17 m crown still hides water up
+  to about 85 m behind it: that is the view, not placement.
 - Not done: flood marks (a silt line on the trunks at the high-water height); the bark's vertex colour can only darken,
   so a silt crust needs its own shader term.
 
