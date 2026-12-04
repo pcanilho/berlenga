@@ -90,6 +90,7 @@ extends Node3D
 #   --fire=W          clouds views: a fire plume of W watts convective heat 5 km ahead (a WorldFire stub) in dry air
 #                     (humidity 0.3), the weather advanced 30 minutes: its fire cloud at its own condensation level
 #   --no-reprojection  clouds view: every half resolution pixel every frame (WeatherSkyMaterial.cloud_reprojection off)
+#   --sky-reprojection-half  the sky's reprojection accumulates at half resolution (rendering/environment/sky/reprojection_resolution)
 #   --no-cover-map    clouds views: the sky computes the cover noises per sample (WeatherMap3D.cloud_cover_map off)
 #   --no-cell-prune   clouds views: the single clouds' grid tests all nine neighbours (A/B for profiling)
 #   --pan=D           clouds view: the camera turns D degrees a second (reprojection under motion)
@@ -207,6 +208,7 @@ func _ready() -> void:
 		elif a.begins_with("--fire="): fire_w = float(a.substr(7))
 		elif a == "--no-sky-shadow": no_sky_shadow = true
 		elif a == "--no-cover-map": no_cover_map = true
+		elif a == "--sky-reprojection-half": ProjectSettings.set_setting("rendering/environment/sky/reprojection_resolution", 1)
 		elif a == "--no-cell-prune": no_cell_prune = true
 		elif a == "--no-cloud-sky": no_cloud_sky = true
 		elif a == "--froxel-haze": froxel_haze = true

@@ -1532,7 +1532,10 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	// a Bayer order, and sky_reproject.glsl keeps the rest from last frame at full resolution.
 	static const uint8_t bayer[16] = { 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12 };
 
-	const Size2i size = p_sky->screen_size;
+	// rendering/environment/sky/reprojection_resolution: the accumulation at the screen's resolution or half of it (the
+	// pass then draws a sixteenth of a quarter of the pixels a frame; HALF_RES_COLOR reads it filtered either way).
+	const int divisor = GLOBAL_GET_CACHED(int, "rendering/environment/sky/reprojection_resolution") == 1 ? 2 : 1;
+	const Size2i size = p_sky->screen_size / divisor;
 	if (size.x < 4 || size.y < 4) {
 		return;
 	}
