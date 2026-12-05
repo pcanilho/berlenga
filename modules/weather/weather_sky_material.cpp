@@ -92,6 +92,12 @@ uniform sampler3D cloud_light_grid : filter_linear, repeat_disable;
 uniform vec4 cloud_light_grid_box = vec4(0.0);
 uniform vec2 cloud_light_grid_y = vec2(0.0, 1.0);
 uniform bool cloud_light_grid_enabled = true;
+// The empty-space grid (WeatherMap3D._build_skip_grid()) over the light grid's box: per voxel the distance (m) a
+// view step may jump from anywhere in it without meeting cloud; info: the evolve span it holds for, on. cloud_skip
+// 0 turns the jumps off (an A/B switch for profiling).
+uniform sampler3D cloud_skip_grid : filter_nearest, repeat_disable;
+uniform vec3 cloud_skip_info = vec3(0.0);
+uniform float cloud_skip = 1.0;
 // The bake before, faded out over a second after each new bake is swapped in (as probe updates are blended in over
 // frames): swapped at once, every cloud's shaded side lit up or darkened in one frame. Box: corner x, corner z, size,
 // the old bake's weight (0 once faded). Same levels as the new one (WeatherMap3D skips the fade when they differ).
@@ -410,6 +416,8 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	float t = t0 + jitter * ds;
 	bool fine = false;
 	int empty = 0;
+	// The empty-space grid holds while the clouds' evolve is inside the span it was baked for.
+	bool skip_on = cloud_skip > 0.5 && cloud_skip_info.z > 0.5 && cloud_light_grid_box.w > 0.5 && (cloud_skip_info.x > cloud_skip_info.y || (cloud_evolve >= cloud_skip_info.x && cloud_evolve <= cloud_skip_info.y));
 	// Where the short steps last ended: a long step's hit goes back no further, so it never walks the same clear
 	// stretch twice (with the cheap sample below, a long step in a hole the erosion opened inside the shape would
 	// otherwise have sent the march back over that hole for ever).
@@ -439,6 +447,17 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 				if (empty >= 4) {
 					fine = false;
 					t_back = t + st;
+				}
+			} else if (skip_on) {
+				// Clear air: jump the empty-space grid's distance where it is longer than a step (Nubis Cubed's
+				// max(sdf, step); Hart 1995), the nearest voxel's value (a Chebyshev bound, so any direction is safe).
+				vec3 su = vec3((p.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (p.y - cloud_light_grid_y.x) / (cloud_light_grid_y.y - cloud_light_grid_y.x), (p.z - cloud_light_grid_box.y) / cloud_light_grid_box.z);
+				if (all(greaterThanEqual(su, vec3(0.0))) && all(lessThan(su, vec3(1.0)))) {
+					float jump = texelFetch(cloud_skip_grid, ivec3(su.xzy * vec3(128.0, 128.0, 32.0)), 0).r;
+					// Whole long steps only: the march's samples stay on the same lattice as without the jump, so the
+					// frame is unchanged (a jump to any length moved every later sample, and the clouds the long steps
+					// happened to find changed with it).
+					st = max(st, floor(jump / ds) * ds);
 				}
 			}
 			t += st;
@@ -2875,6 +2894,19 @@ void WeatherSkyMaterial::set_cloud_light_grid_prev(const Ref<Texture3D> &p_grid,
 		cloud_light_grid_prev = grid;
 	}
 	rs->material_set_param(m, "cloud_light_grid_prev_box", Vector4(p_corner.x, p_corner.y, MAX(p_size, 1.0f), grid.is_valid() ? CLAMP(p_weight, 0.0f, 1.0f) : 0.0f));
+}
+
+// The empty-space grid (WeatherMap3D._build_skip_grid()), over the light grid's box; p_span the evolve range it bounds
+// the clouds over (x > y: any evolve).
+void WeatherSkyMaterial::set_cloud_skip_grid(const Ref<Texture3D> &p_grid, const Vector2 &p_span) {
+	RenderingServer *rs = RS::get_singleton();
+	const RID m = get_rid();
+	const RID grid = p_grid.is_valid() ? p_grid->get_rid() : RID();
+	if (grid != cloud_skip_grid) {
+		rs->material_set_param(m, "cloud_skip_grid", grid.is_valid() ? Variant(grid) : Variant());
+		cloud_skip_grid = grid;
+	}
+	rs->material_set_param(m, "cloud_skip_info", Vector3(p_span.x, p_span.y, grid.is_valid() ? 1.0f : 0.0f));
 }
 
 void WeatherSkyMaterial::set_cloud_cover_map(const Ref<Texture2D> &p_a, const Vector4 &p_a_rect, const Ref<Texture2D> &p_b, const Vector4 &p_b_rect, float p_size, float p_blend) {

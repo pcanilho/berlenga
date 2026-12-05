@@ -1563,3 +1563,14 @@ the pass 37%; the light march 6%). Plan, in Nubis Cubed's order of gain:
    less a margin, as Nubis's max(sdf, step). Unreal's corner sampling is the conservative test.
 2. Adaptive step length by distance (Nubis's sqrt law) in place of the fixed count over the path.
 3. More of the light from voxels: the light grid read nearer than 512 m where its depth is reliable.
+
+Step 1 built (5 Dec 2026): the empty-space grid. The light grid's bake also marks each voxel occupied where the
+cloud's base shape is positive at its centre or a corner of its lower face, now or 30 s of evolution ahead (the grid
+is read until the next bake lands), dilates by a voxel, and stores per voxel the Chebyshev distance to occupied
+cells (the gap between cells on each axis, a lower bound on the Euclidean distance, so a jump of it in any direction
+is safe; Hart 1995). Clear-air long steps jump by it, in whole long steps so the samples stay on the same lattice:
+the frame is unchanged (sky bench, low sun, cover 0.6: largest difference 6 in 255 at 3 pixels; cover 0.25: 1).
+A first version that jumped by the exact distance moved every later sample and changed the low-sun frame round the
+sun (p99 14); a two-voxel dilation changed nothing, so it was the sample placement, not missed cloud. CPU renderer:
+-11% at cover 0.6, within noise at 0.25 (its clear air is already the cheap sample); WeatherSkyMaterial cloud_skip
+0 turns it off for the PC A/B.
