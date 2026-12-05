@@ -4919,6 +4919,17 @@ void WeatherMap3D::LightGridBake::row(uint32_t p_row, void *) {
 		}
 		tau_w[(level * n + int(p_row)) * n + xi] = t;
 		const float sigma = WeatherClouds::extinction_at(state, p);
+		{
+			// Occupancy: the centre and the lower face's corners (Unreal samples voxel corners for its empty-space
+			// grid), now and at the grid's last read; the dilation in _build_skip_grid covers what falls between.
+			const float yb = y0 + level * dy;
+			const Vector3 q[5] = { p, Vector3(p.x - 0.5f * texel, yb, p.z - 0.5f * texel), Vector3(p.x + 0.5f * texel, yb, p.z - 0.5f * texel), Vector3(p.x - 0.5f * texel, yb, p.z + 0.5f * texel), Vector3(p.x + 0.5f * texel, yb, p.z + 0.5f * texel) };
+			bool occ = sigma > 0.0f;
+			for (int k = 0; k < 5 && !occ; k++) {
+				occ = (k > 0 && WeatherClouds::extinction_at(state, q[k]) > 0.0f) || (evolving && WeatherClouds::extinction_at(state_ahead, q[k]) > 0.0f);
+			}
+			occupied_w[(level * n + int(p_row)) * n + xi] = occ ? 1 : 0;
+		}
 		lit_w[(level * n + int(p_row)) * n + xi] = (1.0f - Math::exp(-sigma * texel)) / (1.0f + 0.75f * (1.0f - 0.85f) * t);
 		sigma_w[(level * n + int(p_row)) * n + xi] = sigma;
 		if (level == 0) {
@@ -4989,6 +5000,15 @@ void WeatherMap3D::_start_light_grid_bake() {
 	lb.sheets.resize(kLightGridResolution * kLightGridResolution * 2);
 	lb.sheets_w = lb.sheets.ptrw();
 	lb.ground_y = c.y;
+	lb.occupied.resize(kLightGridResolution * kLightGridResolution * kLightGridLevels);
+	lb.occupied_w = lb.occupied.ptrw();
+	lb.state_ahead = lb.state;
+	lb.evolving = lb.state.evolve >= 0.0f;
+	// The grid is last read about two bake periods after this one starts (the next bake, a level a frame, then its
+	// swap): it bounds the clouds over kSkipGridWindow seconds of their evolution from now.
+	if (lb.evolving) {
+		lb.state_ahead.evolve += time_scale * kSkipGridWindow / MAX(cloud_lifetime, 1.0f);
+	}
 	lb.level = kLightGridLevels - 1;
 	_launch_light_grid_level();
 }
@@ -5172,8 +5192,112 @@ void WeatherMap3D::_build_light_grid_texture() {
 	light_grid_drift = lb.state.drift;
 	light_grid_y0 = lb.y0;
 	light_grid_y1 = lb.y1;
+	_build_skip_grid();
 	_build_cloud_sky_map();
 	_apply_light_grid();
+}
+
+// The empty-space grid from the bake's occupancy. Dilated by a voxel (a cloud between the samples, or moved by the
+// wind stretch the grid's slide leaves out), then, per voxel, the Chebyshev distance to the nearest occupied voxel as
+// the gap between their cells on each axis: a step of that length from anywhere in the voxel changes no coordinate
+// by more, so it cannot reach cloud (a lower bound on the Euclidean distance, so safe to sphere trace by; Hart 1995).
+// Separable: the gap along x, then the max-plus over z, then over y. Capped horizontally at the box's edge, past
+// which the grid knows nothing.
+void WeatherMap3D::_build_skip_grid() {
+	const LightGridBake &lb = *light_grid_bake;
+	const int n = kLightGridResolution;
+	const int nl = kLightGridLevels;
+	const float hx = lb.texel;
+	const float hy = (lb.y1 - lb.y0) / nl;
+	const uint8_t *occ = lb.occupied.ptr();
+	Vector<uint8_t> dil;
+	dil.resize(n * n * nl);
+	uint8_t *dw = dil.ptrw();
+	for (int l = 0; l < nl; l++) {
+		for (int z = 0; z < n; z++) {
+			for (int x = 0; x < n; x++) {
+				uint8_t o = 0;
+				for (int k = MAX(l - 1, 0); k <= MIN(l + 1, nl - 1) && !o; k++) {
+					for (int j = MAX(z - 1, 0); j <= MIN(z + 1, n - 1) && !o; j++) {
+						for (int i = MAX(x - 1, 0); i <= MIN(x + 1, n - 1) && !o; i++) {
+							o = occ[(k * n + j) * n + i];
+						}
+					}
+				}
+				dw[(l * n + z) * n + x] = o;
+			}
+		}
+	}
+	const float far = 1e9f;
+	auto gap = [](int p_d, float p_h) { return p_d <= 0 ? 0.0f : (p_d - 1) * p_h; };
+	Vector<float> a;
+	a.resize(n * n * nl);
+	float *aw = a.ptrw();
+	// Along x.
+	for (int l = 0; l < nl; l++) {
+		for (int z = 0; z < n; z++) {
+			const uint8_t *row = dw + (l * n + z) * n;
+			for (int x = 0; x < n; x++) {
+				// Outward from x, until the gap alone passes the best found (each pass below likewise).
+				float d = far;
+				for (int r = 0; r < n && gap(r, hx) < d; r++) {
+					if ((x - r >= 0 && row[x - r]) || (x + r < n && row[x + r])) {
+						d = gap(r, hx);
+					}
+				}
+				aw[(l * n + z) * n + x] = d;
+			}
+		}
+	}
+	// Over z, then over y: d(v) = min over w of max(d(w), gap(v, w)).
+	Vector<float> b;
+	b.resize(n * n * nl);
+	float *bw = b.ptrw();
+	for (int l = 0; l < nl; l++) {
+		for (int x = 0; x < n; x++) {
+			for (int z = 0; z < n; z++) {
+				float d = far;
+				for (int r = 0; r < n && gap(r, hx) < d; r++) {
+					if (z - r >= 0) {
+						d = MIN(d, MAX(aw[(l * n + z - r) * n + x], gap(r, hx)));
+					}
+					if (z + r < n) {
+						d = MIN(d, MAX(aw[(l * n + z + r) * n + x], gap(r, hx)));
+					}
+				}
+				bw[(l * n + z) * n + x] = d;
+			}
+		}
+	}
+	Vector<uint8_t> bytes;
+	bytes.resize(n * n * 4);
+	Vector<Ref<Image>> levels;
+	for (int l = 0; l < nl; l++) {
+		float *o = reinterpret_cast<float *>(bytes.ptrw());
+		for (int z = 0; z < n; z++) {
+			for (int x = 0; x < n; x++) {
+				float d = far;
+				for (int r = 0; r < nl && gap(r, hy) < d; r++) {
+					if (l - r >= 0) {
+						d = MIN(d, MAX(bw[((l - r) * n + z) * n + x], gap(r, hy)));
+					}
+					if (l + r < nl) {
+						d = MIN(d, MAX(bw[((l + r) * n + z) * n + x], gap(r, hy)));
+					}
+				}
+				const float edge = MIN(MIN(x, n - 1 - x), MIN(z, n - 1 - z)) * hx;
+				o[z * n + x] = MIN(d, edge);
+			}
+		}
+		levels.push_back(Image::create_from_data(n, n, false, Image::FORMAT_RF, bytes));
+	}
+	if (skip_grid_texture.is_null()) {
+		skip_grid_texture.instantiate();
+		skip_grid_texture->create(Image::FORMAT_RF, n, n, nl, false, levels);
+	} else {
+		skip_grid_texture->update(levels);
+	}
+	skip_grid_span = lb.evolving ? Vector2(lb.state.evolve, lb.state_ahead.evolve) : Vector2(-1.0f, -1.0f);
 }
 
 // The clouds' sky visibility, the share of the clear sky's diffuse light that reaches the ground through them: a
@@ -5314,6 +5438,7 @@ void WeatherMap3D::_apply_light_grid() {
 	}
 	// Between bakes the grid slides with the clouds.
 	sky_material->set_cloud_light_grid(light_grid_texture, light_grid_corner + (cloud_drift - light_grid_drift), kLightGridExtent, light_grid_y0, light_grid_y1);
+	sky_material->set_cloud_skip_grid(skip_grid_texture, skip_grid_span);
 	sky_material->set_cloud_light_grid_prev(light_grid_fade > 0.0f ? Ref<Texture3D>(light_grid_prev_texture) : Ref<Texture3D>(), light_grid_prev_corner + (cloud_drift - light_grid_prev_drift), kLightGridExtent, light_grid_fade);
 	if (cloud_sky_texture.is_valid() && publish_shader_globals) {
 		const Vector2 corner = light_grid_corner + (cloud_drift - light_grid_drift);

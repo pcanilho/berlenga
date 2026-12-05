@@ -58,6 +58,7 @@ private:
 	RID cloud_shadow_map; // the last one given, so a moving corner does not rebind the texture
 	RID cloud_light_grid; // likewise
 	RID cloud_light_grid_prev; // the bake fading out
+	RID cloud_skip_grid;
 	RID cloud_cover_map_a; // the cover map's two bakes (WeatherMap3D)
 	RID cloud_cover_map_b;
 	RID cloud_wave_field; // likewise
@@ -121,6 +122,7 @@ public:
 	void set_cloud_light_grid(const Ref<Texture3D> &p_grid, const Vector2 &p_corner, float p_size, float p_y0, float p_y1);
 	// The bake before the grid's last, still fading out with weight p_weight (null or 0: none).
 	void set_cloud_light_grid_prev(const Ref<Texture3D> &p_grid, const Vector2 &p_corner, float p_size, float p_weight);
+	void set_cloud_skip_grid(const Ref<Texture3D> &p_grid, const Vector2 &p_span);
 	// The cover map (wc_cover_map): two bakes, each with the corners of its cover (stretched frame) and cluster
 	// channels in the drifting frame, p_size across, blended p_blend toward b. Null textures turn it off.
 	void set_cloud_cover_map(const Ref<Texture2D> &p_a, const Vector4 &p_a_rect, const Ref<Texture2D> &p_b, const Vector4 &p_b_rect, float p_size, float p_blend);

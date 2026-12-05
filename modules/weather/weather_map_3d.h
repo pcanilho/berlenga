@@ -413,6 +413,13 @@ private:
 		Vector<float> sheets; // tau, tau * height, per column
 		float *sheets_w = nullptr;
 		float ground_y = 0.0f; // the height the sky visibility is for (the followed point's)
+		// The empty-space grid's input (docs/ideas/clouds.md, sky cost): 1 where the cloud's base shape is positive
+		// at the voxel's centre or a corner of its lower face, at the bake's evolve or at state_ahead's (the clouds
+		// the grid must still bound when it is last read).
+		Vector<uint8_t> occupied;
+		uint8_t *occupied_w = nullptr;
+		WeatherClouds::State state_ahead;
+		bool evolving = false;
 		float above(int p_level, float p_x, float p_z) const;
 		void row(uint32_t p_row, void *);
 	};
@@ -431,6 +438,13 @@ private:
 	Vector2 light_grid_prev_drift;
 	float light_grid_fade = 0.0f;
 	static constexpr float kLightGridFade = 1.0f; // s
+	// The empty-space grid over the light grid's box (Nubis Cubed's signed distance march, Schneider 2022 and 2023;
+	// Unreal's empty-space skipping): per voxel the distance (m) a view step may jump from anywhere in it without
+	// meeting cloud, and the evolve span it bounds the clouds over (the sky skips nothing outside it).
+	Ref<ImageTexture3D> skip_grid_texture;
+	Vector2 skip_grid_span;
+	static constexpr float kSkipGridWindow = 30.0f; // s of the clouds' evolution each grid bounds, past its bake
+	void _build_skip_grid();
 	// The clouds' sky visibility (WeatherMap3D._build_cloud_sky_map()), over the light grid's box: published as
 	// weather_cloud_sky_map and weather_cloud_sky_rect for the surfaces' sky light, raster and path traced.
 	Ref<ImageTexture> cloud_sky_texture;

@@ -208,6 +208,12 @@ func _ready() -> void:
 		elif a.begins_with("--fire="): fire_w = float(a.substr(7))
 		elif a == "--no-sky-shadow": no_sky_shadow = true
 		elif a == "--no-cover-map": no_cover_map = true
+		elif a.begins_with("--upscale="):
+			# --upscale=MODE,SCALE: the viewport's 3D scaling (MODE as Viewport.Scaling3DMode: 2 FSR2, 6 DLSS), so the
+			# sky's passes run at an internal resolution under the output's.
+			var us := a.substr(10).split(",")
+			get_viewport().scaling_3d_mode = int(us[0])
+			get_viewport().scaling_3d_scale = float(us[1])
 		elif a == "--sky-reprojection-half": ProjectSettings.set_setting("rendering/environment/sky/reprojection_resolution", 1)
 		elif a == "--no-cell-prune": no_cell_prune = true
 		elif a == "--no-cloud-sky": no_cloud_sky = true
