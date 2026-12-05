@@ -101,30 +101,60 @@ void rt_pt_x1_pdf(float p_pdf) {
 
 float surface_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties material);
 
-// Step 5, lean ReSTIR PG (rt_ir_guide_*(), raytracing_indirect_reuse_inc.glsl), at the end of sample_surface_continuation():
-// a camera hit whose bounce goes to the reservoirs, rough enough for the reuse to share it, in a cell fitted from enough
-// kept samples, follows the cell's mixture with probability RT_IR_GUIDE_ALPHA instead of the BSDF's draw. Either way the
-// density is the one-sample MIS mixture of both (r_pdf, recorded for the initial reservoir and the emission weights),
-// and the throughput the BSDF times the cosine over it. Off in replays and with the setting off.
-void rt_pt_guide(vec3 p_hit_pos, vec3 N, vec3 Ng, vec3 V, MaterialProperties p_material, inout PathState ps, inout float r_pdf) {
-	if (!rt_pt_lobe_armed || rt_launch_band.pass != RT_PASS_TRACE || p_material.roughness < RT_IR_MIN_ROUGHNESS || !rt_ir_guiding()) {
+// Step 5, lean ReSTIR PG (rt_ir_guide_*(), raytracing_indirect_reuse_inc.glsl). A camera hit whose bounce goes to the
+// reservoirs, rough enough for the reuse to share it, in a cell fitted from enough kept samples, is guided: its bounce
+// follows the cell's mixture with probability RT_IR_GUIDE_ALPHA and the BSDF's draw otherwise, so every density at the
+// hit (the bounce's, recorded for the initial reservoir and the emission and sky weights, and the light samples' MIS
+// weights in shade_local_surface()) is the one-sample MIS mixture of both (rt_pt_continuation_pdf()). Decided once,
+// before the hit shades its lights (rt_pt_guide_prepare()). Off in replays and with the setting off.
+bool rt_pt_guided = false;
+IRGuide rt_pt_guide_cell;
+
+void rt_pt_guide_prepare(vec3 p_hit_pos, vec3 N, MaterialProperties p_material) {
+	if (!rt_pt_x1_here || rt_launch_band.pass != RT_PASS_TRACE || RT_GET_MAX_BOUNCES() == 0u || !rt_pt_x1_eligible(p_material) ||
+			p_material.roughness < RT_IR_MIN_ROUGHNESS) {
 		return;
 	}
 	uint base = rt_ir_guide_find(p_hit_pos, N, false);
 	if (base == ~0u) {
 		return;
 	}
-	IRGuide g = rt_ir_guide_load(base);
-	if (g.n < RT_IR_GUIDE_MIN) {
-		return;
+	rt_pt_guide_cell = rt_ir_guide_load(base);
+	rt_pt_guided = rt_pt_guide_cell.n >= RT_IR_GUIDE_MIN;
+}
+
+// The density of bounce direction L at this hit: the BSDF's (surface_continuation_pdf()), or the mixture at a guided hit.
+float rt_pt_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties p_material) {
+	float p = surface_continuation_pdf(N, V, L, p_material);
+	if (rt_pt_guided) {
+		p = RT_IR_GUIDE_ALPHA * rt_ir_guide_pdf(rt_pt_guide_cell, L) + (1.0 - RT_IR_GUIDE_ALPHA) * p;
+	}
+	return p;
+}
+
+// The top of sample_surface_continuation() at a guided hit: whether the bounce follows the mixture. Then it is a rough
+// reflection, taken as a diffuse bounce, and goes to the reservoirs (as rt_pt_lobe_taken()).
+bool rt_pt_guide_draw(vec3 Ng, inout PathState ps) {
+	if (!rt_pt_guided || rand(ps.rng_state) >= RT_IR_GUIDE_ALPHA) {
+		return false;
 	}
 	vec3 u = vec3(rand(ps.rng_state), rand2(ps.rng_state));
-	if (u.x < RT_IR_GUIDE_ALPHA) {
-		uint k = u.x < RT_IR_GUIDE_ALPHA * g.pi[0] ? 0u : 1u;
-		ps.next_ray_dir = rt_ir_vmf_sample(g.mu[k], g.kappa[k], u.yz);
+	uint k = u.x < rt_pt_guide_cell.pi[0] ? 0u : 1u;
+	ps.next_ray_dir = rt_ir_vmf_sample(rt_pt_guide_cell.mu[k], rt_pt_guide_cell.kappa[k], u.yz);
+	ps.offset_normal = Ng;
+	ps.packed_bounces_flags = inc_diffuse_bounce(ps.packed_bounces_flags) | LAST_BOUNCE_DIFFUSE_FLAG | NON_SINGULAR_PATH_FLAG;
+	rt_pt_lobe_armed = true;
+	rt_pt_throughput = ps.throughput;
+	return true;
+}
+
+// The end of sample_surface_continuation() at a guided hit, either branch: the throughput the BSDF times the cosine over
+// the mixture density p_pdf (rt_pt_continuation_pdf()); nothing from below the geometric plane.
+void rt_pt_guide_weight(vec3 N, vec3 Ng, vec3 V, MaterialProperties p_material, float p_pdf, inout PathState ps) {
+	if (!rt_pt_guided || !rt_pt_lobe_armed) {
+		return;
 	}
 	vec3 L = ps.next_ray_dir;
-	float p = RT_IR_GUIDE_ALPHA * rt_ir_guide_pdf(g, L) + (1.0 - RT_IR_GUIDE_ALPHA) * surface_continuation_pdf(N, V, L, p_material);
 	vec3 f = vec3(0.0);
 	if (dot(Ng, L) > 0.0) {
 		vec3 d;
@@ -132,8 +162,7 @@ void rt_pt_guide(vec3 p_hit_pos, vec3 N, vec3 Ng, vec3 V, MaterialProperties p_m
 		evalCombinedBRDFSeparate(N, L, V, p_material, d, sp);
 		f = max(d + sp, vec3(0.0));
 	}
-	ps.throughput = p > 0.0 ? rt_pt_throughput * f / p : vec3(0.0);
-	r_pdf = p;
+	ps.throughput = p_pdf > 0.0 ? rt_pt_throughput * f / p_pdf : vec3(0.0);
 }
 
 // Step 3b-2, hybrid shift (docs/ideas/restir-pt.md): the reuse passes replay paths from other surfaces, so the hit shaders

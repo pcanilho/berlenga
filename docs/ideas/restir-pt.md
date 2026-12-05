@@ -432,6 +432,12 @@ What is built:
   mixture with probability 0.5 (the paper's alpha) and from the BSDF otherwise; the density recorded for the initial
   reservoir and the emission MIS is the one-sample MIS mixture, the throughput BSDF times cosine over it.
 - Hybrid samples are off while guiding: a replay elsewhere would not reproduce the per-cell sampling.
+- Review fix (Valence, 5 Dec): guiding is decided once per camera hit before it shades its lights
+  (rt_pt_guide_prepare()), so the emissive and sky light samples' MIS weights use the same mixture density as the
+  bounce (rt_pt_continuation_pdf()); the power heuristic weights sum to one again. The mixture branch is drawn before the
+  BSDF and counts as a diffuse bounce. 64 spp, guiding off / on: night with bulbs (lamp-lit 20% of pixels) 116.90 /
+  116.96, canopy (sky-lit) 144.39 / 144.39; the unfixed build was as close here, so the bias was below what these
+  shots can show at this resolution.
 
 Results (lavapipe 480x270, 16 frames, 1 spp): reuse off byte-identical (room, canopy). 64 spp means unchanged (night
 83.16 against 83.16, metal room 9.60 against 9.62), so no bias.
