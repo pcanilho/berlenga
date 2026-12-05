@@ -199,6 +199,10 @@ DLSSContext *DLSSEffect::create_context(Size2i p_internal_size, Size2i p_target_
 		context->rrMode = context->find_optimal_mode(p_target_size.width, p_target_size.height, p_internal_size.width, p_internal_size.height, rr_settings, true, true);
 	}
 	context->currentDlssOptions.mode = context->find_optimal_mode(p_target_size.width, p_target_size.height, p_internal_size.width, p_internal_size.height, context->currentOptimalSettings, false, context->rrMode != sl::DLSSMode::eOff);
+	if (context->currentDlssOptions.mode == sl::DLSSMode::eOff && context->rrMode != sl::DLSSMode::eOff) {
+		// Quiet above for the path tracer's sake, but a raster frame then goes out without DLSS at all.
+		WARN_PRINT_ONCE(vformat("DLSS Super Resolution accepts no %dx%d render for a %dx%d output (a driver override pinning its sizes?): raster frames are stretched to the output without DLSS. Path traced frames still use Ray Reconstruction.", p_internal_size.width, p_internal_size.height, p_target_size.width, p_target_size.height));
+	}
 	context->currentDlssOptions.outputWidth = p_target_size.width;
 	context->currentDlssOptions.outputHeight = p_target_size.height;
 	// For scripts (Streamline.get_super_resolution_state): a game can fall back to another upscaler.
