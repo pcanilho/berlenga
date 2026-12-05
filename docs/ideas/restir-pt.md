@@ -378,6 +378,39 @@ Found on the way: with the Enhanced rules on, the night street scores 23.95 dB a
 (same build family); the duplication cap trades noise for fewer copied blotches, which PSNR against a converged
 reference counts against it. To weigh on the PC with Ray Reconstruction on, where blotches matter more than noise.
 
+## Step 4: vector weights, dual motion vectors, and a history fix
+
+Vector weights (Enhanced 6.3; RGB ReSTIR, GRIVAPP 2026): a pixel shades with the sum of m_i F(Y_i) W_i over every
+sample its resampling saw, in colour, instead of F(Y) W_Y of the one sample kept. The kept sample still goes to the
+reservoir (next frame's history); only the shading changes. The decorrelation step for Ray Reconstruction keeps its own
+sample when it picks it. Reuse off stays byte-identical.
+
+Dual motion vectors (Zeng et al. 2021; Enhanced 6.4): when the temporal surface test fails (a disocclusion), the
+pixel looks at the occluder seen there last frame, takes that surface's own motion and tries the history there.
+Enhanced rules only. On a panning night street (showcase --pan=0.08) the disocclusions are thin and the second look
+rarely finds history; kept, it costs nothing when the first look succeeds.
+
+The history fix: with a still camera, half of the room's surfaces failed the temporal test every frame. Their
+previous position, read through the driver's world-to-object matrix and back, came out centimetres to metres off on
+lavapipe (inverse(gl_ObjectToWorldEXT) round-trips exactly; gl_WorldToObjectEXT does not on some instances). A
+still, undeformed, non-procedural instance now returns the hit itself as its previous position: exact on any driver
+and one matrix product cheaper. Motion vectors for Ray Reconstruction use the same function. Reuse off stays
+byte-identical.
+
+Results, lavapipe 480x270, 16 frames, 1 spp against the references:
+
+| Shot | step 3b-2 | vector weights | + history fix |
+|---|---|---|---|
+| Metal room, Enhanced on | 23.35 dB | 23.40 dB | 24.73 dB |
+| Night street (--bulbs=0), Enhanced off | 25.83 dB | 25.87 dB | 28.12 dB |
+| Night street, Enhanced on | 23.99 dB | 24.02 dB | 23.99 dB |
+| Canopy, Enhanced off | 24.80 dB | 24.84 dB | 25.57 dB |
+| Night pan, Enhanced on | | 23.46 dB | 23.54 dB |
+
+Reuse off on the night street: 21.97 dB. Means sit closer to the references (night 82.36 against 83.23; vector
+weights alone removed the slice 4b darkening at 64 spp). The Enhanced rules now cost 4 dB on the night street; the
+duplication cap throws away the history that now survives. To weigh on the PC with Ray Reconstruction.
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
@@ -389,6 +422,8 @@ reference counts against it. To weigh on the PC with Ray Reconstruction on, wher
   with dynamic direct lighting", ACM TOG 39(4), SIGGRAPH 2020.
 - Ouyang, Liu, Kettunen, Pharr and Pantaleoni, "ReSTIR GI: Path Resampling for Real-Time Path Tracing", HPG 2021.
 - Wyman and Panteleev, "Rearchitecting Spatiotemporal Resampling for Production", HPG 2021.
+- Zeng, Liu, Yang, Wang and Yan, "Temporally reliable motion vectors for real-time ray tracing", Computer Graphics Forum 40(2), Eurographics 2021.
+- "RGB ReSTIR" preprint, GRIVAPP 2026, webpages.tuni.fi/vga/publications/RGB_ReSTIR_GRIVAPP2026_preprint.pdf.
 - Zeng et al., "ReSTIR PG: Path Guiding with Spatiotemporally Resampled Paths", NVIDIA Research, 2025.
 - Hedstrom, Kettunen, Lin, Wyman and Li, "ReSTIR BDPT: Bidirectional ReSTIR Path Tracing with Caustics", 2025.
 - NVIDIA RTXDI SDK ChangeLog 3.0.0 and 3.1.0 (github.com/NVIDIA-RTX/RTXDI).

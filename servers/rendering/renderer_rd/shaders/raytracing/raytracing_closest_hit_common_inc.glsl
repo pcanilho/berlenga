@@ -333,6 +333,11 @@ vec3 rt_prev_world_pos(uint p_geometry_idx, vec3 p_prev_obj_pos, mat4 p_object_t
 vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	uint geom_idx = RT_HIT_GEOMETRY_IDX;
 	GeometryData geom = geometries[geom_idx];
+	// A still, undeformed instance was where it is now: exact, and no world-to-object round trip
+	// (lavapipe's gl_WorldToObjectEXT is centimetres off on some instances, breaking motion vectors).
+	if (motion_indices[geom_idx] < 0 && (geom.flags & (FLAG_PROCEDURAL | FLAG_DEFORMED)) == 0u) {
+		return hit_pos;
+	}
 	vec3 prev_obj_pos = (mat4(gl_WorldToObjectEXT) * vec4(hit_pos, 1.0)).xyz;
 
 #ifdef ENABLE_INTERSECTION_SHADERS

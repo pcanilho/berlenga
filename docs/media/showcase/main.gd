@@ -2,6 +2,7 @@ extends Node3D
 # Neutral showcase scenes for the README. Args after --:
 # --shot=city|lights|plaza|room|canopy|textures|glass|far|night|physx|fluid|tearing|campfire|smokewall|smokelamp --spp=N --rr --out=path.png --frames=N --far=N --raster
 # --set=setting:value (project setting, e.g. --set=rendering/camera/auto_exposure/metering:1)
+# --pan=M (camera slides M metres right a frame; --pan-static: still at the end position, the reference)
 # --bounces=N (path tracing bounces after the shot sets its own; 0: direct light only)
 # --flow=property:value (a PhysXFlow3D property in the physx shot, or a PhysXParticleFluid3D one in the fluid shot)
 # --sky (the physx shot under a procedural sky that is also its ambient light)
@@ -31,6 +32,8 @@ var gloss := 0.7
 var fog := 0.0
 var metal := 0.0 # --metal=M: the room floor's metallic (with --gloss, a polished metal floor)
 var bulbs := true # --bulbs=0: the night shot's lamps without their glowing bulbs (point lights alone)
+var pan := 0.0 # --pan=M: the camera slides M metres to its right every frame (disocclusions for temporal reuse)
+var pan_static := false # --pan-static: the camera starts where --pan would end, still (the moving shot's reference)
 var pair := false
 var capturing := false
 var gas: Node = null # the shot's PhysXFlow3D, for --pair's glow-off frame
@@ -60,6 +63,8 @@ func _ready() -> void:
 		elif a.begins_with("--fog="): fog = float(a.substr(6))
 		elif a.begins_with("--metal="): metal = float(a.substr(8))
 		elif a.begins_with("--bulbs="): bulbs = int(a.substr(8)) != 0
+		elif a.begins_with("--pan="): pan = float(a.substr(6))
+		elif a == "--pan-static": pan_static = true
 		elif a == "--pair": pair = true
 		elif a == "--time-glow": time_glow = true
 		elif a == "--taa": get_viewport().use_taa = true
@@ -1165,6 +1170,13 @@ func _process(_d: float) -> void:
 	if capturing:
 		return
 	n += 1
+	if pan != 0.0:
+		var cam := get_viewport().get_camera_3d()
+		if pan_static:
+			if n == 1:
+				cam.position += cam.global_transform.basis.x * pan * float(frames - 1)
+		elif n < frames:
+			cam.position += cam.global_transform.basis.x * pan
 	if freeze > 0 and n == frames - freeze:
 		Engine.time_scale = 0.0
 		if pair:
