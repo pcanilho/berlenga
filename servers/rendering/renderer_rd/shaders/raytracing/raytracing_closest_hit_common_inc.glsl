@@ -1086,7 +1086,7 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	if (all(lessThanEqual(f, vec3(0.0)))) {
 		return vec3(0.0);
 	}
-	float w = rt_mis_power(pdf_l, surface_continuation_pdf(N, V, L, material));
+	float w = rt_mis_power(pdf_l, rt_pt_continuation_pdf(N, V, L, material));
 	vec3 vis = lights_trace_shadow_ray(rt_shadow_origin(p_origin, L), L, max(dist * 0.999 - 0.002, 0.0), p_shadow_mask, rng_state);
 	return f * Le * vis * (w / pdf_l);
 }
@@ -1148,7 +1148,7 @@ vec3 rt_sky_light_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties mater
 	if (all(lessThanEqual(Le, vec3(0.0)))) {
 		return vec3(0.0);
 	}
-	float w = rt_mis_power(pdf_l, surface_continuation_pdf(N, V, L, material));
+	float w = rt_mis_power(pdf_l, rt_pt_continuation_pdf(N, V, L, material));
 	vec3 vis = rt_sky_visibility(origin, L, rng_state);
 	return f * Le * vis * (w / pdf_l);
 }
@@ -1513,14 +1513,21 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	MaterialProperties material;
 	bool continuation_pdf;
 	rt_pt_lobe_begin(ps);
-	bool continued = sample_surface_lobe(h, m, N, V, ps, material, continuation_pdf);
+	bool continued;
+	// ReSTIR PG (raytracing_restir_pt_inc.glsl): a guided camera hit may follow its cell's mixture instead.
+	if (rt_pt_guide_draw(h.geometry_normal, ps)) {
+		material = material_properties_from_result(h, m, N, V);
+		continued = true;
+		continuation_pdf = true;
+	} else {
+		continued = sample_surface_lobe(h, m, N, V, ps, material, continuation_pdf);
+	}
 	if (continued && continuation_pdf) {
 		// The density for weighing emission or sky this ray finds against the emissive or sky light sample
 		// shade_local_surface() took here (rt_emissive_hit_weight(), the miss shader).
 		bool nee_weighs = rt_emissive_count() > 0u || rt_sky_nee_active();
-		float pdf = (nee_weighs || rt_pt_lobe_armed) ? surface_continuation_pdf(N, V, ps.next_ray_dir, material) : 0.0;
-		// ReSTIR PG (raytracing_restir_pt_inc.glsl): a guided camera hit may redraw the bounce; pdf becomes the mixture's.
-		rt_pt_guide(h.hit_pos, N, h.geometry_normal, V, material, ps, pdf);
+		float pdf = (nee_weighs || rt_pt_lobe_armed) ? rt_pt_continuation_pdf(N, V, ps.next_ray_dir, material) : 0.0;
+		rt_pt_guide_weight(N, h.geometry_normal, V, material, pdf, ps);
 		ps.bsdf_pdf = nee_weighs ? pdf : 0.0;
 		rt_pt_x1_pdf(pdf);
 	}
@@ -1859,6 +1866,10 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	}
 
 	vec3 lit = vec3(0.0);
+	// ReSTIR PG: whether this camera hit's bounce is guided, before its light samples weigh against the bounce.
+	if (rt_pt_x1_here && rt_ir_guiding()) {
+		rt_pt_guide_prepare(h.hit_pos, N, material_properties_from_result(h, m, N, V));
+	}
 	if (shade) {
 		lit = shade_local_surface(h, m, N, V, shade_indirect, ps.bsdf_pdf, ps.rng_state);
 	}
