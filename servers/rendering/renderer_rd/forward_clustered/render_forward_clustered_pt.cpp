@@ -666,8 +666,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// pass resamples with this frame's partners' and shades. Each is one dispatch of the same pipeline over the whole frame, raygen branching on the pass,
 		// in a list of its own so it runs after the last.
 		if (rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) {
-			RENDER_TIMESTAMP("Pathtracer Indirect Reuse");
+			// One timestamp a pass, so a GPU profile splits the reuse cost.
+			static const char *pass_names[3] = { "Pathtracer Reuse Temporal", "Pathtracer Reuse Pair", "Pathtracer Reuse Spatial" };
 			for (uint32_t pass = 1; pass <= 3; pass++) {
+				RENDER_TIMESTAMP(pass_names[pass - 1]);
 				RD::RaytracingListID reuse_list = RD::get_singleton()->raytracing_list_begin();
 				RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(reuse_list, rt_pipeline);
 				RD::get_singleton()->raytracing_list_bind_uniform_set(reuse_list, rt_uniform_set, 0);
