@@ -353,7 +353,7 @@ vec3 rt_ir_light(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out float
 
 // The target of sample r at the surface p_s at x, in area measure at x2 (solid angle for the sky): the
 // luminance of the light the surface's BSDF sends to the eye from it. r_dir and r_dist: x to x2.
-float rt_ir_target(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out float r_dist) {
+vec3 rt_ir_target_rgb(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out float r_dist) {
 	if (r.hybrid) {
 		// A hybrid sample: its value at its own surface; at another one the callers weigh it by the shift's ratio
 		// (rt_ir_target_seen(), the pair pass). r_dir and r_dist: x to x3.
@@ -364,16 +364,17 @@ float rt_ir_target(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out flo
 			r_dist = length(d);
 			r_dir = r_dist > 0.0 ? d / r_dist : r.dir;
 		}
-		return luminance(r.F);
+		return r.F;
 	}
 	if (r.dist < 0.0) {
 		// A light sample: unshadowed, and nothing where the surface keeps its lights in the trace.
-		return p_s.lights ? luminance(rt_ir_light(r, x, p_s, r_dir, r_dist)) : 0.0;
+		vec3 c = rt_ir_light(r, x, p_s, r_dir, r_dist);
+		return p_s.lights ? c : vec3(0.0);
 	}
 	if (r.dist <= 0.0) {
 		r_dir = r.dir;
 		r_dist = 0.0;
-		return luminance(rt_ir_f(p_s, r.dir) * r.L);
+		return rt_ir_f(p_s, r.dir) * r.L;
 	}
 	vec3 x2 = r.x1 + r.dir * r.dist;
 	vec3 d = x2 - x;
@@ -381,12 +382,23 @@ float rt_ir_target(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out flo
 	if (d2 < 1e-8) {
 		r_dir = r.dir;
 		r_dist = 0.0;
-		return 0.0;
+		return vec3(0.0);
 	}
 	r_dist = sqrt(d2);
 	r_dir = d / r_dist;
-	return luminance(rt_ir_f(p_s, r_dir) * r.L) * abs(dot(r.n2, r_dir)) / d2;
+	return rt_ir_f(p_s, r_dir) * r.L * (abs(dot(r.n2, r_dir)) / d2);
 }
+
+float rt_ir_target(IRReservoir r, vec3 x, IRSurface p_s, out vec3 r_dir, out float r_dist) {
+	return luminance(rt_ir_target_rgb(r, x, p_s, r_dir, r_dist));
+}
+
+// Step 4 (vector weights): r's value at a surface from its target's colour there (rt_ir_target_rgb()) and p_vis, the
+// transmittance, or for a hybrid sample the shift's ratio over its own target.
+vec3 rt_ir_shifted_rgb(IRReservoir r, vec3 p_target_rgb, vec3 p_vis) {
+	return r.hybrid ? luminance(p_target_rgb) * p_vis : p_target_rgb * p_vis;
+}
+
 
 // Whether x2 may be reconnected to from nearby surfaces: the dual ray footprint test of ReSTIR PT Enhanced
 // (Lin, Kettunen and Wyman, I3D 2026, eq. 5) in place of a fixed roughness. The area x2 stands for when
@@ -663,9 +675,11 @@ bool rt_ir_shift_hybrid(ivec2 p_pixel, IRReservoir r, out vec3 r_F, out vec3 r_d
 // A hybrid sample is shifted by replaying it from p_at's camera hit (rt_ir_shift_hybrid()); r_vis is then the shifted
 // contribution over the sample's own target. RT_IR_NOWHERE: the surface is the sample's own as seen now (last frame's
 // surface in the temporal pass), where the shift is the identity.
+// r_rgb: the sample's value there with that (rt_ir_shifted_rgb()).
 float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, inout uint rng, out vec3 r_dir, out float r_dist, out vec3 r_vis,
-		ivec2 p_at) {
+		ivec2 p_at, out vec3 r_rgb) {
 	r_vis = vec3(0.0);
+	r_rgb = vec3(0.0);
 	if (!(r.W > 0.0)) {
 		r_dir = r.dir;
 		r_dist = 0.0;
@@ -681,9 +695,11 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, 
 			return 0.0;
 		}
 		r_vis = min(F / own, vec3(65000.0));
+		r_rgb = F;
 		return luminance(F);
 	}
-	float t = rt_ir_target(r, x, p_s, r_dir, r_dist);
+	vec3 trgb = rt_ir_target_rgb(r, x, p_s, r_dir, r_dist);
+	float t = luminance(trgb);
 	if (!(t > 0.0)) {
 		return 0.0;
 	}
@@ -691,11 +707,13 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, 
 		vec3 o = x + p_s.offset;
 		rt_set_shadow_origins(o, o, p_s.Ng);
 		r_vis = lights_shadow_transmittance(lights_get(uint(-r.dist) - 1u), o, r_dir, r_dist, p_s.shadow_mask, rng);
+		r_rgb = trgb * r_vis;
 		return t * luminance(r_vis);
 	}
 	vec3 o = offset_ray_origin(x, p_s.Ng, p_eye_dist);
 	float reach = r.dist > 0.0 ? max(r_dist * 0.999 - 0.01, 0.001) : 10000.0;
 	r_vis = lights_trace_shadow_ray(o, r_dir, reach, RT_BOUNCE_MASK, rng);
+	r_rgb = trgb * r_vis;
 	return t * luminance(r_vis);
 }
 
@@ -714,7 +732,7 @@ float rt_ir_target_seen(IRReservoir r, vec3 x, IRSurface p_s, float p_eye_dist, 
 // p_paired: the transmittances were found by the pair pass (p_vis_here[i]: res[i]'s sample from here,
 // p_vis_there[i]: the canonical sample from res[i]'s surface); otherwise they are traced here.
 IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[RT_IR_MAX_CANDIDATES], uint count, vec3 x1, float p_eye_dist, bool p_paired,
-		vec3 p_vis_here[RT_IR_MAX_CANDIDATES], vec3 p_vis_there[RT_IR_MAX_CANDIDATES], inout uint rng, out vec3 r_vis) {
+		vec3 p_vis_here[RT_IR_MAX_CANDIDATES], vec3 p_vis_there[RT_IR_MAX_CANDIDATES], inout uint rng, out vec3 r_vis, out vec3 r_shade) {
 	IRReservoir c = res[0];
 	uint k = count - 1u;
 	float Mc = float(max(c.M, 1u));
@@ -722,6 +740,10 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 	float c_dist;
 	vec3 N = surf[0].N;
 	float t_cc = c.W > 0.0 && rt_ir_lit(c) ? rt_ir_target_own(c, x1, surf[0], c_dir, c_dist) : 0.0;
+	// Step 4, vector weights (ReSTIR PT Enhanced, section 6.3): the shading sums every candidate's value here times
+	// its weight, sum m_i F(Y_i) W_i, the estimate with the choice of candidate marginalized out, so the colour of
+	// every candidate is kept rather than the luminance-chosen one's.
+	vec3 shade_sum = vec3(0.0);
 
 	float w_sum = 0.0;
 	uint m_sum = c.M;
@@ -747,7 +769,8 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 				if (p_paired) {
 					t_ic = rt_ir_target(c, r.x1, surf[i], d, dd) * luminance(p_vis_there[i]);
 				} else {
-					t_ic = rt_ir_target_seen(c, r.x1, surf[i], p_eye_dist, rng, d, dd, v, RT_IR_NOWHERE);
+					vec3 rgb;
+					t_ic = rt_ir_target_seen(c, r.x1, surf[i], p_eye_dist, rng, d, dd, v, RT_IR_NOWHERE, rgb);
 				}
 			}
 			float den = Mc * t_cc + Mi * t_ic;
@@ -761,11 +784,14 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 		float dist_q;
 		vec3 vis_q;
 		float t_ci;
+		vec3 rgb_ci;
 		if (p_paired) {
 			vis_q = p_vis_here[i];
-			t_ci = rt_ir_target(r, x1, surf[0], dir_q, dist_q) * luminance(vis_q);
+			vec3 trgb = rt_ir_target_rgb(r, x1, surf[0], dir_q, dist_q);
+			t_ci = luminance(trgb) * luminance(vis_q);
+			rgb_ci = rt_ir_shifted_rgb(r, trgb, vis_q);
 		} else {
-			t_ci = rt_ir_target_seen(r, x1, surf[0], p_eye_dist, rng, dir_q, dist_q, vis_q, ivec2(RT_LAUNCH_ID.xy));
+			t_ci = rt_ir_target_seen(r, x1, surf[0], p_eye_dist, rng, dir_q, dist_q, vis_q, ivec2(RT_LAUNCH_ID.xy), rgb_ci);
 		}
 		if (!(t_ci > 0.0)) {
 			continue;
@@ -777,6 +803,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 		float m = den > 0.0 ? Mi * t_ii / den / float(k) : 0.0;
 		float w = m * t_ci * r.W;
 		w_sum += w;
+		shade_sum += m * r.W * rgb_ci;
 		if (w > 0.0 && rand(rng) * w_sum < w) {
 			chosen = i;
 			chosen_target = t_ci;
@@ -788,6 +815,10 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 	if (t_cc > 0.0) {
 		float w = canonical_mis * t_cc * c.W;
 		w_sum += w;
+		vec3 d;
+		float dd;
+		vec3 c_vis = c.dist < 0.0 ? c.L : (c.hybrid ? c.F / t_cc : vec3(1.0));
+		shade_sum += canonical_mis * c.W * rt_ir_shifted_rgb(c, rt_ir_target_rgb(c, x1, surf[0], d, dd), c_vis);
 		if (w > 0.0 && rand(rng) * w_sum < w) {
 			chosen = 0u;
 			chosen_target = t_cc;
@@ -829,6 +860,7 @@ IRReservoir rt_ir_combine(IRReservoir res[RT_IR_MAX_CANDIDATES], IRSurface surf[
 	}
 	out_r.x1 = x1;
 	out_r.n1 = N;
+	r_shade = shade_sum;
 	return out_r;
 }
 
@@ -900,7 +932,24 @@ void rt_ir_temporal_pass() {
 	bool history = (state & 2u) != 0u;
 
 	IRReservoir prev;
-	bool has_prev = history && rt_ir_load_prev(ivec2(floor(prev_px)), prev_pos, N, eye_dist, prev);
+	ivec2 prev_q = ivec2(floor(prev_px));
+	bool has_prev = history && rt_ir_load_prev(prev_q, prev_pos, N, eye_dist, prev);
+	if (history && !has_prev && rt_ir_enhanced() && all(greaterThanEqual(prev_q, ivec2(0))) && all(lessThan(prev_q, ivec2(RT_LAUNCH_SIZE.xy)))) {
+		// Step 4, dual motion vectors (Zeng et al. 2021, as ReSTIR PT Enhanced section 6.4 uses them): where this surface
+		// was not seen last frame, what covered it then (the surface last frame's pixel there held) moved on screen with
+		// its own motion, and the surface beside it on screen last frame by the same offset is taken as this one's
+		// history: x moved by the occluder's motion back. The occluder is taken as still (its motion from its point
+		// alone); the history found must still pass the surface test (rt_ir_load_prev()).
+		IRReservoir occ = rt_ir_load(1u - (state & 1u), prev_q);
+		if (occ.M > 0u) {
+			vec2 dual_px = vec2(pixel) + 0.5 + rt_motion_vector(occ.x1, occ.x1) * vec2(RT_LAUNCH_SIZE.xy);
+			ivec2 dual_q = ivec2(floor(dual_px));
+			if (dual_q != prev_q && rt_ir_load_prev(dual_q, prev_pos, N, eye_dist, prev)) {
+				has_prev = true;
+				prev_q = dual_q;
+			}
+		}
+	}
 	if (has_prev && prev.dist < 0.0) {
 		// Lights are renumbered every frame (render_raytracing.cpp); a light gone takes its sample with it.
 		uint old = uint(-prev.dist) - 1u;
@@ -921,7 +970,7 @@ void rt_ir_temporal_pass() {
 	res[0] = fresh;
 	uint count = 1u;
 	if (has_prev) {
-		prev.M = min(prev.M, rt_ir_enhanced() ? rt_ir_decorrelated_cap(ivec2(floor(prev_px)), prev, rng) : RT_IR_M_CAP);
+		prev.M = min(prev.M, rt_ir_enhanced() ? rt_ir_decorrelated_cap(prev_q, prev, rng) : RT_IR_M_CAP);
 		prev.age = min(prev.age + 1u, RT_IR_AGE_MAX); // a frame older
 		res[count++] = prev;
 	}
@@ -934,7 +983,8 @@ void rt_ir_temporal_pass() {
 	surf[1].Ng = surf[1].N;
 	vec3 vis;
 	vec3 none[RT_IR_MAX_CANDIDATES];
-	IRReservoir t = count > 1u ? rt_ir_combine(res, surf, count, x1, eye_dist, false, none, none, rng, vis) : fresh;
+	vec3 shade;
+	IRReservoir t = count > 1u ? rt_ir_combine(res, surf, count, x1, eye_dist, false, none, none, rng, vis, shade) : fresh;
 	// Carries last frame's smoothed stagnancy to the spatial pass (-1: none, start from this frame's).
 	t.stagnancy = has_prev ? prev.stagnancy : -1.0;
 	rt_ir_store(RT_IR_TEMPORAL_SLOT, pixel, t);
@@ -996,7 +1046,8 @@ vec3 rt_ir_shift_vis(IRReservoir r, ivec2 p_at, IRReservoir at, inout uint rng) 
 	vec3 d;
 	float dist;
 	vec3 vis;
-	rt_ir_target_seen(r, at.x1, rt_ir_surface(p_at), eye, rng, d, dist, vis, p_at);
+	vec3 rgb;
+	rt_ir_target_seen(r, at.x1, rt_ir_surface(p_at), eye, rng, d, dist, vis, p_at, rgb);
 	return vis;
 }
 
@@ -1078,18 +1129,25 @@ void rt_ir_spatial_pass() {
 	}
 	vec3 vis;
 	IRReservoir initial = rt_ir_load(state & 1u, pixel); // the trace's, before this pass replaces it
-	IRReservoir out_r = rt_ir_combine(res, surf, count, x1, eye_dist, true, vis_here, vis_there, rng, vis);
+	vec3 shade;
+	IRReservoir out_r = rt_ir_combine(res, surf, count, x1, eye_dist, true, vis_here, vis_there, rng, vis, shade);
 	float stagnancy_now = min(float(out_r.age) / RT_IR_STAGNANCY_AGE, 1.0);
 	out_r.stagnancy = self_r.stagnancy < 0.0 ? stagnancy_now : mix(self_r.stagnancy, stagnancy_now, RT_IR_STAGNANCY_EMA);
 	rt_ir_store(state & 1u, pixel, out_r);
+	bool own = false;
 	if ((RT_FLAGS & RT_FLAG_DLSS_RR_ENABLED) != 0u && initial.W > 0.0) {
 		float p = clamp(4.0 * RT_IR_DECORRELATION * sqrt(out_r.stagnancy), 0.0, 1.0);
 		if (rand(rng) < p) {
 			out_r = initial; // the pixel's own sample, traced from here
 			vis = vec3(1.0);
+			own = true;
 		}
 	}
-	if (out_r.W > 0.0) {
+	if (!own) {
+		// Vector weights (rt_ir_combine()): every candidate's colour, not the chosen sample's alone.
+		vec4 c = imageLoad(image, pixel);
+		imageStore(image, pixel, vec4(c.rgb + share * weight * shade, c.a));
+	} else if (out_r.W > 0.0) {
 		vec3 dir = out_r.dir;
 		vec3 result;
 		if (out_r.hybrid) {
