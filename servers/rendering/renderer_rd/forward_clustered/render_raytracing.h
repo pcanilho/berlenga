@@ -609,6 +609,8 @@ enum {
 	RT_INDIRECT_REUSE_PAIR_SIZE = 254, // pairing tables' side (texels); even, offsets fit in int8
 	RT_INDIRECT_REUSE_PAIR_TABLES = 3,
 	RT_INDIRECT_REUSE_PAIR_UINTS = 2, // uints a texel: the three tables' (dx, dy) as int8
+	RT_INDIRECT_REUSE_GUIDE_ENTRIES = 32768, // path guiding cells after the light remap (rendering/pathtracing/indirect_reuse_guiding)
+	RT_INDIRECT_REUSE_GUIDE_UINTS = 36,
 	// The sky's importance map (binding 55; raytracing_sky_nee_inc.glsl, sky_importance.glsl): a header of 4 floats,
 	// then the levels of an equal-area octahedral grid from RT_SKY_IMPORTANCE_SIZE square down to one texel.
 	RT_SKY_IMPORTANCE_SIZE = 128,

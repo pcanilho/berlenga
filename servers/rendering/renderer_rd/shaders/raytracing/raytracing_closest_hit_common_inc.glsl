@@ -1519,6 +1519,8 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 		// shade_local_surface() took here (rt_emissive_hit_weight(), the miss shader).
 		bool nee_weighs = rt_emissive_count() > 0u || rt_sky_nee_active();
 		float pdf = (nee_weighs || rt_pt_lobe_armed) ? surface_continuation_pdf(N, V, ps.next_ray_dir, material) : 0.0;
+		// ReSTIR PG (raytracing_restir_pt_inc.glsl): a guided camera hit may redraw the bounce; pdf becomes the mixture's.
+		rt_pt_guide(h.hit_pos, N, h.geometry_normal, V, material, ps, pdf);
 		ps.bsdf_pdf = nee_weighs ? pdf : 0.0;
 		rt_pt_x1_pdf(pdf);
 	}

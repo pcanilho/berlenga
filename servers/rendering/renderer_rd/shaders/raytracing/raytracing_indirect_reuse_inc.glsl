@@ -92,7 +92,7 @@ bool rt_ir_enabled() {
 }
 
 uint rt_ir_state() {
-	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced
+	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced, bit 3: guiding
 }
 
 // rendering/pathtracing/indirect_reuse_enhanced: the ReSTIR PT Enhanced pieces (Lin, Kettunen and Wyman, I3D 2026).
@@ -127,6 +127,208 @@ float rt_ir_cosine(vec3 N, vec3 Ng, vec3 L) {
 #endif
 	return c;
 }
+
+
+// Step 5, lean ReSTIR PG (Zeng, Kettunen, Wyman, Wu, Ramamoorthi, Yan and Lin, SIGGRAPH Asia 2025; docs/ideas/restir-pt.md):
+// rendering/pathtracing/indirect_reuse_guiding. The directions the reuse passes finally keep at the camera hits (x1 to
+// x2) are distributed as the product of incident light, BSDF and cosine there (the paper's section 3.3), so they are
+// splatted, unweighted, into world cells (the radiance cache's cell rule, rt_rc_key()) and fitted each frame by one EM
+// step to a mixture of two von Mises-Fisher lobes (the paper keeps four). The trace's next frame draws the camera hit's
+// bounce from that mixture or from the BSDF with probability one half each, weighted by the mixture density (one-sample
+// MIS, Veach and Guibas 1995). Rough reused surfaces only, where the marginal over outgoing directions matches the ideal
+// (the paper's equation 24). The cells sit after the light remap in the reuse buffer: key, frame last written, the two
+// lobes (mean, concentration, weight), the fitted sample count, the statistics carried over, and two accumulators of
+// fixed-point statistics that turn every frame (the spatial pass adds to one, the next temporal pass folds it).
+#define RT_IR_GUIDE_ENTRIES 32768u // must match RT_INDIRECT_REUSE_GUIDE_ENTRIES
+#define RT_IR_GUIDE_UINTS 36u // must match RT_INDIRECT_REUSE_GUIDE_UINTS
+#define RT_IR_GUIDE_PROBES 8u
+#define RT_IR_GUIDE_ALPHA 0.5 // the chance a guided bounce follows the mixture (the paper's alpha)
+#define RT_IR_GUIDE_MIN 8.0 // samples before a cell guides
+#define RT_IR_GUIDE_KEEP 0.5 // share of the statistics a cell carries to the next frame
+#define RT_IR_GUIDE_FIX 1024.0 // fixed-point steps per unit of responsibility
+#define RT_IR_GUIDE_KAPPA_MAX 400.0
+#define RT_IR_GUIDE_STALE 64u // frames unwritten before a cell is freed
+#define RT_IR_GUIDE_ACC 20u // first accumulator; the second at + 8
+
+uint rt_ir_guide_base() {
+	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
+	return RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + RT_IR_PAIR_VIS) +
+			uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS + RT_IR_REMAP;
+}
+
+bool rt_ir_guiding() {
+	return rt_ir_enabled() && (rt_ir_state() & 8u) != 0u &&
+			uint(rt_ir.data.length()) >= rt_ir_guide_base() + RT_IR_GUIDE_ENTRIES * RT_IR_GUIDE_UINTS;
+}
+
+uint rt_ir_guide_frame() {
+	return uint(get_rt_param(RT_PARAM_FRAME_INDEX));
+}
+
+// The cell's entry, or ~0u. p_claim takes an empty slot for a new cell.
+uint rt_ir_guide_find(vec3 p, vec3 N, bool p_claim) {
+	uint key = rt_rc_key(p, N);
+	uint s = rt_rc_hash(key ^ 0x5bd1e995u) % RT_IR_GUIDE_ENTRIES;
+	uint g = rt_ir_guide_base();
+	for (uint i = 0u; i < RT_IR_GUIDE_PROBES; i++) {
+		uint base = g + s * RT_IR_GUIDE_UINTS;
+		uint k = rt_ir.data[base];
+		if (k == key) {
+			return base;
+		}
+		if (k == 0u) {
+			if (!p_claim) {
+				return ~0u;
+			}
+			uint was = atomicCompSwap(rt_ir.data[base], 0u, key);
+			if (was == 0u || was == key) {
+				return base;
+			}
+		}
+		s = (s + 1u) % RT_IR_GUIDE_ENTRIES;
+	}
+	return ~0u;
+}
+
+// Duff et al., "Building an Orthonormal Basis, Revisited", JCGT 6(1), 2017.
+void rt_ir_guide_basis(vec3 n, out vec3 t, out vec3 b) {
+	float s = n.z >= 0.0 ? 1.0 : -1.0;
+	float a = -1.0 / (s + n.z);
+	float c = n.x * n.y * a;
+	t = vec3(1.0 + s * n.x * n.x * a, s * c, -s * n.x);
+	b = vec3(c, s + n.y * n.y * a, -n.y);
+}
+
+// The von Mises-Fisher density on the sphere, in a form that stays finite for large kappa (Jakob, "Numerically stable
+// sampling of the von Mises Fisher distribution on S2", 2012).
+float rt_ir_vmf_pdf(vec3 w, vec3 mu, float kappa) {
+	if (kappa < 1e-3) {
+		return 0.25 / PI;
+	}
+	return kappa / (2.0 * PI * (1.0 - exp(-2.0 * kappa))) * exp(kappa * (dot(w, mu) - 1.0));
+}
+
+vec3 rt_ir_vmf_sample(vec3 mu, float kappa, vec2 u) {
+	float w = kappa < 1e-3 ? 1.0 - 2.0 * u.x : 1.0 + log(u.x + (1.0 - u.x) * exp(-2.0 * kappa)) / kappa;
+	w = clamp(w, -1.0, 1.0);
+	float r = sqrt(max(0.0, 1.0 - w * w));
+	float phi = 2.0 * PI * u.y;
+	vec3 t, b;
+	rt_ir_guide_basis(mu, t, b);
+	return normalize(r * cos(phi) * t + r * sin(phi) * b + w * mu);
+}
+
+struct IRGuide {
+	vec3 mu[2];
+	float kappa[2];
+	float pi[2];
+	float n; // samples the fit stands on
+};
+
+IRGuide rt_ir_guide_load(uint p_base) {
+	IRGuide g;
+	for (uint k = 0u; k < 2u; k++) {
+		g.mu[k] = rt_ir_unpack_dir(rt_ir.data[p_base + 2u + 3u * k]);
+		g.kappa[k] = uintBitsToFloat(rt_ir.data[p_base + 3u + 3u * k]);
+		g.pi[k] = uintBitsToFloat(rt_ir.data[p_base + 4u + 3u * k]);
+	}
+	g.n = uintBitsToFloat(rt_ir.data[p_base + 8u]);
+	return g;
+}
+
+float rt_ir_guide_pdf(IRGuide g, vec3 w) {
+	return g.pi[0] * rt_ir_vmf_pdf(w, g.mu[0], g.kappa[0]) + g.pi[1] * rt_ir_vmf_pdf(w, g.mu[1], g.kappa[1]);
+}
+
+#if defined(RT_STAGE_RAYGEN)
+// The spatial pass, once a pixel keeps its sample: its direction at x1 (E step: each lobe's responsibility under the
+// cell's current fit; a cell not fitted yet splits the sphere by a tangent of its normal) into this frame's accumulator.
+void rt_ir_guide_splat(vec3 x1, vec3 N, vec3 w) {
+	uint base = rt_ir_guide_find(x1, N, true);
+	if (base == ~0u) {
+		return;
+	}
+	uint frame = rt_ir_guide_frame();
+	rt_ir.data[base + 1u] = frame;
+	IRGuide g = rt_ir_guide_load(base);
+	float r0;
+	if (g.n > 0.0) {
+		float a = g.pi[0] * rt_ir_vmf_pdf(w, g.mu[0], g.kappa[0]);
+		float c = g.pi[1] * rt_ir_vmf_pdf(w, g.mu[1], g.kappa[1]);
+		r0 = a + c > 0.0 ? a / (a + c) : 0.5;
+	} else {
+		vec3 t, b;
+		rt_ir_guide_basis(N, t, b);
+		r0 = dot(w, t) >= 0.0 ? 1.0 : 0.0;
+	}
+	uint acc = base + RT_IR_GUIDE_ACC + 8u * (frame & 1u);
+	for (uint k = 0u; k < 2u; k++) {
+		float r = k == 0u ? r0 : 1.0 - r0;
+		if (r <= 0.0) {
+			continue;
+		}
+		atomicAdd(rt_ir.data[acc + 4u * k], uint(r * RT_IR_GUIDE_FIX + 0.5));
+		ivec3 rw = ivec3(round(r * w * RT_IR_GUIDE_FIX));
+		atomicAdd(rt_ir.data[acc + 4u * k + 1u], uint(rw.x));
+		atomicAdd(rt_ir.data[acc + 4u * k + 2u], uint(rw.y));
+		atomicAdd(rt_ir.data[acc + 4u * k + 3u], uint(rw.z));
+	}
+}
+
+// The temporal pass, one cell a pixel: last frame's accumulator added to the carried statistics, then the M step (mean
+// direction, the concentration from the mean resultant length r by Banerjee et al.'s approximation r(3 - r^2)/(1 - r^2),
+// JMLR 6, 2005, the weight from the responsibility mass), as Ruppert et al.'s robust fitting (SIGGRAPH 2020) without
+// its prior. A cell unwritten for RT_IR_GUIDE_STALE frames is freed.
+void rt_ir_guide_fold(ivec2 p_pixel) {
+	uint cell = uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x);
+	if (cell >= RT_IR_GUIDE_ENTRIES) {
+		return;
+	}
+	uint base = rt_ir_guide_base() + cell * RT_IR_GUIDE_UINTS;
+	if (rt_ir.data[base] == 0u) {
+		return;
+	}
+	uint frame = rt_ir_guide_frame();
+	if (frame - rt_ir.data[base + 1u] > RT_IR_GUIDE_STALE) {
+		for (uint i = 0u; i < RT_IR_GUIDE_UINTS; i++) {
+			rt_ir.data[base + i] = 0u;
+		}
+		return;
+	}
+	uint acc = base + RT_IR_GUIDE_ACC + 8u * ((frame + 1u) & 1u); // last frame's
+	float w[2];
+	vec3 rw[2];
+	for (uint k = 0u; k < 2u; k++) {
+		uint a = acc + 4u * k;
+		uint s = base + 12u + 4u * k; // carried statistics
+		w[k] = RT_IR_GUIDE_KEEP * uintBitsToFloat(rt_ir.data[s]) + float(rt_ir.data[a]) / RT_IR_GUIDE_FIX;
+		rw[k] = RT_IR_GUIDE_KEEP * uintBitsToFloat(uvec3(rt_ir.data[s + 1u], rt_ir.data[s + 2u], rt_ir.data[s + 3u])) +
+				vec3(int(rt_ir.data[a + 1u]), int(rt_ir.data[a + 2u]), int(rt_ir.data[a + 3u])) / RT_IR_GUIDE_FIX;
+		rt_ir.data[s] = floatBitsToUint(w[k]);
+		rt_ir.data[s + 1u] = floatBitsToUint(rw[k].x);
+		rt_ir.data[s + 2u] = floatBitsToUint(rw[k].y);
+		rt_ir.data[s + 3u] = floatBitsToUint(rw[k].z);
+		for (uint i = 0u; i < 4u; i++) {
+			rt_ir.data[a + i] = 0u;
+		}
+	}
+	float total = w[0] + w[1];
+	if (!(total > 0.0)) {
+		rt_ir.data[base + 8u] = floatBitsToUint(0.0);
+		return;
+	}
+	for (uint k = 0u; k < 2u; k++) {
+		float len = length(rw[k]);
+		float r = w[k] > 0.0 ? clamp(len / w[k], 0.0, 0.999) : 0.0;
+		float kappa = min(r * (3.0 - r * r) / (1.0 - r * r), RT_IR_GUIDE_KAPPA_MAX);
+		vec3 mu = len > 0.0 ? rw[k] / len : vec3(0.0, 0.0, 1.0);
+		rt_ir.data[base + 2u + 3u * k] = rt_ir_pack_dir(mu);
+		rt_ir.data[base + 3u + 3u * k] = floatBitsToUint(kappa);
+		rt_ir.data[base + 4u + 3u * k] = floatBitsToUint(w[k] / total);
+	}
+	rt_ir.data[base + 8u] = floatBitsToUint(total);
+}
+#endif
 
 
 #include "raytracing_restir_pt_inc.glsl"
@@ -912,6 +1114,9 @@ void rt_ir_write_initial(vec3 x1, vec3 V, float p_eye_dist, IRFresh p_fresh, flo
 // this frame carries last frame's forward unchanged.
 void rt_ir_temporal_pass() {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
+	if (rt_ir_guiding()) {
+		rt_ir_guide_fold(pixel);
+	}
 	uint state = rt_ir_state();
 	uint b = rt_ir_record_base(pixel);
 	float share = uintBitsToFloat(rt_ir.data[b + 9u]);
@@ -1134,6 +1339,10 @@ void rt_ir_spatial_pass() {
 	float stagnancy_now = min(float(out_r.age) / RT_IR_STAGNANCY_AGE, 1.0);
 	out_r.stagnancy = self_r.stagnancy < 0.0 ? stagnancy_now : mix(self_r.stagnancy, stagnancy_now, RT_IR_STAGNANCY_EMA);
 	rt_ir_store(state & 1u, pixel, out_r);
+	// Step 5: the kept direction teaches the cell's guide (a light sample's or a hybrid's is not a bounce's).
+	if (rt_ir_guiding() && out_r.W > 0.0 && !out_r.hybrid && !(out_r.dist < 0.0) && surf[0].mat.roughness >= RT_IR_MIN_ROUGHNESS) {
+		rt_ir_guide_splat(x1, surf[0].N, out_r.dir);
+	}
 	bool own = false;
 	if ((RT_FLAGS & RT_FLAG_DLSS_RR_ENABLED) != 0u && initial.W > 0.0) {
 		float p = clamp(4.0 * RT_IR_DECORRELATION * sqrt(out_r.stagnancy), 0.0, 1.0);

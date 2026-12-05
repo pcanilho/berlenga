@@ -8961,7 +8961,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			const uint64_t pixels = uint64_t(size.width) * uint64_t(size.height);
 			const uint64_t pair_table_at = RT_INDIRECT_REUSE_HEADER + pixels * (RT_INDIRECT_REUSE_SLOTS * RT_INDIRECT_REUSE_STRIDE + RT_INDIRECT_REUSE_RECORD + RT_INDIRECT_REUSE_PAIR_VIS);
 			const uint64_t remap_at = pair_table_at + uint64_t(RT_INDIRECT_REUSE_PAIR_SIZE) * RT_INDIRECT_REUSE_PAIR_SIZE * RT_INDIRECT_REUSE_PAIR_UINTS;
-			const uint64_t uints = remap_at + RT_LIGHTS_MAX;
+			const uint64_t uints = remap_at + RT_LIGHTS_MAX + uint64_t(RT_INDIRECT_REUSE_GUIDE_ENTRIES) * RT_INDIRECT_REUSE_GUIDE_UINTS;
 			if (!p_state->indirect_reuse_buffer.is_valid() || p_state->indirect_reuse_size != size) {
 				if (p_state->indirect_reuse_buffer.is_valid()) {
 					RD::get_singleton()->free_rid(p_state->indirect_reuse_buffer);
@@ -9001,7 +9001,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				RD::get_singleton()->buffer_update(p_state->indirect_reuse_buffer, remap_at * sizeof(uint32_t), prev_lights * sizeof(uint32_t), remap.ptr());
 			}
 			p_state->indirect_reuse_lights = rt_light_instances_scratch;
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_INDIRECT_REUSE] = float(1u + p_state->indirect_reuse_slot + (p_state->indirect_reuse_history ? 2u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced") ? 4u : 0u));
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_INDIRECT_REUSE] = float(1u + p_state->indirect_reuse_slot + (p_state->indirect_reuse_history ? 2u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced") ? 4u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_guiding") ? 8u : 0u));
 			p_state->indirect_reuse_history = true;
 		} else if (p_state) {
 			p_state->indirect_reuse_history = false;

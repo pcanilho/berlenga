@@ -99,6 +99,43 @@ void rt_pt_x1_pdf(float p_pdf) {
 	}
 }
 
+float surface_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties material);
+
+// Step 5, lean ReSTIR PG (rt_ir_guide_*(), raytracing_indirect_reuse_inc.glsl), at the end of sample_surface_continuation():
+// a camera hit whose bounce goes to the reservoirs, rough enough for the reuse to share it, in a cell fitted from enough
+// kept samples, follows the cell's mixture with probability RT_IR_GUIDE_ALPHA instead of the BSDF's draw. Either way the
+// density is the one-sample MIS mixture of both (r_pdf, recorded for the initial reservoir and the emission weights),
+// and the throughput the BSDF times the cosine over it. Off in replays and with the setting off.
+void rt_pt_guide(vec3 p_hit_pos, vec3 N, vec3 Ng, vec3 V, MaterialProperties p_material, inout PathState ps, inout float r_pdf) {
+	if (!rt_pt_lobe_armed || rt_launch_band.pass != RT_PASS_TRACE || p_material.roughness < RT_IR_MIN_ROUGHNESS || !rt_ir_guiding()) {
+		return;
+	}
+	uint base = rt_ir_guide_find(p_hit_pos, N, false);
+	if (base == ~0u) {
+		return;
+	}
+	IRGuide g = rt_ir_guide_load(base);
+	if (g.n < RT_IR_GUIDE_MIN) {
+		return;
+	}
+	vec3 u = vec3(rand(ps.rng_state), rand2(ps.rng_state));
+	if (u.x < RT_IR_GUIDE_ALPHA) {
+		uint k = u.x < RT_IR_GUIDE_ALPHA * g.pi[0] ? 0u : 1u;
+		ps.next_ray_dir = rt_ir_vmf_sample(g.mu[k], g.kappa[k], u.yz);
+	}
+	vec3 L = ps.next_ray_dir;
+	float p = RT_IR_GUIDE_ALPHA * rt_ir_guide_pdf(g, L) + (1.0 - RT_IR_GUIDE_ALPHA) * surface_continuation_pdf(N, V, L, p_material);
+	vec3 f = vec3(0.0);
+	if (dot(Ng, L) > 0.0) {
+		vec3 d;
+		vec3 sp;
+		evalCombinedBRDFSeparate(N, L, V, p_material, d, sp);
+		f = max(d + sp, vec3(0.0));
+	}
+	ps.throughput = p > 0.0 ? rt_pt_throughput * f / p : vec3(0.0);
+	r_pdf = p;
+}
+
 // Step 3b-2, hybrid shift (docs/ideas/restir-pt.md): the reuse passes replay paths from other surfaces, so the hit shaders
 // run there too (any pass after the trace). The camera hit then samples its BSDF only (shade_and_bounce()); the next
 // hit, x2, shades its own light with the path's stream as the trace did (shade_local_surface()), without the radiance
@@ -107,14 +144,13 @@ bool rt_pt_replaying() {
 	return (RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && rt_launch_band.pass != RT_PASS_TRACE;
 }
 
-float surface_continuation_pdf(vec3 N, vec3 V, vec3 L, MaterialProperties material);
-
 // Whether x2 (the bounce's hit off a reused camera hit, p_flags its path's flags on arrival) may start a hybrid shift:
 // a surface whose BSDF the reuse evaluates exactly and rough enough to be reconnected from (RT_IR_MIN_ROUGHNESS), whose
 // path goes on (bounce limits) and does not end in the radiance cache (the rule shade_and_bounce() reads it by, without
 // its training pixels). The same rule for the trace's path and a replayed one, so a shift lands on paths of its kind.
 bool rt_pt_x2_hybrid(vec3 p_hit_pos, float p_hit_t, MaterialProperties p_material, bool p_unshaded, uint p_flags) {
-	if (p_unshaded || !rt_ir_enhanced() || !rt_pt_x1_eligible(p_material) || p_material.roughness < RT_IR_MIN_ROUGHNESS) {
+	// Guiding (step 5) changes the camera hit's sampling per cell, which a replay elsewhere would not reproduce.
+	if (p_unshaded || !rt_ir_enhanced() || rt_ir_guiding() || !rt_pt_x1_eligible(p_material) || p_material.roughness < RT_IR_MIN_ROUGHNESS) {
 		return false;
 	}
 	if (get_total_bounces(p_flags) >= RT_GET_MAX_BOUNCES() || get_diffuse_bounces(p_flags) >= MAX_DIFFUSE_BOUNCES) {

@@ -411,6 +411,42 @@ Reuse off on the night street: 21.97 dB. Means sit closer to the references (nig
 weights alone removed the slice 4b darkening at 64 spp). The Enhanced rules now cost 4 dB on the night street; the
 duplication cap throws away the history that now survives. To weigh on the PC with Ray Reconstruction.
 
+## Step 5: lean ReSTIR PG (rendering/pathtracing/indirect_reuse_guiding, off)
+
+ReSTIR PG (Zeng et al., SIGGRAPH Asia 2025) fits path guiding distributions to the paths ReSTIR keeps after reuse:
+those are distributed as the path contribution, so the directions they leave a vertex by follow incident light times
+BSDF times cosine there (the paper's section 3.3), with no radiance weights needed. The paper guides every bounce with
+four vMF lobes per cell and measured +55 to +95% frame time (11.4 to 17.7 ms, 16.9 to 32.8 ms, 13.2 to 21.9 ms at
+1080p). Paulo picked a lean version, off by default, judged on the 4090 (5 Dec).
+
+What is built:
+- Cells: the radiance cache's cell rule (0.25 m near the camera, doubling every octave past 8 m, split by facing axis),
+  32768 entries of 36 uints after the light remap in the reuse buffer (4.7 MB). No new binding or flag: bit 3 of the
+  reuse parameter.
+- Splat: the spatial pass splats the direction of the sample each pixel keeps (bounces only, not light samples or
+  hybrids), unweighted, with its E-step responsibilities under the cell's current fit, into a fixed-point accumulator
+  that alternates by frame.
+- Fit: the next temporal pass folds the accumulator into statistics carried at half weight, then one M-step per cell
+  for two vMF lobes (Banerjee et al. 2005 concentration, as Ruppert et al. 2020). Cells unwritten for 64 frames free.
+- Guide: the camera hit's bounce, on rough (0.4+) reused surfaces in a cell fitted from 8+ samples, draws from the
+  mixture with probability 0.5 (the paper's alpha) and from the BSDF otherwise; the density recorded for the initial
+  reservoir and the emission MIS is the one-sample MIS mixture, the throughput BSDF times cosine over it.
+- Hybrid samples are off while guiding: a replay elsewhere would not reproduce the per-cell sampling.
+
+Results (lavapipe 480x270, 16 frames, 1 spp): reuse off byte-identical (room, canopy). 64 spp means unchanged (night
+83.16 against 83.16, metal room 9.60 against 9.62), so no bias.
+
+| Shot | step 4 | guiding on |
+|---|---|---|
+| Metal room, Enhanced on | 24.73 dB | 25.03 dB |
+| Night street (--bulbs=0) | 28.12 dB | 28.14 dB |
+| Canopy | 25.57 dB | 25.54 dB |
+
+The gain is small here. At 480x270 about half the rough surfaces' cells hold too few kept samples to guide (1080p puts
+16 times more in each); a longer memory (0.8) and a lower threshold (4) changed nothing. These shots' indirect light is
+not the hard case the paper targets (light through a narrow gap, as Veach Ajar). The 4090 A/B at 1080p decides; the
+cost is one cell lookup and one mixture evaluation per camera hit, a splat per pixel and a fold per cell.
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
@@ -424,7 +460,12 @@ duplication cap throws away the history that now survives. To weigh on the PC wi
 - Wyman and Panteleev, "Rearchitecting Spatiotemporal Resampling for Production", HPG 2021.
 - Zeng, Liu, Yang, Wang and Yan, "Temporally reliable motion vectors for real-time ray tracing", Computer Graphics Forum 40(2), Eurographics 2021.
 - "RGB ReSTIR" preprint, GRIVAPP 2026, webpages.tuni.fi/vga/publications/RGB_ReSTIR_GRIVAPP2026_preprint.pdf.
-- Zeng et al., "ReSTIR PG: Path Guiding with Spatiotemporally Resampled Paths", NVIDIA Research, 2025.
+- Zeng, Kettunen, Wyman, Wu, Ramamoorthi, Yan and Lin, "ReSTIR PG: Path Guiding with Spatiotemporally Resampled
+  Paths", SIGGRAPH Asia 2025 Conference Papers, doi:10.1145/3757377.3763813.
+- Ruppert, Herholz and Lensch, "Robust Fitting of Parallax-Aware Mixtures for Path Guiding", ACM TOG 39(4), SIGGRAPH 2020.
+- Banerjee, Dhillon, Ghosh and Sra, "Clustering on the Unit Hypersphere using von Mises-Fisher Distributions", JMLR 6, 2005.
+- Jakob, "Numerically stable sampling of the von Mises Fisher distribution on S2", technical note, 2012.
+- Duff, Burgess, Christensen, Hery, Kensler, Liani and Villemin, "Building an Orthonormal Basis, Revisited", JCGT 6(1), 2017.
 - Hedstrom, Kettunen, Lin, Wyman and Li, "ReSTIR BDPT: Bidirectional ReSTIR Path Tracing with Caustics", 2025.
 - NVIDIA RTXDI SDK ChangeLog 3.0.0 and 3.1.0 (github.com/NVIDIA-RTX/RTXDI).
 - Clarberg, "Fast Equal-Area Mapping of the (Hemi)Sphere using SIMD", Journal of Graphics Tools 13(3), 2008.
