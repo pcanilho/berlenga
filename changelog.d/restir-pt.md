@@ -1,0 +1,9 @@
+### Added
+- Path tracing samples the sky's light directly, by an importance map of its radiance (rendering/pathtracing/sky_light_sampling) (#439).
+- ReSTIR PT indirect light reuse in its own temporal and paired spatial passes, with one reservoir for direct and indirect light, hybrid shift, colour weights and dual motion vectors (rendering/pathtracing/indirect_reuse, off by default) (#439).
+
+### Changed
+- The path tracing radiance cache also serves surfaces under environment fog (#439).
+
+### Fixed
+- Motion vectors of still geometry no longer depend on the driver's world-to-object matrix (#439).
