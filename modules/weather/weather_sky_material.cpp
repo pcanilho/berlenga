@@ -98,6 +98,8 @@ uniform bool cloud_light_grid_enabled = true;
 uniform sampler3D cloud_skip_grid : filter_nearest, repeat_disable;
 uniform vec3 cloud_skip_info = vec3(0.0);
 uniform float cloud_skip = 1.0;
+// 0: the light march leaves out its two detailed near samples (an A/B switch for profiling the cost split).
+uniform float cloud_light_near = 1.0;
 // The bake before, faded out over a second after each new bake is swapped in (as probe updates are blended in over
 // frames): swapped at once, every cloud's shaded side lit up or darkened in one frame. Box: corner x, corner z, size,
 // the old bake's weight (0 once faded). Same levels as the new one (WeatherMap3D skips the fade when they differ).
@@ -479,7 +481,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		float d = 0.0;
 		int coarse = light_steps;
 		float step_l = 25.0;
-		if (transmittance > 0.15) {
+		if (transmittance > 0.15 && cloud_light_near > 0.5) {
 			vec3 l0p = p + sun_dir * 8.0;
 			vec3 l1p = p + sun_dir * 40.0;
 			// The detail read at the billows' scale (64 m and up, four pixels' footprint far away): the billows
