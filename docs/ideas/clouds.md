@@ -1574,3 +1574,19 @@ A first version that jumped by the exact distance moved every later sample and c
 sun (p99 14); a two-voxel dilation changed nothing, so it was the sample placement, not missed cloud. CPU renderer:
 -11% at cover 0.6, within noise at 0.25 (its clear air is already the cheap sample); WeatherSkyMaterial cloud_skip
 0 turns it off for the PC A/B.
+
+Where the rest goes (5 Dec, CPU renderer, low sun, cover 0.6): long steps only (cloud_refine 1) -52%, so the short
+in-cloud steps are half the pass; detail noise strength 0 -1%, light steps 6 to 1 +7% (noise), bounce off -2%. Each
+in-cloud sample rebuilds the cloud's base shape (cells, cover, shape noise, turrets) for itself and for its two
+detailed light samples, and that, not the detail or the lighting, is what costs. The 4090 split (next_slot.md,
+Clouds #435, with cloud_refine:1 and cloud_light_near:0) decides the next step before it is built.
+
+Step 2 design, Nubis Cubed's voxel step: bake the base shape round the camera into a 3D texture on the GPU and keep
+only the detail per sample. The detail erosion needs per sample: the base shape, the cloud's height fraction (hc),
+its decay, and its erosion class (storm tower, anvil, shelf, plain); the cover and type come from the cover map.
+Four channels, RGBA16F: shape, hc, decay, class. Baked by a Godot canvas shader running the same WeatherClouds GLSL
+into a 2D atlas of slices (a SubViewport, a few slices a frame, two copies blended as the cover map's), so the bake
+is the march's own code and cannot drift from it. Resolution: the shape noise's texel is cloud_shape_scale / 128
+(about 47 m at the default), so voxels of 48 m horizontally; round the camera out to 12 km (512 square) at 48 m and
+the levels at 32 m, a clipmap ring past it at 4x for the far deck (about 100 MB at full height; to be cut by the
+cloud layer's actual depth). Storm bodies and shelves keep the procedural path at first.
