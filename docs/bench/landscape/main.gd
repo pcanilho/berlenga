@@ -27,6 +27,7 @@ extends Node3D
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
 #   --rocks=off      no RockField3D stones (--boulder-standins: grey spheres where the generator puts boulders); --rocks-area=M builds the stones in M m round the camera (1200)
+#   --no-clusters    rendering/gpu_driven/cluster_culling off: big meshes drawn whole, not by surviving clusters (A/B)
 #   --stone-plants=0 no crevice plants (PlantGenerator.make_stones) between the stones
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
@@ -272,6 +273,8 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if args.has("no-clusters"):
+		ProjectSettings.set_setting("rendering/gpu_driven/cluster_culling", false)
 	if args.has("shots") and not _load_shots():
 		get_tree().quit(2)
 		return
