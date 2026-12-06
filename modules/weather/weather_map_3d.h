@@ -693,6 +693,7 @@ private:
 	Ref<ShaderMaterial> sky_view_material;
 	void _update_sky_view_table();
 	void _free_sky_view_table();
+	void _update_sky_reprojection_layer();
 	// The cells' reach (weather_cloud_cell_mask.cpp): which neighbouring cumulus cells can reach each texel of the
 	// cell lattice round the camera, 8 texels a cell.
 	static constexpr int kCellMaskResolution = 512;

@@ -19,6 +19,8 @@ extends Node3D
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --sky-params=name:value,...  the weather sky's shader parameters (cloud_steps, cloud_light_steps, ...): cost A/B
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution
+#   --sky-reprojection-block8  the sky draws one pixel of each 8x8 block a frame, following the cloud layer
+#   --sky-reprojection-settled  one 4x4 tile in 16 a frame (each pixel every 256 frames), revealed sky at the 4x4 rate
 #   --no-cover-map   the weather sky computes its cover noises per sample instead of reading the baked map
 #   --no-sky-view-table  the weather sky marches the whole air per pixel (no sky-view table)
 #   --no-cell-mask   the weather sky's cloud search walks every neighbouring cell
@@ -1010,6 +1012,10 @@ void fragment() {
 		for a in OS.get_cmdline_user_args():
 			if a == "--sky-reprojection-half":
 				ProjectSettings.set_setting("rendering/environment/sky/reprojection_resolution", 1)
+			if a == "--sky-reprojection-block8":
+				ProjectSettings.set_setting("rendering/environment/sky/reprojection_block", 1)
+			if a == "--sky-reprojection-settled":
+				ProjectSettings.set_setting("rendering/environment/sky/reprojection_block", 2)
 			if a.begins_with("--sky-params="):
 				for pair in a.substr(13).split(","):
 					var nv := pair.split(":")

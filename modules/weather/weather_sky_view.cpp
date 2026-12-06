@@ -29,6 +29,8 @@
 
 #include "atmosphere.h"
 #include "scene/3d/camera_3d.h"
+#include "scene/resources/environment.h"
+#include "scene/resources/sky.h"
 #include "scene/gui/color_rect.h"
 #include "scene/main/viewport.h"
 #include "servers/rendering/rendering_server.h"
@@ -165,4 +167,23 @@ void WeatherMap3D::_update_sky_view_table() {
 	rs->material_set_param(own, "sv_scale", 1.0f / e_max);
 	rs->material_set_param(sky_rid, "atmo_view_lut", sky_view_viewport->get_texture()->get_rid());
 	rs->material_set_param(sky_rid, "atmo_view_lut_info", Vector4(1.0f, e_max, cam_h, 0.0f));
+}
+
+// The cloud layer for the sky's half-res reprojection (RenderingServer.sky_set_reprojection_layer): its drift and the
+// height its bases and lower bodies are seen at, so with 8x8 reprojection blocks the pixels between samples follow the
+// clouds instead of standing still while they drift.
+void WeatherMap3D::_update_sky_reprojection_layer() {
+	if (active != this || !is_inside_tree()) {
+		return;
+	}
+	Ref<WeatherSkyMaterial> sky = WeatherSkyMaterial::find_for(this);
+	Ref<Environment> env = WeatherSkyMaterial::find_environment(this);
+	if (sky.is_null() || env.is_null() || env->get_sky().is_null()) {
+		return;
+	}
+	RenderingServer *rs = RS::get_singleton();
+	const Vector2 drift = rs->material_get_param(sky->get_rid(), "cloud_drift");
+	const WeatherClouds::State st = _cloud_state();
+	const float height = st.base_min + 0.3f * MAX(st.top_max - st.base_min, 0.0f);
+	rs->sky_set_reprojection_layer(env->get_sky()->get_rid(), Vector3(drift.x, 0.0f, drift.y), MAX(height, 1.0f));
 }
