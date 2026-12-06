@@ -1249,6 +1249,9 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	// A medium behind the surface: traced from both sides.
 	bool uses_ior = false;
 	actions.usage_flag_pointers["IOR"] = &uses_ior;
+	// vertex() raises the surface: tessellated displacement dices it.
+	bool uses_displacement = false;
+	actions.usage_flag_pointers["DISPLACEMENT"] = &uses_displacement;
 	actions.function_renames["fwidth"] = "rt_fwidth";
 	actions.function_renames["fwidthCoarse"] = "rt_fwidth";
 	actions.function_renames["fwidthFine"] = "rt_fwidth";
@@ -1286,6 +1289,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	r_entry.casts_transmitted_shadow = !p_is_procedural && (uses_transmission || uses_backlight);
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
 	r_entry.may_refract = uses_transmission && uses_ior;
+	r_entry.displaces = !p_is_procedural && uses_displacement;
 	r_entry.needs_full_any_hit = detected_alpha || blend_modei != RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX || r_entry.casts_transmitted_shadow;
 	r_entry.uses_scene_depth = uses_scene_depth;
 	r_entry.uses_instance_custom = uses_instance_custom;
@@ -3608,6 +3612,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["POINT_SIZE"] = "rt_point_size";
 		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant"; // raytracing_custom_globals_inc.glsl
 		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
+		actions.renames["DISPLACEMENT"] = "rt_displacement";
 		actions.renames["INSTANCE_ID"] = "rt_instance_id";
 		actions.renames["VERTEX_ID"] = "rt_vertex_id";
 

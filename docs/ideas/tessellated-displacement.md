@@ -48,10 +48,10 @@ rock and ground detail in PT".
 
 ## The fork's design
 
-1. **A material displacement output.** Shaders write `DISPLACEMENT` (metres along the normal) in `vertex()`, with
-   `render_mode displacement_max=<m>` giving its bound (UE's Magnitude, needed for culling and bounds).
+1. **A material displacement output.** Shaders write `DISPLACEMENT` (metres along the normal) in `vertex()` (done
+   6 Dec: every renderer declares it, raster ignores it, the path tracer's material entry records `displaces`).
    `TerrainMaterial3D` writes its layers' blended height times each layer's scanned range; rock materials the same.
-   Raster without tessellation ignores it.
+   No bound is declared: cluster BLASes compute their own bounds, and dicing runs inside a distance, not by culling.
 2. **Dicing in compute, per frame.** For surfaces with displacement inside the dicing distance: per base triangle,
    edge factors from projected undisplaced length over `rendering/pathtracing/displacement_dice_rate` (2 px), the
    pattern from a tessellation table built by us (Karis's method; vk_tessellated_clusters' open table format), recursive

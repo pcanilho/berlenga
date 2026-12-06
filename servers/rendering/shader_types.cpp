@@ -134,6 +134,8 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["UV2"] = ShaderLanguage::TYPE_VEC2;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["COLOR"] = ShaderLanguage::TYPE_VEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["POINT_SIZE"] = ShaderLanguage::TYPE_FLOAT;
+	// Metres along NORMAL that tessellated displacement raises the surface by (docs/ideas/tessellated-displacement.md).
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["DISPLACEMENT"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["Z_CLIP_SCALE"] = ShaderLanguage::TYPE_FLOAT;
 	// Written under IN_RT_REST (render mode rt_vertex_rest_variants): the shared rest variant this copy is traced as
 	// (negative: none) and the transform, in the copy's own frame, from that variant's blade onto this copy's rest pose.

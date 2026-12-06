@@ -60,6 +60,7 @@ bool rt_in_rest = false; // IN_RT_REST: a rested grass copy's hit (FLAG_REST_VAR
 vec3 rt_previous_vertex; // PREVIOUS_VERTEX: written by vertex(), unused here.
 int rt_rest_variant = -1; // RT_REST_VARIANT / RT_REST_TRANSFORM: read only by the rest record pass.
 mat4 rt_rest_transform = mat4(1.0);
+float rt_displacement = 0.0; // Read by tessellated displacement only.
 int rt_instance_id = 0;
 int rt_vertex_id = 0;
 float roughness = 0.5;
