@@ -16,6 +16,7 @@ extends Node3D
 #   --realtime[=S]   the shot as a game would run it: 1 spp, DLSS upscaling from S of the output (default 0.5), the sky's
 #                    cloud reprojection on; before the still, --time-frames=N (240) live frames are timed and printed
 #                    as GRASS_REALTIME (wall ms per frame: mean, median, 95th percentile). --fg adds DLSS frame generation
+#   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --sky-params=name:value,...  the weather sky's shader parameters (cloud_steps, cloud_light_steps, ...): cost A/B
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution
 #   --no-cover-map   the weather sky computes its cover noises per sample instead of reading the baked map
@@ -986,6 +987,7 @@ void fragment() {
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
 		get_viewport().scaling_3d_scale = realtime
 		get_viewport().frame_generation = frame_gen
+		_dlss_presets(OS.get_cmdline_user_args())
 	env.pathtracing_samples_per_pixel = spp
 	env.pathtracing_debug_mode = pt_debug as Environment.PathtracingDebugMode
 	env.pathtracing_max_bounces = 2
@@ -4604,3 +4606,15 @@ func _time_realtime() -> void:
 	var vp := get_viewport()
 	print("GRASS_REALTIME frames=%d scale=%.2f out=%dx%d fg=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), realtime, size.x, size.y, frame_gen, mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
+
+# --sr-preset=X / --rr-preset=X: the DLSS Super Resolution / Ray Reconstruction model preset ('?' = the driver's
+# default, today transformer K for SR and D for RR); per-frame options, so set any time before the timed frames.
+static func _dlss_presets(user_args: PackedStringArray) -> void:
+	if not Engine.has_singleton("Streamline"):
+		return
+	var sl = Engine.get_singleton("Streamline")
+	for a in user_args:
+		for kv in [["--sr-preset=", "STREAMLINE_PARAM_DLSS_PRESET"], ["--rr-preset=", "STREAMLINE_PARAM_DLSS_RR_PRESET"]]:
+			if a.begins_with(kv[0]):
+				sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", kv[1]), a.substr(kv[0].length()))
+				print("DLSS_PRESET %s%s" % [kv[0], a.substr(kv[0].length())])
