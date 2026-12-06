@@ -267,6 +267,7 @@ func _process(_delta: float) -> void:
 		t0 = Time.get_ticks_usec()
 	elif time_frames > 0 and n == frames + time_frames:
 		var ms := (Time.get_ticks_usec() - t0) / 1000.0 / time_frames
-		print("SHADOW_RAYS_BENCH mode=%s scene=%s frame_ms=%.3f gpu_ms=%.3f" % [args.get("shadow-rays", "inline"), args.get("scene", "casters"), ms,
-				RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())])
+		var gpu := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+		print("SHADOW_RAYS_BENCH mode=%s scene=%s frame_ms=%.3f gpu_ms=%.3f" % [args.get("shadow-rays", "inline"), args.get("scene", "casters"), ms, gpu])
+		print("RESULT frame_ms=%.3f gpu_ms=%.3f" % [ms, gpu]) # tools/perf_gate.py
 		get_tree().quit()
