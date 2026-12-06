@@ -2246,7 +2246,7 @@ struct CachedCascadeWindow {
 	Transform3D transform;
 };
 
-static CachedCascadeWindow _cached_cascade_window(const Basis &p_basis, const Vector3 &p_center, real_t p_radius, real_t p_soft_angle, real_t p_pancake_size, real_t p_texture_size) {
+static CachedCascadeWindow _cached_cascade_window(const Basis &p_basis, const Vector3 &p_center, real_t p_radius, real_t p_soft_angle, real_t p_pancake_size, real_t p_texture_size, int p_depth_slack) {
 	CachedCascadeWindow w;
 	const Vector3 x_vec = p_basis.get_column(Vector3::AXIS_X).normalized();
 	const Vector3 y_vec = p_basis.get_column(Vector3::AXIS_Y).normalized();
@@ -2269,9 +2269,9 @@ static CachedCascadeWindow _cached_cascade_window(const Basis &p_basis, const Ve
 	const real_t bias_range = z_max - z_min_cam;
 	const double step = double(bias_range) * 0.25;
 	const double cz = double(z_vec.x) * double(p_center.x) + double(z_vec.y) * double(p_center.y) + double(z_vec.z) * double(p_center.z);
-	w.depth_step = int64_t(Math::ceil((cz + double(p_radius) + double(p_pancake_size)) / step));
+	w.depth_step = int64_t(Math::ceil((cz + double(p_radius) + double(p_pancake_size)) / step)) + (p_depth_slack - 1) / 2;
 	const double zm = double(w.depth_step) * step;
-	const real_t z_range = real_t(double(bias_range) + step);
+	const real_t z_range = real_t(double(bias_range) + double(p_depth_slack) * step);
 	const double ox = (double(w.origin_x) + double(w.units) * 0.5) * w.unit;
 	const double oy = (double(w.origin_y) + double(w.units) * 0.5) * w.unit;
 	const real_t half = real_t(double(w.units) * w.unit * 0.5);
@@ -2348,6 +2348,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	const bool far_cached = from > 0 && can_cache && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/far_cascades_cached");
 	const bool near_cached = can_cache && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/near_cascades_cached");
 	const real_t turn_texels = GLOBAL_GET_CACHED(real_t, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels");
+	const int depth_slack = MAX(1, GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/directional_shadow/cached_depth_slack_steps"));
 
 	// Staggered (cached_sun_turn_staggered): every cascade's hold is about the same angle, so a turning light would
 	// redraw them all in one frame. Instead, while no cascade has to follow the light this frame, the one that has
@@ -2621,15 +2622,27 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		const real_t bias_range = z_range;
 		Vector3 window_origin;
 		if (cached) {
-			// The near plane on a grid of quarter ranges along the light, the range a step longer so the window's
-			// receivers stay inside: the stored depths hold while the camera moves less than a step along the light.
+			// The near plane on a grid of quarter ranges along the light, the range cached_depth_slack_steps steps
+			// longer than the receivers need: the near plane last used is kept while it still holds them (ahead of
+			// the casters' pancake margin, its far end past the deepest receiver), so the stored depths hold while
+			// the camera moves along the light by up to that many steps, not one.
 			Cull::Shadow::Cascade &cascade = cull.shadows[p_shadow_index].cascades[i];
+			const InstanceLightData::CachedCascade &ccd = light->cached_cascades[i];
 			const double step = double(bias_range) * 0.25;
 			const double cz = double(z_vec.x) * double(center.x) + double(z_vec.y) * double(center.y) + double(z_vec.z) * double(center.z);
-			cascade.depth_step = int64_t(Math::ceil((cz + double(radius) + double(pancake_size)) / step));
+			const double needed = cz + double(radius) + double(pancake_size);
+			// A new near plane is set mid-slack, so the camera can move either way along the light before it changes.
+			cascade.depth_step = int64_t(Math::ceil(needed / step));
+			const int64_t first = cascade.depth_step;
+			cascade.depth_step += (depth_slack - 1) / 2;
+			const bool built = ccd.build_layer >= 0 && ccd.build_band >= ccd.build_bands;
+			const int64_t last = built ? ccd.build_depth_step : ccd.depth_step;
+			if ((built || ccd.valid) && transform.basis == (built ? ccd.build_basis : ccd.basis) && last >= first && double(last) * step <= needed + double(depth_slack) * step) {
+				cascade.depth_step = last;
+			}
 			const double zm = double(cascade.depth_step) * step;
 			z_max = real_t(zm);
-			z_range = real_t(double(bias_range) + step);
+			z_range = real_t(double(bias_range) + double(depth_slack) * step);
 			const double ox = (double(cascade.origin_x) + double(cascade.units) * 0.5) * cascade.unit;
 			const double oy = (double(cascade.origin_y) + double(cascade.units) * 0.5) * cascade.unit;
 			window_origin = Vector3(real_t(double(x_vec.x) * ox + double(y_vec.x) * oy + double(z_vec.x) * zm),
@@ -2674,7 +2687,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			// The layer for the light's present axes, made a band a frame into the layer neither in use nor
 			// scrolled into (the plan draws the bands).
 			InstanceLightData::CachedCascade &ccw = light->cached_cascades[i];
-			const CachedCascadeWindow w = _cached_cascade_window(spread_basis, center, radius, RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SIZE), pancake_size, texture_size);
+			const CachedCascadeWindow w = _cached_cascade_window(spread_basis, center, radius, RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SIZE), pancake_size, texture_size, depth_slack);
 			ccw.build_layer = (ccw.layer + 2) % 3;
 			ccw.build_band = 0;
 			ccw.build_bands = spread_frames;
