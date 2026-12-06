@@ -128,7 +128,21 @@ attribute buffers. So the diced points become such a mesh instead of a new compu
    of sub-triangles whose corners on base edges snap to that edge's exact points (so neighbours with another N still
    meet), one record per sub-triangle, emitted by an indirect dispatch. Lavapipe: the 32-triangle plane's silhouette
    matches the 8192-triangle reference to 13 pixels in 61,000 (edge noise), no holes, smooth shadow edges. Still to
-   do: compressed and skinned sources, MultiMesh copies, cluster templates per pattern.
+   do: skinned sources, cluster templates per pattern. Compressed sources done 6 Dec (d0bc7eea): they dice into an
+   uncompressed mesh, and captures drawing another surface decode with that surface's bounds and UV scale. Dice
+   meshes are sized from the triangles they needed a few frames before (x1.25, power-of-two steps, shrinking after 60
+   quiet frames), the view's `displacement_triangle_budget` shared out in proportion.
+   MultiMesh copies done 6 Dec: per copy, as NVIDIA's tessellated clusters tessellate per instance. Each view picks the
+   copies whose mean edge (scaled bounds' area over the triangle count, at the bounds' nearest distance) spans more
+   than the dice rate, largest first, at most `displacement_multimesh_copies` (64). Each gets a dice job and a capture
+   entry of its own: the capture draws the dice mesh as that one instance (indirect draw, first instance = the copy,
+   so vertex() reads its transform and custom data), the BLAS is rebuilt in place every frame, and the TLAS takes it
+   under the MultiMesh's transform with that copy's record as instance data. The merged capture of the whole
+   MultiMesh collapses those copies to its dead point (a skip list in the capture parameters) and is taken again when
+   the set changes. Lavapipe (docs/bench/dice, `--mm`): a field of 16 or 144 copies of 32 triangles traces the same
+   relief as copies of 8192 (silhouette within 0.3%, mean difference 0.5 to 1.3 of 255 against 7.9 with dicing off).
+   Copies are separate objects, so a diced copy next to an undiced one does not share its edge (fine for rocks, which
+   don't touch as meshes; terrain is mesh instances).
    `DISPLACEMENT_SPACING` (read-only, vertex()) done 6 Dec: in the diced capture, the metres between generated points
    at the point's distance (the dice rate's footprint); 0 elsewhere (raster and plain captures sample at the mesh's
    own vertices, whose spacing the material knows). Materials filter their height to it (a band-limited height, LEADR

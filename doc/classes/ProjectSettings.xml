@@ -3475,6 +3475,9 @@
 		<member name="rendering/pathtracing/displacement_dice_rate" type="float" setter="" getter="" default="2.0">
 			Pixels each edge segment spans when the path tracer dices a displacing surface (see [member rendering/pathtracing/tessellated_displacement]): an edge is split into its length on screen, at its nearer end's distance, over this rate, at most 11 segments a triangle. Lower values trace finer displaced detail at more cost. Unreal Engine's Nanite tessellation dices at 2 pixels by default.
 		</member>
+		<member name="rendering/pathtracing/displacement_multimesh_copies" type="int" setter="" getter="" default="64">
+			The copies of a displacing [MultiMesh] surface the path tracer dices in a view (see [member rendering/pathtracing/tessellated_displacement]): those whose triangles span the most pixels, once their edges would span more than [member rendering/pathtracing/displacement_dice_rate]. Each is diced, captured and built on its own every frame and traced as an instance of its own; the other copies keep the displacement at their mesh's vertices. 0 dices no [MultiMesh] copies.
+		</member>
 		<member name="rendering/pathtracing/displacement_triangle_budget" type="int" setter="" getter="" default="4194304">
 			The triangles the dicing of all displacing surfaces in a view may add (see [member rendering/pathtracing/tessellated_displacement]). Each surface's dice mesh is sized to what it needed at the dice rate a few frames before, with a quarter of headroom; when the needs exceed the budget it is shared out in proportion, and a surface over its share coarsens its rate until it fits, so memory stays bounded. At 2 pixels a segment, a 1080p view's visible surfaces need about a million triangles, and the off-screen ones that reflections and shadows reach take the rest.
 		</member>

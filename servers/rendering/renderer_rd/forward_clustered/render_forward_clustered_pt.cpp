@@ -1148,7 +1148,7 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 	uint32_t dice_args_offset = 0;
 	if (request.dice_surface) {
 		// A displacing surface captures its dice mesh: the points the dicing generated this frame.
-		if (!raytracing->get_dice_draw_args(request.surf, dice_args, dice_args_offset)) {
+		if (!raytracing->get_dice_draw_args(request.surf, request.dice_record, dice_args, dice_args_offset)) {
 			return false;
 		}
 		mesh_storage->mesh_surface_get_vertex_arrays_and_format(request.dice_surface, input_mask, false, false, vertex_array, vertex_format);
@@ -1176,7 +1176,8 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 	}
 	const RID capture_uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader->get_shader_variant(version, 0, false), RT_CAPTURE_UNIFORM_SET,
 			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, raytracing->get_capture_params_buffer()),
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, raytracing->get_capture_arena()));
+			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, raytracing->get_capture_arena()),
+			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, raytracing->get_capture_skip_buffer()));
 	rd->draw_list_bind_uniform_set(p_draw_list, capture_uniform_set, RT_CAPTURE_UNIFORM_SET);
 
 	SceneState::PushConstant push_constant = {};
