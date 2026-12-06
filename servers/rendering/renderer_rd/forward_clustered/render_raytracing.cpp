@@ -2758,19 +2758,21 @@ void RenderRaytracing::_update_cage_table() {
 // two shifts the pair's spatial reuse needs. Built as the paper does: consecutive pixels share a link index, tiled
 // 2 x 2 shuffles (every other one offset by a texel diagonally, wrapping) random-walk the links, and the pixels left
 // holding the same link pair up, their offsets close to normal with standard deviation sigma. Long links across the
-// edge wrap, so the table tiles. Three independent tables; sigma = sqrt(8 / (9 pi)) R matches the mean distance of
-// the uniform disk of radius R the reuse used before (R = 16 px). Each texel: table 0's and 1's (dx, dy) as int8 in
-// its first uint, table 2's in the low half of its second.
+// edge wrap, so the table tiles. Independent tables; sigma = sqrt(8 / (9 pi)) R matches the mean distance of the
+// uniform disk of radius R the reuse used before (R = 16 px). Tables 3 to 7 serve neighbour selection only
+// (rendering/pathtracing/indirect_reuse_neighbor_selection) and reach R = 30 px, the radius Junkins et al. (HPG 2026)
+// recommend once neighbours are chosen by compatibility (wider reuse keeps the extra correlation down). Each texel:
+// table t's (dx, dy) as int8 in uint t / 2, low half for even t.
 void RenderRaytracing::_rt_ir_pairing_tables(uint32_t *r_dst) {
 	const int n = RT_INDIRECT_REUSE_PAIR_SIZE;
-	const double radius = 16.0;
-	const double sigma = Math::sqrt(8.0 / (9.0 * Math::PI)) * radius;
-	const int shuffles = int(sigma * sigma / 2.0 + 1.46 / sigma + 1.76 / (sigma * sigma) + 0.656 / (sigma * sigma * sigma) + 0.5);
 	LocalVector<int32_t> link;
 	link.resize(n * n);
 	LocalVector<int32_t> first;
 	first.resize(n * n / 2);
 	for (int table = 0; table < RT_INDIRECT_REUSE_PAIR_TABLES; table++) {
+		const double radius = table < 3 ? 16.0 : 30.0;
+		const double sigma = Math::sqrt(8.0 / (9.0 * Math::PI)) * radius;
+		const int shuffles = int(sigma * sigma / 2.0 + 1.46 / sigma + 1.76 / (sigma * sigma) + 0.656 / (sigma * sigma * sigma) + 0.5);
 		RandomPCG rng(0x9e3779b97f4a7c15ull + uint64_t(table) * 0x632be59bd9b4e019ull);
 		for (int i = 0; i < n * n; i++) {
 			link[i] = i / 2;
@@ -2807,8 +2809,8 @@ void RenderRaytracing::_rt_ir_pairing_tables(uint32_t *r_dst) {
 			dy = dy > n / 2 ? dy - n : (dy < -n / 2 ? dy + n : dy);
 			const uint32_t to_i = (uint32_t(uint8_t(int8_t(dx)))) | (uint32_t(uint8_t(int8_t(dy))) << 8);
 			const uint32_t to_a = (uint32_t(uint8_t(int8_t(-dx)))) | (uint32_t(uint8_t(int8_t(-dy))) << 8);
-			const int word = table == 2 ? 1 : 0;
-			const int shift = table == 1 ? 16 : 0;
+			const int word = table / 2;
+			const int shift = (table & 1) * 16;
 			r_dst[a * RT_INDIRECT_REUSE_PAIR_UINTS + word] |= to_i << shift;
 			r_dst[i * RT_INDIRECT_REUSE_PAIR_UINTS + word] |= to_a << shift;
 		}
@@ -8959,10 +8961,12 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		if (indirect_reuse) {
 			const Size2i size = rb->get_internal_size();
 			const uint64_t pixels = uint64_t(size.width) * uint64_t(size.height);
-			const uint64_t pair_table_at = RT_INDIRECT_REUSE_HEADER + pixels * (RT_INDIRECT_REUSE_SLOTS * RT_INDIRECT_REUSE_STRIDE + RT_INDIRECT_REUSE_RECORD + RT_INDIRECT_REUSE_PAIR_VIS);
+			const bool select = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_neighbor_selection");
+			const uint32_t pair_vis = select ? RT_INDIRECT_REUSE_PAIR_VIS_SELECT : RT_INDIRECT_REUSE_PAIR_VIS;
+			const uint64_t pair_table_at = RT_INDIRECT_REUSE_HEADER + pixels * (RT_INDIRECT_REUSE_SLOTS * RT_INDIRECT_REUSE_STRIDE + RT_INDIRECT_REUSE_RECORD + pair_vis);
 			const uint64_t remap_at = pair_table_at + uint64_t(RT_INDIRECT_REUSE_PAIR_SIZE) * RT_INDIRECT_REUSE_PAIR_SIZE * RT_INDIRECT_REUSE_PAIR_UINTS;
 			const uint64_t uints = remap_at + RT_LIGHTS_MAX + uint64_t(RT_INDIRECT_REUSE_GUIDE_ENTRIES) * RT_INDIRECT_REUSE_GUIDE_UINTS;
-			if (!p_state->indirect_reuse_buffer.is_valid() || p_state->indirect_reuse_size != size) {
+			if (!p_state->indirect_reuse_buffer.is_valid() || p_state->indirect_reuse_size != size || p_state->indirect_reuse_pair_vis != pair_vis) {
 				if (p_state->indirect_reuse_buffer.is_valid()) {
 					RD::get_singleton()->free_rid(p_state->indirect_reuse_buffer);
 				}
@@ -8973,6 +8977,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				p_state->indirect_reuse_buffer = RD::get_singleton()->storage_buffer_create(zeros.size(), zeros);
 				RD::get_singleton()->set_resource_name(p_state->indirect_reuse_buffer, "RT Indirect Reuse");
 				p_state->indirect_reuse_size = size;
+				p_state->indirect_reuse_pair_vis = pair_vis;
 				p_state->indirect_reuse_history = false;
 				p_state->indirect_reuse_lights.clear();
 			}
@@ -9001,7 +9006,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				RD::get_singleton()->buffer_update(p_state->indirect_reuse_buffer, remap_at * sizeof(uint32_t), prev_lights * sizeof(uint32_t), remap.ptr());
 			}
 			p_state->indirect_reuse_lights = rt_light_instances_scratch;
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_INDIRECT_REUSE] = float(1u + p_state->indirect_reuse_slot + (p_state->indirect_reuse_history ? 2u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced") ? 4u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_guiding") ? 8u : 0u));
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_INDIRECT_REUSE] = float(1u + p_state->indirect_reuse_slot + (p_state->indirect_reuse_history ? 2u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_enhanced") ? 4u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse_guiding") ? 8u : 0u) + (select ? 16u : 0u));
 			p_state->indirect_reuse_history = true;
 		} else if (p_state) {
 			p_state->indirect_reuse_history = false;

@@ -607,8 +607,9 @@ enum {
 	RT_INDIRECT_REUSE_SLOTS = 3, // two frames of reservoirs and the temporal pass's
 	RT_INDIRECT_REUSE_PAIR_VIS = 6, // uints a pixel: the paired shifts' transmittance, half RGB, per pairing table
 	RT_INDIRECT_REUSE_PAIR_SIZE = 254, // pairing tables' side (texels); even, offsets fit in int8
-	RT_INDIRECT_REUSE_PAIR_TABLES = 3,
-	RT_INDIRECT_REUSE_PAIR_UINTS = 2, // uints a texel: the three tables' (dx, dy) as int8
+	RT_INDIRECT_REUSE_PAIR_VIS_SELECT = 17, // with neighbour selection: every table's transmittance, then the tables chosen
+	RT_INDIRECT_REUSE_PAIR_TABLES = 8, // 3 used without neighbour selection (rendering/pathtracing/indirect_reuse_neighbor_selection)
+	RT_INDIRECT_REUSE_PAIR_UINTS = 4, // uints a texel: the tables' (dx, dy) as int8, two tables a uint
 	RT_INDIRECT_REUSE_GUIDE_ENTRIES = 32768, // path guiding cells after the light remap (rendering/pathtracing/indirect_reuse_guiding)
 	RT_INDIRECT_REUSE_GUIDE_UINTS = 36,
 	// The sky's importance map (binding 55; raytracing_sky_nee_inc.glsl, sky_importance.glsl): a header of 4 floats,
@@ -1490,6 +1491,7 @@ struct RTViewportState {
 	// reservoirs for two frames and surface records, made at the internal size while enabled.
 	RID indirect_reuse_buffer;
 	Size2i indirect_reuse_size;
+	uint32_t indirect_reuse_pair_vis = 0; // uints a pixel of the paired shifts' transmittances the buffer holds
 	uint32_t indirect_reuse_slot = 0; // written this frame
 	bool indirect_reuse_history = false; // last frame wrote a slot at this size and anchor
 	Vector3 indirect_reuse_origin;

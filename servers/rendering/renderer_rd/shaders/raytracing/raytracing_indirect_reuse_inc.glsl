@@ -18,8 +18,9 @@
 //
 // Binding 52: header (flags, last frame's light count, width, height), two frames of reservoirs of RT_IR_STRIDE
 // uints and the temporal pass's, this frame's surface records of RT_IR_RECORD uints, the paired shifts'
-// transmittances (RT_IR_PAIR_VIS uints a pixel), the pairing tables (render_raytracing.cpp,
-// _rt_ir_pairing_tables()), then the light remap (last frame's light index -> this frame's + 1, 0: gone).
+// transmittances (RT_IR_PAIR_VIS uints a pixel; with neighbour selection RT_IR_PAIR_VIS_SELECT, every table's and
+// the tables chosen), the pairing tables (render_raytracing.cpp, _rt_ir_pairing_tables()), then the light remap (last
+// frame's light index -> this frame's + 1, 0: gone).
 //   Reservoir: x1 (relative to the anchor), x1's normal, direction to x2, distance to x2
 //   (0: sky), x2's normal, radiance (RGB9E5, rt_ir_pack_rgb()), W, M with the flags and stagnancy (one word), for a
 //   hybrid sample (step 3b-2: dir and dist then reach x3, x2's normal is x3's and the radiance comes from x3) its
@@ -51,7 +52,9 @@ rt_ir;
 #define RT_IR_TEMPORAL_SLOT 2u
 #define RT_IR_PAIR_VIS 6u // must match RT_INDIRECT_REUSE_PAIR_VIS
 #define RT_IR_PAIR_SIZE 254 // must match RT_INDIRECT_REUSE_PAIR_SIZE
-#define RT_IR_PAIR_UINTS 2u // must match RT_INDIRECT_REUSE_PAIR_UINTS
+#define RT_IR_PAIR_VIS_SELECT 17u // must match RT_INDIRECT_REUSE_PAIR_VIS_SELECT
+#define RT_IR_PAIR_UINTS 4u // must match RT_INDIRECT_REUSE_PAIR_UINTS
+#define RT_IR_PAIR_TABLES 8u // must match RT_INDIRECT_REUSE_PAIR_TABLES
 #define RT_IR_REMAP 4096u // must match RT_LIGHTS_MAX: last frame's light index -> this frame's + 1, after the pairing tables
 #define RT_IR_M_CAP 20u // frames of history
 #define RT_IR_NEIGHBOURS 3u
@@ -86,6 +89,16 @@ rt_ir;
 #define RT_IR_STAGNANCY_EMA 0.2
 #define RT_IR_DECORRELATION 0.4
 
+// rendering/pathtracing/indirect_reuse_neighbor_selection (state bit 4): partners chosen by compatibility from all
+// RT_IR_PAIR_TABLES tables (rt_ir_select()), each pixel holding every table's transmittance and the tables it chose.
+bool rt_ir_selecting() {
+	return ((uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u) & 16u) != 0u;
+}
+
+uint rt_ir_pair_vis_uints() {
+	return rt_ir_selecting() ? RT_IR_PAIR_VIS_SELECT : RT_IR_PAIR_VIS;
+}
+
 bool rt_ir_enabled() {
 	// Specialization constant first: with the setting off the whole reuse folds away (no live state across traces).
 	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) == 0u || get_rt_param(RT_PARAM_INDIRECT_REUSE) < 0.5) {
@@ -93,7 +106,7 @@ bool rt_ir_enabled() {
 	}
 	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
 	return rt_ir.data[2] == RT_LAUNCH_SIZE.x && rt_ir.data[3] == RT_LAUNCH_SIZE.y &&
-			uint(rt_ir.data.length()) >= RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + RT_IR_PAIR_VIS) +
+			uint(rt_ir.data.length()) >= RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + rt_ir_pair_vis_uints()) +
 					uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS + RT_IR_REMAP;
 }
 
@@ -158,7 +171,7 @@ float rt_ir_cosine(vec3 N, vec3 Ng, vec3 L) {
 
 uint rt_ir_guide_base() {
 	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	return RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + RT_IR_PAIR_VIS) +
+	return RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + rt_ir_pair_vis_uints()) +
 			uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS + RT_IR_REMAP;
 }
 
@@ -1140,10 +1153,15 @@ void rt_ir_write_initial(vec3 x1, vec3 V, float p_eye_dist, IRFresh p_fresh, flo
 // Temporal pass (launched over the whole frame after the trace): the initial reservoir resampled with
 // last frame's for the same surface, into the temporal slot. A pixel not shaded from the reservoirs
 // this frame carries last frame's forward unchanged.
+void rt_ir_select_store(ivec2 p_pixel);
+
 void rt_ir_temporal_pass() {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	if (rt_ir_guiding()) {
 		rt_ir_guide_fold(pixel);
+	}
+	if (rt_ir_selecting()) {
+		rt_ir_select_store(pixel); // the trace wrote every pixel's surface; the pair pass reads the choice
 	}
 	uint state = rt_ir_state();
 	uint b = rt_ir_record_base(pixel);
@@ -1187,7 +1205,7 @@ void rt_ir_temporal_pass() {
 		// Lights are renumbered every frame (render_raytracing.cpp); a light gone takes its sample with it.
 		uint old = uint(-prev.dist) - 1u;
 		uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-		uint remap = RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + RT_IR_PAIR_VIS) +
+		uint remap = RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + rt_ir_pair_vis_uints()) +
 				uint(RT_IR_PAIR_SIZE * RT_IR_PAIR_SIZE) * RT_IR_PAIR_UINTS;
 		uint now = old < min(rt_ir.data[1], RT_IR_REMAP) ? rt_ir.data[remap + old] : 0u;
 		prev.dist = -float(now);
@@ -1230,21 +1248,111 @@ void rt_ir_temporal_pass() {
 // spatial pass then resamples with them.
 uint rt_ir_pair_vis_base(ivec2 p_pixel) {
 	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	return RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD) + (uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) * RT_IR_PAIR_VIS;
+	return RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD) + (uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) * rt_ir_pair_vis_uints();
 }
 
 // p_pixel's partner in pairing table p_table this frame (may lie off the frame).
 ivec2 rt_ir_partner(ivec2 p_pixel, uint p_table) {
 	uint pixels = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
-	uint f = rt_ir_hash32(uint(get_rt_param(RT_PARAM_FRAME_INDEX)) * 3u + p_table + 0x51ed27u);
+	uint frame = uint(get_rt_param(RT_PARAM_FRAME_INDEX));
+	uint f = p_table < 3u ? rt_ir_hash32(frame * 3u + p_table + 0x51ed27u) : rt_ir_hash32(frame * 8u + p_table + 0x2c1b3c6du);
 	bool fx = (f & 0x10000u) != 0u;
 	bool fy = (f & 0x20000u) != 0u;
 	ivec2 q = ivec2(fx ? -p_pixel.x : p_pixel.x, fy ? -p_pixel.y : p_pixel.y) + ivec2(int(f & 0xFFu), int((f >> 8u) & 0xFFu));
 	q = ((q % RT_IR_PAIR_SIZE) + RT_IR_PAIR_SIZE) % RT_IR_PAIR_SIZE;
-	uint base = RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + RT_IR_PAIR_VIS);
-	uint w = rt_ir.data[base + uint(q.y * RT_IR_PAIR_SIZE + q.x) * RT_IR_PAIR_UINTS + (p_table == 2u ? 1u : 0u)] >> (p_table == 1u ? 16u : 0u);
+	uint base = RT_IR_HEADER + pixels * (RT_IR_SLOTS * RT_IR_STRIDE + RT_IR_RECORD + rt_ir_pair_vis_uints());
+	uint w = rt_ir.data[base + uint(q.y * RT_IR_PAIR_SIZE + q.x) * RT_IR_PAIR_UINTS + (p_table >> 1u)] >> ((p_table & 1u) * 16u);
 	ivec2 d = ivec2(int(w << 24u) >> 24, int(w << 16u) >> 24);
 	return p_pixel + ivec2(fx ? -d.x : d.x, fy ? -d.y : d.y);
+}
+
+// Compatibility-guided neighbour selection (Junkins, Kettunen, Lin, Ramamoorthi and Wyman, HPG 2026, section 5),
+// paired: each pixel scores its partner in every table by the paper's heuristic (eq. 14-15) and keeps
+// RT_IR_NEIGHBOURS of them. A pair is traced when either pixel keeps it, so the pair pass still traces each shift
+// once and a pixel whose partner did not keep it still has its transmittances. The tables are visited in one order
+// a frame for every pixel and the first good ones are kept (the paper's early stopping), so on open surfaces both
+// pixels of a pair keep it and the rays stay those of plain paired reuse; the rest are filled by the best scores.
+// The choice reads the camera hits only, never the samples or their weights, so the resampling stays unbiased
+// (Wyman et al. 2023, as the paper notes).
+#define RT_IR_SELECT_OMEGA 0.05 // solid angle (sr) of the position falloff's radius at the hit distance
+#define RT_IR_SELECT_BETA 8.0 // normal term exponent
+#define RT_IR_SELECT_GOOD 0.5 // a score this high is kept at once
+#define RT_IR_SELECT_WORD 16u // the choice's word in the pixel's pair transmittances
+
+float rt_ir_select_score(vec3 x, vec3 n, float s, ivec2 q) {
+	if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(RT_LAUNCH_SIZE.xy)))) {
+		return 0.0;
+	}
+	uint bq = rt_ir_record_base(q);
+	if (uintBitsToFloat(rt_ir.data[bq + 9u]) < 0.0) {
+		return 0.0; // no surface to reuse on there
+	}
+	uint o = rt_ir_base(rt_ir_state() & 1u, q);
+	vec3 y = uintBitsToFloat(uvec3(rt_ir.data[o], rt_ir.data[o + 1u], rt_ir.data[o + 2u]));
+	float hn = max(dot(n, rt_ir_unpack_dir(rt_ir.data[bq + 2u])), 0.0);
+	return exp(-distance(x, y) / s) * pow(hn, RT_IR_SELECT_BETA);
+}
+
+// The tables p_pixel keeps this frame, as a mask.
+uint rt_ir_select(ivec2 p_pixel) {
+	uint b = rt_ir_record_base(p_pixel);
+	if (uintBitsToFloat(rt_ir.data[b + 9u]) < 0.0) {
+		return 0u;
+	}
+	uint o = rt_ir_base(rt_ir_state() & 1u, p_pixel);
+	vec3 x = uintBitsToFloat(uvec3(rt_ir.data[o], rt_ir.data[o + 1u], rt_ir.data[o + 2u]));
+	vec3 n = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
+	float s = max(sqrt(RT_IR_SELECT_OMEGA / PI) * uintBitsToFloat(rt_ir.data[b + 8u]), 1e-8);
+	// This frame's order of the tables (Fisher-Yates on one hash), the same for every pixel.
+	uint order[RT_IR_PAIR_TABLES];
+	for (uint k = 0u; k < RT_IR_PAIR_TABLES; k++) {
+		order[k] = k;
+	}
+	uint h = rt_ir_hash32(uint(get_rt_param(RT_PARAM_FRAME_INDEX)) + 0x7f4a7c15u);
+	for (uint k = RT_IR_PAIR_TABLES - 1u; k > 0u; k--) {
+		uint j = h % (k + 1u);
+		h = rt_ir_hash32(h);
+		uint t = order[k];
+		order[k] = order[j];
+		order[j] = t;
+	}
+	float score[RT_IR_PAIR_TABLES];
+	uint mask = 0u;
+	uint kept = 0u;
+	for (uint k = 0u; k < RT_IR_PAIR_TABLES; k++) {
+		uint t = order[k];
+		float sc = rt_ir_select_score(x, n, s, rt_ir_partner(p_pixel, t));
+		score[t] = sc;
+		if (sc >= RT_IR_SELECT_GOOD && kept < RT_IR_NEIGHBOURS) {
+			mask |= 1u << t;
+			kept++;
+		}
+	}
+	while (kept < RT_IR_NEIGHBOURS) {
+		float best = 1e-6; // below it a partner is as good as none
+		uint pick = RT_IR_PAIR_TABLES;
+		for (uint t = 0u; t < RT_IR_PAIR_TABLES; t++) {
+			if ((mask & (1u << t)) == 0u && score[t] > best) {
+				best = score[t];
+				pick = t;
+			}
+		}
+		if (pick == RT_IR_PAIR_TABLES) {
+			break;
+		}
+		mask |= 1u << pick;
+		kept++;
+	}
+	return mask;
+}
+
+void rt_ir_select_store(ivec2 p_pixel) {
+	rt_ir.data[rt_ir_pair_vis_base(p_pixel) + RT_IR_SELECT_WORD] = rt_ir_select(p_pixel);
+}
+
+// The tables p_pixel resamples with this frame (without neighbour selection, the first RT_IR_NEIGHBOURS).
+uint rt_ir_selected(ivec2 p_pixel) {
+	return rt_ir_selecting() ? rt_ir.data[rt_ir_pair_vis_base(p_pixel) + RT_IR_SELECT_WORD] : (1u << RT_IR_NEIGHBOURS) - 1u;
 }
 
 // Whether pixels a and b reuse each other: both have a surface and a temporal reservoir, and each surface lies in
@@ -1300,8 +1408,17 @@ void rt_ir_pair_pass() {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	uint rng = init_rng(uvec2(pixel), uint(get_rt_param(RT_PARAM_FRAME_INDEX)), 334214u);
 	uint me = uint(pixel.y) * RT_LAUNCH_SIZE.x + uint(pixel.x);
-	for (uint j = 0u; j < RT_IR_NEIGHBOURS; j++) {
+	bool selecting = rt_ir_selecting();
+	uint mine = rt_ir_selected(pixel);
+	for (uint j = 0u; j < (selecting ? RT_IR_PAIR_TABLES : RT_IR_NEIGHBOURS); j++) {
 		ivec2 q = rt_ir_partner(pixel, j);
+		if (selecting) {
+			bool inside = all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(RT_LAUNCH_SIZE.xy)));
+			if (((mine >> j) & 1u) == 0u && (!inside || ((rt_ir_selected(q) >> j) & 1u) == 0u)) {
+				rt_ir_store_pair_vis(pixel, j, vec3(0.0));
+				continue; // neither pixel resamples with this pair
+			}
+		}
 		IRReservoir a;
 		IRReservoir b;
 		bool ok = rt_ir_pair_compatible(pixel, q, a, b);
@@ -1348,11 +1465,15 @@ void rt_ir_spatial_pass() {
 	vis_here[0] = vec3(1.0);
 	vis_there[0] = vec3(1.0);
 	uint count = 1u;
-	for (uint j = 0u; j < RT_IR_NEIGHBOURS; j++) {
+	uint mine = rt_ir_selected(pixel);
+	for (uint j = 0u; j < RT_IR_PAIR_TABLES; j++) {
+		if (((mine >> j) & 1u) == 0u) {
+			continue;
+		}
 		ivec2 q = rt_ir_partner(pixel, j);
 		IRReservoir a;
 		IRReservoir r;
-		if (rt_ir_pair_compatible(pixel, q, a, r)) {
+		if (count < RT_IR_MAX_CANDIDATES && rt_ir_pair_compatible(pixel, q, a, r)) {
 			res[count] = r;
 			surf[count] = rt_ir_surface(q);
 			vis_here[count] = rt_ir_load_pair_vis(pixel, j);

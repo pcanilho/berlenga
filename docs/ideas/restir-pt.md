@@ -473,11 +473,37 @@ b). What a sample's light added stays float, since raygen subtracts it exactly; 
 lamp. 1 spp night 28.14 dB / 82.35, enhanced night 23.99, metal room 24.70, canopy 25.56; reuse off byte-identical.
 Total reuse memory: 300 bytes a pixel (622 MB at 1080p, 276 MB at 720p internal).
 
+## Neighbour selection by compatibility
+
+Junkins, Kettunen, Lin, Ramamoorthi and Wyman (HPG 2026, best paper) pick ReSTIR's spatial neighbours from a pool of K
+candidates in proportion to a G-buffer score, h = exp(-|x - y| / s) max(n_x . n_y, 0)^beta, with s = sqrt(Omega d^2 / pi)
+the world radius of solid angle Omega at the hit distance d (Omega = 0.05 sr, beta = 8). Since the choice reads only the
+camera hits, never the samples, GRIS stays unbiased. They report SMAPE down 6 to 29% and temporal covariance down 22 to
+49% for 2 to 5% more frame time, with early stopping (take a candidate scoring over 0.5 at once), and recommend 8 <= K
+<= 32 and a radius of 30 to 100 px once neighbours are chosen this way (wider reuse trades the extra correlation back).
+Their code (github.com/orion-junkins/ReSTIR-CGNS) draws free neighbours from a disk.
+
+Our spatial reuse is paired (ReSTIR PT Enhanced): partners come from pairing tables so a pair's two shifts are traced
+once. The paired version (rendering/pathtracing/indirect_reuse_neighbor_selection, bit 4 of the reuse state, off by
+default): eight tables (the three plain ones at R = 16 px, five more at R = 30 px); the temporal pass scores each
+pixel's partner in every table and keeps three, visiting the tables in one order a frame for all pixels and keeping the
+first scoring 0.5 or more, then the best of the rest (above 1e-6). The pair pass traces a pair when either pixel kept
+it, so on open surfaces both keep the same tables and the rays are those of plain paired reuse; only along edges and on
+small objects does a pixel pay for a partner its partner did not choose. Memory: 17 instead of 6 uints a pixel of pair
+transmittances (44 bytes more), only while on. Reuse off byte-identical.
+
+Lavapipe, 480x270, 16 frames, 1 spp against the references: night 28.83 dB (selection off 28.11), metal room with
+Enhanced 24.86 (24.70), canopy 25.60 (25.56); night 64 spp mean 83.164 against 83.163 off (57.8 dB apart), so no bias.
+The night street gains most: pixels at the walls' and kerbs' edges stop losing partners to the plane test. Frame cost
+needs the 4090 (the pair pass's extra rays at edges, and eight scores a pixel in the temporal pass).
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
   Tracing", Proc. ACM Comput. Graph. Interact. Tech. 9(1), 13, I3D 2026.
   research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced
+- Junkins, Kettunen, Lin, Ramamoorthi and Wyman, "Compatibility-Guided Neighbor Selection for ReSTIR", Proc. ACM
+  Comput. Graph. Interact. Tech. 9(4), 52, HPG 2026. research.nvidia.com/labs/rtr/publication/junkins2026compatibility
 - Lin, Kettunen, Bitterli, Pantaleoni, Yuksel and Wyman, "Generalized Resampled Importance Sampling: Foundations of
   ReSTIR", ACM TOG 41(4), SIGGRAPH 2022.
 - Bitterli, Wyman, Pharr, Shirley, Lefohn and Jarosz, "Spatiotemporal reservoir resampling for real-time ray tracing
