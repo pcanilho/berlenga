@@ -1624,6 +1624,9 @@ public:
 	RID micromap_create(Span<MicromapUsage> p_usages);
 	Error micromap_build(RID p_micromap, RID p_data_buffer, uint64_t p_data_offset, RID p_triangle_buffer, uint64_t p_triangle_offset);
 	uint64_t micromap_get_size(RID p_micromap);
+	// The micromap's device address, for cluster templates (0 without cluster acceleration structures). Reads through
+	// it are not tracked: use a micromap built in an earlier frame.
+	uint64_t micromap_get_device_address(RID p_micromap);
 
 	// ----- CLUSTER ACCELERATION STRUCTURES -----
 	//

@@ -46,6 +46,9 @@ struct RTClusterTemplate {
 	};
 	State state = STATE_READING;
 	uint64_t key = 0;
+	uint64_t omm_serial = 0; // 0: no opacity micromap.
+	RID omm_micromap;
+	RID omm_index_buffer;
 	uint32_t vertex_count = 0;
 	uint32_t triangle_count = 0;
 	bool index_32_bit = false;
@@ -168,6 +171,7 @@ void RTClusters::initialize() {
 		enabled = false;
 		return;
 	}
+	allow_omm = rd->get_opacity_micromap_capabilities().supported && bool(GLOBAL_GET("rendering/pathtracing/opacity_micromaps"));
 	print_verbose(vformat("Path tracing: animated geometry traces cluster acceleration structures (clusters of up to %d triangles, %d vertices).", max_cluster_triangles, max_cluster_vertices));
 }
 
@@ -184,6 +188,10 @@ void RTClusters::finalize() {
 		_release_template(t);
 	}
 	templates.clear();
+	for (RTClusterTemplate *t : dead_templates) {
+		_release_template(t);
+	}
+	dead_templates.clear();
 	pending_reads.clear();
 	readbacks.clear();
 	for (Chunk &chunk : chunks) {
@@ -295,6 +303,7 @@ Error RTClusters::_build_templates() {
 	uint32_t count = 0;
 	RD::ClusterOperationLimits limits;
 	limits.operation = RD::CLUSTER_OPERATION_BUILD_TEMPLATES;
+	limits.allow_opacity_micromaps = allow_omm;
 	uint64_t total_triangles = 0;
 	uint64_t total_vertices = 0;
 	for (const KeyValue<uint64_t, RTClusterTemplate *> &kv : templates) {
@@ -371,6 +380,14 @@ Error RTClusters::_build_templates() {
 		stats.template_bytes += bytes;
 		const uint64_t index_address = rd->buffer_get_device_address(t->index_copy);
 		const uint32_t index_size = t->index_32_bit ? 4u : 2u;
+		// Read by address, untracked: the micromap was built in an earlier frame (use()).
+		uint64_t omm_address = 0;
+		uint64_t omm_index_address = 0;
+		// forget_micromap() clears them before RD frees them.
+		if (t->omm_serial != 0 && t->omm_micromap.is_valid() && t->omm_index_buffer.is_valid()) {
+			omm_address = rd->micromap_get_device_address(t->omm_micromap);
+			omm_index_address = omm_address ? rd->buffer_get_device_address(t->omm_index_buffer) : 0;
+		}
 		for (uint32_t k = 0; k < clusters; k++) {
 			const RTClusterPartition::Cluster &cluster = t->partition.clusters[k];
 			RD::ClusterTemplateRecord record;
@@ -379,6 +396,10 @@ Error RTClusters::_build_templates() {
 			record.vertex_count = cluster.vertex_count;
 			record.index_32_bit = t->index_32_bit;
 			record.index_address = index_address + uint64_t(cluster.first_triangle) * 3u * index_size;
+			if (omm_index_address != 0) {
+				record.opacity_micromap_address = omm_address;
+				record.opacity_micromap_index_address = omm_index_address + uint64_t(cluster.first_triangle) * sizeof(int32_t);
+			}
 			// Shadow rays multiply each transparent surface's coverage in its any-hit: one call per surface, as the
 			// plain BLASes ask.
 			record.geometry_flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT);
@@ -431,7 +452,7 @@ Error RTClusters::_build_templates() {
 	return err;
 }
 
-RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas) {
+RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm) {
 	if (!_active() || p_mesh_surface == nullptr || !p_vertices.is_valid() || p_replicas == 0 || p_vertex_count == 0) {
 		return RID();
 	}
@@ -449,8 +470,10 @@ RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32
 		return RID(); // Cluster IDs would wrap.
 	}
 
+	const RTClusterOmm *omm = (allow_omm && p_lod == 0 && p_omm && p_omm->serial != 0) ? p_omm : nullptr;
+	const uint64_t key = omm ? (index_buffer.get_id() ^ (hash_murmur3_one_64(omm->serial) * 0x9E3779B97F4A7C15ull)) | (1ull << 63) : index_buffer.get_id();
 	RTClusterTemplate *t = nullptr;
-	if (RTClusterTemplate **found = templates.getptr(index_buffer.get_id())) {
+	if (RTClusterTemplate **found = templates.getptr(key)) {
 		t = *found;
 	} else {
 		if (reads_frame != frame) {
@@ -462,7 +485,12 @@ RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32
 		}
 		reads_this_frame++;
 		t = memnew(RTClusterTemplate);
-		t->key = index_buffer.get_id();
+		t->key = key;
+		if (omm) {
+			t->omm_serial = omm->serial;
+			t->omm_micromap = omm->micromap;
+			t->omm_index_buffer = omm->index_buffer;
+		}
 		t->vertex_count = vertex_count;
 		t->triangle_count = triangle_count;
 		t->index_32_bit = vertex_count > 65536;
@@ -471,6 +499,10 @@ RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32
 	}
 	t->last_used_frame = frame;
 	if (t->state != RTClusterTemplate::STATE_BUILT || t->vertex_count != vertex_count) {
+		if (omm) {
+			// The plain templates trace it until its micromap's are built.
+			return use(r_instance, p_mesh_surface, p_lod, p_vertices, p_vertex_count, p_replicas, nullptr);
+		}
 		return RID();
 	}
 
@@ -605,7 +637,47 @@ void RTClusters::_release_template(RTClusterTemplate *p_template) {
 	memdelete(p_template);
 }
 
+bool RTClusters::is_micromap_used(uint64_t p_serial) const {
+	for (const KeyValue<uint64_t, RTClusterTemplate *> &kv : templates) {
+		if (kv.value->omm_serial == p_serial) {
+			return true;
+		}
+	}
+	for (const RTClusterTemplate *t : dead_templates) {
+		if (t->omm_serial == p_serial) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void RTClusters::forget_micromap(uint64_t p_serial) {
+	LocalVector<uint64_t> keys;
+	for (const KeyValue<uint64_t, RTClusterTemplate *> &kv : templates) {
+		if (kv.value->omm_serial == p_serial) {
+			keys.push_back(kv.key);
+		}
+	}
+	for (uint64_t key : keys) {
+		RTClusterTemplate *t = templates[key];
+		templates.erase(key);
+		// Not built from the micromap any more; copies still on it go back to the plain templates at their next use().
+		if (t->state != RTClusterTemplate::STATE_BUILT) {
+			t->state = RTClusterTemplate::STATE_FAILED;
+		}
+		t->omm_micromap = RID();
+		t->omm_index_buffer = RID();
+		dead_templates.push_back(t);
+	}
+}
+
 void RTClusters::_evict_templates(uint64_t p_frame) {
+	for (int64_t i = int64_t(dead_templates.size()) - 1; i >= 0; i--) {
+		if (dead_templates[i]->refs == 0) {
+			_release_template(dead_templates[i]);
+			dead_templates.remove_at_unordered(i);
+		}
+	}
 	LocalVector<uint64_t> expired;
 	for (const KeyValue<uint64_t, RTClusterTemplate *> &kv : templates) {
 		const RTClusterTemplate *t = kv.value;
@@ -661,6 +733,7 @@ Error RTClusters::_layout(uint64_t p_frame) {
 	const auto chunk_size = [&](const Chunk &p_chunk) {
 		RD::ClusterOperationLimits limits;
 		limits.operation = RD::CLUSTER_OPERATION_INSTANTIATE;
+		limits.allow_opacity_micromaps = allow_omm;
 		limits.implicit_destinations = true;
 		limits.max_count = p_chunk.record_count;
 		limits.max_cluster_triangles = p_chunk.max_cluster_triangles;
@@ -838,6 +911,7 @@ Error RTClusters::_flush() {
 	for (const Chunk &chunk : chunks) {
 		RD::ClusterOperationLimits limits;
 		limits.operation = RD::CLUSTER_OPERATION_INSTANTIATE;
+		limits.allow_opacity_micromaps = allow_omm;
 		limits.implicit_destinations = true;
 		limits.max_count = chunk.record_count;
 		limits.max_cluster_triangles = chunk.max_cluster_triangles;

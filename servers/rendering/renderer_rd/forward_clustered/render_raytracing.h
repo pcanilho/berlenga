@@ -927,6 +927,8 @@ struct RTDecalCandidate {
 };
 
 // Inputs for a surface backed by a per-frame-deformed vertex buffer.
+struct RTOmmEntry;
+
 struct RTDeformedGeometrySource {
 	RID *cache_handle = nullptr; // RTDeformedCacheEntry handle of the surface; a new entry is made when it isn't valid.
 	// Vertex buffer (object-space positions) the BLAS is built / refit against. Invalid for a capture not recorded
@@ -950,6 +952,9 @@ struct RTDeformedGeometrySource {
 	// The capture is of the surface's dice mesh (tessellated displacement): its geometry comes from that mesh surface,
 	// its topology changes every capture, and its points have no previous positions of their own.
 	void *dice_surface = nullptr;
+	// A built opacity micromap of the surface's LOD 0 triangles (captured surfaces, render_raytracing_omm.cpp): the
+	// capture keeps the mesh's triangle order, so the classic BLAS carries it.
+	RTOmmEntry *omm = nullptr;
 
 	// False for static surfaces, which are traced from their mesh buffers.
 	bool is_deformed() const { return captured || current_vb.is_valid(); }
@@ -961,6 +966,7 @@ struct RTMaterialData {
 	uint32_t global_buffer_index = UINT32_MAX;
 	uint32_t rt_sbt_offset = 0;
 	bool is_custom_shader = false;
+	float alpha_scissor_threshold = 0.5f; // A custom shader's alpha_scissor_threshold uniform (opacity micromaps).
 	RID uniform_buffer; // Buffer pointer for mats > 512 bytes.
 	uint32_t uniform_pool_slot = UINT32_MAX; // Index into the material UBO pool, or UINT32_MAX (unused)
 	RID albedo_texture_rd;
@@ -1028,6 +1034,7 @@ struct RTDeformedCacheEntry {
 	uint32_t cached_surface_counter = 0;
 	uint32_t cached_lod = 0; // The mesh LOD level owned_ib holds (RTDeformedGeometrySource::lod).
 	uint64_t cached_buffer_id = 0; // RID id of the deformed vertex buffer at the time of build.
+	uint64_t cached_omm_serial = 0; // RTOmmEntry::serial the BLAS carries, 0 for none.
 	bool blas_built_once = false; // True once the BLAS has been fully built; subsequent ticks can refit.
 
 	RID owned_vb_full;
@@ -1223,11 +1230,12 @@ struct RTOmmKey {
 	uint32_t uv_offset[2] = {};
 	uint32_t albedo_alpha = 0;
 	uint32_t threshold = 0;
+	uint32_t opaque_unknown = 0; // 1: the shader may cut elsewhere (render_mode rt_opacity_albedo), opaque is unknown-opaque.
 
 	bool operator==(const RTOmmKey &p_other) const {
 		return mesh_id == p_other.mesh_id && surface_index == p_other.surface_index && surface_counter == p_other.surface_counter && texture_id == p_other.texture_id &&
 				uv_scale[0] == p_other.uv_scale[0] && uv_scale[1] == p_other.uv_scale[1] && uv_offset[0] == p_other.uv_offset[0] && uv_offset[1] == p_other.uv_offset[1] &&
-				albedo_alpha == p_other.albedo_alpha && threshold == p_other.threshold;
+				albedo_alpha == p_other.albedo_alpha && threshold == p_other.threshold && opaque_unknown == p_other.opaque_unknown;
 	}
 
 	static uint32_t hash(const RTOmmKey &p_key) {
@@ -1241,6 +1249,7 @@ struct RTOmmKey {
 		h = hash_murmur3_one_32(p_key.uv_offset[1], h);
 		h = hash_murmur3_one_32(p_key.albedo_alpha, h);
 		h = hash_murmur3_one_32(p_key.threshold, h);
+		h = hash_murmur3_one_32(p_key.opaque_unknown, h);
 		return hash_fmix32(h);
 	}
 };
@@ -1256,6 +1265,7 @@ struct RTOmmEntry {
 	State state = STATE_QUEUED;
 	uint64_t serial = 0; // Unique over the run; mesh group keys refer to it by this.
 	uint64_t ticket = 0; // The readback in flight.
+	uint64_t built_frame = 0; // RD frame of the build; cluster templates read it by address only from the next one.
 	uint32_t primitive_count = 0;
 	uint32_t last_used_frame = 0;
 	RID setup_buffer;
@@ -1264,6 +1274,7 @@ struct RTOmmEntry {
 	LocalVector<RD::MicromapUsage> index_usages; // The primitives' references per level, special indices left out.
 	RTSurfaceData *surface = nullptr; // The surface's own BLAS with the micromap, for single-surface and expanded MultiMesh instances.
 	LocalVector<RTMeshGroupKey> groups; // The mesh group BLASes that carry it.
+	LocalVector<RID> deformed_blases; // Captured surfaces' classic BLASes built with it (RD frees them with it).
 	uint32_t descriptors = 0;
 	uint32_t special_primitives = 0;
 	uint64_t micromap_bytes = 0;
@@ -2151,7 +2162,8 @@ class RenderRaytracing {
 			uint32_t p_cache_key,
 			RTSurfaceData *r_surf_data,
 			LocalVector<RID> &r_dirty_blas_list,
-			uint32_t p_lod = 0);
+			uint32_t p_lod = 0,
+			RTOmmEntry *p_omm = nullptr);
 	// A static surface at one of Godot's mesh LOD levels (1 and up), shared by the instances tracing it.
 	RTSurfaceData *process_surface_lod(
 			const void *p_surf,
