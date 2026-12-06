@@ -3187,6 +3187,9 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/16_bits" type="bool" setter="" getter="" default="true">
 			Use 16 bits for the directional shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
 		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], cached cascades follow a turning light one at a time: while none has to follow it in a frame, the one that has turned furthest past half of [member rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels] is drawn again, so their full redraws spread over frames instead of landing in one.
+		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels" type="float" setter="" getter="" default="0.35">
 			How far, in texels, a cached cascade lets a shadow move before it follows a turning light: the cascade keeps the light's direction it was drawn with until a shadow across its whole depth range would move this far, so a light turned a little each frame (a clock driving the sun) does not redraw every cascade every frame. Shading always takes the light's true direction. [code]0[/code] redraws on any turn.
 		</member>
