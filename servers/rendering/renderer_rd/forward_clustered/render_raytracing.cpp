@@ -1154,6 +1154,8 @@ void RenderRaytracing::cleanup_caches() {
 	}
 	_free_rid_if_valid(capture_arena);
 	_free_rid_if_valid(capture_params_buffer);
+	_free_rid_if_valid(capture_skip_buffer);
+	capture_skip_capacity = 0;
 	capture_arena_capacity = 0;
 	capture_arena_used = 0;
 	capture_arena_window_peak = 0;
@@ -3034,10 +3036,23 @@ void RenderRaytracing::_reset_capture_entry(const CaptureBinding &p_binding) {
 // Bumping the view number orphans every surface's binding index, so stale indices are never followed.
 void RenderRaytracing::_clear_capture_bindings() {
 	capture_bindings.clear();
+	dice_record_bindings.clear();
+	dice_record_first.clear();
+	dice_skips.clear();
+	capture_skip_records.clear();
 	capture_view++;
 }
 
 void RenderRaytracing::_bind_capture(const void *p_surf, const CaptureBinding &p_binding) {
+	if (p_binding.dice_record != UINT32_MAX) {
+		// A record diced on its own: chained under its surface, apart from the surface's own (merged) binding.
+		const uint32_t *first = dice_record_first.getptr(p_surf);
+		CaptureBinding binding = p_binding;
+		binding.next_record = first ? *first : UINT32_MAX;
+		dice_record_first[p_surf] = dice_record_bindings.size();
+		dice_record_bindings.push_back(binding);
+		return;
+	}
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
 	surf->rt_capture_view = capture_view;
@@ -3635,6 +3650,12 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		CaptureBinding binding;
 		binding.entry = handle;
 		binding.merged = merged;
+		// A displacing MultiMesh surface's records near the camera are diced on their own; its merged capture is taken
+		// again whenever that set changes, to collapse them.
+		bool records_changed = false;
+		if (merged) {
+			records_changed = _apply_dice_records(p_ctx, p_state, inst, source, capture, key, capture_transform, r_arena.capture_aabbs[index]);
+		}
 		// A displacing mesh surface is captured from its dice mesh, whose points and topology follow the camera:
 		// recaptured and rebuilt every frame.
 		void *dice_surface = merged ? nullptr : _dice_prepare(capture.surf, capture_transform);
@@ -3657,7 +3678,7 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 					? RTVertexCapture::RECAPTURE_NONE
 					: RTVertexCapture::needs_recapture(kept.stamp != 0, kept.inputs, binding.inputs, capture.dependencies);
 		}
-		if (dice_surface && recapture == RTVertexCapture::RECAPTURE_NONE) {
+		if ((dice_surface || records_changed) && recapture == RTVertexCapture::RECAPTURE_NONE) {
 			recapture = RTVertexCapture::RECAPTURE_UPDATE;
 		}
 		if (recapture == RTVertexCapture::RECAPTURE_NONE) {
@@ -3687,6 +3708,77 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 	}
 }
 
+// Queues the dice captures of p_capture's MultiMesh records near enough to dice on their own: each its own capture
+// entry, rebuilt every frame like a mesh surface's dice mesh. True when the set differs from the one the merged capture
+// last collapsed.
+bool RenderRaytracing::_apply_dice_records(const RTPlanContext &p_ctx, RTViewportState *p_state, const void *p_inst, const RTInstanceSource &p_source, const RTPlanCapture &p_capture,
+		const RTMMSurfaceKey &p_key, const Transform3D &p_capture_transform, const AABB &p_aabb) {
+	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
+	LocalVector<uint32_t> records;
+	if (!p_source.particles && p_source.world_space == false) {
+		_dice_select_records(p_capture.surf, p_source, inst->transform, records);
+	}
+	uint64_t hash = records.size();
+	for (uint32_t record : records) {
+		hash = hash_murmur3_one_64(record, hash);
+	}
+	DiceRecordSet *set = dice_record_sets.getptr(p_capture.surf);
+	if (!set) {
+		if (records.is_empty()) {
+			return false;
+		}
+		set = &dice_record_sets.insert(p_capture.surf, DiceRecordSet())->value;
+	}
+	set->last_frame = p_ctx.view_stamps.frame;
+	const bool changed = set->hash != hash;
+	set->hash = hash;
+
+	const float *mm_data = records.is_empty() ? nullptr : RendererRD::MeshStorage::get_singleton()->multimesh_get_local_data_ptr(p_source.base);
+	for (uint32_t i = 0; mm_data && i < records.size(); i++) {
+		const uint32_t record = records[i];
+		const Transform3D record_transform = inst->transform * _rt_mm_record_transform(mm_data + (p_source.current_offset + record) * p_source.stride);
+		void *dice_surface = _dice_prepare(p_capture.surf, record_transform, record);
+		if (!dice_surface) {
+			continue;
+		}
+		RTPlanCapture capture = p_capture;
+		capture.flags &= ~RT_PLAN_CAPTURE_MERGED;
+		capture.entry = RID();
+		RTMMSurfaceKey key = p_key;
+		key.instance_id ^= uint64_t(record + 1) << 48;
+		const RID handle = _resolve_capture_entry(p_state, key, capture);
+		if (handle.is_null()) {
+			continue;
+		}
+		CaptureBinding binding;
+		binding.entry = handle;
+		binding.dice_surface = dice_surface;
+		binding.dice_record = record;
+		binding.rebuild = true; // New topology every frame: rebuilt in place, never refitted.
+		const bool has_rest = capture.layout.has_rest;
+		capture.layout = _rt_capture_layout(dice_surface);
+		capture.layout.has_rest = has_rest;
+		capture.triangle_count = uint32_t(MIN(uint64_t(p_ctx.mesh_storage->mesh_surface_get_index_count(dice_surface) / 3), uint64_t(UINT32_MAX)));
+		const RTCaptureState &kept = *_capture_state(binding);
+		binding.inputs = _capture_inputs(plan_workspace.serial, capture.surf, capture.dependencies, p_ctx.view_stamps, kept.inputs, capture.layout, p_source.last_change);
+
+		RTSchedulerItem item;
+		item.slot = _rt_scheduler_slot(handle, RT_SCHEDULER_POOL_CAPTURE);
+		item.gen = _rt_entry_generation(handle);
+		item.needs_build = true;
+		item.in_frustum = capture.flags & RT_PLAN_CAPTURE_IN_FRUSTUM;
+		item.blas_update = rt_resolve_blas_update(inst->rt_blas_update,
+				static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->shader->rt_blas_update);
+		item.aabb = p_aabb;
+		item.triangle_count = capture.triangle_count;
+		item.every_frame = true;
+		dynamic_items.push_back(item);
+		capture_candidates.push_back(CaptureCandidate{ capture.surf, binding, capture.layout, p_capture_transform, p_source.dead_position });
+	}
+	return changed;
+}
+
 void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, LocalVector<RTCaptureRequest> &r_requests) {
 	r_requests.clear();
 	capture_params.clear();
@@ -3711,6 +3803,8 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 	const RTViewFrustum frustum(p_render_data);
 	set_rest_view(p_render_data);
+	dice_view_px = _dice_pixels_per_unit(p_render_data, dice_view_orthogonal);
+	dice_view_camera = scene_data->cam_transform.origin;
 	RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, nullptr);
 	ctx.frustum = &frustum;
 	RTPlanArena &arena = _open_plan_arena(state, p_render_data, ctx);
@@ -3750,6 +3844,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		request.layout = candidate.layout;
 		request.arena_offset = uint32_t(arena_size);
 		request.dice_surface = candidate.binding.dice_surface;
+		request.dice_record = candidate.binding.dice_record;
 		candidate.binding.request = r_requests.size();
 		candidate.binding.rebuild = candidate.binding.rebuild || dynamic_actions[i] == RT_SCHEDULER_REBUILD;
 		_bind_capture(candidate.surf, candidate.binding);
@@ -3761,9 +3856,37 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 			const float spacing = _dice_rate() / MAX(_dice_pixels_per_unit(p_render_data, orthogonal), 1e-6f);
 			(orthogonal ? params.dice_spacing : params.dice_spacing_per_metre) = spacing;
 		}
+		if (request.dice_record != UINT32_MAX) {
+			// One record, drawn as its own instance: its points start at the block's start.
+			params.vertex_count = 0;
+			dice_skips[candidate.surf].count++;
+		} else if (candidate.binding.merged && dice_record_sets.has(candidate.surf)) {
+			dice_skips[candidate.surf].request = capture_params.size();
+		}
 		capture_params.push_back(params);
 		arena_size += candidate.layout.total_bytes();
 	}
+	// Merged captures collapse the records recorded on their own this view (_apply_dice_records).
+	for (KeyValue<const void *, DiceSkip> &kv : dice_skips) {
+		DiceSkip &skip = kv.value;
+		skip.first = capture_skip_records.size();
+		skip.count = 0;
+		const uint32_t *first = dice_record_first.getptr(kv.key);
+		for (uint32_t b = first ? *first : UINT32_MAX; b != UINT32_MAX; b = dice_record_bindings[b].next_record) {
+			if (dice_record_bindings[b].request != UINT32_MAX) {
+				capture_skip_records.push_back(dice_record_bindings[b].dice_record);
+				skip.count++;
+			}
+		}
+		if (skip.request != UINT32_MAX) {
+			capture_params[skip.request].skip_first = skip.first;
+			capture_params[skip.request].skip_count = skip.count;
+		}
+	}
+	if (capture_skip_records.is_empty()) {
+		capture_skip_records.push_back(UINT32_MAX); // The capture set always binds the buffer.
+	}
+	_rt_update_or_grow_storage(capture_skip_buffer, capture_skip_capacity, capture_skip_records.ptr(), capture_skip_records.size() * sizeof(uint32_t), "RT vertex capture skipped records");
 	_collect_cage_captures(p_render_data, mode, r_requests, arena_size);
 	_reserve_capture_arena(arena_size);
 	if (r_requests.is_empty()) {
@@ -3815,7 +3938,12 @@ void RenderRaytracing::_reserve_capture_arena(uint64_t p_size) {
 // surface has no capture to trace. r_recorded is the request recorded this view; null when the entry keeps its last capture.
 RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_capture(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded) {
 	r_recorded = nullptr;
-	CaptureBinding *binding = _capture_binding(p_surf);
+	return _commit_binding(_capture_binding(p_surf), r_captures, r_recorded);
+}
+
+RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_binding(CaptureBinding *p_binding, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded) {
+	r_recorded = nullptr;
+	CaptureBinding *binding = p_binding;
 	if (!binding) {
 		return nullptr;
 	}
@@ -3831,6 +3959,22 @@ RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_capture(const void *
 	return capture->stamp != 0 ? binding : nullptr;
 }
 
+void RenderRaytracing::_fill_captured_source(const void *p_surf, CaptureBinding &p_binding, const RTCaptureRequest *p_recorded, RTDeformedGeometrySource &r_source) {
+	r_source = RTDeformedGeometrySource();
+	r_source.cache_handle = &p_binding.entry;
+	if (p_recorded) {
+		r_source.current_vb = capture_arena;
+		r_source.current_vb_offset = p_recorded->arena_offset;
+	}
+	r_source.captured = true;
+	r_source.has_rest = RTVertexCapture::needs_rest(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->shader->rt_capture);
+	r_source.force_rebuild = p_recorded && p_binding.rebuild;
+	r_source.change_stamp = _capture_state(p_binding)->stamp;
+	// A record's entry is its own: the record in the key's top bits, above any pointer.
+	r_source.cache_key = uint64_t(uintptr_t(p_surf)) ^ (p_binding.dice_record != UINT32_MAX ? uint64_t(p_binding.dice_record + 1) << 48 : 0);
+	r_source.dice_surface = p_binding.dice_surface;
+}
+
 // Fills r_source with the mesh surface's captured geometry: the capture recorded for this view, or the one its entry
 // keeps. False when the surface has no capture to trace.
 bool RenderRaytracing::_resolve_captured_source(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTDeformedGeometrySource &r_source) {
@@ -3839,19 +3983,27 @@ bool RenderRaytracing::_resolve_captured_source(const void *p_surf, LocalVector<
 	if (!binding) {
 		return false;
 	}
-	r_source = RTDeformedGeometrySource();
-	r_source.cache_handle = &binding->entry;
-	if (recorded) {
-		r_source.current_vb = capture_arena;
-		r_source.current_vb_offset = recorded->arena_offset;
-	}
-	r_source.captured = true;
-	r_source.has_rest = RTVertexCapture::needs_rest(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->shader->rt_capture);
-	r_source.force_rebuild = recorded && binding->rebuild;
-	r_source.change_stamp = _capture_state(*binding)->stamp;
-	r_source.cache_key = uint64_t(uintptr_t(p_surf));
-	r_source.dice_surface = binding->dice_surface;
+	_fill_captured_source(p_surf, *binding, recorded, r_source);
 	return true;
+}
+
+// Each record diced on its own is traced only with a capture recorded this view: the merged capture collapsed exactly
+// the records recorded this view, so an older dice mesh would double or miss a record.
+void RenderRaytracing::get_dice_record_sources(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, LocalVector<RTDeformedGeometrySource> &r_sources, LocalVector<uint32_t> &r_records) {
+	r_sources.clear();
+	r_records.clear();
+	const uint32_t *first = dice_record_first.getptr(p_surf);
+	for (uint32_t b = first ? *first : UINT32_MAX; b != UINT32_MAX; b = dice_record_bindings[b].next_record) {
+		CaptureBinding &binding = dice_record_bindings[b];
+		RTCaptureRequest *recorded = nullptr;
+		if (!_commit_binding(&binding, r_captures, recorded) || !recorded) {
+			continue;
+		}
+		RTDeformedGeometrySource source;
+		_fill_captured_source(p_surf, binding, recorded, source);
+		r_sources.push_back(source);
+		r_records.push_back(binding.dice_record);
+	}
 }
 
 // Resolves a captured MultiMesh or particle surface to its merged entry: a capture recorded this view rebakes it,
@@ -6523,6 +6675,7 @@ private:
 	bool _add_merged_mm_surface(const PendingMMSurface &p_pending, const MergedJob &p_job, const MMInstanceData &p_instance_data, RD::ComputeListID p_compute_list);
 	// False when the surface has no records or BLAS yet, so nothing was added.
 	bool _add_expanded_mm_surface(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data);
+	void _add_dice_records(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data);
 
 	bool _hit_group_ready(const RTMaterialData *p_mat_data) const;
 	static bool _hit_group_fallback_ok(const ShaderData *p_shader, ShaderData::RTBlendClass p_blend_class);
@@ -6829,6 +6982,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	_resolve_merged_jobs(jobs);
 
 	LocalVector<MMFallback> fallbacks;
+	LocalVector<MMFallback> diced; // Captured merged surfaces, whose records diced on their own are added after the list.
 	// Per instance of mm_instances, its first fallback; the instance stays persistable only if every surface expands.
 	LocalVector<uint32_t> first_fallback;
 	first_fallback.resize(mm_instances.size());
@@ -6844,6 +6998,9 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 				continue;
 			}
 			const bool merged = _add_merged_mm_surface(pending, jobs[i], instance_data, compute_list);
+			if (merged && pending.bake.captured) {
+				diced.push_back({ i, instance_data });
+			}
 			if (!merged && !pending.source.particles && !pending.bake.captured) {
 				fallbacks.push_back({ i, instance_data });
 			} else {
@@ -6853,6 +7010,9 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 	}
 	// process_surface updates and copies buffers, which RD forbids inside a compute list.
 	RD::get_singleton()->compute_list_end();
+	for (const MMFallback &d : diced) {
+		_add_dice_records(pending_mm_surfaces[d.pending_index], d.instance_data);
+	}
 
 	for (uint32_t m = 0; m < mm_instances.size(); m++) {
 		const MMInstanceSurfaces &surfaces = mm_instances[m];
@@ -7610,6 +7770,32 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 			p_pending.transform_moved ? _push_motion_transform(p_pending.prev_instance_transform) : -1);
 	_record_stats(mark, 1, merged_sd.geometry.primitive_count, merged_sd.geometry.primitive_count);
 	return true;
+}
+
+// The surface's records diced on its own this view (RenderRaytracing::_apply_dice_records): each a TLAS instance on its
+// dice mesh's BLAS, under the MultiMesh's transform (its capture is in that space), reading its own record's data.
+void RTTlasBuilder::_add_dice_records(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data) {
+	LocalVector<RTDeformedGeometrySource> sources;
+	LocalVector<uint32_t> records;
+	rt.get_dice_record_sources(p_pending.mm_surf, captures, sources, records);
+	for (uint32_t i = 0; i < sources.size(); i++) {
+		RTDeformedGeometrySource &source = sources[i];
+		source.surface_counter = p_pending.surface_counter;
+		RTSurfaceData *surf_data = rt.process_deformed_surface(source.dice_surface, source, dirty_blas_list, dirty_blas_update_list);
+		if (!surf_data || !surf_data->blas.is_valid()) {
+			continue;
+		}
+		RT_GeometryData geom = surf_data->geometry;
+		RTGeometrySources geom_sources = surf_data->sources;
+		if (p_instance_data.address != 0) {
+			geom.instance_data_address = p_instance_data.address + uint64_t(records[i]) * p_instance_data.stride_bytes;
+			geom.instance_data_layout = p_instance_data.layout;
+			geom_sources.instance_data = p_instance_data.source;
+		}
+		const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform, surf_data->blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+		_push_tlas_entry(geom, geom_sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha,
+				p_pending.transform_moved ? _push_motion_transform(p_pending.prev_instance_transform) : -1);
+	}
 }
 
 // Adds one TLAS instance per MultiMesh instance, all sharing the surface's BLAS.

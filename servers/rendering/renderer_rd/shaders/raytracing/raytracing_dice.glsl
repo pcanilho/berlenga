@@ -64,6 +64,12 @@ layout(set = 0, binding = 2, std430) restrict buffer Counters {
 }
 counters;
 
+// Per job: the triangles its split triangles needed at the dice rate, read back to size its dice mesh.
+layout(set = 0, binding = 8, std430) restrict buffer Stats {
+	uint needed[];
+}
+stats;
+
 layout(set = 0, binding = 3, std430) restrict readonly buffer Job {
 	vec4 model[3]; // Mesh to world, rows.
 	vec4 camera_px; // Camera position (world), pixels a unit at unit distance.
@@ -75,6 +81,10 @@ layout(set = 0, binding = 3, std430) restrict readonly buffer Job {
 	uint table_triangle_base;
 	uint vertex_capacity;
 	uint orthogonal; // Pixels a unit don't fall with distance.
+	uint stats_slot; // In stats; 0xFFFFFFFF for none.
+	uint first_instance; // The capture draw's first instance: a MultiMesh record diced on its own.
+	uint pad1;
+	uint pad2;
 }
 job;
 
@@ -110,10 +120,17 @@ vec3 world_of(vec3 p) {
 	return vec3(dot(job.model[0], vec4(p, 1.0)), dot(job.model[1], vec4(p, 1.0)), dot(job.model[2], vec4(p, 1.0)));
 }
 
+// Mesh-space position; compressed sources store unorm16 fractions of their AABB (as fetch_object_position()).
 vec3 read_position(in GeometryData g, uint p_index) {
-	FloatBuffer vb = FloatBuffer(g.vertex_address);
-	uint w = p_index * (g.position_stride >> 2u);
-	return vec3(vb.v[w], vb.v[w + 1u], vb.v[w + 2u]);
+	Uint32Buffer vb = Uint32Buffer(g.vertex_address);
+	uint w = p_index * max(g.position_stride >> 2u, 1u);
+	if ((g.flags & FLAG_COMPRESSED) != 0u) {
+		uint w0 = vb.v[w];
+		uint w1 = vb.v[w + 1u];
+		vec3 f = vec3(float(w0 & 0xFFFFu), float(w0 >> 16), float(w1 & 0xFFFFu)) / 65535.0;
+		return f * vec3(g.aabb_size_x, g.aabb_size_y, g.aabb_size_z) + vec3(g.aabb_pos_x, g.aabb_pos_y, g.aabb_pos_z);
+	}
+	return vec3(uintBitsToFloat(vb.v[w]), uintBitsToFloat(vb.v[w + 1u]), uintBitsToFloat(vb.v[w + 2u]));
 }
 
 // Byte offset of CUSTOM<p_index> inside the attribute stride, or OFFSET_NONE.
@@ -138,7 +155,7 @@ Point read_point(uint p_index) {
 	Point p;
 	p.position = read_position(rows.src, p_index);
 	if (rows.src.normal_byte_offset != OFFSET_NONE) {
-		TBNResult tbn = fetch_tbn_uncompressed_vertex(rows.src, p_index);
+		TBNResult tbn = (rows.src.flags & FLAG_COMPRESSED) != 0u ? fetch_tbn_compressed_vertex(rows.src, p_index) : fetch_tbn_uncompressed_vertex(rows.src, p_index);
 		p.normal = tbn.normal;
 		p.tangent = tbn.tangent;
 		p.binormal_sign = tbn.bitangent_sign;
@@ -291,8 +308,9 @@ void write_triangle(uint p_triangle, uvec3 p_indices) {
 // p_max. Symmetric in a and b, so both triangles sharing the edge agree.
 uint edge_segments(vec3 a, vec3 b, float p_rate, uint p_max) {
 	float d = job.orthogonal != 0u ? 1.0 : max(min(distance(a, job.camera_px.xyz), distance(b, job.camera_px.xyz)), 1e-4);
-	float pixels = distance(a, b) * job.camera_px.w / d;
-	return uint(clamp(ceil(pixels / p_rate), 1.0, float(p_max)));
+	float segments = ceil(distance(a, b) * job.camera_px.w / d / p_rate);
+	// Non-finite positions (a broken mesh) must not reach the loops sized by this.
+	return segments >= 1.0 ? uint(min(segments, float(p_max))) : 1u;
 }
 
 // The stored config for factors of any order, as RTTessTable::lookup(): pattern corner k sits on corner r_corners[k];
@@ -350,7 +368,7 @@ Base load_base(uint t, float p_rate) {
 	uint max_f = MAX_SEGMENTS * MAX_SPLIT;
 	b.F = uvec3(edge_segments(b.world[0], b.world[1], p_rate, max_f), edge_segments(b.world[1], b.world[2], p_rate, max_f),
 			edge_segments(b.world[2], b.world[0], p_rate, max_f));
-	b.N = (max(b.F.x, max(b.F.y, b.F.z)) + MAX_SEGMENTS - 1u) / MAX_SEGMENTS;
+	b.N = clamp((max(b.F.x, max(b.F.y, b.F.z)) + MAX_SEGMENTS - 1u) / MAX_SEGMENTS, 1u, MAX_SPLIT);
 	return b;
 }
 
@@ -553,6 +571,9 @@ void main() {
 		// Triangles fall with the square of the rate; a little margin absorbs the rounding up of segment counts.
 		float scale = needed > budget ? sqrt(needed / budget) * 1.05 : 1.0;
 		counters.scale_bits = floatBitsToUint(scale);
+		if (job.stats_slot != 0xFFFFFFFFu) {
+			stats.needed[job.stats_slot] = counters.needed;
+		}
 	}
 	return;
 #endif
@@ -569,7 +590,7 @@ void main() {
 		counters.draw_args[0] = min(job.base_triangles * 3u + counters.vertex_alloc, job.vertex_capacity);
 		counters.draw_args[1] = 1u;
 		counters.draw_args[2] = 0u;
-		counters.draw_args[3] = 0u;
+		counters.draw_args[3] = job.first_instance;
 	}
 	return;
 #endif
