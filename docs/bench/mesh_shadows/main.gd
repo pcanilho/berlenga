@@ -1,6 +1,6 @@
 # Mesh shading raster passes (docs/ideas/raster-mesh-shader-clusters.md, steps 3 and 4): the same frame with
 # rendering/mesh_shading/shadow_passes and opaque_passes on, then both off (--only=shadow|opaque flips just one;
-# --only=occlusion flips rendering/mesh_shading/occlusion_culling, step 5). Spheres, tori, a MultiMesh and a material that moves vertices (no
+# --only=occlusion flips rendering/mesh_shading/occlusion_culling, step 5; add --flip to swap views every frame). Spheres, tori, a MultiMesh and a material that moves vertices (no
 # meshlet culling) cast a directional light's shadows.
 #   --check        (default) prints MESH_SHADOW_TEST differing=N; 0 means the mesh path matches the vertex path.
 #   --time         prints MESH_SHADOW_TIME on_ms=.. off_ms=.. (GPU render time, mean of --frames after warm-up)
@@ -15,8 +15,13 @@ var timed := 300
 var img_on: Image
 var on_ms := 0.0
 var only := ""
+var flip := false # --flip: the camera swaps between two views every frame, so each prepass starts from the other
+                  # view's pyramid (phase 2 of the two-phase occlusion must restore everything).
+var cam: Camera3D
 
 func _set_mesh(on: bool) -> void:
+	if only == "nothing": # Baseline: the same frame twice.
+		return
 	if only == "occlusion":
 		ProjectSettings.set_setting("rendering/mesh_shading/occlusion_culling", on)
 		return
@@ -31,6 +36,8 @@ func _ready() -> void:
 		if a == "--time":
 			mode = "time"
 			count = 20000
+		elif a == "--flip":
+			flip = true
 		elif a.begins_with("--only="):
 			only = a.get_slice("=", 1)
 		elif a.begins_with("--frames="):
@@ -39,7 +46,9 @@ func _ready() -> void:
 		if a.begins_with("--count="): # After --time, which sets its own default.
 			count = int(a.get_slice("=", 1))
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
-	var cam := Camera3D.new()
+	if flip:
+		get_viewport().use_taa = true # Motion vectors: phase 1 needs last frame's camera.
+	cam = Camera3D.new()
 	add_child(cam)
 	cam.look_at_from_position(Vector3(0, 6, 12), Vector3.ZERO)
 	var sun := DirectionalLight3D.new()
@@ -109,11 +118,18 @@ func _gpu_ms() -> float:
 
 func _process(_delta: float) -> void:
 	frames += 1
+	if flip:
+		if frames % 2 == 0:
+			cam.look_at_from_position(Vector3(0, 6, 12), Vector3.ZERO)
+		else:
+			cam.look_at_from_position(Vector3(4, 3, -16), Vector3(0, 1, -6))
 	if mode == "check":
-		if frames == 30:
+		# With --flip (TAA on) both captures land on the same view and jitter phase (64 = 2 x 32).
+		var first := 32 if flip else 30
+		if frames == first:
 			img_on = get_viewport().get_texture().get_image()
 			_set_mesh(false)
-		elif frames == 60:
+		elif frames == 2 * first:
 			var img_off := get_viewport().get_texture().get_image()
 			var differing := 0
 			for y in img_on.get_height():
