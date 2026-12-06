@@ -20,6 +20,10 @@
 // triangle surface is split into meshlets by meshoptimizer on a worker thread right after it is added; the result is
 // one storage buffer per surface that the task and mesh shaders read:
 //
+//   header (16 words):   vertex buffer address, attribute buffer address (2 words each), position stride, byte offset
+//                        of the normal stream, normal stride, attribute stride, attribute byte offsets (color | uv << 16,
+//                        uv2 | custom0 << 16, custom1 | custom2 << 16, custom3), arrays present and custom formats, vertex count
+//                        (the mesh stage fetches vertices from it, docs in scene_forward_clustered_mesh_inc.glsl)
 //   record i (8 words):  center.xyz, radius (floats), cone axis xyz + cutoff (4 x snorm8), first vertex word,
 //                        first triangle word, vertex_count | triangle_count << 8
 //   vertex words:        mesh vertex index per meshlet vertex
@@ -42,6 +46,7 @@ static constexpr uint32_t MESHLET_MAX_VERTICES = 64;
 static constexpr uint32_t MESHLET_MAX_TRIANGLES = 124;
 static constexpr float MESHLET_CONE_WEIGHT = 0.25f;
 static constexpr uint32_t MESHLET_RECORD_WORDS = 8;
+static constexpr uint32_t MESHLET_HEADER_WORDS = 16;
 
 struct MeshletJob {
 	uint64_t format = 0;
@@ -153,20 +158,59 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 		}
 	}
 
-	const uint32_t vertex_base = all_meshlets.size() * MESHLET_RECORD_WORDS;
+	const uint32_t vertex_base = MESHLET_HEADER_WORDS + all_meshlets.size() * MESHLET_RECORD_WORDS;
 	const uint32_t triangle_base = vertex_base + all_vertices.size();
 	job->words.resize(triangle_base + all_triangles.size());
 	uint32_t *w = job->words.ptr();
 	for (uint32_t m = 0; m < all_meshlets.size(); m++) {
 		const RendererMeshStorage::MeshletBounds &b = all_bounds[m];
 		const RendererMeshStorage::MeshletDesc &d = all_meshlets[m];
-		uint32_t *r = w + m * MESHLET_RECORD_WORDS;
+		uint32_t *r = w + MESHLET_HEADER_WORDS + m * MESHLET_RECORD_WORDS;
 		memcpy(r, b.center, sizeof(float) * 3);
 		memcpy(r + 3, &b.radius, sizeof(float));
 		r[4] = uint32_t(uint8_t(b.cone_axis_s8[0])) | (uint32_t(uint8_t(b.cone_axis_s8[1])) << 8) | (uint32_t(uint8_t(b.cone_axis_s8[2])) << 16) | (uint32_t(uint8_t(b.cone_cutoff_s8)) << 24);
 		r[5] = vertex_base + d.vertex_offset;
 		r[6] = triangle_base + d.triangle_offset;
 		r[7] = d.vertex_count | (d.triangle_count << 8);
+	}
+	// Header, but for the buffer addresses (filled in at upload).
+	memset(w, 0, MESHLET_HEADER_WORDS * 4);
+	{
+		uint32_t attrib_offsets[RSE::ARRAY_MAX] = {};
+		uint32_t attrib_stride_bytes = 0;
+		for (int a = RSE::ARRAY_COLOR; a <= RSE::ARRAY_CUSTOM3; a++) {
+			if (a == RSE::ARRAY_BONES || a == RSE::ARRAY_WEIGHTS || !(job->format & (1ULL << a))) {
+				continue;
+			}
+			attrib_offsets[a] = attrib_stride_bytes;
+			uint32_t size = 4;
+			if (a == RSE::ARRAY_TEX_UV || a == RSE::ARRAY_TEX_UV2) {
+				size = (job->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) ? 4 : 8;
+			} else if (a >= RSE::ARRAY_CUSTOM0) {
+				static const uint32_t custom_size[RSE::ARRAY_CUSTOM_MAX] = { 4, 4, 4, 8, 4, 8, 12, 16 };
+				size = custom_size[(job->format >> (RSE::ARRAY_FORMAT_CUSTOM_BASE + (a - RSE::ARRAY_CUSTOM0) * RSE::ARRAY_FORMAT_CUSTOM_BITS)) & RSE::ARRAY_FORMAT_CUSTOM_MASK];
+			}
+			attrib_stride_bytes += size;
+		}
+		const bool compressed = job->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
+		const uint32_t position_stride_bytes = compressed ? 8 : 12;
+		uint32_t normal_bytes = 0;
+		if (job->format & RSE::ARRAY_FORMAT_NORMAL) {
+			normal_bytes = (compressed || !(job->format & RSE::ARRAY_FORMAT_TANGENT)) ? 4 : 8;
+		}
+		w[4] = position_stride_bytes;
+		w[5] = position_stride_bytes * job->vertex_count;
+		w[6] = normal_bytes;
+		w[7] = attrib_stride_bytes;
+		w[8] = attrib_offsets[RSE::ARRAY_COLOR] | (attrib_offsets[RSE::ARRAY_TEX_UV] << 16);
+		w[9] = attrib_offsets[RSE::ARRAY_TEX_UV2] | (attrib_offsets[RSE::ARRAY_CUSTOM0] << 16);
+		w[10] = attrib_offsets[RSE::ARRAY_CUSTOM1] | (attrib_offsets[RSE::ARRAY_CUSTOM2] << 16);
+		w[11] = attrib_offsets[RSE::ARRAY_CUSTOM3];
+		// Which arrays exist (bits as in the surface format, vertex to custom3), compressed in bit 16; then the four
+		// custom formats, 3 bits each.
+		w[12] = uint32_t(job->format & ((1u << (RSE::ARRAY_CUSTOM3 + 1)) - 1)) | (compressed ? (1u << 16) : 0u);
+		w[13] = uint32_t((job->format >> RSE::ARRAY_FORMAT_CUSTOM_BASE) & ((1u << (RSE::ARRAY_FORMAT_CUSTOM_BITS * 4)) - 1));
+		w[14] = job->vertex_count;
 	}
 	if (all_vertices.size()) {
 		memcpy(w + vertex_base, all_vertices.ptr(), all_vertices.size() * 4);
@@ -228,14 +272,18 @@ void MeshStorage::meshlets_process() {
 			continue;
 		}
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
-		if (job->words.size()) {
+		const bool bda = RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
+		if (job->words.size() && bda) {
 			BitField<RD::BufferCreationBits> bits = 0;
-			const bool bda = RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
-			if (bda) {
-				bits.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
-			}
+			bits.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			const uint64_t vertex_address = s->vertex_buffer.is_valid() ? RD::get_singleton()->buffer_get_device_address(s->vertex_buffer) : 0;
+			const uint64_t attribute_address = s->attribute_buffer.is_valid() ? RD::get_singleton()->buffer_get_device_address(s->attribute_buffer) : 0;
+			job->words[0] = uint32_t(vertex_address);
+			job->words[1] = uint32_t(vertex_address >> 32);
+			job->words[2] = uint32_t(attribute_address);
+			job->words[3] = uint32_t(attribute_address >> 32);
 			s->meshlet_buffer = RD::get_singleton()->storage_buffer_create(job->words.size() * 4, Span<uint8_t>(reinterpret_cast<const uint8_t *>(job->words.ptr()), job->words.size() * 4), 0, bits);
-			s->meshlet_address = bda ? RD::get_singleton()->buffer_get_device_address(s->meshlet_buffer) : 0;
+			s->meshlet_address = RD::get_singleton()->buffer_get_device_address(s->meshlet_buffer);
 			s->meshlet_lods.resize(job->lod_offsets.size());
 			for (uint32_t l = 0; l < job->lod_offsets.size(); l++) {
 				s->meshlet_lods[l].offset = job->lod_offsets[l];
