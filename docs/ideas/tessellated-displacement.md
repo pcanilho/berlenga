@@ -66,6 +66,27 @@ rock and ground detail in PT".
    material shades at the displaced point with the base triangle's varyings, as in the sample's hit shader.
 6. **Raster (later).** The same lists drawn with mesh shaders, so raster and PT match at 100% crop.
 
+## Step 3 in detail (6 Dec)
+
+- **Jobs.** Each frame, surfaces whose material `displaces` within `rendering/pathtracing/displacement_distance` of
+  the camera get a dice job (instance, surface, LOD). Others trace their plain BLAS as today.
+- **Classify (compute, no material code).** Per base triangle: world positions from the mesh's vertex buffer and the
+  instance transform; edge factors = undisplaced length projected at the nearer end's distance over the dice rate;
+  edges over 11 split by the per-edge split factor (Karis), so subpatches meet their neighbours'; each (sub)patch looks
+  up its pattern (`RTTessTable` on the GPU: patterns, triangles and vertices in one storage buffer). Output: patch
+  records (base triangle, sub-triangle barycentrics, pattern) and a vertex count via an atomic.
+- **Displace (compute, per displacing material).** Built like the hit groups: the material's `vertex()` with the
+  path tracer's renames, inputs interpolated from the base triangle exactly as the hit shader interpolates them
+  (`raytracing_custom_fragment_inc.glsl`), material uniforms and bindless textures from the same buffers. It writes
+  `position + normal * DISPLACEMENT` per diced vertex. Its own uniform set holds only what it reads (geometries,
+  materials, bindless textures, scene data, global uniforms), because RenderingDevice sets are per reflected format.
+- **Build.** With clusters: one template per pattern (and the combined 1x / 2x templates), instantiated over each
+  patch's vertices into a cluster BLAS per job (RTClusters' storage and scratch). Without clusters (lavapipe, other
+  vendors): the diced indices and vertices build a regular BLAS, so the cloud can check dicing and displacement, and
+  other GPUs still get the detail.
+- **Shading.** Geometry data per job carries the patch records; the hit maps primitive -> patch -> base triangle and
+  barycentrics, then shades as a hit on the base triangle at the displaced point.
+
 ## Steps
 
 1. Tessellation table (done 6 Dec): NVIDIA's open table from vk_tessellated_clusters (Apache-2.0, built with Karis's
