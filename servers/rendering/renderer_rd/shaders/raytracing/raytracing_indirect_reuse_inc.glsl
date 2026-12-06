@@ -21,9 +21,9 @@
 // transmittances (RT_IR_PAIR_VIS uints a pixel), the pairing tables (render_raytracing.cpp,
 // _rt_ir_pairing_tables()), then the light remap (last frame's light index -> this frame's + 1, 0: gone).
 //   Reservoir: x1 (relative to the anchor), x1's normal, direction to x2, distance to x2
-//   (0: sky), x2's normal, radiance (half rgb), M and flags, W, stagnancy, the random number state of x1's lobe
-//   pick (step 3), and for a hybrid sample (step 3b-2: dir and dist then reach x3, x2's normal is x3's and the radiance
-//   comes from x3) its contribution at its surface (float rgb; bit 31 of the first word: hybrid) and the path's seed.
+//   (0: sky), x2's normal, radiance (RGB9E5, rt_ir_pack_rgb()), W, M with the flags and stagnancy (one word), for a
+//   hybrid sample (step 3b-2: dir and dist then reach x3, x2's normal is x3's and the radiance comes from x3) its
+//   contribution at its surface (RGB9E5), the random number state of x1's lobe pick (step 3) and the path's seed.
 //   Record (closest hit -> raygen): the diffuse lobe's weight before its cosine and Burley
 //   factor (half rgb) and roughness, shading normal, geometric normal, where the surface
 //   was last frame (half offset) and the diffuse model; then the roughness of the current sample's x2
@@ -44,7 +44,7 @@ layout(set = 0, binding = RT_IR_BINDING, std430) restrict buffer IndirectReuseBu
 rt_ir;
 
 #define RT_IR_HEADER 4u // must match RT_INDIRECT_REUSE_HEADER (render_raytracing.h)
-#define RT_IR_STRIDE 16u // must match RT_INDIRECT_REUSE_STRIDE
+#define RT_IR_STRIDE 13u // must match RT_INDIRECT_REUSE_STRIDE
 #define RT_IR_RECORD 35u // must match RT_INDIRECT_REUSE_RECORD
 #define RT_IR_SLOTS 3u // must match RT_INDIRECT_REUSE_SLOTS: two frames of reservoirs, then the temporal pass's
 #define RT_IR_TEMPORAL_SLOT 2u
@@ -66,9 +66,14 @@ rt_ir;
 #define RT_IR_DIFFUSE_FLAG (1u << 23) // bounce 0: the diffuse lobe was taken; bounce 1: x2 is rough; bounce 2: x3 is rough
 // Bit 22 also: bounce 1, x2 may start a hybrid shift (rt_pt_x2_eval()).
 
-#define RT_IR_ROUGH_BIT (1u << 24) // reservoir flags word
-#define RT_IR_AGE_SHIFT 25u // reservoir flags word, bits 25-31: frames the sample has been kept
+// Reservoir flags word: M (bits 0-7), age (8-14), rough (15), hybrid (16), stagnancy as 15-bit unorm (17-31; all ones:
+// none yet).
+#define RT_IR_ROUGH_BIT (1u << 15)
+#define RT_IR_HYBRID_BIT (1u << 16)
+#define RT_IR_AGE_SHIFT 8u // frames the sample has been kept
 #define RT_IR_AGE_MAX 127u
+#define RT_IR_STAGNANCY_SHIFT 17u
+#define RT_IR_STAGNANCY_NONE 0x7FFFu
 // Final-shading decorrelation for DLSS Ray Reconstruction (RTXDI 3.1's stagnancy mode, ChangeLog 3.1.0, with its
 // default parameters): RR expects samples independent from frame to frame, and a reservoir that keeps the same
 // sample for many frames feeds it a frozen pattern. Stagnancy is the age of the sample a pixel shades with over
@@ -449,6 +454,31 @@ uint rt_ir_base(uint p_slot, ivec2 p_pixel) {
 	return RT_IR_HEADER + (p_slot * pixels + uint(p_pixel.y) * RT_LAUNCH_SIZE.x + uint(p_pixel.x)) * RT_IR_STRIDE;
 }
 
+// Radiance in 32 bits: RGB9E5, three 9-bit mantissas over a shared 5-bit exponent (EXT_texture_shared_exponent), as
+// RTXDI keeps radiance in 32 bits. Rounded to nearest, so a value read and stored again is unchanged (a reservoir keeps
+// its sample for many frames); every channel to 1/512 of the largest. Ward's LogLuv32, RTXDI's choice, was tried
+// first: its chromaticity steps fall outside the gamut on saturated light, and clamping them darkened 1 spp night shots
+// by 0.4% as samples were stored frame after frame.
+uint rt_ir_pack_rgb(vec3 c) {
+	c = clamp(c, vec3(0.0), vec3(65408.0));
+	float m = max(c.r, max(c.g, c.b));
+	if (!(m > 0.0)) {
+		return 0u;
+	}
+	int e = max(-16, int(floor(log2(m)))) + 16; // exponent with bias 15, plus one
+	float denom = exp2(float(e - 24));
+	if (floor(m / denom + 0.5) >= 512.0) {
+		denom *= 2.0;
+		e++;
+	}
+	uvec3 q = uvec3(min(floor(c / denom + 0.5), vec3(511.0)));
+	return q.r | (q.g << 9u) | (q.b << 18u) | (uint(e) << 27u);
+}
+
+vec3 rt_ir_unpack_rgb(uint p) {
+	return vec3(uvec3(p, p >> 9u, p >> 18u) & 0x1FFu) * exp2(float(int(p >> 27u) - 24));
+}
+
 IRReservoir rt_ir_load(uint p_slot, ivec2 p_pixel) {
 	uint b = rt_ir_base(p_slot, p_pixel);
 	IRReservoir r;
@@ -458,18 +488,18 @@ IRReservoir rt_ir_load(uint p_slot, ivec2 p_pixel) {
 	r.dist = uintBitsToFloat(rt_ir.data[b + 5u]);
 	r.n2 = rt_ir_unpack_dir(rt_ir.data[b + 6u]);
 	r.u = r.dist < 0.0 ? unpackUnorm2x16(rt_ir.data[b + 6u]) : vec2(0.0);
-	uint w8 = rt_ir.data[b + 8u];
-	r.L = vec3(unpackHalf2x16(rt_ir.data[b + 7u]), unpackHalf2x16(w8 & 0xFFFFu).x);
-	r.M = (w8 >> 16u) & 0xFFu;
-	r.rough = (w8 & RT_IR_ROUGH_BIT) != 0u;
-	r.age = w8 >> RT_IR_AGE_SHIFT;
-	r.stagnancy = uintBitsToFloat(rt_ir.data[b + 10u]);
-	r.W = uintBitsToFloat(rt_ir.data[b + 9u]);
+	r.L = rt_ir_unpack_rgb(rt_ir.data[b + 7u]);
+	r.W = uintBitsToFloat(rt_ir.data[b + 8u]);
+	uint f = rt_ir.data[b + 9u];
+	r.M = f & 0xFFu;
+	r.age = (f >> RT_IR_AGE_SHIFT) & RT_IR_AGE_MAX;
+	r.rough = (f & RT_IR_ROUGH_BIT) != 0u;
+	r.hybrid = (f & RT_IR_HYBRID_BIT) != 0u;
+	uint st = f >> RT_IR_STAGNANCY_SHIFT;
+	r.stagnancy = st == RT_IR_STAGNANCY_NONE ? -1.0 : float(st) / float(RT_IR_STAGNANCY_NONE - 1u);
+	r.F = rt_ir_unpack_rgb(rt_ir.data[b + 10u]);
 	r.lobe_rng = rt_ir.data[b + 11u];
-	uint fr = rt_ir.data[b + 12u];
-	r.hybrid = (fr & 0x80000000u) != 0u;
-	r.F = uintBitsToFloat(uvec3(fr & 0x7FFFFFFFu, rt_ir.data[b + 13u], rt_ir.data[b + 14u]));
-	r.seed = rt_ir.data[b + 15u];
+	r.seed = rt_ir.data[b + 12u];
 	return r;
 }
 
@@ -483,17 +513,14 @@ void rt_ir_store(uint p_slot, ivec2 p_pixel, IRReservoir r) {
 	rt_ir.data[b + 4u] = rt_ir_pack_dir(r.dir);
 	rt_ir.data[b + 5u] = floatBitsToUint(r.dist);
 	rt_ir.data[b + 6u] = r.dist < 0.0 ? packUnorm2x16(r.u) : rt_ir_pack_dir(r.n2);
-	vec3 L = has ? r.L : vec3(0.0);
-	rt_ir.data[b + 7u] = packHalf2x16(L.rg);
-	rt_ir.data[b + 8u] = (packHalf2x16(vec2(L.b, 0.0)) & 0xFFFFu) | (min(r.M, 255u) << 16u) | (r.rough ? RT_IR_ROUGH_BIT : 0u) | (min(r.age, RT_IR_AGE_MAX) << RT_IR_AGE_SHIFT);
-	rt_ir.data[b + 10u] = floatBitsToUint(r.stagnancy);
-	rt_ir.data[b + 9u] = floatBitsToUint(has ? r.W : 0.0);
+	rt_ir.data[b + 7u] = has ? rt_ir_pack_rgb(r.L) : 0u;
+	rt_ir.data[b + 8u] = floatBitsToUint(has ? r.W : 0.0);
+	uint st = r.stagnancy < 0.0 ? RT_IR_STAGNANCY_NONE : uint(round(clamp(r.stagnancy, 0.0, 1.0) * float(RT_IR_STAGNANCY_NONE - 1u)));
+	rt_ir.data[b + 9u] = min(r.M, 255u) | (min(r.age, RT_IR_AGE_MAX) << RT_IR_AGE_SHIFT) | (r.rough ? RT_IR_ROUGH_BIT : 0u) |
+			(r.hybrid ? RT_IR_HYBRID_BIT : 0u) | (st << RT_IR_STAGNANCY_SHIFT);
+	rt_ir.data[b + 10u] = r.hybrid && has ? rt_ir_pack_rgb(r.F) : 0u;
 	rt_ir.data[b + 11u] = r.lobe_rng;
-	vec3 F = r.hybrid && has ? max(r.F, vec3(0.0)) : vec3(0.0);
-	rt_ir.data[b + 12u] = floatBitsToUint(F.r) | (r.hybrid ? 0x80000000u : 0u);
-	rt_ir.data[b + 13u] = floatBitsToUint(F.g);
-	rt_ir.data[b + 14u] = floatBitsToUint(F.b);
-	rt_ir.data[b + 15u] = r.seed;
+	rt_ir.data[b + 12u] = r.seed;
 }
 
 // Last frame's reservoir at p_pixel, if its surface matches this one (seen where it was last frame).
@@ -519,7 +546,6 @@ uint rt_ir_decorrelated_cap(ivec2 p_pixel, IRReservoir r, inout uint rng) {
 	uint slot = 1u - (rt_ir_state() & 1u);
 	uint b0 = rt_ir_base(slot, p_pixel);
 	uint l0 = rt_ir.data[b0 + 7u];
-	uint l1 = rt_ir.data[b0 + 8u] & 0xFFFFu;
 	vec3 x2 = r.x1 + r.dir * r.dist;
 	uint same = 0u;
 	for (uint i = 0u; i < RT_IR_DUP_TAPS; i++) {
@@ -528,7 +554,7 @@ uint rt_ir_decorrelated_cap(ivec2 p_pixel, IRReservoir r, inout uint rng) {
 			continue;
 		}
 		uint b = rt_ir_base(slot, q);
-		if (rt_ir.data[b + 7u] != l0 || (rt_ir.data[b + 8u] & 0xFFFFu) != l1 || uintBitsToFloat(rt_ir.data[b + 9u]) <= 0.0) {
+		if (rt_ir.data[b + 7u] != l0 || uintBitsToFloat(rt_ir.data[b + 8u]) <= 0.0) {
 			continue;
 		}
 		IRReservoir o = rt_ir_load(slot, q);

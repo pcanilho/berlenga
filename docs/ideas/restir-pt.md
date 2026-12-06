@@ -453,6 +453,19 @@ The gain is small here. At 480x270 about half the rough surfaces' cells hold too
 not the hard case the paper targets (light through a narrow gap, as Veach Ajar). The 4090 A/B at 1080p decides; the
 cost is one cell lookup and one mixture evaluation per camera hit, a splat per pixel and a fold per cell.
 
+## Reuse memory: packed reservoirs
+
+Reservoirs are read many times a pixel each frame (temporal, three pair partners, the spatial pass, the duplication
+taps), so their size is bandwidth. RTXDI packs its ReSTIR GI reservoir into 32 bytes with radiance in 32 bits
+(RTXDI-Library, ReSTIRGIParameters.h, RTXDI_PackedGIReservoir). Ours went from 16 to 13 uints: radiance and a hybrid
+sample's contribution as RGB9E5 (EXT_texture_shared_exponent; rounded to nearest, so a sample stored again frame after
+frame does not drift), M, age, the rough and hybrid bits and the stagnancy (15-bit unorm) in one word. 36 bytes a pixel
+over the three slots (75 MB at 1080p). Ward's LogLuv32, RTXDI's format, was tried first: its chromaticity steps land
+outside the gamut on saturated light and clamping them darkened the 1 spp night street by 0.4% (mean 82.04 against
+82.35). With RGB9E5: night 28.10 dB / 82.35 (before 28.12 / 82.35), metal room 24.70 (24.73), canopy 25.57 (25.57),
+night 64 spp mean 83.16 (83.16). Reuse off byte-identical. Total reuse memory: 320 bytes a pixel (664 MB at 1080p,
+295 MB at 720p internal).
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
@@ -471,6 +484,8 @@ cost is one cell lookup and one mixture evaluation per camera hit, a splat per p
 - Ruppert, Herholz and Lensch, "Robust Fitting of Parallax-Aware Mixtures for Path Guiding", ACM TOG 39(4), SIGGRAPH 2020.
 - Banerjee, Dhillon, Ghosh and Sra, "Clustering on the Unit Hypersphere using von Mises-Fisher Distributions", JMLR 6, 2005.
 - Jakob, "Numerically stable sampling of the von Mises Fisher distribution on S2", technical note, 2012.
+- Larson, "LogLuv encoding for full-gamut, high-dynamic range images", Journal of Graphics Tools 3(1), 1998.
+- OpenGL EXT_texture_shared_exponent (RGB9E5), Khronos registry, 2008.
 - Duff, Burgess, Christensen, Hery, Kensler, Liani and Villemin, "Building an Orthonormal Basis, Revisited", JCGT 6(1), 2017.
 - Hedstrom, Kettunen, Lin, Wyman and Li, "ReSTIR BDPT: Bidirectional ReSTIR Path Tracing with Caustics", 2025.
 - NVIDIA RTXDI SDK ChangeLog 3.0.0 and 3.1.0 (github.com/NVIDIA-RTX/RTXDI).
