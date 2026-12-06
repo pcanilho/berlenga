@@ -87,8 +87,13 @@ material uses them for a cheaper branch yet.
    nothing changes (byte-identical). With it on, the cells and values are the same as today's late read; the
    difference is a shiny surface in a cell no path has stamped yet (a cell needs 4 rough samples before any read,
    so this lasts a frame or two where a puddle appears). `rendering/pathtracing/radiance_cache_before_material`
-   (rt_param 107, default on) turns the early read off for A/B and parity checks (Valence review, PR 440). Merge
-   note: with PR 439, the early read also needs `!rt_pt_replaying()` (replay passes must shade x2).
+   (rt_param 107, default on) turns the early read off for A/B and parity checks (Valence review, PR 440). The hit
+   looks its cell up once, before the material, and the late read uses that same lookup, so the hit shader holds one
+   cache read whichever way the path goes: a second copy (its own probe loop, a full payload unpack and repack)
+   slowed the whole trace pass about 6% on lavapipe even when switched off. A shiny mark is one store into the entry
+   the lookup found; a cell with no entry has nothing to read yet. `TerrainMaterial3D.bounce_lod` (default on) is
+   step 2's switch. Merge note: with PR 439, the early read also needs `!rt_pt_replaying()` (replay passes must
+   shade x2).
 2. **Material LOD after a diffuse bounce, by the path's footprint** (shader LOD by ray cones, Akenine-Möller et al.
    JCGT 2021, with NRC's area spread). The ray cone keeps the eye's spread over bounces, right for mirrors but far
    too fine for what a diffuse bounce's sample stands for: one segment's spread is d^2 / (p cos) with p at most
@@ -121,4 +126,11 @@ there unchanged once both land.
 
 ## Results
 
-(to fill)
+Cloud (lavapipe, 480x270, 4 spp, grass bench with --terrain-material, GRASS_DIAG=nofog,nograss), head 68b66f40:
+
+- Identity: with no terrain and the radiance cache off, PR 440 and main give byte-identical frames.
+- Image: steps 1+2 on vs off, 86 to 93 dB PSNR, max 4/255. Cache on vs off is 51 dB on both main and this branch, so the early read adds no visible change beyond what the cache already does.
+- Coverage: a debug build that paints early-ended paths magenta shows the early end firing over most of the ground and grassland at bounce 1; water and sky are untouched, as intended.
+- Time (trace pass, median of "PT Trace Begin"): main 876 ms, both parts off 881 ms, early read on 919 ms. Lavapipe noise is about +-7%, so this says nothing either way; the 4090 A/B (pc-jobs batch-6dec, 1j, through tools/perf_gate.py) decides.
+- Fog: the cache is off under environment fog on main, so step 1 only pays on fogged scenes once PR 439 (fog-aware cache) lands.
+
