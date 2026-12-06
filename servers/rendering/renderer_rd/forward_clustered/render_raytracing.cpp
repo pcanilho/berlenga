@@ -7722,6 +7722,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	_refresh_custom_shader_slots();
 	set_rest_view(p_render_data);
 	LocalVector<RID> cage_blas;
+	RENDER_TIMESTAMP("RT Cage Builds");
 	_build_requested_cages(cage_blas);
 	_update_cage_table();
 	cage_jobs.clear();
@@ -7732,10 +7733,15 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	for (const RID &blas : cage_blas) {
 		builder.dirty_blas_list.push_back(blas);
 	}
+	// GPU timestamps split what follows the capture draws (the "RT Vertex Capture" bucket ran to the BLAS build):
+	// deformed surfaces' copies and swept spheres, the multimesh merges, the cage transforms.
+	RENDER_TIMESTAMP("RT Gather Instances");
 	builder.gather_instances(_open_plan_arena(state, p_render_data, ctx));
+	RENDER_TIMESTAMP("RT Multimesh Merge");
 	builder.add_multimesh_surfaces();
 	_persistent_finish(state);
 	builder.finish();
+	RENDER_TIMESTAMP("RT Cage Transforms");
 	if (!_write_cage_transforms(state)) {
 		// Their entries index records that won't be there.
 		return nullptr;
