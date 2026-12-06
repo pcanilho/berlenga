@@ -126,14 +126,21 @@ void main() {
 	}
 
 	// Culling needs the meshlet where the vertex code leaves it: MESH_FLAG_CULL only for materials that move no vertex.
-	if (visible && !sc_multimesh() && bool(draw_call.mesh_flags & MESH_FLAG_CULL)) {
-		uint instance_index = draw_call.instance_index + instance_offset;
+	// A MultiMesh copy is placed by its record, as the vertex code reads it (3D records only).
+	if (visible && !(sc_multimesh() && sc_multimesh_format_2d()) && bool(draw_call.mesh_flags & MESH_FLAG_CULL)) {
+		uint instance_index = sc_multimesh() ? draw_call.instance_index : draw_call.instance_index + instance_offset;
 		MeshWords m = MeshWords(draw_call.meshlet_address);
 		uint r = MESH_HEADER_WORDS + (draw_call.meshlet_first + meshlet) * MESH_RECORD_WORDS;
 		vec3 center = vec3(uintBitsToFloat(m.w[r + 0]), uintBitsToFloat(m.w[r + 1]), uintBitsToFloat(m.w[r + 2]));
 		float radius = uintBitsToFloat(m.w[r + 3]);
 		mat3x4 t = instances.data[instance_index].transform;
 		mat4 model_matrix = transpose(mat4(t[0], t[1], t[2], vec4(0.0, 0.0, 0.0, 1.0)));
+		if (sc_multimesh()) {
+			uint stride = 3u + (sc_multimesh_has_color() ? 1u : 0u) + (sc_multimesh_has_custom_data() ? 1u : 0u);
+			uint offset = stride * (instance_offset + draw_call.multimesh_motion_vectors_current_offset);
+			mat4 record = transpose(mat4(transforms.data[offset + 0], transforms.data[offset + 1], transforms.data[offset + 2], vec4(0.0, 0.0, 0.0, 1.0)));
+			model_matrix = model_matrix * record;
+		}
 		mat3x4 vt = scene_data_block.data.view_matrix;
 		mat4 view_matrix = transpose(mat4(vt[0], vt[1], vt[2], vec4(0.0, 0.0, 0.0, 1.0)));
 		mat4 clip_from_model = scene_data_block.data.projection_matrix * view_matrix * model_matrix;
