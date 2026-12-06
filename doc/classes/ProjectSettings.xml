@@ -2969,6 +2969,9 @@
 		<member name="rendering/environment/screen_space_reflection/half_size" type="bool" setter="" getter="" default="true" keywords="resolution">
 			If [code]true[/code], screen-space reflections will be rendered at half size and then upscaled before being added to the scene. This is faster but may look pixelated or cause flickering. If [code]false[/code], screen-space reflections will be rendered at full size.
 		</member>
+		<member name="rendering/environment/sky/reprojection_block" type="int" setter="" getter="" default="0">
+			The block a sky shader with [code]render_mode half_res_reprojection[/code] draws one pixel of each frame: [code]4x4[/code] (0), each pixel drawn every 16 frames, or [code]8x8[/code] (1), a quarter of the rays, each pixel drawn every 64 frames. [code]16x16 Settled[/code] (2) keeps the 4x4 grid but draws one 4x4 tile in 16 a frame, each pixel every 256 frames, except where the camera has just revealed the sky (a turn or a cut), which is drawn at the 4x4 rate; it needs a floating-point sky format and falls back to 4x4 otherwise. With 8x8 and 16x16 the pixels between samples follow the layer set by [method RenderingServer.sky_set_reprojection_layer] (a cloud deck's parallax and drift), so moving clouds do not lag behind. Shaders read the spacing of the pass's pixels as [code]REPROJECTION_BLOCK[/code] and the frames between a pixel's samples as [code]REPROJECTION_PERIOD[/code].
+		</member>
 		<member name="rendering/environment/sky/reprojection_resolution" type="int" setter="" getter="" default="0">
 			The resolution a sky shader with [code]render_mode half_res_reprojection[/code] accumulates its half resolution pass at, drawing one pixel of every 4x4 block a frame: [code]Full[/code] (0) the screen's, [code]Half[/code] (1) half of it on each axis, a quarter of the pixels drawn each frame (as the plain half resolution pass), upsampled where the sky is drawn.
 		</member>

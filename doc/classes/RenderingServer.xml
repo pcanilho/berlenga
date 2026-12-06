@@ -4022,6 +4022,15 @@
 				Sets the [param radiance_size] of the sky specified by the [param sky] RID (in pixels). Equivalent to [member Sky.radiance_size].
 			</description>
 		</method>
+		<method name="sky_set_reprojection_layer">
+			<return type="void" />
+			<param index="0" name="sky" type="RID" />
+			<param index="1" name="drift" type="Vector3" />
+			<param index="2" name="height" type="float" />
+			<description>
+				Tells a sky shader's half resolution reprojection ([code]half_res_reprojection[/code]) where what it draws lies: a layer at [param height] (m, world) that has drifted by [param drift] in all (m, world; the reprojection takes its change from frame to frame), such as a cloud deck carried by the wind. The reprojection then finds each pixel's last frame through that layer's parallax and drift instead of treating the sky as infinitely far, so the pixels between samples keep up with the clouds (this matters with [code]rendering/environment/sky/reprojection_block[/code] 8x8, where a pixel is sampled every 64 frames). [param height] 0 turns it off.
+			</description>
+		</method>
 		<method name="spot_light_create">
 			<return type="RID" />
 			<description>
