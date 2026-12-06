@@ -1840,6 +1840,10 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF_RST("rendering/pathtracing/linear_swept_spheres", false);
 	// Read by the Vulkan driver too: whether to ask for VK_NV_cluster_acceleration_structure (RTX Mega Geometry).
 	GLOBAL_DEF("rendering/pathtracing/cluster_acceleration_structures", true);
+	// Read by the Vulkan driver too: whether to ask for VK_NV_partitioned_acceleration_structure, which changes the
+	// descriptor type of every acceleration structure binding.
+	GLOBAL_DEF_RST("rendering/pathtracing/partitioned_tlas", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/partitioned_tlas_cell_size", PROPERTY_HINT_RANGE, "8,4096,1,or_greater,suffix:m"), 128.0);
 
 	GLOBAL_DEF_RST("rendering/rendering_device/d3d12/max_resource_descriptors", 65536);
 	custom_prop_info["rendering/rendering_device/d3d12/max_resource_descriptors"] = PropertyInfo(Variant::INT, "rendering/rendering_device/d3d12/max_resource_descriptors", PROPERTY_HINT_RANGE, "512,1000000");
