@@ -10,8 +10,16 @@
 // frame's into the cell's running mean (rt_rc_resolve), so no separate pass is needed. A
 // bounce that reaches a rough surface, after a rough scatter and far enough for the cell to
 // be small beside the ray, reads the mean once the cell has RT_RC_MIN_SAMPLES
-// (shade_and_bounce). Off under environment fog, which lies on bounce segments and would be
-// learned with the surface.
+// (shade_and_bounce).
+//
+// Under environment fog a cell holds the surface's light alone, as Jarosz et al.'s radiance
+// caching for participating media keeps surface radiance apart from the medium along the ray
+// ("Radiance Caching for Participating Media", ACM TOG 27(1), 2008). The fog on the bounce
+// segment that reached the surface is the analytic fog from the camera to the surface
+// (rt_env_fog_at()), so raygen takes it back out of what a training path recorded, and a
+// reader applies its own segment's fog before adding the cell's light, as a full path does.
+// Surfaces fogged to under RT_RC_FOG_MIN_TRANSMITTANCE do not train (the division would raise
+// the half-float payload's rounding), and a fog-disabled material neither reads nor trains.
 //
 // A path the cache will end need not run its surface's material at all: the cell's light is all it adds. So a
 // bounce hit tries the cell before the material (rt_rc_end_before_material(), closest hit), where the roughness
@@ -45,11 +53,12 @@ rt_rc;
 #define RT_RC_MIN_ROUGHNESS 0.4 // shinier surfaces trace on: the cache holds no view direction
 #define RT_RC_SHINY_HOLD 64u // frames a shiny surface keeps its cell from being read before the material
 
+#define RT_RC_FOG_MIN_TRANSMITTANCE 0.25 // more fogged surfaces do not train
+
 #define RT_RC_ELIGIBLE_FLAG (1u << 16) // hit output: raygen records this surface for training
 
 bool rt_rc_enabled() {
-	// Environment fog lies on bounce segments, and the cache would learn it with the surface.
-	return get_rt_param(RT_PARAM_RADIANCE_CACHE) > 0.5 && (RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u &&
+	return get_rt_param(RT_PARAM_RADIANCE_CACHE) > 0.5 &&
 			uint(rt_rc.data.length()) >= RT_RC_ENTRIES * RT_RC_ENTRY_UINTS;
 }
 
