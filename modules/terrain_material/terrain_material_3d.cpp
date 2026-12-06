@@ -2261,15 +2261,39 @@ global uniform sampler2D terrain_vt_atlas2 : filter_linear_mipmap_anisotropic, r
 global uniform sampler2D terrain_vt_atlas3 : filter_linear_mipmap_anisotropic, repeat_disable;
 global uniform sampler2D terrain_vt_atlas4 : filter_linear_mipmap_anisotropic, repeat_disable;
 global uniform sampler2D terrain_vt_atlas5 : filter_linear_mipmap_anisotropic, repeat_disable;
+global uniform sampler2D terrain_vt_atlas6 : filter_linear_mipmap_anisotropic, repeat_disable;
+global uniform sampler2D terrain_vt_side_hash : filter_nearest, repeat_disable;
 global uniform sampler2D terrain_vt_indirection : filter_nearest, repeat_disable;
 global uniform sampler2D terrain_vt_levels : filter_nearest, repeat_disable;
 global uniform vec4 terrain_vt_params; // x level 0's texel (m), y levels, z the atlas's size (texels), w 1 when ready
-global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages, z 1 when the pages are BC3 / BC5
+global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages, z 1 when the pages are BC3 / BC5, w 1 with side pages
+
+// A side page's slot from the hash table (open addressing, 8 linear probes, as TerrainVirtualTexture builds it);
+// -1 when not resident. Entries: lateral, height and slab index; a = slot + 4096 (level * 4 + side), -1 empty.
+int tm_vt_side_slot(int p_level, int p_side, ivec3 p_page) {
+	uint h = (uint(p_page.x) * 73856093u) ^ (uint(p_page.y) * 19349663u) ^ (uint(p_page.z) * 83492791u) ^ (uint(p_level * 4 + p_side) * 2654435761u);
+	h ^= h >> 13u;
+	h *= 1540483477u;
+	h ^= h >> 15u;
+	float tag = float(p_level * 4 + p_side);
+	for (int j = 0; j < 8; j++) {
+		uint idx = (h + uint(j)) & 4095u;
+		vec4 e = texelFetch(terrain_vt_side_hash, ivec2(int(idx & 63u), int(idx >> 6u)), 0);
+		if (e.a < 0.0) {
+			return -1;
+		}
+		if (e.xyz == vec3(p_page) && floor(e.a / 4096.0) == tag) {
+			return int(e.a - tag * 4096.0);
+		}
+	}
+	return -1;
+}
 
 // The finest resident level at or above p_level and the next coarser if resident: the slot's uv and the
-// virtual-to-atlas scale of each, and the first's level. One loop for both (a hit shader inlines every call: the two
-// levels' lookups as two loops doubled its size).
-int tm_vt_find(int p_level, vec2 p_xz, out vec2 r_uv0, out float r_scale0, out vec2 r_uv1, out float r_scale1, out int r_level0) {
+// virtual-to-atlas scale of each, the first's level and, on a side page, each one's expected depth (the bake's
+// 3.b at this point). One loop for both (a hit shader inlines every call: the two levels' lookups as two loops
+// doubled its size). p_side -1: the pages from above through the clipmap; 0 to 3: +x, -x, +z, -z side pages.
+int tm_vt_find(int p_side, int p_level, vec3 p_wp, out vec2 r_uv0, out float r_scale0, out vec2 r_uv1, out float r_scale1, out int r_level0, out vec2 r_depth) {
 	int nl = int(terrain_vt_params.y);
 	int found = 0;
 	r_level0 = nl;
@@ -2277,32 +2301,62 @@ int tm_vt_find(int p_level, vec2 p_xz, out vec2 r_uv0, out float r_scale0, out v
 	r_scale0 = 0.0;
 	r_uv1 = vec2(0.0);
 	r_scale1 = 0.0;
+	r_depth = vec2(0.0);
 	for (int l = p_level; l < nl && found < 2; l++) {
 		if (found == 1 && l > r_level0 + 1) {
 			break; // the next coarser level only: one further would blur the blend past its octave
 		}
 		vec4 lv = texelFetch(terrain_vt_levels, ivec2(l, 0), 0);
-		vec2 pg = (p_xz - lv.xy) / lv.z;
-		vec2 pf = floor(pg);
-		ivec2 idx = ivec2(pf);
-		if (idx.x >= 0 && idx.y >= 0 && idx.x < 64 && idx.y < 64) {
-			vec4 e = texelFetch(terrain_vt_indirection, ivec2(idx.x, idx.y + l * 64), 0);
-			if (e.b > 0.5) {
-				vec2 slot = floor(e.rg * 255.0 + 0.5);
-				// The page's rows run toward -z: the bake camera looks down with its up along -z.
-				vec2 f = pg - pf;
-				vec2 uv = (slot * 264.0 + 4.0 + vec2(f.x, 1.0 - f.y) * 256.0) / terrain_vt_params.z;
-				float sc = 256.0 / (lv.z * terrain_vt_params.z);
-				if (found == 0) {
-					r_uv0 = uv;
-					r_scale0 = sc;
-					r_level0 = l;
-				} else {
-					r_uv1 = uv;
-					r_scale1 = sc;
+		vec2 slot = vec2(-1.0);
+		vec2 f = vec2(0.0);
+		float depth = 0.0;
+		if (p_side < 0) {
+			vec2 pg = (p_wp.xz - lv.xy) / lv.z;
+			vec2 pf = floor(pg);
+			ivec2 idx = ivec2(pf);
+			if (idx.x >= 0 && idx.y >= 0 && idx.x < 64 && idx.y < 64) {
+				vec4 e = texelFetch(terrain_vt_indirection, ivec2(idx.x, idx.y + l * 64), 0);
+				if (e.b > 0.5) {
+					slot = floor(e.rg * 255.0 + 0.5);
+					// The page's rows run toward -z: the bake camera looks down with its up along -z.
+					f = pg - pf;
+					f.y = 1.0 - f.y;
+					depth = fract(p_wp.y / (lv.z * (264.0 / 256.0)));
 				}
-				found++;
 			}
+		} else {
+			// Lateral (z on the x sides, x on the z sides), height, slab (along the side's axis) in pages. The bake
+			// camera's right is up x its back (the side's normal): -z, +z, +x, -x; its rows run up.
+			vec3 q = p_wp / lv.z;
+			vec3 qs = p_side < 2 ? q.zyx : q.xyz;
+			vec3 pf = floor(qs);
+			int sl = tm_vt_side_slot(l, p_side, ivec3(pf));
+			if (sl >= 0) {
+				int pages = int(terrain_vt_params.z) / 264;
+				slot = vec2(float(sl % pages), float(sl / pages));
+				f = qs.xy - pf.xy;
+				f.x = (p_side == 0 || p_side == 3) ? 1.0 - f.x : f.x;
+				// The camera sits on the slab's outer face, a border out: the face's distance from it over the slot's
+				// width.
+				float b = 4.0 / 256.0;
+				float d = (p_side == 0 || p_side == 2) ? (pf.z + 1.0 + b) - qs.z : qs.z - (pf.z - b);
+				depth = d * (256.0 / 264.0);
+			}
+		}
+		if (slot.x >= 0.0) {
+			vec2 uv = (slot * 264.0 + 4.0 + f * 256.0) / terrain_vt_params.z;
+			float sc = 256.0 / (lv.z * terrain_vt_params.z);
+			if (found == 0) {
+				r_uv0 = uv;
+				r_scale0 = sc;
+				r_level0 = l;
+				r_depth.x = depth;
+			} else {
+				r_uv1 = uv;
+				r_scale1 = sc;
+				r_depth.y = depth;
+			}
+			found++;
 		}
 	}
 	return found;
@@ -2312,19 +2366,30 @@ int tm_vt_find(int p_level, vec2 p_xz, out vec2 r_uv0, out float r_scale0, out v
 // (Far Cry 4; Disney's ray-traced streaming lerps the two nearest mips the same way): both are always read, which
 // keeps one copy of the reads in the shader.
 // Compressed (params2.z 1): atlas 0 is BC3 (albedo's root, roughness), the others BC5 pairs (normal x z; porosity,
-// baked; rock, scree; sand, bare; gully, till). Uncompressed, atlases 1 to 5 are the bake's layers 1, 1, 2, 2, 3 and
-// each second pair is the layer's .ba.
-bool tm_vt_sample(vec2 p_xz, vec2 p_dx, vec2 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3) {
-	float la = length(p_dx);
-	float lb = length(p_dy);
-	float f = max(min(la, lb), max(la, lb) / max(terrain_vt_params2.x, 1.0));
-	float lf = max(log2(max(f, 1e-9) / terrain_vt_params.x), 0.0);
+// baked; rock, scree; sand, bare; gully, till; depth, spare). Uncompressed, atlases 1 to 6 are the bake's layers 1,
+// 1, 2, 2, 3, 3 and each second pair is the layer's .ba.
+// p_side as tm_vt_find; p_dx and p_dy the footprint's world axes.
+bool tm_vt_sample(int p_side, bool p_depth, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3) {
+	// The footprint in the page's own axes (u, v): from above x and -z; a side page its right and up.
+	vec2 dx, dy;
+	if (p_side < 0) {
+		dx = vec2(p_dx.x, -p_dx.z);
+		dy = vec2(p_dy.x, -p_dy.z);
+	} else {
+		float sg = (p_side == 0 || p_side == 3) ? -1.0 : 1.0;
+		dx = vec2(sg * (p_side < 2 ? p_dx.z : p_dx.x), p_dx.y);
+		dy = vec2(sg * (p_side < 2 ? p_dy.z : p_dy.x), p_dy.y);
+	}
+	float la = length(dx);
+	float lb = length(dy);
+	float fp = max(min(la, lb), max(la, lb) / max(terrain_vt_params2.x, 1.0));
+	float lf = max(log2(max(fp, 1e-9) / terrain_vt_params.x), 0.0);
 	float l0 = floor(lf);
 	float t = lf - l0;
-	vec2 uv0, uv1;
+	vec2 uv0, uv1, dep;
 	float sc0, sc1;
 	int lv0;
-	int found = tm_vt_find(int(l0), p_xz, uv0, sc0, uv1, sc1, lv0);
+	int found = tm_vt_find(p_side, int(l0), p_wp, uv0, sc0, uv1, sc1, lv0, dep);
 	// The footprint's own level not resident (still baking, or more pages wanted than the atlas holds): the blend
 	// per pixel, never a coarser page's blur.
 	if (found == 0 || lv0 > int(l0)) {
@@ -2334,23 +2399,40 @@ bool tm_vt_sample(vec2 p_xz, vec2 p_dx, vec2 p_dy, out vec4 r0, out vec4 r1, out
 	if (found == 1) {
 		uv1 = uv0;
 		sc1 = sc0;
+		dep.y = dep.x;
 		t = 0.0;
 	}
-	// The atlas's v runs against z.
-	vec2 dx = vec2(p_dx.x, -p_dx.y);
-	vec2 dy = vec2(p_dy.x, -p_dy.y);
 	vec2 dx0 = dx * sc0, dy0 = dy * sc0, dx1 = dx * sc1, dy1 = dy * sc1;
+	float bc = terrain_vt_params2.z;
+	float down = 0.0;
+	if (p_side >= 0 || p_depth) {
+		// A side page holds the first face its camera met in the slab: another face of the slab (behind it, or a
+		// ridge in front) reads a depth that is not its own and keeps the blend per pixel. From above (the relief's
+		// ledges only) the height, wrapped over the slot's width. 4 texels' tolerance (8-bit depth, BC error, the
+		// filter's footprint on a tilted face).
+		vec4 d0 = textureGrad(terrain_vt_atlas6, uv0, dx0, dy0);
+		vec4 d1 = textureGrad(terrain_vt_atlas6, uv1, dx1, dy1);
+		vec2 got = vec2(mix(d0.b, d0.r, bc), mix(d1.b, d1.r, bc));
+		vec2 off = abs(got - dep);
+		off = (p_side < 0 ? min(off, 1.0 - off) : off) * 264.0;
+		if (off.x > 4.0) {
+			r0 = r1 = r2 = r3 = vec4(0.0);
+			return false;
+		}
+		t = off.y > 4.0 ? 0.0 : t;
+		down = mix(mix(d0.a, d0.g, bc), mix(d1.a, d1.g, bc), t);
+	}
 	r0 = mix(textureGrad(terrain_vt_atlas0, uv0, dx0, dy0), textureGrad(terrain_vt_atlas0, uv1, dx1, dy1), t);
 	vec4 a1 = mix(textureGrad(terrain_vt_atlas1, uv0, dx0, dy0), textureGrad(terrain_vt_atlas1, uv1, dx1, dy1), t);
 	vec2 a2 = mix(textureGrad(terrain_vt_atlas2, uv0, dx0, dy0).rg, textureGrad(terrain_vt_atlas2, uv1, dx1, dy1).rg, t);
 	vec4 a3 = mix(textureGrad(terrain_vt_atlas3, uv0, dx0, dy0), textureGrad(terrain_vt_atlas3, uv1, dx1, dy1), t);
 	vec2 a4 = mix(textureGrad(terrain_vt_atlas4, uv0, dx0, dy0).rg, textureGrad(terrain_vt_atlas4, uv1, dx1, dy1).rg, t);
 	vec2 a5 = mix(textureGrad(terrain_vt_atlas5, uv0, dx0, dy0).rg, textureGrad(terrain_vt_atlas5, uv1, dx1, dy1).rg, t);
-	float bc = terrain_vt_params2.z;
 	r1 = vec4(a1.rg, mix(a1.ba, a2, bc));
 	r2 = vec4(a3.rg, mix(a3.ba, a4, bc));
-	r3 = vec4(a5, 0.0, 0.0);
-	// Texels with no ground under them (the page's edge past the landscape) are not baked: the blend per pixel.
+	r3 = vec4(a5, down, 0.0); // b: over 0.5 where the normal looks down
+	// Texels with no ground under them (the page's edge past the landscape, a side page's empty sky) are not baked:
+	// the blend per pixel.
 	return r1.a > 0.999;
 }
 )";
@@ -2384,10 +2466,10 @@ void fragment() {
 	bool cliff = tm_pn.y < 0.82;
 	// The pixel's footprint on the ground for the layers' texture gradients, as a ray cone's ellipse (Akenine-Moller
 	// et al. 2019), as the rock detail takes it: the path tracer has no screen derivatives.
-	// The bake pass (IN_BAKE_PASS: the virtual texture's pages) looks straight down through an orthographic camera:
-	// its view is vertical and a pixel's footprint is the page's texel wherever it lies.
+	// The bake pass (IN_BAKE_PASS: the virtual texture's pages) looks through an orthographic camera, straight down or
+	// (side pages) level along x or z: its view is the camera's axis and a pixel's footprint the page's texel.
 	float tm_pix = 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
-	vec3 tm_view_v = IN_BAKE_PASS ? vec3(0.0, -1.0, 0.0) : wp - CAMERA_POSITION_WORLD;
+	vec3 tm_view_v = IN_BAKE_PASS ? -INV_VIEW_MATRIX[2].xyz : wp - CAMERA_POSITION_WORLD;
 	// The camera's distance for fades by distance; in the bake, the distance at which the main camera's pixel spans
 	// the page's texel (terrain_bank_relief.z: Landscape3D's view distance per metre of footprint).
 	float tm_cam_d = IN_BAKE_PASS ? tm_pix * max(terrain_bank_relief.z, 1.0) : length(wp - CAMERA_POSITION_WORLD);
@@ -2432,20 +2514,27 @@ void fragment() {
 	float tm_rock_b = 0.0; // the rock layer's share, for the snow's facet rule
 	float tm_sand_dry = 1.0;
 	// The virtual texture (docs/ideas/terrain-virtual-texture.md): the blend read from its pages, baked by the bake
-	// pass below. Faces steeper than its slope keep the blend per pixel (a page seen from above stretches on them),
-	// and so do the cliff and bank relief (their ledges shade the treads from the sun) and what the pages cannot
-	// hold: scree in parallax near the camera, moraine stones over the turf, ground opened by prints.
+	// pass below. Faces steeper than max_slope keep the blend per pixel (side pages take the faces that look along x
+	// or z), and so does what the pages cannot hold: scree in parallax near the camera, moraine stones over the turf,
+	// ground opened by prints. The cliff and bank relief read pages (a depth check picks the right one of two
+	// surfaces at a point) and keep their ledges' sun shadow per pixel (below the blend).
 	bool tm_vt = false;
-	if (!IN_BAKE_PASS && terrain_vt_params.w > 0.5 && tm_pn.y > terrain_vt_params2.y && tm_cl_p.w <= 0.0 && tm_cl_n.w <= 0.0 && tm_cl_kj <= 0.0 TM_VT_GATE) {
+	int tm_vt_side = -1;
+	bool tm_vt_relief = tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0;
+	if (!IN_BAKE_PASS && terrain_vt_params.w > 0.5 && tm_pn.y > terrain_vt_params2.y TM_VT_GATE) {
+		// A face that looks more along x or z than up reads that side's pages (the dominant triplanar axis).
+		if (terrain_vt_params2.w > 0.5 && tm_pn.y < max(abs(tm_pn.x), abs(tm_pn.z))) {
+			tm_vt_side = abs(tm_pn.x) >= abs(tm_pn.z) ? (tm_pn.x > 0.0 ? 0 : 1) : (tm_pn.z > 0.0 ? 2 : 3);
+		}
 		vec4 vt0, vt1, vt2, vt3;
-		if (tm_vt_sample(wp.xz, tm_dpx.xz, tm_dpy.xz, vt0, vt1, vt2, vt3)) {
+		if (tm_vt_sample(tm_vt_side, tm_vt_relief, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3)) {
 			tm_vt = vt3.g < 0.004;
 			TM_VT_SCREE_GATE
 			if (tm_vt) {
 				albedo = vt0.rgb * vt0.rgb;
 				rough = vt0.a;
 				vec2 vt_n = vt1.xy * 2.0 - 1.0;
-				sn = normalize(vec3(vt_n.x, sqrt(max(1.0 - dot(vt_n, vt_n), 0.0)), vt_n.y));
+				sn = normalize(vec3(vt_n.x, sqrt(max(1.0 - dot(vt_n, vt_n), 0.0)) * (vt3.b > 0.5 ? -1.0 : 1.0), vt_n.y));
 				porosity = vt1.z;
 				tm_rock_b = vt2.r;
 				tm_stone_b = vt2.r + vt2.g;
@@ -2996,12 +3085,34 @@ void fragment() {
 		const bool stone_h = layers[LAYER_SCREE].is_valid() && layers[LAYER_SCREE]->get_height_texture().is_valid();
 		const String till_k = grass_tint_enabled ? (stone_h ? String("tm_till * smoothstep(0.5, 0.7, tm_stone_h)") : String("tm_till * 0.45")) : String("0.0");
 		c += "\t}\n";
+		if (cliff_self_shadow) {
+			// Relief read from the pages (their normal and the faces' weathering hold the relief at the page's
+			// texel): the ledges' shadow on the treads still per pixel, as the blend draws it above.
+			c += R"(	if (tm_vt && (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0)) {
+		float cl_fp = max(length(tm_view_v) * tm_pix, tm_lod_fp);
+		float cl_eta = 1.0 - smoothstep(0.3, 0.6, cl_fp);
+		vec3 cl_kk = vec3(tm_cl_p.w, tm_cl_n.w, tm_cl_kj) * cl_eta * (1.0 - smoothstep(0.6, 1.2, cl_fp));
+		vec3 cl_l = sun_direction();
+		float cl_k = cl_kk.x + cl_kk.y + cl_kk.z;
+		if (dot(cl_l, cl_l) > 0.5 && dot(sn, cl_l) > 0.0 && cl_k > 0.5 * cl_fp) {
+			vec3 cl_ll = normalize(inverse(mat3(MODEL_MATRIX)) * cl_l);
+			float cl_j = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))));
+			float cl_v = tm_cl_shadow(tm_cl_p.xyz, normalize(tm_cl_n.xyz), cl_kk, cl_ll, cl_fp, cl_j);
+			SUN_SHADOW = mix(1.0, cl_v, smoothstep(0.5 * cl_fp, cl_fp, cl_k));
+		}
+	}
+)";
+		}
 		c += "\tif (IN_BAKE_PASS) {\n";
 		c += "\t\tvec3 bk_n = normalize(sn);\n";
 		c += "\t\tBAKE_OUTPUT0 = vec4(sqrt(clamp(albedo, vec3(0.0), vec3(1.0))), clamp(rough, 0.0, 1.0));\n";
 		c += "\t\tBAKE_OUTPUT1 = vec4(bk_n.xz * 0.5 + 0.5, clamp(porosity, 0.0, 1.0), 1.0);\n";
 		c += "\t\tBAKE_OUTPUT2 = vec4(tm_rock_b, max(tm_stone_b - tm_rock_b, 0.0), tm_sand_b, clamp(tm_bare_g, 0.0, 1.0));\n";
-		c += "\t\tBAKE_OUTPUT3 = vec4(clamp(tm_gully, 0.0, 1.0), clamp(" + till_k + ", 0.0, 1.0), 0.0, 0.0);\n";
+		// 3.b: a side page's face: its depth from the bake camera over the slot's width; from above, the height over
+		// the slot's width, wrapped (the relief's ledges: which of two surfaces at one point the page holds).
+		c += "\t\tfloat bk_d = INV_VIEW_MATRIX[2].y > 0.5 ? fract(wp.y * PROJECTION_MATRIX[0][0] * 0.5) : clamp(dot(CAMERA_POSITION_WORLD - wp, INV_VIEW_MATRIX[2].xyz) * PROJECTION_MATRIX[0][0] * 0.5, 0.0, 1.0);\n";
+		// 3.a: 1 where the normal looks down (a ledge's lip; 1.xz alone gives the upper hemisphere).
+		c += "\t\tBAKE_OUTPUT3 = vec4(clamp(tm_gully, 0.0, 1.0), clamp(" + till_k + ", 0.0, 1.0), bk_d, bk_n.y < 0.0 ? 1.0 : 0.0);\n";
 		c += "\t}\n";
 		c += "\tif (!IN_BAKE_PASS) {\n";
 	}
@@ -3730,13 +3841,16 @@ void fragment() {
 	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/enabled", true))) {
 		c = c.replace("terrain_vt_params.w > 0.5", "false");
 	}
-	// rendering/terrain/virtual_texture/debug_view. Reasons: ground read from the pages green; kept per pixel, red a
-	// face past max_slope, magenta cliff or bank relief, yellow the rest (a page not baked, scree in parallax, moraine
-	// stones, opened ground). Slope: the faces past max_slope by band, red to 60 degrees, blue to 70, cyan to 80,
-	// orange past 80.
+	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/side_pages", true))) {
+		c = c.replace("terrain_vt_params2.w > 0.5", "false");
+	}
+	// rendering/terrain/virtual_texture/debug_view. Reasons: ground read from the pages green (side pages teal); kept
+	// per pixel, red a face past max_slope, magenta cliff or bank relief, yellow the rest (a page not baked, scree in
+	// parallax, moraine stones, opened ground). Slope: the faces past max_slope by band, red to 60 degrees, blue to
+	// 70, cyan to 80, orange past 80.
 	const int vt_debug = int(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/debug_view", 0));
 	const String vt_steep = vt_debug == 2 ? "(tm_pn.y > 0.5 ? vec3(0.7, 0.1, 0.1) : (tm_pn.y > 0.342 ? vec3(0.1, 0.1, 0.7) : (tm_pn.y > 0.174 ? vec3(0.1, 0.6, 0.6) : vec3(0.8, 0.4, 0.0))))" : "vec3(0.7, 0.1, 0.1)";
-	c = c.replace("TM_VT_DEBUG", vt_debug > 0 ? "ALBEDO = mix(vec3(dot(albedo, vec3(0.3, 0.59, 0.11))), tm_vt ? vec3(0.1, 0.6, 0.1) : (tm_pn.y <= terrain_vt_params2.y ? " + vt_steep + " : (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0 ? vec3(0.7, 0.1, 0.7) : vec3(0.7, 0.7, 0.1))), 0.85);" : "");
+	c = c.replace("TM_VT_DEBUG", vt_debug > 0 ? "ALBEDO = mix(vec3(dot(albedo, vec3(0.3, 0.59, 0.11))), tm_vt ? (tm_vt_side >= 0 ? vec3(0.1, 0.5, 0.6) : vec3(0.1, 0.6, 0.1)) : (tm_pn.y <= terrain_vt_params2.y ? " + vt_steep + " : (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0 ? vec3(0.7, 0.1, 0.7) : vec3(0.7, 0.7, 0.1))), 0.85);" : "");
 	c = c.replace("TM_VT_GATE", ground_deform_enabled ? "&& !ground_deform_patch && ground_deform_exposed(wp) <= 0.0" : "");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\ttm_vt = tm_vt && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	return c;

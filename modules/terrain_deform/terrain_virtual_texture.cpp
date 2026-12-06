@@ -21,6 +21,8 @@
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/os.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/sort_array.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
@@ -59,10 +61,33 @@ void TerrainVirtualTexture::set_bake_budget(int p_pages) {
 	bake_budget = MAX(p_pages, 1);
 }
 
+void TerrainVirtualTexture::set_side_pages(bool p_enabled) {
+	if (side_pages != p_enabled) {
+		side_pages = p_enabled;
+		clear();
+	}
+}
+
+Rect2 TerrainVirtualTexture::_page_plan(uint64_t p_key) {
+	const int l = _key_level(p_key);
+	const double ps = _page_size(l);
+	const double b = BORDER * _texel(l);
+	const int side = _key_side(p_key);
+	if (side < 0) {
+		const Vector2i p = _key_page(p_key);
+		return Rect2(p.x * ps - b, p.y * ps - b, ps + 2.0 * b, ps + 2.0 * b);
+	}
+	// x sides: lateral along z, slab along x; z sides: lateral along x, slab along z.
+	const Vector3i p = _key_side_page(p_key);
+	const double lat = p.x * ps - b, slab = p.z * ps - b;
+	return side < 2 ? Rect2(slab, lat, ps + 2.0 * b, ps + 2.0 * b) : Rect2(lat, slab, ps + 2.0 * b, ps + 2.0 * b);
+}
+
 void TerrainVirtualTexture::set_heights(const HeightGrid &p_heights) {
 	heights = p_heights;
 	tan_pyramid.clear();
 	tan_size.clear();
+	side_pyramid.clear();
 	if (heights.tan_width <= 0 || heights.tan_height <= 0 || heights.tan.size() != uint32_t(heights.tan_width * heights.tan_height)) {
 		return;
 	}
@@ -73,6 +98,23 @@ void TerrainVirtualTexture::set_heights(const HeightGrid &p_heights) {
 	}
 	tan_pyramid.push_back(std::move(base));
 	tan_size.push_back(Vector2i(heights.tan_width, heights.tan_height));
+	const bool sides = heights.face.size() == heights.tan.size() && heights.sub_lo.size() == heights.tan.size() * SIDES && heights.sub_hi.size() == heights.tan.size() * SIDES;
+	{
+		LocalVector<SideCell> sb;
+		if (sides) {
+			sb.resize(heights.tan.size());
+			for (uint32_t i = 0; i < sb.size(); i++) {
+				sb[i].face = heights.face[i];
+				for (int k = 0; k < SIDES; k++) {
+					if (sb[i].face & (1 << k)) {
+						sb[i].lo[k] = heights.sub_lo[k * sb.size() + i];
+						sb[i].hi[k] = heights.sub_hi[k * sb.size() + i];
+					}
+				}
+			}
+		}
+		side_pyramid.push_back(std::move(sb));
+	}
 	while (tan_size[tan_size.size() - 1].x > 1 || tan_size[tan_size.size() - 1].y > 1) {
 		const LocalVector<float> &f = tan_pyramid[tan_pyramid.size() - 1];
 		const Vector2i fs = tan_size[tan_size.size() - 1];
@@ -92,6 +134,29 @@ void TerrainVirtualTexture::set_heights(const HeightGrid &p_heights) {
 			}
 		}
 		tan_pyramid.push_back(std::move(c));
+		LocalVector<SideCell> sc;
+		if (sides) {
+			const LocalVector<SideCell> &sf = side_pyramid[side_pyramid.size() - 1];
+			sc.resize(cs.x * cs.y);
+			for (int z = 0; z < cs.y; z++) {
+				for (int x = 0; x < cs.x; x++) {
+					SideCell m;
+					for (int k = 0; k < 4; k++) {
+						const int fx = 2 * x + (k & 1), fz = 2 * z + (k >> 1);
+						if (fx < fs.x && fz < fs.y) {
+							const SideCell &f2 = sf[fz * fs.x + fx];
+							m.face |= f2.face;
+							for (int sd = 0; sd < SIDES; sd++) {
+								m.lo[sd] = MIN(m.lo[sd], f2.lo[sd]);
+								m.hi[sd] = MAX(m.hi[sd], f2.hi[sd]);
+							}
+						}
+					}
+					sc[z * cs.x + x] = m;
+				}
+			}
+		}
+		side_pyramid.push_back(std::move(sc));
 		tan_size.push_back(cs);
 	}
 }
@@ -127,6 +192,18 @@ float TerrainVirtualTexture::_max_tan(const Rect2 &p_rect) const {
 void TerrainVirtualTexture::_height_range(const Rect2 &p_rect, float &r_lo, float &r_hi) const {
 	r_lo = heights.world_lo;
 	r_hi = heights.world_hi;
+	// A page finer than the slope cells: the heights under it (a near page by a cliff is not as near as the cliff's
+	// whole range would put it).
+	if (fine_range && heights.tan_width > 0 && p_rect.size.x < heights.rect.size.x / heights.tan_width) {
+		uint8_t face;
+		float lo, hi, slo[SIDES], shi[SIDES];
+		fine_range(fine_userdata, p_rect, lo, hi, slo, shi, face);
+		if (lo <= hi) {
+			r_lo = lo;
+			r_hi = hi;
+		}
+		return;
+	}
 	if (heights.width <= 0 || heights.height <= 0 || heights.rect.size.x <= 0.0 || heights.rect.size.y <= 0.0) {
 		return;
 	}
@@ -148,6 +225,47 @@ void TerrainVirtualTexture::_height_range(const Rect2 &p_rect, float &r_lo, floa
 	if (lo <= hi) {
 		r_lo = lo;
 		r_hi = hi;
+	}
+}
+
+// The height range and steep faces' sides under p_rect: from the heights themselves when the rect is finer than a
+// cell (and Landscape3D gave them), else from the pyramid (the cells it touches, at most 4 x 4 reads).
+void TerrainVirtualTexture::_side_range(const Rect2 &p_rect, float *r_lo, float *r_hi, uint8_t &r_face) const {
+	for (int k = 0; k < SIDES; k++) {
+		r_lo[k] = 1e30f;
+		r_hi[k] = -1e30f;
+	}
+	r_face = 0;
+	if (side_pyramid.is_empty() || side_pyramid[0].is_empty()) {
+		return;
+	}
+	const Vector2 cell = heights.rect.size / Vector2(heights.tan_width, heights.tan_height);
+	if (fine_range && p_rect.size.x < cell.x && p_rect.size.y < cell.y) {
+		float lo, hi;
+		fine_range(fine_userdata, p_rect, lo, hi, r_lo, r_hi, r_face);
+		return;
+	}
+	const Vector2 a = (p_rect.position - heights.rect.position) / cell;
+	const Vector2 b = (p_rect.get_end() - heights.rect.position) / cell;
+	int k = 0;
+	while (k + 1 < int(side_pyramid.size()) && ((int(Math::floor(b.x)) >> k) - (int(Math::floor(a.x)) >> k) > 3 || (int(Math::floor(b.y)) >> k) - (int(Math::floor(a.y)) >> k) > 3)) {
+		k++;
+	}
+	const Vector2i sz = tan_size[k];
+	if (Math::floor(b.x) < 0 || Math::floor(b.y) < 0 || (int(Math::floor(a.x)) >> k) >= sz.x || (int(Math::floor(a.y)) >> k) >= sz.y) {
+		return;
+	}
+	const int x0 = CLAMP(int(Math::floor(a.x)) >> k, 0, sz.x - 1), x1 = CLAMP(int(Math::floor(b.x)) >> k, 0, sz.x - 1);
+	const int z0 = CLAMP(int(Math::floor(a.y)) >> k, 0, sz.y - 1), z1 = CLAMP(int(Math::floor(b.y)) >> k, 0, sz.y - 1);
+	for (int z = z0; z <= z1; z++) {
+		for (int x = x0; x <= x1; x++) {
+			const SideCell &c = side_pyramid[k][z * sz.x + x];
+			r_face |= c.face;
+			for (int sd = 0; sd < SIDES; sd++) {
+				r_lo[sd] = MIN(r_lo[sd], c.lo[sd]);
+				r_hi[sd] = MAX(r_hi[sd], c.hi[sd]);
+			}
+		}
 	}
 }
 
@@ -231,7 +349,9 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		// A slope's footprint in plan is shorter down its fall line by its cosine and the shader takes the finer
 		// level from that (within the anisotropy): a steep page is wanted out to 1 / cos farther. The faces past
 		// max_slope keep the blend per pixel, so no page goes finer than that slope's.
-		const double c_floor = MAX(double(max_slope_cos), 1.0 / double(anisotropy));
+		// With side pages a page from above serves only faces that look more up than along x or z (cos 1 / sqrt 3 at
+		// worst, on a diagonal).
+		const double c_floor = MAX(MAX(double(max_slope_cos), 1.0 / double(anisotropy)), side_pages && !side_pyramid.is_empty() ? 0.57735 : 0.0);
 		const double d_far = 2.0 * t / (pix * c_floor);
 		// Pages within d_far of the camera in xz, inside the window and the world.
 		const int px0 = MAX(o.x, int(Math::floor((cam.x - d_far) / ps)));
@@ -271,13 +391,94 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				if (df < lo_d || dn >= hi_d) {
 					continue;
 				}
-				// Coarse levels first, then in view, then near.
-				want(_key(l, Vector2i(x, z)), float((levels - l) * -1e6 + (in_view ? 0.0 : 5e5) + dn / ps));
+				// In view first, then by the pixels a page serves: within its band a page holds (256 t / (d pix))^2
+				// pixels at most whatever its level, so the nearer within its band (d pix / t smaller) the more.
+				// Not coarse levels first (Battlefield 3's order, for a coarser fallback): the shader never reads a
+				// coarser page (the blend per pixel instead), so a full atlas keeps the pages worth the most pixels.
+				want(_key(l, Vector2i(x, z)), float((in_view ? 0.0 : 5e5) + dn * pix / t));
+			}
+		}
+	}
+
+	// Side pages: the cells with steep faces within each level's band. A face in its side's plane is foreshortened by
+	// at most 1 / sqrt 3 (the shader takes the dominant axis), so the band reaches sqrt 3 farther, as for a page from
+	// above on a slope. In plan, the level's page grid: the cell's sides and height range give the pages.
+	if (side_pages && !side_pyramid.is_empty() && !side_pyramid[0].is_empty()) {
+		const double c_side = 0.57735;
+		HashSet<uint64_t> side_seen;
+		for (int l = 0; l < base; l++) {
+			const double t = _texel(l);
+			const double ps = _page_size(l);
+			const double reach = 2.0 * t / (pix * c_side);
+			const int px0 = MAX(int(Math::floor((cam.x - reach) / ps)), int(Math::floor(world.position.x / ps)));
+			const int px1 = MIN(int(Math::floor((cam.x + reach) / ps)), int(Math::floor((world.position.x + world.size.x) / ps)));
+			const int pz0 = MAX(int(Math::floor((cam.z - reach) / ps)), int(Math::floor(world.position.z / ps)));
+			const int pz1 = MIN(int(Math::floor((cam.z + reach) / ps)), int(Math::floor((world.position.z + world.size.z) / ps)));
+			for (int z = pz0; z <= pz1; z++) {
+				for (int x = px0; x <= px1; x++) {
+					const Rect2 r(x * ps, z * ps, ps, ps);
+					float slo[SIDES], shi[SIDES];
+					uint8_t face;
+					_side_range(r, slo, shi, face);
+					for (int sd_i = 0; sd_i < SIDES; sd_i++) {
+						if (!(face & (1 << sd_i)) || slo[sd_i] > shi[sd_i]) {
+							continue;
+						}
+						const int y0 = MAX(int(Math::floor(slo[sd_i] / ps)), int(Math::floor((cam.y - reach) / ps)));
+						const int y1 = MIN(int(Math::floor(shi[sd_i] / ps)), int(Math::floor((cam.y + reach) / ps)));
+						for (int y = y0; y <= y1; y++) {
+							const AABB box(Vector3(r.position.x, y * ps, r.position.y), Vector3(ps, ps, ps));
+							const Vector3 nearest = box.position + (cam - box.position).clamp(Vector3(), box.size);
+							const double dn = (cam - nearest).length();
+							const double fx = MAX(Math::abs(cam.x - box.position.x), Math::abs(cam.x - (box.position.x + ps)));
+							const double fy = MAX(Math::abs(cam.y - box.position.y), Math::abs(cam.y - (box.position.y + ps)));
+							const double fz = MAX(Math::abs(cam.z - box.position.z), Math::abs(cam.z - (box.position.z + ps)));
+							const double df = Math::sqrt(fx * fx + fy * fy + fz * fz);
+							bool in_view = true;
+							for (const Plane &pl : planes) {
+								const Vector3 c(pl.normal.x < 0.0 ? box.position.x + ps : box.position.x, pl.normal.y < 0.0 ? box.position.y + ps : box.position.y, pl.normal.z < 0.0 ? box.position.z + ps : box.position.z);
+								if (pl.distance_to(c) > 0.0) {
+									in_view = false;
+									break;
+								}
+							}
+							// A camera behind the slab's inner plane sees none of the faces that look this side's way.
+							const Vector3 nrm = _side_normal(sd_i);
+							if (nrm.dot(cam - (box.position + box.size * (Vector3(1, 1, 1) - nrm) * 0.5)) < 0.0) {
+								continue;
+							}
+							const double sd = in_view ? 1.0 : 4.0;
+							if (df < 0.5 * t / (pix * sd) || dn >= 2.0 * t / (pix * sd * c_side)) {
+								continue;
+							}
+							// x sides: lateral z, slab x; z sides: lateral x, slab z.
+							const uint64_t k = sd_i < 2 ? _side_key(l, sd_i, z, y, x) : _side_key(l, sd_i, x, y, z);
+							if (side_seen.has(k)) {
+								continue;
+							}
+							side_seen.insert(k);
+							want(k, float((in_view ? 0.0 : 5e5) + dn * pix / t));
+						}
+					}
+				}
 			}
 		}
 	}
 
 	wanted_last_frame = int(wants.size());
+	if ((frame % 60) == 0 && OS::get_singleton()->has_environment("TERRAIN_VT_STATS")) {
+		int top[MAX_LEVELS] = {}, sidec[MAX_LEVELS] = {}, out_view = 0;
+		for (uint32_t i = 0; i < wants.size(); i++) {
+			const uint64_t k = want_keys[uint32_t(wants[i].y)];
+			(_key_side(k) < 0 ? top : sidec)[_key_level(k)]++;
+			out_view += wants[i].x >= 5e5f ? 1 : 0;
+		}
+		String t = "VT wanted by level (top/side):";
+		for (int l = 0; l < levels; l++) {
+			t += vformat(" %d:%d/%d", l, top[l], sidec[l]);
+		}
+		print_line(t + vformat(" out of view %d, hash dropped %d", out_view, side_hash_dropped));
+	}
 	// Wanted pages already held stay; the rest queue for a bake.
 	LocalVector<Vector2> missing;
 	for (uint32_t i = 0; i < wants.size(); i++) {
@@ -285,6 +486,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		const int *s = resident.getptr(k);
 		if (s) {
 			slots[*s].used = frame;
+			slots[*s].priority = wants[i].x;
 			if (!slots[*s].baked) {
 				missing.push_back(wants[i]);
 			} else if (slots[*s].stale) {
@@ -305,7 +507,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	for (uint32_t i = 0; i < missing.size() && baked < budget; i++) {
 		const uint64_t k = want_keys[uint32_t(missing[i].y)];
 		const int l = _key_level(k);
-		const Vector2i p = _key_page(k);
+		const int side = _key_side(k);
 		int slot = -1;
 		if (const int *s = resident.getptr(k)) {
 			slot = *s; // held but stale: baked again in place
@@ -322,29 +524,60 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				}
 			}
 			if (slot < 0) {
-				break; // the atlas holds only wanted pages: the rest wait, read from coarser levels
+				// The atlas holds only wanted pages: the one worth the fewest pixels gives way if this one is worth
+				// clearly more (a margin against two pages trading places as the camera creeps).
+				float worst = missing[i].x * 1.25f + 0.05f;
+				for (uint32_t j = 0; j < slots.size(); j++) {
+					if (slots[j].key != UINT64_MAX && slots[j].priority > worst && !(_key_level(slots[j].key) == base && _key_side(slots[j].key) < 0)) {
+						worst = slots[j].priority;
+						slot = int(j);
+					}
+				}
+			}
+			if (slot < 0) {
+				break; // every held page is worth as much: the rest wait (their pixels keep the blend per pixel)
 			}
 			const int ol = _key_level(slots[slot].key);
+			if (_key_side(slots[slot].key) >= 0) {
+				side_dirty = true;
+			} else {
+				level_dirty[ol] = true;
+			}
 			resident.erase(slots[slot].key);
-			level_dirty[ol] = true;
 		}
 		slots[slot].key = k;
 		slots[slot].used = frame;
+		slots[slot].priority = missing[i].x >= 1e8f ? missing[i].x - 1e8f : missing[i].x; // a stale page's own
 		slots[slot].baked = true; // in this frame's bakes, before anything draws
 		slots[slot].stale = false;
 		resident[k] = slot;
-		level_dirty[l] = true;
 		const double t = _texel(l);
 		const double ps = _page_size(l);
-		float lo, hi;
-		_height_range(Rect2(p.x * ps, p.y * ps, ps, ps), lo, hi);
+		const double b = BORDER * t;
+		// The bake's box: from above the page's square over its height range; a side page its lateral by its
+		// height by its slab, each with the border.
+		AABB box;
+		if (side < 0) {
+			level_dirty[l] = true;
+			const Vector2i p = _key_page(k);
+			float lo, hi;
+			_height_range(Rect2(p.x * ps, p.y * ps, ps, ps), lo, hi);
+			box = AABB(Vector3(p.x * ps - b, lo - 4.0, p.y * ps - b), Vector3(SLOT * t, hi - lo + 8.0, SLOT * t));
+		} else {
+			side_dirty = true;
+			const Vector3i p = _key_side_page(k);
+			const double lat = p.x * ps - b, y = p.y * ps - b, slab = p.z * ps - b;
+			box = side < 2 ? AABB(Vector3(slab, y, lat), Vector3(SLOT * t, SLOT * t, SLOT * t)) : AABB(Vector3(lat, y, slab), Vector3(SLOT * t, SLOT * t, SLOT * t));
+		}
 		bakes.push_back(l);
 		bakes.push_back(slot);
-		rects.push_back(p.x * ps - BORDER * t);
-		rects.push_back(p.y * ps - BORDER * t);
-		rects.push_back(SLOT * t);
-		rects.push_back(lo - 4.0);
-		rects.push_back(hi + 4.0);
+		bakes.push_back(side);
+		rects.push_back(box.position.x);
+		rects.push_back(box.position.y);
+		rects.push_back(box.position.z);
+		rects.push_back(box.size.x);
+		rects.push_back(box.size.y);
+		rects.push_back(box.size.z);
 		baked++;
 	}
 	baked_last_frame = baked;
@@ -382,7 +615,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		uint8_t *w = indirection.ptrw();
 		for (const KeyValue<uint64_t, int> &kv : resident) {
 			const int l = _key_level(kv.key);
-			if (!slots[kv.value].baked) {
+			if (!slots[kv.value].baked || _key_side(kv.key) >= 0) {
 				continue;
 			}
 			const Vector2i p = _key_page(kv.key) - origin[l];
@@ -413,15 +646,50 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		levels_dirty = false;
 	}
 
-	const Vector4 params2(anisotropy, max_slope_cos, 0.0, 0.0);
-	if (!bakes.is_empty() || dirty_mask || !level_data.is_empty() || !rd_created || params2 != published_params2 || ready != published_ready) {
+	// The side pages' hash table (open addressing, SIDE_PROBES linear probes; the shader probes the same). A page
+	// that finds no entry within them is not found: its pixels keep the blend per pixel.
+	PackedFloat32Array side_hash;
+	if (side_dirty || !rd_created) {
+		side_dirty = false;
+		side_hash.resize(SIDE_HASH * SIDE_HASH * 4);
+		float *h = side_hash.ptrw();
+		for (int i = 0; i < SIDE_HASH * SIDE_HASH; i++) {
+			h[i * 4 + 0] = h[i * 4 + 1] = h[i * 4 + 2] = 0.0f;
+			h[i * 4 + 3] = -1.0f;
+		}
+		side_hash_dropped = 0;
+		for (const KeyValue<uint64_t, int> &kv : resident) {
+			const int side = _key_side(kv.key);
+			if (side < 0 || !slots[kv.value].baked) {
+				continue;
+			}
+			const int l = _key_level(kv.key);
+			const Vector3i p = _key_side_page(kv.key);
+			const uint32_t start = _side_hash(l, side, p.x, p.y, p.z);
+			bool placed = false;
+			for (int j = 0; j < SIDE_PROBES && !placed; j++) {
+				float *e = h + ((start + j) & uint32_t(SIDE_HASH * SIDE_HASH - 1)) * 4;
+				if (e[3] < 0.0f) {
+					e[0] = float(p.x);
+					e[1] = float(p.y);
+					e[2] = float(p.z);
+					e[3] = float(kv.value + 4096 * (l * 4 + side));
+					placed = true;
+				}
+			}
+			side_hash_dropped += placed ? 0 : 1;
+		}
+	}
+
+	const Vector4 params2(anisotropy, max_slope_cos, 0.0, side_pages ? 1.0 : 0.0);
+	if (!bakes.is_empty() || dirty_mask || !level_data.is_empty() || !side_hash.is_empty() || !rd_created || params2 != published_params2 || ready != published_ready) {
 		published_params2 = params2;
 		published_ready = ready;
-		RS::get_singleton()->call_on_render_thread(callable_mp(this, &TerrainVirtualTexture::_render_frame).bind(bakes, rects, indirection, dirty_mask, level_data, p_scenario, p_material, atlas_pages, ready, params2));
+		RS::get_singleton()->call_on_render_thread(callable_mp(this, &TerrainVirtualTexture::_render_frame).bind(bakes, rects, indirection, dirty_mask, level_data, side_hash, p_scenario, p_material, atlas_pages, ready, params2));
 	}
 }
 
-void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const PackedFloat64Array &p_bake_rects, const PackedByteArray &p_indirection, int p_dirty_levels, const PackedFloat32Array &p_levels, RID p_scenario, RID p_material, int p_atlas_pages, bool p_ready, const Vector4 &p_params2) {
+void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const PackedFloat64Array &p_bake_rects, const PackedByteArray &p_indirection, int p_dirty_levels, const PackedFloat32Array &p_levels, const PackedFloat32Array &p_side_hash, RID p_scenario, RID p_material, int p_atlas_pages, bool p_ready, const Vector4 &p_params2) {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	RenderingServer *rs = RenderingServer::get_singleton();
 	ERR_FAIL_NULL(rd);
@@ -478,7 +746,7 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 
 		// The shader reads six: uncompressed, the pairs come from the bake's layers (1 and 2 from layer 1, 3 and 4
 		// from layer 2, 5 from layer 3; terrain_vt_params2.z 0 tells it to take the second of each from .ba).
-		static const int uncompressed_layer[ATLASES] = { 0, 1, 1, 2, 2, 3 };
+		static const int uncompressed_layer[ATLASES] = { 0, 1, 1, 2, 2, 3, 3 };
 		for (int i = 0; i < (rd_compressed ? ATLASES : LAYERS); i++) {
 			tex_atlas[i] = rs->texture_rd_create(rd_atlas[i]);
 		}
@@ -489,28 +757,45 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 		tex_levels = rs->texture_rd_create(rd_levels);
 		rs->global_shader_parameter_set("terrain_vt_indirection", tex_indirection);
 		rs->global_shader_parameter_set("terrain_vt_levels", tex_levels);
+		tf.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT;
+		tf.width = SIDE_HASH;
+		tf.height = SIDE_HASH;
+		rd_side_hash = rd->texture_create(tf, RD::TextureView());
+		rd->texture_clear(rd_side_hash, Color(0, 0, 0, -1), 0, 1, 0, 1);
+		tex_side_hash = rs->texture_rd_create(rd_side_hash);
+		rs->global_shader_parameter_set("terrain_vt_side_hash", tex_side_hash);
 		rd_created = true;
 	}
 
-	// Each page: the material's bake pass from straight above into the scratch target, then into its slot.
-	const int count = p_bakes.size() / 2;
+	// Each page: the material's bake pass into the scratch target, then into its slot. From above, an orthographic
+	// camera looking down; a side page, one looking against its side's normal from the slab's outer face, so the
+	// faces that look that way are the ones it sees (back faces culled).
+	const int count = p_bakes.size() / 3;
 	for (int j = 0; j < count; j++) {
-		const int slot = p_bakes[j * 2 + 1];
-		const double x0 = p_bake_rects[j * 5 + 0];
-		const double z0 = p_bake_rects[j * 5 + 1];
-		const double size = p_bake_rects[j * 5 + 2];
-		const double lo = p_bake_rects[j * 5 + 3];
-		const double hi = p_bake_rects[j * 5 + 4];
+		const int slot = p_bakes[j * 3 + 1];
+		const int side = p_bakes[j * 3 + 2];
+		const AABB box(Vector3(p_bake_rects[j * 6 + 0], p_bake_rects[j * 6 + 1], p_bake_rects[j * 6 + 2]), Vector3(p_bake_rects[j * 6 + 3], p_bake_rects[j * 6 + 4], p_bake_rects[j * 6 + 5]));
 		Transform3D cam;
-		// Looking down -Y, screen right +X, screen up -Z. Read back, a page's v runs toward -Z (checked by a bake that
-		// wrote its world position): the shader flips v.
-		cam.basis = Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0));
-		cam.origin = Vector3(x0 + size * 0.5, hi + 1.0, z0 + size * 0.5);
 		Projection proj;
-		const real_t half = size * 0.5;
-		proj.set_orthogonal(-half, half, -half, half, 0.5, (hi - lo) + 2.0);
-		const AABB cull(Vector3(x0, lo, z0), Vector3(size, hi - lo, size));
-		rs->scenario_bake_material(p_scenario, p_material, cull, cam, proj, rd_fb, Rect2i(0, 0, SLOT, SLOT));
+		if (side < 0) {
+			// Looking down -Y, screen right +X, screen up -Z. Read back, a page's v runs toward -Z (checked by a bake
+			// that wrote its world position): the shader flips v.
+			const double size = box.size.x;
+			cam.basis = Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0));
+			cam.origin = Vector3(box.position.x + size * 0.5, box.position.y + box.size.y + 1.0, box.position.z + size * 0.5);
+			const real_t half = size * 0.5;
+			proj.set_orthogonal(-half, half, -half, half, 0.5, box.size.y + 2.0);
+		} else {
+			// Back along the side's normal, up +Y, right = up x back. Its v runs up +Y, u along right.
+			const Vector3 back = _side_normal(side);
+			const Vector3 right = Vector3(0, 1, 0).cross(back);
+			cam.basis = Basis(right, Vector3(0, 1, 0), back);
+			const real_t size = box.size.y;
+			cam.origin = box.get_center() + back * (size * 0.5);
+			const real_t half = size * 0.5;
+			proj.set_orthogonal(-half, half, -half, half, 0.0, size);
+		}
+		rs->scenario_bake_material(p_scenario, p_material, box, cam, proj, rd_fb, Rect2i(0, 0, SLOT, SLOT));
 		const Vector3 to((slot % p_atlas_pages) * SLOT, (slot / p_atlas_pages) * SLOT, 0);
 		if (rd_compressed) {
 			_bc_page(rd, to);
@@ -527,8 +812,11 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 	if (!p_levels.is_empty()) {
 		rd->texture_update(rd_levels, 0, p_levels.to_byte_array());
 	}
+	if (!p_side_hash.is_empty()) {
+		rd->texture_update(rd_side_hash, 0, p_side_hash.to_byte_array());
+	}
 	rs->global_shader_parameter_set("terrain_vt_params", Vector4(float(LEVEL0_TEXEL), float(levels), float(atlas_px), p_ready ? 1.0f : 0.0f));
-	rs->global_shader_parameter_set("terrain_vt_params2", Vector4(p_params2.x, p_params2.y, rd_compressed ? 1.0f : 0.0f, 0.0f));
+	rs->global_shader_parameter_set("terrain_vt_params2", Vector4(p_params2.x, p_params2.y, rd_compressed ? 1.0f : 0.0f, p_params2.w));
 }
 
 // What each compressed atlas holds, from the bake's layers (0: sqrt albedo, roughness; 1: normal x, z, porosity,
@@ -540,6 +828,7 @@ static const int BC_TABLE[TerrainVirtualTexture::ATLASES][3] = {
 	{ 2, 0, 1 },
 	{ 2, 2, 3 },
 	{ 3, 0, 1 },
+	{ 3, 2, 3 }, // a side page's depth in its slab, and the spare channel
 };
 
 bool TerrainVirtualTexture::_bc_init(RenderingDevice *p_rd) {
@@ -693,14 +982,13 @@ void TerrainVirtualTexture::_bc_free(RenderingDevice *p_rd) {
 
 void TerrainVirtualTexture::invalidate(const Rect2 &p_rect) {
 	for (KeyValue<uint64_t, int> &kv : resident) {
-		const int l = _key_level(kv.key);
-		const double ps = _page_size(l);
-		const double b = BORDER * _texel(l);
-		const Vector2i p = _key_page(kv.key);
-		const Rect2 r(p.x * ps - b, p.y * ps - b, ps + 2.0 * b, ps + 2.0 * b);
-		if (r.intersects(p_rect)) {
+		if (_page_plan(kv.key).intersects(p_rect)) {
 			slots[kv.value].baked = false;
-			level_dirty[l] = true;
+			if (_key_side(kv.key) >= 0) {
+				side_dirty = true;
+			} else {
+				level_dirty[_key_level(kv.key)] = true;
+			}
 		}
 	}
 }
@@ -727,6 +1015,7 @@ void TerrainVirtualTexture::_render_free() {
 	}
 	rs->global_shader_parameter_set("terrain_vt_indirection", RID());
 	rs->global_shader_parameter_set("terrain_vt_levels", RID());
+	rs->global_shader_parameter_set("terrain_vt_side_hash", RID());
 	// The framebuffer first: freeing its attachments frees it with them.
 	if (rd_fb.is_valid() && rd->framebuffer_is_valid(rd_fb)) {
 		rd->free_rid(rd_fb);
@@ -748,6 +1037,13 @@ void TerrainVirtualTexture::_render_free() {
 	}
 	rs->free_rid(tex_indirection);
 	rs->free_rid(tex_levels);
+	if (tex_side_hash.is_valid()) {
+		rs->free_rid(tex_side_hash);
+	}
+	if (rd_side_hash.is_valid()) {
+		rd->free_rid(rd_side_hash);
+	}
+	tex_side_hash = rd_side_hash = RID();
 	rd->free_rid(rd_scratch_depth);
 	rd->free_rid(rd_depth);
 	rd->free_rid(rd_indirection);
@@ -763,6 +1059,7 @@ void TerrainVirtualTexture::clear() {
 	resident.clear();
 	world = AABB();
 	ready = false;
+	side_dirty = true;
 	published_ready = false;
 	published_params2 = Vector4();
 	if (RenderingServer::get_singleton()) {

@@ -228,6 +228,9 @@ Memory at 6 bytes a texel (BC3 + 5 x BC5), 264-texel slots:
 
 ### Steep faces (S1 coverage, 6 Dec evening)
 
+Primary source for the shipped alternative: Jiao, "Performant High-Quality Terrain and Biome in Delta Force",
+GDC 2025 (https://media.gdcvault.com/gdc2025/Slides/Jiao_Hang_Delta+Force+Performant.pdf).
+
 The debug view (`rendering/terrain/virtual_texture/debug_view`: Reasons or Slope) on the landscape bench's S1
 view, lavapipe 960 x 540, trimmed loads:
 
@@ -263,10 +266,32 @@ Built (branch, 6 Dec):
   was not wanted.
 - `get_wanted_count()` reports the pages the view wanted.
 
-max_slope stays 50. The proper way to cover cliffs without loss is pages in the side projections (the shader's
-biplanar axes): pages baked by horizontal orthographic cameras over the x- and z-facing faces, keyed by a slab
-along the axis, found through a hash instead of the clipmap. Their count follows the faces' true area, not
-(1 / cos)^2 of their plan.
+With the guard, S1 at 50 degrees read only 0.3% of its frame from pages (8.8% wanted a page that the full atlas
+could not hold): its earlier 4.7% had been coarser pages, softer than the blend.
+
+#### Side pages (built 6 Dec night, branch)
+
+Faces that look more along x or z than up (the shader's dominant triplanar axis, as its biplanar blend picks) read
+pages in that axis's plane. Their count follows the faces' true area: in the side plane a face is foreshortened by
+1 / sqrt 3 at worst, the same bound a page from above now has (it serves only faces that look most up).
+
+- Measure: each chunk's 16 m sub-cells record which ways their steep steps look (past 40 degrees: +x, -x, +z, -z)
+  and their height range (`Landscape3D::SteepCells`); the virtual texture keeps an OR / min / max pyramid of them.
+  Pages finer than a sub-cell ask Landscape3D for the grid points under them (`_vt_fine_range`).
+- Residency: per level, the plan's cells of the level's page size within its band (sqrt 3 farther, as above); a cell
+  with steep faces wants, per side it has, the pages over its height range. Key: level, side, lateral index, height
+  index, slab index (along the side's axis).
+- Lookup: no clipmap (the faces are sparse): a 64 x 64 RGBA32F hash table (lateral, height, slab, slot + 4096 x
+  (level x 4 + side)), 8 linear probes, the same integer hash on the CPU and in the shader.
+- Bake: an orthographic camera on the slab's outer face looking against the side's normal, right = up x normal, so
+  the first face it meets is one that looks its way (back faces culled). The bake writes that face's depth over the
+  slot's width (layer 3.b, a seventh atlas: BC5 of layer 3's .ba).
+- Read: a pixel compares its own depth in the slab with the page's: off by more than 4 texels (another face of the
+  slab, or a ridge in front of it) it keeps the blend per pixel; the coarser level of the pair is dropped the same
+  way.
+- Priority: pages by the pixels they serve (distance x pixel angle over the level's texel), not coarse levels first;
+  with the atlas full, a missing page evicts the wanted page worth the fewest pixels when it is clearly worth more.
+- Settings: `side_pages` (on), `max_slope` (90: every face; without side pages at most 50).
 
 ### Neural texture compression for the source layers (RTXNTC)
 
