@@ -475,6 +475,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if (!mesh_surface) {
 			continue;
 		}
+		// Tessellated displacement: the surface's dice mesh, in every pass, with the triangle count the dicing wrote.
+		const bool raster_diced = surf->is_raster_diced();
+		if (raster_diced) {
+			mesh_surface = surf->raster_dice_surface;
+		}
 
 		//request a redraw if one of the shaders uses TIME
 		if (shader->uses_time) {
@@ -648,7 +653,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		if (pipeline_valid) {
 			if (!emulate_point_size) {
-				index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
+				index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, raster_diced ? 0 : element_info.lod_index);
 			} else {
 				index_array_rd = RID();
 			}
@@ -716,6 +721,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 					WARN_PRINT("Indirect draws are not supported when emulating point size.");
 				}
 				RD::get_singleton()->draw_list_draw(draw_list, false, mesh_storage->mesh_surface_get_vertex_count(mesh_surface), instance_count * 6);
+			} else if (raster_diced && index_array_rd.is_valid()) {
+				RD::get_singleton()->draw_list_draw_indirect(draw_list, true, surf->raster_dice_args, surf->raster_dice_args_offset, 1, 0);
 			} else if (indirect) {
 				RD::get_singleton()->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base), surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE, 1, 0);
 			} else {
@@ -1101,10 +1108,12 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		instance_data.set_lightmap_uv_scale(inst->lightmap_uv_scale);
 
 		AABB surface_aabb = AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 1.0, 1.0));
+		const bool raster_diced = surface->is_raster_diced();
 		uint64_t format = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_format(surface->surface);
 		Vector4 uv_scale = Vector4(0.0, 0.0, 0.0, 0.0);
 
-		if (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
+		// A dice mesh is uncompressed whatever its source.
+		if ((format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && !raster_diced) {
 			surface_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(surface->surface);
 			uv_scale = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_uv_scale(surface->surface);
 		}
@@ -1122,7 +1131,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 
 		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
 
-		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid();
+		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid() || raster_diced;
 
 		if (prev_surface != nullptr && !cant_repeat && prev_surface->sort.sort_key1 == surface->sort.sort_key1 && prev_surface->sort.sort_key2 == surface->sort.sort_key2 && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
 			//this element is the same as the previous one, count repeats to draw it using instancing
@@ -6166,4 +6175,8 @@ RenderForwardClustered::~RenderForwardClustered() {
 		RD::get_singleton()->free_rid(sdfgi_framebuffer_size_cache.begin()->value);
 		sdfgi_framebuffer_size_cache.remove(sdfgi_framebuffer_size_cache.begin());
 	}
+}
+
+bool RenderForwardClustered::GeometryInstanceSurfaceDataCache::is_raster_diced() const {
+	return raster_dice_surface != nullptr && raster_dice_frame == RSG::rasterizer->get_frame_number();
 }

@@ -46,7 +46,6 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_dice.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -79,6 +78,7 @@ namespace RendererSceneRenderImplementation {
 
 class RenderForwardClustered;
 class SceneShaderRaytracing;
+class RTDisplacementDicer;
 
 // Must match GLSL GeometryData (std430, 160 bytes, 8-byte alignment).
 struct alignas(8) RT_GeometryData {
@@ -1544,6 +1544,7 @@ struct RTViewportState {
 };
 
 class RenderRaytracing {
+	friend class RTDisplacementDicer;
 	friend class RenderForwardClustered;
 	friend class RenderForwardClusteredPT;
 	friend class RTTlasBuilder;
@@ -1881,37 +1882,6 @@ class RenderRaytracing {
 	// Changes when a micromap lands or goes, so persistent slots are written again with or without it.
 	uint64_t omm_version = 0;
 	RID omm_sampler;
-	// Tessellated displacement (render_raytracing_dice.cpp, docs/ideas/tessellated-displacement.md): a displacing
-	// surface's capture is of its dice mesh, rewritten every frame by the dice compute pass.
-	struct DiceKey {
-		const void *surf = nullptr; // Surface cache.
-		uint32_t record = UINT32_MAX; // Drawn MultiMesh record, UINT32_MAX for a mesh surface.
-		bool operator==(const DiceKey &p_other) const { return surf == p_other.surf && record == p_other.record; }
-		uint32_t hash() const { return hash_fmix32(hash_murmur3_one_32(record, hash_murmur3_one_64(uint64_t(uintptr_t(surf))))); }
-	};
-	struct DiceJob {
-		uint32_t first_instance = 0; // The capture draw's first instance: the record, for a MultiMesh record.
-		void *source_surface = nullptr; // The mesh surface diced.
-		uint64_t source_counter = 0; // Its RT invalidation counter when the job was made.
-		RID mesh; // The dice mesh: one surface in the source's attribute layout, uncompressed, 32 or 16-bit indices.
-		void *surface = nullptr;
-		uint32_t base_triangles = 0;
-		uint32_t extra_vertices = 0; // Capacity past the base region (a copy of every base triangle).
-		uint32_t extra_triangles = 0;
-		uint32_t vertex_capacity = 0;
-		uint32_t index_bytes = 0;
-		RID rows; // Source and dice mesh geometry rows.
-		RID params;
-		RID counters; // Counters, then the emit pass's indirect dispatch and the capture draw's indirect arguments.
-		RID records; // Sub-triangle records of split triangles.
-		RID uniform_sets[6];
-		Transform3D transform; // Mesh to world, as captured this frame.
-		uint64_t last_frame = 0;
-		uint32_t stats_slot = UINT32_MAX; // Its need's slot in dice_stats.
-		uint32_t needed = UINT32_MAX; // Triangles its split triangles last needed at the dice rate; UINT32_MAX unknown.
-		uint32_t small_frames = 0; // Frames in a row it needed under a quarter of its capacity.
-	};
-	HashMap<DiceKey, DiceJob> dice_jobs;
 	// MultiMesh records near enough to dice on their own, per surface this view: the merged capture collapses them
 	// (capture_skip_records) and each traces its own dice mesh as a TLAS instance of its own.
 	struct DiceRecordSet {
@@ -1930,47 +1900,7 @@ class RenderRaytracing {
 	uint32_t capture_skip_capacity = 0;
 	LocalVector<CaptureBinding> dice_record_bindings; // Per-view scratch, chained by next_record.
 	HashMap<const void *, uint32_t> dice_record_first; // Per-view scratch: a surface's first record binding.
-	float dice_view_px = 0.0f; // _dice_pixels_per_unit of the view whose captures are prepared.
-	bool dice_view_orthogonal = false;
-	Vector3 dice_view_camera;
-	// Records of the merged MultiMesh surface p_surf to dice on their own this view, nearest need first.
-	void _dice_select_records(const void *p_surf, const RTInstanceSource &p_source, const Transform3D &p_node, LocalVector<uint32_t> &r_records) const;
-	struct DiceShader {
-		enum Mode {
-			MODE_COUNT,
-			MODE_SCALE,
-			MODE_SPLIT,
-			MODE_SPLIT_ARGS,
-			MODE_EMIT,
-			MODE_ARGS,
-			MODE_MAX,
-		};
-		RaytracingDiceShaderRD shader;
-		RID version;
-		RID version_shader[MODE_MAX];
-		RID pipeline[MODE_MAX];
-	} dice_shader;
-	RID dice_table; // RTTessTable: configs, packed vertices, packed triangles.
-	RID dice_stats; // Per job: triangles needed at the dice rate, read back to size dice meshes.
-	LocalVector<uint32_t> dice_free_slots;
-	bool dice_stats_pending = false;
-	uint64_t dice_stats_frame = 0;
-	uint64_t dice_desired_current = 0; // Capacities wanted by this frame's jobs so far.
-	uint64_t dice_desired_previous = 0; // The last frame's total.
-	static void _on_dice_stats_read(const PackedByteArray &p_data);
-	uint32_t dice_table_vertex_base = 0;
-	uint32_t dice_table_triangle_base = 0;
-	bool dice_initialized = false;
-	bool dice_available = false;
-	void _dice_initialize();
-	void _dice_finalize();
-	void _dice_free_job(DiceJob &r_job);
-	// The dice mesh surface p_surf's capture draws this frame, made or resized as needed; null when it isn't diced.
-	void *_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record = UINT32_MAX);
-	// Frees the jobs of surfaces not diced for a while.
-	void _dice_prune();
-	static float _dice_pixels_per_unit(const RenderDataRD *p_render_data, bool &r_orthogonal);
-	static float _dice_rate();
+	RTDisplacementDicer *dicer = nullptr; // Owned by the renderer; null where meshes have no device addresses.
 
 	struct OmmShader {
 		enum Mode {
@@ -2314,11 +2244,8 @@ public:
 			uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record);
 	bool has_cage_gpu_records() const { return cage_gpu_records; }
 	bool is_cage_animated_surface(const void *p_surf, RTVertexCapture::Mode p_mode) const;
-	// Tessellated displacement (render_raytracing_dice.cpp): dices the dice meshes of this view's requests. Call
-	// before the capture draws are recorded, outside any draw list.
-	void dispatch_dicing(const RenderDataRD *p_render_data, const LocalVector<RTCaptureRequest> &p_requests);
-	// Buffer and byte offset of the non-indexed indirect draw arguments of p_surf's dice mesh capture.
-	bool get_dice_draw_args(const void *p_surf, uint32_t p_record, RID &r_buffer, uint32_t &r_offset) const;
+	RTDisplacementDicer *get_dicer() const { return dicer; }
+	void set_dicer(RTDisplacementDicer *p_dicer) { dicer = p_dicer; }
 	RID get_capture_skip_buffer() const { return capture_skip_buffer; }
 	// The MultiMesh records of p_surf diced on their own this view, with captures to trace: geometry sources for
 	// RTTlasBuilder, which adds each as a TLAS instance of its own. r_records gets the drawn record of each.

@@ -67,6 +67,7 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 	friend SceneShaderForwardClustered;
 	friend SceneShaderRaytracing;
 	friend class RenderRaytracing;
+	friend class RTDisplacementDicer;
 	friend class RTTlasBuilder;
 
 protected:
@@ -655,6 +656,13 @@ protected:
 		// Index into RenderRaytracing::capture_bindings, valid while rt_capture_view is that view's number.
 		mutable uint32_t rt_capture_binding = 0;
 		mutable uint64_t rt_capture_view = 0;
+		// Tessellated displacement in raster: the dice mesh drawn in place of the surface (indexed indirect draw from
+		// raster_dice_args), valid while raster_dice_frame is the frame number. Set by RenderForwardClusteredPT.
+		void *raster_dice_surface = nullptr;
+		RID raster_dice_args;
+		uint32_t raster_dice_args_offset = 0;
+		uint64_t raster_dice_frame = UINT64_MAX;
+		bool is_raster_diced() const;
 
 		GeometryInstanceSurfaceDataCache *next = nullptr;
 		GeometryInstanceForwardClustered *owner = nullptr;

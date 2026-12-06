@@ -233,6 +233,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 			rb->set_depth_reconstruct_requested(false);
 		}
+		_prepare_raster_dicing(p_render_data);
 		RenderForwardClustered::_render_scene(p_render_data, p_default_bg_color);
 		return;
 	}
@@ -980,6 +981,7 @@ bool RenderForwardClusteredPT::_setup_rt() {
 	if (!raytracing) {
 		raytracing = memnew(RenderRaytracing);
 		raytracing->initialize(this);
+		raytracing->set_dicer(_get_dicer());
 		raytracing->shader = SceneShaderRaytracing::get_singleton();
 		String rt_defines;
 		rt_defines += "\n#define RT 1\n";
@@ -1041,7 +1043,9 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	RID render_pass_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, p_render_data, RID(), p_samplers, p_uniform_buffer_index);
 
 	// Dice meshes first: their capture draws read what the dicing writes.
-	raytracing->dispatch_dicing(p_render_data, rt_capture_requests);
+	if (dicer) {
+		dicer->dispatch_dicing(p_render_data, rt_capture_requests);
+	}
 
 	if (rt_capture_framebuffer.is_null()) {
 		rt_capture_framebuffer = RD::get_singleton()->framebuffer_create_empty(Size2i(1, 1), RD::TEXTURE_SAMPLES_1, RD::get_singleton()->framebuffer_format_create_empty());
@@ -1148,7 +1152,7 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 	uint32_t dice_args_offset = 0;
 	if (request.dice_surface) {
 		// A displacing surface captures its dice mesh: the points the dicing generated this frame.
-		if (!raytracing->get_dice_draw_args(request.surf, request.dice_record, dice_args, dice_args_offset)) {
+		if (!dicer || !dicer->get_dice_draw_args(request.surf, request.dice_record, dice_args, dice_args_offset)) {
 			return false;
 		}
 		mesh_storage->mesh_surface_get_vertex_arrays_and_format(request.dice_surface, input_mask, false, false, vertex_array, vertex_format);
@@ -1367,5 +1371,64 @@ RenderForwardClusteredPT::~RenderForwardClusteredPT() {
 	transparency_composite.shader.version_free(transparency_composite.version);
 	if (raytracing) {
 		memdelete(raytracing);
+	}
+	if (dicer) {
+		memdelete(dicer);
+	}
+}
+
+RTDisplacementDicer *RenderForwardClusteredPT::_get_dicer() {
+	if (!dicer_checked) {
+		dicer_checked = true;
+		dicer = memnew(RTDisplacementDicer);
+		if (!dicer->is_available()) {
+			memdelete(dicer);
+			dicer = nullptr;
+		}
+	}
+	return dicer;
+}
+
+// Raster draws a displacing mesh surface from the same dice mesh the path tracer captures: the material's vertex()
+// displaces its points (the DISPLACEMENT output), so raster and path tracing show the same relief. Like Nanite
+// tessellation, dicing follows the camera; shadow views draw the camera's dice.
+void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_render_data) {
+	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
+	if (!enabled || !p_render_data || !p_render_data->instances || !p_render_data->scene_data || p_render_data->reflection_probe.is_valid()) {
+		return;
+	}
+	raster_dice_requests.clear();
+	RTDisplacementDicer *d = nullptr;
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->instances;
+	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
+		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>(instances[i]);
+		if (!inst || !inst->data || inst->data->base_type != RSE::INSTANCE_MESH) {
+			continue;
+		}
+		for (GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			if (!surf->shader || !surf->shader->rt_capture.displaces || surf->raster_dice_frame == frame) {
+				continue;
+			}
+			if (!d) {
+				d = _get_dicer();
+				if (!d) {
+					return;
+				}
+			}
+			void *dice_surface = d->_dice_prepare(surf, inst->transform);
+			if (!dice_surface || !d->get_dice_indexed_args(surf, UINT32_MAX, surf->raster_dice_args, surf->raster_dice_args_offset)) {
+				continue;
+			}
+			surf->raster_dice_surface = dice_surface;
+			surf->raster_dice_frame = frame;
+			RTCaptureRequest request;
+			request.surf = surf;
+			request.dice_surface = dice_surface;
+			raster_dice_requests.push_back(request);
+		}
+	}
+	if (d && !raster_dice_requests.is_empty()) {
+		d->dispatch_dicing(p_render_data, raster_dice_requests);
 	}
 }
