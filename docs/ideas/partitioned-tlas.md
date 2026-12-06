@@ -1,0 +1,77 @@
+# Partitioned TLAS: top-level builds that cost what changed
+
+Status: design, 6 Dec 2026. Follows [mega-geometry.md](mega-geometry.md), whose cluster BLASes make every moving
+plant change each frame; this step stops those changes from rebuilding the whole top level of a 44 km world.
+
+## Problem
+
+Every view builds its TLAS from scratch each frame (`RenderingDevice::acceleration_structure_build_batch()`). Keyed
+builds (`TLASBuild::keyed`, the persistent instance slots) already send only the records that changed, but the build
+still walks every instance. In a large world the instance count is set by everything traced (the whole cull distance
+of terrain cells, rocks, trees, plants), while what changes in a frame is a small part near the camera plus the
+animated plants. A full rebuild costs the first; it should cost the second.
+
+## Sources
+
+- Vulkan `VK_NV_partitioned_acceleration_structure`:
+  [proposal](https://docs.vulkan.org/features/latest/features/proposals/VK_NV_partitioned_acceleration_structure.html),
+  [VkBuildPartitionedAccelerationStructureInfoNV](https://docs.vulkan.org/refpages/latest/refpages/source/VkBuildPartitionedAccelerationStructureInfoNV.html)
+  (source and destination "may be the same or different": in-place updates),
+  [VkWriteDescriptorSetPartitionedAccelerationStructureNV](https://docs.vulkan.org/refpages/latest/refpages/source/VkWriteDescriptorSetPartitionedAccelerationStructureNV.html),
+  [descriptor types](https://docs.vulkan.org/spec/latest/chapters/descriptors.html) ("from the perspective of ray
+  tracing shaders, a PTLAS descriptor behaves identically to a conventional top-level acceleration structure
+  descriptor", but it is its own descriptor type).
+- NVIDIA [vk_partitioned_tlas](https://github.com/nvpro-samples/vk_partitioned_tlas): 170,000 dominoes on 1.2 M
+  static objects in a uniform 2D grid of partitions; only moving instances are written. Three update policies:
+  rewrite in place (best trace), move movers to the global partition (fastest update), and a mix by distance.
+- Microsoft, [DXR clustered geometry and PTLAS preview](https://devblogs.microsoft.com/directx/clas-ptlas-preview/)
+  (28 Oct 2026): full TLAS rebuild 2.88 ms against 0.79 ms for a PTLAS update with 4,702 localized writes, trace
+  "somewhat slower". The same model is now cross-vendor in DXR (NVIDIA RTX, AMD RX 9000, Intel Arc B).
+  `UPDATE_INSTANCE` swaps a BLAS (an LOD change) without touching the transform; `TRANSLATE_PARTITION` moves a
+  whole partition, for origin-relative large worlds.
+
+## What the extension gives
+
+- Persistent instance records addressed by a stable `instanceIndex`, each in a partition (or the global partition).
+  A build applies only the operations it is given; partitions with written instances rebuild their own structure
+  and the top level combines the partitions. Writing an instance with a null BLAS address disables it.
+- Operations read from GPU memory (`vkCmdBuildPartitionedAccelerationStructuresNV`): `WRITE_INSTANCE`,
+  `UPDATE_INSTANCE`, `WRITE_PARTITION_TRANSLATION`. Capacities (instances, partitions, instances per partition,
+  global partition) are fixed at allocation; sizes come from `vkGetPartitionedAccelerationStructuresBuildSizesNV`.
+- Global partition: every instance in it is built and traced as if alone; for movers, at some trace cost.
+- Bound with descriptor type `VK_DESCRIPTOR_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_NV` (an address in the write's
+  pNext); shaders keep `accelerationStructureEXT`.
+
+## The fork's design
+
+Behind `rendering/pathtracing/partitioned_tlas` (on by default where the device has the extension; restart, since
+the descriptor layouts change). Off or without the extension, nothing changes.
+
+1. **Every TLAS is partitioned** in that mode. RenderingDevice keeps its TLAS API (`tlas_create`, `tlas_build`,
+   `acceleration_structure_build_batch`); the driver allocates a PTLAS for a TLAS, binds it with the partitioned
+   descriptor type (acceleration structure bindings in every descriptor set layout take that type) and builds it
+   from write operations. Callers above RenderingDevice (path tracer, fog shadows, decals) are unchanged.
+2. **Keys are instance indices.** A keyed build writes only its changed keys, `instanceIndex` = key, and disables
+   removed keys with a null BLAS. A non-keyed build writes every instance at its record position (the same index a
+   regular TLAS gives it) and disables the positions the previous build used past the new count. Appended GPU records
+   (tetrahedral cages) are in the regular record layout; that path stays off in partitioned mode until the cage
+   shader writes the partitioned layout (next step).
+3. **Partitions are world cells.** An instance's partition comes from its position: a square cell of
+   `rendering/pathtracing/partitioned_tlas_cell_size` metres (default 128) on the ground plane, a partition index
+   handed out per occupied cell. Spatially disjoint partitions keep traversal close to a single TLAS (the overlap
+   warning in the proposal). Cells past the partition limit share the global partition.
+4. **Movers go global.** A key written in two consecutive builds moves to the global partition, so a swaying plant's
+   per-frame write does not rebuild its whole cell; after 60 builds without a write it moves back to its cell
+   (vk_partitioned_tlas's "move dynamic to global" policy with hysteresis).
+5. **BLAS swaps** (a capture's cluster BLAS changing, an LOD swap) on an unmoved instance are `UPDATE_INSTANCE`,
+   which keeps the partition's structure.
+6. **Large worlds (next).** The path tracer rebases every transform on `trace_origin`; when that moves, every record
+   changes. With partition translation the records stay cell-relative and an origin move is one translation write
+   per partition.
+
+## Next
+
+- PC measurement against the regular TLAS on the landscape and bamboo realtime runs (TLAS build time in the GPU
+  profile, trace time, memory).
+- Partition translation for the trace origin (step 6).
+- Cage records in the partitioned layout.
