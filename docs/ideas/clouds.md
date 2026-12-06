@@ -1657,9 +1657,11 @@ cloud_cell_mask; bench --no-cell-mask.
 
 Measured (6 Dec 2026, CPU renderer, sky bench low sun, cover 0.6; tools/perf_gate.py against all three off):
 - Cells' reach: the frame identical (99 dB), the half-res cloud pass -12%, its sky setup -11%. Kept, on.
-- Sky-view table: 73 dB worst tile (the far air resampled), the quarter-res air pass unchanged within noise: on this
-  renderer the 48 shaft steps with their shadow map reads are the pass, not the 40 steps past them. Kept, on, for the
-  4090 to decide (its ALU-bound atmosphere steps may weigh differently); WeatherMap3D sky_view_table off undoes it.
+- Sky-view table: that first run did not exercise it (the bench builds the table only with the sun from SkyClock,
+  --sky-clock, and its canvas shader then failed to compile on an early return; fixed in 0b2bd1d3). Measured again
+  (sky bench, --sky-clock, cover 0.6, 60 frames at 30 fps): the table written (every sampled texel set), 70.6 dB worst
+  tile, the quarter-res air pass -23%, sky setup -6%, the half-res cloud pass -6%. Kept, on; WeatherMap3D
+  sky_view_table off undoes it.
 - Voxel shape for the light, ambient and occlusion samples (view samples computed): a further 2 to 4% and 44.96 dB,
   under the gate; with the near light samples too, 43.09 dB. Not shipped; the code is parked
   (fork/clouds/parked_6dec in the project files). A grid that keeps the edges needs voxels near the shape noise's
