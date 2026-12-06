@@ -244,6 +244,24 @@ Not yet: the meshlets are built on the render thread when the surface is made (t
 own on a worker at mesh_add_surface: the two should share one set once both are on main); shadow cascades test
 clusters against the cascade only (no receiver mask yet); two-pass occlusion (Nanite) instead of the motion pass only.
 
+### Step 5b: colour-pass occlusion instead of a visibility buffer (built; choice put to Paulo)
+
+Researched 6 Dec. A visibility buffer (Burns and Hunt 2013; Nanite's GPU-driven materials, GDC 2024) shades each
+pixel once and drops quad overdraw, but Forward+ already shades each pixel once behind its depth prepass, and every
+Godot material would have to compile into a per-pixel resolve. The 2026 measurements found no general win: a
+WebGPU spike (cinevva, May 2026) won 25% at 50k grass instances and lost 44% at 200k (random per-instance reads in
+the resolve); a 2026 survey (praxis issue 45, M4 Pro, 2560x1440) kept deferred and visibility buffer within 16% of
+forward up to 4.6M triangles. No 2026 SIGGRAPH Advances talk covers it. What our profile shows is vertex work (the
+bamboo motion pass), so the step culls vertex work instead.
+
+The camera's opaque list feeds both the prepass and the colour pass. Its instance and cluster jobs now run twice:
+for the prepass against the frustum, then after the prepass against its depth pyramid (step 2b's, built only when
+there is a prepass and no MSAA) with their counts started over, so the colour pass and anything after it in the
+frame draw only what the prepass's depth does not hide (the second phase of Haar and Aaltonen's and Nanite's two-pass
+scheme, with the current frame's depth). Hidden instances fail the depth test anyway: frames bit-identical on and off
+on lavapipe (wall test: 926 to 887 rocks, 80.7% to 69.6% of record x clusters; FSR 2 motion pass, LOD bands and the
+3b LOD scene unchanged). Setting `rendering/gpu_driven/color_pass_occlusion`, benches `--no-color-occlusion`.
+
 ### Later: visibility buffer and cluster LOD
 
 After culling, shading once per pixel (Burns and Hunt) and cluster LOD for rocks and cliffs (Nanite), sharing
@@ -270,3 +288,8 @@ clusters with Mega Geometry's cluster BLASes.
 - Sucker Punch, "Ghost of Yotei: tech deep dive", PlayStation Blog, 23 Oct 2025.
 - Brucks, "Octahedral Impostors", shaderbits.com, 2018.
 - Burns and Hunt, "The Visibility Buffer: A Cache-Friendly Approach to Deferred Shading", JCGT 2(2), 2013.
+- Epic Games, "Nanite GPU Driven Materials", GDC 2024, media.gdcvault.com/gdc2024/Slides/GDC+slide+presentations/Nanite+GPU+Driven+Materials.pdf
+- cinevva, "Building an open world in the browser, part 21: A faster renderer that wasn't faster", May 2026,
+  app.cinevva.com/blog/2026-05-06-open-world-browser-part-21-visibility-buffer
+- praxis, "State of the art: visibility and the GPU-driven main pass", issue 45, 2026, github.com/gariasf/praxis/issues/45
+- SIGGRAPH 2026 Advances in Real-Time Rendering programme, advances.realtimerendering.com/s2026/index.html

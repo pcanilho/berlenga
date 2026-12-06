@@ -1029,6 +1029,13 @@ protected:
 		RID occlusion_buffer; // UBO: view projection, pyramid size, levels, enabled
 		bool view_occlusion = false; // the list being filled is drawn after the prepass (the motion list)
 		bool occlusion_pending = false; // occlusion jobs wait for the pyramid
+		// The camera's opaque list feeds the depth prepass and then the colour pass: its jobs (flag 8, cluster flag 4) run
+		// for the prepass with the frustum alone, then again against the prepass's pyramid before the colour pass.
+		bool view_recull = false;
+		uint32_t recull_job_begin = 0;
+		uint32_t recull_job_end = 0;
+		uint32_t recull_cluster_begin = 0;
+		uint32_t recull_cluster_end = 0;
 
 		// The view the render list being filled is drawn from; valid only while a camera or shadow list is filled.
 		bool view_valid = false;
@@ -1115,7 +1122,7 @@ protected:
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t &r_cluster_bands);
-	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set);
+	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, bool p_recull);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
 	void _mm_cull_dispatch();
 	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the

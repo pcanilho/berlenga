@@ -96,7 +96,7 @@ struct ClusterJob {
 	uint record_count; // records dispatched for (the instance job's count; 1 for a lone mesh)
 	uint command_offset; // first uint of this job's commands in ClusterCommands
 	uint count_slot; // the uint in ClusterCommands holding how many commands survived
-	uint flags; // 1: backface cones, 2: against the depth pyramid
+	uint flags; // 1: backface cones, 2: against the depth pyramid, 4: re-culled against it for the colour pass
 	uint band; // the instance job's LOD band whose list this job reads (its records drawn at this level)
 	uint counters; // first uint in ClusterCommands of the per cluster counts of records it survived in
 	uint cluster_list; // first entry in the list buffer of the per cluster lists (record_count each), MultiMesh only
@@ -252,7 +252,9 @@ void main() {
 			visible = false; // Faded in by nothing or out entirely: no pixel keeps it.
 		}
 	}
-	if (visible && (j.flags & 1u) != 0u && occlusion.enabled > 0.5 && occluded(centre, extent)) {
+	// Flag 1: drawn after the prepass only (the motion list). Flag 8: the opaque list, re-culled after the prepass
+	// for the colour pass (params.pad0 == 1 on that run).
+	if (visible && ((j.flags & 1u) != 0u || ((j.flags & 8u) != 0u && params.pad0 == 1u)) && occlusion.enabled > 0.5 && occluded(centre, extent)) {
 		visible = false;
 	}
 	if (visible) {
@@ -321,7 +323,7 @@ void main() {
 			visible = false;
 		}
 	}
-	if (visible && (cj.flags & 2u) != 0u && occlusion.enabled > 0.5 && occluded(centre, vec3(radius))) {
+	if (visible && ((cj.flags & 2u) != 0u || ((cj.flags & 4u) != 0u && params.pad0 == 1u)) && occlusion.enabled > 0.5 && occluded(centre, vec3(radius))) {
 		visible = false;
 	}
 	if (visible) {

@@ -3127,6 +3127,9 @@
 		<member name="rendering/gpu_driven/cluster_culling_min_triangles" type="int" setter="" getter="" default="4096">
 			Mesh surfaces with at least this many triangles get clusters built when they are created, for the full mesh and each LOD that still has this many (in the order meshoptimizer's [code]meshopt_buildMeshlets[/code] gives, kept in a second index buffer per level), for [member rendering/gpu_driven/cluster_culling]. Only applies to surfaces created after the project starts with [member rendering/gpu_driven/cluster_culling] on.
 		</member>
+		<member name="rendering/gpu_driven/color_pass_occlusion" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] (with [member rendering/gpu_driven/occlusion_culling] on), the camera's opaque [MultiMesh] instances and mesh clusters (see [member rendering/gpu_driven/cluster_culling]), drawn in full by the depth pre-pass, are tested again against the pre-pass's depth pyramid before the opaque colour pass, which then skips those hidden behind what the pre-pass drew. Hidden instances would fail the depth test anyway, so the picture does not change. Not used with MSAA or in reflection probes. Read every frame.
+		</member>
 		<member name="rendering/gpu_driven/instance_state" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], shaders with an [code]instance_state()[/code] function have it run once per [MultiMesh] instance per frame in compute (Forward+ only), and their [code]vertex()[/code] reads the result through [code]INSTANCE_STATE_0[/code] to [code]INSTANCE_STATE_3[/code] instead of working out per-instance values (such as wind) in every vertex of every pass. When [code]false[/code], [code]INSTANCE_STATE_VALID[/code] is [code]false[/code] and [code]vertex()[/code] uses its own fallback. Read every frame.
 		</member>

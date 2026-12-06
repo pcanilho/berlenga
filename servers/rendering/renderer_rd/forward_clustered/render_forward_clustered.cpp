@@ -2514,6 +2514,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.cluster_job_index_array.clear();
 	c.cluster_commands_used = 0;
 	c.cluster_jobs_dispatched = 0;
+	c.recull_job_begin = c.recull_job_end = 0;
+	c.recull_cluster_begin = c.recull_cluster_end = 0;
 	c.commands.clear();
 	c.command_counters.clear();
 	c.list_used = 0;
@@ -2716,7 +2718,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.format_2d = layout.format_2d ? 1 : 0;
 		job.list_offset = c.list_used;
 		job.counter = c.jobs.size() * MM_CULL_MAX_BANDS;
-		job.flags = (occlusion ? 1 : 0) | (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0);
+		job.flags = (occlusion ? 1 : 0) | (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0) | (c.view_recull && !occlusion ? 8 : 0);
 		job.range[0] = inst->fade_near_begin;
 		job.range[1] = inst->fade_near_end;
 		job.range[2] = inst->fade_far_begin;
@@ -2813,7 +2815,7 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	// Backface cones only for the camera (a shadow's caster faces the light, not the camera) and back-face culled
 	// materials; the job then also checks each record's transform (unmirrored, near uniform scale).
 	const bool back = p_surface->shader && p_surface->shader->cull_mode == RSE::CULL_MODE_BACK;
-	job.flags = (!moves && back && !c.view_shadow && !inst->mirror ? 1 : 0) | (c.view_occlusion ? 2 : 0);
+	job.flags = (!moves && back && !c.view_shadow && !inst->mirror ? 1 : 0) | (c.view_occlusion ? 2 : 0) | (c.view_recull && !c.view_occlusion ? 4 : 0);
 
 	// One job per band from the first, while the band's LOD has clusters (coarser LODs fall under the size first).
 	const uint32_t first_job = c.cluster_jobs.size();
@@ -2918,7 +2920,7 @@ void RenderForwardClustered::_mm_cull_dispatch() {
 		rd->compute_list_add_barrier(list);
 	}
 	if (cluster_job_count > k0) {
-		_mm_cluster_dispatch(list, k0, false, _mm_cull_occlusion_set(RID()));
+		_mm_cluster_dispatch(list, k0, false, _mm_cull_occlusion_set(RID()), false);
 	}
 	if (command_count > c0) {
 		rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
@@ -2934,7 +2936,7 @@ void RenderForwardClustered::_mm_cull_dispatch() {
 	c.cluster_jobs_dispatched = cluster_job_count;
 }
 
-void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set) {
+void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, bool p_recull) {
 	MultiMeshCull &c = mm_cull;
 	RD *rd = RD::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -2944,7 +2946,7 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 	bool bound = false;
 	for (uint32_t i = p_from; i < c.cluster_jobs.size(); i++) {
 		const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
-		if (bool(cj.flags & 2) != p_occlusion) {
+		if (p_occlusion ? !((cj.flags & 2) || (p_recull && (cj.flags & 4))) : bool(cj.flags & 2)) {
 			continue;
 		}
 		RID set1 = c.dummy_set;
@@ -2963,7 +2965,7 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.cluster_job_table[i]);
 		rd->compute_list_bind_uniform_set(p_list, set1, 1);
 		rd->compute_list_bind_uniform_set(p_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 3, u), 3);
-		uint32_t push[4] = { i, 0, 0, 0 };
+		uint32_t push[4] = { i, 0, p_recull ? 1u : 0u, 0 };
 		rd->compute_list_set_push_constant(p_list, push, sizeof(push));
 		rd->compute_list_dispatch_threads(p_list, cj.record_count * cj.cluster_count, 1, 1);
 	}
@@ -2976,7 +2978,7 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 	rd->compute_list_bind_uniform_set(p_list, c.frame_set, 0);
 	for (uint32_t i = p_from; i < c.cluster_jobs.size(); i++) {
 		const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
-		if (bool(cj.flags & 2) != p_occlusion) {
+		if (p_occlusion ? !((cj.flags & 2) || (p_recull && (cj.flags & 4))) : bool(cj.flags & 2)) {
 			continue;
 		}
 		RD::Uniform u(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.cluster_job_table[i]);
@@ -3010,7 +3012,8 @@ RID RenderForwardClustered::_mm_cull_occlusion_set(RID p_pyramid) {
 
 void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth) {
 	MultiMeshCull &c = mm_cull;
-	if (!c.occlusion_pending) {
+	const bool recull_jobs = c.recull_job_end > c.recull_job_begin || c.recull_cluster_end > c.recull_cluster_begin;
+	if (!c.occlusion_pending && !recull_jobs) {
 		return;
 	}
 	c.occlusion_pending = false;
@@ -3082,6 +3085,22 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	}
 	rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
 
+	// The opaque list's jobs again, against the pyramid, for the colour pass: only with a pyramid (else the prepass's
+	// results stand). Their counts start over; the prepass has drawn from them already.
+	const bool recull = recull_jobs && pyramid.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_occlusion");
+	if (recull) {
+		if (c.recull_job_end > c.recull_job_begin) {
+			rd->buffer_clear(c.counter_buffer, c.recull_job_begin * MM_CULL_MAX_BANDS * sizeof(uint32_t), (c.recull_job_end - c.recull_job_begin) * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		}
+		if (c.recull_cluster_end > c.recull_cluster_begin) {
+			rd->buffer_clear(c.cluster_command_buffer, c.recull_cluster_begin * sizeof(uint32_t), (c.recull_cluster_end - c.recull_cluster_begin) * sizeof(uint32_t));
+			const MultiMeshCull::ClusterJob &last = c.cluster_jobs[c.recull_cluster_end - 1];
+			const uint32_t from = c.cluster_jobs[c.recull_cluster_begin].counters;
+			const uint32_t to = last.command_offset + last.cluster_count * 5;
+			rd->buffer_clear(c.cluster_command_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
+		}
+	}
+
 	RENDER_TIMESTAMP("MultiMesh Occlusion Cull");
 	rd->draw_command_begin_label("MultiMesh Occlusion Cull");
 	RD::ComputeListID list = rd->compute_list_begin();
@@ -3090,7 +3109,7 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	rd->compute_list_bind_uniform_set(list, _mm_cull_occlusion_set(pyramid), 2);
 	const RID cull_shader = c.shader.version_get_shader(c.shader_version, 0);
 	for (uint32_t i = 0; i < c.jobs_dispatched; i++) {
-		if (!(c.jobs[i].flags & 1)) {
+		if (!(c.jobs[i].flags & 1) && !(recull && (c.jobs[i].flags & 8))) {
 			continue;
 		}
 		RID set = mesh_storage->multimesh_get_cull_compute_set(c.job_multimesh[i], cull_shader, 1);
@@ -3098,12 +3117,12 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 			continue;
 		}
 		rd->compute_list_bind_uniform_set(list, set, 1);
-		uint32_t push[4] = { i, 0, 0, 0 };
+		uint32_t push[4] = { i, 0, recull ? 1u : 0u, 0 };
 		rd->compute_list_set_push_constant(list, push, sizeof(push));
 		rd->compute_list_dispatch_threads(list, c.jobs[i].count, 1, 1);
 	}
 	rd->compute_list_add_barrier(list);
-	_mm_cluster_dispatch(list, 0, true, _mm_cull_occlusion_set(pyramid));
+	_mm_cluster_dispatch(list, 0, true, _mm_cull_occlusion_set(pyramid), recull);
 	// Every command again: those of the occlusion jobs now have their counts.
 	rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
 	rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
@@ -3334,7 +3353,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	if (p_render_data->scene_data->view_count == 1) {
 		_mm_cull_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, p_render_data->scene_data);
 	}
+	// The opaque list is drawn twice: the prepass (everything in the frustum) and the colour pass, which then only
+	// needs what the prepass's depth does not hide (re-culled in _mm_cull_dispatch_occlusion()).
+	mm_cull.view_recull = true;
+	mm_cull.recull_job_begin = mm_cull.jobs.size();
+	mm_cull.recull_cluster_begin = mm_cull.cluster_jobs.size();
 	_fill_instance_data(RENDER_LIST_OPAQUE, render_info);
+	mm_cull.view_recull = false;
+	mm_cull.recull_job_end = mm_cull.jobs.size();
+	mm_cull.recull_cluster_end = mm_cull.cluster_jobs.size();
 	// The motion pass draws after the depth prepass: its MultiMeshes also cull against the prepass's depth.
 	mm_cull.view_occlusion = true;
 	_fill_instance_data(RENDER_LIST_MOTION, render_info);
