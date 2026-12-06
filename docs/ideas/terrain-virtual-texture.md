@@ -5,7 +5,63 @@ frame at the S1 view (97 of 194 ms on the 4090: opaque, depth pre-pass with norm
 again at every path-traced terrain hit. A runtime virtual texture blends the layers once into cached pages around the
 camera, and every pass then reads one set of pages instead of running the blend.
 
-## How others do it (primary sources)
+## Latest (2024-2026) first
+
+Paulo's mandate (6 Dec): newest shipped titles and talks first. Checked Dec 2026.
+
+- **Call of Duty**
+  - Nothing on terrain after the 2023 super terrain talk (below). That talk is still the newest published terrain VT.
+  - Olejnik, Advances 2026, "Variable Rate Ray Tracing in COD MW4"
+    (https://advances.realtimerendering.com/s2026/content/SIGGRAPH2026%20-%20Micha%C5%82%20Olejnik%20-%20Variable%20Rate%20Ray%20Tracing%20in%20COD%20MW4.pdf):
+    - Hit shading uses a bindless uber shader with full material parity, bucketed by material features.
+    - Ray tracing runs at quarter resolution.
+- **Assassin's Creed Shadows** (Anvil, 2025), Advances 2025
+  (https://advances.realtimerendering.com/s2025/content/Advances%202025%20-%20Raytracing%20the%20world%20of%20Assassin's%20Creed%20Shadows.pdf):
+  - Terrain for ray tracing is "loaded dynamically around player", split into patches with "its own texture atlases"
+    (slide "World Space texture atlas for terrain"). Hits use simplified shading.
+  - This is the closest shipped match to the design below: a world-space terrain cache around the player that rays
+    read.
+  - Four seasons change the materials, with no transition between them.
+- **Unreal 5.5 to 5.7**
+  - Runtime VT is unchanged in kind. Adaptive RVT has been there since 4.27, capped at 4096 tiles a side.
+  - 5.6 frees pages sooner (r.VT.PageFreeThreshold 15). 5.7 releases unused VT spaces after 150 frames
+    (https://tomlooman.com/unreal-engine-5-6-performance-highlights/,
+    https://tomlooman.com/unreal-engine-5-7-performance-highlights/).
+  - Open issue UE-309761 (Won't Fix, Aug 2025): landscape RVT stays blurry after camera jumps, because feedback lags
+    (https://issues.unrealengine.com/issue/UE-309761). One more reason to keep residency by distance plus a resident
+    coarse level.
+  - The docs still don't say whether the path tracer samples RVT.
+- **id Tech 8, DOOM The Dark Ages** (Sousa, Advances 2025,
+  https://advances.realtimerendering.com/s2025/content/SOUSA_SIGGRAPH_2025_Final.pdf):
+  - Ray tracing is used for visibility. Hits read a world radiance cache that shades about 20k entries a frame with the
+    raster's code.
+  - Nothing on terrain textures. The "Cut path tracer bounce cost" thread owns that idea.
+- **Frostbite and Battlefield 6** (2025)
+  - Nothing published on terrain rendering.
+  - The newest terrain talk is GDC 2023 (Keable, procedural tools,
+    https://www.ea.com/frostbite/news/procedural-terrain-in-ea-sports-pga-tour), which covers authoring, not VT.
+- **GTA VI**
+  - No primary technical source exists. Rockstar has published no talks; only fan sites, which don't count.
+- **Papers**
+  - Disney, "A Texture Streaming Pipeline for Real-Time GPU Ray Tracing", SIGGRAPH 2025 talk
+    (https://blog.yiningkarlli.com/2025/08/texture-streaming-pipeline-for-real-time-gpu-ray-tracing.html):
+    - Blocks streamed on demand into a capped 2 GB cache (LRU, cuckoo-hash lookup), above 95% of untextured speed.
+    - Ray hits lerp the 2 nearest mips.
+  - Pharr et al., I3D 2024 best paper, stochastic texture filtering
+    (https://research.nvidia.com/labs/rtr/publication/pharr2024stochtex):
+    - Filter after shading: one tap per sample instead of bilinear or trilinear.
+    - Fits both the page reads and the per-pixel overlays.
+  - NVIDIA RTX Neural Texture Compression SDK (https://github.com/NVIDIA-RTX/RTXNTC):
+    - A 2K material in 2.5 MB vs 12 MB BC, and it works in hit shaders.
+    - Candidate for the source layers once pages exist, to free VRAM. Inference on load to BC needs no shader change.
+
+What changes in the design:
+- Ray hits read the same pages (AC Shadows does this).
+- Software trilinear uses 2 mips (Disney).
+- Stochastic texture filtering is an option on the page reads.
+- NTC on load for the source scans is a later VRAM step.
+
+## Background (2008-2023)
 
 - **Far Cry 4, adaptive virtual texture** (Ka Chen, GDC 2015,
   https://media.gdcvault.com/gdc2015/presentations/Chen_Ka_AdaptiveVirtualTexture.pdf).
