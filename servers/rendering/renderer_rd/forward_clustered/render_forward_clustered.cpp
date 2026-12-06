@@ -2242,8 +2242,184 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 	}
 }
 
+/* Instance state (docs/ideas/gpu-driven-plants.md) */
+
+void RenderForwardClustered::_gather_instance_state(RenderGeometryInstance *p_instance, uint64_t p_frame) {
+	GeometryInstanceForwardClustered *ginstance = static_cast<GeometryInstanceForwardClustered *>(p_instance);
+	if (ginstance->instance_state_material.is_null() || ginstance->data->base_type != RSE::INSTANCE_MULTIMESH) {
+		return;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	SceneShaderForwardClustered::MaterialData *md = static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(ginstance->instance_state_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+	if (!md || !md->shader_data || !md->shader_data->instance_state.valid) {
+		return;
+	}
+	RendererRD::MeshStorage::MultiMeshStateLayout layout;
+	if (!mesh_storage->multimesh_get_instance_state_layout(ginstance->data->base, layout) || layout.count == 0 || layout.per < md->shader_data->instance_state.per) {
+		return;
+	}
+	// Once a frame per MultiMesh: a second instance drawing the same MultiMesh elsewhere reads the first one's state.
+	if (!mesh_storage->multimesh_claim_instance_state(ginstance->data->base, p_frame)) {
+		return;
+	}
+
+	struct Params {
+		float model[12];
+		float prev_model[12];
+		uint32_t count;
+		uint32_t stride;
+		uint32_t color_offset;
+		uint32_t custom_offset;
+		uint32_t current_base;
+		uint32_t previous_base;
+		uint32_t per;
+		uint32_t format_2d;
+	};
+	static_assert(sizeof(Params) == 128);
+	Params p;
+	RendererRD::MaterialStorage::store_transform_transposed_3x4(ginstance->transform, p.model);
+	RendererRD::MaterialStorage::store_transform_transposed_3x4(ginstance->prev_transform, p.prev_model);
+	p.count = layout.count;
+	p.stride = layout.stride;
+	p.color_offset = layout.color_offset;
+	p.custom_offset = layout.custom_offset;
+	p.current_base = layout.current_base;
+	p.previous_base = layout.previous_base;
+	p.per = layout.per;
+	p.format_2d = layout.format_2d ? 1 : 0;
+	const uint32_t at = instance_state_params.size();
+	instance_state_params.resize(at + sizeof(Params));
+	memcpy(instance_state_params.ptr() + at, &p, sizeof(Params));
+
+	InstanceStateDispatch d;
+	d.multimesh = ginstance->data->base;
+	d.material = ginstance->instance_state_material;
+	d.pipeline = md->shader_data->instance_state.pipeline;
+	d.count = layout.count;
+	instance_state_dispatches.push_back(d);
+}
+
+void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data) {
+	if (p_render_data == nullptr || p_render_data->scene_data == nullptr) {
+		return;
+	}
+	// Off: no state is written, so every vertex() works the values out itself (the A/B baseline).
+	if (!GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state")) {
+		return;
+	}
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	instance_state_dispatches.clear();
+	instance_state_params.clear();
+	if (p_render_data->instances) {
+		for (uint32_t i = 0; i < p_render_data->instances->size(); i++) {
+			_gather_instance_state((*p_render_data->instances)[i], frame);
+		}
+	}
+	for (int s = 0; s < p_render_data->render_shadow_count; s++) {
+		const RendererSceneRender::RenderShadowData &sd = p_render_data->render_shadows[s];
+		for (uint32_t i = 0; i < sd.instances.size(); i++) {
+			_gather_instance_state(sd.instances[i], frame);
+		}
+		for (uint32_t i = 0; i < sd.dynamic_instances.size(); i++) {
+			_gather_instance_state(sd.dynamic_instances[i], frame);
+		}
+	}
+	if (p_render_data->rt_instances) {
+		// Traced but not drawn: the path tracer's capture runs vertex() on them too.
+		for (uint32_t i = 0; i < p_render_data->rt_instances->size(); i++) {
+			_gather_instance_state((*p_render_data->rt_instances)[i], frame);
+		}
+	}
+	if (instance_state_dispatches.is_empty()) {
+		return;
+	}
+
+	RD *rd = RD::get_singleton();
+	SceneShaderForwardClustered &ss = scene_shader;
+	const uint32_t needed = instance_state_dispatches.size();
+	if (needed > instance_state_params_capacity) {
+		if (instance_state_params_buffer.is_valid()) {
+			rd->free_rid(instance_state_params_buffer); // Its uniform set goes with it.
+		}
+		instance_state_params_capacity = MAX(needed, instance_state_params_capacity * 2);
+		instance_state_params_buffer = rd->storage_buffer_create(instance_state_params_capacity * 128);
+		instance_state_frame_set = RID();
+	}
+	if (instance_state_frame_buffer.is_null()) {
+		instance_state_frame_buffer = rd->uniform_buffer_create(sizeof(float) * 36);
+		instance_state_frame_set = RID();
+	}
+	rd->buffer_update(instance_state_params_buffer, 0, instance_state_params.size(), instance_state_params.ptr());
+
+	// The times the scene's UBO holds (RenderSceneDataRD::update_ubo()), to the bit: vertex() compares them.
+	const RenderSceneDataRD *sd = p_render_data->scene_data;
+	float frame_data[36] = {};
+	RendererRD::MaterialStorage::store_transform(sd->main_cam_transform, frame_data);
+	RendererRD::MaterialStorage::store_transform(sd->main_cam_transform, frame_data + 16); // The scene's previous main camera is this one.
+	float time = sd->time;
+	float prev_time = sd->time;
+	prev_time -= sd->time_step;
+	frame_data[32] = time;
+	frame_data[33] = prev_time;
+	rd->buffer_update(instance_state_frame_buffer, 0, sizeof(frame_data), frame_data);
+
+	if (instance_state_frame_set.is_null() || !rd->uniform_set_is_valid(instance_state_frame_set)) {
+		Vector<RD::Uniform> uniforms;
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.binding = 0;
+		u.append_id(instance_state_params_buffer);
+		uniforms.push_back(u);
+		RD::Uniform uf;
+		uf.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+		uf.binding = 1;
+		uf.append_id(instance_state_frame_buffer);
+		uniforms.push_back(uf);
+		instance_state_frame_set = rd->uniform_set_create(uniforms, ss.instance_state_default_shader_rd, SceneShaderForwardClustered::INSTANCE_STATE_SET_FRAME);
+	}
+	RID base_set = ss.get_instance_state_base_uniform_set();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+
+	rd->draw_command_begin_label("Instance State");
+	RD::ComputeListID compute_list = rd->compute_list_begin();
+	RID bound_pipeline;
+	for (uint32_t i = 0; i < instance_state_dispatches.size(); i++) {
+		const InstanceStateDispatch &d = instance_state_dispatches[i];
+		SceneShaderForwardClustered::MaterialData *md = static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(d.material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+		if (!md || !md->shader_data || !md->shader_data->instance_state.valid) {
+			continue;
+		}
+		RID mm_set = mesh_storage->multimesh_get_instance_state_compute_set(d.multimesh, ss.instance_state_default_shader_rd, SceneShaderForwardClustered::INSTANCE_STATE_SET_MULTIMESH);
+		if (mm_set.is_null()) {
+			continue;
+		}
+		const bool has_material_set = md->shader_data->instance_state.ubo_size > 0 || !md->shader_data->instance_state.texture_uniforms.is_empty();
+		RID material_set = has_material_set ? md->get_instance_state_uniform_set() : RID();
+		if (has_material_set && material_set.is_null()) {
+			continue; // Its uniforms are not uploaded yet: vertex() works the values out this frame.
+		}
+		if (d.pipeline != bound_pipeline) {
+			rd->compute_list_bind_compute_pipeline(compute_list, d.pipeline);
+			bound_pipeline = d.pipeline;
+			rd->compute_list_bind_uniform_set(compute_list, base_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_BASE);
+			rd->compute_list_bind_uniform_set(compute_list, instance_state_frame_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_FRAME);
+		}
+		rd->compute_list_bind_uniform_set(compute_list, mm_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_MULTIMESH);
+		if (material_set.is_valid()) {
+			rd->compute_list_bind_uniform_set(compute_list, material_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_MATERIAL);
+		}
+		uint32_t push[4] = { i, 0, 0, 0 };
+		rd->compute_list_set_push_constant(compute_list, push, sizeof(push));
+		rd->compute_list_dispatch_threads(compute_list, d.count, 1, 1);
+	}
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+}
+
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	scene_state.used_uniform_buffer_count = 0;
+
+	_update_instance_states(p_render_data);
 
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
@@ -5054,11 +5230,24 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 				uint32_t surface_count;
 
 				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
+				ginstance->instance_state_material = RID();
+				uint32_t state_per = 0;
 				if (materials) {
 					for (uint32_t j = 0; j < surface_count; j++) {
 						_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
+						// Instance state (docs/ideas/gpu-driven-plants.md): the first material with an instance_state() runs
+						// it for the whole MultiMesh; the buffer holds the most vec4s any of them reads.
+						RID m = ginstance->data->material_override.is_valid() ? ginstance->data->material_override : materials[j];
+						SceneShaderForwardClustered::MaterialData *md = m.is_valid() ? static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(m, RendererRD::MaterialStorage::SHADER_TYPE_3D)) : nullptr;
+						if (md && md->shader_data && md->shader_data->instance_state.valid) {
+							if (ginstance->instance_state_material.is_null()) {
+								ginstance->instance_state_material = m;
+							}
+							state_per = MAX(state_per, md->shader_data->instance_state.per);
+						}
 					}
 				}
+				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state_per);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}
@@ -6090,6 +6279,12 @@ RenderForwardClustered::RenderForwardClustered() {
 }
 
 RenderForwardClustered::~RenderForwardClustered() {
+	if (instance_state_params_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(instance_state_params_buffer);
+	}
+	if (instance_state_frame_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(instance_state_frame_buffer);
+	}
 	if (cloud_sky_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(cloud_sky_buffer);
 		cloud_sky_buffer = RID();

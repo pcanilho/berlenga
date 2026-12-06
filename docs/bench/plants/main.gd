@@ -16,6 +16,8 @@ extends Node3D
 #   --top            with --close: straight down on the middle plant (leaf outlines)
 #   --wide           with --close: from 2.5 m, a little above (spreading or lodged plants)
 #   --patch          with --close: a stand of the preset, 14 x 10 m on beech litter, from 8 m with the sun from the side
+#   --multimesh      with --patch: the stand as one MultiMesh per variant (as VegetationField3D draws it)
+#   --no-instance-state  rendering/gpu_driven/instance_state off: every vertex() works its wind out itself (A/B)
 #   --turf           with --close: a 2 x 1.6 m turf of the preset on a 0.2 m grid, from 1.1 m (lawns)
 #   --head           with --close: the top of the first plant from 15 cm (flower and seed heads)
 #   --wear=W         leaf wear 0..1 (default the generator's 0.5)
@@ -43,6 +45,7 @@ var raster := false
 var spp := 16
 var close := -1
 var patch := false
+var multimesh := false
 var turf := false
 var stand := -1
 var out := ""
@@ -120,6 +123,8 @@ func _ready() -> void:
 		elif a == "--head": head = true
 		elif a == "--wide": wide = true
 		elif a == "--patch": patch = true
+		elif a == "--multimesh": multimesh = true
+		elif a == "--no-instance-state": ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
 		elif a == "--turf": turf = true
 		elif a.begins_with("--seq="): seq = int(a.substr(6))
 		elif a.begins_with("--wear="): wear = float(a.substr(7))
@@ -238,6 +243,9 @@ func _ready() -> void:
 			litter.push_back(lg.generate())
 		var rng := RandomNumberGenerator.new()
 		rng.seed = 7
+		var mm_xforms := []
+		for vi in variants.size():
+			mm_xforms.push_back([])
 		for gz in range(-34, 9):
 			for gx in range(-18, 19):
 				var p := Vector3(gx * 0.45 + rng.randf_range(-0.18, 0.18), 0, gz * 0.45 + rng.randf_range(-0.18, 0.18))
@@ -250,12 +258,27 @@ func _ready() -> void:
 				var edge := maxf(absf(p.x) / 7.5, absf(p.z + 6.0) / 9.0)
 				if edge > 1.0 or rng.randf() < smoothstep(0.7, 1.0, edge):
 					continue
+				var vi := rng.randi() % variants.size()
+				var xf := Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * rng.randf_range(0.85, 1.15)), p)
+				if multimesh:
+					mm_xforms[vi].push_back(xf)
+					continue
 				var mi := MeshInstance3D.new()
-				mi.mesh = variants[rng.randi() % variants.size()]
-				mi.position = p
-				mi.rotation.y = rng.randf() * TAU
-				mi.scale = Vector3.ONE * rng.randf_range(0.85, 1.15)
+				mi.mesh = variants[vi]
+				mi.transform = xf
 				add_child(mi)
+		for vi in mm_xforms.size():
+			if mm_xforms[vi].is_empty():
+				continue
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.mesh = variants[vi]
+			mm.instance_count = mm_xforms[vi].size()
+			for k in mm_xforms[vi].size():
+				mm.set_instance_transform(k, mm_xforms[vi][k])
+			var mmi := MultiMeshInstance3D.new()
+			mmi.multimesh = mm
+			add_child(mmi)
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(60, 60) if patch else Vector2(14, 12)

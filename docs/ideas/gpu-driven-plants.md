@@ -1,0 +1,155 @@
+# GPU-driven plant rendering
+
+Status: research and design 6 Dec 2026; step 1 being built. Item 5 of the optimisation plan
+(docs/ideas/optimisation.md; survey page "Berlenga Optimisation Survey"). Follows
+[grass.md](grass.md) "GPU grass", [far-ring-occlusion-streaming.md](far-ring-occlusion-streaming.md),
+[vegetation-lod-streaming.md](vegetation-lod-streaming.md) and [hlod.md](hlod.md). Stays compatible with
+[mega-geometry.md](mega-geometry.md) (cluster BLAS, partitioned TLAS).
+
+## The cost
+
+RTX 4090, bamboo meadow shot, raster realtime (2560x1440 out, DLSS from 0.75), run F2 (4 Dec), last frames:
+
+| pass | ms |
+| --- | --- |
+| Render Motion Pass (every moving plant and grass blade, colour + motion vectors) | 51.6 |
+| Render Directional/SpotLight Shadows | 14.3 |
+| Render Depth Pre-Pass | 8.3 |
+| Render Opaque Pass (everything that does not move) | 1.1 |
+
+The motion pass is about 52 of 74 ms of geometry passes. Every plant sways in `vertex()`, so every plant draws there.
+What its vertex stage does, read from the code:
+
+- `scene_forward_clustered.glsl` runs the material's `vertex()` **twice** per vertex in the motion pass (once at the
+  previous frame's time, once at this frame's), then once more per vertex in the depth prepass and once per shadow
+  cascade, and once more in the path tracer's capture.
+- PlantGenerator's plant shader calls `plant_wind(root, h)` twice per vertex (leaf cards, main bend), both at the
+  plant's root and one height: a per-plant value. `weather_wind()` behind it sums the Kaimal gust waves
+  (`GUST_COUNT` texel fetches and cosines), three curl-noise octaves of the eddy field (8 hashes each, with
+  gradients), the terrain wind, shelter and patches. Also per plant but per vertex: `grass_ground_opened(root)`,
+  `snow_pack_at(root)`, `fire_state_at(root)`, `vegetation_far_scale()`, the Kaimal resonant amplitude (a `pow`),
+  and two `inverse(mat3(MODEL_MATRIX))`.
+- GrassField3D calls `grass_weather_wind()` (the same gust loop with each wave through the blade's transfer
+  function, and the honami term) per blade vertex at the blade's root: a per-blade value.
+
+So the same per-plant numbers are worked out per vertex, about 2 + 1 + cascades times a frame. A bamboo grove is
+about 600k triangles. This is the first debt to pay. The rest of the 52 ms (fragment shading, overdraw, vertices of
+plants hidden behind others or outside a cascade's receivers) is what culling and LOD pay. The vegetation thread's
+raster cost split runs (grass vs plants vs shadows) and `bamboo_raster_nomv` (no motion vectors, one `vertex()` call)
+will divide it on the PC.
+
+## What the engines do (primary sources read 6 Dec)
+
+### Wind once per plant
+
+| Source | Method | Lesson |
+| --- | --- | --- |
+| Crysis, CryEngine 2 (Sousa, "Vegetation Procedural Animation and Shading in Crysis", GPU Gems 3 ch. 16, 2007) | Main bending from per-object wind constants set on the CPU, detail bending per vertex from painted weights | The wind a plant feels is an instance constant; the vertex only applies the bend. Our shader already follows the bend part |
+| Alan Wake 2, Northlight (Kandar, "Large Scale GPU-Based Skinning for Vegetation in Alan Wake 2", GDC 2024, slides) | Plant skeletons animated procedurally in compute every frame, then pre-skinned once; every pass and the BVH read the skinned vertices | Vertex wobble in the material was rejected: it "makes pre-skinning more expensive". 4,700 skinned plants, 270,000 bones, 6.9 M vertices: 1.45 ms on PS5. BVH refit by distance cascades: full rate, 1/2 at 10 m, 1/3 at 20 m, 1/4 at 40 m |
+| Unreal Engine 5.7, Dynamic Wind for Nanite Foliage (Epic docs, experimental) | "Simulating the bones of skeletal plant meshes on the GPU, instead of offsetting vertices in the material"; each bone a spring driven by the global wind, forces, push capsules | Plants that feel only the global wind share a few simulations; a plant reached by a local force gets its own (budget 256 per mesh), then blends back |
+| God of War (Feeley, "Interactive Wind and Vegetation in God of War", GDC 2019) | Wind fluid simulated on a grid; plants are "wind receivers" | The wind field is one shared simulation, sampled per plant |
+| Ghost of Tsushima (Rockenbeck, "Blowing from the West", GDC 2021; Wohllaib, "Procedural Grass in Ghost of Tsushima", GDC 2021) | Wind simulated once; grass blades made per tile in compute each frame | The per-blade work moves to compute, the vertex only draws |
+
+All of them evaluate the wind once per plant (or per bone) per frame in compute and let every pass read the result.
+None evaluates a wind field per vertex per pass.
+
+### GPU culling, LOD and far forms
+
+| Source | Method | Lesson |
+| --- | --- | --- |
+| Assassin's Creed Unity (Haar and Aaltonen, "GPU-Driven Rendering Pipelines", SIGGRAPH 2015) | Instances and 64-triangle clusters culled in compute (frustum, two-phase occlusion against a depth pyramid), compacted into indirect draws | 2.3 ms GPU at 1080p on Xbox One. Shadow cascades culled against reprojected camera depth: 30 to 80% of shadow triangles go |
+| Frostbite (Wihlidal, "Optimizing the Graphics Pipeline with Compute", GDC 2016) | Compute culls instances, clusters and triangles before the draw; compaction into indirect args | Culling pays most where the vertex stage is the cost, which is our case |
+| Nanite (Karis, Stubbe, Wihlidal, "A Deep Dive into Nanite Virtualized Geometry", SIGGRAPH 2021) | Two-pass HZB: draw last frame's visible set, build the pyramid, test the rest against it, draw what turned visible | Rejects reprojection as "always approximate and not conservative". Two passes are conservative |
+| Ghost of Yotei (Sucker Punch tech deep dive, PlayStation Blog, Oct 2025) | Compute jobs occlusion-cull, allocate and fill draw records | "Over one million trees, rocks, and bushes are culled down to about sixty thousand individual items" |
+| Ghost of Tsushima grass (Wohllaib 2021) | Blades from a position hash per tile, frustum and distance culled per blade, two vertex counts (15 near, 7 far), smooth density falloff per blade | Per-blade LOD, not per tile |
+| Octahedral impostors (Brucks, 2018; in the fork as plant_impostor.cpp) | A plant baked from a grid of directions, one quad far away | The fork has them, chosen per cell on the CPU |
+| Visibility buffer (Burns and Hunt, JCGT 2013) | Depth + triangle id first, shading once per pixel | Decouples shading from overdraw; later step, after culling |
+
+### The newest work (2025-2026), checked 6 Dec
+
+| Source | What it does | What it means here |
+| --- | --- | --- |
+| UE 5.7 Nanite Foliage (Epic docs, experimental, Nov 2025) | Assemblies: branches and fronds as micro-instances (up to 65k parts per tree), their transforms made during cluster culling; voxel clusters (4x4x4 bricks) take over from triangles at range instead of LODs or billboards; wind from bones, not vertex offsets (100k bones about 0.1 ms), skinning stops under 0.1 screen size; vertex offsets rejected for loose bounds and per-material raster bins | Confirms step 1's direction (per-plant, not per-vertex, wind) and that the next form of it is a few bones per plant; step 4's far form should be a volume (voxel or aggregate), not a card |
+| NVIDIA, "Real-time Path Tracing of Massive Dynamic Foliage" (ACM, 2026) | 60 million animated plants, 25 km2, path traced at 60 fps on a 4090 (1440p to 4K with DLSS, 1 spp): skeletons merged within an error bound, thin-feature-aware simplification, twig clusters as boxes with opacity micromaps, animation stops past a distance, small far plants stamped into the terrain and large ones baked into aggregates, quadtree groups of 1024 instances | The path-traced side of the same problem: belongs to the Mega Geometry and optimisation threads (routed); the far rules (stop animating, stamp, aggregate) apply to raster step 4 too |
+| AMD, Gruen, "Ray Tracing Massive Amounts of Animated Geometry" (HPG 2026) | Tetrahedral cages: the plant's BVH stays static, the cage moves, rays are mapped into rest space | Already in the fork (tet cages); instance_state can feed the cage's per-plant wind once the cages read it |
+
+## Design
+
+The path tracer settles one rule (grass.md, "What fits this engine"): it traces every plant, seen or not, so the
+MultiMesh records stay the full set. Everything below is either shared by raster and tracing (step 1) or a
+raster-only selection over the full records (steps 2 to 4). Path tracing must not remove detail.
+
+### Step 1: instance state, wind once per plant per frame
+
+A new shader type, `shader_type instance_state;`, run in compute once per MultiMesh record per frame. Its `state()`
+reads the record (`TRANSFORM`, `INSTANCE_CUSTOM`, `COLOR`), `MODEL_MATRIX` (the drawing instance's), `TIME`, the
+main camera and any global uniform (the weather's maps), and writes up to four vec4s, `STATE_0` to `STATE_3`. A
+MultiMesh takes one with `RenderingServer.multimesh_set_state_material()` (`MultiMesh.state_material`).
+
+- The engine runs it for every MultiMesh with a state material that a pass of this frame draws (camera, shadows,
+  path tracer capture), once a frame, before the first pass, writing two halves: this frame's (at `TIME`, this
+  frame's model matrix and camera) and the previous frame's (at the previous time, matrix and camera). The second is
+  what the motion pass's previous `vertex()` call reads, so motion vectors stay as today, with no history to keep.
+- Spatial `vertex()` reads `INSTANCE_STATE_0` to `INSTANCE_STATE_3` and `INSTANCE_STATE_VALID`. Valid is false
+  where nothing wrote a state (no state material, the Mobile and Compatibility renderers, the path tracer's hit
+  shaders when they re-run `vertex()` for varyings): the shader then works the values out inline, as now. Same
+  formulas both ways, so the picture does not change.
+- Buffer per MultiMesh, set 2 binding 1 beside the records: a header vec4 (vec4s per record, records, valid), then
+  the current half, then the previous half.
+- PlantGenerator's plant shader moves `plant_wind()`, ground opened, snow pack, fire state, far scale and the
+  resonant amplitude into its state shader. Each `vertex()` keeps only the bend.
+- GrassField3D's blade wind waits for step 3: the blade's wind height and natural frequency come from its height
+  after burn, grazing, climate, mowing, fairy rings and trampling, a long chain in `vertex()` that a state shader
+  would have to repeat. Step 3 builds blades in compute, where that chain runs once per blade anyway.
+
+Expected: the wind's cost leaves the per-vertex passes entirely (for a 600k-triangle grove, about 300k vertices x
+(2 + 1 + cascades) evaluations become one per plant). Checks: raster and PT frames before and after at 100%
+(cloud), and the bamboo raster realtime run with the GPU profile on the PC.
+
+### Step 2: GPU culling into indirect draws (raster)
+
+Per view (camera, each shadow cascade), a compute pass over the records of the plant MultiMeshes in that view:
+frustum, distance and far thinning (`vegetation_far_scale()` already zeroes far plants: those then skip the draw
+instead of drawing degenerate triangles), and two-pass HZB occlusion (Nanite, Anvil). Survivors are compacted into
+an index list per (MultiMesh, view) with an indirect draw count (Godot's indirect MultiMesh,
+`multimesh_get_command_buffer_rd_rid`). The vertex stage reads its record through the index list. Shadow cascades
+cull against their own frustum and the receiver mask idea of `cull_hidden_casters` on the GPU. The path tracer keeps
+the full records.
+
+### Step 3: grass made in compute with per-blade LOD
+
+Stage 3b of grass.md: blades from the tile records (stage 3a, already on the GPU) culled per blade and drawn with a
+near and a far blade (Tsushima's 15 and 7 vertices), density falling per blade by rank. Raster only; the path tracer
+keeps the tile records.
+
+### Step 4: far forms chosen on the GPU
+
+The impostor, shell and HLOD switches move into step 2's pass: a record past its species' impostor distance goes to
+the impostor list instead of the mesh list, per frame, with the same dither the CPU switch uses.
+
+### Later: visibility buffer and cluster LOD
+
+After culling, shading once per pixel (Burns and Hunt) and cluster LOD for rocks and cliffs (Nanite), sharing
+clusters with Mega Geometry's cluster BLASes.
+
+## Sources
+
+- Epic Games, "Nanite Foliage", Unreal Engine 5.7 documentation, dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage
+- NVIDIA, "Real-time Path Tracing of Massive Dynamic Foliage", ACM, doi.org/10.1145/3820021
+- H. Gruen, "Ray Tracing Massive Amounts of Animated Geometry", HPG 2026 (GPUOpen)
+
+- Sousa, "Vegetation Procedural Animation and Shading in Crysis", GPU Gems 3, ch. 16, 2007.
+- Kandar, "Large Scale GPU-Based Skinning for Vegetation in Alan Wake 2", GDC 2024,
+  media.gdcvault.com/gdc2024/Slides/GDC+slide+presentations/Kandar_Kiyavash_Large_Scale_GPU.pdf
+- Epic Games, "Dynamic Wind for Nanite Foliage in Unreal Engine" (UE 5.7 docs),
+  dev.epicgames.com/documentation/unreal-engine/dynamic-wind-for-nanite-foliage-in-unreal-engine
+- Feeley, "Interactive Wind and Vegetation in God of War", GDC 2019, gdcvault.com/play/1026036
+- Rockenbeck, "Blowing from the West: Simulating Wind in Ghost of Tsushima", GDC 2021, gdcvault.com/play/1027350
+- Wohllaib, "Procedural Grass in Ghost of Tsushima", GDC 2021, gdcvault.com/play/1027214
+- Haar and Aaltonen, "GPU-Driven Rendering Pipelines", SIGGRAPH 2015 Advances,
+  advances.realtimerendering.com/s2015/aaltonenhaar_siggraph2015_combined_final_footer_220dpi.pdf
+- Wihlidal, "Optimizing the Graphics Pipeline with Compute", GDC 2016, gdcvault.com/play/1023109
+- Karis, Stubbe, Wihlidal, "A Deep Dive into Nanite Virtualized Geometry", SIGGRAPH 2021 Advances.
+- Sucker Punch, "Ghost of Yotei: tech deep dive", PlayStation Blog, 23 Oct 2025.
+- Brucks, "Octahedral Impostors", shaderbits.com, 2018.
+- Burns and Hunt, "The Visibility Buffer: A Cache-Friendly Approach to Deferred Shading", JCGT 2(2), 2013.

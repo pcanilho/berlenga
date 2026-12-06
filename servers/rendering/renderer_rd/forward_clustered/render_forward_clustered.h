@@ -688,6 +688,8 @@ protected:
 		// Whether the camera cut-out can reach this instance this frame (its bounds meet the cut): only then does the
 		// camera's depth prepass draw a cut-out material with its own shader (_fill_render_list).
 		bool in_camera_cutout = true;
+		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/gpu-driven-plants.md); null: none.
+		RID instance_state_material;
 
 		// lightmap
 		RID lightmap_instance;
@@ -959,6 +961,23 @@ protected:
 	/* Rendering */
 
 	virtual void _render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) override;
+
+	// Instance state pass (docs/ideas/gpu-driven-plants.md): every MultiMesh this frame's passes draw whose material has
+	// an instance_state() gets it run once, before the first pass. Called at the top of each view's render.
+	struct InstanceStateDispatch {
+		RID multimesh;
+		RID material;
+		RID pipeline;
+		uint32_t count = 0;
+	};
+	LocalVector<InstanceStateDispatch> instance_state_dispatches;
+	LocalVector<uint8_t> instance_state_params;
+	RID instance_state_params_buffer;
+	uint32_t instance_state_params_capacity = 0;
+	RID instance_state_frame_buffer;
+	RID instance_state_frame_set;
+	void _gather_instance_state(RenderGeometryInstance *p_instance, uint64_t p_frame);
+	void _update_instance_states(RenderDataRD *p_render_data);
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 
 	// 3D scaling/upscaling shared between the raster and raytraced render paths.

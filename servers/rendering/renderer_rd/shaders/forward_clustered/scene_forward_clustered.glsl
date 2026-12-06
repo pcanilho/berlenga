@@ -138,6 +138,28 @@ float global_time;
 float global_prev_time;
 bool global_previous_frame = false; // PREVIOUS_FRAME: the vertex function runs for last frame (motion vectors)
 
+// INSTANCE_STATE_VALID: the half this call reads (previous frame in the motion pass's first call) was written for the
+// time this call runs at. A MultiMesh no pass of this frame gathered (or one with no state) reads as not valid, so
+// vertex() works its values out itself rather than use stale ones. Only a MultiMesh draw: a plain mesh's draw leaves
+// set 2 as the last MultiMesh bound it, whose states are not its own.
+bool instance_state_valid() {
+	if (!sc_multimesh()) {
+		return false;
+	}
+	vec4 h = instance_states.data[0];
+	return h.y > 0.0 && float(INSTANCE_INDEX) < h.y && (global_previous_frame ? h.z : h.w) == global_time;
+}
+
+vec4 instance_state_read(uint k) {
+	vec4 h = instance_states.data[0];
+	uint per = uint(h.x);
+	uint count = uint(h.y);
+	if (!sc_multimesh() || k >= per || uint(INSTANCE_INDEX) >= count) {
+		return vec4(0.0);
+	}
+	return instance_states.data[1u + (global_previous_frame ? count * per : 0u) + uint(INSTANCE_INDEX) * per + k];
+}
+
 #ifdef MODE_DUAL_PARABOLOID
 
 layout(location = 9) out float dp_clip;

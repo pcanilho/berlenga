@@ -48,6 +48,11 @@ MeshStorage::MeshStorage() {
 	singleton = this;
 
 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
+	{
+		Vector<uint8_t> zero;
+		zero.resize_initialized(sizeof(float) * 4);
+		instance_state_dummy_buffer = RD::get_singleton()->storage_buffer_create(zero.size(), zero);
+	}
 
 	//default rd buffers
 	{
@@ -198,6 +203,7 @@ MeshStorage::~MeshStorage() {
 	skeleton_shader.shader.version_free(skeleton_shader.version);
 
 	RD::get_singleton()->free_rid(default_rd_storage_buffer);
+	RD::get_singleton()->free_rid(instance_state_dummy_buffer);
 
 	singleton = nullptr;
 }
@@ -1616,6 +1622,15 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	multimesh->rd_readback_in_flight = false;
 	multimesh->rd_readback_again = false;
 
+	if (multimesh->state_buffer.is_valid()) {
+		// Sized by the record count; the next geometry update makes it again.
+		RD::get_singleton()->free_rid(multimesh->state_buffer);
+		multimesh->state_buffer = RID();
+		multimesh->state_per = 0;
+		multimesh->state_frame = UINT64_MAX;
+		multimesh->state_compute_set = RID(); // Cleared by dependency.
+	}
+
 	if (multimesh->buffer.is_valid()) {
 		RD::get_singleton()->free_rid(multimesh->buffer);
 		multimesh->buffer = RID();
@@ -1670,6 +1685,91 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	}
 
 	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+}
+
+/* MultiMesh instance state (docs/ideas/gpu-driven-plants.md) */
+
+void MeshStorage::multimesh_set_instance_state(RID p_multimesh, uint32_t p_per) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	if (multimesh->instances == 0) {
+		p_per = 0;
+	}
+	if (multimesh->state_per == p_per && (p_per == 0 || multimesh->state_buffer.is_valid())) {
+		return;
+	}
+	if (multimesh->state_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(multimesh->state_buffer);
+		multimesh->state_buffer = RID();
+	}
+	multimesh->state_per = p_per;
+	multimesh->state_frame = UINT64_MAX;
+	multimesh->state_compute_set = RID(); // Cleared by dependency.
+	if (p_per > 0) {
+		const uint32_t size = (1 + 2 * uint32_t(multimesh->instances) * p_per) * sizeof(float) * 4;
+		multimesh->state_buffer = RD::get_singleton()->storage_buffer_create(size);
+		// A zero header reads as no state until the first write.
+		RD::get_singleton()->buffer_clear(multimesh->state_buffer, 0, size);
+	}
+	if (multimesh->uniform_set_3d.is_valid() && RD::get_singleton()->uniform_set_is_valid(multimesh->uniform_set_3d)) {
+		RD::get_singleton()->free_rid(multimesh->uniform_set_3d);
+	}
+	multimesh->uniform_set_3d = RID();
+	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
+}
+
+bool MeshStorage::multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->state_buffer.is_valid() || !multimesh->buffer.is_valid() || multimesh->state_frame == p_frame) {
+		return false;
+	}
+	multimesh->state_frame = p_frame;
+	return true;
+}
+
+bool MeshStorage::multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->state_buffer.is_valid() || !multimesh->buffer.is_valid()) {
+		return false;
+	}
+	r_layout.records = multimesh->buffer;
+	r_layout.state = multimesh->state_buffer;
+	r_layout.count = multimesh->instances;
+	r_layout.stride = multimesh->stride_cache / 4;
+	r_layout.format_2d = multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_2D;
+	r_layout.color_offset = multimesh->uses_colors ? multimesh->color_offset_cache / 4 : 0xFFFFFFFF;
+	r_layout.custom_offset = multimesh->uses_custom_data ? multimesh->custom_data_offset_cache / 4 : 0xFFFFFFFF;
+	// The motion vector halves, as the draw reads them (offsets in records, _multimesh_get_motion_vectors_offsets()):
+	// the current half even once the MultiMesh stops moving, since the other half then holds stale records.
+	const uint32_t current = multimesh->motion_vectors_current_offset;
+	const uint32_t previous = _multimesh_uses_motion_vectors(multimesh) ? multimesh->motion_vectors_previous_offset : current;
+	r_layout.current_base = current * r_layout.stride;
+	r_layout.previous_base = previous * r_layout.stride;
+	r_layout.per = multimesh->state_per;
+	return true;
+}
+
+RID MeshStorage::multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->state_buffer.is_valid() || !multimesh->buffer.is_valid()) {
+		return RID();
+	}
+	if (multimesh->state_compute_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(multimesh->state_compute_set)) {
+		return multimesh->state_compute_set;
+	}
+	Vector<RD::Uniform> uniforms;
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	u.binding = 0;
+	u.append_id(multimesh->buffer);
+	uniforms.push_back(u);
+	RD::Uniform us;
+	us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	us.binding = 1;
+	us.append_id(multimesh->state_buffer);
+	uniforms.push_back(us);
+	multimesh->state_compute_set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
+	return multimesh->state_compute_set;
 }
 
 void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
