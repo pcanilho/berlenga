@@ -3127,6 +3127,9 @@
 		<member name="rendering/gpu_driven/multimesh_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], each [MultiMesh] of 64 or more instances drawn by the camera or a shadow pass (Forward+ only) has its instances tested against that view in compute, and only those inside it are drawn, through an indirect draw. The path tracer always keeps every instance. When [code]false[/code], a [MultiMesh] draws all its instances in every view it touches. Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/multimesh_lod" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a culled MultiMesh draw (see [member rendering/gpu_driven/multimesh_culling]) picks each instance's mesh LOD from that instance's own distance and scale, with the same test a lone mesh instance uses, and draws each LOD in its own indirect draw. If [code]false[/code], every instance of the MultiMesh draws at the LOD of the point of its bounds nearest the camera. Read every frame.
+		</member>
 		<member name="rendering/gpu_driven/occlusion_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (and [member rendering/gpu_driven/multimesh_culling] is on), the camera's motion vector pass also skips [MultiMesh] instances hidden behind what the depth pre-pass drew: a depth pyramid of the pre-pass is built in compute and each instance's box is tested against it. Hidden instances would fail the depth test anyway, so the picture does not change. Not used with MSAA or in reflection probes. Read every frame.
 		</member>

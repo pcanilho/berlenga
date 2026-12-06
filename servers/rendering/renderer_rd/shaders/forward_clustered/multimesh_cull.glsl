@@ -49,8 +49,10 @@ struct Job {
 	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass)
 	uint cull_flags; // vec4 where the state's CULL flags start, 0xFFFFFFFF: none
 	float state_time; // this frame's time, as the state's header holds it once written this frame
-	uint pad0;
-	uint pad1;
+	uint lod_bands; // LOD bands (step 3b): band b's list starts at list_offset + b * count, its counter at counter + b
+	uint lod_first;
+	vec4 lod_eye; // xyz: the main camera, w: the LOD distance multiplier
+	vec4 lod_edge[2]; // [0].xyzw, [1].xyz: the effective distance band 1 to 7 starts at, [1].w: the shadow LOD floor
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Jobs {
@@ -183,8 +185,23 @@ void main() {
 		visible = false;
 	}
 	if (visible) {
-		uint slot = atomicAdd(counters.data[j.counter], 1u);
-		lists.data[j.list_offset + slot] = index;
+		// The record's LOD, by the test the CPU runs per instance (RenderForwardClustered::_fill_render_list(): the
+		// distance to the nearest point of its box, times the multiplier, at least the floor), with the record's own
+		// scale on the mesh's error as the instance's scale is. The box carries the margin, so it errs finer.
+		uint band = 0u;
+		if (j.lod_bands > 1u) {
+			vec3 gap = max(max((centre - extent) - j.lod_eye.xyz, j.lod_eye.xyz - (centre + extent)), vec3(0.0));
+			float rec_scale = max(max(length(rec[0].xyz), length(rec[1].xyz)), length(rec[2].xyz));
+			float eff = max(length(gap) * j.lod_eye.w, j.lod_edge[1].w) / max(rec_scale, 1e-6);
+			for (uint b = 1u; b < j.lod_bands; b++) {
+				if (eff < j.lod_edge[(b - 1u) >> 2u][(b - 1u) & 3u]) {
+					break;
+				}
+				band = b;
+			}
+		}
+		uint slot = atomicAdd(counters.data[j.counter + band], 1u);
+		lists.data[j.list_offset + band * j.count + slot] = index;
 	}
 #else
 	// job: the first command of this dispatch; command_count: one past its last.

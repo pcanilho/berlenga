@@ -8,6 +8,7 @@ extends Node3D
 #   --no-instance-state  rendering/gpu_driven/instance_state off: each vertex() works its plant wind out itself (A/B)
 #   --no-mm-cull     rendering/gpu_driven/multimesh_culling off: MultiMeshes draw every instance in every view (A/B)
 #   --no-occlusion   rendering/gpu_driven/occlusion_culling off: the motion pass culls MultiMeshes by view only (A/B)
+#   --no-mm-lod      rendering/gpu_driven/multimesh_lod off: every MultiMesh instance at the LOD of its nearest point (A/B)
 #   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
 #                    --taa, --spp, --frames, --out (e.g. a raster and a path traced pair); the scene args stay on the command line
 #   --spp=N          path tracing samples (default 16)
@@ -389,6 +390,7 @@ func _ready() -> void:
 		elif a == "--no-instance-state": ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
 		elif a == "--no-mm-cull": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_culling", false)
 		elif a == "--no-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/occlusion_culling", false)
+		elif a == "--no-mm-lod": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_lod", false)
 		elif a == "--weather": weather = true
 		elif a == "--fairy": fairy = true
 		elif a == "--deer-bed": deer_bed = true

@@ -20,6 +20,7 @@ extends Node3D
 #   --no-instance-state  rendering/gpu_driven/instance_state off: every vertex() works its wind out itself (A/B)
 #   --no-mm-cull     rendering/gpu_driven/multimesh_culling off: MultiMeshes draw every instance in every view (A/B)
 #   --no-occlusion   rendering/gpu_driven/occlusion_culling off: the motion pass culls MultiMeshes by view only (A/B)
+#   --no-mm-lod      rendering/gpu_driven/multimesh_lod off: every MultiMesh instance at the LOD of its nearest point (A/B)
 #   --turf           with --close: a 2 x 1.6 m turf of the preset on a 0.2 m grid, from 1.1 m (lawns)
 #   --head           with --close: the top of the first plant from 15 cm (flower and seed heads)
 #   --wear=W         leaf wear 0..1 (default the generator's 0.5)
@@ -129,6 +130,7 @@ func _ready() -> void:
 		elif a == "--no-instance-state": ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
 		elif a == "--no-mm-cull": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_culling", false)
 		elif a == "--no-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/occlusion_culling", false)
+		elif a == "--no-mm-lod": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_lod", false)
 		elif a == "--turf": turf = true
 		elif a.begins_with("--seq="): seq = int(a.substr(6))
 		elif a.begins_with("--wear="): wear = float(a.substr(7))
