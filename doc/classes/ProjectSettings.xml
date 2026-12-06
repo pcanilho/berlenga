@@ -3787,6 +3787,9 @@
 		<member name="rendering/shader_compiler/early_variant_groups" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer starts compiling the shader variants that draw motion vectors as soon as a viewport turns on TAA or a temporal upscaler, so materials loaded afterwards compile them with their other variants, rather than all at once on the first frame that needs them. The compiled shaders are identical either way.
 		</member>
+		<member name="rendering/shader_compiler/precompile_canvas_pipelines" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], canvas item shaders compile their pipelines in the background ahead of their first draw. Canvas items have no ubershader, so otherwise a shader's first draw into a render target compiles its pipeline on the spot. Every pipeline key that rects, nine-patches and primitives draw with (render target format, lighting, primitive) is compiled for every canvas shader: for those already loaded when the key is first drawn, and for later ones when their code is set. The keys of single-sampled LDR and HDR render targets are known from the start. Has no effect on a CPU rendering device.
+		</member>
 		<member name="rendering/shader_compiler/precompile_extra_passes" type="bool" setter="" getter="" default="true">
 			Also compiles ahead, with each surface's other pipelines, the pipelines of the passes that draw it besides the main ones: the weighted blended OIT pass for [code]blend_oit[/code] materials (whose shader variants then compile when such a material loads, not on its first drawn frame), the depth-only passes of [member rendering/transparency/refraction_second_layer] for materials that read the screen, and the path-traced transparency layer once DLSS Ray Reconstruction runs. Without it each is compiled on the first frame that draws it. Has no effect on a CPU rendering device, where every draw compiles its own pipeline.
 		</member>

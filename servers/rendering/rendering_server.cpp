@@ -3786,6 +3786,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/shader_compiler/shader_cache/strip_debug.release", true);
 	GLOBAL_DEF("rendering/shader_compiler/share_identical_compiles", true);
 	GLOBAL_DEF("rendering/shader_compiler/early_variant_groups", true);
+	GLOBAL_DEF("rendering/shader_compiler/precompile_canvas_pipelines", true);
 	GLOBAL_DEF("rendering/shader_compiler/precompile_extra_passes", true);
 
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/reflections/sky_reflections/roughness_layers", PROPERTY_HINT_RANGE, "1,32,1"), 8);

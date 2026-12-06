@@ -18,6 +18,7 @@
 #   --raster          raster only, with the passes the fork adds over Godot's: blended OIT surfaces, two refracting
 #                     (screen-reading) surfaces for the refraction second layer, plain alpha. Run on lavapipe with
 #                     PIPELINE_CPU_UBERSHADERS=1 PIPELINE_STALL_LOG=1 to list the draws that waited for a pipeline.
+#                     Also canvas shaders (six rects, one in an HDR SubViewport) loaded at start and first drawn halfway.
 # Prints one PRECOMPILE_FRAME line per frame (index, wall ms since the first frame, frame ms, not-ready reasons)
 # while anything is pending, then PRECOMPILE_SUMMARY: the first frame with no compile or pending surface, its time,
 # the longest frame before it, and the last frame that still reported a precompile; then RESULT, the median frame
@@ -178,8 +179,53 @@ func _add_raster_features() -> void:
 	add_child(g)
 
 
+# 2D: canvas shaders loaded now and first drawn at frame 10 + frames / 2, into the main viewport and into an HDR
+# SubViewport (as a table baked by a canvas shader would be). Without canvas precompilation each one's first draw
+# compiles its pipeline.
+var canvas_items: Array[CanvasItem] = []
+var canvas_viewport: SubViewport
+
+
+func _add_canvas_features() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	for i in 6:
+		var rect := ColorRect.new()
+		rect.position = Vector2(8 + i * 40, 8)
+		rect.size = Vector2(32, 32)
+		rect.material = _canvas_shader("shader_type canvas_item;\nvoid fragment() { COLOR = vec4(UV, 0.%d, 1.0); }\n" % (i + 1))
+		rect.visible = false
+		layer.add_child(rect)
+		canvas_items.append(rect)
+	canvas_viewport = SubViewport.new()
+	canvas_viewport.size = Vector2i(64, 32)
+	canvas_viewport.use_hdr_2d = true
+	canvas_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	var table := ColorRect.new()
+	table.size = Vector2(64, 32)
+	table.material = _canvas_shader("shader_type canvas_item;\nvoid fragment() { COLOR = vec4(exp(-4.0 * UV.y) * vec3(0.3, 0.6, 1.4), 1.0); }\n")
+	canvas_viewport.add_child(table)
+	add_child(canvas_viewport)
+	var shown := TextureRect.new()
+	shown.texture = canvas_viewport.get_texture()
+	shown.position = Vector2(8, 48)
+	shown.visible = false
+	layer.add_child(shown)
+	canvas_items.append(shown)
+
+
+func _canvas_shader(code: String) -> ShaderMaterial:
+	var sh := Shader.new()
+	sh.code = code
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	return m
+
+
 func _run_raster() -> void:
 	_add_raster_features()
+	_add_canvas_features()
+	var show_frame := 10 + frames / 2
 	var t0 := Time.get_ticks_usec()
 	var last := t0
 	var longest := 0.0
@@ -190,6 +236,11 @@ func _run_raster() -> void:
 		var frame_ms := (now - last) / 1000.0
 		last = now
 		print("PRECOMPILE_FRAME %d t=%.1f ms=%.1f reasons=%d draw_compiles=%d" % [i, (now - t0) / 1000.0, frame_ms, _reasons(), RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW)])
+		if i == show_frame - 1:
+			print("PRECOMPILE_CANVAS_SHOW next frame")
+			for item in canvas_items:
+				item.visible = true
+			canvas_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 		if i >= 10:
 			times.append(frame_ms)
 		else:

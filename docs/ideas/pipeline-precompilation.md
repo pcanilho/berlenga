@@ -105,6 +105,16 @@ in) repeats part of it.
    others, and the OIT group is enabled when a `blend_oit` material is first attached, so it compiles in the
    background during load. Setting `rendering/shader_compiler/precompile_extra_passes` (on).
 
+6. **2D: canvas pipelines.** Canvas items have no ubershader (in Godot 4.4 the canvas renderer compiles only
+   specialised pipelines and waits for them), so a canvas shader's first draw with a new key (target format,
+   lighting, primitive) compiled its pipeline on the spot: a menu, HUD element or a table baked by a canvas shader
+   into a SubViewport hitched on first show. Same idea as Unreal's PSO precaching by "what this component can draw
+   with": every key that rects, nine-patches and primitives draw with becomes a template, and every canvas shader
+   compiles each template in the background, those loaded when the template is first seen and later ones when
+   their code is set. The single-sampled LDR and HDR render target keys are seeded at start-up, so a shader loaded
+   before its first draw is ready for it. Polygons and meshes keep first-draw compiles (their vertex format is per
+   item). Setting `rendering/shader_compiler/precompile_canvas_pipelines` (on; off on a CPU device).
+
 Settings (all on by default, no visual change): `rendering/pathtracing/precompile/recorded_variants`,
 `rendering/pathtracing/precompile/max_variants`, `rendering/pathtracing/precompile/parallel_hit_groups`,
 `rendering/pathtracing/precompile/on_cpu_device` (off).
@@ -141,7 +151,16 @@ Raster passes (`--raster`, ubershaders forced on the CPU device, cold caches): w
 peel); on, none did (the surface precompile count rose from 16 to 21), and the remaining waits were for precompiles
 still in flight. Frames byte-identical on and off, and between the CPU path and the forced-ubershader path.
 
-Found on the way, not fixed here: on lavapipe `blend_oit` surfaces draw nothing. The accumulation target receives
+Canvas (`--raster`, six canvas shaders and one HDR SubViewport table loaded at start, first shown halfway, CPU
+device with `PIPELINE_CPU_UBERSHADERS=1`, cold caches): 8 draws waited for a canvas pipeline with
+`precompile_canvas_pipelines` off, none with it on. Frames byte-identical on, off and on the plain CPU path.
+
+Found on the way, not fixed here (issue 445): on lavapipe `blend_oit` surfaces draw nothing. The accumulation target receives
 their fragments but the revealage target never does (it keeps its clear value whatever the shader writes, blended
 or not, R8 or R16F), so the resolve adds nothing. Pipelines are valid and the validation layer is silent; a PC frame
 tells whether it is lavapipe's or ours.
+Narrowed in the cloud: the compiled OIT fragment shader is right (SPIR-V: `oit_accum_buffer` at location 0 and
+`oit_reveal_buffer` at location 1, both stored), and the accumulation's average colour is the panes' blue. With the
+revealage target made RGBA16F like the accumulation (and a vec4 output) its writes land; as R8 or R16F with a float
+or vec4 output they never do. That points at lavapipe's handling of a second colour target of another format, but
+the composite still came out tinted in that test, so the PC frame decides.
