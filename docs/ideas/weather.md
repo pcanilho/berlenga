@@ -968,3 +968,13 @@ Next:
    reuse rows while no provider changed.
 2. If still large: cache the spun-up state in the world cache keyed by the map's inputs (needs a full state
    serialisation and a check that a restored state advances exactly as the original).
+
+Spray scan, river answers memoised (6 Dec). A gdb profile of the warm spin-up (cloud, valley, `--weather=clear
+--snow=none`) put 61% of the main thread in `_spray_sources`, almost all of it in `PhysXRiver3D::_locate` (the closest
+point on each of 21 river curves) for points the scan had asked before: every cell is read again about 45 times in
+12 h. `_locate` now keeps its answer per exact query point (memoisation, Michie 1968, "Memo functions and machine
+learning", Nature 218), in 16 shards with a mutex each, and drops them when anything the search reads changes: a
+rebuild of the sections (before and after), the curve (its change signal, ahead of the rebuild), `bank_margin` or
+the global transform. A hit is the stored result of the same arithmetic, so answers are unchanged to the bit; in
+double builds only points a float holds exactly use it. Measured, same binary otherwise: WeatherMap3D spin-up 13.6 s
+to 9.6 s warm (17.0 s to 9.9 s cold), whole spin-up 15.3 s to 11.1 s, state hash unchanged (fab48d91...).

@@ -2453,6 +2453,7 @@ void PhysXRiver3D::set_rain_response(bool p_enable) {
 }
 
 void PhysXRiver3D::_on_curve_changed() {
+	locate_generation.increment(); // the search reads the curve before the sections follow it
 	_queue_build();
 }
 
@@ -2556,6 +2557,13 @@ float PhysXRiver3D::_carve_target(const Section &p_sec, float p_n, float &r_mask
 }
 
 void PhysXRiver3D::_build() {
+	// _locate()'s memo holds answers of the old sections; answers found while they are rebuilt are not kept.
+	locate_generation.increment();
+	_build_inner();
+	locate_generation.increment();
+}
+
+void PhysXRiver3D::_build_inner() {
 	build_pending = false;
 	sections.clear();
 	falls.clear();
@@ -2636,9 +2644,9 @@ void PhysXRiver3D::_build() {
 		sec.width = interp(widths, default_width, sec.s);
 		sec.discharge = get_discharge_at(sec.s);
 		sec.psi_right = 0.0f;
-		for (const Tributary &t : tributaries) {
-			if (t.from_right && sec.s >= t.s) {
-				sec.psi_right -= t.discharge;
+		for (const Tributary &trib : tributaries) {
+			if (trib.from_right && sec.s >= trib.s) {
+				sec.psi_right -= trib.discharge;
 			}
 		}
 		sec.mouth_fade = 1.0f;
@@ -4721,12 +4729,71 @@ Array PhysXRiver3D::get_waterfalls() const {
 }
 
 bool PhysXRiver3D::_locate(const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const {
-	const int count = (int)sections.size();
-	const Ref<Curve3D> c = get_curve();
-	if (count < 2 || c.is_null() || !is_inside_tree() || !p_world.is_finite()) {
+	if ((int)sections.size() < 2 || get_curve().is_null() || !is_inside_tree() || !p_world.is_finite()) {
 		return false;
 	}
-	Vector3 local = get_global_transform().affine_inverse().xform(p_world);
+	const Transform3D xf = get_global_transform();
+	const Curve3D *curve = get_curve().ptr();
+	const uint64_t gen = locate_generation.get();
+	const float fx = (float)p_world.x, fy = (float)p_world.y, fz = (float)p_world.z;
+	if ((real_t)fx != p_world.x || (real_t)fy != p_world.y || (real_t)fz != p_world.z) {
+		// Double builds: the key holds float bits, so only points a float holds exactly use the memo.
+		return _locate_compute(xf.affine_inverse().xform(p_world), r_section, r_t, r_n);
+	}
+	LocateKey key;
+	memcpy(&key.x, &fx, sizeof(float));
+	memcpy(&key.y, &fy, sizeof(float));
+	memcpy(&key.z, &fz, sizeof(float));
+	LocateShard &shard = locate_memo[LocateKeyHasher::hash(key) % LOCATE_SHARDS];
+	{
+		MutexLock lock(shard.mutex);
+		if (shard.generation != gen || shard.curve != curve || shard.margin != bank_margin || shard.xform != xf) {
+			shard.hits.clear();
+			shard.generation = gen;
+			shard.curve = curve;
+			shard.margin = bank_margin;
+			shard.xform = xf;
+		} else if (const LocateHit *h = shard.hits.getptr(key)) {
+			if (h->section < 0) {
+				return false;
+			}
+			r_section = h->section;
+			r_t = h->t;
+			r_n = h->n;
+			return true;
+		}
+	}
+	LocateHit hit;
+	const bool inside = _locate_compute(xf.affine_inverse().xform(p_world), hit.section, hit.t, hit.n);
+	if (!inside) {
+		hit = LocateHit();
+	}
+	{
+		MutexLock lock(shard.mutex);
+		// Kept only when nothing the search read changed meanwhile.
+		if (locate_generation.get() == gen && shard.generation == gen && shard.curve == curve && shard.margin == bank_margin && shard.xform == xf) {
+			if ((int)shard.hits.size() >= LOCATE_SHARD_MAX) {
+				shard.hits.clear();
+			}
+			shard.hits.insert(key, hit);
+		}
+	}
+	if (!inside) {
+		return false;
+	}
+	r_section = hit.section;
+	r_t = hit.t;
+	r_n = hit.n;
+	return true;
+}
+
+bool PhysXRiver3D::_locate_compute(const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const {
+	const int count = (int)sections.size();
+	const Ref<Curve3D> c = get_curve();
+	if (count < 2 || c.is_null()) {
+		return false;
+	}
+	const Vector3 local = p_local;
 	const float ds = sections[1].s - sections[0].s;
 	// The nearest point on the river's centre line, in plan.
 	const Vector3 flat_query(local.x, 0.0f, local.z);

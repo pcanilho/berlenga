@@ -23,6 +23,9 @@
 #include "water_raster_reflections.h"
 #include "water_solver.h"
 
+#include "core/os/mutex.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/3d/path_3d.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
@@ -261,6 +264,7 @@ private:
 	float _point_value(const PackedFloat32Array &p_values, int p_index, float p_default) const;
 	void _queue_build();
 	void _build();
+	void _build_inner();
 	void _build_mesh();
 	void _find_falls(PhysicsDirectSpaceState3D *p_space, const LocalVector<float> &p_bed, float p_ds);
 	void _build_fall_mesh();
@@ -288,6 +292,37 @@ private:
 	bool _base_ground_at(PhysicsDirectSpaceState3D *p_space, const Vector3 &p_local, float &r_y) const;
 	float _carve_target(const Section &p_sec, float p_n, float &r_mask) const;
 	bool _locate(const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const;
+	bool _locate_compute(const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const;
+
+	// _locate()'s answers by exact query point (memoisation): a scan that asks the same points again and again (the
+	// weather's 12 h spin-up reads every river at each spray cell some 45 times, issue 431) finds the closest point on
+	// the curve once per point. Each answer is what the full search returns for those bits; the memo is dropped when
+	// what that search reads changes: the sections (rebuilt, or the curve changed before its rebuild), the curve,
+	// bank_margin or the global transform. Sharded by point so worker threads seldom wait on one another.
+	struct LocateKey {
+		uint32_t x = 0, y = 0, z = 0;
+		bool operator==(const LocateKey &p_o) const { return x == p_o.x && y == p_o.y && z == p_o.z; }
+	};
+	struct LocateKeyHasher {
+		static uint32_t hash(const LocateKey &p_k) { return hash_fmix32(hash_murmur3_one_32(p_k.z, hash_murmur3_one_32(p_k.y, hash_murmur3_one_32(p_k.x)))); }
+	};
+	struct LocateHit {
+		int section = -1; // -1: outside the river
+		float t = 0.0f;
+		float n = 0.0f;
+	};
+	static constexpr int LOCATE_SHARDS = 16;
+	static constexpr int LOCATE_SHARD_MAX = 8192; // entries; a full shard starts again (moving bodies' queries)
+	struct LocateShard {
+		Mutex mutex;
+		uint64_t generation = 0;
+		Transform3D xform;
+		const Curve3D *curve = nullptr;
+		float margin = 0.0f;
+		HashMap<LocateKey, LocateHit, LocateKeyHasher> hits;
+	};
+	mutable LocateShard locate_memo[LOCATE_SHARDS];
+	SafeNumeric<uint64_t> locate_generation{ 1 };
 
 protected:
 	void _notification(int p_what);
