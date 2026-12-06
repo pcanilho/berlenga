@@ -20,6 +20,7 @@ extends Node3D
 #                     turn (sets split by ';', a set's properties by ','; 'base' for none), --mat-sweep-frames (60)
 #                     frames each after 30 to compile, logged as MAT_SWEEP (GPU and CPU ms a frame), then restored
 #   --pt-mesh-lod     rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
+#   --no-ground-bounce-lod   TerrainMaterial3D.bounce_lod off (docs/ideas/pt-bounce-cost.md A/B)
 #   --no-rc-before-material  rendering/pathtracing/radiance_cache_before_material off (docs/ideas/pt-bounce-cost.md A/B)
 #   --rt-unbudgeted   no per-frame cap on the path tracer's dynamic BLAS builds and refits (every swaying plant every frame)
 #   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
@@ -3445,6 +3446,8 @@ func _build_ground() -> void:
 		# normals, grass tint, wetness and snow; the CC0 ground scans from the art repository when fetched.
 		var tm := TerrainMaterial3D.new()
 		terrain_mat = tm
+		if args.has("no-ground-bounce-lod"):
+			tm.bounce_lod = false
 		tm.use_generator(gen)
 		tm.detail_octaves = int(args.get("mdetail", "4"))
 		tm.rock_detail_enabled = args.get("rock-detail", "1") != "0"
