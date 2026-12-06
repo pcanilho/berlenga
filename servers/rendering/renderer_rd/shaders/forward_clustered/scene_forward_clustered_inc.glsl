@@ -39,6 +39,8 @@ layout(push_constant, std430) uniform DrawCall {
 	uint meshlet_first;
 	uint meshlet_count;
 	uint mesh_flags;
+	uint mesh_recheck_offset; // Prepass phase 2: the draw's first entry in mesh_recheck_list, its mesh_recheck_args record.
+	uint mesh_recheck_slot;
 #endif
 }
 draw_call;
@@ -544,6 +546,16 @@ layout(set = 1, binding = 40) uniform texture2D color_buffer_peel;
 layout(set = 1, binding = 41) uniform texture2D peel_depth_second;
 // Mesh shading occlusion: the depth prepass's farthest-depth pyramid (mesh_hiz.glsl; black when not built).
 layout(set = 1, binding = 43) uniform texture2D mesh_hiz;
+// Two-phase prepass occlusion: meshlets phase 1 skipped (instance offset, meshlet), and per draw the mesh task
+// group counts (x, y, z) then the number listed.
+layout(set = 1, binding = 44, std430) restrict buffer MeshRecheckList {
+	uvec2 data[];
+}
+mesh_recheck_list;
+layout(set = 1, binding = 45, std430) restrict buffer MeshRecheckArgs {
+	uint data[];
+}
+mesh_recheck_args;
 
 #endif
 

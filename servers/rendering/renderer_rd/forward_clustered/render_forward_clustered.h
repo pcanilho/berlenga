@@ -251,9 +251,26 @@ protected:
 		RID shader_version;
 		RID pipelines[2]; // From the depth texture, from the previous level.
 		RID texture; // Set for the opaque colour pass of the frame that built it, else null.
+
+		// Two-phase occlusion of the camera's depth prepass (Nanite, Granite): phase 1 tests meshlets against last
+		// frame's pyramid and lists those it skips; the pyramid is rebuilt from that depth, and phase 2 re-tests the
+		// listed meshlets against it and draws the ones in view (indirect, one record per draw).
+		int phase = 0; // 1 or 2 while the camera's prepass records, else 0.
+		RID prev_texture; // Last frame's pyramid, bound for phase 1.
+		RID recheck_list; // uvec2 (instance offset, meshlet) per skipped meshlet.
+		RID recheck_args; // 4 words per draw: mesh task group counts x, y, z, then the listed meshlet count.
+		uint32_t list_capacity = 0;
+		uint32_t slot_capacity = 0;
+		uint32_t list_used = 0;
+		uint32_t slots_used = 0;
+		uint32_t list_wanted = 0; // Grown into at the next prepass when a frame ran out.
+		uint32_t slots_wanted = 0;
+		LocalVector<uint32_t> element_slot; // Per render list element: its draw's record, or UINT32_MAX.
+		LocalVector<uint32_t> element_offset; // Its first list entry.
 	} mesh_hiz;
 
 	bool _build_mesh_hiz(Ref<RenderSceneBuffersRD> p_render_buffers);
+	void _mesh_hiz_reserve(uint32_t p_entries, uint32_t p_draws);
 
 	enum PassMode {
 		PASS_MODE_COLOR,
@@ -404,6 +421,8 @@ protected:
 			uint32_t meshlet_first;
 			uint32_t meshlet_count;
 			uint32_t mesh_flags;
+			uint32_t mesh_recheck_offset; // Two-phase prepass: the draw's first list entry and its record.
+			uint32_t mesh_recheck_slot;
 		};
 
 		struct PushConstantUbershader {
