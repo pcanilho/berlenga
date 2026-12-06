@@ -57,7 +57,7 @@ struct Job {
 	// Two-phase prepass occlusion (flag 8 jobs): first uint of the list of records phase 1 hid behind last frame's
 	// pyramid, as a count then the records; 0xFFFFFFFF: none kept.
 	uint reject_offset;
-	uint pad_j0;
+	uint receiver_mask; // step 5f: a directional cascade's receiver mask the records cull against, 0xFFFFFFFF: none
 	uint pad_j1;
 	uint pad_j2;
 };
@@ -95,6 +95,54 @@ layout(set = 0, binding = 7, std430) restrict readonly buffer PhaseOneCounters {
 	uint data[];
 }
 phase_one_counters;
+
+// Step 5f: receiver masks of the directional cascades (shadow_receiver_mask.glsl).
+#define RECEIVER_GRID 128u
+struct ReceiverMask {
+	vec4 to_light[3];
+	vec4 extent; // half_x, half_y, grow_x, grow_y
+	vec4 range;
+};
+
+layout(set = 0, binding = 8, std430) restrict readonly buffer ReceiverMasks {
+	ReceiverMask data[];
+}
+receiver_masks;
+
+layout(set = 0, binding = 9, std430) restrict readonly buffer ReceiverGrids {
+	uint data[];
+}
+receiver_grids;
+
+uint receiver_orderable(float p_value) {
+	uint b = floatBitsToUint(p_value);
+	return (b & 0x80000000u) != 0u ? ~b : (b | 0x80000000u);
+}
+
+// True when the box's shadow can fall on a point the camera sees (Bittner et al. 2011): some cell under its footprint,
+// grown by the filter and the soft shadows' search, holds a seen point at least as far from the light as the box's
+// nearest point.
+bool shadow_received(uint p_mask, vec3 p_centre, vec3 p_extent) {
+	ReceiverMask m = receiver_masks.data[p_mask];
+	vec3 lc = p_centre * mat3(m.to_light[0].xyz, m.to_light[1].xyz, m.to_light[2].xyz) + vec3(m.to_light[0].w, m.to_light[1].w, m.to_light[2].w);
+	vec3 le = p_extent * mat3(abs(m.to_light[0].xyz), abs(m.to_light[1].xyz), abs(m.to_light[2].xyz));
+	vec2 texel = m.extent.xy * 2.0 / float(RECEIVER_GRID);
+	ivec2 c0 = clamp(ivec2(floor((lc.xy - le.xy - m.extent.zw + m.extent.xy) / texel)), ivec2(0), ivec2(RECEIVER_GRID - 1u));
+	ivec2 c1 = clamp(ivec2(floor((lc.xy + le.xy + m.extent.zw + m.extent.xy) / texel)), ivec2(0), ivec2(RECEIVER_GRID - 1u));
+	if ((c1.x - c0.x + 1) * (c1.y - c0.y + 1) > 1024) {
+		return true; // A footprint that large: kept (the CPU's box test already passed it).
+	}
+	uint nearest = receiver_orderable(-(lc.z + le.z));
+	uint base = p_mask * RECEIVER_GRID * RECEIVER_GRID;
+	for (int y = c0.y; y <= c1.y; y++) {
+		for (int x = c0.x; x <= c1.x; x++) {
+			if (receiver_grids.data[base + uint(y) * RECEIVER_GRID + uint(x)] >= nearest) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
 
 // Step 5: cluster culling. One job per culled draw of a mesh with clusters: the drawing instance, the view, and for a
 // MultiMesh the instance job whose band 0 list it reads (each surviving record x each cluster).
@@ -275,6 +323,10 @@ void main() {
 			visible = false;
 			break;
 		}
+	}
+	// Step 5f: in a masked directional cascade, a record whose shadow lands on nothing the camera sees.
+	if (visible && j.receiver_mask != 0xFFFFFFFFu && !shadow_received(j.receiver_mask, centre, extent)) {
+		visible = false;
 	}
 	// Step 4: the instance's visibility range, per record. Measured to the record's origin, which every form of a
 	// plant (near, far, hull cells) shares, so a record fading out of one form fades into the next by the same amount.

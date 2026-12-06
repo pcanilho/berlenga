@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
@@ -1041,7 +1042,8 @@ protected:
 			float range[4]; // near_begin, near_end, far_begin, far_end
 			// Two-phase prepass occlusion (flag 8): the list of records phase 1 hid (a count, then the records).
 			uint32_t reject_offset;
-			uint32_t pad_j[3];
+			uint32_t receiver_mask; // step 5f: the masked directional cascade it culls against, 0xFFFFFFFF: none
+			uint32_t pad_j[2];
 		};
 		static_assert(sizeof(Job) == 304);
 		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
@@ -1067,6 +1069,22 @@ protected:
 		int prepass_phase = 0; // 1 or 2 while the camera's prepass records (the render list skips in phase 2)
 		Size2i two_phase_size; // the render buffers' internal size the previous pyramid must match
 		RID prev_occlusion_buffer; // UBO as occlusion_buffer, for last frame's pyramid
+
+		// Step 5f: receiver masks of this frame's masked directional cascades (shadow_receiver_mask.glsl), which the
+		// shadow views' MultiMesh jobs cull their records against.
+		static constexpr uint32_t RECEIVER_MASK_MAX = 16;
+		static constexpr uint32_t RECEIVER_GRID = 128;
+		static constexpr uint32_t RECEIVER_BOX_MAX = 1024;
+		ShadowReceiverMaskShaderRD receiver_shader;
+		RID receiver_shader_version;
+		RID pipeline_receiver_depth;
+		RID pipeline_receiver_boxes;
+		RID receiver_mask_buffer; // RECEIVER_MASK_MAX x 80 bytes
+		RID receiver_grid_buffer; // RECEIVER_MASK_MAX x grid x grid uints
+		RID receiver_camera_buffer; // UBO
+		RID receiver_box_buffer; // RECEIVER_BOX_MAX x 2 vec4
+		LocalVector<const void *> receiver_mask_owner; // the RenderShadowData each mask was built for
+		uint32_t view_receiver_mask = 0xFFFFFFFF; // the mask the shadow list being filled culls against
 		RID prev_pyramid;
 		RID counter_snapshot_buffer; // the counters as phase 1 left them
 		LocalVector<uint32_t> reject_clears; // (offset, uints) list regions to zero before phase 1
@@ -1178,6 +1196,8 @@ protected:
 	// a resolved prepass depth exist) and fills mm_cull.depth_pyramid and the occlusion UBO. Returns the pyramid, or
 	// an invalid RID (the UBO then says disabled).
 	RID _depth_pyramid_update(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth, bool p_force = false);
+	// Step 5f: the receiver masks of this frame's masked directional cascades, from the camera's prepass depth.
+	void _mm_receiver_masks_build(const RenderDataRD *p_render_data);
 	// Two-phase prepass (step 5e): after phase 1's draws, the pyramid of its depth and phase 2's cull and commands.
 	void _mm_cull_dispatch_phase_two(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers);
 

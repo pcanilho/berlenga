@@ -1238,6 +1238,8 @@ public:
 				// 2011, cull_hidden_casters), the receivers taken between these view depths, and grown by the soft
 				// shadows' widest blocker search.
 				bool masked = false;
+				// Cached: its moving part may be culled to the receivers (the still part serves later views).
+				bool moving_masked = false;
 				real_t receiver_near = 0.0;
 				real_t receiver_far = 0.0;
 				real_t soft_expand = 0.0;

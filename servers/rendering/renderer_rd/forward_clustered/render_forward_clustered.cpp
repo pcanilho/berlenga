@@ -2021,6 +2021,8 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 
 	//prepare shadow rendering
 	if (render_shadows) {
+		// Step 5f: the masked cascades' receiver masks, from this frame's prepass depth, before their casters cull.
+		_mm_receiver_masks_build(p_render_data);
 		_render_shadow_begin();
 
 		//render directional shadows
@@ -2680,8 +2682,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	}
 	if (remade || c.frame_set.is_null() || !rd->uniform_set_is_valid(c.frame_set)) {
 		Vector<RD::Uniform> uniforms;
-		const RID buffers[8] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.cluster_job_buffer, c.cluster_command_buffer, c.counter_snapshot_buffer };
-		for (int i = 0; i < 8; i++) {
+		const RID buffers[10] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.cluster_job_buffer, c.cluster_command_buffer, c.counter_snapshot_buffer, c.receiver_mask_buffer, c.receiver_grid_buffer };
+		for (int i = 0; i < 10; i++) {
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 			u.binding = i;
@@ -2852,6 +2854,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		}
 		job.lod_edge[MM_CULL_MAX_BANDS - 1] = c.view_lod_floor;
 		job.reject_offset = rejects ? c.list_used + count * bands : 0xFFFFFFFF;
+		job.receiver_mask = c.view_shadow ? c.view_receiver_mask : 0xFFFFFFFF;
 		if (rejects) {
 			c.reject_clears.push_back(job.reject_offset);
 			c.reject_clears.push_back(1);
@@ -3415,6 +3418,124 @@ void RenderForwardClustered::_mm_cull_dispatch_phase_two(const RenderDataRD *p_r
 	uint32_t push[8] = { 0, c.commands_dispatched, 2, c.command_capacity, 0, 0, 0, 0 };
 	rd->compute_list_set_push_constant(list, push, sizeof(push));
 	rd->compute_list_dispatch_threads(list, MAX(c.commands_dispatched, 1u), 1, 1);
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+}
+
+void RenderForwardClustered::_mm_receiver_masks_build(const RenderDataRD *p_render_data) {
+	MultiMeshCull &c = mm_cull;
+	c.receiver_mask_owner.clear();
+	c.view_receiver_mask = 0xFFFFFFFF;
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (rb.is_null() || p_render_data->reflection_probe.is_valid() || p_render_data->scene_data->view_count != 1 || rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_receiver_mask")) {
+		return;
+	}
+	// The prepass's depth must be whole and this frame's: as for the pyramid (built from it this frame).
+	const DepthPyramid pyramid = get_depth_pyramid(rb);
+	if (pyramid.texture.is_null() || pyramid.frame != RSG::rasterizer->get_frame_number()) {
+		return;
+	}
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+	float masks[MultiMeshCull::RECEIVER_MASK_MAX][20] = {};
+	for (int i = 0; i < p_render_data->render_shadow_count && c.receiver_mask_owner.size() < MultiMeshCull::RECEIVER_MASK_MAX; i++) {
+		const RenderShadowData &rsd = p_render_data->render_shadows[i];
+		if (!rsd.receiver_masked || light_storage->light_get_type(light_storage->light_instance_get_base_light(rsd.light)) != RSE::LIGHT_DIRECTIONAL) {
+			continue;
+		}
+		const Projection projection = light_storage->light_instance_get_shadow_camera(rsd.light, rsd.pass);
+		const Transform3D to_light = light_storage->light_instance_get_shadow_transform(rsd.light, rsd.pass).affine_inverse();
+		float *m = masks[c.receiver_mask_owner.size()];
+		for (int r = 0; r < 3; r++) {
+			m[r * 4 + 0] = to_light.basis.rows[r].x;
+			m[r * 4 + 1] = to_light.basis.rows[r].y;
+			m[r * 4 + 2] = to_light.basis.rows[r].z;
+			m[r * 4 + 3] = to_light.origin[r];
+		}
+		const float half_x = 1.0 / projection.columns[0][0];
+		const float half_y = 1.0 / projection.columns[1][1];
+		// As RendererSceneCull::_cull_hidden_shadow_casters(): the soft shadows' search and a 64th of the window
+		// either way (the filter, the normal offset and the caster's rounding to texels).
+		m[12] = half_x;
+		m[13] = half_y;
+		m[14] = rsd.soft_expand + half_x * 2.0 / 64.0;
+		m[15] = rsd.soft_expand + half_y * 2.0 / 64.0;
+		m[16] = rsd.receiver_near;
+		m[17] = rsd.receiver_far;
+		c.receiver_mask_owner.push_back(&rsd);
+	}
+	if (c.receiver_mask_owner.is_empty()) {
+		return;
+	}
+	// Transparent receivers write no depth: their boxes mark the grids too (more than fit: no masks this frame).
+	LocalVector<float> boxes;
+	HashSet<const GeometryInstanceForwardClustered *> seen;
+	for (const RenderListType list : { RENDER_LIST_ALPHA, RENDER_LIST_OIT }) {
+		for (const GeometryInstanceSurfaceDataCache *surf : render_list[list].elements) {
+			if (seen.has(surf->owner)) {
+				continue;
+			}
+			seen.insert(surf->owner);
+			const AABB &box = surf->owner->transformed_aabb;
+			const Vector3 centre = box.get_center();
+			const Vector3 extent = box.size * 0.5;
+			boxes.push_back(centre.x);
+			boxes.push_back(centre.y);
+			boxes.push_back(centre.z);
+			boxes.push_back(0.0);
+			boxes.push_back(extent.x);
+			boxes.push_back(extent.y);
+			boxes.push_back(extent.z);
+			boxes.push_back(0.0);
+		}
+	}
+	const uint32_t box_count = boxes.size() / 8;
+	if (box_count > MultiMeshCull::RECEIVER_BOX_MAX) {
+		c.receiver_mask_owner.clear();
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	const uint32_t count = c.receiver_mask_owner.size();
+	rd->buffer_update(c.receiver_mask_buffer, 0, count * 80, masks);
+	rd->buffer_clear(c.receiver_grid_buffer, 0, count * MultiMeshCull::RECEIVER_GRID * MultiMeshCull::RECEIVER_GRID * sizeof(uint32_t));
+	if (box_count > 0) {
+		rd->buffer_update(c.receiver_box_buffer, 0, boxes.size() * sizeof(float), boxes.ptr());
+	}
+	const Size2i size = rb->get_internal_size();
+	const RenderSceneDataRD *sd = p_render_data->scene_data;
+	float camera[28] = {};
+	RendererRD::MaterialStorage::store_camera(pyramid.view_projection.inverse(), camera);
+	const Vector3 forward = -sd->cam_transform.basis.get_column(2).normalized();
+	camera[16] = sd->cam_transform.origin.x;
+	camera[17] = sd->cam_transform.origin.y;
+	camera[18] = sd->cam_transform.origin.z;
+	camera[20] = forward.x;
+	camera[21] = forward.y;
+	camera[22] = forward.z;
+	const int32_t ints[4] = { size.x, size.y, int32_t(count), int32_t(box_count) };
+	memcpy(camera + 24, ints, sizeof(ints));
+	rd->buffer_update(c.receiver_camera_buffer, 0, sizeof(camera), camera);
+
+	RENDER_TIMESTAMP("Shadow Receiver Masks");
+	rd->draw_command_begin_label("Shadow Receiver Masks");
+	RD::ComputeListID list = rd->compute_list_begin();
+	for (int mode = 0; mode < 2; mode++) {
+		if (mode == 1 && box_count == 0) {
+			break;
+		}
+		LocalVector<RD::Uniform> uniforms;
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, c.receiver_mask_buffer));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, c.receiver_grid_buffer));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, c.receiver_camera_buffer));
+		uniforms.push_back(mode == 0 ? RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 3, rb->get_depth_texture()) : RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, c.receiver_box_buffer));
+		const RID shader = c.receiver_shader.version_get_shader(c.receiver_shader_version, mode);
+		rd->compute_list_bind_compute_pipeline(list, mode == 0 ? c.pipeline_receiver_depth : c.pipeline_receiver_boxes);
+		rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
+		if (mode == 0) {
+			rd->compute_list_dispatch_threads(list, size.x, size.y, 1);
+		} else {
+			rd->compute_list_dispatch_threads(list, MultiMeshCull::RECEIVER_GRID, MultiMeshCull::RECEIVER_GRID, box_count * count);
+		}
+	}
 	rd->compute_list_end();
 	rd->draw_command_end_label();
 }
@@ -4548,6 +4669,13 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 
 	const bool cached = p_shadow_data && p_shadow_data->cached;
 	const bool directional = light_storage->light_get_type(base) == RSE::LIGHT_DIRECTIONAL;
+	// Step 5f: this cascade's receiver mask, for the casters that may be culled to it (those that move when cached).
+	uint32_t receiver_mask = 0xFFFFFFFF;
+	for (uint32_t i = 0; directional && p_shadow_data && i < mm_cull.receiver_mask_owner.size(); i++) {
+		if (mm_cull.receiver_mask_owner[i] == p_shadow_data) {
+			receiver_mask = i;
+		}
+	}
 	if (directional && cached) {
 		// A far cascade (far_cascades_cached): the still casters into the light's own layer for this cascade when
 		// they changed (or it was just made), then that layer copied into the cascade's rect and what moves drawn
@@ -4557,7 +4685,9 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		if (made || p_shadow_data->static_redraw) {
 			_render_shadow_append(light_storage->light_instance_get_shadow_cache_fb(p_light, p_pass), p_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2i(Point2i(), atlas_rect.size), flip_y, true, p_open_pass, false, p_render_info, p_viewport_size, p_main_cam_transform);
 		}
+		mm_cull.view_receiver_mask = receiver_mask;
 		_render_shadow_append(render_fb, p_shadow_data->dynamic_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, atlas_rect, flip_y, false, false, p_close_pass, p_render_info, p_viewport_size, p_main_cam_transform);
+		mm_cull.view_receiver_mask = 0xFFFFFFFF;
 		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache(p_light), directional_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0, p_pass);
 	} else if (render_cubemap && cached) {
 		// The still casters into the light's own cube when they changed (or it was just made),
@@ -4603,7 +4733,10 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache(p_light), atlas_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0);
 	} else if (!render_cubemap) {
 		//render shadow
+		// A directional cascade drawn for this frame alone: all its casters may be culled to its receivers.
+		mm_cull.view_receiver_mask = directional ? receiver_mask : 0xFFFFFFFF;
 		_render_shadow_append(render_fb, p_instances, light_projection, light_transform, zfar, 0, 0, reverse_cull_face, using_dual_paraboloid, using_dual_paraboloid_flip, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, atlas_rect, flip_y, p_clear_region, p_open_pass, p_close_pass, p_render_info, p_viewport_size, p_main_cam_transform);
+		mm_cull.view_receiver_mask = 0xFFFFFFFF;
 	}
 }
 
@@ -7311,6 +7444,18 @@ RenderForwardClustered::RenderForwardClustered() {
 		mm_cull.pipeline_pyramid_from_level = RD::get_singleton()->compute_pipeline_create(mm_cull.pyramid_shader.version_get_shader(mm_cull.pyramid_shader_version, 1));
 		mm_cull.occlusion_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(float) * 20);
 		mm_cull.prev_occlusion_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(float) * 20);
+
+		Vector<String> receiver_modes;
+		receiver_modes.push_back("\n#define MODE_DEPTH\n");
+		receiver_modes.push_back("\n#define MODE_BOXES\n");
+		mm_cull.receiver_shader.initialize(receiver_modes);
+		mm_cull.receiver_shader_version = mm_cull.receiver_shader.version_create();
+		mm_cull.pipeline_receiver_depth = RD::get_singleton()->compute_pipeline_create(mm_cull.receiver_shader.version_get_shader(mm_cull.receiver_shader_version, 0));
+		mm_cull.pipeline_receiver_boxes = RD::get_singleton()->compute_pipeline_create(mm_cull.receiver_shader.version_get_shader(mm_cull.receiver_shader_version, 1));
+		mm_cull.receiver_mask_buffer = RD::get_singleton()->storage_buffer_create(MultiMeshCull::RECEIVER_MASK_MAX * 80);
+		mm_cull.receiver_grid_buffer = RD::get_singleton()->storage_buffer_create(MultiMeshCull::RECEIVER_MASK_MAX * MultiMeshCull::RECEIVER_GRID * MultiMeshCull::RECEIVER_GRID * sizeof(uint32_t));
+		mm_cull.receiver_camera_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(float) * 28);
+		mm_cull.receiver_box_buffer = RD::get_singleton()->storage_buffer_create(MultiMeshCull::RECEIVER_BOX_MAX * 2 * 4 * sizeof(float));
 	}
 
 	/* OIT resolve */
@@ -7439,6 +7584,11 @@ RenderForwardClustered::~RenderForwardClustered() {
 		}
 		RD::get_singleton()->free_rid(mm_cull.occlusion_buffer);
 		RD::get_singleton()->free_rid(mm_cull.prev_occlusion_buffer);
+		mm_cull.receiver_shader.version_free(mm_cull.receiver_shader_version);
+		RD::get_singleton()->free_rid(mm_cull.receiver_mask_buffer);
+		RD::get_singleton()->free_rid(mm_cull.receiver_grid_buffer);
+		RD::get_singleton()->free_rid(mm_cull.receiver_camera_buffer);
+		RD::get_singleton()->free_rid(mm_cull.receiver_box_buffer);
 		if (mm_cull.counter_snapshot_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(mm_cull.counter_snapshot_buffer);
 		}

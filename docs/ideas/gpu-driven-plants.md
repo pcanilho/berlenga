@@ -320,6 +320,35 @@ Lavapipe (/tmp/clustertest, a wall moving every frame, or the camera turning eve
 with MultiMesh rocks, lone cluster meshes, discrete LOD bands, FSR 2 and with clusters off; skipping phase 2 changes
 152 to 2,201 pixels, so phase 1 does hide records and clusters and phase 2 restores them.
 
+### Step 5f: shadow casters culled to the camera's receivers (built)
+
+The directional cascades drew every GPU-culled record inside the cascade's frustum, though most of a field's shadows
+fall on ground the camera does not see (behind hills, walls, other plants). The CPU already drops whole instances
+this way from receiver boxes (`_cull_hidden_shadow_casters()`); a MultiMesh field is one instance, so it never
+dropped. Now each record is tested on the GPU against a receiver mask (Bittner, Mattausch, Silvennoinen and Wimmer,
+"Shadow Caster Culling for Efficient Shadow Mapping", I3D 2011; Unreal 5.7/5.8 virtual shadow maps,
+`r.Shadow.Virtual.UseReceiverMaskDirectional`, which also masks only uncached pages):
+
+- After the prepass, `shadow_receiver_mask.glsl` projects every depth pixel whose view depth falls in a masked
+  cascade's range (with the split before it, which blends into it) into a 128 x 128 grid over that cascade, keeping
+  the deepest point seen from the light per cell (atomicMax on an orderable uint). Transparent surfaces write no
+  depth, so the alpha and OIT lists' owners add their boxes (more than 1,024: no masks that frame).
+- `multimesh_cull.glsl` keeps a record when some cell under its footprint, grown by the soft shadows' search and one
+  cell (filter, normal offset, texel rounding), holds a point at least as deep as the record's nearest point to the
+  light. Cluster jobs read the instance job's list, so their records follow.
+- PR 443's rule: a cascade kept from earlier frames serves receivers this frame's camera may not see, so only
+  cascades drawn for this frame alone mask all casters; cached cascades mask only what moves (the part drawn over
+  the cache every frame). Never with every-other-frame cascades, volumetric fog (it reads shadows along the view
+  rays), path tracing, MSAA, reflection probes or several views (as the CPU mask and the pyramid).
+
+Setting `rendering/gpu_driven/shadow_receiver_mask` (per frame, needs `cull_hidden_casters`), benches
+`--no-shadow-receiver-mask`.
+
+Lavapipe (/tmp/clustertest): on vs off bit-identical behind a wall, wall and camera moving every frame, MultiMesh
+moving every frame (cached far cascades), MSAA, reflection probe, FSR 2 with a resize, no shadows, and a glass pane
+over the sky catching the shadows of rocks out of view. Records drawn over all jobs 887 -> 418 (wall), 911 -> 428
+(moving). The glass case proves the boxes matter: without them 181 more rock records drop and 20,958 pixels change.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom
@@ -341,6 +370,10 @@ triangles is where it pays).
 - Feeley, "Interactive Wind and Vegetation in God of War", GDC 2019, gdcvault.com/play/1026036
 - Rockenbeck, "Blowing from the West: Simulating Wind in Ghost of Tsushima", GDC 2021, gdcvault.com/play/1027350
 - Wohllaib, "Procedural Grass in Ghost of Tsushima", GDC 2021, gdcvault.com/play/1027214
+- Bittner, Mattausch, Silvennoinen and Wimmer, "Shadow Caster Culling for Efficient Shadow Mapping", I3D 2011.
+- Epic Games, "Virtual Shadow Maps in Unreal Engine" (UE 5.7 docs),
+  dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine; receiver mask and cache
+  overrides: forums.unrealengine.com/t/2729511
 - Haar and Aaltonen, "GPU-Driven Rendering Pipelines", SIGGRAPH 2015 Advances,
   advances.realtimerendering.com/s2015/aaltonenhaar_siggraph2015_combined_final_footer_220dpi.pdf
 - Wihlidal, "Optimizing the Graphics Pipeline with Compute", GDC 2016, gdcvault.com/play/1023109

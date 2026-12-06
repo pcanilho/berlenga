@@ -2489,6 +2489,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		// A cascade drawn once and kept (cached, or kept for the next frame) serves receivers this frame's camera
 		// may not see: only those drawn for this frame alone are culled to its receivers.
 		cascade.masked = cull.receiver_mask && !cascade.cached && !(every_other && i >= from);
+		cascade.moving_masked = cull.receiver_mask && cascade.cached && !every_other;
 		if ((uint32_t)i < cull.shadows[p_shadow_index].drawn_cascade_count) {
 			k.projection = cascade.projection;
 			k.transform = cascade.transform;
@@ -4010,6 +4011,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				RendererSceneRender::RenderShadowData &rsd = render_shadow_data[max_shadows_used];
 				rsd.light = cull.shadows[i].light_instance;
 				rsd.pass = j;
+				rsd.receiver_masked = c.masked || c.moving_masked;
+				rsd.receiver_near = c.receiver_near;
+				rsd.receiver_far = c.receiver_far;
+				rsd.soft_expand = c.soft_expand;
 				rsd.instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
 				if (c.cached && light) {
 					// The still part is drawn again when the cascade's window or the light turned, the set of still
@@ -4206,6 +4211,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		render_shadow_data[i].dynamic_instances.clear();
 		render_shadow_data[i].cached = false;
 		render_shadow_data[i].static_redraw = true;
+		render_shadow_data[i].receiver_masked = false;
 	}
 	max_shadows_used = 0;
 
