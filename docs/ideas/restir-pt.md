@@ -463,8 +463,15 @@ frame does not drift), M, age, the rough and hybrid bits and the stagnancy (15-b
 over the three slots (75 MB at 1080p). Ward's LogLuv32, RTXDI's format, was tried first: its chromaticity steps land
 outside the gamut on saturated light and clamping them darkened the 1 spp night street by 0.4% (mean 82.04 against
 82.35). With RGB9E5: night 28.10 dB / 82.35 (before 28.12 / 82.35), metal room 24.70 (24.73), canopy 25.57 (25.57),
-night 64 spp mean 83.16 (83.16). Reuse off byte-identical. Total reuse memory: 320 bytes a pixel (664 MB at 1080p,
-295 MB at 720p internal).
+night 64 spp mean 83.16 (83.16). Reuse off byte-identical.
+
+The per-pixel surface record (written by the camera hit, read by every reuse pass that shades or shifts to the pixel)
+went from 35 to 30 uints: the coat fields go (rt_pt_x1_eligible() keeps coated surfaces out of reuse, so
+rt_ir_surface() sets no coat), the roughness is stored once, and halves share words (F0 with the motion offset's z,
+the diffuse and specular modes with the energy compensation's b, the shadow-ray offset's z with the transmittance's
+b). What a sample's light added stays float, since raygen subtracts it exactly; a half could overflow on a bright
+lamp. 1 spp night 28.14 dB / 82.35, enhanced night 23.99, metal room 24.70, canopy 25.56; reuse off byte-identical.
+Total reuse memory: 300 bytes a pixel (622 MB at 1080p, 276 MB at 720p internal).
 
 ## Sources
 

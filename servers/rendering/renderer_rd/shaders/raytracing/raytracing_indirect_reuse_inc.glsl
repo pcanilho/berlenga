@@ -24,18 +24,19 @@
 //   (0: sky), x2's normal, radiance (RGB9E5, rt_ir_pack_rgb()), W, M with the flags and stagnancy (one word), for a
 //   hybrid sample (step 3b-2: dir and dist then reach x3, x2's normal is x3's and the radiance comes from x3) its
 //   contribution at its surface (RGB9E5), the random number state of x1's lobe pick (step 3) and the path's seed.
-//   Record (closest hit -> raygen): the diffuse lobe's weight before its cosine and Burley
-//   factor (half rgb) and roughness, shading normal, geometric normal, where the surface
-//   was last frame (half offset) and the diffuse model; then the roughness of the current sample's x2
-//   (enhanced only, written by the first bounce's hit); then (raygen) the direction to the eye, the
-//   distance to it, and the share of samples shaded from the reservoir (-1: no surface to reuse on); then
-//   (closest hit, raytracing_restir_pt_inc.glsl) the surface's material for its BSDF (rt_ir_surface()) and the
-//   density of the current sample's bounce direction; then (closest hit, slice 4b) the current sample's positional
-//   light sample (deferred bit 31 | light + 1, its random numbers u, selection density, what it added as float rgb), the
-//   surface's lights word (deferred bit 31 | layers << 8 | receiver shadow mask), the sample's transmittance (half rgb)
-//   and the offset from x1 to the surface's shadow ray origin (half xyz); then the current sample's random number
-//   state before its lobe pick (rt_pt_lobe_begin()); then (closest hit at x2, rt_pt_x2_eval(), step 3b-2) the density of
-//   the bounce from x2 and x2's BSDF times the cosine for it (float rgb).
+//   Record (closest hit -> raygen), 30 uints: 0-1 the diffuse lobe's weight before its cosine and Burley factor (half
+//   rgb) and roughness, 2 shading normal, 3 geometric normal, 4-5 where the surface was last frame (half offset) and
+//   its dielectric F0; 6 the roughness of the current sample's x2 (enhanced only, written by the first bounce's hit);
+//   (raygen) 7 the direction to the eye, 8 the distance to it, 9 the share of samples shaded from the reservoir (-1: no
+//   surface to reuse on); (closest hit, raytracing_restir_pt_inc.glsl) 10-13 the rest of the surface's material for
+//   its BSDF (rt_ir_surface(): base colour and metalness, energy compensation, the diffuse and specular modes in 13's
+//   high half; no coat, rt_pt_x1_eligible()), 14 the density of the current sample's bounce direction; (closest hit,
+//   slice 4b) 15-17 the current sample's positional light sample (deferred bit 31 | light + 1, its random numbers u,
+//   selection density), 18-20 what it added (float rgb, taken back out exactly), 21-22 the sample's transmittance
+//   (half rgb, b in 22's low half), 23 the surface's lights word (deferred bit 31 | layers << 8 | receiver shadow
+//   mask), 24 and 22's high half the offset from x1 to the surface's shadow ray origin (half xyz); 25 the current
+//   sample's random number state before its lobe pick (rt_pt_lobe_begin()); (closest hit at x2, rt_pt_x2_eval(), step
+//   3b-2) 26 the density of the bounce from x2 and 27-29 x2's BSDF times the cosine for it (float rgb).
 
 #define RT_IR_BINDING 52
 layout(set = 0, binding = RT_IR_BINDING, std430) restrict buffer IndirectReuseBuffer {
@@ -45,7 +46,7 @@ rt_ir;
 
 #define RT_IR_HEADER 4u // must match RT_INDIRECT_REUSE_HEADER (render_raytracing.h)
 #define RT_IR_STRIDE 13u // must match RT_INDIRECT_REUSE_STRIDE
-#define RT_IR_RECORD 35u // must match RT_INDIRECT_REUSE_RECORD
+#define RT_IR_RECORD 30u // must match RT_INDIRECT_REUSE_RECORD
 #define RT_IR_SLOTS 3u // must match RT_INDIRECT_REUSE_SLOTS: two frames of reservoirs, then the temporal pass's
 #define RT_IR_TEMPORAL_SLOT 2u
 #define RT_IR_PAIR_VIS 6u // must match RT_INDIRECT_REUSE_PAIR_VIS
@@ -400,25 +401,26 @@ IRSurface rt_ir_surface(ivec2 p_pixel) {
 	s.V = rt_ir_unpack_dir(rt_ir.data[b + 7u]);
 	vec2 rg = unpackHalf2x16(rt_ir.data[b + 10u]);
 	vec2 b_metal = unpackHalf2x16(rt_ir.data[b + 11u]);
-	vec2 f0_coat = unpackHalf2x16(rt_ir.data[b + 12u]);
-	vec2 coat_alpha_rough = unpackHalf2x16(rt_ir.data[b + 13u]);
-	vec2 ec_rg = unpackHalf2x16(rt_ir.data[b + 14u]);
-	vec2 ec_b = unpackHalf2x16(rt_ir.data[b + 15u]);
-	uint modes = rt_ir.data[b + 17u];
+	vec2 dz_f0 = unpackHalf2x16(rt_ir.data[b + 5u]);
+	vec2 w_rough = unpackHalf2x16(rt_ir.data[b + 1u]);
+	vec2 ec_rg = unpackHalf2x16(rt_ir.data[b + 12u]);
+	uint ec_b_modes = rt_ir.data[b + 13u];
+	vec2 ec_b = unpackHalf2x16(ec_b_modes & 0xFFFFu);
+	uint modes = ec_b_modes >> 16u;
 	s.mat.baseColor = vec3(rg, b_metal.x);
 	s.mat.metalness = b_metal.y;
 	s.mat.emissive = vec3(0.0);
-	s.mat.roughness = coat_alpha_rough.y;
-	s.mat.dielectricF0 = f0_coat.x;
+	s.mat.roughness = w_rough.y;
+	s.mat.dielectricF0 = dz_f0.y;
 	s.mat.transmissivness = 0.0;
 	s.mat.opacity = 1.0;
 	s.mat.energyCompensation = vec3(ec_rg, ec_b.x);
 	s.mat.backlight = vec3(0.0);
 	s.mat.diffuseMode = modes & 0xFFu;
 	s.mat.specularMode = (modes >> 8u) & 0xFFu;
-	s.mat.clearcoat = f0_coat.y;
-	s.mat.clearcoatAlpha = coat_alpha_rough.x;
-	s.mat.coatNormal = rt_ir_unpack_dir(rt_ir.data[b + 16u]);
+	s.mat.clearcoat = 0.0; // rt_pt_x1_eligible()
+	s.mat.clearcoatAlpha = 0.0;
+	s.mat.coatNormal = s.N;
 	s.mat.specularNormal = vec3(0.0);
 	s.mat.subsurface = 0.0;
 	s.mat.hair = 0.0;
@@ -429,11 +431,11 @@ IRSurface rt_ir_surface(ivec2 p_pixel) {
 	s.mat.hairCards = false;
 	s.mat.anisotropy = 0.0;
 	s.mat.anisoTangent = vec3(1.0, 0.0, 0.0);
-	uint lw = rt_ir.data[b + 25u];
+	uint lw = rt_ir.data[b + 23u];
 	s.lights = (lw & 0x80000000u) != 0u;
 	s.shadow_mask = lw & 0xFFu;
 	s.layers = (lw >> 8u) & 0xFFFFFu;
-	s.offset = s.lights ? vec3(unpackHalf2x16(rt_ir.data[b + 28u]), unpackHalf2x16(rt_ir.data[b + 29u]).x) : vec3(0.0);
+	s.offset = s.lights ? vec3(unpackHalf2x16(rt_ir.data[b + 24u]), unpackHalf2x16(rt_ir.data[b + 22u]).y) : vec3(0.0);
 	return s;
 }
 
@@ -656,7 +658,7 @@ bool rt_ir_reconnectable_at(ivec2 p_pixel, vec3 x0, vec3 x1, vec3 x2, vec3 n2, f
 	float rhs = RT_IR_FOOTPRINT_C * 4.0 * PI * e2 / c0;
 	float footprint = PI * d2 / max(c1 * c2, 1e-8);
 	if (unpackHalf2x16(rt_ir.data[b + 11u]).y >= 0.5) {
-		float r1 = unpackHalf2x16(rt_ir.data[b + 13u]).y;
+		float r1 = unpackHalf2x16(rt_ir.data[b + 1u]).y;
 		float a1 = r1 * r1;
 		footprint = 4.0 * PI * a1 * a1 * d2 / max(c2, 1e-8);
 	}
@@ -754,13 +756,13 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 	c.W = 0.0;
 	c.age = 0u;
 	c.stagnancy = 0.0;
-	c.lobe_rng = rt_ir.data[b + 30u];
+	c.lobe_rng = rt_ir.data[b + 25u];
 	c.hybrid = false;
 	c.F = vec3(0.0);
 	c.seed = 0u;
 	// The path's density for the direction (all the surface's lobes, surface_continuation_pdf(), recorded by the
 	// hit), in area measure at x2 when it reached a surface.
-	float pdf = uintBitsToFloat(rt_ir.data[b + 18u]);
+	float pdf = uintBitsToFloat(rt_ir.data[b + 14u]);
 	if (!(pdf > 0.0)) {
 		return;
 	}
@@ -800,15 +802,15 @@ void rt_ir_fresh_add(inout IRFresh f, vec3 x1, bool p_traced, vec3 p_dir, bool p
 // weight over its own strategy is one over the samples.
 void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inout uint rng) {
 	uint b = rt_ir_record_base(ivec2(RT_LAUNCH_ID.xy));
-	uint word = rt_ir.data[b + 19u];
+	uint word = rt_ir.data[b + 15u];
 	if ((word & 0x80000000u) == 0u) {
 		return;
 	}
 	vec3 throughput = vec3(unpackHalf2x16(rt_ir.data[b]), unpackHalf2x16(rt_ir.data[b + 1u]).x);
-	vec3 added = uintBitsToFloat(uvec3(rt_ir.data[b + 22u], rt_ir.data[b + 23u], rt_ir.data[b + 24u]));
+	vec3 added = uintBitsToFloat(uvec3(rt_ir.data[b + 18u], rt_ir.data[b + 19u], rt_ir.data[b + 20u]));
 	p_radiance -= throughput * added;
 	uint light = word & 0xFFFFu;
-	float pdf = uintBitsToFloat(rt_ir.data[b + 21u]);
+	float pdf = uintBitsToFloat(rt_ir.data[b + 17u]);
 	if (light == 0u || !(pdf > 0.0) || !(max(added.r, max(added.g, added.b)) > 0.0)) {
 		return; // none, blocked, or nothing towards the eye: no candidate
 	}
@@ -819,8 +821,8 @@ void rt_ir_fresh_add_light(inout IRFresh f, vec3 x1, inout vec3 p_radiance, inou
 	c.dir = surf.N;
 	c.dist = -float(light);
 	c.n2 = surf.N;
-	c.u = unpackUnorm2x16(rt_ir.data[b + 20u]);
-	c.L = vec3(unpackHalf2x16(rt_ir.data[b + 26u]), unpackHalf2x16(rt_ir.data[b + 27u]).x);
+	c.u = unpackUnorm2x16(rt_ir.data[b + 16u]);
+	c.L = vec3(unpackHalf2x16(rt_ir.data[b + 21u]), unpackHalf2x16(rt_ir.data[b + 22u]).x);
 	c.M = 1u;
 	c.rough = true; // a light sample moves to any surface
 	c.W = 0.0;
@@ -854,9 +856,9 @@ bool rt_ir_fresh_add_hybrid(inout IRFresh f, vec3 x0, vec3 x1, vec3 p_dir1, vec3
 		vec3 E2, vec3 L3, uint p_seed, inout uint rng) {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
 	uint b = rt_ir_record_base(pixel);
-	float p1 = uintBitsToFloat(rt_ir.data[b + 18u]);
-	float p2 = uintBitsToFloat(rt_ir.data[b + 31u]);
-	vec3 f2 = uintBitsToFloat(uvec3(rt_ir.data[b + 32u], rt_ir.data[b + 33u], rt_ir.data[b + 34u]));
+	float p1 = uintBitsToFloat(rt_ir.data[b + 14u]);
+	float p2 = uintBitsToFloat(rt_ir.data[b + 26u]);
+	vec3 f2 = uintBitsToFloat(uvec3(rt_ir.data[b + 27u], rt_ir.data[b + 28u], rt_ir.data[b + 29u]));
 	if (!(p1 > 0.0) || !(p2 > 0.0) || !rt_ir_edge_reconnectable(pixel, x0, x1, x2, n2, p_x3_hit, x3, n3)) {
 		return false;
 	}
@@ -877,7 +879,7 @@ bool rt_ir_fresh_add_hybrid(inout IRFresh f, vec3 x0, vec3 x1, vec3 p_dir1, vec3
 	c.n2 = p_x3_hit ? n3 : surf.N;
 	c.L = L3;
 	c.M = 1u;
-	c.lobe_rng = rt_ir.data[b + 30u];
+	c.lobe_rng = rt_ir.data[b + 25u];
 	c.hybrid = true;
 	c.seed = p_seed;
 	c.F = rt_ir_f(surf, p_dir1) / p1 * g * (E2 * p2 + f2 * L3);
