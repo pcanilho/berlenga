@@ -92,7 +92,8 @@ GPU timings go on the PC bench list at the end.
 
 - **Fewer, earlier pipeline compiles.** Count shader variants per system, drop dead specialisations,
   and precompile the pipelines a scene will need at load (Unreal 5's PSO precaching; Godot 4.4's
-  ubershader + background specialisation). Cloud-measurable as compile count, ms and RSS.
+  ubershader + background specialisation). Cloud-measurable as compile count, ms and RSS. Path tracing
+  pipelines: [pipeline-precompilation.md](pipeline-precompilation.md) (recorded variants, parallel hit groups).
 
 ## Latest work (2025–2026) and what it means here
 
