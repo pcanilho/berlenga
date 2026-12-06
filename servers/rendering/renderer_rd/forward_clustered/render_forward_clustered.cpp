@@ -752,7 +752,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 								}
 							}
 							if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
-								if (mesh_hiz.phase == 1 && shader->mesh_hiz_safe && !(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && i < mesh_hiz.element_slot.size()) {
+								if (mesh_hiz.phase == 1 && shader->mesh_hiz_safe && i < mesh_hiz.element_slot.size()) {
 									const uint32_t entries = meshlet_count * mesh_instances;
 									mesh_hiz.list_wanted += entries;
 									mesh_hiz.slots_wanted++;
