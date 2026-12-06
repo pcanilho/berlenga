@@ -37,7 +37,7 @@ pipeline, after the shadow texel LOD work (trees.md 9f).
   speed.
 - RTClusters already cuts LOD 0 indices into clusters of 128 triangles and 256 vertices for the path tracer.
 
-## Plan (each step pushed on its own, switch `rendering/mesh_lod/mesh_shader_clusters`, on where supported)
+## Plan (each step pushed on its own, settings under `rendering/mesh_shading/`, on where supported)
 
 1. **RD mesh shading.** Add task and mesh stages to RenderingDevice, the shader container and the GLSL builder
    (`#[task]`, `#[mesh]`). Render pipelines without vertex input, and `draw_list_draw_mesh_tasks`, its indirect form
@@ -60,6 +60,29 @@ pipeline, after the shadow texel LOD work (trees.md 9f).
 6. **Cluster LOD.** A meshopt clusterlod DAG per surface replaces whole-surface LOD switches. The cut is chosen per
    cluster on screen error, as in `vk_lod_clusters`, and the path tracer's RTClusters can take the same cut. This
    step comes after the 4090 numbers of steps 3 and 4.
+
+## What the fork does (6 Dec)
+
+- Step 1 (f29e0d2f): task and mesh stages in RenderingDevice and the Vulkan driver, mesh task draws.
+  docs/bench/mesh_shading, lavapipe: `MESH_TEST differing=0`.
+- Step 2 (8637760b): every static triangle surface and each of its LODs is split into meshlets on a worker thread
+  right after it is added (`mesh_storage_meshlets.cpp`), not on first draw: the source arrays are only on the CPU then.
+  64 / 124, `meshopt_optimizeMeshlet`, sphere and snorm8 cone bounds. One buffer per surface: a 16-word header with
+  the vertex fetch layout and buffer addresses, 8-word records, vertex words, one word per triangle. Skinned, blend
+  shape and in-place-edited surfaces keep the vertex path. Setting `rendering/mesh_shading/meshlets` (restart).
+- Step 3, shadows (c5c92483): ShaderRD builds the task and mesh stages of a `USE_MESH_SHADING` variant from the
+  vertex template, so material vertex() code and varyings run unchanged in the mesh stage (inputs become globals the
+  stage fetches by address, outputs become per-vertex arrays). Forward+ `SHADER_VERSION_MESH_DEPTH_PASS` draws static
+  triangle surfaces, MultiMesh included, in shadow passes. The task stage tests 32 meshlets a workgroup: bounding
+  sphere against the pass frustum and the normal cone (shadow passes cull front faces, so the cone is flipped there),
+  only for materials that move no vertex. Setting `rendering/mesh_shading/shadow_passes` (every frame). On a CPU device
+  the path is off unless `rendering/mesh_shading/cpu_devices` (lavapipe emulates it 4x slower than the vertex path).
+  docs/bench/mesh_shadows, lavapipe: `MESH_SHADOW_TEST differing=0`. 4090 timing: next-batch-mega-geometry.md.
+- Raster uniforms are reflected visible to vertex and fragment whatever stage uses them (Vulkan: vertex covers task and
+  mesh), so the vertex and mesh variants share uniform set layouts.
+- The depth prepass waits for step 4: its depth must equal the colour pass's exactly, so both draw through the same
+  stage.
+- Not yet: HiZ occlusion in the task stage, PR 441's surviving instance list, per-triangle culling in the mesh stage.
 
 Parity: raster with and without mesh shading must match at 100% crop. The same triangles are drawn, and culling only
 removes meshlets that draw nothing.
