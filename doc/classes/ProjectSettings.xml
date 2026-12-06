@@ -3621,6 +3621,9 @@
 		<member name="rendering/rendering_device/acceleration_structure/max_scratch_buffer_size_mb" type="int" setter="" getter="" default="256">
 			The maximum size in megabytes of the scratch buffer shared by acceleration structures built together in one batch, as the path tracer does. Builds take consecutive ranges of it. The buffer starts small and doubles whenever the rest is too small, until it reaches this size; after that, the next build waits for the previous ones and starts over at the beginning. Larger values let more builds run concurrently. A single build that needs more than this grows the buffer to fit and prints a warning.
 		</member>
+		<member name="rendering/rendering_device/async_compute" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and the GPU has a compute queue family of its own, passes that opt in run on a compute queue beside the main queue. Today that is the path tracer's acceleration structure builds: the main queue signals after the work the builds depend on and waits before the first work that reads them, so the sky, lights and other work recorded in between overlap the builds. Buffers are then shared by both queue families. Frames are unchanged; GPU timestamps around an async pass no longer measure it. The environment variable [code]RD_ASYNC_COMPUTE[/code] ([code]0[/code], [code]1[/code], or [code]force[/code] to use a second queue of the main family for testing) overrides this setting.
+		</member>
 		<member name="rendering/rendering_device/d3d12/agility_sdk_version" type="int" setter="" getter="" default="618">
 			Version code of the [url=https://devblogs.microsoft.com/directx/directx12agility/]Direct3D 12 Agility SDK[/url] to use ([code]D3D12SDKVersion[/code]). This must match the [i]minor[/i] version that is installed next to the editor binary and in the export templates directory for the current editor version. For example, if you have [code]1.618.5[/code] installed, you need to input [code]618[/code] here.
 		</member>
@@ -3690,6 +3693,9 @@
 		<member name="rendering/rendering_device/fallback_to_vulkan" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer will fall back to Vulkan if Direct3D 12 (on Windows) or Metal (on macOS x86_64) are not supported. The fallback is always attempted regardless of this setting if Direct3D 12 (Windows) or Metal (macOS) driver support was disabled at compile time.
 			[b]Note:[/b] This setting is implemented on Windows and macOS.
+		</member>
+		<member name="rendering/rendering_device/parallel_command_recording" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the render graph replays a large frame into several command buffers on worker threads, cut between its dependency levels and balanced by recorded size, and submits them together in order. The commands, barriers and their order are the same as with one command buffer, so frames are unchanged; the render thread spends less time recording. Small frames, frames that need the swap chain blit or a driver workaround in a command buffer of their own, and runs with [code]--accurate-breadcrumbs[/code] record on one thread, and so does a CPU device (software Vulkan), where recording on several threads costs more than it saves. The environment variable [code]RD_PARALLEL_RECORDING[/code] ([code]0[/code] or [code]1[/code]) overrides this setting.
 		</member>
 		<member name="rendering/rendering_device/pipeline_cache/enable" type="bool" setter="" getter="" default="true">
 			Enable the pipeline cache that is saved to disk if the graphics API supports it.
