@@ -19,6 +19,8 @@ extends Node3D
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --sky-params=name:value,...  the weather sky's shader parameters (cloud_steps, cloud_light_steps, ...): cost A/B
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution
+#   --sky-reprojection-block8  the sky draws one pixel of each 8x8 block a frame, following the cloud layer
+#   --sky-reprojection-settled  one 4x4 tile in 16 a frame (each pixel every 256 frames), revealed sky at the 4x4 rate
 #   --no-cover-map   the weather sky computes its cover noises per sample instead of reading the baked map
 #   --no-sky-view-table  the weather sky marches the whole air per pixel (no sky-view table)
 #   --no-cell-mask   the weather sky's cloud search walks every neighbouring cell
@@ -373,6 +375,10 @@ func _ready() -> void:
 	if OS.get_cmdline_user_args().has("--rt-unbudgeted"):
 		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
 			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--set="): # --set=<setting path>:<value>, e.g. --set=rendering/pathtracing/radiance_cache:0
+			var kv := a.substr(6).split(":")
+			ProjectSettings.set_setting(kv[0], str_to_var(kv[1]))
 	if OS.get_environment("GRASS_DIAG").contains("nolod"):
 		get_viewport().mesh_lod_threshold = 0.0 # Full meshes at every distance (to tell mesh LOD faults apart).
 	if OS.get_environment("GRASS_BARE") == "0":
@@ -1006,6 +1012,10 @@ void fragment() {
 		for a in OS.get_cmdline_user_args():
 			if a == "--sky-reprojection-half":
 				ProjectSettings.set_setting("rendering/environment/sky/reprojection_resolution", 1)
+			if a == "--sky-reprojection-block8":
+				ProjectSettings.set_setting("rendering/environment/sky/reprojection_block", 1)
+			if a == "--sky-reprojection-settled":
+				ProjectSettings.set_setting("rendering/environment/sky/reprojection_block", 2)
 			if a.begins_with("--sky-params="):
 				for pair in a.substr(13).split(","):
 					var nv := pair.split(":")

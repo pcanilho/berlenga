@@ -558,9 +558,12 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 
 	AccelerationStructure acceleration_structure;
 	acceleration_structure.type = RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-	// Static fast-trace structures are compacted after their build; refitted or fast-build ones would gain little.
+	// Static fast-trace structures are compacted after their build. Fast-build structures without ALLOW_UPDATE are rebuilt
+	// whenever they change, so they stay as they are; updatable ones are compacted when dynamic compaction is on.
 	BitField<AccelerationStructureFlagBits> flags = p_flags;
-	if (acceleration_structure_compaction.enabled && !flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT) && !flags.has_flag(ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT)) {
+	const bool updatable = flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
+	const bool static_compactable = !updatable && !flags.has_flag(ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT);
+	if (acceleration_structure_compaction.enabled && (static_compactable || (updatable && acceleration_structure_compaction.dynamic_enabled))) {
 		flags.set_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
 		acceleration_structure.compactable = true;
 	} else {
@@ -773,9 +776,10 @@ Error RenderingDevice::blas_build(RID p_blas) {
 
 	blas->invalidated = false;
 	blas->build_serial = ++acceleration_structure_build_serial;
+	blas->topology_serial = blas->build_serial;
 	_blas_remove_tlas_dependencies(blas, p_blas);
 	if (blas->compactable) {
-		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->build_serial });
+		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->topology_serial });
 	}
 
 	return OK;
@@ -789,6 +793,11 @@ Error RenderingDevice::blas_update(RID p_blas) {
 	ERR_FAIL_NULL_V_MSG(blas, ERR_INVALID_PARAMETER, "BLAS argument is not valid.");
 	// A refit reads the previous build; refitting a BLAS that never built would traverse uninitialized memory.
 	ERR_FAIL_COND_V_MSG(blas->invalidated, ERR_INVALID_PARAMETER, "BLAS has never been built; build it before updating it.");
+	if (blas->compacted && blas->compacted_frame == frames_drawn) {
+		// A batch of this frame copies it into compacted storage, and nothing orders this tracked refit after that
+		// untracked copy: build it instead, into full storage.
+		return blas_build(p_blas);
+	}
 
 	Error err = _acceleration_structure_scratch_buffer_create(blas);
 	ERR_FAIL_COND_V(err != OK, err);
@@ -1235,9 +1244,12 @@ Error RenderingDevice::_blas_batch_add(RID p_blas, bool p_refit) {
 
 	blas->invalidated = false;
 	blas->build_serial = acceleration_structure_build_serial;
+	if (!refit) {
+		blas->topology_serial = blas->build_serial;
+	}
 	_blas_remove_tlas_dependencies(blas, p_blas);
 	if (blas->compactable && !refit) {
-		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->build_serial });
+		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->topology_serial });
 	}
 	return OK;
 }
@@ -1421,8 +1433,8 @@ void RenderingDevice::_acceleration_structure_compaction_record_copies(Span<RID>
 			continue;
 		}
 		AccelerationStructure *blas = acceleration_structure_owner.get_or_null(pending.blas);
-		// Freed, or built again since its size was asked: the newer build has its own query.
-		if (blas == nullptr || blas->compacted || blas->invalidated || blas->build_serial != pending.build_serial) {
+		// Freed, or built again since its size was asked: the newer build has its own query. Refits since keep the size.
+		if (blas == nullptr || blas->compacted || blas->invalidated || blas->topology_serial != pending.build_serial) {
 			continue;
 		}
 		// Built again in this batch: the same.
@@ -1452,6 +1464,7 @@ void RenderingDevice::_acceleration_structure_compaction_record_copies(Span<RID>
 		driver->acceleration_structure_debug_record_build(blas->driver_id, false, frames_drawn);
 
 		blas->compacted = true;
+		blas->compacted_frame = frames_drawn;
 		compaction.retired.push_back({ old_storage, compaction.relocation_serial });
 		compaction.stats.compacted++;
 		compaction.stats.bytes_before += before;
@@ -1480,7 +1493,7 @@ void RenderingDevice::_acceleration_structure_compaction_record_queries() {
 	for (; taken < compaction.backlog.size() && first + count < AccelerationStructureCompaction::QUERIES_PER_FRAME; taken++) {
 		const AccelerationStructureCompaction::Query query = compaction.backlog[taken];
 		const AccelerationStructure *blas = acceleration_structure_owner.get_or_null(query.blas);
-		if (blas == nullptr || blas->compacted || blas->invalidated || blas->build_serial != query.build_serial) {
+		if (blas == nullptr || blas->compacted || blas->invalidated || blas->topology_serial != query.build_serial) {
 			continue;
 		}
 		if (count == 0) {
@@ -10055,6 +10068,11 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	acceleration_structure_compaction.enabled = bool(GLOBAL_GET("rendering/rendering_device/acceleration_structure/compaction")) &&
 			(has_feature(SUPPORTS_RAYTRACING_PIPELINE) || has_feature(SUPPORTS_RAY_QUERY)) && driver->acceleration_structure_compaction_is_supported();
 	acceleration_structure_compaction.move_all = OS::get_singleton()->get_environment("RD_BLAS_COMPACTION_MOVE_ALL") == "1";
+	acceleration_structure_compaction.dynamic_enabled = bool(GLOBAL_GET("rendering/rendering_device/acceleration_structure/dynamic_compaction"));
+	const String dynamic_compaction_env = OS::get_singleton()->get_environment("RD_BLAS_DYNAMIC_COMPACTION");
+	if (!dynamic_compaction_env.is_empty()) {
+		acceleration_structure_compaction.dynamic_enabled = dynamic_compaction_env.to_int() != 0;
+	}
 	for (uint32_t i = 0; i < frames.size() && acceleration_structure_compaction.enabled; i++) {
 		frames[i].compaction_query_pool = driver->acceleration_structure_size_query_pool_create(AccelerationStructureCompaction::QUERIES_PER_FRAME);
 		if (!frames[i].compaction_query_pool) {

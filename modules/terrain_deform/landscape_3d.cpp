@@ -3600,9 +3600,7 @@ void Landscape3D::_refresh_area() {
 		const float h = gen->get_height(Vector3(origin.x + MIN(p_x, vw - 1) * spacing, 0.0, origin.y + MIN(p_z, vh - 1) * spacing));
 		return Math::is_nan(h) ? 0.0f : h;
 	};
-	if (paged) {
-		page_cache_base = String(); // the world cache holds pages of the old ground
-	}
+	page_cache_base = String(); // the world cache holds pages (or unpaged heights) of the old ground
 	_bump_height_gen();
 	LocalVector<int> reread;
 	LocalVector<int> measure; // the chunks to measure again (in parallel)
@@ -3724,6 +3722,9 @@ void Landscape3D::_refresh_area() {
 
 /* Streaming heights (docs/ideas/terrain.md, "Landscape3D: streaming and off-thread builds") */
 
+// Unpaged heights in the world cache: floats as computed (the paged pieces are 1/256 m steps, stage "land_heights").
+static const char *LS_FULL_STAGE = "land_heights_f";
+
 const TerrainGenerator3D *Landscape3D::_stream_generator() const {
 	return stream_source.is_valid() ? Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(stream_source)) : nullptr;
 }
@@ -3737,9 +3738,26 @@ void Landscape3D::_coarse_task(uint32_t p_row, void *p_userdata) {
 	TerrainGenerator3D::FarRead far;
 	const int z = MIN(int(p_row) * 4, gh - 1);
 	const real_t wz = origin.y + MIN(z, vh - 1) * spacing;
-	for (int x = 0; x < gw; x += 4) {
+	const int n = (gw + 3) / 4;
+	LocalVector<float> row;
+	row.resize(n);
+	String name;
+	if (!page_cache_base.is_empty()) {
+		name = _page_name(2, int(p_row));
+		if (WorldCache::load(LS_FULL_STAGE, name, reinterpret_cast<uint8_t *>(row.ptr()), sizeof(float) * n)) {
+			for (int k = 0; k < n; k++) {
+				heights[size_t(z) * gw + size_t(k) * 4] = row[k];
+			}
+			return;
+		}
+	}
+	for (int x = 0, k = 0; x < gw; x += 4, k++) {
 		const float h = gen->get_height(Vector3(origin.x + MIN(x, vw - 1) * spacing, 0.0, wz));
 		heights[size_t(z) * gw + x] = Math::is_nan(h) ? 0.0f : h;
+		row[k] = heights[size_t(z) * gw + x];
+	}
+	if (!name.is_empty()) {
+		WorldCache::store(LS_FULL_STAGE, name, reinterpret_cast<const uint8_t *>(row.ptr()), sizeof(float) * n);
 	}
 }
 
@@ -4207,6 +4225,13 @@ bool Landscape3D::_read_page(int p_chunk, const TerrainGenerator3D *p_gen, Local
 	const int z0 = (p_chunk / cw) * chunk_quads;
 	r_h.resize(row * row);
 	String name;
+	if (!paged && !page_cache_base.is_empty()) {
+		name = _page_name(1, p_chunk);
+		if (WorldCache::load(LS_FULL_STAGE, name, reinterpret_cast<uint8_t *>(r_h.ptr()), sizeof(float) * r_h.size())) {
+			pages_loaded.fetch_add(1, std::memory_order_relaxed);
+			return true;
+		}
+	}
 	if (paged && !page_cache_base.is_empty()) {
 		name = _page_name(1, p_chunk);
 		LocalVector<int32_t> q;
@@ -4228,6 +4253,9 @@ bool Landscape3D::_read_page(int p_chunk, const TerrainGenerator3D *p_gen, Local
 		}
 	}
 	TerrainGenerator3D::far_reads -= far;
+	if (!paged && !name.is_empty()) {
+		WorldCache::store(LS_FULL_STAGE, name, reinterpret_cast<const uint8_t *>(r_h.ptr()), sizeof(float) * r_h.size());
+	}
 	if (paged) {
 		pages_computed.fetch_add(1, std::memory_order_relaxed);
 		if (!name.is_empty()) {
@@ -5075,7 +5103,9 @@ bool Landscape3D::rebuild() {
 		page_cache_base = String();
 		pages_loaded.store(0);
 		pages_computed.store(0);
-		if (paged && WorldCache::is_enabled()) {
+		// Not paged, the heights are kept as computed (floats, bit for bit) under their own base and stage, so a warm
+		// launch reads the whole grid instead of sampling the generator again (issue 431: about 16 s of setup).
+		if (WorldCache::is_enabled()) {
 			WorldCacheKey key("land_heights_base");
 			if (key.object(gen)) {
 				gen->hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
@@ -5083,6 +5113,9 @@ bool Landscape3D::rebuild() {
 				key.bytes(place, sizeof(place));
 				const int32_t dims[] = { vw, vh, gw, gh, chunk_quads, COARSE_BLOCK, 256 };
 				key.bytes(dims, sizeof(dims));
+				if (!paged) {
+					key.value(int32_t(1)); // full floats, not 1/256 m steps
+				}
 				page_cache_base = key.finish();
 			}
 		}

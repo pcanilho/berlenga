@@ -1912,6 +1912,7 @@ void WeatherMap3D::_notification(int p_what) {
 			_apply_haze();
 			_update_shafts();
 			_update_sky_view_table();
+			_update_sky_reprojection_layer();
 			_update_cloud_cell_mask();
 			_update_contact(wdt);
 			_tracks_step(float(dt));

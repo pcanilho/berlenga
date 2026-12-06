@@ -631,7 +631,7 @@ private:
 	// the editor and in the game, unless a script has generated it first; the sea, lakes and rivers are then built as
 	// internal children (not saved), rivers from water_river_min_area up.
 	bool generate_on_ready = true;
-	bool cache_stages = true; // the erosion run and the falls in the world cache
+	bool cache_stages = true; // the erosion run, the falls and the droplet tiles in the world cache
 	bool water_on_ready = true;
 	bool knob_regenerate_queued = false;
 	void _knob_changed();
