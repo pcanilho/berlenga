@@ -119,6 +119,9 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["POINT_SIZE"] = ShaderLanguage::TYPE_FLOAT;
 	// Metres along NORMAL that tessellated displacement raises the surface by (docs/ideas/tessellated-displacement.md).
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["DISPLACEMENT"] = ShaderLanguage::TYPE_FLOAT;
+	// Metres between the points DISPLACEMENT is sampled at where the path tracer dices the surface; 0 elsewhere (the
+	// mesh's own vertices), so a material can filter its height to the spacing it is sampled at.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["DISPLACEMENT_SPACING"] = constt(ShaderLanguage::TYPE_FLOAT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["Z_CLIP_SCALE"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_ID"] = constt(ShaderLanguage::TYPE_INT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
