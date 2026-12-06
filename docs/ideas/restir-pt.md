@@ -499,6 +499,18 @@ Enhanced 24.86 (24.70), canopy 25.60 (25.56); night 64 spp mean 83.164 against 8
 The night street gains most: pixels at the walls' and kerbs' edges stop losing partners to the plane test. Frame cost
 needs the 4090 (the pair pass's extra rays at edges, and eight scores a pixel in the temporal pass).
 
+## The duplication cap's price on raw images
+
+The Enhanced rules lose about 4 dB on the 1 spp night street (23.99 against 28.12). A/B on lavapipe (480x270, 16
+frames): all of it is the duplication cap (section 5 of the paper, c_cap = lerp(20, 1, D^0.1)); without it, Enhanced
+scores 28.11 (the footprint test alone changes nothing here: 24.02 with the old fixed roughness rule instead). With
+the camera panning 8 cm a frame: 23.60 with the cap, 25.24 without (reference: the still end view at 256 spp). The
+paper accepts this on purpose: the cap shortens history where copies of one sample cover the neighbourhood, which
+raises raw noise and darkens slightly (theirs: 3.25% mean energy loss; ours: night mean 82.20 against 82.36), so that
+the denoiser sees no blotches. Whether it pays off is a question for Ray Reconstruction's output, which lavapipe cannot
+run. rendering/pathtracing/indirect_reuse_duplication_cap (default on, bit 5 of the reuse state = off) lets the 4090
+batch compare both under RR (pc-jobs/next-batch-restir.md).
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path

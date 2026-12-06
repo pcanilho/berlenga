@@ -111,7 +111,7 @@ bool rt_ir_enabled() {
 }
 
 uint rt_ir_state() {
-	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced, bit 3: guiding
+	return uint(get_rt_param(RT_PARAM_INDIRECT_REUSE)) - 1u; // bit 0: slot written, bit 1: last frame's valid, bit 2: enhanced, bit 3: guiding, bit 4: neighbour selection, bit 5: no duplication cap
 }
 
 // rendering/pathtracing/indirect_reuse_enhanced: the ReSTIR PT Enhanced pieces (Lin, Kettunen and Wyman, I3D 2026).
@@ -1221,7 +1221,7 @@ void rt_ir_temporal_pass() {
 	res[0] = fresh;
 	uint count = 1u;
 	if (has_prev) {
-		prev.M = min(prev.M, rt_ir_enhanced() ? rt_ir_decorrelated_cap(prev_q, prev, rng) : RT_IR_M_CAP);
+		prev.M = min(prev.M, rt_ir_enhanced() && (state & 32u) == 0u ? rt_ir_decorrelated_cap(prev_q, prev, rng) : RT_IR_M_CAP);
 		prev.age = min(prev.age + 1u, RT_IR_AGE_MAX); // a frame older
 		res[count++] = prev;
 	}
