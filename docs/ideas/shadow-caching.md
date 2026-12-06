@@ -112,5 +112,15 @@ Settings: `rendering/lights_and_shadows/directional_shadow/near_cascades_cached`
 - Bugs met on the way, for whoever extends this: a sub-rectangle's projection must be the cascade's own projection
   rescaled in clip space (`to_rect * light_projection`), since the light's range is not the cascade's depth range;
   and the hold test must use the sine (cross product), since a cosine this close to 1 is 1 in float.
+- Staggered sun-turn redraws (`cached_sun_turn_staggered`, on): all cascades' holds are about the same angle, so
+  they used to follow the light in the same frame. Now, while none has to, the one furthest past half its hold
+  follows it early. Sun turning 0.002 degrees a frame: shadow objects p95 4,357 to 3,516 and max 4,377 to 3,564,
+  mean 1,573 to 1,729; at the real sun's rate the max stays about 3,500 (one far cascade drawn whole). Worst tile
+  46.1 dB. The PC decides whether the higher mean costs more than the lower peaks save.
+- Newest sources weighed (6 Dec): Indiana Jones and the Great Circle (REAC 2025) updates dynamic sun shadows every
+  third frame (not taken: moving shadows would lag, a visible loss) and spreads static cache updates over up to 30
+  frames (next step here: a cascade's full redraw drawn in bands into a spare layer over several frames). UE 5.7
+  turns VSM receiver masks on by default; here `cull_hidden_casters` already masks the moving casters of cached
+  cascades (the still layer cannot be masked, since it serves later views).
 - Tried and dropped: culling a cached cascade's casters by its whole window instead of the slice (fewer page
   changes, but under 3% fewer objects and 4 dB lower on the worst tile).
