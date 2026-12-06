@@ -5,6 +5,7 @@ extends Node3D
 # godot --path docs/bench/grass --rendering-driver vulkan -- [options]
 #   --test           checks, print PASS/FAIL, quit
 #   --raster         raster only (default path traced)
+#   --no-instance-state  rendering/gpu_driven/instance_state off: each vertex() works its plant wind out itself (A/B)
 #   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
 #                    --taa, --spp, --frames, --out (e.g. a raster and a path traced pair); the scene args stay on the command line
 #   --spp=N          path tracing samples (default 16)
@@ -383,6 +384,7 @@ func _ready() -> void:
 			test = true
 			raster = true # Checks only: no need to path trace every frame.
 		elif a == "--raster": raster = true
+		elif a == "--no-instance-state": ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
 		elif a == "--weather": weather = true
 		elif a == "--fairy": fairy = true
 		elif a == "--deer-bed": deer_bed = true
