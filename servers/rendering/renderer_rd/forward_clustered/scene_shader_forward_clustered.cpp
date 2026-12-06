@@ -819,7 +819,9 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 		switch (p_pipeline_key.version) {
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS:
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MULTIVIEW:
-				blend_state = blend_state_depth_normal_roughness;
+				// A second attachment holds triangle IDs (docs/ideas/visibility-buffer.md): the ubershader key carries
+				// no specialization, so go by the framebuffer.
+				blend_state = RD::get_singleton()->framebuffer_format_get_color_attachment_count(p_pipeline_key.framebuffer_format_id) > 1 ? RD::PipelineColorBlendState::create_disabled(2) : blend_state_depth_normal_roughness;
 				break;
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI:
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW:

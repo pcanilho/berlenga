@@ -149,6 +149,7 @@ public:
 				uint32_t volumetric_fog_sampling : 2; // RSE::EnvironmentVolumetricFogSampling.
 				uint32_t material_feedback : 1; // Texture streaming: write the sampled mips (TextureStreaming).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
+				uint32_t visibility_ids : 1; // The normal-roughness prepass also writes triangle IDs (docs/ideas/visibility-buffer.md).
 			};
 		};
 

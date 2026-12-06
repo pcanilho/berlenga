@@ -4640,6 +4640,16 @@ RenderingDevice::TextureSamples RenderingDevice::framebuffer_format_get_texture_
 	return E->value.pass_samples[p_pass];
 }
 
+uint32_t RenderingDevice::framebuffer_format_get_color_attachment_count(FramebufferFormatID p_format, uint32_t p_pass) {
+	_THREAD_SAFE_METHOD_
+
+	HashMap<FramebufferFormatID, FramebufferFormat>::Iterator E = framebuffer_formats.find(p_format);
+	ERR_FAIL_COND_V(!E, 0);
+	ERR_FAIL_COND_V(p_pass >= uint32_t(E->value.E->key().passes.size()), 0);
+
+	return E->value.E->key().passes[p_pass].color_attachments.size();
+}
+
 RID RenderingDevice::framebuffer_create_empty(const Size2i &p_size, TextureSamples p_samples, FramebufferFormatID p_format_check) {
 	_THREAD_SAFE_METHOD_
 

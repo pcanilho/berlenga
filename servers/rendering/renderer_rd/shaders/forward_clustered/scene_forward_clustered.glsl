@@ -185,6 +185,11 @@ layout(location = 9) out float dp_clip;
 
 layout(location = 10) out flat uint instance_index_interp;
 
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_VOXEL_GI)
+// The MultiMesh record, for the triangle IDs (sc_visibility_ids()). Location 12 is vertex lighting's, never in depth.
+layout(location = 12) out flat uint visibility_record_interp;
+#endif
+
 #ifdef USE_MULTIVIEW
 #extension GL_EXT_multiview : enable
 #define ViewIndex gl_ViewIndex
@@ -863,6 +868,9 @@ void main() {
 
 	// The record's fade goes to the fragment in the top byte (instance data indices stay far below 2^24).
 	instance_index_interp = instance_index | (vertex_record_fade << 24u);
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_VOXEL_GI)
+	visibility_record_interp = sc_multimesh() ? uint(INSTANCE_INDEX) : 0u;
+#endif
 
 #ifdef MOTION_VECTORS
 	// Previous vertex.
@@ -1037,6 +1045,10 @@ layout(location = 9) in float dp_clip;
 #endif
 
 layout(location = 10) in flat uint instance_index_interp;
+
+#if defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_VOXEL_GI)
+layout(location = 12) in flat uint visibility_record_interp;
+#endif
 
 #ifdef USE_LIGHTMAP
 // w0, w1, w2, and w3 are the four cubic B-spline basis functions
@@ -1377,6 +1389,11 @@ layout(location = 0) out vec4 normal_roughness_output_buffer;
 
 #ifdef MODE_RENDER_VOXEL_GI
 layout(location = 1) out uvec2 voxel_gi_buffer;
+#else
+// Triangle IDs (sc_visibility_ids(), docs/ideas/visibility-buffer.md): x = 1 + instance data index (24 bits) with the
+// MultiMesh record's low byte on top, y = the primitive within the draw. Phase 1 counts distinct IDs per 2x2 quad
+// (visibility_stats.glsl); the rare record or cluster-draw collision only merges two triangles in a quad.
+layout(location = 1) out uvec2 visibility_id_output;
 #endif
 
 #endif //MODE_RENDER_NORMAL
@@ -3736,6 +3753,11 @@ void fragment_shader(in SceneData scene_data) {
 	}
 	normal_roughness_output_buffer.w = normal_roughness_output_buffer.w;
 
+#ifndef MODE_RENDER_VOXEL_GI
+	if (sc_visibility_ids()) {
+		visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_record_interp & 0xFFu) << 24u), uint(gl_PrimitiveID));
+	}
+#endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
 		uint index1 = instances.data[instance_index].gi_offset & 0xFFFF;

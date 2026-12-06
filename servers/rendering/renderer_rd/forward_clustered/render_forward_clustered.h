@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
@@ -135,7 +136,8 @@ public:
 		enum DepthFrameBufferType {
 			DEPTH_FB,
 			DEPTH_FB_ROUGHNESS,
-			DEPTH_FB_ROUGHNESS_VOXELGI
+			DEPTH_FB_ROUGHNESS_VOXELGI,
+			DEPTH_FB_ROUGHNESS_VISIBILITY, // + triangle IDs (docs/ideas/visibility-buffer.md)
 		};
 
 		RID render_sdfgi_uniform_set;
@@ -1160,6 +1162,20 @@ protected:
 	// a resolved prepass depth exist) and fills mm_cull.depth_pyramid and the occlusion UBO. Returns the pyramid, or
 	// an invalid RID (the UBO then says disabled).
 	RID _depth_pyramid_update(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth);
+
+	// Visibility buffer, phase 1 (docs/ideas/visibility-buffer.md): with BERLENGA_VIS_STATS=1 the camera's prepass
+	// writes triangle IDs and a compute pass measures quad efficiency, printed at the next render (VIS_STATS line).
+	struct VisibilityStats {
+		VisibilityStatsShaderRD shader;
+		RID shader_version;
+		RID pipeline;
+		RID buffer; // 8 uints (visibility_stats.glsl)
+		bool pending = false;
+		Size2i size;
+	} visibility_stats;
+	static bool _visibility_stats_enabled();
+	void _visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers);
+	void _visibility_stats_print();
 	RID _mm_cull_list_buffer() const;
 	RID _mm_cull_occlusion_set(RID p_pyramid);
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;

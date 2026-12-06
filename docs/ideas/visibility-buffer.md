@@ -36,15 +36,26 @@ rocks, cliffs, cluster LOD) are the small-triangle case. The first phase measure
 
 ## Design
 
-### Phase 1: the visibility target and the measurement (building)
+### Phase 1: the visibility target and the measurement (built)
 
-- The depth prepass writes, for surfaces that qualify, a 64-bit ID per pixel next to depth: the render element (draw)
-  index and gl_PrimitiveID (cluster draws: the index range start gives the triangle; MultiMesh: the record from the
-  instance index). One more prepass variant of the scene shader, one more attachment (R32G32_UINT).
-- A compute pass over the target counts, per 2x2 quad, the distinct triangles in it: lanes the forward colour pass
-  spends = 4 x triangles per quad, lanes a visibility resolve spends = covered pixels. Printed with
-  BERLENGA_VIS_STATS=1, per material bin too, so the PC run gives quad efficiency on the bamboo and valley shots
-  before any resolve exists.
+- With `BERLENGA_VIS_STATS=1` the camera's prepass runs with normal-roughness (forced if nothing else needs it) and a
+  second attachment, `visibility_ids` (R32G32_UINT): x = 1 + instance data index with the MultiMesh record's low
+  byte on top, y = gl_PrimitiveID; 0 is background. Specialization bit `visibility_ids` (packed_1 bit 15) writes it;
+  the record rides a flat varying at location 12 (vertex lighting's, never used in depth passes). The pipeline's
+  blend state follows the framebuffer's colour attachment count (the ubershader key has no specialization; new RD
+  call `framebuffer_format_get_color_attachment_count`). Single view, no MSAA, no VoxelGI.
+- `visibility_stats.glsl` counts per 2x2 quad: covered pixels (resolve lanes), distinct triangles (forward lanes =
+  4 x that), triangles covering one pixel of their quad, quads by distinct triangles. Printed at the next render:
+  `VIS_STATS size= pixels= quads= tri_quads= single_px= quads_by_tris=1,2,3,4 forward_lanes= resolve_lanes=
+  quad_efficiency= lane_ratio=`. A record or cluster-draw ID collision only merges two triangles inside one quad
+  (undercounts forward lanes, so it errs against the visibility buffer).
+- Frames with the stats on are bit-identical to off (lavapipe).
+- Lavapipe, synthetic cluster scene (/tmp/clustertest, 960x540): lane ratio 1.30 with full-detail meshes, 1.23 with
+  the cluster LOD hierarchy (5c), so the forward colour pass spends 23-30% more lanes than a resolve would there. The
+  real number comes from the PC bamboo and valley shots.
+- Gate for phase 2: build the resolve if the PC lane ratio on the valley or bamboo shot is at least 1.5 (Nanite's
+  measured helper-lane share after binning is 10-17%, so a resolve has to save more than that plus its own
+  attribute fetch, about 2% for analytic derivatives).
 
 ### Phase 2: the resolve (after the PC numbers)
 

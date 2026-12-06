@@ -306,6 +306,15 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_depth_fb(Depth
 
 			return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, normal_roughness_buffer, voxelgi_buffer);
 		} break;
+		case DEPTH_FB_ROUGHNESS_VISIBILITY: {
+			ensure_normal_roughness_texture();
+			static const StringName name = SNAME("visibility_ids");
+			if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, name)) {
+				render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, name, RD::DATA_FORMAT_R32G32_UINT, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT);
+			}
+			RID normal_roughness_buffer = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_NORMAL_ROUGHNESS);
+			return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), depth, normal_roughness_buffer, render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, name));
+		} break;
 		default: {
 			ERR_FAIL_V(RID());
 		} break;
@@ -2462,8 +2471,72 @@ static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
 // LOD levels one culled draw sorts its records into (step 3b); records past the last band draw at its LOD.
 static constexpr uint32_t MM_CULL_MAX_BANDS = 8;
 
+bool RenderForwardClustered::_visibility_stats_enabled() {
+	static const bool enabled = OS::get_singleton()->get_environment("BERLENGA_VIS_STATS") == "1";
+	return enabled;
+}
+
+void RenderForwardClustered::_visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers) {
+	VisibilityStats &v = visibility_stats;
+	RD *rd = RD::get_singleton();
+	if (v.shader_version.is_null()) {
+		Vector<String> modes;
+		modes.push_back("\n");
+		v.shader.initialize(modes);
+		v.shader_version = v.shader.version_create();
+		v.pipeline = rd->compute_pipeline_create(v.shader.version_get_shader(v.shader_version, 0));
+		v.buffer = rd->storage_buffer_create(8 * sizeof(uint32_t));
+	}
+	if (v.pending) {
+		return; // one measurement at a time (another viewport this frame)
+	}
+	const RID ids = p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("visibility_ids"));
+	v.size = p_render_buffers->get_internal_size();
+	rd->buffer_clear(v.buffer, 0, 8 * sizeof(uint32_t));
+	LocalVector<RD::Uniform> uniforms;
+	RD::Uniform u_ids;
+	u_ids.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+	u_ids.binding = 0;
+	u_ids.append_id(ids);
+	uniforms.push_back(u_ids);
+	RD::Uniform u_buffer;
+	u_buffer.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	u_buffer.binding = 1;
+	u_buffer.append_id(v.buffer);
+	uniforms.push_back(u_buffer);
+	const RID shader = v.shader.version_get_shader(v.shader_version, 0);
+	RENDER_TIMESTAMP("Visibility Stats");
+	rd->draw_command_begin_label("Visibility Stats");
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, v.pipeline);
+	rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
+	int32_t push[4] = { v.size.x, v.size.y, 0, 0 };
+	rd->compute_list_set_push_constant(list, push, sizeof(push));
+	rd->compute_list_dispatch_threads(list, (v.size.x + 1) / 2, (v.size.y + 1) / 2, 1);
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+	v.pending = true;
+}
+
+void RenderForwardClustered::_visibility_stats_print() {
+	VisibilityStats &v = visibility_stats;
+	if (!v.pending) {
+		return;
+	}
+	v.pending = false;
+	const Vector<uint8_t> data = RD::get_singleton()->buffer_get_data(v.buffer, 0, 8 * sizeof(uint32_t));
+	const uint32_t *s = reinterpret_cast<const uint32_t *>(data.ptr());
+	// Forward shades 4 lanes per (triangle, quad); a visibility resolve one per covered pixel.
+	const double forward_lanes = 4.0 * s[2];
+	const double resolve_lanes = s[0];
+	print_line(vformat("VIS_STATS size=%dx%d pixels=%d quads=%d tri_quads=%d single_px=%d quads_by_tris=%d,%d,%d,%d forward_lanes=%d resolve_lanes=%d quad_efficiency=%.3f lane_ratio=%.2f",
+			v.size.x, v.size.y, s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], int64_t(forward_lanes), int64_t(resolve_lanes),
+			forward_lanes > 0.0 ? resolve_lanes / forward_lanes : 0.0, resolve_lanes > 0.0 ? forward_lanes / resolve_lanes : 0.0));
+}
+
 void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	RendererRD::MeshStorage::get_singleton()->process_cluster_builds(); // Clusters the workers finished (step 5).
+	_visibility_stats_print(); // the last render's measurement (a read back: benches only)
 	MultiMeshCull &c = mm_cull;
 	c.frame_time = p_render_data && p_render_data->scene_data ? float(p_render_data->scene_data->time) : 0.0f;
 	// As RendererSceneCull::_render_scene() decides visibility_record_ranges.
@@ -3454,6 +3527,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	RD::get_singleton()->draw_command_end_label();
 
+	// BERLENGA_VIS_STATS=1: the camera's normal-roughness prepass also writes triangle IDs (visibility buffer phase 1).
+	bool visibility_ids = !is_reflection_probe && rb_data.is_valid() && _visibility_stats_enabled() && p_render_data->scene_data->view_count == 1 && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && !using_voxelgi;
 	if (!is_reflection_probe) {
 		if (using_voxelgi) {
 			depth_pass_mode = PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI;
@@ -3471,13 +3546,21 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			depth_pass_mode = PASS_MODE_DEPTH_NORMAL_ROUGHNESS;
 		}
 
+		if (visibility_ids && depth_pass_mode == PASS_MODE_DEPTH) {
+			depth_pass_mode = PASS_MODE_DEPTH_NORMAL_ROUGHNESS;
+		}
+		visibility_ids = visibility_ids && depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS;
+
 		switch (depth_pass_mode) {
 			case PASS_MODE_DEPTH: {
 				depth_framebuffer = rb_data->get_depth_fb();
 			} break;
 			case PASS_MODE_DEPTH_NORMAL_ROUGHNESS: {
-				depth_framebuffer = rb_data->get_depth_fb(RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS);
+				depth_framebuffer = rb_data->get_depth_fb(visibility_ids ? RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS_VISIBILITY : RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS);
 				depth_pass_clear.push_back(Color(0, 0, 0, 0));
+				if (visibility_ids) {
+					depth_pass_clear.push_back(Color(0, 0, 0, 0)); // ID 0: no geometry
+				}
 			} break;
 			case PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI: {
 				depth_framebuffer = rb_data->get_depth_fb(RenderBufferDataForwardClustered::DEPTH_FB_ROUGHNESS_VOXELGI);
@@ -3670,10 +3753,16 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, RID(), samplers, depth_prepass_uniform_buffer_index);
 
 		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
-		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+		SceneShaderForwardClustered::ShaderSpecialization prepass_specialization = base_specialization;
+		prepass_specialization.visibility_ids = visibility_ids;
+		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, prepass_specialization, !is_reflection_probe);
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 
 		RD::get_singleton()->draw_command_end_label();
+
+		if (visibility_ids) {
+			_visibility_stats_dispatch(rb);
+		}
 
 		if (use_msaa) {
 			RENDER_TIMESTAMP("Resolve Depth Pre-Pass (MSAA)");
@@ -7172,6 +7261,10 @@ RenderForwardClustered::~RenderForwardClustered() {
 		}
 		mm_cull.shader.version_free(mm_cull.shader_version); // The pipelines go with it.
 		mm_cull.pyramid_shader.version_free(mm_cull.pyramid_shader_version);
+		if (visibility_stats.shader_version.is_valid()) {
+			RD::get_singleton()->free_rid(visibility_stats.buffer);
+			visibility_stats.shader.version_free(visibility_stats.shader_version);
+		}
 		RD::get_singleton()->free_rid(mm_cull.occlusion_buffer);
 	}
 	if (instance_state_params_buffer.is_valid()) {

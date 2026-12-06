@@ -165,6 +165,11 @@ bool sc_camera_cutout_off() {
 	return ((sc_packed_1() >> 14) & 1U) != 0;
 }
 
+// The normal-roughness prepass also writes a triangle ID per pixel (docs/ideas/visibility-buffer.md).
+bool sc_visibility_ids() {
+	return ((sc_packed_1() >> 15) & 1U) != 0;
+}
+
 float sc_luminance_multiplier() {
 	// Not used in clustered renderer but we share some code with the mobile renderer that requires this.
 	return 1.0;
