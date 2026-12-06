@@ -72,6 +72,7 @@ private:
 		uint64_t key = UINT64_MAX; // the page held, UINT64_MAX free
 		uint64_t used = 0; // the last frame it was wanted
 		bool baked = false;
+		bool stale = false; // baked, still read, but the material changed since: baked again when the budget allows
 	};
 	struct Want {
 		uint64_t key;

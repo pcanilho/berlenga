@@ -5008,9 +5008,9 @@ Callable Landscape3D::get_rebuild_button() {
 bool Landscape3D::rebuild() {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	rebuild_pending = false;
-	// The whole ground may change: every page bakes again (the coarse level first, so the frame keeps a blend).
+	// The whole ground may change: no page is read again until it is baked again (coarse level first).
 	if (virtual_texture.is_valid()) {
-		virtual_texture->invalidate_all();
+		virtual_texture->invalidate(Rect2(-1e9, -1e9, 2e9, 2e9));
 	}
 	WorldProgress progress("landscape", RTR("Building the ground"), 100);
 	clear();
@@ -5363,7 +5363,11 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	// The scans' anisotropic filtering (the project's level, 2^n), within what the pages' borders allow.
 	virtual_texture->set_anisotropy(float(1 << CLAMP(int(ps->get_setting_with_override("rendering/textures/default_filters/anisotropic_filtering_level")), 0, 4)));
 	const Transform3D gx = get_global_transform();
-	const AABB world = gx.xform(get_aabb());
+	// The world's plan from the chunk grid (fixed between rebuilds; the meshes' bounds move as LODs and tiles build,
+	// and a new plan drops every page), its height range from the bounds.
+	const AABB bounds = gx.xform(get_aabb());
+	const real_t grid_cs = chunk_quads * spacing;
+	const AABB world(Vector3(gx.origin.x + origin.x, bounds.position.y, gx.origin.z + origin.y), Vector3(cw * grid_cs, bounds.size.y, ch * grid_cs));
 	// The chunks' height ranges (every 30 frames: they change only as heights stream in or are edited), widened by
 	// the relief the mesh carries (cliff and bank relief, terracettes).
 	if (vt_heights_frame == 0 || frame - vt_heights_frame >= 30) {

@@ -31,13 +31,13 @@
 			<return type="void" />
 			<param index="0" name="rect" type="Rect2" />
 			<description>
-				Bakes the pages under [param rect] (world x and z) again: terrain edits, the stand map, cover and season changes.
+				Bakes the pages under [param rect] (world x and z) again, first among the bakes; until then the ground there takes the blend per pixel. For changes to the ground itself (terrain edits).
 			</description>
 		</method>
 		<method name="invalidate_all">
 			<return type="void" />
 			<description>
-				Bakes every page again.
+				Bakes every page again within the bake budget, after the missing ones, coarse levels first. The old pages are read until then. For changes everywhere that may show a few frames late (the material's layers, scans, season).
 			</description>
 		</method>
 		<method name="is_ready" qualifiers="const">

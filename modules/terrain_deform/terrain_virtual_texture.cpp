@@ -108,9 +108,13 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			level_dirty[l] = true;
 		}
 	}
-	if (!p_world.is_equal_approx(world)) {
-		// A new world: its coarsest level is the smallest whose pages cover it 8 x 8 or fewer.
-		invalidate_all();
+	// Only the world's plan sets the pages; its height range moves with the ground's heights (read every 30 frames)
+	// and must not drop them.
+	const Rect2 plan(p_world.position.x, p_world.position.z, p_world.size.x, p_world.size.z);
+	const Rect2 old_plan(world.position.x, world.position.z, world.size.x, world.size.z);
+	if (!plan.is_equal_approx(old_plan)) {
+		// A new world: its coarsest level is the smallest whose pages cover it 8 x 8 or fewer. No old page is read.
+		invalidate(Rect2(-1e9, -1e9, 2e9, 2e9));
 		world = p_world;
 		const double extent = MAX(world.size.x, world.size.z);
 		levels = MAX_LEVELS;
@@ -125,6 +129,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		level_dirty[base] = true;
 		levels_dirty = true;
 	}
+	world = p_world;
 	frame++;
 
 	const int base = levels - 1;
@@ -214,6 +219,9 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			slots[*s].used = frame;
 			if (!slots[*s].baked) {
 				missing.push_back(wants[i]);
+			} else if (slots[*s].stale) {
+				// After every page that is missing, coarse to fine as the rest: the old page reads meanwhile.
+				missing.push_back(Vector2(wants[i].x + 1e8f, wants[i].y));
 			}
 		} else {
 			missing.push_back(wants[i]);
@@ -255,6 +263,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		slots[slot].key = k;
 		slots[slot].used = frame;
 		slots[slot].baked = true; // in this frame's bakes, before anything draws
+		slots[slot].stale = false;
 		resident[k] = slot;
 		level_dirty[l] = true;
 		const double t = _texel(l);
@@ -629,11 +638,12 @@ void TerrainVirtualTexture::invalidate(const Rect2 &p_rect) {
 }
 
 void TerrainVirtualTexture::invalidate_all() {
+	// A change everywhere (the material's layers, scans, season): the pages are rebaked within the budget, after the
+	// missing ones, and read as they were until then. A whole-world drop would send every pixel back to the
+	// per-pixel blend at once.
 	for (KeyValue<uint64_t, int> &kv : resident) {
-		slots[kv.value].baked = false;
-		level_dirty[_key_level(kv.key)] = true;
+		slots[kv.value].stale = true;
 	}
-	ready = false;
 }
 
 void TerrainVirtualTexture::_render_free() {

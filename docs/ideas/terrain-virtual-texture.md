@@ -201,7 +201,45 @@ Checks on software Vulkan, river valley template step 1, 960 x 540, raster:
 
 PC jobs: /mnt/project-files/fork/pc-jobs/next-batch-terrain-vt.md (S1 raster and PT, on, off, raw).
 
-Open:
-- Per-quality cache sizes (CoD: 13 to 42 pages a side).
-- Slow global changes (month, climate) rebake everything at once; time-slice them.
-- The depth pre-pass with normals still runs the head per pixel when the pages are not ready.
+Global changes (the material's layers, scans, season) mark every page stale: the old page is read until it is
+rebaked within the budget, after the missing pages, coarse levels first, so the frame never falls back to the
+per-pixel blend everywhere at once. Ground edits and rebuilds drop the pages under them at once (exact).
+
+## Follow-ups (cloud research, 6 Dec)
+
+### Cache size by quality
+
+Memory at 6 bytes a texel (BC3 + 5 x BC5), 264-texel slots:
+
+| Pages a side | Slots | VRAM | Note |
+|---|---|---|---|
+| 13 | 169 | 71 MB | CoD's very low tier |
+| 18 | 324 | 135 MB | |
+| 24 | 576 | 241 MB | default |
+| 32 | 1024 | 428 MB | |
+| 42 | 1764 | 738 MB | CoD's ultra tier |
+
+- The river valley view at 960 x 540 wanted 319 pages over 11 levels. Each level's distance band and its page
+  both double per octave, so the count per level stays near 30 whatever the level; a higher resolution shifts the
+  bands toward finer levels more than it adds pages.
+- A full atlas degrades gracefully: wanted pages that find no slot are read from coarser levels.
+- Proposal for the quality ladder: Low 13, Medium 18, High 24, Ultra 32. The PC runs should log the resident count
+  at S1 and in the bamboo view before the ladder is fixed (Low may sit below a view's need: blurrier, not wrong).
+
+### Neural texture compression for the source layers (RTXNTC)
+
+NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel
+(40 to 50 dB PSNR) against about 24 for BCn. A 2K bundle: BCn 12 MB; NTC 2.5 MB on disk, and 12 MB (on load) or
+2.5 MB (on sample) in VRAM. Inference on sample needs cooperative vectors (`VK_NV_cooperative_vector`; Ada
+recommended), with a DP4a fallback that is very slow.
+
+What the virtual texture changes: the source scans are now read only by the page bake (16 pages a frame at most)
+and by the per-pixel fallback (steep faces, relief, near scree, edits). Inference on sample is therefore affordable
+for the bake: the scans could stay NTC-compressed in VRAM (about 5x smaller than BC) at a cost paid per page, not
+per pixel. The fallback paths still sample per pixel and would need inference on load (BC in VRAM) or their own
+BC copy.
+
+Order, when VRAM becomes the limit:
+1. Inference on load for every scan (disk and download about 5x smaller, no shader change, any GPU).
+2. Inference on sample in the bake pass only, the fallback on BC: needs the SDK's shader library in Godot's
+   shading language or a compute bake, and the beta's licence checked before shipping.
