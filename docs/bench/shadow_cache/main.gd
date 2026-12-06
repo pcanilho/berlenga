@@ -14,15 +14,17 @@ extends Node3D
 #     --speed=M         metres the camera walks per frame (0.15), --turn=DEG its turn per frame (0.1)
 #     --sun-turn=DEG    the sun's turn per frame (0.002, an hour of daylight a minute at 30 fps is 0.008)
 #     --sun-hold=T      cached_sun_turn_texels (the setting's default, 0.35)
+#     --stagger=0|1     cached_sun_turn_staggered (the setting's default, 1)
 #     --splits=N        1, 2 or 4 cascades (4), --shadow-max=M (300), --size=N directional shadow size (4096)
 #   With the engine's --gpu-profile, per-pass GPU times each frame. The log ends with
-#   RESULT frame_ms=... and SHADOWS objects=... primitives=... draw_calls=... (means over the frames after 100: casters count as moving for 90 frames after they are placed).
+#   RESULT frame_ms=... and SHADOWS objects=... primitives=... draw_calls=... objects_p95=... objects_max=... (means over the frames after 100: casters count as moving for 90 frames after they are placed).
 
 var args := {}
 var cam: Camera3D
 var sun: DirectionalLight3D
 var movers: Array[MeshInstance3D] = []
 var mover_x: Array[float] = []
+var per_frame: Array[int] = []
 var placed := 0
 var frame := 0
 var sums := [0.0, 0.0, 0.0]
@@ -42,6 +44,8 @@ func _ready() -> void:
 	var cached: bool = args.get("cached", "1") != "0"
 	ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/near_cascades_cached", cached)
 	ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/far_cascades_cached", cached)
+	if args.has("stagger"):
+		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered", args["stagger"] != "0")
 	if args.has("sun-hold"):
 		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels", float(args["sun-hold"]))
 	RenderingServer.directional_shadow_atlas_set_size(int(args.get("size", "4096")), true)
@@ -161,7 +165,9 @@ func _process(_delta: float) -> void:
 	var vp := get_viewport().get_viewport_rid()
 	if frame > 100:
 		times.append((now - last_usec) / 1000.0)
-		sums[0] += RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME)
+		var objects: int = RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME)
+		sums[0] += objects
+		per_frame.append(objects)
 		sums[1] += RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
 		sums[2] += RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
 		counted += 1
@@ -171,7 +177,10 @@ func _process(_delta: float) -> void:
 		times.sort()
 		_log("done")
 		print("RESULT frame_ms=%.3f" % (times[times.size() / 2] if times.size() else 0.0))
-		print("SHADOWS objects=%.1f primitives=%.1f draw_calls=%.1f" % [sums[0] / max(counted, 1), sums[1] / max(counted, 1), sums[2] / max(counted, 1)])
+		per_frame.sort()
+		var p95: int = per_frame[int(per_frame.size() * 0.95)] if per_frame.size() else 0
+		var top: int = per_frame[per_frame.size() - 1] if per_frame.size() else 0
+		print("SHADOWS objects=%.1f primitives=%.1f draw_calls=%.1f objects_p95=%d objects_max=%d" % [sums[0] / max(counted, 1), sums[1] / max(counted, 1), sums[2] / max(counted, 1), p95, top])
 		get_tree().quit()
 		return
 	_place(frame)
