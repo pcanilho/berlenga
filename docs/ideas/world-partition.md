@@ -85,20 +85,28 @@ stand-in's switch distance. They only need to be in memory inside that distance.
    to 3.2 km does not drag a cell of unique ones out with it. Each class has its own grid, its cells at least a
    quarter of its range and a power of two times `cell_size`; an actor goes on the lowest level whose cells are at
    least its width, by its centre (Unreal's rule).
-4. **Loading off the main thread.** A cell's scene is loaded and instantiated on a worker (`WorkerThreadPool`,
-   low priority so frame jobs come first, Decima's split), at most `max_loading_cells` (4, Unreal's default) at once,
+4. **Loading off the main thread.** A cell's scene is read by `ResourceLoader.load_threaded_request` (low-priority
+   workers, so frame jobs come first, Decima's split), claimed on the main thread, then instantiated on a worker.
+   Not `ResourceLoader.load` inside a pool task: Godot makes such a load wait, at its end, for the main thread to
+   connect the loaded resources' `changed` signals, which deadlocks any main-thread wait for the cell (`flush()`,
+   a loading screen) once cells share resources. Cells dropped while read have their requests claimed later, at most `max_loading_cells` (4, Unreal's default) at once,
    nearest and highest priority first (`StreamingSource3D` priority, then share of the reach, as the other
    systems). Lead: the views come from `StreamingSource3D` (system `Cells`) plus the camera, whose reach is
    stretched along its velocity by `lead_time` (2 s), so loads start before the camera arrives.
 5. **Activation time-sliced on the main thread**: actors are added one at a time until `frame_budget_usec`
    (1,500 us) is spent, removals likewise (Unreal's update time limits; Decima's activation phase). At least one a
    frame, so streaming always moves.
-6. **Never a hole.** While a cell a view needs is not fully in, the stand-ins its actors hang on are held visible at
+6. **Path tracing.** `path_tracing_cells` (on) gives each loaded actor's geometry its cell's id through
+   `RenderingServer.instance_set_streaming_cell`, so the path tracer keeps one top-level acceleration structure
+   partition per cell (a load or unload rebuilds only that partition), and `instance_set_rt_prewarm`, so the
+   bottom-level structures of a loaded cell's originals are built ahead, under the renderer's per-frame triangle
+   budget, while its stand-ins still show. Both are called only where the renderer has them.
+7. **Never a hole.** While a cell a view needs is not fully in, the stand-ins its actors hang on are held visible at
    any distance (their begin set to 1 mm), which hides the cell's originals as they arrive, so a half-added cell is
    never seen. When the last actor is in, the stand-ins get their switch distances back in the same frame (Unreal
    shows HLOD for an unloaded cell the same way). With the lead this only happens when a view jumps (fast travel,
    a cut). Unloading starts only past the reach plus `unload_hysteresis` (10%).
-7. **Cost of the update**: per frame the grid keys round each view are looked up (no pass over every cell), plus
+8. **Cost of the update**: per frame the grid keys round each view are looked up (no pass over every cell), plus
    the cells loaded or in flight.
 
 Not in this step: data layers, and keeping an actor's runtime state across an unload (an unloaded cell comes back
@@ -134,6 +142,30 @@ Town of 4,000 houses, each its own mesh (`--unique`) with a static body, and 256
 - 8 shared house kinds (the HLOD default `keep_instanced` 16) hang on level 1 at 3.2 km, so their cells load to
   about 3.5 km: in a 4 km town nearly everything stays in. That is the contract (the originals are drawn there),
   and the gain grows with the world: a 44 km bowl keeps only what is within each range class's reach.
+
+### Round 2 (6 Dec evening)
+
+- Holds are indexed by stand-in, resolved ahead (64 a frame), and set only while a view is inside the stand-in's
+  switch distance; actors that never entered the tree are freed on a worker. 4 km town: 13 shots byte-identical to
+  resident, update mean 0.12 ms, p99 1.5 ms, teleport worst frame 3.8 -> 2.4 ms (the 1.5 ms add budget plus
+  0.8 ms of holds). The teleport now settles in 23 frames rather than 12: a cell takes one frame to be read and
+  claimed and one to be instantiated.
+- Engine fixes found by the bench, all three hit any streaming game:
+  - `ResourceLoader`: a load started from a pool task could drop its token's last reference without freeing
+    it, so every cell scene, its token and its task stayed cached for good (64 leaked objects in a 64-cell run, the
+    town's 61 unloaded scenes still cached). The token is now deleted on its last reference: 0 cached after
+    unload, 0 leaks at exit. Upstream master has the same code.
+  - `RaycastOcclusionCull`: with many large occluders dirty at once (HLOD stand-ins), each worker ran the outer
+    group and waited on an inner group of its own with no thread left to run it: the render thread hung before the
+    first frame. Pool tasks now transform inline. Upstream master has the same code.
+  - The pool-load deadlock above (`flush()` hung with shared kinds; the impostor bench's 150 trees too).
+- **44 km bowl** (30,000 houses of 8 shared kinds, 7,396 lamp tiles kept resident because their MultiMeshes have
+  no range; HLOD level 1 only, 18,839 stand-in cells): partition 37 s (bake 30 s), 1,936 cells of about 1 km
+  (the 3.5 km class), 23 shared resources, peak 3.5 GB RSS. A 6 km drive at 120 m/s keeps 52 to 62 cells and
+  about 1,000 houses in; update mean 0.10 ms, p99 0.8 ms, max 3.1 ms (one add over budget); a 1.5 km teleport
+  settles in 5 frames, worst 8.7 ms, almost all of it claiming 4 finished reads on the main thread
+  (`load_threaded_get` connects the resources' signals). Claims now share `frame_budget_usec` (at least one a
+  frame): the teleport settles in 4 frames, worst 1.8 ms. No held stand-in was ever inside its switch distance.
 
 ## Sources
 
