@@ -286,8 +286,10 @@ thirdparty/meshoptimizer/clusterlod.h at the same commit as meshoptimizer.
   at the default threshold, drawing 4.3k of the 247k clusters the full mesh draws; spheres 31.0 vs 25.7 dB. At
   threshold 0 the hierarchy is bit-identical to the full mesh. Path tracing keeps the full mesh (Mega Geometry
   builds its own cluster BLASes; sharing this hierarchy with them is the next joint step).
-- Not yet: the hierarchy is built on the render thread when the surface is made (seconds for multi-million-triangle
-  scans): moving both cluster builds to a worker is next; no BVH over the groups (every record x cluster is tested,
+- Both cluster builds (hierarchy and per-level sets) run on a WorkerThreadPool task from mesh_add_surface; the
+  renderer attaches finished ones once per frame (MeshStorage::process_cluster_builds()), the surface drawing whole
+  until then. A vertex region update drops the surface's clusters (moved vertices would leave their bounds behind).
+- Not yet: no BVH over the groups (every record x cluster is tested,
   fine up to the 4M cap per job; vk_lod_clusters' traversal is the way past it).
 
 ### Later: visibility buffer

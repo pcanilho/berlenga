@@ -2463,6 +2463,7 @@ static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
 static constexpr uint32_t MM_CULL_MAX_BANDS = 8;
 
 void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
+	RendererRD::MeshStorage::get_singleton()->process_cluster_builds(); // Clusters the workers finished (step 5).
 	MultiMeshCull &c = mm_cull;
 	c.frame_time = p_render_data && p_render_data->scene_data ? float(p_render_data->scene_data->time) : 0.0f;
 	// As RendererSceneCull::_render_scene() decides visibility_record_ranges.

@@ -204,6 +204,11 @@ MeshStorage::MeshStorage() {
 }
 
 MeshStorage::~MeshStorage() {
+	for (ClusterBuild *build : cluster_builds) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(build->task);
+		memdelete(build);
+	}
+	cluster_builds.clear();
 	//def buffers
 	for (int i = 0; i < DEFAULT_RD_BUFFER_MAX; i++) {
 		RD::get_singleton()->free_rid(mesh_default_rd_buffers[i]);
@@ -548,6 +553,79 @@ static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_s
 #endif
 }
 
+void MeshStorage::_cluster_build_task(void *p_build) {
+	ClusterBuild *build = static_cast<ClusterBuild *>(p_build);
+	LocalVector<float> positions;
+	if (!_mesh_cluster_positions(build->data, positions)) {
+		return;
+	}
+	// Step 5c: one cluster LOD hierarchy in place of the discrete levels (their LODs stay for everything else).
+	if (build->lod) {
+		ClusterBuildLevel level;
+		if (_mesh_build_cluster_dag(build->data, positions, build->index_16, level.indices, level.table, level.count)) {
+			build->levels.push_back(level);
+			build->dag = true;
+			return;
+		}
+	}
+	for (int l = 0; l <= build->data.lods.size(); l++) {
+		const Vector<uint8_t> &index_data = l == 0 ? build->data.index_data : build->data.lods[l - 1].index_data;
+		if (index_data.size() / (build->index_16 ? 2 : 4) / 3 < build->min_triangles) {
+			break;
+		}
+		ClusterBuildLevel level;
+		if (!_mesh_build_clusters(positions, index_data, build->index_16, level.indices, level.table, level.count)) {
+			break;
+		}
+		build->levels.push_back(level);
+	}
+}
+
+void MeshStorage::process_cluster_builds() {
+	for (uint32_t i = 0; i < cluster_builds.size();) {
+		ClusterBuild *build = cluster_builds[i];
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(build->task)) {
+			i++;
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(build->task);
+		Mesh *mesh = mesh_owner.get_or_null(build->mesh);
+		// The surface may have gone (or been rebuilt, or its vertices moved) while the worker ran.
+		if (mesh && build->surface < mesh->surface_count && mesh->surfaces[build->surface]->cluster_build == build->id && build->levels.size()) {
+			Mesh::Surface *s = mesh->surfaces[build->surface];
+			s->cluster_levels = memnew_arr(Mesh::Surface::ClusterLevel, build->levels.size());
+			s->cluster_level_count = build->levels.size();
+			for (uint32_t l = 0; l < build->levels.size(); l++) {
+				const ClusterBuildLevel &level = build->levels[l];
+				const uint32_t index_count = level.indices.size() / (build->index_16 ? 2 : 4);
+				Mesh::Surface::ClusterLevel &cl = s->cluster_levels[l];
+				cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, build->index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, level.indices, false);
+				cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
+				cl.table = RD::get_singleton()->storage_buffer_create(level.table.size(), level.table);
+				cl.count = level.count;
+			}
+			s->cluster_dag = build->dag;
+			s->cluster_build = 0;
+		}
+		memdelete(build);
+		cluster_builds.remove_at_unordered(i);
+	}
+}
+
+void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface) {
+	for (uint32_t j = 0; j < r_surface.cluster_level_count; j++) {
+		RD::get_singleton()->free_rid(r_surface.cluster_levels[j].index_buffer); // Its index array goes with it.
+		RD::get_singleton()->free_rid(r_surface.cluster_levels[j].table);
+	}
+	if (r_surface.cluster_levels) {
+		memdelete_arr(r_surface.cluster_levels);
+	}
+	r_surface.cluster_levels = nullptr;
+	r_surface.cluster_level_count = 0;
+	r_surface.cluster_dag = false;
+	r_surface.cluster_build = 0; // A build still running for it is dropped when it finishes.
+}
+
 void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::SurfaceData &p_surface) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
@@ -734,55 +812,23 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 			}
 		}
 		// Clusters for big meshes (step 5), for the full mesh and each LOD while they keep enough triangles; read
-		// when the surface is made, so a change applies to new meshes.
+		// when the surface is made, so a change applies to new meshes. Built on a worker (a scanned cliff takes
+		// seconds); the surface draws as before until process_cluster_builds() attaches them.
 		static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
 		static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
 		static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
-		LocalVector<float> positions;
-		if (clusters && !use_as_storage && new_surface.index_count / 3 >= uint32_t(MAX(cluster_min, 1)) && _mesh_cluster_positions(new_surface, positions)) {
-			LocalVector<Mesh::Surface::ClusterLevel> levels;
-			// Step 5c: one cluster LOD hierarchy in place of the discrete levels (their LODs stay for everything else).
-			if (cluster_lod) {
-				Vector<uint8_t> dag_indices;
-				Vector<uint8_t> table;
-				uint32_t cluster_count = 0;
-				if (_mesh_build_cluster_dag(new_surface, positions, is_index_16, dag_indices, table, cluster_count)) {
-					const uint32_t index_count = dag_indices.size() / (is_index_16 ? 2 : 4);
-					Mesh::Surface::ClusterLevel cl;
-					cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, dag_indices, false);
-					cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
-					cl.table = RD::get_singleton()->storage_buffer_create(table.size(), table);
-					cl.count = cluster_count;
-					levels.push_back(cl);
-					s->cluster_dag = true;
-				}
-			}
-			for (int level = 0; !s->cluster_dag && level <= new_surface.lods.size(); level++) {
-				const Vector<uint8_t> &index_data = level == 0 ? new_surface.index_data : new_surface.lods[level - 1].index_data;
-				const uint32_t index_count = index_data.size() / (is_index_16 ? 2 : 4);
-				if (index_count / 3 < uint32_t(MAX(cluster_min, 1))) {
-					break;
-				}
-				Vector<uint8_t> cluster_indices;
-				Vector<uint8_t> table;
-				uint32_t cluster_count = 0;
-				if (!_mesh_build_clusters(positions, index_data, is_index_16, cluster_indices, table, cluster_count)) {
-					break;
-				}
-				Mesh::Surface::ClusterLevel cl;
-				cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, cluster_indices, false);
-				cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
-				cl.table = RD::get_singleton()->storage_buffer_create(table.size(), table);
-				cl.count = cluster_count;
-				levels.push_back(cl);
-			}
-			if (levels.size()) {
-				s->cluster_levels = memnew_arr(Mesh::Surface::ClusterLevel, levels.size());
-				s->cluster_level_count = levels.size();
-				for (uint32_t i = 0; i < levels.size(); i++) {
-					s->cluster_levels[i] = levels[i];
-				}
-			}
+		if (clusters && !use_as_storage && new_surface.primitive == RSE::PRIMITIVE_TRIANGLES && new_surface.index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
+			ClusterBuild *build = memnew(ClusterBuild);
+			build->mesh = p_mesh;
+			build->surface = mesh->surface_count;
+			build->id = cluster_build_next++;
+			build->data = new_surface;
+			build->index_16 = is_index_16;
+			build->min_triangles = uint32_t(MAX(cluster_min, 1));
+			build->lod = cluster_lod;
+			s->cluster_build = build->id;
+			build->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_cluster_build_task, build, true, "Mesh clusters");
+			cluster_builds.push_back(build);
 		}
 	}
 
@@ -885,13 +931,7 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	if (s.index_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.index_buffer);
 	}
-	if (s.cluster_level_count) {
-		for (uint32_t j = 0; j < s.cluster_level_count; j++) {
-			RD::get_singleton()->free_rid(s.cluster_levels[j].index_buffer); // Its index array goes with it.
-			RD::get_singleton()->free_rid(s.cluster_levels[j].table);
-		}
-		memdelete_arr(s.cluster_levels);
-	}
+	_surface_free_clusters(s);
 
 	if (s.lod_count) {
 		for (uint32_t j = 0; j < s.lod_count; j++) {
@@ -938,6 +978,9 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 	const uint8_t *r = p_data.ptr();
 
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->vertex_buffer, p_offset, data_size, r);
+
+	// Moved vertices leave the clusters' bounds behind (step 5): the surface draws whole from now on.
+	_surface_free_clusters(*mesh->surfaces[p_surface]);
 
 	// Invalidate RT cache for this surface.
 	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();

@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/object/worker_thread_pool.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
 #include "core/templates/self_list.h"
@@ -138,6 +139,7 @@ private:
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
 			bool cluster_dag = false; // level 0 is a cluster LOD hierarchy (step 5c), standing for every LOD
+			uint64_t cluster_build = 0; // the worker build whose result this surface waits for (0: none)
 
 			AABB aabb;
 
@@ -806,6 +808,33 @@ public:
 	virtual void mesh_instance_check_for_update(RID p_mesh_instance) override;
 	virtual void mesh_instance_set_canvas_item_transform(RID p_mesh_instance, const Transform2D &p_transform) override;
 	virtual void update_mesh_instances() override;
+
+	/* CLUSTERS (docs/ideas/gpu-driven-plants.md, step 5): built on a worker, attached on the render thread */
+
+	struct ClusterBuildLevel {
+		Vector<uint8_t> indices;
+		Vector<uint8_t> table;
+		uint32_t count = 0;
+	};
+	struct ClusterBuild {
+		RID mesh;
+		uint32_t surface = 0;
+		uint64_t id = 0;
+		RenderingServerTypes::SurfaceData data; // copy-on-write copies of the surface's arrays
+		bool index_16 = false;
+		uint32_t min_triangles = 0;
+		bool lod = false;
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+		// Results.
+		bool dag = false;
+		LocalVector<ClusterBuildLevel> levels;
+	};
+	LocalVector<ClusterBuild *> cluster_builds;
+	uint64_t cluster_build_next = 1;
+	static void _cluster_build_task(void *p_build);
+	void _surface_free_clusters(Mesh::Surface &r_surface);
+	// Attaches the builds the workers finished (from the renderer, once per frame).
+	void process_cluster_builds();
 
 	/* MULTIMESH API */
 
