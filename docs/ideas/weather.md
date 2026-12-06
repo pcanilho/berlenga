@@ -978,3 +978,9 @@ rebuild of the sections (before and after), the curve (its change signal, ahead 
 the global transform. A hit is the stored result of the same arithmetic, so answers are unchanged to the bit; in
 double builds only points a float holds exactly use it. Measured, same binary otherwise: WeatherMap3D spin-up 13.6 s
 to 9.6 s warm (17.0 s to 9.9 s cold), whole spin-up 15.3 s to 11.1 s, state hash unchanged (fab48d91...).
+
+Cloud noise volumes in the world cache (6 Dec). The shape (128^3) and detail (128^3 RGBA) noise of the cloud sky take
+no inputs but were made on every launch, most of it the serial rank sort that equalises each channel: 1.0 s and
+3.6 s on the cloud's 4 cores. They now go in the world cache as the floats made (stages `cloud_shape_noise`,
+`cloud_detail_noise`; the key holds the executable's stamp, so a build that changes the noise makes it again):
+18 ms and 76 ms warm, state hash unchanged. Without the terrain module (no world cache) they are made as before.
