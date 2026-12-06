@@ -544,6 +544,11 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 			coverage_boost = 2.0f; // the plant shader
 		}
 	}
+	if (!p_filtered_light) {
+		// The vegetation fields' impostors (plants, far-tree crown hulls) keep the look they were tuned with: the
+		// boost for every mesh, and back light capped at twice the albedo.
+		coverage_boost = 2.0f;
+	}
 
 	const AABB box = p_mesh->get_aabb();
 	const Vector3 centre = box.get_center();
@@ -703,7 +708,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 				nd[0] = uint8_t(Math::round(CLAMP(on.x, 0.0f, 1.0f) * 255.0f));
 				nd[1] = uint8_t(Math::round(CLAMP(on.y, 0.0f, 1.0f) * 255.0f));
 				nd[2] = uint8_t(Math::round(CLAMP(depth / float(hits) / radius * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-				const float back_r = MAX(back / float(hits), 0.0f);
+				const float back_r = CLAMP(back / float(hits), 0.0f, p_filtered_light ? 1e6f : 2.0f);
 				nd[3] = uint8_t(Math::round(CLAMP(back_r / (back_r + 1.0f), 0.0f, 1.0f) * 255.0f));
 				if (sd_ptr) {
 					sd_ptr[o] = uint8_t(Math::round(CLAMP(vis / float(hits), 0.0f, 1.0f) * 255.0f));
