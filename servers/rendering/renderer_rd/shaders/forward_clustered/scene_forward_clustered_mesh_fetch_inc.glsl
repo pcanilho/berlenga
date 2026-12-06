@@ -119,7 +119,7 @@ void vertex_main();
 
 void main() {
 	const uint meshlet = mesh_payload.meshlets[gl_WorkGroupID.x];
-	mesh_instance_offset = mesh_payload.instance_offset;
+	mesh_instance_offset = mesh_payload.instance_offsets[gl_WorkGroupID.x];
 	MeshWords m = MeshWords(draw_call.meshlet_address);
 	const uint r = MESH_HEADER_WORDS + meshlet * MESH_RECORD_WORDS;
 	const uint first_vertex = m.w[r + 5];
