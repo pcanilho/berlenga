@@ -564,6 +564,8 @@ public:
 	}
 
 	static SceneShaderRaytracing *get_singleton();
+	// Shadow rays as inline ray queries (RT_FLAG_RAY_QUERY_SHADOWS_ENABLED).
+	static bool use_inline_shadow_rays();
 
 	struct MaterialData : public RendererRD::MaterialStorage::MaterialData {
 		ShaderData *shader_data = nullptr;
