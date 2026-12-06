@@ -23,6 +23,7 @@
 #define MESH_FLAG_CULL 1 // Frustum culling: the material moves no vertex.
 #define MESH_FLAG_CULL_BACK 2 // Normal cone culling too: back faces are culled and the winding is not flipped.
 #define MESH_FLAG_CULL_FRONT 4 // Normal cone culling of meshlets facing only the camera: front faces are culled.
+#define MESH_FLAG_HIZ 8 // Occlusion against the depth prepass (colour pass only, mesh_hiz.glsl).
 
 // clang-format off
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer MeshWords {
@@ -61,6 +62,47 @@ bool mesh_sphere_in_frustum(mat4 p_clip_from_model, vec3 p_center, float p_radiu
 	return true;
 }
 
+// True when the sphere (view space) lies behind the depth prepass everywhere it covers: its nearest depth is farther
+// than the farthest prepass depth over its screen rectangle (reverse Z: smaller is farther). The rectangle bounds the
+// projected corners of the sphere's box and picks the pyramid level where it spans at most 2 x 2 texels.
+bool mesh_sphere_occluded(vec3 p_center, float p_radius) {
+	mat4 projection = scene_data_block.data.projection_matrix;
+	vec2 rect_min = vec2(1e30);
+	vec2 rect_max = vec2(-1e30);
+	float nearest = 0.0;
+	for (int i = 0; i < 8; i++) {
+		vec3 corner = p_center + p_radius * vec3((i & 1) != 0 ? 1.0 : -1.0, (i & 2) != 0 ? 1.0 : -1.0, (i & 4) != 0 ? 1.0 : -1.0);
+		vec4 clip = projection * vec4(corner, 1.0);
+		if (clip.w <= 1e-6) {
+			return false; // Crosses the camera plane.
+		}
+		vec3 ndc = clip.xyz / clip.w;
+		rect_min = min(rect_min, ndc.xy);
+		rect_max = max(rect_max, ndc.xy);
+		nearest = max(nearest, ndc.z);
+	}
+	if (nearest >= 1.0) {
+		return false;
+	}
+	vec2 size = scene_data_block.data.viewport_size;
+	vec2 pixel_min = clamp(rect_min * 0.5 + 0.5, 0.0, 1.0) * size;
+	vec2 pixel_max = clamp(rect_max * 0.5 + 0.5, 0.0, 1.0) * size;
+	float extent = max(pixel_max.x - pixel_min.x, pixel_max.y - pixel_min.y);
+	int levels = textureQueryLevels(sampler2D(mesh_hiz, SAMPLER_NEAREST_CLAMP));
+	// Texel x of level k covers pixels [x * 2^(k+1), (x + 1) * 2^(k+1)): one texel at least as wide as the rectangle.
+	int level = clamp(int(ceil(log2(max(extent, 1.0)))) - 1, 0, levels - 1);
+	ivec2 level_size = textureSize(sampler2D(mesh_hiz, SAMPLER_NEAREST_CLAMP), level);
+	ivec2 texel_min = min(ivec2(pixel_min) >> (level + 1), level_size - 1);
+	ivec2 texel_max = min(ivec2(pixel_max) >> (level + 1), level_size - 1);
+	float farthest = 1.0;
+	for (int y = texel_min.y; y <= texel_max.y; y++) {
+		for (int x = texel_min.x; x <= texel_max.x; x++) {
+			farthest = min(farthest, texelFetch(sampler2D(mesh_hiz, SAMPLER_NEAREST_CLAMP), ivec2(x, y), level).r);
+		}
+	}
+	return nearest < farthest;
+}
+
 void main() {
 	if (gl_LocalInvocationIndex == 0) {
 		mesh_task_count = 0;
@@ -84,6 +126,13 @@ void main() {
 		mat4 view_matrix = transpose(mat4(vt[0], vt[1], vt[2], vec4(0.0, 0.0, 0.0, 1.0)));
 		mat4 clip_from_model = scene_data_block.data.projection_matrix * view_matrix * model_matrix;
 		visible = mesh_sphere_in_frustum(clip_from_model, center, radius);
+
+		if (visible && bool(draw_call.mesh_flags & MESH_FLAG_HIZ)) {
+			// The view keeps lengths: the sphere scales by the model's largest axis scale (1% slack for rounding).
+			float scale = sqrt(max(dot(model_matrix[0].xyz, model_matrix[0].xyz), max(dot(model_matrix[1].xyz, model_matrix[1].xyz), dot(model_matrix[2].xyz, model_matrix[2].xyz))));
+			vec3 view_center = (view_matrix * model_matrix * vec4(center, 1.0)).xyz;
+			visible = !mesh_sphere_occluded(view_center, radius * scale * 1.01 + 1e-4);
+		}
 
 		// Normal cone (meshoptimizer: dot(center - camera, axis) >= cutoff * |center - camera| + radius rejects), only
 		// when back faces are culled and the scale keeps handedness.

@@ -159,6 +159,48 @@ void RenderForwardClustered::_composite_oit(Ref<RenderBufferDataForwardClustered
 	RD::get_singleton()->draw_list_end();
 }
 
+bool RenderForwardClustered::_build_mesh_hiz(Ref<RenderSceneBuffersRD> p_render_buffers) {
+	static const StringName hiz_scope = SNAME("mesh_hiz");
+	static const StringName hiz_name = SNAME("hiz");
+
+	const Size2i full_size = p_render_buffers->get_internal_size();
+	// Power-of-two levels, so every level halves exactly: texel x of level k covers full-resolution pixels
+	// [x * 2^(k+1), (x + 1) * 2^(k+1)). Texels past the image repeat its edge.
+	const Size2i size = Size2i(Math::next_power_of_2(uint32_t(MAX(1, (full_size.x + 1) / 2))), Math::next_power_of_2(uint32_t(MAX(1, (full_size.y + 1) / 2))));
+	const uint32_t mipmaps = Math::get_shift_from_power_of_2(uint32_t(MAX(size.x, size.y))) + 1;
+	if (!p_render_buffers->has_texture(hiz_scope, hiz_name)) {
+		p_render_buffers->create_texture(hiz_scope, hiz_name, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, size, 1, mipmaps);
+	}
+	RID depth = p_render_buffers->get_depth_texture(0);
+	ERR_FAIL_COND_V(depth.is_null(), false);
+
+	RD::get_singleton()->draw_command_begin_label("Mesh Shading HiZ");
+	RID nearest = RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	Size2i source_size = full_size;
+	Size2i dest_size = size;
+	for (uint32_t mip = 0; mip < mipmaps; mip++) {
+		const uint32_t mode = mip == 0 ? 0 : 1;
+		RID shader = mesh_hiz.shader.version_get_shader(mesh_hiz.shader_version, mode);
+		RD::Uniform u_source = mip == 0 ? RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ nearest, depth })) : RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 0, p_render_buffers->get_texture_slice(hiz_scope, hiz_name, 0, mip - 1));
+		RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 1, p_render_buffers->get_texture_slice(hiz_scope, hiz_name, 0, mip));
+		RID uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_source, u_dest);
+		int32_t push[4] = { source_size.x, source_size.y, dest_size.x, dest_size.y };
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, mesh_hiz.pipelines[mode]);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, push, sizeof(push));
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, dest_size.x, dest_size.y, 1);
+		RD::get_singleton()->compute_list_add_barrier(compute_list);
+		source_size = dest_size;
+		dest_size = Size2i(MAX(1, dest_size.x / 2), MAX(1, dest_size.y / 2));
+	}
+	RD::get_singleton()->compute_list_end();
+	RD::get_singleton()->draw_command_end_label();
+
+	mesh_hiz.texture = p_render_buffers->get_texture(hiz_scope, hiz_name);
+	return true;
+}
+
 void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_fsr2(RendererRD::FSR2Effect *effect) {
 	if (fsr2_context == nullptr) {
 		fsr2_context = effect->create_context(render_buffers->get_internal_size(), render_buffers->get_target_size());
@@ -677,6 +719,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 								mesh_push.mesh_flags |= flip_front_face ? 4 : 2; // MESH_FLAG_CULL_FRONT : MESH_FLAG_CULL_BACK
 							} else if (cull_mode == RD::POLYGON_CULL_FRONT) {
 								mesh_push.mesh_flags |= flip_front_face ? 2 : 4;
+							}
+							if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+								if (mesh_hiz.texture.is_valid() && shader->mesh_hiz_safe) {
+									mesh_push.mesh_flags |= 8; // MESH_FLAG_HIZ
+								}
 							}
 						}
 						RD::get_singleton()->draw_list_set_push_constant(draw_list, &mesh_push, sizeof(SceneState::MeshPushConstant));
@@ -2840,6 +2887,14 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		base_specialization.cluster_has_area_light = current_cluster_builder->get_cluster_count_by_type(ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT) != 0;
 	}
 
+	// Mesh shading occlusion: the colour pass's task stage skips meshlets behind the prepass depth, which the
+	// colour pass's depth test would reject anyway (docs/ideas/raster-mesh-shader-clusters.md, step 5).
+	mesh_hiz.texture = RID();
+	if (depth_pre_pass && !use_msaa && rb.is_valid() && rb_data.is_valid() && p_render_data->scene_data->view_count == 1 && !is_reflection_probe && _mesh_shadows_supported() && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes") && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/occlusion_culling") && (p_render_data->render_region == Rect2i() || p_render_data->render_region == Rect2i(Point2i(), rb->get_internal_size()))) {
+		RENDER_TIMESTAMP("Mesh Shading HiZ");
+		_build_mesh_hiz(rb);
+	}
+
 	RENDER_TIMESTAMP("Render Opaque Pass");
 
 	RD::get_singleton()->draw_command_begin_label("Render Opaque Pass");
@@ -2906,6 +2961,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			RD::get_singleton()->draw_command_end_label();
 		}
 	}
+	mesh_hiz.texture = RID(); // Only the opaque and motion passes test against it.
 
 	{
 		if (ce_post_opaque_resolved_color) {
@@ -4519,6 +4575,14 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.append_id(peel_depth_second_bound.is_valid() ? peel_depth_second_bound : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
 		uniforms.push_back(u);
 	}
+	{
+		// Mesh shading occlusion pyramid (mesh_hiz.glsl); black (never occluding) outside the opaque colour pass.
+		RD::Uniform u;
+		u.binding = 43;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u.append_id(mesh_hiz.texture.is_valid() ? mesh_hiz.texture : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
+		uniforms.push_back(u);
+	}
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 	{
 		// Texture streaming: the mip each material sampled (TextureStreaming).
@@ -6096,6 +6160,18 @@ RenderForwardClustered::RenderForwardClustered() {
 		shadow_sampler = RD::get_singleton()->sampler_create(sampler);
 	}
 
+	/* Mesh shading HiZ */
+	{
+		Vector<String> modes;
+		modes.push_back("\n#define MODE_FROM_DEPTH\n");
+		modes.push_back("\n");
+		mesh_hiz.shader.initialize(modes);
+		mesh_hiz.shader_version = mesh_hiz.shader.version_create();
+		for (int i = 0; i < 2; i++) {
+			mesh_hiz.pipelines[i] = RD::get_singleton()->compute_pipeline_create(mesh_hiz.shader.version_get_shader(mesh_hiz.shader_version, i));
+		}
+	}
+
 	/* OIT resolve */
 	{
 		Vector<String> modes;
@@ -6252,6 +6328,7 @@ RenderForwardClustered::~RenderForwardClustered() {
 	RD::get_singleton()->free_rid(best_fit_normal.texture);
 	best_fit_normal.shader.version_free(best_fit_normal.shader_version);
 	oit_resolve.shader.version_free(oit_resolve.shader_version);
+	mesh_hiz.shader.version_free(mesh_hiz.shader_version); // Frees its pipelines too.
 
 	RD::get_singleton()->free_rid(dfg_lut.pipeline);
 	RD::get_singleton()->free_rid(dfg_lut.texture);

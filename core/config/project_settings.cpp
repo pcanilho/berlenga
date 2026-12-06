@@ -1849,6 +1849,8 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("rendering/mesh_shading/shadow_passes", true);
 	// The camera's opaque passes (depth prepass and colour) likewise.
 	GLOBAL_DEF("rendering/mesh_shading/opaque_passes", true);
+	// The opaque colour pass skips meshlets behind the depth prepass (farthest-depth pyramid); read every frame.
+	GLOBAL_DEF("rendering/mesh_shading/occlusion_culling", true);
 	GLOBAL_DEF_RST("rendering/mesh_shading/cpu_devices", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/partitioned_tlas_cell_size", PROPERTY_HINT_RANGE, "8,4096,1,or_greater,suffix:m"), 128.0);
 

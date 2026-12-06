@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/mesh_hiz.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
 
 #ifdef METAL_ENABLED
@@ -242,6 +243,17 @@ protected:
 	} oit_resolve;
 
 	void _composite_oit(Ref<RenderBufferDataForwardClustered> p_rb_data);
+
+	// Farthest-depth pyramid of the depth prepass (mesh_hiz.glsl): the colour pass's task stage skips meshlets
+	// behind it (docs/ideas/raster-mesh-shader-clusters.md, step 5).
+	struct MeshHiZ {
+		MeshHizShaderRD shader;
+		RID shader_version;
+		RID pipelines[2]; // From the depth texture, from the previous level.
+		RID texture; // Set for the opaque colour pass of the frame that built it, else null.
+	} mesh_hiz;
+
+	bool _build_mesh_hiz(Ref<RenderSceneBuffersRD> p_render_buffers);
 
 	enum PassMode {
 		PASS_MODE_COLOR,

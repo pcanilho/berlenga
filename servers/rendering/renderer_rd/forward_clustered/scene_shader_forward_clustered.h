@@ -339,6 +339,10 @@ public:
 		bool uses_fragment_time = false;
 		bool writes_modelview_or_projection = false;
 		bool mesh_cull_safe = false; // Moves no vertex: the mesh shading path may cull its meshlets with their bounds.
+		// Also: fragments keep the raster depth and the normal depth test, stencil off: meshlets behind the depth
+		// prepass draw nothing in the colour pass, so its task stage may skip them.
+		bool mesh_hiz_safe = false;
+		bool writes_depth = false;
 		bool uses_world_coordinates = false;
 		RenderingBillboard::Settings billboard;
 		RTVertexCapture::ShaderTraits rt_capture;
