@@ -1042,6 +1042,19 @@ public:
 		uint32_t bottom_level_record_size = 0;
 	};
 
+	// VK_NV_partitioned_acceleration_structure: TLASes kept between builds as partitions, each rebuilt only when one of
+	// its instances is written (RenderingDeviceDriver::ptlas_*()).
+	struct PartitionedTLASCapabilities {
+		bool supported = false; // The device has the extension.
+		bool enabled = false; // Every TLAS is partitioned (rendering/pathtracing/partitioned_tlas at startup).
+		uint32_t max_partition_count = 0;
+		// Bytes of one record of each operation, as ptlas_encode_*() write them, and of the header.
+		uint32_t write_record_size = 0;
+		uint32_t update_record_size = 0;
+		uint32_t header_size = 0;
+		uint32_t record_alignment = 1; // Of each block of records and of the header.
+	};
+
 	/**************/
 	/**** MISC ****/
 	/**************/

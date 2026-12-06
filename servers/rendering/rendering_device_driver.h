@@ -926,6 +926,36 @@ public:
 	// A BLAS that refers to a cluster BLAS at p_address, for TLAS instances. It owns no storage and is never built.
 	virtual AccelerationStructureID blas_create_from_cluster(uint64_t p_address) { return AccelerationStructureID(); }
 
+	// ----- PARTITIONED TLAS -----
+	//
+	// When get_partitioned_tlas_capabilities().enabled, tlas_create() makes a partitioned TLAS (PTLAS) and acceleration
+	// structure uniforms take the partitioned descriptor type. A PTLAS keeps its instances between builds, each at an
+	// index below its max instance count and in one partition (or the global one, PTLAS_GLOBAL_PARTITION). A build
+	// applies only the records it is given: write records (ptlas_encode_write(); no BLAS disables the instance) and
+	// update records (ptlas_encode_update(): a new BLAS and hit group offset for an instance written before), both
+	// read from GPU-visible memory, plus the header (ptlas_encode_header()) that points at them. command_build_tlas()
+	// then takes the header's buffer and offset as its instance buffer and offset, and an instance count of
+	// PTLAS_BUILD_FROM_EMPTY for a build from nothing or 0 for one on top of the previous build.
+	static constexpr uint32_t PTLAS_GLOBAL_PARTITION = UINT32_MAX;
+	static constexpr uint32_t PTLAS_BUILD_FROM_EMPTY = 1;
+	enum PTLASRecordDifference {
+		PTLAS_RECORD_SAME,
+		PTLAS_RECORD_BLAS_ONLY, // Only the BLAS and the hit group offset differ: an update record does.
+		PTLAS_RECORD_DIFFERENT,
+	};
+
+	virtual const PartitionedTLASCapabilities &get_partitioned_tlas_capabilities() {
+		static PartitionedTLASCapabilities unsupported;
+		return unsupported;
+	}
+	// p_partition_count partitions of at most p_max_per_partition instances; the global one holds up to all of them.
+	virtual AccelerationStructureID ptlas_create(uint32_t p_max_instance_count, uint32_t p_partition_count, uint32_t p_max_per_partition, BitField<AccelerationStructureFlagBits> p_flags) { return AccelerationStructureID(); }
+	virtual void ptlas_encode_write(uint8_t *r_dst, const AccelerationStructureInstance &p_instance, uint32_t p_index, uint32_t p_partition) {}
+	virtual void ptlas_encode_update(uint8_t *r_dst, const AccelerationStructureInstance &p_instance, uint32_t p_index) {}
+	virtual void ptlas_encode_header(uint8_t *r_dst, BufferID p_buffer, uint64_t p_writes_offset, uint32_t p_write_count, uint64_t p_updates_offset, uint32_t p_update_count) {}
+	// Compares two write records.
+	virtual PTLASRecordDifference ptlas_compare_writes(const uint8_t *p_a, const uint8_t *p_b) { return PTLAS_RECORD_DIFFERENT; }
+
 	// ----- PIPELINE -----
 
 	struct PipelineShader {

@@ -646,7 +646,16 @@ RID RenderingDevice::tlas_create(uint32_t p_max_instance_count, BitField<Acceler
 
 	AccelerationStructure acceleration_structure;
 	acceleration_structure.type = RDD::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-	acceleration_structure.driver_id = driver->tlas_create(p_max_instance_count, p_flags);
+	if (_ptlas_enabled()) {
+		// Partitioned mode: every TLAS is one, so acceleration structure uniforms all take the same descriptor type.
+		_ptlas_state_create(&acceleration_structure);
+		acceleration_structure.driver_id = driver->ptlas_create(p_max_instance_count, acceleration_structure.ptlas->partition_count, acceleration_structure.ptlas->max_per_partition, p_flags);
+		if (!acceleration_structure.driver_id) {
+			memdelete(acceleration_structure.ptlas);
+		}
+	} else {
+		acceleration_structure.driver_id = driver->tlas_create(p_max_instance_count, p_flags);
+	}
 	ERR_FAIL_COND_V_MSG(!acceleration_structure.driver_id, RID(), "Failed to create TLAS.");
 
 	acceleration_structure.draw_tracker = RDG::resource_tracker_create();
@@ -850,7 +859,12 @@ RID RenderingDevice::blas_create_from_cluster(RID p_storage, uint64_t p_offset) 
 	ERR_FAIL_COND_V(!acceleration_structure.driver_id, RID());
 	// Built by cluster_build(), never by this BLAS: TLAS builds may reference it at once.
 	acceleration_structure.invalidated = false;
+	acceleration_structure.cluster_view = true;
 	RID id = acceleration_structure_owner.make_rid(acceleration_structure);
+	if (_ptlas_enabled()) {
+		// Rebuilt in place every frame: partitioned TLASes write its instances at each build.
+		ptlas_cluster_views.insert(id);
+	}
 	// Freeing the storage frees the view with it.
 	_add_dependency(id, p_storage);
 	return id;
@@ -880,6 +894,7 @@ Error RenderingDevice::blas_build(RID p_blas) {
 	blas->build_serial = ++acceleration_structure_build_serial;
 	blas->topology_serial = blas->build_serial;
 	_blas_remove_tlas_dependencies(blas, p_blas);
+	_ptlas_note_rebuilt(p_blas);
 	if (blas->compactable) {
 		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->topology_serial });
 	}
@@ -910,6 +925,7 @@ Error RenderingDevice::blas_update(RID p_blas) {
 	blas->invalidated = false;
 	blas->build_serial = ++acceleration_structure_build_serial;
 	_blas_remove_tlas_dependencies(blas, p_blas);
+	_ptlas_note_rebuilt(p_blas);
 
 	return OK;
 }
@@ -935,7 +951,21 @@ Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance
 	thread_local LocalVector<RDG::ResourceTracker *> draw_trackers;
 	draw_trackers.clear();
 	RDG::RecordedAccelerationStructureBuild build;
-	err = _tlas_write_instances(tlas, p_tlas, p_instances, &draw_trackers, build);
+	if (tlas->ptlas) {
+		bool skip = false;
+		err = _ptlas_write(tlas, p_tlas, p_instances, Span<uint32_t>(), true, &draw_trackers, build, skip);
+		if (err != OK) {
+			tlas->invalidated = true;
+			return err;
+		}
+		if (skip) {
+			// Nothing changed: the structure stays as built.
+			tlas->relocation_serial = acceleration_structure_compaction.relocation_serial;
+			return OK;
+		}
+	} else {
+		err = _tlas_write_instances(tlas, p_tlas, p_instances, &draw_trackers, build);
+	}
 	ERR_FAIL_COND_V(err != OK, err);
 
 	draw_graph.add_tlas_build(tlas->driver_id, tlas->scratch_buffer, build.instance_buffer, build.instance_offset, build.instance_count, tlas->draw_tracker, draw_trackers);
@@ -950,6 +980,11 @@ Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance
 Error RenderingDevice::_tlas_instance_staging(AccelerationStructure *p_tlas, uint32_t p_size, uint32_t &r_buffer_index, uint32_t &r_offset) {
 	uint32_t instance_size = driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
 	uint32_t instance_buffer_size = instance_size * p_tlas->max_instance_count;
+	if (p_tlas->ptlas) {
+		// Update records and the header after the write records, each block aligned.
+		const RDD::PartitionedTLASCapabilities &caps = driver->get_partitioned_tlas_capabilities();
+		instance_buffer_size += caps.header_size + 4 * caps.record_alignment;
+	}
 	ERR_FAIL_COND_V(p_size > instance_buffer_size, ERR_INVALID_PARAMETER);
 
 	uint32_t instance_buffer_offset = 0;
@@ -1350,6 +1385,7 @@ Error RenderingDevice::_blas_batch_add(RID p_blas, bool p_refit) {
 		blas->topology_serial = blas->build_serial;
 	}
 	_blas_remove_tlas_dependencies(blas, p_blas);
+	_ptlas_note_rebuilt(p_blas);
 	if (blas->compactable && !refit) {
 		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->topology_serial });
 	}
@@ -1365,7 +1401,16 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 	build.acceleration_structure = tlas->driver_id;
 	Error err = OK;
 	const uint32_t extra = p_build.appended_records.is_valid() ? p_build.appended_count : 0;
-	if (p_build.keyed) {
+	if (tlas->ptlas) {
+		ERR_FAIL_COND_V_MSG(extra > 0, ERR_UNAVAILABLE, "TLAS records written on the GPU aren't available with partitioned TLASes.");
+		bool skip = false;
+		err = _ptlas_write(tlas, p_build.tlas, p_build.instances, p_build.changed, !p_build.keyed, nullptr, build, skip);
+		if (err == OK && skip) {
+			tlas->build_serial = acceleration_structure_build_serial;
+			tlas->relocation_serial = acceleration_structure_compaction.relocation_serial;
+			return OK;
+		}
+	} else if (p_build.keyed) {
 		err = _tlas_write_keyed(tlas, p_build.instances, p_build.changed, build, extra);
 	} else {
 		err = _tlas_validate_instances(tlas, p_build.instances);
@@ -1423,6 +1468,7 @@ uint32_t RenderingDevice::acceleration_structure_get_instance_size() const {
 
 Error RenderingDevice::acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
+	ERR_FAIL_COND_V_MSG(_ptlas_enabled(), ERR_UNAVAILABLE, "Instance records can't be written by callers with partitioned TLASes.");
 	ERR_FAIL_NULL_V(r_record, ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V_MSG(!p_instance.hit_sbt_range, ERR_INVALID_PARAMETER, "Instance has an invalid hit shader binding table range.");
 	const AccelerationStructure *blas = acceleration_structure_owner.get_or_null(p_instance.blas);
@@ -8965,6 +9011,7 @@ void RenderingDevice::_free_internal(RID p_id) {
 			_tlas_remove_blas_dependencies(acceleration_structure, p_id);
 			acceleration_structure_compaction.tlases.erase(p_id);
 		}
+		_ptlas_free(acceleration_structure, p_id);
 		RDG::resource_tracker_free(acceleration_structure->draw_tracker);
 		frames[frame].acceleration_structures_to_dispose_of.push_back(*acceleration_structure);
 		acceleration_structure_owner.free(p_id);

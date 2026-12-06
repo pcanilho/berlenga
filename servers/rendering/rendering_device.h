@@ -1351,6 +1351,47 @@ private:
 	/**** ACCELERATION STRUCTURE ****/
 	/********************************/
 
+	// A partitioned TLAS's instances as the driver last got them (partitioned mode, rendering_device_ptlas.cpp).
+	struct PTLASState {
+		static constexpr uint32_t GLOBAL = RDD::PTLAS_GLOBAL_PARTITION;
+		static constexpr uint32_t NONE = UINT32_MAX;
+
+		uint32_t partition_count = 0;
+		uint32_t max_per_partition = 0;
+		real_t cell_size = 128;
+		bool built = false; // The structure holds a build to start from.
+		uint32_t builds = 0;
+		uint64_t relocation_serial = 0;
+		uint64_t rebuilt_cursor = 0; // Of RenderingDevice::ptlas_rebuilt.
+		uint32_t key_count = 0; // Instances of the last build: keys past it are dead.
+
+		// By instance index.
+		LocalVector<uint8_t> records; // Last write record (a disabled one when dead).
+		LocalVector<RID> blases; // Invalid when dead.
+		LocalVector<uint32_t> partition; // GLOBAL when dead.
+		LocalVector<uint32_t> last_op; // Build of the last record sent.
+		LocalVector<uint8_t> streak; // Consecutive builds with a record sent.
+		LocalVector<uint32_t> stamp; // Build that queued it.
+		LocalVector<uint8_t> forced; // Its BLAS changed in place: write even when the record is the same.
+		LocalVector<uint32_t> user_next; // Instances sharing its BLAS.
+		LocalVector<uint32_t> user_prev;
+		LocalVector<uint32_t> global_position; // In `global`, NONE when not there.
+
+		HashMap<RID, uint32_t> users; // First instance using each BLAS.
+		HashMap<uint64_t, uint32_t> cells; // Partition of each occupied cell.
+		LocalVector<uint64_t> partition_cells;
+		LocalVector<uint32_t> partition_sizes;
+		LocalVector<uint32_t> free_partitions;
+		uint32_t partitions_used = 0;
+		LocalVector<uint32_t> global; // Live instances in the global partition.
+
+		LocalVector<uint32_t> queue; // This build's candidates.
+
+		// Last build, for reports.
+		uint32_t last_writes = 0;
+		uint32_t last_updates = 0;
+	};
+
 	struct AccelerationStructure {
 		// --- Shared ---
 		RDD::AccelerationStructureID driver_id;
@@ -1386,8 +1427,12 @@ private:
 		Vector<RDG::ResourceTracker *> draw_trackers;
 		HashSet<RID> untracked_buffers;
 
+		// BLAS: a view of a cluster BLAS (blas_create_from_cluster()), rebuilt in place every frame.
+		bool cluster_view = false;
+
 		// --- Top Level ---
 		uint32_t max_instance_count = 0;
+		PTLASState *ptlas = nullptr; // Partitioned mode only.
 
 		struct InstanceBuffer {
 			RDD::BufferID driver_id;
@@ -1707,6 +1752,18 @@ private:
 	Error _tlas_instance_staging(AccelerationStructure *p_tlas, uint32_t p_size, uint32_t &r_buffer_index, uint32_t &r_offset);
 	Error _tlas_write_keyed(AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, RDG::RecordedAccelerationStructureBuild &r_build, uint32_t p_extra = 0);
 	Error _tlas_write_instances(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, uint32_t p_extra = 0);
+
+	// Partitioned mode (RDD::PartitionedTLASCapabilities::enabled), rendering_device_ptlas.cpp.
+	LocalVector<RID> ptlas_rebuilt; // BLASes built or refit in place, for the TLASes that reference them.
+	uint64_t ptlas_rebuilt_base = 0; // Position of ptlas_rebuilt[0] in the whole log.
+	HashSet<RID> ptlas_cluster_views;
+	bool _ptlas_enabled() const;
+	void _ptlas_note_rebuilt(RID p_blas);
+	void _ptlas_state_create(AccelerationStructure *p_tlas);
+	void _ptlas_free(AccelerationStructure *p_acceleration_structure, RID p_id);
+	// Sends p_tlas the records of p_instances that changed since its last build (every key when p_all) and fills r_build;
+	// r_skip when nothing changed, so there is nothing to build.
+	Error _ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, bool p_all, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, bool &r_skip);
 
 	/**********************************/
 	/**** HIT SHADER BINDING TABLE ****/
