@@ -18,8 +18,10 @@
 
 // Partitioned TLASes (VK_NV_partitioned_acceleration_structure), docs/ideas/partitioned-tlas.md. Every TLAS is one
 // in that mode. The caller's instance at key k is the structure's instance k; each build sends only the records that
-// differ from what the structure holds, so only the partitions they touch are rebuilt. Partitions are ground cells;
-// instances that change every build live in the global partition, so they don't rebuild their cell each frame.
+// differ from what the structure holds, so only the partitions they touch are rebuilt. Partitions are ground cells, or
+// the caller's groups (streaming cells: AccelerationStructureInstance::partition_group), so a cell that loads or unloads
+// rebuilds only its own partition; instances that change every build live in the global partition, so they don't
+// rebuild their cell each frame.
 
 #include "rendering_device.h"
 
@@ -103,7 +105,9 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		st.user_next.resize(max);
 		st.user_prev.resize(max);
 		st.global_position.resize(max);
+		st.group.resize(max);
 		for (uint32_t i = 0; i < max; i++) {
+			st.group[i] = -1;
 			st.partition[i] = PTLASState::GLOBAL;
 			st.last_op[i] = 0;
 			st.streak[i] = 0;
@@ -115,7 +119,9 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		}
 		st.users.clear();
 		st.cells.clear();
+		st.groups.clear();
 		st.partition_cells.resize(st.partition_count);
+		st.partition_groups.resize(st.partition_count);
 		st.partition_sizes.resize(st.partition_count);
 		for (uint32_t i = 0; i < st.partition_count; i++) {
 			st.partition_sizes[i] = 0;
@@ -220,7 +226,11 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		const uint32_t partition = st.partition[p_key];
 		if (partition != PTLASState::GLOBAL) {
 			if (--st.partition_sizes[partition] == 0) {
-				st.cells.erase(st.partition_cells[partition]);
+				if (st.partition_groups[partition] >= 0) {
+					st.groups.erase(st.partition_groups[partition]);
+				} else {
+					st.cells.erase(st.partition_cells[partition]);
+				}
 				st.free_partitions.push_back(partition);
 			}
 		} else if (st.global_position[p_key] != PTLASState::NONE) {
@@ -242,12 +252,15 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 			st.global.push_back(p_key);
 		}
 	};
-	// The partition of the cell holding p_origin, given one when it has none; GLOBAL when none is left or it's full.
-	const auto cell_partition = [&](const Vector3 &p_origin, uint32_t p_current) -> uint32_t {
-		const int64_t cx = int64_t(Math::floor(p_origin.x / st.cell_size));
-		const int64_t cz = int64_t(Math::floor(p_origin.z / st.cell_size));
+	// The partition of the instance's group, or of the ground cell holding its origin, given one when it has none;
+	// GLOBAL when none is left or it's full.
+	const auto cell_partition = [&](const AccelerationStructureInstance &p_instance, uint32_t p_current) -> uint32_t {
+		const Vector3 &origin = p_instance.transform.origin;
+		const int32_t group = p_instance.partition_group;
+		const int64_t cx = int64_t(Math::floor(origin.x / st.cell_size));
+		const int64_t cz = int64_t(Math::floor(origin.z / st.cell_size));
 		const uint64_t cell = (uint64_t(uint32_t(int32_t(cx))) << 32) | uint64_t(uint32_t(int32_t(cz)));
-		const uint32_t *found = st.cells.getptr(cell);
+		const uint32_t *found = group >= 0 ? st.groups.getptr(group) : st.cells.getptr(cell);
 		if (found) {
 			return (*found == p_current || st.partition_sizes[*found] < st.max_per_partition) ? *found : PTLASState::GLOBAL;
 		}
@@ -260,8 +273,13 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		} else {
 			return PTLASState::GLOBAL;
 		}
-		st.cells.insert(cell, partition);
+		if (group >= 0) {
+			st.groups.insert(group, partition);
+		} else {
+			st.cells.insert(cell, partition);
+		}
 		st.partition_cells[partition] = cell;
+		st.partition_groups[partition] = group;
 		return partition;
 	};
 
@@ -287,6 +305,7 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 				// A disabled record, kept in the global partition.
 				unlink_user(key);
 				leave(key);
+				st.group[key] = -1;
 				RDD::AccelerationStructureInstance disabled;
 				driver->ptlas_encode_write(record.ptr(), disabled, key, PTLASState::GLOBAL);
 				memcpy(stored, record.ptr(), write_size);
@@ -326,13 +345,18 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		}
 		const bool quiet = build - st.last_op[key] > PTLAS_CELL_AFTER;
 		const bool forced = st.forced[key] && same_blas;
+		if (was_live && st.group[key] != rd_instance.partition_group) {
+			// Into or out of a streaming cell: the same record in another partition.
+			difference = RDD::PTLAS_RECORD_DIFFERENT;
+		}
+		st.group[key] = rd_instance.partition_group;
 
 		if (difference == RDD::PTLAS_RECORD_SAME && !forced) {
 			// Nothing to send, unless it's in the global partition and has been still long enough to go home.
 			if (current != PTLASState::GLOBAL || !quiet) {
 				continue;
 			}
-			const uint32_t home = cell_partition(rd_instance.transform.origin, current);
+			const uint32_t home = cell_partition(rd_instance, current);
 			if (home == PTLASState::GLOBAL) {
 				continue;
 			}
@@ -367,7 +391,7 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		if (st.streak[key] >= PTLAS_GLOBAL_AFTER || (was_live && current == PTLASState::GLOBAL && !quiet)) {
 			target = PTLASState::GLOBAL;
 		} else {
-			target = cell_partition(rd_instance.transform.origin, was_live ? current : PTLASState::NONE);
+			target = cell_partition(rd_instance, was_live ? current : PTLASState::NONE);
 		}
 		if (!was_live || target != current) {
 			leave(key);

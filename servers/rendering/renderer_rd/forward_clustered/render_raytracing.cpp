@@ -495,8 +495,9 @@ static void _rt_set_entry_material(RT_GeometryData &r_geometry, const RTMaterial
 }
 
 // One TLAS instance for RenderingDevice, relative to the trace origin; hit group p_sbt_offset of the pipeline.
-static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_transform, const Vector3 &p_origin, RID p_blas, uint32_t p_custom_index, uint32_t p_flags, uint8_t p_mask, uint32_t p_sbt_offset) {
+static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_transform, const Vector3 &p_origin, RID p_blas, uint32_t p_custom_index, uint32_t p_flags, uint8_t p_mask, uint32_t p_sbt_offset, int32_t p_group = -1) {
 	RD::AccelerationStructureInstance inst;
+	inst.partition_group = p_group;
 	inst.id = p_custom_index;
 	inst.transform = p_transform;
 	inst.transform.origin -= p_origin;
@@ -5479,7 +5480,7 @@ template <typename Instances>
 static void _rt_append_dynamic_instances(LocalVector<RD::AccelerationStructureInstance> &r_entries, uint32_t p_end, const Instances &p_instances, uint32_t p_row_offset, const Vector3 &p_origin) {
 	r_entries.resize(p_end + p_instances.blass.size());
 	for (uint32_t i = 0; i < p_instances.blass.size(); i++) {
-		r_entries[p_end + i] = _rt_rd_instance(p_instances.transforms[i], p_origin, p_instances.blass[i], p_instances.custom_indices[i] + p_row_offset, p_instances.flags[i], p_instances.masks[i], p_instances.sbt_offsets[i]);
+		r_entries[p_end + i] = _rt_rd_instance(p_instances.transforms[i], p_origin, p_instances.blass[i], p_instances.custom_indices[i] + p_row_offset, p_instances.flags[i], p_instances.masks[i], p_instances.sbt_offsets[i], p_instances.get_group(i));
 	}
 }
 
@@ -5627,6 +5628,7 @@ void RenderRaytracing::_prepare_tlas(RID &r_tlas, uint32_t &r_max_instances, con
 		inst.blas = p_instances.blass[i];
 		inst.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_instances.flags[i]);
 		inst.mask = p_instances.masks[i];
+		inst.partition_group = p_instances.get_group(i);
 		uint32_t sbt_off = p_instances.sbt_offsets[i];
 		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(sbt_off));
 	}
@@ -6396,6 +6398,11 @@ public:
 
 	// Plans the mesh instances into r_arena, adds them and the procedural instances and collects the MultiMesh and particle surfaces.
 	void gather_instances(RTPlanArena &r_arena);
+	// Builds the BLASes of hidden instances about to show (RenderDataRD::rt_prewarm_instances), within
+	// rendering/pathtracing/blas_prewarm_triangle_budget; they add nothing to this frame's TLAS.
+	void prewarm_instances();
+	RTPlanArena prewarm_arena;
+	LocalVector<uint32_t> prewarm_capacities;
 	// Adds the surfaces collected by gather_instances, merged into one BLAS per surface where the merge bake can.
 	void add_multimesh_surfaces();
 	// Adds this view's counters to its render info and flags surfaces still waiting to be traced.
@@ -6456,6 +6463,7 @@ private:
 		RTSchedulerAction capture_action = RT_SCHEDULER_HOLD; // Picked by prepare_vertex_captures when bake.captured.
 		AABB aabb; // World-space instance bounds, for scheduling.
 		RSE::RTBlasUpdate blas_update = RSE::RT_BLAS_UPDATE_AUTO; // Resolved against the shader, for scheduling.
+		int32_t partition_group = -1; // The instance's streaming cell.
 	};
 
 	struct MergedJob {
@@ -6500,6 +6508,15 @@ private:
 	float lod_distance_multiplier = 1.0f;
 	bool lod_orthogonal = false;
 	Vector3 lod_camera;
+	// Streaming cell of the instance whose TLAS entries are being pushed (_push_tlas_instance), -1 for none.
+	int32_t partition_group = -1;
+	struct PartitionGroupScope {
+		RTTlasBuilder *builder;
+		int32_t saved;
+		PartitionGroupScope(RTTlasBuilder *p_builder, int32_t p_group) :
+				builder(p_builder), saved(p_builder->partition_group) { builder->partition_group = p_group; }
+		~PartitionGroupScope() { builder->partition_group = saved; }
+	};
 	uint32_t _surface_lod(const Instance &p_inst, const RTPlanSurface &p_surface) const;
 	uint32_t _mm_surface_lod(const Instance &p_inst, const SurfaceCache *p_surf) const;
 
@@ -6646,6 +6663,84 @@ RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_rende
 	}
 }
 
+// Unreal builds hidden geometry's BLASes on its first visible frame too, capped only by its dynamic update budget
+// (r.RayTracing.DynamicGeometry.MaxUpdatePrimitivesPerFrame); here the static builds an HLOD swap or a streamed cell
+// would ask for at once are spread over the frames before it. Each instance is planned and applied as it will be when
+// shown, so the very BLASes it will trace (per surface, per LOD, or its surface group's) are built, then its TLAS
+// entries are dropped.
+void RTTlasBuilder::prewarm_instances() {
+	const PagedArray<RenderGeometryInstance *> *list = render_data->rt_prewarm_instances;
+	const int64_t budget = GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/blas_prewarm_triangle_budget");
+	if (!list || list->size() == 0 || budget <= 0) {
+		return;
+	}
+	const uint32_t count = list->size();
+	prewarm_capacities.resize(count);
+	for (uint32_t i = 0; i < count; i++) {
+		const Instance *inst = static_cast<const Instance *>((*list)[i]);
+		prewarm_capacities[i] = inst ? inst->rt_surface_count : 0;
+	}
+	rt_plan_reserve(prewarm_arena, prewarm_capacities);
+
+	int64_t built = 0;
+	for (uint32_t i = 0; i < count && built < budget; i++) {
+		const Instance *inst = static_cast<const Instance *>((*list)[i]);
+		// Static meshes only: deformed and captured geometry is rebuilt when traced anyway.
+		if (!inst || !inst->data || inst->data->base_type != RSE::INSTANCE_MESH || inst->rt_procedural || inst->mesh_instance.is_valid() || _fully_faded(*inst)) {
+			continue;
+		}
+		bool captured = false;
+		int64_t triangles = 0;
+		for (const SurfaceCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			captured = captured || RenderRaytracing::is_capture_surface(surf, ctx.capture_mode);
+			triangles += mesh_storage->mesh_surface_get_vertices_drawn_count(surf->surface) / 3;
+		}
+		if (captured) {
+			continue;
+		}
+		const InstanceMasks masks = _instance_masks(*inst);
+		RTPlanInstance &record = prewarm_arena.instances[i];
+		record.key.camera_visible = masks.camera_visible;
+		record.key.mask_opaque = masks.opaque;
+		record.key.mask_shadow = masks.shadow;
+		record.key.transparency = uint8_t(rt_instance_transparency(_instance_alpha(*inst)));
+		record.key.surfaces_version = inst->rt_surfaces_version;
+		if (!_plan_mesh_instance(ctx, rt.plan_workspace.serial, *inst, prewarm_arena, i)) {
+			continue; // A material not ready yet: next frame.
+		}
+
+		// Apply, then take back everything but the BLAS work.
+		const RTPersistentInstances::Mark mark = _persistent_mark();
+		const uint32_t motion_count = rt.motion_transforms.size();
+#ifdef RT_VALIDATION_ENABLED
+		const uint32_t sources_count = rt.geometry_sources.size();
+#endif
+		const uint32_t pending = pending_surface_count;
+		const uint32_t builds = dirty_blas_list.size();
+		_apply_mesh_instance(*inst, prewarm_arena, record);
+		rt.tlas_instances.truncate(mark.tlas);
+		rt.tlas_transparent_instances.truncate(mark.transparent);
+		rt.geometry_data.resize(mark.rows);
+		rt.motion_indices.resize(mark.rows);
+		if (rt.geometry_material_slots.size() > mark.rows) {
+			rt.geometry_material_slots.resize(mark.rows);
+		}
+#ifdef RT_VALIDATION_ENABLED
+		if (rt.geometry_sources.size() > sources_count) {
+			rt.geometry_sources.resize(sources_count);
+		}
+#endif
+		rt.emissive_candidates.resize(mark.emissive);
+		rt.motion_transforms.resize(motion_count);
+		tlas_instance_count = mark.instances;
+		tlas_primitive_count = mark.primitives;
+		pending_surface_count = pending;
+		if (dirty_blas_list.size() > builds) {
+			built += triangles;
+		}
+	}
+}
+
 RTTlasBuilder::InstanceKind RTTlasBuilder::_instance_kind(const Instance *p_inst) {
 	if (!p_inst || !p_inst->data || _fully_faded(*p_inst)) {
 		return INSTANCE_SKIPPED;
@@ -6705,6 +6800,7 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 	for (uint32_t i = 0; i < count; i++) {
 		const Instance *inst = static_cast<const Instance *>(instances[i]);
 		const RTPlanInstance &record = r_arena.instances[i];
+		partition_group = inst->rt_streaming_cell;
 		switch (instance_kinds[i]) {
 			case INSTANCE_PROCEDURAL:
 				_add_procedural_instance(*inst, _plan_masks(record.key));
@@ -6731,6 +6827,7 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 				break;
 		}
 	}
+	partition_group = -1;
 }
 
 RTPersistentInstances::Mark RTTlasBuilder::_persistent_mark() const {
@@ -6829,7 +6926,7 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 	for (uint32_t i = 0; i < tlas_count; i++) {
 		const uint32_t src = p_mark.tlas + i;
 		const uint32_t custom_index = row_base + (tlas.custom_indices[src] - p_mark.rows);
-		p.tlas[slot.tlas.begin + i] = _rt_rd_instance(tlas.transforms[src], rt.trace_origin, tlas.blass[src], custom_index, tlas.flags[src], tlas.masks[src], tlas.sbt_offsets[src]);
+		p.tlas[slot.tlas.begin + i] = _rt_rd_instance(tlas.transforms[src], rt.trace_origin, tlas.blass[src], custom_index, tlas.flags[src], tlas.masks[src], tlas.sbt_offsets[src], tlas.get_group(src));
 		p.tlas_owner[slot.tlas.begin + i] = index;
 		p.changed_tlas.push_back(slot.tlas.begin + i);
 		p.ref_blas(tlas.blass[src]);
@@ -6837,7 +6934,7 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 	for (uint32_t i = 0; i < transparent_count; i++) {
 		const uint32_t src = p_mark.transparent + i;
 		const uint32_t custom_index = row_base + (transparent.custom_indices[src] - p_mark.rows);
-		p.transparent[slot.transparent.begin + i] = _rt_rd_instance(transparent.transforms[src], rt.trace_origin, transparent.blass[src], custom_index, transparent.flags[src], transparent.masks[src], transparent.sbt_offsets[src]);
+		p.transparent[slot.transparent.begin + i] = _rt_rd_instance(transparent.transforms[src], rt.trace_origin, transparent.blass[src], custom_index, transparent.flags[src], transparent.masks[src], transparent.sbt_offsets[src], transparent.get_group(src));
 		p.transparent_owner[slot.transparent.begin + i] = index;
 		p.changed_transparent.push_back(slot.transparent.begin + i);
 		p.ref_blas(transparent.blass[src]);
@@ -7062,6 +7159,7 @@ void RTTlasBuilder::_add_procedural_instance(const Instance &p_inst, const Insta
 			RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT;
 	rt.tlas_instances.flags.push_back(inst_flags);
 	rt.tlas_instances.masks.push_back(p_masks.opaque);
+	rt.tlas_instances.set_last_group(p_inst.rt_streaming_cell);
 }
 
 // Resolves materials and warms data caches; compute dispatches and TLAS assembly happen in add_multimesh_surfaces.
@@ -7144,6 +7242,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		_fill_surface_key(mm_surf->shader, mat_data, blend_class, tlas_mask, pending.key, pending.material_flags);
 		pending.transparent = transparent;
 		pending.layer_mask = p_inst.layer_mask;
+		pending.partition_group = p_inst.rt_streaming_cell;
 		pending.instance_uniforms_ofs = uint32_t(p_inst.shader_uniforms_offset);
 		pending.instance_alpha = _instance_alpha(p_inst);
 		// Captured positions already include the billboard.
@@ -7657,6 +7756,7 @@ bool RTTlasBuilder::_resolve_instance_data(const RTInstanceSource &p_source, MMI
 
 // Adds the surface as one TLAS instance on the BLAS of all its instances merged. False when the merge bake can't.
 bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, const MergedJob &p_job, const MMInstanceData &p_instance_data, RD::ComputeListID p_compute_list) {
+	const PartitionGroupScope group_scope(this, p_pending.partition_group);
 	if (!p_job.entry) {
 		return false;
 	}
@@ -7692,6 +7792,7 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 // The surface's records diced on its own this view (RenderRaytracing::_apply_dice_records): each a TLAS instance on its
 // dice mesh's BLAS, under the MultiMesh's transform (its capture is in that space), reading its own record's data.
 void RTTlasBuilder::_add_dice_records(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data) {
+	const PartitionGroupScope group_scope(this, p_pending.partition_group);
 	LocalVector<RTDeformedGeometrySource> sources;
 	LocalVector<uint32_t> records;
 	rt.get_dice_record_sources(p_pending.mm_surf, captures, sources, records);
@@ -7717,6 +7818,7 @@ void RTTlasBuilder::_add_dice_records(const PendingMMSurface &p_pending, const M
 
 // Adds one TLAS instance per MultiMesh instance, all sharing the surface's BLAS.
 bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data) {
+	const PartitionGroupScope group_scope(this, p_pending.partition_group);
 	const RTInstanceSource &source = p_pending.source;
 	const float *mm_data = mesh_storage->multimesh_get_local_data_ptr(source.base);
 	if (!mm_data) {
@@ -7914,6 +8016,7 @@ uint32_t RTTlasBuilder::_push_tlas_instance(const Transform3D &p_transform, RID 
 	instances.sbt_offsets.push_back(p_key.sbt_offset);
 	instances.flags.push_back(_rt_tlas_flags(p_key, facing));
 	instances.masks.push_back(p_key.tlas_mask);
+	instances.set_last_group(partition_group);
 	if (p_transparent && (p_key.tlas_mask & RT_MASK_TRANSPARENT) != 0) {
 		rt.tlas_transparent_instances.push_copy(instances, instances.blass.size() - 1, RT_MASK_TRANSPARENT);
 	}
@@ -8105,6 +8208,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	// deformed surfaces' copies and swept spheres, the multimesh merges, the cage transforms.
 	RENDER_TIMESTAMP("RT Gather Instances");
 	builder.gather_instances(_open_plan_arena(state, p_render_data, ctx));
+	builder.prewarm_instances();
 	RENDER_TIMESTAMP("RT Multimesh Merge");
 	builder.add_multimesh_surfaces();
 	_persistent_finish(state);

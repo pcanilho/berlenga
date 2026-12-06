@@ -1374,10 +1374,13 @@ private:
 		LocalVector<uint32_t> user_next; // Instances sharing its BLAS.
 		LocalVector<uint32_t> user_prev;
 		LocalVector<uint32_t> global_position; // In `global`, NONE when not there.
+		LocalVector<int32_t> group; // AccelerationStructureInstance::partition_group of its last record.
 
 		HashMap<RID, uint32_t> users; // First instance using each BLAS.
-		HashMap<uint64_t, uint32_t> cells; // Partition of each occupied cell.
+		HashMap<uint64_t, uint32_t> cells; // Partition of each occupied ground cell.
+		HashMap<int32_t, uint32_t> groups; // Partition of each occupied caller group (streaming cell).
 		LocalVector<uint64_t> partition_cells;
+		LocalVector<int32_t> partition_groups; // The group a partition holds, -1 for a ground cell.
 		LocalVector<uint32_t> partition_sizes;
 		LocalVector<uint32_t> free_partitions;
 		uint32_t partitions_used = 0;
@@ -1678,6 +1681,9 @@ public:
 		HitShaderBindingTableRange hit_sbt_range = 0;
 		BitField<AccelerationStructureInstanceFlagBits> flags = {};
 		RID blas;
+		// Partitioned TLASes: a caller group (a streaming cell) that gets a partition of its own, freed with its last
+		// instance; -1 places the instance by the ground cell under it.
+		int32_t partition_group = -1;
 	};
 
 	Error blas_build(RID p_blas);

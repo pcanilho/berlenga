@@ -2011,8 +2011,28 @@ class RenderRaytracing {
 		LocalVector<uint8_t> masks;
 		LocalVector<uint32_t> sbt_offsets; // 0 = default material hit group
 		LocalVector<uint32_t> custom_indices;
+		// Streaming cell of each entry (RenderingServer.instance_set_streaming_cell): its partitioned TLAS partition.
+		// Filled lazily: entries past its end, and every entry while no cell was pushed, have none (-1).
+		LocalVector<int32_t> groups;
+
+		_FORCE_INLINE_ int32_t get_group(uint32_t p_index) const { return p_index < groups.size() ? groups[p_index] : -1; }
+		// The group of the entry just pushed.
+		void set_last_group(int32_t p_group) {
+			if (p_group < 0 && groups.is_empty()) {
+				return;
+			}
+			while (groups.size() + 1 < blass.size()) {
+				groups.push_back(-1);
+			}
+			if (groups.size() < blass.size()) {
+				groups.push_back(p_group);
+			} else if (!blass.is_empty()) {
+				groups[blass.size() - 1] = p_group;
+			}
+		}
 
 		void clear() {
+			groups.clear();
 			blass.clear();
 			transforms.clear();
 			flags.clear();
@@ -2023,6 +2043,7 @@ class RenderRaytracing {
 
 		// Like clear(), but also frees the allocations.
 		void reset() {
+			groups.reset();
 			blass.reset();
 			transforms.reset();
 			flags.reset();
@@ -2033,6 +2054,9 @@ class RenderRaytracing {
 
 		// Drops the entries from p_size on.
 		void truncate(uint32_t p_size) {
+			if (groups.size() > p_size) {
+				groups.resize(p_size);
+			}
 			blass.resize(p_size);
 			transforms.resize(p_size);
 			flags.resize(p_size);
@@ -2048,6 +2072,7 @@ class RenderRaytracing {
 			masks.push_back(p_mask);
 			sbt_offsets.push_back(p_src.sbt_offsets[p_index]);
 			custom_indices.push_back(p_src.custom_indices[p_index]);
+			set_last_group(p_src.get_group(p_index));
 		}
 	};
 	RTInstanceArrays tlas_instances;
