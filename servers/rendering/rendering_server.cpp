@@ -3764,6 +3764,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/near_cascades_cached", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels", PROPERTY_HINT_RANGE, "0,4,0.05"), 0.35);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_spread_frames", PROPERTY_HINT_RANGE, "1,16,1"), 4);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cull_hidden_casters", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile", 0);

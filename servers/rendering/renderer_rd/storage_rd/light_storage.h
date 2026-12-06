@@ -137,10 +137,10 @@ private:
 		// redraw draws only what moves over a copy of it.
 		RID shadow_cache;
 		RID shadow_cache_fb[6];
-		// A directional light's cascades (`shadow_cache_pair`): two textures per cascade, so a
-		// cascade scrolls from the one last drawn into the other.
-		RID shadow_cache_pair_tex[2][6];
-		RID shadow_cache_pair_fb[2][6];
+		// A directional light's cascades (`shadow_cache_pair`): three textures per cascade, so a
+		// cascade scrolls from the one last drawn into another while the third may be made ahead.
+		RID shadow_cache_pair_tex[3][6];
+		RID shadow_cache_pair_fb[3][6];
 		bool shadow_cache_pair = false;
 		// The layers made but not drawn whole yet (one bit each): a cascade drawn after the one that made the
 		// cache must not scroll from a layer that holds nothing.
@@ -1236,7 +1236,7 @@ public:
 	}
 
 	// Makes (or remakes, at a new size or format) a light's still-casters cache; true when made.
-	// p_layers: that many layers (a directional light's cascades), when not a cube; p_pair: two
+	// p_layers: that many layers (a directional light's cascades), when not a cube; p_pair: three
 	// textures per layer instead of one array (light_instance_get_shadow_cache_pair).
 	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers = 1, bool p_pair = false);
 	bool light_instance_take_shadow_cache_fresh(RID p_light_instance, int p_layer);

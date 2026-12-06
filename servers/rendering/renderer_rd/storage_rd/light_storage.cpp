@@ -653,7 +653,7 @@ bool LightStorage::light_instance_ensure_shadow_cache(RID p_light_instance, cons
 		tf.texture_type = RD::TEXTURE_TYPE_2D;
 		tf.array_layers = 1;
 		tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
-		for (int which = 0; which < 2; which++) {
+		for (int which = 0; which < 3; which++) {
 			for (int i = 0; i < layers; i++) {
 				RID tex = RD::get_singleton()->texture_create(tf, RD::TextureView());
 				RD::get_singleton()->set_resource_name(tex, "Shadow Still Casters Cache (cascade)");
@@ -709,13 +709,17 @@ RID LightStorage::light_instance_get_shadow_cache_fb(RID p_light_instance, int p
 RID LightStorage::light_instance_get_shadow_cache_pair(RID p_light_instance, int p_which, int p_layer) const {
 	const LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL_V(li, RID());
-	return li->shadow_cache_pair_tex[p_which & 1][p_layer];
+	ERR_FAIL_INDEX_V(p_which, 3, RID());
+	ERR_FAIL_INDEX_V(p_layer, 6, RID());
+	return li->shadow_cache_pair_tex[p_which][p_layer];
 }
 
 RID LightStorage::light_instance_get_shadow_cache_pair_fb(RID p_light_instance, int p_which, int p_layer) const {
 	const LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL_V(li, RID());
-	return li->shadow_cache_pair_fb[p_which & 1][p_layer];
+	ERR_FAIL_INDEX_V(p_which, 3, RID());
+	ERR_FAIL_INDEX_V(p_layer, 6, RID());
+	return li->shadow_cache_pair_fb[p_which][p_layer];
 }
 
 void LightStorage::light_instance_free_shadow_cache(RID p_light_instance) {
@@ -729,7 +733,7 @@ void LightStorage::light_instance_free_shadow_cache(RID p_light_instance) {
 	for (RID &fb : li->shadow_cache_fb) {
 		fb = RID();
 	}
-	for (int which = 0; which < 2; which++) {
+	for (int which = 0; which < 3; which++) {
 		for (int i = 0; i < 6; i++) {
 			RID &tex = li->shadow_cache_pair_tex[which][i];
 			if (tex.is_valid() && RD::get_singleton()->texture_is_valid(tex)) {
