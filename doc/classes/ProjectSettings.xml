@@ -3340,6 +3340,12 @@
 		<member name="rendering/pathtracing/async_shader_compilation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], path tracing ray hit shaders are compiled asynchronously in the background. This avoids frame stalls when new shader variants are first encountered during rendering. While a shader is compiling, a fallback shader may be used, which can cause temporary visual artifacts. Disable this if you require fully deterministic rendering from the first frame at the cost of potential stalls on shader warm-up.
 		</member>
+		<member name="rendering/pathtracing/blas_prewarm_margin" type="float" setter="" getter="" default="32.0">
+			Distance, in meters, ahead of a visibility switch at which the path tracer builds the bottom-level acceleration structures of a mesh that is still hidden: an instance outside its [member GeometryInstance3D.visibility_range_end] (or inside its begin), or one whose [member GeometryInstance3D.visibility_parent] still shows, gets them built once the camera is this close to showing it. An HLOD swap or a streamed cell then traces at once instead of building every original on the frame it appears. Builds stay under [member rendering/pathtracing/blas_prewarm_triangle_budget]. [code]0.0[/code] prewarms only instances flagged with [method RenderingServer.instance_set_rt_prewarm].
+		</member>
+		<member name="rendering/pathtracing/blas_prewarm_triangle_budget" type="int" setter="" getter="" default="524288">
+			Triangles of new bottom-level acceleration structures the path tracer builds per frame for hidden instances it prewarms (see [member rendering/pathtracing/blas_prewarm_margin]). The rest wait for later frames. [code]0[/code] turns prewarming off.
+		</member>
 		<member name="rendering/pathtracing/debug_heatmap_max_ticks" type="float" setter="" getter="" default="100000.0">
 			Elapsed device clock ticks mapped to purple in [constant Environment.RT_DEBUG_TIMING_HEATMAP]. Zero ticks map to green, with cyan halfway through the range. Larger durations saturate at purple. Adjust this to the scene and GPU; Vulkan does not define a portable clock period for shader clocks. Measures all samples per pixel together.
 		</member>

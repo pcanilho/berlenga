@@ -755,6 +755,8 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_instance_shader_uniforms_offset(instance->instance_uniforms.location());
 				_geometry_instance_set_shadow_casting(geom->geometry_instance, instance);
 				geom->geometry_instance->set_rt_blas_update(instance->rt_blas_update);
+				geom->geometry_instance->set_rt_streaming_cell(instance->rt_streaming_cell);
+				geom->geometry_instance->set_rt_prewarm(instance->rt_prewarm);
 				if (instance->lightmap_sh.size() == 9) {
 					geom->geometry_instance->set_lightmap_capture(instance->lightmap_sh.ptr());
 				}
@@ -1403,6 +1405,24 @@ void RendererSceneCull::_instance_update_shadow_casting(Instance *p_instance) {
 	}
 
 	_instance_queue_update(p_instance, false, true);
+}
+
+void RendererSceneCull::instance_set_streaming_cell(RID p_instance, int p_cell_id) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->rt_streaming_cell = MAX(p_cell_id, -1);
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_rt_streaming_cell(instance->rt_streaming_cell);
+	}
+}
+
+void RendererSceneCull::instance_set_rt_prewarm(RID p_instance, bool p_prewarm) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->rt_prewarm = p_prewarm;
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance->set_rt_prewarm(p_prewarm);
+	}
 }
 
 void RendererSceneCull::instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update) {
@@ -3072,6 +3092,43 @@ int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_dat
 	}
 }
 
+// Whether a mesh hidden by its visibility range or parent shows once the camera moves p_margin metres: its own range
+// widened by p_margin, and its parent within p_margin of hiding (children show while the parent is hidden close up).
+// Streaming systems flag the instances of loaded cells whose stand-in still shows (instance_set_rt_prewarm).
+bool RendererSceneCull::_rt_prewarm_check(const InstanceData &p_idata, const Vector3 &p_camera, real_t p_margin) const {
+	if (p_idata.instance && p_idata.instance->rt_prewarm) {
+		return true;
+	}
+	if (p_margin <= 0.0 || (p_idata.visibility_index == -1 && p_idata.parent_array_index == -1)) {
+		return false;
+	}
+	const Scenario *scenario = p_idata.instance ? p_idata.instance->scenario : nullptr;
+	if (!scenario) {
+		return false;
+	}
+	if (p_idata.visibility_index != -1) {
+		const InstanceVisibilityData &vd = scenario->instance_visibility[p_idata.visibility_index];
+		const real_t d = p_camera.distance_to(vd.position);
+		if (vd.range_end > 0.0f && d > vd.range_end + vd.range_end_margin + p_margin) {
+			return false;
+		}
+		if (vd.range_begin > 0.0f && d < vd.range_begin - vd.range_begin_margin - p_margin) {
+			return false;
+		}
+	}
+	if (p_idata.parent_array_index != -1) {
+		const InstanceData &parent = scenario->instance_data[p_idata.parent_array_index];
+		if (parent.visibility_index == -1) {
+			return false; // A parent without a range never hides.
+		}
+		const InstanceVisibilityData &pvd = scenario->instance_visibility[parent.visibility_index];
+		if (!(pvd.range_begin > 0.0f) || p_camera.distance_to(pvd.position) > pvd.range_begin + pvd.range_begin_margin + p_margin) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool RendererSceneCull::_visibility_parent_check(const CullData &p_cull_data, const InstanceData &p_instance_data) {
 	if (p_instance_data.parent_array_index == -1) {
 		return true;
@@ -3216,6 +3273,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 		InstanceData &idata = cull_data.scenario->instance_data[i];
 		uint32_t visibility_flags = idata.flags & (InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE | InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN | InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN);
 		int32_t visibility_check = -1;
+		bool rt_listed = false;
 
 #define HIDDEN_BY_VISIBILITY_CHECKS (visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE || visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN)
 #define LAYER_CHECK (cull_data.visible_layers & idata.layer_mask)
@@ -3609,6 +3667,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 							cull_result.rt_decal_instances.push_back(RID::from_uint64(idata.instance_data_rid));
 						} else if (base_type == RSE::INSTANCE_MESH || base_type == RSE::INSTANCE_MULTIMESH) {
 							cull_result.rt_geometry_instances.push_back(idata.instance_geometry);
+							rt_listed = true;
 							mesh_visible = true; // For skinned/deformed meshes..
 						} else if (base_type == RSE::INSTANCE_PARTICLES) {
 							if (particles_requested ? !RSG::particles_storage->particles_is_inactive(idata.base_rid) : _scene_particles_request_process(cull_data, idata.base_rid)) {
@@ -3618,6 +3677,15 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 					}
 				}
 			}
+		}
+
+		// Prewarm: a static mesh the path tracer will trace once a visibility switch shows it gets its BLASes built now,
+		// within a budget, so an HLOD swap or a streamed cell's first frame doesn't build them all at once.
+		if (!rt_listed && cull_data.cull->rt_enabled && (idata.flags & InstanceData::FLAG_BASE_TYPE_MASK) == RSE::INSTANCE_MESH &&
+				(idata.visibility_index != -1 || idata.parent_array_index != -1 || (idata.instance && idata.instance->rt_prewarm)) &&
+				(idata.layer_mask & ((1 << 20) - 1)) && LAYER_CHECK && cull_data.scenario->instance_aabbs[i].in_aabb(cull_data.cull->rt_aabb) &&
+				(HIDDEN_BY_VISIBILITY_CHECKS || !VIS_CHECK) && _rt_prewarm_check(idata, cull_data.cull->rt_cam_origin, cull_data.cull->rt_prewarm_margin)) {
+			cull_result.rt_prewarm_instances.push_back(idata.instance_geometry);
 		}
 
 #undef HIDDEN_BY_VISIBILITY_CHECKS
@@ -3842,6 +3910,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		// Degrees of angular radius under which an off-screen instance is left out.
 		const float rt_min_size = GLOBAL_GET_CACHED(float, "rendering/pathtracing/cull_min_size");
 		cull.rt_min_size_ratio = rt_min_size > 0.0f ? Math::tan(Math::deg_to_rad(rt_min_size)) : 0.0;
+		cull.rt_prewarm_margin = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/blas_prewarm_margin"), 0.0f);
 	}
 
 	// The directional casters whose shadows fall only where the camera sees nothing are left out
@@ -4171,6 +4240,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	RendererSceneRender::RTCullData rt_cull;
 	rt_cull.instances = &scene_cull_result.rt_geometry_instances;
+	rt_cull.prewarm = &scene_cull_result.rt_prewarm_instances;
 	rt_cull.lights = &scene_cull_result.rt_light_instances;
 	rt_cull.decals = &scene_cull_result.rt_decal_instances;
 

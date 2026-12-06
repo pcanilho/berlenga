@@ -338,6 +338,7 @@ public:
 
 	struct RTCullData {
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;
+		const PagedArray<RenderGeometryInstance *> *prewarm = nullptr; // Hidden now, traced soon: BLASes only.
 		const PagedArray<RID> *lights = nullptr;
 		const PagedArray<RID> *decals = nullptr;
 	};
