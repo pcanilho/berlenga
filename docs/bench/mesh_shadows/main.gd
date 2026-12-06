@@ -1,0 +1,103 @@
+# Mesh shading shadow passes (docs/ideas/raster-mesh-shader-clusters.md, step 3): the same frame with
+# rendering/mesh_shading/shadow_passes on and off. Spheres, tori, a MultiMesh and a material that moves vertices (no
+# meshlet culling) cast a directional light's shadows.
+#   --check        (default) prints MESH_SHADOW_TEST differing=N; 0 means the mesh path matches the vertex path.
+#   --time         prints MESH_SHADOW_TIME on_ms=.. off_ms=.. (GPU render time, mean of --frames after warm-up)
+#   --count=N      MultiMesh copies (default 20; --time uses 20000)
+#   --frames=N     timed frames per side (default 300)
+extends Node3D
+
+var frames := 0
+var mode := "check"
+var count := 20
+var timed := 300
+var img_on: Image
+var on_ms := 0.0
+var off_ms := 0.0
+
+func _ready() -> void:
+	for a in OS.get_cmdline_user_args():
+		if a == "--time":
+			mode = "time"
+			count = 20000
+		elif a.begins_with("--frames="):
+			timed = int(a.get_slice("=", 1))
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--count="): # After --time, which sets its own default.
+			count = int(a.get_slice("=", 1))
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	var cam := Camera3D.new()
+	add_child(cam)
+	cam.look_at_from_position(Vector3(0, 6, 12), Vector3.ZERO)
+	var sun := DirectionalLight3D.new()
+	sun.shadow_enabled = true
+	sun.rotation_degrees = Vector3(-50, 30, 0)
+	add_child(sun)
+	var ground := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(200, 200)
+	ground.mesh = pm
+	add_child(ground)
+	for i in 6:
+		var mi := MeshInstance3D.new()
+		var m: Mesh = SphereMesh.new() if i % 2 == 0 else TorusMesh.new()
+		mi.mesh = m
+		mi.position = Vector3(-6 + i * 2.4, 1.2, 0)
+		add_child(mi)
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	var sphere := SphereMesh.new()
+	sphere.radial_segments = 128
+	sphere.rings = 64
+	mm.mesh = sphere
+	mm.instance_count = count
+	var side := int(ceil(sqrt(count)))
+	for i in count:
+		var p := Vector3(-8 + (i % side) * 0.8, 0.6, 3 + (i / side) * 0.8)
+		mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * 0.5), p))
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	add_child(mmi)
+	var sh := Shader.new()
+	sh.code = "shader_type spatial; varying vec3 w; void vertex() { VERTEX.y += 0.3 * sin(VERTEX.x * 4.0); w = VERTEX; } void fragment() { ALBEDO = vec3(0.5) + 0.1 * w; }"
+	var smat := ShaderMaterial.new()
+	smat.shader = sh
+	var wob := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.subdivide_width = 16
+	bm.size = Vector3(4, 1, 1)
+	wob.mesh = bm
+	wob.material_override = smat
+	wob.position = Vector3(0, 0.8, -3)
+	add_child(wob)
+
+func _gpu_ms() -> float:
+	return RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+
+func _process(_delta: float) -> void:
+	frames += 1
+	if mode == "check":
+		if frames == 30:
+			img_on = get_viewport().get_texture().get_image()
+			ProjectSettings.set_setting("rendering/mesh_shading/shadow_passes", false)
+		elif frames == 60:
+			var img_off := get_viewport().get_texture().get_image()
+			var differing := 0
+			for y in img_on.get_height():
+				for x in img_on.get_width():
+					var d := img_on.get_pixel(x, y) - img_off.get_pixel(x, y)
+					if maxf(absf(d.r), maxf(absf(d.g), absf(d.b))) > 1.0 / 255.0:
+						differing += 1
+			print("MESH_SHADOW_TEST differing=", differing, " size=", img_on.get_size())
+			get_tree().quit()
+		return
+	var warm := 60
+	if frames > warm and frames <= warm + timed:
+		on_ms += _gpu_ms()
+	elif frames == warm + timed + 1:
+		ProjectSettings.set_setting("rendering/mesh_shading/shadow_passes", false)
+	elif frames > 2 * warm + timed + 1 and frames <= 2 * (warm + timed) + 1:
+		off_ms += _gpu_ms()
+	elif frames > 2 * (warm + timed) + 1:
+		print("MESH_SHADOW_TIME on_ms=%.3f off_ms=%.3f copies=%d frames=%d" % [on_ms / timed, off_ms / timed, count, timed])
+		get_tree().quit()

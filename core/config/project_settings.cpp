@@ -1845,6 +1845,9 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF_RST("rendering/pathtracing/partitioned_tlas", true);
 	// Meshlets for the mesh shading raster path, built on worker threads as static meshes are added.
 	GLOBAL_DEF_RST("rendering/mesh_shading/meshlets", true);
+	// Shadow passes draw meshlet surfaces with task-shader culling; read every frame (for A/B runs).
+	GLOBAL_DEF("rendering/mesh_shading/shadow_passes", true);
+	GLOBAL_DEF_RST("rendering/mesh_shading/cpu_devices", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/partitioned_tlas_cell_size", PROPERTY_HINT_RANGE, "8,4096,1,or_greater,suffix:m"), 128.0);
 
 	GLOBAL_DEF_RST("rendering/rendering_device/d3d12/max_resource_descriptors", 65536);

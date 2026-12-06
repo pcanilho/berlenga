@@ -13,6 +13,13 @@
 #include "rt_capture_inc.glsl"
 #endif
 
+#ifdef USE_MESH_SHADING
+// Mesh shading variant: the task stage (culls meshlets, launches the mesh stage) and the mesh stage's declarations.
+#include "scene_forward_clustered_mesh_inc.glsl"
+#endif
+
+#ifndef MESH_SHADING_TASK
+
 #define SHADER_IS_SRGB false
 #define SHADER_SPACE_FAR 0.0
 #ifdef MODE_RT_CAPTURE
@@ -85,6 +92,10 @@ layout(location = 13) in vec4 previous_normal_attrib;
 #endif
 
 #endif // MOTION_VECTORS
+
+#ifdef MESH_SHADING_MESH
+#include "scene_forward_clustered_mesh_fetch_inc.glsl"
+#endif
 
 void axis_angle_to_tbn(vec3 axis, float angle, out vec3 tangent, out vec3 binormal, out vec3 normal) {
 	float c = cos(angle);
@@ -193,7 +204,9 @@ uint cluster_get_range_clip_mask(uint i, uint z_min, uint z_max) {
 layout(location = 14) out vec2 point_coord_interp;
 #endif
 
+#ifndef MESH_SHADING_MESH
 invariant gl_Position;
+#endif
 
 #GLOBALS
 
@@ -825,7 +838,11 @@ void _unpack_vertex_attributes(vec4 p_vertex_in, vec3 p_compressed_aabb_position
 #endif
 }
 
+#ifdef MESH_SHADING_MESH
+void vertex_main() {
+#else
 void main() {
+#endif
 	uint instance_index = draw_call.instance_index;
 	if (!sc_multimesh()) {
 		instance_index += INSTANCE_INDEX;
@@ -921,6 +938,8 @@ void main() {
 
 			screen_position);
 }
+
+#endif // !MESH_SHADING_TASK
 
 #[fragment]
 

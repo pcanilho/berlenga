@@ -34,6 +34,12 @@ layout(push_constant, std430) uniform DrawCall {
 	uint sc_packed_2;
 	uint uc_packed_0;
 #endif
+#ifdef USE_MESH_SHADING
+	uvec2 meshlet_address; // The surface's meshlet buffer (scene_forward_clustered_mesh_inc.glsl).
+	uint meshlet_first;
+	uint meshlet_count;
+	uint mesh_flags;
+#endif
 }
 draw_call;
 

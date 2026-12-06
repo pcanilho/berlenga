@@ -37,12 +37,12 @@
 #include "core/io/file_access.h"
 #include "core/os/os.h"
 #include "core/templates/fixed_vector.h"
-
-#include <atomic>
-#include <memory>
 #include "drivers/vulkan/vulkan_hooks.h"
 
 #include <thirdparty/misc/smolv.h>
+
+#include <atomic>
+#include <memory>
 
 #if defined(STREAMLINE_ENABLED)
 #include "drivers/streamline/streamline.h"
@@ -4686,9 +4686,19 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 	ShaderInfo shader_info;
 	shader_info.name = p_shader_container->shader_name.get_data();
 
+	// Raster visibility is reflected as vertex + fragment for every raster stage (rendering_shader_container.cpp), so
+	// the vertex and mesh shading variants of a shader share set layouts; vertex visibility covers task and mesh.
+	VkShaderStageFlags vertex_visibility = VK_SHADER_STAGE_VERTEX_BIT;
+	if (mesh_shader_capabilities.supported) {
+		vertex_visibility |= VK_SHADER_STAGE_MESH_BIT_EXT;
+		if (mesh_shader_capabilities.task_supported) {
+			vertex_visibility |= VK_SHADER_STAGE_TASK_BIT_EXT;
+		}
+	}
+
 	for (uint32_t i = 0; i < SHADER_STAGE_MAX; i++) {
 		if (shader_refl.push_constant_stages.has_flag((ShaderStage)(1 << i))) {
-			shader_info.vk_push_constant_stages |= RD_STAGE_TO_VK_SHADER_STAGE_BITS[i];
+			shader_info.vk_push_constant_stages |= i == SHADER_STAGE_VERTEX ? vertex_visibility : RD_STAGE_TO_VK_SHADER_STAGE_BITS[i];
 		}
 	}
 
@@ -4704,7 +4714,7 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 			layout_binding.descriptorCount = 1;
 			for (uint32_t k = 0; k < SHADER_STAGE_MAX; k++) {
 				if ((uniform.stages.has_flag(ShaderStage(1U << k)))) {
-					layout_binding.stageFlags |= RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
+					layout_binding.stageFlags |= k == SHADER_STAGE_VERTEX ? vertex_visibility : RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
 				}
 			}
 
