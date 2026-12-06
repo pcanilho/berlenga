@@ -137,6 +137,7 @@ private:
 			};
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
+			bool cluster_dag = false; // level 0 is a cluster LOD hierarchy (step 5c), standing for every LOD
 
 			AABB aabb;
 
@@ -491,10 +492,20 @@ public:
 		return surface->vertex_count;
 	}
 
+	_FORCE_INLINE_ bool mesh_surface_has_cluster_dag(void *p_surface) const {
+		return reinterpret_cast<Mesh::Surface *>(p_surface)->cluster_dag;
+	}
+
+	// 64-byte rows of 5a grew to carry 5c's LOD bounds: multimesh_cull.glsl's Cluster.
+	static constexpr uint32_t CLUSTER_ROW_SIZE = 112;
+
 	// Step 5's clusters of a level (0 the full mesh, i + 1 LOD i), if it has them (index array of the reordered
 	// triangles, table, count).
 	_FORCE_INLINE_ uint32_t mesh_surface_get_clusters(void *p_surface, uint32_t p_lod, RID &r_index_array, RID &r_table) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (s->cluster_dag) {
+			p_lod = 0; // The hierarchy picks its own detail per cluster.
+		}
 		if (p_lod >= s->cluster_level_count) {
 			return 0;
 		}

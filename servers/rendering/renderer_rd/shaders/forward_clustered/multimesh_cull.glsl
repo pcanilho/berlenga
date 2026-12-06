@@ -100,8 +100,9 @@ struct ClusterJob {
 	uint band; // the instance job's LOD band whose list this job reads (its records drawn at this level)
 	uint counters; // first uint in ClusterCommands of the per cluster counts of records it survived in
 	uint cluster_list; // first entry in the list buffer of the per cluster lists (record_count each), MultiMesh only
-	uint pad0;
-	uint pad1;
+	float lod_threshold; // screen share a cluster's error may cover (0: original geometry only)
+	float lod_floor; // least distance x multiplier (the shadow LOD floor)
+	vec4 lod_eye; // xyz: the main camera, w: LOD distance multiplier
 };
 
 layout(set = 0, binding = 5, std430) restrict readonly buffer ClusterJobs {
@@ -125,6 +126,11 @@ struct Cluster {
 	vec4 cone; // axis, cutoff (cos of the half angle)
 	vec4 apex;
 	uvec4 range; // first index, index count
+	// Step 5c, cluster LOD: the bounds of the cluster's own group and of the finer group it was simplified from, and
+	// their errors (x: own, FLT_MAX when nothing coarser exists; y: finer, -1 for original geometry).
+	vec4 self_sphere;
+	vec4 refined_sphere;
+	vec4 errors;
 };
 
 layout(set = 3, binding = 0, std430) restrict readonly buffer Clusters {
@@ -303,6 +309,27 @@ void main() {
 	Cluster c = clusters.data[ci];
 	vec3 col_len = vec3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
 	float scale = max(max(col_len.x, col_len.y), col_len.z);
+	// Cluster LOD (step 5c): drawn when its own group is too coarse for the view and the finer group it came from
+	// fine enough (Karis 2021). Both sides of a group boundary read the same group bounds, so the cut has no cracks.
+	// The error measure is the one Godot's mesh LOD uses (RendererSceneCull: error over distance x multiplier
+	// against the screen threshold), from the main camera in every view, so shadows match what the camera draws.
+	if (c.errors.x < 3.0e38 || c.errors.y >= 0.0) {
+		bool coarse_enough_refined = false;
+		bool self_too_coarse = true;
+		if (cj.lod_threshold > 0.0) {
+			if (c.errors.x < 3.0e38) {
+				float d = distance((m * vec4(c.self_sphere.xyz, 1.0)).xyz, cj.lod_eye.xyz) - c.self_sphere.w * scale;
+				self_too_coarse = c.errors.x * scale / max(d * cj.lod_eye.w, max(cj.lod_floor, 1e-6)) > cj.lod_threshold;
+			}
+			if (c.errors.y >= 0.0) {
+				float d = distance((m * vec4(c.refined_sphere.xyz, 1.0)).xyz, cj.lod_eye.xyz) - c.refined_sphere.w * scale;
+				coarse_enough_refined = c.errors.y * scale / max(d * cj.lod_eye.w, max(cj.lod_floor, 1e-6)) <= cj.lod_threshold;
+			}
+		}
+		if (!self_too_coarse || (c.errors.y >= 0.0 && !coarse_enough_refined)) {
+			return; // Another level of the hierarchy draws this part.
+		}
+	}
 	vec3 centre = (m * vec4(c.sphere.xyz, 1.0)).xyz;
 	float radius = c.sphere.w * scale + cj.eye.w;
 	bool visible = true;

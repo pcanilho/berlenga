@@ -24,6 +24,7 @@ extends Node3D
 #   --no-mm-ranges   rendering/gpu_driven/multimesh_visibility_range off: near/far cells swap whole, alpha-faded (A/B)
 #   --no-clusters    rendering/gpu_driven/cluster_culling off: big meshes drawn whole, not by surviving clusters (A/B)
 #   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
+#   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
 #   --turf           with --close: a 2 x 1.6 m turf of the preset on a 0.2 m grid, from 1.1 m (lawns)
 #   --head           with --close: the top of the first plant from 15 cm (flower and seed heads)
 #   --wear=W         leaf wear 0..1 (default the generator's 0.5)
@@ -137,6 +138,7 @@ func _ready() -> void:
 		elif a == "--no-mm-ranges": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_visibility_range", false)
 		elif a == "--no-clusters": ProjectSettings.set_setting("rendering/gpu_driven/cluster_culling", false)
 		elif a == "--no-color-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/color_pass_occlusion", false)
+		elif a == "--no-cluster-lod": ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
 		elif a == "--turf": turf = true
 		elif a.begins_with("--seq="): seq = int(a.substr(6))
 		elif a.begins_with("--wear="): wear = float(a.substr(7))

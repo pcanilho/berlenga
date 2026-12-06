@@ -12,6 +12,7 @@ extends Node3D
 #   --no-mm-ranges   rendering/gpu_driven/multimesh_visibility_range off: near/far cells swap whole, alpha-faded (A/B)
 #   --no-clusters    rendering/gpu_driven/cluster_culling off: big meshes drawn whole, not by surviving clusters (A/B)
 #   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
+#   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
 #   --shots=FILE     several shots of one built scene in one launch: each line of FILE holds one shot's --raster,
 #                    --taa, --spp, --frames, --out (e.g. a raster and a path traced pair); the scene args stay on the command line
 #   --spp=N          path tracing samples (default 16)
@@ -397,6 +398,7 @@ func _ready() -> void:
 		elif a == "--no-mm-ranges": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_visibility_range", false)
 		elif a == "--no-clusters": ProjectSettings.set_setting("rendering/gpu_driven/cluster_culling", false)
 		elif a == "--no-color-occlusion": ProjectSettings.set_setting("rendering/gpu_driven/color_pass_occlusion", false)
+		elif a == "--no-cluster-lod": ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
 		elif a == "--weather": weather = true
 		elif a == "--fairy": fairy = true
 		elif a == "--deer-bed": deer_bed = true

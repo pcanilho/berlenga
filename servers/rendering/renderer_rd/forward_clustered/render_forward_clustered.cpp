@@ -2394,10 +2394,10 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 	float frame_data[36] = {};
 	RendererRD::MaterialStorage::store_transform(sd->main_cam_transform, frame_data);
 	RendererRD::MaterialStorage::store_transform(sd->main_cam_transform, frame_data + 16); // The scene's previous main camera is this one.
-	float time = sd->time;
+	float frame_time = sd->time;
 	float prev_time = sd->time;
 	prev_time -= sd->time_step;
-	frame_data[32] = time;
+	frame_data[32] = frame_time;
 	frame_data[33] = prev_time;
 	rd->buffer_update(instance_state_frame_buffer, 0, sizeof(frame_data), frame_data);
 
@@ -2618,6 +2618,12 @@ void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, c
 		c.view_lod_threshold = p_scene_data->screen_mesh_lod_threshold;
 		c.view_lod_floor = p_scene_data->shadow_lod_floor;
 	}
+	const bool dag_lod = p_scene_data && !p_scene_data->cam_orthogonal && p_scene_data->screen_mesh_lod_threshold > 0.0f;
+	// Scaled from the viewport's mesh LOD threshold: at 0.25 the hierarchy beat the discrete LODs at the full
+	// threshold on every crop measured (docs/ideas/gpu-driven-plants.md, step 5c) for a fraction of their triangles.
+	c.view_dag_threshold = dag_lod ? p_scene_data->screen_mesh_lod_threshold * float(GLOBAL_GET_CACHED(float, "rendering/gpu_driven/cluster_lod_threshold_scale")) : 0.0f;
+	c.view_dag_multiplier = dag_lod ? p_scene_data->lod_distance_multiplier : 1.0f;
+	c.view_dag_floor = dag_lod ? p_scene_data->shadow_lod_floor : 0.0f;
 	c.view_shadow = p_shadow;
 	c.view_origin = p_transform.origin;
 	c.view_id++;
@@ -2651,7 +2657,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	// span the LODs up to that of its farthest point. Each record goes to the band of its own distance.
 	uint32_t bands = 1;
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
-	if (c.view_lod && mesh_storage->mesh_surface_has_lod(p_surface->surface)) {
+	// A mesh with a cluster LOD hierarchy (step 5c) keeps every record in band 0: its cluster job picks the detail.
+	const bool dag = c.cluster_supported && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
+	if (c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(p_surface->surface)) {
 		const AABB &box = inst->transformed_aabb;
 		Vector3 far_point;
 		for (int a = 0; a < 3; a++) {
@@ -2783,8 +2791,12 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 		return 0;
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const bool dag = mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface);
+	if (dag && !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod")) {
+		return 0; // Drawn by its discrete LODs, whole.
+	}
 	const uint32_t record_count = multimesh ? c.jobs[p_instance_job].count : 1;
-	const uint32_t bands = multimesh ? p_bands : 1;
+	const uint32_t bands = dag ? 1 : (multimesh ? p_bands : 1); // The hierarchy covers every LOD in one job.
 
 	// What every band's job shares: the node, the view, the margin and the flags.
 	MultiMeshCull::ClusterJob job = {};
@@ -2812,6 +2824,12 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 	}
 	job.instance_job = multimesh ? p_instance_job : 0xFFFFFFFF;
 	job.record_count = record_count;
+	job.lod_threshold = c.view_dag_threshold / MAX(inst->lod_bias, 1e-4f); // A bias over 1 asks for finer detail.
+	job.lod_floor = c.view_dag_floor;
+	job.lod_eye[0] = c.view_eye.x;
+	job.lod_eye[1] = c.view_eye.y;
+	job.lod_eye[2] = c.view_eye.z;
+	job.lod_eye[3] = c.view_dag_multiplier;
 	// Backface cones only for the camera (a shadow's caster faces the light, not the camera) and back-face culled
 	// materials; the job then also checks each record's transform (unmirrored, near uniform scale).
 	const bool back = p_surface->shader && p_surface->shader->cull_mode == RSE::CULL_MODE_BACK;
@@ -2990,7 +3008,6 @@ void RenderForwardClustered::_mm_cluster_dispatch(RD::ComputeListID p_list, uint
 }
 
 RID RenderForwardClustered::_mm_cull_occlusion_set(RID p_pyramid) {
-	RD *rd = RD::get_singleton();
 	MultiMeshCull &c = mm_cull;
 	RID texture = p_pyramid;
 	if (texture.is_null()) {

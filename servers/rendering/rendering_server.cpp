@@ -3909,6 +3909,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/cluster_culling", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/gpu_driven/cluster_culling_min_triangles", PROPERTY_HINT_RANGE, "256,1048576,1"), 4096);
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_occlusion", true);
+	GLOBAL_DEF("rendering/gpu_driven/cluster_lod", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_lod_threshold_scale", PROPERTY_HINT_RANGE, "0,4,0.01"), 0.25);
 	GLOBAL_DEF("rendering/gpu_driven/instance_state", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_culling", true);
 	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling", true);

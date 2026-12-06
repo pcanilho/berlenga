@@ -1051,6 +1051,10 @@ protected:
 		float view_lod_multiplier = 1.0;
 		float view_lod_threshold = 0.0;
 		float view_lod_floor = 0.0;
+		// Cluster LOD (step 5c): the same measure, on whatever the multimesh_lod setting says.
+		float view_dag_threshold = 0.0;
+		float view_dag_multiplier = 1.0;
+		float view_dag_floor = 0.0;
 
 		LocalVector<Job> jobs;
 		LocalVector<RID> job_multimesh;
@@ -1091,9 +1095,11 @@ protected:
 			uint32_t band; // the instance job's LOD band it reads
 			uint32_t counters; // uints into cluster_command_buffer: per cluster, the records it survived in
 			uint32_t cluster_list; // into the list buffer: per cluster, record_count entries (MultiMesh only)
-			uint32_t pad[2];
+			float lod_threshold; // cluster LOD (step 5c): 0 draws the original geometry only
+			float lod_floor;
+			float lod_eye[4]; // xyz: the main camera, w: the LOD distance multiplier
 		};
-		static_assert(sizeof(ClusterJob) == 208);
+		static_assert(sizeof(ClusterJob) == 224);
 		RID pipeline_cluster;
 		RID pipeline_cluster_fill;
 		LocalVector<ClusterJob> cluster_jobs;

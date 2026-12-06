@@ -39,6 +39,10 @@
 
 #ifdef MODULE_MESHOPTIMIZER_ENABLED
 #include "thirdparty/meshoptimizer/meshoptimizer.h"
+
+#include <assert.h>
+#define CLUSTERLOD_IMPLEMENTATION
+#include "thirdparty/meshoptimizer/clusterlod.h"
 #endif
 
 using namespace RendererRD;
@@ -304,6 +308,37 @@ static bool _mesh_cluster_positions(const RenderingServerTypes::SurfaceData &p_s
 	return true;
 }
 
+#ifdef MODULE_MESHOPTIMIZER_ENABLED
+// One row of a cluster table (MeshStorage::CLUSTER_ROW_SIZE bytes, multimesh_cull.glsl's Cluster): culling sphere,
+// normal cone, cone apex, index range, then for cluster LOD the bounds of the cluster's own group and of the group
+// it was simplified from, and their errors (FLT_MAX: never coarse enough; -1: original geometry, nothing finer).
+static void _mesh_cluster_row(uint8_t *r_row, const meshopt_Bounds &p_bounds, uint32_t p_first, uint32_t p_count, const float *p_self, const float *p_refined, float p_self_error, float p_refined_error) {
+	float row[28] = {};
+	row[0] = p_bounds.center[0];
+	row[1] = p_bounds.center[1];
+	row[2] = p_bounds.center[2];
+	row[3] = p_bounds.radius;
+	row[4] = p_bounds.cone_axis[0];
+	row[5] = p_bounds.cone_axis[1];
+	row[6] = p_bounds.cone_axis[2];
+	row[7] = p_bounds.cone_cutoff;
+	row[8] = p_bounds.cone_apex[0];
+	row[9] = p_bounds.cone_apex[1];
+	row[10] = p_bounds.cone_apex[2];
+	if (p_self) {
+		memcpy(&row[16], p_self, sizeof(float) * 4);
+	}
+	if (p_refined) {
+		memcpy(&row[20], p_refined, sizeof(float) * 4);
+	}
+	row[24] = p_self_error;
+	row[25] = p_refined_error;
+	memcpy(r_row, row, sizeof(row));
+	const uint32_t range[4] = { p_first, p_count, 0, 0 };
+	memcpy(r_row + 48, range, sizeof(range));
+}
+#endif
+
 // Clusters of one index set (the full mesh or one LOD). Returns the indices in cluster order, in the same index
 // format, and the table: 64 bytes per cluster (sphere, cone axis and cutoff, cone apex, first index and count).
 static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Vector<uint8_t> &p_index_data, bool p_index_16, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count) {
@@ -342,7 +377,7 @@ static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Ve
 		return false;
 	}
 	r_indices.resize(index_count * index_size);
-	r_table.resize(count * 64);
+	r_table.resize(count * MeshStorage::CLUSTER_ROW_SIZE);
 	uint8_t *iw = r_indices.ptrw();
 	uint8_t *tw = r_table.ptrw();
 	uint32_t at = 0;
@@ -368,15 +403,144 @@ static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Ve
 			}
 			at++;
 		}
-		float row[12] = { b.center[0], b.center[1], b.center[2], b.radius, b.cone_axis[0], b.cone_axis[1], b.cone_axis[2], b.cone_cutoff, b.cone_apex[0], b.cone_apex[1], b.cone_apex[2], 0.0f };
-		uint32_t range[4] = { first, ml.triangle_count * 3, 0, 0 };
-		memcpy(tw + m * 64, row, sizeof(row));
-		memcpy(tw + m * 64 + 48, range, sizeof(range));
+		_mesh_cluster_row(tw + m * MeshStorage::CLUSTER_ROW_SIZE, b, first, ml.triangle_count * 3, nullptr, nullptr, FLT_MAX, -1.0f);
 	}
 	// meshoptimizer leaves out degenerate triangles (two equal indices: no pixels), so the clusters may hold fewer
 	// indices than the surface; the rest of the buffer stays unused.
 	ERR_FAIL_COND_V(at > index_count, false);
 	memset(iw + at * index_size, 0, (index_count - at) * index_size);
+	r_count = count;
+	return true;
+#else
+	return false;
+#endif
+}
+
+// Step 5c (docs/ideas/gpu-driven-plants.md): the cluster LOD hierarchy of a big mesh, Nanite's DAG (Karis 2021) as
+// meshoptimizer's clusterlod builds it (Kapoulkine 2025): clusters of 128, grouped and simplified together with
+// their shared borders locked, level after level. Every level's clusters go into one index buffer, each row
+// carrying its own group's simplified bounds and the bounds of the group it came from: the GPU draws a cluster when
+// its own group is too coarse for the view and the finer one fine enough, the cut Nanite draws, crack-free.
+static bool _mesh_build_cluster_dag(const RenderingServerTypes::SurfaceData &p_surface, const LocalVector<float> &p_positions, bool p_index_16, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count) {
+#ifdef MODULE_MESHOPTIMIZER_ENABLED
+	const uint32_t index_size = p_index_16 ? 2 : 4;
+	const uint32_t vertex_count = p_positions.size() / 3;
+	LocalVector<uint32_t> indices;
+	indices.resize(p_surface.index_count);
+	for (uint32_t i = 0; i < p_surface.index_count; i++) {
+		if (p_index_16) {
+			uint16_t x;
+			memcpy(&x, p_surface.index_data.ptr() + i * 2, 2);
+			indices[i] = x;
+		} else {
+			memcpy(&indices[i], p_surface.index_data.ptr() + i * 4, 4);
+		}
+		if (indices[i] >= vertex_count) {
+			return false;
+		}
+	}
+	// Normals steer the simplifier (attribute-aware), as the clusterlod demo weighs them.
+	LocalVector<float> normals;
+	float normal_weights[3] = { 0.5f, 0.5f, 0.5f };
+	if (p_surface.format & RSE::ARRAY_FORMAT_NORMAL) {
+		const Array arrays = RenderingServer::get_singleton()->mesh_create_arrays_from_surface_data(p_surface);
+		const PackedVector3Array n = arrays[RSE::ARRAY_NORMAL];
+		if (uint32_t(n.size()) == vertex_count) {
+			normals.resize(vertex_count * 3);
+			for (uint32_t v = 0; v < vertex_count; v++) {
+				normals[v * 3 + 0] = n[v].x;
+				normals[v * 3 + 1] = n[v].y;
+				normals[v * 3 + 2] = n[v].z;
+			}
+		}
+	}
+
+	clodConfig config = clodDefaultConfig(128);
+	// Regular simplification only: it keeps attribute seams (UVs, hard normals) where permissive and sloppy would cross
+	// them; a group that cannot simplify far enough stays finer, which costs triangles, never looks.
+	config.simplify_permissive = false;
+	config.simplify_fallback_permissive = false;
+	config.simplify_fallback_sloppy = false;
+	config.optimize_bounds = true;
+
+	clodMesh mesh = {};
+	mesh.indices = indices.ptr();
+	mesh.index_count = indices.size();
+	mesh.vertex_count = vertex_count;
+	mesh.vertex_positions = p_positions.ptr();
+	mesh.vertex_positions_stride = sizeof(float) * 3;
+	if (normals.size()) {
+		mesh.vertex_attributes = normals.ptr();
+		mesh.vertex_attributes_stride = sizeof(float) * 3;
+		mesh.attribute_weights = normal_weights;
+		mesh.attribute_count = 3;
+	}
+
+	struct Out {
+		LocalVector<clodBounds> groups; // simplified bounds per group, by the id the callback returns
+		LocalVector<uint32_t> cluster_group; // per cluster: its own group
+		LocalVector<int> cluster_refined;
+		LocalVector<meshopt_Bounds> cluster_bounds;
+		LocalVector<uint32_t> cluster_first;
+		LocalVector<uint32_t> cluster_count;
+		LocalVector<uint32_t> indices;
+	} out;
+	const LocalVector<float> &positions = p_positions;
+	clodBuild(config, mesh, [&](clodGroup p_group, const clodCluster *p_clusters, size_t p_cluster_count) -> int {
+		const int group_id = int(out.groups.size());
+		out.groups.push_back(p_group.simplified);
+		LocalVector<uint32_t> flipped;
+		for (size_t i = 0; i < p_cluster_count; i++) {
+			const clodCluster &cl = p_clusters[i];
+			// The cone from the triangles wound counter-clockwise (Godot's front faces are clockwise).
+			flipped.resize(cl.index_count);
+			for (size_t t = 0; t < cl.index_count; t += 3) {
+				flipped[t + 0] = cl.indices[t + 0];
+				flipped[t + 1] = cl.indices[t + 2];
+				flipped[t + 2] = cl.indices[t + 1];
+			}
+			out.cluster_bounds.push_back(meshopt_computeClusterBounds(flipped.ptr(), cl.index_count, positions.ptr(), vertex_count, sizeof(float) * 3));
+			out.cluster_group.push_back(group_id);
+			out.cluster_refined.push_back(cl.refined);
+			out.cluster_first.push_back(out.indices.size());
+			out.cluster_count.push_back(cl.index_count);
+			for (size_t k = 0; k < cl.index_count; k++) {
+				out.indices.push_back(cl.indices[k]);
+			}
+		}
+		return group_id;
+	});
+	const uint32_t count = out.cluster_group.size();
+	if (count == 0) {
+		return false;
+	}
+	r_indices.resize(out.indices.size() * index_size);
+	uint8_t *iw = r_indices.ptrw();
+	for (uint32_t i = 0; i < out.indices.size(); i++) {
+		if (p_index_16) {
+			const uint16_t x = uint16_t(out.indices[i]);
+			memcpy(iw + i * 2, &x, 2);
+		} else {
+			memcpy(iw + i * 4, &out.indices[i], 4);
+		}
+	}
+	r_table.resize(count * MeshStorage::CLUSTER_ROW_SIZE);
+	uint8_t *tw = r_table.ptrw();
+	for (uint32_t i = 0; i < count; i++) {
+		const clodBounds &self = out.groups[out.cluster_group[i]];
+		const float self_sphere[4] = { self.center[0], self.center[1], self.center[2], self.radius };
+		float refined_sphere[4] = {};
+		float refined_error = -1.0f;
+		if (out.cluster_refined[i] >= 0) {
+			const clodBounds &refined = out.groups[out.cluster_refined[i]];
+			refined_sphere[0] = refined.center[0];
+			refined_sphere[1] = refined.center[1];
+			refined_sphere[2] = refined.center[2];
+			refined_sphere[3] = refined.radius;
+			refined_error = refined.error;
+		}
+		_mesh_cluster_row(tw + i * MeshStorage::CLUSTER_ROW_SIZE, out.cluster_bounds[i], out.cluster_first[i], out.cluster_count[i], self_sphere, refined_sphere, self.error, refined_error);
+	}
 	r_count = count;
 	return true;
 #else
@@ -573,10 +737,27 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 		// when the surface is made, so a change applies to new meshes.
 		static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
 		static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
+		static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
 		LocalVector<float> positions;
 		if (clusters && !use_as_storage && new_surface.index_count / 3 >= uint32_t(MAX(cluster_min, 1)) && _mesh_cluster_positions(new_surface, positions)) {
 			LocalVector<Mesh::Surface::ClusterLevel> levels;
-			for (int level = 0; level <= new_surface.lods.size(); level++) {
+			// Step 5c: one cluster LOD hierarchy in place of the discrete levels (their LODs stay for everything else).
+			if (cluster_lod) {
+				Vector<uint8_t> dag_indices;
+				Vector<uint8_t> table;
+				uint32_t cluster_count = 0;
+				if (_mesh_build_cluster_dag(new_surface, positions, is_index_16, dag_indices, table, cluster_count)) {
+					const uint32_t index_count = dag_indices.size() / (is_index_16 ? 2 : 4);
+					Mesh::Surface::ClusterLevel cl;
+					cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, dag_indices, false);
+					cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
+					cl.table = RD::get_singleton()->storage_buffer_create(table.size(), table);
+					cl.count = cluster_count;
+					levels.push_back(cl);
+					s->cluster_dag = true;
+				}
+			}
+			for (int level = 0; !s->cluster_dag && level <= new_surface.lods.size(); level++) {
 				const Vector<uint8_t> &index_data = level == 0 ? new_surface.index_data : new_surface.lods[level - 1].index_data;
 				const uint32_t index_count = index_data.size() / (is_index_16 ? 2 : 4);
 				if (index_count / 3 < uint32_t(MAX(cluster_min, 1))) {

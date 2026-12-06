@@ -29,6 +29,7 @@ extends Node3D
 #   --rocks=off      no RockField3D stones (--boulder-standins: grey spheres where the generator puts boulders); --rocks-area=M builds the stones in M m round the camera (1200)
 #   --no-clusters    rendering/gpu_driven/cluster_culling off: big meshes drawn whole, not by surviving clusters (A/B)
 #   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
+#   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
 #   --stone-plants=0 no crevice plants (PlantGenerator.make_stones) between the stones
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
@@ -278,6 +279,8 @@ func _ready() -> void:
 		ProjectSettings.set_setting("rendering/gpu_driven/cluster_culling", false)
 	if args.has("no-color-occlusion"):
 		ProjectSettings.set_setting("rendering/gpu_driven/color_pass_occlusion", false)
+	if args.has("no-cluster-lod"):
+		ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
 	if args.has("shots") and not _load_shots():
 		get_tree().quit(2)
 		return

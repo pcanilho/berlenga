@@ -244,7 +244,7 @@ Not yet: the meshlets are built on the render thread when the surface is made (t
 own on a worker at mesh_add_surface: the two should share one set once both are on main); shadow cascades test
 clusters against the cascade only (no receiver mask yet); two-pass occlusion (Nanite) instead of the motion pass only.
 
-### Step 5b: colour-pass occlusion instead of a visibility buffer (built; choice put to Paulo)
+### Step 5b: colour-pass occlusion (built; the visibility buffer follows, Paulo chose both)
 
 Researched 6 Dec. A visibility buffer (Burns and Hunt 2013; Nanite's GPU-driven materials, GDC 2024) shades each
 pixel once and drops quad overdraw, but Forward+ already shades each pixel once behind its depth prepass, and every
@@ -262,10 +262,40 @@ scheme, with the current frame's depth). Hidden instances fail the depth test an
 on lavapipe (wall test: 926 to 887 rocks, 80.7% to 69.6% of record x clusters; FSR 2 motion pass, LOD bands and the
 3b LOD scene unchanged). Setting `rendering/gpu_driven/color_pass_occlusion`, benches `--no-color-occlusion`.
 
-### Later: visibility buffer and cluster LOD
+### Step 5c: cluster LOD hierarchy for big meshes (built)
 
-After culling, shading once per pixel (Burns and Hunt) and cluster LOD for rocks and cliffs (Nanite), sharing
-clusters with Mega Geometry's cluster BLASes.
+Discrete LODs pick one level for a whole mesh by its nearest point: a cliff or a long rock face is either fine
+everywhere or coarse everywhere. Nanite's answer (Karis, Stubbe, Wihlidal 2021) is a DAG of clusters: groups of
+clusters simplified together with their shared borders locked, level after level, and a per-cluster cut by projected
+error. meshoptimizer's clusterlod (Kapoulkine, "Billions of triangles in minutes", Sep 2025; used by NVIDIA's
+vk_lod_clusters, the RTX Mega Geometry sample) builds that DAG; it is vendored as
+thirdparty/meshoptimizer/clusterlod.h at the same commit as meshoptimizer.
+
+- Surfaces with clusters (5a) build the hierarchy instead of one cluster set per LOD (setting
+  `rendering/gpu_driven/cluster_lod`, read when the surface is made): 128-triangle clusters, groups of 16, regular
+  attribute-aware simplification only (normals weighted 0.5; permissive and sloppy modes would cross UV seams), all
+  levels in one index buffer over the original vertices. Each table row (now 112 bytes) carries the cluster's own
+  group bounds and error and those of the finer group it came from.
+- The cluster pass draws a cluster when its own group's error is over the threshold and the finer group's is not,
+  both projected the way Godot's mesh LOD projects (error x scale over distance x LOD multiplier, against the
+  viewport's mesh LOD threshold), from the main camera in every view so shadows and camera match. One band per
+  MultiMesh: the hierarchy covers every LOD.
+- The hierarchy's error is geometric deviation, stricter than the discrete LODs' edge length, so its threshold is
+  the viewport's times `rendering/gpu_driven/cluster_lod_threshold_scale` (0.25). Measured on lavapipe against the
+  full mesh (threshold 0), worst 256 px crop, no TAA: rocks 36.9 dB with the hierarchy vs 32.4 dB with discrete LODs
+  at the default threshold, drawing 4.3k of the 247k clusters the full mesh draws; spheres 31.0 vs 25.7 dB. At
+  threshold 0 the hierarchy is bit-identical to the full mesh. Path tracing keeps the full mesh (Mega Geometry
+  builds its own cluster BLASes; sharing this hierarchy with them is the next joint step).
+- Not yet: the hierarchy is built on the render thread when the surface is made (seconds for multi-million-triangle
+  scans): moving both cluster builds to a worker is next; no BVH over the groups (every record x cluster is tested,
+  fine up to the 4M cap per job; vk_lod_clusters' traversal is the way past it).
+
+### Later: visibility buffer
+
+Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom
+shaders staying forward, kept only if the PC A/B of the colour pass shows the gain (quad overdraw of small
+triangles is where it pays).
+
 
 ## Sources
 
@@ -287,6 +317,8 @@ clusters with Mega Geometry's cluster BLASes.
 - Karis, Stubbe, Wihlidal, "A Deep Dive into Nanite Virtualized Geometry", SIGGRAPH 2021 Advances.
 - Sucker Punch, "Ghost of Yotei: tech deep dive", PlayStation Blog, 23 Oct 2025.
 - Brucks, "Octahedral Impostors", shaderbits.com, 2018.
+- Kapoulkine, "Billions of triangles in minutes", Sep 2025, zeux.io/2025/09/30/billions-of-triangles-in-minutes/
+- NVIDIA, vk_lod_clusters (RTX Mega Geometry sample), github.com/nvpro-samples/vk_lod_clusters
 - Burns and Hunt, "The Visibility Buffer: A Cache-Friendly Approach to Deferred Shading", JCGT 2(2), 2013.
 - Epic Games, "Nanite GPU Driven Materials", GDC 2024, media.gdcvault.com/gdc2024/Slides/GDC+slide+presentations/Nanite+GPU+Driven+Materials.pdf
 - cinevva, "Building an open world in the browser, part 21: A faster renderer that wasn't faster", May 2026,
