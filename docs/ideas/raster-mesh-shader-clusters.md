@@ -1,0 +1,65 @@
+# Raster mesh-shader clusters
+
+Paulo asked on 4 Dec whether the cluster work applies to raster too. The path tracer traces captured surfaces as cluster
+BLASes ([mega-geometry.md](mega-geometry.md)). This note brings clusters to raster: meshes cut into meshlets, each
+meshlet culled on the GPU, and the survivors drawn with mesh shaders. The goal is to cut the raster triangle cost.
+On the valley hero view, plants put 268 M primitives on screen and the shadow cascades put 244 M through the
+pipeline, after the shadow texel LOD work (trees.md 9f).
+
+## Sources (newest first)
+
+- Ubisoft, "Micropolygon Rendering in Anvil" (GDC 2026; 80.lv 16 Mar 2026). This is the virtualized geometry that
+  shipped in Assassin's Creed Shadows (2025): cluster streaming without authored LODs, rasterization and culling work,
+  and a deferred material system. The slides are not public, and the summaries name no numbers.
+- Unreal Engine 5.7 (Nov 2025) Nanite Foliage (Experimental). Nanite Voxels draw dense far canopies as voxels, Nanite
+  Assemblies share parts, and Nanite Skinning moves them in the wind. Epic gives no numbers. The base design is still
+  Karis et al., "Nanite: A Deep Dive" (SIGGRAPH 2021): a cluster DAG, two-pass HZB occlusion, hardware raster for big
+  triangles and software raster for small ones.
+- NVIDIA `vk_lod_clusters` (2025-2026, nvpro-samples). One cluster LOD hierarchy and one streaming system feed both
+  rasterization and ray tracing. Raster draws the traversal's cluster list with a mesh shader (VK_EXT_mesh_shader or
+  VK_NV_mesh_shader). Its compute software rasterizer "is typically not faster" than the mesh shader. Culling is
+  frustum plus last frame's HiZ, with two-pass variants. All of it runs indirectly, with no readbacks.
+- AMD GPU Work Graphs mesh nodes (DirectX 12 preview, updated Nov 2025). Mesh shaders launched from a GPU work graph.
+  There is no Vulkan equivalent, so this is out of reach here.
+- Remedy, Alan Wake 2 (Northlight, 2023): mesh shaders and meshlet occlusion culling, everything an occluder
+  (far-ring-occlusion-streaming.md). Bevy virtual geometry (0.14-0.16): two-pass meshlet occlusion, "culling is the
+  biggest bottleneck".
+- meshoptimizer 1.1 (vendored, 2026): `meshopt_buildMeshlets` (at most 256 vertices and 512 triangles), meshlet
+  bounds (sphere and normal cone) and the meshlet codec. `clusterlod` builds the LOD DAG that `vk_lod_clusters` uses.
+- No source newer than these covers a mesh-shader cluster raster in a shipped Vulkan title with numbers.
+  SIGGRAPH 2026 Advances had no geometry-pipeline talk; its geometry talk was Hable's adaptive tessellation.
+
+## Where the fork stands
+
+- RenderingDevice has no mesh or task stages. Godot's raster is vertex-shader based, and the GPU MultiMesh cull
+  (PR 441) culls whole instances per view.
+- Lavapipe exposes VK_EXT_mesh_shader, so the cloud can check the mesh-shader path for correctness, but not for
+  speed.
+- RTClusters already cuts LOD 0 indices into clusters of 128 triangles and 256 vertices for the path tracer.
+
+## Plan (each step pushed on its own, switch `rendering/mesh_lod/mesh_shader_clusters`, on where supported)
+
+1. **RD mesh shading.** Add task and mesh stages to RenderingDevice, the shader container and the GLSL builder
+   (`#[task]`, `#[mesh]`). Render pipelines without vertex input, and `draw_list_draw_mesh_tasks`, its indirect form
+   and its indirect-count form. Add a capability query, with VK_EXT_mesh_shader in the Vulkan driver. A lavapipe test
+   draws a meshlet grid and compares it with the vertex path.
+2. **Meshlets per surface.** Build them when a surface is first drawn on this path, with meshopt_buildMeshlets: 64
+   vertices and 124 triangles (Kubisch, "Introduction to Turing Mesh Shaders": 64 and 126, rounded down for 4-byte
+   index packing; to measure on the 4090 against 128 and 256, RTClusters' size). Store bounds
+   from meshopt_computeMeshletBounds. Upload one buffer per surface (meshlet headers, vertex remap, packed triangles),
+   shared by every instance.
+3. **Depth-only passes first.** Shadow cascades and the depth prepass drawn by a task shader. It culls each meshlet
+   against the view frustum (the cascade's frustum for shadows), its normal cone (skipped for double-sided
+   materials), and last frame's HiZ for the camera view (the occlusion pyramid PR 441 builds). Then a mesh shader runs
+   the material's vertex() per meshlet vertex. Shadows come first because they carry the most primitives (244 M) with
+   no shading.
+4. **Colour pass.** The same path for opaque colour passes, drawing exactly the triangles of the depth prepass so
+   equal depth testing holds.
+5. **MultiMesh copies.** One task workgroup per (instance, meshlet group), reading PR 441's surviving instance list,
+   so per-instance and per-meshlet culling stack.
+6. **Cluster LOD.** A meshopt clusterlod DAG per surface replaces whole-surface LOD switches. The cut is chosen per
+   cluster on screen error, as in `vk_lod_clusters`, and the path tracer's RTClusters can take the same cut. This
+   step comes after the 4090 numbers of steps 3 and 4.
+
+Parity: raster with and without mesh shading must match at 100% crop. The same triangles are drawn, and culling only
+removes meshlets that draw nothing.
