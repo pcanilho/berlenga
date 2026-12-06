@@ -15,6 +15,9 @@
 #   --load-frames=N   draw N frames raster first, as a loading screen would, then turn path tracing on (default 0):
 #                     recorded variants precompile during them
 #   --out=path.png    save the last frame
+#   --raster          raster only, with the passes the fork adds over Godot's: blended OIT surfaces, two refracting
+#                     (screen-reading) surfaces for the refraction second layer, plain alpha. Run on lavapipe with
+#                     PIPELINE_CPU_UBERSHADERS=1 PIPELINE_STALL_LOG=1 to list the draws that waited for a pipeline.
 # Prints one PRECOMPILE_FRAME line per frame (index, wall ms since the first frame, frame ms, not-ready reasons)
 # while anything is pending, then PRECOMPILE_SUMMARY: the first frame with no compile or pending surface, its time,
 # the longest frame before it, and the last frame that still reported a precompile; then RESULT, the median frame
@@ -27,6 +30,7 @@ var frames := 30
 var max_frames := 3000
 var material_count := 12
 var load_frames := 0
+var raster := false
 var env: Environment
 
 
@@ -54,6 +58,8 @@ func _ready() -> void:
 			max_frames = int(a.substr(13))
 		elif a.begins_with("--load-frames="):
 			load_frames = int(a.substr(14))
+		elif a == "--raster":
+			raster = true
 		elif a.begins_with("--out="):
 			out = a.substr(6)
 	_build()
@@ -125,7 +131,7 @@ func _build() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = Sky.new()
 	env.sky.sky_material = ProceduralSkyMaterial.new()
-	env.pathtracing_enabled = load_frames == 0
+	env.pathtracing_enabled = load_frames == 0 and not raster
 	env.pathtracing_samples_per_pixel = spp
 	env.pathtracing_max_bounces = 2
 	var we := WorldEnvironment.new()
@@ -134,6 +140,67 @@ func _build() -> void:
 	var cam := Camera3D.new()
 	add_child(cam)
 	cam.look_at_from_position(Vector3(0, 3.0, 5.0), Vector3(0, 0.3, -1.5))
+
+
+func _raster_shader(code: String) -> ShaderMaterial:
+	var sh := Shader.new()
+	sh.code = code
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	return m
+
+
+func _add_raster_features() -> void:
+	var quad := QuadMesh.new()
+	quad.size = Vector2(1.6, 1.0)
+	# Weighted blended OIT (blend_oit) panes.
+	for i in 3:
+		var mi := MeshInstance3D.new()
+		mi.mesh = quad
+		mi.material_override = _raster_shader("shader_type spatial;\nrender_mode blend_oit, cull_disabled;\nvoid fragment() { ALBEDO = vec3(0.2, 0.5 + 0.1 * %d.0, 0.9); ALPHA = 0.4; }\n" % i)
+		mi.position = Vector3(-2.0 + i * 0.3, 0.8, 1.2 + i * 0.2)
+		add_child(mi)
+	# Two refracting surfaces one behind the other: the refraction second layer runs.
+	for i in 2:
+		var mi := MeshInstance3D.new()
+		mi.mesh = quad
+		mi.material_override = _raster_shader("shader_type spatial;\nrender_mode cull_disabled;\nuniform sampler2D screen_tex : hint_screen_texture, filter_linear;\nvoid fragment() { vec2 uv = SCREEN_UV + NORMAL.xy * 0.02; ALBEDO = texture(screen_tex, uv).rgb * vec3(0.8, 0.95, 1.0); ALPHA = 0.85; ROUGHNESS = 0.05; }\n")
+		mi.position = Vector3(1.5, 0.6, 1.0 - i * 0.8)
+		add_child(mi)
+	# Plain alpha blend.
+	var glass := StandardMaterial3D.new()
+	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass.albedo_color = Color(1.0, 0.8, 0.6, 0.5)
+	var g := MeshInstance3D.new()
+	g.mesh = quad
+	g.material_override = glass
+	g.position = Vector3(0.0, 1.0, 1.8)
+	add_child(g)
+
+
+func _run_raster() -> void:
+	_add_raster_features()
+	var t0 := Time.get_ticks_usec()
+	var last := t0
+	var longest := 0.0
+	var times: Array[float] = []
+	for i in frames + 10:
+		await RenderingServer.frame_post_draw
+		var now := Time.get_ticks_usec()
+		var frame_ms := (now - last) / 1000.0
+		last = now
+		print("PRECOMPILE_FRAME %d t=%.1f ms=%.1f reasons=%d draw_compiles=%d" % [i, (now - t0) / 1000.0, frame_ms, _reasons(), RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW)])
+		if i >= 10:
+			times.append(frame_ms)
+		else:
+			longest = maxf(longest, frame_ms)
+	times.sort()
+	print("PRECOMPILE_SUMMARY raster first_frames_longest_ms=%.1f draw_compiles=%d surface_compiles=%d" % [longest, RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW), RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE)])
+	print("RESULT frame_median_ms=%.3f" % (times[times.size() / 2] if times.size() > 0 else 0.0))
+	if out != "":
+		get_viewport().get_texture().get_image().save_png(out)
+		print("saved ", out)
+	get_tree().quit()
 
 
 func _reasons() -> int:
@@ -154,6 +221,9 @@ func _run() -> void:
 	var ready_frame := -1
 	var ready_ms := 0.0
 	var last_precompile := -1
+	if raster:
+		await _run_raster()
+		return
 	var waiting := RenderingServer.RENDERING_NOT_READY_RT_SHADER_COMPILATION | RenderingServer.RENDERING_NOT_READY_RT_PENDING_SURFACES | RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
 	for i in max_frames:
 		await RenderingServer.frame_post_draw

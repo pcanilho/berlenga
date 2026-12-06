@@ -94,6 +94,17 @@ in) repeats part of it.
    `rendering/pathtracing/precompile/on_cpu_device` is set: lavapipe keeps each hit group's code in system memory
    and needs gigabytes per link, so parallel or speculative builds would push the 15 GB box over.
 
+5. **Raster: the passes the fork adds** (Godot 4.4's own surface precompilation, Unreal's PSO precaching: compile
+   at load every pipeline a component could draw with). Godot precompiles each surface's ubershader pipelines for
+   its colour, depth and shadow passes, but not for the passes the fork draws besides them, which therefore compiled
+   on the first frame a surface reached them. Found with `PIPELINE_CPU_UBERSHADERS=1 PIPELINE_STALL_LOG=1` on
+   lavapipe (the bench's `--raster` scene): the refraction second layer's depth-only peel pass (a screen-reading
+   surface drawn with its own material into the peel depth target, 0.5 s on a cold cache), the weighted blended OIT
+   pass (`blend_oit`), whose shader group was also only enabled on the first frame with such a surface, and the path
+   traced transparency layer (DLSS Ray Reconstruction). Each surface now precompiles those pipelines with its
+   others, and the OIT group is enabled when a `blend_oit` material is first attached, so it compiles in the
+   background during load. Setting `rendering/shader_compiler/precompile_extra_passes` (on).
+
 Settings (all on by default, no visual change): `rendering/pathtracing/precompile/recorded_variants`,
 `rendering/pathtracing/precompile/max_variants`, `rendering/pathtracing/precompile/parallel_hit_groups`,
 `rendering/pathtracing/precompile/on_cpu_device` (off).
@@ -124,3 +135,13 @@ Bench `docs/bench/pipeline_precompile`, 320x180, 4 shader materials, warm caches
   The PC run decides speed.
 - Bug found and fixed on the way: with recorded variants precompiling, start-up also built the old GLSL guess
   synchronously on the render thread.
+
+Raster passes (`--raster`, ubershaders forced on the CPU device, cold caches): with
+`rendering/shader_compiler/precompile_extra_passes` off, 5 draws compiled their own pipeline (3 OIT, 2 refraction
+peel); on, none did (the surface precompile count rose from 16 to 21), and the remaining waits were for precompiles
+still in flight. Frames byte-identical on and off, and between the CPU path and the forced-ubershader path.
+
+Found on the way, not fixed here: on lavapipe `blend_oit` surfaces draw nothing. The accumulation target receives
+their fragments but the revealage target never does (it keeps its clear value whatever the shader writes, blended
+or not, R8 or R16F), so the resolve adds nothing. Pipelines are valid and the validation layer is silent; a PC frame
+tells whether it is lavapipe's or ours.
