@@ -545,14 +545,14 @@ layout(set = 1, binding = 40) uniform texture2D color_buffer_peel;
 // Two-layer refraction: the second layer's depth (reverse Z; 0 where none), for the transparent pass.
 layout(set = 1, binding = 41) uniform texture2D peel_depth_second;
 // Mesh shading occlusion: the depth prepass's farthest-depth pyramid (mesh_hiz.glsl; black when not built).
-layout(set = 1, binding = 43) uniform texture2D mesh_hiz;
+layout(set = 1, binding = 44) uniform texture2D mesh_hiz; // Binding 43 is the GPU-driven cull lists.
 // Two-phase prepass occlusion: meshlets phase 1 skipped (instance offset, meshlet), and per draw the mesh task
 // group counts (x, y, z) then the number listed.
-layout(set = 1, binding = 44, std430) restrict buffer MeshRecheckList {
+layout(set = 1, binding = 45, std430) restrict buffer MeshRecheckList {
 	uvec2 data[];
 }
 mesh_recheck_list;
-layout(set = 1, binding = 45, std430) restrict buffer MeshRecheckArgs {
+layout(set = 1, binding = 46, std430) restrict buffer MeshRecheckArgs {
 	uint data[];
 }
 mesh_recheck_args;
