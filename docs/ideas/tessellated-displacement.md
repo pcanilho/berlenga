@@ -157,5 +157,8 @@ attribute buffers. So the diced points become such a mesh instead of a new compu
    passes and every pass (depth, shadows, colour) draws the dice mesh with the index count the dicing wrote, so the
    material's vertex() displaces the same points the path tracer captures. Lavapipe (docs/bench/dice): the
    32-triangle plane rastered matches the 8192-triangle one to 52 pixels in 256,000 (6,060 with dicing off).
-   MultiMesh copies are not diced in raster yet; a mesh-shader path stays the later option if the indexed draw's
-   vertex cost shows on the 4090.
+   MultiMesh copies in raster (6 Dec): the same selection as the path tracer; the diced copies draw from their dice
+   meshes as their own instance (first instance = the copy), the rest as ranges of instances around them (one
+   indexed indirect draw per range, per LOD level and shadow surface), so no copy is drawn twice. Lavapipe, 144
+   copies: the coarse field matches the dense one to 251 pixels (mean 0.10 of 255; 0.38 with dicing off at this
+   density). A mesh-shader path stays the later option if the indexed draw's vertex cost shows on the 4090.
