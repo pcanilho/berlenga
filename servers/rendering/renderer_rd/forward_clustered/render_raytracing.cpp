@@ -1356,6 +1356,9 @@ void RenderRaytracing::_begin_dynamic_scheduler_frame() {
 	budgets.update_triangles = GLOBAL_GET_CACHED(uint64_t, "rendering/pathtracing/dynamic_blas_update_triangle_budget");
 	budgets.rebuild_interval_frames = GLOBAL_GET_CACHED(uint32_t, "rendering/pathtracing/dynamic_rebuild_interval_frames");
 	budgets.max_stale_frames = GLOBAL_GET_CACHED(uint32_t, "rendering/pathtracing/dynamic_max_stale_frames");
+	if (RD::get_singleton()->acceleration_structure_is_dynamic_compaction_enabled()) {
+		budgets.refit_area_ratio = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/dynamic_refit_area_ratio"), 1.0f);
+	}
 	dynamic_scheduler.set_budgets(budgets);
 	cpu_visibility_estimator.set_offscreen_weight(GLOBAL_GET_CACHED(float, "rendering/pathtracing/dynamic_offscreen_size_weight"));
 	dynamic_scheduler.begin_frame(frame);
