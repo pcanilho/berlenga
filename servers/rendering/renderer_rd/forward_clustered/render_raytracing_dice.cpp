@@ -25,6 +25,7 @@
 #include "render_raytracing.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tess_table.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -47,8 +48,10 @@ struct DiceParams {
 	uint32_t table_triangle_base;
 	uint32_t vertex_capacity;
 	uint32_t orthogonal;
+	uint32_t stats_slot;
+	uint32_t pad[3];
 };
-static_assert(sizeof(DiceParams) == 96);
+static_assert(sizeof(DiceParams) == 112);
 
 void _dice_free_rid(RID &r_rid) {
 	if (r_rid.is_valid()) {
@@ -61,6 +64,12 @@ constexpr uint32_t DICE_COUNTER_BYTES = 64; // Eight counters, the emit pass's i
 constexpr uint32_t DICE_DISPATCH_OFFSET = 32;
 constexpr uint32_t DICE_ARGS_OFFSET = 48;
 constexpr uint32_t DICE_PRUNE_FRAMES = 120;
+constexpr uint32_t DICE_MIN_EXTRA = 4096;
+constexpr uint32_t DICE_SHRINK_FRAMES = 60; // Frames a dice mesh needs under a quarter of its capacity before it shrinks.
+constexpr uint32_t DICE_STATS_SLOTS = 4096;
+constexpr uint32_t DICE_STATS_INTERVAL = 8; // Frames between reads of the needs.
+
+RenderRaytracing *dice_owner = nullptr;
 // Triangles of the finest split: a 16 x 16 grid of sub-triangles, each with 11 segments on every edge.
 constexpr uint32_t DICE_MAX_EXTRA_PER_TRIANGLE = 121 * 16 * 16;
 
@@ -113,7 +122,14 @@ void RenderRaytracing::_dice_initialize() {
 	}
 	dice_table = rd->storage_buffer_create(words.size() * sizeof(uint32_t), Span<uint8_t>((const uint8_t *)words.ptr(), words.size() * sizeof(uint32_t)));
 	rd->set_resource_name(dice_table, "RT dice tessellation table");
-	dice_available = dice_table.is_valid();
+	dice_stats = rd->storage_buffer_create(DICE_STATS_SLOTS * sizeof(uint32_t));
+	rd->set_resource_name(dice_stats, "RT dice needs");
+	dice_free_slots.clear();
+	for (uint32_t i = DICE_STATS_SLOTS; i > 0; i--) {
+		dice_free_slots.push_back(i - 1);
+	}
+	dice_owner = this;
+	dice_available = dice_table.is_valid() && dice_stats.is_valid();
 }
 
 void RenderRaytracing::_dice_free_job(DiceJob &r_job) {
@@ -144,6 +160,10 @@ void RenderRaytracing::_dice_finalize() {
 		return;
 	}
 	_dice_free_rid(dice_table);
+	_dice_free_rid(dice_stats);
+	if (dice_owner == this) {
+		dice_owner = nullptr;
+	}
 	if (dice_shader.version.is_valid()) {
 		dice_shader.shader.version_free(dice_shader.version);
 		dice_shader.version = RID();
@@ -161,7 +181,11 @@ void RenderRaytracing::_dice_prune() {
 		}
 	}
 	for (const void *key : stale) {
-		_dice_free_job(dice_jobs[key]);
+		DiceJob &job = dice_jobs[key];
+		_dice_free_job(job);
+		if (job.stats_slot != UINT32_MAX) {
+			dice_free_slots.push_back(job.stats_slot);
+		}
 		dice_jobs.erase(key);
 	}
 }
@@ -182,8 +206,7 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	void *source = surf->surface;
 	const uint64_t format = mesh_storage->mesh_surface_get_format(source);
-	// Compressed sources (octahedral axis-angle TBN, quantised positions) aren't decoded by the dicing yet.
-	if ((format & (RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES | RSE::ARRAY_FLAG_USE_2D_VERTICES)) || !(format & RSE::ARRAY_FORMAT_NORMAL)) {
+	if ((format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(format & RSE::ARRAY_FORMAT_NORMAL)) {
 		return nullptr;
 	}
 	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(source);
@@ -192,8 +215,33 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 	if (base == 0) {
 		return nullptr;
 	}
+	// Capacity follows what the surface needed at the dice rate (read back a few frames late), with a quarter of
+	// headroom, in power-of-two steps; the view's budget is shared out in proportion when the needs exceed it. Until
+	// a need is known, a first guess; the dicing coarsens its rate meanwhile rather than drop triangles.
+	DiceJob *existing = dice_jobs.getptr(p_surf);
 	const uint64_t budget = uint64_t(MAX(int(GLOBAL_GET("rendering/pathtracing/displacement_triangle_budget")), 0));
-	const uint32_t extra = uint32_t(MIN(budget, uint64_t(base) * DICE_MAX_EXTRA_PER_TRIANGLE));
+	const uint64_t most = MIN(budget, uint64_t(base) * DICE_MAX_EXTRA_PER_TRIANGLE);
+	uint64_t desired = existing && existing->needed != UINT32_MAX ? uint64_t(existing->needed) * 5 / 4 + 1024 : MIN(uint64_t(base) * 16, budget / 8);
+	desired = MIN(desired, most);
+	if (dice_desired_previous > budget && dice_desired_previous > 0) {
+		desired = desired * budget / dice_desired_previous;
+	}
+	dice_desired_current += desired;
+	const uint64_t bucket = MIN(uint64_t(Math::next_power_of_2(uint32_t(MAX(desired, uint64_t(DICE_MIN_EXTRA))))), MAX(most, uint64_t(DICE_MIN_EXTRA)));
+	uint32_t extra = uint32_t(bucket);
+	if (existing && existing->surface) {
+		const uint64_t current = existing->extra_vertices;
+		if (bucket > current) {
+			existing->small_frames = 0;
+		} else if (bucket * 4 <= current && ++existing->small_frames > DICE_SHRINK_FRAMES) {
+			existing->small_frames = 0;
+		} else {
+			if (bucket * 4 > current) {
+				existing->small_frames = 0;
+			}
+			extra = uint32_t(current);
+		}
+	}
 	// An even triangle count keeps 16-bit index buffers a whole number of words, which buffer_clear needs.
 	const uint32_t extra_triangles = extra + ((base + extra) & 1u);
 	const uint64_t vertex_capacity = uint64_t(base) * 3 + extra;
@@ -210,6 +258,10 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 		return job.surface;
 	}
 	_dice_free_job(job);
+	if (job.stats_slot == UINT32_MAX && !dice_free_slots.is_empty()) {
+		job.stats_slot = dice_free_slots[dice_free_slots.size() - 1];
+		dice_free_slots.remove_at(dice_free_slots.size() - 1);
+	}
 	job.source_surface = source;
 	job.source_counter = counter;
 	job.base_triangles = base;
@@ -220,7 +272,7 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 	// The dice mesh: the source's arrays, uncompressed and without skinning, zero-filled, then written by the GPU.
 	RenderingServerTypes::SurfaceData data;
 	data.primitive = RSE::PRIMITIVE_TRIANGLES;
-	data.format = (format & ~uint64_t(RSE::ARRAY_FORMAT_BONES | RSE::ARRAY_FORMAT_WEIGHTS | RSE::ARRAY_FLAG_USE_8_BONE_WEIGHTS | RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE)) |
+	data.format = (format & ~uint64_t(RSE::ARRAY_FORMAT_BONES | RSE::ARRAY_FORMAT_WEIGHTS | RSE::ARRAY_FLAG_USE_8_BONE_WEIGHTS | RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE | RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES)) |
 			RSE::ARRAY_FORMAT_INDEX;
 	data.vertex_count = job.vertex_capacity;
 	data.index_count = uint32_t(triangle_capacity * 3);
@@ -279,6 +331,7 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, dst_attributes.is_valid() ? dst_attributes : job.counters));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, dst_indices));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, job.records));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, dice_stats));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, job.rows));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, dice_table));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, job.counters));
@@ -341,6 +394,7 @@ void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const 
 		params.table_triangle_base = dice_table_triangle_base;
 		params.vertex_capacity = job->vertex_capacity;
 		params.orthogonal = orthogonal ? 1u : 0u;
+		params.stats_slot = job->stats_slot;
 		rd->buffer_update(job->params, 0, sizeof(params), &params);
 		rd->buffer_clear(job->counters, 0, DICE_COUNTER_BYTES);
 		rd->buffer_clear(mesh_storage->mesh_surface_get_index_buffer(job->surface, 0), 0, job->index_bytes);
@@ -374,7 +428,30 @@ void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const 
 	}
 	rd->compute_list_end();
 	RD::get_singleton()->draw_command_end_label();
+	dice_desired_previous = dice_desired_current;
+	dice_desired_current = 0;
+	if (!dice_stats_pending && RSG::rasterizer->get_frame_number() - dice_stats_frame >= DICE_STATS_INTERVAL) {
+		if (rd->buffer_get_data_async(dice_stats, callable_mp_static(&RenderRaytracing::_on_dice_stats_read)) == OK) {
+			dice_stats_pending = true;
+			dice_stats_frame = RSG::rasterizer->get_frame_number();
+		}
+	}
 	_dice_prune();
+}
+
+void RenderRaytracing::_on_dice_stats_read(const PackedByteArray &p_data) {
+	// Called by RenderingDevice as it begins a later frame, on the render thread.
+	if (dice_owner == nullptr) {
+		return;
+	}
+	dice_owner->dice_stats_pending = false;
+	const uint32_t *needed = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	const uint32_t slots = uint32_t(p_data.size() / sizeof(uint32_t));
+	for (KeyValue<const void *, DiceJob> &kv : dice_owner->dice_jobs) {
+		if (kv.value.stats_slot < slots && kv.value.surface) {
+			kv.value.needed = needed[kv.value.stats_slot];
+		}
+	}
 }
 
 bool RenderRaytracing::get_dice_draw_args(const void *p_surf, RID &r_buffer, uint32_t &r_offset) const {
