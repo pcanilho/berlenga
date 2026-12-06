@@ -725,6 +725,30 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				RD::get_singleton()->draw_list_draw_indirect(draw_list, true, surf->raster_dice_args, surf->raster_dice_args_offset, 1, 0);
 			} else if (indirect) {
 				RD::get_singleton()->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base), surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE, 1, 0);
+			} else if (surf->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && surf->raster_dice_copies && index_array_rd.is_valid()) {
+				// The undiced copies by ranges, then each diced copy from its dice mesh as that one instance.
+				const RasterDiceCopies &dc = *surf->raster_dice_copies;
+				const bool shadow_surface = mesh_surface != surf->surface && dc.shadow_levels > 0;
+				const uint32_t level = MIN(element_info.lod_index, (shadow_surface ? dc.shadow_levels : dc.lod_levels) - 1);
+				const uint32_t block = (shadow_surface ? dc.lod_levels : 0) + level;
+				if (dc.range_count > 0) {
+					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, dc.range_args, block * dc.range_count * 20, dc.range_count, 20);
+				}
+				const uint64_t input_mask = shader->get_vertex_input_mask(pipeline_key.version, pipeline_key.color_pass_flags, pipeline_key.ubershader);
+				const bool motion_vectors = pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
+				for (const RasterDiceCopies::Copy &copy : dc.copies) {
+					RID copy_vertex_array;
+					RD::VertexFormatID copy_format = 0;
+					mesh_storage->mesh_surface_get_vertex_arrays_and_format(copy.dice_surface, input_mask, motion_vectors, false, copy_vertex_array, copy_format);
+					if (copy_format != pipeline_key.vertex_format_id) {
+						continue; // Never for an uncompressed source: its dice mesh has its layout.
+					}
+					RD::get_singleton()->draw_list_bind_vertex_array(draw_list, copy_vertex_array);
+					RD::get_singleton()->draw_list_bind_index_array(draw_list, mesh_storage->mesh_surface_get_index_array(copy.dice_surface, 0));
+					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, copy.args, copy.args_offset, 1, 0);
+					prev_vertex_array_rd = copy_vertex_array;
+					prev_index_array_rd = mesh_storage->mesh_surface_get_index_array(copy.dice_surface, 0);
+				}
 			} else {
 				RD::get_singleton()->draw_list_draw(draw_list, index_array_rd.is_valid(), instance_count);
 			}

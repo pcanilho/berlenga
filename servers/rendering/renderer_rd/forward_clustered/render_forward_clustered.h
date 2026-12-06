@@ -586,6 +586,23 @@ protected:
 	};
 
 	// Cached data for drawing surfaces
+	// The diced copies of a MultiMesh surface in raster: indexed indirect draws of the undiced ranges of copies (per
+	// mesh surface drawn, the surface then its shadow surface, per LOD level), then each diced copy's dice mesh.
+	struct RasterDiceCopies {
+		uint64_t frame = UINT64_MAX;
+		RID range_args;
+		uint32_t range_args_bytes = 0;
+		uint32_t range_count = 0;
+		uint32_t lod_levels = 0; // LOD levels of the surface (its own level 0 included).
+		uint32_t shadow_levels = 0; // LOD levels of the shadow surface, when it is another surface; else 0.
+		struct Copy {
+			void *dice_surface = nullptr;
+			RID args;
+			uint32_t args_offset = 0;
+		};
+		LocalVector<Copy> copies;
+	};
+
 	struct GeometryInstanceSurfaceDataCache {
 		enum {
 			FLAG_PASS_DEPTH = 1,
@@ -663,6 +680,10 @@ protected:
 		uint32_t raster_dice_args_offset = 0;
 		uint64_t raster_dice_frame = UINT64_MAX;
 		bool is_raster_diced() const;
+		// A MultiMesh surface whose nearest copies are diced (RenderForwardClusteredPT::_prepare_raster_dicing): the
+		// other copies are drawn by ranges, the diced ones from their dice meshes. Valid while its frame is current.
+		RasterDiceCopies *raster_dice_copies = nullptr;
+		uint64_t raster_dice_copies_frame = UINT64_MAX; // raster_dice_copies is only read while this is the frame.
 
 		GeometryInstanceSurfaceDataCache *next = nullptr;
 		GeometryInstanceForwardClustered *owner = nullptr;
