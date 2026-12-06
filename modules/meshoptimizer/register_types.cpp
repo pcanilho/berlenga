@@ -31,8 +31,27 @@
 #include "register_types.h"
 
 #include "scene/resources/surface_tool.h"
+#include "servers/rendering/storage/mesh_storage.h"
 
 #include <thirdparty/meshoptimizer/meshoptimizer.h>
+
+static_assert(sizeof(RendererMeshStorage::MeshletDesc) == sizeof(meshopt_Meshlet));
+static_assert(sizeof(RendererMeshStorage::MeshletBounds) == sizeof(meshopt_Bounds));
+
+static size_t _meshlet_build(RendererMeshStorage::MeshletDesc *r_meshlets, uint32_t *r_meshlet_vertices, uint8_t *r_meshlet_triangles, const uint32_t *p_indices, size_t p_index_count, const float *p_positions, size_t p_vertex_count, size_t p_stride, size_t p_max_vertices, size_t p_max_triangles, float p_cone_weight) {
+	return meshopt_buildMeshlets(reinterpret_cast<meshopt_Meshlet *>(r_meshlets), r_meshlet_vertices, r_meshlet_triangles, p_indices, p_index_count, p_positions, p_vertex_count, p_stride, p_max_vertices, p_max_triangles, p_cone_weight);
+}
+
+static void _meshlet_optimize(uint32_t *p_meshlet_vertices, uint8_t *p_meshlet_triangles, size_t p_triangle_count, size_t p_vertex_count) {
+	meshopt_optimizeMeshlet(p_meshlet_vertices, p_meshlet_triangles, p_triangle_count, p_vertex_count);
+}
+
+static RendererMeshStorage::MeshletBounds _meshlet_bounds(const uint32_t *p_meshlet_vertices, const uint8_t *p_meshlet_triangles, size_t p_triangle_count, const float *p_positions, size_t p_vertex_count, size_t p_stride) {
+	const meshopt_Bounds b = meshopt_computeMeshletBounds(p_meshlet_vertices, p_meshlet_triangles, p_triangle_count, p_positions, p_vertex_count, p_stride);
+	RendererMeshStorage::MeshletBounds r;
+	memcpy(&r, &b, sizeof(r));
+	return r;
+}
 
 void initialize_meshoptimizer_module(ModuleInitializationLevel p_level) {
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
@@ -47,6 +66,11 @@ void initialize_meshoptimizer_module(ModuleInitializationLevel p_level) {
 	SurfaceTool::generate_remap_func = meshopt_generateVertexRemap;
 	SurfaceTool::remap_vertex_func = meshopt_remapVertexBuffer;
 	SurfaceTool::remap_index_func = meshopt_remapIndexBuffer;
+
+	RendererMeshStorage::meshlet_funcs.build_bound = meshopt_buildMeshletsBound;
+	RendererMeshStorage::meshlet_funcs.build = _meshlet_build;
+	RendererMeshStorage::meshlet_funcs.optimize = _meshlet_optimize;
+	RendererMeshStorage::meshlet_funcs.bounds = _meshlet_bounds;
 }
 
 void uninitialize_meshoptimizer_module(ModuleInitializationLevel p_level) {
@@ -61,4 +85,6 @@ void uninitialize_meshoptimizer_module(ModuleInitializationLevel p_level) {
 	SurfaceTool::generate_remap_func = nullptr;
 	SurfaceTool::remap_vertex_func = nullptr;
 	SurfaceTool::remap_index_func = nullptr;
+
+	RendererMeshStorage::meshlet_funcs = RendererMeshStorage::MeshletFuncs();
 }

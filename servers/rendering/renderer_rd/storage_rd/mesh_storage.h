@@ -41,6 +41,8 @@
 
 namespace RendererRD {
 
+struct MeshletJob;
+
 class MeshStorage : public RendererMeshStorage {
 public:
 	enum DefaultRDBuffer {
@@ -143,6 +145,18 @@ private:
 
 			uint32_t rt_invalidation_counter = 0; // Bump on geometry changes for RT cache invalidation.
 
+			// Meshlets for the mesh shading raster path, built on a worker after the surface is added
+			// (docs/ideas/raster-mesh-shader-clusters.md). meshlet_lods[0] is the full index buffer, then one
+			// range per LOD. Empty until built, and dropped for good when the geometry is edited in place.
+			struct MeshletRange {
+				uint32_t offset = 0; // First meshlet record.
+				uint32_t count = 0;
+			};
+			RID meshlet_buffer;
+			uint64_t meshlet_address = 0;
+			LocalVector<MeshletRange> meshlet_lods;
+			struct MeshletJob *meshlet_job = nullptr;
+
 			uint32_t render_index = 0;
 			uint64_t render_pass = 0;
 
@@ -183,6 +197,15 @@ private:
 	mutable RID_Owner<Mesh, true> mesh_owner;
 
 	uint64_t rt_invalidation_version = 0;
+
+	/* MESHLETS */
+
+	bool meshlets_enabled = false;
+	LocalVector<Mesh::Surface *> meshlet_pending;
+	void _meshlets_request(Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
+	void _meshlets_drop(Mesh::Surface *p_surface);
+	static void _meshlets_build_job(void *p_job);
+
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(++rt_invalidation_version); }
 
 	/* Mesh Instance API */
@@ -759,6 +782,21 @@ public:
 	virtual void mesh_instance_check_for_update(RID p_mesh_instance) override;
 	virtual void mesh_instance_set_canvas_item_transform(RID p_mesh_instance, const Transform2D &p_transform) override;
 	virtual void update_mesh_instances() override;
+
+	// Uploads finished meshlet builds. Called once a frame.
+	void meshlets_process();
+	bool meshlets_is_enabled() const { return meshlets_enabled; }
+	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
+	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, RID &r_buffer, uint32_t &r_offset, uint32_t &r_count) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		if (s->meshlet_buffer.is_null() || p_lod >= s->meshlet_lods.size()) {
+			return false;
+		}
+		r_buffer = s->meshlet_buffer;
+		r_offset = s->meshlet_lods[p_lod].offset;
+		r_count = s->meshlet_lods[p_lod].count;
+		return true;
+	}
 
 	/* MULTIMESH API */
 

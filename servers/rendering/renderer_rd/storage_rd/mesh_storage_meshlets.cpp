@@ -1,0 +1,251 @@
+/**************************************************************************/
+/*  mesh_storage_meshlets.cpp                                             */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+// Meshlets for the mesh shading raster path (docs/ideas/raster-mesh-shader-clusters.md, step 2). Every static
+// triangle surface is split into meshlets by meshoptimizer on a worker thread right after it is added; the result is
+// one storage buffer per surface that the task and mesh shaders read:
+//
+//   record i (8 words):  center.xyz, radius (floats), cone axis xyz + cutoff (4 x snorm8), first vertex word,
+//                        first triangle word, vertex_count | triangle_count << 8
+//   vertex words:        mesh vertex index per meshlet vertex
+//   triangle words:      one word per triangle, local corners i0 | i1 << 8 | i2 << 16
+//
+// Word offsets are absolute in the buffer. meshlet_lods[0] covers the full index buffer, meshlet_lods[1..] the LODs.
+// 64 vertices and 124 triangles a meshlet: meshoptimizer's recommendation for NVIDIA (multiple of 4 triangles under
+// the 126 the hardware packs best, Kubisch "Introduction to Turing Mesh Shaders"), also fine on AMD and Intel.
+// Cone weight 0.25: meshoptimizer's suggested value when the cones are used for backface culling.
+
+#include "mesh_storage.h"
+
+#include "core/config/project_settings.h"
+#include "core/object/worker_thread_pool.h"
+#include "servers/rendering/rendering_server.h"
+
+namespace RendererRD {
+
+static constexpr uint32_t MESHLET_MAX_VERTICES = 64;
+static constexpr uint32_t MESHLET_MAX_TRIANGLES = 124;
+static constexpr float MESHLET_CONE_WEIGHT = 0.25f;
+static constexpr uint32_t MESHLET_RECORD_WORDS = 8;
+
+struct MeshletJob {
+	uint64_t format = 0;
+	uint32_t vertex_count = 0;
+	AABB aabb;
+	Vector<uint8_t> vertex_data;
+	Vector<uint8_t> index_data; // Empty for non-indexed surfaces.
+	Vector<Vector<uint8_t>> lod_index_data;
+	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+
+	// Result: words of the buffer, then first meshlet and meshlet count per level.
+	LocalVector<uint32_t> words;
+	LocalVector<uint32_t> lod_offsets;
+	LocalVector<uint32_t> lod_counts;
+};
+
+void MeshStorage::_meshlets_build_job(void *p_job) {
+	MeshletJob *job = static_cast<MeshletJob *>(p_job);
+	const RendererMeshStorage::MeshletFuncs &f = RendererMeshStorage::meshlet_funcs;
+
+	uint32_t offsets[RSE::ARRAY_MAX];
+	uint32_t vertex_stride = 0;
+	uint32_t normal_stride = 0;
+	uint32_t attrib_stride = 0;
+	uint32_t skin_stride = 0;
+	RenderingServer::get_singleton()->mesh_surface_make_offsets_from_format(job->format & ~uint64_t(RSE::ARRAY_FORMAT_INDEX), job->vertex_count, 0, offsets, vertex_stride, normal_stride, attrib_stride, skin_stride);
+
+	// Positions as float3 for meshoptimizer: read in place when uncompressed, decoded otherwise.
+	const uint8_t *vr = job->vertex_data.ptr();
+	LocalVector<float> decoded;
+	const float *positions = reinterpret_cast<const float *>(vr + offsets[RSE::ARRAY_VERTEX]);
+	size_t position_stride = vertex_stride;
+	if (job->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
+		decoded.resize(job->vertex_count * 3);
+		for (uint32_t i = 0; i < job->vertex_count; i++) {
+			const uint16_t *v = reinterpret_cast<const uint16_t *>(vr + i * vertex_stride + offsets[RSE::ARRAY_VERTEX]);
+			const Vector3 p = Vector3(v[0] / 65535.0f, v[1] / 65535.0f, v[2] / 65535.0f) * job->aabb.size + job->aabb.position;
+			decoded[i * 3 + 0] = p.x;
+			decoded[i * 3 + 1] = p.y;
+			decoded[i * 3 + 2] = p.z;
+		}
+		positions = decoded.ptr();
+		position_stride = sizeof(float) * 3;
+	}
+
+	const bool index_16 = job->vertex_count <= 65536;
+	LocalVector<RendererMeshStorage::MeshletDesc> all_meshlets;
+	LocalVector<RendererMeshStorage::MeshletBounds> all_bounds;
+	LocalVector<uint32_t> all_vertices;
+	LocalVector<uint32_t> all_triangles;
+
+	LocalVector<uint32_t> indices;
+	LocalVector<RendererMeshStorage::MeshletDesc> meshlets;
+	LocalVector<uint32_t> meshlet_vertices;
+	LocalVector<uint8_t> meshlet_triangles;
+
+	const uint32_t level_count = 1 + job->lod_index_data.size();
+	for (uint32_t level = 0; level < level_count; level++) {
+		const Vector<uint8_t> &data = level == 0 ? job->index_data : job->lod_index_data[level - 1];
+		if (data.is_empty()) {
+			if (level > 0) {
+				job->lod_offsets.push_back(all_meshlets.size());
+				job->lod_counts.push_back(0);
+				continue;
+			}
+			indices.resize(job->vertex_count - job->vertex_count % 3);
+			for (uint32_t i = 0; i < indices.size(); i++) {
+				indices[i] = i;
+			}
+		} else if (index_16) {
+			const uint16_t *src = reinterpret_cast<const uint16_t *>(data.ptr());
+			indices.resize(data.size() / 2);
+			for (uint32_t i = 0; i < indices.size(); i++) {
+				indices[i] = src[i];
+			}
+		} else {
+			indices.resize(data.size() / 4);
+			memcpy(indices.ptr(), data.ptr(), indices.size() * 4);
+		}
+		indices.resize(indices.size() - indices.size() % 3);
+
+		const size_t max_meshlets = f.build_bound(indices.size(), MESHLET_MAX_VERTICES, MESHLET_MAX_TRIANGLES);
+		meshlets.resize(max_meshlets);
+		meshlet_vertices.resize(indices.size());
+		meshlet_triangles.resize(indices.size());
+		const size_t count = indices.is_empty() ? 0 : f.build(meshlets.ptr(), meshlet_vertices.ptr(), meshlet_triangles.ptr(), indices.ptr(), indices.size(), positions, job->vertex_count, position_stride, MESHLET_MAX_VERTICES, MESHLET_MAX_TRIANGLES, MESHLET_CONE_WEIGHT);
+
+		job->lod_offsets.push_back(all_meshlets.size());
+		job->lod_counts.push_back(uint32_t(count));
+		for (size_t m = 0; m < count; m++) {
+			RendererMeshStorage::MeshletDesc d = meshlets[m];
+			uint32_t *mv = meshlet_vertices.ptr() + d.vertex_offset;
+			uint8_t *mt = meshlet_triangles.ptr() + d.triangle_offset;
+			f.optimize(mv, mt, d.triangle_count, d.vertex_count);
+			all_bounds.push_back(f.bounds(mv, mt, d.triangle_count, positions, job->vertex_count, position_stride));
+
+			RendererMeshStorage::MeshletDesc out;
+			out.vertex_offset = all_vertices.size();
+			out.triangle_offset = all_triangles.size();
+			out.vertex_count = d.vertex_count;
+			out.triangle_count = d.triangle_count;
+			all_meshlets.push_back(out);
+			for (uint32_t v = 0; v < d.vertex_count; v++) {
+				all_vertices.push_back(mv[v]);
+			}
+			for (uint32_t t = 0; t < d.triangle_count; t++) {
+				all_triangles.push_back(uint32_t(mt[t * 3 + 0]) | (uint32_t(mt[t * 3 + 1]) << 8) | (uint32_t(mt[t * 3 + 2]) << 16));
+			}
+		}
+	}
+
+	const uint32_t vertex_base = all_meshlets.size() * MESHLET_RECORD_WORDS;
+	const uint32_t triangle_base = vertex_base + all_vertices.size();
+	job->words.resize(triangle_base + all_triangles.size());
+	uint32_t *w = job->words.ptr();
+	for (uint32_t m = 0; m < all_meshlets.size(); m++) {
+		const RendererMeshStorage::MeshletBounds &b = all_bounds[m];
+		const RendererMeshStorage::MeshletDesc &d = all_meshlets[m];
+		uint32_t *r = w + m * MESHLET_RECORD_WORDS;
+		memcpy(r, b.center, sizeof(float) * 3);
+		memcpy(r + 3, &b.radius, sizeof(float));
+		r[4] = uint32_t(uint8_t(b.cone_axis_s8[0])) | (uint32_t(uint8_t(b.cone_axis_s8[1])) << 8) | (uint32_t(uint8_t(b.cone_axis_s8[2])) << 16) | (uint32_t(uint8_t(b.cone_cutoff_s8)) << 24);
+		r[5] = vertex_base + d.vertex_offset;
+		r[6] = triangle_base + d.triangle_offset;
+		r[7] = d.vertex_count | (d.triangle_count << 8);
+	}
+	if (all_vertices.size()) {
+		memcpy(w + vertex_base, all_vertices.ptr(), all_vertices.size() * 4);
+	}
+	if (all_triangles.size()) {
+		memcpy(w + triangle_base, all_triangles.ptr(), all_triangles.size() * 4);
+	}
+
+	// The source data is no longer needed; drop the references on the worker.
+	job->vertex_data = Vector<uint8_t>();
+	job->index_data = Vector<uint8_t>();
+	job->lod_index_data.clear();
+}
+
+void MeshStorage::_meshlets_request(Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data) {
+	if (!meshlets_enabled || RendererMeshStorage::meshlet_funcs.build == nullptr) {
+		return;
+	}
+	// Static triangle meshes only: skinned and blend-shape surfaces deform on the GPU and keep the vertex path.
+	if (p_data.primitive != RSE::PRIMITIVE_TRIANGLES || p_data.vertex_count == 0 || p_data.skin_data.size() || p_surface->blend_shape_buffer.is_valid() || (p_data.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(p_data.format & RSE::ARRAY_FORMAT_VERTEX)) {
+		return;
+	}
+
+	MeshletJob *job = memnew(MeshletJob);
+	job->format = p_data.format;
+	job->vertex_count = p_data.vertex_count;
+	job->aabb = p_data.aabb;
+	job->vertex_data = p_data.vertex_data;
+	job->index_data = p_data.index_data;
+	for (int i = 0; i < p_data.lods.size(); i++) {
+		job->lod_index_data.push_back(p_data.lods[i].index_data);
+	}
+	job->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_meshlets_build_job, job, false, "Build meshlets");
+	p_surface->meshlet_job = job;
+	meshlet_pending.push_back(p_surface);
+}
+
+void MeshStorage::_meshlets_drop(Mesh::Surface *p_surface) {
+	if (p_surface->meshlet_job) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(p_surface->meshlet_job->task);
+		memdelete(p_surface->meshlet_job);
+		p_surface->meshlet_job = nullptr;
+		meshlet_pending.erase(p_surface);
+	}
+	if (p_surface->meshlet_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_surface->meshlet_buffer);
+		p_surface->meshlet_buffer = RID();
+	}
+	p_surface->meshlet_address = 0;
+	p_surface->meshlet_lods.clear();
+}
+
+void MeshStorage::meshlets_process() {
+	for (uint32_t i = 0; i < meshlet_pending.size();) {
+		Mesh::Surface *s = meshlet_pending[i];
+		MeshletJob *job = s->meshlet_job;
+		if (!WorkerThreadPool::get_singleton()->is_task_completed(job->task)) {
+			i++;
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		if (job->words.size()) {
+			BitField<RD::BufferCreationBits> bits = 0;
+			const bool bda = RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
+			if (bda) {
+				bits.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			}
+			s->meshlet_buffer = RD::get_singleton()->storage_buffer_create(job->words.size() * 4, Span<uint8_t>(reinterpret_cast<const uint8_t *>(job->words.ptr()), job->words.size() * 4), 0, bits);
+			s->meshlet_address = bda ? RD::get_singleton()->buffer_get_device_address(s->meshlet_buffer) : 0;
+			s->meshlet_lods.resize(job->lod_offsets.size());
+			for (uint32_t l = 0; l < job->lod_offsets.size(); l++) {
+				s->meshlet_lods[l].offset = job->lod_offsets[l];
+				s->meshlet_lods[l].count = job->lod_counts[l];
+			}
+		}
+		memdelete(job);
+		s->meshlet_job = nullptr;
+		meshlet_pending.remove_at_unordered(i);
+	}
+}
+
+} // namespace RendererRD
