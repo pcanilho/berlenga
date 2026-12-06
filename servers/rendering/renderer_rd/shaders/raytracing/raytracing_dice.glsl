@@ -82,7 +82,7 @@ layout(set = 0, binding = 3, std430) restrict readonly buffer Job {
 	uint vertex_capacity;
 	uint orthogonal; // Pixels a unit don't fall with distance.
 	uint stats_slot; // In stats; 0xFFFFFFFF for none.
-	uint pad0;
+	uint first_instance; // The capture draw's first instance: a MultiMesh record diced on its own.
 	uint pad1;
 	uint pad2;
 }
@@ -590,7 +590,7 @@ void main() {
 		counters.draw_args[0] = min(job.base_triangles * 3u + counters.vertex_alloc, job.vertex_capacity);
 		counters.draw_args[1] = 1u;
 		counters.draw_args[2] = 0u;
-		counters.draw_args[3] = 0u;
+		counters.draw_args[3] = job.first_instance;
 	}
 	return;
 #endif

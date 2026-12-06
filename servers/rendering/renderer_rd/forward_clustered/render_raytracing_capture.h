@@ -251,7 +251,11 @@ public:
 		// A diced capture's point spacing: per metre of distance from the camera, plus a constant (orthographic).
 		float dice_spacing_per_metre = 0.0f;
 		float dice_spacing = 0.0f;
-		uint32_t pad[3] = {};
+		// Drawn records a merged MultiMesh capture collapses to dead_position (diced on their own), in the capture
+		// records buffer from word skip_first.
+		uint32_t skip_first = 0;
+		uint32_t skip_count = 0;
+		uint32_t pad = 0;
 	};
 	static_assert(sizeof(DrawParams) == 112, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
 
