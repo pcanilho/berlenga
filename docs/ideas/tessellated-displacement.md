@@ -124,8 +124,11 @@ attribute buffers. So the diced points become such a mesh instead of a new compu
    `rendering/pathtracing/tessellated_displacement`, `displacement_dice_rate` (2 px), `displacement_triangle_budget`.
    The dice mesh's buffers are bound to the pass, not only addressed, so the render graph orders the capture draw and
    the index copy after it. Lavapipe check: a 4 m plane of 32 triangles traces the same relief as its 8192-triangle
-   version. Still to do: split past 11 segments (Karis's split factor, so near triangles reach the dice rate),
-   compressed and skinned sources, MultiMesh copies, cluster templates per pattern.
+   version. Splitting done 6 Dec: a base edge takes up to 176 segments; a triangle past 11 is cut into an N x N grid
+   of sub-triangles whose corners on base edges snap to that edge's exact points (so neighbours with another N still
+   meet), one record per sub-triangle, emitted by an indirect dispatch. Lavapipe: the 32-triangle plane's silhouette
+   matches the 8192-triangle reference to 13 pixels in 61,000 (edge noise), no holes, smooth shadow edges. Still to
+   do: compressed and skinned sources, MultiMesh copies, cluster templates per pattern.
 4. Hit-shader mapping back to base triangles.
 5. PC A/B: valley ground and cliff close-ups, raster vs PT at 100% crop, perf_gate.
 6. Mesh-shader raster path.
