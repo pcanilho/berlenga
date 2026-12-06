@@ -57,11 +57,12 @@ void _dice_free_rid(RID &r_rid) {
 	}
 }
 
-constexpr uint32_t DICE_COUNTER_BYTES = 32; // Four counters, then the draw's four indirect arguments.
-constexpr uint32_t DICE_ARGS_OFFSET = 16;
+constexpr uint32_t DICE_COUNTER_BYTES = 64; // Eight counters, the emit pass's indirect dispatch, the draw's arguments.
+constexpr uint32_t DICE_DISPATCH_OFFSET = 32;
+constexpr uint32_t DICE_ARGS_OFFSET = 48;
 constexpr uint32_t DICE_PRUNE_FRAMES = 120;
-// Triangles of the largest pattern (11 segments on every edge) less the base triangle's own.
-constexpr uint32_t DICE_MAX_EXTRA_PER_TRIANGLE = 121;
+// Triangles of the finest split: a 16 x 16 grid of sub-triangles, each with 11 segments on every edge.
+constexpr uint32_t DICE_MAX_EXTRA_PER_TRIANGLE = 121 * 16 * 16;
 
 } // namespace
 
@@ -79,6 +80,8 @@ void RenderRaytracing::_dice_initialize() {
 	Vector<String> modes;
 	modes.push_back("\n#define MODE_COUNT\n");
 	modes.push_back("\n#define MODE_SCALE\n");
+	modes.push_back("\n#define MODE_SPLIT\n");
+	modes.push_back("\n#define MODE_SPLIT_ARGS\n");
 	modes.push_back("\n#define MODE_EMIT\n");
 	modes.push_back("\n#define MODE_ARGS\n");
 	dice_shader.shader.initialize(modes);
@@ -124,6 +127,7 @@ void RenderRaytracing::_dice_free_job(DiceJob &r_job) {
 	_dice_free_rid(r_job.rows);
 	_dice_free_rid(r_job.params);
 	_dice_free_rid(r_job.counters);
+	_dice_free_rid(r_job.records);
 	if (r_job.mesh.is_valid()) {
 		RendererRD::MeshStorage::get_singleton()->mesh_free(r_job.mesh);
 		r_job.mesh = RID();
@@ -262,6 +266,9 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 	job.params = rd->storage_buffer_create(sizeof(DiceParams));
 	job.counters = rd->storage_buffer_create(DICE_COUNTER_BYTES, Span<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 	rd->set_resource_name(job.counters, "RT dice counters");
+	// One record a sub-triangle; every sub-triangle takes at least one of the budget's triangles.
+	job.records = rd->storage_buffer_create(MAX(job.extra_triangles, 1u) * 16);
+	rd->set_resource_name(job.records, "RT dice records");
 	const RID dst_vertices = mesh_storage->mesh_surface_get_vertex_buffer(job.surface);
 	const RID dst_attributes = mesh_storage->mesh_surface_get_attribute_buffer(job.surface);
 	const RID dst_indices = mesh_storage->mesh_surface_get_index_buffer(job.surface, 0);
@@ -271,6 +278,7 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 		// No attributes to write: any buffer, never written.
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, dst_attributes.is_valid() ? dst_attributes : job.counters));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, dst_indices));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, job.records));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, job.rows));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, dice_table));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, job.counters));
@@ -334,9 +342,8 @@ void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const 
 
 	RD::get_singleton()->draw_command_begin_label("RT Dice");
 	RD::ComputeListID list = rd->compute_list_begin();
-	const DiceShader::Mode order[DiceShader::MODE_MAX] = { DiceShader::MODE_COUNT, DiceShader::MODE_SCALE, DiceShader::MODE_EMIT, DiceShader::MODE_ARGS };
 	for (int pass = 0; pass < DiceShader::MODE_MAX; pass++) {
-		const DiceShader::Mode mode = order[pass];
+		const DiceShader::Mode mode = DiceShader::Mode(pass);
 		rd->compute_list_bind_compute_pipeline(list, dice_shader.pipeline[mode]);
 		for (const RTCaptureRequest &request : p_requests) {
 			const DiceJob *job = request.dice_surface ? dice_jobs.getptr(request.surf) : nullptr;
@@ -344,8 +351,12 @@ void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const 
 				continue;
 			}
 			rd->compute_list_bind_uniform_set(list, job->uniform_sets[mode], 0);
-			const bool per_triangle = mode == DiceShader::MODE_COUNT || mode == DiceShader::MODE_EMIT;
-			rd->compute_list_dispatch_threads(list, per_triangle ? job->base_triangles : 1u, 1, 1);
+			if (mode == DiceShader::MODE_EMIT) {
+				rd->compute_list_dispatch_indirect(list, job->counters, DICE_DISPATCH_OFFSET);
+			} else {
+				const bool per_triangle = mode == DiceShader::MODE_COUNT || mode == DiceShader::MODE_SPLIT;
+				rd->compute_list_dispatch_threads(list, per_triangle ? job->base_triangles : 1u, 1, 1);
+			}
 		}
 		if (pass + 1 < DiceShader::MODE_MAX) {
 			rd->compute_list_add_barrier(list);
