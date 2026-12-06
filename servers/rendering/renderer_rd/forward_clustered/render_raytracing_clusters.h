@@ -58,6 +58,14 @@ RTClusterPartition rt_partition_clusters(const uint8_t *p_indices, bool p_32_bit
 struct RTClusterTemplate;
 struct RTClusterInstance;
 
+// An opacity micromap of a surface's LOD 0 triangles (render_raytracing_omm.cpp) for its cluster templates: one int32
+// index per triangle in mesh order, so cluster c reads the index buffer at its first triangle.
+struct RTClusterOmm {
+	uint64_t serial = 0; // RTOmmEntry::serial; a micromap is never rebuilt under one.
+	RID micromap;
+	RID index_buffer;
+};
+
 class RTClusters {
 	static RTClusters *singleton;
 
@@ -65,10 +73,13 @@ class RTClusters {
 	bool setting_on = false; // rendering/pathtracing/cluster_acceleration_structures, read once a frame.
 	uint64_t setting_frame = UINT64_MAX;
 	bool _active();
+	bool allow_omm = false; // Templates may carry opacity micromaps (rendering/pathtracing/opacity_micromaps).
 	uint32_t max_cluster_triangles = 128;
 	uint32_t max_cluster_vertices = 256;
 
-	HashMap<uint64_t, RTClusterTemplate *> templates; // By the index buffer RID of the surface's LOD level.
+	// By the index buffer RID of the surface's LOD level, mixed with the micromap's serial for a template set that carries one.
+	HashMap<uint64_t, RTClusterTemplate *> templates;
+	LocalVector<RTClusterTemplate *> dead_templates; // Their micromap went: freed once no copy uses them.
 	HashMap<uint64_t, RTClusterTemplate *> pending_reads; // By readback ticket.
 	struct Readback {
 		uint64_t ticket = 0;
@@ -152,7 +163,12 @@ public:
 	// p_vertices + r * p_vertex_count * 12. Rebuilt by the next flush(), which must run before the TLAS build; valid
 	// until the next frame's flush. RID() while the templates are not built or the surface can't use clusters:
 	// trace a plain BLAS. r_instance is created on first use and keeps its storage for later frames.
-	RID use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas);
+	// p_omm: the surface's opacity micromap (LOD 0 only), built in an earlier frame; its own template set traces it.
+	RID use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm = nullptr);
+	// Whether templates still reference the micromap of p_serial (it must outlive them).
+	bool is_micromap_used(uint64_t p_serial) const;
+	// The micromap of p_serial is going: its templates stop being handed out, and are freed once unused.
+	void forget_micromap(uint64_t p_serial);
 	// Frees the copy's cluster BLAS (and the RID use() returned) and sets r_instance to null.
 	void release(RTClusterInstance *&r_instance);
 	static void release_static(RTClusterInstance *&r_instance);
