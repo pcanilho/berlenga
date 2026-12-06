@@ -20,6 +20,7 @@ extends Node3D
 #                     turn (sets split by ';', a set's properties by ','; 'base' for none), --mat-sweep-frames (60)
 #                     frames each after 30 to compile, logged as MAT_SWEEP (GPU and CPU ms a frame), then restored
 #   --pt-mesh-lod     rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
+#   --no-rc-before-material  rendering/pathtracing/radiance_cache_before_material off (docs/ideas/pt-bounce-cost.md A/B)
 #   --rt-unbudgeted   no per-frame cap on the path tracer's dynamic BLAS builds and refits (every swaying plant every frame)
 #   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
 #                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
@@ -3864,6 +3865,8 @@ func _build_weather() -> void:
 		# caster every frame, for a before/after.
 		for k in ["near_cascades_cached", "far_cascades_cached"]:
 			ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/" + k, args["shadow-cache"] != "0")
+	if args.has("no-rc-before-material"):
+		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache_before_material", false)
 	if args.has("rt-unbudgeted"):
 		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
 			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])

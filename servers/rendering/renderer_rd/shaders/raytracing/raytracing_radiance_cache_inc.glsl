@@ -13,8 +13,17 @@
 // (shade_and_bounce). Off under environment fog, which lies on bounce segments and would be
 // learned with the surface.
 //
+// A path the cache will end need not run its surface's material at all: the cell's light is all it adds. So a
+// bounce hit tries the cell before the material (rt_rc_end_before_material(), closest hit), where the roughness
+// test cannot run yet. Instead the cell remembers when a path that ran its material last met a surface too shiny to
+// cache in it (RT_RC_SHINY_HOLD frames), and only cells that have seen none are read that early; any other cell is
+// read after the material, as before (rendering/pathtracing/radiance_cache_before_material, RT_PARAM 107, turns the
+// early read off). This is how NVIDIA's SHaRC (RTXGI) and Lumen's surface cache save the material and lighting work
+// at the hits they end (docs/ideas/pt-bounce-cost.md).
+//
 // Entry, 16 uints: key, frame last written, two accumulators of fixed-point RGB plus a
-// count, then the mean RGB and its sample count as floats.
+// count, the frame (+1) a path last met a shiny surface in the cell (0: never), one free,
+// then the mean RGB and its sample count as floats.
 
 #define RT_RC_BINDING 45
 layout(set = 0, binding = RT_RC_BINDING, std430) coherent buffer RadianceCacheBuffer {
@@ -34,6 +43,7 @@ rt_rc;
 #define RT_RC_STALE 32u // frames unwritten before a cell may be taken by another key
 #define RT_RC_TRAIN_EVERY 8u // one pixel in this many trains the cache
 #define RT_RC_MIN_ROUGHNESS 0.4 // shinier surfaces trace on: the cache holds no view direction
+#define RT_RC_SHINY_HOLD 64u // frames a shiny surface keeps its cell from being read before the material
 
 #define RT_RC_ELIGIBLE_FLAG (1u << 16) // hit output: raygen records this surface for training
 
@@ -108,6 +118,55 @@ vec4 rt_rc_read(vec3 p, vec3 N) {
 	return vec4(0.0);
 }
 
+// The cell's mean radiance for a hit whose material has not run, w = 0 when it has too few samples or a training
+// path met a surface too shiny to cache in it within the last RT_RC_SHINY_HOLD frames.
+vec4 rt_rc_read_before_material(vec3 p, vec3 N) {
+	uint key = rt_rc_key(p, N);
+	uint s = rt_rc_home(key);
+	for (uint i = 0u; i < RT_RC_PROBES; i++) {
+		uint base = s * RT_RC_ENTRY_UINTS;
+		uint k = rt_rc.data[base];
+		if (k == key) {
+			uint shiny = rt_rc.data[base + 10u];
+			float n = uintBitsToFloat(rt_rc.data[base + 15u]);
+			if (n < RT_RC_MIN_SAMPLES || (shiny != 0u && rt_rc_frame() + 1u - shiny < RT_RC_SHINY_HOLD)) {
+				return vec4(0.0);
+			}
+			return vec4(uintBitsToFloat(rt_rc.data[base + 12u]), uintBitsToFloat(rt_rc.data[base + 13u]), uintBitsToFloat(rt_rc.data[base + 14u]), 1.0);
+		}
+		if (k == 0u) {
+			break;
+		}
+		s = (s + 1u) % RT_RC_ENTRIES;
+	}
+	return vec4(0.0);
+}
+
+// A path met a surface at p too shiny to cache: its cell is read only after the material for a while. The cell's
+// entry is made if it has none (written this frame, so another key cannot take it as stale at once), so a cell that
+// later learns rough light starts out marked.
+void rt_rc_mark_shiny(vec3 p, vec3 N) {
+	uint key = rt_rc_key(p, N);
+	uint s = rt_rc_home(key);
+	for (uint i = 0u; i < RT_RC_PROBES; i++) {
+		uint base = s * RT_RC_ENTRY_UINTS;
+		uint k = rt_rc.data[base];
+		bool ours = k == key;
+		if (!ours && k == 0u) {
+			uint prev = atomicCompSwap(rt_rc.data[base], 0u, key);
+			ours = prev == 0u || prev == key;
+			if (prev == 0u) {
+				rt_rc.data[base + 1u] = rt_rc_frame();
+			}
+		}
+		if (ours) {
+			rt_rc.data[base + 10u] = rt_rc_frame() + 1u;
+			return;
+		}
+		s = (s + 1u) % RT_RC_ENTRIES;
+	}
+}
+
 // Adds one sample of the radiance leaving p.
 void rt_rc_write(vec3 p, vec3 N, vec3 p_radiance, inout uint rng_state) {
 	if (any(isnan(p_radiance)) || any(isinf(p_radiance))) {
@@ -126,6 +185,7 @@ void rt_rc_write(vec3 p, vec3 N, vec3 p_radiance, inout uint rng_state) {
 		} else if (!ours && frame - rt_rc.data[base + 1u] > RT_RC_STALE) {
 			// Unwritten for a while: hand the slot to this cell, from an empty mean.
 			if (atomicCompSwap(rt_rc.data[base], k, key) == k) {
+				rt_rc.data[base + 10u] = 0u;
 				rt_rc.data[base + 15u] = floatBitsToUint(0.0);
 				ours = true;
 			}
