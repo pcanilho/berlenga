@@ -93,8 +93,14 @@ pipeline, after the shadow texel LOD work (trees.md 9f).
   or a non-default depth test. Setting `rendering/mesh_shading/occlusion_culling` (every frame). Lavapipe:
   `--only=occlusion` differing=0; with the colour pass's depth test forced to ALWAYS it differs (hidden meshlets
   skipped).
-- Not yet: two-phase occlusion for the prepass and shadows (last frame's pyramid, then a re-test of what it culled,
-  as Nanite and Granite do), PR 441's surviving instance list, per-triangle culling in the mesh stage.
+- Step 5b, two-phase prepass (1c2ca0d4): phase 1 tests meshlets against last frame's pyramid from last frame's camera
+  and lists those it hides (bound storage buffers, one indirect mesh-task record per draw). The pyramid is rebuilt
+  from phase 1's depth and phase 2 redraws only the draws with listed meshlets, indirect, re-testing them. Anything in
+  view after phase 1 is drawn in phase 2, so the prepass stays exact (Nanite's two-pass HZB; Granite). Needs motion
+  vectors (last frame's camera). Lavapipe, views swapped every frame (`--flip`): differing=0, and 4577 px with phase 2
+  skipped.
+- Not yet: occlusion in shadow passes (receiver masks from the camera's depth), PR 441's surviving instance list,
+  per-triangle culling in the mesh stage.
 
 Parity: raster with and without mesh shading must match at 100% crop. The same triangles are drawn, and culling only
 removes meshlets that draw nothing.
