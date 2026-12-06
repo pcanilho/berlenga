@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "terrain_virtual_texture.h"
+
 #include "core/object/worker_thread_pool.h"
 #include "core/os/rw_lock.h"
 #include "core/templates/hash_map.h"
@@ -144,6 +146,13 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	real_t terracette_relief = 1.0; // share of the grazing terracettes' steps drawn (WorldContracts::terracette_at; 0 = off)
 	real_t bank_relief = 0.8; // m, slump scarps and lobes on banks of about 40 to 55 degrees at the finest level (0 = off)
 	Ref<Material> material;
+	// The ground material's runtime virtual texture (rendering/terrain/virtual_texture/*): one Landscape3D in the
+	// scene owns it (the first that draws a TerrainMaterial3D).
+	Ref<TerrainVirtualTexture> virtual_texture;
+	uint64_t vt_heights_frame = 0;
+	static Landscape3D *vt_owner;
+	void _update_virtual_texture(Camera3D *p_camera);
+	void _clear_virtual_texture();
 	bool cast_shadows = true;
 	// The ground as an occluder for the camera pass's occlusion culling (docs/ideas/far-ring-occlusion-streaming.md,
 	// step 1): a coarse lower envelope that never rises above the drawn ground (Battlefield's conservative terrain
@@ -662,6 +671,7 @@ public:
 	Vector3 get_cliff_point(const Vector3 &p_global_position) const;
 	void set_material(const Ref<Material> &p_material);
 	Ref<Material> get_material() const { return material; }
+	Ref<TerrainVirtualTexture> get_virtual_texture() const { return virtual_texture; }
 	void set_cast_shadows(bool p_enable);
 	bool is_casting_shadows() const { return cast_shadows; }
 	void set_terrain_occluder(bool p_enable);

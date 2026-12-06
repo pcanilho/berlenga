@@ -26,6 +26,7 @@
 #include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_contracts.h"
 
+#include "core/config/project_settings.h"
 #include "core/math/geometry_2d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -5319,6 +5320,67 @@ PackedVector3Array Landscape3D::get_drawn_triangles() const {
 }
 
 // Level 0 ground under a global point, bilinear between the grid heights.
+Landscape3D *Landscape3D::vt_owner = nullptr;
+
+// The ground material's virtual texture (docs/ideas/terrain-virtual-texture.md): pages of its layer blend round the
+// camera, baked by the material's bake pass and read by every pass in place of the blend.
+void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
+	ProjectSettings *ps = ProjectSettings::get_singleton();
+	const bool want = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/enabled") && material.is_valid() && material->get_class_name() == StringName("TerrainMaterial3D") && !chunks.is_empty() && is_visible_in_tree() && get_world_3d().is_valid() && p_camera && p_camera->get_viewport();
+	if (!want || (vt_owner && vt_owner != this)) {
+		if (vt_owner == this) {
+			_clear_virtual_texture();
+		}
+		return;
+	}
+	vt_owner = this;
+	if (virtual_texture.is_null()) {
+		virtual_texture.instantiate();
+	}
+	virtual_texture->set_atlas_pages(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/cache_pages")));
+	virtual_texture->set_bake_budget(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/bake_budget")));
+	virtual_texture->set_max_slope(float(ps->get_setting_with_override("rendering/terrain/virtual_texture/max_slope")));
+	// The scans' anisotropic filtering (the project's level, 2^n), within what the pages' borders allow.
+	virtual_texture->set_anisotropy(float(1 << CLAMP(int(ps->get_setting_with_override("rendering/textures/default_filters/anisotropic_filtering_level")), 0, 4)));
+	const Transform3D gx = get_global_transform();
+	const AABB world = gx.xform(get_aabb());
+	// The chunks' height ranges (every 30 frames: they change only as heights stream in or are edited), widened by
+	// the relief the mesh carries (cliff and bank relief, terracettes).
+	if (vt_heights_frame == 0 || frame - vt_heights_frame >= 30) {
+		vt_heights_frame = frame;
+		TerrainVirtualTexture::HeightGrid hg;
+		hg.width = cw;
+		hg.height = ch;
+		const real_t cs = chunk_quads * spacing;
+		hg.rect = Rect2(Vector2(gx.origin.x + origin.x, gx.origin.z + origin.y), Vector2(cw * cs, ch * cs));
+		hg.lo.resize(cw * ch);
+		hg.hi.resize(cw * ch);
+		const float margin = float(MAX(cliff_relief, bank_relief)) + 2.0f;
+		hg.world_lo = 1e30f;
+		hg.world_hi = -1e30f;
+		for (int i = 0; i < cw * ch && i < int(chunks.size()); i++) {
+			hg.lo[i] = chunks[i].min_h + float(gx.origin.y) - margin;
+			hg.hi[i] = chunks[i].max_h + float(gx.origin.y) + margin;
+			hg.world_lo = MIN(hg.world_lo, hg.lo[i]);
+			hg.world_hi = MAX(hg.world_hi, hg.hi[i]);
+		}
+		virtual_texture->set_heights(hg);
+	}
+	const Projection pr = p_camera->get_camera_projection();
+	const real_t vp_h = p_camera->get_viewport()->get_visible_rect().size.y;
+	virtual_texture->update(get_world_3d()->get_scenario(), material->get_rid(), world, p_camera->get_global_transform(), pr, vp_h);
+}
+
+void Landscape3D::_clear_virtual_texture() {
+	if (virtual_texture.is_valid()) {
+		virtual_texture->clear();
+	}
+	if (vt_owner == this) {
+		vt_owner = nullptr;
+	}
+	vt_heights_frame = 0;
+}
+
 real_t Landscape3D::get_height(const Vector3 &p_position) const {
 	RWLockRead hl(heights_lock);
 	if (!_has_heights()) {
@@ -6034,6 +6096,7 @@ void Landscape3D::_notification(int p_what) {
 			_clear_stand_map();
 			_clear_relief_map();
 			_clear_cliff_map();
+			_clear_virtual_texture();
 			if (relief_registered) {
 				WorldContracts::unregister_relief(this);
 				relief_registered = false;
@@ -6107,6 +6170,7 @@ void Landscape3D::_notification(int p_what) {
 			}
 			if (cam) {
 				_update_stand_map(cam->get_global_transform().origin);
+				_update_virtual_texture(cam);
 				const uint64_t rt0 = OS::get_singleton()->get_ticks_usec();
 				_update_relief_map(cam->get_global_transform().origin);
 				const double rms = double(OS::get_singleton()->get_ticks_usec() - rt0) / 1000.0;
@@ -6229,6 +6293,7 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_chunk_lod_error", "chunk", "level"), &Landscape3D::get_chunk_lod_error);
 	ClassDB::bind_method(D_METHOD("get_chunk_triangles", "chunk"), &Landscape3D::get_chunk_triangles);
 	ClassDB::bind_method(D_METHOD("get_height", "global_position"), &Landscape3D::get_height);
+	ClassDB::bind_method(D_METHOD("get_virtual_texture"), &Landscape3D::get_virtual_texture);
 	ClassDB::bind_method(D_METHOD("get_aabb"), &Landscape3D::get_aabb);
 	ClassDB::bind_method(D_METHOD("get_stats"), &Landscape3D::get_stats);
 

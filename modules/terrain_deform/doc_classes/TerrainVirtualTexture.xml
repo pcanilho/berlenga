@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="TerrainVirtualTexture" inherits="RefCounted" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Runtime virtual texture of a [Landscape3D]'s ground material.
+	</brief_description>
+	<description>
+		The ground material's layer blend drawn once into cached pages round the camera: every pass (raster colour, the depth pre-pass's normals, path-traced hits) reads the pages instead of running the blend. Clipmap indirection with one level per mip (each a 64 x 64 window of 256-texel pages, level 0's texel 1/1024 m, the coarsest level over the whole world and always resident), residency by distance and frustum (no GPU feedback), and pages baked by the material's own bake pass (RenderingServer's scenario_bake_material, the [code]IN_BAKE_PASS[/code] of its shader) with an orthographic camera looking straight down. A [Landscape3D] drawing a [TerrainMaterial3D] owns one while [code]rendering/terrain/virtual_texture/enabled[/code] is on; see [method Landscape3D.get_virtual_texture].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_baked_last_frame" qualifiers="const">
+			<return type="int" />
+			<description>
+				The pages baked in the last update.
+			</description>
+		</method>
+		<method name="get_level_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The clipmap's levels, the last covering the whole world.
+			</description>
+		</method>
+		<method name="get_resident_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The pages held in the atlas.
+			</description>
+		</method>
+		<method name="invalidate">
+			<return type="void" />
+			<param index="0" name="rect" type="Rect2" />
+			<description>
+				Bakes the pages under [param rect] (world x and z) again: terrain edits, the stand map, cover and season changes.
+			</description>
+		</method>
+		<method name="invalidate_all">
+			<return type="void" />
+			<description>
+				Bakes every page again.
+			</description>
+		</method>
+		<method name="is_ready" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether every page of the coarsest level is baked (the material reads pages only then).
+			</description>
+		</method>
+	</methods>
+</class>

@@ -44,6 +44,14 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(TerrainDeformer3D);
 	GDREGISTER_CLASS(TerrainDataMap3D);
 	GDREGISTER_CLASS(TerrainGenerator3D);
+	GDREGISTER_CLASS(TerrainVirtualTexture);
+	// The ground material's runtime virtual texture (docs/ideas/terrain-virtual-texture.md): cache_pages per side of
+	// the page atlas (256-texel pages), bake_budget pages baked a frame at most.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/enabled", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/cache_pages", PROPERTY_HINT_RANGE, "8,64,1"), 24);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/bake_budget", PROPERTY_HINT_RANGE, "1,64,1"), 16);
+	// Faces steeper than this keep the layer blend per pixel (a page drawn from above stretches on them).
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/terrain/virtual_texture/max_slope", PROPERTY_HINT_RANGE, "10,85,1,suffix:\u00b0"), 50.0);
 	// The world cache (world_cache.h): stage results kept on disk under a hash of their inputs.
 	GLOBAL_DEF("world/cache/enabled", true);
 	GLOBAL_DEF(PropertyInfo(Variant::STRING, "world/cache/path", PROPERTY_HINT_GLOBAL_DIR), "");
