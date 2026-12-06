@@ -91,8 +91,10 @@ void RTDynamicScheduler::_ensure_slot(uint32_t p_slot) {
 	slot_last_update.resize(size);
 	slot_rebuild_countdown.resize(size);
 	slot_last_center.resize(size);
+	slot_build_area.resize(size);
 	for (uint32_t i = old_size; i < size; i++) {
 		slot_gen[i] = 0;
+		slot_build_area[i] = 0.0f;
 	}
 }
 
@@ -105,6 +107,12 @@ uint32_t RTDynamicScheduler::get_frames_since_update(uint32_t p_slot, uint8_t p_
 		return UINT32_MAX;
 	}
 	return uint32_t(MIN(frame - slot_last_update[p_slot], uint64_t(UINT32_MAX - 1)));
+}
+
+// Surface area of the bounds: the SAH's measure of how often rays enter them.
+static float _rt_surface_area(const AABB &p_aabb) {
+	const Vector3 s = p_aabb.size.abs();
+	return float(2.0 * (s.x * s.y + s.y * s.z + s.z * s.x));
 }
 
 bool RTDynamicScheduler::_try_rebuild(const RTSchedulerItem &p_item, bool p_ignore_triangle_budget) {
@@ -143,14 +151,21 @@ RTSchedulerAction RTDynamicScheduler::_try_update(const RTSchedulerItem &p_item,
 		default:
 			break;
 	}
-	if (slot_rebuild_countdown[p_item.slot] <= 1 && _try_rebuild(p_item, false)) {
+	if (budgets.refit_area_ratio > 0.0f) {
+		if (_rt_surface_area(p_item.aabb) > budgets.refit_area_ratio * slot_build_area[p_item.slot] && _try_rebuild(p_item, false)) {
+			return RT_SCHEDULER_REBUILD;
+		}
+	} else if (slot_rebuild_countdown[p_item.slot] <= 1 && _try_rebuild(p_item, false)) {
 		return RT_SCHEDULER_REBUILD;
 	}
 	return _try_refit(p_item) ? RT_SCHEDULER_REFIT : RT_SCHEDULER_HOLD;
 }
 
-void RTDynamicScheduler::_record(const RTSchedulerItem &p_item, uint16_t p_rebuild_countdown) {
+void RTDynamicScheduler::_record(const RTSchedulerItem &p_item, uint16_t p_rebuild_countdown, bool p_rebuilt) {
 	slot_gen[p_item.slot] = p_item.gen;
+	if (p_rebuilt) {
+		slot_build_area[p_item.slot] = _rt_surface_area(p_item.aabb);
+	}
 	slot_last_update[p_item.slot] = frame;
 	slot_last_center[p_item.slot] = p_item.aabb.get_center();
 	slot_rebuild_countdown[p_item.slot] = p_rebuild_countdown;
@@ -211,7 +226,7 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 		const RTSchedulerItem &item = p_items[p_candidate.index];
 		if (_try_rebuild(item, stats.build_triangles == 0)) {
 			r_actions[p_candidate.index] = RT_SCHEDULER_REBUILD;
-			_record(item, _rt_initial_rebuild_countdown(item.slot, frame, interval));
+			_record(item, _rt_initial_rebuild_countdown(item.slot, frame, interval), true);
 		} else {
 			limited++;
 		}
@@ -226,9 +241,9 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 		const RTSchedulerItem &item = p_items[p_candidate.index];
 		const RTSchedulerAction action = _try_update(item, interval);
 		if (action == RT_SCHEDULER_REBUILD) {
-			_record(item, uint16_t(interval));
+			_record(item, uint16_t(interval), true);
 		} else if (action == RT_SCHEDULER_REFIT) {
-			_record(item, uint16_t(MAX(slot_rebuild_countdown[item.slot], uint16_t(2)) - 1));
+			_record(item, uint16_t(MAX(slot_rebuild_countdown[item.slot], uint16_t(2)) - 1), false);
 		} else {
 			limited++;
 		}
