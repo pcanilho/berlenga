@@ -100,6 +100,13 @@ void mesh_fetch_vertex(MeshFetch f, uint p_vertex) {
 #if defined(CUSTOM3_USED)
 	custom3_attrib = bool(f.arrays & (1u << 9)) ? mesh_read_custom(mesh_address_add(attributes, f.attribute_offsets[6]), (f.custom_formats >> 9) & 7) : vec4(0.0);
 #endif
+#ifdef MOTION_VECTORS
+	// Static surfaces only: the previous vertex is this one (the transforms carry the motion).
+	previous_vertex_attrib = vertex_angle_attrib;
+#if defined(NORMAL_USED) || defined(TANGENT_USED)
+	previous_normal_attrib = axis_tangent_attrib;
+#endif
+#endif
 #if defined(BONES_USED) || defined(USE_PARTICLE_TRAILS)
 	bone_attrib = uvec4(0);
 #endif
