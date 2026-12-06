@@ -168,4 +168,40 @@ What changes in the design:
 
 ## Results
 
-(none yet)
+Built on branch claude/project-thread-0w9aor (620a0fb8, cadd9189), 6 Dec.
+
+- **Engine.** `RenderingServer::scenario_bake_material` draws one material's instances in a region through an
+  orthographic camera (render_material's bake pass). Material shaders get `IN_BAKE_PASS` and `BAKE_OUTPUT0..3`
+  (four attachments, formats of our choosing) and `IN_DEPTH_ONLY_PASS` (shadow and plain depth passes, so the
+  colour work can be skipped there). Godot's shader preprocessor resolves `#if` itself, so `MODE_*` defines never
+  reach material code; the bake pass is a flag in the scene data on the material variant.
+- **What the pages hold.** The blend through rock detail ("head"): albedo's square root and roughness (BC3); the
+  normal's x and z (BC5); porosity and a baked flag; the rock, scree, sand and bare shares; the gully floor and the
+  moraine's stones over the turf (BC5 pairs). 6 bytes a texel, 240 MB at 24 x 24 pages (raw RGBA8: 640 MB).
+  Compressed on the GPU as each page bakes with betsy's BC1 and BC4 shaders, stitched into BC3 and BC5.
+- **Per pixel still.** Everything after the head (grains, grass tint, far blend, deformation, stands, frost,
+  contact, far stones, wetness, snow, canopy, sky occlusion, glitter). Faces past `max_slope` (50 degrees), cliff
+  and bank relief, near scree parallax, moraine stones and opened ground take the whole blend per pixel.
+- **Sampling.** The level from the ray-cone ellipse (anisotropy up to the project's level, capped by the 4-texel
+  border); both levels around the footprint always read (one copy of the reads: the hit shader with two copies took
+  10 minutes to compile on software Vulkan); the page's v runs toward -z (found with a bake that wrote its world
+  position). The indirection is one 2D texture because the path tracer's bindless textures are 2D only.
+- **Invalidation.** Ground touch-ups rebake the pages under them (margin: the relief's reach plus 8 m); a rebuild or
+  any change to the ground material rebakes all, the coarsest level first, with the blend per pixel until it is
+  back.
+
+Checks on software Vulkan, river valley template step 1, 960 x 540, raster:
+- Setting off: pixel-identical to main (the page reads are left out of the shader at code generation). First-frame
+  compile 3.7 min, as main.
+- On vs per-pixel: mean difference 0.89/255, p99 4.7, at texel level. The pages read slightly sharper near the
+  camera: hardware anisotropic filtering along the view, where the per-pixel blend prefilters by the footprint's
+  long axis.
+- Compressed vs raw pages: 0.32/255 mean, p99 1.7.
+- 319 pages resident over 11 levels for that view.
+
+PC jobs: /mnt/project-files/fork/pc-jobs/next-batch-terrain-vt.md (S1 raster and PT, on, off, raw).
+
+Open:
+- Per-quality cache sizes (CoD: 13 to 42 pages a side).
+- Slow global changes (month, climate) rebake everything at once; time-slice them.
+- The depth pre-pass with normals still runs the head per pixel when the pages are not ready.
