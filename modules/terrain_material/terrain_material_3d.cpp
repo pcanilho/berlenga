@@ -2259,33 +2259,55 @@ global uniform sampler2D terrain_vt_atlas0 : filter_linear_mipmap_anisotropic, r
 global uniform sampler2D terrain_vt_atlas1 : filter_linear_mipmap_anisotropic, repeat_disable;
 global uniform sampler2D terrain_vt_atlas2 : filter_linear_mipmap_anisotropic, repeat_disable;
 global uniform sampler2D terrain_vt_atlas3 : filter_linear_mipmap_anisotropic, repeat_disable;
-global uniform sampler2DArray terrain_vt_indirection : filter_nearest, repeat_disable;
+global uniform sampler2D terrain_vt_atlas4 : filter_linear_mipmap_anisotropic, repeat_disable;
+global uniform sampler2D terrain_vt_atlas5 : filter_linear_mipmap_anisotropic, repeat_disable;
+global uniform sampler2D terrain_vt_indirection : filter_nearest, repeat_disable;
 global uniform sampler2D terrain_vt_levels : filter_nearest, repeat_disable;
 global uniform vec4 terrain_vt_params; // x level 0's texel (m), y levels, z the atlas's size (texels), w 1 when ready
-global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages
+global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages, z 1 when the pages are BC3 / BC5
 
-bool tm_vt_find(int p_level, vec2 p_xz, out vec2 r_uv, out float r_scale) {
+// The two finest resident levels at or above p_level: the slot's uv and the virtual-to-atlas scale of each. One
+// loop for both (a hit shader inlines every call: the two levels' lookups as two loops doubled its size).
+int tm_vt_find(int p_level, vec2 p_xz, out vec2 r_uv0, out float r_scale0, out vec2 r_uv1, out float r_scale1) {
 	int nl = int(terrain_vt_params.y);
-	for (int l = p_level; l < nl; l++) {
+	int found = 0;
+	r_uv0 = vec2(0.0);
+	r_scale0 = 0.0;
+	r_uv1 = vec2(0.0);
+	r_scale1 = 0.0;
+	for (int l = p_level; l < nl && found < 2; l++) {
 		vec4 lv = texelFetch(terrain_vt_levels, ivec2(l, 0), 0);
 		vec2 pg = (p_xz - lv.xy) / lv.z;
 		vec2 pf = floor(pg);
 		ivec2 idx = ivec2(pf);
 		if (idx.x >= 0 && idx.y >= 0 && idx.x < 64 && idx.y < 64) {
-			vec4 e = texelFetch(terrain_vt_indirection, ivec3(idx, l), 0);
+			vec4 e = texelFetch(terrain_vt_indirection, ivec2(idx.x, idx.y + l * 64), 0);
 			if (e.b > 0.5) {
 				vec2 slot = floor(e.rg * 255.0 + 0.5);
 				// The page's rows run toward -z: the bake camera looks down with its up along -z.
 				vec2 f = pg - pf;
-				r_uv = (slot * 264.0 + 4.0 + vec2(f.x, 1.0 - f.y) * 256.0) / terrain_vt_params.z;
-				r_scale = 256.0 / (lv.z * terrain_vt_params.z);
-				return true;
+				vec2 uv = (slot * 264.0 + 4.0 + vec2(f.x, 1.0 - f.y) * 256.0) / terrain_vt_params.z;
+				float sc = 256.0 / (lv.z * terrain_vt_params.z);
+				if (found == 0) {
+					r_uv0 = uv;
+					r_scale0 = sc;
+				} else {
+					r_uv1 = uv;
+					r_scale1 = sc;
+				}
+				found++;
 			}
 		}
 	}
-	return false;
+	return found;
 }
 
+// The page at the pixel's footprint, in the bake's four layers. Trilinear over the two levels around the footprint
+// (Far Cry 4; Disney's ray-traced streaming lerps the two nearest mips the same way): both are always read, which
+// keeps one copy of the reads in the shader.
+// Compressed (params2.z 1): atlas 0 is BC3 (albedo's root, roughness), the others BC5 pairs (normal x z; porosity,
+// baked; rock, scree; sand, bare; gully, till). Uncompressed, atlases 1 to 5 are the bake's layers 1, 1, 2, 2, 3 and
+// each second pair is the layer's .ba.
 bool tm_vt_sample(vec2 p_xz, vec2 p_dx, vec2 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3) {
 	float la = length(p_dx);
 	float lb = length(p_dy);
@@ -2293,23 +2315,32 @@ bool tm_vt_sample(vec2 p_xz, vec2 p_dx, vec2 p_dy, out vec4 r0, out vec4 r1, out
 	float lf = max(log2(max(f, 1e-9) / terrain_vt_params.x), 0.0);
 	float l0 = floor(lf);
 	float t = lf - l0;
-	vec2 uv;
-	float sc;
-	p_dx.y = -p_dx.y;
-	p_dy.y = -p_dy.y;
-	if (!tm_vt_find(int(l0), p_xz, uv, sc)) {
+	vec2 uv0, uv1;
+	float sc0, sc1;
+	int found = tm_vt_find(int(l0), p_xz, uv0, sc0, uv1, sc1);
+	if (found == 0) {
+		r0 = r1 = r2 = r3 = vec4(0.0);
 		return false;
 	}
-	r0 = textureGrad(terrain_vt_atlas0, uv, p_dx * sc, p_dy * sc);
-	r1 = textureGrad(terrain_vt_atlas1, uv, p_dx * sc, p_dy * sc);
-	r2 = textureGrad(terrain_vt_atlas2, uv, p_dx * sc, p_dy * sc);
-	r3 = textureGrad(terrain_vt_atlas3, uv, p_dx * sc, p_dy * sc);
-	if (t > 0.002 && tm_vt_find(int(l0) + 1, p_xz, uv, sc)) {
-		r0 = mix(r0, textureGrad(terrain_vt_atlas0, uv, p_dx * sc, p_dy * sc), t);
-		r1 = mix(r1, textureGrad(terrain_vt_atlas1, uv, p_dx * sc, p_dy * sc), t);
-		r2 = mix(r2, textureGrad(terrain_vt_atlas2, uv, p_dx * sc, p_dy * sc), t);
-		r3 = mix(r3, textureGrad(terrain_vt_atlas3, uv, p_dx * sc, p_dy * sc), t);
+	if (found == 1) {
+		uv1 = uv0;
+		sc1 = sc0;
+		t = 0.0;
 	}
+	// The atlas's v runs against z.
+	vec2 dx = vec2(p_dx.x, -p_dx.y);
+	vec2 dy = vec2(p_dy.x, -p_dy.y);
+	vec2 dx0 = dx * sc0, dy0 = dy * sc0, dx1 = dx * sc1, dy1 = dy * sc1;
+	r0 = mix(textureGrad(terrain_vt_atlas0, uv0, dx0, dy0), textureGrad(terrain_vt_atlas0, uv1, dx1, dy1), t);
+	vec4 a1 = mix(textureGrad(terrain_vt_atlas1, uv0, dx0, dy0), textureGrad(terrain_vt_atlas1, uv1, dx1, dy1), t);
+	vec2 a2 = mix(textureGrad(terrain_vt_atlas2, uv0, dx0, dy0).rg, textureGrad(terrain_vt_atlas2, uv1, dx1, dy1).rg, t);
+	vec4 a3 = mix(textureGrad(terrain_vt_atlas3, uv0, dx0, dy0), textureGrad(terrain_vt_atlas3, uv1, dx1, dy1), t);
+	vec2 a4 = mix(textureGrad(terrain_vt_atlas4, uv0, dx0, dy0).rg, textureGrad(terrain_vt_atlas4, uv1, dx1, dy1).rg, t);
+	vec2 a5 = mix(textureGrad(terrain_vt_atlas5, uv0, dx0, dy0).rg, textureGrad(terrain_vt_atlas5, uv1, dx1, dy1).rg, t);
+	float bc = terrain_vt_params2.z;
+	r1 = vec4(a1.rg, mix(a1.ba, a2, bc));
+	r2 = vec4(a3.rg, mix(a3.ba, a4, bc));
+	r3 = vec4(a5, 0.0, 0.0);
 	// Texels with no ground under them (the page's edge past the landscape) are not baked: the blend per pixel.
 	return r1.a > 0.999;
 }

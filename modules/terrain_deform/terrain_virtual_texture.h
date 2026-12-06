@@ -26,6 +26,8 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 
+class RenderingDevice;
+
 // Runtime virtual texture of a landscape's ground material (docs/ideas/terrain-virtual-texture.md).
 //
 // The material's layer blend is drawn once into cached pages round the camera and every pass (raster colour, the
@@ -49,7 +51,9 @@ public:
 	static constexpr int SLOT = PAGE + 2 * BORDER;
 	static constexpr int WINDOW = 64;
 	static constexpr int MAX_LEVELS = 16;
-	static constexpr int LAYERS = 4;
+	static constexpr int LAYERS = 4; // the bake pass's outputs
+	static constexpr int ATLASES = 6; // what the shader reads (see _render_frame's table)
+	static constexpr int SLOT_BLOCKS = SLOT / 4; // BC blocks a side
 	static constexpr double LEVEL0_TEXEL = 1.0 / 1024.0; // m
 
 	// The ground's height range under a rect (for a page's distance to the camera).
@@ -76,6 +80,7 @@ private:
 
 	int atlas_pages = 24; // per side
 	int bake_budget = 16;
+	bool compress = true; // BC3 / BC5 pages (6 bytes a texel) instead of 4 x RGBA8 (16)
 	float anisotropy = 4.0f; // what the pages' 4-texel borders allow: at most 8
 	float max_slope_cos = 0.6428f; // faces steeper than this (50 degrees) keep the blend per pixel
 	int levels = 0; // 0..levels-1, the last the whole world
@@ -93,14 +98,28 @@ private:
 	bool ready = false; // every page of the coarsest level baked
 
 	// Render thread (all RenderingDevice work happens there).
-	RID rd_atlas[LAYERS];
+	RID rd_atlas[ATLASES]; // compressed: one per table entry; uncompressed: 0..3 the bake's layers, 4..5 unused
 	RID rd_scratch[LAYERS];
 	RID rd_scratch_depth; // R32F, the bake pass's fifth output
 	RID rd_depth;
 	RID rd_fb;
-	RID rd_indirection; // RGBA8 64 x 64 x MAX_LEVELS: rg the slot, b 1 when baked
+	RID rd_indirection; // RGBA8 64 x (64 x MAX_LEVELS), the levels one under the other: rg the slot, b 1 when baked
 	RID rd_levels; // RGBA32F MAX_LEVELS x 1: xy the window's origin (m), z the page size (m), w 1 when present
-	RID tex_atlas[LAYERS];
+	RID tex_atlas[ATLASES];
+	bool rd_compressed = false;
+	// GPU block compression (betsy, Godot's own importer shaders: BC1 colour, BC4 channels, stitched into BC3 / BC5).
+	RID bc_shader[3]; // BC1, BC4, stitch
+	RID bc_pipeline[3];
+	RID bc_table; // BC1's 565 match tables
+	RID bc_sampler;
+	RID bc_tmp[2]; // RG32UI, a block per texel
+	RID bc_out; // RGBA32UI, the stitched 16-byte blocks
+	RID bc_set_bc1; // scratch 0 -> tmp 0
+	RID bc_set_bc4[LAYERS][2]; // scratch i -> tmp j
+	RID bc_set_stitch[2]; // (tmp 0, tmp 1) and (tmp 1, tmp 0) -> out
+	bool _bc_init(RenderingDevice *p_rd);
+	void _bc_page(RenderingDevice *p_rd, const Vector3 &p_to);
+	void _bc_free(RenderingDevice *p_rd);
 	RID tex_indirection;
 	RID tex_levels;
 	bool rd_created = false;
@@ -131,6 +150,8 @@ public:
 	void set_atlas_pages(int p_pages);
 	int get_atlas_pages() const { return atlas_pages; }
 	void set_bake_budget(int p_pages);
+	void set_compress(bool p_compress);
+	bool get_compress() const { return compress; }
 	int get_bake_budget() const { return bake_budget; }
 	void set_heights(const HeightGrid &p_heights);
 	void set_anisotropy(float p_anisotropy) { anisotropy = CLAMP(p_anisotropy, 1.0f, float(2 * BORDER)); }

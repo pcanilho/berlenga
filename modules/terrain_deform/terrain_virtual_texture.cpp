@@ -23,13 +23,28 @@
 #include "core/object/class_db.h"
 #include "core/templates/sort_array.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+
+// Betsy's block compressors (Godot's texture importer), built into this module where the importer is not.
+#include "modules/betsy/alpha_stitch.glsl.gen.h"
+#include "modules/betsy/bc1.glsl.gen.h"
+#include "modules/betsy/bc4.glsl.gen.h"
+#include "modules/betsy/betsy_bc1.h"
 
 namespace {
 struct WantSort {
 	_FORCE_INLINE_ bool operator()(const Vector2 &a, const Vector2 &b) const { return a.x < b.x; }
 };
 } // namespace
+
+void TerrainVirtualTexture::set_compress(bool p_compress) {
+	if (p_compress == compress) {
+		return;
+	}
+	clear();
+	compress = p_compress;
+}
 
 void TerrainVirtualTexture::set_atlas_pages(int p_pages) {
 	p_pages = CLAMP(p_pages, 4, 255);
@@ -283,12 +298,14 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		}
 	}
 	if (dirty_mask) {
-		indirection.resize(levels * WINDOW * WINDOW * 4);
+		// Every level's window, one under the other (64 x 64 x MAX_LEVELS rows): the path tracer's bindless textures
+		// are 2D only, so the levels are not an array texture.
+		indirection.resize(MAX_LEVELS * WINDOW * WINDOW * 4);
 		memset(indirection.ptrw(), 0, indirection.size());
 		uint8_t *w = indirection.ptrw();
 		for (const KeyValue<uint64_t, int> &kv : resident) {
 			const int l = _key_level(kv.key);
-			if (!(dirty_mask & (1 << l)) || !slots[kv.value].baked) {
+			if (!slots[kv.value].baked) {
 				continue;
 			}
 			const Vector2i p = _key_page(kv.key) - origin[l];
@@ -336,14 +353,6 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 		RD::TextureFormat tf;
 		tf.texture_type = RD::TEXTURE_TYPE_2D;
 		tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
-		tf.width = atlas_px;
-		tf.height = atlas_px;
-		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
-		for (int i = 0; i < LAYERS; i++) {
-			rd_atlas[i] = rd->texture_create(tf, RD::TextureView());
-			rd->texture_clear(rd_atlas[i], Color(0, 0, 0, 0), 0, 1, 0, 1);
-			rd->set_resource_name(rd_atlas[i], "Terrain VT atlas " + itos(i));
-		}
 		tf.width = SLOT;
 		tf.height = SLOT;
 		tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
@@ -355,6 +364,18 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 		tf.format = rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_D32_SFLOAT, RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) ? RD::DATA_FORMAT_D32_SFLOAT : RD::DATA_FORMAT_X8_D24_UNORM_PACK32;
 		tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
 		rd_depth = rd->texture_create(tf, RD::TextureView());
+
+		// The atlases: compressed (BC3 albedo and roughness, BC5 pairs; Far Cry 4 and Call of Duty compress their
+		// pages on the GPU as they bake them), or the bake's four RGBA8 layers as they are.
+		rd_compressed = compress && rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC5_UNORM_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT) && rd->texture_is_format_supported_for_usage(RD::DATA_FORMAT_BC3_UNORM_BLOCK, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT) && _bc_init(rd);
+		tf.width = atlas_px;
+		tf.height = atlas_px;
+		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+		for (int i = 0; i < (rd_compressed ? ATLASES : LAYERS); i++) {
+			tf.format = rd_compressed ? (i == 0 ? RD::DATA_FORMAT_BC3_UNORM_BLOCK : RD::DATA_FORMAT_BC5_UNORM_BLOCK) : RD::DATA_FORMAT_R8G8B8A8_UNORM;
+			rd_atlas[i] = rd->texture_create(tf, RD::TextureView());
+			rd->set_resource_name(rd_atlas[i], "Terrain VT atlas " + itos(i));
+		}
 		Vector<RID> fb;
 		for (int i = 0; i < LAYERS; i++) {
 			fb.push_back(rd_scratch[i]);
@@ -363,15 +384,14 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 		fb.push_back(rd_depth);
 		rd_fb = rd->framebuffer_create(fb);
 
-		tf.texture_type = RD::TEXTURE_TYPE_2D_ARRAY;
+		tf.texture_type = RD::TEXTURE_TYPE_2D;
 		tf.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
 		tf.width = WINDOW;
-		tf.height = WINDOW;
-		tf.array_layers = MAX_LEVELS;
+		tf.height = WINDOW * MAX_LEVELS;
+		tf.array_layers = 1;
 		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
 		rd_indirection = rd->texture_create(tf, RD::TextureView());
-		rd->texture_clear(rd_indirection, Color(0, 0, 0, 0), 0, 1, 0, MAX_LEVELS);
-		tf.texture_type = RD::TEXTURE_TYPE_2D;
+		rd->texture_clear(rd_indirection, Color(0, 0, 0, 0), 0, 1, 0, 1);
 		tf.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT;
 		tf.width = MAX_LEVELS;
 		tf.height = 1;
@@ -379,12 +399,17 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 		rd_levels = rd->texture_create(tf, RD::TextureView());
 		rd->texture_clear(rd_levels, Color(0, 0, 0, 0), 0, 1, 0, 1);
 
-		for (int i = 0; i < LAYERS; i++) {
-			tex_atlas[i] = rs->texture_rd_create(rd_atlas[i], RSE::TEXTURE_LAYERED_2D_ARRAY);
-			rs->global_shader_parameter_set(StringName("terrain_vt_atlas" + itos(i)), tex_atlas[i]);
+		// The shader reads six: uncompressed, the pairs come from the bake's layers (1 and 2 from layer 1, 3 and 4
+		// from layer 2, 5 from layer 3; terrain_vt_params2.z 0 tells it to take the second of each from .ba).
+		static const int uncompressed_layer[ATLASES] = { 0, 1, 1, 2, 2, 3 };
+		for (int i = 0; i < (rd_compressed ? ATLASES : LAYERS); i++) {
+			tex_atlas[i] = rs->texture_rd_create(rd_atlas[i]);
 		}
-		tex_indirection = rs->texture_rd_create(rd_indirection, RSE::TEXTURE_LAYERED_2D_ARRAY);
-		tex_levels = rs->texture_rd_create(rd_levels, RSE::TEXTURE_LAYERED_2D_ARRAY);
+		for (int i = 0; i < ATLASES; i++) {
+			rs->global_shader_parameter_set(StringName("terrain_vt_atlas" + itos(i)), tex_atlas[rd_compressed ? i : uncompressed_layer[i]]);
+		}
+		tex_indirection = rs->texture_rd_create(rd_indirection);
+		tex_levels = rs->texture_rd_create(rd_levels);
 		rs->global_shader_parameter_set("terrain_vt_indirection", tex_indirection);
 		rs->global_shader_parameter_set("terrain_vt_levels", tex_levels);
 		rd_created = true;
@@ -410,24 +435,183 @@ void TerrainVirtualTexture::_render_frame(const PackedInt32Array &p_bakes, const
 		const AABB cull(Vector3(x0, lo, z0), Vector3(size, hi - lo, size));
 		rs->scenario_bake_material(p_scenario, p_material, cull, cam, proj, rd_fb, Rect2i(0, 0, SLOT, SLOT));
 		const Vector3 to((slot % p_atlas_pages) * SLOT, (slot / p_atlas_pages) * SLOT, 0);
-		for (int i = 0; i < LAYERS; i++) {
-			rd->texture_copy(rd_scratch[i], rd_atlas[i], Vector3(), to, Vector3(SLOT, SLOT, 1), 0, 0, 0, 0);
+		if (rd_compressed) {
+			_bc_page(rd, to);
+		} else {
+			for (int i = 0; i < LAYERS; i++) {
+				rd->texture_copy(rd_scratch[i], rd_atlas[i], Vector3(), to, Vector3(SLOT, SLOT, 1), 0, 0, 0, 0);
+			}
 		}
 	}
 
 	if (p_dirty_levels && !p_indirection.is_empty()) {
-		const int layer_bytes = WINDOW * WINDOW * 4;
-		for (int l = 0; l < MAX_LEVELS && (l + 1) * layer_bytes <= p_indirection.size(); l++) {
-			if (p_dirty_levels & (1 << l)) {
-				rd->texture_update(rd_indirection, l, p_indirection.slice(l * layer_bytes, (l + 1) * layer_bytes));
-			}
-		}
+		rd->texture_update(rd_indirection, 0, p_indirection);
 	}
 	if (!p_levels.is_empty()) {
 		rd->texture_update(rd_levels, 0, p_levels.to_byte_array());
 	}
 	rs->global_shader_parameter_set("terrain_vt_params", Vector4(float(LEVEL0_TEXEL), float(levels), float(atlas_px), p_ready ? 1.0f : 0.0f));
-	rs->global_shader_parameter_set("terrain_vt_params2", p_params2);
+	rs->global_shader_parameter_set("terrain_vt_params2", Vector4(p_params2.x, p_params2.y, rd_compressed ? 1.0f : 0.0f, 0.0f));
+}
+
+// What each compressed atlas holds, from the bake's layers (0: sqrt albedo, roughness; 1: normal x, z, porosity,
+// baked; 2: rock, scree, sand, bare; 3: gully, till): atlas 0 is BC3 of layer 0, the others BC5 of two channels.
+static const int BC_TABLE[TerrainVirtualTexture::ATLASES][3] = {
+	{ 0, 0, 3 }, // BC3: colour (BC1) of layer 0, alpha (BC4) its channel 3
+	{ 1, 0, 1 }, // BC5: layer, first channel, second channel
+	{ 1, 2, 3 },
+	{ 2, 0, 1 },
+	{ 2, 2, 3 },
+	{ 3, 0, 1 },
+};
+
+bool TerrainVirtualTexture::_bc_init(RenderingDevice *p_rd) {
+	const char *sources[3] = { bc1_shader_glsl, bc4_shader_glsl, alpha_stitch_shader_glsl };
+	const char *versions[3] = { "standard", "unsigned", "" };
+	for (int i = 0; i < 3; i++) {
+		Ref<RDShaderFile> file;
+		file.instantiate();
+		if (file->parse_versions_from_text(sources[i]) != OK) {
+			file->print_errors("Terrain virtual texture: block compression shader");
+			_bc_free(p_rd);
+			return false;
+		}
+		bc_shader[i] = p_rd->shader_create_from_spirv(file->get_spirv_stages(versions[i]));
+		if (bc_shader[i].is_null()) {
+			_bc_free(p_rd);
+			return false;
+		}
+		bc_pipeline[i] = p_rd->compute_pipeline_create(bc_shader[i]);
+	}
+	LocalVector<float> table;
+	table.resize(256 * 4);
+	for (int i = 0; i < 256; i++) {
+		table[i * 2 + 0] = float(stb__OMatch5[i][0]);
+		table[i * 2 + 1] = float(stb__OMatch5[i][1]);
+		table[512 + i * 2 + 0] = float(stb__OMatch6[i][0]);
+		table[512 + i * 2 + 1] = float(stb__OMatch6[i][1]);
+	}
+	bc_table = p_rd->storage_buffer_create(table.size() * sizeof(float), Span<float>(table).reinterpret<uint8_t>());
+	RD::SamplerState ss;
+	ss.mag_filter = RD::SAMPLER_FILTER_NEAREST;
+	ss.min_filter = RD::SAMPLER_FILTER_NEAREST;
+	ss.repeat_u = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+	ss.repeat_v = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+	bc_sampler = p_rd->sampler_create(ss);
+	RD::TextureFormat tf;
+	tf.texture_type = RD::TEXTURE_TYPE_2D;
+	tf.width = SLOT_BLOCKS;
+	tf.height = SLOT_BLOCKS;
+	tf.format = RD::DATA_FORMAT_R32G32_UINT;
+	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+	for (int i = 0; i < 2; i++) {
+		bc_tmp[i] = p_rd->texture_create(tf, RD::TextureView());
+	}
+	tf.format = RD::DATA_FORMAT_R32G32B32A32_UINT;
+	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+	bc_out = p_rd->texture_create(tf, RD::TextureView());
+
+	auto sampled = [&](int p_binding, RID p_texture) {
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+		u.binding = p_binding;
+		u.append_id(bc_sampler);
+		u.append_id(p_texture);
+		return u;
+	};
+	auto image = [&](int p_binding, RID p_texture) {
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+		u.binding = p_binding;
+		u.append_id(p_texture);
+		return u;
+	};
+	{
+		RD::Uniform table_u;
+		table_u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		table_u.binding = 2;
+		table_u.append_id(bc_table);
+		bc_set_bc1 = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, rd_scratch[0]), image(1, bc_tmp[0]), table_u }, bc_shader[0], 0);
+	}
+	for (int i = 0; i < LAYERS; i++) {
+		for (int j = 0; j < 2; j++) {
+			bc_set_bc4[i][j] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, rd_scratch[i]), image(1, bc_tmp[j]) }, bc_shader[1], 0);
+		}
+	}
+	// The stitch writes its first input's 8 bytes first: BC3 is the alpha block then the colour's; BC5 red then green.
+	bc_set_stitch[0] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, bc_tmp[0]), sampled(1, bc_tmp[1]), image(2, bc_out) }, bc_shader[2], 0);
+	bc_set_stitch[1] = p_rd->uniform_set_create(Vector<RD::Uniform>{ sampled(0, bc_tmp[1]), sampled(1, bc_tmp[0]), image(2, bc_out) }, bc_shader[2], 0);
+	return true;
+}
+
+void TerrainVirtualTexture::_bc_page(RenderingDevice *p_rd, const Vector3 &p_to) {
+	struct Push {
+		uint32_t value;
+		uint32_t padding[3];
+	};
+	const int groups8 = (SLOT_BLOCKS + 7) / 8;
+	const int groups4 = (SLOT_BLOCKS + 3) / 4;
+	auto bc4 = [&](int p_layer, int p_channel, int p_tmp) {
+		RD::ComputeListID cl = p_rd->compute_list_begin();
+		p_rd->compute_list_bind_compute_pipeline(cl, bc_pipeline[1]);
+		p_rd->compute_list_bind_uniform_set(cl, bc_set_bc4[p_layer][p_tmp], 0);
+		const Push push = { uint32_t(p_channel), { 0, 0, 0 } };
+		p_rd->compute_list_set_push_constant(cl, &push, sizeof(Push));
+		p_rd->compute_list_dispatch(cl, 1, groups4, groups4);
+		p_rd->compute_list_end();
+	};
+	for (int a = 0; a < ATLASES; a++) {
+		const int layer = BC_TABLE[a][0];
+		int first = 0; // the tmp whose block goes first
+		if (a == 0) {
+			// BC1 colour into tmp 0, BC4 alpha into tmp 1; BC3 puts the alpha block first.
+			RD::ComputeListID cl = p_rd->compute_list_begin();
+			p_rd->compute_list_bind_compute_pipeline(cl, bc_pipeline[0]);
+			p_rd->compute_list_bind_uniform_set(cl, bc_set_bc1, 0);
+			const Push push = { 2, { 0, 0, 0 } }; // refinement passes, as the importer
+			p_rd->compute_list_set_push_constant(cl, &push, sizeof(Push));
+			p_rd->compute_list_dispatch(cl, groups8, groups8, 1);
+			p_rd->compute_list_end();
+			bc4(layer, BC_TABLE[a][2], 1);
+			first = 1;
+		} else {
+			bc4(layer, BC_TABLE[a][1], 0);
+			bc4(layer, BC_TABLE[a][2], 1);
+		}
+		RD::ComputeListID cl = p_rd->compute_list_begin();
+		p_rd->compute_list_bind_compute_pipeline(cl, bc_pipeline[2]);
+		p_rd->compute_list_bind_uniform_set(cl, bc_set_stitch[first], 0);
+		p_rd->compute_list_dispatch(cl, groups8, groups8, 1);
+		p_rd->compute_list_end();
+		// A block per texel in, 4 x 4 texels per block out (a size-compatible copy).
+		p_rd->texture_copy(bc_out, rd_atlas[a], Vector3(), p_to, Vector3(SLOT_BLOCKS, SLOT_BLOCKS, 1), 0, 0, 0, 0);
+	}
+}
+
+void TerrainVirtualTexture::_bc_free(RenderingDevice *p_rd) {
+	// Uniform sets go with the resources they bind.
+	for (int i = 0; i < 2; i++) {
+		if (bc_tmp[i].is_valid()) {
+			p_rd->free_rid(bc_tmp[i]);
+		}
+		bc_tmp[i] = RID();
+	}
+	// The pipelines go with their shaders.
+	RID *rids[] = { &bc_out, &bc_table, &bc_sampler, &bc_shader[0], &bc_shader[1], &bc_shader[2] };
+	for (RID *r : rids) {
+		if (r->is_valid()) {
+			p_rd->free_rid(*r);
+		}
+		*r = RID();
+	}
+	for (int i = 0; i < 3; i++) {
+		bc_pipeline[i] = RID();
+	}
+	bc_set_bc1 = RID();
+	for (int i = 0; i < LAYERS; i++) {
+		bc_set_bc4[i][0] = bc_set_bc4[i][1] = RID();
+	}
+	bc_set_stitch[0] = bc_set_stitch[1] = RID();
 }
 
 void TerrainVirtualTexture::invalidate(const Rect2 &p_rect) {
@@ -460,7 +644,7 @@ void TerrainVirtualTexture::_render_free() {
 	}
 	rs->global_shader_parameter_set("terrain_vt_params", Vector4());
 	// The globals let go of the textures before they are freed (the shader then binds its defaults).
-	for (int i = 0; i < LAYERS; i++) {
+	for (int i = 0; i < ATLASES; i++) {
 		rs->global_shader_parameter_set(StringName("terrain_vt_atlas" + itos(i)), RID());
 	}
 	rs->global_shader_parameter_set("terrain_vt_indirection", RID());
@@ -469,12 +653,19 @@ void TerrainVirtualTexture::_render_free() {
 	if (rd_fb.is_valid() && rd->framebuffer_is_valid(rd_fb)) {
 		rd->free_rid(rd_fb);
 	}
-	for (int i = 0; i < LAYERS; i++) {
-		rs->free_rid(tex_atlas[i]);
-		rd->free_rid(rd_atlas[i]);
-		rd->free_rid(rd_scratch[i]);
+	_bc_free(rd);
+	for (int i = 0; i < ATLASES; i++) {
+		if (tex_atlas[i].is_valid()) {
+			rs->free_rid(tex_atlas[i]);
+		}
+		if (rd_atlas[i].is_valid()) {
+			rd->free_rid(rd_atlas[i]);
+		}
 		tex_atlas[i] = RID();
 		rd_atlas[i] = RID();
+	}
+	for (int i = 0; i < LAYERS; i++) {
+		rd->free_rid(rd_scratch[i]);
 		rd_scratch[i] = RID();
 	}
 	rs->free_rid(tex_indirection);

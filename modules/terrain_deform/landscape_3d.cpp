@@ -3576,6 +3576,11 @@ void Landscape3D::_refresh_area() {
 		return;
 	}
 	_cancel_tiles(); // they read the 4 m grid this changes
+	// The pages over the touched ground bake again. The margin covers what the blend reads around a point: the
+	// relief's own reach (cliff and bank relief) and the layers' neighbourhood filters.
+	if (virtual_texture.is_valid()) {
+		virtual_texture->invalidate(area.grow(8.0 + MAX(cliff_relief, bank_relief)));
+	}
 	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(source.is_empty() ? nullptr : get_node_or_null(source));
 	if (!gen || !gen->has_result()) {
 		rebuild();
@@ -5003,6 +5008,10 @@ Callable Landscape3D::get_rebuild_button() {
 bool Landscape3D::rebuild() {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	rebuild_pending = false;
+	// The whole ground may change: every page bakes again (the coarse level first, so the frame keeps a blend).
+	if (virtual_texture.is_valid()) {
+		virtual_texture->invalidate_all();
+	}
 	WorldProgress progress("landscape", RTR("Building the ground"), 100);
 	clear();
 	// Valid points from the source (vw x vh), then the grid rounded up to whole chunks, clamped at the far edges.
@@ -5337,8 +5346,19 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	if (virtual_texture.is_null()) {
 		virtual_texture.instantiate();
 	}
+	// A new ground material, or a change to this one (its layers, scans, season), bakes every page again.
+	if (vt_material != material) {
+		const Callable changed = callable_mp(this, &Landscape3D::_vt_material_changed);
+		if (vt_material.is_valid() && vt_material->is_connected(CoreStringName(changed), changed)) {
+			vt_material->disconnect(CoreStringName(changed), changed);
+		}
+		vt_material = material;
+		vt_material->connect(CoreStringName(changed), changed);
+		virtual_texture->invalidate_all();
+	}
 	virtual_texture->set_atlas_pages(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/cache_pages")));
 	virtual_texture->set_bake_budget(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/bake_budget")));
+	virtual_texture->set_compress(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/compression")));
 	virtual_texture->set_max_slope(float(ps->get_setting_with_override("rendering/terrain/virtual_texture/max_slope")));
 	// The scans' anisotropic filtering (the project's level, 2^n), within what the pages' borders allow.
 	virtual_texture->set_anisotropy(float(1 << CLAMP(int(ps->get_setting_with_override("rendering/textures/default_filters/anisotropic_filtering_level")), 0, 4)));
@@ -5371,9 +5391,22 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	virtual_texture->update(get_world_3d()->get_scenario(), material->get_rid(), world, p_camera->get_global_transform(), pr, vp_h);
 }
 
+void Landscape3D::_vt_material_changed() {
+	if (virtual_texture.is_valid()) {
+		virtual_texture->invalidate_all();
+	}
+}
+
 void Landscape3D::_clear_virtual_texture() {
 	if (virtual_texture.is_valid()) {
 		virtual_texture->clear();
+	}
+	if (vt_material.is_valid()) {
+		const Callable changed = callable_mp(this, &Landscape3D::_vt_material_changed);
+		if (vt_material->is_connected(CoreStringName(changed), changed)) {
+			vt_material->disconnect(CoreStringName(changed), changed);
+		}
+		vt_material.unref();
 	}
 	if (vt_owner == this) {
 		vt_owner = nullptr;

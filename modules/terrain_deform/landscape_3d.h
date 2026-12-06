@@ -150,6 +150,8 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	// scene owns it (the first that draws a TerrainMaterial3D).
 	Ref<TerrainVirtualTexture> virtual_texture;
 	uint64_t vt_heights_frame = 0;
+	Ref<Material> vt_material; // the material the pages were baked with
+	void _vt_material_changed();
 	static Landscape3D *vt_owner;
 	void _update_virtual_texture(Camera3D *p_camera);
 	void _clear_virtual_texture();
