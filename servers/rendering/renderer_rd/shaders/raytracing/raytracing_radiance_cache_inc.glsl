@@ -105,14 +105,20 @@ uint rt_rc_home(uint p_key) {
 	return rt_rc_hash(p_key ^ 0x27d4eb2fu) % RT_RC_ENTRIES;
 }
 
-// The cell's mean radiance, w = 0 when it has too few samples.
-vec4 rt_rc_read(vec3 p, vec3 N) {
+// The cell's mean radiance, w = 0 when it has too few samples. r_base: the cell's entry (its first word), ~0u when it
+// has none; r_shiny: a path met a surface too shiny to cache in it within the last RT_RC_SHINY_HOLD frames.
+vec4 rt_rc_lookup(vec3 p, vec3 N, out uint r_base, out bool r_shiny) {
+	r_base = 0xffffffffu;
+	r_shiny = false;
 	uint key = rt_rc_key(p, N);
 	uint s = rt_rc_home(key);
 	for (uint i = 0u; i < RT_RC_PROBES; i++) {
 		uint base = s * RT_RC_ENTRY_UINTS;
 		uint k = rt_rc.data[base];
 		if (k == key) {
+			r_base = base;
+			uint shiny = rt_rc.data[base + 10u];
+			r_shiny = shiny != 0u && rt_rc_frame() + 1u - shiny < RT_RC_SHINY_HOLD;
 			float n = uintBitsToFloat(rt_rc.data[base + 15u]);
 			if (n < RT_RC_MIN_SAMPLES) {
 				return vec4(0.0);
@@ -125,55 +131,6 @@ vec4 rt_rc_read(vec3 p, vec3 N) {
 		s = (s + 1u) % RT_RC_ENTRIES;
 	}
 	return vec4(0.0);
-}
-
-// The cell's mean radiance for a hit whose material has not run, w = 0 when it has too few samples or a training
-// path met a surface too shiny to cache in it within the last RT_RC_SHINY_HOLD frames.
-vec4 rt_rc_read_before_material(vec3 p, vec3 N) {
-	uint key = rt_rc_key(p, N);
-	uint s = rt_rc_home(key);
-	for (uint i = 0u; i < RT_RC_PROBES; i++) {
-		uint base = s * RT_RC_ENTRY_UINTS;
-		uint k = rt_rc.data[base];
-		if (k == key) {
-			uint shiny = rt_rc.data[base + 10u];
-			float n = uintBitsToFloat(rt_rc.data[base + 15u]);
-			if (n < RT_RC_MIN_SAMPLES || (shiny != 0u && rt_rc_frame() + 1u - shiny < RT_RC_SHINY_HOLD)) {
-				return vec4(0.0);
-			}
-			return vec4(uintBitsToFloat(rt_rc.data[base + 12u]), uintBitsToFloat(rt_rc.data[base + 13u]), uintBitsToFloat(rt_rc.data[base + 14u]), 1.0);
-		}
-		if (k == 0u) {
-			break;
-		}
-		s = (s + 1u) % RT_RC_ENTRIES;
-	}
-	return vec4(0.0);
-}
-
-// A path met a surface at p too shiny to cache: its cell is read only after the material for a while. The cell's
-// entry is made if it has none (written this frame, so another key cannot take it as stale at once), so a cell that
-// later learns rough light starts out marked.
-void rt_rc_mark_shiny(vec3 p, vec3 N) {
-	uint key = rt_rc_key(p, N);
-	uint s = rt_rc_home(key);
-	for (uint i = 0u; i < RT_RC_PROBES; i++) {
-		uint base = s * RT_RC_ENTRY_UINTS;
-		uint k = rt_rc.data[base];
-		bool ours = k == key;
-		if (!ours && k == 0u) {
-			uint prev = atomicCompSwap(rt_rc.data[base], 0u, key);
-			ours = prev == 0u || prev == key;
-			if (prev == 0u) {
-				rt_rc.data[base + 1u] = rt_rc_frame();
-			}
-		}
-		if (ours) {
-			rt_rc.data[base + 10u] = rt_rc_frame() + 1u;
-			return;
-		}
-		s = (s + 1u) % RT_RC_ENTRIES;
-	}
 }
 
 // Adds one sample of the radiance leaving p.
