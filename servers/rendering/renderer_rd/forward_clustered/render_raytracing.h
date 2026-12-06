@@ -1948,6 +1948,9 @@ class RenderRaytracing {
 		RID uniform_sets[6];
 		Transform3D transform; // Mesh to world, as captured this frame.
 		uint64_t last_frame = 0;
+		uint32_t stats_slot = UINT32_MAX; // Its need's slot in dice_stats.
+		uint32_t needed = UINT32_MAX; // Triangles its split triangles last needed at the dice rate; UINT32_MAX unknown.
+		uint32_t small_frames = 0; // Frames in a row it needed under a quarter of its capacity.
 	};
 	HashMap<const void *, DiceJob> dice_jobs; // By surface cache.
 	struct DiceShader {
@@ -1966,6 +1969,13 @@ class RenderRaytracing {
 		RID pipeline[MODE_MAX];
 	} dice_shader;
 	RID dice_table; // RTTessTable: configs, packed vertices, packed triangles.
+	RID dice_stats; // Per job: triangles needed at the dice rate, read back to size dice meshes.
+	LocalVector<uint32_t> dice_free_slots;
+	bool dice_stats_pending = false;
+	uint64_t dice_stats_frame = 0;
+	uint64_t dice_desired_current = 0; // Capacities wanted by this frame's jobs so far.
+	uint64_t dice_desired_previous = 0; // The last frame's total.
+	static void _on_dice_stats_read(const PackedByteArray &p_data);
 	uint32_t dice_table_vertex_base = 0;
 	uint32_t dice_table_triangle_base = 0;
 	bool dice_initialized = false;

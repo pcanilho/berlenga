@@ -1023,7 +1023,21 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 		owner->flags_cache = (owner->flags_cache & ~capture_flag_bits) | wanted;
 		capture_list.add_element(surf);
 	}
-	_fill_instance_data(RENDER_LIST_SECONDARY);
+	_fill_instance_data(RENDER_LIST_SECONDARY, nullptr, 0, -1, false);
+	// A request drawing another mesh surface (a dice mesh, cage corners) decodes that surface's positions and UVs: its
+	// own compression bounds and UV scale, not the surface's it stands in for.
+	for (uint32_t i = 0; i < rt_capture_requests.size(); i++) {
+		void *drawn = rt_capture_requests[i].dice_surface ? rt_capture_requests[i].dice_surface : rt_capture_requests[i].cage_corners;
+		if (!drawn) {
+			continue;
+		}
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		const bool compressed = mesh_storage->mesh_surface_get_format(drawn) & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
+		SceneState::InstanceData &data = scene_state.curr_gpu_ptr[RENDER_LIST_SECONDARY][i];
+		data.set_compressed_aabb(compressed ? mesh_storage->mesh_surface_get_aabb(drawn) : AABB(Vector3(), Vector3(1.0, 1.0, 1.0)));
+		data.set_uv_scale(compressed ? mesh_storage->mesh_surface_get_uv_scale(drawn) : Vector4());
+	}
+	RD::get_singleton()->buffer_flush(scene_state.instance_buffer[RENDER_LIST_SECONDARY]._get(0u));
 	RID render_pass_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, p_render_data, RID(), p_samplers, p_uniform_buffer_index);
 
 	// Dice meshes first: their capture draws read what the dicing writes.
