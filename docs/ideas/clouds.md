@@ -1590,3 +1590,77 @@ is the march's own code and cannot drift from it. Resolution: the shape noise's 
 (about 47 m at the default), so voxels of 48 m horizontally; round the camera out to 12 km (512 square) at 48 m and
 the levels at 32 m, a clipmap ring past it at 4x for the far deck (about 100 MB at full height; to be cut by the
 cloud layer's actual depth). Storm bodies and shelves keep the procedural path at first.
+
+## Sky cost: the air from a sky-view table, the shafts per pixel (6 Dec 2026; issue 435)
+
+The scattering sky marches the air per pixel in the quarter-resolution pass: 48 steps under the cloud tops out to
+60 km, each reading the cloud shadow map (the shafts), 8 more out to the deck's far fade, and 32 through the clear
+air above, plus the far ground. The 4090 measured that pass at about 6 ms raster and 9 ms path traced (bamboo shot).
+
+- Hillaire, A Scalable and Production Ready Sky and Atmosphere Rendering Technique (EGSR 2020): the distant sky is
+  marched once per frame into a latitude and longitude table about the camera's up (192 x 108 in the paper), its
+  latitude mapped v = 0.5 + 0.5 sign(l) sqrt(|l| / (pi / 2)) so texels crowd the horizon, and the screen reads it;
+  the sun's disk is drawn after. 0.14 ms on screen on a GTX 1080. With volumetric shadows on, the paper marches per
+  pixel instead: the table's texels are too coarse for shadow shafts.
+- Unreal Engine 5 (Volumetric Cloud docs, "Achieving Cinematic Quality"): the cloud shadow's sun shafts are baked into
+  the same fast sky table, and the docs ask for 256 x 256 or turning the table off (r.SkyAtmosphere.FastSkyLUT 0) for
+  defined shafts.
+
+So a table that carries the shafts loses them unless it is as fine as the screen, and over the whole sphere it would
+then cost more than the quarter-res pass (a 60 degree view at 480 pixels is 0.125 degree a pixel). The split that
+keeps every shaft: the table holds what lies past the shafts' stretch, the pass marches only that stretch.
+
+1. Sky-view table, 256 x 128, RGBA16F, baked each frame by a canvas shader running the same atmo_march: for each
+   direction, the light from where the ray leaves the 60 km shafts' stretch to the top of the air or the far ground
+   (the 8 far steps under the deck, whose shadow there is already the cover's mean, and the 32 clear-air steps), with
+   its transmittance in alpha. Longitude absolute, not about the sun: the moon is a second light. Latitude Hillaire's
+   quadratic mapping.
+2. The pass marches 0 to 60 km as now, then adds its transmittance times the table. Directions that never meet the
+   deck (the camera over the cloud tops) read the whole ray from the table.
+3. The radiance cubemap pass reads the table too.
+
+Expected: the 40 steps past the shafts and the far ground leave the pass, about 40% of it; nothing in the 60 km
+where the shafts are changes. The aerosol's start (atmo_aerosol.w, the froxels' reach) lies inside the near stretch,
+so the table always holds the aerosol in full. Check: pixel diff, low sun and overcast, raster and path traced.
+
+Newer work checked (6 Dec 2026), for what it changes here:
+- Mueller, Smolder (IO Interactive, 007 First Light; SIGGRAPH Advances 2026): prebaked volumes as a one-level sparse
+  grid of 4 x 4 x 4 bricks (stored 5 x 5 x 5 so trilinear reads stay in a brick), 4 bits a voxel with a min and max
+  per brick ("basically no quality loss"; 2 bits lost shadow detail), a one-bit-per-brick mask walked with
+  Amanatides and Woo's traversal for empty space, a low-resolution baked occlusion grid for the ambient, and moment
+  shadow maps (4 moments, 16 bit) after Beer shadow maps (Hillaire) proved too coarse for non-uniform density.
+  For this sky: the empty-space mask and the baked ambient occlusion match steps 1 and 3 above; the brick
+  compression is the memory route if the voxel grid grows to Nubis Cubed's 512 square.
+- Olajos, Doggett, Goswami, Environmental Volumetric Neural Shading of Clouds (HPG 2026; after Mullia et al.,
+  RNA, TOG 2025): an MLP shades single cloud meshes, 0.3 to 3 ms; 21 to 23 dB against the reference. Per asset
+  and well below this sky's quality bar, so not used.
+- Hillaire 2020 remains the sky-view table's source; Unreal 5's current docs still bake cloud-shadow shafts into the
+  fast sky table and advise turning it off for defined shafts, which is why the shafts' stretch stays per pixel here.
+
+## Sky cost: the cells' reach, and what the voxel shape lost (6 Dec 2026; issue 435)
+
+The voxel shape (Nubis Cubed's grid, 48 m voxels) measured -17% on the CPU renderer with every sample reading it, but
+small clouds vanished and crisp edges softened: the shape is the shape noise thresholded against each cloud's
+envelope, and the noise's finest read is about 29 m (the second octave, 0.618 of the 47 m texel), so 48 m voxels
+interpolate across the threshold. Keeping the view samples computed brought the clouds back but left the lit edges
+shifted (43 dB worst 256 px tile, under the perf gate's 45) for about 3%. Nubis Cubed's grid is 8.5 m (512 over
+4.35 km); that density over this sky's 12 km is not affordable, so the grid stays for the far light samples only, if
+the gate passes, and the view samples need an exact cut instead.
+
+The exact cut: wc_cells walks the nine neighbouring cells of the cumulus lattice per sample, hashing each cloud's draw
+(cycle, centre, size, presence) before most fail the distance test. A small table baked each frame on the lattice
+(8 texels a cell, 64 cells round the camera) holds per texel a 9-bit mask of the neighbours whose largest possible
+outline (grow 1.3, full age and keep) reaches the texel, for the evolve a few frames either side. wc_cells walks only
+the set bits; an empty mask is clear air at once. Conservative by construction, so the frame is the same (the same
+idea as Unreal's empty-space volume and Smolder's brick mask, applied to the cell search). WeatherMap3D
+cloud_cell_mask; bench --no-cell-mask.
+
+Measured (6 Dec 2026, CPU renderer, sky bench low sun, cover 0.6; tools/perf_gate.py against all three off):
+- Cells' reach: the frame identical (99 dB), the half-res cloud pass -12%, its sky setup -11%. Kept, on.
+- Sky-view table: 73 dB worst tile (the far air resampled), the quarter-res air pass unchanged within noise: on this
+  renderer the 48 shaft steps with their shadow map reads are the pass, not the 40 steps past them. Kept, on, for the
+  4090 to decide (its ALU-bound atmosphere steps may weigh differently); WeatherMap3D sky_view_table off undoes it.
+- Voxel shape for the light, ambient and occlusion samples (view samples computed): a further 2 to 4% and 44.96 dB,
+  under the gate; with the near light samples too, 43.09 dB. Not shipped; the code is parked
+  (fork/clouds/parked_6dec in the project files). A grid that keeps the edges needs voxels near the shape noise's
+  finest octave (about 15 m), Nubis Cubed's density, which this sky's 12 km box cannot afford without a clipmap.

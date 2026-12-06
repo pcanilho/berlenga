@@ -77,6 +77,11 @@ uniform vec3 atmo_sun_irradiance = vec3(0.0); // above the air, in light energy 
 uniform vec3 atmo_moon_direction = vec3(0.0, -1.0, 0.0);
 uniform vec3 atmo_moon_irradiance = vec3(0.0);
 uniform float atmo_sun_angular_size = 0.00930; // rad, diameter
+// The sky-view table (WeatherMap3D sky_view_table; Hillaire 2020): the air past the clouds' shafts, as seen from where
+// they end, rows 0 to 127; its transmittance, rows 128 to 255; the mean sky light over a cloud (ambient_top) at texel
+// (0, 256). info: on, the factor the light was stored scaled by (half floats), the camera's height at the bake.
+uniform sampler2D atmo_view_lut : filter_linear, repeat_enable;
+uniform vec4 atmo_view_lut_info = vec4(0.0, 1.0, 0.0, 0.0);
 group_uniforms;
 
 group_uniforms clouds;
@@ -2213,7 +2218,19 @@ void sky() {
 		// The air alone: smooth, so a quarter of the resolution carries it (Hillaire's sky-view table
 		// is coarser still); its transmittance in alpha for what lies past it.
 		vec3 t_view;
-		vec3 air = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, 1e12, AT_CUBEMAP_PASS ? atmo_radiance_steps : atmo_steps, 0.3, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_view).rgb;
+		vec3 air;
+		if (atmo_view_lut_info.x > 0.5 && !AT_CUBEMAP_PASS) {
+			// The stretch where the clouds' shadow draws shafts marched here, the rest read from the sky-view table.
+			bool far_part;
+			air = atmo_scatter_part(cam_h, EYEDIR, l0, e0, l1, e1, 1e12, atmo_steps, 0.3, atmo_cloud_shadow_steps, POSITION.xz, atmo_aerosol.w, atmo_pixel_angle, 1, t_view, far_part).rgb;
+			if (far_part) {
+				vec2 uv = atmo_view_lut_uv(EYEDIR, cam_h);
+				air += t_view * textureLod(atmo_view_lut, vec2(uv.x, uv.y * (128.0 / 257.0)), 0.0).rgb * atmo_view_lut_info.y;
+				t_view *= textureLod(atmo_view_lut, vec2(uv.x, (uv.y * 128.0 + 128.0) / 257.0), 0.0).rgb;
+			}
+		} else {
+			air = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, 1e12, AT_CUBEMAP_PASS ? atmo_radiance_steps : atmo_steps, 0.3, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_view).rgb;
+		}
 		if (atmo_far_water > 0.0 && atmo_hits_ground(r_cam, EYEDIR.y)) {
 			// Open water past the scene: the sky mirrored at the angle the ray meets the curved sea, by
 			// Fresnel (Schlick, water), seen through the air in front (Bruneton 2010 lights an ocean so).
@@ -2262,9 +2279,15 @@ void sky() {
 		sun_h = vec2(0.866 * sun_h.x - 0.5 * sun_h.y, 0.5 * sun_h.x + 0.866 * sun_h.y); // 30 degrees off the sun: its glow, not its aureole
 		vec3 d_to = vec3(sun_h.x * 0.866, 0.5, sun_h.y * 0.866);
 		vec3 d_away = vec3(-d_to.x, 0.5, -d_to.z);
-		vec3 ambient_top = (0.4 * atmo_scatter(cloud_base_height, UP, l0, e0, l1, e1, 1e12, 8, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb
-				+ 0.3 * atmo_scatter(cloud_base_height, d_to, l0, e0, l1, e1, 1e12, 6, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb
-				+ 0.3 * atmo_scatter(cloud_base_height, d_away, l0, e0, l1, e1, 1e12, 6, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb) * cloud_brightness;
+		vec3 ambient_top;
+		if (atmo_view_lut_info.x > 0.5) {
+			// The same three marches, once a frame in the sky-view table's bake (WeatherMap3D).
+			ambient_top = texelFetch(atmo_view_lut, ivec2(0, 256), 0).rgb * atmo_view_lut_info.y * cloud_brightness;
+		} else {
+			ambient_top = (0.4 * atmo_scatter(cloud_base_height, UP, l0, e0, l1, e1, 1e12, 8, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb
+					+ 0.3 * atmo_scatter(cloud_base_height, d_to, l0, e0, l1, e1, 1e12, 6, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb
+					+ 0.3 * atmo_scatter(cloud_base_height, d_away, l0, e0, l1, e1, 1e12, 6, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb) * cloud_brightness;
+		}
 		if (airglow_enabled && atmo_driven) {
 			// The airglow over the clouds lights their tops (its mean over the sky, about twice the zenith's).
 			ambient_top += vec3(0.6, 1.15, 0.75) * (2.0 * airglow_luminance * star_energy_per_lux * cloud_brightness);
