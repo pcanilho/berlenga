@@ -112,6 +112,17 @@ material uses them for a cheaper branch yet.
    not only the first bounce, with NRC's spread test in place of the half-cell rule. This adds light that the
    bounce limit cuts today (more correct, but a visible change), so it ships behind a setting and a decision card.
 
+   Built behind `rendering/pathtracing/radiance_cache_every_bounce` (off; RT_PARAM_RADIANCE_CACHE = 2, no new
+   rt_param), from the SHaRC 1.4 integration guide (NVIDIA-RTX/SHARC docs/Integration.md):
+   - Training: one pixel in 16 (SHaRC: 4% of paths, one per 5x5 block). Each training path records up to 4 rough
+     vertices (SHARC_PROPOGATION_DEPTH 4), each learning its own suffix's light.
+   - Training paths end in the cache past a depth drawn per pixel and frame, 1/2/3 bounces at 25/50/25%
+     (SHaRC's cache resampling, round(lerp(1, 3, u))). The cells then learn light past the bounce limit.
+   - Query: at every non-primary rough hit, not only bounce 1, when the path's footprint there (ray cone, or the
+     segment after a diffuse scatter) covers half a cell. SHaRC continues tracing when the segment is shorter than a
+     voxel and admits glossy spread 2 l sqrt(0.5 a^2 / (1 - a^2)); here the cone stands in for that.
+   - The shiny-cell rule and the before-material read apply at every bounce in this mode.
+
 Fog: the cache is off under environment fog on main; the ReSTIR branch (PR 439) keeps surface light alone in the
 cells and applies each segment's fog. Step 1 applies the segment's fog the same way as the late read, so it works
 there unchanged once both land.
