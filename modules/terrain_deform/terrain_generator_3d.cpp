@@ -5859,6 +5859,35 @@ void TerrainGenerator3D::_erode_tiles() {
 		last_tile_erosion_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 		return;
 	}
+	// The whole blended pass from the world cache, keyed by the stored properties and the result so far (as the
+	// falls): each tile's own piece is keyed by its input ground, which costs a _ground_detail read of every node
+	// (most of a warm launch's generate) before the piece can be found.
+	String tiles_key;
+	const size_t tiles_n = size_t(tile_nx) * size_t(tile_nz);
+	if (cache_stages && WorldCache::is_enabled()) {
+		WorldCacheKey key("erosion_tiles");
+		if (key.object(this)) {
+			hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+			const int32_t dims[] = { tile_nx, tile_nz, core, apron, 1 };
+			key.bytes(dims, sizeof(dims));
+			key.value(double(tile_cell));
+			tiles_key = key.finish();
+			LocalVector<float> packed;
+			packed.resize(tiles_n * 4);
+			if (WorldCache::load("erosion_tiles", tiles_key, reinterpret_cast<uint8_t *>(packed.ptr()), sizeof(float) * packed.size())) {
+				tile_delta.resize(tiles_n);
+				tile_flow.resize(tiles_n);
+				tile_deposit.resize(tiles_n);
+				tile_input.resize(tiles_n);
+				memcpy(tile_delta.ptr(), packed.ptr(), sizeof(float) * tiles_n);
+				memcpy(tile_flow.ptr(), packed.ptr() + tiles_n, sizeof(float) * tiles_n);
+				memcpy(tile_deposit.ptr(), packed.ptr() + 2 * tiles_n, sizeof(float) * tiles_n);
+				memcpy(tile_input.ptr(), packed.ptr() + 3 * tiles_n, sizeof(float) * tiles_n);
+				last_tile_erosion_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+				return;
+			}
+		}
+	}
 	LocalVector<LocalVector<float>> results;
 	results.resize(tiles_x * tiles_z);
 	tile_input.resize(tile_nx * tile_nz);
@@ -5921,6 +5950,15 @@ void TerrainGenerator3D::_erode_tiles() {
 		tile_delta[i] = float(acc[i * 3 + 0] * inv);
 		tile_flow[i] = float(acc[i * 3 + 1] * inv);
 		tile_deposit[i] = float(acc[i * 3 + 2] * inv);
+	}
+	if (!tiles_key.is_empty()) {
+		LocalVector<float> packed;
+		packed.resize(tiles_n * 4);
+		memcpy(packed.ptr(), tile_delta.ptr(), sizeof(float) * tiles_n);
+		memcpy(packed.ptr() + tiles_n, tile_flow.ptr(), sizeof(float) * tiles_n);
+		memcpy(packed.ptr() + 2 * tiles_n, tile_deposit.ptr(), sizeof(float) * tiles_n);
+		memcpy(packed.ptr() + 3 * tiles_n, tile_input.ptr(), sizeof(float) * tiles_n);
+		WorldCache::store("erosion_tiles", tiles_key, reinterpret_cast<const uint8_t *>(packed.ptr()), sizeof(float) * packed.size());
 	}
 	last_tile_erosion_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 }
