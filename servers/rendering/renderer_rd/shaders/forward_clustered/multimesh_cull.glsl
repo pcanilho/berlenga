@@ -53,6 +53,7 @@ struct Job {
 	uint lod_first;
 	vec4 lod_eye; // xyz: the main camera, w: the LOD distance multiplier
 	vec4 lod_edge[2]; // [0].xyzw, [1].xyz: the effective distance band 1 to 7 starts at, [1].w: the shadow LOD floor
+	vec4 range; // step 4: near_begin, near_end (flags 2), far_begin, far_end (flags 4), from lod_eye to the record
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Jobs {
@@ -181,6 +182,26 @@ void main() {
 			break;
 		}
 	}
+	// Step 4: the instance's visibility range, per record. Measured to the record's origin, which every form of a
+	// plant (near, far, hull cells) shares, so a record fading out of one form fades into the next by the same amount.
+	// The fade rides in the list entry's top byte for the fragment's dither (scene_forward_clustered.glsl): bit 7 set
+	// fades in, bits 0-6 the share faded, 0 for a record fully in range.
+	uint fade = 0u;
+	if ((j.flags & 6u) != 0u) {
+		float d = distance(m[3].xyz, j.lod_eye.xyz);
+		if ((j.flags & 4u) != 0u && d > j.range.z) {
+			visible = visible && d < j.range.w;
+			float s = smoothstep(0.0, 1.0, (d - j.range.z) / max(j.range.w - j.range.z, 1e-6));
+			fade = uint(round(s * 127.0));
+		} else if ((j.flags & 2u) != 0u && d < j.range.y) {
+			visible = visible && d > j.range.x;
+			float s = smoothstep(0.0, 1.0, (d - j.range.x) / max(j.range.y - j.range.x, 1e-6));
+			fade = 0x80u | uint(round(s * 127.0));
+		}
+		if (fade == 0x80u || fade == 127u) {
+			visible = false; // Faded in by nothing or out entirely: no pixel keeps it.
+		}
+	}
 	if (visible && (j.flags & 1u) != 0u && occlusion.enabled > 0.5 && occluded(centre, extent)) {
 		visible = false;
 	}
@@ -201,7 +222,7 @@ void main() {
 			}
 		}
 		uint slot = atomicAdd(counters.data[j.counter + band], 1u);
-		lists.data[j.list_offset + band * j.count + slot] = index;
+		lists.data[j.list_offset + band * j.count + slot] = index | (fade << 24u);
 	}
 #else
 	// job: the first command of this dispatch; command_count: one past its last.

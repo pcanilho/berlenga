@@ -175,13 +175,38 @@ against the same scene as separate MeshInstance3Ds (the engine's per-instance LO
 before, the whole stand at its nearest LOD), 2,400 LOD'd spheres 45.1 dB, with shadows 47.3 dB. The path tracer keeps
 its own LOD choice.
 
-Next in step 3: a coarse LOD for grass blades (every other row of the strip, an index-only LOD) so far blades in the
-near tiles draw with fewer vertices, Tsushima's 15 and 7.
+**Measured and dropped, 3c (6 Dec): a far blade for grass.** Tried as every other row of the blade strip (an
+index-only LOD, Tsushima's near and far blade) with its error from the bent blade's sag over the longer span. At that
+bound the default meadow's farthest crop changed to 31 dB against full blades (sub-pixel blades toggle whole pixels);
+at four times the bound, which would pass the gate, no blade reaches the switch before the outer band fades it. Blades
+are 4 segments already, so there is nothing left to take; not built.
 
 ### Step 4: far forms chosen on the GPU
 
 The impostor, shell and HLOD switches move into step 2's pass: a record past its species' impostor distance goes to
 the impostor list instead of the mesh list, per frame, with the same dither the CPU switch uses.
+
+**Built (6 Dec): visibility ranges per record, with an opaque dithered crossfade.** VegetationField3D swaps forms
+(near mesh, far mesh or impostor, crown hull) by holding the same records in a MultiMesh per form with adjoining
+visibility ranges, fading themselves. Godot measured a range to the MultiMesh's centre and faded the whole cell with
+alpha blending: every cell in a margin went to the sorted transparent pass with no depth prepass, two copies of each
+plant were blended, and the swap moved a cell at a time. Now, in the camera's raster views, the cull job applies the
+instance's range to each record by the record's own distance (to its origin, which every form of a plant shares):
+records out of range are dropped, records in the margin carry their fade in the list entry's top byte, and the
+fragment discards against interleaved gradient noise (Jimenez 2014), the outgoing form keeping the pixels above the
+share and the incoming one those below, so each pixel shows exactly one form, opaque, through the prepass. This is the
+per-instance dithered LOD crossfade of UE's instanced foliage and of Unity 6's GPU Resident Drawer (LOD Group
+crossfade per instance on the GPU), and it follows the standing rule of discard over alpha. RendererSceneCull widens
+those MultiMeshes' range tests by half their box's diagonal so a cell stays drawn while any record may be in range;
+both sides use the same conditions (setting `rendering/gpu_driven/multimesh_visibility_range` and MultiMesh culling
+on, 64 or more records, not path traced, not reflection probes, one view). The path tracer keeps its own swap (no
+margins). VegetationField3D's lazy near cells set the far cell's begin only once the near cell exists, so no plant can
+be dropped before its near form is there. Benches `--no-mm-ranges`. Cloud: 9 x 8 cells of 64 records with a sphere to
+30 m and a box past it, camera 25 m up: each record swaps on its own in a 6 m dithered ring (before, every cell showed
+boxes, its centre being past 30 m); other frames bit-identical with the change.
+
+Not yet: one MultiMesh holding every form (one job, records sorted into per-form lists as the LOD bands are) would
+save the duplicated records and jobs; it needs a MultiMesh with several meshes, an engine API change.
 
 ### Later: visibility buffer and cluster LOD
 

@@ -1302,7 +1302,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		bool uses_motion = false;
 		float fade_alpha = 1.0;
 
-		if (inst->fade_near || inst->fade_far) {
+		// A MultiMesh whose records fade per record on the GPU (step 4) stays opaque: the cull pass dithers each record.
+		if ((inst->fade_near || inst->fade_far) && !_mm_cull_record_ranges(inst)) {
 			float fade_dist = inst->transformed_aabb.get_center().distance_to(p_render_data->scene_data->cam_transform.origin);
 			// Use `smoothstep()` to make opacity changes more gradual and less noticeable to the player.
 			if (inst->fade_far && fade_dist > inst->fade_far_begin) {
@@ -2447,6 +2448,8 @@ static constexpr uint32_t MM_CULL_MAX_BANDS = 8;
 void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	MultiMeshCull &c = mm_cull;
 	c.frame_time = p_render_data && p_render_data->scene_data ? float(p_render_data->scene_data->time) : 0.0f;
+	// As RendererSceneCull::_render_scene() decides visibility_record_ranges.
+	c.record_ranges = p_render_data && p_render_data->scene_data && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_render_data->reflection_probe.is_null() && p_render_data->scene_data->view_count == 1 && !pathtracing_is_used(p_render_data->environment, p_render_data->viewport);
 	c.view_valid = false;
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
 	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_MM_CULL_STATS") == "1";
@@ -2554,9 +2557,9 @@ void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, c
 	// The LOD test _fill_render_list() runs per instance (distance from the main camera to the box, times the
 	// multiplier, at least the shadow floor), run per record. Off when LODs are off or the view is orthographic, where
 	// every record takes the instance's LOD.
+	c.view_eye = p_scene_data ? p_scene_data->main_cam_transform.origin : p_transform.origin;
 	c.view_lod = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_lod") && p_scene_data && !p_scene_data->cam_orthogonal && p_scene_data->screen_mesh_lod_threshold > 0.0f;
 	if (c.view_lod) {
-		c.view_eye = p_scene_data->main_cam_transform.origin;
 		c.view_lod_multiplier = p_scene_data->lod_distance_multiplier;
 		c.view_lod_threshold = p_scene_data->screen_mesh_lod_threshold;
 		c.view_lod_floor = p_scene_data->shadow_lod_floor;
@@ -2565,12 +2568,17 @@ void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, c
 	c.view_valid = true;
 }
 
+bool RenderForwardClustered::_mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const {
+	return mm_cull.record_ranges && (p_instance->fade_near || p_instance->fade_far) && (p_instance->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && !(p_instance->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && p_instance->mesh_instance.is_null() && p_instance->instance_count >= MM_CULL_MIN_INSTANCES;
+}
+
 uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands) {
 	MultiMeshCull &c = mm_cull;
 	if (!c.view_valid) {
 		return 0;
 	}
 	GeometryInstanceForwardClustered *inst = p_surface->owner;
+	const bool ranges = _mm_cull_record_ranges(inst);
 	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid() || inst->instance_count < MM_CULL_MIN_INSTANCES) {
 		return 0;
 	}
@@ -2620,6 +2628,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			return 0;
 		}
 		const uint32_t count = MIN(layout.count, inst->instance_count);
+		if (ranges && count >= (1u << 24)) {
+			return 0; // The fade rides in the list entry's top byte.
+		}
 		c.job_needed = MAX(c.job_needed, c.jobs.size() + 1);
 		c.list_needed = MAX(c.list_needed, c.list_used + count * bands);
 		if (c.jobs.size() + 1 > c.job_capacity || c.list_used + count * bands > c.list_capacity) {
@@ -2651,7 +2662,11 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.format_2d = layout.format_2d ? 1 : 0;
 		job.list_offset = c.list_used;
 		job.counter = c.jobs.size() * MM_CULL_MAX_BANDS;
-		job.flags = occlusion ? 1 : 0;
+		job.flags = (occlusion ? 1 : 0) | (ranges && inst->fade_near ? 2 : 0) | (ranges && inst->fade_far ? 4 : 0);
+		job.range[0] = inst->fade_near_begin;
+		job.range[1] = inst->fade_near_end;
+		job.range[2] = inst->fade_far_begin;
+		job.range[3] = inst->fade_far_end;
 		job.cull_flags = layout.cull_flags;
 		job.state_time = c.frame_time;
 		job.lod_bands = bands;

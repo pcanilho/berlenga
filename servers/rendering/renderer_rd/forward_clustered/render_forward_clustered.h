@@ -1012,8 +1012,11 @@ protected:
 			uint32_t lod_first; // the LOD of band 0 (stats only)
 			float lod_eye[4]; // xyz: the main camera (as the CPU's LOD test), w: the view's LOD distance multiplier
 			float lod_edge[8]; // 0-6: the effective distance where band 1 to 7 starts, 7: the shadow LOD floor
+			// Step 4: the instance's visibility range fade, per record (flags 2: fades in over near_begin to near_end,
+			// 4: fades out over far_begin to far_end), by the record's own distance from lod_eye.
+			float range[4]; // near_begin, near_end, far_begin, far_end
 		};
-		static_assert(sizeof(Job) == 272);
+		static_assert(sizeof(Job) == 288);
 		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
 
 		// Step 2b: the camera's motion pass culls against a depth pyramid of the depth prepass.
@@ -1032,6 +1035,9 @@ protected:
 		Plane view_planes[6];
 		// The view's LOD test (step 3b): records sorted per LOD by their own distance, as each were its own instance.
 		bool view_lod = false;
+		// This render's camera views pick each record's form (visibility range, fading itself) on the GPU, with a
+		// dither crossfade per record; RendererSceneCull widens those instances' range tests to match.
+		bool record_ranges = false;
 		Vector3 view_eye;
 		float view_lod_multiplier = 1.0;
 		float view_lod_threshold = 0.0;
@@ -1067,6 +1073,7 @@ protected:
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
 	// The element's job and command (or 0 for none), recorded as its list is filled.
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands);
+	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
 	void _mm_cull_dispatch();
 	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the
 	// occlusion jobs. Without a pyramid they cull by the view alone, so their draws always get their instances.

@@ -22,6 +22,7 @@ cull_lists;
 #define RAW_INSTANCE_INDEX gl_InstanceIndex
 #endif
 int vertex_instance_index;
+uint vertex_record_fade;
 #undef INSTANCE_INDEX
 #define INSTANCE_INDEX vertex_instance_index
 
@@ -849,15 +850,19 @@ void _unpack_vertex_attributes(vec4 p_vertex_in, vec3 p_compressed_aabb_position
 void main() {
 	{
 		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
+		// Each entry: the record's index, its visibility range fade in the top byte (multimesh_cull.glsl, step 4).
 		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
-		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)]) : RAW_INSTANCE_INDEX;
+		uint cull_entry = (sc_multimesh() && cull_list != 0u) ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
+		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
+		vertex_record_fade = cull_entry >> 24u;
 	}
 	uint instance_index = draw_call.instance_index;
 	if (!sc_multimesh()) {
 		instance_index += INSTANCE_INDEX;
 	}
 
-	instance_index_interp = instance_index;
+	// The record's fade goes to the fragment in the top byte (instance data indices stay far below 2^24).
+	instance_index_interp = instance_index | (vertex_record_fade << 24u);
 
 #ifdef MOTION_VECTORS
 	// Previous vertex.
@@ -1719,7 +1724,20 @@ vec3 gas_glow(vec3 p_vertex, vec3 p_normal, uint p_directional_count, vec3 p_amb
 }
 
 void fragment_shader(in SceneData scene_data) {
-	uint instance_index = instance_index_interp;
+	uint instance_index = instance_index_interp & 0xFFFFFFu;
+	{
+		// A MultiMesh record crossfading between two forms by its own distance (multimesh_cull.glsl, step 4): one
+		// form keeps the pixels under the share, the other the rest, by the same per-pixel threshold, so each pixel
+		// shows exactly one form, opaque, through the depth prepass (UE and Unity's dithered LOD crossfade).
+		uint record_fade = instance_index_interp >> 24u;
+		if (record_fade != 0u) {
+			float share = float(record_fade & 0x7Fu) / 127.0;
+			float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))); // Jimenez 2014, interleaved gradient noise
+			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
+				discard;
+			}
+		}
+	}
 
 #ifdef PREMUL_ALPHA_USED
 	float premul_alpha = 1.0;

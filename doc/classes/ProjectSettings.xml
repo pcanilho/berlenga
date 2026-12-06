@@ -3130,6 +3130,9 @@
 		<member name="rendering/gpu_driven/multimesh_lod" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a culled MultiMesh draw (see [member rendering/gpu_driven/multimesh_culling]) picks each instance's mesh LOD from that instance's own distance and scale, with the same test a lone mesh instance uses, and draws each LOD in its own indirect draw. If [code]false[/code], every instance of the MultiMesh draws at the LOD of the point of its bounds nearest the camera. Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/multimesh_visibility_range" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [MultiMesh] instance with a visibility range that fades itself ([constant GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF]) applies that range to each of its instances by the instance's own distance, on the GPU, instead of to the whole [MultiMesh] by its center: instances outside the range are not drawn, and those within a margin crossfade with a dither, staying opaque, so two [MultiMesh]es holding the same instances with adjoining ranges (a near and a far form) swap each instance on its own. Used by the camera's raster views (not path traced, not reflection probes, one view) when [member rendering/gpu_driven/multimesh_culling] is on. If [code]false[/code], the whole [MultiMesh] fades by its center with alpha blending. Read every frame.
+		</member>
 		<member name="rendering/gpu_driven/occlusion_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (and [member rendering/gpu_driven/multimesh_culling] is on), the camera's motion vector pass also skips [MultiMesh] instances hidden behind what the depth pre-pass drew: a depth pyramid of the pre-pass is built in compute and each instance's box is tested against it. Hidden instances would fail the depth test anyway, so the picture does not change. Not used with MSAA or in reflection probes. Read every frame.
 		</member>
