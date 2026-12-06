@@ -536,7 +536,12 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 						}
 					}
 
-					uniform.stages.set_flag(uniform_stage_flags);
+					if (pipeline_type == RDC::PIPELINE_TYPE_RASTERIZATION) {
+						// Exactly vertex + fragment, also when the task or mesh stage declares it first.
+						uniform.stages = uniform_stage_flags;
+					} else {
+						uniform.stages.set_flag(uniform_stage_flags);
+					}
 
 					if (set >= (uint32_t)reflection.uniform_sets.size()) {
 						reflection.uniform_sets.resize(set + 1);

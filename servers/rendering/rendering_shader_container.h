@@ -42,7 +42,7 @@ class RenderingShaderContainer : public RefCounted {
 
 public:
 	static const uint32_t CONTAINER_MAGIC_NUMBER = 0x43535247;
-	static const uint32_t CONTAINER_VERSION = 5; // Bumped for raster uniform visibility (vertex + fragment, for mesh shading variants)
+	static const uint32_t CONTAINER_VERSION = 6; // Bumped for raster uniform visibility (exactly vertex + fragment, for mesh shading variants)
 
 protected:
 	using RDC = RenderingDeviceCommons;
