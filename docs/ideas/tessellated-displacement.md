@@ -68,8 +68,10 @@ rock and ground detail in PT".
 
 ## Steps
 
-1. Tessellation table generator (C++, unit tested): patterns per sorted factor triple up to 11, crack-free symmetric
-   boundaries, table format as vk_tessellated_clusters.
+1. Tessellation table (done 6 Dec): NVIDIA's open table from vk_tessellated_clusters (Apache-2.0, built with Karis's
+   method), vendored in `thirdparty/nv_tessellation_table`, read through `RTTessTable` (lookup of any factor order by
+   rotation and mirror). Tests check all 286 patterns: they cover the triangle counter-clockwise, and edge k carries
+   exactly its factor's equal segments, so neighbours meet without cracks.
 2. `DISPLACEMENT` output and `displacement_max` in the shader language; `TerrainMaterial3D` and rock materials write
    it from layer height and the scans' ranges.
 3. Compute dicing (classify, split, emit), table templates, instantiation into RTClusters.
