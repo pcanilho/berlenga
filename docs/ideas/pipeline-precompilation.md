@@ -1,0 +1,126 @@
+# Pipeline precompilation: no first-use hitches, raster or path traced
+
+Status: built (6 Dec 2026), on by default; GPU numbers on the PC queue.
+
+## Where we start
+
+Raster (Forward+) already has Godot 4.4's system plus two fork additions:
+- **Ubershaders with background specialisation** (Godot 4.4). A pipeline is compiled when a mesh loads ("mesh"
+  source) and when an instance enters the tree ("surface"), as an ubershader whose specialisation constants are read
+  at run time; the specialised pipeline compiles on a worker and replaces it when ready ("specialization"). A
+  "draw" compile, the old stall, happens only when nothing covered the object.
+- **The driver pipeline cache on disk** (`rendering/rendering_device/pipeline_cache/enable`, a `VkPipelineCache`
+  saved under `user://vulkan`), so a second launch links from cache.
+- Fork: identical shader code compiles once while in flight, and the motion vector group starts as soon as a
+  viewport turns TAA or an upscaler on (optimisation.md, "compile shaders once, up front").
+- On a CPU device (lavapipe, the cloud) there are no ubershaders: each draw waits for its exact pipeline
+  (7a8b6ae5), because lavapipe keeps gigabytes per ubershader compile. Benches rely on this.
+
+Path tracing (NVIDIA's pipeline bundles, extended here) works differently:
+- One RT pipeline per **variant**, keyed by `rt_flags` (spp, bounces, denoiser, fog, reuse passes, SER, and the
+  scene-feature elision bits). Each hit group is its own `VK_KHR_pipeline_library` cached by content, and the
+  variant is a link of raygen + miss + those libraries. All RT pipeline calls pass the same `VkPipelineCache`.
+- A variant's first build runs on a worker; meanwhile the frame traces a variant that fits or is **drawn raster**.
+- The variant first holds only the default hit group. Custom material hit groups (registered when a traced frame
+  meets the material) are compiled by one rebuild lane, **one hit group after another**: GLSL to SPIR-V (disk
+  cached), reflection, then each library's driver compile, all serial, the last two under a global mutex. Until the
+  rebuild lands, those surfaces are left out of the TLAS.
+- At start-up only the GLSL of a predicted variant is warmed (no pipeline), and the guess leaves out the sample
+  count, bounces and elision bits, which are part of the key, so it never matches a real variant exactly.
+
+So a scene's first path traced second shows: raster frames, then traced frames with custom-material surfaces
+missing, then a pop as the rebuild lands. Each later variant change (a quality preset, a snowy material streaming
+in) repeats part of it.
+
+## Established methods
+
+- **Unreal 5 PSO precaching** (5.1+, default on; Epic, "PSO Precaching for Unreal Engine",
+  https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine). Each component
+  lists the pipelines it could need at PostLoad; background tasks compile them; a draw whose pipeline is not ready
+  is skipped (or draws a default material) instead of stalling. The loading screen waits on
+  `FShaderPipelineCache::NumPrecompilesRemaining()`. Global shaders precompile at start-up.
+- **Unreal bundled PSO cache** (https://dev.epicgames.com/documentation/en-us/unreal-engine/manually-creating-bundled-pso-caches-in-unreal-engine):
+  pipelines recorded while playing are shipped and compiled at start-up. Precaching and the bundle combine.
+- **Godot 4.4 pipeline precompilation**
+  (https://docs.godotengine.org/en/stable/tutorials/performance/pipeline_compilations.html): what is precompiled
+  per source and what still stalls (features enabled at run time, effects first added mid-game). Does not cover
+  ray tracing pipelines.
+- **DXR collections / Vulkan pipeline libraries for parallel RT compiles** (NVIDIA, "Parallel Shader Compilation
+  for Ray Tracing Pipeline States", https://developer.nvidia.com/blog/parallel-shader-compilation-ray-tracing-pipeline-states/):
+  each collection (library) compiles to native code on its own thread; the final link is cheap. Vulkan's
+  equivalent is `VK_KHR_pipeline_library`; `VK_KHR_deferred_host_operations`
+  (https://docs.vulkan.org/spec/latest/chapters/VK_KHR_deferred_host_operations/deferred_host_operations.html)
+  splits a single create call across threads joined with `vkDeferredOperationJoinKHR`.
+- **Explicit pipeline binaries** (`VK_KHR_pipeline_binary`, Khronos 2024,
+  https://www.khronos.org/blog/bringing-explicit-pipeline-caching-control-to-vulkan): per-pipeline binaries the
+  application stores itself instead of one opaque cache blob. Useful later for shipping a prebuilt set; today's
+  `VkPipelineCache` already serves the second launch.
+
+### Latest work (2024-2026)
+
+- **Epic, "Game engines and shader stuttering: Unreal Engine's solution to the problem"** (tech blog and Unreal Fest
+  2025 talk, https://www.unrealengine.com/en-US/tech-blog/game-engines-and-shader-stuttering-unreal-engines-solution-to-the-problem).
+  As of 5.5 the gaps left are global graphics shaders, material changes on visible meshes (a hinting API is planned,
+  and keeping the previous material drawn while the new one compiles), pruned rare permutations, and first fetches
+  from the driver cache. Fortnite compiles about 30,000 pipelines per match for about 10,000 used, and keeping
+  precached pipelines alive can cost over 1 GB. Ray tracing pipelines are not covered by precaching.
+- **Microsoft Advanced Shader Delivery** (Aug 2025, extended at GDC 2026,
+  https://devblogs.microsoft.com/directx/advanced-shader-delivery-whats-new-at-gdc-2026/): the game records a state
+  object database (SODB) of the pipelines it uses; an offline compiler turns it into a per-driver precompiled database
+  that players download. D3D12 only; the engine's part is the recording. The recorded variant list below is the same
+  shape of data for our ray tracing pipelines, so it could later feed such a service or a shipped
+  `VK_KHR_pipeline_binary` set.
+- **`VK_KHR_pipeline_binary`** (Khronos, 2024): explicit per-pipeline binaries, the Vulkan counterpart for shipping
+  or storing compiled pipelines without the opaque cache blob.
+
+## Design
+
+1. **Recorded variants, precompiled at start-up** (the bundled PSO cache idea, applied to RT variants). Each
+   variant a frame traces is written to `user://shader_cache/RaytracingSPIRV/variants.txt`, most recent first,
+   keyed by engine build and device so a stale list is ignored (the hit group slot order file beside it already
+   does this for materials). At start-up the most recent `rendering/pathtracing/precompile/max_variants` (4)
+   variants start full builds on workers instead of the GLSL-only guess. The first traced frame then finds its
+   variant built, so it is traced, not raster. A recorded variant the scene does not use is freed after the
+   existing eviction delay (8 traced frames and 20 s).
+2. **Hit groups built in parallel** (DXR collections / pipeline libraries). In a rebuild, each new hit group's
+   SPIR-V and shader object are made on their own thread, and the Vulkan driver compiles the missing hit group
+   libraries in parallel before the link. Same SPIR-V, same libraries, same link: the frames cannot change; the
+   window in which custom-material surfaces are missing shrinks by about the number of cores.
+3. **Readiness stays exact, precompiles reported apart.** `RENDERING_NOT_READY_RT_SHADER_COMPILATION` keeps meaning
+   "a variant this view needs is building". Speculative builds (the recorded variants until a frame asks for one)
+   report a new reason, `RENDERING_NOT_READY_PIPELINE_PRECOMPILE`, which a loading screen can wait on (Unreal's
+   NumPrecompilesRemaining). Bench templates that wait on the old reasons are unaffected.
+4. **CPU devices keep first-draw compiles.** On lavapipe, parts 1 and 2 are off unless
+   `rendering/pathtracing/precompile/on_cpu_device` is set: lavapipe keeps each hit group's code in system memory
+   and needs gigabytes per link, so parallel or speculative builds would push the 15 GB box over.
+
+Settings (all on by default, no visual change): `rendering/pathtracing/precompile/recorded_variants`,
+`rendering/pathtracing/precompile/max_variants`, `rendering/pathtracing/precompile/parallel_hit_groups`,
+`rendering/pathtracing/precompile/on_cpu_device` (off).
+
+Later, if the PC shows a remaining wait: compile custom material hit groups when the material is created rather
+than when a traced frame first meets it (Unreal's PostLoad collection), and deferred host operations inside each
+library compile.
+
+## How it is checked
+
+- Cloud: build with float and double `real_t`; the RT path on lavapipe with the settings forced on for a CPU device
+  (small scene) to exercise the code; stills byte-identical with parts 1 and 2 on and off.
+- PC: a cold and a warm launch of a PT bench with the precompile settings on and off, logging per frame whether the
+  frame was traced, `RT_SHADER_COMPILATION`, and the frame time; the first fully traced frame index and the
+  longest frame are the numbers. Driver cache cleared for the cold run (NVIDIA's shader cache folder and
+  `user://vulkan`), as Unreal advises (`-clearPSODriverCache`).
+
+## Results (cloud, lavapipe, 6 Dec)
+
+Bench `docs/bench/pipeline_precompile`, 320x180, 4 shader materials, warm caches, with
+`rendering/pathtracing/precompile/on_cpu_device` on so the new paths run on the CPU device:
+- Stills: precompile and parallel builds on against both off, 64 spp: byte-identical (perf_gate 99 dB).
+- With a 600-frame raster loading phase (`--load-frames=600`): with recorded variants the first path traced frame
+  is traced (with pending custom-material surfaces); without them the first frames are drawn raster while the
+  variant builds, as before.
+- Times on lavapipe do not judge this: its compiles share the four CPU cores with its own rasteriser, so every
+  configuration, old behaviour included, sometimes shows one 40 s frame when the linked pipeline is first traced.
+  The PC run decides speed.
+- Bug found and fixed on the way: with recorded variants precompiling, start-up also built the old GLSL guess
+  synchronously on the render thread.

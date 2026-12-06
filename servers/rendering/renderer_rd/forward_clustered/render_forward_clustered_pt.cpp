@@ -149,6 +149,19 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	}
 #endif
 
+	// Pipeline precompilation (docs/ideas/pipeline-precompilation.md): a project that traced in an earlier launch on
+	// this device sets path tracing up on its first rendered frame, usually a loading screen, and builds the variants
+	// it traced most on workers, so its first traced frame is traced rather than drawn raster while they build.
+	if (!rt_startup_precompile_checked) {
+		rt_startup_precompile_checked = true;
+		if (!raytracing && SceneShaderRaytracing::wants_startup_precompile()) {
+			_setup_rt();
+		}
+	}
+	if (raytracing && raytracing->get_shader()) {
+		raytracing->get_shader()->poll_precompiles();
+	}
+
 	bool use_rt = !is_reflection_probe && pathtracing_is_used(p_render_data->environment, p_render_data->viewport) && _setup_rt();
 
 	// RT pipeline flags (packed with sample count / max bounces). Computed once
