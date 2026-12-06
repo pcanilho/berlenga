@@ -721,7 +721,9 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 	highp mat3 modelview_normal = mat3(scene_data_input.view_matrix) * model_normal_matrix;
 
 	float point_size = 1.0;
-	float displacement = 0.0; // Only tessellated displacement in the path tracer reads it.
+#ifdef DISPLACEMENT_USED
+	float displacement = 0.0;
+#endif
 
 #ifdef BILLBOARD_RENDER_MODE_USED
 	billboard_apply_render_modes(modelview, modelview_normal, scene_data_input.view_matrix, scene_data_input.main_cam_inv_view_matrix, scene_data_input.inv_view_matrix, projection_matrix, instance_custom, OUTPUT_IS_MULTIVIEW);
@@ -730,6 +732,11 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 	{
 #CODE : VERTEX
 	}
+
+#ifdef DISPLACEMENT_USED
+	// DISPLACEMENT raises the point along its normal, in vertex()'s space.
+	vertex += normalize(normal) * displacement;
+#endif
 
 	gl_PointSize = point_size;
 
