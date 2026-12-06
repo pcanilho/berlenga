@@ -148,3 +148,13 @@ Cloud (lavapipe, 480x270, 4 spp, grass bench with --terrain-material, GRASS_DIAG
 - Time (trace pass, median of "PT Trace Begin"): main 876 ms, both parts off 881 ms, early read on 919 ms. Lavapipe noise is about +-7%, so this says nothing either way; the 4090 A/B (pc-jobs batch-6dec, 1j, through tools/perf_gate.py) decides.
 - Fog: the cache is off under environment fog on main, so step 1 only pays on fogged scenes once PR 439 (fog-aware cache) lands.
 
+Step 3, radiance cache at every bounce (branch claude/project-thread-12zdzf-sharc, setting off by default), lavapipe
+480x270:
+
+- Identity: setting off, cache off, byte-identical to PR 440.
+- Closed room (showcase --shot=room, 4 spp, 16 frames), blurred (10x10) PSNR against a 128 spp cache-off reference
+  (mean 15.5): no cache 31.0 dB (mean 11.1), cache as today 33.1 dB (12.1), every bounce 35.5 dB (13.4). The first
+  version, before training paths ended in the cache at the bounce limit, was 32.2 dB and darker (11.4).
+- Grass bench (nofog, no grass, terrain material): within the cache's run-to-run spread (54 dB at 4 spp, 50 dB at
+  1 spp); bounce 2 from open ground mostly reaches the sky. With grass on, about 1% of pixels end at bounce 2 or later.
+- Time: within lavapipe noise; the PC jobs are in pc-jobs/next-batch-rc-every-bounce.md.
