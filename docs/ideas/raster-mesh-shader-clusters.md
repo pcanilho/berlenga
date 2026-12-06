@@ -80,9 +80,21 @@ pipeline, after the shadow texel LOD work (trees.md 9f).
   docs/bench/mesh_shadows, lavapipe: `MESH_SHADOW_TEST differing=0`. 4090 timing: next-batch-mega-geometry.md.
 - Raster uniforms are reflected visible to vertex and fragment whatever stage uses them (Vulkan: vertex covers task and
   mesh), so the vertex and mesh variants share uniform set layouts.
-- The depth prepass waits for step 4: its depth must equal the colour pass's exactly, so both draw through the same
-  stage.
-- Not yet: HiZ occlusion in the task stage, PR 441's surviving instance list, per-triangle culling in the mesh stage.
+- Step 4 (c01e6f83): the depth prepass and the opaque colour pass (with and without separate specular and motion
+  vectors) take the same path; the mesh stage's position is invariant like the vertex path's, so the colour pass's
+  EQUAL depth test holds whichever path drew each surface. The cone's facing follows the sign of
+  det(clip_from_model) and the pass's culled face. Setting `rendering/mesh_shading/opaque_passes` (every frame).
+- Step 5a, occlusion (464e86cf): after the prepass a compute pass builds a farthest-depth pyramid (reverse Z, min of
+  2 x 2, power-of-two levels so texel x of level k covers pixels [x 2^(k+1), (x+1) 2^(k+1))). The colour pass's task
+  stage projects the meshlet sphere's view-space box, takes the level where the rectangle spans at most 2 x 2 texels
+  (the HiZ test of Hill and Collin, "Practical, Dynamic Visibility for Games", GPU Pro 2; Nanite and Granite use the
+  same footprint rule) and skips meshlets whose nearest depth is behind every texel. Those draw nothing under the
+  colour pass's depth test, so the result is exact. Kept for materials that move vertices, write DEPTH, use stencil
+  or a non-default depth test. Setting `rendering/mesh_shading/occlusion_culling` (every frame). Lavapipe:
+  `--only=occlusion` differing=0; with the colour pass's depth test forced to ALWAYS it differs (hidden meshlets
+  skipped).
+- Not yet: two-phase occlusion for the prepass and shadows (last frame's pyramid, then a re-test of what it culled,
+  as Nanite and Granite do), PR 441's surviving instance list, per-triangle culling in the mesh stage.
 
 Parity: raster with and without mesh shading must match at 100% crop. The same triangles are drawn, and culling only
 removes meshlets that draw nothing.
