@@ -70,6 +70,7 @@ extends Node3D
 #   --no-lod-clusters     RockField3D.lod_clusters off: one MultiMesh per shape per cell, one LOD for it (a before frame)
 #   --no-clusters         rendering/gpu_driven/cluster_culling off: big meshes drawn whole, not by surviving clusters (A/B)
 #   --no-color-occlusion  rendering/gpu_driven/color_pass_occlusion off: the colour pass draws all the prepass drew (A/B)
+#   --no-prepass-occlusion  rendering/gpu_driven/prepass_occlusion off: the prepass draws every GPU-culled record in one phase (A/B)
 #   --no-cluster-lod rendering/gpu_driven/cluster_lod off: big meshes by their discrete LODs, whole (A/B)
 #   --mem-report          video memory at the saved frame (with the engine flag --extra-gpu-memory-tracking: by Vulkan object type)
 #   --no-close-up         the near stones keep their base shape (RockField3D.close_up_enabled off; an A/B)
@@ -228,6 +229,8 @@ func _ready() -> void:
 		ProjectSettings.set_setting("rendering/gpu_driven/cluster_culling", false)
 	if args.has("no-color-occlusion"):
 		ProjectSettings.set_setting("rendering/gpu_driven/color_pass_occlusion", false)
+	if args.has("no-prepass-occlusion"):
+		ProjectSettings.set_setting("rendering/gpu_driven/prepass_occlusion", false)
 	if args.has("no-cluster-lod"):
 		ProjectSettings.set_setting("rendering/gpu_driven/cluster_lod", false)
 	raster = args.has("raster")

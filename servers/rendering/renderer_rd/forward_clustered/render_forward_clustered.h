@@ -1039,8 +1039,11 @@ protected:
 			// Step 4: the instance's visibility range fade, per record (flags 2: fades in over near_begin to near_end,
 			// 4: fades out over far_begin to far_end), by the record's own distance from lod_eye.
 			float range[4]; // near_begin, near_end, far_begin, far_end
+			// Two-phase prepass occlusion (flag 8): the list of records phase 1 hid (a count, then the records).
+			uint32_t reject_offset;
+			uint32_t pad_j[3];
 		};
-		static_assert(sizeof(Job) == 288);
+		static_assert(sizeof(Job) == 304);
 		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
 
 		// Step 2b: the camera's motion pass culls against a depth pyramid of the depth prepass.
@@ -1056,6 +1059,17 @@ protected:
 		// The camera's opaque list feeds the depth prepass and then the colour pass: its jobs (flag 8, cluster flag 4) run
 		// for the prepass with the frustum alone, then again against the prepass's pyramid before the colour pass.
 		bool view_recull = false;
+		// Two-phase occlusion of the camera's depth prepass (docs/ideas/gpu-driven-plants.md, step 5e; the scheme of
+		// the mesh-shader path, mesh_hiz.phase): the opaque list's jobs cull against last frame's pyramid first, phase
+		// 2 re-tests what they hid against the pyramid of phase 1's depth and draws what shows.
+		bool two_phase = false; // decided before the opaque list is filled
+		bool two_phase_ran = false; // phase 1 culled this frame: phase 2 must follow
+		int prepass_phase = 0; // 1 or 2 while the camera's prepass records (the render list skips in phase 2)
+		Size2i two_phase_size; // the render buffers' internal size the previous pyramid must match
+		RID prev_occlusion_buffer; // UBO as occlusion_buffer, for last frame's pyramid
+		RID prev_pyramid;
+		RID counter_snapshot_buffer; // the counters as phase 1 left them
+		LocalVector<uint32_t> reject_clears; // (offset, uints) list regions to zero before phase 1
 		uint32_t recull_job_begin = 0;
 		uint32_t recull_job_end = 0;
 		uint32_t recull_cluster_begin = 0;
@@ -1122,8 +1136,10 @@ protected:
 			float lod_threshold; // cluster LOD (step 5c): 0 draws the original geometry only
 			float lod_floor;
 			float lod_eye[4]; // xyz: the main camera, w: the LOD distance multiplier
+			uint32_t drawn_bits; // two-phase prepass (flag 4): a bit per record slot x cluster phase 1 drew; 0xFFFFFFFF: none
+			uint32_t pad_c[3];
 		};
-		static_assert(sizeof(ClusterJob) == 224);
+		static_assert(sizeof(ClusterJob) == 240);
 		RID pipeline_cluster;
 		RID pipeline_cluster_fill;
 		LocalVector<ClusterJob> cluster_jobs;
@@ -1152,7 +1168,7 @@ protected:
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job);
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t &r_cluster_bands);
-	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, bool p_recull);
+	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set, uint32_t p_run);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
 	void _mm_cull_dispatch();
 	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the
@@ -1161,7 +1177,9 @@ protected:
 	// Builds the prepass's depth pyramid once per frame (when the occlusion_culling setting is on, a single view and
 	// a resolved prepass depth exist) and fills mm_cull.depth_pyramid and the occlusion UBO. Returns the pyramid, or
 	// an invalid RID (the UBO then says disabled).
-	RID _depth_pyramid_update(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth);
+	RID _depth_pyramid_update(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth, bool p_force = false);
+	// Two-phase prepass (step 5e): after phase 1's draws, the pyramid of its depth and phase 2's cull and commands.
+	void _mm_cull_dispatch_phase_two(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers);
 
 	// Visibility buffer, phase 1 (docs/ideas/visibility-buffer.md): with BERLENGA_VIS_STATS=1 the camera's prepass
 	// writes triangle IDs and a compute pass measures quad efficiency, printed at the next render (VIS_STATS line).
@@ -1177,7 +1195,7 @@ protected:
 	void _visibility_stats_dispatch(Ref<RenderSceneBuffersRD> p_render_buffers);
 	void _visibility_stats_print();
 	RID _mm_cull_list_buffer() const;
-	RID _mm_cull_occlusion_set(RID p_pyramid);
+	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer = RID());
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 
 	// 3D scaling/upscaling shared between the raster and raytraced render paths.

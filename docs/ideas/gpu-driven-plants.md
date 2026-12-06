@@ -292,6 +292,34 @@ thirdparty/meshoptimizer/clusterlod.h at the same commit as meshoptimizer.
 - Not yet: no BVH over the groups (every record x cluster is tested,
   fine up to the 4M cap per job; vk_lod_clusters' traversal is the way past it).
 
+### Step 5e: two-phase occlusion for the depth prepass (built)
+
+Until now the camera's prepass drew every GPU-culled MultiMesh record and cluster in the frustum; only the colour
+pass (5b) and the motion pass (2b) skipped what the prepass hid. The prepass now runs in two phases, the scheme of
+Nanite (Karis, SIGGRAPH 2021), Unity 6's GPU occlusion culling and the mesh-shader path on the Mega Geometry branch
+(1c2ca0d4, whose phase variable this mirrors so the two merge into one):
+
+- Phase 1: the opaque list's instance jobs (flag 8) and cluster jobs (flag 4) also cull against last frame's depth
+  pyramid of the same render buffers, seen from the camera that built it (DepthPyramid.view_projection, so no
+  motion vectors are needed). Each instance job lists the records it hid (a count then the records, in the list
+  buffer); each cluster job sets a bit per record slot x cluster it drew.
+- The pyramid is rebuilt from phase 1's depth. Phase 2 re-tests the listed records against it and appends those that
+  show after phase 1's records (the counters as phase 1 left them are copied, and a second half of the indirect
+  commands draws the appended range); the cluster jobs re-run over all records, phase 1's and the appended, and keep
+  the pairs that show and phase 1 did not draw. Phase 2 redraws only those elements, loading the depth.
+- The pyramid is rebuilt once more; the colour pass's re-cull (5b) then rebuilds the lists for the colour pass, and
+  the next frame's phase 1 reads this pyramid.
+
+The prepass depth is exactly the one-phase depth (everything visible now is drawn in one of the two phases), so frames
+do not change. Used when the colour-pass re-cull runs (it must: phase 2 leaves the cluster commands on its own
+pairs), one view, no MSAA, full render region, and last frame's pyramid has this size. Setting
+`rendering/gpu_driven/prepass_occlusion` (per frame), benches `--no-prepass-occlusion`, test env
+`BERLENGA_PREPASS_SKIP_PHASE2=1` (draws phase 1 only, to show what it hid).
+
+Lavapipe (/tmp/clustertest, a wall moving every frame, or the camera turning every frame): on vs off bit-identical
+with MultiMesh rocks, lone cluster meshes, discrete LOD bands, FSR 2 and with clusters off; skipping phase 2 changes
+152 to 2,201 pixels, so phase 1 does hide records and clusters and phase 2 restores them.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom

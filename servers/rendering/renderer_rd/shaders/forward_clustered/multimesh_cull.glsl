@@ -54,6 +54,12 @@ struct Job {
 	vec4 lod_eye; // xyz: the main camera, w: the LOD distance multiplier
 	vec4 lod_edge[2]; // [0].xyzw, [1].xyz: the effective distance band 1 to 7 starts at, [1].w: the shadow LOD floor
 	vec4 range; // step 4: near_begin, near_end (flags 2), far_begin, far_end (flags 4), from lod_eye to the record
+	// Two-phase prepass occlusion (flag 8 jobs): first uint of the list of records phase 1 hid behind last frame's
+	// pyramid, as a count then the records; 0xFFFFFFFF: none kept.
+	uint reject_offset;
+	uint pad_j0;
+	uint pad_j1;
+	uint pad_j2;
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Jobs {
@@ -84,6 +90,12 @@ layout(set = 0, binding = 4, std430) restrict readonly buffer CommandCounters {
 }
 command_counters;
 
+// Two-phase prepass occlusion: the counters as phase 1 left them (copied before phase 2 appends after them).
+layout(set = 0, binding = 7, std430) restrict readonly buffer PhaseOneCounters {
+	uint data[];
+}
+phase_one_counters;
+
 // Step 5: cluster culling. One job per culled draw of a mesh with clusters: the drawing instance, the view, and for a
 // MultiMesh the instance job whose band 0 list it reads (each surviving record x each cluster).
 struct ClusterJob {
@@ -103,6 +115,12 @@ struct ClusterJob {
 	float lod_threshold; // screen share a cluster's error may cover (0: original geometry only)
 	float lod_floor; // least distance x multiplier (the shadow LOD floor)
 	vec4 lod_eye; // xyz: the main camera, w: LOD distance multiplier
+	// Two-phase prepass occlusion (flag 4 jobs): first uint in the list buffer of a bit per record slot x cluster, set
+	// when phase 1 drew the pair; 0xFFFFFFFF: none.
+	uint drawn_bits;
+	uint pad_c0;
+	uint pad_c1;
+	uint pad_c2;
 };
 
 layout(set = 0, binding = 5, std430) restrict readonly buffer ClusterJobs {
@@ -195,11 +213,23 @@ bool occluded(vec3 p_centre, vec3 p_extent) {
 
 #endif
 
+// What the run is for: the first cull of a view, the colour pass's re-cull after the prepass, or the two phases of
+// the camera's prepass (Haar and Aaltonen 2015; Karis, "Nanite", SIGGRAPH 2021: phase 1 against last frame's
+// pyramid, phase 2 re-tests what it hid against the pyramid of phase 1's depth and draws what shows).
+#define RUN_FIRST 0u
+#define RUN_RECULL 1u
+#define RUN_PHASE_2 2u
+#define RUN_PHASE_1 3u
+
 layout(push_constant, std430) uniform Params {
 	uint job;
 	uint command_count;
+	uint run;
+	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start
 	uint pad0;
 	uint pad1;
+	uint pad2;
+	uint pad3;
 }
 params;
 
@@ -207,6 +237,13 @@ void main() {
 #ifdef MODE_CULL
 	Job j = jobs.data[params.job];
 	uint index = gl_GlobalInvocationID.x;
+	if (params.run == RUN_PHASE_2) {
+		// The records phase 1 hid behind last frame's pyramid, tested again against this frame's.
+		if (j.reject_offset == 0xFFFFFFFFu || index >= lists.data[j.reject_offset]) {
+			return;
+		}
+		index = lists.data[j.reject_offset + 1u + index];
+	}
 	if (index >= j.count) {
 		return;
 	}
@@ -260,9 +297,15 @@ void main() {
 		}
 	}
 	// Flag 1: drawn after the prepass only (the motion list). Flag 8: the opaque list, re-culled after the prepass
-	// for the colour pass (params.pad0 == 1 on that run).
-	if (visible && ((j.flags & 1u) != 0u || ((j.flags & 8u) != 0u && params.pad0 == 1u)) && occlusion.enabled > 0.5 && occluded(centre, extent)) {
+	// for the colour pass, and in the camera's two-phase prepass culled against last frame's pyramid (phase 1, which
+	// lists what it hides) then this frame's (phase 2, which appends what shows after phase 1's records).
+	bool opaque_run = (j.flags & 8u) != 0u && params.run != RUN_FIRST;
+	if (visible && ((j.flags & 1u) != 0u || opaque_run) && occlusion.enabled > 0.5 && occluded(centre, extent)) {
 		visible = false;
+		if (params.run == RUN_PHASE_1 && (j.flags & 8u) != 0u && j.reject_offset != 0xFFFFFFFFu) {
+			uint r = atomicAdd(lists.data[j.reject_offset], 1u);
+			lists.data[j.reject_offset + 1u + r] = index;
+		}
 	}
 	if (visible) {
 		// The record's LOD, by the test the CPU runs per instance (RenderForwardClustered::_fill_render_list(): the
@@ -351,8 +394,19 @@ void main() {
 			visible = false;
 		}
 	}
-	if (visible && ((cj.flags & 2u) != 0u || ((cj.flags & 4u) != 0u && params.pad0 == 1u)) && occlusion.enabled > 0.5 && occluded(centre, vec3(radius))) {
+	bool opaque_run = (cj.flags & 4u) != 0u && params.run != RUN_FIRST;
+	if (visible && ((cj.flags & 2u) != 0u || opaque_run) && occlusion.enabled > 0.5 && occluded(centre, vec3(radius))) {
 		visible = false;
+	}
+	// Two-phase prepass: phase 1 marks the pairs it draws; phase 2 draws the pairs that show now and phase 1 did not
+	// (records phase 2 added sit past phase 1's count, their bits clear).
+	if ((cj.flags & 4u) != 0u && cj.drawn_bits != 0xFFFFFFFFu) {
+		uint bit = slot * cj.cluster_count + ci;
+		if (params.run == RUN_PHASE_1 && visible) {
+			atomicOr(lists.data[cj.drawn_bits + bit / 32u], 1u << (bit % 32u));
+		} else if (params.run == RUN_PHASE_2 && visible && (lists.data[cj.drawn_bits + bit / 32u] & (1u << (bit % 32u))) != 0u) {
+			visible = false;
+		}
 	}
 	if (visible) {
 		// Counted per cluster, and for a MultiMesh the record's list entry (fade bits too) appended to the cluster's
@@ -388,6 +442,18 @@ void main() {
 	if (c >= params.command_count) {
 		return;
 	}
-	commands.data[c * 5u + 1u] = counters.data[command_counters.data[c]];
+	uint k = command_counters.data[c];
+	if (params.run == RUN_PHASE_2) {
+		// Phase 2 of the prepass draws the records appended after phase 1's, by a copy of the command.
+		uint first = phase_one_counters.data[k];
+		uint at = (params.phase_two_commands + c) * 5u;
+		commands.data[at + 0u] = commands.data[c * 5u + 0u];
+		commands.data[at + 1u] = counters.data[k] - first;
+		commands.data[at + 2u] = commands.data[c * 5u + 2u];
+		commands.data[at + 3u] = commands.data[c * 5u + 3u];
+		commands.data[at + 4u] = commands.data[c * 5u + 4u] + first;
+	} else {
+		commands.data[c * 5u + 1u] = counters.data[k];
+	}
 #endif
 }

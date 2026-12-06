@@ -3151,6 +3151,9 @@
 		<member name="rendering/gpu_driven/occlusion_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (and [member rendering/gpu_driven/multimesh_culling] is on), the camera's motion vector pass also skips [MultiMesh] instances hidden behind what the depth pre-pass drew: a depth pyramid of the pre-pass is built in compute and each instance's box is tested against it. Hidden instances would fail the depth test anyway, so the picture does not change. Not used with MSAA or in reflection probes. Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/prepass_occlusion" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] (with [member rendering/gpu_driven/occlusion_culling] and [member rendering/gpu_driven/color_pass_occlusion] on), the camera's depth pre-pass draws its GPU-culled [MultiMesh] instances and mesh clusters in two phases: first those not hidden behind last frame's depth pyramid (seen from last frame's camera), then, against a pyramid of what the first phase drew, those of the hidden ones that turn out visible. The pre-pass depth is the same as when everything is drawn. Not used with MSAA, in reflection probes, with several views or with a partial render region. Read every frame.
+		</member>
 		<member name="rendering/lightmapping/bake_performance/max_rays_per_pass" type="int" setter="" getter="" default="4">
 			The maximum number of rays that can be thrown per pass when baking lightmaps with [LightmapGI]. Depending on the scene, adjusting this value may result in higher GPU utilization when baking lightmaps, leading to faster bake times.
 			[b]Note:[/b] Using a value that is too high for your system can cause crashes due to the GPU being unresponsive for long periods of time, and the graphics driver being reset by the OS.
