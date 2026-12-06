@@ -51,6 +51,9 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	RTDisplacementDicer *dicer = nullptr;
 	bool dicer_checked = false;
 	LocalVector<RTCaptureRequest> raster_dice_requests;
+	HashMap<const void *, RasterDiceCopies> raster_dice_copies; // By MultiMesh surface cache.
+	// Selects, dices and lays out the raster draws of p_surf's nearest copies (a MultiMesh surface).
+	void _prepare_raster_dice_copies(RTDisplacementDicer *p_dicer, GeometryInstanceForwardClustered *p_inst, GeometryInstanceSurfaceDataCache *p_surf, uint64_t p_frame);
 	RTDisplacementDicer *_get_dicer();
 	// Dices this raster view's displacing mesh surfaces and points them at their dice meshes (is_raster_diced).
 	void _prepare_raster_dicing(const RenderDataRD *p_render_data);
