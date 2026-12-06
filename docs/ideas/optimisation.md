@@ -652,6 +652,14 @@ cap now holds over the whole cache (sizes counted once on the first store, oldes
 down to 80% when a store passes it). Cloud, valley layout, raster: warm launch setup 182 s to 106 s, every piece
 loaded (17,756), nothing stored, weather state hash unchanged.
 
+Unpaged ground heights (issue 431, 6 Dec): a world small enough to keep its whole height grid in memory (not paged)
+sampled the generator for every chunk on every launch, about 16 to 19 s of warm setup on the cloud, nearly all of it
+`TerrainGenerator3D::_ground_detail` (all-thread gdb profile). Those heights now go in the world cache as the floats
+computed (stage `land_heights_f`, per chunk and per 4 m grid row), under the paged pieces' key (the generator's stored
+properties, `hash_result`, placement and dimensions) plus a marker for the float format; a touch-up drops the key for
+both. Cloud, valley layout: the full grid's MD5 (16,785,409 values) matches cold and warm, ground 19.2 s to 1.5 s,
+warm setup 107 s to 86 s.
+
 ## Undrawn frames (viewport disable_3d)
 
 The landscape bench places forests and cover over frames with the main viewport's 3D off. A GPU profile
