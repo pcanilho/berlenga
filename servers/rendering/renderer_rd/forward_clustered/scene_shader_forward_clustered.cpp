@@ -267,6 +267,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	// A displacing shader moves vertices: depth and shadow passes must run it too.
 	uses_vertex = uses_vertex || writes_displacement;
 	rt_capture.writes_vertex = uses_vertex;
+	rt_capture.displaces = writes_displacement;
 	writes_modelview_or_projection = writes_modelview || writes_projection;
 	rt_capture.writes_modelview = writes_modelview;
 	rt_capture.particle_trails = uses_particle_trails;

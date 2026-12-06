@@ -3406,6 +3406,9 @@
 		<member name="rendering/pathtracing/ser_coherence_hints" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/pathtracing/use_shader_execution_reordering] is in use, each path's hit is reordered with a hint from its material (light passing through it, hair fibres), so threads that shade alike run together. Reordering only regroups work, so the image is unchanged.
 		</member>
+		<member name="rendering/pathtracing/tessellated_displacement" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], surfaces whose shader writes [code]DISPLACEMENT[/code] in [code]vertex()[/code] are traced finely tessellated: every frame their triangles are split to [member rendering/pathtracing/displacement_dice_rate] on screen (the tessellation pattern of Karis, "How to tessellate", 2026) and the material's own [code]vertex()[/code] displaces every generated point, so the path tracer sees the displaced relief rather than only the mesh's vertices. Crack-free across shared edges. Applies to mesh instances with uncompressed vertex data; other surfaces displace at their own vertices.
+		</member>
 		<member name="rendering/pathtracing/tet_cages" type="bool" setter="" getter="" default="false">
 			Path traces static surfaces whose shader has [code]render_mode rt_vertex_far_rest[/code] through a tetrahedral cage (Gruen et al., "Ray Tracing Massive Amounts of Animated Geometry", HPG 2026): the mesh's bounds are cut into a grid, each cell holding geometry into six tetrahedra, and each tetrahedron's piece of the mesh gets one BLAS, built once and shared by every instance of the mesh. Each tetrahedron is one TLAS instance. Cages are built on the CPU when a surface is first traced, one a frame; the plain mesh stands in meanwhile. Out of view, where [member rendering/pathtracing/vertex_capture_rest_distance] would rest such a surface, its cage moves instead: the cage's corners go through the material's [code]vertex()[/code] each frame, and each tetrahedron follows its four corners, so shadows and bounced light keep the sway without a BLAS per instance. Skinned and blend-shape surfaces still rest. In development.
 		</member>
@@ -3468,6 +3471,12 @@
 		</member>
 		<member name="rendering/pathtracing/opacity_micromap_max_level" type="int" setter="" getter="" default="10">
 			The finest subdivision level of an opacity micromap triangle (4^level micro-triangles), also capped by the device. Each level past it costs four times the memory of a triangle that needs it. See [member rendering/pathtracing/opacity_micromaps].
+		</member>
+		<member name="rendering/pathtracing/displacement_dice_rate" type="float" setter="" getter="" default="2.0">
+			Pixels each edge segment spans when the path tracer dices a displacing surface (see [member rendering/pathtracing/tessellated_displacement]): an edge is split into its length on screen, at its nearer end's distance, over this rate, at most 11 segments a triangle. Lower values trace finer displaced detail at more cost. Unreal Engine's Nanite tessellation dices at 2 pixels by default.
+		</member>
+		<member name="rendering/pathtracing/displacement_triangle_budget" type="int" setter="" getter="" default="262144">
+			The triangles a displacing surface's dice mesh holds past its own (see [member rendering/pathtracing/tessellated_displacement]). When the dice rate would need more, the rate coarsens for that surface until it fits, so memory stays bounded.
 		</member>
 		<member name="rendering/pathtracing/opacity_micromap_scale" type="float" setter="" getter="" default="2.0">
 			The alpha texels one opacity micromap micro-triangle covers; a triangle's level follows its area in texels. Lower values resolve cutout edges finer at more memory. See [member rendering/pathtracing/opacity_micromaps].
