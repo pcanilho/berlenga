@@ -51,6 +51,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_dice.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -1025,6 +1026,9 @@ struct RTDeformedGeometrySource {
 	// A built opacity micromap of the surface's LOD 0 triangles (captured surfaces, render_raytracing_omm.cpp): the
 	// capture keeps the mesh's triangle order, so the classic BLAS carries it.
 	RTOmmEntry *omm = nullptr;
+	// The capture is of the surface's dice mesh (tessellated displacement): its geometry comes from that mesh surface,
+	// its topology changes every capture, and its points have no previous positions of their own.
+	void *dice_surface = nullptr;
 
 	// False for static surfaces, which are traced from their mesh buffers.
 	bool is_deformed() const { return captured || current_vb.is_valid(); }
@@ -1157,6 +1161,9 @@ struct RTCaptureRequest {
 	bool committed = false; // Set by build_tlas once the recorded capture replaced the surface's kept capture.
 	void *cage_corners = nullptr; // Mesh surface drawn in place of the surface's own: its tetrahedral cage's corners.
 	bool rest_records = false; // The rest record pass of a grass tile (RenderRaytracing::RestTile): 64 bytes a copy.
+	// Mesh surface drawn in place of the surface's own: its dice mesh (tessellated displacement), drawn with the
+	// vertex count the dicing wrote (RenderRaytracing::get_dice_draw_args).
+	void *dice_surface = nullptr;
 };
 
 // The path tracer's mesh LOD of a view (rendering/pathtracing/mesh_lod): threshold 0 = full detail.
@@ -1804,6 +1811,7 @@ class RenderRaytracing {
 		bool rebuild = false; // Rebuild the BLAS from the new capture instead of refitting it.
 		bool keeps_capture = false; // A rebuild for another set of owner records only: the last capture is traced until then.
 		RTVertexCapture::Stamps inputs; // Committed to the entry once the request is recorded.
+		void *dice_surface = nullptr; // The entry is built from the surface's dice mesh (tessellated displacement).
 	};
 	struct CaptureCandidate {
 		const void *surf = nullptr; // RenderForwardClustered::GeometryInstanceSurfaceDataCache.
@@ -2422,6 +2430,52 @@ private:
 	uint64_t omm_budget_bytes = 0; // rendering/pathtracing/opacity_micromap_budget_mb; 0 = none.
 	uint64_t omm_live_bytes = 0; // Micromaps built and not yet released.
 	RID omm_sampler;
+	// Tessellated displacement (render_raytracing_dice.cpp, docs/ideas/tessellated-displacement.md): a displacing
+	// surface's capture is of its dice mesh, rewritten every frame by the dice compute pass.
+	struct DiceJob {
+		void *source_surface = nullptr; // The mesh surface diced.
+		uint64_t source_counter = 0; // Its RT invalidation counter when the job was made.
+		RID mesh; // The dice mesh: one surface in the source's attribute layout, uncompressed, 32 or 16-bit indices.
+		void *surface = nullptr;
+		uint32_t base_triangles = 0;
+		uint32_t extra_vertices = 0; // Capacity past the base region (a copy of every base triangle).
+		uint32_t extra_triangles = 0;
+		uint32_t vertex_capacity = 0;
+		uint32_t index_bytes = 0;
+		RID rows; // Source and dice mesh geometry rows.
+		RID params;
+		RID counters; // Counters, then the capture draw's indirect arguments.
+		RID uniform_sets[4];
+		Transform3D transform; // Mesh to world, as captured this frame.
+		uint64_t last_frame = 0;
+	};
+	HashMap<const void *, DiceJob> dice_jobs; // By surface cache.
+	struct DiceShader {
+		enum Mode {
+			MODE_COUNT,
+			MODE_SCALE,
+			MODE_EMIT,
+			MODE_ARGS,
+			MODE_MAX,
+		};
+		RaytracingDiceShaderRD shader;
+		RID version;
+		RID version_shader[MODE_MAX];
+		RID pipeline[MODE_MAX];
+	} dice_shader;
+	RID dice_table; // RTTessTable: configs, packed vertices, packed triangles.
+	uint32_t dice_table_vertex_base = 0;
+	uint32_t dice_table_triangle_base = 0;
+	bool dice_initialized = false;
+	bool dice_available = false;
+	void _dice_initialize();
+	void _dice_finalize();
+	void _dice_free_job(DiceJob &r_job);
+	// The dice mesh surface p_surf's capture draws this frame, made or resized as needed; null when it isn't diced.
+	void *_dice_prepare(const void *p_surf, const Transform3D &p_transform);
+	// Frees the jobs of surfaces not diced for a while.
+	void _dice_prune();
+
 	struct OmmShader {
 		enum Mode {
 			MODE_PYRAMID_BASE,
@@ -2778,6 +2832,11 @@ public:
 	// After the capture draws: copies this frame's rest records from the capture arena into their tiles' buffers.
 	void copy_rest_records(const LocalVector<RTCaptureRequest> &p_requests);
 	bool is_cage_animated_surface(const void *p_surf, RTVertexCapture::Mode p_mode) const;
+	// Tessellated displacement (render_raytracing_dice.cpp): dices the dice meshes of this view's requests. Call
+	// before the capture draws are recorded, outside any draw list.
+	void dispatch_dicing(const RenderDataRD *p_render_data, const LocalVector<RTCaptureRequest> &p_requests);
+	// Buffer and byte offset of the non-indexed indirect draw arguments of p_surf's dice mesh capture.
+	bool get_dice_draw_args(const void *p_surf, RID &r_buffer, uint32_t &r_offset) const;
 	// Changes whenever the vertex capture mode does; surfaces eligible for capture change with it.
 	uint32_t get_capture_mode_version() const { return capture_mode_version; }
 

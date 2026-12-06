@@ -95,6 +95,8 @@ public:
 		// rest shapes, captured with IN_RT_REST on from canonical instance data (the material's owner says which:
 		// GrassField3D.get_rest_variant_custom), scaled per copy (docs/ideas/grass.md, "Rest variants").
 		bool rest_variants = false;
+		// vertex() writes DISPLACEMENT: the path tracer dices the surface first (tessellated displacement).
+		bool displaces = false;
 		VertexDependencies dependencies;
 		uint32_t code_version = 0;
 	};

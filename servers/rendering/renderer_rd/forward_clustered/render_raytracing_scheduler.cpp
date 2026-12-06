@@ -268,6 +268,26 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 			continue;
 		}
 
+		// Items whose geometry is made anew every frame (dice meshes of tessellated displacement) update each frame
+		// outside the budgets. A group with such a member updates whole, as groups do.
+		bool every_frame = false;
+		for (uint32_t m = i; m != UINT32_MAX; m = group_next[m]) {
+			every_frame = every_frame || p_items[m].every_frame;
+		}
+		if (every_frame) {
+			for (uint32_t m = i; m != UINT32_MAX; m = group_next[m]) {
+				const RTSchedulerItem &item = p_items[m];
+				const bool history = _has_history(item);
+				if (history && !item.needs_build && frame == slot_last_update[item.slot]) {
+					continue; // Already updated this frame by another viewport (shared entry).
+				}
+				r_actions[m] = (item.needs_build || !history) ? RT_SCHEDULER_REBUILD : RT_SCHEDULER_REFIT;
+				_record(item, uint16_t(MAX(budgets.rebuild_interval_frames, 1u)), r_actions[m] == RT_SCHEDULER_REBUILD);
+				stats.every_frame++;
+			}
+			continue;
+		}
+
 		Candidate candidate;
 		candidate.index = i;
 		candidate.order = p_items[i].slot - cursor;
