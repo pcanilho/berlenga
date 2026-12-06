@@ -4677,7 +4677,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 	{
 		// Mesh shading occlusion pyramid (mesh_hiz.glsl); black (never occluding) outside the opaque colour pass.
 		RD::Uniform u;
-		u.binding = 43;
+		u.binding = 44;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		RID hiz = mesh_hiz.texture.is_valid() ? mesh_hiz.texture : (mesh_hiz.phase != 0 ? mesh_hiz.prev_texture : RID());
 		u.append_id(hiz.is_valid() ? hiz : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
@@ -4685,14 +4685,14 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 	}
 	{
 		RD::Uniform u;
-		u.binding = 44;
+		u.binding = 45;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(mesh_hiz.recheck_list);
 		uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
-		u.binding = 45;
+		u.binding = 46;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(mesh_hiz.recheck_args);
 		uniforms.push_back(u);
