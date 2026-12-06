@@ -3121,6 +3121,36 @@
 			The VoxelGI quality to use. High quality leads to more precise lighting and better reflections, but is slower to render. This setting does not affect the baked data and doesn't require baking the [VoxelGI] again to apply.
 			[b]Note:[/b] This property is only read when the project starts. To control VoxelGI quality at runtime, call [method RenderingServer.voxel_gi_set_quality] instead.
 		</member>
+		<member name="rendering/gpu_driven/cluster_culling" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], mesh surfaces with clusters (see [member rendering/gpu_driven/cluster_culling_min_triangles]) are drawn in Forward+ raster views by clusters of up to 128 triangles: a compute pass tests each cluster of each instance against the view, against its normal cone (whole clusters facing away from the camera) and, in the camera's motion vector pass, against the depth pyramid, and each cluster that passes for any instance is drawn once, instanced over those instances, through indirect draws whose count the GPU writes. Hidden clusters would be clipped, back-face culled or fail the depth test anyway, so the picture does not change. Needs [code]drawIndirectCount[/code] (Vulkan 1.2). Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/cluster_lod" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] when a mesh surface with clusters is created (see [member rendering/gpu_driven/cluster_culling_min_triangles]), its clusters form a cluster LOD hierarchy (meshoptimizer's clusterlod: groups of clusters simplified together with their shared borders locked, level after level) instead of one set per LOD, and Forward+ raster views draw each part of the mesh at the coarsest level whose error stays under [member Viewport.mesh_lod_threshold] from the camera, cluster by cluster, so a large mesh is fine near the camera and coarse far away within one draw. Path tracing keeps the full mesh. Turning it off at runtime draws such meshes by their discrete LODs, whole.
+		</member>
+		<member name="rendering/gpu_driven/cluster_lod_threshold_scale" type="float" setter="" getter="" default="0.25">
+			The share of [member Viewport.mesh_lod_threshold] a cluster's simplification error may cover on screen before a finer level of the cluster LOD hierarchy (see [member rendering/gpu_driven/cluster_lod]) is drawn. The hierarchy's error is the geometric deviation, a stricter measure than the discrete LODs' edge length: at 0.25 it keeps more detail than the discrete LODs at the full threshold. [code]0[/code] draws the original geometry. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/cluster_culling_min_triangles" type="int" setter="" getter="" default="4096">
+			Mesh surfaces with at least this many triangles get clusters built when they are created, for the full mesh and each LOD that still has this many (in the order meshoptimizer's [code]meshopt_buildMeshlets[/code] gives, kept in a second index buffer per level), for [member rendering/gpu_driven/cluster_culling]. Only applies to surfaces created after the project starts with [member rendering/gpu_driven/cluster_culling] on.
+		</member>
+		<member name="rendering/gpu_driven/color_pass_occlusion" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] (with [member rendering/gpu_driven/occlusion_culling] on), the camera's opaque [MultiMesh] instances and mesh clusters (see [member rendering/gpu_driven/cluster_culling]), drawn in full by the depth pre-pass, are tested again against the pre-pass's depth pyramid before the opaque colour pass, which then skips those hidden behind what the pre-pass drew. Hidden instances would fail the depth test anyway, so the picture does not change. Not used with MSAA or in reflection probes. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/instance_state" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], shaders with an [code]instance_state()[/code] function have it run once per [MultiMesh] instance per frame in compute (Forward+ only), and their [code]vertex()[/code] reads the result through [code]INSTANCE_STATE_0[/code] to [code]INSTANCE_STATE_3[/code] instead of working out per-instance values (such as wind) in every vertex of every pass. When [code]false[/code], [code]INSTANCE_STATE_VALID[/code] is [code]false[/code] and [code]vertex()[/code] uses its own fallback. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/multimesh_culling" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], each [MultiMesh] of 64 or more instances drawn by the camera or a shadow pass (Forward+ only) has its instances tested against that view in compute, and only those inside it are drawn, through an indirect draw. The path tracer always keeps every instance. When [code]false[/code], a [MultiMesh] draws all its instances in every view it touches. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/multimesh_lod" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a culled MultiMesh draw (see [member rendering/gpu_driven/multimesh_culling]) picks each instance's mesh LOD from that instance's own distance and scale, with the same test a lone mesh instance uses, and draws each LOD in its own indirect draw. If [code]false[/code], every instance of the MultiMesh draws at the LOD of the point of its bounds nearest the camera. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/multimesh_visibility_range" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [MultiMesh] instance with a visibility range that fades itself ([constant GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF]) applies that range to each of its instances by the instance's own distance, on the GPU, instead of to the whole [MultiMesh] by its center: instances outside the range are not drawn, and those within a margin crossfade with a dither, staying opaque, so two [MultiMesh]es holding the same instances with adjoining ranges (a near and a far form) swap each instance on its own. Used by the camera's raster views (not path traced, not reflection probes, one view) when [member rendering/gpu_driven/multimesh_culling] is on. If [code]false[/code], the whole [MultiMesh] fades by its center with alpha blending. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/occlusion_culling" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] (and [member rendering/gpu_driven/multimesh_culling] is on), the camera's motion vector pass also skips [MultiMesh] instances hidden behind what the depth pre-pass drew: a depth pyramid of the pre-pass is built in compute and each instance's box is tested against it. Hidden instances would fail the depth test anyway, so the picture does not change. Not used with MSAA or in reflection probes. Read every frame.
+		</member>
 		<member name="rendering/lightmapping/bake_performance/max_rays_per_pass" type="int" setter="" getter="" default="4">
 			The maximum number of rays that can be thrown per pass when baking lightmaps with [LightmapGI]. Depending on the scene, adjusting this value may result in higher GPU utilization when baking lightmaps, leading to faster bake times.
 			[b]Note:[/b] Using a value that is too high for your system can cause crashes due to the GPU being unresponsive for long periods of time, and the graphics driver being reset by the OS.
@@ -3659,6 +3689,9 @@
 		<member name="rendering/rendering_device/acceleration_structure/max_scratch_buffer_size_mb" type="int" setter="" getter="" default="256">
 			The maximum size in megabytes of the scratch buffer shared by acceleration structures built together in one batch, as the path tracer does. Builds take consecutive ranges of it. The buffer starts small and doubles whenever the rest is too small, until it reaches this size; after that, the next build waits for the previous ones and starts over at the beginning. Larger values let more builds run concurrently. A single build that needs more than this grows the buffer to fit and prints a warning.
 		</member>
+		<member name="rendering/rendering_device/async_compute" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and the GPU has a compute queue family of its own, passes that opt in run on a compute queue beside the main queue. Today that is the path tracer's acceleration structure builds: the main queue signals after the work the builds depend on and waits before the first work that reads them, so the sky, lights and other work recorded in between overlap the builds. Buffers are then shared by both queue families. Frames are unchanged; GPU timestamps around an async pass no longer measure it. The environment variable [code]RD_ASYNC_COMPUTE[/code] ([code]0[/code], [code]1[/code], or [code]force[/code] to use a second queue of the main family for testing) overrides this setting.
+		</member>
 		<member name="rendering/rendering_device/d3d12/agility_sdk_version" type="int" setter="" getter="" default="618">
 			Version code of the [url=https://devblogs.microsoft.com/directx/directx12agility/]Direct3D 12 Agility SDK[/url] to use ([code]D3D12SDKVersion[/code]). This must match the [i]minor[/i] version that is installed next to the editor binary and in the export templates directory for the current editor version. For example, if you have [code]1.618.5[/code] installed, you need to input [code]618[/code] here.
 		</member>
@@ -3728,6 +3761,9 @@
 		<member name="rendering/rendering_device/fallback_to_vulkan" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer will fall back to Vulkan if Direct3D 12 (on Windows) or Metal (on macOS x86_64) are not supported. The fallback is always attempted regardless of this setting if Direct3D 12 (Windows) or Metal (macOS) driver support was disabled at compile time.
 			[b]Note:[/b] This setting is implemented on Windows and macOS.
+		</member>
+		<member name="rendering/rendering_device/parallel_command_recording" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the render graph replays a large frame into several command buffers on worker threads, cut between its dependency levels and balanced by recorded size, and submits them together in order. The commands, barriers and their order are the same as with one command buffer, so frames are unchanged; the render thread spends less time recording. Small frames, frames that need the swap chain blit or a driver workaround in a command buffer of their own, and runs with [code]--accurate-breadcrumbs[/code] record on one thread, and so does a CPU device (software Vulkan), where recording on several threads costs more than it saves. The environment variable [code]RD_PARALLEL_RECORDING[/code] ([code]0[/code] or [code]1[/code]) overrides this setting.
 		</member>
 		<member name="rendering/rendering_device/pipeline_cache/enable" type="bool" setter="" getter="" default="true">
 			Enable the pipeline cache that is saved to disk if the graphics API supports it.

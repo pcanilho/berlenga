@@ -32,6 +32,7 @@
 
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/instance_state.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_billboard.h"
@@ -382,6 +383,20 @@ public:
 		};
 		RTClassification *rt = nullptr;
 
+		// Instance state (docs/ideas/gpu-driven-plants.md): the shader's instance_state(), compiled for the compute pass
+		// that runs it once per MultiMesh record per frame. Not valid when the shader has none.
+		struct InstanceState {
+			bool valid = false;
+			RID version;
+			RID pipeline;
+			uint32_t per = 0; // STATE_n written: vec4s per record
+			bool cull = false; // writes CULL
+			uint32_t ubo_size = 0;
+			Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
+		} instance_state;
+		void _compile_instance_state();
+		void _free_instance_state();
+
 		enum RTBlendClass {
 			RT_BLEND_OPAQUE,
 			RT_BLEND_MIX,
@@ -522,6 +537,9 @@ public:
 		virtual void set_render_priority(int p_priority);
 		virtual void set_next_pass(RID p_pass);
 		virtual bool update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty);
+		// The material's uniforms and textures for the instance state pass (its set 3), made on first use.
+		RID instance_state_uniform_set;
+		RID get_instance_state_uniform_set();
 		virtual ~MaterialData();
 	};
 
@@ -532,6 +550,21 @@ public:
 
 	SceneForwardClusteredShaderRD shader;
 	ShaderCompiler compiler;
+
+	// Instance state pass (docs/ideas/gpu-driven-plants.md).
+	enum {
+		INSTANCE_STATE_SET_BASE = 0, // samplers, global shader uniforms
+		INSTANCE_STATE_SET_MULTIMESH = 1, // records, state
+		INSTANCE_STATE_SET_FRAME = 2, // dispatch parameters, frame
+		INSTANCE_STATE_SET_MATERIAL = 3,
+		INSTANCE_STATE_SAMPLERS_BINDING_FIRST_INDEX = 3,
+	};
+	InstanceStateShaderRD instance_state_shader;
+	ShaderCompiler instance_state_compiler;
+	RID instance_state_default_version;
+	RID instance_state_default_shader_rd;
+	RID instance_state_base_uniform_set;
+	RID get_instance_state_base_uniform_set();
 	bool emulate_point_size = false;
 	bool depth_prepass_enabled = false;
 

@@ -30,6 +30,9 @@
 
 #include "rendering_device_graph.h"
 
+#include "core/config/engine.h"
+#include "core/os/os.h"
+
 #define PRINT_RENDER_GRAPH 0
 #define FORCE_FULL_ACCESS_BITS 0
 #define PRINT_RESOURCE_TRACKER_TOTAL 0
@@ -1030,6 +1033,11 @@ void RenderingDeviceGraph::_run_draw_list_command(RDD::CommandBufferID p_command
 				driver->command_render_draw_indexed_indirect(p_command_buffer, draw_indexed_indirect_instruction->buffer, draw_indexed_indirect_instruction->offset, draw_indexed_indirect_instruction->draw_count, draw_indexed_indirect_instruction->stride);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectInstruction);
 			} break;
+			case DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT_COUNT: {
+				const DrawListDrawIndexedIndirectCountInstruction *count_instruction = reinterpret_cast<const DrawListDrawIndexedIndirectCountInstruction *>(instruction);
+				driver->command_render_draw_indexed_indirect_count(p_command_buffer, count_instruction->buffer, count_instruction->offset, count_instruction->buffer, count_instruction->count_offset, count_instruction->max_draw_count, count_instruction->stride);
+				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectCountInstruction);
+			} break;
 			case DrawListInstruction::TYPE_DRAW_MESH_TASKS: {
 				const DrawListDrawMeshTasksInstruction *mesh_instruction = reinterpret_cast<const DrawListDrawMeshTasksInstruction *>(instruction);
 				driver->command_render_draw_mesh_tasks(p_command_buffer, mesh_instruction->group_count[0], mesh_instruction->group_count[1], mesh_instruction->group_count[2]);
@@ -1226,7 +1234,7 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 
 				const RecordedDrawListCommand *draw_list_command = reinterpret_cast<const RecordedDrawListCommand *>(command);
 
-				if (draw_list_command->split_cmd_buffer) {
+				if (draw_list_command->split_cmd_buffer && replay_allows_split) {
 					// Create or reuse a command buffer and finish recording the current one.
 					driver->command_buffer_end(r_command_buffer);
 
@@ -1430,14 +1438,14 @@ void RenderingDeviceGraph::_boost_priority_for_render_commands(RecordedCommandSo
 	}
 }
 
-void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier) {
+void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier, BarrierGroup &r_barrier_group) {
 	if (!driver_honors_barriers) {
 		return;
 	}
 
-	barrier_group.clear();
-	barrier_group.src_stages = RDD::PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-	barrier_group.dst_stages = RDD::PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+	r_barrier_group.clear();
+	r_barrier_group.src_stages = RDD::PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+	r_barrier_group.dst_stages = RDD::PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
 
 	for (uint32_t i = 0; i < p_sorted_commands_count; i++) {
 		const uint32_t command_index = p_sorted_commands[i].index;
@@ -1449,27 +1457,27 @@ void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBuffe
 #endif
 
 		// Merge command's stage bits with the barrier group.
-		barrier_group.src_stages = barrier_group.src_stages | command->previous_stages;
-		barrier_group.dst_stages = barrier_group.dst_stages | command->next_stages;
+		r_barrier_group.src_stages = r_barrier_group.src_stages | command->previous_stages;
+		r_barrier_group.dst_stages = r_barrier_group.dst_stages | command->next_stages;
 
 		// Merge command's memory barrier bits with the barrier group.
-		barrier_group.memory_barrier.src_access = barrier_group.memory_barrier.src_access | command->memory_barrier.src_access;
-		barrier_group.memory_barrier.dst_access = barrier_group.memory_barrier.dst_access | command->memory_barrier.dst_access;
+		r_barrier_group.memory_barrier.src_access = r_barrier_group.memory_barrier.src_access | command->memory_barrier.src_access;
+		r_barrier_group.memory_barrier.dst_access = r_barrier_group.memory_barrier.dst_access | command->memory_barrier.dst_access;
 
 		// Gather texture barriers.
 		for (int32_t j = 0; j < command->normalization_barrier_count; j++) {
 			const RDD::TextureBarrier &recorded_barrier = command_normalization_barriers[command->normalization_barrier_index + j];
-			barrier_group.normalization_barriers.push_back(recorded_barrier);
+			r_barrier_group.normalization_barriers.push_back(recorded_barrier);
 #if PRINT_COMMAND_RECORDING
-			print_line(vformat("Normalization Barrier #%d", barrier_group.normalization_barriers.size() - 1));
+			print_line(vformat("Normalization Barrier #%d", r_barrier_group.normalization_barriers.size() - 1));
 #endif
 		}
 
 		for (int32_t j = 0; j < command->transition_barrier_count; j++) {
 			const RDD::TextureBarrier &recorded_barrier = command_transition_barriers[command->transition_barrier_index + j];
-			barrier_group.transition_barriers.push_back(recorded_barrier);
+			r_barrier_group.transition_barriers.push_back(recorded_barrier);
 #if PRINT_COMMAND_RECORDING
-			print_line(vformat("Transition Barrier #%d", barrier_group.transition_barriers.size() - 1));
+			print_line(vformat("Transition Barrier #%d", r_barrier_group.transition_barriers.size() - 1));
 #endif
 		}
 
@@ -1477,52 +1485,377 @@ void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBuffe
 		// Gather buffer barriers.
 		for (int32_t j = 0; j < command->buffer_barrier_count; j++) {
 			const RDD::BufferBarrier &recorded_barrier = command_buffer_barriers[command->buffer_barrier_index + j];
-			barrier_group.buffer_barriers.push_back(recorded_barrier);
+			r_barrier_group.buffer_barriers.push_back(recorded_barrier);
 		}
 #endif
 
 		// Gather acceleration structure barriers.
 		for (int32_t j = 0; j < command->acceleration_structure_barrier_count; j++) {
 			const RDD::AccelerationStructureBarrier &recorded_barrier = command_acceleration_structure_barriers[command->acceleration_structure_barrier_index + j];
-			barrier_group.acceleration_structure_barriers.push_back(recorded_barrier);
+			r_barrier_group.acceleration_structure_barriers.push_back(recorded_barrier);
 		}
 	}
 
 	if (p_full_memory_barrier) {
-		barrier_group.src_stages = RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT;
-		barrier_group.dst_stages = RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT;
-		barrier_group.memory_barrier.src_access = RDD::BARRIER_ACCESS_MEMORY_READ_BIT | RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
-		barrier_group.memory_barrier.dst_access = RDD::BARRIER_ACCESS_MEMORY_READ_BIT | RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
+		r_barrier_group.src_stages = RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT;
+		r_barrier_group.dst_stages = RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT;
+		r_barrier_group.memory_barrier.src_access = RDD::BARRIER_ACCESS_MEMORY_READ_BIT | RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
+		r_barrier_group.memory_barrier.dst_access = RDD::BARRIER_ACCESS_MEMORY_READ_BIT | RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
 	}
 
-	const bool is_memory_barrier_empty = barrier_group.memory_barrier.src_access.is_empty() && barrier_group.memory_barrier.dst_access.is_empty();
-	const bool are_texture_barriers_empty = barrier_group.normalization_barriers.is_empty() && barrier_group.transition_barriers.is_empty();
+	const bool is_memory_barrier_empty = r_barrier_group.memory_barrier.src_access.is_empty() && r_barrier_group.memory_barrier.dst_access.is_empty();
+	const bool are_texture_barriers_empty = r_barrier_group.normalization_barriers.is_empty() && r_barrier_group.transition_barriers.is_empty();
 #if USE_BUFFER_BARRIERS
-	const bool are_buffer_barriers_empty = barrier_group.buffer_barriers.is_empty();
+	const bool are_buffer_barriers_empty = r_barrier_group.buffer_barriers.is_empty();
 #else
 	const bool are_buffer_barriers_empty = true;
 #endif
-	const bool are_acceleration_structure_barriers_empty = barrier_group.acceleration_structure_barriers.is_empty();
+	const bool are_acceleration_structure_barriers_empty = r_barrier_group.acceleration_structure_barriers.is_empty();
 	if (is_memory_barrier_empty && are_texture_barriers_empty && are_buffer_barriers_empty && are_acceleration_structure_barriers_empty) {
 		// Commands don't require synchronization.
 		return;
 	}
 
-	const VectorView<RDD::MemoryAccessBarrier> memory_barriers = !is_memory_barrier_empty ? barrier_group.memory_barrier : VectorView<RDD::MemoryAccessBarrier>();
-	const VectorView<RDD::TextureBarrier> texture_barriers = barrier_group.normalization_barriers.is_empty() ? barrier_group.transition_barriers : barrier_group.normalization_barriers;
+	const VectorView<RDD::MemoryAccessBarrier> memory_barriers = !is_memory_barrier_empty ? r_barrier_group.memory_barrier : VectorView<RDD::MemoryAccessBarrier>();
+	const VectorView<RDD::TextureBarrier> texture_barriers = r_barrier_group.normalization_barriers.is_empty() ? r_barrier_group.transition_barriers : r_barrier_group.normalization_barriers;
 #if USE_BUFFER_BARRIERS
-	const VectorView<RDD::BufferBarrier> buffer_barriers = !are_buffer_barriers_empty ? barrier_group.buffer_barriers : VectorView<RDD::BufferBarrier>();
+	const VectorView<RDD::BufferBarrier> buffer_barriers = !are_buffer_barriers_empty ? r_barrier_group.buffer_barriers : VectorView<RDD::BufferBarrier>();
 #else
 	const VectorView<RDD::BufferBarrier> buffer_barriers = VectorView<RDD::BufferBarrier>();
 #endif
-	const VectorView<RDD::AccelerationStructureBarrier> acceleration_structure_barriers = !are_acceleration_structure_barriers_empty ? barrier_group.acceleration_structure_barriers : VectorView<RDD::AccelerationStructureBarrier>();
+	const VectorView<RDD::AccelerationStructureBarrier> acceleration_structure_barriers = !are_acceleration_structure_barriers_empty ? r_barrier_group.acceleration_structure_barriers : VectorView<RDD::AccelerationStructureBarrier>();
 
-	driver->command_pipeline_barrier(p_command_buffer, barrier_group.src_stages, barrier_group.dst_stages, memory_barriers, buffer_barriers, texture_barriers, acceleration_structure_barriers);
+	driver->command_pipeline_barrier(p_command_buffer, r_barrier_group.src_stages, r_barrier_group.dst_stages, memory_barriers, buffer_barriers, texture_barriers, acceleration_structure_barriers);
 
-	bool separate_texture_barriers = !barrier_group.normalization_barriers.is_empty() && !barrier_group.transition_barriers.is_empty();
+	bool separate_texture_barriers = !r_barrier_group.normalization_barriers.is_empty() && !r_barrier_group.transition_barriers.is_empty();
 	if (separate_texture_barriers) {
-		driver->command_pipeline_barrier(p_command_buffer, barrier_group.src_stages, barrier_group.dst_stages, VectorView<RDD::MemoryAccessBarrier>(), VectorView<RDD::BufferBarrier>(), barrier_group.transition_barriers, VectorView<RDD::AccelerationStructureBarrier>());
+		driver->command_pipeline_barrier(p_command_buffer, r_barrier_group.src_stages, r_barrier_group.dst_stages, VectorView<RDD::MemoryAccessBarrier>(), VectorView<RDD::BufferBarrier>(), r_barrier_group.transition_barriers, VectorView<RDD::AccelerationStructureBarrier>());
 	}
+}
+
+// Parallel recording. Segments shorter than this many recorded bytes are not worth a command buffer and a task of
+// their own: a draw with its binds is roughly 100 to 200 bytes, so this is a few hundred draws.
+static constexpr uint64_t PARALLEL_RECORDING_MIN_SEGMENT_BYTES = 32 * 1024;
+static constexpr uint32_t PARALLEL_RECORDING_MAX_SEGMENTS = 8;
+// Fixed cost of any command besides its instruction stream (barrier gathering, label checks, the call itself).
+static constexpr uint64_t PARALLEL_RECORDING_COMMAND_BYTES = 64;
+
+bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort> &r_sorted_commands, LocalVector<uint32_t> &r_level_starts, bool p_full_barriers, RDD::CommandBufferID p_main_command_buffer, CommandBufferPool &r_command_buffer_pool) {
+	r_command_buffer_pool.parallel_buffers_used = 0;
+	r_command_buffer_pool.submit_buffers.clear();
+	r_command_buffer_pool.submissions.clear();
+	if (!parallel_recording && !async_compute) {
+		return false;
+	}
+	if (!command_queue_family || driver_workarounds.avoid_compute_after_draw || Engine::get_singleton()->is_accurate_breadcrumbs_enabled()) {
+		// The workaround splits command buffers mid-frame itself; accurate breadcrumbs need one recording order.
+		return false;
+	}
+
+	// The frame's first acceleration structure build batch marked async, if any.
+	int32_t async_position = -1;
+	if (async_compute) {
+		for (uint32_t i = 0; i < r_sorted_commands.size(); i++) {
+			const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[r_sorted_commands[i].index]]);
+			if (command->type == RecordedCommand::TYPE_ACCELERATION_STRUCTURE_BUILD_BATCH && reinterpret_cast<const RecordedAccelerationStructureBuildBatchCommand *>(command)->async_compute) {
+				async_position = int32_t(i);
+				break;
+			}
+		}
+	}
+	if (!parallel_recording && async_position < 0) {
+		return false;
+	}
+
+	// Command buffers for the most segments a frame can have (the parts add up to three cuts), made before anything
+	// is changed so a failure leaves the frame to the serial path.
+	while (r_command_buffer_pool.parallel_pools.size() < PARALLEL_RECORDING_MAX_SEGMENTS + 3) {
+		RDD::CommandPoolID pool = driver->command_pool_create(command_queue_family, RDD::COMMAND_BUFFER_TYPE_PRIMARY);
+		ERR_FAIL_COND_V(!pool, false);
+		RDD::CommandBufferID buffer = driver->command_buffer_create(pool);
+		ERR_FAIL_COND_V(!buffer, false);
+		r_command_buffer_pool.parallel_pools.push_back(pool);
+		r_command_buffer_pool.parallel_buffers.push_back(buffer);
+	}
+	if (async_position >= 0 && !r_command_buffer_pool.async_pool) {
+		r_command_buffer_pool.async_pool = driver->command_pool_create(async_compute_queue_family, RDD::COMMAND_BUFFER_TYPE_PRIMARY);
+		ERR_FAIL_COND_V(!r_command_buffer_pool.async_pool, false);
+		r_command_buffer_pool.async_buffer = driver->command_buffer_create(r_command_buffer_pool.async_pool);
+		r_command_buffer_pool.async_fork_semaphore = driver->semaphore_create();
+		r_command_buffer_pool.async_join_semaphore = driver->semaphore_create();
+		ERR_FAIL_COND_V(!r_command_buffer_pool.async_buffer || !r_command_buffer_pool.async_fork_semaphore || !r_command_buffer_pool.async_join_semaphore, false);
+	}
+
+	// Async compute: take the batch out of its level. The main queue's part 0 is the levels before it (the fork
+	// signals after them), part 1 the levels up to the first one with a command that depends on it, part 2 the rest
+	// (the join waits before them). Part 1 is independent of the batch by the graph's own edges.
+	uint32_t level_count = r_level_starts.size() - 1;
+	uint32_t fork_level = level_count;
+	uint32_t join_level = level_count;
+	RecordedCommandSort async_command_sort;
+	if (async_position >= 0) {
+		async_command_sort = r_sorted_commands[async_position];
+		// Level values come from the longest path to each command; map them to indices of r_level_starts.
+		const auto level_index_of = [&](uint32_t p_level_value) -> uint32_t {
+			for (uint32_t l = 0; l < level_count; l++) {
+				if (r_sorted_commands[r_level_starts[l]].level == p_level_value) {
+					return l;
+				}
+			}
+			return level_count;
+		};
+		const uint32_t async_level = level_index_of(async_command_sort.level);
+		uint32_t join_level_value = UINT32_MAX;
+		thread_local LocalVector<uint32_t> command_levels;
+		command_levels.resize(command_count);
+		for (uint32_t i = 0; i < r_sorted_commands.size(); i++) {
+			command_levels[r_sorted_commands[i].index] = r_sorted_commands[i].level;
+		}
+		const RecordedCommand *async_command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[async_command_sort.index]]);
+		int32_t adjacency_list_index = async_command->adjacent_command_list_index;
+		while (adjacency_list_index >= 0) {
+			const RecordedCommandListNode &node = command_list_nodes[adjacency_list_index];
+			join_level_value = MIN(join_level_value, command_levels[node.command_index]);
+			adjacency_list_index = node.next_list_index;
+		}
+		join_level = join_level_value == UINT32_MAX ? level_count : level_index_of(join_level_value);
+		DEV_ASSERT(join_level > async_level);
+
+		r_sorted_commands.remove_at(async_position);
+		for (uint32_t l = async_level + 1; l < r_level_starts.size(); l++) {
+			r_level_starts[l]--;
+		}
+		if (r_level_starts[async_level] == r_level_starts[async_level + 1]) {
+			// The batch was alone in its level.
+			r_level_starts.remove_at(async_level);
+			level_count--;
+			join_level--;
+		}
+		fork_level = async_level;
+	}
+
+	// Weigh the levels by recorded bytes; driver callbacks keep their level on the calling thread.
+	thread_local LocalVector<uint64_t> level_weights;
+	thread_local LocalVector<uint8_t> level_has_callback;
+	level_weights.resize(level_count);
+	level_has_callback.resize(level_count);
+	uint64_t total_weight = 0;
+	for (uint32_t l = 0; l < level_count; l++) {
+		uint64_t weight = 0;
+		bool has_callback = false;
+		for (uint32_t i = r_level_starts[l]; i < r_level_starts[l + 1]; i++) {
+			const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[r_sorted_commands[i].index]]);
+			weight += PARALLEL_RECORDING_COMMAND_BYTES;
+			switch (command->type) {
+				case RecordedCommand::TYPE_DRAW_LIST: {
+					weight += reinterpret_cast<const RecordedDrawListCommand *>(command)->instruction_data_size;
+				} break;
+				case RecordedCommand::TYPE_COMPUTE_LIST: {
+					weight += reinterpret_cast<const RecordedComputeListCommand *>(command)->instruction_data_size;
+				} break;
+				case RecordedCommand::TYPE_RAYTRACING_LIST: {
+					weight += reinterpret_cast<const RecordedRaytracingListCommand *>(command)->instruction_data_size;
+				} break;
+				case RecordedCommand::TYPE_DRIVER_CALLBACK: {
+					// Callbacks (DLSS, Streamline, compositor hooks) are recorded on the render thread, as before.
+					has_callback = true;
+				} break;
+				default: {
+				} break;
+			}
+		}
+		level_weights[l] = weight;
+		level_has_callback[l] = has_callback;
+		total_weight += weight;
+	}
+
+	// Cut into segments: always at the fork and the join, and, with parallel recording, wherever a segment has
+	// reached its share of the recorded bytes (never inside a level, so every barrier group stays with its level).
+	uint64_t target_weight = UINT64_MAX;
+	if (parallel_recording) {
+		const uint32_t thread_count = WorkerThreadPool::get_singleton()->get_thread_count();
+		const uint32_t max_segments = MAX(1u, MIN(PARALLEL_RECORDING_MAX_SEGMENTS, thread_count + 1));
+		const uint64_t min_segment_bytes = parallel_recording_min_segment_bytes > 0 ? parallel_recording_min_segment_bytes : PARALLEL_RECORDING_MIN_SEGMENT_BYTES;
+		target_weight = MAX(min_segment_bytes, total_weight / max_segments);
+	}
+
+	thread_local LocalVector<ParallelSegment> segments;
+	segments.clear();
+	if (async_position >= 0 && fork_level == 0) {
+		// Part 0 is then only the main command buffer with what was recorded into it before the graph.
+		segments.push_back(ParallelSegment());
+	}
+	uint64_t segment_weight = 0;
+	for (uint32_t l = 0; l < level_count; l++) {
+		const uint32_t part = l < fork_level ? 0 : (l < join_level ? 1 : 2);
+		if (segments.is_empty() || segments[segments.size() - 1].part != part || (segments[segments.size() - 1].level_count > 0 && segment_weight >= target_weight)) {
+			ParallelSegment next;
+			next.first_level = l;
+			next.part = part;
+			segments.push_back(next);
+			segment_weight = 0;
+		}
+		ParallelSegment &current = segments[segments.size() - 1];
+		current.level_count++;
+		current.on_calling_thread = current.on_calling_thread || level_has_callback[l];
+		segment_weight += level_weights[l];
+	}
+	if (segments.is_empty()) {
+		segments.push_back(ParallelSegment());
+	}
+	if (async_position >= 0 && segments[segments.size() - 1].part != 2) {
+		// The join needs a submission after the batch even when nothing depends on it in this frame.
+		ParallelSegment last;
+		last.first_level = level_count;
+		last.part = 2;
+		segments.push_back(last);
+	}
+
+	const uint32_t segment_count = segments.size();
+	if (segment_count < 2 && async_position < 0) {
+		return false;
+	}
+
+	// Render passes and framebuffers are created on first use in the framebuffer cache. Create them all here, so
+	// the segments only read the cache.
+	for (uint32_t i = 0; i < command_count; i++) {
+		const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[i]]);
+		if (command->type == RecordedCommand::TYPE_DRAW_LIST) {
+			const RecordedDrawListCommand *draw_list_command = reinterpret_cast<const RecordedDrawListCommand *>(command);
+			if (draw_list_command->framebuffer_cache != nullptr) {
+				RDD::RenderPassID render_pass;
+				RDD::FramebufferID framebuffer;
+				_get_draw_list_render_pass_and_framebuffer(draw_list_command, render_pass, framebuffer);
+			}
+		}
+	}
+
+	ERR_FAIL_COND_V(segment_count - 1 > r_command_buffer_pool.parallel_pools.size(), false);
+
+	// The first segment continues the frame's main command buffer; the others are submitted after it, in order.
+	segments[0].command_buffer = p_main_command_buffer;
+	for (uint32_t i = 1; i < segment_count; i++) {
+		segments[i].command_pool = r_command_buffer_pool.parallel_pools[i - 1];
+		segments[i].command_buffer = r_command_buffer_pool.parallel_buffers[i - 1];
+	}
+
+	// Close the label the frame opened in the main command buffer: every segment opens and closes its own.
+	if (command_label_count > 0) {
+		driver->command_end_label(p_main_command_buffer);
+	}
+
+	thread_local LocalVector<uint32_t> worker_segments;
+	worker_segments.clear();
+	for (uint32_t i = 0; i < segment_count; i++) {
+		if (!parallel_recording) {
+			segments[i].on_calling_thread = true;
+		}
+		if (!segments[i].on_calling_thread) {
+			worker_segments.push_back(i);
+		}
+	}
+	parallel_recording_state.sorted_commands = r_sorted_commands.ptr();
+	parallel_recording_state.level_starts = r_level_starts.ptr();
+	parallel_recording_state.segments = segments.ptr();
+	parallel_recording_state.worker_segments = worker_segments.ptr();
+	parallel_recording_state.full_barriers = p_full_barriers;
+	replay_allows_split = false;
+	WorkerThreadPool::GroupID group = WorkerThreadPool::INVALID_TASK_ID;
+	if (!worker_segments.is_empty()) {
+		group = WorkerThreadPool::get_singleton()->add_template_group_task(this, &RenderingDeviceGraph::_record_parallel_segment_task, &parallel_recording_state, worker_segments.size(), worker_segments.size(), true, SNAME("RenderGraphRecord"));
+	}
+	for (uint32_t i = 0; i < segment_count; i++) {
+		if (segments[i].on_calling_thread) {
+			_record_parallel_segment(segments[i]);
+		}
+	}
+
+	if (async_position >= 0) {
+		// The batch alone, on the compute queue. Its own barrier group is the semaphore wait; the batch records the
+		// barriers between its builds itself.
+		RDD::CommandBufferID async_buffer = r_command_buffer_pool.async_buffer;
+		driver->command_pool_reset(r_command_buffer_pool.async_pool);
+		driver->command_buffer_begin(async_buffer);
+		int32_t current_label_index = -1;
+		int32_t current_label_level = -1;
+		_run_label_command_change(async_buffer, -1, -1, true, true, nullptr, 0, current_label_index, current_label_level);
+		CommandBufferPool unused_command_buffer_pool;
+		_run_render_commands(async_command_sort.level, &async_command_sort, 1, async_buffer, unused_command_buffer_pool, current_label_index, current_label_level);
+		_run_label_command_change(async_buffer, -1, -1, false, false, nullptr, 0, current_label_index, current_label_level);
+		driver->command_buffer_end(async_buffer);
+	}
+
+	if (group != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+	}
+	replay_allows_split = true;
+
+	if (stats_logging) {
+		stats_planned_frames++;
+		stats_segments += segment_count;
+		stats_async_frames += async_position >= 0 ? 1 : 0;
+		stats_recorded_bytes += total_weight;
+	}
+
+	// One main queue submission per part, the segments of each in order.
+	r_command_buffer_pool.parallel_buffers_used = segment_count - 1;
+	for (uint32_t i = 0; i < segment_count; i++) {
+		if (r_command_buffer_pool.submissions.is_empty() || segments[i].part != segments[i - 1].part) {
+			CommandBufferPool::Submission submission;
+			submission.first_buffer = r_command_buffer_pool.submit_buffers.size();
+			submission.signal_async_fork = async_position >= 0 && segments[i].part == 0;
+			submission.wait_async_join = async_position >= 0 && segments[i].part == 2;
+			r_command_buffer_pool.submissions.push_back(submission);
+		}
+		r_command_buffer_pool.submit_buffers.push_back(segments[i].command_buffer);
+		r_command_buffer_pool.submissions[r_command_buffer_pool.submissions.size() - 1].buffer_count++;
+	}
+
+	return true;
+}
+
+void RenderingDeviceGraph::_record_parallel_segment(ParallelSegment &r_segment) {
+	const uint64_t begin_usec = stats_logging ? OS::get_singleton()->get_ticks_usec() : 0;
+	const ParallelRecording &state = parallel_recording_state;
+	RDD::CommandBufferID command_buffer = r_segment.command_buffer;
+	if (r_segment.command_pool) {
+		// The frame's previous use of this pool finished before the frame began (RenderingDevice waits on its fence).
+		driver->command_pool_reset(r_segment.command_pool);
+		driver->command_buffer_begin(command_buffer);
+	}
+
+	// Each segment opens and closes its own labels, so the label tree inside a segment is the serial one.
+	int32_t current_label_index = -1;
+	int32_t current_label_level = -1;
+	const bool labels = r_segment.level_count > 0;
+	if (labels) {
+		_run_label_command_change(command_buffer, -1, -1, true, true, nullptr, 0, current_label_index, current_label_level);
+	}
+
+	// Split command buffers are excluded by the plan, so the pool is never used.
+	CommandBufferPool unused_command_buffer_pool;
+	for (uint32_t l = r_segment.first_level; l < r_segment.first_level + r_segment.level_count; l++) {
+		const RecordedCommandSort *level_command_ptr = &state.sorted_commands[state.level_starts[l]];
+		const uint32_t level_command_count = state.level_starts[l + 1] - state.level_starts[l];
+		_group_barriers_for_render_commands(command_buffer, level_command_ptr, level_command_count, state.full_barriers, r_segment.barrier_group);
+		_run_render_commands(level_command_ptr->level, level_command_ptr, level_command_count, command_buffer, unused_command_buffer_pool, current_label_index, current_label_level);
+	}
+
+	if (labels) {
+		_run_label_command_change(command_buffer, -1, -1, false, false, nullptr, 0, current_label_index, current_label_level);
+	}
+	DEV_ASSERT(command_buffer == r_segment.command_buffer);
+
+	if (r_segment.command_pool) {
+		driver->command_buffer_end(command_buffer);
+	}
+	if (stats_logging) {
+		stats_segment_usec.add(OS::get_singleton()->get_ticks_usec() - begin_usec);
+	}
+}
+
+void RenderingDeviceGraph::_record_parallel_segment_task(uint32_t p_index, ParallelRecording *p_state) {
+	_record_parallel_segment(p_state->segments[p_state->worker_segments[p_index]]);
 }
 
 void RenderingDeviceGraph::_print_render_commands(const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count) {
@@ -1664,6 +1997,11 @@ void RenderingDeviceGraph::_print_draw_list(const uint8_t *p_instruction_data, u
 				const DrawListDrawIndexedIndirectInstruction *draw_indexed_indirect_instruction = reinterpret_cast<const DrawListDrawIndexedIndirectInstruction *>(instruction);
 				print_line("\tDRAW INDEXED INDIRECT BUFFER ID", itos(draw_indexed_indirect_instruction->buffer.id), "OFFSET", draw_indexed_indirect_instruction->offset, "DRAW COUNT", draw_indexed_indirect_instruction->draw_count, "STRIDE", draw_indexed_indirect_instruction->stride);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectInstruction);
+			} break;
+			case DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT_COUNT: {
+				const DrawListDrawIndexedIndirectCountInstruction *count_instruction = reinterpret_cast<const DrawListDrawIndexedIndirectCountInstruction *>(instruction);
+				print_line("\tDRAW INDEXED INDIRECT COUNT BUFFER ID", itos(count_instruction->buffer.id), "OFFSET", count_instruction->offset, "COUNT OFFSET", count_instruction->count_offset, "MAX DRAW COUNT", count_instruction->max_draw_count);
+				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectCountInstruction);
 			} break;
 			case DrawListInstruction::TYPE_DRAW_MESH_TASKS: {
 				const DrawListDrawMeshTasksInstruction *mesh_instruction = reinterpret_cast<const DrawListDrawMeshTasksInstruction *>(instruction);
@@ -1819,6 +2157,7 @@ void RenderingDeviceGraph::initialize(RDD *p_driver, RenderPassCreationFunction 
 	DEV_ASSERT(p_frame_count > 0);
 
 	driver = p_driver;
+	command_queue_family = p_secondary_command_queue_family;
 	driver_workarounds = p_driver->get_driver_workarounds();
 	render_pass_creation_function = p_render_pass_creation_function;
 	frames.resize(p_frame_count);
@@ -1968,13 +2307,14 @@ void RenderingDeviceGraph::add_tlas_build(RDD::AccelerationStructureID p_acceler
 	_add_command_to_graph(trackers.ptr(), usages.ptr(), usages.size(), command_index, command);
 }
 
-void RenderingDeviceGraph::add_acceleration_structure_build_batch(VectorView<RecordedAccelerationStructureBuild> p_builds) {
+void RenderingDeviceGraph::add_acceleration_structure_build_batch(VectorView<RecordedAccelerationStructureBuild> p_builds, bool p_async_compute) {
 	const uint64_t command_size = sizeof(RecordedAccelerationStructureBuildBatchCommand) + p_builds.size() * sizeof(RecordedAccelerationStructureBuild);
 	int32_t command_index;
 	RecordedAccelerationStructureBuildBatchCommand *command = static_cast<RecordedAccelerationStructureBuildBatchCommand *>(_allocate_command(command_size, command_index));
 	command->type = RecordedCommand::TYPE_ACCELERATION_STRUCTURE_BUILD_BATCH;
 	command->self_stages = RDD::PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT;
 	command->build_count = p_builds.size();
+	command->async_compute = p_async_compute;
 
 	RecordedAccelerationStructureBuild *builds = command->builds();
 	for (uint32_t i = 0; i < command->build_count; i++) {
@@ -2482,6 +2822,17 @@ void RenderingDeviceGraph::add_draw_list_draw_indexed_indirect(RDD::BufferID p_b
 	draw_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
 }
 
+void RenderingDeviceGraph::add_draw_list_draw_indexed_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	DrawListDrawIndexedIndirectCountInstruction *instruction = reinterpret_cast<DrawListDrawIndexedIndirectCountInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndexedIndirectCountInstruction)));
+	instruction->type = DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT_COUNT;
+	instruction->buffer = p_buffer;
+	instruction->offset = p_offset;
+	instruction->count_offset = p_count_offset;
+	instruction->max_draw_count = p_max_draw_count;
+	instruction->stride = p_stride;
+	draw_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
+}
+
 void RenderingDeviceGraph::add_draw_list_execute_commands(RDD::CommandBufferID p_command_buffer) {
 	DrawListExecuteCommandsInstruction *instruction = reinterpret_cast<DrawListExecuteCommandsInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListExecuteCommandsInstruction)));
 	instruction->type = DrawListInstruction::TYPE_EXECUTE_COMMANDS;
@@ -2972,33 +3323,54 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 			print_line(vformat("Recording %d commands", command_count));
 #endif
 
+			// Find the levels and boost priorities first. Boosting depends only on the order of the levels before, so
+			// doing it ahead of recording gives the same order as doing it level by level.
+			thread_local LocalVector<uint32_t> level_starts;
+			level_starts.clear();
 			uint32_t boosted_priority = 0;
 			uint32_t current_level = commands_sorted[0].level;
 			uint32_t current_level_start = 0;
-			for (uint32_t i = 0; i < command_count; i++) {
-				if (current_level != commands_sorted[i].level) {
-					RecordedCommandSort *level_command_ptr = &commands_sorted[current_level_start];
-					uint32_t level_command_count = i - current_level_start;
-					_boost_priority_for_render_commands(level_command_ptr, level_command_count, boosted_priority);
-					_group_barriers_for_render_commands(r_command_buffer, level_command_ptr, level_command_count, p_full_barriers);
-					_run_render_commands(current_level, level_command_ptr, level_command_count, r_command_buffer, r_command_buffer_pool, current_label_index, current_label_level);
-					current_level = commands_sorted[i].level;
-					current_level_start = i;
+			for (uint32_t i = 0; i <= command_count; i++) {
+				if (i == command_count || current_level != commands_sorted[i].level) {
+					_boost_priority_for_render_commands(&commands_sorted[current_level_start], i - current_level_start, boosted_priority);
+					level_starts.push_back(current_level_start);
+					if (i < command_count) {
+						current_level = commands_sorted[i].level;
+						current_level_start = i;
+					}
 				}
 			}
+			level_starts.push_back(command_count);
 
-			RecordedCommandSort *level_command_ptr = &commands_sorted[current_level_start];
-			uint32_t level_command_count = command_count - current_level_start;
-			_boost_priority_for_render_commands(level_command_ptr, level_command_count, boosted_priority);
-			_group_barriers_for_render_commands(r_command_buffer, level_command_ptr, level_command_count, p_full_barriers);
-			_run_render_commands(current_level, level_command_ptr, level_command_count, r_command_buffer, r_command_buffer_pool, current_label_index, current_label_level);
+			if (stats_logging && ++stats_frames % 120 == 0) {
+				print_line(vformat("Render graph: %d frames, %d planned (%.1f segments each, %d with async compute), %d KB recorded per planned frame, recording %.3f ms per frame (segments busy %.3f ms).",
+						stats_frames, stats_planned_frames, stats_planned_frames ? double(stats_segments) / stats_planned_frames : 0.0, stats_async_frames,
+						stats_planned_frames ? stats_recorded_bytes / stats_planned_frames / 1024 : 0, double(stats_record_usec) / 120000.0, double(stats_segment_usec.get()) / 120000.0));
+				stats_record_usec = 0;
+				stats_segment_usec.set(0);
+			}
+			const uint64_t record_begin_usec = stats_logging ? OS::get_singleton()->get_ticks_usec() : 0;
+			if (_record_planned_frame(commands_sorted, level_starts, p_full_barriers, r_command_buffer, r_command_buffer_pool)) {
+				current_label_index = -1;
+				current_label_level = -1;
+			} else {
+				for (uint32_t l = 0; l + 1 < level_starts.size(); l++) {
+					RecordedCommandSort *level_command_ptr = &commands_sorted[level_starts[l]];
+					uint32_t level_command_count = level_starts[l + 1] - level_starts[l];
+					_group_barriers_for_render_commands(r_command_buffer, level_command_ptr, level_command_count, p_full_barriers, barrier_group);
+					_run_render_commands(level_command_ptr->level, level_command_ptr, level_command_count, r_command_buffer, r_command_buffer_pool, current_label_index, current_label_level);
+				}
+			}
+			if (stats_logging) {
+				stats_record_usec += OS::get_singleton()->get_ticks_usec() - record_begin_usec;
+			}
 
 #if PRINT_RENDER_GRAPH
 			print_line("COMMANDS", command_count, "LEVELS", current_level + 1);
 #endif
 		} else {
 			for (uint32_t i = 0; i < command_count; i++) {
-				_group_barriers_for_render_commands(r_command_buffer, &commands_sorted[i], 1, p_full_barriers);
+				_group_barriers_for_render_commands(r_command_buffer, &commands_sorted[i], 1, p_full_barriers, barrier_group);
 				_run_render_commands(i, &commands_sorted[i], 1, r_command_buffer, r_command_buffer_pool, current_label_index, current_label_level);
 			}
 		}

@@ -1500,7 +1500,7 @@ uint64_t RenderingDevice::acceleration_structure_get_relocation_serial() const {
 // recorded as a build, and a BLAS may appear only once. Scratch memory comes from one shared buffer that doubles when
 // full, up to rendering/rendering_device/acceleration_structure/max_scratch_buffer_size_mb or the size of the largest
 // single build. A structure that can't be built is skipped and left unbuilt; the first error is returned.
-Error RenderingDevice::acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds) {
+Error RenderingDevice::acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds, bool p_async_compute) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 	ERR_FAIL_COND_V_MSG(_any_list_active(), ERR_INVALID_PARAMETER, ACCELERATION_STRUCTURE_BUILD_IN_LIST_ERROR);
 
@@ -1534,7 +1534,7 @@ Error RenderingDevice::acceleration_structure_build_batch(Span<RID> p_blas_build
 	if (!acceleration_structure_batch.builds.is_empty()) {
 		// Also covers the scratch memory and structures still used by earlier batches.
 		draw_graph.add_full_barrier();
-		draw_graph.add_acceleration_structure_build_batch(acceleration_structure_batch.builds);
+		draw_graph.add_acceleration_structure_build_batch(acceleration_structure_batch.builds, p_async_compute);
 	}
 	return first_err;
 }
@@ -7456,6 +7456,15 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 }
 
 void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
+	_draw_list_draw_indirect(p_list, p_use_indices, p_buffer, p_offset, p_draw_count, p_stride, -1);
+}
+
+void RenderingDevice::draw_list_draw_indexed_indirect_count(DrawListID p_list, RID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	ERR_FAIL_COND_MSG(!driver->has_feature(SUPPORTS_DRAW_INDIRECT_COUNT), "Indirect draws with a GPU count are not supported on this device.");
+	_draw_list_draw_indirect(p_list, true, p_buffer, p_offset, p_max_draw_count, p_stride, int64_t(p_count_offset));
+}
+
+void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride, int64_t p_count_offset) {
 	ERR_RENDER_THREAD_GUARD();
 
 	ERR_FAIL_COND(!draw_list.active);
@@ -7548,7 +7557,12 @@ void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indi
 
 		ERR_FAIL_COND_MSG(p_offset + 20 > buffer->size, "Offset provided (+20) is past the end of buffer.");
 
-		draw_graph.add_draw_list_draw_indexed_indirect(buffer->driver_id, p_offset, p_draw_count, p_stride);
+		if (p_count_offset >= 0) {
+			ERR_FAIL_COND_MSG(uint64_t(p_count_offset) + 4 > buffer->size, "Count offset provided (+4) is past the end of buffer.");
+			draw_graph.add_draw_list_draw_indexed_indirect_count(buffer->driver_id, p_offset, uint32_t(p_count_offset), p_draw_count, p_stride);
+		} else {
+			draw_graph.add_draw_list_draw_indexed_indirect(buffer->driver_id, p_offset, p_draw_count, p_stride);
+		}
 	} else {
 		ERR_FAIL_COND_MSG(p_offset + 16 > buffer->size, "Offset provided (+16) is past the end of buffer.");
 
@@ -9701,6 +9715,42 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 	thread_local LocalVector<RDD::SemaphoreID> wait_semaphores;
 	wait_semaphores = frames[frame].semaphores_to_wait_on;
 
+	if (!buffer_pool.submissions.is_empty()) {
+		// A planned frame (parallel recording, async compute): its main queue submissions in order, the async compute
+		// batch between the fork and the join. Submissions on one queue are ordered by the barriers they record, as
+		// one command buffer would be; the semaphores order the two queues.
+		DEV_ASSERT(command_buffer_count == 1);
+		buffer_pool.parallel_buffers_used = 0;
+		const uint32_t submission_count = buffer_pool.submissions.size();
+		for (uint32_t i = 0; i < submission_count; i++) {
+			const RDG::CommandBufferPool::Submission &submission = buffer_pool.submissions[i];
+			const bool last = i == submission_count - 1;
+			if (submission.wait_async_join) {
+				wait_semaphores.push_back(buffer_pool.async_join_semaphore);
+			}
+			thread_local LocalVector<RDD::SemaphoreID> signal_semaphores;
+			signal_semaphores.clear();
+			if (submission.signal_async_fork) {
+				signal_semaphores.push_back(buffer_pool.async_fork_semaphore);
+			}
+			if (last && p_dst_draw_semaphore_to_signal) {
+				signal_semaphores.push_back(p_dst_draw_semaphore_to_signal);
+			}
+			if (last && p_present_swap_chain) {
+				swap_chains = frames[frame].swap_chains_to_present;
+			}
+			driver->command_queue_execute_and_present(main_queue, wait_semaphores, VectorView<RDD::CommandBufferID>(&buffer_pool.submit_buffers[submission.first_buffer], submission.buffer_count),
+					signal_semaphores, last ? p_draw_fence : RDD::FenceID(), last ? VectorView<RDD::SwapChainID>(swap_chains) : VectorView<RDD::SwapChainID>());
+			wait_semaphores.clear();
+			if (submission.signal_async_fork) {
+				driver->command_queue_execute_and_present(async_compute_queue, buffer_pool.async_fork_semaphore, buffer_pool.async_buffer, buffer_pool.async_join_semaphore, RDD::FenceID(), {});
+			}
+		}
+		buffer_pool.submissions.clear();
+		frames[frame].semaphores_to_wait_on.clear();
+		return;
+	}
+
 	for (uint32_t i = 0; i < command_buffer_count; i++) {
 		RDD::CommandBufferID command_buffer;
 		RDD::SemaphoreID signal_semaphore;
@@ -9983,6 +10033,36 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	transfer_queue = driver->command_queue_create(transfer_queue_family);
 	ERR_FAIL_COND_V(!transfer_queue, FAILED);
 
+	{
+		// Async compute queue: only from a compute family of its own (NVIDIA and AMD expose one), where it runs
+		// beside the main queue. RD_ASYNC_COMPUTE=0 turns it off; RD_ASYNC_COMPUTE=force also uses the main family
+		// (a second virtual queue: the split submissions and semaphores run, without overlap, for testing).
+		bool enabled = GLOBAL_GET("rendering/rendering_device/async_compute");
+		const String env = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE");
+		const bool force = env == "force";
+		if (!env.is_empty() && !force) {
+			enabled = env.to_int() != 0;
+		}
+		if (enabled || force) {
+			BitField<RDD::CommandQueueFamilyBits> compute_bits = {};
+			compute_bits.set_flag(RDD::COMMAND_QUEUE_FAMILY_COMPUTE_BIT);
+			RDD::CommandQueueFamilyID family = driver->command_queue_family_get(compute_bits);
+			if (family && (family != main_queue_family || force)) {
+				async_compute_queue = driver->command_queue_create(family);
+				if (async_compute_queue) {
+					async_compute_queue_family = family;
+					if (family != main_queue_family) {
+						// Buffers are shared by both families without ownership transfers (none to lose: buffers
+						// have no compression). Images stay exclusive: async passes may not use them yet.
+						const RDD::CommandQueueFamilyID families[2] = { main_queue_family, family };
+						driver->buffer_set_sharing_queue_families(VectorView<RDD::CommandQueueFamilyID>(families, 2));
+					}
+				}
+			}
+		}
+		print_verbose(vformat("RenderingDevice: async compute %s.", async_compute_queue ? (async_compute_queue_family != main_queue_family ? "on (compute queue family)" : "on (main queue family, forced)") : "off"));
+	}
+
 	if (present_queue_family) {
 		// Create the present queue.
 		present_queue = driver->command_queue_create(present_queue_family);
@@ -10087,6 +10167,23 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 
 	// Create draw graph and start it initialized as well.
 	draw_graph.initialize(driver, &_render_pass_create_from_graph, frames.size(), main_queue_family, SECONDARY_COMMAND_BUFFERS_PER_FRAME);
+	{
+		// Replay the frame's graph into several command buffers on worker threads (docs/ideas/frame-graph.md).
+		// RD_PARALLEL_RECORDING=0/1 overrides the setting for A/B runs; =force cuts even small frames (as many
+		// segments as threads allow), so the cloud's small test scenes take the parallel path.
+		// A CPU device (lavapipe) records slower on several threads than on one (measured: segments busy 8.8 ms for a
+		// frame recorded in 2.5 ms on one thread), so it keeps serial recording unless forced.
+		bool parallel_recording = bool(GLOBAL_GET("rendering/rendering_device/parallel_command_recording")) && device.type != RenderingContextDriver::DEVICE_TYPE_CPU;
+		const String parallel_recording_env = OS::get_singleton()->get_environment("RD_PARALLEL_RECORDING");
+		const bool parallel_recording_force = parallel_recording_env == "force";
+		if (!parallel_recording_env.is_empty()) {
+			parallel_recording = parallel_recording_force || parallel_recording_env.to_int() != 0;
+		}
+		draw_graph.set_parallel_recording(parallel_recording, parallel_recording_force ? 1 : 0);
+		draw_graph.set_async_compute(async_compute_queue ? async_compute_queue_family : RDD::CommandQueueFamilyID());
+		draw_graph.set_stats_logging(!OS::get_singleton()->get_environment("RD_GRAPH_STATS").is_empty());
+		print_verbose(vformat("RenderingDevice: parallel command recording %s.", parallel_recording ? "on" : "off"));
+	}
 	draw_graph.begin();
 
 	for (uint32_t i = 0; i < frames.size(); i++) {
@@ -10550,6 +10647,17 @@ void RenderingDevice::finalize() {
 		for (uint32_t j = 0; j < buffer_pool.buffers.size(); j++) {
 			driver->semaphore_free(buffer_pool.semaphores[j]);
 		}
+		for (uint32_t j = 0; j < buffer_pool.parallel_pools.size(); j++) {
+			driver->command_pool_free(buffer_pool.parallel_pools[j]);
+		}
+		buffer_pool.parallel_pools.clear();
+		buffer_pool.parallel_buffers.clear();
+		if (buffer_pool.async_pool) {
+			driver->command_pool_free(buffer_pool.async_pool);
+			driver->semaphore_free(buffer_pool.async_fork_semaphore);
+			driver->semaphore_free(buffer_pool.async_join_semaphore);
+			buffer_pool.async_pool = RDD::CommandPoolID();
+		}
 
 		for (uint32_t j = 0; j < frames[i].transfer_worker_semaphores.size(); j++) {
 			driver->semaphore_free(frames[i].transfer_worker_semaphores[j]);
@@ -10606,6 +10714,11 @@ void RenderingDevice::finalize() {
 		}
 
 		present_queue = RDD::CommandQueueID();
+	}
+
+	if (async_compute_queue) {
+		driver->command_queue_free(async_compute_queue);
+		async_compute_queue = RDD::CommandQueueID();
 	}
 
 	if (transfer_queue) {

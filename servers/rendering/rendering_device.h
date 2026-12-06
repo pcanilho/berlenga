@@ -1715,7 +1715,9 @@ public:
 	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
 	uint64_t acceleration_structure_get_relocation_serial() const;
 
-	Error acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds);
+	// With p_async_compute, the batch may run on the async compute queue (where there is one, and only the frame's first
+	// such batch), overlapping the main queue's work recorded between the full barriers around it.
+	Error acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds, bool p_async_compute = false);
 
 	struct AccelerationStructureScratchUsage {
 		uint64_t used = 0;
@@ -1919,6 +1921,13 @@ public:
 
 	void draw_list_draw(DrawListID p_list, bool p_use_indices, uint32_t p_instances = 1, uint32_t p_procedural_vertices = 0);
 	void draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset = 0, uint32_t p_draw_count = 1, uint32_t p_stride = 0);
+	// Indexed indirect draws, as many as the uint32 at p_count_offset in the same buffer says (at most p_max_draw_count).
+	void draw_list_draw_indexed_indirect_count(DrawListID p_list, RID p_buffer, uint32_t p_offset, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride);
+
+private:
+	void _draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, uint32_t p_draw_count, uint32_t p_stride, int64_t p_count_offset);
+
+public:
 	// Mesh shading pipelines (is_mesh_shading_supported()): p_x * p_y * p_z task workgroups, or mesh workgroups
 	// without a task stage. Indirect records are three uint32 group counts, p_stride bytes apart (0: 12).
 	void draw_list_draw_mesh_tasks(DrawListID p_list, uint32_t p_x, uint32_t p_y = 1, uint32_t p_z = 1);
@@ -2132,6 +2141,9 @@ private:
 	RDD::CommandQueueID main_queue;
 	RDD::CommandQueueID transfer_queue;
 	RDD::CommandQueueID present_queue;
+	// Async compute (docs/ideas/frame-graph.md): a compute-only queue family, used for the passes that opt in.
+	RDD::CommandQueueFamilyID async_compute_queue_family;
+	RDD::CommandQueueID async_compute_queue;
 
 	/**************************/
 	/**** FRAME MANAGEMENT ****/

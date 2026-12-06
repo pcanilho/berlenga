@@ -108,6 +108,9 @@ class HLOD3D : public Node3D {
 
 protected:
 	static void _bind_methods();
+	// For WorldPartition3D: the node bake() made (null before), and whether bake() hung p_node on a stand-in.
+	Node3D *_get_cells_root() const { return root; }
+	static bool _is_hung(const Node *p_node);
 
 public:
 	void set_cell_size(real_t p_size);

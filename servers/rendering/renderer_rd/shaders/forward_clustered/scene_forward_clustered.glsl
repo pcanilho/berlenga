@@ -9,6 +9,23 @@
 #include "../half_inc.glsl"
 #include "scene_forward_clustered_inc.glsl"
 
+// MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): a culled draw's instances are the survivors of
+// its view, listed by record; INSTANCE_INDEX (and so INSTANCE_ID, the record read, the instance state) is the record.
+layout(set = 1, binding = 43, std430) restrict readonly buffer CullLists {
+	uint data[];
+}
+cull_lists;
+
+#ifdef POINT_SIZE_USED
+#define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
+#else
+#define RAW_INSTANCE_INDEX gl_InstanceIndex
+#endif
+int vertex_instance_index;
+uint vertex_record_fade;
+#undef INSTANCE_INDEX
+#define INSTANCE_INDEX vertex_instance_index
+
 #ifdef MODE_RT_CAPTURE
 #include "rt_capture_inc.glsl"
 #endif
@@ -148,6 +165,28 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 float global_time;
 float global_prev_time;
 bool global_previous_frame = false; // PREVIOUS_FRAME: the vertex function runs for last frame (motion vectors)
+
+// INSTANCE_STATE_VALID: the half this call reads (previous frame in the motion pass's first call) was written for the
+// time this call runs at. A MultiMesh no pass of this frame gathered (or one with no state) reads as not valid, so
+// vertex() works its values out itself rather than use stale ones. Only a MultiMesh draw: a plain mesh's draw leaves
+// set 2 as the last MultiMesh bound it, whose states are not its own.
+bool instance_state_valid() {
+	if (!sc_multimesh()) {
+		return false;
+	}
+	vec4 h = instance_states.data[0];
+	return h.y > 0.0 && float(INSTANCE_INDEX) < h.y && (global_previous_frame ? h.z : h.w) == global_time;
+}
+
+vec4 instance_state_read(uint k) {
+	vec4 h = instance_states.data[0];
+	uint per = uint(h.x);
+	uint count = uint(h.y);
+	if (!sc_multimesh() || k >= per || uint(INSTANCE_INDEX) >= count) {
+		return vec4(0.0);
+	}
+	return instance_states.data[1u + (global_previous_frame ? count * per : 0u) + uint(INSTANCE_INDEX) * per + k];
+}
 
 #ifdef MODE_DUAL_PARABOLOID
 
@@ -843,12 +882,21 @@ void vertex_main() {
 #else
 void main() {
 #endif
+	{
+		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
+		// Each entry: the record's index, its visibility range fade in the top byte (multimesh_cull.glsl, step 4).
+		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
+		uint cull_entry = (sc_multimesh() && cull_list != 0u) ? cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)] : 0u;
+		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_entry & 0xFFFFFFu) : RAW_INSTANCE_INDEX;
+		vertex_record_fade = cull_entry >> 24u;
+	}
 	uint instance_index = draw_call.instance_index;
 	if (!sc_multimesh()) {
 		instance_index += INSTANCE_INDEX;
 	}
 
-	instance_index_interp = instance_index;
+	// The record's fade goes to the fragment in the top byte (instance data indices stay far below 2^24).
+	instance_index_interp = instance_index | (vertex_record_fade << 24u);
 
 #ifdef MOTION_VECTORS
 	// Previous vertex.
@@ -1712,7 +1760,20 @@ vec3 gas_glow(vec3 p_vertex, vec3 p_normal, uint p_directional_count, vec3 p_amb
 }
 
 void fragment_shader(in SceneData scene_data) {
-	uint instance_index = instance_index_interp;
+	uint instance_index = instance_index_interp & 0xFFFFFFu;
+	{
+		// A MultiMesh record crossfading between two forms by its own distance (multimesh_cull.glsl, step 4): one
+		// form keeps the pixels under the share, the other the rest, by the same per-pixel threshold, so each pixel
+		// shows exactly one form, opaque, through the depth prepass (UE and Unity's dithered LOD crossfade).
+		uint record_fade = instance_index_interp >> 24u;
+		if (record_fade != 0u) {
+			float share = float(record_fade & 0x7Fu) / 127.0;
+			float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))); // Jimenez 2014, interleaved gradient noise
+			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
+				discard;
+			}
+		}
+	}
 
 #ifdef PREMUL_ALPHA_USED
 	float premul_alpha = 1.0;

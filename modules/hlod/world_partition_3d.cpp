@@ -1,0 +1,1382 @@
+/**************************************************************************/
+/*  world_partition_3d.cpp                                                */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                                BERLENGA                                */
+/*                          https://berlenga.dev                          */
+/**************************************************************************/
+/* Copyright (c) 2026-present Paulo Canilho and Berlenga contributors.    */
+/*                                                                        */
+/* This Source Code Form is subject to the terms of the Mozilla Public    */
+/* License, v. 2.0. If a copy of the MPL was not distributed with this    */
+/* file, You can obtain one at https://mozilla.org/MPL/2.0/.              */
+/*                                                                        */
+/* Portions Copyright (c) 2014-present Godot Engine contributors (see     */
+/* AUTHORS.md) and (c) 2007-2014 Juan Linietsky, Ariel Manzur, under the  */
+/* MIT license in LICENSE.txt.                                            */
+/**************************************************************************/
+
+#include "world_partition_3d.h"
+
+#include "core/config/engine.h"
+#include "core/io/dir_access.h"
+#include "core/io/resource_loader.h"
+#include "core/io/resource_saver.h"
+#include "core/object/class_db.h"
+#include "core/object/script_language.h"
+#include "core/os/os.h"
+#include "core/templates/sort_array.h"
+#include "scene/3d/audio_stream_player_3d.h"
+#include "scene/3d/camera_3d.h"
+#include "scene/3d/decal.h"
+#include "scene/3d/light_3d.h"
+#include "scene/3d/mesh_instance_3d.h"
+#include "scene/3d/multimesh_instance_3d.h"
+#include "scene/3d/occluder_instance_3d.h"
+#include "scene/3d/visual_instance_3d.h"
+#include "scene/main/viewport.h"
+#include "scene/resources/mesh.h"
+#include "scene/resources/multimesh.h"
+#include "scene/resources/packed_scene.h"
+#include "scene/resources/texture.h"
+
+#include "modules/terrain_deform/world_progress.h"
+#include "modules/world/streaming_source_3d.h"
+
+#ifdef TOOLS_ENABLED
+#include "editor/editor_interface.h"
+#endif
+
+static const char *CELLS_HOLDER = "WorldCells";
+static const real_t HELD_BEGIN = 0.001; // a held stand-in's begin: drawn at any distance, so its originals hide
+
+// The ground distance from a point to a rect (0 inside).
+static real_t _point_rect_distance(const Vector2 &p_point, const Rect2 &p_rect) {
+	const Vector2 q(CLAMP(p_point.x, p_rect.position.x, p_rect.position.x + p_rect.size.x), CLAMP(p_point.y, p_rect.position.y, p_rect.position.y + p_rect.size.y));
+	return q.distance_to(p_point);
+}
+
+static Vector2 _xz(const Vector3 &p_v) {
+	return Vector2(p_v.x, p_v.z);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Partition.
+
+void WorldPartition3D::_hold_group(GeometryInstance3D *p_primary, HashSet<GeometryInstance3D *> &r_hold) {
+	// A stand-in cell is a primary plus its "_shadow", "_cutout" and "_hull" siblings (HLOD3D::bake); those that
+	// switch with the primary are held with it.
+	r_hold.insert(p_primary);
+	Node *parent = p_primary->get_parent();
+	if (!parent) {
+		return;
+	}
+	String base = p_primary->get_name();
+	if (base.ends_with("_cutout")) {
+		base = base.trim_suffix("_cutout");
+	}
+	static const char *suffixes[] = { "", "_shadow", "_cutout", "_hull" };
+	for (const char *suffix : suffixes) {
+		GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(parent->get_node_or_null(NodePath(base + suffix)));
+		if (gi && gi != p_primary && Math::is_equal_approx(gi->get_visibility_range_begin(), p_primary->get_visibility_range_begin())) {
+			r_hold.insert(gi);
+		}
+	}
+}
+
+void WorldPartition3D::_actor_terms(Node *p_node, LocalVector<Term> &r_terms, bool &r_unbounded, HashSet<GeometryInstance3D *> &r_hold, AABB &r_aabb, bool &r_has_aabb) const {
+	const Transform3D to_local = get_global_transform().affine_inverse();
+	if (p_node->has_meta("spatially_loaded") && !bool(p_node->get_meta("spatially_loaded"))) {
+		r_unbounded = true; // Unreal's Is Spatially Loaded off
+	}
+	VisualInstance3D *vi = Object::cast_to<VisualInstance3D>(p_node);
+	if (vi) {
+		const AABB box = to_local.xform(vi->get_global_transform().xform(vi->get_aabb()));
+		if (r_has_aabb) {
+			r_aabb.merge_with(box);
+		} else {
+			r_aabb = box;
+			r_has_aabb = true;
+		}
+	}
+	GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(p_node);
+	Light3D *light = Object::cast_to<Light3D>(p_node);
+	Decal *decal = Object::cast_to<Decal>(p_node);
+	AudioStreamPlayer3D *audio = Object::cast_to<AudioStreamPlayer3D>(p_node);
+	if (gi) {
+		GeometryInstance3D *parent = gi->get_visibility_parent().is_empty() ? nullptr : Object::cast_to<GeometryInstance3D>(gi->get_node_or_null(gi->get_visibility_parent()));
+		if (parent && parent->get_visibility_range_begin() > 0.0) {
+			// Drawn only while its parent is hidden for being closer than its begin, measured to the parent's box centre.
+			Term t;
+			t.center = _xz(to_local.xform(parent->get_global_transform().xform(parent->get_aabb()).get_center()));
+			t.radius = parent->get_visibility_range_begin() + parent->get_visibility_range_begin_margin();
+			r_terms.push_back(t);
+			if (_is_hung(gi)) {
+				_hold_group(parent, r_hold);
+			}
+		} else if (gi->get_visibility_range_end() > 0.0) {
+			Term t;
+			t.center = _xz(to_local.xform(gi->get_global_transform().xform(gi->get_aabb()).get_center()));
+			t.radius = gi->get_visibility_range_end() + gi->get_visibility_range_end_margin();
+			r_terms.push_back(t);
+		} else {
+			r_unbounded = true; // drawn at any distance and nothing stands in for it
+		}
+	} else if (light) {
+		if (!Object::cast_to<DirectionalLight3D>(light) && light->is_distance_fade_enabled()) {
+			Term t;
+			t.center = _xz(to_local.xform(light->get_global_position()));
+			t.radius = light->get_distance_fade_begin() + light->get_distance_fade_length();
+			r_terms.push_back(t);
+		} else {
+			r_unbounded = true;
+		}
+	} else if (decal) {
+		if (decal->is_distance_fade_enabled()) {
+			Term t;
+			t.center = _xz(to_local.xform(decal->get_global_position()));
+			t.radius = decal->get_distance_fade_begin() + decal->get_distance_fade_length();
+			r_terms.push_back(t);
+		} else {
+			r_unbounded = true;
+		}
+	} else if (audio) {
+		if (audio->get_max_distance() > 0.0) {
+			Term t;
+			t.center = _xz(to_local.xform(audio->get_global_position()));
+			t.radius = audio->get_max_distance();
+			r_terms.push_back(t);
+		} else {
+			r_unbounded = true;
+		}
+	} else if (vi && !Object::cast_to<OccluderInstance3D>(vi)) {
+		r_unbounded = true; // probes, GI, fog volumes: no range of their own
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		_actor_terms(p_node->get_child(i), r_terms, r_unbounded, r_hold, r_aabb, r_has_aabb);
+	}
+}
+
+// Built-in resources reachable from a value, each with its height (0 for a leaf), so shared ones can be saved leaves
+// first and the files that use them link them instead of embedding a copy.
+struct WPResourceGraph {
+	struct Info {
+		int height = 0;
+		LocalVector<Resource *> closure; // built-in resources reachable from it, itself included
+	};
+	HashMap<Resource *, Info> memo;
+	HashSet<Resource *> in_progress;
+	LocalVector<Ref<Resource>> keep; // holds what memo points at
+
+	static bool is_leaf(const Ref<Resource> &p_res) {
+		// Textures and images: one per use (a texture's "image" is a fresh copy each read); scripts are files.
+		return Object::cast_to<Texture>(p_res.ptr()) || Object::cast_to<Image>(p_res.ptr()) || Object::cast_to<Script>(p_res.ptr());
+	}
+
+	void children(const Variant &p_value, LocalVector<Ref<Resource>> &r_out) {
+		switch (p_value.get_type()) {
+			case Variant::OBJECT: {
+				Ref<Resource> r = p_value;
+				if (r.is_valid()) {
+					r_out.push_back(r);
+				}
+			} break;
+			case Variant::ARRAY: {
+				const Array a = p_value;
+				for (int i = 0; i < a.size(); i++) {
+					children(a[i], r_out);
+				}
+			} break;
+			case Variant::DICTIONARY: {
+				const Dictionary d = p_value;
+				for (const KeyValue<Variant, Variant> &kv : d) {
+					children(kv.key, r_out);
+					children(kv.value, r_out);
+				}
+			} break;
+			default:
+				break;
+		}
+	}
+
+	void resource_children(const Ref<Resource> &p_res, LocalVector<Ref<Resource>> &r_out) {
+		Ref<Mesh> mesh = p_res;
+		Ref<MultiMesh> mm = p_res;
+		if (mesh.is_valid()) {
+			// Reading an ArrayMesh's surfaces copies every array: its materials are all it links.
+			for (int i = 0; i < mesh->get_surface_count(); i++) {
+				if (mesh->surface_get_material(i).is_valid()) {
+					r_out.push_back(mesh->surface_get_material(i));
+				}
+			}
+			Ref<ArrayMesh> am = mesh;
+			if (am.is_valid() && am->get_shadow_mesh().is_valid()) {
+				r_out.push_back(am->get_shadow_mesh());
+			}
+			return;
+		}
+		if (mm.is_valid()) {
+			if (mm->get_mesh().is_valid()) {
+				r_out.push_back(mm->get_mesh());
+			}
+			return;
+		}
+		List<PropertyInfo> props;
+		p_res->get_property_list(&props);
+		for (const PropertyInfo &pi : props) {
+			if (!(pi.usage & PROPERTY_USAGE_STORAGE) || (pi.type != Variant::OBJECT && pi.type != Variant::ARRAY && pi.type != Variant::DICTIONARY)) {
+				continue;
+			}
+			children(p_res->get(pi.name), r_out);
+		}
+	}
+
+	Info *visit(const Ref<Resource> &p_res) {
+		if (p_res.is_null() || !p_res->is_built_in()) {
+			return nullptr; // a file already: linked as it is
+		}
+		Resource *r = p_res.ptr();
+		if (memo.has(r)) {
+			return &memo[r];
+		}
+		if (in_progress.has(r)) {
+			return nullptr;
+		}
+		in_progress.insert(r);
+		keep.push_back(p_res);
+		Info info;
+		info.closure.push_back(r);
+		if (!is_leaf(p_res)) {
+			LocalVector<Ref<Resource>> kids;
+			resource_children(p_res, kids);
+			HashSet<Resource *> have;
+			have.insert(r);
+			for (const Ref<Resource> &k : kids) {
+				Info *ki = visit(k);
+				if (!ki) {
+					continue;
+				}
+				info.height = MAX(info.height, ki->height + 1);
+				for (Resource *c : ki->closure) {
+					if (!have.has(c)) {
+						have.insert(c);
+						info.closure.push_back(c);
+					}
+				}
+			}
+		}
+		in_progress.erase(r);
+		memo.insert(r, info);
+		return &memo[r];
+	}
+
+	void node_resources(Node *p_node, HashSet<Resource *> &r_set) {
+		List<PropertyInfo> props;
+		p_node->get_property_list(&props);
+		LocalVector<Ref<Resource>> roots;
+		for (const PropertyInfo &pi : props) {
+			if (!(pi.usage & PROPERTY_USAGE_STORAGE) || (pi.type != Variant::OBJECT && pi.type != Variant::ARRAY && pi.type != Variant::DICTIONARY)) {
+				continue;
+			}
+			children(p_node->get(pi.name), roots);
+		}
+		for (const Ref<Resource> &r : roots) {
+			Info *info = visit(r);
+			if (info) {
+				for (Resource *c : info->closure) {
+					r_set.insert(c);
+				}
+			}
+		}
+		for (int i = 0; i < p_node->get_child_count(); i++) {
+			Node *c = p_node->get_child(i);
+			if (c->get_owner() && c->get_owner() != p_node && !c->get_scene_file_path().is_empty()) {
+				continue;
+			}
+			node_resources(c, r_set);
+		}
+	}
+};
+
+Node3D *WorldPartition3D::_get_holder() {
+	if (!holder) {
+		holder = memnew(Node3D);
+		holder->set_name(CELLS_HOLDER);
+		add_child(holder, false, INTERNAL_MODE_BACK);
+	}
+	return holder;
+}
+
+Dictionary WorldPartition3D::partition() {
+	ERR_FAIL_COND_V_MSG(!is_inside_tree(), Dictionary(), "WorldPartition3D: partition() needs the node in the tree.");
+	ERR_FAIL_COND_V_MSG(cell_path.is_empty(), Dictionary(), "WorldPartition3D: set cell_path first.");
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	WorldProgress progress("world_partition", "World Partition", 5);
+	if (is_partitioned()) {
+		progress.step("Restoring the actors");
+		restore();
+	}
+	_unload_all_now();
+	_clear_runtime();
+
+	progress.step("Baking the stand-ins");
+	const Dictionary hlod_stats = bake();
+	Node3D *hroot = _get_cells_root();
+
+	progress.step("Measuring the actors");
+	struct Actor {
+		Node3D *node = nullptr;
+		real_t base = 0.0;
+		LocalVector<Term> terms;
+		HashSet<GeometryInstance3D *> hold;
+		String grid;
+		real_t size = 0.0;
+		Vector2i key;
+	};
+	LocalVector<Actor> actors;
+	int resident = 0;
+	const Transform3D to_local = get_global_transform().affine_inverse();
+	LocalVector<Node *> children;
+	for (int i = 0; i < get_child_count(); i++) {
+		Node *c = get_child(i);
+		if (c != hroot && c != holder) {
+			children.push_back(c);
+		}
+	}
+	for (Node *c : children) {
+		Node3D *n3 = Object::cast_to<Node3D>(c);
+		if (!n3) {
+			resident++;
+			continue;
+		}
+		Actor a;
+		a.node = n3;
+		bool unbounded = false;
+		AABB box;
+		bool has_box = false;
+		_actor_terms(n3, a.terms, unbounded, a.hold, box, has_box);
+		if (unbounded) {
+			resident++; // stays in the scene, always loaded
+			continue;
+		}
+		// Nodes that draw nothing (bodies, areas, scripts) are kept within loading_range of the cell.
+		Term t;
+		t.anywhere = true;
+		t.radius = loading_range;
+		a.terms.push_back(t);
+		for (const Term &term : a.terms) {
+			a.base = MAX(a.base, term.radius);
+		}
+		// Range class: rounded up to 64 m. Its grid's cells are at least a quarter of it; the actor goes on the lowest
+		// level whose cells are as wide as it is, by its centre (Unreal's loose hierarchical grid).
+		const real_t klass = Math::ceil(a.base / 64.0) * 64.0;
+		real_t size = get_cell_size();
+		while (size < klass * 0.25) {
+			size *= 2.0;
+		}
+		const real_t base_size = size;
+		const Vector3 centre = has_box ? box.get_center() : to_local.xform(n3->get_global_position());
+		const real_t extent = has_box ? MAX(box.size.x, box.size.z) : 0.0;
+		while (size < extent) {
+			size *= 2.0;
+		}
+		a.grid = vformat("r%d_s%d_l%d", int(klass), int(base_size), int(Math::round(Math::log(size / base_size) / Math::log(2.0))));
+		a.size = size;
+		a.key = Vector2i(int(Math::floor(centre.x / size)), int(Math::floor(centre.z / size)));
+		actors.push_back(std::move(a));
+	}
+
+	struct PCell {
+		String name;
+		String grid;
+		real_t size = 0.0;
+		Vector2i key;
+		LocalVector<uint32_t> actors;
+		Node3D *root = nullptr;
+		HashSet<Resource *> resources;
+	};
+	HashMap<String, uint32_t> cell_of;
+	LocalVector<PCell> pcells;
+	for (uint32_t i = 0; i < actors.size(); i++) {
+		const String name = vformat("%s_%d_%d", actors[i].grid, actors[i].key.x, actors[i].key.y).replace("-", "m");
+		if (!cell_of.has(name)) {
+			PCell pc;
+			pc.name = name;
+			pc.grid = actors[i].grid;
+			pc.size = actors[i].size;
+			pc.key = actors[i].key;
+			cell_of.insert(name, pcells.size());
+			pcells.push_back(pc);
+		}
+		pcells[cell_of[name]].actors.push_back(i);
+	}
+
+	progress.step("Moving the actors into cells");
+	Node3D *h = _get_holder();
+	Node *scene_owner = get_owner() ? get_owner() : this;
+	Array entries;
+	for (PCell &pc : pcells) {
+		Node3D *root = memnew(Node3D);
+		root->set_name(pc.name);
+		h->add_child(root);
+		pc.root = root;
+		const Rect2 rect(Vector2(pc.key) * pc.size, Vector2(pc.size, pc.size));
+		real_t reach = 0.0;
+		HashSet<GeometryInstance3D *> hold;
+		for (uint32_t ai : pc.actors) {
+			Actor &a = actors[ai];
+			for (const Term &t : a.terms) {
+				reach = MAX(reach, t.anywhere ? t.radius : t.radius + _point_rect_distance(t.center, rect));
+			}
+			for (GeometryInstance3D *g : a.hold) {
+				hold.insert(g);
+			}
+			// Every visibility parent, resolved before the move and set again from the new place.
+			LocalVector<Pair<GeometryInstance3D *, Node *>> parents;
+			LocalVector<Node *> stack;
+			stack.push_back(a.node);
+			while (!stack.is_empty()) {
+				Node *n = stack[stack.size() - 1];
+				stack.resize(stack.size() - 1);
+				GeometryInstance3D *g = Object::cast_to<GeometryInstance3D>(n);
+				if (g && !g->get_visibility_parent().is_empty()) {
+					Node *target = g->get_node_or_null(g->get_visibility_parent());
+					if (target) {
+						parents.push_back(Pair<GeometryInstance3D *, Node *>(g, target));
+						g->set_visibility_parent(NodePath()); // set again after the move
+					}
+				}
+				for (int i = 0; i < n->get_child_count(); i++) {
+					stack.push_back(n->get_child(i));
+				}
+			}
+			remove_child(a.node);
+			root->add_child(a.node);
+			for (const Pair<GeometryInstance3D *, Node *> &p : parents) {
+				p.first->set_visibility_parent(p.first->get_path_to(p.second));
+			}
+			// Owned by the cell, so the cell's scene holds it; nodes of a scene instanced inside keep their owner.
+			stack.push_back(a.node);
+			while (!stack.is_empty()) {
+				Node *n = stack[stack.size() - 1];
+				stack.resize(stack.size() - 1);
+				Node *o = n->get_owner();
+				if (!o || !root->is_ancestor_of(o)) {
+					n->set_owner(root);
+				}
+				for (int i = 0; i < n->get_child_count(); i++) {
+					stack.push_back(n->get_child(i));
+				}
+			}
+		}
+		Dictionary e;
+		e["file"] = cell_path.path_join(pc.name + ".scn");
+		e["rect"] = rect;
+		e["reach"] = reach;
+		e["grid"] = pc.grid;
+		e["size"] = pc.size;
+		e["actors"] = (int)pc.actors.size();
+		PackedStringArray paths;
+		for (GeometryInstance3D *g : hold) {
+			paths.push_back(String(get_path_to(g)));
+		}
+		paths.sort();
+		e["hold"] = paths;
+		entries.push_back(e);
+	}
+
+	progress.step("Saving the cells");
+	Ref<DirAccess> da = DirAccess::create_for_path(cell_path);
+	da->make_dir_recursive(cell_path);
+	da->make_dir_recursive(cell_path.path_join("shared"));
+	// Files a previous partition left.
+	for (const String &f : DirAccess::get_files_at(cell_path)) {
+		if (f.get_extension() == "scn") {
+			da->remove(cell_path.path_join(f));
+		}
+	}
+	for (const String &f : DirAccess::get_files_at(cell_path.path_join("shared"))) {
+		if (f.get_extension() == "res") {
+			da->remove(cell_path.path_join("shared").path_join(f));
+		}
+	}
+	// Built-in resources used by more than one cell are saved once and linked (Decima: every file once, counted).
+	WPResourceGraph graph;
+	HashMap<Resource *, int> used_by;
+	for (PCell &pc : pcells) {
+		graph.node_resources(pc.root, pc.resources);
+		for (Resource *r : pc.resources) {
+			used_by[r] = (used_by.has(r) ? used_by[r] : 0) + 1;
+		}
+	}
+	LocalVector<Pair<int, Resource *>> shared;
+	for (const KeyValue<Resource *, int> &kv : used_by) {
+		if (kv.value > 1) {
+			shared.push_back(Pair<int, Resource *>(graph.memo[kv.key].height, kv.key));
+		}
+	}
+	struct ByHeight {
+		_FORCE_INLINE_ bool operator()(const Pair<int, Resource *> &a, const Pair<int, Resource *> &b) const {
+			if (a.first != b.first) {
+				return a.first < b.first;
+			}
+			return a.second->get_instance_id() < b.second->get_instance_id();
+		}
+	};
+	shared.sort_custom<ByHeight>();
+	int shared_saved = 0;
+	for (uint32_t i = 0; i < shared.size(); i++) {
+		Ref<Resource> r(shared[i].second);
+		const String file = cell_path.path_join("shared").path_join(vformat("%d_%s.res", i, r->get_class()));
+		if (ResourceSaver::save(r, file) == OK) {
+			r->set_path(file, true);
+			shared_saved++;
+		}
+	}
+	int saved = 0;
+	for (uint32_t i = 0; i < pcells.size(); i++) {
+		PCell &pc = pcells[i];
+		if (i % 64 == 0) {
+			progress.step(vformat("Saving the cells (%d of %d)", i, pcells.size()), 4);
+		}
+		Ref<PackedScene> ps;
+		ps.instantiate();
+		const Dictionary e = entries[i];
+		if (ps->pack(pc.root) == OK && ResourceSaver::save(ps, e["file"], ResourceSaver::FLAG_COMPRESS) == OK) {
+			saved++;
+		} else {
+			ERR_PRINT(vformat("WorldPartition3D: could not save cell %s.", e["file"]));
+		}
+		h->remove_child(pc.root);
+		memdelete(pc.root);
+		pc.root = nullptr;
+	}
+	(void)scene_owner;
+	cells_data = entries;
+	_build_runtime();
+	notify_property_list_changed();
+
+	Dictionary st;
+	st["hlod"] = hlod_stats;
+	st["actors"] = (int)actors.size();
+	st["resident_actors"] = resident;
+	st["cells"] = (int)pcells.size();
+	st["cells_saved"] = saved;
+	st["shared_resources"] = shared_saved;
+	st["grids"] = (int)grids.size();
+	st["msec"] = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+	return st;
+}
+
+Dictionary WorldPartition3D::restore() {
+	ERR_FAIL_COND_V_MSG(!is_inside_tree(), Dictionary(), "WorldPartition3D: restore() needs the node in the tree.");
+	_unload_all_now();
+	Node3D *h = _get_holder();
+	Node *owner = get_owner() ? get_owner() : (Engine::get_singleton()->is_editor_hint() ? this : nullptr);
+	int restored = 0;
+	WorldProgress progress("world_partition_restore", "World Partition", MAX(1, cells_data.size() / 64));
+	for (int i = 0; i < cells_data.size(); i++) {
+		if (i % 64 == 0) {
+			progress.step(vformat("Restoring the actors (%d of %d cells)", i, cells_data.size()));
+		}
+		const Dictionary e = cells_data[i];
+		Ref<PackedScene> ps = ResourceLoader::load(e["file"], "PackedScene");
+		if (ps.is_null()) {
+			ERR_PRINT(vformat("WorldPartition3D: missing cell %s.", e["file"]));
+			continue;
+		}
+		Node *root = ps->instantiate();
+		if (!root) {
+			continue;
+		}
+		h->add_child(root);
+		LocalVector<Node *> kids;
+		for (int k = 0; k < root->get_child_count(); k++) {
+			kids.push_back(root->get_child(k));
+		}
+		for (Node *a : kids) {
+			LocalVector<Pair<GeometryInstance3D *, Node *>> parents;
+			LocalVector<Node *> stack;
+			stack.push_back(a);
+			while (!stack.is_empty()) {
+				Node *n = stack[stack.size() - 1];
+				stack.resize(stack.size() - 1);
+				GeometryInstance3D *g = Object::cast_to<GeometryInstance3D>(n);
+				if (g && !g->get_visibility_parent().is_empty()) {
+					Node *target = g->get_node_or_null(g->get_visibility_parent());
+					if (target) {
+						parents.push_back(Pair<GeometryInstance3D *, Node *>(g, target));
+						g->set_visibility_parent(NodePath()); // set again after the move
+					}
+				}
+				for (int c = 0; c < n->get_child_count(); c++) {
+					stack.push_back(n->get_child(c));
+				}
+			}
+			root->remove_child(a);
+			add_child(a);
+			for (const Pair<GeometryInstance3D *, Node *> &p : parents) {
+				p.first->set_visibility_parent(p.first->get_path_to(p.second));
+			}
+			{
+				stack.push_back(a);
+				while (!stack.is_empty()) {
+					Node *n = stack[stack.size() - 1];
+					stack.resize(stack.size() - 1);
+					if (!n->get_owner() || !a->is_ancestor_of(n->get_owner())) {
+						n->set_owner(owner); // the scene's owner in the editor, none in a game
+					}
+					for (int c = 0; c < n->get_child_count(); c++) {
+						stack.push_back(n->get_child(c));
+					}
+				}
+			}
+			restored++;
+		}
+		h->remove_child(root);
+		memdelete(root);
+	}
+	cells_data.clear();
+	_clear_runtime();
+	notify_property_list_changed();
+	Dictionary st;
+	st["actors"] = restored;
+	return st;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Run time.
+
+void WorldPartition3D::set_cells_data(const Array &p_cells) {
+	_unload_all_now();
+	_clear_runtime();
+	cells_data = p_cells;
+}
+
+void WorldPartition3D::set_streaming(bool p_enable) {
+	if (streaming == p_enable) {
+		return;
+	}
+	streaming = p_enable;
+	if (is_inside_tree() && built) {
+		if (streaming) {
+			_unload_all_now();
+		} else {
+			_load_all_now();
+		}
+	}
+}
+
+void WorldPartition3D::_clear_runtime() {
+	cells.clear();
+	grids.clear();
+	active_cells.clear();
+	built = false;
+}
+
+void WorldPartition3D::_build_runtime() {
+	_clear_runtime();
+	HashMap<String, int> grid_of;
+	cells.resize(cells_data.size());
+	for (int i = 0; i < cells_data.size(); i++) {
+		const Dictionary e = cells_data[i];
+		Cell &c = cells[i];
+		c.file = e.get("file", String());
+		c.rect = e.get("rect", Rect2());
+		c.reach = e.get("reach", 0.0);
+		const PackedStringArray hp = e.get("hold", PackedStringArray());
+		for (const String &p : hp) {
+			c.hold_paths.push_back(NodePath(p));
+		}
+		c.actor_count = e.get("actors", 0);
+		const String g = e.get("grid", String());
+		if (!grid_of.has(g)) {
+			grid_of.insert(g, grids.size());
+			Grid gr;
+			gr.size = e.get("size", c.rect.size.x);
+			grids.push_back(gr);
+		}
+		c.grid = grid_of[g];
+		Grid &gr = grids[c.grid];
+		gr.reach_max = MAX(gr.reach_max, c.reach);
+		const Vector2i key(int(Math::floor((c.rect.position.x + gr.size * 0.5) / gr.size)), int(Math::floor((c.rect.position.y + gr.size * 0.5) / gr.size)));
+		gr.cells.insert(key, i);
+	}
+	built = true;
+}
+
+Camera3D *WorldPartition3D::_view_camera() const {
+#ifdef TOOLS_ENABLED
+	if (Engine::get_singleton()->is_editor_hint()) {
+		EditorInterface *ei = EditorInterface::get_singleton();
+		SubViewport *vp = ei ? ei->get_editor_viewport_3d(0) : nullptr;
+		return vp ? vp->get_camera_3d() : nullptr;
+	}
+#endif
+	Viewport *vp = get_viewport();
+	return vp ? vp->get_camera_3d() : nullptr;
+}
+
+void WorldPartition3D::_load_task(void *p_job) {
+	LoadJob *job = static_cast<LoadJob *>(p_job);
+	Ref<PackedScene> ps = ResourceLoader::load(job->file, "PackedScene");
+	if (ps.is_null()) {
+		return;
+	}
+	Node *root = ps->instantiate();
+	if (!root) {
+		return;
+	}
+	// Detached here, out of any tree, so the main thread adds them one by one.
+	while (root->get_child_count() > 0) {
+		Node *c = root->get_child(0);
+		root->remove_child(c);
+		// Owned by the cell's root in the file; in the tree they belong to nothing (as nodes added by a script).
+		LocalVector<Node *> stack;
+		stack.push_back(c);
+		while (!stack.is_empty()) {
+			Node *n = stack[stack.size() - 1];
+			stack.resize(stack.size() - 1);
+			if (n->get_owner() == root || !n->get_owner()) {
+				n->set_owner(nullptr);
+			}
+			for (int i = 0; i < n->get_child_count(); i++) {
+				stack.push_back(n->get_child(i));
+			}
+		}
+		job->actors.push_back(c);
+	}
+	job->root = root;
+}
+
+void WorldPartition3D::_start_load(uint32_t p_cell) {
+	Cell &c = cells[p_cell];
+	c.job = memnew(LoadJob);
+	c.job->file = c.file;
+	// Low priority: frame jobs come first, loading runs in their idle time (Decima's split).
+	c.job->task = WorkerThreadPool::get_singleton()->add_native_task(&WorldPartition3D::_load_task, c.job, false, "WorldPartition3D cell");
+	c.state = CELL_LOADING;
+	if (!c.active) {
+		c.active = true;
+		active_cells.push_back(p_cell);
+	}
+}
+
+void WorldPartition3D::_free_job(LoadJob *p_job) {
+	if (!p_job) {
+		return;
+	}
+	if (p_job->task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(p_job->task);
+		p_job->task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	for (Node *a : p_job->actors) {
+		memdelete(a);
+	}
+	if (p_job->root) {
+		memdelete(p_job->root);
+	}
+	memdelete(p_job);
+}
+
+void WorldPartition3D::_finish_job(Cell &r_cell) {
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(r_cell.job->task);
+	r_cell.job->task = WorkerThreadPool::INVALID_TASK_ID;
+	if (!r_cell.job->root) {
+		ERR_PRINT(vformat("WorldPartition3D: could not load cell %s.", r_cell.file));
+		_free_job(r_cell.job);
+		r_cell.job = nullptr;
+		r_cell.state = CELL_UNLOADED;
+		return;
+	}
+	r_cell.state = CELL_READY;
+}
+
+bool WorldPartition3D::_step_add(Cell &r_cell) {
+	if (r_cell.state == CELL_READY) {
+		r_cell.root = Object::cast_to<Node3D>(r_cell.job->root);
+		if (!r_cell.root) {
+			_free_job(r_cell.job);
+			r_cell.job = nullptr;
+			r_cell.state = CELL_UNLOADED;
+			return true;
+		}
+		r_cell.pending = r_cell.job->actors;
+		r_cell.job->actors.clear();
+		r_cell.job->root = nullptr;
+		memdelete(r_cell.job);
+		r_cell.job = nullptr;
+		r_cell.pending.reverse(); // popped from the back, in saved order
+		_get_holder()->add_child(r_cell.root);
+		r_cell.state = CELL_ADDING;
+		return true;
+	}
+	if (r_cell.pending.is_empty()) {
+		r_cell.state = CELL_LOADED;
+		loads++;
+		return true;
+	}
+	Node *a = r_cell.pending[r_cell.pending.size() - 1];
+	r_cell.pending.resize(r_cell.pending.size() - 1);
+	r_cell.root->add_child(a);
+	actors_resident++;
+	if (r_cell.pending.is_empty()) {
+		r_cell.state = CELL_LOADED;
+		loads++;
+	}
+	return true;
+}
+
+bool WorldPartition3D::_step_remove(Cell &r_cell) {
+	if (r_cell.root && r_cell.root->get_child_count() > 0) {
+		Node *a = r_cell.root->get_child(r_cell.root->get_child_count() - 1);
+		r_cell.root->remove_child(a);
+		memdelete(a);
+		actors_resident--;
+		return true;
+	}
+	if (r_cell.root) {
+		_get_holder()->remove_child(r_cell.root);
+		memdelete(r_cell.root);
+		r_cell.root = nullptr;
+	}
+	r_cell.state = CELL_UNLOADED;
+	unloads++;
+	return true;
+}
+
+void WorldPartition3D::_resolve_holds(Cell &r_cell) {
+	if (r_cell.hold_resolved) {
+		return;
+	}
+	r_cell.hold.clear();
+	for (const NodePath &p : r_cell.hold_paths) {
+		Node *n = get_node_or_null(p);
+		if (n) {
+			r_cell.hold.push_back(n->get_instance_id());
+		}
+	}
+	r_cell.hold_resolved = true;
+}
+
+void WorldPartition3D::_set_holds(const HashSet<ObjectID> &p_hold) {
+	LocalVector<ObjectID> release;
+	for (const KeyValue<ObjectID, Vector2> &kv : held) {
+		if (!p_hold.has(kv.key)) {
+			release.push_back(kv.key);
+		}
+	}
+	for (const ObjectID &id : release) {
+		GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(ObjectDB::get_instance(id));
+		if (gi) {
+			gi->set_visibility_range_begin(held[id].x);
+			gi->set_visibility_range_begin_margin(held[id].y);
+		}
+		held.erase(id);
+	}
+	for (const ObjectID &id : p_hold) {
+		if (held.has(id)) {
+			continue;
+		}
+		GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(ObjectDB::get_instance(id));
+		if (!gi) {
+			continue;
+		}
+		held.insert(id, Vector2(gi->get_visibility_range_begin(), gi->get_visibility_range_begin_margin()));
+		gi->set_visibility_range_begin(HELD_BEGIN);
+		gi->set_visibility_range_begin_margin(0.0);
+	}
+}
+
+void WorldPartition3D::_release_holds() {
+	_set_holds(HashSet<ObjectID>());
+}
+
+void WorldPartition3D::_update() {
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	frame++;
+	Dictionary phases;
+	uint64_t t_phase = t0;
+	auto phase = [&](const char *p_name) {
+		const uint64_t t = OS::get_singleton()->get_ticks_usec();
+		phases[p_name] = int64_t(t - t_phase);
+		t_phase = t;
+	};
+
+	// Loads finished on the workers.
+	for (uint32_t idx : active_cells) {
+		Cell &c = cells[idx];
+		if (c.state == CELL_LOADING && c.job && WorkerThreadPool::get_singleton()->is_task_completed(c.job->task)) {
+			_finish_job(c);
+		}
+	}
+
+	phase("finish_jobs");
+	// The views: StreamingSource3D nodes driving cells, and the camera with its reach stretched along its velocity.
+	const Transform3D to_local = get_global_transform().affine_inverse();
+	StreamingViews views;
+	StreamingSource3D::read_all(StreamingSource3D::SYSTEM_CELLS, 1.0, to_local, views.views);
+	Camera3D *cam = _view_camera();
+	if (cam && cam->is_inside_tree()) {
+		const Vector3 p = cam->get_global_position();
+		const double dt = get_process_delta_time();
+		if (view_has_last && dt > 0.0) {
+			const Vector3 v = (p - view_last) / real_t(dt);
+			if ((p - view_last).length() > 200.0) {
+				view_velocity = Vector3(); // a cut or a teleport, not a speed
+			} else {
+				view_velocity = view_velocity.lerp(v, real_t(1.0 - Math::exp(-dt / 0.25)));
+			}
+		}
+		view_last = p;
+		view_has_last = true;
+		StreamingView v;
+		v.from = to_local.xform(p);
+		v.to = to_local.xform(p + view_velocity * lead_time);
+		v.reach = 1.0;
+		v.scale = 1.0;
+		views.views.push_back(v);
+	}
+
+	// Cells some view reaches, found through each grid's keys round the view (never a pass over every cell).
+	LocalVector<uint32_t> wanted;
+	for (Grid &g : grids) {
+		for (const StreamingView &v : views.views) {
+			const real_t reach = v.scale > 0.0 ? g.reach_max * v.scale : v.reach;
+			const Vector2 a = _xz(v.from), b = _xz(v.to);
+			const Vector2 lo = a.min(b) - Vector2(reach, reach), hi = a.max(b) + Vector2(reach, reach);
+			const Vector2i klo(int(Math::floor(lo.x / g.size)), int(Math::floor(lo.y / g.size)));
+			const Vector2i khi(int(Math::floor(hi.x / g.size)), int(Math::floor(hi.y / g.size)));
+			const int64_t span = int64_t(khi.x - klo.x + 1) * int64_t(khi.y - klo.y + 1);
+			auto consider = [&](uint32_t ci) {
+				Cell &c = cells[ci];
+				const real_t r = v.scale > 0.0 ? c.reach * v.scale : v.reach;
+				const real_t d = v.distance_xz(c.rect);
+				if (d > r) {
+					return;
+				}
+				const real_t order = real_t(v.priority) + real_t(0.999) * (r > 0.0 ? d / r : real_t(0.0));
+				if (c.wanted_frame != frame) {
+					c.wanted_frame = frame;
+					c.order = order;
+					wanted.push_back(ci);
+				} else {
+					c.order = MIN(c.order, order);
+				}
+			};
+			if (span > int64_t(g.cells.size())) {
+				for (const KeyValue<Vector2i, uint32_t> &kv : g.cells) {
+					consider(kv.value);
+				}
+			} else {
+				for (int y = klo.y; y <= khi.y; y++) {
+					for (int x = klo.x; x <= khi.x; x++) {
+						const uint32_t *ci = g.cells.getptr(Vector2i(x, y));
+						if (ci) {
+							consider(*ci);
+						}
+					}
+				}
+			}
+		}
+	}
+
+	phase("views_wanted");
+	// Cells no view keeps (past the reach plus the hysteresis) leave.
+	for (uint32_t idx : active_cells) {
+		Cell &c = cells[idx];
+		if (c.wanted_frame == frame || c.state == CELL_REMOVING) {
+			continue;
+		}
+		bool keep = false;
+		for (const StreamingView &v : views.views) {
+			const real_t r = (v.scale > 0.0 ? c.reach * v.scale : v.reach) * (1.0 + unload_hysteresis);
+			if (v.distance_xz(c.rect) <= r) {
+				keep = true;
+				break;
+			}
+		}
+		if (keep) {
+			continue;
+		}
+		if (c.state == CELL_READY) {
+			_free_job(c.job);
+			c.job = nullptr;
+			c.state = CELL_UNLOADED;
+		} else if (c.state == CELL_ADDING || c.state == CELL_LOADED) {
+			for (Node *a : c.pending) {
+				memdelete(a); // never in the tree
+			}
+			c.pending.clear();
+			c.state = CELL_REMOVING;
+		}
+		// LOADING: finishes on its worker, then leaves as READY next frame unless wanted again.
+	}
+
+	phase("unload_decide");
+	// New loads, nearest and highest priority first, at most max_loading_cells in flight.
+	int in_flight = 0;
+	for (uint32_t idx : active_cells) {
+		in_flight += cells[idx].state == CELL_LOADING ? 1 : 0;
+	}
+	LocalVector<uint32_t> to_load;
+	for (uint32_t ci : wanted) {
+		if (cells[ci].state == CELL_UNLOADED) {
+			to_load.push_back(ci);
+		}
+	}
+	struct ByOrder {
+		const LocalVector<Cell> *cells;
+		_FORCE_INLINE_ bool operator()(uint32_t a, uint32_t b) const { return (*cells)[a].order < (*cells)[b].order; }
+	};
+	if (to_load.size() > 1) {
+		SortArray<uint32_t, ByOrder> sorter;
+		sorter.compare.cells = &cells;
+		sorter.sort(to_load.ptr(), to_load.size());
+	}
+	for (uint32_t ci : to_load) {
+		if (in_flight >= max_loading_cells) {
+			break;
+		}
+		_start_load(ci);
+		in_flight++;
+	}
+
+	phase("start_loads");
+	// Activation, time-sliced: adds of wanted cells first (nearest first), then removals; at least one step a frame.
+	LocalVector<uint32_t> adding, removing;
+	for (uint32_t idx : active_cells) {
+		const Cell &c = cells[idx];
+		if ((c.state == CELL_READY || c.state == CELL_ADDING) && c.wanted_frame == frame) {
+			adding.push_back(idx);
+		} else if (c.state == CELL_ADDING) {
+			adding.push_back(idx); // kept by the hysteresis: finish it
+		} else if (c.state == CELL_REMOVING) {
+			removing.push_back(idx);
+		}
+	}
+	if (adding.size() > 1) {
+		SortArray<uint32_t, ByOrder> sorter;
+		sorter.compare.cells = &cells;
+		sorter.sort(adding.ptr(), adding.size());
+	}
+	const uint64_t budget = uint64_t(frame_budget_usec);
+	int steps = 0;
+	auto has_time = [&]() {
+		return steps == 0 || budget == 0 || OS::get_singleton()->get_ticks_usec() - t0 < budget;
+	};
+	for (uint32_t idx : adding) {
+		Cell &c = cells[idx];
+		while ((c.state == CELL_READY || c.state == CELL_ADDING) && has_time()) {
+			_step_add(c);
+			steps++;
+		}
+		if (!has_time()) {
+			break;
+		}
+	}
+	for (uint32_t idx : removing) {
+		Cell &c = cells[idx];
+		while (c.state == CELL_REMOVING && has_time()) {
+			_step_remove(c);
+			steps++;
+		}
+		if (!has_time()) {
+			break;
+		}
+	}
+
+	phase("activate");
+	// Stand-ins of wanted cells not fully in are held, so their originals never show half added.
+	HashSet<ObjectID> hold;
+	unsettled = 0;
+	for (uint32_t ci : wanted) {
+		Cell &c = cells[ci];
+		if (c.state == CELL_LOADED) {
+			continue;
+		}
+		unsettled++;
+		_resolve_holds(c);
+		for (const ObjectID &id : c.hold) {
+			hold.insert(id);
+		}
+	}
+	phase("holds_resolve");
+	if (!held_saved) {
+		_set_holds(hold);
+	}
+	phase("holds_set");
+	held_frames += hold.is_empty() ? 0 : 1;
+	// Held stand-ins the camera is inside the switch distance of: the only holds that change a frame.
+	held_near = 0;
+	if (cam && cam->is_inside_tree()) {
+		const Vector3 p = cam->get_global_position();
+		for (const KeyValue<ObjectID, Vector2> &kv : held) {
+			GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(ObjectDB::get_instance(kv.key));
+			if (gi && p.distance_to(gi->get_global_transform().xform(gi->get_aabb()).get_center()) < kv.value.x) {
+				held_near++;
+			}
+		}
+	}
+	held_near_frames += held_near > 0 ? 1 : 0;
+
+	phase("holds_near");
+	// Unloaded cells leave the active list.
+	for (int64_t i = int64_t(active_cells.size()) - 1; i >= 0; i--) {
+		Cell &c = cells[active_cells[i]];
+		if (c.state == CELL_UNLOADED) {
+			c.active = false;
+			active_cells.remove_at_unordered(i);
+		}
+	}
+	for (uint32_t ci : wanted) {
+		Cell &c = cells[ci];
+		if (!c.active && c.state != CELL_UNLOADED) {
+			c.active = true;
+			active_cells.push_back(ci);
+		}
+	}
+
+	phase("active_list");
+	last_usec = OS::get_singleton()->get_ticks_usec() - t0;
+	if (last_usec > max_usec) {
+		max_usec = last_usec;
+		max_phases = phases; // where the worst update spent its time
+	}
+}
+
+void WorldPartition3D::flush() {
+	ERR_FAIL_COND(!built || !is_inside_tree());
+	const int saved = frame_budget_usec;
+	frame_budget_usec = 0; // no limit
+	for (int guard = 0; guard < 100000; guard++) {
+		_update();
+		bool loading = false;
+		for (uint32_t idx : active_cells) {
+			Cell &c = cells[idx];
+			if (c.state == CELL_LOADING && c.job) {
+				WorkerThreadPool::get_singleton()->wait_for_task_completion(c.job->task);
+				c.job->task = WorkerThreadPool::INVALID_TASK_ID;
+				c.state = CELL_READY;
+				if (!c.job->root) {
+					_free_job(c.job);
+					c.job = nullptr;
+					c.state = CELL_UNLOADED;
+				}
+				loading = true;
+			}
+		}
+		bool busy = loading;
+		for (uint32_t idx : active_cells) {
+			const CellState s = cells[idx].state;
+			busy = busy || s == CELL_READY || s == CELL_ADDING || s == CELL_REMOVING || s == CELL_LOADING;
+		}
+		if (unsettled == 0 && !busy) {
+			break;
+		}
+	}
+	frame_budget_usec = saved;
+}
+
+void WorldPartition3D::_load_all_now() {
+	_unload_all_now();
+	if (!built) {
+		_build_runtime();
+	}
+	for (uint32_t i = 0; i < cells.size(); i++) {
+		Cell &c = cells[i];
+		LoadJob job;
+		job.file = c.file;
+		_load_task(&job);
+		if (!job.root) {
+			continue;
+		}
+		c.root = Object::cast_to<Node3D>(job.root);
+		_get_holder()->add_child(job.root);
+		for (Node *a : job.actors) {
+			job.root->add_child(a);
+			actors_resident++;
+		}
+		c.state = CELL_LOADED;
+		c.active = true;
+		active_cells.push_back(i);
+	}
+}
+
+void WorldPartition3D::_unload_all_now() {
+	for (uint32_t idx : active_cells) {
+		Cell &c = cells[idx];
+		if (c.job) {
+			_free_job(c.job);
+			c.job = nullptr;
+		}
+		for (Node *a : c.pending) {
+			memdelete(a);
+		}
+		c.pending.clear();
+		if (c.root) {
+			actors_resident -= c.root->get_child_count();
+			if (c.root->get_parent()) {
+				c.root->get_parent()->remove_child(c.root);
+			}
+			memdelete(c.root);
+			c.root = nullptr;
+		}
+		c.state = CELL_UNLOADED;
+		c.active = false;
+	}
+	active_cells.clear();
+	actors_resident = 0;
+	_release_holds();
+}
+
+bool WorldPartition3D::is_settled() const {
+	return unsettled == 0;
+}
+
+int WorldPartition3D::get_cell_state(int p_cell) const {
+	ERR_FAIL_INDEX_V(p_cell, (int)cells.size(), CELL_UNLOADED);
+	return cells[p_cell].state;
+}
+
+Dictionary WorldPartition3D::get_streaming_stats() const {
+	Dictionary d;
+	int counts[6] = {};
+	for (uint32_t idx : active_cells) {
+		counts[cells[idx].state]++;
+	}
+	d["cells"] = (int)cells.size();
+	d["loading"] = counts[CELL_LOADING];
+	d["ready"] = counts[CELL_READY];
+	d["adding"] = counts[CELL_ADDING];
+	d["loaded"] = counts[CELL_LOADED];
+	d["removing"] = counts[CELL_REMOVING];
+	d["held_stand_ins"] = (int)held.size();
+	d["unsettled"] = unsettled;
+	d["actors_resident"] = actors_resident;
+	d["last_usec"] = (int64_t)last_usec;
+	d["max_usec"] = (int64_t)max_usec;
+	d["max_phases"] = max_phases;
+	d["loads"] = (int64_t)loads;
+	d["unloads"] = (int64_t)unloads;
+	d["held_frames"] = (int64_t)held_frames;
+	d["held_near"] = held_near;
+	d["held_near_frames"] = (int64_t)held_near_frames;
+	return d;
+}
+
+void WorldPartition3D::reset_streaming_stats() {
+	max_usec = 0;
+	max_phases = Dictionary();
+	loads = 0;
+	unloads = 0;
+	held_frames = 0;
+	held_near_frames = 0;
+}
+
+void WorldPartition3D::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_READY: {
+			set_process_internal(true);
+		} break;
+		case NOTIFICATION_ENTER_TREE: {
+			if (!cells_data.is_empty() && !built) {
+				_build_runtime();
+			}
+			if (built && !streaming && active_cells.is_empty()) {
+				_load_all_now();
+			}
+		} break;
+		case NOTIFICATION_EXIT_TREE: {
+			// Jobs finish; what is loaded stays with the node.
+			for (uint32_t idx : active_cells) {
+				Cell &c = cells[idx];
+				if (c.state == CELL_LOADING && c.job) {
+					WorkerThreadPool::get_singleton()->wait_for_task_completion(c.job->task);
+					c.job->task = WorkerThreadPool::INVALID_TASK_ID;
+					c.state = c.job->root ? CELL_READY : CELL_UNLOADED;
+				}
+			}
+			_release_holds();
+			view_has_last = false;
+		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			if (built && streaming && !cells.is_empty()) {
+				_update();
+			}
+		} break;
+		case NOTIFICATION_PREDELETE: {
+			// Before Node frees the children: finish the workers and free what never entered the tree.
+			for (uint32_t idx : active_cells) {
+				Cell &c = cells[idx];
+				if (c.job) {
+					_free_job(c.job);
+					c.job = nullptr;
+				}
+				for (Node *a : c.pending) {
+					memdelete(a);
+				}
+				c.pending.clear();
+				c.root = nullptr; // in the tree: freed with it
+			}
+			active_cells.clear();
+			held.clear();
+		} break;
+		case NOTIFICATION_EDITOR_PRE_SAVE: {
+			held_saved = true; // the scene saves the stand-ins' own switch distances
+			_release_holds();
+		} break;
+		case NOTIFICATION_EDITOR_POST_SAVE: {
+			held_saved = false;
+		} break;
+	}
+}
+
+void WorldPartition3D::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_cell_path", "path"), &WorldPartition3D::set_cell_path);
+	ClassDB::bind_method(D_METHOD("get_cell_path"), &WorldPartition3D::get_cell_path);
+	ClassDB::bind_method(D_METHOD("set_streaming", "enable"), &WorldPartition3D::set_streaming);
+	ClassDB::bind_method(D_METHOD("is_streaming"), &WorldPartition3D::is_streaming);
+	ClassDB::bind_method(D_METHOD("set_loading_range", "range"), &WorldPartition3D::set_loading_range);
+	ClassDB::bind_method(D_METHOD("get_loading_range"), &WorldPartition3D::get_loading_range);
+	ClassDB::bind_method(D_METHOD("set_lead_time", "seconds"), &WorldPartition3D::set_lead_time);
+	ClassDB::bind_method(D_METHOD("get_lead_time"), &WorldPartition3D::get_lead_time);
+	ClassDB::bind_method(D_METHOD("set_unload_hysteresis", "fraction"), &WorldPartition3D::set_unload_hysteresis);
+	ClassDB::bind_method(D_METHOD("get_unload_hysteresis"), &WorldPartition3D::get_unload_hysteresis);
+	ClassDB::bind_method(D_METHOD("set_max_loading_cells", "count"), &WorldPartition3D::set_max_loading_cells);
+	ClassDB::bind_method(D_METHOD("get_max_loading_cells"), &WorldPartition3D::get_max_loading_cells);
+	ClassDB::bind_method(D_METHOD("set_frame_budget_usec", "usec"), &WorldPartition3D::set_frame_budget_usec);
+	ClassDB::bind_method(D_METHOD("get_frame_budget_usec"), &WorldPartition3D::get_frame_budget_usec);
+	ClassDB::bind_method(D_METHOD("set_cells_data", "cells"), &WorldPartition3D::set_cells_data);
+	ClassDB::bind_method(D_METHOD("get_cells_data"), &WorldPartition3D::get_cells_data);
+	ClassDB::bind_method(D_METHOD("is_partitioned"), &WorldPartition3D::is_partitioned);
+	ClassDB::bind_method(D_METHOD("partition"), &WorldPartition3D::partition);
+	ClassDB::bind_method(D_METHOD("restore"), &WorldPartition3D::restore);
+	ClassDB::bind_method(D_METHOD("flush"), &WorldPartition3D::flush);
+	ClassDB::bind_method(D_METHOD("is_settled"), &WorldPartition3D::is_settled);
+	ClassDB::bind_method(D_METHOD("get_streaming_stats"), &WorldPartition3D::get_streaming_stats);
+	ClassDB::bind_method(D_METHOD("reset_streaming_stats"), &WorldPartition3D::reset_streaming_stats);
+	ClassDB::bind_method(D_METHOD("get_cell_count"), &WorldPartition3D::get_cell_count);
+	ClassDB::bind_method(D_METHOD("get_cell_state", "cell"), &WorldPartition3D::get_cell_state);
+	ClassDB::bind_method(D_METHOD("_get_partition_button"), &WorldPartition3D::_get_partition_button);
+	ClassDB::bind_method(D_METHOD("_get_restore_button"), &WorldPartition3D::_get_restore_button);
+
+	ADD_GROUP("Streaming", "");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "cell_path", PROPERTY_HINT_DIR), "set_cell_path", "get_cell_path");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "streaming"), "set_streaming", "is_streaming");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "loading_range", PROPERTY_HINT_RANGE, "0,4096,1,or_greater,suffix:m"), "set_loading_range", "get_loading_range");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lead_time", PROPERTY_HINT_RANGE, "0,30,0.1,or_greater,suffix:s"), "set_lead_time", "get_lead_time");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "unload_hysteresis", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_unload_hysteresis", "get_unload_hysteresis");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_loading_cells", PROPERTY_HINT_RANGE, "1,64,1"), "set_max_loading_cells", "get_max_loading_cells");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "frame_budget_usec", PROPERTY_HINT_RANGE, "0,16000,100,suffix:us"), "set_frame_budget_usec", "get_frame_budget_usec");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "partition_button", PROPERTY_HINT_TOOL_BUTTON, "Partition,MeshLibrary", PROPERTY_USAGE_EDITOR), "", "_get_partition_button");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "restore_button", PROPERTY_HINT_TOOL_BUTTON, "Restore Actors,Reload", PROPERTY_USAGE_EDITOR), "", "_get_restore_button");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "cells_data", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_cells_data", "get_cells_data");
+
+	BIND_ENUM_CONSTANT(CELL_UNLOADED);
+	BIND_ENUM_CONSTANT(CELL_LOADING);
+	BIND_ENUM_CONSTANT(CELL_READY);
+	BIND_ENUM_CONSTANT(CELL_ADDING);
+	BIND_ENUM_CONSTANT(CELL_LOADED);
+	BIND_ENUM_CONSTANT(CELL_REMOVING);
+}

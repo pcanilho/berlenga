@@ -317,6 +317,10 @@ public:
 		float range_begin_margin = 0.0f;
 		float range_end_margin = 0.0f;
 		float children_fade_alpha = 1.0f;
+		// A MultiMesh fading itself: half its box's diagonal. Where the GPU picks each record's form by the record's own
+		// distance (rendering/gpu_driven/multimesh_visibility_range), the range test widens by it, so the cell is
+		// drawn while any of its records may be in range (docs/ideas/gpu-driven-plants.md, step 4).
+		float record_slack = 0.0f;
 	};
 
 	class VisibilityArray : public BinSortedArray<InstanceVisibilityData> {
@@ -1286,6 +1290,9 @@ public:
 	void _visibility_cull(const VisibilityCullData &cull_data, uint64_t p_from, uint64_t p_to);
 	template <bool p_fade_check>
 	_FORCE_INLINE_ int _visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask);
+	// This render's camera culls MultiMeshes per record on the GPU (raster, not path traced): widen by record_slack.
+	bool visibility_record_ranges = false;
+	float _visibility_record_slack(const Instance *p_instance) const;
 
 	struct CullData {
 		Cull *cull = nullptr;

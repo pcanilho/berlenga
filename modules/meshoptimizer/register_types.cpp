@@ -53,6 +53,11 @@ static RendererMeshStorage::MeshletBounds _meshlet_bounds(const uint32_t *p_mesh
 	return r;
 }
 
+// The renderer's cluster LOD build (clusterlod.h in mesh_storage.cpp) calls these directly. Referencing them here keeps
+// their objects when the module library is linked before the servers library (GNU ld resolves archives in order).
+size_t (*meshoptimizer_partition_clusters)(unsigned int *, const unsigned int *, size_t, const unsigned int *, size_t, const float *, size_t, size_t, size_t) = meshopt_partitionClusters;
+void (*meshoptimizer_spatial_sort_remap)(unsigned int *, const float *, size_t, size_t) = meshopt_spatialSortRemap;
+
 void initialize_meshoptimizer_module(ModuleInitializationLevel p_level) {
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
 		return;

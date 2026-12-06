@@ -174,6 +174,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	StorageBufferCapabilities storage_buffer_capabilities;
 	RenderingShaderContainerFormatVulkan shader_container_format;
 	bool buffer_device_address_support = false;
+	bool draw_indirect_count_support = false;
 	bool vulkan_memory_model_support = false;
 	bool vulkan_memory_model_device_scope_support = false;
 	AccelerationStructureCapabilities acceleration_structure_capabilities;
@@ -253,6 +254,8 @@ private:
 	// The GPU label (--gpu-markers) each breadcrumb slot was written for, printed on a device loss: the passes
 	// that have no breadcrumb of their own (compute and ray tracing lists) are then named by their labels.
 	LocalVector<CharString> breadcrumb_labels;
+	// The render graph may record several command buffers at once (parallel recording): slots are taken under it.
+	Mutex breadcrumb_write_mutex;
 	void _insert_breadcrumb(CommandBufferID p_cmd_buffer, uint32_t p_data, const char *p_label);
 	// Pipelines named for the breadcrumbs (by their shaders, with --gpu-markers): a bind writes one with the name.
 	Mutex breadcrumb_pipeline_names_mutex;
@@ -290,6 +293,8 @@ public:
 	};
 
 	virtual BufferID buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) override final;
+	virtual void buffer_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) override final;
+	LocalVector<uint32_t> buffer_sharing_queue_family_indices; // Two or more: buffers are created CONCURRENT.
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) override final;
 	virtual void buffer_free(BufferID p_buffer) override final;
 	virtual uint64_t buffer_get_allocation_size(BufferID p_buffer) override final;

@@ -1191,6 +1191,8 @@ public:
 		SUPPORTS_VERTEX_PIPELINE_STORES,
 		SUPPORTS_RAYTRACING_INVOCATION_REORDER,
 		SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES,
+		// Indirect draws whose count the GPU writes (Vulkan 1.2 drawIndirectCount).
+		SUPPORTS_DRAW_INDIRECT_COUNT,
 	};
 
 	enum SubgroupOperations {
