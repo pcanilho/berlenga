@@ -61,6 +61,11 @@ layout(set = 0, binding = 2, std430) restrict buffer Counters {
 	uint pad2;
 	uint dispatch_args[4]; // MODE_EMIT's indirect dispatch (x, y, z), then padding.
 	uint draw_args[4]; // Non-indexed indirect draw: vertex count, instance count, first vertex, first instance.
+	// Indexed indirect draw (raster): index count, instance count, first index, vertex offset, first instance.
+	uint indexed_args[5];
+	uint pad3;
+	uint pad4;
+	uint pad5;
 }
 counters;
 
@@ -591,6 +596,12 @@ void main() {
 		counters.draw_args[1] = 1u;
 		counters.draw_args[2] = 0u;
 		counters.draw_args[3] = job.first_instance;
+		// Triangles past the written ones in the extra region are never drawn; split base triangles stay (0, 0, 0).
+		counters.indexed_args[0] = (job.base_triangles + min(counters.triangle_alloc, job.extra_triangles)) * 3u;
+		counters.indexed_args[1] = 1u;
+		counters.indexed_args[2] = 0u;
+		counters.indexed_args[3] = 0u;
+		counters.indexed_args[4] = job.first_instance;
 	}
 	return;
 #endif
