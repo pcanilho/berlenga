@@ -27,6 +27,7 @@ struct StreamingView {
 	Vector3 to; // where it will be in lead_time (from + velocity x lead); from when still
 	real_t reach = 0.0; // m: the source's radius, or the system's own range times range_scale
 	uint8_t priority = 128; // 0 highest, 255 lowest (Unreal's EStreamingSourcePriority values)
+	real_t scale = 1.0; // reach = a system's own range x scale; 0 when the source gives its own radius (reach as is)
 	ObjectID source; // the StreamingSource3D; null for the system's own default viewer
 
 	real_t distance_to(const Vector3 &p_point) const;
@@ -74,7 +75,8 @@ public:
 		SYSTEM_GRASS = 8,
 		SYSTEM_ROCKS = 16,
 		SYSTEM_PHYSX = 32, // the order PhysX adds streamed statics in
-		SYSTEM_ALL = 63,
+		SYSTEM_CELLS = 64, // WorldPartition3D: placed actors loaded by cell
+		SYSTEM_ALL = 127,
 	};
 
 private:
