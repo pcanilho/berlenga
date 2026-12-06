@@ -1756,6 +1756,7 @@ class RenderRaytracing {
 	static_assert(sizeof(CageJob) == 96, "Must match Job in tet_cage_transforms.glsl.");
 	LocalVector<CageJob> cage_jobs;
 	uint32_t cage_record_count = 0; // Records in this view's cage block.
+	uint32_t cage_records_size = 0; // Bytes of one record in cage_records_buffer (the driver's instance record size).
 	// Tet entries shared by every record of a MultiMesh surface, by (surface, mirrored): their first entry.
 	struct CageEntryKey {
 		const void *surf = nullptr;
@@ -1824,7 +1825,7 @@ class RenderRaytracing {
 	} cage_shader;
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
-	bool _write_cage_transforms(RTViewportState *p_state);
+	bool _write_cage_transforms(RTViewportState *p_state, uint32_t p_key_base);
 	void _free_cage_buffers();
 	uint64_t cage_version = 0; // Changes whenever a cage lands or goes, or cages are switched: instances trace anew.
 	void _build_cage_surface(const CageRequest &p_request, RTCageSurface &r_cage, LocalVector<RID> &r_dirty_blas_list);

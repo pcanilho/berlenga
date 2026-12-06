@@ -1419,9 +1419,9 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 	Error err = OK;
 	const uint32_t extra = p_build.appended_records.is_valid() ? p_build.appended_count : 0;
 	if (tlas->ptlas) {
-		ERR_FAIL_COND_V_MSG(extra > 0, ERR_UNAVAILABLE, "TLAS records written on the GPU aren't available with partitioned TLASes.");
+		ERR_FAIL_COND_V_MSG(extra > 0 && p_build.appended_first != p_build.instances.size(), ERR_INVALID_PARAMETER, vformat("Partitioned TLAS records written on the GPU start at instance %d, but there are %d instances.", p_build.appended_first, p_build.instances.size()));
 		bool skip = false;
-		err = _ptlas_write(tlas, p_build.tlas, p_build.instances, p_build.changed, !p_build.keyed, p_build.origin, nullptr, build, skip);
+		err = _ptlas_write(tlas, p_build.tlas, p_build.instances, p_build.changed, !p_build.keyed, p_build.origin, nullptr, build, skip, extra > 0 ? p_build.appended_records : RID(), extra);
 		if (err == OK && skip) {
 			tlas->build_serial = acceleration_structure_build_serial;
 			tlas->relocation_serial = acceleration_structure_compaction.relocation_serial;
@@ -1436,7 +1436,7 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 			err = _tlas_write_instances(tlas, p_build.tlas, p_build.instances, nullptr, build, extra);
 		}
 	}
-	if (err == OK && extra > 0) {
+	if (err == OK && extra > 0 && !tlas->ptlas) {
 		err = _tlas_record_appended(p_build, build);
 	}
 	if (err == OK) {
@@ -1485,7 +1485,6 @@ uint32_t RenderingDevice::acceleration_structure_get_instance_size() const {
 
 Error RenderingDevice::acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
-	ERR_FAIL_COND_V_MSG(_ptlas_enabled(), ERR_UNAVAILABLE, "Instance records can't be written by callers with partitioned TLASes.");
 	ERR_FAIL_NULL_V(r_record, ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V_MSG(!p_instance.hit_sbt_range, ERR_INVALID_PARAMETER, "Instance has an invalid hit shader binding table range.");
 	const AccelerationStructure *blas = acceleration_structure_owner.get_or_null(p_instance.blas);
@@ -1498,7 +1497,12 @@ Error RenderingDevice::acceleration_structure_instance_encode(const Acceleration
 	rdd_instance.hit_sbt_offset = _decode_hit_sbt_range_offset(p_instance.hit_sbt_range);
 	rdd_instance.flags = p_instance.flags;
 	rdd_instance.blas = blas->driver_id;
-	driver->acceleration_structure_instance_write(r_record, rdd_instance);
+	if (_ptlas_enabled()) {
+		// A write record in the global partition; the GPU writer sets the instance index.
+		driver->ptlas_encode_write(r_record, rdd_instance, 0, RDD::PTLAS_GLOBAL_PARTITION);
+	} else {
+		driver->acceleration_structure_instance_write(r_record, rdd_instance);
+	}
 	return OK;
 }
 
