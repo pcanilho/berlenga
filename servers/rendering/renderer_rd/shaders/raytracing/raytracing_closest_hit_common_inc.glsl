@@ -1625,6 +1625,7 @@ bool rt_rc_end_before_material(HitData h) {
 	uint flags = payload.packed_bounces_flags;
 	uint needs_material = PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | RT_IR_DIFFUSE_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG;
 	if ((flags & needs_material) != 0u || get_total_bounces(flags) != 1u || is_singular_path(flags) || !rt_rc_enabled() ||
+			get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) < 0.5 ||
 			rt_rc_is_training_pixel(RT_LAUNCH_ID.xy) || gl_HitTEXT < 0.5 * rt_rc_cell_size(h.hit_pos) ||
 			rt_caustics_covers(h.hit_pos)) {
 		return false;
@@ -1778,10 +1779,10 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// Points under water caustics shade on, since a cell would average the lines away.
 		bool rc_eligible = total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled();
 		rc_training = rc_eligible && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
-		// A training path that meets a surface too shiny to cache keeps its cell from being read before the
-		// material (rt_rc_end_before_material()).
+		// A path that meets a surface too shiny to cache, where the read would otherwise have been tried, keeps its
+		// cell from being read before the material (rt_rc_end_before_material()). It has run the material anyway.
 		if (total_bounces == 1u && m.roughness < RT_RC_MIN_ROUGHNESS && !is_singular_path(ps.packed_bounces_flags) &&
-				rt_rc_enabled() && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy)) {
+				rt_rc_enabled() && !rt_caustics_covers(h.hit_pos)) {
 			rt_rc_mark_shiny(h.hit_pos, h.geometry_normal);
 		}
 		if (rc_eligible && !rc_training && !is_singular_path(ps.packed_bounces_flags) &&

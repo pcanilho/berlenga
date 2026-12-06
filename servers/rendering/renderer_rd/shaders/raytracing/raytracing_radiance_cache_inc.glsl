@@ -14,14 +14,15 @@
 // learned with the surface.
 //
 // A path the cache will end need not run its surface's material at all: the cell's light is all it adds. So a
-// bounce hit tries the cell before the material (rt_rc_end_before_material(), closest hit), where the
-// roughness test cannot run yet. Instead the cell remembers when a training path last met a surface too shiny to
+// bounce hit tries the cell before the material (rt_rc_end_before_material(), closest hit), where the roughness
+// test cannot run yet. Instead the cell remembers when a path that ran its material last met a surface too shiny to
 // cache in it (RT_RC_SHINY_HOLD frames), and only cells that have seen none are read that early; any other cell is
-// read after the material, as before. This is how NVIDIA's SHaRC (RTXGI) and Lumen's surface cache save the
-// material and lighting work at the hits they end (docs/ideas/pt-bounce-cost.md).
+// read after the material, as before (rendering/pathtracing/radiance_cache_before_material, RT_PARAM 107, turns the
+// early read off). This is how NVIDIA's SHaRC (RTXGI) and Lumen's surface cache save the material and lighting work
+// at the hits they end (docs/ideas/pt-bounce-cost.md).
 //
 // Entry, 16 uints: key, frame last written, two accumulators of fixed-point RGB plus a
-// count, the frame (+1) a training path last met a shiny surface in the cell (0: never), one free,
+// count, the frame (+1) a path last met a shiny surface in the cell (0: never), one free,
 // then the mean RGB and its sample count as floats.
 
 #define RT_RC_BINDING 45
@@ -141,8 +142,9 @@ vec4 rt_rc_read_before_material(vec3 p, vec3 N) {
 	return vec4(0.0);
 }
 
-// A training path met a surface at p too shiny to cache: its cell is read only after the material for a while.
-// The cell's entry is made if it has none, so a cell that later learns rough light starts out marked.
+// A path met a surface at p too shiny to cache: its cell is read only after the material for a while. The cell's
+// entry is made if it has none (written this frame, so another key cannot take it as stale at once), so a cell that
+// later learns rough light starts out marked.
 void rt_rc_mark_shiny(vec3 p, vec3 N) {
 	uint key = rt_rc_key(p, N);
 	uint s = rt_rc_home(key);
@@ -153,6 +155,9 @@ void rt_rc_mark_shiny(vec3 p, vec3 N) {
 		if (!ours && k == 0u) {
 			uint prev = atomicCompSwap(rt_rc.data[base], 0u, key);
 			ours = prev == 0u || prev == key;
+			if (prev == 0u) {
+				rt_rc.data[base + 1u] = rt_rc_frame();
+			}
 		}
 		if (ours) {
 			rt_rc.data[base + 10u] = rt_rc_frame() + 1u;

@@ -80,13 +80,15 @@ material uses them for a cheaper branch yet.
 1. **Read the cache before the material** (built first, generic, no image change by design). In the closest hit,
    right after the hit's position and geometric normal are known, a first-bounce hit that passes every test of
    today's cache read except roughness reads its cell and ends there, so neither the material nor the light
-   sampling runs. Roughness is answered by the cell: training paths, which always run the material, stamp a cell
-   when they meet a surface there too shiny to cache (roughness under 0.4); a stamped cell is read only after the
-   material, as today, for 64 frames. Peel layers, caustic photons, DLSS guide rays and indirect reuse's first
-   bounce still run the material. With the cache off, nothing changes (byte-identical). With it on, the cells and
-   values are the same as today's late read; the difference is a shiny surface in a cell no training path has
-   stamped yet (a cell needs 4 rough samples before any read, and 1 pixel in 8 trains, so this lasts a frame or two
-   where a puddle appears).
+   sampling runs. Roughness is answered by the cell: every first-bounce path that does run its material (training
+   pixels, stamped cells, cells still learning) stamps the cell when it meets a surface there too shiny to cache
+   (roughness under 0.4); a stamped cell is read only after the material, as today, for 64 frames. Peel layers,
+   caustic photons, DLSS guide rays and indirect reuse's first bounce still run the material. With the cache off,
+   nothing changes (byte-identical). With it on, the cells and values are the same as today's late read; the
+   difference is a shiny surface in a cell no path has stamped yet (a cell needs 4 rough samples before any read,
+   so this lasts a frame or two where a puddle appears). `rendering/pathtracing/radiance_cache_before_material`
+   (rt_param 107, default on) turns the early read off for A/B and parity checks (Valence review, PR 440). Merge
+   note: with PR 439, the early read also needs `!rt_pt_replaying()` (replay passes must shade x2).
 2. **Material LOD after a diffuse bounce, by the path's footprint** (shader LOD by ray cones, Akenine-Möller et al.
    JCGT 2021, with NRC's area spread). The ray cone keeps the eye's spread over bounces, right for mirrors but far
    too fine for what a diffuse bounce's sample stands for: one segment's spread is d^2 / (p cos) with p at most
