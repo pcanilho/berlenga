@@ -1025,10 +1025,18 @@ void WorldPartition3D::_update() {
 	};
 
 	// Loads finished on the workers.
+	int claimed = 0;
 	for (uint32_t idx : active_cells) {
 		Cell &c = cells[idx];
 		if (c.state == CELL_LOADING && c.job) {
+			// Claiming a read connects its resources' signals on this thread: one a frame at least, then while the
+			// budget lasts (a teleport finishes several reads at once).
+			if (claimed > 0 && frame_budget_usec > 0 && OS::get_singleton()->get_ticks_usec() - t0 > uint64_t(frame_budget_usec)) {
+				break;
+			}
+			const bool was_read = c.job->requested;
 			_advance_load(c, false);
+			claimed += (was_read && (!c.job || !c.job->requested)) ? 1 : 0;
 		}
 	}
 	_claim_abandoned(false);

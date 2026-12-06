@@ -149,6 +149,8 @@ func _build_town() -> void:
 	wp.max_loading_cells = int(args.get("max-loading", "4"))
 	wp.streaming = not args.has("resident")
 	wp.keep_instanced = int(args.get("keep", "16"))
+	if args.has("no-pt-cells"):
+		wp.path_tracing_cells = false
 	add_child(wp)
 	var box := BoxShape3D.new()
 	box.size = Vector3(10, 8, 10)
