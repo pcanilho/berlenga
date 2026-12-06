@@ -518,6 +518,11 @@ public:
 				case Dependency::DEPENDENCY_CHANGED_MATERIAL: {
 					singleton->_instance_queue_update(instance, false, true);
 				} break;
+				case Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA: {
+					// Instance records written (with a custom AABB, nothing else tells): the instance changed,
+					// so cached shadows (still casters' layers and pages) see it move.
+					singleton->_instance_queue_update(instance, false, false);
+				} break;
 				case Dependency::DEPENDENCY_CHANGED_MESH:
 				case Dependency::DEPENDENCY_CHANGED_PARTICLES:
 				case Dependency::DEPENDENCY_CHANGED_MULTIMESH:
