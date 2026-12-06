@@ -27,7 +27,7 @@
 // Pieces are files in 256 folders by the first two hex digits of their name.
 // Settings: world/cache/enabled (default on), world/cache/path (default: the OS cache folder's berlenga/world) and
 // world/cache/max_mb (4096; the environment's BERLENGA_WORLD_CACHE_MB wins; 0 = no cap): over the cap a store deletes
-// the oldest pieces of its folder.
+// the oldest pieces of the whole cache, down to 80% of it.
 // Thread-safe: stages call it from worker threads.
 
 #include "core/string/ustring.h"

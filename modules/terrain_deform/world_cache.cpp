@@ -103,13 +103,16 @@ bool make_shard(const String &p_name) {
 	return true;
 }
 
-// The size cap, kept per shard as ccache does (each of its 16 top folders held to a sixteenth of max_size, cleaned
-// oldest first to 80% when over; ccache manual, "Cache size management"): each of the 256 folders holds its share,
-// and a store that takes a folder over it deletes that folder's oldest pieces (by write time) down to 80% of it.
+// The size cap, over the whole cache. ccache holds each of its folders to its share of max_size ("Cache size
+// management" in its manual), which suits pieces of about one size; here pieces run from a few kB (rock cells) to tens
+// of MB (a plant species set), and a folder held to 1/256 of 4 GB (16 MB) lost every other piece in it to one plant
+// set, and that set to the next small store, so warm launches regrew what they had just stored (issue 431). Now the
+// folders' sizes are counted once (on the first store) and kept up to date, and a store that takes the sum over the
+// cap deletes the oldest pieces of the whole cache (by write time, least recently written first) down to 80% of it.
 // Pieces of an older engine are never read again (the key holds the executable's stamp), so they go first.
-Mutex shard_mutex[256];
-bool shard_counted[256] = {};
-uint64_t shard_bytes[256] = {};
+Mutex budget_mutex;
+bool budget_counted = false;
+uint64_t total_bytes = 0;
 uint64_t last_log_usec = 0;
 
 struct PieceFile {
@@ -140,29 +143,35 @@ void list_shard(int p_shard, LocalVector<PieceFile> &r_files) {
 	da->list_dir_end();
 }
 
-// After a piece of p_size bytes went into p_shard (at p_path): keep the folder within its share.
-void keep_budget(int p_shard, const String &p_path, uint64_t p_size) {
+void list_all(LocalVector<PieceFile> &r_files) {
+	for (int s = 0; s < 256; s++) {
+		list_shard(s, r_files);
+	}
+}
+
+// After a piece of p_size bytes went in at p_path: keep the whole cache within its cap.
+void keep_budget(const String &p_path, uint64_t p_size) {
 	if (budget == 0) {
 		return;
 	}
-	const uint64_t share = MAX(budget / 256, uint64_t(1));
-	MutexLock lock(shard_mutex[p_shard]);
-	if (!shard_counted[p_shard]) {
+	MutexLock lock(budget_mutex);
+	if (!budget_counted) {
+		// Counted once, with the piece just stored in it.
 		LocalVector<PieceFile> files;
-		list_shard(p_shard, files);
-		shard_bytes[p_shard] = 0;
+		list_all(files);
+		total_bytes = 0;
 		for (const PieceFile &pf : files) {
-			shard_bytes[p_shard] += pf.size;
+			total_bytes += pf.size;
 		}
-		shard_counted[p_shard] = true;
+		budget_counted = true;
 	} else {
-		shard_bytes[p_shard] += p_size;
+		total_bytes += p_size;
 	}
-	if (shard_bytes[p_shard] <= share) {
+	if (total_bytes <= budget) {
 		return;
 	}
 	LocalVector<PieceFile> files;
-	list_shard(p_shard, files);
+	list_all(files);
 	files.sort();
 	uint64_t total = 0;
 	for (const PieceFile &pf : files) {
@@ -170,7 +179,7 @@ void keep_budget(int p_shard, const String &p_path, uint64_t p_size) {
 	}
 	uint64_t n = 0, freed = 0;
 	for (const PieceFile &pf : files) {
-		if (total <= share * 8 / 10) {
+		if (total <= budget * 8 / 10) {
 			break;
 		}
 		if (pf.path == p_path) {
@@ -182,7 +191,7 @@ void keep_budget(int p_shard, const String &p_path, uint64_t p_size) {
 			n++;
 		}
 	}
-	shard_bytes[p_shard] = total;
+	total_bytes = total;
 	evicted_count.add(n);
 	evicted_bytes.add(freed);
 	const uint64_t now = OS::get_singleton()->get_ticks_usec();
@@ -331,7 +340,7 @@ void WorldCache::store(const char *p_stage, const String &p_name, const uint8_t 
 		return;
 	}
 	stored_count.increment();
-	keep_budget(p_name.substr(0, 2).hex_to_int(), path, HEADER_SIZE + uint64_t(packed));
+	keep_budget(path, HEADER_SIZE + uint64_t(packed));
 }
 
 uint64_t WorldCache::get_loaded() {

@@ -22,7 +22,7 @@
 		<method name="get_world_cache_stats" qualifiers="static">
 			<return type="Dictionary" />
 			<description>
-				The world cache's counters since the start: [code]loaded[/code], [code]stored[/code] and [code]evicted[/code] pieces, and [code]budget_mb[/code], its size cap (project setting [code]world/cache/max_mb[/code], or the environment's [code]BERLENGA_WORLD_CACHE_MB[/code]; 0 = none). Over the cap a store deletes its folder's oldest pieces.
+				The world cache's counters since the start: [code]loaded[/code], [code]stored[/code] and [code]evicted[/code] pieces, and [code]budget_mb[/code], its size cap (project setting [code]world/cache/max_mb[/code], or the environment's [code]BERLENGA_WORLD_CACHE_MB[/code]; 0 = none). Over the cap a store deletes the cache's oldest pieces, down to 80% of the cap.
 			</description>
 		</method>
 		<method name="get_glacial_ela_used" qualifiers="const">

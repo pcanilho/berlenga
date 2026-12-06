@@ -643,6 +643,14 @@ drawn cells ask for), which only saves time and memory.
 Snow climate (31 s): not cached. Its bake reads the fire, frozen ground, obstacle lee and salt contracts at every
 step, so a sound key would need every one of those systems' state.
 
+Size cap (issue 431, 6 Dec): the cap was first kept per folder as ccache keeps its own (each of 256 folders held to
+1/256 of 4 GB, 16 MB). Pieces here run from a few kB (rock cells) to about 35 MB (a plant species set), so one plant
+set wiped every other piece in its folder and the next small store into that folder deleted the set: a cold landscape
+launch evicted 347 of its own fresh pieces, and the warm launch regrew 6 of 22 species sets and 4 erosion tiles. The
+cap now holds over the whole cache (sizes counted once on the first store, oldest pieces of the whole cache deleted
+down to 80% when a store passes it). Cloud, valley layout, raster: warm launch setup 182 s to 106 s, every piece
+loaded (17,756), nothing stored, weather state hash unchanged.
+
 ## Undrawn frames (viewport disable_3d)
 
 The landscape bench places forests and cover over frames with the main viewport's 3D off. A GPU profile
