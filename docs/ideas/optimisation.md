@@ -650,6 +650,8 @@ launch evicted 347 of its own fresh pieces, and the warm launch regrew 6 of 22 s
 cap now holds over the whole cache (sizes counted once on the first store, oldest pieces of the whole cache deleted
 down to 80% when a store passes it). Cloud, valley layout, raster: warm launch setup 182 s to 106 s, every piece
 loaded (17,756), nothing stored, weather state hash unchanged.
+The first count reads only each file's size; modification times are read only when a store passes the cap and
+pieces must be ordered for eviction (22,000 pieces with trees on: one stat per file instead of two on every launch).
 
 Unpaged ground heights (issue 431, 6 Dec): a world small enough to keep its whole height grid in memory (not paged)
 sampled the generator for every chunk on every launch, about 16 to 19 s of warm setup on the cloud, nearly all of it
