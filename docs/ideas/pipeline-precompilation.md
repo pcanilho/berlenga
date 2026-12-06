@@ -164,3 +164,29 @@ Narrowed in the cloud: the compiled OIT fragment shader is right (SPIR-V: `oit_a
 revealage target made RGBA16F like the accumulation (and a vec4 output) its writes land; as R8 or R16F with a float
 or vec4 output they never do. That points at lavapipe's handling of a second colour target of another format, but
 the composite still came out tinted in that test, so the PC frame decides.
+
+## Shader compile time (6 Dec)
+
+Cold start compiles every shader variant from GLSL: glslang to SPIR-V, then reflection and packing into the
+driver's container, then the driver builds each pipeline. The shader cache (`user://shader_cache`) skips the
+first two on later launches; the driver pipeline cache skips the third.
+
+Measured on the cloud landscape bench (lavapipe, cold caches) with `SHADER_COMPILE_LOG=1`, which prints one
+`SHADER_COMPILE` line per variant (glslang ms, binary ms, source and SPIR-V size) and one `SHADER_CONTAINER` line
+(reflection ms, packing ms):
+- 513 scene variants: glslang about 44 s and "binary" about 49 s of CPU time, spread over the worker threads.
+  Reflection (spirv-reflect) was 97% of "binary". Under callgrind 59% of reflection was `FindNode`, a linear scan
+  over every SPIR-V instruction for each id lookup, so reflection grew with the square of the shader's size.
+- Driver pipeline builds: the two biggest materials dominate. The water surface (117 KB of shader code) takes
+  20-50 s per pipeline on lavapipe and the terrain material (219 KB) up to 90 s; grass (69 KB) under 1 s. Those
+  sizes are the materials' owners' to cut (specialization constants or per-feature defines), reported to them.
+  `GALLIVM_PERF=nopt` (no LLVM optimisation in lavapipe) made it worse: 143 s for the water pipeline.
+
+Both host-side costs were already fixed in vanilla Godot after our base, by Stuart Carnie: godotengine/godot#121835
+(spirv-reflect id lookup table, O(1), also upstream in SPIRV-Reflect 059fdeb) and godotengine/godot#123319
+(glslang preprocessor memcpy). Both picked. Results on the pipeline bench, same 299 variants, cold cache, two
+runs each: binary 0.54-0.65 s to 0.14-0.15 s (scene variants 6x), glslang 2.50 s to 2.25 s. On the 56 dumped
+scene SPIR-V files reflection went from 706 ms to 82 ms with byte-identical reflection output; raster frames are
+byte-identical. Scaled to the landscape that is about 49 s to 8 s of CPU on a cold start (shader edits in the
+editor gain the same per variant). The PC load-time lines in `pc-jobs/next-batch-raster-precompile.md` measure it on
+the 4090 machine.
