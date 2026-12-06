@@ -61,6 +61,67 @@ void TerrainVirtualTexture::set_bake_budget(int p_pages) {
 
 void TerrainVirtualTexture::set_heights(const HeightGrid &p_heights) {
 	heights = p_heights;
+	tan_pyramid.clear();
+	tan_size.clear();
+	if (heights.tan_width <= 0 || heights.tan_height <= 0 || heights.tan.size() != uint32_t(heights.tan_width * heights.tan_height)) {
+		return;
+	}
+	LocalVector<float> base;
+	base.resize(heights.tan.size());
+	for (uint32_t i = 0; i < base.size(); i++) {
+		base[i] = heights.tan[i];
+	}
+	tan_pyramid.push_back(std::move(base));
+	tan_size.push_back(Vector2i(heights.tan_width, heights.tan_height));
+	while (tan_size[tan_size.size() - 1].x > 1 || tan_size[tan_size.size() - 1].y > 1) {
+		const LocalVector<float> &f = tan_pyramid[tan_pyramid.size() - 1];
+		const Vector2i fs = tan_size[tan_size.size() - 1];
+		const Vector2i cs((fs.x + 1) / 2, (fs.y + 1) / 2);
+		LocalVector<float> c;
+		c.resize(cs.x * cs.y);
+		for (int z = 0; z < cs.y; z++) {
+			for (int x = 0; x < cs.x; x++) {
+				float m = 0.0f;
+				for (int k = 0; k < 4; k++) {
+					const int fx = 2 * x + (k & 1), fz = 2 * z + (k >> 1);
+					if (fx < fs.x && fz < fs.y) {
+						m = MAX(m, f[fz * fs.x + fx]);
+					}
+				}
+				c[z * cs.x + x] = m;
+			}
+		}
+		tan_pyramid.push_back(std::move(c));
+		tan_size.push_back(cs);
+	}
+}
+
+// The steepest face under p_rect (rise over run) from the pyramid: the level where the rect spans at most 4 x 4
+// entries. -1 when the slopes are not known.
+float TerrainVirtualTexture::_max_tan(const Rect2 &p_rect) const {
+	if (tan_pyramid.is_empty()) {
+		return -1.0f;
+	}
+	const Vector2 cell = heights.rect.size / Vector2(heights.tan_width, heights.tan_height);
+	const Vector2 a = (p_rect.position - heights.rect.position) / cell;
+	const Vector2 b = (p_rect.get_end() - heights.rect.position) / cell;
+	int k = 0;
+	while (k + 1 < int(tan_pyramid.size()) && (int(Math::floor(b.x)) >> k) - (int(Math::floor(a.x)) >> k) > 3) {
+		k++;
+	}
+	while (k + 1 < int(tan_pyramid.size()) && (int(Math::floor(b.y)) >> k) - (int(Math::floor(a.y)) >> k) > 3) {
+		k++;
+	}
+	const Vector2i sz = tan_size[k];
+	const int x0 = CLAMP(int(Math::floor(a.x)) >> k, 0, sz.x - 1), x1 = CLAMP(int(Math::floor(b.x)) >> k, 0, sz.x - 1);
+	const int z0 = CLAMP(int(Math::floor(a.y)) >> k, 0, sz.y - 1), z1 = CLAMP(int(Math::floor(b.y)) >> k, 0, sz.y - 1);
+	float m = 0.0f;
+	for (int z = z0; z <= z1; z++) {
+		for (int x = x0; x <= x1; x++) {
+			m = MAX(m, tan_pyramid[k][z * sz.x + x]);
+		}
+	}
+	return m;
 }
 
 void TerrainVirtualTexture::_height_range(const Rect2 &p_rect, float &r_lo, float &r_hi) const {
@@ -167,7 +228,11 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		}
 		// Wanted in view while the footprint (d * pix) lies within [t / 2, 2t): the shader blends this level with
 		// the next finer and the next coarser across those octaves. Outside the view at a quarter of the density.
-		const double d_far = 2.0 * t / pix;
+		// A slope's footprint in plan is shorter down its fall line by its cosine and the shader takes the finer
+		// level from that (within the anisotropy): a steep page is wanted out to 1 / cos farther. The faces past
+		// max_slope keep the blend per pixel, so no page goes finer than that slope's.
+		const double c_floor = MAX(double(max_slope_cos), 1.0 / double(anisotropy));
+		const double d_far = 2.0 * t / (pix * c_floor);
 		// Pages within d_far of the camera in xz, inside the window and the world.
 		const int px0 = MAX(o.x, int(Math::floor((cam.x - d_far) / ps)));
 		const int px1 = MIN(o.x + WINDOW - 1, int(Math::floor((cam.x + d_far) / ps)));
@@ -199,8 +264,10 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 					}
 				}
 				const double s = in_view ? 1.0 : 4.0;
+				const float mt = _max_tan(r);
+				const double c = mt < 0.0f ? 1.0 : MAX(1.0 / Math::sqrt(1.0 + double(mt) * double(mt)), c_floor);
 				const double lo_d = 0.5 * t / (pix * s);
-				const double hi_d = 2.0 * t / (pix * s);
+				const double hi_d = 2.0 * t / (pix * s * c);
 				if (df < lo_d || dn >= hi_d) {
 					continue;
 				}
@@ -210,6 +277,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		}
 	}
 
+	wanted_last_frame = int(wants.size());
 	// Wanted pages already held stay; the rest queue for a bake.
 	LocalVector<Vector2> missing;
 	for (uint32_t i = 0; i < wants.size(); i++) {
@@ -707,6 +775,7 @@ void TerrainVirtualTexture::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_level_count"), &TerrainVirtualTexture::get_level_count);
 	ClassDB::bind_method(D_METHOD("is_ready"), &TerrainVirtualTexture::is_ready);
 	ClassDB::bind_method(D_METHOD("get_baked_last_frame"), &TerrainVirtualTexture::get_baked_last_frame);
+	ClassDB::bind_method(D_METHOD("get_wanted_count"), &TerrainVirtualTexture::get_wanted_count);
 	ClassDB::bind_method(D_METHOD("invalidate", "rect"), &TerrainVirtualTexture::invalidate);
 	ClassDB::bind_method(D_METHOD("invalidate_all"), &TerrainVirtualTexture::invalidate_all);
 }

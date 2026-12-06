@@ -27,6 +27,12 @@
 				The pages held in the atlas.
 			</description>
 		</method>
+		<method name="get_wanted_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The pages the view wanted in the last update. Past the atlas's size (cache_pages squared) the rest are read from coarser levels.
+			</description>
+		</method>
 		<method name="invalidate">
 			<return type="void" />
 			<param index="0" name="rect" type="Rect2" />

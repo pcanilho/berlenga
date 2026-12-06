@@ -63,6 +63,11 @@ public:
 		int height = 0;
 		LocalVector<float> lo;
 		LocalVector<float> hi;
+		// The steepest rise over run on a finer grid over rect (tan_width x tan_height; empty: not known, pages go by
+		// distance only).
+		LocalVector<float> tan;
+		int tan_width = 0;
+		int tan_height = 0;
 		float world_lo = 0.0f;
 		float world_hi = 0.0f;
 	};
@@ -93,6 +98,9 @@ private:
 	uint64_t frame = 0;
 	AABB world;
 	HeightGrid heights;
+	// heights.tan's maxima over 2^k x 2^k cells, k from 0 (the cells themselves): a page's steepest face in a few reads.
+	LocalVector<LocalVector<float>> tan_pyramid;
+	LocalVector<Vector2i> tan_size;
 	bool levels_dirty = true;
 	Vector4 published_params2;
 	bool published_ready = false;
@@ -141,6 +149,7 @@ private:
 	static double _page_size(int p_level) { return PAGE * _texel(p_level); }
 
 	void _height_range(const Rect2 &p_rect, float &r_lo, float &r_hi) const;
+	float _max_tan(const Rect2 &p_rect) const;
 	void _render_frame(const PackedInt32Array &p_bakes, const PackedFloat64Array &p_bake_rects, const PackedByteArray &p_indirection, int p_dirty_levels, const PackedFloat32Array &p_levels, RID p_scenario, RID p_material, int p_atlas_pages, bool p_ready, const Vector4 &p_params2);
 	void _render_free();
 
@@ -171,8 +180,10 @@ public:
 	int get_level_count() const { return levels; }
 	bool is_ready() const { return ready; }
 	int get_baked_last_frame() const { return baked_last_frame; }
+	int get_wanted_count() const { return wanted_last_frame; }
 
 	int baked_last_frame = 0;
+	int wanted_last_frame = 0; // pages the view wanted (more than the atlas holds: the rest read coarser levels)
 	uint64_t baked_total = 0;
 
 	~TerrainVirtualTexture();

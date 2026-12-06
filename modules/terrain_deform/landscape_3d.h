@@ -52,11 +52,13 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	GDCLASS(Landscape3D, Node3D);
 
 	static constexpr int COARSE = 2; // level read first when streaming (every 4th point)
+	static constexpr int STEEP_CELLS = 4; // a chunk's slope sub-cells a side (16 m at 64 quads of 1 m)
 
 	struct Chunk {
 		RID instance;
 		float min_h = 0.0f;
 		float max_h = 0.0f;
+		uint8_t steep[STEEP_CELLS * STEEP_CELLS] = {}; // per sub-cell, its steepest step's angle (255 = 90 degrees), for the virtual texture
 		float error[8] = {}; // largest height gap to level 0, per level, metres (an estimate while not fine)
 		int lod = 0;
 		int mask = 0;
@@ -86,6 +88,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		LocalVector<float> h; // (chunk_quads + 1)^2
 		float min_h = 0.0f;
 		float max_h = 0.0f;
+		uint8_t steep[STEEP_CELLS * STEEP_CELLS] = {};
 		float error[8] = {};
 	};
 	struct MeshJob {
@@ -597,7 +600,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	const LocalVector<int> &_indices(int p_level, int p_mask);
 	void _crease_indices(int p_cx, int p_cz, int p_level, int p_mask, LocalVector<int> &r_indices) const;
 	void _crease_indices_at(int p_gx, int p_gz, int p_step, int p_level, int p_mask, LocalVector<int> &r_indices) const;
-	void _measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max, int p_lattice = 1) const;
+	void _measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max, int p_lattice = 1, uint8_t *r_steep = nullptr) const;
 	void _measure_chunk(int p_cx, int p_cz);
 	uint64_t _mesh_key(int p_chunk, int p_level, int p_mask) const;
 	void _build_surface(MeshJob &r_job) const;

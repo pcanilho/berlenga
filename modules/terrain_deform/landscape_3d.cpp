@@ -309,17 +309,31 @@ void Landscape3D::_crease_indices_at(int p_gx, int p_gz, int p_step, int p_level
 
 // Height range and, per level, the largest gap between that level's triangles and the level 0 heights under them,
 // for the (chunk_quads + 1)^2 heights at p_h, rows p_stride apart. Safe on worker threads.
-void Landscape3D::_measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max, int p_lattice) const {
+void Landscape3D::_measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max, int p_lattice, uint8_t *r_steep) const {
 	float lo = 1e30f, hi = -1e30f;
+	float step[STEEP_CELLS * STEEP_CELLS] = {};
 	for (int z = 0; z <= chunk_quads; z += p_lattice) {
+		const int sz = MIN(z * STEEP_CELLS / chunk_quads, STEEP_CELLS - 1);
 		for (int x = 0; x <= chunk_quads; x += p_lattice) {
 			const float h = p_h[z * p_stride + x];
 			lo = MIN(lo, h);
 			hi = MAX(hi, h);
+			float &st = step[sz * STEEP_CELLS + MIN(x * STEEP_CELLS / chunk_quads, STEEP_CELLS - 1)];
+			if (x + p_lattice <= chunk_quads) {
+				st = MAX(st, Math::abs(p_h[z * p_stride + x + p_lattice] - h));
+			}
+			if (z + p_lattice <= chunk_quads) {
+				st = MAX(st, Math::abs(p_h[(z + p_lattice) * p_stride + x] - h));
+			}
 		}
 	}
 	r_min = lo;
 	r_max = hi;
+	if (r_steep) {
+		for (int i = 0; i < STEEP_CELLS * STEEP_CELLS; i++) {
+			r_steep[i] = uint8_t(CLAMP(Math::ceil(Math::atan(step[i] / float(p_lattice * spacing)) / float(Math::PI * 0.5) * 255.0f), 0.0f, 255.0f));
+		}
+	}
 	r_error[0] = 0.0f;
 	for (int l = 1; l < levels; l++) {
 		const int s = 1 << l;
@@ -398,10 +412,10 @@ void Landscape3D::_measure_chunk(int p_cx, int p_cz) {
 				b[j * row + i] = _coarse_h(p_cx * chunk_quads + i, p_cz * chunk_quads + j);
 			}
 		}
-		_measure(b.ptr(), row, c.error, c.min_h, c.max_h, 4);
+		_measure(b.ptr(), row, c.error, c.min_h, c.max_h, 4, c.steep);
 		return;
 	}
-	_measure(heights.ptr() + size_t(p_cz) * chunk_quads * gw + size_t(p_cx) * chunk_quads, gw, c.error, c.min_h, c.max_h);
+	_measure(heights.ptr() + size_t(p_cz) * chunk_quads * gw + size_t(p_cx) * chunk_quads, gw, c.error, c.min_h, c.max_h, 1, c.steep);
 }
 
 void Landscape3D::_measure_task(uint32_t p_index, void *p_userdata) {
@@ -4202,7 +4216,7 @@ void Landscape3D::_height_task(uint32_t p_index, void *p_userdata) {
 	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
 	HeightJob &job = height_jobs[p_index];
 	_read_page(job.chunk, gen, job.h);
-	_measure(job.h.ptr(), chunk_quads + 1, job.error, job.min_h, job.max_h);
+	_measure(job.h.ptr(), chunk_quads + 1, job.error, job.min_h, job.max_h, 1, job.steep);
 }
 
 // A chunk's heights in full: the page from the world cache when it holds it (paged), else read and (paged) stored.
@@ -4377,6 +4391,7 @@ void Landscape3D::_finish_heights(bool p_wait) {
 		memcpy(c.error, job.error, sizeof(c.error));
 		c.min_h = job.min_h;
 		c.max_h = job.max_h;
+		memcpy(c.steep, job.steep, sizeof(c.steep));
 		_occ_mark(job.chunk);
 		_refresh_tile_stats(job.chunk);
 		c.loading = false;
@@ -5379,12 +5394,22 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 		hg.rect = Rect2(Vector2(gx.origin.x + origin.x, gx.origin.z + origin.y), Vector2(cw * cs, ch * cs));
 		hg.lo.resize(cw * ch);
 		hg.hi.resize(cw * ch);
+		hg.tan_width = cw * STEEP_CELLS;
+		hg.tan_height = ch * STEEP_CELLS;
+		hg.tan.resize(hg.tan_width * hg.tan_height);
+		for (float &t : hg.tan) {
+			t = 0.0f;
+		}
 		const float margin = float(MAX(cliff_relief, bank_relief)) + 2.0f;
 		hg.world_lo = 1e30f;
 		hg.world_hi = -1e30f;
 		for (int i = 0; i < cw * ch && i < int(chunks.size()); i++) {
 			hg.lo[i] = chunks[i].min_h + float(gx.origin.y) - margin;
 			hg.hi[i] = chunks[i].max_h + float(gx.origin.y) + margin;
+			const int cx = i % cw, cz = i / cw;
+			for (int k = 0; k < STEEP_CELLS * STEEP_CELLS; k++) {
+				hg.tan[(cz * STEEP_CELLS + k / STEEP_CELLS) * hg.tan_width + cx * STEEP_CELLS + k % STEEP_CELLS] = Math::tan(MIN(float(chunks[i].steep[k]) / 255.0f, 0.995f) * float(Math::PI * 0.5));
+			}
 			hg.world_lo = MIN(hg.world_lo, hg.lo[i]);
 			hg.world_hi = MAX(hg.world_hi, hg.hi[i]);
 		}

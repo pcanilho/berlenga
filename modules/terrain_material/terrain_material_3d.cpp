@@ -2266,16 +2266,21 @@ global uniform sampler2D terrain_vt_levels : filter_nearest, repeat_disable;
 global uniform vec4 terrain_vt_params; // x level 0's texel (m), y levels, z the atlas's size (texels), w 1 when ready
 global uniform vec4 terrain_vt_params2; // x the anisotropy the pages' borders allow, y the cosine of the steepest face read from pages, z 1 when the pages are BC3 / BC5
 
-// The two finest resident levels at or above p_level: the slot's uv and the virtual-to-atlas scale of each. One
-// loop for both (a hit shader inlines every call: the two levels' lookups as two loops doubled its size).
-int tm_vt_find(int p_level, vec2 p_xz, out vec2 r_uv0, out float r_scale0, out vec2 r_uv1, out float r_scale1) {
+// The finest resident level at or above p_level and the next coarser if resident: the slot's uv and the
+// virtual-to-atlas scale of each, and the first's level. One loop for both (a hit shader inlines every call: the two
+// levels' lookups as two loops doubled its size).
+int tm_vt_find(int p_level, vec2 p_xz, out vec2 r_uv0, out float r_scale0, out vec2 r_uv1, out float r_scale1, out int r_level0) {
 	int nl = int(terrain_vt_params.y);
 	int found = 0;
+	r_level0 = nl;
 	r_uv0 = vec2(0.0);
 	r_scale0 = 0.0;
 	r_uv1 = vec2(0.0);
 	r_scale1 = 0.0;
 	for (int l = p_level; l < nl && found < 2; l++) {
+		if (found == 1 && l > r_level0 + 1) {
+			break; // the next coarser level only: one further would blur the blend past its octave
+		}
 		vec4 lv = texelFetch(terrain_vt_levels, ivec2(l, 0), 0);
 		vec2 pg = (p_xz - lv.xy) / lv.z;
 		vec2 pf = floor(pg);
@@ -2291,6 +2296,7 @@ int tm_vt_find(int p_level, vec2 p_xz, out vec2 r_uv0, out float r_scale0, out v
 				if (found == 0) {
 					r_uv0 = uv;
 					r_scale0 = sc;
+					r_level0 = l;
 				} else {
 					r_uv1 = uv;
 					r_scale1 = sc;
@@ -2317,8 +2323,11 @@ bool tm_vt_sample(vec2 p_xz, vec2 p_dx, vec2 p_dy, out vec4 r0, out vec4 r1, out
 	float t = lf - l0;
 	vec2 uv0, uv1;
 	float sc0, sc1;
-	int found = tm_vt_find(int(l0), p_xz, uv0, sc0, uv1, sc1);
-	if (found == 0) {
+	int lv0;
+	int found = tm_vt_find(int(l0), p_xz, uv0, sc0, uv1, sc1, lv0);
+	// The footprint's own level not resident (still baking, or more pages wanted than the atlas holds): the blend
+	// per pixel, never a coarser page's blur.
+	if (found == 0 || lv0 > int(l0)) {
 		r0 = r1 = r2 = r3 = vec4(0.0);
 		return false;
 	}
@@ -3550,6 +3559,7 @@ void fragment() {
 )";
 	}
 	c += R"(	ALBEDO = albedo;
+	TM_VT_DEBUG
 	ROUGHNESS = rough;
 	METALLIC = metallic;
 	SPECULAR = specular;
@@ -3720,6 +3730,13 @@ void fragment() {
 	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/enabled", true))) {
 		c = c.replace("terrain_vt_params.w > 0.5", "false");
 	}
+	// rendering/terrain/virtual_texture/debug_view. Reasons: ground read from the pages green; kept per pixel, red a
+	// face past max_slope, magenta cliff or bank relief, yellow the rest (a page not baked, scree in parallax, moraine
+	// stones, opened ground). Slope: the faces past max_slope by band, red to 60 degrees, blue to 70, cyan to 80,
+	// orange past 80.
+	const int vt_debug = int(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/debug_view", 0));
+	const String vt_steep = vt_debug == 2 ? "(tm_pn.y > 0.5 ? vec3(0.7, 0.1, 0.1) : (tm_pn.y > 0.342 ? vec3(0.1, 0.1, 0.7) : (tm_pn.y > 0.174 ? vec3(0.1, 0.6, 0.6) : vec3(0.8, 0.4, 0.0))))" : "vec3(0.7, 0.1, 0.1)";
+	c = c.replace("TM_VT_DEBUG", vt_debug > 0 ? "ALBEDO = mix(vec3(dot(albedo, vec3(0.3, 0.59, 0.11))), tm_vt ? vec3(0.1, 0.6, 0.1) : (tm_pn.y <= terrain_vt_params2.y ? " + vt_steep + " : (tm_cl_p.w > 0.0 || tm_cl_n.w > 0.0 || tm_cl_kj > 0.0 ? vec3(0.7, 0.1, 0.7) : vec3(0.7, 0.7, 0.1))), 0.85);" : "");
 	c = c.replace("TM_VT_GATE", ground_deform_enabled ? "&& !ground_deform_patch && ground_deform_exposed(wp) <= 0.0" : "");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\ttm_vt = tm_vt && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	return c;

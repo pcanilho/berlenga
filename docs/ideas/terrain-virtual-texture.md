@@ -226,6 +226,48 @@ Memory at 6 bytes a texel (BC3 + 5 x BC5), 264-texel slots:
 - Proposal for the quality ladder: Low 13, Medium 18, High 24, Ultra 32. The PC runs should log the resident count
   at S1 and in the bamboo view before the ladder is fixed (Low may sit below a view's need: blurrier, not wrong).
 
+### Steep faces (S1 coverage, 6 Dec evening)
+
+The debug view (`rendering/terrain/virtual_texture/debug_view`: Reasons or Slope) on the landscape bench's S1
+view, lavapipe 960 x 540, trimmed loads:
+
+| Share of the frame | |
+|---|---|
+| Read from pages | 4.7% |
+| Faces past max_slope (50) | 52% (near wall mostly 70-80, ridges behind 50-70, about 15% past 80) |
+| Cliff or bank relief | 2.6% |
+| Sky, water, waterfall | the rest |
+
+S1 is a canyon: almost all of its ground keeps the blend per pixel, so the pages cut little of its cost as built.
+
+Why top-down pages cannot simply take steeper faces: a slope's footprint in plan is shorter down the fall line by
+cos(slope), so the shader picks a level log2(1 / cos) finer (within the anisotropy) and a steep page is wanted
+1 / cos farther out, (1 / cos)^2 the pages. Measured with residency by slope (below):
+
+| max_slope | Pages wanted at S1 | Atlas (24 x 24) |
+|---|---|---|
+| 50 | 1006 | 576 |
+| 80 | 4321 | 576 |
+
+At 80 the full atlas sent the far ridges to coarser pages: their erosion detail went visibly soft. Delta Force
+(GDC 2025, Jiao, "Performant High-Quality Terrain and Biome") bakes triplanar into its runtime VT the same way and
+accepts the lower close-up resolution on cliffs; this fork does not accept that loss.
+
+Built (branch, 6 Dec):
+- Each chunk measures its steepest step per 16 m sub-cell (`Chunk::steep`, 4 x 4 a chunk, as an angle byte);
+  the virtual texture keeps a max pyramid of them and wants a page out to 1 / cos(its steepest face) farther,
+  never past max_slope or the anisotropy.
+- Guard in the shader: a pixel whose own level is not resident (still baking, or more pages wanted than the atlas
+  holds) keeps the blend per pixel instead of a coarser page; the trilinear partner is only the next level. This also
+  fixed a latent softening on 40-50 degree slopes, which read the level above their footprint when the finer level
+  was not wanted.
+- `get_wanted_count()` reports the pages the view wanted.
+
+max_slope stays 50. The proper way to cover cliffs without loss is pages in the side projections (the shader's
+biplanar axes): pages baked by horizontal orthographic cameras over the x- and z-facing faces, keyed by a slab
+along the axis, found through a hash instead of the clipmap. Their count follows the faces' true area, not
+(1 / cos)^2 of their plan.
+
 ### Neural texture compression for the source layers (RTXNTC)
 
 NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel
