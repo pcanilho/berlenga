@@ -1943,8 +1943,9 @@ class RenderRaytracing {
 		uint32_t index_bytes = 0;
 		RID rows; // Source and dice mesh geometry rows.
 		RID params;
-		RID counters; // Counters, then the capture draw's indirect arguments.
-		RID uniform_sets[4];
+		RID counters; // Counters, then the emit pass's indirect dispatch and the capture draw's indirect arguments.
+		RID records; // Sub-triangle records of split triangles.
+		RID uniform_sets[6];
 		Transform3D transform; // Mesh to world, as captured this frame.
 		uint64_t last_frame = 0;
 	};
@@ -1953,6 +1954,8 @@ class RenderRaytracing {
 		enum Mode {
 			MODE_COUNT,
 			MODE_SCALE,
+			MODE_SPLIT,
+			MODE_SPLIT_ARGS,
 			MODE_EMIT,
 			MODE_ARGS,
 			MODE_MAX,

@@ -24,8 +24,10 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // those. The index buffer is cleared first, so triangles nobody wrote are degenerate.
 //
 // MODE_COUNT: triangles the split triangles need at the dice rate. MODE_SCALE: one thread, the rate's scale that
-// brings that within the budget. MODE_EMIT: one base triangle a thread. MODE_ARGS: one thread, the capture draw's
-// indirect arguments.
+// brings that within the budget. MODE_SPLIT: one base triangle a thread: its corners into the base region, then, when
+// split, its points and triangles reserved and one record per sub-triangle. MODE_SPLIT_ARGS: one thread, MODE_EMIT's
+// indirect dispatch. MODE_EMIT: one sub-triangle record a thread. MODE_ARGS: one thread, the capture draw's indirect
+// arguments.
 
 #include "raytracing_inc.glsl"
 
@@ -53,6 +55,11 @@ layout(set = 0, binding = 2, std430) restrict buffer Counters {
 	uint scale_bits; // MODE_SCALE: float, the dice rate's scale.
 	uint vertex_alloc; // Points taken past the base region.
 	uint triangle_alloc; // Triangles taken past the base region.
+	uint record_count; // Sub-triangle records taken.
+	uint pad0;
+	uint pad1;
+	uint pad2;
+	uint dispatch_args[4]; // MODE_EMIT's indirect dispatch (x, y, z), then padding.
 	uint draw_args[4]; // Non-indexed indirect draw: vertex count, instance count, first vertex, first instance.
 }
 counters;
@@ -280,16 +287,16 @@ void write_triangle(uint p_triangle, uvec3 p_indices) {
 	}
 }
 
-// Segments of the edge from a to b (world): its length in pixels at its nearer end's distance over the rate.
-// Symmetric in a and b, so both triangles sharing the edge agree.
-uint edge_segments(vec3 a, vec3 b, float p_rate) {
+// Segments of the edge from a to b (world): its length in pixels at its nearer end's distance over the rate, at most
+// p_max. Symmetric in a and b, so both triangles sharing the edge agree.
+uint edge_segments(vec3 a, vec3 b, float p_rate, uint p_max) {
 	float d = job.orthogonal != 0u ? 1.0 : max(min(distance(a, job.camera_px.xyz), distance(b, job.camera_px.xyz)), 1e-4);
 	float pixels = distance(a, b) * job.camera_px.w / d;
-	return uint(clamp(ceil(pixels / p_rate), 1.0, float(MAX_SEGMENTS)));
+	return uint(clamp(ceil(pixels / p_rate), 1.0, float(p_max)));
 }
 
-// The stored config for factors of any order, as RTTessTable::lookup(): pattern corner k sits on base corner
-// r_corners[k]; r_sorted are the pattern's edge factors; r_mirrored flips the winding.
+// The stored config for factors of any order, as RTTessTable::lookup(): pattern corner k sits on corner r_corners[k];
+// r_sorted are the pattern's edge factors; r_mirrored flips the winding.
 uint lookup_config(uvec3 f, out uvec3 r_corners, out uvec3 r_sorted, out bool r_mirrored) {
 	uint rotation = 0u;
 	if (f.y >= f.x && f.y >= f.z) {
@@ -315,6 +322,229 @@ bool less_position(vec3 a, vec3 b) {
 	return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z);
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Splitting. A base edge e gets F[e] segments (up to MAX_SEGMENTS * MAX_SPLIT), its points at exactly j / F[e] of the
+// edge from its lexicographically smaller end. A triangle with an edge past MAX_SEGMENTS is cut into an N x N grid of
+// sub-triangles (N = ceil(max F / MAX_SEGMENTS)); grid corners on a base edge snap to that edge's points, so whatever N
+// the neighbour across the edge picks, both generate the same points there. A sub-edge along a base edge takes the
+// base points between its corners; an inner sub-edge takes its own length's segments, computed alike by the two
+// sub-triangles sharing it.
+
+#define MAX_SPLIT 16u
+
+struct Base {
+	uint t;
+	uvec3 idx;
+	vec3 world[3];
+	uvec3 F; // Segments of base edge e (corner e to e + 1).
+	uint N; // Grid size.
+};
+
+Base load_base(uint t, float p_rate) {
+	Base b;
+	b.t = t;
+	get_triangle_indices_ex(rows.src, t, b.idx.x, b.idx.y, b.idx.z);
+	for (uint k = 0u; k < 3u; k++) {
+		b.world[k] = world_of(read_position(rows.src, b.idx[k]));
+	}
+	uint max_f = MAX_SEGMENTS * MAX_SPLIT;
+	b.F = uvec3(edge_segments(b.world[0], b.world[1], p_rate, max_f), edge_segments(b.world[1], b.world[2], p_rate, max_f),
+			edge_segments(b.world[2], b.world[0], p_rate, max_f));
+	b.N = (max(b.F.x, max(b.F.y, b.F.z)) + MAX_SEGMENTS - 1u) / MAX_SEGMENTS;
+	return b;
+}
+
+// Base edge e's lexicographically smaller end first.
+bool edge_a_first(in Base b, uint e) {
+	uint a = e;
+	uint c = (e + 1u) % 3u;
+	return less_position(b.world[a], b.world[c]) || (b.world[a] == b.world[c] && b.idx[a] < b.idx[c]);
+}
+
+// Base edge e's point J (counted from corner e): its fraction from the smaller end, as both triangles compute it.
+float edge_fraction(in Base b, uint e, uint J, out uint r_lo, out uint r_hi) {
+	bool a_first = edge_a_first(b, e);
+	r_lo = a_first ? e : (e + 1u) % 3u;
+	r_hi = a_first ? (e + 1u) % 3u : e;
+	return float(a_first ? J : b.F[e] - J) / float(b.F[e]);
+}
+
+// The base edge grid corner g lies on (3: none) and its point there.
+uint grid_edge(in Base b, uvec2 g, out uint r_J) {
+	if (g.y == 0u) {
+		r_J = g.x * b.F.x / b.N;
+		return 0u;
+	}
+	if (g.x + g.y == b.N) {
+		r_J = g.y * b.F.y / b.N;
+		return 1u;
+	}
+	if (g.x == 0u) {
+		r_J = (b.N - g.y) * b.F.z / b.N;
+		return 2u;
+	}
+	r_J = 0u;
+	return 3u;
+}
+
+// Grid corner g as base barycentrics (weights of base corners 0, 1, 2), snapped onto base edges.
+vec3 grid_bary(in Base b, uvec2 g) {
+	uint J;
+	uint e = grid_edge(b, g, J);
+	if (e == 3u) {
+		return vec3(float(b.N - g.x - g.y), float(g.x), float(g.y)) / float(b.N);
+	}
+	uint lo;
+	uint hi;
+	float s = edge_fraction(b, e, J, lo, hi);
+	vec3 w = vec3(0.0);
+	w[lo] = 1.0 - s;
+	w[hi] += s;
+	if (J == 0u || J == b.F[e]) {
+		// Exactly a base corner.
+		w = vec3(0.0);
+		w[J == 0u ? e : (e + 1u) % 3u] = 1.0;
+	}
+	return w;
+}
+
+vec3 bary_world(in Base b, vec3 w) {
+	return b.world[0] * w.x + b.world[1] * w.y + b.world[2] * w.z;
+}
+
+// Sub-triangle k of the grid: its corners, counter-clockwise like the base triangle's. Upward triangles first,
+// row by row, then downward ones.
+void sub_corners(uint k, uint N, out uvec2 r_g[3]) {
+	uint ups = N * (N + 1u) / 2u;
+	bool up = k < ups;
+	uint i = up ? k : k - ups;
+	uint row = 0u;
+	uint width = up ? N : N - 1u;
+	while (i >= width) {
+		i -= width;
+		row++;
+		width--;
+	}
+	if (up) {
+		r_g[0] = uvec2(i, row);
+		r_g[1] = uvec2(i + 1u, row);
+		r_g[2] = uvec2(i, row + 1u);
+	} else {
+		r_g[0] = uvec2(i + 1u, row);
+		r_g[1] = uvec2(i + 1u, row + 1u);
+		r_g[2] = uvec2(i, row + 1u);
+	}
+}
+
+struct Sub {
+	uvec2 g[3];
+	vec3 bary[3]; // Corners as base barycentrics.
+	vec3 world[3];
+	uvec3 f; // Segments of sub-edge k (corner k to k + 1), at most MAX_SEGMENTS.
+	uvec3 base_edge; // The base edge sub-edge k lies along, or 3.
+	uvec3 J0; // On a base edge: the base point at corner k.
+	uvec3 J1; // On a base edge: the base point at corner k + 1.
+};
+
+Sub load_sub(in Base b, uint k, float p_rate) {
+	Sub s;
+	sub_corners(k, b.N, s.g);
+	for (uint c = 0u; c < 3u; c++) {
+		s.bary[c] = grid_bary(b, s.g[c]);
+		s.world[c] = bary_world(b, s.bary[c]);
+	}
+	for (uint c = 0u; c < 3u; c++) {
+		uvec2 ga = s.g[c];
+		uvec2 gb = s.g[(c + 1u) % 3u];
+		uint e = 3u;
+		if (ga.y == 0u && gb.y == 0u) {
+			e = 0u;
+		} else if (ga.x + ga.y == b.N && gb.x + gb.y == b.N) {
+			e = 1u;
+		} else if (ga.x == 0u && gb.x == 0u) {
+			e = 2u;
+		}
+		s.base_edge[c] = e;
+		if (e < 3u) {
+			// The corner's point on edge e itself (a base corner lies on two edges; grid_edge picks the first).
+			uvec2 g2[2] = uvec2[2](ga, gb);
+			uint js[2];
+			for (uint q = 0u; q < 2u; q++) {
+				uvec2 g = g2[q];
+				uint along = e == 0u ? g.x : (e == 1u ? g.y : b.N - g.y);
+				js[q] = along * b.F[e] / b.N;
+			}
+			s.J0[c] = js[0];
+			s.J1[c] = js[1];
+			uint d = js[0] > js[1] ? js[0] - js[1] : js[1] - js[0];
+			s.f[c] = max(d, 1u);
+		} else {
+			s.J0[c] = 0u;
+			s.J1[c] = 0u;
+			s.f[c] = edge_segments(s.world[c], s.world[(c + 1u) % 3u], p_rate, MAX_SEGMENTS);
+		}
+	}
+	return s;
+}
+
+uint pattern_triangles(uvec3 f) {
+	uvec3 corners;
+	uvec3 sorted;
+	bool mirrored;
+	uint config = lookup_config(f, corners, sorted, mirrored);
+	return table.words[config * 4u + 2u];
+}
+
+uint pattern_vertices(uvec3 f) {
+	uvec3 corners;
+	uvec3 sorted;
+	bool mirrored;
+	uint config = lookup_config(f, corners, sorted, mirrored);
+	return table.words[config * 4u + 3u];
+}
+
+bool is_split(in Base b) {
+	return b.F.x > 1u || b.F.y > 1u || b.F.z > 1u;
+}
+
+#ifdef MODE_EMIT
+layout(set = 0, binding = 7, std430) restrict readonly buffer Records {
+	uvec4 records[]; // Base triangle, sub-triangle | N << 16, first point, first triangle (past the base region).
+}
+records;
+#endif
+#ifdef MODE_SPLIT
+layout(set = 0, binding = 7, std430) restrict writeonly buffer Records {
+	uvec4 records[];
+}
+records;
+#endif
+
+#ifdef MODE_EMIT
+// A base edge's point J as the neighbour computes it.
+Point base_edge_point(in Base b, in Point p[3], uint e, uint J) {
+	if (J == 0u) {
+		return p[e];
+	}
+	if (J == b.F[e]) {
+		return p[(e + 1u) % 3u];
+	}
+	uint lo;
+	uint hi;
+	float s = edge_fraction(b, e, J, lo, hi);
+	return blend(p[lo], p[hi], p[lo], vec3(1.0 - s, s, 0.0));
+}
+
+Point corner_point(in Base b, in Point p[3], uvec2 g, vec3 w) {
+	uint J;
+	uint e = grid_edge(b, g, J);
+	if (e < 3u) {
+		return base_edge_point(b, p, e, J);
+	}
+	return blend(p[0], p[1], p[2], w);
+}
+#endif
+
 void main() {
 #ifdef MODE_SCALE
 	if (gl_GlobalInvocationID.x == 0u) {
@@ -323,6 +553,14 @@ void main() {
 		// Triangles fall with the square of the rate; a little margin absorbs the rounding up of segment counts.
 		float scale = needed > budget ? sqrt(needed / budget) * 1.05 : 1.0;
 		counters.scale_bits = floatBitsToUint(scale);
+	}
+	return;
+#endif
+#ifdef MODE_SPLIT_ARGS
+	if (gl_GlobalInvocationID.x == 0u) {
+		counters.dispatch_args[0] = (min(counters.record_count, job.extra_triangles) + 63u) / 64u;
+		counters.dispatch_args[1] = 1u;
+		counters.dispatch_args[2] = 1u;
 	}
 	return;
 #endif
@@ -335,61 +573,102 @@ void main() {
 	}
 	return;
 #endif
-#if defined(MODE_COUNT) || defined(MODE_EMIT)
+#if defined(MODE_COUNT) || defined(MODE_SPLIT)
 	uint t = gl_GlobalInvocationID.x;
 	if (t >= job.base_triangles) {
 		return;
 	}
-	uvec3 idx;
-	get_triangle_indices_ex(rows.src, t, idx.x, idx.y, idx.z);
-	vec3 local[3] = vec3[3](read_position(rows.src, idx.x), read_position(rows.src, idx.y), read_position(rows.src, idx.z));
-	vec3 world[3] = vec3[3](world_of(local[0]), world_of(local[1]), world_of(local[2]));
 #ifdef MODE_COUNT
 	float rate = job.dice_rate;
 #else
 	float rate = job.dice_rate * uintBitsToFloat(counters.scale_bits);
 #endif
-	uvec3 f = uvec3(edge_segments(world[0], world[1], rate), edge_segments(world[1], world[2], rate), edge_segments(world[2], world[0], rate));
-	bool split = f.x > 1u || f.y > 1u || f.z > 1u;
-	uvec3 corners;
-	uvec3 sorted;
-	bool mirrored;
-	uint config = lookup_config(f, corners, sorted, mirrored);
-	uint first_triangle = table.words[config * 4u];
-	uint first_vertex = table.words[config * 4u + 1u];
-	uint triangle_count = table.words[config * 4u + 2u];
-	uint vertex_count = table.words[config * 4u + 3u];
+	Base b = load_base(t, rate);
+	bool split = is_split(b);
+	uint subs = b.N * b.N;
+	uint triangles = 0u;
+	uint vertices = 0u;
+	if (split) {
+		for (uint k = 0u; k < subs; k++) {
+			Sub s = load_sub(b, k, rate);
+			triangles += pattern_triangles(s.f);
+			vertices += pattern_vertices(s.f);
+		}
+	}
 #ifdef MODE_COUNT
 	if (split) {
-		atomicAdd(counters.needed, triangle_count);
+		atomicAdd(counters.needed, triangles);
 	}
 #else
-	Point p[3] = Point[3](read_point(idx.x), read_point(idx.y), read_point(idx.z));
-	// The base region always holds the triangle's corners, so every vertex the draw reads is a real point.
+	// The base region always holds the triangle's corners, so every point the draw reads is a real one.
 	for (uint k = 0u; k < 3u; k++) {
-		write_point(t * 3u + k, p[k]);
+		write_point(t * 3u + k, read_point(b.idx[k]));
 	}
 	uint vertex_base = 0u;
 	uint triangle_base = 0u;
+	uint record_base = 0u;
+	bool reserved = split;
 	if (split) {
-		vertex_base = atomicAdd(counters.vertex_alloc, vertex_count);
-		triangle_base = atomicAdd(counters.triangle_alloc, triangle_count);
-		split = vertex_base + vertex_count <= job.extra_vertices && triangle_base + triangle_count <= job.extra_triangles;
+		vertex_base = atomicAdd(counters.vertex_alloc, vertices);
+		triangle_base = atomicAdd(counters.triangle_alloc, triangles);
+		record_base = atomicAdd(counters.record_count, subs);
+		split = vertex_base + vertices <= job.extra_vertices && triangle_base + triangles <= job.extra_triangles && record_base + subs <= job.extra_triangles;
 	}
 	if (!split) {
 		write_triangle(t, uvec3(t * 3u, t * 3u + 1u, t * 3u + 2u));
+		// Record slots taken but not filled are marked, so MODE_EMIT skips them.
+		for (uint k = record_base; reserved && k < min(record_base + subs, job.extra_triangles); k++) {
+			records.records[k] = uvec4(0xFFFFFFFFu);
+		}
 		return;
 	}
 	vertex_base += job.base_triangles * 3u;
 	triangle_base += job.base_triangles;
+	for (uint k = 0u; k < subs; k++) {
+		Sub s = load_sub(b, k, rate);
+		records.records[record_base + k] = uvec4(t, k | (b.N << 16u), vertex_base, triangle_base);
+		vertex_base += pattern_vertices(s.f);
+		triangle_base += pattern_triangles(s.f);
+	}
+#endif
+#endif
+#ifdef MODE_EMIT
+	uint r = gl_GlobalInvocationID.x;
+	if (r >= min(counters.record_count, job.extra_triangles)) {
+		return;
+	}
+	uvec4 record = records.records[r];
+	if (record.x == 0xFFFFFFFFu) {
+		return;
+	}
+	float rate = job.dice_rate * uintBitsToFloat(counters.scale_bits);
+	Base b = load_base(record.x, rate);
+	uint k = record.y & 0xFFFFu;
+	Sub s = load_sub(b, k, rate);
+	Point p[3] = Point[3](read_point(b.idx.x), read_point(b.idx.y), read_point(b.idx.z));
+	Point sp[3];
+	for (uint c = 0u; c < 3u; c++) {
+		sp[c] = corner_point(b, p, s.g[c], s.bary[c]);
+	}
+
+	uvec3 corners;
+	uvec3 sorted;
+	bool mirrored;
+	uint config = lookup_config(s.f, corners, sorted, mirrored);
+	uint first_triangle = table.words[config * 4u];
+	uint first_vertex = table.words[config * 4u + 1u];
+	uint triangle_count = table.words[config * 4u + 2u];
+	uint vertex_count = table.words[config * 4u + 3u];
+	uint vertex_base = record.z;
+	uint triangle_base = record.w;
 
 	for (uint i = 0u; i < vertex_count; i++) {
 		uint packed = table.words[job.table_vertex_base + first_vertex + i];
 		uint u = packed & 0xFFFFu;
 		uint v = packed >> 16u;
-		// Pattern edge k runs from pattern corner k to k + 1: (0,0) -> (1,0) -> (0,1) -> (0,0).
+		// Pattern edge q runs from pattern corner q to q + 1: (0,0) -> (1,0) -> (0,1) -> (0,0).
 		uint edge = 3u;
-		uint along = 0u; // Fixed-point fraction from pattern corner k.
+		uint along = 0u; // Fixed-point fraction from pattern corner q.
 		if (v == 0u) {
 			edge = 0u;
 			along = u;
@@ -404,19 +683,31 @@ void main() {
 		if (edge < 3u) {
 			uint segments = sorted[edge];
 			uint j = uint(round(float(along) * float(segments) / float(COORD_ONE)));
-			uint a = corners[edge];
-			uint b = corners[(edge + 1u) % 3u];
+			uint a = corners[edge]; // Sub-triangle corners.
+			uint c = corners[(edge + 1u) % 3u];
 			if (j == 0u) {
-				point = p[a];
+				point = sp[a];
 			} else if (j == segments) {
-				point = p[b];
+				point = sp[c];
 			} else {
-				// From the lexicographically smaller end, so the neighbour across the edge computes the same point.
-				bool a_first = less_position(world[a], world[b]) || (world[a] == world[b] && idx[a] < idx[b]);
-				uint lo = a_first ? a : b;
-				uint hi = a_first ? b : a;
-				float s = float(a_first ? j : segments - j) / float(segments);
-				point = blend(p[lo], p[hi], p[lo], vec3(1.0 - s, s, 0.0));
+				// The sub-edge from sub corner a to c: sub-edge a when c follows a, else sub-edge c reversed.
+				bool forward = c == (a + 1u) % 3u;
+				uint se = forward ? a : c;
+				uint e = s.base_edge[se];
+				if (e < 3u) {
+					// Along a base edge: base point J between the corners' own.
+					uint ja = forward ? s.J0[se] : s.J1[se];
+					uint jc = forward ? s.J1[se] : s.J0[se];
+					uint J = jc >= ja ? ja + j : ja - j;
+					point = base_edge_point(b, p, e, J);
+				} else {
+					// An inner sub-edge: from its lexicographically smaller corner, as the other sub-triangle does.
+					bool a_first = less_position(s.world[a], s.world[c]);
+					uint lo = a_first ? a : c;
+					uint hi = a_first ? c : a;
+					float f = float(a_first ? j : segments - j) / float(segments);
+					point = blend(sp[lo], sp[hi], sp[lo], vec3(1.0 - f, f, 0.0));
+				}
 			}
 		} else {
 			vec3 wp = vec3(float(COORD_ONE - u - v), float(u), float(v)) / float(COORD_ONE);
@@ -424,7 +715,8 @@ void main() {
 			w[corners.x] = wp.x;
 			w[corners.y] = wp.y;
 			w[corners.z] = wp.z;
-			point = blend(p[0], p[1], p[2], w);
+			vec3 base_w = s.bary[0] * w.x + s.bary[1] * w.y + s.bary[2] * w.z;
+			point = blend(p[0], p[1], p[2], base_w);
 		}
 		write_point(vertex_base + i, point);
 	}
@@ -433,6 +725,5 @@ void main() {
 		uvec3 tri = uvec3(packed & 0xFFu, (packed >> 8u) & 0xFFu, (packed >> 16u) & 0xFFu) + vertex_base;
 		write_triangle(triangle_base + i, mirrored ? tri.xzy : tri);
 	}
-#endif
 #endif
 }
