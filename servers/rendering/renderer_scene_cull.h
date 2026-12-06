@@ -786,6 +786,8 @@ public:
 			int page_w = 0;
 			int page_h = 0;
 			LocalVector<uint64_t> pages;
+			// The angle the light may turn before the layer follows it, as last worked out for this cascade.
+			real_t hold = 0.0;
 		} cached_cascades[4];
 		void detect_light_intersects_multiple_cameras(uint32_t p_frame_id) {
 			// We need to detect the case where shadow updates are occurring

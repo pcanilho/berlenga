@@ -2300,6 +2300,34 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	const bool near_cached = can_cache && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/near_cascades_cached");
 	const real_t turn_texels = GLOBAL_GET_CACHED(real_t, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels");
 
+	// Staggered (cached_sun_turn_staggered): every cascade's hold is about the same angle, so a turning light would
+	// redraw them all in one frame. Instead, while no cascade has to follow the light this frame, the one that has
+	// turned furthest past half its hold follows it now; the redraws spread over frames (as Indiana Jones and the
+	// Great Circle spreads its static shadow updates, REAC 2025) and no cascade lags as far as its hold.
+	int early_cascade = -1;
+	if (turn_texels > 0.0 && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered")) {
+		const Vector3 light_z = light_transform.basis.get_column(2).normalized();
+		real_t best = 0.5;
+		bool forced = false;
+		for (int i = 0; i < splits; i++) {
+			const InstanceLightData::CachedCascade &cc = light->cached_cascades[i];
+			if (!(i >= from ? far_cached : near_cached) || !cc.valid || cc.hold <= 0.0) {
+				continue;
+			}
+			const Vector3 held_z = cc.basis.get_column(2);
+			const real_t ratio = held_z.dot(light_z) > 0.0 ? held_z.cross(light_z).length() / cc.hold : 2.0;
+			if (ratio > 1.0) {
+				forced = true;
+			} else if (ratio > best) {
+				best = ratio;
+				early_cascade = i;
+			}
+		}
+		if (forced) {
+			early_cascade = -1;
+		}
+	}
+
 	for (int i = 0; i < splits; i++) {
 		RENDER_TIMESTAMP("Cull DirectionalLight3D, Split " + itos(i));
 		const bool cached = i >= from ? far_cached : near_cached;
@@ -2355,7 +2383,8 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			// The angle from the sine (the cross product's length): a cosine this close to 1 is lost to float rounding.
 			const Vector3 held_z = cc.basis.get_column(2);
 			const Vector3 now_z = transform.basis.get_column(2);
-			if (cc.valid && hold > 0.0 && held_z.dot(now_z) > 0.0 && held_z.cross(now_z).length() <= hold) {
+			light->cached_cascades[i].hold = hold;
+			if (cc.valid && hold > 0.0 && i != early_cascade && held_z.dot(now_z) > 0.0 && held_z.cross(now_z).length() <= hold) {
 				transform.basis = cc.basis;
 			}
 		}
