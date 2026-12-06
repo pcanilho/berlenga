@@ -473,7 +473,6 @@ void vertex_shader(in vec3 vertex,
 #ifdef POINT_SIZE_USED
 	float point_size = 1.0;
 #endif
-	// Only tessellated displacement in the path tracer reads it.
 #ifdef DISPLACEMENT_USED
 	float displacement = 0.0;
 #endif
@@ -485,6 +484,11 @@ void vertex_shader(in vec3 vertex,
 	{
 #CODE : VERTEX
 	}
+
+#ifdef DISPLACEMENT_USED
+	// DISPLACEMENT raises the point along its normal, in vertex()'s space (the path tracer dices it finer).
+	vertex += normalize(normal_highp) * displacement;
+#endif
 
 #if defined(COLOR_USED)
 	color_interp = hvec4(color_highp);
