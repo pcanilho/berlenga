@@ -1977,6 +1977,8 @@ class RenderRaytracing {
 	void *_dice_prepare(const void *p_surf, const Transform3D &p_transform);
 	// Frees the jobs of surfaces not diced for a while.
 	void _dice_prune();
+	static float _dice_pixels_per_unit(const RenderDataRD *p_render_data, bool &r_orthogonal);
+	static float _dice_rate();
 
 	struct OmmShader {
 		enum Mode {

@@ -129,6 +129,11 @@ attribute buffers. So the diced points become such a mesh instead of a new compu
    meet), one record per sub-triangle, emitted by an indirect dispatch. Lavapipe: the 32-triangle plane's silhouette
    matches the 8192-triangle reference to 13 pixels in 61,000 (edge noise), no holes, smooth shadow edges. Still to
    do: compressed and skinned sources, MultiMesh copies, cluster templates per pattern.
+   `DISPLACEMENT_SPACING` (read-only, vertex()) done 6 Dec: in the diced capture, the metres between generated points
+   at the point's distance (the dice rate's footprint); 0 elsewhere (raster and plain captures sample at the mesh's
+   own vertices, whose spacing the material knows). Materials filter their height to it (a band-limited height, LEADR
+   style), so PT gets every detail the dice rate can hold and nothing finer to alias. Lavapipe: a 10 cm ripple gated
+   on it appears in the diced trace.
 4. Hit-shader mapping back to base triangles.
 5. PC A/B: valley ground and cliff close-ups, raster vs PT at 100% crop, perf_gate.
 6. Mesh-shader raster path.

@@ -288,6 +288,22 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 	return job.surface;
 }
 
+// Pixels a unit spans at unit distance (or at any distance, orthographic) in p_render_data's view: the output height,
+// where the detail is reconstructed, over the view's vertical extent at unit distance.
+float RenderRaytracing::_dice_pixels_per_unit(const RenderDataRD *p_render_data, bool &r_orthogonal) {
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	float height = 1080.0f;
+	if (p_render_data->render_buffers.is_valid()) {
+		height = float(p_render_data->render_buffers->get_target_size().y);
+	}
+	r_orthogonal = scene_data->cam_projection.is_orthogonal();
+	return 0.5f * height * float(scene_data->cam_projection.columns[1][1]);
+}
+
+float RenderRaytracing::_dice_rate() {
+	return MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_dice_rate")), 0.25f);
+}
+
 void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const LocalVector<RTCaptureRequest> &p_requests) {
 	if (!dice_available || !p_render_data || !p_render_data->scene_data) {
 		return;
@@ -295,15 +311,9 @@ void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const 
 	RD *rd = RD::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
-	const float dice_rate = MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_dice_rate")), 0.25f);
-	// Pixels a unit spans at unit distance: the output height (the detail is reconstructed there) over the view's
-	// vertical extent at unit distance.
-	float height = 1080.0f;
-	if (p_render_data->render_buffers.is_valid()) {
-		height = float(p_render_data->render_buffers->get_target_size().y);
-	}
-	const bool orthogonal = scene_data->cam_projection.is_orthogonal();
-	const float px = 0.5f * height * float(scene_data->cam_projection.columns[1][1]);
+	const float dice_rate = _dice_rate();
+	bool orthogonal = false;
+	const float px = _dice_pixels_per_unit(p_render_data, orthogonal);
 	const Vector3 camera = scene_data->cam_transform.origin;
 
 	bool any = false;

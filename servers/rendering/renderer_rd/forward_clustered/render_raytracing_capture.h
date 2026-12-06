@@ -224,7 +224,9 @@ public:
 		float dead_position[4] = {}; // Where culled instances and non-finite points collapse to.
 		uint32_t rest_position_offset = 0; // In words; read with DRAW_FLAG_REST.
 		uint32_t rest_tbn_offset = 0; // In words.
-		uint32_t pad[2] = {};
+		// A diced capture's point spacing: per metre of distance from the camera, plus a constant (orthographic).
+		float dice_spacing_per_metre = 0.0f;
+		float dice_spacing = 0.0f;
 	};
 	static_assert(sizeof(DrawParams) == 96, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
 
