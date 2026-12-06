@@ -609,6 +609,13 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps")) {
 		_register_requested_device_extension(VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME, false);
 	}
+	// RTX Mega Geometry's cluster acceleration structures: animated geometry rebuilt from clusters every frame.
+	// Always where the device has it: rendering/pathtracing/cluster_acceleration_structures switches its use at run time.
+	_register_requested_device_extension(VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME, false);
+	// Partitioned TLASes change every acceleration structure descriptor's type, so the choice is made at startup.
+	if (GLOBAL_GET("rendering/pathtracing/partitioned_tlas")) {
+		_register_requested_device_extension(VK_NV_PARTITIONED_ACCELERATION_STRUCTURE_EXTENSION_NAME, false);
+	}
 	// Strand hair as linear swept spheres (hardware hair primitives). Their pipeline flag is a 64-bit
 	// VkPipelineCreateFlags2 bit, set through VK_KHR_maintenance5; both are dropped below unless the device
 	// has the swept spheres, so other devices enable exactly what they did before.
@@ -974,6 +981,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceOpacityMicromapFeaturesEXT opacity_micromap_features = {};
 		VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV lss_features = {};
 		VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5_features = {};
+		VkPhysicalDeviceClusterAccelerationStructureFeaturesNV cluster_features = {};
+		VkPhysicalDevicePartitionedAccelerationStructureFeaturesNV ptlas_features = {};
 
 		const bool use_1_2_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_2;
 		if (use_1_2_features) {
@@ -1080,6 +1089,18 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			opacity_micromap_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT;
 			opacity_micromap_features.pNext = next_features;
 			next_features = &opacity_micromap_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME)) {
+			cluster_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_FEATURES_NV;
+			cluster_features.pNext = next_features;
+			next_features = &cluster_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_NV_PARTITIONED_ACCELERATION_STRUCTURE_EXTENSION_NAME)) {
+			ptlas_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PARTITIONED_ACCELERATION_STRUCTURE_FEATURES_NV;
+			ptlas_features.pNext = next_features;
+			next_features = &ptlas_features;
 		}
 
 		if (enabled_device_extension_names.has(VK_NV_RAY_TRACING_LINEAR_SWEPT_SPHERES_EXTENSION_NAME)) {
@@ -1218,6 +1239,14 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		if (enabled_device_extension_names.has(VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME)) {
 			opacity_micromap_capabilities.supported = acceleration_structure_features.accelerationStructure && opacity_micromap_features.micromap;
 		}
+		if (enabled_device_extension_names.has(VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME)) {
+			cluster_capabilities.supported = acceleration_structure_features.accelerationStructure && raytracing_capabilities.raytracing_pipeline_support &&
+					cluster_features.clusterAccelerationStructure;
+		}
+		if (enabled_device_extension_names.has(VK_NV_PARTITIONED_ACCELERATION_STRUCTURE_EXTENSION_NAME)) {
+			ptlas_capabilities.supported = acceleration_structure_features.accelerationStructure && raytracing_capabilities.raytracing_pipeline_support &&
+					ptlas_features.partitionedAccelerationStructure;
+		}
 		if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && !opacity_micromap_capabilities.supported) {
 			WARN_PRINT("rendering/pathtracing/opacity_micromaps is set, but this device has no opacity micromaps (VK_EXT_opacity_micromap). Alpha-tested surfaces keep the any-hit test alone.");
 		}
@@ -1235,6 +1264,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceAccelerationStructurePropertiesKHR acceleration_structure_properties = {};
 		VkPhysicalDeviceRayTracingPipelinePropertiesKHR raytracing_properties = {};
 		VkPhysicalDeviceOpacityMicromapPropertiesEXT opacity_micromap_properties = {};
+		VkPhysicalDeviceClusterAccelerationStructurePropertiesNV cluster_properties = {};
+		VkPhysicalDevicePartitionedAccelerationStructurePropertiesNV ptlas_properties = {};
 		VkPhysicalDeviceProperties2 physical_device_properties_2 = {};
 
 		const bool use_1_1_properties = physical_device_properties.apiVersion >= VK_API_VERSION_1_1;
@@ -1291,6 +1322,18 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			opacity_micromap_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_PROPERTIES_EXT;
 			opacity_micromap_properties.pNext = next_properties;
 			next_properties = &opacity_micromap_properties;
+		}
+
+		if (cluster_capabilities.supported) {
+			cluster_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_PROPERTIES_NV;
+			cluster_properties.pNext = next_properties;
+			next_properties = &cluster_properties;
+		}
+
+		if (ptlas_capabilities.supported) {
+			ptlas_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PARTITIONED_ACCELERATION_STRUCTURE_PROPERTIES_NV;
+			ptlas_properties.pNext = next_properties;
+			next_properties = &ptlas_properties;
 		}
 
 		physical_device_properties_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
@@ -1423,6 +1466,41 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			opacity_micromap_capabilities.triangle_entry_size = sizeof(VkMicromapTriangleEXT);
 			print_verbose("- Vulkan Opacity Micromap supported");
 			print_verbose("  max subdivision level: " + itos(opacity_micromap_capabilities.max_4_state_subdivision_level) + " (4-state), " + itos(opacity_micromap_capabilities.max_2_state_subdivision_level) + " (2-state)");
+		}
+
+		if (cluster_capabilities.supported) {
+			cluster_capabilities.max_vertices_per_cluster = cluster_properties.maxVerticesPerCluster;
+			cluster_capabilities.max_triangles_per_cluster = cluster_properties.maxTrianglesPerCluster;
+			cluster_capabilities.max_geometry_index = cluster_properties.maxClusterGeometryIndex;
+			cluster_capabilities.scratch_alignment = MAX(cluster_properties.clusterScratchByteAlignment, 1u);
+			cluster_capabilities.cluster_alignment = MAX(cluster_properties.clusterByteAlignment, 1u);
+			cluster_capabilities.template_alignment = MAX(cluster_properties.clusterTemplateByteAlignment, 1u);
+			cluster_capabilities.bottom_level_alignment = MAX(cluster_properties.clusterBottomLevelByteAlignment, 1u);
+			cluster_capabilities.template_record_size = sizeof(VkClusterAccelerationStructureBuildTriangleClusterTemplateInfoNV);
+			cluster_capabilities.instantiate_record_size = sizeof(VkClusterAccelerationStructureInstantiateClusterInfoNV);
+			cluster_capabilities.bottom_level_record_size = sizeof(VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV);
+			// A cluster of zero means the device can't build any.
+			if (cluster_capabilities.max_triangles_per_cluster == 0 || cluster_capabilities.max_vertices_per_cluster < 3) {
+				cluster_capabilities.supported = false;
+			}
+			print_verbose("- Vulkan Cluster Acceleration Structures supported");
+			print_verbose("  max per cluster: " + itos(cluster_capabilities.max_triangles_per_cluster) + " triangles, " + itos(cluster_capabilities.max_vertices_per_cluster) + " vertices");
+		}
+
+		if (ptlas_capabilities.supported) {
+			ptlas_capabilities.max_partition_count = ptlas_properties.maxPartitionCount;
+			ptlas_capabilities.write_record_size = sizeof(VkPartitionedAccelerationStructureWriteInstanceDataNV);
+			ptlas_capabilities.update_record_size = sizeof(VkPartitionedAccelerationStructureUpdateInstanceDataNV);
+			// Up to two operations (writes, updates) and their count.
+			ptlas_capabilities.header_size = 2 * sizeof(VkBuildPartitionedAccelerationStructureIndirectCommandNV) + 16;
+			ptlas_capabilities.record_alignment = 16;
+			if (ptlas_capabilities.max_partition_count == 0) {
+				ptlas_capabilities.supported = false;
+			}
+			// The setting asked for the extension; enabled is the mode every TLAS follows from now on.
+			ptlas_capabilities.enabled = ptlas_capabilities.supported;
+			print_verbose("- Vulkan Partitioned Acceleration Structures supported");
+			print_verbose("  max partitions: " + itos(ptlas_capabilities.max_partition_count));
 		}
 	}
 
@@ -1617,6 +1695,22 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		raytracing_invocation_reorder_features.pNext = create_info_next;
 		raytracing_invocation_reorder_features.rayTracingInvocationReorder = VK_TRUE;
 		create_info_next = &raytracing_invocation_reorder_features;
+	}
+
+	VkPhysicalDeviceClusterAccelerationStructureFeaturesNV cluster_features = {};
+	if (cluster_capabilities.supported) {
+		cluster_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_FEATURES_NV;
+		cluster_features.pNext = create_info_next;
+		cluster_features.clusterAccelerationStructure = VK_TRUE;
+		create_info_next = &cluster_features;
+	}
+
+	VkPhysicalDevicePartitionedAccelerationStructureFeaturesNV ptlas_features = {};
+	if (ptlas_capabilities.supported) {
+		ptlas_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PARTITIONED_ACCELERATION_STRUCTURE_FEATURES_NV;
+		ptlas_features.pNext = create_info_next;
+		ptlas_features.partitionedAccelerationStructure = VK_TRUE;
+		create_info_next = &ptlas_features;
 	}
 
 	VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV lss_features = {};
@@ -4630,7 +4724,8 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 					layout_binding.descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
 				} break;
 				case UNIFORM_TYPE_ACCELERATION_STRUCTURE: {
-					layout_binding.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+					// Every TLAS is partitioned in that mode, and its descriptor type differs (shaders don't).
+					layout_binding.descriptorType = ptlas_capabilities.enabled ? VK_DESCRIPTOR_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_NV : VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
 				} break;
 				default: {
 					DEV_ASSERT(false);
@@ -5014,7 +5109,7 @@ VkDescriptorPool RenderingDeviceDriverVulkan::_descriptor_set_pool_create(const 
 		}
 		if (p_key.uniform_type[UNIFORM_TYPE_ACCELERATION_STRUCTURE]) {
 			*curr_vk_size = {};
-			curr_vk_size->type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+			curr_vk_size->type = ptlas_capabilities.enabled ? VK_DESCRIPTOR_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_NV : VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
 			curr_vk_size->descriptorCount = p_key.uniform_type[UNIFORM_TYPE_ACCELERATION_STRUCTURE] * max_descriptor_sets_per_pool;
 			curr_vk_size++;
 			vk_sizes_count++;
@@ -5274,6 +5369,18 @@ RDD::UniformSetID RenderingDeviceDriverVulkan::uniform_set_create(VectorView<Bou
 			} break;
 			case UNIFORM_TYPE_ACCELERATION_STRUCTURE: {
 				const AccelerationStructureInfo *accel_info = (const AccelerationStructureInfo *)uniform.ids[0].id;
+				if (ptlas_capabilities.enabled) {
+					// tlas_create() makes only partitioned TLASes in this mode.
+					DEV_ASSERT(accel_info->partitioned);
+					VkWriteDescriptorSetPartitionedAccelerationStructureNV *ptlas_write = ALLOCA_SINGLE(VkWriteDescriptorSetPartitionedAccelerationStructureNV);
+					*ptlas_write = {};
+					ptlas_write->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_PARTITIONED_ACCELERATION_STRUCTURE_NV;
+					ptlas_write->accelerationStructureCount = 1;
+					ptlas_write->pAccelerationStructures = &accel_info->cached_device_address;
+					vk_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_NV;
+					vk_writes[i].pNext = ptlas_write;
+					break;
+				}
 				VkWriteDescriptorSetAccelerationStructureKHR *acceleration_structure_write = ALLOCA_SINGLE(VkWriteDescriptorSetAccelerationStructureKHR);
 				*acceleration_structure_write = {};
 				acceleration_structure_write->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
@@ -6794,6 +6901,18 @@ void RenderingDeviceDriverVulkan::_rt_pipeline_allow_swept_spheres(VkRayTracingP
 	r_flags2.flags = VkPipelineCreateFlags2KHR(r_create_info.flags) | VK_PIPELINE_CREATE_2_RAY_TRACING_ALLOW_SPHERES_AND_LINEAR_SWEPT_SPHERES_BIT_NV;
 	r_create_info.pNext = &r_flags2;
 }
+
+// Tracing a cluster BLAS needs the pipeline, and each of its libraries, to allow them.
+void RenderingDeviceDriverVulkan::_rt_pipeline_allow_clusters(VkRayTracingPipelineCreateInfoKHR &r_create_info, VkRayTracingPipelineClusterAccelerationStructureCreateInfoNV &r_clusters) {
+	if (!cluster_capabilities.supported) {
+		return;
+	}
+	r_clusters = {};
+	r_clusters.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CLUSTER_ACCELERATION_STRUCTURE_CREATE_INFO_NV;
+	r_clusters.pNext = const_cast<void *>(r_create_info.pNext);
+	r_clusters.allowClusterAccelerationStructure = VK_TRUE;
+	r_create_info.pNext = &r_clusters;
+}
 #endif
 
 RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_create(VectorView<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags) {
@@ -7384,10 +7503,321 @@ void RenderingDeviceDriverVulkan::command_build_micromap(CommandBufferID p_cmd_b
 #endif
 }
 
+// ----- CLUSTER ACCELERATION STRUCTURES -----
+
+const RDD::ClusterAccelerationStructureCapabilities &RenderingDeviceDriverVulkan::get_cluster_acceleration_structure_capabilities() {
+	return cluster_capabilities;
+}
+
+#if VULKAN_RAYTRACING_ENABLED
+// The Vulkan inputs of an operation. Cluster structures can't be refitted, so animated ones are rebuilt every frame
+// from templates; trace speed still wins, as the build is cheap at cluster granularity (vk_animated_clusters).
+struct ClusterVkInputs {
+	VkClusterAccelerationStructureTriangleClusterInputNV triangles = {};
+	VkClusterAccelerationStructureClustersBottomLevelInputNV bottom_level = {};
+	VkClusterAccelerationStructureInputInfoNV info = {};
+};
+
+static void _cluster_vk_inputs(const RDD::ClusterOperationLimits &p_limits, ClusterVkInputs &r_inputs) {
+	r_inputs.info.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_INPUT_INFO_NV;
+	r_inputs.info.maxAccelerationStructureCount = p_limits.max_count;
+	r_inputs.info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+	r_inputs.info.opMode = p_limits.implicit_destinations ? VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_IMPLICIT_DESTINATIONS_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_EXPLICIT_DESTINATIONS_NV;
+	if (p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
+		r_inputs.bottom_level.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_CLUSTERS_BOTTOM_LEVEL_INPUT_NV;
+		r_inputs.bottom_level.maxTotalClusterCount = p_limits.max_total_clusters;
+		r_inputs.bottom_level.maxClusterCountPerAccelerationStructure = p_limits.max_clusters_per_blas;
+		r_inputs.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_CLUSTERS_BOTTOM_LEVEL_NV;
+		r_inputs.info.opInput.pClustersBottomLevel = &r_inputs.bottom_level;
+		return;
+	}
+	r_inputs.triangles.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_TRIANGLE_CLUSTER_INPUT_NV;
+	r_inputs.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+	r_inputs.triangles.maxGeometryIndexValue = p_limits.max_geometry_index;
+	r_inputs.triangles.maxClusterUniqueGeometryCount = 1;
+	r_inputs.triangles.maxClusterTriangleCount = p_limits.max_cluster_triangles;
+	r_inputs.triangles.maxClusterVertexCount = p_limits.max_cluster_vertices;
+	r_inputs.triangles.maxTotalTriangleCount = p_limits.max_total_triangles;
+	r_inputs.triangles.maxTotalVertexCount = p_limits.max_total_vertices;
+	// Lossless positions: the traced triangles are exactly the mesh's.
+	r_inputs.triangles.minPositionTruncateBitCount = 0;
+	r_inputs.info.opType = p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_TEMPLATES ? VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_TEMPLATE_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_INSTANTIATE_TRIANGLE_CLUSTER_NV;
+	r_inputs.info.opInput.pTriangleClusters = &r_inputs.triangles;
+}
+
+static uint32_t _cluster_vk_geometry_flags(BitField<RDD::AccelerationStructureGeometryFlagBits> p_flags) {
+	uint32_t flags = 0;
+	if (p_flags.has_flag(RDD::ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT)) {
+		flags |= VK_CLUSTER_ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT_NV;
+	}
+	if (p_flags.has_flag(RDD::ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT)) {
+		flags |= VK_CLUSTER_ACCELERATION_STRUCTURE_GEOMETRY_NO_DUPLICATE_ANYHIT_INVOCATION_BIT_NV;
+	}
+	return flags;
+}
+#endif
+
+// Explicit: r_size is the worst case of one structure. Implicit: the size of the block of all of them.
+void RenderingDeviceDriverVulkan::cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size) {
+	r_size = 0;
+	r_scratch_size = 0;
+#if VULKAN_RAYTRACING_ENABLED
+	ERR_FAIL_COND_MSG(!cluster_capabilities.supported, "Vulkan cluster acceleration structures are not supported by this device.");
+	ClusterVkInputs inputs;
+	_cluster_vk_inputs(p_limits, inputs);
+	VkAccelerationStructureBuildSizesInfoKHR sizes = {};
+	sizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+	vkGetClusterAccelerationStructureBuildSizesNV(vk_device, &inputs.info, &sizes);
+	r_size = sizes.accelerationStructureSize;
+	// The build aligns the scratch's address up, so the size carries the alignment.
+	r_scratch_size = sizes.buildScratchSize + cluster_capabilities.scratch_alignment;
+#endif
+}
+
+void RenderingDeviceDriverVulkan::cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkClusterAccelerationStructureBuildTriangleClusterTemplateInfoNV info = {};
+	info.clusterID = p_record.cluster_id;
+	info.triangleCount = p_record.triangle_count;
+	info.vertexCount = p_record.vertex_count;
+	info.positionTruncateBitCount = 0;
+	info.indexType = p_record.index_32_bit ? VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_32BIT_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_16BIT_NV;
+	info.baseGeometryIndexAndGeometryFlags.geometryIndex = p_record.geometry_index;
+	info.baseGeometryIndexAndGeometryFlags.geometryFlags = _cluster_vk_geometry_flags(p_record.geometry_flags);
+	info.indexBufferStride = p_record.index_32_bit ? 4 : 2;
+	info.indexBuffer = p_record.index_address;
+	// No positions: instantiations give them. No bounds limit: wind moves the clusters freely.
+	info.vertexBuffer = 0;
+	info.instantiationBoundingBoxLimit = 0;
+	memcpy(r_dst, &info, sizeof(info));
+#endif
+}
+
+void RenderingDeviceDriverVulkan::cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkClusterAccelerationStructureInstantiateClusterInfoNV info = {};
+	info.clusterIdOffset = p_record.cluster_id_offset;
+	info.geometryIndexOffset = p_record.geometry_index_offset;
+	info.clusterTemplateAddress = p_record.template_address;
+	info.vertexBuffer.startAddress = p_record.vertex_address;
+	info.vertexBuffer.strideInBytes = p_record.vertex_stride;
+	memcpy(r_dst, &info, sizeof(info));
+#endif
+}
+
+void RenderingDeviceDriverVulkan::cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV info = {};
+	info.clusterReferencesCount = p_record.cluster_count;
+	info.clusterReferencesStride = sizeof(uint64_t);
+	info.clusterReferences = p_record.cluster_addresses;
+	memcpy(r_dst, &info, sizeof(info));
+#endif
+}
+
+RDD::AccelerationStructureID RenderingDeviceDriverVulkan::blas_create_from_cluster(uint64_t p_address) {
+#if VULKAN_RAYTRACING_ENABLED
+	ERR_FAIL_COND_V_MSG(!cluster_capabilities.supported, AccelerationStructureID(), "Vulkan cluster acceleration structures are not supported by this device.");
+	ERR_FAIL_COND_V(p_address == 0, AccelerationStructureID());
+	// Only its address is used: TLAS records point at the cluster BLAS. No handle, storage or build inputs.
+	AccelerationStructureInfo *accel_info = VersatileResource::allocate<AccelerationStructureInfo>(resources_allocator);
+	accel_info->cached_device_address = p_address;
+	accel_info->scratch_alignment = 1;
+	accel_info->scratch_size = 0;
+	return AccelerationStructureID(accel_info);
+#else
+	return AccelerationStructureID();
+#endif
+}
+
+/**************************/
+/**** PARTITIONED TLAS ****/
+/**************************/
+
+const RDD::PartitionedTLASCapabilities &RenderingDeviceDriverVulkan::get_partitioned_tlas_capabilities() {
+	return ptlas_capabilities;
+}
+
+RDD::AccelerationStructureID RenderingDeviceDriverVulkan::ptlas_create(uint32_t p_max_instance_count, uint32_t p_partition_count, uint32_t p_max_per_partition, BitField<AccelerationStructureFlagBits> p_flags) {
+#if VULKAN_RAYTRACING_ENABLED
+	ERR_FAIL_COND_V_MSG(!ptlas_capabilities.enabled, AccelerationStructureID(), "Vulkan partitioned acceleration structures are not enabled.");
+	ERR_FAIL_COND_V(p_partition_count == 0 || p_partition_count > ptlas_capabilities.max_partition_count, AccelerationStructureID());
+	AccelerationStructureInfo *accel_info = VersatileResource::allocate<AccelerationStructureInfo>(resources_allocator);
+	accel_info->partitioned = true;
+	VkPartitionedAccelerationStructureInstancesInputNV &input = accel_info->ptlas_input;
+	input = {};
+	input.sType = VK_STRUCTURE_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCES_INPUT_NV;
+	// Update and compaction don't apply: every build already starts from the previous one.
+	input.flags = VkBuildAccelerationStructureFlagsKHR(p_flags) & (VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_LOW_MEMORY_BIT_KHR);
+	input.instanceCount = MAX(p_max_instance_count, 1u);
+	input.maxInstancePerPartitionCount = MAX(MIN(p_max_per_partition, input.instanceCount), 1u);
+	input.partitionCount = p_partition_count;
+	input.maxInstanceInGlobalPartitionCount = input.instanceCount;
+
+	VkAccelerationStructureBuildSizesInfoKHR size_info = {};
+	size_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+	vkGetPartitionedAccelerationStructuresBuildSizesNV(vk_device, &input, &size_info);
+
+	accel_info->scratch_alignment = acceleration_structure_capabilities.min_acceleration_structure_scratch_offset_alignment;
+	// One scratch buffer serves builds from empty and builds on top of the previous one.
+	accel_info->scratch_size = MAX(size_info.buildScratchSize, size_info.updateScratchSize) + accel_info->scratch_alignment;
+	accel_info->full_storage_size = size_info.accelerationStructureSize;
+	accel_info->storage_size = size_info.accelerationStructureSize;
+	accel_info->buffer = buffer_create(size_info.accelerationStructureSize, RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT | RDD::BUFFER_USAGE_STORAGE_BIT | RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, RDD::MEMORY_ALLOCATION_TYPE_GPU, UINT64_MAX);
+	if (!accel_info->buffer) {
+		VersatileResource::free(resources_allocator, accel_info);
+		ERR_FAIL_V_MSG(AccelerationStructureID(), "Couldn't create the storage of a partitioned TLAS.");
+	}
+	accel_info->cached_device_address = buffer_get_device_address(accel_info->buffer);
+	if (rt_validation_tracker) {
+		rt_validation_tracker->add(accel_info->cached_device_address, true);
+	}
+	return AccelerationStructureID(accel_info);
+#else
+	return AccelerationStructureID();
+#endif
+}
+
+void RenderingDeviceDriverVulkan::ptlas_encode_write(uint8_t *r_dst, const AccelerationStructureInstance &p_instance, uint32_t p_index, uint32_t p_partition) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkPartitionedAccelerationStructureWriteInstanceDataNV record = {};
+	_store_transform_transposed_3x4(p_instance.transform, record.transform);
+	record.instanceID = p_instance.id;
+	record.instanceMask = p_instance.mask;
+	record.instanceContributionToHitGroupIndex = p_instance.hit_sbt_offset;
+	// The same bits as VkGeometryInstanceFlagBitsKHR, below the explicit bounding box one.
+	record.instanceFlags = VkPartitionedAccelerationStructureInstanceFlagsNV(uint32_t(p_instance.flags) & 0xF);
+	record.instanceIndex = p_index;
+	record.partitionIndex = p_partition == PTLAS_GLOBAL_PARTITION ? VK_PARTITIONED_ACCELERATION_STRUCTURE_PARTITION_INDEX_GLOBAL_NV : p_partition;
+	// No BLAS disables the instance.
+	record.accelerationStructure = p_instance.blas ? ((const AccelerationStructureInfo *)p_instance.blas.id)->cached_device_address : 0;
+	memcpy(r_dst, &record, sizeof(record));
+#endif
+}
+
+void RenderingDeviceDriverVulkan::ptlas_encode_update(uint8_t *r_dst, const AccelerationStructureInstance &p_instance, uint32_t p_index) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkPartitionedAccelerationStructureUpdateInstanceDataNV record = {};
+	record.instanceIndex = p_index;
+	record.instanceContributionToHitGroupIndex = p_instance.hit_sbt_offset;
+	record.accelerationStructure = p_instance.blas ? ((const AccelerationStructureInfo *)p_instance.blas.id)->cached_device_address : 0;
+	memcpy(r_dst, &record, sizeof(record));
+#endif
+}
+
+void RenderingDeviceDriverVulkan::ptlas_encode_header(uint8_t *r_dst, BufferID p_buffer, uint64_t p_writes_offset, uint32_t p_write_count, uint64_t p_updates_offset, uint32_t p_update_count) {
+#if VULKAN_RAYTRACING_ENABLED
+	const VkDeviceAddress base = buffer_get_device_address(p_buffer);
+	VkBuildPartitionedAccelerationStructureIndirectCommandNV commands[2] = {};
+	uint32_t count = 0;
+	if (p_write_count > 0) {
+		commands[count].opType = VK_PARTITIONED_ACCELERATION_STRUCTURE_OP_TYPE_WRITE_INSTANCE_NV;
+		commands[count].argCount = p_write_count;
+		commands[count].argData.startAddress = base + p_writes_offset;
+		commands[count].argData.strideInBytes = sizeof(VkPartitionedAccelerationStructureWriteInstanceDataNV);
+		count++;
+	}
+	if (p_update_count > 0) {
+		commands[count].opType = VK_PARTITIONED_ACCELERATION_STRUCTURE_OP_TYPE_UPDATE_INSTANCE_NV;
+		commands[count].argCount = p_update_count;
+		commands[count].argData.startAddress = base + p_updates_offset;
+		commands[count].argData.strideInBytes = sizeof(VkPartitionedAccelerationStructureUpdateInstanceDataNV);
+		count++;
+	}
+	memset(r_dst, 0, ptlas_capabilities.header_size);
+	memcpy(r_dst, commands, sizeof(commands));
+	memcpy(r_dst + sizeof(commands), &count, sizeof(count));
+#endif
+}
+
+RDD::PTLASRecordDifference RenderingDeviceDriverVulkan::ptlas_compare_writes(const uint8_t *p_a, const uint8_t *p_b) {
+#if VULKAN_RAYTRACING_ENABLED
+	if (memcmp(p_a, p_b, sizeof(VkPartitionedAccelerationStructureWriteInstanceDataNV)) == 0) {
+		return PTLAS_RECORD_SAME;
+	}
+	VkPartitionedAccelerationStructureWriteInstanceDataNV a;
+	VkPartitionedAccelerationStructureWriteInstanceDataNV b;
+	memcpy(&a, p_a, sizeof(a));
+	memcpy(&b, p_b, sizeof(b));
+	// An update record can't revive a disabled instance or disable one.
+	if (a.accelerationStructure == 0 || b.accelerationStructure == 0) {
+		return PTLAS_RECORD_DIFFERENT;
+	}
+	a.instanceContributionToHitGroupIndex = b.instanceContributionToHitGroupIndex;
+	a.accelerationStructure = b.accelerationStructure;
+	return memcmp(&a, &b, sizeof(a)) == 0 ? PTLAS_RECORD_BLAS_ONLY : PTLAS_RECORD_DIFFERENT;
+#else
+	return PTLAS_RECORD_DIFFERENT;
+#endif
+}
+
+void RenderingDeviceDriverVulkan::command_build_clusters(CommandBufferID p_cmd_buffer, const ClusterBuild &p_build) {
+#if VULKAN_RAYTRACING_ENABLED
+	ERR_FAIL_COND(!cluster_capabilities.supported);
+	if (p_build.count == 0) {
+		return;
+	}
+	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
+
+	// Synchronization1 has no stage for cluster builds' indirect reads; a full memory dependency on each side covers
+	// the vertex buffers written before (captures, merges) and the TLAS build and traces after, as for micromaps.
+	VkMemoryBarrier memory_barrier = {};
+	memory_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+	memory_barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+	memory_barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+	vkCmdPipelineBarrier(command_buffer->vk_command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memory_barrier, 0, nullptr, 0, nullptr);
+
+	ClusterVkInputs inputs;
+	_cluster_vk_inputs(p_build.limits, inputs);
+	uint32_t record_size = cluster_capabilities.instantiate_record_size;
+	if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_TEMPLATES) {
+		record_size = cluster_capabilities.template_record_size;
+	} else if (p_build.limits.operation == CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
+		record_size = cluster_capabilities.bottom_level_record_size;
+	}
+
+	VkClusterAccelerationStructureCommandsInfoNV command_info = {};
+	command_info.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_COMMANDS_INFO_NV;
+	command_info.input = inputs.info;
+	command_info.scratchData = _align_up_address(p_build.scratch, cluster_capabilities.scratch_alignment);
+	if (p_build.limits.implicit_destinations) {
+		ERR_FAIL_COND(p_build.implicit_data == 0);
+		command_info.dstImplicitData = p_build.implicit_data;
+	}
+	command_info.dstAddressesArray.deviceAddress = p_build.dst_addresses;
+	command_info.dstAddressesArray.stride = sizeof(uint64_t);
+	command_info.dstAddressesArray.size = uint64_t(p_build.count) * sizeof(uint64_t);
+	command_info.srcInfosArray.deviceAddress = p_build.src_records;
+	command_info.srcInfosArray.stride = record_size;
+	command_info.srcInfosArray.size = uint64_t(p_build.count) * record_size;
+	// srcInfosCount is an address the count is read from; 0 takes maxAccelerationStructureCount.
+	command_info.srcInfosCount = 0;
+	command_info.input.maxAccelerationStructureCount = p_build.count;
+	vkCmdBuildClusterAccelerationStructureIndirectNV(command_buffer->vk_command_buffer, &command_info);
+
+	vkCmdPipelineBarrier(command_buffer->vk_command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memory_barrier, 0, nullptr, 0, nullptr);
+#endif
+}
+
 void RenderingDeviceDriverVulkan::command_build_tlas(CommandBufferID p_cmd_buffer, AccelerationStructureID p_acceleration_structure, BufferID p_scratch_buffer, uint64_t p_scratch_offset, BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count) {
 #if VULKAN_RAYTRACING_ENABLED
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	AccelerationStructureInfo *accel_info = (AccelerationStructureInfo *)p_acceleration_structure.id;
+
+	if (accel_info->partitioned) {
+		// The instance buffer holds the header of ptlas_encode_header(); the count says whether to start from nothing.
+		const VkDeviceAddress header = buffer_get_device_address(p_instance_buffer) + p_instance_offset;
+		VkBuildPartitionedAccelerationStructureInfoNV ptlas_build = {};
+		ptlas_build.sType = VK_STRUCTURE_TYPE_BUILD_PARTITIONED_ACCELERATION_STRUCTURE_INFO_NV;
+		ptlas_build.input = accel_info->ptlas_input;
+		ptlas_build.srcAccelerationStructureData = p_instance_count == PTLAS_BUILD_FROM_EMPTY ? 0 : accel_info->cached_device_address;
+		ptlas_build.dstAccelerationStructureData = accel_info->cached_device_address;
+		ptlas_build.scratchData = _align_up_address(buffer_get_device_address(p_scratch_buffer) + p_scratch_offset, accel_info->scratch_alignment);
+		ptlas_build.srcInfos = header;
+		ptlas_build.srcInfosCount = header + 2 * sizeof(VkBuildPartitionedAccelerationStructureIndirectCommandNV);
+		vkCmdBuildPartitionedAccelerationStructuresNV(command_buffer->vk_command_buffer, &ptlas_build);
+		return;
+	}
 
 	accel_info->geometries[0].geometry.instances.data.deviceAddress = buffer_get_device_address(p_instance_buffer) + p_instance_offset;
 	accel_info->range_infos[0].primitiveCount = p_instance_count;
@@ -7706,6 +8136,8 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 	pipeline_create_info.pLibraryInterface = &library_interface;
 	VkPipelineCreateFlags2CreateInfoKHR flags2_info = {};
 	_rt_pipeline_allow_swept_spheres(pipeline_create_info, flags2_info);
+	VkRayTracingPipelineClusterAccelerationStructureCreateInfoNV clusters_info = {};
+	_rt_pipeline_allow_clusters(pipeline_create_info, clusters_info);
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
 	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, pipelines_cache.vk_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
@@ -7829,6 +8261,8 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 	}
 	VkPipelineCreateFlags2CreateInfoKHR flags2_info = {};
 	_rt_pipeline_allow_swept_spheres(pipeline_create_info, flags2_info);
+	VkRayTracingPipelineClusterAccelerationStructureCreateInfoNV clusters_info = {};
+	_rt_pipeline_allow_clusters(pipeline_create_info, clusters_info);
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
 	VkResult err = device_functions.CreateRaytracingPipelinesKHR(vk_device, VK_NULL_HANDLE, pipelines_cache.vk_cache, 1, &pipeline_create_info, nullptr, &vk_pipeline);
@@ -8492,7 +8926,10 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		} break;
 		case OBJECT_TYPE_ACCELERATION_STRUCTURE: {
 			const AccelerationStructureInfo *asi = (const AccelerationStructureInfo *)p_driver_id.id;
-			_set_object_name(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, (uint64_t)asi->vk_acceleration_structure, p_name);
+			// A cluster BLAS view (blas_create_from_cluster()) has no handle to name.
+			if (asi->vk_acceleration_structure != VK_NULL_HANDLE) {
+				_set_object_name(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, (uint64_t)asi->vk_acceleration_structure, p_name);
+			}
 			if (rt_validation_tracker) {
 				rt_validation_tracker->set_name(asi->cached_device_address, p_name);
 			}
@@ -8713,7 +9150,8 @@ uint64_t RenderingDeviceDriverVulkan::api_trait_get(ApiTrait p_trait) {
 		case API_TRAIT_SHADER_CHANGE_INVALIDATION:
 			return (uint64_t)SHADER_CHANGE_INVALIDATION_INCOMPATIBLE_SETS_PLUS_CASCADE;
 		case API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE:
-			return sizeof(VkAccelerationStructureInstanceKHR);
+			// Partitioned TLASes take write records: callers that write the regular layout themselves step aside.
+			return ptlas_capabilities.enabled ? sizeof(VkPartitionedAccelerationStructureWriteInstanceDataNV) : sizeof(VkAccelerationStructureInstanceKHR);
 		case API_TRAIT_SHADER_GROUP_HANDLE_SIZE:
 			return raytracing_capabilities.shader_group_handle_size;
 		case API_TRAIT_SHADER_GROUP_HANDLE_ALIGNMENT:

@@ -878,6 +878,9 @@ public:
 		// The buffer holds an opacity micromap's states or triangle array, read by micromap_build(). Its base
 		// address is a multiple of 256, as the build's input addresses must be.
 		BUFFER_CREATION_MICROMAP_BUILD_INPUT_READ_ONLY_BIT = (1 << 4),
+		// The buffer holds cluster acceleration structures (templates, CLAS, cluster BLASes) that cluster_build()
+		// writes at explicit addresses in it. Needs get_cluster_acceleration_structure_capabilities().supported.
+		BUFFER_CREATION_CLUSTER_STORAGE_BIT = (1 << 5),
 	};
 
 	enum StorageBufferUsage {
@@ -1348,6 +1351,47 @@ private:
 	/**** ACCELERATION STRUCTURE ****/
 	/********************************/
 
+	// A partitioned TLAS's instances as the driver last got them (partitioned mode, rendering_device_ptlas.cpp).
+	struct PTLASState {
+		static constexpr uint32_t GLOBAL = RDD::PTLAS_GLOBAL_PARTITION;
+		static constexpr uint32_t NONE = UINT32_MAX;
+
+		uint32_t partition_count = 0;
+		uint32_t max_per_partition = 0;
+		real_t cell_size = 128;
+		bool built = false; // The structure holds a build to start from.
+		uint32_t builds = 0;
+		uint64_t relocation_serial = 0;
+		uint64_t rebuilt_cursor = 0; // Of RenderingDevice::ptlas_rebuilt.
+		uint32_t key_count = 0; // Instances of the last build: keys past it are dead.
+
+		// By instance index.
+		LocalVector<uint8_t> records; // Last write record (a disabled one when dead).
+		LocalVector<RID> blases; // Invalid when dead.
+		LocalVector<uint32_t> partition; // GLOBAL when dead.
+		LocalVector<uint32_t> last_op; // Build of the last record sent.
+		LocalVector<uint8_t> streak; // Consecutive builds with a record sent.
+		LocalVector<uint32_t> stamp; // Build that queued it.
+		LocalVector<uint8_t> forced; // Its BLAS changed in place: write even when the record is the same.
+		LocalVector<uint32_t> user_next; // Instances sharing its BLAS.
+		LocalVector<uint32_t> user_prev;
+		LocalVector<uint32_t> global_position; // In `global`, NONE when not there.
+
+		HashMap<RID, uint32_t> users; // First instance using each BLAS.
+		HashMap<uint64_t, uint32_t> cells; // Partition of each occupied cell.
+		LocalVector<uint64_t> partition_cells;
+		LocalVector<uint32_t> partition_sizes;
+		LocalVector<uint32_t> free_partitions;
+		uint32_t partitions_used = 0;
+		LocalVector<uint32_t> global; // Live instances in the global partition.
+
+		LocalVector<uint32_t> queue; // This build's candidates.
+
+		// Last build, for reports.
+		uint32_t last_writes = 0;
+		uint32_t last_updates = 0;
+	};
+
 	struct AccelerationStructure {
 		// --- Shared ---
 		RDD::AccelerationStructureID driver_id;
@@ -1379,8 +1423,12 @@ private:
 		Vector<RDG::ResourceTracker *> draw_trackers;
 		HashSet<RID> untracked_buffers;
 
+		// BLAS: a view of a cluster BLAS (blas_create_from_cluster()), rebuilt in place every frame.
+		bool cluster_view = false;
+
 		// --- Top Level ---
 		uint32_t max_instance_count = 0;
+		PTLASState *ptlas = nullptr; // Partitioned mode only.
 
 		struct InstanceBuffer {
 			RDD::BufferID driver_id;
@@ -1579,6 +1627,45 @@ public:
 	Error micromap_build(RID p_micromap, RID p_data_buffer, uint64_t p_data_offset, RID p_triangle_buffer, uint64_t p_triangle_offset);
 	uint64_t micromap_get_size(RID p_micromap);
 
+	// ----- CLUSTER ACCELERATION STRUCTURES -----
+	//
+	// RTX Mega Geometry's clusters (RDD::ClusterAccelerationStructureCapabilities), available when
+	// get_cluster_acceleration_structure_capabilities().supported (the driver enables the extension wherever the
+	// device has it). One cluster_build() runs one operation over `count` records (cluster_encode_*(), the
+	// capabilities' record size apart) and writes each structure at the address the matching uint64 of
+	// `dst_addresses` holds, in storage created with BUFFER_CREATION_CLUSTER_STORAGE_BIT. Records and addresses are
+	// read from buffers created with BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT and
+	// BUFFER_CREATION_DEVICE_ADDRESS_BIT, and
+	// every address a record holds must come from such buffers too (or cluster storage). Those buffers must be
+	// filled with buffer_update() or by GPU commands, not by data given at creation: the build tracks none of them, it
+	// waits for every command recorded before it and every later command waits for it. Not bound to scripts.
+	struct ClusterBuildInfo {
+		ClusterOperationLimits limits; // As given to cluster_get_build_sizes() for the scratch.
+		uint32_t count = 0;
+		RID records;
+		uint64_t records_offset = 0;
+		RID dst_addresses;
+		uint64_t dst_addresses_offset = 0;
+		RID scratch; // A storage buffer of at least the scratch size, with BUFFER_CREATION_DEVICE_ADDRESS_BIT.
+		// limits.implicit_destinations: cluster storage of at least the size query's size plus the capabilities'
+		// cluster_alignment past implicit_offset; the build aligns the block up and writes each structure's address
+		// to dst_addresses (which then needs only BUFFER_CREATION_DEVICE_ADDRESS_BIT).
+		RID implicit_storage;
+		uint64_t implicit_offset = 0;
+	};
+
+	const RDD::ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() const;
+	// Explicit destinations: r_size is the worst case of one structure, r_scratch_size for the whole operation.
+	void cluster_get_build_sizes(const ClusterOperationLimits &p_limits, uint64_t &r_size, uint64_t &r_scratch_size);
+	void cluster_encode_template(const ClusterTemplateRecord &p_record, uint8_t *r_dst);
+	void cluster_encode_instantiate(const ClusterInstantiateRecord &p_record, uint8_t *r_dst);
+	void cluster_encode_bottom_level(const ClusterBottomLevelRecord &p_record, uint8_t *r_dst);
+	Error cluster_build(const ClusterBuildInfo &p_build);
+	// A BLAS for TLAS instances that is the cluster BLAS at p_offset in p_storage. It is never built; it is valid
+	// as long as the caller keeps that cluster BLAS built (cluster_build() before each TLAS build that changes
+	// it), and must be freed before p_storage.
+	RID blas_create_from_cluster(RID p_storage, uint64_t p_offset);
+
 	typedef int64_t HitShaderBindingTableRange;
 
 	struct AccelerationStructureInstance {
@@ -1647,6 +1734,18 @@ private:
 	Error _tlas_instance_staging(AccelerationStructure *p_tlas, uint32_t p_size, uint32_t &r_buffer_index, uint32_t &r_offset);
 	Error _tlas_write_keyed(AccelerationStructure *p_tlas, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, RDG::RecordedAccelerationStructureBuild &r_build, uint32_t p_extra = 0);
 	Error _tlas_write_instances(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, uint32_t p_extra = 0);
+
+	// Partitioned mode (RDD::PartitionedTLASCapabilities::enabled), rendering_device_ptlas.cpp.
+	LocalVector<RID> ptlas_rebuilt; // BLASes built or refit in place, for the TLASes that reference them.
+	uint64_t ptlas_rebuilt_base = 0; // Position of ptlas_rebuilt[0] in the whole log.
+	HashSet<RID> ptlas_cluster_views;
+	bool _ptlas_enabled() const;
+	void _ptlas_note_rebuilt(RID p_blas);
+	void _ptlas_state_create(AccelerationStructure *p_tlas);
+	void _ptlas_free(AccelerationStructure *p_acceleration_structure, RID p_id);
+	// Sends p_tlas the records of p_instances that changed since its last build (every key when p_all) and fills r_build;
+	// r_skip when nothing changed, so there is nothing to build.
+	Error _ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, bool p_all, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, bool &r_skip);
 
 	/**********************************/
 	/**** HIT SHADER BINDING TABLE ****/

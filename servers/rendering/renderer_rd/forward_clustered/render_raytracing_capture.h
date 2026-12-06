@@ -86,6 +86,8 @@ public:
 		// rt_vertex_far_rest: vertex() only moves a real mesh (wind sway, not a shape built from a stand-in strip),
 		// so far from the camera and out of its view the path tracer may trace the rest mesh instead of a capture.
 		bool far_rest = false;
+		// vertex() writes DISPLACEMENT: the path tracer dices the surface first (tessellated displacement).
+		bool displaces = false;
 		VertexDependencies dependencies;
 		uint32_t code_version = 0;
 	};
@@ -222,7 +224,9 @@ public:
 		float dead_position[4] = {}; // Where culled instances and non-finite points collapse to.
 		uint32_t rest_position_offset = 0; // In words; read with DRAW_FLAG_REST.
 		uint32_t rest_tbn_offset = 0; // In words.
-		uint32_t pad[2] = {};
+		// A diced capture's point spacing: per metre of distance from the camera, plus a constant (orthographic).
+		float dice_spacing_per_metre = 0.0f;
+		float dice_spacing = 0.0f;
 	};
 	static_assert(sizeof(DrawParams) == 96, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
 

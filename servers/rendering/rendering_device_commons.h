@@ -970,6 +970,91 @@ public:
 		uint32_t triangle_entry_size = 0; // Bytes of one entry of a build's triangle array.
 	};
 
+	// ----- CLUSTER ACCELERATION STRUCTURES (VK_NV_cluster_acceleration_structure) -----
+	//
+	// RTX Mega Geometry's cluster level: a cluster template is built once from a cluster's indices (at most
+	// max_triangles_per_cluster triangles over max_vertices_per_cluster vertices); instantiating it with a vertex
+	// buffer makes a cluster acceleration structure (CLAS), and a cluster BLAS is built from CLAS addresses. A
+	// cluster BLAS goes into a TLAS like any BLAS (blas_create_from_cluster()). Nothing is refitted: animated
+	// geometry instantiates and builds again every frame. Asked for by
+	// rendering/pathtracing/cluster_acceleration_structures (restart).
+
+	enum ClusterOperation {
+		CLUSTER_OPERATION_BUILD_TEMPLATES,
+		CLUSTER_OPERATION_INSTANTIATE,
+		CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL,
+	};
+
+	// The bounds of one cluster operation: the size query's input, and the build's (which must not exceed what
+	// its scratch was sized for). Triangle operations read the cluster fields, bottom level builds the BLAS ones.
+	struct ClusterOperationLimits {
+		ClusterOperation operation = CLUSTER_OPERATION_INSTANTIATE;
+		uint32_t max_count = 0; // Templates, CLAS or cluster BLASes the operation writes.
+		uint32_t max_cluster_triangles = 0;
+		uint32_t max_cluster_vertices = 0;
+		uint32_t max_total_triangles = 0;
+		uint32_t max_total_vertices = 0;
+		uint32_t max_geometry_index = 0;
+		uint32_t max_total_clusters = 0;
+		uint32_t max_clusters_per_blas = 0;
+		// Implicit destinations: the operation packs its structures into one block (the size query gives its size)
+		// and writes each one's address to the destination array. Explicit: the array holds the addresses to build at.
+		bool implicit_destinations = false;
+	};
+
+	// Records the operations read from GPU memory, written in the driver's layout by cluster_encode_*().
+	// Addresses are device addresses (buffer_get_device_address()).
+	struct ClusterTemplateRecord {
+		uint32_t cluster_id = 0; // gl_ClusterIDNV of the hits (plus the instantiation's offset).
+		uint32_t triangle_count = 0;
+		uint32_t vertex_count = 0; // Unique vertices the triangles use.
+		bool index_32_bit = false;
+		uint64_t index_address = 0; // triangle_count * 3 indices, into the vertex buffer of each instantiation.
+		uint32_t geometry_index = 0;
+		BitField<AccelerationStructureGeometryFlagBits> geometry_flags = {};
+	};
+
+	struct ClusterInstantiateRecord {
+		uint32_t cluster_id_offset = 0;
+		uint32_t geometry_index_offset = 0;
+		uint64_t template_address = 0;
+		uint64_t vertex_address = 0; // float3 positions.
+		uint32_t vertex_stride = 12;
+	};
+
+	struct ClusterBottomLevelRecord {
+		uint32_t cluster_count = 0;
+		uint64_t cluster_addresses = 0; // cluster_count uint64 CLAS addresses.
+	};
+
+	struct ClusterAccelerationStructureCapabilities {
+		bool supported = false; // The device has the extension; ray-tracing pipelines then opt into cluster BLASes.
+		uint32_t max_vertices_per_cluster = 0;
+		uint32_t max_triangles_per_cluster = 0;
+		uint32_t max_geometry_index = 0;
+		uint32_t scratch_alignment = 1;
+		uint32_t cluster_alignment = 1; // Of a CLAS's address.
+		uint32_t template_alignment = 1;
+		uint32_t bottom_level_alignment = 1;
+		// Bytes of one record of each operation, as cluster_encode_*() write them.
+		uint32_t template_record_size = 0;
+		uint32_t instantiate_record_size = 0;
+		uint32_t bottom_level_record_size = 0;
+	};
+
+	// VK_NV_partitioned_acceleration_structure: TLASes kept between builds as partitions, each rebuilt only when one of
+	// its instances is written (RenderingDeviceDriver::ptlas_*()).
+	struct PartitionedTLASCapabilities {
+		bool supported = false; // The device has the extension.
+		bool enabled = false; // Every TLAS is partitioned (rendering/pathtracing/partitioned_tlas at startup).
+		uint32_t max_partition_count = 0;
+		// Bytes of one record of each operation, as ptlas_encode_*() write them, and of the header.
+		uint32_t write_record_size = 0;
+		uint32_t update_record_size = 0;
+		uint32_t header_size = 0;
+		uint32_t record_alignment = 1; // Of each block of records and of the header.
+	};
+
 	/**************/
 	/**** MISC ****/
 	/**************/

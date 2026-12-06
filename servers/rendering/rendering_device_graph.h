@@ -124,6 +124,7 @@ public:
 			TYPE_ACCELERATION_STRUCTURE_BUILD_BATCH,
 			TYPE_FULL_BARRIER,
 			TYPE_MICROMAP_BUILD,
+			TYPE_CLUSTER_BUILD,
 			TYPE_MAX
 		};
 
@@ -409,6 +410,10 @@ private:
 
 	struct RecordedMicromapBuildCommand : RecordedCommand {
 		RDD::MicromapBuild build;
+	};
+
+	struct RecordedClusterBuildCommand : RecordedCommand {
+		RDD::ClusterBuild build;
 	};
 
 	struct RecordedAccelerationStructureBuildBatchCommand : RecordedCommand {
@@ -1021,6 +1026,9 @@ public:
 	void add_full_barrier();
 	// The inputs are read and the micromap's storage written; the driver adds the barriers the micromap stage needs.
 	void add_micromap_build(const RDD::MicromapBuild &p_build, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
+	// A cluster operation reads and writes only through device addresses, so it tracks no resources: it waits for
+	// every command recorded before it and every command recorded after it waits for it, as add_full_barrier().
+	void add_cluster_build(const RDD::ClusterBuild &p_build);
 	void add_buffer_clear(RDD::BufferID p_dst, ResourceTracker *p_dst_tracker, uint32_t p_offset, uint32_t p_size);
 	void add_buffer_copy(RDD::BufferID p_src, ResourceTracker *p_src_tracker, RDD::BufferID p_dst, ResourceTracker *p_dst_tracker, RDD::BufferCopyRegion p_region);
 	void add_buffer_get_data(RDD::BufferID p_src, ResourceTracker *p_src_tracker, RDD::BufferID p_dst, RDD::BufferCopyRegion p_region);

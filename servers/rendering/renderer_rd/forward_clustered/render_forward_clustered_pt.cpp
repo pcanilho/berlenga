@@ -1063,6 +1063,9 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	_fill_instance_data(RENDER_LIST_SECONDARY);
 	RID render_pass_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, p_render_data, RID(), p_samplers, p_uniform_buffer_index);
 
+	// Dice meshes first: their capture draws read what the dicing writes.
+	raytracing->dispatch_dicing(p_render_data, rt_capture_requests);
+
 	if (rt_capture_framebuffer.is_null()) {
 		rt_capture_framebuffer = RD::get_singleton()->framebuffer_create_empty(Size2i(1, 1), RD::TEXTURE_SAMPLES_1, RD::get_singleton()->framebuffer_format_create_empty());
 		RD::get_singleton()->set_resource_name(rt_capture_framebuffer, "RT Vertex Capture Framebuffer");
@@ -1164,7 +1167,15 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 	const uint64_t input_mask = _rt_capture_input_mask(shader);
 	RID vertex_array;
 	RD::VertexFormatID vertex_format = 0;
-	if (request.cage_corners) {
+	RID dice_args;
+	uint32_t dice_args_offset = 0;
+	if (request.dice_surface) {
+		// A displacing surface captures its dice mesh: the points the dicing generated this frame.
+		if (!raytracing->get_dice_draw_args(request.surf, dice_args, dice_args_offset)) {
+			return false;
+		}
+		mesh_storage->mesh_surface_get_vertex_arrays_and_format(request.dice_surface, input_mask, false, false, vertex_array, vertex_format);
+	} else if (request.cage_corners) {
 		// A caged surface captures only its cage's corners: a point mesh carrying the nearest vertices' inputs.
 		mesh_storage->mesh_surface_get_vertex_arrays_and_format(request.cage_corners, input_mask, false, false, vertex_array, vertex_format);
 	} else if (surf->owner->mesh_instance.is_valid()) {
@@ -1199,7 +1210,11 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 		mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
 	}
 	rd->draw_list_set_push_constant(p_draw_list, &push_constant, sizeof(SceneState::PushConstant) - sizeof(SceneState::PushConstantUbershader));
-	rd->draw_list_draw(p_draw_list, false, request.layout.instance_count, request.layout.vertex_count);
+	if (dice_args.is_valid()) {
+		rd->draw_list_draw_indirect(p_draw_list, false, dice_args, dice_args_offset);
+	} else {
+		rd->draw_list_draw(p_draw_list, false, request.layout.instance_count, request.layout.vertex_count);
+	}
 	return true;
 }
 

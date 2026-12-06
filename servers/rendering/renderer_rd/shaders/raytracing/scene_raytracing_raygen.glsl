@@ -3770,7 +3770,7 @@ void rt_lss_resolve() {
 	rt_lss_hit = gl_HitIsLSSNV;
 	if (!rt_lss_hit) {
 		rt_hit_bary = hit_attribs.bary_or_uv;
-		rt_hit_primitive = gl_PrimitiveID;
+		rt_hit_primitive = RT_GL_PRIMITIVE_ID;
 		return;
 	}
 	vec3 p0 = gl_HitLSSPositionsNV[0];
@@ -5287,7 +5287,7 @@ void rt_lss_resolve() {
 	rt_lss_hit = gl_HitIsLSSNV;
 	if (!rt_lss_hit) {
 		rt_hit_bary = hit_attribs.bary_or_uv;
-		rt_hit_primitive = gl_PrimitiveID;
+		rt_hit_primitive = RT_GL_PRIMITIVE_ID;
 		return;
 	}
 	vec3 p0 = gl_HitLSSPositionsNV[0];

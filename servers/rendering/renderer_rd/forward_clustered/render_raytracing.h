@@ -39,12 +39,14 @@
 #include "core/templates/vector.h"
 #include "servers/rendering/renderer_rd/bindless_block.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_plan.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_scheduler.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_dice.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
@@ -958,6 +960,9 @@ struct RTDeformedGeometrySource {
 	// Mesh LOD level whose indices the BLAS takes (rendering/pathtracing/mesh_lod; captures only: a level indexes the
 	// mesh's own vertices, which the capture holds whole).
 	uint32_t lod = 0;
+	// The capture is of the surface's dice mesh (tessellated displacement): its geometry comes from that mesh surface,
+	// its topology changes every capture, and its points have no previous positions of their own.
+	void *dice_surface = nullptr;
 
 	// False for static surfaces, which are traced from their mesh buffers.
 	bool is_deformed() const { return captured || current_vb.is_valid(); }
@@ -1063,6 +1068,10 @@ struct RTDeformedCacheEntry {
 	uint32_t lss_point_count = 0;
 	uint32_t lss_segment_count = 0;
 	bool lss_checked = false; // The surface's index layout was checked (since its last BLAS rebuild).
+
+	// Cluster BLAS rebuilt every frame (RTClusters), or null: ptr->blas is then that cluster BLAS's view, owned by
+	// RTClusters and never freed as a plain BLAS.
+	RTClusterInstance *cluster_instance = nullptr;
 };
 
 // A surface whose raster vertex() output is captured for the path tracer this frame.
@@ -1074,6 +1083,9 @@ struct RTCaptureRequest {
 	bool recorded = false; // Set by the renderer once the capture draw is recorded; unrecorded requests count as pending.
 	bool committed = false; // Set by build_tlas once the recorded capture replaced the surface's kept capture.
 	void *cage_corners = nullptr; // Mesh surface drawn in place of the surface's own: its tetrahedral cage's corners.
+	// Mesh surface drawn in place of the surface's own: its dice mesh (tessellated displacement), drawn with the
+	// vertex count the dicing wrote (RenderRaytracing::get_dice_draw_args).
+	void *dice_surface = nullptr;
 };
 
 // Inputs of the plan passes of one view, read once per frame. Plans read engine state only through these and
@@ -1177,6 +1189,9 @@ struct RTMergedMMEntry {
 	bool surface_valid = false; // Cleared by structure changes; `surface` is rebuilt by the next traced use.
 	RTMergeBillboardParams baked_billboard; // Billboard inputs of the last bake (camera-dependent entries only).
 	RTCaptureState capture; // Vertex capture held by this entry, for captured MultiMesh and particle surfaces.
+	// Cluster BLAS rebuilt every frame (RTClusters), or null: blas is then that cluster BLAS's view, owned by
+	// RTClusters and never freed as a plain BLAS.
+	RTClusterInstance *cluster_instance = nullptr;
 };
 
 // Surface of one geometry instance of a base resource: a camera-dependent merged MultiMesh surface (the bake
@@ -1643,6 +1658,7 @@ class RenderRaytracing {
 		uint32_t request = UINT32_MAX; // Capture recorded this view; UINT32_MAX keeps the entry's last capture.
 		bool rebuild = false; // Rebuild the BLAS from the new capture instead of refitting it.
 		RTVertexCapture::Stamps inputs; // Committed to the entry once the request is recorded.
+		void *dice_surface = nullptr; // The entry is built from the surface's dice mesh (tessellated displacement).
 	};
 	struct CaptureCandidate {
 		const void *surf = nullptr; // RenderForwardClustered::GeometryInstanceSurfaceDataCache.
@@ -1863,6 +1879,10 @@ class RenderRaytracing {
 	void _free_mesh_group(const RTMeshGroupKey &p_key);
 
 	// Opacity micromaps (render_raytracing_omm.cpp), with rendering/pathtracing/opacity_micromaps.
+	// Cluster acceleration structures (render_raytracing_clusters.cpp), with
+	// rendering/pathtracing/cluster_acceleration_structures.
+	RTClusters clusters;
+
 	bool omm_enabled = false;
 	float omm_scale = 2.0f;
 	uint32_t omm_max_level = 10;
@@ -1877,6 +1897,57 @@ class RenderRaytracing {
 	// Changes when a micromap lands or goes, so persistent slots are written again with or without it.
 	uint64_t omm_version = 0;
 	RID omm_sampler;
+	// Tessellated displacement (render_raytracing_dice.cpp, docs/ideas/tessellated-displacement.md): a displacing
+	// surface's capture is of its dice mesh, rewritten every frame by the dice compute pass.
+	struct DiceJob {
+		void *source_surface = nullptr; // The mesh surface diced.
+		uint64_t source_counter = 0; // Its RT invalidation counter when the job was made.
+		RID mesh; // The dice mesh: one surface in the source's attribute layout, uncompressed, 32 or 16-bit indices.
+		void *surface = nullptr;
+		uint32_t base_triangles = 0;
+		uint32_t extra_vertices = 0; // Capacity past the base region (a copy of every base triangle).
+		uint32_t extra_triangles = 0;
+		uint32_t vertex_capacity = 0;
+		uint32_t index_bytes = 0;
+		RID rows; // Source and dice mesh geometry rows.
+		RID params;
+		RID counters; // Counters, then the emit pass's indirect dispatch and the capture draw's indirect arguments.
+		RID records; // Sub-triangle records of split triangles.
+		RID uniform_sets[6];
+		Transform3D transform; // Mesh to world, as captured this frame.
+		uint64_t last_frame = 0;
+	};
+	HashMap<const void *, DiceJob> dice_jobs; // By surface cache.
+	struct DiceShader {
+		enum Mode {
+			MODE_COUNT,
+			MODE_SCALE,
+			MODE_SPLIT,
+			MODE_SPLIT_ARGS,
+			MODE_EMIT,
+			MODE_ARGS,
+			MODE_MAX,
+		};
+		RaytracingDiceShaderRD shader;
+		RID version;
+		RID version_shader[MODE_MAX];
+		RID pipeline[MODE_MAX];
+	} dice_shader;
+	RID dice_table; // RTTessTable: configs, packed vertices, packed triangles.
+	uint32_t dice_table_vertex_base = 0;
+	uint32_t dice_table_triangle_base = 0;
+	bool dice_initialized = false;
+	bool dice_available = false;
+	void _dice_initialize();
+	void _dice_finalize();
+	void _dice_free_job(DiceJob &r_job);
+	// The dice mesh surface p_surf's capture draws this frame, made or resized as needed; null when it isn't diced.
+	void *_dice_prepare(const void *p_surf, const Transform3D &p_transform);
+	// Frees the jobs of surfaces not diced for a while.
+	void _dice_prune();
+	static float _dice_pixels_per_unit(const RenderDataRD *p_render_data, bool &r_orthogonal);
+	static float _dice_rate();
+
 	struct OmmShader {
 		enum Mode {
 			MODE_PYRAMID_BASE,
@@ -2219,6 +2290,11 @@ public:
 			uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record);
 	bool has_cage_gpu_records() const { return cage_gpu_records; }
 	bool is_cage_animated_surface(const void *p_surf, RTVertexCapture::Mode p_mode) const;
+	// Tessellated displacement (render_raytracing_dice.cpp): dices the dice meshes of this view's requests. Call
+	// before the capture draws are recorded, outside any draw list.
+	void dispatch_dicing(const RenderDataRD *p_render_data, const LocalVector<RTCaptureRequest> &p_requests);
+	// Buffer and byte offset of the non-indexed indirect draw arguments of p_surf's dice mesh capture.
+	bool get_dice_draw_args(const void *p_surf, RID &r_buffer, uint32_t &r_offset) const;
 	// Changes whenever the vertex capture mode does; surfaces eligible for capture change with it.
 	uint32_t get_capture_mode_version() const { return capture_mode_version; }
 
