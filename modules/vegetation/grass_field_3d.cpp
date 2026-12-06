@@ -151,10 +151,31 @@ const uint16_t *blue_ranks() {
 	return ranks;
 }
 
+// The turn or mirror of the 64-cell block holding cell (x, z) (blue_rank()).
+uint32_t blue_block_sym(int p_x, int p_z) {
+	return cell_hash(p_x >> 6, p_z >> 6, 0x27D4EB2Fu) & 7u;
+}
+
+// blue_rank() with the block's symmetry already known: loops over a tile's cells take it once a block.
+float blue_rank_sym(const uint16_t *p_ranks, int p_x, int p_z, uint32_t p_sym) {
+	int x = p_x & (BLUE_SIZE - 1);
+	int z = p_z & (BLUE_SIZE - 1);
+	if (p_sym & 1u) {
+		x = BLUE_SIZE - 1 - x;
+	}
+	if (p_sym & 2u) {
+		z = BLUE_SIZE - 1 - z;
+	}
+	if (p_sym & 4u) {
+		SWAP(x, z);
+	}
+	return (float(p_ranks[z * BLUE_SIZE + x]) + 0.5f) / float(BLUE_SIZE * BLUE_SIZE);
+}
+
 // A cell's rank in [0, 1): the mask, turned or mirrored per 64-cell block so it does not repeat.
 float blue_rank(int p_x, int p_z) {
 	const uint16_t *ranks = blue_ranks();
-	const uint32_t sym = cell_hash(p_x >> 6, p_z >> 6, 0x27D4EB2Fu) & 7u;
+	const uint32_t sym = blue_block_sym(p_x, p_z);
 	int x = p_x & (BLUE_SIZE - 1);
 	int z = p_z & (BLUE_SIZE - 1);
 	if (sym & 1u) {
@@ -3549,16 +3570,30 @@ void GrassField3D::_build_tile_gpu(const Vector2i &p_tile, int p_lod, TerrainDat
 	LocalVector<float> cand;
 	const bool rocks = _tile_has_obstacles(x0, z0);
 	const bool holed = !holes.is_empty() && holes.any_in(Rect2(x0, z0, tile_size, tile_size).grow(OBSTACLE_MARGIN));
+	// The rocks over the tile's blade cells on a 1 m grid (VegetationObstaclePatch): the same answers as
+	// obstacle_grid.blocks() without its hashed buckets per blade, and the blue-noise block's symmetry taken once a
+	// block. Together they were most of a tile's CPU time (the whole bench field's candidates 153 -> 53 ms).
+	VegetationObstaclePatch rock_patch;
+	if (rocks) {
+		rock_patch.build(obstacle_grid, Rect2(ix0 * cell, iz0 * cell, (ix1 - ix0 + 1) * cell, (iz1 - iz0 + 1) * cell), OBSTACLE_MARGIN);
+	}
+	const uint16_t *ranks = blue_ranks();
 	for (int iz = iz0; iz < iz1; iz++) {
+		int sym_block = INT32_MIN;
+		uint32_t sym = 0;
 		for (int ix = ix0; ix < ix1; ix++) {
-			const float rank = blue_rank(ix, iz);
+			if ((ix >> 6) != sym_block) {
+				sym_block = ix >> 6;
+				sym = blue_block_sym(ix, iz);
+			}
+			const float rank = blue_rank_sym(ranks, ix, iz, sym);
 			if (rank >= keep) {
 				continue;
 			}
 			if (rocks) {
 				// The blade's root as the shader places it (the same hash), kept out of the rocks.
 				const uint32_t hj = cell_hash(ix, iz, 0x85EBCA6Bu);
-				if (obstacle_grid.blocks(Vector2((ix + unit(hj, 0)) * cell, (iz + unit(hj, 8)) * cell), OBSTACLE_MARGIN)) {
+				if (rock_patch.blocks(Vector2((ix + unit(hj, 0)) * cell, (iz + unit(hj, 8)) * cell))) {
 					continue;
 				}
 			}
