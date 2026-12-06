@@ -299,7 +299,7 @@ void main() {
 	// Flag 1: drawn after the prepass only (the motion list). Flag 8: the opaque list, re-culled after the prepass
 	// for the colour pass, and in the camera's two-phase prepass culled against last frame's pyramid (phase 1, which
 	// lists what it hides) then this frame's (phase 2, which appends what shows after phase 1's records).
-	bool opaque_run = (j.flags & 8u) != 0u && params.run != RUN_FIRST;
+	bool opaque_run = (j.flags & 8u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || j.reject_offset != 0xFFFFFFFFu);
 	if (visible && ((j.flags & 1u) != 0u || opaque_run) && occlusion.enabled > 0.5 && occluded(centre, extent)) {
 		visible = false;
 		if (params.run == RUN_PHASE_1 && (j.flags & 8u) != 0u && j.reject_offset != 0xFFFFFFFFu) {
@@ -394,7 +394,7 @@ void main() {
 			visible = false;
 		}
 	}
-	bool opaque_run = (cj.flags & 4u) != 0u && params.run != RUN_FIRST;
+	bool opaque_run = (cj.flags & 4u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || cj.drawn_bits != 0xFFFFFFFFu);
 	if (visible && ((cj.flags & 2u) != 0u || opaque_run) && occlusion.enabled > 0.5 && occluded(centre, vec3(radius))) {
 		visible = false;
 	}
