@@ -49,7 +49,9 @@ rock and ground detail in PT".
 ## The fork's design
 
 1. **A material displacement output.** Shaders write `DISPLACEMENT` (metres along the normal) in `vertex()` (done
-   6 Dec: every renderer declares it, raster ignores it, the path tracer's material entry records `displaces`).
+   6 Dec: every renderer declares it and moves the vertex along its normal, so raster displaces at the mesh's own
+   vertices; depth, shadow and capture passes run displacing shaders; the path tracer's material entry records
+   `displaces`).
    `TerrainMaterial3D` writes its layers' blended height times each layer's scanned range; rock materials the same.
    No bound is declared: cluster BLASes compute their own bounds, and dicing runs inside a distance, not by culling.
 2. **Dicing in compute, per frame.** For surfaces with displacement inside the dicing distance: per base triangle,
@@ -86,6 +88,26 @@ rock and ground detail in PT".
   other GPUs still get the detail.
 - **Shading.** Geometry data per job carries the patch records; the hit maps primitive -> patch -> base triangle and
   barycentrics, then shades as a hit on the base triangle at the displaced point.
+
+## Step 3 revised: dice into a mesh, capture it (6 Dec)
+
+The capture path already runs a material's raster `vertex()` on any point mesh that carries a surface's inputs (the
+tetrahedral cages capture their corners this way), and hit shaders already shade captured meshes from their own
+attribute buffers. So the diced points become such a mesh instead of a new compute variant of `vertex()`:
+
+- **Dice (compute, no material code).** Classify as above, then write every generated point's inputs into a per-job
+  dice mesh in the source surface's attribute layout (uncompressed): position, normal and tangent, UV, UV2, colour and
+  custom channels interpolated from the base triangle at the point's barycentrics, and the diced triangles' indices.
+  Capacity per job comes from the surface's projected bounds over the dice rate squared; a job over its capacity
+  coarsens its rate (a budget, as Nanite's tessellation does) rather than drop triangles.
+- **Displace = capture.** The capture draw runs over the dice mesh with the vertex count the dicing wrote (indirect),
+  so every material's `vertex()`, uniforms, globals and textures apply unchanged, and `DISPLACEMENT` moves each point.
+- **Build.** Unused capacity is written as inactive triangles (NaN positions, which the Vulkan spec makes inactive),
+  so the BLAS (or cluster BLAS) builds over the capacity without a readback.
+- **Shading.** Hits on a diced job read the dice mesh's attributes like any captured mesh: no mapping back to base
+  triangles is needed (step 4 folds into this), and varyings come from the same re-run of `vertex()` on rest inputs.
+- **Formats.** Compressed source surfaces (octahedral-packed or quantized positions) are diced after decoding in the
+  same compute pass; skinned and blend-shape surfaces dice their deformed vertex buffer.
 
 ## Steps
 
