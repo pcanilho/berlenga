@@ -693,6 +693,9 @@ RID RenderingDevice::micromap_create(Span<MicromapUsage> p_usages) {
 	micromap.scratch_size = scratch_size;
 	micromap.storage.size = size;
 	micromap.storage.usage = RDD::BUFFER_USAGE_MICROMAP_STORAGE_BIT | RDD::BUFFER_USAGE_STORAGE_BIT;
+	if (driver->get_cluster_acceleration_structure_capabilities().supported) {
+		micromap.storage.usage.set_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT); // Cluster templates reference it by address.
+	}
 	micromap.storage.driver_id = driver->buffer_create(size, micromap.storage.usage, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 	ERR_FAIL_COND_V(!micromap.storage.driver_id, RID());
 	buffer_memory.add(micromap.storage.size);
@@ -762,6 +765,16 @@ uint64_t RenderingDevice::micromap_get_size(RID p_micromap) {
 	Micromap *micromap = micromap_owner.get_or_null(p_micromap);
 	ERR_FAIL_NULL_V(micromap, 0);
 	return micromap->size;
+}
+
+uint64_t RenderingDevice::micromap_get_device_address(RID p_micromap) {
+	ERR_RENDER_THREAD_GUARD_V(0);
+	Micromap *micromap = micromap_owner.get_or_null(p_micromap);
+	ERR_FAIL_NULL_V(micromap, 0);
+	if (!micromap->storage.usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT)) {
+		return 0;
+	}
+	return driver->buffer_get_device_address(micromap->storage.driver_id);
 }
 
 const RDD::ClusterAccelerationStructureCapabilities &RenderingDevice::get_cluster_acceleration_structure_capabilities() const {

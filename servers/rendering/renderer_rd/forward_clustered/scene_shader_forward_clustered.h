@@ -289,6 +289,10 @@ public:
 		bool rt_force_transparent = false;
 		bool hair_strands = false; // render_mode hair_strands: the path tracer may trace it as swept spheres.
 		bool uses_discard = false;
+		// render_mode rt_opacity_albedo: the cut-out is BaseMaterial3D's (texture_albedo.a * albedo.a at UV1 against
+		// alpha_scissor_threshold) and anything else only cuts more, so opacity micromaps can be baked from those
+		// uniforms. Opaque micro-triangles are exact only when the camera cut-out is the shader's only discard.
+		bool rt_opacity_albedo = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
 		bool discard_only_camera_cutout = false;

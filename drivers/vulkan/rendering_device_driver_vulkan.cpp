@@ -7596,6 +7596,9 @@ static void _cluster_vk_inputs(const RDD::ClusterOperationLimits &p_limits, Clus
 	r_inputs.info.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_INPUT_INFO_NV;
 	r_inputs.info.maxAccelerationStructureCount = p_limits.max_count;
 	r_inputs.info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+	if (p_limits.allow_opacity_micromaps) {
+		r_inputs.info.flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_CLUSTER_OPACITY_MICROMAPS_BIT_NV;
+	}
 	r_inputs.info.opMode = p_limits.implicit_destinations ? VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_IMPLICIT_DESTINATIONS_NV : VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_EXPLICIT_DESTINATIONS_NV;
 	if (p_limits.operation == RDD::CLUSTER_OPERATION_BUILD_BOTTOM_LEVEL) {
 		r_inputs.bottom_level.sType = VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_CLUSTERS_BOTTOM_LEVEL_INPUT_NV;
@@ -7663,6 +7666,12 @@ void RenderingDeviceDriverVulkan::cluster_encode_template(const ClusterTemplateR
 	// No positions: instantiations give them. No bounds limit: wind moves the clusters freely.
 	info.vertexBuffer = 0;
 	info.instantiationBoundingBoxLimit = 0;
+	if (p_record.opacity_micromap_address != 0) {
+		info.opacityMicromapArray = p_record.opacity_micromap_address;
+		info.opacityMicromapIndexBuffer = p_record.opacity_micromap_index_address;
+		info.opacityMicromapIndexType = VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_32BIT_NV;
+		info.opacityMicromapIndexBufferStride = sizeof(int32_t);
+	}
 	memcpy(r_dst, &info, sizeof(info));
 #endif
 }

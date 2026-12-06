@@ -1000,6 +1000,9 @@ public:
 		// Implicit destinations: the operation packs its structures into one block (the size query gives its size)
 		// and writes each one's address to the destination array. Explicit: the array holds the addresses to build at.
 		bool implicit_destinations = false;
+		// Templates and clusters may carry opacity micromaps (ClusterTemplateRecord::opacity_micromap_address). Must
+		// match between the templates and their instantiations.
+		bool allow_opacity_micromaps = false;
 	};
 
 	// Records the operations read from GPU memory, written in the driver's layout by cluster_encode_*().
@@ -1012,6 +1015,10 @@ public:
 		uint64_t index_address = 0; // triangle_count * 3 indices, into the vertex buffer of each instantiation.
 		uint32_t geometry_index = 0;
 		BitField<AccelerationStructureGeometryFlagBits> geometry_flags = {};
+		// An opacity micromap (RenderingDevice::micromap_get_device_address()) and its int32 index per triangle of the
+		// cluster (an entry or a MicromapSpecialIndex). 0: none. Needs ClusterOperationLimits::allow_opacity_micromaps.
+		uint64_t opacity_micromap_address = 0;
+		uint64_t opacity_micromap_index_address = 0;
 	};
 
 	struct ClusterInstantiateRecord {
