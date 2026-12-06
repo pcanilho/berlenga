@@ -960,7 +960,7 @@ Error RenderingDevice::tlas_build(RID p_tlas, Span<AccelerationStructureInstance
 	RDG::RecordedAccelerationStructureBuild build;
 	if (tlas->ptlas) {
 		bool skip = false;
-		err = _ptlas_write(tlas, p_tlas, p_instances, Span<uint32_t>(), true, &draw_trackers, build, skip);
+		err = _ptlas_write(tlas, p_tlas, p_instances, Span<uint32_t>(), true, Vector3(), &draw_trackers, build, skip);
 		if (err != OK) {
 			tlas->invalidated = true;
 			return err;
@@ -1408,7 +1408,7 @@ Error RenderingDevice::_tlas_batch_add(const TLASBuild &p_build) {
 	if (tlas->ptlas) {
 		ERR_FAIL_COND_V_MSG(extra > 0, ERR_UNAVAILABLE, "TLAS records written on the GPU aren't available with partitioned TLASes.");
 		bool skip = false;
-		err = _ptlas_write(tlas, p_build.tlas, p_build.instances, p_build.changed, !p_build.keyed, nullptr, build, skip);
+		err = _ptlas_write(tlas, p_build.tlas, p_build.instances, p_build.changed, !p_build.keyed, p_build.origin, nullptr, build, skip);
 		if (err == OK && skip) {
 			tlas->build_serial = acceleration_structure_build_serial;
 			tlas->relocation_serial = acceleration_structure_compaction.relocation_serial;

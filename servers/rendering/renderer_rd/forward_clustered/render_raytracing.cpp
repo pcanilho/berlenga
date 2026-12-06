@@ -5367,7 +5367,6 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	key = hash_murmur3_one_64(p_ctx.versions.mesh_version, key);
 	key = hash_murmur3_one_64(p_ctx.camera_visible_layers, key);
 	key = hash_murmur3_one_64(uint64_t(lod) | (uint64_t(RenderForwardClustered::get_singleton()->is_front_facing_preserved_when_mirrored()) << 1), key);
-	key = hash_murmur3_one_64(_rt_hash_bytes(&trace_origin, sizeof(Vector3)), key);
 	// A micromap that landed or went changes the BLAS of every instance tracing its surface.
 	key = hash_murmur3_one_64(omm_version, key);
 	// So does a cage that landed or went.
@@ -5403,6 +5402,20 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	// Ranges given up add up; past a quarter of the persistent entries, everything is written again, compactly.
 	const uint32_t live = p.tlas_end + p.transparent_end + p.rows_end;
 	reset = reset || (p.garbage > 4096 && p.garbage * 4 > live);
+
+	// A new trace origin moves every kept entry by the difference; the TLASes get them all again (a partitioned one
+	// moves only its partitions' translations, its records being relative to each partition).
+	if (!reset && p.origin != trace_origin) {
+		const Vector3 delta = p.origin - trace_origin;
+		for (uint32_t i = 0; i < MIN(p.tlas_end, uint32_t(p.tlas.size())); i++) {
+			p.tlas[i].transform.origin += delta;
+		}
+		for (uint32_t i = 0; i < MIN(p.transparent_end, uint32_t(p.transparent.size())); i++) {
+			p.transparent[i].transform.origin += delta;
+		}
+		p.changed_all = true;
+	}
+	p.origin = trace_origin;
 
 	_rt_persistent_drop_lost(p);
 	if (reset || p_state->shadow_groups.self_shadow_bit == 0) {
@@ -5563,6 +5576,8 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		{ p_state->tlas, persistent ? Span<RD::AccelerationStructureInstance>(persistent->tlas.ptr(), persistent->tlas.size()) : Span<RD::AccelerationStructureInstance>(tlas_instance_scratch.ptr(), tlas_instance_scratch.size()) },
 		{ p_state->tlas_transparent, persistent ? Span<RD::AccelerationStructureInstance>(persistent->transparent.ptr(), persistent->transparent.size()) : Span<RD::AccelerationStructureInstance>(tlas_transparent_instance_scratch.ptr(), tlas_transparent_instance_scratch.size()) },
 	};
+	tlas_builds[0].origin = trace_origin;
+	tlas_builds[1].origin = trace_origin;
 	if (persistent) {
 		// The TLASes keep the persistent entries on the GPU: only the ones written since the last build and this
 		// frame's entries are sent. After a reset every entry is.

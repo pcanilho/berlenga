@@ -1532,8 +1532,9 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			ptlas_capabilities.max_partition_count = ptlas_properties.maxPartitionCount;
 			ptlas_capabilities.write_record_size = sizeof(VkPartitionedAccelerationStructureWriteInstanceDataNV);
 			ptlas_capabilities.update_record_size = sizeof(VkPartitionedAccelerationStructureUpdateInstanceDataNV);
-			// Up to two operations (writes, updates) and their count.
-			ptlas_capabilities.header_size = 2 * sizeof(VkBuildPartitionedAccelerationStructureIndirectCommandNV) + 16;
+			ptlas_capabilities.translation_record_size = sizeof(VkPartitionedAccelerationStructureWritePartitionTranslationDataNV);
+			// Up to three operations (writes, updates, partition translations) and their count.
+			ptlas_capabilities.header_size = 3 * sizeof(VkBuildPartitionedAccelerationStructureIndirectCommandNV) + 16;
 			ptlas_capabilities.record_alignment = 16;
 			if (ptlas_capabilities.max_partition_count == 0) {
 				ptlas_capabilities.supported = false;
@@ -7732,6 +7733,12 @@ RDD::AccelerationStructureID RenderingDeviceDriverVulkan::ptlas_create(uint32_t 
 	input.maxInstancePerPartitionCount = MAX(MIN(p_max_per_partition, input.instanceCount), 1u);
 	input.partitionCount = p_partition_count;
 	input.maxInstanceInGlobalPartitionCount = input.instanceCount;
+	// Instances are written relative to their partition's origin and placed by its translation (ptlas_encode_translation).
+	VkPartitionedAccelerationStructureFlagsNV ptlas_flags = {};
+	ptlas_flags.sType = VK_STRUCTURE_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_FLAGS_NV;
+	ptlas_flags.enablePartitionTranslation = VK_TRUE;
+	accel_info->ptlas_flags = ptlas_flags;
+	input.pNext = &accel_info->ptlas_flags;
 
 	VkAccelerationStructureBuildSizesInfoKHR size_info = {};
 	size_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
@@ -7784,10 +7791,21 @@ void RenderingDeviceDriverVulkan::ptlas_encode_update(uint8_t *r_dst, const Acce
 #endif
 }
 
-void RenderingDeviceDriverVulkan::ptlas_encode_header(uint8_t *r_dst, BufferID p_buffer, uint64_t p_writes_offset, uint32_t p_write_count, uint64_t p_updates_offset, uint32_t p_update_count) {
+void RenderingDeviceDriverVulkan::ptlas_encode_translation(uint8_t *r_dst, uint32_t p_partition, const Vector3 &p_translation) {
+#if VULKAN_RAYTRACING_ENABLED
+	VkPartitionedAccelerationStructureWritePartitionTranslationDataNV record = {};
+	record.partitionIndex = p_partition == PTLAS_GLOBAL_PARTITION ? VK_PARTITIONED_ACCELERATION_STRUCTURE_PARTITION_INDEX_GLOBAL_NV : p_partition;
+	record.partitionTranslation[0] = float(p_translation.x);
+	record.partitionTranslation[1] = float(p_translation.y);
+	record.partitionTranslation[2] = float(p_translation.z);
+	memcpy(r_dst, &record, sizeof(record));
+#endif
+}
+
+void RenderingDeviceDriverVulkan::ptlas_encode_header(uint8_t *r_dst, BufferID p_buffer, uint64_t p_writes_offset, uint32_t p_write_count, uint64_t p_updates_offset, uint32_t p_update_count, uint64_t p_translations_offset, uint32_t p_translation_count) {
 #if VULKAN_RAYTRACING_ENABLED
 	const VkDeviceAddress base = buffer_get_device_address(p_buffer);
-	VkBuildPartitionedAccelerationStructureIndirectCommandNV commands[2] = {};
+	VkBuildPartitionedAccelerationStructureIndirectCommandNV commands[3] = {};
 	uint32_t count = 0;
 	if (p_write_count > 0) {
 		commands[count].opType = VK_PARTITIONED_ACCELERATION_STRUCTURE_OP_TYPE_WRITE_INSTANCE_NV;
@@ -7801,6 +7819,13 @@ void RenderingDeviceDriverVulkan::ptlas_encode_header(uint8_t *r_dst, BufferID p
 		commands[count].argCount = p_update_count;
 		commands[count].argData.startAddress = base + p_updates_offset;
 		commands[count].argData.strideInBytes = sizeof(VkPartitionedAccelerationStructureUpdateInstanceDataNV);
+		count++;
+	}
+	if (p_translation_count > 0) {
+		commands[count].opType = VK_PARTITIONED_ACCELERATION_STRUCTURE_OP_TYPE_WRITE_PARTITION_TRANSLATION_NV;
+		commands[count].argCount = p_translation_count;
+		commands[count].argData.startAddress = base + p_translations_offset;
+		commands[count].argData.strideInBytes = sizeof(VkPartitionedAccelerationStructureWritePartitionTranslationDataNV);
 		count++;
 	}
 	memset(r_dst, 0, ptlas_capabilities.header_size);
@@ -7893,7 +7918,7 @@ void RenderingDeviceDriverVulkan::command_build_tlas(CommandBufferID p_cmd_buffe
 		ptlas_build.dstAccelerationStructureData = accel_info->cached_device_address;
 		ptlas_build.scratchData = _align_up_address(buffer_get_device_address(p_scratch_buffer) + p_scratch_offset, accel_info->scratch_alignment);
 		ptlas_build.srcInfos = header;
-		ptlas_build.srcInfosCount = header + 2 * sizeof(VkBuildPartitionedAccelerationStructureIndirectCommandNV);
+		ptlas_build.srcInfosCount = header + 3 * sizeof(VkBuildPartitionedAccelerationStructureIndirectCommandNV);
 		vkCmdBuildPartitionedAccelerationStructuresNV(command_buffer->vk_command_buffer, &ptlas_build);
 		return;
 	}

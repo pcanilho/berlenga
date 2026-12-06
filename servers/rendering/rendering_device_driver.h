@@ -957,7 +957,10 @@ public:
 	virtual AccelerationStructureID ptlas_create(uint32_t p_max_instance_count, uint32_t p_partition_count, uint32_t p_max_per_partition, BitField<AccelerationStructureFlagBits> p_flags) { return AccelerationStructureID(); }
 	virtual void ptlas_encode_write(uint8_t *r_dst, const AccelerationStructureInstance &p_instance, uint32_t p_index, uint32_t p_partition) {}
 	virtual void ptlas_encode_update(uint8_t *r_dst, const AccelerationStructureInstance &p_instance, uint32_t p_index) {}
-	virtual void ptlas_encode_header(uint8_t *r_dst, BufferID p_buffer, uint64_t p_writes_offset, uint32_t p_write_count, uint64_t p_updates_offset, uint32_t p_update_count) {}
+	// Partition translation (translation_record_size != 0): the partition's instances are traced as if p_translation
+	// were added to their transforms, so a moving world origin rewrites one record per partition, not every instance.
+	virtual void ptlas_encode_translation(uint8_t *r_dst, uint32_t p_partition, const Vector3 &p_translation) {}
+	virtual void ptlas_encode_header(uint8_t *r_dst, BufferID p_buffer, uint64_t p_writes_offset, uint32_t p_write_count, uint64_t p_updates_offset, uint32_t p_update_count, uint64_t p_translations_offset, uint32_t p_translation_count) {}
 	// Compares two write records.
 	virtual PTLASRecordDifference ptlas_compare_writes(const uint8_t *p_a, const uint8_t *p_b) { return PTLAS_RECORD_DIFFERENT; }
 

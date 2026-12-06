@@ -1080,6 +1080,7 @@ public:
 		// Bytes of one record of each operation, as ptlas_encode_*() write them, and of the header.
 		uint32_t write_record_size = 0;
 		uint32_t update_record_size = 0;
+		uint32_t translation_record_size = 0; // 0: no partition translation.
 		uint32_t header_size = 0;
 		uint32_t record_alignment = 1; // Of each block of records and of the header.
 	};
