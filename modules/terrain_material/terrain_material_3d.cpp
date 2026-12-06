@@ -2252,8 +2252,9 @@ void fragment() {
 	// Bounce level of detail (docs/ideas/pt-bounce-cost.md): past a diffuse bounce the path tracer's sample stands
 	// for RAY_PATH_FOOTPRINT of ground, so every footprint below is at least that and the detail fades to its mean as it
 	// does from afar. 0 on camera rays and after a mirror or glossy scatter (and in raster): their own pixel's.
-	float tm_lod_fp = RAY_IS_DIFFUSE && !RAY_IS_PRIMARY ? RAY_PATH_FOOTPRINT : 0.0;
-	if (!IN_SHADOW_PASS && camera_cutout.w > 0.0 && camera_cutout_discard(wp, INV_VIEW_MATRIX, PROJECTION_MATRIX, FRAGCOORD.xy)) {
+)";
+	c += bounce_lod ? "\tfloat tm_lod_fp = RAY_IS_DIFFUSE && !RAY_IS_PRIMARY ? RAY_PATH_FOOTPRINT : 0.0;\n" : "\tfloat tm_lod_fp = 0.0;\n";
+	c += R"(	if (!IN_SHADOW_PASS && camera_cutout.w > 0.0 && camera_cutout_discard(wp, INV_VIEW_MATRIX, PROJECTION_MATRIX, FRAGCOORD.xy)) {
 		discard;
 	}
 	vec3 wn = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
@@ -3917,6 +3918,7 @@ MAT_SETTER_CODE(bool, snow_enabled)
 MAT_SETTER_CODE(bool, ground_deform_enabled)
 MAT_SETTER(float, far_start, MAX(p_value, 0.0f))
 MAT_SETTER_CODE(bool, far_start_from_vegetation)
+MAT_SETTER_CODE(bool, bounce_lod)
 MAT_SETTER_CODE(bool, cliff_self_shadow)
 MAT_SETTER(float, far_fade, MAX(p_value, 1.0f))
 MAT_SETTER(float, canopy_start, MAX(p_value, 0.0f))
@@ -4131,6 +4133,7 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_PROP(Variant::FLOAT, far_start, get_far_start, PROPERTY_HINT_RANGE, "0,5000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::FLOAT, far_fade, get_far_fade, PROPERTY_HINT_RANGE, "1,2000,1,or_greater,suffix:m")
 	BIND_PROP(Variant::BOOL, far_start_from_vegetation, is_far_start_from_vegetation, PROPERTY_HINT_NONE, "")
+	BIND_PROP(Variant::BOOL, bounce_lod, is_bounce_lod, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::BOOL, canopy_far_enabled, is_canopy_far_enabled, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::BOOL, canopy_start_from_trees, is_canopy_start_from_trees, PROPERTY_HINT_NONE, "")
 	BIND_PROP(Variant::FLOAT, canopy_start, get_canopy_start, PROPERTY_HINT_RANGE, "0,20000,1,or_greater,suffix:m")

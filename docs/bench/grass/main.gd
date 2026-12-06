@@ -12,6 +12,8 @@ extends Node3D
 #   --spp=N          path tracing samples (default 16)
 #   --pt-debug=N     Environment.pathtracing_debug_mode N (24: timing heatmap, where the trace spends its time)
 #   --pt-mesh-lod    rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
+#   --no-ground-bounce-lod  with --terrain-material: TerrainMaterial3D.bounce_lod off, full ground detail at path
+#                    traced bounces (A/B of docs/ideas/pt-bounce-cost.md, step 2)
 #   --no-rc-before-material  rendering/pathtracing/radiance_cache_before_material off: the radiance cache is read only
 #                    after the material (A/B of docs/ideas/pt-bounce-cost.md, step 1)
 #   --tet-cages      rendering/pathtracing/tet_cages on: swaying plants off view or far away follow tetrahedral cages
@@ -985,6 +987,8 @@ void fragment() {
 	ground.material_override = gm
 	if terrain_mat:
 		ground.material_override = TerrainMaterial3D.new()
+		if OS.get_cmdline_user_args().has("--no-ground-bounce-lod"):
+			ground.material_override.bounce_lod = false
 	add_child(ground)
 	if ruts_view:
 		ground.position.y = -0.2 # Under the GroundSurface3D's own ground, which carries the ruts.
