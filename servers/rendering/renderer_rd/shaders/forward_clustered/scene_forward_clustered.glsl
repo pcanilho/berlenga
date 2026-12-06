@@ -458,6 +458,10 @@ void vertex_shader(vec3 vertex_input,
 #ifdef POINT_SIZE_USED
 	float point_size = 1.0;
 #endif
+	// Only tessellated displacement in the path tracer reads it.
+#ifdef DISPLACEMENT_USED
+	float displacement = 0.0;
+#endif
 
 #ifdef BILLBOARD_RENDER_MODE_USED
 	billboard_apply_render_modes(modelview, modelview_normal, read_view_matrix, scene_data.main_cam_inv_view_matrix, inv_view_matrix, projection_matrix, instance_custom, OUTPUT_IS_MULTIVIEW);
