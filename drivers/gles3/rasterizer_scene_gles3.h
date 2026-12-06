@@ -897,6 +897,7 @@ public:
 	void sky_set_radiance_size(RID p_sky, int p_radiance_size) override;
 	void sky_set_mode(RID p_sky, RSE::SkyMode p_mode) override;
 	void sky_set_material(RID p_sky, RID p_material) override;
+	void sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height) override {} // no half_res_reprojection here
 	Ref<Image> sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size) override;
 	float sky_get_baked_exposure(RID p_sky) const;
 

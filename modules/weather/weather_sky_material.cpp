@@ -127,6 +127,12 @@ uniform float cloud_parhelia_strength : hint_range(0, 0.3) = 0.03;
 // How much the billows toward the sun shade the scattered light (times their optical depth).
 uniform float cloud_surface_occlusion : hint_range(0, 2) = 1.0;
 uniform float cloud_sky_occlusion_reach : hint_range(0, 1000) = 250.0;
+// Lighting at a lower rate along the view ray (Mueller, Smolder, SIGGRAPH Advances 2026: lighting shared between
+// samples once the volume in front hides most of it, where the density reads were the small part of a sample's cost).
+// 1: the sky occlusion's four probes (250 m reach) kept from the last sample within a quarter of their reach, half
+// once the view's transmittance is under 0.5; 2: also the two detailed near light samples every other sample once it
+// is under 0.35. 0: every sample lit in full.
+uniform int cloud_light_lod : hint_range(0, 2) = 2;
 // Short steps inside cloud as a share of the long ones (1: no refinement).
 uniform float cloud_refine : hint_range(0.1, 1) = 0.33;
 // Iridescence on thin, newly formed wave cloud near the sun (diffraction by small uniform droplets): its strength.
@@ -265,9 +271,10 @@ float march_jitter(vec2 p_pixel, float p_time) {
 // are a low-discrepancy sequence (an R1 sequence; Roberts 2018) and its mean converges about as 1/N instead of
 // 1/sqrt(N), so thin hard-edged cloud (a shelf, a far edge) stops sparkling after a few revisits.
 float march_jitter_revisit(vec2 p_pixel, uint p_frame) {
-	vec2 p = p_pixel + 5.588238 * float(p_frame & 15u);
+	uint n = REPROJECTION_PERIOD; // frames between a pixel's samples (16, 64 with 8x8 blocks, 256 settled)
+	vec2 p = p_pixel + 5.588238 * float(p_frame % n);
 	float ign = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-	return fract(ign + 0.618034 * float((p_frame >> 4u) & 1023u));
+	return fract(ign + 0.618034 * float((p_frame / n) & 1023u));
 }
 
 uniform float atmo_light_units = 3.14159265; // pi without physical light units, else 1
@@ -430,6 +437,11 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	// otherwise have sent the march back over that hole for ever).
 	float t_back = t0;
 	int max_iter = steps * 4;
+	// The lighting kept for cloud_light_lod: where along the ray it was taken, and its value.
+	float occ_t = -1e9;
+	float occ_v = 1.0;
+	bool near_reuse = false;
+	float near_tau = 0.0;
 	for (int i = 0; i < max_iter; i++) {
 		if (t > t1) {
 			break;
@@ -492,7 +504,14 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			// The detail read at the billows' scale (64 m and up, four pixels' footprint far away): the billows
 			// shade each other, while the finest noise shading itself showed as a grain over far cloud faces.
 			float fp = max(64.0, 4.0 * min(st, t * p_pixel));
-			tau_near = wc_extinction(l0p, ct, true, fp) * 16.0 + wc_extinction(l1p, wc_cover_type(l1p.xz), true, fp) * 48.0;
+			// cloud_light_lod 2: every other sample keeps the last, once three parts in four of the pixel are hidden.
+			near_reuse = cloud_light_lod >= 2 && transmittance < 0.35 && !near_reuse;
+			if (near_reuse) {
+				tau_near = near_tau;
+			} else {
+				tau_near = wc_extinction(l0p, ct, true, fp) * 16.0 + wc_extinction(l1p, wc_cover_type(l1p.xz), true, fp) * 48.0;
+				near_tau = tau_near;
+			}
 			d = 64.0;
 			step_l = 64.0;
 			coarse = light_steps - 1;
@@ -602,7 +621,10 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// from the summed density toward the sky). A crest sees open sky and stays bright, a crease between turrets sees
 		// cloud on every side and darkens: the turrets stand in relief on a face the sun does not reach, where one read
 		// straight up left a storm tower's shaded wall a single flat tone.
-		if (cloud_sky_occlusion_reach > 0.0 && transmittance > 0.15) {
+		float occ_keep = cloud_light_lod >= 1 ? cloud_sky_occlusion_reach * (transmittance > 0.5 ? 0.25 : 0.5) : -1.0;
+		if (cloud_sky_occlusion_reach > 0.0 && transmittance > 0.15 && abs(t - occ_t) < occ_keep) {
+			sky_vis = occ_v;
+		} else if (cloud_sky_occlusion_reach > 0.0 && transmittance > 0.15) {
 			float L = cloud_sky_occlusion_reach;
 			vec3 hv = normalize(vec3(-rd.x, 0.0, -rd.z) + vec3(1e-4, 0.0, 0.0));
 			vec3 sv = vec3(-hv.z, 0.0, hv.x);
@@ -614,6 +636,8 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			v += 0.2 * exp(-wc_extinction(p + d2 * L, wc_cover_type((p + d2 * L).xz), false, L) * L);
 			v += 0.2 * exp(-wc_extinction(p + d3 * L, wc_cover_type((p + d3 * L).xz), false, L) * L);
 			sky_vis = mix(0.15, 1.0, v);
+			occ_t = t;
+			occ_v = sky_vis;
 		}
 		light += mix(ambient_bottom, ambient_top, mix(0.4, 1.0, hf)) * mix(0.5, 1.0, sqrt(1.0 - profile)) * sky_vis * 1.4;
 		// Light bounced off the sunlit clouds round the point (cloud-to-cloud interreflection): the light grid's green
@@ -2305,12 +2329,12 @@ void sky() {
 			// The pass's pixels are 4 screen pixels apart (each draws one pixel of a 4x4 block): the screen pixel is a
 			// quarter of the derivative. Read at four pixels' footprint, the noise lost its detail (smooth, cotton-ball
 			// clouds) and edges were the pass's blocks.
-			dir_dx *= 0.25;
-			dir_dy *= 0.25;
+			dir_dx /= float(REPROJECTION_BLOCK);
+			dir_dy /= float(REPROJECTION_BLOCK);
 			// Each revisit's ray lands somewhere else inside the pixel (an R2 sequence; Roberts 2018), so the resolve's
 			// running mean is the pixel's coverage: an antialiased edge, where a ray through the pixel's centre every
 			// time drew a cloud's hard edge (lenses, turrets) as a staircase.
-			float k = float((REPROJECTION_FRAME >> 4u) & 1023u);
+			float k = float((REPROJECTION_FRAME / REPROJECTION_PERIOD) & 1023u);
 			vec2 sub = fract(vec2(0.5) + k * vec2(0.7548777, 0.5698403)) - 0.5;
 			rd = normalize(EYEDIR + sub.x * dir_dx + sub.y * dir_dy);
 		}
@@ -2397,9 +2421,9 @@ void sky() {
 #ifdef CLOUD_REPROJECTION
 		if (!AT_CUBEMAP_PASS) {
 			// As the scattering sky's branch: a screen pixel is a quarter of the pass's derivative; rays spread in it.
-			dir_dx *= 0.25;
-			dir_dy *= 0.25;
-			float k = float((REPROJECTION_FRAME >> 4u) & 1023u);
+			dir_dx /= float(REPROJECTION_BLOCK);
+			dir_dy /= float(REPROJECTION_BLOCK);
+			float k = float((REPROJECTION_FRAME / REPROJECTION_PERIOD) & 1023u);
 			vec2 sub = fract(vec2(0.5) + k * vec2(0.7548777, 0.5698403)) - 0.5;
 			rd = normalize(EYEDIR + sub.x * dir_dx + sub.y * dir_dy);
 		}
