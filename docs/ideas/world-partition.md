@@ -167,6 +167,13 @@ Town of 4,000 houses, each its own mesh (`--unique`) with a static body, and 256
   (`load_threaded_get` connects the resources' signals). Claims now share `frame_budget_usec` (at least one a
   frame): the teleport settles in 4 frames, worst 1.8 ms. No held stand-in was ever inside its switch distance.
 
+- **Path tracing hooks** (renderer branch bb0bbf9c with this node; 1,000 unique houses over 2 km, 600 m drive,
+  1 spp, 160x90, lavapipe). On vs `--no-pt-cells`: the first traced frame builds 1.02 M triangles vs 0.84 M (on also
+  prewarms the loaded cells' hidden originals); after it, frames that build anything 82 vs 93 of 301, p99 12.6 k vs
+  6.4 k triangles a frame, worst 16 k vs 7 k. In this town no switch made a spike in either run, so the hooks move
+  small builds ahead rather than remove a stall; whether that pays is for the PC (frame time p99). Shots cannot be
+  compared on the cloud: 1 spp path tracing there differs run to run by as much (7,800 px) as on vs off.
+
 ## Sources
 
 - World Partition, https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine
