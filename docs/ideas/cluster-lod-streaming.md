@@ -52,5 +52,20 @@ acceleration structure (CLAS) memory held to a budget. Built on the GPU-driven p
    BLASes for static instances (RTXMG's sharing and caching); a softer cut off screen and when occluded (RTXMG
    "Soft" culling, which needs a view-independent check for secondary rays).
 
+## Status
+
+Steps 1 to 4 are built (render_raytracing_clusters.cpp `_dag_template`, `_partition_dag`, `_cut`,
+`_adapt_lod_budget`; settings `cluster_lod`, `cluster_lod_pixel_error`, `cluster_lod_budget_mb` 2048). Details:
+
+- The hierarchy's full-detail clusters come first in its index buffer (clodBuild hands out the first level's groups
+  before any simplified one; checked when the templates are made). The entry's `primitive_count` is their triangle
+  count, so emissive light sampling picks full-detail triangles only.
+- Copies with an opacity micromap keep the plain templates (the micromap indexes the mesh's own triangle order), as
+  do merged MultiMesh copies (one cut per merge is step 5).
+- The cut changes only the instantiate records: the cluster BLAS is sized for the whole hierarchy once, so a new cut
+  never reallocates. The records are uploaded only when a cut changes.
+- Lavapipe has no cluster extension: the bench (docs/bench/cluster_lod) differs on and off only by its run-to-run
+  noise (1415 px vs 1161 px between two runs of one setting). The 4090 numbers are in next-batch-mega-geometry.md.
+
 Parity: at 1 px error the cut changes no more than the raster's own LOD does. The PC A/B compares the PT bamboo shot
 with `cluster_lod` on and off at 100% crop (perf_gate: no 256 px crop under 45 dB).
