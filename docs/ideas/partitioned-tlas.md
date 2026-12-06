@@ -54,8 +54,7 @@ the descriptor layouts change). Off or without the extension, nothing changes.
 2. **Keys are instance indices.** A keyed build writes only its changed keys, `instanceIndex` = key, and disables
    removed keys with a null BLAS. A non-keyed build writes every instance at its record position (the same index a
    regular TLAS gives it) and disables the positions the previous build used past the new count. Appended GPU records
-   (tetrahedral cages) are in the regular record layout; that path stays off in partitioned mode until the cage
-   shader writes the partitioned layout (next step).
+   (tetrahedral cages) are partitioned write records since 6 Dec (see "Cages" below).
 3. **Partitions are world cells.** An instance's partition comes from its position: a square cell of
    `rendering/pathtracing/partitioned_tlas_cell_size` metres (default 128) on the ground plane, a partition index
    handed out per occupied cell. Spatially disjoint partitions keep traversal close to a single TLAS (the overlap
@@ -123,3 +122,23 @@ relative to their partition and each partition is placed by a translation, "to a
   (no re-planning) and the TLAS gets them all again, which a partitioned TLAS finds unchanged.
 - Double-precision builds keep records exact; single-precision ones may still rewrite records whose float sums round
   differently far from the world origin.
+
+## Cages in partitioned mode (6 Dec)
+
+Before this, the instance size trait (104 bytes) turned the cage GPU records off, and moving cages fell back to one
+CPU instance per tet at rest: more instances than far-rest and no sway. Now:
+
+- `tet_cage_transforms.glsl` writes Vulkan's `VkPartitionedAccelerationStructureWriteInstanceDataNV` (26 words) when
+  `record_words` is 26: instance index = key base + record, the global partition, no explicit box.
+- The pass runs in `build_acceleration_structures()`, once the CPU's keys are known: the block's keys start at
+  `instances.size()`, which is also `rt_cage_records.z` (gl_InstanceID of a partitioned instance is its instanceIndex).
+- `_ptlas_write()` copies the block behind the CPU's write records in the same staging block (one write command),
+  lets go of CPU keys the block now covers, and disables keys the last block held that nothing writes now
+  (`PTLASState::gpu_first/gpu_count`). While a block exists the global partition follows the build origin exactly
+  (rebase distance 0), so the GPU's origin-relative transforms need no translation of their own.
+- Cage tets move every frame, so they live in the global partition, as the movers do.
+- `acceleration_structure_instance_encode()` writes a partitioned record in this mode (the cage table reads the BLAS
+  address from the record's last 8 bytes in both layouts).
+- Unverified on hardware (lavapipe lacks the extension; the regular path is unchanged there, cage stills equal within
+  run-to-run noise). 4090 check: cages bench with PTLAS on, mode cage vs full, frame diff and time.
+

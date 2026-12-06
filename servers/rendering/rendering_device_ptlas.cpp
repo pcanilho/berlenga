@@ -79,12 +79,23 @@ void RenderingDevice::_ptlas_free(AccelerationStructure *p_acceleration_structur
 	}
 }
 
-Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, bool p_all, const Vector3 &p_origin, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, bool &r_skip) {
+Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, bool p_all, const Vector3 &p_origin, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, bool &r_skip, RID p_gpu_records, uint32_t p_gpu_count) {
 	PTLASState &st = *p_tlas->ptlas;
 	const RDD::PartitionedTLASCapabilities &caps = driver->get_partitioned_tlas_capabilities();
 	const bool translate = caps.translation_record_size != 0;
 	const uint32_t max = p_tlas->max_instance_count;
-	ERR_FAIL_COND_V_MSG(p_instances.size() > max, ERR_INVALID_PARAMETER, "Exceeded the maximum amount of instances allowed in the TLAS.");
+	ERR_FAIL_COND_V_MSG(uint64_t(p_instances.size()) + p_gpu_count > max, ERR_INVALID_PARAMETER, "Exceeded the maximum amount of instances allowed in the TLAS.");
+	Buffer *gpu_records = nullptr;
+	if (p_gpu_count > 0) {
+		gpu_records = _get_buffer_from_owner(p_gpu_records);
+		ERR_FAIL_NULL_V_MSG(gpu_records, ERR_INVALID_PARAMETER, "TLAS records buffer written on the GPU is not valid.");
+		ERR_FAIL_COND_V_MSG(uint64_t(p_gpu_count) * caps.write_record_size > gpu_records->size, ERR_INVALID_PARAMETER, "TLAS records buffer written on the GPU is smaller than its records.");
+	}
+	// This build's GPU block follows the CPU's keys; the last one's keys that no record covers now get disabled.
+	const uint32_t gpu_first = p_instances.size();
+	const uint32_t gpu_end = gpu_first + p_gpu_count;
+	const uint32_t old_gpu_first = st.gpu_first;
+	const uint32_t old_gpu_end = st.gpu_first + st.gpu_count;
 	const uint32_t write_size = caps.write_record_size;
 	const uint32_t update_size = caps.update_record_size;
 	r_skip = false;
@@ -141,6 +152,8 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		st.partitions_used = 0;
 		st.global.clear();
 		st.key_count = 0;
+		st.gpu_first = 0;
+		st.gpu_count = 0;
 	}
 
 	// --- Candidates ---
@@ -194,8 +207,18 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 			}
 		}
 	}
-	// The global partition re-bases when the build origin has gone far from it: its records are written again.
-	if (translate && !from_empty && (p_origin - st.global_origin).length() > PTLAS_GLOBAL_REBASE) {
+	// Keys the last GPU block held and this one doesn't: disabled below unless the CPU writes them.
+	if (!from_empty) {
+		for (uint32_t key = old_gpu_first; key < old_gpu_end && key < max; key++) {
+			if (key < gpu_first || key >= gpu_end) {
+				queue(key, false);
+			}
+		}
+	}
+	// The global partition re-bases when the build origin has gone far from it: its records are written again. With
+	// records written on the GPU it follows the origin, so theirs (relative to it) need no translation of their own.
+	const real_t rebase_distance = p_gpu_count > 0 ? real_t(0) : real_t(PTLAS_GLOBAL_REBASE);
+	if (translate && !from_empty && (p_origin - st.global_origin).length() > rebase_distance) {
 		st.global_origin = p_origin;
 		for (const uint32_t key : st.global) {
 			queue(key, true);
@@ -330,9 +353,21 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		const bool live = key < p_instances.size() && p_instances[key].mask != 0 && p_instances[key].blas.is_valid();
 		uint8_t *stored = st.records.ptr() + uint64_t(key) * write_size;
 		const bool was_live = st.blases[key].is_valid();
+		const bool was_gpu = !from_empty && key >= old_gpu_first && key < old_gpu_end;
 
+		if (key >= gpu_first && key < gpu_end) {
+			// The GPU writes it this build: only the CPU's bookkeeping lets go of it.
+			if (was_live) {
+				unlink_user(key);
+				leave(key);
+			}
+			st.group[key] = -1;
+			st.last_op[key] = 0;
+			st.streak[key] = 0;
+			continue;
+		}
 		if (!live) {
-			if (was_live || from_empty) {
+			if (was_live || from_empty || was_gpu) {
 				// A disabled record, kept in the global partition.
 				unlink_user(key);
 				leave(key);
@@ -370,7 +405,7 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		const uint32_t current = st.partition[key];
 		const bool same_blas = was_live && st.blases[key] == rd_instance.blas;
 		RDD::PTLASRecordDifference difference = RDD::PTLAS_RECORD_DIFFERENT;
-		if (was_live) {
+		if (was_live && !was_gpu) {
 			encode_write(record.ptr(), rdd_instance, key, current);
 			difference = driver->ptlas_compare_writes(record.ptr(), stored);
 		}
@@ -492,7 +527,9 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 	st.last_updates = update_count;
 	p_tlas->invalidated = false;
 	st.relocation_serial = acceleration_structure_compaction.relocation_serial;
-	if (write_count == 0 && update_count == 0 && translation_count == 0) {
+	st.gpu_first = gpu_first;
+	st.gpu_count = p_gpu_count;
+	if (write_count == 0 && update_count == 0 && translation_count == 0 && p_gpu_count == 0) {
 		st.built = true;
 		r_skip = true;
 		return OK;
@@ -501,7 +538,9 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 	// --- Staging: write records, update records, header ---
 	const uint32_t alignment = MAX(caps.record_alignment, 1u);
 	const auto align = [alignment](uint64_t p_offset) { return (p_offset + alignment - 1) / alignment * alignment; };
-	const uint64_t writes_bytes = uint64_t(write_count) * write_size;
+	// The GPU's write records follow the CPU's in the same block.
+	const uint64_t cpu_writes_bytes = uint64_t(write_count) * write_size;
+	const uint64_t writes_bytes = cpu_writes_bytes + uint64_t(p_gpu_count) * write_size;
 	const uint64_t updates_bytes = uint64_t(update_count) * update_size;
 	const uint64_t translations_bytes = uint64_t(translation_count) * caps.translation_record_size;
 	const uint64_t updates_at = align(writes_bytes);
@@ -517,7 +556,7 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 	const AccelerationStructure::InstanceBuffer &staging = p_tlas->instance_buffers[buffer_index];
 	const uint64_t base = align(offset);
 	// Bulk copies: staging is write-combined memory.
-	memcpy(staging.data_ptr + base, writes.ptr(), writes_bytes);
+	memcpy(staging.data_ptr + base, writes.ptr(), cpu_writes_bytes);
 	if (updates_bytes > 0) {
 		memcpy(staging.data_ptr + base + updates_at, updates.ptr(), updates_bytes);
 	}
@@ -526,8 +565,23 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 	}
 	thread_local LocalVector<uint8_t> header;
 	header.resize(caps.header_size);
-	driver->ptlas_encode_header(header.ptr(), staging.driver_id, base, write_count, base + updates_at, update_count, base + translations_at, translation_count);
+	driver->ptlas_encode_header(header.ptr(), staging.driver_id, base, write_count + p_gpu_count, base + updates_at, update_count, base + translations_at, translation_count);
 	memcpy(staging.data_ptr + base + header_at, header.ptr(), caps.header_size);
+
+	if (p_gpu_count > 0) {
+		// After the commands that wrote them (any recorded before the batch), as TLASBuild::appended_records are.
+		thread_local LocalVector<RDG::RecordedBufferCopy> copies;
+		copies.clear();
+		RDG::RecordedBufferCopy copy;
+		copy.source = gpu_records->driver_id;
+		copy.region.src_offset = 0;
+		copy.region.dst_offset = base + cpu_writes_bytes;
+		copy.region.size = uint64_t(p_gpu_count) * write_size;
+		copies.push_back(copy);
+		draw_graph.add_full_barrier();
+		acceleration_structure_batch.copies_recorded = true;
+		draw_graph.add_buffer_update_untracked(staging.driver_id, copies);
+	}
 
 	r_build.instance_buffer = staging.driver_id;
 	r_build.instance_offset = uint32_t(base + header_at);
