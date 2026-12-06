@@ -208,6 +208,42 @@ boxes, its centre being past 30 m); other frames bit-identical with the change.
 Not yet: one MultiMesh holding every form (one job, records sorted into per-form lists as the LOD bands are) would
 save the duplicated records and jobs; it needs a MultiMesh with several meshes, an engine API change.
 
+### Step 5a: cluster culling for big meshes (built)
+
+The instance tests above keep or drop a whole rock, trunk or cliff piece. A big mesh mostly in view still draws its
+back half, its off-screen part and the part behind the hill. Every GPU-driven renderer since AC Unity culls at a
+finer grain, clusters of 64 to 128 triangles (Haar and Aaltonen 2015; Wihlidal 2016; Nanite 2021), for frustum,
+backfacing normal cones and the depth pyramid. Without mesh shaders (the Mega Geometry thread's raster path takes that
+route) the clusters become indirect draws.
+
+- Clusters are built when a surface is made, for the full mesh and every LOD that keeps at least
+  `rendering/gpu_driven/cluster_culling_min_triangles` (4096): meshoptimizer's meshlets (128 vertices, 128
+  triangles, cone weight 0.25), the level's triangles in cluster order in a second index buffer, and a 64-byte table
+  row per cluster (bounding sphere, cone axis and cutoff, cone apex, index range). Godot winds front faces clockwise,
+  meshoptimizer counter-clockwise, so the cone is computed from the triangles with two corners swapped. Degenerate
+  triangles (meshoptimizer drops them) fall out; they drew no pixels.
+- Per view, each drawn band of a culled MultiMesh (step 3b) and each lone mesh at a level with clusters gets a cluster
+  job. A compute pass tests each surviving record x cluster: frustum against the sphere (scaled by the record, with
+  the 0.33 x size margin when vertex() moves vertices), the apex cone test (camera views only, back-face culled
+  materials, unmirrored near-uniform transforms, no vertex()), and in the motion pass the depth pyramid of step 2b.
+  Survivors are counted per cluster and their list entries (fade bits included) appended to the cluster's own list.
+- A second pass turns each cluster with any survivors into one instanced indexed draw over its list (index range,
+  survivors, first instance = where its list sits past the instance job's), compacted with a GPU-written count
+  (Vulkan 1.2 `drawIndirectCount`, now in RenderingDevice as `draw_list_draw_indexed_indirect_count`). One draw per
+  cluster instead of one per record x cluster: the rocks test went from 246,862 draws to 7,747 for the same clusters.
+- Setting `rendering/gpu_driven/cluster_culling` (per frame), benches `--no-clusters` (rocks, grass, plants),
+  `BERLENGA_MM_CULL_STATS=1` prints `MM_CLUSTERS jobs= clusters= kept= draws=`.
+
+Measured on lavapipe (synthetic: 256 rocks of 37k triangles in a MultiMesh, lone rocks plain, stretched, mirrored,
+double-sided and wind-moved, shadows): frames bit-identical on and off, with and without the motion pass (FSR 2),
+with LOD bands starting at a clustered level, and the step 3b LOD scene unchanged. 80.7% of record x clusters kept in
+that scene (most of the field in view); the gain grows with big meshes partly in view or behind relief, and with the
+shadow cascades, which the PC A/B measures.
+
+Not yet: the meshlets are built on the render thread when the surface is made (the Mega Geometry branch builds its
+own on a worker at mesh_add_surface: the two should share one set once both are on main); shadow cascades test
+clusters against the cascade only (no receiver mask yet); two-pass occlusion (Nanite) instead of the motion pass only.
+
 ### Later: visibility buffer and cluster LOD
 
 After culling, shading once per pixel (Burns and Hunt) and cluster LOD for rocks and cliffs (Nanite), sharing

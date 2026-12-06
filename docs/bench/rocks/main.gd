@@ -68,6 +68,7 @@ extends Node3D
 #   --rt-instanced        RockField3D.rt_instanced_cells on: cell stones path traced as instances (memory A/B)
 #   --break-density=kg  RockField3D.break_density: one density for every stone instead of each rock's (A/B)
 #   --no-lod-clusters     RockField3D.lod_clusters off: one MultiMesh per shape per cell, one LOD for it (a before frame)
+#   --no-clusters         rendering/gpu_driven/cluster_culling off: big meshes drawn whole, not by surviving clusters (A/B)
 #   --mem-report          video memory at the saved frame (with the engine flag --extra-gpu-memory-tracking: by Vulkan object type)
 #   --no-close-up         the near stones keep their base shape (RockField3D.close_up_enabled off; an A/B)
 #   --prim-report         with --out: the rock MultiMeshes ranked by the triangles they draw at their LODs (perf hunts)
@@ -221,6 +222,8 @@ func _ready() -> void:
 		if a.begins_with("--"):
 			var kv := a.substr(2).split("=", true, 1)
 			args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if args.has("no-clusters"):
+		ProjectSettings.set_setting("rendering/gpu_driven/cluster_culling", false)
 	raster = args.has("raster")
 	if raster and args.has("out") and not args.has("test") and not args.has("no-taa"):
 		# Raster stills take TAA by default, as play does: in one unjittered frame a stone's sub-pixel crystals,

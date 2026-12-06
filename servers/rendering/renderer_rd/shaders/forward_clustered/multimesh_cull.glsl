@@ -14,7 +14,7 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-#ifdef MODE_CULL
+#if defined(MODE_CULL) || defined(MODE_CLUSTER)
 
 /* SET 1: THE MULTIMESH */
 
@@ -61,7 +61,7 @@ layout(set = 0, binding = 0, std430) restrict readonly buffer Jobs {
 }
 jobs;
 
-layout(set = 0, binding = 1, std430) restrict writeonly buffer Lists {
+layout(set = 0, binding = 1, std430) restrict buffer Lists {
 	uint data[];
 }
 lists;
@@ -84,7 +84,57 @@ layout(set = 0, binding = 4, std430) restrict readonly buffer CommandCounters {
 }
 command_counters;
 
-#ifdef MODE_CULL
+// Step 5: cluster culling. One job per culled draw of a mesh with clusters: the drawing instance, the view, and for a
+// MultiMesh the instance job whose band 0 list it reads (each surviving record x each cluster).
+struct ClusterJob {
+	vec4 node[3]; // the drawing instance's transform, rows of a 3x4
+	vec4 planes[6];
+	vec4 eye; // xyz: the view's position (backface cones), w: margin added to each cluster's radius, world units
+	uint plane_count;
+	uint instance_job; // 0xFFFFFFFF: a lone mesh (one record, the node)
+	uint cluster_count;
+	uint record_count; // records dispatched for (the instance job's count; 1 for a lone mesh)
+	uint command_offset; // first uint of this job's commands in ClusterCommands
+	uint count_slot; // the uint in ClusterCommands holding how many commands survived
+	uint flags; // 1: backface cones, 2: against the depth pyramid
+	uint band; // the instance job's LOD band whose list this job reads (its records drawn at this level)
+	uint counters; // first uint in ClusterCommands of the per cluster counts of records it survived in
+	uint cluster_list; // first entry in the list buffer of the per cluster lists (record_count each), MultiMesh only
+	uint pad0;
+	uint pad1;
+};
+
+layout(set = 0, binding = 5, std430) restrict readonly buffer ClusterJobs {
+	ClusterJob data[];
+}
+cluster_jobs;
+
+// Draw counts, then per job: per cluster counts, and the compacted indexed indirect commands (index count, records,
+// first index, 0, first instance: where the cluster's list of records sits, from the instance job's list).
+layout(set = 0, binding = 6, std430) restrict buffer ClusterCommands {
+	uint data[];
+}
+cluster_commands;
+
+#if defined(MODE_CLUSTER) || defined(MODE_CLUSTER_FILL)
+
+/* SET 3: THE MESH'S CLUSTERS (MeshStorage, _mesh_build_clusters()) */
+
+struct Cluster {
+	vec4 sphere; // centre, radius
+	vec4 cone; // axis, cutoff (cos of the half angle)
+	vec4 apex;
+	uvec4 range; // first index, index count
+};
+
+layout(set = 3, binding = 0, std430) restrict readonly buffer Clusters {
+	Cluster data[];
+}
+clusters;
+
+#endif
+
+#if defined(MODE_CULL) || defined(MODE_CLUSTER)
 
 /* SET 2: THE DEPTH PYRAMID (step 2b) */
 
@@ -224,6 +274,84 @@ void main() {
 		uint slot = atomicAdd(counters.data[j.counter + band], 1u);
 		lists.data[j.list_offset + band * j.count + slot] = index | (fade << 24u);
 	}
+#elif defined(MODE_CLUSTER)
+	ClusterJob cj = cluster_jobs.data[params.job];
+	uint gid = gl_GlobalInvocationID.x;
+	if (gid >= cj.record_count * cj.cluster_count) {
+		return;
+	}
+	uint slot = gid / cj.cluster_count;
+	uint ci = gid - slot * cj.cluster_count;
+	mat4 m = transpose(mat4(cj.node[0], cj.node[1], cj.node[2], vec4(0.0, 0.0, 0.0, 1.0)));
+	if (cj.instance_job != 0xFFFFFFFFu) {
+		Job j = jobs.data[cj.instance_job];
+		if (slot >= counters.data[j.counter + cj.band]) {
+			return; // Past the records that survived into this band.
+		}
+		uint index = lists.data[j.list_offset + cj.band * j.count + slot] & 0xFFFFFFu;
+		uint ofs = j.base + index * j.stride;
+		mat4 rec;
+		if (j.format_2d != 0u) {
+			rec = transpose(mat4(records.data[ofs + 0u], records.data[ofs + 1u], vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0)));
+		} else {
+			rec = transpose(mat4(records.data[ofs + 0u], records.data[ofs + 1u], records.data[ofs + 2u], vec4(0.0, 0.0, 0.0, 1.0)));
+		}
+		m = m * rec;
+	}
+	Cluster c = clusters.data[ci];
+	vec3 col_len = vec3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
+	float scale = max(max(col_len.x, col_len.y), col_len.z);
+	vec3 centre = (m * vec4(c.sphere.xyz, 1.0)).xyz;
+	float radius = c.sphere.w * scale + cj.eye.w;
+	bool visible = true;
+	for (uint p = 0u; p < cj.plane_count; p++) {
+		if (dot(cj.planes[p].xyz, centre) - cj.planes[p].w > radius) {
+			visible = false;
+			break;
+		}
+	}
+	// Backfacing cluster (meshoptimizer's cone, apex form): only for an unmirrored, near uniform scale, where the
+	// cone carries over unchanged, and only when nothing moves the vertices (the job leaves the flag off then).
+	if (visible && (cj.flags & 1u) != 0u && cj.eye.w == 0.0 && determinant(mat3(m)) > 0.0 && min(min(col_len.x, col_len.y), col_len.z) > scale * 0.99) {
+		vec3 apex = (m * vec4(c.apex.xyz, 1.0)).xyz;
+		vec3 axis = normalize(mat3(m) * c.cone.xyz);
+		vec3 to_apex = apex - cj.eye.xyz;
+		float d = length(to_apex);
+		if (d > 1e-5 && dot(to_apex / d, axis) >= c.cone.w) {
+			visible = false;
+		}
+	}
+	if (visible && (cj.flags & 2u) != 0u && occlusion.enabled > 0.5 && occluded(centre, vec3(radius))) {
+		visible = false;
+	}
+	if (visible) {
+		// Counted per cluster, and for a MultiMesh the record's list entry (fade bits too) appended to the cluster's
+		// list: MODE_CLUSTER_FILL turns each cluster into one instanced draw over the records it survived in.
+		uint k = atomicAdd(cluster_commands.data[cj.counters + ci], 1u);
+		if (cj.instance_job != 0xFFFFFFFFu) {
+			Job j = jobs.data[cj.instance_job];
+			lists.data[cj.cluster_list + ci * cj.record_count + k] = lists.data[j.list_offset + cj.band * j.count + slot];
+		}
+	}
+#elif defined(MODE_CLUSTER_FILL)
+	ClusterJob cj = cluster_jobs.data[params.job];
+	uint ci = gl_GlobalInvocationID.x;
+	if (ci >= cj.cluster_count) {
+		return;
+	}
+	uint n = cluster_commands.data[cj.counters + ci];
+	if (n == 0u) {
+		return;
+	}
+	Cluster c = clusters.data[ci];
+	uint at = cj.command_offset + atomicAdd(cluster_commands.data[cj.count_slot], 1u) * 5u;
+	cluster_commands.data[at + 0u] = c.range.y;
+	cluster_commands.data[at + 1u] = n;
+	cluster_commands.data[at + 2u] = c.range.x;
+	cluster_commands.data[at + 3u] = 0u;
+	// The vertex stage reads its record at the instance job's list offset + gl_InstanceIndex, so the first instance
+	// is how far the cluster's own list sits past it.
+	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : 0u;
 #else
 	// job: the first command of this dispatch; command_count: one past its last.
 	uint c = params.job + gl_GlobalInvocationID.x;

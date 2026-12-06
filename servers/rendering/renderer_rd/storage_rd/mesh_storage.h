@@ -126,6 +126,18 @@ private:
 			LOD *lods = nullptr;
 			uint32_t lod_count = 0;
 
+			// Clusters (docs/ideas/gpu-driven-plants.md, step 5): per level (0 the full mesh, then each LOD, while they
+			// stay big), the level's triangles in cluster order in a second index buffer, and a table of the clusters
+			// for culling per cluster on the GPU. Only for big triangle meshes.
+			struct ClusterLevel {
+				RID index_buffer;
+				RID index_array;
+				RID table; // 64 bytes per cluster: sphere, cone axis and cutoff, cone apex, first index and count
+				uint32_t count = 0;
+			};
+			ClusterLevel *cluster_levels = nullptr;
+			uint32_t cluster_level_count = 0;
+
 			AABB aabb;
 
 			Vector<AABB> bone_aabbs;
@@ -477,6 +489,18 @@ public:
 	_FORCE_INLINE_ uint32_t mesh_surface_get_vertex_count(void *p_surface) {
 		Mesh::Surface *surface = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return surface->vertex_count;
+	}
+
+	// Step 5's clusters of a level (0 the full mesh, i + 1 LOD i), if it has them (index array of the reordered
+	// triangles, table, count).
+	_FORCE_INLINE_ uint32_t mesh_surface_get_clusters(void *p_surface, uint32_t p_lod, RID &r_index_array, RID &r_table) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (p_lod >= s->cluster_level_count) {
+			return 0;
+		}
+		r_index_array = s->cluster_levels[p_lod].index_array;
+		r_table = s->cluster_levels[p_lod].table;
+		return s->cluster_levels[p_lod].count;
 	}
 
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {

@@ -32,9 +32,14 @@
 
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
+#include "modules/modules_enabled.gen.h" // For meshoptimizer (clusters).
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
+
+#ifdef MODULE_MESHOPTIMIZER_ENABLED
+#include "thirdparty/meshoptimizer/meshoptimizer.h"
+#endif
 
 using namespace RendererRD;
 
@@ -267,6 +272,118 @@ void MeshStorage::mesh_set_blend_shape_count(RID p_mesh, int p_blend_shape_count
 	mesh->blend_shape_count = p_blend_shape_count;
 }
 
+// Step 5 (docs/ideas/gpu-driven-plants.md): a big triangle mesh split into clusters of up to 128 triangles
+// (meshoptimizer's meshlets, built for culling with a cone weight), the shape every GPU-driven renderer culls at
+// (Haar and Aaltonen 2015, AC Unity's 64-triangle clusters; Wihlidal 2016; Karis 2021, Nanite; Anvil's micropolygon
+// pipeline, GDC 2026). Returns the indices in cluster order, in the surface's index format, and the table.
+static bool _mesh_cluster_positions(const RenderingServerTypes::SurfaceData &p_surface, LocalVector<float> &r_positions) {
+	if (p_surface.primitive != RSE::PRIMITIVE_TRIANGLES || p_surface.index_count < 3 || p_surface.vertex_count == 0 || (p_surface.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(p_surface.format & RSE::ARRAY_FORMAT_VERTEX)) {
+		return false;
+	}
+	const bool compressed = p_surface.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
+	// The vertex buffer starts with the positions, a stream of their own (float3, or 4 x uint16 over the AABB when
+	// compressed); normals and tangents follow in a second stream.
+	const uint32_t stride = compressed ? 8 : 12;
+	if (uint64_t(stride) * p_surface.vertex_count > uint64_t(p_surface.vertex_data.size())) {
+		return false;
+	}
+	r_positions.resize(p_surface.vertex_count * 3);
+	const uint8_t *vr = p_surface.vertex_data.ptr();
+	for (uint32_t v = 0; v < p_surface.vertex_count; v++) {
+		const uint8_t *src = vr + v * stride;
+		if (compressed) {
+			uint16_t q[3];
+			memcpy(q, src, sizeof(q));
+			for (int a = 0; a < 3; a++) {
+				r_positions[v * 3 + a] = float(p_surface.aabb.position[a] + p_surface.aabb.size[a] * (real_t(q[a]) / 65535.0));
+			}
+		} else {
+			memcpy(&r_positions[v * 3], src, sizeof(float) * 3);
+		}
+	}
+	return true;
+}
+
+// Clusters of one index set (the full mesh or one LOD). Returns the indices in cluster order, in the same index
+// format, and the table: 64 bytes per cluster (sphere, cone axis and cutoff, cone apex, first index and count).
+static bool _mesh_build_clusters(const LocalVector<float> &p_positions, const Vector<uint8_t> &p_index_data, bool p_index_16, Vector<uint8_t> &r_indices, Vector<uint8_t> &r_table, uint32_t &r_count) {
+#ifdef MODULE_MESHOPTIMIZER_ENABLED
+	const uint32_t index_size = p_index_16 ? 2 : 4;
+	const uint32_t index_count = p_index_data.size() / index_size;
+	const uint32_t vertex_count = p_positions.size() / 3;
+	if (index_count < 3) {
+		return false;
+	}
+	LocalVector<uint32_t> indices;
+	indices.resize(index_count);
+	for (uint32_t i = 0; i < index_count; i++) {
+		if (p_index_16) {
+			uint16_t x;
+			memcpy(&x, p_index_data.ptr() + i * 2, 2);
+			indices[i] = x;
+		} else {
+			memcpy(&indices[i], p_index_data.ptr() + i * 4, 4);
+		}
+		if (indices[i] >= vertex_count) {
+			return false;
+		}
+	}
+	const size_t max_vertices = 128;
+	const size_t max_triangles = 128;
+	const size_t bound = meshopt_buildMeshletsBound(indices.size(), max_vertices, max_triangles);
+	LocalVector<meshopt_Meshlet> meshlets;
+	meshlets.resize(bound);
+	LocalVector<unsigned int> meshlet_vertices;
+	meshlet_vertices.resize(bound * max_vertices);
+	LocalVector<unsigned char> meshlet_triangles;
+	meshlet_triangles.resize(bound * max_triangles * 3);
+	const size_t count = meshopt_buildMeshlets(meshlets.ptr(), meshlet_vertices.ptr(), meshlet_triangles.ptr(), indices.ptr(), indices.size(), p_positions.ptr(), vertex_count, sizeof(float) * 3, max_vertices, max_triangles, 0.25f);
+	if (count == 0) {
+		return false;
+	}
+	r_indices.resize(index_count * index_size);
+	r_table.resize(count * 64);
+	uint8_t *iw = r_indices.ptrw();
+	uint8_t *tw = r_table.ptrw();
+	uint32_t at = 0;
+	for (size_t m = 0; m < count; m++) {
+		const meshopt_Meshlet &ml = meshlets[m];
+		// Godot's front faces wind clockwise, meshoptimizer's counter-clockwise: the cone comes from the triangles
+		// with two corners swapped, so its axis and apex face the way the drawn faces do.
+		unsigned char flipped[128 * 3];
+		for (uint32_t t = 0; t < ml.triangle_count; t++) {
+			flipped[t * 3 + 0] = meshlet_triangles[ml.triangle_offset + t * 3 + 0];
+			flipped[t * 3 + 1] = meshlet_triangles[ml.triangle_offset + t * 3 + 2];
+			flipped[t * 3 + 2] = meshlet_triangles[ml.triangle_offset + t * 3 + 1];
+		}
+		const meshopt_Bounds b = meshopt_computeMeshletBounds(&meshlet_vertices[ml.vertex_offset], flipped, ml.triangle_count, p_positions.ptr(), vertex_count, sizeof(float) * 3);
+		const uint32_t first = at;
+		for (uint32_t t = 0; t < ml.triangle_count * 3; t++) {
+			const uint32_t vi = meshlet_vertices[ml.vertex_offset + meshlet_triangles[ml.triangle_offset + t]];
+			if (p_index_16) {
+				const uint16_t x = uint16_t(vi);
+				memcpy(iw + at * 2, &x, 2);
+			} else {
+				memcpy(iw + at * 4, &vi, 4);
+			}
+			at++;
+		}
+		float row[12] = { b.center[0], b.center[1], b.center[2], b.radius, b.cone_axis[0], b.cone_axis[1], b.cone_axis[2], b.cone_cutoff, b.cone_apex[0], b.cone_apex[1], b.cone_apex[2], 0.0f };
+		uint32_t range[4] = { first, ml.triangle_count * 3, 0, 0 };
+		memcpy(tw + m * 64, row, sizeof(row));
+		memcpy(tw + m * 64 + 48, range, sizeof(range));
+	}
+	// meshoptimizer leaves out degenerate triangles (two equal indices: no pixels), so the clusters may hold fewer
+	// indices than the surface; the rest of the buffer stays unused.
+	ERR_FAIL_COND_V(at > index_count, false);
+	memset(iw + at * index_size, 0, (index_count - at) * index_size);
+	r_count = count;
+	return true;
+#else
+	return false;
+#endif
+}
+
 void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::SurfaceData &p_surface) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
@@ -452,6 +569,40 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 				s->lods[i].index_count = indices;
 			}
 		}
+		// Clusters for big meshes (step 5), for the full mesh and each LOD while they keep enough triangles; read
+		// when the surface is made, so a change applies to new meshes.
+		static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
+		static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
+		LocalVector<float> positions;
+		if (clusters && !use_as_storage && new_surface.index_count / 3 >= uint32_t(MAX(cluster_min, 1)) && _mesh_cluster_positions(new_surface, positions)) {
+			LocalVector<Mesh::Surface::ClusterLevel> levels;
+			for (int level = 0; level <= new_surface.lods.size(); level++) {
+				const Vector<uint8_t> &index_data = level == 0 ? new_surface.index_data : new_surface.lods[level - 1].index_data;
+				const uint32_t index_count = index_data.size() / (is_index_16 ? 2 : 4);
+				if (index_count / 3 < uint32_t(MAX(cluster_min, 1))) {
+					break;
+				}
+				Vector<uint8_t> cluster_indices;
+				Vector<uint8_t> table;
+				uint32_t cluster_count = 0;
+				if (!_mesh_build_clusters(positions, index_data, is_index_16, cluster_indices, table, cluster_count)) {
+					break;
+				}
+				Mesh::Surface::ClusterLevel cl;
+				cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, cluster_indices, false);
+				cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
+				cl.table = RD::get_singleton()->storage_buffer_create(table.size(), table);
+				cl.count = cluster_count;
+				levels.push_back(cl);
+			}
+			if (levels.size()) {
+				s->cluster_levels = memnew_arr(Mesh::Surface::ClusterLevel, levels.size());
+				s->cluster_level_count = levels.size();
+				for (uint32_t i = 0; i < levels.size(); i++) {
+					s->cluster_levels[i] = levels[i];
+				}
+			}
+		}
 	}
 
 	ERR_FAIL_COND_MSG(!new_surface.index_count && !new_surface.vertex_count, "Meshes must contain a vertex array, an index array, or both");
@@ -552,6 +703,13 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 
 	if (s.index_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.index_buffer);
+	}
+	if (s.cluster_level_count) {
+		for (uint32_t j = 0; j < s.cluster_level_count; j++) {
+			RD::get_singleton()->free_rid(s.cluster_levels[j].index_buffer); // Its index array goes with it.
+			RD::get_singleton()->free_rid(s.cluster_levels[j].table);
+		}
+		memdelete_arr(s.cluster_levels);
 	}
 
 	if (s.lod_count) {

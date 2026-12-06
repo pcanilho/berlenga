@@ -561,11 +561,13 @@ protected:
 				uint32_t uses_forward_gi : 1;
 				uint32_t uses_lightmap : 1;
 				uint32_t cull_bands : 4; // LOD bands of a culled MultiMesh draw: one indirect draw per LOD from lod_index
+				uint32_t cluster_bands : 4; // of those (or of a lone mesh's 1), how many from the first draw by clusters
 			};
 			uint32_t value;
 		};
 		uint32_t repeat;
 		uint32_t cull_command; // 1 + the culled indirect draw command (MultiMeshCull), 0: drawn directly.
+		uint32_t cluster_job; // 1 + the first cluster job (one per band in cluster_bands, in order), 0: none.
 	};
 
 	static_assert(std::is_trivially_destructible_v<RenderElementInfo>);
@@ -1066,13 +1068,54 @@ protected:
 		RID command_buffer;
 		RID command_counter_buffer;
 		RID frame_set;
+
+		// Step 5: cluster culling (multimesh_cull.glsl, MODE_CLUSTER).
+		struct ClusterJob {
+			float node[12];
+			float planes[6][4];
+			float eye[4]; // xyz: the view's position, w: margin on each cluster's radius
+			uint32_t plane_count;
+			uint32_t instance_job; // 0xFFFFFFFF: a lone mesh
+			uint32_t cluster_count;
+			uint32_t record_count;
+			uint32_t command_offset; // uints into cluster_command_buffer: a command per cluster (compacted)
+			uint32_t count_slot; // how many commands
+			uint32_t flags; // 1: backface cones, 2: against the depth pyramid
+			uint32_t band; // the instance job's LOD band it reads
+			uint32_t counters; // uints into cluster_command_buffer: per cluster, the records it survived in
+			uint32_t cluster_list; // into the list buffer: per cluster, record_count entries (MultiMesh only)
+			uint32_t pad[2];
+		};
+		static_assert(sizeof(ClusterJob) == 208);
+		RID pipeline_cluster;
+		RID pipeline_cluster_fill;
+		LocalVector<ClusterJob> cluster_jobs;
+		LocalVector<RID> cluster_job_multimesh; // null for a lone mesh
+		LocalVector<RID> cluster_job_table;
+		LocalVector<RID> cluster_job_index_array;
+		uint32_t cluster_commands_used = 0; // uints after the count slots
+		uint32_t cluster_jobs_dispatched = 0;
+		uint32_t cluster_job_capacity = 0;
+		uint32_t cluster_command_capacity = 0; // uints
+		uint32_t cluster_job_needed = 0;
+		uint32_t cluster_command_needed = 0;
+		RID cluster_job_buffer;
+		RID cluster_command_buffer; // cluster_job_capacity count slots, then the commands
+		RID dummy_buffer; // set 1 for a lone mesh
+		RID dummy_set;
+		bool view_shadow = false;
+		Vector3 view_origin; // the view's own position (the light's, in a shadow)
+		bool cluster_supported = false;
 	} mm_cull;
 
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
 	// The element's job and command (or 0 for none), recorded as its list is filled.
-	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands);
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job);
+	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.
+	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t &r_cluster_bands);
+	void _mm_cluster_dispatch(RD::ComputeListID p_list, uint32_t p_from, bool p_occlusion, RID p_occlusion_set);
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardClustered *p_instance) const;
 	void _mm_cull_dispatch();
 	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the
