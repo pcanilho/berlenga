@@ -151,6 +151,19 @@ Stage 3b of grass.md: blades from the tile records (stage 3a, already on the GPU
 near and a far blade (Tsushima's 15 and 7 vertices), density falling per blade by rank. Raster only; the path tracer
 keeps the tile records.
 
+**Built, 3a (6 Dec): blades the shader drops are culled.** `instance_state()` gained a writable `CULL`: a record it
+sets is left out of step 2's lists (every view, shadows too) when this frame's pass ran. The flags sit after the state
+halves in the state buffer, one float per record; the cull job skips a record only when the buffer's stamp is this
+frame's time, so a stale or missing pass drops nothing. GrassField3D's blades and crop tillers set it for blades the
+vertex shader shrinks to zero: past the outer band (the dither order, Tsushima and Horizon) and far ring blades
+thinned out by rank (Wohllaib GDC 2021). The tests are vertex()'s own with a margin, so only blades certain to be gone
+are dropped. The path tracer never reads the lists. Cloud: a test MultiMesh dropping every other record draws half;
+the grass bench frame is bit-identical with culling on and off. Main view, culling on, instance state on vs off:
+1.23 M to 0.95 M blades drawn (default meadow), 1.60 M to 1.00 M with the far rings (`--far-grass=rings`), frames
+bit-identical.
+
+Next in step 3: the per-blade near/far vertex count, two meshes chosen per blade in the same pass.
+
 ### Step 4: far forms chosen on the GPU
 
 The impostor, shell and HLOD switches move into step 2's pass: a record past its species' impostor distance goes to

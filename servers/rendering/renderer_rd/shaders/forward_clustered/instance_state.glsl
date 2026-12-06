@@ -89,6 +89,7 @@ mat4 state_main_cam;
 vec4 state_custom;
 vec4 state_color;
 vec4 state_out[4];
+bool state_cull;
 
 #GLOBALS
 
@@ -113,6 +114,7 @@ void state_run(uint p_base, mat4 p_node) {
 	state_out[1] = vec4(0.0);
 	state_out[2] = vec4(0.0);
 	state_out[3] = vec4(0.0);
+	state_cull = false;
 	{
 #CODE : INSTANCE_STATE
 	}
@@ -138,6 +140,8 @@ void main() {
 	for (uint k = 0u; k < p.per; k++) {
 		states.data[out_base + k] = state_out[k];
 	}
+	// CULL, one float per record after both halves (read by multimesh_cull.glsl).
+	states.data[1u + 2u * p.count * p.per + index / 4u][index % 4u] = state_cull ? 1.0 : 0.0;
 
 	// The previous frame, for the motion pass's previous vertex() call.
 	state_time = frame.prev_time;

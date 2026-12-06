@@ -23,6 +23,13 @@ layout(set = 1, binding = 0, std430) restrict readonly buffer Records {
 }
 records;
 
+// The MultiMesh's instance state (instance_state.glsl): header (per, count, previous time, time), the halves, then
+// CULL per record.
+layout(set = 1, binding = 1, std430) restrict readonly buffer States {
+	vec4 data[];
+}
+states;
+
 #endif
 
 /* SET 0: THIS FRAME'S JOBS */
@@ -40,6 +47,10 @@ struct Job {
 	uint list_offset; // first uint of this job's index list
 	uint counter;
 	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass)
+	uint cull_flags; // vec4 where the state's CULL flags start, 0xFFFFFFFF: none
+	float state_time; // this frame's time, as the state's header holds it once written this frame
+	uint pad0;
+	uint pad1;
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Jobs {
@@ -155,9 +166,12 @@ void main() {
 	mat3 am = mat3(abs(m[0].xyz), abs(m[1].xyz), abs(m[2].xyz));
 	vec3 extent = am * half_size + vec3(j.aabb_position.w);
 
-	// A record whose transform is zero (a hidden instance) or not finite is not drawn by the vertex stage either way.
 	bool visible = true;
-	for (uint p = 0u; p < j.plane_count; p++) {
+	// The material's instance_state() said it draws nothing this frame (CULL).
+	if (j.cull_flags != 0xFFFFFFFFu && states.data[0].w == j.state_time && states.data[j.cull_flags + index / 4u][index % 4u] > 0.5) {
+		visible = false;
+	}
+	for (uint p = 0u; visible && p < j.plane_count; p++) {
 		vec4 pl = j.planes[p];
 		float r = dot(abs(pl.xyz), extent);
 		if (dot(pl.xyz, centre) - pl.w > r) {
