@@ -154,6 +154,8 @@ RDR2's forests.
    Mountains thread owns as its texturing at range (item 6), so it is built with that thread, not apart from it.
 5. **Cells and HLOD** (World Partition; Star Engine containers). Rocks' far tier and props in the same 128 m cells,
    one proxy per far cell, cached in the world cache and rebuilt only where inputs change.
+   **Built:** HLOD3D (hlod.md, 29-30 Nov) for the proxies; WorldPartition3D (world-partition.md, 6 Dec) streams the
+   placed originals by cell on workers, each cell's reach taken from the switch distance of its proxies.
 6. **Later, only if measured:** GPU placement (Horizon), and two-pass HZB over a GPU-driven draw path (Anvil, Nanite,
    Unity, id, Bevy).
 

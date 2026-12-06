@@ -36,6 +36,10 @@
 static const char *HLOD_ROOT = "HLODCells";
 static const char *HLOD_META = "_hlod_parented";
 
+bool HLOD3D::_is_hung(const Node *p_node) {
+	return p_node->has_meta(HLOD_META);
+}
+
 real_t HLOD3D::error_at(real_t p_distance) const {
 	// One pixel of 2160 lines through a 60 degree view, error_pixels of them.
 	return p_distance * 2.0 * Math::tan(Math::deg_to_rad(30.0)) / 2160.0 * error_pixels;
