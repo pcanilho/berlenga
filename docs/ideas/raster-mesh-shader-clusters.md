@@ -99,8 +99,14 @@ pipeline, after the shadow texel LOD work (trees.md 9f).
   view after phase 1 is drawn in phase 2, so the prepass stays exact (Nanite's two-pass HZB; Granite). Needs motion
   vectors (last frame's camera). Lavapipe, views swapped every frame (`--flip`): differing=0, and 4577 px with phase 2
   skipped.
-- Not yet: occlusion in shadow passes (receiver masks from the camera's depth), PR 441's surviving instance list,
-  per-triangle culling in the mesh stage.
+- MultiMesh copies (9a0eec83): the task stage places each copy by its 3D record, so every cull above runs per copy
+  and per meshlet.
+- Next, once PR 441 is on main: its cluster LOD hierarchy (meshoptimizer clusterlod, built at mesh_add_surface) feeds
+  this path instead of a second meshlet build, so step 6 picks the cut per cluster in the task stage; draws PR 441
+  culls on the GPU (cull_command, cluster_job) keep its path until then.
+- Not yet: occlusion in shadow passes (receiver masks from the camera's depth, Bittner et al. 2011) must agree with
+  the sun shadow page cache (PR 443), which reuses pages across frames; per-triangle culling in the mesh stage waits
+  for 4090 numbers.
 
 Parity: raster with and without mesh shading must match at 100% crop. The same triangles are drawn, and culling only
 removes meshlets that draw nothing.
