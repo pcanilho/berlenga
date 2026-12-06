@@ -44,6 +44,7 @@
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/depth_pyramid.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
@@ -1003,9 +1004,18 @@ protected:
 			uint32_t plane_count;
 			uint32_t list_offset;
 			uint32_t counter;
-			uint32_t pad;
+			uint32_t flags; // 1: also against the depth pyramid
 		};
 		static_assert(sizeof(Job) == 208);
+
+		// Step 2b: the camera's motion pass culls against a depth pyramid of the depth prepass.
+		DepthPyramidShaderRD pyramid_shader;
+		RID pyramid_shader_version;
+		RID pipeline_pyramid_from_depth;
+		RID pipeline_pyramid_from_level;
+		RID occlusion_buffer; // UBO: view projection, pyramid size, levels, enabled
+		bool view_occlusion = false; // the list being filled is drawn after the prepass (the motion list)
+		bool occlusion_pending = false; // occlusion jobs wait for the pyramid
 
 		// The view the render list being filled is drawn from; valid only while a camera or shadow list is filled.
 		bool view_valid = false;
@@ -1044,7 +1054,11 @@ protected:
 	// The element's job and command (or 0 for none), recorded as its list is filled.
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset);
 	void _mm_cull_dispatch();
+	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the
+	// occlusion jobs. Without a pyramid they cull by the view alone, so their draws always get their instances.
+	void _mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth);
 	RID _mm_cull_list_buffer() const;
+	RID _mm_cull_occlusion_set(RID p_pyramid);
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 
 	// 3D scaling/upscaling shared between the raster and raytraced render paths.

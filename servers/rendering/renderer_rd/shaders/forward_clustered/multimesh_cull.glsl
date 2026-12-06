@@ -4,6 +4,8 @@
 
 #VERSION_DEFINES
 
+#extension GL_EXT_samplerless_texture_functions : enable
+
 // MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): each record's box is tested against the
 // view's planes; survivors are appended to an index list the vertex stage reads its record through
 // (scene_forward_clustered.glsl, INSTANCE_INDEX), and each draw of that MultiMesh in that view becomes an indirect
@@ -37,7 +39,7 @@ struct Job {
 	uint plane_count;
 	uint list_offset; // first uint of this job's index list
 	uint counter;
-	uint pad;
+	uint flags; // 1: also tested against the depth pyramid (the camera's color passes, after the depth prepass)
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Jobs {
@@ -67,6 +69,60 @@ layout(set = 0, binding = 4, std430) restrict readonly buffer CommandCounters {
 	uint data[];
 }
 command_counters;
+
+#ifdef MODE_CULL
+
+/* SET 2: THE DEPTH PYRAMID (step 2b) */
+
+layout(set = 2, binding = 0) uniform texture2D depth_pyramid;
+
+layout(set = 2, binding = 1, std140) uniform Occlusion {
+	mat4 view_projection; // as the prepass drew (depth corrected, jittered): clip z / w is the depth it wrote
+	vec2 pyramid_size; // level 0, in texels (half the depth buffer, rounded up)
+	float pyramid_levels;
+	float enabled;
+}
+occlusion;
+
+// True when the box is behind the farthest depth (reverse Z: the smallest value) the pyramid holds over its whole
+// screen footprint, so the depth test would reject every fragment it draws.
+bool occluded(vec3 p_centre, vec3 p_extent) {
+	vec2 lo = vec2(1e30);
+	vec2 hi = vec2(-1e30);
+	float nearest = 0.0;
+	for (int i = 0; i < 8; i++) {
+		vec3 corner = p_centre + p_extent * vec3((i & 1) != 0 ? 1.0 : -1.0, (i & 2) != 0 ? 1.0 : -1.0, (i & 4) != 0 ? 1.0 : -1.0);
+		vec4 clip = occlusion.view_projection * vec4(corner, 1.0);
+		if (clip.w <= 1e-5) {
+			return false; // Reaches behind the camera.
+		}
+		vec3 ndc = clip.xyz / clip.w;
+		lo = min(lo, ndc.xy);
+		hi = max(hi, ndc.xy);
+		nearest = max(nearest, ndc.z);
+	}
+	if (nearest >= 1.0) {
+		return false; // Crosses the near plane.
+	}
+	// Texels of level 0 the box covers (a texel of margin each way for rounding).
+	vec2 t0 = clamp((lo * 0.5 + 0.5) * occlusion.pyramid_size - 1.0, vec2(0.0), occlusion.pyramid_size - 1.0);
+	vec2 t1 = clamp((hi * 0.5 + 0.5) * occlusion.pyramid_size + 1.0, vec2(0.0), occlusion.pyramid_size - 1.0);
+	float span = max(t1.x - t0.x, t1.y - t0.y);
+	// The level where the footprint is at most two texels across, so four reads cover it.
+	int level = clamp(int(ceil(log2(max(span, 1.0)))), 0, int(occlusion.pyramid_levels) - 1);
+	ivec2 size = max(ivec2(occlusion.pyramid_size) >> level, ivec2(1));
+	ivec2 a = min(ivec2(t0) >> level, size - 1);
+	ivec2 b = min(ivec2(t1) >> level, size - 1);
+	float farthest = 1.0;
+	for (int y = a.y; y <= b.y; y++) {
+		for (int x = a.x; x <= b.x; x++) {
+			farthest = min(farthest, texelFetch(depth_pyramid, ivec2(x, y), level).r);
+		}
+	}
+	return nearest < farthest;
+}
+
+#endif
 
 layout(push_constant, std430) uniform Params {
 	uint job;
@@ -108,6 +164,9 @@ void main() {
 			visible = false;
 			break;
 		}
+	}
+	if (visible && (j.flags & 1u) != 0u && occlusion.enabled > 0.5 && occluded(centre, extent)) {
+		visible = false;
 	}
 	if (visible) {
 		uint slot = atomicAdd(counters.data[j.counter], 1u);

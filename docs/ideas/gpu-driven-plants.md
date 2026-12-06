@@ -129,9 +129,21 @@ lists are set 1 binding 43.
 - Cloud check: 4,000 boxes under TAA and a shadowed sun, bit-identical on vs off, 74% of instance-views kept; fern
   stand bit-identical; PT unchanged.
 
-**2b, next: two-pass HZB occlusion for the camera** (Nanite, Anvil): draw last frame's survivors, build the depth
-pyramid, test the rest against it and draw the newly visible. Shadow cascades: cull casters whose shadow volume
-falls only on receivers hidden from the camera (Haar and Aaltonen's camera-depth reprojection per cascade).
+**2b, built (6 Dec): the motion pass culls against the prepass's depth.** Moving plants are drawn twice for the
+camera: in the depth prepass (with the static world) and again in the motion pass (colour and motion vectors), which
+is the 52 ms pass. By the motion pass the prepass's depth is complete, so a depth pyramid of it (farthest depth per
+texel, half resolution and down; `depth_pyramid.glsl`; Greene, Kass and Miller 1993) tells for sure which instances
+the depth test would reject. The motion list's MultiMesh elements get their own jobs flagged for occlusion; after
+the prepass, `_mm_cull_dispatch_occlusion()` builds the pyramid and runs them: box corners through the prepass's own
+(depth-corrected, jittered) view projection, the level where the footprint is two texels, hidden when the box's
+nearest depth is behind the farthest depth there. Exact, not temporal: no reprojection and no last-frame list, so
+nothing can pop. Without a usable depth (no prepass, MSAA, reflection probes) the jobs cull by view only.
+Setting `rendering/gpu_driven/occlusion_culling`; benches `--no-occlusion`. Cloud check (FSR 2 so the motion pass
+runs, 4,000 boxes, a wall): 1,048 fewer instances drawn, frame bit-identical to culling off.
+
+**Later: the prepass too (two-pass, Nanite and Anvil).** Draw last frame's visible set into the prepass, build the
+pyramid, test the rest, draw the newly visible. Shadow cascades: cull casters whose shadow falls only on receivers
+hidden from the camera (Haar and Aaltonen's camera-depth reprojection per cascade).
 
 ### Step 3: grass made in compute with per-blade LOD
 
