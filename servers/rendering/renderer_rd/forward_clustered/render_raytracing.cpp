@@ -231,9 +231,17 @@ static bool _rt_merged_mm_entry_expired(const RTMergedMMEntry &p_entry, uint32_t
 static bool _fill_surface_blas_geometry(void *p_mesh_surface, RID p_vertex_buffer_override, RID p_index_buffer_override, bool p_force_uncompressed,
 		RTSurfaceData *r_surf_data, RD::AccelerationStructureGeometry &r_as_geom, uint32_t p_lod);
 
-// Refreshes the entry's private index copy; call only after its BLAS was freed.
-static void _copy_deformed_indices(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_cache_key, RTDeformedCacheEntry &r_entry, uint32_t p_lod) {
+// Refreshes the entry's private index copy; call only after its BLAS was freed. A shared entry (p_private false)
+// drops the copy: the BLAS and hit shading then read the mesh's own index buffer of that LOD, as static BLASes do.
+// Deforming moves vertices, never indices; a mesh edit bumps the surface counter (rebuild) and RD frees a BLAS whose
+// input buffer is freed. Dice meshes are rewritten by the GPU every frame and keep their copy.
+static void _copy_deformed_indices(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_cache_key, RTDeformedCacheEntry &r_entry, uint32_t p_lod, bool p_private = true) {
 	RD *rd = RD::get_singleton();
+	if (!p_private) {
+		_free_rid_if_valid(r_entry.owned_ib);
+		r_entry.owned_ib_index_count = 0;
+		return;
+	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const RID source = mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface, p_lod);
 	const uint32_t index_count = source.is_valid() ? mesh_storage->mesh_surface_get_index_count(p_mesh_surface, p_lod) : 0;
@@ -1774,6 +1782,9 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	// A micromap is LOD 0's and the classic BLAS's alone (cluster templates take theirs in RTClusters).
 	RTOmmEntry *omm = (lod == 0 && !p_source.swept_spheres && !p_source.dice_surface) ? p_source.omm : nullptr;
 	const uint64_t omm_serial = omm ? omm->serial : 0;
+	// Single copies index the mesh's own buffer (lossless; static per process so a BLAS never switches mid-run).
+	static const bool share_indices = GLOBAL_GET("rendering/pathtracing/share_capture_indices");
+	const bool private_indices = !share_indices || p_source.dice_surface || p_source.swept_spheres;
 	bool needs_new_blas = !entry.ptr || !entry.blas_built_once || layout_changed ||
 			entry.cached_key_version != p_source.cache_version ||
 			entry.cached_surface_counter != p_source.surface_counter || entry.cached_lod != lod ||
@@ -1888,7 +1899,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		if (needs_new_blas) {
 			cache_misses++;
 			// The geometry entry and its buffer addresses as for a plain BLAS: hit shading reads the same rows.
-			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod);
+			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod, private_indices);
 			entry.cached_lod = lod;
 			entry.cached_omm_serial = omm_serial; // The templates carry it, not this entry.
 			blas_transform_pool.release(entry.ptr->blas_transform);
@@ -1910,7 +1921,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			entry.ptr->blas = RID(); // Freed with the opacity micromap it carried.
 		}
 		_free_rid_if_valid(entry.ptr->blas);
-		_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod);
+		_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod, private_indices);
 		entry.cached_lod = lod;
 		entry.lss_checked = false;
 		if (!(p_source.swept_spheres && lss_enabled && _populate_swept_spheres_blas(p_mesh_surface, vertex_count, p_source.cache_key, entry, r_dirty_blas_list))) {
