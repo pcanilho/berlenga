@@ -2732,6 +2732,10 @@ void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, c
 	c.view_dag_multiplier = dag_lod ? p_scene_data->lod_distance_multiplier : 1.0f;
 	c.view_dag_floor = dag_lod ? p_scene_data->shadow_lod_floor : 0.0f;
 	c.view_shadow = p_shadow;
+	// A cached shadow layer (multiplier 0): the LOD bands and the cluster LOD above already fall to the cascade's
+	// texel floor alone (distance x 0), as the CPU's shadow_texel_lod; the visibility ranges, which have no such
+	// floor, are left out there (_mm_cull_element()).
+	c.view_camera_free = p_shadow && p_scene_data && p_scene_data->lod_distance_multiplier == 0.0f;
 	c.view_origin = p_transform.origin;
 	c.view_id++;
 	c.view_valid = true;
@@ -2747,7 +2751,8 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		return 0;
 	}
 	GeometryInstanceForwardClustered *inst = p_surface->owner;
-	const bool ranges = _mm_cull_record_ranges(inst);
+	// Every record in a cached shadow layer: a band by the camera's distance would bake into pages no signature tracks.
+	const bool ranges = _mm_cull_record_ranges(inst) && !c.view_camera_free;
 	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid() || inst->instance_count < MM_CULL_MIN_INSTANCES) {
 		return 0;
 	}
@@ -2841,7 +2846,8 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.range[1] = inst->fade_near_end;
 		job.range[2] = inst->fade_far_begin;
 		job.range[3] = inst->fade_far_end;
-		job.cull_flags = layout.cull_flags;
+		// instance_state()'s CULL flags may follow the camera (the grass outer band): not in a cached shadow layer.
+		job.cull_flags = c.view_camera_free ? 0xFFFFFFFF : layout.cull_flags;
 		job.state_time = c.frame_time;
 		job.lod_bands = bands;
 		job.lod_first = p_lod_index;

@@ -1175,6 +1175,9 @@ protected:
 		RID dummy_buffer; // set 1 for a lone mesh
 		RID dummy_set;
 		bool view_shadow = false;
+		// A shadow layer drawn for a cache (lod_distance_multiplier 0, PR 443's whole, rect and band layer draws): what
+		// it draws must not depend on the camera, or pages drawn at different times disagree and never update.
+		bool view_camera_free = false;
 		Vector3 view_origin; // the view's own position (the light's, in a shadow)
 		bool cluster_supported = false;
 	} mm_cull;
