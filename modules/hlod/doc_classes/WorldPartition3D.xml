@@ -87,6 +87,9 @@
 		<member name="max_loading_cells" type="int" setter="set_max_loading_cells" getter="get_max_loading_cells" default="4">
 			Cells loading on workers at once, nearest and highest priority first.
 		</member>
+		<member name="path_tracing_cells" type="bool" setter="set_path_tracing_cells" getter="is_path_tracing_cells" default="true">
+			If [code]true[/code], each streamed cell's geometry gets a top-level acceleration structure partition of its own in the path tracer, so loading or unloading a cell rebuilds only that partition, and the bottom-level acceleration structures of a loaded cell's meshes are built ahead, under the renderer's per-frame budget, while its stand-ins still show. Has no effect where the renderer lacks these calls.
+		</member>
 		<member name="partition_button" type="Callable" setter="" getter="_get_partition_button" default="Callable()">
 			Editor button: [method partition].
 		</member>
