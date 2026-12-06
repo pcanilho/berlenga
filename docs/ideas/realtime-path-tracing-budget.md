@@ -162,6 +162,11 @@ renders the timing heatmap (where the trace spends its time).
 
 ## Results
 
+- Ground material sampling (6 Dec): the S1 sweep (F2, 4090) put face_multiplanar at 21 ms of the 144 ms raster frame,
+  rock detail at 9. Every scan sample is a hex-tiled read of three taps (Mikkelsen, "Practical Real-Time Hex-Tiling",
+  JCGT 11(3) 2022) per projection plane, up to four planes on faces. Taps under 1% of the hex blend and planes under 1%
+  of the face blend are now skipped and the rest renormalised: 1.95 taps a sample on average instead of 3, at most 2%
+  of a weight moved to another tile of the same scan. Waiting on the 4090 for the time and a 100% crop A/B.
 - Mesh LOD for swaying plants (4 Dec): captured surfaces, MultiMeshes included, now trace the level the raster
   draws (its index buffer over the captured vertices; the capture itself is unchanged). Grass bench default view,
   lavapipe 480x270: video memory 3386 to 2717 MB, BLAS triangles built 500k to 273k, refit 1.50 M to 1.02 M, the frame

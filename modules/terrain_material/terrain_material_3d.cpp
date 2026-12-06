@@ -701,6 +701,16 @@ TmProj tm_projection(vec3 p, vec3 n, float scale, bool cliff) {
 	r.w1 = pole_lo ? 0.0 : (1.0 - wu) * wa;
 	r.w2 = wu * (pole_hi ? 1.0 : 1.0 - wa);
 	r.w3 = pole_hi ? 0.0 : wu * wa;
+	// Planes under 1% of the blend are dropped and the rest renormalised: every texture of every layer is sampled
+	// once per plane kept, and the smoothstep tails left a third or fourth plane at a few tenths of a percent over
+	// wide bands of a face.
+	vec4 wq = vec4(r.w0, r.w1, r.w2, r.w3);
+	wq *= step(0.01, wq);
+	wq /= max(wq.x + wq.y + wq.z + wq.w, 1e-6);
+	r.w0 = wq.x;
+	r.w1 = wq.y;
+	r.w2 = wq.z;
+	r.w3 = wq.w;
 	tm_plane(p, tl, k0, scale, r.uv0, r.t0, r.b0, r.d0);
 	if (r.w1 > 0.0) {
 		tm_plane(p, tl, k1, scale, r.uv1, r.t1, r.b1, r.d1);
@@ -1045,8 +1055,16 @@ float tm_terracette_var(vec3 p, vec2 grad, float width) {
 	ivec2 v[3] = ivec2[3](b + ivec2(si, si), b + ivec2(si, 1 - si), b + ivec2(1 - si, si));
 	w = w * w * w * w;
 	w /= max(w.x + w.y + w.z, 1e-6);
+	// Taps under 1% of the blend are skipped and the rest renormalised (Mikkelsen, "Practical Real-Time Hex-Tiling",
+	// JCGT 11(3) 2022: the sharpened weights leave one or two taps over most of the plane): 1.95 taps a sample on
+	// average instead of 3, at most 2% of the weight moved to the other tiles of the same scan.
+	w *= step(0.01, w);
+	w /= max(w.x + w.y + w.z, 1e-6);
 	vec4 acc = vec4(0.0);
 	for (int k = 0; k < 3; k++) {
+		if (w[k] <= 0.0) {
+			continue;
+		}
 		vec2 hh = tm_hex_hash(v[k]);
 		float a = hh.x * 6.2831853;
 		mat2 r = mat2(vec2(cos(a), sin(a)), vec2(-sin(a), cos(a)));
