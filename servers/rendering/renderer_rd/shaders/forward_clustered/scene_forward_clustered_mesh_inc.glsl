@@ -1,0 +1,138 @@
+// Mesh shading path of the Forward+ scene shader (docs/ideas/raster-mesh-shader-clusters.md). Included by the
+// vertex template in its USE_MESH_SHADING variants, which ShaderRD builds twice: as the task stage
+// (MESH_SHADING_TASK) and as the mesh stage (MESH_SHADING_MESH, the vertex code itself, run once per meshlet vertex).
+//
+// A draw launches ceil(meshlet_count / 32) x instance_count task workgroups. Each task invocation tests one meshlet
+// (frustum, normal cone) and the workgroup launches one mesh workgroup per surviving meshlet. Meshlet data and the
+// vertex fetch layout come from the surface's meshlet buffer (mesh_storage_meshlets.cpp):
+//   header words 0-15: vertex buffer address, attribute buffer address, position stride, normal stream offset, normal
+//                      stride, attribute stride, attribute offsets (4 words), arrays present (+ compressed bit 16),
+//                      custom formats, vertex count
+//   records (8 words): center.xyz, radius, cone (4 x snorm8), first vertex word, first triangle word,
+//                      vertex_count | triangle_count << 8
+
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+
+#define MESH_TASK_GROUP 32
+#define MESH_MAX_VERTICES 64
+#define MESH_MAX_TRIANGLES 124
+#define MESH_HEADER_WORDS 16
+#define MESH_RECORD_WORDS 8
+
+#define MESH_FLAG_CULL 1 // Frustum culling: the material moves no vertex.
+#define MESH_FLAG_CULL_BACK 2 // Normal cone culling too: back faces are culled and the winding is not flipped.
+#define MESH_FLAG_CULL_FRONT 4 // Normal cone culling of meshlets facing only the camera: front faces are culled.
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer MeshWords {
+	uint w[];
+}
+
+struct MeshTaskPayload {
+	uint instance_offset;
+	uint meshlets[MESH_TASK_GROUP];
+};
+
+taskPayloadSharedEXT MeshTaskPayload mesh_payload;
+
+uvec2 mesh_address_add(uvec2 p_address, uint p_bytes) {
+	uint lo = p_address.x + p_bytes;
+	return uvec2(lo, p_address.y + (lo < p_address.x ? 1u : 0u));
+}
+
+#ifdef MESH_SHADING_TASK
+
+layout(local_size_x = MESH_TASK_GROUP) in;
+
+shared uint mesh_task_count;
+
+// Sphere against the six clip planes of projection * view * model (Gribb and Hartmann), in model space.
+bool mesh_sphere_in_frustum(mat4 p_clip_from_model, vec3 p_center, float p_radius) {
+	mat4 m = transpose(p_clip_from_model);
+	vec4 planes[6] = vec4[](m[3] + m[0], m[3] - m[0], m[3] + m[1], m[3] - m[1], m[2], m[3] - m[2]);
+	for (int i = 0; i < 6; i++) {
+		float len = length(planes[i].xyz);
+		if (dot(planes[i].xyz, p_center) + planes[i].w < -p_radius * len) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void main() {
+	if (gl_LocalInvocationIndex == 0) {
+		mesh_task_count = 0;
+	}
+	barrier();
+
+	const uint instance_offset = gl_WorkGroupID.y;
+	const uint meshlet = gl_WorkGroupID.x * MESH_TASK_GROUP + gl_LocalInvocationIndex;
+	bool visible = meshlet < draw_call.meshlet_count;
+
+	// Culling needs the meshlet where the vertex code leaves it: MESH_FLAG_CULL only for materials that move no vertex.
+	if (visible && !sc_multimesh() && bool(draw_call.mesh_flags & MESH_FLAG_CULL)) {
+		uint instance_index = draw_call.instance_index + instance_offset;
+		MeshWords m = MeshWords(draw_call.meshlet_address);
+		uint r = MESH_HEADER_WORDS + (draw_call.meshlet_first + meshlet) * MESH_RECORD_WORDS;
+		vec3 center = vec3(uintBitsToFloat(m.w[r + 0]), uintBitsToFloat(m.w[r + 1]), uintBitsToFloat(m.w[r + 2]));
+		float radius = uintBitsToFloat(m.w[r + 3]);
+		mat3x4 t = instances.data[instance_index].transform;
+		mat4 model_matrix = transpose(mat4(t[0], t[1], t[2], vec4(0.0, 0.0, 0.0, 1.0)));
+		mat3x4 vt = scene_data_block.data.view_matrix;
+		mat4 view_matrix = transpose(mat4(vt[0], vt[1], vt[2], vec4(0.0, 0.0, 0.0, 1.0)));
+		mat4 clip_from_model = scene_data_block.data.projection_matrix * view_matrix * model_matrix;
+		visible = mesh_sphere_in_frustum(clip_from_model, center, radius);
+
+		// Normal cone (meshoptimizer: dot(center - camera, axis) >= cutoff * |center - camera| + radius rejects), only
+		// when back faces are culled and the scale keeps handedness.
+		if (visible && bool(draw_call.mesh_flags & (MESH_FLAG_CULL_BACK | MESH_FLAG_CULL_FRONT))) {
+			uint c = m.w[r + 4];
+			vec4 cone = unpackSnorm4x8(c);
+			// meshoptimizer's test rejects meshlets whose every triangle faces away; flipping the axis rejects those
+			// whose every triangle faces the camera, for passes that cull front faces (checked on lavapipe: shadows
+			// match the vertex path, and the unflipped axis there loses shadow).
+			if (bool(draw_call.mesh_flags & MESH_FLAG_CULL_FRONT)) {
+				cone.xyz = -cone.xyz;
+			}
+			if (cone.w < 1.0) {
+				mat4 model_from_view = inverse(view_matrix * model_matrix);
+				if (scene_data_block.data.projection_matrix[3][3] != 0.0) {
+					// Orthographic: a direction, not a point.
+					vec3 view_dir = normalize((model_from_view * vec4(0.0, 0.0, -1.0, 0.0)).xyz);
+					visible = dot(view_dir, cone.xyz) < cone.w;
+				} else {
+					vec3 camera = (model_from_view * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+					vec3 d = center - camera;
+					visible = dot(d, cone.xyz) < cone.w * length(d) + radius;
+				}
+			}
+		}
+	}
+
+	if (visible) {
+		uint slot = atomicAdd(mesh_task_count, 1);
+		mesh_payload.meshlets[slot] = draw_call.meshlet_first + meshlet;
+	}
+	if (gl_LocalInvocationIndex == 0) {
+		mesh_payload.instance_offset = instance_offset;
+	}
+	barrier();
+	EmitMeshTasksEXT(mesh_task_count, 1, 1);
+}
+
+#endif // MESH_SHADING_TASK
+
+#ifdef MESH_SHADING_MESH
+
+layout(local_size_x = MESH_TASK_GROUP) in;
+layout(triangles, max_vertices = MESH_MAX_VERTICES, max_primitives = MESH_MAX_TRIANGLES) out;
+
+// Vertex built-ins the vertex code writes or reads (ShaderRD renames them in this stage).
+vec4 mesh_gl_position;
+float mesh_gl_point_size;
+uint mesh_vertex_index;
+uint mesh_instance_offset;
+
+void mesh_store_varyings(uint v); // Defined by ShaderRD after the code.
+
+#endif // MESH_SHADING_MESH

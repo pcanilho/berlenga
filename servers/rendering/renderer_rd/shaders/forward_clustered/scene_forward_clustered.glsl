@@ -36,6 +36,13 @@ uint vertex_record_fade;
 #include "rt_capture_inc.glsl"
 #endif
 
+#ifdef USE_MESH_SHADING
+// Mesh shading variant: the task stage (culls meshlets, launches the mesh stage) and the mesh stage's declarations.
+#include "scene_forward_clustered_mesh_inc.glsl"
+#endif
+
+#ifndef MESH_SHADING_TASK
+
 #define SHADER_IS_SRGB false
 #define SHADER_SPACE_FAR 0.0
 #ifdef MODE_RT_CAPTURE
@@ -108,6 +115,10 @@ layout(location = 13) in vec4 previous_normal_attrib;
 #endif
 
 #endif // MOTION_VECTORS
+
+#ifdef MESH_SHADING_MESH
+#include "scene_forward_clustered_mesh_fetch_inc.glsl"
+#endif
 
 void axis_angle_to_tbn(vec3 axis, float angle, out vec3 tangent, out vec3 binormal, out vec3 normal) {
 	float c = cos(angle);
@@ -260,7 +271,9 @@ uint cluster_get_range_clip_mask(uint i, uint z_min, uint z_max) {
 layout(location = 14) out vec2 point_coord_interp;
 #endif
 
+#ifndef MESH_SHADING_MESH
 invariant gl_Position;
+#endif
 
 #GLOBALS
 
@@ -966,6 +979,9 @@ vec4 previous_vertex_clip(vec3 p_vertex, uint p_instance_index) {
 }
 #endif
 
+#ifdef MESH_SHADING_MESH
+void vertex_main() {
+#else
 void main() {
 #ifdef MODE_VISIBILITY_IDS
 	uint visibility_key = 0u;
@@ -983,6 +999,7 @@ void main() {
 		visibility_key = (sc_multimesh() && cull_list != 0u) ? (0x80000000u | (cull_list - 1u + uint(vertex_instance_index))) : 0u;
 #endif
 	}
+#endif
 	uint instance_index = draw_call.instance_index;
 	if (!sc_multimesh()) {
 		instance_index += INSTANCE_INDEX;
@@ -1099,6 +1116,8 @@ void main() {
 	}
 #endif
 }
+
+#endif // !MESH_SHADING_TASK
 
 #[fragment]
 
