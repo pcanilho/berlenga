@@ -718,6 +718,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				RD::get_singleton()->draw_list_draw(draw_list, false, mesh_storage->mesh_surface_get_vertex_count(mesh_surface), instance_count * 6);
 			} else if (indirect) {
 				RD::get_singleton()->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base), surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE, 1, 0);
+			} else if (element_info.cull_command != 0 && index_array_rd.is_valid()) {
+				// Culled per view on the GPU: as many instances as survived (MultiMeshCull).
+				RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (element_info.cull_command - 1) * 5 * sizeof(uint32_t), 1, 0);
 			} else {
 				RD::get_singleton()->draw_list_draw(draw_list, index_array_rd.is_valid(), instance_count);
 			}
@@ -1120,6 +1123,13 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		instance_data.material_feedback_index = material_feedback_index;
 		instance_data.set_uv_scale(uv_scale);
 
+		// MultiMesh culling (docs/ideas/gpu-driven-plants.md, step 2): the pad holds 1 + the job's index list offset, which
+		// the vertex stage reads its record through; 0 draws every record.
+		uint32_t cull_list_offset = 0;
+		const uint32_t cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset);
+		const uint32_t cull_list = cull_command ? cull_list_offset + 1 : 0;
+		memcpy(&instance_data.compressed_aabb_position[3], &cull_list, sizeof(uint32_t));
+
 		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
 
 		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid();
@@ -1142,6 +1152,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		RenderElementInfo &element_info = rl->element_info[p_offset + i];
 
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0xFFF);
+		element_info.cull_command = cull_command;
 
 		if (cant_repeat) {
 			prev_surface = nullptr;
@@ -2242,8 +2253,567 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 	}
 }
 
+/* Instance state (docs/ideas/gpu-driven-plants.md) */
+
+void RenderForwardClustered::_gather_instance_state(RenderGeometryInstance *p_instance, uint64_t p_frame) {
+	GeometryInstanceForwardClustered *ginstance = static_cast<GeometryInstanceForwardClustered *>(p_instance);
+	if (ginstance->instance_state_material.is_null() || ginstance->data->base_type != RSE::INSTANCE_MULTIMESH) {
+		return;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	SceneShaderForwardClustered::MaterialData *md = static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(ginstance->instance_state_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+	if (!md || !md->shader_data || !md->shader_data->instance_state.valid) {
+		return;
+	}
+	RendererRD::MeshStorage::MultiMeshStateLayout layout;
+	if (!mesh_storage->multimesh_get_instance_state_layout(ginstance->data->base, layout) || layout.count == 0 || layout.per < md->shader_data->instance_state.per) {
+		return;
+	}
+	// Once a frame per MultiMesh: a second instance drawing the same MultiMesh elsewhere reads the first one's state.
+	if (!mesh_storage->multimesh_claim_instance_state(ginstance->data->base, p_frame)) {
+		return;
+	}
+
+	struct Params {
+		float model[12];
+		float prev_model[12];
+		uint32_t count;
+		uint32_t stride;
+		uint32_t color_offset;
+		uint32_t custom_offset;
+		uint32_t current_base;
+		uint32_t previous_base;
+		uint32_t per;
+		uint32_t format_2d;
+	};
+	static_assert(sizeof(Params) == 128);
+	Params p;
+	RendererRD::MaterialStorage::store_transform_transposed_3x4(ginstance->transform, p.model);
+	RendererRD::MaterialStorage::store_transform_transposed_3x4(ginstance->prev_transform, p.prev_model);
+	p.count = layout.count;
+	p.stride = layout.stride;
+	p.color_offset = layout.color_offset;
+	p.custom_offset = layout.custom_offset;
+	p.current_base = layout.current_base;
+	p.previous_base = layout.previous_base;
+	p.per = layout.per;
+	p.format_2d = layout.format_2d ? 1 : 0;
+	const uint32_t at = instance_state_params.size();
+	instance_state_params.resize(at + sizeof(Params));
+	memcpy(instance_state_params.ptr() + at, &p, sizeof(Params));
+
+	InstanceStateDispatch d;
+	d.multimesh = ginstance->data->base;
+	d.material = ginstance->instance_state_material;
+	d.pipeline = md->shader_data->instance_state.pipeline;
+	d.count = layout.count;
+	instance_state_dispatches.push_back(d);
+}
+
+void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data) {
+	if (p_render_data == nullptr || p_render_data->scene_data == nullptr) {
+		return;
+	}
+	// Off: no state is written, so every vertex() works the values out itself (the A/B baseline).
+	if (!GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state")) {
+		return;
+	}
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	instance_state_dispatches.clear();
+	instance_state_params.clear();
+	if (p_render_data->instances) {
+		for (uint32_t i = 0; i < p_render_data->instances->size(); i++) {
+			_gather_instance_state((*p_render_data->instances)[i], frame);
+		}
+	}
+	for (int s = 0; s < p_render_data->render_shadow_count; s++) {
+		const RendererSceneRender::RenderShadowData &sd = p_render_data->render_shadows[s];
+		for (uint32_t i = 0; i < sd.instances.size(); i++) {
+			_gather_instance_state(sd.instances[i], frame);
+		}
+		for (uint32_t i = 0; i < sd.dynamic_instances.size(); i++) {
+			_gather_instance_state(sd.dynamic_instances[i], frame);
+		}
+	}
+	if (p_render_data->rt_instances) {
+		// Traced but not drawn: the path tracer's capture runs vertex() on them too.
+		for (uint32_t i = 0; i < p_render_data->rt_instances->size(); i++) {
+			_gather_instance_state((*p_render_data->rt_instances)[i], frame);
+		}
+	}
+	if (instance_state_dispatches.is_empty()) {
+		return;
+	}
+
+	RD *rd = RD::get_singleton();
+	SceneShaderForwardClustered &ss = scene_shader;
+	const uint32_t needed = instance_state_dispatches.size();
+	if (needed > instance_state_params_capacity) {
+		if (instance_state_params_buffer.is_valid()) {
+			rd->free_rid(instance_state_params_buffer); // Its uniform set goes with it.
+		}
+		instance_state_params_capacity = MAX(needed, instance_state_params_capacity * 2);
+		instance_state_params_buffer = rd->storage_buffer_create(instance_state_params_capacity * 128);
+		instance_state_frame_set = RID();
+	}
+	if (instance_state_frame_buffer.is_null()) {
+		instance_state_frame_buffer = rd->uniform_buffer_create(sizeof(float) * 36);
+		instance_state_frame_set = RID();
+	}
+	rd->buffer_update(instance_state_params_buffer, 0, instance_state_params.size(), instance_state_params.ptr());
+
+	// The times the scene's UBO holds (RenderSceneDataRD::update_ubo()), to the bit: vertex() compares them.
+	const RenderSceneDataRD *sd = p_render_data->scene_data;
+	float frame_data[36] = {};
+	RendererRD::MaterialStorage::store_transform(sd->main_cam_transform, frame_data);
+	RendererRD::MaterialStorage::store_transform(sd->main_cam_transform, frame_data + 16); // The scene's previous main camera is this one.
+	float time = sd->time;
+	float prev_time = sd->time;
+	prev_time -= sd->time_step;
+	frame_data[32] = time;
+	frame_data[33] = prev_time;
+	rd->buffer_update(instance_state_frame_buffer, 0, sizeof(frame_data), frame_data);
+
+	if (instance_state_frame_set.is_null() || !rd->uniform_set_is_valid(instance_state_frame_set)) {
+		Vector<RD::Uniform> uniforms;
+		RD::Uniform u;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.binding = 0;
+		u.append_id(instance_state_params_buffer);
+		uniforms.push_back(u);
+		RD::Uniform uf;
+		uf.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+		uf.binding = 1;
+		uf.append_id(instance_state_frame_buffer);
+		uniforms.push_back(uf);
+		instance_state_frame_set = rd->uniform_set_create(uniforms, ss.instance_state_default_shader_rd, SceneShaderForwardClustered::INSTANCE_STATE_SET_FRAME);
+	}
+	RID base_set = ss.get_instance_state_base_uniform_set();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+
+	RENDER_TIMESTAMP("Instance State"); // Ends at the next timestamp (Prepare 3D Scene): its GPU cost in --gpu-profile.
+	rd->draw_command_begin_label("Instance State");
+	RD::ComputeListID compute_list = rd->compute_list_begin();
+	RID bound_pipeline;
+	for (uint32_t i = 0; i < instance_state_dispatches.size(); i++) {
+		const InstanceStateDispatch &d = instance_state_dispatches[i];
+		SceneShaderForwardClustered::MaterialData *md = static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(d.material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+		if (!md || !md->shader_data || !md->shader_data->instance_state.valid) {
+			continue;
+		}
+		RID mm_set = mesh_storage->multimesh_get_instance_state_compute_set(d.multimesh, ss.instance_state_default_shader_rd, SceneShaderForwardClustered::INSTANCE_STATE_SET_MULTIMESH);
+		if (mm_set.is_null()) {
+			continue;
+		}
+		const bool has_material_set = md->shader_data->instance_state.ubo_size > 0 || !md->shader_data->instance_state.texture_uniforms.is_empty();
+		RID material_set = has_material_set ? md->get_instance_state_uniform_set() : RID();
+		if (has_material_set && material_set.is_null()) {
+			continue; // Its uniforms are not uploaded yet: vertex() works the values out this frame.
+		}
+		if (d.pipeline != bound_pipeline) {
+			rd->compute_list_bind_compute_pipeline(compute_list, d.pipeline);
+			bound_pipeline = d.pipeline;
+			rd->compute_list_bind_uniform_set(compute_list, base_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_BASE);
+			rd->compute_list_bind_uniform_set(compute_list, instance_state_frame_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_FRAME);
+		}
+		rd->compute_list_bind_uniform_set(compute_list, mm_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_MULTIMESH);
+		if (material_set.is_valid()) {
+			rd->compute_list_bind_uniform_set(compute_list, material_set, SceneShaderForwardClustered::INSTANCE_STATE_SET_MATERIAL);
+		}
+		uint32_t push[4] = { i, 0, 0, 0 };
+		rd->compute_list_set_push_constant(compute_list, push, sizeof(push));
+		rd->compute_list_dispatch_threads(compute_list, d.count, 1, 1);
+	}
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+}
+
+/* MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2) */
+
+// Records below this many are drawn as they are: a job and an indirect draw cost more than they save.
+static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
+
+void RenderForwardClustered::_mm_cull_begin() {
+	MultiMeshCull &c = mm_cull;
+	c.view_valid = false;
+	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
+	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_MM_CULL_STATS") == "1";
+	if (stats && c.jobs_dispatched > 0) {
+		const Vector<uint8_t> counts = RD::get_singleton()->buffer_get_data(c.counter_buffer, 0, c.jobs_dispatched * sizeof(uint32_t));
+		const uint32_t *kept = reinterpret_cast<const uint32_t *>(counts.ptr());
+		uint64_t total = 0;
+		uint64_t drawn = 0;
+		for (uint32_t i = 0; i < c.jobs_dispatched; i++) {
+			total += c.jobs[i].count;
+			drawn += kept[i];
+		}
+		print_line(vformat("MM_CULL jobs=%d commands=%d instances=%d drawn=%d (%.1f%%)", c.jobs_dispatched, c.commands_dispatched, total, drawn, total ? 100.0 * double(drawn) / double(total) : 0.0));
+	}
+	c.jobs.clear();
+	c.job_multimesh.clear();
+	c.job_of.clear();
+	c.commands.clear();
+	c.command_counters.clear();
+	c.list_used = 0;
+	c.jobs_dispatched = 0;
+	c.commands_dispatched = 0;
+	c.view_occlusion = false;
+	c.occlusion_pending = false;
+	if (!GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling")) {
+		return;
+	}
+	// Grow to what the last frame wanted (and a first size): a job that does not fit is drawn uncut this frame.
+	RD *rd = RD::get_singleton();
+	bool remade = false;
+	auto grow = [&](uint32_t p_needed, uint32_t p_min, uint32_t &r_capacity) -> bool {
+		uint32_t want = MAX(p_needed + p_needed / 4, p_min);
+		if (r_capacity >= want && r_capacity >= p_min) {
+			return false;
+		}
+		r_capacity = MAX(want, r_capacity * 2);
+		return true;
+	};
+	if (grow(c.job_needed, 256, c.job_capacity)) {
+		if (c.job_buffer.is_valid()) {
+			rd->free_rid(c.job_buffer);
+			rd->free_rid(c.counter_buffer);
+		}
+		c.job_buffer = rd->storage_buffer_create(c.job_capacity * sizeof(MultiMeshCull::Job));
+		c.counter_buffer = rd->storage_buffer_create(c.job_capacity * sizeof(uint32_t));
+		remade = true;
+	}
+	if (grow(c.list_needed, 1 << 18, c.list_capacity)) {
+		if (c.list_buffer.is_valid()) {
+			rd->free_rid(c.list_buffer);
+		}
+		c.list_buffer = rd->storage_buffer_create(c.list_capacity * sizeof(uint32_t));
+		remade = true;
+	}
+	if (grow(c.command_needed, 1024, c.command_capacity)) {
+		if (c.command_buffer.is_valid()) {
+			rd->free_rid(c.command_buffer);
+			rd->free_rid(c.command_counter_buffer);
+		}
+		c.command_buffer = rd->storage_buffer_create(c.command_capacity * 5 * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		c.command_counter_buffer = rd->storage_buffer_create(c.command_capacity * sizeof(uint32_t));
+		remade = true;
+	}
+	if (remade || c.frame_set.is_null() || !rd->uniform_set_is_valid(c.frame_set)) {
+		Vector<RD::Uniform> uniforms;
+		const RID buffers[5] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer };
+		for (int i = 0; i < 5; i++) {
+			RD::Uniform u;
+			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			u.binding = i;
+			u.append_id(buffers[i]);
+			uniforms.push_back(u);
+		}
+		c.frame_set = rd->uniform_set_create(uniforms, c.shader.version_get_shader(c.shader_version, 0), 0);
+	}
+	c.job_needed = 0;
+	c.list_needed = 0;
+	c.command_needed = 0;
+}
+
+void RenderForwardClustered::_mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow) {
+	MultiMeshCull &c = mm_cull;
+	c.view_valid = false;
+	if (c.job_buffer.is_null() || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling")) {
+		return;
+	}
+	const Vector<Plane> planes = p_projection.get_projection_planes(p_transform);
+	ERR_FAIL_COND(planes.size() != 6);
+	c.view_plane_count = 0;
+	for (int i = 0; i < 6; i++) {
+		// A shadow keeps what lies between the light and its near plane: those casters still shade the view.
+		if (p_shadow && i == Projection::PLANE_NEAR) {
+			continue;
+		}
+		c.view_planes[c.view_plane_count++] = planes[i];
+	}
+	c.view_id++;
+	c.view_valid = true;
+}
+
+uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset) {
+	MultiMeshCull &c = mm_cull;
+	if (!c.view_valid) {
+		return 0;
+	}
+	GeometryInstanceForwardClustered *inst = p_surface->owner;
+	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid() || inst->instance_count < MM_CULL_MIN_INSTANCES) {
+		return 0;
+	}
+	if (p_surface->shader && p_surface->shader->uses_point_size) {
+		return 0;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(p_surface->surface, p_lod_index);
+	if (index_count == 0) {
+		return 0; // Not indexed.
+	}
+
+	const bool occlusion = c.view_occlusion;
+	const uint64_t key = (uint64_t(uintptr_t(inst)) << 16) ^ uint64_t(c.view_id & 0x7FFF) ^ (occlusion ? 0x8000 : 0);
+	uint32_t job_index;
+	const uint32_t *found = c.job_of.getptr(key);
+	if (found) {
+		job_index = *found;
+	} else {
+		RendererRD::MeshStorage::MultiMeshCullLayout layout;
+		if (!mesh_storage->multimesh_get_cull_layout(inst->data->base, layout) || layout.count == 0) {
+			return 0;
+		}
+		const uint32_t count = MIN(layout.count, inst->instance_count);
+		c.job_needed = MAX(c.job_needed, c.jobs.size() + 1);
+		c.list_needed = MAX(c.list_needed, c.list_used + count);
+		if (c.jobs.size() + 1 > c.job_capacity || c.list_used + count > c.list_capacity) {
+			return 0;
+		}
+		MultiMeshCull::Job job = {};
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
+		// The mesh's box (custom AABB when set), grown by a third of its longest side: wind and other vertex motion move
+		// a plant past its rest box, and a cut that is too tight shows as a plant or shadow popping at the view's edge.
+		const AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
+		const float margin = 0.33f * float(aabb.get_longest_axis_size());
+		job.aabb_position[0] = aabb.position.x;
+		job.aabb_position[1] = aabb.position.y;
+		job.aabb_position[2] = aabb.position.z;
+		job.aabb_position[3] = margin;
+		job.aabb_size[0] = aabb.size.x;
+		job.aabb_size[1] = aabb.size.y;
+		job.aabb_size[2] = aabb.size.z;
+		for (uint32_t i = 0; i < c.view_plane_count; i++) {
+			job.planes[i][0] = c.view_planes[i].normal.x;
+			job.planes[i][1] = c.view_planes[i].normal.y;
+			job.planes[i][2] = c.view_planes[i].normal.z;
+			job.planes[i][3] = c.view_planes[i].d;
+		}
+		job.plane_count = c.view_plane_count;
+		job.count = count;
+		job.stride = layout.stride;
+		job.base = layout.base;
+		job.format_2d = layout.format_2d ? 1 : 0;
+		job.list_offset = c.list_used;
+		job.counter = c.jobs.size();
+		job.flags = occlusion ? 1 : 0;
+		c.occlusion_pending = c.occlusion_pending || occlusion;
+		c.list_used += count;
+		job_index = c.jobs.size();
+		c.jobs.push_back(job);
+		c.job_multimesh.push_back(inst->data->base);
+		c.job_of.insert(key, job_index);
+	}
+
+	const uint32_t command = c.commands.size() / 5;
+	c.command_needed = MAX(c.command_needed, command + 1);
+	if (command + 1 > c.command_capacity) {
+		return 0;
+	}
+	c.commands.push_back(index_count);
+	c.commands.push_back(0); // instance count, from the job's counter
+	c.commands.push_back(0);
+	c.commands.push_back(0);
+	c.commands.push_back(0);
+	c.command_counters.push_back(c.jobs[job_index].counter);
+	r_list_offset = c.jobs[job_index].list_offset;
+	return command + 1;
+}
+
+void RenderForwardClustered::_mm_cull_dispatch() {
+	MultiMeshCull &c = mm_cull;
+	const uint32_t job_count = c.jobs.size();
+	const uint32_t command_count = c.commands.size() / 5;
+	if (job_count == c.jobs_dispatched && command_count == c.commands_dispatched) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const uint32_t j0 = c.jobs_dispatched;
+	const uint32_t c0 = c.commands_dispatched;
+	if (job_count > j0) {
+		rd->buffer_update(c.job_buffer, j0 * sizeof(MultiMeshCull::Job), (job_count - j0) * sizeof(MultiMeshCull::Job), c.jobs.ptr() + j0);
+		LocalVector<uint32_t> zeros;
+		zeros.resize(job_count - j0);
+		memset(zeros.ptr(), 0, zeros.size() * sizeof(uint32_t));
+		rd->buffer_update(c.counter_buffer, j0 * sizeof(uint32_t), zeros.size() * sizeof(uint32_t), zeros.ptr());
+	}
+	if (command_count > c0) {
+		rd->buffer_update(c.command_buffer, c0 * 5 * sizeof(uint32_t), (command_count - c0) * 5 * sizeof(uint32_t), c.commands.ptr() + c0 * 5);
+		rd->buffer_update(c.command_counter_buffer, c0 * sizeof(uint32_t), (command_count - c0) * sizeof(uint32_t), c.command_counters.ptr() + c0);
+	}
+
+	RENDER_TIMESTAMP("MultiMesh Cull");
+	rd->draw_command_begin_label("MultiMesh Cull");
+	RD::ComputeListID list = rd->compute_list_begin();
+	if (job_count > j0) {
+		rd->compute_list_bind_compute_pipeline(list, c.pipeline_cull);
+		rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+		const RID shader = c.shader.version_get_shader(c.shader_version, 0);
+		rd->compute_list_bind_uniform_set(list, _mm_cull_occlusion_set(RID()), 2);
+		for (uint32_t i = j0; i < job_count; i++) {
+			if (c.jobs[i].flags & 1) {
+				continue; // After the depth prepass (_mm_cull_dispatch_occlusion()).
+			}
+			RID set = mesh_storage->multimesh_get_cull_compute_set(c.job_multimesh[i], shader, 1);
+			if (set.is_null()) {
+				continue; // Its counter stays 0: the draw draws nothing, as the MultiMesh has no records.
+			}
+			rd->compute_list_bind_uniform_set(list, set, 1);
+			uint32_t push[4] = { i, 0, 0, 0 };
+			rd->compute_list_set_push_constant(list, push, sizeof(push));
+			rd->compute_list_dispatch_threads(list, c.jobs[i].count, 1, 1);
+		}
+		rd->compute_list_add_barrier(list);
+	}
+	if (command_count > c0) {
+		rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
+		rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+		uint32_t push[4] = { c0, command_count, 0, 0 };
+		rd->compute_list_set_push_constant(list, push, sizeof(push));
+		rd->compute_list_dispatch_threads(list, command_count - c0, 1, 1);
+	}
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+	c.jobs_dispatched = job_count;
+	c.commands_dispatched = command_count;
+}
+
+RID RenderForwardClustered::_mm_cull_occlusion_set(RID p_pyramid) {
+	RD *rd = RD::get_singleton();
+	MultiMeshCull &c = mm_cull;
+	RID texture = p_pyramid;
+	if (texture.is_null()) {
+		texture = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+	}
+	LocalVector<RD::Uniform> uniforms;
+	RD::Uniform t;
+	t.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+	t.binding = 0;
+	t.append_id(texture);
+	uniforms.push_back(t);
+	RD::Uniform b;
+	b.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+	b.binding = 1;
+	b.append_id(c.occlusion_buffer);
+	uniforms.push_back(b);
+	return UniformSetCacheRD::get_singleton()->get_cache_vec(c.shader.version_get_shader(c.shader_version, 0), 2, uniforms);
+}
+
+void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth) {
+	MultiMeshCull &c = mm_cull;
+	if (!c.occlusion_pending) {
+		return;
+	}
+	c.occlusion_pending = false;
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+
+	// The pyramid of the prepass's depth (internal resolution), farthest depth per texel.
+	RID pyramid;
+	float occlusion_data[20] = {};
+	if (p_have_depth && p_render_buffers.is_valid() && p_render_data->scene_data->view_count == 1 && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling")) {
+		const Size2i depth_size = p_render_buffers->get_internal_size();
+		const Size2i size0 = Size2i(MAX((depth_size.x + 1) / 2, 1), MAX((depth_size.y + 1) / 2, 1));
+		const uint32_t levels = Image::get_image_required_mipmaps(size0.x, size0.y, Image::FORMAT_RF) + 1;
+		static const StringName name = SNAME("mm_depth_pyramid");
+		if (p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, name) && p_render_buffers->get_texture_slice_size(RB_SCOPE_FORWARD_CLUSTERED, name, 0) != size0) {
+			p_render_buffers->clear_context(RB_SCOPE_FORWARD_CLUSTERED); // Not expected: render buffers are remade on resize.
+		}
+		if (!p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, name)) {
+			p_render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, name, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size0, 1, levels);
+		}
+		pyramid = p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, name);
+		const RID depth = p_render_buffers->get_depth_texture();
+
+		RENDER_TIMESTAMP("Depth Pyramid");
+		rd->draw_command_begin_label("Depth Pyramid");
+		RD::ComputeListID list = rd->compute_list_begin();
+		Size2i source_size = depth_size;
+		for (uint32_t level = 0; level < levels; level++) {
+			const Size2i dest_size = p_render_buffers->get_texture_slice_size(RB_SCOPE_FORWARD_CLUSTERED, name, level);
+			LocalVector<RD::Uniform> uniforms;
+			RD::Uniform src;
+			src.binding = 0;
+			if (level == 0) {
+				src.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+				src.append_id(depth);
+			} else {
+				src.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+				src.append_id(p_render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, name, 0, level - 1));
+			}
+			uniforms.push_back(src);
+			RD::Uniform dst;
+			dst.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+			dst.binding = 1;
+			dst.append_id(p_render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, name, 0, level));
+			uniforms.push_back(dst);
+			const RID shader = c.pyramid_shader.version_get_shader(c.pyramid_shader_version, level == 0 ? 0 : 1);
+			rd->compute_list_bind_compute_pipeline(list, level == 0 ? c.pipeline_pyramid_from_depth : c.pipeline_pyramid_from_level);
+			rd->compute_list_bind_uniform_set(list, UniformSetCacheRD::get_singleton()->get_cache_vec(shader, 0, uniforms), 0);
+			int32_t push[4] = { source_size.x, source_size.y, dest_size.x, dest_size.y };
+			rd->compute_list_set_push_constant(list, push, sizeof(push));
+			rd->compute_list_dispatch_threads(list, dest_size.x, dest_size.y, 1);
+			rd->compute_list_add_barrier(list);
+			source_size = dest_size;
+		}
+		rd->compute_list_end();
+		rd->draw_command_end_label();
+
+		// The prepass's own view projection (RenderSceneDataRD::update_ubo()), so clip z / w is the depth it wrote.
+		const RenderSceneDataRD *sd = p_render_data->scene_data;
+		Projection correction;
+		correction.set_depth_correction(sd->flip_y);
+		correction.add_jitter_offset(sd->taa_jitter);
+		const Projection view_projection = correction * sd->cam_projection * Projection(sd->cam_transform.affine_inverse());
+		RendererRD::MaterialStorage::store_camera(view_projection, occlusion_data);
+		occlusion_data[16] = size0.x;
+		occlusion_data[17] = size0.y;
+		occlusion_data[18] = levels;
+		occlusion_data[19] = 1.0;
+	}
+	rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
+
+	RENDER_TIMESTAMP("MultiMesh Occlusion Cull");
+	rd->draw_command_begin_label("MultiMesh Occlusion Cull");
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, c.pipeline_cull);
+	rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+	rd->compute_list_bind_uniform_set(list, _mm_cull_occlusion_set(pyramid), 2);
+	const RID cull_shader = c.shader.version_get_shader(c.shader_version, 0);
+	for (uint32_t i = 0; i < c.jobs_dispatched; i++) {
+		if (!(c.jobs[i].flags & 1)) {
+			continue;
+		}
+		RID set = mesh_storage->multimesh_get_cull_compute_set(c.job_multimesh[i], cull_shader, 1);
+		if (set.is_null()) {
+			continue;
+		}
+		rd->compute_list_bind_uniform_set(list, set, 1);
+		uint32_t push[4] = { i, 0, 0, 0 };
+		rd->compute_list_set_push_constant(list, push, sizeof(push));
+		rd->compute_list_dispatch_threads(list, c.jobs[i].count, 1, 1);
+	}
+	rd->compute_list_add_barrier(list);
+	// Every command again: those of the occlusion jobs now have their counts.
+	rd->compute_list_bind_compute_pipeline(list, c.pipeline_fill);
+	rd->compute_list_bind_uniform_set(list, c.frame_set, 0);
+	uint32_t push[4] = { 0, c.commands_dispatched, 0, 0 };
+	rd->compute_list_set_push_constant(list, push, sizeof(push));
+	rd->compute_list_dispatch_threads(list, MAX(c.commands_dispatched, 1u), 1, 1);
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+}
+
+RID RenderForwardClustered::_mm_cull_list_buffer() const {
+	return mm_cull.list_buffer.is_valid() ? mm_cull.list_buffer : RendererRD::MeshStorage::get_singleton()->get_instance_state_dummy_buffer();
+}
+
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	scene_state.used_uniform_buffer_count = 0;
+
+	_update_instance_states(p_render_data);
+	_mm_cull_begin();
 
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
@@ -2452,10 +3022,18 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 
 	int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
+	if (p_render_data->scene_data->view_count == 1) {
+		_mm_cull_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false);
+	}
 	_fill_instance_data(RENDER_LIST_OPAQUE, render_info);
+	// The motion pass draws after the depth prepass: its MultiMeshes also cull against the prepass's depth.
+	mm_cull.view_occlusion = true;
 	_fill_instance_data(RENDER_LIST_MOTION, render_info);
+	mm_cull.view_occlusion = false;
 	_fill_instance_data(RENDER_LIST_ALPHA, render_info);
 	_fill_instance_data(RENDER_LIST_OIT, render_info);
+	_mm_cull_clear_view();
+	_mm_cull_dispatch();
 
 	RD::get_singleton()->draw_command_end_label();
 
@@ -2722,6 +3300,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	if (current_cluster_builder) {
 		base_specialization.cluster_has_area_light = current_cluster_builder->get_cluster_count_by_type(ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT) != 0;
 	}
+
+	// The motion pass's MultiMeshes against the prepass's depth (docs/ideas/gpu-driven-plants.md, step 2b). Always
+	// called: without a usable depth the jobs cull by the view alone, and their draws still get their instances.
+	_mm_cull_dispatch_occlusion(p_render_data, rb, depth_pre_pass && !use_msaa && !is_reflection_probe);
 
 	RENDER_TIMESTAMP("Render Opaque Pass");
 
@@ -3454,7 +4036,11 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, false, false, false, true);
 	uint32_t render_list_size = render_list[RENDER_LIST_SECONDARY].elements.size() - render_list_from;
 	render_list[RENDER_LIST_SECONDARY].sort_by_key_range(render_list_from, render_list_size);
+	if (!p_use_dp) {
+		_mm_cull_set_view(p_projection, p_transform, true);
+	}
 	_fill_instance_data(RENDER_LIST_SECONDARY, p_render_info ? p_render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW] : (int *)nullptr, render_list_from, render_list_size, false);
+	_mm_cull_clear_view();
 
 	{
 		//regular forward for now
@@ -3488,6 +4074,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 
 void RenderForwardClustered::_render_shadow_process() {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
+	_mm_cull_dispatch(); // Every shadow view's MultiMesh jobs, before any shadow draws.
 	if (scene_state.instance_buffer[RENDER_LIST_SECONDARY].get_size(0u) > 0u) {
 		rd->buffer_flush(scene_state.instance_buffer[RENDER_LIST_SECONDARY]._get(0u));
 	}
@@ -4464,6 +5051,14 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		uniforms.push_back(u);
 	}
 #endif // MODULE_TEXTURE_STREAMING_ENABLED
+	{
+		// MultiMesh culling's index lists (docs/ideas/gpu-driven-plants.md, step 2).
+		RD::Uniform u;
+		u.binding = 43;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(_mm_cull_list_buffer());
+		uniforms.push_back(u);
+	}
 	for (int i = 0; i < 2; i++) {
 		// The path tracer's light cache for transparents (#72).
 		RD::Uniform u;
@@ -4641,6 +5236,14 @@ RID RenderForwardClustered::_setup_sdfgi_render_pass_uniform_set(RID p_albedo_te
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		RID instance_buffer = scene_shader.default_material_feedback_buffer;
 		u.append_id(instance_buffer);
+		uniforms.push_back(u);
+	}
+	{
+		// MultiMesh culling's index lists (docs/ideas/gpu-driven-plants.md, step 2).
+		RD::Uniform u;
+		u.binding = 43;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(_mm_cull_list_buffer());
 		uniforms.push_back(u);
 	}
 
@@ -5102,11 +5705,24 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 				uint32_t surface_count;
 
 				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
+				ginstance->instance_state_material = RID();
+				uint32_t state_per = 0;
 				if (materials) {
 					for (uint32_t j = 0; j < surface_count; j++) {
 						_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
+						// Instance state (docs/ideas/gpu-driven-plants.md): the first material with an instance_state() runs
+						// it for the whole MultiMesh; the buffer holds the most vec4s any of them reads.
+						RID m = ginstance->data->material_override.is_valid() ? ginstance->data->material_override : materials[j];
+						SceneShaderForwardClustered::MaterialData *md = m.is_valid() ? static_cast<SceneShaderForwardClustered::MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(m, RendererRD::MaterialStorage::SHADER_TYPE_3D)) : nullptr;
+						if (md && md->shader_data && md->shader_data->instance_state.valid) {
+							if (ginstance->instance_state_material.is_null()) {
+								ginstance->instance_state_material = m;
+							}
+							state_per = MAX(state_per, md->shader_data->instance_state.per);
+						}
 					}
 				}
+				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state_per);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}
@@ -6027,6 +6643,26 @@ RenderForwardClustered::RenderForwardClustered() {
 		shadow_sampler = RD::get_singleton()->sampler_create(sampler);
 	}
 
+	/* MultiMesh culling (docs/ideas/gpu-driven-plants.md, step 2) */
+	{
+		Vector<String> modes;
+		modes.push_back("\n#define MODE_CULL\n");
+		modes.push_back("\n#define MODE_FILL\n");
+		mm_cull.shader.initialize(modes);
+		mm_cull.shader_version = mm_cull.shader.version_create();
+		mm_cull.pipeline_cull = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 0));
+		mm_cull.pipeline_fill = RD::get_singleton()->compute_pipeline_create(mm_cull.shader.version_get_shader(mm_cull.shader_version, 1));
+
+		Vector<String> pyramid_modes;
+		pyramid_modes.push_back("\n#define MODE_FROM_DEPTH\n");
+		pyramid_modes.push_back("\n");
+		mm_cull.pyramid_shader.initialize(pyramid_modes);
+		mm_cull.pyramid_shader_version = mm_cull.pyramid_shader.version_create();
+		mm_cull.pipeline_pyramid_from_depth = RD::get_singleton()->compute_pipeline_create(mm_cull.pyramid_shader.version_get_shader(mm_cull.pyramid_shader_version, 0));
+		mm_cull.pipeline_pyramid_from_level = RD::get_singleton()->compute_pipeline_create(mm_cull.pyramid_shader.version_get_shader(mm_cull.pyramid_shader_version, 1));
+		mm_cull.occlusion_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(float) * 20);
+	}
+
 	/* OIT resolve */
 	{
 		Vector<String> modes;
@@ -6138,6 +6774,23 @@ RenderForwardClustered::RenderForwardClustered() {
 }
 
 RenderForwardClustered::~RenderForwardClustered() {
+	{
+		const RID buffers[5] = { mm_cull.job_buffer, mm_cull.list_buffer, mm_cull.counter_buffer, mm_cull.command_buffer, mm_cull.command_counter_buffer };
+		for (const RID &b : buffers) {
+			if (b.is_valid()) {
+				RD::get_singleton()->free_rid(b); // The frame set goes with them.
+			}
+		}
+		mm_cull.shader.version_free(mm_cull.shader_version); // The pipelines go with it.
+		mm_cull.pyramid_shader.version_free(mm_cull.pyramid_shader_version);
+		RD::get_singleton()->free_rid(mm_cull.occlusion_buffer);
+	}
+	if (instance_state_params_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(instance_state_params_buffer);
+	}
+	if (instance_state_frame_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(instance_state_frame_buffer);
+	}
 	if (cloud_sky_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(cloud_sky_buffer);
 		cloud_sky_buffer = RID();

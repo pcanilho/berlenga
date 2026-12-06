@@ -9,6 +9,22 @@
 #include "../half_inc.glsl"
 #include "scene_forward_clustered_inc.glsl"
 
+// MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): a culled draw's instances are the survivors of
+// its view, listed by record; INSTANCE_INDEX (and so INSTANCE_ID, the record read, the instance state) is the record.
+layout(set = 1, binding = 43, std430) restrict readonly buffer CullLists {
+	uint data[];
+}
+cull_lists;
+
+#ifdef POINT_SIZE_USED
+#define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
+#else
+#define RAW_INSTANCE_INDEX gl_InstanceIndex
+#endif
+int vertex_instance_index;
+#undef INSTANCE_INDEX
+#define INSTANCE_INDEX vertex_instance_index
+
 #ifdef MODE_RT_CAPTURE
 #include "rt_capture_inc.glsl"
 #endif
@@ -137,6 +153,28 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 float global_time;
 float global_prev_time;
 bool global_previous_frame = false; // PREVIOUS_FRAME: the vertex function runs for last frame (motion vectors)
+
+// INSTANCE_STATE_VALID: the half this call reads (previous frame in the motion pass's first call) was written for the
+// time this call runs at. A MultiMesh no pass of this frame gathered (or one with no state) reads as not valid, so
+// vertex() works its values out itself rather than use stale ones. Only a MultiMesh draw: a plain mesh's draw leaves
+// set 2 as the last MultiMesh bound it, whose states are not its own.
+bool instance_state_valid() {
+	if (!sc_multimesh()) {
+		return false;
+	}
+	vec4 h = instance_states.data[0];
+	return h.y > 0.0 && float(INSTANCE_INDEX) < h.y && (global_previous_frame ? h.z : h.w) == global_time;
+}
+
+vec4 instance_state_read(uint k) {
+	vec4 h = instance_states.data[0];
+	uint per = uint(h.x);
+	uint count = uint(h.y);
+	if (!sc_multimesh() || k >= per || uint(INSTANCE_INDEX) >= count) {
+		return vec4(0.0);
+	}
+	return instance_states.data[1u + (global_previous_frame ? count * per : 0u) + uint(INSTANCE_INDEX) * per + k];
+}
 
 #ifdef MODE_DUAL_PARABOLOID
 
@@ -809,6 +847,11 @@ void _unpack_vertex_attributes(vec4 p_vertex_in, vec3 p_compressed_aabb_position
 }
 
 void main() {
+	{
+		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
+		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
+		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)]) : RAW_INSTANCE_INDEX;
+	}
 	uint instance_index = draw_call.instance_index;
 	if (!sc_multimesh()) {
 		instance_index += INSTANCE_INDEX;

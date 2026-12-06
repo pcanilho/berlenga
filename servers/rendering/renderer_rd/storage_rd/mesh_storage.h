@@ -269,6 +269,13 @@ private:
 		RID uniform_set_3d;
 		RID uniform_set_2d;
 		RID command_buffer; //used if indirect setting is used
+		// Instance state (docs/ideas/gpu-driven-plants.md): what a material's instance_state() writes in compute each
+		// frame, bound beside the records (set 2, binding 1). Header vec4, then this frame's half, then the previous.
+		RID state_buffer;
+		uint32_t state_per = 0; // vec4s per record
+		uint64_t state_frame = UINT64_MAX; // Frame the state was last written in.
+		RID state_compute_set; // The records and the state, for the compute pass (uniform set of its set 1).
+		RID cull_compute_set; // The records alone, for the culling pass (docs/ideas/gpu-driven-plants.md, step 2).
 
 		bool dirty = false;
 		MultiMesh *dirty_list = nullptr;
@@ -900,6 +907,42 @@ public:
 		return mm ? mm->buffer : RID();
 	}
 
+	// Instance state (docs/ideas/gpu-driven-plants.md). A zeroed header: no state, vertex() works its values out itself.
+	RID instance_state_dummy_buffer;
+	_FORCE_INLINE_ RID get_instance_state_dummy_buffer() const { return instance_state_dummy_buffer; }
+
+	struct MultiMeshStateLayout {
+		RID records;
+		RID state;
+		uint32_t count = 0;
+		uint32_t stride = 0; // vec4s per record
+		uint32_t color_offset = 0xFFFFFFFF; // vec4 within a record
+		uint32_t custom_offset = 0xFFFFFFFF;
+		uint32_t current_base = 0; // vec4 where this frame's records start
+		uint32_t previous_base = 0;
+		uint32_t per = 0;
+		bool format_2d = false;
+	};
+	// Makes sure the MultiMesh holds a state buffer of p_per vec4s per record (0: none). Its 3D uniform set is made
+	// again when the buffer changes, and the MultiMesh's dependents are told.
+	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per);
+	// True once per frame: the caller writes the state for p_frame.
+	bool multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
+	bool multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout);
+	RID multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
+
+	// MultiMesh culling (docs/ideas/gpu-driven-plants.md, step 2): where the drawn half of the records sits.
+	struct MultiMeshCullLayout {
+		RID records;
+		RID mesh;
+		uint32_t count = 0; // visible instances
+		uint32_t stride = 0; // vec4s per record
+		uint32_t base = 0; // vec4 where the records the draw reads start
+		bool format_2d = false;
+	};
+	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
+	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
+
 	_FORCE_INLINE_ RID multimesh_get_3d_uniform_set(RID p_multimesh, RID p_shader, uint32_t p_set) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 		if (multimesh == nullptr) {
@@ -915,6 +958,11 @@ public:
 			u.binding = 0;
 			u.append_id(multimesh->buffer);
 			uniforms.push_back(u);
+			RD::Uniform us;
+			us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			us.binding = 1;
+			us.append_id(multimesh->state_buffer.is_valid() ? multimesh->state_buffer : instance_state_dummy_buffer);
+			uniforms.push_back(us);
 			multimesh->uniform_set_3d = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 		}
 
@@ -984,6 +1032,11 @@ public:
 			u.binding = 0;
 			u.append_id(skeleton->buffer);
 			uniforms.push_back(u);
+			RD::Uniform us;
+			us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			us.binding = 1;
+			us.append_id(instance_state_dummy_buffer);
+			uniforms.push_back(us);
 			skeleton->uniform_set_3d = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 		}
 
