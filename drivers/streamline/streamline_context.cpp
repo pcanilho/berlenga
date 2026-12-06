@@ -175,7 +175,7 @@ void StreamlineContext::init_device_d3d12(void *d3d12_device) {
 	if (!is_game) \
 		return;
 
-bool StreamlineContext::dlss_clamp_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height) {
+bool StreamlineContext::dlss_clamp_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height, bool p_path_traced) {
 	if (slDLSSGetOptimalSettings == nullptr || !streamline_capabilities.dlss_available) {
 		return false;
 	}
@@ -188,9 +188,10 @@ bool StreamlineContext::dlss_clamp_render_size(int p_target_width, int p_target_
 	bool valid[mode_count] = {};
 
 	// A driver override (the NVIDIA app's) can pin Super Resolution's sizes but not Ray
-	// Reconstruction's, and a path-traced view upscales with Ray Reconstruction: a size a
-	// Ray Reconstruction mode accepts is left alone, as DLSSEffect::create_context picks it.
-	if (slDLSSDGetOptimalSettings != nullptr && streamline_capabilities.dlss_rr_available) {
+	// Reconstruction's, and a path-traced view upscales with Ray Reconstruction: there a size a
+	// Ray Reconstruction mode accepts is left alone, as DLSSEffect::create_context picks it. A
+	// raster view upscales with Super Resolution, so it must render at a size Super Resolution takes.
+	if (p_path_traced && slDLSSDGetOptimalSettings != nullptr && streamline_capabilities.dlss_rr_available) {
 		for (int i = 0; i < mode_count; i++) {
 			sl::DLSSDOptions rr_options = {};
 			rr_options.outputWidth = p_target_width;

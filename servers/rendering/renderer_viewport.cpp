@@ -145,58 +145,74 @@ Vector<RendererViewport::Viewport *> RendererViewport::_sort_active_viewports() 
 	return result;
 }
 
-// DLSS Super Resolution takes a render size only within some mode's range for the output. A driver
-// override (the NVIDIA app forcing a preset) pins every mode to one size, which is rarely a single
+// DLSS takes a render size only within some mode's range for the output. A driver override (the
+// NVIDIA app forcing a preset) pins every Super Resolution mode to one size, which is rarely a single
 // scale of the output on both axes (Ultra Performance at 2798x1279 takes 933x426 only: ceil(2798 / 3)
-// but round(1279 / 3)), so no scaling_3d_scale reaches it and DLSS would refuse every frame. When no
-// mode takes the scaled size (Super Resolution's or Ray Reconstruction's), render at the optimal size of
-// the mode closest to it instead.
-void RendererViewport::_snap_dlss_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height) {
+// but round(1279 / 3)), so no scaling_3d_scale reaches it and DLSS would refuse every frame. As games
+// do (they ask DLSS for its sizes and render at one), when no mode of the upscaler that runs takes the
+// scaled size, render at the optimal size of its mode closest to it instead. The upscaler that runs is
+// Ray Reconstruction for a path traced view, Super Resolution for a raster one: an override pins Super
+// Resolution's sizes, not Ray Reconstruction's, so the path tracer keeps the size asked for.
+void RendererViewport::_snap_dlss_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height, bool p_path_traced) {
 #ifdef STREAMLINE_ENABLED
 	StreamlineContext &ctx = StreamlineContext::get();
 	if (ctx.slDLSSGetOptimalSettings == nullptr || !ctx.streamline_capabilities.dlss_available) {
 		return;
 	}
+	const bool use_rr = p_path_traced && ctx.slDLSSDGetOptimalSettings != nullptr && ctx.streamline_capabilities.dlss_rr_available;
 	const sl::DLSSMode modes[] = { sl::DLSSMode::eDLAA, sl::DLSSMode::eMaxQuality, sl::DLSSMode::eBalanced, sl::DLSSMode::eMaxPerformance, sl::DLSSMode::eUltraPerformance };
 	int64_t best_distance = -1;
 	Size2i best;
 	for (sl::DLSSMode mode : modes) {
-		sl::DLSSOptions options{};
-		options.mode = mode;
-		options.outputWidth = p_target_width;
-		options.outputHeight = p_target_height;
-		sl::DLSSOptimalSettings settings{};
-		if (ctx.slDLSSGetOptimalSettings(options, settings) != sl::Result::eOk || settings.optimalRenderWidth == 0 || settings.optimalRenderHeight == 0) {
+		uint32_t opt_w = 0, opt_h = 0, min_w = 0, min_h = 0, max_w = 0, max_h = 0;
+		if (use_rr) {
+			sl::DLSSDOptions options{};
+			options.mode = mode;
+			options.outputWidth = p_target_width;
+			options.outputHeight = p_target_height;
+			sl::DLSSDOptimalSettings settings{};
+			if (ctx.slDLSSDGetOptimalSettings(options, settings) != sl::Result::eOk) {
+				continue;
+			}
+			opt_w = settings.optimalRenderWidth;
+			opt_h = settings.optimalRenderHeight;
+			min_w = settings.renderWidthMin;
+			min_h = settings.renderHeightMin;
+			max_w = settings.renderWidthMax;
+			max_h = settings.renderHeightMax;
+		} else {
+			sl::DLSSOptions options{};
+			options.mode = mode;
+			options.outputWidth = p_target_width;
+			options.outputHeight = p_target_height;
+			sl::DLSSOptimalSettings settings{};
+			if (ctx.slDLSSGetOptimalSettings(options, settings) != sl::Result::eOk) {
+				continue;
+			}
+			opt_w = settings.optimalRenderWidth;
+			opt_h = settings.optimalRenderHeight;
+			min_w = settings.renderWidthMin;
+			min_h = settings.renderHeightMin;
+			max_w = settings.renderWidthMax;
+			max_h = settings.renderHeightMax;
+		}
+		if (opt_w == 0 || opt_h == 0) {
 			continue;
 		}
-		if (uint32_t(r_render_width) >= settings.renderWidthMin && uint32_t(r_render_width) <= settings.renderWidthMax &&
-				uint32_t(r_render_height) >= settings.renderHeightMin && uint32_t(r_render_height) <= settings.renderHeightMax) {
+		if (uint32_t(r_render_width) >= min_w && uint32_t(r_render_width) <= max_w &&
+				uint32_t(r_render_height) >= min_h && uint32_t(r_render_height) <= max_h) {
 			return; // this mode takes the size asked for
 		}
-		// Ray Reconstruction's modes too: an override pins Super Resolution's, not its, so the path
-		// tracer keeps the size asked for while Ray Reconstruction takes it.
-		if (ctx.slDLSSDGetOptimalSettings != nullptr) {
-			sl::DLSSDOptions rr_options{};
-			rr_options.mode = mode;
-			rr_options.outputWidth = p_target_width;
-			rr_options.outputHeight = p_target_height;
-			sl::DLSSDOptimalSettings rr{};
-			if (ctx.slDLSSDGetOptimalSettings(rr_options, rr) == sl::Result::eOk &&
-					uint32_t(r_render_width) >= rr.renderWidthMin && uint32_t(r_render_width) <= rr.renderWidthMax &&
-					uint32_t(r_render_height) >= rr.renderHeightMin && uint32_t(r_render_height) <= rr.renderHeightMax) {
-				return;
-			}
-		}
-		const int64_t dx = int64_t(settings.optimalRenderWidth) - r_render_width;
-		const int64_t dy = int64_t(settings.optimalRenderHeight) - r_render_height;
+		const int64_t dx = int64_t(opt_w) - r_render_width;
+		const int64_t dy = int64_t(opt_h) - r_render_height;
 		const int64_t distance = dx * dx + dy * dy;
 		if (best_distance < 0 || distance < best_distance) {
 			best_distance = distance;
-			best = Size2i(settings.optimalRenderWidth, settings.optimalRenderHeight);
+			best = Size2i(opt_w, opt_h);
 		}
 	}
 	if (best_distance >= 0) {
-		print_verbose(vformat("DLSS: no mode takes a %dx%d render for a %dx%d output, rendering at %dx%d.", r_render_width, r_render_height, p_target_width, p_target_height, best.x, best.y));
+		print_verbose(vformat("DLSS%s: no mode takes a %dx%d render for a %dx%d output, rendering at %dx%d.", use_rr ? " Ray Reconstruction" : " Super Resolution", r_render_width, r_render_height, p_target_width, p_target_height, best.x, best.y));
 		r_render_width = best.x;
 		r_render_height = best.y;
 	}
@@ -319,7 +335,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 					render_width = MAX(ceilf((float)target_width * scaling_3d_scale), 1.0); // target_width / (target_width * scaling)
 					render_height = MAX(ceilf((float)target_height * scaling_3d_scale), 1.0);
 					if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
-						_snap_dlss_render_size(target_width, target_height, render_width, render_height);
+						_snap_dlss_render_size(target_width, target_height, render_width, render_height, p_viewport->dlss_path_traced);
 					}
 					break;
 				case RSE::VIEWPORT_SCALING_3D_MODE_OFF:
@@ -342,7 +358,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 
 #ifdef STREAMLINE_ENABLED
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
-				if (StreamlineContext::get().dlss_clamp_render_size(target_width, target_height, render_width, render_height)) {
+				if (StreamlineContext::get().dlss_clamp_render_size(target_width, target_height, render_width, render_height, p_viewport->dlss_path_traced)) {
 					WARN_PRINT_ONCE(vformat("DLSS does not support the requested 3D resolution scale. Clamping the internal resolution to %dx%d.", render_width, render_height));
 					scaling_3d_scale = (float)render_width / (float)target_width;
 				}
@@ -415,6 +431,15 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 	// The quality ladder's geometry group scales every viewport's threshold (RenderingQuality; 0 = full meshes).
 	const float lod_quality_scale = MAX(0.0f, GLOBAL_GET_CACHED(float, "rendering/mesh_lod/lod_change/quality_scale"));
 	float screen_mesh_lod_threshold = p_viewport->mesh_lod_threshold * lod_quality_scale / float(p_viewport->size.width);
+	if (p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
+		// The render size follows the upscaler that runs (see _snap_dlss_render_size): sized again when the view
+		// turns path traced or back to raster.
+		const bool path_traced = RSG::scene->camera_is_path_traced(p_viewport->camera, p_viewport->scenario);
+		if (path_traced != p_viewport->dlss_path_traced) {
+			p_viewport->dlss_path_traced = path_traced;
+			_configure_3d_render_buffers(p_viewport);
+		}
+	}
 	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, xr_interface, p_viewport->window_output_max_value, &p_viewport->render_info);
 
 	RENDER_TIMESTAMP("< Render 3D Scene");
