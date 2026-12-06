@@ -49,7 +49,8 @@ struct DiceParams {
 	uint32_t vertex_capacity;
 	uint32_t orthogonal;
 	uint32_t stats_slot;
-	uint32_t pad[3];
+	uint32_t first_instance;
+	uint32_t pad[2];
 };
 static_assert(sizeof(DiceParams) == 112);
 
@@ -70,6 +71,18 @@ constexpr uint32_t DICE_STATS_SLOTS = 4096;
 constexpr uint32_t DICE_STATS_INTERVAL = 8; // Frames between reads of the needs.
 
 RenderRaytracing *dice_owner = nullptr;
+
+// A MultiMesh record's transform (row-major 3x4), as render_raytracing.cpp reads it.
+Transform3D _dice_record_transform(const float *p_record) {
+	Transform3D xform;
+	for (int row = 0; row < 3; row++) {
+		xform.basis.rows[row][0] = p_record[row * 4 + 0];
+		xform.basis.rows[row][1] = p_record[row * 4 + 1];
+		xform.basis.rows[row][2] = p_record[row * 4 + 2];
+		xform.origin[row] = p_record[row * 4 + 3];
+	}
+	return xform;
+}
 // Triangles of the finest split: a 16 x 16 grid of sub-triangles, each with 11 segments on every edge.
 constexpr uint32_t DICE_MAX_EXTRA_PER_TRIANGLE = 121 * 16 * 16;
 
@@ -152,7 +165,7 @@ void RenderRaytracing::_dice_free_job(DiceJob &r_job) {
 }
 
 void RenderRaytracing::_dice_finalize() {
-	for (KeyValue<const void *, DiceJob> &kv : dice_jobs) {
+	for (KeyValue<DiceKey, DiceJob> &kv : dice_jobs) {
 		_dice_free_job(kv.value);
 	}
 	dice_jobs.clear();
@@ -174,13 +187,13 @@ void RenderRaytracing::_dice_finalize() {
 
 void RenderRaytracing::_dice_prune() {
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
-	LocalVector<const void *> stale;
-	for (KeyValue<const void *, DiceJob> &kv : dice_jobs) {
+	LocalVector<DiceKey> stale;
+	for (KeyValue<DiceKey, DiceJob> &kv : dice_jobs) {
 		if (frame - kv.value.last_frame > DICE_PRUNE_FRAMES) {
 			stale.push_back(kv.key);
 		}
 	}
-	for (const void *key : stale) {
+	for (const DiceKey &key : stale) {
 		DiceJob &job = dice_jobs[key];
 		_dice_free_job(job);
 		if (job.stats_slot != UINT32_MAX) {
@@ -190,7 +203,7 @@ void RenderRaytracing::_dice_prune() {
 	}
 }
 
-void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_transform) {
+void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record) {
 	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
@@ -218,7 +231,8 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 	// Capacity follows what the surface needed at the dice rate (read back a few frames late), with a quarter of
 	// headroom, in power-of-two steps; the view's budget is shared out in proportion when the needs exceed it. Until
 	// a need is known, a first guess; the dicing coarsens its rate meanwhile rather than drop triangles.
-	DiceJob *existing = dice_jobs.getptr(p_surf);
+	const DiceKey dice_key{ p_surf, p_record };
+	DiceJob *existing = dice_jobs.getptr(dice_key);
 	const uint64_t budget = uint64_t(MAX(int(GLOBAL_GET("rendering/pathtracing/displacement_triangle_budget")), 0));
 	const uint64_t most = MIN(budget, uint64_t(base) * DICE_MAX_EXTRA_PER_TRIANGLE);
 	uint64_t desired = existing && existing->needed != UINT32_MAX ? uint64_t(existing->needed) * 5 / 4 + 1024 : MIN(uint64_t(base) * 16, budget / 8);
@@ -251,7 +265,8 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 	}
 	const uint64_t counter = mesh_storage->mesh_surface_get_rt_invalidation_counter(source);
 
-	DiceJob &job = dice_jobs[p_surf];
+	DiceJob &job = dice_jobs[dice_key];
+	job.first_instance = p_record != UINT32_MAX ? p_record : 0u;
 	job.last_frame = RSG::rasterizer->get_frame_number();
 	job.transform = p_transform;
 	if (job.surface && job.source_surface == source && job.source_counter == counter && job.base_triangles == base && job.extra_triangles == extra_triangles) {
@@ -371,7 +386,7 @@ void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const 
 
 	bool any = false;
 	for (const RTCaptureRequest &request : p_requests) {
-		DiceJob *job = request.dice_surface ? dice_jobs.getptr(request.surf) : nullptr;
+		DiceJob *job = request.dice_surface ? dice_jobs.getptr(DiceKey{ request.surf, request.dice_record }) : nullptr;
 		if (!job || job->surface != request.dice_surface) {
 			continue;
 		}
@@ -395,6 +410,7 @@ void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const 
 		params.vertex_capacity = job->vertex_capacity;
 		params.orthogonal = orthogonal ? 1u : 0u;
 		params.stats_slot = job->stats_slot;
+		params.first_instance = job->first_instance;
 		rd->buffer_update(job->params, 0, sizeof(params), &params);
 		rd->buffer_clear(job->counters, 0, DICE_COUNTER_BYTES);
 		rd->buffer_clear(mesh_storage->mesh_surface_get_index_buffer(job->surface, 0), 0, job->index_bytes);
@@ -410,7 +426,7 @@ void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const 
 		const DiceShader::Mode mode = DiceShader::Mode(pass);
 		rd->compute_list_bind_compute_pipeline(list, dice_shader.pipeline[mode]);
 		for (const RTCaptureRequest &request : p_requests) {
-			const DiceJob *job = request.dice_surface ? dice_jobs.getptr(request.surf) : nullptr;
+			const DiceJob *job = request.dice_surface ? dice_jobs.getptr(DiceKey{ request.surf, request.dice_record }) : nullptr;
 			if (!job || job->surface != request.dice_surface) {
 				continue;
 			}
@@ -447,19 +463,73 @@ void RenderRaytracing::_on_dice_stats_read(const PackedByteArray &p_data) {
 	dice_owner->dice_stats_pending = false;
 	const uint32_t *needed = reinterpret_cast<const uint32_t *>(p_data.ptr());
 	const uint32_t slots = uint32_t(p_data.size() / sizeof(uint32_t));
-	for (KeyValue<const void *, DiceJob> &kv : dice_owner->dice_jobs) {
+	for (KeyValue<DiceKey, DiceJob> &kv : dice_owner->dice_jobs) {
 		if (kv.value.stats_slot < slots && kv.value.surface) {
 			kv.value.needed = needed[kv.value.stats_slot];
 		}
 	}
 }
 
-bool RenderRaytracing::get_dice_draw_args(const void *p_surf, RID &r_buffer, uint32_t &r_offset) const {
-	const DiceJob *job = dice_jobs.getptr(p_surf);
+bool RenderRaytracing::get_dice_draw_args(const void *p_surf, uint32_t p_record, RID &r_buffer, uint32_t &r_offset) const {
+	const DiceJob *job = dice_jobs.getptr(DiceKey{ p_surf, p_record });
 	if (!job || !job->counters.is_valid()) {
 		return false;
 	}
 	r_buffer = job->counters;
 	r_offset = DICE_ARGS_OFFSET;
 	return true;
+}
+
+// A MultiMesh record is diced on its own once its triangles' edges would span more than the dice rate: then the dicing
+// adds points. Its mean edge comes from its surface area (the scaled bounds' box area, a closed mesh's at most) over its
+// triangle count, at its bounds' nearest distance. The largest needs first, at most displacement_multimesh_copies of them: each
+// is a dice mesh, a capture and a BLAS built every frame, as NVIDIA's tessellated clusters build per instance.
+void RenderRaytracing::_dice_select_records(const void *p_surf, const RTInstanceSource &p_source, const Transform3D &p_node, LocalVector<uint32_t> &r_records) const {
+	r_records.clear();
+	const uint32_t max_records = uint32_t(MAX(int(GLOBAL_GET("rendering/pathtracing/displacement_multimesh_copies")), 0));
+	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	if (!enabled || max_records == 0 || !surf->shader || !surf->shader->rt_capture.displaces || surf->primitive != RSE::PRIMITIVE_TRIANGLES || dice_view_px <= 0.0f) {
+		return;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const float *mm_data = mesh_storage->multimesh_get_local_data_ptr(p_source.base);
+	if (!mm_data || p_source.count == 0) {
+		return;
+	}
+	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(surf->surface);
+	const uint32_t triangles = (index_count > 0 ? index_count : mesh_storage->mesh_surface_get_vertex_count(surf->surface)) / 3;
+	if (triangles == 0) {
+		return;
+	}
+	const AABB aabb = mesh_storage->mesh_surface_get_aabb(surf->surface);
+	const float rate = _dice_rate();
+	struct Need {
+		float pixels;
+		uint32_t record;
+		bool operator<(const Need &p_other) const { return pixels > p_other.pixels; }
+	};
+	LocalVector<Need> needs;
+	for (uint32_t r = 0; r < p_source.count; r++) {
+		const Transform3D t = p_node * _dice_record_transform(mm_data + (p_source.current_offset + r) * p_source.stride);
+		if (Math::is_zero_approx(t.basis.determinant())) {
+			continue;
+		}
+		const AABB box = t.xform(aabb);
+		const Vector3 size = box.size;
+		const float area = 2.0f * float(size.x * size.y + size.y * size.z + size.z * size.x);
+		const float edge = Math::sqrt(4.0f * area / (Math::sqrt(3.0f) * float(triangles)));
+		const Vector3 nearest = dice_view_camera.clamp(box.position, box.position + box.size);
+		const float distance = dice_view_orthogonal ? 1.0f : MAX(float(nearest.distance_to(dice_view_camera)), 0.01f);
+		const float pixels = edge * dice_view_px / distance;
+		if (pixels > rate && Math::is_finite(pixels)) {
+			needs.push_back({ pixels, r });
+		}
+	}
+	needs.sort();
+	for (uint32_t i = 0; i < MIN(needs.size(), max_records); i++) {
+		r_records.push_back(needs[i].record);
+	}
+	r_records.sort(); // A stable order, so the set's hash only changes with the set.
 }
