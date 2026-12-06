@@ -4383,7 +4383,10 @@ func _process(dt: float) -> void:
 		for d in [1.0, 3.0, 6.0, 10.0, 15.0, 20.0, 25.0]:
 			sh.append("%d m %.2f" % [d, cover.get_shade_at(cam.global_position + fwd * d)])
 		print("GRASS_DEER_SHADE ", ", ".join(sh))
-	print("GRASS_MEM static_mb=%.1f video_mb=%.1f" % [Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0])
+	# Split of video memory: acceleration structures (BLASes, TLASes, cluster structures) against buffers and textures.
+	var grd := RenderingServer.get_rendering_device()
+	var as_mb := grd.get_memory_usage(RenderingDevice.MEMORY_ACCELERATION_STRUCTURES) / 1048576.0 if grd else 0.0
+	print("GRASS_MEM static_mb=%.1f video_mb=%.1f as_mb=%.1f buffers_mb=%.1f textures_mb=%.1f" % [Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0, as_mb, Performance.get_monitor(Performance.RENDER_BUFFER_MEM_USED) / 1048576.0, Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0])
 	if not raster:
 		# The board's own memory readout as the path tracer holds it (issue 430: is video memory overflowing into
 		# system memory?). nvidia-smi only where there is one.
