@@ -16,6 +16,7 @@ extends Node3D
 #     --sun-hold=T      cached_sun_turn_texels (the setting's default, 0.35)
 #     --stagger=0|1     cached_sun_turn_staggered (the setting's default, 1)
 #     --spread=N        cached_sun_turn_spread_frames (the setting's default, 4; 1 draws a turned layer whole)
+#     --depth-slack=N   cached_depth_slack_steps (the setting's default, 5; 1 is the old quarter range)
 #     --splits=N        1, 2 or 4 cascades (4), --shadow-max=M (300), --size=N directional shadow size (4096)
 #   With the engine's --gpu-profile, per-pass GPU times each frame. The log ends with
 #   RESULT frame_ms=... and SHADOWS objects=... primitives=... draw_calls=... objects_p95=... objects_max=... (means over the frames after 100: casters count as moving for 90 frames after they are placed).
@@ -47,6 +48,8 @@ func _ready() -> void:
 	ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/far_cascades_cached", cached)
 	if args.has("stagger"):
 		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered", args["stagger"] != "0")
+	if args.has("depth-slack"):
+		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_depth_slack_steps", int(args["depth-slack"]))
 	if args.has("spread"):
 		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_spread_frames", int(args["spread"]))
 	if args.has("sun-hold"):

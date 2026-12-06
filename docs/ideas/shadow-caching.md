@@ -126,8 +126,13 @@ Settings: `rendering/lights_and_shadows/directional_shadow/near_cascades_cached`
   light changes. Several cascades may build at once; one starts per frame. Bench, 4 cascades: sun 0.002 degrees a
   frame, objects p95 3,516 to 2,492 and max 3,564 to 2,560; real sun rate, max 3,483 to 1,589; means within 3%.
   Worst tile 45.6 and 45.4 dB (the lag is bounded by the hold either way; which frames are shot moves it between
-  45 and 47 dB). What still peaks: a depth step change (the camera moving a quarter range along the light) redraws
-  a cascade whole. A depth shift of the stored layer (orthographic depth is linear) could take it later.
+  45 and 47 dB). A depth step change (the camera moving a quarter range along the light) still redraws a cascade whole.
+- Depth slack (`cached_depth_slack_steps`, 5): the cascade's depth range reaches five quarter ranges past what
+  its receivers need instead of one, a new near plane is set mid-slack, and the near plane last used is kept while
+  it still holds the receivers, so the camera can travel about two quarter ranges either way along the light before
+  the layer is drawn again. Costs depth precision (range 2.25x the receivers' instead of 1.25x; the bias keeps its
+  world size). Bench: shadow draw calls 55.8 to 43.7 (real sun rate) and 80.7 to 62.5 (fast sun), objects and worst
+  tiles unchanged; a still sun's frames differ from slack 1 only at 75 dB and up.
 - Newest sources weighed (6 Dec): Indiana Jones and the Great Circle (REAC 2025) updates dynamic sun shadows every
   third frame (not taken: moving shadows would lag, a visible loss) and spreads static cache updates over up to 30
   frames (taken: the spread rebuild above). UE 5.7

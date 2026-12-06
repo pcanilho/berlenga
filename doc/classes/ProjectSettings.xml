@@ -3184,6 +3184,9 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/16_bits" type="bool" setter="" getter="" default="true">
 			Use 16 bits for the directional shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
 		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cached_depth_slack_steps" type="int" setter="" getter="" default="5">
+			How far a cached cascade's depth range reaches past its receivers, in quarters of that range. The cascade keeps its near plane while the camera moves along the light this far, instead of drawing its layer again whole each quarter range, at the cost of that much less depth precision. [code]1[/code] keeps a quarter range of slack.
+		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/cached_sun_turn_spread_frames" type="int" setter="" getter="" default="4">
 			With [member rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered], a cached cascade about to follow a turning light keeps its layer this many frames more while the layer for the light's new direction is drawn into a spare one a band of rows per frame, so following the light costs a fraction of a full redraw each frame. Only one cascade of a light is made this way at a time. [code]1[/code] draws the new layer whole in one frame.
 		</member>
