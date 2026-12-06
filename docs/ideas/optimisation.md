@@ -661,6 +661,13 @@ properties, `hash_result`, placement and dimensions) plus a marker for the float
 both. Cloud, valley layout: the full grid's MD5 (16,785,409 values) matches cold and warm, ground 19.2 s to 1.5 s,
 warm setup 107 s to 86 s.
 
+Droplet tiles (issue 431, 6 Dec): each erosion tile's piece is keyed by its input ground, so even a warm launch read
+`_ground_detail` at every 2 m node of the world (about 10 s of the warm generate, all-thread gdb profile) only to find
+the pieces. The whole blended pass (delta, flow, deposit, input at every node) is now one piece keyed as the falls are
+(stored properties and `hash_result` before the pass, tile grid and spacing); `cache_stages` turns it off with the
+others. Cloud, valley layout, trees: warm generate 15.5 s to 5.5 s, no piece stored on the warm launch (every later key
+that hashes the tile grids matched, so they came out byte for byte), weather state hash unchanged.
+
 ## Undrawn frames (viewport disable_3d)
 
 The landscape bench places forests and cover over frames with the main viewport's 3D off. A GPU profile
