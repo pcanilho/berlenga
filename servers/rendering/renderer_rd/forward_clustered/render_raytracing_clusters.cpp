@@ -19,6 +19,7 @@
 #include "render_raytracing_clusters.h"
 
 #include "core/config/project_settings.h"
+#include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
 #include "core/string/print_string.h"
 #include "servers/rendering/renderer_compositor.h"
@@ -59,6 +60,18 @@ struct RTClusterTemplate {
 	uint64_t stride = 0;
 	uint32_t refs = 0;
 	uint64_t last_used_frame = 0;
+
+	// A cluster LOD hierarchy's templates (RTClusterLod): its clusters come from the mesh's table, in table order.
+	bool dag = false;
+	RID dag_index_buffer;
+	uint32_t dag_full_triangles = 0; // The full-detail clusters' triangles, at the start of the index buffer.
+	struct LodRow {
+		float self[4]; // The cluster's own group's bounds, simplified.
+		float refined[4]; // The group it was simplified from.
+		float self_error = 0.0f;
+		float refined_error = -1.0f; // -1: a full-detail cluster.
+	};
+	LocalVector<LodRow> lod_rows;
 };
 
 struct RTClusterInstance {
@@ -73,6 +86,14 @@ struct RTClusterInstance {
 	RID blas; // View of the cluster BLAS, for TLAS instances.
 	uint64_t used_frame = UINT64_MAX;
 	uint32_t index = 0; // In RTClusters::instances.
+
+	// The cut of a hierarchy's clusters (source->dag), in template order, and what the instantiation needs of it.
+	LocalVector<uint32_t> selection;
+	bool cut_once = false;
+	uint32_t selection_triangles = 0;
+	uint64_t selection_vertices = 0;
+	uint32_t selection_max_triangles = 0;
+	uint32_t selection_max_vertices = 0;
 };
 
 RTClusters *RTClusters::singleton = nullptr;
@@ -223,7 +244,180 @@ bool RTClusters::is_ready(void *p_mesh_surface, uint32_t p_lod) {
 		return false;
 	}
 	RTClusterTemplate *const *t = templates.getptr(index_buffer.get_id());
-	return t && (*t)->state == RTClusterTemplate::STATE_BUILT;
+	if (t && (*t)->state == RTClusterTemplate::STATE_BUILT) {
+		return true;
+	}
+	RTClusterTemplate *dag = _dag_template(p_mesh_surface, RendererRD::MeshStorage::get_singleton()->mesh_surface_get_vertex_count(p_mesh_surface), 0, false);
+	return dag && dag->state == RTClusterTemplate::STATE_BUILT;
+}
+
+// Keys of hierarchy templates: the hierarchy's index buffer, tagged apart from plain and micromap sets.
+static _FORCE_INLINE_ uint64_t _rt_dag_key(RID p_index_buffer) {
+	return p_index_buffer.get_id() ^ (0x5A17ull << 48) ^ (1ull << 62);
+}
+
+RTClusterTemplate *RTClusters::_dag_template(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_frame, bool p_create) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	RID index_buffer;
+	uint32_t index_count = 0;
+	bool index_16 = false;
+	Vector<uint8_t> table;
+	const uint32_t count = mesh_storage->mesh_surface_get_cluster_dag(p_mesh_surface, index_buffer, index_count, index_16, table);
+	if (count == 0 || !index_buffer.is_valid() || index_count < 3 || uint32_t(table.size()) < count * RendererRD::MeshStorage::CLUSTER_ROW_SIZE) {
+		return nullptr;
+	}
+	const uint64_t key = _rt_dag_key(index_buffer);
+	if (RTClusterTemplate **found = templates.getptr(key)) {
+		return *found;
+	}
+	if (!p_create) {
+		return nullptr;
+	}
+	if (reads_frame != p_frame) {
+		reads_frame = p_frame;
+		reads_this_frame = 0;
+	}
+	if (reads_this_frame >= RT_CLUSTER_READS_PER_FRAME) {
+		return nullptr;
+	}
+	reads_this_frame++;
+	RTClusterTemplate *t = memnew(RTClusterTemplate);
+	t->key = key;
+	t->dag = true;
+	t->dag_index_buffer = index_buffer;
+	t->vertex_count = p_vertex_count;
+	t->triangle_count = index_count / 3;
+	t->index_32_bit = !index_16;
+	templates.insert(key, t);
+	// The table's rows: the clusters' index ranges and their groups' bounds and errors (MeshStorage::_mesh_cluster_row).
+	t->lod_rows.resize(count);
+	t->partition.clusters.resize(count);
+	bool valid = (p_vertex_count > 65536) == t->index_32_bit;
+	bool full_detail = true;
+	for (uint32_t i = 0; i < count && valid; i++) {
+		const uint8_t *row = table.ptr() + uint64_t(i) * RendererRD::MeshStorage::CLUSTER_ROW_SIZE;
+		float f[28];
+		memcpy(f, row, sizeof(f));
+		uint32_t range[2];
+		memcpy(range, row + 48, sizeof(range));
+		RTClusterTemplate::LodRow &lod = t->lod_rows[i];
+		memcpy(lod.self, &f[16], sizeof(lod.self));
+		memcpy(lod.refined, &f[20], sizeof(lod.refined));
+		lod.self_error = f[24];
+		lod.refined_error = f[25];
+		RTClusterPartition::Cluster &cluster = t->partition.clusters[i];
+		cluster.first_triangle = range[0] / 3;
+		cluster.triangle_count = range[1] / 3;
+		valid = range[0] % 3 == 0 && range[1] % 3 == 0 && cluster.triangle_count > 0 && cluster.triangle_count <= max_cluster_triangles &&
+				uint64_t(range[0]) + range[1] <= index_count;
+		// The full-detail clusters come first (clodBuild hands the first level's groups out before any simplified one),
+		// so the light sampler can take them as the surface's triangles.
+		if (lod.refined_error < 0.0f) {
+			valid = valid && full_detail && cluster.first_triangle == t->dag_full_triangles;
+			t->dag_full_triangles += cluster.triangle_count;
+		} else {
+			full_detail = false;
+		}
+	}
+	if (!valid || t->dag_full_triangles == 0) {
+		t->state = RTClusterTemplate::STATE_FAILED;
+		return t;
+	}
+	_request_template(t, index_buffer, index_count * (index_16 ? 2u : 4u));
+	return t;
+}
+
+// The vertex counts of a hierarchy's clusters, from its indices.
+bool RTClusters::_partition_dag(RTClusterTemplate *p_template, const uint8_t *p_indices) {
+	RTClusterPartition &partition = p_template->partition;
+	partition.max_triangles = 0;
+	partition.max_vertices = 0;
+	partition.total_vertices = 0;
+	LocalVector<uint32_t> seen;
+	seen.resize(p_template->vertex_count);
+	memset(seen.ptr(), 0xFF, seen.size() * sizeof(uint32_t));
+	for (uint32_t c = 0; c < partition.clusters.size(); c++) {
+		RTClusterPartition::Cluster &cluster = partition.clusters[c];
+		uint32_t unique = 0;
+		for (uint32_t i = cluster.first_triangle * 3; i < (cluster.first_triangle + cluster.triangle_count) * 3; i++) {
+			uint32_t v;
+			if (p_template->index_32_bit) {
+				memcpy(&v, p_indices + uint64_t(i) * 4, 4);
+			} else {
+				uint16_t v16;
+				memcpy(&v16, p_indices + uint64_t(i) * 2, 2);
+				v = v16;
+			}
+			if (v >= p_template->vertex_count) {
+				return false;
+			}
+			if (seen[v] != c) {
+				seen[v] = c;
+				unique++;
+			}
+		}
+		if (unique > max_cluster_vertices) {
+			return false;
+		}
+		cluster.vertex_count = unique;
+		partition.max_triangles = MAX(partition.max_triangles, cluster.triangle_count);
+		partition.max_vertices = MAX(partition.max_vertices, unique);
+		partition.total_vertices += unique;
+	}
+	return true;
+}
+
+// The clusters of the hierarchy to trace for the copy's view: see RTClusterLod.
+void RTClusters::_cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod) {
+	const RTClusterTemplate *t = p_instance->source;
+	const RTClusterLodView *view = p_lod.view;
+	const float threshold = view ? view->threshold * lod_error_scale : 0.0f;
+	const Basis &basis = p_lod.transform.basis;
+	const float scale = MAX(basis.get_column(0).length(), MAX(basis.get_column(1).length(), basis.get_column(2).length()));
+	// The error a group's simplification shows from this view, as a fraction of the distance (or in world units).
+	const auto seen_error = [&](const float *p_sphere, float p_error) -> float {
+		if (!(p_error < 1e30f)) {
+			return float(Math::INF); // A terminal group: never coarser.
+		}
+		if (view->orthogonal) {
+			return p_error * scale;
+		}
+		const Vector3 center = p_lod.transform.xform(Vector3(p_sphere[0], p_sphere[1], p_sphere[2]));
+		const float distance = MAX(center.distance_to(view->camera) - p_sphere[3] * scale, view->z_near);
+		return p_error * scale / distance;
+	};
+	LocalVector<uint32_t> previous = std::move(p_instance->selection);
+	p_instance->selection.clear();
+	p_instance->selection_triangles = 0;
+	p_instance->selection_vertices = 0;
+	p_instance->selection_max_triangles = 0;
+	p_instance->selection_max_vertices = 0;
+	for (uint32_t k = 0; k < t->lod_rows.size(); k++) {
+		const RTClusterTemplate::LodRow &row = t->lod_rows[k];
+		bool draw;
+		if (threshold <= 0.0f || scale <= 0.0f) {
+			draw = row.refined_error < 0.0f; // Full detail.
+		} else {
+			draw = seen_error(row.self, row.self_error) > threshold && (row.refined_error < 0.0f || seen_error(row.refined, row.refined_error) <= threshold);
+		}
+		if (!draw) {
+			continue;
+		}
+		const RTClusterPartition::Cluster &cluster = t->partition.clusters[k];
+		p_instance->selection.push_back(k);
+		p_instance->selection_triangles += cluster.triangle_count;
+		p_instance->selection_vertices += cluster.vertex_count;
+		p_instance->selection_max_triangles = MAX(p_instance->selection_max_triangles, cluster.triangle_count);
+		p_instance->selection_max_vertices = MAX(p_instance->selection_max_vertices, cluster.vertex_count);
+	}
+	bool same = previous.size() == p_instance->selection.size() && p_instance->cut_once;
+	for (uint32_t i = 0; same && i < previous.size(); i++) {
+		same = previous[i] == p_instance->selection[i];
+	}
+	if (!same) {
+		p_instance->cut_once = true;
+		p_instance->serial = next_serial++;
+	}
 }
 
 void RTClusters::_on_indices_read(const PackedByteArray &p_data, uint64_t p_ticket) {
@@ -260,7 +454,14 @@ void RTClusters::_process_readbacks() {
 			t->state = RTClusterTemplate::STATE_FAILED;
 			continue;
 		}
-		t->partition = rt_partition_clusters(readback.data.ptr(), t->index_32_bit, t->triangle_count, t->vertex_count, max_cluster_triangles, max_cluster_vertices);
+		if (t->dag) {
+			if (!_partition_dag(t, readback.data.ptr())) {
+				t->state = RTClusterTemplate::STATE_FAILED;
+				continue;
+			}
+		} else {
+			t->partition = rt_partition_clusters(readback.data.ptr(), t->index_32_bit, t->triangle_count, t->vertex_count, max_cluster_triangles, max_cluster_vertices);
+		}
 		if (t->partition.clusters.is_empty()) {
 			t->state = RTClusterTemplate::STATE_FAILED;
 			continue;
@@ -452,7 +653,12 @@ Error RTClusters::_build_templates() {
 	return err;
 }
 
-RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm) {
+RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm, RTClusterLod *p_cluster_lod) {
+	if (p_cluster_lod) {
+		p_cluster_lod->dag_index_buffer = RID();
+		p_cluster_lod->dag_index_count = 0;
+		p_cluster_lod->dag_full_triangles = 0;
+	}
 	if (!_active() || p_mesh_surface == nullptr || !p_vertices.is_valid() || p_replicas == 0 || p_vertex_count == 0) {
 		return RID();
 	}
@@ -473,7 +679,20 @@ RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32
 	const RTClusterOmm *omm = (allow_omm && p_lod == 0 && p_omm && p_omm->serial != 0) ? p_omm : nullptr;
 	const uint64_t key = omm ? (index_buffer.get_id() ^ (hash_murmur3_one_64(omm->serial) * 0x9E3779B97F4A7C15ull)) | (1ull << 63) : index_buffer.get_id();
 	RTClusterTemplate *t = nullptr;
-	if (RTClusterTemplate **found = templates.getptr(key)) {
+	// The hierarchy's templates, once built; the surface's plain ones until then. Micromaps index the mesh's own
+	// triangle order, so a copy with one keeps it.
+	if (p_cluster_lod && !omm && p_replicas == 1 && p_cluster_lod->view && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod")) {
+		RTClusterTemplate *dag = _dag_template(p_mesh_surface, vertex_count, frame, true);
+		if (dag) {
+			dag->last_used_frame = frame;
+			if (dag->state == RTClusterTemplate::STATE_BUILT && dag->vertex_count == vertex_count) {
+				t = dag;
+			}
+		}
+	}
+	if (t) {
+		// Hierarchy templates.
+	} else if (RTClusterTemplate **found = templates.getptr(key)) {
 		t = *found;
 	} else {
 		if (reads_frame != frame) {
@@ -508,6 +727,7 @@ RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32
 
 	RTClusterInstance *instance = r_instance;
 	if (instance && instance->source != t) {
+		// The new source's records: a fresh serial, and a cut of its own.
 		release(r_instance);
 		instance = nullptr;
 	}
@@ -571,6 +791,12 @@ RID RTClusters::use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32
 			release(r_instance);
 			return RID();
 		}
+	}
+	if (t->dag) {
+		_cut(instance, *p_cluster_lod);
+		p_cluster_lod->dag_index_buffer = t->dag_index_buffer;
+		p_cluster_lod->dag_index_count = t->triangle_count * 3;
+		p_cluster_lod->dag_full_triangles = t->dag_full_triangles;
 	}
 	instance->used_frame = frame;
 	return instance->blas;
@@ -729,6 +955,7 @@ Error RTClusters::_layout(uint64_t p_frame) {
 	// Chunks: consecutive copies whose implicit block stays under RT_CLUSTER_CHUNK_BYTES.
 	LocalVector<Chunk> layout;
 	uint64_t total_clusters = 0;
+	uint32_t lod_clusters = 0;
 	blas_max_clusters = 0;
 	const auto chunk_size = [&](const Chunk &p_chunk) {
 		RD::ClusterOperationLimits limits;
@@ -748,11 +975,20 @@ Error RTClusters::_layout(uint64_t p_frame) {
 	for (RTClusterInstance *instance : used) {
 		const RTClusterTemplate *t = instance->source;
 		Chunk add;
-		add.record_count = t->partition.clusters.size() * instance->replicas;
-		add.max_cluster_triangles = t->partition.max_triangles;
-		add.max_cluster_vertices = t->partition.max_vertices;
-		add.total_triangles = uint64_t(t->triangle_count) * instance->replicas;
-		add.total_vertices = t->partition.total_vertices * instance->replicas;
+		if (t->dag) {
+			add.record_count = instance->selection.size();
+			add.max_cluster_triangles = instance->selection_max_triangles;
+			add.max_cluster_vertices = instance->selection_max_vertices;
+			add.total_triangles = instance->selection_triangles;
+			add.total_vertices = instance->selection_vertices;
+			lod_clusters += add.record_count;
+		} else {
+			add.record_count = t->partition.clusters.size() * instance->replicas;
+			add.max_cluster_triangles = t->partition.max_triangles;
+			add.max_cluster_vertices = t->partition.max_vertices;
+			add.total_triangles = uint64_t(t->triangle_count) * instance->replicas;
+			add.total_vertices = t->partition.total_vertices * instance->replicas;
+		}
 		blas_max_clusters = MAX(blas_max_clusters, add.record_count);
 		bool fits = !layout.is_empty();
 		if (fits) {
@@ -776,6 +1012,11 @@ Error RTClusters::_layout(uint64_t p_frame) {
 	}
 	ERR_FAIL_COND_V(total_clusters > UINT32_MAX / 8, ERR_OUT_OF_MEMORY);
 	built_clusters = uint32_t(total_clusters);
+	stats.lod_clusters = lod_clusters;
+	stats.clas_needed = 0;
+	for (const Chunk &chunk : layout) {
+		stats.clas_needed += chunk_size(chunk);
+	}
 
 	// Records of every copy's every cluster, in the order of the CLAS address array.
 	const uint32_t record_size = caps.instantiate_record_size;
@@ -802,6 +1043,14 @@ Error RTClusters::_layout(uint64_t p_frame) {
 			record.cluster_id_offset = r * t->triangle_count;
 			record.vertex_address = instance->vertex_address + r * replica_stride;
 			record.vertex_stride = 12;
+			if (t->dag) {
+				for (uint32_t k : instance->selection) {
+					record.template_address = t->base_address + uint64_t(k) * t->stride;
+					rd->cluster_encode_instantiate(record, records.ptr() + uint64_t(written) * record_size);
+					written++;
+				}
+				continue;
+			}
 			for (uint32_t k = 0; k < t->partition.clusters.size(); k++) {
 				record.template_address = t->base_address + uint64_t(k) * t->stride;
 				rd->cluster_encode_instantiate(record, records.ptr() + uint64_t(written) * record_size);
@@ -844,11 +1093,26 @@ Error RTClusters::_layout(uint64_t p_frame) {
 	return OK;
 }
 
+void RTClusters::_adapt_lod_budget() {
+	const float budget_mb = GLOBAL_GET_CACHED(float, "rendering/pathtracing/cluster_lod_budget_mb");
+	if (budget_mb <= 0.0f) {
+		lod_error_scale = 1.0f;
+		return;
+	}
+	const double used = double(stats.clas_needed) / (double(budget_mb) * 1024.0 * 1024.0);
+	if (used > 0.85) {
+		lod_error_scale = MIN(lod_error_scale * 1.02f, 1024.0f);
+	} else if (used < 0.70) {
+		lod_error_scale = MAX(lod_error_scale / 1.02f, 1.0f);
+	}
+}
+
 Error RTClusters::flush() {
 	if (!enabled) {
 		return OK;
 	}
 	const Error err = _flush();
+	_adapt_lod_budget();
 	if (err != OK) {
 		// Animated geometry goes back to plain BLASes from the next frame.
 		enabled = false;
