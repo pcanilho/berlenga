@@ -24,6 +24,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
+#include "scene/resources/packed_scene.h"
 
 class Camera3D;
 class GeometryInstance3D;
@@ -61,6 +62,8 @@ private:
 
 	struct LoadJob {
 		String file;
+		bool requested = false; // the file is still being read by ResourceLoader's threaded load
+		Ref<PackedScene> scene; // read, to instantiate on a worker
 		Node *root = nullptr; // the instantiated cell, its actors detached into actors
 		LocalVector<Node *> actors;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
@@ -137,7 +140,9 @@ private:
 	void _update();
 	void _start_load(uint32_t p_cell);
 	static void _load_task(void *p_job);
-	void _finish_job(Cell &r_cell);
+	bool _advance_load(Cell &r_cell, bool p_block);
+	LocalVector<String> abandoned; // threaded requests of cells dropped while read: claimed once done
+	void _claim_abandoned(bool p_block);
 	void _free_job(LoadJob *p_job);
 	bool _step_add(Cell &r_cell);
 	bool _step_remove(Cell &r_cell);
