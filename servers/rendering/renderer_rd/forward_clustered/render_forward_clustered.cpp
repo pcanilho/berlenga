@@ -3206,7 +3206,9 @@ RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_d
 	// The pyramid of the prepass's depth (internal resolution), farthest depth per texel.
 	RID pyramid;
 	float occlusion_data[20] = {};
-	if (p_have_depth && p_render_buffers.is_valid() && p_render_data->scene_data->view_count == 1 && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling")) {
+	// A partial render region leaves the depth outside it stale: a pyramid of it could hide what straddles the edge.
+	const bool full_region = p_render_buffers.is_valid() && (p_render_data->render_region == Rect2i() || p_render_data->render_region == Rect2i(Point2i(), p_render_buffers->get_internal_size()));
+	if (p_have_depth && full_region && p_render_data->scene_data->view_count == 1 && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling")) {
 		const Size2i depth_size = p_render_buffers->get_internal_size();
 		// Power-of-two level 0 so the render buffers' halving (rounded down) halves every level exactly
 		// (depth_pyramid.glsl). In a non-square pyramid the short axis stops at 1 and repeats.
