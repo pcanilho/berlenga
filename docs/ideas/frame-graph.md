@@ -57,6 +57,24 @@ makes its memory available. VMA's [resource aliasing](https://gpuopen-librariesa
 procedure: one allocation sized to the largest requirement, images bound at offsets with `vmaBindImageMemory2`,
 non-overlapping use, an `oldLayout = UNDEFINED` barrier when switching to the other image.
 
+**Recent shipped work (2024-2026).**
+
+- id Tech 8 (Sousa, "Fast as Hell: idTech 8 Global Illumination", SIGGRAPH 2025 Advances,
+  [slides](https://advances.realtimerendering.com/s2025/content/SOUSA_SIGGRAPH_2025_Final.pdf)): the light grid update
+  and the radiance cache shading run as async compute ("async saved around 0.5 ms on Series X and PS5"; "our async
+  workload is actually pretty full"). Async compute is used for bounded, independent compute passes with a known join,
+  the same opt-in model as above.
+- Indiana Jones and the Great Circle path tracing (NVIDIA, 2025,
+  [blog](https://developer.nvidia.com/blog/path-tracing-optimizations-in-indiana-jones-opacity-micromaps-and-compaction-of-dynamic-blass)):
+  compacting dynamic BLASes (`PREFER_FAST_BUILD | ALLOW_UPDATE | ALLOW_COMPACTION`, never rebuilt after compaction)
+  took BLAS memory from 1027 to 606 MB. For video memory that lever is larger than render-target aliasing in a path
+  traced frame; the fork compacts static BLASes today, so dynamic compaction goes to the acceleration structure owner.
+- Unreal Engine 5 (current RDG, [docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine)):
+  unchanged model: opt-in async compute passes, transient allocator binding into heap offsets, pass groups recorded in
+  parallel into separate command lists and joined before submission.
+- Godot 4.5 and 4.6 ([4.6 release notes](https://godotengine.org/releases/4.6/)) add nothing to RenderingDevice's queues
+  or recording; upstream still records the graph on one thread with one queue.
+
 ## What Berlenga's RenderingDevice already has
 
 - `RenderingDeviceGraph` (Godot 4.3, [Rendering acyclic graph](https://godotengine.org/article/rendering-acyclic-graph/)):
@@ -134,6 +152,20 @@ was removed with the graph. It comes back only if the CPU profile after step 1 s
   with a measurement of render-target memory at 1920x1080 internal / 4K output in PT and raster; if it is a few
   hundred MB, Halcyon's simpler model (fewer, pooled scratch textures) may beat placed aliasing and its ~5% barrier
   cost, and that choice goes to Paulo with the numbers.
+
+## Cloud results (lavapipe, 6 Dec)
+
+- Identity: the rt_memory bench raster (150 frames, 4.8 segments a frame, forced) and path traced (spp 1, BLAS
+  compaction copies forced, async compute forced onto a second queue of the main family, 5 segments a frame, async on
+  117 of 120 frames) give byte-identical PNGs to serial recording on one queue. With Vulkan validation and
+  synchronisation validation requested, the run reports the same three pre-existing messages as the serial run and
+  nothing new. Lavapipe has one hardware queue, so the cross-queue case runs its semaphores but not real overlap.
+- CPU: a 6000-draw raster scene (distinct materials, sun and 8 omni shadows, 640x360) records about 1.1 MB a frame.
+  Serial: 2.5 ms of recording a frame. Parallel (3.3 segments): 6.3 ms wall, 8.8 ms of segment time, also with
+  `LP_NUM_THREADS=0` and with thread CPU time instead of wall time. The extra time is inside lavapipe's recording
+  (every `vkCmd*` there allocates and references objects), not in the graph, so a CPU device keeps serial recording.
+  Whether a GPU driver gains is a PC measurement (`RD_GRAPH_STATS=1` prints recording time per frame;
+  `RD_PARALLEL_RECORDING=0/1` switches it).
 
 ## Order and proof
 

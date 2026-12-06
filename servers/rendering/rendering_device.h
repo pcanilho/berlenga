@@ -1623,7 +1623,9 @@ public:
 	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
 	uint64_t acceleration_structure_get_relocation_serial() const;
 
-	Error acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds);
+	// With p_async_compute, the batch may run on the async compute queue (where there is one, and only the frame's first
+	// such batch), overlapping the main queue's work recorded between the full barriers around it.
+	Error acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds, bool p_async_compute = false);
 
 	struct AccelerationStructureScratchUsage {
 		uint64_t used = 0;
@@ -2022,6 +2024,9 @@ private:
 	RDD::CommandQueueID main_queue;
 	RDD::CommandQueueID transfer_queue;
 	RDD::CommandQueueID present_queue;
+	// Async compute (docs/ideas/frame-graph.md): a compute-only queue family, used for the passes that opt in.
+	RDD::CommandQueueFamilyID async_compute_queue_family;
+	RDD::CommandQueueID async_compute_queue;
 
 	/**************************/
 	/**** FRAME MANAGEMENT ****/

@@ -278,6 +278,31 @@ public:
 		LocalVector<RDD::CommandBufferID> buffers;
 		LocalVector<RDD::SemaphoreID> semaphores;
 		uint32_t buffers_used = 0;
+
+		// Parallel recording (see RenderingDeviceGraph::set_parallel_recording). A command pool's buffers can't be
+		// recorded on two threads at once, so every extra segment has its own pool. The buffers used this frame are
+		// submitted right after the frame's main command buffer, in the same submission and in order.
+		LocalVector<RDD::CommandPoolID> parallel_pools;
+		LocalVector<RDD::CommandBufferID> parallel_buffers;
+		uint32_t parallel_buffers_used = 0;
+
+		// Planned frames (parallel recording or async compute): the main queue submissions in order, each a range of
+		// submit_buffers (the frame's main command buffer first). Empty when the frame was recorded serially, which
+		// leaves buffers/semaphores above in charge.
+		struct Submission {
+			uint32_t first_buffer = 0;
+			uint32_t buffer_count = 0;
+			bool signal_async_fork = false; // After it, the async queue runs async_buffer.
+			bool wait_async_join = false; // Waits for async_buffer.
+		};
+		LocalVector<RDD::CommandBufferID> submit_buffers;
+		LocalVector<Submission> submissions;
+
+		// Async compute: one command buffer on the compute queue, between the fork and join semaphores.
+		RDD::CommandPoolID async_pool;
+		RDD::CommandBufferID async_buffer;
+		RDD::SemaphoreID async_fork_semaphore;
+		RDD::SemaphoreID async_join_semaphore;
 	};
 
 	struct WorkaroundsState {
@@ -388,6 +413,7 @@ private:
 
 	struct RecordedAccelerationStructureBuildBatchCommand : RecordedCommand {
 		uint32_t build_count = 0;
+		bool async_compute = false; // May run on the async compute queue (see set_async_compute).
 
 		_FORCE_INLINE_ RecordedAccelerationStructureBuild *builds() {
 			return reinterpret_cast<RecordedAccelerationStructureBuild *>(&this[1]);
@@ -880,6 +906,37 @@ private:
 	LocalVector<int32_t> frame_compute_list_commands; // Compute lists recorded this frame, waited on by ray tracing lists.
 	bool command_synchronization_pending = false;
 	BarrierGroup barrier_group;
+	struct ParallelSegment {
+		uint32_t first_level = 0;
+		uint32_t level_count = 0;
+		uint32_t part = 0; // Main queue submission: 0 before the async fork, 1 between fork and join, 2 after the join.
+		RDD::CommandBufferID command_buffer;
+		RDD::CommandPoolID command_pool; // Empty for the segment recorded into the frame's main command buffer.
+		bool on_calling_thread = false;
+		BarrierGroup barrier_group;
+	};
+	struct ParallelRecording {
+		const RecordedCommandSort *sorted_commands = nullptr;
+		const uint32_t *level_starts = nullptr; // level_count + 1 entries.
+		ParallelSegment *segments = nullptr;
+		const uint32_t *worker_segments = nullptr;
+		bool full_barriers = false;
+	};
+	RDD::CommandQueueFamilyID command_queue_family;
+	RDD::CommandQueueFamilyID async_compute_queue_family;
+	bool async_compute = false;
+	bool replay_allows_split = true; // False while a planned frame records: split draw lists stay in their segment.
+	bool parallel_recording = false;
+	uint64_t parallel_recording_min_segment_bytes = 0;
+	bool stats_logging = false;
+	uint64_t stats_frames = 0;
+	uint64_t stats_planned_frames = 0;
+	uint64_t stats_segments = 0;
+	uint64_t stats_async_frames = 0;
+	uint64_t stats_recorded_bytes = 0;
+	SafeNumeric<uint64_t> stats_segment_usec; // Sum over segments of their own recording time (parallel work).
+	uint64_t stats_record_usec = 0; // Replay of all frames (planned or not), from the sorted graph to recorded buffers.
+	ParallelRecording parallel_recording_state;
 	bool driver_honors_barriers : 1;
 	bool driver_clears_with_copy_engine : 1;
 	bool driver_buffers_require_transitions : 1;
@@ -923,7 +980,10 @@ private:
 	void _run_render_commands(int32_t p_level, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool, int32_t &r_current_label_index, int32_t &r_current_label_level);
 	void _run_label_command_change(RDD::CommandBufferID p_command_buffer, int32_t p_new_label_index, int32_t p_new_level, bool p_ignore_previous_value, bool p_use_label_for_empty, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, int32_t &r_current_label_index, int32_t &r_current_label_level);
 	void _boost_priority_for_render_commands(RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, uint32_t &r_boosted_priority);
-	void _group_barriers_for_render_commands(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier);
+	void _group_barriers_for_render_commands(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier, BarrierGroup &r_barrier_group);
+	bool _record_planned_frame(LocalVector<RecordedCommandSort> &r_sorted_commands, LocalVector<uint32_t> &r_level_starts, bool p_full_barriers, RDD::CommandBufferID p_main_command_buffer, CommandBufferPool &r_command_buffer_pool);
+	void _record_parallel_segment(ParallelSegment &r_segment);
+	void _record_parallel_segment_task(uint32_t p_index, ParallelRecording *p_state);
 	void _print_render_commands(const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count);
 	void _print_draw_list(const uint8_t *p_instruction_data, uint32_t p_instruction_data_size);
 	void _print_compute_list(const uint8_t *p_instruction_data, uint32_t p_instruction_data_size);
@@ -932,13 +992,32 @@ private:
 public:
 	RenderingDeviceGraph();
 	~RenderingDeviceGraph();
+	// Replay the sorted frame into several primary command buffers on worker threads (UE RDG "parallel execute",
+	// the multiple-primaries option of Godot's render graph article). Commands, barriers and their order are
+	// unchanged; only the command buffer boundaries move, at level boundaries.
+	// p_min_segment_bytes: recorded bytes a segment needs before the next level starts a new one (0: the default).
+	void set_parallel_recording(bool p_enabled, uint64_t p_min_segment_bytes = 0) {
+		parallel_recording = p_enabled;
+		parallel_recording_min_segment_bytes = p_min_segment_bytes;
+	}
+	// Run the frame's first acceleration structure build batch marked async on a compute queue of this family
+	// (Frostbite/RDG opt-in async compute): the main queue signals after the levels before it and waits before the
+	// first level that depends on it. An empty family turns it off.
+	void set_async_compute(RDD::CommandQueueFamilyID p_family) {
+		async_compute_queue_family = p_family;
+		async_compute = bool(p_family);
+	}
+	bool is_async_compute() const { return async_compute; }
+	// Print how frames were recorded (segments, async batch) every 120 frames; RenderingDevice sets it from RD_GRAPH_STATS.
+	void set_stats_logging(bool p_enabled) { stats_logging = p_enabled; }
+	bool is_parallel_recording() const { return parallel_recording; }
 	void initialize(RDD *p_driver, RenderPassCreationFunction p_render_pass_creation_function, uint32_t p_frame_count, RDD::CommandQueueFamilyID p_secondary_command_queue_family, uint32_t p_secondary_command_buffers_per_frame);
 	void finalize();
 	void begin();
 	void add_blas_build(RDD::AccelerationStructureID p_blas, RDD::BufferID p_scratch_buffer, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
 	void add_blas_update(RDD::AccelerationStructureID p_blas, RDD::BufferID p_scratch_buffer, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
 	void add_tlas_build(RDD::AccelerationStructureID p_tlas, RDD::BufferID p_scratch_buffer, RDD::BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
-	void add_acceleration_structure_build_batch(VectorView<RecordedAccelerationStructureBuild> p_builds);
+	void add_acceleration_structure_build_batch(VectorView<RecordedAccelerationStructureBuild> p_builds, bool p_async_compute = false);
 	void add_full_barrier();
 	// The inputs are read and the micromap's storage written; the driver adds the barriers the micromap stage needs.
 	void add_micromap_build(const RDD::MicromapBuild &p_build, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
