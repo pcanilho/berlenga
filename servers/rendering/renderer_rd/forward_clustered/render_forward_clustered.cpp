@@ -1159,7 +1159,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		// MultiMesh culling (docs/ideas/gpu-driven-plants.md, step 2): the pad holds 1 + the job's index list offset, which
 		// the vertex stage reads its record through; 0 draws every record.
 		uint32_t cull_list_offset = 0;
-		const uint32_t cull_command = _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset);
+		const uint32_t cull_command = (surface->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && surface->raster_dice_copies) ? 0u : _mm_cull_element(surface, surface->sort.lod_index, cull_list_offset);
 		const uint32_t cull_list = cull_command ? cull_list_offset + 1 : 0;
 		memcpy(&instance_data.compressed_aabb_position[3], &cull_list, sizeof(uint32_t));
 
