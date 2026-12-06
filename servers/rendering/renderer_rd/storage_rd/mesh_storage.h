@@ -137,6 +137,10 @@ private:
 				RID index_array;
 				RID table; // 64 bytes per cluster: sphere, cone axis and cutoff, cone apex, first index and count
 				uint32_t count = 0;
+				// Host copy of the table, for the path tracer's cluster LOD cut (docs/ideas/cluster-lod-streaming.md).
+				Vector<uint8_t> table_host;
+				uint32_t index_count = 0;
+				bool index_16 = false;
 			};
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
@@ -576,6 +580,21 @@ public:
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->lod_count > 0;
+	}
+
+	// The cluster LOD hierarchy (level 0 when cluster_dag), for the path tracer: its cluster-ordered index buffer and the
+	// host copy of its table (CLUSTER_ROW_SIZE bytes a row). 0 when the surface has none.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_cluster_dag(void *p_surface, RID &r_index_buffer, uint32_t &r_index_count, bool &r_index_16, Vector<uint8_t> &r_table) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		if (!s->cluster_dag || s->cluster_level_count == 0) {
+			return 0;
+		}
+		const Mesh::Surface::ClusterLevel &l = s->cluster_levels[0];
+		r_index_buffer = l.index_buffer;
+		r_index_count = l.index_count;
+		r_index_16 = l.index_16;
+		r_table = l.table_host;
+		return l.count;
 	}
 
 	// The error (edge length) a LOD level was made at, as mesh_surface_get_lod() tests it; 0 for the full mesh.

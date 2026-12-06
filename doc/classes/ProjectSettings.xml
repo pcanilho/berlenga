@@ -3453,6 +3453,15 @@
 		<member name="rendering/pathtracing/cluster_acceleration_structures" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], animated surfaces the path tracer captures (wind-animated plants and other [code]vertex()[/code] motion, per instance or as a merged MultiMesh) are traced from cluster acceleration structures (RTX Mega Geometry, Vulkan [code]VK_NV_cluster_acceleration_structure[/code]) and rebuilt on the GPU every frame, instead of refitting a triangle BLAS under [member rendering/pathtracing/dynamic_blas_update_triangle_budget]. A mesh surface is cut into clusters once, from templates built the first time it is captured; until then it keeps the classic BLAS. Positions are lossless, so the traced triangles are the same; only the staleness goes. Read every frame: switching it off returns animated surfaces to the classic BLAS. Ignored when the device lacks the extension.
 		</member>
+		<member name="rendering/pathtracing/cluster_lod" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a captured surface whose mesh has a cluster LOD hierarchy (built with the GPU-driven cluster data) is traced, on cluster acceleration structures, from the clusters fine enough for the camera's view: each frame and per instance, every part of the mesh takes the coarsest level whose simplification error stays under [member rendering/pathtracing/cluster_lod_pixel_error] on screen, as Nanite and RTX Mega Geometry pick them. Off-screen parts are measured the same way, so shadows and reflections keep their detail near the camera. Surfaces with an opacity micromap keep their full mesh. Read every frame. Ignored without [member rendering/pathtracing/cluster_acceleration_structures].
+		</member>
+		<member name="rendering/pathtracing/cluster_lod_budget_mb" type="float" setter="" getter="" default="2048.0">
+			Memory, in MiB, that the cluster acceleration structures of animated surfaces should stay under. Past 85% of it, [member rendering/pathtracing/cluster_lod] coarsens the cut a little every frame (2%) until they fit, and it returns to [member rendering/pathtracing/cluster_lod_pixel_error] once they fall under 70%. [code]0.0[/code] sets no budget.
+		</member>
+		<member name="rendering/pathtracing/cluster_lod_pixel_error" type="float" setter="" getter="" default="1.0">
+			The largest simplification error, in pixels of the output height, that [member rendering/pathtracing/cluster_lod] lets a cluster show. Lower keeps finer clusters further away.
+		</member>
 		<member name="rendering/pathtracing/cluster_merged_multimesh" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], with [member rendering/pathtracing/cluster_acceleration_structures], captured [MultiMesh] merges (animated copies traced as one BLAS) also trace cluster BLASes, which means capturing, merging and instantiating every copy every frame. Off by default: at meadow scale that is tens of millions of points a frame and more video memory than a 24 GB card holds. Off, merges keep the update budget and plain BLASes; single animated copies still trace clusters. Read every frame.
 		</member>
