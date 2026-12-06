@@ -1,5 +1,5 @@
-# Mesh shading shadow passes (docs/ideas/raster-mesh-shader-clusters.md, step 3): the same frame with
-# rendering/mesh_shading/shadow_passes on and off. Spheres, tori, a MultiMesh and a material that moves vertices (no
+# Mesh shading raster passes (docs/ideas/raster-mesh-shader-clusters.md, steps 3 and 4): the same frame with
+# rendering/mesh_shading/shadow_passes and opaque_passes on, then both off (--only=shadow|opaque flips just one). Spheres, tori, a MultiMesh and a material that moves vertices (no
 # meshlet culling) cast a directional light's shadows.
 #   --check        (default) prints MESH_SHADOW_TEST differing=N; 0 means the mesh path matches the vertex path.
 #   --time         prints MESH_SHADOW_TIME on_ms=.. off_ms=.. (GPU render time, mean of --frames after warm-up)
@@ -13,6 +13,13 @@ var count := 20
 var timed := 300
 var img_on: Image
 var on_ms := 0.0
+var only := ""
+
+func _set_mesh(on: bool) -> void:
+	if only != "opaque":
+		ProjectSettings.set_setting("rendering/mesh_shading/shadow_passes", on)
+	if only != "shadow":
+		ProjectSettings.set_setting("rendering/mesh_shading/opaque_passes", on)
 var off_ms := 0.0
 
 func _ready() -> void:
@@ -20,6 +27,8 @@ func _ready() -> void:
 		if a == "--time":
 			mode = "time"
 			count = 20000
+		elif a.begins_with("--only="):
+			only = a.get_slice("=", 1)
 		elif a.begins_with("--frames="):
 			timed = int(a.get_slice("=", 1))
 	for a in OS.get_cmdline_user_args():
@@ -44,6 +53,13 @@ func _ready() -> void:
 		mi.mesh = m
 		mi.position = Vector3(-6 + i * 2.4, 1.2, 0)
 		add_child(mi)
+	# Mirrored copies (negative scale: the reversed cull variant), for the normal-cone test.
+	for i in 2:
+		var mirrored := MeshInstance3D.new()
+		mirrored.mesh = TorusMesh.new()
+		mirrored.position = Vector3(-3 + i * 6, 2.6, -1)
+		mirrored.scale = Vector3(-1, 1, 1) if i == 0 else Vector3(1, -1, -1) * -1.0
+		add_child(mirrored)
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	var sphere := SphereMesh.new()
@@ -79,7 +95,7 @@ func _process(_delta: float) -> void:
 	if mode == "check":
 		if frames == 30:
 			img_on = get_viewport().get_texture().get_image()
-			ProjectSettings.set_setting("rendering/mesh_shading/shadow_passes", false)
+			_set_mesh(false)
 		elif frames == 60:
 			var img_off := get_viewport().get_texture().get_image()
 			var differing := 0
@@ -95,7 +111,7 @@ func _process(_delta: float) -> void:
 	if frames > warm and frames <= warm + timed:
 		on_ms += _gpu_ms()
 	elif frames == warm + timed + 1:
-		ProjectSettings.set_setting("rendering/mesh_shading/shadow_passes", false)
+		_set_mesh(false)
 	elif frames > 2 * warm + timed + 1 and frames <= 2 * (warm + timed) + 1:
 		off_ms += _gpu_ms()
 	elif frames > 2 * (warm + timed) + 1:

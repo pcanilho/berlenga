@@ -3300,6 +3300,9 @@
 			If [code]true[/code] and the GPU supports mesh shading, every static triangle surface is split into meshlets (64 vertices, 124 triangles, with bounding spheres and normal cones) on worker threads after it is added, for the mesh shading raster path. Skinned and blend shape surfaces, and surfaces whose vertices or indices are later edited in place, keep the vertex path.
 			[b]Note:[/b] This property is only read when the project starts.
 		</member>
+		<member name="rendering/mesh_shading/opaque_passes" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/mesh_shading/meshlets] built meshlets, the camera's depth prepass and opaque colour pass draw static meshes with task and mesh shaders, skipping meshlets outside the view or facing away from the camera. Passes with lightmaps, multiview or transparency keep the vertex path. Forward+ only.
+		</member>
 		<member name="rendering/mesh_shading/shadow_passes" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] and [member rendering/mesh_shading/meshlets] built meshlets, shadow passes draw static meshes with task and mesh shaders: each meshlet outside the light's view, or facing away from it, is skipped before any of its vertices run. Materials that move vertices skip the culling but still use the path. Forward+ only.
 		</member>

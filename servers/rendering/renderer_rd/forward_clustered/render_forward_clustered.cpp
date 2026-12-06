@@ -59,7 +59,7 @@ static bool _ubershaders_skipped() {
 	return skip;
 }
 
-// Meshlet surfaces in shadow passes go through the mesh shading variant (task-shader culling): the device has task and
+// Meshlet surfaces go through the mesh shading variant (task-shader culling): the device has task and
 // mesh stages big enough for 64-vertex, 124-triangle meshlets and the meshlets were built. Not on a CPU device unless
 // asked (lavapipe emulates the stages: its shadow pass took 4x as long), so the cloud benches keep their timings.
 static bool _mesh_shadows_supported() {
@@ -620,21 +620,24 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		const RD::PolygonCullMode cull_mode = shader->get_cull_mode_from_cull_variant(cull_variant);
 
-		if constexpr (p_pass_mode == PASS_MODE_SHADOW) {
+		if constexpr (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI || p_pass_mode == PASS_MODE_COLOR) {
 			// Mesh shading: meshlets culled in the task stage (docs/ideas/raster-mesh-shader-clusters.md). Static
 			// triangle surfaces only; anything else, or a pipeline still compiling, takes the vertex path below.
+			// Shadow passes and the camera's opaque passes switch apart; the depth prepass and the colour pass may
+			// mix paths per surface, as both write an invariant position.
 			uint64_t meshlet_address = 0;
 			uint32_t meshlet_first = 0;
 			uint32_t meshlet_count = 0;
 			const uint32_t mesh_instances = surf->owner->instance_count > 1 ? surf->owner->instance_count : element_info.repeat;
 			const RDD::MeshShaderCapabilities &mesh_caps = RD::get_singleton()->get_mesh_shader_capabilities();
-			if (_mesh_shadows_supported() && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/shadow_passes") && p_params->view_count == 1 && !raster_diced && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && !(surf->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && surf->raster_dice_copies) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && mesh_instances <= mesh_caps.max_task_work_group_count[1] && uint64_t(meshlet_count + 31) / 32 * mesh_instances <= mesh_caps.max_task_work_group_total_count) {
+			const bool mesh_pass_on = shadow_pass ? GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/shadow_passes") : GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes");
+			if (_mesh_shadows_supported() && mesh_pass_on && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && !raster_diced && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && !(surf->raster_dice_copies_frame == RSG::rasterizer->get_frame_number() && surf->raster_dice_copies) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && mesh_instances <= mesh_caps.max_task_work_group_count[1] && uint64_t(meshlet_count + 31) / 32 * mesh_instances <= mesh_caps.max_task_work_group_total_count) {
 				if (!scene_shader.shader.is_group_enabled(SceneShaderForwardClustered::SHADER_GROUP_MESH)) {
 					scene_shader.shader.enable_group(SceneShaderForwardClustered::SHADER_GROUP_MESH);
 				}
 				if (shader->version.is_valid() && scene_shader.shader.version_is_group_compiled(shader->version, SceneShaderForwardClustered::SHADER_GROUP_MESH)) {
 					SceneShaderForwardClustered::ShaderData::PipelineKey mesh_key = pipeline_key;
-					mesh_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_MESH_DEPTH_PASS;
+					mesh_key.mesh_shading = true;
 					mesh_key.vertex_format_id = RD::INVALID_ID;
 					mesh_key.framebuffer_format_id = framebuffer_format;
 					mesh_key.wireframe = p_params->force_wireframe;
@@ -669,10 +672,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						if (shader->mesh_cull_safe) {
 							mesh_push.mesh_flags |= 1; // MESH_FLAG_CULL
 							// Normal cones skip meshlets that face only the culled way (shadow passes cull front faces).
-							if (!flip_front_face && cull_mode == RD::POLYGON_CULL_BACK) {
-								mesh_push.mesh_flags |= 2; // MESH_FLAG_CULL_BACK
-							} else if (!flip_front_face && cull_mode == RD::POLYGON_CULL_FRONT) {
-								mesh_push.mesh_flags |= 4; // MESH_FLAG_CULL_FRONT
+							// A counter-clockwise front face swaps which side the culled face is.
+							if (cull_mode == RD::POLYGON_CULL_BACK) {
+								mesh_push.mesh_flags |= flip_front_face ? 4 : 2; // MESH_FLAG_CULL_FRONT : MESH_FLAG_CULL_BACK
+							} else if (cull_mode == RD::POLYGON_CULL_FRONT) {
+								mesh_push.mesh_flags |= flip_front_face ? 2 : 4;
 							}
 						}
 						RD::get_singleton()->draw_list_set_push_constant(draw_list, &mesh_push, sizeof(SceneState::MeshPushConstant));
