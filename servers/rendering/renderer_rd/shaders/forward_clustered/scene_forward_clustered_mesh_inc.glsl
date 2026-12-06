@@ -24,9 +24,11 @@
 #define MESH_FLAG_CULL_BACK 2 // Normal cone culling too: back faces are culled and the winding is not flipped.
 #define MESH_FLAG_CULL_FRONT 4 // Normal cone culling of meshlets facing only the camera: front faces are culled.
 
+// clang-format off
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer MeshWords {
 	uint w[];
-}
+};
+// clang-format on
 
 struct MeshTaskPayload {
 	uint instance_offset;
@@ -88,12 +90,15 @@ void main() {
 		if (visible && bool(draw_call.mesh_flags & (MESH_FLAG_CULL_BACK | MESH_FLAG_CULL_FRONT))) {
 			uint c = m.w[r + 4];
 			vec4 cone = unpackSnorm4x8(c);
-			// meshoptimizer's test rejects meshlets whose every triangle faces away; flipping the axis rejects those
-			// whose every triangle faces the camera, for passes that cull front faces (checked on lavapipe: shadows
-			// match the vertex path, and the unflipped axis there loses shadow).
+			// meshoptimizer's test rejects meshlets whose every triangle faces away from the camera. Which way the
+			// raster culls depends on the pass's culled face and on whether the transform mirrors the winding
+			// (checked on lavapipe both ways: shadow passes cull front faces, the camera's back faces; the wrong
+			// sign loses geometry in both).
+			float facing = determinant(clip_from_model) < 0.0 ? -1.0 : 1.0;
 			if (bool(draw_call.mesh_flags & MESH_FLAG_CULL_FRONT)) {
-				cone.xyz = -cone.xyz;
+				facing = -facing;
 			}
+			cone.xyz *= facing;
 			if (cone.w < 1.0) {
 				mat4 model_from_view = inverse(view_matrix * model_matrix);
 				if (scene_data_block.data.projection_matrix[3][3] != 0.0) {
@@ -126,6 +131,13 @@ void main() {
 
 layout(local_size_x = MESH_TASK_GROUP) in;
 layout(triangles, max_vertices = MESH_MAX_VERTICES, max_primitives = MESH_MAX_TRIANGLES) out;
+
+// Invariant as the vertex path's gl_Position: the depth prepass and the colour pass (depth test EQUAL) must agree
+// whichever path drew each.
+out gl_MeshPerVertexEXT {
+	invariant vec4 gl_Position;
+}
+gl_MeshVerticesEXT[];
 
 // Vertex built-ins the vertex code writes or reads (ShaderRD renames them in this stage).
 vec4 mesh_gl_position;
