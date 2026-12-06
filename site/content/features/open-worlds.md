@@ -25,6 +25,7 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Canopy map** (`VegetationField3D.canopy_map_enabled`): canopy closure, top height and seasonal crown colour per cell for the far ground.
 - **Stone clusters** (`RockField3D.lod_clusters`): stones pick their level of detail in small clusters.
 - **Far stand-ins** (`HLOD3D`: `cell_size`, `error_pixels`, `hull_shadows`, `occluders`, `bake_path`): static meshes merge per cell and reduce while the change stays under a pixel, casting hull shadows far out; cells hide what stands behind them, and saved bakes reload unchanged cells.
+- **World partition** (`WorldPartition3D.streaming`): placed objects load and unload by cell on worker threads around the camera and streaming sources, with far stand-ins held until each cell is in.
 
 ## Rendering
 

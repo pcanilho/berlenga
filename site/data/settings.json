@@ -5146,6 +5146,17 @@
    "topic": "Plants, rocks and props"
   },
   {
+   "name": "World partition",
+   "settings": [
+    "WorldPartition3D.streaming"
+   ],
+   "note": "",
+   "what": "placed objects load and unload by cell on worker threads around the camera and streaming sources, with far stand-ins held until each cell is in.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Plants, rocks and props"
+  },
+  {
    "name": "Cached far sun shadows",
    "settings": [
     "rendering/lights_and_shadows/directional_shadow/far_cascades_cached"
