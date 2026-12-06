@@ -117,7 +117,15 @@ attribute buffers. So the diced points become such a mesh instead of a new compu
    exactly its factor's equal segments, so neighbours meet without cracks.
 2. `DISPLACEMENT` output and `displacement_max` in the shader language; `TerrainMaterial3D` and rock materials write
    it from layer height and the scans' ranges.
-3. Compute dicing (classify, split, emit), table templates, instantiation into RTClusters.
+3. Compute dicing (classify, split, emit), table templates, instantiation into RTClusters. First part done 6 Dec:
+   `RenderRaytracing::_dice_prepare` / `dispatch_dicing` (render_raytracing_dice.cpp, raytracing_dice.glsl) dice every
+   displacing mesh instance surface with uncompressed vertices each frame (count, budget scale, emit, draw arguments),
+   capture the dice mesh with an indirect draw and rebuild its BLAS in place. Settings
+   `rendering/pathtracing/tessellated_displacement`, `displacement_dice_rate` (2 px), `displacement_triangle_budget`.
+   The dice mesh's buffers are bound to the pass, not only addressed, so the render graph orders the capture draw and
+   the index copy after it. Lavapipe check: a 4 m plane of 32 triangles traces the same relief as its 8192-triangle
+   version. Still to do: split past 11 segments (Karis's split factor, so near triangles reach the dice rate),
+   compressed and skinned sources, MultiMesh copies, cluster templates per pattern.
 4. Hit-shader mapping back to base triangles.
 5. PC A/B: valley ground and cliff close-ups, raster vs PT at 100% crop, perf_gate.
 6. Mesh-shader raster path.

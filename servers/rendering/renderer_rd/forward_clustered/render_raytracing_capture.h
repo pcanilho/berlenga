@@ -86,6 +86,8 @@ public:
 		// rt_vertex_far_rest: vertex() only moves a real mesh (wind sway, not a shape built from a stand-in strip),
 		// so far from the camera and out of its view the path tracer may trace the rest mesh instead of a capture.
 		bool far_rest = false;
+		// vertex() writes DISPLACEMENT: the path tracer dices the surface first (tessellated displacement).
+		bool displaces = false;
 		VertexDependencies dependencies;
 		uint32_t code_version = 0;
 	};
