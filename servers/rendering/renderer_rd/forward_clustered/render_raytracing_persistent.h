@@ -103,6 +103,8 @@ struct RTPersistentInstances {
 
 	// Inputs every slot depends on.
 	uint64_t global_key = 0;
+	// The trace origin the entries' transforms are relative to: a new one moves them all (no slot is written again).
+	Vector3 origin;
 	LocalVector<uint32_t> caster_masks; // Sorted.
 	uint64_t material_version = UINT64_MAX;
 	LocalVector<uint16_t> material_counters; // By material cache slot, at the last scan.

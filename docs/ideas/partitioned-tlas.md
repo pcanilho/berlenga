@@ -108,3 +108,18 @@ geometry builds on first use.
   and drops its TLAS entries, under `blas_prewarm_triangle_budget` (524288 triangles a frame).
 - Bench docs/bench/blas_prewarm (--streaming-cells, --flag, --trace). Lavapipe: the builds move 32 frames ahead of the
   switch, split over frames by the budget; stills with and without streaming cells are identical.
+
+## Partition translation (6 Dec)
+
+VK_NV_partitioned_acceleration_structure's partition translation (`enablePartitionTranslation`,
+`VK_PARTITIONED_ACCELERATION_STRUCTURE_OP_TYPE_WRITE_PARTITION_TRANSLATION_NV`): instance records are stored
+relative to their partition and each partition is placed by a translation, "to aid in large world support". Here:
+
+- `RD::TLASBuild::origin` is the caller's floating origin (the path tracer's trace origin, which moves every ~48 m of
+  travel on its 64 m grid). Records hold `(transform + origin) - partition origin` (a ground cell's corner; a streaming
+  cell's corner under its first instance; the global partition re-bases past 1024 m), translations `partition origin -
+  origin`. A new origin rewrites one translation per partition and no instance record.
+- The persistent instance slots no longer reset on a new origin: their RD transforms shift by the difference in place
+  (no re-planning) and the TLAS gets them all again, which a partitioned TLAS finds unchanged.
+- Double-precision builds keep records exact; single-precision ones may still rewrite records whose float sums round
+  differently far from the world origin.

@@ -31,6 +31,8 @@
 // Partitions per TLAS and instances per partition: capacities fixed at creation.
 static constexpr uint32_t PTLAS_MAX_PARTITIONS = 1024;
 static constexpr uint32_t PTLAS_MIN_PER_PARTITION = 1024;
+// The global partition's origin follows the build origin once it is this far away (its movers are rewritten).
+static constexpr real_t PTLAS_GLOBAL_REBASE = 1024.0;
 // Builds in a row with a record sent that move an instance to the global partition, and builds without one that
 // bring it back to its cell (vk_partitioned_tlas's "dynamic objects in the global partition", with hysteresis).
 static constexpr uint8_t PTLAS_GLOBAL_AFTER = 2;
@@ -77,9 +79,10 @@ void RenderingDevice::_ptlas_free(AccelerationStructure *p_acceleration_structur
 	}
 }
 
-Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, bool p_all, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, bool &r_skip) {
+Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, bool p_all, const Vector3 &p_origin, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, bool &r_skip) {
 	PTLASState &st = *p_tlas->ptlas;
 	const RDD::PartitionedTLASCapabilities &caps = driver->get_partitioned_tlas_capabilities();
+	const bool translate = caps.translation_record_size != 0;
 	const uint32_t max = p_tlas->max_instance_count;
 	ERR_FAIL_COND_V_MSG(p_instances.size() > max, ERR_INVALID_PARAMETER, "Exceeded the maximum amount of instances allowed in the TLAS.");
 	const uint32_t write_size = caps.write_record_size;
@@ -122,6 +125,14 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		st.groups.clear();
 		st.partition_cells.resize(st.partition_count);
 		st.partition_groups.resize(st.partition_count);
+		st.partition_origins.resize(st.partition_count);
+		st.partition_translations.resize(st.partition_count);
+		st.partition_translation_sent.resize(st.partition_count);
+		for (uint32_t i = 0; i < st.partition_count; i++) {
+			st.partition_translation_sent[i] = 0;
+		}
+		st.global_origin = translate ? p_origin : Vector3();
+		st.global_translation_sent = false;
 		st.partition_sizes.resize(st.partition_count);
 		for (uint32_t i = 0; i < st.partition_count; i++) {
 			st.partition_sizes[i] = 0;
@@ -181,6 +192,13 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 			if (build - st.last_op[key] > PTLAS_CELL_AFTER) {
 				queue(key, false);
 			}
+		}
+	}
+	// The global partition re-bases when the build origin has gone far from it: its records are written again.
+	if (translate && !from_empty && (p_origin - st.global_origin).length() > PTLAS_GLOBAL_REBASE) {
+		st.global_origin = p_origin;
+		for (const uint32_t key : st.global) {
+			queue(key, true);
 		}
 	}
 	st.rebuilt_cursor = ptlas_rebuilt_base + ptlas_rebuilt.size();
@@ -255,7 +273,7 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 	// The partition of the instance's group, or of the ground cell holding its origin, given one when it has none;
 	// GLOBAL when none is left or it's full.
 	const auto cell_partition = [&](const AccelerationStructureInstance &p_instance, uint32_t p_current) -> uint32_t {
-		const Vector3 &origin = p_instance.transform.origin;
+		const Vector3 origin = p_instance.transform.origin + p_origin;
 		const int32_t group = p_instance.partition_group;
 		const int64_t cx = int64_t(Math::floor(origin.x / st.cell_size));
 		const int64_t cz = int64_t(Math::floor(origin.z / st.cell_size));
@@ -280,7 +298,20 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		}
 		st.partition_cells[partition] = cell;
 		st.partition_groups[partition] = group;
+		// Its records are relative to its cell's corner (a group's: the corner under its first instance).
+		st.partition_origins[partition] = translate ? Vector3(real_t(cx) * st.cell_size, 0, real_t(cz) * st.cell_size) : Vector3();
+		st.partition_translation_sent[partition] = 0;
 		return partition;
+	};
+
+	// A write record of p_instance (its transform relative to p_origin) in p_partition: relative to the partition's
+	// origin when partitions translate.
+	const auto encode_write = [&](uint8_t *r_dst, RDD::AccelerationStructureInstance p_instance, uint32_t p_key, uint32_t p_partition) {
+		if (translate) {
+			const Vector3 &partition_origin = p_partition == PTLASState::GLOBAL ? st.global_origin : st.partition_origins[p_partition];
+			p_instance.transform.origin = (p_instance.transform.origin + p_origin) - partition_origin;
+		}
+		driver->ptlas_encode_write(r_dst, p_instance, p_key, p_partition);
 	};
 
 	// --- Records ---
@@ -340,7 +371,7 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 		const bool same_blas = was_live && st.blases[key] == rd_instance.blas;
 		RDD::PTLASRecordDifference difference = RDD::PTLAS_RECORD_DIFFERENT;
 		if (was_live) {
-			driver->ptlas_encode_write(record.ptr(), rdd_instance, key, current);
+			encode_write(record.ptr(), rdd_instance, key, current);
 			difference = driver->ptlas_compare_writes(record.ptr(), stored);
 		}
 		const bool quiet = build - st.last_op[key] > PTLAS_CELL_AFTER;
@@ -362,7 +393,7 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 			}
 			leave(key);
 			enter(key, home);
-			driver->ptlas_encode_write(record.ptr(), rdd_instance, key, home);
+			encode_write(record.ptr(), rdd_instance, key, home);
 			memcpy(stored, record.ptr(), write_size);
 			writes.resize(uint64_t(write_count + 1) * write_size);
 			memcpy(writes.ptr() + uint64_t(write_count) * write_size, record.ptr(), write_size);
@@ -401,11 +432,41 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 			unlink_user(key);
 			link_user(key, rd_instance.blas);
 		}
-		driver->ptlas_encode_write(record.ptr(), rdd_instance, key, target);
+		encode_write(record.ptr(), rdd_instance, key, target);
 		memcpy(stored, record.ptr(), write_size);
 		writes.resize(uint64_t(write_count + 1) * write_size);
 		memcpy(writes.ptr() + uint64_t(write_count) * write_size, record.ptr(), write_size);
 		write_count++;
+	}
+
+	// Partition translations that differ from the ones sent: every partition when the build origin moved.
+	thread_local LocalVector<uint8_t> translations;
+	translations.clear();
+	uint32_t translation_count = 0;
+	if (translate) {
+		const uint32_t translation_size = caps.translation_record_size;
+		const auto translation = [&](uint32_t p_partition, const Vector3 &p_value) {
+			translations.resize(uint64_t(translation_count + 1) * translation_size);
+			driver->ptlas_encode_translation(translations.ptr() + uint64_t(translation_count) * translation_size, p_partition, p_value);
+			translation_count++;
+		};
+		for (uint32_t partition = 0; partition < st.partitions_used; partition++) {
+			if (st.partition_sizes[partition] == 0) {
+				continue;
+			}
+			const Vector3 value = st.partition_origins[partition] - p_origin;
+			if (!st.partition_translation_sent[partition] || st.partition_translations[partition] != value) {
+				st.partition_translations[partition] = value;
+				st.partition_translation_sent[partition] = 1;
+				translation(partition, value);
+			}
+		}
+		const Vector3 global_value = st.global_origin - p_origin;
+		if (!st.global_translation_sent || st.global_translation != global_value) {
+			st.global_translation = global_value;
+			st.global_translation_sent = true;
+			translation(PTLASState::GLOBAL, global_value);
+		}
 	}
 
 	// Graph links for tracked builds (tlas_build()), over every live instance as a regular TLAS does.
@@ -431,7 +492,7 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 	st.last_updates = update_count;
 	p_tlas->invalidated = false;
 	st.relocation_serial = acceleration_structure_compaction.relocation_serial;
-	if (write_count == 0 && update_count == 0) {
+	if (write_count == 0 && update_count == 0 && translation_count == 0) {
 		st.built = true;
 		r_skip = true;
 		return OK;
@@ -442,8 +503,10 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 	const auto align = [alignment](uint64_t p_offset) { return (p_offset + alignment - 1) / alignment * alignment; };
 	const uint64_t writes_bytes = uint64_t(write_count) * write_size;
 	const uint64_t updates_bytes = uint64_t(update_count) * update_size;
+	const uint64_t translations_bytes = uint64_t(translation_count) * caps.translation_record_size;
 	const uint64_t updates_at = align(writes_bytes);
-	const uint64_t header_at = align(updates_at + updates_bytes);
+	const uint64_t translations_at = align(updates_at + updates_bytes);
+	const uint64_t header_at = align(translations_at + translations_bytes);
 	const uint64_t total = header_at + caps.header_size + alignment;
 	ERR_FAIL_COND_V(total > UINT32_MAX, ERR_OUT_OF_MEMORY);
 
@@ -458,9 +521,12 @@ Error RenderingDevice::_ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id
 	if (updates_bytes > 0) {
 		memcpy(staging.data_ptr + base + updates_at, updates.ptr(), updates_bytes);
 	}
+	if (translations_bytes > 0) {
+		memcpy(staging.data_ptr + base + translations_at, translations.ptr(), translations_bytes);
+	}
 	thread_local LocalVector<uint8_t> header;
 	header.resize(caps.header_size);
-	driver->ptlas_encode_header(header.ptr(), staging.driver_id, base, write_count, base + updates_at, update_count);
+	driver->ptlas_encode_header(header.ptr(), staging.driver_id, base, write_count, base + updates_at, update_count, base + translations_at, translation_count);
 	memcpy(staging.data_ptr + base + header_at, header.ptr(), caps.header_size);
 
 	r_build.instance_buffer = staging.driver_id;
