@@ -62,15 +62,16 @@ void fragment() {
 				+ 0.3 * atmo_scatter(cloud_base_height, d_to, sv_l0, sv_e0, sv_l1, sv_e1, 1e12, 6, 0.5, 0, sv_cam.xz, 0.0, 0.0, t_up).rgb
 				+ 0.3 * atmo_scatter(cloud_base_height, d_away, sv_l0, sv_e0, sv_l1, sv_e1, 1e12, 6, 0.5, 0, sv_cam.xz, 0.0, 0.0, t_up).rgb;
 		COLOR = vec4(a * sv_scale, 1.0);
-		return;
+	} else {
+		// No early return: canvas fragment() functions may not return (the shader then failed to compile).
+		bool trans = px.y >= ATMO_LUT_H;
+		vec2 uv = (vec2(px.x, px.y - (trans ? ATMO_LUT_H : 0.0)) + 0.5) / vec2(ATMO_LUT_W, ATMO_LUT_H);
+		vec3 rd = atmo_view_lut_dir(uv, sv_cam.y);
+		vec3 t;
+		bool far_part;
+		vec3 l = atmo_scatter_part(sv_cam.y, rd, sv_l0, sv_e0, sv_l1, sv_e1, 1e12, atmo_steps, 0.3, atmo_cloud_shadow_steps, sv_cam.xz, atmo_aerosol.w, 2.0 * PI / ATMO_LUT_W, 2, t, far_part).rgb;
+		COLOR = trans ? vec4(t, 1.0) : vec4(l * sv_scale, 1.0);
 	}
-	bool trans = px.y >= ATMO_LUT_H;
-	vec2 uv = (vec2(px.x, px.y - (trans ? ATMO_LUT_H : 0.0)) + 0.5) / vec2(ATMO_LUT_W, ATMO_LUT_H);
-	vec3 rd = atmo_view_lut_dir(uv, sv_cam.y);
-	vec3 t;
-	bool far_part;
-	vec3 l = atmo_scatter_part(sv_cam.y, rd, sv_l0, sv_e0, sv_l1, sv_e1, 1e12, atmo_steps, 0.3, atmo_cloud_shadow_steps, sv_cam.xz, atmo_aerosol.w, 2.0 * PI / ATMO_LUT_W, 2, t, far_part).rgb;
-	COLOR = trans ? vec4(t, 1.0) : vec4(l * sv_scale, 1.0);
 }
 )";
 
