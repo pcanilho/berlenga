@@ -2198,6 +2198,17 @@ static_assert(ENUM_MEMBERS_EQUAL(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, VK_BUFFER
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR));
 
+void RenderingDeviceDriverVulkan::buffer_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {
+	buffer_sharing_queue_family_indices.clear();
+	for (uint32_t i = 0; i < p_families.size(); i++) {
+		ERR_CONTINUE(!p_families[i]);
+		const uint32_t index = p_families[i].id - 1;
+		if (!buffer_sharing_queue_family_indices.has(index)) {
+			buffer_sharing_queue_family_indices.push_back(index);
+		}
+	}
+}
+
 RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) {
 	uint32_t alignment = 16u; // 16 bytes is reasonable.
 	if (p_usage.has_flag(BUFFER_USAGE_UNIFORM_BIT)) {
@@ -2223,7 +2234,14 @@ RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitFie
 	create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 	create_info.size = p_size;
 	create_info.usage = p_usage & ~BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT;
-	create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	if (buffer_sharing_queue_family_indices.size() > 1) {
+		// Used by the async compute queue's family as well (RenderingDevice async compute).
+		create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+		create_info.queueFamilyIndexCount = buffer_sharing_queue_family_indices.size();
+		create_info.pQueueFamilyIndices = buffer_sharing_queue_family_indices.ptr();
+	} else {
+		create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	}
 
 	VmaMemoryUsage vma_usage = VMA_MEMORY_USAGE_UNKNOWN;
 	uint32_t vma_flags_to_remove = 0;
@@ -8062,6 +8080,7 @@ void RenderingDeviceDriverVulkan::_insert_breadcrumb(CommandBufferID p_cmd_buffe
 
 	// We write to a circular buffer. If you're getting barrier sync errors here,
 	// increase the value of BREADCRUMB_BUFFER_ENTRIES.
+	MutexLock breadcrumb_lock(breadcrumb_write_mutex);
 	const uint32_t slot = breadcrumb_offset / (sizeof(uint32_t) * 2u);
 	if (slot < breadcrumb_labels.size()) {
 		breadcrumb_labels[slot] = p_label ? CharString(p_label) : CharString();

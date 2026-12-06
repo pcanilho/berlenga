@@ -5293,7 +5293,10 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 	cage_record_count = 0;
 
 	// The batch waits for the captures and merges writing its inputs; _render_scene() orders its readers after it.
-	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds);
+	// Async compute: the builds run on the compute queue beside the work _render_scene() records between the full
+	// barriers around them (sky setup, lights, clusters), which by the phase contract touches nothing they use.
+	// NVIDIA pairs acceleration structure builds with graphics-pipe work for overlap.
+	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds, true);
 	if (persistent) {
 		persistent->changed_tlas.clear();
 		persistent->changed_transparent.clear();
