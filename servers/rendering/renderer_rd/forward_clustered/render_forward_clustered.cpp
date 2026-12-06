@@ -2380,6 +2380,7 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 	RID base_set = ss.get_instance_state_base_uniform_set();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 
+	RENDER_TIMESTAMP("Instance State"); // Ends at the next timestamp (Prepare 3D Scene): its GPU cost in --gpu-profile.
 	rd->draw_command_begin_label("Instance State");
 	RD::ComputeListID compute_list = rd->compute_list_begin();
 	RID bound_pipeline;
