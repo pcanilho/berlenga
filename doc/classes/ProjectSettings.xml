@@ -3379,6 +3379,11 @@
 		<member name="rendering/pathtracing/indirect_reuse_enhanced" type="bool" setter="" getter="" default="false">
 			With [member rendering/pathtracing/indirect_reuse] on, applies the reuse rules of ReSTIR PT Enhanced (Lin, Kettunen and Wyman, I3D 2026). A point a bounce reached is shared with nearby pixels when the areas the sample stands for, seen from either end of the bounce, are large next to the pixel's own footprint, instead of only when its surface is rougher than a fixed limit: far glossy surfaces are shared, near corners are not.
 		</member>
+		<member name="rendering/pathtracing/inline_shadow_rays" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the path tracer's shadow rays are inline ray queries: the shader that shades a point walks the acceleration structure itself, with no any-hit shader launched per candidate and no payload. Every candidate is decided exactly as the traced shadow ray's any-hit decides it (alpha scissor, transparency, transmission, back lighting, a medium's absorption), so the image is the same. A ray that meets a custom shader's own hit group or a procedural primitive is traced through the pipeline instead, so it runs that shader.
+			If [code]false[/code], every shadow ray is traced through the ray tracing pipeline. Read every frame.
+			[b]Note:[/b] Only has an effect when path tracing is enabled on the active [Environment].
+		</member>
 		<member name="rendering/pathtracing/light_reuse" type="bool" setter="" getter="" default="false">
 			Where a camera ray first hits a surface, the positional light it picks is kept per pixel (ReSTIR DI: spatiotemporal reservoir resampling, Bitterli et al. 2020) and resampled the next frame together with the pixel's own pick from the frame before and two neighbours' picks, each weighted by the balance heuristic over the surfaces' unshadowed contributions. A light one pixel found lights the pixels around it and stays found, so scenes with many lights in range are less noisy at the same samples per pixel. Shadows are not reused, so soft shadow edges keep their shape and the image stays unbiased. Uses 48 bytes of video memory per internal-resolution pixel (100 MB at 1920x1080).
 		</member>
@@ -3569,7 +3574,7 @@
 			How much light particles scatter forward under the path tracer's light cache for transparents (see [member rendering/pathtracing/transparent_lighting/enabled]). Particles are lit by a phase function, not as surfaces: the Henyey-Greenstein lobe with this anisotropy, plus an isotropic share. Raindrops and mist scatter strongly forward, so rain in front of a street lamp or a headlight glints and dims when lit from the side or behind. [code]0[/code] scatters evenly in every direction; negative values scatter back toward the light.
 		</member>
 		<member name="rendering/pathtracing/use_simple_shadows" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], shadow rays use Ray Queries instead of fully traced rays. Ray Queries are significantly cheaper but rely on a quick albedo texture fetch. Both paths use stochastic alpha coverage and tint transmitted light with the transparent material's albedo; generated or animated custom material outputs are more accurate with fully traced shadow rays.
+			Older name of [member rendering/pathtracing/inline_shadow_rays]: if [code]true[/code], shadow rays are inline ray queries even when that setting is off.
 			[b]Note:[/b] Only has an effect when path tracing is enabled on the active [Environment].
 		</member>
 		<member name="rendering/pathtracing/vertex_capture_mode" type="int" setter="" getter="" default="0">
