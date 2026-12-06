@@ -14,7 +14,11 @@ struct RTCaptureDraw {
 	// A capture of some owner records only (plant-assemblies.md step 7c): 1 + its list's first word in
 	// rt_capture_record_lists; 0: the draw's record slots are the owner records.
 	uint record_list;
+	float dice_spacing_per_metre; // A diced capture's point spacing per metre of distance (0 when not diced).
+	float dice_spacing; // Added (orthographic views).
 	uint pad0;
+	uint pad1;
+	uint pad2;
 };
 
 #define RT_CAPTURE_FLAG_NORMAL (1u << 0)
@@ -123,6 +127,12 @@ void rt_capture_store_block(RTCaptureDraw p_draw, uint p_idx, uint p_position_of
 			rt_capture_output.data[tbn + 1u] = rt_capture_pack_unorm2(rt_capture_tangent_to_oct(t, binormal_sign));
 		}
 	}
+}
+
+// Metres between a diced capture's points at p_distance from the camera; 0 for captures of a mesh's own vertices.
+float rt_capture_displacement_spacing(float p_distance) {
+	RTCaptureDraw draw = rt_capture_params.data[draw_call.instance_index];
+	return draw.dice_spacing_per_metre * p_distance + draw.dice_spacing;
 }
 
 // p_culled is set for instances the particle system hid with a non-finite transform. Their points collapse to
