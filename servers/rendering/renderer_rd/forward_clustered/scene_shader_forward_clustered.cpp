@@ -95,6 +95,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_world_coordinates = false;
 	uses_particle_trails = false;
 	uses_z_clip_scale = false;
+	writes_depth = false;
 	billboard = RenderingBillboard::Settings();
 	rt_capture = RTVertexCapture::ShaderTraits();
 
@@ -186,6 +187,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["DISCARD"] = &uses_discard;
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	actions.usage_flag_pointers["TIME"] = &uses_time;
+	actions.usage_flag_pointers["DEPTH"] = &writes_depth;
 	actions.usage_flag_pointers["ROUGHNESS"] = &uses_roughness;
 	actions.usage_flag_pointers["NORMAL"] = &uses_normal;
 	actions.usage_flag_pointers["NORMAL_MAP"] = &uses_normal_map;
@@ -298,6 +300,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	stencil_flags = stencil_readi | stencil_writei | stencil_write_depth_faili;
 	stencil_compare = StencilCompare(stencil_comparei);
 	stencil_reference = stencil_referencei;
+	mesh_hiz_safe = mesh_cull_safe && depth_test == DEPTH_TEST_ENABLED && !writes_depth && !stencil_enabled;
 
 #if 0
 	print_line("**compiling shader:");
