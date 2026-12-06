@@ -81,7 +81,7 @@ public:
 	// of the nearest mode that is not larger than requested, and returns true if it changed them.
 	// Sizes a mode already accepts are left untouched. Queries the Super Resolution table, matching
 	// DLSSEffect::create_context.
-	bool dlss_clamp_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height);
+	bool dlss_clamp_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height, bool p_path_traced);
 
 	// DLSS Ray Reconstruction (DLSS-D / DLSS-RR)
 	PFun_slDLSSDGetOptimalSettings *slDLSSDGetOptimalSettings = nullptr;
