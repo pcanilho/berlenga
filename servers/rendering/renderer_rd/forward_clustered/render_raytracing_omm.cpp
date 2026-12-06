@@ -326,7 +326,7 @@ bool RenderRaytracing::_omm_referenced(const RTOmmEntry *p_entry) const {
 			return true;
 		}
 	}
-	return false;
+	return clusters.is_micromap_used(p_entry->serial);
 }
 
 void RenderRaytracing::_omm_process() {
@@ -825,6 +825,7 @@ void RenderRaytracing::_omm_release_entry(RTOmmEntry *p_entry) {
 		_free_mesh_group(key);
 	}
 	_omm_free_surface_blas(p_entry);
+	clusters.forget_micromap(p_entry->serial);
 	if (p_entry->state == RTOmmEntry::STATE_BUILT) {
 		omm_version++; // Persistent slots are written again, without it.
 		omm_live_bytes -= MIN(omm_live_bytes, p_entry->micromap_bytes);

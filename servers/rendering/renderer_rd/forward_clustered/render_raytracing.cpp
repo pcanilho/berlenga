@@ -2195,7 +2195,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			entry.cached_buffer_id != buffer_id;
 	// Swept spheres read their strips' own index layout, so they keep the full mesh.
 	const uint32_t lod = p_source.swept_spheres ? 0u : p_source.lod;
-	// A micromap is LOD 0's and the classic BLAS's alone.
+	// A micromap is LOD 0's and the classic BLAS's alone (cluster templates take theirs in RTClusters).
 	RTOmmEntry *omm = (lod == 0 && !p_source.swept_spheres) ? p_source.omm : nullptr;
 	const uint64_t omm_serial = omm ? omm->serial : 0;
 	bool needs_new_blas = !entry.ptr || !entry.blas_built_once || layout_changed ||
@@ -2269,7 +2269,13 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	const bool was_cluster = entry.cluster_instance != nullptr;
 	RID cluster_blas;
 	if (clusters.is_enabled() && !is_2d && !(p_source.swept_spheres && lss_enabled)) {
-		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.owned_vb_full, vertex_count, 1);
+		RTClusterOmm cluster_omm;
+		if (omm && omm->built_frame < rd->get_frames_drawn()) {
+			cluster_omm.serial = omm->serial;
+			cluster_omm.micromap = omm->micromap;
+			cluster_omm.index_buffer = omm->index_buffer;
+		}
+		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.owned_vb_full, vertex_count, 1, cluster_omm.serial ? &cluster_omm : nullptr);
 	}
 	if (was_cluster && !cluster_blas.is_valid()) {
 		// Back to a plain BLAS.
@@ -2286,6 +2292,9 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			entry.ptr = memnew(RTSurfaceData);
 		}
 		if (!was_cluster) {
+			if (entry.ptr->blas.is_valid() && !rd->acceleration_structure_is_valid(entry.ptr->blas)) {
+				entry.ptr->blas = RID(); // Freed with the opacity micromap it carried.
+			}
 			_free_rid_if_valid(entry.ptr->blas); // A plain BLAS.
 			_free_rid_if_valid(entry.lss_points);
 			_free_rid_if_valid(entry.lss_segments);
@@ -2296,6 +2305,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			// The geometry entry and its buffer addresses as for a plain BLAS: hit shading reads the same rows.
 			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod);
 			entry.cached_lod = lod;
+			entry.cached_omm_serial = omm_serial; // The templates carry it, not this entry.
 			blas_transform_pool.release(entry.ptr->blas_transform);
 			RD::AccelerationStructureGeometry unused;
 			_fill_surface_blas_geometry(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, entry.ptr, unused, lod);
