@@ -108,13 +108,30 @@ Expected: the wind's cost leaves the per-vertex passes entirely (for a 600k-tria
 
 ### Step 2: GPU culling into indirect draws (raster)
 
-Per view (camera, each shadow cascade), a compute pass over the records of the plant MultiMeshes in that view:
-frustum, distance and far thinning (`vegetation_far_scale()` already zeroes far plants: those then skip the draw
-instead of drawing degenerate triangles), and two-pass HZB occlusion (Nanite, Anvil). Survivors are compacted into
-an index list per (MultiMesh, view) with an indirect draw count (Godot's indirect MultiMesh,
-`multimesh_get_command_buffer_rd_rid`). The vertex stage reads its record through the index list. Shadow cascades
-cull against their own frustum and the receiver mask idea of `cull_hidden_casters` on the GPU. The path tracer keeps
-the full records.
+**2a, built (6 Dec): per-instance view culling.** While a camera or shadow pass's render list is filled, each
+MultiMesh element of 64 or more instances gets a job for that view (one per MultiMesh and view, shared by its
+surfaces and by the camera's opaque, motion and alpha lists) and an indirect draw command per surface with that
+surface's LOD index count. Before the pass draws, a compute pass (`multimesh_cull.glsl`) tests every record's box
+against the view's planes and appends survivors to the job's index list; a second dispatch copies each job's count
+into its commands' instance counts. The draw is `draw_list_draw_indirect`, and the vertex stage reads its record
+through the list: `INSTANCE_INDEX` (so `INSTANCE_ID`, the record read and the instance state) becomes the record's
+own index. The list offset rides in the per-draw instance data's spare float (`compressed_aabb_position_pad.w`); the
+lists are set 1 binding 43.
+
+- Boxes: the mesh's AABB (its custom AABB when set) through the record and node transforms (Arvo), grown by a
+  third of its longest side for wind and other vertex motion.
+- Shadow views drop the near plane: casters between the light and the cascade still shade it. Dual-paraboloid
+  shadows and multiview are not culled.
+- The path tracer's lists never set a view, so it keeps every instance.
+- Buffers grow at the next frame from what the last one needed; a job that does not fit draws uncut that frame.
+- Setting `rendering/gpu_driven/multimesh_culling` (on, read every frame); benches `--no-mm-cull`;
+  `BERLENGA_MM_CULL_STATS=1` prints `MM_CULL jobs= commands= instances= drawn=` (reads back, stalls).
+- Cloud check: 4,000 boxes under TAA and a shadowed sun, bit-identical on vs off, 74% of instance-views kept; fern
+  stand bit-identical; PT unchanged.
+
+**2b, next: two-pass HZB occlusion for the camera** (Nanite, Anvil): draw last frame's survivors, build the depth
+pyramid, test the rest against it and draw the newly visible. Shadow cascades: cull casters whose shadow volume
+falls only on receivers hidden from the camera (Haar and Aaltonen's camera-depth reprojection per cascade).
 
 ### Step 3: grass made in compute with per-blade LOD
 

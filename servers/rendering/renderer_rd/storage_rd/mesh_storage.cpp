@@ -1749,6 +1749,39 @@ bool MeshStorage::multimesh_get_instance_state_layout(RID p_multimesh, MultiMesh
 	return true;
 }
 
+bool MeshStorage::multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->buffer.is_valid() || multimesh->mesh.is_null()) {
+		return false;
+	}
+	r_layout.records = multimesh->buffer;
+	r_layout.mesh = multimesh->mesh;
+	r_layout.count = multimesh->visible_instances >= 0 ? uint32_t(multimesh->visible_instances) : uint32_t(multimesh->instances);
+	r_layout.stride = multimesh->stride_cache / 4;
+	r_layout.format_2d = multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_2D;
+	// The half the draw reads (_multimesh_get_motion_vectors_offsets()), in records.
+	r_layout.base = multimesh->motion_vectors_current_offset * r_layout.stride;
+	return true;
+}
+
+RID MeshStorage::multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || !multimesh->buffer.is_valid()) {
+		return RID();
+	}
+	if (multimesh->cull_compute_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(multimesh->cull_compute_set)) {
+		return multimesh->cull_compute_set;
+	}
+	Vector<RD::Uniform> uniforms;
+	RD::Uniform u;
+	u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	u.binding = 0;
+	u.append_id(multimesh->buffer);
+	uniforms.push_back(u);
+	multimesh->cull_compute_set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
+	return multimesh->cull_compute_set;
+}
+
 RID MeshStorage::multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	if (multimesh == nullptr || !multimesh->state_buffer.is_valid() || !multimesh->buffer.is_valid()) {

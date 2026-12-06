@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
 
 #ifdef METAL_ENABLED
@@ -562,6 +563,7 @@ protected:
 			uint32_t value;
 		};
 		uint32_t repeat;
+		uint32_t cull_command; // 1 + the culled indirect draw command (MultiMeshCull), 0: drawn directly.
 	};
 
 	static_assert(std::is_trivially_destructible_v<RenderElementInfo>);
@@ -978,6 +980,71 @@ protected:
 	RID instance_state_frame_set;
 	void _gather_instance_state(RenderGeometryInstance *p_instance, uint64_t p_frame);
 	void _update_instance_states(RenderDataRD *p_render_data);
+
+	// MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): while a camera or shadow pass's render list
+	// is filled, each large MultiMesh element gets a job (its records against that view's planes) and an indirect draw
+	// command; the jobs run in compute before the pass draws, and the vertex stage reads its record through the job's
+	// index list (set 1 binding 43). Raster passes only: the path tracer's lists never set a view.
+	struct MultiMeshCull {
+		MultimeshCullShaderRD shader;
+		RID shader_version;
+		RID pipeline_cull;
+		RID pipeline_fill;
+
+		struct Job {
+			float node[12];
+			float aabb_position[4];
+			float aabb_size[4];
+			float planes[6][4];
+			uint32_t count;
+			uint32_t stride;
+			uint32_t base;
+			uint32_t format_2d;
+			uint32_t plane_count;
+			uint32_t list_offset;
+			uint32_t counter;
+			uint32_t pad;
+		};
+		static_assert(sizeof(Job) == 208);
+
+		// The view the render list being filled is drawn from; valid only while a camera or shadow list is filled.
+		bool view_valid = false;
+		uint32_t view_id = 0;
+		uint32_t view_plane_count = 0;
+		Plane view_planes[6];
+
+		LocalVector<Job> jobs;
+		LocalVector<RID> job_multimesh;
+		HashMap<uint64_t, uint32_t> job_of; // (instance, view) -> job
+		LocalVector<uint32_t> commands; // 5 uints each
+		LocalVector<uint32_t> command_counters;
+		uint32_t list_used = 0;
+		uint32_t jobs_dispatched = 0;
+		uint32_t commands_dispatched = 0;
+
+		// Capacities for this frame's buffers, grown at the next frame from what the last one needed.
+		uint32_t list_capacity = 0;
+		uint32_t job_capacity = 0;
+		uint32_t command_capacity = 0;
+		uint32_t list_needed = 0;
+		uint32_t job_needed = 0;
+		uint32_t command_needed = 0;
+
+		RID job_buffer;
+		RID list_buffer;
+		RID counter_buffer;
+		RID command_buffer;
+		RID command_counter_buffer;
+		RID frame_set;
+	} mm_cull;
+
+	void _mm_cull_begin();
+	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow);
+	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
+	// The element's job and command (or 0 for none), recorded as its list is filled.
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset);
+	void _mm_cull_dispatch();
+	RID _mm_cull_list_buffer() const;
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 
 	// 3D scaling/upscaling shared between the raster and raytraced render paths.

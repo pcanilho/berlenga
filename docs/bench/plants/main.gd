@@ -18,6 +18,7 @@ extends Node3D
 #   --patch          with --close: a stand of the preset, 14 x 10 m on beech litter, from 8 m with the sun from the side
 #   --multimesh      with --patch: the stand as one MultiMesh per variant (as VegetationField3D draws it)
 #   --no-instance-state  rendering/gpu_driven/instance_state off: every vertex() works its wind out itself (A/B)
+#   --no-mm-cull     rendering/gpu_driven/multimesh_culling off: MultiMeshes draw every instance in every view (A/B)
 #   --turf           with --close: a 2 x 1.6 m turf of the preset on a 0.2 m grid, from 1.1 m (lawns)
 #   --head           with --close: the top of the first plant from 15 cm (flower and seed heads)
 #   --wear=W         leaf wear 0..1 (default the generator's 0.5)
@@ -125,6 +126,7 @@ func _ready() -> void:
 		elif a == "--patch": patch = true
 		elif a == "--multimesh": multimesh = true
 		elif a == "--no-instance-state": ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
+		elif a == "--no-mm-cull": ProjectSettings.set_setting("rendering/gpu_driven/multimesh_culling", false)
 		elif a == "--turf": turf = true
 		elif a.begins_with("--seq="): seq = int(a.substr(6))
 		elif a.begins_with("--wear="): wear = float(a.substr(7))

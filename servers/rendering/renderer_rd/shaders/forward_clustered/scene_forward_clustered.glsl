@@ -9,6 +9,22 @@
 #include "../half_inc.glsl"
 #include "scene_forward_clustered_inc.glsl"
 
+// MultiMesh culling per view (docs/ideas/gpu-driven-plants.md, step 2): a culled draw's instances are the survivors of
+// its view, listed by record; INSTANCE_INDEX (and so INSTANCE_ID, the record read, the instance state) is the record.
+layout(set = 1, binding = 43, std430) restrict readonly buffer CullLists {
+	uint data[];
+}
+cull_lists;
+
+#ifdef POINT_SIZE_USED
+#define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (gl_VertexIndex / 6) : gl_InstanceIndex)
+#else
+#define RAW_INSTANCE_INDEX gl_InstanceIndex
+#endif
+int vertex_instance_index;
+#undef INSTANCE_INDEX
+#define INSTANCE_INDEX vertex_instance_index
+
 #ifdef MODE_RT_CAPTURE
 #include "rt_capture_inc.glsl"
 #endif
@@ -831,6 +847,11 @@ void _unpack_vertex_attributes(vec4 p_vertex_in, vec3 p_compressed_aabb_position
 }
 
 void main() {
+	{
+		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
+		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
+		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_lists.data[cull_list - 1u + uint(RAW_INSTANCE_INDEX)]) : RAW_INSTANCE_INDEX;
+	}
 	uint instance_index = draw_call.instance_index;
 	if (!sc_multimesh()) {
 		instance_index += INSTANCE_INDEX;

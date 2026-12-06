@@ -275,6 +275,7 @@ private:
 		uint32_t state_per = 0; // vec4s per record
 		uint64_t state_frame = UINT64_MAX; // Frame the state was last written in.
 		RID state_compute_set; // The records and the state, for the compute pass (uniform set of its set 1).
+		RID cull_compute_set; // The records alone, for the culling pass (docs/ideas/gpu-driven-plants.md, step 2).
 
 		bool dirty = false;
 		MultiMesh *dirty_list = nullptr;
@@ -929,6 +930,18 @@ public:
 	bool multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
 	bool multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout);
 	RID multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
+
+	// MultiMesh culling (docs/ideas/gpu-driven-plants.md, step 2): where the drawn half of the records sits.
+	struct MultiMeshCullLayout {
+		RID records;
+		RID mesh;
+		uint32_t count = 0; // visible instances
+		uint32_t stride = 0; // vec4s per record
+		uint32_t base = 0; // vec4 where the records the draw reads start
+		bool format_2d = false;
+	};
+	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
+	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
 
 	_FORCE_INLINE_ RID multimesh_get_3d_uniform_set(RID p_multimesh, RID p_shader, uint32_t p_set) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
