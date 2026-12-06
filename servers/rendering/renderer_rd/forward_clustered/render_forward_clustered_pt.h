@@ -32,6 +32,7 @@
 
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_dice.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_fog_shadows.h"
 #include "servers/rendering/renderer_rd/shaders/effects/transparency_composite.glsl.gen.h"
 
@@ -46,6 +47,13 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 
 	RenderRaytracing *raytracing = nullptr;
 	RTFogShadows *fog_shadows = nullptr;
+	// Tessellated displacement for raster and path tracing; null where meshes have no device addresses.
+	RTDisplacementDicer *dicer = nullptr;
+	bool dicer_checked = false;
+	LocalVector<RTCaptureRequest> raster_dice_requests;
+	RTDisplacementDicer *_get_dicer();
+	// Dices this raster view's displacing mesh surfaces and points them at their dice meshes (is_raster_diced).
+	void _prepare_raster_dicing(const RenderDataRD *p_render_data);
 
 	RID rt_capture_framebuffer;
 	LocalVector<RTCaptureRequest> rt_capture_requests;

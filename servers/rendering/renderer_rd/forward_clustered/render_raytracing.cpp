@@ -28,6 +28,7 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "render_raytracing_dice.h"
 #include "render_raytracing_persistent.h"
 #include "render_raytracing_tet_cage.h"
 #include "render_raytracing_volumes.h"
@@ -609,7 +610,6 @@ RenderRaytracing::~RenderRaytracing() {
 
 	// Before the caches: a micromap's BLASes are its surface's and its mesh groups'.
 	_omm_finalize();
-	_dice_finalize();
 	cleanup_caches();
 	// After the caches, whose entries release their cluster BLASes.
 	clusters.finalize();
@@ -3856,7 +3856,7 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		}
 		// A displacing mesh surface is captured from its dice mesh, whose points and topology follow the camera:
 		// recaptured and rebuilt every frame.
-		void *dice_surface = merged ? nullptr : _dice_prepare(capture.surf, capture_transform);
+		void *dice_surface = merged || !dicer ? nullptr : dicer->_dice_prepare(capture.surf, capture_transform);
 		binding.dice_surface = dice_surface;
 		if (dice_surface) {
 			const bool has_rest = capture.layout.has_rest;
@@ -3914,8 +3914,8 @@ bool RenderRaytracing::_apply_dice_records(const RTPlanContext &p_ctx, RTViewpor
 	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
 			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
 	LocalVector<uint32_t> records;
-	if (!p_source.particles && p_source.world_space == false) {
-		_dice_select_records(p_capture.surf, p_source, inst->transform, records);
+	if (dicer && !p_source.particles && p_source.world_space == false) {
+		dicer->_dice_select_records(p_capture.surf, p_source, inst->transform, records);
 	}
 	uint64_t hash = records.size();
 	for (uint32_t record : records) {
@@ -3936,7 +3936,7 @@ bool RenderRaytracing::_apply_dice_records(const RTPlanContext &p_ctx, RTViewpor
 	for (uint32_t i = 0; mm_data && i < records.size(); i++) {
 		const uint32_t record = records[i];
 		const Transform3D record_transform = inst->transform * _rt_mm_record_transform(mm_data + (p_source.current_offset + record) * p_source.stride);
-		void *dice_surface = _dice_prepare(p_capture.surf, record_transform, record);
+		void *dice_surface = dicer->_dice_prepare(p_capture.surf, record_transform, record);
 		if (!dice_surface) {
 			continue;
 		}
@@ -4001,8 +4001,9 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 	const RTViewFrustum frustum(p_render_data);
 	set_rest_view(p_render_data);
-	dice_view_px = _dice_pixels_per_unit(p_render_data, dice_view_orthogonal);
-	dice_view_camera = scene_data->cam_transform.origin;
+	if (dicer) {
+		dicer->set_view(p_render_data);
+	}
 	RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, nullptr);
 	ctx.frustum = &frustum;
 	RTPlanArena &arena = _open_plan_arena(state, p_render_data, ctx);
@@ -4051,7 +4052,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		if (request.dice_surface) {
 			// DISPLACEMENT_SPACING: the dice rate's footprint, what the dicing aims each segment at.
 			bool orthogonal = false;
-			const float spacing = _dice_rate() / MAX(_dice_pixels_per_unit(p_render_data, orthogonal), 1e-6f);
+			const float spacing = RTDisplacementDicer::_dice_rate() / MAX(RTDisplacementDicer::_dice_pixels_per_unit(p_render_data, orthogonal), 1e-6f);
 			(orthogonal ? params.dice_spacing : params.dice_spacing_per_metre) = spacing;
 		}
 		if (request.dice_record != UINT32_MAX) {
