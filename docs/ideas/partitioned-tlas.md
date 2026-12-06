@@ -90,3 +90,36 @@ the descriptor layouts change). Off or without the extension, nothing changes.
   profile, trace time, memory).
 - Partition translation for the trace origin (step 6).
 - Cage records in the partitioned layout.
+
+## Streaming cells and BLAS prewarm (6 Dec)
+
+Sources: DirectX CLAS/PTLAS preview (Microsoft, Oct 2026): group spatially coherent instances so an untouched group
+keeps its build; movers in the global partition; overlapping partition bounds hurt traversal. Unreal's ray tracing
+guide (5.x): BLAS work is capped per frame (r.RayTracing.DynamicGeometry.MaxUpdatePrimitivesPerFrame), static
+geometry builds on first use.
+
+- `RenderingServer.instance_set_streaming_cell(instance, cell_id)` (-1 none): instances of one streaming cell share a
+  partition of their own (`AccelerationStructureInstance::partition_group`, carried through RTInstanceArrays.groups and
+  persistent slots). Loading, unloading or editing a cell rebuilds that partition only. The partition is freed when its
+  last instance leaves; a full one sends the rest to the global partition. A cell change rewrites the record.
+- Prewarm: scene cull lists static meshes hidden by their visibility range or parent that show within
+  `rendering/pathtracing/blas_prewarm_margin` (32 m) of the camera, or that a streamer flags with
+  `instance_set_rt_prewarm`. RTTlasBuilder::prewarm_instances plans and applies each as if shown, keeps the BLAS work
+  and drops its TLAS entries, under `blas_prewarm_triangle_budget` (524288 triangles a frame).
+- Bench docs/bench/blas_prewarm (--streaming-cells, --flag, --trace). Lavapipe: the builds move 32 frames ahead of the
+  switch, split over frames by the budget; stills with and without streaming cells are identical.
+
+## Partition translation (6 Dec)
+
+VK_NV_partitioned_acceleration_structure's partition translation (`enablePartitionTranslation`,
+`VK_PARTITIONED_ACCELERATION_STRUCTURE_OP_TYPE_WRITE_PARTITION_TRANSLATION_NV`): instance records are stored
+relative to their partition and each partition is placed by a translation, "to aid in large world support". Here:
+
+- `RD::TLASBuild::origin` is the caller's floating origin (the path tracer's trace origin, which moves every ~48 m of
+  travel on its 64 m grid). Records hold `(transform + origin) - partition origin` (a ground cell's corner; a streaming
+  cell's corner under its first instance; the global partition re-bases past 1024 m), translations `partition origin -
+  origin`. A new origin rewrites one translation per partition and no instance record.
+- The persistent instance slots no longer reset on a new origin: their RD transforms shift by the difference in place
+  (no re-planning) and the TLAS gets them all again, which a partitioned TLAS finds unchanged.
+- Double-precision builds keep records exact; single-precision ones may still rewrite records whose float sums round
+  differently far from the world origin.
