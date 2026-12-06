@@ -750,6 +750,12 @@ public:
 		uint64_t moving_signature = 0;
 		// A directional light's cascades as last drawn, kept for a frame that does not redraw
 		// the far ones: the frame, the camera and the light's direction they were drawn for.
+		// The light's direction last frame, and its turn since (sine of the angle, and the axis), for building
+		// cached cascades ahead (cached_sun_turn_spread_frames).
+		Vector3 turn_prev_z;
+		Vector3 turn_axis;
+		real_t turn_rate = 0.0;
+		uint64_t turn_frame = UINT64_MAX;
 		struct KeptCascade {
 			Projection projection;
 			Transform3D transform;
@@ -788,6 +794,23 @@ public:
 			LocalVector<uint64_t> pages;
 			// The angle the light may turn before the layer follows it, as last worked out for this cascade.
 			real_t hold = 0.0;
+			// A layer being made a band at a time for the light's new axes (cached_sun_turn_spread_frames) in
+			// `build_layer` (-1: none): its window, depth step and projection, the bands drawn so far, and the
+			// still casters' signature per page as each band was drawn. It replaces the layer above once done.
+			int build_layer = -1;
+			int build_band = 0;
+			int build_bands = 0;
+			int build_row = 0;
+			Basis build_basis;
+			Projection build_projection;
+			Transform3D build_transform;
+			int64_t build_depth_step = 0;
+			int64_t build_unit_x = 0;
+			int64_t build_unit_y = 0;
+			int64_t build_units = 0;
+			double build_unit = 0.0;
+			Size2i build_size;
+			LocalVector<uint64_t> build_pages;
 		} cached_cascades[4];
 		void detect_light_intersects_multiple_cameras(uint32_t p_frame_id) {
 			// We need to detect the case where shadow updates are occurring

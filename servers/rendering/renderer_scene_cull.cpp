@@ -2234,6 +2234,55 @@ void RendererSceneCull::_update_instance_lightmap_captures(Instance *p_instance)
 	geom->geometry_instance->set_lightmap_capture(p_instance->lightmap_sh.ptr());
 }
 
+// The window a cached cascade takes for these light axes: the same arithmetic as the cached path of
+// _light_instance_setup_directional_shadow, for a layer made ahead from a light that has turned.
+struct CachedCascadeWindow {
+	double unit = 0.0;
+	int64_t units = 0;
+	int64_t origin_x = 0;
+	int64_t origin_y = 0;
+	int64_t depth_step = 0;
+	Projection projection;
+	Transform3D transform;
+};
+
+static CachedCascadeWindow _cached_cascade_window(const Basis &p_basis, const Vector3 &p_center, real_t p_radius, real_t p_soft_angle, real_t p_pancake_size, real_t p_texture_size) {
+	CachedCascadeWindow w;
+	const Vector3 x_vec = p_basis.get_column(Vector3::AXIS_X).normalized();
+	const Vector3 y_vec = p_basis.get_column(Vector3::AXIS_Y).normalized();
+	const Vector3 z_vec = p_basis.get_column(Vector3::AXIS_Z).normalized();
+	const real_t z_min_cam = z_vec.dot(p_center) - p_radius;
+	real_t expand = 0.0;
+	if (p_soft_angle > 0.0) {
+		const float z_range = (z_vec.dot(p_center) + p_radius + p_pancake_size) - z_min_cam;
+		expand = Math::tan(Math::deg_to_rad(p_soft_angle)) * z_range;
+	}
+	const double r = double(p_radius) + double(expand);
+	const double u = r * 4.0 / p_texture_size;
+	const double cx = double(x_vec.x) * double(p_center.x) + double(x_vec.y) * double(p_center.y) + double(x_vec.z) * double(p_center.z);
+	const double cy = double(y_vec.x) * double(p_center.x) + double(y_vec.y) * double(p_center.y) + double(y_vec.z) * double(p_center.z);
+	w.unit = u;
+	w.units = int64_t(Math::round(r * 2.0 / u));
+	w.origin_x = int64_t(Math::floor((cx - r) / u + 0.5));
+	w.origin_y = int64_t(Math::floor((cy - r) / u + 0.5));
+	const real_t z_max = z_vec.dot(p_center) + p_radius + p_pancake_size;
+	const real_t bias_range = z_max - z_min_cam;
+	const double step = double(bias_range) * 0.25;
+	const double cz = double(z_vec.x) * double(p_center.x) + double(z_vec.y) * double(p_center.y) + double(z_vec.z) * double(p_center.z);
+	w.depth_step = int64_t(Math::ceil((cz + double(p_radius) + double(p_pancake_size)) / step));
+	const double zm = double(w.depth_step) * step;
+	const real_t z_range = real_t(double(bias_range) + step);
+	const double ox = (double(w.origin_x) + double(w.units) * 0.5) * w.unit;
+	const double oy = (double(w.origin_y) + double(w.units) * 0.5) * w.unit;
+	const real_t half = real_t(double(w.units) * w.unit * 0.5);
+	w.projection.set_orthogonal(-half, half, -half, half, 0, z_range);
+	w.transform.basis = p_basis;
+	w.transform.origin = Vector3(real_t(double(x_vec.x) * ox + double(y_vec.x) * oy + double(z_vec.x) * zm),
+			real_t(double(x_vec.y) * ox + double(y_vec.y) * oy + double(z_vec.y) * zm),
+			real_t(double(x_vec.z) * ox + double(y_vec.z) * oy + double(z_vec.z) * zm));
+	return w;
+}
+
 void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_index, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect) {
 	// For later tight culling, the light culler needs to know the details of the directional light.
 	light_culler->prepare_directional_light(p_instance, p_shadow_index);
@@ -2302,28 +2351,60 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 
 	// Staggered (cached_sun_turn_staggered): every cascade's hold is about the same angle, so a turning light would
 	// redraw them all in one frame. Instead, while no cascade has to follow the light this frame, the one that has
-	// turned furthest past half its hold follows it now; the redraws spread over frames (as Indiana Jones and the
-	// Great Circle spreads its static shadow updates, REAC 2025) and no cascade lags as far as its hold.
+	// turned furthest past half its hold follows it now, so the redraws spread over frames.
+	// Spread (cached_sun_turn_spread_frames, more than 1): rather than drawn whole, the layer for the light's axes is
+	// made a band of rows a frame into a spare layer while the old one is held (as Indiana Jones and the Great
+	// Circle spreads its static shadow cache updates over frames, REAC 2025). The light's turn per frame is measured,
+	// a build starts so it is done about when the old layer's hold runs out, and it is made for the axes the light
+	// will have half a hold after that, so it lasts one and a half holds. One build starts per frame.
 	int early_cascade = -1;
+	int spread_cascade = -1;
+	Basis spread_basis;
+	const int spread_frames = GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_spread_frames");
+	const Vector3 light_z = light_transform.basis.get_column(2).normalized();
+	// The light's turn over the last frame (its sine, and the axis it turned about).
+	const uint64_t turn_frame = Engine::get_singleton()->get_frames_drawn();
+	if (light->turn_frame != turn_frame) {
+		light->turn_rate = 0.0;
+		if (light->turn_frame + 1 == turn_frame && light->turn_prev_z.dot(light_z) > 0.0) {
+			const Vector3 c = light->turn_prev_z.cross(light_z);
+			light->turn_rate = c.length();
+			light->turn_axis = light->turn_rate > 0.0 ? c / light->turn_rate : Vector3();
+		}
+		light->turn_prev_z = light_z;
+		light->turn_frame = turn_frame;
+	}
 	if (turn_texels > 0.0 && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered")) {
-		const Vector3 light_z = light_transform.basis.get_column(2).normalized();
-		real_t best = 0.5;
+		const bool spread = spread_frames > 1;
+		real_t best = 0.0;
 		bool forced = false;
 		for (int i = 0; i < splits; i++) {
 			const InstanceLightData::CachedCascade &cc = light->cached_cascades[i];
-			if (!(i >= from ? far_cached : near_cached) || !cc.valid || cc.hold <= 0.0) {
+			if (!(i >= from ? far_cached : near_cached) || !cc.valid || cc.hold <= 0.0 || cc.build_layer >= 0) {
 				continue;
 			}
 			const Vector3 held_z = cc.basis.get_column(2);
 			const real_t ratio = held_z.dot(light_z) > 0.0 ? held_z.cross(light_z).length() / cc.hold : 2.0;
+			// Spread: start when the build would end as the hold runs out (or past half the hold if the light
+			// is not turning steadily); else past half the hold.
+			const real_t due = spread && light->turn_rate > 0.0 ? ratio + real_t(spread_frames + 1) * light->turn_rate / cc.hold : ratio + 0.5;
 			if (ratio > 1.0) {
 				forced = true;
-			} else if (ratio > best) {
+			} else if (due >= 1.0 && ratio > best) {
 				best = ratio;
 				early_cascade = i;
 			}
 		}
-		if (forced) {
+		if (spread && early_cascade >= 0) {
+			spread_cascade = early_cascade;
+			early_cascade = -1;
+			const InstanceLightData::CachedCascade &cc = light->cached_cascades[spread_cascade];
+			real_t ahead = 0.0;
+			if (light->turn_rate > 0.0) {
+				ahead = MIN(real_t(spread_frames + 1) * light->turn_rate + cc.hold * 0.5, cc.hold * 2.0);
+			}
+			spread_basis = ahead > 0.0 ? Basis(light->turn_axis, Math::asin(MIN(ahead, real_t(1.0)))) * light_transform.basis : light_transform.basis;
+		} else if (forced) {
 			early_cascade = -1;
 		}
 	}
@@ -2357,6 +2438,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		Transform3D transform = light_transform; //discard scale and stabilize light
 
 		real_t cached_radius = 0.0;
+		bool start_build = false;
 		if (cached) {
 			// The window's size, rounded up to a 1/16384 step of its power of two (under a 1/8 texel across it), so the rounding of the endpoints
 			// cannot change it from one frame to the next: a cached layer stays valid only at the same size.
@@ -2383,9 +2465,19 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			// The angle from the sine (the cross product's length): a cosine this close to 1 is lost to float rounding.
 			const Vector3 held_z = cc.basis.get_column(2);
 			const Vector3 now_z = transform.basis.get_column(2);
-			light->cached_cascades[i].hold = hold;
-			if (cc.valid && hold > 0.0 && i != early_cascade && held_z.dot(now_z) > 0.0 && held_z.cross(now_z).length() <= hold) {
-				transform.basis = cc.basis;
+			InstanceLightData::CachedCascade &ccw = light->cached_cascades[i];
+			ccw.hold = hold;
+			// A layer made ahead and finished takes over this frame (the plan swaps it in): its axes are the held ones.
+			// While it is being made the old layer is held up to twice as long; past that it is dropped.
+			const bool in_build = ccw.build_layer >= 0;
+			const bool built = in_build && ccw.build_band >= ccw.build_bands;
+			const Vector3 kept_z = built ? ccw.build_basis.get_column(2) : held_z;
+			const real_t turned = kept_z.dot(now_z) > 0.0 ? kept_z.cross(now_z).length() : Math::PI;
+			if (cc.valid && hold > 0.0 && i != early_cascade && (turned <= hold || (in_build && !built && turned <= hold * 2.0))) {
+				transform.basis = built ? ccw.build_basis : cc.basis;
+				start_build = i == spread_cascade;
+			} else if (in_build) {
+				ccw.build_layer = -1;
 			}
 		}
 
@@ -2577,6 +2669,26 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			cull.shadows[p_shadow_index].cascades[i].receiver_far = distances[i + 1];
 			cull.shadows[p_shadow_index].cascades[i].soft_expand = soft_shadow_expand;
 		}
+
+		if (start_build) {
+			// The layer for the light's present axes, made a band a frame into the layer neither in use nor
+			// scrolled into (the plan draws the bands).
+			InstanceLightData::CachedCascade &ccw = light->cached_cascades[i];
+			const CachedCascadeWindow w = _cached_cascade_window(spread_basis, center, radius, RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SIZE), pancake_size, texture_size);
+			ccw.build_layer = (ccw.layer + 2) % 3;
+			ccw.build_band = 0;
+			ccw.build_bands = spread_frames;
+			ccw.build_basis = spread_basis;
+			ccw.build_projection = w.projection;
+			ccw.build_transform = w.transform;
+			ccw.build_depth_step = w.depth_step;
+			ccw.build_unit_x = w.origin_x;
+			ccw.build_unit_y = w.origin_y;
+			ccw.build_units = w.units;
+			ccw.build_unit = w.unit;
+			ccw.build_size = Size2i();
+			ccw.build_pages.clear();
+		}
 	}
 
 	// The far cascades on every other frame: last frame's kept, its matrices with it, while the
@@ -2677,13 +2789,44 @@ void RendererSceneCull::_plan_cached_cascade(InstanceLightData *p_light, int p_c
 
 	const Size2i size = RSG::light_storage->get_directional_light_cascade_size(p_light_instance);
 	const bool reverse_cull = RSG::light_storage->light_get_reverse_cull_face_mode(p_light_base);
+	const auto floor_div = [](int64_t a, int64_t b) -> int64_t { return a >= 0 ? a / b : -((-a + b - 1) / b); };
+
+	// A layer made ahead for a turned light: dropped if what it was made for changed, else, once every band is
+	// drawn, it takes over as the layer last drawn (its window, depth step and page signatures with it).
+	if (cc.build_layer >= 0 && (!cc.valid || p_light->static_shadow_dirty || cc.size != size || cc.reverse_cull != reverse_cull || (cc.build_size != Size2i() && cc.build_size != size))) {
+		cc.build_layer = -1;
+	}
+	if (cc.build_layer >= 0 && cc.build_band >= cc.build_bands) {
+		const int64_t bpu_x = cc.build_units > 0 ? size.x / cc.build_units : 0;
+		const int64_t bpu_y = cc.build_units > 0 ? size.y / cc.build_units : 0;
+		cc.basis = cc.build_basis;
+		cc.projection = cc.build_projection;
+		cc.depth_step = cc.build_depth_step;
+		cc.origin_x = cc.build_unit_x * bpu_x;
+		cc.origin_y = cc.build_unit_y * bpu_y;
+		cc.layer = cc.build_layer;
+		cc.page_x = floor_div(cc.origin_x, PAGE);
+		cc.page_y = floor_div(cc.origin_y, PAGE);
+		cc.page_w = int(floor_div(cc.origin_x + size.x - 1, PAGE) - cc.page_x + 1);
+		cc.page_h = int(floor_div(cc.origin_y + size.y - 1, PAGE) - cc.page_y + 1);
+		cc.pages.resize(cc.build_pages.size());
+		for (uint32_t n = 0; n < cc.build_pages.size(); n++) {
+			cc.pages[n] = cc.build_pages[n];
+		}
+		if (cc.pages.size() != uint32_t(cc.page_w * cc.page_h)) {
+			cc.valid = false;
+		}
+		cc.build_layer = -1;
+	}
+	r_shadow_data.copy_layer = cc.layer;
+	r_shadow_data.build_layer = -1;
+
 	const int64_t units = p_cascade_data.units;
 	const int64_t per_unit_x = units > 0 ? size.x / units : 0;
 	const int64_t per_unit_y = units > 0 ? size.y / units : 0;
 	const bool pageable = per_unit_x > 0 && per_unit_y > 0 && per_unit_x * units == size.x && per_unit_y * units == size.y;
 	const int64_t origin_x = p_cascade_data.origin_x * per_unit_x;
 	const int64_t origin_y = p_cascade_data.origin_y * per_unit_y;
-	const auto floor_div = [](int64_t a, int64_t b) -> int64_t { return a >= 0 ? a / b : -((-a + b - 1) / b); };
 	const int64_t page_x = floor_div(origin_x, PAGE);
 	const int64_t page_y = floor_div(origin_y, PAGE);
 	const int page_w = pageable ? int(floor_div(origin_x + size.x - 1, PAGE) - page_x + 1) : 1;
@@ -2815,7 +2958,7 @@ void RendererSceneCull::_plan_cached_cascade(InstanceLightData *p_light, int p_c
 		r_shadow_data.cache_layer = cc.layer;
 	} else if (moved || rect_count > 0) {
 		// Scrolled: into the other layer, what both windows share copied across from the one last drawn.
-		r_shadow_data.cache_layer = moved ? 1 - cc.layer : cc.layer;
+		r_shadow_data.cache_layer = moved ? (cc.build_layer >= 0 ? 3 - cc.layer - cc.build_layer : (cc.layer + 1) % 3) : cc.layer;
 		if (moved) {
 			const int64_t ax = MAX(origin_x, cc.origin_x);
 			const int64_t ay = MAX(origin_y, cc.origin_y);
@@ -2843,6 +2986,112 @@ void RendererSceneCull::_plan_cached_cascade(InstanceLightData *p_light, int p_c
 		r_shadow_data.redraw_rect_count = rect_count;
 	} else {
 		r_shadow_data.cache_layer = cc.layer;
+	}
+
+	if (cc.build_layer >= 0 && cc.build_band < cc.build_bands && cc.build_units > 0) {
+		// One band of page rows of the layer being made, drawn from the light's new axes with the still casters
+		// over it; each of its pages keeps the signature it was drawn with, so a page that changes before the
+		// layer takes over is drawn again then.
+		const int64_t bpu_x = size.x / cc.build_units;
+		const int64_t bpu_y = size.y / cc.build_units;
+		const int64_t bx = cc.build_unit_x * bpu_x;
+		const int64_t by = cc.build_unit_y * bpu_y;
+		const int64_t bpx = floor_div(bx, PAGE);
+		const int64_t bpy = floor_div(by, PAGE);
+		const int bpw = int(floor_div(bx + size.x - 1, PAGE) - bpx + 1);
+		const int bph = int(floor_div(by + size.y - 1, PAGE) - bpy + 1);
+		if (cc.build_band == 0) {
+			cc.build_size = size;
+			cc.build_row = 0;
+			cc.build_pages.resize(bpw * bph);
+			for (uint64_t &pg : cc.build_pages) {
+				pg = 0;
+			}
+		}
+		// The still casters' pages in the layer being made.
+		thread_local LocalVector<Rect2i> build_covers;
+		thread_local LocalVector<uint32_t> row_casters;
+		build_covers.resize(p_still.size());
+		row_casters.resize(bph);
+		for (uint32_t &n : row_casters) {
+			n = 0;
+		}
+		const Vector3 bx_vec = cc.build_basis.get_column(0).normalized();
+		const Vector3 by_vec = cc.build_basis.get_column(1).normalized();
+		const double btexel_x = cc.build_unit / double(bpu_x);
+		const double btexel_y = cc.build_unit / double(bpu_y);
+		for (uint32_t n = 0; n < p_still.size(); n++) {
+			const ShadowStillCaster &sc = p_still[n];
+			const Vector3 center = sc.aabb.get_center();
+			const Vector3 extent = sc.aabb.size * 0.5;
+			const double lx = double(bx_vec.x) * double(center.x) + double(bx_vec.y) * double(center.y) + double(bx_vec.z) * double(center.z);
+			const double ly = double(by_vec.x) * double(center.x) + double(by_vec.y) * double(center.y) + double(by_vec.z) * double(center.z);
+			const double ex = double(bx_vec.abs().dot(extent));
+			const double ey = double(by_vec.abs().dot(extent));
+			const int64_t tx0 = MAX(int64_t(Math::floor((lx - ex) / btexel_x)) - 1, bx);
+			const int64_t tx1 = MIN(int64_t(Math::floor((lx + ex) / btexel_x)) + 1, bx + size.x - 1);
+			const int64_t ty0 = MAX(int64_t(Math::floor((ly - ey) / btexel_y)) - 1, by);
+			const int64_t ty1 = MIN(int64_t(Math::floor((ly + ey) / btexel_y)) + 1, by + size.y - 1);
+			if (tx0 > tx1 || ty0 > ty1) {
+				build_covers[n] = Rect2i();
+				continue;
+			}
+			const int px0 = int(floor_div(tx0, PAGE) - bpx);
+			const int px1 = int(floor_div(tx1, PAGE) - bpx);
+			const int py0 = int(floor_div(ty0, PAGE) - bpy);
+			const int py1 = int(floor_div(ty1, PAGE) - bpy);
+			build_covers[n] = Rect2i(px0, py0, px1 - px0 + 1, py1 - py0 + 1);
+			for (int py = py0; py <= py1; py++) {
+				row_casters[py]++;
+			}
+		}
+		// The band: the page rows from where the last one ended holding about an even share of what is left to
+		// draw (casters over several rows count in each), so each frame draws about as much.
+		const int r0 = MIN(cc.build_row, bph);
+		int r1 = bph;
+		const int left = cc.build_bands - cc.build_band;
+		if (left > 1) {
+			uint64_t remaining = 0;
+			for (int py = r0; py < bph; py++) {
+				remaining += row_casters[py];
+			}
+			const uint64_t share = (remaining + left - 1) / left;
+			uint64_t sum = 0;
+			r1 = r0;
+			while (r1 < bph && (sum < share || r1 == r0)) {
+				sum += row_casters[r1];
+				r1++;
+			}
+			// Leave a row for each band still to come where there are rows enough.
+			r1 = MIN(r1, MAX(r0 + 1, bph - (left - 1)));
+		}
+		cc.build_row = r1;
+		const int64_t y0 = MAX((bpy + r0) * PAGE, by) - by;
+		const int64_t y1 = MIN((bpy + r1) * PAGE, by + size.y) - by;
+		if (y1 > y0 && cc.build_pages.size() == uint32_t(bpw * bph)) {
+			for (uint32_t n = 0; n < p_still.size(); n++) {
+				const Rect2i &cover = build_covers[n];
+				const int py0 = MAX(cover.position.y, r0);
+				const int py1 = MIN(cover.position.y + cover.size.y - 1, r1 - 1);
+				if (cover.size.x <= 0 || py0 > py1) {
+					continue;
+				}
+				r_shadow_data.build_instances.push_back(p_still[n].geometry);
+				for (int py = py0; py <= py1; py++) {
+					for (int px = cover.position.x; px < cover.position.x + cover.size.x; px++) {
+						cc.build_pages[py * bpw + px] += p_still[n].signature;
+					}
+				}
+			}
+			r_shadow_data.build_layer = cc.build_layer;
+			r_shadow_data.build_rect = Rect2i(0, int(y0), size.x, int(y1 - y0));
+			r_shadow_data.build_projection = cc.build_projection;
+			r_shadow_data.build_transform = cc.build_transform;
+		}
+		cc.build_band++;
+		if (cc.build_row >= bph) {
+			cc.build_band = cc.build_bands;
+		}
 	}
 
 	cc.valid = true;
@@ -4505,6 +4754,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		}
 		render_shadow_data[i].redraw_rect_count = 0;
 		render_shadow_data[i].scroll = false;
+		render_shadow_data[i].build_instances.clear();
+		render_shadow_data[i].build_layer = -1;
 		render_shadow_data[i].cached = false;
 		render_shadow_data[i].static_redraw = true;
 	}
@@ -5351,6 +5602,7 @@ RendererSceneCull::RendererSceneCull() {
 		for (int r = 0; r < RendererSceneRender::RenderShadowData::MAX_REDRAW_RECTS; r++) {
 			render_shadow_data[i].redraw_instances[r].set_page_pool(&geometry_instance_cull_page_pool);
 		}
+		render_shadow_data[i].build_instances.set_page_pool(&geometry_instance_cull_page_pool);
 	}
 	for (uint32_t i = 0; i < SDFGI_MAX_CASCADES * SDFGI_MAX_REGIONS_PER_CASCADE; i++) {
 		render_sdfgi_data[i].instances.set_page_pool(&geometry_instance_cull_page_pool);
@@ -5382,6 +5634,11 @@ RendererSceneCull::~RendererSceneCull() {
 
 	for (uint32_t i = 0; i < MAX_UPDATE_SHADOWS; i++) {
 		render_shadow_data[i].instances.reset();
+		render_shadow_data[i].dynamic_instances.reset();
+		for (int r = 0; r < RendererSceneRender::RenderShadowData::MAX_REDRAW_RECTS; r++) {
+			render_shadow_data[i].redraw_instances[r].reset();
+		}
+		render_shadow_data[i].build_instances.reset();
 	}
 	for (uint32_t i = 0; i < SDFGI_MAX_CASCADES * SDFGI_MAX_REGIONS_PER_CASCADE; i++) {
 		render_sdfgi_data[i].instances.reset();

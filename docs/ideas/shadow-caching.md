@@ -117,9 +117,20 @@ Settings: `rendering/lights_and_shadows/directional_shadow/near_cascades_cached`
   follows it early. Sun turning 0.002 degrees a frame: shadow objects p95 4,357 to 3,516 and max 4,377 to 3,564,
   mean 1,573 to 1,729; at the real sun's rate the max stays about 3,500 (one far cascade drawn whole). Worst tile
   46.1 dB. The PC decides whether the higher mean costs more than the lower peaks save.
+- Spread rebuild (`cached_sun_turn_spread_frames`, 4): a cascade about to follow the light keeps its layer while
+  the new one is drawn into a third texture in bands of page rows (each band about an even share of the casters
+  left to draw), then takes over with its page signatures, so pages that changed meanwhile are drawn again then.
+  The light's turn per frame is measured; a build starts so it ends as the old layer's hold runs out, aimed at the
+  direction half a hold past that, so the new layer leads by half a hold when it takes over and lasts one and a
+  half. A build is dropped if the old layer would lag past twice its hold, or the window's size, depth step or
+  light changes. Several cascades may build at once; one starts per frame. Bench, 4 cascades: sun 0.002 degrees a
+  frame, objects p95 3,516 to 2,492 and max 3,564 to 2,560; real sun rate, max 3,483 to 1,589; means within 3%.
+  Worst tile 45.6 and 45.4 dB (the lag is bounded by the hold either way; which frames are shot moves it between
+  45 and 47 dB). What still peaks: a depth step change (the camera moving a quarter range along the light) redraws
+  a cascade whole. A depth shift of the stored layer (orthographic depth is linear) could take it later.
 - Newest sources weighed (6 Dec): Indiana Jones and the Great Circle (REAC 2025) updates dynamic sun shadows every
   third frame (not taken: moving shadows would lag, a visible loss) and spreads static cache updates over up to 30
-  frames (next step here: a cascade's full redraw drawn in bands into a spare layer over several frames). UE 5.7
+  frames (taken: the spread rebuild above). UE 5.7
   turns VSM receiver masks on by default; here `cull_hidden_casters` already masks the moving casters of cached
   cascades (the still layer cannot be masked, since it serves later views).
 - Tried and dropped: culling a cached cascade's casters by its whole window instead of the slice (fewer page
