@@ -1383,6 +1383,15 @@ private:
 		HashMap<int32_t, uint32_t> groups; // Partition of each occupied caller group (streaming cell).
 		LocalVector<uint64_t> partition_cells;
 		LocalVector<int32_t> partition_groups; // The group a partition holds, -1 for a ground cell.
+		// Partition translation (PartitionedTLASCapabilities::translation_record_size): records hold transforms
+		// relative to their partition's origin (a ground cell's corner, the global partition's last re-base), and each
+		// partition is placed by origin - the build's origin. A new build origin rewrites translations only.
+		LocalVector<Vector3> partition_origins;
+		LocalVector<Vector3> partition_translations; // Last sent.
+		LocalVector<uint8_t> partition_translation_sent;
+		Vector3 global_origin;
+		Vector3 global_translation;
+		bool global_translation_sent = false;
 		LocalVector<uint32_t> partition_sizes;
 		LocalVector<uint32_t> free_partitions;
 		uint32_t partitions_used = 0;
@@ -1721,6 +1730,9 @@ public:
 		// new structure.
 		bool keyed = false;
 		Span<uint32_t> changed;
+		// The world position the instance transforms are relative to (the caller's floating origin). Partitioned
+		// TLASes keep their records relative to each partition and move only the partitions when it changes.
+		Vector3 origin;
 		// Records written on the GPU: the first appended_count records of appended_records, a storage buffer, in the
 		// driver's own layout (acceleration_structure_instance_encode()), follow the records of `instances`. They start
 		// at record appended_first, which must be the number of `instances` that get a record (a BLAS and a mask other
@@ -1774,7 +1786,7 @@ private:
 	void _ptlas_free(AccelerationStructure *p_acceleration_structure, RID p_id);
 	// Sends p_tlas the records of p_instances that changed since its last build (every key when p_all) and fills r_build;
 	// r_skip when nothing changed, so there is nothing to build.
-	Error _ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, bool p_all, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, bool &r_skip);
+	Error _ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, bool p_all, const Vector3 &p_origin, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, bool &r_skip);
 
 	/**********************************/
 	/**** HIT SHADER BINDING TABLE ****/
