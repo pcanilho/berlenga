@@ -459,7 +459,9 @@ Reservoirs are read many times a pixel each frame (temporal, three pair partners
 taps), so their size is bandwidth. RTXDI packs its ReSTIR GI reservoir into 32 bytes with radiance in 32 bits
 (RTXDI-Library, ReSTIRGIParameters.h, RTXDI_PackedGIReservoir). Ours went from 16 to 13 uints: radiance and a hybrid
 sample's contribution as RGB9E5 (EXT_texture_shared_exponent; rounded to nearest, so a sample stored again frame after
-frame does not drift), M, age, the rough and hybrid bits and the stagnancy (15-bit unorm) in one word. 36 bytes a pixel
+frame does not drift), M, age, the rough and hybrid bits and the stagnancy (15-bit unorm) in one word. Deliberate
+limit: RGB9E5 tops out at 65408, so a hybrid sample's contribution F is clamped there on store, while the store's
+has-check tests only L; that matches the 60000 clamp on L, and a pixel brighter than that is a firefly either way. 36 bytes a pixel
 over the three slots (75 MB at 1080p). Ward's LogLuv32, RTXDI's format, was tried first: its chromaticity steps land
 outside the gamut on saturated light and clamping them darkened the 1 spp night street by 0.4% (mean 82.04 against
 82.35). With RGB9E5: night 28.10 dB / 82.35 (before 28.12 / 82.35), metal room 24.70 (24.73), canopy 25.57 (25.57),

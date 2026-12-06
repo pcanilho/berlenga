@@ -1293,7 +1293,11 @@ float rt_ir_select_score(vec3 x, vec3 n, float s, ivec2 q) {
 	return exp(-distance(x, y) / s) * pow(hn, RT_IR_SELECT_BETA);
 }
 
-// The tables p_pixel keeps this frame, as a mask.
+// The tables p_pixel keeps this frame, as a mask. Runs in the temporal pass and reads other pixels' x1 from this
+// frame's slot (rt_ir_state() & 1), which the trace wrote. No thread of the temporal pass writes that slot (it stores
+// to RT_IR_TEMPORAL_SLOT; the spatial pass rewrites the slot in a later dispatch), and no reuse pass changes a pixel's
+// x1 (every reservoir of a pixel keeps the pixel's own camera hit). A change that lets the temporal pass write this
+// slot, or move x1, must move the selection to its own dispatch, or the reads race.
 uint rt_ir_select(ivec2 p_pixel) {
 	uint b = rt_ir_record_base(p_pixel);
 	if (uintBitsToFloat(rt_ir.data[b + 9u]) < 0.0) {
