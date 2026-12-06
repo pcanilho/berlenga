@@ -234,7 +234,8 @@ static bool _fill_surface_blas_geometry(void *p_mesh_surface, RID p_vertex_buffe
 // drops the copy: the BLAS and hit shading then read the mesh's own index buffer of that LOD, as static BLASes do.
 // Deforming moves vertices, never indices; a mesh edit bumps the surface counter (rebuild) and RD frees a BLAS whose
 // input buffer is freed. Dice meshes are rewritten by the GPU every frame and keep their copy.
-static void _copy_deformed_indices(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_cache_key, RTDeformedCacheEntry &r_entry, uint32_t p_lod, bool p_private = true) {
+// p_source / p_index_count: another index buffer over the mesh's vertices to copy (a cluster LOD hierarchy's).
+static void _copy_deformed_indices(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_cache_key, RTDeformedCacheEntry &r_entry, uint32_t p_lod, bool p_private = true, RID p_source = RID(), uint32_t p_index_count = 0) {
 	RD *rd = RD::get_singleton();
 	if (!p_private) {
 		_free_rid_if_valid(r_entry.owned_ib);
@@ -242,8 +243,8 @@ static void _copy_deformed_indices(void *p_mesh_surface, uint32_t p_vertex_count
 		return;
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	const RID source = mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface, p_lod);
-	const uint32_t index_count = source.is_valid() ? mesh_storage->mesh_surface_get_index_count(p_mesh_surface, p_lod) : 0;
+	const RID source = p_source.is_valid() ? p_source : mesh_storage->mesh_surface_get_index_buffer(p_mesh_surface, p_lod);
+	const uint32_t index_count = p_source.is_valid() ? p_index_count : (source.is_valid() ? mesh_storage->mesh_surface_get_index_count(p_mesh_surface, p_lod) : 0);
 	const bool is_16bit = p_vertex_count <= 65536;
 	const RD::IndexBufferFormat format = is_16bit ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32;
 
@@ -1822,6 +1823,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	// build or refit is queued and nothing waits for the update budget.
 	const bool was_cluster = entry.cluster_instance != nullptr;
 	RID cluster_blas;
+	RTClusterLod cluster_lod;
 	// Dice meshes are written by the GPU every frame: no templates can be built from their indices.
 	if (clusters.is_enabled() && !is_2d && !(p_source.swept_spheres && lss_enabled) && !p_source.dice_surface) {
 		RTClusterOmm cluster_omm;
@@ -1830,7 +1832,13 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 			cluster_omm.micromap = omm->micromap;
 			cluster_omm.index_buffer = omm->index_buffer;
 		}
-		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.owned_vb_full, vertex_count, 1, cluster_omm.serial ? &cluster_omm : nullptr);
+		cluster_lod.view = p_source.cluster_lod_view;
+		cluster_lod.transform = p_source.cluster_lod_transform;
+		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.owned_vb_full, vertex_count, 1, cluster_omm.serial ? &cluster_omm : nullptr, p_source.swept_spheres ? nullptr : &cluster_lod);
+	}
+	// Hit shading reads the triangles the cluster IDs index: the hierarchy's while the copy traces it.
+	if (cluster_blas.is_valid() && entry.cached_cluster_dag != cluster_lod.dag_index_buffer) {
+		needs_new_blas = true;
 	}
 	if (was_cluster && !cluster_blas.is_valid()) {
 		// Back to a plain BLAS.
@@ -1858,12 +1866,18 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		if (needs_new_blas) {
 			cache_misses++;
 			// The geometry entry and its buffer addresses as for a plain BLAS: hit shading reads the same rows.
-			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod, private_indices);
+			// A cluster LOD hierarchy's indices aren't a mesh buffer: they're always copied.
+			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod, private_indices || cluster_lod.dag_index_buffer.is_valid(), cluster_lod.dag_index_buffer, cluster_lod.dag_index_count);
 			entry.cached_lod = lod;
 			entry.cached_omm_serial = omm_serial; // The templates carry it, not this entry.
+			entry.cached_cluster_dag = cluster_lod.dag_index_buffer;
 			blas_transform_pool.release(entry.ptr->blas_transform);
 			RD::AccelerationStructureGeometry unused;
 			_fill_surface_blas_geometry(p_mesh_surface, entry.owned_vb_full, entry.owned_ib, true, entry.ptr, unused, lod);
+			if (cluster_lod.dag_index_buffer.is_valid()) {
+				// Emissive light sampling picks among the full-detail triangles at the hierarchy's start.
+				entry.ptr->geometry.primitive_count = cluster_lod.dag_full_triangles;
+			}
 		} else if (data_changed) {
 			cache_misses++;
 		} else {
@@ -1882,6 +1896,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		_free_rid_if_valid(entry.ptr->blas);
 		_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod, private_indices);
 		entry.cached_lod = lod;
+		entry.cached_cluster_dag = RID();
 		entry.lss_checked = false;
 		if (!(p_source.swept_spheres && lss_enabled && _populate_swept_spheres_blas(p_mesh_surface, vertex_count, p_source.cache_key, entry, r_dirty_blas_list))) {
 			_free_rid_if_valid(entry.lss_points);
@@ -6575,6 +6590,8 @@ private:
 				builder(p_builder), saved(p_builder->partition_group) { builder->partition_group = p_group; }
 		~PartitionGroupScope() { builder->partition_group = saved; }
 	};
+	// Cluster LOD of captured surfaces (rendering/pathtracing/cluster_lod), threshold 0 = off.
+	RTClusterLodView cluster_lod_view;
 	uint32_t _surface_lod(const Instance &p_inst, const RTPlanSurface &p_surface) const;
 	uint32_t _mm_surface_lod(const Instance &p_inst, const SurfaceCache *p_surf) const;
 
@@ -6714,6 +6731,17 @@ RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_rende
 			lod_distance_multiplier = p_render_data->scene_data->lod_distance_multiplier;
 			lod_orthogonal = p_render_data->scene_data->cam_orthogonal;
 			lod_camera = p_render_data->scene_data->main_cam_transform.origin;
+		}
+		// RTClusterLodView: a group's error is acceptable while it spans at most pixel_error pixels of the output
+		// height (RTX Mega Geometry's ClusterLOD sample measures it the same way).
+		const float pixel_error = GLOBAL_GET_CACHED(float, "rendering/pathtracing/cluster_lod_pixel_error");
+		const Projection &projection = p_render_data->scene_data->cam_projection;
+		const float height = p_render_data->render_buffers.is_valid() ? float(p_render_data->render_buffers->get_target_size().y) : 0.0f;
+		if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cluster_lod") && pixel_error > 0.0f && height > 0.0f && Math::abs(projection.columns[1][1]) > 0.0f) {
+			cluster_lod_view.camera = p_render_data->scene_data->main_cam_transform.origin;
+			cluster_lod_view.orthogonal = p_render_data->scene_data->cam_orthogonal;
+			cluster_lod_view.threshold = 2.0f * pixel_error / (height * Math::abs(projection.columns[1][1]));
+			cluster_lod_view.z_near = MAX(p_render_data->scene_data->z_near, 0.001f);
 		}
 	}
 	for (const RTCaptureRequest &capture : r_captures) {
@@ -7734,6 +7762,10 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	// leaves, not their UVs).
 	if (captured && rt.omm_enabled && source.lod == 0 && !source.dice_surface && !source.swept_spheres) {
 		source.omm = rt._omm_built(surf, p_surface.surface_counter, rt.touch_material(p_surface.material_slot), p_surface.material_flags, _instance_alpha(p_inst));
+	}
+	if (captured && !source.dice_surface && cluster_lod_view.threshold > 0.0f) {
+		source.cluster_lod_view = &cluster_lod_view;
+		source.cluster_lod_transform = p_inst.transform;
 	}
 	return source;
 }

@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "core/math/transform_3d.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
@@ -66,6 +67,29 @@ struct RTClusterOmm {
 	RID index_buffer;
 };
 
+// Cluster LOD (docs/ideas/cluster-lod-streaming.md): a captured copy of a surface with a cluster LOD hierarchy
+// (MeshStorage::mesh_surface_get_cluster_dag) instantiates only the clusters of its cut, chosen on the CPU every frame
+// as Nanite and RTX Mega Geometry choose them: a cluster is traced when its own group's simplification error is too
+// large to see past and the group it was simplified from (if any) is not. A group's error e (mesh units, times the
+// instance's largest scale) at distance d from the camera (to the group's bounding sphere) is acceptable while
+// e / d <= threshold (orthographic: e <= threshold); threshold = 2 * pixel_error / (height * projection[1][1]).
+struct RTClusterLodView {
+	Vector3 camera;
+	float threshold = 0.0f; // 0: no cut.
+	float z_near = 0.05f;
+	bool orthogonal = false;
+};
+
+struct RTClusterLod {
+	const RTClusterLodView *view = nullptr;
+	Transform3D transform; // Object to world.
+	// Out, when the copy traces the hierarchy: its index buffer (cluster IDs and primitive IDs index its triangles, so
+	// hit shading must read this buffer's triangles), its index count, and its full-detail triangles (at its start).
+	RID dag_index_buffer;
+	uint32_t dag_index_count = 0;
+	uint32_t dag_full_triangles = 0;
+};
+
 class RTClusters {
 	static RTClusters *singleton;
 
@@ -111,6 +135,10 @@ class RTClusters {
 	};
 	LocalVector<Chunk> chunks;
 	uint32_t blas_max_clusters = 0;
+	// Cluster LOD budget (rendering/pathtracing/cluster_lod_budget_mb), as RTX Mega Geometry's ClusterLOD sample adapts
+	// it: above 85% of the budget the cut's error threshold grows 2% a flush, below 70% it shrinks back to 1.
+	float lod_error_scale = 1.0f;
+	void _adapt_lod_budget();
 
 	// Grow-only build inputs.
 	RID instantiate_records;
@@ -128,6 +156,8 @@ class RTClusters {
 		uint32_t templates = 0;
 		uint32_t instances = 0;
 		uint32_t clusters = 0;
+		uint32_t lod_clusters = 0;
+		uint64_t clas_needed = 0; // The last layout's CLAS bytes (clas_bytes is the grow-only capacity).
 		uint64_t clas_bytes = 0;
 		uint64_t blas_bytes = 0;
 		uint64_t template_bytes = 0;
@@ -135,6 +165,9 @@ class RTClusters {
 
 	static void _on_indices_read(const PackedByteArray &p_data, uint64_t p_ticket);
 	void _request_template(RTClusterTemplate *p_template, RID p_index_buffer, uint32_t p_index_bytes);
+	RTClusterTemplate *_dag_template(void *p_mesh_surface, uint32_t p_vertex_count, uint64_t p_frame, bool p_create);
+	bool _partition_dag(RTClusterTemplate *p_template, const uint8_t *p_indices);
+	void _cut(RTClusterInstance *p_instance, const RTClusterLod &p_lod);
 	void _process_readbacks();
 	Error _build_templates();
 	bool _ensure_buffer(RID &r_buffer, uint64_t &r_capacity, uint64_t p_size, bool p_cluster_storage, const char *p_name);
@@ -164,7 +197,10 @@ public:
 	// until the next frame's flush. RID() while the templates are not built or the surface can't use clusters:
 	// trace a plain BLAS. r_instance is created on first use and keeps its storage for later frames.
 	// p_omm: the surface's opacity micromap (LOD 0 only), built in an earlier frame; its own template set traces it.
-	RID use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm = nullptr);
+	// p_cluster_lod: a single copy (p_replicas 1, no micromap) of a surface with a cluster LOD hierarchy traces the cut
+	// of that hierarchy for its view (rendering/pathtracing/cluster_lod) once the hierarchy's templates are built,
+	// and says so in its out fields; p_lod is then ignored.
+	RID use(RTClusterInstance *&r_instance, void *p_mesh_surface, uint32_t p_lod, RID p_vertices, uint32_t p_vertex_count, uint32_t p_replicas, const RTClusterOmm *p_omm = nullptr, RTClusterLod *p_cluster_lod = nullptr);
 	// Whether templates still reference the micromap of p_serial (it must outlive them).
 	bool is_micromap_used(uint64_t p_serial) const;
 	// The micromap of p_serial is going: its templates stop being handed out, and are freed once unused.
@@ -178,5 +214,7 @@ public:
 
 	uint32_t get_instance_count() const { return stats.instances; }
 	uint32_t get_cluster_count() const { return stats.clusters; }
+	uint32_t get_lod_cut_clusters() const { return stats.lod_clusters; } // Clusters the cuts picked in the last flush.
+	float get_lod_error_scale() const { return lod_error_scale; }
 	uint64_t get_memory_bytes() const { return stats.clas_bytes + stats.blas_bytes + stats.template_bytes; }
 };

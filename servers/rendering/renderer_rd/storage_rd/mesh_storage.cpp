@@ -611,6 +611,11 @@ void MeshStorage::process_cluster_builds() {
 				cl.index_array = RD::get_singleton()->index_array_create(cl.index_buffer, 0, index_count);
 				cl.table = RD::get_singleton()->storage_buffer_create(level.table.size(), level.table);
 				cl.count = level.count;
+				cl.index_count = index_count;
+				cl.index_16 = build->index_16;
+				if (build->dag && l == 0) {
+					cl.table_host = level.table;
+				}
 			}
 			s->cluster_dag = build->dag;
 			s->cluster_build = 0;
