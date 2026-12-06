@@ -108,6 +108,17 @@ void RenderGeometryInstanceBase::set_rt_shadows_only(bool p_shadows_only) {
 	rt_shadows_only = p_shadows_only;
 }
 
+void RenderGeometryInstanceBase::set_rt_streaming_cell(int32_t p_cell) {
+	if (rt_streaming_cell != p_cell) {
+		bump_rt_generation();
+		rt_streaming_cell = p_cell;
+	}
+}
+
+void RenderGeometryInstanceBase::set_rt_prewarm(bool p_prewarm) {
+	rt_prewarm = p_prewarm;
+}
+
 void RenderGeometryInstanceBase::set_rt_self_shadowing(bool p_self_shadowing) {
 	bump_rt_generation();
 	rt_self_shadowing = p_self_shadowing;
