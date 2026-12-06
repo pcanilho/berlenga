@@ -1617,6 +1617,31 @@ void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, 
 #endif // DLSS_RR_ENABLED
 
 // Production shading: emissive + NEE direct lighting + BRDF importance sampling + next bounce.
+// The radiance cache before the material (raytracing_radiance_cache_inc.glsl): a bounce hit the cache would end
+// reads its cell before the hit group runs the surface's material, and the path ends there. The same tests as the
+// read in shade_and_bounce() but the roughness, which the cell answers for (rt_rc_read_before_material()); peel
+// layers, caustic photons, guide rays and indirect reuse's first bounce need the material and run it.
+bool rt_rc_end_before_material(HitData h) {
+	uint flags = payload.packed_bounces_flags;
+	uint needs_material = PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | RT_IR_DIFFUSE_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG;
+	if ((flags & needs_material) != 0u || get_total_bounces(flags) != 1u || is_singular_path(flags) || !rt_rc_enabled() ||
+			rt_rc_is_training_pixel(RT_LAUNCH_ID.xy) || gl_HitTEXT < 0.5 * rt_rc_cell_size(h.hit_pos) ||
+			rt_caustics_covers(h.hit_pos)) {
+		return false;
+	}
+	vec4 cached = rt_rc_read_before_material(h.hit_pos, h.geometry_normal);
+	if (cached.w <= 0.0) {
+		return false;
+	}
+	PathState ps = path_unpack(payload);
+	ps.hit_t = gl_HitTEXT;
+	apply_segment_fog(gl_HitTEXT, rt_entry_material_flags(h.geometry_idx), false, ps.radiance, ps.throughput);
+	ps.radiance += ps.throughput * cached.rgb;
+	ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
+	path_pack(payload, ps);
+	return true;
+}
+
 // Also handles DLSS-RR G-buffer output on primary ray.
 void shade_and_bounce(HitData h, MaterialResult m) {
 	// Any-hit already rejected alpha-scissored texels.
@@ -1753,6 +1778,12 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// Points under water caustics shade on, since a cell would average the lines away.
 		bool rc_eligible = total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled();
 		rc_training = rc_eligible && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
+		// A training path that meets a surface too shiny to cache keeps its cell from being read before the
+		// material (rt_rc_end_before_material()).
+		if (total_bounces == 1u && m.roughness < RT_RC_MIN_ROUGHNESS && !is_singular_path(ps.packed_bounces_flags) &&
+				rt_rc_enabled() && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy)) {
+			rt_rc_mark_shiny(h.hit_pos, h.geometry_normal);
+		}
 		if (rc_eligible && !rc_training && !is_singular_path(ps.packed_bounces_flags) &&
 				gl_HitTEXT >= 0.5 * rt_rc_cell_size(h.hit_pos) && !rt_caustics_covers(h.hit_pos)) {
 			vec4 cached = rt_rc_read(h.hit_pos, h.geometry_normal);
