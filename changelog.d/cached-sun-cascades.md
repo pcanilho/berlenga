@@ -1,0 +1,2 @@
+### Added
+- Shadows: every directional shadow cascade keeps its still casters in a layer that scrolls with the camera by whole texels and redraws only the 128-texel pages whose casters changed; moving casters (including materials animated by TIME) are drawn over it each frame. New settings `rendering/lights_and_shadows/directional_shadow/near_cascades_cached` (on) and `cached_sun_turn_texels` (0.35) (#443).
