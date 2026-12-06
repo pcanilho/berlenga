@@ -1855,6 +1855,8 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("rendering/mesh_shading/shadow_passes", true);
 	// The camera's opaque passes (depth prepass and colour) likewise.
 	GLOBAL_DEF("rendering/mesh_shading/opaque_passes", true);
+	// The opaque colour pass skips meshlets behind the depth prepass (farthest-depth pyramid); read every frame.
+	GLOBAL_DEF("rendering/mesh_shading/occlusion_culling", true);
 	GLOBAL_DEF_RST("rendering/mesh_shading/cpu_devices", false);
 
 	GLOBAL_DEF_RST("rendering/rendering_device/d3d12/max_resource_descriptors", 65536);

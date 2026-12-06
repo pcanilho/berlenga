@@ -1,5 +1,6 @@
 # Mesh shading raster passes (docs/ideas/raster-mesh-shader-clusters.md, steps 3 and 4): the same frame with
-# rendering/mesh_shading/shadow_passes and opaque_passes on, then both off (--only=shadow|opaque flips just one). Spheres, tori, a MultiMesh and a material that moves vertices (no
+# rendering/mesh_shading/shadow_passes and opaque_passes on, then both off (--only=shadow|opaque flips just one;
+# --only=occlusion flips rendering/mesh_shading/occlusion_culling, step 5). Spheres, tori, a MultiMesh and a material that moves vertices (no
 # meshlet culling) cast a directional light's shadows.
 #   --check        (default) prints MESH_SHADOW_TEST differing=N; 0 means the mesh path matches the vertex path.
 #   --time         prints MESH_SHADOW_TIME on_ms=.. off_ms=.. (GPU render time, mean of --frames after warm-up)
@@ -16,6 +17,9 @@ var on_ms := 0.0
 var only := ""
 
 func _set_mesh(on: bool) -> void:
+	if only == "occlusion":
+		ProjectSettings.set_setting("rendering/mesh_shading/occlusion_culling", on)
+		return
 	if only != "opaque":
 		ProjectSettings.set_setting("rendering/mesh_shading/shadow_passes", on)
 	if only != "shadow":
@@ -74,6 +78,19 @@ func _ready() -> void:
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
 	add_child(mmi)
+	# A wall with spheres hidden behind it and tori peeking over it, for the prepass occlusion test.
+	var wall := MeshInstance3D.new()
+	var wm := BoxMesh.new()
+	wm.size = Vector3(14, 3, 0.4)
+	wall.mesh = wm
+	wall.position = Vector3(0, 1.5, -6)
+	add_child(wall)
+	for i in 5:
+		var hidden := MeshInstance3D.new()
+		var hm: Mesh = SphereMesh.new() if i % 2 == 0 else TorusMesh.new()
+		hidden.mesh = hm
+		hidden.position = Vector3(-5 + i * 2.5, 1.0 if i % 2 == 0 else 3.0, -9)
+		add_child(hidden)
 	var sh := Shader.new()
 	sh.code = "shader_type spatial; varying vec3 w; void vertex() { VERTEX.y += 0.3 * sin(VERTEX.x * 4.0); w = VERTEX; } void fragment() { ALBEDO = vec3(0.5) + 0.1 * w; }"
 	var smat := ShaderMaterial.new()
