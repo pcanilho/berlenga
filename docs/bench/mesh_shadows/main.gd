@@ -100,6 +100,16 @@ func _ready() -> void:
 		hidden.mesh = hm
 		hidden.position = Vector3(-5 + i * 2.5, 1.0 if i % 2 == 0 else 3.0, -9)
 		add_child(hidden)
+	# MultiMesh copies behind the wall and peeking over it (per-copy meshlet culling).
+	var hidden_mm := MultiMesh.new()
+	hidden_mm.transform_format = MultiMesh.TRANSFORM_3D
+	hidden_mm.mesh = TorusMesh.new()
+	hidden_mm.instance_count = 12
+	for i in 12:
+		hidden_mm.set_instance_transform(i, Transform3D(Basis(Vector3.RIGHT, 0.4 * i), Vector3(-5.5 + i, 1.0 + 0.2 * i, -10)))
+	var hidden_mmi := MultiMeshInstance3D.new()
+	hidden_mmi.multimesh = hidden_mm
+	add_child(hidden_mmi)
 	var sh := Shader.new()
 	sh.code = "shader_type spatial; varying vec3 w; void vertex() { VERTEX.y += 0.3 * sin(VERTEX.x * 4.0); w = VERTEX; } void fragment() { ALBEDO = vec3(0.5) + 0.1 * w; }"
 	var smat := ShaderMaterial.new()
