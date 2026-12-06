@@ -373,6 +373,10 @@ func _ready() -> void:
 	if OS.get_cmdline_user_args().has("--rt-unbudgeted"):
 		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
 			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--set="): # --set=<setting path>:<value>, e.g. --set=rendering/pathtracing/radiance_cache:0
+			var kv := a.substr(6).split(":")
+			ProjectSettings.set_setting(kv[0], str_to_var(kv[1]))
 	if OS.get_environment("GRASS_DIAG").contains("nolod"):
 		get_viewport().mesh_lod_threshold = 0.0 # Full meshes at every distance (to tell mesh LOD faults apart).
 	if OS.get_environment("GRASS_BARE") == "0":
