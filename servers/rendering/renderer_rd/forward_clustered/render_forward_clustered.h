@@ -989,6 +989,26 @@ protected:
 	// is filled, each large MultiMesh element gets a job (its records against that view's planes) and an indirect draw
 	// command; the jobs run in compute before the pass draws, and the vertex stage reads its record through the job's
 	// index list (set 1 binding 43). Raster passes only: the path tracer's lists never set a view.
+public:
+	// The camera's depth pyramid (docs/ideas/gpu-driven-plants.md, step 2b), shared with every raster occlusion test
+	// (MultiMesh/cluster culling, the mesh-shader path). Built after the full depth prepass, before the colour pass,
+	// from the prepass depth at internal resolution: R32F, each texel the farthest depth (reverse Z: the smallest
+	// value) under it. Level 0 is a power of two per axis, at least half the depth buffer, and every level halves the
+	// one below exactly: texel x of level k covers full-resolution pixels [x * 2^(k+1), (x + 1) * 2^(k+1)); texels
+	// wholly past the screen hold 0 (no occluder). It lives in the render buffers (RB_SCOPE_FORWARD_CLUSTERED,
+	// "mm_depth_pyramid") and keeps its content until the next build, so a pass before this frame's prepass reads
+	// last frame's pyramid with that frame's view_projection.
+	struct DepthPyramid {
+		RID texture; // all levels; slices via the render buffers
+		Size2i size; // level 0 (power of two per axis)
+		Vector2 screen_texels; // the depth buffer's size / 2: level-0 texels across the screen
+		uint32_t levels = 0;
+		Projection view_projection; // jittered, depth-corrected: clip z / w is the depth the prepass wrote
+		uint64_t frame = 0; // RSG::rasterizer->get_frame_number() of the build; 0: never built
+		RID uniform_buffer; // UBO (mat4 view_projection, vec2 screen_texels, float levels, float enabled) of the newest build of any viewport: valid for this one only between its build and the next viewport's
+	};
+
+protected:
 	struct MultiMeshCull {
 		MultimeshCullShaderRD shader;
 		RID shader_version;
@@ -1027,6 +1047,8 @@ protected:
 		RID pipeline_pyramid_from_depth;
 		RID pipeline_pyramid_from_level;
 		RID occlusion_buffer; // UBO: view projection, pyramid size, levels, enabled
+		HashMap<ObjectID, DepthPyramid> depth_pyramids; // per render buffers, the last one built (kept across frames)
+		uint64_t depth_pyramid_requested = 0; // frame a caller asked for one even without occlusion jobs
 		bool view_occlusion = false; // the list being filled is drawn after the prepass (the motion list)
 		bool occlusion_pending = false; // occlusion jobs wait for the pyramid
 		// The camera's opaque list feeds the depth prepass and then the colour pass: its jobs (flag 8, cluster flag 4) run
@@ -1134,6 +1156,10 @@ protected:
 	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the
 	// occlusion jobs. Without a pyramid they cull by the view alone, so their draws always get their instances.
 	void _mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth);
+	// Builds the prepass's depth pyramid once per frame (when the occlusion_culling setting is on, a single view and
+	// a resolved prepass depth exist) and fills mm_cull.depth_pyramid and the occlusion UBO. Returns the pyramid, or
+	// an invalid RID (the UBO then says disabled).
+	RID _depth_pyramid_update(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth);
 	RID _mm_cull_list_buffer() const;
 	RID _mm_cull_occlusion_set(RID p_pyramid);
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
@@ -1170,6 +1196,13 @@ protected:
 
 public:
 	static RenderForwardClustered *get_singleton() { return singleton; }
+
+	// Call before the depth prepass of a frame (e.g. while filling the render list) to have the pyramid built this
+	// frame even when no MultiMesh occlusion job asked for it.
+	void request_depth_pyramid();
+	// The last pyramid built for these render buffers (texture invalid if none); check frame against the current
+	// frame number to tell this frame's from last frame's.
+	DepthPyramid get_depth_pyramid(const Ref<RenderSceneBuffersRD> &p_render_buffers) const;
 
 	// True when FRONT_FACING follows the mesh winding on mirrored instances instead of the screen winding.
 	bool is_front_facing_preserved_when_mirrored() const { return preserve_front_facing_when_mirrored; }

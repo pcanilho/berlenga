@@ -3028,22 +3028,43 @@ RID RenderForwardClustered::_mm_cull_occlusion_set(RID p_pyramid) {
 	return UniformSetCacheRD::get_singleton()->get_cache_vec(c.shader.version_get_shader(c.shader_version, 0), 2, uniforms);
 }
 
-void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth) {
-	MultiMeshCull &c = mm_cull;
-	const bool recull_jobs = c.recull_job_end > c.recull_job_begin || c.recull_cluster_end > c.recull_cluster_begin;
-	if (!c.occlusion_pending && !recull_jobs) {
-		return;
-	}
-	c.occlusion_pending = false;
-	RD *rd = RD::get_singleton();
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+void RenderForwardClustered::request_depth_pyramid() {
+	mm_cull.depth_pyramid_requested = RSG::rasterizer->get_frame_number();
+}
 
+RenderForwardClustered::DepthPyramid RenderForwardClustered::get_depth_pyramid(const Ref<RenderSceneBuffersRD> &p_render_buffers) const {
+	const DepthPyramid *dp = p_render_buffers.is_valid() ? mm_cull.depth_pyramids.getptr(p_render_buffers->get_instance_id()) : nullptr;
+	if (!dp || !p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("mm_depth_pyramid")) || p_render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("mm_depth_pyramid")) != dp->texture) {
+		return DepthPyramid(); // never built, or the render buffers were remade since
+	}
+	return *dp;
+}
+
+RID RenderForwardClustered::_depth_pyramid_update(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth) {
+	MultiMeshCull &c = mm_cull;
+	RD *rd = RD::get_singleton();
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const ObjectID owner = p_render_buffers.is_valid() ? p_render_buffers->get_instance_id() : ObjectID();
+	const DepthPyramid *built = c.depth_pyramids.getptr(owner);
+	if (built && built->frame == frame) {
+		// Already built this frame; another viewport may have used the UBO since.
+		float occlusion_data[20] = {};
+		RendererRD::MaterialStorage::store_camera(built->view_projection, occlusion_data);
+		occlusion_data[16] = built->screen_texels.x;
+		occlusion_data[17] = built->screen_texels.y;
+		occlusion_data[18] = built->levels;
+		occlusion_data[19] = 1.0;
+		rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
+		return built->texture;
+	}
 	// The pyramid of the prepass's depth (internal resolution), farthest depth per texel.
 	RID pyramid;
 	float occlusion_data[20] = {};
 	if (p_have_depth && p_render_buffers.is_valid() && p_render_data->scene_data->view_count == 1 && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling")) {
 		const Size2i depth_size = p_render_buffers->get_internal_size();
-		const Size2i size0 = Size2i(MAX((depth_size.x + 1) / 2, 1), MAX((depth_size.y + 1) / 2, 1));
+		// Power-of-two level 0 so the render buffers' halving (rounded down) halves every level exactly
+		// (depth_pyramid.glsl). In a non-square pyramid the short axis stops at 1 and repeats.
+		const Size2i size0 = Size2i(Math::next_power_of_2(uint32_t(MAX((depth_size.x + 1) / 2, 1))), Math::next_power_of_2(uint32_t(MAX((depth_size.y + 1) / 2, 1))));
 		const uint32_t levels = Image::get_image_required_mipmaps(size0.x, size0.y, Image::FORMAT_RF) + 1;
 		static const StringName name = SNAME("mm_depth_pyramid");
 		if (p_render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, name) && p_render_buffers->get_texture_slice_size(RB_SCOPE_FORWARD_CLUSTERED, name, 0) != size0) {
@@ -3096,12 +3117,54 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 		correction.add_jitter_offset(sd->taa_jitter);
 		const Projection view_projection = correction * sd->cam_projection * Projection(sd->cam_transform.affine_inverse());
 		RendererRD::MaterialStorage::store_camera(view_projection, occlusion_data);
-		occlusion_data[16] = size0.x;
-		occlusion_data[17] = size0.y;
+		occlusion_data[16] = depth_size.x * 0.5;
+		occlusion_data[17] = depth_size.y * 0.5;
 		occlusion_data[18] = levels;
 		occlusion_data[19] = 1.0;
 	}
 	rd->buffer_update(c.occlusion_buffer, 0, sizeof(occlusion_data), occlusion_data);
+	if (pyramid.is_valid()) {
+		DepthPyramid &dp = c.depth_pyramids[owner];
+		dp.texture = pyramid;
+		dp.size = p_render_buffers->get_texture_slice_size(RB_SCOPE_FORWARD_CLUSTERED, SNAME("mm_depth_pyramid"), 0);
+		dp.screen_texels = Vector2(occlusion_data[16], occlusion_data[17]);
+		dp.levels = occlusion_data[18];
+		const RenderSceneDataRD *sd = p_render_data->scene_data;
+		Projection correction;
+		correction.set_depth_correction(sd->flip_y);
+		correction.add_jitter_offset(sd->taa_jitter);
+		dp.view_projection = correction * sd->cam_projection * Projection(sd->cam_transform.affine_inverse());
+		dp.frame = frame;
+		dp.uniform_buffer = c.occlusion_buffer;
+		// Forget render buffers that stopped drawing (freed viewports).
+		LocalVector<ObjectID> stale;
+		for (const KeyValue<ObjectID, DepthPyramid> &E : c.depth_pyramids) {
+			if (E.value.frame + 600 < frame) {
+				stale.push_back(E.key);
+			}
+		}
+		for (const ObjectID &id : stale) {
+			c.depth_pyramids.erase(id);
+		}
+	}
+	return pyramid;
+}
+
+void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth) {
+	MultiMeshCull &c = mm_cull;
+	const bool recull_jobs = c.recull_job_end > c.recull_job_begin || c.recull_cluster_end > c.recull_cluster_begin;
+	const bool requested = c.depth_pyramid_requested == RSG::rasterizer->get_frame_number();
+	if (!c.occlusion_pending && !recull_jobs && !requested) {
+		return;
+	}
+	const RID pyramid = _depth_pyramid_update(p_render_data, p_render_buffers, p_have_depth);
+	if (!c.occlusion_pending && !recull_jobs) {
+		return;
+	}
+	c.occlusion_pending = false;
+	RD *rd = RD::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+
 
 	// The opaque list's jobs again, against the pyramid, for the colour pass: only with a pyramid (else the prepass's
 	// results stand). Their counts start over; the prepass has drawn from them already.

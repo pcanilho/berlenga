@@ -148,7 +148,7 @@ layout(set = 2, binding = 0) uniform texture2D depth_pyramid;
 
 layout(set = 2, binding = 1, std140) uniform Occlusion {
 	mat4 view_projection; // as the prepass drew (depth corrected, jittered): clip z / w is the depth it wrote
-	vec2 pyramid_size; // level 0, in texels (half the depth buffer, rounded up)
+	vec2 pyramid_size; // half the depth buffer's size: level-0 texels per screen (depth_pyramid.glsl's mapping)
 	float pyramid_levels;
 	float enabled;
 }
@@ -174,15 +174,16 @@ bool occluded(vec3 p_centre, vec3 p_extent) {
 	if (nearest >= 1.0) {
 		return false; // Crosses the near plane.
 	}
-	// Texels of level 0 the box covers (a texel of margin each way for rounding).
-	vec2 t0 = clamp((lo * 0.5 + 0.5) * occlusion.pyramid_size - 1.0, vec2(0.0), occlusion.pyramid_size - 1.0);
-	vec2 t1 = clamp((hi * 0.5 + 0.5) * occlusion.pyramid_size + 1.0, vec2(0.0), occlusion.pyramid_size - 1.0);
+	// Texels of level 0 the box covers (a texel of margin each way for rounding), within the ones holding depth.
+	vec2 last = ceil(occlusion.pyramid_size) - 1.0;
+	vec2 t0 = clamp((lo * 0.5 + 0.5) * occlusion.pyramid_size - 1.0, vec2(0.0), last);
+	vec2 t1 = clamp((hi * 0.5 + 0.5) * occlusion.pyramid_size + 1.0, vec2(0.0), last);
 	float span = max(t1.x - t0.x, t1.y - t0.y);
-	// The level where the footprint is at most two texels across, so four reads cover it.
+	// The level where the footprint is at most two texels across, so four reads cover it. Every level halves the
+	// one below exactly (power-of-two level 0), so level k's texel is level 0's >> k.
 	int level = clamp(int(ceil(log2(max(span, 1.0)))), 0, int(occlusion.pyramid_levels) - 1);
-	ivec2 size = max(ivec2(occlusion.pyramid_size) >> level, ivec2(1));
-	ivec2 a = min(ivec2(t0) >> level, size - 1);
-	ivec2 b = min(ivec2(t1) >> level, size - 1);
+	ivec2 a = ivec2(t0) >> level;
+	ivec2 b = ivec2(t1) >> level;
 	float farthest = 1.0;
 	for (int y = a.y; y <= b.y; y++) {
 		for (int x = a.x; x <= b.x; x++) {

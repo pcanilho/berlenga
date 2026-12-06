@@ -8,8 +8,10 @@
 
 // Depth pyramid for occlusion culling (docs/ideas/gpu-driven-plants.md, step 2b): each texel holds the farthest depth
 // (reverse Z: the smallest value) of the texels under it, so a box nearer than that is hidden for sure (Greene, Kass
-// and Miller, "Hierarchical Z-Buffer Visibility", SIGGRAPH 1993; Karis, "Nanite", SIGGRAPH 2021). Each level is half
-// the one below, rounded up, so the last texel of an odd row or column covers it alone and no texel is lost.
+// and Miller, "Hierarchical Z-Buffer Visibility", SIGGRAPH 1993; Karis, "Nanite", SIGGRAPH 2021). Level 0 is a power
+// of two in each axis, at least half the depth buffer, so every level is exactly half the one below and texel x of
+// level k covers full-resolution pixels [x * 2^(k+1), (x + 1) * 2^(k+1)). Texels wholly past the depth buffer hold 0
+// (nothing occludes there); an odd depth buffer's last column or row repeats into its half-covered texel.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -41,6 +43,12 @@ void main() {
 		return;
 	}
 	ivec2 s = d * 2;
+#ifdef MODE_FROM_DEPTH
+	if (any(greaterThanEqual(s, params.source_size))) {
+		imageStore(dest_level, d, vec4(0.0));
+		return;
+	}
+#endif
 	float v = min(min(fetch(s), fetch(s + ivec2(1, 0))), min(fetch(s + ivec2(0, 1)), fetch(s + ivec2(1, 1))));
 	imageStore(dest_level, d, vec4(v));
 }
