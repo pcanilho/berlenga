@@ -19,6 +19,8 @@ extends Node3D
 #     --budget=US       frame_budget_usec (1500); --lead=S lead_time (2); --max-loading=N (4)
 #     --teleport        after the path, jump 1.5 km and count the frames until every needed cell is in
 #     --cell-path=DIR   (user://wp_cells)
+#     --trees=N         also N trees (one species' far mesh) as actors: their impostors (HLOD3D.impostors) must
+#                       stream with the cells like the rest (0); --impostors=0 merges them instead
 
 var args := {}
 var wp: WorldPartition3D
@@ -146,6 +148,7 @@ func _build_town() -> void:
 	wp.lead_time = float(args.get("lead", "2"))
 	wp.max_loading_cells = int(args.get("max-loading", "4"))
 	wp.streaming = not args.has("resident")
+	wp.impostors = args.get("impostors", "1") != "0"
 	add_child(wp)
 	var box := BoxShape3D.new()
 	box.size = Vector3(10, 8, 10)
@@ -184,6 +187,22 @@ func _build_town() -> void:
 			mmi.multimesh = mm
 			mmi.position = Vector3(-side * 0.5 + tx * 128.0, 0, -side * 0.5 + tz * 128.0)
 			wp.add_child(mmi)
+	var trees := int(args.get("trees", "0"))
+	if trees > 0:
+		var g := TreeGenerator.new()
+		g.preset = 0
+		g.seed = 100
+		g.near_leaf_range = 30.0
+		var tree_mesh: Mesh = TreeGenerator.get_living_meshes(g.make_species(false, 1))[0]
+		for i in trees:
+			var tree := Node3D.new()
+			tree.name = "Tree%d" % i
+			tree.position = Vector3(rng.randf_range(-side * 0.5, side * 0.5), 0.0, rng.randf_range(-side * 0.5, side * 0.5))
+			tree.rotation.y = rng.randf() * TAU
+			var tm := MeshInstance3D.new()
+			tm.mesh = tree_mesh
+			tree.add_child(tm)
+			wp.add_child(tree)
 	_log("town: %d houses, %d lamp tiles over %.0f m" % [n, tiles * tiles, side])
 
 

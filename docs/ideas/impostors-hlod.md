@@ -75,7 +75,10 @@ Geometry; our crown hulls and LODs). So the path tracer keeps the real meshes he
 `HLOD3D.impostors` (on). At `bake()`, a placed mesh becomes an **impostor kind** when it is compact and heavy:
 its largest extent at most `impostor_max_size` (64 m; a tall tree, not a building row) and at least
 `impostor_min_triangles` (1,000) triangles, static (no skin, no blend shapes), and not marked `hlod_impostor = false`
-in its meta. Trees (shader materials, thousands of cards) and dense rocks qualify; houses and props stay merged.
+in its meta, and only when the baker can read every surface's material (`PlantGenerator.can_make_impostor`: no
+material, `BaseMaterial3D`, the plant shader, or a shader converted from `BaseMaterial3D` such as the trees' leaves
+and bark). Trees qualify; houses, props and meshes with a custom look shader (the generated rocks, whose vertex
+colours mean other things) stay merged, which keeps their look exactly.
 
 1. **Bake once per kind** (`PlantGenerator.make_impostor`, Brucks' hemisphere octahedron, 8 x 8 views, the three
    nearest blended, depth for parallax, pixel depth offset and lighting at the rebuilt surface). The frame size comes
@@ -84,6 +87,23 @@ in its meta. Trees (shader materials, thousands of cards) and dense rocks qualif
    2160 lines through 60 degrees), size = next power of two of 2 r / error_at(begin), 32 to 256. A 20 m tree from
    800 m takes 64 texels a view (a 512 x 512 atlas pair, about 2.7 MB with mips). Kinds with no wind response of their
    own (no `stiffness` parameter: rocks, standard materials) are baked rigid.
+   The bake reads what the source material does to the colour, not only its textures: alpha scissor and alpha hash
+   (dithered with interleaved gradient noise) cut-outs, UV scale and offset, vertex colours only where the material
+   uses them, back light kept unclipped (stored as r / (r + 1)), plant wear only for the plant shader. For the trees'
+   leaf shader it also keeps the **crown occlusion** (CUSTOM0.r, the share of sky the crown hides, which the shader
+   writes to AO with no effect on direct light), the paler **leaf underside** seen from behind, and where the
+   **per-tree crown tone** applies: a third atlas (RG, BC5) holds sky visibility and tone share, the impostor writes
+   the same AO and hashes the same tone from each instance's position. Without these the far trees came out 1.8x too
+   bright (the crown's inside is about a fifth as lit by the sky as its outside).
+   **Filtered light** (HLOD's impostors only; the vegetation fields keep theirs): a texel covers many leaves facing
+   every way, and their mean normal points about at the viewer, so a crown lit by that normal shades flat and too
+   dark or too bright with the sun's side. The bake keeps the mean normal's length k per texel (the shade atlas's
+   third channel) and builds the normal mips itself (coverage-weighted mean of the children's mean normals, so k
+   falls with distance as a pixel covers more leaves). The impostor's `light()` filters the clamped cosine by that
+   spread: its Legendre bands to order 2 (Ramamoorthi and Hanrahan 2001) attenuated as for a von Mises-Fisher lobe of
+   mean length k (Han et al., "Frequency Domain Normal Map Filtering", SIGGRAPH 2007; kappa after Banerjee et al.
+   2005, giving band 2 a factor 2 k^2 / (3 - k^2)), added as a correction to the exact cosine so k = 1 is the
+   engine's Lambert; back light as the engine's; GGX specular with Toksvig's widened roughness.
 2. **Per cell and kind, one `MultiMeshInstance3D`** of impostor quads on level 0's grid (Unreal's Instancing HLOD
    with an impostor mesh). Its begin is the level's distance, or later where the kind's frame needs it, plus the
    cell's half diagonal, so every instance is past its own switch. The originals hang on their kind's node by
@@ -102,6 +122,27 @@ in its meta. Trees (shader materials, thousands of cards) and dense rocks qualif
 
 Settings: `impostors`, `impostor_max_size`, `impostor_min_triangles`, `impostor_frames` (8). Stats per bake:
 `impostor_kinds`, `impostor_nodes`, `impostor_instances`, `impostor_bake_msec`, `impostor_texture_mb`.
+
+## Results (cloud, lavapipe, 6 Dec)
+
+Forest bench, 300 trees (six far meshes of four species) and 200 rocks over 1 km, 960 x 540:
+
+| view | primitives off | primitives on | shadow primitives off | shadow primitives on |
+| --- | --- | --- | --- | --- |
+| 1 km | 39.5 M | 15.9 M (near trees stay meshes) | 68.8 M | 21.7 M |
+| 2.5 km | 39.5 M | 56.6 K | 79.2 M | 114 K |
+
+(CPU times on a shared cloud machine are noise; the PC job times the GPU.)
+
+Rocks (a custom shader) now merge instead of becoming impostors, which costs 2.5 km about 55 K primitives over
+impostors and keeps their look exactly. Near views (300 m) are byte-identical but for 0.001% of pixels.
+
+Look, against a 4x supersampled render of the originals (the fair reference: the originals at 960 x 540 alias, their
+sub-pixel leaves letting sky through), in 8 x 8 blocks where the impostors draw: at 1 km the impostors are 5 levels
+darker (RMS 8.6), the originals drawn at the same resolution 4 levels (RMS 6.3); at 2.5 km 7.6 against 5.6 (RMS 9.2
+against 7.4). Before crown occlusion and filtered light the impostors were 10 to 16 levels off (RMS 13 to 17). The
+rest is the ambient sky light, which the engine takes from the one mean normal. PC: 1920 frames with DLSS (whose
+temporal filter resolves the originals' leaves), next-batch-impostors.md.
 
 ## Tests
 

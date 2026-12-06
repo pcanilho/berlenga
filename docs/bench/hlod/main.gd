@@ -20,7 +20,8 @@ extends Node3D
 #     --ground-tiles=M  the ground as M-metre tiles over the town and a margin (as a terrain's chunks), not one plane
 #     --forest=N        a placed forest instead of the town (docs/ideas/impostors-hlod.md): N generated trees of
 #                       --species=a,b,c TreeGenerator presets (0,1,4: oak, beech, spruce; --tree-variants=V each, 2) as
-#                       single meshes, and --rocks=M boulders (400) of 4 generated kinds as MultiMesh tiles of 128 m
+#                       single meshes, and --rocks=M boulders (400) of 4 generated kinds as MultiMesh tiles of 128 m;
+#                       --tree-mesh=far (default: each species' far meshes, LOD 1 leaves) or full (generate(): LOD 0)
 #     --impostors=0     HLOD3D.impostors off (the forest merged per cell, as before impostors)
 #     --skip-off        no "off" views (only after the bake)
 #     --no-bake         only the "off" views (for one-config-per-launch A/Bs with tools/perf_gate.py)
@@ -199,11 +200,21 @@ func _build_forest() -> void:
 	var tris := 0
 	var t0 := Time.get_ticks_msec()
 	for p in args.get("species", "0,1,4").split(","):
-		for v in int(args.get("tree-variants", "2")):
+		if args.get("tree-mesh", "far") == "full":
+			for v in int(args.get("tree-variants", "2")):
+				var g := TreeGenerator.new()
+				g.preset = int(p)
+				g.seed = 100 + v * 17 + int(p)
+				kinds.append(g.generate())
+		else:
+			# The species' far meshes (what a field draws past near_leaf_range: LOD 1 leaves, area kept).
 			var g := TreeGenerator.new()
 			g.preset = int(p)
-			g.seed = 100 + v * 17 + int(p)
-			kinds.append(g.generate())
+			g.seed = 100 + int(p)
+			g.near_leaf_range = 30.0
+			var sp: PlantSpecies = g.make_species(false, int(args.get("tree-variants", "2")))
+			for m in TreeGenerator.get_living_meshes(sp):
+				kinds.append(m)
 	var rock_kinds: Array[Mesh] = []
 	for v in 4:
 		var rg := RockGenerator.new()
@@ -258,7 +269,7 @@ func _build_forest() -> void:
 func _tris(m: Mesh) -> int:
 	var t := 0
 	for s in m.get_surface_count():
-		var il := m.surface_get_array_index_len(s)
+		var il: int = m.surface_get_array_index_len(s)
 		t += (il if il > 0 else m.surface_get_array_len(s)) / 3
 	return t
 
@@ -318,8 +329,11 @@ func _env() -> void:
 			ProjectSettings.set_setting("rendering/pathtracing/samples_per_pixel", int(args["spp"]))
 	env.environment = e
 	add_child(env)
+	if args.has("debug-draw"):
+		# Diagnosis: unshaded (albedo) or normal_buffer, for impostor against mesh.
+		get_viewport().debug_draw = Viewport.DEBUG_DRAW_UNSHADED if args["debug-draw"] == "unshaded" else Viewport.DEBUG_DRAW_NORMAL_BUFFER
 	cam = Camera3D.new()
-	cam.fov = 60.0
+	cam.fov = float(args.get("fov", "60"))
 	cam.far = 30000.0
 	add_child(cam)
 
@@ -390,6 +404,19 @@ func _run() -> void:
 		return
 	var st := hlod.bake()
 	_log("bake: %s" % [st])
+	if args.get("imp-shadows", "1") == "0":
+		# Diagnosis: impostors cast no shadow.
+		for c in hlod.get_node("HLODCells").get_children():
+			if c is MultiMeshInstance3D and c.name.contains("_imp"):
+				c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if args.has("imp-albedo"):
+		# Diagnosis: replace the impostor shader's final albedo with a GLSL expression.
+		for c in hlod.get_node("HLODCells").get_children():
+			if c is MultiMeshInstance3D and c.name.contains("_imp"):
+				var sm: ShaderMaterial = c.multimesh.mesh.surface_get_material(0)
+				var sh := sm.shader
+				sh.code = sh.code.replace("\tALBEDO = albedo;", "\tALBEDO = %s;" % args["imp-albedo"])
+				break
 	get_viewport().use_occlusion_culling = args.has("occlusion")
 	for d in views:
 		if args.has("casters"):

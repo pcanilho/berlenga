@@ -34,6 +34,7 @@
 #include "scene/main/viewport.h"
 #include "scene/resources/3d/world_3d.h"
 #include "scene/resources/environment.h"
+#include "scene/resources/image_texture.h"
 #include "scene/resources/surface_tool.h"
 #include "scene/3d/camera_3d.h"
 
@@ -623,6 +624,9 @@ bool HLOD3D::_impostor_candidate(const Source &p_source) const {
 	if (_triangle_count(p_source.mesh) < impostor_min_triangles) {
 		return false; // cheap enough to merge
 	}
+	if (!PlantGenerator::can_make_impostor(p_source.mesh)) {
+		return false; // a custom shader (a rock's): its look is not the baker's to rebuild, so it merges
+	}
 	// Compact: no bigger than impostor_max_size at its largest instance (a tree or a boulder, not a street).
 	const real_t extent = p_source.mesh->get_aabb().get_longest_axis_size();
 	for (const Transform3D &x : p_source.xforms) {
@@ -640,7 +644,7 @@ bool HLOD3D::_impostor_candidate(const Source &p_source) const {
 uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
 	uint32_t h = hash_murmur3_one_32(uint32_t(p_frames));
 	h = hash_murmur3_one_32(uint32_t(p_size), h);
-	h = hash_murmur3_one_32(1, h); // the impostor baker's version here: bump when its output changes
+	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 14 : 13, h); // the impostor baker's version here: bump when its output changes
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		const Array a = p_mesh->surface_get_arrays(s);
 		const PackedVector3Array v = a[Mesh::ARRAY_VERTEX];
@@ -653,6 +657,15 @@ uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
 		h = hash_murmur3_buffer(uv.ptr(), uv.size() * sizeof(Vector2), h);
 		h = hash_murmur3_buffer(c.ptr(), c.size() * sizeof(Color), h);
 		h = hash_murmur3_buffer(idx.ptr(), idx.size() * sizeof(int32_t), h);
+		// CUSTOM0 (a tree's crown occlusion, which the bake keeps), as stored.
+		const Variant c0 = a[Mesh::ARRAY_CUSTOM0];
+		if (c0.get_type() == Variant::PACKED_BYTE_ARRAY) {
+			const PackedByteArray b = c0;
+			h = hash_murmur3_buffer(b.ptr(), b.size(), h);
+		} else if (c0.get_type() == Variant::PACKED_FLOAT32_ARRAY) {
+			const PackedFloat32Array f = c0;
+			h = hash_murmur3_buffer(f.ptr(), f.size() * sizeof(float), h);
+		}
 		// The material as stored: its values, and its textures by path and size (what the bake reads of them).
 		const Ref<Material> m = p_mesh->surface_get_material(s);
 		if (m.is_null()) {
@@ -696,7 +709,7 @@ Ref<Mesh> HLOD3D::_impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cach
 			return m;
 		}
 	}
-	Ref<ArrayMesh> m = PlantGenerator::make_impostor(p_mesh, impostor_frames, p_size);
+	Ref<ArrayMesh> m = PlantGenerator::make_impostor_filtered(p_mesh, impostor_frames, p_size, true);
 	if (m.is_null()) {
 		return m;
 	}
@@ -709,6 +722,23 @@ Ref<Mesh> HLOD3D::_impostor_for(const Ref<Mesh> &p_mesh, int p_size, int &r_cach
 	const Ref<ShaderMaterial> im = m->surface_get_material(0);
 	if (!sways && im.is_valid()) {
 		im->set_shader_parameter(SNAME("stiffness"), 1.0e6);
+	}
+	// Block compression where this build has an encoder (editor builds: BC7 by cvtt): a quarter of RGBA8's memory.
+	// The atlases already carry their mips (the albedo's keep their coverage), which compress() keeps.
+	if (im.is_valid() && Image::_image_compress_bptc_func) {
+		static const char *atlases[] = { "impostor_albedo", "impostor_normal", "impostor_shade" };
+		for (const char *name : atlases) {
+			const Ref<Texture2D> tex = im->get_shader_parameter(StringName(name));
+			Ref<Image> img = tex.is_valid() ? tex->get_image() : Ref<Image>();
+			if (img.is_null() || img->is_compressed()) {
+				continue;
+			}
+			img = img->duplicate();
+			const bool albedo = String(name) == "impostor_albedo";
+			if (img->compress(Image::COMPRESS_BPTC, albedo ? Image::COMPRESS_SOURCE_SRGB : Image::COMPRESS_SOURCE_GENERIC) == OK) {
+				im->set_shader_parameter(StringName(name), ImageTexture::create_from_image(img));
+			}
+		}
 	}
 	// The original rides on the node (TRACED_META), not in the saved impostor.
 	m->remove_meta(SNAME("impostor_of"));
@@ -833,7 +863,7 @@ Dictionary HLOD3D::_make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVect
 		}
 		made_kinds++;
 		const int atlas = kind.frame_size * impostor_frames;
-		texels += int64_t(atlas) * atlas * 2; // two RGBA8 atlases
+		texels += int64_t(atlas) * atlas * 3; // three RGBA8 atlases (albedo, normal, shade)
 		Dictionary d;
 		d["triangles"] = _triangle_count(kind.mesh);
 		d["radius"] = kind.radius * kind.scale_max;
@@ -901,7 +931,7 @@ Dictionary HLOD3D::_make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVect
 	st["nodes"] = nodes;
 	st["instances"] = instances;
 	st["unhung"] = unhung;
-	st["texture_mb"] = double(texels) * 4.0 * 4.0 / 3.0 / (1024.0 * 1024.0); // with mips
+	st["texture_mb"] = double(texels) * (Image::_image_compress_bptc_func ? 1.0 : 4.0) * 4.0 / 3.0 / (1024.0 * 1024.0); // with mips
 	st["per_kind"] = per_kind;
 	st["bake_msec"] = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	return st;
