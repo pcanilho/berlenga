@@ -1617,6 +1617,48 @@ void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, 
 #endif // DLSS_RR_ENABLED
 
 // Production shading: emissive + NEE direct lighting + BRDF importance sampling + next bounce.
+// The radiance cache before the material (raytracing_radiance_cache_inc.glsl). A first-bounce hit that passes every
+// test of the cache read but roughness looks its cell up once, here, before the hit group runs the material. If the
+// cell has light and no shiny surface was met in it lately, the path ends here and the material never runs
+// (rendering/pathtracing/radiance_cache_before_material); otherwise shade_and_bounce() reads the same lookup after
+// the material (rt_rc_pre), so the hit shader holds one cache read whichever way it goes. Training pixels look up
+// too (to mark shiny cells) but never end. Indirect reuse's first bounce needs the material and runs it.
+bool rt_rc_pre_tried = false; // the read's tests other than roughness passed; rt_rc_pre* hold the lookup
+vec4 rt_rc_pre = vec4(0.0); // the cell's mean, w = 0 with too few samples
+uint rt_rc_pre_base = 0xffffffffu; // the cell's entry, ~0u when it has none
+bool rt_rc_pre_shiny = false;
+
+bool rt_rc_end_before_material(HitData h) {
+	uint flags = payload.packed_bounces_flags;
+	if ((flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || get_total_bounces(flags) != 1u ||
+			is_singular_path(flags) || !rt_rc_enabled() || gl_HitTEXT < 0.5 * rt_rc_cell_size(h.hit_pos) || rt_caustics_covers(h.hit_pos)) {
+		return false;
+	}
+	rt_rc_pre_tried = true;
+	rt_rc_pre = rt_rc_lookup(h.hit_pos, h.geometry_normal, rt_rc_pre_base, rt_rc_pre_shiny);
+	if (rt_rc_pre.w <= 0.0 || rt_rc_pre_shiny || (flags & RT_IR_DIFFUSE_FLAG) != 0u || rt_rc_is_training_pixel(RT_LAUNCH_ID.xy) ||
+			get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) < 0.5) {
+		return false;
+	}
+	// The payload's light alone changes (path_pack() would re-encode every field); the path ends.
+	vec2 rg = unpackHalf2x16(payload.packed_rt[0]);
+	vec2 bR = unpackHalf2x16(payload.packed_rt[1]);
+	vec2 GB = unpackHalf2x16(payload.packed_rt[2]);
+	vec3 radiance = max(vec3(rg.x, rg.y, bR.x), vec3(0.0));
+	vec3 throughput = max(vec3(bR.y, GB.x, GB.y), vec3(0.0));
+	if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
+		apply_segment_fog(gl_HitTEXT, rt_entry_material_flags(h.geometry_idx), false, radiance, throughput);
+	}
+	radiance = clamp(radiance + throughput * rt_rc_pre.rgb, vec3(0.0), vec3(65504.0));
+	throughput = clamp(throughput, vec3(0.0), vec3(65504.0));
+	payload.packed_rt[0] = packHalf2x16(radiance.rg);
+	payload.packed_rt[1] = packHalf2x16(vec2(radiance.b, throughput.r));
+	payload.packed_rt[2] = packHalf2x16(throughput.gb);
+	payload.packed_bounces_flags = set_path_terminated(flags) & ~(PEEL_SCENE_DEPTH_FLAG | CONE_WIDTH_FLAG);
+	payload.hit_t = gl_HitTEXT;
+	return true;
+}
+
 // Also handles DLSS-RR G-buffer output on primary ray.
 void shade_and_bounce(HitData h, MaterialResult m) {
 	// Any-hit already rejected alpha-scissored texels.
@@ -1753,15 +1795,17 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// Points under water caustics shade on, since a cell would average the lines away.
 		bool rc_eligible = total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled();
 		rc_training = rc_eligible && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
-		if (rc_eligible && !rc_training && !is_singular_path(ps.packed_bounces_flags) &&
-				gl_HitTEXT >= 0.5 * rt_rc_cell_size(h.hit_pos) && !rt_caustics_covers(h.hit_pos)) {
-			vec4 cached = rt_rc_read(h.hit_pos, h.geometry_normal);
-			if (cached.w > 0.0) {
-				ps.radiance += ps.throughput * cached.rgb;
-				ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
-				path_pack(payload, ps);
-				return;
-			}
+		// A surface too shiny to cache keeps its cell from being read before the material for a while
+		// (rt_rc_end_before_material(), which looked the cell up; a cell without an entry has nothing to read yet).
+		if (rt_rc_pre_tried && m.roughness < RT_RC_MIN_ROUGHNESS && rt_rc_pre_base != 0xffffffffu &&
+				get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) > 0.5) {
+			rt_rc.data[rt_rc_pre_base + 10u] = rt_rc_frame() + 1u;
+		}
+		if (rc_eligible && !rc_training && rt_rc_pre_tried && rt_rc_pre.w > 0.0) {
+			ps.radiance += ps.throughput * rt_rc_pre.rgb;
+			ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
+			path_pack(payload, ps);
+			return;
 		}
 
 		path_pack(payload, ps);

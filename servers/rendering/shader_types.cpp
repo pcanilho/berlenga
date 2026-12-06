@@ -63,6 +63,7 @@ void ShaderTypes::add_raster_ray_renames(HashMap<StringName, String> &r_renames)
 	r_renames["RAY_BOUNCES"] = "0";
 	r_renames["RAY_DIFFUSE_BOUNCES"] = "0";
 	r_renames["RAY_FOOTPRINT"] = "0.0";
+	r_renames["RAY_PATH_FOOTPRINT"] = "0.0";
 }
 
 ShaderTypes *ShaderTypes::singleton = nullptr;
@@ -260,6 +261,10 @@ ShaderTypes::ShaderTypes() {
 	// The path tracer ray's cone where it meets the surface (ray cones), in world units: detail finer than this is
 	// below the pixel. 0 where unknown and in raster, which has screen derivatives.
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_FOOTPRINT"] = constt(ShaderLanguage::TYPE_FLOAT);
+	// The area the path's sample stands for at this surface, in world units across: RAY_FOOTPRINT, widened after a
+	// diffuse bounce to the segment's length (a path's area spread, Muller et al. 2021). Detail finer than this
+	// averages out in the light the path carries back, so a material may draw its mean there. 0 in raster.
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_PATH_FOOTPRINT"] = constt(ShaderLanguage::TYPE_FLOAT);
 
 	shader_modes[RSE::SHADER_SPATIAL].functions["light"].built_ins["MODEL_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["light"].built_ins["VIEW_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);

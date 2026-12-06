@@ -1,0 +1,136 @@
+# Path tracer bounce cost: material LOD and ending paths in the radiance cache
+
+Plan note, 6 Dec 2026, written before the code. Part of the 60 fps path tracing roadmap
+([realtime-path-tracing-budget.md](realtime-path-tracing-budget.md)): the trace is about 173 ms on the 4090 at the
+realtime view against a 7 ms budget. This note covers what a path pays after its first surface: the materials it
+runs at bounce hits and how early it stops. Sampling (ReSTIR) and geometry (LOD, Mega Geometry) have their own notes.
+
+## What a bounce hit costs today
+
+Every closest hit runs the whole material of the surface it reaches, whatever the path's depth:
+
+- A `ShaderMaterial` runs its own `fragment()` in its hit group (`RT_CUSTOM_HIT_GROUP`,
+  `raytracing_custom_fragment_inc.glsl`). `TerrainMaterial3D` is one: a generated shader of several thousand lines
+  (layer blend, hex-tiled scan taps, up to four projection planes on faces, detail normals, grain, glints, snow,
+  wetness, cover map). The raster split measured it at about 97 ms of a 194 ms frame; in the path tracer it runs
+  again at every bounce that lands on the ground.
+- A `StandardMaterial3D` runs the shared material code in the default hit group: layers, snow, ground grain and
+  glints, mud, wetness, as far as the material's features compile in (scene feature elision, RT_FLAGS bits 11-17).
+- The radiance cache (PR #110, `raytracing_radiance_cache_inc.glsl`, SHaRC style) ends most first-bounce paths on
+  rough surfaces, but only in `shade_and_bounce()`, after the material has run: its test needs the surface's
+  roughness. So every path the cache ends still pays the full material at its last hit and only saves the light
+  sampling and the rays after it.
+
+## What shipped path tracers do
+
+- **End the path in a cache, and do not shade where it ends.** NVIDIA's Spatial Hash Radiance Cache (SHaRC, RTXGI
+  SDK, [integration guide](https://github.com/NVIDIAGameWorks/Spatial-Hash-Radiance-Cache/blob/main/docs/Integration.md)):
+  a small share of paths ("only 4% of the original paths per frame", a random pixel per 5x5 block) trace in full
+  and write every vertex they pass; every other path, at each hit past the primary one, asks the cache and
+  "terminates the path immediately" on success; a segment shorter than a voxel keeps tracing; a glossy lobe uses
+  the cache only once its cone (from roughness squared) is wider than a voxel. Cyberpunk 2077's Overdrive mode and
+  the Doom and Witcher 3 path tracers end their indirect paths this way ([other-engines.md](other-engines.md),
+  [witcher3-remaster.md](witcher3-remaster.md)); Indiana Jones' jungle reports its SHaRC update at 1.99 ms to
+  0.89 ms with opacity micromaps ([opacity-micromaps.md](opacity-micromaps.md)).
+- **When to end: the path's spread.** Müller, Rousselle, Novák, Keller, "Real-time Neural Radiance Caching for Path
+  Tracing" (SIGGRAPH 2021, [arXiv 2106.12372](https://arxiv.org/abs/2106.12372)): end a path once its area spread
+  a(x1...xn) = (sum over i of sqrt(|x(i-1) - x(i)|^2 / (p(w_i) |cos theta_i|)))^2 passes c times the primary
+  footprint a0 = |x0 - x1|^2 / (4 pi cos theta1), with c = 0.01. Training paths ("typically under 3%") extend a few
+  vertices and every one of their vertices is a training target. The cache's inputs are position, direction,
+  normal, roughness and the two reflectances: it needs a material at the vertex it ends on, but only those.
+- **Cheaper materials for ray-traced hits.** Unreal's Ray Tracing Quality Switch Replace node "replaces entire
+  parts of your Material logic to lower the cost" of ray-traced hits; Epic's example drops the normal map and
+  simplifies roughness ([Hardware Ray Tracing tips](https://dev.epicgames.com/documentation/en-us/unreal-engine/hardware-ray-tracing-tips-and-tricks-in-unreal-engine)).
+  Lumen goes further: its reflection and GI rays read material and light from the Surface Cache ("used to quickly
+  look up lighting at ray hit points"), captured per mesh, "significantly faster" than hit lighting
+  ([Lumen technical details](https://dev.epicgames.com/documentation/unreal-engine/lumen-technical-details-in-unreal-engine)).
+  For terrain the baked counterpart is a runtime virtual texture of the blended layers (Far Cry 4, GDC 2015;
+  Unreal RVT), which the optimisation thread is building for raster and which bounce hits can then read.
+- **Texture LOD by ray cone.** Akenine-Möller et al., "Texture Level of Detail Strategies for Real-Time Ray
+  Tracing" (Ray Tracing Gems, 2019) and "Improved Shader and Texture Level of Detail Using Ray Cones" (JCGT 2021):
+  past a rough bounce the cone is wide, so the mips are coarse. The fork already traces cones
+  (`rt_texture_cone`, `RAY_FOOTPRINT`); the cost left is the shader's instruction count, not texture bandwidth.
+
+### Newest work (2024 to 2026)
+
+- **Shipped:** Doom: The Dark Ages' path tracing update (June 2025) uses SHaRC
+  ([PC Optimized Settings](https://pcoptimizedsettings.com/doom-the-dark-ages-to-get-path-tracing-nvidia-radiance-cache-in-june/));
+  Indiana Jones and the Great Circle pairs SHaRC with SER and live-state cuts, its TraceMain pass 4.08 to 3.08 ms on
+  an RTX 5080 at 4K DLSS RR Performance
+  ([NVIDIA, 2025](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/));
+  Half-Life 2 RTX (RTX Remix, March 2025) ships the Neural Radiance Cache, "up to 15% faster"
+  ([NVIDIA](https://www.nvidia.com/en-au/geforce/news/rtx-remix-half-life-2-rtx-demo-launching-march-18/)). Ending
+  paths in a world-space cache is the standard of every shipped real-time path tracer since 2023; no newer shipped
+  title has replaced it.
+- **Material cost itself:** Zeltner et al., "Real-Time Neural Appearance Models" (ACM TOG 2024,
+  [arXiv 2305.02678](https://arxiv.org/abs/2305.02678)): a layered material baked into a small network decoded inline
+  in a real-time path tracer, "over an order of magnitude faster than non-neural layered materials". The terrain's
+  layer stack is that kind of material; it needs tensor-core inference in the hit shader (cooperative vectors), which
+  the fork's Vulkan path does not have yet, so it is listed, not planned.
+- **Glossy paths:** "Neural Caching of Prefiltered Radiance for Specular Lighting" (2026,
+  [arXiv 2610.11702](https://arxiv.org/abs/2610.11702)) caches what glossy lobes see, the paths our cache leaves
+  alone under roughness 0.4. A later step if glossy bounces show up in the PC heatmap.
+
+The fork already gives shaders what Unreal's switch gives materials: `RAY_IS_PRIMARY`, `RAY_IS_DIFFUSE`,
+`RAY_IS_SINGULAR`, `RAY_BOUNCES` and `RAY_FOOTPRINT` are fragment built-ins in the path tracer. No ground or plant
+material uses them for a cheaper branch yet.
+
+## Plan
+
+1. **Read the cache before the material** (built first, generic, no image change by design). In the closest hit,
+   right after the hit's position and geometric normal are known, a first-bounce hit that passes every test of
+   today's cache read except roughness reads its cell and ends there, so neither the material nor the light
+   sampling runs. Roughness is answered by the cell: every first-bounce path that does run its material (training
+   pixels, stamped cells, cells still learning) stamps the cell when it meets a surface there too shiny to cache
+   (roughness under 0.4); a stamped cell is read only after the material, as today, for 64 frames. Peel layers,
+   caustic photons, DLSS guide rays and indirect reuse's first bounce still run the material. With the cache off,
+   nothing changes (byte-identical). With it on, the cells and values are the same as today's late read; the
+   difference is a shiny surface in a cell no path has stamped yet (a cell needs 4 rough samples before any read,
+   so this lasts a frame or two where a puddle appears). `rendering/pathtracing/radiance_cache_before_material`
+   (rt_param 107, default on) turns the early read off for A/B and parity checks (Valence review, PR 440). The hit
+   looks its cell up once, before the material, and the late read uses that same lookup, so the hit shader holds one
+   cache read whichever way the path goes: a second copy (its own probe loop, a full payload unpack and repack)
+   slowed the whole trace pass about 6% on lavapipe even when switched off. A shiny mark is one store into the entry
+   the lookup found; a cell with no entry has nothing to read yet. `TerrainMaterial3D.bounce_lod` (default on) is
+   step 2's switch. Merge note: with PR 439, the early read also needs `!rt_pt_replaying()` (replay passes must
+   shade x2).
+2. **Material LOD after a diffuse bounce, by the path's footprint** (shader LOD by ray cones, Akenine-Möller et al.
+   JCGT 2021, with NRC's area spread). The ray cone keeps the eye's spread over bounces, right for mirrors but far
+   too fine for what a diffuse bounce's sample stands for: one segment's spread is d^2 / (p cos) with p at most
+   1 / pi, so at least the segment's length across. A new fragment built-in, `RAY_PATH_FOOTPRINT`, is the cone's
+   footprint widened to the segment's length after a diffuse scatter (0 in raster). `TerrainMaterial3D` takes
+   it as the floor of every footprint it already filters by (texture gradients, slope bands, height blend band, cliff
+   relief, erosion detail, rock detail, grain cover, snow glints) on such hits, so each feature fades to the mean
+   it already fades to from afar: means kept by the features' own filtering, no hand-made cheap copy to drift from
+   the full one. Camera rays and paths whose last scatter was specular get 0, so their footprint and the image are
+   unchanged (byte-identical primary hits); mirror and water reflections keep full detail. Where the fade reaches
+   zero the features' existing guards skip their work; more such guards follow where the PC heatmap shows cost.
+   Later the bounce hits read the terrain virtual texture instead.
+3. **SHaRC's training and query rules.** Record every vertex of a training path (each gets the light of its own
+   suffix), let training paths themselves end in the cache past the first bounce (multi-bounce light for the cost of
+   one), then train fewer pixels (1 in 16 or SHaRC's 1 in 25 instead of 1 in 8). Query at every non-primary hit,
+   not only the first bounce, with NRC's spread test in place of the half-cell rule. This adds light that the
+   bounce limit cuts today (more correct, but a visible change), so it ships behind a setting and a decision card.
+
+Fog: the cache is off under environment fog on main; the ReSTIR branch (PR 439) keeps surface light alone in the
+cells and applies each segment's fog. Step 1 applies the segment's fog the same way as the late read, so it works
+there unchanged once both land.
+
+## Tests
+
+- Identity: `rendering/pathtracing/radiance_cache` off, byte-identical to the build before (cloud, lavapipe).
+- With the cache on: PSNR against the build before at equal sample counts (the cache is not bit-repeatable, up to
+  6/255 between runs, so the bar is the run-to-run spread), and the 100% crop pair.
+- Cost: lavapipe frame times on a terrain shot at 1 spp; on the 4090, `--realtime` landscape and grass runs with
+  `--gpu-profile` before and after, through `tools/perf_gate.py`.
+
+## Results
+
+Cloud (lavapipe, 480x270, 4 spp, grass bench with --terrain-material, GRASS_DIAG=nofog,nograss), head 68b66f40:
+
+- Identity: with no terrain and the radiance cache off, PR 440 and main give byte-identical frames.
+- Image: steps 1+2 on vs off, 86 to 93 dB PSNR, max 4/255. Cache on vs off is 51 dB on both main and this branch, so the early read adds no visible change beyond what the cache already does.
+- Coverage: a debug build that paints early-ended paths magenta shows the early end firing over most of the ground and grassland at bounce 1; water and sky are untouched, as intended.
+- Time (trace pass, median of "PT Trace Begin"): main 876 ms, both parts off 881 ms, early read on 919 ms. Lavapipe noise is about +-7%, so this says nothing either way; the 4090 A/B (pc-jobs batch-6dec, 1j, through tools/perf_gate.py) decides.
+- Fog: the cache is off under environment fog on main, so step 1 only pays on fogged scenes once PR 439 (fog-aware cache) lands.
+
