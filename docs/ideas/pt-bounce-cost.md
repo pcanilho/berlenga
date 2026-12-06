@@ -122,6 +122,9 @@ material uses them for a cheaper branch yet.
      segment after a diffuse scatter) covers half a cell. SHaRC continues tracing when the segment is shorter than a
      voxel and admits glossy spread 2 l sqrt(0.5 a^2 / (1 - a^2)); here the cone stands in for that.
    - The shiny-cell rule and the before-material read apply at every bounce in this mode.
+   - Training paths also end in the cache wherever the bounce limits would end them (max bounces, or the second
+     diffuse bounce). Without this, vertices near the limit teach their cells only their direct light, and the
+     room shot came out 6% darker than the cache without every bounce instead of brighter.
 
 Fog: the cache is off under environment fog on main; the ReSTIR branch (PR 439) keeps surface light alone in the
 cells and applies each segment's fog. Step 1 applies the segment's fog the same way as the late read, so it works
