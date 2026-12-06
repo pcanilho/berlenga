@@ -23,7 +23,9 @@
 #define MESH_FLAG_CULL 1 // Frustum culling: the material moves no vertex.
 #define MESH_FLAG_CULL_BACK 2 // Normal cone culling too: back faces are culled and the winding is not flipped.
 #define MESH_FLAG_CULL_FRONT 4 // Normal cone culling of meshlets facing only the camera: front faces are culled.
-#define MESH_FLAG_HIZ 8 // Occlusion against the depth prepass (colour pass only, mesh_hiz.glsl).
+#define MESH_FLAG_HIZ 8 // Occlusion against this frame's prepass depth pyramid (mesh_hiz.glsl).
+#define MESH_FLAG_HIZ_PREV 16 // Prepass phase 1: occlusion against last frame's pyramid, hidden meshlets listed.
+#define MESH_FLAG_RECHECK 32 // Prepass phase 2: draws the listed meshlets that this frame's pyramid leaves in view.
 
 // clang-format off
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer MeshWords {
@@ -32,8 +34,8 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Mes
 // clang-format on
 
 struct MeshTaskPayload {
-	uint instance_offset;
 	uint meshlets[MESH_TASK_GROUP];
+	uint instance_offsets[MESH_TASK_GROUP]; // Phase 2 of the prepass mixes instances in one workgroup.
 };
 
 taskPayloadSharedEXT MeshTaskPayload mesh_payload;
@@ -65,8 +67,8 @@ bool mesh_sphere_in_frustum(mat4 p_clip_from_model, vec3 p_center, float p_radiu
 // True when the sphere (view space) lies behind the depth prepass everywhere it covers: its nearest depth is farther
 // than the farthest prepass depth over its screen rectangle (reverse Z: smaller is farther). The rectangle bounds the
 // projected corners of the sphere's box and picks the pyramid level where it spans at most 2 x 2 texels.
-bool mesh_sphere_occluded(vec3 p_center, float p_radius) {
-	mat4 projection = scene_data_block.data.projection_matrix;
+bool mesh_sphere_occluded(vec3 p_center, float p_radius, mat4 p_projection, vec2 p_viewport_size) {
+	mat4 projection = p_projection;
 	vec2 rect_min = vec2(1e30);
 	vec2 rect_max = vec2(-1e30);
 	float nearest = 0.0;
@@ -84,7 +86,7 @@ bool mesh_sphere_occluded(vec3 p_center, float p_radius) {
 	if (nearest >= 1.0) {
 		return false;
 	}
-	vec2 size = scene_data_block.data.viewport_size;
+	vec2 size = p_viewport_size;
 	vec2 pixel_min = clamp(rect_min * 0.5 + 0.5, 0.0, 1.0) * size;
 	vec2 pixel_max = clamp(rect_max * 0.5 + 0.5, 0.0, 1.0) * size;
 	float extent = max(pixel_max.x - pixel_min.x, pixel_max.y - pixel_min.y);
@@ -109,9 +111,19 @@ void main() {
 	}
 	barrier();
 
-	const uint instance_offset = gl_WorkGroupID.y;
-	const uint meshlet = gl_WorkGroupID.x * MESH_TASK_GROUP + gl_LocalInvocationIndex;
+	uint instance_offset = gl_WorkGroupID.y;
+	uint meshlet = gl_WorkGroupID.x * MESH_TASK_GROUP + gl_LocalInvocationIndex;
 	bool visible = meshlet < draw_call.meshlet_count;
+	if (bool(draw_call.mesh_flags & MESH_FLAG_RECHECK)) {
+		// Phase 2 of the prepass: the meshlets phase 1 listed, one group of 32 per task workgroup.
+		uint entry = gl_WorkGroupID.x * MESH_TASK_GROUP + gl_LocalInvocationIndex;
+		visible = entry < mesh_recheck_args.data[draw_call.mesh_recheck_slot * 4 + 3];
+		if (visible) {
+			uvec2 e = mesh_recheck_list.data[draw_call.mesh_recheck_offset + entry];
+			instance_offset = e.x;
+			meshlet = e.y;
+		}
+	}
 
 	// Culling needs the meshlet where the vertex code leaves it: MESH_FLAG_CULL only for materials that move no vertex.
 	if (visible && !sc_multimesh() && bool(draw_call.mesh_flags & MESH_FLAG_CULL)) {
@@ -126,13 +138,6 @@ void main() {
 		mat4 view_matrix = transpose(mat4(vt[0], vt[1], vt[2], vec4(0.0, 0.0, 0.0, 1.0)));
 		mat4 clip_from_model = scene_data_block.data.projection_matrix * view_matrix * model_matrix;
 		visible = mesh_sphere_in_frustum(clip_from_model, center, radius);
-
-		if (visible && bool(draw_call.mesh_flags & MESH_FLAG_HIZ)) {
-			// The view keeps lengths: the sphere scales by the model's largest axis scale (1% slack for rounding).
-			float scale = sqrt(max(dot(model_matrix[0].xyz, model_matrix[0].xyz), max(dot(model_matrix[1].xyz, model_matrix[1].xyz), dot(model_matrix[2].xyz, model_matrix[2].xyz))));
-			vec3 view_center = (view_matrix * model_matrix * vec4(center, 1.0)).xyz;
-			visible = !mesh_sphere_occluded(view_center, radius * scale * 1.01 + 1e-4);
-		}
 
 		// Normal cone (meshoptimizer: dot(center - camera, axis) >= cutoff * |center - camera| + radius rejects), only
 		// when back faces are culled and the scale keeps handedness.
@@ -161,14 +166,35 @@ void main() {
 				}
 			}
 		}
+
+		// Occlusion. The view keeps lengths: the sphere scales by the model's largest axis scale (1% slack for rounding).
+		float scaled_radius = radius * sqrt(max(dot(model_matrix[0].xyz, model_matrix[0].xyz), max(dot(model_matrix[1].xyz, model_matrix[1].xyz), dot(model_matrix[2].xyz, model_matrix[2].xyz)))) * 1.01 + 1e-4;
+		if (visible && bool(draw_call.mesh_flags & MESH_FLAG_HIZ)) {
+			vec3 view_center = (view_matrix * model_matrix * vec4(center, 1.0)).xyz;
+			visible = !mesh_sphere_occluded(view_center, scaled_radius, scene_data_block.data.projection_matrix, scene_data_block.data.viewport_size);
+		}
+		if (visible && bool(draw_call.mesh_flags & MESH_FLAG_HIZ_PREV)) {
+			// Phase 1 of the prepass: last frame's pyramid, seen from last frame's camera. A meshlet it hides is listed
+			// for phase 2, which re-tests it against this frame's first depth.
+			mat3x4 pvt = scene_data_block.prev_data.view_matrix;
+			mat4 prev_view_matrix = transpose(mat4(pvt[0], pvt[1], pvt[2], vec4(0.0, 0.0, 0.0, 1.0)));
+			vec3 prev_view_center = (prev_view_matrix * model_matrix * vec4(center, 1.0)).xyz;
+			if (mesh_sphere_occluded(prev_view_center, scaled_radius, scene_data_block.prev_data.projection_matrix, scene_data_block.data.viewport_size)) {
+				visible = false;
+				const uint base = draw_call.mesh_recheck_slot * 4;
+				uint entry = atomicAdd(mesh_recheck_args.data[base + 3], 1);
+				mesh_recheck_list.data[draw_call.mesh_recheck_offset + entry] = uvec2(instance_offset, meshlet);
+				atomicMax(mesh_recheck_args.data[base + 0], entry / MESH_TASK_GROUP + 1);
+				mesh_recheck_args.data[base + 1] = 1;
+				mesh_recheck_args.data[base + 2] = 1;
+			}
+		}
 	}
 
 	if (visible) {
 		uint slot = atomicAdd(mesh_task_count, 1);
 		mesh_payload.meshlets[slot] = draw_call.meshlet_first + meshlet;
-	}
-	if (gl_LocalInvocationIndex == 0) {
-		mesh_payload.instance_offset = instance_offset;
+		mesh_payload.instance_offsets[slot] = instance_offset;
 	}
 	barrier();
 	EmitMeshTasksEXT(mesh_task_count, 1, 1);
