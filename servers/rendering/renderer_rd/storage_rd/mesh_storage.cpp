@@ -47,7 +47,9 @@ MeshStorage *MeshStorage::get_singleton() {
 MeshStorage::MeshStorage() {
 	singleton = this;
 
-	meshlets_enabled = bool(GLOBAL_GET("rendering/mesh_shading/meshlets")) && RD::get_singleton()->is_mesh_shading_supported();
+	// Not on a CPU device unless asked: nothing there draws them (render_forward_clustered.cpp, _mesh_shadows_supported).
+	const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
+	meshlets_enabled = bool(GLOBAL_GET("rendering/mesh_shading/meshlets")) && RD::get_singleton()->is_mesh_shading_supported() && (!cpu_device || bool(GLOBAL_GET("rendering/mesh_shading/cpu_devices")));
 
 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
 
@@ -395,6 +397,11 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 		requested_storage_flag.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		requested_storage_flag.set_flag(RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
 		requested_storage_flag.set_flag(RD::BUFFER_CREATION_AS_STORAGE_BIT);
+	}
+	// The mesh shading path fetches the vertices of meshlet surfaces by address (mesh_storage_meshlets.cpp).
+	if (meshlets_enabled && RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+		as_storage_flag.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+		requested_storage_flag.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 	}
 
 	if (new_surface.vertex_data.size()) {

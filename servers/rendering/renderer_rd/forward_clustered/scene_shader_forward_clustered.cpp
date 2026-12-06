@@ -32,8 +32,8 @@
 
 #include "core/config/project_settings.h"
 #include "core/io/file_access.h"
-#include "core/os/os.h"
 #include "core/math/math_defs.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -271,6 +271,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	rt_capture.writes_vertex = uses_vertex;
 	rt_capture.displaces = writes_displacement;
 	writes_modelview_or_projection = writes_modelview || writes_projection;
+	mesh_cull_safe = !uses_vertex && !uses_position && !writes_modelview_or_projection && !uses_particle_trails && !billboard.is_camera_dependent() && !uses_z_clip_scale;
 	rt_capture.writes_modelview = writes_modelview;
 	rt_capture.particle_trails = uses_particle_trails;
 	rt_capture.keeps_vertex_outputs = gen_code.uses_vertex_varyings || writes_vertex_attributes;
@@ -546,6 +547,8 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 		} break;
 		case PIPELINE_VERSION_RT_CAPTURE:
 			return SHADER_VERSION_RT_CAPTURE;
+		case PIPELINE_VERSION_MESH_DEPTH_PASS:
+			return SHADER_VERSION_MESH_DEPTH_PASS;
 		default: {
 			DEV_ASSERT(false && "Unknown pipeline version.");
 			return 0;
@@ -1015,6 +1018,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 
 		// SHADER_VERSION_RT_CAPTURE. Always reads normals and tangents so every mesh format captures a full TBN.
 		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_RT_CAPTURE, "\n#define MODE_RENDER_DEPTH\n#define MODE_RT_CAPTURE\n#define NORMAL_USED\n#define TANGENT_USED\n", false));
+		// SHADER_VERSION_MESH_DEPTH_PASS.
+		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, "\n#define MODE_RENDER_DEPTH\n#define USE_MESH_SHADING\n", false));
 
 		Vector<uint64_t> dynamic_buffers;
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));

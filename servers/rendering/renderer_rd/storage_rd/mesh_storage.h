@@ -787,12 +787,12 @@ public:
 	void meshlets_process();
 	bool meshlets_is_enabled() const { return meshlets_enabled; }
 	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
-	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, RID &r_buffer, uint32_t &r_offset, uint32_t &r_count) const {
+	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
 		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
-		if (s->meshlet_buffer.is_null() || p_lod >= s->meshlet_lods.size()) {
+		if (s->meshlet_address == 0 || p_lod >= s->meshlet_lods.size()) {
 			return false;
 		}
-		r_buffer = s->meshlet_buffer;
+		r_address = s->meshlet_address;
 		r_offset = s->meshlet_lods[p_lod].offset;
 		r_count = s->meshlet_lods[p_lod].count;
 		return true;

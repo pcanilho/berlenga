@@ -54,6 +54,7 @@ public:
 		SHADER_GROUP_OIT_MULTIVIEW,
 		SHADER_GROUP_OIT_UNUSED, // OIT combos that are never requested; never enabled.
 		SHADER_GROUP_RT_CAPTURE, // Path tracer vertex capture; compiled on first capture.
+		SHADER_GROUP_MESH, // Mesh shading depth pass (meshlet surfaces in shadow passes); compiled on first use.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -83,6 +84,8 @@ public:
 
 	// Single variant after the color pass combinations; has no ubershader.
 	static constexpr uint16_t SHADER_VERSION_RT_CAPTURE = ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT;
+	// Task and mesh stages instead of the vertex stage (docs/ideas/raster-mesh-shader-clusters.md); no ubershader.
+	static constexpr uint16_t SHADER_VERSION_MESH_DEPTH_PASS = SHADER_VERSION_RT_CAPTURE + 1;
 
 	enum PipelineVersion {
 		PIPELINE_VERSION_DEPTH_PASS,
@@ -96,6 +99,7 @@ public:
 		PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW,
 		PIPELINE_VERSION_COLOR_PASS,
 		PIPELINE_VERSION_RT_CAPTURE,
+		PIPELINE_VERSION_MESH_DEPTH_PASS,
 		PIPELINE_VERSION_MAX
 	};
 
@@ -257,7 +261,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_RT_CAPTURE + 1;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_DEPTH_PASS + 1;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -325,6 +329,7 @@ public:
 		bool uses_vertex_time = false;
 		bool uses_fragment_time = false;
 		bool writes_modelview_or_projection = false;
+		bool mesh_cull_safe = false; // Moves no vertex: the mesh shading path may cull its meshlets with their bounds.
 		bool uses_world_coordinates = false;
 		RenderingBillboard::Settings billboard;
 		RTVertexCapture::ShaderTraits rt_capture;
