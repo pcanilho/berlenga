@@ -903,6 +903,18 @@ Patches:
 - `0001-remove-unused-save-features.patch` ([GH-113965](https://github.com/godotengine/godot/issues/113965))
 
 
+## nv_tessellation_table
+
+- Upstream: https://github.com/nvpro-samples/vk_tessellated_clusters
+- Version: git (6cebbf78b5d3cca1c5e0889a61a038bf293a3340, 2026)
+- License: Apache-2.0
+
+Files extracted from upstream repository:
+
+- `LICENSE` as `LICENSE.txt`
+- `src/tessellation_table_nv_raw.hpp`
+
+
 ## openxr
 
 - Upstream: https://github.com/KhronosGroup/OpenXR-SDK
