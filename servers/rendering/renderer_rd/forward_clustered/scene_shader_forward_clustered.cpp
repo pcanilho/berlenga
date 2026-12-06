@@ -364,6 +364,8 @@ void SceneShaderForwardClustered::ShaderData::_compile_instance_state() {
 	for (int i = 0; i < 4; i++) {
 		actions.usage_flag_pointers["STATE_" + itos(i)] = &writes[i];
 	}
+	bool writes_cull = false;
+	actions.usage_flag_pointers["CULL"] = &writes_cull;
 	HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> state_uniforms;
 	actions.uniforms = &state_uniforms;
 
@@ -381,7 +383,7 @@ void SceneShaderForwardClustered::ShaderData::_compile_instance_state() {
 			per = i + 1;
 		}
 	}
-	if (per == 0) {
+	if (per == 0 && !writes_cull) {
 		return;
 	}
 	if (gen.uniform_total_size != ubo_size || gen.texture_uniforms.size() != texture_uniforms.size()) {
@@ -404,6 +406,7 @@ void SceneShaderForwardClustered::ShaderData::_compile_instance_state() {
 	}
 	instance_state.pipeline = RD::get_singleton()->compute_pipeline_create(shader_rd);
 	instance_state.per = per;
+	instance_state.cull = writes_cull;
 	instance_state.ubo_size = gen.uniform_total_size;
 	instance_state.texture_uniforms = gen.texture_uniforms;
 	instance_state.valid = instance_state.pipeline.is_valid();
@@ -1448,6 +1451,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		}
 		actions.renames["TIME"] = "state_time";
 		actions.renames["PREV_TIME"] = "frame.prev_time";
+		actions.renames["CULL"] = "state_cull";
 		actions.renames["PREVIOUS_FRAME"] = "state_previous";
 		actions.renames["EXPOSURE"] = "1.0";
 		actions.renames["IN_SHADOW_PASS"] = "false";

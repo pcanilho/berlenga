@@ -2433,8 +2433,9 @@ void RenderForwardClustered::_update_instance_states(RenderDataRD *p_render_data
 // Records below this many are drawn as they are: a job and an indirect draw cost more than they save.
 static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
 
-void RenderForwardClustered::_mm_cull_begin() {
+void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	MultiMeshCull &c = mm_cull;
+	c.frame_time = p_render_data && p_render_data->scene_data ? float(p_render_data->scene_data->time) : 0.0f;
 	c.view_valid = false;
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
 	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_MM_CULL_STATS") == "1";
@@ -2597,6 +2598,8 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.list_offset = c.list_used;
 		job.counter = c.jobs.size();
 		job.flags = occlusion ? 1 : 0;
+		job.cull_flags = layout.cull_flags;
+		job.state_time = c.frame_time;
 		c.occlusion_pending = c.occlusion_pending || occlusion;
 		c.list_used += count;
 		job_index = c.jobs.size();
@@ -2813,7 +2816,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	scene_state.used_uniform_buffer_count = 0;
 
 	_update_instance_states(p_render_data);
-	_mm_cull_begin();
+	_mm_cull_begin(p_render_data);
 
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
@@ -5707,6 +5710,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
 				ginstance->instance_state_material = RID();
 				uint32_t state_per = 0;
+				bool state_cull = false;
 				if (materials) {
 					for (uint32_t j = 0; j < surface_count; j++) {
 						_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
@@ -5719,10 +5723,11 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 								ginstance->instance_state_material = m;
 							}
 							state_per = MAX(state_per, md->shader_data->instance_state.per);
+							state_cull = state_cull || md->shader_data->instance_state.cull;
 						}
 					}
 				}
-				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state_per);
+				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state_per, state_cull);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}

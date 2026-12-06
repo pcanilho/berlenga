@@ -368,6 +368,7 @@ public:
 			RID version;
 			RID pipeline;
 			uint32_t per = 0; // STATE_n written: vec4s per record
+			bool cull = false; // writes CULL
 			uint32_t ubo_size = 0;
 			Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
 		} instance_state;

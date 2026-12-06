@@ -156,6 +156,9 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["STATE_1"] = ShaderLanguage::TYPE_VEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["STATE_2"] = ShaderLanguage::TYPE_VEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["STATE_3"] = ShaderLanguage::TYPE_VEC4;
+	// CULL: true leaves the record out of this frame's culled raster draws (it would draw nothing: a blade thinned to
+	// zero size). The path tracer is not affected.
+	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].built_ins["CULL"] = ShaderLanguage::TYPE_BOOL;
 	shader_modes[RSE::SHADER_SPATIAL].functions["instance_state"].main_function = true;
 
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].main_function = true;

@@ -925,7 +925,7 @@ public:
 	};
 	// Makes sure the MultiMesh holds a state buffer of p_per vec4s per record (0: none). Its 3D uniform set is made
 	// again when the buffer changes, and the MultiMesh's dependents are told.
-	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per);
+	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull = false);
 	// True once per frame: the caller writes the state for p_frame.
 	bool multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
 	bool multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout);
@@ -938,6 +938,7 @@ public:
 		uint32_t count = 0; // visible instances
 		uint32_t stride = 0; // vec4s per record
 		uint32_t base = 0; // vec4 where the records the draw reads start
+		uint32_t cull_flags = 0xFFFFFFFF; // vec4 where the state's CULL flags start
 		bool format_2d = false;
 	};
 	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);

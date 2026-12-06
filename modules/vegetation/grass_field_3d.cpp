@@ -724,6 +724,27 @@ vec3 grass_wind_ambient(vec3 wp, float h, float time, float omega0, float jitter
 vec3 grass_wind(vec3 wp, float h, float time, float omega0, float jitter) {
 	return grass_wind_ambient(wp, h, time, omega0, jitter) + fire_wind_at(wp.xz);
 }
+
+// Run once per blade per frame in compute (docs/ideas/gpu-driven-plants.md): a blade that vertex() shrinks to nothing,
+// past the outer band or thinned out of a far ring, is left out of the culled draws, so none of its vertices run.
+// The same tests as vertex() below, with a margin so only blades certain to be gone are dropped.
+void instance_state() {
+	vec3 base_w = MODEL_MATRIX[3].xyz;
+	bool gone = false;
+	if (INSTANCE_CUSTOM.y < 0.0) {
+		float rd = max(length(base_w.xz - fade_band.xy), 1e-3);
+		float rk = min(ring_band.x * ring_band.x / (rd * rd), 1.0);
+		float near_keep = fade_band.w > 0.0 ? clamp((fade_band.z - rd) / fade_band.w, 0.0, 1.0) : 0.0;
+		float far_keep = ring_band.z > 0.0 ? clamp((ring_band.y - rd) / ring_band.z, 0.0, 1.0) : 1.0;
+		float rank = exp2(-floor(INSTANCE_CUSTOM.w) / 1024.0);
+		gone = rk * (1.0 - near_keep) * far_keep / rank < 0.999;
+	} else if (fade_band.w > 0.0) {
+		float keep_b = clamp((fade_band.z - length(base_w.xz - fade_band.xy)) / fade_band.w, 0.0, 1.0);
+		float order = floor(INSTANCE_CUSTOM.w) / 256.0;
+		gone = keep_b * 1.15 < order - 0.001;
+	}
+	CULL = gone;
+}
 )";
 	if (crop != CROP_NONE) {
 		code += R"(

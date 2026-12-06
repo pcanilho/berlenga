@@ -1689,13 +1689,15 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 
 /* MultiMesh instance state (docs/ideas/gpu-driven-plants.md) */
 
-void MeshStorage::multimesh_set_instance_state(RID p_multimesh, uint32_t p_per) {
+void MeshStorage::multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);
 	if (multimesh->instances == 0) {
 		p_per = 0;
+		p_cull = false;
 	}
-	if (multimesh->state_per == p_per && (p_per == 0 || multimesh->state_buffer.is_valid())) {
+	const bool need = p_per > 0 || p_cull;
+	if (multimesh->state_per == p_per && need == multimesh->state_buffer.is_valid()) {
 		return;
 	}
 	if (multimesh->state_buffer.is_valid()) {
@@ -1705,8 +1707,14 @@ void MeshStorage::multimesh_set_instance_state(RID p_multimesh, uint32_t p_per) 
 	multimesh->state_per = p_per;
 	multimesh->state_frame = UINT64_MAX;
 	multimesh->state_compute_set = RID(); // Cleared by dependency.
-	if (p_per > 0) {
-		const uint32_t size = (1 + 2 * uint32_t(multimesh->instances) * p_per) * sizeof(float) * 4;
+	if (multimesh->cull_compute_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(multimesh->cull_compute_set)) {
+		RD::get_singleton()->free_rid(multimesh->cull_compute_set); // It binds the state buffer (or the dummy).
+	}
+	multimesh->cull_compute_set = RID();
+	if (need) {
+		// Header, both halves, then CULL: one float per record.
+		const uint32_t instances = uint32_t(multimesh->instances);
+		const uint32_t size = (1 + 2 * instances * p_per + (instances + 3) / 4) * sizeof(float) * 4;
 		multimesh->state_buffer = RD::get_singleton()->storage_buffer_create(size);
 		// A zero header reads as no state until the first write.
 		RD::get_singleton()->buffer_clear(multimesh->state_buffer, 0, size);
@@ -1761,6 +1769,8 @@ bool MeshStorage::multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout
 	r_layout.format_2d = multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_2D;
 	// The half the draw reads (_multimesh_get_motion_vectors_offsets()), in records.
 	r_layout.base = multimesh->motion_vectors_current_offset * r_layout.stride;
+	// CULL flags (instance_state()): after the state's header and halves; ~0 with no state.
+	r_layout.cull_flags = multimesh->state_buffer.is_valid() ? 1 + 2 * uint32_t(multimesh->instances) * multimesh->state_per : 0xFFFFFFFF;
 	return true;
 }
 
@@ -1778,6 +1788,11 @@ RID MeshStorage::multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, u
 	u.binding = 0;
 	u.append_id(multimesh->buffer);
 	uniforms.push_back(u);
+	RD::Uniform us;
+	us.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	us.binding = 1;
+	us.append_id(multimesh->state_buffer.is_valid() ? multimesh->state_buffer : instance_state_dummy_buffer);
+	uniforms.push_back(us);
 	multimesh->cull_compute_set = RD::get_singleton()->uniform_set_create(uniforms, p_shader, p_set);
 	return multimesh->cull_compute_set;
 }

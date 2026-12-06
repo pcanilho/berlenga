@@ -1009,8 +1009,13 @@ protected:
 			uint32_t list_offset;
 			uint32_t counter;
 			uint32_t flags; // 1: also against the depth pyramid
+			uint32_t cull_flags; // the state's CULL flags (instance_state()), 0xFFFFFFFF: none
+			float state_time;
+			uint32_t pad0;
+			uint32_t pad1;
 		};
-		static_assert(sizeof(Job) == 208);
+		static_assert(sizeof(Job) == 224);
+		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
 
 		// Step 2b: the camera's motion pass culls against a depth pyramid of the depth prepass.
 		DepthPyramidShaderRD pyramid_shader;
@@ -1052,7 +1057,7 @@ protected:
 		RID frame_set;
 	} mm_cull;
 
-	void _mm_cull_begin();
+	void _mm_cull_begin(const RenderDataRD *p_render_data);
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow);
 	void _mm_cull_clear_view() { mm_cull.view_valid = false; }
 	// The element's job and command (or 0 for none), recorded as its list is filled.
