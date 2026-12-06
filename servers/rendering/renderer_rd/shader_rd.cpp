@@ -513,7 +513,8 @@ String ShaderRD::_mesh_stage_from_vertex(const String &p_vertex_source) {
 			int at = l.find(from);
 			while (at >= 0) {
 				const int end = at + from.length();
-				const bool member = at > 0 && l[at - 1] == '.';
+				// A member access, or the declaration of a built-in block's member (gl_MeshPerVertexEXT).
+				const bool member = (at > 0 && l[at - 1] == '.') || l.substr(0, at).strip_edges().ends_with("vec4") || l.substr(0, at).strip_edges().ends_with("float");
 				const bool longer = end < l.length() && (is_ascii_identifier_char(l[end]));
 				if (member || longer) {
 					at = l.find(from, end);
