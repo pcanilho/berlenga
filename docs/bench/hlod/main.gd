@@ -18,6 +18,13 @@ extends Node3D
 #     --bake-only       bake and report, no views
 #     --casters         after the bake, each view with cull_hidden_casters off (hc0) then on (hc1), no "off" views
 #     --ground-tiles=M  the ground as M-metre tiles over the town and a margin (as a terrain's chunks), not one plane
+#     --forest=N        a placed forest instead of the town (docs/ideas/impostors-hlod.md): N generated trees of
+#                       --species=a,b,c TreeGenerator presets (0,1,4: oak, beech, spruce; --tree-variants=V each, 2) as
+#                       single meshes, and --rocks=M boulders (400) of 4 generated kinds as MultiMesh tiles of 128 m
+#     --impostors=0     HLOD3D.impostors off (the forest merged per cell, as before impostors)
+#     --skip-off        no "off" views (only after the bake)
+#     --no-bake         only the "off" views (for one-config-per-launch A/Bs with tools/perf_gate.py)
+#   Each shot prints "RESULT frame_median_ms=... frame_p95_ms=..." over its measured frames (perf_gate reads the last).
 
 var args := {}
 var town: Node3D
@@ -183,14 +190,88 @@ func _build_town() -> void:
 	_log("town: %d houses, %d triangles, %d lamp tiles over %.0f m" % [n, tris, tiles * tiles, side])
 
 
+func _build_forest() -> void:
+	var n := int(args.get("forest", "600"))
+	var side := float(args.get("town", "1500"))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	var kinds: Array[Mesh] = []
+	var tris := 0
+	var t0 := Time.get_ticks_msec()
+	for p in args.get("species", "0,1,4").split(","):
+		for v in int(args.get("tree-variants", "2")):
+			var g := TreeGenerator.new()
+			g.preset = int(p)
+			g.seed = 100 + v * 17 + int(p)
+			kinds.append(g.generate())
+	var rock_kinds: Array[Mesh] = []
+	for v in 4:
+		var rg := RockGenerator.new()
+		rg.seed = 40 + v * 7
+		rock_kinds.append(rg.generate())
+	_log("forest kinds: %d trees, %d rocks generated in %d ms" % [kinds.size(), rock_kinds.size(), Time.get_ticks_msec() - t0])
+	town = Node3D.new()
+	town.name = "Forest"
+	hlod = HLOD3D.new()
+	hlod.cell_size = float(args.get("cell", "128"))
+	hlod.distance = float(args.get("distance", "800"))
+	hlod.levels = int(args.get("levels", "2"))
+	hlod.shadow_hull_distance = float(args.get("hull-distance", "1100"))
+	hlod.keep_instanced = int(args.get("keep", "16"))
+	hlod.bake_path = args.get("bake-path", "")
+	hlod.impostors = args.get("impostors", "1") != "0"
+	add_child(hlod)
+	hlod.add_child(town)
+	for i in n:
+		var m := MeshInstance3D.new()
+		m.mesh = kinds[rng.randi() % kinds.size()]
+		m.position = Vector3(rng.randf_range(-side * 0.5, side * 0.5), 0.0, rng.randf_range(-side * 0.5, side * 0.5))
+		m.rotation.y = rng.randf() * TAU
+		var sc := rng.randf_range(0.85, 1.15)
+		m.scale = Vector3(sc, sc, sc)
+		town.add_child(m)
+		tris += _tris(m.mesh)
+	var rocks := int(args.get("rocks", "400"))
+	var tiles := int(ceil(side / 128.0))
+	var per_tile := maxi(rocks / maxi(tiles * tiles, 1), 1)
+	for tx in tiles:
+		for tz in tiles:
+			for k in rock_kinds.size():
+				var mm := MultiMesh.new()
+				mm.transform_format = MultiMesh.TRANSFORM_3D
+				mm.mesh = rock_kinds[k]
+				var c := maxi(per_tile / rock_kinds.size(), 1)
+				mm.instance_count = c
+				for j in c:
+					var box: AABB = rock_kinds[k].get_aabb()
+					var size := rng.randf_range(1.5, 5.0) / maxf(box.size.x, box.size.z)
+					var b := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(size, size, size))
+					mm.set_instance_transform(j, Transform3D(b, Vector3(rng.randf_range(0, 128), -box.position.y * size * 0.7, rng.randf_range(0, 128))))
+				var mmi := MultiMeshInstance3D.new()
+				mmi.multimesh = mm
+				mmi.position = Vector3(-side * 0.5 + tx * 128.0, 0, -side * 0.5 + tz * 128.0)
+				town.add_child(mmi)
+				tris += _tris(rock_kinds[k]) * c
+	_log("forest: %d trees, %d rocks, %d triangles over %.0f m" % [n, rocks, tris, side])
+
+
+func _tris(m: Mesh) -> int:
+	var t := 0
+	for s in m.get_surface_count():
+		var il := m.surface_get_array_index_len(s)
+		t += (il if il > 0 else m.surface_get_array_len(s)) / 3
+	return t
+
+
 func _env() -> void:
 	var res: PackedStringArray = args.get("res", "960x540").split("x")
+	var side := float(args.get("town", "1500" if args.has("forest") else "2000"))
 	get_window().size = Vector2i(int(res[0]), int(res[1]))
 	var ground_mat := _mat(Color(0.35, 0.42, 0.28), 10)
 	var tile := float(args.get("ground-tiles", "0"))
 	if tile > 0.0:
 		# Tiles over the town and as much again round it, the rest as four wide strips (a terrain's quadtree nodes).
-		var inner := float(args.get("town", "2000")) * 2.0
+		var inner := side * 2.0
 		var n := int(ceil(inner / tile))
 		var tm := PlaneMesh.new()
 		tm.size = Vector2(tile, tile)
@@ -256,11 +337,17 @@ func _shot(tag: String, dist: float) -> void:
 	var frames := int(args.get("frames", "60"))
 	var cpu := 0.0
 	var counted := 0
+	var ft: Array[float] = []
+	var last := Time.get_ticks_usec()
 	for i in frames:
 		await get_tree().process_frame
+		var now := Time.get_ticks_usec()
 		if i >= frames / 2:
 			cpu += RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu()
 			counted += 1
+			ft.append((now - last) / 1000.0)
+		last = now
+	ft.sort()
 	var w := 0
 	while args.has("pt") and RenderingServer.has_method("is_pathtracing_ready") and w < 400 and not RenderingServer.call("is_pathtracing_ready"):
 		await get_tree().process_frame
@@ -274,10 +361,15 @@ func _shot(tag: String, dist: float) -> void:
 		_info(V, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), _info(V, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), _info(V, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME),
 		_info(S, RenderingServer.VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME), _info(S, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME), _info(S, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME),
 		cpu / maxi(counted, 1), out])
+	if not ft.is_empty():
+		print("RESULT frame_median_ms=%.3f frame_p95_ms=%.3f render_cpu_ms=%.3f" % [ft[ft.size() / 2], ft[mini(int(ft.size() * 0.95), ft.size() - 1)], cpu / maxi(counted, 1)])
 
 
 func _run() -> void:
-	_build_town()
+	if args.has("forest"):
+		_build_forest()
+	else:
+		_build_town()
 	if args.has("bake-only"):
 		var st := hlod.bake()
 		_log("bake: %s" % [st])
@@ -290,9 +382,12 @@ func _run() -> void:
 	var views: Array[float] = []
 	for s in args.get("views", "200,1000,5000").split(","):
 		views.append(float(s))
-	if not args.has("casters"):
+	if not args.has("casters") and not args.has("skip-off"):
 		for d in views:
 			await _shot("off", d)
+	if args.has("no-bake"):
+		get_tree().quit()
+		return
 	var st := hlod.bake()
 	_log("bake: %s" % [st])
 	get_viewport().use_occlusion_culling = args.has("occlusion")

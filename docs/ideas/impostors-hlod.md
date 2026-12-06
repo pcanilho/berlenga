@@ -1,0 +1,112 @@
+# Impostors in HLOD: far trees and rocks placed in a world
+
+Status: research 6 Dec 2026, building. Optimisation survey item 14 (octahedral impostors and HLOD clusters for far
+trees and rocks). Builds on hlod.md (HLOD3D) and world-partition.md (WorldPartition3D).
+
+## Why
+
+A 44 km bowl shows forests and boulder fields placed by hand, by scripts or by the editor's scatter tools for tens
+of kilometres. HLOD3D gives them one stand-in per cell, but its stand-in is "reduce, then aggregate": every surface
+simplified by meshoptimizer to under a pixel at the switch distance. That is right for houses and walls and wrong for
+foliage: a tree's leaf cards are thousands of separate parts, and simplifying them either keeps most of them (the
+error is set by a pixel) or, with `Prune`, drops the small ones, so the crown thins and loses its colour. The tree
+meshes also use shader materials, which HLOD3D treats as cutout and merges per cell, so a 128 m cell of 200 trees
+becomes one large cutout mesh that still costs most of the originals. Far rocks merged per cell are fine in
+triangles but every boulder kind is copied into every cell's mesh.
+
+What already exists in the fork and is not rebuilt here:
+- `VegetationField3D` far trees (steep-ranges.md, "Forest impostor band"): the streamed field's own trees past their
+  range as octahedral impostors of their crown hulls to `far_trees_range` (4 km), the hulls when path traced.
+- Streamed plant impostor cells (`PlantGenerator.add_impostors`), crown hulls (trees.md 9b), far thinning (9a),
+  skyline trees (9c), the rocks' far tier (rocks.md, "Far rocks").
+- `PlantGenerator.make_impostor`: an octahedral (hemisphere) impostor baker on the CPU with its shader.
+
+The gap is everything that is not a streamed field: trees and rocks placed as `MeshInstance3D` or `MultiMeshInstance3D`
+under an `HLOD3D` or a `WorldPartition3D` (which extends it).
+
+## What the newest engines and talks do (read 6 Dec 2026, newest first)
+
+- **Unreal Engine 5.7 to 5.9, Nanite Foliage** (Epic docs, UE 5.9, experimental,
+  dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage): dense trees as Nanite assemblies (up to 65k part
+  instances; the Witcher 4 tree 3.5 GB to 29 MB on disk), and where triangles go sub-pixel the clusters switch to
+  voxels (4x4x4 bricks, at most 128 per cluster, a normal distribution per voxel sampled per pixel) "without resorting
+  to billboards or LODs in the distance". Skinning stops below 0.1 screen size. The page says nothing about ray
+  tracing or HLOD.
+- **Nanite Foliage in World Partition HLOD** (Epic staff answer, forums.unrealengine.com/t/nanite-world-partition-hlod/2735818,
+  2026): foliage is collected into HLOD as **instancing**: an Instanced HLOD layer takes it by default; Merged and
+  Simplified layers take it only when the component's HLOD batching policy says Instancing. A user report
+  (forums.unrealengine.com/t/nanite-voxelization-and-hlods/2746892) found only the Instanced layer type builds for voxel
+  foliage. Unreal does not merge or simplify foliage into HLOD meshes.
+- **The Witcher 4 tech demo** (UE 5.6, State of Unreal, June 2025; NVIDIA's path-traced version, GDC 2026, reported by
+  TechSpot, techspot.com/news/111936): about a million trees over 5 x 5 km, close trees up to 10 M polygons, distant
+  trees as voxels, traced through RTX Mega Geometry; 80 fps on an RTX 5090 at 1440p upscaled to 4K. Path tracing far
+  forests means real (or voxel) geometry, not cards.
+- **Unreal Impostor Baker** (UE 5.9 docs, dev.epicgames.com/documentation/en-us/unreal-engine/impostor-baker-plugin-in-unreal-engine,
+  changes in 5.5+): full-sphere or upper-hemisphere octahedral layouts; Fortnite uses 12 x 12 frames in a 2048 atlas
+  for most distant foliage; the material blends the three nearest frames on one sprite, with optional depth-derived
+  parallax. An impostor is 8 triangles where a 9-view billboard set is 72. Raster only.
+- **Simplygon, "How to Optimize Vegetation"** (Microsoft, January 2026,
+  developer.microsoft.com/en-us/games/articles/2026/01/how-to-optimize-vegetation-with-simplygon/): reduction for the near
+  LODs; billboard clouds or impostors for distant vegetation ("the most common setup"); flipbook impostors when
+  triangle-bound; remeshing "usually avoided" for vegetation except very distant HLOD. Pushing reduction too far makes a
+  plant "break apart".
+- **Reshadable impostors with LOD** (Wu, Zeng, Zhu, Wang, Computer Graphics Forum 44(4), 2025, doi 10.1111/cgf.70183):
+  geometry and material per reference view, forward-mapped to new views under dynamic light, with LOD transitions.
+  Confirms the G-buffer impostor (albedo, normal, depth, lit at runtime) as the current form; ours already is one.
+- **Neural volumetric LOD for path tracing** (Stadter, Hofmann, Stamminger, VMV 2024): far foliage areas as a baked
+  sparse volume, noise-free at low spp with slight bias. With Nanite's voxels, the direction for a traced far form;
+  that belongs to the Mega Geometry and trees threads (cluster LOD), not here.
+- **Real-time path tracing of massive dynamic foliage** (van Antwerpen et al., 2026; trees.md section 4): clustered LOD
+  plus opacity micromaps and a partitioned TLAS for tens of millions of plants.
+- **Godot** (Bittner, "Plants, Polygons and Pixels", GodotFest 2025): LOD plus impostors are what make large-scale
+  vegetation feasible in Godot; visibility ranges are the switch (godot-docs visibility_ranges).
+
+Background (older, still the reference where nothing newer exists): Brucks, "Octahedral Impostors" (Fortnite, 2018);
+Croteam, Serious Sam 4 (GDC 2019): near trees, impostors with depth that cast and take shadows, forest in the terrain;
+Unreal World Partition HLOD layer types (Instancing, Merged, Simplified, Approximated), Unity HLODSystem (hlod.md).
+
+**Takeaways.** (1) Foliage joins HLOD as instancing of a far form, never merged: Unreal does it for Nanite foliage,
+Simplygon advises it. (2) The far form for raster is the octahedral G-buffer impostor (Unreal, Fortnite, Simplygon,
+Serious Sam 4, CGF 2025). (3) No engine traces impostors: path-traced forests keep geometry (Witcher 4 voxels via Mega
+Geometry; our crown hulls and LODs). So the path tracer keeps the real meshes here, and impostors are raster only.
+
+## Design
+
+`HLOD3D.impostors` (on). At `bake()`, a placed mesh becomes an **impostor kind** when it is compact and heavy:
+its largest extent at most `impostor_max_size` (64 m; a tall tree, not a building row) and at least
+`impostor_min_triangles` (1,000) triangles, static (no skin, no blend shapes), and not marked `hlod_impostor = false`
+in its meta. Trees (shader materials, thousands of cards) and dense rocks qualify; houses and props stay merged.
+
+1. **Bake once per kind** (`PlantGenerator.make_impostor`, Brucks' hemisphere octahedron, 8 x 8 views, the three
+   nearest blended, depth for parallax, pixel depth offset and lighting at the rebuilt surface). The frame size comes
+   from the pixel rule, so the impostor is never blurrier than a pixel where it starts: a frame texel
+   (2 r / size, r the kind's radius) must be at most the HLOD error at the switch distance (`error_at`, one pixel of
+   2160 lines through 60 degrees), size = next power of two of 2 r / error_at(begin), 32 to 256. A 20 m tree from
+   800 m takes 64 texels a view (a 512 x 512 atlas pair, about 2.7 MB with mips). Kinds with no wind response of their
+   own (no `stiffness` parameter: rocks, standard materials) are baked rigid.
+2. **Per cell and kind, one `MultiMeshInstance3D`** of impostor quads on level 0's grid (Unreal's Instancing HLOD
+   with an impostor mesh). Its begin is the level's distance, or later where the kind's frame needs it, plus the
+   cell's half diagonal, so every instance is past its own switch. The originals hang on their kind's node by
+   `visibility_parent`, as merged originals hang on their cell. Impostor nodes do not join the coarser levels (an
+   impostor is already two triangles); they end where the kind is under half a pixel (`visibility_range_end`).
+3. **Shadows**: impostors cast (their shader rebuilds the surface from the light's frames, offset 8% of the radius);
+   no hulls for cutout kinds, as before.
+4. **Path tracing keeps the real meshes.** While the viewport path traces (checked four times a second and when the
+   cells are made, as VegetationField3D does), each impostor node's MultiMesh draws the original mesh instead
+   (`impostor_of`), with the same transforms and switch: the path tracer sees exactly the geometry it saw without
+   HLOD, so it loses nothing.
+5. **Stored**: each kind's impostor saved under `bake_path` keyed by a hash of its mesh and frame size; loaded when
+   the hash matches.
+6. **WorldPartition3D**: originals hung on an impostor node give their cell its reach from that node's begin (the
+   same rule as stand-ins), and an unloaded cell holds its impostor node like any stand-in.
+
+Settings: `impostors`, `impostor_max_size`, `impostor_min_triangles`, `impostor_frames` (8). Stats per bake:
+`impostor_kinds`, `impostor_nodes`, `impostor_instances`, `impostor_bake_msec`, `impostor_texture_mb`.
+
+## Tests
+
+HLOD bench `--forest=N`: N generated trees of a few species plus rock kinds over the square, placed as single meshes
+and as MultiMesh tiles, under HLOD3D. Views at 200 m, 1 km and 3 km: originals only, HLOD with impostors off (merge),
+HLOD with impostors on. Raster frames at 100% crop (near views must be byte-identical, far within the impostor's
+error), objects, primitives and render CPU; path traced on and off must match (same geometry). GPU times and the
+1920 frames go to the PC (next-batch-impostors.md).
