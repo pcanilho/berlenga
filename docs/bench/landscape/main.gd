@@ -23,6 +23,7 @@ extends Node3D
 #   --realtime[=S]    as a game runs it: DLSS upscaling from S of the output (default 0.5), path traced at 1 spp (raster
 #                     with --raster); before the still, --time-frames=N (240) live frames are timed and logged as
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile); --fg adds DLSS frame generation
+#   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --boulders=D     rockfall blocks below cliffs at density D (default 1, 0 none), grey stand-ins
 #   --no-far         no rock far tier (big stones and landmarks to 4 km), the before frame
 #   --rocks=off      no RockField3D stones (--boulder-standins: grey spheres where the generator puts boulders); --rocks-area=M builds the stones in M m round the camera (1200)
@@ -3864,6 +3865,7 @@ func _build_weather() -> void:
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
 		get_viewport().scaling_3d_scale = 0.5 if OS.get_cmdline_user_args().has("--realtime") else float(args["realtime"])
 		get_viewport().frame_generation = args.has("fg")
+		_dlss_presets(OS.get_cmdline_user_args())
 	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	env.pathtracing_max_bounces = 2
 	var we := WorldEnvironment.new()
@@ -11416,3 +11418,15 @@ func _mat_sweep() -> void:
 		_log("MAT_SWEEP set=%s gpu_ms=%.2f cpu_ms=%.2f" % [set_s, gpu / nf, cpu / nf])
 		for k in old:
 			mat.set(k, old[k])
+
+# --sr-preset=X / --rr-preset=X: the DLSS Super Resolution / Ray Reconstruction model preset ('?' = the driver's
+# default, today transformer K for SR and D for RR); per-frame options, so set any time before the timed frames.
+static func _dlss_presets(user_args: PackedStringArray) -> void:
+	if not Engine.has_singleton("Streamline"):
+		return
+	var sl = Engine.get_singleton("Streamline")
+	for a in user_args:
+		for kv in [["--sr-preset=", "STREAMLINE_PARAM_DLSS_PRESET"], ["--rr-preset=", "STREAMLINE_PARAM_DLSS_RR_PRESET"]]:
+			if a.begins_with(kv[0]):
+				sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", kv[1]), a.substr(kv[0].length()))
+				print("DLSS_PRESET %s%s" % [kv[0], a.substr(kv[0].length())])
