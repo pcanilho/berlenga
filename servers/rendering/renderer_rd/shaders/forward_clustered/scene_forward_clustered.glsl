@@ -487,6 +487,15 @@ void vertex_shader(vec3 vertex_input,
 #endif
 #endif
 
+#ifdef DISPLACEMENT_SPACING_USED
+#ifdef MODE_RT_CAPTURE
+	// The diced capture's point spacing at this point's distance (rt_rest_vertex is in view space).
+	float displacement_spacing = rt_capture_displacement_spacing(length(rt_rest_vertex));
+#else
+	float displacement_spacing = 0.0;
+#endif
+#endif
+
 	{
 #CODE : VERTEX
 	}

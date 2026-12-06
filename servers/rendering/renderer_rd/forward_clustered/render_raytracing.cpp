@@ -3630,7 +3630,14 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		candidate.binding.rebuild = candidate.binding.rebuild || dynamic_actions[i] == RT_SCHEDULER_REBUILD;
 		_bind_capture(candidate.surf, candidate.binding);
 		r_requests.push_back(request);
-		capture_params.push_back(RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, candidate.dead_position));
+		RTVertexCapture::DrawParams params = RTVertexCapture::make_draw_params(candidate.layout, request.arena_offset, candidate.transform, scene_data->cam_transform, candidate.dead_position);
+		if (request.dice_surface) {
+			// DISPLACEMENT_SPACING: the dice rate's footprint, what the dicing aims each segment at.
+			bool orthogonal = false;
+			const float spacing = _dice_rate() / MAX(_dice_pixels_per_unit(p_render_data, orthogonal), 1e-6f);
+			(orthogonal ? params.dice_spacing : params.dice_spacing_per_metre) = spacing;
+		}
+		capture_params.push_back(params);
 		arena_size += candidate.layout.total_bytes();
 	}
 	_collect_cage_captures(p_render_data, mode, r_requests, arena_size);
