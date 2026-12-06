@@ -69,6 +69,21 @@ the descriptor layouts change). Off or without the extension, nothing changes.
    changes. With partition translation the records stay cell-relative and an origin move is one translation write
    per partition.
 
+## As built (6 Dec)
+
+- Driver: `RenderingDeviceDriver::ptlas_*()` (Vulkan only). `ptlas_create()` sizes the structure for the TLAS's max
+  instances, `min(maxPartitionCount, 1024)` partitions of `max(max/16, 1024)` instances, and all instances in the global
+  partition at worst. Acceleration structure bindings take the partitioned descriptor type in this mode; the instance
+  size trait reports the write record (104 bytes), so the tetrahedral cage path (64-byte GPU records) steps aside.
+- RenderingDevice (`servers/rendering/rendering_device_ptlas.cpp`): keeps each TLAS's last records on the CPU, encodes
+  the candidates, and sends only those that differ. Candidates: every key for non-keyed builds (the path tracer without
+  `persistent_instances`), the changed keys for keyed builds, keys that disappeared, users of BLASes built or refit in
+  place since the last build (a log of rebuilt BLASes), users of cluster BLAS views (rebuilt every frame), and global
+  instances quiet for 60 builds. A record that differs only in BLAS and hit group goes as `UPDATE_INSTANCE`. No
+  record changed: the build is skipped.
+- From empty (first build, after BLAS storage moved, or when a TLAS fell behind the rebuilt log): every index is
+  written, unused ones disabled, since the spec doesn't say what an unwritten index holds.
+
 ## Next
 
 - PC measurement against the regular TLAS on the landscape and bamboo realtime runs (TLAS build time in the GPU
