@@ -22,7 +22,7 @@
 // the generated points, so the trace sees the displaced detail, and hits read the dice mesh's attributes as any captured
 // mesh's.
 
-#include "render_raytracing.h"
+#include "render_raytracing_dice.h"
 
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
@@ -61,16 +61,18 @@ void _dice_free_rid(RID &r_rid) {
 	}
 }
 
-constexpr uint32_t DICE_COUNTER_BYTES = 64; // Eight counters, the emit pass's indirect dispatch, the draw's arguments.
+// Eight counters, the emit pass's indirect dispatch, the capture's point draw arguments, the raster's indexed ones.
+constexpr uint32_t DICE_COUNTER_BYTES = 96;
 constexpr uint32_t DICE_DISPATCH_OFFSET = 32;
 constexpr uint32_t DICE_ARGS_OFFSET = 48;
+constexpr uint32_t DICE_INDEXED_ARGS_OFFSET = 64;
 constexpr uint32_t DICE_PRUNE_FRAMES = 120;
 constexpr uint32_t DICE_MIN_EXTRA = 4096;
 constexpr uint32_t DICE_SHRINK_FRAMES = 60; // Frames a dice mesh needs under a quarter of its capacity before it shrinks.
 constexpr uint32_t DICE_STATS_SLOTS = 4096;
 constexpr uint32_t DICE_STATS_INTERVAL = 8; // Frames between reads of the needs.
 
-RenderRaytracing *dice_owner = nullptr;
+RTDisplacementDicer *dice_owner = nullptr;
 
 // A MultiMesh record's transform (row-major 3x4), as render_raytracing.cpp reads it.
 Transform3D _dice_record_transform(const float *p_record) {
@@ -88,7 +90,7 @@ constexpr uint32_t DICE_MAX_EXTRA_PER_TRIANGLE = 121 * 16 * 16;
 
 } // namespace
 
-void RenderRaytracing::_dice_initialize() {
+void RTDisplacementDicer::_dice_initialize() {
 	if (dice_initialized) {
 		return;
 	}
@@ -145,7 +147,7 @@ void RenderRaytracing::_dice_initialize() {
 	dice_available = dice_table.is_valid() && dice_stats.is_valid();
 }
 
-void RenderRaytracing::_dice_free_job(DiceJob &r_job) {
+void RTDisplacementDicer::_dice_free_job(DiceJob &r_job) {
 	RD *rd = RD::get_singleton();
 	for (RID &set : r_job.uniform_sets) {
 		if (set.is_valid() && rd->uniform_set_is_valid(set)) {
@@ -164,7 +166,7 @@ void RenderRaytracing::_dice_free_job(DiceJob &r_job) {
 	r_job.surface = nullptr;
 }
 
-void RenderRaytracing::_dice_finalize() {
+void RTDisplacementDicer::_dice_finalize() {
 	for (KeyValue<DiceKey, DiceJob> &kv : dice_jobs) {
 		_dice_free_job(kv.value);
 	}
@@ -185,7 +187,7 @@ void RenderRaytracing::_dice_finalize() {
 	dice_available = false;
 }
 
-void RenderRaytracing::_dice_prune() {
+void RTDisplacementDicer::_dice_prune() {
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	LocalVector<DiceKey> stale;
 	for (KeyValue<DiceKey, DiceJob> &kv : dice_jobs) {
@@ -203,7 +205,7 @@ void RenderRaytracing::_dice_prune() {
 	}
 }
 
-void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record) {
+void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record) {
 	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
@@ -319,7 +321,7 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 	for (int i = 0; i < 2; i++) {
 		RTSurfaceData meta;
 		RID vb, ab, ib;
-		_omm_fill_geometry(surfaces[i], &meta, vb, ab, ib);
+		RenderRaytracing::_omm_fill_geometry(surfaces[i], &meta, vb, ab, ib);
 		rows[i] = meta.geometry;
 		rows[i].vertex_buffer_address = vb.is_valid() ? rd->buffer_get_device_address(vb) : 0;
 		rows[i].attribute_buffer_address = ab.is_valid() ? rd->buffer_get_device_address(ab) : 0;
@@ -358,7 +360,7 @@ void *RenderRaytracing::_dice_prepare(const void *p_surf, const Transform3D &p_t
 
 // Pixels a unit spans at unit distance (or at any distance, orthographic) in p_render_data's view: the output height,
 // where the detail is reconstructed, over the view's vertical extent at unit distance.
-float RenderRaytracing::_dice_pixels_per_unit(const RenderDataRD *p_render_data, bool &r_orthogonal) {
+float RTDisplacementDicer::_dice_pixels_per_unit(const RenderDataRD *p_render_data, bool &r_orthogonal) {
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 	float height = 1080.0f;
 	if (p_render_data->render_buffers.is_valid()) {
@@ -368,11 +370,11 @@ float RenderRaytracing::_dice_pixels_per_unit(const RenderDataRD *p_render_data,
 	return 0.5f * height * float(scene_data->cam_projection.columns[1][1]);
 }
 
-float RenderRaytracing::_dice_rate() {
+float RTDisplacementDicer::_dice_rate() {
 	return MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_dice_rate")), 0.25f);
 }
 
-void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const LocalVector<RTCaptureRequest> &p_requests) {
+void RTDisplacementDicer::dispatch_dicing(const RenderDataRD *p_render_data, const LocalVector<RTCaptureRequest> &p_requests) {
 	if (!dice_available || !p_render_data || !p_render_data->scene_data) {
 		return;
 	}
@@ -447,7 +449,7 @@ void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const 
 	dice_desired_previous = dice_desired_current;
 	dice_desired_current = 0;
 	if (!dice_stats_pending && RSG::rasterizer->get_frame_number() - dice_stats_frame >= DICE_STATS_INTERVAL) {
-		if (rd->buffer_get_data_async(dice_stats, callable_mp_static(&RenderRaytracing::_on_dice_stats_read)) == OK) {
+		if (rd->buffer_get_data_async(dice_stats, callable_mp_static(&RTDisplacementDicer::_on_dice_stats_read)) == OK) {
 			dice_stats_pending = true;
 			dice_stats_frame = RSG::rasterizer->get_frame_number();
 		}
@@ -455,7 +457,7 @@ void RenderRaytracing::dispatch_dicing(const RenderDataRD *p_render_data, const 
 	_dice_prune();
 }
 
-void RenderRaytracing::_on_dice_stats_read(const PackedByteArray &p_data) {
+void RTDisplacementDicer::_on_dice_stats_read(const PackedByteArray &p_data) {
 	// Called by RenderingDevice as it begins a later frame, on the render thread.
 	if (dice_owner == nullptr) {
 		return;
@@ -470,7 +472,7 @@ void RenderRaytracing::_on_dice_stats_read(const PackedByteArray &p_data) {
 	}
 }
 
-bool RenderRaytracing::get_dice_draw_args(const void *p_surf, uint32_t p_record, RID &r_buffer, uint32_t &r_offset) const {
+bool RTDisplacementDicer::get_dice_draw_args(const void *p_surf, uint32_t p_record, RID &r_buffer, uint32_t &r_offset) const {
 	const DiceJob *job = dice_jobs.getptr(DiceKey{ p_surf, p_record });
 	if (!job || !job->counters.is_valid()) {
 		return false;
@@ -484,7 +486,7 @@ bool RenderRaytracing::get_dice_draw_args(const void *p_surf, uint32_t p_record,
 // adds points. Its mean edge comes from its surface area (the scaled bounds' box area, a closed mesh's at most) over its
 // triangle count, at its bounds' nearest distance. The largest needs first, at most displacement_multimesh_copies of them: each
 // is a dice mesh, a capture and a BLAS built every frame, as NVIDIA's tessellated clusters build per instance.
-void RenderRaytracing::_dice_select_records(const void *p_surf, const RTInstanceSource &p_source, const Transform3D &p_node, LocalVector<uint32_t> &r_records) const {
+void RTDisplacementDicer::_dice_select_records(const void *p_surf, const RTInstanceSource &p_source, const Transform3D &p_node, LocalVector<uint32_t> &r_records) const {
 	r_records.clear();
 	const uint32_t max_records = uint32_t(MAX(int(GLOBAL_GET("rendering/pathtracing/displacement_multimesh_copies")), 0));
 	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
@@ -532,4 +534,19 @@ void RenderRaytracing::_dice_select_records(const void *p_surf, const RTInstance
 		r_records.push_back(needs[i].record);
 	}
 	r_records.sort(); // A stable order, so the set's hash only changes with the set.
+}
+
+bool RTDisplacementDicer::get_dice_indexed_args(const void *p_surf, uint32_t p_record, RID &r_buffer, uint32_t &r_offset) const {
+	const DiceJob *job = dice_jobs.getptr(DiceKey{ p_surf, p_record });
+	if (!job || !job->counters.is_valid()) {
+		return false;
+	}
+	r_buffer = job->counters;
+	r_offset = DICE_INDEXED_ARGS_OFFSET;
+	return true;
+}
+
+void RTDisplacementDicer::set_view(const RenderDataRD *p_render_data) {
+	dice_view_px = _dice_pixels_per_unit(p_render_data, dice_view_orthogonal);
+	dice_view_camera = p_render_data->scene_data->cam_transform.origin;
 }

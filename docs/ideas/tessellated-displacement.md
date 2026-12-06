@@ -150,4 +150,12 @@ attribute buffers. So the diced points become such a mesh instead of a new compu
    on it appears in the diced trace.
 4. Hit-shader mapping back to base triangles.
 5. PC A/B: valley ground and cliff close-ups, raster vs PT at 100% crop, perf_gate.
-6. Mesh-shader raster path.
+6. Raster path. Done 6 Dec as compute dicing plus an indexed indirect draw (the GPU-tessellation-by-compute scheme of
+   Khoury, Dupuy and Riccio, "Adaptive GPU Tessellation with Compute Shaders", GPU Zen 2, 2019; Nanite tessellation
+   also dices in compute, then rasterises in its own compute rasteriser): the renderer owns the dicer
+   (`RTDisplacementDicer`, render_raytracing_dice.h), dices the view's displacing mesh surfaces before the raster
+   passes and every pass (depth, shadows, colour) draws the dice mesh with the index count the dicing wrote, so the
+   material's vertex() displaces the same points the path tracer captures. Lavapipe (docs/bench/dice): the
+   32-triangle plane rastered matches the 8192-triangle one to 52 pixels in 256,000 (6,060 with dicing off).
+   MultiMesh copies are not diced in raster yet; a mesh-shader path stays the later option if the indexed draw's
+   vertex cost shows on the 4090.
