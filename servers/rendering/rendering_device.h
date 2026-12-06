@@ -1394,6 +1394,10 @@ private:
 		uint64_t relocation_serial = 0;
 		uint64_t rebuilt_cursor = 0; // Of RenderingDevice::ptlas_rebuilt.
 		uint32_t key_count = 0; // Instances of the last build: keys past it are dead.
+		// Records the GPU wrote (TLASBuild::appended_records) in the last build: keys [gpu_first, gpu_first + gpu_count),
+		// in the global partition. The CPU never links them; a later build disables the ones it doesn't write again.
+		uint32_t gpu_first = 0;
+		uint32_t gpu_count = 0;
 
 		// By instance index.
 		LocalVector<uint8_t> records; // Last write record (a disabled one when dead).
@@ -1807,6 +1811,9 @@ public:
 		// TLAS's max instance count must hold both. Their BLASes aren't tracked: the caller keeps them alive and built,
 		// and writes their addresses again when acceleration_structure_get_relocation_serial() changes (the records of
 		// the build where it changed still point at the old storage, which lives until that frame is done).
+		// Partitioned TLASes take write records (acceleration_structure_instance_encode() writes one): appended_first is
+		// then instances.size(), record i has instance index appended_first + i, sits in the global partition, and its
+		// transform is relative to `origin` (the global partition follows the origin while a build has such records).
 		RID appended_records;
 		uint32_t appended_count = 0;
 		uint32_t appended_first = 0;
@@ -1817,6 +1824,9 @@ public:
 	uint32_t acceleration_structure_get_instance_size() const;
 	// Bytes the structure's memory takes (its compacted size once compacted); 0 for an unknown RID.
 	uint64_t acceleration_structure_get_memory_size(RID p_acceleration_structure);
+	// Every TLAS is partitioned (rendering/pathtracing/partitioned_tlas on a device that has the extension): records
+	// written on the GPU are then partitioned write records.
+	bool acceleration_structure_is_partitioned() const { return _ptlas_enabled(); }
 	Error acceleration_structure_instance_encode(const AccelerationStructureInstance &p_instance, uint8_t *r_record);
 	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
 	uint64_t acceleration_structure_get_relocation_serial() const;
@@ -1854,7 +1864,7 @@ private:
 	void _ptlas_free(AccelerationStructure *p_acceleration_structure, RID p_id);
 	// Sends p_tlas the records of p_instances that changed since its last build (every key when p_all) and fills r_build;
 	// r_skip when nothing changed, so there is nothing to build.
-	Error _ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, bool p_all, const Vector3 &p_origin, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, bool &r_skip);
+	Error _ptlas_write(AccelerationStructure *p_tlas, RID p_tlas_id, Span<AccelerationStructureInstance> p_instances, Span<uint32_t> p_changed, bool p_all, const Vector3 &p_origin, LocalVector<RDG::ResourceTracker *> *r_blas_trackers, RDG::RecordedAccelerationStructureBuild &r_build, bool &r_skip, RID p_gpu_records = RID(), uint32_t p_gpu_count = 0);
 
 	/**********************************/
 	/**** HIT SHADER BINDING TABLE ****/

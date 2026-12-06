@@ -4316,10 +4316,18 @@ uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface 
 	instance.mask = p_mask;
 	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
 	instance.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
-	uint32_t words[16] = {};
-	RD::get_singleton()->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
-	job.mask_word = words[12] & 0xFF000000u;
-	job.sbt_flags_word = words[13];
+	uint32_t words[32] = {};
+	RD *rd = RD::get_singleton();
+	rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
+	if (rd->acceleration_structure_is_partitioned()) {
+		// Vulkan's partitioned write record: id, mask, hit group offset and flags in words 18 to 21. Packed as the
+		// regular record packs them; tet_cage_transforms.glsl unpacks them.
+		job.mask_word = words[19] << 24;
+		job.sbt_flags_word = (words[20] & 0x00FFFFFFu) | (words[21] << 24);
+	} else {
+		job.mask_word = words[12] & 0xFF000000u;
+		job.sbt_flags_word = words[13];
+	}
 	job.mm_record = p_mm_record;
 	cage_jobs.push_back(job);
 	cage_job_keys.push_back(key);
@@ -4331,10 +4339,12 @@ uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface 
 // BLAS moves.
 void RenderRaytracing::_update_cage_table() {
 	RD *rd = RD::get_singleton();
-	cage_gpu_records = cage_shader.pipeline.is_valid() && rd->acceleration_structure_get_instance_size() == 64 &&
-			(rd->get_device_api_name() == "Vulkan" || rd->get_device_api_name() == "D3D12");
-	mm_gpu_records = mm_records_shader.pipeline.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/gpu_tlas_records") &&
-			rd->acceleration_structure_get_instance_size() == 64 && (rd->get_device_api_name() == "Vulkan" || rd->get_device_api_name() == "D3D12");
+	// 64-byte instance records (Vulkan, D3D12), or Vulkan's 104-byte partitioned write records.
+	const uint32_t record_size = rd->acceleration_structure_get_instance_size();
+	const bool record_layout = (record_size == 64 && (rd->get_device_api_name() == "Vulkan" || rd->get_device_api_name() == "D3D12")) ||
+			(record_size == 104 && rd->acceleration_structure_is_partitioned() && rd->get_device_api_name() == "Vulkan");
+	cage_gpu_records = cage_shader.pipeline.is_valid() && record_layout;
+	mm_gpu_records = mm_records_shader.pipeline.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/gpu_tlas_records") && record_layout;
 	const uint64_t relocation = rd->acceleration_structure_get_relocation_serial();
 	if (cage_table_version == cage_version && cage_table_relocation == relocation) {
 		return;
@@ -4348,7 +4358,9 @@ void RenderRaytracing::_update_cage_table() {
 	cage_table_interp.clear();
 	RD::AccelerationStructureInstance instance;
 	instance.hit_sbt_range = RD::HitShaderBindingTableRange(1ULL << 32);
-	uint32_t words[16] = {};
+	// Both layouts end with the BLAS reference.
+	uint32_t words[32] = {};
+	const uint32_t address_word = MIN(record_size, uint32_t(sizeof(words))) / 4 - 2;
 	for (KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
 		RTCageSurface &cage = *kv.value;
 		if (!cage.built) {
@@ -4381,12 +4393,12 @@ void RenderRaytracing::_update_cage_table() {
 		}
 		for (const RID &tet_blas : cage.tet_blas) {
 			instance.blas = tet_blas;
-			words[14] = words[15] = 0;
+			words[address_word] = words[address_word + 1] = 0;
 			if (cage_gpu_records) {
 				rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
 			}
-			cage_table_blas.push_back(words[14]);
-			cage_table_blas.push_back(words[15]);
+			cage_table_blas.push_back(words[address_word]);
+			cage_table_blas.push_back(words[address_word + 1]);
 		}
 	}
 	_rt_update_or_grow_storage(cage_tet_buffer, cage_tet_capacity, cage_table_corners.ptr(), cage_table_corners.size() * sizeof(uint32_t), "RT cage tets");
@@ -4507,7 +4519,7 @@ void RenderRaytracing::_update_sky_importance(RTViewportState *p_state, RID p_ra
 
 // Writes this view's cage block (tet_cage_transforms.glsl): the TLAS records of its animated tets and the cage record
 // table, for the TLAS build to append. False, with the block emptied, when it can't.
-bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
+bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t p_key_base) {
 	p_state->cage_record_first = 0;
 	p_state->cage_record_table_address = 0;
 	p_state->rest_tile_table_address = 0;
@@ -4523,11 +4535,13 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		return !lost;
 	}
 	RD *rd = RD::get_singleton();
-	if (cage_record_count > cage_records_capacity) {
+	const uint32_t record_size = rd->acceleration_structure_get_instance_size();
+	if (cage_record_count > cage_records_capacity || record_size != cage_records_size) {
 		_free_rid_if_valid(cage_records_buffer);
 		_free_rid_if_valid(cage_record_table_buffer);
 		cage_records_capacity = cage_record_count + cage_record_count / 2;
-		cage_records_buffer = rd->storage_buffer_create(uint64_t(cage_records_capacity) * 64);
+		cage_records_size = record_size;
+		cage_records_buffer = rd->storage_buffer_create(uint64_t(cage_records_capacity) * record_size);
 		rd->set_resource_name(cage_records_buffer, "RT cage records");
 		cage_record_table_buffer = rd->storage_buffer_create(uint64_t(cage_records_capacity) * 4, {}, 0, RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		rd->set_resource_name(cage_record_table_buffer, "RT cage record table");
@@ -4536,7 +4550,7 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 	// Their entries are per-frame rows, which follow the persistent ones.
 	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
 	_upload_rest_tables(p_state);
-	if (!mm_record_jobs.is_empty() && !_write_mm_records(0, row_offset)) {
+	if (!mm_record_jobs.is_empty() && !_write_mm_records(p_key_base, row_offset)) {
 		cage_jobs.clear();
 		cage_job_keys.clear();
 		cage_record_count = 0;
@@ -4567,6 +4581,7 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		ERR_FAIL_V_MSG(false, "Couldn't bind the cage transform pass.");
 	}
 	const uint32_t jobs = cage_jobs.size();
+	// Partitioned write records carry their instance index: they follow the CPU's keys.
 	const struct {
 		uint32_t job_count;
 		float growth;
@@ -4574,7 +4589,11 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state) {
 		float lod_tolerance;
 		float camera[3];
 		uint32_t row_offset;
-	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset };
+		uint32_t key_base;
+		uint32_t record_words;
+		uint32_t pad2;
+		uint32_t pad3;
+	} push = { jobs, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset, p_key_base, record_size / 4, 0, 0 };
 	const uint32_t groups_x = MIN(jobs, 65535u);
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, cage_shader.pipeline);
@@ -7517,12 +7536,24 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		tlas_builds[1].changed = Span<uint32_t>(persistent->changed_transparent.ptr(), persistent->changed_transparent.size());
 	}
 
-	// The cage block _write_cage_transforms() wrote follows every other record; hit shaders find its records by their
-	// instance index (RaytracingParams::rt_cage_records).
+	// The cage block follows every other record; hit shaders find its records by their instance index
+	// (RaytracingParams::rt_cage_records). Partitioned records hold their instance index, so the block is written
+	// once the CPU's keys are known.
+	RENDER_TIMESTAMP("RT Cage Transforms");
+	const bool partitioned = RD::get_singleton()->acceleration_structure_is_partitioned();
+	if (!_write_cage_transforms(p_state, partitioned ? tlas_builds[0].instances.size() : 0)) {
+		// Their entries index records that won't be there.
+		cage_record_count = 0;
+		return ERR_CANT_CREATE;
+	}
 	if (cage_record_count > 0) {
 		uint32_t first = 0;
-		for (const RD::AccelerationStructureInstance &instance : tlas_builds[0].instances) {
-			first += instance.mask != 0 && instance.blas.is_valid();
+		if (partitioned) {
+			first = tlas_builds[0].instances.size();
+		} else {
+			for (const RD::AccelerationStructureInstance &instance : tlas_builds[0].instances) {
+				first += instance.mask != 0 && instance.blas.is_valid();
+			}
 		}
 		tlas_builds[0].appended_records = cage_records_buffer;
 		tlas_builds[0].appended_count = cage_record_count;
@@ -10334,8 +10365,10 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 		instance.blas = level_surfaces[0]->blas;
 		instance.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(_rt_tlas_flags(p_pending.key, facing));
 		rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
-		job.mask_word = words[12] & 0xFF000000u;
-		job.sbt_flags_word[m] = words[13];
+		// Vulkan's partitioned write record holds id, mask, hit group offset and flags in words 18 to 21: packed as
+		// the regular record packs them; multimesh_tlas_records.glsl unpacks them.
+		job.mask_word = record_size == 104 ? words[19] << 24 : words[12] & 0xFF000000u;
+		job.sbt_flags_word[m] = record_size == 104 ? (words[20] & 0x00FFFFFFu) | (words[21] << 24) : words[13];
 		const uint32_t geometry_flags = facing.geometry_flags | _self_shadowing_flag(p_pending.key.tlas_mask);
 		for (uint32_t l = 0; l < levels; l++) {
 			RT_GeometryData geom = level_surfaces[l]->geometry;
@@ -10417,8 +10450,10 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 		instance.blas = rt.rest_variant_geometry[(*variants)[0]].blas;
 		instance.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(_rt_tlas_flags(p_pending.key, facing));
 		rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
-		job.mask_word = words[12] & 0xFF000000u;
-		job.sbt_flags_word[m] = words[13];
+		// Vulkan's partitioned write record holds id, mask, hit group offset and flags in words 18 to 21: packed as
+		// the regular record packs them; multimesh_tlas_records.glsl unpacks them.
+		job.mask_word = record_size == 104 ? words[19] << 24 : words[12] & 0xFF000000u;
+		job.sbt_flags_word[m] = record_size == 104 ? (words[20] & 0x00FFFFFFu) | (words[21] << 24) : words[13];
 	}
 
 	// One variant table per set and what its entries take from the tile: material, layers, instance uniforms, facing.
@@ -10962,12 +10997,6 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	cpu_t[3] = cpu_stats_interval > 0 ? OS::get_singleton()->get_ticks_usec() : 0;
 	_persistent_finish(state);
 	builder.finish();
-	RENDER_TIMESTAMP("RT Cage Transforms");
-	if (!_write_cage_transforms(state)) {
-		// Their entries index records that won't be there.
-		return nullptr;
-	}
-
 	SceneShaderRaytracing::get_singleton()->finalize_custom_shaders();
 
 	state->transparent_instance_count = tlas_transparent_instances.blass.size() + (state->persistent && state->persistent->active ? state->persistent->active_transparent : 0);
