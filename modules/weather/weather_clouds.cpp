@@ -26,6 +26,11 @@
 #include "core/os/mutex.h"
 #include "scene/resources/image_texture.h"
 
+#include "modules/modules_enabled.gen.h" // MODULE_TERRAIN_DEFORM_ENABLED
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+#include "modules/terrain_deform/world_cache.h"
+#endif
+
 namespace WeatherClouds {
 
 namespace {
@@ -1504,10 +1509,34 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	return shape * Math::lerp(0.4f, 1.0f, float(ct.x)) * Math::lerp(0.04f, 0.1f, float(ct.y)) * p_state.density;
 }
 
+// The noise volumes take no inputs: made once and kept in the world cache (its key holds the executable's stamp, so
+// a build that changes the noise makes it again). Each one is a few seconds of every launch otherwise, most of it the
+// serial rank sort in equalise().
+template <typename F>
+Vector<float> cached_noise(const char *p_stage, int p_size, int p_channels, F p_make) {
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+	if (WorldCache::is_enabled()) {
+		WorldCacheKey key(p_stage);
+		const int32_t dims[] = { p_size, p_channels, 1 };
+		key.bytes(dims, sizeof(dims));
+		const String name = key.finish();
+		Vector<float> data;
+		data.resize(p_size * p_size * p_size * p_channels);
+		if (WorldCache::load(p_stage, name, reinterpret_cast<uint8_t *>(data.ptrw()), sizeof(float) * data.size())) {
+			return data;
+		}
+		data = p_make();
+		WorldCache::store(p_stage, name, reinterpret_cast<const uint8_t *>(data.ptr()), sizeof(float) * data.size());
+		return data;
+	}
+#endif
+	return p_make();
+}
+
 const Vector<float> &shape_noise() {
 	MutexLock lock(noise_mutex);
 	if (shape_data.is_empty()) {
-		shape_data = make_noise(SHAPE_SIZE, false);
+		shape_data = cached_noise("cloud_shape_noise", SHAPE_SIZE, 1, [] { return make_noise(SHAPE_SIZE, false); });
 	}
 	return shape_data;
 }
@@ -1515,7 +1544,7 @@ const Vector<float> &shape_noise() {
 const Vector<float> &detail_noise() {
 	MutexLock lock(noise_mutex);
 	if (detail_data.is_empty()) {
-		detail_data = make_detail(DETAIL_SIZE);
+		detail_data = cached_noise("cloud_detail_noise", DETAIL_SIZE, 4, [] { return make_detail(DETAIL_SIZE); });
 	}
 	return detail_data;
 }
