@@ -17,6 +17,7 @@ extends Node3D
 #     --stagger=0|1     cached_sun_turn_staggered (the setting's default, 1)
 #     --spread=N        cached_sun_turn_spread_frames (the setting's default, 4; 1 draws a turned layer whole)
 #     --depth-slack=N   cached_depth_slack_steps (the setting's default, 5; 1 is the old quarter range)
+#     --mm-move=F       a MultiMesh with a fixed AABB whose instances move once, at frame F (its shadow must follow)
 #     --splits=N        1, 2 or 4 cascades (4), --shadow-max=M (300), --size=N directional shadow size (4096)
 #   With the engine's --gpu-profile, per-pass GPU times each frame. The log ends with
 #   RESULT frame_ms=... and SHADOWS objects=... primitives=... draw_calls=... objects_p95=... objects_max=... (means over the frames after 100: casters count as moving for 90 frames after they are placed).
@@ -27,6 +28,7 @@ var sun: DirectionalLight3D
 var movers: Array[MeshInstance3D] = []
 var mover_x: Array[float] = []
 var per_frame: Array[int] = []
+var mm: MultiMesh
 var placed := 0
 var frame := 0
 var sums := [0.0, 0.0, 0.0]
@@ -149,6 +151,21 @@ void fragment() { ALBEDO = vec3(0.25, 0.45, 0.2); }
 		movers.append(m)
 		mover_x.append(m.position.x)
 
+	# A MultiMesh with a fixed AABB whose instances are rewritten once (--mm-move=F): only its records change,
+	# so a cached cascade must see that through the MultiMesh data notification.
+	if args.has("mm-move"):
+		mm = MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = box
+		mm.instance_count = 40
+		for i in mm.instance_count:
+			mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(1.5, 4.0, 1.5)), Vector3(-6.0 - (i % 8) * 4.0, 2.0, 4.0 + int(i / 8) * 4.0)))
+		mm.custom_aabb = AABB(Vector3(-60, -1, -10), Vector3(80, 12, 60))
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = still_mat
+		add_child(mmi)
+
 	cam = Camera3D.new()
 	cam.far = 2000.0
 	add_child(cam)
@@ -163,6 +180,11 @@ func _place(f: int) -> void:
 	sun.rotation_degrees = Vector3(-38.0, 30.0 + f * float(args.get("sun-turn", "0.002")), 0.0)
 	for i in movers.size():
 		movers[i].position.x = mover_x[i] + 4.0 * sin(f * 0.05 + i)
+	if mm and f == int(args.get("mm-move", "-1")):
+		for i in mm.instance_count:
+			var t: Transform3D = mm.get_instance_transform(i)
+			t.origin.z += 3.0
+			mm.set_instance_transform(i, t)
 	placed = f
 
 
