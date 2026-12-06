@@ -609,6 +609,7 @@ RenderRaytracing::~RenderRaytracing() {
 
 	// Before the caches: a micromap's BLASes are its surface's and its mesh groups'.
 	_omm_finalize();
+	_dice_finalize();
 	cleanup_caches();
 	// After the caches, whose entries release their cluster BLASes.
 	clusters.finalize();
@@ -1820,6 +1821,14 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		rd->buffer_copy(p_source.current_vb, entry.owned_vb_full, p_source.current_vb_offset, 0, full_size);
 		entry.prev_pos_current = false;
 	}
+	if (p_source.dice_surface && data_changed) {
+		// A dice mesh's points are new every capture: no point has a previous position of its own, so the surface
+		// moves with its instance only. Its indices are new too.
+		entry.prev_pos_seeded = false;
+		if (!needs_new_blas && entry.owned_ib.is_valid()) {
+			_copy_deformed_indices(p_mesh_surface, vertex_count, p_source.cache_key, entry, lod);
+		}
+	}
 	if (!entry.prev_pos_seeded) {
 		// Seed prev = current so motion vectors are zero on the first frame.
 		rd->buffer_copy(entry.owned_vb_full, entry.prev_pos_vb, 0, 0, pos_size);
@@ -1831,7 +1840,8 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	// build or refit is queued and nothing waits for the update budget.
 	const bool was_cluster = entry.cluster_instance != nullptr;
 	RID cluster_blas;
-	if (clusters.is_enabled() && !is_2d && !(p_source.swept_spheres && lss_enabled)) {
+	// Dice meshes are written by the GPU every frame: no templates can be built from their indices.
+	if (clusters.is_enabled() && !is_2d && !(p_source.swept_spheres && lss_enabled) && !p_source.dice_surface) {
 		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.owned_vb_full, vertex_count, 1);
 	}
 	if (was_cluster && !cluster_blas.is_valid()) {
@@ -3823,6 +3833,16 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		CaptureBinding binding;
 		binding.entry = handle;
 		binding.merged = merged;
+		// A displacing mesh surface is captured from its dice mesh, whose points and topology follow the camera:
+		// recaptured and rebuilt every frame.
+		void *dice_surface = merged ? nullptr : _dice_prepare(capture.surf, capture_transform);
+		binding.dice_surface = dice_surface;
+		if (dice_surface) {
+			const bool has_rest = capture.layout.has_rest;
+			capture.layout = _rt_capture_layout(dice_surface);
+			capture.layout.has_rest = has_rest;
+			capture.triangle_count = uint32_t(MIN(uint64_t(p_ctx.mesh_storage->mesh_surface_get_index_count(dice_surface) / 3), uint64_t(UINT32_MAX)));
+		}
 		RTVertexCapture::Recapture recapture;
 		if ((capture.flags & RT_PLAN_CAPTURE_EVALUATED) && handle == evaluated_entry) {
 			const RTPlanCaptureEval &eval = r_arena.capture_evals[index];
@@ -3835,6 +3855,9 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 					? RTVertexCapture::RECAPTURE_NONE
 					: RTVertexCapture::needs_recapture(kept.stamp != 0, kept.inputs, binding.inputs, capture.dependencies);
 		}
+		if (dice_surface && recapture == RTVertexCapture::RECAPTURE_NONE) {
+			recapture = RTVertexCapture::RECAPTURE_UPDATE;
+		}
 		if (recapture == RTVertexCapture::RECAPTURE_NONE) {
 			_bind_capture(capture.surf, binding);
 			continue;
@@ -3843,6 +3866,8 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 			_reset_capture_entry(binding);
 			binding.rebuild = true;
 		}
+		// New topology: the BLAS is rebuilt in place over the entry's kept buffers, never refitted.
+		binding.rebuild = binding.rebuild || dice_surface;
 
 		RTSchedulerItem item;
 		item.slot = _rt_scheduler_slot(handle, merged ? RT_SCHEDULER_POOL_CAPTURED_MM : RT_SCHEDULER_POOL_CAPTURE);
@@ -3854,7 +3879,7 @@ void RenderRaytracing::_apply_capture_instance(const RTPlanContext &p_ctx, RTVie
 		item.aabb = r_arena.capture_aabbs[index];
 		item.triangle_count = capture.triangle_count;
 		// A cluster BLAS is rebuilt every frame: capture every frame too, so nothing sways stale.
-		item.every_frame = clusters.is_ready(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->surface);
+		item.every_frame = dice_surface || clusters.is_ready(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture.surf)->surface);
 		dynamic_items.push_back(item);
 		capture_candidates.push_back(CaptureCandidate{ capture.surf, binding, capture.layout, capture_transform, source.dead_position });
 	}
@@ -3922,6 +3947,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 		request.surf = candidate.surf;
 		request.layout = candidate.layout;
 		request.arena_offset = uint32_t(arena_size);
+		request.dice_surface = candidate.binding.dice_surface;
 		candidate.binding.request = r_requests.size();
 		candidate.binding.rebuild = candidate.binding.rebuild || dynamic_actions[i] == RT_SCHEDULER_REBUILD;
 		_bind_capture(candidate.surf, candidate.binding);
@@ -4015,6 +4041,7 @@ bool RenderRaytracing::_resolve_captured_source(const void *p_surf, LocalVector<
 	r_source.force_rebuild = recorded && binding->rebuild;
 	r_source.change_stamp = _capture_state(*binding)->stamp;
 	r_source.cache_key = uint64_t(uintptr_t(p_surf));
+	r_source.dice_surface = binding->dice_surface;
 	return true;
 }
 
@@ -7636,7 +7663,7 @@ RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, cons
 	if (p_surface.deformed_kind != RT_PLAN_DEFORMED_NONE) {
 		const RTDeformedGeometrySource source = _deformed_source(p_inst, p_surface, p_lod);
 		if (source.is_deformed()) {
-			surf_data = rt.process_deformed_surface(surf->surface, source, dirty_blas_list, dirty_blas_update_list);
+			surf_data = rt.process_deformed_surface(source.dice_surface ? source.dice_surface : surf->surface, source, dirty_blas_list, dirty_blas_update_list);
 		}
 	}
 	if (surf_data) {
@@ -7665,7 +7692,7 @@ RTDeformedGeometrySource RTTlasBuilder::_deformed_source(const Instance &p_inst,
 	}
 	source.swept_spheres = captured && rt.lss_enabled && surf->shader && surf->shader->hair_strands;
 	source.surface_counter = p_surface.surface_counter;
-	source.lod = captured ? p_lod : 0u;
+	source.lod = captured && !source.dice_surface ? p_lod : 0u;
 	return source;
 }
 
