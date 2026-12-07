@@ -271,7 +271,14 @@ var t_frames := 0
 # Stills from different shots are not a pixel A/B: the plants and the sky keep moving from shot to shot (lavapipe,
 # 7 Dec: two shots with the same settings differ by 8/255 on average over the grass), so gate such pairs with
 # --min-psnr 0 and check the image with a frozen-frame comparison of its own.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set"]
+# More per-shot keys, for realtime A/Bs of switches the renderer or the sky reads every frame: --realtime=S (DLSS scale),
+# --time-frames=N, --sr-preset=X / --rr-preset=X (back to the launch's, or the driver's default '?'),
+# --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
+# --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask"]
+var _shot_sky: ShaderMaterial # the weather sky, for sky-params
+var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
+var _shot_sky_saved := {}
 var _shot_set_saved := {} # setting path -> the launch's value, while a shot overrides it
 var _shots: Array = []
 var _shot_i := 0
@@ -895,6 +902,7 @@ func _ready() -> void:
 		wm.cloud_cover_map = not OS.get_cmdline_user_args().has("--no-cover-map")
 		wm.sky_view_table = not OS.get_cmdline_user_args().has("--no-sky-view-table")
 		wm.cloud_cell_mask = not OS.get_cmdline_user_args().has("--no-cell-mask")
+		_shot_wm = wm
 		if bamboo_shot:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
 			# cloud_wind_stretch 3: at 7 m/s the deck drawn out to the measured most, 3 times along the wind.
@@ -1033,6 +1041,7 @@ void fragment() {
 					var nv := pair.split(":")
 					ws.set_shader_parameter(nv[0], float(nv[1]))
 		sky.sky_material = ws
+		_shot_sky = ws
 		# Haze over the meadow: distance fog, light enough that the far groves show through it as the clip's tree
 		# mass does. Godot's height fog takes 1 - exp((y - fog_height) * height_density) below fog_height whatever
 		# the distance, so it sits just under the eye's ground (set again once the eye is placed): only the lower
@@ -4546,7 +4555,11 @@ func _load_shots(p_path: String) -> bool:
 	if test or far_match or not clip.is_empty():
 		push_error("--shots: not with --test, --far-match or --clip (one-run features)")
 		return false
-	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out}
+	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames}
+	for a in OS.get_cmdline_user_args():
+		for key in ["sr-preset", "rr-preset"]:
+			if a.begins_with("--%s=" % key):
+				_shot_cmd[key] = a.substr(key.length() + 3)
 	var ln := 0
 	while not f.eof_reached():
 		var line := f.get_line().strip_edges()
@@ -4614,7 +4627,36 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	for sv in p_shot.get("set", []):
 		_shot_set_saved[sv[0]] = ProjectSettings.get_setting(sv[0])
 		ProjectSettings.set_setting(sv[0], str_to_var(sv[1]))
+	if realtime > 0.0:
+		realtime = float(p_shot.get("realtime", _shot_cmd["realtime"]))
+		get_viewport().scaling_3d_scale = realtime
+	time_frames = int(p_shot.get("time-frames", _shot_cmd["time-frames"]))
+	if _shot_i > 0:
+		_apply_shot_scene(p_shot)
 	_pt_scaling()
+
+
+# The shot's sky, weather map and DLSS presets (objects built with the scene, so from the second shot on).
+func _apply_shot_scene(p_shot: Dictionary) -> void:
+	var args := OS.get_cmdline_user_args()
+	if _shot_sky:
+		for k in _shot_sky_saved:
+			_shot_sky.set_shader_parameter(k, _shot_sky_saved[k])
+		_shot_sky_saved.clear()
+		if p_shot.has("sky-params"):
+			for pair in String(p_shot["sky-params"]).split(","):
+				var nv := pair.split(":")
+				_shot_sky_saved[nv[0]] = _shot_sky.get_shader_parameter(nv[0])
+				_shot_sky.set_shader_parameter(nv[0], float(nv[1]))
+	if _shot_wm:
+		_shot_wm.sky_view_table = not (p_shot.has("no-sky-view-table") or args.has("--no-sky-view-table"))
+		_shot_wm.cloud_cell_mask = not (p_shot.has("no-cell-mask") or args.has("--no-cell-mask"))
+	if Engine.has_singleton("Streamline"):
+		var sl = Engine.get_singleton("Streamline")
+		for kv in [["sr-preset", "STREAMLINE_PARAM_DLSS_PRESET"], ["rr-preset", "STREAMLINE_PARAM_DLSS_RR_PRESET"]]:
+			var v := String(p_shot.get(kv[0], _shot_cmd.get(kv[0], "?")))
+			sl.set_parameter(ClassDB.class_get_integer_constant("Streamline", kv[1]), v)
+			print("DLSS_PRESET --%s=%s" % [kv[0], v])
 
 
 func _next_shot() -> void:
