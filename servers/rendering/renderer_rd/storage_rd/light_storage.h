@@ -137,6 +137,14 @@ private:
 		// redraw draws only what moves over a copy of it.
 		RID shadow_cache;
 		RID shadow_cache_fb[6];
+		// A directional light's cascades (`shadow_cache_pair`): three textures per cascade, so a
+		// cascade scrolls from the one last drawn into another while the third may be made ahead.
+		RID shadow_cache_pair_tex[3][6];
+		RID shadow_cache_pair_fb[3][6];
+		bool shadow_cache_pair = false;
+		// The layers made but not drawn whole yet (one bit each): a cascade drawn after the one that made the
+		// cache must not scroll from a layer that holds nothing.
+		uint32_t shadow_cache_fresh = 0;
 		Size2i shadow_cache_size;
 		RD::DataFormat shadow_cache_format = RD::DATA_FORMAT_MAX;
 		bool shadow_cache_cube = false;
@@ -1223,10 +1231,14 @@ public:
 	}
 
 	// Makes (or remakes, at a new size or format) a light's still-casters cache; true when made.
-	// p_layers: a 2D array of that many layers (a directional light's cascades), when not a cube.
-	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers = 1);
+	// p_layers: that many layers (a directional light's cascades), when not a cube; p_pair: three
+	// textures per layer instead of one array (light_instance_get_shadow_cache_pair).
+	bool light_instance_ensure_shadow_cache(RID p_light_instance, const Size2i &p_size, RD::DataFormat p_format, bool p_cube, int p_layers = 1, bool p_pair = false);
+	bool light_instance_take_shadow_cache_fresh(RID p_light_instance, int p_layer);
 	RID light_instance_get_shadow_cache(RID p_light_instance) const;
 	RID light_instance_get_shadow_cache_fb(RID p_light_instance, int p_face) const;
+	RID light_instance_get_shadow_cache_pair(RID p_light_instance, int p_which, int p_layer) const;
+	RID light_instance_get_shadow_cache_pair_fb(RID p_light_instance, int p_which, int p_layer) const;
 	void light_instance_free_shadow_cache(RID p_light_instance);
 
 	_FORCE_INLINE_ RID shadow_atlas_get_texture(RID p_atlas) {
@@ -1269,6 +1281,7 @@ public:
 
 	virtual void directional_shadow_atlas_set_size(int p_size, bool p_16_bits = true) override;
 	virtual int get_directional_light_shadow_size(RID p_light_instance) override;
+	virtual Size2i get_directional_light_cascade_size(RID p_light_instance) override;
 	virtual void set_directional_shadow_count(int p_count) override;
 
 	Rect2i get_directional_shadow_rect();
