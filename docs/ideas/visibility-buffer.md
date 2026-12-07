@@ -53,6 +53,11 @@ rocks, cliffs, cluster LOD) are the small-triangle case. The first phase measure
 - Lavapipe, synthetic cluster scene (/tmp/clustertest, 960x540): lane ratio 1.30 with full-detail meshes, 1.23 with
   the cluster LOD hierarchy (5c), so the forward colour pass spends 23-30% more lanes than a resolve would there. The
   real number comes from the PC bamboo and valley shots.
+- Lavapipe, real bamboo shot (docs/bench/grass --bamboo-shot --weather --wind=7,0 --day=200 --raster, 7 Dec 2026).
+  The ratio depends only on coverage, so these hold on any GPU at the same size:
+  1920x1080 lane ratio 1.22 (quad efficiency 0.82), 1280x720 1.28 (0.78), 960x540 1.33 (0.75). The ratio rises as
+  the render shrinks, so upscaler input sizes are the worst case, and even 540p stays below the gate. The valley
+  shot runs out of the cloud's memory at 1080p and at 720p; its lines stay in the PC batch.
 - Gate for phase 2: build the resolve if the PC lane ratio on the valley or bamboo shot is at least 1.5 (Nanite's
   measured helper-lane share after binning is 10-17%, so a resolve has to save more than that plus its own
   attribute fetch, about 2% for analytic derivatives).
