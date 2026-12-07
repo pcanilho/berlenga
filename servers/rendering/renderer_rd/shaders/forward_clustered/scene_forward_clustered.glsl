@@ -1425,6 +1425,14 @@ vec4 peel_depth_merge(vec2 uv, vec4 depth) {
 	return depth;
 }
 
+// STOCHASTIC_RANDOM: interleaved gradient noise (Jimenez, "Next Generation Post Processing in Call of Duty: Advanced
+// Warfare", SIGGRAPH 2014), shifted each frame by 5.588238 pixels along the diagonal over a 64-frame cycle as Unreal's
+// temporal AA does, so neighbouring pixels and consecutive frames take well spread values for TAA or DLSS to average.
+float stochastic_random() {
+	vec2 p = gl_FragCoord.xy + 5.588238 * float(scene_data_block.data.frame_number % 64u);
+	return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
 #GLOBALS
 
 // POSITIONAL_SHADOW_OFFSET (spatial fragment output): moves this fragment's omni and spot shadow
