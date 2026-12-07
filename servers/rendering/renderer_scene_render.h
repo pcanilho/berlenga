@@ -310,13 +310,37 @@ public:
 		RID light;
 		int pass = 0;
 		PagedArray<RenderGeometryInstance *> instances;
-		// A positional light's shadow, or a directional light's far cascade
-		// (rendering/lights_and_shadows/directional_shadow/far_cascades_cached), kept in two parts (`cached`): the casters that stand still
+		// A positional light's shadow, or a directional light's cascade (near_cascades_cached and
+		// far_cascades_cached, rendering/lights_and_shadows/directional_shadow/), kept in two parts (`cached`): the casters that stand still
 		// (`instances`), drawn into a copy of their own only when `static_redraw`, and those
 		// that move (`dynamic_instances`), drawn over that copy every time the light redraws.
 		PagedArray<RenderGeometryInstance *> dynamic_instances;
 		bool cached = false;
 		bool static_redraw = true;
+		// A directional cascade's still part kept in one of three layers per cascade (docs/ideas/shadow-caching.md):
+		// it is in `cache_layer` (0 to 2). With `static_redraw` the whole layer is drawn with `instances`;
+		// otherwise, with `scroll`, the layer last drawn (`copy_layer`) is first copied across by the window's
+		// move (`copy_from` in it to `copy_to` in this one, `copy_size` texels), and then each of the
+		// `redraw_rect_count` rectangles (texels of the layer) drawn again with its own casters. No scroll and no
+		// rectangle: the layer holds as it is.
+		static constexpr int MAX_REDRAW_RECTS = 8;
+		int cache_layer = 0;
+		int copy_layer = 0;
+		bool scroll = false;
+		Point2i copy_from;
+		Point2i copy_to;
+		Size2i copy_size;
+		int redraw_rect_count = 0;
+		Rect2i redraw_rects[MAX_REDRAW_RECTS];
+		PagedArray<RenderGeometryInstance *> redraw_instances[MAX_REDRAW_RECTS];
+		// The layer being made for a turned light a band at a time (cached_sun_turn_spread_frames), when
+		// `build_layer` >= 0: `build_rect` of it (texels) drawn with `build_instances` from the light's new axes
+		// (`build_transform`, `build_projection`); it takes over once every band is drawn.
+		int build_layer = -1;
+		Rect2i build_rect;
+		Projection build_projection;
+		Transform3D build_transform;
+		PagedArray<RenderGeometryInstance *> build_instances;
 	};
 
 	struct RenderSDFGIData {

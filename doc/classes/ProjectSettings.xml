@@ -3184,17 +3184,32 @@
 		<member name="rendering/lights_and_shadows/directional_shadow/16_bits" type="bool" setter="" getter="" default="true">
 			Use 16 bits for the directional shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
 		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cached_depth_slack_steps" type="int" setter="" getter="" default="5">
+			How far a cached cascade's depth range reaches past its receivers, in quarters of that range. The cascade keeps its near plane while the camera moves along the light this far, instead of drawing its layer again whole each quarter range, at the cost of that much less depth precision. [code]1[/code] keeps a quarter range of slack.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cached_sun_turn_spread_frames" type="int" setter="" getter="" default="4">
+			With [member rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered], a cached cascade about to follow a turning light keeps its layer this many frames more while the layer for the light's new direction is drawn into a spare one a band of rows per frame, so following the light costs a fraction of a full redraw each frame. Only one cascade of a light is made this way at a time. [code]1[/code] draws the new layer whole in one frame.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], cached cascades follow a turning light one at a time: while none has to follow it in a frame, the one that has turned furthest past half of [member rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels] is drawn again, so their full redraws spread over frames instead of landing in one.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels" type="float" setter="" getter="" default="0.35">
+			How far, in texels, a cached cascade lets a shadow move before it follows a turning light: the cascade keeps the light's direction it was drawn with until a shadow across its whole depth range would move this far, so a light turned a little each frame (a clock driving the sun) does not redraw every cascade every frame. Shading always takes the light's true direction. [code]0[/code] redraws on any turn.
+		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/cull_hidden_casters" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a directional light's cascades leave out the casters whose shadows can only fall where the camera sees nothing: behind what the occlusion culling hid, or nearer or farther than the view depths the cascade covers (shadow caster culling, Bittner et al. 2011). The shadow is the same as drawing them. Not while the volumetric fog is on, and not for the cascades kept between frames ([member rendering/lights_and_shadows/directional_shadow/far_cascades_cached], [member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame]).
+			If [code]true[/code], a directional light's cascades leave out the casters whose shadows can only fall where the camera sees nothing: behind what the occlusion culling hid, or nearer or farther than the view depths the cascade covers (shadow caster culling, Bittner et al. 2011). The shadow is the same as drawing them. Not while the volumetric fog is on, not for the cascades kept between frames ([member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame]), and for a cached cascade only its moving casters.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_cached" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are kept in two parts, as cached positional shadows are: the casters that stand still are drawn into a copy of their own only when they change (the cascade's window or the light's direction moves, a still caster comes, goes or starts moving, or the camera goes more than 1% of the cascade's reach from where they were drawn), and those that move are drawn over that copy each frame. The shadow is the same as drawing every caster each frame. Forward+ only.
+			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are kept in two parts, as cached positional shadows are: the casters that stand still are drawn into a layer of their own and kept, and those that move (moved lately, skinned, particles, or with a material whose vertices move with [code]TIME[/code]) are drawn over a copy of it each frame. The layer scrolls with the camera by whole texels; only its 128-texel pages that come into view or whose still casters changed are drawn again, and their casters take their mesh LOD from the cascade's texel size. Forward+ only.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are culled and drawn on every other frame only, the last frame's kept between, while the light has not turned (by 0.03 degrees) and the camera has not moved more than 2 m since they were drawn. What moves in them lags a frame. Saves the far cascades' culling and drawing on half the frames.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_from" type="int" setter="" getter="" default="2">
 			The first cascade (from 0) [member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame] draws every other frame and [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps in two parts: [code]2[/code] keeps the third and fourth of four splits.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/near_cascades_cached" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a directional light's cascades before [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] are kept in two parts as [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps the far ones. Forward+ only.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/size" type="int" setter="" getter="" default="4096">
 			The directional shadow's size in pixels. Higher values will result in sharper shadows, at the cost of performance. The value is rounded up to the nearest power of 2.

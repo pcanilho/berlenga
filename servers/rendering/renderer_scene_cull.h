@@ -518,6 +518,11 @@ public:
 				case Dependency::DEPENDENCY_CHANGED_MATERIAL: {
 					singleton->_instance_queue_update(instance, false, true);
 				} break;
+				case Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA: {
+					// Instance records written (with a custom AABB, nothing else tells): the instance changed,
+					// so cached shadows (still casters' layers and pages) see it move.
+					singleton->_instance_queue_update(instance, false, false);
+				} break;
 				case Dependency::DEPENDENCY_CHANGED_MESH:
 				case Dependency::DEPENDENCY_CHANGED_PARTICLES:
 				case Dependency::DEPENDENCY_CHANGED_MULTIMESH:
@@ -750,6 +755,12 @@ public:
 		uint64_t moving_signature = 0;
 		// A directional light's cascades as last drawn, kept for a frame that does not redraw
 		// the far ones: the frame, the camera and the light's direction they were drawn for.
+		// The light's direction last frame, and its turn since (sine of the angle, and the axis), for building
+		// cached cascades ahead (cached_sun_turn_spread_frames).
+		Vector3 turn_prev_z;
+		Vector3 turn_axis;
+		real_t turn_rate = 0.0;
+		uint64_t turn_frame = UINT64_MAX;
 		struct KeptCascade {
 			Projection projection;
 			Transform3D transform;
@@ -763,16 +774,48 @@ public:
 			Vector3 camera;
 			Vector3 direction;
 		} kept_cascades[4];
-		// A far cascade kept in two parts (far_cascades_cached): its still casters' part as last drawn, valid
-		// while its window and the light's direction are unchanged, the camera is near and its casters the same.
+		// A cascade kept in two parts (near_cascades_cached, far_cascades_cached; docs/ideas/shadow-caching.md): its
+		// still casters' layer as last drawn. The window moves by whole texels, so the layer scrolls with it and only
+		// the pages newly exposed or whose still casters changed are drawn again.
 		struct CachedCascade {
 			bool valid = false;
-			Transform3D transform;
+			// What the whole layer depends on: the window's size and depth range, the light's axes it was drawn
+			// with (held while the light turns less than cached_sun_turn_texels), its step on the depth grid, the
+			// layer's size in texels and the light's face culling.
 			Projection projection;
-			Vector3 direction;
-			Vector3 camera;
-			uint64_t still_signature = 0;
-			uint64_t moving_signature = 0;
+			Basis basis;
+			int64_t depth_step = 0;
+			Size2i size;
+			bool reverse_cull = false;
+			// The window's lower corner in texels of the light's plane, and the layer of the two that holds it.
+			int64_t origin_x = 0;
+			int64_t origin_y = 0;
+			int layer = 0;
+			// The still casters' signature per page, over the pages from page_x, page_y (page_w by page_h).
+			int64_t page_x = 0;
+			int64_t page_y = 0;
+			int page_w = 0;
+			int page_h = 0;
+			LocalVector<uint64_t> pages;
+			// The angle the light may turn before the layer follows it, as last worked out for this cascade.
+			real_t hold = 0.0;
+			// A layer being made a band at a time for the light's new axes (cached_sun_turn_spread_frames) in
+			// `build_layer` (-1: none): its window, depth step and projection, the bands drawn so far, and the
+			// still casters' signature per page as each band was drawn. It replaces the layer above once done.
+			int build_layer = -1;
+			int build_band = 0;
+			int build_bands = 0;
+			int build_row = 0;
+			Basis build_basis;
+			Projection build_projection;
+			Transform3D build_transform;
+			int64_t build_depth_step = 0;
+			int64_t build_unit_x = 0;
+			int64_t build_unit_y = 0;
+			int64_t build_units = 0;
+			double build_unit = 0.0;
+			Size2i build_size;
+			LocalVector<uint64_t> build_pages;
 		} cached_cascades[4];
 		void detect_light_intersects_multiple_cameras(uint32_t p_frame_id) {
 			// We need to detect the case where shadow updates are occurring
@@ -945,6 +988,12 @@ public:
 		AABB aabb;
 	};
 
+	struct ShadowStillCaster {
+		RenderGeometryInstance *geometry = nullptr;
+		AABB aabb;
+		uint64_t signature = 0;
+	};
+
 	struct InstanceCullResult {
 		PagedArray<RenderGeometryInstance *> geometry_instances;
 		// The bounds of what the camera sees, the receivers for the directional shadows' caster culling.
@@ -966,11 +1015,10 @@ public:
 
 		struct DirectionalShadow {
 			PagedArray<RenderGeometryInstance *> cascade_geometry_instances[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
-			// A cached cascade's moving casters (cascade_geometry_instances then holds its still ones), and
-			// signatures (sums, so the order does not count) of the two sets.
+			// A cached cascade's moving casters, and its still ones with their bounds and signature (instance and
+			// update version), for the pages they cover.
 			PagedArray<RenderGeometryInstance *> cascade_dynamic_instances[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
-			uint64_t cascade_still_signature[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
-			uint64_t cascade_moving_signature[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES] = {};
+			LocalVector<ShadowStillCaster> cascade_still_casters[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
 			// A masked cascade's casters, kept only where their shadow can land on a receiver the camera sees.
 			LocalVector<ShadowCasterCandidate> cascade_candidates[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
 		} directional_shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS];
@@ -997,8 +1045,7 @@ public:
 					directional_shadows[i].cascade_candidates[j].clear();
 					directional_shadows[i].cascade_geometry_instances[j].clear();
 					directional_shadows[i].cascade_dynamic_instances[j].clear();
-					directional_shadows[i].cascade_still_signature[j] = 0;
-					directional_shadows[i].cascade_moving_signature[j] = 0;
+					directional_shadows[i].cascade_still_casters[j].clear();
 				}
 			}
 
@@ -1030,6 +1077,7 @@ public:
 					directional_shadows[i].cascade_candidates[j].reset();
 					directional_shadows[i].cascade_geometry_instances[j].reset();
 					directional_shadows[i].cascade_dynamic_instances[j].reset();
+					directional_shadows[i].cascade_still_casters[j].reset();
 				}
 			}
 
@@ -1063,8 +1111,9 @@ public:
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_geometry_instances[j].merge_unordered(p_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
 					directional_shadows[i].cascade_dynamic_instances[j].merge_unordered(p_cull_result.directional_shadows[i].cascade_dynamic_instances[j]);
-					directional_shadows[i].cascade_still_signature[j] += p_cull_result.directional_shadows[i].cascade_still_signature[j];
-					directional_shadows[i].cascade_moving_signature[j] += p_cull_result.directional_shadows[i].cascade_moving_signature[j];
+					for (const ShadowStillCaster &c : p_cull_result.directional_shadows[i].cascade_still_casters[j]) {
+						directional_shadows[i].cascade_still_casters[j].push_back(c);
+					}
 					for (const ShadowCasterCandidate &c : p_cull_result.directional_shadows[i].cascade_candidates[j]) {
 						directional_shadows[i].cascade_candidates[j].push_back(c);
 					}
@@ -1216,6 +1265,7 @@ public:
 		struct Shadow {
 			RID light_instance;
 			InstanceLightData *light_data = nullptr;
+			RID light_base;
 			uint32_t caster_mask;
 			struct Cascade {
 				Frustum frustum;
@@ -1228,8 +1278,15 @@ public:
 				real_t bias_scale;
 				real_t range_begin;
 				Vector2 uv_scale;
-				// Kept in two parts (far_cascades_cached): its still casters culled apart from those that move.
+				// Kept in two parts (near_cascades_cached, far_cascades_cached): its still casters culled apart from
+				// those that move. Its window then starts at origin_x, origin_y units of `unit` metres in the light's
+				// plane (units across the window), its near plane at depth_step steps of the depth grid.
 				bool cached = false;
+				double unit = 0.0;
+				int64_t origin_x = 0;
+				int64_t origin_y = 0;
+				int64_t units = 0;
+				int64_t depth_step = 0;
 				// Its casters culled to those whose shadow can land on a receiver the camera sees (Bittner et al.
 				// 2011, cull_hidden_casters), the receivers taken between these view depths, and grown by the soft
 				// shadows' widest blocker search.
@@ -1273,6 +1330,8 @@ public:
 		Vector3 rt_cam_origin;
 		real_t rt_min_size_ratio = 0.0;
 	} cull;
+
+	void _plan_cached_cascade(InstanceLightData *p_light, int p_cascade, const Cull::Shadow::Cascade &p_cascade_data, RID p_light_instance, RID p_light_base, const LocalVector<ShadowStillCaster> &p_still, RendererSceneRender::RenderShadowData &r_shadow_data);
 
 	struct VisibilityCullData {
 		uint64_t viewport_mask;
