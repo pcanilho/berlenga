@@ -9154,7 +9154,7 @@ RenderingDevice::DriverWorkarounds RenderingDevice::get_driver_workarounds() con
 void RenderingDevice::swap_buffers(bool p_present) {
 	ERR_RENDER_THREAD_GUARD();
 
-	if (memory_report_interval > 0 && frames_drawn > 0 && frames_drawn % memory_report_interval == 0) {
+	if (memory_report_interval > 0 && is_main_instance && frames_drawn > 0 && frames_drawn % memory_report_interval == 0) {
 		_log_memory_report();
 	}
 
@@ -9442,6 +9442,58 @@ void RenderingDevice::_log_memory_report() {
 	const uint32_t buffers_shown = MIN(entries.size(), 16u);
 	for (uint32_t i = 0; i < buffers_shown; i++) {
 		print_line(vformat("  %8.1f MB  buffer %s", entries[i].size * mb, entries[i].name));
+	}
+
+	// Buffers the RID owners don't hold but buffer_memory counts: TLAS instance staging, acceleration structure scratch,
+	// keyed TLAS records.
+	uint64_t owned_bytes = 0;
+	for (const Entry &e : entries) {
+		owned_bytes += e.size;
+	}
+	uint64_t staging_bytes = 0;
+	uint32_t staging_count = 0;
+	uint32_t staging_most = 0;
+	uint64_t as_scratch_bytes = 0;
+	uint64_t keyed_bytes = 0;
+	const uint64_t instance_size = driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
+	for (const RID &rid : acceleration_structure_owner.get_owned_list()) {
+		const AccelerationStructure *as = acceleration_structure_owner.get_or_null(rid);
+		if (as == nullptr) {
+			continue;
+		}
+		staging_bytes += uint64_t(as->instance_buffers.size()) * instance_size * as->max_instance_count;
+		staging_count += as->instance_buffers.size();
+		staging_most = MAX(staging_most, as->instance_buffers.size());
+		if (as->scratch_buffer) {
+			as_scratch_bytes += driver->buffer_get_allocation_size(as->scratch_buffer);
+		}
+		if (as->keyed.buffer) {
+			keyed_bytes += instance_size * MAX(as->max_instance_count, 1u);
+		}
+	}
+	print_line(vformat("  buffers outside the RID owners: %.1f MB (TLAS instance staging %.1f MB in %d buffers, at most %d on one TLAS; BLAS/TLAS own scratch %.1f MB; shared build scratch %.1f MB; keyed TLAS records %.1f MB)",
+			(int64_t(buffer_memory.get()) - int64_t(owned_bytes)) * mb, staging_bytes * mb, staging_count, staging_most, as_scratch_bytes * mb,
+			acceleration_structure_scratch.size * mb, keyed_bytes * mb));
+
+	// The same buffers grouped by name without its " [key]" part: a leak of many small buffers shows as a group whose
+	// count keeps growing.
+	HashMap<String, Entry> groups;
+	for (const Entry &e : entries) {
+		const int bracket = e.name.find(" [");
+		const String key = bracket >= 0 ? e.name.substr(0, bracket) : e.name;
+		Entry &group = groups[key];
+		group.name = key;
+		group.size += e.size;
+		group.width++; // The count.
+	}
+	LocalVector<Entry> grouped;
+	for (const KeyValue<String, Entry> &kv : groups) {
+		grouped.push_back(kv.value);
+	}
+	grouped.sort();
+	const uint32_t groups_shown = MIN(grouped.size(), 16u);
+	for (uint32_t i = 0; i < groups_shown; i++) {
+		print_line(vformat("  %8.1f MB  in %d buffers  %s", grouped[i].size * mb, grouped[i].width, grouped[i].name));
 	}
 }
 
