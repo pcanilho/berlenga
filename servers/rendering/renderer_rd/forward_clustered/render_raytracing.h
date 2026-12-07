@@ -771,6 +771,9 @@ enum {
 	// A merged MultiMesh of N copies of a V-vertex source: the attribute buffer is the source's, read at vertex i % V
 	// (rt_attribute_vertex()), V = vertex_count / (primitive_count / instance_data_primitive_divisor).
 	RT_GEOM_FLAG_SHARED_ATTRIBUTES = 2048u,
+	// With RT_GEOM_FLAG_REST and RT_GEOM_FLAG_INSTANCE_XFORM: the rest block is the source mesh's V vertices in its own
+	// space, read at rt_attribute_vertex(), instead of every copy's vertex() inputs in node space.
+	RT_GEOM_FLAG_REST_SOURCE = 4096u,
 };
 
 // Facing state of the path traced triangles of one TLAS instance.
@@ -1191,6 +1194,7 @@ struct RTMergedMMEntry {
 	uint32_t last_mm_count = 0;
 	uint32_t last_surface_counter = 0;
 	bool last_has_rest = false; // The merged buffer holds a rest block (RTMergeBakeInputs::has_rest).
+	bool last_rest_from_source = false; // That rest block is the source mesh's V vertices (RT_GEOM_FLAG_REST_SOURCE).
 	uint32_t last_lod = 0; // The LOD level the replicated index buffer holds (RTMergeBakeInputs::lod).
 	uint32_t last_used_frame = 0;
 	uint64_t cached_mm_last_change = 0;
@@ -1611,6 +1615,7 @@ class RenderRaytracing {
 			BAKE_CAPTURED = 2u, // Copy positions and TBN from a vertex capture instead of transforming mesh vertices.
 			BAKE_REST = 4u, // With BAKE_CAPTURED: also copy the capture's rest block (vertex() inputs) after the TBN block.
 			BAKE_INDICES_ONLY = 8u, // MODE_INDEXED: write instance_count copies of the indices, no vertices.
+			BAKE_REST_SOURCE = 16u, // With BAKE_REST: the rest block is the source mesh's V vertices, not the capture's.
 		};
 		MultimeshMergeShaderRD shader;
 		RID version;

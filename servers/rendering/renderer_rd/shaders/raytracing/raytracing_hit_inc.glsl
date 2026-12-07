@@ -417,6 +417,16 @@ bool fetch_rest_attributes(in GeometryData geom, vec2 hit_attribs, out vec3 r_ve
 	GeometryData rest = geom;
 	rest.vertex_address = geom.vertex_address + uint64_t(geom.rest_byte_offset);
 	rest.flags &= ~FLAG_COMPRESSED;
+	if ((geom.flags & FLAG_REST_SOURCE) != 0u) {
+		// One block of the source's V vertices for every copy, in the copy's space (FLAG_INSTANCE_XFORM put the
+		// copy's transform into the model matrices).
+		i0 = rt_attribute_vertex(geom, i0);
+		i1 = rt_attribute_vertex(geom, i1);
+		i2 = rt_attribute_vertex(geom, i2);
+		uint source_vertices = rt_attribute_vertex(geom, geom.vertex_count - 1u) + 1u;
+		rest.normal_byte_offset = geom.normal_byte_offset == OFFSET_NONE ? OFFSET_NONE : source_vertices * 12u;
+		rest.tangent_byte_offset = geom.tangent_byte_offset == OFFSET_NONE ? OFFSET_NONE : source_vertices * 12u;
+	}
 	Uint32Buffer vb = Uint32Buffer(rest.vertex_address);
 	vec3 p0 = uintBitsToFloat(uvec3(vb.v[i0 * 3u], vb.v[i0 * 3u + 1u], vb.v[i0 * 3u + 2u]));
 	vec3 p1 = uintBitsToFloat(uvec3(vb.v[i1 * 3u], vb.v[i1 * 3u + 1u], vb.v[i1 * 3u + 2u]));
