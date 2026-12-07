@@ -39,6 +39,7 @@
 #include "core/templates/vector.h"
 #include "servers/rendering/renderer_rd/bindless_block.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_plan.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_scheduler.h"
@@ -78,6 +79,7 @@ namespace RendererSceneRenderImplementation {
 
 class RenderForwardClustered;
 class SceneShaderRaytracing;
+class RTDisplacementDicer;
 
 // Must match GLSL GeometryData (std430, 160 bytes, 8-byte alignment).
 struct alignas(8) RT_GeometryData {
@@ -780,6 +782,12 @@ enum {
 	// A cage tet entry shared by every record of a MultiMesh: the record is the cage record table's entry for the hit
 	// instance (RaytracingParams::rt_cage_records), not the primitive's.
 	RT_GEOM_FLAG_CAGE_RECORD = 1024u,
+	// A merged MultiMesh of N copies of a V-vertex source: the attribute buffer is the source's, read at vertex i % V
+	// (rt_attribute_vertex()), V = vertex_count / (primitive_count / instance_data_primitive_divisor).
+	RT_GEOM_FLAG_SHARED_ATTRIBUTES = 2048u,
+	// With RT_GEOM_FLAG_REST and RT_GEOM_FLAG_INSTANCE_XFORM: the rest block is the source mesh's V vertices in its own
+	// space, read at rt_attribute_vertex(), instead of every copy's vertex() inputs in node space.
+	RT_GEOM_FLAG_REST_SOURCE = 4096u,
 };
 
 // Facing state of the path traced triangles of one TLAS instance.
@@ -939,6 +947,8 @@ struct RTDecalCandidate {
 };
 
 // Inputs for a surface backed by a per-frame-deformed vertex buffer.
+struct RTOmmEntry;
+
 struct RTDeformedGeometrySource {
 	RID *cache_handle = nullptr; // RTDeformedCacheEntry handle of the surface; a new entry is made when it isn't valid.
 	// Vertex buffer (object-space positions) the BLAS is built / refit against. Invalid for a capture not recorded
@@ -959,6 +969,15 @@ struct RTDeformedGeometrySource {
 	// Mesh LOD level whose indices the BLAS takes (rendering/pathtracing/mesh_lod; captures only: a level indexes the
 	// mesh's own vertices, which the capture holds whole).
 	uint32_t lod = 0;
+	// The capture is of the surface's dice mesh (tessellated displacement): its geometry comes from that mesh surface,
+	// its topology changes every capture, and its points have no previous positions of their own.
+	void *dice_surface = nullptr;
+	// A built opacity micromap of the surface's LOD 0 triangles (captured surfaces, render_raytracing_omm.cpp): the
+	// capture keeps the mesh's triangle order, so the classic BLAS carries it.
+	RTOmmEntry *omm = nullptr;
+	// Cluster LOD (RTClusterLod): the frame's view and the instance's transform; no view, no cut.
+	const RTClusterLodView *cluster_lod_view = nullptr;
+	Transform3D cluster_lod_transform;
 
 	// False for static surfaces, which are traced from their mesh buffers.
 	bool is_deformed() const { return captured || current_vb.is_valid(); }
@@ -970,6 +989,7 @@ struct RTMaterialData {
 	uint32_t global_buffer_index = UINT32_MAX;
 	uint32_t rt_sbt_offset = 0;
 	bool is_custom_shader = false;
+	float alpha_scissor_threshold = 0.5f; // A custom shader's alpha_scissor_threshold uniform (opacity micromaps).
 	RID uniform_buffer; // Buffer pointer for mats > 512 bytes.
 	uint32_t uniform_pool_slot = UINT32_MAX; // Index into the material UBO pool, or UINT32_MAX (unused)
 	RID albedo_texture_rd;
@@ -1037,6 +1057,8 @@ struct RTDeformedCacheEntry {
 	uint32_t cached_surface_counter = 0;
 	uint32_t cached_lod = 0; // The mesh LOD level owned_ib holds (RTDeformedGeometrySource::lod).
 	uint64_t cached_buffer_id = 0; // RID id of the deformed vertex buffer at the time of build.
+	uint64_t cached_omm_serial = 0; // RTOmmEntry::serial the BLAS carries, 0 for none.
+	RID cached_cluster_dag; // The cluster LOD hierarchy's index buffer owned_ib copies (RTClusterLod), else invalid.
 	bool blas_built_once = false; // True once the BLAS has been fully built; subsequent ticks can refit.
 
 	RID owned_vb_full;
@@ -1064,6 +1086,12 @@ struct RTDeformedCacheEntry {
 	uint32_t lss_point_count = 0;
 	uint32_t lss_segment_count = 0;
 	bool lss_checked = false; // The surface's index layout was checked (since its last BLAS rebuild).
+
+	// Cluster BLAS rebuilt every frame (RTClusters), or null: ptr->blas is then that cluster BLAS's view, owned by
+	// RTClusters and never freed as a plain BLAS.
+	RTClusterInstance *cluster_instance = nullptr;
+	// ptr->blas is a dice mesh's cluster BLAS (RTDisplacementDicer::get_cluster_blas()), owned by the dicer.
+	bool dice_cluster = false;
 };
 
 // A surface whose raster vertex() output is captured for the path tracer this frame.
@@ -1075,6 +1103,12 @@ struct RTCaptureRequest {
 	bool recorded = false; // Set by the renderer once the capture draw is recorded; unrecorded requests count as pending.
 	bool committed = false; // Set by build_tlas once the recorded capture replaced the surface's kept capture.
 	void *cage_corners = nullptr; // Mesh surface drawn in place of the surface's own: its tetrahedral cage's corners.
+	// Mesh surface drawn in place of the surface's own: its dice mesh (tessellated displacement), drawn with the
+	// vertex count the dicing wrote (RenderRaytracing::get_dice_draw_args).
+	void *dice_surface = nullptr;
+	// A MultiMesh record diced on its own (near the camera): the drawn instance the dice mesh is captured as, written
+	// alone (DrawParams::vertex_count 0). UINT32_MAX for a mesh surface's dice mesh.
+	uint32_t dice_record = UINT32_MAX;
 };
 
 // Inputs of the plan passes of one view, read once per frame. Plans read engine state only through these and
@@ -1143,6 +1177,16 @@ struct RTMergeBakeInputs {
 	uint32_t lod = 0;
 };
 
+// Replicated indices of one source surface and LOD, held by the merged MultiMesh entries tracing it (refs). copies
+// only grows: a merge with more copies starts a bigger buffer, older entries keep theirs until they let it go.
+struct RTSharedReplicatedIndices {
+	RID buffer;
+	uint32_t copies = 0; // Copies the buffer holds indices for.
+	uint32_t refs = 0;
+	bool filled = false; // Written by a merge dispatch (MergeShader::BAKE_INDICES_ONLY).
+	bool retired = false; // A bigger buffer replaced it for new entries; freed with its last ref.
+};
+
 // Cache entry for a per-(MultiMesh, surface) merged BLAS.
 // Vertex data (positions, normals, tangents, mesh attributes) is baked per instance; instance
 // color and custom data are read from the instance records at hit time.
@@ -1152,13 +1196,12 @@ struct RTMergedMMEntry {
 	RID merged_vtx_buffer;
 	uint32_t vtx_capacity_bytes = 0;
 
-	// Merged attribute buffer: [UV + color × N*V] replicated per instance.
-	RID merged_attr_buffer;
-	uint32_t attr_capacity_bytes = 0;
+	// Attributes (UVs, colours, CUSTOM0-3) are not copied: the hit reads the source mesh's at the copy's own vertex
+	// (RT_GEOM_FLAG_SHARED_ATTRIBUTES), like a dynamic BLAS that only writes positions.
 
-	// Replicated index buffer: uint32 N*I entries (invalid if non-indexed).
-	RID replicated_idx_buffer;
-	uint32_t idx_capacity = 0;
+	// Replicated index buffer (uint32, copy r's indices offset by r * V), shared by every merge of the same source
+	// surface and LOD: this entry's BLAS reads its first N * I indices. Null if non-indexed.
+	RTSharedReplicatedIndices *shared_indices = nullptr;
 
 	RID prev_pos_buffer; // Previous-frame float3 positions (N*V) for motion vectors.
 	uint64_t prev_pos_address = 0; // Device address of prev_pos_buffer, taken when it is allocated.
@@ -1169,6 +1212,7 @@ struct RTMergedMMEntry {
 	uint32_t last_mm_count = 0;
 	uint32_t last_surface_counter = 0;
 	bool last_has_rest = false; // The merged buffer holds a rest block (RTMergeBakeInputs::has_rest).
+	bool last_rest_from_source = false; // That rest block is the source mesh's V vertices (RT_GEOM_FLAG_REST_SOURCE).
 	uint32_t last_lod = 0; // The LOD level the replicated index buffer holds (RTMergeBakeInputs::lod).
 	uint32_t last_used_frame = 0;
 	uint64_t cached_mm_last_change = 0;
@@ -1178,6 +1222,9 @@ struct RTMergedMMEntry {
 	bool surface_valid = false; // Cleared by structure changes; `surface` is rebuilt by the next traced use.
 	RTMergeBillboardParams baked_billboard; // Billboard inputs of the last bake (camera-dependent entries only).
 	RTCaptureState capture; // Vertex capture held by this entry, for captured MultiMesh and particle surfaces.
+	// Cluster BLAS rebuilt every frame (RTClusters), or null: blas is then that cluster BLAS's view, owned by
+	// RTClusters and never freed as a plain BLAS.
+	RTClusterInstance *cluster_instance = nullptr;
 };
 
 // Surface of one geometry instance of a base resource: a camera-dependent merged MultiMesh surface (the bake
@@ -1219,11 +1266,12 @@ struct RTOmmKey {
 	uint32_t uv_offset[2] = {};
 	uint32_t albedo_alpha = 0;
 	uint32_t threshold = 0;
+	uint32_t opaque_unknown = 0; // 1: the shader may cut elsewhere (render_mode rt_opacity_albedo), opaque is unknown-opaque.
 
 	bool operator==(const RTOmmKey &p_other) const {
 		return mesh_id == p_other.mesh_id && surface_index == p_other.surface_index && surface_counter == p_other.surface_counter && texture_id == p_other.texture_id &&
 				uv_scale[0] == p_other.uv_scale[0] && uv_scale[1] == p_other.uv_scale[1] && uv_offset[0] == p_other.uv_offset[0] && uv_offset[1] == p_other.uv_offset[1] &&
-				albedo_alpha == p_other.albedo_alpha && threshold == p_other.threshold;
+				albedo_alpha == p_other.albedo_alpha && threshold == p_other.threshold && opaque_unknown == p_other.opaque_unknown;
 	}
 
 	static uint32_t hash(const RTOmmKey &p_key) {
@@ -1237,6 +1285,7 @@ struct RTOmmKey {
 		h = hash_murmur3_one_32(p_key.uv_offset[1], h);
 		h = hash_murmur3_one_32(p_key.albedo_alpha, h);
 		h = hash_murmur3_one_32(p_key.threshold, h);
+		h = hash_murmur3_one_32(p_key.opaque_unknown, h);
 		return hash_fmix32(h);
 	}
 };
@@ -1252,6 +1301,7 @@ struct RTOmmEntry {
 	State state = STATE_QUEUED;
 	uint64_t serial = 0; // Unique over the run; mesh group keys refer to it by this.
 	uint64_t ticket = 0; // The readback in flight.
+	uint64_t built_frame = 0; // RD frame of the build; cluster templates read it by address only from the next one.
 	uint32_t primitive_count = 0;
 	uint32_t last_used_frame = 0;
 	RID setup_buffer;
@@ -1260,6 +1310,7 @@ struct RTOmmEntry {
 	LocalVector<RD::MicromapUsage> index_usages; // The primitives' references per level, special indices left out.
 	RTSurfaceData *surface = nullptr; // The surface's own BLAS with the micromap, for single-surface and expanded MultiMesh instances.
 	LocalVector<RTMeshGroupKey> groups; // The mesh group BLASes that carry it.
+	LocalVector<RID> deformed_blases; // Captured surfaces' classic BLASes built with it (RD frees them with it).
 	uint32_t descriptors = 0;
 	uint32_t special_primitives = 0;
 	uint64_t micromap_bytes = 0;
@@ -1544,6 +1595,7 @@ struct RTViewportState {
 };
 
 class RenderRaytracing {
+	friend class RTDisplacementDicer;
 	friend class RenderForwardClustered;
 	friend class RenderForwardClusteredPT;
 	friend class RTTlasBuilder;
@@ -1584,6 +1636,8 @@ class RenderRaytracing {
 			BAKE_TBN = 1u, // Bake normals and tangents.
 			BAKE_CAPTURED = 2u, // Copy positions and TBN from a vertex capture instead of transforming mesh vertices.
 			BAKE_REST = 4u, // With BAKE_CAPTURED: also copy the capture's rest block (vertex() inputs) after the TBN block.
+			BAKE_INDICES_ONLY = 8u, // MODE_INDEXED: write instance_count copies of the indices, no vertices.
+			BAKE_REST_SOURCE = 16u, // With BAKE_REST: the rest block is the source mesh's V vertices, not the capture's.
 		};
 		MultimeshMergeShaderRD shader;
 		RID version;
@@ -1645,6 +1699,9 @@ class RenderRaytracing {
 		uint32_t request = UINT32_MAX; // Capture recorded this view; UINT32_MAX keeps the entry's last capture.
 		bool rebuild = false; // Rebuild the BLAS from the new capture instead of refitting it.
 		RTVertexCapture::Stamps inputs; // Committed to the entry once the request is recorded.
+		void *dice_surface = nullptr; // The entry is built from the surface's dice mesh (tessellated displacement).
+		uint32_t dice_record = UINT32_MAX; // A MultiMesh record diced on its own; its binding is in dice_record_bindings.
+		uint32_t next_record = UINT32_MAX; // The surface's next record binding in dice_record_bindings.
 	};
 	struct CaptureCandidate {
 		const void *surf = nullptr; // RenderForwardClustered::GeometryInstanceSurfaceDataCache.
@@ -1720,6 +1777,7 @@ class RenderRaytracing {
 	static_assert(sizeof(CageJob) == 80, "Must match Job in tet_cage_transforms.glsl.");
 	LocalVector<CageJob> cage_jobs;
 	uint32_t cage_record_count = 0; // Records in this view's cage block.
+	uint32_t cage_records_size = 0; // Bytes of one record in cage_records_buffer (the driver's instance record size).
 	// Tet entries shared by every record of a MultiMesh surface, by (surface, mirrored): their first entry.
 	struct CageEntryKey {
 		const void *surf = nullptr;
@@ -1754,7 +1812,7 @@ class RenderRaytracing {
 	} cage_shader;
 	void _collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size);
 	void _update_cage_table();
-	bool _write_cage_transforms(RTViewportState *p_state);
+	bool _write_cage_transforms(RTViewportState *p_state, uint32_t p_key_base);
 	// The sky's importance map for its light sample (sky_importance.glsl). Variant 1 reads an array radiance map.
 	struct SkyImportanceShader {
 		SkyImportanceShaderRD shader;
@@ -1785,6 +1843,8 @@ class RenderRaytracing {
 	// True when _commit_capture would return a binding for p_surf, without committing.
 	bool _peek_captured(const void *p_surf, const LocalVector<RTCaptureRequest> &p_captures) const;
 	CaptureBinding *_commit_capture(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded);
+	CaptureBinding *_commit_binding(CaptureBinding *p_binding, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded);
+	void _fill_captured_source(const void *p_surf, CaptureBinding &p_binding, const RTCaptureRequest *p_recorded, RTDeformedGeometrySource &r_source);
 	bool _resolve_captured_source(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTDeformedGeometrySource &r_source);
 	bool _resolve_captured_mm(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RID &r_entry, RTSchedulerAction &r_action, RTMergeBakeInputs &r_bake);
 	void _snapshot_captured_positions(RTMergedMMEntry &r_entry, uint32_t p_point_count);
@@ -1853,6 +1913,8 @@ class RenderRaytracing {
 	const RTCaptureState *_peek_live_capture_state(RID p_entry, bool p_merged, uint32_t p_frame) const;
 	// Binds or schedules the captures planned for p_inst in record p_index; memoizes their entries in the record.
 	void _apply_capture_instance(const RTPlanContext &p_ctx, RTViewportState *p_state, const void *p_inst, RTPlanArena &r_arena, uint32_t p_index);
+	bool _apply_dice_records(const RTPlanContext &p_ctx, RTViewportState *p_state, const void *p_inst, const RTInstanceSource &p_source, const RTPlanCapture &p_capture,
+			const RTMMSurfaceKey &p_key, const Transform3D &p_capture_transform, const AABB &p_aabb);
 	HashMap<RTMMSurfaceKey, RID> &_capture_entry_map(RTViewportState *p_state, uint8_t p_capture_flags);
 	RID _resolve_capture_entry(RTViewportState *p_state, const RTMMSurfaceKey &p_key, RTPlanCapture &r_capture);
 	const RTMaterialData *_plan_surface_material(const RTPlanContext &p_ctx, const void *p_surf, uint32_t &r_slot, uint16_t &r_counter);
@@ -1865,6 +1927,10 @@ class RenderRaytracing {
 	void _free_mesh_group(const RTMeshGroupKey &p_key);
 
 	// Opacity micromaps (render_raytracing_omm.cpp), with rendering/pathtracing/opacity_micromaps.
+	// Cluster acceleration structures (render_raytracing_clusters.cpp), with
+	// rendering/pathtracing/cluster_acceleration_structures.
+	RTClusters clusters;
+
 	bool omm_enabled = false;
 	float omm_scale = 2.0f;
 	uint32_t omm_max_level = 10;
@@ -1879,6 +1945,26 @@ class RenderRaytracing {
 	// Changes when a micromap lands or goes, so persistent slots are written again with or without it.
 	uint64_t omm_version = 0;
 	RID omm_sampler;
+	// MultiMesh records near enough to dice on their own, per surface this view: the merged capture collapses them
+	// (capture_skip_records) and each traces its own dice mesh as a TLAS instance of its own.
+	struct DiceRecordSet {
+		uint64_t hash = 0; // Of the records selected when the merged capture was last asked for.
+		uint64_t last_frame = 0;
+	};
+	HashMap<const void *, DiceRecordSet> dice_record_sets; // By surface cache; kept across frames.
+	struct DiceSkip {
+		uint32_t request = UINT32_MAX; // The merged capture's request this view.
+		uint32_t first = 0; // Records it collapses, in capture_skip_records.
+		uint32_t count = 0;
+	};
+	HashMap<const void *, DiceSkip> dice_skips; // Per-view scratch, by surface cache.
+	LocalVector<uint32_t> capture_skip_records; // Per-view scratch: records merged captures collapse.
+	RID capture_skip_buffer;
+	uint32_t capture_skip_capacity = 0;
+	LocalVector<CaptureBinding> dice_record_bindings; // Per-view scratch, chained by next_record.
+	HashMap<const void *, uint32_t> dice_record_first; // Per-view scratch: a surface's first record binding.
+	RTDisplacementDicer *dicer = nullptr; // Owned by the renderer; null where meshes have no device addresses.
+
 	struct OmmShader {
 		enum Mode {
 			MODE_PYRAMID_BASE,
@@ -1977,8 +2063,28 @@ class RenderRaytracing {
 		LocalVector<uint8_t> masks;
 		LocalVector<uint32_t> sbt_offsets; // 0 = default material hit group
 		LocalVector<uint32_t> custom_indices;
+		// Streaming cell of each entry (RenderingServer.instance_set_streaming_cell): its partitioned TLAS partition.
+		// Filled lazily: entries past its end, and every entry while no cell was pushed, have none (-1).
+		LocalVector<int32_t> groups;
+
+		_FORCE_INLINE_ int32_t get_group(uint32_t p_index) const { return p_index < groups.size() ? groups[p_index] : -1; }
+		// The group of the entry just pushed.
+		void set_last_group(int32_t p_group) {
+			if (p_group < 0 && groups.is_empty()) {
+				return;
+			}
+			while (groups.size() + 1 < blass.size()) {
+				groups.push_back(-1);
+			}
+			if (groups.size() < blass.size()) {
+				groups.push_back(p_group);
+			} else if (!blass.is_empty()) {
+				groups[blass.size() - 1] = p_group;
+			}
+		}
 
 		void clear() {
+			groups.clear();
 			blass.clear();
 			transforms.clear();
 			flags.clear();
@@ -1989,6 +2095,7 @@ class RenderRaytracing {
 
 		// Like clear(), but also frees the allocations.
 		void reset() {
+			groups.reset();
 			blass.reset();
 			transforms.reset();
 			flags.reset();
@@ -1999,6 +2106,9 @@ class RenderRaytracing {
 
 		// Drops the entries from p_size on.
 		void truncate(uint32_t p_size) {
+			if (groups.size() > p_size) {
+				groups.resize(p_size);
+			}
 			blass.resize(p_size);
 			transforms.resize(p_size);
 			flags.resize(p_size);
@@ -2014,6 +2124,7 @@ class RenderRaytracing {
 			masks.push_back(p_mask);
 			sbt_offsets.push_back(p_src.sbt_offsets[p_index]);
 			custom_indices.push_back(p_src.custom_indices[p_index]);
+			set_last_group(p_src.get_group(p_index));
 		}
 	};
 	RTInstanceArrays tlas_instances;
@@ -2128,7 +2239,8 @@ class RenderRaytracing {
 			uint32_t p_cache_key,
 			RTSurfaceData *r_surf_data,
 			LocalVector<RID> &r_dirty_blas_list,
-			uint32_t p_lod = 0);
+			uint32_t p_lod = 0,
+			RTOmmEntry *p_omm = nullptr);
 	// A static surface at one of Godot's mesh LOD levels (1 and up), shared by the instances tracing it.
 	RTSurfaceData *process_surface_lod(
 			const void *p_surf,
@@ -2221,6 +2333,12 @@ public:
 			uint8_t p_mask, uint32_t p_sbt_offset, uint32_t p_flags, uint32_t p_mm_record);
 	bool has_cage_gpu_records() const { return cage_gpu_records; }
 	bool is_cage_animated_surface(const void *p_surf, RTVertexCapture::Mode p_mode) const;
+	RTDisplacementDicer *get_dicer() const { return dicer; }
+	void set_dicer(RTDisplacementDicer *p_dicer) { dicer = p_dicer; }
+	RID get_capture_skip_buffer() const { return capture_skip_buffer; }
+	// The MultiMesh records of p_surf diced on their own this view, with captures to trace: geometry sources for
+	// RTTlasBuilder, which adds each as a TLAS instance of its own. r_records gets the drawn record of each.
+	void get_dice_record_sources(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, LocalVector<RTDeformedGeometrySource> &r_sources, LocalVector<uint32_t> &r_records);
 	// Changes whenever the vertex capture mode does; surfaces eligible for capture change with it.
 	uint32_t get_capture_mode_version() const { return capture_mode_version; }
 
