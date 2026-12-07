@@ -97,6 +97,22 @@ float rt_cone_uv_lod = RT_TEXTURE_LOD_BASE;
 float rt_cone_footprint_log2 = RT_TEXTURE_LOD_BASE;
 float rt_cone_width = 0.0; // The cone's width at the hit (m), across the ray: a pixel's footprint, as raster's.
 
+// RAY_PATH_FOOTPRINT: the area a path's sample stands for where it meets this surface, as its width (m). The ray cone
+// keeps the eye's spread over bounces (rt_texture_cone()), right for a mirror. After a diffuse scatter the sample
+// stands for far more: Muller et al.'s area spread ("Real-time Neural Radiance Caching for Path Tracing", SIGGRAPH
+// 2021, sec. 5) of one segment is d^2 / (p cos), and a cosine lobe's density p is at most 1 / pi, so the width is at
+// least d sqrt(pi); the segment's length d is taken, below that bound. Materials draw detail finer than this as its
+// mean at such hits (shader level of detail, Akenine-Moller et al., JCGT 10(1), 2021), since the light the path
+// carries back averages it anyway. Only the last segment counts, which errs toward detail at later bounces.
+float rt_path_footprint() {
+	float w = rt_cone_footprint_log2 > -1e29 ? exp2(rt_cone_footprint_log2) : 0.0;
+	uint f = payload.packed_bounces_flags;
+	if (!is_shadow_ray(f) && get_total_bounces(f) > 0u && rt_ray_is_diffuse(f)) {
+		w = max(w, gl_HitTEXT);
+	}
+	return w;
+}
+
 vec4 sample_bindless_texture(uint tex_idx, vec2 uv) {
 	// The samplers are the render buffers' own (bindings 16-27), so their mipmap bias (the
 	// upscaler's render-to-display ratio, TAA's and the project's) applies here as in raster,
