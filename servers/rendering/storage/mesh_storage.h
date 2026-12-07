@@ -107,6 +107,8 @@ public:
 	virtual String mesh_get_path(RID p_mesh) const = 0;
 
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) = 0;
+	virtual void mesh_set_ray_proxy_mesh(RID p_mesh, RID p_ray_proxy_mesh) = 0;
+	virtual void mesh_set_ray_proxy_size(RID p_mesh, float p_size) = 0;
 
 	virtual void mesh_surface_remove(RID p_mesh, int p_surface) = 0;
 	virtual void mesh_clear(RID p_mesh) = 0;

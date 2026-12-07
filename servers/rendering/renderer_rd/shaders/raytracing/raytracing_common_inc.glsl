@@ -45,10 +45,25 @@ rt_launch_band;
 // lane, bits 2-7 = shadow-caster groups.
 #define RT_VIS_MASK 0x01u
 #define RT_TMASK_TRANSPARENT 0x02u
+#ifdef RT_RAY_PROXIES
+// Ray proxies (RenderingServer.mesh_set_ray_proxy_mesh): bit 7 is the diffuse bounce lane, five shadow-caster groups.
+// Every instance a bounce ray meets carries it, except the exact surfaces of an instance with a proxy, whose proxy
+// surfaces carry it alone (RTTlasBuilder::_instance_masks).
+#define RT_SHADOW_GROUPS_MASK 0x7Cu
+#define RT_PROXY_BOUNCE_MASK 0x80u
+#else
 #define RT_SHADOW_GROUPS_MASK 0xFCu
+#endif
 // Bounce rays also meet shadow-only instances (hidden from the camera, as in raster), so
 // a hidden wall or ceiling still bounces light back into the room.
 #define RT_BOUNCE_MASK (RT_VIS_MASK | RT_SHADOW_GROUPS_MASK)
+// A path segment's mask from its flags (rt_ray_is_diffuse()): diffuse bounces trace the ray proxies, specular ones (a
+// mirror-like puddle or window showing a grove) the exact geometry, as Assassin's Creed Shadows keeps specular exact.
+#ifdef RT_RAY_PROXIES
+#define RT_PATH_BOUNCE_MASK(m_flags) (rt_ray_is_diffuse(m_flags) ? RT_PROXY_BOUNCE_MASK : RT_BOUNCE_MASK)
+#else
+#define RT_PATH_BOUNCE_MASK(m_flags) RT_BOUNCE_MASK
+#endif
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
 #define RT_SAMPLE_MODE_SHIFT 26u

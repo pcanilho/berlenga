@@ -2315,6 +2315,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			RD::get_singleton()->get_opacity_micromap_capabilities().supported) {
 		defines += "\n#define RT_OMM_2STATE_INDIRECT\n";
 	}
+	// Diffuse bounces trace the ray proxies (RT_PATH_BOUNCE_MASK in raytracing_common_inc.glsl).
+	if (GLOBAL_GET("rendering/pathtracing/ray_proxies")) {
+		defines += "\n#define RT_RAY_PROXIES\n";
+	}
 	// Texture streaming: closest hits report the mip they sample (rt_streaming_report()).
 	if (GLOBAL_GET("rendering/textures/streaming/enabled")) {
 		defines += "\n#define RT_TEXTURE_STREAMING\n";

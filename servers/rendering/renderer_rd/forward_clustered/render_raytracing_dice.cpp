@@ -261,7 +261,7 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
-	if (!enabled || !surf->shader || !surf->shader->rt_capture.displaces || surf->owner->mesh_instance.is_valid() ||
+	if (!enabled || surf->rt_ray_proxy || !surf->shader || !surf->shader->rt_capture.displaces || surf->owner->mesh_instance.is_valid() ||
 			surf->primitive != RSE::PRIMITIVE_TRIANGLES) {
 		return nullptr;
 	}
@@ -573,7 +573,7 @@ void RTDisplacementDicer::_dice_select_records(const void *p_surf, const RTInsta
 	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
-	if (!enabled || max_records == 0 || !surf->shader || !surf->shader->rt_capture.displaces || surf->primitive != RSE::PRIMITIVE_TRIANGLES || dice_view_px <= 0.0f) {
+	if (!enabled || max_records == 0 || surf->rt_ray_proxy || !surf->shader || !surf->shader->rt_capture.displaces || surf->primitive != RSE::PRIMITIVE_TRIANGLES || dice_view_px <= 0.0f) {
 		return;
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();

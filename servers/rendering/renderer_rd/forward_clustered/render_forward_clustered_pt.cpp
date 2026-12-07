@@ -1419,7 +1419,7 @@ void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_rend
 			continue;
 		}
 		for (GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
-			if (!surf->shader || !surf->shader->rt_capture.displaces || surf->raster_dice_frame == frame ||
+			if (surf->rt_ray_proxy || !surf->shader || !surf->shader->rt_capture.displaces || surf->raster_dice_frame == frame ||
 					surf->raster_dice_copies_frame == frame) {
 				continue;
 			}

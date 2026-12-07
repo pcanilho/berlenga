@@ -1598,15 +1598,25 @@ void RenderRaytracing::prepare_frame() {
 // Surface processing
 // ---------------------------------------------------------------------------
 
+RID RenderRaytracing::surface_mesh(const void *p_surf) {
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	if (surf->rt_ray_proxy) {
+		return surf->rt_mesh;
+	}
+	RID mesh = surf->owner->data->base;
+	if (surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
+		mesh = RendererRD::MeshStorage::get_singleton()->multimesh_get_mesh(mesh);
+	}
+	return mesh;
+}
+
 void RenderRaytracing::_surface_cache_key(const void *p_surf, uint32_t &r_cache_key, uint32_t &r_mesh_rid_version) {
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
-	RID mesh_rid = surf->owner->data->base;
-	if (surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
-		RID underlying = RendererRD::MeshStorage::get_singleton()->multimesh_get_mesh(mesh_rid);
-		if (underlying.is_valid()) {
-			mesh_rid = underlying;
-		}
+	RID mesh_rid = surface_mesh(p_surf);
+	if (mesh_rid.is_null()) {
+		mesh_rid = surf->owner->data->base;
 	}
 	r_cache_key = (mesh_rid.get_local_index() << 8) | (surf->surface_index & 0xFF);
 	r_mesh_rid_version = get_rid_version(mesh_rid);
@@ -2294,7 +2304,8 @@ bool RenderRaytracing::is_capture_surface(const void *p_surf, RTVertexCapture::M
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
 	const RenderForwardClustered::GeometryInstanceForwardClustered *inst = surf->owner;
-	if (!surf->rt_base_pass || !surf->shader || !inst || !inst->data || inst->rt_procedural ||
+	// Ray proxies are static stand-ins: their vertex() is never captured.
+	if (!surf->rt_base_pass || surf->rt_ray_proxy || !surf->shader || !inst || !inst->data || inst->rt_procedural ||
 			!RTVertexCapture::needs_capture(surf->shader->rt_capture, p_mode)) {
 		return false;
 	}
@@ -2330,7 +2341,7 @@ void RenderRaytracing::set_rest_view(const RenderDataRD *p_render_data) {
 bool RenderRaytracing::is_rest_surface(const void *p_surf, bool p_off_view) const {
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
-	if (rest_view.distance <= 0.0f || !surf->shader || !surf->shader->rt_capture.far_rest || !surf->owner) {
+	if (rest_view.distance <= 0.0f || surf->rt_ray_proxy || !surf->shader || !surf->shader->rt_capture.far_rest || !surf->owner) {
 		return false;
 	}
 	const AABB &aabb = surf->owner->transformed_aabb;
@@ -2380,10 +2391,7 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 	// Built at the start of the next view: reading the mesh back stalls the GPU, which can't happen inside a pass.
 	CageRequest request;
 	request.cache_key = cache_key;
-	request.mesh = surf->owner->data->base;
-	if (surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
-		request.mesh = RendererRD::MeshStorage::get_singleton()->multimesh_get_mesh(request.mesh);
-	}
+	request.mesh = surface_mesh(surf);
 	request.surface_index = surf->surface_index;
 	cage_requests.push_back(request);
 	r_pending = true;
@@ -6591,9 +6599,13 @@ private:
 		bool camera_visible = false;
 		uint8_t opaque = 0;
 		uint8_t shadow = 0;
+		uint8_t proxy = 0; // Ray proxy surfaces: RT_PROXY_BIT alone, or 0 (see _instance_masks).
 
 		// Transparent surfaces use the transparent camera lane.
-		uint8_t for_surface(bool p_transparent) const {
+		uint8_t for_surface(bool p_transparent, bool p_ray_proxy = false) const {
+			if (p_ray_proxy) {
+				return proxy;
+			}
 			return p_transparent ? uint8_t((camera_visible ? RT_MASK_TRANSPARENT : 0) | shadow) : opaque;
 		}
 	};
@@ -6675,6 +6687,11 @@ private:
 	float lod_threshold = 0.0f;
 	float lod_distance_multiplier = 1.0f;
 	bool lod_orthogonal = false;
+	// Ray proxy shadow band: a camera pixel's width (m) at distance d is proxy_pixel_base + proxy_pixel_slope * d.
+	bool proxy_shadows = false;
+	float proxy_pixel_base = 0.0f;
+	float proxy_pixel_slope = 0.0f;
+	Vector3 proxy_camera;
 	Vector3 lod_camera;
 	// Streaming cell of the instance whose TLAS entries are being pushed (_push_tlas_instance), -1 for none.
 	int32_t partition_group = -1;
@@ -6741,7 +6758,7 @@ private:
 		return (p_tlas_mask & state->shadow_groups.self_shadow_bit) != 0 ? uint32_t(RT_GEOM_FLAG_SELF_SHADOWING) : 0u;
 	}
 	static InstanceKind _instance_kind(const Instance *p_inst);
-	static InstanceMasks _plan_masks(const RTPlanKey &p_key) { return { p_key.camera_visible, p_key.mask_opaque, p_key.mask_shadow }; }
+	static InstanceMasks _plan_masks(const RTPlanKey &p_key) { return { p_key.camera_visible, p_key.mask_opaque, p_key.mask_shadow, p_key.mask_proxy }; }
 
 	void _register_shadow_groups();
 	InstanceMasks _instance_masks(const Instance &p_inst) const;
@@ -6838,6 +6855,14 @@ RTTlasBuilder::RTTlasBuilder(RenderRaytracing &p_rt, const RenderDataRD *p_rende
 			cluster_lod_view.threshold = 2.0f * pixel_error / (height * Math::abs(projection.columns[1][1]));
 			cluster_lod_view.z_near = MAX(p_render_data->scene_data->z_near, 0.001f);
 		}
+		const Projection &proxy_proj = p_render_data->scene_data->cam_projection;
+		const int proxy_height = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_internal_size().y : 0;
+		if (rt_ray_proxies_enabled() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ray_proxy_shadows") && proxy_height > 0 && proxy_proj.columns[1][1] != 0.0f) {
+			proxy_shadows = true;
+			const float pixel = 2.0f / (Math::abs(float(proxy_proj.columns[1][1])) * float(proxy_height));
+			(p_render_data->scene_data->cam_orthogonal ? proxy_pixel_base : proxy_pixel_slope) = pixel;
+			proxy_camera = p_render_data->scene_data->main_cam_transform.origin;
+		}
 	}
 	for (const RTCaptureRequest &capture : r_captures) {
 		pending_surface_count += capture.recorded ? 0 : 1;
@@ -6884,6 +6909,7 @@ void RTTlasBuilder::prewarm_instances() {
 		record.key.camera_visible = masks.camera_visible;
 		record.key.mask_opaque = masks.opaque;
 		record.key.mask_shadow = masks.shadow;
+		record.key.mask_proxy = masks.proxy;
 		record.key.transparency = uint8_t(rt_instance_transparency(_instance_alpha(*inst)));
 		record.key.surfaces_version = inst->rt_surfaces_version;
 		if (!_plan_mesh_instance(ctx, rt.plan_workspace.serial, *inst, prewarm_arena, i)) {
@@ -6965,6 +6991,7 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 		key.camera_visible = masks.camera_visible;
 		key.mask_opaque = masks.opaque;
 		key.mask_shadow = masks.shadow;
+		key.mask_proxy = masks.proxy;
 		key.transparency = uint8_t(rt_instance_transparency(_instance_alpha(*inst)));
 	}
 
@@ -7252,6 +7279,7 @@ void RTTlasBuilder::finish() {
 // Collected from every light this frame so instance masks and light shadow_ray_masks agree (see RTShadowGroupTable).
 void RTTlasBuilder::_register_shadow_groups() {
 	state->shadow_groups.reset();
+	state->shadow_groups.max_groups = rt_ray_proxies_enabled() ? 5 : 6;
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	const PagedArray<RID> *light_lists[] = { render_data->lights, render_data->rt_lights };
 	for (const PagedArray<RID> *lights : light_lists) {
@@ -7274,6 +7302,29 @@ RTTlasBuilder::InstanceMasks RTTlasBuilder::_instance_masks(const Instance &p_in
 		masks.shadow = state->shadow_groups.group_bits_for_layers(p_inst.layer_mask);
 	}
 	masks.opaque |= masks.shadow;
+	// Ray proxies (Assassin's Creed Shadows, SIGGRAPH 2025 Advances: diffuse GI traces opaque cards scaled by average
+	// opacity): diffuse bounces trace RT_PROXY_BIT alone. An instance with a proxy keeps its exact surfaces off that
+	// lane and puts its proxy surfaces on it; any other instance a bounce ray meets joins it.
+	if (rt_ray_proxies_enabled()) {
+		if (p_inst.rt_has_ray_proxy) {
+			masks.proxy = masks.opaque != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);
+			// Shadow band: past the distance where a camera pixel is as wide as the proxy's largest card, a card is
+			// sub-pixel, so the proxy casts the instance's shadows too and the exact leaves only meet camera and specular
+			// rays. The nearest point of the instance's bounds decides, so a MultiMesh switches with its nearest copy.
+			if (proxy_shadows && masks.camera_visible && masks.shadow != 0 && p_inst.rt_ray_proxy_size > 0.0f) {
+				const AABB &aabb = p_inst.transformed_aabb;
+				const Vector3 nearest = proxy_camera.clamp(aabb.position, aabb.position + aabb.size);
+				if (proxy_pixel_base + proxy_pixel_slope * nearest.distance_to(proxy_camera) >= p_inst.rt_ray_proxy_size) {
+					masks.proxy |= masks.shadow;
+					masks.opaque &= uint8_t(~masks.shadow);
+					masks.shadow = 0;
+				}
+			}
+		} else {
+			masks.opaque |= masks.opaque != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);
+			masks.shadow |= masks.shadow != 0 ? uint8_t(RT_PROXY_BIT) : uint8_t(0);
+		}
+	}
 	return masks;
 }
 
@@ -7367,7 +7418,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 	for (const SurfaceCache *mm_surf = p_inst.surface_caches; mm_surf; mm_surf = mm_surf->next, surface_ordinal++) {
 		const ShaderData::RTBlendClass blend_class = _blend_class(mm_surf->shader, _instance_alpha(p_inst));
 		const bool transparent = blend_class != ShaderData::RT_BLEND_OPAQUE;
-		const uint8_t tlas_mask = p_masks.for_surface(transparent);
+		const uint8_t tlas_mask = p_masks.for_surface(transparent, mm_surf->rt_ray_proxy);
 		if (tlas_mask == 0 || !mm_surf->rt_base_pass) {
 			continue;
 		}
@@ -7410,7 +7461,8 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		pending.source = _rt_drawn_instances(source, uses_trails);
 		pending.mm_surf = mm_surf;
 		pending.mesh_surface = mm_surf->surface;
-		pending.surface_key = is_particles ? surface_ordinal : mm_surf->surface_index;
+		// Ray proxy surfaces get keys of their own past the mesh's (a mesh has at most 256 surfaces).
+		pending.surface_key = is_particles ? surface_ordinal : mm_surf->surface_index + (mm_surf->rt_ray_proxy ? 256u : 0u);
 		pending.surface_counter = mesh_storage->mesh_surface_get_rt_invalidation_counter(mm_surf->surface);
 		pending.instance_transform = node_transform;
 		pending.prev_instance_transform = prev_node_transform;
@@ -7532,7 +7584,7 @@ bool RTTlasBuilder::_plan_mesh_instance(const RTPlanContext &p_ctx, RTPlanScratc
 		}
 		const ShaderData::RTBlendClass blend_class = _blend_class(surf->shader, instance_alpha);
 		const bool transparent = blend_class != ShaderData::RT_BLEND_OPAQUE;
-		const uint8_t tlas_mask = masks.for_surface(transparent);
+		const uint8_t tlas_mask = masks.for_surface(transparent, surf->rt_ray_proxy);
 		if (tlas_mask == 0) {
 			continue;
 		}
@@ -7579,7 +7631,8 @@ bool RTTlasBuilder::_plan_mesh_instance(const RTPlanContext &p_ctx, RTPlanScratc
 		if (surf->shader && surface.deformed_kind != RT_PLAN_DEFORMED_CAPTURED) {
 			rec.key.billboard = surf->shader->billboard;
 		}
-		rec.key.groupable = surf->surface_index < 64 && surface.deformed_kind == RT_PLAN_DEFORMED_NONE;
+		// Groups are keyed by the instance's mesh and surface bits, so ray proxy surfaces (another mesh) stay apart.
+		rec.key.groupable = surf->surface_index < 64 && surface.deformed_kind == RT_PLAN_DEFORMED_NONE && !surf->rt_ray_proxy;
 		if (RenderRaytracing::is_capture_surface(surf, p_ctx.capture_mode)) {
 			record.flags |= RT_PLAN_INSTANCE_DYNAMIC;
 		}
@@ -9022,7 +9075,7 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 		r_ld.energy.indirect = rt_half(ls->light_get_param(p_base, RSE::LIGHT_PARAM_INDIRECT_ENERGY));
 		r_ld.masks.cull_mask = ls->light_get_cull_mask(p_base);
 		r_ld.masks.type = p_type;
-		r_ld.masks.shadow_ray_mask = p_state ? p_state->shadow_groups.ray_mask_for_caster_mask(ls->light_get_shadow_caster_mask(p_base)) : uint32_t(RT_SHADOW_GROUPS_MASK);
+		r_ld.masks.shadow_ray_mask = p_state ? p_state->shadow_groups.ray_mask_for_caster_mask(ls->light_get_shadow_caster_mask(p_base)) : uint32_t(rt_shadow_groups_mask());
 		r_ld.attenuation_shadow.attenuation = rt_half(p_attenuation);
 		r_ld.attenuation_shadow.shadow_opacity = rt_half(p_shadow_opacity);
 	};

@@ -1669,6 +1669,10 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		// which covers both raster-only and RT-only instances before this loop runs.
 
 		while (surf) {
+			if (unlikely(surf->rt_ray_proxy)) {
+				surf = surf->next; // Path tracer only.
+				continue;
+			}
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
 
@@ -6439,6 +6443,8 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::_mark_dirty() {
 
 	surface_caches = nullptr;
 	rt_surface_count = 0;
+	rt_has_ray_proxy = false;
+	rt_ray_proxy_size = 0.0f;
 
 	RenderForwardClustered::get_singleton()->geometry_instance_dirty_list.add(&dirty_list_element);
 }
@@ -6685,6 +6691,35 @@ void RenderForwardClustered::_geometry_instance_add_surface(GeometryInstanceForw
 	}
 }
 
+// The path tracer's stand-in surfaces for p_mesh (RenderingServer.mesh_set_ray_proxy_mesh), with the proxy's own materials.
+// Skinned and blend-shape instances keep none: their stand-in would not follow the deformation.
+void RenderForwardClustered::_geometry_instance_add_ray_proxy(GeometryInstanceForwardClustered *ginstance, RID p_mesh) {
+	static const bool ray_proxies = GLOBAL_GET("rendering/pathtracing/ray_proxies");
+	if (!ray_proxies || ginstance->mesh_instance.is_valid()) {
+		return;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID proxy = mesh_storage->mesh_get_ray_proxy_mesh(p_mesh);
+	if (proxy.is_null()) {
+		return;
+	}
+	uint32_t surface_count = 0;
+	const RID *materials = mesh_storage->mesh_get_surface_count_and_materials(proxy, surface_count);
+	if (!materials) {
+		return;
+	}
+	for (uint32_t j = 0; j < surface_count; j++) {
+		const GeometryInstanceSurfaceDataCache *head = ginstance->surface_caches;
+		_geometry_instance_add_surface(ginstance, j, materials[j], proxy);
+		for (GeometryInstanceSurfaceDataCache *surf = ginstance->surface_caches; surf && surf != head; surf = surf->next) {
+			surf->rt_ray_proxy = true;
+			surf->rt_mesh = proxy;
+		}
+		ginstance->rt_has_ray_proxy = true;
+	}
+	ginstance->rt_ray_proxy_size = mesh_storage->mesh_get_ray_proxy_size(p_mesh);
+}
+
 void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p_geometry_instance) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
@@ -6711,6 +6746,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 					RID material = (j < surf_mat_count && inst_materials[j].is_valid()) ? inst_materials[j] : materials[j];
 					_geometry_instance_add_surface(ginstance, j, material, mesh);
 				}
+				_geometry_instance_add_ray_proxy(ginstance, mesh);
 			}
 
 			ginstance->instance_count = 1;
@@ -6742,6 +6778,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 							state_cull = state_cull || md->shader_data->instance_state.cull;
 						}
 					}
+					_geometry_instance_add_ray_proxy(ginstance, mesh);
 				}
 				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state_per, state_cull);
 
