@@ -486,3 +486,14 @@ body.area-page .content{max-width:1120px;margin:0 auto}
 @keyframes hfill{to{transform:scaleX(1)}}
 @media (max-width:720px){.h-frame{aspect-ratio:16/9}}
 @media (prefers-reduced-motion:reduce){.h-shot{transition:none}.h-dots button.on::after{animation:none;transform:scaleX(1)}}
+
+/* Technology pages */
+.content .a-hero video{display:block;margin:0;width:100%;aspect-ratio:21/9;object-fit:cover;border-radius:12px;background:var(--plate)}
+.t-body{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:32px 48px;align-items:start;margin-top:8px}
+.t-how h2{font-size:22px;margin:0 0 4px;border:0;padding:0}
+.t-how p{margin:12px 0 0;max-width:64ch;font-size:16.5px;line-height:1.65}
+.t-side{display:grid;gap:16px}
+.t-side .a-box ul{font-size:14px;line-height:1.5}
+.t-grid{margin-top:20px}
+.t-lead{font-size:14px;line-height:1.5;color:var(--muted)}
+@media (max-width:860px){.t-body{grid-template-columns:minmax(0,1fr)}}
