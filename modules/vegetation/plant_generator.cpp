@@ -10068,10 +10068,234 @@ Ref<ArrayMesh> PlantGenerator::generate() {
 		im = out;
 	}
 	Ref<ArrayMesh> mesh = im->get_mesh();
+	static const bool proxy_stats = OS::get_singleton()->has_environment("BERLENGA_RAY_PROXY_STATS");
+	if (ray_proxies && !card_surfaces.is_empty() && (proxy_stats || mesh->has_method("set_ray_proxy_mesh"))) {
+		float feature = 0.0f;
+		Ref<ArrayMesh> proxy = _ray_proxy(im, feature);
+		if (proxy_stats && proxy.is_valid()) {
+			// Triangles and one-sided area per surface, plant and stand-in (docs/ideas/plant-ray-proxies.md, validation).
+			auto measure = [](const Array &p_arrays, const PackedInt32Array &p_indices, int &r_tris) {
+				const PackedVector3Array v = p_arrays[Mesh::ARRAY_VERTEX];
+				float area = 0.0f;
+				for (int t = 0; t + 2 < p_indices.size(); t += 3) {
+					area += 0.5f * (v[p_indices[t + 1]] - v[p_indices[t]]).cross(v[p_indices[t + 2]] - v[p_indices[t]]).length();
+				}
+				r_tris = p_indices.size() / 3;
+				return area;
+			};
+			String line = vformat("RAY_PROXY preset=%d feature_m=%.3f", int(preset), feature);
+			for (int i = 0; i < im->get_surface_count(); i++) {
+				const Array a = im->get_surface_arrays(i);
+				int tris = 0;
+				const float area = measure(a, a[Mesh::ARRAY_INDEX], tris);
+				int ptris = 0;
+				float parea = 0.0f;
+				for (int j = 0; j < proxy->get_surface_count(); j++) {
+					if (proxy->surface_get_name(j) == im->get_surface_name(i)) {
+						const Array pa = proxy->surface_get_arrays(j);
+						parea = measure(pa, pa[Mesh::ARRAY_INDEX], ptris);
+					}
+				}
+				line += vformat(" %s:%d->%d tris,%.4f->%.4f m2", im->get_surface_name(i), tris, ptris, area, parea);
+			}
+			print_line(line);
+		}
+		// Mega Geometry's ArrayMesh.ray_proxy_mesh (docs/ideas/plant-ray-proxies-rt.md, on its branch): by name, so
+		// this builds without it and does nothing until it is in. The mesh holds the stand-in and saves it with itself.
+		if (proxy.is_valid() && mesh->has_method("set_ray_proxy_mesh")) {
+			mesh->call("set_ray_proxy_mesh", proxy);
+			if (mesh->has_method("set_ray_proxy_size")) {
+				mesh->call("set_ray_proxy_size", feature);
+			}
+		}
+	}
 	for (Builder &b : builders) {
 		b = Builder();
 	}
 	return mesh;
+}
+
+// The plant's stand-in for wide secondary rays (docs/ideas/plant-ray-proxies.md): static, made once, shared by every
+// instance. Leaf cards (the surfaces _card_lods() ranked) keep the quarter ranked first, each grown about its pivot so
+// together they cover the area all the cards did (stochastic simplification of aggregate detail, Cook et al. 2007; the
+// plant shader's own card reduction, which keeps a quarter where a card spans a pixel), on their coarsest LOD that still
+// holds every one of them. Other surfaces take their coarsest LOD whose error is within the largest card and which
+// keeps their area to 5%. That card
+// length is the detail the stand-in leaves out (r_feature_size): the ray tracer uses it only where rays cannot resolve
+// a leaf. No cards: no stand-in (the plant's few big leaves are its shape).
+Ref<ArrayMesh> PlantGenerator::_ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size) {
+	constexpr float KEEP = 0.25f;
+	const float grow = 1.0f / Math::sqrt(KEEP);
+	r_feature_size = 0.0f;
+	const int surfaces = p_mesh->get_surface_count();
+	for (int i = 0; i < surfaces; i++) {
+		const Array arrays = p_mesh->get_surface_arrays(i);
+		const PackedFloat32Array custom = arrays[Mesh::ARRAY_CUSTOM0];
+		for (int v = 0; v + 3 < custom.size(); v += 4) {
+			if (custom[v + 3] >= 1.0f) {
+				r_feature_size = MAX(r_feature_size, Math::floor(custom[v + 3]) * 0.001f);
+			}
+		}
+	}
+	if (r_feature_size <= 0.0f) {
+		return Ref<ArrayMesh>();
+	}
+	Ref<ArrayMesh> proxy;
+	proxy.instantiate();
+	auto area_of = [](const PackedVector3Array &p_verts, const PackedInt32Array &p_indices) {
+		float area = 0.0f;
+		for (int t = 0; t + 2 < p_indices.size(); t += 3) {
+			area += 0.5f * (p_verts[p_indices[t + 1]] - p_verts[p_indices[t]]).cross(p_verts[p_indices[t + 2]] - p_verts[p_indices[t]]).length();
+		}
+		return area;
+	};
+	for (int i = 0; i < surfaces; i++) {
+		Array arrays = p_mesh->get_surface_arrays(i);
+		const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+		const int nv = verts.size();
+		PackedFloat32Array custom = arrays[Mesh::ARRAY_CUSTOM0];
+		const bool cards = custom.size() == nv * 4 && nv > 0;
+		const PackedInt32Array full = arrays[Mesh::ARRAY_INDEX];
+		auto kept = [&](int p_vertex) {
+			return custom[p_vertex * 4 + 3] >= 1.0f && Math::fmod(custom[p_vertex * 4 + 3], 1.0f) < KEEP;
+		};
+		PackedInt32Array chosen = full;
+		float grow_cards = grow;
+		if (cards) {
+			// The cards to keep, by their pivot vertex position (each card's vertices share it).
+			HashSet<Vector3> wanted;
+			for (int t = 0; t < full.size(); t++) {
+				if (kept(full[t])) {
+					wanted.insert(Vector3(custom[full[t] * 4], custom[full[t] * 4 + 1], custom[full[t] * 4 + 2]));
+				}
+			}
+			for (int l = 0; l < p_mesh->get_surface_lod_count(i); l++) {
+				const PackedInt32Array lod = p_mesh->get_surface_lod_indices(i, l);
+				HashSet<Vector3> found;
+				for (int t = 0; t < lod.size(); t++) {
+					if (kept(lod[t])) {
+						found.insert(Vector3(custom[lod[t] * 4], custom[lod[t] * 4 + 1], custom[lod[t] * 4 + 2]));
+					}
+				}
+				if (found.size() == wanted.size() && lod.size() < chosen.size()) {
+					chosen = lod;
+				}
+			}
+			PackedInt32Array survivors;
+			for (int t = 0; t + 2 < chosen.size(); t += 3) {
+				if (kept(chosen[t]) && kept(chosen[t + 1]) && kept(chosen[t + 2])) {
+					survivors.push_back(chosen[t]);
+					survivors.push_back(chosen[t + 1]);
+					survivors.push_back(chosen[t + 2]);
+				}
+			}
+			// The survivors' growth, so the kept cards cover the area all of them did (Cook et al. 2007 scale by the
+			// share kept, 1 / sqrt(1/4) in expectation; here the exact ratio, since a plant with a few dozen cards of
+			// very different sizes drifts far from the expectation).
+			const float kept_area = area_of(verts, survivors);
+			if (kept_area > 0.0f) {
+				grow_cards = Math::sqrt(area_of(verts, full) / kept_area);
+			}
+			chosen = survivors;
+		} else {
+			// The coarsest LOD within the largest card that still keeps the surface's area to 5%: meshoptimizer collapses
+			// whole twigs narrower than its error, and a stand-in that loses them leaks the light they block.
+			const float full_area = area_of(verts, full);
+			for (int l = 0; l < p_mesh->get_surface_lod_count(i); l++) {
+				const PackedInt32Array lod = p_mesh->get_surface_lod_indices(i, l);
+				if (p_mesh->get_surface_lod_size(i, l) <= r_feature_size && lod.size() < chosen.size() && lod.size() >= 3 && area_of(verts, lod) >= 0.95f * full_area) {
+					chosen = lod;
+				}
+			}
+		}
+		if (chosen.size() < 3) {
+			continue;
+		}
+		// Compact to the vertices the kept triangles use.
+		LocalVector<int> remap;
+		remap.resize(nv);
+		for (int v = 0; v < nv; v++) {
+			remap[v] = -1;
+		}
+		LocalVector<int> order;
+		PackedInt32Array indices;
+		indices.resize(chosen.size());
+		for (int t = 0; t < chosen.size(); t++) {
+			const int v = chosen[t];
+			if (remap[v] < 0) {
+				remap[v] = order.size();
+				order.push_back(v);
+			}
+			indices.set(t, remap[v]);
+		}
+		const int nk = order.size();
+		Array out;
+		out.resize(Mesh::ARRAY_MAX);
+		for (int a = 0; a < Mesh::ARRAY_MAX; a++) {
+			const Variant &src = arrays[a];
+			switch (src.get_type()) {
+				case Variant::PACKED_VECTOR3_ARRAY: {
+					const PackedVector3Array in = src;
+					PackedVector3Array o;
+					o.resize(nk);
+					for (int k = 0; k < nk; k++) {
+						o.set(k, in[order[k]]);
+					}
+					out[a] = o;
+				} break;
+				case Variant::PACKED_VECTOR2_ARRAY: {
+					const PackedVector2Array in = src;
+					PackedVector2Array o;
+					o.resize(nk);
+					for (int k = 0; k < nk; k++) {
+						o.set(k, in[order[k]]);
+					}
+					out[a] = o;
+				} break;
+				case Variant::PACKED_COLOR_ARRAY: {
+					const PackedColorArray in = src;
+					PackedColorArray o;
+					o.resize(nk);
+					for (int k = 0; k < nk; k++) {
+						o.set(k, in[order[k]]);
+					}
+					out[a] = o;
+				} break;
+				case Variant::PACKED_FLOAT32_ARRAY: {
+					const PackedFloat32Array in = src;
+					const int stride = in.size() / MAX(nv, 1);
+					PackedFloat32Array o;
+					o.resize(nk * stride);
+					for (int k = 0; k < nk; k++) {
+						for (int c = 0; c < stride; c++) {
+							o.set(k * stride + c, in[order[k] * stride + c]);
+						}
+					}
+					out[a] = o;
+				} break;
+				default:
+					break; // Indices below; no bones or blend shapes on plants.
+			}
+		}
+		if (cards) {
+			// Survivors grown about their pivots; the card ranks cleared, so the plant shader never shrinks them again.
+			PackedVector3Array pv = out[Mesh::ARRAY_VERTEX];
+			PackedFloat32Array pc = out[Mesh::ARRAY_CUSTOM0];
+			for (int k = 0; k < nk; k++) {
+				const Vector3 pivot(pc[k * 4], pc[k * 4 + 1], pc[k * 4 + 2]);
+				pv.set(k, pivot + (pv[k] - pivot) * grow_cards);
+				pc.set(k * 4 + 3, 0.0f);
+			}
+			out[Mesh::ARRAY_VERTEX] = pv;
+			out[Mesh::ARRAY_CUSTOM0] = pc;
+		}
+		out[Mesh::ARRAY_INDEX] = indices;
+		const uint64_t flags = cards ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0;
+		proxy->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, out, TypedArray<Array>(), Dictionary(), flags);
+		proxy->surface_set_material(proxy->get_surface_count() - 1, p_mesh->get_surface_material(i));
+		proxy->surface_set_name(proxy->get_surface_count() - 1, p_mesh->get_surface_name(i));
+	}
+	return proxy->get_surface_count() > 0 ? proxy : Ref<ArrayMesh>();
 }
 
 TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
@@ -11172,6 +11396,8 @@ void PlantGenerator::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_stem_color", "color"), &PlantGenerator::set_stem_color);
 	ClassDB::bind_method(D_METHOD("get_stem_color"), &PlantGenerator::get_stem_color);
 	ClassDB::bind_method(D_METHOD("set_lods", "enabled"), &PlantGenerator::set_lods);
+	ClassDB::bind_method(D_METHOD("set_ray_proxies", "enabled"), &PlantGenerator::set_ray_proxies);
+	ClassDB::bind_method(D_METHOD("get_ray_proxies"), &PlantGenerator::get_ray_proxies);
 	ClassDB::bind_method(D_METHOD("get_lods"), &PlantGenerator::get_lods);
 	ClassDB::bind_method(D_METHOD("set_leaf_wear", "wear"), &PlantGenerator::set_leaf_wear);
 	ClassDB::bind_method(D_METHOD("get_leaf_wear"), &PlantGenerator::get_leaf_wear);
@@ -11188,6 +11414,7 @@ void PlantGenerator::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bank_face", PROPERTY_HINT_RANGE, "0.6,1.55,0.01,radians_as_degrees"), "set_bank_face", "get_bank_face");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "size", PROPERTY_HINT_RANGE, "0.1,4,0.01"), "set_size", "get_size");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lods"), "set_lods", "get_lods");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ray_proxies"), "set_ray_proxies", "get_ray_proxies");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "leaf_wear", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_leaf_wear", "get_leaf_wear");
 	ClassDB::bind_method(D_METHOD("set_litter_leaves", "leaves"), &PlantGenerator::set_litter_leaves);
 	ClassDB::bind_method(D_METHOD("set_litter_deposit", "deposit"), &PlantGenerator::set_litter_deposit);

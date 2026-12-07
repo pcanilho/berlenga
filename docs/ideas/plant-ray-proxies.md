@@ -54,15 +54,14 @@ The path tracer makes a surface any-hit when its shader can discard for any reas
 - PlantGenerator plants, bamboo included: leaves are real geometry, cut to the leaf's outline, with no discard.
   They are opaque, so the alpha-test half of the lever does not apply. What they cost is triangles, capture and refit.
 - GrassField3D blades: their only discard is the camera cut-out, so they are opaque too.
-- TreeGenerator leaves: the fire discards (burnt-up foliage, needle cast and dropped dead leaves) make every tree
-  leaf any-hit in every frame, burning or not. That is a cost with nothing to show for it outside a fire.
+- TreeGenerator leaves: their fire discards sit in `// fire{ ... // }fire` blocks, compiled out until
+  `WorldContracts.publish_fire_shading()` runs (PhysXFireSpread3D calls it), so they are opaque outside fires; their
+  alpha-cut leaves use OMM (trees thread, 43b7a102). Correction from the trees thread, 7 Dec: an earlier reading of
+  the shader here missed the markers.
 - PlantImpostor cards: alpha-tested by design, and OMM's main target.
 
-So lever 3 splits in two:
-- **Opaque where nothing is cut.** A tree only needs any-hit where `fire_state_at` is non-zero. Everywhere else its
-  leaves can be traced opaque, which is exact. This belongs to the trees thread (shader) and Mega Geometry (a
-  per-instance force-opaque flag from a CPU-side "may discard" bit, such as VegetationFire's burnt area).
-- **Coarser and static for wide rays.** This is the NVIDIA 2026 route, and the rest of this note.
+So for our plants, lever 3 is about triangles, capture and refit, not about the alpha test: a coarser, static copy
+for wide rays (the NVIDIA 2026 route).
 
 ## Design
 
@@ -89,16 +88,31 @@ PlantGenerator meshes already carry what a footprint-driven choice needs:
 The RT side can pick, per instance and per ray class, the coarsest LOD whose error is under the footprint, as the
 raster does per pixel. No new plant data is needed for opaque plants.
 
-### 3. Opaque-scaled card stand-in (only for alpha-tested cards: impostors, OMM-less GPUs)
+### 3. The stand-in PlantGenerator builds (built)
 
-Ubisoft's opaque approximation, made exact in its mean:
-- Each card becomes an opaque copy scaled about its alpha-weighted centroid by the square root of its coverage, so
-  its area times opacity is unchanged.
-- Its UVs shrink the same way toward the centroid, so a hit shades with leaf texels, not the transparent margin.
-- It uses the rest pose, opaque and no alpha test, as a separate mesh made once per plant mesh and shared by every
-  instance.
-- Its LODs drop cards by the existing rank and grow the survivors by the square root of the kept share, so coverage
-  holds. These are Cook et al. 2007's stochastic simplification, as the raster card LODs already do.
+`PlantGenerator.ray_proxies` (on) builds one stand-in per generated mesh that has leaf cards:
+- Leaf cards: the quarter ranked first (the plant shader's own card reduction keeps a quarter where a card spans a
+  pixel), on their coarsest LOD that still holds all of them (the flattened four-triangle cards). Each survivor grows
+  about its pivot so that together they cover exactly the area all the cards did. This is stochastic simplification of
+  aggregate detail (Cook et al. 2007), normalised exactly because a plant with a few dozen cards of very different
+  sizes drifts far from the expected 1/sqrt(1/4).
+- Other surfaces: the coarsest LOD whose error is within the largest card and which keeps the surface's area to 5%.
+  meshoptimizer collapses whole twigs narrower than its error, and a stand-in that loses them leaks light. In practice
+  the stems stay at full detail.
+- It is opaque like the plant, keeps the plant's materials and the rest pose, and clears the card ranks in CUSTOM0 so
+  nothing shrinks them again.
+- It is handed to the engine through Mega Geometry's `ArrayMesh.set_ray_proxy_mesh`, and `set_ray_proxy_size` with the
+  largest card length (m). Both are called by name, so nothing happens until Mega's API lands.
+- `BERLENGA_RAY_PROXY_STATS=1` prints triangles and area per surface (`RAY_PROXY`). Cloud, textures off:
+
+| Preset | Leaf triangles | Leaf area m2 | Stem triangles | Largest card |
+|---|---|---|---|---|
+| Bamboo | 347,480 -> 43,432 | 15.885 -> 15.885 | 31,934 (kept) | 0.109 m |
+| Cocksfoot | 728 -> 28 | 0.0425 -> 0.0425 | 600 -> 300 | 0.371 m |
+| Bracken | 19,444 -> 812 | 0.953 -> 0.953 | 2,480 (kept) | 0.119 m |
+| Bramble | 33,432 -> 924 | 1.374 -> 1.374 | 7,040 (kept) | 0.110 m |
+
+Bamboo's stand-in has 20% of the plant's triangles; a grove's static BLAS is shared by every copy.
 
 ### 4. What the RT side would do (Mega Geometry; proposal)
 
@@ -118,8 +132,9 @@ Ubisoft's opaque approximation, made exact in its mean:
 
 ## Status
 
-- Plant side: 2 is already in the meshes. 3 waits until the RT side wants it for impostors or for GPUs without OMM.
-- RT side: proposal sent to Mega Geometry through the coordinator, 7 Dec.
+- Plant side: 2 is already in the meshes; 3 is built (PR 441 branch).
+- RT side: Mega Geometry's docs/ideas/plant-ray-proxies-rt.md (the API, a shared static BLAS, a bounce-only mask bit,
+  the per-instance shadow band).
 
 ## Sources
 
