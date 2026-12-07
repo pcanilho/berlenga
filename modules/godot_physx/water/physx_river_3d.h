@@ -478,6 +478,9 @@ public:
 	float sample_height(const Vector3 &p_world_pos) const;
 	// The water contract (WorldWater): this water's surface, -INF where it has none.
 	float contract_water_height_at(const Vector3 &p_position) const override;
+	// Height reads touch only the sections, the live grid (both changed on the main thread only), the transform and
+	// the curve (baked here first) and the sharded locate memo, so they may run on workers while the main thread waits.
+	bool contract_water_parallel_height_reads() const override;
 	Vector3 contract_water_flow_at(const Vector3 &p_position) const override { return sample_flow(p_position); }
 	Vector4 contract_water_high_water_at(const Vector3 &p_position) const override { return get_high_water_at(p_position); }
 	void contract_water_disturb(uint64_t p_owner, const Vector3 &p_position, float p_radius, float p_strength) override;

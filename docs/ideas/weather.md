@@ -979,6 +979,16 @@ the global transform. A hit is the stored result of the same arithmetic, so answ
 double builds only points a float holds exactly use it. Measured, same binary otherwise: WeatherMap3D spin-up 13.6 s
 to 9.6 s warm (17.0 s to 9.9 s cold), whole spin-up 15.3 s to 11.1 s, state hash unchanged (fab48d91...).
 
+Spray scan, river reads on workers (7 Dec). The memo leaves each first read of a cell, and the rows refreshed
+every step, on the main thread. `WorldWater::heights_at` now answers a batch of points: producers that say their
+height reads may run on several threads (`contract_water_parallel_height_reads`, so far PhysXRiver3D, which bakes
+its curve and settles its transform there first) are read on the WorkerThreadPool while the main thread waits; the
+rest (the sea's readback, ground patches' buried-water cache, caves, data maps, live water, falls) stay serial.
+`_top_at`'s rule is a minimum (nearest surface above) and a maximum (nearest below), which do not depend on the
+order producers are read in, so the heights are height_at's to the bit. Ground heights and the breaking reads stay
+on the main thread (GroundSurface3D and the sea keep unguarded caches). Cloud valley bench, 4 cores: WeatherMap3D
+spin-up 9.3 s to 6.6 s, state hash unchanged (fab48d91...).
+
 Cloud noise volumes in the world cache (6 Dec). The shape (128^3) and detail (128^3 RGBA) noise of the cloud sky take
 no inputs but were made on every launch, most of it the serial rank sort that equalises each channel: 1.0 s and
 3.6 s on the cloud's 4 cores. They now go in the world cache as the floats made (stages `cloud_shape_noise`,

@@ -323,6 +323,10 @@ public:
 	// Height of the waves breaking at the point (m): the broken waves in the surf zone, whitecaps (cover times wave
 	// height) over open water; 0 where none break.
 	virtual float contract_water_breaking_at(const Vector3 &p_position) const { return 0.0f; }
+	// Called on the main thread before a batch of height reads (WorldWater::heights_at). True when, from now until
+	// the batch ends (the main thread waits for it), contract_water_height_at may run on several threads at once; a
+	// producer can settle any lazy state here first. False (the default) keeps its reads on the main thread.
+	virtual bool contract_water_parallel_height_reads() const { return false; }
 	// The last flood's high-water mark over the point: x the highest surface it reached (m, world), y the days since
 	// that peak, z and w the flow's direction at the peak (unit, x and z; zero if not known); (-INF, -1, 0, 0) where
 	// this producer kept none. Readers: wrack lines, silt lines, flood-scoured plants.
@@ -364,6 +368,9 @@ public:
 	// The water surface for the point, -INF where there is none: of the producers with water there, the surface
 	// nearest above the point, else the nearest below it.
 	float height_at(const Vector3 &p_position) const;
+	// height_at for each of p_count points, the same answers to the bit; producers that allow it are read on
+	// worker threads while this waits. For many points at once (a weather grid's scan).
+	void heights_at(const Vector3 *p_positions, int p_count, float *r_heights) const;
 	// How deep the point lies under that surface (0 above it or with no water).
 	float depth_at(const Vector3 &p_position) const;
 	Vector3 flow_at(const Vector3 &p_position) const;
