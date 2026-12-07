@@ -1721,6 +1721,15 @@ class RenderRaytracing {
 		Vector3 camera;
 		float distance = 0.0f; // rendering/pathtracing/vertex_capture_rest_distance; 0 never rests.
 	} rest_view;
+	// The capture memory budget's state for this frame (_update_capture_budget).
+	struct CaptureBudget {
+		uint32_t frame = UINT32_MAX;
+		float distance_squared = Math::INF; // Far-rest surfaces in view from here on rest.
+		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take.
+		bool over = false;
+	} capture_budget;
+	void _update_capture_budget(const RenderDataRD *p_render_data);
+	bool cage_allowed(const void *p_surf) const;
 	// Tetrahedral cages (render_raytracing_tet_cage.h, docs/ideas/tetrahedral-cages.md): per mesh surface, its pieces
 	// as one internal mesh, tet by tet, and one BLAS per tet over that tet's triangles, shared by every instance traced
 	// through the cage. Each tet is one TLAS instance.
