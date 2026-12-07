@@ -489,15 +489,51 @@ Our spatial reuse is paired (ReSTIR PT Enhanced): partners come from pairing tab
 once. The paired version (rendering/pathtracing/indirect_reuse_neighbor_selection, bit 4 of the reuse state, off by
 default): eight tables (the three plain ones at R = 16 px, five more at R = 30 px); the temporal pass scores each
 pixel's partner in every table and keeps three, visiting the tables in one order a frame for all pixels and keeping the
-first scoring 0.5 or more, then the best of the rest (above 1e-6). The pair pass traces a pair when either pixel kept
-it, so on open surfaces both keep the same tables and the rays are those of plain paired reuse; only along edges and on
-small objects does a pixel pay for a partner its partner did not choose. Memory: 17 instead of 6 uints a pixel of pair
-transmittances (44 bytes more), only while on. Reuse off byte-identical.
+first scoring 0.5 or more, then drawing the rest by weighted reservoir sampling (see the rework below). The
+pair pass traces a pair when either pixel kept it, so on open surfaces both keep the same tables and the rays are those
+of plain paired reuse; only along edges and on small objects does a pixel pay for a partner its partner did not
+choose. Memory: 17 instead of 6 uints a pixel of pair transmittances (44 bytes more), only while on. Reuse off byte-identical.
 
 Lavapipe, 480x270, 16 frames, 1 spp against the references: night 28.83 dB (selection off 28.11), metal room with
 Enhanced 24.86 (24.70), canopy 25.60 (25.56); night 64 spp mean 83.164 against 83.163 off (57.8 dB apart), so no bias.
 The night street gains most: pixels at the walls' and kerbs' edges stop losing partners to the plane test. Frame cost
 needs the 4090 (the pair pass's extra rays at edges, and eight scores a pixel in the temporal pass).
+
+### Cost on the 4090 and the rework (7 Dec)
+
+Tier 3 on the 4090 (fork pc-results/tier3_7dec.md, 1080p, RR): every scene 4 to 14% slower with selection on, the
+temporal pass +0.8 to 0.9 ms, the pair pass +1.1 to 2.1 ms (+58 to 91%), the spatial pass +0.8 to 1.0 ms. The paper's
+own figures (Table 1, Fast: K = 32, R = 30) are 0.1 to 0.3 ms for the selection pass and 1.3 to 4.4% a frame, most of
+it in the spatial pass, which now does the reuse the binary test used to skip, and in the cache misses of the wider
+radius (section 7.3). Where ours paid more:
+
+- Reads. Each score read three places (the partner's share and normal in its record, x1 in its slot); the paper reads
+  one G-buffer tap. Now one 16-byte read: x1 and n1, words 0 to 3 of the partner's slot. A pixel with no surface
+  stores an empty reservoir at x1 = 1e30 there (rt_ir_write_initial()), which also stops that slot handing an older
+  frame's reservoir to next frame's history and duplication count.
+- Early stopping. The paper stops once M candidates score over 0.5; ours scored all eight tables always. Now it stops
+  at the third good one, so open surfaces read three or four partners, not eight.
+- The pair pass traces a pair when either pixel keeps it, so pixels that disagree pay for both choices. The score was
+  asymmetric (each pixel's falloff radius from its own hit distance) and the fill kept each pixel's best. Now the
+  radius comes from the nearer of the two hits (the other's distance from the camera position x + V d, no extra read),
+  so both pixels score a pair alike, and the fill draws by A-ES keys log(u) / h (Efraimidis and Spirakis, the
+  algorithm the paper uses for M > 1) with u hashed from the pair, so both pixels rank it alike too.
+- The fill drew the best partner every frame, deterministic for a still camera: the same pairs exchanged samples
+  frame after frame. The paper draws in proportion to the score (weighted reservoir sampling); now ours does.
+
+- Warp divergence. Counted on lavapipe (960x540, debug build): a pixel takes part in 3.3 traced pairs on average
+  with selection (night street, canopy; 3.0 in the closed metal room) against 3 without, so the pair pass traces only
+  about 10% more rays; old and new choices alike within 2%. Its +60 to 90% came from the loop: the trace sat inside the
+  loop over eight tables, and a warp steps through every table any of its lanes traces, most lanes idle in each (three
+  rounds without selection, up to eight with it). Now each pixel first lists the pairs it traces, then traces its
+  k-th pair in round k, so a warp's lanes trace together; the spatial pass walks its kept tables the same way. ReSTIR
+  PT Enhanced (section 6.2.2) compacts replay pairs against the same divergence.
+
+The canopy shot under RR (tier 3, canopy_sel) showed a saturated white floor patch, worst tile 4.4 dB; canopy_on did
+not. Not reproduced on lavapipe (640x360 and 960x540, 40 frames, with RR's decorrelation branch forced on and a debug
+build flagging non-finite and over-20 values: 2 non-finite pixels in both runs, at the same places; firefly counts
+alike), so it is GPU or RR side. The rework removes the deterministic fill, the likeliest feedback path; the PC batch
+repeats canopy_sel twice and once with the radiance cache off to tell a rare event from a selection fault.
 
 ## The duplication cap's price on raw images
 
@@ -527,6 +563,8 @@ bounce), night 23.98 dB, as before; metal room 64 spp with hybrids active mean 9
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
   Tracing", Proc. ACM Comput. Graph. Interact. Tech. 9(1), 13, I3D 2026.
   research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced
+- Efraimidis and Spirakis, "Weighted random sampling with a reservoir", Information Processing Letters 97(5), 2006
+  (A-ES; Efraimidis 2015 in the encyclopedia version the CGNS paper cites).
 - Junkins, Kettunen, Lin, Ramamoorthi and Wyman, "Compatibility-Guided Neighbor Selection for ReSTIR", Proc. ACM
   Comput. Graph. Interact. Tech. 9(4), 52, HPG 2026. research.nvidia.com/labs/rtr/publication/junkins2026compatibility
 - Lin, Kettunen, Bitterli, Pantaleoni, Yuksel and Wyman, "Generalized Resampled Importance Sampling: Foundations of

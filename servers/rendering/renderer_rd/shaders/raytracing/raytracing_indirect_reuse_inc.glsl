@@ -60,6 +60,7 @@ rt_ir;
 #define RT_IR_NEIGHBOURS 3u
 // Partners are drawn from pairing tables matched to a uniform disk of 16 px radius (render_raytracing.cpp).
 #define RT_IR_NORMAL 0.9 // cosine a neighbour's normal must reach
+#define RT_IR_NO_SURFACE 1e30 // x1 of the empty reservoir a pixel without a surface stores (rt_ir_write_initial())
 #define RT_IR_PLANE 0.05 // distance off this surface's plane, over the distance to the camera
 #define RT_IR_MIN_ROUGHNESS 0.4 // an x2 shinier than this is reused only by its own surface
 // Footprint test constant (ReSTIR PT Enhanced, Lin, Kettunen and Wyman, I3D 2026, eq. 5: c / 100 with c = 0.02).
@@ -1138,6 +1139,9 @@ void rt_ir_write_initial(vec3 x1, vec3 V, float p_eye_dist, IRFresh p_fresh, flo
 	uint b = rt_ir_record_base(pixel);
 	rt_ir.data[b + 9u] = floatBitsToUint(p_share);
 	if (p_share < 0.0) {
+		// No surface: an empty reservoir out at RT_IR_NO_SURFACE, so this slot holds nothing older for next frame's
+		// history and neighbour selection reads the pixel's absence from the slot alone (rt_ir_select_score()).
+		rt_ir_store(rt_ir_state() & 1u, pixel, rt_ir_empty(vec3(RT_IR_NO_SURFACE), vec3(0.0, 0.0, 1.0)));
 		return;
 	}
 	rt_ir.data[b + 7u] = rt_ir_pack_dir(V);
@@ -1269,28 +1273,46 @@ ivec2 rt_ir_partner(ivec2 p_pixel, uint p_table) {
 // Compatibility-guided neighbour selection (Junkins, Kettunen, Lin, Ramamoorthi and Wyman, HPG 2026, section 5),
 // paired: each pixel scores its partner in every table by the paper's heuristic (eq. 14-15) and keeps
 // RT_IR_NEIGHBOURS of them. A pair is traced when either pixel keeps it, so the pair pass still traces each shift
-// once and a pixel whose partner did not keep it still has its transmittances. The tables are visited in one order
-// a frame for every pixel and the first good ones are kept (the paper's early stopping), so on open surfaces both
-// pixels of a pair keep it and the rays stay those of plain paired reuse; the rest are filled by the best scores.
-// The choice reads the camera hits only, never the samples or their weights, so the resampling stays unbiased
-// (Wyman et al. 2023, as the paper notes).
+// once and a pixel whose partner did not keep it still has its transmittances. To keep those extra rays few, both
+// pixels of a pair score it alike: the score is made symmetric (the falloff radius s from the nearer of the two hits)
+// and the random key that ranks it is drawn from the pair, not the pixel. The tables are visited in one order a frame
+// for every pixel and the first scoring 0.5 or more are kept at once, stopping when RT_IR_NEIGHBOURS are found (the
+// paper's early stopping), so on open surfaces both pixels of a pair keep it and the rays are those of plain paired
+// reuse. Where fewer are good, the rest are drawn in proportion to the score by weighted reservoir sampling without
+// replacement (A-ES, Efraimidis and Spirakis, as the paper does), never the best alone, which would reuse the same
+// partner frame after frame. Each score reads the partner's x1 and n1, four consecutive words of this frame's slot
+// (one G-buffer tap, as the paper's pass). The choice reads the camera hits only, never the samples or their
+// weights, so the resampling stays unbiased (Wyman et al. 2023, as the paper notes).
 #define RT_IR_SELECT_OMEGA 0.05 // solid angle (sr) of the position falloff's radius at the hit distance
 #define RT_IR_SELECT_BETA 8.0 // normal term exponent
 #define RT_IR_SELECT_GOOD 0.5 // a score this high is kept at once
+#define RT_IR_SELECT_MIN 1e-6 // below it a partner is as good as none
 #define RT_IR_SELECT_WORD 16u // the choice's word in the pixel's pair transmittances
 
-float rt_ir_select_score(vec3 x, vec3 n, float s, ivec2 q) {
+// The pair (p_pixel, q)'s score; p_eye: the camera's position, p_d: p_pixel's hit distance from it.
+float rt_ir_select_score(vec3 x, vec3 n, vec3 p_eye, float p_d, ivec2 q) {
 	if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(RT_LAUNCH_SIZE.xy)))) {
 		return 0.0;
 	}
-	uint bq = rt_ir_record_base(q);
-	if (uintBitsToFloat(rt_ir.data[bq + 9u]) < 0.0) {
-		return 0.0; // no surface to reuse on there
-	}
 	uint o = rt_ir_base(rt_ir_state() & 1u, q);
-	vec3 y = uintBitsToFloat(uvec3(rt_ir.data[o], rt_ir.data[o + 1u], rt_ir.data[o + 2u]));
-	float hn = max(dot(n, rt_ir_unpack_dir(rt_ir.data[bq + 2u])), 0.0);
+	uvec4 w = uvec4(rt_ir.data[o], rt_ir.data[o + 1u], rt_ir.data[o + 2u], rt_ir.data[o + 3u]);
+	vec3 y = uintBitsToFloat(w.xyz);
+	if (!(y.x < RT_IR_NO_SURFACE)) {
+		return 0.0; // no surface to reuse on there (rt_ir_write_initial())
+	}
+	float s = max(sqrt(RT_IR_SELECT_OMEGA / PI) * min(p_d, distance(y, p_eye)), 1e-8);
+	float hn = max(dot(n, rt_ir_unpack_dir(w.w)), 0.0);
 	return exp(-distance(x, y) / s) * pow(hn, RT_IR_SELECT_BETA);
+}
+
+// The A-ES key of pair (a, b) in table p_table this frame for score p_score (the larger, the earlier drawn): log(u) /
+// score, the log of Efraimidis and Spirakis' u^(1 / w), with u hashed from the pair so both pixels rank it alike.
+float rt_ir_select_key(ivec2 a, ivec2 b, uint p_table, float p_score) {
+	uint ia = uint(a.y) * RT_LAUNCH_SIZE.x + uint(a.x);
+	uint ib = uint(b.y) * RT_LAUNCH_SIZE.x + uint(b.x);
+	uint h = rt_ir_hash32(min(ia, ib) ^ rt_ir_hash32(max(ia, ib) + (uint(get_rt_param(RT_PARAM_FRAME_INDEX)) * RT_IR_PAIR_TABLES + p_table) * 0x9e3779b9u));
+	float u = (float(h >> 8u) + 1.0) / 16777216.0;
+	return log(u) / p_score;
 }
 
 // The tables p_pixel keeps this frame, as a mask. Runs in the temporal pass and reads other pixels' x1 from this
@@ -1305,8 +1327,9 @@ uint rt_ir_select(ivec2 p_pixel) {
 	}
 	uint o = rt_ir_base(rt_ir_state() & 1u, p_pixel);
 	vec3 x = uintBitsToFloat(uvec3(rt_ir.data[o], rt_ir.data[o + 1u], rt_ir.data[o + 2u]));
-	vec3 n = rt_ir_unpack_dir(rt_ir.data[b + 2u]);
-	float s = max(sqrt(RT_IR_SELECT_OMEGA / PI) * uintBitsToFloat(rt_ir.data[b + 8u]), 1e-8);
+	vec3 n = rt_ir_unpack_dir(rt_ir.data[o + 3u]);
+	float d = uintBitsToFloat(rt_ir.data[b + 8u]);
+	vec3 eye = x + rt_ir_unpack_dir(rt_ir.data[b + 7u]) * d;
 	// This frame's order of the tables (Fisher-Yates on one hash), the same for every pixel.
 	uint order[RT_IR_PAIR_TABLES];
 	for (uint k = 0u; k < RT_IR_PAIR_TABLES; k++) {
@@ -1320,24 +1343,26 @@ uint rt_ir_select(ivec2 p_pixel) {
 		order[k] = order[j];
 		order[j] = t;
 	}
-	float score[RT_IR_PAIR_TABLES];
+	float key[RT_IR_PAIR_TABLES];
 	uint mask = 0u;
 	uint kept = 0u;
-	for (uint k = 0u; k < RT_IR_PAIR_TABLES; k++) {
+	for (uint k = 0u; k < RT_IR_PAIR_TABLES && kept < RT_IR_NEIGHBOURS; k++) {
 		uint t = order[k];
-		float sc = rt_ir_select_score(x, n, s, rt_ir_partner(p_pixel, t));
-		score[t] = sc;
-		if (sc >= RT_IR_SELECT_GOOD && kept < RT_IR_NEIGHBOURS) {
+		ivec2 q = rt_ir_partner(p_pixel, t);
+		float sc = rt_ir_select_score(x, n, eye, d, q);
+		key[t] = sc > RT_IR_SELECT_MIN ? rt_ir_select_key(p_pixel, q, t, sc) : -1e30;
+		if (sc >= RT_IR_SELECT_GOOD) {
 			mask |= 1u << t;
 			kept++;
 		}
 	}
+	// Fewer than RT_IR_NEIGHBOURS good ones: every table was scored; draw the rest by their keys.
 	while (kept < RT_IR_NEIGHBOURS) {
-		float best = 1e-6; // below it a partner is as good as none
+		float best = -1e30;
 		uint pick = RT_IR_PAIR_TABLES;
 		for (uint t = 0u; t < RT_IR_PAIR_TABLES; t++) {
-			if ((mask & (1u << t)) == 0u && score[t] > best) {
-				best = score[t];
+			if ((mask & (1u << t)) == 0u && key[t] > best) {
+				best = key[t];
 				pick = t;
 			}
 		}
@@ -1414,6 +1439,7 @@ void rt_ir_pair_pass() {
 	uint me = uint(pixel.y) * RT_LAUNCH_SIZE.x + uint(pixel.x);
 	bool selecting = rt_ir_selecting();
 	uint mine = rt_ir_selected(pixel);
+	uint todo = 0u; // the pairs this pixel traces
 	for (uint j = 0u; j < (selecting ? RT_IR_PAIR_TABLES : RT_IR_NEIGHBOURS); j++) {
 		ivec2 q = rt_ir_partner(pixel, j);
 		if (selecting) {
@@ -1433,8 +1459,22 @@ void rt_ir_pair_pass() {
 		if (me > uint(q.y) * RT_LAUNCH_SIZE.x + uint(q.x)) {
 			continue; // the partner traces this pair
 		}
-		rt_ir_store_pair_vis(pixel, j, rt_ir_shift_vis(b, pixel, a, rng));
-		rt_ir_store_pair_vis(q, j, rt_ir_shift_vis(a, q, b, rng));
+		todo |= 1u << j;
+	}
+	// The traces after the tests, the k-th pair a pixel traces in the k-th round, so a warp's lanes trace together. With
+	// the trace inside the loop over tables a warp steps through every table any of its lanes traces, most lanes idle
+	// in each; with eight tables and partners chosen per pixel that was most of the pass's cost (ReSTIR PT Enhanced,
+	// section 6.2.2, compacts its replay pairs against the same warp divergence).
+	if (todo != 0u) {
+		IRReservoir a = rt_ir_load(RT_IR_TEMPORAL_SLOT, pixel);
+		while (todo != 0u) {
+			uint j = uint(findLSB(todo));
+			todo &= todo - 1u;
+			ivec2 q = rt_ir_partner(pixel, j);
+			IRReservoir b = rt_ir_load(RT_IR_TEMPORAL_SLOT, q);
+			rt_ir_store_pair_vis(pixel, j, rt_ir_shift_vis(b, pixel, a, rng));
+			rt_ir_store_pair_vis(q, j, rt_ir_shift_vis(a, q, b, rng));
+		}
 	}
 }
 
@@ -1469,11 +1509,11 @@ void rt_ir_spatial_pass() {
 	vis_here[0] = vec3(1.0);
 	vis_there[0] = vec3(1.0);
 	uint count = 1u;
-	uint mine = rt_ir_selected(pixel);
-	for (uint j = 0u; j < RT_IR_PAIR_TABLES; j++) {
-		if (((mine >> j) & 1u) == 0u) {
-			continue;
-		}
+	// The kept tables only, one a round (see rt_ir_pair_pass()).
+	uint left = rt_ir_selected(pixel);
+	while (left != 0u) {
+		uint j = uint(findLSB(left));
+		left &= left - 1u;
 		ivec2 q = rt_ir_partner(pixel, j);
 		IRReservoir a;
 		IRReservoir r;
