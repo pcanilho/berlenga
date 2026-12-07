@@ -21,6 +21,8 @@ extends Node3D
 #     --cell-path=DIR   (user://wp_cells)
 #     --keep=N          HLOD3D.keep_instanced (16); 0 hangs shared kinds on level 0 too
 #     --pt              path traced at 1 sample: logs the BLAS builds and triangles built per frame (the switch cost)
+#     --trees=N         also N trees (one species' far mesh) as actors: their impostors (HLOD3D.impostors) must
+#                       stream with the cells like the rest (0); --impostors=0 merges them instead
 
 var args := {}
 var wp: WorldPartition3D
@@ -149,6 +151,7 @@ func _build_town() -> void:
 	wp.max_loading_cells = int(args.get("max-loading", "4"))
 	wp.streaming = not args.has("resident")
 	wp.keep_instanced = int(args.get("keep", "16"))
+	wp.impostors = args.get("impostors", "1") != "0"
 	if args.has("no-pt-cells"):
 		wp.path_tracing_cells = false
 	add_child(wp)
@@ -190,6 +193,22 @@ func _build_town() -> void:
 			mmi.multimesh = mm
 			mmi.position = Vector3(-side * 0.5 + tx * lamp_tile, 0, -side * 0.5 + tz * lamp_tile)
 			wp.add_child(mmi)
+	var trees := int(args.get("trees", "0"))
+	if trees > 0:
+		var g := TreeGenerator.new()
+		g.preset = 0
+		g.seed = 100
+		g.near_leaf_range = 30.0
+		var tree_mesh: Mesh = TreeGenerator.get_living_meshes(g.make_species(false, 1))[0]
+		for i in trees:
+			var tree := Node3D.new()
+			tree.name = "Tree%d" % i
+			tree.position = Vector3(rng.randf_range(-side * 0.5, side * 0.5), 0.0, rng.randf_range(-side * 0.5, side * 0.5))
+			tree.rotation.y = rng.randf() * TAU
+			var tm := MeshInstance3D.new()
+			tm.mesh = tree_mesh
+			tree.add_child(tm)
+			wp.add_child(tree)
 	_log("town: %d houses, %d lamp tiles over %.0f m" % [n, tiles * tiles, side])
 
 
