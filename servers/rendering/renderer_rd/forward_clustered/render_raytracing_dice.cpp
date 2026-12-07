@@ -207,10 +207,12 @@ void RTDisplacementDicer::_dice_free_job(DiceJob &r_job) {
 }
 
 void RTDisplacementDicer::_dice_finalize() {
+	print_verbose(vformat("Dicer: freeing %d dice jobs.", dice_jobs.size()));
 	for (KeyValue<DiceKey, DiceJob> &kv : dice_jobs) {
 		_dice_free_job(kv.value);
 	}
 	dice_jobs.clear();
+	print_verbose("Dicer: jobs freed.");
 	if (!dice_initialized) {
 		return;
 	}
@@ -234,6 +236,7 @@ void RTDisplacementDicer::_dice_finalize() {
 	}
 	dice_initialized = false;
 	dice_available = false;
+	print_verbose("Dicer: finalized.");
 }
 
 void RTDisplacementDicer::_dice_prune() {

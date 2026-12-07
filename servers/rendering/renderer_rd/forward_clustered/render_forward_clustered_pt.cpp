@@ -1899,6 +1899,8 @@ RenderForwardClusteredPT::~RenderForwardClusteredPT() {
 		memdelete(fog_shadows);
 	}
 	transparency_composite.shader.version_free(transparency_composite.version);
+	// Shutdown checkpoints (--verbose): a dicing launch on the 4090 hung at exit (7 Dec), lavapipe exits cleanly.
+	print_verbose("RenderForwardClusteredPT: freeing the path tracer.");
 	if (rt_gi.pipeline.is_valid()) {
 		rt_gi.shader.version_free(rt_gi.version);
 		RD::get_singleton()->free_rid(rt_gi.params_buffer);
@@ -1906,14 +1908,17 @@ RenderForwardClusteredPT::~RenderForwardClusteredPT() {
 	if (raytracing) {
 		memdelete(raytracing);
 	}
+	print_verbose(vformat("RenderForwardClusteredPT: freeing %d raster dice copy sets.", raster_dice_copies.size()));
 	for (KeyValue<const void *, RasterDiceCopies> &kv : raster_dice_copies) {
 		if (kv.value.range_args.is_valid()) {
 			RD::get_singleton()->free_rid(kv.value.range_args);
 		}
 	}
 	if (dicer) {
+		print_verbose("RenderForwardClusteredPT: freeing the displacement dicer.");
 		memdelete(dicer);
 	}
+	print_verbose("RenderForwardClusteredPT: freed.");
 }
 
 RTDisplacementDicer *RenderForwardClusteredPT::_get_dicer() {
