@@ -1,0 +1,10 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+config/name="OMM foliage bench"
+run/main_scene="res://main.tscn"
+
+[rendering]
+pathtracing/async_shader_compilation=false
+pathtracing/opacity_micromaps=true
