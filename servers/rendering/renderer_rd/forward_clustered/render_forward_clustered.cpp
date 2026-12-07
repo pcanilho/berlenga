@@ -3538,6 +3538,7 @@ void RenderForwardClustered::_render_material(const Transform3D &p_cam_transform
 	scene_data.time = time;
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_cam_transform;
+	scene_data.bake_pass = material_bake_pass;
 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;

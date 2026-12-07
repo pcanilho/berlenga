@@ -1,0 +1,9 @@
+{{ define "main" }}
+<article class="area tech">
+  <div class="a-head"><div>
+    <h1>{{ .Title }}</h1>
+    <p class="a-lead">{{ .Params.lead }}</p>
+  </div></div>
+  {{ partial "tech-cards.html" . }}
+</article>
+{{ end }}

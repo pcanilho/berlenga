@@ -1,0 +1,28 @@
+{{ define "main" }}
+<article class="area tech">
+  <div class="a-head">
+    <div>
+      <p class="eyebrow"><a href="{{ "tech/" | relURL }}">Technology</a></p>
+      <h1>{{ .Title }}</h1>
+      <p class="a-lead">{{ .Params.lead }}</p>
+    </div>
+    {{ with .Params.settings }}<dl class="a-spec">{{ range . }}<div><dt>{{ .k }}</dt><dd>{{ .v | markdownify }}</dd></div>{{ end }}</dl>{{ end }}
+  </div>
+  {{ with .Params.hero }}<figure class="a-hero">{{ if .video }}<video autoplay muted loop playsinline preload="metadata" poster="{{ printf "media/%s" .poster | relURL }}" aria-label="{{ .alt }}"><source src="{{ printf "media/%s" .video | relURL }}" type="video/mp4"></video>{{ else }}{{ partial "pic.html" (dict "src" (printf "media/%s" .img) "alt" .alt "sizes" "(max-width: 1160px) 100vw, 1120px" "eager" true) }}{{ end }}{{ with .cap }}<figcaption>{{ . }}</figcaption>{{ end }}</figure>{{ end }}
+  <div class="t-body">
+    <section class="t-how">
+      <h2>How it works</h2>
+      {{ range .Params.how }}<p>{{ . | markdownify }}</p>{{ end }}
+    </section>
+    <aside class="t-side">
+      <div class="a-box"><h2>Sources</h2><ul>{{ range .Params.sources }}<li>{{ . | markdownify }}</li>{{ end }}</ul></div>
+      <div class="a-box"><h2>Reference</h2><ul>{{ with .Params.area }}<li><a href="{{ .u | relURL }}">{{ .t }} overview</a></li>{{ end }}{{ range .Params.links }}<li><a href="{{ .u | relURL }}">{{ .t }}</a></li>{{ end }}</ul></div>
+    </aside>
+  </div>
+  {{ $all := (site.GetPage "/tech").Pages.ByWeight }}{{ $i := 0 }}{{ range $k, $p := $all }}{{ if eq $p $ }}{{ $i = $k }}{{ end }}{{ end }}
+  <nav class="pager" aria-label="Technology" data-pagefind-ignore>
+    {{ if gt $i 0 }}{{ with index $all (sub $i 1) }}<a class="prev" href="{{ .RelPermalink }}"><small>Previous</small>{{ .Title }}</a>{{ end }}{{ else }}<a class="prev" href="{{ "tech/" | relURL }}"><small>Back</small>Technology</a>{{ end }}
+    {{ if lt (add $i 1) (len $all) }}{{ with index $all (add $i 1) }}<a class="next" href="{{ .RelPermalink }}"><small>Next</small>{{ .Title }}</a>{{ end }}{{ end }}
+  </nav>
+</article>
+{{ end }}

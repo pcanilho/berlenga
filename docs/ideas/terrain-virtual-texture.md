@@ -1,0 +1,324 @@
+# Terrain virtual texture
+
+Paulo picked this as the first big optimisation (6 Dec). The ground shader (TerrainMaterial3D) costs about half the raster
+frame at the S1 view (97 of 194 ms on the 4090: opaque, depth pre-pass with normal and roughness, shadows), and it runs
+again at every path-traced terrain hit. A runtime virtual texture blends the layers once into cached pages around the
+camera, and every pass then reads one set of pages instead of running the blend.
+
+## Latest (2024-2026) first
+
+Paulo's mandate (6 Dec): newest shipped titles and talks first. Checked Dec 2026.
+
+- **Call of Duty**
+  - Nothing on terrain after the 2023 super terrain talk (below). That talk is still the newest published terrain VT.
+  - Olejnik, Advances 2026, "Variable Rate Ray Tracing in COD MW4"
+    (https://advances.realtimerendering.com/s2026/content/SIGGRAPH2026%20-%20Micha%C5%82%20Olejnik%20-%20Variable%20Rate%20Ray%20Tracing%20in%20COD%20MW4.pdf):
+    - Hit shading uses a bindless uber shader with full material parity, bucketed by material features.
+    - Ray tracing runs at quarter resolution.
+- **Assassin's Creed Shadows** (Anvil, 2025), Advances 2025
+  (https://advances.realtimerendering.com/s2025/content/Advances%202025%20-%20Raytracing%20the%20world%20of%20Assassin's%20Creed%20Shadows.pdf):
+  - Terrain for ray tracing is "loaded dynamically around player", split into patches with "its own texture atlases"
+    (slide "World Space texture atlas for terrain"). Hits use simplified shading.
+  - This is the closest shipped match to the design below: a world-space terrain cache around the player that rays
+    read.
+  - Four seasons change the materials, with no transition between them.
+- **Unreal 5.5 to 5.7**
+  - Runtime VT is unchanged in kind. Adaptive RVT has been there since 4.27, capped at 4096 tiles a side.
+  - 5.6 frees pages sooner (r.VT.PageFreeThreshold 15). 5.7 releases unused VT spaces after 150 frames
+    (https://tomlooman.com/unreal-engine-5-6-performance-highlights/,
+    https://tomlooman.com/unreal-engine-5-7-performance-highlights/).
+  - Open issue UE-309761 (Won't Fix, Aug 2025): landscape RVT stays blurry after camera jumps, because feedback lags
+    (https://issues.unrealengine.com/issue/UE-309761). One more reason to keep residency by distance plus a resident
+    coarse level.
+  - The docs still don't say whether the path tracer samples RVT.
+- **id Tech 8, DOOM The Dark Ages** (Sousa, Advances 2025,
+  https://advances.realtimerendering.com/s2025/content/SOUSA_SIGGRAPH_2025_Final.pdf):
+  - Ray tracing is used for visibility. Hits read a world radiance cache that shades about 20k entries a frame with the
+    raster's code.
+  - Nothing on terrain textures. The "Cut path tracer bounce cost" thread owns that idea.
+- **Frostbite and Battlefield 6** (2025)
+  - Nothing published on terrain rendering.
+  - The newest terrain talk is GDC 2023 (Keable, procedural tools,
+    https://www.ea.com/frostbite/news/procedural-terrain-in-ea-sports-pga-tour), which covers authoring, not VT.
+- **GTA VI**
+  - No primary technical source exists. Rockstar has published no talks; only fan sites, which don't count.
+- **Papers**
+  - Disney, "A Texture Streaming Pipeline for Real-Time GPU Ray Tracing", SIGGRAPH 2025 talk
+    (https://blog.yiningkarlli.com/2025/08/texture-streaming-pipeline-for-real-time-gpu-ray-tracing.html):
+    - Blocks streamed on demand into a capped 2 GB cache (LRU, cuckoo-hash lookup), above 95% of untextured speed.
+    - Ray hits lerp the 2 nearest mips.
+  - Pharr et al., I3D 2024 best paper, stochastic texture filtering
+    (https://research.nvidia.com/labs/rtr/publication/pharr2024stochtex):
+    - Filter after shading: one tap per sample instead of bilinear or trilinear.
+    - Fits both the page reads and the per-pixel overlays.
+  - NVIDIA RTX Neural Texture Compression SDK (https://github.com/NVIDIA-RTX/RTXNTC):
+    - A 2K material in 2.5 MB vs 12 MB BC, and it works in hit shaders.
+    - Candidate for the source layers once pages exist, to free VRAM. Inference on load to BC needs no shader change.
+
+What changes in the design:
+- Ray hits read the same pages (AC Shadows does this).
+- Software trilinear uses 2 mips (Disney).
+- Stochastic texture filtering is an option on the page reads.
+- NTC on load for the source scans is a later VRAM step.
+
+## Background (2008-2023)
+
+- **Far Cry 4, adaptive virtual texture** (Ka Chen, GDC 2015,
+  https://media.gdcvault.com/gdc2015/presentations/Chen_Ka_AdaptiveVirtualTexture.pdf).
+  - Near terrain only: beyond 300 m the game draws baked vista geometry.
+  - Target 10 texels/cm. Virtual texture 512K², indirection 2K² with 11 mips (32-bit entries), physical cache 9K² of
+    256² pages plus a 4-texel border (8x anisotropic).
+  - 64 m sectors each get a "virtual image" sized by distance: 64K² for the nearest, halving outward to 1K².
+  - Feedback is 1/8 resolution page IDs from the G-buffer pass. Requests are sorted coarse to fine and the work is spread
+    over frames. Pages are compressed to BC at runtime and procedural decals are baked in.
+  - Cost on PS4: 0.1 ms GPU static, 0.5 to 1 ms while caching. 220 MB in total.
+- **Battlefield 3, procedural virtual texture** (Widmark, GDC 2012,
+  https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/gdc12-terrain-in-battlefield3.pdf).
+  - 32 texels/m in the cache, plus detail splatted per pixel near the camera.
+  - Pages are 256² with a 2-px border, stored as two DXT5 (albedo + normal X; smoothness, normal Y, specular, normal Z),
+    compressed on the GPU.
+  - **No GPU feedback.** Residency comes from a CPU quadtree priority (1.0 = one pixel per texel), raised where the
+    ground changes and lowered when occluded.
+  - Indirection is **6 clipmap layers of 64²**, recentred toroidally. A new tile cross-fades from its parent.
+  - About 0.25 ms per frame to composite. Destruction re-composites tiles.
+- **Call of Duty, large-scale terrain** (Etienne, Advances SIGGRAPH 2023,
+  https://advances.realtimerendering.com/s2023/Etienne(ATVI)-Large%20Scale%20Terrain%20Rendering%20with%20notes%20(Advances%202023).pdf).
+  - FC4's scheme scaled up: 24 mips, 10 px/cm, 64 m sectors, terrain up to 16.8 km.
+  - A default sector over the whole world is always resident (16 mips). It is the fallback for anything not yet cached.
+  - 256² pages with a 4-px border and 2 physical mips, stored as 2xBC3 or 3xBC1.
+  - Budget 4 to 20 pages per frame. Physical cache from 13² pages (very low) to 42² (ultra).
+- **Unreal runtime virtual texture**
+  (https://dev.epicgames.com/documentation/en-us/unreal-engine/virtual-texturing-settings-and-properties-in-unreal-engine,
+  https://dev.epicgames.com/documentation/unreal-engine/runtime-virtual-texturing-in-unreal-engine?lang=en-US).
+  - Formats: BaseColor BC1, Normal BC5, roughness and specular in BC3, height 16-bit. A border of 2 or more texels.
+  - GPU feedback drives residency. 8 page uploads per frame in game. The content is camera independent.
+  - The docs don't say what the path tracer samples.
+- **Filtering** (van Waveren, "Software virtual textures",
+  http://mrelusive.com/publications/papers/Software-Virtual-Textures.pdf).
+  - Anisotropic filtering stays inside a page while max anisotropy ≤ 2x the border.
+  - Take derivatives from the virtual UV and sample with explicit gradients.
+  - Trilinear needs either a stored extra mip or two translations blended in the shader (FC4 does the latter).
+- **Ray tracing.**
+  - No engine documents VT residency for ray hits. The practice is an always-resident coarse level (CoD's world sector,
+    UE's streaming low mips) and ray-cone LOD at hits (Akenine-Möller et al. 2019,
+    https://research.nvidia.com/publication/2019-03_Texture-Level-of; JCGT 2021,
+    https://jcgt.org/published/0010/01/01/paper.pdf).
+
+## What fits this fork
+
+1. **Residency by distance and frustum (BF3), not GPU feedback.**
+   - Godot's shading language can't write storage buffers, so the material has no way to write feedback.
+   - Feedback from raster pixels never asks for what bounce rays hit. Paths hit ground behind the camera and under trees.
+   - Desired texel density at distance d is the pixel footprint there: about 1250/d texels/m at 1440p with a 60° fov.
+   - Inside the frustum the density follows the output resolution. Outside it, the density is quartered (bounce rays
+     and shadows; Ray Reconstruction hides it).
+   - Rough sum from 1 m to 16 km: about 45 M texels, so a physical cache of 32² to 40² pages of 256². That matches CoD's
+     ultra tier.
+2. **Clipmap indirection (BF3, Tanner 1998).**
+   - One level per mip, each 64x64 entries centred on the camera and recentred toroidally, stored as a small
+     RGBA8 texture array. A level covers 64 pages of its mip.
+   - Level 0 is 1024 texels/m (FC4 and CoD near density). About 14 levels reach the ring's 44 km.
+   - The coarsest level covers the whole world and is always resident: the fallback for rays and fast moves.
+3. **Pages baked by the existing material pass.**
+   - `render_material()` (the SDFGI and lightmapper MRT path: albedo, normal, ORM, emission) draws the terrain chunks
+     with an orthographic camera straight down into a page's rect.
+   - The bake runs TerrainMaterial3D's own code, so pages match the per-pixel look by construction. Its derivatives
+     are the page's texel size, so the shader's footprint filtering (LEADR, far blend) prefilters correctly for each
+     level. The far blend keys on the level's texel size instead of the camera distance.
+   - 256² pages with a 4-texel border (8x anisotropic). Budget about 16 pages per frame, coarse before fine.
+   - A new page fades in from its parent (BF3).
+4. **What the pages hold, and what stays per pixel.**
+   - Baked (view independent): albedo, roughness, specular, the perturbed world normal, ground height for the blends,
+     and a material mask the overlays need (porosity, sand, mud, rock).
+   - Per pixel, as overlays on the page values:
+     - wetness and puddles, snow cover, sea tide, ground deformation prints;
+     - the camera cut-out discard;
+     - sky occlusion and sun horizon terms (time of day);
+     - the canopy shade.
+   - These are a few taps each against the dozens the blend takes today.
+   - **Steep faces stay per pixel.** A top-down page stretches on cliffs, so texels above the cliff slope threshold keep
+     today's triplanar and face path. This is the only way to keep cliffs from losing detail. It costs on mountain
+     views only.
+5. **Invalidation by region.**
+   - Terrain edits, stand map, cover, climate and season changes mark rects dirty, and the pages under them are rebaked
+     within the page budget.
+   - Slow changes (month, climate) are time-sliced over all pages.
+6. **Memory and compression.**
+   - Three layers: albedo BC1, normal BC5 (XZ of the world normal), roughness, specular, height and mask in BC3.
+     That is 2.5 bytes per texel, about 160 MB at 32² pages plus the 2-level blend's extra reads.
+   - The encode reuses the betsy module's GPU BC1, BC3 and BC5 shaders.
+   - VRAM is tight (23.7 of 24.5 GB in the heaviest bench), so the cache size is a setting per quality level
+     (CoD: 13² to 42²). Step 1 runs uncompressed RGBA8 and step 2 adds BC.
+7. **Sampling.**
+   - Pick the level from the virtual-UV derivatives (ray-cone width at path-traced hits).
+   - Step coarser until a resident entry is found. Software trilinear blends the two nearest levels.
+   - Sample with textureGrad on the physical atlas, using the virtual derivatives scaled to the page.
+   - Raster colour, the depth pre-pass's normal and roughness, and PT hits all read the same pages.
+
+## Plan
+
+1. Core: clipmap indirection, page atlas, CPU residency by distance and frustum, page bake through render_material,
+   uncompressed. Setting `rendering/terrain/virtual_texture` (on by default once it matches), plus per-quality cache
+   pages.
+2. TerrainMaterial3D virtual-texture mode: sample pages, overlays per pixel, steep faces per pixel, PT hit path.
+3. BC compression on the GPU (betsy).
+4. Region invalidation from the ground systems' change events.
+5. Cloud checks: lavapipe raster and PT stills against today's per-pixel shader at 100% crop, plus the page bake count
+   per frame. PC: the S1 ground A/B and the realtime runs through tools/perf_gate.py.
+
+## Results
+
+Built on branch claude/project-thread-0w9aor (620a0fb8, cadd9189), 6 Dec.
+
+- **Engine.** `RenderingServer::scenario_bake_material` draws one material's instances in a region through an
+  orthographic camera (render_material's bake pass). Material shaders get `IN_BAKE_PASS` and `BAKE_OUTPUT0..3`
+  (four attachments, formats of our choosing) and `IN_DEPTH_ONLY_PASS` (shadow and plain depth passes, so the
+  colour work can be skipped there). Godot's shader preprocessor resolves `#if` itself, so `MODE_*` defines never
+  reach material code; the bake pass is a flag in the scene data on the material variant.
+- **What the pages hold.** The blend through rock detail ("head"): albedo's square root and roughness (BC3); the
+  normal's x and z (BC5); porosity and a baked flag; the rock, scree, sand and bare shares; the gully floor and the
+  moraine's stones over the turf (BC5 pairs). 6 bytes a texel, 240 MB at 24 x 24 pages (raw RGBA8: 640 MB).
+  Compressed on the GPU as each page bakes with betsy's BC1 and BC4 shaders, stitched into BC3 and BC5.
+- **Per pixel still.** Everything after the head (grains, grass tint, far blend, deformation, stands, frost,
+  contact, far stones, wetness, snow, canopy, sky occlusion, glitter). Faces past `max_slope` (50 degrees), cliff
+  and bank relief, near scree parallax, moraine stones and opened ground take the whole blend per pixel.
+- **Sampling.** The level from the ray-cone ellipse (anisotropy up to the project's level, capped by the 4-texel
+  border); both levels around the footprint always read (one copy of the reads: the hit shader with two copies took
+  10 minutes to compile on software Vulkan); the page's v runs toward -z (found with a bake that wrote its world
+  position). The indirection is one 2D texture because the path tracer's bindless textures are 2D only.
+- **Invalidation.** Ground touch-ups rebake the pages under them (margin: the relief's reach plus 8 m); a rebuild or
+  any change to the ground material rebakes all, the coarsest level first, with the blend per pixel until it is
+  back.
+
+Checks on software Vulkan, river valley template step 1, 960 x 540, raster:
+- Setting off: pixel-identical to main (the page reads are left out of the shader at code generation). First-frame
+  compile 3.7 min, as main.
+- On vs per-pixel: mean difference 0.89/255, p99 4.7, at texel level. The pages read slightly sharper near the
+  camera: hardware anisotropic filtering along the view, where the per-pixel blend prefilters by the footprint's
+  long axis.
+- Compressed vs raw pages: 0.32/255 mean, p99 1.7.
+- 319 pages resident over 11 levels for that view.
+
+PC jobs: /mnt/project-files/fork/pc-jobs/next-batch-terrain-vt.md (S1 raster and PT, on, off, raw).
+
+Global changes (the material's layers, scans, season) mark every page stale: the old page is read until it is
+rebaked within the budget, after the missing pages, coarse levels first, so the frame never falls back to the
+per-pixel blend everywhere at once. Ground edits and rebuilds drop the pages under them at once (exact).
+
+## Follow-ups (cloud research, 6 Dec)
+
+### Cache size by quality
+
+Memory at 6 bytes a texel (BC3 + 5 x BC5), 264-texel slots:
+
+| Pages a side | Slots | VRAM | Note |
+|---|---|---|---|
+| 13 | 169 | 71 MB | CoD's very low tier |
+| 18 | 324 | 135 MB | |
+| 24 | 576 | 241 MB | default |
+| 32 | 1024 | 428 MB | |
+| 42 | 1764 | 738 MB | CoD's ultra tier |
+
+- The river valley view at 960 x 540 wanted 319 pages over 11 levels. Each level's distance band and its page
+  both double per octave, so the count per level stays near 30 whatever the level; a higher resolution shifts the
+  bands toward finer levels more than it adds pages.
+- A full atlas degrades gracefully: wanted pages that find no slot are read from coarser levels.
+- Proposal for the quality ladder: Low 13, Medium 18, High 24, Ultra 32. The PC runs should log the resident count
+  at S1 and in the bamboo view before the ladder is fixed (Low may sit below a view's need: blurrier, not wrong).
+
+### Steep faces (S1 coverage, 6 Dec evening)
+
+Primary source for the shipped alternative: Jiao, "Performant High-Quality Terrain and Biome in Delta Force",
+GDC 2025 (https://media.gdcvault.com/gdc2025/Slides/Jiao_Hang_Delta+Force+Performant.pdf).
+
+The debug view (`rendering/terrain/virtual_texture/debug_view`: Reasons or Slope) on the landscape bench's S1
+view, lavapipe 960 x 540, trimmed loads:
+
+| Share of the frame | |
+|---|---|
+| Read from pages | 4.7% |
+| Faces past max_slope (50) | 52% (near wall mostly 70-80, ridges behind 50-70, about 15% past 80) |
+| Cliff or bank relief | 2.6% |
+| Sky, water, waterfall | the rest |
+
+S1 is a canyon: almost all of its ground keeps the blend per pixel, so the pages cut little of its cost as built.
+
+Why top-down pages cannot simply take steeper faces: a slope's footprint in plan is shorter down the fall line by
+cos(slope), so the shader picks a level log2(1 / cos) finer (within the anisotropy) and a steep page is wanted
+1 / cos farther out, (1 / cos)^2 the pages. Measured with residency by slope (below):
+
+| max_slope | Pages wanted at S1 | Atlas (24 x 24) |
+|---|---|---|
+| 50 | 1006 | 576 |
+| 80 | 4321 | 576 |
+
+At 80 the full atlas sent the far ridges to coarser pages: their erosion detail went visibly soft. Delta Force
+(GDC 2025, Jiao, "Performant High-Quality Terrain and Biome") bakes triplanar into its runtime VT the same way and
+accepts the lower close-up resolution on cliffs; this fork does not accept that loss.
+
+Built (branch, 6 Dec):
+- Each chunk measures its steepest step per 16 m sub-cell (`Chunk::steep`, 4 x 4 a chunk, as an angle byte);
+  the virtual texture keeps a max pyramid of them and wants a page out to 1 / cos(its steepest face) farther,
+  never past max_slope or the anisotropy.
+- Guard in the shader: a pixel whose own level is not resident (still baking, or more pages wanted than the atlas
+  holds) keeps the blend per pixel instead of a coarser page; the trilinear partner is only the next level. This also
+  fixed a latent softening on 40-50 degree slopes, which read the level above their footprint when the finer level
+  was not wanted.
+- `get_wanted_count()` reports the pages the view wanted.
+
+With the guard, S1 at 50 degrees read only 0.3% of its frame from pages (8.8% wanted a page that the full atlas
+could not hold): its earlier 4.7% had been coarser pages, softer than the blend.
+
+#### Side pages (built 6 Dec night, branch)
+
+Faces that look more along x or z than up (the shader's dominant triplanar axis, as its biplanar blend picks) read
+pages in that axis's plane. Their count follows the faces' true area: in the side plane a face is foreshortened by
+1 / sqrt 3 at worst, the same bound a page from above now has (it serves only faces that look most up).
+
+- Measure: each chunk's 16 m sub-cells record which ways their steep steps look (past 40 degrees: +x, -x, +z, -z)
+  and their height range (`Landscape3D::SteepCells`); the virtual texture keeps an OR / min / max pyramid of them.
+  Pages finer than a sub-cell ask Landscape3D for the grid points under them (`_vt_fine_range`).
+- Residency: per level, the plan's cells of the level's page size within its band (sqrt 3 farther, as above); a cell
+  with steep faces wants, per side it has, the pages over its height range. Key: level, side, lateral index, height
+  index, slab index (along the side's axis).
+- Lookup: no clipmap (the faces are sparse): a 64 x 64 RGBA32F hash table (lateral, height, slab, slot + 4096 x
+  (level x 4 + side)), 8 linear probes, the same integer hash on the CPU and in the shader.
+- Bake: an orthographic camera on the slab's outer face looking against the side's normal, right = up x normal, so
+  the first face it meets is one that looks its way (back faces culled). The bake writes that face's depth over the
+  slot's width (layer 3.b, a seventh atlas: BC5 of layer 3's .ba).
+- Read: a pixel compares its own depth in the slab with the page's: off by more than 4 texels (another face of the
+  slab, or a ridge in front of it) it keeps the blend per pixel; the coarser level of the pair is dropped the same
+  way.
+- Priority: pages by the pixels they serve (distance x pixel angle over the level's texel), not coarse levels first;
+  with the atlas full, a missing page evicts the wanted page worth the fewest pixels when it is clearly worth more.
+- Settings: `side_pages` (on), `max_slope` (90: every face; without side pages at most 50).
+
+Fixes after the first S1 run (7 Dec, 341d8e0d): the BC4 compressor read .w for channel 2 (depth, porosity and sand
+pages were wrong); with the atlas full the bake loop stopped, so stale resident pages never rebaked (the coarse
+streaming ground stayed in them); pages rebake where a chunk's or tile's mesh changes by more than half their texel
+(`invalidate_geometry`); the material bake pass is double-sided, so a side bake discards faces that do not pick its
+side. Verified by a position-coded bake: texel u is the camera's right, row 0 the slab's bottom.
+
+S1 result (cloud, 960x540, both sides `--min-settle=450`): nearly every cliff pixel reads a side page (debug view 3);
+VT on vs off: bias 0.3/255, high-pass detail wall 1.03, far ridges 0.99, valley 0.99. S1 wants about 1556 pages
+against the 576 slots. An earlier A/B without `--min-settle` showed +2/255 and 8% softer ridges: the VT side settled
+the ground cover in about 150 frames and the off side in about 400, and the scene kept changing meanwhile (waterfall
+mist, volumetrics). A/B stills need the same frame count on both sides.
+
+### Neural texture compression for the source layers (RTXNTC)
+
+NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel
+(40 to 50 dB PSNR) against about 24 for BCn. A 2K bundle: BCn 12 MB; NTC 2.5 MB on disk, and 12 MB (on load) or
+2.5 MB (on sample) in VRAM. Inference on sample needs cooperative vectors (`VK_NV_cooperative_vector`; Ada
+recommended), with a DP4a fallback that is very slow.
+
+What the virtual texture changes: the source scans are now read only by the page bake (16 pages a frame at most)
+and by the per-pixel fallback (steep faces, relief, near scree, edits). Inference on sample is therefore affordable
+for the bake: the scans could stay NTC-compressed in VRAM (about 5x smaller than BC) at a cost paid per page, not
+per pixel. The fallback paths still sample per pixel and would need inference on load (BC in VRAM) or their own
+BC copy.
+
+Order, when VRAM becomes the limit:
+1. Inference on load for every scan (disk and download about 5x smaller, no shader change, any GPU).
+2. Inference on sample in the bake pass only, the fallback on BC: needs the SDK's shader library in Godot's
+   shading language or a compute bake, and the beta's licence checked before shipping.
