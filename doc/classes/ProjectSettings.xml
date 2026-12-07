@@ -2969,6 +2969,9 @@
 		<member name="rendering/environment/screen_space_reflection/half_size" type="bool" setter="" getter="" default="true" keywords="resolution">
 			If [code]true[/code], screen-space reflections will be rendered at half size and then upscaled before being added to the scene. This is faster but may look pixelated or cause flickering. If [code]false[/code], screen-space reflections will be rendered at full size.
 		</member>
+		<member name="rendering/environment/sky/reprojection_block" type="int" setter="" getter="" default="0">
+			The block a sky shader with [code]render_mode half_res_reprojection[/code] draws one pixel of each frame: [code]4x4[/code] (0), each pixel drawn every 16 frames, or [code]8x8[/code] (1), a quarter of the rays, each pixel drawn every 64 frames. [code]16x16 Settled[/code] (2) keeps the 4x4 grid but draws one 4x4 tile in 16 a frame, each pixel every 256 frames, except where the camera has just revealed the sky (a turn or a cut), which is drawn at the 4x4 rate; it needs a floating-point sky format and falls back to 4x4 otherwise. With 8x8 and 16x16 the pixels between samples follow the layer set by [method RenderingServer.sky_set_reprojection_layer] (a cloud deck's parallax and drift), so moving clouds do not lag behind. With 8x8 and 16x16 a sky shader can write [code]REPROJECTION_DEPTH[/code], the distance in metres to what the pixel shows (0 for unknown), and each pixel is then reprojected at its own distance instead of the layer's. Shaders read the spacing of the pass's pixels as [code]REPROJECTION_BLOCK[/code] and the frames between a pixel's samples as [code]REPROJECTION_PERIOD[/code].
+		</member>
 		<member name="rendering/environment/sky/reprojection_resolution" type="int" setter="" getter="" default="0">
 			The resolution a sky shader with [code]render_mode half_res_reprojection[/code] accumulates its half resolution pass at, drawing one pixel of every 4x4 block a frame: [code]Full[/code] (0) the screen's, [code]Half[/code] (1) half of it on each axis, a quarter of the pixels drawn each frame (as the plain half resolution pass), upsampled where the sky is drawn.
 		</member>
@@ -3343,6 +3346,9 @@
 			One in this many BLAS updates of dynamic geometry is a full rebuild instead of a refit, restoring the BVH quality that refits slowly lose as particles spread. Geometry updated every frame rebuilds every this many frames; each item has its own phase, so rebuilds spread evenly over frames.
 			Per shader, [code]render_mode rt_blas_refit[/code] only refits (foliage swaying in the wind) and [code]rt_blas_rebuild[/code] only rebuilds (spreading particles); [member GeometryInstance3D.rt_blas_update] overrides it per instance.
 		</member>
+		<member name="rendering/pathtracing/dynamic_refit_area_ratio" type="float" setter="" getter="" default="1.5">
+			With [member rendering/rendering_device/acceleration_structure/dynamic_compaction] on, dynamic geometry under [code]rt_blas_update[/code] Auto is refitted instead of rebuilt every [member rendering/pathtracing/dynamic_rebuild_interval_frames] updates, and rebuilt only when its bounds' surface area exceeds this many times the area at its last rebuild (spreading particles, large deformations). A rebuild takes the structure's full storage back, so geometry that sways around a rest pose (foliage in wind) stays compacted.
+		</member>
 		<member name="rendering/pathtracing/emissive_lights" type="bool" setter="" getter="" default="true">
 			The path tracer samples emissive surfaces (opaque [StandardMaterial3D] with emission, up to 1024 a frame, the strongest at the camera) as lights: each shaded point gets a light sample on one of them, weighed against bounce rays by multiple importance sampling. Glowing signs, screens and windows light their surroundings with far less noise. When off, emissive surfaces only light the scene when a bounce ray happens to hit them, as in upstream Godot's path tracer.
 		</member>
@@ -3417,6 +3423,9 @@
 		</member>
 		<member name="rendering/pathtracing/radiance_cache" type="bool" setter="" getter="" default="true">
 			The path tracer learns, in cells around the camera, how much light rough surfaces send back, their own lighting and further bounces together. When a path bounces off a rough surface onto another rough surface, it reads that surface's cell and ends there instead of sampling lights and tracing further bounces. One pixel in eight traces its paths in full each frame to keep the cells current. At the same render time this lowers noise in indirect light, at the price of a small bias where cells are coarse and a few frames of lag when lighting changes. What the camera sees directly, mirrors and glossy surfaces are never cached. Under environment fog the cells hold the surfaces' light alone, and each path adds the fog along its own last segment, so the cache stays on in fog; surfaces whose material ignores fog are not cached while fog is on. Uses 16 MiB of video memory.
+		</member>
+		<member name="rendering/pathtracing/radiance_cache_before_material" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a bounce that [member rendering/pathtracing/radiance_cache] ends reads its cell before the surface's material runs, so neither the material nor its light sampling is paid there. Cells where a path met a glossy surface in the last 64 frames are read only after the material, as when disabled. Disable to compare, or if a small glossy surface loses its reflections.
 		</member>
 		<member name="rendering/pathtracing/relative_origin_grid" type="float" setter="" getter="" default="64.0">
 			Size in meters of the grid the path tracer's origin snaps to. The path tracer works in positions relative to the grid point nearest the camera (on the X and Z axes), so 32-bit positions on the GPU stay precise near the camera wherever it is in the world. Rays leave each surface a few hundred float steps of the position's size off it, so the further traced positions are from zero, the thicker the detail they step over: at 1 km that is about 3 cm (thin ice, glass and leaves lose what lies just behind their surface). The origin moves only when the camera is three quarters of a cell from it, and shaders still see absolute world positions. Set to [code]0.0[/code] to trace in absolute world positions, as Godot does.
@@ -3597,7 +3606,10 @@
 		<member name="rendering/reflections/sky_reflections/ggx_samples.mobile" type="int" setter="" getter="" default="16">
 			Lower-end override for [member rendering/reflections/sky_reflections/ggx_samples] on mobile devices, due to performance concerns or driver support.
 		</member>
-		<member name="rendering/reflections/sky_reflections/realtime_time_slices" type="int" setter="" getter="" default="4">
+		<member name="rendering/reflections/sky_reflections/realtime_filter_per_cycle" type="bool" setter="" getter="" default="true">
+			With [member rendering/reflections/sky_reflections/realtime_time_slices] above 1, a real-time sky's radiance map is composed and filtered once the last band of a cycle has been drawn, instead of every frame. The map then changes every [member rendering/reflections/sky_reflections/realtime_time_slices] frames; in between, its half-resolution content is a mix of bands drawn on different frames anyway.
+		</member>
+		<member name="rendering/reflections/sky_reflections/realtime_time_slices" type="int" setter="" getter="" default="16">
 			With [constant Sky.PROCESS_MODE_REALTIME], the number of frames the sky shader's half-resolution pass (where an expensive sky such as volumetric clouds does its work) is spread over when the radiance map is drawn: one band of its rows each frame, the rest kept from earlier frames. The map is drawn whole again when the sky's material, its exposure, the camera's position (by more than 50 m) or the sun's direction jumps. [code]1[/code] draws the whole pass every frame.
 		</member>
 		<member name="rendering/reflections/sky_reflections/roughness_layers" type="int" setter="" getter="" default="8">
@@ -3630,8 +3642,14 @@
 		<member name="rendering/rendering_device/acceleration_structure/compaction" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], static bottom-level acceleration structures (built without [code]ALLOW_UPDATE[/code] or [code]PREFER_FAST_BUILD[/code]) are compacted after their build: the driver reports their compacted size, they are copied into storage of that size, and the larger storage is freed once no top-level structure refers to it. Traces the same tree, so path traced frames are unchanged; saves acceleration structure memory on drivers that report a smaller compacted size. A rebuild of a compacted structure takes its full storage back first. With [code]--verbose[/code], the engine logs each round ([code]BLAS compaction: ...[/code]).
 		</member>
+		<member name="rendering/rendering_device/acceleration_structure/dynamic_compaction" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] (and [member rendering/rendering_device/acceleration_structure/compaction] is on), bottom-level acceleration structures built with [code]ALLOW_UPDATE[/code] (deformed meshes, vegetation in wind) are compacted after their build as well, and their refits run in the compacted storage. Because a rebuild needs full storage again, the path tracer then refits them instead of rebuilding them every [member rendering/pathtracing/dynamic_rebuild_interval_frames] updates, until their bounds' surface area grows past [member rendering/pathtracing/dynamic_refit_area_ratio] times the area at their last build. Traced frames are unchanged. The environment variable [code]RD_BLAS_DYNAMIC_COMPACTION=0[/code] or [code]1[/code] overrides it.
+		</member>
 		<member name="rendering/rendering_device/acceleration_structure/max_scratch_buffer_size_mb" type="int" setter="" getter="" default="256">
 			The maximum size in megabytes of the scratch buffer shared by acceleration structures built together in one batch, as the path tracer does. Builds take consecutive ranges of it. The buffer starts small and doubles whenever the rest is too small, until it reaches this size; after that, the next build waits for the previous ones and starts over at the beginning. Larger values let more builds run concurrently. A single build that needs more than this grows the buffer to fit and prints a warning.
+		</member>
+		<member name="rendering/rendering_device/async_compute" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and the GPU has a compute queue family of its own, passes that opt in run on a compute queue beside the main queue. Today that is the path tracer's acceleration structure builds: the main queue signals after the work the builds depend on and waits before the first work that reads them, so the sky, lights and other work recorded in between overlap the builds. Buffers are then shared by both queue families. Frames are unchanged; GPU timestamps around an async pass no longer measure it. The environment variable [code]RD_ASYNC_COMPUTE[/code] ([code]0[/code], [code]1[/code], or [code]force[/code] to use a second queue of the main family for testing) overrides this setting.
 		</member>
 		<member name="rendering/rendering_device/d3d12/agility_sdk_version" type="int" setter="" getter="" default="618">
 			Version code of the [url=https://devblogs.microsoft.com/directx/directx12agility/]Direct3D 12 Agility SDK[/url] to use ([code]D3D12SDKVersion[/code]). This must match the [i]minor[/i] version that is installed next to the editor binary and in the export templates directory for the current editor version. For example, if you have [code]1.618.5[/code] installed, you need to input [code]618[/code] here.
@@ -3702,6 +3720,9 @@
 		<member name="rendering/rendering_device/fallback_to_vulkan" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer will fall back to Vulkan if Direct3D 12 (on Windows) or Metal (on macOS x86_64) are not supported. The fallback is always attempted regardless of this setting if Direct3D 12 (Windows) or Metal (macOS) driver support was disabled at compile time.
 			[b]Note:[/b] This setting is implemented on Windows and macOS.
+		</member>
+		<member name="rendering/rendering_device/parallel_command_recording" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the render graph replays a large frame into several command buffers on worker threads, cut between its dependency levels and balanced by recorded size, and submits them together in order. The commands, barriers and their order are the same as with one command buffer, so frames are unchanged; the render thread spends less time recording. Small frames, frames that need the swap chain blit or a driver workaround in a command buffer of their own, and runs with [code]--accurate-breadcrumbs[/code] record on one thread, and so does a CPU device (software Vulkan), where recording on several threads costs more than it saves. The environment variable [code]RD_PARALLEL_RECORDING[/code] ([code]0[/code] or [code]1[/code]) overrides this setting.
 		</member>
 		<member name="rendering/rendering_device/pipeline_cache/enable" type="bool" setter="" getter="" default="true">
 			Enable the pipeline cache that is saved to disk if the graphics API supports it.

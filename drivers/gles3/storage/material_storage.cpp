@@ -1554,6 +1554,7 @@ MaterialStorage::MaterialStorage() {
 
 		actions.renames["COLOR"] = "color";
 		actions.renames["ALPHA"] = "alpha";
+		actions.renames["REPROJECTION_DEPTH"] = "reprojection_depth";
 		actions.renames["EYEDIR"] = "cube_normal";
 		actions.renames["POSITION"] = "position";
 		actions.renames["SKY_COORDS"] = "panorama_coords";
@@ -1590,6 +1591,8 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["AT_CUBEMAP_PASS"] = "AT_CUBEMAP_PASS";
 		actions.renames["AT_HALF_RES_PASS"] = "AT_HALF_RES_PASS";
 		actions.renames["REPROJECTION_FRAME"] = "0u"; // no half_res_reprojection here
+		actions.renames["REPROJECTION_BLOCK"] = "4u";
+		actions.renames["REPROJECTION_PERIOD"] = "16u";
 		actions.renames["AT_QUARTER_RES_PASS"] = "AT_QUARTER_RES_PASS";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
 		actions.usage_defines["QUARTER_RES_COLOR"] = "\n#define USES_QUARTER_RES_COLOR\n";

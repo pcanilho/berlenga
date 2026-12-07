@@ -1590,3 +1590,228 @@ is the march's own code and cannot drift from it. Resolution: the shape noise's 
 (about 47 m at the default), so voxels of 48 m horizontally; round the camera out to 12 km (512 square) at 48 m and
 the levels at 32 m, a clipmap ring past it at 4x for the far deck (about 100 MB at full height; to be cut by the
 cloud layer's actual depth). Storm bodies and shelves keep the procedural path at first.
+
+## Sky cost: the air from a sky-view table, the shafts per pixel (6 Dec 2026; issue 435)
+
+The scattering sky marches the air per pixel in the quarter-resolution pass: 48 steps under the cloud tops out to
+60 km, each reading the cloud shadow map (the shafts), 8 more out to the deck's far fade, and 32 through the clear
+air above, plus the far ground. The 4090 measured that pass at about 6 ms raster and 9 ms path traced (bamboo shot).
+
+- Hillaire, A Scalable and Production Ready Sky and Atmosphere Rendering Technique (EGSR 2020): the distant sky is
+  marched once per frame into a latitude and longitude table about the camera's up (192 x 108 in the paper), its
+  latitude mapped v = 0.5 + 0.5 sign(l) sqrt(|l| / (pi / 2)) so texels crowd the horizon, and the screen reads it;
+  the sun's disk is drawn after. 0.14 ms on screen on a GTX 1080. With volumetric shadows on, the paper marches per
+  pixel instead: the table's texels are too coarse for shadow shafts.
+- Unreal Engine 5 (Volumetric Cloud docs, "Achieving Cinematic Quality"): the cloud shadow's sun shafts are baked into
+  the same fast sky table, and the docs ask for 256 x 256 or turning the table off (r.SkyAtmosphere.FastSkyLUT 0) for
+  defined shafts.
+
+So a table that carries the shafts loses them unless it is as fine as the screen, and over the whole sphere it would
+then cost more than the quarter-res pass (a 60 degree view at 480 pixels is 0.125 degree a pixel). The split that
+keeps every shaft: the table holds what lies past the shafts' stretch, the pass marches only that stretch.
+
+1. Sky-view table, 256 x 128, RGBA16F, baked each frame by a canvas shader running the same atmo_march: for each
+   direction, the light from where the ray leaves the 60 km shafts' stretch to the top of the air or the far ground
+   (the 8 far steps under the deck, whose shadow there is already the cover's mean, and the 32 clear-air steps), with
+   its transmittance in alpha. Longitude absolute, not about the sun: the moon is a second light. Latitude Hillaire's
+   quadratic mapping.
+2. The pass marches 0 to 60 km as now, then adds its transmittance times the table. Directions that never meet the
+   deck (the camera over the cloud tops) read the whole ray from the table.
+3. The radiance cubemap pass reads the table too.
+
+Expected: the 40 steps past the shafts and the far ground leave the pass, about 40% of it; nothing in the 60 km
+where the shafts are changes. The aerosol's start (atmo_aerosol.w, the froxels' reach) lies inside the near stretch,
+so the table always holds the aerosol in full. Check: pixel diff, low sun and overcast, raster and path traced.
+
+Newer work checked (6 Dec 2026), for what it changes here:
+- Mueller, Smolder (IO Interactive, 007 First Light; SIGGRAPH Advances 2026): prebaked volumes as a one-level sparse
+  grid of 4 x 4 x 4 bricks (stored 5 x 5 x 5 so trilinear reads stay in a brick), 4 bits a voxel with a min and max
+  per brick ("basically no quality loss"; 2 bits lost shadow detail), a one-bit-per-brick mask walked with
+  Amanatides and Woo's traversal for empty space, a low-resolution baked occlusion grid for the ambient, and moment
+  shadow maps (4 moments, 16 bit) after Beer shadow maps (Hillaire) proved too coarse for non-uniform density.
+  For this sky: the empty-space mask and the baked ambient occlusion match steps 1 and 3 above; the brick
+  compression is the memory route if the voxel grid grows to Nubis Cubed's 512 square.
+- Olajos, Doggett, Goswami, Environmental Volumetric Neural Shading of Clouds (HPG 2026; after Mullia et al.,
+  RNA, TOG 2025): an MLP shades single cloud meshes, 0.3 to 3 ms; 21 to 23 dB against the reference. Per asset
+  and well below this sky's quality bar, so not used.
+- Hillaire 2020 remains the sky-view table's source; Unreal 5's current docs still bake cloud-shadow shafts into the
+  fast sky table and advise turning it off for defined shafts, which is why the shafts' stretch stays per pixel here.
+
+## Sky cost: the cells' reach, and what the voxel shape lost (6 Dec 2026; issue 435)
+
+The voxel shape (Nubis Cubed's grid, 48 m voxels) measured -17% on the CPU renderer with every sample reading it, but
+small clouds vanished and crisp edges softened: the shape is the shape noise thresholded against each cloud's
+envelope, and the noise's finest read is about 29 m (the second octave, 0.618 of the 47 m texel), so 48 m voxels
+interpolate across the threshold. Keeping the view samples computed brought the clouds back but left the lit edges
+shifted (43 dB worst 256 px tile, under the perf gate's 45) for about 3%. Nubis Cubed's grid is 8.5 m (512 over
+4.35 km); that density over this sky's 12 km is not affordable, so the grid stays for the far light samples only, if
+the gate passes, and the view samples need an exact cut instead.
+
+The exact cut: wc_cells walks the nine neighbouring cells of the cumulus lattice per sample, hashing each cloud's draw
+(cycle, centre, size, presence) before most fail the distance test. A small table baked each frame on the lattice
+(8 texels a cell, 64 cells round the camera) holds per texel a 9-bit mask of the neighbours whose largest possible
+outline (grow 1.3, full age and keep) reaches the texel, for the evolve a few frames either side. wc_cells walks only
+the set bits; an empty mask is clear air at once. Conservative by construction, so the frame is the same (the same
+idea as Unreal's empty-space volume and Smolder's brick mask, applied to the cell search). WeatherMap3D
+cloud_cell_mask; bench --no-cell-mask.
+
+Measured (6 Dec 2026, CPU renderer, sky bench low sun, cover 0.6; tools/perf_gate.py against all three off):
+- Cells' reach: the frame identical (99 dB), the half-res cloud pass -12%, its sky setup -11%. Kept, on.
+- Sky-view table: that first run did not exercise it (the bench builds the table only with the sun from SkyClock,
+  --sky-clock, and its canvas shader then failed to compile on an early return; fixed in 0b2bd1d3). Measured again
+  (sky bench, --sky-clock, cover 0.6, 60 frames at 30 fps): the table written (every sampled texel set), 70.6 dB worst
+  tile, the quarter-res air pass -23%, sky setup -6%, the half-res cloud pass -6%. Kept, on; WeatherMap3D
+  sky_view_table off undoes it.
+- Voxel shape for the light, ambient and occlusion samples (view samples computed): a further 2 to 4% and 44.96 dB,
+  under the gate; with the near light samples too, 43.09 dB. Not shipped; the code is parked
+  (fork/clouds/parked_6dec in the project files). A grid that keeps the edges needs voxels near the shape noise's
+  finest octave (about 15 m), Nubis Cubed's density, which this sky's 12 km box cannot afford without a clipmap.
+
+## Sky cost: lighting at a lower rate where the cloud is hidden (6 Dec 2026; issue 435)
+
+Where an in-cloud sample's time goes after the cells' reach (CPU renderer, sky bench, low sun, cover 0.6; each part off
+once): the sky occlusion's four probes -18%, the two detailed near light samples -15%, both -28%, the coarse light
+march 6 to 1 steps -4%, bounce none; the short in-cloud steps themselves (cloud_refine 1) -47%. Run to run noise 3 to 6%.
+
+Mueller (Smolder, IO Interactive, SIGGRAPH Advances 2026) found the same in his volumes: the lighting, not the density
+reads, was most of a sample, and he lit at half and quarter rate once a wave's transmittance fell under a threshold,
+sharing samples across the wave and blending them with per-pixel blue noise (about 50% in heavy scenes, "extremely
+close" to full rate). The sky pass is a fragment shader without wave intrinsics, so here the sharing is along the ray:
+- the sky occlusion (a 250 m quantity) is kept from the last sample within a quarter of its reach, half once the
+  transmittance is under 0.5 (cloud_light_lod 1);
+- the detailed near light samples every other sample once the transmittance is under 0.35 (cloud_light_lod 2).
+The reprojection's jitter moves where the kept samples fall every frame, which averages them as Smolder's noise does.
+
+Measured (6 Dec 2026, CPU renderer, sky bench low sun, cover 0.6, against level 0): level 1 within run-to-run noise
+(+1.7%, 57.6 dB); level 2 -9.6% on the half-res cloud pass, 56.0 dB worst 256 px tile (gate 45). Default 2;
+WeatherSkyMaterial cloud_light_lod 0 is the old path for the PC A/B (bench --sky-params=cloud_light_lod:0).
+
+## Sky cost: why a near voxel clipmap was not built (6 Dec 2026; issue 435)
+
+Nubis Cubed's grid (8.5 m, 4.35 km square, 64 levels) holds authored clouds that move with the wind; the per-sample
+up-rez noise stays procedural. This sky's clouds are drawn from cells that grow, live and dissolve (cloud_evolve), so
+any grid of their shape must be baked again as they change, not only scrolled.
+
+- What a grid can hold without losing edges: voxels near the shape noise's finest octave (about 15 m); 48 m voxels
+  failed the gate (above). A clipmap keeps 15 m only near the camera and coarsens outward, but this sky's detail is
+  noise-limited, not footprint-limited: at the 4090's 2560 px over 60 degrees a pixel is 0.8 m at 2 km and 4 m at
+  10 km, so a coarser far level loses the same edges the 48 m grid lost.
+- The bench shots' cloud samples lie mostly 2 to 15 km out (the bamboo shot looks up at bases 1.5 km above; the sky
+  bench looks 5 degrees over the horizon). A clipmap of 15 m levels reaching 2 km holds few of them.
+- 15 m over the 12 km box and the cloud layer's depth is about 85 million voxels, rebaked as the clouds evolve: the
+  bake alone exceeds the march's own samples a frame (about a million at half res with 1 in 16 pixels traced).
+
+So the grid route stops at what a grid can hold exactly: the empty-space distances (cloud_skip), the cells' reach mask
+and the light grid. The cuts that keep every edge are fewer traced pixels (the 8 x 8 block, below) and less work per
+sample computed exactly once (the cell walk's per-cloud constants, the lighting rate).
+
+## Sky cost: a lower refresh rate for clouds that do not need it (plan, 6 Dec 2026; issue 435)
+
+Goal: the cloud pass at 1 to 2 ms on the 4090 (bamboo shot, 2560 x 1440; measured 28.6 ms in "Sky Half Res
+(Reprojected)" at cover 0.25, build a0a49a26). Per-sample cuts since then (cells' reach, light LOD) are worth tens of
+percent; the rest has to come from tracing fewer pixels a frame.
+
+What engines do: Horizon Zero Dawn and Nubis (Schneider 2015, 2017) and Frostbite (Hillaire 2016) march one pixel in
+16 a frame and reproject the rest; Nubis Cubed (2023) splits by distance (under 200 m at 480 x 270, past it 960 x 540);
+Unreal 5 (r.VolumetricRenderTarget.Mode 2) traces at quarter resolution and reconstructs at full. None caches the
+view's clouds in a world-anchored panorama: a panorama as fine as the screen (0.047 degree a texel at half
+resolution) is about 15 million texels for the upper hemisphere, more to refresh than the screen's own samples;
+coarser, it loses the edges the screen shows. Panoramas serve the radiance cubemap, not the view.
+
+So the cache is the screen's own history, refreshed at a lower rate where the clouds allow:
+1. 8 x 8 blocks (built, rendering/environment/sky/reprojection_block): one pixel in 64 a frame. The history follows
+   the cloud layer's drift and the camera's move (RenderingServer.sky_set_reprojection_layer, the point where the view
+   meets the layer seen from last frame's camera), so a pixel waiting 64 frames keeps up with the wind.
+2. 16 x 16 for tiles the history already holds, 4 x 4 for tiles it does not: the pass keeps its 4 x 4 grid, and a
+   tile marches this frame if it is its turn in a 16 x 16 order (one tile in 16) or last frame's camera did not see it
+   (a turn or a cut). Other tiles discard at once. Pixels the camera has just revealed so fill at today's rate; the
+   rest refresh one in 256 a frame (about 4 s at 60 fps; the clouds' life is minutes and their drift is followed).
+3. Accumulation: a pixel's running mean keeps its window of 12 samples, now 12 visits of 256 frames; the history clamp
+   to the drawn neighbours still bounds stale values, so a cloud that changed shows within a frame where its tile is
+   marched, and within a 16 x 16 cycle elsewhere.
+
+Expected on the 4090 (cost taken as proportional to marched pixels, as the 4 x 4 to 2 x 2 change measured on the CPU
+renderer, -50%): 28.6 ms at one in 16; about 7 ms at one in 64; about 1.8 ms at one in 256 plus the revealed tiles
+(a 6 degree a second turn reveals 0.2% of the width a frame) and the resolve (one full-resolution compute pass, about
+0.3 ms). Before the per-sample cuts, so the 1 to 2 ms target is in reach at step 2. Risks: under fast camera motion the
+layer reprojection is exact only for clouds near the layer's height, and the clamp then pulls stale pixels toward
+their neighbours' samples (softer, not wrong); the turn A/B in next-batch-clouds.md measures it.
+
+Measured (6 Dec 2026, CPU renderer, sky bench low sun, cover 0.6, 600 frames at a fixed 30 fps, against 4x4):
+- 8 x 8 blocks: the cloud pass -47% still, -42% turning at 6 degrees a second; 36 dB worst 256 px tile still, 35 dB
+  turning (gate 45). The clouds a little softer and their edges a pixel or two off where they lie far from the layer's
+  height. An option (rendering/environment/sky/reprojection_block 8x8), off by default; the 4090 A/B decides.
+- 16 x 16 settled: -80% still and turning, but 32 dB still and 25 dB turning: tiles drawn at different moments show
+  as a 4 x 4 checker in drifting cloud (the single layer plane does not follow clouds at other heights and distances
+  for 256 frames), and the revealed side of a turn streaks. Kept as an option only.
+- What it lacks is each pixel's own cloud distance for the reprojection, as Unreal's volumetric render target keeps
+  (the tracing depth of the clouds' front, reprojected per pixel): a plane is right only for clouds on it. Next step:
+  the pass writes the transmittance-weighted cloud distance beside its colour, and the resolve reprojects each pixel
+  with it (drift and camera move both), which is what a longer refresh period needs.
+- 4 x 4 is unchanged by all of it (99 dB against the build before).
+
+## Sky cost: each pixel reprojected at its own cloud distance (7 Dec 2026; issue 435)
+
+The 8 x 8 and 16 x 16 options now carry each pixel's distance to its clouds (the sky shader writes it as
+REPROJECTION_DEPTH, the transmittance-weighted distance the march already keeps for the air in front; a second target
+of the half-res pass), and the resolve reprojects each pixel at that distance, drifted with the wind, reading last
+frame's depths where its direction lands and once more where that distance lands (as Unreal's volumetric render
+target keeps its tracing depth). Clear sky has no depth and stays at infinity: through the layer plane it slid with the
+wind, and tiles drawn at different moments showed as a checker in clear sky. The running mean's window is held to the
+same time as 4 x 4's (about 6 s: 3 revisits at 8 x 8, each sample taken whole at 16 x 16), where 12 revisits had
+reached 13 s and 51 s back.
+
+Measured (CPU renderer, sky bench, low sun, cover 0.6, 600 frames at 30 fps, against 4 x 4):
+- 8 x 8: -47% still, -51% turning; worst tile 36.7 dB still, 37.3 dB turning (were 36.0 and 35.4).
+- 16 x 16 settled: -81% still, -82% turning; 32.5 dB still, 26.0 dB turning (were 32.0 and 24.7).
+- The floor: 4 x 4 against itself one revisit later (frame 616) is 50.4 dB; 8 x 8 against itself one revisit later
+  (frame 664) 42.3 dB. 8 x 8 against 4 x 4 at the same moments stays near 37 dB, so beyond its own grain (fewer
+  samples a pixel) a systematic difference remains: the sunlit gaps and lit edges come out dimmer. A shift between the
+  two images explains almost none of it (0.2 dB). To find next: whether it is the history clamp over the wider spacing
+  or the sample pattern.
+Both stay options, off by default; 4 x 4 unchanged (74 dB against the build before, the CPU renderer's own run-to-run
+difference).
+
+Where the rest of the 8 x 8 difference comes from (7 Dec 2026, same bench):
+- 4 x 4 is not a true image of drifting clouds either: its history does not follow the drift and its min/max clamp
+  pulls it to this frame's samples, and with the clamp removed 4 x 4 itself moves 37 dB. Two reasonable temporal
+  filters differ that much on drifting cloud, so the gate against 4 x 4 measures the filters' difference as well as
+  any loss.
+- Frozen clouds (--wind=0, cloud_evolution off, 900 frames), where every block size should converge to one image:
+  without the clamp 8 x 8 matches 4 x 4 at 44.0 dB; with it, 40.7 dB; 4 x 4 with and without its clamp differ by
+  39 dB. So the bias is the clamp's: a min/max box of single noisy samples 8 pixels apart pulls converged history
+  toward their extremes. 8 x 8 and 16 x 16 now widen the box by half its range (their pixels follow the clouds through
+  the depth reprojection, so the clamp only has to catch change): frozen 42.3 dB, drifting 37.2 dB, turning 37.8 dB.
+- Left for the 4090: whether the remaining difference is visible. next-batch-clouds.md carries still and turning shots
+  of both for a side-by-side look.
+
+## Sky cost: the radiance map composed once a cycle (7 Dec 2026; issue 435)
+
+Inside "Setup Sky" (new timestamps: Sky Octmap Quarter Res, Sky Octmap Half Res, Sky Octmap, Sky Radiance Filter), on
+the CPU renderer's sky bench: the half-res octmap band 220 ms (the clouds, a quarter of the map a frame), the filter
+107 ms, the full-res octmap 3 ms, the quarter-res 11 ms; the view's cloud pass is 225 ms beside them. The band is
+time-sliced already (realtime_time_slices 4, as Unreal's real-time sky capture), but the full pass and the filter ran
+every frame over a map whose half-res part had changed by one band. They now run once the cycle's last band is drawn
+(rendering/reflections/sky_reflections/realtime_filter_per_cycle, on): the filter -55 to -71%, the full octmap -56 to
+-69%; the frame 71 dB (fixed sun) and 59 dB (SkyClock sun) against every frame. The map changes every 4 frames instead
+of a band a frame. On the 4090 at 2560 x 1440 the view's pass dominates (the map is a fixed 256 square), so this is
+worth about a millisecond there; next-batch-clouds.md section D measures it.
+
+## Sky cost: the radiance map's clouds over 16 frames (7 Dec 2026; issue 435)
+
+With the map composed once a cycle, a longer cycle cuts the half-res band (the clouds) and the filter together. Same
+bench, fixed 30 fps, against 4 bands: 8 bands the half-res octmap -34%, GPU total -8.5%, 69 dB; 16 bands -61%, GPU
+total -16%, 66 dB (worst tile 66 dB). realtime_time_slices now defaults to 16. What it costs is lag, not detail: the
+map changes every 16 frames (0.27 s at 60 fps; clouds drift a few metres), and it is still drawn whole when the
+camera moves 50 m, the sun turns, the material or the exposure changes (Unreal's real-time sky capture is time-sliced
+the same way, its cost spread over several frames; Epic's sky light docs). On the 4090 the map is a fixed 256 square
+beside a 2560 x 1440 view, so the gain there is smaller; next-batch-clouds.md section D has the 4-band line.
+
+## Sky cost: a bound before each cloud's bumps (7 Dec 2026; issue 435)
+
+wc_cells adds three bumps to each cloud's outline (five hashes and a sine and cosine each). They only raise the
+outline, each at most to 1 / 0.6, so a cloud that cannot beat the best cloud so far even with them is passed, and a
+sample already past the clamp at 1 without them (a cloud's core, where the in-cloud steps spend their time) skips them
+(cloud_cell_bound, on; exact). Lavapipe, fixed 30 fps: the cloud pass -2 to -6%, inside this bench's run-to-run spread
+(two runs of the same build differ by 4% and 78 dB; on against off 74 to 76 dB, the same floor). next-batch-clouds.md
+section C has the off line for the 4090.

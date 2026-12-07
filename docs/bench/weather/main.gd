@@ -91,6 +91,10 @@ extends Node3D
 #                     (humidity 0.3), the weather advanced 30 minutes: its fire cloud at its own condensation level
 #   --no-reprojection  clouds view: every half resolution pixel every frame (WeatherSkyMaterial.cloud_reprojection off)
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution (rendering/environment/sky/reprojection_resolution)
+#   --sky-reprojection-block8  the sky draws one pixel of each 8x8 block a frame, following the cloud layer (reprojection_block)
+#   --sky-reprojection-settled  one 4x4 tile in 16 a frame, revealed sky at the 4x4 rate (reprojection_block 16x16 Settled)
+#   --no-sky-view-table  the sky marches the whole air per pixel (WeatherMap3D.sky_view_table off)
+#   --no-cell-mask     clouds views: wc_cells walks every neighbouring cell (WeatherMap3D.cloud_cell_mask off)
 #   --no-cover-map    clouds views: the sky computes the cover noises per sample (WeatherMap3D.cloud_cover_map off)
 #   --no-cell-prune   clouds views: the single clouds' grid tests all nine neighbours (A/B for profiling)
 #   --pan=D           clouds view: the camera turns D degrees a second (reprojection under motion)
@@ -215,6 +219,8 @@ func _ready() -> void:
 			get_viewport().scaling_3d_mode = int(us[0])
 			get_viewport().scaling_3d_scale = float(us[1])
 		elif a == "--sky-reprojection-half": ProjectSettings.set_setting("rendering/environment/sky/reprojection_resolution", 1)
+		elif a == "--sky-reprojection-block8": ProjectSettings.set_setting("rendering/environment/sky/reprojection_block", 1)
+		elif a == "--sky-reprojection-settled": ProjectSettings.set_setting("rendering/environment/sky/reprojection_block", 2)
 		elif a == "--no-cell-prune": no_cell_prune = true
 		elif a == "--no-cloud-sky": no_cloud_sky = true
 		elif a == "--froxel-haze": froxel_haze = true
@@ -1451,6 +1457,8 @@ func _build_clouds() -> void:
 	weather.resolution = 64
 	weather.cloud_sky_occlusion = not no_cloud_sky
 	weather.cloud_cover_map = not no_cover_map
+	weather.sky_view_table = not OS.get_cmdline_user_args().has("--no-sky-view-table")
+	weather.cloud_cell_mask = not OS.get_cmdline_user_args().has("--no-cell-mask")
 	weather.wind_speed = 6.0
 	weather.wind_direction = Vector2(0.6, -0.8)
 	weather.cloud_cover = 0.3 if view == "clouds_wide" else 0.45
@@ -1946,6 +1954,19 @@ func _process(_delta: float) -> void:
 			print("fog: density %.5f, height %.1f, height density %.5f, falloff %.4f, start %.0f; volumetric %s length %.0f" % [env.fog_density, env.fog_height, env.fog_height_density, env.fog_height_falloff, env.fog_height_start, env.volumetric_fog_enabled, env.volumetric_fog_length])
 		if weather and weather.has_method("get_ground_mist_amount"):
 			print("mist: amount %.2f" % weather.get_ground_mist_amount())
+		if weather:
+			# The weather's baked tables (sky-view table, cells' reach mask): written, or empty (a shader that failed).
+			for c in weather.get_children(true):
+				if c is SubViewport and (c.name == "SkyViewTable" or c.name == "CloudCellMask"):
+					var ti: Image = c.get_texture().get_image()
+					var mx := 0.0
+					var nz := 0
+					for y in range(0, ti.get_height(), 4):
+						for x in range(0, ti.get_width(), 4):
+							var v := ti.get_pixel(x, y)
+							mx = maxf(mx, maxf(v.r, maxf(v.g, v.b)))
+							nz += 1 if (v.r + v.g + v.b) > 0.0 else 0
+					print("%s: %dx%d, %d sampled texels non-zero, max %.4f" % [c.name, ti.get_width(), ti.get_height(), nz, mx])
 		get_viewport().get_texture().get_image().save_png(out)
 		get_tree().quit()
 

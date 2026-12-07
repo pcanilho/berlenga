@@ -558,9 +558,12 @@ RID RenderingDevice::blas_create(Span<AccelerationStructureGeometry> p_geometrie
 
 	AccelerationStructure acceleration_structure;
 	acceleration_structure.type = RDD::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-	// Static fast-trace structures are compacted after their build; refitted or fast-build ones would gain little.
+	// Static fast-trace structures are compacted after their build. Fast-build structures without ALLOW_UPDATE are rebuilt
+	// whenever they change, so they stay as they are; updatable ones are compacted when dynamic compaction is on.
 	BitField<AccelerationStructureFlagBits> flags = p_flags;
-	if (acceleration_structure_compaction.enabled && !flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT) && !flags.has_flag(ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT)) {
+	const bool updatable = flags.has_flag(ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
+	const bool static_compactable = !updatable && !flags.has_flag(ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT);
+	if (acceleration_structure_compaction.enabled && (static_compactable || (updatable && acceleration_structure_compaction.dynamic_enabled))) {
 		flags.set_flag(ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT);
 		acceleration_structure.compactable = true;
 	} else {
@@ -773,9 +776,10 @@ Error RenderingDevice::blas_build(RID p_blas) {
 
 	blas->invalidated = false;
 	blas->build_serial = ++acceleration_structure_build_serial;
+	blas->topology_serial = blas->build_serial;
 	_blas_remove_tlas_dependencies(blas, p_blas);
 	if (blas->compactable) {
-		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->build_serial });
+		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->topology_serial });
 	}
 
 	return OK;
@@ -789,6 +793,11 @@ Error RenderingDevice::blas_update(RID p_blas) {
 	ERR_FAIL_NULL_V_MSG(blas, ERR_INVALID_PARAMETER, "BLAS argument is not valid.");
 	// A refit reads the previous build; refitting a BLAS that never built would traverse uninitialized memory.
 	ERR_FAIL_COND_V_MSG(blas->invalidated, ERR_INVALID_PARAMETER, "BLAS has never been built; build it before updating it.");
+	if (blas->compacted && blas->compacted_frame == frames_drawn) {
+		// A batch of this frame copies it into compacted storage, and nothing orders this tracked refit after that
+		// untracked copy: build it instead, into full storage.
+		return blas_build(p_blas);
+	}
 
 	Error err = _acceleration_structure_scratch_buffer_create(blas);
 	ERR_FAIL_COND_V(err != OK, err);
@@ -1235,9 +1244,12 @@ Error RenderingDevice::_blas_batch_add(RID p_blas, bool p_refit) {
 
 	blas->invalidated = false;
 	blas->build_serial = acceleration_structure_build_serial;
+	if (!refit) {
+		blas->topology_serial = blas->build_serial;
+	}
 	_blas_remove_tlas_dependencies(blas, p_blas);
 	if (blas->compactable && !refit) {
-		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->build_serial });
+		acceleration_structure_compaction.backlog.push_back({ p_blas, blas->topology_serial });
 	}
 	return OK;
 }
@@ -1336,7 +1348,7 @@ uint64_t RenderingDevice::acceleration_structure_get_relocation_serial() const {
 // recorded as a build, and a BLAS may appear only once. Scratch memory comes from one shared buffer that doubles when
 // full, up to rendering/rendering_device/acceleration_structure/max_scratch_buffer_size_mb or the size of the largest
 // single build. A structure that can't be built is skipped and left unbuilt; the first error is returned.
-Error RenderingDevice::acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds) {
+Error RenderingDevice::acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds, bool p_async_compute) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
 	ERR_FAIL_COND_V_MSG(_any_list_active(), ERR_INVALID_PARAMETER, ACCELERATION_STRUCTURE_BUILD_IN_LIST_ERROR);
 
@@ -1370,7 +1382,7 @@ Error RenderingDevice::acceleration_structure_build_batch(Span<RID> p_blas_build
 	if (!acceleration_structure_batch.builds.is_empty()) {
 		// Also covers the scratch memory and structures still used by earlier batches.
 		draw_graph.add_full_barrier();
-		draw_graph.add_acceleration_structure_build_batch(acceleration_structure_batch.builds);
+		draw_graph.add_acceleration_structure_build_batch(acceleration_structure_batch.builds, p_async_compute);
 	}
 	return first_err;
 }
@@ -1421,8 +1433,8 @@ void RenderingDevice::_acceleration_structure_compaction_record_copies(Span<RID>
 			continue;
 		}
 		AccelerationStructure *blas = acceleration_structure_owner.get_or_null(pending.blas);
-		// Freed, or built again since its size was asked: the newer build has its own query.
-		if (blas == nullptr || blas->compacted || blas->invalidated || blas->build_serial != pending.build_serial) {
+		// Freed, or built again since its size was asked: the newer build has its own query. Refits since keep the size.
+		if (blas == nullptr || blas->compacted || blas->invalidated || blas->topology_serial != pending.build_serial) {
 			continue;
 		}
 		// Built again in this batch: the same.
@@ -1452,6 +1464,7 @@ void RenderingDevice::_acceleration_structure_compaction_record_copies(Span<RID>
 		driver->acceleration_structure_debug_record_build(blas->driver_id, false, frames_drawn);
 
 		blas->compacted = true;
+		blas->compacted_frame = frames_drawn;
 		compaction.retired.push_back({ old_storage, compaction.relocation_serial });
 		compaction.stats.compacted++;
 		compaction.stats.bytes_before += before;
@@ -1480,7 +1493,7 @@ void RenderingDevice::_acceleration_structure_compaction_record_queries() {
 	for (; taken < compaction.backlog.size() && first + count < AccelerationStructureCompaction::QUERIES_PER_FRAME; taken++) {
 		const AccelerationStructureCompaction::Query query = compaction.backlog[taken];
 		const AccelerationStructure *blas = acceleration_structure_owner.get_or_null(query.blas);
-		if (blas == nullptr || blas->compacted || blas->invalidated || blas->build_serial != query.build_serial) {
+		if (blas == nullptr || blas->compacted || blas->invalidated || blas->topology_serial != query.build_serial) {
 			continue;
 		}
 		if (count == 0) {
@@ -9004,6 +9017,7 @@ void RenderingDevice::set_resource_name(RID p_id, const String &p_name) {
 
 	if (texture_owner.owns(p_id)) {
 		Texture *texture = texture_owner.get_or_null(p_id);
+		texture->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_TEXTURE, texture->driver_id, p_name);
 	} else if (framebuffer_owner.owns(p_id)) {
 		//Framebuffer *framebuffer = framebuffer_owner.get_or_null(p_id);
@@ -9013,21 +9027,26 @@ void RenderingDevice::set_resource_name(RID p_id, const String &p_name) {
 		driver->set_object_name(RDD::OBJECT_TYPE_SAMPLER, sampler_driver_id, p_name);
 	} else if (vertex_buffer_owner.owns(p_id)) {
 		Buffer *vertex_buffer = vertex_buffer_owner.get_or_null(p_id);
+		vertex_buffer->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_BUFFER, vertex_buffer->driver_id, p_name);
 	} else if (index_buffer_owner.owns(p_id)) {
 		IndexBuffer *index_buffer = index_buffer_owner.get_or_null(p_id);
+		index_buffer->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_BUFFER, index_buffer->driver_id, p_name);
 	} else if (shader_owner.owns(p_id)) {
 		Shader *shader = shader_owner.get_or_null(p_id);
 		driver->set_object_name(RDD::OBJECT_TYPE_SHADER, shader->driver_id, p_name);
 	} else if (uniform_buffer_owner.owns(p_id)) {
 		Buffer *uniform_buffer = uniform_buffer_owner.get_or_null(p_id);
+		uniform_buffer->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_BUFFER, uniform_buffer->driver_id, p_name);
 	} else if (texture_buffer_owner.owns(p_id)) {
 		Buffer *texture_buffer = texture_buffer_owner.get_or_null(p_id);
+		texture_buffer->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_BUFFER, texture_buffer->driver_id, p_name);
 	} else if (storage_buffer_owner.owns(p_id)) {
 		Buffer *storage_buffer = storage_buffer_owner.get_or_null(p_id);
+		storage_buffer->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_BUFFER, storage_buffer->driver_id, p_name);
 	} else if (uniform_set_owner.owns(p_id)) {
 		UniformSet *uniform_set = uniform_set_owner.get_or_null(p_id);
@@ -9134,6 +9153,10 @@ RenderingDevice::DriverWorkarounds RenderingDevice::get_driver_workarounds() con
 
 void RenderingDevice::swap_buffers(bool p_present) {
 	ERR_RENDER_THREAD_GUARD();
+
+	if (memory_report_interval > 0 && is_main_instance && frames_drawn > 0 && frames_drawn % memory_report_interval == 0) {
+		_log_memory_report();
+	}
 
 	GodotProfileZoneGroupedFirst(_profile_zone, "_end_frame");
 	_end_frame();
@@ -9329,6 +9352,151 @@ uint64_t RenderingDevice::get_memory_usage(MemoryType p_type) const {
 	}
 }
 
+void RenderingDevice::_log_memory_report() {
+	_THREAD_SAFE_METHOD_
+
+	struct Entry {
+		uint64_t size = 0;
+		String name;
+		uint32_t width = 0;
+		uint32_t height = 0;
+		uint32_t layers = 0;
+		uint32_t mipmaps = 0;
+		DataFormat format = DATA_FORMAT_MAX;
+		bool operator<(const Entry &p_other) const { return size > p_other.size; }
+	};
+	LocalVector<Entry> entries;
+	uint64_t render_buffer_bytes = 0;
+	uint64_t other_bytes = 0;
+	uint32_t render_buffer_count = 0;
+	for (const RID &rid : texture_owner.get_owned_list()) {
+		const Texture *texture = texture_owner.get_or_null(rid);
+		if (texture == nullptr) {
+			continue;
+		}
+		uint64_t size = 0;
+		if (texture->owner.is_null() && texture->driver_id) {
+			size += driver->texture_get_allocation_size(texture->driver_id);
+		}
+		if (texture->shared_fallback != nullptr && texture->shared_fallback->texture) {
+			size += driver->texture_get_allocation_size(texture->shared_fallback->texture);
+		}
+		if (size == 0) {
+			continue;
+		}
+		Entry entry;
+		entry.size = size;
+		entry.name = texture->debug_name.is_empty() ? String("(unnamed)") : texture->debug_name;
+		entry.width = texture->width;
+		entry.height = texture->height;
+		entry.layers = texture->layers;
+		entry.mipmaps = texture->mipmaps;
+		entry.format = texture->format;
+		if (entry.name.begins_with("RenderBuffer")) {
+			render_buffer_bytes += size;
+			render_buffer_count++;
+		} else {
+			other_bytes += size;
+		}
+		entries.push_back(entry);
+	}
+	entries.sort();
+	const double mb = 1.0 / (1024.0 * 1024.0);
+	print_line(vformat("RD memory (frame %d): total %.1f MB, textures %.1f MB (render buffers %.1f MB in %d, other %.1f MB), buffers %.1f MB, acceleration structures %.1f MB.",
+			int64_t(frames_drawn), driver->get_total_memory_used() * mb, (render_buffer_bytes + other_bytes) * mb, render_buffer_bytes * mb, render_buffer_count,
+			other_bytes * mb, buffer_memory.get() * mb, get_memory_usage(MEMORY_ACCELERATION_STRUCTURES) * mb));
+	const uint32_t shown = MIN(entries.size(), 32u);
+	for (uint32_t i = 0; i < shown; i++) {
+		const Entry &e = entries[i];
+		print_line(vformat("  %8.1f MB  %dx%d x%d mips %d  format %d  %s", e.size * mb, e.width, e.height, e.layers, e.mipmaps, int(e.format), e.name));
+	}
+
+	// The largest buffers (storage buffers hold the path tracer's per-pixel state: reservoirs, G-buffer, caches).
+	entries.clear();
+	RID_Owner<Buffer, true> *buffer_owners[] = { &storage_buffer_owner, &uniform_buffer_owner, &texture_buffer_owner, &vertex_buffer_owner };
+	const char *buffer_kinds[] = { "storage", "uniform", "texture", "vertex" };
+	for (uint32_t k = 0; k < 4; k++) {
+		RID_Owner<Buffer, true> *owner = buffer_owners[k];
+		for (const RID &rid : owner->get_owned_list()) {
+			const Buffer *buffer = owner->get_or_null(rid);
+			if (buffer == nullptr || !buffer->driver_id) {
+				continue;
+			}
+			Entry entry;
+			entry.size = driver->buffer_get_allocation_size(buffer->driver_id);
+			entry.name = String(buffer_kinds[k]) + " " + (buffer->debug_name.is_empty() ? String("(unnamed)") : buffer->debug_name);
+			entries.push_back(entry);
+		}
+	}
+	for (const RID &rid : index_buffer_owner.get_owned_list()) {
+		const IndexBuffer *buffer = index_buffer_owner.get_or_null(rid);
+		if (buffer == nullptr || !buffer->driver_id) {
+			continue;
+		}
+		Entry entry;
+		entry.size = driver->buffer_get_allocation_size(buffer->driver_id);
+		entry.name = String("index ") + (buffer->debug_name.is_empty() ? String("(unnamed)") : buffer->debug_name);
+		entries.push_back(entry);
+	}
+	entries.sort();
+	const uint32_t buffers_shown = MIN(entries.size(), 16u);
+	for (uint32_t i = 0; i < buffers_shown; i++) {
+		print_line(vformat("  %8.1f MB  buffer %s", entries[i].size * mb, entries[i].name));
+	}
+
+	// Buffers the RID owners don't hold but buffer_memory counts: TLAS instance staging, acceleration structure scratch,
+	// keyed TLAS records.
+	uint64_t owned_bytes = 0;
+	for (const Entry &e : entries) {
+		owned_bytes += e.size;
+	}
+	uint64_t staging_bytes = 0;
+	uint32_t staging_count = 0;
+	uint32_t staging_most = 0;
+	uint64_t as_scratch_bytes = 0;
+	uint64_t keyed_bytes = 0;
+	const uint64_t instance_size = driver->api_trait_get(RDD::API_TRAIT_ACCELERATION_STRUCTURE_INSTANCE_SIZE);
+	for (const RID &rid : acceleration_structure_owner.get_owned_list()) {
+		const AccelerationStructure *as = acceleration_structure_owner.get_or_null(rid);
+		if (as == nullptr) {
+			continue;
+		}
+		staging_bytes += uint64_t(as->instance_buffers.size()) * instance_size * as->max_instance_count;
+		staging_count += as->instance_buffers.size();
+		staging_most = MAX(staging_most, as->instance_buffers.size());
+		if (as->scratch_buffer) {
+			as_scratch_bytes += driver->buffer_get_allocation_size(as->scratch_buffer);
+		}
+		if (as->keyed.buffer) {
+			keyed_bytes += instance_size * MAX(as->max_instance_count, 1u);
+		}
+	}
+	print_line(vformat("  buffers outside the RID owners: %.1f MB (TLAS instance staging %.1f MB in %d buffers, at most %d on one TLAS; BLAS/TLAS own scratch %.1f MB; shared build scratch %.1f MB; keyed TLAS records %.1f MB)",
+			(int64_t(buffer_memory.get()) - int64_t(owned_bytes)) * mb, staging_bytes * mb, staging_count, staging_most, as_scratch_bytes * mb,
+			acceleration_structure_scratch.size * mb, keyed_bytes * mb));
+
+	// The same buffers grouped by name without its " [key]" part: a leak of many small buffers shows as a group whose
+	// count keeps growing.
+	HashMap<String, Entry> groups;
+	for (const Entry &e : entries) {
+		const int bracket = e.name.find(" [");
+		const String key = bracket >= 0 ? e.name.substr(0, bracket) : e.name;
+		Entry &group = groups[key];
+		group.name = key;
+		group.size += e.size;
+		group.width++; // The count.
+	}
+	LocalVector<Entry> grouped;
+	for (const KeyValue<String, Entry> &kv : groups) {
+		grouped.push_back(kv.value);
+	}
+	grouped.sort();
+	const uint32_t groups_shown = MIN(grouped.size(), 16u);
+	for (uint32_t i = 0; i < groups_shown; i++) {
+		print_line(vformat("  %8.1f MB  in %d buffers  %s", grouped[i].size * mb, grouped[i].width, grouped[i].name));
+	}
+}
+
 uint64_t RenderingDevice::get_video_memory_budget() const {
 	uint64_t budget = 0;
 	uint64_t usage = 0;
@@ -9446,6 +9614,42 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 	// and chain them together via semaphores as dependent executions.
 	thread_local LocalVector<RDD::SemaphoreID> wait_semaphores;
 	wait_semaphores = frames[frame].semaphores_to_wait_on;
+
+	if (!buffer_pool.submissions.is_empty()) {
+		// A planned frame (parallel recording, async compute): its main queue submissions in order, the async compute
+		// batch between the fork and the join. Submissions on one queue are ordered by the barriers they record, as
+		// one command buffer would be; the semaphores order the two queues.
+		DEV_ASSERT(command_buffer_count == 1);
+		buffer_pool.parallel_buffers_used = 0;
+		const uint32_t submission_count = buffer_pool.submissions.size();
+		for (uint32_t i = 0; i < submission_count; i++) {
+			const RDG::CommandBufferPool::Submission &submission = buffer_pool.submissions[i];
+			const bool last = i == submission_count - 1;
+			if (submission.wait_async_join) {
+				wait_semaphores.push_back(buffer_pool.async_join_semaphore);
+			}
+			thread_local LocalVector<RDD::SemaphoreID> signal_semaphores;
+			signal_semaphores.clear();
+			if (submission.signal_async_fork) {
+				signal_semaphores.push_back(buffer_pool.async_fork_semaphore);
+			}
+			if (last && p_dst_draw_semaphore_to_signal) {
+				signal_semaphores.push_back(p_dst_draw_semaphore_to_signal);
+			}
+			if (last && p_present_swap_chain) {
+				swap_chains = frames[frame].swap_chains_to_present;
+			}
+			driver->command_queue_execute_and_present(main_queue, wait_semaphores, VectorView<RDD::CommandBufferID>(&buffer_pool.submit_buffers[submission.first_buffer], submission.buffer_count),
+					signal_semaphores, last ? p_draw_fence : RDD::FenceID(), last ? VectorView<RDD::SwapChainID>(swap_chains) : VectorView<RDD::SwapChainID>());
+			wait_semaphores.clear();
+			if (submission.signal_async_fork) {
+				driver->command_queue_execute_and_present(async_compute_queue, buffer_pool.async_fork_semaphore, buffer_pool.async_buffer, buffer_pool.async_join_semaphore, RDD::FenceID(), {});
+			}
+		}
+		buffer_pool.submissions.clear();
+		frames[frame].semaphores_to_wait_on.clear();
+		return;
+	}
 
 	for (uint32_t i = 0; i < command_buffer_count; i++) {
 		RDD::CommandBufferID command_buffer;
@@ -9729,6 +9933,36 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	transfer_queue = driver->command_queue_create(transfer_queue_family);
 	ERR_FAIL_COND_V(!transfer_queue, FAILED);
 
+	{
+		// Async compute queue: only from a compute family of its own (NVIDIA and AMD expose one), where it runs
+		// beside the main queue. RD_ASYNC_COMPUTE=0 turns it off; RD_ASYNC_COMPUTE=force also uses the main family
+		// (a second virtual queue: the split submissions and semaphores run, without overlap, for testing).
+		bool enabled = GLOBAL_GET("rendering/rendering_device/async_compute");
+		const String env = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE");
+		const bool force = env == "force";
+		if (!env.is_empty() && !force) {
+			enabled = env.to_int() != 0;
+		}
+		if (enabled || force) {
+			BitField<RDD::CommandQueueFamilyBits> compute_bits = {};
+			compute_bits.set_flag(RDD::COMMAND_QUEUE_FAMILY_COMPUTE_BIT);
+			RDD::CommandQueueFamilyID family = driver->command_queue_family_get(compute_bits);
+			if (family && (family != main_queue_family || force)) {
+				async_compute_queue = driver->command_queue_create(family);
+				if (async_compute_queue) {
+					async_compute_queue_family = family;
+					if (family != main_queue_family) {
+						// Buffers are shared by both families without ownership transfers (none to lose: buffers
+						// have no compression). Images stay exclusive: async passes may not use them yet.
+						const RDD::CommandQueueFamilyID families[2] = { main_queue_family, family };
+						driver->buffer_set_sharing_queue_families(VectorView<RDD::CommandQueueFamilyID>(families, 2));
+					}
+				}
+			}
+		}
+		print_verbose(vformat("RenderingDevice: async compute %s.", async_compute_queue ? (async_compute_queue_family != main_queue_family ? "on (compute queue family)" : "on (main queue family, forced)") : "off"));
+	}
+
 	if (present_queue_family) {
 		// Create the present queue.
 		present_queue = driver->command_queue_create(present_queue_family);
@@ -9833,6 +10067,30 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 
 	// Create draw graph and start it initialized as well.
 	draw_graph.initialize(driver, &_render_pass_create_from_graph, frames.size(), main_queue_family, SECONDARY_COMMAND_BUFFERS_PER_FRAME);
+	{
+		// Replay the frame's graph into several command buffers on worker threads (docs/ideas/frame-graph.md).
+		// RD_PARALLEL_RECORDING=0/1 overrides the setting for A/B runs; =force cuts even small frames (as many
+		// segments as threads allow), so the cloud's small test scenes take the parallel path.
+		// A CPU device (lavapipe) records slower on several threads than on one (measured: segments busy 8.8 ms for a
+		// frame recorded in 2.5 ms on one thread), so it keeps serial recording unless forced.
+		bool parallel_recording = bool(GLOBAL_GET("rendering/rendering_device/parallel_command_recording")) && device.type != RenderingContextDriver::DEVICE_TYPE_CPU;
+		const String parallel_recording_env = OS::get_singleton()->get_environment("RD_PARALLEL_RECORDING");
+		const bool parallel_recording_force = parallel_recording_env == "force";
+		if (!parallel_recording_env.is_empty()) {
+			parallel_recording = parallel_recording_force || parallel_recording_env.to_int() != 0;
+		}
+		draw_graph.set_parallel_recording(parallel_recording, parallel_recording_force ? 1 : 0);
+		draw_graph.set_async_compute(async_compute_queue ? async_compute_queue_family : RDD::CommandQueueFamilyID());
+		draw_graph.set_stats_logging(!OS::get_singleton()->get_environment("RD_GRAPH_STATS").is_empty());
+		const String memory_report_env = OS::get_singleton()->get_environment("RD_MEMORY_REPORT");
+		if (!memory_report_env.is_empty()) {
+			memory_report_interval = MAX(memory_report_env.to_int(), 0);
+			if (memory_report_interval == 0) {
+				memory_report_interval = 300;
+			}
+		}
+		print_verbose(vformat("RenderingDevice: parallel command recording %s.", parallel_recording ? "on" : "off"));
+	}
 	draw_graph.begin();
 
 	for (uint32_t i = 0; i < frames.size(); i++) {
@@ -9862,6 +10120,11 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	acceleration_structure_compaction.enabled = bool(GLOBAL_GET("rendering/rendering_device/acceleration_structure/compaction")) &&
 			(has_feature(SUPPORTS_RAYTRACING_PIPELINE) || has_feature(SUPPORTS_RAY_QUERY)) && driver->acceleration_structure_compaction_is_supported();
 	acceleration_structure_compaction.move_all = OS::get_singleton()->get_environment("RD_BLAS_COMPACTION_MOVE_ALL") == "1";
+	acceleration_structure_compaction.dynamic_enabled = bool(GLOBAL_GET("rendering/rendering_device/acceleration_structure/dynamic_compaction"));
+	const String dynamic_compaction_env = OS::get_singleton()->get_environment("RD_BLAS_DYNAMIC_COMPACTION");
+	if (!dynamic_compaction_env.is_empty()) {
+		acceleration_structure_compaction.dynamic_enabled = dynamic_compaction_env.to_int() != 0;
+	}
 	for (uint32_t i = 0; i < frames.size() && acceleration_structure_compaction.enabled; i++) {
 		frames[i].compaction_query_pool = driver->acceleration_structure_size_query_pool_create(AccelerationStructureCompaction::QUERIES_PER_FRAME);
 		if (!frames[i].compaction_query_pool) {
@@ -10296,6 +10559,17 @@ void RenderingDevice::finalize() {
 		for (uint32_t j = 0; j < buffer_pool.buffers.size(); j++) {
 			driver->semaphore_free(buffer_pool.semaphores[j]);
 		}
+		for (uint32_t j = 0; j < buffer_pool.parallel_pools.size(); j++) {
+			driver->command_pool_free(buffer_pool.parallel_pools[j]);
+		}
+		buffer_pool.parallel_pools.clear();
+		buffer_pool.parallel_buffers.clear();
+		if (buffer_pool.async_pool) {
+			driver->command_pool_free(buffer_pool.async_pool);
+			driver->semaphore_free(buffer_pool.async_fork_semaphore);
+			driver->semaphore_free(buffer_pool.async_join_semaphore);
+			buffer_pool.async_pool = RDD::CommandPoolID();
+		}
 
 		for (uint32_t j = 0; j < frames[i].transfer_worker_semaphores.size(); j++) {
 			driver->semaphore_free(frames[i].transfer_worker_semaphores[j]);
@@ -10352,6 +10626,11 @@ void RenderingDevice::finalize() {
 		}
 
 		present_queue = RDD::CommandQueueID();
+	}
+
+	if (async_compute_queue) {
+		driver->command_queue_free(async_compute_queue);
+		async_compute_queue = RDD::CommandQueueID();
 	}
 
 	if (transfer_queue) {

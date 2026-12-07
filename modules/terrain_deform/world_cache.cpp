@@ -122,7 +122,8 @@ struct PieceFile {
 	bool operator<(const PieceFile &p_other) const { return time < p_other.time; }
 };
 
-void list_shard(int p_shard, LocalVector<PieceFile> &r_files) {
+// Sizes from the file system's entry (no open); write times only when p_times (eviction).
+void list_shard(int p_shard, LocalVector<PieceFile> &r_files, bool p_times) {
 	const String dir = root.path_join(String::num_int64(p_shard, 16).lpad(2, "0"));
 	Ref<DirAccess> da = DirAccess::open(dir);
 	if (da.is_null()) {
@@ -135,17 +136,16 @@ void list_shard(int p_shard, LocalVector<PieceFile> &r_files) {
 		}
 		PieceFile pf;
 		pf.path = dir.path_join(f);
-		pf.time = FileAccess::get_modified_time(pf.path);
-		Ref<FileAccess> fa = FileAccess::open(pf.path, FileAccess::READ);
-		pf.size = fa.is_valid() ? fa->get_length() : 0;
+		pf.time = p_times ? FileAccess::get_modified_time(pf.path) : 0;
+		pf.size = uint64_t(MAX(FileAccess::get_size(pf.path), int64_t(0)));
 		r_files.push_back(pf);
 	}
 	da->list_dir_end();
 }
 
-void list_all(LocalVector<PieceFile> &r_files) {
+void list_all(LocalVector<PieceFile> &r_files, bool p_times) {
 	for (int s = 0; s < 256; s++) {
-		list_shard(s, r_files);
+		list_shard(s, r_files, p_times);
 	}
 }
 
@@ -158,7 +158,7 @@ void keep_budget(const String &p_path, uint64_t p_size) {
 	if (!budget_counted) {
 		// Counted once, with the piece just stored in it.
 		LocalVector<PieceFile> files;
-		list_all(files);
+		list_all(files, false);
 		total_bytes = 0;
 		for (const PieceFile &pf : files) {
 			total_bytes += pf.size;
@@ -171,7 +171,7 @@ void keep_budget(const String &p_path, uint64_t p_size) {
 		return;
 	}
 	LocalVector<PieceFile> files;
-	list_all(files);
+	list_all(files, true);
 	files.sort();
 	uint64_t total = 0;
 	for (const PieceFile &pf : files) {

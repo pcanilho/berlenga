@@ -1,0 +1,185 @@
+# Frame graph: transient memory aliasing, async compute, parallel command recording
+
+Research note, 6 Dec 2026, written before any code. Part of the optimisation roadmap (target: 60 fps path traced
+on the 4090, no visual loss, 44 km worlds). Three RenderingDevice core features: transient resource aliasing,
+a second (async compute) queue, and command recording on several threads. This note names what the shipped
+engines do, says what Berlenga's RenderingDevice already has, and fixes the design and its order.
+
+## What the established engines do
+
+**Frostbite FrameGraph** (Yuriy O'Donnell, "FrameGraph: Extensible Rendering Architecture in Frostbite", GDC 2017,
+[slides](https://www.slideshare.net/DICEStudio/framegraph-extensible-rendering-architecture-in-frostbite),
+[GDC Vault](https://gdcvault.com/play/1024612/FrameGraph-Extensible-Rendering-Architecture-in)):
+
+- Three phases each frame: setup (passes declare reads, writes and creates), compile (cull unreferenced passes and
+  resources, compute each transient resource's lifetime, allocate, derive bind flags, extend lifetimes for async
+  compute), execute.
+- Transient resources live at most one frame: "acquire right before first use, release after last use". Resources
+  with lifetimes that do not overlap share memory (placed resources in heaps on DX12, a greedy allocator).
+  Reported savings at 720p: 147 MB without aliasing, 80 MB with (DX12 PC); at 4K 1042 MB to 472 MB.
+- Hazards: aliased memory needs an aliasing barrier, and the new resource's contents are undefined (metadata such as
+  DCC/CMASK must be initialised by a clear or a full write).
+- Async compute is opt-in per pass (`asyncComputeEnable(true)`), never derived automatically: the slides say misuse
+  costs performance. A sync point goes at the first use of the async pass's output on the other queue, and the
+  resource lifetimes of async passes are extended to that sync point.
+
+**Unreal Engine RDG** ([Render Dependency Graph docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine)):
+
+- Transient allocator plans allocations during compile so non-overlapping resources share memory
+  (`r.RDG.TransientAllocator`); external (persistent, temporal) resources are registered or extracted and are not
+  aliased. Debug switches: `r.RDG.Debug.ExtendResourceLifetimes` disables aliasing, `r.RDG.ClobberResources` fills
+  fresh resources with garbage to catch reads of undefined data.
+- Async compute: `ERDGPassFlags::AsyncCompute`. RDG puts a fork fence after the last graphics producer of the async
+  work and a join before its first graphics consumer. Falls back to the graphics queue when the platform or
+  `r.RDG.AsyncCompute` says no.
+- Parallel recording: the graph is built on one thread, then pass lambdas run on several threads, each into its own
+  command list (`r.RDG.ParallelExecute`), and the lists are submitted in order.
+
+**Halcyon** (Wihlidal, SEED, "Halcyon Architecture",
+[notes](https://media.contentapi.ea.com/content/dam/ea/seed/presentations/wihlidal-halcyonarchitecture-notes.pdf)):
+construction is serial by design, evaluation (recording) is "highly parallelized"; automatic queue scheduling; on PC
+they kept a simpler transient memory model because they measured "~5% on aliasing barriers and discards".
+
+**NVIDIA, async compute and overlap** ([Advanced API Performance: Async Compute and Overlap](https://developer.nvidia.com/blog/advanced-api-performance-async-compute-and-overlap)):
+good pairs are acceleration structure builds with G-buffer or shadow-map rasterisation, DLSS with acceleration
+structure builds, ray tracing with math-limited compute (denoising), and end-of-frame post with the next frame's
+G-buffer. Do not overlap RT-core work with RT-core work, do not overlap passes that read and write the same
+resource, do not overlap passes that are both bandwidth bound, and do not run long async work that the main queue
+waits on soon. Find candidates with Nsight GPU Trace (low unit throughput, unused warp slots) and confirm with a
+second trace.
+
+**Vulkan specifics.** Acceleration structure builds and `vkCmdTraceRaysKHR` are allowed on compute-only queues.
+Resources created `VK_SHARING_MODE_EXCLUSIVE` need a queue family ownership release/acquire pair to move between
+families ([Vulkan tutorial: queue family ownership](https://docs.vulkan.org/tutorial/latest/Synchronization/Pipeline_Barriers_Transitions/03_queue_family_ownership.html));
+`CONCURRENT` resources need none (on some AMD parts concurrent images lose DCC compression; buffers have none to
+lose). A semaphore signal/wait pair orders all earlier work on one queue before all later work on the other and
+makes its memory available. VMA's [resource aliasing](https://gpuopen-librariesandsdks.github.io/VulkanMemoryAllocator/html/resource_aliasing.html)
+procedure: one allocation sized to the largest requirement, images bound at offsets with `vmaBindImageMemory2`,
+non-overlapping use, an `oldLayout = UNDEFINED` barrier when switching to the other image.
+
+**Recent shipped work (2024-2026).**
+
+- id Tech 8 (Sousa, "Fast as Hell: idTech 8 Global Illumination", SIGGRAPH 2025 Advances,
+  [slides](https://advances.realtimerendering.com/s2025/content/SOUSA_SIGGRAPH_2025_Final.pdf)): the light grid update
+  and the radiance cache shading run as async compute ("async saved around 0.5 ms on Series X and PS5"; "our async
+  workload is actually pretty full"). Async compute is used for bounded, independent compute passes with a known join,
+  the same opt-in model as above.
+- Indiana Jones and the Great Circle path tracing (NVIDIA, 2025,
+  [blog](https://developer.nvidia.com/blog/path-tracing-optimizations-in-indiana-jones-opacity-micromaps-and-compaction-of-dynamic-blass)):
+  compacting dynamic BLASes (`PREFER_FAST_BUILD | ALLOW_UPDATE | ALLOW_COMPACTION`, never rebuilt after compaction)
+  took BLAS memory from 1027 to 606 MB. For video memory that lever is larger than render-target aliasing in a path
+  traced frame; the fork compacts static BLASes today, so dynamic compaction goes to the acceleration structure owner.
+- Unreal Engine 5 (current RDG, [docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine)):
+  unchanged model: opt-in async compute passes, transient allocator binding into heap offsets, pass groups recorded in
+  parallel into separate command lists and joined before submission.
+- Godot 4.5 and 4.6 ([4.6 release notes](https://godotengine.org/releases/4.6/)) add nothing to RenderingDevice's queues
+  or recording; upstream still records the graph on one thread with one queue.
+
+## What Berlenga's RenderingDevice already has
+
+- `RenderingDeviceGraph` (Godot 4.3, [Rendering acyclic graph](https://godotengine.org/article/rendering-acyclic-graph/)):
+  every RD call is recorded into a CPU-side command stream with automatic dependencies; at frame end the stream is
+  sorted into levels (commands in one level are independent), barriers are grouped per level, and the whole frame
+  is replayed into one Vulkan command buffer on the render thread. Render pass load/store ops and transient
+  `DONT_CARE` come from the `discardable` flag on textures.
+- Parallel recording: the graph keeps a vestigial secondary-command-buffer path, compiled out
+  (`SECONDARY_COMMAND_BUFFERS_PER_FRAME 0`). Upstream disabled it because secondary command buffers "can run into some
+  strange issues on different hardware" and named recording several primary command buffers as the alternative to
+  evaluate. That alternative is what this note builds.
+- Queues: one main (graphics + compute) queue, a transfer queue for uploads, a present queue. The Vulkan driver creates
+  one queue per family; there is no compute queue. Resources are `EXCLUSIVE`.
+- No transient memory: every texture owns its own VMA allocation; render buffers are created per viewport and live
+  until resize.
+
+## Design
+
+### 1. Parallel command recording (first: exact image, CPU only)
+
+The UE/Halcyon split, inside the existing graph: building stays serial, replay goes wide.
+
+- After sorting, the frame's levels are cut into up to N contiguous segments (N = worker threads, at most 8), balanced
+  by recorded bytes, never inside a level, so every barrier group stays with its level. Each segment is replayed into
+  its own primary command buffer on a WorkerThreadPool task; the render thread takes one segment itself.
+- All segments go into the frame's one `vkQueueSubmit`, in order. Pipeline barriers in a later command buffer order
+  against earlier command buffers of the same queue (submission order), so the synchronisation is the same as
+  today's single buffer: the commands, barriers and their order are identical, only the buffer boundaries move.
+- What replay touched that is shared: render pass and framebuffer creation in the framebuffer cache (now resolved
+  serially before the tasks start), the barrier grouping scratch (now per segment), debug labels (each segment opens
+  and closes its own, so the label tree is unchanged inside a segment), breadcrumbs (a mutex). Driver callbacks
+  (DLSS/Streamline evaluate) stay on the render thread. Frames with the Adreno workaround or with split command
+  buffers record serially as before.
+- Small frames record serially: splitting costs a submit-time command buffer each and is only worth it past a
+  threshold of recorded bytes.
+- Setting `rendering/rendering_device/parallel_command_recording` (on by default). Proof: identical PNGs on the cloud
+  (lavapipe) raster and PT, perf profile of `draw_graph.end` before and after; PC A/B through `tools/perf_gate.py`.
+
+The second half of recording, the renderer encoding draws into the graph (`_render_list` for opaque, prepass and each
+shadow cascade), stays serial in this step. Godot 4.2 encoded those lists on threads with split draw lists; that path
+was removed with the graph. It comes back only if the CPU profile after step 1 shows encoding as the limit.
+
+### 2. Async compute queue (second)
+
+- Driver: a queue from a compute-only family when the device has one (NVIDIA family 2), else a second queue of the
+  main family, else none (everything stays on the main queue: the fallback the engines above all keep).
+- Opt-in per pass, as Frostbite and RDG do, never automatic. API: `RenderingDevice.compute_list_begin()` and the
+  acceleration structure build batch take an async hint; the graph tags those commands.
+- At frame end the graph schedules tagged commands on the compute queue: fork after the last main-queue producer of
+  the async batch (main submission signals a semaphore), join before the first main-queue consumer (main submission
+  waits on it). Commands between fork and join on the main queue are, by the graph's own dependency edges (it tracks
+  write-after-read), independent of the async batch, so they may overlap.
+- Sharing: version 1 allows only passes whose resources are buffers and acceleration structures on the async queue,
+  and creates buffers `CONCURRENT` across the two families when the queue exists (no compression to lose, no
+  ownership transfer to get wrong). Image-writing async passes come in a later step with release/acquire barriers.
+- First users, from NVIDIA's pairing table: BLAS refits/builds and the TLAS build overlapping the sky update and the
+  sky draw (raster, graphics pipe) and the vertex captures of other surfaces; then DLSS-RR of frame N overlapping the
+  acceleration structure builds of frame N+1. Path tracing itself is not overlapped with other RT-core work.
+- Setting `rendering/rendering_device/async_compute` (on by default where a compute queue exists). Proof: identical
+  PNGs (the work and its inputs are the same; only the queue changes), Nsight GPU Trace on the PC to confirm overlap,
+  perf gate A/B.
+
+### 3. Transient memory aliasing (third, after measuring what it can save)
+
+- Which textures qualify: per-frame scratch of the render buffers whose contents never cross frames (blur chains,
+  SSAO/SSIL intermediates, glow, DOF, luminance reductions, path tracer scratch). History and temporal buffers are
+  external (RDG's term) and never alias.
+- How: the renderer marks a texture transient at creation; RD places transient textures of one viewport in shared VMA
+  blocks (`vmaBindImageMemory2` at offsets) by a greedy interval assignment over lifetimes learned from the graph's
+  sorted order of the previous frames (frames repeat; a changed order rebuilds the plan, as a resize does today).
+  Aliased textures share one graph tracker for ordering, so the graph cannot reorder their uses into overlap, and each
+  first use in a frame is a discard (`UNDEFINED` layout).
+- Expected gain is set by the render-target share of video memory, which is small next to the captured plant
+  geometry and BLASes that dominate the bamboo run (realtime-path-tracing-budget.md, Video memory). This step starts
+  with a measurement of render-target memory at 1920x1080 internal / 4K output in PT and raster; if it is a few
+  hundred MB, Halcyon's simpler model (fewer, pooled scratch textures) may beat placed aliasing and its ~5% barrier
+  cost, and that choice goes to Paulo with the numbers.
+
+## Cloud results (lavapipe, 6 Dec)
+
+- Identity: the rt_memory bench raster (150 frames, 4.8 segments a frame, forced) and path traced (spp 1, BLAS
+  compaction copies forced, async compute forced onto a second queue of the main family, 5 segments a frame, async on
+  117 of 120 frames) give byte-identical PNGs to serial recording on one queue. With Vulkan validation and
+  synchronisation validation requested, the run reports the same three pre-existing messages as the serial run and
+  nothing new. Lavapipe has one hardware queue, so the cross-queue case runs its semaphores but not real overlap.
+- CPU: a 6000-draw raster scene (distinct materials, sun and 8 omni shadows, 640x360) records about 1.1 MB a frame.
+  Serial: 2.5 ms of recording a frame. Parallel (3.3 segments): 6.3 ms wall, 8.8 ms of segment time, also with
+  `LP_NUM_THREADS=0` and with thread CPU time instead of wall time. The extra time is inside lavapipe's recording
+  (every `vkCmd*` there allocates and references objects), not in the graph, so a CPU device keeps serial recording.
+  Whether a GPU driver gains is a PC measurement (`RD_GRAPH_STATS=1` prints recording time per frame;
+  `RD_PARALLEL_RECORDING=0/1` switches it).
+
+## Order and proof
+
+1. Parallel recording: build, cloud PNG identity, CPU profile, PC A/B.
+2. Async compute queue with AS builds as first user: build, cloud identity (lavapipe has one queue, so the semaphores
+   and split submissions run but do not overlap), Nsight on the PC.
+3. Render-target memory measurement, then aliasing or pooling.
+
+## Memory report (RD_MEMORY_REPORT)
+
+`RD_MEMORY_REPORT=N` logs every N frames the textures and buffers that hold video memory, largest first, with their
+debug names, and splits textures into per-viewport render buffers (the only candidates for transient aliasing) and
+everything else. Cloud reading, rt_memory path traced at 1920x1080, no upscaler: render buffers 71 MB in 6 textures
+(color, depth, velocity, the path tracer's accumulation, depth and medium targets). Most of them carry history from
+frame to frame (TAA/DLSS inputs, accumulation), so they cannot share memory with anything; the transient share is a
+few MB. Aliasing is therefore held until the same report from the bamboo scene on the 4090 shows a large transient
+set. The bigger memory lever is acceleration structure memory (dynamic BLAS compaction, Indiana Jones 2025).

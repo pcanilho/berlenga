@@ -149,6 +149,7 @@ void StreamingSource3D::read_all(uint32_t p_system, real_t p_own_range, const Tr
 		v.from = p_to_local.xform(p);
 		v.to = p_to_local.xform(p + s->velocity * s->lead_time);
 		v.reach = s->radius > 0.0 ? s->radius : p_own_range * s->range_scale;
+		v.scale = s->radius > 0.0 ? real_t(0.0) : s->range_scale;
 		v.priority = uint8_t(s->priority);
 		v.source = s->get_instance_id();
 		r_views.push_back(v);
@@ -219,7 +220,7 @@ void StreamingSource3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "radius", PROPERTY_HINT_RANGE, "0,20000,1,or_greater,suffix:m"), "set_radius", "get_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "range_scale", PROPERTY_HINT_RANGE, "0,4,0.05,or_greater"), "set_range_scale", "get_range_scale");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "priority", PROPERTY_HINT_RANGE, "0,255,1"), "set_priority", "get_priority");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "systems", PROPERTY_HINT_FLAGS, "Terrain,Terrain Collision,Vegetation,Grass,Rocks,PhysX"), "set_systems", "get_systems");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "systems", PROPERTY_HINT_FLAGS, "Terrain,Terrain Collision,Vegetation,Grass,Rocks,PhysX,Cells"), "set_systems", "get_systems");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lead_time", PROPERTY_HINT_RANGE, "0,30,0.1,or_greater,suffix:s"), "set_lead_time", "get_lead_time");
 
 	BIND_BITFIELD_FLAG(SYSTEM_TERRAIN);
@@ -228,6 +229,7 @@ void StreamingSource3D::_bind_methods() {
 	BIND_BITFIELD_FLAG(SYSTEM_GRASS);
 	BIND_BITFIELD_FLAG(SYSTEM_ROCKS);
 	BIND_BITFIELD_FLAG(SYSTEM_PHYSX);
+	BIND_BITFIELD_FLAG(SYSTEM_CELLS);
 	BIND_BITFIELD_FLAG(SYSTEM_ALL);
 }
 

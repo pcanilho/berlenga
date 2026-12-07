@@ -190,6 +190,7 @@ private:
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 	};
 
 	Buffer *_get_buffer_from_owner(RID p_buffer);
@@ -386,6 +387,7 @@ public:
 		BitField<RDD::TextureAspectBits> barrier_aspect_flags = {};
 		bool bound = false; // Bound to framebuffer.
 		RID owner;
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		HashMap<Rect2i, RDG::ResourceTracker *> *slice_trackers = nullptr;
@@ -1356,6 +1358,10 @@ private:
 		HashSet<RID> acceleration_structure_dependencies;
 		bool invalidated = true;
 		uint64_t build_serial = 0; // The acceleration_structure_build_serial of the last build or refit.
+		// The build_serial of the last full build: refits keep the tree's shape, so a compacted size asked after the
+		// build still holds after them (a refit of a compacted structure needs no more than its compacted size).
+		uint64_t topology_serial = 0;
+		uint64_t compacted_frame = UINT64_MAX; // frames_drawn when it moved into compacted storage.
 
 		// Scratch buffer used by tracked builds, owned by the AS. Batched builds use acceleration_structure_scratch.
 		RDD::BufferID scratch_buffer;
@@ -1430,6 +1436,9 @@ public:
 		uint32_t retired = 0; // Old storage not freed yet.
 	};
 	AccelerationStructureCompactionStats acceleration_structure_get_compaction_stats() const;
+	// True when BLASes built with ALLOW_UPDATE are compacted too. Their periodic rebuilds would undo it each time, so
+	// the path tracer refits them instead until their bounds grow (see RTSchedulerBudgets::refit_area_ratio).
+	bool acceleration_structure_is_dynamic_compaction_enabled() const { return acceleration_structure_compaction.enabled && acceleration_structure_compaction.dynamic_enabled; }
 
 private:
 	// BLAS compaction (NVIDIA's recipe): a static BLAS is built with ALLOW_COMPACTION, its compacted size is queried
@@ -1454,6 +1463,10 @@ private:
 		static constexpr uint32_t COPIES_PER_BATCH = 1024;
 
 		bool enabled = false;
+		// rendering/rendering_device/acceleration_structure/dynamic_compaction: BLASes built with ALLOW_UPDATE
+		// (deformed meshes, vegetation in wind) are compacted too, and their refits run in the compacted storage
+		// (NVIDIA, Indiana Jones and the Great Circle, 2025). RD_BLAS_DYNAMIC_COMPACTION=0/1 overrides it.
+		bool dynamic_enabled = false;
 		// RD_BLAS_COMPACTION_MOVE_ALL=1: also move BLASes whose compacted size is no smaller, so the copies run on
 		// drivers that don't compact (lavapipe) and tests can check the frames stay the same.
 		bool move_all = false;
@@ -1623,7 +1636,9 @@ public:
 	// Bumped whenever a BLAS's storage moves (compaction), which changes the address its records hold.
 	uint64_t acceleration_structure_get_relocation_serial() const;
 
-	Error acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds);
+	// With p_async_compute, the batch may run on the async compute queue (where there is one, and only the frame's first
+	// such batch), overlapping the main queue's work recorded between the full barriers around it.
+	Error acceleration_structure_build_batch(Span<RID> p_blas_builds, Span<RID> p_blas_refits, Span<TLASBuild> p_tlas_builds, bool p_async_compute = false);
 
 	struct AccelerationStructureScratchUsage {
 		uint64_t used = 0;
@@ -2022,6 +2037,9 @@ private:
 	RDD::CommandQueueID main_queue;
 	RDD::CommandQueueID transfer_queue;
 	RDD::CommandQueueID present_queue;
+	// Async compute (docs/ideas/frame-graph.md): a compute-only queue family, used for the passes that opt in.
+	RDD::CommandQueueFamilyID async_compute_queue_family;
+	RDD::CommandQueueID async_compute_queue;
 
 	/**************************/
 	/**** FRAME MANAGEMENT ****/
@@ -2203,6 +2221,14 @@ public:
 	};
 
 	uint64_t get_memory_usage(MemoryType p_type) const;
+
+private:
+	// RD_MEMORY_REPORT=N logs every N frames which textures hold video memory, split into per-viewport render buffers
+	// (the candidates for transient aliasing) and everything else. Decides whether aliasing is worth building.
+	uint32_t memory_report_interval = 0;
+	void _log_memory_report();
+
+public:
 	uint64_t get_video_memory_budget() const;
 	uint64_t get_video_memory_usage() const;
 

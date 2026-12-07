@@ -84,9 +84,12 @@ layout(set = 0, binding = 2, std140) uniform SkySceneData {
 	uint volumetric_fog_sampling; // 4 - 64
 
 	uint frame_number; // 4 - 68
-	uint pad2; // 4 - 72
-	uint pad3; // 4 - 76
-	uint pad4; // 4 - 80
+	uint reprojection_block; // 4 - 72
+	uint reprojection_period; // 4 - 76
+	uint reproject_tile; // 4 - 80
+
+	vec4 reproject_to_prev[3];
+	vec4 reproject_prev_projection;
 }
 sky_scene_data;
 
@@ -144,6 +147,11 @@ layout(set = 3, binding = 0) uniform texture3D volumetric_fog_texture;
 #GLOBALS
 
 layout(location = 0) out vec4 frag_color;
+#if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
+// The distance to what the pixel shows (REPROJECTION_DEPTH; 0 where unknown or clear), for the reprojection's
+// resolve (sky_reproject.glsl). Only the 8x8 and 16x16 reprojection binds a target for it.
+layout(location = 1) out float frag_reprojection_depth;
+#endif
 
 #ifdef USE_DEBANDING
 // https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare
@@ -227,6 +235,25 @@ void main() {
 	cube_normal.z = -1.0;
 	cube_normal.x = (uv_interp.x + params.projection.x) / params.projection.y;
 	cube_normal.y = (uv_interp.y + params.projection.z) / params.projection.w;
+#ifdef USE_HALF_RES_PASS
+	// rendering/environment/sky/reprojection_block 16x16 settled: one 4x4 tile in 16 takes its turn a frame (so each
+	// pixel is drawn every 256 frames); a tile last frame's camera did not see is drawn whatever its turn, so what a
+	// turn or a cut reveals fills at the 4x4 rate. The rest keep their history (sky_reproject.glsl), cleared here to
+	// alpha -1 so the resolve knows which were drawn.
+	if ((sky_scene_data.reproject_tile & 16u) != 0u) {
+		ivec2 tq = ivec2(gl_FragCoord.xy) & 3;
+		if (uint(tq.x + 4 * tq.y) != (sky_scene_data.reproject_tile & 15u) && (sky_scene_data.reproject_tile & 32u) != 0u) {
+			vec3 pv = mat3(sky_scene_data.reproject_to_prev[0].xyz, sky_scene_data.reproject_to_prev[1].xyz, sky_scene_data.reproject_to_prev[2].xyz) * cube_normal;
+			if (pv.z < -1e-5) {
+				vec4 pp = sky_scene_data.reproject_prev_projection;
+				vec2 prev_ndc = vec2(pv.x / -pv.z * pp.y - pp.x, pv.y / -pv.z * pp.w - pp.z);
+				if (all(lessThanEqual(abs(prev_ndc), vec2(1.0)))) {
+					discard;
+				}
+			}
+		}
+	}
+#endif
 #endif
 	cube_normal = mat3(params.orientation) * cube_normal;
 	cube_normal = normalize(cube_normal);
@@ -242,6 +269,7 @@ void main() {
 
 	vec3 color = vec3(0.0, 0.0, 0.0);
 	float alpha = 1.0; // Only available to subpasses
+	float reprojection_depth = 0.0;
 	vec4 half_res_color = vec4(1.0);
 	vec4 quarter_res_color = vec4(1.0);
 	vec4 custom_fog = vec4(0.0);
@@ -288,6 +316,9 @@ void main() {
 
 	frag_color.rgb = color;
 	frag_color.a = alpha;
+#if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
+	frag_reprojection_depth = reprojection_depth;
+#endif
 
 	// Apply environment 'brightness' setting separately before fog to ensure consistent luminance.
 	frag_color.rgb = frag_color.rgb * params.brightness_multiplier;

@@ -165,7 +165,12 @@ public:
 			uint32_t volumetric_fog_sampling; // 4 - 352
 
 			uint32_t frame_number; // 4 - 356
-			uint32_t pad1[3]; // 12 - 368
+			uint32_t reprojection_block; // 4 - 360: the half-res pass's pixels are this many screen pixels apart
+			uint32_t reprojection_period; // 4 - 364: frames between a pixel's samples (16, 64, or 256 settled)
+			uint32_t reproject_tile; // 4 - 368: 16x16 settled: bits 0-3 the 4x4 tile whose turn it is, bit 4 on, bit 5 history valid
+
+			float reproject_to_prev[12]; // 48 - 416: this frame's view space to last frame's (columns)
+			float reproject_prev_projection[4]; // 16 - 432: last frame's projection (as sky.glsl's projection)
 		};
 
 		UBO ubo;
@@ -248,11 +253,21 @@ public:
 		Size2i size;
 		uint32_t frame = 0;
 		uint32_t since_reset = 0; // frames drawn since the history was last invalid
+		int block = 4; // rendering/environment/sky/reprojection_block's
+		Vector3 prev_origin; // last frame's camera position (world), for the layer's parallax
+		Vector3 prev_drift; // the layer's drift at last frame
 		float prev_luminance = 1.0f; // last frame's luminance multiplier (the pre-exposure the history holds)
 		bool valid = false;
 
+		RID layer_buffer; // sky_reproject.glsl's Layer block
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override { valid = false; }
-		virtual void free_data() override {}
+		virtual void free_data() override {
+			if (layer_buffer.is_valid()) {
+				RD::get_singleton()->free_rid(layer_buffer);
+				layer_buffer = RID();
+			}
+		}
+		~SkyReprojectState() { free_data(); }
 	};
 
 	/* Sky shader */
@@ -304,6 +319,11 @@ public:
 		int processing_layer = 0;
 		Sky *dirty_list = nullptr;
 		float baked_exposure = 1.0;
+		// The layer the half-res reprojection follows (sky_set_reprojection_layer): how far what the sky draws has drifted
+		// in all (m, world; the reprojection takes its change between frames) and its height (m, world); height 0: none,
+		// the sky at infinity.
+		Vector3 reprojection_drift;
+		float reprojection_height = 0.0f;
 
 		// Time slicing of the half-resolution octmap pass in real-time mode (rendering/reflections/sky_reflections/
 		// realtime_time_slices): its own texture, kept between frames, drawn one band of rows a frame.
@@ -340,11 +360,15 @@ public:
 		static void _panorama_ready(const Vector<uint8_t> &p_data, RID p_texture, Size2i p_size, float p_energy, const Callable &p_callback);
 	};
 
+	// rendering/environment/sky/reprojection_block: 0 4x4, 1 8x8, 2 16x16 settled (4x4 where the format cannot carry
+	// the resolve's "not drawn" marker, a negative alpha).
+	int _reprojection_mode() const;
 	void _reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier);
 
 	uint32_t sky_ggx_samples_quality;
 	bool sky_use_octmap_array;
-	int realtime_time_slices = 4; // rendering/reflections/sky_reflections/realtime_time_slices
+	int realtime_time_slices = 16; // rendering/reflections/sky_reflections/realtime_time_slices
+	bool realtime_filter_per_cycle = true; // rendering/reflections/sky_reflections/realtime_filter_per_cycle
 
 	Sky *dirty_sky_list = nullptr;
 	mutable RID_Owner<Sky, true> sky_owner;
@@ -384,6 +408,7 @@ public:
 	int sky_get_radiance_size(RID p_sky) const;
 	void sky_set_mode(RID p_sky, RSE::SkyMode p_mode);
 	void sky_set_material(RID p_sky, RID p_material);
+	void sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height);
 	Ref<Image> sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size);
 	void sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback);
 	float sky_get_uv_border_size(RID p_sky);

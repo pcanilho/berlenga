@@ -1376,6 +1376,9 @@ void RenderRaytracing::_begin_dynamic_scheduler_frame() {
 	budgets.update_triangles = GLOBAL_GET_CACHED(uint64_t, "rendering/pathtracing/dynamic_blas_update_triangle_budget");
 	budgets.rebuild_interval_frames = GLOBAL_GET_CACHED(uint32_t, "rendering/pathtracing/dynamic_rebuild_interval_frames");
 	budgets.max_stale_frames = GLOBAL_GET_CACHED(uint32_t, "rendering/pathtracing/dynamic_max_stale_frames");
+	if (RD::get_singleton()->acceleration_structure_is_dynamic_compaction_enabled()) {
+		budgets.refit_area_ratio = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/dynamic_refit_area_ratio"), 1.0f);
+	}
 	dynamic_scheduler.set_budgets(budgets);
 	cpu_visibility_estimator.set_offscreen_weight(GLOBAL_GET_CACHED(float, "rendering/pathtracing/dynamic_offscreen_size_weight"));
 	dynamic_scheduler.begin_frame(frame);
@@ -5419,7 +5422,10 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 	cage_record_count = 0;
 
 	// The batch waits for the captures and merges writing its inputs; _render_scene() orders its readers after it.
-	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds);
+	// Async compute: the builds run on the compute queue beside the work _render_scene() records between the full
+	// barriers around them (sky setup, lights, clusters), which by the phase contract touches nothing they use.
+	// NVIDIA pairs acceleration structure builds with graphics-pipe work for overlap.
+	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds, true);
 	if (persistent) {
 		persistent->changed_tlas.clear();
 		persistent->changed_transparent.clear();
@@ -9431,6 +9437,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_RECT_H] = has_world ? wrect.w : 0.0f;
 		}
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RADIANCE_CACHE] = (p_state && p_state->radiance_cache_buffer.is_valid() && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache")) ? 1.0f : 0.0f;
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_before_material") ? 1.0f : 0.0f;
 		// Water caustics (raytracing_caustics_inc.glsl): the slot written turns every frame; the
 		// shader centres the map's square on what the camera looked at.
 		// Skipped while no material can bound a medium: the photons would only land on dry ground. The slot does not

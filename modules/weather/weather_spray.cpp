@@ -111,8 +111,16 @@ void WeatherMap3D::_spray_sources(int p_rows) {
 	const bool ground_known = wg->has_provider() || wg->get_script_instance();
 	float *b = spray.breaking.ptrw();
 	float *g = spray.ground.ptrw();
-	for (int r = 0; r < p_rows; r++) {
-		const int z = spray.source_row;
+	// The rows in scan order (the band wraps past the last row to the first): ground first, on this thread, then
+	// every cell's water in one batch (producers that allow it read on workers), then the breaking on the wet cells.
+	const int rows = MIN(p_rows, n);
+	const int first_row = spray.source_row;
+	LocalVector<Vector3> points;
+	LocalVector<float> wh;
+	points.resize(rows * n);
+	wh.resize(rows * n);
+	for (int r = 0; r < rows; r++) {
+		const int z = (first_row + r) % n;
 		for (int x = 0; x < n; x++) {
 			const int i = z * n + x;
 			const float wx = (spray.origin.x + x + 0.5f) * spray.cell;
@@ -122,12 +130,19 @@ void WeatherMap3D::_spray_sources(int p_rows) {
 				gh = ground_height;
 			}
 			g[i] = gh;
+			points[r * n + x] = Vector3(wx, gh + 0.01f, wz);
+		}
+	}
+	ww->heights_at(points.ptr(), int(points.size()), wh.ptr());
+	for (int r = 0; r < rows; r++) {
+		const int z = (first_row + r) % n;
+		for (int x = 0; x < n; x++) {
+			const int i = z * n + x;
+			const int k = r * n + x;
+			const float gh = g[i];
 			float br = -1.0f; // land
-			if (water) {
-				const float wh = ww->height_at(Vector3(wx, gh + 0.01f, wz));
-				if (Math::is_finite(wh) && wh > gh + 0.02f) {
-					br = MAX(ww->breaking_at(Vector3(wx, wh, wz)), 0.0f);
-				}
+			if (Math::is_finite(wh[k]) && wh[k] > gh + 0.02f) {
+				br = MAX(ww->breaking_at(Vector3(points[k].x, wh[k], points[k].z)), 0.0f);
 			}
 			b[i] = br;
 		}

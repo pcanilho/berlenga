@@ -259,6 +259,10 @@ void ResourceLoader::LoadToken::clear() {
 	}
 
 	// If task is unused, await it here, locally, now the token data is consistent.
+	// Berlenga: never the task deleting the token (its own last reference, see _run_load_task).
+	if (task_to_await && task_to_await == WorkerThreadPool::get_singleton()->get_caller_task_id()) {
+		task_to_await = 0;
+	}
 	if (task_to_await) {
 		int load_nesting_backup = load_nesting;
 		load_nesting = 0;
@@ -506,7 +510,10 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 		}
 
 		if (status != THREAD_LOAD_IN_PROGRESS) {
-			load_task.load_token->unreference();
+			// Berlenga: the last reference can be this one (a pool load another thread already ran and claimed);
+			// RefCounted leaves the delete to the caller, so the token, its task and the resource were kept for good.
+			LoadToken *token = load_task.load_token;
+			const bool last = token->unreference();
 			thread_load_mutex.lock();
 			if (thread_waiting_on_backup.is_empty()) {
 				thread_waiting_on.erase(thread_index);
@@ -514,6 +521,9 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 				thread_waiting_on[thread_index] = thread_waiting_on_backup;
 			}
 			thread_load_mutex.unlock();
+			if (last) {
+				memdelete(token); // erases load_task
+			}
 			return;
 		}
 
@@ -672,7 +682,11 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 	thread_load_mutex.unlock();
 
 	// It's safe now to let the task go in case no one else was grabbing the token.
-	load_task.load_token->unreference();
+	// Berlenga: when this was the last reference, delete the token (RefCounted leaves that to the caller) once
+	// load_task is no longer read, since deleting the token erases it.
+	LoadToken *finished_token = load_task.load_token;
+	const String finished_path = load_task.local_path; // load_task may be erased once the token is released
+	const bool last_reference = finished_token->unreference();
 
 	if (load_nesting == 0) {
 		if (own_mq_override) {
@@ -683,7 +697,10 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 
 	curr_load_task = curr_load_task_backup;
 
-	print_verbose(vformat("Completed load for: '%s' remapped '%s' at thread %d", load_task.local_path, remapped_path, thread_index));
+	print_verbose(vformat("Completed load for: '%s' remapped '%s' at thread %d", finished_path, remapped_path, thread_index));
+	if (last_reference) {
+		memdelete(finished_token);
+	}
 }
 
 String ResourceLoader::_validate_local_path(const String &p_path) {

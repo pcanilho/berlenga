@@ -26,6 +26,11 @@
 #include "core/os/mutex.h"
 #include "scene/resources/image_texture.h"
 
+#include "modules/modules_enabled.gen.h" // MODULE_TERRAIN_DEFORM_ENABLED
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+#include "modules/terrain_deform/world_cache.h"
+#endif
+
 namespace WeatherClouds {
 
 namespace {
@@ -1504,10 +1509,34 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	return shape * Math::lerp(0.4f, 1.0f, float(ct.x)) * Math::lerp(0.04f, 0.1f, float(ct.y)) * p_state.density;
 }
 
+// The noise volumes take no inputs: made once and kept in the world cache (its key holds the executable's stamp, so
+// a build that changes the noise makes it again). Each one is a few seconds of every launch otherwise, most of it the
+// serial rank sort in equalise().
+template <typename F>
+Vector<float> cached_noise(const char *p_stage, int p_size, int p_channels, F p_make) {
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+	if (WorldCache::is_enabled()) {
+		WorldCacheKey key(p_stage);
+		const int32_t dims[] = { p_size, p_channels, 1 };
+		key.bytes(dims, sizeof(dims));
+		const String name = key.finish();
+		Vector<float> data;
+		data.resize(p_size * p_size * p_size * p_channels);
+		if (WorldCache::load(p_stage, name, reinterpret_cast<uint8_t *>(data.ptrw()), sizeof(float) * data.size())) {
+			return data;
+		}
+		data = p_make();
+		WorldCache::store(p_stage, name, reinterpret_cast<const uint8_t *>(data.ptr()), sizeof(float) * data.size());
+		return data;
+	}
+#endif
+	return p_make();
+}
+
 const Vector<float> &shape_noise() {
 	MutexLock lock(noise_mutex);
 	if (shape_data.is_empty()) {
-		shape_data = make_noise(SHAPE_SIZE, false);
+		shape_data = cached_noise("cloud_shape_noise", SHAPE_SIZE, 1, [] { return make_noise(SHAPE_SIZE, false); });
 	}
 	return shape_data;
 }
@@ -1515,7 +1544,7 @@ const Vector<float> &shape_noise() {
 const Vector<float> &detail_noise() {
 	MutexLock lock(noise_mutex);
 	if (detail_data.is_empty()) {
-		detail_data = make_detail(DETAIL_SIZE);
+		detail_data = cached_noise("cloud_detail_noise", DETAIL_SIZE, 4, [] { return make_detail(DETAIL_SIZE); });
 	}
 	return detail_data;
 }
@@ -1600,6 +1629,14 @@ uniform float cloud_turret_strength = 0.9;
 // The cumulus cells' size (m): each holds at most one cloud (State::cell_size).
 uniform float cloud_cell_size = 1200.0;
 uniform bool cloud_cell_prune = true; // wc_cells' neighbour test (an A/B switch for profiling; exact either way)
+uniform bool cloud_cell_bound = true; // wc_cells' bound before a cloud's bumps (an A/B switch for profiling; exact either way)
+// The cells' reach (WeatherMap3D bakes it each frame): per texel of the cell lattice (q, cell units, 8 texels a cell),
+// bit (j + 1) * 3 + (i + 1) set where neighbour (i, j) of the texel's cell can hold a cloud reaching into the texel,
+// now or a few frames on (the largest outline the cell's draw can have). wc_cells walks only those: the same clouds,
+// without the hashes and tests of the neighbours that cannot reach. info: the window's corner (cells), its width
+// (cells), on. Outside the window, or where the texel's corner (g, b) is not the window's, every neighbour is walked.
+uniform sampler2D cloud_cell_mask : filter_nearest, repeat_disable;
+uniform vec4 cloud_cell_mask_info = vec4(0.0);
 // Stratocumulus cells (State::sc_*): the wind's direction, the roll stretch along it, the cell size (m).
 uniform vec4 cloud_sc = vec4(1.0, 0.0, 1.0, 1800.0);
 // The high layer (State::high_*).
@@ -2364,6 +2401,35 @@ float wc_type_at(vec2 xz, float p_reach) {
 	return lake > 0.0 ? max(t, 0.75 * lake) : t;
 }
 
+// A cell's current cloud (cells_at() on the CPU): its age in its cycle and the cell its draw is hashed from.
+void wc_cell_draw(int cx, int cz, float p_evolve, out float r_age, out int r_sx, out int r_sz) {
+	r_age = 0.5;
+	r_sx = cx;
+	r_sz = cz;
+	if (p_evolve >= 0.0) {
+		float ph = p_evolve * mix(0.8, 1.25, wc_hash2(cx + 911, cz - 37)) + wc_hash2(cx - 511, cz + 263);
+		float kc = floor(ph);
+		r_age = ph - kc;
+		r_sx = cx + 7349 * int(kc);
+		r_sz = cz - 3203 * int(kc);
+	}
+}
+
+int wc_cell_mask(vec2 q) {
+	if (cloud_cell_mask_info.w < 0.5) {
+		return 511;
+	}
+	vec2 m = (q - cloud_cell_mask_info.xy) / cloud_cell_mask_info.z;
+	if (any(lessThan(m, vec2(0.0))) || any(greaterThanEqual(m, vec2(1.0)))) {
+		return 511;
+	}
+	vec4 t = texelFetch(cloud_cell_mask, ivec2(m * vec2(textureSize(cloud_cell_mask, 0))), 0);
+	if (abs(t.g - mod(cloud_cell_mask_info.x, 512.0) - 1.0) > 0.25 || abs(t.b - mod(cloud_cell_mask_info.y, 512.0) - 1.0) > 0.25) {
+		return 511;
+	}
+	return int(t.r + 0.5);
+}
+
 float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4 r_local, out float r_decay) {
 	r_hh = 0.0;
 	r_decay = 0.0;
@@ -2375,8 +2441,15 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 	float grow = mix(1.0, 1.3, smoothstep(0.3, 0.7, ct.x));
 	bool varied = cloud_storm_count > 0 || cloud_lake.x > 0.0;
 	float best = 0.0;
+	int reach = wc_cell_mask(q);
+	if (reach == 0) {
+		return 0.0;
+	}
 	for (int j = -1; j <= 1; j++) {
 		for (int i = -1; i <= 1; i++) {
+			if ((reach & (1 << ((j + 1) * 3 + i + 1))) == 0) {
+				continue;
+			}
 			// A cell's cloud has its middle 0.15-0.85 into the cell and reaches at most 0.95 cells: a neighbour whose
 			// middles all lie further than that from the sample cannot hold it, so it is passed before any hash.
 			vec2 fq = q - vec2(g) - vec2(float(i), float(j));
@@ -2388,16 +2461,10 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 			int cz = g.y + j;
 			// Each cloud's life (cells_at() on the CPU): its own clock, a cycle each cloud lifetime give or take a
 			// fifth, offset per cell; each cycle draws a new cloud (position, size, presence) from the cell.
-			float age = 0.5;
-			int sx = cx;
-			int sz = cz;
-			if (cloud_evolve >= 0.0) {
-				float ph = cloud_evolve * mix(0.8, 1.25, wc_hash2(cx + 911, cz - 37)) + wc_hash2(cx - 511, cz + 263);
-				float kc = floor(ph);
-				age = ph - kc;
-				sx = cx + 7349 * int(kc);
-				sz = cz - 3203 * int(kc);
-			}
+			float age;
+			int sx;
+			int sz;
+			wc_cell_draw(cx, cz, cloud_evolve, age, sx, sz);
 			// Present where the cover (read here, not at the cloud's centre) beats the cell's own draw, fading over a
 			// margin: the cloud shrinks toward thinner cover instead of being cut off by a wall where it crosses it.
 			// Sparse skies read the cover at the cell's middle (cells_at() on the CPU): no blocky outlines.
@@ -2447,7 +2514,22 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 			float rr = hh < 0.45 ? 1.0 : sqrt(max(1.0 - k * k, 0.0));
 			rr *= mix(0.85, 1.0, smoothstep(0.0, 0.12, hh));
 			float env = (rr - u * p_warp) / 0.6;
-			for (int b = 0; b < 3; b++) {
+			// Born thin, then dissolving: the outline shrinks into the noise from the edges in.
+			float decay = smoothstep(0.75, 1.0, age);
+			float born = smoothstep(0.0, 0.08, age);
+			float base_soft = smoothstep(0.0, 0.07, hh);
+			// The bumps below only raise env, each at most to 1 / 0.6 (its middle): a cloud that cannot beat the best so
+			// far even with them, or that is already past the clamp at 1 without them, skips them (cloud_cell_bound;
+			// exact, the same env either way).
+			bool bumps = true;
+			if (cloud_cell_bound) {
+				float env_max = clamp((max(env, 1.0 / 0.6) * born - 1.2 * decay) * keep, 0.0, 1.0) * base_soft;
+				if (env_max <= best) {
+					continue;
+				}
+				bumps = (env * born - 1.2 * decay) * keep < 1.0;
+			}
+			for (int b = 0; bumps && b < 3; b++) {
 				float a = TAU * wc_hash2(sx + 31 * b, sz + 577);
 				float off = 0.3 * wc_hash2(sx - 97 * b, sz + 1499);
 				vec2 cb = centre + vec2(cos(a), sin(a)) * (off * r);
@@ -2459,9 +2541,7 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 				float d = sqrt(dot(dq, dq) + dy * dy);
 				env = max(env, (1.0 - d * p_warp) / 0.6);
 			}
-			// Born thin, then dissolving: the outline shrinks into the noise from the edges in.
-			float decay = smoothstep(0.75, 1.0, age);
-			env = clamp((env * smoothstep(0.0, 0.08, age) - 1.2 * decay) * keep, 0.0, 1.0) * smoothstep(0.0, 0.07, hh); // the sagged base's softness; keep: cells_at()
+			env = clamp((env * born - 1.2 * decay) * keep, 0.0, 1.0) * base_soft; // the sagged base's softness; keep: cells_at()
 			if (env > best) {
 				r_decay = decay;
 				best = env;

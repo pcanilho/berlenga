@@ -4122,3 +4122,32 @@ Wiring (PhysXWaterSurface3D tide_enabled, on for the generated sea):
 TerrainGenerator3D knobs (same day): changing sea_level, river_runoff or river_month after the auto generation built
 its water now generates the ground again and rebuilds the water, once per frame at most. The coast follows the sea
 level, and the channels are cut to the flows.
+
+## Shader feature variants (7 Dec, coordinator: the water shader's compile time)
+
+The surface's shader (about 117 KB of GLSL per pipeline) took 20 to 50 s per pipeline on lavapipe, two pipelines
+per surface, and every water node paid for every feature whether it used it or not: Godot's shader compiler keeps
+code behind a `uniform bool` (a dynamic branch), and a `false` constant in its place did not help either (measured:
+the driver still compiled it).
+
+Technique: static feature permutations, as Unity's `shader_feature` keywords (a variant only for the keyword sets
+materials use; Unity manual, "Shader keywords" and "Declaring and using shader keywords in HLSL") and Unreal's static
+switch parameters (a permutation per material instance; UE5 docs, "Material Parameter Expressions") do, and as
+Godot's own BaseMaterial3D does by writing a shader per feature set. Godot's shading language has no user
+specialisation constants, so the variants are preprocessor ones: `#ifdef WATER_HAS_<feature>` round the code, with
+`WF_<uniform>` standing for the uniform where the feature is in and `false` where it is out.
+
+- Features: shore waves, detail waves, rock contact foam (with wave reflection and the lee), flow (baked or live
+  flow, advection, plumes), shore ground. Each joins the node's variant the first time the node turns it on and
+  stays in (one compile, not one per toggle). Underwater, caustics, lamps and rain stay dynamic: they switch as the
+  camera moves.
+- Contact foam joins only once the contact map holds a rock face, wash or lee: an empty map reads as open sea in all
+  three of its functions, so leaving it out changes nothing. It was most of the cost (lee_at() runs inside every wave
+  sample through fade_r()).
+- The surface is held back (undrawn) until its first step has settled its features, at most four frames, so the
+  first variant compiled is the one kept.
+- Off switch: physics/physx_3d/water/shader_feature_variants (on). Off compiles every feature, as before.
+- Measured (lavapipe, Mesa shader cache off, 320x180): a default sea's two pipelines 89 s and 92 s with every feature,
+  29 s and 36 s as its variant; frames identical (bit for bit). The water_surface bench's river view (rock, shore
+  waves, detail) uses those features, so it compiles about what it did; its frames differ run to run by the same
+  32 dB with either setting (the simulation is not bit-repeatable).

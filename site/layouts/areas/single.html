@@ -21,6 +21,7 @@
   {{ end }}
   <div class="a-boxes">
     {{ with .Params.setup }}<div class="a-box"><h2>Set up</h2><ol>{{ range . }}<li>{{ . | markdownify }}</li>{{ end }}</ol></div>{{ end }}
+    {{ $u := strings.TrimPrefix "/" .RelPermalink }}{{ $tp := where (site.GetPage "/tech").Pages.ByWeight "Params.area.u" $u }}{{ with $tp }}<div class="a-box"><h2>How it works</h2><ul>{{ range . }}<li><a href="{{ .RelPermalink }}">{{ .Title }}</a></li>{{ end }}</ul></div>{{ end }}
     <div class="a-box"><h2>Reference</h2><ul>{{ $g := .Params.group }}{{ range where (site.GetPage "/features").Pages.ByWeight "Params.group" $g }}<li><a href="{{ .RelPermalink }}">{{ .Title }}</a></li>{{ end }}</ul></div>
   </div>
   {{ $all := where site.RegularPages "Section" "areas" }}{{ $all = sort $all "Weight" }}{{ $i := 0 }}{{ range $k, $p := $all }}{{ if eq $p $ }}{{ $i = $k }}{{ end }}{{ end }}

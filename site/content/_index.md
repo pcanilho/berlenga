@@ -41,6 +41,12 @@ description: "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstructio
 <a class="h-card" href="physx/"><span class="h-media">{{< pic "media/physx-campfire.jpg" "A campfire at night" "(max-width: 860px) 100vw, 540px" >}}</span><span class="h-body"><b>PhysX</b><span class="h-one">PhysX 5, Flow and Blast as nodes.</span><span class="h-pts"><span>Fire that spreads</span><span>Smoke, fluids and cloth</span><span>Breakable rock and props</span></span></span></a>
 </div>
 
+## Technology
+
+<p class="h-sub">How the main systems work, with the papers they follow.</p>
+
+{{< tech-cards >}}
+
 ## Compared with Godot 4
 
 <p class="h-sub">What Berlenga adds to a stock Godot 4.8 editor without addons.</p>

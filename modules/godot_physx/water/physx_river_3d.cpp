@@ -37,6 +37,7 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/thread.h"
 #include "core/templates/hash_set.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/gpu_particles_3d.h"
@@ -5102,6 +5103,20 @@ Vector4 PhysXRiver3D::get_high_water_at(const Vector3 &p_world_pos) const {
 
 float PhysXRiver3D::contract_water_height_at(const Vector3 &p_position) const {
 	return sample_height(p_position);
+}
+
+bool PhysXRiver3D::contract_water_parallel_height_reads() const {
+	if (!Thread::is_main_thread()) {
+		return false;
+	}
+	const Ref<Curve3D> c = get_curve();
+	if (c.is_valid()) {
+		c->get_baked_length(); // bakes a changed curve now, not on the first worker's read
+	}
+	if (is_inside_tree()) {
+		(void)get_global_transform(); // settles a dirty transform here too
+	}
+	return true;
 }
 
 void PhysXRiver3D::contract_water_disturb(uint64_t p_owner, const Vector3 &p_position, float p_radius, float p_strength) {

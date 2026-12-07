@@ -167,6 +167,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_GROUND_MUD_SCALE 104 // 1 / tile (1 / m); 0 none
 #define RT_PARAM_GROUND_MUD_NORMAL_STRENGTH 105
 #define RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN 106 // 0: no roughness detail
+#define RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL 107 // 1: a bounce the radiance cache ends skips its material (rt_rc_end_before_material())
 #define RT_PARAM_GROUND_SAND_SCAN_ALBEDO 108 // the sand scans (material.cpp ground_sand_detail()): bindless indices, 0 none
 #define RT_PARAM_GROUND_SAND_SCAN_NORMAL 109
 #define RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS 110
