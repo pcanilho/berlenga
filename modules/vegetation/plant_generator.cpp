@@ -7535,7 +7535,7 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v1";
+const char *SET_STAGE = "plant_sets_v2"; // v2: plants carry their ray stand-ins (ArrayMesh.ray_proxy_mesh, 7 Dec 2026).
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
 String set_temp_path(const String &p_name) {
