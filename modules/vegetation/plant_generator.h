@@ -38,6 +38,12 @@ public:
 	static void free_shaders();
 	static String shader_common_code(); // Wind, wetness and snow lines shared with the impostor shader.
 	static Ref<ArrayMesh> make_impostor(const Ref<Mesh> &p_mesh, int p_frames = 8, int p_frame_size = 64);
+	// Whether make_impostor() can read every surface's material (no material, BaseMaterial3D, the plant shader, or a
+	// shader converted from BaseMaterial3D); a custom shader's look it cannot rebuild.
+	static bool can_make_impostor(const Ref<Mesh> &p_mesh);
+	// make_impostor() whose light is filtered over the leaves' spread of normals (a crown far off, seen as many
+	// leaves to a pixel), for HLOD's tree impostors; the plain one keeps the vegetation fields' look.
+	static Ref<ArrayMesh> make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light);
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static void add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames = 8, int p_frame_size = 64);
 	// Single leaves of climbers for TreeGenerator's vines (CLIMBER_* or PRESET_IVY): each lies in
@@ -526,7 +532,8 @@ private:
 
 	static Ref<Shader> shaders[3]; // Plain, textured and silk, shared by every generated plant.
 	static Ref<Shader> impostor_shader; // plant_impostor.cpp.
-	static Ref<Shader> _impostor_shader();
+	static Ref<Shader> impostor_shader_filtered; // plant_impostor.cpp: with filtered light.
+	static Ref<Shader> _impostor_shader(bool p_filtered_light = false);
 	static Ref<Shader> _plant_shader(bool p_textured, bool p_silk = false);
 	Ref<ShaderMaterial> _silk_material() const;
 	Ref<ShaderMaterial> _material(const Color &p_color, float p_roughness, bool p_backlight) const;
