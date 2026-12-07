@@ -3,7 +3,7 @@
 """Performance gate: compare a bench run before and after a change.
 
     python3 tools/perf_gate.py BEFORE.log AFTER.log [--png BEFORE.png AFTER.png] [--tol-pct 3] [--tol-ms 0.2]
-                               [--min-psnr 45]
+                               [--min-psnr 45] [--ref REFERENCE.png [--ref-tol 0.5]]
 
 Reads the logs the benches write with --gpu-profile:
   - the settled "GPU PROFILE (total X ms):" blocks (the timed window of a realtime run, then leading blocks more than
@@ -15,6 +15,13 @@ both --tol-pct percent and --tol-ms milliseconds on the GPU total, the frame med
 With --png, it also compares the two stills: PSNR over the whole frame and over the worst 256x256 tile (a 100%
 crop check, so a change that loses detail in one corner is not averaged away). Fails under --min-psnr dB.
 A change that is meant to look different (a new feature) passes --min-psnr 0 and is judged by eye.
+
+With --ref (for sub-texel geometry such as grass and foliage, where two equally valid samplings of the same scene
+differ by more than --min-psnr allows), both stills are judged against a high-resolution reference of the same
+frame instead of against each other: the after still fails only when it is further from the reference than the
+before still is. It fails when the whole-frame or worst-tile PSNR against the reference drops by more than
+--ref-tol dB, or any single tile drops by more than three times that (a local loss the worst tile would not show).
+--min-psnr is not applied in this mode.
 """
 
 import argparse
@@ -103,20 +110,49 @@ def psnr(a, b):
     return 99.0 if mse <= 1e-12 else 10.0 * np.log10(1.0 / mse)
 
 
-def compare_png(pa, pb, tile):
+def load_png(p):
     import numpy as np
     from PIL import Image
-    a = np.asarray(Image.open(pa).convert("RGB"), dtype=np.float64) / 255.0
-    b = np.asarray(Image.open(pb).convert("RGB"), dtype=np.float64) / 255.0
+    return np.asarray(Image.open(p).convert("RGB"), dtype=np.float64) / 255.0
+
+
+def tiles(shape, tile):
+    for y in range(0, shape[0] - tile + 1, tile // 2):
+        for x in range(0, shape[1] - tile + 1, tile // 2):
+            yield x, y
+
+
+def compare_ref(pb, pa, pr, tile):
+    # Each still against the reference: whole frame, worst tile, and the tile whose PSNR fell the most.
+    b, a, r = load_png(pb), load_png(pa), load_png(pr)
+    if b.shape != r.shape or a.shape != r.shape:
+        return None, "sizes differ: before %s, after %s, reference %s" % (b.shape, a.shape, r.shape)
+    out = {"full": (psnr(b, r), psnr(a, r))}
+    wb, wa, drop = (99.0, None), (99.0, None), (-99.0, None, 0.0, 0.0)
+    for x, y in tiles(r.shape, tile):
+        rt = r[y:y + tile, x:x + tile]
+        tb, ta = psnr(b[y:y + tile, x:x + tile], rt), psnr(a[y:y + tile, x:x + tile], rt)
+        if tb < wb[0]:
+            wb = (tb, (x, y))
+        if ta < wa[0]:
+            wa = (ta, (x, y))
+        if tb - ta > drop[0]:
+            drop = (tb - ta, (x, y), tb, ta)
+    out["worst"] = (wb, wa)
+    out["drop"] = drop
+    return out, None
+
+
+def compare_png(pa, pb, tile):
+    a, b = load_png(pa), load_png(pb)
     if a.shape != b.shape:
         return None, None, "sizes differ: %s vs %s" % (a.shape, b.shape)
     full = psnr(a, b)
     worst, at = 99.0, (0, 0)
-    for y in range(0, a.shape[0] - tile + 1, tile // 2):
-        for x in range(0, a.shape[1] - tile + 1, tile // 2):
-            p = psnr(a[y:y + tile, x:x + tile], b[y:y + tile, x:x + tile])
-            if p < worst:
-                worst, at = p, (x, y)
+    for x, y in tiles(a.shape, tile):
+        p = psnr(a[y:y + tile, x:x + tile], b[y:y + tile, x:x + tile])
+        if p < worst:
+            worst, at = p, (x, y)
     return full, (worst, at), None
 
 
@@ -129,6 +165,8 @@ def main():
     ap.add_argument("--tol-ms", type=float, default=0.2)
     ap.add_argument("--min-psnr", type=float, default=45.0)
     ap.add_argument("--tile", type=int, default=256)
+    ap.add_argument("--ref", metavar="REFERENCE_PNG", help="judge both stills against this high-resolution reference")
+    ap.add_argument("--ref-tol", type=float, default=0.5)
     a = ap.parse_args()
 
     tb, pb, rb, nb = parse(a.before)
@@ -153,7 +191,26 @@ def main():
             failed.append(name)
         print("%-*s %10.3f %10.3f %+8.1f%%%s" % (w, name, b, af, pct, flag))
 
-    if a.png:
+    if a.png and a.ref:
+        res, err = compare_ref(a.png[0], a.png[1], a.ref, a.tile)
+        if err:
+            print("PNG: " + err)
+            failed.append("png size")
+        else:
+            fb, fa = res["full"]
+            (wb, wbat), (wa, waat) = res["worst"]
+            d, dat, dtb, dta = res["drop"]
+            print("PNG: against reference, whole frame %.2f -> %.2f dB, worst %dpx tile %.2f (x=%d y=%d) -> %.2f (x=%d y=%d) dB"
+                  % (fb, fa, a.tile, wb, wbat[0], wbat[1], wa, waat[0], waat[1]))
+            if dat is not None:
+                print("PNG: largest tile drop %.2f dB at x=%d y=%d (%.2f -> %.2f)" % (d, dat[0], dat[1], dtb, dta))
+            if fb - fa > a.ref_tol:
+                failed.append("image vs reference (whole frame %.2f -> %.2f dB)" % (fb, fa))
+            if wb - wa > a.ref_tol:
+                failed.append("image vs reference (worst tile %.2f -> %.2f dB)" % (wb, wa))
+            if d > 3.0 * a.ref_tol:
+                failed.append("image vs reference (tile x=%d y=%d %.2f -> %.2f dB)" % (dat[0], dat[1], dtb, dta))
+    elif a.png:
         full, worst, err = compare_png(a.png[0], a.png[1], a.tile)
         if err:
             print("PNG: " + err)
