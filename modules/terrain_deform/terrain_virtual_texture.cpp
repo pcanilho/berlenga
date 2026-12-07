@@ -50,7 +50,7 @@ void TerrainVirtualTexture::set_compress(bool p_compress) {
 }
 
 void TerrainVirtualTexture::set_atlas_pages(int p_pages) {
-	p_pages = CLAMP(p_pages, 4, 255);
+	p_pages = CLAMP(p_pages, 4, 16384 / SLOT); // the atlas within the largest 2D texture Vulkan guarantees
 	if (p_pages == atlas_pages) {
 		return;
 	}

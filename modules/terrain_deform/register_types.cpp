@@ -48,7 +48,7 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// The ground material's runtime virtual texture (docs/ideas/terrain-virtual-texture.md): cache_pages per side of
 	// the page atlas (256-texel pages), bake_budget pages baked a frame at most.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/enabled", true);
-	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/cache_pages", PROPERTY_HINT_RANGE, "8,64,1"), 24);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/cache_pages", PROPERTY_HINT_RANGE, "8,60,1"), 24);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/bake_budget", PROPERTY_HINT_RANGE, "1,64,1"), 16);
 	// BC3 / BC5 pages compressed on the GPU as they bake (6 bytes a texel instead of 16).
 	GLOBAL_DEF("rendering/terrain/virtual_texture/compression", true);
