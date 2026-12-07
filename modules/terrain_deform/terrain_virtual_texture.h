@@ -53,7 +53,7 @@ class TerrainVirtualTexture : public RefCounted {
 
 public:
 	static constexpr int PAGE = 256;
-	static constexpr int BORDER = 4;
+	static constexpr int BORDER = 8; // anisotropic footprints up to 2 x BORDER - 1 texels stay in the slot (set_anisotropy)
 	static constexpr int SLOT = PAGE + 2 * BORDER;
 	static constexpr int WINDOW = 64;
 	static constexpr int MAX_LEVELS = 16;
@@ -63,6 +63,7 @@ public:
 	static constexpr int SIDE_HASH = 64; // the side pages' hash table, SIDE_HASH^2 entries
 	static constexpr int SIDE_PROBES = 8;
 	static constexpr int SLOT_BLOCKS = SLOT / 4; // BC blocks a side
+	static_assert(SLOT % 8 == 0, "the second mip must sit on whole BC blocks");
 	static constexpr double LEVEL0_TEXEL = 1.0 / 1024.0; // m
 
 	// The ground's height range under a rect (for a page's distance to the camera).
@@ -150,13 +151,23 @@ private:
 	RID bc_pipeline[3];
 	RID bc_table; // BC1's 565 match tables
 	RID bc_sampler;
-	RID bc_tmp[2]; // RG32UI, a block per texel
-	RID bc_out; // RGBA32UI, the stitched 16-byte blocks
-	RID bc_set_bc1; // scratch 0 -> tmp 0
-	RID bc_set_bc4[LAYERS][2]; // scratch i -> tmp j
-	RID bc_set_stitch[2]; // (tmp 0, tmp 1) and (tmp 1, tmp 0) -> out
+	// Per size: [0] the slot, [1] its second mip (the 2x2 box average, half the size).
+	RID bc_tmp[2][2]; // RG32UI, a block per texel
+	RID bc_out[2]; // RGBA32UI, the stitched 16-byte blocks
+	RID bc_set_bc1[2]; // scratch 0 -> tmp 0
+	RID bc_set_bc4[2][LAYERS][2]; // scratch i -> tmp j
+	RID bc_set_stitch[2][2]; // (tmp 0, tmp 1) and (tmp 1, tmp 0) -> out
 	bool _bc_init(RenderingDevice *p_rd);
-	void _bc_page(RenderingDevice *p_rd, const Vector3 &p_to);
+	void _bc_page(RenderingDevice *p_rd, const Vector3 &p_to, int p_mip);
+	// The atlases' second mip (van Waveren 2012; Call of Duty's terrain, Advances 2023): each layer's 2x2 box average
+	// of the bake, so the hardware's trilinear filter blends a page with its own coarser octave.
+	RID rd_half[LAYERS]; // RGBA8 SLOT / 2
+	RID ds_shader;
+	RID ds_sampler;
+	RID ds_pipeline;
+	RID ds_set[LAYERS]; // scratch i -> half i
+	bool _downsample_init(RenderingDevice *p_rd);
+	void _downsample_free(RenderingDevice *p_rd);
 	void _bc_free(RenderingDevice *p_rd);
 	RID rd_side_hash; // RGBA32F SIDE_HASH^2: lateral, height and slab index, a = slot + 4096 (level * 4 + side), -1 empty
 	RID tex_side_hash;
@@ -220,7 +231,9 @@ public:
 	bool get_compress() const { return compress; }
 	int get_bake_budget() const { return bake_budget; }
 	void set_heights(const HeightGrid &p_heights);
-	void set_anisotropy(float p_anisotropy) { anisotropy = CLAMP(p_anisotropy, 1.0f, float(2 * BORDER)); }
+	// A footprint's level is the floor of its log2 size: its long axis is up to twice the anisotropy in that level's
+	// texels, and the filter reaches half of it each way from the texel. Past BORDER it reads the next slot's page.
+	void set_anisotropy(float p_anisotropy) { anisotropy = CLAMP(p_anisotropy, 1.0f, float(BORDER) - 0.5f); }
 	void set_fine_range(FineRangeFn p_fn, void *p_userdata) {
 		fine_range = p_fn;
 		fine_userdata = p_userdata;

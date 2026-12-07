@@ -305,6 +305,38 @@ against the 576 slots. An earlier A/B without `--min-settle` showed +2/255 and 8
 the ground cover in about 150 frames and the off side in about 400, and the scene kept changing meanwhile (waterfall
 mist, volumetrics). A/B stills need the same frame count on both sides.
 
+### Page borders, anisotropy and the atlas mip (PC tier 2, 7 Dec)
+
+The PC's first S1 A/B (c2ccaeb7, 4090) showed thin dark seams on the canyon wall with VT on (28 dB worst tile in
+realtime) and the opaque pass 4-6% slower than per pixel. The seams: the hardware's anisotropic filter reaching past
+a page's border into the next slot's page in the atlas. The cloud's CPU device filters isotropically, so it never
+showed there.
+
+What shipped systems do (newest first):
+- Call of Duty terrain (Etienne, SIGGRAPH Advances 2023, "Large Scale Terrain Rendering"): physical pages with
+  4-texel borders, "required for 8X anisotropic filtering"; the physical textures have 2 mips.
+- Unreal Engine 5 (Virtual Texturing settings docs): "Larger borders enable a higher degree of anisotropic
+  filtering"; runtime VT border 2 fixes bilinear seams, more is needed for anisotropic sampling. r.VT.MaxAnisotropy
+  defaults to 8.
+- Far Cry 4 (Chen, GDC 2015): 256 pages with 4-texel borders (264 viewport), 8x anisotropic.
+- id Tech 5 (van Waveren, "Software Virtual Textures", 2012): the footprint stays in one page "when the maximum
+  anisotropy is less-equal to twice the border width"; trilinear filtering by one extra mip in the physical texture
+  (25% more memory); a 4-texel border for anisotropy up to 8.
+- Sparse (reserved) resources, where the hardware's page table filters across tiles with no borders
+  (PLAYERUNKNOWN Productions' VT): not usable here, the side pages are keyed by a hash, not a virtual 2D texture.
+
+Why the rule broke here: it assumes the hardware picks the mip so the footprint's short axis is at most a texel.
+This atlas had one mip and blended two page levels in the shader, with the finer level the floor of the footprint's
+log2: its short axis is 1 to 2 texels there, so the long axis reaches twice the anisotropy (16 texels at 8x) and
+half of it each way crosses a 4-texel border. The pixels past 8:1 were also filtered by the sampler at 16x.
+
+The fix, as the shipped systems: 8-texel borders (272 slots, +6%) and a second mip in each atlas (the slot's 2x2 box
+average, compressed as the first), sampled once with the hardware's trilinear filter: the long axis then stays
+within 8 texels at the 8x cap (4 at the mip, inside its 4-texel border). Pixels more anisotropic than 8:1 keep the
+blend per pixel, which filters them at the full 16x (no blur across the short axis). One read per layer instead of
+two (the coarser level's page is no longer read), and a level serves only footprints of 1 to 2 texels, so fewer pages
+are wanted.
+
 ### Neural texture compression for the source layers (RTXNTC)
 
 NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel
