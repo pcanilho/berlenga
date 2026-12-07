@@ -1547,6 +1547,7 @@ void RendererSceneCull::_update_instance_visibility_dependencies(Instance *p_ins
 		vd.position = p_instance->transformed_aabb.get_center();
 		vd.array_index = p_instance->array_index;
 		vd.fade_mode = p_instance->visibility_range_fade_mode;
+		vd.record_slack = _visibility_record_slack(p_instance);
 
 		p_instance->scenario->instance_visibility.insert(vd, p_instance->visibility_dependencies_depth);
 	}
@@ -1941,7 +1942,9 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	}
 
 	if (p_instance->visibility_index != -1) {
-		p_instance->scenario->instance_visibility[p_instance->visibility_index].position = p_instance->transformed_aabb.get_center();
+		InstanceVisibilityData &vd = p_instance->scenario->instance_visibility[p_instance->visibility_index];
+		vd.position = p_instance->transformed_aabb.get_center();
+		vd.record_slack = _visibility_record_slack(p_instance);
 	}
 
 	//move instance and repair
@@ -2486,6 +2489,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		// A cascade drawn once and kept (cached, or kept for the next frame) serves receivers this frame's camera
 		// may not see: only those drawn for this frame alone are culled to its receivers.
 		cascade.masked = cull.receiver_mask && !cascade.cached && !(every_other && i >= from);
+		cascade.moving_masked = cull.receiver_mask && cascade.cached && !every_other;
 		if ((uint32_t)i < cull.shadows[p_shadow_index].drawn_cascade_count) {
 			k.projection = cascade.projection;
 			k.transform = cascade.transform;
@@ -3031,6 +3035,14 @@ void RendererSceneCull::_visibility_cull(const VisibilityCullData &cull_data, ui
 	}
 }
 
+float RendererSceneCull::_visibility_record_slack(const Instance *p_instance) const {
+	// Below 64 records the renderer fades the whole MultiMesh as before (RenderForwardClustered::_mm_cull_record_ranges()).
+	if (p_instance->base_type != RSE::INSTANCE_MULTIMESH || p_instance->visibility_range_fade_mode != RSE::VISIBILITY_RANGE_FADE_SELF || p_instance->base.is_null() || RSG::mesh_storage->multimesh_get_instance_count(p_instance->base) < 64) {
+		return 0.0f;
+	}
+	return float(p_instance->transformed_aabb.size.length()) * 0.5f;
+}
+
 template <bool p_fade_check>
 int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask) {
 	float dist = p_camera_pos.distance_to(r_vis_data.position);
@@ -3042,6 +3054,11 @@ int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_dat
 	if (fade_mode == RSE::VISIBILITY_RANGE_FADE_DISABLED && !(p_viewport_mask & r_vis_data.viewport_state)) {
 		begin_offset = -begin_offset;
 		end_offset = -end_offset;
+	}
+	if (visibility_record_ranges) {
+		// Its records pick their own form on the GPU: keep the cell while any record may be in range.
+		begin_offset -= r_vis_data.record_slack;
+		end_offset += r_vis_data.record_slack;
 	}
 
 	if (r_vis_data.range_end > 0.0f && dist > r_vis_data.range_end + end_offset) {
@@ -3789,6 +3806,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		scene_render->sdfgi_update(p_render_buffers, p_environment, camera_position); //update conditions for SDFGI (whether its used or not)
 	}
 
+	// MultiMeshes fading themselves pick each record's form on the GPU (RenderForwardClustered::_mm_cull_element(), the
+	// same conditions): the camera's raster views, not path traced, not reflection probes, one view.
+	visibility_record_ranges = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && p_reflection_probe.is_null() && p_camera_data->view_count == 1 && !scene_render->pathtracing_is_used(p_environment, p_viewport);
+
 	RENDER_TIMESTAMP("Update Visibility Dependencies");
 
 	if (scenario->instance_visibility.get_bin_count() > 0) {
@@ -3990,6 +4011,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				RendererSceneRender::RenderShadowData &rsd = render_shadow_data[max_shadows_used];
 				rsd.light = cull.shadows[i].light_instance;
 				rsd.pass = j;
+				rsd.receiver_masked = c.masked || c.moving_masked;
+				rsd.receiver_near = c.receiver_near;
+				rsd.receiver_far = c.receiver_far;
+				rsd.soft_expand = c.soft_expand;
 				rsd.instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_geometry_instances[j]);
 				if (c.cached && light) {
 					// The still part is drawn again when the cascade's window or the light turned, the set of still
@@ -4186,6 +4211,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		render_shadow_data[i].dynamic_instances.clear();
 		render_shadow_data[i].cached = false;
 		render_shadow_data[i].static_redraw = true;
+		render_shadow_data[i].receiver_masked = false;
 	}
 	max_shadows_used = 0;
 
