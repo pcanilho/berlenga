@@ -3543,6 +3543,9 @@
 			Maximum total triangle count ([code]instance_count * triangles_per_surface[/code]) for a [MultiMesh] surface to use a single merged BLAS in the path tracer. When the combined triangle count exceeds this value, the path tracer falls back to one TLAS entry per instance sharing a common BLAS instead. Lower this value to reduce peak GPU memory for large MultiMeshes; raise it to prefer the merged path (which avoids per-instance TLAS overhead).
 			[b]Note:[/b] Requires a restart to take effect.
 		</member>
+		<member name="rendering/pathtracing/opacity_micromap_2state_indirect" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/opacity_micromaps] is on, indirect rays (bounces, caustic photons and the specular ray) read opacity micromaps in their two-state form: micro-triangles of unknown opacity count as opaque, so alpha-tested foliage needs no any-hit shader there. Camera and shadow rays keep the exact alpha test. Takes effect on restart.
+		</member>
 		<member name="rendering/pathtracing/opacity_micromap_max_level" type="int" setter="" getter="" default="10">
 			The finest subdivision level of an opacity micromap triangle (4^level micro-triangles), also capped by the device. Each level past it costs four times the memory of a triangle that needs it. See [member rendering/pathtracing/opacity_micromaps].
 		</member>

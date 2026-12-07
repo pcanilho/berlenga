@@ -66,6 +66,17 @@ rt_launch_band;
 // Cull back faces by default; double-sided instances override via CULL_DISABLE flag.
 #define RT_RAY_FLAGS gl_RayFlagsCullBackFacingTrianglesEXT
 
+// Indirect rays (bounces, caustic photons, the specular inline ray) read opacity micromaps in their two-state form:
+// unknown micro-triangles count as opaque, so alpha-tested foliage skips the any-hit (Indiana Jones and the Great
+// Circle, NVIDIA 2025: trace pass 7.90 -> 3.58 ms). Camera and shadow rays keep the conservative four-state form
+// and the exact alpha test (rendering/pathtracing/opacity_micromap_2state_indirect; docs/ideas/opacity-micromaps.md).
+#ifdef RT_OMM_2STATE_INDIRECT
+#extension GL_EXT_opacity_micromap : require
+#define RT_INDIRECT_RAY_FLAGS (RT_RAY_FLAGS | gl_RayFlagsForceOpacityMicromap2StateEXT)
+#else
+#define RT_INDIRECT_RAY_FLAGS RT_RAY_FLAGS
+#endif
+
 layout(set = 0, binding = 2, std140) uniform SceneDataBlock {
 	SceneData data;
 	SceneData prev_data;

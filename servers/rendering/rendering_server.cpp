@@ -3947,6 +3947,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/persistent_instances", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/opacity_micromap_scale", PROPERTY_HINT_RANGE, "0.25,64,0.01"), 2.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/opacity_micromap_max_level", PROPERTY_HINT_RANGE, "1,12,1"), 10);
+	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromap_2state_indirect", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/tessellated_displacement", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/displacement_clusters", false);
 	GLOBAL_DEF("rendering/pathtracing/cluster_merged_multimesh", false);
