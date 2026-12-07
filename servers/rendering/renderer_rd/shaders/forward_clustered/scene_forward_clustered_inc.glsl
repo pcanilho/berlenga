@@ -551,7 +551,7 @@ layout(set = 1, binding = 39) uniform texture2D peel_depth;
 layout(set = 1, binding = 40) uniform texture2D color_buffer_peel;
 // Two-layer refraction: the second layer's depth (reverse Z; 0 where none), for the transparent pass.
 layout(set = 1, binding = 41) uniform texture2D peel_depth_second;
-// Mesh shading occlusion: the depth prepass's farthest-depth pyramid (mesh_hiz.glsl; black when not built).
+// Mesh shading occlusion: the depth prepass's farthest-depth pyramid (depth_pyramid.glsl, shared with the GPU-driven culling; black when not built; texels past the screen hold 0).
 layout(set = 1, binding = 44) uniform texture2D mesh_hiz; // Binding 43 is the GPU-driven cull lists.
 // Two-phase prepass occlusion: meshlets phase 1 skipped (instance offset, meshlet), and per draw the mesh task
 // group counts (x, y, z) then the number listed.

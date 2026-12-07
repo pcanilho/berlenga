@@ -48,7 +48,6 @@
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/forward_clustered/mesh_hiz.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
 
@@ -249,19 +248,18 @@ protected:
 
 	void _composite_oit(Ref<RenderBufferDataForwardClustered> p_rb_data);
 
-	// Farthest-depth pyramid of the depth prepass (mesh_hiz.glsl): the colour pass's task stage skips meshlets
-	// behind it (docs/ideas/raster-mesh-shader-clusters.md, step 5).
+	// Mesh shading occlusion (docs/ideas/raster-mesh-shader-clusters.md, step 5) against the camera's depth pyramid
+	// (DepthPyramid, built by _depth_pyramid_update() and shared with the GPU-driven culling): the colour pass's task
+	// stage skips meshlets behind it.
 	struct MeshHiZ {
-		MeshHizShaderRD shader;
-		RID shader_version;
-		RID pipelines[2]; // From the depth texture, from the previous level.
-		RID texture; // Set for the opaque colour pass of the frame that built it, else null.
+		RID texture; // The pyramid of this frame's prepass, set for the opaque colour and motion passes, else null.
+		bool want_pyramid = false; // This frame's prepass needs the pyramid even with GPU-driven occlusion off.
 
 		// Two-phase occlusion of the camera's depth prepass (Nanite, Granite): phase 1 tests meshlets against last
 		// frame's pyramid and lists those it skips; the pyramid is rebuilt from that depth, and phase 2 re-tests the
 		// listed meshlets against it and draws the ones in view (indirect, one record per draw).
 		int phase = 0; // 1 or 2 while the camera's prepass records, else 0.
-		RID prev_texture; // Last frame's pyramid, bound for phase 1.
+		RID prev_texture; // Last frame's pyramid, bound for phase 1 (the same texture, rebuilt for phase 2).
 		RID recheck_list; // uvec2 (instance offset, meshlet) per skipped meshlet.
 		RID recheck_args; // 4 words per draw: mesh task group counts x, y, z, then the listed meshlet count.
 		uint32_t list_capacity = 0;
@@ -274,7 +272,6 @@ protected:
 		LocalVector<uint32_t> element_offset; // Its first list entry.
 	} mesh_hiz;
 
-	bool _build_mesh_hiz(Ref<RenderSceneBuffersRD> p_render_buffers);
 	void _mesh_hiz_reserve(uint32_t p_entries, uint32_t p_draws);
 
 	enum PassMode {

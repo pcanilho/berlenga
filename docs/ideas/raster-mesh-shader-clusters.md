@@ -101,6 +101,15 @@ pipeline, after the shadow texel LOD work (trees.md 9f).
   skipped.
 - MultiMesh copies (9a0eec83): the task stage places each copy by its 3D record, so every cull above runs per copy
   and per meshlet.
+- One pyramid, one phase 2 (7 Dec, cluster LOD stack on PR 441): the mesh path's own pyramid (mesh_hiz.glsl) is gone.
+  It tests against the camera's depth pyramid PR 441 builds (`_depth_pyramid_update()`, depth_pyramid.glsl; texels
+  past the screen hold 0, never occluding), built for the mesh path alone when GPU-driven occlusion is off (its UBO
+  then says disabled). Phase 1 binds last frame's pyramid when it is exactly last frame's (the scene data's previous
+  camera is its camera). The prepass has one phase 2: one pyramid of phase 1's depth (`_mm_cull_dispatch_phase_two()`,
+  or a forced update when only the mesh path listed meshlets), one pass drawing PR 441's phase-2 records and the mesh
+  draws with listed meshlets, then the final pyramid for the colour pass and next frame. Lavapipe: occlusion flips
+  differing=0 (with `--flip` too), 1225 px with phase 2 skipped; GPU MultiMesh `--test` passes (with `--taa` too);
+  dice raster MultiMesh identical to the Mega Geometry branch.
 - Next, once PR 441 is on main: its cluster LOD hierarchy (meshoptimizer clusterlod, built at mesh_add_surface) feeds
   this path instead of a second meshlet build, so step 6 picks the cut per cluster in the task stage; draws PR 441
   culls on the GPU (cull_command, cluster_job) keep its path until then.
