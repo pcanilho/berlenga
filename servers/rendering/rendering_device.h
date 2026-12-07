@@ -975,7 +975,7 @@ private:
 
 #ifndef DISABLE_DEPRECATED
 public:
-	enum BarrierMask {
+	enum BarrierMask{
 		BARRIER_MASK_VERTEX = 1,
 		BARRIER_MASK_FRAGMENT = 8,
 		BARRIER_MASK_COMPUTE = 2,
@@ -986,7 +986,7 @@ public:
 		BARRIER_MASK_NO_BARRIER = 0x8000,
 	};
 
-	enum InitialAction {
+	enum InitialAction{
 		INITIAL_ACTION_LOAD,
 		INITIAL_ACTION_CLEAR,
 		INITIAL_ACTION_DISCARD,
@@ -998,7 +998,7 @@ public:
 		INITIAL_ACTION_CONTINUE = INITIAL_ACTION_LOAD,
 	};
 
-	enum FinalAction {
+	enum FinalAction{
 		FINAL_ACTION_STORE,
 		FINAL_ACTION_DISCARD,
 		FINAL_ACTION_MAX,
@@ -1671,6 +1671,11 @@ public:
 		// to dst_addresses (which then needs only BUFFER_CREATION_DEVICE_ADDRESS_BIT).
 		RID implicit_storage;
 		uint64_t implicit_offset = 0;
+		// Optional: a uint32 at count_offset in this buffer (BUFFER_CREATION_DEVICE_ADDRESS_BIT, filled by GPU
+		// commands or buffer_update()) is the number of records to build, at most `count` (which then is the limit the
+		// buffers are sized for). Lets compute passes decide the work without a readback.
+		RID count_buffer;
+		uint64_t count_offset = 0;
 	};
 
 	const RDD::ClusterAccelerationStructureCapabilities &get_cluster_acceleration_structure_capabilities() const;
