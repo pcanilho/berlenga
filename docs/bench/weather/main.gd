@@ -91,7 +91,8 @@ extends Node3D
 #                     (humidity 0.3), the weather advanced 30 minutes: its fire cloud at its own condensation level
 #   --no-reprojection  clouds view: every half resolution pixel every frame (WeatherSkyMaterial.cloud_reprojection off)
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution (rendering/environment/sky/reprojection_resolution)
-#   --sky-reprojection-block8  the sky draws one pixel of each 8x8 block a frame, following the cloud layer (reprojection_block)
+#   --sky-reprojection-block8  the sky draws one pixel of each 8x8 block a frame, following the cloud layer (reprojection_block; the default)
+#   --sky-reprojection-block4  one pixel of each 4x4 block a frame (the default before 7 Dec)
 #   --sky-reprojection-settled  one 4x4 tile in 16 a frame, revealed sky at the 4x4 rate (reprojection_block 16x16 Settled)
 #   --no-sky-view-table  the sky marches the whole air per pixel (WeatherMap3D.sky_view_table off)
 #   --no-cell-mask     clouds views: wc_cells walks every neighbouring cell (WeatherMap3D.cloud_cell_mask off)
@@ -182,6 +183,7 @@ var pan_cam: Camera3D
 var n := 0
 var env: Environment
 var weather: Node3D
+var _sky_not_ready := "?"
 var lightning: Node3D
 var strike_at := Vector3(150, 0, -1400)
 
@@ -220,6 +222,7 @@ func _ready() -> void:
 			get_viewport().scaling_3d_scale = float(us[1])
 		elif a == "--sky-reprojection-half": ProjectSettings.set_setting("rendering/environment/sky/reprojection_resolution", 1)
 		elif a == "--sky-reprojection-block8": ProjectSettings.set_setting("rendering/environment/sky/reprojection_block", 1)
+		elif a == "--sky-reprojection-block4": ProjectSettings.set_setting("rendering/environment/sky/reprojection_block", 0)
 		elif a == "--sky-reprojection-settled": ProjectSettings.set_setting("rendering/environment/sky/reprojection_block", 2)
 		elif a == "--no-cell-prune": no_cell_prune = true
 		elif a == "--no-cloud-sky": no_cloud_sky = true
@@ -1922,6 +1925,12 @@ func _process(_delta: float) -> void:
 	if test or env == null:
 		return
 	n += 1
+	if weather and is_instance_valid(weather) and weather.has_method("get_sky_not_ready_reasons"):
+		# The sky's bakes (WeatherMap3D.get_sky_not_ready_reasons()): printed when the list changes.
+		var nr := str(weather.get_sky_not_ready_reasons())
+		if nr != _sky_not_ready:
+			print("SKY_NOT_READY frame %d %s" % [n, nr])
+			_sky_not_ready = nr
 	if n >= 1 and height_fog != "" and env:
 		# A ground layer as WeatherMap3D's far layers hand it on (docs/ideas/height-fog.md), to check it against the sky;
 		# every frame, as the weather sets the environment's fog each tick.

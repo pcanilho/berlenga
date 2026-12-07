@@ -27,7 +27,8 @@ extends Node3D
 #   --sr-preset=X --rr-preset=X  DLSS Super Resolution / Ray Reconstruction preset (A/B of the transformer models)
 #   --sky-params=name:value,...  the weather sky's shader parameters (cloud_steps, cloud_light_steps, ...): cost A/B
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution
-#   --sky-reprojection-block8  the sky draws one pixel of each 8x8 block a frame, following the cloud layer
+#   --sky-reprojection-block8  the sky draws one pixel of each 8x8 block a frame, following the cloud layer (the default)
+#   --sky-reprojection-block4  one pixel of each 4x4 block a frame (the default before 7 Dec)
 #   --sky-reprojection-settled  one 4x4 tile in 16 a frame (each pixel every 256 frames), revealed sky at the 4x4 rate
 #   --no-cover-map   the weather sky computes its cover noises per sample instead of reading the baked map
 #   --no-sky-view-table  the weather sky marches the whole air per pixel (no sky-view table)
@@ -285,6 +286,7 @@ const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realt
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
+var _sky_settled := false # the weather sky's first settle done (_time_realtime)
 var _shot_cover_saved := -1.0 # the weather map's cloud_cover before a shot's sky-params cloud_cover
 var _shot_set_saved := {} # setting path -> the launch's value, while a shot overrides it
 var _shots: Array = []
@@ -1052,6 +1054,8 @@ void fragment() {
 		for a in OS.get_cmdline_user_args():
 			if a == "--sky-reprojection-half":
 				ProjectSettings.set_setting("rendering/environment/sky/reprojection_resolution", 1)
+			if a == "--sky-reprojection-block4":
+				ProjectSettings.set_setting("rendering/environment/sky/reprojection_block", 0)
 			if a == "--sky-reprojection-block8":
 				ProjectSettings.set_setting("rendering/environment/sky/reprojection_block", 1)
 			if a == "--sky-reprojection-settled":
@@ -4709,6 +4713,21 @@ func _next_shot() -> void:
 
 # --realtime: wall time of live frames (the wind keeps moving, so captures, cages and refits run as in a game).
 func _time_realtime() -> void:
+	# The weather sky's bakes first (WeatherMap3D.get_sky_not_ready_reasons(): without them the clouds cost about twice
+	# as much, which put a warm-up into the first ~20 s of every timed window), then 64 frames for its reprojection
+	# (16 at the 4x4 block, 64 at 8x8) and the radiance map's 16 bands to fill.
+	if _shot_wm and is_instance_valid(_shot_wm):
+		var waited := 0
+		var reasons: PackedStringArray = _shot_wm.get_sky_not_ready_reasons()
+		while not reasons.is_empty() and waited < 1800:
+			await RenderingServer.frame_post_draw
+			waited += 1
+			reasons = _shot_wm.get_sky_not_ready_reasons()
+		if waited > 0 or not _sky_settled:
+			for i in 64:
+				await RenderingServer.frame_post_draw
+		print("GRASS_SKY_READY waited=%d settle=%d not_ready=%s" % [waited, 64 if waited > 0 or not _sky_settled else 0, str(reasons)])
+		_sky_settled = true
 	var ms := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
 	for i in time_frames:
