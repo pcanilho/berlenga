@@ -293,6 +293,18 @@ pages in that axis's plane. Their count follows the faces' true area: in the sid
   with the atlas full, a missing page evicts the wanted page worth the fewest pixels when it is clearly worth more.
 - Settings: `side_pages` (on), `max_slope` (90: every face; without side pages at most 50).
 
+Fixes after the first S1 run (7 Dec, 341d8e0d): the BC4 compressor read .w for channel 2 (depth, porosity and sand
+pages were wrong); with the atlas full the bake loop stopped, so stale resident pages never rebaked (the coarse
+streaming ground stayed in them); pages rebake where a chunk's or tile's mesh changes by more than half their texel
+(`invalidate_geometry`); the material bake pass is double-sided, so a side bake discards faces that do not pick its
+side. Verified by a position-coded bake: texel u is the camera's right, row 0 the slab's bottom.
+
+S1 result (cloud, 960x540, both sides `--min-settle=450`): nearly every cliff pixel reads a side page (debug view 3);
+VT on vs off: bias 0.3/255, high-pass detail wall 1.03, far ridges 0.99, valley 0.99. S1 wants about 1556 pages
+against the 576 slots. An earlier A/B without `--min-settle` showed +2/255 and 8% softer ridges: the VT side settled
+the ground cover in about 150 frames and the off side in about 400, and the scene kept changing meanwhile (waterfall
+mist, volumetrics). A/B stills need the same frame count on both sides.
+
 ### Neural texture compression for the source layers (RTXNTC)
 
 NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel
