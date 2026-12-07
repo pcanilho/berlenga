@@ -151,6 +151,19 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	}
 #endif
 
+	// Pipeline precompilation (docs/ideas/pipeline-precompilation.md): a project that traced in an earlier launch on
+	// this device sets path tracing up on its first rendered frame, usually a loading screen, and builds the variants
+	// it traced most on workers, so its first traced frame is traced rather than drawn raster while they build.
+	if (!rt_startup_precompile_checked) {
+		rt_startup_precompile_checked = true;
+		if (!raytracing && SceneShaderRaytracing::wants_startup_precompile()) {
+			_setup_rt();
+		}
+	}
+	if (raytracing && raytracing->get_shader()) {
+		raytracing->get_shader()->poll_precompiles();
+	}
+
 	bool use_rt = !is_reflection_probe && pathtracing_is_used(p_render_data->environment, p_render_data->viewport) && _setup_rt();
 
 	// RT pipeline flags (packed with sample count / max bounces). Computed once
@@ -759,6 +772,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// input. Effects before the transparent pass lie under the transparents.
 	const bool layer_effects = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data) ||
 			_has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, p_render_data);
+	if (raytracing && scale_type == SCALE_3D_DLSS && !use_msaa && raytracing->dlss_rr_has_buffers(rb.ptr())) {
+		// From now on the transparent pass may draw into the transparency layer: its pipelines join every surface's
+		// precompiled ones (rendering/shader_compiler/precompile_extra_passes).
+		global_pipeline_data_required.use_transparency_layer = true;
+	}
 	const bool transparency_layer = !pt_transparency && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr()) && scale_type == SCALE_3D_DLSS && !use_msaa &&
 			rb->get_view_count() == 1 && (!render_list[RENDER_LIST_ALPHA].elements.is_empty() || layer_effects) && transparency_composite.pipeline.is_valid() &&
 			RD::get_singleton()->texture_get_format(rb->get_upscaled_texture()).format == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;

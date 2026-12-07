@@ -36,7 +36,12 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/os/os.h"
+#include "core/os/thread.h"
 #include "core/templates/fixed_vector.h"
+#include "core/templates/safe_refcount.h"
+
+#include <atomic>
+#include <memory>
 #include "drivers/vulkan/vulkan_hooks.h"
 
 #include <thirdparty/misc/smolv.h>
@@ -8052,6 +8057,53 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 	return lib;
 }
 
+bool RenderingDeviceDriverVulkan::_rt_parallel_library_builds() const {
+	// Off on a CPU device (lavapipe) unless asked: it keeps each library's code in system memory, gigabytes at a time.
+	static const bool enabled = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/parallel_hit_groups", true)) &&
+			(physical_device_properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU || bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/precompile/on_cpu_device", false)));
+	return enabled;
+}
+
+template <typename F>
+void RenderingDeviceDriverVulkan::_rt_parallel_for(uint32_t p_count, F &p_fn) {
+	// The caller works through the indices too, beside threads of its own up to half the hardware threads, at most 8
+	// (Unreal's precompile pool takes three quarters while loading; these builds also run during play); plain
+	// threads, since the caller is often a worker pool task already.
+	const uint32_t threads = MIN((uint32_t)CLAMP(OS::get_singleton()->get_processor_count() / 2, 1, 8), p_count);
+	const uint32_t helpers = threads > 1 ? threads - 1 : 0;
+	if (helpers == 0) {
+		for (uint32_t i = 0; i < p_count; i++) {
+			p_fn(i);
+		}
+		return;
+	}
+	struct Shared {
+		SafeNumeric<uint32_t> next;
+		uint32_t count = 0;
+		F *fn = nullptr;
+		static void run(void *p_userdata) {
+			Shared *shared = static_cast<Shared *>(p_userdata);
+			for (uint32_t i = shared->next.postincrement(); i < shared->count; i = shared->next.postincrement()) {
+				(*shared->fn)(i);
+			}
+		}
+	} shared;
+	shared.count = p_count;
+	shared.fn = &p_fn;
+	Thread *helper_threads = memnew_arr(Thread, helpers);
+	// Low priority: the game's own threads come first, so a build in the background cannot slow a frame.
+	Thread::Settings low_priority;
+	low_priority.priority = Thread::PRIORITY_LOW;
+	for (uint32_t t = 0; t < helpers; t++) {
+		helper_threads[t].start(&Shared::run, &shared, low_priority);
+	}
+	Shared::run(&shared);
+	for (uint32_t t = 0; t < helpers; t++) {
+		helper_threads[t].wait_to_finish();
+	}
+	memdelete_arr(helper_threads);
+}
+
 RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 #if VULKAN_RAYTRACING_ENABLED
 	// Own groups (raygen + miss only): deduped subset of p_shaders, remapped to fresh indices.
@@ -8082,10 +8134,51 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_creat
 
 	LocalVector<RaytracingPipelineID> libraries;
 	libraries.resize(p_hit_groups.size());
-	for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
-		libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], p_max_trace_recursion_depth, p_layout_defining_shader);
-		if (!libraries[i]) {
-			return RaytracingPipelineID();
+	if (_rt_parallel_library_builds()) {
+		// Each distinct hit group's library compiles on its own thread, then one link (DXR collections /
+		// VK_KHR_pipeline_library; docs/ideas/pipeline-precompilation.md). Hit groups naming the same shaders build
+		// once: the empty and pending groups repeat many times.
+		LocalVector<uint32_t> unique_of;
+		unique_of.resize(p_hit_groups.size());
+		LocalVector<uint32_t> uniques;
+		HashMap<uint64_t, LocalVector<uint32_t>> by_hash;
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			const HitGroup &hg = p_hit_groups[i];
+			const uint64_t h = hash_murmur3_one_32(hg.intersection_shader_index, hash_murmur3_one_32(hg.any_hit_shader_index, hash_murmur3_one_32(hg.closest_hit_shader_index)));
+			LocalVector<uint32_t> &same_hash = by_hash[h];
+			uint32_t found = UINT32_MAX;
+			for (uint32_t u : same_hash) {
+				const HitGroup &other = p_hit_groups[uniques[u]];
+				if (other.closest_hit_shader_index == hg.closest_hit_shader_index && other.any_hit_shader_index == hg.any_hit_shader_index && other.intersection_shader_index == hg.intersection_shader_index) {
+					found = u;
+					break;
+				}
+			}
+			if (found == UINT32_MAX) {
+				found = uniques.size();
+				uniques.push_back(i);
+				same_hash.push_back(found);
+			}
+			unique_of[i] = found;
+		}
+		LocalVector<RaytracingPipelineID> unique_libraries;
+		unique_libraries.resize(uniques.size());
+		auto build = [&](uint32_t u) {
+			unique_libraries[u] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[uniques[u]], p_max_trace_recursion_depth, p_layout_defining_shader);
+		};
+		_rt_parallel_for(uniques.size(), build);
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			libraries[i] = unique_libraries[unique_of[i]];
+			if (!libraries[i]) {
+				return RaytracingPipelineID();
+			}
+		}
+	} else {
+		for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+			libraries[i] = _rt_get_or_build_hit_group_library(p_shaders, p_hit_groups[i], p_max_trace_recursion_depth, p_layout_defining_shader);
+			if (!libraries[i]) {
+				return RaytracingPipelineID();
+			}
 		}
 	}
 

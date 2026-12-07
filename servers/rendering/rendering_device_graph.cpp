@@ -1547,10 +1547,16 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 	if (!parallel_recording && !async_compute) {
 		return false;
 	}
-	if (!command_queue_family || driver_workarounds.avoid_compute_after_draw || Engine::get_singleton()->is_accurate_breadcrumbs_enabled()) {
-		// The workaround splits command buffers mid-frame itself; accurate breadcrumbs need one recording order.
+	if (!command_queue_family || driver_workarounds.avoid_compute_after_draw) {
+		// The workaround splits command buffers mid-frame itself.
 		return false;
 	}
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+	if (Engine::get_singleton()->is_accurate_breadcrumbs_enabled()) {
+		// Accurate breadcrumbs need one recording order (the setting exists only in debug builds).
+		return false;
+	}
+#endif
 
 	// The frame's first acceleration structure build batch marked async, if any.
 	int32_t async_position = -1;

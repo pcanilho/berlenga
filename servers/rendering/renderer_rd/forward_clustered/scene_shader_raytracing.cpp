@@ -37,7 +37,9 @@
 #include "core/io/file_access.h"
 #include "core/math/math_defs.h"
 #include "core/os/os.h"
+#include "core/os/thread.h"
 #include "core/string/string_builder.h"
+#include "core/templates/safe_refcount.h"
 #include "core/version.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
@@ -365,6 +367,9 @@ SceneShaderRaytracing::~SceneShaderRaytracing() {
 	if (slot_order_dirty) {
 		_save_slot_order();
 	}
+	if (recorded_variants_dirty) {
+		_save_recorded_variants();
+	}
 	// Variant builds in flight compiled against the state being dropped.
 	_poll_variant_tasks(true);
 	failed_async_variants.clear();
@@ -673,6 +678,178 @@ void SceneShaderRaytracing::_save_slot_order() {
 	}
 }
 
+// Recorded variants (docs/ideas/pipeline-precompilation.md).
+
+String SceneShaderRaytracing::_recorded_variants_path() const {
+	const String &cache_dir = ShaderRD::get_shader_cache_user_dir();
+	return cache_dir.is_empty() ? String() : cache_dir.path_join("RaytracingSPIRV").path_join("variants.txt");
+}
+
+String SceneShaderRaytracing::_recorded_variants_header() const {
+	// Keyed by device: what it supports (SER, Ray Reconstruction) shapes the flags. Not by engine build, so a new
+	// build still precompiles; a flag whose meaning changed since costs one unused build, freed after a while.
+	return "berlenga-rt-variants 1 " + (RD::get_singleton()->get_device_name() + RD::get_singleton()->get_device_api_version()).sha256_text().substr(0, 16);
+}
+
+void SceneShaderRaytracing::_load_recorded_variants() {
+	recorded_variants.clear();
+	const String path = _recorded_variants_path();
+	if (path.is_empty() || !FileAccess::exists(path)) {
+		return;
+	}
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
+	if (f.is_null() || f->get_line() != _recorded_variants_header()) {
+		return;
+	}
+	while (!f->eof_reached() && recorded_variants.size() < RECORDED_VARIANTS_KEPT) {
+		const String line = f->get_line().strip_edges();
+		if (line.length() != 8 || !line.is_valid_hex_number(false)) {
+			continue;
+		}
+		RecordedVariant rv;
+		rv.rt_flags = (uint32_t)line.hex_to_int();
+		bool seen = false;
+		for (const RecordedVariant &other : recorded_variants) {
+			seen = seen || other.rt_flags == rv.rt_flags;
+		}
+		if (!seen) {
+			recorded_variants.push_back(rv);
+		}
+	}
+}
+
+void SceneShaderRaytracing::_save_recorded_variants() {
+	recorded_variants_dirty = false;
+	const String path = _recorded_variants_path();
+	if (path.is_empty()) {
+		return;
+	}
+	// This launch's variants first, most traced first; then the earlier launches' in their order.
+	LocalVector<RecordedVariant> order;
+	for (const RecordedVariant &rv : recorded_variants) {
+		if (rv.traced_frames >= RECORD_AFTER_TRACED_FRAMES) {
+			uint32_t at = 0;
+			while (at < order.size() && order[at].traced_frames >= rv.traced_frames) {
+				at++;
+			}
+			order.insert(at, rv);
+		}
+	}
+	for (const RecordedVariant &rv : recorded_variants) {
+		if (rv.traced_frames == 0) {
+			order.push_back(rv);
+		}
+	}
+	String text = _recorded_variants_header() + "\n";
+	for (uint32_t i = 0; i < order.size() && i < RECORDED_VARIANTS_KEPT; i++) {
+		text += String::num_uint64(order[i].rt_flags, 16).lpad(8, "0") + "\n";
+	}
+	DirAccess::make_dir_recursive_absolute(path.get_base_dir());
+	const String tmp_path = path + ".tmp";
+	Ref<FileAccess> f = FileAccess::open(tmp_path, FileAccess::WRITE);
+	if (f.is_null()) {
+		return;
+	}
+	f->store_string(text);
+	f.unref();
+	Ref<DirAccess> da = DirAccess::create_for_path(path);
+	if (da.is_null() || da->rename(tmp_path, path) != OK) {
+		DirAccess::remove_absolute(tmp_path);
+	}
+}
+
+void SceneShaderRaytracing::_count_traced_variant(uint32_t p_rt_flags) {
+	for (RecordedVariant &rv : recorded_variants) {
+		if (rv.rt_flags == p_rt_flags) {
+			rv.traced_frames++;
+			// Written once, when it has been traced long enough to be more than a scene loading in.
+			recorded_variants_dirty = recorded_variants_dirty || rv.traced_frames == RECORD_AFTER_TRACED_FRAMES;
+			return;
+		}
+	}
+	RecordedVariant rv;
+	rv.rt_flags = p_rt_flags;
+	rv.traced_frames = 1;
+	recorded_variants.push_back(rv);
+}
+
+bool SceneShaderRaytracing::_precompile_allowed_on_device() {
+	// A CPU device (lavapipe) keeps each hit group's compiled code in system memory and needs gigabytes per link:
+	// it compiles what a frame draws, when the frame draws it, unless asked otherwise.
+	return RD::get_singleton()->get_device_type() != RenderingDeviceEnums::DEVICE_TYPE_CPU || GLOBAL_GET("rendering/pathtracing/precompile/on_cpu_device");
+}
+
+bool SceneShaderRaytracing::wants_startup_precompile() {
+	if (!GLOBAL_GET("rendering/pathtracing/precompile/recorded_variants") || !GLOBAL_GET("rendering/pathtracing/async_shader_compilation") || (int)GLOBAL_GET("rendering/pathtracing/precompile/max_variants") <= 0) {
+		return false;
+	}
+	if (!RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || !_precompile_allowed_on_device()) {
+		return false;
+	}
+	const String &cache_dir = ShaderRD::get_shader_cache_user_dir();
+	if (cache_dir.is_empty()) {
+		return false;
+	}
+	const String path = cache_dir.path_join("RaytracingSPIRV").path_join("variants.txt");
+	if (!FileAccess::exists(path)) {
+		return false;
+	}
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
+	return f.is_valid() && f->get_line().begins_with("berlenga-rt-variants ") && !f->eof_reached() && f->get_line().strip_edges().length() == 8;
+}
+
+void SceneShaderRaytracing::_precompile_recorded_variants() {
+	if (!GLOBAL_GET("rendering/pathtracing/precompile/recorded_variants") || !_precompile_allowed_on_device()) {
+		return;
+	}
+	const uint32_t max_variants = (uint32_t)MAX(0, (int)GLOBAL_GET("rendering/pathtracing/precompile/max_variants"));
+	HashSet<uint32_t> context_keys;
+	for (uint32_t i = 0; i < recorded_variants.size() && i < max_variants; i++) {
+		const uint32_t flags = recorded_variants[i].rt_flags;
+		if (pipeline_bundles.has(flags)) {
+			continue;
+		}
+		// Variants that differ only in specialization constants share one GLSL compile: the first builds the
+		// context, the others start from it once it is there (poll_precompiles()).
+		const uint32_t key = _compile_context_key(flags);
+		if (context_keys.has(key) && !variant_compile_contexts.has(key)) {
+			pending_precompiles.push_back(flags);
+			continue;
+		}
+		context_keys.insert(key);
+		_start_variant_task(flags, false, true);
+		print_verbose(vformat("Path tracing: precompiling recorded pipeline variant 0x%x.", flags));
+	}
+}
+
+void SceneShaderRaytracing::poll_precompiles() {
+	if (variant_tasks.is_empty() && pending_precompiles.is_empty()) {
+		return;
+	}
+	_poll_variant_tasks(false);
+	for (uint32_t i = 0; i < pending_precompiles.size();) {
+		const uint32_t flags = pending_precompiles[i];
+		const uint32_t key = _compile_context_key(flags);
+		bool context_building = false;
+		for (const VariantBuildTask *task : variant_tasks) {
+			context_building = context_building || (task->need_ctx && _compile_context_key(task->rt_flags) == key);
+		}
+		if (context_building) {
+			i++;
+			continue;
+		}
+		pending_precompiles.remove_at(i);
+		bool asked = pipeline_bundles.has(flags);
+		for (const VariantBuildTask *task : variant_tasks) {
+			asked = asked || (task->rt_flags == flags && !task->ctx_only);
+		}
+		if (!asked && !failed_async_variants.has(flags)) {
+			_start_variant_task(flags, false, true);
+			print_verbose(vformat("Path tracing: precompiling recorded pipeline variant 0x%x.", flags));
+		}
+	}
+}
+
 bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedural, CustomShaderEntry &r_entry) {
 	String code = RendererRD::MaterialStorage::get_singleton()->material_get_shader_code_rt(p_material);
 	if (code.is_empty()) {
@@ -828,7 +1005,8 @@ bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_
 
 bool SceneShaderRaytracing::is_compiling() {
 	for (const VariantBuildTask *task : variant_tasks) {
-		if (!task->ctx_only) {
+		// A recorded variant no view has asked for yet is a precompile (is_precompiling()), not a wait of this view.
+		if (!task->ctx_only && !task->speculative) {
 			return true;
 		}
 	}
@@ -847,6 +1025,18 @@ bool SceneShaderRaytracing::is_compiling() {
 	return false;
 }
 
+bool SceneShaderRaytracing::is_precompiling() const {
+	if (!pending_precompiles.is_empty()) {
+		return true;
+	}
+	for (const VariantBuildTask *task : variant_tasks) {
+		if (task->speculative) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
 	if (it == pipeline_bundles.end() || !it->value.initial_pipeline_built || it->value.dirty) {
@@ -858,6 +1048,7 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 
 void SceneShaderRaytracing::set_traced_variant(uint32_t p_rt_flags) {
 	traced_rt_flags = p_rt_flags;
+	_count_traced_variant(p_rt_flags);
 }
 
 RSE::PathtracingDenoiser SceneShaderRaytracing::get_effective_denoiser(RID p_environment) {
@@ -1201,7 +1392,7 @@ uint32_t SceneShaderRaytracing::_compile_context_key(uint32_t p_rt_flags) {
 	return key;
 }
 
-Vector<uint8_t> SceneShaderRaytracing::_compile_spirv_cached(RD::ShaderStage p_stage, const String &p_source, String *r_error) {
+Vector<uint8_t> SceneShaderRaytracing::_compile_spirv_cached(RD::ShaderStage p_stage, const String &p_source, String *r_error, bool p_serialize) {
 	// Keyed like ShaderRD's cache: the engine build, the graphics API and device (the SPIR-V target follows its
 	// API version) and debug info all change the SPIR-V.
 	String path;
@@ -1233,8 +1424,10 @@ Vector<uint8_t> SceneShaderRaytracing::_compile_spirv_cached(RD::ShaderStage p_s
 	}
 
 	Vector<uint8_t> spirv;
-	{
+	if (p_serialize) {
 		MutexLock lock(spirv_compile_mutex);
+		spirv = RD::get_singleton()->shader_compile_spirv_from_source(p_stage, p_source, RD::SHADER_LANGUAGE_GLSL, r_error);
+	} else {
 		spirv = RD::get_singleton()->shader_compile_spirv_from_source(p_stage, p_source, RD::SHADER_LANGUAGE_GLSL, r_error);
 	}
 
@@ -1438,7 +1631,7 @@ void SceneShaderRaytracing::_variant_build_worker(VariantBuildTask *p_task) {
 	p_task->ok = p_task->pipeline.is_valid();
 }
 
-void SceneShaderRaytracing::_start_variant_task(uint32_t p_rt_flags, bool p_ctx_only) {
+void SceneShaderRaytracing::_start_variant_task(uint32_t p_rt_flags, bool p_ctx_only, bool p_speculative) {
 	const uint32_t key = _compile_context_key(p_rt_flags);
 	HashMap<uint32_t, VariantCompileContext>::ConstIterator cit = variant_compile_contexts.find(key);
 	if (p_ctx_only && cit != variant_compile_contexts.end()) {
@@ -1447,6 +1640,7 @@ void SceneShaderRaytracing::_start_variant_task(uint32_t p_rt_flags, bool p_ctx_
 	VariantBuildTask *task = memnew(VariantBuildTask);
 	task->rt_flags = p_rt_flags;
 	task->ctx_only = p_ctx_only;
+	task->speculative = p_speculative;
 	task->start_usec = OS::get_singleton()->get_ticks_usec();
 
 	if (cit != variant_compile_contexts.end()) {
@@ -1462,8 +1656,8 @@ void SceneShaderRaytracing::_start_variant_task(uint32_t p_rt_flags, bool p_ctx_
 
 	variant_tasks.push_back(task);
 	task->worker_id = WorkerThreadPool::get_singleton()->add_native_task(
-			&SceneShaderRaytracing::_variant_build_worker_static, task, /*high_priority=*/true,
-			"RT Variant Build");
+			&SceneShaderRaytracing::_variant_build_worker_static, task, /*high_priority=*/!p_speculative,
+			p_speculative ? "RT Variant Precompile" : "RT Variant Build");
 }
 
 void SceneShaderRaytracing::_poll_variant_tasks(bool p_wait) {
@@ -1501,8 +1695,8 @@ void SceneShaderRaytracing::_poll_variant_tasks(bool p_wait) {
 					}
 					bundle.initial_pipeline_built = true;
 					_mark_bundle_used(bundle);
-					print_verbose(vformat("Path tracing: built pipeline variant 0x%x on a worker thread in %.1f ms (shaders %.1f ms, pipeline %.1f ms).",
-							task->rt_flags, (task->end_usec - task->start_usec) / 1000.0, (task->shaders_usec - task->start_usec) / 1000.0, (task->end_usec - task->shaders_usec) / 1000.0));
+					print_verbose(vformat("Path tracing: built pipeline variant 0x%x on a worker thread%s in %.1f ms (shaders %.1f ms, pipeline %.1f ms).",
+							task->rt_flags, task->speculative ? " (precompiled)" : "", (task->end_usec - task->start_usec) / 1000.0, (task->shaders_usec - task->start_usec) / 1000.0, (task->end_usec - task->shaders_usec) / 1000.0));
 				} else {
 					// _finish_initial_bundle frees the pipeline on failure; the base shader stays with the bundle.
 					failed_async_variants.insert(task->rt_flags);
@@ -1539,8 +1733,9 @@ bool SceneShaderRaytracing::request_pipeline_bundle(uint32_t p_rt_flags) {
 		// Synchronous path, which also reports the errors.
 		return ensure_pipeline_bundle(p_rt_flags).initial_pipeline_built;
 	}
-	for (const VariantBuildTask *task : variant_tasks) {
+	for (VariantBuildTask *task : variant_tasks) {
 		if (task->rt_flags == p_rt_flags && !task->ctx_only) {
+			task->speculative = false; // A precompile a view now waits for.
 			return false;
 		}
 	}
@@ -1875,6 +2070,56 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 	return task;
 }
 
+namespace {
+
+// Runs p_fn(0..p_count-1) on the calling thread and up to p_threads - 1 threads of its own, each taking the next
+// index. Plain threads rather than the worker pool: the caller is itself a pool task, and a pool task that blocks
+// on more pool tasks can starve the pool; here the caller works through the indices too, so it always finishes.
+template <typename F>
+void rt_parallel_for(uint32_t p_count, uint32_t p_threads, F &p_fn) {
+	const uint32_t helpers = MIN(p_threads, p_count) > 1 ? MIN(p_threads, p_count) - 1 : 0;
+	if (helpers == 0) {
+		for (uint32_t i = 0; i < p_count; i++) {
+			p_fn(i);
+		}
+		return;
+	}
+	struct Shared {
+		SafeNumeric<uint32_t> next;
+		uint32_t count = 0;
+		F *fn = nullptr;
+		static void run(void *p_userdata) {
+			Shared *shared = static_cast<Shared *>(p_userdata);
+			for (uint32_t i = shared->next.postincrement(); i < shared->count; i = shared->next.postincrement()) {
+				(*shared->fn)(i);
+			}
+		}
+	} shared;
+	shared.count = p_count;
+	shared.fn = &p_fn;
+	Thread *threads = memnew_arr(Thread, helpers);
+	// Low priority: the game's own threads come first, so a build in the background cannot slow a frame.
+	Thread::Settings low_priority;
+	low_priority.priority = Thread::PRIORITY_LOW;
+	for (uint32_t t = 0; t < helpers; t++) {
+		threads[t].start(&Shared::run, &shared, low_priority);
+	}
+	Shared::run(&shared);
+	for (uint32_t t = 0; t < helpers; t++) {
+		threads[t].wait_to_finish();
+	}
+	memdelete_arr(threads);
+}
+
+// Half the hardware threads, at most 8: Unreal's precompile pool takes three quarters
+// (r.pso.PrecompileThreadPoolPercentOfHardwareThreads) while a loading screen is up, but these builds also run during
+// play, beside the game's own threads.
+uint32_t rt_parallel_build_threads() {
+	return (uint32_t)CLAMP(OS::get_singleton()->get_processor_count() / 2, 1, 8);
+}
+
+} // namespace
+
 void SceneShaderRaytracing::_build_pipeline_worker_static(void *p_userdata) {
 	PipelineBuildTask *t = static_cast<PipelineBuildTask *>(p_userdata);
 	if (singleton) {
@@ -1916,39 +2161,40 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		p_task->new_ready_mask[0] = true;
 	}
 
-	String error;
-	for (uint32_t i = 1; i < n; i++) {
-		if (check_abort()) {
-			cleanup_created();
-			p_task->failed = true;
-			finish();
+	// Each new hit group's SPIR-V and shader object on its own thread (docs/ideas/pipeline-precompilation.md): the
+	// same calls as one after another, so the same shaders. glslang and the SPIR-V reflection are thread safe, as
+	// ShaderRD's parallel variant compiles rely on; serialised where parallel builds are off.
+	const bool parallel = parallel_builds;
+	const bool serialize = !parallel;
+	auto build_slot = [&](uint32_t i) {
+		if (i == 0 || check_abort()) {
 			return;
 		}
-
+		String error;
 		const PipelineBuildTask::SlotInput &si = p_task->slots[i];
 
 		if (si.existing_per_hg_shader.is_valid()) {
 			p_task->new_per_hg_shaders[i] = si.existing_per_hg_shader;
 			p_task->new_ready_mask[i] = true;
-			continue;
+			return;
 		}
 		if (!si.needs_compile) {
 			p_task->new_per_hg_shaders[i] = RID();
 			p_task->new_ready_mask[i] = false;
-			continue;
+			return;
 		}
 
 		Vector<RD::ShaderStageSPIRVData> custom_stages = p_task->base_non_hit_stages;
 
 		Vector<uint8_t> ch_spirv;
 		{
-			ch_spirv = _compile_spirv_cached(RD::SHADER_STAGE_CLOSEST_HIT, si.ch_src, &error);
+			ch_spirv = _compile_spirv_cached(RD::SHADER_STAGE_CLOSEST_HIT, si.ch_src, &error, serialize);
 		}
 		if (ch_spirv.is_empty()) {
 			_dump_failed_shader(si.ch_src, vformat("hg%d_v%x_closest_hit", i, p_task->rt_flags), error);
 			p_task->new_per_hg_shaders[i] = RID();
 			p_task->new_ready_mask[i] = false;
-			continue;
+			return;
 		}
 		{
 			RD::ShaderStageSPIRVData sd;
@@ -1960,13 +2206,13 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		if (!si.ah_src.is_empty()) {
 			Vector<uint8_t> ah_spirv;
 			{
-				ah_spirv = _compile_spirv_cached(RD::SHADER_STAGE_ANY_HIT, si.ah_src, &error);
+				ah_spirv = _compile_spirv_cached(RD::SHADER_STAGE_ANY_HIT, si.ah_src, &error, serialize);
 			}
 			if (ah_spirv.is_empty()) {
 				_dump_failed_shader(si.ah_src, vformat("hg%d_v%x_any_hit", i, p_task->rt_flags), error);
 				p_task->new_per_hg_shaders[i] = RID();
 				p_task->new_ready_mask[i] = false;
-				continue;
+				return;
 			}
 			RD::ShaderStageSPIRVData sd;
 			sd.shader_stage = RD::SHADER_STAGE_ANY_HIT;
@@ -1979,13 +2225,13 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		if (si.is_procedural && !si.is_src.is_empty()) {
 			Vector<uint8_t> is_spirv;
 			{
-				is_spirv = _compile_spirv_cached(RD::SHADER_STAGE_INTERSECTION, si.is_src, &error);
+				is_spirv = _compile_spirv_cached(RD::SHADER_STAGE_INTERSECTION, si.is_src, &error, serialize);
 			}
 			if (is_spirv.is_empty()) {
 				_dump_failed_shader(si.is_src, vformat("hg%d_v%x_intersection", i, p_task->rt_flags), error);
 				p_task->new_per_hg_shaders[i] = RID();
 				p_task->new_ready_mask[i] = false;
-				continue;
+				return;
 			}
 			RD::ShaderStageSPIRVData sd;
 			sd.shader_stage = RD::SHADER_STAGE_INTERSECTION;
@@ -1994,28 +2240,36 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		}
 
 		Vector<uint8_t> binary;
-		{
+		if (serialize) {
 			MutexLock lock(spirv_compile_mutex);
+			binary = RD::get_singleton()->shader_compile_binary_from_spirv(
+					custom_stages, vformat("RT_hg%d_v%x", i, p_task->rt_flags));
+		} else {
 			binary = RD::get_singleton()->shader_compile_binary_from_spirv(
 					custom_stages, vformat("RT_hg%d_v%x", i, p_task->rt_flags));
 		}
 		if (binary.is_empty()) {
 			p_task->new_per_hg_shaders[i] = RID();
 			p_task->new_ready_mask[i] = false;
-			continue;
+			return;
 		}
 
 		RID rid = RD::get_singleton()->shader_create_from_bytecode(binary);
 		if (!rid.is_valid()) {
 			p_task->new_per_hg_shaders[i] = RID();
 			p_task->new_ready_mask[i] = false;
-			continue;
+			return;
 		}
 		RD::get_singleton()->set_resource_name(rid, vformat("RT hit group shader [hg=%d, flags=0x%x]", i, p_task->rt_flags));
 		p_task->new_per_hg_shaders[i] = rid;
 		p_task->new_ready_mask[i] = true;
-		p_task->compiled_count++;
-		created_here.push_back(rid);
+	};
+	rt_parallel_for(n, parallel ? rt_parallel_build_threads() : 1, build_slot);
+	for (uint32_t i = 1; i < n; i++) {
+		if (p_task->slots[i].existing_per_hg_shader.is_null() && p_task->new_per_hg_shaders[i].is_valid()) {
+			p_task->compiled_count++;
+			created_here.push_back(p_task->new_per_hg_shaders[i]);
+		}
 	}
 
 	if (check_abort()) {
@@ -2247,6 +2501,9 @@ void SceneShaderRaytracing::drain_completed_compiles() {
 			_save_slot_order();
 		}
 	}
+	if (recorded_variants_dirty) {
+		_save_recorded_variants();
+	}
 }
 
 void SceneShaderRaytracing::_drain_lane_inline_main_thread() {
@@ -2294,6 +2551,7 @@ void SceneShaderRaytracing::_join_lane_for_shutdown() {
 
 void SceneShaderRaytracing::init(const String p_defines) {
 	async_compilation_enabled = (bool)GLOBAL_GET("rendering/pathtracing/async_shader_compilation");
+	parallel_builds = (bool)GLOBAL_GET("rendering/pathtracing/precompile/parallel_hit_groups") && _precompile_allowed_on_device();
 
 	// Raygen: one mode per bitmask of RAYGEN_SHADER_OPTIONS.
 	const uint32_t variant_count = 1u << RAYGEN_SHADER_OPTION_COUNT;
@@ -2328,11 +2586,15 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		hit_group_slots.push_back(default_slot);
 	}
 	_load_slot_order();
+	_load_recorded_variants();
 
 	// Now create a version to access the embedded raytracing shader
 	raygen_shader_version = raygen_shader.version_create();
 	if (raygen_shader_version.is_valid()) {
 		if (async_compilation_enabled) {
+			_precompile_recorded_variants();
+		}
+		if (async_compilation_enabled && !is_precompiling()) {
 			// Warm the GLSL of the variants a scene will most likely use (the project's
 			// SER and shadow settings, with and without Ray Reconstruction) on worker
 			// threads, so the first traced frame only has to create its pipeline.
@@ -2354,7 +2616,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			}
 			_start_variant_task(predicted, true);
 			_start_variant_task(predicted | RT_FLAG_DLSS_RR_ENABLED, true);
-		} else {
+		} else if (!async_compilation_enabled) {
 			const PipelineBundle &b = ensure_pipeline_bundle(RT_FLAG_NONE);
 			if (!b.pipeline.is_valid()) {
 				WARN_PRINT("Failed to create default raytracing pipeline bundle");

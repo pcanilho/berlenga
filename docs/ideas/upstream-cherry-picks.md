@@ -133,3 +133,9 @@ syntax pass on touched C++ (plain and `-DREAL_T_IS_DOUBLE`), full build, then th
 - Fork main has both: `b6f5ce42a` (skip explicit defaults again, for any class) and #125495 picked.
 - At the NVIDIA sync: `class_db.cpp` conflicts only in that hunk; keep `b6f5ce42a`'s skip on top of upstream's
   version. If upstream restores the skip itself, take theirs and drop ours.
+
+## Shader compile speed picks (2026-12-06)
+
+- #121835 (spirv-reflect `FindNode` lookup table) and #123319 (glslang preprocessor memcpy), both by Stuart Carnie,
+  picked as `Upstream:` commits; their thirdparty patches are numbered 0004 here because our 0003s differ.
+  At the NVIDIA sync take upstream's files and drop our numbering. Measurements in `pipeline-precompilation.md`.

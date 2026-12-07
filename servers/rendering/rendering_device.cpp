@@ -9294,6 +9294,7 @@ void RenderingDevice::set_resource_name(RID p_id, const String &p_name) {
 
 	if (texture_owner.owns(p_id)) {
 		Texture *texture = texture_owner.get_or_null(p_id);
+		texture->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_TEXTURE, texture->driver_id, p_name);
 	} else if (framebuffer_owner.owns(p_id)) {
 		//Framebuffer *framebuffer = framebuffer_owner.get_or_null(p_id);
@@ -9303,21 +9304,26 @@ void RenderingDevice::set_resource_name(RID p_id, const String &p_name) {
 		driver->set_object_name(RDD::OBJECT_TYPE_SAMPLER, sampler_driver_id, p_name);
 	} else if (vertex_buffer_owner.owns(p_id)) {
 		Buffer *vertex_buffer = vertex_buffer_owner.get_or_null(p_id);
+		vertex_buffer->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_BUFFER, vertex_buffer->driver_id, p_name);
 	} else if (index_buffer_owner.owns(p_id)) {
 		IndexBuffer *index_buffer = index_buffer_owner.get_or_null(p_id);
+		index_buffer->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_BUFFER, index_buffer->driver_id, p_name);
 	} else if (shader_owner.owns(p_id)) {
 		Shader *shader = shader_owner.get_or_null(p_id);
 		driver->set_object_name(RDD::OBJECT_TYPE_SHADER, shader->driver_id, p_name);
 	} else if (uniform_buffer_owner.owns(p_id)) {
 		Buffer *uniform_buffer = uniform_buffer_owner.get_or_null(p_id);
+		uniform_buffer->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_BUFFER, uniform_buffer->driver_id, p_name);
 	} else if (texture_buffer_owner.owns(p_id)) {
 		Buffer *texture_buffer = texture_buffer_owner.get_or_null(p_id);
+		texture_buffer->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_BUFFER, texture_buffer->driver_id, p_name);
 	} else if (storage_buffer_owner.owns(p_id)) {
 		Buffer *storage_buffer = storage_buffer_owner.get_or_null(p_id);
+		storage_buffer->debug_name = p_name;
 		driver->set_object_name(RDD::OBJECT_TYPE_BUFFER, storage_buffer->driver_id, p_name);
 	} else if (uniform_set_owner.owns(p_id)) {
 		UniformSet *uniform_set = uniform_set_owner.get_or_null(p_id);
@@ -9424,6 +9430,10 @@ RenderingDevice::DriverWorkarounds RenderingDevice::get_driver_workarounds() con
 
 void RenderingDevice::swap_buffers(bool p_present) {
 	ERR_RENDER_THREAD_GUARD();
+
+	if (memory_report_interval > 0 && frames_drawn > 0 && frames_drawn % memory_report_interval == 0) {
+		_log_memory_report();
+	}
 
 	GodotProfileZoneGroupedFirst(_profile_zone, "_end_frame");
 	_end_frame();
@@ -9616,6 +9626,99 @@ uint64_t RenderingDevice::get_memory_usage(MemoryType p_type) const {
 			DEV_ASSERT(false);
 			return 0;
 		}
+	}
+}
+
+void RenderingDevice::_log_memory_report() {
+	_THREAD_SAFE_METHOD_
+
+	struct Entry {
+		uint64_t size = 0;
+		String name;
+		uint32_t width = 0;
+		uint32_t height = 0;
+		uint32_t layers = 0;
+		uint32_t mipmaps = 0;
+		DataFormat format = DATA_FORMAT_MAX;
+		bool operator<(const Entry &p_other) const { return size > p_other.size; }
+	};
+	LocalVector<Entry> entries;
+	uint64_t render_buffer_bytes = 0;
+	uint64_t other_bytes = 0;
+	uint32_t render_buffer_count = 0;
+	for (const RID &rid : texture_owner.get_owned_list()) {
+		const Texture *texture = texture_owner.get_or_null(rid);
+		if (texture == nullptr) {
+			continue;
+		}
+		uint64_t size = 0;
+		if (texture->owner.is_null() && texture->driver_id) {
+			size += driver->texture_get_allocation_size(texture->driver_id);
+		}
+		if (texture->shared_fallback != nullptr && texture->shared_fallback->texture) {
+			size += driver->texture_get_allocation_size(texture->shared_fallback->texture);
+		}
+		if (size == 0) {
+			continue;
+		}
+		Entry entry;
+		entry.size = size;
+		entry.name = texture->debug_name.is_empty() ? String("(unnamed)") : texture->debug_name;
+		entry.width = texture->width;
+		entry.height = texture->height;
+		entry.layers = texture->layers;
+		entry.mipmaps = texture->mipmaps;
+		entry.format = texture->format;
+		if (entry.name.begins_with("RenderBuffer")) {
+			render_buffer_bytes += size;
+			render_buffer_count++;
+		} else {
+			other_bytes += size;
+		}
+		entries.push_back(entry);
+	}
+	entries.sort();
+	const double mb = 1.0 / (1024.0 * 1024.0);
+	print_line(vformat("RD memory (frame %d): total %.1f MB, textures %.1f MB (render buffers %.1f MB in %d, other %.1f MB), buffers %.1f MB, acceleration structures %.1f MB.",
+			int64_t(frames_drawn), driver->get_total_memory_used() * mb, (render_buffer_bytes + other_bytes) * mb, render_buffer_bytes * mb, render_buffer_count,
+			other_bytes * mb, buffer_memory.get() * mb, get_memory_usage(MEMORY_ACCELERATION_STRUCTURES) * mb));
+	const uint32_t shown = MIN(entries.size(), 32u);
+	for (uint32_t i = 0; i < shown; i++) {
+		const Entry &e = entries[i];
+		print_line(vformat("  %8.1f MB  %dx%d x%d mips %d  format %d  %s", e.size * mb, e.width, e.height, e.layers, e.mipmaps, int(e.format), e.name));
+	}
+
+	// The largest buffers (storage buffers hold the path tracer's per-pixel state: reservoirs, G-buffer, caches).
+	entries.clear();
+	RID_Owner<Buffer, true> *buffer_owners[] = { &storage_buffer_owner, &uniform_buffer_owner, &texture_buffer_owner, &vertex_buffer_owner };
+	const char *buffer_kinds[] = { "storage", "uniform", "texture", "vertex" };
+	for (uint32_t k = 0; k < 4; k++) {
+		RID_Owner<Buffer, true> *owner = buffer_owners[k];
+		for (const RID &rid : owner->get_owned_list()) {
+			const Buffer *buffer = owner->get_or_null(rid);
+			if (buffer == nullptr || !buffer->driver_id) {
+				continue;
+			}
+			Entry entry;
+			entry.size = driver->buffer_get_allocation_size(buffer->driver_id);
+			entry.name = String(buffer_kinds[k]) + " " + (buffer->debug_name.is_empty() ? String("(unnamed)") : buffer->debug_name);
+			entries.push_back(entry);
+		}
+	}
+	for (const RID &rid : index_buffer_owner.get_owned_list()) {
+		const IndexBuffer *buffer = index_buffer_owner.get_or_null(rid);
+		if (buffer == nullptr || !buffer->driver_id) {
+			continue;
+		}
+		Entry entry;
+		entry.size = driver->buffer_get_allocation_size(buffer->driver_id);
+		entry.name = String("index ") + (buffer->debug_name.is_empty() ? String("(unnamed)") : buffer->debug_name);
+		entries.push_back(entry);
+	}
+	entries.sort();
+	const uint32_t buffers_shown = MIN(entries.size(), 16u);
+	for (uint32_t i = 0; i < buffers_shown; i++) {
+		print_line(vformat("  %8.1f MB  buffer %s", entries[i].size * mb, entries[i].name));
 	}
 }
 
@@ -10204,6 +10307,13 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		draw_graph.set_parallel_recording(parallel_recording, parallel_recording_force ? 1 : 0);
 		draw_graph.set_async_compute(async_compute_queue ? async_compute_queue_family : RDD::CommandQueueFamilyID());
 		draw_graph.set_stats_logging(!OS::get_singleton()->get_environment("RD_GRAPH_STATS").is_empty());
+		const String memory_report_env = OS::get_singleton()->get_environment("RD_MEMORY_REPORT");
+		if (!memory_report_env.is_empty()) {
+			memory_report_interval = MAX(memory_report_env.to_int(), 0);
+			if (memory_report_interval == 0) {
+				memory_report_interval = 300;
+			}
+		}
 		print_verbose(vformat("RenderingDevice: parallel command recording %s.", parallel_recording ? "on" : "off"));
 	}
 	draw_graph.begin();

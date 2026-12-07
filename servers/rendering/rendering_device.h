@@ -190,6 +190,7 @@ private:
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 	};
 
 	Buffer *_get_buffer_from_owner(RID p_buffer);
@@ -386,6 +387,7 @@ public:
 		BitField<RDD::TextureAspectBits> barrier_aspect_flags = {};
 		bool bound = false; // Bound to framebuffer.
 		RID owner;
+		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		HashMap<Rect2i, RDG::ResourceTracker *> *slice_trackers = nullptr;
@@ -2360,6 +2362,14 @@ public:
 	};
 
 	uint64_t get_memory_usage(MemoryType p_type) const;
+
+private:
+	// RD_MEMORY_REPORT=N logs every N frames which textures hold video memory, split into per-viewport render buffers
+	// (the candidates for transient aliasing) and everything else. Decides whether aliasing is worth building.
+	uint32_t memory_report_interval = 0;
+	void _log_memory_report();
+
+public:
 	uint64_t get_video_memory_budget() const;
 	uint64_t get_video_memory_usage() const;
 
