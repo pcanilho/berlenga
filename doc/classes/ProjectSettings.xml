@@ -3525,6 +3525,9 @@
 		<member name="rendering/pathtracing/opacity_micromap_max_level" type="int" setter="" getter="" default="10">
 			The finest subdivision level of an opacity micromap triangle (4^level micro-triangles), also capped by the device. Each level past it costs four times the memory of a triangle that needs it. See [member rendering/pathtracing/opacity_micromaps].
 		</member>
+		<member name="rendering/pathtracing/displacement_clusters" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], on a device with cluster acceleration structures (RTX Mega Geometry), a surface diced by [member rendering/pathtracing/tessellated_displacement] is traced from a cluster BLAS: every tessellation pattern is a cluster template built once, and each frame only instantiates them over the displaced points, instead of rebuilding a BLAS over the whole dice mesh. Elsewhere, or when [code]false[/code], diced surfaces rebuild a plain BLAS. Takes effect on restart.
+		</member>
 		<member name="rendering/pathtracing/displacement_dice_rate" type="float" setter="" getter="" default="2.0">
 			Pixels each edge segment spans when the path tracer dices a displacing surface (see [member rendering/pathtracing/tessellated_displacement]): an edge is split into its length on screen, at its nearer end's distance, over this rate, at most 11 segments a triangle. Lower values trace finer displaced detail at more cost. Unreal Engine's Nanite tessellation dices at 2 pixels by default.
 		</member>

@@ -859,6 +859,14 @@ Error RenderingDevice::cluster_build(const ClusterBuildInfo &p_build) {
 	build.dst_addresses = driver->buffer_get_device_address(dst_addresses->driver_id) + p_build.dst_addresses_offset;
 	build.scratch = driver->buffer_get_device_address(scratch->driver_id);
 	build.implicit_data = implicit_data;
+	if (p_build.count_buffer.is_valid()) {
+		Buffer *count_buffer = _get_buffer_from_owner(p_build.count_buffer);
+		ERR_FAIL_NULL_V_MSG(count_buffer, ERR_INVALID_PARAMETER, "The cluster record count is not a valid buffer.");
+		ERR_FAIL_COND_V_MSG(!count_buffer->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT), ERR_INVALID_PARAMETER, "The cluster record count buffer must be created with BUFFER_CREATION_DEVICE_ADDRESS_BIT.");
+		ERR_FAIL_COND_V(p_build.count_offset % sizeof(uint32_t) != 0 || p_build.count_offset + sizeof(uint32_t) > count_buffer->size, ERR_INVALID_PARAMETER);
+		_check_transfer_worker_buffer(count_buffer);
+		build.src_count = driver->buffer_get_device_address(count_buffer->driver_id) + p_build.count_offset;
+	}
 	draw_graph.add_cluster_build(build);
 	return OK;
 }
