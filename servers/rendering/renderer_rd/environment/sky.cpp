@@ -762,6 +762,7 @@ SkyRD::SkyRD() {
 	sky_ggx_samples_quality = GLOBAL_GET("rendering/reflections/sky_reflections/ggx_samples");
 	sky_use_octmap_array = GLOBAL_GET("rendering/reflections/sky_reflections/texture_array_reflections");
 	realtime_time_slices = CLAMP(int(GLOBAL_GET("rendering/reflections/sky_reflections/realtime_time_slices")), 1, 16);
+	realtime_filter_per_cycle = GLOBAL_GET("rendering/reflections/sky_reflections/realtime_filter_per_cycle");
 }
 
 void SkyRD::init() {
@@ -1382,6 +1383,11 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 
 	// Update radiance octmap
 	if (sky->reflection.dirty && (sky->processing_layer >= max_processing_layer || update_single_frame)) {
+		// Time-sliced real-time maps (below): the full-resolution pass and the filtering only when the last band of a
+		// cycle has been drawn (rendering/reflections/sky_reflections/realtime_filter_per_cycle). In between, the
+		// half-resolution map is a mix of bands drawn on different frames anyway, so composing and filtering it every
+		// frame bought nothing but cost: on the CPU renderer the two were a third of the radiance update.
+		bool compose_radiance = true;
 		Projection cm;
 		cm.set_perspective(90, 1, 0.01, 10.0);
 		Projection correction;
@@ -1391,6 +1397,7 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 		// Note, we ignore environment_get_sky_orientation here as this is applied when we do our lookup in our scene shader.
 
 		if (shader_data->uses_quarter_res && roughness_layers >= 3) {
+			RENDER_TIMESTAMP("Sky Octmap Quarter Res");
 			RD::get_singleton()->draw_command_begin_label("Render Sky to Quarter-Resolution Cubemap");
 			PipelineCacheRD *pipeline = &shader_data->pipelines[SKY_VERSION_OCTMAP_QUARTER_RES];
 
@@ -1410,6 +1417,7 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 		}
 
 		if (shader_data->uses_half_res && roughness_layers >= 2) {
+			RENDER_TIMESTAMP("Sky Octmap Half Res");
 			RD::get_singleton()->draw_command_begin_label("Render Sky to Half-Resolution Cubemap");
 			PipelineCacheRD *pipeline = &shader_data->pipelines[SKY_VERSION_OCTMAP_HALF_RES];
 
@@ -1466,6 +1474,7 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 					const int y1 = half_size.y * (k + 1) / realtime_time_slices;
 					band = Rect2i(0, y0, half_size.x, y1 - y0);
 					sky->octmap_slice = (k + 1) % realtime_time_slices;
+					compose_radiance = !realtime_filter_per_cycle || sky->octmap_slice == 0;
 				}
 				// The render area is the band; the viewport stays the whole map so the directions are unchanged.
 				octmap_draw_list = RD::get_singleton()->draw_list_begin(sky->octmap_half_fb, RD::DRAW_IGNORE_COLOR_ALL, Vector<Color>(), 1.0f, 0, Rect2(band));
@@ -1484,9 +1493,14 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 			ERR_PRINT_ED("Cannot use half res buffer in sky shader when roughness layers is less than 2. Please increase rendering/reflections/sky_reflections/roughness_layers.");
 		}
 
+		if (!compose_radiance) {
+			return; // the map stays dirty, so the next frame draws its next band
+		}
+
 		RD::DrawListID octmap_draw_list;
 		PipelineCacheRD *pipeline = &shader_data->pipelines[SKY_VERSION_OCTMAP];
 
+		RENDER_TIMESTAMP("Sky Octmap");
 		RD::get_singleton()->draw_command_begin_label("Render Sky Octmap");
 
 		RID texture_uniform_set = sky->get_textures(SKY_TEXTURE_SET_OCTMAP, sky_shader.default_shader_rd, p_render_buffers);
@@ -1498,6 +1512,7 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 		RD::get_singleton()->draw_command_end_label();
 
 		if (sky_mode == RSE::SKY_MODE_REALTIME) {
+			RENDER_TIMESTAMP("Sky Radiance Filter");
 			sky->reflection.create_reflection_fast_filter(sky_use_octmap_array);
 			if (sky_use_octmap_array) {
 				sky->reflection.update_reflection_mipmaps(0, sky->reflection.layers.size());

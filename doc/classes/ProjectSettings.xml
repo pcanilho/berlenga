@@ -3591,6 +3591,9 @@
 		<member name="rendering/reflections/sky_reflections/ggx_samples.mobile" type="int" setter="" getter="" default="16">
 			Lower-end override for [member rendering/reflections/sky_reflections/ggx_samples] on mobile devices, due to performance concerns or driver support.
 		</member>
+		<member name="rendering/reflections/sky_reflections/realtime_filter_per_cycle" type="bool" setter="" getter="" default="true">
+			With [member rendering/reflections/sky_reflections/realtime_time_slices] above 1, a real-time sky's radiance map is composed and filtered once the last band of a cycle has been drawn, instead of every frame. The map then changes every [member rendering/reflections/sky_reflections/realtime_time_slices] frames; in between, its half-resolution content is a mix of bands drawn on different frames anyway.
+		</member>
 		<member name="rendering/reflections/sky_reflections/realtime_time_slices" type="int" setter="" getter="" default="4">
 			With [constant Sky.PROCESS_MODE_REALTIME], the number of frames the sky shader's half-resolution pass (where an expensive sky such as volumetric clouds does its work) is spread over when the radiance map is drawn: one band of its rows each frame, the rest kept from earlier frames. The map is drawn whole again when the sky's material, its exposure, the camera's position (by more than 50 m) or the sun's direction jumps. [code]1[/code] draws the whole pass every frame.
 		</member>
