@@ -5316,173 +5316,13 @@ void rt_lss_resolve() {
 }
 #endif
 
+#define RT_AH_IGNORE ignoreIntersectionEXT
+
 void main() {
 #ifdef RT_LSS
 	rt_lss_resolve();
 #endif
-	uint geometry_idx = RT_HIT_GEOMETRY_IDX;
-	// Shadow rays run this for every candidate (gl_RayFlagsNoOpaqueEXT), and most are opaque: decide from the flags
-	// word alone, before the geometry record and the whole material are read.
-	uint entry_flags = rt_entry_material_flags(geometry_idx);
-	bool transparent = (entry_flags & RT_MAT_FLAG_TRANSPARENT) != 0u;
-	bool alpha_scissor = (entry_flags & RT_MAT_FLAG_ALPHA_SCISSOR) != 0u;
-	// Thin glass lets shadow rays through; other rays hit it as an opaque surface.
-	bool shadow_transmission = rt_material_feature(RT_MATERIAL_FEATURE_TRANSMISSION);
-	bool shadow_back_lighting = rt_material_feature(RT_MATERIAL_FEATURE_BACK_LIGHTING);
-	bool transmissive_shadow = !transparent && !alpha_scissor && is_shadow_ray(payload.packed_bounces_flags) &&
-			(((entry_flags & RT_MAT_FLAG_TRANSMISSIVE) != 0u && shadow_transmission) || ((entry_flags & RT_MAT_FLAG_BACKLIT) != 0u && shadow_back_lighting) ||
-					((entry_flags & RT_MAT_FLAG_CUSTOM_TRANSMITTANCE) != 0u && (shadow_transmission || shadow_back_lighting)));
-	if (!transparent && !alpha_scissor && !transmissive_shadow) {
-		return; // Ordinary opaque shadow candidate: accept immediately.
-	}
-	GeometryData geom = geometries[geometry_idx];
-	MaterialData mat = rt_entry_material(geometry_idx);
-	// A custom shader that bounds a medium (TRANSMISSION and IOR) and cuts its outline with ALPHA_SCISSOR (water's
-	// shoreline): decided once its fragment has run (below), where it passes the light through its medium as an
-	// unscissored one does. Taken as an opaque scissored caster, the sun reached a bed under water only past the
-	// water's own TLAS mask (water casts no raster shadows), with none of the water's absorption on the way down.
-	bool scissored_medium_candidate = alpha_scissor && !transparent && is_shadow_ray(payload.packed_bounces_flags) &&
-			(mat.flags & RT_MAT_FLAG_CUSTOM_TRANSMITTANCE) != 0u && shadow_transmission;
-
-	uint i0, i1, i2;
-	get_triangle_indices(geom, i0, i1, i2);
-	vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
-
-	float hit_alpha = 1.0;
-	vec3 hit_tint = vec3(1.0);
-	float scissor_threshold = -1.0;
-	MaterialLayerTextures hit_layers = material_layer_textures_none();
-
-#ifdef RT_CUSTOM_HIT_GROUP
-	// Compute hit data inline (cannot include closest_hit_common_inc here).
-	uint rt_geometry_idx = geometry_idx;
-	vec2 rt_uv = fetch_uv(geom, i0, i1, i2, bary);
-	vec2 rt_uv2 = fetch_uv2(geom, i0, i1, i2, bary);
-	TBNResult ah_tbn = fetch_tbn(geom, i0, i1, i2, bary);
-
-	mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
-	mat3 normal_matrix = mat3(
-			normalize(model_rotation[0]),
-			normalize(model_rotation[1]),
-			normalize(model_rotation[2]));
-
-	vec3 rt_normal = normalize(normal_matrix * ah_tbn.normal);
-	vec3 rt_tangent = normalize(normal_matrix * ah_tbn.tangent);
-	vec3 rt_bitangent = cross(rt_normal, rt_tangent) * ah_tbn.bitangent_sign;
-
-	bool rt_front_face = rt_triangle_front_facing(geom);
-	rt_normal = rt_side_checked_normal(geom, rt_normal, rt_front_face);
-
-	vec3 rt_hit_pos = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
-	vec4 rt_color = fetch_color(geom, i0, i1, i2, bary);
-
-#include "raytracing_custom_fragment_inc.glsl"
-
-	hit_alpha = alpha;
-	hit_tint = clamp(albedo, vec3(0.0), vec3(1.0));
-	scissor_threshold = alpha_scissor_threshold;
-	if (scissored_medium_candidate && ior >= 1.0 && transmission > 0.0) {
-		if (hit_alpha < (scissor_threshold >= 0.0 ? scissor_threshold : 0.5)) {
-			ignoreIntersectionEXT; // cut out: no surface here
-		}
-		transmissive_shadow = true;
-	}
-	if (transmissive_shadow) {
-		// TRANSMISSION and BACKLIGHT, as BaseMaterial3D's Transmission and Back Lighting.
-		PathState shadow_ps = path_unpack(payload);
-		shadow_ps.throughput *= rt_shadow_transmittance(hit_tint, shadow_transmission ? transmission : 0.0,
-				shadow_back_lighting ? backlight : vec3(0.0), specular, metallic);
-		if (ior >= 1.0 && shadow_transmission && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && !rt_front_face) {
-			// Leaving the medium of IOR, ABSORPTION and SCATTERING: its extinction from the shaded point on.
-			shadow_ps.throughput *= exp(-(max(absorption, vec3(0.0)) + max(scattering, vec3(0.0))) * gl_HitTEXT);
-		}
-		path_pack(payload, shadow_ps);
-		if (max(shadow_ps.throughput.r, max(shadow_ps.throughput.g, shadow_ps.throughput.b)) > 1e-3) {
-			ignoreIntersectionEXT;
-		}
-		return;
-	}
-#else
-	// HG0: StandardMaterial3D alpha evaluation.
-	{
-		vec3 world_pos = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
-		vec3 world_normal = vec3(0.0, 1.0, 0.0);
-		if ((mat.flags & RT_MAT_FLAG_TRIPLANAR) != 0u) {
-			// Only triplanar needs a normal, and fetching the frame is not free.
-			TBNResult ah_tbn = fetch_tbn(geom, i0, i1, i2, bary);
-			world_normal = normalize(mat3(gl_ObjectToWorldEXT) * ah_tbn.normal);
-		}
-
-		MaterialUV muv = material_uv_from_world(mat, geom, fetch_uv(geom, i0, i1, i2, bary), world_pos, world_normal);
-		vec4 albedo_tex = material_uv_sample(mat.albedo_texture, muv, mat.flags);
-		hit_alpha = albedo_tex.a * mat.albedo_color.a;
-		hit_tint = clamp(albedo_tex.rgb * mat.albedo_color.rgb, vec3(0.0), vec3(1.0));
-		if (transmissive_shadow) {
-			hit_layers = material_layer_textures(mat, muv);
-		}
-	}
-#endif
-#ifndef RT_CUSTOM_HIT_GROUP
-	if (transmissive_shadow) {
-		// Glass and back-lit cloth or leaves: the light they let through, tinted (an even shadow, as
-		// transparent casters give).
-		PathState shadow_ps = path_unpack(payload);
-		shadow_ps.throughput *= rt_material_shadow_transmittance(mat, hit_tint, hit_alpha, hit_layers, shadow_transmission, shadow_back_lighting);
-		if ((mat.flags & RT_MAT_FLAG_VOLUME) != 0u && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && !rt_triangle_front_facing(geom)) {
-			// Leaving a medium: the light was absorbed all the way from the shaded point (Beer-Lambert),
-			// taken straight, without the bend of refraction (transmit shadows).
-			shadow_ps.throughput *= rt_medium_transmittance(rt_material_medium(mat), gl_HitTEXT);
-		}
-		path_pack(payload, shadow_ps);
-		if (max(shadow_ps.throughput.r, max(shadow_ps.throughput.g, shadow_ps.throughput.b)) > 1e-3) {
-			ignoreIntersectionEXT;
-		}
-		return;
-	}
-#endif
-	hit_alpha = rt_entry_alpha(mat, hit_alpha, scissor_threshold >= 0.0 ? scissor_threshold : 0.5);
-
-	uint blend_class = (mat.flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
-	if (blend_class == RT_BLEND_CLASS_PREMULT && hit_alpha > 1e-6) {
-		hit_tint = clamp(hit_tint / hit_alpha, vec3(0.0), vec3(1.0));
-	}
-
-	if ((mat.flags & RT_MAT_FLAG_INSTANCE_FADE) != 0u) {
-		// rt_entry_alpha() zeroes scissored texels; the fade alone never reaches 0 (fully faded entries are culled).
-		if (hit_alpha <= 0.0) {
-			ignoreIntersectionEXT;
-		}
-	} else if (scissor_threshold >= 0.0) {
-		if (hit_alpha < scissor_threshold) {
-			ignoreIntersectionEXT;
-		}
-	} else if (!transparent && hit_alpha < 0.5) {
-		ignoreIntersectionEXT;
-	}
-	// Alpha-0 texels of Mix/OIT/Add/Sub layers contribute nothing; skip them so
-	// they don't spend a peel layer or take the first-layer depth/guide slot
-	// from what's behind (glyph hull in front of its outline). Premult and Mul
-	// carry light at alpha 0; depth_draw_always keeps raster's occlude-at-zero.
-	if (transparent && hit_alpha < (1.0 / 255.0) &&
-			blend_class != RT_BLEND_CLASS_PREMULT && blend_class != RT_BLEND_CLASS_MUL &&
-			(mat.flags & RT_MAT_FLAG_DEPTH_DRAW_ALWAYS) == 0u) {
-		ignoreIntersectionEXT;
-	}
-	// Transparent shadow candidates filter the light by their coverage: the ray keeps
-	// (1 - alpha) of it, tinted, in the throughput payload, the expected value of a
-	// coverage coin flip without its noise. Clear glass casts an even, light shadow.
-	// Geometries are built without duplicate any-hit calls, so each surface counts once.
-	if (transparent && is_shadow_ray(payload.packed_bounces_flags)) {
-		float shadow_alpha = clamp(hit_alpha, 0.0, 1.0);
-		if (shadow_alpha < 0.999) {
-			PathState shadow_ps = path_unpack(payload);
-			shadow_ps.throughput *= (1.0 - shadow_alpha) * mix(vec3(1.0), hit_tint, shadow_alpha);
-			path_pack(payload, shadow_ps);
-			if (max(shadow_ps.throughput.r, max(shadow_ps.throughput.g, shadow_ps.throughput.b)) > 1e-3) {
-				ignoreIntersectionEXT;
-			}
-		}
-	}
+#include "raytracing_any_hit_body_inc.glsl"
 }
 
 #[intersection]
@@ -5621,4 +5461,116 @@ void main() {
 	hit_attribs.bary_or_uv = vec2(0.0);
 	reportIntersectionEXT(gl_RayTminEXT, 0u);
 #endif
+}
+
+#[callable]
+
+#version 460
+
+#VERSION_DEFINES
+
+// The shadow callable: one hit group's any-hit decision for a candidate of an inline shadow ray query
+// (raytracing_shadow_inline_inc.glsl). The query's candidate loop calls it, by the candidate instance's hit SBT record
+// offset, for a hit group whose any-hit only its own shader knows (a custom shader's fragment(): its alpha, scissor,
+// TRANSMISSION and BACKLIGHT). It runs the any-hit's own code (raytracing_any_hit_body_inc.glsl) on the candidate's
+// built-ins, so the ray stays inline instead of being traced again through the pipeline. Hit group 0 and custom shaders
+// without an any-hit of their own get the base shader's callable: hit group 0's any-hit, as the pipeline gives them.
+#pragma shader_stage(callable)
+#extension GL_EXT_ray_tracing : enable
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_ARB_gpu_shader_int64 : require
+#extension GL_EXT_nonuniform_qualifier : require
+
+#define GLSL 1
+#define RT_STAGE_CALLABLE 1
+// clang-format off
+#include "raytracing_inc.glsl"
+#include "../scene_data_inc.glsl"
+#include "raytracing_common_inc.glsl"
+// clang-format on
+
+vec2 rt_call_bary = vec2(0.0);
+#define attribs rt_call_bary
+#define RT_HIT_ATTRIBS_DECLARED
+
+#include "raytracing_hit_inc.glsl"
+
+layout(location = 1) callableDataInEXT RTShadowCallData rt_shadow_call;
+
+// The shadow ray's payload, as the pipeline's any-hit would find it: the light let through so far and the shadow ray
+// flags.
+PathPayload payload;
+
+// clang-format off
+layout(set = 0, binding = 3, std430) readonly buffer GeometryBuffer {
+	GeometryData geometries[];
+};
+
+layout(set = 0, binding = 4, std430) readonly buffer MotionIndexBuffer {
+	int motion_indices[];
+};
+
+layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
+	MaterialData materials[];
+};
+// clang-format on
+
+#include "raytracing_entry_material_inc.glsl"
+
+layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
+
+#include "raytracing_samplers_inc.glsl"
+
+// clang-format off
+#include "raytracing_material_eval_inc.glsl"
+
+layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
+	InstanceMotionData motion_transforms[];
+};
+// clang-format on
+
+#ifdef RT_CUSTOM_HIT_GROUP
+#include "raytracing_custom_globals_inc.glsl"
+#endif
+
+uint rt_call_result = RT_SHADOW_CALL_ACCEPT;
+#define RT_AH_IGNORE \
+	{ \
+		rt_call_result = RT_SHADOW_CALL_IGNORE; \
+		return; \
+	}
+
+void rt_shadow_any_hit() {
+#include "raytracing_any_hit_body_inc.glsl"
+}
+
+void main() {
+	rt_call_geometry_idx = rt_shadow_call.geometry_idx;
+	rt_call_primitive = rt_shadow_call.primitive;
+	rt_call_instance_id = rt_shadow_call.instance_id;
+	rt_call_hit_t = rt_shadow_call.hit_t;
+	rt_call_ray_origin = rt_shadow_call.ray_origin;
+	rt_call_ray_direction = rt_shadow_call.ray_direction;
+	rt_call_object_to_world = rt_shadow_call.object_to_world;
+	rt_call_world_to_object = rt_shadow_call.world_to_object;
+	rt_call_front_facing = (rt_shadow_call.flags & RT_SHADOW_CALL_FRONT_FACING) != 0u;
+	rt_call_bary = rt_shadow_call.bary;
+
+	PathState ps;
+	ps.bsdf_pdf = 0.0;
+	ps.radiance = vec3(0.0);
+	ps.throughput = rt_shadow_call.throughput;
+	ps.packed_bounces_flags = set_shadow_ray(0u);
+	ps.rng_state = 0u;
+	ps.hit_t = 0.0;
+	ps.offset_normal = vec3(0.0, 0.0, 1.0);
+	ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
+	path_pack(payload, ps);
+
+	rt_call_result = RT_SHADOW_CALL_ACCEPT;
+	rt_shadow_any_hit();
+
+	rt_shadow_call.throughput = path_unpack(payload).throughput;
+	rt_shadow_call.result = rt_call_result;
 }
