@@ -846,6 +846,8 @@ void main() {
 #else
 #define IN_SHADOW_PASS false
 #endif
+// BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
+vec4 bake_output_unused;
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
