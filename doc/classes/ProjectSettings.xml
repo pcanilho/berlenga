@@ -3447,6 +3447,9 @@
 		<member name="rendering/pathtracing/cluster_lod_pixel_error" type="float" setter="" getter="" default="1.0">
 			The largest simplification error, in pixels of the output height, that [member rendering/pathtracing/cluster_lod] lets a cluster show. Lower keeps finer clusters further away.
 		</member>
+		<member name="rendering/pathtracing/cluster_merged_multimesh" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], with [member rendering/pathtracing/cluster_acceleration_structures], captured [MultiMesh] merges (animated copies traced as one BLAS) also trace cluster BLASes, which means capturing, merging and instantiating every copy every frame. Off by default: at meadow scale that is tens of millions of points a frame and more video memory than a 24 GB card holds. Off, merges keep the update budget and plain BLASes; single animated copies still trace clusters. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/cull_max_distance" type="float" setter="" getter="" default="0.0">
 			Distance in meters past which geometry outside the camera's view is left out of path tracing, so it casts no shadows or reflections and bounces no light. What the camera sees is always traced. [code]0.0[/code] uses the camera's far distance, as Godot does. In large worlds a shorter distance lowers acceleration-structure build time and memory.
 		</member>
