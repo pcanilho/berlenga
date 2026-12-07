@@ -56,3 +56,23 @@ gets its own research note before it is built.
 
 Lossless savings remain on the table either way: entries of a single instance can bind the mesh's own index and
 attribute buffers instead of copies.
+
+## Merged MultiMesh memory (7 Dec)
+
+On the 4090, the bamboo shot held about 200 swaying MultiMesh chunks merged for the path tracer. Each held 46.5 MB of
+merged vertices, about 42 MB of attributes copied once per copy, its own replicated index buffer and a merged BLAS:
+18.7 GB of buffers and 10 GB of acceleration structures, steady from frame to frame.
+
+Only positions and normals move. Unreal's dynamic ray tracing geometry also writes positions alone, and reads the
+mesh's own index and vertex factory data for the rest. RTX Mega Geometry instantiates clusters from shared templates,
+with only the vertex positions per copy. The merge now does the same:
+
+- Attributes are no longer copied. A merged entry points at the source mesh's attribute buffer and sets
+  `RT_GEOM_FLAG_SHARED_ATTRIBUTES`. The hit reads copy r's vertex r * V + v at row v (`rt_attribute_vertex()`). The
+  copy count comes from `instance_data_primitive_divisor`, which every merge now sets.
+- Replicated indices depend only on the source surface, its LOD and the copy, so every merge of the same surface
+  shares one buffer (`RTSharedReplicatedIndices`). Each BLAS reads its first N * I indices. A merge with more copies
+  starts a buffer 1.5 times bigger, and older entries keep theirs until they let it go.
+
+Still per copy: the positions and normals, and for captures with `vertex()` inputs, the rest block. The rest block
+could be derived at the hit from the source vertex and the instance's transform instead.

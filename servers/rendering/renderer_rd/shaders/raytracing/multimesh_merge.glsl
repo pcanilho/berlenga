@@ -11,12 +11,10 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 //   * rotated normals/tangents (if the source mesh has them),
 //     or, with BAKE_CAPTURED, both copied from a vertex capture already in the merged layout
 //     (with BAKE_REST also its second block, the vertex() inputs, in the same layout after the first),
-//   * per-vertex attributes replicated N times into the merged attribute buffer,
-//   * (MODE_INDEXED only) the index buffer replicated and offset by inst * V.
+//   * (MODE_INDEXED with BAKE_INDICES_ONLY) the index buffer replicated and offset by inst * V, once per shared
+//     replicated index buffer (RTSharedReplicatedIndices). Attributes are not copied: the hit reads the source's.
 //
-// Thread idx maps to a vertex (idx < N*V) and, for MODE_INDEXED, an index
-// (idx < N*I) -- both run in the same invocation, no barrier needed because
-// they target disjoint destination buffers.
+// Thread idx maps to a vertex (idx < N*V) and, for MODE_INDEXED, an index (idx < N*I).
 //
 // Every buffer goes through the descriptor set, so the draw graph orders the dispatch like any other.
 
@@ -28,15 +26,6 @@ layout(set = 0, binding = 1) restrict readonly buffer MMBuf {
 	float v[];
 }
 mm_buf;
-layout(set = 0, binding = 2) restrict writeonly buffer DstAttrBuf {
-	uint v[];
-}
-dst_attr;
-layout(set = 0, binding = 3) restrict readonly buffer SrcAttrBuf {
-	uint v[];
-}
-src_attr;
-
 #ifdef MODE_INDEXED
 layout(set = 0, binding = 4) restrict writeonly buffer DstIdxBuf {
 	uint v[];
@@ -86,6 +75,8 @@ src_idx_buf;
 #define BAKE_TBN 1u
 #define BAKE_CAPTURED 2u
 #define BAKE_REST 4u
+// MODE_INDEXED: only the indices of instance_count copies (a shared replicated index buffer), no vertices.
+#define BAKE_INDICES_ONLY 8u
 
 layout(push_constant, std430) uniform PC {
 	uint index_count; // indices per instance (MODE_INDEXED)
@@ -99,7 +90,7 @@ layout(push_constant, std430) uniform PC {
 	uint mm_stride; // mm transform stride in floats
 	uint mm_offset; // mm current instance offset (motion vectors double-buffer)
 	uint bake_flags; // BAKE_* bits
-	uint attr_stride_words; // attribute stride in uint words (0 = mesh has no attribs)
+	uint pad0;
 	uint billboard_index; // entry in `billboards`, or BILLBOARD_NONE
 	// Dead particles (zero basis, -INF origin) collapse here into zero-area triangles. Vulkan requires
 	// primitives active at build time to stay active on refit, so NaN can't be used instead.
@@ -234,8 +225,8 @@ void main() {
 	uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
 	uint total_v = push.vertex_count * push.instance_count;
 
-	// --- Per-vertex section: bake position and TBN, replicate attributes ---
-	if (idx < total_v) {
+	// --- Per-vertex section: bake position and TBN (the hit reads the source's attributes) ---
+	if (idx < total_v && (push.bake_flags & BAKE_INDICES_ONLY) == 0u) {
 		uint inst = idx / push.vertex_count;
 		uint vtx = idx % push.vertex_count;
 
@@ -243,10 +234,6 @@ void main() {
 			copy_captured(idx);
 		} else {
 			bake_instanced(idx, inst, vtx);
-		}
-
-		for (uint w = 0u; w < push.attr_stride_words; w++) {
-			dst_attr.v[idx * push.attr_stride_words + w] = src_attr.v[vtx * push.attr_stride_words + w];
 		}
 	}
 
