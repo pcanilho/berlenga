@@ -31,6 +31,7 @@
 #include "rendering_shader_container.h"
 
 #include "core/io/compression.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/shader_rd.h"
 
 #include <thirdparty/spirv-reflect/spirv_reflect.h>
@@ -775,9 +776,16 @@ void RenderingShaderContainer::set_from_shader_reflection(const ReflectShader &p
 }
 
 bool RenderingShaderContainer::set_code_from_spirv(const String &p_shader_name, Span<RDC::ShaderStageSPIRVData> p_spirv) {
+	static const bool tlog = OS::get_singleton()->has_environment("SHADER_COMPILE_LOG");
+	const uint64_t t0 = tlog ? OS::get_singleton()->get_ticks_usec() : 0;
 	ReflectShader shader;
 	ERR_FAIL_COND_V(reflect_spirv(p_shader_name, p_spirv, shader) != OK, false);
-	return _set_code_from_spirv(shader);
+	const uint64_t t1 = tlog ? OS::get_singleton()->get_ticks_usec() : 0;
+	const bool ok = _set_code_from_spirv(shader);
+	if (tlog) {
+		print_line(vformat("SHADER_CONTAINER %s reflect_ms %.1f encode_ms %.1f", p_shader_name, (t1 - t0) / 1000.0, (OS::get_singleton()->get_ticks_usec() - t1) / 1000.0));
+	}
+	return ok;
 }
 
 RenderingDeviceCommons::ShaderReflection RenderingShaderContainer::get_shader_reflection() const {
