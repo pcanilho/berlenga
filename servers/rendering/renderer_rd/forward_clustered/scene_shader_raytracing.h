@@ -296,10 +296,11 @@ public:
 	static constexpr int RT_PARAM_GROUND_MUD_SCALE = 104;
 	static constexpr int RT_PARAM_GROUND_MUD_NORMAL_STRENGTH = 105;
 	static constexpr int RT_PARAM_GROUND_MUD_ROUGHNESS_MEAN = 106;
+	static constexpr int RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL = 107; // 1: a bounce the cache ends skips the material (raytracing_radiance_cache_inc.glsl).
 	// The sand scans for the plain-material ground patch's sand (TerrainMaterial3D's sand layer and beach overlay;
 	// material.cpp ground_sand_detail()): bindless indices (0 none), 1 / tile, normal strength, roughness mean each,
 	// then the beach band (sea level, beach height), then the sand and beach scans' height maps (bindless
-	// indices, 0 none; sand puddles and drying). 107 free.
+	// indices, 0 none; sand puddles and drying).
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_ALBEDO = 108;
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_NORMAL = 109;
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_ROUGHNESS = 110;

@@ -3802,6 +3802,9 @@ void main() {
 	HitData h = compute_hit_data();
 	write_primary_hit_depth(h.hit_pos);
 	write_primary_hit_velocity(h.hit_pos);
+	if (rt_rc_end_before_material(h)) {
+		return;
+	}
 
 #ifdef RT_CUSTOM_HIT_GROUP
 	uint rt_geometry_idx = h.geometry_idx;
