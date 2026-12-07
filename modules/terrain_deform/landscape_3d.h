@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "terrain_virtual_texture.h"
+
 #include "core/object/worker_thread_pool.h"
 #include "core/os/rw_lock.h"
 #include "core/templates/hash_map.h"
@@ -50,11 +52,22 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	GDCLASS(Landscape3D, Node3D);
 
 	static constexpr int COARSE = 2; // level read first when streaming (every 4th point)
+	static constexpr int STEEP_CELLS = 4; // a chunk's slope sub-cells a side (16 m at 64 quads of 1 m)
+	// A chunk's sub-cells for the virtual texture: the steepest step's angle (255 = 90 degrees), which ways the
+	// steep faces look (bits +x, -x, +z, -z: faces past 40 degrees), and each side's faces' height range (0 to 255
+	// over the chunk's).
+	struct SteepCells {
+		uint8_t angle[STEEP_CELLS * STEEP_CELLS] = {};
+		uint8_t face[STEEP_CELLS * STEEP_CELLS] = {};
+		uint8_t lo[4][STEEP_CELLS * STEEP_CELLS] = {};
+		uint8_t hi[4][STEEP_CELLS * STEEP_CELLS] = {};
+	};
 
 	struct Chunk {
 		RID instance;
 		float min_h = 0.0f;
 		float max_h = 0.0f;
+		SteepCells steep;
 		float error[8] = {}; // largest height gap to level 0, per level, metres (an estimate while not fine)
 		int lod = 0;
 		int mask = 0;
@@ -84,6 +97,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		LocalVector<float> h; // (chunk_quads + 1)^2
 		float min_h = 0.0f;
 		float max_h = 0.0f;
+		SteepCells steep;
 		float error[8] = {};
 	};
 	struct MeshJob {
@@ -144,6 +158,17 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	real_t terracette_relief = 1.0; // share of the grazing terracettes' steps drawn (WorldContracts::terracette_at; 0 = off)
 	real_t bank_relief = 0.8; // m, slump scarps and lobes on banks of about 40 to 55 degrees at the finest level (0 = off)
 	Ref<Material> material;
+	// The ground material's runtime virtual texture (rendering/terrain/virtual_texture/*): one Landscape3D in the
+	// scene owns it (the first that draws a TerrainMaterial3D).
+	Ref<TerrainVirtualTexture> virtual_texture;
+	uint64_t vt_heights_frame = 0;
+	Vector3 vt_grid_origin; // the grid's first point in world xz, and the node's y
+	static void _vt_fine_range(void *p_self, const Rect2 &p_rect, float &r_lo, float &r_hi, float *r_side_lo, float *r_side_hi, uint8_t &r_face);
+	Ref<Material> vt_material; // the material the pages were baked with
+	void _vt_material_changed();
+	static Landscape3D *vt_owner;
+	void _update_virtual_texture(Camera3D *p_camera);
+	void _clear_virtual_texture();
 	bool cast_shadows = true;
 	// The ground as an occluder for the camera pass's occlusion culling (docs/ideas/far-ring-occlusion-streaming.md,
 	// step 1): a coarse lower envelope that never rises above the drawn ground (Battlefield's conservative terrain
@@ -586,7 +611,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	const LocalVector<int> &_indices(int p_level, int p_mask);
 	void _crease_indices(int p_cx, int p_cz, int p_level, int p_mask, LocalVector<int> &r_indices) const;
 	void _crease_indices_at(int p_gx, int p_gz, int p_step, int p_level, int p_mask, LocalVector<int> &r_indices) const;
-	void _measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max, int p_lattice = 1) const;
+	void _measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max, int p_lattice = 1, SteepCells *r_steep = nullptr) const;
 	void _measure_chunk(int p_cx, int p_cz);
 	uint64_t _mesh_key(int p_chunk, int p_level, int p_mask) const;
 	void _build_surface(MeshJob &r_job) const;
@@ -662,6 +687,7 @@ public:
 	Vector3 get_cliff_point(const Vector3 &p_global_position) const;
 	void set_material(const Ref<Material> &p_material);
 	Ref<Material> get_material() const { return material; }
+	Ref<TerrainVirtualTexture> get_virtual_texture() const { return virtual_texture; }
 	void set_cast_shadows(bool p_enable);
 	bool is_casting_shadows() const { return cast_shadows; }
 	void set_terrain_occluder(bool p_enable);

@@ -17,6 +17,11 @@
 </details>
 {{ end }}
 {{ end }}
+{{ with site.GetPage "/tech" }}<p class="navhead">Technology</p>
+<ul>
+  {{ range .Pages.ByWeight }}<li><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on" aria-current="page"{{ end }}>{{ .Title }}</a></li>{{ end }}
+</ul>
+{{ end }}
 <p class="navhead">Lookup</p>
 <ul>
   {{ range slice "/settings" "/comparisons" "/whats-new" "/references" "/license" }}{{ with site.GetPage . }}<li><a href="{{ .RelPermalink }}" {{ if eq $cur . }}class="on" aria-current="page"{{ end }}>{{ .Title }}</a></li>{{ end }}{{ end }}
