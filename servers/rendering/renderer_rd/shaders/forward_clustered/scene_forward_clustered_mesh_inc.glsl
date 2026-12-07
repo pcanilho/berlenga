@@ -1,0 +1,232 @@
+// Mesh shading path of the Forward+ scene shader (docs/ideas/raster-mesh-shader-clusters.md). Included by the
+// vertex template in its USE_MESH_SHADING variants, which ShaderRD builds twice: as the task stage
+// (MESH_SHADING_TASK) and as the mesh stage (MESH_SHADING_MESH, the vertex code itself, run once per meshlet vertex).
+//
+// A draw launches ceil(meshlet_count / 32) x instance_count task workgroups. Each task invocation tests one meshlet
+// (frustum, normal cone) and the workgroup launches one mesh workgroup per surviving meshlet. Meshlet data and the
+// vertex fetch layout come from the surface's meshlet buffer (mesh_storage_meshlets.cpp):
+//   header words 0-15: vertex buffer address, attribute buffer address, position stride, normal stream offset, normal
+//                      stride, attribute stride, attribute offsets (4 words), arrays present (+ compressed bit 16),
+//                      custom formats, vertex count
+//   records (8 words): center.xyz, radius, cone (4 x snorm8), first vertex word, first triangle word,
+//                      vertex_count | triangle_count << 8
+
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+
+#define MESH_TASK_GROUP 32
+#define MESH_MAX_VERTICES 64
+#define MESH_MAX_TRIANGLES 124
+#define MESH_HEADER_WORDS 16
+#define MESH_RECORD_WORDS 8
+
+#define MESH_FLAG_CULL 1 // Frustum culling: the material moves no vertex.
+#define MESH_FLAG_CULL_BACK 2 // Normal cone culling too: back faces are culled and the winding is not flipped.
+#define MESH_FLAG_CULL_FRONT 4 // Normal cone culling of meshlets facing only the camera: front faces are culled.
+#define MESH_FLAG_HIZ 8 // Occlusion against this frame's prepass depth pyramid (depth_pyramid.glsl).
+#define MESH_FLAG_HIZ_PREV 16 // Prepass phase 1: occlusion against last frame's pyramid, hidden meshlets listed.
+#define MESH_FLAG_RECHECK 32 // Prepass phase 2: draws the listed meshlets that this frame's pyramid leaves in view.
+
+// clang-format off
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer MeshWords {
+	uint w[];
+};
+// clang-format on
+
+struct MeshTaskPayload {
+	uint meshlets[MESH_TASK_GROUP];
+	uint instance_offsets[MESH_TASK_GROUP]; // Phase 2 of the prepass mixes instances in one workgroup.
+};
+
+taskPayloadSharedEXT MeshTaskPayload mesh_payload;
+
+uvec2 mesh_address_add(uvec2 p_address, uint p_bytes) {
+	uint lo = p_address.x + p_bytes;
+	return uvec2(lo, p_address.y + (lo < p_address.x ? 1u : 0u));
+}
+
+#ifdef MESH_SHADING_TASK
+
+layout(local_size_x = MESH_TASK_GROUP) in;
+
+shared uint mesh_task_count;
+
+// Sphere against the six clip planes of projection * view * model (Gribb and Hartmann), in model space.
+bool mesh_sphere_in_frustum(mat4 p_clip_from_model, vec3 p_center, float p_radius) {
+	mat4 m = transpose(p_clip_from_model);
+	vec4 planes[6] = vec4[](m[3] + m[0], m[3] - m[0], m[3] + m[1], m[3] - m[1], m[2], m[3] - m[2]);
+	for (int i = 0; i < 6; i++) {
+		float len = length(planes[i].xyz);
+		if (dot(planes[i].xyz, p_center) + planes[i].w < -p_radius * len) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// True when the sphere (view space) lies behind the depth prepass everywhere it covers: its nearest depth is farther
+// than the farthest prepass depth over its screen rectangle (reverse Z: smaller is farther). The rectangle bounds the
+// projected corners of the sphere's box and picks the pyramid level where it spans at most 2 x 2 texels.
+bool mesh_sphere_occluded(vec3 p_center, float p_radius, mat4 p_projection, vec2 p_viewport_size) {
+	mat4 projection = p_projection;
+	vec2 rect_min = vec2(1e30);
+	vec2 rect_max = vec2(-1e30);
+	float nearest = 0.0;
+	for (int i = 0; i < 8; i++) {
+		vec3 corner = p_center + p_radius * vec3((i & 1) != 0 ? 1.0 : -1.0, (i & 2) != 0 ? 1.0 : -1.0, (i & 4) != 0 ? 1.0 : -1.0);
+		vec4 clip = projection * vec4(corner, 1.0);
+		if (clip.w <= 1e-6) {
+			return false; // Crosses the camera plane.
+		}
+		vec3 ndc = clip.xyz / clip.w;
+		rect_min = min(rect_min, ndc.xy);
+		rect_max = max(rect_max, ndc.xy);
+		nearest = max(nearest, ndc.z);
+	}
+	if (nearest >= 1.0) {
+		return false;
+	}
+	vec2 size = p_viewport_size;
+	vec2 pixel_min = clamp(rect_min * 0.5 + 0.5, 0.0, 1.0) * size;
+	vec2 pixel_max = clamp(rect_max * 0.5 + 0.5, 0.0, 1.0) * size;
+	float extent = max(pixel_max.x - pixel_min.x, pixel_max.y - pixel_min.y);
+	int levels = textureQueryLevels(sampler2D(mesh_hiz, SAMPLER_NEAREST_CLAMP));
+	// Texel x of level k covers pixels [x * 2^(k+1), (x + 1) * 2^(k+1)): one texel at least as wide as the rectangle.
+	int level = clamp(int(ceil(log2(max(extent, 1.0)))) - 1, 0, levels - 1);
+	ivec2 level_size = textureSize(sampler2D(mesh_hiz, SAMPLER_NEAREST_CLAMP), level);
+	ivec2 texel_min = min(ivec2(pixel_min) >> (level + 1), level_size - 1);
+	ivec2 texel_max = min(ivec2(pixel_max) >> (level + 1), level_size - 1);
+	float farthest = 1.0;
+	for (int y = texel_min.y; y <= texel_max.y; y++) {
+		for (int x = texel_min.x; x <= texel_max.x; x++) {
+			farthest = min(farthest, texelFetch(sampler2D(mesh_hiz, SAMPLER_NEAREST_CLAMP), ivec2(x, y), level).r);
+		}
+	}
+	return nearest < farthest;
+}
+
+void main() {
+	if (gl_LocalInvocationIndex == 0) {
+		mesh_task_count = 0;
+	}
+	barrier();
+
+	uint instance_offset = gl_WorkGroupID.y;
+	uint meshlet = gl_WorkGroupID.x * MESH_TASK_GROUP + gl_LocalInvocationIndex;
+	bool visible = meshlet < draw_call.meshlet_count;
+	if (bool(draw_call.mesh_flags & MESH_FLAG_RECHECK)) {
+		// Phase 2 of the prepass: the meshlets phase 1 listed, one group of 32 per task workgroup.
+		uint entry = gl_WorkGroupID.x * MESH_TASK_GROUP + gl_LocalInvocationIndex;
+		visible = entry < mesh_recheck_args.data[draw_call.mesh_recheck_slot * 4 + 3];
+		if (visible) {
+			uvec2 e = mesh_recheck_list.data[draw_call.mesh_recheck_offset + entry];
+			instance_offset = e.x;
+			meshlet = e.y;
+		}
+	}
+
+	// Culling needs the meshlet where the vertex code leaves it: MESH_FLAG_CULL only for materials that move no vertex.
+	// A MultiMesh copy is placed by its record, as the vertex code reads it (3D records only).
+	if (visible && !(sc_multimesh() && sc_multimesh_format_2d()) && bool(draw_call.mesh_flags & MESH_FLAG_CULL)) {
+		uint instance_index = sc_multimesh() ? draw_call.instance_index : draw_call.instance_index + instance_offset;
+		MeshWords m = MeshWords(draw_call.meshlet_address);
+		uint r = MESH_HEADER_WORDS + (draw_call.meshlet_first + meshlet) * MESH_RECORD_WORDS;
+		vec3 center = vec3(uintBitsToFloat(m.w[r + 0]), uintBitsToFloat(m.w[r + 1]), uintBitsToFloat(m.w[r + 2]));
+		float radius = uintBitsToFloat(m.w[r + 3]);
+		mat3x4 t = instances.data[instance_index].transform;
+		mat4 model_matrix = transpose(mat4(t[0], t[1], t[2], vec4(0.0, 0.0, 0.0, 1.0)));
+		if (sc_multimesh()) {
+			uint stride = 3u + (sc_multimesh_has_color() ? 1u : 0u) + (sc_multimesh_has_custom_data() ? 1u : 0u);
+			uint offset = stride * (instance_offset + draw_call.multimesh_motion_vectors_current_offset);
+			mat4 record = transpose(mat4(transforms.data[offset + 0], transforms.data[offset + 1], transforms.data[offset + 2], vec4(0.0, 0.0, 0.0, 1.0)));
+			model_matrix = model_matrix * record;
+		}
+		mat3x4 vt = scene_data_block.data.view_matrix;
+		mat4 view_matrix = transpose(mat4(vt[0], vt[1], vt[2], vec4(0.0, 0.0, 0.0, 1.0)));
+		mat4 clip_from_model = scene_data_block.data.projection_matrix * view_matrix * model_matrix;
+		visible = mesh_sphere_in_frustum(clip_from_model, center, radius);
+
+		// Normal cone (meshoptimizer: dot(center - camera, axis) >= cutoff * |center - camera| + radius rejects), only
+		// when back faces are culled and the scale keeps handedness.
+		if (visible && bool(draw_call.mesh_flags & (MESH_FLAG_CULL_BACK | MESH_FLAG_CULL_FRONT))) {
+			uint c = m.w[r + 4];
+			vec4 cone = unpackSnorm4x8(c);
+			// meshoptimizer's test rejects meshlets whose every triangle faces away from the camera. Which way the
+			// raster culls depends on the pass's culled face and on whether the transform mirrors the winding
+			// (checked on lavapipe both ways: shadow passes cull front faces, the camera's back faces; the wrong
+			// sign loses geometry in both).
+			float facing = determinant(clip_from_model) < 0.0 ? -1.0 : 1.0;
+			if (bool(draw_call.mesh_flags & MESH_FLAG_CULL_FRONT)) {
+				facing = -facing;
+			}
+			cone.xyz *= facing;
+			if (cone.w < 1.0) {
+				mat4 model_from_view = inverse(view_matrix * model_matrix);
+				if (scene_data_block.data.projection_matrix[3][3] != 0.0) {
+					// Orthographic: a direction, not a point.
+					vec3 view_dir = normalize((model_from_view * vec4(0.0, 0.0, -1.0, 0.0)).xyz);
+					visible = dot(view_dir, cone.xyz) < cone.w;
+				} else {
+					vec3 camera = (model_from_view * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+					vec3 d = center - camera;
+					visible = dot(d, cone.xyz) < cone.w * length(d) + radius;
+				}
+			}
+		}
+
+		// Occlusion. The view keeps lengths: the sphere scales by the model's largest axis scale (1% slack for rounding).
+		float scaled_radius = radius * sqrt(max(dot(model_matrix[0].xyz, model_matrix[0].xyz), max(dot(model_matrix[1].xyz, model_matrix[1].xyz), dot(model_matrix[2].xyz, model_matrix[2].xyz)))) * 1.01 + 1e-4;
+		if (visible && bool(draw_call.mesh_flags & MESH_FLAG_HIZ)) {
+			vec3 view_center = (view_matrix * model_matrix * vec4(center, 1.0)).xyz;
+			visible = !mesh_sphere_occluded(view_center, scaled_radius, scene_data_block.data.projection_matrix, scene_data_block.data.viewport_size);
+		}
+		if (visible && bool(draw_call.mesh_flags & MESH_FLAG_HIZ_PREV)) {
+			// Phase 1 of the prepass: last frame's pyramid, seen from last frame's camera. A meshlet it hides is listed
+			// for phase 2, which re-tests it against this frame's first depth.
+			mat3x4 pvt = scene_data_block.prev_data.view_matrix;
+			mat4 prev_view_matrix = transpose(mat4(pvt[0], pvt[1], pvt[2], vec4(0.0, 0.0, 0.0, 1.0)));
+			vec3 prev_view_center = (prev_view_matrix * model_matrix * vec4(center, 1.0)).xyz;
+			if (mesh_sphere_occluded(prev_view_center, scaled_radius, scene_data_block.prev_data.projection_matrix, scene_data_block.data.viewport_size)) {
+				visible = false;
+				const uint base = draw_call.mesh_recheck_slot * 4;
+				uint entry = atomicAdd(mesh_recheck_args.data[base + 3], 1);
+				mesh_recheck_list.data[draw_call.mesh_recheck_offset + entry] = uvec2(instance_offset, meshlet);
+				atomicMax(mesh_recheck_args.data[base + 0], entry / MESH_TASK_GROUP + 1);
+				mesh_recheck_args.data[base + 1] = 1;
+				mesh_recheck_args.data[base + 2] = 1;
+			}
+		}
+	}
+
+	if (visible) {
+		uint slot = atomicAdd(mesh_task_count, 1);
+		mesh_payload.meshlets[slot] = draw_call.meshlet_first + meshlet;
+		mesh_payload.instance_offsets[slot] = instance_offset;
+	}
+	barrier();
+	EmitMeshTasksEXT(mesh_task_count, 1, 1);
+}
+
+#endif // MESH_SHADING_TASK
+
+#ifdef MESH_SHADING_MESH
+
+layout(local_size_x = MESH_TASK_GROUP) in;
+layout(triangles, max_vertices = MESH_MAX_VERTICES, max_primitives = MESH_MAX_TRIANGLES) out;
+
+// Invariant as the vertex path's gl_Position: the depth prepass and the colour pass (depth test EQUAL) must agree
+// whichever path drew each.
+out gl_MeshPerVertexEXT {
+	invariant vec4 gl_Position;
+}
+gl_MeshVerticesEXT[];
+
+// Vertex built-ins the vertex code writes or reads (ShaderRD renames them in this stage).
+vec4 mesh_gl_position;
+float mesh_gl_point_size;
+uint mesh_vertex_index;
+uint mesh_instance_offset;
+
+void mesh_store_varyings(uint v); // Defined by ShaderRD after the code.
+
+#endif // MESH_SHADING_MESH

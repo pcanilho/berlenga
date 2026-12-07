@@ -30,6 +30,8 @@
 
 #include "mesh_storage.h"
 
+RendererMeshStorage::MeshletFuncs RendererMeshStorage::meshlet_funcs;
+
 #include "core/config/engine.h"
 #include "core/math/transform_interpolator.h"
 

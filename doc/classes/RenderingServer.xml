@@ -2144,12 +2144,28 @@
 				[b]Note:[/b] [method instance_set_rt_procedural] must be called with [code]procedural = true[/code] before this method has any effect.
 			</description>
 		</method>
+		<method name="instance_set_rt_prewarm">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="prewarm" type="bool" />
+			<description>
+				If [param prewarm] is [code]true[/code], the path tracer builds the bottom-level acceleration structures of the instance's meshes while the instance is still hidden (for example by its visibility parent), so they are ready when it shows. A streaming system sets it while a loaded cell's stand-in is still visible and clears it when the cell unloads. Hidden instances near their visibility switch are prewarmed without it (see [member ProjectSettings.rendering/pathtracing/blas_prewarm_margin]).
+			</description>
+		</method>
 		<method name="instance_set_scenario">
 			<return type="void" />
 			<param index="0" name="instance" type="RID" />
 			<param index="1" name="scenario" type="RID" />
 			<description>
 				Sets the scenario that the instance is in. The scenario is the 3D world that the objects will be displayed in.
+			</description>
+		</method>
+		<method name="instance_set_streaming_cell">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="cell_id" type="int" />
+			<description>
+				Puts the instance in a streaming cell: where the device has partitioned top-level acceleration structures, every cell gets a partition of its own, so loading, unloading or changing one cell rebuilds only that partition. [param cell_id] must be unique within the scenario; [code]-1[/code] (the default) places the instance by the ground cell under it. A cell's partition goes away with its last instance.
 			</description>
 		</method>
 		<method name="instance_set_surface_override_material">
