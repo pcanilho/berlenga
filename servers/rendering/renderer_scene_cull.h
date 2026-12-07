@@ -495,6 +495,9 @@ public:
 		// The frame a change to this instance last made a light's shadow stale: for a while
 		// after, it counts among the shadow's moving casters.
 		uint64_t shadow_moved_frame = 0;
+		// Most metres a vertex moves from rest by its material alone (wind sway); below 0 unknown. A caster
+		// animated by its material alone counts as still in a cached cascade whose texel exceeds four times it.
+		float vertex_motion_bound = -1.0f;
 		// The frame it entered a scenario.
 		uint64_t placed_frame = 0;
 
@@ -1169,7 +1172,7 @@ public:
 	static constexpr uint64_t SHADOW_PLACED_FRAMES = 10;
 	// Lamps nearer than this redraw their movers' shadow every frame; further, every 2nd to 4th.
 	static constexpr real_t SHADOW_NEAR_M = 30.0;
-	static bool _shadow_caster_moving(const Instance *p_instance, uint64_t p_frame);
+	static bool _shadow_caster_moving(const Instance *p_instance, uint64_t p_frame, real_t p_texel_size = 0.0);
 	void _shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature);
 	uint32_t max_shadows_used = 0;
 
@@ -1234,6 +1237,8 @@ public:
 
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_slice_index);
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias);
+	virtual void instance_geometry_set_motion_bound(RID p_instance, float p_metres);
+	virtual void instance_geometry_bump_motion_version(RID p_instance);
 
 	virtual void instance_geometry_set_shader_parameter(RID p_instance, const StringName &p_parameter, const Variant &p_value);
 	virtual void instance_geometry_get_shader_parameter_list(RID p_instance, List<PropertyInfo> *p_parameters) const;
@@ -1324,6 +1329,7 @@ public:
 
 		// Raytracing: wider AABB cull volume for TLAS and light gathering.
 		bool rt_enabled = false;
+		bool motion_bound_still = true; // cached_motion_bound: material-swayed casters under half a texel are still
 		AABB rt_aabb;
 		// Off-screen instances whose bounding sphere spans less than this ratio of radius to distance
 		// stay out of the TLAS (rendering/pathtracing/cull_min_size); 0 keeps them.

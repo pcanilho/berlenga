@@ -17,6 +17,9 @@ extends Node3D
 #     --stagger=0|1     cached_sun_turn_staggered (the setting's default, 1)
 #     --spread=N        cached_sun_turn_spread_frames (the setting's default, 4; 1 draws a turned layer whole)
 #     --depth-slack=N   cached_depth_slack_steps (the setting's default, 5; 1 is the old quarter range)
+#     --sway=M          the plants' sway at the tip in metres (0.25)
+#     --motion-bound=0|1  the plants declare their sway (vertex_motion_bound), so cascades with texels over four
+#                       times it cache them (cached_motion_bound), 0
 #     --mm-move=F       a MultiMesh with a fixed AABB whose instances move once, at frame F (its shadow must follow)
 #     --splits=N        1, 2 or 4 cascades (4), --shadow-max=M (300), --size=N directional shadow size (4096)
 #   With the engine's --gpu-profile, per-pass GPU times each frame. The log ends with
@@ -123,10 +126,10 @@ func _build() -> void:
 	sway.shader.code = """shader_type spatial;
 void vertex() {
 	float h = max(VERTEX.y + 0.5, 0.0);
-	VERTEX.x += sin(TIME * 1.7 + NODE_POSITION_WORLD.x * 0.3) * 0.25 * h * h;
+	VERTEX.x += sin(TIME * 1.7 + NODE_POSITION_WORLD.x * 0.3) * SWAY * h * h;
 }
 void fragment() { ALBEDO = vec3(0.25, 0.45, 0.2); }
-"""
+""".replace("SWAY", "%.4f" % float(args.get("sway", "0.25")))
 	var stalk := CylinderMesh.new()
 	stalk.top_radius = 0.05
 	stalk.bottom_radius = 0.3
@@ -136,6 +139,8 @@ void fragment() { ALBEDO = vec3(0.25, 0.45, 0.2); }
 		var m := MeshInstance3D.new()
 		m.mesh = stalk
 		m.material_override = sway
+		if args.get("motion-bound", "0") != "0":
+			m.vertex_motion_bound = float(args.get("sway", "0.25"))
 		var h := rng.randf_range(1.0, 4.0)
 		m.scale = Vector3(1, h, 1)
 		m.position = Vector3(rng.randf_range(-120, 120), h * 0.5, rng.randf_range(-120, 120))

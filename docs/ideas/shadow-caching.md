@@ -140,3 +140,20 @@ Settings: `rendering/lights_and_shadows/directional_shadow/near_cascades_cached`
   cascades (the still layer cannot be masked, since it serves later views).
 - Tried and dropped: culling a cached cascade's casters by its whole window instead of the slice (fewer page
   changes, but under 3% fewer objects and 4 dB lower on the worst tile).
+
+## Swaying casters with a declared bound (7 Dec 2026)
+
+Wind-swayed grass reads TIME, so it counted as moving and was redrawn every frame in every cascade it reached:
+the meadow's sun shadows stayed about 12 ms with caching on. UE5 meets the same case in Virtual Shadow Maps
+(foliage with World Position Offset invalidates its pages each frame) and answers it with a WPO disable distance,
+past which foliage stops swaying and caches; that changes the picture. Here the material declares its bound
+instead (`vertex_motion_bound`, metres from rest; the plants side gives `get_bend_bounds(wind).offset`): between
+two frames a vertex moves at most twice the bound, so where that is under half a texel (texel > 4 x bound) the
+cached shadow differs from a redrawn one by less than the map resolves, and that cascade keeps it. Nearer
+cascades, with smaller texels, still draw it each frame. Pressing (trample, snow, ruts rewrite a state texture
+the material reads) calls `bump_motion_version` per changed tile instance, which redraws only the pages that
+instance covers; instance shader parameters bump the version too (they may shape the vertex). Off switch
+`cached_motion_bound`. Bench: `--sway=M --motion-bound=1`.
+Cloud result (bench defaults, 4 cascades, plants sway 0.02 m, 240 frames, means after frame 100): shadow objects
+1,730 -> 1,161, primitives 1.23 M -> 0.50 M (uncached 4,059 / 1.86 M). Worst 256 px tile against uncached 45.6 dB
+with and without the bound (the turning sun's margin, unchanged); bound against no bound 61.5 dB.
