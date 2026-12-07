@@ -1499,10 +1499,12 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
 
-			// LOD
-			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(surf->surface)) {
+			// LOD. A shadow pass draws the shadow mesh (surface_shadow), so it takes that mesh's own LODs: a shadow-only LOD
+			// chain (GrassField3D's blades, docs/ideas/gpu-driven-plants.md, step 5h) then falls with the cascade's texel.
+			void *lod_surface = (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP) && surf->surface_shadow ? surf->surface_shadow : surf->surface;
+			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices);
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_model_scale * inst->lod_bias, MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices);
 				if (p_render_data->render_info && !p_alpha_only) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
@@ -2597,6 +2599,9 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		HashMap<uint32_t, Vector3i> per_view; // x instances, y triangles (thousands), z alpha triangles (thousands)
 		LocalVector<uint32_t> order;
 		for (uint32_t i = 0; i < stat_n; i++) {
+			if (c.stat_clustered_jobs.has(c.command_counters[i] / MM_CULL_MAX_BANDS)) {
+				continue; // drawn by its clusters, counted below
+			}
 			const uint32_t k = kept[c.command_counters[i]];
 			const uint32_t v = c.stat_command_view[i];
 			if (!per_view.has(v)) {
@@ -2612,6 +2617,9 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		// The heaviest draws: triangles per instance, kept instances, band, the job's first LOD and instance count.
 		LocalVector<Pair<uint64_t, uint32_t>> heavy;
 		for (uint32_t i = 0; i < stat_n; i++) {
+			if (c.stat_clustered_jobs.has(c.command_counters[i] / MM_CULL_MAX_BANDS)) {
+				continue;
+			}
 			heavy.push_back(Pair<uint64_t, uint32_t>(uint64_t(kept[c.command_counters[i]]) * c.stat_command_tris[i], i));
 		}
 		heavy.sort_custom<PairSort<uint64_t, uint32_t>>();
@@ -2643,6 +2651,26 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 			}
 		}
 		print_line(vformat("MM_CLUSTERS jobs=%d clusters=%d kept=%d (%.1f%%) draws=%d", c.cluster_jobs_dispatched, possible, kept, possible ? 100.0 * double(kept) / double(possible) : 0.0, draws));
+		// Per view: the triangles the cluster draws hold (each command: index count x surviving records).
+		HashMap<uint32_t, uint64_t> view_tris;
+		LocalVector<uint32_t> order;
+		for (uint32_t i = 0; i < c.cluster_jobs_dispatched && i < c.stat_cluster_view.size(); i++) {
+			const MultiMeshCull::ClusterJob &cj = c.cluster_jobs[i];
+			uint64_t tris = 0;
+			for (uint32_t d = 0; d < u[cj.count_slot] && d < cj.cluster_count; d++) {
+				const uint32_t at = cj.command_offset + d * 5;
+				tris += uint64_t(u[at] / 3) * u[at + 1];
+			}
+			const uint32_t v = c.stat_cluster_view[i];
+			if (!view_tris.has(v)) {
+				view_tris[v] = 0;
+				order.push_back(v);
+			}
+			view_tris[v] += tris;
+		}
+		for (uint32_t v : order) {
+			print_line(vformat("MM_CLUSTERS_VIEW %s ktris=%d", (v / 2 < c.stat_views.size() ? c.stat_views[v / 2] : String("?")) + ((v & 1) ? "/motion" : ""), view_tris[v] / 1000));
+		}
 	}
 	c.jobs.clear();
 	c.job_multimesh.clear();
@@ -2662,6 +2690,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	c.stat_command_alpha.clear();
 	c.stat_views.clear();
 	c.stat_shadow_views = 0;
+	c.stat_cluster_view.clear();
+	c.stat_clustered_jobs.clear();
 	c.list_used = 0;
 	c.jobs_dispatched = 0;
 	c.commands_dispatched = 0;
@@ -2809,7 +2839,9 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		return 0;
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(p_surface->surface, p_lod_index);
+	// A shadow view draws the shadow mesh, with its own LODs (_fill_render_list()).
+	void *lod_surface = c.view_shadow && p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface;
+	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(lod_surface, p_lod_index);
 	if (index_count == 0) {
 		return 0; // Not indexed.
 	}
@@ -2820,7 +2852,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
 	// A mesh with a cluster LOD hierarchy (step 5c) keeps every record in band 0: its cluster job picks the detail.
 	const bool dag = c.cluster_supported && mesh_storage->mesh_surface_has_cluster_dag(p_surface->surface) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_culling") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/cluster_lod");
-	if (c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(p_surface->surface)) {
+	if (c.view_lod && !dag && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 		const AABB &box = inst->transformed_aabb;
 		Vector3 far_point;
 		for (int a = 0; a < 3; a++) {
@@ -2830,12 +2862,12 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		}
 		const float scale = inst->lod_model_scale * inst->lod_bias;
 		uint32_t far_indices = 0;
-		const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(p_surface->surface, scale, MAX(float(c.view_eye.distance_to(far_point)) * c.view_lod_multiplier, c.view_lod_floor), c.view_lod_threshold, far_indices);
+		const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale, MAX(float(c.view_eye.distance_to(far_point)) * c.view_lod_multiplier, c.view_lod_floor), c.view_lod_threshold, far_indices);
 		if (far_lod > p_lod_index) {
 			bands = MIN(far_lod - p_lod_index + 1, MM_CULL_MAX_BANDS);
 			for (uint32_t b = 1; b < bands; b++) {
 				// mesh_surface_get_lod() takes LOD l when edge_length x scale / distance <= threshold.
-				band_edge[b - 1] = mesh_storage->mesh_surface_get_lod_edge_length(p_surface->surface, p_lod_index + b) * scale / c.view_lod_threshold;
+				band_edge[b - 1] = mesh_storage->mesh_surface_get_lod_edge_length(lod_surface, p_lod_index + b) * scale / c.view_lod_threshold;
 			}
 		}
 	}
@@ -2930,7 +2962,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		return 0;
 	}
 	for (uint32_t b = 0; b < bands; b++) {
-		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(p_surface->surface, p_lod_index + b));
+		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(lod_surface, p_lod_index + b));
 		c.commands.push_back(0); // instance count, from the band's counter
 		c.commands.push_back(0);
 		c.commands.push_back(0);
@@ -3051,6 +3083,12 @@ uint32_t RenderForwardClustered::_mm_cluster_element(GeometryInstanceSurfaceData
 		}
 		c.list_used += uint32_t(list_entries);
 		c.cluster_jobs.push_back(job);
+		if (_mm_cull_stats_enabled() && !c.stat_views.is_empty()) {
+			c.stat_cluster_view.push_back((c.stat_views.size() - 1) * 2 + (c.view_occlusion ? 1 : 0));
+			if (multimesh) {
+				c.stat_clustered_jobs.insert(p_instance_job);
+			}
+		}
 		c.cluster_job_multimesh.push_back(multimesh ? inst->data->base : RID());
 		c.cluster_job_table.push_back(table);
 		c.cluster_job_index_array.push_back(index_array);
@@ -6360,6 +6398,16 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 		}
 	} else {
 		material_shadow = p_material;
+		// A material with its own vertex() keeps the full mesh, unless the shadow mesh only differs in its indices (same
+		// vertices and format, own LODs): GrassField3D's shadow-only blade LODs (docs/ideas/gpu-driven-plants.md, 5h).
+		RID shadow_mesh = mesh_storage->mesh_get_shadow_mesh(p_mesh);
+		if (shadow_mesh.is_valid() && mesh_storage->mesh_get_surface_count(shadow_mesh) > p_surface) {
+			void *candidate = mesh_storage->mesh_get_surface(shadow_mesh, p_surface);
+			void *full = mesh_storage->mesh_get_surface(p_mesh, p_surface);
+			if (candidate && full && mesh_storage->mesh_surface_get_format(candidate) == mesh_storage->mesh_surface_get_format(full) && mesh_storage->mesh_surface_get_vertex_count(candidate) == mesh_storage->mesh_surface_get_vertex_count(full) && mesh_storage->mesh_surface_get_index_count(candidate, 0) == mesh_storage->mesh_surface_get_index_count(full, 0)) {
+				surface_shadow = candidate;
+			}
+		}
 	}
 
 	GeometryInstanceSurfaceDataCache *sdcache = geometry_instance_surface_alloc.alloc();

@@ -375,6 +375,51 @@ This side gives the bound and says when something other than the wind bends the 
 The calls go through the node's property and method by name, so this branch builds without PR 448 and does nothing
 until both are in.
 
+### Step 5h: shadow-only blade LODs (built)
+
+What remained after 5g (PR 448 owner, 7 Dec): in the meadow the bound never lets grass cache (cascade texels about
+3 to 8 cm against the 1.2 to 3.3 m it needs), and the cost is the grass drawn into cascades 1 and 2 every frame
+(about 1.1 M and 0.87 M triangles on the 4090 shot).
+
+Research (newest first):
+- Guild Wars 2: Visions of Eternity (Oct 2025) added screen-space shadows for "fine details on things like grass"
+  next to its shadow maps.
+- Unreal 5.7 (Nov 2025): Virtual Shadow Map docs advise contact shadows alone as "a sufficient substitute for high
+  resolution shadow maps" for grass, WPO switched off with distance, and LODs that drop WPO materials where the motion
+  no longer shows. Nanite Foliage (experimental) renders far foliage as voxels and VSM receiver masks are on by default.
+- Assassin's Creed Shadows (SIGGRAPH 2025 Advances): low LODs for vegetation in the ray tracing scene, small plants
+  culled from it, no vertex animation there; nothing on grass in its shadow maps.
+- Ghost of Yotei (PlayStation Blog, Oct 2025): double the grass of Tsushima, nothing published on its shadows.
+- No 2025-2026 paper or talk gives a shadow-specific grass LOD. Background: Fortnite's VSM post (2023) kept grass out
+  of shadow maps on contact shadows (art direction wanted softer, controllable grass shadows) and clamps Nanite LOD
+  in shadow passes; Horizon Zero Dawn's vegetation (GDC 2018) draws shadow-caster meshes apart from the visual LODs,
+  at fixed LOD distances per cascade.
+
+Built: the shadow-caster LOD, with the error bound per cascade, so nothing changes that a texel can show.
+- GrassField3D gives its plain blade mesh a shadow mesh: the same vertices, index LODs with rows dropped. Each LOD is
+  keyed by its silhouette error, the largest distance from a full blade's vertex to the coarse blade's edge, over every
+  lean the shader can give (up to the 1.45 rad cap, a trampled blade), the arch, the tallest blade at its widest.
+- The forward renderer uses a shadow mesh with a custom vertex() material when it only differs in its indices (same
+  format and vertex count), and a shadow pass takes the shadow mesh's own LODs (render list and MultiMesh cull bands).
+  With rendering/mesh_lod/lod_change/shadow_texel_lod each cascade takes the coarsest LOD whose error is within one
+  of its texels: the rule the camera's mesh LOD uses with pixels.
+- The camera, its depth prepass (LOD 0 of the same vertices) and the path tracer draw the full blade.
+- `GrassField3D.shadow_lods` (on); grass bench `--no-shadow-lods` for the A/B.
+
+Cloud, grass bench, still meadow (`--wind=0,0 --raster --frames=14`, 960x540, BERLENGA_MM_CULL_STATS=1):
+
+| View | Off (ktris) | On (ktris) |
+|---|---|---|
+| shadow0 | 503 | 452 |
+| shadow1 | 1,354 | 661 |
+| shadow2 | 871 | 386 |
+| camera | 1,657 | 1,657 |
+
+Frame PSNR 57.9 dB, worst 256 px tile 53.3 dB (gate 45). Not taken: contact shadows in place of grass in the cascades
+(the Unreal/Fortnite route) changes the look, so it would need Paulo's call; per-cascade thinning of the blades that
+keeps their covered area (Ghost of Tsushima's distance thinning applied per texel) was tried and left out: at the
+meadow's texels it changes which texels a blade covers, a different noise, not a bounded error.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom
@@ -414,3 +459,10 @@ triangles is where it pays).
   app.cinevva.com/blog/2026-05-06-open-world-browser-part-21-visibility-buffer
 - praxis, "State of the art: visibility and the GPU-driven main pass", issue 45, 2026, github.com/gariasf/praxis/issues/45
 - SIGGRAPH 2026 Advances in Real-Time Rendering programme, advances.realtimerendering.com/s2026/index.html
+- Guild Wars 2, "Tech Talk: Improved Shadow Technology Lands in Guild Wars 2: Visions of Eternity", 24 Oct 2025,
+  guildwars2.com/news/improved-shadow-technology-lands-in-guild-wars-2-visions-of-eternity
+- Ubisoft, "Raytracing the World of Assassin's Creed Shadows", SIGGRAPH 2025 Advances, advances.realtimerendering.com/s2025/
+- Epic Games, "Virtual Shadow Maps in Fortnite Battle Royale Chapter 4", 2023,
+  unrealengine.com/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4
+- Guerrilla, "Between Tech and Art: The Vegetation of Horizon Zero Dawn", GDC 2018.
+- Jahrmann and Wimmer, "Responsive Real-Time Grass Rendering for General 3D Scenes", I3D 2017.

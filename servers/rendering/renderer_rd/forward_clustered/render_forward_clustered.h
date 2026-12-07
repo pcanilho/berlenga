@@ -1123,6 +1123,8 @@ protected:
 		LocalVector<uint32_t> stat_command_tris;
 		LocalVector<uint8_t> stat_command_alpha;
 		LocalVector<String> stat_views;
+		LocalVector<uint32_t> stat_cluster_view; // per cluster job, as stat_command_view
+		HashSet<uint32_t> stat_clustered_jobs; // instance jobs whose draws go through cluster jobs
 		uint32_t stat_shadow_views = 0;
 		uint32_t list_used = 0;
 		uint32_t jobs_dispatched = 0;

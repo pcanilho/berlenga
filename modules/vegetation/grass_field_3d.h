@@ -532,6 +532,8 @@ private:
 	void _free_shell();
 	float _shell_column(int p_x, int p_z, float p_cell, const PlantSpecies *p_rules, TerrainDataMap3D *p_map) const;
 	Ref<ArrayMesh> blade_mesh;
+	bool blade_mesh_plain = false; // blade_mesh is the plain strip (not a crop's), with shadow LODs.
+	bool shadow_lods = true;
 	Ref<ShaderMaterial> material;
 	int blade_count = 0;
 	double build_msec = 0.0;
@@ -613,6 +615,8 @@ private:
 	void _far_view_apply(const Color &p_ratio, int p_pairs);
 	Color _far_color_hand() const;
 
+	void _update_blade_shadow_mesh();
+	static Dictionary _blade_shadow_lods(int p_segments, float p_height, float p_width, float p_arch);
 	void _ensure_resources();
 	void _build_material();
 	int _lod_for(float p_distance) const;
@@ -738,6 +742,8 @@ public:
 	float get_fibre_shading() const { return fibre_shading; }
 	void set_blade_arch(float p_arch);
 	float get_blade_arch() const { return blade_arch; }
+	void set_shadow_lods(bool p_enabled);
+	bool is_shadow_lods() const { return shadow_lods; }
 	void set_ground_tint(const Color &p_color);
 	Color get_ground_tint() const { return ground_tint; }
 	void set_ground_tint_enabled(bool p_enabled);

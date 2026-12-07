@@ -33,6 +33,7 @@
 
 #include "core/config/engine.h"
 #include "core/math/geometry_2d.h"
+#include "core/math/geometry_3d.h"
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -347,6 +348,111 @@ void GrassField3D::_fit_tile_size(int p_cap, int p_tris) {
 	}
 }
 
+// The blade's shadow LODs: rows of the blade_segments strip dropped, each LOD keyed by the largest distance from a full
+// blade's vertex to the coarse blade's matching edge (its silhouette error), so a cascade takes a LOD while that error
+// stays within one texel, the mesh LOD rule the camera uses with pixels (mesh_surface_get_lod(): key / floor <=
+// threshold, the floor one texel at the default threshold). The shape is the vertex shader's: the length-preserving bend
+// (Jahrmann and Wimmer 2017) at every lean up to its 1.45 rad cap (a trampled or lodged blade), the arch when blade_arch
+// is on, the tallest blade (p_height) at its widest (p_width), and the taper to the tip.
+Dictionary GrassField3D::_blade_shadow_lods(int p_segments, float p_height, float p_width, float p_arch) {
+	struct Shape {
+		float ang = 0.0f;
+		float arch = 0.0f; // 0: the plain bend
+	};
+	LocalVector<Shape> shapes;
+	for (int a = 0; a <= 29; a++) {
+		shapes.push_back({ 1.45f * float(a) / 29.0f, 0.0f });
+		if (p_arch > 0.0f) {
+			for (int k = 1; k <= 4; k++) {
+				shapes.push_back({ 1.45f * float(a) / 29.0f, p_arch * 1.5f * 1.6f * float(k) / 4.0f });
+			}
+		}
+	}
+	// A blade point in the bending plane: x along the lean, y up, z across (the width, side -0.5..0.5).
+	auto point = [&](const Shape &p_shape, float p_t, float p_side) {
+		Vector3 c;
+		if (p_shape.arch > 0.0f) {
+			const float b0 = p_shape.ang * 0.3f;
+			const float b1 = MIN(p_shape.ang + p_shape.arch, 2.5f);
+			const float db = b1 - b0;
+			const float bt = b0 + db * p_t;
+			const Vector2 arc = Math::abs(db) > 1e-3f ? Vector2(Math::cos(b0) - Math::cos(bt), Math::sin(bt) - Math::sin(b0)) / db : Vector2(Math::sin(b0), Math::cos(b0)) * p_t;
+			c = Vector3(arc.x, arc.y, 0.0f) * p_height;
+		} else {
+			const float ang = p_shape.ang;
+			const Vector3 tip = Vector3(Math::sin(ang), Math::cos(ang), 0.0f) * p_height;
+			const Vector3 mid = Vector3(0.18f * Math::sin(ang), 0.62f * Math::cos(ang * 0.35f), 0.0f) * p_height;
+			c = 2.0f * p_t * (1.0f - p_t) * mid + p_t * p_t * tip;
+		}
+		const float taper = 1.0f - 0.9f * p_t * p_t;
+		return c + Vector3(0.0f, 0.0f, p_side * p_width * taper);
+	};
+	Dictionary lods;
+	float last = 0.0f;
+	for (int coarse = p_segments - 1; coarse >= 1; coarse--) {
+		LocalVector<int> rows;
+		for (int i = 0; i < coarse; i++) {
+			const int r = int(Math::round(float(i) * float(p_segments) / float(coarse)));
+			if (rows.is_empty() || r > rows[rows.size() - 1]) {
+				rows.push_back(r);
+			}
+		}
+		rows.push_back(p_segments); // The tip.
+		float error = 0.0f;
+		for (const Shape &shape : shapes) {
+			for (uint32_t k = 0; k + 1 < rows.size(); k++) {
+				const int r0 = rows[k];
+				const int r1 = rows[k + 1];
+				for (int j = r0 + 1; j < r1; j++) {
+					for (int e = 0; e < 2; e++) {
+						const float side = e == 0 ? -0.5f : 0.5f;
+						const Vector3 full = point(shape, float(j) / float(p_segments), side);
+						const Vector3 a = point(shape, float(r0) / float(p_segments), side);
+						const Vector3 b = r1 == p_segments ? point(shape, 1.0f, 0.0f) : point(shape, float(r1) / float(p_segments), side);
+						error = MAX(error, full.distance_to(Geometry3D::get_closest_point_to_segment(full, a, b)));
+					}
+				}
+			}
+		}
+		const float key = error;
+		if (key <= last) {
+			continue;
+		}
+		last = key;
+		PackedInt32Array idx;
+		for (uint32_t k = 0; k + 2 < rows.size(); k++) {
+			const int a = rows[k] * 2;
+			const int b = rows[k + 1] * 2;
+			idx.append_array(PackedInt32Array({ a, b, a + 1, a + 1, b, b + 1 }));
+		}
+		const int a = rows[rows.size() - 2] * 2;
+		idx.append_array(PackedInt32Array({ a, p_segments * 2, a + 1 }));
+		lods[key] = idx;
+	}
+	return lods;
+}
+
+// Shadow-only LODs (docs/ideas/gpu-driven-plants.md, step 5h): the blade's own vertices with fewer rows, drawn only into
+// the sun's cascades, each picked by the cascade's texel (rendering/mesh_lod/lod_change/shadow_texel_lod). A shadow
+// caster LOD apart from the visual one, as Horizon's vegetation (Guerrilla, GDC 2018) and Unreal's advice for foliage
+// shadows (LOD clamping in the shadow pass, Fortnite's VSM 2023); the camera, its depth prepass (LOD 0 of the same
+// vertices) and the path tracer keep the full blade.
+void GrassField3D::_update_blade_shadow_mesh() {
+	if (blade_mesh.is_null() || !blade_mesh_plain) {
+		return;
+	}
+	if (!shadow_lods || blade_segments < 2) {
+		blade_mesh->set_shadow_mesh(Ref<ArrayMesh>());
+		return;
+	}
+	const float h = MAX(blade_height.x, blade_height.y) * 1.1f;
+	Ref<ArrayMesh> shadow;
+	shadow.instantiate();
+	shadow->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, blade_mesh->surface_get_arrays(0), TypedArray<Array>(), _blade_shadow_lods(blade_segments, h, blade_width * 2.8f, blade_arch));
+	shadow->set_custom_aabb(blade_mesh->get_custom_aabb());
+	blade_mesh->set_shadow_mesh(shadow);
+}
+
 void GrassField3D::_ensure_resources() {
 	if (blade_mesh.is_null() && crop != CROP_NONE) {
 		blade_mesh = _make_crop_mesh(false);
@@ -393,6 +499,8 @@ void GrassField3D::_ensure_resources() {
 		// Bent and scaled in the shader: bounds for the tallest blade bent any way.
 		const float h = MAX(blade_height.x, blade_height.y) * 1.1f;
 		blade_mesh->set_custom_aabb(AABB(Vector3(-h, -0.05f, -h), Vector3(2.0f * h, h + 0.1f, 2.0f * h)));
+		blade_mesh_plain = true;
+		_update_blade_shadow_mesh();
 		// The path tracer merges a MultiMesh into one BLAS only under a triangle cap; above it every
 		// blade becomes its own TLAS record, far slower to build and trace (grass.md, stage 3).
 		const int tris = 2 * (blade_segments - 1) + 1;
@@ -7530,6 +7638,12 @@ void GrassField3D::set_blade_arch(float p_arch) {
 	if (material.is_valid()) {
 		material->set_shader_parameter("blade_arch", blade_arch);
 	}
+	_update_blade_shadow_mesh(); // The arch bends the blade between rows: the shadow LODs' errors follow it.
+}
+
+void GrassField3D::set_shadow_lods(bool p_enabled) {
+	shadow_lods = p_enabled;
+	_update_blade_shadow_mesh();
 }
 
 void GrassField3D::set_ground_tint(const Color &p_color) {
@@ -7899,6 +8013,7 @@ void GrassField3D::update_at(const Vector3 &p_center) {
 void GrassField3D::rebuild() {
 	generation++;
 	blade_mesh.unref();
+	blade_mesh_plain = false;
 	crop_mesh_far.unref();
 	material.unref();
 	ground_baked = false;
@@ -8645,6 +8760,7 @@ void GrassField3D::_bind_methods() {
 	GRASS_BIND(set_view_facing, get_view_facing, "facing")
 	GRASS_BIND(set_fibre_shading, get_fibre_shading, "amount")
 	GRASS_BIND(set_blade_arch, get_blade_arch, "arch")
+	GRASS_BIND(set_shadow_lods, is_shadow_lods, "enabled")
 	ClassDB::bind_method(D_METHOD("set_still_shot", "enabled"), &GrassField3D::set_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_shot"), &GrassField3D::is_still_shot);
 	ClassDB::bind_method(D_METHOD("is_still_frozen"), &GrassField3D::is_still_frozen);
@@ -8751,6 +8867,7 @@ void GrassField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "still_shot"), "set_still_shot", "is_still_shot");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fibre_shading", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_fibre_shading", "get_fibre_shading");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "blade_arch", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_blade_arch", "get_blade_arch");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_lods"), "set_shadow_lods", "is_shadow_lods");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lean", PROPERTY_HINT_RANGE, "0,1.4,0.01,radians_as_degrees"), "set_lean", "get_lean");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "base_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_base_color", "get_base_color");
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "tip_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_tip_color", "get_tip_color");
