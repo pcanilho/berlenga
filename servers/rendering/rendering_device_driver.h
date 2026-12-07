@@ -204,6 +204,9 @@ public:
 	virtual BufferID buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) = 0;
 	// Buffers created after this call are usable by every queue of these families without ownership transfers.
 	virtual void buffer_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {}
+	// Images created from now on are shared by these queue families (CONCURRENT on Vulkan). RenderingDevice sets it
+	// only where sharing costs nothing (NVIDIA ignores the sharing mode).
+	virtual void texture_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {}
 	// Only for a buffer with BUFFER_USAGE_TEXEL_BIT.
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) = 0;
 	virtual void buffer_free(BufferID p_buffer) = 0;

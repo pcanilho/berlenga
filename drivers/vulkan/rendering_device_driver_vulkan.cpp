@@ -597,6 +597,9 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_SHADER_CLOCK_EXTENSION_NAME, false);
+	// Derivatives in compute (2 x 2 quads): the sky's compute variant (async-sky.md). Either spelling.
+	_register_requested_device_extension(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_NV_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME, false); // Required by VK_KHR_ray_tracing_pipeline when using pipeline libraries.
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, false);
@@ -953,6 +956,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceVulkan12Features device_features_vk_1_2 = {};
 		VkPhysicalDeviceShaderFloat16Int8FeaturesKHR shader_features = {};
 		VkPhysicalDeviceShaderClockFeaturesKHR shader_clock_features = {};
+		VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR compute_derivatives_features = {};
 		VkPhysicalDeviceBufferDeviceAddressFeaturesKHR buffer_device_address_features = {};
 		VkPhysicalDeviceVulkanMemoryModelFeaturesKHR vulkan_memory_model_features = {};
 		VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsr_features = {};
@@ -1054,6 +1058,13 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			shader_clock_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR;
 			shader_clock_features.pNext = next_features;
 			next_features = &shader_clock_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) || enabled_device_extension_names.has(VK_NV_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
+			// The NV and KHR feature structures have the same members.
+			compute_derivatives_features.sType = enabled_device_extension_names.has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) ? VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR : VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_NV;
+			compute_derivatives_features.pNext = next_features;
+			next_features = &compute_derivatives_features;
 		}
 
 		if (enabled_device_extension_names.has(VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
@@ -1220,6 +1231,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			WARN_PRINT("rendering/pathtracing/opacity_micromaps is set, but this device has no opacity micromaps (VK_EXT_opacity_micromap). Alpha-tested surfaces keep the any-hit test alone.");
 		}
 		shader_capabilities.shader_device_clock_is_supported = shader_clock_features.shaderDeviceClock;
+		shader_capabilities.compute_derivative_quads_is_supported = compute_derivatives_features.computeDerivativeGroupQuads;
+		shader_capabilities.compute_derivatives_khr = enabled_device_extension_names.has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
 	}
 
 	if (functions.GetPhysicalDeviceProperties2 != nullptr) {
@@ -1599,6 +1612,14 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		shader_clock_features.pNext = create_info_next;
 		shader_clock_features.shaderDeviceClock = VK_TRUE;
 		create_info_next = &shader_clock_features;
+	}
+
+	VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR compute_derivatives_features = {};
+	if (shader_capabilities.compute_derivative_quads_is_supported) {
+		compute_derivatives_features.sType = shader_capabilities.compute_derivatives_khr ? VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR : VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_NV;
+		compute_derivatives_features.pNext = create_info_next;
+		compute_derivatives_features.computeDerivativeGroupQuads = VK_TRUE;
+		create_info_next = &compute_derivatives_features;
 	}
 
 	VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {};
@@ -2209,6 +2230,17 @@ void RenderingDeviceDriverVulkan::buffer_set_sharing_queue_families(VectorView<C
 	}
 }
 
+void RenderingDeviceDriverVulkan::texture_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) {
+	texture_sharing_queue_family_indices.clear();
+	for (uint32_t i = 0; i < p_families.size(); i++) {
+		ERR_CONTINUE(!p_families[i]);
+		const uint32_t index = p_families[i].id - 1;
+		if (!texture_sharing_queue_family_indices.has(index)) {
+			texture_sharing_queue_family_indices.push_back(index);
+		}
+	}
+}
+
 RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) {
 	uint32_t alignment = 16u; // 16 bytes is reasonable.
 	if (p_usage.has_flag(BUFFER_USAGE_UNIFORM_BIT)) {
@@ -2607,7 +2639,14 @@ RDD::TextureID RenderingDeviceDriverVulkan::texture_create(const TextureFormat &
 		create_info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 	}
 
-	create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	if (texture_sharing_queue_family_indices.size() > 1) {
+		// Used by the async compute queue's family as well (RenderingDevice async compute, async-sky.md).
+		create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+		create_info.queueFamilyIndexCount = texture_sharing_queue_family_indices.size();
+		create_info.pQueueFamilyIndices = texture_sharing_queue_family_indices.ptr();
+	} else {
+		create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	}
 	create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
 	// Allocate memory.
@@ -4547,6 +4586,39 @@ static VkShaderStageFlagBits RD_STAGE_TO_VK_SHADER_STAGE_BITS[RDD::SHADER_STAGE_
 	VK_SHADER_STAGE_INTERSECTION_BIT_KHR,
 };
 
+// Our glslang knows GL_NV_compute_shader_derivatives only and writes OpExtension "SPV_NV_compute_shader_derivatives".
+// VK_KHR_compute_shader_derivatives takes the same capabilities (ComputeDerivativeGroupQuadsKHR is the NV value) under
+// SPV_KHR_compute_shader_derivatives, so with only the KHR extension enabled the string is renamed in place: both
+// strings take 9 words with their terminator.
+void RenderingDeviceDriverVulkan::_spirv_rename_compute_derivatives_extension(Vector<uint8_t> &r_spirv) {
+	static const char nv_name[] = "SPV_NV_compute_shader_derivatives";
+	static const char khr_name[] = "SPV_KHR_compute_shader_derivatives";
+	static_assert((sizeof(nv_name) + 3) / 4 == (sizeof(khr_name) + 3) / 4);
+	const uint32_t word_count = r_spirv.size() / 4;
+	if (word_count < 5) {
+		return;
+	}
+	uint32_t *words = reinterpret_cast<uint32_t *>(r_spirv.ptrw());
+	uint32_t w = 5; // After the header.
+	while (w < word_count) {
+		const uint32_t opcode = words[w] & 0xffff;
+		const uint32_t length = words[w] >> 16;
+		if (length == 0 || w + length > word_count) {
+			return;
+		}
+		if (opcode == 10 /* OpExtension */ && (length - 1) * 4 >= sizeof(khr_name) && strcmp(reinterpret_cast<const char *>(&words[w + 1]), nv_name) == 0) {
+			char *dst = reinterpret_cast<char *>(&words[w + 1]);
+			memset(dst, 0, (length - 1) * 4);
+			memcpy(dst, khr_name, sizeof(khr_name));
+			return;
+		}
+		if (opcode == 54 /* OpFunction */) {
+			return; // Extensions come before any function.
+		}
+		w += length;
+	}
+}
+
 RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) {
 	ShaderReflection shader_refl = p_shader_container->get_shader_reflection();
 	ShaderInfo shader_info;
@@ -4739,6 +4811,10 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 #if RECORD_PIPELINE_STATISTICS
 		shader_info.spirv_stage_bytes.push_back(decoded_spirv);
 #endif
+
+		if (shader_capabilities.compute_derivatives_khr && shader_refl.stages_vector[i] == SHADER_STAGE_COMPUTE) {
+			_spirv_rename_compute_derivatives_extension(decoded_spirv);
+		}
 
 		Aftermath::get_singleton()->register_shader(AFTERMATH_SHADER_SPIRV, decoded_spirv.ptr(), decoded_spirv.size());
 
@@ -8680,6 +8756,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return raytracing_capabilities.raytracing_pipeline_support && raytracing_capabilities.invocation_reorder_support;
 		case SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES:
 			return raytracing_capabilities.linear_swept_spheres_support;
+		case SUPPORTS_COMPUTE_SHADER_DERIVATIVES:
+			return shader_capabilities.compute_derivative_quads_is_supported;
 		default:
 			return false;
 	}

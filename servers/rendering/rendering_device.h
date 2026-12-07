@@ -1440,6 +1440,13 @@ public:
 	// the path tracer refits them instead until their bounds grow (see RTSchedulerBudgets::refit_area_ratio).
 	bool acceleration_structure_is_dynamic_compaction_enabled() const { return acceleration_structure_compaction.enabled && acceleration_structure_compaction.dynamic_enabled; }
 
+	// Async compute for passes that use images (async-sky.md): there is an async queue and images may be used on it.
+	bool has_async_compute_for_images() const { return async_compute_queue && async_compute_images_shared; }
+	// Compute lists, copies, buffer updates and clears recorded while the scope is on may run on the async compute queue
+	// (RenderingDeviceGraph: they form one async group with its own fork and join, or stay on the main queue when the
+	// frame's graph does not allow it). Not nested.
+	void set_async_compute_scope(bool p_enable);
+
 private:
 	// BLAS compaction (NVIDIA's recipe): a static BLAS is built with ALLOW_COMPACTION, its compacted size is queried
 	// after the build, read back once that frame is done, and a later batch copies it into storage of that size. The
@@ -2040,6 +2047,7 @@ private:
 	// Async compute (docs/ideas/frame-graph.md): a compute-only queue family, used for the passes that opt in.
 	RDD::CommandQueueFamilyID async_compute_queue_family;
 	RDD::CommandQueueID async_compute_queue;
+	bool async_compute_images_shared = false; // Images may be used on the async queue (one family, or CONCURRENT).
 
 	/**************************/
 	/**** FRAME MANAGEMENT ****/

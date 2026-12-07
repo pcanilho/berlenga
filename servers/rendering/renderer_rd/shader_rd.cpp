@@ -42,6 +42,7 @@
 #define ENABLE_SHADER_CACHE 1
 
 void ShaderRD::_add_stage(const char *p_code, StageType p_stage_type) {
+	setup_stage_sources[p_stage_type] = p_code;
 	Vector<String> lines = String(p_code).split("\n");
 
 	String text;

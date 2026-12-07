@@ -88,6 +88,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		bool shader_float16_is_supported = false;
 		bool shader_int8_is_supported = false;
 		bool shader_device_clock_is_supported = false;
+		bool compute_derivative_quads_is_supported = false; // VK_KHR_ or VK_NV_compute_shader_derivatives.
+		bool compute_derivatives_khr = false; // The KHR extension is the one enabled (SPIR-V says SPV_KHR_...).
 	};
 
 	struct StorageBufferCapabilities {
@@ -290,7 +292,9 @@ public:
 
 	virtual BufferID buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) override final;
 	virtual void buffer_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) override final;
+	virtual void texture_set_sharing_queue_families(VectorView<CommandQueueFamilyID> p_families) override final;
 	LocalVector<uint32_t> buffer_sharing_queue_family_indices; // Two or more: buffers are created CONCURRENT.
+	LocalVector<uint32_t> texture_sharing_queue_family_indices; // Two or more: images are created CONCURRENT.
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) override final;
 	virtual void buffer_free(BufferID p_buffer) override final;
 	virtual uint64_t buffer_get_allocation_size(BufferID p_buffer) override final;
@@ -536,6 +540,8 @@ private:
 	static void _respv_parse_cache_release_idle();
 
 public:
+	static void _spirv_rename_compute_derivatives_extension(Vector<uint8_t> &r_spirv);
+
 	virtual ShaderID shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) override final;
 	virtual void shader_free(ShaderID p_shader) override final;
 
