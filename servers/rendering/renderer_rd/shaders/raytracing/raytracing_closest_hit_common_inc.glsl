@@ -1698,7 +1698,8 @@ bool rt_rc_training_ends(uint p_flags) {
 
 bool rt_rc_end_before_material(HitData h) {
 	uint flags = payload.packed_bounces_flags;
-	if ((flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || is_singular_path(flags) || !rt_rc_enabled() ||
+	if ((flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || is_singular_path(flags) || !rt_rc_enabled() || rt_pt_replaying() ||
+			((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u && (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) != 0u) ||
 			rt_pt_replaying()) {
 		return false; // a replayed vertex (ReSTIR PT's hybrid shift) is shaded in full, never read from the cache
 	}
