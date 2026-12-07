@@ -1795,4 +1795,14 @@ every frame over a map whose half-res part had changed by one band. They now run
 (rendering/reflections/sky_reflections/realtime_filter_per_cycle, on): the filter -55 to -71%, the full octmap -56 to
 -69%; the frame 71 dB (fixed sun) and 59 dB (SkyClock sun) against every frame. The map changes every 4 frames instead
 of a band a frame. On the 4090 at 2560 x 1440 the view's pass dominates (the map is a fixed 256 square), so this is
-worth about a millisecond there; next-batch-clouds.md section C measures it.
+worth about a millisecond there; next-batch-clouds.md section D measures it.
+
+## Sky cost: the radiance map's clouds over 16 frames (7 Dec 2026; issue 435)
+
+With the map composed once a cycle, a longer cycle cuts the half-res band (the clouds) and the filter together. Same
+bench, fixed 30 fps, against 4 bands: 8 bands the half-res octmap -34%, GPU total -8.5%, 69 dB; 16 bands -61%, GPU
+total -16%, 66 dB (worst tile 66 dB). realtime_time_slices now defaults to 16. What it costs is lag, not detail: the
+map changes every 16 frames (0.27 s at 60 fps; clouds drift a few metres), and it is still drawn whole when the
+camera moves 50 m, the sun turns, the material or the exposure changes (Unreal's real-time sky capture is time-sliced
+the same way, its cost spread over several frames; Epic's sky light docs). On the 4090 the map is a fixed 256 square
+beside a 2560 x 1440 view, so the gain there is smaller; next-batch-clouds.md section D has the 4-band line.
