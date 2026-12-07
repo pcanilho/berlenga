@@ -1796,7 +1796,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		bool rc_eligible = total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled();
 		rc_training = rc_eligible && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
 		// A surface too shiny to cache keeps its cell from being read before the material for a while
-		// (rt_rc_end_before_material(), which looked the cell up; a cell without an entry has nothing to read yet).
+		// (rt_rc_end_before_material(), which looked the cell up). Only a cell that has an entry can be marked: a shiny
+		// surface in a cell no path has made yet goes unmarked until its first shiny hit after the entry exists, but
+		// until then the cell has fewer than RT_RC_MIN_SAMPLES and is never read early either, so the gap is small.
 		if (rt_rc_pre_tried && m.roughness < RT_RC_MIN_ROUGHNESS && rt_rc_pre_base != 0xffffffffu &&
 				get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) > 0.5) {
 			rt_rc.data[rt_rc_pre_base + 10u] = rt_rc_frame() + 1u;
