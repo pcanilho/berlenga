@@ -77,6 +77,8 @@ src_idx_buf;
 #define BAKE_REST 4u
 // MODE_INDEXED: only the indices of instance_count copies (a shared replicated index buffer), no vertices.
 #define BAKE_INDICES_ONLY 8u
+// With BAKE_REST: the rest block holds the source mesh's V vertices (positions, then TBN) in its own space.
+#define BAKE_REST_SOURCE 16u
 
 layout(push_constant, std430) uniform PC {
 	uint index_count; // indices per instance (MODE_INDEXED)
@@ -153,7 +155,21 @@ void copy_captured(uint idx) {
 			dst_vtx.v[tbn + w] = captured.v[push.captured_base_words + tbn + w];
 		}
 	}
-	if ((push.bake_flags & BAKE_REST) != 0u) {
+	if ((push.bake_flags & (BAKE_REST | BAKE_REST_SOURCE)) == (BAKE_REST | BAKE_REST_SOURCE)) {
+		uint rest = push.vertex_count * push.instance_count * (3u + (((push.bake_flags & BAKE_TBN) != 0u) ? push.src_tbn_stride_words : 0u));
+		if (idx < push.vertex_count) {
+			for (uint w = 0u; w < 3u; w++) {
+				dst_vtx.v[rest + pos_base + w] = src_vtx.v[pos_base + w];
+			}
+			if ((push.bake_flags & BAKE_TBN) != 0u) {
+				uint src_tbn = push.src_tbn_base_words + idx * push.src_tbn_stride_words;
+				uint dst_tbn = rest + push.vertex_count * 3u + idx * push.src_tbn_stride_words;
+				for (uint w = 0u; w < push.src_tbn_stride_words; w++) {
+					dst_vtx.v[dst_tbn + w] = src_vtx.v[src_tbn + w];
+				}
+			}
+		}
+	} else if ((push.bake_flags & BAKE_REST) != 0u) {
 		uint points = push.vertex_count * push.instance_count;
 		uint rest = points * (3u + (((push.bake_flags & BAKE_TBN) != 0u) ? push.src_tbn_stride_words : 0u));
 		for (uint w = 0u; w < 3u; w++) {
