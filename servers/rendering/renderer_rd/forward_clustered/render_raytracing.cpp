@@ -6262,8 +6262,17 @@ bool RenderRaytracing::_build_merged_mm_blas(
 			: entry.cached_mm_last_change != mm_last_change || (billboarded && entry.baked_billboard != p_state->merge_billboards[p_inputs.billboard_index]);
 
 	const bool has_rest = p_inputs.captured && p_inputs.has_rest;
+	// The rest pose (vertex()'s inputs) of a copy of plain 3D MultiMesh records is the mesh's own vertex in the copy's
+	// space, which raster gives vertex() too: one block of the source's V vertices serves every copy, and the hit puts
+	// the copy's transform into the model matrices (RT_GEOM_FLAG_INSTANCE_XFORM). Billboards and particles bake
+	// their own basis, so they keep every copy's rest; so do compressed sources, which the merge can't read raw.
+	const uint32_t first_record_field = MIN(p_source.color_offset, p_source.custom_offset);
+	const bool rest_from_source = has_rest && !p_source.particles && !billboarded && p_source.stride >= 12 && first_record_field >= 12 &&
+			p_source.gpu_buffer.is_valid() &&
+			!(surface_format & (RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES | RSE::ARRAY_FLAG_USE_2D_VERTICES));
 	bool structure_changed = (entry.last_mm_count != instance_count ||
-			entry.last_surface_counter != p_surface_counter || entry.last_has_rest != has_rest || entry.last_lod != lod);
+			entry.last_surface_counter != p_surface_counter || entry.last_has_rest != has_rest || entry.last_lod != lod ||
+			entry.last_rest_from_source != rest_from_source);
 	if (p_action == RT_SCHEDULER_HOLD && (structure_changed || !entry.blas_built_once)) {
 		return false; // Held before its first build: nothing to trace yet.
 	}
@@ -6287,6 +6296,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.last_mm_count = instance_count;
 		entry.last_surface_counter = p_surface_counter;
 		entry.last_has_rest = has_rest;
+		entry.last_rest_from_source = rest_from_source;
 		entry.last_lod = lod;
 		entry.surface_valid = false;
 	}
@@ -6309,7 +6319,8 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	// Merged vertex buffer: [float3 pos × N*V] + [packed TBN × N*V] (if TBN present).
 	// A capture with vertex() inputs adds a second block of the same layout (RTVertexCapture::Layout::has_rest).
 	const uint32_t merged_block_bytes = instance_count * vertex_count * 12 + (has_tbn ? instance_count * vertex_count * tbn_stride : 0);
-	uint32_t merged_vtx_bytes = merged_block_bytes * (has_rest ? 2u : 1u);
+	const uint32_t rest_block_bytes = !has_rest ? 0u : (rest_from_source ? vertex_count * (12u + (has_tbn ? tbn_stride : 0u)) : merged_block_bytes);
+	uint32_t merged_vtx_bytes = merged_block_bytes + rest_block_bytes;
 
 	// Every merged buffer size below derives from the structure, so a valid surface never sees a resize.
 	if (!entry.surface_valid) {
@@ -6417,7 +6428,8 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		pc.mm_stride = p_source.stride;
 		pc.mm_offset = p_mm_offset;
 		pc.bake_flags = (p_full && has_tbn ? uint32_t(MergeShader::BAKE_TBN) : 0u) | (p_inputs.captured ? uint32_t(MergeShader::BAKE_CAPTURED) : 0u) |
-				(p_full && has_rest ? uint32_t(MergeShader::BAKE_REST) : 0u);
+				(p_full && has_rest ? uint32_t(MergeShader::BAKE_REST) : 0u) |
+				(p_full && rest_from_source ? uint32_t(MergeShader::BAKE_REST_SOURCE) : 0u);
 		if (p_indices_only) {
 			pc.bake_flags = MergeShader::BAKE_INDICES_ONLY;
 		}
@@ -6545,7 +6557,8 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		geom.vertex_count = instance_count * vertex_count;
 		geom.position_stride = 12; // float3, uncompressed
 		geom.flags &= ~RT_GEOM_FLAG_COMPRESSED;
-		geom.flags |= RT_GEOM_FLAG_DEFORMED | (p_inputs.captured ? uint32_t(RT_GEOM_FLAG_CAPTURED) : 0u) | (has_rest ? uint32_t(RT_GEOM_FLAG_REST) : 0u);
+		geom.flags |= RT_GEOM_FLAG_DEFORMED | (p_inputs.captured ? uint32_t(RT_GEOM_FLAG_CAPTURED) : 0u) | (has_rest ? uint32_t(RT_GEOM_FLAG_REST) : 0u) |
+				(rest_from_source ? uint32_t(RT_GEOM_FLAG_REST_SOURCE) : 0u);
 		geom.rest_byte_offset = has_rest ? merged_block_bytes : RT_OFFSET_NONE;
 
 		// TBN section starts after all positions in the merged vertex buffer.
@@ -8235,16 +8248,27 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 
 	RT_GeometryData geom = merged_sd.geometry;
 	RTGeometrySources sources = merged_sd.sources;
-	if (p_instance_data.address != 0) {
-		geom.instance_data_address = p_instance_data.address;
+	MMInstanceData instance_data = p_instance_data;
+	if (instance_data.address == 0 && (geom.flags & RT_GEOM_FLAG_REST_SOURCE)) {
+		// The source rest pose needs each copy's transform, so the records are bound even without colours or custom data.
+		const uint64_t buffer_address = _rt_buffer_address(p_pending.source.gpu_buffer, instance_data.source);
+		ERR_FAIL_COND_V(buffer_address == 0, false);
+		instance_data.address = buffer_address + uint64_t(p_pending.source.current_offset) * instance_data.stride_bytes;
+	}
+	if (instance_data.address != 0) {
+		geom.instance_data_address = instance_data.address;
 		geom.instance_data_primitive_divisor = merged_sd.geometry.primitive_count / p_pending.source.count;
-		geom.instance_data_layout = p_instance_data.layout;
-		sources.instance_data = p_instance_data.source;
+		geom.instance_data_layout = instance_data.layout;
+		sources.instance_data = instance_data.source;
 		// 3D records (the first field after the transform at 12, not 8) of plain instances, not particles,
 		// billboards or vertex captures: the hit shader can put each instance's own transform back.
 		const RTInstanceSource &src = p_pending.source;
 		const uint32_t first_field = MIN(src.color_offset, src.custom_offset);
 		if (!src.particles && p_pending.bake.billboard_index == UINT32_MAX && (geom.flags & RT_GEOM_FLAG_CAPTURED) == 0 && first_field >= 12 && first_field != UINT32_MAX) {
+			geom.flags |= RT_GEOM_FLAG_INSTANCE_XFORM;
+		}
+		// A capture whose rest pose is the source mesh's: vertex() runs on it in the copy's space, as in raster.
+		if (geom.flags & RT_GEOM_FLAG_REST_SOURCE) {
 			geom.flags |= RT_GEOM_FLAG_INSTANCE_XFORM;
 		}
 	}
