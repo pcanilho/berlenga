@@ -177,23 +177,28 @@ bool rt_pt_replaying() {
 // a surface whose BSDF the reuse evaluates exactly and rough enough to be reconnected from (RT_IR_MIN_ROUGHNESS), whose
 // path goes on (bounce limits) and does not end in the radiance cache (the rule shade_and_bounce() reads it by, without
 // its training pixels). The same rule for the trace's path and a replayed one, so a shift lands on paths of its kind.
+// Whether any hybrid sample can arise this frame (the same for every pixel). Not with guiding (step 5: it changes the
+// camera hit's sampling per cell, which a replay elsewhere would not reproduce), and not with the radiance cache at
+// every bounce (rendering/pathtracing/radiance_cache_every_bounce, on by default): a hybrid x2 must be at least
+// RT_IR_MIN_ROUGHNESS, which is RT_RC_MIN_ROUGHNESS, so its path ends in the cache there and never reaches x3. On a
+// lavapipe count (4 frames, 1 spp, Enhanced) the every-bounce cache leaves 0 hybrid samples where the first-bounce
+// cache has 0.59% of pixels (glossy metal room) and 0.17% (night street). The two exclude each other; without a hybrid
+// sample no reservoir is replayed (rt_ir_target_seen() replays hybrid samples only), so the reuse passes trace no
+// replay, and the trace skips x2's record (rt_pt_x2_eval()).
+bool rt_pt_hybrid_possible() {
+	return rt_ir_enhanced() && !rt_ir_guiding() && !(rt_rc_enabled() && rt_rc_every_bounce());
+}
+
 bool rt_pt_x2_hybrid(vec3 p_hit_pos, float p_hit_t, MaterialProperties p_material, bool p_unshaded, uint p_flags) {
-	// Guiding (step 5) changes the camera hit's sampling per cell, which a replay elsewhere would not reproduce.
-	if (p_unshaded || !rt_ir_enhanced() || rt_ir_guiding() || !rt_pt_x1_eligible(p_material) || p_material.roughness < RT_IR_MIN_ROUGHNESS) {
+	if (p_unshaded || !rt_pt_hybrid_possible() || !rt_pt_x1_eligible(p_material) || p_material.roughness < RT_IR_MIN_ROUGHNESS) {
 		return false;
 	}
 	if (get_total_bounces(p_flags) >= RT_GET_MAX_BOUNCES() || get_diffuse_bounces(p_flags) >= MAX_DIFFUSE_BOUNCES) {
 		return false;
 	}
-	// With the cache at every bounce (rendering/pathtracing/radiance_cache_every_bounce) a hit is read when the path's
-	// footprint covers half a cell (rt_rc_end_before_material()), the ray cone included; the cone a replay carries is
-	// not the trace's, so any rough x2 counts as ending in the cache there (the cone after a rough x1 nearly always
-	// covers it), and both paths agree. x3 may end in the cache as well: the early end skips a hit whose path carries
-	// RT_IR_DIFFUSE_FLAG, so x3 reports its roughness and normal (shade_and_bounce()) before the late read ends it, and
-	// the cell's light, which does not depend on direction, is x3's light for every shift.
-	bool reach = rt_rc_every_bounce() || p_hit_t >= 0.5 * rt_rc_cell_size(p_hit_pos);
-	return !(rt_rc_enabled() && p_material.roughness >= RT_RC_MIN_ROUGHNESS && !is_singular_path(p_flags) && reach &&
-			!rt_caustics_covers(p_hit_pos));
+	// The first-bounce cache (every bounce excluded above) reads x2 by the segment's length alone.
+	return !(rt_rc_enabled() && p_material.roughness >= RT_RC_MIN_ROUGHNESS && !is_singular_path(p_flags) &&
+			p_hit_t >= 0.5 * rt_rc_cell_size(p_hit_pos) && !rt_caustics_covers(p_hit_pos));
 }
 
 // The end of shade_and_bounce() at x2. In the trace (p_x2: the bounce of a reused sample, which went on along
@@ -209,6 +214,9 @@ void rt_pt_x2_eval(vec3 p_hit_pos, vec3 Ng, float p_hit_t, MaterialProperties p_
 		return;
 	}
 	ps.packed_bounces_flags &= ~RT_IR_SURFACE_FLAG;
+	if (!replay && !rt_pt_hybrid_possible()) {
+		return; // no hybrid sample this frame: nothing for x2's record
+	}
 	vec3 L = ps.next_ray_dir;
 	if (replay) {
 		L = p_t_in > 0.0 ? normalize(gl_WorldRayOriginEXT + ps.next_ray_dir * p_t_in - p_hit_pos) : ps.next_ray_dir;

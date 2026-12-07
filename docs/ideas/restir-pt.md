@@ -511,6 +511,17 @@ the denoiser sees no blotches. Whether it pays off is a question for Ray Reconst
 run. rendering/pathtracing/indirect_reuse_duplication_cap (default on, bit 5 of the reuse state = off) lets the 4090
 batch compare both under RR (pc-jobs/next-batch-restir.md).
 
+## Hybrid shift and the every-bounce radiance cache
+
+With the radiance cache at every bounce (rendering/pathtracing/radiance_cache_every_bounce, on by default on main) the
+hybrid shift never fires: a hybrid x2 must be at least RT_IR_MIN_ROUGHNESS = RT_RC_MIN_ROUGHNESS = 0.4 rough, so its
+path ends in the cache there and never reaches x3. Counted on lavapipe (Enhanced, 1 spp, 4 frames): 0 pixels with a
+hybrid sample with every bounce on; 0.59% (glossy metal room) and 0.17% (night street) with the first-bounce cache.
+The two exclude each other by one per-frame check (rt_pt_hybrid_possible(): Enhanced, no guiding, no every-bounce
+cache); when it fails the trace skips x2's hybrid record, and since the reuse passes replay hybrid samples only, they
+trace no replay. Checks: reuse off byte-identical to main; metal room 1 spp 24.74 dB (every bounce) and 24.73 dB (first
+bounce), night 23.98 dB, as before; metal room 64 spp with hybrids active mean 9.62 (reuse off 9.56).
+
 ## Sources
 
 - Lin, Kettunen and Wyman, "ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path
