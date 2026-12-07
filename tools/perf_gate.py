@@ -25,6 +25,7 @@ import sys
 
 PROFILE_HEAD = re.compile(r"^GPU PROFILE \(total ([0-9.]+)ms\)")
 PROFILE_LINE = re.compile(r"^\s*-(.+?):\s*([0-9.]+)ms")
+LOG_TAG = re.compile(r"^\[[a-z0-9_]+\] ")
 KV = re.compile(r"(\w+)=([0-9.]+)")
 TIMING_PREFIXES = ("REALTIME ", "GRASS_REALTIME ", "RESULT ")
 
@@ -38,7 +39,7 @@ def parse(path):
     current = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
-            line = line.rstrip("\r\n")
+            line = LOG_TAG.sub("", line.rstrip("\r\n"))  # "[landscape] REALTIME ..." reads as "REALTIME ..."
             m = PROFILE_HEAD.match(line)
             if m:
                 current = {}
@@ -72,8 +73,8 @@ def settled_blocks(blocks, rt_at):
     """The profile blocks (one a second) that describe the measured frames, not the warm-up.
 
     With a realtime timing line (frames=N mean_ms=M): only the blocks of its timed window, the last ceil(N * M / 1000)
-    before it. Then, in every case, leading blocks are dropped while the GPU total is more than 10% off the median of
-    the last third (sky reprojection filling, caches training, captures and BLAS builds still running). At least 3
+    before it. Then, in every case, only the blocks after the last one more than 10% off the median of the last third
+    count (sky reprojection filling, caches training, captures and BLAS builds still running). At least 3
     blocks are kept when there are 3."""
     if rt_at is not None:
         n, frames, mean = rt_at
@@ -82,9 +83,12 @@ def settled_blocks(blocks, rt_at):
     if len(blocks) < 3:
         return blocks
     tail = statistics.median([t for t, _ in blocks[-max(1, len(blocks) // 3) :]])
+    # The settled run: every block after the last one more than 10% off (a run can pass through several phases:
+    # loading, a cover settle, the shot itself).
     i = 0
-    while i < len(blocks) - 3 and abs(blocks[i][0] - tail) > 0.1 * tail:
-        i += 1
+    for j, (t, _) in enumerate(blocks[:-3]):
+        if abs(t - tail) > 0.1 * tail:
+            i = j + 1
     return blocks[i:]
 
 
