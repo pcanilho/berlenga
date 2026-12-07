@@ -55,6 +55,12 @@ class VegetationField3D : public Node3D, public WorldPlantColorProvider {
 	ContactTrample contact_trample;
 	static VegetationField3D *contact_trample_owner;
 	void _contact_trample_step(double p_delta);
+	// Motion bounds for cached sun shadows (vegetation_motion_bound.h): each swaying plant cell declares how far the
+	// wind can move its plants, from PlantGenerator::get_bend_bounds() at the weather's strongest wind.
+	double motion_bound_clock = 0.0;
+	float motion_bound_speed = -1.0f; // the speed the cached offsets hold for (stepped up to powers of 1.1)
+	HashMap<ObjectID, float> motion_offsets; // mesh -> get_bend_bounds() offset at motion_bound_speed
+	void _motion_bound_step(double p_delta);
 
 public:
 	// WorldPlantColorProvider: the placed plants over the ground, from the far map (their colour and cover).

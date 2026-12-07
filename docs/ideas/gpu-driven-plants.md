@@ -349,6 +349,32 @@ moving every frame (cached far cascades), MSAA, reflection probe, FSR 2 with a r
 over the sky catching the shadows of rocks out of view. Records drawn over all jobs 887 -> 418 (wall), 911 -> 428
 (moving). The glass case proves the boxes matter: without them 181 more rock records drop and 20,958 pixels change.
 
+### Step 5g: motion bounds for cached sun shadows (built, with PR 448)
+
+Measured on the 4090 (tier 1, 7 Dec 2026): the meadow's sun shadows cost about 12 ms of a 75 ms raster frame, and
+neither the receiver mask nor cached cascades (PR 448) cut it, because every swaying plant uses TIME and so counts as
+moving in every cascade, every frame. Unreal's virtual shadow maps meet the same problem with "World Position Offset
+Disable Distance" and their cache invalidation per WPO-animated primitive: past a distance the sway stops mattering
+for the shadow, so the caster may be cached. Here the test is exact instead of a distance: PR 448 caches a caster that
+only its material moves when four times its declared bound is under the cascade's texel (two frames' motion under
+half a texel).
+
+This side gives the bound and says when something other than the wind bends the plants:
+- `WeatherMap3D.get_wind_speed_bound()`: the fastest cell's mean wind plus three standard deviations of the gusts and
+  of the gust patches (added, not combined), plus the fastest vortex's swirl.
+- GrassField3D tiles and rings: `get_bend_bounds(that speed).offset`; plant cells of a VegetationField3D:
+  `PlantGenerator.get_bend_bounds(mesh, speed).offset` times the cell's largest record scale. Both step up at once and
+  down only after a fifth's drop, checked twice a second, because a new bound redraws the caster's pages.
+- Without a weather map or with a snowpack (it presses without saying where), the hard caps, which hold for any press.
+- A trample map upload (GrassField3D's or ContactTrample's) bumps every tile and pressable plant cell under the texels
+  it changed; a rewritten grass state texture (mowing, crop plots and stages, grazing, lodging, floods, burns) bumps
+  all of that field's tiles.
+- Materials with an `instance_state()` count as animated, like TIME, since their vertex() reads a state written every
+  frame.
+
+The calls go through the node's property and method by name, so this branch builds without PR 448 and does nothing
+until both are in.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom

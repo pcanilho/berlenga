@@ -23,6 +23,7 @@
 #include "modules/world/world_contracts.h"
 #include "tree_generator.h"
 #include "vegetation_voxel_lod.h"
+#include "vegetation_motion_bound.h"
 #include "deer_beds.h"
 #include "fairy_rings.h"
 #include "vegetation_fire.h"
@@ -2190,6 +2191,7 @@ void GrassField3D::_update_mow_state(int p_day) {
 		meadows[i].rain_sent = meadows[i].rain;
 		img->set_pixel(int(i), 0, Color(meadows[i].current, meadows[i].row_angle, meadows[i].rain, 1.0f));
 	}
+	_motion_bump_tiles(); // the blades its state bends redraw their cached shadows
 	if (mow_state_texture.is_valid()) {
 		mow_state_texture->update(img);
 	} else {
@@ -2973,6 +2975,7 @@ void GrassField3D::_crop_ground_step() {
 				slot++;
 			}
 		}
+		_motion_bump_tiles();
 		if (crop_plots_texture.is_valid() && crop_plots_texture->get_size() == Vector2(256, 4)) {
 			crop_plots_texture->update(img);
 		} else {
@@ -3254,6 +3257,7 @@ void GrassField3D::_crop_uniforms(const Ref<ShaderMaterial> &p_material) const {
 	for (int i = 0; i < 64; i++) {
 		img->set_pixel(i, 0, Color(i >= 1 && uint32_t(i - 1) < plots.size() && i <= MAX_PLOTS ? plots[i - 1].current : crop_stage, 0, 0));
 	}
+	_motion_bump_tiles(); // the blades its state bends redraw their cached shadows
 	if (crop_stage_texture.is_valid()) {
 		crop_stage_texture->update(img);
 	} else {
@@ -4785,6 +4789,7 @@ void GrassField3D::_read_graze(TerrainDataMap3D *p_map) {
 		return;
 	}
 	const Ref<Image> img = Image::create_from_data(nx, ny, false, Image::FORMAT_RG8, data);
+	_motion_bump_tiles();
 	if (graze_texture.is_valid() && graze_nx == nx && graze_ny == ny) {
 		graze_texture->update(img);
 	} else {
@@ -5001,6 +5006,7 @@ void GrassField3D::_lodge_upload() {
 			img->set_pixel(x, y, Color(d.x * 0.5f + 0.5f, d.y * 0.5f + 0.5f, lodge_amt[i], 1.0f));
 		}
 	}
+	_motion_bump_tiles(); // the blades its state bends redraw their cached shadows
 	if (lodge_texture.is_valid()) {
 		lodge_texture->update(img);
 	} else {
@@ -5185,6 +5191,7 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			img->set_pixel(x, y, cells[y * FLOOD_N + x]);
 		}
 	}
+	_motion_bump_tiles();
 	if (flood_texture.is_valid() && flood_texture->get_width() == FLOOD_N) {
 		flood_texture->update(img);
 	} else {
@@ -5331,6 +5338,7 @@ void GrassField3D::_publish_burn_flush() {
 		w[i] = uint8_t(CLAMP(a < 0.0f ? 0.0f : 1.0f - Math::smoothstep(0.0f, 1.5f, a), 0.0f, 1.0f) * 255.0f + 0.5f);
 	}
 	const Ref<Image> img = Image::create_from_data(burn_nx, burn_ny, false, Image::FORMAT_R8, data);
+	_motion_bump_tiles();
 	if (burn_flush_texture.is_valid() && burn_flush_texture->get_width() == burn_nx && burn_flush_texture->get_height() == burn_ny) {
 		burn_flush_texture->update(img);
 	} else {
@@ -7713,6 +7721,63 @@ void GrassField3D::_trample_step(double p_delta) {
 	}
 }
 
+// The bound every swaying tile and ring declares: how far the blade shader moves a blade from rest in the strongest
+// wind the weather can blow here (WeatherMap3D.get_wind_speed_bound()), through get_bend_bounds(). Without a weather
+// map, or with a snowpack (it presses the sward without telling which blades), the hard caps, which hold whatever
+// presses the blades. Checked twice a second; it steps up at once and down only after a real drop.
+void GrassField3D::_motion_bound_step(double p_delta) {
+	motion_bound_clock -= p_delta;
+	if (motion_bound_clock > 0.0) {
+		return;
+	}
+	motion_bound_clock = 0.5;
+	float speed = 0.0f; // the hard caps
+	const WeatherMap3D *wm = WeatherMap3D::get_active();
+	const WorldSnow *snow = WorldContracts::snow();
+	if (wm && !(snow && snow->has_provider())) {
+		speed = MAX(wm->get_wind_speed_bound(), 0.01f);
+	}
+	motion_bound = VegetationMotionBound::settle(motion_bound, float(get_bend_bounds(speed)["offset"]));
+	for (KeyValue<Vector2i, Tile> &kv : tiles) {
+		VegetationMotionBound::set_bound(kv.value.mmi, motion_bound);
+	}
+	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
+		VegetationMotionBound::set_bound(kv.value.mmi, motion_bound);
+	}
+}
+
+void GrassField3D::_motion_bump_tiles() const {
+	for (const KeyValue<Vector2i, Tile> &kv : tiles) {
+		VegetationMotionBound::bump(kv.value.mmi);
+	}
+	for (const KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
+		VegetationMotionBound::bump(kv.value.mmi);
+	}
+}
+
+void GrassField3D::_motion_bump_rect(const Rect2 &p_rect) {
+	const auto meets = [&](GeometryInstance3D *p_gi) {
+		if (!p_gi || !p_gi->is_inside_tree()) {
+			return false;
+		}
+		const AABB box = p_gi->get_global_transform().xform(p_gi->get_aabb());
+		return Rect2(box.position.x, box.position.z, box.size.x, box.size.z).intersects(p_rect, true);
+	};
+	for (KeyValue<Vector2i, Tile> &kv : tiles) {
+		if (meets(kv.value.mmi)) {
+			VegetationMotionBound::bump(kv.value.mmi);
+		}
+	}
+	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
+		if (meets(kv.value.mmi)) {
+			VegetationMotionBound::bump(kv.value.mmi);
+		}
+	}
+	if (is_inside_tree()) {
+		VegetationMotionBound::bump_pressable_in(get_tree(), p_rect);
+	}
+}
+
 void GrassField3D::_trample_upload() {
 	if (material.is_null()) {
 		return;
@@ -7730,6 +7795,15 @@ void GrassField3D::_trample_upload() {
 	for (int i = 0; i < res * res; i++) {
 		w[i * 2 + 0] = Math::make_half_float(trample[i].x);
 		w[i * 2 + 1] = Math::make_half_float(trample[i].y);
+	}
+	{
+		// The texels this upload changes, in the world, redraw the cached shadows of what they bend: the tiles here
+		// and every pressable plant (PlantGenerator's shader reads the same map). A bent blade reaches past its root
+		// by its height.
+		Rect2 dirty;
+		if (VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty)) {
+			_motion_bump_rect(dirty.grow(MAX(blade_height.x, blade_height.y) * 1.2f));
+		}
 	}
 	if (trample_image.is_valid() && trample_image->get_width() == res) {
 		trample_image->set_data(res, res, false, Image::FORMAT_RGH, data);
@@ -7940,6 +8014,7 @@ void GrassField3D::_notification(int p_what) {
 			if (trample_enabled && !trample.is_empty() && !still_frozen) {
 				_trample_step(get_process_delta_time());
 			}
+			_motion_bound_step(get_process_delta_time());
 			if (lodging && cam) {
 				const WorldWeather *wm = WorldContracts::weather();
 				if (wm->has_provider()) {

@@ -538,7 +538,9 @@ bool SceneShaderForwardClustered::ShaderData::requires_custom_rt_hit_group() con
 }
 
 bool SceneShaderForwardClustered::ShaderData::is_animated() const {
-	return (uses_fragment_time && uses_discard) || (uses_vertex_time && uses_vertex);
+	// instance_state() (docs/ideas/gpu-driven-plants.md) writes a state the vertex() reads every frame, from TIME or
+	// not: such a material moves its vertices like one using TIME in vertex() (cached shadows redraw it).
+	return (uses_fragment_time && uses_discard) || (uses_vertex_time && uses_vertex) || instance_state.valid;
 }
 
 bool SceneShaderForwardClustered::ShaderData::casts_shadows() const {

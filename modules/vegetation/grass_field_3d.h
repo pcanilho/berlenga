@@ -252,6 +252,8 @@ private:
 	float trample_radius = 0.4f;
 	float trample_recovery = 6.0f; // Half-life in seconds.
 	LocalVector<Vector2> trample; // World xz bend per texel, length 0..1.
+	LocalVector<Vector2> trample_sent; // trample as last uploaded, to find the texels an upload changes
+	Vector2i trample_sent_origin;
 	Vector2i trample_origin; // World texel of the map's first texel.
 	bool trample_active = false;
 	Ref<Image> trample_image;
@@ -637,6 +639,13 @@ private:
 	void _trample_recenter(const Vector3 &p_center);
 	void _trample_step(double p_delta);
 	void _trample_upload();
+	// Motion bounds for cached sun shadows (vegetation_motion_bound.h): the tiles' and rings' bound follows the wind;
+	// a state texture rewritten (trample, mowing, crops, grazing, lodging, floods, burns) redraws their pages.
+	float motion_bound = -1.0f;
+	double motion_bound_clock = 0.0;
+	void _motion_bound_step(double p_delta);
+	void _motion_bump_tiles() const;
+	void _motion_bump_rect(const Rect2 &p_rect);
 
 protected:
 	void _notification(int p_what);
