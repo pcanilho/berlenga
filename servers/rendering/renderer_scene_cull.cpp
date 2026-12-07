@@ -1617,6 +1617,21 @@ void RendererSceneCull::instance_geometry_set_lightmap(RID p_instance, RID p_lig
 	}
 }
 
+// A new bound, or a change the caster's own version does not see (a state texture its material reads rewritten),
+// redraws the cached shadow pages it covers.
+void RendererSceneCull::instance_geometry_set_motion_bound(RID p_instance, float p_metres) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->vertex_motion_bound = p_metres;
+	instance->version++;
+}
+
+void RendererSceneCull::instance_geometry_bump_motion_version(RID p_instance) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+	instance->version++;
+}
+
 void RendererSceneCull::instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
@@ -1635,6 +1650,8 @@ void RendererSceneCull::instance_geometry_set_shader_parameter(RID p_instance, c
 	ERR_FAIL_NULL(instance);
 
 	instance->instance_uniforms.set(instance->self, p_parameter, p_value);
+	// A parameter may shape the caster (vertex code reads it): its cached shadow pages redraw.
+	instance->version++;
 }
 
 Variant RendererSceneCull::instance_geometry_get_shader_parameter(RID p_instance, const StringName &p_parameter) const {
@@ -2759,10 +2776,18 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 // A caster into a cached positional shadow: among the moving ones if it changed lately, is
 // skinned or morphed, is particles or has an animated material; else among the still ones.
 // The moving set's signature tells when one starts or stops moving.
-bool RendererSceneCull::_shadow_caster_moving(const Instance *p_instance, uint64_t p_frame) {
+// With a texel size (a cached cascade), a caster animated by its material alone whose vertices stay within
+// vertex_motion_bound of rest counts as still when the most it can move between two frames (twice the bound)
+// stays under half a texel: its cached shadow then differs from a redrawn one by less than the map resolves.
+bool RendererSceneCull::_shadow_caster_moving(const Instance *p_instance, uint64_t p_frame, real_t p_texel_size) {
 	const InstanceGeometryData *geom = static_cast<const InstanceGeometryData *>(p_instance->base_data);
-	return p_frame - p_instance->shadow_moved_frame < SHADOW_MOVING_FRAMES || geom->material_is_animated ||
-			p_instance->base_type == RSE::INSTANCE_PARTICLES || p_instance->mesh_instance.is_valid();
+	if (p_frame - p_instance->shadow_moved_frame < SHADOW_MOVING_FRAMES || p_instance->base_type == RSE::INSTANCE_PARTICLES || p_instance->mesh_instance.is_valid()) {
+		return true;
+	}
+	if (!geom->material_is_animated) {
+		return false;
+	}
+	return !(p_instance->vertex_motion_bound >= 0.0f && p_texel_size > 0.0 && 4.0 * p_instance->vertex_motion_bound < p_texel_size);
 }
 
 void RendererSceneCull::_shadow_caster_push(RendererSceneRender::RenderShadowData &p_shadow_data, Instance *p_instance, uint64_t &r_moving_signature) {
@@ -4132,7 +4157,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						const bool is_inactive_particle = (base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(idata.base_rid);
 						if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cull_data.cull->shadows[j].caster_mask) && !is_inactive_particle) {
 							if (cull_data.cull->shadows[j].cascades[k].cached) {
-								if (_shadow_caster_moving(idata.instance, frames_drawn)) {
+								if (_shadow_caster_moving(idata.instance, frames_drawn, cull_data.cull->motion_bound_still ? cull_data.cull->shadows[j].cascades[k].shadow_texel_size : 0.0)) {
 									if (cull_data.cull->shadows[j].cascades[k].masked) {
 										cull_result.directional_shadows[j].cascade_candidates[k].push_back({ idata.instance_geometry, _instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]) });
 									} else {
@@ -4424,6 +4449,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	// RT: build wider AABB cull volume for TLAS and light gathering.
 	cull.rt_enabled = p_reflection_probe.is_null() && scene_render->pathtracing_is_used(p_environment, p_viewport);
+	cull.motion_bound_still = GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cached_motion_bound");
 	if (cull.rt_enabled) {
 		float z_far = p_camera_data->main_projection.get_z_far();
 		// Off-screen geometry farther than this stays out of the trace (shadows, reflections, bounce).
