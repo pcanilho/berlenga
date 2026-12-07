@@ -132,6 +132,8 @@ void RendererCompositorRD::begin_frame(double frame_step) {
 	canvas->set_time(time);
 	scene->set_time(time, frame_step);
 
+	mesh_storage->meshlets_process();
+
 	Streamline::get_singleton()->emit_marker(STREAMLINE_MARKER_BEGIN_RENDER);
 }
 
