@@ -1554,6 +1554,7 @@ MaterialStorage::MaterialStorage() {
 
 		actions.renames["COLOR"] = "color";
 		actions.renames["ALPHA"] = "alpha";
+		actions.renames["REPROJECTION_DEPTH"] = "reprojection_depth";
 		actions.renames["EYEDIR"] = "cube_normal";
 		actions.renames["POSITION"] = "position";
 		actions.renames["SKY_COORDS"] = "panorama_coords";

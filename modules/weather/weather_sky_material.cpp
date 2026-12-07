@@ -2351,6 +2351,7 @@ void sky() {
 			vec3 t_front;
 			vec3 front = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, cloud_depth, atmo_cloud_air_steps, 0.5, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_front).rgb;
 			COLOR = ((1.0 - clouds.a) * (front + town_air_glow(POSITION, rd, cloud_depth)) + t_front * clouds.rgb) * exposure + air.rgb * clouds.a;
+			REPROJECTION_DEPTH = cloud_depth; // the 8x8 and 16x16 reprojection follows each pixel's clouds at their distance
 		} else {
 			COLOR = air.rgb;
 		}
@@ -2433,6 +2434,7 @@ void sky() {
 		vec4 clouds = march_clouds(POSITION, rd, sun_dir, sun_radiance, ambient_top, ambient_bottom, AT_CUBEMAP_PASS ? cloud_radiance_steps : cloud_steps, jitter, pixel_angle, cloud_depth);
 		COLOR = clouds.rgb;
 		ALPHA = clouds.a;
+		REPROJECTION_DEPTH = clouds.a < 0.999 ? cloud_depth : 0.0;
 	} else {
 		vec3 air = LIGHT0_ENABLED ? atmosphere(EYEDIR, sun_dir, light_energy, LIGHT0_COLOR, LIGHT0_SIZE, true) : vec3(0.0);
 		vec3 glow = vec3(0.0);
