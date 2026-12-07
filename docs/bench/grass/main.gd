@@ -279,6 +279,7 @@ const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realt
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
+var _shot_cover_saved := -1.0 # the weather map's cloud_cover before a shot's sky-params cloud_cover
 var _shot_set_saved := {} # setting path -> the launch's value, while a shot overrides it
 var _shots: Array = []
 var _shot_i := 0
@@ -925,6 +926,13 @@ func _ready() -> void:
 			wm.rain_curtains = not OS.get_environment("GRASS_DIAG").contains("noshower")
 			if OS.get_environment("GRASS_DIAG").contains("noaerosol"):
 				wm.aerosol_haze = false
+		# --sky-params=cloud_cover:X goes to the weather map: it pushes its own cover to the sky every update (a
+		# quarter second), so a cover set on the sky alone lasted only to the first one.
+		for a in OS.get_cmdline_user_args():
+			if a.begins_with("--sky-params="):
+				for pair in a.substr(13).split(","):
+					if pair.begins_with("cloud_cover:"):
+						wm.cloud_cover = float(pair.split(":")[1])
 		if wm != season_map:
 			add_child(wm)
 		else:
@@ -4649,6 +4657,22 @@ func _apply_shot_scene(p_shot: Dictionary) -> void:
 				_shot_sky_saved[nv[0]] = _shot_sky.get_shader_parameter(nv[0])
 				_shot_sky.set_shader_parameter(nv[0], float(nv[1]))
 	if _shot_wm:
+		# cloud_cover is the weather map's (it pushes its own to the sky every update, and eases toward a new value):
+		# set there and snapped, put back the same way for the next shot.
+		var cover := -1.0
+		if p_shot.has("sky-params"):
+			for pair in String(p_shot["sky-params"]).split(","):
+				if pair.begins_with("cloud_cover:"):
+					cover = float(pair.split(":")[1])
+		if _shot_cover_saved >= 0.0 and cover < 0.0:
+			_shot_wm.cloud_cover = _shot_cover_saved
+			_shot_cover_saved = -1.0
+			_shot_wm.snap_to_settings()
+		elif cover >= 0.0:
+			if _shot_cover_saved < 0.0:
+				_shot_cover_saved = _shot_wm.cloud_cover
+			_shot_wm.cloud_cover = cover
+			_shot_wm.snap_to_settings()
 		_shot_wm.sky_view_table = not (p_shot.has("no-sky-view-table") or args.has("--no-sky-view-table"))
 		_shot_wm.cloud_cell_mask = not (p_shot.has("no-cell-mask") or args.has("--no-cell-mask"))
 	if Engine.has_singleton("Streamline"):
