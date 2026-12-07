@@ -21,8 +21,17 @@
 // Surfaces fogged to under RT_RC_FOG_MIN_TRANSMITTANCE do not train (the division would raise
 // the half-float payload's rounding), and a fog-disabled material neither reads nor trains.
 //
+// A path the cache will end need not run its surface's material at all: the cell's light is all it adds. So a
+// bounce hit tries the cell before the material (rt_rc_end_before_material(), closest hit), where the roughness
+// test cannot run yet. Instead the cell remembers when a path that ran its material last met a surface too shiny to
+// cache in it (RT_RC_SHINY_HOLD frames), and only cells that have seen none are read that early; any other cell is
+// read after the material, as before (rendering/pathtracing/radiance_cache_before_material, RT_PARAM 107, turns the
+// early read off). This is how NVIDIA's SHaRC (RTXGI) and Lumen's surface cache save the material and lighting work
+// at the hits they end (docs/ideas/pt-bounce-cost.md).
+//
 // Entry, 16 uints: key, frame last written, two accumulators of fixed-point RGB plus a
-// count, then the mean RGB and its sample count as floats.
+// count, the frame (+1) a path last met a shiny surface in the cell (0: never), one free,
+// then the mean RGB and its sample count as floats.
 
 #define RT_RC_BINDING 45
 layout(set = 0, binding = RT_RC_BINDING, std430) coherent buffer RadianceCacheBuffer {
@@ -42,6 +51,7 @@ rt_rc;
 #define RT_RC_STALE 32u // frames unwritten before a cell may be taken by another key
 #define RT_RC_TRAIN_EVERY 8u // one pixel in this many trains the cache
 #define RT_RC_MIN_ROUGHNESS 0.4 // shinier surfaces trace on: the cache holds no view direction
+#define RT_RC_SHINY_HOLD 64u // frames a shiny surface keeps its cell from being read before the material
 
 #define RT_RC_FOG_MIN_TRANSMITTANCE 0.25 // more fogged surfaces do not train
 
@@ -95,14 +105,20 @@ uint rt_rc_home(uint p_key) {
 	return rt_rc_hash(p_key ^ 0x27d4eb2fu) % RT_RC_ENTRIES;
 }
 
-// The cell's mean radiance, w = 0 when it has too few samples.
-vec4 rt_rc_read(vec3 p, vec3 N) {
+// The cell's mean radiance, w = 0 when it has too few samples. r_base: the cell's entry (its first word), ~0u when it
+// has none; r_shiny: a path met a surface too shiny to cache in it within the last RT_RC_SHINY_HOLD frames.
+vec4 rt_rc_lookup(vec3 p, vec3 N, out uint r_base, out bool r_shiny) {
+	r_base = 0xffffffffu;
+	r_shiny = false;
 	uint key = rt_rc_key(p, N);
 	uint s = rt_rc_home(key);
 	for (uint i = 0u; i < RT_RC_PROBES; i++) {
 		uint base = s * RT_RC_ENTRY_UINTS;
 		uint k = rt_rc.data[base];
 		if (k == key) {
+			r_base = base;
+			uint shiny = rt_rc.data[base + 10u];
+			r_shiny = shiny != 0u && rt_rc_frame() + 1u - shiny < RT_RC_SHINY_HOLD;
 			float n = uintBitsToFloat(rt_rc.data[base + 15u]);
 			if (n < RT_RC_MIN_SAMPLES) {
 				return vec4(0.0);
@@ -135,6 +151,7 @@ void rt_rc_write(vec3 p, vec3 N, vec3 p_radiance, inout uint rng_state) {
 		} else if (!ours && frame - rt_rc.data[base + 1u] > RT_RC_STALE) {
 			// Unwritten for a while: hand the slot to this cell, from an empty mean.
 			if (atomicCompSwap(rt_rc.data[base], k, key) == k) {
+				rt_rc.data[base + 10u] = 0u;
 				rt_rc.data[base + 15u] = floatBitsToUint(0.0);
 				ours = true;
 			}
