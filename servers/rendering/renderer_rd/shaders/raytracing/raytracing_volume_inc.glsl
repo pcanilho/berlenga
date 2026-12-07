@@ -45,6 +45,7 @@ layout(set = 0, binding = 49, std430) restrict readonly buffer RTVolumeParamsBuf
 #define RTV_LOCATION_OFFSET (rt_volume.level[3].w)
 #define RTV_BLOCK_LEVEL_OFFSET_GLOBAL (rt_volume.level[4].z)
 #define RTV_DIM_INV (uintBitsToFloat(rt_volume.level[7].xyz))
+#define RTV_NUM_LOCATIONS (rt_volume.level[1].w)
 #define RTV_NO_BLOCK 0xFFFFFFFFu
 
 bool rt_volume_enabled() {
@@ -57,6 +58,11 @@ uint rt_volume_location_to_block(ivec4 p_loc) {
 	uint bucket1d = (bucket.z << RTV_TABLE_DIM_BITS_XY) | (bucket.y << RTV_TABLE_DIM_BITS_X) | bucket.x;
 	uint range_begin = rt_volume_table[(bucket1d << 1u) + 0u];
 	uint range_end = rt_volume_table[(bucket1d << 1u) + 1u];
+	// A valid bucket never runs past the live locations (Flow's own readers test the index against numLocations),
+	// nor past the table. Bounded here so a table that does not match these params (a buffer reused under the trace)
+	// cannot keep a ray tracing dispatch looping for billions of steps until the device is lost.
+	uint table_locations = uint(rt_volume_table.length()) > RTV_LOCATION_OFFSET ? (uint(rt_volume_table.length()) - RTV_LOCATION_OFFSET) >> 2u : 0u;
+	range_end = min(range_end, min(RTV_NUM_LOCATIONS, table_locations));
 	for (uint b = range_begin; b < range_end; b++) {
 		uint i = (b << 2u) + RTV_LOCATION_OFFSET;
 		if (int(rt_volume_table[i + 0u]) == p_loc.x && int(rt_volume_table[i + 1u]) == p_loc.y && int(rt_volume_table[i + 2u]) == p_loc.z && int(rt_volume_table[i + 3u]) == p_loc.w) {
