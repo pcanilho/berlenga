@@ -189,6 +189,9 @@
 		<member name="far_start_from_vegetation" type="bool" setter="set_far_start_from_vegetation" getter="is_far_start_from_vegetation" default="true">
 			If [code]true[/code], the far blend ends where a streaming [VegetationField3D]'s placed plants end (the global shader parameter [code]vegetation_near_radius[/code]): it starts at that radius less [member far_fade]. With no field streaming it uses [member far_start].
 		</member>
+		<member name="bounce_lod" type="bool" setter="set_bounce_lod" getter="is_bounce_lod" default="true">
+			If [code]true[/code], where a path traced ray reaches the ground after a diffuse bounce, the ground's detail is filtered over the area that ray's sample stands for ([code]RAY_PATH_FOOTPRINT[/code]), so it is drawn as its mean, as from afar, and costs less. Camera rays and reflections keep full detail. Raster is unaffected.
+		</member>
 		<member name="burn_scan" type="TerrainMaterialLayer" setter="set_overlay" getter="get_overlay">
 			Burn scars on soil and alluvium (WorldFire's burn age): charred ground, fading as the cover regrows.
 		</member>
