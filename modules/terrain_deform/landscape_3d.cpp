@@ -26,6 +26,7 @@
 #include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_contracts.h"
 
+#include "core/config/project_settings.h"
 #include "core/math/geometry_2d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -308,17 +309,64 @@ void Landscape3D::_crease_indices_at(int p_gx, int p_gz, int p_step, int p_level
 
 // Height range and, per level, the largest gap between that level's triangles and the level 0 heights under them,
 // for the (chunk_quads + 1)^2 heights at p_h, rows p_stride apart. Safe on worker threads.
-void Landscape3D::_measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max, int p_lattice) const {
+void Landscape3D::_measure(const float *p_h, int p_stride, float *r_error, float &r_min, float &r_max, int p_lattice, SteepCells *r_steep) const {
+	constexpr int SC = STEEP_CELLS * STEEP_CELLS;
 	float lo = 1e30f, hi = -1e30f;
+	float step[SC] = {};
+	float slo[4][SC], shi[4][SC];
+	uint8_t face[SC] = {};
+	for (int k = 0; k < 4; k++) {
+		for (int i = 0; i < SC; i++) {
+			slo[k][i] = 1e30f;
+			shi[k][i] = -1e30f;
+		}
+	}
+	const float run = float(p_lattice * spacing);
+	const float face_step = 0.84f * run; // tan 40 degrees
+	// A steep step's two ends into its side's range (falling toward +x: the face looks +x, side 0).
+	auto steep_step = [&](int p_ci, float p_a, float p_b, int p_side) {
+		face[p_ci] |= uint8_t(1 << p_side);
+		slo[p_side][p_ci] = MIN(slo[p_side][p_ci], MIN(p_a, p_b));
+		shi[p_side][p_ci] = MAX(shi[p_side][p_ci], MAX(p_a, p_b));
+	};
 	for (int z = 0; z <= chunk_quads; z += p_lattice) {
+		const int sz = MIN(z * STEEP_CELLS / chunk_quads, STEEP_CELLS - 1);
 		for (int x = 0; x <= chunk_quads; x += p_lattice) {
 			const float h = p_h[z * p_stride + x];
 			lo = MIN(lo, h);
 			hi = MAX(hi, h);
+			const int ci = sz * STEEP_CELLS + MIN(x * STEEP_CELLS / chunk_quads, STEEP_CELLS - 1);
+			float &st = step[ci];
+			if (x + p_lattice <= chunk_quads) {
+				const float n = p_h[z * p_stride + x + p_lattice];
+				st = MAX(st, Math::abs(n - h));
+				if (Math::abs(n - h) > face_step) {
+					steep_step(ci, h, n, n < h ? 0 : 1);
+				}
+			}
+			if (z + p_lattice <= chunk_quads) {
+				const float n = p_h[(z + p_lattice) * p_stride + x];
+				st = MAX(st, Math::abs(n - h));
+				if (Math::abs(n - h) > face_step) {
+					steep_step(ci, h, n, n < h ? 2 : 3);
+				}
+			}
 		}
 	}
 	r_min = lo;
 	r_max = hi;
+	if (r_steep) {
+		const float span = MAX(hi - lo, 1e-6f);
+		for (int i = 0; i < SC; i++) {
+			r_steep->angle[i] = uint8_t(CLAMP(Math::ceil(Math::atan(step[i] / run) / float(Math::PI * 0.5) * 255.0f), 0.0f, 255.0f));
+			r_steep->face[i] = face[i];
+			for (int k = 0; k < 4; k++) {
+				const bool any = slo[k][i] <= shi[k][i];
+				r_steep->lo[k][i] = any ? uint8_t(CLAMP(Math::floor((slo[k][i] - lo) / span * 255.0f), 0.0f, 255.0f)) : 0;
+				r_steep->hi[k][i] = any ? uint8_t(CLAMP(Math::ceil((shi[k][i] - lo) / span * 255.0f), 0.0f, 255.0f)) : 0;
+			}
+		}
+	}
 	r_error[0] = 0.0f;
 	for (int l = 1; l < levels; l++) {
 		const int s = 1 << l;
@@ -397,10 +445,10 @@ void Landscape3D::_measure_chunk(int p_cx, int p_cz) {
 				b[j * row + i] = _coarse_h(p_cx * chunk_quads + i, p_cz * chunk_quads + j);
 			}
 		}
-		_measure(b.ptr(), row, c.error, c.min_h, c.max_h, 4);
+		_measure(b.ptr(), row, c.error, c.min_h, c.max_h, 4, &c.steep);
 		return;
 	}
-	_measure(heights.ptr() + size_t(p_cz) * chunk_quads * gw + size_t(p_cx) * chunk_quads, gw, c.error, c.min_h, c.max_h);
+	_measure(heights.ptr() + size_t(p_cz) * chunk_quads * gw + size_t(p_cx) * chunk_quads, gw, c.error, c.min_h, c.max_h, 1, &c.steep);
 }
 
 void Landscape3D::_measure_task(uint32_t p_index, void *p_userdata) {
@@ -879,6 +927,13 @@ void Landscape3D::_apply_target() {
 		}
 		e->users++;
 		e->last_used = frame;
+		if (virtual_texture.is_valid()) {
+			// As for a chunk (_set_chunk_mesh): a tile is off the reference grid by its own error.
+			const Tile &tl = tiles[d][ti];
+			const real_t tsize = chunk_quads * spacing * real_t(1 << d);
+			const Vector3 tc = _tile_corner(d, ti);
+			virtual_texture->invalidate_geometry(Rect2(tc.x, tc.z, tsize, tsize).grow(spacing), MAX(tl.geo + tl.cerr, real_t(spacing * 0.25)));
+		}
 		td.mesh_key = key;
 		td.mask = target_tile_masks[k];
 		if (bk > 0) {
@@ -1962,6 +2017,21 @@ void Landscape3D::_set_chunk_mesh(int p_chunk, int p_level, int p_mask) {
 	}
 	e->users++;
 	e->last_used = frame;
+	if (virtual_texture.is_valid()) {
+		// The VT's pages hold the mesh as drawn when they baked. The same heights at another level move the surface
+		// by at most the two levels' errors (and the relief, drawn at level 0 only); new heights or a chunk drawn
+		// anew, by anything.
+		real_t change = 1e9;
+		if (c.mesh_key != UINT64_MAX && (c.mesh_key >> 36) == (key >> 36)) {
+			change = MAX(c.error[MIN(c.lod, 7)], c.error[MIN(p_level, 7)]);
+			if (MIN(c.lod, p_level) == 0) {
+				change = MAX(change, MAX(cliff_relief, bank_relief));
+			}
+		}
+		const real_t size = chunk_quads * spacing;
+		const Rect2 r(origin.x + (p_chunk % cw) * size, origin.y + (p_chunk / cw) * size, size, size);
+		virtual_texture->invalidate_geometry(r.grow(spacing + MAX(cliff_relief, bank_relief)), change);
+	}
 	c.mesh_key = key;
 	c.lod = p_level;
 	c.mask = p_mask;
@@ -3575,6 +3645,11 @@ void Landscape3D::_refresh_area() {
 		return;
 	}
 	_cancel_tiles(); // they read the 4 m grid this changes
+	// The pages over the touched ground bake again. The margin covers what the blend reads around a point: the
+	// relief's own reach (cliff and bank relief) and the layers' neighbourhood filters.
+	if (virtual_texture.is_valid()) {
+		virtual_texture->invalidate(area.grow(8.0 + MAX(cliff_relief, bank_relief)));
+	}
 	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(source.is_empty() ? nullptr : get_node_or_null(source));
 	if (!gen || !gen->has_result()) {
 		rebuild();
@@ -4214,7 +4289,7 @@ void Landscape3D::_height_task(uint32_t p_index, void *p_userdata) {
 	const TerrainGenerator3D *gen = static_cast<const TerrainGenerator3D *>(p_userdata);
 	HeightJob &job = height_jobs[p_index];
 	_read_page(job.chunk, gen, job.h);
-	_measure(job.h.ptr(), chunk_quads + 1, job.error, job.min_h, job.max_h);
+	_measure(job.h.ptr(), chunk_quads + 1, job.error, job.min_h, job.max_h, 1, &job.steep);
 }
 
 // A chunk's heights in full: the page from the world cache when it holds it (paged), else read and (paged) stored.
@@ -4399,6 +4474,7 @@ void Landscape3D::_finish_heights(bool p_wait) {
 		memcpy(c.error, job.error, sizeof(c.error));
 		c.min_h = job.min_h;
 		c.max_h = job.max_h;
+		c.steep = job.steep;
 		_occ_mark(job.chunk);
 		_refresh_tile_stats(job.chunk);
 		c.loading = false;
@@ -5030,6 +5106,10 @@ Callable Landscape3D::get_rebuild_button() {
 bool Landscape3D::rebuild() {
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	rebuild_pending = false;
+	// The whole ground may change: no page is read again until it is baked again (coarse level first).
+	if (virtual_texture.is_valid()) {
+		virtual_texture->invalidate(Rect2(-1e9, -1e9, 2e9, 2e9));
+	}
 	WorldProgress progress("landscape", RTR("Building the ground"), 100);
 	clear();
 	// Valid points from the source (vw x vh), then the grid rounded up to whole chunks, clamped at the far edges.
@@ -5352,6 +5432,176 @@ PackedVector3Array Landscape3D::get_drawn_triangles() const {
 }
 
 // Level 0 ground under a global point, bilinear between the grid heights.
+Landscape3D *Landscape3D::vt_owner = nullptr;
+
+// The ground material's virtual texture (docs/ideas/terrain-virtual-texture.md): pages of its layer blend round the
+// camera, baked by the material's bake pass and read by every pass in place of the blend.
+// The virtual texture's side pages finer than its cells: the height range and steep faces' sides from the grid
+// points round p_rect (one point past each edge, so a face across the edge counts), widened by the relief.
+void Landscape3D::_vt_fine_range(void *p_self, const Rect2 &p_rect, float &r_lo, float &r_hi, float *r_side_lo, float *r_side_hi, uint8_t &r_face) {
+	const Landscape3D *self = static_cast<const Landscape3D *>(p_self);
+	const real_t sp = self->spacing;
+	const int x0 = CLAMP(int(Math::floor((p_rect.position.x - self->vt_grid_origin.x) / sp)), 0, self->gw - 1);
+	const int z0 = CLAMP(int(Math::floor((p_rect.position.y - self->vt_grid_origin.z) / sp)), 0, self->gh - 1);
+	const int x1 = CLAMP(int(Math::ceil((p_rect.get_end().x - self->vt_grid_origin.x) / sp)), 0, self->gw - 1);
+	const int z1 = CLAMP(int(Math::ceil((p_rect.get_end().y - self->vt_grid_origin.z) / sp)), 0, self->gh - 1);
+	float lo = 1e30f, hi = -1e30f;
+	float slo[4] = { 1e30f, 1e30f, 1e30f, 1e30f }, shi[4] = { -1e30f, -1e30f, -1e30f, -1e30f };
+	uint8_t face = 0;
+	const float face_step = 0.84f * float(sp); // tan 40 degrees, as _measure()
+	auto steep_step = [&](float p_a, float p_b, int p_side) {
+		face |= uint8_t(1 << p_side);
+		slo[p_side] = MIN(slo[p_side], MIN(p_a, p_b));
+		shi[p_side] = MAX(shi[p_side], MAX(p_a, p_b));
+	};
+	for (int z = z0; z <= z1; z++) {
+		for (int x = x0; x <= x1; x++) {
+			const float h = self->_h(x, z);
+			lo = MIN(lo, h);
+			hi = MAX(hi, h);
+			if (x < x1) {
+				const float n = self->_h(x + 1, z);
+				if (Math::abs(n - h) > face_step) {
+					steep_step(h, n, n < h ? 0 : 1);
+				}
+			}
+			if (z < z1) {
+				const float n = self->_h(x, z + 1);
+				if (Math::abs(n - h) > face_step) {
+					steep_step(h, n, n < h ? 2 : 3);
+				}
+			}
+		}
+	}
+	const float margin = float(MAX(self->cliff_relief, self->bank_relief)) + 0.5f;
+	const float y = float(self->vt_grid_origin.y);
+	r_lo = lo + y - margin;
+	r_hi = hi + y + margin;
+	for (int k = 0; k < 4; k++) {
+		r_side_lo[k] = slo[k] + y - margin;
+		r_side_hi[k] = shi[k] + y + margin;
+	}
+	r_face = face;
+}
+
+void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
+	ProjectSettings *ps = ProjectSettings::get_singleton();
+	const bool want = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/enabled") && material.is_valid() && material->get_class_name() == StringName("TerrainMaterial3D") && !chunks.is_empty() && is_visible_in_tree() && get_world_3d().is_valid() && p_camera && p_camera->get_viewport();
+	if (!want || (vt_owner && vt_owner != this)) {
+		if (vt_owner == this) {
+			_clear_virtual_texture();
+		}
+		return;
+	}
+	vt_owner = this;
+	if (virtual_texture.is_null()) {
+		virtual_texture.instantiate();
+		virtual_texture->set_fine_range(&Landscape3D::_vt_fine_range, this);
+	}
+	// A new ground material, or a change to this one (its layers, scans, season), bakes every page again.
+	if (vt_material != material) {
+		const Callable changed = callable_mp(this, &Landscape3D::_vt_material_changed);
+		if (vt_material.is_valid() && vt_material->is_connected(CoreStringName(changed), changed)) {
+			vt_material->disconnect(CoreStringName(changed), changed);
+		}
+		vt_material = material;
+		vt_material->connect(CoreStringName(changed), changed);
+		virtual_texture->invalidate_all();
+	}
+	virtual_texture->set_atlas_pages(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/cache_pages")));
+	virtual_texture->set_bake_budget(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/bake_budget")));
+	virtual_texture->set_compress(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/compression")));
+	const bool side_pages = bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/side_pages"));
+	virtual_texture->set_side_pages(side_pages);
+	// Without side pages a page from above stretches down a cliff: faces past 50 degrees keep the blend per pixel.
+	const float max_slope = float(ps->get_setting_with_override("rendering/terrain/virtual_texture/max_slope"));
+	virtual_texture->set_max_slope(side_pages ? max_slope : MIN(max_slope, 50.0f));
+	// The scans' anisotropic filtering (the project's level, 2^n), within what the pages' borders allow.
+	virtual_texture->set_anisotropy(float(1 << CLAMP(int(ps->get_setting_with_override("rendering/textures/default_filters/anisotropic_filtering_level")), 0, 4)));
+	const Transform3D gx = get_global_transform();
+	vt_grid_origin = Vector3(gx.origin.x + origin.x, gx.origin.y, gx.origin.z + origin.y);
+	// The world's plan from the chunk grid (fixed between rebuilds; the meshes' bounds move as LODs and tiles build,
+	// and a new plan drops every page), its height range from the bounds.
+	const AABB bounds = gx.xform(get_aabb());
+	const real_t grid_cs = chunk_quads * spacing;
+	const AABB world(Vector3(gx.origin.x + origin.x, bounds.position.y, gx.origin.z + origin.y), Vector3(cw * grid_cs, bounds.size.y, ch * grid_cs));
+	// The chunks' height ranges (every 30 frames: they change only as heights stream in or are edited), widened by
+	// the relief the mesh carries (cliff and bank relief, terracettes).
+	if (vt_heights_frame == 0 || frame - vt_heights_frame >= 30) {
+		vt_heights_frame = frame;
+		TerrainVirtualTexture::HeightGrid hg;
+		hg.width = cw;
+		hg.height = ch;
+		const real_t cs = chunk_quads * spacing;
+		hg.rect = Rect2(Vector2(gx.origin.x + origin.x, gx.origin.z + origin.y), Vector2(cw * cs, ch * cs));
+		hg.lo.resize(cw * ch);
+		hg.hi.resize(cw * ch);
+		hg.tan_width = cw * STEEP_CELLS;
+		hg.tan_height = ch * STEEP_CELLS;
+		const int sub_n = hg.tan_width * hg.tan_height;
+		hg.tan.resize(sub_n);
+		hg.face.resize(sub_n);
+		hg.sub_lo.resize(sub_n * 4);
+		hg.sub_hi.resize(sub_n * 4);
+		for (int k = 0; k < sub_n; k++) {
+			hg.tan[k] = 0.0f;
+			hg.face[k] = 0;
+			for (int sd = 0; sd < 4; sd++) {
+				hg.sub_lo[sd * sub_n + k] = 0.0f;
+				hg.sub_hi[sd * sub_n + k] = 0.0f;
+			}
+		}
+		const float margin = float(MAX(cliff_relief, bank_relief)) + 2.0f;
+		hg.world_lo = 1e30f;
+		hg.world_hi = -1e30f;
+		for (int i = 0; i < cw * ch && i < int(chunks.size()); i++) {
+			hg.lo[i] = chunks[i].min_h + float(gx.origin.y) - margin;
+			hg.hi[i] = chunks[i].max_h + float(gx.origin.y) + margin;
+			const int cx = i % cw, cz = i / cw;
+			const SteepCells &sc = chunks[i].steep;
+			const float span = chunks[i].max_h - chunks[i].min_h;
+			for (int k = 0; k < STEEP_CELLS * STEEP_CELLS; k++) {
+				const int si = (cz * STEEP_CELLS + k / STEEP_CELLS) * hg.tan_width + cx * STEEP_CELLS + k % STEEP_CELLS;
+				hg.tan[si] = Math::tan(MIN(float(sc.angle[k]) / 255.0f, 0.995f) * float(Math::PI * 0.5));
+				hg.face[si] = sc.face[k];
+				for (int sd = 0; sd < 4; sd++) {
+					hg.sub_lo[sd * sub_n + si] = chunks[i].min_h + span * float(sc.lo[sd][k]) / 255.0f + float(gx.origin.y) - margin;
+					hg.sub_hi[sd * sub_n + si] = chunks[i].min_h + span * float(sc.hi[sd][k]) / 255.0f + float(gx.origin.y) + margin;
+				}
+			}
+			hg.world_lo = MIN(hg.world_lo, hg.lo[i]);
+			hg.world_hi = MAX(hg.world_hi, hg.hi[i]);
+		}
+		virtual_texture->set_heights(hg);
+	}
+	const Projection pr = p_camera->get_camera_projection();
+	const real_t vp_h = p_camera->get_viewport()->get_visible_rect().size.y;
+	virtual_texture->update(get_world_3d()->get_scenario(), material->get_rid(), world, p_camera->get_global_transform(), pr, vp_h);
+}
+
+void Landscape3D::_vt_material_changed() {
+	if (virtual_texture.is_valid()) {
+		virtual_texture->invalidate_all();
+	}
+}
+
+void Landscape3D::_clear_virtual_texture() {
+	if (virtual_texture.is_valid()) {
+		virtual_texture->clear();
+	}
+	if (vt_material.is_valid()) {
+		const Callable changed = callable_mp(this, &Landscape3D::_vt_material_changed);
+		if (vt_material->is_connected(CoreStringName(changed), changed)) {
+			vt_material->disconnect(CoreStringName(changed), changed);
+		}
+		vt_material.unref();
+	}
+	if (vt_owner == this) {
+		vt_owner = nullptr;
+	}
+	vt_heights_frame = 0;
+}
+
 real_t Landscape3D::get_height(const Vector3 &p_position) const {
 	RWLockRead hl(heights_lock);
 	if (!_has_heights()) {
@@ -6067,6 +6317,7 @@ void Landscape3D::_notification(int p_what) {
 			_clear_stand_map();
 			_clear_relief_map();
 			_clear_cliff_map();
+			_clear_virtual_texture();
 			if (relief_registered) {
 				WorldContracts::unregister_relief(this);
 				relief_registered = false;
@@ -6140,6 +6391,7 @@ void Landscape3D::_notification(int p_what) {
 			}
 			if (cam) {
 				_update_stand_map(cam->get_global_transform().origin);
+				_update_virtual_texture(cam);
 				const uint64_t rt0 = OS::get_singleton()->get_ticks_usec();
 				_update_relief_map(cam->get_global_transform().origin);
 				const double rms = double(OS::get_singleton()->get_ticks_usec() - rt0) / 1000.0;
@@ -6262,6 +6514,7 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_chunk_lod_error", "chunk", "level"), &Landscape3D::get_chunk_lod_error);
 	ClassDB::bind_method(D_METHOD("get_chunk_triangles", "chunk"), &Landscape3D::get_chunk_triangles);
 	ClassDB::bind_method(D_METHOD("get_height", "global_position"), &Landscape3D::get_height);
+	ClassDB::bind_method(D_METHOD("get_virtual_texture"), &Landscape3D::get_virtual_texture);
 	ClassDB::bind_method(D_METHOD("get_aabb"), &Landscape3D::get_aabb);
 	ClassDB::bind_method(D_METHOD("get_stats"), &Landscape3D::get_stats);
 

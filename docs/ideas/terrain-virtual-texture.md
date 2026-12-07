@@ -168,4 +168,157 @@ What changes in the design:
 
 ## Results
 
-(none yet)
+Built on branch claude/project-thread-0w9aor (620a0fb8, cadd9189), 6 Dec.
+
+- **Engine.** `RenderingServer::scenario_bake_material` draws one material's instances in a region through an
+  orthographic camera (render_material's bake pass). Material shaders get `IN_BAKE_PASS` and `BAKE_OUTPUT0..3`
+  (four attachments, formats of our choosing) and `IN_DEPTH_ONLY_PASS` (shadow and plain depth passes, so the
+  colour work can be skipped there). Godot's shader preprocessor resolves `#if` itself, so `MODE_*` defines never
+  reach material code; the bake pass is a flag in the scene data on the material variant.
+- **What the pages hold.** The blend through rock detail ("head"): albedo's square root and roughness (BC3); the
+  normal's x and z (BC5); porosity and a baked flag; the rock, scree, sand and bare shares; the gully floor and the
+  moraine's stones over the turf (BC5 pairs). 6 bytes a texel, 240 MB at 24 x 24 pages (raw RGBA8: 640 MB).
+  Compressed on the GPU as each page bakes with betsy's BC1 and BC4 shaders, stitched into BC3 and BC5.
+- **Per pixel still.** Everything after the head (grains, grass tint, far blend, deformation, stands, frost,
+  contact, far stones, wetness, snow, canopy, sky occlusion, glitter). Faces past `max_slope` (50 degrees), cliff
+  and bank relief, near scree parallax, moraine stones and opened ground take the whole blend per pixel.
+- **Sampling.** The level from the ray-cone ellipse (anisotropy up to the project's level, capped by the 4-texel
+  border); both levels around the footprint always read (one copy of the reads: the hit shader with two copies took
+  10 minutes to compile on software Vulkan); the page's v runs toward -z (found with a bake that wrote its world
+  position). The indirection is one 2D texture because the path tracer's bindless textures are 2D only.
+- **Invalidation.** Ground touch-ups rebake the pages under them (margin: the relief's reach plus 8 m); a rebuild or
+  any change to the ground material rebakes all, the coarsest level first, with the blend per pixel until it is
+  back.
+
+Checks on software Vulkan, river valley template step 1, 960 x 540, raster:
+- Setting off: pixel-identical to main (the page reads are left out of the shader at code generation). First-frame
+  compile 3.7 min, as main.
+- On vs per-pixel: mean difference 0.89/255, p99 4.7, at texel level. The pages read slightly sharper near the
+  camera: hardware anisotropic filtering along the view, where the per-pixel blend prefilters by the footprint's
+  long axis.
+- Compressed vs raw pages: 0.32/255 mean, p99 1.7.
+- 319 pages resident over 11 levels for that view.
+
+PC jobs: /mnt/project-files/fork/pc-jobs/next-batch-terrain-vt.md (S1 raster and PT, on, off, raw).
+
+Global changes (the material's layers, scans, season) mark every page stale: the old page is read until it is
+rebaked within the budget, after the missing pages, coarse levels first, so the frame never falls back to the
+per-pixel blend everywhere at once. Ground edits and rebuilds drop the pages under them at once (exact).
+
+## Follow-ups (cloud research, 6 Dec)
+
+### Cache size by quality
+
+Memory at 6 bytes a texel (BC3 + 5 x BC5), 264-texel slots:
+
+| Pages a side | Slots | VRAM | Note |
+|---|---|---|---|
+| 13 | 169 | 71 MB | CoD's very low tier |
+| 18 | 324 | 135 MB | |
+| 24 | 576 | 241 MB | default |
+| 32 | 1024 | 428 MB | |
+| 42 | 1764 | 738 MB | CoD's ultra tier |
+
+- The river valley view at 960 x 540 wanted 319 pages over 11 levels. Each level's distance band and its page
+  both double per octave, so the count per level stays near 30 whatever the level; a higher resolution shifts the
+  bands toward finer levels more than it adds pages.
+- A full atlas degrades gracefully: wanted pages that find no slot are read from coarser levels.
+- Proposal for the quality ladder: Low 13, Medium 18, High 24, Ultra 32. The PC runs should log the resident count
+  at S1 and in the bamboo view before the ladder is fixed (Low may sit below a view's need: blurrier, not wrong).
+
+### Steep faces (S1 coverage, 6 Dec evening)
+
+Primary source for the shipped alternative: Jiao, "Performant High-Quality Terrain and Biome in Delta Force",
+GDC 2025 (https://media.gdcvault.com/gdc2025/Slides/Jiao_Hang_Delta+Force+Performant.pdf).
+
+The debug view (`rendering/terrain/virtual_texture/debug_view`: Reasons or Slope) on the landscape bench's S1
+view, lavapipe 960 x 540, trimmed loads:
+
+| Share of the frame | |
+|---|---|
+| Read from pages | 4.7% |
+| Faces past max_slope (50) | 52% (near wall mostly 70-80, ridges behind 50-70, about 15% past 80) |
+| Cliff or bank relief | 2.6% |
+| Sky, water, waterfall | the rest |
+
+S1 is a canyon: almost all of its ground keeps the blend per pixel, so the pages cut little of its cost as built.
+
+Why top-down pages cannot simply take steeper faces: a slope's footprint in plan is shorter down the fall line by
+cos(slope), so the shader picks a level log2(1 / cos) finer (within the anisotropy) and a steep page is wanted
+1 / cos farther out, (1 / cos)^2 the pages. Measured with residency by slope (below):
+
+| max_slope | Pages wanted at S1 | Atlas (24 x 24) |
+|---|---|---|
+| 50 | 1006 | 576 |
+| 80 | 4321 | 576 |
+
+At 80 the full atlas sent the far ridges to coarser pages: their erosion detail went visibly soft. Delta Force
+(GDC 2025, Jiao, "Performant High-Quality Terrain and Biome") bakes triplanar into its runtime VT the same way and
+accepts the lower close-up resolution on cliffs; this fork does not accept that loss.
+
+Built (branch, 6 Dec):
+- Each chunk measures its steepest step per 16 m sub-cell (`Chunk::steep`, 4 x 4 a chunk, as an angle byte);
+  the virtual texture keeps a max pyramid of them and wants a page out to 1 / cos(its steepest face) farther,
+  never past max_slope or the anisotropy.
+- Guard in the shader: a pixel whose own level is not resident (still baking, or more pages wanted than the atlas
+  holds) keeps the blend per pixel instead of a coarser page; the trilinear partner is only the next level. This also
+  fixed a latent softening on 40-50 degree slopes, which read the level above their footprint when the finer level
+  was not wanted.
+- `get_wanted_count()` reports the pages the view wanted.
+
+With the guard, S1 at 50 degrees read only 0.3% of its frame from pages (8.8% wanted a page that the full atlas
+could not hold): its earlier 4.7% had been coarser pages, softer than the blend.
+
+#### Side pages (built 6 Dec night, branch)
+
+Faces that look more along x or z than up (the shader's dominant triplanar axis, as its biplanar blend picks) read
+pages in that axis's plane. Their count follows the faces' true area: in the side plane a face is foreshortened by
+1 / sqrt 3 at worst, the same bound a page from above now has (it serves only faces that look most up).
+
+- Measure: each chunk's 16 m sub-cells record which ways their steep steps look (past 40 degrees: +x, -x, +z, -z)
+  and their height range (`Landscape3D::SteepCells`); the virtual texture keeps an OR / min / max pyramid of them.
+  Pages finer than a sub-cell ask Landscape3D for the grid points under them (`_vt_fine_range`).
+- Residency: per level, the plan's cells of the level's page size within its band (sqrt 3 farther, as above); a cell
+  with steep faces wants, per side it has, the pages over its height range. Key: level, side, lateral index, height
+  index, slab index (along the side's axis).
+- Lookup: no clipmap (the faces are sparse): a 64 x 64 RGBA32F hash table (lateral, height, slab, slot + 4096 x
+  (level x 4 + side)), 8 linear probes, the same integer hash on the CPU and in the shader.
+- Bake: an orthographic camera on the slab's outer face looking against the side's normal, right = up x normal, so
+  the first face it meets is one that looks its way (back faces culled). The bake writes that face's depth over the
+  slot's width (layer 3.b, a seventh atlas: BC5 of layer 3's .ba).
+- Read: a pixel compares its own depth in the slab with the page's: off by more than 4 texels (another face of the
+  slab, or a ridge in front of it) it keeps the blend per pixel; the coarser level of the pair is dropped the same
+  way.
+- Priority: pages by the pixels they serve (distance x pixel angle over the level's texel), not coarse levels first;
+  with the atlas full, a missing page evicts the wanted page worth the fewest pixels when it is clearly worth more.
+- Settings: `side_pages` (on), `max_slope` (90: every face; without side pages at most 50).
+
+Fixes after the first S1 run (7 Dec, 341d8e0d): the BC4 compressor read .w for channel 2 (depth, porosity and sand
+pages were wrong); with the atlas full the bake loop stopped, so stale resident pages never rebaked (the coarse
+streaming ground stayed in them); pages rebake where a chunk's or tile's mesh changes by more than half their texel
+(`invalidate_geometry`); the material bake pass is double-sided, so a side bake discards faces that do not pick its
+side. Verified by a position-coded bake: texel u is the camera's right, row 0 the slab's bottom.
+
+S1 result (cloud, 960x540, both sides `--min-settle=450`): nearly every cliff pixel reads a side page (debug view 3);
+VT on vs off: bias 0.3/255, high-pass detail wall 1.03, far ridges 0.99, valley 0.99. S1 wants about 1556 pages
+against the 576 slots. An earlier A/B without `--min-settle` showed +2/255 and 8% softer ridges: the VT side settled
+the ground cover in about 150 frames and the off side in about 400, and the scene kept changing meanwhile (waterfall
+mist, volumetrics). A/B stills need the same frame count on both sides.
+
+### Neural texture compression for the source layers (RTXNTC)
+
+NVIDIA's SDK (v0.10.0 beta, https://github.com/NVIDIA-RTX/RTXNTC) stores a material bundle at about 5 bits a texel
+(40 to 50 dB PSNR) against about 24 for BCn. A 2K bundle: BCn 12 MB; NTC 2.5 MB on disk, and 12 MB (on load) or
+2.5 MB (on sample) in VRAM. Inference on sample needs cooperative vectors (`VK_NV_cooperative_vector`; Ada
+recommended), with a DP4a fallback that is very slow.
+
+What the virtual texture changes: the source scans are now read only by the page bake (16 pages a frame at most)
+and by the per-pixel fallback (steep faces, relief, near scree, edits). Inference on sample is therefore affordable
+for the bake: the scans could stay NTC-compressed in VRAM (about 5x smaller than BC) at a cost paid per page, not
+per pixel. The fallback paths still sample per pixel and would need inference on load (BC in VRAM) or their own
+BC copy.
+
+Order, when VRAM becomes the limit:
+1. Inference on load for every scan (disk and download about 5x smaller, no shader change, any GPU).
+2. Inference on sample in the bake pass only, the fallback on BC: needs the SDK's shader library in Godot's
+   shading language or a compute bake, and the beta's licence checked before shipping.
