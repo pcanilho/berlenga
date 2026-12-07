@@ -1862,3 +1862,13 @@ are those with many cloud samples, each with its light; the 32-lane wave's slowe
 growing with the path to 15 km (DistanceToSampleMaxCount), a mean-transmittance stop. cloud_refine_relax 3 trims the
 p99 iterations 6% (131 to 123). The 4090 split gained grid64 (the light grid read at 64 m: the most a finer baked light
 could save) and noocc (sky occlusion off) to price those reads there.
+
+Early ray termination with split rays, research (7 Dec 2026): sort-last parallel volume rendering loses it, "not effective
+for sort-last volume rendering" (Moloney, Ament, Weiskopf, Moller, Sort-First Parallel Volume Rendering, IEEE TVCG 2011,
+sec. 5.1); TeraRecon's pipelined renderer keeps each ray whole so its compositor can stop it (EP1209629A1); the one
+mechanism that passes occlusion between pieces is Moloney's depth buffer updated between chunks of bricks (more than
+twice as fast with six updates). Gao, Shen et al. (IEEE Vis 2004) reuse visibility across time steps (temporal occlusion
+coherence), conservatively. For the sky that maps to two engine options, both the frame graph thread's: segments marched
+in chunks with the front segments' transmittance shared between chunks (Moloney's update, a barrier a chunk), or last
+frame's transmittance at each segment's start read back per pixel (Gao's temporal coherence) to seed the gates and stop
+segments hidden last frame. Neither is built until the 4090 says whether K=4's extra work costs there.
