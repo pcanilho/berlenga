@@ -2327,8 +2327,12 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 };
 // clang-format on
 
+// clang-format off
 #include "raytracing_entry_material_inc.glsl"
+// Before the lights: inline shadow rays read their candidates' materials (raytracing_shadow_inline_inc.glsl).
+#include "raytracing_material_eval_inc.glsl"
 #include "raytracing_lights_inc.glsl"
+// clang-format on
 
 // clang-format off
 layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
@@ -2348,7 +2352,6 @@ vec2 rt_prefiltered_dfg(float p_roughness, float p_NdotV) {
 #include "raytracing_sky_nee_inc.glsl"
 
 // clang-format off
-#include "raytracing_material_eval_inc.glsl"
 #include "raytracing_closest_hit_common_inc.glsl"
 #include "raytracing_decals_inc.glsl"
 // clang-format on
