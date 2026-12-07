@@ -733,8 +733,12 @@ Camera3D *WorldPartition3D::_view_camera() const {
 }
 
 void WorldPartition3D::_load_task(void *p_job) {
+	// Instantiation only: the file is read by ResourceLoader's threaded load, claimed on the main thread. A plain
+	// ResourceLoader::load here would wait for the main thread to connect the loaded resources' changed signals,
+	// a deadlock whenever the main thread waits for this task (flush, a loading screen).
 	LoadJob *job = static_cast<LoadJob *>(p_job);
-	Ref<PackedScene> ps = ResourceLoader::load(job->file, "PackedScene");
+	Ref<PackedScene> ps = job->scene;
+	job->scene.unref();
 	if (ps.is_null()) {
 		return;
 	}
@@ -768,8 +772,11 @@ void WorldPartition3D::_start_load(uint32_t p_cell) {
 	Cell &c = cells[p_cell];
 	c.job = memnew(LoadJob);
 	c.job->file = c.file;
-	// Low priority: frame jobs come first, loading runs in their idle time (Decima's split).
-	c.job->task = WorkerThreadPool::get_singleton()->add_native_task(&WorldPartition3D::_load_task, c.job, false, "WorldPartition3D cell");
+	// Read by ResourceLoader on a low-priority worker (frame jobs come first: Decima's split), then instantiated
+	// on another (_advance_load).
+	if (ResourceLoader::load_threaded_request(c.file, "PackedScene") == OK) {
+		c.job->requested = true;
+	}
 	c.state = CELL_LOADING;
 	if (!c.active) {
 		c.active = true;
@@ -781,8 +788,12 @@ void WorldPartition3D::_free_job(LoadJob *p_job) {
 	if (!p_job) {
 		return;
 	}
+	if (p_job->requested) {
+		abandoned.push_back(p_job->file); // its request must still be claimed
+		p_job->requested = false;
+	}
 	if (p_job->task != WorkerThreadPool::INVALID_TASK_ID) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(p_job->task);
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(p_job->task); // instantiation: never waits on us
 		p_job->task = WorkerThreadPool::INVALID_TASK_ID;
 	}
 	if (p_job->root) {
@@ -793,17 +804,48 @@ void WorldPartition3D::_free_job(LoadJob *p_job) {
 	memdelete(p_job);
 }
 
-void WorldPartition3D::_finish_job(Cell &r_cell) {
-	WorkerThreadPool::get_singleton()->wait_for_task_completion(r_cell.job->task);
-	r_cell.job->task = WorkerThreadPool::INVALID_TASK_ID;
-	if (!r_cell.job->root) {
+void WorldPartition3D::_claim_abandoned(bool p_block) {
+	for (int64_t i = int64_t(abandoned.size()) - 1; i >= 0; i--) {
+		if (p_block || ResourceLoader::load_threaded_get_status(abandoned[i]) != ResourceLoader::THREAD_LOAD_IN_PROGRESS) {
+			ResourceLoader::load_threaded_get(abandoned[i]); // releases the request; the scene goes with it
+			abandoned.remove_at_unordered(i);
+		}
+	}
+}
+
+bool WorldPartition3D::_advance_load(Cell &r_cell, bool p_block) {
+	// Main thread only. Returns true once the cell has left CELL_LOADING.
+	LoadJob *job = r_cell.job;
+	if (job->requested) {
+		if (!p_block && ResourceLoader::load_threaded_get_status(job->file) == ResourceLoader::THREAD_LOAD_IN_PROGRESS) {
+			return false;
+		}
+		job->requested = false;
+		job->scene = ResourceLoader::load_threaded_get(job->file); // on the main thread: connections made here
+		if (job->scene.is_valid()) {
+			if (p_block) {
+				_load_task(job);
+			} else {
+				job->task = WorkerThreadPool::get_singleton()->add_native_task(&WorldPartition3D::_load_task, job, false, "WorldPartition3D cell");
+				return false;
+			}
+		}
+	} else if (job->task != WorkerThreadPool::INVALID_TASK_ID) {
+		if (!p_block && !WorkerThreadPool::get_singleton()->is_task_completed(job->task)) {
+			return false;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		job->task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+	if (!job->root) {
 		ERR_PRINT(vformat("WorldPartition3D: could not load cell %s.", r_cell.file));
-		_free_job(r_cell.job);
+		_free_job(job);
 		r_cell.job = nullptr;
 		r_cell.state = CELL_UNLOADED;
-		return;
+		return true;
 	}
 	r_cell.state = CELL_READY;
+	return true;
 }
 
 bool WorldPartition3D::_step_add(Cell &r_cell) {
@@ -983,12 +1025,21 @@ void WorldPartition3D::_update() {
 	};
 
 	// Loads finished on the workers.
+	int claimed = 0;
 	for (uint32_t idx : active_cells) {
 		Cell &c = cells[idx];
-		if (c.state == CELL_LOADING && c.job && WorkerThreadPool::get_singleton()->is_task_completed(c.job->task)) {
-			_finish_job(c);
+		if (c.state == CELL_LOADING && c.job) {
+			// Claiming a read connects its resources' signals on this thread: one a frame at least, then while the
+			// budget lasts (a teleport finishes several reads at once).
+			if (claimed > 0 && frame_budget_usec > 0 && OS::get_singleton()->get_ticks_usec() - t0 > uint64_t(frame_budget_usec)) {
+				break;
+			}
+			const bool was_read = c.job->requested;
+			_advance_load(c, false);
+			claimed += (was_read && (!c.job || !c.job->requested)) ? 1 : 0;
 		}
 	}
+	_claim_abandoned(false);
 
 	// Stand-in holds resolved ahead of need, a slice a frame, so a teleport does not resolve hundreds at once.
 	for (int n = 0; n < 64 && holds_prewarmed < holds.size(); n++) {
@@ -1236,14 +1287,7 @@ void WorldPartition3D::flush() {
 		for (uint32_t idx : active_cells) {
 			Cell &c = cells[idx];
 			if (c.state == CELL_LOADING && c.job) {
-				WorkerThreadPool::get_singleton()->wait_for_task_completion(c.job->task);
-				c.job->task = WorkerThreadPool::INVALID_TASK_ID;
-				c.state = CELL_READY;
-				if (!c.job->root) {
-					_free_job(c.job);
-					c.job = nullptr;
-					c.state = CELL_UNLOADED;
-				}
+				_advance_load(c, true);
 				loading = true;
 			}
 		}
@@ -1268,6 +1312,7 @@ void WorldPartition3D::_load_all_now() {
 		Cell &c = cells[i];
 		LoadJob job;
 		job.file = c.file;
+		job.scene = ResourceLoader::load(c.file, "PackedScene");
 		_load_task(&job);
 		if (!job.root) {
 			continue;
@@ -1309,6 +1354,7 @@ void WorldPartition3D::_unload_all_now() {
 	active_cells.clear();
 	actors_resident = 0;
 	_release_holds();
+	_claim_abandoned(true);
 }
 
 bool WorldPartition3D::is_settled() const {
@@ -1373,9 +1419,7 @@ void WorldPartition3D::_notification(int p_what) {
 			for (uint32_t idx : active_cells) {
 				Cell &c = cells[idx];
 				if (c.state == CELL_LOADING && c.job) {
-					WorkerThreadPool::get_singleton()->wait_for_task_completion(c.job->task);
-					c.job->task = WorkerThreadPool::INVALID_TASK_ID;
-					c.state = c.job->root ? CELL_READY : CELL_UNLOADED;
+					_advance_load(c, true);
 				}
 			}
 			_release_holds();
@@ -1403,6 +1447,7 @@ void WorldPartition3D::_notification(int p_what) {
 			}
 			active_cells.clear();
 			held.clear();
+			_claim_abandoned(true);
 		} break;
 		case NOTIFICATION_EDITOR_PRE_SAVE: {
 			held_saved = true; // the scene saves the stand-ins' own switch distances
