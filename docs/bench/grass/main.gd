@@ -20,6 +20,8 @@ extends Node3D
 #   --sky-params=name:value,...  the weather sky's shader parameters (cloud_steps, cloud_light_steps, ...): cost A/B
 #   --sky-reprojection-half  the sky's reprojection accumulates at half resolution
 #   --no-cover-map   the weather sky computes its cover noises per sample instead of reading the baked map
+#   --no-sky-view-table  the weather sky marches the whole air per pixel (no sky-view table)
+#   --no-cell-mask   the weather sky's cloud search walks every neighbouring cell
 #   --wind=x,z       fallback wind in m/s (default 3,1); 0,0 for still grass
 #   --weather        a WeatherMap3D drives the wind instead
 #   --crop=NAME      a field of wheat, barley, oats or rye instead of the meadow (GrassField3D.crop),
@@ -873,6 +875,8 @@ func _ready() -> void:
 		wm.wind_speed = wind.length()
 		# --no-cover-map: the sky computes its cover noises per sample (A/B cost check, issue 435).
 		wm.cloud_cover_map = not OS.get_cmdline_user_args().has("--no-cover-map")
+		wm.sky_view_table = not OS.get_cmdline_user_args().has("--no-sky-view-table")
+		wm.cloud_cell_mask = not OS.get_cmdline_user_args().has("--no-cell-mask")
 		if bamboo_shot:
 			# The clouds thread's bamboo sky (30 Nov, tested raster and path traced): a backlit stratocumulus deck.
 			# cloud_wind_stretch 3: at 7 m/s the deck drawn out to the measured most, 3 times along the wind.

@@ -687,6 +687,21 @@ private:
 	Ref<ShaderMaterial> shafts_material;
 	void _update_shafts();
 	void _free_shafts();
+	// The sky-view table (Hillaire 2020): the far air and ground, baked once a frame for the sky's air pass.
+	bool sky_view_table = true;
+	class SubViewport *sky_view_viewport = nullptr;
+	Ref<ShaderMaterial> sky_view_material;
+	void _update_sky_view_table();
+	void _free_sky_view_table();
+	// The cells' reach (weather_cloud_cell_mask.cpp): which neighbouring cumulus cells can reach each texel of the
+	// cell lattice round the camera, 8 texels a cell.
+	static constexpr int kCellMaskResolution = 512;
+	bool cloud_cell_mask = true;
+	class SubViewport *cell_mask_viewport = nullptr;
+	Ref<ShaderMaterial> cell_mask_material;
+	float cell_mask_evolve = 0.0f;
+	void _update_cloud_cell_mask();
+	void _free_cloud_cell_mask();
 	float _haze_weight(const HazeSource &p_source, const Vector3 &p_position) const;
 	float _haze_base(const HazeSource &p_source) const;
 
@@ -1413,6 +1428,10 @@ public:
 	void set_distant_shafts(bool p_enabled);
 	bool is_distant_shafts() const { return distant_shafts; }
 	void set_cloud_cover_map(bool p_enabled) { cloud_cover_map = p_enabled; }
+	void set_sky_view_table(bool p_enabled);
+	bool is_sky_view_table() const { return sky_view_table; }
+	void set_cloud_cell_mask(bool p_enabled);
+	bool is_cloud_cell_mask() const { return cloud_cell_mask; }
 	bool is_cloud_cover_map() const { return cloud_cover_map; }
 	// Lake-effect cloud at the point (0..1), as the sky draws it.
 	float get_lake_effect_at(Vector3 p_position) const;
