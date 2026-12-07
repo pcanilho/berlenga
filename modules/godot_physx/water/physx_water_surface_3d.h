@@ -870,6 +870,7 @@ private:
 	WaterContactMap contact_map;
 	Ref<ImageTexture> contact_texture;
 	bool contact_shown = false;
+	bool contact_any = false; // the contact map holds a rock face, wash or lee (_build_wave_obstacles())
 	bool contact_dirty = true; // measure again at the next tick
 	int contact_settle_ticks = 30; // one more measure this many physics ticks after the start (bodies built late)
 	void _update_contact_foam();
@@ -946,6 +947,18 @@ private:
 	bool _shore_ground_at(float p_world_x, float p_world_z, float &r_ground) const;
 	mutable SafeFlag swash_queried; // sample_swash() was called: keep the swash readback on // remeasure_seabed(): rays on the next tick, then in place
 	Ref<ShaderMaterial> water_material;
+	// The features compiled into the water shader (water_variant_defines() in the .cpp): one bit per WF_ group.
+	enum ShaderFeature : uint32_t {
+		SHADER_FEATURE_SHORE_WAVES = 1,
+		SHADER_FEATURE_DETAIL = 2,
+		SHADER_FEATURE_CONTACT_FOAM = 4,
+		SHADER_FEATURE_FLOW = 8,
+		SHADER_FEATURE_SHORE_GROUND = 16,
+	};
+	uint32_t shader_features = 0;
+	int features_settling = 0; // frames the surface still waits, undrawn, for its first step to settle its features
+	String _water_src() const;
+	void _set_shader_feature(uint32_t p_feature, bool p_on);
 	Vector2 current;
 	float flow_period = 2.0f;
 	// Solved flow per ripple cell (x, z m/s), empty = the uniform current.

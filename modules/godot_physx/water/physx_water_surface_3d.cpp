@@ -127,6 +127,50 @@ render_mode cull_disabled;
 render_mode blend_mix, cull_disabled;
 #endif
 
+// Feature variants (PhysXWaterSurface3D::_shader_variant()): the node compiles in only the features it has on, so a
+// feature it leaves off costs no compile time (the driver drops the code behind a constant false, as with Unity's
+// shader_feature keywords or Unreal's static switches). Each WF_ name is its uniform where the feature is compiled in
+// (WATER_ALL_FEATURES: physics/physx/water/shader_feature_variants off) and false where it isn't; the node only
+// sets the uniform true in a variant that has it, so the picture is the same.
+#if defined(WATER_ALL_FEATURES) || defined(WATER_SHORE_WAVES)
+#define WATER_HAS_SHORE_WAVES
+#define WF_SHORE_WAVES_ENABLED shore_waves_enabled
+#else
+#define WF_SHORE_WAVES_ENABLED false
+#endif
+#if defined(WATER_ALL_FEATURES) || defined(WATER_DETAIL)
+#define WATER_HAS_DETAIL
+#define WF_DETAIL_ENABLED detail_enabled
+#define WF_DETAIL_GEOMETRY detail_geometry
+#else
+#define WF_DETAIL_ENABLED false
+#define WF_DETAIL_GEOMETRY false
+#endif
+#if defined(WATER_ALL_FEATURES) || defined(WATER_CONTACT_FOAM)
+#define WATER_HAS_CONTACT_FOAM
+#define WF_CONTACT_FOAM_ON contact_foam_on
+#else
+#define WF_CONTACT_FOAM_ON false
+#endif
+#if defined(WATER_ALL_FEATURES) || defined(WATER_FLOW)
+#define WATER_HAS_FLOW
+#define WF_FLOW_BAKED flow_baked
+#define WF_FLOW_FOAM_LIVE flow_foam_live
+#define WF_FLOW_ADVECTED flow_advected
+#define WF_PLUME_ENABLED plume_enabled
+#else
+#define WF_FLOW_BAKED false
+#define WF_FLOW_FOAM_LIVE false
+#define WF_FLOW_ADVECTED false
+#define WF_PLUME_ENABLED false
+#endif
+#if defined(WATER_ALL_FEATURES) || defined(WATER_SHORE_GROUND)
+#define WATER_HAS_SHORE_GROUND
+#define WF_SHORE_GROUND_ON shore_ground_on
+#else
+#define WF_SHORE_GROUND_ON false
+#endif
+
 uniform sampler2D ripple_height_tex : hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D ocean_height_tex : hint_default_black, filter_linear, repeat_enable;
 // Ocean chop multiplier over the ripple domain: 1 in deep water, fading to 0
@@ -475,10 +519,16 @@ vec2 flow_at(vec2 world_xz) {
 	vec2 a = abs(rel / ripple_domain_size);
 	vec2 cuv = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 	float outside = smoothstep(0.46, 0.5, max(a.x, a.y));
-	vec2 f = flow_baked ? mix(texture(flow_tex, cuv).rg, current, outside) : current;
-	if (plume_enabled) {
+#ifdef WATER_HAS_FLOW
+	vec2 f = WF_FLOW_BAKED ? mix(texture(flow_tex, cuv).rg, current, outside) : current;
+#else
+	vec2 f = current;
+#endif
+#ifdef WATER_HAS_FLOW
+	if (WF_PLUME_ENABLED) {
 		f += texture(plume_tex, cuv).rg * (1.0 - outside);
 	}
+#endif
 	return f;
 }
 
@@ -511,7 +561,8 @@ float flow_phases(vec2 world_xz, out vec2 o_a, out vec2 o_b) {
 	float p_b = fract(t + 0.5);
 	o_a = f * (p_a - 0.5) * flow_period;
 	o_b = f * (p_b - 0.5) * flow_period;
-	if (flow_advected) {
+#ifdef WATER_HAS_FLOW
+	if (WF_FLOW_ADVECTED) {
 		vec2 rel = world_xz - grid_center;
 		vec2 a = abs(rel / ripple_domain_size);
 		vec4 d = texture(flow_offset_tex, clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0)));
@@ -519,6 +570,7 @@ float flow_phases(vec2 world_xz, out vec2 o_a, out vec2 o_b) {
 		o_a += d.xy;
 		o_b += d.zw;
 	}
+#endif
 	return 1.0 - abs(1.0 - 2.0 * p_a);
 }
 
@@ -720,9 +772,10 @@ vec4 ocean_deriv_filtered_inc(vec2 world_xz, float footprint, out vec4 r_all, ou
 float reflect_at(vec2 world_xz, out vec2 r_m, out vec2 r_n) {
 	r_m = world_xz;
 	r_n = vec2(0.0);
-	if (!contact_foam_on || wave_reflection <= 0.0) {
+	if (!WF_CONTACT_FOAM_ON || wave_reflection <= 0.0) {
 		return 0.0;
 	}
+#ifdef WATER_HAS_CONTACT_FOAM
 	vec2 uv = (world_xz - contact_center) / contact_extent + 0.5;
 	vec2 edge = min(uv, 1.0 - uv);
 	float inside = smoothstep(0.0, 0.05, min(edge.x, edge.y));
@@ -744,6 +797,9 @@ float reflect_at(vec2 world_xz, out vec2 r_m, out vec2 r_n) {
 	r_n = normalize(g);
 	r_m = world_xz - r_n * (2.0 * d);
 	return kr;
+#else
+	return 0.0;
+#endif
 }
 
 // Mirrored across the face (R = I - 2 n n^T): a horizontal vector, and the displacement's symmetric Jacobian
@@ -882,9 +938,10 @@ float beyond_w(vec2 world_xz) {
 // the square with open_sea_beyond.
 // The lee behind cliffs and stacks (the contact map's alpha, 1 in the open): the waves' height there.
 float lee_at(vec2 world_xz) {
-	if (!contact_foam_on || !wave_shelter) {
+	if (!WF_CONTACT_FOAM_ON || !wave_shelter) {
 		return 1.0;
 	}
+#ifdef WATER_HAS_CONTACT_FOAM
 	vec2 uv = (world_xz - contact_center) / contact_extent + 0.5;
 	vec2 edge = min(uv, 1.0 - uv);
 	float inside = smoothstep(0.0, 0.05, min(edge.x, edge.y));
@@ -892,6 +949,9 @@ float lee_at(vec2 world_xz) {
 		return 1.0;
 	}
 	return mix(1.0, textureLod(contact_foam_tex, uv, 0.0).a, inside);
+#else
+	return 1.0;
+#endif
 }
 
 float fade_r(vec2 world_xz, vec2 cuv_r) {
@@ -907,7 +967,8 @@ uniform vec4 shore_ground_rect = vec4(0.0, 0.0, 1.0, 1.0);
 
 float depth_r(vec2 world_xz, vec2 cuv_r) {
 	float d = grid_bspline(shore_depth_tex, cuv_r).r;
-	if (shore_ground_on) {
+#ifdef WATER_HAS_SHORE_GROUND
+	if (WF_SHORE_GROUND_ON) {
 		vec2 guv = (world_xz - shore_ground_rect.xy) / shore_ground_rect.zw;
 		if (guv.x >= 0.0 && guv.y >= 0.0 && guv.x <= 1.0 && guv.y <= 1.0) {
 			float g = texture(shore_ground_tex, guv).r;
@@ -916,6 +977,7 @@ float depth_r(vec2 world_xz, vec2 cuv_r) {
 			}
 		}
 	}
+#endif
 	return mix(d, 1000.0, beyond_w(world_xz));
 }
 
@@ -988,9 +1050,10 @@ void shore_per_wave(float r, inout float height, inout float stage) {
 vec3 shore_wave(vec2 world_xz, out vec2 r_slope, out float r_white) {
 	r_slope = vec2(0.0);
 	r_white = 0.0;
-	if (!shore_waves_enabled) {
+	if (!WF_SHORE_WAVES_ENABLED) {
 		return vec3(0.0);
 	}
+#ifdef WATER_HAS_SHORE_WAVES
 	vec2 rel = world_xz - grid_center;
 	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 	vec2 a_c = abs(rel / ripple_domain_size);
@@ -1090,6 +1153,9 @@ vec3 shore_wave(vec2 world_xz, out vec2 r_slope, out float r_white) {
 		r_white = max(r_white, drop_w * lip);
 	}
 	return off;
+#else
+	return vec3(0.0);
+#endif
 }
 
 vec3 surface_offset(vec2 world_xz) {
@@ -1165,7 +1231,8 @@ vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp) {
 	vec3 tx = vec3(1.0 + s * der.z, der.x * fade + rx, s * dxz);
 	vec3 tz = vec3(s * dxz, der.y * fade + rz, 1.0 + s * der.w);
 	vec4 shore_a = texture(shore_wave_tex_a, cuv_r);
-	if (shore_waves_enabled && max(shore_a.y, shore_a.w) > 1e-4) {
+#ifdef WATER_HAS_SHORE_WAVES
+	if (WF_SHORE_WAVES_ENABLED && max(shore_a.y, shore_a.w) > 1e-4) {
 		// The shore waves move points sideways as well as up (and fold the
 		// surface over in a plunging lip): their tangents by differences.
 		vec2 sl;
@@ -1176,6 +1243,7 @@ vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp) {
 		tx += vec3(sx.x, sx.y, sx.z);
 		tz += vec3(sz.x, sz.y, sz.z);
 	}
+#endif
 	return normalize(cross(tz, tx));
 }
 
@@ -1281,10 +1349,12 @@ float foam_at_with(vec2 world_xz, vec4 der, vec3 disp) {
 		amount = max(amount, 0.6 * streak * fade * foam_streaks);
 	}
 	// White water from the live flow (its velocity texture's b), fading out at the square's edge.
-	if (flow_foam_live) {
+#ifdef WATER_HAS_FLOW
+	if (WF_FLOW_FOAM_LIVE) {
 		vec2 a = abs(rel / ripple_domain_size);
 		amount = max(amount, texture(flow_tex, cuv_r).b * (1.0 - smoothstep(0.44, 0.5, max(a.x, a.y))));
 	}
+#endif
 	{
 		vec2 shore_slope;
 		float shore_white;
@@ -1473,9 +1543,10 @@ float body_foam_at(vec2 world_xz, float footprint) {
 }
 
 float contact_foam_at(vec2 world_xz, float footprint) {
-	if (!contact_foam_on) {
+	if (!WF_CONTACT_FOAM_ON) {
 		return 0.0;
 	}
+#ifdef WATER_HAS_CONTACT_FOAM
 	vec2 uv = (world_xz - contact_center) / contact_extent + 0.5;
 	vec2 edge = min(uv, 1.0 - uv);
 	float inside = smoothstep(0.0, 0.05, min(edge.x, edge.y));
@@ -1519,6 +1590,9 @@ float contact_foam_at(vec2 world_xz, float footprint) {
 	vec2 drift = vec2(water_time * 0.07, -water_time * 0.05);
 	float cover = foam_structure(world_xz + drift, clamp(amount, 0.0, 1.0), footprint);
 	return cover * contact_foam_strength * inside;
+#else
+	return 0.0;
+#endif
 }
 
 // Water depth (m) above the moving waterline: the still-water depth minus an
@@ -1865,7 +1939,8 @@ void vertex() {
 	// enough to pass light is a wave of the chop, wherever the long swell under it puts it.
 	v_crest = ocean_tex(ocean_height_tex, world_pos.xz).r + (wave_cascade_count > 1 ? cascade_tex(cascade_height_1, cascade_domain_1, world_pos.xz).r : 0.0);
 	v_shore_crest = 0.0;
-	if (shore_waves_enabled) {
+#ifdef WATER_HAS_SHORE_WAVES
+	if (WF_SHORE_WAVES_ENABLED) {
 		vec2 s_slope;
 		float s_white;
 		float s_eta = shore_wave(world_pos.xz, s_slope, s_white).y;
@@ -1873,6 +1948,7 @@ void vertex() {
 		float s_h = max(s_a.y, s_a.w);
 		v_shore_crest = s_h > 0.05 ? clamp(s_eta / (0.5 * s_h), 0.0, 1.5) * (1.0 - smoothstep(0.2, 0.6, s_white)) : 0.0;
 	}
+#endif
 	if (roller_strength > 0.0 && foam_crest_threshold > -50.0 && wave_cascade_count > 1) {
 		vec2 rg;
 		float rb;
@@ -1881,7 +1957,8 @@ void vertex() {
 		// Raised, and thrown a little ahead of the crest.
 		VERTEX += (inverse(MODEL_MATRIX) * vec4(roller_dir.x * rh * 0.25, rh, roller_dir.y * rh * 0.25, 0.0)).xyz;
 	}
-	if (detail_geometry && mesh_near_step > 0.0) {
+#ifdef WATER_HAS_DETAIL
+	if (WF_DETAIL_GEOMETRY && mesh_near_step > 0.0) {
 		// The detail waves the step can carry without swimming (four steps a wavelength): the same share of
 		// the band as the pixel's normal shows (docs/ideas/water.md "Camera-centred water mesh").
 		float r_core = (mesh_core_step - mesh_near_step) / mesh_growth; // where the steps reach the core's
@@ -1896,6 +1973,7 @@ void vertex() {
 			VERTEX += (inverse(MODEL_MATRIX) * vec4(dd.x, dh, dd.y, 0.0)).xyz * carried * fade;
 		}
 	}
+#endif
 	v_world_normal = vec3(0.0, 1.0, 0.0);
 	v_foam = 0.0;
 	// Per pixel, fragment() computes the normal and foam instead.
@@ -2038,7 +2116,8 @@ void fragment() {
 			float a = pathtraced_roughness * pathtraced_roughness;
 			water_roughness = sqrt(sqrt(a * a + hidden_var));
 		}
-		if (detail_enabled) {
+#ifdef WATER_HAS_DETAIL
+		if (WF_DETAIL_ENABLED) {
 			// Shown while its shortest waves (two texels) cover a few pixels; beyond, their slope goes to the
 			// roughness so the sea keeps its glitter without shimmering (Bruneton, Neyret and Holzschuch 2010).
 			// A pixel shows the waves longer than two of its footprints: the share of the band (in log k, where
@@ -2056,6 +2135,7 @@ void fragment() {
 			float a = pathtraced_roughness * pathtraced_roughness;
 			water_roughness = sqrt(sqrt(a * a + hidden_var + detail_variance * paw * (1.0 - shown)));
 		}
+#endif
 		world_normal = surface_normal_pixel(v_rest_xz, der, disp);
 		// Wherever the band rises (the vertices' share, interpolated), not only under foam: an aged lace hole
 		// lifted onto the band's face showed as a dark notch with a hard rim.
@@ -2611,6 +2691,22 @@ float water_cats_paw(vec2 xz) {
 static const String &water_shader_src() {
 	static const String src = String(WATER_SHADER_SRC_HEAD) + BaseMaterial3D::get_rain_functions_code(true) + "\nuniform bool rain_rings = true;\n" + _water_wind_src() + WATER_RASTER_REFLECTIONS_GLSL + WATER_FOAM_SHARED_GLSL + WATER_SEDIMENT_GLSL + WATER_SHADER_SRC_TAIL;
 	return src;
+}
+
+// The shader's feature variant (WATER_SHADER_SRC_HEAD's WF_ names): the defines for the features in p_features, or
+// every feature when physics/physx_3d/water/shader_feature_variants is off.
+static String water_variant_defines(uint32_t p_features) {
+	if (!GLOBAL_GET_CACHED(bool, "physics/physx_3d/water/shader_feature_variants")) {
+		return "#define WATER_ALL_FEATURES\n";
+	}
+	static const char *names[] = { "WATER_SHORE_WAVES", "WATER_DETAIL", "WATER_CONTACT_FOAM", "WATER_FLOW", "WATER_SHORE_GROUND" };
+	String d;
+	for (int i = 0; i < 5; i++) {
+		if (p_features & (1u << i)) {
+			d += vformat("#define %s\n", names[i]);
+		}
+	}
+	return d;
 }
 
 // Sign of the X/Z cross product of an up-facing PlaneMesh triangle -- measured
@@ -3283,9 +3379,11 @@ void PhysXWaterSurface3D::_update_detail_material() {
 		return;
 	}
 	const bool on = detail_cascade != nullptr && detail_cascade->deriv_tex.is_valid();
+	_set_shader_feature(SHADER_FEATURE_DETAIL, on);
 	water_material->set_shader_parameter("detail_enabled", on);
 	// The geometry carries the detail waves only on the open sea mesh with its fine near step.
 	const bool open_mesh = surface_mesh.is_null() && render_extent > MAX(ocean_domain_size.x, ocean_domain_size.y) && near_mesh_step > 0.0f;
+	_set_shader_feature(SHADER_FEATURE_DETAIL, on && open_mesh);
 	water_material->set_shader_parameter("detail_geometry", on && open_mesh);
 	water_material->set_shader_parameter("mesh_near_step", open_mesh ? near_mesh_step / (float)mesh_detail : 0.0f);
 	water_material->set_shader_parameter("mesh_growth", NEAR_MESH_GROWTH);
@@ -3936,6 +4034,7 @@ void PhysXWaterSurface3D::_update_shore_material() {
 	}
 	const int n = grid_resolution;
 	const bool on = shore_waves && shore_phase[0].size() == n * n && shore_phase[1].size() == n * n && shore_iribarren.size() == n * n;
+	_set_shader_feature(SHADER_FEATURE_SHORE_WAVES, on);
 	water_material->set_shader_parameter("shore_waves_enabled", on);
 	if (!on) {
 		solver.set_shore_waves(RID(), false, Vector2(), 0.0f, 0.0f);
@@ -4127,11 +4226,11 @@ static float _front_winding() {
 // parameters, so it shades like the water but never moves its vertices (the path tracer then reads the mesh
 // directly instead of capturing it). A custom water_material draws the lips itself (vertex colour alpha 0).
 Ref<Material> PhysXWaterSurface3D::_breaker_material() {
-	if (water_material.is_null() || water_material->get_shader().is_null() || water_material->get_shader()->get_code() != water_shader_src()) {
+	if (water_material.is_null() || water_material->get_shader().is_null() || water_material->get_shader()->get_code() != _water_src()) {
 		return water_material;
 	}
 	if (breaker_material.is_null()) {
-		Ref<Shader> shader = water_shared_shader(String("#define BREAKER_LIP\n") + water_shader_src());
+		Ref<Shader> shader = water_shared_shader(String("#define BREAKER_LIP\n") + _water_src());
 		breaker_material.instantiate();
 		breaker_material->set_shader(shader);
 		List<PropertyInfo> uniforms;
@@ -5922,13 +6021,17 @@ void PhysXWaterSurface3D::_update_flow_material() {
 	const bool baked = !flow_cells.is_empty() && flow_texture.is_valid();
 	water_material->set_shader_parameter("current", current);
 	water_material->set_shader_parameter("flow_period", flow_period);
+	_set_shader_feature(SHADER_FEATURE_FLOW, live || baked);
 	water_material->set_shader_parameter("flow_baked", live || baked);
+	_set_shader_feature(SHADER_FEATURE_FLOW, live && flow_foam > 0.0f);
 	water_material->set_shader_parameter("flow_foam_live", live && flow_foam > 0.0f);
 	water_material->set_shader_parameter("flow_tex", live ? Variant(live_flow_texture) : (baked ? Variant(flow_texture) : Variant()));
 	const bool advected = live && live_advected_ripples && live_offset_texture.is_valid() && live_offset_texture->get_texture_rd_rid().is_valid();
+	_set_shader_feature(SHADER_FEATURE_FLOW, advected);
 	water_material->set_shader_parameter("flow_advected", advected);
 	water_material->set_shader_parameter("flow_offset_tex", advected ? Variant(live_offset_texture) : Variant());
 	const bool plumes = !plume_cells.is_empty() && plume_texture.is_valid();
+	_set_shader_feature(SHADER_FEATURE_FLOW, plumes);
 	water_material->set_shader_parameter("plume_enabled", plumes);
 	water_material->set_shader_parameter("plume_tex", plumes ? Variant(plume_texture) : Variant());
 }
@@ -7063,6 +7166,7 @@ void PhysXWaterSurface3D::_build_wave_obstacles() {
 	obstacle_center = contact_map.get_center();
 	obstacle_extent = contact_map.get_extent();
 	obstacle_travel = _wave_travel(&obstacle_lambda);
+	contact_any = false;
 	if (n <= 2 || obstacle_pixels.size() < n * n * 4) {
 		return;
 	}
@@ -7139,6 +7243,11 @@ void PhysXWaterSurface3D::_build_wave_obstacles() {
 			px[(y * n + x) * 4 + 3] = uint8_t(CLAMP(Math::lerp(a, b, ty), 0.0f, 1.0f) * 255.0f + 0.5f);
 		}
 	}
+	// Anything for the shader to draw: a face (g), wash over a rock (b) or a lee (alpha under 1). Without, its contact
+	// foam, reflection and lee all read the open sea, so the feature stays out of the shader (_push_contact_foam()).
+	for (int i = 0; i < n * n && !contact_any; i++) {
+		contact_any = px[i * 4 + 1] != 0 || px[i * 4 + 2] != 0 || px[i * 4 + 3] != 255;
+	}
 }
 
 void PhysXWaterSurface3D::set_wave_reflection(float p_coefficient) {
@@ -7161,6 +7270,7 @@ void PhysXWaterSurface3D::_push_contact_foam() {
 		return;
 	}
 	const bool on = contact_foam && contact_shown && contact_texture.is_valid();
+	_set_shader_feature(SHADER_FEATURE_CONTACT_FOAM, on && contact_any);
 	water_material->set_shader_parameter("contact_foam_on", on);
 	if (!on) {
 		return;
@@ -7542,12 +7652,12 @@ void PhysXWaterSurface3D::_set_underwater_shown(bool p_shown) {
 	underwater_shown = p_shown;
 	if (p_shown && underwater_fog_material.is_null()) {
 		// The same source as the surface, built twice more (see WATER_SHADER_SRC's head).
-		Ref<Shader> fog_shader = water_shared_shader(String("#define UNDERWATER_FOG\n") + water_shader_src());
+		Ref<Shader> fog_shader = water_shared_shader(String("#define UNDERWATER_FOG\n") + _water_src());
 		underwater_fog_material.instantiate();
 		underwater_fog_material->set_shader(fog_shader);
 		// Before the surface's underside among the transparent draws, which then covers it.
 		underwater_fog_material->set_render_priority(-1);
-		Ref<Shader> surface_shader = water_shared_shader(String("#define UNDERWATER_SURFACE\n") + water_shader_src());
+		Ref<Shader> surface_shader = water_shared_shader(String("#define UNDERWATER_SURFACE\n") + _water_src());
 		underwater_surface_material.instantiate();
 		underwater_surface_material->set_shader(surface_shader);
 		List<PropertyInfo> uniforms;
@@ -7913,6 +8023,10 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 				_update_underwater();
 				_update_raster_reflections();
 				_update_water_clips(get_process_delta_time());
+				// The first step settles the shader's features; shown by the fourth frame whatever happens.
+				if (features_settling > 0 && --features_settling == 0 && mesh_instance != nullptr) {
+					mesh_instance->set_visible(true);
+				}
 			} else if (water_material.is_valid()) {
 				// The editor's view, seen through the editor's own camera: still water with the game's material,
 				// so it needs the light in the water and the light it mirrors (the sun, the baked sky and the
@@ -7996,10 +8110,16 @@ void PhysXWaterSurface3D::_rebuild() {
 		// the leg the camera's ray alone left out) and filtered by the surface's Fresnel.
 		mesh_instance->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_ON);
 		mesh_instance->set_shadow_renderers(RSE::SHADOW_RENDERER_PATH_TRACER);
+		// Held back for the first update, which settles the shader's features (the contact map, the detail waves):
+		// drawn before, the first variant compiled would be thrown away a frame later.
+		if (!Engine::get_singleton()->is_editor_hint() && GLOBAL_GET_CACHED(bool, "physics/physx_3d/water/shader_feature_variants")) {
+			mesh_instance->set_visible(false);
+			features_settling = 4;
+		}
 		add_child(mesh_instance, false, INTERNAL_MODE_BACK);
 	}
 	if (water_material.is_null()) {
-		Ref<Shader> shader = water_shared_shader(water_shader_src());
+		Ref<Shader> shader = water_shared_shader(_water_src());
 		Ref<ShaderMaterial> m;
 		m.instantiate();
 		m->set_shader(shader);
@@ -8236,6 +8356,7 @@ void PhysXWaterSurface3D::_bake_shore_ground() {
 	const Vector2 rect_size = Vector2(shore_ground_size) * shore_ground_spacing;
 	water_material->set_shader_parameter(SNAME("shore_ground_tex"), shore_ground_texture);
 	water_material->set_shader_parameter(SNAME("shore_ground_rect"), Color(rect_min.x, rect_min.y, rect_size.x, rect_size.y));
+	_set_shader_feature(SHADER_FEATURE_SHORE_GROUND, true);
 	water_material->set_shader_parameter(SNAME("shore_ground_on"), true);
 }
 
@@ -8583,6 +8704,10 @@ void PhysXWaterSurface3D::_update(double p_delta) {
 		detail_cascade->solver.step(p_delta);
 	}
 	_after_step();
+	if (features_settling > 0 && mesh_instance != nullptr) {
+		features_settling = 0; // the first step's features are in: drawn from now on
+		mesh_instance->set_visible(true);
+	}
 }
 
 void PhysXWaterSurface3D::_frame_update() {
@@ -9504,4 +9629,32 @@ bool PhysXWaterSurface3D::submit_wave(Vector3 p_world_pos, Vector3 p_direction, 
 	// At least eight cells long, or the grid smears it into a splash.
 	const float wavelength = MAX(c * p_period, 8.0f * cell);
 	return solver.submit_wave(p_world_pos, Vector2(p_direction.x, p_direction.z), MIN(p_height, 0.78f * h), wavelength, c, MAX(p_width, 2.0f * cell));
+}
+
+String PhysXWaterSurface3D::_water_src() const {
+	return water_variant_defines(shader_features) + water_shader_src();
+}
+
+// A feature the node turns on joins its shader's variant (and the lips' and underwater passes' built from it). It
+// stays in once in, so a feature switched on and off again costs one compile, not one each time.
+void PhysXWaterSurface3D::_set_shader_feature(uint32_t p_feature, bool p_on) {
+	if (!p_on || (shader_features & p_feature) || water_material.is_null()) {
+		return;
+	}
+	const bool ours = water_material->get_shader().is_valid() && water_material->get_shader()->get_code() == _water_src();
+	shader_features |= p_feature;
+	print_verbose(vformat("PhysXWaterSurface3D: shader feature %d joins its variant (process frame %d).", p_feature, (int64_t)Engine::get_singleton()->get_process_frames()));
+	if (!ours) {
+		return; // a shader of the user's own
+	}
+	water_material->set_shader(water_shared_shader(_water_src()));
+	if (breaker_material.is_valid()) {
+		breaker_material->set_shader(water_shared_shader(String("#define BREAKER_LIP\n") + _water_src()));
+	}
+	if (underwater_fog_material.is_valid()) {
+		underwater_fog_material->set_shader(water_shared_shader(String("#define UNDERWATER_FOG\n") + _water_src()));
+	}
+	if (underwater_surface_material.is_valid()) {
+		underwater_surface_material->set_shader(water_shared_shader(String("#define UNDERWATER_SURFACE\n") + _water_src()));
+	}
 }
