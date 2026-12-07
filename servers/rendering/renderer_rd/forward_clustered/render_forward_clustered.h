@@ -48,6 +48,7 @@
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/mesh_hiz.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
 
@@ -71,6 +72,7 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 	friend SceneShaderForwardClustered;
 	friend SceneShaderRaytracing;
 	friend class RenderRaytracing;
+	friend class RTDisplacementDicer;
 	friend class RTTlasBuilder;
 
 protected:
@@ -247,6 +249,34 @@ protected:
 
 	void _composite_oit(Ref<RenderBufferDataForwardClustered> p_rb_data);
 
+	// Farthest-depth pyramid of the depth prepass (mesh_hiz.glsl): the colour pass's task stage skips meshlets
+	// behind it (docs/ideas/raster-mesh-shader-clusters.md, step 5).
+	struct MeshHiZ {
+		MeshHizShaderRD shader;
+		RID shader_version;
+		RID pipelines[2]; // From the depth texture, from the previous level.
+		RID texture; // Set for the opaque colour pass of the frame that built it, else null.
+
+		// Two-phase occlusion of the camera's depth prepass (Nanite, Granite): phase 1 tests meshlets against last
+		// frame's pyramid and lists those it skips; the pyramid is rebuilt from that depth, and phase 2 re-tests the
+		// listed meshlets against it and draws the ones in view (indirect, one record per draw).
+		int phase = 0; // 1 or 2 while the camera's prepass records, else 0.
+		RID prev_texture; // Last frame's pyramid, bound for phase 1.
+		RID recheck_list; // uvec2 (instance offset, meshlet) per skipped meshlet.
+		RID recheck_args; // 4 words per draw: mesh task group counts x, y, z, then the listed meshlet count.
+		uint32_t list_capacity = 0;
+		uint32_t slot_capacity = 0;
+		uint32_t list_used = 0;
+		uint32_t slots_used = 0;
+		uint32_t list_wanted = 0; // Grown into at the next prepass when a frame ran out.
+		uint32_t slots_wanted = 0;
+		LocalVector<uint32_t> element_slot; // Per render list element: its draw's record, or UINT32_MAX.
+		LocalVector<uint32_t> element_offset; // Its first list entry.
+	} mesh_hiz;
+
+	bool _build_mesh_hiz(Ref<RenderSceneBuffersRD> p_render_buffers);
+	void _mesh_hiz_reserve(uint32_t p_entries, uint32_t p_draws);
+
 	enum PassMode {
 		PASS_MODE_COLOR,
 		PASS_MODE_SHADOW,
@@ -384,6 +414,20 @@ protected:
 			float pt_light_cache_near;
 			float pt_light_cache_inv_log;
 			float pt_particle_anisotropy;
+		};
+
+		// Push constant of the mesh shading variant (scene_forward_clustered_inc.glsl, USE_MESH_SHADING).
+		struct MeshPushConstant {
+			uint32_t base_index;
+			uint32_t uv_offset;
+			uint32_t multimesh_motion_vectors_current_offset;
+			uint32_t multimesh_motion_vectors_previous_offset;
+			uint32_t meshlet_address[2];
+			uint32_t meshlet_first;
+			uint32_t meshlet_count;
+			uint32_t mesh_flags;
+			uint32_t mesh_recheck_offset; // Two-phase prepass: the draw's first list entry and its record.
+			uint32_t mesh_recheck_slot;
 		};
 
 		struct PushConstantUbershader {
@@ -594,6 +638,23 @@ protected:
 	};
 
 	// Cached data for drawing surfaces
+	// The diced copies of a MultiMesh surface in raster: indexed indirect draws of the undiced ranges of copies (per
+	// mesh surface drawn, the surface then its shadow surface, per LOD level), then each diced copy's dice mesh.
+	struct RasterDiceCopies {
+		uint64_t frame = UINT64_MAX;
+		RID range_args;
+		uint32_t range_args_bytes = 0;
+		uint32_t range_count = 0;
+		uint32_t lod_levels = 0; // LOD levels of the surface (its own level 0 included).
+		uint32_t shadow_levels = 0; // LOD levels of the shadow surface, when it is another surface; else 0.
+		struct Copy {
+			void *dice_surface = nullptr;
+			RID args;
+			uint32_t args_offset = 0;
+		};
+		LocalVector<Copy> copies;
+	};
+
 	struct GeometryInstanceSurfaceDataCache {
 		enum {
 			FLAG_PASS_DEPTH = 1,
@@ -664,6 +725,17 @@ protected:
 		// Index into RenderRaytracing::capture_bindings, valid while rt_capture_view is that view's number.
 		mutable uint32_t rt_capture_binding = 0;
 		mutable uint64_t rt_capture_view = 0;
+		// Tessellated displacement in raster: the dice mesh drawn in place of the surface (indexed indirect draw from
+		// raster_dice_args), valid while raster_dice_frame is the frame number. Set by RenderForwardClusteredPT.
+		void *raster_dice_surface = nullptr;
+		RID raster_dice_args;
+		uint32_t raster_dice_args_offset = 0;
+		uint64_t raster_dice_frame = UINT64_MAX;
+		bool is_raster_diced() const;
+		// A MultiMesh surface whose nearest copies are diced (RenderForwardClusteredPT::_prepare_raster_dicing): the
+		// other copies are drawn by ranges, the diced ones from their dice meshes. Valid while its frame is current.
+		RasterDiceCopies *raster_dice_copies = nullptr;
+		uint64_t raster_dice_copies_frame = UINT64_MAX; // raster_dice_copies is only read while this is the frame.
 
 		GeometryInstanceSurfaceDataCache *next = nullptr;
 		GeometryInstanceForwardClustered *owner = nullptr;
