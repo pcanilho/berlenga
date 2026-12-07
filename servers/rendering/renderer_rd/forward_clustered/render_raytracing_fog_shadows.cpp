@@ -49,7 +49,7 @@ void RTFogShadows::initialize() {
 
 	Vector<ShaderRD::VariantDefine> variants;
 	for (int group = 0; group < RendererRD::Fog::get_process_shader_group_count(); group++) {
-		variants.push_back(ShaderRD::VariantDefine(group, RendererRD::Fog::get_process_shader_group_define(group) + "\n#define MODE_DENSITY\n#define USE_RAY_QUERY_SHADOWS\n", false));
+		variants.push_back(ShaderRD::VariantDefine(group, RendererRD::Fog::get_process_shader_group_define(group) + "\n#define MODE_DENSITY\n#define USE_RAY_QUERY_SHADOWS\n" + RTClusters::shader_defines(), false));
 	}
 	shader.initialize(variants, fog->get_process_shader_defines());
 	shader.enable_group(RendererRD::Fog::get_process_shader_group());

@@ -86,6 +86,13 @@ mat4 rt_default_modelview_matrix = rt_view_matrix * mat4(gl_ObjectToWorldEXT);
 rt_modelview_matrix = rt_default_modelview_matrix;
 rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 
+// The hit in the BLAS's (node's) space: a capture is put back to it after vertex(), whatever the instance transform.
+vec3 rt_node_vertex = vertex;
+vec3 rt_node_normal = normal;
+vec3 rt_node_tangent = tangent;
+vec3 rt_node_binormal = binormal;
+mat4 rt_node_modelview_matrix = rt_default_modelview_matrix;
+
 // A merged MultiMesh: the BLAS holds every instance baked into the node's space, while raster runs vertex() on the
 // mesh with MODEL_MATRIX = node x instance. Give vertex() the same: the hit in the instance's own space, and the
 // instance's transform folded into the model matrices.
@@ -106,10 +113,11 @@ if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 
 // Captured geometry already went through vertex(); re-running it must only produce the varyings.
 bool rt_captured = (rt_geom.flags & FLAG_CAPTURED) != 0u;
-vec3 rt_captured_vertex = vertex;
-vec3 rt_captured_normal = normal;
-vec3 rt_captured_tangent = tangent;
-vec3 rt_captured_binormal = binormal;
+// Back in the node's space: a non-uniformly scaled instance transform would not round-trip the captured normal.
+vec3 rt_captured_vertex = rt_node_vertex;
+vec3 rt_captured_normal = rt_node_normal;
+vec3 rt_captured_tangent = rt_node_tangent;
+vec3 rt_captured_binormal = rt_node_binormal;
 #ifdef RT_HIT_ATTRIBS_DECLARED
 // The hit point is already displaced: give vertex() the rest pose raster gives it, when the capture kept it
 // (shaders whose varyings, UV, UV2 or COLOR outlive vertex()). Otherwise vertex() sees the displaced point.
@@ -133,7 +141,7 @@ if (rt_captured) {
 	normal = rt_captured_normal;
 	tangent = rt_captured_tangent;
 	binormal = rt_captured_binormal;
-	rt_modelview_matrix = rt_default_modelview_matrix;
+	rt_modelview_matrix = rt_node_modelview_matrix;
 	rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 }
 

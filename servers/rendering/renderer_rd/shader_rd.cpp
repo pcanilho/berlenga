@@ -37,7 +37,10 @@
 #include "core/os/os.h"
 #include "core/string/string_builder.h"
 #include "core/version.h"
+#include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
+
+#include <cstring>
 
 #define ENABLE_SHADER_CACHE 1
 
@@ -169,6 +172,8 @@ void ShaderRD::setup(const char *p_vertex_code, const char *p_fragment_code, con
 	tohash.append(GODOT_VERSION_NUMBER);
 	tohash.append("[GodotVersionHash]");
 	tohash.append(GODOT_VERSION_HASH);
+	tohash.append("[ContainerVersion]");
+	tohash.append(itos(RenderingShaderContainer::CONTAINER_VERSION));
 	tohash.append("[Vertex]");
 	tohash.append(p_vertex_code ? p_vertex_code : "");
 	tohash.append("[Fragment]");
@@ -206,6 +211,8 @@ void ShaderRD::setup_raytracing(const char *p_raygen_code, const char *p_any_hit
 	tohash.append(GODOT_VERSION_NUMBER);
 	tohash.append("[GodotVersionHash]");
 	tohash.append(GODOT_VERSION_HASH);
+	tohash.append("[ContainerVersion]");
+	tohash.append(itos(RenderingShaderContainer::CONTAINER_VERSION));
 	tohash.append("[Raygen]");
 	tohash.append(p_raygen_code ? p_raygen_code : "");
 	tohash.append("[AnyHit]");
@@ -277,11 +284,14 @@ void ShaderRD::_clear_version(Version *p_version) {
 	}
 }
 
-void ShaderRD::_build_variant_code(StringBuilder &builder, uint32_t p_variant, const Version *p_version, const StageTemplate &p_template) {
+void ShaderRD::_build_variant_code(StringBuilder &builder, uint32_t p_variant, const Version *p_version, const StageTemplate &p_template, const char *p_stage_defines) {
 	for (const StageTemplate::Chunk &chunk : p_template.chunks) {
 		switch (chunk.type) {
 			case StageTemplate::Chunk::TYPE_VERSION_DEFINES: {
 				builder.append("\n"); //make sure defines begin at newline
+				if (p_stage_defines) {
+					builder.append(p_stage_defines);
+				}
 				builder.append(general_defines.get_data());
 				builder.append(variant_defines[p_variant].text.get_data());
 				for (int j = 0; j < p_version->custom_defines.size(); j++) {
@@ -385,6 +395,24 @@ Vector<String> ShaderRD::_build_variant_stage_sources(uint32_t p_variant, Compil
 			_build_variant_code(builder, p_variant, p_data.version, stage_templates[STAGE_TYPE_INTERSECTION]);
 			stage_sources.write[RD::SHADER_STAGE_INTERSECTION] = builder.as_string();
 		}
+	} else if (_is_mesh_variant(p_variant)) {
+		// Mesh shading variant: the task and mesh stages are both built from the vertex template, which selects its
+		// part with MESH_SHADING_TASK or MESH_SHADING_MESH (docs/ideas/raster-mesh-shader-clusters.md).
+		{
+			StringBuilder builder;
+			_build_variant_code(builder, p_variant, p_data.version, stage_templates[STAGE_TYPE_VERTEX], "#extension GL_EXT_mesh_shader : require\n#define MESH_SHADING_TASK\n");
+			stage_sources.write[RD::SHADER_STAGE_TASK] = builder.as_string();
+		}
+		{
+			StringBuilder builder;
+			_build_variant_code(builder, p_variant, p_data.version, stage_templates[STAGE_TYPE_VERTEX], "#extension GL_EXT_mesh_shader : require\n#define MESH_SHADING_MESH\n");
+			stage_sources.write[RD::SHADER_STAGE_MESH] = _mesh_stage_from_vertex(builder.as_string());
+		}
+		{
+			StringBuilder builder;
+			_build_variant_code(builder, p_variant, p_data.version, stage_templates[STAGE_TYPE_FRAGMENT]);
+			stage_sources.write[RD::SHADER_STAGE_FRAGMENT] = builder.as_string();
+		}
 	} else {
 		{
 			// Vertex stage.
@@ -402,6 +430,108 @@ Vector<String> ShaderRD::_build_variant_stage_sources(uint32_t p_variant, Compil
 	}
 
 	return stage_sources;
+}
+
+bool ShaderRD::_is_mesh_variant(uint32_t p_variant) const {
+	return pipeline_type == RD::PIPELINE_TYPE_RASTERIZATION && strstr(variant_defines[p_variant].text.get_data(), "#define USE_MESH_SHADING") != nullptr;
+}
+
+// Turns a vertex stage into the body of a mesh stage. Every stage input declaration
+// "layout(location = N) in T name;" becomes the plain global "T name;", which the mesh stage fills per vertex; every
+// output "layout(location = N) [flat] out T name[K];" becomes the per-vertex array "name_mesh_out[]" next to a global
+// "T name[K];" the vertex code keeps writing. mesh_store_varyings(v), declared by the template and defined here, copies
+// the globals declared in this variant (declarations sit inside #ifdefs) into slot v.
+String ShaderRD::_mesh_stage_from_vertex(const String &p_vertex_source) {
+	Vector<String> lines = p_vertex_source.split("\n");
+	LocalVector<int> locations;
+	for (int i = 0; i < lines.size(); i++) {
+		const String l = lines[i].strip_edges();
+		if (!l.begins_with("layout(location") || !l.ends_with(";")) {
+			continue;
+		}
+		const int close = l.find_char(')');
+		const int eq = l.find_char('=');
+		if (close < 0 || eq < 0 || eq > close) {
+			continue;
+		}
+		const int location = l.substr(eq + 1, close - eq - 1).strip_edges().to_int();
+		Vector<String> tokens = l.substr(close + 1, l.length() - close - 2).split(" ", false);
+		bool is_in = false;
+		bool is_out = false;
+		String qualifiers;
+		Vector<String> rest;
+		for (const String &t : tokens) {
+			if (t == "in") {
+				is_in = true;
+			} else if (t == "out") {
+				is_out = true;
+			} else if (t == "flat" || t == "smooth" || t == "noperspective" || t == "centroid") {
+				qualifiers += t + " ";
+			} else {
+				rest.push_back(t);
+			}
+		}
+		if ((!is_in && !is_out) || rest.size() < 2) {
+			continue;
+		}
+		String name = rest[rest.size() - 1];
+		String array;
+		const int bracket = name.find_char('[');
+		if (bracket >= 0) {
+			array = name.substr(bracket);
+			name = name.substr(0, bracket);
+		}
+		String type;
+		for (int j = 0; j < rest.size() - 1; j++) {
+			type += rest[j] + " ";
+		}
+		if (is_in) {
+			lines.write[i] = type + name + array + ";";
+			continue;
+		}
+		lines.write[i] = "layout(location = " + itos(location) + ") " + qualifiers + "out " + type + name + "_mesh_out[]" + array + ";\n" + type + name + array + ";\n#define MESH_STORE_VARYING_" + itos(location) + "(v) " + name + "_mesh_out[v] = " + name + ";";
+		if (!locations.has(location)) {
+			locations.push_back(location);
+		}
+	}
+	// Vertex built-ins the mesh stage lacks become globals (a #define cannot do it: it would also rename the
+	// gl_MeshVerticesEXT[v].gl_Position member the mesh stage writes).
+	static const char *builtins[][2] = {
+		{ "gl_Position", "mesh_gl_position" },
+		{ "gl_PointSize", "mesh_gl_point_size" },
+		{ "gl_VertexIndex", "int(mesh_vertex_index)" },
+		{ "gl_InstanceIndex", "int(mesh_instance_offset)" },
+	};
+	for (int i = 0; i < lines.size(); i++) {
+		String l = lines[i];
+		if (l.find("gl_") < 0) {
+			continue;
+		}
+		for (const auto &b : builtins) {
+			const String from = b[0];
+			int at = l.find(from);
+			while (at >= 0) {
+				const int end = at + from.length();
+				// A member access, or the declaration of a built-in block's member (gl_MeshPerVertexEXT).
+				const bool member = (at > 0 && l[at - 1] == '.') || l.substr(0, at).strip_edges().ends_with("vec4") || l.substr(0, at).strip_edges().ends_with("float");
+				const bool longer = end < l.length() && (is_ascii_identifier_char(l[end]));
+				if (member || longer) {
+					at = l.find(from, end);
+					continue;
+				}
+				l = l.substr(0, at) + b[1] + l.substr(end);
+				at = l.find(from, at + String(b[1]).length());
+			}
+		}
+		lines.write[i] = l;
+	}
+
+	String store = "\nvoid mesh_store_varyings(uint v) {\n";
+	for (int location : locations) {
+		store += "#ifdef MESH_STORE_VARYING_" + itos(location) + "\n\tMESH_STORE_VARYING_" + itos(location) + "(v);\n#endif\n";
+	}
+	store += "}\n";
+	return String("\n").join(lines) + store;
 }
 
 void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
