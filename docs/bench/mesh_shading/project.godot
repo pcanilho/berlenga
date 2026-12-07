@@ -1,0 +1,6 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+config/name="Mesh shading check"
+run/main_scene="res://main.tscn"
