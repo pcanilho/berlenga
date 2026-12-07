@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/config/project_settings.h"
 #include "core/math/transform_3d.h"
 #include "core/string/string_name.h"
 #include "core/templates/hash_map.h"
@@ -801,11 +802,25 @@ constexpr RTTriangleFacing rt_triangle_facing(RSE::CullMode p_cull_mode, bool p_
 
 // Unified TLAS instance mask layout: bit 0 = opaque camera lane, bit 1 =
 // transparent camera lane, bits 2-7 = shadow-caster groups.
+// With rendering/pathtracing/ray_proxies, bit 7 is the diffuse bounce lane instead (RT_PROXY_BIT, five shadow groups):
+// every instance a bounce ray meets carries it except the exact surfaces of an instance with a ray proxy, whose proxy
+// surfaces carry it alone. Diffuse bounces trace that bit only (GLSL RT_PROXY_BOUNCE_MASK).
 enum : uint8_t {
 	RT_VIS_BIT = 0x01,
 	RT_MASK_TRANSPARENT = 0x02,
 	RT_SHADOW_GROUPS_MASK = 0xFC,
+	RT_PROXY_BIT = 0x80,
 };
+
+// rendering/pathtracing/ray_proxies (restart).
+inline bool rt_ray_proxies_enabled() {
+	static const bool enabled = GLOBAL_GET("rendering/pathtracing/ray_proxies");
+	return enabled;
+}
+// The shadow-caster group bits in use: all six, or five when the top bit is the proxy lane.
+inline uint8_t rt_shadow_groups_mask() {
+	return rt_ray_proxies_enabled() ? uint8_t(RT_SHADOW_GROUPS_MASK & ~RT_PROXY_BIT) : uint8_t(RT_SHADOW_GROUPS_MASK);
+}
 
 // Volume TLAS instance masks (matches GLSL RT_VOLUME_MASK_*). Free bits are reserved for light volumes.
 enum : uint8_t {
@@ -1360,6 +1375,7 @@ struct RTShadowGroupTable {
 	LocalVector<uint32_t> group_signatures; // Per group: which caster_masks it intersects.
 	HashMap<uint32_t, uint32_t> signature_to_group;
 	uint8_t self_shadow_bit = 0; // Group bit of SELF_SHADOWING casters; 0 when none this frame.
+	uint32_t max_groups = rt_ray_proxies_enabled() ? 5 : 6; // RT_PROXY_BIT takes the last group with ray proxies.
 
 	static constexpr uint8_t group_bit(uint32_t p_group) { return uint8_t(1u << (2u + p_group)); }
 
@@ -1412,14 +1428,14 @@ struct RTShadowGroupTable {
 		uint32_t group;
 		if (found) {
 			group = *found;
-		} else if (group_signatures.size() < 6) {
+		} else if (group_signatures.size() < max_groups) {
 			group = group_signatures.size();
 			group_signatures.push_back(sig);
 			signature_to_group.insert(sig, group);
 		} else {
-			WARN_PRINT_ONCE("Raytracing: more than 6 shadow-caster layer groups in a frame; merging (shadows may over-cast).");
-			group = 5;
-			group_signatures[5] |= sig;
+			WARN_PRINT_ONCE(vformat("Raytracing: more than %d shadow-caster layer groups in a frame; merging (shadows may over-cast).", max_groups));
+			group = max_groups - 1;
+			group_signatures[group] |= sig;
 			signature_to_group.insert(sig, group);
 		}
 		return group_bit(group);
@@ -1428,7 +1444,7 @@ struct RTShadowGroupTable {
 	uint8_t ray_mask_for_caster_mask(uint32_t p_caster_mask) const {
 		int64_t idx = caster_masks.find(p_caster_mask);
 		if (idx < 0) {
-			return RT_SHADOW_GROUPS_MASK; // Unregistered (overflow): hit every group.
+			return rt_shadow_groups_mask(); // Unregistered (overflow): hit every group.
 		}
 		uint8_t mask = 0;
 		for (uint32_t g = 0; g < group_signatures.size(); g++) {
@@ -2340,6 +2356,8 @@ public:
 	// True when p_surf (a RenderForwardClustered::GeometryInstanceSurfaceDataCache) of a mesh, 3D MultiMesh or 3D
 	// particle system is vertex-captured under p_mode.
 	static bool is_capture_surface(const void *p_surf, RTVertexCapture::Mode p_mode);
+	// The mesh owning a surface cache's surface: the instance's mesh (a MultiMesh's), or its ray proxy mesh.
+	static RID surface_mesh(const void *p_surf);
 	// True when p_surf's shader has rt_vertex_far_rest and its instance lies past
 	// rendering/pathtracing/vertex_capture_rest_distance from the view set by set_rest_view(); with p_off_view, only
 	// when it is also outside that view's frustum. Such a surface may be traced from its rest mesh.

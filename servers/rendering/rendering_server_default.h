@@ -452,6 +452,8 @@ public:
 	FUNC1RC(String, mesh_get_path, RID)
 
 	FUNC2(mesh_set_shadow_mesh, RID, RID)
+	FUNC2(mesh_set_ray_proxy_mesh, RID, RID)
+	FUNC2(mesh_set_ray_proxy_size, RID, float)
 
 	FUNC2(mesh_surface_remove, RID, int)
 	FUNC1(mesh_clear, RID)

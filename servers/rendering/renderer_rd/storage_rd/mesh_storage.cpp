@@ -241,6 +241,7 @@ void MeshStorage::mesh_initialize(RID p_rid) {
 void MeshStorage::mesh_free(RID p_rid) {
 	mesh_clear(p_rid);
 	mesh_set_shadow_mesh(p_rid, RID());
+	mesh_set_ray_proxy_mesh(p_rid, RID());
 	Mesh *mesh = mesh_owner.get_or_null(p_rid);
 	ERR_FAIL_NULL(mesh);
 
@@ -254,6 +255,10 @@ void MeshStorage::mesh_free(RID p_rid) {
 			shadow_owner->shadow_mesh = RID();
 			shadow_owner->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
 		}
+	}
+	for (Mesh *owner : mesh->ray_proxy_owners) {
+		owner->ray_proxy_mesh = RID();
+		owner->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
 	}
 	mesh_owner.free(p_rid);
 }
@@ -539,6 +544,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 		shadow_owner->shadow_mesh = RID();
 		shadow_owner->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
 	}
+	_ray_proxy_owners_changed(mesh);
 
 	mesh->material_cache.clear();
 }
@@ -934,6 +940,34 @@ void MeshStorage::mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) {
 	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
 }
 
+void MeshStorage::mesh_set_ray_proxy_mesh(RID p_mesh, RID p_ray_proxy_mesh) {
+	ERR_FAIL_COND_MSG(p_mesh == p_ray_proxy_mesh, "Cannot set a mesh as its own ray proxy mesh.");
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	if (mesh->ray_proxy_mesh == p_ray_proxy_mesh) {
+		return;
+	}
+	Mesh *proxy = mesh_owner.get_or_null(mesh->ray_proxy_mesh);
+	if (proxy) {
+		proxy->ray_proxy_owners.erase(mesh);
+	}
+	mesh->ray_proxy_mesh = p_ray_proxy_mesh;
+	proxy = mesh_owner.get_or_null(mesh->ray_proxy_mesh);
+	if (proxy) {
+		proxy->ray_proxy_owners.insert(mesh);
+	} else {
+		mesh->ray_proxy_mesh = RID();
+	}
+	mesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
+}
+
+// Instances of an owner hold the proxy's surfaces (the path tracer's proxy surfaces): they pair again.
+void MeshStorage::_ray_proxy_owners_changed(Mesh *p_mesh) {
+	for (Mesh *owner : p_mesh->ray_proxy_owners) {
+		owner->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
+	}
+}
+
 void MeshStorage::mesh_clear(RID p_mesh) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
@@ -962,6 +996,7 @@ void MeshStorage::mesh_clear(RID p_mesh) {
 		shadow_owner->shadow_mesh = RID();
 		shadow_owner->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
 	}
+	_ray_proxy_owners_changed(mesh);
 }
 
 void MeshStorage::mesh_surface_remove(RID p_mesh, int p_surface) {
@@ -1012,6 +1047,7 @@ void MeshStorage::mesh_surface_remove(RID p_mesh, int p_surface) {
 		shadow_owner->shadow_mesh = RID();
 		shadow_owner->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
 	}
+	_ray_proxy_owners_changed(mesh);
 }
 
 void MeshStorage::mesh_debug_usage(List<RenderingServerTypes::MeshInfo> *r_info) {
