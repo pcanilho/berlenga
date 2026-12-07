@@ -135,6 +135,11 @@ uniform float cloud_sky_occlusion_reach : hint_range(0, 1000) = 250.0;
 uniform int cloud_light_lod : hint_range(0, 2) = 2;
 // Short steps inside cloud as a share of the long ones (1: no refinement).
 uniform float cloud_refine : hint_range(0.1, 1) = 0.33;
+// The same for the radiance map (its clouds are filtered for lighting and reflections).
+uniform float cloud_radiance_refine : hint_range(0.1, 1) = 0.33;
+// The short steps lengthen, up to this many times (never past a long step), as the view's transmittance falls from
+// 0.7 to 0.15: behind most of a cloud a sample's share of the pixel is small (1: off).
+uniform float cloud_refine_relax : hint_range(1, 4) = 1.0;
 // Iridescence on thin, newly formed wave cloud near the sun (diffraction by small uniform droplets): its strength.
 uniform float cloud_iridescence : hint_range(0, 1) = 0.8;
 group_uniforms;
@@ -183,7 +188,7 @@ const vec3 UP = vec3(0.0, 1.0, 0.0);
 const float rayleigh_zenith_size = 8.4e3;
 const float mie_zenith_size = 1.25e3;
 const float PLANET_RADIUS = 6371000.0;
-const float GRID_READ = 512.0; // m along the sun path to the light grid's read
+uniform float cloud_light_grid_read : hint_range(32, 2048) = 512.0; // m along the sun path to the light grid's read (GRID_READ)
 
 float henyey_greenstein(float cos_theta, float g) {
 	const float k = 0.0795774715459;
@@ -426,7 +431,8 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 	// step back and short steps (cloud_refine of a long one) while inside, back to long steps after four empty
 	// short ones. Edges and the near shading are sampled metres apart instead of tens, so they come out crisp
 	// rather than dithered, and the clear sky between clouds costs no more than before.
-	float ds_fine = ds * cloud_refine;
+	float refine = AT_CUBEMAP_PASS ? cloud_radiance_refine : cloud_refine;
+	float ds_fine = ds * refine;
 	float t = t0 + jitter * ds;
 	bool fine = false;
 	int empty = 0;
@@ -449,7 +455,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// Inside cloud the short step also stays under 0.4% of the distance (100 m at 25 km): at a grazing view the long
 		// steps run to 600 m, a third of that still stepped through a thin hard-edged layer (a shelf, a far deck) in a
 		// handful of samples, which no amount of jitter averaging settled into anything smoother than a grain.
-		float st = fine ? min(ds_fine, max(40.0, 0.004 * t)) : ds;
+		float st = fine ? min(min(ds_fine, max(40.0, 0.004 * t)) * mix(1.0, cloud_refine_relax, smoothstep(0.7, 0.15, transmittance)), ds) : ds;
 		vec3 pl = ro + rd * t;
 		vec3 p = vec3(cam.x + rd.x * t, length(pl) - PLANET_RADIUS, cam.z + rd.z * t);
 		vec2 ct = wc_cover_type(p.xz);
@@ -459,7 +465,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// step that lands in a thin eroded edge still finds it. With the eroded sample a far thin edge was found only
 		// by the steps that happened to land in it, a different few each frame: a stipple the reprojection settled
 		// slowly. It also skips the detail reads in the clear air round the clouds.
-		float sigma = wc_extinction_p(p, ct, fine || cloud_refine >= 1.0, min(st, t * p_pixel), profile);
+		float sigma = wc_extinction_p(p, ct, fine || refine >= 1.0, min(st, t * p_pixel), profile);
 		if (sigma <= 1e-6) {
 			if (fine) {
 				empty++;
@@ -482,7 +488,7 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 			t += st;
 			continue;
 		}
-		if (!fine && cloud_refine < 1.0) {
+		if (!fine && refine < 1.0) {
 			// The last long step was clear: go back to just after it and walk in short steps.
 			fine = true;
 			empty = 0;
@@ -525,8 +531,8 @@ vec4 march_cumulus(vec3 cam, vec3 rd, vec3 sun_dir, vec3 sun_radiance, vec3 ambi
 		// against a low sun start hundreds of metres apart along it, so a clear path took on its neighbours' clouds and
 		// sunlit rims went dull. Reading where the path crosses a level's height leaves only the 256 m across.
 		float grid_dy = (cloud_light_grid_y.y - cloud_light_grid_y.x) / float(textureSize(cloud_light_grid, 0).z);
-		float grid_f = (p.y + sun_dir.y * GRID_READ - cloud_light_grid_y.x) / grid_dy - 0.5;
-		float grid_d = GRID_READ + (ceil(grid_f) - grid_f) * grid_dy / max(sun_dir.y, 0.02);
+		float grid_f = (p.y + sun_dir.y * cloud_light_grid_read - cloud_light_grid_y.x) / grid_dy - 0.5;
+		float grid_d = cloud_light_grid_read + (ceil(grid_f) - grid_f) * grid_dy / max(sun_dir.y, 0.02);
 		vec3 gp = p + sun_dir * grid_d;
 		vec3 grid_uvw = vec3((gp.x - cloud_light_grid_box.x) / cloud_light_grid_box.z, (gp.z - cloud_light_grid_box.y) / cloud_light_grid_box.z, (gp.y - cloud_light_grid_y.x) / (cloud_light_grid_y.y - cloud_light_grid_y.x));
 		bool grid = cloud_light_grid_enabled && cloud_light_grid_box.w > 0.5 && all(greaterThanEqual(grid_uvw, vec3(0.0))) && all(lessThanEqual(grid_uvw.xy, vec2(1.0)));
