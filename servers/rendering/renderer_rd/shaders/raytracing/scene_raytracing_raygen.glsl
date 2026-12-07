@@ -1411,10 +1411,12 @@ void main() {
 		// Radiance cache training (raytracing_radiance_cache_inc.glsl): the surface the first
 		// bounce reached, with the light and throughput the path had before it.
 		uint rc_count = 0u;
-		vec3 rc_pos[1];
-		vec3 rc_normal[1];
-		vec3 rc_radiance[1];
-		vec3 rc_throughput[1];
+		// The first bounce's surface, or with every bounce (rt_rc_every_bounce()) up to RT_RC_MAX_RECORDS rough vertices.
+		uint rc_records = rt_rc_every_bounce() ? RT_RC_MAX_RECORDS : 1u;
+		vec3 rc_pos[RT_RC_MAX_RECORDS];
+		vec3 rc_normal[RT_RC_MAX_RECORDS];
+		vec3 rc_radiance[RT_RC_MAX_RECORDS];
+		vec3 rc_throughput[RT_RC_MAX_RECORDS];
 
 		// Indirect light reuse: the first hit (x1), and the first bounce's direction, the light and
 		// throughput the path had after the first hit, and the point the bounce reached.
@@ -1740,7 +1742,7 @@ void main() {
 			bool peel_seen = false;
 			if ((ps.packed_bounces_flags & RT_RC_ELIGIBLE_FLAG) != 0u) {
 				ps.packed_bounces_flags &= ~RT_RC_ELIGIBLE_FLAG;
-				if (rc_count < 1u && ps.hit_t > 0.0) {
+				if (rc_count < rc_records && ps.hit_t > 0.0) {
 					rc_pos[rc_count] = ray_origin + ray_dir * ps.hit_t;
 					rc_normal[rc_count] = ps.offset_normal;
 					rc_radiance[rc_count] = radiance_pre;
