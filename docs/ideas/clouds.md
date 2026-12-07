@@ -1749,3 +1749,25 @@ Measured (6 Dec 2026, CPU renderer, sky bench low sun, cover 0.6, 600 frames at 
   the pass writes the transmittance-weighted cloud distance beside its colour, and the resolve reprojects each pixel
   with it (drift and camera move both), which is what a longer refresh period needs.
 - 4 x 4 is unchanged by all of it (99 dB against the build before).
+
+## Sky cost: each pixel reprojected at its own cloud distance (7 Dec 2026; issue 435)
+
+The 8 x 8 and 16 x 16 options now carry each pixel's distance to its clouds (the sky shader writes it as
+REPROJECTION_DEPTH, the transmittance-weighted distance the march already keeps for the air in front; a second target
+of the half-res pass), and the resolve reprojects each pixel at that distance, drifted with the wind, reading last
+frame's depths where its direction lands and once more where that distance lands (as Unreal's volumetric render
+target keeps its tracing depth). Clear sky has no depth and stays at infinity: through the layer plane it slid with the
+wind, and tiles drawn at different moments showed as a checker in clear sky. The running mean's window is held to the
+same time as 4 x 4's (about 6 s: 3 revisits at 8 x 8, each sample taken whole at 16 x 16), where 12 revisits had
+reached 13 s and 51 s back.
+
+Measured (CPU renderer, sky bench, low sun, cover 0.6, 600 frames at 30 fps, against 4 x 4):
+- 8 x 8: -47% still, -51% turning; worst tile 36.7 dB still, 37.3 dB turning (were 36.0 and 35.4).
+- 16 x 16 settled: -81% still, -82% turning; 32.5 dB still, 26.0 dB turning (were 32.0 and 24.7).
+- The floor: 4 x 4 against itself one revisit later (frame 616) is 50.4 dB; 8 x 8 against itself one revisit later
+  (frame 664) 42.3 dB. 8 x 8 against 4 x 4 at the same moments stays near 37 dB, so beyond its own grain (fewer
+  samples a pixel) a systematic difference remains: the sunlit gaps and lit edges come out dimmer. A shift between the
+  two images explains almost none of it (0.2 dB). To find next: whether it is the history clamp over the wider spacing
+  or the sample pattern.
+Both stay options, off by default; 4 x 4 unchanged (74 dB against the build before, the CPU renderer's own run-to-run
+difference).
