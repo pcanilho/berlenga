@@ -57,6 +57,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	RTDisplacementDicer *_get_dicer();
 	// Dices this raster view's displacing mesh surfaces and points them at their dice meshes (is_raster_diced).
 	void _prepare_raster_dicing(const RenderDataRD *p_render_data);
+	bool rt_startup_precompile_checked = false;
 
 	RID rt_capture_framebuffer;
 	LocalVector<RTCaptureRequest> rt_capture_requests;

@@ -551,10 +551,26 @@ void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 	}
 
 	if (shader_data.is_empty()) {
+		// SHADER_COMPILE_LOG=1 in the environment: one line per variant compiled from source, with the time glslang took
+		// (GLSL to SPIR-V), the source and SPIR-V sizes, and the time to make the driver's binary from it.
+		static const bool compile_log = OS::get_singleton()->has_environment("SHADER_COMPILE_LOG");
+		const uint64_t log_t0 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
 		Vector<String> variant_stage_sources = _build_variant_stage_sources(variant, p_data);
 		Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers);
+		const uint64_t log_t1 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
 		if (!variant_stages.is_empty()) {
 			shader_data = RD::get_singleton()->shader_compile_binary_from_spirv(variant_stages, name + ":" + itos(variant));
+		}
+		if (compile_log) {
+			int64_t source_bytes = 0;
+			for (const String &source : variant_stage_sources) {
+				source_bytes += source.length();
+			}
+			int64_t spirv_bytes = 0;
+			for (const RD::ShaderStageSPIRVData &stage : variant_stages) {
+				spirv_bytes += stage.spirv.size();
+			}
+			print_line(vformat("SHADER_COMPILE %s variant %d group %d glslang_ms %.1f binary_ms %.1f source_kb %d spirv_kb %d", name, int(variant), int(p_data.group), (log_t1 - log_t0) / 1000.0, (OS::get_singleton()->get_ticks_usec() - log_t1) / 1000.0, source_bytes / 1024, spirv_bytes / 1024));
 		}
 		if (!shared_key.is_empty()) {
 			// Publish even on failure, so other versions waiting on this key compile on their own.
