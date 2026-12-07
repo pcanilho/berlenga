@@ -5791,7 +5791,10 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 	// Async compute: the builds run on the compute queue beside the work _render_scene() records between the full
 	// barriers around them (sky setup, lights, clusters), which by the phase contract touches nothing they use.
 	// NVIDIA pairs acceleration structure builds with graphics-pipe work for overlap.
-	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds, true);
+	// Cluster BLASes and partitioned TLASes stay on the main queue: their every-frame builds and record writes are
+	// ordered by the graph's full barriers on one queue, which a second queue doesn't share (4090 bamboo stall, 7 Dec).
+	const bool async_compute = !clusters.is_enabled() && !RD::get_singleton()->acceleration_structure_is_partitioned();
+	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds, async_compute);
 	if (persistent) {
 		persistent->changed_tlas.clear();
 		persistent->changed_transparent.clear();
