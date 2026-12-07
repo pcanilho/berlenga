@@ -1784,3 +1784,15 @@ Where the rest of the 8 x 8 difference comes from (7 Dec 2026, same bench):
   the depth reprojection, so the clamp only has to catch change): frozen 42.3 dB, drifting 37.2 dB, turning 37.8 dB.
 - Left for the 4090: whether the remaining difference is visible. next-batch-clouds.md carries still and turning shots
   of both for a side-by-side look.
+
+## Sky cost: the radiance map composed once a cycle (7 Dec 2026; issue 435)
+
+Inside "Setup Sky" (new timestamps: Sky Octmap Quarter Res, Sky Octmap Half Res, Sky Octmap, Sky Radiance Filter), on
+the CPU renderer's sky bench: the half-res octmap band 220 ms (the clouds, a quarter of the map a frame), the filter
+107 ms, the full-res octmap 3 ms, the quarter-res 11 ms; the view's cloud pass is 225 ms beside them. The band is
+time-sliced already (realtime_time_slices 4, as Unreal's real-time sky capture), but the full pass and the filter ran
+every frame over a map whose half-res part had changed by one band. They now run once the cycle's last band is drawn
+(rendering/reflections/sky_reflections/realtime_filter_per_cycle, on): the filter -55 to -71%, the full octmap -56 to
+-69%; the frame 71 dB (fixed sun) and 59 dB (SkyClock sun) against every frame. The map changes every 4 frames instead
+of a band a frame. On the 4090 at 2560 x 1440 the view's pass dominates (the map is a fixed 256 square), so this is
+worth about a millisecond there; next-batch-clouds.md section C measures it.
