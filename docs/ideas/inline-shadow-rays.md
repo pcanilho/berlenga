@@ -85,14 +85,83 @@ the calling shader (alpha test and transmittance inline), no any-hit, no miss, n
   and light-reuse visibility checks. Raygen's own calls (indirect reuse, transparent light cache) keep tracing:
   raygen has no geometry tables bound there.
 
+## Plants stay inline: shadow callables (7 Dec)
+
+The 4090 bamboo rerun (fd7d944c) put PT trace at 54.4 ms traced, 64.4 ms inline and 45.6 ms with
+`BERLENGA_RT_INLINE_SHADOWS_ONLY=1`. Inline itself is 9 ms faster. The fallback cost all of it and more: meadow
+grass writes `BACKLIGHT`, so nearly every shadow ray met a custom hit group, stopped the query and was traced
+again through the pipeline.
+
+What shipped engines do, newest first:
+
+- Unreal Engine 5.6/5.7 MegaLights (Narkowicz and Costa, SIGGRAPH 2025 Advances, "MegaLights: Stochastic Direct
+  Lighting"): inline by default "since we get better performance on current generation of consoles". A hit on an
+  instance that needs material evaluation traces a "continuation" ray with any-hit enabled. They name a
+  fixed-function alpha mask as ideal for inline but "not really practical" because artists write alpha in
+  material graphs. That continuation is what this fork did before.
+- Arm, "Reducing ray traced shadow costs for foliage with OMM" (Oct 2026, Mali G2): opacity micromaps remove
+  99.9 % of non-opaque triangle hits on alpha-tested foliage, +27 % fps. They help only alpha-tested cut-outs.
+  Grass and bamboo here are modelled blades whose light let through (`BACKLIGHT` x albedo) varies per point, so
+  a micromap's opaque or transparent state cannot hold it.
+- Microsoft D3D12 OMM in Agility SDK 1.619 with SM 6.9 `RayQuery` OMM flags (Feb 2026); Vulkan has had
+  `VK_EXT_opacity_micromap` with ray queries since 2022. Same limit: 1 bit of coverage, no colour.
+- NVIDIA RTX Mega Geometry foliage (GDC 2026, The Witcher 4 demo): geometric foliage in partitioned TLASes, no
+  alpha test at all. It fixes acceleration-structure cost, not per-candidate shading.
+
+The grass blade's shadow tint is its whole `fragment()` (albedo through ripeness, fire, mud, salt, frost, snow
+and wetness, then `BACKLIGHT = ALBEDO * back`). No flag, table or micromap can stand in for it. The candidate
+needs the material's own code, and the only Vulkan way to run per-material code from inside a ray query loop is a
+callable shader (`executeCallableEXT`, allowed in closest-hit shaders).
+
+Built (PR 444):
+
+- The renderer gained callable shaders: `RD::SHADER_STAGE_CALLABLE`, `#[callable]` sections in ShaderRD, callable
+  groups in the ray tracing pipeline (each its own cached pipeline library, after the hit group libraries) and a
+  callable shader binding table kept beside each hit SBT: callable record i belongs to the hit group of hit record
+  i, so the candidate's instance SBT record offset is also its callable index.
+- The any-hit's body moved to `raytracing_any_hit_body_inc.glsl`. The any-hit includes it as before, and the new
+  `#[callable]` stage includes the same text with the hit built-ins read from its callable data
+  (`RT_OBJECT_TO_WORLD`, `RT_HIT_T` and so on) and `ignoreIntersectionEXT` turned into a result. The two cannot
+  decide differently.
+- Each custom hit group with its own any-hit gets its own callable compiled from that template. Hit group 0, empty
+  slots and custom shaders without an any-hit get the base shader's, which is hit group 0's any-hit, as the
+  pipeline gives them.
+- The inline loop calls the candidate's callable with the light let through so far, takes back the new value and
+  confirms or continues. Only procedural primitives (and swept-sphere hair in a custom hit group) still fall back.
+- Switch: `rendering/pathtracing/inline_shadow_callables` (restart, default on). Off gives the old fallback.
+- The inline loop rounds the light let through to half floats after each candidate, as the traced ray's payload
+  holds it between any-hits, so every 1e-3 threshold sees the same value.
+- The callable data sits at location 1. At location 0 lavapipe let it alias the closest-hit's incoming payload
+  and a few forest pixels went black.
+
+Cloud parity (lavapipe, 640x360, 16 spp, 1 bounce). The inline mode is noisier run to run on lavapipe than the
+traced one, so each pair is judged against two runs of the same mode:
+
+| pair | differing px | max | PSNR | worst 32 px tile mean bias |
+| --- | --- | --- | --- | --- |
+| casters `--custom` (back-lit blade added): traced vs traced | 564 | 15/255 | 71.6 dB | 0.044/255 |
+| casters `--custom`: inline+callables vs inline+callables | 1444 | 18/255 | 66.9 dB | 0.028/255 |
+| casters `--custom`: traced vs inline+callables | 1326 | 18/255 | 67.2 dB | 0.042/255 |
+| casters `--custom`: traced vs `BERLENGA_RT_INLINE_SHADOWS_ONLY=1` (no pipeline at all) | 1577 | 18/255 | 66.7 dB | 0.034/255 |
+| forest `--custom` (4000 custom back-lit cut leaves): traced vs traced | 12109 | 52/255 | 56.4 dB | 0.116/255 |
+| forest `--custom`: inline vs inline | 11557 | 89/255 | 55.5 dB | 0.168/255 |
+| forest `--custom`: traced vs inline+callables | 14901 | 63/255 | 53.4 dB | 0.125/255 |
+
+The no-pipeline mode was 28.9 dB before (the old approximation on custom shaders); with callables it matches
+traced, which shows the custom casters are decided inline. Forest pixels more than 30/255 apart: 2 traced vs
+traced, 9 inline vs inline, 12 traced vs inline (single pixels at leaf edges, where ray query and pipeline hit
+attributes differ in the last bits, as for hit group 0's own cut-outs). Lavapipe frame time on the forest:
+traced 4.90 s, inline+callables 4.90 s, inline with the fallback 5.54 s (lavapipe timing only shows the
+fallback's second trace, not 4090 costs).
+
 ## Risks and what the PC A/B decides
 
 - The inline loop is compiled into every closest-hit (each custom hit group too): more code, possibly more
   registers. The 4090 Nsight trace of 22 Nov showed the closest-hit latency-bound at 76 % register file; if
   occupancy drops, the A/B shows it.
-- Forests: TreeGenerator leaf shaders are custom hit groups with alpha scissor, so their shadow rays fall back
-  until the `rt_opacity_albedo` render mode (Mega Geometry branch) lands. With it, those hit groups' alpha is
-  BaseMaterial3D's own and can be decided inline: add them to the inline set then.
+- Forests and meadows: custom leaf and grass shaders run as shadow callables. A callable costs about what an
+  any-hit does; what is saved is the second traversal. Callables spill the caller's live registers around the
+  call, so the A/B must compare inline+callables, inline with `inline_shadow_callables` off, and traced.
 - `NO_DUPLICATE_ANY_HIT` holds for the any-hit; for ray-query candidates the Vulkan spec ties it to the same
   geometry flag. The bench compares a transparent stack pixel by pixel.
 
@@ -118,7 +187,8 @@ the calling shader (alpha test and transmittance inline), no any-hit, no miss, n
 
 ## Next steps (not built)
 
-1. Custom hit groups with `rt_opacity_albedo` decided inline (after the Mega Geometry branch merges).
+1. Custom hit groups with `rt_opacity_albedo` decided inline without a call (after the Mega Geometry branch
+   merges), and their micromaps (OMM) attached so most leaf candidates never reach the loop.
 2. Opaque traversal: mark transmissive, back-lit, transparent and faded surfaces non-opaque in the BLAS and TLAS
    and drop `NoOpaque` from shadow rays, so opaque micro-triangles of 4-state micromaps skip the candidate
    return as well (Indiana Jones' shadow-ray gain). Touches camera rays (those surfaces would run the any-hit

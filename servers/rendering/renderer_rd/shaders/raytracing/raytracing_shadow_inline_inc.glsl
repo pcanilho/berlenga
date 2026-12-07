@@ -12,19 +12,33 @@
 // Every candidate is decided exactly as hit group 0's any-hit in scene_raytracing_raygen.glsl decides it for
 // a shadow ray (StandardMaterial3D alpha, its UV1 transform and triplanar mapping, point filtering, the
 // instance fade, transparent coverage, transmission and back lighting, a medium's absorption), at the base
-// texture level the any-hit reads. Keep the two in step. A candidate whose answer only a pipeline shader can
-// give stops the query and returns false: a custom shader's own hit group (its fragment() decides alpha,
-// scissor threshold, TRANSMISSION or BACKLIGHT), or a procedural primitive (its intersection shader). The
-// caller then traces the ray through the pipeline, so the image never changes, only the cost.
+// texture level the any-hit reads. Keep the two in step. A candidate of any other hit group (a custom shader's own:
+// its fragment() decides alpha, scissor threshold, TRANSMISSION or BACKLIGHT) is handed to that hit group's shadow
+// callable (RT_INLINE_SHADOW_CALLABLES, scene_raytracing_raygen.glsl #[callable]), which runs the hit group's own
+// any-hit code on it, so plants and other custom casters stay inline. A candidate only a pipeline shader can answer
+// (a procedural primitive's intersection shader; a swept sphere in a custom hit group; any custom hit group when the
+// pipeline has no callables) stops the query and returns false: the caller then traces the ray through the pipeline,
+// so the image never changes, only the cost.
 //
 // Requires GL_EXT_ray_query, raytracing_hit_inc.glsl, raytracing_entry_material_inc.glsl and
 // raytracing_material_eval_inc.glsl; the includer declares tlas, geometries[] and materials[].
+
+#ifdef RT_INLINE_SHADOW_CALLABLES
+layout(location = 1) callableDataEXT RTShadowCallData rt_shadow_call;
+#endif
 
 #ifndef RT_SHADOW_QUERY_TRANSMISSION
 #define RT_SHADOW_QUERY_TRANSMISSION rt_material_feature(RT_MATERIAL_FEATURE_TRANSMISSION)
 #define RT_SHADOW_QUERY_BACK_LIGHTING rt_material_feature(RT_MATERIAL_FEATURE_BACK_LIGHTING)
 #define RT_SHADOW_QUERY_REFRACTION rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION)
 #endif
+
+// The light let through so far, rounded as the traced shadow ray's payload holds it between any-hits (path_pack(): half
+// floats), so every threshold sees the value the any-hit would.
+vec3 rt_inline_shadow_payload_round(vec3 p_transmittance) {
+	const vec3 t = clamp(p_transmittance, vec3(0.0), vec3(65504.0));
+	return max(vec3(unpackHalf2x16(packHalf2x16(t.rg)), unpackHalf2x16(packHalf2x16(vec2(t.b, 0.0))).x), vec3(0.0));
+}
 
 // The colored light that reaches t_max along the ray (0 behind an opaque caster) in r_transmittance. False
 // when a candidate needs a pipeline shader: r_transmittance is then undefined and the caller traces the ray.
@@ -63,9 +77,39 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			rayQueryConfirmIntersectionEXT(rq); // Ordinary opaque caster: the any-hit accepts it at once.
 			continue;
 		}
-		if (rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(rq, false) != 0u) {
-			needs_pipeline = true; // A custom shader's hit group: its any-hit runs the shader's fragment().
+		const uint sbt_record = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(rq, false);
+		if (sbt_record != 0u) {
+			// A custom shader's hit group: its any-hit runs the shader's fragment().
+#ifdef RT_INLINE_SHADOW_CALLABLES
+#ifdef RT_LSS
+			if (rayQueryIsLSSHitNV(rq, false)) {
+				needs_pipeline = true; // The callable has no swept sphere state (rt_lss_resolve()).
+				break;
+			}
+#endif
+			// Its own any-hit code, through the callable record beside its hit record (the same index).
+			rt_shadow_call.object_to_world = rayQueryGetIntersectionObjectToWorldEXT(rq, false);
+			rt_shadow_call.world_to_object = rayQueryGetIntersectionWorldToObjectEXT(rq, false);
+			rt_shadow_call.ray_origin = p_origin;
+			rt_shadow_call.hit_t = rayQueryGetIntersectionTEXT(rq, false);
+			rt_shadow_call.ray_direction = p_direction;
+			rt_shadow_call.geometry_idx = geometry_idx;
+			rt_shadow_call.throughput = transmittance;
+			rt_shadow_call.primitive = uint(RT_RQ_PRIMITIVE(rq, false));
+			rt_shadow_call.bary = RT_RQ_BARYCENTRICS(rq, false);
+			rt_shadow_call.instance_id = rayQueryGetIntersectionInstanceIdEXT(rq, false);
+			rt_shadow_call.flags = rayQueryGetIntersectionFrontFaceEXT(rq, false) ? RT_SHADOW_CALL_FRONT_FACING : 0u;
+			rt_shadow_call.result = RT_SHADOW_CALL_ACCEPT;
+			executeCallableEXT(sbt_record, 1);
+			transmittance = rt_shadow_call.throughput;
+			if (rt_shadow_call.result == RT_SHADOW_CALL_ACCEPT) {
+				rayQueryConfirmIntersectionEXT(rq);
+			}
+			continue;
+#else
+			needs_pipeline = true;
 			break;
+#endif
 		}
 
 		// Hit group 0: StandardMaterial3D alpha, as the any-hit evaluates it.
@@ -98,6 +142,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 				// Leaving a medium: absorbed all the way from the shaded point (Beer-Lambert).
 				transmittance *= rt_medium_transmittance(rt_material_medium(mat), hit_t);
 			}
+			transmittance = rt_inline_shadow_payload_round(transmittance);
 			if (max(transmittance.r, max(transmittance.g, transmittance.b)) <= 1e-3) {
 				rayQueryConfirmIntersectionEXT(rq);
 			}
@@ -126,6 +171,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			const float shadow_alpha = clamp(hit_alpha, 0.0, 1.0);
 			if (shadow_alpha < 0.999) {
 				transmittance *= (1.0 - shadow_alpha) * mix(vec3(1.0), hit_tint, shadow_alpha);
+				transmittance = rt_inline_shadow_payload_round(transmittance);
 				if (max(transmittance.r, max(transmittance.g, transmittance.b)) > 1e-3) {
 					continue;
 				}

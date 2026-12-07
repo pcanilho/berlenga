@@ -26,13 +26,13 @@ mat4 rt_view_matrix = transpose(mat4(scene_data_block.data.view_matrix[0],
 GeometryData rt_geom = geometries[rt_geometry_idx];
 uint rt_instance_record = instance_record(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
 if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
-	Uint32Buffer rt_cage_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(uint(gl_InstanceID) - rt_cage_records.z) * 4ul);
+	Uint32Buffer rt_cage_table = Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + uint64_t(uint(RT_INSTANCE_ID) - rt_cage_records.z) * 4ul);
 	rt_instance_record = rt_cage_table.v[0];
 }
 #ifdef RT_USES_INSTANCE_CUSTOM
 instance_custom = fetch_instance_custom(rt_geom, rt_instance_record);
 #endif
-read_model_matrix = mat4(gl_ObjectToWorldEXT);
+read_model_matrix = mat4(RT_OBJECT_TO_WORLD);
 // Matches the rasterizer's uniform-scale case; instance scale flags that would
 // select the inverse-transpose form are not available to hit shaders.
 model_normal_matrix = mat3(read_model_matrix);
@@ -51,7 +51,7 @@ inv_projection_matrix = scene_data_block.data.inv_projection_matrix;
 read_viewport_size = scene_data_block.data.viewport_size;
 global_time = scene_data_block.data.time;
 
-mat4 rt_world_to_object = mat4(gl_WorldToObjectEXT);
+mat4 rt_world_to_object = mat4(RT_WORLD_TO_OBJECT);
 
 vertex = (rt_world_to_object * vec4(rt_hit_pos, 1.0)).xyz;
 // Unflipped normal for vertex code, as in raster.
@@ -74,7 +74,7 @@ uv2_interp = rt_uv2;
 #endif
 color_interp = rt_color * fetch_instance_color(rt_geom, rt_instance_record);
 // VIEW is view-space in the rasterizer; rotate the incoming ray to match.
-view = -normalize(mat3(rt_view_matrix) * gl_WorldRayDirectionEXT);
+view = -normalize(mat3(rt_view_matrix) * RT_WORLD_RAY_DIRECTION);
 rt_front_facing = rt_front_face;
 rt_screen_uv = vec2(RT_LAUNCH_ID.xy) / vec2(RT_LAUNCH_SIZE.xy);
 rt_frag_coord = vec4(RT_LAUNCH_ID.xy, 0.0, 1.0);
@@ -82,7 +82,7 @@ rt_frag_coord = vec4(RT_LAUNCH_ID.xy, 0.0, 1.0);
 rt_in_shadow_pass = is_shadow_ray(payload.packed_bounces_flags) || get_total_bounces(payload.packed_bounces_flags) != 0u;
 
 // Both relative to rt_origin, so the product stays precise far from the world origin.
-mat4 rt_default_modelview_matrix = rt_view_matrix * mat4(gl_ObjectToWorldEXT);
+mat4 rt_default_modelview_matrix = rt_view_matrix * mat4(RT_OBJECT_TO_WORLD);
 rt_modelview_matrix = rt_default_modelview_matrix;
 rt_modelview_normal_matrix = mat3(rt_modelview_matrix);
 
