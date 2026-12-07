@@ -109,6 +109,41 @@ attribute buffers. So the diced points become such a mesh instead of a new compu
 - **Formats.** Compressed source surfaces (octahedral-packed or quantized positions) are diced after decoding in the
   same compute pass; skinned and blend-shape surfaces dice their deformed vertex buffer.
 
+## Step 3b: tessellated cluster templates (7 Dec)
+
+Until now a diced surface's capture rebuilt a classic BLAS over the dice mesh's whole capacity every frame. RTX Mega
+Geometry's answer ([vk_tessellated_clusters](https://github.com/nvpro-samples/vk_tessellated_clusters), last updated
+Nov 2026) is to build a cluster template
+per table pattern once, then every frame only instantiate templates over the generated vertices and build one cluster
+BLAS from the instantiated clusters, which skips the BLAS builder's spatial sort. The dice mesh already holds that
+layout: every sub-triangle record's pattern has its vertices contiguous in table order and its triangles contiguous at
+its first triangle. So, with `rendering/pathtracing/displacement_clusters` (off until the 4090 A/B) on a device with
+`VK_NV_cluster_acceleration_structure`:
+
+- **Templates, once.** Two per table config (the pattern and its mirror, since mirrored patterns are written with
+  swapped winding), one single triangle (a base triangle left whole) and one combined template of 64 independent
+  triangles (as the sample's combined low-tessellation templates): 574 templates from 16-bit pattern indices, with
+  cluster ID 0.
+- **Cluster lists, in the dice pass.** A new pass after the split writes one entry per run of 64 base triangles that
+  are all whole (the combined template over their corners), else one per whole base triangle; the emit pass adds one
+  entry per sub-triangle record (pattern, mirror, first vertex, first triangle). Counts come from an atomic, never read
+  back.
+- **Instantiation.** When the capture's positions are copied for the trace, a pass turns the list into the driver's
+  instantiation records over those positions, with the entry's first triangle as cluster ID offset (so
+  `gl_PrimitiveID + gl_ClusterIDNV` is the dice mesh triangle, and hit shading reads the dice mesh as before), and the
+  bottom-level record. The instantiation reads its count from the GPU (`srcInfosCount`, new in
+  `RD::ClusterBuildInfo::count_buffer`), into implicit storage sized for the job's capacity; one bottom-level build
+  then makes every diced job's cluster BLAS, traced through `blas_create_from_cluster()`.
+- **Without the extension** (lavapipe, other vendors) or with the setting off, nothing changes.
+- **Checked on lavapipe (7 Dec)** with `BERLENGA_DICE_CLUSTER_CHECK=1`, which makes the dice passes write their lists
+  on any device, reads them back and rebuilds every listed cluster's triangles from its template's indices plus its
+  first vertex: on docs/bench/dice (`--pt`, `--coarse`, `--mm=4`, and a 64 px dice rate where every run of base
+  triangles takes the combined template) every written dice mesh triangle came out of exactly one cluster, at its own
+  index, with the same three indices (0 mismatched, 0 uncovered, 0 doubled). Raster and the plain-BLAS path are
+  unchanged (`--mm` raster still identical to the earlier build). The builds themselves need the 4090.
+- **Later:** the sample's 2x2x2 combined templates for the many two- and three-triangle patterns at low factors, and one
+  instantiation for every job (needs a shared record array with a single GPU count).
+
 ## Steps
 
 1. Tessellation table (done 6 Dec): NVIDIA's open table from vk_tessellated_clusters (Apache-2.0, built with Karis's

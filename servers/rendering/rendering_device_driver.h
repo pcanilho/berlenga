@@ -910,6 +910,7 @@ public:
 		uint64_t dst_addresses = 0;
 		uint64_t scratch = 0;
 		uint64_t implicit_data = 0; // With limits.implicit_destinations: the block the structures are packed into.
+		uint64_t src_count = 0; // Address of a uint32 count of records to build (at most count); 0: count.
 	};
 
 	virtual const MeshShaderCapabilities &get_mesh_shader_capabilities() {

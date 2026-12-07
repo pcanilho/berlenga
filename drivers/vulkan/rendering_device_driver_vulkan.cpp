@@ -7894,8 +7894,9 @@ void RenderingDeviceDriverVulkan::command_build_clusters(CommandBufferID p_cmd_b
 	command_info.srcInfosArray.deviceAddress = p_build.src_records;
 	command_info.srcInfosArray.stride = record_size;
 	command_info.srcInfosArray.size = uint64_t(p_build.count) * record_size;
-	// srcInfosCount is an address the count is read from; 0 takes maxAccelerationStructureCount.
-	command_info.srcInfosCount = 0;
+	// srcInfosCount is an address the count is read from (clamped to maxAccelerationStructureCount); 0 takes
+	// maxAccelerationStructureCount.
+	command_info.srcInfosCount = p_build.src_count;
 	command_info.input.maxAccelerationStructureCount = p_build.count;
 	vkCmdBuildClusterAccelerationStructureIndirectNV(command_buffer->vk_command_buffer, &command_info);
 

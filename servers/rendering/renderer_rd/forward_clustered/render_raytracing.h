@@ -1066,6 +1066,8 @@ struct RTDeformedCacheEntry {
 	// Cluster BLAS rebuilt every frame (RTClusters), or null: ptr->blas is then that cluster BLAS's view, owned by
 	// RTClusters and never freed as a plain BLAS.
 	RTClusterInstance *cluster_instance = nullptr;
+	// ptr->blas is a dice mesh's cluster BLAS (RTDisplacementDicer::get_cluster_blas()), owned by the dicer.
+	bool dice_cluster = false;
 };
 
 // A surface whose raster vertex() output is captured for the path tracer this frame.

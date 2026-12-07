@@ -158,6 +158,10 @@ static uint64_t _rt_buffer_address(RID p_buffer, uint64_t p_cached_address, RID 
 
 // The entry owns every buffer its BLAS reads, so the BLAS is freed here exactly once, before its inputs.
 static void _release_deformed_entry(RTDeformedCacheEntry &r_entry) {
+	if (r_entry.dice_cluster && r_entry.ptr) {
+		r_entry.ptr->blas = RID(); // The dicer's.
+	}
+	r_entry.dice_cluster = false;
 	if (r_entry.cluster_instance) {
 		// ptr->blas is the cluster BLAS's view, freed with it.
 		if (r_entry.ptr) {
@@ -1765,7 +1769,7 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 	}
 	// Reallocate owned storage if the surface grew.
 	if (entry.owned_vb_full_capacity < full_size) {
-		if (entry.ptr && entry.cluster_instance) {
+		if (entry.ptr && (entry.cluster_instance || entry.dice_cluster)) {
 			entry.ptr->blas = RID(); // The cluster BLAS's view; its next use() reads the new copy.
 			entry.blas_built_once = false;
 		} else if (entry.ptr && entry.ptr->blas.is_valid()) {
@@ -1820,10 +1824,14 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 
 	// Clusters (RTClusters): rebuilt from owned_vb_full every frame by the flush before the TLAS build, so no BLAS
 	// build or refit is queued and nothing waits for the update budget.
-	const bool was_cluster = entry.cluster_instance != nullptr;
+	const bool was_cluster = entry.cluster_instance != nullptr || entry.dice_cluster;
 	RID cluster_blas;
-	// Dice meshes are written by the GPU every frame: no templates can be built from their indices.
-	if (clusters.is_enabled() && !is_2d && !(p_source.swept_spheres && lss_enabled) && !p_source.dice_surface) {
+	bool dice_cluster = false;
+	if (p_source.dice_surface && dicer && !is_2d) {
+		// Dice meshes are written by the GPU every frame: their clusters come from the tessellation patterns' templates.
+		cluster_blas = dicer->get_cluster_blas(p_mesh_surface, entry.owned_vb_full);
+		dice_cluster = cluster_blas.is_valid();
+	} else if (clusters.is_enabled() && !is_2d && !(p_source.swept_spheres && lss_enabled) && !p_source.dice_surface) {
 		RTClusterOmm cluster_omm;
 		if (omm && omm->built_frame < rd->get_frames_drawn()) {
 			cluster_omm.serial = omm->serial;
@@ -1832,21 +1840,26 @@ RTSurfaceData *RenderRaytracing::process_deformed_surface(
 		}
 		cluster_blas = clusters.use(entry.cluster_instance, p_mesh_surface, lod, entry.owned_vb_full, vertex_count, 1, cluster_omm.serial ? &cluster_omm : nullptr);
 	}
-	if (was_cluster && !cluster_blas.is_valid()) {
-		// Back to a plain BLAS.
-		clusters.release(entry.cluster_instance);
+	if (was_cluster && (!cluster_blas.is_valid() || dice_cluster != entry.dice_cluster)) {
+		// Back to a plain BLAS (or to the other kind of cluster BLAS).
+		if (entry.cluster_instance) {
+			clusters.release(entry.cluster_instance);
+		}
 		if (entry.ptr) {
 			entry.ptr->blas = RID();
 		}
+		entry.dice_cluster = false;
 		entry.blas_built_once = false;
 		needs_new_blas = true;
 	}
+	const bool was_any_cluster = entry.cluster_instance != nullptr || entry.dice_cluster;
+	entry.dice_cluster = dice_cluster;
 
 	if (cluster_blas.is_valid()) {
 		if (!entry.ptr) {
 			entry.ptr = memnew(RTSurfaceData);
 		}
-		if (!was_cluster) {
+		if (!was_any_cluster) {
 			if (entry.ptr->blas.is_valid() && !rd->acceleration_structure_is_valid(entry.ptr->blas)) {
 				entry.ptr->blas = RID(); // Freed with the opacity micromap it carried.
 			}
@@ -5586,6 +5599,11 @@ Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, 
 		RENDER_TIMESTAMP("Cluster Acceleration Structures");
 		const Error cluster_err = clusters.flush();
 		ERR_FAIL_COND_V_MSG(cluster_err != OK, cluster_err, "Cluster acceleration structure build failed; skipping path tracing for this frame.");
+	}
+	// Diced surfaces' cluster BLASes (tessellation pattern templates), after the copies of their captured points.
+	if (dicer) {
+		const Error dice_err = dicer->flush_clusters();
+		ERR_FAIL_COND_V_MSG(dice_err != OK, dice_err, "Tessellation cluster build failed; skipping path tracing for this frame.");
 	}
 
 	RTPersistentInstances *persistent = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
