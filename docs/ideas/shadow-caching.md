@@ -1,0 +1,142 @@
+# Shadow caching: still casters drawn once, cascades that scroll
+
+Goal (optimisation roadmap, 6 Dec 2026): the sun's cascades and the lamps' shadows draw only what changed. Raster
+only: path tracing never draws shadow maps. No visual loss: the cached shadow must match drawing every caster
+every frame to within what the shadow map itself resolves.
+
+## What the fork already had
+
+- **Lamps** (Oct 2026, 39310d43, c2e6028b): a positional light's still casters are drawn into a copy of their own
+  only when they change; what moves is drawn over a copy of it each time; far lamps redraw their movers every 2nd to
+  4th frame.
+- **Far sun cascades** (29 Nov, 0b07aaef, `far_cascades_cached`): cascades from `far_cascades_from` (2) kept the same
+  way, but the whole still part is drawn again whenever the cascade's window moves, the light turns at all, or the
+  camera goes 1% of the cascade's reach.
+- **Shadow caster culling** (Bittner et al. 2011, `cull_hidden_casters`): casters whose shadows only fall where the
+  camera sees nothing are left out of the cascades drawn for this frame alone.
+
+What was left: the near cascades (0 and 1) redraw every caster every frame, and any camera move or sun turn throws
+the whole still part of the far ones away. With `SkyClock` advancing time, the light turns every frame, so nothing
+stayed cached.
+
+## Established techniques
+
+- **Unreal Engine 5, Virtual Shadow Maps** ([docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine)):
+  shadow maps split into 128x128 pages, cached between frames; a page is invalidated only by a caster moving, coming
+  or going inside it, or by the light moving. Two depths are kept, one for static geometry and one for dynamic, so
+  a moving caster never forces the static part to redraw ("static separation"). Materials that move vertices
+  (World Position Offset, i.e. wind) and skinned meshes count as dynamic every frame. Any light rotation
+  invalidates every page.
+- **Fortnite Chapter 4** ([tech blog](https://www.unrealengine.com/en-US/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4)):
+  with a continuously turning sun "we must at least reproject the cache data from one frame to the next"; they gave
+  up caching the sun. Animated foliage was the main source of invalidation.
+- **Insomniac, CSM Scrolling** (Acton, SIGGRAPH 2012 Advances, [slides](https://advances.realtimerendering.com/s2012/insomniac/Acton-CSM_Scrolling(Siggraph2012).pdf)):
+  static geometry (unmoved for a while) in a cached cascade map; when the camera moves, the map is shifted by the
+  texel offset and only the newly exposed edge is drawn, with the static casters overlapping that slab; dynamic
+  geometry drawn over a copy every frame. About 70% of static geometry skipped.
+- **Cyberpunk 2077** (Dybisz, SIGGRAPH 2021 Talks, [slides](https://history.siggraph.org/wp-content/uploads/2022/06/2021-Talks-Dybisz_Shadows-Optimizations-in-Cyberpunk-2077.pdf)):
+  local light maps split into static and dynamic slices with a per-frame refresh budget; distant sun levels
+  refreshed every few seconds.
+- **Unity HDRP cached shadows** ([shadow update mode](https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@12.1/manual/shadow-update-mode.html)):
+  a cached light redraws only when it turns past `cachedShadowAngleUpdateThreshold` or moves past a translation
+  threshold.
+
+### Newest work (2024-2026)
+
+- **Unreal Engine 5.6** (June 2025; [performance notes](https://tomlooman.com/unreal-engine-5-6-performance-highlights/)):
+  receiver masks for the sun's clipmaps together with caching (`r.Shadow.Virtual.UseReceiverMaskDirectional`): the
+  dynamic pages are drawn only where a visible receiver samples them and are not cached, while the static pages stay
+  fully cached; dynamic geometry no longer queues invalidations under the mask. Per-instance deforming state is
+  tracked so an instance invalidates its pages when it starts or stops deforming. Static separation can no longer be
+  turned off. **5.7** (Nov 2025) turns the directional receiver mask on by default; in 2026 Epic tracked a regression
+  (UE-380433, [thread](https://forums.unrealengine.com/t/vsm-r-shadow-virtual-usereceivermaskdirectional-breaks-cache-behavior-overrides/2729511))
+  where meshes in a clipmap level's guard band were cached as dynamic. 5.8 (Sept 2026) adds a dynamic-resolution
+  throttle for shadow depth cost and replaces the Cached Page view with a Shadow Caster view for finding what
+  invalidates ([thread](https://forums.unrealengine.com/t/vsm-cached-page-mode-in-5-8/2843727)).
+  This is the split the fork takes: the still layer cached whole, the moving part culled to the receivers the camera
+  sees (Bittner et al. 2011, already in the fork as `cull_hidden_casters`) and drawn each frame.
+- **Shipped 2025 titles:** Assassin's Creed Shadows (GDC 2025, SIGGRAPH 2025 Advances) moved its lighting to ray
+  tracing and published nothing on raster cascade caching; Guild Wars 2: Visions of Eternity (Oct 2025) widened its
+  cascades without caching. Nothing newer replaces scrolling plus page invalidation for raster sun shadows.
+
+## What the fork builds
+
+1. **Every cascade cached** (`near_cascades_cached`, on): the near cascades get the same two parts as the far ones.
+   Still casters in a per-cascade layer of the light's own cache; moving casters (moved in the last 90 frames,
+   skinned, particles, or a material whose vertices animate with `TIME`, so all swaying plants and grass) drawn over
+   a copy of it every frame, culled to the receivers the camera sees (shadow caster culling now applies to the moving
+   part of a cached cascade too).
+2. **Scrolling, paged still part** (Insomniac scrolling plus Unreal's per-page invalidation): the cascade window is
+   already snapped to whole texels, so a camera move shifts it by whole texels. The still layer is copied across by
+   that shift (two layers per cascade, ping-pong, so the copy never reads what it writes) and only the 128x128-texel
+   pages that are newly exposed or whose still casters changed are drawn again, each run of pages as one rectangle
+   with a projection of its own and only the casters over it. A page's still casters are summed into a signature
+   (instance, its update version), so a caster that moves, comes, goes, changes mesh or material, or swaps by
+   visibility range redraws exactly the pages it covers. More than half the pages dirty, or more than 8 rectangles:
+   the whole layer is drawn.
+3. **Depth held on a grid**: the cascade's near plane used to follow the camera continuously along the light,
+   which changes every stored depth. Cached cascades snap it up to quarter-range steps and widen the range by one
+   step (the depth bias keeps the old range, so the bias in metres is unchanged); crossing a step redraws the layer.
+4. **Sun turn held under a third of a texel** (HDRP's angle threshold, sized so it cannot show): a cached cascade
+   keeps the light direction it was drawn with until the light has turned far enough that a caster's shadow at the
+   far end of the cascade's depth range would move 0.35 texel (`angle = 0.35 x texel / depth range`, tested on the
+   cross product's length: the cosine of so small an angle rounds to 1 in float). Shading uses the true direction
+   every frame; only the shadow map's direction lags. 0.5 texel measured 44 dB on the worst crop with a day passing
+   in about 1.5 h; 0.35 sits at the image floor (47 dB, the same as with no hold).
+5. **Mesh LOD by texel** in the cached layers: the casters drawn there take their LOD from the cascade's texel size
+   only (`shadow_texel_lod`'s floor, Nanite's rule for virtual shadow map pages), never from the camera's distance,
+   so a page drawn a while ago is as fine as one drawn now. This is never coarser than before.
+
+Settings: `rendering/lights_and_shadows/directional_shadow/near_cascades_cached` (on), `cached_sun_turn_texels`
+(0.35; 0 redraws on any turn). Forward+ only, as before.
+
+## Checks
+
+- Cloud: `docs/bench/shadow_cache` (3000 still boxes and columns, 400 swaying plants, 20 sliding boxes, a walking and
+  turning camera, a turning sun), movie frames with `--cached=1` and `--cached=0` compared through
+  `tools/perf_gate.py`'s tile test (every 256 px crop at or above 45 dB) and at 100% crop; shadow pass object,
+  primitive and draw counts. The landscape bench takes `--shadow-cache=0|1`.
+- PC: frame times with `--gpu-profile` before and after, through `perf_gate.py`.
+
+## Results (cloud, 6 Dec 2026)
+
+- Paged and scrolled layers are byte-identical to the same layers drawn whole every frame (the whole-layer
+  path is the reference for the page logic).
+- Against the uncached cascades, worst 256 px tile over frames 100-239: 47.3 dB with the sun turning 0.002 degrees
+  a frame (a day in about 1.5 h at 30 fps), 46.1 dB at the real sun's rate, 46.6 dB with 2 cascades, 53.0 dB with
+  one. What differs is the shadow edge's texel phase: the cascade size is rounded up to a 1/16384 step (under an
+  eighth of a texel), and the light direction lags by up to 0.35 texel.
+- Shadow pass, means after frame 100 (4 cascades): objects 4,059 to 1,573 (fast sun) and 4,048 to 998 (real sun);
+  primitives 1.86 M to 1.20 M and 1.04 M; draw calls 77 to 60 and 55. 2 cascades: 3,106 to 1,359 objects; one:
+  3,063 to 1,323.
+- Bugs met on the way, for whoever extends this: a sub-rectangle's projection must be the cascade's own projection
+  rescaled in clip space (`to_rect * light_projection`), since the light's range is not the cascade's depth range;
+  and the hold test must use the sine (cross product), since a cosine this close to 1 is 1 in float.
+- Staggered sun-turn redraws (`cached_sun_turn_staggered`, on): all cascades' holds are about the same angle, so
+  they used to follow the light in the same frame. Now, while none has to, the one furthest past half its hold
+  follows it early. Sun turning 0.002 degrees a frame: shadow objects p95 4,357 to 3,516 and max 4,377 to 3,564,
+  mean 1,573 to 1,729; at the real sun's rate the max stays about 3,500 (one far cascade drawn whole). Worst tile
+  46.1 dB. The PC decides whether the higher mean costs more than the lower peaks save.
+- Spread rebuild (`cached_sun_turn_spread_frames`, 4): a cascade about to follow the light keeps its layer while
+  the new one is drawn into a third texture in bands of page rows (each band about an even share of the casters
+  left to draw), then takes over with its page signatures, so pages that changed meanwhile are drawn again then.
+  The light's turn per frame is measured; a build starts so it ends as the old layer's hold runs out, aimed at the
+  direction half a hold past that, so the new layer leads by half a hold when it takes over and lasts one and a
+  half. A build is dropped if the old layer would lag past twice its hold, or the window's size, depth step or
+  light changes. Several cascades may build at once; one starts per frame. Bench, 4 cascades: sun 0.002 degrees a
+  frame, objects p95 3,516 to 2,492 and max 3,564 to 2,560; real sun rate, max 3,483 to 1,589; means within 3%.
+  Worst tile 45.6 and 45.4 dB (the lag is bounded by the hold either way; which frames are shot moves it between
+  45 and 47 dB). A depth step change (the camera moving a quarter range along the light) still redraws a cascade whole.
+- Depth slack (`cached_depth_slack_steps`, 5): the cascade's depth range reaches five quarter ranges past what
+  its receivers need instead of one, a new near plane is set mid-slack, and the near plane last used is kept while
+  it still holds the receivers, so the camera can travel about two quarter ranges either way along the light before
+  the layer is drawn again. Costs depth precision (range 2.25x the receivers' instead of 1.25x; the bias keeps its
+  world size). Bench: shadow draw calls 55.8 to 43.7 (real sun rate) and 80.7 to 62.5 (fast sun), objects and worst
+  tiles unchanged; a still sun's frames differ from slack 1 only at 75 dB and up.
+- Newest sources weighed (6 Dec): Indiana Jones and the Great Circle (REAC 2025) updates dynamic sun shadows every
+  third frame (not taken: moving shadows would lag, a visible loss) and spreads static cache updates over up to 30
+  frames (taken: the spread rebuild above). UE 5.7
+  turns VSM receiver masks on by default; here `cull_hidden_casters` already masks the moving casters of cached
+  cascades (the still layer cannot be masked, since it serves later views).
+- Tried and dropped: culling a cached cascade's casters by its whole window instead of the slice (fewer page
+  changes, but under 3% fewer objects and 4 dB lower on the worst tile).
