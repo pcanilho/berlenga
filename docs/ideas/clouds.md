@@ -1815,3 +1815,22 @@ sample already past the clamp at 1 without them (a cloud's core, where the in-cl
 (cloud_cell_bound, on; exact). Lavapipe, fixed 30 fps: the cloud pass -2 to -6%, inside this bench's run-to-run spread
 (two runs of the same build differ by 4% and 78 dB; on against off 74 to 76 dB, the same floor). next-batch-clouds.md
 section C has the off line for the 4090.
+
+## Sky cost: the 1 ms plan, and why the passes are latency-bound (7 Dec 2026; issue 435)
+
+Target (Paulo, 7 Dec): the whole sky about 1 ms on the 4090 at 1440p, raster and path traced, never at the cost of looks
+(2 to 3 ms where a stage would lose quality). Reference: Horizon Zero Dawn about 2 ms on PS4 (4x4 reprojection of a
+quarter-res buffer, tiling noise textures, a 2D weather map); Nubis Evolved 4.2 to 1.3 ms on PS5 with distance-field
+steps; Nubis Cubed 2.1 ms (60 Hz) to 4 ms (30 Hz) on PS5 with voxel density, voxel light (0.1 to 0.2 ms every 8 frames,
+-40%) and a near/far split (-50%). No SIGGRAPH 2025 Advances or Talks session covered clouds; GTA VI and RDR2 have no
+published cloud costs. Plan with stages and budgets: the Sky at 1 ms doc (claude.ai artifact VQUXyuaxAoBabcCrCqPMmB).
+
+The 4090 tier 1 logs (meadow storm shot, 2560 x 1440, DLSS 0.75) say the sky passes are limited by their longest rays,
+not by how many there are: the reflection band at 4 bands (4 times the pixels of 16 bands) costs 11.8 against 7.9 ms;
+16x16 settled marches a quarter of 8x8's rays at the same cost (11.4 against 12.1 ms); 4x4 to 8x8 cut 14.6 ms of sky
+timestamps but 7 ms of raster frame. At 8x8 about 32 000 rays are marched a frame, a sixth of what the 4090 keeps in
+flight, so the pass lasts as long as its longest marches (grazing rays through the deck: up to 192 long steps and 768
+iterations, each in-cloud sample with its light reads). Fewer rays no longer help there. What does: cheaper samples
+(stage 2), shorter worst-case marches, more rays in flight (a ray split into segments composited front to back, as a
+froxel integration is, or the pass on the async compute queue beside other work). Lavapipe is throughput-bound, so it
+measures stage 2 but not these; next-batch-clouds.md section F has the 4090's own split.
