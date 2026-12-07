@@ -105,6 +105,12 @@ static String _raygen_variant_preamble(uint32_t p_variant_mask) {
 
 } // namespace
 
+// Shadow rays as inline ray queries (rendering/pathtracing/inline_shadow_rays; use_simple_shadows is its older
+// name). Read every frame, so a project or a bench can switch it while running.
+bool SceneShaderRaytracing::use_inline_shadow_rays() {
+	return bool(GLOBAL_GET("rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET("rendering/pathtracing/use_simple_shadows"));
+}
+
 void SceneShaderRaytracing::ShaderData::set_code(const String &p_code) {
 	code = p_code;
 
@@ -885,7 +891,7 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 			flags |= RT_FLAG_DEBUG_VIS_ENABLED;
 		}
 
-		if (GLOBAL_GET("rendering/pathtracing/use_simple_shadows")) {
+		if (use_inline_shadow_rays()) {
 			flags |= RT_FLAG_RAY_QUERY_SHADOWS_ENABLED;
 		}
 
@@ -2300,6 +2306,13 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	}
 	// Strand hair as linear swept spheres, on devices that have them (render_raytracing.cpp builds them).
 	String defines = p_defines;
+	// BERLENGA_RT_INLINE_SHADOWS_ONLY=1 (environment, read at startup), a debug aid for isolating hangs in nested
+	// traces: with inline_shadow_rays on, no hit shader traces a shadow ray. Rays the inline path hands to the
+	// pipeline (custom hit groups, procedural primitives) take the approximate ray query instead, so the image changes.
+	if (OS::get_singleton()->get_environment("BERLENGA_RT_INLINE_SHADOWS_ONLY").strip_edges() == "1") {
+		defines += "\n#define RT_INLINE_SHADOWS_ONLY\n";
+		WARN_PRINT("BERLENGA_RT_INLINE_SHADOWS_ONLY=1: shadow rays never use the pipeline; custom shaders' shadows are approximate.");
+	}
 	if (GLOBAL_GET("rendering/pathtracing/linear_swept_spheres") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES)) {
 		defines += "\n#define RT_LSS\n";
 	}
@@ -2328,7 +2341,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			if (GLOBAL_GET("rendering/pathtracing/use_shader_execution_reordering") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER)) {
 				predicted |= RT_FLAG_SER_ENABLED;
 			}
-			if (GLOBAL_GET("rendering/pathtracing/use_simple_shadows")) {
+			if (use_inline_shadow_rays()) {
 				predicted |= RT_FLAG_RAY_QUERY_SHADOWS_ENABLED;
 			}
 			if ((int)GLOBAL_GET("rendering/pathtracing/max_decals") > 0) {

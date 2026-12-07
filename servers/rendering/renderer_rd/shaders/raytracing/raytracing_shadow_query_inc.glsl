@@ -29,7 +29,7 @@ vec4 ray_query_surface(uint geometry_idx, uint primitive_id, vec2 candidate_bary
 	vec4 albedo = ray_query_texture(mat.albedo_texture, uv, lod);
 	albedo *= mat.albedo_color;
 	albedo.a = rt_entry_alpha(mat, albedo.a, 0.5);
-	if ((mat.flags & RT_MAT_BLEND_CLASS_MASK) == RT_BLEND_CLASS_PREMULT && albedo.a > 1e-6) {
+	if ((mat.flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT == RT_BLEND_CLASS_PREMULT && albedo.a > 1e-6) {
 		albedo.rgb /= albedo.a;
 	}
 
