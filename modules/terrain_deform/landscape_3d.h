@@ -73,6 +73,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		int mask = 0;
 		uint64_t mesh_key = UINT64_MAX;
 		uint32_t gen = 0; // bumped when heights under the chunk's vertices or normals change
+		float vt_change = 0.0f; // the most its heights moved since its mesh was last set (the virtual texture's rebakes)
 		bool fine = true; // all heights read (false: only every 4th point, the rest interpolated)
 		bool loading = false;
 		RID body; // static heightfield near the collision target, at full detail
@@ -123,6 +124,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 		float cerr = 0.0f; // largest reference-level error of its chunks (the reference grid against every point)
 		float cmax = 0.0f; // largest coarsest-level error of its chunks
 		uint32_t gen = 0; // bumped with any of its chunks' gen
+		float vt_change = 0.0f; // as Chunk::vt_change, over its chunks
 		bool inside = false; // all its chunks are on the grid
 		bool geo_ready = true; // geo measured (quick look: on workers once the 4 m grid under it is read in full)
 	};
@@ -524,7 +526,7 @@ class Landscape3D : public Node3D, public WorldReliefProvider {
 	void _tile_measure_task(uint32_t p_index, void *p_userdata);
 	void _measure_tile(int p_depth, int p_index);
 	void _refresh_tile_stats(int p_chunk);
-	void _bump_chunk_gen(int p_chunk);
+	void _bump_chunk_gen(int p_chunk, float p_change = 1e9f);
 	void _build_tile_surface(MeshJob &r_job) const;
 	uint64_t _tile_key(int p_depth, int p_index, int p_mask) const;
 	void _pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k);

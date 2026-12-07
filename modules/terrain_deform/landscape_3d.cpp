@@ -471,12 +471,15 @@ void Landscape3D::_occ_mark(int p_chunk) {
 	}
 }
 
-void Landscape3D::_bump_chunk_gen(int p_chunk) {
+void Landscape3D::_bump_chunk_gen(int p_chunk, float p_change) {
 	chunks[p_chunk].gen++;
+	chunks[p_chunk].vt_change = MAX(chunks[p_chunk].vt_change, p_change);
 	_occ_mark(p_chunk);
 	const int cx = p_chunk % cw, cz = p_chunk / cw;
 	for (int d = 1; d <= tree_depth; d++) {
-		tiles[d][(cz >> d) * tile_w[d] + (cx >> d)].gen++;
+		Tile &tl = tiles[d][(cz >> d) * tile_w[d] + (cx >> d)];
+		tl.gen++;
+		tl.vt_change = MAX(tl.vt_change, p_change);
 	}
 }
 
@@ -929,10 +932,11 @@ void Landscape3D::_apply_target() {
 		e->last_used = frame;
 		if (virtual_texture.is_valid()) {
 			// As for a chunk (_set_chunk_mesh): a tile is off the reference grid by its own error.
-			const Tile &tl = tiles[d][ti];
+			Tile &tl = tiles[d][ti];
 			const real_t tsize = chunk_quads * spacing * real_t(1 << d);
 			const Vector3 tc = _tile_corner(d, ti);
-			virtual_texture->invalidate_geometry(Rect2(tc.x, tc.z, tsize, tsize).grow(spacing), MAX(tl.geo + tl.cerr, real_t(spacing * 0.25)));
+			virtual_texture->invalidate_geometry(Rect2(tc.x, tc.z, tsize, tsize).grow(spacing), MAX(tl.geo + tl.cerr, real_t(spacing * 0.25)) + tl.vt_change);
+			tl.vt_change = 0.0f;
 		}
 		td.mesh_key = key;
 		td.mask = target_tile_masks[k];
@@ -2021,13 +2025,18 @@ void Landscape3D::_set_chunk_mesh(int p_chunk, int p_level, int p_mask) {
 		// The VT's pages hold the mesh as drawn when they baked. The same heights at another level move the surface
 		// by at most the two levels' errors (and the relief, drawn at level 0 only); new heights or a chunk drawn
 		// anew, by anything.
+		// Heights read again (gen bumped) move it by as much as they moved, on top of that.
 		real_t change = 1e9;
-		if (c.mesh_key != UINT64_MAX && (c.mesh_key >> 36) == (key >> 36)) {
+		if (c.mesh_key != UINT64_MAX) {
 			change = MAX(c.error[MIN(c.lod, 7)], c.error[MIN(p_level, 7)]);
 			if (MIN(c.lod, p_level) == 0) {
 				change = MAX(change, MAX(cliff_relief, bank_relief));
 			}
+			if ((c.mesh_key >> 36) != (key >> 36)) {
+				change += c.vt_change;
+			}
 		}
+		c.vt_change = 0.0f;
 		const real_t size = chunk_quads * spacing;
 		const Rect2 r(origin.x + (p_chunk % cw) * size, origin.y + (p_chunk / cw) * size, size, size);
 		virtual_texture->invalidate_geometry(r.grow(spacing + MAX(cliff_relief, bank_relief)), change);
@@ -4430,6 +4439,7 @@ void Landscape3D::_finish_heights(bool p_wait) {
 		Chunk &c = chunks[job.chunk];
 		const int cx = job.chunk % cw;
 		const int cz = job.chunk / cw;
+		float height_moved = 1e9f; // paged: the page replaces coarse points kept elsewhere, taken as any change
 		if (paged) {
 			RWLockWrite hl(heights_lock);
 			if (c.page.is_empty()) {
@@ -4439,9 +4449,18 @@ void Landscape3D::_finish_heights(bool p_wait) {
 			c.page = std::move(job.h);
 			c.page_used = frame;
 		} else {
+			// How far the heights moved (the interpolated coarse points to the read ones, or a touch-up): pages
+			// coarser than that see no change and are not baked again (_set_chunk_mesh).
+			float moved = 0.0f;
 			for (int j = 0; j < row; j++) {
-				memcpy(heights.ptr() + size_t(cz * chunk_quads + j) * gw + cx * chunk_quads, job.h.ptr() + j * row, row * sizeof(float));
+				float *dst = heights.ptr() + size_t(cz * chunk_quads + j) * gw + cx * chunk_quads;
+				const float *src = job.h.ptr() + j * row;
+				for (int i = 0; i < row; i++) {
+					moved = MAX(moved, Math::abs(dst[i] - src[i]));
+				}
+				memcpy(dst, src, row * sizeof(float));
 			}
+			height_moved = moved;
 		}
 		memcpy(c.error, job.error, sizeof(c.error));
 		c.min_h = job.min_h;
@@ -4464,7 +4483,7 @@ void Landscape3D::_finish_heights(bool p_wait) {
 		for (int dz = -1; dz <= 1; dz++) {
 			for (int dx = -1; dx <= 1; dx++) {
 				if (cx + dx >= 0 && cx + dx < cw && cz + dz >= 0 && cz + dz < ch) {
-					_bump_chunk_gen((cz + dz) * cw + cx + dx);
+					_bump_chunk_gen((cz + dz) * cw + cx + dx, height_moved);
 				}
 			}
 		}
