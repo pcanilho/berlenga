@@ -229,6 +229,12 @@
 				The roughness length z0 (m) the wind uses now: [member roughness_length], or toward the snow's 0.5 mm where snow buries the ground at the followed point ([method snow_roughness]).
 			</description>
 		</method>
+		<method name="get_sky_not_ready_reasons" qualifiers="const">
+			<return type="PackedStringArray" />
+			<description>
+				What the weather sky still draws without, while this is the active map with a [WeatherSkyMaterial]: [code]"cover_map"[/code] (the baked cover pair, with [member cloud_cover_map]), and with the sun up [code]"light_grid"[/code] (the cloud light grid and its empty-space skip), [code]"sky_shadow"[/code] and [code]"cloud_shadow"[/code]. Until the list is empty the clouds look the same but cost about twice as much; benchmarks wait for an empty list, then for the sky's reprojection to fill (16 frames at the 4x4 block, 64 at 8x8).
+			</description>
+		</method>
 		<method name="get_storm_age" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="id" type="int" />

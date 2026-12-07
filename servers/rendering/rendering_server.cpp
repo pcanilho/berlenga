@@ -3828,7 +3828,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/camera/auto_exposure/local_shadow_contrast", PROPERTY_HINT_RANGE, "0,1,0.01"), 1.0);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_resolution", PROPERTY_HINT_ENUM, "Full,Half"), 0);
-	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_block", PROPERTY_HINT_ENUM, "4x4,8x8,16x16 Settled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_block", PROPERTY_HINT_ENUM, "4x4,8x8,16x16 Settled"), 1);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/ssao/quality", PROPERTY_HINT_ENUM, "Very Low (Fast),Low (Fast),Medium (Average),High (Slow),Ultra (Custom)"), 2);
 	GLOBAL_DEF("rendering/environment/ssao/half_size", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/ssao/adaptive_target", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.5);
@@ -3933,6 +3933,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/caustics_cascades", PROPERTY_HINT_RANGE, "1,3,1"), 3);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_material", true);
+	GLOBAL_DEF("rendering/pathtracing/radiance_cache_every_bounce", true);
 	GLOBAL_DEF("rendering/pathtracing/simulated_gas", true);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod", false);
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).

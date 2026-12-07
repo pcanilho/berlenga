@@ -375,7 +375,7 @@ private:
 	static constexpr int kSkyShadowResolution = 256;
 	ShadowBake *sky_shadow_bake = nullptr;
 	WorkerThreadPool::GroupID sky_shadow_task = WorkerThreadPool::INVALID_TASK_ID;
-	double sky_shadow_timer = 0.0;
+	double sky_shadow_timer = 1e9; // the first bake on the first tick
 	Vector3 sky_shadow_axis_u;
 	Vector3 sky_shadow_axis_v;
 	Vector2 sky_shadow_corner;
@@ -425,7 +425,7 @@ private:
 	};
 	LightGridBake *light_grid_bake = nullptr;
 	WorkerThreadPool::GroupID light_grid_task = WorkerThreadPool::INVALID_TASK_ID;
-	double light_grid_timer = 0.0;
+	double light_grid_timer = 1e9; // the first bake on the first tick
 	Vector2 light_grid_corner;
 	Vector2 light_grid_drift;
 	float light_grid_y0 = 0.0f;
@@ -683,6 +683,7 @@ private:
 	// functions up to the depth buffer, so a shaft stands in front of a far ridge as well as against the sky.
 	bool distant_shafts = true;
 	bool cloud_cover_map = true;
+	bool cover_map_applied = false; // the sky reads the baked pair (_apply_cover_map)
 	class MeshInstance3D *shafts_mesh = nullptr;
 	Ref<ShaderMaterial> shafts_material;
 	void _update_shafts();
@@ -1433,6 +1434,7 @@ public:
 	bool is_sky_view_table() const { return sky_view_table; }
 	void set_cloud_cell_mask(bool p_enabled);
 	bool is_cloud_cell_mask() const { return cloud_cell_mask; }
+	PackedStringArray get_sky_not_ready_reasons() const;
 	bool is_cloud_cover_map() const { return cloud_cover_map; }
 	// Lake-effect cloud at the point (0..1), as the sky draws it.
 	float get_lake_effect_at(Vector3 p_position) const;

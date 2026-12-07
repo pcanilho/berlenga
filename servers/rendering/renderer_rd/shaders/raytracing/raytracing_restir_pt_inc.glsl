@@ -185,8 +185,15 @@ bool rt_pt_x2_hybrid(vec3 p_hit_pos, float p_hit_t, MaterialProperties p_materia
 	if (get_total_bounces(p_flags) >= RT_GET_MAX_BOUNCES() || get_diffuse_bounces(p_flags) >= MAX_DIFFUSE_BOUNCES) {
 		return false;
 	}
-	return !(rt_rc_enabled() && p_material.roughness >= RT_RC_MIN_ROUGHNESS && !is_singular_path(p_flags) &&
-			p_hit_t >= 0.5 * rt_rc_cell_size(p_hit_pos) && !rt_caustics_covers(p_hit_pos));
+	// With the cache at every bounce (rendering/pathtracing/radiance_cache_every_bounce) a hit is read when the path's
+	// footprint covers half a cell (rt_rc_end_before_material()), the ray cone included; the cone a replay carries is
+	// not the trace's, so any rough x2 counts as ending in the cache there (the cone after a rough x1 nearly always
+	// covers it), and both paths agree. x3 may end in the cache as well: the early end skips a hit whose path carries
+	// RT_IR_DIFFUSE_FLAG, so x3 reports its roughness and normal (shade_and_bounce()) before the late read ends it, and
+	// the cell's light, which does not depend on direction, is x3's light for every shift.
+	bool reach = rt_rc_every_bounce() || p_hit_t >= 0.5 * rt_rc_cell_size(p_hit_pos);
+	return !(rt_rc_enabled() && p_material.roughness >= RT_RC_MIN_ROUGHNESS && !is_singular_path(p_flags) && reach &&
+			!rt_caustics_covers(p_hit_pos));
 }
 
 // The end of shade_and_bounce() at x2. In the trace (p_x2: the bounce of a reused sample, which went on along
