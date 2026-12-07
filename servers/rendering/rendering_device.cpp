@@ -10787,14 +10787,17 @@ uint64_t RenderingDevice::limit_get(Limit p_limit) const {
 void RenderingDevice::finalize() {
 	ERR_RENDER_THREAD_GUARD();
 
+	print_verbose("RenderingDevice: finalizing, waiting for the frames in flight.");
 	if (!frames.is_empty()) {
 		// Wait for all frames to have finished rendering.
 		_flush_and_stall_for_all_frames(false);
 	}
 
 	// Wait for transfer workers to finish.
+	print_verbose("RenderingDevice: waiting for the transfer workers.");
 	_submit_transfer_workers();
 	_wait_for_transfer_workers();
+	print_verbose("RenderingDevice: frames and transfers done, freeing resources.");
 
 	// Delete everything the graph has created.
 	draw_graph.finalize();
@@ -10972,9 +10975,11 @@ void RenderingDevice::finalize() {
 
 	// Delete the driver once everything else has been deleted.
 	if (driver != nullptr) {
+		print_verbose("RenderingDevice: freeing the driver (device).");
 		context->driver_free(driver);
 		driver = nullptr;
 	}
+	print_verbose("RenderingDevice: finalized.");
 
 	// All these should be clear at this point.
 	ERR_FAIL_COND(dependency_map.size());
