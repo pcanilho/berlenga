@@ -658,6 +658,9 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 // Raygen (the transparent pass's light cache) has no geometry tables: it traces its shadow rays.
 #ifndef RT_LIGHTS_TRACE_SHADOWS_ONLY
 #include "raytracing_shadow_query_inc.glsl"
+#ifdef USE_RAY_QUERY_SHADOWS
+#include "raytracing_shadow_inline_inc.glsl"
+#endif
 #endif
 
 #include "raytracing_caustics_inc.glsl"
@@ -667,16 +670,12 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 // Shadow Ray (traceRayEXT pipeline)
 // ============================================================================
 
-// Returns colored light transmittance.
+// Returns colored light transmittance, traced through the pipeline.
 // Uses SkipClosestHitShader so only any_hit (alpha test) and miss are invoked.
 // TerminateOnFirstHit exits on the first opaque or stochastic alpha blocker.
 // p_shadow_mask is the light's 8-bit shadow-caster group mask.
-vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
-#if defined(USE_RAY_QUERY_SHADOWS) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
-	// Ray queries are faster but approximate custom or animated material outputs
-	// with a direct albedo texture sample.
-	return ray_query_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, 0.0, rng_state);
-#elif defined(USE_SER)
+vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
+#if defined(USE_SER)
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -730,6 +729,23 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 
 	return transmittance;
 #endif
+}
+
+// Returns colored light transmittance. With rendering/pathtracing/inline_shadow_rays, a ray query answers in
+// the calling shader, exactly as the pipeline's any-hit would (raytracing_shadow_inline_inc.glsl); a ray that
+// meets a custom shader's hit group or a procedural primitive is traced through the pipeline instead.
+vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
+#if defined(USE_RAY_QUERY_SHADOWS) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
+	vec3 inline_transmittance;
+	if (rt_inline_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, inline_transmittance)) {
+		return inline_transmittance;
+	}
+#ifdef RT_INLINE_SHADOWS_ONLY
+	// Debug (BERLENGA_RT_INLINE_SHADOWS_ONLY): no nested trace at all; custom hit groups approximated.
+	return ray_query_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, 0.0, rng_state);
+#endif
+#endif
+	return lights_trace_shadow_ray_pipeline(origin, direction, max_dist, p_shadow_mask, rng_state);
 }
 
 // Shadow transmittance from origin towards the light, blended towards 1 by the light's shadow opacity.
