@@ -190,3 +190,26 @@ scene SPIR-V files reflection went from 706 ms to 82 ms with byte-identical refl
 byte-identical. Scaled to the landscape that is about 49 s to 8 s of CPU on a cold start (shader edits in the
 editor gain the same per variant). The PC load-time lines in `pc-jobs/next-batch-raster-precompile.md` measure it on
 the 4090 machine.
+
+## Terrain material compile time (7 Dec)
+
+The terrain material's colour pipeline was the landscape's slowest build after the water surface (up to 90 s on
+lavapipe). A one-plane harness compiling the dumped material (`docs/bench/landscape --dump-ground-shader=PATH` writes
+it) and removing one feature block at a time showed no single rarely used path: cliff relief, geology, erosion detail
+and the layer overlays each cost 10 to 30 s, and all are live in the valley. What made them expensive was structural:
+GPU compilers inline every call, and two finite-difference normals evaluated a large helper four times each, so it was
+compiled four times over: `tm_rock_detail` (the 8 KB `tm_rd_height`) and `tm_cl_normal` (`tm_cl_disp`, beds, joints and
+noise, called twice, so eight copies).
+
+Both are now written as four-iteration loops (`TerrainMaterial3D::get_shader_code`, `TM_COMPACT_LOOPS`): the same
+arithmetic in the same order, so a compiler that unrolls them gets the old code back and one that keeps the loop
+compiles the helper once. They are applied as replacements on the generated code, so the straight-line source stays
+readable; if an edit stops a pattern matching, a warning says so and that part compiles as written. Setting
+`rendering/terrain/material/compact_shader_loops` (on) turns it off.
+
+Lavapipe, harness with flat soil and a 70 degree rock face, rock detail live: colour pipeline 48.7 s to 26.7 s, the
+two depth pipelines 10.5 and 10.8 s to 3.9 and 6.2 s, first frame 100 s to 71 s, image byte-identical. On the dumped
+valley material: 66 s to 34 s. Cliff relief needs the landscape's vertex data, which the harness lacks; its loop is
+the same transform. Not changed: the face weathering's four rosette calls (inside `fragment()`, which the terrain VT
+branch is rewriting) and `ground_deform_vertex`'s five ripple samples (shared ground code, another owner). The
+4090's compile and frame time are in `pc-jobs/next-batch-raster-precompile.md` section 3.

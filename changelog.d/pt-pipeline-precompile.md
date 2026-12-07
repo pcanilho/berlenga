@@ -6,3 +6,4 @@
 
 ### Changed
 - Shaders: cold shader compiles are faster, with SPIR-V reflection about 6x faster on large scene shaders and glslang about 10% faster (from upstream Godot) (#442).
+- Terrain: TerrainMaterial3D's repeated height evaluations for its rock detail and cliff relief normals compile as loops, so its pipelines build in about half the time on software drivers, with an identical image (rendering/terrain/material/compact_shader_loops, on) (#442).
