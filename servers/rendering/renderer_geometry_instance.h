@@ -82,6 +82,8 @@ public:
 	virtual void set_rt_shadows_only(bool p_shadows_only) {}
 	virtual void set_rt_self_shadowing(bool p_self_shadowing) {}
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) {}
+	virtual void set_rt_streaming_cell(int32_t p_cell) {}
+	virtual void set_rt_prewarm(bool p_prewarm) {}
 };
 
 // Base implementation of RenderGeometryInstance shared by internal renderers.
@@ -110,6 +112,8 @@ public:
 	bool rt_shadows_only = false; // cast_shadows == SHADOW_CASTING_SETTING_SHADOWS_ONLY.
 	bool rt_self_shadowing = false; // cast_shadows == SHADOW_CASTING_SETTING_SELF_SHADOWING.
 	RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO; // AUTO follows the shader's rt_blas render mode.
+	int32_t rt_streaming_cell = -1; // RenderingServer.instance_set_streaming_cell: its own partitioned TLAS partition.
+	bool rt_prewarm = false; // RenderingServer.instance_set_rt_prewarm: build its BLASes while it is still hidden.
 
 	bool fade_near = false;
 	float fade_near_begin = 0;
@@ -168,6 +172,8 @@ public:
 	virtual void set_cast_double_sided_shadows(bool p_enable) override;
 	virtual void set_rt_shadow_caster(bool p_casts) override;
 	virtual void set_rt_shadows_only(bool p_shadows_only) override;
+	virtual void set_rt_streaming_cell(int32_t p_cell) override;
+	virtual void set_rt_prewarm(bool p_prewarm) override;
 	virtual void set_rt_self_shadowing(bool p_self_shadowing) override;
 	virtual void set_rt_blas_update(RSE::RTBlasUpdate p_update) override;
 
