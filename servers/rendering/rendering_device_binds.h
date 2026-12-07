@@ -285,6 +285,7 @@ protected:
 		ADD_PROPERTYI(PropertyInfo(Variant::STRING, "source_intersection"), "set_stage_source", "get_stage_source", RD::SHADER_STAGE_INTERSECTION);
 		ADD_PROPERTYI(PropertyInfo(Variant::STRING, "source_task"), "set_stage_source", "get_stage_source", RD::SHADER_STAGE_TASK);
 		ADD_PROPERTYI(PropertyInfo(Variant::STRING, "source_mesh"), "set_stage_source", "get_stage_source", RD::SHADER_STAGE_MESH);
+		ADD_PROPERTYI(PropertyInfo(Variant::STRING, "source_callable"), "set_stage_source", "get_stage_source", RD::SHADER_STAGE_CALLABLE);
 		ADD_GROUP("Syntax", "source_");
 		ADD_PROPERTY(PropertyInfo(Variant::INT, "language", PROPERTY_HINT_RANGE, "GLSL,HLSL"), "set_language", "get_language");
 	}
@@ -351,6 +352,7 @@ protected:
 		ADD_PROPERTYI(PropertyInfo(Variant::PACKED_BYTE_ARRAY, "bytecode_intersection"), "set_stage_bytecode", "get_stage_bytecode", RD::SHADER_STAGE_INTERSECTION);
 		ADD_PROPERTYI(PropertyInfo(Variant::PACKED_BYTE_ARRAY, "bytecode_task"), "set_stage_bytecode", "get_stage_bytecode", RD::SHADER_STAGE_TASK);
 		ADD_PROPERTYI(PropertyInfo(Variant::PACKED_BYTE_ARRAY, "bytecode_mesh"), "set_stage_bytecode", "get_stage_bytecode", RD::SHADER_STAGE_MESH);
+		ADD_PROPERTYI(PropertyInfo(Variant::PACKED_BYTE_ARRAY, "bytecode_callable"), "set_stage_bytecode", "get_stage_bytecode", RD::SHADER_STAGE_CALLABLE);
 		ADD_GROUP("Compile Error", "compile_error_");
 		ADD_PROPERTYI(PropertyInfo(Variant::STRING, "compile_error_vertex"), "set_stage_compile_error", "get_stage_compile_error", RD::SHADER_STAGE_VERTEX);
 		ADD_PROPERTYI(PropertyInfo(Variant::STRING, "compile_error_fragment"), "set_stage_compile_error", "get_stage_compile_error", RD::SHADER_STAGE_FRAGMENT);
@@ -364,6 +366,7 @@ protected:
 		ADD_PROPERTYI(PropertyInfo(Variant::STRING, "compile_error_intersection"), "set_stage_compile_error", "get_stage_compile_error", RD::SHADER_STAGE_INTERSECTION);
 		ADD_PROPERTYI(PropertyInfo(Variant::STRING, "compile_error_task"), "set_stage_compile_error", "get_stage_compile_error", RD::SHADER_STAGE_TASK);
 		ADD_PROPERTYI(PropertyInfo(Variant::STRING, "compile_error_mesh"), "set_stage_compile_error", "get_stage_compile_error", RD::SHADER_STAGE_MESH);
+		ADD_PROPERTYI(PropertyInfo(Variant::STRING, "compile_error_callable"), "set_stage_compile_error", "get_stage_compile_error", RD::SHADER_STAGE_CALLABLE);
 	}
 };
 
@@ -434,6 +437,7 @@ public:
 							"intersection",
 							"task",
 							"mesh",
+							"callable",
 						};
 
 						print_error("Error parsing shader '" + p_file + "', version '" + String(E.key) + "', stage '" + stage_str[i] + "':\n\n" + error);

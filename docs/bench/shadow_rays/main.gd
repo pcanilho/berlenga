@@ -7,7 +7,9 @@ extends Node3D
 #     --shadow-rays=inline|traced   inline ray queries (default) or the pipeline for every shadow ray
 #     --scene=casters|forest        casters (default): the row below; forest: a field of alpha-cut cards
 #                                   (StandardMaterial3D, hit group 0) for timing
-#     --custom                      add the custom-shader casters (they take the pipeline either way)
+#     --custom                      add the custom-shader casters (inline: their shadow callables; traced: their
+#                                   any-hits). With --scene=forest the cards are a custom leaf shader instead
+#     --scene=forest --custom       the cards cut and back-lit by a ShaderMaterial (custom hit group), as plants are
 #     --spp=N --bounces=N           path tracing samples and bounces (16, 1)
 #     --frames=N                    frames rendered before the still and timing (8)
 #     --time=N                      then time N frames and print SHADOW_RAYS_BENCH (0: none)
@@ -17,13 +19,27 @@ extends Node3D
 #   alpha scissor (checker alpha), alpha scissor triplanar, alpha scissor nearest filter, instance fade (opaque at
 #   GeometryInstance3D.transparency 0.5), transparent mix (alpha 0.5, red), transparent premultiplied,
 #   Transmission thin pane (green tint), Transmission volume block (IOR 1.5, absorption), back-lit card,
-#   refraction (transmission from alpha). With --custom: a ShaderMaterial with ALPHA_SCISSOR_THRESHOLD, and one
-#   writing TRANSMISSION.
+#   refraction (transmission from alpha). With --custom: a ShaderMaterial with ALPHA_SCISSOR_THRESHOLD, one
+#   writing TRANSMISSION, and a grass-like blade writing BACKLIGHT from its albedo (as the meadow's grass does).
 #
 # Software Vulkan (lavapipe) needs shader execution reordering off, read at startup, so put it in an
 # override.cfg next to project.godot:
 #   [rendering]
 #   pathtracing/use_shader_execution_reordering=false
+
+# A grass blade or leaf as the vegetation shaders write one: the colour varies along it, the outline is cut, and the
+# light let through is its albedo times a share (BACKLIGHT), so its shadow is tinted and uneven.
+const BLADE_SHADER := """shader_type spatial;
+render_mode cull_disabled;
+void fragment() {
+	vec3 c = mix(vec3(0.18, 0.32, 0.08), vec3(0.62, 0.66, 0.22), UV.y);
+	c *= 0.85 + 0.3 * fract(sin(dot(floor(UV * 8.0), vec2(12.9898, 78.233))) * 43758.5453);
+	ALBEDO = c;
+	ALPHA = step(abs(UV.x - 0.5) * 2.0, 1.0 - UV.y * UV.y);
+	ALPHA_SCISSOR_THRESHOLD = 0.5;
+	BACKLIGHT = ALBEDO * mix(0.65, 0.3, UV.y);
+}
+"""
 
 var args := {}
 var frames := 8
@@ -229,14 +245,28 @@ void fragment() {
 		tm.shader = tr
 		_card(Vector3(x0 + 5.0 * dx, 1.2, 1.5), tm)
 
+		var bl := Shader.new()
+		bl.code = BLADE_SHADER
+		var blade := ShaderMaterial.new()
+		blade.shader = bl
+		_card(Vector3(x0 + 4.5 * dx, 1.2, 0.0), blade)
+
 
 # A field of alpha-cut cards, for timing: most shadow rays pass several cut-outs before they reach the floor.
 func _forest() -> void:
-	var leaf := StandardMaterial3D.new()
-	leaf.albedo_texture = _checker(true, 64, 16)
-	leaf.albedo_color = Color(0.4, 0.7, 0.3)
-	leaf.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-	leaf.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var leaf: Material
+	if args.has("custom"):
+		var sh := Shader.new()
+		sh.code = BLADE_SHADER
+		leaf = ShaderMaterial.new()
+		leaf.shader = sh
+	else:
+		var std := StandardMaterial3D.new()
+		std.albedo_texture = _checker(true, 64, 16)
+		std.albedo_color = Color(0.4, 0.7, 0.3)
+		std.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+		std.cull_mode = BaseMaterial3D.CULL_DISABLED
+		leaf = std
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	var quad := QuadMesh.new()
