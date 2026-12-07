@@ -768,6 +768,9 @@ enum {
 	// A cage tet entry shared by every record of a MultiMesh: the record is the cage record table's entry for the hit
 	// instance (RaytracingParams::rt_cage_records), not the primitive's.
 	RT_GEOM_FLAG_CAGE_RECORD = 1024u,
+	// A merged MultiMesh of N copies of a V-vertex source: the attribute buffer is the source's, read at vertex i % V
+	// (rt_attribute_vertex()), V = vertex_count / (primitive_count / instance_data_primitive_divisor).
+	RT_GEOM_FLAG_SHARED_ATTRIBUTES = 2048u,
 };
 
 // Facing state of the path traced triangles of one TLAS instance.
@@ -1153,6 +1156,16 @@ struct RTMergeBakeInputs {
 	uint32_t lod = 0;
 };
 
+// Replicated indices of one source surface and LOD, held by the merged MultiMesh entries tracing it (refs). copies
+// only grows: a merge with more copies starts a bigger buffer, older entries keep theirs until they let it go.
+struct RTSharedReplicatedIndices {
+	RID buffer;
+	uint32_t copies = 0; // Copies the buffer holds indices for.
+	uint32_t refs = 0;
+	bool filled = false; // Written by a merge dispatch (MergeShader::BAKE_INDICES_ONLY).
+	bool retired = false; // A bigger buffer replaced it for new entries; freed with its last ref.
+};
+
 // Cache entry for a per-(MultiMesh, surface) merged BLAS.
 // Vertex data (positions, normals, tangents, mesh attributes) is baked per instance; instance
 // color and custom data are read from the instance records at hit time.
@@ -1162,13 +1175,12 @@ struct RTMergedMMEntry {
 	RID merged_vtx_buffer;
 	uint32_t vtx_capacity_bytes = 0;
 
-	// Merged attribute buffer: [UV + color × N*V] replicated per instance.
-	RID merged_attr_buffer;
-	uint32_t attr_capacity_bytes = 0;
+	// Attributes (UVs, colours, CUSTOM0-3) are not copied: the hit reads the source mesh's at the copy's own vertex
+	// (RT_GEOM_FLAG_SHARED_ATTRIBUTES), like a dynamic BLAS that only writes positions.
 
-	// Replicated index buffer: uint32 N*I entries (invalid if non-indexed).
-	RID replicated_idx_buffer;
-	uint32_t idx_capacity = 0;
+	// Replicated index buffer (uint32, copy r's indices offset by r * V), shared by every merge of the same source
+	// surface and LOD: this entry's BLAS reads its first N * I indices. Null if non-indexed.
+	RTSharedReplicatedIndices *shared_indices = nullptr;
 
 	RID prev_pos_buffer; // Previous-frame float3 positions (N*V) for motion vectors.
 	uint64_t prev_pos_address = 0; // Device address of prev_pos_buffer, taken when it is allocated.
@@ -1598,6 +1610,7 @@ class RenderRaytracing {
 			BAKE_TBN = 1u, // Bake normals and tangents.
 			BAKE_CAPTURED = 2u, // Copy positions and TBN from a vertex capture instead of transforming mesh vertices.
 			BAKE_REST = 4u, // With BAKE_CAPTURED: also copy the capture's rest block (vertex() inputs) after the TBN block.
+			BAKE_INDICES_ONLY = 8u, // MODE_INDEXED: write instance_count copies of the indices, no vertices.
 		};
 		MultimeshMergeShaderRD shader;
 		RID version;
