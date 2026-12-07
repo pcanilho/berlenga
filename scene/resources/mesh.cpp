@@ -2291,6 +2291,25 @@ Ref<ArrayMesh> ArrayMesh::get_shadow_mesh() const {
 	return shadow_mesh;
 }
 
+void ArrayMesh::set_ray_proxy_mesh(const Ref<ArrayMesh> &p_mesh) {
+	ERR_FAIL_COND_MSG(p_mesh == this, "Cannot set a mesh as its own ray proxy mesh.");
+	ray_proxy_mesh = p_mesh;
+	RS::get_singleton()->mesh_set_ray_proxy_mesh(mesh, ray_proxy_mesh.is_valid() ? ray_proxy_mesh->get_rid() : RID());
+}
+
+Ref<ArrayMesh> ArrayMesh::get_ray_proxy_mesh() const {
+	return ray_proxy_mesh;
+}
+
+void ArrayMesh::set_ray_proxy_size(float p_size) {
+	ray_proxy_size = MAX(p_size, 0.0f);
+	RS::get_singleton()->mesh_set_ray_proxy_size(mesh, ray_proxy_size);
+}
+
+float ArrayMesh::get_ray_proxy_size() const {
+	return ray_proxy_size;
+}
+
 void ArrayMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_blend_shape", "name"), &ArrayMesh::add_blend_shape);
 	ClassDB::bind_method(D_METHOD("get_blend_shape_count"), &ArrayMesh::get_blend_shape_count);
@@ -2329,6 +2348,10 @@ void ArrayMesh::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_shadow_mesh", "mesh"), &ArrayMesh::set_shadow_mesh);
 	ClassDB::bind_method(D_METHOD("get_shadow_mesh"), &ArrayMesh::get_shadow_mesh);
+	ClassDB::bind_method(D_METHOD("set_ray_proxy_mesh", "mesh"), &ArrayMesh::set_ray_proxy_mesh);
+	ClassDB::bind_method(D_METHOD("get_ray_proxy_mesh"), &ArrayMesh::get_ray_proxy_mesh);
+	ClassDB::bind_method(D_METHOD("set_ray_proxy_size", "size"), &ArrayMesh::set_ray_proxy_size);
+	ClassDB::bind_method(D_METHOD("get_ray_proxy_size"), &ArrayMesh::get_ray_proxy_size);
 
 	ClassDB::bind_method(D_METHOD("_set_blend_shape_names", "blend_shape_names"), &ArrayMesh::_set_blend_shape_names);
 	ClassDB::bind_method(D_METHOD("_get_blend_shape_names"), &ArrayMesh::_get_blend_shape_names);
@@ -2341,6 +2364,8 @@ void ArrayMesh::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "blend_shape_mode", PROPERTY_HINT_ENUM, "Normalized,Relative"), "set_blend_shape_mode", "get_blend_shape_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "custom_aabb", PROPERTY_HINT_NO_NODEPATH, "suffix:m"), "set_custom_aabb", "get_custom_aabb");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "shadow_mesh", PROPERTY_HINT_RESOURCE_TYPE, ArrayMesh::get_class_static()), "set_shadow_mesh", "get_shadow_mesh");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "ray_proxy_mesh", PROPERTY_HINT_RESOURCE_TYPE, ArrayMesh::get_class_static()), "set_ray_proxy_mesh", "get_ray_proxy_mesh");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ray_proxy_size", PROPERTY_HINT_RANGE, "0,100,0.001,or_greater,suffix:m"), "set_ray_proxy_size", "get_ray_proxy_size");
 }
 
 void ArrayMesh::reload_from_file() {

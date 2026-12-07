@@ -235,6 +235,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 			rb->set_depth_reconstruct_requested(false);
 		}
+		_prepare_raster_dicing(p_render_data);
 		RenderForwardClustered::_render_scene(p_render_data, p_default_bg_color);
 		return;
 	}
@@ -982,6 +983,7 @@ bool RenderForwardClusteredPT::_setup_rt() {
 	if (!raytracing) {
 		raytracing = memnew(RenderRaytracing);
 		raytracing->initialize(this);
+		raytracing->set_dicer(_get_dicer());
 		raytracing->shader = SceneShaderRaytracing::get_singleton();
 		String rt_defines;
 		rt_defines += "\n#define RT 1\n";
@@ -1025,8 +1027,27 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 		owner->flags_cache = (owner->flags_cache & ~capture_flag_bits) | wanted;
 		capture_list.add_element(surf);
 	}
-	_fill_instance_data(RENDER_LIST_SECONDARY);
+	_fill_instance_data(RENDER_LIST_SECONDARY, nullptr, 0, -1, false);
+	// A request drawing another mesh surface (a dice mesh, cage corners) decodes that surface's positions and UVs: its
+	// own compression bounds and UV scale, not the surface's it stands in for.
+	for (uint32_t i = 0; i < rt_capture_requests.size(); i++) {
+		void *drawn = rt_capture_requests[i].dice_surface ? rt_capture_requests[i].dice_surface : rt_capture_requests[i].cage_corners;
+		if (!drawn) {
+			continue;
+		}
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		const bool compressed = mesh_storage->mesh_surface_get_format(drawn) & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
+		SceneState::InstanceData &data = scene_state.curr_gpu_ptr[RENDER_LIST_SECONDARY][i];
+		data.set_compressed_aabb(compressed ? mesh_storage->mesh_surface_get_aabb(drawn) : AABB(Vector3(), Vector3(1.0, 1.0, 1.0)));
+		data.set_uv_scale(compressed ? mesh_storage->mesh_surface_get_uv_scale(drawn) : Vector4());
+	}
+	RD::get_singleton()->buffer_flush(scene_state.instance_buffer[RENDER_LIST_SECONDARY]._get(0u));
 	RID render_pass_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, p_render_data, RID(), p_samplers, p_uniform_buffer_index);
+
+	// Dice meshes first: their capture draws read what the dicing writes.
+	if (dicer) {
+		dicer->dispatch_dicing(p_render_data, rt_capture_requests);
+	}
 
 	if (rt_capture_framebuffer.is_null()) {
 		rt_capture_framebuffer = RD::get_singleton()->framebuffer_create_empty(Size2i(1, 1), RD::TEXTURE_SAMPLES_1, RD::get_singleton()->framebuffer_format_create_empty());
@@ -1129,7 +1150,15 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 	const uint64_t input_mask = _rt_capture_input_mask(shader);
 	RID vertex_array;
 	RD::VertexFormatID vertex_format = 0;
-	if (request.cage_corners) {
+	RID dice_args;
+	uint32_t dice_args_offset = 0;
+	if (request.dice_surface) {
+		// A displacing surface captures its dice mesh: the points the dicing generated this frame.
+		if (!dicer || !dicer->get_dice_draw_args(request.surf, request.dice_record, dice_args, dice_args_offset)) {
+			return false;
+		}
+		mesh_storage->mesh_surface_get_vertex_arrays_and_format(request.dice_surface, input_mask, false, false, vertex_array, vertex_format);
+	} else if (request.cage_corners) {
 		// A caged surface captures only its cage's corners: a point mesh carrying the nearest vertices' inputs.
 		mesh_storage->mesh_surface_get_vertex_arrays_and_format(request.cage_corners, input_mask, false, false, vertex_array, vertex_format);
 	} else if (surf->owner->mesh_instance.is_valid()) {
@@ -1153,7 +1182,8 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 	}
 	const RID capture_uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader->get_shader_variant(version, 0, false), RT_CAPTURE_UNIFORM_SET,
 			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, raytracing->get_capture_params_buffer()),
-			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, raytracing->get_capture_arena()));
+			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, raytracing->get_capture_arena()),
+			RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, raytracing->get_capture_skip_buffer()));
 	rd->draw_list_bind_uniform_set(p_draw_list, capture_uniform_set, RT_CAPTURE_UNIFORM_SET);
 
 	SceneState::PushConstant push_constant = {};
@@ -1164,7 +1194,11 @@ bool RenderForwardClusteredPT::_record_rt_capture(RD::DrawListID p_draw_list, ui
 		mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
 	}
 	rd->draw_list_set_push_constant(p_draw_list, &push_constant, sizeof(SceneState::PushConstant) - sizeof(SceneState::PushConstantUbershader));
-	rd->draw_list_draw(p_draw_list, false, request.layout.instance_count, request.layout.vertex_count);
+	if (dice_args.is_valid()) {
+		rd->draw_list_draw_indirect(p_draw_list, false, dice_args, dice_args_offset);
+	} else {
+		rd->draw_list_draw(p_draw_list, false, request.layout.instance_count, request.layout.vertex_count);
+	}
 	return true;
 }
 
@@ -1337,7 +1371,194 @@ RenderForwardClusteredPT::~RenderForwardClusteredPT() {
 		memdelete(fog_shadows);
 	}
 	transparency_composite.shader.version_free(transparency_composite.version);
+	// Shutdown checkpoints (--verbose): a dicing launch on the 4090 hung at exit (7 Dec), lavapipe exits cleanly.
+	print_verbose("RenderForwardClusteredPT: freeing the path tracer.");
 	if (raytracing) {
 		memdelete(raytracing);
 	}
+	print_verbose(vformat("RenderForwardClusteredPT: freeing %d raster dice copy sets.", raster_dice_copies.size()));
+	for (KeyValue<const void *, RasterDiceCopies> &kv : raster_dice_copies) {
+		if (kv.value.range_args.is_valid()) {
+			RD::get_singleton()->free_rid(kv.value.range_args);
+		}
+	}
+	if (dicer) {
+		print_verbose("RenderForwardClusteredPT: freeing the displacement dicer.");
+		memdelete(dicer);
+	}
+	print_verbose("RenderForwardClusteredPT: freed.");
+}
+
+RTDisplacementDicer *RenderForwardClusteredPT::_get_dicer() {
+	if (!dicer_checked) {
+		dicer_checked = true;
+		dicer = memnew(RTDisplacementDicer);
+		if (!dicer->is_available()) {
+			memdelete(dicer);
+			dicer = nullptr;
+		}
+	}
+	return dicer;
+}
+
+// Raster draws a displacing mesh surface from the same dice mesh the path tracer captures: the material's vertex()
+// displaces its points (the DISPLACEMENT output), so raster and path tracing show the same relief. Like Nanite
+// tessellation, dicing follows the camera; shadow views draw the camera's dice.
+void RenderForwardClusteredPT::_prepare_raster_dicing(const RenderDataRD *p_render_data) {
+	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
+	if (!enabled || !p_render_data || !p_render_data->instances || !p_render_data->scene_data || p_render_data->reflection_probe.is_valid()) {
+		return;
+	}
+	raster_dice_requests.clear();
+	RTDisplacementDicer *d = nullptr;
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->instances;
+	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
+		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>(instances[i]);
+		if (!inst || !inst->data || (inst->data->base_type != RSE::INSTANCE_MESH && inst->data->base_type != RSE::INSTANCE_MULTIMESH)) {
+			continue;
+		}
+		for (GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			if (surf->rt_ray_proxy || !surf->shader || !surf->shader->rt_capture.displaces || surf->raster_dice_frame == frame ||
+					surf->raster_dice_copies_frame == frame) {
+				continue;
+			}
+			if (!d) {
+				d = _get_dicer();
+				if (!d) {
+					return;
+				}
+				d->set_view(p_render_data);
+			}
+			if (inst->data->base_type == RSE::INSTANCE_MULTIMESH) {
+				_prepare_raster_dice_copies(d, inst, surf, frame);
+				continue;
+			}
+			void *dice_surface = d->_dice_prepare(surf, inst->transform);
+			if (!dice_surface || !d->get_dice_indexed_args(surf, UINT32_MAX, surf->raster_dice_args, surf->raster_dice_args_offset)) {
+				continue;
+			}
+			surf->raster_dice_surface = dice_surface;
+			surf->raster_dice_frame = frame;
+			RTCaptureRequest request;
+			request.surf = surf;
+			request.dice_surface = dice_surface;
+			raster_dice_requests.push_back(request);
+		}
+	}
+	if (d && !raster_dice_requests.is_empty()) {
+		d->dispatch_dicing(p_render_data, raster_dice_requests);
+	}
+	// Copies of surfaces no longer drawn.
+	LocalVector<const void *> stale;
+	for (KeyValue<const void *, RasterDiceCopies> &kv : raster_dice_copies) {
+		if (frame - kv.value.frame > 120 && kv.value.frame != UINT64_MAX) {
+			stale.push_back(kv.key);
+		}
+	}
+	for (const void *key : stale) {
+		RasterDiceCopies &dc = raster_dice_copies[key];
+		if (dc.range_args.is_valid()) {
+			RD::get_singleton()->free_rid(dc.range_args);
+		}
+		raster_dice_copies.erase(key);
+	}
+}
+
+// A MultiMesh surface's copies near enough to dice (the path tracer's selection): each diced as its own instance; the
+// rest drawn as ranges of instances around them, one indexed indirect draw each, so nothing is drawn twice.
+void RenderForwardClusteredPT::_prepare_raster_dice_copies(RTDisplacementDicer *p_dicer, GeometryInstanceForwardClustered *p_inst, GeometryInstanceSurfaceDataCache *p_surf, uint64_t p_frame) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID multimesh = p_inst->data->base;
+	if (mesh_storage->multimesh_get_transform_format(multimesh) != RSE::MULTIMESH_TRANSFORM_3D || (p_inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT) ||
+			(mesh_storage->mesh_surface_get_format(p_surf->surface) & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) || !mesh_storage->mesh_surface_get_index_array(p_surf->surface, 0).is_valid()) {
+		return;
+	}
+	RTInstanceSource source;
+	source.base = multimesh;
+	source.count = mesh_storage->multimesh_get_instances_to_draw(multimesh);
+	source.stride = mesh_storage->multimesh_get_stride(multimesh);
+	mesh_storage->_multimesh_get_motion_vectors_offsets(multimesh, source.current_offset, source.prev_offset);
+	LocalVector<uint32_t> records;
+	p_dicer->_dice_select_records(p_surf, source, p_inst->transform, records);
+	if (records.is_empty()) {
+		return;
+	}
+	const float *mm_data = mesh_storage->multimesh_get_local_data_ptr(multimesh);
+	if (!mm_data) {
+		return;
+	}
+	RasterDiceCopies &dc = raster_dice_copies[p_surf];
+	dc.copies.clear();
+	LocalVector<uint32_t> diced;
+	for (uint32_t record : records) {
+		const float *r = mm_data + (source.current_offset + record) * source.stride;
+		Transform3D xform;
+		for (int row = 0; row < 3; row++) {
+			xform.basis.rows[row][0] = r[row * 4 + 0];
+			xform.basis.rows[row][1] = r[row * 4 + 1];
+			xform.basis.rows[row][2] = r[row * 4 + 2];
+			xform.origin[row] = r[row * 4 + 3];
+		}
+		void *dice_surface = p_dicer->_dice_prepare(p_surf, p_inst->transform * xform, record);
+		RasterDiceCopies::Copy copy;
+		if (!dice_surface || !p_dicer->get_dice_indexed_args(p_surf, record, copy.args, copy.args_offset)) {
+			continue;
+		}
+		copy.dice_surface = dice_surface;
+		dc.copies.push_back(copy);
+		diced.push_back(record);
+		RTCaptureRequest request;
+		request.surf = p_surf;
+		request.dice_surface = dice_surface;
+		request.dice_record = record;
+		raster_dice_requests.push_back(request);
+	}
+	if (diced.is_empty()) {
+		return;
+	}
+	// Ranges of undiced copies: [0, diced[0]), (diced[0], diced[1]), ... (diced[n - 1], count).
+	LocalVector<Vector2i> ranges;
+	uint32_t from = 0;
+	for (uint32_t record : diced) {
+		if (record > from) {
+			ranges.push_back(Vector2i(from, record - from));
+		}
+		from = record + 1;
+	}
+	if (source.count > from) {
+		ranges.push_back(Vector2i(from, source.count - from));
+	}
+	void *shadow = p_surf->surface_shadow && p_surf->surface_shadow != p_surf->surface ? p_surf->surface_shadow : nullptr;
+	dc.lod_levels = mesh_storage->mesh_surface_get_lod_count(p_surf->surface) + 1;
+	dc.shadow_levels = shadow ? mesh_storage->mesh_surface_get_lod_count(shadow) + 1 : 0;
+	dc.range_count = ranges.size();
+	LocalVector<uint32_t> args;
+	for (uint32_t block = 0; block < dc.lod_levels + dc.shadow_levels; block++) {
+		const bool is_shadow = block >= dc.lod_levels;
+		const uint32_t level = is_shadow ? block - dc.lod_levels : block;
+		const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(is_shadow ? shadow : p_surf->surface, level);
+		for (const Vector2i &range : ranges) {
+			args.push_back(index_count);
+			args.push_back(uint32_t(range.y));
+			args.push_back(0);
+			args.push_back(0);
+			args.push_back(uint32_t(range.x));
+		}
+	}
+	const uint32_t bytes = MAX(args.size(), 5u) * sizeof(uint32_t);
+	RD *rd = RD::get_singleton();
+	if (!dc.range_args.is_valid() || dc.range_args_bytes < bytes) {
+		if (dc.range_args.is_valid()) {
+			rd->free_rid(dc.range_args);
+		}
+		dc.range_args_bytes = Math::next_power_of_2(bytes);
+		dc.range_args = rd->storage_buffer_create(dc.range_args_bytes, Span<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+	}
+	if (!args.is_empty()) {
+		rd->buffer_update(dc.range_args, 0, args.size() * sizeof(uint32_t), args.ptr());
+	}
+	dc.frame = p_frame;
+	p_surf->raster_dice_copies = &dc;
+	p_surf->raster_dice_copies_frame = p_frame;
 }

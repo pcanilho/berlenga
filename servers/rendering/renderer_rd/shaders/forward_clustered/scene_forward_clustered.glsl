@@ -30,6 +30,13 @@ uint vertex_record_fade;
 #include "rt_capture_inc.glsl"
 #endif
 
+#ifdef USE_MESH_SHADING
+// Mesh shading variant: the task stage (culls meshlets, launches the mesh stage) and the mesh stage's declarations.
+#include "scene_forward_clustered_mesh_inc.glsl"
+#endif
+
+#ifndef MESH_SHADING_TASK
+
 #define SHADER_IS_SRGB false
 #define SHADER_SPACE_FAR 0.0
 #ifdef MODE_RT_CAPTURE
@@ -102,6 +109,10 @@ layout(location = 13) in vec4 previous_normal_attrib;
 #endif
 
 #endif // MOTION_VECTORS
+
+#ifdef MESH_SHADING_MESH
+#include "scene_forward_clustered_mesh_fetch_inc.glsl"
+#endif
 
 void axis_angle_to_tbn(vec3 axis, float angle, out vec3 tangent, out vec3 binormal, out vec3 normal) {
 	float c = cos(angle);
@@ -237,7 +248,9 @@ uint cluster_get_range_clip_mask(uint i, uint z_min, uint z_max) {
 layout(location = 14) out vec2 point_coord_interp;
 #endif
 
+#ifndef MESH_SHADING_MESH
 invariant gl_Position;
+#endif
 
 #GLOBALS
 
@@ -502,6 +515,9 @@ void vertex_shader(vec3 vertex_input,
 #ifdef POINT_SIZE_USED
 	float point_size = 1.0;
 #endif
+#ifdef DISPLACEMENT_USED
+	float displacement = 0.0;
+#endif
 
 #ifdef BILLBOARD_RENDER_MODE_USED
 	billboard_apply_render_modes(modelview, modelview_normal, read_view_matrix, scene_data.main_cam_inv_view_matrix, inv_view_matrix, projection_matrix, instance_custom, OUTPUT_IS_MULTIVIEW);
@@ -528,9 +544,23 @@ void vertex_shader(vec3 vertex_input,
 #endif
 #endif
 
+#ifdef DISPLACEMENT_SPACING_USED
+#ifdef MODE_RT_CAPTURE
+	// The diced capture's point spacing at this point's distance (rt_rest_vertex is in view space).
+	float displacement_spacing = rt_capture_displacement_spacing(length(rt_rest_vertex));
+#else
+	float displacement_spacing = 0.0;
+#endif
+#endif
+
 	{
 #CODE : VERTEX
 	}
+
+#ifdef DISPLACEMENT_USED
+	// DISPLACEMENT raises the point along its normal, in vertex()'s space (the path tracer dices it finer).
+	vertex += normalize(normal_highp) * displacement;
+#endif
 
 	float roughness = roughness_highp;
 #ifdef NORMAL_USED
@@ -852,7 +882,11 @@ void _unpack_vertex_attributes(vec4 p_vertex_in, vec3 p_compressed_aabb_position
 #endif
 }
 
+#ifdef MESH_SHADING_MESH
+void vertex_main() {
+#else
 void main() {
+#endif
 	{
 		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
 		// Each entry: the record's index, its visibility range fade in the top byte (multimesh_cull.glsl, step 4).
@@ -960,6 +994,8 @@ void main() {
 
 			screen_position);
 }
+
+#endif // !MESH_SHADING_TASK
 
 #[fragment]
 

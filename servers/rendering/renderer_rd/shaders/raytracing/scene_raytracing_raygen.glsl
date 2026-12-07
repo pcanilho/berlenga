@@ -604,7 +604,7 @@ bool rt_caustics_trace(vec3 p_origin, vec3 p_dir, float p_width, uint p_rng, out
 	r_ps.next_ray_dir = p_dir;
 	path_pack(payload, r_ps);
 	payload_set_cone_width(payload, p_width);
-	traceRayEXT(tlas, RT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	traceRayEXT(tlas, RT_INDIRECT_RAY_FLAGS, RT_BOUNCE_MASK, 0, 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	r_ps = path_unpack(payload);
 	return r_ps.hit_t >= 0.0;
 }
@@ -1357,6 +1357,7 @@ void main() {
 			bool cut_probe = t_cut > 0.0011;
 			// A miss must not retain the previous segment's hit distance; the probe passes how far the cut reaches.
 			ps.hit_t = cut_probe ? -(t_cut + CUTOUT_PROBE_BASE) : -1.0;
+			const uint ray_mask = bounce == 0u ? RT_VIS_MASK : RT_PATH_BOUNCE_MASK(ps.packed_bounces_flags);
 			path_pack(payload, ps);
 			payload_set_cone_width(payload, cone_width);
 			// The path state goes across the trace in the payload only: a surface that opens in the cut answers with
@@ -1365,7 +1366,7 @@ void main() {
 			for (uint cut_layer = 0u;; cut_layer++) {
 #ifdef USE_SER
 				hitObjectEXT hitObject;
-				hitObjectTraceRayEXT(hitObject, tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, 0, 0, 0, ray_origin, t_min, ray_dir, t_far, 0);
+				hitObjectTraceRayEXT(hitObject, tlas, bounce == 0u ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, ray_mask, 0, 0, 0, ray_origin, t_min, ray_dir, t_far, 0);
 				// Coherence hint (NVIDIA SER whitepaper): reordering already groups threads by hit group, but most
 				// surfaces share the default material's, whose shading then branches on the material. Two bits for
 				// the costliest branches, light through the surface and hair fibres, sort those threads together.
@@ -1378,7 +1379,7 @@ void main() {
 				reorderThreadEXT(hitObject, ser_hint, 2u);
 				hitObjectExecuteShaderEXT(hitObject, 0);
 #else
-				traceRayEXT(tlas, RT_RAY_FLAGS, bounce == 0u ? RT_VIS_MASK : RT_BOUNCE_MASK, 0, 0, 0, ray_origin, t_min, ray_dir, t_far, 0);
+				traceRayEXT(tlas, bounce == 0u ? RT_RAY_FLAGS : RT_INDIRECT_RAY_FLAGS, ray_mask, 0, 0, 0, ray_origin, t_min, ray_dir, t_far, 0);
 #endif
 				if (!cut_probe || payload.hit_t > -CUTOUT_REPORTED) {
 					break;
@@ -3667,7 +3668,7 @@ void rt_lss_resolve() {
 	rt_lss_hit = gl_HitIsLSSNV;
 	if (!rt_lss_hit) {
 		rt_hit_bary = hit_attribs.bary_or_uv;
-		rt_hit_primitive = gl_PrimitiveID;
+		rt_hit_primitive = RT_GL_PRIMITIVE_ID;
 		return;
 	}
 	vec3 p0 = gl_HitLSSPositionsNV[0];
@@ -5181,7 +5182,7 @@ void rt_lss_resolve() {
 	rt_lss_hit = gl_HitIsLSSNV;
 	if (!rt_lss_hit) {
 		rt_hit_bary = hit_attribs.bary_or_uv;
-		rt_hit_primitive = gl_PrimitiveID;
+		rt_hit_primitive = RT_GL_PRIMITIVE_ID;
 		return;
 	}
 	vec3 p0 = gl_HitLSSPositionsNV[0];
