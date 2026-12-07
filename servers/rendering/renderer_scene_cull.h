@@ -434,6 +434,8 @@ public:
 		RSE::ShadowCastingSetting cast_shadows;
 		BitField<RSE::ShadowRenderer> shadow_renderers = RSE::SHADOW_RENDERER_ALL;
 		RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO;
+		int32_t rt_streaming_cell = -1;
+		bool rt_prewarm = false;
 
 		bool casts_shadow_in(RSE::ShadowRenderer p_renderer) const { return is_shadow_cast_by(cast_shadows, shadow_renderers, p_renderer); }
 
@@ -965,6 +967,8 @@ public:
 		// RT-extra: instances/lights/decals inside the camera AABB but outside the view frustum.
 		// Used for path tracing TLAS and light gathering only (not rasterized).
 		PagedArray<RenderGeometryInstance *> rt_geometry_instances;
+		// Hidden by their visibility range or parent but about to show (or asked for): their BLASes are built ahead.
+		PagedArray<RenderGeometryInstance *> rt_prewarm_instances;
 		PagedArray<RID> rt_light_instances;
 		PagedArray<RID> rt_decal_instances;
 
@@ -993,6 +997,7 @@ public:
 			mesh_instances.clear();
 			fog_volumes.clear();
 			rt_geometry_instances.clear();
+			rt_prewarm_instances.clear();
 			rt_light_instances.clear();
 			rt_decal_instances.clear();
 			shadow_receivers.clear();
@@ -1026,6 +1031,7 @@ public:
 			mesh_instances.reset();
 			fog_volumes.reset();
 			rt_geometry_instances.reset();
+			rt_prewarm_instances.reset();
 			rt_light_instances.reset();
 			rt_decal_instances.reset();
 			shadow_receivers.reset();
@@ -1057,6 +1063,7 @@ public:
 			mesh_instances.merge_unordered(p_cull_result.mesh_instances);
 			fog_volumes.merge_unordered(p_cull_result.fog_volumes);
 			rt_geometry_instances.merge_unordered(p_cull_result.rt_geometry_instances);
+			rt_prewarm_instances.merge_unordered(p_cull_result.rt_prewarm_instances);
 			rt_light_instances.merge_unordered(p_cull_result.rt_light_instances);
 			rt_decal_instances.merge_unordered(p_cull_result.rt_decal_instances);
 			for (const AABB &aabb : p_cull_result.shadow_receivers) {
@@ -1095,6 +1102,7 @@ public:
 			mesh_instances.set_page_pool(p_rid_pool);
 			fog_volumes.set_page_pool(p_rid_pool);
 			rt_geometry_instances.set_page_pool(p_geometry_instance_pool);
+			rt_prewarm_instances.set_page_pool(p_geometry_instance_pool);
 			rt_light_instances.set_page_pool(p_rid_pool);
 			rt_decal_instances.set_page_pool(p_rid_pool);
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
@@ -1182,6 +1190,8 @@ public:
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers);
 	void _instance_update_shadow_casting(Instance *p_instance);
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update);
+	virtual void instance_set_streaming_cell(RID p_instance, int p_cell_id);
+	virtual void instance_set_rt_prewarm(RID p_instance, bool p_prewarm);
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material);
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material);
 
@@ -1278,7 +1288,10 @@ public:
 		// stay out of the TLAS (rendering/pathtracing/cull_min_size); 0 keeps them.
 		Vector3 rt_cam_origin;
 		real_t rt_min_size_ratio = 0.0;
+		// rendering/pathtracing/blas_prewarm_margin: hidden instances this close to showing get their BLASes built.
+		real_t rt_prewarm_margin = 0.0;
 	} cull;
+	bool _rt_prewarm_check(const InstanceData &p_idata, const Vector3 &p_camera, real_t p_margin) const;
 
 	struct VisibilityCullData {
 		uint64_t viewport_mask;
