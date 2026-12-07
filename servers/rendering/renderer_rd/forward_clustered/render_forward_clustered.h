@@ -711,6 +711,10 @@ protected:
 		bool rt_base_pass = false;
 		// Material the surface was added with (override, surface or mesh material, or the default).
 		RID rt_material;
+		// A surface of the base mesh's ray proxy (RenderingServer.mesh_set_ray_proxy_mesh): the path tracer traces it
+		// for diffuse bounce rays only, raster never draws it. rt_mesh is the proxy mesh owning `surface`.
+		bool rt_ray_proxy = false;
+		RID rt_mesh;
 
 		mutable RID rt_deformed_handle;
 		// Index into RenderRaytracing::capture_bindings, valid while rt_capture_view is that view's number.
@@ -752,6 +756,8 @@ protected:
 		uint32_t rt_index = UINT32_MAX;
 		// Number of nodes in surface_caches.
 		uint32_t rt_surface_count = 0;
+		bool rt_has_ray_proxy = false; // Some surface_caches are ray proxy surfaces (rt_ray_proxy).
+		float rt_ray_proxy_size = 0.0f; // The proxy's largest element (m), RenderingServer.mesh_set_ray_proxy_size.
 		// Renewed whenever surface_caches or the procedural state change; never repeats across instances or over time.
 		uint64_t rt_surfaces_version = 0;
 		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;
@@ -888,6 +894,7 @@ protected:
 	void _update_global_pipeline_data_requirements_from_project();
 	void _update_global_pipeline_data_requirements_from_light_storage();
 	void _geometry_instance_add_surface_with_material(GeometryInstanceForwardClustered *ginstance, uint32_t p_surface, SceneShaderForwardClustered::MaterialData *p_material, uint32_t p_material_id, uint32_t p_shader_id, RID p_mesh);
+	void _geometry_instance_add_ray_proxy(GeometryInstanceForwardClustered *ginstance, RID p_mesh);
 	void _geometry_instance_add_surface_with_material_chain(GeometryInstanceForwardClustered *ginstance, uint32_t p_surface, SceneShaderForwardClustered::MaterialData *p_material, RID p_mat_src, RID p_mesh, bool p_rt_base_pass);
 	void _geometry_instance_add_surface(GeometryInstanceForwardClustered *ginstance, uint32_t p_surface, RID p_material, RID p_mesh);
 	void _geometry_instance_update(RenderGeometryInstance *p_geometry_instance);

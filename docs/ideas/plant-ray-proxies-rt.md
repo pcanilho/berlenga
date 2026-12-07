@@ -1,8 +1,9 @@
 # Plant ray proxies: the path tracer's side
 
-The plants owner's note (docs/ideas/plant-ray-proxies.md, on the GPU-driven plants branch) builds one opaque-scaled
-static stand-in mesh per plant: cards scaled by sqrt(coverage) about their alpha centroid, ranked into LODs, shared by
-every instance. This note is how the path tracer traces it.
+The plants owner's note (docs/ideas/plant-ray-proxies.md, on the GPU-driven plants branch, 7d1f7cad) builds one static
+stand-in mesh per plant: a quarter of the leaf cards by rank, each grown 2x about its pivot (Cook et al. 2007, stochastic
+simplification of aggregate detail), plus stems at the coarsest LOD, in the rest pose, keeping the plant's materials.
+It is shared by every instance. This note is how the path tracer traces it.
 
 ## Sources
 
@@ -46,3 +47,23 @@ every instance. This note is how the path tracer traces it.
 2. The per-ray mask choice in raygen and the specular inline ray. A setting switches it, off until the meadow A/B.
 3. The per-instance shadow band.
 4. A lavapipe check that camera rays are pixel-identical, then a 4090 meadow A/B.
+
+## Implementation (7 Dec, mega branch)
+
+- API: `RenderingServer.mesh_set_ray_proxy_mesh(mesh, proxy)` and `mesh_set_ray_proxy_size(mesh, metres)` (the largest
+  card, for the shadow band), and `ArrayMesh.ray_proxy_mesh` / `ray_proxy_size` properties so the stand-in is saved with
+  the mesh resource. RD storage keeps owners like the shadow mesh: the proxy's surface changes re-pair the owners'
+  instances, freeing it clears the link. GLES3 and dummy ignore it.
+- Setting `rendering/pathtracing/ray_proxies` (restart, off until the meadow A/B). When on, RenderForwardClustered adds
+  the proxy's surfaces to mesh and MultiMesh instances (not skinned or blend-shape ones) as surface caches flagged
+  `rt_ray_proxy`; raster skips them. The path tracer treats them as ordinary static surfaces (never captured, diced or
+  far-rest), so a MultiMesh's proxy merges into one static BLAS like any other surface (or expands per copy past
+  multimesh_merged_blas_max_triangles); merged keys are offset by 256 so they never meet the exact surfaces'.
+- Masks: bit 7 becomes RT_PROXY_BIT (five shadow groups). Exact surfaces of an instance with a proxy drop it; proxy
+  surfaces carry it alone; every other instance a bounce ray meets carries it as well. Raygen traces a segment with
+  `RT_PATH_BOUNCE_MASK(flags)`: diffuse segments (LAST_BOUNCE_DIFFUSE_FLAG) take bit 7, specular ones keep
+  VIS | groups, as before. Camera, shadow, caustic photon, subsurface probe and indirect reuse visibility rays are
+  unchanged, so exact.
+- The per-ray footprint threshold of the design above is replaced by the lobe: AC Shadows applies the opaque stand-ins
+  to diffuse GI and keeps specular exact, and our raygen knows the lobe before the trace but not the roughness.
+- Not yet: the shadow band (step 3, reads ray_proxy_size). Bench docs/bench/ray_proxies (RAY_PROXY_BENCH).
