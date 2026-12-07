@@ -346,6 +346,9 @@ static bool _rt_ensure_prev_pos_buffer(RTMergedMMEntry &r_entry, uint32_t p_byte
 }
 
 // prepare_frame evicts expired entries; entries never used (last_used_frame 0) don't expire.
+// Frames a merged entry may sit unused before it is freed while the capture budget is exceeded.
+static constexpr uint32_t RT_BUDGET_EVICT_FRAMES = 30;
+
 static bool _rt_merged_mm_entry_expired(const RTMergedMMEntry &p_entry, uint32_t p_frame) {
 	static const uint32_t MM_BLAS_CACHE_TTL = (uint32_t)GLOBAL_GET("rendering/pathtracing/multimesh_blas_cache_ttl_frames");
 	return p_entry.last_used_frame != 0 && p_frame - p_entry.last_used_frame > MM_BLAS_CACHE_TTL;
@@ -1616,7 +1619,7 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		count++;
 		built += e->blas_built_once ? 1 : 0;
 		captured += e->capture.stamp != 0 ? 1 : 0;
-		const uint64_t b = uint64_t(e->vtx_capacity_bytes) + e->attr_capacity_bytes + uint64_t(e->idx_capacity) * 4 + e->prev_pos_capacity_bytes;
+		const uint64_t b = uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes; // Attributes and indices are shared per surface.
 		bytes += b;
 		if (e->last_used_frame + 2 >= p_frame) {
 			used++;
@@ -1624,8 +1627,9 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 		}
 	}
 	const double mb = 1.0 / (1024.0 * 1024.0);
-	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d",
-			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces));
+	print_line(vformat("RT_MEM_STATS frame=%d merged=%d built=%d used=%d with_capture=%d merged_mb=%.1f used_mb=%.1f pending_surfaces=%d budget_over=%s estimate_mb=%.1f budget_distance=%.1f",
+			p_frame, count, built, used, captured, bytes * mb, used_bytes * mb, mem_stats_pending_surfaces, capture_budget.over ? "yes" : "no", capture_budget.estimate * mb,
+			capture_budget.distance_squared < Math::INF ? Math::sqrt(capture_budget.distance_squared) : -1.0f));
 	mem_stats_pending_surfaces = 0;
 }
 
@@ -1649,8 +1653,12 @@ void RenderRaytracing::prepare_frame() {
 
 	_print_mem_stats(current_frame);
 
+	// Over the capture budget, merged entries of rested surfaces go after a short while instead of the cache's TTL, so
+	// the memory they held comes back.
+	const bool budget_over = capture_budget.over;
 	_rt_sweep_pool(merged_mm_sweep, merged_mm_pool, [&](RID p_handle, RTMergedMMEntry &p_entry) {
-		if (_rt_merged_mm_entry_expired(p_entry, current_frame)) {
+		if (_rt_merged_mm_entry_expired(p_entry, current_frame) ||
+				(budget_over && p_entry.last_used_frame != 0 && current_frame - p_entry.last_used_frame > RT_BUDGET_EVICT_FRAMES)) {
 			_free_merged_mm_entry(p_handle);
 		}
 	});
@@ -2401,6 +2409,126 @@ void RenderRaytracing::set_rest_view(const RenderDataRD *p_render_data) {
 	rest_view.camera = scene_data->cam_transform.origin;
 	rest_view.planes = scene_data->cam_projection.get_projection_planes(scene_data->cam_transform);
 	scene_data->cam_projection.get_endpoints(scene_data->cam_transform, rest_view.points);
+	_update_capture_budget(p_render_data);
+}
+
+// rendering/pathtracing/vertex_capture_memory_budget_mb (docs/ideas/capture-memory-budget.md): the per-copy geometry of
+// captured plants in view (each copy's positions and normals, and its BLAS) is capped as Unreal caps resident ray
+// tracing geometry (r.RayTracing.ResidentGeometryMemoryPoolSizeInMB). The nearest far-rest surfaces in view keep their
+// captures until their estimate fills the budget; past that distance they rest: their shared rest mesh, or with
+// rendering/pathtracing/tet_cages their tetrahedral cages, which keep the sway (Gruen et al., HPG 2026).
+void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data) {
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	if (capture_budget.frame == frame) {
+		return; // Once a frame: every view and pass of it rests the same surfaces.
+	}
+	capture_budget.frame = frame;
+	capture_budget.distance_squared = Math::INF;
+	capture_budget.over = false;
+	int64_t budget_mb = GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/vertex_capture_memory_budget_mb");
+	static const String budget_env = OS::get_singleton()->get_environment("RT_CAPTURE_BUDGET_MB"); // A/B override.
+	if (!budget_env.is_empty()) {
+		budget_mb = budget_env.to_int();
+	}
+	if (budget_mb < 0 || rest_view.distance <= 0.0f || !p_render_data->rt_instances) {
+		return; // -1: no cap.
+	}
+	if (budget_mb == 0) {
+		// Automatic: a quarter of the device's video memory budget (6 GB on a 24 GB card), at least 1 GB.
+		const uint64_t device_budget = RD::get_singleton()->get_video_memory_budget();
+		budget_mb = MAX(int64_t(device_budget / 4 / (1024 * 1024)), int64_t(1024));
+	}
+	const uint64_t budget = uint64_t(budget_mb) * 1024 * 1024;
+
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RTVertexCapture::Mode mode = read_capture_mode();
+	struct Candidate {
+		float distance_squared = 0.0f;
+		uint64_t bytes = 0;
+		bool operator<(const Candidate &p_other) const { return distance_squared < p_other.distance_squared; }
+	};
+	LocalVector<Candidate> candidates;
+	uint64_t total = 0;
+	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->rt_instances;
+	const float rest_distance_squared = rest_view.distance * rest_view.distance;
+	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
+		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
+		if (!inst || !inst->data || inst->data->base_type == RSE::INSTANCE_PARTICLES) {
+			continue;
+		}
+		const AABB &aabb = inst->transformed_aabb;
+		const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
+		const float distance_squared = nearest.distance_squared_to(rest_view.camera);
+		if (distance_squared <= rest_distance_squared) {
+			continue; // Never rests: not the budget's to move.
+		}
+		if (!rest_view.planes.is_empty() && !aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8)) {
+			continue; // Off view: rests already.
+		}
+		uint32_t copies = 1;
+		if (inst->data->base_type == RSE::INSTANCE_MULTIMESH) {
+			RTInstanceSource source;
+			if (!_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
+				continue;
+			}
+			copies = source.count;
+		}
+		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			if (!surf->shader || !surf->shader->rt_capture.far_rest || !is_capture_surface(surf, mode)) {
+				continue;
+			}
+			// Per copy: float3 position and two packed directions a vertex, and a BLAS of about 64 bytes a triangle
+			// (the size a compacted triangle BLAS takes; NVIDIA's best practices put builds at 50-100 B a triangle).
+			const uint64_t vertices = mesh_storage->mesh_surface_get_vertex_count(surf->surface);
+			const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(surf->surface, 0);
+			const uint64_t triangles = index_count > 0 ? index_count / 3 : vertices / 3;
+			Candidate c;
+			c.distance_squared = distance_squared;
+			c.bytes = uint64_t(copies) * (vertices * 20 + triangles * 64);
+			total += c.bytes;
+			candidates.push_back(c);
+		}
+	}
+	capture_budget.estimate = total;
+	if (total <= budget) {
+		return;
+	}
+	capture_budget.over = true;
+	candidates.sort();
+	if (OS::get_singleton()->is_stdout_verbose() && frame % 120 == 0) {
+		print_line(vformat("Path tracing: captured plants in view need ~%d MB, over the %d MB budget: the farthest rest.", int64_t(total / (1024 * 1024)), budget_mb));
+	}
+	uint64_t sum = 0;
+	for (const Candidate &c : candidates) {
+		sum += c.bytes;
+		if (sum > budget) {
+			capture_budget.distance_squared = c.distance_squared;
+			break;
+		}
+	}
+}
+
+// Cages for every rested surface with rendering/pathtracing/tet_cages; without it, only for those in view that the
+// capture budget rests (Paulo's pick, 7 Dec: past the budget, plants keep their sway through cages).
+bool RenderRaytracing::cage_allowed(const void *p_surf) const {
+	if (tet_cages) {
+		return true;
+	}
+	if (!capture_budget.over) {
+		return false;
+	}
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
+	if (!surf->owner) {
+		return false;
+	}
+	const AABB &aabb = surf->owner->transformed_aabb;
+	const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
+	if (nearest.distance_squared_to(rest_view.camera) < capture_budget.distance_squared) {
+		return false;
+	}
+	return rest_view.planes.is_empty() || aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
 }
 
 void RenderRaytracing::set_proxy_band(const RenderDataRD *p_render_data) {
@@ -2441,10 +2569,13 @@ bool RenderRaytracing::is_rest_surface(const void *p_surf, bool p_off_view) cons
 	}
 	const AABB &aabb = surf->owner->transformed_aabb;
 	const Vector3 nearest = rest_view.camera.clamp(aabb.position, aabb.position + aabb.size);
-	if (nearest.distance_squared_to(rest_view.camera) <= rest_view.distance * rest_view.distance) {
+	const float distance_squared = nearest.distance_squared_to(rest_view.camera);
+	if (distance_squared <= rest_view.distance * rest_view.distance) {
 		return false;
 	}
-	return !p_off_view || rest_view.planes.is_empty() || !aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
+	// Past the capture budget's distance a surface in view rests too (_update_capture_budget).
+	return !p_off_view || distance_squared >= capture_budget.distance_squared || rest_view.planes.is_empty() ||
+			!aabb.intersects_convex_shape(rest_view.planes.ptr(), rest_view.planes.size(), rest_view.points, 8);
 }
 
 // ---------------------------------------------------------------------------
@@ -2462,7 +2593,7 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 	r_pending = false;
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
-	if (!tet_cages || !surf->shader || !surf->shader->rt_capture.far_rest || !surf->owner || !surf->owner->data) {
+	if (!cage_allowed(p_surf) || !surf->shader || !surf->shader->rt_capture.far_rest || !surf->owner || !surf->owner->data) {
 		return nullptr;
 	}
 	uint32_t cache_key = 0;
@@ -3041,7 +3172,7 @@ bool RenderRaytracing::is_cage_animated_surface(const void *p_surf, RTVertexCapt
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
 	// Skinned and blend-shape surfaces deform before vertex() runs, so their corners would miss it: they keep far-rest.
-	return tet_cages && surf->shader && surf->shader->rt_capture.far_rest && !surf->owner->mesh_instance.is_valid() && is_capture_surface(p_surf, p_mode);
+	return cage_allowed(p_surf) && surf->shader && surf->shader->rt_capture.far_rest && !surf->owner->mesh_instance.is_valid() && is_capture_surface(p_surf, p_mode);
 }
 
 const RenderRaytracing::CageCapture *RenderRaytracing::get_cage_capture(const void *p_surf, const LocalVector<RTCaptureRequest> &p_requests) const {
@@ -3055,7 +3186,7 @@ const RenderRaytracing::CageCapture *RenderRaytracing::get_cage_capture(const vo
 // Queues a capture of the cage corners of every rested surface whose cage is built: the material's own vertex() moves
 // them, every frame (a few thousand points a cage).
 void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data, RTVertexCapture::Mode p_mode, LocalVector<RTCaptureRequest> &r_requests, uint64_t &r_arena_size) {
-	if (!tet_cages || rest_view.distance <= 0.0f) {
+	if (!(tet_cages || capture_budget.over) || rest_view.distance <= 0.0f) {
 		return;
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();

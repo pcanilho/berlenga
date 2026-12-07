@@ -1723,6 +1723,15 @@ class RenderRaytracing {
 		Vector3 camera;
 		float distance = 0.0f; // rendering/pathtracing/vertex_capture_rest_distance; 0 never rests.
 	} rest_view;
+	// The capture memory budget's state for this frame (_update_capture_budget).
+	struct CaptureBudget {
+		uint32_t frame = UINT32_MAX;
+		float distance_squared = Math::INF; // Far-rest surfaces in view from here on rest.
+		uint64_t estimate = 0; // Bytes the captured far-rest surfaces in view would take.
+		bool over = false;
+	} capture_budget;
+	void _update_capture_budget(const RenderDataRD *p_render_data);
+	bool cage_allowed(const void *p_surf) const;
 	// Ray proxy bands of the view (set_proxy_band()): a camera pixel's width (m) at distance d is
 	// pixel_base + pixel_slope * d. Where the instance's largest proxy card (rt_ray_proxy_size) is no wider than a pixel,
 	// its proxy casts its shadows (ray_proxy_shadows); no wider than camera_pixels pixels, the proxy stands in for every
