@@ -1688,15 +1688,32 @@ vec4 rt_rc_pre = vec4(0.0); // the cell's mean, w = 0 with too few samples
 uint rt_rc_pre_base = 0xffffffffu; // the cell's entry, ~0u when it has none
 bool rt_rc_pre_shiny = false;
 
+// Every bounce: a training path ends in the cache past its drawn depth (rt_rc_train_depth()), and also where the
+// bounce limits would end it, so the cell's light stands for the bounces cut there. Otherwise vertices the limit cuts
+// short would teach their cells less light than a full path brings (the cache came out darker than without it).
+bool rt_rc_training_ends(uint p_flags) {
+	uint b = get_total_bounces(p_flags);
+	return b > rt_rc_train_depth(RT_LAUNCH_ID.xy) || b >= RT_GET_MAX_BOUNCES() || get_diffuse_bounces(p_flags) >= MAX_DIFFUSE_BOUNCES;
+}
+
 bool rt_rc_end_before_material(HitData h) {
 	uint flags = payload.packed_bounces_flags;
-	if ((flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || get_total_bounces(flags) != 1u ||
-			is_singular_path(flags) || !rt_rc_enabled() || gl_HitTEXT < 0.5 * rt_rc_cell_size(h.hit_pos) || rt_caustics_covers(h.hit_pos)) {
+	if ((flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG)) != 0u || is_singular_path(flags) || !rt_rc_enabled()) {
+		return false;
+	}
+	uint bounces = get_total_bounces(flags);
+	bool every = rt_rc_every_bounce();
+	// Every bounce: the path's footprint here, the ray cone or, after a diffuse scatter, the segment (as
+	// rt_path_footprint(); the material has not set the cone yet), must cover half a cell, as SHaRC's voxel test.
+	float reach = every ? max(gl_HitTEXT, payload_cone_width(payload, rt_cone_eye_width()) + rt_cone_spread_angle() * gl_HitTEXT) : gl_HitTEXT;
+	if (bounces == 0u || (!every && bounces != 1u) || reach < 0.5 * rt_rc_cell_size(h.hit_pos) || rt_caustics_covers(h.hit_pos)) {
 		return false;
 	}
 	rt_rc_pre_tried = true;
 	rt_rc_pre = rt_rc_lookup(h.hit_pos, h.geometry_normal, rt_rc_pre_base, rt_rc_pre_shiny);
-	if (rt_rc_pre.w <= 0.0 || rt_rc_pre_shiny || (flags & RT_IR_DIFFUSE_FLAG) != 0u || rt_rc_is_training_pixel(RT_LAUNCH_ID.xy) ||
+	// A training path traces in full, but with every bounce it ends in the cache (rt_rc_training_ends()).
+	bool trains = rt_rc_is_training_pixel(RT_LAUNCH_ID.xy) && !(every && rt_rc_training_ends(flags));
+	if (rt_rc_pre.w <= 0.0 || rt_rc_pre_shiny || (flags & RT_IR_DIFFUSE_FLAG) != 0u || trains ||
 			get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) < 0.5) {
 		return false;
 	}
@@ -1876,16 +1893,20 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		// on, and raygen records what this surface sent back (raytracing_radiance_cache_inc.glsl).
 		// Points under water caustics shade on, since a cell would average the lines away.
 		// Under fog, a fog-disabled surface's light would be stored as if fogged (raytracing_radiance_cache_inc.glsl).
-		bool rc_eligible = !ir_replay && total_bounces == 1u && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled() &&
+		// With every bounce on, any bounce's rough hit takes part: read, or recorded by a training path, which past
+		// its drawn depth ends in the cache too (rt_rc_train_depth()).
+		bool rc_every = rt_rc_enabled() && rt_rc_every_bounce();
+		bool rc_eligible = !ir_replay && (rc_every ? total_bounces >= 1u : total_bounces == 1u) && m.roughness >= RT_RC_MIN_ROUGHNESS && rt_rc_enabled() &&
 				((RT_FLAGS & RT_FLAG_FOG_ENABLED) == 0u || (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) == 0u);
 		rc_training = rc_eligible && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy);
+		bool rc_training_ends = rc_training && rc_every && rt_rc_training_ends(ps.packed_bounces_flags);
 		// A surface too shiny to cache keeps its cell from being read before the material for a while
 		// (rt_rc_end_before_material(), which looked the cell up; a cell without an entry has nothing to read yet).
 		if (rt_rc_pre_tried && m.roughness < RT_RC_MIN_ROUGHNESS && rt_rc_pre_base != 0xffffffffu &&
 				get_rt_param(RT_PARAM_RADIANCE_CACHE_BEFORE_MATERIAL) > 0.5) {
 			rt_rc.data[rt_rc_pre_base + 10u] = rt_rc_frame() + 1u;
 		}
-		if (rc_eligible && !rc_training && rt_rc_pre_tried && rt_rc_pre.w > 0.0) {
+		if (rc_eligible && (!rc_training || rc_training_ends) && rt_rc_pre_tried && rt_rc_pre.w > 0.0) {
 			ps.radiance += ps.throughput * rt_rc_pre.rgb;
 			ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
 			path_pack(payload, ps);
